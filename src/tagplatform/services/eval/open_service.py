@@ -17,13 +17,17 @@ metrics.csv）。**audit/<tt>.json 由 mtg 管线自己落盘**：run 级 settin
 run 语义契约（本模块的三个核心语义，改动前先读）
 ================================================
 
-**评审失败契约**：produce 成功后对该片全部产出标签（命中 + 新词）做
-一次三维独立评审（judge 三维分仅在报告中展示）；评审失败
-（ReviewRequestError 或任何异常）时**产出不作废**——hits/new_words 行
-原样保留（review=None 占位）、review_error 记录进结果与 raw_results，
-该片仍计 ok（failed 只统计 produce 失败）。通过率/三维指标按「该片
-评审失败」整体排除出分母（None≠0：不是评审 0 分）——排除逻辑在报告
-组装，本层只负责如实落盘。
+**评审失败契约**：produce 成功后对该片产出做一次复判评审（B 输入 =
+audit judge_payload 的 accepted candidate_id 子集，与生产 judge 同构
+调用，复判 Task 7）；**整片评审失败**（一次判决都没有 / audit 缺
+judge_payload / 调用异常）时**产出不作废**——hits/new_words 行原样保留
+（review=None 占位）、review_error 记录进结果与 raw_results，该片仍计
+ok（failed 只统计 produce 失败）；部分漏判不整片失败，只走行级失败契约
+（失败行 evaluated=False、三维投影 {score: None, reason: 错误串}）。
+audit 缺 judge_payload（旧协议 run）→ 该片显式失败「该 run 早于复判
+协议，无 judge 载荷，需重新起跑」，不静默落回终态标签。通过率/三维指标
+按「无判定」排除出分母（None≠0：不是评审 0 分）——排除逻辑在报告组装，
+本层只负责如实落盘。
 
 **双熔断（完成序，互相独立）**：
 - produce 熔断：完成序连续 ABORT_CONSECUTIVE(5) 片 produce 失败 →
@@ -101,6 +105,7 @@ from tagplatform.services.generation.assemble import (
     build_spec,
     load_assembly_context,
 )
+from tagplatform.services.generation.open.mtg.verdicts import verdict_pass
 from tagplatform.settings import Settings
 
 __all__ = [
@@ -156,15 +161,20 @@ class EvalValidationError(ValueError):
 class OpenMovieResult:
     """单片干跑结果（评测的原子产出，Task 5 报告组装的输入）。
 
-    - `hits` 行 `{"tag_id","tag_name","judge_reference","review"}`：
-      tag_id 非空的产出（库内命中）；review 为
-      `{"pass","relevance","semantics","value","reason","quote"}`（三维
-      各 {"score","reason"}，pass 由评审模型直接给出）或 None（该片评审失败）；
-    - `new_words` 行 `{"name","desc","level","judge_reference","review"}`：
-      tag_id 为空的产出（模型新词）；desc 取 candidate_description（生成侧
-      通用释义）；judge_reference 为生产 judge 三维分（审计缺失时 None）；
-    - `review_error`：该片评审失败原因（produce 失败片为 None——评审
-      根本未发起）；评审成功（含零产出）为 None；
+    - `hits` 行 `{"tag_id","tag_name","candidate_id","judge_reference",
+      "review", ...}`（另带 level/desc、dir_id/dir_name/target_type 挂载
+      字段与 scene_ids）：tag_id 非空的产出（库内命中）；candidate_id 为
+      生产审计 accepted 行对齐出的候选主键（复判行回填按它直连，audit 缺
+      失或对齐失败时 None）；review 为 6 键
+      `{"pass","relevance","semantics","value","reason","evaluated"}`（B 终判
+      各键 + pass=verdict_pass 三轴复算 + evaluated）或 None（该片评审失败）；
+    - `new_words` 行 `{"name","candidate_id","desc","level","judge_reference",
+      "review", ...}`：tag_id 为空的产出（模型新词）；desc 取
+      candidate_description（生成侧通用释义）；judge_reference 为生产 judge
+      三维分（按 candidate_id 从 audit verdicts 直取，缺失时 None）；
+    - `review_error`：该片评审失败原因（整片一次判决都没有 / audit 缺
+      judge_payload / 调用异常；produce 失败片为 None——评审根本未发起）；
+      部分漏判不整片失败（行级失败契约），评审成功（含零产出）为 None；
     - `ok=False` 时 `error` 记最后一次 produce 异常（含异常类型名），
       hits/new_words 清空（半截产出不可信）；
     - `elapsed_ms` 覆盖该片全部尝试（含重试）。
@@ -228,39 +238,98 @@ class _OpenJob:
     live_lock: threading.Lock = field(default_factory=threading.Lock)
 
 
-def _judge_references(run_settings: Settings, tt: str) -> dict[tuple, dict]:
-    """按最终标签和挂载点取参考分，旧审计按最终标签名回退。"""
+def _load_audit(audit_dir, tt: str) -> dict | None:
+    """run 审计目录的 `<tt>.json` → dict（目录未给/文件缺失/损坏/非 dict
+    → None——读侧容错，调用方按「无 judge 载荷」语义处理）。"""
+    if audit_dir is None:
+        return None
     try:
-        audit = json.loads((Path(run_settings.mtg_report_dir) / f"{tt}.json")
-                           .read_text(encoding="utf-8"))
+        audit = json.loads(
+            (Path(audit_dir) / f"{tt}.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return {}
+        return None
+    return audit if isinstance(audit, dict) else None
+
+
+def _verdict_projection(verdict: dict) -> dict:
+    """audit verdicts 行 → judge_reference 投影（键族保留：数值三维 +
+    value_scores/tag_kind 富键 + reason/quote，报告对照展示消费）。"""
+    return {
+        "relevance": verdict.get("relevance"),
+        "semantics": verdict.get("semantics"),
+        "value": verdict.get("value"),
+        **({"value_scores": verdict["value_scores"]}
+           if isinstance(verdict.get("value_scores"), dict) else {}),
+        **({"tag_kind": verdict["tag_kind"]} if verdict.get("tag_kind") else {}),
+        "reason": verdict.get("reason") or "",
+        "quote": verdict.get("quote"),
+    }
+
+
+def _judge_alignment(audit: dict | None) -> dict[tuple, tuple]:
+    """audit judge 段 → 名元组 → (candidate_id, judge_reference) 对齐表。
+
+    accepted 行与 produced 行的对齐键仍是 (tag, origin, target_type,
+    target_id) 元组（无 target_id 收敛为 (tag,)——挂载点缺失旧路径）；
+    参考分投影**优先按 candidate_id 从 verdicts 直取**（复判协议 run：
+    accepted 行带 candidate_id），历史审计（无 candidate_id）回落
+    candidate/tag 名匹配——两条路径产出同一投影键族。candidate_id 供
+    _run_movie 给快照行挂上（复判行回填主键），judge_reference 仅报告
+    展示（评审分数以 B 终判为准）。
+    """
     if not isinstance(audit, dict):
         return {}
     verdicts = {row.get("candidate_id") or row["tag"]: row
                 for row in audit.get("verdicts") or []
                 if isinstance(row, dict) and row.get("tag")}
-    references: dict[tuple, dict] = {}
+    aligned: dict[tuple, tuple] = {}
     for row in audit.get("accepted") or []:
         if not isinstance(row, dict) or not row.get("tag"):
             continue
-        verdict = verdicts.get(row.get("candidate_id") or row.get("candidate"))
+        key = ((row["tag"], row.get("origin"), row.get("target_type"),
+                row.get("target_id")) if row.get("target_id") else (row["tag"],))
+        cid = row.get("candidate_id")
+        verdict = verdicts.get(cid) if cid else None
+        if verdict is None:
+            verdict = verdicts.get(row.get("candidate") or cid)
         if verdict is None:
             continue
-        key = (row["tag"], row.get("origin"), row.get("target_type"), row.get("target_id"))
-        if not row.get("target_id"):
-            key = (row["tag"],)
-        references[key] = {
-            "relevance": verdict.get("relevance"),
-            "semantics": verdict.get("semantics"),
-            "value": verdict.get("value"),
-            **({"value_scores": verdict["value_scores"]}
-               if isinstance(verdict.get("value_scores"), dict) else {}),
-            **({"tag_kind": verdict["tag_kind"]} if verdict.get("tag_kind") else {}),
-            "reason": verdict.get("reason") or "",
-            "quote": verdict.get("quote"),
+        aligned.setdefault(key, (str(cid) if cid else None,
+                                 _verdict_projection(verdict)))
+    return aligned
+
+
+def _review_row(verdicts: dict[str, dict], errors: dict[str, str],
+                candidate_id) -> dict:
+    """candidate_id → 行 review（6 键契约，复判 Task 7）。
+
+    命中终判：B 终判各键（relevance/semantics/value/reason）+ pass 由
+    verdict_pass 三轴复算 + evaluated True（value 块原样透传——score/reason/
+    tag_kind/weights/dimensions）。错误/漏判/未进复判清单（无 candidate_id
+    或不在 accepted 子集）：失败行契约沿用 v14——三维投影
+    {score: None, reason: 错误串}、pass None、evaluated False。
+    """
+    verdict = verdicts.get(candidate_id)
+    if verdict is not None:
+        return {
+            "pass": verdict_pass(verdict["relevance"]["score"],
+                                 verdict["semantics"]["score"],
+                                 verdict["value"]["score"]),
+            "relevance": verdict["relevance"],
+            "semantics": verdict["semantics"],
+            "value": verdict["value"],
+            "reason": verdict["reason"],
+            "evaluated": True,
         }
-    return references
+    reason = errors.get(candidate_id) or "该条未进入复判评审清单"
+    return {
+        "pass": None,
+        "relevance": {"score": None, "reason": reason},
+        "semantics": {"score": None, "reason": reason},
+        "value": {"score": None, "reason": reason},
+        "reason": reason,
+        "evaluated": False,
+    }
 
 
 def _now_iso() -> str:
@@ -718,11 +787,12 @@ class OpenEvalService:
         库，未来 producer 改用会话会以 AttributeError 显式失败，不静默
         漂移；run 级 settings 副本随片传入，模态与审计目录在起跑定格）。
         produce 失败清空产出（半截产出不可信）。成功后产出二分：
-        tag_id 非空 = 命中行，否则新词
-        行；两路行合拼成评审清单（id 按位置合成，open_review 侧再按批次
-        位置重编）——评审异常 → review_error 记录、行保留 review=None、
-        产出不作废（spec §6 契约）。内容从起跑快照根加载（job.dataset_root）
-        ——运行中切 override 不影响本 run。
+        tag_id 非空 = 命中行，否则新词行；行经 audit accepted 元组对齐挂
+        candidate_id（复判行回填主键）——评审输入从 audit judge_payload
+        的 accepted 子集重建（_review_produced）。评审异常/整片失败 →
+        review_error 记录、行保留 review=None、产出不作废（spec §6 契约）。
+        内容从起跑快照根加载（job.dataset_root）——运行中切 override 不
+        影响本 run。
         """
         started = time.perf_counter()
         title = ""
@@ -752,16 +822,22 @@ class OpenEvalService:
         with self._lock:
             job.live[tt] = result
         if error is None:
-            # 生产 judge 的分数和摘录仅供报告展示，快照另外保存供重评。
-            references = _judge_references(job.run_settings, tt)
+            # 生产 judge 的分数和摘录仅供报告展示，快照另外保存供重评；
+            # accepted 元组对齐出 candidate_id（复判行回填主键）
+            audit = _load_audit(job.run_settings.mtg_report_dir, tt)
+            aligned = _judge_alignment(audit)
             library = job.context.library
             snapshot = []
             for tag in produced:
                 definition = library.tag(tag.tag_id) if tag.tag_id else None
                 effective_dir_id = tag.dir_id or (definition.dir_id if definition else None)
                 directory = library.directory(effective_dir_id) if effective_dir_id else None
+                full_key = (tag.tag_name, tag.origin, tag.target_type, tag.target_id)
+                hit = aligned.get(full_key) or aligned.get((tag.tag_name,))
+                candidate_id, reference = hit if hit is not None else (None, None)
                 snapshot.append({
                     "tag_id": tag.tag_id, "name": tag.tag_name,
+                    "candidate_id": candidate_id,
                     "desc": (definition.description if definition
                              else tag.candidate_description),
                     "level": tag.level,
@@ -772,9 +848,7 @@ class OpenEvalService:
                     "dir_description": (directory.description if directory else None),
                     "target_type": tag.target_type,
                     "scene_ids": [ev.scene_id for ev in (tag.evidence or [])],
-                    "judge_reference": references.get(
-                        (tag.tag_name, tag.origin, tag.target_type, tag.target_id),
-                        references.get((tag.tag_name,))),
+                    "judge_reference": reference,
                 })
             try:
                 self._save_snapshot(job.run_id, tt, snapshot, content)
@@ -783,7 +857,8 @@ class OpenEvalService:
             # 发布待评产出，整片评审完成后更新报告。
             self._review_produced(tt, snapshot, content, job.run_id,
                                   result=result, publish=lambda: self._publish_live(job),
-                                  modalities=job.meta["modalities"])
+                                  modalities=job.meta["modalities"],
+                                  audit=audit)
         with self._lock:
             result.elapsed_ms = int((time.perf_counter() - started) * 1000)
         return result
@@ -813,70 +888,88 @@ class OpenEvalService:
     def _review_produced(self, tt: str, snapshot: list[dict], content: ContentJSON,
                          run_id: str, *, result: OpenMovieResult, publish=None,
                          modalities=("script", "dialogue"),
-                         trace_dir: Path | None = None) -> None:
-        """按产出划分命中和新词，整片盲评后原子回填结果。
+                         trace_dir: Path | None = None,
+                         audit: dict | None = None) -> None:
+        """复判评审（复判 Task 7）：B 输入从 audit judge_payload 重建，
+        终判按 candidate_id 回填行。
+
+        B 的 entries = audit/<tt>.json `judge_payload` 中 **accepted 行的
+        candidate_id 子集**（8 键统一条目表，与生产 judge 同构请求——
+        review_movie_tags 返回 (verdicts, errors) 双 dict，键 = entry id =
+        candidate_id）；行回填 6 键（`_review_row`）：命中终判 → pass 由
+        verdict_pass 三轴复算 + evaluated True；错误/漏判/无 candidate_id →
+        失败行契约。**整片失败契约**（v14 沿用）：一次判决都没有（引擎
+        errors 满）/ audit 缺 judge_payload（旧协议 run——「该 run 早于
+        复判协议，无 judge 载荷，需重新起跑」，不静默落回终态标签）/ 调用
+        异常 → review_error 记录、行 review 保持 None、产出不作废。
 
         trace_dir 给出时原始响应写进该目录（重评审先写暂存目录，避免提前
-        建出终态 run 目录让最后的 rename 撞名）。
+        建出终态 run 目录让最后的 rename 撞名）；audit 为调用方已载入的
+        审计 dict（rereview 复用前置校验的读取，避免重读盘）。
         """
         hits: list[dict] = []
         new_words: list[dict] = []
-        review_rows: list[dict] = []
         owners: list[dict] = []
-        for index, item in enumerate(snapshot):
-            reference = item.get("judge_reference")
+        for item in snapshot:
             if item.get("tag_id") is not None:
                 row = {"tag_id": item["tag_id"], "tag_name": item["name"],
+                       "candidate_id": item.get("candidate_id"),
                        "level": item.get("level"), "desc": item.get("desc"),
-                       "judge_reference": reference, "review": None}
+                       "judge_reference": item.get("judge_reference"),
+                       "review": None}
                 hits.append(row)
             else:
-                row = {"name": item["name"], "desc": item.get("desc"),
-                       "level": item.get("level"),
-                       "judge_reference": reference, "review": None}
+                row = {"name": item["name"],
+                       "candidate_id": item.get("candidate_id"),
+                       "desc": item.get("desc"), "level": item.get("level"),
+                       "judge_reference": item.get("judge_reference"),
+                       "review": None}
                 new_words.append(row)
             row.update({key: item[key] for key in OPEN_MOUNT_FIELDS if key in item})
             row["scene_ids"] = list(item.get("scene_ids") or [])
-            review_rows.append({
-                # 过渡期修补（复判 Task 6）：review_movie_tags 条目契约要求
-                # 8 键行带 id——沿用 legacy t{index} 键族占位；Task 7 改为
-                # audit judge_payload 的 A 放行子集并按 id 行拼接。
-                "id": f"t{index}",
-                "name": item["name"], "desc": item.get("desc"),
-                "level": item.get("level"),
-                "target_type": item.get("target_type"),
-                "dir_name": item.get("dir_name"),
-                "dir_path": item.get("dir_path") or item.get("dir_name"),
-                "dir_description": item.get("dir_description"),
-                "scene_ids": row["scene_ids"],
-            })
             owners.append(row)
         with self._lock:
             result.hits, result.new_words = hits, new_words
         if publish is not None:
             publish()
 
-        reviews = []
-        review_error = None
+        review_error: str | None = None
         review_trace: dict = {}
-        try:
-            if review_rows:
-                reviewed = review_movie_tags(
-                    self._review_client, content, review_rows, modalities=modalities,
+        verdicts: dict[str, dict] = {}
+        errors: dict[str, str] = {}
+        b_entries: list[dict] = []
+        payload = audit.get("judge_payload") if isinstance(audit, dict) else None
+        if owners:
+            if not isinstance(payload, list):
+                # 旧协议 run：B 无从重建——该片显式失败，不静默落回终态标签
+                review_error = "该 run 早于复判协议，无 judge 载荷，需重新起跑"
+            else:
+                accepted_ids = {row.get("candidate_id")
+                                for row in (audit.get("accepted") or [])
+                                if isinstance(row, dict) and row.get("candidate_id")}
+                b_entries = [row for row in payload
+                             if isinstance(row, dict)
+                             and row.get("id") in accepted_ids]
+        if owners and b_entries:
+            try:
+                verdicts, errors = review_movie_tags(
+                    self._review_client, content, b_entries, modalities=modalities,
                     run_id=f"{run_id}:{tt}", request_slot=self._review_slots,
-                    trace=review_trace, value_weights=self.settings.tag_value_weights)
-                fields = ("pass", "relevance", "semantics", "value", "reason",
-                          "evidence_scene_ids", "evaluated", "quote", "confidence")
-                # 失败行（部分漏判）只有 7 旧键——quote/confidence 投影补 null，
-                # 行契约恒 9 键（评审归一 Task 8）。
-                reviews = [{key: row.get(key) for key in fields} for row in reviewed]
-        except Exception as exc:  # noqa: BLE001 —— 评审失败时保留生成产出
-            review_error = f"{type(exc).__name__}: {exc}"
+                    trace=review_trace,
+                    value_weights=self.settings.tag_value_weights)
+            except Exception as exc:  # noqa: BLE001 —— 评审失败时保留生成产出
+                review_error = f"{type(exc).__name__}: {exc}"
+            if review_error is None and not verdicts and errors:
+                # 片级失败契约沿用 v14：一次判决都没有 → 该片评审失败（行
+                # review 保持 None）；部分漏判走行级失败契约（_review_row）
+                review_error = "；".join(dict.fromkeys(errors.values()))
+        if review_error is None:
+            for owner in owners:
+                owner["review"] = _review_row(verdicts, errors,
+                                              owner.get("candidate_id"))
         with self._lock:
-            for owner, review in zip(owners, reviews):
-                owner["review"] = review
             result.review_error = review_error
-        if review_rows:
+        if b_entries or review_error is not None:
             directory = trace_dir if trace_dir is not None else (
                 Path(self.settings.open_eval_output_root) / run_id)
             self._save_review_trace(directory, tt, review_trace, review_error)
@@ -898,7 +991,12 @@ class OpenEvalService:
             logger.exception("无法保存评审原始响应 %s/%s", directory.name, tt)
 
     def rereview(self, run_id: str) -> dict:
-        """使用原 run 的材料和产出快照，另存一份重评报告。"""
+        """使用原 run 的材料和产出快照，另存一份重评报告。
+
+        复判输入从复制进子 run 的 audit/ 重建（同 `_review_produced` 路径，
+        audit/ 复制逻辑不变）；原 run 的 audit 缺 judge_payload（早于复判
+        协议）→ EvalValidationError 显式报错（「缺材料需重跑」先例语义，
+        orchestration 映射 400）——不静默落回终态标签。"""
         root = Path(self.settings.open_eval_output_root).resolve()
         source = (root / run_id).resolve()
         if source.parent != root or source.name != run_id:
@@ -926,6 +1024,17 @@ class OpenEvalService:
                                                 ContentJSON.model_validate(snapshot["content"]))
             except (OSError, ValueError, TypeError, KeyError) as exc:
                 raise EvalValidationError(f"原评测缺少完整材料快照或结果不可读：{run_id}") from exc
+            # 复判协议前置校验（在材料 try 之外——EvalValidationError 不被
+            # 「缺少材料」包装吞掉）：audit 无 judge 载荷的旧 run 无从重建
+            # B 输入，重评只会静默落回终态标签——显式要求重新起跑。
+            audits = {}
+            for tt in snapshots:
+                audit = _load_audit(source / "audit", tt)
+                if not isinstance((audit or {}).get("judge_payload"), list):
+                    raise EvalValidationError(
+                        f"原评测早于复判协议（audit 无 judge 载荷），"
+                        f"需重新起跑而非重评：{run_id}")
+                audits[tt] = audit
 
             started_at = _now_iso()
             with tempfile.TemporaryDirectory(prefix=".rereview-", dir=root) as stage:
@@ -937,7 +1046,7 @@ class OpenEvalService:
                         started = time.perf_counter()
                         self._review_produced(result.tt, labels, content, child_id,
                                               result=result, modalities=modalities,
-                                              trace_dir=staged)
+                                              trace_dir=staged, audit=audits[result.tt])
                         result.elapsed_ms = int((time.perf_counter() - started) * 1000)
 
                 meta.update({
