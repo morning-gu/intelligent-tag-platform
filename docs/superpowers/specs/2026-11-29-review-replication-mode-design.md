@@ -152,6 +152,20 @@ B 行回填：三维 {score,reason} + value 块 + derived pass + evaluated；
 - 在跑 run-20261129-100850-d017（V1 慢速）处置未定；
 - judge 载荷落盘让 audit/<tt>.json 变大（~每候选 200 字节 × 候选数）。
 
+## 评审问答定稿（builder check 四问，2026-11-29；均同样可否决）
+
+1. **rereview 路线**：——【待拍板，推荐 (b)】；
+2. **same_model 比较基准改 B vs A（judge 模型）**：复读语义要求比 judge 模型而非生成主模型——
+   `review_calibre.same_model` 与 banner 文案改「评审与 judge 复用同一模型」。部署事实备案：
+   当前服务器 .env 已把 `TAGPLT_MTG_JUDGE_MODEL` 覆写为 qwen3.8-27b（settings 默认
+   deepseek-v4.1-flash 仅是未部署缺省）——故现状 A=qwen、B 回落=qwen（同模复读，符合
+   预期）；B 换 deepseek 后 A/B 即跨模型；
+3. **legacy 升级缺 judge_reference 行**：保留 `no_judge_reference` 可见第四计数（None≠0
+   纪律）——v15 新 run 按构造恒 0，旧 run 升级后如实非 0，不折进 b_null、不静默出分母；
+4. **命中行口径**：B 判 A 所见候选（替换前的生成名+生成释义）**有意**——复判的「同一份
+   输入」语义即候选级；报告命中行明细同时展示终态库内名与「复判针对候选」说明，
+   `b_pass_rate` 命中子集口径 = 候选级（eval.md 写明）。
+
 ## 留给实现的
 
 - judge 载荷的落盘键形与 accepted 行 join 方式；
