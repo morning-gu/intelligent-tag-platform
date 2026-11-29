@@ -1,9 +1,10 @@
-"""生产 Judge 与开放评测评审共用的判决域/解析/证据核验/批编排引擎。
+"""生产 Judge 与开放评测评审共用的判决域/解析/终判/批编排引擎。
 
-已落：判决域（VERDICT_FLOORS/verdict_pass/VerdictTarget，Task 1）、融合
-解析器（parse_verdicts，Task 2——两套容错家族取并集）、证据核验终判
-（finalize_verdict，Task 3）与批编排引擎（run_verdicts + VerdictPolicy，
-Task 4——两套旧控制循环收敛为一个队列驱动循环）。
+已落：判决域（VERDICT_FLOORS/verdict_pass/VerdictTarget，评审归一 Task 1）、
+融合解析器（parse_verdicts，评审归一 Task 2——两套容错家族取并集）、value
+聚合终判（finalize_verdict——复判 Task 2 证据核验层退役，只剩 value 聚合
+与派生 reason）与批编排引擎（run_verdicts + VerdictPolicy，评审归一 Task 4
+——两套旧控制循环收敛为一个队列驱动循环）。
 
 分层红线：本模块不得 import fastapi / sqlalchemy；eval 侧 import 本模块属于
 既有先例方向（`open_review.py` import `mtg.prompts` 已开此口）。
@@ -11,7 +12,6 @@ Task 4——两套旧控制循环收敛为一个队列驱动循环）。
 from __future__ import annotations
 
 import json
-import re
 from collections import deque
 from collections.abc import Callable, Mapping
 from contextlib import nullcontext
@@ -258,7 +258,7 @@ def _parse_entry(entry: dict) -> tuple[dict, list[str]]:
     对象双形状 + value 级总结 "reason"，缺省 ""）/ quote（≤60 字，缺省 ""）/
     scenes（缺省 []，畸形值容忍忽略、不再协议错误）/ confidence（夹 [0,1]，
     缺省 None）。v2 协议不再要求 quote/scenes/confidence/pass——出现时容忍
-    忽略（解析值照常携带，过渡期核验层仍消费；Task 2 终判键族退役后自然失
+    忽略（解析值照常携带，终判不再消费——复判 Task 2 核验层退役后自然失
     活）；漏 relevance/semantics 键与分值非法仍是协议错误（judge 严格侧），
     漏可选键给缺省值（评审宽松侧）。
     """
@@ -342,40 +342,15 @@ def parse_verdicts(text: str) -> list[dict]:
 
 
 # ---------------------------------------------------------------------------
-# 证据核验与终判（评审归一 Task 3）：原生产 `_require_quotes`（Task 6 已删其
-# pipeline 副本，judge 经引擎走本实现）与评审 open_review.py 200–241 行后处理
-# （Task 7 收敛）的统一实现——quote 逐字核验 + 场景计数 + 缺释义置 null +
-# value 三方向聚合，产出两侧共用的终判 dict。
+# value 聚合终判（复判 Task 2 瘦身）：原评审归一 Task 3 的证据核验层
+# （quote 逐字核验 + 场景计数压分 + verify_fail 标注 + 缺释义置 null）整体
+# 退役——复判模式下 B 与 judge 同构调用、只复核不放行，分数原样通过，本函数
+# 只做 value 三方向聚合与派生顶层 reason。
 # ---------------------------------------------------------------------------
-
-# quote 核验三件套从 pipeline.py 原样搬移（评审归一 Task 3）；Task 6 已删
-# pipeline 侧副本，judge 侧归一化文本构建改 import 本模块，两侧收敛完成。
-_QUOTE_MIN_CHARS = 8
-_QUOTE_STRIP_RE = re.compile(
-    r"[\s「」『』“”‘’\"'…—·,，。、；;：:！!？?（）()\[\]【】]+")
-
-
-def _normalize_quote(text: str) -> str:
-    return _QUOTE_STRIP_RE.sub("", text or "")
-
-
-def _quote_ok(quote: str | None, haystack: str) -> bool:
-    """quote 与内容有 ≥8 字连续重合即视为有效引用。"""
-    normalized = _normalize_quote(str(quote or ""))
-    if len(normalized) < _QUOTE_MIN_CHARS:
-        return False
-    for start in range(len(normalized) - _QUOTE_MIN_CHARS + 1):
-        if normalized[start:start + _QUOTE_MIN_CHARS] in haystack:
-            return True
-    return False
 
 
 def _summarize_value_reasons(dims: dict[str, dict]) -> str:
-    """将三个价值方向的得分与理由汇总为单句可读文案。
-
-    从 open_review.py 原样搬移（评审归一 Task 3）——与 open_review 副本暂时
-    并存，Task 7 删 open_review 侧副本，届时收敛。
-    """
+    """将三个价值方向的得分与理由汇总为单句可读文案（open_review 原款）。"""
     parts = []
     for direction in VALUE_DIRECTIONS:
         entry = dims[direction]
@@ -393,101 +368,53 @@ def _axis_reason(label: str, entry: dict) -> str:
     return f"{label}({score})：{reason}" if reason else f"{label}({score})"
 
 
-# 核验失败文案（拍板口径）：quote 失败含「未引用可核对原文」、场景计数失败
-# 含「引用场景不足」；写入 relevance.reason 并同步为顶层派生 reason。
-_QUOTE_FAIL_REASON = "未引用可核对原文，相关性高分缺少逐字依据"
-_SCENES_FAIL_REASON = "有效引用场景不足，无法核验所给相关性高分"
+def finalize_verdict(item: dict, target: VerdictTarget, *,
+                     value_weights: Mapping | None = None) -> dict:
+    """单条判决的 value 聚合终判（复判 Task 2：证据核验层退役）。
 
-# 有效场景计数下限（open_review 同款映射；level 恒为 film/scene，缺省 1 兜底）。
-_SCENE_MIN_COUNTS = {"film": 2, "scene": 1}
+    relevance/semantics 原样通过（{"score","reason"}，null=无法判断 透传，
+    不再有任何核验改写——quote 核验/场景计数/压分/缺释义规则全部退役）；
+    value 三方向按标签种类权重聚合（aggregate_value_score，保留两位），
+    dimensions 归一为 {"score","reason"}（裸整数补空理由——解析层的双形状
+    在此收口）；value 块 reason = item 的 value 级总结 reason，缺省回退三
+    方向拼接；派生顶层 reason = 相关性/语义简要 + value 总结（现款式）。
 
-
-def finalize_verdict(item: dict, target: VerdictTarget, *, haystack: str,
-                     scene_texts: Mapping[str, str],
-                     value_weights: Mapping | None = None,
-                     semantics_null_without_desc: bool = False) -> dict:
-    """单条判决的证据核验与终判（评审归一 Task 3）：生产 judge 与评审共用。
-
-    规则序：① scenes 求有效集（item.scenes ∩ scene_texts 键集，scene 级再
-    ∩ allowed_scenes，排序输出）；② relevance 为 int 且 ≥3 时核验证据——
-    quote 在核验基准文本中 ≥8 字连续重合（film 级 = 归一化全文 haystack，
-    含摘要/人物行；scene 级 = allowed 场景文本，空则退回全文 haystack），
-    且有效场景计数达下限（film≥2 / scene≥1；scene 级 allowed_scenes 为空集
-    时计数免查、quote 核验退回全文 haystack），任一失败 relevance 压 1 并写
-    核验失败说明 + verify_fail（quote 先查、失败即压，优先于 scenes）；
-    ③ semantics 缺释义规则（仅 semantics_null_without_desc 开且 has_desc=
-    False 且分为 int ≥2 时置 {"score": None, "reason": "缺少释义"}；null=
-    无法判断不在此列）；④ value 三方向按标签种类权重聚合（aggregate_value_
-    score，保留两位）；⑤ 派生顶层 reason（压分时 = 核验失败说明；否则各轴
-    「标签(分)：理由」+ value 汇总拼接）。
-
-    返回键：relevance/semantics {"score","reason"}、value {"score","reason",
-    "tag_kind","weights","dimensions"}、quote、scenes（核验后有效集，排序）、
-    confidence、reason（派生顶层理由）、verify_fail（None|"quote"|"scenes"）。
-    入参 haystack/scene_texts 须为调用方归一化后的核验文本（Task 6/7 现口径
-    _normalize_quote(render(...))），本函数不重复归一。
+    返回键族 v2（顶层恰 4 键）：relevance/semantics {"score","reason"}、
+    value {"score","reason","tag_kind","weights","dimensions"}、reason——
+    旧 quote/scenes/confidence/verify_fail 键退役。
     """
     relevance = item["relevance"]
     semantics = item["semantics"]
-    cited = {s for s in item.get("scenes") or [] if s in scene_texts}
-    if target.level == "scene":
-        cited &= target.allowed_scenes
-
-    verify_fail = None
-    verify_reason = ""
-    score = relevance["score"]
-    if isinstance(score, int) and score >= VERDICT_FLOORS["relevance"]:
-        if target.level == "film":
-            # film 级核验基准 = 归一化全文 haystack（render_content 含摘要/人物行），
-            # 与 legacy judge 全文基准一致——从非场景段摘的合法逐字引文不误杀。
-            sources = [haystack]
-        else:
-            sources = [scene_texts[s] for s in sorted(target.allowed_scenes)
-                       if s in scene_texts] or [haystack]
-        if not any(_quote_ok(item.get("quote"), source) for source in sources):
-            verify_fail, verify_reason = "quote", _QUOTE_FAIL_REASON
-        elif not (target.level == "scene" and not target.allowed_scenes):
-            if len(cited) < _SCENE_MIN_COUNTS.get(target.level, 1):
-                verify_fail, verify_reason = "scenes", _SCENES_FAIL_REASON
-    if verify_fail:
-        relevance = {"score": 1, "reason": verify_reason}
-
-    sem_score = semantics["score"]
-    if (semantics_null_without_desc and not target.has_desc
-            and isinstance(sem_score, int) and sem_score >= 2):
-        semantics = {"score": None, "reason": "缺少释义"}
 
     tag_kind = normalize_tag_kind(target.tag_kind)
     dims = item["value"]
-    value_reason = dims.get("reason") or _summarize_value_reasons(dims)
+    normalized = {
+        d: (dict(dims[d]) if isinstance(dims[d], dict)
+            else {"score": dims[d], "reason": ""})
+        for d in VALUE_DIRECTIONS
+    }
+    value_reason = dims.get("reason") or _summarize_value_reasons(normalized)
     value_block = {
         "score": aggregate_value_score(
-            {d: dims[d]["score"] for d in VALUE_DIRECTIONS},
+            {d: normalized[d]["score"] for d in VALUE_DIRECTIONS},
             tag_kind, weights=value_weights),
         "reason": value_reason,
         "tag_kind": tag_kind,
         "weights": weights_dict_for_kind(tag_kind, value_weights),
-        "dimensions": {d: dict(dims[d]) for d in VALUE_DIRECTIONS},
+        "dimensions": normalized,
     }
 
-    if verify_fail:
-        reason = verify_reason
-    else:
-        reason = "；".join([
-            _axis_reason("相关性", relevance),
-            _axis_reason("语义", semantics),
-            value_reason,
-        ])
+    reason = "；".join([
+        _axis_reason("相关性", relevance),
+        _axis_reason("语义", semantics),
+        value_reason,
+    ])
 
     return {
         "relevance": {"score": relevance["score"], "reason": relevance["reason"]},
         "semantics": {"score": semantics["score"], "reason": semantics["reason"]},
         "value": value_block,
-        "quote": item.get("quote") or "",
-        "scenes": sorted(cited),
-        "confidence": item.get("confidence"),
         "reason": reason,
-        "verify_fail": verify_fail,
     }
 
 
@@ -595,10 +522,8 @@ def _match_items(items: list[dict], batch: list[VerdictTarget],
 
 def run_verdicts(client, targets: list[VerdictTarget], *,
                  build_messages: Callable[[list[VerdictTarget], int], list[dict]],
-                 run_id: str, policy: VerdictPolicy, haystack: str,
-                 scene_texts: Mapping[str, str] | None = None,
+                 run_id: str, policy: VerdictPolicy,
                  value_weights: Mapping | None = None,
-                 semantics_null_without_desc: bool = False,
                  match_by_name: bool = False, trace: dict | None = None,
                  usage: dict | None = None, request_slot=None,
                  ) -> tuple[dict[str, dict], dict[str, str]]:
@@ -627,7 +552,6 @@ def run_verdicts(client, targets: list[VerdictTarget], *,
     """
     if not targets:
         return {}, {}
-    scene_texts = scene_texts or {}
     targets_by_key = {target.key: target for target in targets}
     errors: dict[str, str] = {}
     verdicts: dict[str, dict] = {}
@@ -694,9 +618,7 @@ def run_verdicts(client, targets: list[VerdictTarget], *,
         matched = _match_items(items, batch, match_by_name)
         for key, item in matched.items():
             verdicts.setdefault(key, finalize_verdict(
-                item, targets_by_key[key], haystack=haystack,
-                scene_texts=scene_texts, value_weights=value_weights,
-                semantics_null_without_desc=semantics_null_without_desc))
+                item, targets_by_key[key], value_weights=value_weights))
         missing = [target for target in batch if target.key not in matched]
         if not missing:
             continue

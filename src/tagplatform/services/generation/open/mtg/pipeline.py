@@ -262,11 +262,12 @@ def _merged_audit_rows(merged) -> list[dict]:
 def _audit_verdict_rows(verdicts: dict[str, dict], merged) -> list[dict]:
     """verdicts 终判 → 审计扁平行（键族与前端 JudgeVerdictRow / open_report 对齐）。
 
-    终判嵌套形状（finalize_verdict 输出）投影成扁平行：数值键
+    终判嵌套形状（finalize_verdict v2 输出）投影成扁平行：数值键
     relevance/semantics/value/value_scores 保留（`open_report._judge_score_summary`
-    与前端按裸数消费，不破）；新增 relevance_reason/semantics_reason/
-    value_reasons/verify_fail，quote/scenes/confidence/reason/tag_kind 直通。
-    tag 与 candidate_id 按送审候选回填（终判本身不含标识字段）。
+    与前端按裸数消费，不破）；relevance_reason/semantics_reason/value_reasons/
+    reason/tag_kind 直通。复判 Task 2 起 quote/scenes/confidence/verify_fail
+    随证据核验层退役——审计行仍投影这些键但恒空值（历史读侧兼容；Task 5
+    过滤段收窄）。tag 与 candidate_id 按送审候选回填（终判本身不含标识字段）。
     """
     meta = {candidate.candidate_id or normalize_key(candidate.tag): candidate
             for candidate in merged}
@@ -287,11 +288,11 @@ def _audit_verdict_rows(verdicts: dict[str, dict], merged) -> list[dict]:
             "relevance_reason": verdict["relevance"]["reason"],
             "semantics_reason": verdict["semantics"]["reason"],
             "value_reasons": value["reason"],
-            "confidence": verdict["confidence"],
-            "quote": verdict["quote"],
+            "confidence": verdict.get("confidence"),
+            "quote": verdict.get("quote", ""),
             "reason": verdict["reason"],
-            "verify_fail": verdict["verify_fail"],
-            "scenes": verdict["scenes"],
+            "verify_fail": verdict.get("verify_fail"),
+            "scenes": verdict.get("scenes", []),
         })
     return rows
 
@@ -526,7 +527,9 @@ def _assign_tag_dirs(spec: GenerationSpec, contents, library: list,
         if len(tags) >= stage_limits.total_limit or per_stage_count[candidate.scope] >= stage_limit:
             truncated.append((candidate, verdict, evidence))
             continue
-        confidence = verdict["confidence"] if verdict else 0.8
+        # 复判 v2：终判不再携带 confidence（键退役）→ 产出恒 None；
+        # judge 未评（judge 关闭）仍走 0.8 缺省。
+        confidence = verdict.get("confidence") if verdict else 0.8
         # 层级随合并结果落库：film 需≥2 场景支撑（上游已校验），scene 为
         # 个别场景特征；scope 缺失（旧数据/解析失败）按 film 兜底
         level = candidate.scope if candidate.scope in ("film", "scene") else "film"

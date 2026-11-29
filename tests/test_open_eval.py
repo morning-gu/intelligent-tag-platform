@@ -524,18 +524,20 @@ def test_run_completes_writes_all_artifacts(open_setup):
     assert h1["scene_ids"] == ["scene_001"]
     assert h1["judge_reference"] is None
     assert h1["review"]["pass"] is True
-    # Task 8 行契约：quote/confidence 落 raw（评审行字段元组扩两键）
-    assert h1["review"]["quote"] == "两名人物在开场场景中发生"
-    assert h1["review"]["confidence"] == 0.9
+    # 复判 v2：quote/scenes/confidence 键随终判退役 → 行投影恒空值
+    # （open_service 9 键行契约兼容；Task 6 收窄）。
+    assert h1["review"]["quote"] == ""
+    assert h1["review"]["confidence"] is None
     # pass/reason 不再收模型保留意见：pass 由阈值复算、reason 引擎派生
     assert h1["review"]["reason"] == ("相关性(4)：场景有据；语义(3)：名称清晰；"
                                      "内容呈现(3)：有内容看点；内容搜索(3)：支持检索；"
                                      "内容推荐(3)：推荐可用")
-    assert h1["review"]["evidence_scene_ids"] == ["scene_001", "scene_002"]
+    assert h1["review"]["evidence_scene_ids"] == []
     assert h1["review"]["relevance"] == {"score": 4, "reason": "场景有据"}
     hx = next(h for h in row1["hits"] if h["tag_id"] == "tX")
-    assert hx["review"]["pass"] is None
-    assert hx["review"]["semantics"]["score"] is None
+    # 复判 v2：缺释义置 null 规则退役 → desc 缺失行不再 null，阈值复算照过。
+    assert hx["review"]["pass"] is True
+    assert hx["review"]["semantics"]["score"] == 3
     nw = row1["new_words"][0]
     assert set(nw) == {"name", "desc", "level", "scene_ids", "judge_reference", "review",
                        "dir_id", "dir_name", "target_type"}
@@ -651,7 +653,9 @@ def test_review_partial_miss_projects_full_row_contract(open_setup):
     assert set(ok) == {"pass", "relevance", "semantics", "value", "reason",
                        "evidence_scene_ids", "evaluated", "quote", "confidence"}
     assert ok["evaluated"] is True and ok["pass"] is True
-    assert ok["quote"] == "两名人物在开场场景中发生" and ok["confidence"] == 0.9
+    # 复判 v2：quote/scenes/confidence 随终判退役 → 成功行投影也恒空值
+    # （键族保留、漏判失败行与成功行同形）。
+    assert ok["quote"] == "" and ok["confidence"] is None
     # 漏判失败行（tX 交集外词 → key t1）：仍 9 键，quote/confidence 补 null
     missed = row1["hits"][1]["review"]
     assert set(missed) == {"pass", "relevance", "semantics", "value", "reason",
@@ -789,7 +793,9 @@ def test_library_without_gt_overlap_proceeds(open_setup):
                         .read_text(encoding="utf-8"))
     assert report["sample_accounting"] == {
         "total": 2, "ok": 2, "failed": 0, "review_failed": 0}
-    assert report["summary"]["hit_pass"] == None
+    # 复判 v2：缺释义置 null 规则退役 → desc 缺失行照常判定（v14 时 hit_pass
+    # 为 None：semantics 被 null 出分母）。
+    assert report["summary"]["hit_pass"] == pytest.approx(1.0)
 
 
 # ---------------------------------------------------------------- 生命周期
@@ -877,7 +883,7 @@ def test_rereview_reuses_snapshot_without_produce(open_setup):
 
 def test_rereview_rows_carry_fused_contract(open_setup):
     """rereview 行同融合契约（Task 8）：评审走融合协议——行恒带 9 键、
-    quote/confidence 落 raw、pass 为阈值复算值；不重跑生成。"""
+    pass 为阈值复算值（复判 v2：quote/confidence 投影恒空值）；不重跑生成。"""
     svc, fake = open_setup()
     svc._review_client = _ReviewOkStub()
     run_id = svc.start("emotion", {"mode": "all"}, wait=True)
@@ -895,11 +901,12 @@ def test_rereview_rows_carry_fused_contract(open_setup):
                            "evidence_scene_ids", "evaluated", "quote", "confidence"}
     assert review["pass"] is True  # 阈值复算（rel 4 / sem 3 / val 3.0 全过线）
     assert review["evaluated"] is True
-    assert review["quote"] == "两名人物在开场场景中发生"
-    assert review["confidence"] == 0.9
-    # 新词行同契约：9 键齐、quote/confidence 落 raw
+    # 复判 v2：quote/confidence 键随终判退役 → 投影恒空值。
+    assert review["quote"] == ""
+    assert review["confidence"] is None
+    # 新词行同契约：9 键齐、quote/confidence 投影恒空值
     nw = row1["new_words"][0]
-    assert nw["review"]["pass"] is True and nw["review"]["confidence"] == 0.9
+    assert nw["review"]["pass"] is True and nw["review"]["confidence"] is None
 
 
 def test_rereview_preserves_zero_output_and_original_produce_failure(open_setup):

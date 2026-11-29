@@ -1,10 +1,12 @@
 """开放评测整片盲评（统一判决引擎封装）：行契约、批编排口径与客户端契约。
 
-评审侧是 `mtg.verdicts.run_verdicts` 的第二消费者（Task 7）：解析/证据核验/
-value 聚合/批编排全部由引擎承载，这里钉的是 open_review 的包装与行回填——
-引擎行为本身已在 test_mtg_verdicts.py 钉死。行契约：成功行 = 终判各键 +
-`evidence_scene_ids`（= scenes）+ `pass`（verdict_pass 复算）+ `evaluated`；
-失败行 = 三维 {score: None, reason: 错误串}、pass None、evaluated False。
+评审侧是 `mtg.verdicts.run_verdicts` 的第二消费者（Task 7）：解析/value 聚合
+终判/批编排全部由引擎承载（复判 Task 2 起证据核验层退役），这里钉的是
+open_review 的包装与行回填——引擎行为本身已在 test_mtg_verdicts.py 钉死。
+行契约（过渡期）：成功行 = 终判各键（quote/scenes/confidence 随终判退役 →
+回填投影恒空值）+ `evidence_scene_ids`（恒 []）+ `pass`（verdict_pass 复算）
++ `evaluated`；失败行 = 三维 {score: None, reason: 错误串}、pass None、
+evaluated False。Task 6 复判重写后行契约收窄为 5 键 + derived pass。
 """
 from __future__ import annotations
 
@@ -191,10 +193,12 @@ def test_normal_pass_recomputed_and_fail():
     assert result is rows
     assert result[0]["pass"] is True
     assert result[0]["relevance"] == {"score": 4, "reason": "台词有据"}
-    assert result[0]["quote"] == QUOTE
-    assert result[0]["confidence"] == 0.85
-    assert result[0]["scenes"] == ["scene_001", "scene_002"]
-    assert result[0]["evidence_scene_ids"] == ["scene_001", "scene_002"]
+    # 复判 v2：quote/scenes/confidence 键随终判退役 → 行回填投影恒空值
+    # （open_service 9 键行契约兼容；Task 6 重写后收窄）。
+    assert result[0]["quote"] == ""
+    assert result[0]["confidence"] is None
+    assert result[0]["scenes"] == []
+    assert result[0]["evidence_scene_ids"] == []
     assert result[1]["pass"] is False
     assert result[1]["relevance"]["score"] == 2
 
@@ -280,20 +284,21 @@ def test_legacy_scalar_value_is_protocol_error_and_retries_whole_batch():
     assert out[0]["value"]["score"] == 3.0
 
 
-def test_legacy_extra_fields_ignored_but_missing_scenes_presses():
-    """旧协议遗留字段（pass/总评/evidence_scene_ids）被解析器忽略：不判漏，
-    但 scenes 未按协议上报 → 场景计数核验失败压 1。"""
+def test_legacy_extra_fields_ignored_and_missing_scenes_no_press():
+    """旧协议遗留字段（pass/总评/evidence_scene_ids）被解析器忽略：不判漏；
+    复判 v2 无核验路径——漏报 scenes 不再触发场景计数压分，高分原样通过。"""
     legacy = {key: val for key, val in _v().items() if key != "scenes"}
     legacy.update({"pass": True, "reason": "模拟总评",
                    "evidence_scene_ids": ["scene_001", "scene_002"]})
     client = StubClient(by_name={"逃离安排": legacy})
     result = review_movie_tags(client, _content(), _rows(1), run_id="r1:m1")
     assert result[0]["evaluated"] is True
-    assert result[0]["relevance"]["score"] == 1
-    assert "引用场景不足" in result[0]["relevance"]["reason"]
+    assert result[0]["relevance"]["score"] == 4
 
 
-def test_missing_desc_keeps_low_semantics_defect_but_nulls_high_score():
+def test_missing_desc_rule_retired_semantics_passthrough():
+    """缺释义置 null 规则退役（复判 v2）：has_desc 不再消费——desc 缺失时
+    低分照旧落分、高分不再被置 null。"""
     rows = [
         {"id": "t0", "name": "不合目录词", "desc": None, "level": "film", "scene_ids": []},
         {"id": "t1", "name": "清晰词", "desc": "", "level": "film", "scene_ids": []},
@@ -301,53 +306,54 @@ def test_missing_desc_keeps_low_semantics_defect_but_nulls_high_score():
     client = StubClient(by_name={"不合目录词": _v(s=1), "清晰词": _v(s=3)})
     out = review_movie_tags(client, _content(), rows, run_id="r1:m1")
     assert out[0]["semantics"]["score"] == 1
-    assert out[1]["semantics"] == {"score": None, "reason": "缺少释义"}
+    assert out[1]["semantics"]["score"] == 3
 
 
-def test_whitespace_only_desc_counts_as_missing_desc():
-    """终审修复：legacy .strip() 语义——desc 仅空白 = 无释义（缺释义路径，
-    open_review 恒传 semantics_null_without_desc=True），semantics 高分置 null
-    而非因非空字符串被当作「有释义」放行。"""
+def test_whitespace_only_desc_no_longer_nulls_semantics():
+    """终审修复口径（desc 仅空白 = 无释义）随缺释义规则一并退役：不再置 null，
+    分数原样通过。"""
     row = {"id": "t0", "name": "空白释义", "desc": "   ", "level": "film",
            "scene_ids": []}
     result = review_movie_tags(StubClient(by_name={"空白释义": _v(s=3)}),
                                _content(), [row], run_id="r1:m1")[0]
     assert result["evaluated"] is True
-    assert result["semantics"] == {"score": None, "reason": "缺少释义"}
+    assert result["semantics"] == {"score": 3, "reason": "名称清晰"}
 
 
-# ---- 证据核验（引擎复算在行上的投影）----
+# ---- 证据核验退役（复判 v2）：高分不再因 quote/场景计数压分 ----
 
 
-def test_film_single_valid_scene_presses_relevance_to_one():
+def test_film_single_valid_scene_no_press_and_evidence_falls_back():
+    """film 级只报一个有效场景：不再压分（relevance 4 原样）；终判 scenes 键
+    退役 → evidence_scene_ids 恒空（消费侧 belt 走 candidate 场景，Task 5 钉）。"""
     client = StubClient(default=_v(scenes=["scene_001", "scene_001", "invented"]))
     result = review_movie_tags(client, _content(), _rows(1), run_id="r1:m1")[0]
     assert result["evaluated"] is True
-    assert result["relevance"]["score"] == 1
-    assert "引用场景不足" in result["relevance"]["reason"]
-    assert result["scenes"] == ["scene_001"]
-    assert result["evidence_scene_ids"] == ["scene_001"]
-    assert result["pass"] is False
+    assert result["relevance"]["score"] == 4
+    assert result["evidence_scene_ids"] == []
+    assert result["pass"] is True
 
 
-def test_quote_not_in_material_presses_relevance_to_one():
+def test_quote_not_in_material_no_press():
+    """quote 核不中原文不再压分（无核验路径），派生 reason 保持轴拼接款式。"""
     client = StubClient(default=_v(quote="完全不存在于材料里的逐字摘录"))
     result = review_movie_tags(client, _content(), _rows(1), run_id="r1:m1")[0]
-    assert result["relevance"]["score"] == 1
-    assert "未引用" in result["relevance"]["reason"]
-    assert result["reason"] == result["relevance"]["reason"]
-    assert result["pass"] is False
+    assert result["relevance"]["score"] == 4
+    assert result["reason"].startswith("相关性(4)：台词有据")
+    assert result["pass"] is True
 
 
-def test_scene_evidence_outside_target_scene_ids_presses_relevance():
+def test_scene_evidence_outside_target_scene_ids_no_press():
+    """scene 级引用不在来源场景内：不再压分（证据回落在消费侧，不在终判）。"""
     client = StubClient(default=_v(scenes=["scene_002"]))
     result = review_movie_tags(client, _content(), [_rows()[1]], run_id="r1:m1")[0]
-    assert result["relevance"]["score"] == 1
+    assert result["relevance"]["score"] == 4
     assert result["evidence_scene_ids"] == []
-    assert result["pass"] is False
+    assert result["pass"] is True
 
 
-def test_scene_level_empty_scene_ids_falls_back_to_haystack_no_count_check():
+def test_scene_level_empty_scene_ids_scores_passthrough():
+    """scene 级 allowed_scenes 空集：分数原样通过（haystack 退回口径随核验退役）。"""
     row = {"id": "t0", "name": "无来源场景", "desc": "通用释义", "level": "scene",
            "scene_ids": []}
     client = StubClient(default=_v())
@@ -357,7 +363,7 @@ def test_scene_level_empty_scene_ids_falls_back_to_haystack_no_count_check():
     assert result["pass"] is True
 
 
-def test_low_or_null_relevance_skips_verification():
+def test_low_relevance_stays_low_without_verification():
     result = review_movie_tags(StubClient(default=_v(r=2, quote="完全不存在")),
                                _content(), _rows(1), run_id="r1:m1")[0]
     assert result["relevance"]["score"] == 2
@@ -568,8 +574,9 @@ def test_mock_client_review_path_produces_evaluated_rows():
     assert all(row["evaluated"] for row in result)
     assert result[0]["pass"] is True
     assert result[0]["relevance"]["score"] == 4
-    assert result[0]["quote"]
-    assert result[0]["evidence_scene_ids"] == ["scene_001", "scene_002"]
+    # 复判 v2：quote/scenes 键退役 → 行回填投影恒空值。
+    assert result[0]["quote"] == ""
+    assert result[0]["evidence_scene_ids"] == []
     assert result[1]["pass"] is True
 
 

@@ -154,7 +154,8 @@ def test_open_end_to_end(session, content_fixture, mtg_settings, tmp_path):
     assert len(out) == 1
     assert out[0].tag_name in {"多线叙事", "情感张力", "视听风格"}
     assert all(t.origin == "generated" and t.tag_id is None for t in out)
-    assert all(t.confidence == 0.9 for t in out)
+    # 复判 v2：confidence 键随终判退役 → 产出不再携带（恒 None）。
+    assert all(t.confidence is None for t in out)
     assert all(t.candidate_type and t.candidate_description for t in out)
     assert all(t.evidence for t in out)
     scene_ids = {s.scene_id for s in content_fixture.content.scenes}
@@ -233,21 +234,23 @@ def test_open_judge_value_floor(session, content_fixture, mtg_settings):
     assert len(kept) == 1
 
 
-def test_open_judge_low_confidence_not_dropped(session, content_fixture, mtg_settings):
-    """judge 只按三维分/摘录/目录契合过滤，低 confidence 不再触发淘汰。"""
+def test_open_judge_confidence_retired_never_drops(session, content_fixture,
+                                                   mtg_settings):
+    """复判 v2：置信度退役——判决响应携带的 confidence（解析容忍）不再透传
+    到产出（恒 None），低/高值都不再触发淘汰。"""
     spec = _build_spec(session, content_fixture, run_id="r3")
     low = OpenTagProducer().produce(
         spec, session, MOCK_LLM, MOCK_EMBEDDER,
         judge_client=_JudgeClient(confidence=0.2))
     assert len(low) == 1
-    assert {t.confidence for t in low} == {0.2}
+    assert {t.confidence for t in low} == {None}
 
     kept = OpenTagProducer().produce(
         _build_spec(session, content_fixture, run_id="r3b"),
         session, MOCK_LLM, MOCK_EMBEDDER,
         judge_client=_JudgeClient(confidence=0.6))
     assert len(kept) == 1
-    assert {t.confidence for t in kept} == {0.6}
+    assert {t.confidence for t in kept} == {None}
 
 
 def test_open_missing_verdict_dropped(session, content_fixture, mtg_settings):
@@ -440,14 +443,15 @@ def test_open_two_rounds_use_isolated_scenes_and_share_final_budget(
 # ---- 队列治理：judge 引用原文 + value 排序 ----
 
 
-def test_open_judge_without_quote_downgraded(session, content_fixture,
-                                             mtg_settings):
-    """judge 给高 relevance 分但引用不到原文 → 降档到 1（淘汰）。"""
+def test_open_judge_without_quote_no_longer_downgraded(session, content_fixture,
+                                                       mtg_settings):
+    """复判 v2 无核验路径：高 relevance 分引用不到原文不再压分——证据回落
+    生成侧场景（belt），候选照常产出（Task 5 过滤段钉 belt 闸）。"""
     spec = _build_spec(session, content_fixture, run_id="rq1")
     out = OpenTagProducer().produce(
         spec, session, MOCK_LLM, MOCK_EMBEDDER,
         judge_client=_JudgeClient(quote="这句原文根本不在影片内容里"))
-    assert out == []
+    assert len(out) == 1
 
 
 def test_open_value_orders_queue(session, content_fixture, mtg_settings):
@@ -633,22 +637,27 @@ def test_mock_pipeline_audit_verdict_rows_are_flat_projection(
     assert isinstance(row["semantics"], int) and row["semantics"] == 3
     assert isinstance(row["value"], float) and row["value"] >= 2.0
     assert set(row["value_scores"]) == {"presentation", "search", "recommendation"}
-    # 新增键：逐维理由、价值理由、派生理由、核验标注与证据直通
+    # 新增键：逐维理由、价值理由、派生理由
     assert row["relevance_reason"] == "模拟内容评分"
     assert row["semantics_reason"] == "模拟语义评分"
     assert "内容呈现" in row["value_reasons"]
-    assert row["verify_fail"] is None
-    assert row["confidence"] == 0.9
-    assert row["quote"] and row["reason"] and row["scenes"]
+    assert row["reason"]
     assert row["tag_kind"] in {"content", "scene", "character"}
     assert isinstance(row["candidate_id"], str)
+    # 复判 v2：核验键族退役——审计行仍投影 quote/scenes/confidence/verify_fail
+    # 但恒空值（历史读侧兼容；Task 5 过滤段收窄）。
+    assert row["verify_fail"] is None
+    assert row["confidence"] is None
+    assert row["quote"] == "" and row["scenes"] == []
 
 
 # ---- 小节 4 过滤段直测（构造终判 dict，钉淘汰原因映射）----
 
 
 def _final_verdict(**overrides):
-    """finalize_verdict 终判形状的最小构造（过滤段只读这些键）。"""
+    """旧 v14 终判形状的最小构造——过滤段 verify_fail 分支的过渡期直测；
+    复判 v2 终判不再携带这些键，本 fixture 仅喂活现存分支（Task 5 随分支
+    一并退役）。"""
     verdict = {
         "relevance": {"score": 4, "reason": "内容强相关"},
         "semantics": {"score": 3, "reason": "语义清楚"},

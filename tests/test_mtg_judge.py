@@ -1,11 +1,11 @@
 """judge 评分协议：统一三维标准、三方向加权、重试兜底（评审归一 Task 6 接引擎）。
 
 契约：
-- 判决解析/证据核验/批编排全部由 `mtg.verdicts` 引擎承载（parse_verdicts /
-  finalize_verdict / run_verdicts），本模块只测 judge 侧的投影与编排参数；
+- 判决解析/value 聚合终判/批编排全部由 `mtg.verdicts` 引擎承载（parse_verdicts
+  / finalize_verdict / run_verdicts），本模块只测 judge 侧的投影与编排参数；
 - 返回值按候选键（candidate_id 或归一化标签名）键控，值为 finalize_verdict
-  终判（relevance/semantics {"score","reason"}、value 聚合块、quote、scenes、
-  confidence、reason、verify_fail）；
+  v2 终判（relevance/semantics {"score","reason"}、value 聚合块、reason——
+  复判 Task 2 起 quote/scenes/confidence/verify_fail 随证据核验层退役）；
 - judge 策略：20 条一批、漏判带共享重试提示补试一轮后落 errors（不整批盲
   重试——与 legacy 的有意分歧）、名称兜底开；
 - 零判决抛 JudgeError（任务应置 failed），部分漏判不抛错（上层过滤段淘汰）；
@@ -99,10 +99,8 @@ def test_judge_candidates_returns_finalized_nested_verdicts(content_fixture):
     assert verdict["value"]["tag_kind"] == "content"
     assert set(verdict["value"]["dimensions"]) == {"presentation", "search",
                                                    "recommendation"}
-    assert verdict["quote"] == "在仓库中发生激烈争执"
-    assert verdict["scenes"] == ["scene_001"]
-    assert verdict["confidence"] == 0.85
-    assert verdict["verify_fail"] is None
+    # 复判 v2 返回键族：恰 4 顶层键——quote/scenes/confidence/verify_fail 退役。
+    assert set(verdict) == {"relevance", "semantics", "value", "reason"}
     assert "相关性(4)" in verdict["reason"] and "语义(3)" in verdict["reason"]
 
 
