@@ -1,6 +1,9 @@
 // 单片生产审计与逐次模型响应，展开报告面板时取数。judge trace 双形状
 // （评审归一 Task 10）：新键族 = 统一引擎 batches/errors dict/salvaged，
 // legacy = 旧 run 的 raw/errors 列表——按键存在性分流渲染，缺键「暂无」。
+// verdict 行的 quote/scenes/verify_fail/confidence 随证据核验层退役（复判
+// Task 2 起）——展示对这四键缺失容忍（quote 键存在才渲染），trace 键族
+// 不变。
 import { Alert, Descriptions, Space, Spin, Table, Tag, Typography } from 'antd'
 import type { TableProps } from 'antd'
 import { useEffect, useState } from 'react'
@@ -273,7 +276,10 @@ export default function OpenEvalMovieAudit({ runId, tt }: { runId: string; tt: s
                   <Descriptions size="small" column={1} bordered
                     items={[
                       { key: 'reason', label: 'judge 理由', children: row.reason || NA },
-                      { key: 'quote', label: '原文摘录', children: row.quote || NA },
+                      // quote/scenes/verify_fail/confidence 随证据核验层退役
+                      // （复判 Task 2 起）：新审计不落或恒空值——键存在才渲染
+                      // （旧 run 审计有摘录照常显示）。
+                      ...(row.quote ? [{ key: 'quote', label: '原文摘录', children: row.quote }] : []),
                       ...(row.valueBreakdown ? [{ key: 'value', label: '价值明细', children: row.valueBreakdown }] : []),
                       ...(showLegacyDirFit && row.checks ? [{ key: 'dirs', label: '目录判决', children: row.checks }] : []),
                     ]} />

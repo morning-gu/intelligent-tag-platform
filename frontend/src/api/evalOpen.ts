@@ -69,10 +69,21 @@ export interface DimensionScore {
   dimensions?: Record<'presentation' | 'search' | 'recommendation', ValueDirectionScore>
 }
 
-/** 标签评审结果。pass 语义随 calibre.review_config.pass_mode：threshold
- * = 程序按三维分阈值复算（评审归一，模型只出分不出保留意见）；model =
- * 旧协议模型直出。行契约恒 9 键——quote/confidence 为评审归一（Task 8）
- * 新增，部分漏判失败行与旧 run 缺键 → undefined。 */
+/** 行级一致率标签（B 复算 pass 三态映射，与 open_report._agreement 同键族，
+ * 报告侧按行回填）：both_pass = A 过 B 过；a_pass_b_fail = A 过 B 否
+ * （分歧）；b_null = B 复算无法判定（轴 null）。注意行级标签 ≠ 一致性桶
+ * 成员——缺 judge_reference 且 B pass 的行 agreement 也是 both_pass 但计入
+ * no_judge_reference 桶：文案不得把行级 agreement 行数当 denominator
+ * （四计数以 summary.consistency 为准，勿自行数行）。 */
+export type AgreementLabel = 'both_pass' | 'a_pass_b_fail' | 'b_null'
+
+/** 标签评审结果（复判 6 键行契约，复判 Task 9）：B 终判各键
+ * （relevance/semantics/value 为 {"score","reason"}，value 富键直透）+
+ * reason 终判理由 + pass 由 verdict_pass 三轴复算 + evaluated。pass 语义
+ * 随 calibre.review_config.pass_mode：agreement = 复判模式（B 与 judge
+ * 同构调用，行级一致率标签见 AgreementLabel）；evidence_scene_ids/quote/
+ * confidence 为 legacy 键（v14 旧行携带，v15 复判行恒无）——读侧按键
+ * 存在性容错（键存在才渲染），类型保留可选仅为旧 run 夹具可表达。 */
 export interface TagReview {
   pass: boolean | null
   relevance: DimensionScore
@@ -80,7 +91,7 @@ export interface TagReview {
   value: DimensionScore
   reason: string
   evaluated: boolean
-  evidence_scene_ids: string[]
+  evidence_scene_ids?: string[]
   quote?: string | null
   confidence?: number | null
 }
@@ -112,6 +123,11 @@ export interface OpenHitRow extends OpenLabelMount {
   scene_ids?: string[]
   judge_reference: JudgeReference | null
   review: TagReview | null
+  /** 复判行级键（复判 Task 9）：candidate_id = 复判行回填主键（audit 无
+   * candidate_id 或对齐失败时 null）；agreement = 行级一致率标签（B 复算
+   * pass 三态，B 漏判或评审失败 → null）。旧 schema v4 报告行缺这两键。 */
+  candidate_id?: string | null
+  agreement?: AgreementLabel | null
 }
 
 /** 新词行（tag_id 为空的产出）；desc 为生成侧通用释义。 */
@@ -122,6 +138,8 @@ export interface OpenNewWordRow extends OpenLabelMount {
   scene_ids?: string[]
   judge_reference: JudgeReference | null
   review: TagReview | null
+  candidate_id?: string | null
+  agreement?: AgreementLabel | null
 }
 
 /** 单维汇总（与后端 tag_quality.DimensionMetrics 一致）。 */
@@ -227,20 +245,26 @@ export interface OpenEvalReport {
     pass_rate: number | null
     new_pass: number | null
     hit_pass: number | null
+    /** pass_rate 的复判口径别名（A 放行子集上 B 复判通过率，分母只计
+     * B pass 非 None 的行——与 pass_rate 同值并存，复判 Task 8）。 */
+    b_pass_rate_on_a_passed: number | null
     review_missing: number
     metrics: QualityMetrics | null
-    /** 行级 judge↔评审一致性对照（评审归一 Task 9，schema v4 新增；
-     * 旧 run 缺键 → undefined）。denominator = 复算可判且 judge 参考三维
-     * 齐的行数，review_rejected = 其中评审否决（judge 参考按构造全放行，
-     * 评审否决即分歧）；disagreement_rate 分母 0 → null（None≠0）；
-     * review_undetermined = 复算 None（轴 null）行数；no_judge_reference =
-     * 复算可判但缺 judge 参考或其三维不齐的行数。axis_delta 逐维取两侧都
-     * 有该维分数的行（value 用 judge_reference["value"] vs value.score）。 */
+    /** 行级 judge↔评审一致性对照（复判 Task 8 schema v5，A 放行基准 ×
+     * B 复判；旧 run 缺键 → undefined，v4 报告读侧惰性升级后键族恒 v2）。
+     * 四计数互斥且合计 = evaluated True 行数：denominator = B 复算可判且
+     * judge_reference 三维数值齐的行数（A 判决对 v15 新 run 按构造恒在），
+     * 其中 B pass True 计 both_pass、False 计 a_pass_b_fail（分歧）；
+     * b_null = B 复算 None（轴 null）行数；no_judge_reference = B 可判但
+     * 缺 judge_reference 或三维不齐的行数。disagreement_rate = a_pass_b_fail
+     * / denominator（0 分母 → null，None≠0）。axis_delta 逐维取两侧都有
+     * 该维分数的行（value 用 judge_reference["value"] vs value.score）。 */
     consistency?: {
       denominator: number
-      review_rejected: number
+      both_pass: number
+      a_pass_b_fail: number
       disagreement_rate: number | null
-      review_undetermined: number
+      b_null: number
       no_judge_reference: number
       axis_delta?: Partial<Record<'relevance' | 'semantics' | 'value', {
         mean_abs: number | null
@@ -272,7 +296,9 @@ export interface OpenEvalReport {
       reasoning_effort?: string | null
       max_tokens?: number | null
       max_concurrent_requests?: number
-      pass_mode?: 'model' | 'threshold'
+      /** agreement = 复判模式（B 与 judge 同构调用，复判 Task 6 起现行）；
+       * threshold/model = 旧协议 run 的历史口径。 */
+      pass_mode?: 'model' | 'threshold' | 'agreement'
     }
     library_version: string | null
     dataset_id: string | null
@@ -286,9 +312,10 @@ export interface OpenEvalReport {
 
 /** 生产 judge 的一条判决（审计 verdicts 扁平行，键与 parse_verdicts 一致，
  * 由 pipeline._audit_verdict_rows 投影）：三维分 0-4（value 为三方向加权
- * 小数）或 null；relevance_reason/semantics_reason/value_reasons/
- * verify_fail 为评审归一（mtg-v15）扁平投影新增键（终判逐轴理由与核验
- * 失败标记）；dir_fits/in_dir 仅兼容历史审计产物。 */
+ * 小数）或 null；relevance_reason/semantics_reason/value_reasons 为终判
+ * 逐轴理由扁平投影；quote/scenes/verify_fail/confidence 随证据核验层退役
+ * （复判 Task 2 起）——新审计不落或恒空值，旧 run 审计仍可携带，读侧对
+ * 这四键缺失容忍；dir_fits/in_dir 仅兼容历史审计产物。 */
 export interface JudgeVerdictRow {
   tag: string
   candidate_id?: string

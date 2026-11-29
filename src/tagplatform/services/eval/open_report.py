@@ -65,7 +65,7 @@ __all__ = [
 # 评审（B 复判）与 judge 复用同一模型时，一致率读数是复读对照。
 BANNER_SAME_MODEL = ("复判与 judge 复用同一模型，一致率读数为复读对照，"
                      "换独立模型后才有效")
-# 旧协议 run（prompt_version ≠ open-review-v14）：通过率已改阈值复算口径。
+# 旧协议 run（prompt_version ≠ open-review-v15）：通过率已改阈值复算口径。
 BANNER_LEGACY_PROTOCOL = ("旧协议 run：通过率按阈值复算口径重算，"
                           "与原模型保留率不可横比")
 # 小样本警示（失败核算三类分开点名）

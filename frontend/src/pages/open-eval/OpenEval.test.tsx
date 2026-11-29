@@ -226,6 +226,7 @@ const REPORT: OpenEvalReport = {
     pass_rate: 0.75,
     new_pass: 0.8,
     hit_pass: 0.72,
+    b_pass_rate_on_a_passed: 0.75,
     review_missing: 3,
     metrics: {
       total_tags: 110,

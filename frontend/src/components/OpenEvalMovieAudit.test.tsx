@@ -3,8 +3,9 @@
 // 覆盖：整片 0 条产出时仍列出全部候选与淘汰原因（value=null 整批归零的
 // 现场）、保留行标出最终名、目录契合 false 如实呈现、judge 协议异常提示、
 // judge trace 新键族（batches/errors dict/salvaged，评审归一）逐批渲染、
-// legacy trace（raw/errors 列表）照常渲染不崩、评审失败批次原因、取数失败
-// 透出 message、无审计时的兜底文案。
+// legacy trace（raw/errors 列表）照常渲染不崩、复判新审计 verdict 行缺
+// quote/scenes/verify_fail/confidence 键不崩（证据核验层退役）、评审失败
+// 批次原因、取数失败透出 message、无审计时的兜底文案。
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import OpenEvalMovieAudit from './OpenEvalMovieAudit'
@@ -226,6 +227,32 @@ describe('OpenEvalMovieAudit 生产审计面板', () => {
     expect(screen.queryByRole('columnheader', { name: '目录契合' })).not.toBeInTheDocument()
     fireEvent.click(document.querySelectorAll('.ant-table-row-expand-icon')[0])
     expect(await screen.findByText('场景级：内容呈现 4 · 内容搜索 2 · 内容推荐 0')).toBeInTheDocument()
+  })
+
+  it('复判新审计 verdict 行缺 quote/scenes/verify_fail/confidence 键：展开行只给理由，不崩', async () => {
+    mockedFetch.mockResolvedValue(diagnostics({
+      audit: {
+        version: 'mtg-v16-replication',
+        merged: [{ tag: '雨夜追击', stage: 1, candidate_id: 'scene-1' }],
+        verdicts: [{
+          tag: '雨夜追击', candidate_id: 'scene-1',
+          relevance: 4, semantics: 4, value: 2.8, tag_kind: 'scene',
+          value_scores: { presentation: 4, search: 2, recommendation: 0 },
+          relevance_reason: '场景直接可核',
+          semantics_reason: '语义直白',
+          value_reasons: '场景词有检索区分度',
+          reason: '相关性(4)：场景直接可核；语义(4)：语义直白；场景词有检索区分度',
+        }],
+        accepted: [{ tag: '雨夜追击', candidate_id: 'scene-1' }],
+      },
+    }))
+    render(<OpenEvalMovieAudit runId={RUN_ID} tt="tt0067116" />)
+    await screen.findByText('雨夜追击')
+    fireEvent.click(document.querySelectorAll('.ant-table-row-expand-icon')[0])
+    expect(await screen.findByText(/相关性\(4\)：场景直接可核/)).toBeInTheDocument()
+    // 证据核验层退役：无 quote 键 → 原文摘录项不渲染（旧 run 有键才出现）
+    expect(screen.queryByText('原文摘录')).not.toBeInTheDocument()
+    expect(screen.getByText('场景级：内容呈现 4 · 内容搜索 2 · 内容推荐 0')).toBeInTheDocument()
   })
 
   it('取数失败透出后端文案；无审计时给兜底说明', async () => {
