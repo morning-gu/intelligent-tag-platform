@@ -327,9 +327,10 @@ def test_open_prompt_samples_capture_first_call_per_stage_and_batch(client, tmp_
                               "image_url": {"url": f"data:image/png;base64,{image}"}}
                 assert frame_part in messages[0]["content"]
         # judge：统一批编排引擎的调用 run_id 由批次键族构成（<task>:<首键>-<末键>，
-        # 评审归一 Task 6），不再以 ":judge" 结尾——按审核任务标志串识别阶段。
+        # 评审归一 Task 6），不再以 ":judge" 结尾——复判 Task 3 起请求头统一
+        # 为「## 标签质量评估」，按统一 header 标志串识别阶段。
         judge_calls = [call for call in calls
-                       if "## 审核任务" in str(call[1][0]["content"])]
+                       if "## 标签质量评估" in str(call[1][0]["content"])]
         assert len(judge_calls) == len(asset_ids)
         run_id, messages, result = judge_calls[0]
         assert run_id.startswith(tasks[0]["task_id"] + ":")

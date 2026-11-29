@@ -17,8 +17,18 @@ import json
 import pytest
 
 from tagplatform.capabilities.llm.client import LLMResponse
+from tagplatform.capabilities.prompts._evaluation import (
+    UNIFIED_EVALUATION_CRITERIA,
+    VERDICT_OUTPUT_SPEC,
+)
 from tagplatform.capabilities.prompts.mtg import JUDGE_RETRY_HINT
 from tagplatform.services.generation.open.mtg.judge import JudgeError, judge_candidates
+
+
+def _entries_json(text: str) -> list[dict]:
+    """从统一请求里抠出「## 待评估条目」节后的条目表 JSON（复判 Task 3）。"""
+    tail = text.partition("\n\n## 待评估条目\n")[2]
+    return json.loads(tail.split("\n\n")[0])
 
 
 def _dims(scores) -> dict:
@@ -228,8 +238,7 @@ def test_omitted_verdict_retries_only_missing_candidate(content_fixture):
     assert set(verdicts) == {"c1", "c2"}
     assert trace["batches"][0]["missing"] == ["c2"]
     retry = client.messages[1][0]["content"]
-    assert "- 粗粝写实｜" in retry
-    assert "- 冷峻压抑｜" not in retry
+    assert [row["name"] for row in _entries_json(retry)] == ["粗粝写实"]
     assert JUDGE_RETRY_HINT in retry
 
 
@@ -282,42 +291,104 @@ def test_candidate_ids_keep_same_name_verdicts_separate_across_batches(
     }
     assert [record["attempt"] for record in trace["batches"]] == [0, 1, 0]
     retry = client.messages[1][0]["content"]
-    assert "候选 ID c0" in retry and "候选 ID c1" not in retry
+    assert [row["id"] for row in _entries_json(retry)] == ["c0"]
 
 
-# ---- 提示词：目录融入 semantics、带入释义、无 dir_fits ----
+# ---- 提示词：统一条目表请求（复判 Task 3/4）----
 
 
-def test_judge_prompt_carries_desc_target_dir_and_unified_criteria_without_dir_fits(content_fixture):
-    from tagplatform.services.generation.open.mtg.prompts import build_judge_messages
+def test_judge_entry_rows_projects_entry_table_without_reason():
+    """候选 payload → 统一条目表：键族逐字（无 reason——生成侧依据不进评测请求）。
 
+    id 取 candidate_id 兜底标签名；level 取 scope（excerpt/scene→scene、
+    film→film）；target_type 归一（payload tag_kind 缺失回落首个目录 scope，
+    与 VerdictTarget 同一解析——提示词口径 = 聚合权重口径）；目录取首挂载。"""
+    from tagplatform.services.generation.open.mtg.prompts import judge_entry_rows
+
+    dirs = [
+        {"dir_id": "d_mood", "path": "内容类标签/情感氛围", "scope": "content",
+         "description": "描述整体情感基调。"},
+        {"dir_id": "d_scene", "path": "补充类标签/场景桥段", "scope": "scene",
+         "description": "描述关键剧情桥段。"},
+    ]
+    rows = judge_entry_rows([
+        {"tag": "冷峻压抑", "candidate_id": "c1", "desc": "通用释义",
+         "scope": "excerpt", "tag_kind": None, "reason": "生成依据",
+         "scenes": ["scene_001"], "dir_ids": ["d_mood"]},
+        {"tag": "雨夜追击", "desc": None, "scope": "film",
+         "scenes": [], "dir_ids": ["d_scene", "d_mood"]},
+    ], dirs)
+    assert rows[0] == {
+        "id": "c1", "name": "冷峻压抑", "desc": "通用释义", "level": "scene",
+        "target_type": "content", "dir_path": "内容类标签/情感氛围",
+        "dir_description": "描述整体情感基调。", "scene_ids": ["scene_001"],
+    }
+    assert rows[1] == {
+        "id": "雨夜追击", "name": "雨夜追击", "desc": "", "level": "film",
+        "target_type": "scene", "dir_path": "补充类标签/场景桥段",
+        "dir_description": "描述关键剧情桥段。", "scene_ids": [],
+    }
+    assert all("reason" not in row for row in rows)
+
+
+def test_judge_request_uses_entry_table_json_without_candidate_lines(content_fixture):
+    """judge 请求 = 统一 builder 形状：条目表 JSON 进「## 待评估条目」节。
+
+    候选行与旧 header/目录节退役（dir 信息改由条目字段承载）；criteria 与
+    v2 输出规范为共享全文；条目无 reason 字段。"""
     dirs = [{"dir_id": "dir_mood", "path": "内容类标签/情感氛围",
              "scope": "content",
              "description": "描述内容传递给观众的整体情感基调和氛围。"}]
-    text = build_judge_messages(
-        content_fixture,
+    client = _ScriptedJudge(_text([_verdict("scene-000001")]))
+    judge_candidates(
+        client, content_fixture,
         [{"tag": "屋顶枪战追逐", "desc": "角色在屋顶展开紧张追逐交火的动作桥段",
           "scope": "scene", "scenes": ["scene_001"],
           "dir_ids": ["dir_mood"], "candidate_id": "scene-000001",
           "reason": "屋顶追逐交火"}],
-        dirs=dirs)[0]["content"]
-
-    assert "## 目标目录\n" in text
-    assert "- dir_mood｜内容类标签/情感氛围｜适用种类：内容级｜描述内容传递给观众的整体情感基调和氛围。" in text
-    assert "〔scene｜依据场景 scene_001｜标签种类 内容级｜目录 dir_mood｜候选 ID scene-000001〕" in text
-    assert "释义：角色在屋顶展开紧张追逐交火的动作桥段；依据：屋顶追逐交火" in text
-    assert "dir_fits" not in text
-    from tagplatform.capabilities.prompts._evaluation import VERDICT_RETRY_HINT
-    assert JUDGE_RETRY_HINT == VERDICT_RETRY_HINT
-    assert "verdicts" in JUDGE_RETRY_HINT and "value 三方向整数" in JUDGE_RETRY_HINT
-    assert "quote" not in JUDGE_RETRY_HINT
-    assert "dir_fits" not in JUDGE_RETRY_HINT
-
-
-def test_judge_without_directories_omits_dir_section(content_fixture):
-    from tagplatform.services.generation.open.mtg.prompts import build_judge_messages
-
-    text = build_judge_messages(content_fixture, [{"tag": "示例"}])[0]["content"]
+        dirs=dirs, run_id="r")
+    text = client.messages[0][0]["content"]
+    assert text.startswith("## 标签质量评估")
+    assert _entries_json(text) == [{
+        "id": "scene-000001", "name": "屋顶枪战追逐",
+        "desc": "角色在屋顶展开紧张追逐交火的动作桥段",
+        "level": "scene", "target_type": "content",
+        "dir_path": "内容类标签/情感氛围",
+        "dir_description": "描述内容传递给观众的整体情感基调和氛围。",
+        "scene_ids": ["scene_001"],
+    }]
+    # 候选行 / 旧 header / 目录节 / dir_fits 全部退役
+    assert "- 屋顶枪战追逐｜" not in text
+    assert "## 候选标签" not in text and "## 审核任务" not in text
     assert "## 目标目录" not in text
     assert "dir_fits" not in text
-    assert "candidate_id" not in text
+    assert UNIFIED_EVALUATION_CRITERIA in text
+    assert VERDICT_OUTPUT_SPEC in text
+
+
+def test_judge_request_without_directories_leaves_dir_fields_null(content_fixture):
+    """无目录：条目 dir_path/dir_description 为 null，请求无目录节；无
+    candidate_id 的候选 id 用标签名兜底（scope 缺失按 film 兜底）。"""
+    client = _ScriptedJudge(_text([_verdict("示例")]))
+    judge_candidates(client, content_fixture, [{"tag": "示例"}], run_id="r")
+    text = client.messages[0][0]["content"]
+    assert "## 目标目录" not in text
+    assert "dir_fits" not in text
+    entries = _entries_json(text)
+    assert entries[0]["dir_path"] is None and entries[0]["dir_description"] is None
+    assert entries[0]["id"] == "示例" and entries[0]["level"] == "film"
+
+
+def test_judge_request_toggles_dialogues(content_fixture):
+    """include_dialogue 门控照旧透传 render_content：关掉后台词行消失，
+    场景材料照常进「## 影片内容」节。"""
+    candidates = [{"tag": "标签甲", "candidate_id": "c1"},
+                  {"tag": "标签乙", "candidate_id": "c2"}]
+    verdict = _text([_verdict("c1"), _verdict("c2")])
+    with_client = _ScriptedJudge(verdict)
+    judge_candidates(with_client, content_fixture, candidates, run_id="r")
+    without_client = _ScriptedJudge(verdict)
+    judge_candidates(without_client, content_fixture, candidates, run_id="r",
+                     include_dialogue=False)
+    assert "台词：" in with_client.messages[0][0]["content"]
+    assert "台词：" not in without_client.messages[0][0]["content"]

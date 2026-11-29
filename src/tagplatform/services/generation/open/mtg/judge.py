@@ -1,11 +1,13 @@
-"""judge 审核：按统一三维评分标准逐候选评分（评审归一 Task 6 接统一引擎）。
+"""judge 审核：按统一三维评分标准逐候选评分（复判 Task 3/4 接统一条目表请求）。
 
-候选投影成 `mtg.verdicts.VerdictTarget` 后交 `run_verdicts` 统一批编排：
-固定 20 条一批、漏判（含整批格式失败）带共享重试提示补试一轮、预算 2n+2。
-解析（parse_verdicts）与 value 聚合终判（finalize_verdict）全部由引擎承载，
-本模块不再保留私有解析/映射/复核逻辑——judge 与开放评测评审共用同一解析器、
-同一终判与同一批循环，两侧分歧只剩策略参数（judge：分批 20、漏判重试一轮、
-名称兜底开）。
+候选经 `mtg.prompts.judge_entry_rows` 投影成统一条目表后交
+`mtg.verdicts.run_verdicts` 统一批编排：固定 20 条一批、漏判（含整批格式
+失败）带共享重试提示补试一轮、预算 2n+2。解析（parse_verdicts）与 value
+聚合终判（finalize_verdict）全部由引擎承载，本模块不再保留私有解析/映射/
+复核逻辑——judge 与开放评测评审共用同一请求模板（VERDICT_TEMPLATE）、
+同一解析器、同一终判与同一批循环，两侧分歧只剩策略参数（judge：分批 20、
+漏判重试一轮、名称兜底开）。条目表 level/tag_kind 解析与 VerdictTarget
+同源（都出自 judge_entry_rows 投影），提示词口径 = 聚合权重口径。
 
 返回 {key: 终判}：key = candidate_id 或归一化标签名，值为 finalize_verdict
 v2 输出（relevance/semantics {"score","reason"}、value 聚合块、reason——
@@ -27,12 +29,11 @@ from collections.abc import Mapping
 from tagplatform.capabilities.prompts.mtg import JUDGE_RETRY_HINT
 from tagplatform.services.generation.open.mtg.normalization import normalize_key
 from tagplatform.services.generation.open.mtg.prompts import (
-    build_judge_messages, candidate_line, judge_dir_block, render_judge_messages,
+    judge_entry_rows, render_verdict_request, render_content,
 )
 from tagplatform.services.generation.open.mtg.verdicts import (
     VerdictPolicy, VerdictTarget, run_verdicts,
 )
-from tagplatform.services.tags.value_scoring import normalize_tag_kind
 from tagplatform.schemas import ContentJSON
 
 
@@ -41,34 +42,27 @@ logger = logging.getLogger(__name__)
 _MAX_BATCH_SIZE = 20
 
 
-def build_judge_template(*, with_candidate_ids: bool = True) -> dict:
-    marks = "标签种类 {{标签种类}}｜目录 {{目录 ID}}"
-    if with_candidate_ids:
-        marks = "excerpt｜依据场景 {{来源场景 ID}}｜" + marks + "｜候选 ID {{候选 ID}}"
-    line = candidate_line(
-        "{{候选标签}}", "{{维度}}",
-        f"〔{marks}〕释义：{{{{生成侧通用释义}}}}；依据：{{{{生成侧的简短理由}}}}",
-    )
-    dirs = [{"dir_id": "{{目录 ID}}", "path": "{{目录全路径}}",
-             "scope": "content", "description": "{{目录定义}}"}]
+def build_judge_template() -> dict:
+    """judge 阶段提示样本模板（PromptSampleBatch 采集用）——统一条目表请求形状。"""
+    entries = [{
+        "id": "{{候选 ID}}",
+        "name": "{{候选标签}}",
+        "desc": "{{生成侧通用释义}}",
+        "level": "scene",
+        "target_type": "content",
+        "dir_path": "{{目录全路径}}",
+        "dir_description": "{{目录定义}}",
+        "scene_ids": ["{{来源场景 ID}}"],
+    }]
     return {
-        "messages": render_judge_messages(
-            "{{影片资料与按场景组织的内容文本}}", line, dir_block=judge_dir_block(dirs),
-            with_candidate_ids=with_candidate_ids, with_excerpts=with_candidate_ids),
+        "messages": render_verdict_request(
+            "{{影片资料与按场景组织的内容文本}}", entries),
         "retry_suffix": JUDGE_RETRY_HINT,
     }
 
 
 class JudgeError(RuntimeError):
     """judge 调用或解析失败（任务应置 failed，不得静默放行）。"""
-
-
-def _candidate_tag_kind(candidate: dict, dir_index: dict[str, dict]) -> str:
-    raw = candidate.get("tag_kind")
-    if not raw and candidate.get("dir_ids"):
-        first_dir = dir_index.get(candidate["dir_ids"][0]) or {}
-        raw = first_dir.get("scope")
-    return normalize_tag_kind(raw)
 
 
 def judge_candidates(
@@ -85,40 +79,35 @@ def judge_candidates(
     批编排/解析/价值聚合终判由 `mtg.verdicts.run_verdicts` 承载：20 条一批、
     漏判带重试提示补试一轮后落 errors（不整批盲重试——与 legacy 的有意分歧）、
     预算 2n+2。`retries` 参数保留兼容旧签名：整批重试语义由引擎策略承载，
-    取值不影响行为。usage/trace 原样透传引擎。候选与目标按 key 一一对应
-    （`candidates_by_key`），build_messages 收到 VerdictTarget 批时映射回候选
-    dict 渲染候选行。`candidates` 为空直接返回空表；全部未判时抛 JudgeError，
-    部分漏判不抛错。
+    取值不影响行为。usage/trace 原样透传引擎。候选先经 `judge_entry_rows`
+    投影成统一条目表（VerdictTarget 的 level/tag_kind 取同一投影——提示词
+    口径与聚合权重口径同源），build_messages 按批重投影送审条目。`candidates`
+    为空直接返回空表；全部未判时抛 JudgeError，部分漏判不抛错。
     """
     if not candidates:
         return {}
-    dir_index = {entry["dir_id"]: entry for entry in (dirs or [])}
     scene_ids = frozenset(scene.scene_id for scene in content.content.scenes)
+    entries = judge_entry_rows(candidates, dirs or [])
     candidates_by_key: dict[str, dict] = {}
     targets: list[VerdictTarget] = []
-    for candidate in candidates:
+    for candidate, entry in zip(candidates, entries, strict=True):
         key = candidate.get("candidate_id") or normalize_key(candidate["tag"])
-        if candidate.get("scope") in ("scene", "excerpt"):
-            level = "scene"
-            allowed = frozenset(s for s in candidate.get("scenes") or []
-                                if s in scene_ids)
-        else:
-            level = "film"      # scope 缺失按 film 兜底
-            allowed = scene_ids
+        allowed = (frozenset(s for s in candidate.get("scenes") or []
+                             if s in scene_ids)
+                   if entry["level"] == "scene" else scene_ids)
         targets.append(VerdictTarget(
-            key=key, tag=candidate["tag"], level=level, allowed_scenes=allowed,
-            tag_kind=_candidate_tag_kind(candidate, dir_index),
+            key=key, tag=candidate["tag"], level=entry["level"],
+            allowed_scenes=allowed, tag_kind=entry["target_type"],
             has_desc=bool(candidate.get("desc"))))
         candidates_by_key[key] = candidate
 
     def build_messages(batch: list[VerdictTarget], attempt: int) -> list[dict]:
         batch_candidates = [candidates_by_key[target.key] for target in batch]
-        dir_ids = dict.fromkeys(dir_id for row in batch_candidates
-                                for dir_id in row.get("dir_ids", [])
-                                if dir_id in dir_index)
-        request = build_judge_messages(
-            content, batch_candidates, include_dialogue=include_dialogue,
-            dirs=[dir_index[dir_id] for dir_id in dir_ids])
+        request = render_verdict_request(
+            render_content(
+                content,
+                {"script", "dialogue"} if include_dialogue else {"script"}),
+            judge_entry_rows(batch_candidates, dirs or []))
         if attempt:
             request[0]["content"] += JUDGE_RETRY_HINT
         return request

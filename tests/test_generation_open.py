@@ -9,8 +9,9 @@
 - `builds_prompt=True` + `prompt_version=mtg-v15-unified-verdict`：runner 不再取 DB 模板。
 
 Mock 说明：`MOCK_LLM` 对生成 prompt 固定返回三个候选（多线叙事/情感张力/
-视听风格），对审核 prompt 按融合协议全部给过线三维分（relevance 4 /
-semantics 3 / value 三方向 3，id 键 + 逐维 {score, reason}）、confidence=0.9；
+视听风格），对评测请求（统一条目表协议）回固定过线 v2 融合判决
+（relevance 4 / semantics 3 / value 三方向裸分 3 + 总结 reason）——
+confidence/quote 随证据核验退役；
 `MOCK_EMBEDDER` 是哈希伪向量，不同标签近似正交，所以语义合并不额外合并——
 归一化去重负责合并同名词。
 """
@@ -54,12 +55,13 @@ def mtg_settings(tmp_path, monkeypatch):
 
 
 class _JudgeClient:
-    """固定评分的 judge 桩：按融合协议回三维分（id 键 + 逐维 {score, reason}）。
+    """固定评分的 judge 桩：解析统一条目表请求，按融合协议回三维分
+    （id 键 + 逐维 {score, reason}，复判 Task 4 起 id 即条目表 id）。
 
-    echo_full=True 复现真实调用的坏习惯：把整行候选（含维度/依据）抄进
-    tag 字段——对齐逻辑必须仍能匹配回候选。
+    echo_full=True 复现真实调用的坏习惯：把整个条目 JSON 抄进 tag——
+    id 精确匹配必须仍能把判决对齐回候选。
     quote 缺省时从所报依据场景的场景行截一段原文（模拟"引用原文"）。
-    scenes 显式给定时覆盖全部候选的引用场景；缺省引用候选行标注的依据
+    scenes 显式给定时覆盖全部候选的引用场景；缺省引用条目表标注的依据
     场景（引擎按候选来源场景圈定 allowed_scenes，引到外面会被核验压分）。
     value_map 按标签名给 value 三方向分（队列排序用例用）。
     """
@@ -81,22 +83,18 @@ class _JudgeClient:
     def complete(self, messages, run_id):
         self.calls += 1
         text = messages[0]["content"]
-        candidates = text.partition("## 候选标签\n")[2].partition("## 影片内容\n")[0]
-        rows = [line[2:] for line in candidates.splitlines()
-                if line.startswith("- ") and "｜" in line]
+        entries = json.loads(
+            text.partition("\n\n## 待评估条目\n")[2].split("\n\n")[0])
         excerpts = dict(re.findall(r"^- (\S+) \[\d+-\d+\] (.+)$", text, re.MULTILINE))
         items = []
-        for row in rows:
-            tag = row.split("｜")[0]
+        for entry in entries:
+            tag = entry["name"]
             if tag == self.omit:
                 continue
-            dirs = re.search(r"(?:〔|｜)目录 ([^〕｜]+)", row)
-            identifier = re.search(r"｜候选 ID ([^〕｜]+)", row)
-            source = re.search(r"｜依据场景 ([^〕｜]+)", row)
-            marked = source[1].split("、") if source else []
-            scene_id = marked[0] if marked else next(iter(excerpts), "")
+            scene_ids = entry.get("scene_ids") or []
+            scene_id = scene_ids[0] if scene_ids else next(iter(excerpts), "")
             cited = (self.scenes if self.scenes is not None
-                     else marked or ([scene_id] if scene_id else []))
+                     else scene_ids or ([scene_id] if scene_id else []))
             quote = excerpts.get(scene_id, "")[:12] if self.quote == "" else self.quote
             val = self.value_map.get(tag, self.value)
             directions = (
@@ -104,8 +102,8 @@ class _JudgeClient:
                 else {"presentation": val, "search": val, "recommendation": val}
             )
             items.append({
-                **({"id": identifier[1]} if identifier else {}),
-                "tag": row if self.echo_full else tag,
+                "id": entry["id"],
+                "tag": json.dumps(entry, ensure_ascii=False) if self.echo_full else tag,
                 "relevance": {"score": self.relevance, "reason": "桩判定"},
                 "semantics": {"score": self.semantics, "reason": "桩判定"},
                 "value": {key: {"score": score, "reason": "桩判定"}
@@ -262,9 +260,9 @@ def test_open_missing_verdict_dropped(session, content_fixture, mtg_settings):
     assert len(out) == 1 and out[0].tag_name in {"多线叙事", "视听风格"}
 
 
-def test_open_judge_echoing_full_line_still_matches(session, content_fixture,
+def test_open_judge_echoing_full_entry_still_matches(session, content_fixture,
                                                    mtg_settings):
-    """judge 把整行候选抄进 tag（真实调用出现过）→ 仍能对齐，不误判"未返回"。"""
+    """judge 把整个条目 JSON 抄进 tag（真实调用的坏习惯）→ id 精确匹配仍能对齐，不误判"未返回"。"""
     spec = _build_spec(session, content_fixture, run_id="r10")
     out = OpenTagProducer().produce(
         spec, session, MOCK_LLM, MOCK_EMBEDDER,
@@ -637,10 +635,10 @@ def test_mock_pipeline_audit_verdict_rows_are_flat_projection(
     assert isinstance(row["semantics"], int) and row["semantics"] == 3
     assert isinstance(row["value"], float) and row["value"] >= 2.0
     assert set(row["value_scores"]) == {"presentation", "search", "recommendation"}
-    # 新增键：逐维理由、价值理由、派生理由
+    # 新增键：逐维理由、价值理由、派生理由（复判 v2 mock：value 级总结一条）
     assert row["relevance_reason"] == "模拟内容评分"
     assert row["semantics_reason"] == "模拟语义评分"
-    assert "内容呈现" in row["value_reasons"]
+    assert row["value_reasons"] == "模拟三方向总结"
     assert row["reason"]
     assert row["tag_kind"] in {"content", "scene", "character"}
     assert isinstance(row["candidate_id"], str)

@@ -565,7 +565,7 @@ def test_trace_records_successful_batches_too():
     assert trace["errors"] == {} and trace["salvaged"] == 0
 
 
-# ---- mock 客户端路径（MockLLMClient._quality_output 咬合）----
+# ---- mock 客户端路径（MockLLMClient._verdict_output 统一分流咬合）----
 
 
 def test_mock_client_review_path_produces_evaluated_rows():
@@ -580,7 +580,9 @@ def test_mock_client_review_path_produces_evaluated_rows():
     assert result[1]["pass"] is True
 
 
-def test_mock_client_without_scenes_keeps_relevance_null():
+def test_mock_client_without_scenes_scores_fixed_verdicts():
+    """复判 Task 4 统一分流：无场景行的条目同样落固定过线分（旧场景感知
+    None 语义退役）——确定性即可，报告落正常分。"""
     content = ContentJSON.model_validate({
         "schema_version": "1.0",
         "asset": {"asset_id": "m2", "asset_type": "movie", "title": "空场景",
@@ -592,9 +594,10 @@ def test_mock_client_without_scenes_keeps_relevance_null():
            "scene_ids": []}
     result = review_movie_tags(MockLLMClient(), content, [row], run_id="r1:m2")[0]
     assert result["evaluated"] is True
-    assert result["relevance"]["score"] is None
+    assert result["relevance"]["score"] == 4
+    assert result["semantics"]["score"] == 3
     assert result["value"]["score"] == 3.0
-    assert result["pass"] is None
+    assert result["pass"] is True
 
 
 def test_empty_rows_returns_empty():

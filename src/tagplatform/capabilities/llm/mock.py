@@ -1,7 +1,10 @@
 """确定性 Mock LLM 客户端：测试与冒烟用，零网络、零随机源。
 
 与阶段 1 的 MockEmbedder 对应：无 random 模块、跨进程确定，全部行为由
-sha256 哈希驱动。按 prompt 内容识别两种模式（与任务 8 runner 的组装咬合）：
+sha256 哈希驱动。按 prompt 内容分流（与任务 8 runner 的组装咬合）：
+- 评测请求（judge 与开放评审统一 builder，复判 Task 4）：首消息 startswith
+  `## 标签质量评估` → `_verdict_output` 解析条目表节 JSON，按 v2 融合协议
+  回固定过线分；
 - 模式 A（封闭提取）：prompt 含 `## 候选标签` 节（ClosedTagProducer
   逐组再分批插入的候选标签块）→ 解析块内标签行（tag_id 从
   `- tag_id：... 标签名称：...` 行提取），按 sha256(run_id + tag_id) 以 ~40% 概率选中，输出 LLM 契约的
@@ -37,19 +40,23 @@ _CLOSED_MARKER = "## 候选标签"
 # 模式 A 候选标签行：`- tag_id：{id} 标签名称：{name}`（tag_block 渲染，
 # 全角冒号，与场景行/审核行格式互斥）
 _CLOSED_TAG_RE = re.compile(r"^- tag_id：(\S+) 标签名称：(.+)$", re.MULTILINE)
-# 开放式生成（mtg 流水线）的标志串：生成 / 审核两种请求靠它分流
+# 开放式生成（mtg 流水线）的标志串：生成请求靠它分流（评测请求见
+# _VERDICT_ENTRY_MARKERS——复判 Task 4 起统一 header 分流，审核行协议退役）
 _MTG_GEN_MARKER = "## 标签生成任务"
-_MTG_JUDGE_MARKER = "## 审核任务"
 # 相似度复核请求（services/generation/open/mtg/verify.py）：行格式同为全角竖线三段
 _MTG_VERIFY_MARKER = "## 相似度复核"
 # 标签描述补写请求（services/generation/open/mtg/descriptions.py）：行格式
-# `- {tag}（归属目录：...）`，与生成/审核请求互斥
+# `- {tag}（归属目录：...）`，与生成/评测请求互斥
 _MTG_DESC_MARKER = "## 通用释义"
 # 证据核验请求（services/generation/closed/confidence.py）：CLOSED_TEMPLATE
 # 正文 + 五级核验表；必须在 _CLOSED_MARKER 之前分流（核验 prompt 含场景行
 # 无组 JSON，掉进模式 A 会破坏确定性）
 _CLOSED_VERIFY_MARKER = "## 证据核验"
-# 审核候选行格式：`- {tag}｜{dimension}｜{reason}`（全角竖线，与场景行互斥）
+# 评测条目表节分隔串：统一 builder（VERDICT_TEMPLATE）的 `\n\n## 待评估条目\n`
+# 为新协议锚；评审侧（services/eval/open_review.py）Task 6 重写前仍发旧节名
+# `## 待评估标签`——过渡期兜底解析，两侧条目 JSON 键族相同
+_VERDICT_ENTRY_MARKERS = ("\n\n## 待评估条目\n", "\n\n## 待评估标签\n")
+# 相似度复核行格式：`- {候选}｜{库标签}｜{相似度}`（全角竖线，与场景行互斥）
 _JUDGE_LINE_RE = re.compile(r"^- (.+?)｜(.+?)｜(.*)$", re.MULTILINE)
 # 选中概率阈值（~40%）
 _SELECT_PROB = 0.4
@@ -228,70 +235,42 @@ def _verify_output(text: str) -> dict:
     return {"results": results}
 
 
-def _judge_output(text: str, run_id: str) -> list[dict]:
-    """judge：解析候选行，按融合判决协议回过线三维分（评审归一 Task 6）。
+def _verdict_output(text: str) -> dict:
+    """评测统一分流（复判 Task 4 合并 _judge_output/_quality_output 两旧分支）：
+    解析条目表节后的 JSON 数组，逐条回 v2 融合判决固定过线分。
 
-    条目形状与共享 VERDICT_OUTPUT_SPEC 一致：id 键（有候选 ID 回候选 ID，
-    否则回标签名）+ relevance/semantics 与 value 三方向各 {"score","reason"}
-    + quote/scenes/confidence；tag 字段同时保留（名称兜底回配用）。必须给
-    quote：引擎证据核验要求"评分引用内容原文"，模拟客户端从所报依据场景
-    的描述里截一段；film 级候选至少报两个场景（与提示词同规）。目录匹配
-    已融合进 semantics，不再输出 dir_fits；是否保留由程序复算。
+    请求文本 startswith「## 标签质量评估」时进入（judge 与开放评审评审共用）。
+    条目形状与统一条目表一致：id 键回配 + relevance/semantics 逐维
+    {"score","reason"} + value 三方向裸分与一条总结 reason；无
+    quote/scenes/confidence（v2 协议退役字段）。旧 _judge_output 的候选行解析、
+    _quality_output 的场景感知 None 语义一并退役——固定 4/3/3 分确定性即可，
+    报告落正常分。
+
+    节锚按序尝试：judge 单条消息里「待评估条目」后紧跟条目表 JSON（再往后
+    是 "\n\n" + 评分标准）；评审侧过渡期（open_review.py 仍用 system 消息 +
+    旧节名）里共享模板自带的「待评估条目」占位符节解析不出 JSON，自动落到
+    「待评估标签」节——按「marker 后到首个空行的 JSON 可解析且为数组」判定，
+    Task 6 重写评审消息后兜底自然失活。
     """
-    scenes = _parse_scenes(text)
-    scene_id = scenes[0]["scene_id"] if scenes else None
-    quote = scenes[0]["description"][:12] if scenes else ""
-    items = []
-    candidates = text.partition("## 候选标签\n")[2].partition("## 影片内容\n")[0]
-    for tag, _dimension, reason in _JUDGE_LINE_RE.findall(candidates):
-        marks = reason.partition("〕")[0] if reason.startswith("〔") else ""
-        source = re.search(r"｜依据场景 ([^｜]+)", marks)
-        evidence = source.group(1).split("、") if source else ([scene_id] if scene_id else [])
-        candidate_id = re.search(r"(?:〔|｜)候选 ID ([^｜]+)", marks)
-        cited = next((scene for scene in scenes if scene["scene_id"] in evidence), None)
-        items.append({
-            "id": candidate_id[1] if candidate_id else tag.strip(),
-            "tag": tag.strip(),
-            "relevance": {"score": 4, "reason": "模拟内容评分"},
-            "semantics": {"score": 3, "reason": "模拟语义评分"},
-            "value": {
-                "presentation": {"score": 3, "reason": "模拟内容呈现评分"},
-                "search": {"score": 3, "reason": "模拟内容搜索评分"},
-                "recommendation": {"score": 3, "reason": "模拟内容推荐评分"},
-            },
-            "confidence": 0.9,
-            "scenes": evidence,
-            "quote": cited["description"][:12] if cited else quote,
-        })
-    return items
-
-
-def _quality_output(text: str) -> dict:
-    """评审：解析待评估标签块，按融合判决协议回三维分（评审归一 Task 7）。
-
-    条目形状与共享 VERDICT_OUTPUT_SPEC 一致：id 键 + relevance/semantics 与
-    value 三方向各 {"score","reason"} + quote/scenes/confidence。有场景行时
-    relevance 给 4 并引用全部场景（quote 取首场景描述前 12 字，可被证据核验
-    逐字命中）；无场景行时 relevance 置 null（无法判断），value 三方向给
-    3 分（协议不收 null）。是否保留由程序按分数复算，mock 不输出 pass。
-    """
-    material, _, label_json = text.rpartition("\n\n## 待评估标签\n")
-    labels = json.loads(label_json)
-    scenes = _parse_scenes(material)
-    quote = scenes[0]["description"][:12] if scenes else ""
+    entries: list = []
+    for marker in _VERDICT_ENTRY_MARKERS:
+        _material, found, tail = text.rpartition(marker)
+        if not found:
+            continue
+        try:
+            parsed = json.loads(tail.split("\n\n", 1)[0])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, list):
+            entries = parsed
+            break
     rows = [{
-        "id": label["id"],
-        "relevance": {"score": 4 if scenes else None, "reason": "模拟内容评分"},
-        "semantics": {"score": 4 if label["desc"] else None, "reason": "模拟语义评分"},
-        "value": {
-            "presentation": {"score": 4 if scenes else 3, "reason": "模拟内容呈现评分"},
-            "search": {"score": 4 if scenes else 3, "reason": "模拟内容搜索评分"},
-            "recommendation": {"score": 4 if scenes else 3, "reason": "模拟内容推荐评分"},
-        },
-        "quote": quote,
-        "scenes": [scene["scene_id"] for scene in scenes],
-        "confidence": 0.9,
-    } for label in labels]
+        "id": entry.get("id"),
+        "relevance": {"score": 4, "reason": "模拟内容评分"},
+        "semantics": {"score": 3, "reason": "模拟语义评分"},
+        "value": {"presentation": 3, "search": 3, "recommendation": 3,
+                  "reason": "模拟三方向总结"},
+    } for entry in entries if isinstance(entry, dict)]
     return {"verdicts": rows}
 
 
@@ -312,9 +291,7 @@ class MockLLMClient:
     def complete(self, messages: list[dict], run_id: str) -> LLMResponse:
         text = _extract_text(messages)
         if str(messages[0]["content"]).startswith("## 标签质量评估"):
-            out = _quality_output(text)
-        elif _MTG_JUDGE_MARKER in text:
-            out = _judge_output(text, run_id)
+            out = _verdict_output(text)
         elif _MTG_VERIFY_MARKER in text:
             out = _verify_output(text)
         elif _MTG_DESC_MARKER in text:

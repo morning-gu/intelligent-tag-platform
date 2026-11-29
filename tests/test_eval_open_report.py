@@ -295,7 +295,7 @@ def test_banner_conditions_and_clean_run():
                                        "prompt_version": "open-review-v2"}))
     assert any("共享判断偏差" in b for b in same_model["banner"])
 
-    # 旧协议 run（prompt_version ≠ open-review-v14）：复算口径警示必在
+    # 旧协议 run（prompt_version ≠ open-review-v15）：复算口径警示必在
     legacy = assemble_open_report([_result("ttA", hits=[_hit("t1")])],
                                   _meta(done=1, total=1))
     assert any("旧协议" in b and "不可横比" in b for b in legacy["banner"])
@@ -310,7 +310,7 @@ def test_banner_conditions_and_clean_run():
         [_result(f"tt{i}", hits=[_hit("t1")]) for i in range(3)],
         _meta(done=3, total=3,
               review={"model": "rev-model", "same_model": False,
-                      "prompt_version": "open-review-v14"}))
+                      "prompt_version": "open-review-v15"}))
     assert clean["banner"] == []
 
 

@@ -1,11 +1,13 @@
-"""开放生成 Judge 过滤与开放评测评审共用的统一三维评价标准与判决输出协议（唯一权威源）。
+"""开放生成 Judge 过滤与开放评测评审共用的统一三维评价标准、请求模板与判决输出协议（唯一权威源）。
 
 Judge（`capabilities/prompts/mtg.py`）与开放评测评审
-（`capabilities/prompts/open_review.py`）直接嵌入本模块的同一份评分标准正文，
-确保两环节在内容相关性（relevance）、语义准确性（semantics，已融合目标目录匹配度）
-与标签价值（value，内容呈现 / 内容搜索 / 内容推荐三方向分别评分）上口径完全一致；
-输出协议（VERDICT_OUTPUT_SPEC 字段要求 + 融合 JSON 示例、VERDICT_RETRY_HINT 重试提示）
-同驻本模块，两处模板嵌入同一份，模型只输出评分，不输出裁决字段
+（`capabilities/prompts/open_review.py`）直接消费本模块的同一份统一请求模板
+（VERDICT_TEMPLATE：统一 header「## 标签质量评估」+ 影片内容 + 待评估条目表 +
+评分标准正文 + 输出规范），确保两环节在请求形状、内容相关性（relevance）、
+语义准确性（semantics，已融合目标目录匹配度）与标签价值（value，内容呈现 /
+内容搜索 / 内容推荐三方向分别评分）上口径完全一致；输出协议
+（VERDICT_OUTPUT_SPEC 字段要求 + 融合 JSON 示例、VERDICT_RETRY_HINT 重试提示）
+同驻本模块，模板嵌入同一份，模型只输出评分，不输出裁决字段
 （是否保留由程序按分数复算）。
 
 分层红线：本模块纯常量，不得 import fastapi / sqlalchemy / tagplatform.services。
@@ -77,6 +79,32 @@ VERDICT_OUTPUT_SPEC = """## 输出字段要求
 
 只输出一个 JSON 对象，不要解释、不要 Markdown 代码块：
 {"verdicts":[{"id":"c000001","relevance":{"score":4,"reason":"简短理由"},"semantics":{"score":3,"reason":"简短理由"},"value":{"presentation":3,"search":4,"recommendation":2,"reason":"三方向一条总结理由"}}]}"""
+
+# ---- 统一请求模板（复判 Task 3：judge 与开放评审两侧同串的 A/B 干净对照）----
+# 单条 user 消息正文：header「## 标签质量评估」（mock 分流标志——请求首消息
+# startswith 即评测请求）+ 影片内容 + 待评估条目表 JSON（占位符 {content}/
+# {entries}）+ 共享评分标准 + v2 输出规范。占位符由渲染端 replace 填充
+# （共享块含字面 JSON 花括号，format 会炸）；{entries} 为 9 字段条目表
+# （id/name/desc/level/target_type/dir_path/dir_description/scene_ids，无 reason）。
+VERDICT_TEMPLATE = (
+    "## 标签质量评估\n"
+    "你是影视标签评估员。对待评估条目表中的条目逐一评分，原样返回每个 id。\n"
+    "输入字段说明：\n"
+    "- level 表示取证层级：film 评全片，scene 评 scene_ids 指定的来源场景；\n"
+    "- target_type 表示标签种类：content（内容级）、scene（场景级）、character（人物级）；\n"
+    "- dir_path 与 dir_description 表示该条目所属目标目录的路径与定义"
+    "（供语义准确性评估目录匹配度）。\n"
+    "\n"
+    "## 影片内容\n"
+    "{content}\n"
+    "\n"
+    "## 待评估条目\n"
+    "{entries}\n"
+    "\n"
+    + UNIFIED_EVALUATION_CRITERIA
+    + "\n\n"
+    + VERDICT_OUTPUT_SPEC
+)
 
 # 解析失败重试时追加到用户消息末尾（两侧共用；开头的空行用于与材料正文分隔）。
 VERDICT_RETRY_HINT = (

@@ -16,9 +16,8 @@ tagplatform.services。
 """
 
 from tagplatform.capabilities.prompts._evaluation import (
-    UNIFIED_EVALUATION_CRITERIA as _UNIFIED_EVALUATION_CRITERIA,
-    VERDICT_OUTPUT_SPEC as _VERDICT_OUTPUT_SPEC,
     VERDICT_RETRY_HINT as _VERDICT_RETRY_HINT,
+    VERDICT_TEMPLATE as _VERDICT_TEMPLATE,
 )
 
 # ---- 一阶段：逐场逐目录生成 ----
@@ -81,35 +80,14 @@ FILM_GENERATION_TEMPLATE = (
 )
 
 # ---- Judge 审核（与 parse 端互为协议）----
-# 三维评分标准与 capabilities/prompts/open_review.py 共享 _UNIFIED_EVALUATION_CRITERIA，
-# 目标目录匹配度已融合进语义准确性（semantics），不再单独返回 dir_fits。
-# 输出段嵌入共享 VERDICT_OUTPUT_SPEC（id 键、逐维 {score, reason}、value 三方向带理由、
-# quote/scenes/confidence）——与 open_review 评审同一输出协议，是否保留由程序复算。
-# 候选行/影片内容/目标目录区不动；「标为 excerpt / 候选行标有「候选 ID」时 /
-# ## 输出字段要求（共享输出规范的标题）」是 render_judge_messages 剥段锚点、
-# 规范末行示例由渲染时换成本地示例，不得改名。
-JUDGE_TEMPLATE = (
-    "## 审核任务\n"
-    "你是影视内容标签审核员。下面是候选标签和影片内容，"
-    "请按候选 ID 独立给出三维评分及依据。分数由程序聚合和筛选。\n\n"
-    "## 候选标签\n"
-    "{candidates}\n\n"
-    "## 影片内容\n"
-    "{content}\n\n"
-    "## 目标目录\n"
-    "下面给出候选所标目标目录的 ID、全路径、适用种类和定义，供语义准确性评估标签与目标目录的匹配度：\n"
-    "{dirs}\n\n"
-    + _UNIFIED_EVALUATION_CRITERIA
-    + "\n\n按候选标明的作用域核查 relevance。film 的 relevance ≥3 时，scenes 必须列出"
-    "至少两个共同支撑标签的独立场景。scene 只在候选标明的依据场景内核验并引用原文。"
-    "relevance ≥3 必须有逐字摘录。先确定实际支撑结论的 scenes，再从其中选取能支撑核心含义的 quote。"
-    "仅能定位人物、地点或话题的摘录不足以证明标签断言的动作、状态或氛围。"
-    "\n\n标为 excerpt 的候选只用该行所列的来源场景核对 relevance 和摘录，"
-    "其中一个场景有充分证据即可。"
-    "\n\n候选行标有「候选 ID」时，在该条判决的 \"id\" 中原样输出该候选 ID。"
-    "同名候选也要各自给出判决，只用各自行的释义、证据和目标目录。"
-    + "\n\n" + _VERDICT_OUTPUT_SPEC
-)
+# 复判 Task 3：judge 模板退役为共享 VERDICT_TEMPLATE 的兼容壳——registry
+# 完备性测试钉公开常量名集合，名字保留、内容即统一条目表请求模板
+# （统一 header「## 标签质量评估」+ 影片内容 + 待评估条目表 JSON +
+# 共享评分标准 + v2 输出规范），与 open_review 的 REVIEW_PROMPT 同一对象
+# （A/B 干净对照）。旧审核 header「## 审核任务」/候选行节/目标目录节/
+# 输出示例行渲染（render_judge_messages）随统一 builder 退役；
+# mock 分流统一按请求首消息 startswith「## 标签质量评估」识别。
+JUDGE_TEMPLATE = _VERDICT_TEMPLATE
 JUDGE_RETRY_HINT = _VERDICT_RETRY_HINT
 
 # ---- 通用释义补写（与 descriptions._parse_items / is_general 互为协议）----

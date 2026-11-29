@@ -40,6 +40,13 @@ def _text(messages):
     return "\n".join(part["text"] for part in messages[0]["content"] if part["type"] == "text")
 
 
+def _judge_entries(messages):
+    """judge 统一条目表请求 → 条目列表（复判 Task 4：mock 判决行不再带
+    tag 字段，桩按判决 id 从条目表回查候选名）。"""
+    return json.loads(messages[0]["content"].partition(
+        "\n\n## 待评估条目\n")[2].split("\n\n")[0])
+
+
 def _result(items):
     return LLMResponse(content=json.dumps(items, ensure_ascii=False), usage={}, raw={}, ok=True)
 
@@ -132,9 +139,10 @@ def test_filter_rejects_out_of_directory_via_semantics_even_when_label_exists(
     """目标目录匹配度已融合进 semantics：不符目标目录的标签按低 semantics 淘汰。"""
     class Judge:
         def complete(self, messages, run_id):
-            rows = json.loads(MOCK_LLM.complete(messages, run_id).content)
+            names = {entry["id"]: entry["name"] for entry in _judge_entries(messages)}
+            rows = json.loads(MOCK_LLM.complete(messages, run_id).content)["verdicts"]
             for row in rows:
-                if row["tag"] == "复仇":
+                if names.get(row["id"]) == "复仇":
                     row["semantics"]["score"] = 1
             return _result(rows)
 
@@ -183,13 +191,13 @@ def test_second_stage_uses_value_then_minimum_similarity(
 
     class Judge:
         def complete(self, messages, run_id):
-            rows = json.loads(MOCK_LLM.complete(messages, run_id).content)
+            entry_names = {entry["id"]: entry["name"]
+                           for entry in _judge_entries(messages)}
+            rows = json.loads(MOCK_LLM.complete(messages, run_id).content)["verdicts"]
             for row in rows:
-                score = 2 if row["tag"] == names[2] else 4
-                row["value"] = {
-                    direction: {"score": score, "reason": "桩判定"}
-                    for direction in ("presentation", "search", "recommendation")
-                }
+                score = 2 if entry_names.get(row["id"]) == names[2] else 4
+                row["value"] = {"presentation": score, "search": score,
+                                "recommendation": score, "reason": "桩判定"}
             return _result(rows)
 
     monkeypatch.setattr(pipeline, "align_candidates", lambda library, embedder, names, **kwargs: {
