@@ -11,10 +11,11 @@ OpenMovieResult 的行契约
    排除（None≠0，产出不作废仍计 total_tags/new_ratio）；
 2. 三维指标复用 quality_metrics（与生产批次汇总同机制）；
 3. judge 审计聚合（数量漏斗 / 三维分聚合 / dropped / bands）与缺失
-   警示；banner 四档（部分运行 / 同模 / 旧协议 / 小样本）；
-4. 一致性对照（summary.consistency，schema v4）：三桶响亮核算（互斥
-   全覆盖：可判×参考齐 / 复算 null / 缺 judge 参考）+ 逐维均差/一致率
-   （None 轴不进该维分母）；
+   警示；banner 四档（部分运行 / 同模复判 / 旧协议 / 小样本）；
+4. 一致率对照（summary.consistency，schema v5）：A 放行基准 × B 复判的
+   四计数响亮核算（互斥全覆盖：可判×参考齐的 both_pass / a_pass_b_fail /
+   复算 null → b_null / 缺 judge 参考 → no_judge_reference）+ 行级
+   agreement 键 + 逐维均差/一致率（None 轴不进该维分母）；
 5. report.json / report.md / metrics.csv 三件套与历史摘要五键容错。
 """
 from __future__ import annotations
@@ -36,12 +37,21 @@ from tagplatform.services.eval.open_report import (
 from tagplatform.services.eval.open_service import OpenMovieResult
 
 
-def _review(passed=True, r=4, s=3, v=3, quote="原文摘录"):
+def _review(passed=True, r=4, s=3, v=3):
+    """v15 行契约（复判 Task 7）：6 键——quote/confidence/evidence_scene_ids
+    已随复判退役。"""
     return {"pass": passed,
             "relevance": {"score": r, "reason": "相关理由"},
             "semantics": {"score": s, "reason": "语义理由"},
             "value": {"score": v, "reason": "价值理由"},
-            "reason": "相关理由；语义理由；价值理由", "evaluated": True, "evidence_scene_ids": ["scene_1", "scene_2"]}
+            "reason": "相关理由；语义理由；价值理由", "evaluated": True}
+
+
+def _review_v14(passed=True, r=4, s=3, v=3):
+    """v14 旧行（legacy 升级路径夹具）：review 另带 quote/confidence/
+    evidence_scene_ids 键——读侧容忍口径（键存在性，不 KeyError）。"""
+    return {**_review(passed, r, s, v), "quote": "原文摘录",
+            "confidence": 0.8, "evidence_scene_ids": ["scene_1", "scene_2"]}
 
 
 def _missed():
@@ -49,7 +59,7 @@ def _missed():
             "relevance": {"score": None, "reason": "评审未返回该条判定"},
             "semantics": {"score": None, "reason": "评审未返回该条判定"},
             "value": {"score": None, "reason": "评审未返回该条判定"},
-            "reason": "评审未返回该条判定", "evaluated": False, "evidence_scene_ids": []}
+            "reason": "评审未返回该条判定", "evaluated": False}
 
 
 _DEFAULT = object()  # 区分"缺省给过线评审"与"显式 None（评审失败占位）"
@@ -207,17 +217,20 @@ def test_pass_rate_recomputes_threshold_not_stored_pass():
     assert summary["three_judged_tags"] == 1  # three_judged 语义不变：仅 t1 全轴有分
 
 
-def test_report_schema_version_is_four():
+def test_report_schema_version_is_five():
     report = assemble_open_report([_result("ttA", hits=[_hit("t1")])],
                                   _meta(done=1, total=1))
-    assert report["schema_version"] == 4
+    assert report["schema_version"] == 5
     assert "consistency" in report["summary"]
 
 
-def test_consistency_buckets_and_axis_deltas():
-    """一致性对照三桶响亮核算（互斥全覆盖：可判×参考齐 / 复算 null /
-    缺或不齐 judge 参考）+ 逐维 delta（None≠0：null 轴不进该维分母，
-    其余轴照常计入）。"""
+def test_consistency_v2_buckets_and_axis_deltas():
+    """一致率对照 v2 键族手推（A 放行基准 × B 复判）：四计数互斥且合计 =
+    evaluated True 行数——denominator = both_pass + a_pass_b_fail（行是
+    A 放行子集，A pass 按构造 True，B 复算否决即分歧）；B 复算 null →
+    b_null；缺或不齐 judge_reference → no_judge_reference（可见第四计数，
+    legacy 升级如实非零）。逐维 delta（None≠0）：两侧都有该维分数的行才
+    进该维分母，其余轴照常计入。"""
     m = _result("ttA", hits=[
         _hit("t1", reference={"relevance": 4, "semantics": 3, "value": 3.0}),
         _hit("t2", review=_review(False, r=2),
@@ -226,20 +239,26 @@ def test_consistency_buckets_and_axis_deltas():
              reference={"relevance": 4, "semantics": 2, "value": 2.5}),
         _hit("t4", reference=None),
         _hit("t5", reference={"relevance": 4, "semantics": None, "value": 3.0}),
+        # B 可判性先行：复算 null 即使缺参考也归 b_null（与 no_ref 互斥）
+        _hit("t6", review=_review(r=None, s=None, v=None), reference=None),
     ])
     report = assemble_open_report([m], _meta(done=1, total=1))
     consistency = report["summary"]["consistency"]
-    assert consistency["denominator"] == 2          # t1/t2（可判 + 参考三维齐）
-    assert consistency["review_rejected"] == 1      # t2 复算 False = 分歧
+    assert consistency["denominator"] == 2          # t1/t2（B 可判 + 参考三维齐）
+    assert consistency["both_pass"] == 1            # t1（A 按构造 True × B True）
+    assert consistency["a_pass_b_fail"] == 1        # t2 B 否 = 分歧
     assert consistency["disagreement_rate"] == pytest.approx(0.5)
-    assert consistency["review_undetermined"] == 1  # t3 relevance null
+    assert consistency["b_null"] == 2               # t3 relevance null / t6 全 null
     assert consistency["no_judge_reference"] == 2   # t4 缺 / t5 三维不齐
+    # 桶完备：denominator + b_null + no_ref = 6 = evaluated True 行数
+    assert (consistency["denominator"] + consistency["b_null"]
+            + consistency["no_judge_reference"]) == 6
     delta = consistency["axis_delta"]
-    # relevance：t3 评审侧 null、t4 无 judge 侧都不进分母 → t1/t2/t5
+    # relevance：t3/t6 评审侧 null、t4 无 judge 侧都不进分母 → t1/t2/t5
     assert delta["relevance"]["n"] == 3
     assert delta["relevance"]["mean_abs"] == pytest.approx(2 / 3)
     assert delta["relevance"]["exact_rate"] == pytest.approx(2 / 3)
-    # semantics：t5 judge 侧 null 不进分母 → t1/t2/t3（t3 差 1）
+    # semantics：t5 judge 侧 null、t6 评审侧 null 不进分母 → t1/t2/t3（t3 差 1）
     assert delta["semantics"]["n"] == 3
     assert delta["semantics"]["mean_abs"] == pytest.approx(1 / 3)
     assert delta["semantics"]["exact_rate"] == pytest.approx(2 / 3)
@@ -249,6 +268,67 @@ def test_consistency_buckets_and_axis_deltas():
     assert delta["value"]["exact_rate"] == pytest.approx(1.0)
 
 
+def test_row_level_agreement_key():
+    """行级 agreement：B 复算 pass 三态 → both_pass / a_pass_b_fail /
+    b_null；review None（评审失败占位）/ evaluated False（漏判）→ null。"""
+    m = _result("ttA",
+                hits=[
+                    _hit("t1"),
+                    _hit("t2", review=_review(False, r=2)),
+                    _hit("t3", review=_review(r=None, s=3, v=2.5)),
+                ],
+                new_words=[
+                    _new("新词甲", review=None),
+                    _new("新词乙", review=_missed()),
+                ])
+    report = assemble_open_report([m], _meta(done=1, total=1))
+    movie = report["movies"][0]
+    assert [row["agreement"] for row in movie["hits"]] == [
+        "both_pass", "a_pass_b_fail", "b_null"]
+    assert [row["agreement"] for row in movie["new_words"]] == [None, None]
+
+
+def test_b_pass_rate_on_a_passed_alias():
+    """b_pass_rate_on_a_passed：A 放行子集上 B 复判通过率——pass_rate 的
+    同值别名（键名并存保持前端兼容，分母只计 B pass 非 None 的行）。"""
+    m = _result("ttA",
+                hits=[_hit("t1", review=_review()),
+                      _hit("t2", review=_review(False, r=2)),
+                      _hit("t3", review=_review(r=None, s=3, v=2.5))],
+                new_words=[_new("新词甲", review=_review(True, 4, 4, 4))])
+    report = assemble_open_report([m], _meta(done=1, total=1))
+    summary = report["summary"]
+    assert summary["b_pass_rate_on_a_passed"] == pytest.approx(2 / 3)
+    assert summary["b_pass_rate_on_a_passed"] == summary["pass_rate"]
+    assert summary["new_pass"] == pytest.approx(1.0)
+    assert summary["hit_pass"] == pytest.approx(0.5)
+
+
+def test_v14_row_keys_tolerated_on_read():
+    """读侧容忍（键存在性，不 KeyError）：v14 旧行 review 带 quote/
+    confidence/evidence_scene_ids，v15 新行没有——报告消费（统计/一致性/
+    渲染）两侧同读数。"""
+    reference = {"relevance": 4, "semantics": 3, "value": 3}
+    old = _result("ttA", hits=[_hit("t1", review=_review_v14(),
+                                    reference=reference)],
+                  new_words=[_new("新词甲", review=_review_v14(True, 4, 4, 4),
+                                  reference=reference)])
+    new = _result("ttA", hits=[_hit("t1", review=_review(),
+                                    reference=reference)],
+                  new_words=[_new("新词甲", review=_review(True, 4, 4, 4),
+                                  reference=reference)])
+    old_report = assemble_open_report([old], _meta(done=1, total=1))
+    new_report = assemble_open_report([new], _meta(done=1, total=1))
+    for report in (old_report, new_report):
+        summary = report["summary"]
+        assert summary["pass_rate"] == pytest.approx(1.0)
+        assert summary["consistency"]["denominator"] == 2
+        assert summary["consistency"]["both_pass"] == 2
+        movie = report["movies"][0]
+        assert [row["agreement"] for row in movie["hits"]] == ["both_pass"]
+    assert render_open_report_md(old_report) == render_open_report_md(new_report)
+
+
 def test_render_md_consistency_section():
     m = _result("ttA", hits=[
         _hit("t1", review=_review(False, r=2),
@@ -256,8 +336,9 @@ def test_render_md_consistency_section():
     ])
     report = assemble_open_report([m], _meta(done=1, total=1))
     md = render_open_report_md(report)
-    assert "一致性对照" in md
+    assert "一致率对照" in md
     assert "分歧率" in md and "100.0%" in md  # 1/1 全分歧
+    assert "缺 judge 参考" in md  # v2 四计数族在 MD 可见
 
 
 def test_metrics_csv_consistency_rows(tmp_path):
@@ -271,6 +352,8 @@ def test_metrics_csv_consistency_rows(tmp_path):
     with (tmp_path / "metrics.csv").open(encoding="utf-8") as f:
         rows = {row[0]: row[1:] for row in csv.reader(f)}
     assert rows["disagreement_rate"] == ["0.5", "2"]  # n = denominator
+    assert rows["both_pass"] == ["1", "2"]            # n = denominator
+    assert rows["a_pass_b_fail"] == ["1", "2"]        # n = denominator
     assert float(rows["relevance_mean_abs"][0]) == pytest.approx(1.0)
     assert rows["relevance_mean_abs"][1] == "2"       # n = axis_delta.relevance.n
     assert float(rows["relevance_exact_rate"][0]) == pytest.approx(0.5)
@@ -292,8 +375,8 @@ def test_banner_conditions_and_clean_run():
         [_result("ttA", hits=[_hit("t1")])],
         _meta(done=1, total=1, review={"model": "gen-model",
                                        "same_model": True,
-                                       "prompt_version": "open-review-v2"}))
-    assert any("共享判断偏差" in b for b in same_model["banner"])
+                                       "prompt_version": "open-review-v15"}))
+    assert any("复读对照" in b for b in same_model["banner"])
 
     # 旧协议 run（prompt_version ≠ open-review-v15）：复算口径警示必在
     legacy = assemble_open_report([_result("ttA", hits=[_hit("t1")])],
@@ -497,7 +580,7 @@ def _old_run_dir(tmp_path):
 def test_upgrade_open_report_rebuilds_old_schema(tmp_path):
     _old_run_dir(tmp_path)
     report = upgrade_open_report(tmp_path)
-    assert report is not None and report["schema_version"] == 4
+    assert report is not None and report["schema_version"] == 5
     assert report["judge"]["funnel"]["merged"] == 4
     assert report["summary"]["total_tags"] == 1
     # pass_rate 来自分数复算（存储 pass=False 不进统计）
@@ -516,13 +599,33 @@ def test_upgrade_open_report_rebuilds_old_schema(tmp_path):
     assert upgrade_open_report(tmp_path) is None
 
 
+def test_upgrade_legacy_rows_count_no_judge_reference(tmp_path):
+    """legacy 升级如实非零：旧 run 行缺 judge_reference（v14 行带 quote/
+    confidence/evidence_scene_ids 键照读不误）→ 第四计数可见，可判分母
+    0、分歧率 None（None≠0）；行级 agreement 仍按 B 复算给标签。"""
+    from dataclasses import asdict
+    m1 = _result("ttA", hits=[_hit("t1", review=_review_v14())])
+    _dump(tmp_path / "meta.json", _meta(done=1, total=1))
+    _dump(tmp_path / "raw_results.json", [asdict(m1)])
+    _dump(tmp_path / "report.json", {"schema_version": 4, "summary": {}})
+    report = upgrade_open_report(tmp_path)
+    assert report is not None and report["schema_version"] == 5
+    consistency = report["summary"]["consistency"]
+    assert consistency["no_judge_reference"] == 1
+    assert consistency["denominator"] == 0
+    assert consistency["disagreement_rate"] is None
+    assert consistency["b_null"] == 0
+    assert report["movies"][0]["hits"][0]["agreement"] == "both_pass"
+    assert "缺 judge 参考" in render_open_report_md(report)
+
+
 def test_read_open_summary_upgrades_old_schema(tmp_path):
     _old_run_dir(tmp_path)
     summary = _read_open_summary(tmp_path)
     assert summary["pass_rate"] == pytest.approx(1.0)
     assert summary["hit_pass"] == pytest.approx(1.0)
     on_disk = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
-    assert on_disk["schema_version"] == 4
+    assert on_disk["schema_version"] == 5
 
 
 # ---- 渲染与落盘 ----

@@ -963,11 +963,13 @@ class OpenEvalService:
                 # 片级失败契约沿用 v14：一次判决都没有 → 该片评审失败（行
                 # review 保持 None）；部分漏判走行级失败契约（_review_row）
                 review_error = "；".join(dict.fromkeys(errors.values()))
-        if review_error is None:
-            for owner in owners:
-                owner["review"] = _review_row(verdicts, errors,
-                                              owner.get("candidate_id"))
         with self._lock:
+            # 行回填在锁内（v14 锁纪律恢复——owners 行即 result.hits/
+            # new_words 的同一对象，发布后读者仍在遍历行字典）
+            if review_error is None:
+                for owner in owners:
+                    owner["review"] = _review_row(verdicts, errors,
+                                                  owner.get("candidate_id"))
             result.review_error = review_error
         if b_entries or review_error is not None:
             directory = trace_dir if trace_dir is not None else (

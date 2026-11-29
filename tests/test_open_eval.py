@@ -543,7 +543,8 @@ def test_run_completes_writes_all_artifacts(open_setup):
     assert report["sample_accounting"] == {
         "total": 2, "ok": 2, "failed": 0, "review_failed": 0}
     # 全量成功、无失败核算超 10%：同模基准（评审客户端模型 = mtg_judge_model）
-    assert any("共享判断偏差" in line for line in report["banner"])
+    # 复判 Task 8：同模文案改复读对照警示
+    assert any("复读对照" in line for line in report["banner"])
     # 夹具审计带漏斗键 → judge 段可见：全链 5/5，参考分三维齐全
     assert report["judge"]["funnel"]["final"] == 5
     assert report["judge"]["funnel"]["judge_passed"] == 5
