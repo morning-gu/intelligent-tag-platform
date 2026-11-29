@@ -154,7 +154,9 @@ B 行回填：三维 {score,reason} + value 块 + derived pass + evaluated；
 
 ## 评审问答定稿（builder check 四问，2026-11-29；均同样可否决）
 
-1. **rereview 路线**：——【待拍板，推荐 (b)】；
+1. **rereview 路线**：已拍板（2026-11-29）——**(b) 从子 run 复制进来的 audit/ 里的 judge 载荷
+   重建 B 的条目表**；v15 之后的新 run 可重评，旧 run 无 judge 载荷按「缺材料需重跑」
+   先例报错（不静默换口径）；
 2. **same_model 比较基准改 B vs A（judge 模型）**：复读语义要求比 judge 模型而非生成主模型——
    `review_calibre.same_model` 与 banner 文案改「评审与 judge 复用同一模型」。部署事实备案：
    当前服务器 .env 已把 `TAGPLT_MTG_JUDGE_MODEL` 覆写为 qwen3.8-27b（settings 默认
