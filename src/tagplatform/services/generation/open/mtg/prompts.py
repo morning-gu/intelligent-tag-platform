@@ -328,7 +328,7 @@ def build_generation_template(scope: str) -> dict:
 def judge_entry_rows(candidates: list[dict], dirs: list[dict]) -> list[dict]:
     """judge 候选 payload → 统一条目表（与开放评审同构的条目视图）。
 
-    每条候选投影为 9 字段条目（键族逐字，无 reason——生成侧依据不进评测
+    每条候选投影为 8 字段条目（键族逐字，无 reason——生成侧依据不进评测
     请求）：
     - id：candidate_id，缺省回标签名（判决按 id 回配）；
     - name/desc：标签名与释义照传（desc 允许空字符串）；

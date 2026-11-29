@@ -84,7 +84,7 @@ VERDICT_OUTPUT_SPEC = """## 输出字段要求
 # 单条 user 消息正文：header「## 标签质量评估」（mock 分流标志——请求首消息
 # startswith 即评测请求）+ 影片内容 + 待评估条目表 JSON（占位符 {content}/
 # {entries}）+ 共享评分标准 + v2 输出规范。占位符由渲染端 replace 填充
-# （共享块含字面 JSON 花括号，format 会炸）；{entries} 为 9 字段条目表
+# （共享块含字面 JSON 花括号，format 会炸）；{entries} 为 8 字段条目表
 # （id/name/desc/level/target_type/dir_path/dir_description/scene_ids，无 reason）。
 VERDICT_TEMPLATE = (
     "## 标签质量评估\n"

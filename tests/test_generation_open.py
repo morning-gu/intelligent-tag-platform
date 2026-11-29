@@ -6,7 +6,7 @@
 - 证据锚点必须落在资产真实场景里，编造的 scene_id 一律淘汰；
 - 空目录不报错（全部 generated）；命中目录（相似度 ≥ 阈值）标 catalog；
 - LLM / judge 失败显式抛错（任务置 failed，不静默放行）；
-- `builds_prompt=True` + `prompt_version=mtg-v15-unified-verdict`：runner 不再取 DB 模板。
+- `builds_prompt=True` + `prompt_version=mtg-v16-replication`：runner 不再取 DB 模板。
 
 Mock 说明：`MOCK_LLM` 对生成 prompt 固定返回三个候选（多线叙事/情感张力/
 视听风格），对评测请求（统一条目表协议）回固定过线 v2 融合判决
@@ -614,10 +614,10 @@ def test_run_open_generation_settings_none_falls_back(session, content_fixture,
 # ---- 审计投影与版本（评审归一 Task 6：mock 路径）----
 
 
-def test_mtg_version_bumped_for_unified_verdict():
-    """评审归一接引擎：口径版本升 mtg-v15-unified-verdict。"""
-    assert mtg_pipeline.MTG_VERSION == "mtg-v15-unified-verdict"
-    assert OpenTagProducer.prompt_version == "mtg-v15-unified-verdict"
+def test_mtg_version_bumped_for_replication():
+    """复判模式接管线：口径版本升 mtg-v16-replication（证据核验退役）。"""
+    assert mtg_pipeline.MTG_VERSION == "mtg-v16-replication"
+    assert OpenTagProducer.prompt_version == "mtg-v16-replication"
 
 
 def test_mock_pipeline_audit_verdict_rows_are_flat_projection(
@@ -672,18 +672,14 @@ def test_audit_records_judge_payload_rows(session, content_fixture, mtg_settings
 
 
 def _final_verdict(**overrides):
-    """旧 v14 终判形状的最小构造——过滤段 verify_fail 分支的过渡期直测；
-    复判 v2 终判不再携带这些键，本 fixture 仅喂活现存分支（Task 5 随分支
-    一并退役）。"""
+    """复判 v2 终判形状的最小构造：顶层恰 relevance/semantics/value/reason
+    四键（quote/scenes/confidence/verify_fail 随证据核验退役）——过滤段
+    直测喂活纯三下限 + belt 闸路径。"""
     verdict = {
         "relevance": {"score": 4, "reason": "内容强相关"},
         "semantics": {"score": 3, "reason": "语义清楚"},
         "value": {"score": 3.1, "reason": "价值汇总", "tag_kind": "content"},
-        "quote": "原文摘录",
-        "scenes": ["scene_001", "scene_002"],
-        "confidence": 0.9,
         "reason": "派生理由",
-        "verify_fail": None,
     }
     verdict.update(overrides)
     return verdict
@@ -695,41 +691,60 @@ def _merged(tag, key, scope="film", scenes=("scene_001", "scene_002")):
                            dir_raw="dir_theme", candidate_id=key)
 
 
-def test_filter_drops_quote_fail_with_dedicated_reason(content_fixture, mtg_settings):
-    """引擎核验压分（quote 失败）→ 专属淘汰原因，不吞成"未过线"。"""
+def test_filter_high_score_without_evidence_fields_passes(content_fixture,
+                                                          mtg_settings):
+    """复判 v2 无核验路径：高分判决不带证据字段不再压分——纯三下限淘汰，
+    证据回落生成侧场景（belt），_DROP_QUOTE_FAIL 不再产生。"""
+    content = _scene_content(content_fixture, "tt0000031", 2)
+    scenes = tuple(scene.scene_id for scene in content.content.scenes)
+    verdicts = {"c1": _final_verdict()}
+    accepted, dropped = mtg_pipeline._filter_candidates(
+        mtg_settings, content, verdicts, [_merged("标签甲", "c1", scenes=scenes)])
+    assert dropped == []
+    candidate, verdict, evidence = accepted[0]
+    assert candidate.candidate_id == "c1"
+    assert [e.scene_id for e in evidence] == list(scenes)
+
+
+def test_filter_legacy_pressed_verdict_drops_as_score_below(content_fixture,
+                                                            mtg_settings):
+    """旧 v14 压分形状（verify_fail=="quote" + relevance 压 1）直喂过滤段：
+    核验分支退役后专属原因映射不复存在——按未过线淘汰，_DROP_QUOTE_FAIL
+    不再出现于新 dropped（常量仅供历史读侧）。"""
     verdicts = {"c1": _final_verdict(
-        verify_fail="quote",
-        relevance={"score": 1, "reason": "未引用可核对原文，相关性高分缺少逐字依据"})}
+        relevance={"score": 1, "reason": "未引用可核对原文，相关性高分缺少逐字依据"},
+        verify_fail="quote")}
     accepted, dropped = mtg_pipeline._filter_candidates(
         mtg_settings, content_fixture, verdicts, [_merged("标签甲", "c1")])
     assert accepted == []
-    assert dropped[0]["why"] == "高相关分无逐字摘录支撑"
+    assert dropped[0]["why"].startswith("judge 评分未过线")
 
 
-def test_filter_drops_scenes_fail_without_evidence(content_fixture, mtg_settings):
-    verdicts = {"c1": _final_verdict(verify_fail="scenes", scenes=[])}
+def test_filter_drops_when_candidate_has_no_real_scene(content_fixture,
+                                                       mtg_settings):
+    """belt 闸（candidate.scenes 回落为唯一证据源）：引用场景全不在资产里
+    → 无有效场景证据淘汰。"""
+    verdicts = {"c1": _final_verdict()}
     accepted, dropped = mtg_pipeline._filter_candidates(
-        mtg_settings, content_fixture, verdicts, [_merged("标签甲", "c1")])
+        mtg_settings, content_fixture, verdicts,
+        [_merged("标签甲", "c1", scenes=("ghost",))])
     assert accepted == []
     assert dropped[0]["why"] == "无有效场景证据"
 
 
-def test_filter_drops_film_single_cited_scene(content_fixture, mtg_settings):
-    """film 级 verify_fail=="scenes" 且只剩单场 → 全片级单场支撑淘汰。"""
-    verdicts = {"c1": _final_verdict(
-        verify_fail="scenes",
-        relevance={"score": 1, "reason": "有效引用场景不足，无法核验所给相关性高分"},
-        scenes=["scene_001"])}
+def test_filter_drops_film_single_scene_belt(content_fixture, mtg_settings):
+    """belt 闸：全片级回落生成侧场景后只有单场支撑 → 淘汰。"""
+    verdicts = {"c1": _final_verdict()}
     accepted, dropped = mtg_pipeline._filter_candidates(
-        mtg_settings, content_fixture, verdicts, [_merged("标签甲", "c1")])
+        mtg_settings, content_fixture, verdicts,
+        [_merged("标签甲", "c1", scenes=("scene_001",))])
     assert accepted == []
     assert dropped[0]["why"] == "全片级但只有单场支撑"
 
 
 def test_filter_drops_score_below_with_axis_notes(content_fixture, mtg_settings):
-    """未压分的低分（无 verify_fail）→ 未过线前缀 + 数值轴标注。"""
-    verdicts = {"c1": _final_verdict(
-        relevance={"score": 2, "reason": "偏题"}, verify_fail=None)}
+    """低分（未过线）→ 未过线前缀 + 数值轴标注。"""
+    verdicts = {"c1": _final_verdict(relevance={"score": 2, "reason": "偏题"})}
     accepted, dropped = mtg_pipeline._filter_candidates(
         mtg_settings, content_fixture, verdicts, [_merged("标签甲", "c1")])
     assert accepted == []
@@ -741,7 +756,7 @@ def test_filter_drops_score_below_with_axis_notes(content_fixture, mtg_settings)
 def test_filter_annotates_null_axis_as_undecidable(content_fixture, mtg_settings):
     """None 轴（无法判断）同样走未过线前缀，并带「无法判断」标注。"""
     verdicts = {"c1": _final_verdict(
-        relevance={"score": None, "reason": "材料缺失"}, verify_fail=None)}
+        relevance={"score": None, "reason": "材料缺失"})}
     accepted, dropped = mtg_pipeline._filter_candidates(
         mtg_settings, content_fixture, verdicts, [_merged("标签甲", "c1")])
     assert accepted == []
@@ -751,8 +766,8 @@ def test_filter_annotates_null_axis_as_undecidable(content_fixture, mtg_settings
 
 
 def test_filter_accepts_passing_scene_verdict(content_fixture, mtg_settings):
-    """过线判决（证据场景真实）→ 接受，证据取自判决 scenes。"""
-    verdicts = {"c1": _final_verdict(scenes=["scene_001"])}
+    """过线判决（无核验路径）→ 接受，证据回落生成侧场景（belt）。"""
+    verdicts = {"c1": _final_verdict()}
     accepted, dropped = mtg_pipeline._filter_candidates(
         mtg_settings, content_fixture, verdicts,
         [_merged("标签甲", "c1", scope="scene", scenes=("scene_001",))])
@@ -763,6 +778,7 @@ def test_filter_accepts_passing_scene_verdict(content_fixture, mtg_settings):
 
 
 def test_quote_fail_reason_counts_as_filter_stage_drop():
-    """新专属淘汰原因必须进漏斗的过滤段分类，否则漏斗推导失真。"""
+    """历史专属淘汰原因（复判 v2 起不再产生）仍须进漏斗的过滤段分类，
+    否则历史审计的漏斗推导失真（沿 _DROP_DIR_MISMATCH 读侧先例）。"""
     assert mtg_pipeline.is_filter_stage_drop("高相关分无逐字摘录支撑") is True
     assert mtg_pipeline.is_filter_stage_drop("judge 评分未过线（relevance=无法判断）") is True

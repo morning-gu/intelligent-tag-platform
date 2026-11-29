@@ -79,7 +79,8 @@ logger = logging.getLogger(__name__)
 # v14 = 明确场景证据归属和各维评分边界。
 # v15 = judge 接统一判决引擎（评审归一）：提示/解析/证据核验与开放评测同源，
 #       过滤段改 verdict_pass 复算，压分淘汰给专属原因（verify_fail 映射）。
-MTG_VERSION = "mtg-v15-unified-verdict"
+# v16 = 复判模式统一请求+扁平协议,证据核验退役。
+MTG_VERSION = "mtg-v16-replication"
 
 # 单条证据保留的场景数（审核卡展示用，多了没意义）
 _MAX_EVIDENCE = 3
@@ -100,8 +101,9 @@ _DROP_SCORE_BELOW = "judge 评分未过线"
 _DROP_CONFIDENCE_BELOW = "judge 判定把握"
 _DROP_NO_EVIDENCE = "无有效场景证据"
 _DROP_SINGLE_SCENE = "全片级但只有单场支撑"
-# 引擎证据核验压分（verify_fail=="quote"）的专属原因：高 relevance 分给不出
-# 逐字摘录，等同没依据——单独成档让审计能区分"没引原文"与"分确实低"。
+# 历史审计兼容：引擎证据核验压分（verify_fail=="quote"）的专属原因——高
+# relevance 分给不出逐字摘录，等同没依据。复判 v2 起证据核验退役、不再产生
+# （沿 _DROP_DIR_MISMATCH 先例仅保留供漏斗统计读取历史审计）。
 _DROP_QUOTE_FAIL = "高相关分无逐字摘录支撑"
 
 
@@ -118,9 +120,9 @@ def is_filter_stage_drop(why: str) -> bool:
             or why.startswith((_DROP_SCORE_BELOW, _DROP_CONFIDENCE_BELOW)))
 
 
-# 证据核验（quote 逐字 + 场景计数压分）已内建到 mtg.verdicts.finalize_verdict，
-# 由 judge 经统一引擎执行——过滤段只消费 verify_fail 标注与 verdict_pass 复算
-# 结果，不再保留引用核对的工具副本。
+# 复判 v2：证据核验层（quote 逐字 + 场景计数压分）整体退役——终判不再携带
+# verify_fail/scenes，过滤段只消费纯三下限（verdict_pass 复算）与 belt 两闸
+# （证据回落生成侧场景），不再保留引用核对的工具副本。
 
 
 def _make_stage_client(settings: Settings, llm, *, temperature: float,
@@ -379,10 +381,10 @@ def _filter_candidates(settings: Settings, contents, verdicts: dict[str, dict],
                        merged) -> tuple[list, list[dict]]:
     """小节 4：过滤 + 证据（judge 三维分与场景证据逐条把关，目录匹配已融合进 semantics）。
 
-    verdicts 为引擎终判（finalize_verdict 输出）：证据核验（quote 逐字 +
-    场景计数）已在引擎内建并把不过核验的 relevance 压 1 + verify_fail 标注，
-    这里把 verify_fail 映射成专属淘汰原因（压分优先专属原因，不吞成"未过
-    线"），未压分的低分经 verdict_pass 复算（None=无法判断 同淘汰）。
+    verdicts 为引擎终判（finalize_verdict 复判 v2 输出，顶层恰
+    relevance/semantics/value/reason 四键）：证据核验层已退役，淘汰只有两类
+    ——三下限不过线经 verdict_pass 复算（None=无法判断 同淘汰，低分带逐轴
+    标注），以及 belt 两闸（证据回落生成侧场景：空证据 / 全片级单场支撑）。
     """
     scene_index = {scene.scene_id: scene for scene in contents.content.scenes}
     accepted: list[tuple[MergedCandidate, dict | None, list[Evidence]]] = []
@@ -393,18 +395,6 @@ def _filter_candidates(settings: Settings, contents, verdicts: dict[str, dict],
         if settings.mtg_judge_enabled:
             if verdict is None:
                 dropped.append({**audit, "why": _DROP_NO_VERDICT})
-                continue
-            verify_fail = verdict.get("verify_fail")
-            if verify_fail == "quote":
-                dropped.append({**audit, "why": _DROP_QUOTE_FAIL})
-                continue
-            if verify_fail == "scenes":
-                # 引擎核验只在引用场景不达下限（film<2 / scene<1）时压分：
-                # scenes 空 = 全无有效证据；film 非空 = 只剩单场。
-                if verdict.get("scenes") and candidate.scope == "film":
-                    dropped.append({**audit, "why": _DROP_SINGLE_SCENE})
-                else:
-                    dropped.append({**audit, "why": _DROP_NO_EVIDENCE})
                 continue
             if not verdict_pass(verdict["relevance"]["score"],
                                 verdict["semantics"]["score"],
@@ -726,7 +716,7 @@ def _build_report(settings: Settings, spec: GenerationSpec, llm, contents,
         "merged": _merged_audit_rows(merged),
         **({"clustering": clustering} if clustering is not None else {}),
         "verdicts": verdict_rows,
-        # 复判 Task 4：送审条目表全集原样落盘（9 字段条目，无 reason）——
+        # 复判 Task 4：送审条目表全集原样落盘（8 字段条目，无 reason）——
         # 复判侧（open_service/open_report）据它重建与 judge 同构的 B 输入。
         "judge_payload": judge_payload or [],
         "directory_targets": directory_targets or {},
