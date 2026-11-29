@@ -10,7 +10,7 @@
 | 决策点 | 结论 | 归属 |
 |---|---|---|
 | 存储引擎 | 概念模型照本文档定稿，SQLite 先落地，PostgreSQL 后续迁移；DDL 遵守引擎中立规矩（§7） | 拍板 |
-| 挂载粒度 | `target_type` 与目录 `applicable_scope` 严格取 `content` / `scene` / `character` 之一（默认 `content`，`0019` 收紧数据库 `CHECK`）；生成落库已通过 `services/tags/mounting.py` 按目录适用范围解析挂载点（开放评测盲评对 `character` 级暂缓待补） | 拍板 |
+| 挂载粒度 | `target_type` 与目录 `applicable_scope` 严格取 `content` / `scene` / `character` 之一（默认 `content`，`0019` 收紧数据库 `CHECK`）；生成落库已通过 `services/tags/mounting.py` 按目录适用范围解析挂载点（开放评测复判与 judge 同输入同口径，无独立盲评环节） | 拍板 |
 | 标签取值 | `val_generalized`（泛化值）**结构预留**，本期只跑 `val_fixed` | 拍板 |
 | 重跑语义 | 幂等唯一索引按 asset×target×tag（候选名）；旧行 approved/rejected 跳过（终审），pending 删旧插新（§6.1） | 拍板 |
 | 存档口径 | pre 表 = asset×tag 去重后的生成与审核记录；**全量原始档案由 mtg 审计文件兼任**（data/audit/mtg） | 拍板 |
@@ -70,7 +70,7 @@ tag_change_log   → 审计 tag_define 全生命周期（无外键，可指向�
 |---|---|---|
 | `content` | `media_asset.asset_id` | **已启用** |
 | `scene` | `content_json.content.scenes[].scene_id` | **已启用**（由 `mounting.resolve_mount` 取首个有效证据场景） |
-| `character` | `content_json.content.characters[].character_id` | **挂载逻辑已启用**（证据场景唯一角色；开放评测盲评待补） |
+| `character` | `content_json.content.characters[].character_id` | **挂载逻辑已启用**（证据场景唯一角色；开放评测复判与 judge 同输入） |
 
 `tag_catalog.applicable_scope` 声明目录适用范围（`content` / `scene` / `character`），挂载时 `target_type` 与之对应。
 
@@ -567,7 +567,7 @@ open 生成时的库内对齐由 `catalog_align.py` 完成：精确重名直接�
 | 能力 | 表结构 | 流水线/审核 UI |
 |---|---|---|
 | `content` / `scene` 级挂载 + `val_fixed` 标签 | ✅ | ✅ 已启用 |
-| `character` 级挂载 | ✅ | ✅ 挂载逻辑已就位（开放评测盲评口径待补） |
+| `character` 级挂载 | ✅ | ✅ 挂载逻辑已就位（开放评测复判与 judge 同输入同口径） |
 | `closed`（向量召回 + 分批 LLM 判定）/ `open`（逐目录两阶段 + Judge + 库内对齐） | ✅ | ✅ 已启用 |
 | `val_generalized` 泛化值 | ✅ 预留（`tag_type` + `asset_tag` 唯一键含 `tag_name`） | 后续 |
 | PostgreSQL + pgvector | —（§7 映射） | 后续迁移 |

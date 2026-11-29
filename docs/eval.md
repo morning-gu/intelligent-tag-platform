@@ -343,96 +343,191 @@ raw 行无 `trace` 键 → 摘要 `funnel`、明细 `trace`、`lost_at` 全 None
 
 ## 5. 开放评测口径（`services/eval/open_service.py` + `open_report.py` + `open_review.py`）
 
-回答的问题：**开放生成给一部片打的标签，质量过不过得了独立评审？新词补充了多少？**
+回答的问题：**开放生成给一部片打的标签，复判模型（B）眼中的产品过线率多高、
+与生产 judge（A）判得一致吗？新词补充了多少？**
 
 零漂移干跑整条开放管线（`build_spec` + `OpenTagProducer.produce`，与正式
-生成同一路径，只是结果不入库），对每片全部产出（库内命中 + 新词）做
-**三维独立评审**：模型逐维评 relevance、semantics 和 value（0–4；relevance/
-semantics 允许显式 null 表示无法判断，value 三方向不收 null），只输出评分与
-证据——**是否保留由程序按分数复算**，评审不再输出保留建议或总评，角色是
-「独立打分员」，只测执行偏差。
+生成同一路径，只是结果不入库），评审 = **复判（评审归一 v2）**：B（复判
+模型）拿与生产 judge（A）逐字节相同的请求，对 **A 放行条目**（库内命中 +
+新词中 judge 放行的幸存者）重判一遍——逐维评 relevance、semantics 和 value
+（0–4；relevance/semantics 允许显式 null 表示无法判断，value 三方向不收
+null），只输出评分——**是否保留由程序按分数复算**。错杀方向不测（B 不评
+被 A 淘汰者，维持拍板范围）。
 干跑运行器在 `open_service.py`，报告组装/渲染/落盘在 `open_report.py`，
-评审调用经生产 judge 与开放评测共用的统一判决引擎 `mtg/verdicts.py`
+复判调用经生产 judge 与开放评测共用的统一判决引擎 `mtg/verdicts.py`
 （`open_review.py` 为评审侧薄封装；报告只落
 `settings.open_eval_output_root/<run_id>/`）。
 
 **2026-11-23 口径变更**：闭环遗留的 gt 加载、θ 网格、集合准确率、nDCG、
 随机/先验基线、标定（一致率 + FP/FN）整体移除（`open_ranking.py` 已删）——
 开放生成没有排序真值任务，genome 相关性也不该当开放标签的质量真值。
-头条指标改为**评审通过率**（新词/命中分开）与**新词占比**，配三维均分/
-满分率/分布；开放评测报告仅在存在部分运行、同模评审或样本不足时展示对应警示，
-不再附带闭环银标准 `note` 提示。
+头条指标当时改为评审通过率（新词/命中分开）与新词占比——2026-11-29 复判
+口径起头条改一致率、通过率降为产品子集读数（见下方口径变更声明 v2 第 1 条）；
+配三维均分/满分率/分布。开放评测报告仅在存在部分运行、同模复判或样本不足时
+展示对应警示，不再附带闭环银标准 `note` 提示。
 
-**2026-11-28 评审归一——四条口径变更声明**（生产 judge 与开放评审合并到
-一把尺子、一个引擎、裁决复算，设计文档逐字）：
+**2026-11-29 复判模式（评审归一 v2）——四条口径变更声明**（评审从「独立
+盲评最终产出」改为「同一输入换模型复判」，设计文档逐字；2026-11-28 版四条
+由本版替换，其中原 #3 被第 2 条撤销）：
 
-1. 评审通过率 = 生产规则阈值复算（不再是模型保留意见）——头条指标语义变化；
-2. 证据不足：评审侧 relevance 由「置 None 出分母」改为「压 1」（对齐生产）；
-3. 生产侧新增程序化 scenes 计数核验，且核验只认判决自引证据（不回落生成侧
-   场景）——**生产过滤收紧**（已拍板：暂不做离线预复算，直接上线；收紧幅度
-   以上线后审计 `dropped` 原因分布与漏斗对照观察，注意该读法分不清规则收紧
-   与模型波动）；
-4. 新旧 run 通过率不可横比（通用纪律 2），legacy 复算口径随报告标注。
+1. 评审 = 复判（同输入换模型）：通过率语义 = **B 眼中产品过线率**；头条指标改一致率；
+2. **证据核验退役**：quote/场景计数/压 1/专属淘汰原因全撤——生产过滤回到纯三下限 + belt 闸（**撤销原口径变更 #3**，生产闸门回到宽松）；
+3. 生产 judge 协议变化：失去生成侧 reason 定位线索、目录块改条目表内嵌、输出逐维扁平——**judge 分数分布可能与 v14 有漂移，新旧 run/漏斗不可横比**（通用纪律 2）；
+4. 评审侧「独立盲评产品」语义退役（由 b_pass_rate 子集顶替）；同模下一致率读数为复读噪声，换独立模型后才有效。
 
 ### 样本构造
 
 - 每部 ok 片的产出计 `total_tags` / `new_ratio`（新词占比微口径 =
   新词数 / 全部产出）；**评审成功片**的产出才进通过率与三维指标分母；
+- **复判样本 = A 放行子集**：B 只评 audit `judge_payload` ∩ accepted
+  candidate_id 的条目（judge 放行的幸存者，~10–15 条/片 → 每片 1 批
+  1 次调用为主）；全部产出行仍进报告，A 未放行的行 pass None /
+  evaluated False（失败行契约「该条未进入复判评审清单」），不进通过率
+  分母。命中行口径 = **候选级**（B 判 A 所见替换前的生成名 + 生成释义
+  ——「同一份输入」语义即候选级；报告命中行明细同时展示终态库内名）；
 - **produce 失败片不进样本**：进 `failed_movies` 单独核算
   （`sample_accounting.failed`）；
-- **评审失败片契约**：produce 成功但评审失败（ReviewRequestError 或任何
-  异常）时**产出不作废**——hits/new_words 行原样保留（review=null）、
+- **评审失败片契约**：produce 成功但评审失败（调用异常、一次判决都没有，
+  或该片 audit 缺 `judge_payload`——旧协议 run 显式报「该 run 早于复判
+  协议，无 judge 载荷，需重新起跑」，不静默落回终态标签）时**产出不作废**
+  ——hits/new_words 行原样保留（review=null）、
   review_error 落 raw，该片仍计 ok；通过率/三维指标整体排除出分母
   （None≠0：不是评审 0 分），计入 `sample_accounting.review_failed`；
-- 评审回复缺少条目或调用失败，计入漏判或失败。有效回复中的 null 分表示无法判断——
-  relevance/semantics 显式 null 经 `verdict_pass` 复算为 None，该条不进入通过率
-  分母（None≠0）。评分覆盖率分母为全部产出标签。
+- 复判回复缺少条目（B 漏判）或调用失败，计入漏判或失败。有效回复中的
+  null 分表示无法判断——relevance/semantics 显式 null 经 `verdict_pass`
+  复算为 None，该条不进入通过率分母（None≠0）。评分覆盖率分母为全部
+  产出标签。
 
-### 整片评审口径（open-review-v14 融合协议）
+### 复判评审口径（open-review-v15 复判协议）
 
-使用起跑时选择的模态、最终标签名称、通用释义、挂载目录路径与定义、标签种类（`target_type`）、用途层级和来源场景整片盲评（提示词版本 `open-review-v14`；生产 judge 模板版本 `mtg-v15-unified-verdict`）。
-生产 judge 与开放评测评审现在**共用同一评分标准、同一输出协议、同一引擎与核验规则、同一裁决复算函数**：统一三维评分标准与判决输出协议（`VERDICT_OUTPUT_SPEC`/`VERDICT_RETRY_HINT`）唯一权威源在 `capabilities/prompts/_evaluation.py`，解析（`parse_verdicts`）、证据核验与终判（`finalize_verdict`）、批编排（`run_verdicts`）与裁决复算（`verdict_pass`）同驻 `mtg/verdicts.py`，两处模板只保留 header 与材料区差异。
+B（复判模型）拿与生产 judge（A）**逐字节相同**的请求，对 **A 放行条目**
+重判（提示词版本 `open-review-v15`；生产 judge 版本 `mtg-v16-replication`）。
+B 与 A 同构调用——**同一评分标准、同一输出协议、同一请求 builder、同一
+引擎与裁决复算，唯一差异是模型端点与样本（B 只评 A 放行者）**。统一三维
+评分标准、请求模板（`VERDICT_TEMPLATE`）与判决输出协议
+（`VERDICT_OUTPUT_SPEC`/`VERDICT_RETRY_HINT`）唯一权威源在
+`capabilities/prompts/_evaluation.py`；条目表 builder（`judge_entry_rows`/
+`render_verdict_request`）、解析（`parse_verdicts`）、终判（`finalize_verdict`）、
+批编排（`run_verdicts`）与裁决复算（`verdict_pass`）同驻 `mtg/prompts.py` +
+`mtg/verdicts.py`（`open_review.py` 为评审侧薄封装）。证据核验层整体退役——
+`finalize_verdict` 瘦身为 value 聚合与派生顶层 reason（quote 逐字核验/场景
+计数/压 1/verify_fail 全撤，见口径变更声明 v2 第 2 条）。
 
-**输出协议（融合 schema，两处唯一）**：模型对每个目标输出一条判决——`id` 原样返回、relevance/semantics 各 `{"score": 0–4 或 null, "reason"}`、value 三方向（内容呈现/内容搜索/内容推荐）各 `{"score": 0–4, "reason"}`、逐字摘录 `quote`（10–25 字，relevance 3–4 分必须给出）、引用场景 `scenes`（全片级至少两个独立场景，场景级取标签来源场景——仅依据标签自身 `scene_ids`，不回退挂载点）、`confidence`（0–1）。模型不输出任何裁决字段：pass/总评/组内比较指令与「该片其他标签（上下文）」请求块随归一退役（拆分子批同样不携带）。库内标签取起跑时词库中的正式释义与所属目录定义。标签价值由程序按标签种类权重聚合为保留两位小数的价值分（0–4 分布按四舍五入归档）。报告前端与 `report.md` 均展示生成阶段（一阶段/二阶段）、挂载目录、挂载层级（全片级/场景级/角色级）、生成来源、评审逐字摘录（quote）与三方向价值明细；生产 judge 的分数、理由和摘录在报告审计（judge_reference）中展示。
+**统一请求（单条 user 消息，A/B 逐字节相同，B 只换 client）**：`统一
+header「## 标签质量评估」+ ## 影片内容（`render_content`，起跑时选择的
+模态）+ ## 待评估条目（8 键条目表 JSON）+ 共享评分标准 + v2 输出规范`。
+条目表 8 键（逐字）：`id/name/desc/level/target_type/dir_path/dir_description/
+scene_ids`——**无生成侧 reason**（两测全盲，A 也失去定位线索）；目录路径与
+定义内嵌条目表（judge 旧候选行格式与目录定义块退役；多目录候选取首个挂载
+目录，audit 记 dir_ids 全集）。desc 用 A 所见的生成侧释义（不用终态库释义
+——避免换变量）；B 的请求视图由 audit `judge_payload`（A 实际送审的条目表
+全集，随 audit/<tt>.json 落盘）按 accepted 行 candidate_id 求交集重建，
+保证与 A 逐字节同输入。
 
-**证据核验与压分（`finalize_verdict`）**：relevance ≥3 的判决须过两道核验——① `quote` 与核验文本有 ≥8 字连续重合（全片级基准为归一化全文，含摘要/人物行；场景级为来源场景文本）；② 有效场景计数达下限（全片级 ≥2、场景级 ≥1）。任一不满足 → **relevance 压 1**（quote 失败优先于场景计数），核验失败说明写进 `relevance.reason` 并派生为顶层 reason。核验只认判决自引证据（quote + 判决 scenes），不回落生成侧场景；评审侧原「证据不足置 None 出分母」与「理由文本挖场景 ID 兜底」一并退役。
+**输出协议（v15/v16 扁平逐维，两侧唯一）**：模型对每个目标输出一条判决——
+`id` 原样返回、relevance/semantics 各 `{"score": 0–4 或 null, "reason"}`、
+value 三方向（内容呈现/内容搜索/内容推荐）裸整数 + 一条总结 `"reason"`：
+`{"verdicts":[{"id","relevance":{"score","reason"},"semantics":{"score",
+"reason"},"value":{"presentation","search","recommendation","reason"}}]}`——
+无 quote/scenes/confidence/pass，每条 ~400 字符（v14 ~830）。null 纪律不变：
+relevance/semantics 显式 null = 无法判断（reason 写明缺什么），value 三方向
+不收 null。解析器容忍旧 v14 嵌套形状（value 三方向 {score,reason}、顶层
+quote/scenes/confidence 多余键忽略不报错）。标签价值仍由程序按标签种类权重
+聚合为保留两位小数的价值分（0–4 分布按四舍五入归档）。报告前端与
+`report.md` 展示生成阶段（一阶段/二阶段）、挂载目录、挂载层级（全片级/
+场景级/角色级）、生成来源与三方向价值明细；A 的分数与理由在报告审计
+（judge_reference）中展示。
 
-**裁决复算（`verdict_pass`）**：通过判定 = relevance≥3 ∧ semantics≥3 ∧ value≥2（三下限常量 `VERDICT_FLOORS` 共享，生产过滤段与报告 `_group_stats` 调同一个函数——通过率数字与生产闸门同源）。任一轴 null → None：评测不进通过率分母，生产按未过线淘汰。评审侧 semantics 缺释义置 null（「缺少释义」）仅评测侧生效。通过率统计的是复算可判条数中过线的比例；比较生成策略时一起查看每片产出量、自滤保留率、评分覆盖率和通过条数。
+**批编排与裁决复算（与 judge 全同）**：策略同 judge——`max_batch_size=20`、
+名称兜底开（`match_by_name=True`）、预算 `2×条目数+2`；漏判子集另起一批带
+共享重试提示补试、单条漏判复试一次，评审侧旧整片批/单条复试策略退役。
+每次调用的原始响应、漏判与错误进统一 trace 键族
+`{batches: [{batch, attempt, targets, raw, error, missing}], errors: {id: 消息},
+salvaged}`（judge 侧同族；`review/<tt>.json` 落盘结构照旧，旧 run 的旧形状
+trace 由前端按键存在性容错渲染）。`verdict_pass` 三下限复算不变（rel≥3 /
+sem≥3 / val≥2，`VERDICT_FLOORS` 共享——生产过滤段与报告 `_group_stats` 调
+同一个函数，通过率数字与生产闸门同源）；任一轴 null → None：评测不进通过率
+分母，生产按未过线淘汰；semantics 缺释义置 null 规则两侧统一关闭。通过率
+统计的是复算可判条数中过线的比例；比较生成策略时一起查看每片产出量、自滤
+保留率、评分覆盖率和通过条数。
 
-**批编排（`run_verdicts`，预算 `2×标签数+2`）**：默认每片一次请求整批一队；整批零命中且未截断 → 整批重试一次（附共享重试提示）；有命中但有漏判 → 漏判子集另起一批（已判不重发，零命中对半拆）；单条漏判复试排在所有子批之后（一次机会）；输出截断不整批重试、直接走拆批口径。每次调用前查预算，耗尽后剩余目标记「预算耗尽」；传输失败记录客户端错误。如果完整影片材料超出上下文窗口，报告记录评审失败原因。每次调用的原始响应、漏判与错误进统一 trace 键族 `{batches: [{batch, attempt, targets, raw, error, missing}], errors: {id: 消息}, salvaged}`（judge 侧同族；旧 run 的旧形状 trace 由前端按键存在性容错渲染）。评审客户端默认 `reasoning_effort=low`、`max_tokens=8192`，
-同一开放评测服务最多 4 条评审请求并行。对应环境变量为
-`TAGPLT_OPEN_EVAL_REVIEW_REASONING_EFFORT`、`TAGPLT_OPEN_EVAL_REVIEW_MAX_TOKENS`、
-`TAGPLT_OPEN_EVAL_REVIEW_CONCURRENCY`。端点不支持推理强度时设空串。
+**同模基准与评审参数**：`same_model` 比较基准 = 复判模型 vs **judge 模型**
+（`settings.mtg_judge_model` 生效值）——A/B 同模时一致率读数为复读对照
+（banner 警示；现部署 judge 即 qwen3.8-27b，B 暂同模，后续换 deepseek 只动
+部署配置）。评审客户端默认 `reasoning_effort=low`、`max_tokens=8192`，同一
+开放评测服务最多 4 条评审请求并行。对应环境变量为
+`TAGPLT_OPEN_EVAL_REVIEW_REASONING_EFFORT`、
+`TAGPLT_OPEN_EVAL_REVIEW_MAX_TOKENS`、
+`TAGPLT_OPEN_EVAL_REVIEW_CONCURRENCY`（复判口径不变）。
+端点不支持推理强度时设空串。
 评审模型、网关环境变量名和密钥环境变量名可单独指定。空项沿用主客户端配置，
-评审参数仍生效。运行元数据记录实际客户端配置与 `meta.review.pass_mode="threshold"`（复算口径标识，旧 run 为 `"model"`）。
+评审参数仍生效。运行元数据记录实际客户端配置与
+`meta.review.pass_mode="agreement"`（复判口径标识；旧 run 为 `"threshold"`
+或更早的 `"model"`）。
 
-### 报告口径（schema 4）
+### 报告口径（schema 5）
 
-- **行契约**：hits/new_words 行的 review = 三维 `{score, reason}` + value 聚合块（含 `tag_kind`/`weights`/三方向明细）+ `quote` + `confidence` + `evidence_scene_ids`（= 判决 scenes，键保留兼容）+ 顶层 `reason`（派生：压分时 = 核验失败说明，否则拼接各维理由）+ `pass`（派生 = `verdict_pass` 复算）+ `evaluated`。
-- **通过率复算**：`_group_stats` 不信任行存 pass——一律按行内三维分经 `verdict_pass` 复算（新行幂等；旧 run 的行即 legacy 升级口径）；`passed = sum(pass is True)`、`judged = sum(pass is not None)`。
-- **一致性对照（summary.consistency）**：行级 judge↔评审一致性三桶响亮核算（None≠0 纪律延伸，不静默出分母）——`denominator` = 复算可判且 judge_reference 三维分齐的行（judge 参考按构造全放行，评审复算否决即分歧）；`review_undetermined` = 复算 None（轴 null）单独计；`no_judge_reference` = 复算可判但缺 judge 参考单独计。`disagreement_rate` = `review_rejected / denominator`（分母 0 → None）；`axis_delta` 逐维 `mean_abs`/`exact_rate`/`n`，只在两侧都有该维分的行上算。进 summary、`report.md` 与 `metrics.csv`（`disagreement_rate` 与逐维均差/一致率行，n 对应实际分母）。
-- **legacy 警示与惰性升级**：旧协议 run（`meta.review.prompt_version` ≠ `open-review-v14`）报告头部 banner「旧协议 run：通过率按阈值复算口径重算，与原模型保留率不可横比」；report.json 读侧发现 schema ≠ 4 时按原始材料（meta + raw_results + audit/）惰性升级重算并重写三件套（升级幂等），材料缺失按无报告容错。
+- **行契约**：hits/new_words 行 = 产出字段 + `candidate_id`（复判行回填
+  主键）+ `judge_reference`（A 判决三维投影——复判协议 run 优先按
+  candidate_id 从 audit verdicts 直取，历史审计回落名匹配）+ 挂载字段与
+  `scene_ids` + 行级一致率
+  标签 `agreement`（`"both_pass" | "a_pass_b_fail" | "b_null" | null`——
+  B 复算 pass 三态映射；B 漏判/评审失败 → null）+ review 6 键
+  （`pass`/`relevance`/`semantics`/`value`/`reason`/`evaluated`；value
+  聚合块含 `tag_kind`/`weights`/三方向明细，顶层 `reason` 为程序派生——
+  各维 reason 拼接）。quote/confidence/evidence_scene_ids 键退役（旧 v4
+  行读侧按键存在性容忍，前端容错渲染）。
+- **通过率复算（产品子集）**：`_group_stats` 不信任行存 pass——一律按行内
+  B 三维分经 `verdict_pass` 复算（新行幂等；旧 run 的行即 legacy 升级
+  口径）；`passed = sum(pass is True)`、`judged = sum(pass is not None)`。
+  通过率语义 = **B 眼中产品过线率**（A 放行子集上 B 复判通过率，分母只计
+  B pass 非 None 的行——A 未放行的行不进分母）；`summary.b_pass_rate_on_a_passed`
+  为同值别名（旧「评审通过率」语义的复判口径顶替，键名并存保持前端兼容）。
+- **头条：一致率对照（summary.consistency v2，两格四计数）**：A 放行基准 ×
+  B 复判——行是 A 放行子集，A pass 按构造 True，B 复算否决即分歧。四计数
+  互斥响亮核算（None≠0 纪律延伸，不静默出分母）：`denominator` = B 复算
+  可判且 judge_reference 三维数值齐的行，其中 B pass True 计 `both_pass`、
+  False 计 `a_pass_b_fail`（分歧）；`b_null` = B 复算 None（轴 null，B
+  可判性先行——缺参考也不改判此桶）；`no_judge_reference` = B 可判但缺
+  judge_reference 或三维不齐的行（可见第四计数——legacy 升级如实非零，
+  v15 新 run 按构造恒 0，不折进 b_null）。`disagreement_rate` =
+  `a_pass_b_fail / denominator`（分母 0 → None）；`axis_delta` 逐维
+  `mean_abs`/`exact_rate`/`n`（value 维 = judge_reference.value vs review
+  value.score 聚合分对拍），只在两侧都有该维分的行上算。进 summary、
+  `report.md` 与 `metrics.csv`（`disagreement_rate`/`both_pass`/
+  `a_pass_b_fail` 行，n 对应实际分母）。
+- **banner 与惰性升级**：同模复判 banner「复判与 judge 复用同一模型，一致率
+  读数为复读对照，换独立模型后才有效」；旧协议 run
+  （`meta.review.prompt_version` ≠ `open-review-v15`）banner「旧协议 run：
+  通过率按阈值复算口径重算，与原模型保留率不可横比」；report.json 读侧发现
+  schema ≠ 5 时按原始材料（meta + raw_results + audit/）惰性升级重算并重写
+  三件套（升级幂等），材料缺失按无报告容错。
 
 ### 产物与重评
 
 `produced/<tt>.json` 保存最终标签与当时的材料，`review/<tt>.json` 保存该片逐批
-评审原始响应与失败原因（成功片同样保留）——报告里只有一句 `review_error` 时，
-据此还原是漏字段、id 错误还是顶层结构漂移。重评接口
+复判原始响应与失败原因（成功片同样保留；trace 键族照旧）——报告里只有一句
+`review_error` 时，据此还原是漏字段、id 错误还是顶层结构漂移。重评接口
 `POST /runs/{id}/rereview` 从原运行的完成影片和快照另存一份报告，
-返回新 `run_id` 和 `source_run_id`（材料快照重评按当前 open-review-v14 融合协议
-执行）。原报告和生成样本状态保留。缺少材料快照的
-旧运行需要重新起跑。报告接口只提供当前格式的报告。
+返回新 `run_id` 和 `source_run_id`；复判输入从复制进子 run 的
+`audit/` 里的 `judge_payload` 重建（与首跑同一条 `_review_produced` 路径，
+按当前 open-review-v15 复判协议执行）。audit 缺 `judge_payload` 的旧 run
+（早于复判协议）**显式报错**——「原评测早于复判协议（audit 无 judge 载荷），
+需重新起跑而非重评」（400，缺材料需重跑先例语义，不静默换口径）；缺少材料
+快照的旧运行同样需要重新起跑。原报告和生成样本状态保留。报告接口只提供
+当前格式的报告。
 
-`GET /runs/{id}/movies/{tt}/diagnostics` 按片透出生产审计与评审现场（两份都缺
+`GET /runs/{id}/movies/{tt}/diagnostics` 按片透出生产审计与复判现场（两份都缺
 → 404）。报告页逐片明细里的「生产审计」展开时加载，显示逐候选的三维分、目录
-判决、摘录和去向。judge 中断时仍显示送审候选。逐次 judge 和独立评审响应可展开查看
+判决和去向（旧 run 审计的摘录/证据场景列按键存在性容错渲染）。
+judge 中断时仍显示送审候选。逐次 judge 和复判评审响应可展开查看
 （trace 统一键族 `{batches, errors, salvaged}`），
 未完成的评审条目会列出对应的失败或预算耗尽原因。
 
-`live.json` 在影片产出和整片评审完成时更新。前端轮询直到取得最终报告。
-最终产物包括 `meta.json`、`raw_results.json`、`report.json`（schema 4）、
+`live.json` 在影片产出和整片复判完成时更新。前端轮询直到取得最终报告。
+最终产物包括 `meta.json`、`raw_results.json`、`report.json`（schema 5）、
 `report.md`、`metrics.csv`、生产 `audit/` 和评审 `review/`。CSV 中每个比例的 `n`
-对应其实际分母。报告提示部分运行、共享模型可能带来的偏差、旧协议 run 与样本不足。
+对应其实际分母。报告提示部分运行、同模复判复读对照、旧协议 run 与样本不足。
 
 ---
 
