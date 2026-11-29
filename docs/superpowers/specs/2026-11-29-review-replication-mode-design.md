@@ -1,6 +1,6 @@
 # 复判模式设计：同一输入两模型对照（评审归一 v2）
 
-日期：2026-11-29 ｜ 状态：待用户确认 ｜ 分支：feat/open-eval-review-unification（基 2f0ba4c）
+日期：2026-11-29 ｜ 状态：已批准（用户终审通过） ｜ 分支：feat/open-eval-review-unification（基 2f0ba4c）
 
 ## 意图与动机
 
