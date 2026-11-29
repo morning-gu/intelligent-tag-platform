@@ -43,7 +43,7 @@ from tagplatform.services.generation.open.mtg.merge import MergedCandidate
 from tagplatform.services.generation.open.mtg.normalization import normalize_key
 from tagplatform.services.generation.open.mtg.prompt_samples import SampledPromptClient
 from tagplatform.services.generation.open.mtg.prompts import (
-    build_generation_template,
+    build_generation_template, judge_entry_rows,
 )
 from tagplatform.services.generation.open.mtg.verdicts import (
     VERDICT_FLOORS,
@@ -303,13 +303,16 @@ def _judge_merged_candidates(settings: Settings, spec: GenerationSpec, llm,
                              *, trace: dict | None = None,
                              directory_entries: list[dict], directory_targets: dict,
                              runs: list[dict],
-                             ) -> tuple[dict[str, dict], dict]:
+                             ) -> tuple[dict[str, dict], dict, list[dict]]:
     """小节 3：judge 逐条判内容支持度；失败也留审计现场后原样抛出。
 
     trace 收 judge 逐次原始响应与解析错误，成功/失败两条路径都落进审计。
+    另返回 judge_payload = 送审候选的统一条目表全集（judge_entry_rows 投影，
+    复判 Task 4：审计落盘，复判侧 Task 7/8 据它重建与 judge 同构的输入）。
     """
     verdicts: dict[str, dict] = {}
     judge_usage: dict = {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0}
+    judge_payload: list[dict] = []
     if settings.mtg_judge_enabled and merged:
         client = _sample_client(
             spec, judge_client or _make_judge_client(settings, llm), "judge",
@@ -330,6 +333,7 @@ def _judge_merged_candidates(settings: Settings, spec: GenerationSpec, llm,
                                         include_dialogue="dialogue" in modalities and "script" in modalities,
                                         trace=trace, dirs=directory_entries,
                                         value_weights=settings.tag_value_weights)
+            judge_payload = judge_entry_rows(payload, directory_entries)
         except Exception as exc:  # noqa: BLE001 —— 失败也要留审计现场
             _write_report(settings, spec.task_id, {
                 "version": MTG_VERSION,
@@ -347,7 +351,7 @@ def _judge_merged_candidates(settings: Settings, spec: GenerationSpec, llm,
                 "elapsed_s": round(time.monotonic() - started, 1),
             })
             raise
-    return verdicts, judge_usage
+    return verdicts, judge_usage, judge_payload
 
 
 def _is_numeric_score(value) -> bool:
@@ -674,7 +678,8 @@ def _build_report(settings: Settings, spec: GenerationSpec, llm, contents,
                   descriptions_summary: dict, dropped: list[dict],
                   judge_trace: dict | None = None,
                   directory_targets: dict | None = None,
-                  clustering: dict | None = None) -> dict:
+                  clustering: dict | None = None,
+                  judge_payload: list[dict] | None = None) -> dict:
     """小节 6：组装审计报告（落盘由 _write_report 负责）。"""
     verdict_rows = _audit_verdict_rows(verdicts, merged)
     total_limit = limits.total_limit
@@ -721,6 +726,9 @@ def _build_report(settings: Settings, spec: GenerationSpec, llm, contents,
         "merged": _merged_audit_rows(merged),
         **({"clustering": clustering} if clustering is not None else {}),
         "verdicts": verdict_rows,
+        # 复判 Task 4：送审条目表全集原样落盘（9 字段条目，无 reason）——
+        # 复判侧（open_service/open_report）据它重建与 judge 同构的 B 输入。
+        "judge_payload": judge_payload or [],
         "directory_targets": directory_targets or {},
         "accepted": [{"tag": row["name"], "candidate": row["tag"],
                       "origin": row["origin"],
@@ -813,7 +821,7 @@ def run_open_generation(spec: GenerationSpec, session: Session, llm, embedder,
 
     # ---- 3. judge ----
     judge_trace: dict = {}
-    verdicts, judge_usage = _judge_merged_candidates(
+    verdicts, judge_usage, judge_payload = _judge_merged_candidates(
         settings, spec, llm, judge_client, contents, merged, modalities,
         usage, frame_count, started, trace=judge_trace,
         directory_entries=directories, directory_targets=directory_targets, runs=runs)
@@ -852,7 +860,7 @@ def run_open_generation(spec: GenerationSpec, session: Session, llm, embedder,
                            alignment, replacements, verify_trace, verify_usage,
                            truncated, descriptions_summary, dropped,
                            judge_trace=judge_trace, directory_targets=directory_targets,
-                           clustering=clustering)
+                           clustering=clustering, judge_payload=judge_payload)
     _write_report(settings, spec.task_id, report)
     logger.info("mtg 完成：%d 轮 / %d 帧 / 合并 %d / 接受 %d / %.1fs",
                 len(runs), frame_count, len(merged), len(tags), elapsed)

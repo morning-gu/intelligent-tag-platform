@@ -649,6 +649,25 @@ def test_mock_pipeline_audit_verdict_rows_are_flat_projection(
     assert row["quote"] == "" and row["scenes"] == []
 
 
+def test_audit_records_judge_payload_rows(session, content_fixture, mtg_settings,
+                                          tmp_path):
+    """审计新键 judge_payload = 送审条目表全集（复判 Task 4）：与送审候选
+    一一对应、条目键族逐字且无 reason——复判侧（Task 7/8）据它重建与
+    judge 同构的输入。"""
+    spec = _build_spec(session, content_fixture, run_id="rp")
+    OpenTagProducer().produce(spec, session, MOCK_LLM, MOCK_EMBEDDER)
+    report = json.loads((tmp_path / "audit" / "t-rp.json").read_text(encoding="utf-8"))
+    payload = report["judge_payload"]
+    assert len(payload) == len(report["merged"]) > 0
+    assert all(set(row) == {"id", "name", "desc", "level", "target_type",
+                            "dir_path", "dir_description", "scene_ids"}
+               for row in payload)
+    assert all("reason" not in row for row in payload)
+    assert all(row["id"] and row["name"] for row in payload)
+    assert {row["id"] for row in payload} == {
+        row["candidate_id"] for row in report["merged"]}
+
+
 # ---- 小节 4 过滤段直测（构造终判 dict，钉淘汰原因映射）----
 
 
