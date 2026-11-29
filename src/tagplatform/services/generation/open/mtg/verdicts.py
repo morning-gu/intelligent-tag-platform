@@ -139,12 +139,15 @@ def _clean_dimension(value) -> tuple:
     return _MISSING, ""
 
 
-def _clean_value_block(entry: dict) -> tuple[dict | None, list[str]]:
-    """解析 value 三方向分（presentation/search/recommendation，均 0-4 整数）。
+def _clean_value_block(entry: dict) -> tuple[dict | None, str, list[str]]:
+    """解析 value 块 → (方向分表, value 级总结 reason, 协议错误列表)。
 
     新协议 `value` 优先，旧 judge `value_scores` 兜底（与 parse_judge_items
     的 value_scores 优先相反；仅畸形双键并存的响应才有差异）；中文方向键经
-    VALUE_DIRECTION_ALIASES 归一。方向分接受裸整数或 {score, reason} 对象；
+    VALUE_DIRECTION_ALIASES 归一。v2 起 value 对象内带一条总结 "reason" 键
+    与方向键并存（容忍中文键名「理由」；缺失/非字符串 → ""，不算协议错误，
+    也不误当方向键）。方向分接受裸整数或 {score, reason} 对象双形状，解析后
+    保持原形状（裸值留裸值、对象清洗成 {"score","reason"}，后续聚合层归一）；
     null / 漏方向 / 布尔 / 越界一律协议错误（v13 纪律：value 不接受
     「无法判断」，绝不与 relevance 的 null 混同）。
     """
@@ -153,30 +156,36 @@ def _clean_value_block(entry: dict) -> tuple[dict | None, list[str]]:
         raw = entry.get("value_scores")
     if not isinstance(raw, dict):
         if "value" not in entry and "value_scores" not in entry:
-            return None, ["value 漏字段"]
-        return None, [f"value 必须是三方向分值对象（收到 {raw!r}）"]
+            return None, "", ["value 漏字段"]
+        return None, "", [f"value 必须是三方向分值对象（收到 {raw!r}）"]
+    reason = raw.get("reason")
+    if not (isinstance(reason, str) and reason.strip()):
+        reason = raw.get("理由")
+    value_reason = reason.strip() if isinstance(reason, str) else ""
     normalized: dict[str, object] = {}
     for key, val in raw.items():
         canonical = (VALUE_DIRECTION_ALIASES.get(str(key).strip().lower())
                      or VALUE_DIRECTION_ALIASES.get(str(key).strip()))
         if canonical and canonical not in normalized:
             normalized[canonical] = val
-    dims: dict[str, dict] = {}
+    dims: dict[str, object] = {}
     errors: list[str] = []
     for direction in VALUE_DIRECTIONS:
         if direction not in normalized:
             errors.append(f"value.{direction} 漏方向")
             continue
-        score, reason = _clean_dimension(normalized[direction])
+        score, dim_reason = _clean_dimension(normalized[direction])
         if score is _MISSING:
             errors.append(f"value.{direction} 非法值 {normalized[direction]!r}")
         elif score is None:
             errors.append(f"value.{direction} 不接受 null")
+        elif isinstance(normalized[direction], dict):
+            dims[direction] = {"score": score, "reason": dim_reason}
         else:
-            dims[direction] = {"score": score, "reason": reason}
+            dims[direction] = score
     if errors:
-        return None, errors
-    return dims, []
+        return None, "", errors
+    return dims, value_reason, []
 
 
 def _flatten_wrapper(data) -> list | None:
@@ -245,10 +254,13 @@ def _parse_entry(entry: dict) -> tuple[dict, list[str]]:
     """单条判决 → (条目, 协议错误列表)；错误非空时条目整体不可用（salvage）。
 
     条目键：id（字符串化）/ tag（同款截断，可空）/ relevance、semantics
-    （{"score","reason"}，null 合法）/ value（三方向 {"score","reason"}）/
-    quote（≤60 字，缺省 ""）/ scenes（缺省 []，非字符串数组=协议错误）/
-    confidence（夹 [0,1]，缺省 None）。漏 relevance/semantics 键与分值非法
-    是协议错误（judge 严格侧），漏可选键给缺省值（评审宽松侧）。
+    （{"score","reason"}，null 合法）/ value（三方向裸整数或 {"score","reason"}
+    对象双形状 + value 级总结 "reason"，缺省 ""）/ quote（≤60 字，缺省 ""）/
+    scenes（缺省 []，畸形值容忍忽略、不再协议错误）/ confidence（夹 [0,1]，
+    缺省 None）。v2 协议不再要求 quote/scenes/confidence/pass——出现时容忍
+    忽略（解析值照常携带，过渡期核验层仍消费；Task 2 终判键族退役后自然失
+    活）；漏 relevance/semantics 键与分值非法仍是协议错误（judge 严格侧），
+    漏可选键给缺省值（评审宽松侧）。
     """
     item = {
         "id": _entry_id(entry),
@@ -265,21 +277,21 @@ def _parse_entry(entry: dict) -> tuple[dict, list[str]]:
             broken.append(f"{axis} 非法值 {entry[axis]!r}")
         else:
             axes[axis] = {"score": score, "reason": reason}
-    value, value_errors = _clean_value_block(entry)
+    value, value_reason, value_errors = _clean_value_block(entry)
     broken.extend(value_errors)
     raw_scenes = entry.get("scenes")
-    if raw_scenes is not None and (not isinstance(raw_scenes, list)
-                                   or any(not isinstance(s, str) for s in raw_scenes)):
-        broken.append("scenes 必须是场景 ID 数组")
+    scenes = ([s.strip() for s in raw_scenes
+               if isinstance(s, str) and s.strip()]
+              if isinstance(raw_scenes, list) else [])
     if broken:
         return item, broken
     raw_confidence = entry.get("confidence")
     item.update({
         **axes,
-        "value": value,
+        "value": ({**value, "reason": value_reason}
+                  if value is not None else None),
         "quote": str(entry.get("quote") or "").strip()[:60],
-        "scenes": [s.strip() for s in raw_scenes or []
-                   if isinstance(s, str) and s.strip()],
+        "scenes": scenes,
         "confidence": None if raw_confidence is None else _clamp_confidence(raw_confidence),
     })
     return item, []
@@ -292,13 +304,14 @@ def parse_verdicts(text: str) -> list[dict]:
     [...]}、按 id 索引对象（{"reviews": {"t0": {...}}} 展平，键即 id）、
     {"tags": [...]}、裸列表、单判决对象与标签名为键映射（extract_json_array
     兜底）。重复 id 的条目整对剔除——镜像评审规则「重复即不可靠」，不是
-    首条生效。
+    首条生效。v2 起顶层多余键（quote/scenes/confidence/pass 等）容忍忽略：
+    旧 v14/v13 形状 replay 不炸，畸形 scenes 也不再协议错误。
 
-    任一条目违协议（漏轴键 / 分值非法 / value 方向 null 或漏方向 / scenes
-    非字符串数组）→ MTGParseError(message, items=同批合格条目)（salvage
-    协议：一条坏判决不让整片产出归零，上层决定重试或只保住可用判决）；
-    全部剔除 / 空数组 → 空数组错误。解析层不猜分数、不把「没按协议给分」
-    伪装成「无法判断」——显式 null 仅 relevance/semantics 合法。
+    任一条目违协议（漏轴键 / 分值非法 / value 方向 null 或漏方向）→
+    MTGParseError(message, items=同批合格条目)（salvage 协议：一条坏判决
+    不让整片产出归零，上层决定重试或只保住可用判决）；全部剔除 / 空数组 →
+    空数组错误。解析层不猜分数、不把「没按协议给分」伪装成「无法判断」——
+    显式 null 仅 relevance/semantics 合法。
     """
     items: list[dict] = []
     problems: list[str] = []

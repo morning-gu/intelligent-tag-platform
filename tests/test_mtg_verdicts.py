@@ -54,7 +54,8 @@ _FUSED_ENTRY = {
 
 
 def test_parse_verdicts_fused_shape():
-    """融合形状：id + 每维 {score,reason} + value 三方向 + quote/scenes/confidence 全字段。"""
+    """v14 融合形状容忍：id + 每维 {score,reason} + value 三方向对象 + quote/scenes/confidence
+    照常清洗携带（过渡期键族，Task 2 终判退役）；value 级 reason 缺省 ""。"""
     items = parse_verdicts(_text([_FUSED_ENTRY]))
     assert items == [{
         "id": "t0",
@@ -65,6 +66,7 @@ def test_parse_verdicts_fused_shape():
             "presentation": {"score": 3, "reason": "有看点"},
             "search": {"score": 4, "reason": "类型明确"},
             "recommendation": {"score": 2, "reason": "强度一般"},
+            "reason": "",
         },
         "quote": "他终于说出了真相",
         "scenes": ["scene_001", "scene_002"],
@@ -73,7 +75,7 @@ def test_parse_verdicts_fused_shape():
 
 
 def test_parse_verdicts_judge_legacy_shape():
-    """judge 旧形状：tag + candidate_id + 裸分 + value_scores 裸整数 → 等价解析。"""
+    """judge 旧形状：tag + candidate_id + 裸分 + value_scores 裸整数 → 等价解析（方向裸值保持裸值）。"""
     text = json.dumps({"verdicts": [{
         "tag": "逃离安排｜主角冒险",
         "candidate_id": "c-42",
@@ -93,9 +95,10 @@ def test_parse_verdicts_judge_legacy_shape():
     assert item["semantics"]["score"] == 2
     assert isinstance(item["semantics"]["score"], int)
     assert item["value"] == {
-        "presentation": {"score": 3, "reason": ""},
-        "search": {"score": 1, "reason": ""},
-        "recommendation": {"score": 0, "reason": ""},
+        "presentation": 3,
+        "search": 1,
+        "recommendation": 0,
+        "reason": "",
     }
     assert item["quote"] == "逐字摘录"
     assert item["scenes"] == ["scene_009"]
@@ -124,7 +127,8 @@ def test_parse_verdicts_wrapper_variants(wrap):
     assert len(items) == 1
     assert items[0]["id"] == "t7"
     assert items[0]["relevance"]["score"] == 3
-    assert items[0]["value"]["presentation"] == {"score": 2, "reason": ""}
+    assert items[0]["value"]["presentation"] == 2
+    assert items[0]["value"]["reason"] == ""
 
 
 def test_parse_verdicts_fence_and_prose_stripped():
@@ -210,13 +214,14 @@ def test_parse_verdicts_duplicate_ids_both_dropped():
 
 
 def test_parse_verdicts_chinese_direction_keys_normalized():
-    """中文方向键经 VALUE_DIRECTION_ALIASES 归一到三方向（输出顺序固定）。"""
+    """中文方向键经 VALUE_DIRECTION_ALIASES 归一到三方向（方向在前、value 级 reason 收尾）。"""
     entry = {"id": "t0", "relevance": 3, "semantics": 3,
              "value": {"内容呈现": 3, "内容搜索": 2, "内容推荐": 4}}
     items = parse_verdicts(_text([entry]))
-    assert list(items[0]["value"]) == ["presentation", "search", "recommendation"]
-    assert items[0]["value"]["search"] == {"score": 2, "reason": ""}
-    assert items[0]["value"]["recommendation"] == {"score": 4, "reason": ""}
+    assert list(items[0]["value"]) == ["presentation", "search", "recommendation",
+                                       "reason"]
+    assert items[0]["value"]["search"] == 2
+    assert items[0]["value"]["recommendation"] == 4
 
 
 def test_parse_verdicts_missing_optional_keys_default():
@@ -231,21 +236,19 @@ def test_parse_verdicts_missing_optional_keys_default():
     assert items[0]["confidence"] is None
 
 
-@pytest.mark.parametrize("scenes", [
-    pytest.param("scene_001", id="string-not-list"),
-    pytest.param(["scene_001", 2], id="non-string-element"),
+@pytest.mark.parametrize("scenes,expected", [
+    pytest.param("scene_001", [], id="string-not-list"),
+    pytest.param(["scene_001", 2], ["scene_001"], id="non-string-element-dropped"),
+    pytest.param(3, [], id="number-not-list"),
 ])
-def test_parse_verdicts_scenes_non_list_protocol_error(scenes):
-    """scenes 非列表 / 含非字符串元素 → 协议错误，其余条目 salvage。"""
-    good = {"id": "t1", "relevance": 3, "semantics": 3,
-            "value": {"presentation": 3, "search": 3, "recommendation": 3}}
-    bad = {"id": "t2", "relevance": 3, "semantics": 3,
-           "value": {"presentation": 3, "search": 3, "recommendation": 3},
-           "scenes": scenes}
-    with pytest.raises(MTGParseError) as excinfo:
-        parse_verdicts(_text([bad, good]))
-    assert [it["id"] for it in excinfo.value.items] == ["t1"]
-    assert "scenes" in str(excinfo.value)
+def test_parse_verdicts_scenes_malformed_ignored_without_error(scenes, expected):
+    """scenes 畸形按 v2 多余键容忍口径处理：不再协议错误，尽力争清、畸形丢弃。"""
+    entry = {"id": "t2", "relevance": 3, "semantics": 3,
+             "value": {"presentation": 3, "search": 3, "recommendation": 3},
+             "scenes": scenes}
+    items = parse_verdicts(_text([entry]))
+    assert [it["id"] for it in items] == ["t2"]
+    assert items[0]["scenes"] == expected
 
 
 def test_parse_verdicts_id_stringified():
@@ -254,6 +257,109 @@ def test_parse_verdicts_id_stringified():
              "value": {"presentation": 3, "search": 3, "recommendation": 3}}
     items = parse_verdicts(_text([entry]))
     assert items[0]["id"] == "3"
+
+
+# ---------------------------------------------------------------------------
+# 输出协议 v2（复判模式 Task 1）：value 三方向裸分 + value 级总结 reason；
+# 顶层 quote/scenes/confidence/pass 等多余键容忍忽略。
+# ---------------------------------------------------------------------------
+
+# 计划 Global Constraints 钉死的逐字示例（协议样例与解析器互为契约）。
+_V2_SPEC_EXAMPLE = (
+    '{"verdicts":[{"id":"c000001","relevance":{"score":4,"reason":"简短理由"},'
+    '"semantics":{"score":3,"reason":"简短理由"},'
+    '"value":{"presentation":3,"search":4,"recommendation":2,'
+    '"reason":"三方向一条总结理由"}}]}'
+)
+
+
+def test_parse_verdicts_v2_protocol_shape():
+    """v2 主形状：value 三方向裸整数 + value 级总结 reason 与方向键并存；方向裸值保持裸值。"""
+    items = parse_verdicts(_text([{
+        "id": "c000001",
+        "relevance": {"score": 4, "reason": "简短理由"},
+        "semantics": {"score": 3, "reason": "简短理由"},
+        "value": {"presentation": 3, "search": 4, "recommendation": 2,
+                  "reason": "三方向一条总结理由"},
+    }]))
+    assert items == [{
+        "id": "c000001",
+        "tag": "",
+        "relevance": {"score": 4, "reason": "简短理由"},
+        "semantics": {"score": 3, "reason": "简短理由"},
+        "value": {"presentation": 3, "search": 4, "recommendation": 2,
+                  "reason": "三方向一条总结理由"},
+        "quote": "",
+        "scenes": [],
+        "confidence": None,
+    }]
+
+
+def test_parse_verdicts_v2_spec_example_verbatim():
+    """计划逐字示例可被解析器消化（含 value 级 reason 提取）。"""
+    items = parse_verdicts(_V2_SPEC_EXAMPLE)
+    assert [it["id"] for it in items] == ["c000001"]
+    assert items[0]["value"]["reason"] == "三方向一条总结理由"
+    assert items[0]["value"]["presentation"] == 3
+    assert items[0]["value"]["search"] == 4
+    assert items[0]["value"]["recommendation"] == 2
+
+
+def test_parse_verdicts_value_level_reason_chinese_key():
+    """value 级总结 reason 容忍中文键名「理由」，且不误当方向键。"""
+    entry = {"id": "t0", "relevance": 3, "semantics": 3,
+             "value": {"presentation": 3, "search": 3, "recommendation": 3,
+                       "理由": "三方向总结"}}
+    items = parse_verdicts(_text([entry]))
+    assert items[0]["value"]["reason"] == "三方向总结"
+    assert items[0]["value"]["recommendation"] == 3
+
+
+def test_parse_verdicts_value_level_reason_default_empty():
+    """value 级 reason 缺省 ""（缺总结不算协议错误，也不误占方向）。"""
+    entry = {"id": "t0", "relevance": 3, "semantics": 3,
+             "value": {"presentation": 3, "search": 3, "recommendation": 3}}
+    items = parse_verdicts(_text([entry]))
+    assert items[0]["value"]["reason"] == ""
+
+
+def test_parse_verdicts_value_direction_shapes_coexist():
+    """value 方向双形状并存：裸整数保持裸值、{score,reason} 对象保持对象（后续层归一）。"""
+    entry = {"id": "t0", "relevance": 3, "semantics": 3,
+             "value": {"presentation": {"score": 3, "reason": "有看点"},
+                       "search": 4, "recommendation": 2,
+                       "reason": "总结"}}
+    items = parse_verdicts(_text([entry]))
+    assert items[0]["value"]["presentation"] == {"score": 3, "reason": "有看点"}
+    assert items[0]["value"]["search"] == 4
+    assert items[0]["value"]["recommendation"] == 2
+    assert items[0]["value"]["reason"] == "总结"
+
+
+def test_parse_verdicts_extra_top_level_keys_ignored():
+    """顶层多余键（v14/v13 的 quote/scenes/confidence/pass 与未知键）容忍忽略、不报错。"""
+    entry = {"id": "t0", "relevance": 3, "semantics": 3,
+             "value": {"presentation": 3, "search": 3, "recommendation": 3},
+             "quote": "逐字摘录", "scenes": ["scene_001"], "confidence": 0.9,
+             "pass": True, "total_reason": "旧总评残留", "unknown_key": [1]}
+    items = parse_verdicts(_text([entry]))
+    assert len(items) == 1 and items[0]["id"] == "t0"
+
+
+def test_verdict_protocol_constants_v2():
+    """v2 协议常量：VERDICT_OUTPUT_SPEC 内嵌计划逐字示例且不再要求 quote/scenes/confidence；
+    VERDICT_RETRY_HINT v2 文案逐字。"""
+    from tagplatform.capabilities.prompts._evaluation import (
+        VERDICT_OUTPUT_SPEC, VERDICT_RETRY_HINT)
+    assert _V2_SPEC_EXAMPLE in VERDICT_OUTPUT_SPEC
+    assert "每条判决只含这些字段" in VERDICT_OUTPUT_SPEC
+    assert "0–4 整数或 null" in VERDICT_OUTPUT_SPEC
+    for retired in ("quote：", "scenes：", "confidence："):
+        assert retired not in VERDICT_OUTPUT_SPEC
+    assert VERDICT_RETRY_HINT == (
+        "\n\n上一响应缺少可用判决。请按协议在 verdicts 中返回每个目标 id、"
+        "relevance/semantics 的 {score, reason}、value 三方向整数与总结 reason。"
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -87,8 +87,9 @@ def test_open_review_prompt_v14_fuses_shared_output_spec():
     assert prompt.startswith("## 标签质量评估")
     assert "## 开放评测补充规则" in prompt
     assert "只对「待评估标签」" in prompt and "原样返回每个 id" in prompt
-    # quote 要求随共享块进入评审提示词
-    assert "relevance 达到 3 或 4 分时" in prompt
+    # v2 共享块进入评审提示词：只含三维分值字段（quote/scenes/confidence 退役，解析端容忍旧形状）
+    assert "每条判决只含这些字段" in prompt
+    assert "relevance 达到 3 或 4 分时" not in prompt
     for banned in ("pass", "该片其他标签", "独立保留", "总评"):
         assert banned not in prompt
 
@@ -99,7 +100,7 @@ def test_judge_template_fuses_shared_output_spec():
     assert evaluation_prompts.VERDICT_OUTPUT_SPEC in template
     assert mtg_prompts.JUDGE_RETRY_HINT == evaluation_prompts.VERDICT_RETRY_HINT
     assert "value_scores" not in template
-    assert '"id":"t0"' in template
+    assert '"id":"c000001"' in template
     assert '"tag":"候选标签原文"' not in template
     # render_judge_messages 按字面标记剥段/换示例行，标记缺失即渲染崩
     for marker in ("\n\n## 目标目录\n", "\n\n## 评分标准",

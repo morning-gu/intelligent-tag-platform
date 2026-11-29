@@ -311,7 +311,8 @@ def test_judge_prompt_carries_desc_target_dir_and_unified_criteria_without_dir_f
     assert "dir_fits" not in text
     from tagplatform.capabilities.prompts._evaluation import VERDICT_RETRY_HINT
     assert JUDGE_RETRY_HINT == VERDICT_RETRY_HINT
-    assert "verdicts" in JUDGE_RETRY_HINT and "quote" in JUDGE_RETRY_HINT
+    assert "verdicts" in JUDGE_RETRY_HINT and "value 三方向整数" in JUDGE_RETRY_HINT
+    assert "quote" not in JUDGE_RETRY_HINT
     assert "dir_fits" not in JUDGE_RETRY_HINT
 
 
