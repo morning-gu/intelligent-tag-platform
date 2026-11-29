@@ -128,6 +128,9 @@ export interface OpenHitRow extends OpenLabelMount {
    * pass 三态，B 漏判或评审失败 → null）。旧 schema v4 报告行缺这两键。 */
   candidate_id?: string | null
   agreement?: AgreementLabel | null
+  /** spec 定稿 #4 候选级展示：judge_payload 的替换前生成侧名——仅在与
+   * 终态 tag_name 不同时才有（同名命中/新词行无此键）。 */
+  candidate_name?: string
 }
 
 /** 新词行（tag_id 为空的产出）；desc 为生成侧通用释义。 */

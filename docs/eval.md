@@ -413,9 +413,9 @@ B 与 A 同构调用——**同一评分标准、同一输出协议、同一请�
 `finalize_verdict` 瘦身为 value 聚合与派生顶层 reason（quote 逐字核验/场景
 计数/压 1/verify_fail 全撤，见口径变更声明 v2 第 2 条）。
 
-**统一请求（单条 user 消息，A/B 逐字节相同，B 只换 client）**：`统一
+**统一请求（单条 user 消息，A/B 逐字节相同，B 只换 client）**：统一
 header「## 标签质量评估」+ ## 影片内容（`render_content`，起跑时选择的
-模态）+ ## 待评估条目（8 键条目表 JSON）+ 共享评分标准 + v2 输出规范`。
+模态）+ ## 待评估条目（8 键条目表 JSON）+ 共享评分标准 + v2 输出规范。
 条目表 8 键（逐字）：`id/name/desc/level/target_type/dir_path/dir_description/
 scene_ids`——**无生成侧 reason**（两测全盲，A 也失去定位线索）；目录路径与
 定义内嵌条目表（judge 旧候选行格式与目录定义块退役；多目录候选取首个挂载

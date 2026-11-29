@@ -1,6 +1,6 @@
 # 生成标签自动质量评估功能
 
-> **现状说明**：原内嵌在「生产任务」中的附带标签质量评估已退役并迁入独立的**开放评测（Open Eval）**模块（详见 [`docs/eval.md`](eval.md) §5）。本文 **§2.2–§2.5 的三维 0–4 评分口径与输出协议**现由 Judge 过滤（`mtg-v16-replication`）与开放评测复判评审提示词 `open-review-v15` 共用（统一评分标准、请求模板与判决输出协议定义于 `src/tagplatform/capabilities/prompts/_evaluation.py`，嵌入同源组装的 `mtg.py` 与 `open_review.py`；条目表 builder、解析、批编排与裁决复算共用引擎 `src/tagplatform/services/generation/open/mtg/verdicts.py`——模型只输出评分，是否保留由程序按分数复算；评审 = 复判：B（复判模型）拿与生产 judge（A）逐字节相同的请求对 A 放行条目重判，证据核验层已整体退役，详见 `docs/eval.md` §5 口径变更声明 v2）；§1、§3.2–§5 记录的是早期生产任务附带评估的流程设计，留作历史参考。
+> **现状说明**：原内嵌在「生产任务」中的附带标签质量评估已退役并迁入独立的**开放评测（Open Eval）**模块（详见 [`docs/eval.md`](eval.md) §5）。本文 **§2.2–§2.5 的三维 0–4 评分口径与输出协议**现由 Judge 过滤（`mtg-v16-replication`）与开放评测复判评审提示词 `open-review-v15` 共用（统一评分标准、请求模板与判决输出协议定义于 `src/tagplatform/capabilities/prompts/_evaluation.py`，嵌入同源组装的 `mtg.py` 与 `open_review.py`；条目表 builder（`judge_entry_rows`/`render_verdict_request`）位于 `src/tagplatform/services/generation/open/mtg/prompts.py`，解析、批编排与裁决复算共用引擎 `src/tagplatform/services/generation/open/mtg/verdicts.py`——模型只输出评分，是否保留由程序按分数复算；评审 = 复判：B（复判模型）拿与生产 judge（A）逐字节相同的请求对 A 放行条目重判，证据核验层已整体退役，详见 `docs/eval.md` §5 口径变更声明 v2）；§1、§3.2–§5 记录的是早期生产任务附带评估的流程设计，留作历史参考。
 
 ## 1. 功能位置与运行方式（历史设计）
 

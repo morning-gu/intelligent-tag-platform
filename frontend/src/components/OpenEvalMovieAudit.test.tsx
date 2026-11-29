@@ -142,7 +142,7 @@ describe('OpenEvalMovieAudit 生产审计面板', () => {
     render(<OpenEvalMovieAudit runId={RUN_ID} tt="tt0067116" />)
     expect(await screen.findByText(/评审失败：ReviewRequestError/)).toBeInTheDocument()
     expect(screen.getByText(/评审未完成：t10 评审调用预算耗尽/)).toBeInTheDocument()
-    fireEvent.click(screen.getByText('独立评审原始响应（1 次）'))
+    fireEvent.click(screen.getByText('复判原始响应（1 次）'))
     fireEvent.click(screen.getByText(/t0-t10#1.*缺少 t10/))
     expect(screen.getByText('{}')).toBeVisible()
   })

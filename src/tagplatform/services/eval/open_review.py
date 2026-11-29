@@ -53,11 +53,9 @@ _MAX_BATCH_SIZE = 20
 
 
 class ReviewRequestError(RuntimeError):
-    """评审调用失败（请求失败 / 格式两连败 / 全部漏判）。
-
-    复判 Task 6 起 `review_movie_tags` 不再抛本错误——失败走引擎 errors
-    dict 语义（漏判/失败条目键 → 错误串）；类保留，服务层按返回值决定
-    「该片评审失败」契约（open_service，Task 7 接线）。
+    """`review_movie_tags` 不再抛本错误，仅空材料输入校验（modalities 不含
+    script）仍抛；类保留，服务层按返回值决定「该片评审失败」契约
+    （open_service 行回填）。
     """
 
 

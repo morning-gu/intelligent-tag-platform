@@ -644,6 +644,18 @@ def test_render_md_has_sections():
     assert "银标准" not in md
 
 
+def test_render_md_shows_candidate_name_on_replaced_hits():
+    """spec 定稿 #4：candidate_name 与终态名不同的命中行，标签列对照展示
+    「（候选：…）」（复判针对候选——B 判的是替换前生成侧名）；新词行与
+    同名命中行不出现候选标注。"""
+    hit = {**_hit("t1", "悬疑"), "candidate_name": "生成侧·悬疑",
+           "dir_name": "情绪氛围", "target_type": "content"}
+    m1 = _result("ttA", hits=[hit], new_words=[_new("新词甲")])
+    md = render_open_report_md(assemble_open_report([m1], _meta(done=1, total=1)))
+    assert "悬疑（候选：生成侧·悬疑）" in md
+    assert "新词甲（候选：" not in md
+
+
 def test_write_open_report_three_files(tmp_path):
     m1 = _result("ttA", hits=[_hit("t1")], new_words=[_new()])
     report = assemble_open_report([m1], _meta(done=1, total=1))

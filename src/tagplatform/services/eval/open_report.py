@@ -701,6 +701,11 @@ def render_open_report_md(report: dict) -> str:
             for row in rows:
                 review = row.get("review")
                 name = row.get("tag_name") or row.get("name")
+                # spec 定稿 #4 候选级展示：candidate_name 是替换前生成侧名
+                # （与终态名不同时运行器才挂）——标签列对照标注「（候选：…）」
+                candidate = row.get("candidate_name")
+                if candidate and candidate != name:
+                    name = f"{name}（候选：{candidate}）"
                 stage = {"scene": "一阶段", "film": "二阶段"}.get(row.get("level"), "—")
                 directory = row.get("dir_name") or row.get("dir_id") or "—"
                 mount_level = {"content": "全片级", "scene": "场景级", "character": "角色级"}.get(

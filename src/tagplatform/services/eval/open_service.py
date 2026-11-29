@@ -165,7 +165,8 @@ class OpenMovieResult:
       "review", ...}`（另带 level/desc、dir_id/dir_name/target_type 挂载
       字段与 scene_ids）：tag_id 非空的产出（库内命中）；candidate_id 为
       生产审计 accepted 行对齐出的候选主键（复判行回填按它直连，audit 缺
-      失或对齐失败时 None）；review 为 6 键
+      失或对齐失败时 None）；candidate_name 为 judge_payload 的替换前生成
+      侧名（仅在与终态名不同时挂，spec 定稿 #4 候选级展示）；review 为 6 键
       `{"pass","relevance","semantics","value","reason","evaluated"}`（B 终判
       各键 + pass=verdict_pass 三轴复算 + evaluated）或 None（该片评审失败）；
     - `new_words` 行 `{"name","candidate_id","desc","level","judge_reference",
@@ -898,7 +899,9 @@ class OpenEvalService:
         review_movie_tags 返回 (verdicts, errors) 双 dict，键 = entry id =
         candidate_id）；行回填 6 键（`_review_row`）：命中终判 → pass 由
         verdict_pass 三轴复算 + evaluated True；错误/漏判/无 candidate_id →
-        失败行契约。**整片失败契约**（v14 沿用）：一次判决都没有（引擎
+        失败行契约。命中行另按 candidate_id 从 judge_payload 直连替换前
+        生成侧名——与终态名不同时挂 candidate_name（spec 定稿 #4 候选级
+        展示，B 判的是候选名）。**整片失败契约**（v14 沿用）：一次判决都没有（引擎
         errors 满）/ audit 缺 judge_payload（旧协议 run——「该 run 早于
         复判协议，无 judge 载荷，需重新起跑」，不静默落回终态标签）/ 调用
         异常 → review_error 记录、行 review 保持 None、产出不作废。
@@ -910,6 +913,15 @@ class OpenEvalService:
         hits: list[dict] = []
         new_words: list[dict] = []
         owners: list[dict] = []
+        payload = audit.get("judge_payload") if isinstance(audit, dict) else None
+        # spec 定稿 #4 候选级展示：judge_payload 的 name 是替换前生成侧名
+        # （judge 在目录替换前判的是候选名）——命中行按 candidate_id 直连，
+        # 仅在与终态名不同时挂 candidate_name（同名/新词行不挂，读侧按
+        # 存在性渲染）；键取原始 id 值，与 accepted_ids 交集重建同一口径。
+        candidate_names = ({row.get("id"): row.get("name")
+                            for row in payload
+                            if isinstance(row, dict) and row.get("id") is not None}
+                           if isinstance(payload, list) else {})
         for item in snapshot:
             if item.get("tag_id") is not None:
                 row = {"tag_id": item["tag_id"], "tag_name": item["name"],
@@ -917,6 +929,9 @@ class OpenEvalService:
                        "level": item.get("level"), "desc": item.get("desc"),
                        "judge_reference": item.get("judge_reference"),
                        "review": None}
+                candidate_name = candidate_names.get(item.get("candidate_id"))
+                if candidate_name and candidate_name != item["name"]:
+                    row["candidate_name"] = candidate_name
                 hits.append(row)
             else:
                 row = {"name": item["name"],
@@ -938,7 +953,6 @@ class OpenEvalService:
         verdicts: dict[str, dict] = {}
         errors: dict[str, str] = {}
         b_entries: list[dict] = []
-        payload = audit.get("judge_payload") if isinstance(audit, dict) else None
         if owners:
             if not isinstance(payload, list):
                 # 旧协议 run：B 无从重建——该片显式失败，不静默落回终态标签

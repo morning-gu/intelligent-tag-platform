@@ -298,7 +298,7 @@ export default function OpenEvalMovieAudit({ runId, tt }: { runId: string; tt: s
         </Typography.Text>
       )}
       <ResponseDetails title="judge 原始响应" responses={judgeTrace.responses} />
-      <ResponseDetails title="独立评审原始响应" responses={reviewResponses} />
+      <ResponseDetails title="复判原始响应" responses={reviewResponses} />
     </Space>
   )
 }

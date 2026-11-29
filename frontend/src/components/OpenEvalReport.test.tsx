@@ -139,9 +139,10 @@ describe('OpenEvalReport 报告视图', () => {
     expect(within(section).getByText(/4（新词 2 \/ 命中 2）/)).toBeInTheDocument()
   })
 
-  it('评分分布表：逐维均分/满分率/0-4 分布/无法判断 + 联合满分率', () => {
+  it('评分分布表：逐维均分/满分率/0-4 分布/无法判断 + 联合满分率（复判口径标题）', () => {
     render(<OpenEvalReport report={baseReport()} runId={RUN_ID} />)
     const section = screen.getByRole('region', { name: '评分分布' })
+    expect(within(section).getByText('评分分布（复判，0-4）')).toBeInTheDocument()
     expect(within(section).getByText('内容相关性')).toBeInTheDocument()
     expect(within(section).getByText('3.20 / 4')).toBeInTheDocument()
     expect(within(section).getByText('内容与语义同时满分 40.0%')).toBeInTheDocument()
@@ -227,6 +228,30 @@ describe('OpenEvalReport 报告视图', () => {
     expect(await within(section).findByText('内容相关性理由')).toBeInTheDocument()
     expect(within(section).queryByText('评审摘录')).not.toBeInTheDocument()
     expect(within(section).queryByText('评审引用场景')).not.toBeInTheDocument()
+    // 无 candidate_name 的行（同名命中/新词）不渲染候选注记
+    expect(within(section).queryByText('复判针对候选（替换前生成名）')).not.toBeInTheDocument()
+  })
+
+  it('命中行 candidate_name（替换前生成名）：展开行渲染复判针对候选注记', async () => {
+    const replaced = movie({
+      hits: [{
+        tag_id: 't1', tag_name: '悬疑', candidate_name: '生成侧·悬疑',
+        desc: null, scene_ids: ['scene_025'], level: 'film',
+        dir_id: 'dir_mood', dir_name: '情绪氛围', target_type: 'content',
+        candidate_id: 'film-1', agreement: 'both_pass',
+        judge_reference: { relevance: 4, semantics: 3, value: 3, reason: 'judge 依据' },
+        review: review(true),
+      }],
+      new_words: [],
+    })
+    render(<OpenEvalReport report={baseReport({ movies: [replaced] })} runId={RUN_ID} />)
+    const section = screen.getByRole('region', { name: '逐片明细' })
+    fireEvent.click(within(section).getByText('铁道游击队'))
+    await within(section).findByText('悬疑')
+    const expandButtons = within(section).getAllByRole('button', { name: /展开行|Expand row/ })
+    fireEvent.click(expandButtons[0])
+    expect(await within(section).findByText('复判针对候选（替换前生成名）')).toBeInTheDocument()
+    expect(within(section).getByText('生成侧·悬疑')).toBeInTheDocument()
   })
 
   it('旧 v4 行夹具（quote/confidence/evidence_scene_ids 键在）：退役列照常渲染不崩', async () => {

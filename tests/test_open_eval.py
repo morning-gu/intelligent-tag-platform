@@ -302,6 +302,25 @@ class FakeOpenProducer:
             json.dumps(body, ensure_ascii=False), encoding="utf-8")
 
 
+class _ReplacedNameProducer(FakeOpenProducer):
+    """命中名替换夹具（spec 定稿 #4 候选级展示）：`replaced_ids` 内的命中行
+    judge_payload name 改写为替换前生成侧名（与产出终态名不同）——复刻生产
+    形态「judge 在目录替换前判的是生成侧候选名」；其余命中行保持同名。"""
+
+    def __init__(self, *args, replaced_ids=("t1",), **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._replaced_ids = set(replaced_ids)
+
+    def _write_audit(self, settings, task_id: str, tags) -> None:
+        super()._write_audit(settings, task_id, tags)
+        path = Path(settings.mtg_report_dir) / f"{task_id}.json"
+        audit = json.loads(path.read_text(encoding="utf-8"))
+        for row, tag in zip(audit.get("judge_payload") or [], tags):
+            if tag.tag_id in self._replaced_ids:
+                row["name"] = f"生成侧·{tag.tag_name}"
+        path.write_text(json.dumps(audit, ensure_ascii=False), encoding="utf-8")
+
+
 class _ReviewOkStub:
     model = "mock-1"
 
@@ -623,6 +642,31 @@ def test_run_completes_writes_all_artifacts(open_setup):
     assert (meta["status"], meta["done"], meta["total"],
             meta["failed"]) == ("succeeded", 2, 2, 0)
     assert meta.get("warning") is None  # 有交集 → 无 warning
+
+
+def test_hit_rows_carry_candidate_name_for_replaced_names(open_setup):
+    """spec 定稿 #4 候选级展示：judge_payload 的 name 是替换前生成侧名——
+    与产出终态名不同的命中行挂 candidate_name（B 判的是候选名），并透传
+    进 report.json；同名命中行与新词行不挂（键不存在，读侧按存在性渲染）。"""
+    svc, _ = open_setup(producer=_ReplacedNameProducer())
+    svc._review_client = _ReviewOkStub()
+    run_id = svc.start("emotion", {"mode": "all"}, wait=True)
+    assert svc.get(run_id).status == "succeeded"
+    row1 = next(r for r in _raw_rows(svc, run_id) if r["tt"] == "tt0000001")
+    h1 = next(h for h in row1["hits"] if h["tag_id"] == "t1")
+    assert h1["tag_name"] == "悬疑"  # 终态名（报告对照展示用）
+    assert h1["candidate_name"] == "生成侧·悬疑"  # judge_payload 替换前名
+    # 报告行透传（report.json 的 hits 行 = raw 行浅拷贝 + agreement）
+    report = json.loads((_run_dir(svc, run_id) / "report.json")
+                        .read_text(encoding="utf-8"))
+    movie = next(m for m in report["movies"] if m["tt"] == "tt0000001")
+    rh = next(h for h in movie["hits"] if h["tag_id"] == "t1")
+    assert rh["candidate_name"] == "生成侧·悬疑"
+    # 同名命中行（未替换）：不挂
+    hx = next(h for h in row1["hits"] if h["tag_id"] == "tX")
+    assert "candidate_name" not in hx
+    # 新词行：永不挂
+    assert all("candidate_name" not in nw for nw in row1["new_words"])
 
 
 def test_producer_receives_run_settings_copy_and_no_session(open_setup):

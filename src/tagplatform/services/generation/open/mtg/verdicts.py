@@ -57,14 +57,15 @@ def verdict_pass(relevance: int | float | None, semantics: int | float | None,
 class VerdictTarget:
     """一次判决的完整目标描述——judge 候选与评审 tag_rows 的公共投影。
 
-    后续解析/核验/批编排都以本类型为准：
+    后续解析/批编排都以本类型为准（证据核验层退役后 level/allowed_scenes/
+    has_desc 不再驱动任何规则）：
     - key：引擎内部主键（judge=candidate_id，评审=t{index}），判决条目按它回配；
     - tag：标签名，match_by_name 兜底配对用（归一化精确 → 唯一前缀）；
-    - level："film"|"scene"——决定证据核验的场景计数下限（film≥2 / scene≥1）；
-    - allowed_scenes：允许引用的场景 id 集合（film 级=全部场景；scene 级=
-      来源场景 ∩ 全部），核验按它过滤 scenes 并校验 quote 落点；
+    - level/allowed_scenes：条目表随行字段，供 target 构造与批投影
+      （level="film"|"scene"；allowed_scenes 由构造方按 judge.py 口径给——
+      film=全部场景、scene=来源场景 ∩ 全部，核验层退役后仅随行携带）；
     - tag_kind：标签种类（content/scene/character），决定 value 三方向权重；
-    - has_desc：有无释义——评审侧 semantics 缺释义置 null 规则的开关输入；
+    - has_desc：有无释义——不再驱动任何规则，字段保留供构造方完备性；
     - id_aliases：模型可能回的 id 变体（如 key "t3" 回成 "3"/3），先按 key
       精确匹配、再按别名，最后才走名称兜底。
     """

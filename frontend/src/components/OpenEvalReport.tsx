@@ -182,6 +182,8 @@ interface LabelRow {
   review: TagReview | null
   agreement: AgreementLabel | null
   reviewFailed: boolean
+  /** spec 定稿 #4：替换前生成侧名（与终态名不同时才有，仅命中行）。 */
+  candidateName: string | null
 }
 
 function movieLabelRows(movie: OpenMovieRow): LabelRow[] {
@@ -198,6 +200,7 @@ function movieLabelRows(movie: OpenMovieRow): LabelRow[] {
       judge_reference: hit.judge_reference,
       review: hit.review, reviewFailed: !!movie.review_error,
       agreement: hit.agreement ?? null,
+      candidateName: hit.candidate_name ?? null,
     })),
     ...movie.new_words.map((word, index) => ({
       key: `${movie.tt}-new-${index}`,
@@ -211,6 +214,7 @@ function movieLabelRows(movie: OpenMovieRow): LabelRow[] {
       judge_reference: word.judge_reference,
       review: word.review, reviewFailed: !!movie.review_error,
       agreement: word.agreement ?? null,
+      candidateName: null,
     })),
   ]
 }
@@ -280,9 +284,10 @@ const labelColumns: TableProps<LabelRow>['columns'] = [
 ]
 
 /** 展开行：逐维理由（理由源 = 三维 reason——评审行 6 键契约，B 终判各
- * 键自带理由）/ 生成来源场景 / 评审引用场景与评审摘录（legacy 键，v14
- * 旧行才有——键存在才渲染）/ 生产 judge 摘录 / judge 参考（仅供参考，
- * 评审独立判断）。 */
+ * 键自带理由）/ 复判针对候选注记（spec 定稿 #4——命中行带 candidate_name
+ * 即替换前生成侧名，B 判的是候选名）/ 生成来源场景 / 评审引用场景与评审
+ * 摘录（legacy 键，v14 旧行才有——键存在才渲染）/ 生产 judge 摘录 /
+ * judge 参考（仅供参考，评审独立判断）。 */
 function labelDetail(row: LabelRow) {
   const reference = row.judge_reference
   return (
@@ -292,6 +297,10 @@ function labelDetail(row: LabelRow) {
         label: `${title}理由`,
         children: row.review?.[key]?.reason || '—',
       })),
+      ...(row.candidateName
+        ? [{ key: 'candidate', label: '复判针对候选（替换前生成名）',
+             children: row.candidateName }]
+        : []),
       { key: 'source', label: '生成来源场景', children: row.sceneIds.join('、') || '—' },
       ...(row.review?.evidence_scene_ids?.length
         ? [{ key: 'evidence', label: '评审引用场景', children: row.review.evidence_scene_ids.join('、') }]
@@ -365,7 +374,7 @@ export default function OpenEvalReport({ report, runId }: { report: OpenEvalRepo
 
       {metrics && (
         <section aria-label="评分分布">
-          <Typography.Title level={5}>评分分布（独立评审，0-4）</Typography.Title>
+          <Typography.Title level={5}>评分分布（复判，0-4）</Typography.Title>
           <ScoreDistribution metrics={metrics} />
         </section>
       )}
