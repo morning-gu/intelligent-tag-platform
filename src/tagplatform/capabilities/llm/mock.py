@@ -53,9 +53,9 @@ _MTG_DESC_MARKER = "## 通用释义"
 # 无组 JSON，掉进模式 A 会破坏确定性）
 _CLOSED_VERIFY_MARKER = "## 证据核验"
 # 评测条目表节分隔串：统一 builder（VERDICT_TEMPLATE）的 `\n\n## 待评估条目\n`
-# 为新协议锚；评审侧（services/eval/open_review.py）Task 6 重写前仍发旧节名
-# `## 待评估标签`——过渡期兜底解析，两侧条目 JSON 键族相同
-_VERDICT_ENTRY_MARKERS = ("\n\n## 待评估条目\n", "\n\n## 待评估标签\n")
+# （judge 与开放评审复判模式共用同一请求形状；评审侧旧节名 `## 待评估标签`
+# 随 open_review.py 复判重写退役，过渡期兜底解析一并移除）
+_VERDICT_ENTRY_MARKERS = ("\n\n## 待评估条目\n",)
 # 相似度复核行格式：`- {候选}｜{库标签}｜{相似度}`（全角竖线，与场景行互斥）
 _JUDGE_LINE_RE = re.compile(r"^- (.+?)｜(.+?)｜(.*)$", re.MULTILINE)
 # 选中概率阈值（~40%）
@@ -246,11 +246,9 @@ def _verdict_output(text: str) -> dict:
     _quality_output 的场景感知 None 语义一并退役——固定 4/3/3 分确定性即可，
     报告落正常分。
 
-    节锚按序尝试：judge 单条消息里「待评估条目」后紧跟条目表 JSON（再往后
-    是 "\n\n" + 评分标准）；评审侧过渡期（open_review.py 仍用 system 消息 +
-    旧节名）里共享模板自带的「待评估条目」占位符节解析不出 JSON，自动落到
-    「待评估标签」节——按「marker 后到首个空行的 JSON 可解析且为数组」判定，
-    Task 6 重写评审消息后兜底自然失活。
+    节锚：单条消息里「待评估条目」后紧跟条目表 JSON（再往后是 "\n\n" +
+    评分标准）；节后 JSON 解析不出数组时条目表为空（回空 verdicts，引擎
+    按漏判记 errors）。
     """
     entries: list = []
     for marker in _VERDICT_ENTRY_MARKERS:

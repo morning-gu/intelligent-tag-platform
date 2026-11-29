@@ -281,7 +281,11 @@ class _ReviewOkStub:
         if self._delay:
             time.sleep(self._delay)
         self.calls.append(run_id)
-        labels = json.loads(messages[-1]["content"].rsplit("## 待评估标签\n", 1)[1])
+        # 过渡期最小修补（复判 Task 6）：评审请求改单 user 消息统一条目表——
+        # 「## 待评估条目」节后条目表 JSON 在消息中部，raw_decode 取首值；
+        # 行回填语义迁移（tuple 返回 → 行拼接）留给 Task 7。
+        labels = json.JSONDecoder().raw_decode(
+            messages[-1]["content"].rsplit("## 待评估条目\n", 1)[1])[0]
         reviews = [{"id": label["id"],
                     "relevance": {"score": 4, "reason": "场景有据"},
                     "semantics": {"score": 3, "reason": "名称清晰"},
@@ -319,7 +323,8 @@ class _ReviewPartialStub:
 
     def complete(self, messages, run_id) -> str:
         self.calls.append(run_id)
-        labels = json.loads(messages[-1]["content"].rsplit("## 待评估标签\n", 1)[1])
+        labels = json.JSONDecoder().raw_decode(
+            messages[-1]["content"].rsplit("## 待评估条目\n", 1)[1])[0]
         reviews = [{"id": label["id"],
                     "relevance": {"score": 4, "reason": "场景有据"},
                     "semantics": {"score": 3, "reason": "名称清晰"},

@@ -823,7 +823,7 @@ class OpenEvalService:
         new_words: list[dict] = []
         review_rows: list[dict] = []
         owners: list[dict] = []
-        for item in snapshot:
+        for index, item in enumerate(snapshot):
             reference = item.get("judge_reference")
             if item.get("tag_id") is not None:
                 row = {"tag_id": item["tag_id"], "tag_name": item["name"],
@@ -838,6 +838,10 @@ class OpenEvalService:
             row.update({key: item[key] for key in OPEN_MOUNT_FIELDS if key in item})
             row["scene_ids"] = list(item.get("scene_ids") or [])
             review_rows.append({
+                # 过渡期修补（复判 Task 6）：review_movie_tags 条目契约要求
+                # 8 键行带 id——沿用 legacy t{index} 键族占位；Task 7 改为
+                # audit judge_payload 的 A 放行子集并按 id 行拼接。
+                "id": f"t{index}",
                 "name": item["name"], "desc": item.get("desc"),
                 "level": item.get("level"),
                 "target_type": item.get("target_type"),
