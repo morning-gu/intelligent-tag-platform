@@ -22,8 +22,7 @@ _ReviewFailStub）替换 `svc._review_client`——make_review_client 的
    ≥ABORT_REVIEW_CONSECUTIVE 互相独立（ok=True 且 review_error 才计
    评审连败；produce 失败片不计评审连败）；
 5. 跨服务互斥两个方向（closed 活跃 → open RunBusyError，反之亦然）；
-6. modalities 校验：video 拒绝（v1 文本模态，关键帧为后续扩展）、
-   缺 script 拒绝（台词随 script 通道渲染，缺了评审材料为空）、
+6. modalities 校验：任选有效模态，
    未知模态拒绝、空集拒绝；
 7. 无 gt 依赖：库标签与历史 gt 无交集也照常起跑（开放评测没有排序
    真值任务，θ/集合准确率口径已移除）；
@@ -422,14 +421,10 @@ def test_start_validation_order(open_setup):
 
 
 def test_modalities_validation(open_setup):  # Review Focus 5
-    """modalities：video 拒绝（专属文案）/ 缺 script 拒绝 / 未知拒绝 / 空拒绝。"""
     svc, _ = open_setup()
-    with pytest.raises(EvalValidationError, match="关键帧"):
-        svc.start("emotion", {"mode": "all"}, modalities=("video",))
-    with pytest.raises(EvalValidationError, match="关键帧"):
-        svc.start("emotion", {"mode": "all"}, modalities=("video", "script"))
-    with pytest.raises(EvalValidationError, match="script"):
-        svc.start("emotion", {"mode": "all"}, modalities=("dialogue",))
+    assert svc._validate_modalities(("video",)) == ("video",)
+    assert svc._validate_modalities(("video", "script")) == ("video", "script")
+    assert svc._validate_modalities(("dialogue",)) == ("dialogue",)
     with pytest.raises(EvalValidationError, match="为空"):
         svc.start("emotion", {"mode": "all"}, modalities=())
     with pytest.raises(EvalValidationError, match="未知模态"):

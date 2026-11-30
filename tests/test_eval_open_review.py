@@ -284,10 +284,10 @@ def test_honors_modalities():
     assert "台词：" not in client.calls[0][1]["content"]
 
 
-def test_empty_material_raises():
+def test_video_without_frames_raises():
     with pytest.raises(ReviewRequestError, match="评审材料为空"):
         review_movie_tags(StubClient(default=_v()), _content(), _rows(),
-                          run_id="r1:m1", modalities=("dialogue",))
+                          run_id="r1:m1", modalities=("video",))
 
 
 # ---- 漏判 / 失败语义 ----

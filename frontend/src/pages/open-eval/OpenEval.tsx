@@ -2,8 +2,7 @@
 // judge 三维分仅作参考）并出通过率/三维评分/新词占比报告的页签。四块视图
 // 镜像 ClosedEval.tsx：① 创建表单——数据集下拉、影片集三态（试点 30 /
 // 全部 / 自定义多选，清单来自 datasets/{id}/movies）、模态勾选
-// （script+dialogue 默认勾选，必含 script 由前后端双重校验；video 勾选
-// 禁用——v1 文本模态，关键帧接入为后续扩展）、并发度（默认 4）；
+// （script+dialogue 默认勾选）、并发度（默认 4）；
 // ② 进行中卡片——进度条 done/total + 取消（取消是受理语义，status 转
 // cancelled 终态由轮询推进发现，受理后不清轮询）；③ 历史表——五指标列
 // （评审通过率/新词通过率/命中通过率/新词占比/三维满分率）多轮趋势
@@ -39,7 +38,6 @@ import {
   Space,
   Table,
   Tag,
-  Tooltip,
   Typography,
   message,
 } from 'antd'
@@ -105,10 +103,6 @@ const STATUS_COLORS: Record<string, string> = {
   failed: 'volcano',
 }
 
-/** 起跑允许的模态词表（v1 文本模态，镜像 open_service._ALLOWED_MODALITIES）：
- * video 显式禁选（关键帧接入为后续扩展），UI 只渲染禁用勾选框作说明。 */
-const VIDEO_TOOLTIP = '关键帧接入为后续扩展（v1 文本模态）'
-
 /** 表单值：dataset 必选；movieMode 三态；ids 仅 custom 需要；modalities
  * 勾选集（script+dialogue 默认）；concurrency 初始 4。 */
 interface OpenEvalFormValues {
@@ -117,44 +111,6 @@ interface OpenEvalFormValues {
   ids?: string[]
   modalities?: string[]
   concurrency?: number
-}
-
-/** 模态勾选校验：必含 script（台词在 script 通道渲染，缺 script 评审材料
- * 为空——后端 open_service._validate_modalities 同款拒绝文案，前端先挡省
- * 一轮 400；dialogue-only/全空都在此拦下）。 */
-function modalityRule() {
-  return {
-    validator: (_rule: unknown, value?: string[]) =>
-      (value ?? []).includes('script')
-        ? Promise.resolve()
-        : Promise.reject(
-            new Error('模态必须包含 script：台词在 script 通道渲染，缺 script 评审材料为空'),
-          ),
-  }
-}
-
-/** 模态勾选组（Form.Item 注入 value/onChange 的受控自定义控件）：左侧
- * script/dialogue 双勾选框进表单值，右侧 video 固定禁用 + tooltip——
- * v1 文本模态的 UI 说明位，勾选值恒不含 video。 */
-function ModalityGroup(props: { value?: string[]; onChange?: (value: string[]) => void }) {
-  return (
-    <Space wrap>
-      <Checkbox.Group
-        options={[
-          { label: 'script', value: 'script' },
-          { label: 'dialogue', value: 'dialogue' },
-        ]}
-        value={props.value}
-        onChange={props.onChange}
-      />
-      <Tooltip title={VIDEO_TOOLTIP}>
-        {/* disabled 控件不吞 hover 的 antd 惯例：外层 span 承接 tooltip 触发 */}
-        <span>
-          <Checkbox disabled>video</Checkbox>
-        </span>
-      </Tooltip>
-    </Space>
-  )
 }
 
 /** 数值列的 null 口径：None≠0，一律「暂无」。 */
@@ -459,8 +415,6 @@ export default function OpenEval() {
     const req: StartOpenRunRequest = {
       dataset: values.dataset,
       movies: selection,
-      // 模态恒携带（勾选集即请求体）：script+dialogue 默认勾选，必含
-      // script 由表单校验保证；video 恒不在（v1 文本模态）
       modalities: values.modalities ?? ['script', 'dialogue'],
     }
     if (values.concurrency !== undefined && values.concurrency !== null) {
@@ -670,11 +624,11 @@ export default function OpenEval() {
           )}
           <Form.Item
             name="modalities"
-            label="生成模态"
+            label="影片模态"
             initialValue={['script', 'dialogue']}
-            rules={[modalityRule()]}
+            rules={[{ type: 'array', min: 1, required: true, message: '请至少选择一种影片模态' }]}
           >
-            <ModalityGroup />
+            <Checkbox.Group options={['script', 'dialogue', 'video']} />
           </Form.Item>
           <Form.Item name="concurrency" label="并发度" initialValue={4}>
             <InputNumber aria-label="并发度" min={1} style={{ width: 160 }} />

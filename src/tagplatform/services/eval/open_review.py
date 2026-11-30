@@ -84,6 +84,7 @@ def review_calibre(settings: Settings, llm, client=None) -> dict:
 def review_movie_tags(
     client, content: ContentJSON, tag_rows: list[dict], *,
     run_id: str, modalities=("script", "dialogue"),
+    frame_parts: list[dict] | None = None,
     request_slot=None, trace: dict | None = None,
     value_weights: Mapping[str, tuple[float, float, float]] | None = None,
 ) -> list[dict]:
@@ -97,8 +98,8 @@ def review_movie_tags(
     if not tag_rows:
         return []
     haystack = render_content(content, modalities=modalities)
-    if not haystack.strip():
-        raise ReviewRequestError("评审材料为空（modalities 未含 script）")
+    if not haystack.strip() and not frame_parts:
+        raise ReviewRequestError("评审材料为空，所选模态无可用影片材料")
     scenes = {scene.scene_id for scene in content.content.scenes}
     labels = [open_scoring_label(
         f"t{index}", name=row.get("name"), desc=row.get("desc"),
@@ -125,7 +126,8 @@ def review_movie_tags(
         budget -= 1
         # 恢复批次也带格式提醒，避免重复整批请求只为追加同一句话。
         messages = build_open_scoring_messages(
-            haystack, targets, retry=attempt > 0 or targets is not labels)
+            haystack, targets, frame_parts=frame_parts,
+            retry=attempt > 0 or targets is not labels)
         record = {"batch": batch_id, "attempt": attempt,
                   "targets": [label["id"] for label in targets], "raw": ""}
         if trace is not None:

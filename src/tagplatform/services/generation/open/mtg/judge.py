@@ -87,7 +87,8 @@ def _map_items(items: list[dict], candidates: list[dict]) -> dict[str, dict]:
 def judge_candidates(
     client, content: ContentJSON, candidates: list[dict],
     *, run_id: str, retries: int = 1,
-    include_dialogue: bool = True,
+    modalities=("script", "dialogue"),
+    frame_parts: list[dict] | None = None,
     usage: dict | None = None,
     trace: dict | None = None,
     dirs: list[dict] | None = None,
@@ -102,14 +103,15 @@ def judge_candidates(
     """
     verdicts: dict[str, dict] = {}
     errors: list[JudgeError] = []
+    film_text = render_content(content, modalities=modalities)
     for start in range(0, len(candidates), _MAX_BATCH_SIZE):
         batch = candidates[start:start + _MAX_BATCH_SIZE]
         batch_run_id = (run_id if len(candidates) <= _MAX_BATCH_SIZE
                         else f"{run_id}:batch-{start // _MAX_BATCH_SIZE + 1:03d}")
         try:
             verdicts.update(_judge_batch(
-                client, content, batch, run_id=batch_run_id, retries=retries,
-                include_dialogue=include_dialogue, usage=usage, trace=trace,
+                client, film_text, batch, run_id=batch_run_id, retries=retries,
+                frame_parts=frame_parts, usage=usage, trace=trace,
                 dirs=dirs, value_weights=value_weights))
         except JudgeError as exc:
             errors.append(exc)
@@ -133,7 +135,7 @@ def _candidate_label(candidate: dict, index: int, dirs: dict[str, dict]) -> dict
     )
 
 
-def _judge_batch(client, content, candidates, *, run_id, retries, include_dialogue,
+def _judge_batch(client, film_text, candidates, *, run_id, retries, frame_parts,
                  usage, trace, dirs, value_weights) -> dict[str, dict]:
     pending = {row.get("candidate_id") or normalize_key(row["tag"]): row
                for row in candidates}
@@ -143,13 +145,12 @@ def _judge_batch(client, content, candidates, *, run_id, retries, include_dialog
     labels = {key: _candidate_label(candidate, index, dir_index)
               for index, (key, candidate) in enumerate(pending.items())}
     candidates_by_id = {label["id"]: pending[key] for key, label in labels.items()}
-    modalities = ("script", "dialogue") if include_dialogue else ("script",)
-    film_text = render_content(content, modalities=modalities)
     last_error = ""
     last_raw = ""
     for attempt in range(retries + 1):
         request = build_open_scoring_messages(
-            film_text, [labels[key] for key in pending], retry=attempt > 0)
+            film_text, [labels[key] for key in pending],
+            frame_parts=frame_parts, retry=attempt > 0)
         response = client.complete(request, f"{run_id}:judge{'' if attempt == 0 else attempt}")
         if usage is not None:
             accumulate_usage(usage, response.usage)

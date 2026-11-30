@@ -101,6 +101,7 @@ from tagplatform.services.generation.assemble import (
     build_spec,
     load_assembly_context,
 )
+from tagplatform.services.generation.open.mtg.prompts import ALL_MODALITIES, film_frame_parts
 from tagplatform.settings import Settings
 
 __all__ = [
@@ -134,9 +135,6 @@ ABORT_CONSECUTIVE = 5
 # （评审端点整体挂掉时别把整批烧完；produce 产出不作废，已完成的照记）
 ABORT_REVIEW_CONSECUTIVE = 5
 
-# 起跑允许的模态（v1 文本模态）：台词在 script 通道渲染，缺 script 评审
-# 材料为空（open_review 的空材料自防会抛错），故 script 必含
-_ALLOWED_MODALITIES = ("script", "dialogue")
 
 
 class RunBusyError(RuntimeError):
@@ -204,7 +202,7 @@ class _OpenJob:
 
     - `run_settings`：run 级 settings 副本——mtg_modalities 收敛为本次
       起跑模态、mtg_report_dir 重定向进 run 目录的 audit/，随片传给
-      produce（审计落位 + 文本模态由副本钉死，run 中途改全局设置不影响
+      produce（审计落位和影片模态由副本钉死，run 中途改全局设置不影响
       在跑 run）；
     - 库/模板版本在 start 时定格——run 中途换库不影响本 run 的口径记录；
     - `context` 是起跑时 `load_assembly_context("open")` 的装配快照：
@@ -334,8 +332,7 @@ class OpenEvalService:
         """起一次开放评测 run（校验 → 注册 → 骨架 → daemon worker）→ run_id。
 
         校验序：数据集存在 → 选片非空 → concurrency ≥ 1 → modalities
-        非空 ⊆ {script, dialogue} 且必含 script（video 显式拒绝：v1 文本
-        模态，关键帧接入为后续扩展）→ 库就绪 → busy（自有 + 对端
+        → 库就绪 → busy（自有 + 对端
         probe）。校验失败抛 `EvalValidationError`（不占 busy 位）；
         已有 run 在跑抛 `RunBusyError`。`wait=True` 供测试同步等完
         （join worker 线程后返回）。
@@ -405,6 +402,8 @@ class OpenEvalService:
         run_settings = self.settings.model_copy(update={
             "mtg_modalities": ",".join(mods),
             "mtg_report_dir": str(run_dir / "audit"),
+            **({"movie_asset_root": str(Path(root) / "data"), "movie_asset_extra_roots": ""}
+               if "video" in mods else {}),
         })
         job = _OpenJob(run_id=run_id, movies=list(selected),
                        concurrency=concurrency, started_at=started_at,
@@ -438,29 +437,15 @@ class OpenEvalService:
 
     @staticmethod
     def _validate_modalities(modalities: Sequence[str]) -> tuple[str, ...]:
-        """modalities 校验：非空 ⊆ {script, dialogue} 且必含 script。
-
-        video 显式拒绝（专属文案——v1 文本模态，关键帧接入为后续扩展，
-        静默放行会去读 MovieNet 关键帧目录）；缺 script 拒绝——台词在
-        script 通道渲染，缺 script 评审材料为空（open_review 的空材料
-        自防会让每片评审都失败）。
-        """
-        mods = tuple(modalities or ())
-        unknown = [m for m in mods if m not in _ALLOWED_MODALITIES]
-        if "video" in unknown:
-            raise EvalValidationError(
-                "modalities 含 video：v1 文本模态，关键帧接入为后续扩展")
+        """评测与生产使用相同的模态词表。"""
+        mods = tuple(dict.fromkeys(modalities or ()))
+        unknown = [m for m in mods if m not in ALL_MODALITIES]
         if unknown:
             raise EvalValidationError(
                 f"modalities 含未知模态：{sorted(unknown)}"
-                f"（只支持 {list(_ALLOWED_MODALITIES)}）")
+                f"（只支持 {sorted(ALL_MODALITIES)}）")
         if not mods:
-            raise EvalValidationError(
-                "modalities 为空：至少含 script（台词随 script 通道渲染）")
-        if "script" not in mods:
-            raise EvalValidationError(
-                "modalities 必须含 script：台词在 script 通道渲染，"
-                "缺 script 评审材料为空")
+            raise EvalValidationError("modalities 为空：请至少选择一种影片模态")
         return mods
 
     def get(self, run_id: str) -> RunState | None:
@@ -732,6 +717,7 @@ class OpenEvalService:
         new_words: list[dict] = []
         review_error: str | None = None
         produced: list = []
+        frame_parts: list[dict] = []
         for _attempt in range(1 + RETRY_PER_MOVIE):
             try:
                 content = load_movie_content(job.dataset_root, tt)
@@ -742,6 +728,7 @@ class OpenEvalService:
                 produced = job.context.producer.produce(
                     spec, None, self._llm, self._embedder,
                     settings=job.run_settings)
+                frame_parts = film_frame_parts(content, spec.frames_by_scene)
                 error = None
                 break
             except Exception as exc:  # noqa: BLE001 —— 单片失败兜底：记 error 继续收敛
@@ -780,22 +767,24 @@ class OpenEvalService:
                         references.get((tag.tag_name,))),
                 })
             try:
-                self._save_snapshot(job.run_id, tt, snapshot, content)
+                self._save_snapshot(job.run_id, tt, snapshot, content, frame_parts)
             except OSError:
                 logger.exception("无法保存重评快照 %s/%s", job.run_id, tt)
             # 发布待评产出，整片评审完成后更新报告。
             self._review_produced(tt, snapshot, content, job.run_id,
                                   result=result, publish=lambda: self._publish_live(job),
-                                  modalities=job.meta["modalities"])
+                                  modalities=job.meta["modalities"], frame_parts=frame_parts)
         with self._lock:
             result.elapsed_ms = int((time.perf_counter() - started) * 1000)
         return result
 
-    def _save_snapshot(self, run_id: str, tt: str, labels: list[dict], content: ContentJSON) -> None:
+    def _save_snapshot(self, run_id: str, tt: str, labels: list[dict],
+                       content: ContentJSON, frame_parts: list[dict]) -> None:
         """保存标签和原始评审材料，避免重评时数据集漂移。"""
         path = Path(self.settings.open_eval_output_root) / run_id / "produced" / f"{tt}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
-        _dump_json(path, {"labels": labels, "content": content.model_dump(mode="json")})
+        _dump_json(path, {"labels": labels, "content": content.model_dump(mode="json"),
+                          "frame_parts": frame_parts})
 
     def _publish_live(self, job: _OpenJob) -> None:
         run_dir = Path(self.settings.open_eval_output_root) / job.run_id
@@ -816,6 +805,7 @@ class OpenEvalService:
     def _review_produced(self, tt: str, snapshot: list[dict], content: ContentJSON,
                          run_id: str, *, result: OpenMovieResult, publish=None,
                          modalities=("script", "dialogue"),
+                         frame_parts: list[dict] | None = None,
                          trace_dir: Path | None = None) -> None:
         """按产出划分命中和新词，整片盲评后原子回填结果。
 
@@ -863,6 +853,7 @@ class OpenEvalService:
             if review_rows:
                 reviewed = review_movie_tags(
                     self._review_client, content, review_rows, modalities=modalities,
+                    frame_parts=frame_parts,
                     run_id=f"{run_id}:{tt}", request_slot=self._review_slots,
                     trace=review_trace, value_weights=self.settings.tag_value_weights)
                 fields = ("pass", "relevance", "semantics", "value", "reason",
@@ -915,28 +906,29 @@ class OpenEvalService:
                     raise EvalValidationError(f"run 非终态，无法重评审：{run_id}")
                 modalities = self._validate_modalities(meta["modalities"])
                 results = [OpenMovieResult(**row) for row in original]
-                snapshots = {}
-                for result in results:
-                    if result.ok and (result.hits or result.new_words):
-                        snapshot = json.loads((source / "produced" / f"{result.tt}.json")
-                                              .read_text(encoding="utf-8"))
-                        snapshots[result.tt] = (snapshot["labels"],
-                                                ContentJSON.model_validate(snapshot["content"]))
             except (OSError, ValueError, TypeError, KeyError) as exc:
                 raise EvalValidationError(f"原评测缺少完整材料快照或结果不可读：{run_id}") from exc
 
             started_at = _now_iso()
+            reviewable = [result for result in results if result.ok and (result.hits or result.new_words)]
             with tempfile.TemporaryDirectory(prefix=".rereview-", dir=root) as stage:
                 staged = Path(stage) / child_id
                 staged.mkdir()
-                for result in results:
-                    if result.tt in snapshots:
-                        labels, content = snapshots[result.tt]
-                        started = time.perf_counter()
-                        self._review_produced(result.tt, labels, content, child_id,
-                                              result=result, modalities=modalities,
-                                              trace_dir=staged)
-                        result.elapsed_ms = int((time.perf_counter() - started) * 1000)
+                for result in reviewable:
+                    try:
+                        snapshot = json.loads((source / "produced" / f"{result.tt}.json")
+                                              .read_text(encoding="utf-8"))
+                        labels = snapshot["labels"]
+                        content = ContentJSON.model_validate(snapshot["content"])
+                        frame_parts = snapshot["frame_parts"] if "video" in modalities else []
+                    except (OSError, ValueError, TypeError, KeyError) as exc:
+                        raise EvalValidationError(
+                            f"原评测缺少完整材料快照或结果不可读：{run_id}/{result.tt}") from exc
+                    started = time.perf_counter()
+                    self._review_produced(result.tt, labels, content, child_id,
+                                          result=result, modalities=modalities,
+                                          frame_parts=frame_parts, trace_dir=staged)
+                    result.elapsed_ms = int((time.perf_counter() - started) * 1000)
 
                 meta.update({
                     "run_id": child_id, "source_run_id": run_id,
@@ -954,7 +946,7 @@ class OpenEvalService:
                 _dump_json(staged / "meta.json", meta)
                 staged.rename(root / child_id)
 
-            return {"run_id": child_id, "source_run_id": run_id, "reviewed": len(snapshots),
+            return {"run_id": child_id, "source_run_id": run_id, "reviewed": len(reviewable),
                     "review_failed": sum(r.review_error is not None for r in results)}
         finally:
             with self._lock:

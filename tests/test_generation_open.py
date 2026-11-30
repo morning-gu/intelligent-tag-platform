@@ -68,7 +68,10 @@ class _JudgeClient:
 
     def complete(self, messages, run_id):
         self.calls += 1
-        text = messages[1]["content"].rsplit("## 待评估标签\n", 1)[1]
+        material = messages[1]["content"]
+        if isinstance(material, list):
+            material = material[-1]["text"]
+        text = material.rsplit("## 待评估标签\n", 1)[1]
         rows, _ = json.JSONDecoder().raw_decode(text)
         items = []
         for row in rows:

@@ -40,6 +40,7 @@ sleep 赌机器快慢。
 
 from __future__ import annotations
 
+import base64
 import json
 import threading
 import time
@@ -1068,20 +1069,52 @@ def test_open_dataset_endpoints_share_closed_state(client, tmp_path):
 
 
 def test_open_start_validation_order(client):
-    """open 起跑校验序（端点层复验）：未知 dataset 404 → modalities 非法
-    400（video 显式拒绝文案 / 缺 script 文案，Review Focus 5）→
-    concurrency<1 400；detail 语义与闭环映射一致。"""
+    """open 起跑校验序与闭环的状态码映射一致。"""
     _seed_dataset_and_library(client)
     r = _open_start_run(client, dataset="nope")
     assert r.status_code == 404 and "不存在" in r.json()["detail"]
-    # modalities 含 video：400 带 v1 文本模态文案
-    r2 = _open_start_run(client, modalities=["video"])
-    assert r2.status_code == 400 and "video" in r2.json()["detail"]
-    # dialogue-only：400 缺 script 文案（台词随 script 通道渲染）
-    r3 = _open_start_run(client, modalities=["dialogue"])
-    assert r3.status_code == 400 and "script" in r3.json()["detail"]
+    r2 = _open_start_run(client, modalities=["unknown"])
+    assert r2.status_code == 400 and "unknown" in r2.json()["detail"]
+    r3 = _open_start_run(client, modalities=[])
+    assert r3.status_code == 400 and "为空" in r3.json()["detail"]
     r4 = _open_start_run(client, concurrency=0)
     assert r4.status_code == 400
+
+
+def test_open_video_uses_same_frames_for_generation_judge_review_and_replay(client):
+    _seed_open_dataset_and_library(client)
+    service = client.app.state.open_eval
+    dataset = Path(client.app.state.settings.eval_dataset_root)
+    frame = dataset / "data" / "tt0000001" / "frames" / "scene_001_frame_001.png"
+    frame.parent.mkdir()
+    frame.write_bytes(b"frame from evaluation dataset")
+    frame_url = "data:image/png;base64," + base64.b64encode(frame.read_bytes()).decode("ascii")
+    sent = {}
+
+    class RecordingModel(MockLLMClient):
+        def complete(self, messages, run_id):
+            urls = [part["image_url"]["url"] for message in messages
+                    if isinstance(message["content"], list)
+                    for part in message["content"] if part["type"] == "image_url"]
+            sent[run_id] = urls
+            return super().complete(messages, run_id)
+
+    service._llm = service._review_client = RecordingModel()
+    response = _open_start_run(client, movies={"mode": "custom", "ids": ["tt0000001"]},
+                               modalities=["video"])
+    assert response.status_code == 200, response.text
+    run_id = response.json()["run_id"]
+    assert _await_terminal(client, run_id, base=_OPEN)["status"] == "succeeded"
+    _await_busy_released(service)
+    for phase in (":scene-001-dir-", ":judge", ":t0-"):
+        requests = [urls for key, urls in sent.items() if phase in key]
+        assert requests and all(urls == [frame_url] for urls in requests)
+
+    frame.unlink()
+    sent.clear()
+    replay = service.rereview(run_id)
+    assert replay["review_failed"] == 0
+    assert list(sent.values()) == [[frame_url]]
 
 
 def test_open_start_busy_409_cross_service(client):

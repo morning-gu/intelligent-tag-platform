@@ -69,8 +69,7 @@ class StartRunRequest(BaseModel):
 
 class StartOpenRunRequest(BaseModel):
     """开放评测起跑请求：modalities/concurrency 缺省 None → 服务端默认
-    （("script","dialogue") / DEFAULT_CONCURRENCY）；modalities 词表校验
-    （非空 ⊆ {script, dialogue} 且必含 script）在服务层 → 400。开放评测
+    （("script","dialogue") / DEFAULT_CONCURRENCY）；词表校验由服务层处理。开放评测
     无 gt 排序任务，不设 thetas（闭环遗留口径已移除）。"""
 
     dataset: str

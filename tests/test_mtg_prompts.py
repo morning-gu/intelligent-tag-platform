@@ -179,6 +179,15 @@ def test_dialogue_off_keeps_scene_text_but_drops_lines():
     assert "台词：" not in body
 
 
+def test_dialogue_only_sends_lines_with_scene_ids():
+    content = _content_with_dialogues(2)
+    body = render_content(content, ("dialogue",))
+    assert "第1句台词" in body
+    assert content.content.scenes[0].scene_id in body
+    assert "摘要：" not in body
+    assert content.content.scenes[0].description not in body
+
+
 def test_video_off_drops_image_parts(tmp_path):
     """关掉关键帧 → 帧表被清空，prompt 里不再有任何 `image_url` 块。"""
     frame = tmp_path / "f_001.jpg"

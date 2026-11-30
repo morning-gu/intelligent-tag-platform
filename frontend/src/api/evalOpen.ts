@@ -20,10 +20,7 @@ import type {
 // 共享形状（与闭环后端契约逐一相同）经本模块转出口，页面侧一处 import：
 export type { DatasetInfo, DatasetRootInfo, MovieRef, MovieSelection, RunStatus }
 
-/** 起跑请求体（与后端 StartOpenRunRequest 一致）：modalities/concurrency
- * 缺省 → 服务端默认（("script","dialogue") / 4）。modalities 词表校验在
- * 服务层（非空 ⊆ {script, dialogue} 且必含 script——台词在 script 通道
- * 渲染，缺 script 评审材料为空；video 显式拒绝：v1 文本模态）→ 400。
+/** 起跑请求体（与后端 StartOpenRunRequest 一致）。模态应用于生成、Judge 和评审。
  * 开放评测无 gt 排序任务，不设 thetas（闭环遗留口径已移除）。 */
 export interface StartOpenRunRequest {
   dataset: string

@@ -231,7 +231,9 @@ def _open_scoring_output(text: str) -> dict:
     """模拟共用评分协议，按输入 ID 和取证层级返回独立评分。"""
     material, _, label_json = text.rpartition("\n\n## 待评估标签\n")
     labels, _ = json.JSONDecoder().raw_decode(label_json)
-    scene_ids = [scene["scene_id"] for scene in _parse_scenes(material)]
+    scene_ids = re.findall(r"^- (\S+) \[\d+-\d+\]", material, re.MULTILINE)
+    if not scene_ids:
+        scene_ids = list(dict.fromkeys(re.findall(r"^〔关键帧〕(\S+) ", material, re.MULTILINE)))
     reviews = []
     for label in labels:
         evidence = [scene_id for scene_id in label["scene_ids"] if scene_id in scene_ids]
@@ -285,7 +287,7 @@ class MockLLMClient:
         text = _extract_text(messages)
         first_message = str(messages[0]["content"])
         if first_message.startswith(_OPEN_SCORING_MARKER):
-            out = _open_scoring_output(messages[1]["content"])
+            out = _open_scoring_output(_extract_text(messages[1:]))
         elif first_message.startswith("## 标签质量评估"):
             out = _quality_output(text)
         elif _MTG_VERIFY_MARKER in text:

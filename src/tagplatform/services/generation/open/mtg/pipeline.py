@@ -42,7 +42,7 @@ from tagplatform.services.generation.open.mtg.judge import build_judge_template,
 from tagplatform.services.generation.open.mtg.merge import MergedCandidate
 from tagplatform.services.generation.open.mtg.normalization import normalize_key
 from tagplatform.services.generation.open.mtg.prompt_samples import SampledPromptClient
-from tagplatform.services.generation.open.mtg.prompts import build_generation_template
+from tagplatform.services.generation.open.mtg.prompts import build_generation_template, film_frame_parts
 from tagplatform.services.generation.open.mtg.verify import build_verify_template, verify_pairs
 from tagplatform.services.tags.library import (
     library_index,
@@ -73,7 +73,7 @@ logger = logging.getLogger(__name__)
 # v13 = Judge 与开放评测对齐统一三维评分标准：目录匹配融合进 semantics，
 #       标签价值改为内容呈现/内容搜索/内容推荐三方向打分并按标签种类加权聚合。
 # v14 = 明确场景证据归属和各维评分边界。
-MTG_VERSION = "mtg-v17-aligned-film-and-evidence"
+MTG_VERSION = "mtg-v18-aligned-modalities"
 
 # 单条证据保留的场景数（审核卡展示用，多了没意义）
 _MAX_EVIDENCE = 3
@@ -258,7 +258,8 @@ def _judge_merged_candidates(settings: Settings, spec: GenerationSpec, llm,
         try:
             verdicts = judge_candidates(client, contents, payload,
                                         run_id=spec.run_id, usage=judge_usage,
-                                        include_dialogue="dialogue" in modalities and "script" in modalities,
+                                        modalities=modalities,
+                                        frame_parts=film_frame_parts(contents, spec.frames_by_scene),
                                         trace=trace, dirs=directory_entries,
                                         value_weights=settings.tag_value_weights)
         except Exception as exc:  # noqa: BLE001 —— 失败也要留审计现场
@@ -656,7 +657,7 @@ def run_open_generation(spec: GenerationSpec, session: Session, llm, embedder,
                         settings: Settings | None = None) -> list[ProducedTag]:
     """跑一次开放式生成，返回落库前的 ProducedTag 列表（不写库）。
 
-    `settings` 传 run 级副本（开放评测用：文本模态 + 重定向审计目录）；
+    `settings` 传 run 级副本（开放评测用：选择模态和审计目录）；
     None 时回落进程级 `get_settings()`，生产执行器不传参，行为不变。
     """
     settings = settings or get_settings()
@@ -674,6 +675,8 @@ def run_open_generation(spec: GenerationSpec, session: Session, llm, embedder,
         extra_roots=settings.movie_asset_extra_roots,
     ) if "video" in modalities else {})
     spec.frames_by_scene = frames
+    if modalities == {"video"} and not frames:
+        raise ValueError("仅选择关键帧模态，但影片没有可用关键帧")
     frame_count = sum(len(v) for v in frames.values())
     usage = {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0}
 

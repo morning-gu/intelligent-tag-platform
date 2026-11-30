@@ -275,7 +275,7 @@ def test_judge_and_review_send_identical_messages_for_identical_data(content_fix
     scores = judge_candidates(
         judge_client, content_fixture,
         [{"tag": "示例", "desc": "定义", "scope": "scene", "scenes": ["scene_001"],
-          "dir_ids": ["d1"]}], run_id="judge", dirs=dirs, include_dialogue=False)
+          "dir_ids": ["d1"]}], run_id="judge", dirs=dirs, modalities=("script",))
     reviews = review_movie_tags(
         review_client, content_fixture,
         [{"name": "示例", "desc": "定义", "level": "scene", "scene_ids": ["scene_001"],

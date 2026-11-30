@@ -12,7 +12,7 @@ from tagplatform.capabilities.prompts._evaluation import (
     UNIFIED_EVALUATION_CRITERIA as _UNIFIED_EVALUATION_CRITERIA,
 )
 
-REVIEW_PROMPT_VERSION = "open-review-v17"
+REVIEW_PROMPT_VERSION = "open-review-v18"
 
 _REVIEW_HEADER = """## 开放标签评分
 你是影视标签评估员。对「待评估标签」中的每条标签独立评分，原样返回每个 id。

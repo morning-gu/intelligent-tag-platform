@@ -76,24 +76,13 @@ def _active(modalities) -> frozenset[str]:
 
 
 def render_content(content: ContentJSON, modalities=None) -> str:
-    """资产 → 内容文本；`modalities` 控制 script / dialogue 两段是否出现。
-
-    - 关掉 `script`：整段资产文本都不给（摘要/人物/场景行/氛围/情绪/地点/
-      音乐全部属于“文字剧本”通道；只留“台词”没有场景上下文，模型分不清
-      哪句属于哪场）；
-    - 关掉 `dialogue`：逐行滤掉 `台词：` 开头的行（与 judge 侧
-      `_render_judge_content` 的滤法同形）；
-    - `video` 不在这里处理——关键帧在 `build_generation_messages` 里内联。
-
-    默认（`modalities=None`）等价全模态，行为与旧版逐字一致。
-    """
+    """按选中的剧本和台词渲染影片正文。场景 ID 为台词提供归属。"""
     active = _active(modalities)
-    if "script" not in active:
+    if not active.intersection(("script", "dialogue")):
         return ""
-    return "\n".join([
-        _render_film_context(content, content.content.characters),
-        *(render_scene(scene, active) for scene in content.content.scenes),
-    ])
+    film = ([_render_film_context(content, content.content.characters)]
+            if "script" in active else [])
+    return "\n".join([*film, *(render_scene(scene, active) for scene in content.content.scenes)])
 
 
 def _render_film_context(content: ContentJSON, characters: list[Character]) -> str:
@@ -124,10 +113,12 @@ def _scene_cast(content: ContentJSON, scene: Scene) -> list[Character]:
 
 def render_scene(scene: Scene, active: frozenset[str]) -> str:
     """只渲染该场材料。无剧本文本时保留场景标识供证据引用。"""
+    if not active.intersection(("script", "dialogue")):
+        return f"场景 ID：{scene.scene_id}"
+    header = f"- {scene.scene_id} [{scene.time_range.start_ms}-{scene.time_range.end_ms}]"
+    lines = [header]
     if "script" in active:
-        desc = scene.description[:_MAX_SCENE_DESC]
-        lines = [f"- {scene.scene_id}"
-                 f" [{scene.time_range.start_ms}-{scene.time_range.end_ms}] {desc}"]
+        lines[0] = f"{header} {scene.description[:_MAX_SCENE_DESC]}"
         if scene.emotions:
             lines.append("  氛围：" + "、".join(scene.emotions))
         emotions = [f"{ce.character}（{ce.emotion}）"
@@ -148,13 +139,12 @@ def render_scene(scene: Scene, active: frozenset[str]) -> str:
             lines.append(f"  地点：{scene.location}")
         if scene.background_music:
             lines.append(f"  音乐：{scene.background_music}")
-        if "dialogue" in active:
-            for dialogue in scene.dialogues:
-                tone = (f"（{dialogue.emotion.text_emotion}）"
-                        if dialogue.emotion and dialogue.emotion.text_emotion else "")
-                lines.append(f"  台词：{dialogue.speaker}{tone}：{dialogue.text}")
-        return "\n".join(lines)
-    return f"场景 ID：{scene.scene_id}"
+    if "dialogue" in active:
+        for dialogue in scene.dialogues:
+            tone = (f"（{dialogue.emotion.text_emotion}）"
+                    if dialogue.emotion and dialogue.emotion.text_emotion else "")
+            lines.append(f"  台词：{dialogue.speaker}{tone}：{dialogue.text}")
+    return "\n".join(lines)
 
 
 def _split_generation_template(scope: str) -> tuple[str, str]:
@@ -218,7 +208,6 @@ def build_generation_messages(content: ContentJSON,
     """影片级生成请求，给出按片序排列的每场候选（包括无候选的场景）。"""
     active = _active(modalities)
     scene_tags = scene_tags or {}
-    frame_parts: list[dict] = []
     per_scene = []
     for scene in content.content.scenes:
         per_scene.append({
@@ -228,8 +217,7 @@ def build_generation_messages(content: ContentJSON,
                 for item in scene_tags.get(scene.scene_id, [])
             ],
         })
-        if "video" in active:
-            frame_parts.extend(_scene_frame_parts(scene, frames_by_scene.get(scene.scene_id, ())))
+    frame_parts = film_frame_parts(content, frames_by_scene) if "video" in active else []
     body = render_content(content, active)
     body += "\n\n## 第一轮逐场候选\n" + json.dumps(per_scene, ensure_ascii=False, indent=2)
     return _generation_messages(body, frame_parts, library_hint,
@@ -242,6 +230,12 @@ def _scene_frame_parts(scene: Scene, frames: tuple[Path, ...]) -> list[dict]:
         for order, frame in enumerate(frames, 1)
         for part in keyframe_parts(scene.scene_id, order, len(frames), encode_image(frame))
     ]
+
+
+def film_frame_parts(content: ContentJSON, frames_by_scene: dict[str, tuple[Path, ...]]) -> list[dict]:
+    """按影片中的场景顺序装入已选关键帧。"""
+    return [part for scene in content.content.scenes
+            for part in _scene_frame_parts(scene, frames_by_scene.get(scene.scene_id, ()))]
 
 
 def keyframe_parts(scene_id: str, order: int | str, total: int | str,
@@ -323,9 +317,19 @@ def open_scoring_label(label_id: str, *, name: str | None, desc: str | None,
     }
 
 
-def build_open_scoring_messages(film_text: str, labels: list[dict], *, retry: bool = False) -> list[dict]:
-    user = film_text + "\n\n## 待评估标签\n" + json.dumps(labels, ensure_ascii=False)
+def build_open_scoring_messages(film_text: str, labels: list[dict], *,
+                                frame_parts: list[dict] | None = None,
+                                retry: bool = False) -> list[dict]:
+    label_text = ("\n\n## 待评估标签\n" + json.dumps(labels, ensure_ascii=False)
+                  + (REVIEW_RETRY_HINT if retry else ""))
+    user: str | list[dict] = film_text + label_text
+    if frame_parts:
+        user = [
+            *([{"type": "text", "text": film_text}] if film_text else []),
+            *frame_parts,
+            {"type": "text", "text": label_text},
+        ]
     return [
         {"role": "system", "content": REVIEW_PROMPT},
-        {"role": "user", "content": user + (REVIEW_RETRY_HINT if retry else "")},
+        {"role": "user", "content": user},
     ]
