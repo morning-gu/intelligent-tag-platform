@@ -291,6 +291,18 @@ def test_judge_section_handles_weighted_float_value_scores(tmp_path):
     assert "| 2.85 |" in md
 
 
+def test_report_uses_saved_result_for_historical_model_decision(tmp_path):
+    review = {**_review(passed=True, r=1, v=1), "reason": "该条建议保留"}
+    movie = _result("ttA", hits=[_hit("t1", review=review)])
+    _dump(tmp_path / "meta.json", _meta(review={"pass_mode": "model"}))
+    _dump(tmp_path / "raw_results.json", [vars(movie)])
+    report = upgrade_open_report(tmp_path)
+    assert report["summary"]["pass_rate"] == 1.0
+    assert report["movies"][0]["hits"][0]["review"] == review
+    md = render_open_report_md(report)
+    assert "模型直接给出保留结论" in md and "| 是 | 该条建议保留 |" in md
+
+
 def test_judge_section_missing_audit_warns(tmp_path):
     m1 = _result("ttA", hits=[_hit("t1")])
     report = assemble_open_report([m1], _meta(done=1, total=1),

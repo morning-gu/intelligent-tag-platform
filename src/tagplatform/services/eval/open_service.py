@@ -257,8 +257,9 @@ def _judge_references(run_settings: Settings, tt: str) -> dict[tuple, dict]:
             **({"value_scores": verdict["value_scores"]}
                if isinstance(verdict.get("value_scores"), dict) else {}),
             **({"tag_kind": verdict["tag_kind"]} if verdict.get("tag_kind") else {}),
+            **{field: verdict[field] for field in ("semantics_reason", "value_reasons", "quote")
+               if field in verdict},
             "reason": verdict.get("reason") or "",
-            "quote": verdict.get("quote"),
         }
     return references
 
@@ -752,7 +753,7 @@ class OpenEvalService:
         with self._lock:
             job.live[tt] = result
         if error is None:
-            # 生产 judge 的分数和摘录仅供报告展示，快照另外保存供重评。
+            # 生产 Judge 的分数和理由供报告展示，快照另外保存供重评。
             references = _judge_references(job.run_settings, tt)
             library = job.context.library
             snapshot = []
@@ -761,11 +762,12 @@ class OpenEvalService:
                 effective_dir_id = tag.dir_id or (definition.dir_id if definition else None)
                 directory = library.directory(effective_dir_id) if effective_dir_id else None
                 snapshot.append({
-                    "tag_id": tag.tag_id, "name": tag.tag_name,
+                    "tag_id": tag.tag_id,
+                    "name": definition.tag_name if definition else tag.tag_name,
                     "desc": (definition.description if definition
                              else tag.candidate_description),
                     "level": tag.level,
-                    "dir_id": tag.dir_id,
+                    "dir_id": effective_dir_id,
                     "dir_name": (directory.dir_name if directory else None),
                     "dir_path": ("/".join(library.path_of(effective_dir_id))
                                  if directory else None),

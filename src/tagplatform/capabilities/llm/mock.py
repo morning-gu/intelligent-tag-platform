@@ -262,11 +262,11 @@ def _quality_output(text: str, *, open_review: bool = False) -> dict:
         "id": label["id"],
         "relevance": {"score": 4 if scenes else None, "reason": "模拟内容评分"},
         "semantics": {"score": 4 if label["desc"] else None, "reason": "模拟语义评分"},
-        "value": (
+        ("value_scores" if open_review else "value"): (
             {
-                "presentation": {"score": 4 if scenes else None, "reason": "模拟内容呈现评分"},
-                "search": {"score": 4 if scenes else None, "reason": "模拟内容搜索评分"},
-                "recommendation": {"score": 4 if scenes else None, "reason": "模拟内容推荐评分"},
+                "presentation": {"score": 4, "reason": "模拟内容呈现评分"},
+                "search": {"score": 4, "reason": "模拟内容搜索评分"},
+                "recommendation": {"score": 4, "reason": "模拟内容推荐评分"},
             }
             if open_review
             else {"score": 4 if scenes else None, "reason": "模拟标签价值评分"}
@@ -274,10 +274,11 @@ def _quality_output(text: str, *, open_review: bool = False) -> dict:
         "evidence": scenes[:1],
     } for label in labels]
     if open_review:
-        for row in rows:
-            row["pass"] = bool(scenes)
-            row["reason"] = "模拟总评：标签值得保留" if scenes else "模拟总评：影片缺少相关材料"
-            row["evidence_scene_ids"] = [scene["scene_id"] for scene in scenes[:2]]
+        scene_ids = [scene["scene_id"] for scene in scenes]
+        for row, label in zip(rows, labels, strict=True):
+            row["evidence_scene_ids"] = (
+                [scene_id for scene_id in label["scene_ids"] if scene_id in scene_ids][:1]
+                if label["level"] == "scene" else scene_ids[:2])
             del row["evidence"]
         return {"reviews": rows}
     return {"tags": rows}
@@ -300,7 +301,7 @@ class MockLLMClient:
     def complete(self, messages: list[dict], run_id: str) -> LLMResponse:
         text = _extract_text(messages)
         if str(messages[0]["content"]).startswith("## 标签质量评估"):
-            out = _quality_output(text, open_review="## 开放评测补充规则" in str(messages[0]["content"]))
+            out = _quality_output(text, open_review="## 开放评测输出字段" in str(messages[0]["content"]))
         elif _MTG_JUDGE_MARKER in text:
             out = _judge_output(text)
         elif _MTG_VERIFY_MARKER in text:

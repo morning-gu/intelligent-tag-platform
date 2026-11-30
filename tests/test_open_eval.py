@@ -276,11 +276,9 @@ class _ReviewOkStub:
         self.calls.append(run_id)
         labels = json.loads(messages[-1]["content"].rsplit("## 待评估标签\n", 1)[1])
         reviews = [{"id": label["id"],
-                    "pass": True if label["desc"] else None,
-                    "reason": "场景检索有独立价值" if label["desc"] else "缺少释义，暂无法决定",
                     "relevance": {"score": 4, "reason": "场景有据"},
                     "semantics": {"score": 3, "reason": "名称清晰"},
-                    "value": {
+                    "value_scores": {
                         "presentation": {"score": 3, "reason": "有内容看点"},
                         "search": {"score": 3, "reason": "支持检索"},
                         "recommendation": {"score": 3, "reason": "推荐可用"},
@@ -468,12 +466,18 @@ def test_run_completes_writes_all_artifacts(open_setup):
     assert report["judge"]["funnel"] is None
     assert report["judge"]["scores"]["relevance"]["n"] == 0
     assert report["calibre"]["review_same_model"] is True
+    assert report["calibre"]["review_config"]["pass_mode"] == "score"
     # 汇总：5 条产出（3+2），新词 2 条；替身评审全过线 → 通过率 1.0
     assert report["summary"]["total_tags"] == 5
     assert report["summary"]["new_words"] == 2
     assert report["summary"]["new_ratio"] == pytest.approx(2 / 5)
     assert report["summary"]["pass_rate"] == pytest.approx(1.0)
+    assert (report["summary"]["passed_tags"], report["summary"]["judged_tags"]) == (4, 4)
     assert report["summary"]["metrics"]["relevance"]["average"] == pytest.approx(4.0)
+    markdown = (d / "report.md").read_text(encoding="utf-8")
+    for explanation in ("程序按共享评分规则判定", "四项评分条件均达标", "无法判断",
+                        "场景有据", "名称清晰", "有内容看点", "支持检索", "推荐可用"):
+        assert explanation in markdown
 
     rows = _raw_rows(svc, run_id)
     assert len(rows) == 2 and all(r["ok"] for r in rows)
@@ -486,11 +490,11 @@ def test_run_completes_writes_all_artifacts(open_setup):
     # 产出二分：命中行 / 新词行（judge_reference 替身审计无判决 → None）
     assert len(row1["hits"]) == 2 and len(row1["new_words"]) == 1
     h1 = next(h for h in row1["hits"] if h["tag_id"] == "t1")
-    assert h1["desc"] == "评测夹具标签"
+    assert (h1["tag_name"], h1["desc"], h1["dir_id"]) == ("悬疑", "评测夹具标签", "dir_eval")
     assert h1["scene_ids"] == ["scene_001"]
     assert h1["judge_reference"] is None
     assert h1["review"]["pass"] is True
-    assert h1["review"]["reason"] == "场景检索有独立价值"
+    assert h1["review"]["reason"] == "四项评分条件均达标"
     assert h1["review"]["evidence_scene_ids"] == ["scene_001", "scene_002"]
     assert h1["review"]["relevance"] == {"score": 4, "reason": "场景有据"}
     hx = next(h for h in row1["hits"] if h["tag_id"] == "tX")
