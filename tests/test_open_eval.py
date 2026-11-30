@@ -22,8 +22,7 @@ _ReviewFailStub）替换 `svc._review_client`——make_review_client 的
    ≥ABORT_REVIEW_CONSECUTIVE 互相独立（ok=True 且 review_error 才计
    评审连败；produce 失败片不计评审连败）；
 5. 跨服务互斥两个方向（closed 活跃 → open RunBusyError，反之亦然）；
-6. modalities 校验：任选有效模态，
-   未知模态拒绝、空集拒绝；
+6. 起跑使用生产模态配置，配置含未知模态时拒绝；
 7. 无 gt 依赖：库标签与历史 gt 无交集也照常起跑（开放评测没有排序
    真值任务，θ/集合准确率口径已移除）；
 8. delete 路径守卫（`.`/嵌套段/越界按不存在，绝不 rmtree 输出根）；
@@ -420,16 +419,11 @@ def test_start_validation_order(open_setup):
     assert svc.active_run_id() is None
 
 
-def test_modalities_validation(open_setup):  # Review Focus 5
-    svc, _ = open_setup()
-    assert svc._validate_modalities(("video",)) == ("video",)
-    assert svc._validate_modalities(("video", "script")) == ("video", "script")
-    assert svc._validate_modalities(("dialogue",)) == ("dialogue",)
-    with pytest.raises(EvalValidationError, match="为空"):
-        svc.start("emotion", {"mode": "all"}, modalities=())
+def test_start_rejects_invalid_production_modalities(open_setup):
+    svc, _ = open_setup(settings_kwargs={"mtg_modalities": "script,foo"})
     with pytest.raises(EvalValidationError, match="未知模态"):
-        svc.start("emotion", {"mode": "all"}, modalities=("script", "foo"))
-    assert svc.active_run_id() is None  # 校验失败不占 busy 位
+        svc.start("emotion", {"mode": "all"})
+    assert svc.active_run_id() is None
 
 
 # ---------------------------------------------------------------- 干跑主流程
@@ -528,7 +522,7 @@ def test_run_completes_writes_all_artifacts(open_setup):
     assert meta["llm_model"] == "mock-1" and meta["embedding_model"] == "mock"
     assert meta["movies"] == {"mode": "all", "ids": ["tt0000001", "tt0000002"]}
     assert "thetas" not in meta  # 闭环遗留口径已移除
-    assert meta["modalities"] == ["script", "dialogue"]
+    assert meta["modalities"] == sorted(svc.settings.mtg_modality_set)
     assert meta["concurrency"] == DEFAULT_CONCURRENCY
     assert (meta["status"], meta["done"], meta["total"],
             meta["failed"]) == ("succeeded", 2, 2, 0)
@@ -537,17 +531,17 @@ def test_run_completes_writes_all_artifacts(open_setup):
 
 def test_producer_receives_run_settings_copy_and_no_session(open_setup):
     """produce 收到 run 级 settings 副本（modalities / audit 目录生效）与 session=None。"""
-    svc, fake = open_setup()
+    svc, fake = open_setup(settings_kwargs={"mtg_modalities": "script"})
     svc._review_client = _ReviewOkStub()
     modalities_before = svc.settings.mtg_modalities
     report_dir_before = svc.settings.mtg_report_dir
-    run_id = svc.start("emotion", {"mode": "all"}, modalities=("script",),
-                       wait=True)
+    run_id = svc.start("emotion", {"mode": "all"}, wait=True)
     assert {c["asset_id"] for c in fake.calls} == {"tt0000001", "tt0000002"}
     call = next(c for c in fake.calls if c["asset_id"] == "tt0000001")
     assert call["session"] is None  # producer 不持会话（池饿死纪律）
     assert call["settings"] is not svc.settings  # run 级副本而非原对象
     assert call["settings"].mtg_modalities == "script"
+    assert _read_meta(svc, run_id)["modalities"] == ["script"]
     assert call["settings"].mtg_report_dir == str(
         Path(svc.settings.open_eval_output_root) / run_id / "audit")
     assert call["task_id"] == "tt0000001"  # 审计文件名 = task_id

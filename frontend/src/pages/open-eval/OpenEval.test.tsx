@@ -2,8 +2,7 @@
 // busy 探测走闭环 listRuns——镜像 ClosedEval.test.tsx 的 mock 结构，mock 到
 // 模块边界即隔离网络），覆盖：挂载双拉与历史行渲染（状态 Tag 文案、五指标
 // 列、null 一律「暂无」——None≠0 纪律）、datasets 拉取与选项交集数提示、
-// 起跑载荷组装（modalities 默认 script+dialogue、并发默认 4、custom 选片
-// ids、空模态客户端拒绝）、video 可独立选择、
+// 起跑载荷组装（并发默认 4、custom 选片 ids，影片模态由生产配置统一提供）、
 // closed 活跃 → 起跑禁用并注明占用 run（跨服务互斥的前端半边）、open 活跃
 // 挂载发现接管轮询、2s 轮询推进 running→succeeded 与 running→failed（终态
 // 停表收卡片+起跑恢复；failed 是 worker 收敛异常兜底终态，closed 第 11 轮
@@ -436,59 +435,23 @@ describe('OpenEval 开放评测页', () => {
     expect(screen.getByTitle('genome-tags-83（交集 61）')).toBeInTheDocument()
   })
 
-  it('允许单独选择 video，script/dialogue 默认勾选', async () => {
-    mockIdleApis()
-    mockedStartOpenRun.mockResolvedValue({ run_id: 'run-20261121-120000-xy90' })
-    render(<OpenEval />)
-
-    const video = screen.getByRole('checkbox', { name: 'video' })
-    expect(video).not.toBeDisabled()
-    expect(video).not.toBeChecked()
-    expect(screen.getByRole('checkbox', { name: 'script' })).toBeChecked()
-    expect(screen.getByRole('checkbox', { name: 'script' })).not.toBeDisabled()
-    expect(screen.getByRole('checkbox', { name: 'dialogue' })).toBeChecked()
-    expect(screen.getByRole('checkbox', { name: 'dialogue' })).not.toBeDisabled()
-
-    await selectDataset('genome-scores（交集 83）')
-    fireEvent.click(screen.getByRole('checkbox', { name: 'script' }))
-    fireEvent.click(screen.getByRole('checkbox', { name: 'dialogue' }))
-    fireEvent.click(video)
-    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
-    await waitFor(() => expect(mockedStartOpenRun).toHaveBeenCalledWith(
-      expect.objectContaining({ modalities: ['video'] })))
-  })
-
-  it('起跑：modalities（script+dialogue）进载荷，并发默认 4，无 thetas 键', async () => {
+  it('起跑沿用生产任务的模态设置，表单和请求均无模态选项', async () => {
     mockIdleApis()
     mockedStartOpenRun.mockResolvedValue({ run_id: 'run-20261121-120000-xy90' })
     render(<OpenEval />)
     await screen.findByText('2026-11-20 10:00:00')
+    expect(screen.queryByText('影片模态')).not.toBeInTheDocument()
+    expect(screen.queryByRole('checkbox', { name: /^(script|dialogue|video)$/ })).not.toBeInTheDocument()
 
     await selectDataset('genome-scores（交集 83）')
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
 
     await waitFor(() => expect(mockedStartOpenRun).toHaveBeenCalledTimes(1))
-    // 严格深比较：载荷不含 thetas 键（闭环遗留口径已移除）
     expect(mockedStartOpenRun).toHaveBeenCalledWith({
       dataset: 'genome-scores',
       movies: { mode: 'preset30' },
-      modalities: ['script', 'dialogue'],
       concurrency: 4,
     })
-  })
-
-  it('模态校验：至少选择一种影片模态', async () => {
-    mockIdleApis()
-    render(<OpenEval />)
-    await screen.findByText('2026-11-20 10:00:00')
-
-    await selectDataset('genome-scores（交集 83）')
-    fireEvent.click(screen.getByRole('checkbox', { name: 'script' }))
-    fireEvent.click(screen.getByRole('checkbox', { name: 'dialogue' }))
-    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
-
-    expect(await screen.findByText('请至少选择一种影片模态')).toBeInTheDocument()
-    expect(mockedStartOpenRun).not.toHaveBeenCalled()
   })
 
   it('起跑传入目录和与生产一致的标签配额', async () => {
@@ -528,7 +491,6 @@ describe('OpenEval 开放评测页', () => {
     expect(mockedStartOpenRun).toHaveBeenCalledWith({
       dataset: 'genome-scores',
       movies: { mode: 'custom', ids: ['tt0000001', 'tt0000002'] },
-      modalities: ['script', 'dialogue'],
       concurrency: 4,
     })
   })

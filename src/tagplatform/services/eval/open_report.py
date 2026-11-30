@@ -596,7 +596,7 @@ def render_open_report_md(report: dict) -> str:
               f"- 嵌入模型：{_fmt_cal(cal.get('embedding_model'))}",
               f"- 标签库版本：{_fmt_cal(cal.get('library_version'))}",
               f"- 数据集：{_fmt_cal(cal.get('dataset_id'))}"
-              f"，模态：{cal.get('modalities')}", ""]
+              f"，配置模态：{cal.get('modalities')}", ""]
     pass_mode_label = {"score": "程序按共享评分规则判定", "model": "模型直接给出保留结论"}
     if pass_mode in pass_mode_label:
         lines.insert(-1, f"- 通过口径：{pass_mode_label[pass_mode]}")

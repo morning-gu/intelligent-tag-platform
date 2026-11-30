@@ -1,8 +1,7 @@
 // 开放评测页（admin）：零漂移干跑开放管线（命中+新词全过三维独立评审，
 // judge 三维分仅作参考）并出通过率/三维评分/新词占比报告的页签。四块视图
 // 镜像 ClosedEval.tsx：① 创建表单——数据集下拉、影片集三态（试点 30 /
-// 全部 / 自定义多选，清单来自 datasets/{id}/movies）、模态勾选
-// （script+dialogue 默认勾选）、并发度（默认 4）；
+// 全部 / 自定义多选，清单来自 datasets/{id}/movies）、生成策略和并发度（默认 4）；
 // ② 进行中卡片——进度条 done/total + 取消（取消是受理语义，status 转
 // cancelled 终态由轮询推进发现，受理后不清轮询）；③ 历史表——五指标列
 // （评审通过率/新词通过率/命中通过率/新词占比/三维满分率）多轮趋势
@@ -105,13 +104,11 @@ const STATUS_COLORS: Record<string, string> = {
   failed: 'volcano',
 }
 
-/** 表单值：dataset 必选；movieMode 三态；ids 仅 custom 需要；modalities
- * 勾选集（script+dialogue 默认）；concurrency 初始 4。 */
+/** 表单值：dataset 必选；movieMode 三态；ids 仅 custom 需要；concurrency 初始 4。 */
 interface OpenEvalFormValues {
   dataset: string
   movieMode: MovieSelection['mode']
   ids?: string[]
-  modalities?: string[]
   concurrency?: number
   policy?: GenerationPolicyPayload
 }
@@ -432,7 +429,6 @@ export default function OpenEval() {
     const req: StartOpenRunRequest = {
       dataset: values.dataset,
       movies: selection,
-      modalities: values.modalities ?? ['script', 'dialogue'],
     }
     if (values.concurrency !== undefined && values.concurrency !== null) {
       req.concurrency = values.concurrency
@@ -646,14 +642,6 @@ export default function OpenEval() {
               />
             </Form.Item>
           )}
-          <Form.Item
-            name="modalities"
-            label="影片模态"
-            initialValue={['script', 'dialogue']}
-            rules={[{ type: 'array', min: 1, required: true, message: '请至少选择一种影片模态' }]}
-          >
-            <Checkbox.Group options={['script', 'dialogue', 'video']} />
-          </Form.Item>
           <Form.Item name={['policy', 'dir_ids']} label="标签目录">
             <Select aria-label="标签目录" mode="multiple" allowClear loading={directoriesLoading}
               showSearch={{ optionFilterProp: 'label' }} options={directoryOptions}

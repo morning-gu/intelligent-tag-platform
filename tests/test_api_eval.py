@@ -1073,30 +1073,45 @@ def test_open_start_validation_order(client):
     _seed_dataset_and_library(client)
     r = _open_start_run(client, dataset="nope")
     assert r.status_code == 404 and "不存在" in r.json()["detail"]
-    r2 = _open_start_run(client, modalities=["unknown"])
-    assert r2.status_code == 400 and "unknown" in r2.json()["detail"]
-    r3 = _open_start_run(client, modalities=[])
-    assert r3.status_code == 400 and "为空" in r3.json()["detail"]
-    r4 = _open_start_run(client, concurrency=0)
-    assert r4.status_code == 400
+    r = _open_start_run(client, concurrency=0)
+    assert r.status_code == 400
 
 
-def test_open_video_uses_same_frames_for_generation_judge_review_and_replay(client):
+@pytest.mark.parametrize("has_production_frames", [False, True])
+def test_open_video_uses_production_frames_for_generation_judge_review_and_replay(
+    client, tmp_path, monkeypatch, has_production_frames,
+):
     _seed_open_dataset_and_library(client)
     service = client.app.state.open_eval
-    dataset = Path(client.app.state.settings.eval_dataset_root)
-    frame = dataset / "data" / "tt0000001" / "frames" / "scene_001_frame_001.png"
-    frame.parent.mkdir()
-    frame.write_bytes(b"frame from evaluation dataset")
-    frame_url = "data:image/png;base64," + base64.b64encode(frame.read_bytes()).decode("ascii")
+    monkeypatch.setattr(service.settings, "mtg_modalities", "script,dialogue,video")
+    production_assets = tmp_path / "production" / "assets"
+    production_assets.mkdir(parents=True)
+    monkeypatch.setattr(service.settings, "movie_asset_root", str(production_assets))
+    monkeypatch.setattr(service.settings, "movie_asset_extra_roots", "")
+    monkeypatch.setattr(service.settings, "dataset_root", str(tmp_path / "movienet"))
+
+    relative_frame = Path("tt0000001/frames/scene_001_frame_001.png")
+    eval_frame = Path(service.settings.eval_dataset_root) / "data" / relative_frame
+    eval_frame.parent.mkdir()
+    eval_frame.write_bytes(b"frame found only by the evaluation-specific lookup")
+    production_frame = production_assets / relative_frame
+    expected_urls = []
+    if has_production_frames:
+        production_frame.parent.mkdir(parents=True)
+        production_content = production_frame.parent.parent / "content.json"
+        production_content.write_bytes((eval_frame.parent.parent / "content.json").read_bytes())
+        production_frame.write_bytes(b"frame resolved by production")
+        expected_urls = ["data:image/png;base64," +
+                         base64.b64encode(production_frame.read_bytes()).decode("ascii")]
     sent = {}
 
     class RecordingModel(MockLLMClient):
         def complete(self, messages, run_id):
-            urls = [part["image_url"]["url"] for message in messages
-                    if isinstance(message["content"], list)
-                    for part in message["content"] if part["type"] == "image_url"]
-            sent[run_id] = urls
+            content = next(message["content"] for message in messages if message["role"] == "user")
+            parts = content if isinstance(content, list) else [{"type": "text", "text": content}]
+            urls = [part["image_url"]["url"] for part in parts if part["type"] == "image_url"]
+            text = "\n".join(part["text"] for part in parts if part["type"] == "text")
+            sent[run_id] = (urls, text)
             return super().complete(messages, run_id)
 
     service._llm = service._review_client = RecordingModel()
@@ -1106,15 +1121,21 @@ def test_open_video_uses_same_frames_for_generation_judge_review_and_replay(clie
     run_id = response.json()["run_id"]
     assert _await_terminal(client, run_id, base=_OPEN)["status"] == "succeeded"
     _await_busy_released(service)
+    meta = _await_file(client, run_id, "meta.json", base=_OPEN).json()
+    assert meta["modalities"] == ["dialogue", "script", "video"]
     for phase in (":scene-001-dir-", ":judge", ":t0-"):
-        requests = [urls for key, urls in sent.items() if phase in key]
-        assert requests and all(urls == [frame_url] for urls in requests)
+        requests = [request for key, request in sent.items() if phase in key]
+        assert requests, phase
+        for urls, text in requests:
+            assert urls == expected_urls, phase
+            assert "开场对话。" in text and "你好。" in text, phase
 
-    frame.unlink()
+    production_frame.unlink(missing_ok=True)
+    monkeypatch.setattr(service.settings, "mtg_modalities", "script")
     sent.clear()
     replay = service.rereview(run_id)
     assert replay["review_failed"] == 0
-    assert list(sent.values()) == [[frame_url]]
+    assert [urls for urls, _ in sent.values()] == [expected_urls]
 
 
 def test_open_run_applies_same_generation_policy_as_a_production_task(client):

@@ -3,7 +3,7 @@
 // 曾随端点增加而过时。类型形状与后端 tagplatform/api/routers/eval.py 的
 // Pydantic 模型、open_service 组装的 run 行、open_report.assemble_open_report
 // 组装的 report.json 结构一致：后端 None（无报告/评审失败/算不出）一律以 null 透传，前端按「暂无」口径呈现（None≠0 纪律）；起跑
-// 可选项缺省即不携带，由服务端回退默认模态/并发。dataset 三端点与
+// 可选项缺省即不携带，由服务端补齐默认并发和策略。dataset 三端点与
 // 闭环共享 override 状态（写的是同一个 override），本模块仍提供独立封装——
 // 路径语义清晰、两页互不 import。产物文件下载走 <a href> 原生下载，
 // openFileUrl 只拼路径不请求——同源导航自带会话 cookie，且文件是二进制/
@@ -21,12 +21,10 @@ import type { GenerationPolicyPayload } from './tasks'
 // 共享形状（与闭环后端契约逐一相同）经本模块转出口，页面侧一处 import：
 export type { DatasetInfo, DatasetRootInfo, MovieRef, MovieSelection, RunStatus }
 
-/** 起跑请求体（与后端 StartOpenRunRequest 一致）。模态应用于生成、Judge 和评审。
- * 开放评测无 gt 排序任务，不设 thetas（闭环遗留口径已移除）。 */
+/** 起跑请求体（与后端 StartOpenRunRequest 一致）。影片模态沿用生产配置。 */
 export interface StartOpenRunRequest {
   dataset: string
   movies: MovieSelection
-  modalities?: string[]
   concurrency?: number
   policy?: GenerationPolicyPayload
 }
@@ -365,7 +363,7 @@ export function setOpenDatasetRoot(root: string): Promise<DatasetRootInfo> {
 }
 
 /** 起跑：返回受理 run_id（进度经 listOpenRuns 轮询）。错误映射：未知
- * dataset → 404、校验失败（选片越权/模态词表/θ 越界/库未就绪）→ 400、
+ * dataset → 404、校验失败（选片越权/生产模态配置非法/并发非法/库未就绪）→ 400、
  * 已有活跃 run → 409（含跨服务互斥——closed 活跃时 detail 带对端 run_id，
  * 均经 ApiError.message 透出后端 detail）。 */
 export function startOpenRun(req: StartOpenRunRequest): Promise<{ run_id: string }> {

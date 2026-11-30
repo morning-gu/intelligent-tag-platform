@@ -440,7 +440,7 @@ export default function OpenEvalReport({ report, runId }: { report: OpenEvalRepo
         )}
         {report.source_run_id && <> · 原运行 {report.source_run_id}</>}
         · 嵌入 {calibre.embedding_model || NA} · 库版本 {calibre.library_version ?? NA}
-        · 模态 {(calibre.modalities ?? []).join(' + ') || NA}
+        · 配置模态 {(calibre.modalities ?? []).join(' + ') || NA}
       </Typography.Text>
     </div>
   )

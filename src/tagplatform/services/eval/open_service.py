@@ -147,8 +147,7 @@ class RunActiveError(RuntimeError):
 
 
 class EvalValidationError(ValueError):
-    """评测起跑校验失败：数据集不存在 / 选片越权或为空 / modalities
-    非法 / 库未就绪 / 并发非法。"""
+    """评测起跑校验失败：数据集、选片、生产模态配置、标签库或并发非法。"""
 
 
 @dataclass
@@ -201,10 +200,8 @@ class RunState:
 class _OpenJob:
     """一次 run 的不可变上下文（start 时快照，worker 线程消费）。
 
-    - `run_settings`：run 级 settings 副本——mtg_modalities 收敛为本次
-      起跑模态、mtg_report_dir 重定向进 run 目录的 audit/，随片传给
-      produce（审计落位和影片模态由副本钉死，run 中途改全局设置不影响
-      在跑 run）；
+    - `run_settings`：起跑时的生产 settings 副本，随片传给 produce。
+      模态和素材查找路径随副本定格，mtg_report_dir 指向 run 的 audit/；
     - 库/模板版本在 start 时定格——run 中途换库不影响本 run 的口径记录；
     - `context` 是起跑时 `load_assembly_context("open")` 的装配快照：
       干跑循环经它走 build_spec（纯内存），run 中途改库行不影响本 run
@@ -326,14 +323,13 @@ class OpenEvalService:
 
     # ---------------------------------------------------------------- 对外接口
 
-    def start(self, dataset_id: str, movies: dict,
-              modalities: Sequence[str] = ("script", "dialogue"),
-              concurrency: int = DEFAULT_CONCURRENCY, *,
+    def start(self, dataset_id: str, movies: dict, *,
+              concurrency: int = DEFAULT_CONCURRENCY,
               policy: GenerationPolicy | None = None,
               wait: bool = False) -> str:
         """起一次开放评测 run（校验 → 注册 → 骨架 → daemon worker）→ run_id。
 
-        校验序：数据集存在 → 选片非空 → concurrency ≥ 1 → modalities
+        校验序：数据集存在 → 选片非空 → concurrency ≥ 1 → 生产模态配置
         → 库就绪 → busy（自有 + 对端
         probe）。校验失败抛 `EvalValidationError`（不占 busy 位）；
         已有 run 在跑抛 `RunBusyError`。`wait=True` 供测试同步等完
@@ -355,7 +351,11 @@ class OpenEvalService:
             raise EvalValidationError("评测影片集为空：选片结果 0 部")
         if concurrency < 1:
             raise EvalValidationError(f"concurrency 必须 ≥ 1（收到 {concurrency}）")
-        mods = self._validate_modalities(modalities)
+        run_settings = self.settings.model_copy()
+        try:
+            modalities = sorted(run_settings.mtg_modality_set)
+        except ValueError as exc:
+            raise EvalValidationError(str(exc)) from exc
         # 装配一次（快照语义）：库/策略/生产器在起跑时定格——干跑循环
         # 只走 build_spec（纯内存），run 中途改库行不影响本 run 产出
         context = load_assembly_context("open", json.dumps(asdict(policy)) if policy is not None else "")
@@ -395,19 +395,11 @@ class OpenEvalService:
             "embedding_model": getattr(self._embedder, "name", ""),
             "movies": {"mode": (movies or {}).get("mode"),
                        "ids": list(selected)},
-            "modalities": list(mods),
+            "modalities": modalities,
             "concurrency": concurrency,
         }
-        # run 级 settings 副本：模态收敛为本次起跑取值、审计目录重定向进
-        # run 目录（audit/<task_id>.json，task_id=影片 id，Task 5 judge
-        # 段按此读）；原 settings 不被 run 污染
         run_dir = Path(self.settings.open_eval_output_root) / run_id
-        run_settings = self.settings.model_copy(update={
-            "mtg_modalities": ",".join(mods),
-            "mtg_report_dir": str(run_dir / "audit"),
-            **({"movie_asset_root": str(Path(root) / "data"), "movie_asset_extra_roots": ""}
-               if "video" in mods else {}),
-        })
+        run_settings.mtg_report_dir = str(run_dir / "audit")
         job = _OpenJob(run_id=run_id, movies=list(selected),
                        concurrency=concurrency, started_at=started_at,
                        meta=meta, dataset_root=root, context=context,
@@ -440,7 +432,7 @@ class OpenEvalService:
 
     @staticmethod
     def _validate_modalities(modalities: Sequence[str]) -> tuple[str, ...]:
-        """评测与生产使用相同的模态词表。"""
+        """校验历史重评快照中记录的模态。"""
         mods = tuple(dict.fromkeys(modalities or ()))
         unknown = [m for m in mods if m not in ALL_MODALITIES]
         if unknown:
@@ -448,7 +440,7 @@ class OpenEvalService:
                 f"modalities 含未知模态：{sorted(unknown)}"
                 f"（只支持 {sorted(ALL_MODALITIES)}）")
         if not mods:
-            raise EvalValidationError("modalities 为空：请至少选择一种影片模态")
+            raise EvalValidationError("原评测记录的 modalities 为空")
         return mods
 
     def get(self, run_id: str) -> RunState | None:
@@ -806,8 +798,8 @@ class OpenEvalService:
             logger.exception("实时报告发布失败 %s", job.run_id)
 
     def _review_produced(self, tt: str, snapshot: list[dict], content: ContentJSON,
-                         run_id: str, *, result: OpenMovieResult, publish=None,
-                         modalities=("script", "dialogue"),
+                         run_id: str, *, result: OpenMovieResult,
+                         modalities: Sequence[str], publish=None,
                          frame_parts: list[dict] | None = None,
                          trace_dir: Path | None = None) -> None:
         """按产出划分命中和新词，整片盲评后原子回填结果。

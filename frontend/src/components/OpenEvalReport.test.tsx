@@ -286,6 +286,7 @@ describe('OpenEvalReport 报告视图', () => {
   it('calibre 小字：同模评审标注与模态；独立评审不标注', () => {
     const { rerender } = render(<OpenEvalReport report={baseReport()} runId={RUN_ID} />)
     expect(screen.getByText(/deepseek-v4.1-flash/)).toBeInTheDocument()
+    expect(screen.getByText(/配置模态 script \+ dialogue/)).toBeInTheDocument()
     expect(screen.queryByText(/与生成同模/)).not.toBeInTheDocument()
     const sameModel = baseReport()
     sameModel.calibre = { ...sameModel.calibre, review_model: 'qwen3.8-27b', review_same_model: true }

@@ -69,13 +69,10 @@ class StartRunRequest(BaseModel):
 
 
 class StartOpenRunRequest(BaseModel):
-    """开放评测起跑请求：modalities/concurrency 缺省 None → 服务端默认
-    （("script","dialogue") / DEFAULT_CONCURRENCY）；词表校验由服务层处理。开放评测
-    无 gt 排序任务，不设 thetas（闭环遗留口径已移除）。"""
+    """开放评测起跑请求。影片模态沿用生产配置，并发度缺省时由服务端补齐。"""
 
     dataset: str
     movies: MovieSelection
-    modalities: list[str] | None = None
     concurrency: int | None = None
     policy: GenerationPolicy | None = None
 
@@ -297,7 +294,7 @@ def open_start_run(
     互斥——closed 活跃时 detail 带对端 run_id）。"""
     return eval_orch.create_open_run(
         service, payload.dataset, payload.movies.model_dump(),
-        payload.modalities, payload.concurrency, policy=payload.policy)
+        payload.concurrency, policy=payload.policy)
 
 
 @open_router.get("/runs", response_model=list[OpenRunSummaryOut])
