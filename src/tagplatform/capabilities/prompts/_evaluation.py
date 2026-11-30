@@ -1,9 +1,7 @@
 """开放生成 Judge 过滤与开放评测评审共用的统一三维评价标准（唯一权威源）。
 
-Judge（`capabilities/prompts/mtg.py`）与开放评测评审
-（`capabilities/prompts/open_review.py`）直接嵌入本模块的同一份评分标准正文，
-确保两环节在内容相关性（relevance）、语义准确性（semantics，已融合目标目录匹配度）
-与标签价值（value，内容呈现 / 内容搜索 / 内容推荐三方向分别评分）上口径完全一致。
+Judge 和开放评测使用 `capabilities/prompts/open_review.py` 的同一份完整模板。
+该模板嵌入本模块的相关性、语义准确性和标签价值评分标准。
 
 分层红线：本模块纯常量，不得 import fastapi / sqlalchemy / tagplatform.services。
 """

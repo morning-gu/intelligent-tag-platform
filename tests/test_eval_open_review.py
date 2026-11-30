@@ -124,11 +124,12 @@ def test_batch_message_has_full_labels_without_judge_reference():
     assert len(client.calls) == 1
     assert [target["id"] for target in _targets(client.calls[0])] == ["t0", "t1"]
     assert _targets(client.calls[0])[1]["scene_ids"] == ["scene_001"]
+    assert all(target["source_reason"] is None for target in _targets(client.calls[0]))
     assert "judge_reference" not in client.calls[0][1]["content"]
     assert '"pass"' not in REVIEW_PROMPT
-    assert "每条最终标签独立评分" in REVIEW_PROMPT
+    assert "每条标签独立评分" in REVIEW_PROMPT
     example = json.loads(REVIEW_PROMPT.splitlines()[-1])["reviews"][0]
-    assert set(example) == {"id", "relevance", "semantics", "value_scores", "evidence_scene_ids"}
+    assert set(example) == {"id", "relevance", "semantics", "value_scores", "evidence_scene_ids", "confidence"}
 
 
 def test_normal_pass_and_fail():

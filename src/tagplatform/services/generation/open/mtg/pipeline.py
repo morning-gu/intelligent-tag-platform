@@ -70,7 +70,7 @@ logger = logging.getLogger(__name__)
 # v13 = Judge 与开放评测对齐统一三维评分标准：目录匹配融合进 semantics，
 #       标签价值改为内容呈现/内容搜索/内容推荐三方向打分并按标签种类加权聚合。
 # v14 = 明确场景证据归属和各维评分边界。
-MTG_VERSION = "mtg-v15-single-tag-scoring"
+MTG_VERSION = "mtg-v16-shared-scoring-request"
 
 # 单条证据保留的场景数（审核卡展示用，多了没意义）
 _MAX_EVIDENCE = 3
@@ -253,8 +253,7 @@ def _judge_merged_candidates(settings: Settings, spec: GenerationSpec, llm,
             build_judge_template)
         dir_scopes = {entry["dir_id"]: entry.get("scope") for entry in directory_entries}
         payload = [
-            {"tag": m.tag, "desc": m.desc, "dimension": m.dimension,
-             "scope": "excerpt" if m.candidate_id and m.scope == "scene" else m.scope,
+            {"tag": m.tag, "desc": m.desc, "scope": m.scope,
              "tag_kind": normalize_tag_kind(dir_scopes.get(m.dir_raw)),
              "reason": m.reason, "scenes": list(m.scenes),
              "dir_ids": directory_targets.get(m.candidate_id or m.tag, []),

@@ -6,8 +6,9 @@ import pytest
 
 from tagplatform.services.generation.open.mtg.prompts import (
     build_generation_messages,
-    build_judge_messages,
+    build_open_scoring_messages,
     build_scene_generation_messages,
+    render_content,
     target_generation_directory,
 )
 from tagplatform.schemas import parse_content
@@ -98,30 +99,15 @@ def test_event_descriptions_stay_out_of_the_prompt():
     assert "这件事只出现在事件里" not in text
 
 
-def test_judge_uses_dialogues_only_when_enabled():
+def test_open_scoring_uses_dialogues_only_when_enabled():
     content = _content_with_dialogues(6)
-    candidates = [{"tag": "示例", "scope": "scene", "scenes": [content.content.scenes[0].scene_id]}]
-    with_dialogue = build_judge_messages(content, candidates)[0]["content"]
-    without_dialogue = build_judge_messages(
-        content, candidates, include_dialogue=False)[0]["content"]
+    messages = build_open_scoring_messages(render_content(content, ("script", "dialogue")), [])
+    without_dialogue = build_open_scoring_messages(render_content(content, ("script",)), [])
 
-    assert "scene 只在候选标明的来源场景内取证" in with_dialogue
-    assert '"quote"' not in with_dialogue
-    assert "第1句台词" in with_dialogue
-    assert "第1句台词" not in without_dialogue
-
-
-def test_judge_prompt_keeps_complete_candidate_reason_on_one_line():
-    content = _content_with_dialogues(1)
-    sentences = (
-        "分别和重逢两场都回到旧码头，两人用相同的称呼确认对方依然记得当初的约定。",
-        "地点与称呼的呼应表明这段关系跨越了多年的分别。",
-    )
-    text = build_judge_messages(content, [{
-        "tag": "命运羁绊", "dimension": "主题", "reason": "\n".join(sentences),
-    }])[0]["content"]
-
-    assert f"- 命运羁绊｜主题｜{' '.join(sentences)}" in text.splitlines()
+    assert "scene 只在该标签的 scene_ids 内取证" in messages[0]["content"]
+    assert '"quote"' not in messages[0]["content"]
+    assert "第1句台词" in messages[1]["content"]
+    assert "第1句台词" not in without_dialogue[1]["content"]
 
 
 def test_judge_prompt_keeps_scene_shape():
@@ -133,9 +119,7 @@ def test_judge_prompt_keeps_scene_shape():
     scene["dialogues"] = [{"speaker": "张三", "text": "只在台词里的一句话",
                            "start_ms": 0, "end_ms": 1}]
 
-    text = build_judge_messages(
-        parse_content(data), [{"tag": "示例", "dimension": "题材"}],
-        include_dialogue=False)[0]["content"]
+    text = build_open_scoring_messages(render_content(parse_content(data), ("script",)), [])[1]["content"]
 
     assert "  氛围：紧张" in text
     assert "  人物情绪：张三（愤怒）" in text

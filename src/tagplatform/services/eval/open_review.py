@@ -6,18 +6,17 @@ import re
 from collections.abc import Mapping
 from contextlib import nullcontext
 
-from tagplatform.capabilities.prompts.open_review import (
-    REVIEW_PROMPT, REVIEW_PROMPT_VERSION, REVIEW_RETRY_HINT,
-)
+from tagplatform.capabilities.prompts.open_review import REVIEW_PROMPT_VERSION
 from tagplatform.schemas import ContentJSON
-from tagplatform.services.generation.open.mtg.prompts import render_content
+from tagplatform.services.generation.open.mtg.prompts import (
+    build_open_scoring_messages, open_scoring_label, render_content,
+)
 from tagplatform.services.tags.open_scoring import decide_open_tag, semantics_without_definition
 from tagplatform.services.tags.value_scoring import (
     VALUE_DIRECTIONS,
     VALUE_DIRECTION_ALIASES,
     VALUE_DIRECTION_LABELS,
     aggregate_value_score,
-    normalize_tag_kind,
     weights_dict_for_kind,
 )
 from tagplatform.settings import Settings
@@ -99,19 +98,12 @@ def review_movie_tags(
     if not haystack.strip():
         raise ReviewRequestError("评审材料为空（modalities 未含 script）")
     scenes = {scene.scene_id for scene in content.content.scenes}
-    labels = [{
-        "id": f"t{index}",
-        "name": row.get("name"),
-        "desc": row.get("desc"),
-        "level": row.get("level"),
-        "target_type": normalize_tag_kind(
-            row.get("target_type")
-            or ("scene" if row.get("level") == "scene" else "content")
-        ),
-        "dir_path": row.get("dir_path") or row.get("dir_name"),
-        "dir_description": row.get("dir_description"),
-        "scene_ids": row.get("scene_ids") or [],
-    } for index, row in enumerate(tag_rows)]
+    labels = [open_scoring_label(
+        f"t{index}", name=row.get("name"), desc=row.get("desc"),
+        level=row.get("level"), target_type=row.get("target_type"),
+        dir_path=row.get("dir_path") or row.get("dir_name"),
+        dir_description=row.get("dir_description"), scene_ids=row.get("scene_ids"),
+    ) for index, row in enumerate(tag_rows)]
     results: dict[int, dict] = {}
     errors: dict[int, str] = {}
     budget = 2 * len(labels) + 2
@@ -120,7 +112,6 @@ def review_movie_tags(
 
     def batch(targets, *, attempt=0):
         nonlocal budget
-        user = haystack + "\n\n## 待评估标签\n" + json.dumps(targets, ensure_ascii=False)
         target_ids = {int(label["id"][1:]) for label in targets}
         batch_id = f"{run_id}:{targets[0]['id']}-{targets[-1]['id']}"
         if budget <= 0:
@@ -130,9 +121,8 @@ def review_movie_tags(
 
         budget -= 1
         # 恢复批次也带格式提醒，避免重复整批请求只为追加同一句话。
-        messages = [{"role": "system", "content": REVIEW_PROMPT},
-                    {"role": "user", "content": user + (
-                        REVIEW_RETRY_HINT if attempt or targets is not labels else "")}]
+        messages = build_open_scoring_messages(
+            haystack, targets, retry=attempt > 0 or targets is not labels)
         record = {"batch": batch_id, "attempt": attempt,
                   "targets": [label["id"] for label in targets], "raw": ""}
         if trace is not None:

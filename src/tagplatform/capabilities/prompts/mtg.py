@@ -1,8 +1,7 @@
-"""开放流水线（mtg）完整提示词模板与重试提示：唯一权威源（git 即版本机制）。
+"""开放生成流水线的提示词模板与重试提示。
 
-每个 LLM 阶段维护一整块带显式占位符的完整模板（一阶段场景生成、二阶段全片生成、
-Judge 审核、通用释义补写、相似度复核），以及仅在解析失败重试时追加的 `*_RETRY_HINT`。
-服务层渲染函数直接消费本模块模板，不再散落拼接指令文案。
+场景生成、全片生成、通用释义补写和相似度复核在此维护。
+Judge 使用 `open_review.py` 的共享模板，并在此导出供提示词注册表展示。
 
 协议耦合提醒：本模块模板与其解析端互为协议——输出 JSON 形状与
 `parse.parse_judge_items` / `parse.parse_generation_items` /
@@ -14,10 +13,9 @@ Judge 审核、通用释义补写、相似度复核），以及仅在解析失�
 tagplatform.services。
 """
 
-from tagplatform.capabilities.prompts._evaluation import (
-    OPEN_SCORE_EXAMPLE as _OPEN_SCORE_EXAMPLE,
-    OPEN_SCORE_FIELDS as _OPEN_SCORE_FIELDS,
-    UNIFIED_EVALUATION_CRITERIA as _UNIFIED_EVALUATION_CRITERIA,
+from tagplatform.capabilities.prompts.open_review import (
+    REVIEW_PROMPT as JUDGE_TEMPLATE,
+    REVIEW_RETRY_HINT as JUDGE_RETRY_HINT,
 )
 
 # ---- 一阶段：逐场逐目录生成 ----
@@ -77,41 +75,6 @@ FILM_GENERATION_TEMPLATE = (
     '"scope":"film",'
     '"desc":"9-32 字通用释义",'
     '"scenes":["实际场景 ID"],"reason":"可核对的细节及其支撑标签的理由"}]}'
-)
-
-# ---- Judge 审核（与 parse.parse_judge_items 互为协议）----
-# 三维评分标准与 capabilities/prompts/open_review.py 共享 _UNIFIED_EVALUATION_CRITERIA，
-# 目标目录匹配度已融合进语义准确性（semantics），不再单独返回 dir_fits。
-JUDGE_TEMPLATE = (
-    "## 审核任务\n"
-    "你是影视内容标签审核员。下面是候选标签和影片内容，"
-    "请按候选 ID 独立给出三维评分及依据。分数由程序聚合和筛选。\n\n"
-    "## 候选标签\n"
-    "{candidates}\n\n"
-    "## 影片内容\n"
-    "{content}\n\n"
-    "## 目标目录\n"
-    "下面给出候选所标目标目录的 ID、全路径、适用种类和定义，供语义准确性评估标签与目标目录的匹配度：\n"
-    "{dirs}\n\n"
-    + _UNIFIED_EVALUATION_CRITERIA
-    + "\n\n## 输出字段要求\n"
-    + _OPEN_SCORE_FIELDS
-    + "- confidence：0–1，对本次评分结果的把握。\n"
-    "- scenes：填写实际支撑相关性结论的完整场景 ID，无引用时返回空数组。"
-    "film 的 relevance ≥3 时列出至少两个独立场景。scene 只在候选标明的来源场景内取证。\n\n"
-    "标为 excerpt 的候选只用该行所列的来源场景核对 relevance，"
-    "其中一个场景有充分证据即可。\n\n"
-    '候选行标有「候选 ID」时，在该条判决中原样输出 "candidate_id"。'
-    "同名候选也要各自给出判决，只用各自行的释义、证据和目标目录。\n\n"
-    "只输出一个 JSON 对象，不要解释、不要 Markdown 代码块：\n"
-    '{"verdicts":[{"tag":"候选标签原文","candidate_id":"候选 ID",'
-    + _OPEN_SCORE_EXAMPLE
-    + ',"confidence":0.85,"scenes":["场景 id"]}]}'
-)
-JUDGE_RETRY_HINT = (
-    "\n\n请按上面的同一输出格式返回这次列出的所有候选，每条只判一次。"
-    "保留候选完整名称和全部必填字段（候选行标有「候选 ID」时必须一并返回 candidate_id；"
-    "relevance、semantics 和 value_scores 的三个方向均须给出 score 和 reason），逐条核对字段类型。"
 )
 
 # ---- 通用释义补写（与 descriptions._parse_items / is_general 互为协议）----

@@ -91,6 +91,11 @@ def extract_json_array(text: str) -> list:
     if isinstance(data, dict):
         if data.get("tags") == []:
             return []
+        reviews = data.get("reviews")
+        if isinstance(reviews, list):
+            return reviews
+        if isinstance(reviews, dict) and all(isinstance(row, dict) for row in reviews.values()):
+            return [{"id": label_id, **row} for label_id, row in reviews.items()]
         # 容错一：{"tags": [...]} / {"verdicts": [...]} 或更深一层包装
         found = _find_items(data)
         if found is not None:
@@ -260,7 +265,7 @@ def _clean_value_scores(entry: dict) -> tuple[dict[str, int], dict[str, str], li
     return parsed, reasons, errors
 
 
-def parse_judge_items(text: str) -> list[dict]:
+def parse_judge_items(text: str, *, candidates_by_id: dict[str, dict] | None = None) -> list[dict]:
     """解析三维评分（含价值三方向分）和证据。
 
     部分条目的分数或证据字段违协议时，异常仍携带同批可用判决。
@@ -271,7 +276,16 @@ def parse_judge_items(text: str) -> list[dict]:
         if not isinstance(entry, dict):
             problems.append("判决条目必须是对象")
             continue
-        tag = _clean_tag(entry.get("tag") or entry.get("tag_name"))
+        candidate_id = entry.get("candidate_id")
+        if "id" in entry and candidates_by_id is not None:
+            label_id = str(entry["id"]).strip()
+            candidate = candidates_by_id.get(label_id)
+            if candidate is None:
+                problems.append(f"判决含未知标签 ID {label_id!r}")
+                continue
+            tag, candidate_id = candidate["tag"], candidate.get("candidate_id")
+        else:
+            tag = _clean_tag(entry.get("tag") or entry.get("tag_name"))
         if not tag:
             problems.append("判决缺少有效标签名")
             continue
@@ -290,16 +304,15 @@ def parse_judge_items(text: str) -> list[dict]:
                 reasons[axis] = reason
         value_scores, value_reasons, value_errors = _clean_value_scores(entry)
         broken.extend(value_errors)
-        raw_scenes = entry.get("scenes")
+        raw_scenes = entry.get("evidence_scene_ids", entry.get("scenes"))
         if raw_scenes is not None and (not isinstance(raw_scenes, list)
                                        or any(not isinstance(s, str) for s in raw_scenes)):
-            broken.append("scenes 必须是场景 ID 数组")
+            broken.append("证据场景必须是场景 ID 数组")
         if broken:
             problems.append(f"{tag}：" + "、".join(broken))
             continue
         scenes = [s.strip() for s in raw_scenes or []
                   if isinstance(s, str) and s.strip()]
-        candidate_id = entry.get("candidate_id")
         items.append({
             "tag": tag,
             **({"candidate_id": candidate_id.strip()} if isinstance(candidate_id, str)

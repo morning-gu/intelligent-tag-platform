@@ -39,6 +39,11 @@ def _text(*rows):
     return json.dumps(list(rows), ensure_ascii=False)
 
 
+def _labels(messages):
+    content = messages[1]["content"].rsplit("## 待评估标签\n", 1)[1]
+    return json.JSONDecoder().raw_decode(content)[0]
+
+
 class _ScriptedJudge:
     """按调用序返回预置响应的 judge 桩。"""
 
@@ -203,13 +208,12 @@ def test_omitted_verdict_retries_only_missing_candidate(content_fixture):
                                 run_id="r", trace=trace)
     assert set(verdicts) == {"冷峻压抑", "粗粝写实"}
     assert "粗粝写实" in trace["errors"][0]["error"]
-    retry = client.messages[1][0]["content"]
-    assert "- 粗粝写实｜" in retry
-    assert "- 冷峻压抑｜" not in retry
+    assert [(label["id"], label["name"]) for label in _labels(client.messages[1])] == [
+        ("t1", "粗粝写实")]
 
 
 def test_unmatched_responses_cannot_complete_the_task(content_fixture):
-    client = _ScriptedJudge(_text(_verdict("无关名")))
+    client = _ScriptedJudge(_text(_verdict("冷峻压抑", id="未知ID")))
     with pytest.raises(JudgeError, match="缺少有效判决：冷峻压抑"):
         judge_candidates(client, content_fixture, [{"tag": "冷峻压抑"}], run_id="r")
     assert client.calls == 2
@@ -229,36 +233,51 @@ def test_bad_scene_field_retries_without_discarding_the_other_verdict(content_fi
 
 
 def test_judge_prompt_carries_desc_target_dir_and_unified_criteria_without_dir_fits(content_fixture):
-    from tagplatform.capabilities.prompts.mtg import JUDGE_RETRY_HINT
-    from tagplatform.services.generation.open.mtg.prompts import build_judge_messages
-
     dirs = [{"dir_id": "dir_mood", "path": "内容类标签/情感氛围",
              "scope": "content",
              "description": "描述内容传递给观众的整体情感基调和氛围。"}]
-    text = build_judge_messages(
-        content_fixture,
+    reason = "屋顶追逐交火\n雨水使主角难以看清对手"
+    client = _ScriptedJudge(_text(_verdict(**{"id": "scene-000001"})))
+    judge_candidates(
+        client, content_fixture,
         [{"tag": "屋顶枪战追逐", "desc": "角色在屋顶展开紧张追逐交火的动作桥段",
           "scope": "scene", "scenes": ["scene_001"],
           "dir_ids": ["dir_mood"], "candidate_id": "scene-000001",
-          "reason": "屋顶追逐交火"}],
-        dirs=dirs)[0]["content"]
+          "reason": reason}],
+        dirs=dirs, run_id="r")
+    assert _labels(client.messages[0]) == [{
+        "id": "scene-000001", "name": "屋顶枪战追逐",
+        "desc": "角色在屋顶展开紧张追逐交火的动作桥段", "level": "scene",
+        "target_type": "content", "dir_path": dirs[0]["path"],
+        "dir_description": dirs[0]["description"], "scene_ids": ["scene_001"],
+        "source_reason": reason,
+    }]
 
-    assert "## 目标目录\n" in text
-    assert "- dir_mood｜内容类标签/情感氛围｜适用种类：内容级｜描述内容传递给观众的整体情感基调和氛围。" in text
-    assert "〔scene｜依据场景 scene_001｜标签种类 内容级｜目录 dir_mood｜候选 ID scene-000001〕" in text
-    assert "释义：角色在屋顶展开紧张追逐交火的动作桥段；依据：屋顶追逐交火" in text
-    assert "dir_fits" not in text
-    assert "candidate_id" in JUDGE_RETRY_HINT and "value_scores" in JUDGE_RETRY_HINT
-    assert "dir_fits" not in JUDGE_RETRY_HINT
 
+def test_judge_and_review_send_identical_messages_for_identical_data(content_fixture):
+    from tagplatform.services.eval.open_review import review_movie_tags
 
-def test_judge_without_directories_omits_dir_section(content_fixture):
-    from tagplatform.services.generation.open.mtg.prompts import build_judge_messages
-
-    text = build_judge_messages(content_fixture, [{"tag": "示例"}])[0]["content"]
-    assert "## 目标目录" not in text
-    assert "dir_fits" not in text
-    assert "candidate_id" not in text
+    rating = json.dumps({"reviews": [{
+        "id": "t0", "relevance": {"score": 3, "reason": "场景有据"},
+        "semantics": {"score": 3, "reason": "名称与释义相符"},
+        "value_scores": {direction: {"score": 3, "reason": "明确用途"}
+                         for direction in ("presentation", "search", "recommendation")},
+        "confidence": 0.9, "evidence_scene_ids": ["scene_001"],
+    }]}, ensure_ascii=False)
+    judge_client = _ScriptedJudge("格式错误", rating)
+    review_client = _ScriptedJudge("格式错误", rating)
+    dirs = [{"dir_id": "d1", "path": "内容/主题", "description": "主题定义", "scope": "content"}]
+    scores = judge_candidates(
+        judge_client, content_fixture,
+        [{"tag": "示例", "desc": "定义", "scope": "film", "scenes": ["scene_001"],
+          "dir_ids": ["d1"]}], run_id="judge", dirs=dirs, include_dialogue=False)
+    reviews = review_movie_tags(
+        review_client, content_fixture,
+        [{"name": "示例", "desc": "定义", "level": "film", "scene_ids": ["scene_001"],
+          "target_type": "content", "dir_path": "内容/主题", "dir_description": "主题定义"}],
+        run_id="review", modalities=("script",))
+    assert scores["示例"]["score_pass"] is reviews[0]["pass"] is True
+    assert judge_client.messages == review_client.messages
 
 
 def test_candidate_ids_keep_same_name_verdicts_separate_across_batches(
@@ -273,13 +292,13 @@ def test_candidate_ids_keep_same_name_verdicts_separate_across_batches(
     ]
     dirs = [{"dir_id": f"d{i}", "path": f"d{i}", "scope": "content"} for i in range(3)]
     client = _ScriptedJudge(
-        _text(_verdict(same_name, candidate_id="c1",
+        _text(_verdict(same_name, id="c1",
                        value_scores={"presentation": 4, "search": 4, "recommendation": 4}),
               _verdict(same_name,
                        value_scores={"presentation": 2, "search": 2, "recommendation": 2})),
-        _text(_verdict(same_name, candidate_id="c0",
+        _text(_verdict(same_name, id="c0",
                        value_scores={"presentation": 3, "search": 3, "recommendation": 3})),
-        _text(_verdict(same_name, candidate_id="c2",
+        _text(_verdict(same_name, id="c2",
                        value_scores={"presentation": 2, "search": 2, "recommendation": 2})),
     )
     trace = {}
@@ -289,5 +308,4 @@ def test_candidate_ids_keep_same_name_verdicts_separate_across_batches(
         "c0": 3.0, "c1": 4.0, "c2": 2.0,
     }
     assert [row["attempt"] for row in trace["raw"]] == [0, 1, 2]
-    retry = client.messages[1][0]["content"]
-    assert "候选 ID c0" in retry and "候选 ID c1" not in retry
+    assert [label["id"] for label in _labels(client.messages[1])] == ["c0"]

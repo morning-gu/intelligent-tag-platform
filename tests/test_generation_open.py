@@ -14,7 +14,6 @@ Mock 说明：`MOCK_LLM` 对生成 prompt 固定返回三个候选（多线叙�
 """
 
 import json
-import re
 
 import pytest
 from conftest import MOCK_EMBEDDER, MOCK_LLM
@@ -51,17 +50,11 @@ def mtg_settings(tmp_path, monkeypatch):
 
 
 class _JudgeClient:
-    """固定评分的 judge 桩：三维分/confidence/scenes/quote 由构造参数决定。
-
-    echo_full=True 复现真实调用的坏习惯：把整行候选（含维度/依据）抄进
-    tag 字段——对齐逻辑必须仍能匹配回候选。
-    quote 缺省时沿用历史响应形状，从首个场景行截一段原文。
-    value_map 按标签名给 value 分（队列排序用例用）。
-    """
+    """按输入 ID 返回评分，echo_full 模拟旧响应的标签名称回显。"""
 
     def __init__(self, relevance=4, semantics=3, value=3, confidence=0.9,
                  scenes=None, omit: str | None = None, echo_full: bool = False,
-                 quote: str | None = "", value_map: dict | None = None):
+                 quote: str | None = None, value_map: dict | None = None):
         self.relevance = relevance
         self.semantics = semantics
         self.value = value
@@ -75,35 +68,27 @@ class _JudgeClient:
 
     def complete(self, messages, run_id):
         self.calls += 1
-        text = messages[0]["content"]
-        candidates = text.partition("## 候选标签\n")[2].partition("## 影片内容\n")[0]
-        rows = [line[2:] for line in candidates.splitlines()
-                if line.startswith("- ") and "｜" in line]
-        excerpts = dict(re.findall(r"^- (\S+) \[\d+-\d+\] (.+)$", text, re.MULTILINE))
+        text = messages[1]["content"].rsplit("## 待评估标签\n", 1)[1]
+        rows, _ = json.JSONDecoder().raw_decode(text)
         items = []
         for row in rows:
-            tag = row.split("｜")[0]
+            tag = row["name"]
             if tag == self.omit:
                 continue
-            dirs = re.search(r"(?:〔|｜)目录 ([^〕｜]+)", row)
-            identifier = re.search(r"｜候选 ID ([^〕｜]+)", row)
-            source = re.search(r"｜依据场景 ([^〕｜]+)", row)
-            scene_id = source[1].split("、")[0] if source else next(iter(excerpts), "")
-            quote = excerpts.get(scene_id, "")[:12] if self.quote == "" else self.quote
             val = self.value_map.get(tag, self.value)
             value_scores = (
                 val if isinstance(val, dict)
                 else {"presentation": val, "search": val, "recommendation": val}
             )
             items.append({
-                **({"candidate_id": identifier[1]} if identifier else {}),
-                "tag": row if self.echo_full else tag,
+                **({"candidate_id": row["id"], "tag": f"{tag}｜旧维度｜旧理由"}
+                   if self.echo_full else {"id": row["id"]}),
                 "relevance": self.relevance,
                 "semantics": self.semantics,
                 "value_scores": value_scores,
                 "confidence": self.confidence,
-                "scenes": self.scenes if self.scenes is not None else [],
-                **({"quote": quote} if quote is not None else {}),
+                "evidence_scene_ids": self.scenes or [],
+                **({"quote": self.quote} if self.quote is not None else {}),
                 "reason": "桩判定",
             })
         content = json.dumps(items, ensure_ascii=False)
@@ -263,7 +248,7 @@ def test_open_judge_echoing_full_line_still_matches(session, content_fixture,
 
 def test_open_judge_object_wrapped_output_still_parsed(session, content_fixture,
                                                        mtg_settings):
-    """judge 把判决包成对象（{"verdicts":[...]} / 以标签为键）→ 仍能解析。"""
+    """判决数组及按 ID 索引的对象均可解析。"""
     class WrappedJudge(_JudgeClient):
         def __init__(self, keyed):
             super().__init__()
@@ -272,8 +257,8 @@ def test_open_judge_object_wrapped_output_still_parsed(session, content_fixture,
         def complete(self, messages, run_id):
             response = super().complete(messages, run_id)
             verdicts = json.loads(response.content)
-            payload = ({"verdicts": verdicts} if not self.keyed
-                       else {row["candidate_id"]: row for row in verdicts})
+            payload = {"reviews": ({row["id"]: row for row in verdicts}
+                                   if self.keyed else verdicts)}
             return LLMResponse(content=json.dumps(payload), usage=response.usage,
                                raw={}, ok=True)
 

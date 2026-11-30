@@ -378,7 +378,10 @@ raw 行无 `trace` 键 → 摘要 `funnel`、明细 `trace`、`lost_at` 全 None
 开放评测使用起跑时选择的影片模态、最终标签名称、通用释义、实际挂载目录路径与定义、
 标签种类（`target_type`）、取证层级和来源场景。命中库内标签时使用起跑时词库中的正式名称与释义。
 生产 Judge 评估库内对齐前的生成候选，使用候选名、已有释义、目标目录、来源场景和影片材料，
-生成理由可帮助定位证据。两侧共用 `capabilities/prompts/_evaluation.py` 的三维评分标准。
+两侧共用 `capabilities/prompts/open_review.py` 的完整系统提示词、重试提示和响应协议。
+每次请求发送影片正文与 `## 待评估标签` 下的 JSON 数组。每条包含
+`id`、`name`、`desc`、`level`、`target_type`、`dir_path`、`dir_description`、
+`scene_ids` 和 `source_reason`。生成理由可作为生产候选的来源线索，评测侧该字段为空。
 
 三个价值方向分别给 0–4 整数分，只计词名能传达的信息。程序按所属标签种类加权并保留两位小数。
 通过要求为相关性至少 3 分、语义准确性至少 3 分、加权价值至少 2 分，且三个价值方向至少有一个达到 3 分。

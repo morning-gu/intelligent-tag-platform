@@ -13,5 +13,5 @@
 防滑坡规则（能力层允许的业务知识上限）：schema 常量（如占位符白名单、
 mode 取值——定位为存储约束，类比 DB CHECK）可以住在本层；流程编排、
 算法、领域规则进能力层 = 违规。消息构造（如生成域 mtg/prompts.py 的
-render_content / build_judge_messages）是生成域私有知识，永不进能力层。
+render_content / build_open_scoring_messages）由服务层负责组装。
 """
