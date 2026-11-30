@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Mapping
 from contextlib import nullcontext
 
@@ -11,7 +10,10 @@ from tagplatform.schemas import ContentJSON
 from tagplatform.services.generation.open.mtg.prompts import (
     build_open_scoring_messages, open_scoring_label, render_content,
 )
-from tagplatform.services.tags.open_scoring import decide_open_tag, semantics_without_definition
+from tagplatform.services.tags.open_scoring import (
+    decide_open_tag, open_scene_evidence_issue, select_open_scene_evidence,
+    semantics_without_definition,
+)
 from tagplatform.services.tags.value_scoring import (
     VALUE_DIRECTIONS,
     VALUE_DIRECTION_ALIASES,
@@ -193,16 +195,14 @@ def review_movie_tags(
             row.update({"pass": None, "reason": error, "evidence_scene_ids": [], "evaluated": False})
         else:
             label = labels[index]
-            allowed = scenes
-            if label["level"] == "scene":
-                allowed = scenes.intersection(label["scene_ids"])
-                if not allowed and verdict["relevance"]["score"] is not None:
-                    verdict["relevance"] = {"score": None, "reason": "缺少指定来源场景的影片材料"}
-            cited = allowed.intersection(verdict["evidence_scene_ids"])
             relevance = verdict["relevance"]
-            minimum = 2 if label["level"] == "film" else 1
-            if len(cited) < minimum:
-                cited.update(_scene_mentions(relevance["reason"], allowed - cited))
+            cited, evidence = select_open_scene_evidence(
+                label["level"], scenes, label["scene_ids"], verdict["evidence_scene_ids"],
+                relevance["reason"],
+            )
+            if label["level"] == "scene" and not evidence and relevance["score"] is not None:
+                relevance = verdict["relevance"] = {
+                    "score": None, "reason": "缺少指定来源场景的影片材料"}
             verdict["evidence_scene_ids"] = sorted(cited)
             if semantics_without_definition(verdict["semantics"]["score"], label["desc"]):
                 verdict["semantics"] = {"score": None, "reason": "缺少释义"}
@@ -219,18 +219,13 @@ def review_movie_tags(
             }
             verdict["pass"], verdict["reason"] = decide_open_tag(
                 relevance["score"], verdict["semantics"]["score"], agg_score, value_scores)
+            issue = open_scene_evidence_issue(label["level"], len(evidence))
+            if verdict["pass"] is True and issue:
+                verdict["pass"], verdict["reason"] = False, issue
             row.update(verdict, evaluated=True)
     if not results:
         raise ReviewRequestError("；".join(dict.fromkeys(errors.values())))
     return tag_rows
-
-
-def _scene_mentions(text: str, scene_ids: set[str]) -> set[str]:
-    """Find complete, known scene IDs in a rationale without matching substrings."""
-    if not scene_ids:
-        return set()
-    ids = "|".join(re.escape(scene_id) for scene_id in sorted(scene_ids, key=len, reverse=True))
-    return set(re.findall(rf"(?<![A-Za-z0-9_-])(?:{ids})(?![A-Za-z0-9_-])", text))
 
 
 def _parse_reviews(raw: str, total: int) -> dict[int, dict]:

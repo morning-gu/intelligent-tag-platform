@@ -48,7 +48,10 @@ from tagplatform.services.tags.library import (
     library_index,
 )
 from tagplatform.services.tags.mounting import resolve_mount
-from tagplatform.services.tags.open_scoring import OPEN_SCORE_FLOORS, VALUE_DIRECTION_FLOOR
+from tagplatform.services.tags.open_scoring import (
+    FILM_SINGLE_SCENE, NO_SCENE_EVIDENCE, OPEN_SCORE_FLOORS, VALUE_DIRECTION_FLOOR,
+    open_scene_evidence_issue, select_open_scene_evidence,
+)
 from tagplatform.services.tags.value_scoring import normalize_tag_kind
 from tagplatform.settings import Settings, get_settings
 
@@ -70,7 +73,7 @@ logger = logging.getLogger(__name__)
 # v13 = Judge 与开放评测对齐统一三维评分标准：目录匹配融合进 semantics，
 #       标签价值改为内容呈现/内容搜索/内容推荐三方向打分并按标签种类加权聚合。
 # v14 = 明确场景证据归属和各维评分边界。
-MTG_VERSION = "mtg-v16-shared-scoring-request"
+MTG_VERSION = "mtg-v17-aligned-film-and-evidence"
 
 # 单条证据保留的场景数（审核卡展示用，多了没意义）
 _MAX_EVIDENCE = 3
@@ -85,8 +88,6 @@ _DROP_DIR_UNJUDGED = "judge 缺少有效目录判决"
 _DROP_SCORE_BELOW = "judge 评分未过线"
 _DROP_SCORE_UNDETERMINED = "judge 无法判断"
 _DROP_CONFIDENCE_BELOW = "judge 判定把握"
-_DROP_NO_EVIDENCE = "无有效场景证据"
-_DROP_SINGLE_SCENE = "全片级但只有单场支撑"
 
 
 def is_filter_stage_drop(why: str) -> bool:
@@ -97,8 +98,8 @@ def is_filter_stage_drop(why: str) -> bool:
     淘汰原因（无可归属目录等）不在此列——它们发生在排序配额之后，不影响
     judge 通过数。
     """
-    return (why in (_DROP_NO_VERDICT, _DROP_DIR_MISMATCH, _DROP_DIR_UNJUDGED, _DROP_NO_EVIDENCE,
-                    _DROP_SINGLE_SCENE)
+    return (why in (_DROP_NO_VERDICT, _DROP_DIR_MISMATCH, _DROP_DIR_UNJUDGED, NO_SCENE_EVIDENCE,
+                    FILM_SINGLE_SCENE)
             or why.startswith((_DROP_SCORE_BELOW, _DROP_SCORE_UNDETERMINED,
                                _DROP_CONFIDENCE_BELOW)))
 
@@ -154,16 +155,12 @@ def _directory_entries(tag_library, directories) -> list[dict]:
 def _evidence_for(candidate: MergedCandidate, verdict: dict | None,
                   scene_index: dict) -> list[Evidence]:
     """优先取 Judge 的有效引用，缺少有效引用时使用生成侧场景。"""
-    verdict_scenes = [s for s in (verdict or {}).get("scenes") or []
-                      if s in scene_index
-                      and (candidate.scope != "scene" or s in candidate.scenes)]
-    source = verdict_scenes or [s for s in candidate.scenes if s in scene_index]
+    verdict = verdict or {}
+    _, source = select_open_scene_evidence(
+        candidate.scope, scene_index.keys(), candidate.scenes,
+        verdict.get("scenes") or [], verdict.get("reason", ""))
     evidence: list[Evidence] = []
-    seen: set[str] = set()
-    for scene_id in source:
-        if scene_id in seen:
-            continue
-        seen.add(scene_id)
+    for scene_id in source[:_MAX_EVIDENCE]:
         scene = scene_index[scene_id]
         evidence.append(Evidence(
             scene_id=scene_id,
@@ -171,8 +168,6 @@ def _evidence_for(candidate: MergedCandidate, verdict: dict | None,
             end_ms=scene.time_range.end_ms,
             description=(scene.description or "")[:120],
         ))
-        if len(evidence) >= _MAX_EVIDENCE:
-            break
     return evidence
 
 
@@ -307,13 +302,9 @@ def _filter_candidates(settings: Settings, contents, verdicts: dict[str, dict],
                 dropped.append({**audit, "why": f"judge {why}"})
                 continue
         evidence = _evidence_for(candidate, verdict, scene_index)
-        if not evidence:
-            dropped.append({**audit, "why": _DROP_NO_EVIDENCE})
-            continue
-        # 层级约束（只用于把关，不落库）：全片级必须有两个以上场景支撑，
-        # 单场支撑的"全片级"标签一律不进队列——它本质是场景级措辞被写大了
-        if candidate.scope == "film" and len(evidence) < 2:
-            dropped.append({**audit, "why": _DROP_SINGLE_SCENE})
+        issue = open_scene_evidence_issue(candidate.scope, len(evidence))
+        if issue:
+            dropped.append({**audit, "why": issue})
             continue
         accepted.append((candidate, verdict, evidence))
     return accepted, dropped

@@ -255,8 +255,13 @@ def test_judge_prompt_carries_desc_target_dir_and_unified_criteria_without_dir_f
 
 
 def test_judge_and_review_send_identical_messages_for_identical_data(content_fixture):
+    from tagplatform.schemas.content import Character
     from tagplatform.services.eval.open_review import review_movie_tags
 
+    content_fixture.content.characters = [
+        Character(character_id=f"c{i}", name=f"角色{i}", description=f"角色简介{i}")
+        for i in range(1, 11)
+    ]
     rating = json.dumps({"reviews": [{
         "id": "t0", "relevance": {"score": 3, "reason": "场景有据"},
         "semantics": {"score": 3, "reason": "名称与释义相符"},
@@ -269,15 +274,16 @@ def test_judge_and_review_send_identical_messages_for_identical_data(content_fix
     dirs = [{"dir_id": "d1", "path": "内容/主题", "description": "主题定义", "scope": "content"}]
     scores = judge_candidates(
         judge_client, content_fixture,
-        [{"tag": "示例", "desc": "定义", "scope": "film", "scenes": ["scene_001"],
+        [{"tag": "示例", "desc": "定义", "scope": "scene", "scenes": ["scene_001"],
           "dir_ids": ["d1"]}], run_id="judge", dirs=dirs, include_dialogue=False)
     reviews = review_movie_tags(
         review_client, content_fixture,
-        [{"name": "示例", "desc": "定义", "level": "film", "scene_ids": ["scene_001"],
+        [{"name": "示例", "desc": "定义", "level": "scene", "scene_ids": ["scene_001"],
           "target_type": "content", "dir_path": "内容/主题", "dir_description": "主题定义"}],
         run_id="review", modalities=("script",))
     assert scores["示例"]["score_pass"] is reviews[0]["pass"] is True
     assert judge_client.messages == review_client.messages
+    assert "角色10（角色简介10）" in judge_client.messages[0][1]["content"]
 
 
 def test_candidate_ids_keep_same_name_verdicts_separate_across_batches(

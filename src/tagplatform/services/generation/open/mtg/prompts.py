@@ -45,7 +45,6 @@ def _scope_label(scope: str | None) -> str:
 GENERATION_MARKER = "## 标签生成任务"
 
 # prompt 内明细上限（控制 token；资产本身已按场景裁剪过台词）
-_MAX_CAST = 8
 _MAX_SCENE_DESC = 240
 _MAX_SUMMARY = 600
 # 台词不设上限：资产侧已按 asset_dialogue_limit 控量（8 条/场景），这里全用——
@@ -76,7 +75,7 @@ def _active(modalities) -> frozenset[str]:
     return names
 
 
-def render_content(content: ContentJSON, modalities=None, *, full_cast: bool = False) -> str:
+def render_content(content: ContentJSON, modalities=None) -> str:
     """资产 → 内容文本；`modalities` 控制 script / dialogue 两段是否出现。
 
     - 关掉 `script`：整段资产文本都不给（摘要/人物/场景行/氛围/情绪/地点/
@@ -91,11 +90,8 @@ def render_content(content: ContentJSON, modalities=None, *, full_cast: bool = F
     active = _active(modalities)
     if "script" not in active:
         return ""
-    characters = content.content.characters
-    if not full_cast:
-        characters = characters[:_MAX_CAST]
     return "\n".join([
-        _render_film_context(content, characters),
+        _render_film_context(content, content.content.characters),
         *(render_scene(scene, active) for scene in content.content.scenes),
     ])
 
@@ -234,7 +230,7 @@ def build_generation_messages(content: ContentJSON,
         })
         if "video" in active:
             frame_parts.extend(_scene_frame_parts(scene, frames_by_scene.get(scene.scene_id, ())))
-    body = render_content(content, active, full_cast=True)
+    body = render_content(content, active)
     body += "\n\n## 第一轮逐场候选\n" + json.dumps(per_scene, ensure_ascii=False, indent=2)
     return _generation_messages(body, frame_parts, library_hint,
                                 scope="film", max_tags=max_tags)

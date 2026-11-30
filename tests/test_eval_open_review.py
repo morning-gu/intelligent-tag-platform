@@ -225,12 +225,21 @@ def test_missing_desc_keeps_low_semantics_defect_but_nulls_high_score():
     assert out[1]["semantics"] == {"score": None, "reason": "缺少释义"}
 
 
-def test_review_keeps_score_and_lists_only_valid_distinct_scenes():
+def test_review_preserves_score_when_film_evidence_gate_fails():
     client = StubClient(default=_v(evidence=["scene_001", "scene_001", "invented"]))
     result = review_movie_tags(client, _content(), _rows(1), run_id="r1:m1")[0]
-    assert result["evaluated"] is True and result["pass"] is True
+    assert result["evaluated"] is True and result["pass"] is False
+    assert result["reason"] == "全片级但只有单场支撑"
     assert result["relevance"]["score"] == 4
     assert result["evidence_scene_ids"] == ["scene_001"]
+
+
+def test_review_falls_back_to_valid_source_scenes_without_model_citations():
+    row = {**_rows()[0], "scene_ids": ["scene_001", "scene_002"]}
+    client = StubClient(default=_v(evidence=["invented"]))
+    result = review_movie_tags(client, _content(), [row], run_id="r1:m1")[0]
+    assert result["pass"] is True
+    assert result["evidence_scene_ids"] == []
 
 
 def test_scene_evidence_must_be_in_target_scene_ids():
