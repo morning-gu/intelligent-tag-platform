@@ -289,9 +289,9 @@ def test_open_prompt_samples_capture_first_call_per_stage_and_batch(client, tmp_
     def record(self, messages, run_id):
         response = original(self, messages, run_id)
         if run_id.endswith(":film-dir-001"):
-            # 缺一条释义，确保本批走到补写模型调用。
+            # 使用待规范的释义触发补写。缺失释义会在 Judge 阶段判为无法判断。
             candidates = json.loads(response.content)
-            candidates[-1]["desc"] = ""
+            candidates[-1]["desc"] = "本片通过仓库争执推动冲突升级"
             response.content = json.dumps(candidates, ensure_ascii=False)
         calls.append((run_id, messages, response.content))
         return response
