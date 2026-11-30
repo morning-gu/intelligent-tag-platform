@@ -69,7 +69,7 @@ export interface DimensionScore {
   dimensions?: Record<'presentation' | 'search' | 'recommendation', ValueDirectionScore>
 }
 
-/** 标签评审结果，pass 由终评模型直接给出。 */
+/** 标签评审结果。评审口径记录在 calibre.review_config.pass_mode。 */
 export interface TagReview {
   pass: boolean | null
   relevance: DimensionScore
@@ -86,6 +86,8 @@ export interface JudgeReference {
   semantics: number | null
   value: number | null
   value_scores?: Record<string, number>
+  value_reasons?: Record<string, string>
+  semantics_reason?: string
   tag_kind?: string
   reason: string
   quote?: string | null
@@ -248,7 +250,7 @@ export interface OpenEvalReport {
       reasoning_effort?: string | null
       max_tokens?: number | null
       max_concurrent_requests?: number
-      pass_mode?: 'model'
+      pass_mode?: 'model' | 'score'
     }
     library_version: string | null
     dataset_id: string | null
@@ -269,6 +271,9 @@ export interface JudgeVerdictRow {
   semantics: number | null
   value: number | null
   value_scores?: Record<string, number>
+  value_reasons?: Record<string, string>
+  semantics_reason?: string
+  score_reason?: string
   tag_kind?: string
   in_dir?: boolean | null
   dir_fits?: Record<string, boolean>
