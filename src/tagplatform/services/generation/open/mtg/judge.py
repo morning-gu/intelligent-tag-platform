@@ -25,15 +25,14 @@ from tagplatform.services.generation.open.mtg.parse import MTGParseError, parse_
 from tagplatform.services.generation.open.mtg.prompts import (
     build_open_scoring_messages, open_scoring_label, render_content,
 )
-from tagplatform.services.tags.open_scoring import decide_open_tag, semantics_without_definition
+from tagplatform.services.tags.open_scoring import (
+    OPEN_SCORING_BATCH_SIZE, decide_open_tag, semantics_without_definition,
+)
 from tagplatform.services.tags.value_scoring import aggregate_value_score
 from tagplatform.schemas import ContentJSON
 
 
 logger = logging.getLogger(__name__)
-
-_MAX_BATCH_SIZE = 20
-
 
 def build_judge_template() -> dict:
     label = open_scoring_label(
@@ -104,10 +103,10 @@ def judge_candidates(
     verdicts: dict[str, dict] = {}
     errors: list[JudgeError] = []
     film_text = render_content(content, modalities=modalities)
-    for start in range(0, len(candidates), _MAX_BATCH_SIZE):
-        batch = candidates[start:start + _MAX_BATCH_SIZE]
-        batch_run_id = (run_id if len(candidates) <= _MAX_BATCH_SIZE
-                        else f"{run_id}:batch-{start // _MAX_BATCH_SIZE + 1:03d}")
+    for start in range(0, len(candidates), OPEN_SCORING_BATCH_SIZE):
+        batch = candidates[start:start + OPEN_SCORING_BATCH_SIZE]
+        batch_run_id = (run_id if len(candidates) <= OPEN_SCORING_BATCH_SIZE
+                        else f"{run_id}:batch-{start // OPEN_SCORING_BATCH_SIZE + 1:03d}")
         try:
             verdicts.update(_judge_batch(
                 client, film_text, batch, run_id=batch_run_id, retries=retries,

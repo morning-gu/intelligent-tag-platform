@@ -7,6 +7,7 @@ from collections.abc import Collection, Iterable, Mapping
 from tagplatform.services.tags.value_scoring import VALUE_DIRECTIONS, format_score
 
 OPEN_SCORE_FLOORS = {"relevance": 3, "semantics": 3, "value": 2}
+OPEN_SCORING_BATCH_SIZE = 20
 VALUE_DIRECTION_FLOOR = 3
 NO_SCENE_EVIDENCE = "无有效场景证据"
 FILM_SINGLE_SCENE = "全片级但只有单场支撑"

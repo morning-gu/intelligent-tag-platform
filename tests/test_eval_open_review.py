@@ -107,7 +107,10 @@ class StubClient:
 
 
 def _targets(messages):
-    text = messages[1]["content"].rsplit("## 待评估标签\n", 1)[1]
+    material = messages[1]["content"]
+    if isinstance(material, list):
+        material = material[-1]["text"]
+    text = material.rsplit("## 待评估标签\n", 1)[1]
     return json.JSONDecoder().raw_decode(text)[0]
 
 
@@ -240,6 +243,29 @@ def test_review_falls_back_to_valid_source_scenes_without_model_citations():
     result = review_movie_tags(client, _content(), [row], run_id="r1:m1")[0]
     assert result["pass"] is True
     assert result["evidence_scene_ids"] == []
+
+
+def test_video_only_evidence_counts_only_scenes_with_sent_frames():
+    from tagplatform.services.generation.open.mtg.prompts import keyframe_parts
+
+    row = {**_rows()[0], "scene_ids": ["scene_001", "scene_002"]}
+    client = StubClient(default=_v())
+    result = review_movie_tags(
+        client, _content(), [row], run_id="r1:m1", modalities=("video",),
+        frame_parts=keyframe_parts("scene_001", 1, 1, "data:image/png;base64,AA=="),
+    )[0]
+    assert result["evidence_scene_ids"] == ["scene_001"]
+    assert result["pass"] is False
+    assert result["reason"] == "全片级但只有单场支撑"
+
+
+def test_review_batches_at_most_twenty_labels_and_keeps_full_film():
+    client = StubClient(default=_v())
+    review_movie_tags(client, _content(), _rows(23), run_id="r1:m1")
+    assert [len(_targets(messages)) for messages in client.calls] == [20, 3]
+    for messages in client.calls:
+        assert "陈晓在小镇街道晨跑" in messages[1]["content"]
+        assert "陈晓从摄影棚出口逃离" in messages[1]["content"]
 
 
 def test_scene_evidence_must_be_in_target_scene_ids():

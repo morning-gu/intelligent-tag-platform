@@ -42,7 +42,9 @@ from tagplatform.services.generation.open.mtg.judge import build_judge_template,
 from tagplatform.services.generation.open.mtg.merge import MergedCandidate
 from tagplatform.services.generation.open.mtg.normalization import normalize_key
 from tagplatform.services.generation.open.mtg.prompt_samples import SampledPromptClient
-from tagplatform.services.generation.open.mtg.prompts import build_generation_template, film_frame_parts
+from tagplatform.services.generation.open.mtg.prompts import (
+    build_generation_template, film_frame_parts, scoring_scene_ids,
+)
 from tagplatform.services.generation.open.mtg.verify import build_verify_template, verify_pairs
 from tagplatform.services.tags.library import (
     library_index,
@@ -73,7 +75,7 @@ logger = logging.getLogger(__name__)
 # v13 = Judge 与开放评测对齐统一三维评分标准：目录匹配融合进 semantics，
 #       标签价值改为内容呈现/内容搜索/内容推荐三方向打分并按标签种类加权聚合。
 # v14 = 明确场景证据归属和各维评分边界。
-MTG_VERSION = "mtg-v18-aligned-modalities"
+MTG_VERSION = "mtg-v19-aligned-scoring-batches"
 
 # 单条证据保留的场景数（审核卡展示用，多了没意义）
 _MAX_EVIDENCE = 3
@@ -232,6 +234,7 @@ def _merged_audit_rows(merged) -> list[dict]:
 def _judge_merged_candidates(settings: Settings, spec: GenerationSpec, llm,
                              judge_client, contents, merged, modalities,
                              usage: dict, frame_count: int, started: float,
+                             frame_parts: list[dict],
                              *, trace: dict | None = None,
                              directory_entries: list[dict], directory_targets: dict,
                              runs: list[dict],
@@ -259,7 +262,7 @@ def _judge_merged_candidates(settings: Settings, spec: GenerationSpec, llm,
             verdicts = judge_candidates(client, contents, payload,
                                         run_id=spec.run_id, usage=judge_usage,
                                         modalities=modalities,
-                                        frame_parts=film_frame_parts(contents, spec.frames_by_scene),
+                                        frame_parts=frame_parts,
                                         trace=trace, dirs=directory_entries,
                                         value_weights=settings.tag_value_weights)
         except Exception as exc:  # noqa: BLE001 —— 失败也要留审计现场
@@ -283,9 +286,10 @@ def _judge_merged_candidates(settings: Settings, spec: GenerationSpec, llm,
 
 
 def _filter_candidates(settings: Settings, contents, verdicts: dict[str, dict],
-                       merged) -> tuple[list, list[dict]]:
+                       merged, available_scene_ids: set[str]) -> tuple[list, list[dict]]:
     """小节 4：逐条检查共享评分结论与生产场景门槛。"""
-    scene_index = {scene.scene_id: scene for scene in contents.content.scenes}
+    scene_index = {scene.scene_id: scene for scene in contents.content.scenes
+                   if scene.scene_id in available_scene_ids}
     accepted: list[tuple[MergedCandidate, dict | None, list[Evidence]]] = []
     dropped: list[dict] = []
     for candidate in merged:
@@ -702,13 +706,15 @@ def run_open_generation(spec: GenerationSpec, session: Session, llm, embedder,
 
     # ---- 3. judge ----
     judge_trace: dict = {}
+    frame_parts = film_frame_parts(contents, frames)
     verdicts, judge_usage = _judge_merged_candidates(
         settings, spec, llm, judge_client, contents, merged, modalities,
-        usage, frame_count, started, trace=judge_trace,
+        usage, frame_count, started, frame_parts, trace=judge_trace,
         directory_entries=directories, directory_targets=directory_targets, runs=runs)
 
     # ---- 4. 过滤 + 证据 + 目录匹配 ----
-    accepted, dropped = _filter_candidates(settings, contents, verdicts, merged)
+    accepted, dropped = _filter_candidates(
+        settings, contents, verdicts, merged, scoring_scene_ids(contents, modalities, frame_parts))
 
     accepted, clustering, candidate_vectors = cluster_scene_candidates(
         accepted, embedder, scene_count=len(contents.content.scenes),

@@ -246,6 +246,22 @@ def keyframe_parts(scene_id: str, order: int | str, total: int | str,
     ]
 
 
+def scoring_scene_ids(content: ContentJSON, modalities, frame_parts: list[dict] | None) -> set[str]:
+    """返回实际有选中模态材料的场景 ID。"""
+    active = _active(modalities)
+    if "script" in active:
+        return {scene.scene_id for scene in content.content.scenes}
+    framed = {
+        part["text"].removeprefix("〔关键帧〕").rsplit(" 第 ", 1)[0]
+        for part in frame_parts or []
+        if part.get("type") == "text" and part["text"].startswith("〔关键帧〕")
+    } if "video" in active else set()
+    return {
+        scene.scene_id for scene in content.content.scenes
+        if scene.scene_id in framed or ("dialogue" in active and scene.dialogues)
+    }
+
+
 def _generation_messages(body: str, frame_parts: list[dict],
                          library_hint: list[str] | None, *, scope: str,
                          max_tags: int | str) -> list[dict]:

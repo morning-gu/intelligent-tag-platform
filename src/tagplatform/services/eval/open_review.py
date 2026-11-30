@@ -8,10 +8,10 @@ from contextlib import nullcontext
 from tagplatform.capabilities.prompts.open_review import REVIEW_PROMPT_VERSION
 from tagplatform.schemas import ContentJSON
 from tagplatform.services.generation.open.mtg.prompts import (
-    build_open_scoring_messages, open_scoring_label, render_content,
+    build_open_scoring_messages, open_scoring_label, render_content, scoring_scene_ids,
 )
 from tagplatform.services.tags.open_scoring import (
-    decide_open_tag, open_scene_evidence_issue, select_open_scene_evidence,
+    OPEN_SCORING_BATCH_SIZE, decide_open_tag, open_scene_evidence_issue, select_open_scene_evidence,
     semantics_without_definition,
 )
 from tagplatform.services.tags.value_scoring import (
@@ -77,7 +77,8 @@ def review_calibre(settings: Settings, llm, client=None) -> dict:
         "max_tokens": getattr(client, "max_tokens", None),
         "max_concurrent_requests": settings.open_eval_review_concurrency,
         "pass_mode": "score",
-        "batch_mode": "movie",
+        "batch_mode": "movie_batches",
+        "batch_size": OPEN_SCORING_BATCH_SIZE,
     }
 
 
@@ -88,10 +89,10 @@ def review_movie_tags(
     request_slot=None, trace: dict | None = None,
     value_weights: Mapping[str, tuple[float, float, float]] | None = None,
 ) -> list[dict]:
-    """评审整片产出，结构错误或截断时仅拆送待评标签。
+    """分批评审整片产出，每批带全片材料。
 
     整批格式失败可重试一次。拆分后的子批先各试一次，单条补试排在所有
-    子批之后。最多 2 * 标签数 + 2 次调用，传输失败直接记录。
+    子批之后。最多 2 *（标签数 + 初始批数）次调用，传输失败直接记录。
     标签价值由模型分别对内容呈现/内容搜索/内容推荐打分，再按 target_type
     对应的权重聚合为保留两位小数的 value.score，同时保留三方向明细分。
     """
@@ -100,7 +101,7 @@ def review_movie_tags(
     haystack = render_content(content, modalities=modalities)
     if not haystack.strip() and not frame_parts:
         raise ReviewRequestError("评审材料为空，所选模态无可用影片材料")
-    scenes = {scene.scene_id for scene in content.content.scenes}
+    scenes = scoring_scene_ids(content, modalities, frame_parts)
     labels = [open_scoring_label(
         f"t{index}", name=row.get("name"), desc=row.get("desc"),
         level=row.get("level"), target_type=row.get("target_type"),
@@ -110,11 +111,13 @@ def review_movie_tags(
     ) for index, row in enumerate(tag_rows)]
     results: dict[int, dict] = {}
     errors: dict[int, str] = {}
-    budget = 2 * len(labels) + 2
+    initial_batches = [labels[start:start + OPEN_SCORING_BATCH_SIZE]
+                       for start in range(0, len(labels), OPEN_SCORING_BATCH_SIZE)]
+    budget = 2 * (len(labels) + len(initial_batches))
     single_retries: list[dict] = []
     budget_error = "评审调用预算耗尽，未发出恢复请求"
 
-    def batch(targets, *, attempt=0):
+    def batch(targets, *, attempt=0, initial=False):
         nonlocal budget
         target_ids = {int(label["id"][1:]) for label in targets}
         batch_id = f"{run_id}:{targets[0]['id']}-{targets[-1]['id']}"
@@ -127,7 +130,7 @@ def review_movie_tags(
         # 恢复批次也带格式提醒，避免重复整批请求只为追加同一句话。
         messages = build_open_scoring_messages(
             haystack, targets, frame_parts=frame_parts,
-            retry=attempt > 0 or targets is not labels)
+            retry=attempt > 0 or not initial)
         record = {"batch": batch_id, "attempt": attempt,
                   "targets": [label["id"] for label in targets], "raw": ""}
         if trace is not None:
@@ -168,8 +171,8 @@ def review_movie_tags(
         record.update(error=error, missing=[label["id"] for label in missing])
         results.update(accepted)
         if recovery:
-            if not accepted and targets is labels and attempt == 0 and retry_format:
-                batch(targets, attempt=1)
+            if not accepted and initial and attempt == 0 and retry_format:
+                batch(targets, attempt=1, initial=True)
                 return
             if accepted:
                 batch(missing)
@@ -184,7 +187,8 @@ def review_movie_tags(
         for label in missing:
             errors[int(label["id"][1:])] = error
 
-    batch(labels)
+    for targets in initial_batches:
+        batch(targets, initial=True)
     for label in single_retries:
         batch([label], attempt=1)
     if trace is not None and errors:

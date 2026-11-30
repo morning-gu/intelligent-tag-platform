@@ -290,7 +290,7 @@ def test_candidate_ids_keep_same_name_verdicts_separate_across_batches(
         content_fixture, monkeypatch):
     from tagplatform.services.generation.open.mtg import judge
 
-    monkeypatch.setattr(judge, "_MAX_BATCH_SIZE", 2)
+    monkeypatch.setattr(judge, "OPEN_SCORING_BATCH_SIZE", 2)
     same_name = "宿命循环"
     candidates = [
         {"tag": same_name, "candidate_id": f"c{i}", "dir_ids": [f"d{i}"]}
