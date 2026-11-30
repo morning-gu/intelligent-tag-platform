@@ -1,9 +1,14 @@
-"""开放生成 Judge 过滤与开放评测评审共用的统一三维评价标准（唯一权威源）。
+"""开放生成 Judge 过滤与开放评测评审共用的统一三维评价标准、请求模板与判决输出协议（唯一权威源）。
 
 Judge（`capabilities/prompts/mtg.py`）与开放评测评审
-（`capabilities/prompts/open_review.py`）直接嵌入本模块的同一份评分标准正文，
-确保两环节在内容相关性（relevance）、语义准确性（semantics，已融合目标目录匹配度）
-与标签价值（value，内容呈现 / 内容搜索 / 内容推荐三方向分别评分）上口径完全一致。
+（`capabilities/prompts/open_review.py`）直接消费本模块的同一份统一请求模板
+（VERDICT_TEMPLATE：统一 header「## 标签质量评估」+ 影片内容 + 待评估条目表 +
+评分标准正文 + 输出规范），确保两环节在请求形状、内容相关性（relevance）、
+语义准确性（semantics，已融合目标目录匹配度）与标签价值（value，内容呈现 /
+内容搜索 / 内容推荐三方向分别评分）上口径完全一致；输出协议
+（VERDICT_OUTPUT_SPEC 字段要求 + 融合 JSON 示例、VERDICT_RETRY_HINT 重试提示）
+同驻本模块，模板嵌入同一份，模型只输出评分，不输出裁决字段
+（是否保留由程序按分数复算）。
 
 分层红线：本模块纯常量，不得 import fastapi / sqlalchemy / tagplatform.services。
 """
@@ -13,7 +18,7 @@ UNIFIED_EVALUATION_CRITERIA = """## 评分标准
 对每条标签依次独立判断相关性、语义准确性和三个方向的标签价值，按各自依据确定分档。先确定该维度的决定性依据，再给与之相符的分数。同片其他标签仅用于最终保留判断。
 
 ### 1. 内容相关性（relevance，0–4 整数或 null）
-先确定标签名称断言的核心概念及必要限定，再依据指定范围内的影片材料核查。生成侧理由仅作定位线索。
+先确定标签名称断言的核心概念及必要限定，再依据指定范围内的影片材料核查。
 场景描述若覆盖多个子场景，先用具体台词、动作、画面或明确的分场描述确认所引细节属于当前子场景。共享摘要可提供上下文，仅在场景字段中找到原文不足以确认子场景归属。
 - 0：材料直接反驳核心概念或必要限定，或可核验材料中找不到相关对象、事件和属性。
 - 1：仅有相关对象、场所或话题，核心动作、属性或关系本身缺乏明确记录或可推导依据。
@@ -33,7 +38,7 @@ UNIFIED_EVALUATION_CRITERIA = """## 评分标准
 - 4：名称清晰自然、区分条件自明，核心含义精准契合目标目录定义，且通用释义与名称语义边界完全一致，给出了对象及可跨片判断的清晰区分条件。
 
 ### 3. 标签价值（value，三个方向分别打 0–4 整数分）
-站在没看过影片、只看到标签名的用户角度，先确定名称在各方向上能传达的具体信息，再按信息的明确程度和区分度评分。释义、生成理由和影片材料仅用于理解词义，只有名称能够传达的信息才计入价值分。目录归属、场景证据和同组重复分别用于语义、相关性和最终保留判断。
+站在没看过影片、只看到标签名的用户角度，先确定名称在各方向上能传达的具体信息，再按信息的明确程度和区分度评分。释义和影片材料仅用于理解词义，只有名称能够传达的信息才计入价值分。目录归属、场景证据和同组重复分别用于语义、相关性和最终保留判断。
 以下三个方向相互独立，分别给出 0–4 整数分。在任一方向内部，只要标签在对应的任意适用角度上表现清晰具体即可获得高分，每个方向均按自身标准如实评分。
 
 #### 内容呈现（presentation）
@@ -59,3 +64,50 @@ UNIFIED_EVALUATION_CRITERIA = """## 评分标准
 - 2：能间接反映大致的观看状态、注意力投入或受众范围（如大致偏向轻松消遣或专注投入），但指向较为宽泛。
 - 3：清晰传达了以下任一推荐语境信号：适宜的观影时间、地点或环境场景；观看所需的注意力投入程度与认知负荷；或适合的社交观影语境与共同观看人群，可直接辅助场景化匹配。
 - 4：精准且直接地刻画了典型的观影时间与环境场景、明确的观看强度与认知负荷、或鲜明的社交共看语境与人群特征，能够强有力地支撑“何时何地看 / 什么状态看 / 和谁一起看”的精准推荐。"""
+
+# ---- 融合判决输出协议（两处评审共用的唯一输出块；复判模式 v2 扁平逐维）----
+# 模型只输出评分，不输出任何裁决字段（pass 由程序按分数复算）；
+# quote/scenes/confidence 自 v2 起退役——旧形状输出由解析端容忍忽略
+# （mtg.verdicts.parse_verdicts），过渡期 mock 与历史 replay 不炸。
+# 示例 JSON 为两侧唯一输出形状：id 键回配 + relevance/semantics 逐维
+# {score, reason} + value 三方向裸分与一条总结 reason。
+VERDICT_OUTPUT_SPEC = """## 输出字段要求
+- id：原样返回目标 id，每个目标恰好一条判决。
+- relevance 与 semantics：返回 {"score": 0–4 整数或 null, "reason": "简短理由"}（null 时 reason 写明缺什么）。
+- value：返回 presentation/search/recommendation 三个 0–4 整数与一条总结 "reason"。
+- 每条判决只含这些字段。
+
+只输出一个 JSON 对象，不要解释、不要 Markdown 代码块：
+{"verdicts":[{"id":"c000001","relevance":{"score":4,"reason":"简短理由"},"semantics":{"score":3,"reason":"简短理由"},"value":{"presentation":3,"search":4,"recommendation":2,"reason":"三方向一条总结理由"}}]}"""
+
+# ---- 统一请求模板（复判 Task 3：judge 与开放评审两侧同串的 A/B 干净对照）----
+# 单条 user 消息正文：header「## 标签质量评估」（mock 分流标志——请求首消息
+# startswith 即评测请求）+ 影片内容 + 待评估条目表 JSON（占位符 {content}/
+# {entries}）+ 共享评分标准 + v2 输出规范。占位符由渲染端 replace 填充
+# （共享块含字面 JSON 花括号，format 会炸）；{entries} 为 8 字段条目表
+# （id/name/desc/level/target_type/dir_path/dir_description/scene_ids，无 reason）。
+VERDICT_TEMPLATE = (
+    "## 标签质量评估\n"
+    "你是影视标签评估员。对待评估条目表中的条目逐一评分，原样返回每个 id。\n"
+    "输入字段说明：\n"
+    "- level 表示取证层级：film 评全片，scene 评 scene_ids 指定的来源场景；\n"
+    "- target_type 表示标签种类：content（内容级）、scene（场景级）、character（人物级）；\n"
+    "- dir_path 与 dir_description 表示该条目所属目标目录的路径与定义"
+    "（供语义准确性评估目录匹配度）。\n"
+    "\n"
+    "## 影片内容\n"
+    "{content}\n"
+    "\n"
+    "## 待评估条目\n"
+    "{entries}\n"
+    "\n"
+    + UNIFIED_EVALUATION_CRITERIA
+    + "\n\n"
+    + VERDICT_OUTPUT_SPEC
+)
+
+# 解析失败重试时追加到用户消息末尾（两侧共用；开头的空行用于与材料正文分隔）。
+VERDICT_RETRY_HINT = (
+    "\n\n上一响应缺少可用判决。请按协议在 verdicts 中返回每个目标 id、"
+    "relevance/semantics 的 {score, reason}、value 三方向整数与总结 reason。"
+)
