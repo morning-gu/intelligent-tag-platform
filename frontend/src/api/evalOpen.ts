@@ -16,6 +16,7 @@ import type {
   MovieSelection,
   RunStatus,
 } from './eval'
+import type { GenerationPolicyPayload } from './tasks'
 
 // 共享形状（与闭环后端契约逐一相同）经本模块转出口，页面侧一处 import：
 export type { DatasetInfo, DatasetRootInfo, MovieRef, MovieSelection, RunStatus }
@@ -27,6 +28,7 @@ export interface StartOpenRunRequest {
   movies: MovieSelection
   modalities?: string[]
   concurrency?: number
+  policy?: GenerationPolicyPayload
 }
 
 /** 历史摘要行（与后端 OpenRunSummaryOut 一致）：基础行字段与闭环同形

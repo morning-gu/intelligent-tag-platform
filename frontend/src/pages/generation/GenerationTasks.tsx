@@ -32,7 +32,7 @@ import {
 import type { TableProps } from 'antd'
 import { useCallback, useEffect, useState } from 'react'
 import { fetchAssets, type AssetSummary } from '../../api/assets'
-import { fetchTagCatalog, type TagNode } from '../../api/catalog'
+import { fetchTagDirectoryOptions } from '../../api/directoryOptions'
 import {
   createGenerationTasks,
   fetchGenerationTask,
@@ -214,25 +214,7 @@ export default function GenerationTasks() {
     setDirectoryChoices([])
     setDirectoriesLoading(true)
     try {
-      const items: TagNode[] = []
-      const limit = 100
-      for (let offset = 0; ; offset += limit) {
-        const page = await fetchTagCatalog({ kind: 'dir', limit, offset })
-        items.push(...page.items)
-        if (!page.items.length || items.length >= page.total) break
-      }
-      const byId = new Map(items.map((node) => [node.id, node]))
-      setDirectoryChoices(items.map((directory) => {
-        const path: string[] = []
-        const seen = new Set<string>()
-        let node: TagNode | undefined = directory
-        while (node && !seen.has(node.id)) {
-          path.unshift(node.name)
-          seen.add(node.id)
-          node = node.parent_id ? byId.get(node.parent_id) : undefined
-        }
-        return { value: directory.id, label: path.join(' / ') }
-      }))
+      setDirectoryChoices(await fetchTagDirectoryOptions())
     } catch (err) {
       message.error(err instanceof Error ? err.message : '标签目录加载失败')
     } finally {

@@ -55,6 +55,8 @@ export interface GenerationPolicyPayload {
   max_tags?: number
   min_confidence?: number
   dir_ids?: string[]
+  allow_new_tags?: boolean
+  max_tags_per_dir?: number
 }
 
 /** 批量创建请求体：资产 id 非空列表 + mode + 可选策略。 */

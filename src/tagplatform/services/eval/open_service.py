@@ -101,6 +101,7 @@ from tagplatform.services.generation.assemble import (
     build_spec,
     load_assembly_context,
 )
+from tagplatform.services.generation.base import GenerationPolicy
 from tagplatform.services.generation.open.mtg.prompts import ALL_MODALITIES, film_frame_parts
 from tagplatform.settings import Settings
 
@@ -328,6 +329,7 @@ class OpenEvalService:
     def start(self, dataset_id: str, movies: dict,
               modalities: Sequence[str] = ("script", "dialogue"),
               concurrency: int = DEFAULT_CONCURRENCY, *,
+              policy: GenerationPolicy | None = None,
               wait: bool = False) -> str:
         """起一次开放评测 run（校验 → 注册 → 骨架 → daemon worker）→ run_id。
 
@@ -356,7 +358,7 @@ class OpenEvalService:
         mods = self._validate_modalities(modalities)
         # 装配一次（快照语义）：库/策略/生产器在起跑时定格——干跑循环
         # 只走 build_spec（纯内存），run 中途改库行不影响本 run 产出
-        context = load_assembly_context("open")
+        context = load_assembly_context("open", json.dumps(asdict(policy)) if policy is not None else "")
         if context.library is None:
             raise EvalValidationError("标签库未就绪，无法启动开放评测")
         library = context.library
@@ -384,6 +386,7 @@ class OpenEvalService:
             "library": {"version": library.version,
                         "n_dirs": len(library.dirs()),
                         "n_tags": len(library.tags())},
+            "policy": asdict(context.policy),
             "prompt": {"mode": "open",
                        "version": context.producer.prompt_version},
             "review": {**review_calibre(self.settings, self._llm, self._review_client),

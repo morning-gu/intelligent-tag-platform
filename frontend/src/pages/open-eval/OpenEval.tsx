@@ -44,8 +44,10 @@ import {
 import type { TableProps } from 'antd'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError } from '../../api/client'
+import { fetchTagDirectoryOptions } from '../../api/directoryOptions'
 import { listRuns } from '../../api/eval'
 import type { DatasetInfo, MovieRef, MovieSelection, RunStatus } from '../../api/eval'
+import type { GenerationPolicyPayload } from '../../api/tasks'
 import { formatTime } from '../../api/time'
 import OpenEvalReportView from '../../components/OpenEvalReport'
 import {
@@ -111,6 +113,7 @@ interface OpenEvalFormValues {
   ids?: string[]
   modalities?: string[]
   concurrency?: number
+  policy?: GenerationPolicyPayload
 }
 
 /** 数值列的 null 口径：None≠0，一律「暂无」。 */
@@ -204,6 +207,8 @@ export default function OpenEval() {
   const [applyingRoot, setApplyingRoot] = useState(false)
 
   const [createForm] = Form.useForm<OpenEvalFormValues>()
+  const [directoryOptions, setDirectoryOptions] = useState<{ value: string; label: string }[]>([])
+  const [directoriesLoading, setDirectoriesLoading] = useState(false)
   const movieMode = Form.useWatch('movieMode', createForm)
   const datasetId = Form.useWatch('dataset', createForm)
 
@@ -404,6 +409,18 @@ export default function OpenEval() {
     }
   }, [datasetId, movieMode])
 
+  async function loadDirectories() {
+    if (directoryOptions.length || directoriesLoading) return
+    setDirectoriesLoading(true)
+    try {
+      setDirectoryOptions(await fetchTagDirectoryOptions())
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '标签目录加载失败')
+    } finally {
+      setDirectoriesLoading(false)
+    }
+  }
+
   async function handleStart(values: OpenEvalFormValues) {
     // 双保险（按钮已禁用）：单活跃 run + 跨服务互斥的最终裁决在后端，
     // 这里不重复校验
@@ -420,6 +437,13 @@ export default function OpenEval() {
     if (values.concurrency !== undefined && values.concurrency !== null) {
       req.concurrency = values.concurrency
     }
+    const { max_tags, dir_ids, max_tags_per_dir, allow_new_tags } = values.policy ?? {}
+    const policy: GenerationPolicyPayload = {}
+    if (max_tags != null) policy.max_tags = max_tags
+    if (dir_ids?.length) policy.dir_ids = dir_ids
+    if (max_tags_per_dir != null) policy.max_tags_per_dir = max_tags_per_dir
+    if (allow_new_tags === false) policy.allow_new_tags = false
+    if (Object.keys(policy).length) req.policy = policy
     setSubmitting(true)
     try {
       const { run_id } = await startOpenRun(req)
@@ -630,6 +654,23 @@ export default function OpenEval() {
           >
             <Checkbox.Group options={['script', 'dialogue', 'video']} />
           </Form.Item>
+          <Form.Item name={['policy', 'dir_ids']} label="标签目录">
+            <Select aria-label="标签目录" mode="multiple" allowClear loading={directoriesLoading}
+              showSearch={{ optionFilterProp: 'label' }} options={directoryOptions}
+              onOpenChange={(open) => { if (open) void loadDirectories() }}
+              placeholder="默认全库，选择目录时包含其子目录" />
+          </Form.Item>
+          <Space wrap align="start">
+            <Form.Item name={['policy', 'max_tags']} label="最大标签数">
+              <InputNumber aria-label="最大标签数" min={1} precision={0} placeholder="默认 30" />
+            </Form.Item>
+            <Form.Item name={['policy', 'max_tags_per_dir']} label="每目录最大新词数">
+              <InputNumber aria-label="每目录最大新词数" min={0} precision={0} placeholder="默认不限" />
+            </Form.Item>
+            <Form.Item name={['policy', 'allow_new_tags']} valuePropName="checked" initialValue={true}>
+              <Checkbox>允许生成新词</Checkbox>
+            </Form.Item>
+          </Space>
           <Form.Item name="concurrency" label="并发度" initialValue={4}>
             <InputNumber aria-label="并发度" min={1} style={{ width: 160 }} />
           </Form.Item>

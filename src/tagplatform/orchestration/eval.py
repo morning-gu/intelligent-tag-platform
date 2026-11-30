@@ -72,6 +72,7 @@ from tagplatform.services.eval.service import (
     RunActiveError,
     RunBusyError,
 )
+from tagplatform.services.generation.base import GenerationPolicy
 from tagplatform.services.tags.library import try_load_library
 from tagplatform.settings import Settings
 
@@ -692,6 +693,7 @@ def create_open_run(
     movies: dict,
     modalities: Sequence[str] | None,
     concurrency: int | None,
+    *, policy: GenerationPolicy | None = None,
 ) -> RunCreatedOut:
     """开放评测起跑（错误映射集中处，镜像 create_eval_run）：未知 dataset
     404 → 服务层校验失败 400（选片越权/为空/modalities 非法/库未就绪/
@@ -705,7 +707,8 @@ def create_open_run(
             modalities=(tuple(modalities) if modalities is not None
                         else ("script", "dialogue")),
             concurrency=(concurrency if concurrency is not None
-                         else OPEN_DEFAULT_CONCURRENCY))
+                         else OPEN_DEFAULT_CONCURRENCY),
+            policy=policy)
     except OpenEvalValidationError as exc:  # 选片越权/为空/modalities/库未就绪
         raise HTTPException(status_code=400, detail=str(exc))
     except OpenRunBusyError as exc:  # 单进程同时只允许一个评测 run（含跨服务）

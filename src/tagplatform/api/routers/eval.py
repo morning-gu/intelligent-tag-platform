@@ -39,6 +39,7 @@ from tagplatform.orchestration.eval import (
     RunStateOut,
     RunSummaryOut,
 )
+from tagplatform.services.generation.base import GenerationPolicy
 from tagplatform.settings import Settings
 
 router = APIRouter(prefix="/api/v1/eval/closed")
@@ -76,6 +77,7 @@ class StartOpenRunRequest(BaseModel):
     movies: MovieSelection
     modalities: list[str] | None = None
     concurrency: int | None = None
+    policy: GenerationPolicy | None = None
 
 
 class SetDatasetRootRequest(BaseModel):
@@ -295,7 +297,7 @@ def open_start_run(
     互斥——closed 活跃时 detail 带对端 run_id）。"""
     return eval_orch.create_open_run(
         service, payload.dataset, payload.movies.model_dump(),
-        payload.modalities, payload.concurrency)
+        payload.modalities, payload.concurrency, policy=payload.policy)
 
 
 @open_router.get("/runs", response_model=list[OpenRunSummaryOut])

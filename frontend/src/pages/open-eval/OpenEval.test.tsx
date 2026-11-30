@@ -21,6 +21,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import OpenEval from './OpenEval'
 import { ApiError } from '../../api/client'
+import { fetchTagDirectoryOptions } from '../../api/directoryOptions'
 import { listRuns, type DatasetInfo, type MovieRef, type RunSummary } from '../../api/eval'
 import {
   cancelOpenRun,
@@ -61,6 +62,8 @@ vi.mock('../../api/eval', async (importOriginal) => {
     listRuns: vi.fn(),
   }
 })
+
+vi.mock('../../api/directoryOptions', () => ({ fetchTagDirectoryOptions: vi.fn() }))
 
 const mockedListOpenDatasets = vi.mocked(listOpenDatasets)
 const mockedListOpenMovies = vi.mocked(listOpenMovies)
@@ -486,6 +489,22 @@ describe('OpenEval 开放评测页', () => {
 
     expect(await screen.findByText('请至少选择一种影片模态')).toBeInTheDocument()
     expect(mockedStartOpenRun).not.toHaveBeenCalled()
+  })
+
+  it('起跑传入目录和与生产一致的标签配额', async () => {
+    mockIdleApis()
+    vi.mocked(fetchTagDirectoryOptions).mockResolvedValue([{ value: 'dir_theme', label: '内容 / 主题' }])
+    mockedStartOpenRun.mockResolvedValue({ run_id: 'run-20261121-120000-xy90' })
+    render(<OpenEval />)
+    await selectDataset('genome-scores（交集 83）')
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: '标签目录' }))
+    fireEvent.click(await screen.findByTitle('内容 / 主题'))
+    fireEvent.change(screen.getByRole('spinbutton', { name: '最大标签数' }), { target: { value: '8' } })
+    fireEvent.change(screen.getByRole('spinbutton', { name: '每目录最大新词数' }), { target: { value: '2' } })
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+    await waitFor(() => expect(mockedStartOpenRun).toHaveBeenCalledWith(expect.objectContaining({
+      policy: { max_tags: 8, max_tags_per_dir: 2, dir_ids: ['dir_theme'] },
+    })))
   })
 
   it('自定义影片集：listOpenMovies 拉清单，选中 tt 进载荷 ids', async () => {
