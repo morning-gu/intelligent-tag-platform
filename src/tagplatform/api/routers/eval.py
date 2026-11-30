@@ -68,13 +68,21 @@ class StartRunRequest(BaseModel):
     concurrency: int | None = None
 
 
+class OpenRunPolicyRequest(BaseModel):
+    """开放评测沿用生产任务表单支持的策略字段。"""
+
+    dir_ids: list[str] | None = None
+    max_tags: int | None = None
+    min_confidence: float | None = None
+
+
 class StartOpenRunRequest(BaseModel):
     """开放评测起跑请求。影片模态沿用生产配置，并发度缺省时由服务端补齐。"""
 
     dataset: str
     movies: MovieSelection
     concurrency: int | None = None
-    policy: GenerationPolicy | None = None
+    policy: OpenRunPolicyRequest | None = None
 
 
 class SetDatasetRootRequest(BaseModel):
@@ -292,9 +300,11 @@ def open_start_run(
 ) -> RunCreatedOut:
     """开放评测起跑：未知 dataset 404 → 校验失败 400 → busy 409（含跨服务
     互斥——closed 活跃时 detail 带对端 run_id）。"""
+    policy = (GenerationPolicy(**payload.policy.model_dump(exclude_none=True))
+              if payload.policy is not None else None)
     return eval_orch.create_open_run(
         service, payload.dataset, payload.movies.model_dump(),
-        payload.concurrency, policy=payload.policy)
+        payload.concurrency, policy=policy)
 
 
 @open_router.get("/runs", response_model=list[OpenRunSummaryOut])

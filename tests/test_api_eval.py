@@ -1140,15 +1140,18 @@ def test_open_video_uses_production_frames_for_generation_judge_review_and_repla
 
 def test_open_run_applies_same_generation_policy_as_a_production_task(client):
     _seed_open_dataset_and_library(client)
-    policy = {"max_tags": 1, "dir_ids": ["dir_open_eval"], "max_tags_per_dir": 1}
+    policy = {"max_tags": 1, "dir_ids": ["dir_open_eval"]}
     response = _open_start_run(
-        client, movies={"mode": "custom", "ids": ["tt0000001"]}, policy=policy)
+        client, movies={"mode": "custom", "ids": ["tt0000001"]},
+        policy={**policy, "allow_new_tags": False, "max_tags_per_dir": 2})
     assert response.status_code == 200, response.text
     run_id = response.json()["run_id"]
     report = _await_report(client, run_id, base=_OPEN).json()
     assert report["summary"]["total_tags"] == 1
     meta = _await_file(client, run_id, "meta.json", base=_OPEN).json()
-    assert meta["policy"] == {**policy, "min_confidence": 0.7, "allow_new_tags": True}
+    assert meta["policy"] == {
+        **policy, "min_confidence": 0.7, "allow_new_tags": True, "max_tags_per_dir": 0,
+    }
     run_dir = Path(client.app.state.settings.open_eval_output_root) / run_id
     audit = json.loads((run_dir / "audit" / "tt0000001.json").read_text(encoding="utf-8"))
     assert audit["params"]["max_total_tags"] == 1

@@ -26,7 +26,7 @@ export interface StartOpenRunRequest {
   dataset: string
   movies: MovieSelection
   concurrency?: number
-  policy?: GenerationPolicyPayload
+  policy?: Pick<GenerationPolicyPayload, 'dir_ids' | 'max_tags' | 'min_confidence'>
 }
 
 /** 历史摘要行（与后端 OpenRunSummaryOut 一致）：基础行字段与闭环同形

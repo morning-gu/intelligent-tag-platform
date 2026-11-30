@@ -26,7 +26,6 @@ import {
   Alert,
   Button,
   Card,
-  Checkbox,
   Form,
   Input,
   InputNumber,
@@ -46,7 +45,6 @@ import { ApiError } from '../../api/client'
 import { fetchTagDirectoryOptions } from '../../api/directoryOptions'
 import { listRuns } from '../../api/eval'
 import type { DatasetInfo, MovieRef, MovieSelection, RunStatus } from '../../api/eval'
-import type { GenerationPolicyPayload } from '../../api/tasks'
 import { formatTime } from '../../api/time'
 import OpenEvalReportView from '../../components/OpenEvalReport'
 import {
@@ -110,7 +108,7 @@ interface OpenEvalFormValues {
   movieMode: MovieSelection['mode']
   ids?: string[]
   concurrency?: number
-  policy?: GenerationPolicyPayload
+  policy?: StartOpenRunRequest['policy']
 }
 
 /** 数值列的 null 口径：None≠0，一律「暂无」。 */
@@ -433,12 +431,10 @@ export default function OpenEval() {
     if (values.concurrency !== undefined && values.concurrency !== null) {
       req.concurrency = values.concurrency
     }
-    const { max_tags, dir_ids, max_tags_per_dir, allow_new_tags } = values.policy ?? {}
-    const policy: GenerationPolicyPayload = {}
+    const { max_tags, dir_ids } = values.policy ?? {}
+    const policy: NonNullable<StartOpenRunRequest['policy']> = {}
     if (max_tags != null) policy.max_tags = max_tags
     if (dir_ids?.length) policy.dir_ids = dir_ids
-    if (max_tags_per_dir != null) policy.max_tags_per_dir = max_tags_per_dir
-    if (allow_new_tags === false) policy.allow_new_tags = false
     if (Object.keys(policy).length) req.policy = policy
     setSubmitting(true)
     try {
@@ -648,17 +644,9 @@ export default function OpenEval() {
               onOpenChange={(open) => { if (open) void loadDirectories() }}
               placeholder="默认全库，选择目录时包含其子目录" />
           </Form.Item>
-          <Space wrap align="start">
-            <Form.Item name={['policy', 'max_tags']} label="最大标签数">
-              <InputNumber aria-label="最大标签数" min={1} precision={0} placeholder="默认 30" />
-            </Form.Item>
-            <Form.Item name={['policy', 'max_tags_per_dir']} label="每目录最大新词数">
-              <InputNumber aria-label="每目录最大新词数" min={0} precision={0} placeholder="默认不限" />
-            </Form.Item>
-            <Form.Item name={['policy', 'allow_new_tags']} valuePropName="checked" initialValue={true}>
-              <Checkbox>允许生成新词</Checkbox>
-            </Form.Item>
-          </Space>
+          <Form.Item name={['policy', 'max_tags']} label="最大标签数">
+            <InputNumber aria-label="最大标签数" min={1} precision={0} placeholder="默认 30" />
+          </Form.Item>
           <Form.Item name="concurrency" label="并发度" initialValue={4}>
             <InputNumber aria-label="并发度" min={1} style={{ width: 160 }} />
           </Form.Item>

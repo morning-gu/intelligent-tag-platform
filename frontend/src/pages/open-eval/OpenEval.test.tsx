@@ -454,19 +454,20 @@ describe('OpenEval 开放评测页', () => {
     })
   })
 
-  it('起跑传入目录和与生产一致的标签配额', async () => {
+  it('起跑只显示并提交适用于开放生成的生产策略选项', async () => {
     mockIdleApis()
     vi.mocked(fetchTagDirectoryOptions).mockResolvedValue([{ value: 'dir_theme', label: '内容 / 主题' }])
     mockedStartOpenRun.mockResolvedValue({ run_id: 'run-20261121-120000-xy90' })
     render(<OpenEval />)
+    expect(screen.queryByRole('checkbox', { name: '允许生成新词' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('spinbutton', { name: '每目录最大新词数' })).not.toBeInTheDocument()
     await selectDataset('genome-scores（交集 83）')
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '标签目录' }))
     fireEvent.click(await screen.findByTitle('内容 / 主题'))
     fireEvent.change(screen.getByRole('spinbutton', { name: '最大标签数' }), { target: { value: '8' } })
-    fireEvent.change(screen.getByRole('spinbutton', { name: '每目录最大新词数' }), { target: { value: '2' } })
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
     await waitFor(() => expect(mockedStartOpenRun).toHaveBeenCalledWith(expect.objectContaining({
-      policy: { max_tags: 8, max_tags_per_dir: 2, dir_ids: ['dir_theme'] },
+      policy: { max_tags: 8, dir_ids: ['dir_theme'] },
     })))
   })
 
