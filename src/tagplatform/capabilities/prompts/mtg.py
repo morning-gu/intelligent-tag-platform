@@ -15,6 +15,8 @@ tagplatform.services。
 """
 
 from tagplatform.capabilities.prompts._evaluation import (
+    OPEN_SCORE_EXAMPLE as _OPEN_SCORE_EXAMPLE,
+    OPEN_SCORE_FIELDS as _OPEN_SCORE_FIELDS,
     UNIFIED_EVALUATION_CRITERIA as _UNIFIED_EVALUATION_CRITERIA,
 )
 
@@ -93,34 +95,23 @@ JUDGE_TEMPLATE = (
     "{dirs}\n\n"
     + _UNIFIED_EVALUATION_CRITERIA
     + "\n\n## 输出字段要求\n"
-    "- relevance：0–4 整数；缺少必要影片材料致使无法区分相邻档时填 null，并在 reason 写明缺失信息。\n"
-    "- semantics：0–4 整数；综合名称清晰度、释义一致性与目标目录匹配度评分。"
-    "缺少通用释义且未观察到明显名称或目录缺陷时填 null。\n"
-    "- value_scores：对象，包含 presentation、search、recommendation 三个键，"
-    "分别为内容呈现、内容搜索、内容推荐方向的 0–4 整数分。\n"
-    "- confidence：0–1，对本次评分结果的把握。\n"
-    "- scenes：引用的场景 id，取自上面出现过的真实场景 id；无引用时返回空数组。\n"
-    "- quote：用于核验 relevance 的连续逐字原文摘录，从场景描述或台词中连续截取完整上下文片段"
-    "（10–25 字）；找不到可引用原文时填空字符串。\n"
-    "- reason：一句话说明场景细节怎样支持标签核心含义，或说明缺少的关键证据。\n"
-    "按候选标明的作用域核查 relevance。film 的 relevance ≥3 时，scenes 必须列出"
-    "至少两个共同支撑标签的独立场景。scene 只在候选标明的依据场景内核验并引用原文。"
-    "relevance ≥3 必须有逐字摘录。先确定实际支撑结论的 scenes，再从其中选取能支撑核心含义的 quote。"
-    "仅能定位人物、地点或话题的摘录不足以证明标签断言的动作、状态或氛围。\n\n"
-    "标为 excerpt 的候选只用该行所列的来源场景核对 relevance 和摘录，"
+    + _OPEN_SCORE_FIELDS
+    + "- confidence：0–1，对本次评分结果的把握。\n"
+    "- scenes：填写实际支撑相关性结论的完整场景 ID，无引用时返回空数组。"
+    "film 的 relevance ≥3 时列出至少两个独立场景。scene 只在候选标明的来源场景内取证。\n\n"
+    "标为 excerpt 的候选只用该行所列的来源场景核对 relevance，"
     "其中一个场景有充分证据即可。\n\n"
     '候选行标有「候选 ID」时，在该条判决中原样输出 "candidate_id"。'
     "同名候选也要各自给出判决，只用各自行的释义、证据和目标目录。\n\n"
     "只输出一个 JSON 对象，不要解释、不要 Markdown 代码块：\n"
-    '{"verdicts":[{"tag":"候选标签原文","candidate_id":"候选 ID","relevance":4,'
-    '"semantics":3,"value_scores":{"presentation":3,"search":4,"recommendation":2},'
-    '"confidence":0.85,"scenes":["场景 id"],'
-    '"quote":"原文逐字摘录","reason":"30 字以内"}]}'
+    '{"verdicts":[{"tag":"候选标签原文","candidate_id":"候选 ID",'
+    + _OPEN_SCORE_EXAMPLE
+    + ',"confidence":0.85,"scenes":["场景 id"]}]}'
 )
 JUDGE_RETRY_HINT = (
     "\n\n请按上面的同一输出格式返回这次列出的所有候选，每条只判一次。"
     "保留候选完整名称和全部必填字段（候选行标有「候选 ID」时必须一并返回 candidate_id；"
-    "value_scores 必须包含 presentation、search、recommendation 三个 0-4 整数），逐条核对字段类型。"
+    "relevance、semantics 和 value_scores 的三个方向均须给出 score 和 reason），逐条核对字段类型。"
 )
 
 # ---- 通用释义补写（与 descriptions._parse_items / is_general 互为协议）----

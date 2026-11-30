@@ -379,19 +379,6 @@ def judge_dir_block(dirs: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def _judge_output_example(*, with_candidate_ids: bool) -> str:
-    fields = ['"tag":"候选标签原文"']
-    if with_candidate_ids:
-        fields.append('"candidate_id":"候选 ID"')
-    fields.extend([
-        '"relevance":4', '"semantics":3',
-        '"value_scores":{"presentation":3,"search":4,"recommendation":2}',
-        '"confidence":0.85',
-        '"scenes":["场景 id"]', '"quote":"原文逐字摘录"', '"reason":"30 字以内"',
-    ])
-    return '{"verdicts":[{' + ",".join(fields) + '}]}'
-
-
 def render_judge_messages(body: str, candidate_lines: str, *,
                           dir_block: str = "", with_candidate_ids: bool = False,
                           with_excerpts: bool = False) -> list[dict]:
@@ -404,10 +391,9 @@ def render_judge_messages(body: str, candidate_lines: str, *,
         text = _strip_section(text, "\n\n标为 excerpt 的候选", "\n\n候选行标有「候选 ID」时")
     if not with_candidate_ids:
         text = _strip_section(text, "\n\n候选行标有「候选 ID」时", "\n\n只输出一个 JSON 对象")
-    head, _ = text.rsplit("\n", 1)
-    example = _judge_output_example(with_candidate_ids=with_candidate_ids)
+        text = text.replace('"candidate_id":"候选 ID",', "")
     rendered = (
-        f"{head}\n{example}"
+        text
         .replace("{candidates}", candidate_lines)
         .replace("{content}", body)
     )

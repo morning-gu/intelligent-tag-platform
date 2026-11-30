@@ -66,7 +66,8 @@ class _GenerationScript:
 
 
 def _items(names, *, scenes=()):
-    return [{"tag": name, "scenes": list(scenes), "reason": "生成理由"} for name in names]
+    return [{"tag": name, "desc": f"{name}的通用释义",
+             "scenes": list(scenes), "reason": "生成理由"} for name in names]
 
 
 @pytest.fixture
@@ -146,7 +147,7 @@ def test_filter_rejects_out_of_directory_via_semantics_even_when_label_exists(
     assert report["clustering"]["input"] == 1
     assert [row["tag"] for row in report["library"]["align"]] == ["名字合格"]
     assert [(row["tag"], row["why"]) for row in report["dropped"]] == [
-        ("复仇", "judge 评分未过线（semantics=1 < 3）")]
+        ("复仇", "judge 评分未过线（语义准确性 1 < 3）")]
     assert report["accepted"][0]["dir_source"] == "request"
 
 
@@ -185,7 +186,7 @@ def test_second_stage_uses_value_then_minimum_similarity(
         def complete(self, messages, run_id):
             rows = json.loads(MOCK_LLM.complete(messages, run_id).content)
             for row in rows:
-                score = 2 if row["tag"] == names[2] else 4
+                score = 3 if row["tag"] == names[2] else 4
                 row["value_scores"] = {
                     "presentation": score, "search": score, "recommendation": score,
                 }

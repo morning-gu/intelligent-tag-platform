@@ -228,32 +228,27 @@ def _verify_output(text: str) -> dict:
     return {"results": results}
 
 
-def _judge_output(text: str, run_id: str) -> list[dict]:
-    """judge：解析候选行，全部给过线三维分（4/3/三方向3分，confidence 0.9，引用首场景并摘原文）。
-
-    必须给 quote：流水线要求"评分引用内容原文"，模拟客户端从首场景描述里
-    截一段，口径与真实 judge 一致。目录匹配已融合进 semantics，不再输出 dir_fits。
-    """
-    scenes = _parse_scenes(text)
-    scene_id = scenes[0]["scene_id"] if scenes else None
-    quote = scenes[0]["description"][:12] if scenes else ""
+def _judge_output(text: str) -> list[dict]:
+    """模拟 Judge 逐候选评分，使用候选标明的场景。"""
+    scene_ids = [scene["scene_id"] for scene in _parse_scenes(text)]
     items = []
     candidates = text.partition("## 候选标签\n")[2].partition("## 影片内容\n")[0]
     for tag, _dimension, reason in _JUDGE_LINE_RE.findall(candidates):
         marks = reason.partition("〕")[0] if reason.startswith("〔") else ""
         source = re.search(r"｜依据场景 ([^｜]+)", marks)
-        evidence = source.group(1).split("、") if source else ([scene_id] if scene_id else [])
+        evidence = source.group(1).split("、") if source else scene_ids[:2]
         candidate_id = re.search(r"(?:〔|｜)候选 ID ([^｜]+)", marks)
-        cited = next((scene for scene in scenes if scene["scene_id"] in evidence), None)
         items.append({
             "tag": tag.strip(),
-            "relevance": 4,
-            "semantics": 3,
-            "value_scores": {"presentation": 3, "search": 3, "recommendation": 3},
+            "relevance": {"score": 4 if evidence else None, "reason": "模拟场景依据"},
+            "semantics": {"score": 3, "reason": "模拟名称、释义和目录依据"},
+            "value_scores": {
+                "presentation": {"score": 3, "reason": "模拟呈现依据"},
+                "search": {"score": 3, "reason": "模拟搜索依据"},
+                "recommendation": {"score": 3, "reason": "模拟推荐依据"},
+            },
             "confidence": 0.9,
             "scenes": evidence,
-            "quote": cited["description"][:12] if cited else quote,
-            "reason": "模拟判定：所引原文支撑标签",
             **({"candidate_id": candidate_id[1]} if candidate_id else {}),
         })
     return items
@@ -307,7 +302,7 @@ class MockLLMClient:
         if str(messages[0]["content"]).startswith("## 标签质量评估"):
             out = _quality_output(text, open_review="## 开放评测补充规则" in str(messages[0]["content"]))
         elif _MTG_JUDGE_MARKER in text:
-            out = _judge_output(text, run_id)
+            out = _judge_output(text)
         elif _MTG_VERIFY_MARKER in text:
             out = _verify_output(text)
         elif _MTG_DESC_MARKER in text:

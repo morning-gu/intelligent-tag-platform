@@ -8,7 +8,7 @@
 - 生成项：tag 去空白后非空且 ≤20 字；dimension 归一成五维中文名（未知或无
   则 None，交给合并层统计）；scenes 只留字符串；reason 去首尾空白后完整保留。
 - 审核项：三维分值（relevance/semantics/value）只认 0-4 的整数；显式
-  null 是"模型申明无法判断"（仅 relevance 合法），
+  null 是"模型申明无法判断"（relevance 和 semantics 合法），
   漏字段与非法值是**协议错误**——两者不再混成同一个 null，协议错误抛
   MTGParseError 交上层重试，而不是让整批候选按未过线静默淘汰；
   confidence 夹到 [0,1]；scenes 只留字符串。
@@ -37,8 +37,6 @@ _DIMENSION_ALIASES: dict[str, str] = {
 
 # judge 标量评分轴（与统一评分标准、pipeline 阈值互为协议；value 由三方向分聚合）
 _JUDGE_SCORE_AXES = ("relevance", "semantics")
-# 材料缺失（relevance）或缺少通用释义（semantics）时允许显式 null。
-_NULLABLE_SCORE_AXES = ("relevance", "semantics")
 
 
 class MTGParseError(ValueError):
@@ -218,7 +216,15 @@ def _clean_score(value):
     return _MISSING
 
 
-def _clean_value_scores(entry: dict) -> tuple[dict[str, int] | None, list[str]]:
+def _score_and_reason(raw) -> tuple:
+    if isinstance(raw, dict):
+        reason = raw.get("reason")
+        return _clean_score(raw.get("score", _MISSING)), (
+            reason.strip() if isinstance(reason, str) else "")
+    return _clean_score(raw), ""
+
+
+def _clean_value_scores(entry: dict) -> tuple[dict[str, int], dict[str, str], list[str]]:
     """解析标签价值三方向分（presentation/search/recommendation，均为 0-4 整数）。
 
     支持顶层 `value_scores` 对象，也容忍模型把三方向对象放在 `value` 下或用中文键名。
@@ -229,32 +235,29 @@ def _clean_value_scores(entry: dict) -> tuple[dict[str, int] | None, list[str]]:
         raw = entry["value"]
     if not isinstance(raw, dict):
         if "value_scores" not in entry and "value" not in entry:
-            return None, ["value_scores 漏字段"]
-        return None, [f"value_scores 必须是三方向分值对象（收到 {raw!r}）"]
+            return {}, {}, ["value_scores 漏字段"]
+        return {}, {}, [f"value_scores 必须是三方向分值对象（收到 {raw!r}）"]
     normalized: dict[str, object] = {}
     for key, val in raw.items():
         canonical = VALUE_DIRECTION_ALIASES.get(str(key).strip().lower()) or VALUE_DIRECTION_ALIASES.get(str(key).strip())
         if canonical and canonical not in normalized:
             normalized[canonical] = val
     parsed: dict[str, int] = {}
+    reasons: dict[str, str] = {}
     errors: list[str] = []
     for direction in VALUE_DIRECTIONS:
         if direction not in normalized:
             errors.append(f"value_scores.{direction} 漏字段")
             continue
-        raw_score = normalized[direction]
-        if isinstance(raw_score, dict) and "score" in raw_score:
-            raw_score = raw_score["score"]
-        score = _clean_score(raw_score)
+        score, reason = _score_and_reason(normalized[direction])
         if score is _MISSING:
-            errors.append(f"value_scores.{direction} 非法值 {raw_score!r}")
+            errors.append(f"value_scores.{direction} 非法值 {normalized[direction]!r}")
         elif score is None:
             errors.append(f"value_scores.{direction} 不接受 null")
         else:
             parsed[direction] = score
-    if errors:
-        return None, errors
-    return parsed, []
+            reasons[direction] = reason
+    return parsed, reasons, errors
 
 
 def parse_judge_items(text: str) -> list[dict]:
@@ -273,19 +276,19 @@ def parse_judge_items(text: str) -> list[dict]:
             problems.append("判决缺少有效标签名")
             continue
         scores: dict[str, int | None] = {}
+        reasons: dict[str, str] = {}
         broken: list[str] = []
         for axis in _JUDGE_SCORE_AXES:
             if axis not in entry:
                 broken.append(f"{axis} 漏字段")
                 continue
-            score = _clean_score(entry[axis])
+            score, reason = _score_and_reason(entry[axis])
             if score is _MISSING:
                 broken.append(f"{axis} 非法值 {entry[axis]!r}")
-            elif score is None and axis not in _NULLABLE_SCORE_AXES:
-                broken.append(f"{axis} 不接受 null")
             else:
                 scores[axis] = score
-        value_scores, value_errors = _clean_value_scores(entry)
+                reasons[axis] = reason
+        value_scores, value_reasons, value_errors = _clean_value_scores(entry)
         broken.extend(value_errors)
         raw_scenes = entry.get("scenes")
         if raw_scenes is not None and (not isinstance(raw_scenes, list)
@@ -303,10 +306,11 @@ def parse_judge_items(text: str) -> list[dict]:
                and candidate_id.strip() else {}),
             **scores,
             "value_scores": value_scores,
+            "value_reasons": value_reasons,
+            "semantics_reason": reasons["semantics"],
             "confidence": _clamp_confidence(entry.get("confidence")),
             "scenes": scenes,
-            "quote": str(entry.get("quote") or "").strip()[:60],
-            "reason": str(entry.get("reason") or "").strip()[:40],
+            "reason": reasons["relevance"] or str(entry.get("reason") or "").strip(),
         })
     if problems:
         raise MTGParseError("判决不合协议（" + "；".join(problems[:5]) + "）",

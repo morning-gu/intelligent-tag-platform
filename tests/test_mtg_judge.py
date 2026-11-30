@@ -79,6 +79,24 @@ def test_value_scores_accepts_chinese_keys_and_value_object_fallback():
     assert items[0]["value_scores"] == {"presentation": 3, "search": 4, "recommendation": 1}
 
 
+def test_judge_keeps_each_reason_and_computes_score_decision(content_fixture):
+    directions = {
+        "presentation": {"score": 3, "reason": "词名传达明确桥段"},
+        "search": {"score": 2, "reason": "搜索分类较宽"},
+        "recommendation": {"score": 1, "reason": "只隐含观看倾向"},
+    }
+    row = _verdict(relevance={"score": 3, "reason": "主角从暗门逃出"},
+                   semantics={"score": 3, "reason": "名称与定义边界一致"},
+                   value_scores=directions, **{"pass": False})
+    client = _ScriptedJudge(_text(row))
+    verdict = judge_candidates(client, content_fixture,
+                               [{"tag": row["tag"], "desc": "通用释义"}], run_id="r")[row["tag"]]
+    assert verdict["score_pass"] is True
+    assert verdict["reason"] == "主角从暗门逃出"
+    assert verdict["semantics_reason"] == "名称与定义边界一致"
+    assert verdict["value_reasons"] == {key: detail["reason"] for key, detail in directions.items()}
+
+
 @pytest.mark.parametrize("row", [
     _verdict(value_scores=None),
     {key: value for key, value in _verdict().items() if key != "value_scores"},

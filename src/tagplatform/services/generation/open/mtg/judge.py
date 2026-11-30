@@ -28,6 +28,7 @@ from tagplatform.services.generation.open.mtg.parse import MTGParseError, parse_
 from tagplatform.services.generation.open.mtg.prompts import (
     build_judge_messages, candidate_line, judge_dir_block, render_judge_messages,
 )
+from tagplatform.services.tags.open_scoring import decide_open_tag, semantics_without_definition
 from tagplatform.services.tags.value_scoring import aggregate_value_score, normalize_tag_kind
 from tagplatform.schemas import ContentJSON
 
@@ -175,6 +176,11 @@ def _judge_batch(client, content, candidates, *, run_id, retries, include_dialog
                 item["tag_kind"] = tag_kind
                 item["value"] = aggregate_value_score(
                     item["value_scores"], tag_kind, weights=value_weights)
+                if semantics_without_definition(item["semantics"], candidate.get("desc")):
+                    item["semantics"] = None
+                    item["semantics_reason"] = "缺少释义"
+                item["score_pass"], item["score_reason"] = decide_open_tag(
+                    item["relevance"], item["semantics"], item["value"], item["value_scores"])
                 verdicts[key] = item
         else:
             problems.append(f"judge 调用失败: {response.raw.get('error')}")
