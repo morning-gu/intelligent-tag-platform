@@ -120,11 +120,14 @@ class MainLLM:
 
 def test_batch_message_has_full_labels_without_judge_reference():
     client = StubClient(default=_v())
-    review_movie_tags(client, _content(), _rows(), run_id="r1:m1")
+    rows = _rows()
+    rows[0]["source_reason"] = "广播准确说出他的行踪"
+    review_movie_tags(client, _content(), rows, run_id="r1:m1")
     assert len(client.calls) == 1
     assert [target["id"] for target in _targets(client.calls[0])] == ["t0", "t1"]
     assert _targets(client.calls[0])[1]["scene_ids"] == ["scene_001"]
-    assert all(target["source_reason"] is None for target in _targets(client.calls[0]))
+    assert [target["source_reason"] for target in _targets(client.calls[0])] == [
+        "广播准确说出他的行踪", None]
     assert "judge_reference" not in client.calls[0][1]["content"]
     assert '"pass"' not in REVIEW_PROMPT
     assert "每条标签独立评分" in REVIEW_PROMPT

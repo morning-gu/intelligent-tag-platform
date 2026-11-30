@@ -177,23 +177,25 @@ _DISJOINT_TAGS = [
 
 # ---------------------------------------------------------------- 替身
 
-def _hit(tag_id: str, name: str = "命中标签") -> ProducedTag:
+def _hit(tag_id: str, name: str = "命中标签", reason: str | None = None) -> ProducedTag:
     """库内命中行（origin=catalog，tag_id 非空）——干跑产出的 canned 形。"""
     return ProducedTag(
         origin="catalog", tag_id=tag_id, tag_name=name, candidate_type=None,
         candidate_description=None, relevance_score=0.9, confidence=0.8,
         evidence=[Evidence(scene_id="scene_001", start_ms=0, end_ms=60000,
-                           description="开场证据")], level="film")
+                           description="开场证据")], level="film", generation_reason=reason)
 
 
-def _new_word(name: str, desc: str = "测试新词通用释义") -> ProducedTag:
+def _new_word(name: str, desc: str = "测试新词通用释义", *,
+              reason: str | None = None) -> ProducedTag:
     """新词行（origin=generated，tag_id=None）。"""
     return ProducedTag(
         origin="generated", tag_id=None, tag_name=name,
         candidate_type="val_fixed", candidate_description=desc,
         relevance_score=0.7, confidence=0.6,
         evidence=[Evidence(scene_id="scene_001", start_ms=0, end_ms=60000,
-                           description="开场证据")], level="film", dir_id="dir_eval")
+                           description="开场证据")], level="film", dir_id="dir_eval",
+        generation_reason=reason)
 
 
 class FakeOpenProducer:
@@ -216,8 +218,8 @@ class FakeOpenProducer:
     # 新词，tt0000002 = 一命中 + 一新词；其余影片（6 片数据集/兜底）各一
     # 命中 + 一新词——评审失败/评审熔断用例够用
     DEFAULT_CANNED = {
-        "tt0000001": [_hit("t1", "悬疑"), _hit("tX", "交集外词"),
-                      _new_word("新词甲")],
+        "tt0000001": [_hit("t1", "悬疑", reason="角色的说法彼此矛盾"), _hit("tX", "交集外词"),
+                      _new_word("新词甲", reason="开场冲突贯穿后续剧情")],
         "tt0000002": [_hit("t9", "爱情"), _new_word("新词乙")],
         "*": [_hit("t1"), _new_word("兜底新词")],
     }
@@ -267,6 +269,7 @@ class _ReviewOkStub:
 
     def __init__(self, total: int = 48, delay: float = 0.0) -> None:
         self.calls: list[str] = []
+        self.labels: list[dict] = []
         self._total = total
         self._delay = delay
 
@@ -275,6 +278,7 @@ class _ReviewOkStub:
             time.sleep(self._delay)
         self.calls.append(run_id)
         labels = json.loads(messages[-1]["content"].rsplit("## 待评估标签\n", 1)[1])
+        self.labels.extend(labels)
         reviews = [{"id": label["id"],
                     "relevance": {"score": 4, "reason": "场景有据"},
                     "semantics": {"score": 3, "reason": "名称清晰"},
@@ -515,6 +519,10 @@ def test_run_completes_writes_all_artifacts(open_setup):
 
     # 评审按片发起：run_id 带 :tt 后缀（LLM 调用标签口径）
     assert len(stub.calls) == 2
+    reasons = {label["name"]: label["source_reason"] for label in stub.labels}
+    assert reasons["悬疑"] == "角色的说法彼此矛盾"
+    assert reasons["新词甲"] == "开场冲突贯穿后续剧情"
+    assert reasons["交集外词"] is None
     assert sorted(c.rsplit(":t", 1)[0] for c in stub.calls) == [
         f"{run_id}:tt0000001", f"{run_id}:tt0000002"]  # 批次范围后缀
 
@@ -786,6 +794,7 @@ def test_rereview_reuses_snapshot_without_produce(open_setup):
     d = _run_dir(svc, run_id)
     snapshot = json.loads((d / "produced" / "tt0000001.json").read_text(encoding="utf-8"))
     assert snapshot["labels"][0]["target_type"] == "content"
+    assert snapshot["labels"][0]["source_reason"] == "角色的说法彼此矛盾"
     calls_before = len(fake.calls)
     # 换评审替身为失败 → rereview 后评审失败但产出保留，produce 不重跑
     before = (d / "report.json").read_bytes()

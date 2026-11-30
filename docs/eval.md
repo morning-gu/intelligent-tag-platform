@@ -381,7 +381,8 @@ raw 行无 `trace` 键 → 摘要 `funnel`、明细 `trace`、`lost_at` 全 None
 两侧共用 `capabilities/prompts/open_review.py` 的完整系统提示词、重试提示和响应协议。
 每次请求发送影片正文与 `## 待评估标签` 下的 JSON 数组。每条包含
 `id`、`name`、`desc`、`level`、`target_type`、`dir_path`、`dir_description`、
-`scene_ids` 和 `source_reason`。生成理由可作为生产候选的来源线索，评测侧该字段为空。
+`scene_ids` 和 `source_reason`。两侧都用生成理由作为来源线索。评测使用最终标签随产出保留的
+生成理由，并把它保存到重评快照。线索为空的标签仍可依据影片材料评分。
 
 三个价值方向分别给 0–4 整数分，只计词名能传达的信息。程序按所属标签种类加权并保留两位小数。
 通过要求为相关性至少 3 分、语义准确性至少 3 分、加权价值至少 2 分，且三个价值方向至少有一个达到 3 分。

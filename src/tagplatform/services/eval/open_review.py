@@ -103,6 +103,7 @@ def review_movie_tags(
         level=row.get("level"), target_type=row.get("target_type"),
         dir_path=row.get("dir_path") or row.get("dir_name"),
         dir_description=row.get("dir_description"), scene_ids=row.get("scene_ids"),
+        source_reason=row.get("source_reason"),
     ) for index, row in enumerate(tag_rows)]
     results: dict[int, dict] = {}
     errors: dict[int, str] = {}

@@ -1,6 +1,6 @@
 """开放生成 Judge 与开放评测共用的完整单标签评分提示词。
 
-两侧共用系统提示词、输入字段、输出协议和重试提示。模板变更时更新版本号。
+两侧共用系统提示词、输入字段、输出协议和重试提示。模板或评测送审内容变更时更新版本号。
 
 分层红线：本模块纯常量，不得 import fastapi / sqlalchemy /
 tagplatform.services。
@@ -12,7 +12,7 @@ from tagplatform.capabilities.prompts._evaluation import (
     UNIFIED_EVALUATION_CRITERIA as _UNIFIED_EVALUATION_CRITERIA,
 )
 
-REVIEW_PROMPT_VERSION = "open-review-v15"
+REVIEW_PROMPT_VERSION = "open-review-v16"
 
 _REVIEW_HEADER = """## 开放标签评分
 你是影视标签评估员。对「待评估标签」中的每条标签独立评分，原样返回每个 id。

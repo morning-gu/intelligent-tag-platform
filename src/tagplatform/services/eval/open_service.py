@@ -774,6 +774,7 @@ class OpenEvalService:
                     "dir_description": (directory.description if directory else None),
                     "target_type": tag.target_type,
                     "scene_ids": [ev.scene_id for ev in (tag.evidence or [])],
+                    "source_reason": tag.generation_reason,
                     "judge_reference": references.get(
                         (tag.tag_name, tag.origin, tag.target_type, tag.target_id),
                         references.get((tag.tag_name,))),
@@ -847,6 +848,7 @@ class OpenEvalService:
                 "dir_path": item.get("dir_path") or item.get("dir_name"),
                 "dir_description": item.get("dir_description"),
                 "scene_ids": row["scene_ids"],
+                "source_reason": item.get("source_reason"),
             })
             owners.append(row)
         with self._lock:
