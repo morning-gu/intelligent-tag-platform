@@ -55,7 +55,9 @@ ACTION = TypeAdapter(Query | Submission)
 def initial_messages(film: str, budget: int) -> list[dict]:
     messages = []
     for role in ("system", "user"):
-        template = Template((PROMPTS / f"{role}.txt").read_text(encoding="utf-8").strip())
+        # 统一换行，避免不同检出方式让同一提示词出现不同字节。
+        text = (PROMPTS / f"{role}.txt").read_text(encoding="utf-8").replace("\r\n", "\n").strip()
+        template = Template(text)
         messages.append({"role": role, "content": template.substitute(film=film, budget=budget)})
     return messages
 
@@ -131,15 +133,39 @@ class SearchSession:
         self.trace["remaining_searches"] = remaining
         self.messages.extend([message("assistant", action.model_dump()), message("user", reply)])
         self.save()
+        seen = self.seen_urls()
         result = tool.execute({"query": query, "mode": "web", "summary": True, "max_results": 8})
-        reply.update(ok=result.ok, error=result.error, items=[
-            {"title": page["title"], "url": page["url"], "summary": page["content"][:1400],
-             "snippet": page["snippet"][:650], "website": page["website"], "date": page["date"]}
-            for page in result.items
-        ])
+        reply.update(ok=result.ok, error=result.error, items=[page_item(page, seen) for page in result.items])
         self.messages[-1] = message("user", reply)
         self.save()
         return reply
+
+    def seen_urls(self) -> set[str]:
+        urls = set()
+        for entry in self.messages[2:]:
+            if entry["role"] != "user":
+                continue
+            try:
+                payload = json.loads(entry["content"])
+            except ValueError:
+                continue
+            if isinstance(payload, dict):
+                urls.update(item.get("url") for item in payload.get("items", []))
+        return urls
+
+
+def page_item(page: dict, seen: set[str]) -> dict:
+    """压缩一条网页结果。本轮已返回过的网址只留标题和网址，摘要已含的 snippet 不再重复。"""
+    url = page["url"]
+    if url and url in seen:
+        return {"title": page["title"], "url": url, "repeat": True}
+    seen.add(url)
+    item = {"title": page["title"], "url": url, "summary": page["content"][:1400]}
+    snippet = page["snippet"][:650]
+    if snippet and snippet not in item["summary"]:
+        item["snippet"] = snippet
+    item.update({key: page[key] for key in ("website", "date") if page[key]})
+    return item
 
 
 def run_deepseek(session: SearchSession) -> dict:

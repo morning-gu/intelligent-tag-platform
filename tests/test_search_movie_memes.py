@@ -92,3 +92,29 @@ def test_interrupted_search_stays_charged_on_resume(tmp_path, monkeypatch, capsy
     assert reply["remaining_searches"] == 9
     assert not reply["ok"] and "中断" in reply["error"]
     tool.execute.assert_called_once()
+
+
+def test_search_replies_drop_redundant_page_fields(tmp_path, monkeypatch, capsys):
+    pages = [
+        {"title": "影评", "url": "https://example.com/a", "content": "完整摘要，含片段原文",
+         "snippet": "片段原文", "website": "", "date": ""},
+        {"title": "论坛", "url": "https://example.com/b", "content": "论坛摘要",
+         "snippet": "摘要外的片段", "website": "某论坛", "date": "2024-01-01"},
+    ]
+    tool = Mock()
+    tool.name = "bocha_search"
+    tool.execute.return_value = ToolResult(tool=tool.name, ok=True, items=pages)
+    monkeypatch.setattr(search, "build_bocha_search_tool", lambda _: tool)
+    folder = str(tmp_path / "codex")
+    search.main([folder, "--start", "--film", "测试片", "--budget", "2"])
+    capsys.readouterr()
+    search.main([folder, "--query", "第一次"])
+    first = json.loads(capsys.readouterr().out)["items"]
+    search.main([folder, "--query", "第二次"])
+    second = json.loads(capsys.readouterr().out)["items"]
+    assert first == [
+        {"title": "影评", "url": "https://example.com/a", "summary": "完整摘要，含片段原文"},
+        {"title": "论坛", "url": "https://example.com/b", "summary": "论坛摘要",
+         "snippet": "摘要外的片段", "website": "某论坛", "date": "2024-01-01"},
+    ]
+    assert second == [{"title": page["title"], "url": page["url"], "repeat": True} for page in pages]
