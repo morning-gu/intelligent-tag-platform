@@ -17,8 +17,11 @@ import pytest
 from tagplatform.services.eval.closed_ranking import (
     ClosedSample,
     evaluate_closed,
+    gt_top_ids,
+    make_grader,
     random_precision_recall,
     spearman,
+    window_hits,
 )
 
 
@@ -128,3 +131,43 @@ def test_bootstrap_ci_constant_samples():
     assert gp.precision_ci == pytest.approx((0.6, 0.6))
     assert gp.recall_ci == pytest.approx((1.0, 1.0))
     assert gp.ndcg_ci == pytest.approx((1.0, 1.0))
+
+
+# ---------------------------------------------------------------- N 系窗口/分级原语（Task 1）
+
+def test_gt_top_ids_tie_break():
+    rel = {"b": 0.5, "a": 0.5, "c": 0.9}
+    assert gt_top_ids(rel, 2) == frozenset({"c", "a"})   # 并列 0.5 取 tag_id 小者
+    assert gt_top_ids(rel, 5) == frozenset(rel)          # n 超界 → 全集
+    assert gt_top_ids({}, 3) == frozenset()              # 空表 → 空集
+
+
+def test_window_hits_counts_top_k_only():
+    assert window_hits(("t0", "t1", "t2", "t3"), {"t1", "t3"}, 2) == 1
+    assert window_hits((), {"t1"}, 2) == 0
+    assert window_hits(("t0", "t1"), frozenset(), 2) == 0
+
+
+def test_make_grader_boundaries():
+    g = make_grader(0.2, 0.8)
+    assert g(0.79) == 1.0 and g(0.8) == 2.0 and g(0.2) == 1.0 and g(0.19) == 0.0
+
+
+def test_ndcg_gain_graded():
+    import math as _math
+
+    from tagplatform.services.eval.ranking import ndcg_at_k
+    rel = {"a": 0.9, "b": 0.5, "c": 0.1}
+    g = make_grader(0.2, 0.8)
+    v = ndcg_at_k(("b", "c", "a"), rel, 3, gain=g)
+    # 分级：a→2、b→1、c→0；理想 [2,1,0]、实际 [1,0,2]（折扣 1/log2(i+1)）
+    lg3 = _math.log2(3)
+    assert v == pytest.approx((1 + 0 + 2 / 2) / (2 + 1 / lg3))
+
+
+def test_ndcg_gain_none_is_byte_identical():
+    # gain 缺省 = 恒等：与既有行为逐位一致（既有测试不许动的守护用例）
+    from tagplatform.services.eval.ranking import ndcg_at_k
+    rel = {"a": 0.9, "b": 0.5, "c": 0.1}
+    assert ndcg_at_k(("b", "c", "a"), rel, 3) == ndcg_at_k(
+        ("b", "c", "a"), rel, 3, gain=None)

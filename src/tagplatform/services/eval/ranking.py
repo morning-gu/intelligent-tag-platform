@@ -38,6 +38,7 @@ import logging
 import math
 import random
 from dataclasses import dataclass, field
+from typing import Callable
 
 logger = logging.getLogger(__name__)
 
@@ -147,21 +148,32 @@ def _dcg(grades: list[float]) -> float:
     return total
 
 
-def ndcg_at_k(ranked: tuple[str, ...], relevance: dict[str, float], k: int) -> float:
+def ndcg_at_k(ranked: tuple[str, ...], relevance: dict[str, float], k: int,
+              *, gain: Callable[[float], float] | None = None) -> float:
     """归一化折损累积增益（k 处截断）。
 
     相关度表为空（该样本没有任何正确目录）时返回 0.0——这类样本应当由
     调用方计进"不可归属率"，而不是混进平均值。
+
+    `gain`：可选增益函数（默认 None = 原分恒等）。传分级函数（如
+    closed_ranking.make_grader）即得分级 nDCG——实际侧与理想侧同过 gain，
+    其余口径（折损/截断/理想构造）与连续版逐字节一致。
     """
     if k <= 0 or not relevance:
         logger.debug("ndcg@%d：相关度为空，记 0（该样本应计入不可归属率）", k)
         return 0.0
-    ideal_grades = sorted(relevance.values(), reverse=True)[:k]
+
+    def _g(value: float) -> float:
+        return gain(value) if gain is not None else value
+
+    ideal_grades = sorted((_g(v) for v in relevance.values()),
+                          reverse=True)[:k]
     ideal = _dcg(ideal_grades)
     if ideal <= 0:
         logger.debug("ndcg@%d：理想 DCG 非正（相关度全 0），记 0", k)
         return 0.0
-    actual = _dcg([relevance.get(item, GRADE_NONE) for item in ranked[:k]])
+    actual = _dcg([_g(relevance.get(item, GRADE_NONE))
+                   for item in ranked[:k]])
     value = actual / ideal
     logger.debug("ndcg@%d = %.3f：DCG=%.3f / 理想=%.3f，top%d=%s",
                  k, value, actual, ideal, k, ranked[:k])

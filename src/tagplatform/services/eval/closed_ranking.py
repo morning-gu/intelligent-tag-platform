@@ -38,7 +38,7 @@ from __future__ import annotations
 import math
 import statistics
 from dataclasses import dataclass, field
-from typing import Sequence
+from typing import Callable, Collection, Sequence
 
 from tagplatform.services.eval.ranking import (
     bootstrap_ci,
@@ -59,8 +59,11 @@ __all__ = [
     "ClosedSample",
     "GridPoint",
     "evaluate_closed",
+    "gt_top_ids",
+    "make_grader",
     "random_precision_recall",
     "spearman",
+    "window_hits",
 ]
 
 # ---------------------------------------------------------------- 统一取格约定
@@ -135,6 +138,40 @@ def random_precision_recall(n_candidates: int, n_relevant: int,
     precision = n_relevant / n_candidates
     recall = min(k, n_candidates) / n_candidates
     return (precision, recall)
+
+
+# ---------------------------------------------------------------- N 系窗口与分级原语（报告重设计 2026-12-01）
+
+def gt_top_ids(relevance: dict[str, float], n: int) -> frozenset[str]:
+    """GT 名次窗：按 (-gt分, tag_id) 确定性排序取前 n 个 tag_id。
+
+    n 超界 → 全集（窗口只缩不放，不报错）；空表 → 空集。tie-break 与
+    全口径一致（(-分, tag_id)），同输入同输出（审阅焦点：确定性）。
+    """
+    ranked = sorted(relevance.items(), key=lambda kv: (-kv[1], kv[0]))
+    return frozenset(tag for tag, _ in ranked[:n])
+
+
+def window_hits(ranked: Sequence[str], window: Collection[str],
+                k: int) -> int:
+    """系统 top-K 落在名次窗内的条数——N 系三指标（P/R固k/R真值窗）公共分子。"""
+    return sum(1 for tag in ranked[:k] if tag in window)
+
+
+def make_grader(lo: float, hi: float) -> Callable[[float], float]:
+    """三档分级增益（不相关/有相关/高相关 → 0/1/2，线性）。
+
+    边界约定 ≥（平台 θ 网格同款）：v ≥ hi → 2.0；v ≥ lo → 1.0；否则 0.0。
+    供 `ranking.ndcg_at_k` 的 gain 参数消费（分级 nDCG）。
+    """
+    def grade(value: float) -> float:
+        if value >= hi:
+            return 2.0
+        if value >= lo:
+            return 1.0
+        return 0.0
+
+    return grade
 
 
 # ---------------------------------------------------------------- 样本与报告
