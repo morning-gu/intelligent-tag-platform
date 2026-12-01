@@ -1,22 +1,18 @@
-// 开放评测报告视图（复判口径，分支式内容组织）：report.json 的只读
-// 渲染——① banner 警示（list[str] 逐条 Alert.warning：部分运行/同模
-// 复判（复读对照）/旧协议/小样本）+ warnings 口径警示 ② 汇总卡（样本
-// 核算 + 通过率族 + 三维均分/满分率 + 新词占比）+ 一致性对照段（A 放行
-// × B 复判：分歧率/四计数/逐维均差，schema v5，缺键整段不渲染）③ 评分
-// 分布表（0-4 五档 + 无法判断 + 联合满分率）④ judge 审计段（生产漏斗图
-// + 三维分聚合 + 淘汰原因 + 库内分档）⑤ 逐片折叠明细（每标签三维分 +
-// 逐维理由，展开看逐维理由/行级一致（B 复算三态标签，≠一致性桶成员）/
-// judge 参考；评审摘录/引用场景为 legacy 键——键存在才渲染；内层「生产
-// 审计」再展开时懒加载候选去向，0 条产出的影片也有现场可看）⑥ 异常表
-// （produce 失败 / 评审失败分开，产出不作废）⑦ 产物下载五链接 ⑧ calibre
-// 口径小字。null 一律「暂无」（None≠0），一致性对照段内为「—」。
+// 开放评测报告视图（三维评审口径，分支式内容组织）：report.json 的只读
+// 渲染——① banner 警示（list[str] 逐条 Alert.warning：部分运行/同模评审/
+// 小样本）+ warnings 口径警示 ② 汇总卡（样本核算 + 通过率族 + 三维均分/
+// 满分率 + 新词占比）③ 评分分布表（0-4 五档 + 无法判断 + 联合满分率）
+// ④ judge 审计段（生产漏斗图 + 三维分聚合 + 淘汰原因 + 库内分档）
+// ⑤ 逐片折叠明细（每标签三维分 + 理由，展开看评审理由/摘录/judge 参考；
+//    内层「生产审计」再展开时懒加载候选去向，0 条产出的影片也有现场可看）
+// ⑥ 异常表（produce 失败 / 评审失败分开，产出不作废）⑦ 产物下载五链接
+// ⑧ calibre 口径小字。null 一律「暂无」（None≠0）。
 import { Alert, Collapse, Descriptions, Space, Table, Tag, Typography } from 'antd'
 import type { TableProps } from 'antd'
 import FunnelChart from './FunnelChart'
 import OpenEvalMovieAudit from './OpenEvalMovieAudit'
 import {
   openFileUrl,
-  type AgreementLabel,
   type DimensionMetrics,
   type DimensionScore,
   type JudgeReference,
@@ -51,51 +47,6 @@ function percent(value: number | null | undefined): string {
 
 function average(value: number | null | undefined): string {
   return value === null || value === undefined ? NA : `${value.toFixed(2)} / 4`
-}
-
-/** 一致性对照段专用 null 口径：「—」而非「暂无」（段内四计数/逐维数字的
- * 缺席语义与汇总卡的 None≠0 呈现分开）。 */
-function deltaPercent(value: number | null | undefined): string {
-  return value === null || value === undefined ? '—' : `${(value * 100).toFixed(1)}%`
-}
-
-function deltaMean(value: number | null | undefined): string {
-  return value === null || value === undefined ? '—' : value.toFixed(2)
-}
-
-/** judge↔评审一致性对照段（summary.consistency，复判 Task 8 schema v5：
- * A 放行基准 × B 复判——行是 A 放行子集，B 复算否决即分歧；缺键整段不
- * 渲染——旧 run 无此块，读侧惰性升级后键族恒 v2）：分歧率+四计数一行
- * （双过/A 过 B 否/无法判定/缺 judge 参考，互斥合计=可判行数）、逐维
- * 均差/一致率行。 */
-function ConsistencySection({ consistency }: {
-  consistency: NonNullable<OpenEvalReportData['summary']['consistency']>
-}) {
-  return (
-    <section aria-label="一致性对照">
-      <Typography.Title level={5}>judge↔评审一致性对照</Typography.Title>
-      <Descriptions size="small" column={2} items={[
-        {
-          key: 'rate',
-          label: 'A 放行 × B 复判分歧率',
-          children: `${deltaPercent(consistency.disagreement_rate)}（可判 ${consistency.denominator} 行）`,
-        },
-        {
-          key: 'buckets',
-          label: '双过 / A 过 B 否 / 无法判定 / 缺 judge 参考',
-          children: `${consistency.both_pass} / ${consistency.a_pass_b_fail} / ${consistency.b_null} / ${consistency.no_judge_reference}`,
-        },
-        ...DIMENSIONS.map(({ key, title }) => {
-          const delta = consistency.axis_delta?.[key]
-          return {
-            key,
-            label: `${title} judge 均差`,
-            children: `均差 ${deltaMean(delta?.mean_abs)} / 一致率 ${deltaPercent(delta?.exact_rate)}（${delta?.n ?? 0} 行）`,
-          }
-        }),
-      ]} />
-    </section>
-  )
 }
 
 /** 评分分布表（汇总与逐片共用）：逐维均分/满分率/0-4 分布/无法判断。 */
@@ -180,10 +131,7 @@ interface LabelRow {
   targetType: string | null
   judge_reference: JudgeReference | null
   review: TagReview | null
-  agreement: AgreementLabel | null
   reviewFailed: boolean
-  /** spec 定稿 #4：替换前生成侧名（与终态名不同时才有，仅命中行）。 */
-  candidateName: string | null
 }
 
 function movieLabelRows(movie: OpenMovieRow): LabelRow[] {
@@ -199,8 +147,6 @@ function movieLabelRows(movie: OpenMovieRow): LabelRow[] {
       targetType: hit.target_type ?? null,
       judge_reference: hit.judge_reference,
       review: hit.review, reviewFailed: !!movie.review_error,
-      agreement: hit.agreement ?? null,
-      candidateName: hit.candidate_name ?? null,
     })),
     ...movie.new_words.map((word, index) => ({
       key: `${movie.tt}-new-${index}`,
@@ -213,8 +159,6 @@ function movieLabelRows(movie: OpenMovieRow): LabelRow[] {
       targetType: word.target_type ?? null,
       judge_reference: word.judge_reference,
       review: word.review, reviewFailed: !!movie.review_error,
-      agreement: word.agreement ?? null,
-      candidateName: null,
     })),
   ]
 }
@@ -223,16 +167,6 @@ function passTag({ review, reviewFailed }: LabelRow) {
   if (review === null) return <Tag>{reviewFailed ? '评审失败' : '待评'}</Tag>
   if (review.pass === null) return <Tag>{review.evaluated ? '无法判断' : '漏判'}</Tag>
   return review.pass ? <Tag color="green">通过</Tag> : <Tag color="red">未通过</Tag>
-}
-
-/** 行级一致列文案（B 复算 pass 三态，与一致性对照段四计数同词汇）。
- * 注意行级 agreement 标签 ≠ 一致性桶成员——缺 judge_reference 且 B pass
- * 的行同样是「双过」但计入缺 judge 参考桶，聚合口径一律以 summary.
- * consistency 的计数为准，不得按此列数行。 */
-const AGREEMENT_TEXT: Record<AgreementLabel, string> = {
-  both_pass: '双过',
-  a_pass_b_fail: 'A 过 B 否',
-  b_null: '无法判定',
 }
 
 const MOUNT_LEVELS = new Map([
@@ -276,36 +210,16 @@ const labelColumns: TableProps<LabelRow>['columns'] = [
   { title: '语义准确性', render: (_, row) => <ScoreCell rating={row.review?.semantics} /> },
   { title: '标签价值', render: (_, row) => <ScoreCell rating={row.review?.value} /> },
   { title: '评审', render: (_, row) => passTag(row) },
-  {
-    title: '行级一致',
-    render: (_, row) => (row.agreement ? AGREEMENT_TEXT[row.agreement] : '—'),
-    width: 90,
-  },
 ]
 
-/** 展开行：逐维理由（理由源 = 三维 reason——评审行 6 键契约，B 终判各
- * 键自带理由）/ 复判针对候选注记（spec 定稿 #4——命中行带 candidate_name
- * 即替换前生成侧名，B 判的是候选名）/ 生成来源场景 / 评审引用场景与评审
- * 摘录（legacy 键，v14 旧行才有——键存在才渲染）/ 生产 judge 摘录 /
- * judge 参考（仅供参考，评审独立判断）。 */
-function labelDetail(row: LabelRow) {
+/** 展开行：评审理由 / 摘录核验 / judge 参考（仅供参考，评审独立判断）。 */
+function labelDetail(row: LabelRow, modelDecision: boolean) {
   const reference = row.judge_reference
   return (
     <Descriptions size="small" column={1} items={[
-      ...DIMENSIONS.map(({ key, title }) => ({
-        key: `reason-${key}`,
-        label: `${title}理由`,
-        children: row.review?.[key]?.reason || '—',
-      })),
-      ...(row.candidateName
-        ? [{ key: 'candidate', label: '复判针对候选（替换前生成名）',
-             children: row.candidateName }]
-        : []),
+      { key: 'reason', label: modelDecision ? '评审理由' : '评分理由汇总', children: row.review?.reason || '—' },
       { key: 'source', label: '生成来源场景', children: row.sceneIds.join('、') || '—' },
-      ...(row.review?.evidence_scene_ids?.length
-        ? [{ key: 'evidence', label: '评审引用场景', children: row.review.evidence_scene_ids.join('、') }]
-        : []),
-      ...(row.review?.quote ? [{ key: 'review-quote', label: '评审摘录', children: row.review.quote }] : []),
+      { key: 'evidence', label: '评审引用场景', children: row.review?.evidence_scene_ids?.join('、') || '—' },
       { key: 'quote', label: '生产 judge 摘录', children: reference?.quote || '—' },
       {
         key: 'judge',
@@ -370,11 +284,9 @@ export default function OpenEvalReport({ report, runId }: { report: OpenEvalRepo
         ]} />
       </section>
 
-      {summary.consistency && <ConsistencySection consistency={summary.consistency} />}
-
       {metrics && (
         <section aria-label="评分分布">
-          <Typography.Title level={5}>评分分布（复判，0-4）</Typography.Title>
+          <Typography.Title level={5}>评分分布（独立评审，0-4）</Typography.Title>
           <ScoreDistribution metrics={metrics} />
         </section>
       )}
@@ -448,8 +360,8 @@ export default function OpenEvalReport({ report, runId }: { report: OpenEvalRepo
                     columns={labelColumns}
                     dataSource={movieLabelRows(movie)}
                     pagination={false}
-                    scroll={{ x: 1130 }}
-                    expandable={{ expandedRowRender: (row) => labelDetail(row) }}
+                    scroll={{ x: 1040 }}
+                    expandable={{ expandedRowRender: (row) => labelDetail(row, calibre.review_config?.pass_mode === 'model') }}
                   />
                 )}
                 {/* 产出为 0 的影片上面一张表都没有：候选去向只能从这里看 */}
@@ -511,7 +423,7 @@ export default function OpenEvalReport({ report, runId }: { report: OpenEvalRepo
         口径：数据集 {calibre.dataset_id ?? NA} · 生成 {calibre.llm_model || NA}
         （{calibre.prompt_version ?? NA}） · 评审 {calibre.review_model ?? NA}
         （{calibre.review_prompt_version ?? NA}
-        {calibre.review_same_model ? '，与 judge 复用同一模型——一致率读数为复读对照，换独立模型后才有效' : ''}）
+        {calibre.review_same_model ? '，与生成同模——通过率绝对值需打折解读' : ''}）
         {calibre.review_config && (
           <> · 推理强度 {calibre.review_config.reasoning_effort ?? '模型默认'}
             {' '}· 输出上限 {calibre.review_config.max_tokens ?? NA}

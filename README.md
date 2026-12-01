@@ -63,13 +63,9 @@ npm run dev
 ### 开放评测（admin）
 
 「开放评测」页（仅 admin）零漂移干跑整条开放生成管线（不写入业务库，产物只落
-`TAGPLT_OPEN_EVAL_OUTPUT_ROOT`）；评审 = 复判——复判模型（B）拿与生产
-judge（A）逐字节相同的请求，对 A 放行条目按 0–4 五档量表逐条重判内容相关性、
-语义准确性、标签价值；是否保留由程序按分数复算（同一引擎同一三下限，模型
-不输出保留结论）。报告头条为 judge↔复判一致率对照（同模下为复读对照警示），
-另提供产品子集通过率、新词占比、三维均分与分布，并支持展开单部影片查看生产
-审计与逐次复判诊断，以及基于产出快照发起重评（早于复判协议的旧 run 无
-judge 载荷，需重新起跑而非重评）。
+`TAGPLT_OPEN_EVAL_OUTPUT_ROOT`），并由独立评审模型按 0–4 五档量表逐条盲评
+内容相关性、语义准确性、标签价值，再综合给出保留结论。报告提供评审通过率、新词占比、
+三维均分与分布，并支持展开单部影片查看生产审计与逐次评审诊断，以及基于产出快照发起重评。
 
 > 注：早期内嵌在「生产任务」中的附带标签质量评估已退役并由独立的「开放评测」替代；
 > 历史评估记录保留于数据库兼容表。详细口径见 [评测方法 §5](docs/eval.md)，
@@ -122,7 +118,7 @@ unit、nginx 站点配置与 `requirements.lock` 均在 `deploy/` 下）。
 | `TAGPLT_EVAL_DATASET_ROOT`             | `/cache/MovieTags`    | 闭环/开放评测基准数据集根（`gt/*.csv` 三列 gt + `data/<ttID>/content.json`，全程只读；换数据集 = 改本变量，不接受前端提交路径） |
 | `TAGPLT_EVAL_OUTPUT_ROOT`              | `data/eval/closed`    | 闭环评测产物落盘根（meta/进度/报告三件套；闭环评测代码唯一的写盘位置）                          |
 | `TAGPLT_OPEN_EVAL_OUTPUT_ROOT`         | `data/eval/open`      | 开放评测产物落盘根（meta/报告/产出与评审快照；开放评测代码唯一的写盘位置）                      |
-| `TAGPLT_OPEN_EVAL_REVIEW_MODEL`        | 空                    | 开放评测复判模型名（B）；留空时回落 `TAGPLT_LLM_MODEL`（同模基准 = judge 模型 `TAGPLT_MTG_JUDGE_MODEL`） |
+| `TAGPLT_OPEN_EVAL_REVIEW_MODEL`        | 空                    | 开放评测独立评审模型名；留空时回落 `TAGPLT_LLM_MODEL`                                           |
 | `TAGPLT_LOG_LEVEL`                     | `INFO`                | 根日志级别；生成流水线与过滤责任链的逐步日志走 INFO，设 `DEBUG` 可看到每环节传入/传出的标签名 |
 
 其余 `TAGPLT_*` 配置项（温度、限速间隔、白名单等）见 `src/tagplatform/settings.py`。
@@ -161,7 +157,7 @@ src/tagplatform/
 │   ├── content/            内容识别导入、视频资产构建、审核后标签入库
 │   ├── generation/         阶段 2：模式 A（closed 封闭提取）、模式 B（open/mtg 逐目录两阶段
 │   │                       生成 + Judge + 聚类 + 库内对齐）、过滤责任链、结果落库与人工审核
-│   ├── eval/               闭环评测、开放评测（复判评审与报告）、消融/排序/一致性与质量指标
+│   ├── eval/               闭环评测、开放评测（独立盲评与报告）、消融/排序/一致性与质量指标
 │   └── auth/               阶段 3：账号密码哈希、会话认证与用户管理
 ├── orchestration/          跨服务编排与接口 DTO 装配（供 api/ 调用）
 ├── tasks/                  后台任务执行器：生成队列状态机、线程池、孤儿清理与标签导入任务

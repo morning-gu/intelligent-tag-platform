@@ -1,16 +1,14 @@
-"""开放式生成的提示词：内容渲染、场景与影片生成、judge 统一条目表评测请求。
+"""开放式生成的提示词：内容渲染、场景与影片生成、judge 审核请求。
 
 移植自 MovieTagGen 的 04 生成 / 06 审核两段思路，但输入换成了任务一产出的
 资产 JSON（中文场景描述 + 氛围 + 人物情绪 + 台词）加按场景对齐的关键帧。
 
-与 `llm/mock.py` 咬合的契约（测试与 mock 路径靠它识别分支）：
+两个契约必须与 `llm/mock.py` 咬合（测试与 mock 路径靠它识别分支）：
 - 生成 prompt 含标志串 `## 标签生成任务`；
-- 评测请求（judge 与开放评审共用统一 builder）为单条 user 消息，header
-  起始串「## 标签质量评估」（mock 分流按首消息 startswith 识别），
-  条目表节分隔串 `\n\n## 待评估条目\n` 后跟条目表 JSON 数组；
+- 审核 prompt 含标志串 `## 审核任务`；
 - 场景行统一为 `- {scene_id} [{start_ms}-{end_ms}] {description}`（与
-  `services/generation/assemble._render_content_text` 同形，Mock 的
-  `_SCENE_LINE_RE` 直接可解析）。
+  `services/generation/assemble._render_content_text` 同形，Mock 的 `_SCENE_LINE_RE` 直接可解析）；
+- 审核候选行统一为 `- {tag}｜{dimension}｜{reason}`（全角竖线分隔）。
 
 图片按场景内联：场景文字块之后紧跟该场景的关键帧（每张前有一行图注），
 让模型知道每张图属于哪个场景——这是"场景级视觉证据"能被模型引用的前提。
@@ -23,12 +21,12 @@ from pathlib import Path
 
 from tagplatform.schemas import ContentJSON
 from tagplatform.schemas.content import Character, Scene
-from tagplatform.capabilities.prompts._evaluation import VERDICT_TEMPLATE
 from tagplatform.capabilities.prompts.mtg import (
     FILM_GENERATION_TEMPLATE,
+    JUDGE_TEMPLATE,
     SCENE_GENERATION_TEMPLATE,
 )
-from tagplatform.services.tags.value_scoring import normalize_tag_kind
+from tagplatform.services.tags.value_scoring import TAG_KIND_LABELS, normalize_tag_kind
 
 # 五个生成维度（键与 MovieTagGen 的 dimensions 对齐，值为中文展示名）
 DIMENSIONS: dict[str, str] = {
@@ -49,8 +47,9 @@ def _scope_label(scope: str | None) -> str:
     return _SCOPE_LABELS.get(cleaned, cleaned)
 
 GENERATION_MARKER = "## 标签生成任务"
+JUDGE_MARKER = "## 审核任务"
 
-# 生成模板与统一评测请求模板驻留于 capabilities/prompts（本模块 import 消费）。
+# 生成与 Judge 完整模板驻留于 tagplatform.capabilities.prompts.mtg（本模块 import 消费）。
 
 # prompt 内明细上限（控制 token；资产本身已按场景裁剪过台词）
 _MAX_CAST = 8
@@ -317,55 +316,104 @@ def build_generation_template(scope: str) -> dict:
         messages, directory, scope=scope, max_tags=budget)}
 
 
-# ---------------------------------------------------------------------------
-# 统一条目表评测请求（复判 Task 3）：judge 与开放评审两侧同构的唯一 builder。
-# 旧候选行渲染（build_judge_messages/candidate_line/judge_dir_block/
-# _judge_output_example/render_judge_messages）随统一模板退役——生成侧依据
-# （reason）不再进评测请求，目录信息改由条目字段内嵌。
-# ---------------------------------------------------------------------------
+def build_judge_messages(content: ContentJSON, candidates: list[dict], *,
+                         include_dialogue: bool = True,
+                         dirs: list[dict] | None = None) -> list[dict]:
+    """构造 judge 请求：候选清单（含释义/目标目录/标签种类）+ 内容证据，要求逐条判定。
 
-
-def judge_entry_rows(candidates: list[dict], dirs: list[dict]) -> list[dict]:
-    """judge 候选 payload → 统一条目表（与开放评审同构的条目视图）。
-
-    每条候选投影为 8 字段条目（键族逐字，无 reason——生成侧依据不进评测
-    请求）：
-    - id：candidate_id，缺省回标签名（判决按 id 回配）；
-    - name/desc：标签名与释义照传（desc 允许空字符串）；
-    - level：取证层级，scope 映射 excerpt/scene→scene、其余→film；
-    - target_type：标签种类，payload tag_kind 归一，缺失回落首个目录 scope
-      （与 VerdictTarget 同一解析——提示词口径 = value 聚合权重口径）；
-    - dir_path/dir_description：候选首个 dir_id 从 dirs 解析的目录路径与
-      定义（多目录候选取首挂载；解析不到为 null）；
-    - scene_ids：payload scenes（依据场景 id 列表）。
+    candidates 每项：{tag, desc, dimension, scope, tag_kind, reason, scenes, dir_ids, candidate_id}。
+    目标目录匹配度融合进语义准确性（semantics）评分，不再单独要求 dir_fits。
     """
-    dir_index = {entry["dir_id"]: entry for entry in (dirs or [])}
-    rows = []
+    dir_scopes = {entry["dir_id"]: entry.get("scope") for entry in (dirs or [])
+                  if entry.get("dir_id") and entry.get("scope")}
+    lines = []
     for candidate in candidates:
-        dir_ids = candidate.get("dir_ids") or []
-        first_dir = dir_index.get(dir_ids[0]) if dir_ids else None
-        raw_kind = candidate.get("tag_kind") or (first_dir or {}).get("scope")
-        rows.append({
-            "id": candidate.get("candidate_id") or candidate["tag"],
-            "name": candidate["tag"],
-            "desc": candidate.get("desc") or "",
-            "level": ("scene" if candidate.get("scope") in ("scene", "excerpt")
-                      else "film"),
-            "target_type": normalize_tag_kind(raw_kind),
-            "dir_path": (first_dir or {}).get("path"),
-            "dir_description": (first_dir or {}).get("description"),
-            "scene_ids": list(candidate.get("scenes") or []),
-        })
-    return rows
+        desc = " ".join((candidate.get("desc") or "").splitlines()).strip()
+        reason = " ".join((candidate.get("reason") or "").splitlines()).strip()
+        marks: list[str] = []
+        if candidate.get("scope"):
+            marks.append(candidate["scope"])
+            if candidate.get("scenes"):
+                marks.append("依据场景 " + "、".join(candidate["scenes"]))
+        raw_kind = candidate.get("tag_kind")
+        if not raw_kind and candidate.get("dir_ids"):
+            raw_kind = dir_scopes.get(candidate["dir_ids"][0])
+        if raw_kind:
+            marks.append("标签种类 " + TAG_KIND_LABELS[normalize_tag_kind(raw_kind)])
+        if candidate.get("dir_ids"):
+            marks.append("目录 " + "、".join(candidate["dir_ids"]))
+        if candidate.get("candidate_id"):
+            marks.append("候选 ID " + candidate["candidate_id"])
+        if desc and reason:
+            body = f"释义：{desc}；依据：{reason}"
+        elif desc:
+            body = f"释义：{desc}"
+        else:
+            body = reason
+        if marks:
+            body = f"〔{'｜'.join(marks)}〕{body}"
+        lines.append(candidate_line(candidate["tag"], candidate.get("dimension"), body))
+    modalities = {"script", "dialogue"} if include_dialogue else {"script"}
+    return render_judge_messages(
+        render_content(content, modalities), "\n".join(lines),
+        dir_block=judge_dir_block(dirs or []),
+        with_candidate_ids=any(candidate.get("candidate_id") for candidate in candidates),
+        with_excerpts=any(candidate.get("scope") == "excerpt" for candidate in candidates),
+    )
 
 
-def render_verdict_request(content_text: str, entries: list[dict]) -> list[dict]:
-    """统一评测请求（judge 与开放评审共用）：单条 user 消息 = VERDICT_TEMPLATE
-    填入影片内容与条目表 JSON（ensure_ascii=False）。
+def judge_dir_block(dirs: list[dict]) -> str:
+    """格式化 judge 目标目录清单行（空清单 → 空串）。"""
+    if not dirs:
+        return ""
+    lines = []
+    for entry in dirs:
+        parts = [f"- {entry['dir_id']}", entry["path"]]
+        if entry.get("scope"):
+            scope_key = normalize_tag_kind(entry["scope"])
+            parts.append(f"适用种类：{TAG_KIND_LABELS.get(scope_key, entry['scope'])}")
+        description = " ".join((entry.get("description") or "").split())
+        if description:
+            parts.append(description)
+        lines.append("｜".join(parts))
+    return "\n".join(lines)
 
-    占位符用 replace 填充——共享 criteria/输出规范含字面 JSON 花括号，
-    str.format 会炸；header 起始串「## 标签质量评估」即 mock 分流标志。
-    """
-    return [{"role": "user", "content": VERDICT_TEMPLATE
-             .replace("{content}", content_text)
-             .replace("{entries}", json.dumps(entries, ensure_ascii=False))}]
+
+def _judge_output_example(*, with_candidate_ids: bool) -> str:
+    fields = ['"tag":"候选标签原文"']
+    if with_candidate_ids:
+        fields.append('"candidate_id":"候选 ID"')
+    fields.extend([
+        '"relevance":4', '"semantics":3',
+        '"value_scores":{"presentation":3,"search":4,"recommendation":2}',
+        '"confidence":0.85',
+        '"scenes":["场景 id"]', '"quote":"原文逐字摘录"', '"reason":"30 字以内"',
+    ])
+    return '{"verdicts":[{' + ",".join(fields) + '}]}'
+
+
+def render_judge_messages(body: str, candidate_lines: str, *,
+                          dir_block: str = "", with_candidate_ids: bool = False,
+                          with_excerpts: bool = False) -> list[dict]:
+    text = JUDGE_TEMPLATE
+    if dir_block:
+        text = text.replace("{dirs}", dir_block)
+    else:
+        text = _strip_section(text, "\n\n## 目标目录\n", "\n\n## 评分标准")
+    if not with_excerpts:
+        text = _strip_section(text, "\n\n标为 excerpt 的候选", "\n\n候选行标有「候选 ID」时")
+    if not with_candidate_ids:
+        text = _strip_section(text, "\n\n候选行标有「候选 ID」时", "\n\n只输出一个 JSON 对象")
+    head, _ = text.rsplit("\n", 1)
+    example = _judge_output_example(with_candidate_ids=with_candidate_ids)
+    rendered = (
+        f"{head}\n{example}"
+        .replace("{candidates}", candidate_lines)
+        .replace("{content}", body)
+    )
+    return [{"role": "user", "content": rendered}]
+
+
+def candidate_line(tag: str, dimension: str | None, reason: str | None) -> str:
+    """审核候选行格式（Mock 与 judge 提示词共用，改动会同时影响两侧）。"""
+    return f"- {tag}｜{dimension or '未分类'}｜{reason or ''}"

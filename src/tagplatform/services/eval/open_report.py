@@ -3,27 +3,14 @@
 2026-11-23 三维化（open-judge-quality）：θ 网格 / 集合准确率 / nDCG /
 随机与先验基线 / 标定全部移除——那些是闭环检测的口径，开放生成没有
 gt 排序任务。报告改为分支式内容组织：汇总卡（通过率 + 三维均分/满分率
-+ 新词占比 + 一致率对照）→ 评分分布 → 逐片明细（每标签三维分 + 理由
-+ judge 参考）→ 异常表 → judge 审计与数量漏斗聚合。
-
-2026-11-28 复算口径（评审归一）：通过率一律按行内三维分经 verdict_pass
-阈值复算（不信任行内存的 pass——新行幂等，旧 run 的行即 legacy 升级
-路径）；行存 pass 仅保留给行级展示。新增行级一致性对照
-（summary.consistency）与旧协议 run 的 banner 警示。
-
-2026-11-29 一致率口径（复判 Task 8，schema v5）：judge↔评审对照改
-A 放行基准 × B 复判（agreement 模式）——行是 A 放行子集，A pass 按
-构造 True，B 复算否决即分歧（a_pass_b_fail）；行级 agreement 键与
-summary.b_pass_rate_on_a_passed 别名同步落地；同模 banner 改复读对照
-警示（一致率读数在同模下是复读对照，换独立模型才有效）。v14 旧行
-review 另带 quote/confidence/evidence_scene_ids 键——读侧按 .get 容忍
-（键存在性，不 KeyError），v15 新行无这些键。
++ 新词占比）→ 评分分布 → 逐片明细（每标签三维分 + 理由 + 摘录 + judge
+参考）→ 异常表 → judge 审计与数量漏斗聚合。
 
 输入是 OpenMovieResult 列表（干跑运行器的原子产出）：hits/new_words
-行带 review = {"pass","relevance","semantics","value","reason",
-"evaluated"}（三维各 {"score","reason"}，value 块富键直透）或 None
-（该片评审失败，产出不作废）。三维汇总复用 services/eval/
-tag_quality 的 quality_metrics（与生产批次汇总同一套指标机制）。
+行带 review = {"pass","relevance","semantics","value","reason","evidence_scene_ids","evaluated"}
+（三维各 {"score","reason"}，pass 和总评由评审模型直接给出）或 None（该片
+评审失败，产出不作废）。三维汇总复用 services/eval/tag_quality 的
+quality_metrics（与生产批次汇总同一套指标机制）。
 
 分层红线：本层不 import fastapi；OpenMovieResult 以 TYPE_CHECKING 引用
 防循环。读侧（history → _read_open_summary）对缺失/截断的 report.json
@@ -39,20 +26,18 @@ from collections import defaultdict
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from tagplatform.capabilities.prompts.open_review import REVIEW_PROMPT_VERSION
 from tagplatform.services.eval.report import (
     BANNER_PARTIAL,
     _dump_json,
 )
 from tagplatform.services.eval.tag_quality import MAX_SCORE, quality_metrics
 from tagplatform.services.generation.open.mtg.pipeline import is_filter_stage_drop
-from tagplatform.services.generation.open.mtg.verdicts import verdict_pass
 from tagplatform.services.tags.value_scoring import format_score, score_bucket
 
 if TYPE_CHECKING:
     from tagplatform.services.eval.open_service import OpenMovieResult
 
-OPEN_REPORT_SCHEMA_VERSION = 5
+OPEN_REPORT_SCHEMA_VERSION = 3
 
 __all__ = [
     "assemble_open_report",
@@ -62,12 +47,9 @@ __all__ = [
     "write_open_report",
 ]
 
-# 评审（B 复判）与 judge 复用同一模型时，一致率读数是复读对照。
-BANNER_SAME_MODEL = ("复判与 judge 复用同一模型，一致率读数为复读对照，"
-                     "换独立模型后才有效")
-# 旧协议 run（prompt_version ≠ open-review-v15）：通过率已改阈值复算口径。
-BANNER_LEGACY_PROTOCOL = ("旧协议 run：通过率按阈值复算口径重算，"
-                          "与原模型保留率不可横比")
+# 评审和生成共享模型时提示可能的判断偏差。
+BANNER_SAME_MODEL = ("评审与生成复用同一模型，可能共享判断偏差，"
+                     "绝对值需打折解读")
 # 小样本警示（失败核算三类分开点名）
 _BANNER_SMALL_SAMPLE = ("小样本警示：{detail}，占比超 10%——成功样本少，"
                         "指标波动大，勿单独引用")
@@ -77,7 +59,7 @@ _JUDGE_MISSING = "评审官审计（audit/）缺失或为空，judge 段无数�
 
 # 目录对齐分档的三个已知档位（catalog_align 的 BAND_* 常量）
 _BAND_KEYS = ("duplicate", "suspect", "new")
-# judge 三维评分轴（与 mtg.verdicts.parse_verdicts / pipeline 阈值互为协议）
+# judge 三维评分轴（与 parse_judge_items / pipeline 阈值互为协议）
 _SCORE_AXES = ("relevance", "semantics", "value")
 
 # metrics.csv 长表列（Excel/后续分析消费；None → 空格）
@@ -90,34 +72,17 @@ def _rate(passed: int, judged: int) -> float | None:
     return passed / judged if judged else None
 
 
-def _numeric_score(value) -> float | None:
-    """数值分清洗（None≠0）：布尔/非数值 → None，其余原样（int/float）。"""
-    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
-
-
-def _score_of(review: dict, axis: str) -> float | None:
-    """行 review 单轴数值分：缺键/非 dict/null → None（不猜分）。"""
-    dim = review.get(axis)
-    return _numeric_score(dim.get("score")) if isinstance(dim, dict) else None
-
-
 def _group_stats(rows: list[dict]) -> dict:
     """一组产出行的评审统计：pass_rate / review_missing / metrics。
 
     rows 为 hits 或 new_words 行（review 可能 None = 该片评审失败，整组
-    排除出分母）。pass 一律按行内三维分经 verdict_pass 阈值复算（不信任
-    行内存的 pass——新行幂等，旧 run 的行即 legacy 升级口径），行存 pass
-    仅保留给行级展示。metrics 用 quality_metrics（固定五档），输入直接是
+    排除出分母）。metrics 用 quality_metrics（固定五档），输入直接是
     review dict（其 relevance/semantics/value 即 {"score","reason"}）。
     """
     reviews = [row["review"] for row in rows
                if row.get("review") is not None and row["review"].get("evaluated") is True]
-    passes = [verdict_pass(_score_of(review, "relevance"),
-                           _score_of(review, "semantics"),
-                           _score_of(review, "value"))
-              for review in reviews]
-    passed = sum(p is True for p in passes)
-    judged = sum(p is not None for p in passes)
+    passed = sum(review["pass"] is True for review in reviews)
+    judged = sum(review["pass"] is not None for review in reviews)
     missing = sum(row.get("review") is not None and not row["review"].get("evaluated")
                   for row in rows)
     pending = sum(row.get("review") is None for row in rows)
@@ -130,95 +95,8 @@ def _group_stats(rows: list[dict]) -> dict:
     }
 
 
-# B 复算 pass 三态 → 行级一致率标签（agreement 模式：A 按构造放行）
-_AGREEMENT_LABELS = {True: "both_pass", False: "a_pass_b_fail", None: "b_null"}
-
-
-def _agreement(review) -> str | None:
-    """行级一致率标签：B 复算 pass 三态映射（True→both_pass /
-    False→a_pass_b_fail / None→b_null）；B 漏判（evaluated 非 True）或
-    评审失败（review None）→ None。"""
-    if not isinstance(review, dict) or review.get("evaluated") is not True:
-        return None
-    recomputed = verdict_pass(_score_of(review, "relevance"),
-                              _score_of(review, "semantics"),
-                              _score_of(review, "value"))
-    return _AGREEMENT_LABELS[recomputed]
-
-
-def _consistency(rows: list[dict]) -> dict:
-    """行级一致率对照（A 放行基准 × B 复判，四计数响亮核算，None≠0）。
-
-    只看 B 判到的行（review 非 None 且 evaluated True）。四计数互斥且
-    合计 = evaluated True 行数：
-    - denominator = B 复算可判（verdict_pass 非 None）且 judge_reference
-      三维数值齐的行——A 判决对 v15 新 run 按构造恒在（行是 A 放行子集，
-      A pass True）；其中 B pass True 计 both_pass、False 计
-      a_pass_b_fail（分歧）；disagreement_rate = a_pass_b_fail /
-      denominator（0 分母 → None）；
-    - b_null = B 复算 None（轴 null，复判无法判断——B 可判性先行，缺
-      参考也不改判此桶）；
-    - no_judge_reference = B 可判但缺 judge_reference 或三维不齐的行
-      （可见第四计数——legacy 升级如实非零）。
-    axis_delta 逐维取两侧都有该维分数的行（B null 轴不进该维分母，其余
-    轴照常计入；value 维用 judge_reference["value"] vs review
-    value.score）：mean_abs = |judge 分 − B 分| 均值（无行 → None）、
-    exact_rate = 完全相等行数 / 该维行数（0 行 → None）、n = 该维行数。
-    """
-    pairs: dict[str, list[tuple[float, float]]] = {axis: [] for axis in _SCORE_AXES}
-    both_pass = a_pass_b_fail = b_null = no_reference = 0
-    for row in rows:
-        review = row.get("review")
-        if not isinstance(review, dict) or review.get("evaluated") is not True:
-            continue
-        scores = {axis: _score_of(review, axis) for axis in _SCORE_AXES}
-        recomputed = verdict_pass(scores["relevance"], scores["semantics"],
-                                  scores["value"])
-        reference = row.get("judge_reference")
-        if recomputed is None:
-            b_null += 1
-        elif not (isinstance(reference, dict)
-                  and all(_numeric_score(reference.get(axis)) is not None
-                          for axis in _SCORE_AXES)):
-            no_reference += 1
-        elif recomputed:
-            both_pass += 1
-        else:
-            a_pass_b_fail += 1
-        for axis in _SCORE_AXES:
-            judge_score = (_numeric_score(reference.get(axis))
-                           if isinstance(reference, dict) else None)
-            if scores[axis] is not None and judge_score is not None:
-                pairs[axis].append((judge_score, scores[axis]))
-    axis_delta = {}
-    for axis in _SCORE_AXES:
-        rows_with_scores = pairs[axis]
-        axis_delta[axis] = {
-            "mean_abs": (sum(abs(judge - review)
-                             for judge, review in rows_with_scores)
-                         / len(rows_with_scores)) if rows_with_scores else None,
-            "exact_rate": (sum(judge == review
-                               for judge, review in rows_with_scores)
-                           / len(rows_with_scores)) if rows_with_scores else None,
-            "n": len(rows_with_scores),
-        }
-    denominator = both_pass + a_pass_b_fail
-    return {
-        "denominator": denominator,
-        "both_pass": both_pass,
-        "a_pass_b_fail": a_pass_b_fail,
-        "disagreement_rate": (a_pass_b_fail / denominator) if denominator else None,
-        "b_null": b_null,
-        "no_judge_reference": no_reference,
-        "axis_delta": axis_delta,
-    }
-
-
 def _movie_row(result: "OpenMovieResult") -> dict:
-    """单片明细行：产出原样（含三维评审与 judge 参考）+ 片级统计。
-
-    hits/new_words 行以浅拷贝出报告并附行级一致率标签 agreement（B 复算
-    pass 三态）——不回写产出对象（raw_results 落盘行契约不受报告键污染）。"""
+    """单片明细行：产出原样（含三维评审与 judge 参考）+ 片级统计。"""
     hits = result.hits
     new_words = result.new_words
     all_rows = hits + new_words
@@ -232,10 +110,8 @@ def _movie_row(result: "OpenMovieResult") -> dict:
         "elapsed_ms": result.elapsed_ms,
         "n_hits": len(hits),
         "n_new_words": len(new_words),
-        "hits": [{**row, "agreement": _agreement(row.get("review"))}
-                 for row in hits],
-        "new_words": [{**row, "agreement": _agreement(row.get("review"))}
-                      for row in new_words],
+        "hits": hits,
+        "new_words": new_words,
         "pass_rate": stats["pass_rate"],
         "new_pass": _group_stats(new_words)["pass_rate"],
         "hit_pass": _group_stats(hits)["pass_rate"],
@@ -418,22 +294,17 @@ def _judge_section(audit_dir: Path | None, ok_films: list[str],
 
 def _banner(meta: dict, total: int, done: int, n_failed: int,
             n_review_failed: int) -> list[str]:
-    """banner 聚合（list[str]）：部分运行 → 同模复判（复读对照）→ 旧协议
-    → 小样本。
+    """banner 聚合（list[str]）：部分运行 → 同模评审 → 小样本。
 
     部分运行口径与闭环同款：status 未 succeeded 或 done < total 一律不可
     与全量横比（覆盖 cancelled/aborted 与 worker 兜底 failed、取消后余量
-    未跑的 done<total）。旧协议 run（review.prompt_version ≠ 当前评审
-    协议，或缺）：通过率按阈值复算口径重算，与原模型保留率不可横比。
+    未跑的 done<total）。
     """
     banner: list[str] = []
     if not (meta.get("status") == "succeeded" and done >= total):
         banner.append(BANNER_PARTIAL)
-    review_meta = meta.get("review") or {}
-    if review_meta.get("same_model"):
+    if (meta.get("review") or {}).get("same_model"):
         banner.append(BANNER_SAME_MODEL)
-    if review_meta.get("prompt_version") != REVIEW_PROMPT_VERSION:
-        banner.append(BANNER_LEGACY_PROTOCOL)
     if total:
         parts = []
         if n_failed / total > 0.1:
@@ -450,9 +321,7 @@ def assemble_open_report(results: list["OpenMovieResult"], meta: dict, *,
     """干跑结果 → report.json 结构（分支式内容组织，report.md 同数据）。
 
     汇总口径：全部 ok 片产出计 total_tags / new_ratio；评审成功片的产出
-    计通过率与三维指标（pass 按阈值复算；b_pass_rate_on_a_passed 为同值
-    复判口径别名）。summary.consistency 为行级一致率对照（A 放行基准 ×
-    B 复判）。覆盖率的分母包括评审失败片的产出。
+    计通过率与三维指标。覆盖率的分母包括评审失败片的产出。
     `audit_dir` = run 目录的 audit/ 子目录（None = 无审计，judge 空段 +
     警示）。行序按 tt 稳定排序——运行器 results 是线程池完成序，报告
     落盘要可跨 run 对比，不随并发调度漂移。
@@ -526,13 +395,8 @@ def assemble_open_report(results: list["OpenMovieResult"], meta: dict, *,
             "pass_rate": overall["pass_rate"],
             "new_pass": new_stats["pass_rate"],
             "hit_pass": hit_stats["pass_rate"],
-            # b_pass_rate_on_a_passed = pass_rate 的复判口径别名（A 放行
-            # 子集上 B 复判通过率，分母只计 B pass 非 None 的行）；键名
-            # 并存保持前端兼容，语义以别名为准。
-            "b_pass_rate_on_a_passed": overall["pass_rate"],
             "review_missing": overall["review_missing"] + review_failed_tags,
             "metrics": metrics,
-            "consistency": _consistency(all_rows),
         },
         "produced_stats": {
             "counts": counts,
@@ -620,21 +484,6 @@ def render_open_report_md(report: dict) -> str:
             lines.append(f"- {label}：均分 {_fmt(dim.get('average'))}"
                          f" / 满分率 {_pct(dim.get('high_rate'))}")
         lines.append(f"- 三维满分率：{_pct(metrics.get('three_dimension_high_rate'))}")
-    consistency = summary.get("consistency") or {}
-    if consistency:
-        lines.append(
-            f"- 一致率对照：A 放行 × B 复判分歧率 {_pct(consistency.get('disagreement_rate'))}"
-            f"（可判 {consistency.get('denominator', 0)} 行：双过"
-            f" {consistency.get('both_pass', 0)} / A 过 B 否"
-            f" {consistency.get('a_pass_b_fail', 0)}；无法判定"
-            f" {consistency.get('b_null', 0)} / 缺 judge 参考"
-            f" {consistency.get('no_judge_reference', 0)}）")
-        for axis, label in (("relevance", "相关性"),
-                            ("semantics", "语义"), ("value", "价值")):
-            delta = (consistency.get("axis_delta") or {}).get(axis) or {}
-            lines.append(f"- {label}：judge 均差 {_fmt(delta.get('mean_abs'))}"
-                         f" / 一致率 {_pct(delta.get('exact_rate'))}"
-                         f"（{delta.get('n', 0)} 行）")
     lines += ["", "## 评分分布（评审，0-4）", "",
               "| 维度 | 0 | 1 | 2 | 3 | 4 | null | 均分 |",
               "| --- | --- | --- | --- | --- | --- | --- | --- |"]
@@ -701,11 +550,6 @@ def render_open_report_md(report: dict) -> str:
             for row in rows:
                 review = row.get("review")
                 name = row.get("tag_name") or row.get("name")
-                # spec 定稿 #4 候选级展示：candidate_name 是替换前生成侧名
-                # （与终态名不同时运行器才挂）——标签列对照标注「（候选：…）」
-                candidate = row.get("candidate_name")
-                if candidate and candidate != name:
-                    name = f"{name}（候选：{candidate}）"
                 stage = {"scene": "一阶段", "film": "二阶段"}.get(row.get("level"), "—")
                 directory = row.get("dir_name") or row.get("dir_id") or "—"
                 mount_level = {"content": "全片级", "scene": "场景级", "character": "角色级"}.get(
@@ -751,9 +595,7 @@ def render_open_report_md(report: dict) -> str:
 def write_open_report(run_dir: Path, report: dict) -> None:
     """报告三件套落盘：report.json / report.md / metrics.csv。
 
-    长表行 `metric,value,n`：通过率族 + 三维均分/满分率 + 新词占比 +
-    一致率对照（分歧率/双过/A过B否 n=可判分母，逐维均差/一致率
-    n=该维行数）。
+    长表行 `metric,value,n`：通过率族 + 三维均分/满分率 + 新词占比。
     写序在 meta/raw 之后（worker 终态序），读侧（history →
     _read_open_summary）对缺失/截断的 report.json 容错。
     """
@@ -786,25 +628,6 @@ def write_open_report(run_dir: Path, report: dict) -> None:
                          metrics.get("three_dimension_high_rate")
                          if metrics.get("three_dimension_high_rate") is not None else "",
                          summary.get("three_judged_tags")])
-        # 一致率对照：分歧率/双过/A过B否（n=可判分母）+ 逐维均差/一致率
-        # （n=该维行数）
-        consistency = summary.get("consistency") or {}
-        axis_delta = consistency.get("axis_delta") or {}
-        rate = consistency.get("disagreement_rate")
-        writer.writerow(["disagreement_rate",
-                         rate if rate is not None else "",
-                         consistency.get("denominator", 0)])
-        writer.writerow(["both_pass", consistency.get("both_pass", 0),
-                         consistency.get("denominator", 0)])
-        writer.writerow(["a_pass_b_fail", consistency.get("a_pass_b_fail", 0),
-                         consistency.get("denominator", 0)])
-        for axis in _SCORE_AXES:
-            delta = axis_delta.get(axis) or {}
-            n = delta.get("n", 0)
-            for suffix in ("mean_abs", "exact_rate"):
-                value = delta.get(suffix)
-                writer.writerow([f"{axis}_{suffix}",
-                                 value if value is not None else "", n])
         # judge 数量漏斗七率（n = 对应分母；审计缺失 → 空值）
         funnel = (report.get("judge") or {}).get("funnel") or {}
         rank_denominator = "cluster_kept" if "cluster_kept" in funnel else "judge_passed"

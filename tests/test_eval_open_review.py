@@ -1,19 +1,4 @@
-"""开放评测复判评审（复判 Task 6）：与生产 judge 同构调用 + 双 dict 返回契约。
-
-评审侧与 judge 共用统一请求 builder（render_verdict_request 单 user 消息）、
-同一解析器与同一批循环（run_verdicts，judge 同款策略：固定 20 条一批、
-漏判带提示补试一轮、名称兜底开）——引擎行为本身已在 test_mtg_verdicts.py
-钉死，这里钉的是 open_review 包装层的：
-
-- 请求形状（B 请求与 judge 同构：单 user 消息、统一 header、8 键条目表
-  JSON、共享 criteria/输出规范、无 system 消息、无旧「## 待评估标签」节）；
-- 返回契约：({entry id: 终判}, {entry id: 错误串})——终判顶层恰 4 键
-  （relevance/semantics/value/reason），失败行/漏判不再回填进行、不再抛
-  ReviewRequestError（引擎 errors dict 语义）；
-- calibre：same_model 基准 = settings.mtg_judge_model、pass_mode =
-  agreement、batch_mode = batch；
-- mock 路径（MockLLMClient 统一分流）消化 8 键条目表。
-"""
+"""开放评测整片盲评、拆批、证据和客户端契约。"""
 from __future__ import annotations
 
 import json
@@ -21,12 +6,9 @@ import json
 import pytest
 
 from tagplatform.capabilities.llm import LLMResponse, MockLLMClient, OpenAIClient
-from tagplatform.capabilities.prompts.open_review import (
-    REVIEW_PROMPT_VERSION as _CANONICAL_VERSION,
-)
+from tagplatform.capabilities.prompts.open_review import REVIEW_PROMPT
 from tagplatform.schemas import ContentJSON
 from tagplatform.services.eval.open_review import (
-    REVIEW_PROMPT_VERSION,
     ReviewRequestError,
     make_review_client,
     review_calibre,
@@ -60,28 +42,27 @@ def _content() -> ContentJSON:
     })
 
 
-def _entries(count: int = 2) -> list[dict]:
-    """统一条目表 8 键行（audit judge_payload 的 A 放行子集形状）。"""
+def _rows(count: int = 2) -> list[dict]:
     head = [
         {"id": "t0", "name": "逃离安排", "desc": "主角察觉生活被全程安排并决意逃离",
          "level": "film", "target_type": "content",
          "dir_path": "内容类标签/主题", "dir_description": "描述影片的核心主题",
-         "scene_ids": []},
+         "scene_ids": [],
+         "judge_reference": {"relevance": 4, "semantics": 3, "value": 3.0,
+                             "reason": "judge 依据", "quote": QUOTE}},
         {"id": "t1", "name": "街道晨跑", "desc": "清晨在小镇街道跑步的情节",
          "level": "scene", "target_type": "scene",
          "dir_path": "补充类标签/场景桥段", "dir_description": "描述关键剧情桥段",
-         "scene_ids": ["scene_001"]},
+         "scene_ids": ["scene_001"],
+         "judge_reference": {"relevance": 4, "semantics": 3, "value": 3.0,
+                             "reason": "judge 依据", "quote": QUOTE}},
     ]
     tail = [{"id": f"t{i}", "name": f"标签{i}", "desc": f"第 {i} 条测试标签",
-             "level": "film", "target_type": "content", "dir_path": None,
-             "dir_description": None, "scene_ids": []} for i in range(2, count)]
+             "level": "film", "target_type": "content", "scene_ids": []} for i in range(2, count)]
     return (head + tail)[:count]
 
 
-def _v(r=4, s=3, v=3, scenes=("scene_001", "scene_002"), quote=QUOTE,
-       confidence=0.85, reason="台词有据"):
-    """融合判决条目（VERDICT_OUTPUT_SPEC 形状 + 退役字段容忍）：无 pass、
-    无总评 reason。value 为三方向对象（v 传 dict 时整体覆盖）。"""
+def _v(r=4, s=3, v=3, evidence=("scene_001", "scene_002"), reason="台词有据", decision=True, overall="提供独立检索价值，建议保留"):
     if isinstance(v, dict):
         value_block = v
     else:
@@ -90,23 +71,22 @@ def _v(r=4, s=3, v=3, scenes=("scene_001", "scene_002"), quote=QUOTE,
             "search": {"score": v, "reason": "搜索理由"},
             "recommendation": {"score": v, "reason": "推荐理由"},
         }
-    return {"relevance": {"score": r, "reason": reason},
+    return {"pass": decision, "reason": overall,
+            "relevance": {"score": r, "reason": reason},
             "semantics": {"score": s, "reason": "名称清晰"},
             "value": value_block,
-            "quote": quote,
-            "scenes": list(scenes),
-            "confidence": confidence}
+            "evidence_scene_ids": list(evidence)}
 
 
 class StubClient:
-    """按条目 id 返回整批固定判决（融合协议 {"verdicts": [...]}）。
+    """按目标标签名返回整批固定判决。
 
-    by_id 映射条目 id →判决 dict（或 Exception 抛出 / None 漏判）；default
-    兜底。handler 给出时优先（信封/截断/畸形用例）。记录每次调用消息。
+    by_name 映射名→判决 dict（或 Exception 抛出 / None 漏判）；default
+    兜底。handler 给出时优先（信封/截断用例）。记录每次调用消息。
     """
 
-    def __init__(self, by_id=None, default=None, handler=None):
-        self.by_id = by_id or {}
+    def __init__(self, by_name=None, default=None, handler=None):
+        self.by_name = by_name or {}
         self.default = default
         self.handler = handler
         self.calls: list[list[dict]] = []
@@ -118,109 +98,71 @@ class StubClient:
         if self.handler is not None:
             return self.handler(len(self.calls), messages)
         rows = []
-        for entry in _request_entries(messages):
-            verdict = self.by_id.get(entry["id"], self.default)
+        for target in _targets(messages):
+            verdict = self.by_name.get(target["name"], self.default)
             if isinstance(verdict, Exception):
                 raise verdict
             if verdict is not None:
-                rows.append({"id": entry["id"], **verdict})
-        return json.dumps({"verdicts": rows}, ensure_ascii=False)
+                rows.append({"id": target["id"], **verdict})
+        return json.dumps({"reviews": rows}, ensure_ascii=False)
 
 
-def _request_entries(messages):
-    """解析统一请求里的条目表 JSON（单 user 消息，「## 待评估条目」节后）。"""
-    text = messages[0]["content"]
-    _, _, tail = text.rpartition("## 待评估条目\n")
-    return json.JSONDecoder().raw_decode(tail)[0]
+def _targets(messages):
+    text = messages[1]["content"].rsplit("## 待评估标签\n", 1)[1]
+    return json.JSONDecoder().raw_decode(text)[0]
 
 
 class MainLLM:
     model = "main-model"
 
 
-# ---- 请求形状（B 与 judge 同构）----
+# ---- 逐条消息形状 ----
 
 
-def test_request_is_single_user_message_with_unified_sections():
-    entries = [dict(row, judge_reference={"relevance": 4}) for row in _entries()]
+def test_batch_message_has_full_labels_without_judge_reference():
     client = StubClient(default=_v())
-    review_movie_tags(client, _content(), entries, run_id="r1:m1")
+    review_movie_tags(client, _content(), _rows(), run_id="r1:m1")
     assert len(client.calls) == 1
-    assert client.run_ids == ["r1:m1:t0-t1"]
-    messages = client.calls[0]
-    # 单条 user 消息：无 system 消息（旧 REVIEW_PROMPT 随统一模板退役）
-    assert len(messages) == 1
-    assert messages[0]["role"] == "user"
-    user = messages[0]["content"]
-    # 统一 header（mock 分流标志）+ 影片材料在前
-    assert user.startswith("## 标签质量评估")
-    assert "电影：《逃离摄影棚》" in user
-    assert "- scene_001 [0-30000]" in user
-    # 统一 builder 三件套：条目表节 + 共享评分标准 + v2 输出规范
-    assert "\n\n## 待评估条目\n" in user
-    assert "## 评分标准" in user
-    assert "## 输出字段要求" in user
-    # 旧节名退役
-    assert "## 待评估标签" not in user
-    # 条目表 JSON = 恰 8 键行（judge_reference 等多余键不进请求）
-    sent = _request_entries(messages)
-    assert [entry["id"] for entry in sent] == ["t0", "t1"]
-    assert set(sent[0]) == {"id", "name", "desc", "level", "target_type",
-                            "dir_path", "dir_description", "scene_ids"}
-    assert sent[1]["scene_ids"] == ["scene_001"]
-    assert sent[0]["dir_path"] == "内容类标签/主题"
-    assert sent[0]["dir_description"] == "描述影片的核心主题"
+    assert [target["id"] for target in _targets(client.calls[0])] == ["t0", "t1"]
+    assert _targets(client.calls[0])[1]["scene_ids"] == ["scene_001"]
+    assert "judge_reference" not in client.calls[0][1]["content"]
 
 
-def test_retry_hint_appended_only_on_retry():
-    seen: list[str] = []
-
-    def handler(_i, messages):
-        seen.append(messages[0]["content"])
-        if len(seen) == 1:
-            return "不是 JSON"
-        return json.dumps({"verdicts": [{"id": "t0", **_v()}]}, ensure_ascii=False)
-
-    review_movie_tags(StubClient(handler=handler), _content(), _entries(1),
-                      run_id="r1:m1")
-    assert "上一响应缺少可用判决" not in seen[0]
-    assert "上一响应缺少可用判决" in seen[1]
+def test_normal_pass_and_fail():
+    client = StubClient(by_name={"逃离安排": _v(), "街道晨跑": _v(r=1, decision=False)})
+    rows = _rows()
+    result = review_movie_tags(client, _content(), rows, run_id="r1:m1")
+    assert result is rows
+    assert result[0]["pass"] is True
+    assert result[0]["relevance"] == {"score": 4, "reason": "台词有据"}
+    assert result[1]["pass"] is False
+    assert result[1]["relevance"]["score"] == 1
 
 
-def test_name_fallback_matches_when_id_missing():
-    client = StubClient(handler=lambda *_: json.dumps(
-        {"verdicts": [{"tag": "逃离安排", **_v()}]}, ensure_ascii=False))
-    verdicts, errors = review_movie_tags(client, _content(), _entries(1),
-                                         run_id="r1:m1")
-    assert errors == {}
-    assert set(verdicts) == {"t0"}
+@pytest.mark.parametrize(("verdict", "expected"), [
+    (_v(4, 4, 4, decision=False, overall="同组标签已完整表达该信息"), False),
+    (_v(2, 2, 1, decision=True), True),
+    (_v(4, 4, 4, decision=None, overall="无法确认用途"), None),
+])
+def test_model_decision_and_overall_reason_are_independent_of_scores(verdict, expected):
+    result = review_movie_tags(StubClient(default=verdict), _content(),
+                               _rows(1), run_id="r1:m1")[0]
+    assert result["pass"] is expected
+    assert result["reason"] == verdict["reason"]
+    assert result["relevance"] == verdict["relevance"]
 
 
-# ---- 返回契约：({id: 终判}, {id: 错误})，终判顶层恰 4 键 ----
+@pytest.mark.parametrize("field", ["pass", "reason"])
+def test_missing_decision_or_overall_reason_is_not_inferred(field):
+    incomplete = _v()
+    incomplete.pop(field)
+    client = StubClient(by_name={"街道晨跑": incomplete}, default=_v())
+    rows = review_movie_tags(client, _content(), _rows(), run_id="r1:m1")
+    assert rows[1]["evaluated"] is False and rows[1]["pass"] is None
 
 
-def test_returns_verdicts_and_errors_keyed_by_entry_id():
-    client = StubClient(by_id={"t0": _v(), "t1": _v(r=2, s=4)})
-    verdicts, errors = review_movie_tags(client, _content(), _entries(),
-                                         run_id="r1:m1")
-    assert errors == {}
-    assert set(verdicts) == {"t0", "t1"}
-    v0 = verdicts["t0"]
-    assert set(v0) == {"relevance", "semantics", "value", "reason"}
-    assert v0["relevance"] == {"score": 4, "reason": "台词有据"}
-    assert v0["semantics"] == {"score": 3, "reason": "名称清晰"}
-    assert v0["value"]["score"] == 3.0
-    assert v0["value"]["tag_kind"] == "content"
-    assert v0["value"]["dimensions"]["presentation"] == {"score": 3, "reason": "呈现理由"}
-    assert v0["reason"] == ("相关性(4)：台词有据；语义(3)：名称清晰；"
-                            "内容呈现(3)：呈现理由；内容搜索(3)：搜索理由；"
-                            "内容推荐(3)：推荐理由")
-    # 低分原样通过（无核验路径、无 pass 复算——报告侧消费）
-    assert verdicts["t1"]["relevance"]["score"] == 2
-
-
-def test_request_forwards_directory_and_aggregates_value_by_tag_kind():
-    entries = [
+def test_review_forwards_directory_and_aggregates_value_by_tag_kind():
+    rows = [
         {"id": "t0", "name": "逃离安排", "desc": "通用释义", "level": "film",
          "target_type": "content", "dir_path": "内容类/主题", "dir_description": "主题定义",
          "scene_ids": []},
@@ -237,214 +179,277 @@ def test_request_forwards_directory_and_aggregates_value_by_tag_kind():
         "recommendation": {"score": 0, "reason": "无推荐语境"},
     }
     client = StubClient(default=_v(v=raw_value))
-    verdicts, errors = review_movie_tags(client, _content(), entries, run_id="r1:m1")
-    assert errors == {}
-    sent = _request_entries(client.calls[0])
+    out = review_movie_tags(client, _content(), rows, run_id="r1:m1")
+    sent = _targets(client.calls[0])
     assert sent[0]["dir_path"] == "内容类/主题"
     assert sent[0]["dir_description"] == "主题定义"
     assert [item["target_type"] for item in sent] == ["content", "scene", "character"]
     # content: 0.30*4 + 0.40*2 + 0.30*0 = 2.0
-    assert verdicts["t0"]["value"]["score"] == 2.0
-    assert verdicts["t0"]["value"]["tag_kind"] == "content"
+    assert out[0]["value"]["score"] == 2.0
+    assert out[0]["value"]["tag_kind"] == "content"
+    assert out[0]["value"]["dimensions"]["presentation"] == {"score": 4, "reason": "看点鲜明"}
     # scene: 0.50*4 + 0.40*2 + 0.10*0 = 2.8
-    assert verdicts["t1"]["value"]["score"] == 2.8
-    assert verdicts["t1"]["value"]["tag_kind"] == "scene"
+    assert out[1]["value"]["score"] == 2.8
+    assert out[1]["value"]["tag_kind"] == "scene"
     # character: 0.55*4 + 0.30*2 + 0.15*0 = 2.8
-    assert verdicts["t2"]["value"]["score"] == 2.8
-    assert verdicts["t2"]["value"]["tag_kind"] == "character"
+    assert out[2]["value"]["score"] == 2.8
+    assert out[2]["value"]["tag_kind"] == "character"
 
 
-def test_value_weights_passthrough_to_aggregation():
-    raw_value = {
-        "presentation": {"score": 4, "reason": "看点鲜明"},
-        "search": {"score": 2, "reason": "可检索"},
-        "recommendation": {"score": 0, "reason": "无推荐语境"},
-    }
-    verdicts, _ = review_movie_tags(
-        StubClient(default=_v(v=raw_value)), _content(), _entries(1),
-        run_id="r1:m1", value_weights={"content": (1.0, 0.0, 0.0)})
-    # presentation 4 * 1.0 = 4.0（自定义权重覆盖默认三方向权重）
-    assert verdicts["t0"]["value"]["score"] == 4.0
-
-
-def test_explicit_null_semantics_passthrough():
-    verdicts, errors = review_movie_tags(StubClient(default=_v(s=None)),
-                                         _content(), _entries(1), run_id="r1:m1")
-    assert errors == {}
-    assert verdicts["t0"]["semantics"]["score"] is None
-
-
-def test_missing_desc_semantics_passthrough():
-    """缺释义不再置 null（核验层退役）：desc 缺失行低分照旧落分。"""
-    entries = [{"id": "t0", "name": "不合目录词", "desc": None, "level": "film",
-                "target_type": "content", "dir_path": None,
-                "dir_description": None, "scene_ids": []}]
-    verdicts, _ = review_movie_tags(StubClient(default=_v(s=1)), _content(),
-                                    entries, run_id="r1:m1")
-    assert verdicts["t0"]["semantics"]["score"] == 1
-
-
-# ---- 失败语义：errors dict（引擎口径），不再抛零判决错误 ----
-
-
-def test_missed_entry_lands_in_errors_dict():
-    client = StubClient(by_id={"t0": _v(), "t1": None})
-    verdicts, errors = review_movie_tags(client, _content(), _entries(),
-                                         run_id="r1:m1")
-    assert set(verdicts) == {"t0"}
-    assert set(errors) == {"t1"}
-    assert errors["t1"]
-
-
-def test_partial_miss_retries_missing_subset_once_then_errors():
-    seen: list[list[dict]] = []
+def test_review_rejects_legacy_scalar_value_and_retries():
+    calls = {"n": 0}
 
     def handler(_i, messages):
-        entries = _request_entries(messages)
-        seen.append([entry["id"] for entry in entries])
-        rows = [{"id": entry["id"], **_v()} for entry in entries if entry["id"] == "t0"]
-        return json.dumps({"verdicts": rows}, ensure_ascii=False)
+        calls["n"] += 1
+        targets = _targets(messages)
+        if calls["n"] == 1:
+            bad = {**_v(), "value": {"score": 3, "reason": "旧标量格式"}}
+            return json.dumps({"reviews": [{"id": targets[0]["id"], **bad}]})
+        return json.dumps({"reviews": [{"id": targets[0]["id"], **_v()}]})
 
-    client = StubClient(handler=handler)
-    verdicts, errors = review_movie_tags(client, _content(), _entries(), run_id="r1:m1")
-    # judge 口径：漏判子集带 hint 补试一轮后直接记 errors（不拆批恢复）
-    assert seen == [["t0", "t1"], ["t1"]]
-    assert "上一响应缺少可用判决" in client.calls[1][0]["content"]
-    assert set(verdicts) == {"t0"}
-    assert set(errors) == {"t1"}
-
-
-def test_all_missed_returns_errors_without_raising():
-    verdicts, errors = review_movie_tags(StubClient(default=None), _content(),
-                                         _entries(), run_id="r1:m1")
-    assert verdicts == {}
-    assert set(errors) == {"t0", "t1"}
+    out = review_movie_tags(StubClient(handler=handler), _content(), _rows(1), run_id="r1:m1")
+    assert calls["n"] == 2
+    assert out[0]["evaluated"] is True
+    assert out[0]["value"]["score"] == 3.0
 
 
-def test_call_failure_envelope_records_errors():
-    client = StubClient(handler=lambda *_: LLMResponse(
-        "", {}, {"error": "maximum context length exceeded"}, False))
-    verdicts, errors = review_movie_tags(client, _content(), _entries(),
-                                         run_id="r1:m1")
-    assert verdicts == {}
-    assert set(errors) == {"t0", "t1"}
-    assert all("评审调用失败" in error for error in errors.values())
-    assert len(client.calls) == 1
+def test_missing_desc_keeps_low_semantics_defect_but_nulls_high_score():
+    rows = [
+        {"id": "t0", "name": "不合目录词", "desc": None, "level": "film", "scene_ids": []},
+        {"id": "t1", "name": "清晰词", "desc": "", "level": "film", "scene_ids": []},
+    ]
+    client = StubClient(by_name={"不合目录词": _v(s=1), "清晰词": _v(s=3)})
+    out = review_movie_tags(client, _content(), rows, run_id="r1:m1")
+    assert out[0]["semantics"]["score"] == 1
+    assert out[1]["semantics"] == {"score": None, "reason": "缺少释义"}
 
 
-def test_transport_exception_records_errors():
-    verdicts, errors = review_movie_tags(StubClient(default=RuntimeError("端点宕机")),
-                                         _content(), _entries(4), run_id="r1:m1")
-    assert verdicts == {}
-    assert set(errors) == {"t0", "t1", "t2", "t3"}
-    assert all("评审调用失败" in error for error in errors.values())
+def test_film_high_relevance_requires_two_valid_distinct_scenes():
+    client = StubClient(default=_v(evidence=["scene_001", "scene_001", "invented"]))
+    result = review_movie_tags(client, _content(), _rows(1), run_id="r1:m1")[0]
+    assert result["evaluated"] is True and result["pass"] is True
+    assert result["relevance"]["score"] is None
+    assert result["evidence_scene_ids"] == ["scene_001"]
 
 
-def test_duplicate_id_never_accepted():
-    client = StubClient(handler=lambda *_: json.dumps(
-        {"verdicts": [{"id": "t0", **_v()}] * 3}))
-    verdicts, errors = review_movie_tags(client, _content(), _entries(1),
-                                         run_id="r1:m1")
-    assert verdicts == {}
-    assert set(errors) == {"t0"}
+def test_scene_evidence_must_be_in_target_scene_ids():
+    client = StubClient(default=_v(evidence=["scene_002"]))
+    result = review_movie_tags(client, _content(), [_rows()[1]], run_id="r1:m1")[0]
+    assert result["pass"] is True
+    assert result["relevance"]["score"] is None
+    assert result["evidence_scene_ids"] == []
 
 
-def test_budget_stays_within_cap():
-    client = StubClient(handler=lambda *_: json.dumps({"verdicts": []}))
-    verdicts, errors = review_movie_tags(client, _content(), _entries(4),
-                                         run_id="r1:m1")
-    assert len(client.calls) <= 2 * 4 + 2
-    assert verdicts == {}
-    assert set(errors) == {"t0", "t1", "t2", "t3"}
+def test_rationale_supplies_full_valid_scene_ids_when_structured_field_is_incomplete():
+    client = StubClient(default=_v(
+        evidence=["scene_001"], reason="在scene_001确认起因", overall="scene_002体现结果，建议保留"))
+    result = review_movie_tags(client, _content(), _rows(1), run_id="r1:m1")[0]
+    assert result["evidence_scene_ids"] == ["scene_001", "scene_002"]
+    assert result["relevance"]["score"] == 4
 
 
-# ---- 批策略与模态（judge 同款）----
-
-
-def test_batch_size_20_splits_25_entries_into_two_batches():
-    client = StubClient(default=_v())
-    verdicts, errors = review_movie_tags(client, _content(), _entries(25),
-                                         run_id="r1:m1")
-    assert errors == {}
-    assert len(client.calls) == 2
-    assert [len(_request_entries(messages)) for messages in client.calls] == [20, 5]
-    assert set(verdicts) == {f"t{i}" for i in range(25)}
+def test_rationale_cannot_supply_wrong_scene_or_a_partial_id():
+    client = StubClient(default=_v(
+        evidence=[], reason="scene_002 和 scene_001_extra", overall="引用了另一场"))
+    result = review_movie_tags(client, _content(), [_rows()[1]], run_id="r1:m1")[0]
+    assert result["evidence_scene_ids"] == []
+    assert result["relevance"]["score"] is None
+    assert "scene_001_extra" in result["relevance"]["reason"]
+    assert result["pass"] is True
 
 
 def test_honors_modalities():
     client = StubClient(default=_v())
-    review_movie_tags(client, _content(), _entries(1), run_id="r1:m1",
-                      modalities=("script",))
-    assert "台词：" not in client.calls[0][0]["content"]
+    result = review_movie_tags(client, _content(), _rows(1), run_id="r1:m1",
+                               modalities=("script",))
+    assert result[0]["pass"] is True
+    assert "台词：" not in client.calls[0][1]["content"]
 
 
 def test_empty_material_raises():
     with pytest.raises(ReviewRequestError, match="评审材料为空"):
-        review_movie_tags(StubClient(default=_v()), _content(), _entries(),
+        review_movie_tags(StubClient(default=_v()), _content(), _rows(),
                           run_id="r1:m1", modalities=("dialogue",))
 
 
-def test_empty_entries_returns_empty_pair():
-    assert review_movie_tags(StubClient(), _content(), [], run_id="r1:m1") == ({}, {})
+# ---- 漏判 / 失败语义 ----
 
 
-# ---- trace 透传（引擎统一键族）----
+def test_partial_miss_marks_none():
+    client = StubClient(by_name={"逃离安排": _v(), "街道晨跑": None})
+    result = review_movie_tags(client, _content(), _rows(), run_id="r1:m1")
+    assert result[0]["pass"] is True
+    assert result[1]["pass"] is None
+    assert result[1]["relevance"]["score"] is None
 
 
-def test_trace_records_batches_and_no_errors_on_success():
-    trace: dict = {}
-    review_movie_tags(StubClient(default=_v()), _content(), _entries(1),
-                      run_id="r1:m1", trace=trace)
-    assert len(trace["batches"]) == 1
-    assert trace["batches"][0]["error"] is None
-    assert trace["batches"][0]["missing"] == []
-    assert json.loads(trace["batches"][0]["raw"])["verdicts"]
-    assert trace["errors"] == {} and trace["salvaged"] == 0
+def test_explicit_null_is_not_missed():
+    result = review_movie_tags(StubClient(default=_v(s=None)), _content(),
+                               _rows(1), run_id="r1:m1")
+    assert result[0]["pass"] is True and result[0]["evaluated"] is True
+    assert result[0]["semantics"]["score"] is None
+
+
+def test_all_missed_raises():
+    with pytest.raises(ReviewRequestError):
+        review_movie_tags(StubClient(default=None), _content(), _rows(), run_id="r1:m1")
+
+
+def test_truncated_batch_splits_with_full_context_and_keeps_partial_results():
+    def handler(attempt, messages):
+        targets = _targets(messages)
+        if len(targets) == 2:
+            return LLMResponse("", {}, {"choices": [{"finish_reason": "length"}]}, True)
+        assert "该片其他标签（上下文）" in messages[1]["content"]
+        assert all(label["name"] in messages[1]["content"] for label in _rows())
+        target = targets[0]
+        if target["id"] == "t1":
+            raise RuntimeError("分批调用失败")
+        return json.dumps({"reviews": [{"id": target["id"], **_v()}]})
+
+    client = StubClient(handler=handler)
+    result = review_movie_tags(client, _content(), _rows(), run_id="r1:m1")
+    assert len(client.calls) == 3
+    assert result[0]["pass"] is True
+    assert result[1]["evaluated"] is False
+
+
+def test_input_limit_does_not_repeat_the_same_oversized_material():
+    client = StubClient(handler=lambda *_: LLMResponse(
+        "", {}, {"error": "maximum context length exceeded"}, False))
+    with pytest.raises(ReviewRequestError, match="影片评审材料超出模型上下文"):
+        review_movie_tags(client, _content(), _rows(), run_id="r1:m1")
+    assert len(client.calls) == 1
+
+
+def test_duplicate_id_never_accepted_even_if_it_appears_three_times():
+    client = StubClient(handler=lambda *_: json.dumps({"reviews": [{"id": "t0", **_v()}] * 3}))
+    with pytest.raises(ReviewRequestError):
+        review_movie_tags(client, _content(), _rows(1), run_id="r1:m1")
+
+
+def test_truncated_single_tag_missed():
+    client = StubClient(handler=lambda i, m: LLMResponse(
+        "", {}, {"choices": [{"finish_reason": "length"}]}, ok=True))
+    with pytest.raises(ReviewRequestError):
+        review_movie_tags(client, _content(), _rows(1), run_id="r1:m1")
+
+
+def test_format_retry_then_ok():
+    state = {"n": 0}
+
+    def handler(i, m):
+        state["n"] += 1
+        if state["n"] == 1:
+            return "不是 JSON"
+        return json.dumps({"reviews": [{"id": "t0", **_v()}]}, ensure_ascii=False)
+
+    result = review_movie_tags(StubClient(handler=handler), _content(),
+                               _rows(1), run_id="r1:m1")
+    assert result[0]["pass"] is True
+    assert state["n"] == 2  # 重试一次
+
+
+def test_structural_failure_splits_the_batch():
+    """JSON 能解析但判决不合协议：重试一次后拆批，而不是整片评审失败。"""
+
+    def handler(_i, messages):
+        targets = _targets(messages)
+        if len(targets) > 1:
+            return json.dumps({"reviews": [{"id": t["id"], "pass": True} for t in targets]})
+        return json.dumps({"reviews": [{"id": targets[0]["id"], **_v()}]})
+
+    client = StubClient(handler=handler)
+    result = review_movie_tags(client, _content(), _rows(), run_id="r1:m1")
+    assert len(client.calls) == 4  # 整批两次 + 两个单条批各一次
+    assert [row["evaluated"] for row in result] == [True, True]
+
+
+def test_partial_verdicts_resend_only_the_missing_labels():
+    def handler(_i, messages):
+        targets = _targets(messages)
+        if len(targets) > 1:
+            return json.dumps({"reviews": [{"id": "t0", **_v()}, {"id": "t1", "pass": True}]})
+        assert [t["id"] for t in targets] == ["t1"]
+        return json.dumps({"reviews": [{"id": "t1", **_v()}]})
+
+    client = StubClient(handler=handler)
+    result = review_movie_tags(client, _content(), _rows(), run_id="r1:m1")
+    assert len(client.calls) == 2
+    assert [row["evaluated"] for row in result] == [True, True]
+
+
+def test_transport_failure_never_splits():
+    client = StubClient(default=RuntimeError("端点宕机"))
+    with pytest.raises(ReviewRequestError, match="评审调用失败"):
+        review_movie_tags(client, _content(), _rows(4), run_id="r1:m1")
+    assert len(client.calls) == 1
+
+
+def test_call_budget_caps_runaway_splitting():
+    client = StubClient(handler=lambda *_: json.dumps({"reviews": [{"id": "t0"}]}))
+    with pytest.raises(ReviewRequestError):
+        review_movie_tags(client, _content(), _rows(4), run_id="r1:m1")
+    assert len(client.calls) <= 2 * 4 + 2
+
+
+def test_every_singleton_gets_its_first_attempt_before_any_singleton_retry():
+    attempted = []
+
+    def handler(_index, messages):
+        targets = _targets(messages)
+        if len(targets) != 1:
+            return '{"reviews":[]}'
+        target_id = targets[0]["id"]
+        attempted.append(target_id)
+        if attempted.count(target_id) == 1:
+            return '{"reviews":[]}'
+        return json.dumps({"reviews": [{"id": target_id, **_v()}]})
+
+    trace = {}
+    client = StubClient(handler=handler)
+    rows = review_movie_tags(client, _content(), _rows(8), run_id="r1:m1", trace=trace)
+    assert len(client.calls) == 18
+    assert attempted[:8] == [f"t{i}" for i in range(8)]
+    assert sum(row["evaluated"] for row in rows) == 2
+    assert trace["errors"]["t7"] == "评审调用预算耗尽，未发出恢复请求"
+
+
+def test_all_singletons_can_recover_within_budget():
+    def handler(_index, messages):
+        targets = _targets(messages)
+        return json.dumps({"reviews": [{"id": target["id"], **_v()}
+                                       for target in targets if len(targets) == 1]})
+
+    client = StubClient(handler=handler)
+    rows = review_movie_tags(client, _content(), _rows(8), run_id="r1:m1")
+    assert all(row["evaluated"] for row in rows)
+    assert len(client.calls) <= 18
 
 
 def test_trace_keeps_raw_responses_and_failure_reasons():
     trace: dict = {}
-    review_movie_tags(StubClient(handler=lambda *_: "不是 JSON"), _content(),
-                      _entries(1), run_id="r1:m1", trace=trace)
+    client = StubClient(handler=lambda *_: "不是 JSON")
+    with pytest.raises(ReviewRequestError):
+        review_movie_tags(client, _content(), _rows(1), run_id="r1:m1", trace=trace)
     assert [row["raw"] for row in trace["batches"]] == ["不是 JSON", "不是 JSON"]
     assert trace["errors"]["t0"].startswith("评审响应无法解析")
-    assert trace["salvaged"] == 0
 
 
-# ---- mock 客户端路径（MockLLMClient 统一分流咬合 8 键条目表）----
+def test_trace_records_successful_batches_too():
+    trace: dict = {}
+    review_movie_tags(StubClient(default=_v()), _content(), _rows(1),
+                      run_id="r1:m1", trace=trace)
+    assert len(trace["batches"]) == 1
+    assert json.loads(trace["batches"][0]["raw"])["reviews"]
+    assert "errors" not in trace
 
 
-def test_mock_client_review_path_produces_verdicts():
-    verdicts, errors = review_movie_tags(MockLLMClient(), _content(), _entries(),
-                                         run_id="r1:m1")
-    assert errors == {}
-    assert set(verdicts) == {"t0", "t1"}
-    v0 = verdicts["t0"]
-    assert set(v0) == {"relevance", "semantics", "value", "reason"}
-    assert v0["relevance"]["score"] == 4
-    assert v0["semantics"]["score"] == 3
-    assert v0["value"]["score"] == 3.0
-    assert v0["value"]["dimensions"]["presentation"] == {"score": 3, "reason": ""}
+# ---- 实时回调 ----
 
 
-def test_mock_client_without_scenes_scores_fixed_verdicts():
-    """统一分流：无场景行的条目同样落固定过线分（确定性即可）。"""
-    content = ContentJSON.model_validate({
-        "schema_version": "1.0",
-        "asset": {"asset_id": "m2", "asset_type": "movie", "title": "空场景",
-                  "duration_ms": 60000},
-        "content": {"summary": "只有摘要没有场景。", "characters": [], "scenes": []},
-        "metadata": {"source": "test", "recognition_status": "done"},
-    })
-    entry = {"id": "t0", "name": "摘要标签", "desc": "通用释义", "level": "film",
-             "target_type": "content", "dir_path": None, "dir_description": None,
-             "scene_ids": []}
-    verdicts, errors = review_movie_tags(MockLLMClient(), content, [entry],
-                                         run_id="r1:m2")
-    assert errors == {}
-    assert verdicts["t0"]["relevance"]["score"] == 4
-    assert verdicts["t0"]["semantics"]["score"] == 3
-    assert verdicts["t0"]["value"]["score"] == 3.0
+def test_empty_rows_returns_empty():
+    assert review_movie_tags(StubClient(), _content(), [], run_id="r1:m1") == []
 
 
 # ---- 客户端工厂与评审口径 ----
@@ -496,30 +501,12 @@ def test_make_review_client_env_names_fall_back_to_main():
     assert client.api_key_env == settings.llm_api_key_env
 
 
-def test_review_calibre_agreement_mode_with_judge_model_baseline():
+def test_review_calibre_independent_model():
     settings = Settings(open_eval_review_model="review-x", llm_model="main-model")
     calibre = review_calibre(settings, MainLLM())
-    assert calibre["model"] == "review-x"
-    # 复判同模基准：review-x != 默认 judge 模型（settings.mtg_judge_model）
-    assert calibre["same_model"] is False
-    assert calibre["pass_mode"] == "agreement"
-    assert calibre["batch_mode"] == "batch"
+    assert calibre["model"] == "review-x" and calibre["same_model"] is False
 
 
-def test_review_calibre_same_model_against_judge_model():
-    settings = Settings(open_eval_review_model="judge-m",
-                        mtg_judge_model="judge-m", llm_model="main-model")
+def test_review_calibre_same_name_is_same_model():
+    settings = Settings(open_eval_review_model="main-model", llm_model="main-model")
     assert review_calibre(settings, MainLLM())["same_model"] is True
-
-
-def test_review_calibre_fallback_model_compared_to_judge_model():
-    # 未配独立评审端点 → 回落主模型；与 judge 模型不同 → False
-    settings = Settings(llm_model="main-model")
-    calibre = review_calibre(settings, MainLLM())
-    assert calibre["model"] == "main-model"
-    assert calibre["same_model"] is False
-
-
-def test_review_prompt_version_reexport():
-    assert REVIEW_PROMPT_VERSION == "open-review-v15"
-    assert REVIEW_PROMPT_VERSION is _CANONICAL_VERSION

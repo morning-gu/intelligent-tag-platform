@@ -1,22 +1,17 @@
-"""judge 审核：按统一三维评分标准逐候选评分（复判 Task 3/4 接统一条目表请求）。
+"""judge 审核：按统一三维评分标准逐候选评分（relevance/semantics/value_scores）。
 
-候选经 `mtg.prompts.judge_entry_rows` 投影成统一条目表后交
-`mtg.verdicts.run_verdicts` 统一批编排：固定 20 条一批、漏判（含整批格式
-失败）带共享重试提示补试一轮、预算 2n+2。解析（parse_verdicts）与 value
-聚合终判（finalize_verdict）全部由引擎承载，本模块不再保留私有解析/映射/
-复核逻辑——judge 与开放评测评审共用同一请求模板（VERDICT_TEMPLATE）、
-同一解析器、同一终判与同一批循环，两侧分歧只剩策略参数（judge：分批 20、
-漏判重试一轮、名称兜底开）。条目表 level/tag_kind 解析与 VerdictTarget
-同源（都出自 judge_entry_rows 投影），提示词口径 = 聚合权重口径。
+候选分批送审，逐条返回内容相关性、语义准确性（含名称清晰度、释义一致性与
+目标目录匹配度）以及标签价值三方向分（presentation/search/recommendation）。
+程序按候选所属标签种类（content/scene/character）对应的权重将三方向分聚合成
+保留两位小数的标签价值总分 value。
 
-返回 {key: 终判}：key = candidate_id 或归一化标签名，值为 finalize_verdict
-v2 输出（relevance/semantics {"score","reason"}、value 聚合块、reason——
-quote/scenes/confidence/verify_fail 已随证据核验层退役）。漏判候选不在返回
-值也不抛错——上层 `_filter_candidates` 按未返回淘汰；零判决时抛 JudgeError
-（任务置 failed）。
+每次调用的原始响应都写进 `trace`（上层落审计 JSON）：整批归零时能分清
+到底是模型显式 null、漏字段，还是响应格式漂移。
 
-trace 由引擎写统一键族（batches/errors/salvaged，见 run_verdicts docstring），
-与 legacy 的 raw 列表不同——审计读侧按新键族消费（逐批原始响应与漏判可还原）。
+判决与候选的对齐是这里最容易出错的一环：真实调用里 judge 常把整行候选
+（`标签｜维度｜依据`）原样抄进 `tag` 字段。因此 `parse` 先按分隔符截断，
+本模块再做两级匹配：归一化精确匹配 → 唯一前缀匹配（防止近义标签错配）。
+一个候选只认一条判决，漏判的由上层淘汰。
 
 judge 客户端与生成客户端分离：生成用 qwen3.7-plus，judge 用
 `settings.mtg_judge_model`（deepseek-v4.1-flash），temperature=0。
@@ -26,14 +21,14 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping
 
+from tagplatform.capabilities.llm.usage import accumulate_usage
 from tagplatform.capabilities.prompts.mtg import JUDGE_RETRY_HINT
 from tagplatform.services.generation.open.mtg.normalization import normalize_key
+from tagplatform.services.generation.open.mtg.parse import MTGParseError, parse_judge_items
 from tagplatform.services.generation.open.mtg.prompts import (
-    judge_entry_rows, render_verdict_request, render_content,
+    build_judge_messages, candidate_line, judge_dir_block, render_judge_messages,
 )
-from tagplatform.services.generation.open.mtg.verdicts import (
-    VerdictPolicy, VerdictTarget, run_verdicts,
-)
+from tagplatform.services.tags.value_scoring import aggregate_value_score, normalize_tag_kind
 from tagplatform.schemas import ContentJSON
 
 
@@ -42,27 +37,58 @@ logger = logging.getLogger(__name__)
 _MAX_BATCH_SIZE = 20
 
 
-def build_judge_template() -> dict:
-    """judge 阶段提示样本模板（PromptSampleBatch 采集用）——统一条目表请求形状。"""
-    entries = [{
-        "id": "{{候选 ID}}",
-        "name": "{{候选标签}}",
-        "desc": "{{生成侧通用释义}}",
-        "level": "scene",
-        "target_type": "content",
-        "dir_path": "{{目录全路径}}",
-        "dir_description": "{{目录定义}}",
-        "scene_ids": ["{{来源场景 ID}}"],
-    }]
+def build_judge_template(*, with_candidate_ids: bool = True) -> dict:
+    marks = "标签种类 {{标签种类}}｜目录 {{目录 ID}}"
+    if with_candidate_ids:
+        marks = "excerpt｜依据场景 {{来源场景 ID}}｜" + marks + "｜候选 ID {{候选 ID}}"
+    line = candidate_line(
+        "{{候选标签}}", "{{维度}}",
+        f"〔{marks}〕释义：{{{{生成侧通用释义}}}}；依据：{{{{生成侧的简短理由}}}}",
+    )
+    dirs = [{"dir_id": "{{目录 ID}}", "path": "{{目录全路径}}",
+             "scope": "content", "description": "{{目录定义}}"}]
     return {
-        "messages": render_verdict_request(
-            "{{影片资料与按场景组织的内容文本}}", entries),
+        "messages": render_judge_messages(
+            "{{影片资料与按场景组织的内容文本}}", line, dir_block=judge_dir_block(dirs),
+            with_candidate_ids=with_candidate_ids, with_excerpts=with_candidate_ids),
         "retry_suffix": JUDGE_RETRY_HINT,
     }
 
 
 class JudgeError(RuntimeError):
     """judge 调用或解析失败（任务应置 failed，不得静默放行）。"""
+
+
+def _map_items(items: list[dict], candidates: list[dict]) -> dict[str, dict]:
+    """判决项 → {候选归一化标签: 判决}：精确优先，其次唯一前缀匹配。"""
+    tags_by_id = {c["candidate_id"]: c["tag"] for c in candidates if c.get("candidate_id")}
+    tags_by_key = {normalize_key(c["tag"]): c["tag"] for c in candidates
+                   if not c.get("candidate_id") and normalize_key(c["tag"])}
+    mapped: dict[str, dict] = {}
+    leftovers: list[tuple[str, dict]] = []
+    for item in items:
+        candidate_id = item.get("candidate_id")
+        if candidate_id:
+            if candidate_id in tags_by_id:
+                item["tag"] = tags_by_id[candidate_id]
+                mapped.setdefault(candidate_id, item)
+            continue
+        key = normalize_key(item["tag"])
+        if key in tags_by_key:
+            mapped.setdefault(key, item)
+        else:
+            leftovers.append((key, item))
+    for key, item in leftovers:
+        if not key:
+            continue
+        hits = [candidate_key for candidate_key in tags_by_key
+                if key.startswith(candidate_key) or candidate_key.startswith(key)]
+        if len(hits) == 1 and hits[0] not in mapped:
+            mapped[hits[0]] = item
+    for key, item in mapped.items():
+        if key in tags_by_key:
+            item["tag"] = tags_by_key[key]
+    return mapped
 
 
 def judge_candidates(
@@ -74,53 +100,98 @@ def judge_candidates(
     dirs: list[dict] | None = None,
     value_weights: Mapping[str, tuple[float, float, float]] | None = None,
 ) -> dict[str, dict]:
-    """候选 → {候选 ID 或归一化标签名: 终判 dict}（finalize_verdict 形状）。
+    """候选 → {候选 ID 或归一化标签名: 判决 dict}。
 
-    批编排/解析/价值聚合终判由 `mtg.verdicts.run_verdicts` 承载：20 条一批、
-    漏判带重试提示补试一轮后落 errors（不整批盲重试——与 legacy 的有意分歧）、
-    预算 2n+2。`retries` 参数保留兼容旧签名：整批重试语义由引擎策略承载，
-    取值不影响行为。usage/trace 原样透传引擎。候选先经 `judge_entry_rows`
-    投影成统一条目表（VerdictTarget 的 level/tag_kind 取同一投影——提示词
-    口径与聚合权重口径同源），build_messages 按批重投影送审条目。`candidates`
-    为空直接返回空表；全部未判时抛 JudgeError，部分漏判不抛错。
+    usage 传入 dict 时累计本阶段的调用数与 tokens（审计报告用）；
+    trace 传入 dict 时记录逐次原始响应（`raw`）、解析错误（`errors`）与
+    末轮兜底保住的判决条数（`salvaged`）——审计据此还原异常形态。
+    每条判决按候选的标签种类和 value_weights 聚合出保留两位小数的 value 总分。
     """
-    if not candidates:
-        return {}
-    scene_ids = frozenset(scene.scene_id for scene in content.content.scenes)
-    entries = judge_entry_rows(candidates, dirs or [])
-    candidates_by_key: dict[str, dict] = {}
-    targets: list[VerdictTarget] = []
-    for candidate, entry in zip(candidates, entries, strict=True):
-        key = candidate.get("candidate_id") or normalize_key(candidate["tag"])
-        allowed = (frozenset(s for s in candidate.get("scenes") or []
-                             if s in scene_ids)
-                   if entry["level"] == "scene" else scene_ids)
-        targets.append(VerdictTarget(
-            key=key, tag=candidate["tag"], level=entry["level"],
-            allowed_scenes=allowed, tag_kind=entry["target_type"],
-            has_desc=bool(candidate.get("desc"))))
-        candidates_by_key[key] = candidate
+    verdicts: dict[str, dict] = {}
+    errors: list[JudgeError] = []
+    for start in range(0, len(candidates), _MAX_BATCH_SIZE):
+        batch = candidates[start:start + _MAX_BATCH_SIZE]
+        batch_run_id = (run_id if len(candidates) <= _MAX_BATCH_SIZE
+                        else f"{run_id}:batch-{start // _MAX_BATCH_SIZE + 1:03d}")
+        try:
+            verdicts.update(_judge_batch(
+                client, content, batch, run_id=batch_run_id, retries=retries,
+                include_dialogue=include_dialogue, usage=usage, trace=trace,
+                dirs=dirs, value_weights=value_weights))
+        except JudgeError as exc:
+            errors.append(exc)
+            logger.warning("judge 批次 %s 未取得有效判决：%s", batch_run_id, exc)
+    if errors and not verdicts:
+        raise errors[0]
+    return verdicts
 
-    def build_messages(batch: list[VerdictTarget], attempt: int) -> list[dict]:
-        batch_candidates = [candidates_by_key[target.key] for target in batch]
-        request = render_verdict_request(
-            render_content(
-                content,
-                {"script", "dialogue"} if include_dialogue else {"script"}),
-            judge_entry_rows(batch_candidates, dirs or []))
+
+def _candidate_tag_kind(candidate: dict, dir_index: dict[str, dict]) -> str:
+    raw = candidate.get("tag_kind")
+    if not raw and candidate.get("dir_ids"):
+        first_dir = dir_index.get(candidate["dir_ids"][0]) or {}
+        raw = first_dir.get("scope")
+    return normalize_tag_kind(raw)
+
+
+def _judge_batch(client, content, candidates, *, run_id, retries, include_dialogue,
+                 usage, trace, dirs, value_weights) -> dict[str, dict]:
+    pending = {row.get("candidate_id") or normalize_key(row["tag"]): row
+               for row in candidates}
+    trace_offset = len(trace.get("raw", [])) if trace is not None else 0
+    verdicts: dict[str, dict] = {}
+    dir_index = {entry["dir_id"]: entry for entry in (dirs or [])}
+    last_error = ""
+    last_raw = ""
+    for attempt in range(retries + 1):
+        dir_ids = dict.fromkeys(dir_id for row in pending.values()
+                                for dir_id in row.get("dir_ids", [])
+                                if dir_id in dir_index)
+        request = build_judge_messages(
+            content, list(pending.values()), include_dialogue=include_dialogue,
+            dirs=[dir_index[dir_id] for dir_id in dir_ids])
         if attempt:
             request[0]["content"] += JUDGE_RETRY_HINT
-        return request
-
-    verdicts, errors = run_verdicts(
-        client, targets, build_messages=build_messages, run_id=run_id,
-        policy=VerdictPolicy(max_batch_size=_MAX_BATCH_SIZE),
-        value_weights=value_weights,
-        match_by_name=True, trace=trace, usage=usage)
-    if errors:
-        logger.warning("judge %d 条候选未取得判决：%s", len(errors),
-                       "；".join(errors.values()))
-    if not verdicts:
-        raise JudgeError("；".join(dict.fromkeys(errors.values()))
-                         or "judge 未返回任何有效判决")
+        response = client.complete(request, f"{run_id}:judge{'' if attempt == 0 else attempt}")
+        if usage is not None:
+            accumulate_usage(usage, response.usage)
+        raw_text = response.content or ""
+        last_raw = raw_text[:400]
+        if trace is not None:
+            trace.setdefault("raw", []).append(
+                {"attempt": trace_offset + attempt, "content": raw_text})
+        problems = []
+        if response.ok:
+            try:
+                items = parse_judge_items(raw_text)
+            except MTGParseError as exc:
+                items = exc.items
+                problems.append(str(exc))
+            for key, item in _map_items(items, candidates).items():
+                if key not in pending:
+                    continue
+                candidate = pending.pop(key)
+                tag_kind = _candidate_tag_kind(candidate, dir_index)
+                item["tag_kind"] = tag_kind
+                item["value"] = aggregate_value_score(
+                    item["value_scores"], tag_kind, weights=value_weights)
+                verdicts[key] = item
+        else:
+            problems.append(f"judge 调用失败: {response.raw.get('error')}")
+        missing_tags = [row["tag"] for key, row in pending.items() if key not in verdicts]
+        if missing_tags:
+            problems.append("缺少有效判决：" + "、".join(missing_tags))
+        if problems:
+            last_error = "；".join(problems)
+            if trace is not None:
+                trace.setdefault("errors", []).append(
+                    {"attempt": trace_offset + attempt, "error": last_error})
+        if not pending or not response.ok:
+            break
+    if pending:
+        if not verdicts:
+            raise JudgeError(f"{last_error}；原始输出前 400 字: {last_raw!r}")
+        if trace is not None:
+            trace["salvaged"] = trace.get("salvaged", 0) + len(verdicts)
+        logger.warning("judge 部分候选未判，保留 %d 条合格判决：%s", len(verdicts), last_error)
     return verdicts
