@@ -266,6 +266,18 @@ class Settings(BaseSettings):
     open_eval_review_reasoning_effort: str = "low"
     open_eval_review_max_tokens: int = Field(default=8192, gt=0)
     open_eval_review_concurrency: int = Field(default=4, gt=0)
+    # ---------- 阶段 10：通用工具调用能力（2026-12） ----------
+    # 百度千帆联网搜索 API Key（格式 bce-v3/AK/SK，作为 Bearer token）。
+    # 在千帆控制台「应用密钥」页面创建；空串 = 未配置，工具调用时返回错误提示
+    baidu_search_api_key: str = ""
+    # 企业内网 HTTP 代理地址（如 http://proxyhk.huawei.com:8080）。
+    # 代理拦截 TLS 时需配合 http_verify_ssl=False；空串 = 直连
+    http_proxy: str = ""
+    # HTTP SSL 证书验证开关。代理拦截 TLS（企业内网常见）时需 False；
+    # 生产外网环境应保持 True（TAGPLT_HTTP_VERIFY_SSL 可覆盖）
+    http_verify_ssl: bool = True
+    # HTTP 请求超时秒数（工具调用统一）
+    http_timeout: float = 15.0
 
 
 @lru_cache
