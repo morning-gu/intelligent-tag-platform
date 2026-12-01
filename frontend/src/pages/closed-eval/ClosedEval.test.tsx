@@ -57,10 +57,17 @@ vi.mock('../../api/eval', async (importOriginal) => {
 
 // 明细表以模块级 stub 顶替（真实组件经 api mock 拉数——页面层只需断言挂载
 // 与 props 透传，模式同 ClosedEvalReport.test.tsx 的 movie-table mock；
-// vi.mocked(...).mock.calls.at(-1)[0] 即末次渲染 props）。
-vi.mock('../../components/ClosedEvalMovieTable', () => ({
-  default: vi.fn(() => <div data-testid="movie-table-stub" />),
-}))
+// vi.mocked(...).mock.calls.at(-1)[0] 即末次渲染 props）。RunFunnelSummary
+// 用真实实现（报告视图整体漏斗节消费——纯派生组件零请求）。
+vi.mock('../../components/ClosedEvalMovieTable', async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import('../../components/ClosedEvalMovieTable')
+  >()
+  return {
+    ...actual,
+    default: vi.fn(() => <div data-testid="movie-table-stub" />),
+  }
+})
 
 const mockedListDatasets = vi.mocked(listDatasets)
 const mockedListMovies = vi.mocked(listMovies)

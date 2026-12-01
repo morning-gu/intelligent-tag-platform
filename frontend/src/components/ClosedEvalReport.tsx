@@ -1,38 +1,52 @@
-// 闭环评测报告视图（Task 9）：report.json 的九块只读渲染——① 部分口径警示
-// （banner/warning 非空才出 Alert.warning）② 汇总 Statistic 卡 ③ θ×K 网格表
-// ④ 基线对照表（系统/先验/随机）⑤ 覆盖分布 BarChart（5 桶计数）+ min/中位/max
-// ⑥ Spearman 宏值 + 每片 Collapse ⑦ 失败影片列表（空 → 整块不渲染）⑧ 产物
-// 下载（fileUrl 拼路径 + <a download> 原生下载）⑨ Alert.info 银标准 note 原文
-// + calibre 小字。另在 Spearman 节后接「单片明细」表（ClosedEvalMovieTable，
-// runId 直传，摘要/明细拉取由子组件自理）。
-// null 一律「暂无」（None≠0 纪律）：网格格值缺失、CI 缺失（只出值不出 ±）、
-// 档位缺格（k 不在本次档位）、基线缺行、calibre 可空字段同口径。
-// 汇总/基线的取格规则：统一取格约定（P@10/nDCG@10 → θ≈0.2、R@20 → θ≈0.8）
-// 的最近「有值」格（并列取小 θ）——目标 θ 格无有效影片（指标 null）时回退
-// 最近有值格，宁出近似不空屏；k 整档缺格才是「暂无」。随机基线只出 P/R
-// （GridRow 契约无 ndcg_random）。卡题标实际取格 θ、基线列头标约定字面量。
-import { Alert, Collapse, Statistic, Table, Typography } from 'antd'
+// 闭环评测报告视图（报告重设计 2026-12-01，schema v2 八节）：report.json 的
+// 只读渲染——顶部三选择器（K ∈ 10/15/20、θ 对 ∈ (0.2,0.5)/(0.2,0.8)/
+// (0.5,0.8)、N ∈ 1/2/3，缺省 10/(0.2,0.8)/3——全组合已预计算，切换零请求）
+// 驱动 ① 基线对照（系统/先验/随机 × 五指标，全跟选择器；随机行五列全出，
+// nDCG 取节内 ndcg_random）② 整体漏斗（RunFunnelSummary 真实实现；挂载
+// getRunMovies(runId) 无参自拉一次——漏斗计数与 θ/K/N 无关，选择器切换不
+// 重拉；404/失败 → 「暂无」）③ θ×K 网格（纯 P/R，nDCG 迁独立节）④ N×K
+// 网格（P/R固k/R真值窗双 R 列 + 角格解释力脚注）⑤ nDCG 节（连续恒显 +
+// 三档跟 θ 对）⑥ 覆盖分布 ⑦ Spearman ⑧ 单片明细（ClosedEvalMovieTable，
+// params 选择器透传）。失败影片/下载/银标准口径保留；旧 schema（n_grid/
+// ndcg 键缺失、prior 旧数组形态）→ 新节一律「暂无」不崩（None≠0）。
+// 取格约定（pick_theta/pick_k「最近有值格」回退）整套退役：选择器直取
+// 固定格，格缺 → 暂无，宁缺勿假。
+import { Alert, Collapse, Select, Spin, Table, Typography } from 'antd'
 import type { TableProps } from 'antd'
+import { useEffect, useState } from 'react'
 import {
   fileUrl,
+  getRunMovies,
   type ClosedEvalReport as ClosedEvalReportData,
   type EvalFileName,
+  type GradedNdcgRow,
   type GridRow,
+  type MovieSummaryRow,
+  type NGridRow,
+  type NdcgRow,
 } from '../api/eval'
 import BarChart from './BarChart'
 import type { BarItem } from './BarChart'
-import ClosedEvalMovieTable from './ClosedEvalMovieTable'
+import ClosedEvalMovieTable, { RunFunnelSummary } from './ClosedEvalMovieTable'
 
 const NA = '暂无'
 
-/** 汇总与基线的目标 K 档（P/nDCG 取 K=10、R 取 K=20）。 */
-const K_P = 10
-const K_R = 20
+/** 选择器档位（后端 closed_ranking 常量镜像，值变更须两侧同步）。 */
+const K_OPTIONS = [10, 15, 20]
+const N_OPTIONS = [1, 2, 3]
+const THETA_PAIRS: [number, number][] = [
+  [0.2, 0.5],
+  [0.2, 0.8],
+  [0.5, 0.8],
+]
 
-/** 统一取格约定的 θ 目标（镜像后端 closed_ranking 常量，值变更须两侧同步）：
- * P@10/nDCG@10 → θ≈0.2、R@20 → θ≈0.8；取格=最接近目标的有值格（并列取小）。 */
-const THETA_P_TARGET = 0.2
-const THETA_R_TARGET = 0.8
+/** 报告页选择器状态（缺省 = 记录行口径：K=10、(θ1,θ2)=(0.2,0.8)、N=3）。 */
+interface ReportParams {
+  k: number
+  theta1: number
+  theta2: number
+  n: number
+}
 
 /** 产物下载三条（后端 files 端点白名单的子集）。 */
 const DOWNLOADS: EvalFileName[] = ['report.md', 'metrics.csv', 'raw_results.json']
@@ -56,36 +70,6 @@ function naText(v: string | null): string {
   return v ?? NA
 }
 
-/** 网格取格：指定 K 的有值格中 θ 最接近 0.4（并列取小 θ）；全无值 → null。
- * 「有值」逐字段判定——θ=0.4 格无有效影片（指标 null）时回退最近有值格。 */
-/** 统一取格：该字段「有值」的格中 θ 最接近目标的一格（并列取小；距离按
- * 1e9 取整再比——与后端 closed_eval._pick_valued_cell / movie_breakdown
- * .pick_theta 同规则，浮点表示噪声不击穿并列；无有值格 → null）。
- * 卡值与卡题 θ 一律从本函数的同一格取（终审 Important：行存在但该字段
- * null 时按字段回退，题注如实标回退档 θ）。 */
-function pickRow(
-  rows: GridRow[],
-  k: number,
-  field: 'precision' | 'recall' | 'ndcg' | 'precision_random' | 'recall_random',
-  thetaTarget: number,
-): GridRow | null {
-  const distance = (theta: number) =>
-    Math.round(Math.abs(theta - thetaTarget) * 1e9) / 1e9
-  const valued = rows
-    .filter((r) => r.k === k && r[field] !== null)
-    .sort((a, b) => distance(a.theta) - distance(b.theta) || a.theta - b.theta)
-  return valued.length > 0 ? valued[0] : null
-}
-
-function pickField(
-  rows: GridRow[],
-  k: number,
-  field: 'precision' | 'recall' | 'ndcg' | 'precision_random' | 'recall_random',
-  thetaTarget: number,
-): number | null {
-  return pickRow(rows, k, field, thetaTarget)?.[field] ?? null
-}
-
 /** 指标 ±CI 渲染：值 null → 暂无；CI 缺失只出值；统一 `0.42 ± [0.31, 0.53]`。 */
 function ciText(v: number | null, ci: [number, number] | null): string {
   if (v === null) return NA
@@ -104,31 +88,104 @@ function coverageBars(values: number[]): BarItem[] {
   })
 }
 
-/** θ×K 网格列（null 一律「暂无」）。 */
+// ---------- 固定格查找（选择器直取；格缺 → null → 暂无，无回退） ----------
+
+function gridCell(rows: GridRow[] | undefined, theta: number, k: number): GridRow | null {
+  return rows?.find((r) => r.theta === theta && r.k === k) ?? null
+}
+
+function nCell(rows: NGridRow[] | undefined, k: number, n: number): NGridRow | null {
+  return rows?.find((r) => r.k === k && r.n === n) ?? null
+}
+
+function gradedCell(rows: GradedNdcgRow[] | undefined, lo: number, hi: number,
+                    k: number): GradedNdcgRow | null {
+  return rows?.find((r) => r.lo === lo && r.hi === hi && r.k === k) ?? null
+}
+
+/** 旧 schema 容错取值：行存在但键缺失/旧形态 → null（None≠0）。 */
+function num(v: number | null | undefined): number | null {
+  return typeof v === 'number' ? v : null
+}
+
+/** 先验节（旧 schema 的 prior 是裸数组 → 视为无节，先验行五列「暂无」）。 */
+function priorSection(report: ClosedEvalReportData): {
+  grid: GridRow[] | undefined
+  n_grid: NGridRow[] | undefined
+  graded: GradedNdcgRow[] | undefined
+} {
+  const prior = report.baselines?.prior as
+    | { grid?: GridRow[]; n_grid?: NGridRow[]; ndcg?: { graded?: GradedNdcgRow[] } }
+    | GridRow[]
+    | undefined
+  if (!prior || Array.isArray(prior)) {
+    return { grid: undefined, n_grid: undefined, graded: undefined }
+  }
+  return { grid: prior.grid, n_grid: prior.n_grid, graded: prior.ndcg?.graded }
+}
+
+/** 整体漏斗块：θ/K/N 无关——挂载无参自拉一次（选择器切换不重拉）；404/
+ * 失败 → 「暂无」（RunFunnelSummary 的 absent 口径）；在途 Spin。 */
+function OverallFunnel({ runId }: { runId: string }): JSX.Element {
+  const [rows, setRows] = useState<MovieSummaryRow[] | null>(null)
+  const [loaded, setLoaded] = useState(false)
+  useEffect(() => {
+    let cancelled = false
+    getRunMovies(runId)
+      .then((payload) => {
+        if (!cancelled) setRows(payload.rows)
+      })
+      .catch(() => {
+        // 404（运行中/产物缺失）与其他失败同口径：漏斗「暂无」不崩
+      })
+      .finally(() => {
+        if (!cancelled) setLoaded(true)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [runId])
+  if (!loaded) return <Spin size="small" />
+  return <RunFunnelSummary rows={rows ?? []} />
+}
+
+/** θ×K 网格列（纯集合指标——nDCG 迁独立节；null 一律「暂无」）。 */
 const gridColumns: TableProps<GridRow>['columns'] = [
   { title: 'θ', dataIndex: 'theta' },
   { title: 'K', dataIndex: 'k' },
+  { title: 'n', dataIndex: 'n_valid' },
   { title: 'P（±CI）', key: 'precision', render: (_, r) => ciText(r.precision, r.precision_ci) },
   { title: 'R（±CI）', key: 'recall', render: (_, r) => ciText(r.recall, r.recall_ci) },
-  { title: 'nDCG（±CI）', key: 'ndcg', render: (_, r) => ciText(r.ndcg, r.ndcg_ci) },
   { title: '随机 P', key: 'precision_random', render: (_, r) => na(r.precision_random) },
   { title: '随机 R', key: 'recall_random', render: (_, r) => na(r.recall_random) },
 ]
 
-/** 基线对照行（三行同列形）。 */
-interface BaselineRow {
-  name: string
-  p10: number | null
-  r20: number | null
-  ndcg10: number | null
-}
+/** N×K 网格列（名次窗三指标：P 实际条数 / R固k 行级 / R真值窗 仅网格）。 */
+const nGridColumns: TableProps<NGridRow>['columns'] = [
+  { title: 'K', dataIndex: 'k' },
+  { title: 'N', dataIndex: 'n' },
+  { title: 'n', dataIndex: 'n_valid' },
+  { title: 'P（±CI）', key: 'p', render: (_, r) => ciText(r.p, r.p_ci) },
+  { title: 'R固k（±CI）', key: 'r_fixk', render: (_, r) => ciText(r.r_fixk, r.r_fixk_ci) },
+  { title: 'R真值窗（±CI）', key: 'r_gtwin', render: (_, r) => ciText(r.r_gtwin, r.r_gtwin_ci) },
+  { title: '随机 P', key: 'p_random', render: (_, r) => na(r.p_random) },
+  { title: '随机 R窗', key: 'r_gtwin_random', render: (_, r) => na(r.r_gtwin_random) },
+]
 
-// 基线列头标约定字面量（列级表头三行共用、各自实际取格可能不同，无法逐格标）
-const baselineColumns: TableProps<BaselineRow>['columns'] = [
-  { title: '口径', dataIndex: 'name' },
-  { title: `P@10(θ${THETA_P_TARGET})`, dataIndex: 'p10', render: na },
-  { title: `R@20(θ${THETA_R_TARGET})`, dataIndex: 'r20', render: na },
-  { title: `nDCG@10(θ${THETA_P_TARGET})`, dataIndex: 'ndcg10', render: na },
+const ndcgContColumns: TableProps<NdcgRow>['columns'] = [
+  { title: 'K', dataIndex: 'k' },
+  { title: 'n', dataIndex: 'n_valid' },
+  { title: 'nDCG（±CI）', key: 'ndcg', render: (_, r) => ciText(r.ndcg, r.ndcg_ci) },
+  { title: '随机', key: 'ndcg_random', render: (_, r) => na(r.ndcg_random) },
+]
+
+const ndcgGradedColumns: TableProps<GradedNdcgRow>['columns'] = [
+  { title: 'θ1', dataIndex: 'lo' },
+  { title: 'θ2', dataIndex: 'hi' },
+  { title: 'K', dataIndex: 'k' },
+  { title: 'n', dataIndex: 'n_valid' },
+  { title: 'nDCG（±CI）', key: 'ndcg', render: (_, r) => ciText(r.ndcg, r.ndcg_ci) },
+  { title: '随机', key: 'ndcg_random', render: (_, r) => na(r.ndcg_random) },
 ]
 
 const perMovieColumns: TableProps<{ tt: string; spearman: number | null }>['columns'] = [
@@ -141,6 +198,16 @@ const failedColumns: TableProps<{ tt: string; error: string }>['columns'] = [
   { title: '错误', dataIndex: 'error' },
 ]
 
+/** 基线对照行（三行同列形：系统/先验/随机 × 五指标）。 */
+interface BaselineRow {
+  name: string
+  p: number | null
+  r: number | null
+  pN: number | null
+  rN: number | null
+  ndcg: number | null
+}
+
 export default function ClosedEvalReport({
   report,
   runId,
@@ -148,42 +215,57 @@ export default function ClosedEvalReport({
   report: ClosedEvalReportData
   runId: string
 }) {
+  // 选择器状态（缺省 = 记录行口径；切换零请求——全组合已预计算进 report）
+  const [params, setParams] = useState<ReportParams>({
+    k: 10, theta1: 0.2, theta2: 0.8, n: 3,
+  })
+  const { k, theta1, theta2, n } = params
   const grid = report.grid
-  const prior = report.baselines.prior
-  // 汇总五键：统一取格约定（P@10/nDCG@10 = θ≈0.2 的最近有值格 @K=10、
-  // R@20 = θ≈0.8 的最近有值格 @K=20）；卡题标实际取格 θ（无格回退约定字面量）
-  // 每卡各自取格（值与题注 θ 同源同格）：P 卡与 nDCG 卡可能落在不同 θ 档
-  // （某档 precision null 而 ndcg 有值），各自如实标注
-  const p10Row = pickRow(grid, K_P, 'precision', THETA_P_TARGET)
-  const ndcg10Row = pickRow(grid, K_P, 'ndcg', THETA_P_TARGET)
-  const r20Row = pickRow(grid, K_R, 'recall', THETA_R_TARGET)
-  const p10 = p10Row?.precision ?? null
-  const ndcg10 = ndcg10Row?.ndcg ?? null
-  const r20 = r20Row?.recall ?? null
+  const nGrid = report.n_grid
+  const graded = report.ndcg?.graded
+  const continuous = report.ndcg?.continuous
+  const prior = priorSection(report)
 
-  const summary = [
-    { key: 'ndcg10', title: `nDCG@10(θ${ndcg10Row?.theta ?? THETA_P_TARGET})`, value: ndcg10 },
-    { key: 'p10', title: `P@10(θ${p10Row?.theta ?? THETA_P_TARGET})`, value: p10 },
-    { key: 'r20', title: `R@20(θ${r20Row?.theta ?? THETA_R_TARGET})`, value: r20 },
-    { key: 'coverage-median', title: '覆盖中位', value: report.coverage.median },
-    { key: 'spearman-macro', title: 'Spearman 宏', value: report.spearman.macro },
-  ]
-
+  // ① 基线对照三行：系统（grid/n_grid/ndcg 各节）/ 先验（baselines.prior
+  // 三节）/ 随机（节内 *_random 键——旧契约「随机只出 P/R」退役）
   const baselineRows: BaselineRow[] = [
-    { name: '系统', p10, r20, ndcg10 },
+    {
+      name: '系统',
+      p: num(gridCell(grid, theta1, k)?.precision),
+      r: num(gridCell(grid, theta2, k)?.recall),
+      pN: num(nCell(nGrid, k, n)?.p),
+      rN: num(nCell(nGrid, k, n)?.r_fixk),
+      ndcg: num(gradedCell(graded, theta1, theta2, k)?.ndcg),
+    },
     {
       name: '先验',
-      p10: pickField(prior, K_P, 'precision', THETA_P_TARGET),
-      r20: pickField(prior, K_R, 'recall', THETA_R_TARGET),
-      ndcg10: pickField(prior, K_P, 'ndcg', THETA_P_TARGET),
+      p: num(gridCell(prior.grid, theta1, k)?.precision),
+      r: num(gridCell(prior.grid, theta2, k)?.recall),
+      pN: num(nCell(prior.n_grid, k, n)?.p),
+      rN: num(nCell(prior.n_grid, k, n)?.r_fixk),
+      ndcg: num(gradedCell(prior.graded, theta1, theta2, k)?.ndcg),
     },
     {
       name: '随机',
-      p10: pickField(grid, K_P, 'precision_random', THETA_P_TARGET),
-      r20: pickField(grid, K_R, 'recall_random', THETA_R_TARGET),
-      ndcg10: null, // 契约无 ndcg_random，随机档只出 P/R
+      p: num(gridCell(grid, theta1, k)?.precision_random),
+      r: num(gridCell(grid, theta2, k)?.recall_random),
+      pN: num(nCell(nGrid, k, n)?.p_random),
+      rN: num(nCell(nGrid, k, n)?.r_fixk_random),
+      ndcg: num(gradedCell(graded, theta1, theta2, k)?.ndcg_random),
     },
   ]
+  const baselineColumns: TableProps<BaselineRow>['columns'] = [
+    { title: '口径', dataIndex: 'name' },
+    { title: `P@${k}(θ${theta1})`, dataIndex: 'p', render: na },
+    { title: `R@${k}(θ${theta2})`, dataIndex: 'r', render: na },
+    { title: `P@${k}(N=${n})`, dataIndex: 'pN', render: na },
+    { title: `R@${k}(N=${n})`, dataIndex: 'rN', render: na },
+    { title: `nDCG@${k}三档(${theta1},${theta2})`, dataIndex: 'ndcg', render: na },
+  ]
+
+  // nDCG 三档表跟 θ 对选择器（连续表恒显全部 K 行）
+  const gradedRows = (graded ?? []).filter(
+    (r) => r.lo === theta1 && r.hi === theta2)
 
   const coverageStats = `min ${na(report.coverage.min)} · 中位 ${na(report.coverage.median)} · max ${na(report.coverage.max)}`
   const calibre = report.calibre
@@ -193,12 +275,60 @@ export default function ClosedEvalReport({
       {report.banner !== null && <Alert type="warning" showIcon message={report.banner} />}
       {report.warning !== null && <Alert type="warning" showIcon message={report.warning} />}
 
-      <div data-testid="summary-row" style={{ display: 'flex', gap: 48, flexWrap: 'wrap' }}>
-        {summary.map((s) => (
-          <div key={s.key} data-testid={`summary-${s.key}`}>
-            <Statistic title={s.title} value={s.value === null ? NA : s.value} />
-          </div>
-        ))}
+      {/* 选择器：K / θ 对 / N（全组合预计算，切换零请求） */}
+      <div
+        data-testid="report-params"
+        style={{ display: 'flex', gap: 8, alignItems: 'center' }}
+      >
+        <Typography.Text type="secondary">指标口径：</Typography.Text>
+        <Select
+          data-testid="param-k-select"
+          aria-label="K 档"
+          style={{ width: 80 }}
+          value={k}
+          options={K_OPTIONS.map((v) => ({ value: v, label: String(v) }))}
+          virtual={false}
+          onChange={(v) => setParams((p) => ({ ...p, k: v }))}
+        />
+        <Select
+          data-testid="param-theta-pair-select"
+          aria-label="θ 对"
+          style={{ width: 130 }}
+          value={`${theta1},${theta2}`}
+          options={THETA_PAIRS.map(([lo, hi]) => ({
+            value: `${lo},${hi}`,
+            label: `(${lo},${hi})`,
+          }))}
+          virtual={false}
+          onChange={(v) => {
+            const [lo, hi] = v.split(',').map(Number)
+            setParams((p) => ({ ...p, theta1: lo, theta2: hi }))
+          }}
+        />
+        <Select
+          data-testid="param-n-select"
+          aria-label="N 档"
+          style={{ width: 80 }}
+          value={n}
+          options={N_OPTIONS.map((v) => ({ value: v, label: String(v) }))}
+          virtual={false}
+          onChange={(v) => setParams((p) => ({ ...p, n: v }))}
+        />
+      </div>
+
+      <div data-testid="baseline-section">
+        <Typography.Title level={5}>基线对照</Typography.Title>
+        <Table<BaselineRow>
+          rowKey="name"
+          columns={baselineColumns}
+          dataSource={baselineRows}
+          pagination={false}
+          size="small"
+        />
+      </div>
+
+      <div data-testid="funnel-section">
+        <OverallFunnel runId={runId} />
       </div>
 
       <div data-testid="grid-section">
@@ -212,12 +342,36 @@ export default function ClosedEvalReport({
         />
       </div>
 
-      <div data-testid="baseline-section">
-        <Typography.Title level={5}>基线对照</Typography.Title>
-        <Table<BaselineRow>
-          rowKey="name"
-          columns={baselineColumns}
-          dataSource={baselineRows}
+      <div data-testid="n-grid-section">
+        <Typography.Title level={5}>N×K 网格</Typography.Title>
+        <Table<NGridRow>
+          rowKey={(r) => `${r.k}-${r.n}`}
+          columns={nGridColumns}
+          dataSource={nGrid ?? []}
+          pagination={false}
+          size="small"
+        />
+        <Typography.Text type="secondary">
+          R固k = 交集/K（记录行/基线表行级口径）；R真值窗 = 交集/(N·K)（仅
+          网格出）。(K=20, N=3) 真值窗 = top-60/83（宇宙 72%），解释力弱；
+          论文引用口径建议 N≤2。
+        </Typography.Text>
+      </div>
+
+      <div data-testid="ndcg-section">
+        <Typography.Title level={5}>nDCG（连续增益）</Typography.Title>
+        <Table<NdcgRow>
+          rowKey={(r) => `cont-${r.k}`}
+          columns={ndcgContColumns}
+          dataSource={continuous ?? []}
+          pagination={false}
+          size="small"
+        />
+        <Typography.Title level={5}>nDCG（三档分级）</Typography.Title>
+        <Table<GradedNdcgRow>
+          rowKey={(r) => `graded-${r.lo}-${r.hi}-${r.k}`}
+          columns={ndcgGradedColumns}
+          dataSource={gradedRows}
           pagination={false}
           size="small"
         />
@@ -253,7 +407,7 @@ export default function ClosedEvalReport({
 
       <div data-testid="movie-section">
         <Typography.Title level={5}>单片明细</Typography.Title>
-        <ClosedEvalMovieTable runId={runId} />
+        <ClosedEvalMovieTable runId={runId} params={params} />
       </div>
 
       {report.failed_movies.length > 0 && (

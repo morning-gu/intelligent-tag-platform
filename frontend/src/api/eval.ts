@@ -80,27 +80,70 @@ export interface RunSummary {
   ndcg10_graded: number | null
 }
 
-/** θ×K 网格单格（report.json grid 行）：指标 null 表示该 θ 下无有效影片
- * （None≠0）；CI 为逐样本自举百分位区间 [lo, hi]。 */
+/** θ×K 网格单格（report.json grid 行，schema v2）：纯集合指标 P/R——
+ * nDCG 已迁独立节（格内 ndcg/ndcg_ci 退役）；指标 null 表示该 θ 下无有效
+ * 影片（None≠0）；CI 为逐样本自举百分位区间 [lo, hi]。 */
 export interface GridRow {
   theta: number
   k: number
   n_valid: number
   precision: number | null
   recall: number | null
-  ndcg: number | null
   precision_ci: [number, number] | null
   recall_ci: [number, number] | null
-  ndcg_ci: [number, number] | null
   precision_random: number | null
   recall_random: number | null
 }
 
-/** 闭环评测报告（GET /runs/{id}/report，report.json 原样透出，与后端
- * assemble_report 结构一致）：banner/warning 为部分口径提示（全量 →
- * null）；先验基线与系统吃同一指标管线，格值可比；note 为银标准警示
- * （genome relevance 是模型输出非人工标注），展示时恒不可省。 */
+/** N×K 网格单格（report.json n_grid 行）：名次窗三指标——p = 交集/实际
+ * 条数、r_fixk = 交集/K（行级口径）、r_gtwin = 交集/(N·K)（仅网格出）；
+ * hits = 全 run 命中总数（对账用）。 */
+export interface NGridRow {
+  k: number
+  n: number
+  n_valid: number
+  p: number | null
+  p_ci: [number, number] | null
+  r_fixk: number | null
+  r_fixk_ci: [number, number] | null
+  r_gtwin: number | null
+  r_gtwin_ci: [number, number] | null
+  hits: number
+  p_random: number | null
+  r_fixk_random: number | null
+  r_gtwin_random: number | null
+}
+
+/** nDCG 节单行（连续）：IDCG≤0 的片剔出（n_valid 随降）；ndcg_random 为
+ * 解析随机期望（均值增益×折扣和/IDCG）。 */
+export interface NdcgRow {
+  k: number
+  n_valid: number
+  ndcg: number | null
+  ndcg_ci: [number, number] | null
+  ndcg_random: number | null
+}
+
+/** nDCG 节分级行（三档 0/1/2 增益，lo/hi 为分级门）。 */
+export interface GradedNdcgRow extends NdcgRow {
+  lo: number
+  hi: number
+}
+
+/** nDCG 节（schema v2）：continuous + graded 两表。 */
+export interface NdcgSection {
+  continuous: NdcgRow[]
+  graded: GradedNdcgRow[]
+}
+
+/** 闭环评测报告（GET /runs/{id}/report，report.json 原样透出，schema v2
+ * 与后端 assemble_report 结构一致）：banner/warning 为部分口径提示（全量
+ * → null）；baselines.prior 与系统同机制三节（格值可比）；note 为银标准
+ * 警示，展示恒不可省。**旧 schema 容错**：n_grid/ndcg 键可选缺失
+ * （旧报告 → 前端各节「暂无」）；baselines.prior 旧形态为裸数组——运行
+ * 时以「非 dict → 先验行暂无」容错。 */
 export interface ClosedEvalReport {
+  schema: number
   banner: string | null
   sample_accounting: {
     total: number
@@ -110,7 +153,15 @@ export interface ClosedEvalReport {
     no_gt: number
   }
   grid: GridRow[]
-  baselines: { prior: GridRow[] }
+  n_grid?: NGridRow[]
+  ndcg?: NdcgSection
+  baselines: {
+    prior: {
+      grid: GridRow[]
+      n_grid?: NGridRow[]
+      ndcg?: NdcgSection
+    }
+  }
   coverage: {
     min: number | null
     median: number | null
