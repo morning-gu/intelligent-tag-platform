@@ -1,6 +1,8 @@
 # 闭环评测报告重设计（θ 三档锚 + N 名次轴 + 分级 nDCG + 漏斗聚合）
 
-日期：2026-12-01 · 状态：待批准 · 前置讨论：brainstorming（口径研究 15+ 轮；
+日期：2026-12-01 · 状态：已批准并实施（Tasks 1-9 落地，见
+docs/superpowers/plans/2026-12-01-closed-report-redesign.md；口径变更声明
+见 docs/eval.md §4） · 前置讨论：brainstorming（口径研究 15+ 轮；
 四项 AskUserQuestion 拍板 + 四条用户修正，见 §4）
 
 ## 1. 意图与动因
