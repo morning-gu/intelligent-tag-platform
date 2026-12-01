@@ -67,7 +67,7 @@ class Candidate(Record):
     usage_claim: NonEmptyText = Field(
         description="网页呈现的片外具体用法，写清谁在什么事上这样说，必要时写出梗的原话")
     confidence: Literal["corroborated", "weak"] = Field(
-        description="corroborated 表示工具结果里既能看到它和本片的对应，也能看到片外具体用法；"
+        description="corroborated 表示工具结果里既能看到它和本片的对应，也能看到片外具体用法（影评和台词盘点不算片外用法）；"
                     "weak 表示只看到其中一侧，另一侧凭先验知识补上，并在 usage_claim 里注明缺哪一侧")
     evidence: list[Evidence] = Field(min_length=1, description="支撑本条的网页，至少一项，每项含以下字段")
 
