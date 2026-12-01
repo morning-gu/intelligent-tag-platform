@@ -11,14 +11,11 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Callable
+from typing import Any
 
+from tagplatform.capabilities.tools._http import HttpTransport, build_http_transport
 from tagplatform.capabilities.tools.base import ToolResult
 from tagplatform.settings import Settings
-
-# 传输函数签名：(url, headers, body_bytes) -> (status_code, response_text)
-# 注入时全程零网络；默认实现懒构建 httpx Client
-HttpTransport = Callable[[str, dict[str, str], bytes], tuple[int, str]]
 
 BAIDU_SEARCH_URL = "https://qianfan.baidubce.com/v2/ai_search/web_search"
 
@@ -53,23 +50,9 @@ class BaiduSearchTool:
         self._transport = transport
 
     def _build_transport(self) -> HttpTransport:
-        """按 proxy/verify_ssl/timeout 构建 httpx transport（懒导入）。
-
-        httpx 懒导入：mock/测试路径（transport 注入）不需要安装 httpx，
-        也不付首次 import 开销。与 LLM 的 openai SDK 懒导入同款式。
-        """
-        import httpx
-
-        proxy = self.proxy or None
-        verify = self.verify_ssl
-        timeout = self.timeout
-
-        def transport(url: str, headers: dict[str, str], body: bytes) -> tuple[int, str]:
-            with httpx.Client(proxy=proxy, verify=verify, timeout=timeout) as client:
-                r = client.post(url, content=body, headers=headers)
-                return r.status_code, r.text
-
-        return transport
+        return build_http_transport(
+            proxy=self.proxy, verify_ssl=self.verify_ssl, timeout=self.timeout,
+        )
 
     def execute(self, params: dict) -> ToolResult:
         """执行百度联网搜索。

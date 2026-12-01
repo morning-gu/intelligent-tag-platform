@@ -149,6 +149,7 @@ src/tagplatform/
 │   ├── storage/            SQLAlchemy ORM 模型与数据库会话（结构由 alembic 管理）
 │   ├── embed/ + vectors.py 句向量嵌入（local / remote / mock）与相似度计算
 │   ├── llm/                OpenAI 兼容客户端 / Mock / 用量统计
+│   ├── tools/              外部工具协议、注册表与联网搜索
 │   ├── prompts/            本地化提示词常量与只读注册表（closed / open / open_review / assets）
 │   └── adapters/           内容源与视觉模型适配
 ├── schemas/                影视内容 JSON 契约与上游数据解析
@@ -165,6 +166,20 @@ src/tagplatform/
 ├── settings.py             全局配置（TAGPLT_* 环境变量）
 └── reembed.py              标签/目录向量批量重灌命令行入口
 ```
+
+配置 `TAGPLT_BOCHA_SEARCH_API_KEY` 后，可在 Python 中调用博查搜索。
+
+```python
+from tagplatform.capabilities.tools import build_bocha_search_tool
+from tagplatform.settings import get_settings
+
+tool = build_bocha_search_tool(get_settings())
+result = tool.execute({"query": "电影《流浪地球》访谈", "max_results": 5})
+```
+
+默认返回带摘要的网页。传入 `"mode": "ai"` 可使用非流式 AI Search，传入
+`"answer": True` 可请求生成答案。网页见返回值的 `items`，生成答案和模态卡见 `raw`。
+[博查 Web Search](https://docs.bocha.cn/api/web-search) · [博查 AI Search](https://docs.bocha.cn/api/ai-search)
 
 **数据表**：10 张现行表——`media_asset`、`tag_catalog`（目录）、`tag_define`（标签）、
 `tag_generation_task`、`pre_asset_tag`、`asset_tag`、`tag_import_task`、
