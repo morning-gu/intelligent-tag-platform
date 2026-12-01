@@ -403,6 +403,9 @@ describe('ClosedEvalReport 报告视图（schema v2 八节）', () => {
     const props = mockedMovieTable.mock.calls.at(-1)![0] as Record<string, unknown>
     expect(props.runId).toBe(RUN_ID)
     expect(props.params).toEqual({ k: 10, theta1: 0.2, theta2: 0.8, n: 3 })
+    // 报告页自带整体漏斗节（OverallFunnel）——movie table 内置块必须关闭
+    // （防同页双「整体漏斗」/双份 movies 载荷）
+    expect(props.showOverallFunnel).toBe(false)
     // 选择器切换 → params props 随动
     selectOption('param-k-select', '15')
     const props2 = mockedMovieTable.mock.calls.at(-1)![0] as Record<string, unknown>

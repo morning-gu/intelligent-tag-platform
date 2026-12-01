@@ -244,7 +244,10 @@ const INTERRUPTED_SKELETON_SUMMARY: RunSummary = {
 }
 
 /** getReport 成功夹具（与后端 report.json 组装结构同形，banner/warning 无）。 */
-const REPORT: ClosedEvalReport = {
+/** 旧 schema 形状的报告夹具（grid 带退役的 ndcg 键、baselines.prior 为旧
+ * 裸数组、无 schema/n_grid/ndcg 键——运行时容错全路径；类型断言豁免同
+ * ClosedEvalReport.test 的 OLD_REPORT 模式：旧形状本就不满足 v2 类型）。 */
+const REPORT = {
   banner: null,
   sample_accounting: { total: 30, ok: 28, failed: 2, invalid: 0, no_gt: 0 },
   grid: [
@@ -276,7 +279,7 @@ const REPORT: ClosedEvalReport = {
     gt_sha8: 'abcd1234',
   },
   note: 'genome relevance 是模型输出非人工标注',
-}
+} as unknown as ClosedEvalReport
 
 // ---------- mock 装配与查询辅助 ----------
 

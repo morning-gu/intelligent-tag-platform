@@ -531,10 +531,15 @@ export default function ClosedEvalMovieTable({
   runId,
   refreshTick,
   params,
+  showOverallFunnel = true,
 }: {
   runId: string
   refreshTick?: number
   params?: MetricParams
+  /** 主表上方整体漏斗块开关（报告重设计终审：报告页自带独立漏斗节——
+   * 传 false 防同页双「整体漏斗」/双份 movies 载荷；live 进度视图缺省
+   * true 行为不变）。 */
+  showOverallFunnel?: boolean
 }): JSX.Element {
   const [payload, setPayload] = useState<MovieSummaryPayload | null>(null)
   const [summaryError, setSummaryError] = useState<string | null>(null)
@@ -753,7 +758,7 @@ export default function ClosedEvalMovieTable({
   }
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-      <RunFunnelSummary rows={payload.rows} />
+      {showOverallFunnel && <RunFunnelSummary rows={payload.rows} />}
       <Table<MovieSummaryRow>
         rowKey="tt"
         columns={columns}

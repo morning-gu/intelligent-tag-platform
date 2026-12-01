@@ -744,6 +744,16 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     max_tags: 6,
   }
 
+  it('showOverallFunnel=false：整体漏斗块不渲染（报告页复用自带漏斗节——防双渲染/双载荷），主表照常', async () => {
+    render(<ClosedEvalMovieTable runId={RUN_ID} showOverallFunnel={false} />)
+    await screen.findByText('tt0000001')
+    expect(screen.queryByTestId('run-funnel')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('run-funnel-absent')).not.toBeInTheDocument()
+    // 主表五列照常渲染
+    expect(screen.getByText('P@8(θ0.2)')).toBeInTheDocument()
+    // 缺省（不传）：块照常在（live 进度视图行为不变）——由上一用例覆盖
+  })
+
   it('整体漏斗块：Statistic 五值 + BarChart 五行 + 次要计数 + 存活率 + 覆盖标注', async () => {
     render(<ClosedEvalMovieTable runId={RUN_ID} />)
     const block = await screen.findByTestId('run-funnel')
@@ -818,6 +828,9 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
           spearman: 0.5,
           p_at_k: 0.5,
           r_at_k: 0.5,
+          p_n_at_k: 0.6,
+          r_n_at_k: 0.4,
+          ndcg_at_k: 0.55,
           elapsed_ms: 1000,
           n_produced: 3,
           n_relevant: 8,
@@ -842,6 +855,9 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
           spearman: null,
           p_at_k: null,
           r_at_k: null,
+          p_n_at_k: null,
+          r_n_at_k: null,
+          ndcg_at_k: null,
           elapsed_ms: 2000,
           n_produced: 5,
           n_relevant: 5,

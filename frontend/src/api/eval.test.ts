@@ -110,12 +110,11 @@ describe('取数端点契约', () => {
 describe('起跑/取消端点契约', () => {
   it('startRun：POST /api/v1/eval/closed/runs，载荷 JSON 序列化（全参数）', async () => {
     mockedApiFetch.mockResolvedValue({ run_id: 'run-1' } as never)
-    // 注解钉死 mode 词表（字面量宽化为 string 会编译报错——契约即文档）
+    // 注解钉死 mode 词表（字面量宽化为 string 会编译报错——契约即文档）。
+    // 自定义 θ/K 已退役（报告重设计 2026-12-01）：载荷只有三键
     const req: StartRunRequest = {
       dataset: 'movie-tags-silver',
       movies: { mode: 'custom', ids: ['tt0111161', 'tt1375666'] },
-      thetas: [0.3, 0.4, 0.5],
-      ks: [10, 20],
       concurrency: 4,
     }
 
@@ -128,7 +127,7 @@ describe('起跑/取消端点契约', () => {
     expect(created).toEqual({ run_id: 'run-1' })
   })
 
-  it('startRun：可选项缺省时载荷不含该键（服务端回退默认网格/并发）', async () => {
+  it('startRun：可选项缺省时载荷不含该键（服务端回退默认并发）', async () => {
     mockedApiFetch.mockResolvedValue({ run_id: 'run-1' } as never)
 
     await startRun({ dataset: 'movie-tags-silver', movies: { mode: 'preset30' } })
@@ -155,11 +154,14 @@ describe('起跑/取消端点契约', () => {
   })
 })
 
-describe('getReport 报告契约（report.json 形状）', () => {
+describe('getReport 报告契约（report.json 形状，schema v2）', () => {
   it('GET /api/v1/eval/closed/runs/{run_id}/report，响应原样透出', async () => {
     // 全字段夹具：None → null（该 θ 无有效影片/算不出的片/无警示），
-    // CI 为自举百分位区间 [lo, hi] 元组——编译期钉死契约形状。
+    // CI 为自举百分位区间 [lo, hi] 元组——编译期钉死契约形状（schema v2：
+    // grid 纯 P/R + n_grid 三指标 + ndcg {continuous, graded} 节 +
+    // baselines.prior 三节同形 dict）。
     const report: ClosedEvalReport = {
+      schema: 2,
       banner: null,
       sample_accounting: { total: 30, ok: 28, failed: 2, invalid: 1, no_gt: 5 },
       grid: [
@@ -169,10 +171,8 @@ describe('getReport 报告契约（report.json 形状）', () => {
           n_valid: 27,
           precision: 0.512,
           recall: 0.331,
-          ndcg: 0.602,
           precision_ci: [0.42, 0.6],
           recall_ci: [0.25, 0.41],
-          ndcg_ci: [0.51, 0.68],
           precision_random: 0.12,
           recall_random: 0.3,
         },
@@ -182,30 +182,67 @@ describe('getReport 报告契约（report.json 形状）', () => {
           n_valid: 0,
           precision: null,
           recall: null,
-          ndcg: null,
           precision_ci: null,
           recall_ci: null,
-          ndcg_ci: null,
           precision_random: null,
           recall_random: null,
         },
       ],
-      baselines: {
-        prior: [
-          {
-            theta: 0.4,
-            k: 10,
-            n_valid: 27,
-            precision: 0.2,
-            recall: 0.15,
-            ndcg: 0.3,
-            precision_ci: [0.15, 0.26],
-            recall_ci: [0.1, 0.2],
-            ndcg_ci: [0.24, 0.37],
-            precision_random: 0.12,
-            recall_random: 0.3,
-          },
+      n_grid: [
+        {
+          k: 10,
+          n: 3,
+          n_valid: 28,
+          p: 0.711,
+          p_ci: [0.63, 0.79],
+          r_fixk: 0.686,
+          r_fixk_ci: null,
+          r_gtwin: 0.229,
+          r_gtwin_ci: null,
+          hits: 899,
+          p_random: 0.36,
+          r_fixk_random: 0.36,
+          r_gtwin_random: 0.12,
+        },
+      ],
+      ndcg: {
+        continuous: [
+          { k: 10, n_valid: 28, ndcg: 0.646, ndcg_ci: [0.55, 0.72],
+            ndcg_random: 0.5 },
         ],
+        graded: [
+          { lo: 0.2, hi: 0.8, k: 10, n_valid: 28, ndcg: 0.66,
+            ndcg_ci: null, ndcg_random: 0.55 },
+        ],
+      },
+      baselines: {
+        prior: {
+          grid: [
+            {
+              theta: 0.4,
+              k: 10,
+              n_valid: 27,
+              precision: 0.2,
+              recall: 0.15,
+              precision_ci: [0.15, 0.26],
+              recall_ci: [0.1, 0.2],
+              precision_random: 0.12,
+              recall_random: 0.3,
+            },
+          ],
+          n_grid: [
+            { k: 10, n: 3, n_valid: 28, p: 0.61, p_ci: null, r_fixk: 0.6,
+              r_fixk_ci: null, r_gtwin: 0.2, r_gtwin_ci: null, hits: 783,
+              p_random: null, r_fixk_random: null, r_gtwin_random: null },
+          ],
+          ndcg: {
+            continuous: [],
+            graded: [
+              { lo: 0.2, hi: 0.8, k: 10, n_valid: 28, ndcg: 0.72,
+                ndcg_ci: null, ndcg_random: null },
+            ],
+          },
+        },
       },
       coverage: { min: 0.02, median: 0.11, max: 0.4, values: [0.02, 0.11, 0.4] },
       spearman: {

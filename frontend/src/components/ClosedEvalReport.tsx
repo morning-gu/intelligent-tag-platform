@@ -14,6 +14,7 @@
 import { Alert, Collapse, Select, Spin, Table, Typography } from 'antd'
 import type { TableProps } from 'antd'
 import { useEffect, useState } from 'react'
+import type { JSX } from 'react'
 import {
   fileUrl,
   getRunMovies,
@@ -407,7 +408,13 @@ export default function ClosedEvalReport({
 
       <div data-testid="movie-section">
         <Typography.Title level={5}>单片明细</Typography.Title>
-        <ClosedEvalMovieTable runId={runId} params={params} />
+        {/* showOverallFunnel=false：本页节②已有独立整体漏斗（OverallFunnel
+            自拉）——关闭 movie table 内置块防同页双渲染/双份 movies 载荷 */}
+        <ClosedEvalMovieTable
+          runId={runId}
+          params={params}
+          showOverallFunnel={false}
+        />
       </div>
 
       {report.failed_movies.length > 0 && (

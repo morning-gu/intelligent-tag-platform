@@ -206,10 +206,13 @@ const CLOSED_RUNNING_SUMMARY: RunSummary = {
   started_at: '2026-11-21T09:00:00',
   finished_at: null,
   error: null,
-  ndcg10: null,
+  // 记录行五指标（schema v2）：运行中无报告 → 全 null（None≠0「暂无」）
   p10: null,
-  r20: null,
-  coverage_median: null,
+  r10: null,
+  r10_n_valid: null,
+  p10_n3: null,
+  r10_n3: null,
+  ndcg10_graded: null,
 }
 
 /** getOpenReport 成功夹具（与后端 assemble_open_report 键逐一镜像）。 */
