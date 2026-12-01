@@ -102,7 +102,7 @@ const MOVIES: MovieRef[] = [
   { tt: 'tt0000003', title: '芙蓉镇' },
 ]
 
-/** 历史三行：succeeded（指标齐全）/ cancelled（四指标 null→暂无）/
+/** 历史三行：succeeded（五指标齐全）/ cancelled（五指标 null→暂无）/
  * interrupted（进度与指标全 null→暂无）。finished_at：succeeded/cancelled
  * 有终态时刻，interrupted（老 run）无 → 暂无。 */
 const RUNS_HISTORY: RunSummary[] = [
@@ -116,10 +116,12 @@ const RUNS_HISTORY: RunSummary[] = [
     started_at: '2026-11-19T10:00:00',
     finished_at: '2026-11-19T11:30:00',
     error: null,
-    ndcg10: 0.48,
     p10: 0.52,
-    r20: 0.31,
-    coverage_median: 0.55,
+    r10: 0.31,
+    r10_n_valid: 86,
+    p10_n3: 0.71,
+    r10_n3: 0.69,
+    ndcg10_graded: 0.48,
   },
   {
     run_id: 'run-20261118-090000-cd34',
@@ -131,10 +133,12 @@ const RUNS_HISTORY: RunSummary[] = [
     started_at: '2026-11-18T09:00:00',
     finished_at: '2026-11-18T10:05:00',
     error: null,
-    ndcg10: null,
     p10: null,
-    r20: null,
-    coverage_median: null,
+    r10: null,
+    r10_n_valid: null,
+    p10_n3: null,
+    r10_n3: null,
+    ndcg10_graded: null,
   },
   {
     run_id: 'run-20261117-080000-ef56',
@@ -146,14 +150,16 @@ const RUNS_HISTORY: RunSummary[] = [
     started_at: null,
     finished_at: null,
     error: null,
-    ndcg10: null,
     p10: null,
-    r20: null,
-    coverage_median: null,
+    r10: null,
+    r10_n_valid: null,
+    p10_n3: null,
+    r10_n3: null,
+    ndcg10_graded: null,
   },
 ]
 
-/** 挂载历史里发现的活跃 run 行（运行中无报告，四指标 null；终态时刻未到）。 */
+/** 挂载历史里发现的活跃 run 行（运行中无报告，五指标 null；终态时刻未到）。 */
 const RUNNING_SUMMARY: RunSummary = {
   run_id: 'run-20261120-120000-xy90',
   dataset_id: 'genome-scores',
@@ -164,10 +170,12 @@ const RUNNING_SUMMARY: RunSummary = {
   started_at: '2026-11-20T12:00:00',
   finished_at: null,
   error: null,
-  ndcg10: null,
   p10: null,
-  r20: null,
-  coverage_median: null,
+  r10: null,
+  r10_n_valid: null,
+  p10_n3: null,
+  r10_n3: null,
+  ndcg10_graded: null,
 }
 
 /** getRun 轮询中的进度快照（与 RUNNING_SUMMARY 同 run）。 */
@@ -206,10 +214,6 @@ const FAILED_SUMMARY: RunSummary = {
   status: 'failed',
   done: 14,
   error: 'RuntimeError: 收敛循环异常',
-  ndcg10: null,
-  p10: null,
-  r20: null,
-  coverage_median: null,
 }
 
 /** 终态刷新后的 succeeded 摘要行（404 写序窗口用例：行点击路由需要终态行）。 */
@@ -318,14 +322,17 @@ afterEach(() => {
 // ---------- 用例 ----------
 
 describe('ClosedEval 闭环评测页', () => {
-  it('挂载拉取数据集与历史：行渲染状态 Tag/完成/指标列，null 一律「暂无」', async () => {
+  it('挂载拉取数据集与历史：行渲染状态 Tag/完成/五指标列，null 一律「暂无」', async () => {
     mockIdleApis()
     render(<ClosedEval />)
 
-    // 列头标约定取格（后端 _read_summary 统一约定：θ0.2/θ0.8 最近有值格）
-    expect(screen.getByText('nDCG@10(θ0.2)')).toBeInTheDocument()
+    // 记录行五列（固定口径：P@10(θ0.2)/R@10(θ0.8)/P@10(N=3)/R@10(N=3)=
+    // 交集10/nDCG@10 三档(0.2,0.8)——报告重设计 2026-12-01）
     expect(screen.getByText('P@10(θ0.2)')).toBeInTheDocument()
-    expect(screen.getByText('R@20(θ0.8)')).toBeInTheDocument()
+    expect(screen.getByText('R@10(θ0.8)')).toBeInTheDocument()
+    expect(screen.getByText('P@10(N=3)')).toBeInTheDocument()
+    expect(screen.getByText('R@10(N=3)')).toBeInTheDocument()
+    expect(screen.getByText('nDCG@10三档(0.2,0.8)')).toBeInTheDocument()
 
     // succeeded 行出现即证明挂载历史拉取完成（数据集拉取由下拉选片用例证明）
     const okRow = (await screen.findByText('2026-11-19 10:00:00')).closest('tr')!
@@ -334,23 +341,24 @@ describe('ClosedEval 闭环评测页', () => {
     expect(okRow).toHaveTextContent('已成功')
     expect(okRow).toHaveTextContent('30/30')
     expect(within(okRow).getByText('2')).toBeInTheDocument()
-    expect(okRow).toHaveTextContent('0.48')
     expect(okRow).toHaveTextContent('0.52')
     expect(okRow).toHaveTextContent('0.31')
-    expect(okRow).toHaveTextContent('0.55')
+    expect(okRow).toHaveTextContent('0.71')
+    expect(okRow).toHaveTextContent('0.69')
+    expect(okRow).toHaveTextContent('0.48')
 
-    // cancelled 行：12/30、失败 0，四指标 null → 暂无
+    // cancelled 行：12/30、失败 0，五指标 null → 暂无
     const cancelledRow = screen.getByText('2026-11-18 09:00:00').closest('tr')!
     expect(cancelledRow).toHaveTextContent('已取消')
     expect(cancelledRow).toHaveTextContent('12/30')
     expect(within(cancelledRow).getByText('0')).toBeInTheDocument()
-    expect(within(cancelledRow).getAllByText('暂无')).toHaveLength(4)
+    expect(within(cancelledRow).getAllByText('暂无')).toHaveLength(5)
 
     // interrupted 行（历史表无 run_id 列，全 null 行以状态 Tag 文案定位）：
-    // 进度/指标/开始/结束时间/数据集全 null → 9 个「暂无」
+    // 进度/五指标/开始/结束时间/数据集全 null → 10 个「暂无」
     const interruptedRow = screen.getByText('已中断').closest('tr')!
     expect(interruptedRow).toHaveTextContent('已中断')
-    expect(within(interruptedRow).getAllByText('暂无')).toHaveLength(9)
+    expect(within(interruptedRow).getAllByText('暂无')).toHaveLength(10)
   })
 
   it('历史表渲染结束时间列：有值显示格式化时间，null → 暂无', async () => {
@@ -418,7 +426,7 @@ describe('ClosedEval 闭环评测页', () => {
     expect(within(row).getByRole('button', { name: /删\s*除/ })).toBeDisabled()
   })
 
-  it('起跑：θ/K 逗号串解析为 number[]（默认档），并发度默认 4', async () => {
+  it('起跑：表单无 θ/K 档位输入（退役），载荷只有 dataset/movies/concurrency，并发度默认 4', async () => {
     mockIdleApis()
     mockedStartRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
     // 本用例只断言载荷：受理后的立即首拉给终态，轮询即止（不留活定时器跨卸载）
@@ -427,29 +435,25 @@ describe('ClosedEval 闭环评测页', () => {
     await screen.findByText('2026-11-19 10:00:00')
 
     await selectDataset('genome-scores（交集 83）')
-    // θ/K 填默认档（placeholder 即默认档位提示）
-    fireEvent.change(screen.getByPlaceholderText('默认档 0.2,0.4,0.6,0.8'), {
-      target: { value: '0.2,0.4,0.6,0.8' },
-    })
-    fireEvent.change(screen.getByPlaceholderText('默认档 5,10,20,40'), {
-      target: { value: '5,10,20,40' },
-    })
+    // θ/K 档位输入退役（报告重设计 2026-12-01：档位全局固定）
+    expect(screen.queryByText('θ 档位')).not.toBeInTheDocument()
+    expect(screen.queryByText('K 档位')).not.toBeInTheDocument()
+    expect(screen.queryByPlaceholderText(/默认档/)).not.toBeInTheDocument()
     // 并发度保持初始值 4（input value 为字符串）
     expect(screen.getByRole('spinbutton', { name: '并发度' })).toHaveValue('4')
 
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
 
     await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
+    // 严格深比较：载荷不含 thetas/ks 键（起跑档位退役）
     expect(mockedStartRun).toHaveBeenCalledWith({
       dataset: 'genome-scores',
       movies: { mode: 'preset30' },
-      thetas: [0.2, 0.4, 0.6, 0.8],
-      ks: [5, 10, 20, 40],
       concurrency: 4,
     })
   })
 
-  it('起跑：θ/K 留空不携带（服务端回退默认网格），影片集默认试点 30', async () => {
+  it('起跑：影片集默认试点 30（档位退役后载荷恒三键），服务端回退默认网格', async () => {
     mockIdleApis()
     mockedStartRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
     mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
