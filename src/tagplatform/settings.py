@@ -270,6 +270,8 @@ class Settings(BaseSettings):
     # 百度千帆联网搜索 API Key（格式 bce-v3/AK/SK，作为 Bearer token）。
     # 在千帆控制台「应用密钥」页面创建；空串 = 未配置，工具调用时返回错误提示
     baidu_search_api_key: str = ""
+    # 博查开放平台 API Key（Web Search 和 AI Search 共用）。
+    bocha_search_api_key: str = ""
     # 企业内网 HTTP 代理地址（如 http://proxyhk.huawei.com:8080）。
     # 代理拦截 TLS 时需配合 http_verify_ssl=False；空串 = 直连
     http_proxy: str = ""
