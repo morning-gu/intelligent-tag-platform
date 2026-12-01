@@ -39,6 +39,7 @@ def test_both_arms_receive_identical_prompts_results_and_budget(tmp_path, monkey
     def respond(**kwargs):
         prompts_seen.append(kwargs["messages"].copy())
         assert kwargs["model"] == search.MODEL
+        assert kwargs["response_format"] == {"type": "json_object"}
         choice = SimpleNamespace(delta=SimpleNamespace(content=json.dumps(next(actions))))
         return nullcontext([SimpleNamespace(model="test-gateway-model", choices=[choice])])
 
@@ -142,3 +143,16 @@ def test_prompt_examples_follow_schema_and_system_prompt_is_film_independent():
     bracketed["candidates"][0]["term"] = "让子弹飞一会儿（先别急）"
     with pytest.raises(pydantic.ValidationError, match="hint"):
         search.Submission.model_validate(bracketed)
+
+
+def test_submission_rejects_unseen_evidence_url(tmp_path):
+    session = search.SearchSession(tmp_path, "codex", "测试片", 2)
+    submission = search.Submission.model_validate({
+        "candidates": [{
+            "term": "片中称呼", "hint": "人物的外号", "category": "film_derived", "scope": "this_film",
+            "film_link": "人物的称呼", "usage_claim": "片外沿用", "confidence": "corroborated",
+            "evidence": [{"url": "https://example.com/fabricated", "title": "假标题", "quotation": "假引文"}],
+        }],
+    })
+    with pytest.raises(ValueError, match="未见网址"):
+        session.advance(submission)

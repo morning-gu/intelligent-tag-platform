@@ -157,6 +157,10 @@ class SearchSession:
             raise ValueError("本轮搜索已结束")
         remaining = self.trace["remaining_searches"]
         if isinstance(action, Submission):
+            seen = self.seen_urls()
+            missing = [ev.url for cand in action.candidates for ev in cand.evidence if ev.url not in seen]
+            if missing:
+                raise ValueError(f"evidence.url 必须逐字出自本轮博查工具结果，未见网址：{missing[0]}")
             self.messages.append(message("assistant", action.model_dump()))
             self.trace["stop_reason"] = "model_stopped" if remaining else "budget_reached"
             self.save()
@@ -196,8 +200,8 @@ class SearchSession:
                 payload = json.loads(entry["content"])
             except ValueError:
                 continue
-            if isinstance(payload, dict):
-                urls.update(item.get("url") for item in payload.get("items", []))
+            if isinstance(payload, dict) and isinstance(payload.get("items"), list):
+                urls.update(item["url"] for item in payload["items"] if isinstance(item, dict) and item.get("url"))
         return urls
 
 
@@ -233,6 +237,7 @@ def run_deepseek(session: SearchSession) -> dict:
                 with client.chat.completions.create(
                     model=session.trace["requested_model"], messages=session.messages,
                     temperature=0, max_tokens=16000, stream=True,
+                    response_format={"type": "json_object"},
                 ) as stream:
                     for chunk in stream:
                         if chunk.model:
