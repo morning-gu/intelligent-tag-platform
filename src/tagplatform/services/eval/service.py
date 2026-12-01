@@ -583,6 +583,20 @@ class ClosedEvalService:
                 DEFAULT_THETA_P, DEFAULT_K_P, "ndcg")
             summary["r20"] = _pick_valued_cell(
                 DEFAULT_THETA_R, DEFAULT_K_R, "recall")
+            # schema v2（报告重设计 2026-12-01）：nDCG 迁独立节——格内
+            # 键退役后按新节读（连续 @K10），旧 schema 报告回退旧格键
+            if summary["ndcg10"] is None:
+                ndcg_section = report.get("ndcg")
+                if isinstance(ndcg_section, dict):
+                    cont = ndcg_section.get("continuous")
+                    if isinstance(cont, list):
+                        point = next((p for p in cont
+                                      if isinstance(p, dict)
+                                      and p.get("k") == DEFAULT_K_P
+                                      and isinstance(p.get("ndcg"),
+                                                     (int, float))), None)
+                        if point is not None:
+                            summary["ndcg10"] = point["ndcg"]
         coverage = report.get("coverage")
         if isinstance(coverage, dict):
             summary["coverage_median"] = coverage.get("median")

@@ -79,7 +79,7 @@ def test_ndcg_identical_ranking_is_one():
     s = ClosedSample(ranked=("a", "b", "c", "d"), relevance=rel,
                      system_scores={})
     r = evaluate_closed([s], thetas=(0.4,), ks=(4,))
-    assert r.grid[0].ndcg == pytest.approx(1.0)
+    assert r.ndcg_continuous[0].ndcg == pytest.approx(1.0)
 
 
 def test_invalid_sample_excluded_not_averaged():
@@ -134,7 +134,7 @@ def test_bootstrap_ci_constant_samples():
     gp = r.grid[0]
     assert gp.precision_ci == pytest.approx((0.6, 0.6))
     assert gp.recall_ci == pytest.approx((1.0, 1.0))
-    assert gp.ndcg_ci == pytest.approx((1.0, 1.0))
+    assert r.ndcg_continuous[0].ndcg_ci == pytest.approx((1.0, 1.0))
 
 
 # ---------------------------------------------------------------- N 系窗口/分级原语（Task 1）

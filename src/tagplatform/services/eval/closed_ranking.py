@@ -213,11 +213,13 @@ class GridPoint:
     """网格上的一格：某（θ, k）组合下的宏平均与置信区间。
 
     - `n_valid`：该 θ 下相关集非空的影片数（实际参与平均的样本数）；
-    - `precision/recall/ndcg`：`valid_θ` 上的宏平均；ndcg 用连续增益
-      （不按 θ 二值化）；该 θ 下无有效影片时为 None（None≠0）；
+    - `precision/recall`：`valid_θ` 上的宏平均；该 θ 下无有效影片时为
+      None（None≠0）；
     - `*_ci`：逐样本值的百分位自举置信区间（复用 ranking 默认
       n_boot=2000、seed）；无有效影片时为 None；
     - `*_random`：逐片解析随机基线（`random_precision_recall`）的宏平均。
+    - nDCG 不在格内（报告重设计 2026-12-01 迁独立节 `NdcgPoint`——θ 行
+      只改 n_valid 的「同指标多连发」退役）。
     """
 
     theta: float
@@ -225,10 +227,8 @@ class GridPoint:
     n_valid: int
     precision: float | None
     recall: float | None
-    ndcg: float | None
     precision_ci: tuple[float, float] | None
     recall_ci: tuple[float, float] | None
-    ndcg_ci: tuple[float, float] | None
     precision_random: float | None
     recall_random: float | None
 
@@ -288,8 +288,8 @@ class NdcgPoint:
 @dataclass
 class ClosedReport:
     """一次闭环评测的完整结果：样本计数 + θ×K/N×K 网格 + nDCG 节 +
-    coverage/Spearman（报告重设计 2026-12-01：nDCG 从 θ 网格格内迁独立节，
-    θ 网格退役前 GridPoint.ndcg 暂留双写）。"""
+    coverage/Spearman（报告重设计 2026-12-01：nDCG 从 θ 网格格内迁
+    独立节，θ 网格纯集合指标 P/R）。"""
 
     n_total: int
     n_valid: int
@@ -373,7 +373,6 @@ def evaluate_closed(samples: list[ClosedSample],
             recalls = [recall_at_k(s.ranked, s.relevance, k,
                                    relevant_grade=theta)
                        for s in valid_theta]
-            ndcgs = [ndcg_at_k(s.ranked, s.relevance, k) for s in valid_theta]
             random_pairs = [
                 random_precision_recall(len(s.relevance), _n_relevant(s, theta), k)
                 for s in valid_theta
@@ -384,10 +383,8 @@ def evaluate_closed(samples: list[ClosedSample],
                 n_valid=len(valid_theta),
                 precision=macro_average(precisions),
                 recall=macro_average(recalls),
-                ndcg=macro_average(ndcgs),
                 precision_ci=bootstrap_ci(precisions),
                 recall_ci=bootstrap_ci(recalls),
-                ndcg_ci=bootstrap_ci(ndcgs),
                 precision_random=macro_average([p for p, _ in random_pairs]),
                 recall_random=macro_average([r for _, r in random_pairs]),
             ))

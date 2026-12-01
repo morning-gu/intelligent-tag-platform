@@ -614,9 +614,13 @@ def test_report_grid_matches_metrics_module():
     exp = expected.grid[0]
     assert cell["precision"] == pytest.approx(exp.precision)
     assert cell["recall"] == pytest.approx(exp.recall)
-    assert cell["ndcg"] == pytest.approx(exp.ndcg)
     assert cell["precision_random"] == pytest.approx(exp.precision_random)
     assert cell["recall_random"] == pytest.approx(exp.recall_random)
+    # nDCG 对账迁独立节（schema v2；格内键退役——见
+    # test_report_v2_reconciles_with_metrics_module 的三节逐值对账）
+    cont = next(g for g in report["ndcg"]["continuous"] if g["k"] == 5)
+    exp_cont = next(g for g in expected.ndcg_continuous if g.k == 5)
+    assert cont["ndcg"] == pytest.approx(exp_cont.ndcg)
     # 聚合侧同口径：coverage/Spearman 与 ClosedReport 一致；核算含 invalid/no_gt
     assert report["coverage"]["median"] == pytest.approx(expected.coverage_median)
     assert report["spearman"]["macro"] == pytest.approx(expected.spearman_macro)
@@ -634,7 +638,7 @@ def test_prior_baseline_present():
     report = assemble_report(results, _GT2, _UNIVERSE, (0.5,), (5,),
                              meta=_meta(done=2, total=2))
     prior = report["baselines"]["prior"]
-    assert prior  # 非空：先验样本与系统同机制算出的完整网格
+    assert prior["grid"]  # 非空：先验样本与系统同机制算出的完整网格
     prior_samples = [
         ClosedSample(ranked=("t2", "t1", "t3"), relevance=_GT2[m],
                      system_scores={"t2": 0.65, "t1": 0.55, "t3": 0.35},
@@ -642,11 +646,21 @@ def test_prior_baseline_present():
         for m in ("m1", "m2")
     ]
     expected = evaluate_closed(prior_samples, thetas=(0.5,), ks=(5,))
-    cell = next(g for g in prior if g["theta"] == 0.5 and g["k"] == 5)
+    cell = next(g for g in prior["grid"]
+                if g["theta"] == 0.5 and g["k"] == 5)
     exp = expected.grid[0]
     assert cell["precision"] == pytest.approx(exp.precision)
     assert cell["recall"] == pytest.approx(exp.recall)
-    assert cell["ndcg"] == pytest.approx(exp.ndcg)
+    # 先验侧新节（schema v2）：n_grid 与 ndcg 同机制同形
+    exp_ng = next(g for g in expected.n_grid if g.k == 5 and g.n == 1)
+    got_ng = next(g for g in prior["n_grid"]
+                  if g["k"] == 5 and g["n"] == 1)
+    assert got_ng["r_fixk"] == pytest.approx(exp_ng.r_fixk)
+    exp_graded = next(g for g in expected.ndcg_graded
+                      if (g.lo, g.hi, g.k) == (0.2, 0.8, 5))
+    got_graded = next(g for g in prior["ndcg"]["graded"]
+                      if (g["lo"], g["hi"], g["k"]) == (0.2, 0.8, 5))
+    assert got_graded["ndcg"] == pytest.approx(exp_graded.ndcg)
 
 
 def test_universe_filtering_no_gt_counted():  # spec §5 保护原则
@@ -722,11 +736,122 @@ def test_report_md_and_csv_written(tmp_path):
     md = (run_dir / "report.md").read_text(encoding="utf-8")
     assert md == render_report_md(report)
     assert "| θ |" in md and "银标准" in md and "mock-1" in md
+    assert "N×K 网格" in md and "nDCG（三档分级" in md
     lines = (run_dir / "metrics.csv").read_text(encoding="utf-8").splitlines()
-    assert lines[0] == "theta,k,metric,macro,ci_low,ci_high,random_baseline"
-    assert len(lines) - 1 == 3  # 格数（θ1×K1）× 指标数（P/R/nDCG）
-    assert {line.split(",")[2] for line in lines[1:]} == {
-        "precision", "recall", "ndcg"}
+    assert lines[0] == ("section,theta,k,n_mult,lo,hi,metric,macro,"
+                        "ci_low,ci_high,random_baseline")
+    rows = [line.split(",") for line in lines[1:]]
+    # θ1×K1 → grid 2 行（P/R）；n_grid 1K×3N → 9 行；ndcg 1+3 行
+    assert len(rows) == 15
+    assert {r[0] for r in rows} == {"grid", "n_grid", "ndcg"}
+    assert not any(r[0] == "grid" and r[6] == "ndcg" for r in rows)
+    assert any(r[0] == "ndcg" and r[3] == "" and r[6] == "ndcg"
+               for r in rows)  # 连续行 n_mult 空
+    assert any(r[0] == "ndcg" and r[4] == "0.2" and r[5] == "0.8"
+               for r in rows)
+
+
+# ---------------------------------------------------------------- 报告 schema v2（报告重设计 Task 3）
+
+def _report_v2_fixture():
+    """schema v2 测试公共夹具：2 成功片 + m3 无交集（invalid）。"""
+    results = [
+        _movie("m1", [_prow("t1", 0.9), _prow("t2", 0.5)]),
+        _movie("m2", [_prow("t2", 0.8), _prow("t1", 0.2), _prow("t3", 0.55)]),
+        _movie("m3", [_prow("t5", 0.8)]),
+    ]
+    return assemble_report(results, _GT2, _UNIVERSE, (0.5,), (5,),
+                           meta=_meta())
+
+
+def test_report_schema_v2_sections():
+    report = _report_v2_fixture()
+    assert report["schema"] == 2
+    # θ 网格格内 nDCG 退役（nDCG 迁独立节）
+    assert "ndcg" not in report["grid"][0]
+    assert "ndcg_ci" not in report["grid"][0]
+    # n_grid 键齐 + 手算锚（k=5, n=1：两片窗=各自全 gt，见 _GT2）
+    ng = next(g for g in report["n_grid"] if g["k"] == 5 and g["n"] == 1)
+    assert {"k", "n", "n_valid", "p", "p_ci", "r_fixk", "r_fixk_ci",
+            "r_gtwin", "r_gtwin_ci", "hits", "p_random", "r_fixk_random",
+            "r_gtwin_random"} <= set(ng)
+    # m1：窗 {t1,t2,t3}、top5=(t1,t2) → hits 2、p=2/2、R固k=R窗=2/5
+    # m2：top5=(t2,t3,t1) → hits 3、p=1.0、R固k=R窗=3/5
+    assert ng["n_valid"] == 2 and ng["hits"] == 5
+    assert ng["p"] == pytest.approx(1.0)
+    assert ng["r_fixk"] == pytest.approx((2/5 + 3/5) / 2)
+    assert ng["r_gtwin"] == pytest.approx((2/5 + 3/5) / 2)
+    # ndcg 节：连续 + 三档（缺省 pairs 含 (0.2,0.8)）
+    cont = next(g for g in report["ndcg"]["continuous"] if g["k"] == 5)
+    assert cont["lo"] is None and cont["hi"] is None
+    graded = next(g for g in report["ndcg"]["graded"]
+                  if (g["lo"], g["hi"], g["k"]) == (0.2, 0.8, 5))
+    assert "ndcg_random" in graded and "n_valid" in graded
+    # baselines.prior 由裸列表改三节 dict（与系统节同形）
+    prior = report["baselines"]["prior"]
+    assert {"grid", "n_grid", "ndcg"} <= set(prior)
+    assert "ndcg" not in prior["grid"][0]
+
+
+def test_report_v2_reconciles_with_metrics_module():
+    # 对账模式照搬 test_report_grid_matches_metrics_module：n_grid/ndcg 节
+    # 与手工 ClosedSample 喂 evaluate_closed 逐值相等（服务层零指标逻辑）
+    report = _report_v2_fixture()
+    samples = [
+        ClosedSample(ranked=("t1", "t2"), relevance=_GT2["m1"],
+                     system_scores={"t1": 0.9, "t2": 0.5}, label="m1"),
+        ClosedSample(ranked=("t2", "t3", "t1"), relevance=_GT2["m2"],
+                     system_scores={"t2": 0.8, "t1": 0.2, "t3": 0.55},
+                     label="m2"),
+        ClosedSample(ranked=(), relevance={}, system_scores={}, label="m3"),
+    ]
+    expected = evaluate_closed(samples, thetas=(0.5,), ks=(5,))
+    exp_ng = next(g for g in expected.n_grid if g.k == 5 and g.n == 1)
+    got_ng = next(g for g in report["n_grid"] if g["k"] == 5 and g["n"] == 1)
+    assert got_ng["p"] == pytest.approx(exp_ng.p)
+    assert got_ng["r_fixk"] == pytest.approx(exp_ng.r_fixk)
+    assert got_ng["r_gtwin"] == pytest.approx(exp_ng.r_gtwin)
+    assert got_ng["hits"] == exp_ng.hits
+    exp_graded = next(g for g in expected.ndcg_graded
+                      if (g.lo, g.hi, g.k) == (0.2, 0.8, 5))
+    got_graded = next(g for g in report["ndcg"]["graded"]
+                      if (g["lo"], g["hi"], g["k"]) == (0.2, 0.8, 5))
+    assert got_graded["ndcg"] == pytest.approx(exp_graded.ndcg)
+    assert got_graded["n_valid"] == exp_graded.n_valid
+    exp_cont = next(g for g in expected.ndcg_continuous if g.k == 5)
+    got_cont = next(g for g in report["ndcg"]["continuous"] if g["k"] == 5)
+    assert got_cont["ndcg"] == pytest.approx(exp_cont.ndcg)
+
+
+def test_csv_v2_header_and_rows(tmp_path):
+    import csv as _csv
+    report = _report_v2_fixture()
+    run_dir = tmp_path / "run-v2"
+    run_dir.mkdir()
+    write_report(run_dir, report)
+    with open(run_dir / "metrics.csv", encoding="utf-8") as f:
+        rows = list(_csv.reader(f))
+    assert rows[0] == ["section", "theta", "k", "n_mult", "lo", "hi",
+                       "metric", "macro", "ci_low", "ci_high",
+                       "random_baseline"]
+    # 三节行都在：grid（P/R 两行/格）、n_grid（三指标/格）、ndcg（连续+三档）
+    assert {r[0] for r in rows[1:]} == {"grid", "n_grid", "ndcg"}
+    assert any(r[0] == "n_grid" and r[6] == "r_fixk" for r in rows[1:])
+    assert any(r[0] == "n_grid" and r[6] == "r_gtwin" for r in rows[1:])
+    assert any(r[0] == "ndcg" and r[4] == "" for r in rows[1:])       # 连续行
+    assert any(r[0] == "ndcg" and r[4] == "0.2" and r[5] == "0.8"
+               for r in rows[1:])
+    # grid 行不再有 ndcg metric
+    assert not any(r[0] == "grid" and r[6] == "ndcg" for r in rows[1:])
+
+
+def test_md_v2_renders_new_sections_no_keyerror():
+    report = _report_v2_fixture()
+    md = render_report_md(report)
+    assert "θ×K 网格" in md
+    assert "N×K 网格" in md
+    assert "nDCG" in md
+    assert "先验基线" in md and "银标准" in md
 
 
 # ---------------------------------------------------------------- 历史扫描（Task 5）

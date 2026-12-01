@@ -29,6 +29,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Sequence
 
 from tagplatform.services.eval.closed_ranking import (
+    DEFAULT_NS,
+    DEFAULT_PAIRS,
     ClosedSample,
     evaluate_closed,
     spearman,
@@ -60,9 +62,13 @@ NOTE_SILVER = (
     "性，不是与人工真理的一致；不同口径（LLM/嵌入/模板/标签库/数据集）的"
     "分数不可跨组比较。")
 
-# metrics.csv 长表列（spec §8：Excel/后续分析消费）
-_CSV_HEADER = ("theta", "k", "metric", "macro", "ci_low", "ci_high",
-               "random_baseline")
+# metrics.csv 长表列（报告重设计 schema v2：三节长表——grid / n_grid / ndcg；
+# n_mult = N 倍数、lo/hi = 分级门（连续行为空）；Excel/后续分析消费）
+_CSV_HEADER = ("section", "theta", "k", "n_mult", "lo", "hi", "metric",
+               "macro", "ci_low", "ci_high", "random_baseline")
+
+# report.json 口径版本（读侧按此容错：旧 schema 无新节 → 键缺失 → None 暂无）
+_SCHEMA_VERSION = 2
 
 
 def _grid_rows(grid) -> list[dict]:
@@ -72,12 +78,43 @@ def _grid_rows(grid) -> list[dict]:
 
     return [{"theta": gp.theta, "k": gp.k, "n_valid": gp.n_valid,
              "precision": gp.precision, "recall": gp.recall,
-             "ndcg": gp.ndcg,
              "precision_ci": _ci(gp.precision_ci),
-             "recall_ci": _ci(gp.recall_ci), "ndcg_ci": _ci(gp.ndcg_ci),
+             "recall_ci": _ci(gp.recall_ci),
              "precision_random": gp.precision_random,
              "recall_random": gp.recall_random}
             for gp in grid]
+
+
+def _n_grid_rows(grid) -> list[dict]:
+    """ClosedReport.n_grid → report.json N×K 网格列表（同 CI 转换）。"""
+    def _ci(value):
+        return None if value is None else [value[0], value[1]]
+
+    return [{"k": gp.k, "n": gp.n, "n_valid": gp.n_valid,
+             "p": gp.p, "p_ci": _ci(gp.p_ci),
+             "r_fixk": gp.r_fixk, "r_fixk_ci": _ci(gp.r_fixk_ci),
+             "r_gtwin": gp.r_gtwin, "r_gtwin_ci": _ci(gp.r_gtwin_ci),
+             "hits": gp.hits,
+             "p_random": gp.p_random, "r_fixk_random": gp.r_fixk_random,
+             "r_gtwin_random": gp.r_gtwin_random}
+            for gp in grid]
+
+
+def _ndcg_rows(points) -> list[dict]:
+    """ClosedReport.ndcg_continuous / ndcg_graded → report.json 节列表。"""
+    def _ci(value):
+        return None if value is None else [value[0], value[1]]
+
+    return [{"k": gp.k, "lo": gp.lo, "hi": gp.hi, "n_valid": gp.n_valid,
+             "ndcg": gp.ndcg, "ndcg_ci": _ci(gp.ndcg_ci),
+             "ndcg_random": gp.ndcg_random}
+            for gp in points]
+
+
+def _ndcg_section(closed) -> dict:
+    """evaluate_closed 结果 → report.json「ndcg」节（连续 + 三档分级）。"""
+    return {"continuous": _ndcg_rows(closed.ndcg_continuous),
+            "graded": _ndcg_rows(closed.ndcg_graded)}
 
 
 def _prior_ranking(gt: dict[str, dict[str, float]],
@@ -103,8 +140,11 @@ def assemble_report(results: list[MovieResult],
                     gt: dict[str, dict[str, float]],
                     tag_universe: Sequence[str],
                     thetas: Sequence[float],
-                    ks: Sequence[int], *, meta: dict) -> dict:
-    """干跑结果 → report.json 结构（前端 Task 7 契约，report.md 同数据）。
+                    ks: Sequence[int],
+                    ns: Sequence[int] = DEFAULT_NS,
+                    pairs: Sequence[tuple[float, float]] = DEFAULT_PAIRS,
+                    *, meta: dict) -> dict:
+    """干跑结果 → report.json 结构（schema v2，前端 Task 7/8 契约）。
 
     样本构造（spec §5/§7 钉死）：每部 ok 片一条 ClosedSample——
 
@@ -118,8 +158,13 @@ def assemble_report(results: list[MovieResult],
       补位）。
 
     先验基线（钉死）：先验序 = `_prior_ranking`，每部 ok 片用**同一
-    ranked** 构造先验样本、同机制喂 `evaluate_closed`——基线与系统吃完全
-    相同的指标管线，格值才可比。
+    ranked** 构造先验样本、同机制喂 `evaluate_closed`（含 N×K 网格与
+    nDCG 节）——基线与系统吃完全相同的指标管线，节值才可比。
+
+    schema v2 节（报告重设计 2026-12-01）：`schema`=2；θ×K 网格纯 P/R
+    （nDCG 退役）；`n_grid` 三指标（P/R固k/R真值窗）；`ndcg`
+    {continuous, graded}；`baselines.prior` 为 {grid, n_grid, ndcg} 三节
+    同形 dict（旧 schema 是裸 grid 列表——读侧按键缺失容错）。
 
     banner / warning 语义：status != succeeded 或 done < total → 部分运行
     banner（取消/中止/缩量跑都不可与全量横比）；失败率（failed/total）
@@ -151,7 +196,7 @@ def assemble_report(results: list[MovieResult],
             per_movie.append({"tt": result.tt, "spearman": spearman(
                 [system_scores.get(tag, 0.0) for tag in keys],
                 [relevance[tag] for tag in keys])})
-    closed = evaluate_closed(samples, thetas, ks)
+    closed = evaluate_closed(samples, thetas, ks, ns, pairs)
 
     prior_ranked, prior_means = _prior_ranking(gt, tag_universe)
     prior_closed = evaluate_closed(
@@ -159,7 +204,7 @@ def assemble_report(results: list[MovieResult],
                       system_scores={tag: prior_means[tag]
                                      for tag in s.relevance},
                       label=s.label)
-         for s in samples], thetas, ks)
+         for s in samples], thetas, ks, ns, pairs)
 
     total = meta.get("total")
     if not isinstance(total, int):
@@ -176,12 +221,19 @@ def assemble_report(results: list[MovieResult],
                    " 10%：成功样本少，指标波动大，勿单独引用；失败影片见"
                    " failed_movies")
     return {
+        "schema": _SCHEMA_VERSION,
         "banner": banner,
         "sample_accounting": {"total": total, "ok": len(samples),
                               "failed": n_failed,
                               "invalid": closed.n_invalid, "no_gt": no_gt},
         "grid": _grid_rows(closed.grid),
-        "baselines": {"prior": _grid_rows(prior_closed.grid)},
+        "n_grid": _n_grid_rows(closed.n_grid),
+        "ndcg": _ndcg_section(closed),
+        "baselines": {"prior": {
+            "grid": _grid_rows(prior_closed.grid),
+            "n_grid": _n_grid_rows(prior_closed.n_grid),
+            "ndcg": _ndcg_section(prior_closed),
+        }},
         "coverage": {"min": closed.coverage_min,
                      "median": closed.coverage_median,
                      "max": closed.coverage_max,
@@ -221,7 +273,8 @@ def render_report_md(report: dict) -> str:
     """report dict → 人读 markdown（report.md，与 report.json 同数据）。
 
     头部固定渲染 banner / warning（部分口径不藏在正文里）与口径三件套
-    （calibre）+ 银标准警示（note）；θ×K 网格与先验基线并排两张表，
+    （calibre）+ 银标准警示（note）；schema v2 节序：θ×K 网格（P/R）、
+    N×K 网格（P/R固k/R真值窗）、nDCG 节（连续+三档）、先验基线三表，
     覆盖率/Spearman/失败清单各一节。None 一律「暂无」。
     """
     lines: list[str] = ["# 闭环排序评测报告", ""]
@@ -237,28 +290,86 @@ def render_report_md(report: dict) -> str:
         "",
         "## θ×K 网格（宏平均 ± 95% 自举 CI）",
         "",
-        "| θ | K | n | P@K | R@K | nDCG@K | 随机P | 随机R |",
-        "|---|---|---|---|---|---|---|---|",
+        "| θ | K | n | P@K | R@K | 随机P | 随机R |",
+        "|---|---|---|---|---|---|---|",
     ]
     for g in report["grid"]:
         lines.append(
             f"| {g['theta']} | {g['k']} | {g['n_valid']} | "
             f"{_fmt(g['precision'])} {_fmt_ci(g['precision_ci'])} | "
             f"{_fmt(g['recall'])} {_fmt_ci(g['recall_ci'])} | "
-            f"{_fmt(g['ndcg'])} {_fmt_ci(g['ndcg_ci'])} | "
             f"{_fmt(g['precision_random'])} | {_fmt(g['recall_random'])} |")
+    lines += [
+        "",
+        "## N×K 网格（名次窗三指标 ± 95% 自举 CI）",
+        "",
+        "| K | N | n | P@K(N) | R固k | R真值窗 | 随机P | 随机R窗 |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for g in report.get("n_grid") or []:
+        lines.append(
+            f"| {g['k']} | {g['n']} | {g['n_valid']} | "
+            f"{_fmt(g['p'])} {_fmt_ci(g['p_ci'])} | "
+            f"{_fmt(g['r_fixk'])} {_fmt_ci(g['r_fixk_ci'])} | "
+            f"{_fmt(g['r_gtwin'])} {_fmt_ci(g['r_gtwin_ci'])} | "
+            f"{_fmt(g['p_random'])} | {_fmt(g['r_gtwin_random'])} |")
+    lines += [
+        "",
+        "> R固k = 交集/K（记录行/基线表行级口径）；R真值窗 = 交集/(N·K)"
+        "（仅网格出）。(K=20, N=3) 真值窗 = top-60/83（宇宙 72%），解释力"
+        "弱；论文引用口径建议 N≤2。",
+        "",
+        "## nDCG（连续增益）",
+        "",
+        "| K | n | nDCG | 随机 |",
+        "|---|---|---|---|",
+    ]
+    for g in (report.get("ndcg") or {}).get("continuous") or []:
+        lines.append(
+            f"| {g['k']} | {g['n_valid']} | "
+            f"{_fmt(g['ndcg'])} {_fmt_ci(g['ndcg_ci'])} | "
+            f"{_fmt(g['ndcg_random'])} |")
+    lines += [
+        "",
+        "## nDCG（三档分级 θ1/θ2）",
+        "",
+        "| θ1 | θ2 | K | n | nDCG | 随机 |",
+        "|---|---|---|---|---|---|",
+    ]
+    for g in (report.get("ndcg") or {}).get("graded") or []:
+        lines.append(
+            f"| {g['lo']} | {g['hi']} | {g['k']} | {g['n_valid']} | "
+            f"{_fmt(g['ndcg'])} {_fmt_ci(g['ndcg_ci'])} | "
+            f"{_fmt(g['ndcg_random'])} |")
+    prior = report.get("baselines", {}).get("prior") or {}
     lines += [
         "",
         "## 先验基线（tag_universe 按 gt 全影片均值降序，同机制并排）",
         "",
-        "| θ | K | n | P@K | R@K | nDCG@K |",
-        "|---|---|---|---|---|---|",
+        "| θ | K | n | P@K | R@K |",
+        "|---|---|---|---|---|",
     ]
-    for g in report["baselines"]["prior"]:
+    for g in prior.get("grid") or []:
         lines.append(
             f"| {g['theta']} | {g['k']} | {g['n_valid']} | "
-            f"{_fmt(g['precision'])} | {_fmt(g['recall'])} | "
-            f"{_fmt(g['ndcg'])} |")
+            f"{_fmt(g['precision'])} | {_fmt(g['recall'])} |")
+    lines += [
+        "",
+        "| K | N | P@K(N) | R固k | R真值窗 |",
+        "|---|---|---|---|---|",
+    ]
+    for g in prior.get("n_grid") or []:
+        lines.append(
+            f"| {g['k']} | {g['n']} | "
+            f"{_fmt(g['p'])} | {_fmt(g['r_fixk'])} | {_fmt(g['r_gtwin'])} |")
+    lines += [
+        "",
+        "| θ1 | θ2 | K | nDCG |",
+        "|---|---|---|---|",
+    ]
+    for g in (prior.get("ndcg") or {}).get("graded") or []:
+        lines.append(
+            f"| {g['lo']} | {g['hi']} | {g['k']} | {_fmt(g['ndcg'])} |")
     coverage = report["coverage"]
     lines += [
         "",
@@ -304,10 +415,19 @@ def render_report_md(report: dict) -> str:
 def write_report(run_dir: Path, report: dict) -> None:
     """报告三件套落盘：report.json / report.md / metrics.csv。
 
-    长表行 `theta,k,metric,macro,ci_low,ci_high,random_baseline`（系统
-    网格；None → 空格，ndcg 无解析随机基线）。写序在 meta/raw 之后
-    （worker 终态序）；读侧（history）对缺失/截断的 report.json 容错。
+    schema v2 长表行 `section,theta,k,n_mult,lo,hi,metric,macro,ci_low,
+    ci_high,random_baseline`——grid 节（precision/recall）、n_grid 节
+    （p/r_fixk/r_gtwin）、ndcg 节（连续行 lo/hi 空 + 分级行带 lo/hi）；
+    None → 空格。写序在 meta/raw 之后（worker 终态序）；读侧（history）
+    对缺失/截断的 report.json 容错。
     """
+
+    def _cell(value) -> str:
+        return "" if value is None else str(value)
+
+    def _ci_cells(ci) -> tuple[str, str]:
+        return ("", "") if not ci else (str(ci[0]), str(ci[1]))
+
     _dump_json(run_dir / "report.json", report)
     (run_dir / "report.md").write_text(render_report_md(report),
                                        encoding="utf-8")
@@ -317,11 +437,28 @@ def write_report(run_dir: Path, report: dict) -> None:
         writer.writerow(_CSV_HEADER)
         for g in report["grid"]:
             for metric, random_key in (("precision", "precision_random"),
-                                       ("recall", "recall_random"),
-                                       ("ndcg", None)):
+                                       ("recall", "recall_random")):
                 ci = g.get(f"{metric}_ci")
-                writer.writerow([
-                    g["theta"], g["k"], metric, g[metric],
-                    ci[0] if ci else "", ci[1] if ci else "",
-                    g[random_key] if random_key else "",
-                ])
+                lo, hi = _ci_cells(ci)
+                writer.writerow(["grid", g["theta"], g["k"], "", "", "",
+                                 metric, _cell(g[metric]), lo, hi,
+                                 _cell(g.get(random_key))])
+        for g in report.get("n_grid") or []:
+            for metric, random_key in (("p", "p_random"),
+                                       ("r_fixk", "r_fixk_random"),
+                                       ("r_gtwin", "r_gtwin_random")):
+                ci = g.get(f"{metric}_ci")
+                lo, hi = _ci_cells(ci)
+                writer.writerow(["n_grid", "", g["k"], g["n"], "", "",
+                                 metric, _cell(g[metric]), lo, hi,
+                                 _cell(g.get(random_key))])
+        ndcg = report.get("ndcg") or {}
+        for kind, rows_key in (("continuous", "continuous"),
+                               ("graded", "graded")):
+            for g in ndcg.get(rows_key) or []:
+                ci = g.get("ndcg_ci")
+                lo, hi = _ci_cells(ci)
+                writer.writerow(["ndcg", "", g["k"], "",
+                                 _cell(g.get("lo")), _cell(g.get("hi")),
+                                 "ndcg", _cell(g["ndcg"]), lo, hi,
+                                 _cell(g.get("ndcg_random"))])
