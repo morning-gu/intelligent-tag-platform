@@ -123,6 +123,43 @@ unit、nginx 站点配置与 `requirements.lock` 均在 `deploy/` 下）。
 
 其余 `TAGPLT_*` 配置项（温度、限速间隔、白名单等）见 `src/tagplatform/settings.py`。
 
+## 博查搜索与影片热梗实验
+
+配置 `TAGPLT_BOCHA_SEARCH_API_KEY` 后，可在 Python 中调用博查搜索。
+
+```python
+from tagplatform.capabilities.tools import build_bocha_search_tool
+from tagplatform.settings import get_settings
+
+tool = build_bocha_search_tool(get_settings())
+result = tool.execute({"query": "电影《流浪地球》访谈", "max_results": 5})
+```
+
+默认返回带摘要的网页。传入 `"mode": "ai"` 可使用非流式 AI Search，传入
+`"answer": True` 可请求生成答案。网页见返回值的 `items`，生成答案和模态卡见 `raw`。
+[博查 Web Search](https://docs.bocha.cn/api/web-search) · [博查 AI Search](https://docs.bocha.cn/api/ai-search)
+
+在仓库根目录使用开发环境运行独立脚本，可以同时寻找影片衍生梗和贴合剧情的通用热词。DeepSeek
+使用 `deepseek-v4.1-flash`，需配置 `OPENAI_BASE_URL` 和 `OPENAI_API_KEY`。
+
+```bash
+python scripts/search_movie_memes.py data/search-experiments/we2/deepseek --film "《流浪地球2》（2023）" --run
+```
+
+做模型对照时，让独立的 Codex 会话在自己的目录依次执行以下动作。两组使用相同的片名、搜索额度、
+博查 Web Search 及[提示词](scripts/prompts/movie_memes)。每组默认 10 次搜索，建组时可用
+`--budget` 调整。模型在开头看到总额度，每次调用后看到剩余额度，可以提前交稿。
+
+```bash
+python scripts/search_movie_memes.py data/search-experiments/we2/codex --film "《流浪地球2》（2023）" --start
+python scripts/search_movie_memes.py data/search-experiments/we2/codex --query "模型拟定的关键词"
+python scripts/search_movie_memes.py data/search-experiments/we2/codex --final submission.json
+```
+
+`--final` 读取 Codex 按提示词写出的 JSON。每组的 `trace.json` 保存实际提示词、查询和工具返回，
+`candidates.json` 保存模型交出的标签、影片联系和用例出处。DeepSeek 中断后，用原目录和 `--run`
+续跑会沿用剩余额度。
+
 ## 测试
 
 ```bash
@@ -166,20 +203,6 @@ src/tagplatform/
 ├── settings.py             全局配置（TAGPLT_* 环境变量）
 └── reembed.py              标签/目录向量批量重灌命令行入口
 ```
-
-配置 `TAGPLT_BOCHA_SEARCH_API_KEY` 后，可在 Python 中调用博查搜索。
-
-```python
-from tagplatform.capabilities.tools import build_bocha_search_tool
-from tagplatform.settings import get_settings
-
-tool = build_bocha_search_tool(get_settings())
-result = tool.execute({"query": "电影《流浪地球》访谈", "max_results": 5})
-```
-
-默认返回带摘要的网页。传入 `"mode": "ai"` 可使用非流式 AI Search，传入
-`"answer": True` 可请求生成答案。网页见返回值的 `items`，生成答案和模态卡见 `raw`。
-[博查 Web Search](https://docs.bocha.cn/api/web-search) · [博查 AI Search](https://docs.bocha.cn/api/ai-search)
 
 **数据表**：10 张现行表——`media_asset`、`tag_catalog`（目录）、`tag_define`（标签）、
 `tag_generation_task`、`pre_asset_tag`、`asset_tag`、`tag_import_task`、
