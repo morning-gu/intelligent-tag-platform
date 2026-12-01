@@ -196,12 +196,12 @@ class FunnelCountsOut(BaseModel):
 
 
 class MovieSummaryRowOut(BaseModel):
-    """单片摘要行（badcase 视图主表行）：指标 float | None（None=算不出，
-    前端「暂无」——θ-空相关集/无交集/失败片）；n_produced 为原始产出条数
-    含空间外；n_relevant 为 gt∩库 ≥θ 计数（失败片也照数）；funnel 为漏斗
-    十键计数（FunnelCountsOut）或 None——raw 行无 trace（老 run）→ None
-    「暂无」（None≠0），键恒在。行序由服务层给出：失败置顶 → p_at_k 升序
-    → null 垫底 → 同分按 tt。"""
+    """单片摘要行（badcase 视图主表行）：五指标 float | None（None=算不出，
+    前端「暂无」——θ-空相关集/无交集/失败片/全零分级增益）；n_produced 为
+    原始产出条数含空间外；n_relevant 为 gt∩库 ≥θ2 计数（失败片也照数）；
+    funnel 为漏斗十键计数（FunnelCountsOut）或 None——raw 行无 trace
+    （老 run）→ None「暂无」（None≠0），键恒在。行序由服务层给出：失败
+    置顶 → p_at_k 升序 → null 垫底 → 同分按 tt。"""
 
     tt: str
     title: str | None = None
@@ -210,6 +210,9 @@ class MovieSummaryRowOut(BaseModel):
     spearman: float | None = None
     p_at_k: float | None = None
     r_at_k: float | None = None
+    p_n_at_k: float | None = None
+    r_n_at_k: float | None = None
+    ndcg_at_k: float | None = None
     elapsed_ms: int | None = None
     n_produced: int
     n_relevant: int
@@ -217,24 +220,25 @@ class MovieSummaryRowOut(BaseModel):
 
 
 class MovieSummaryOut(BaseModel):
-    """单片摘要包层（增补 2026-11-22 拆 θ）：theta_p/theta_r 为 P 门与
-    R 门各自的实际取值（query 参数或统一取格约定的缺省 θ≈0.2/θ≈0.8）；
-    thetas 回传
-    该 run 的网格档（前端选择器的选项源）；k_p/k_r 仍是确定选取
-    （P 看 top-10、R 看 top-20）。前端表头按这些键拼字面量
-    （P@{k_p}(θ{theta_p}) / R@{k_r}(θ{theta_r})）。"""
+    """单片摘要包层（报告重设计 2026-12-01 门参化）：theta1/theta2/k/n 为
+    实际取值（query 参数或常量缺省 0.2/0.8/10/3，与记录行同源）；
+    thetas/ks/ns 回传常量档（前端选择器的选项源）。前端表头按这些键拼
+    字面量（P@{k}(θ{theta1}) / R@{k}(θ{theta2}) / P@{k}(N{n}) / nDCG@{k}）。"""
 
-    theta_p: float
-    theta_r: float
-    k_p: int
-    k_r: int
+    theta1: float
+    theta2: float
+    k: int
+    n: int
     thetas: list[float]
+    ks: list[int]
+    ns: list[int]
     rows: list[MovieSummaryRowOut]
 
 
 class ProducedTagOut(BaseModel):
-    """计分清单条目（GT 空间内、按 -sf 序）：hit = gt_score 非 None 且
-    ≥ theta_r；tag_name 沿用产出原文（misses 才做库回填）。"""
+    """计分清单条目（GT 空间内、按 -sf 序）：双 hit 门——hit_theta1 =
+    gt_score 非 None 且 ≥ theta1（P@K(θ1) 命中）、hit_n = ∈名次窗
+    top-n·k（P@K(N) 命中）；tag_name 沿用产出原文（misses 才做库回填）。"""
 
     tag_id: str
     tag_name: str | None = None
@@ -242,7 +246,8 @@ class ProducedTagOut(BaseModel):
     confidence: float | None = None
     evidence_count: int | None = None
     gt_score: float | None = None
-    hit: bool
+    hit_theta1: bool
+    hit_n: bool
 
 
 class OutOfSpaceTagOut(BaseModel):
@@ -295,22 +300,27 @@ class MovieTraceOut(BaseModel):
 
 
 class MissTagOut(BaseModel):
-    """漏检条目：相关（gt∩库 ≥θ）未产出，按 gt 分降序；tag_name 从当前
-    标签库回填（库缺该标签 → None）；lost_at 为丢失环节（unrecalled /
-    gate / unmountable / m_cap / unmentioned）或 None——trace 缺失（老
-    run）「暂无」与 kept-却-漏检的不自洽防御同走 None（None≠0，没数据
-    ≠没召回），消费方按 null 显示「暂无」。"""
+    """漏检条目：**相关 ∧ 不在系统 top-K**（报告重设计语义变更，原=相关
+    未产出）——一表双标记：miss_theta2（gt∩库 ≥θ2 ∧ ∉top-K）、miss_n
+    （∈名次窗 top-n·k ∧ ∉top-K），任一命中即入表；按 gt 分降序；tag_name
+    从当前标签库回填（库缺该标签 → None）；lost_at 为丢失环节
+    （kept_below_k / unrecalled / gate / unmountable / m_cap /
+    unmentioned）或 None——trace 缺失（老 run）「暂无」与 kept-却-未产出
+    的不自洽防御同走 None（None≠0，没数据 ≠ 没召回），消费方按 null 显示
+    「暂无」。"""
 
     tag_id: str
     tag_name: str | None = None
     gt_score: float
+    miss_theta2: bool
+    miss_n: bool
     lost_at: str | None = None
 
 
 class MovieDetailOut(BaseModel):
     """单片明细（摘要行展开懒加载）：produced/out_of_space/misses 三表；
-    失败片三表全空、error 原样；theta_p/theta_r 与摘要包层同源（明细侧
-    hit/misses 分类跟 theta_r，theta_p 只回显）；trace 为管线追踪包层
+    失败片三表全空、error 原样；theta1/theta2/k/n 与摘要包层同源（明细侧
+    双 hit/misses 分类用全部门参）；trace 为管线追踪包层
     （MovieTraceOut）或 None——成功片且 raw 行带 trace 才组装，老 run/
     失败片 → None（「暂无」，None≠0），键恒在。"""
 
@@ -319,10 +329,10 @@ class MovieDetailOut(BaseModel):
     ok: bool | None = None
     error: str | None = None
     elapsed_ms: int | None = None
-    theta_p: float
-    theta_r: float
-    k_p: int
-    k_r: int
+    theta1: float
+    theta2: float
+    k: int
+    n: int
     produced: list[ProducedTagOut]
     out_of_space: list[OutOfSpaceTagOut]
     misses: list[MissTagOut]
@@ -610,16 +620,17 @@ def get_run_movies(
     theta_r: float | None,
 ) -> MovieSummaryOut:
     """run 的逐片摘要（badcase 视图主表）：读盘现算（落盘结构零改动，
-    历史 run 即时可用）——失败置顶、P@K 升序的坏例优先；θ 门可拆
-    （增补 2026-11-22：theta_p/theta_r query，非法档 400 带合法清单），
+    历史 run 即时可用）——失败置顶、P@K 升序的坏例优先；门参化（报告
+    重设计 2026-12-01：theta_p/theta_r query 映射 theta1/theta2 门，非法
+    档 400 带合法清单；k/n 走常量缺省——终版四参校验随 Task 5），
     档位包层回传、前端表头按其拼字面量。"""
     rows, thetas, ks = _movies_read(settings, run_id)
     payload = summarize_movies(
-        rows, thetas, ks, set(_library_tag_map()),
-        theta_p=(_theta_or_400(thetas, theta_p, "theta_p")
-                 if theta_p is not None else None),
-        theta_r=(_theta_or_400(thetas, theta_r, "theta_r")
-                 if theta_r is not None else None))
+        rows, set(_library_tag_map()),
+        theta1=(_theta_or_400(thetas, theta_p, "theta_p")
+                if theta_p is not None else None),
+        theta2=(_theta_or_400(thetas, theta_r, "theta_r")
+                if theta_r is not None else None))
     return MovieSummaryOut(**payload)
 
 
@@ -630,18 +641,18 @@ def get_run_movie_detail(
     theta_p: float | None,
     theta_r: float | None,
 ) -> MovieDetailOut:
-    """单片明细（摘要行展开懒加载）：计分清单（hit/gt_score）+ 空间外 +
-    漏检三表；misses 的 tag_name 从当前标签库回填（库缺该标签 → None）；
-    tt 只做 JSON 行内查找、不参与路径拼接，未知 tt → 404；θ 门同摘要
-    端点（非法档 400）。"""
+    """单片明细（摘要行展开懒加载）：计分清单（双 hit 门）+ 空间外 +
+    漏检（双门一表）三表；misses 的 tag_name 从当前标签库回填（库缺该
+    标签 → None）；tt 只做 JSON 行内查找、不参与路径拼接，未知 tt → 404；
+    门参同摘要端点（theta_p/theta_r query 映射 theta1/theta2，非法档 400）。"""
     rows, thetas, ks = _movies_read(settings, run_id)
     tag_map = _library_tag_map()
     detail = breakdown_movie(
-        rows, tt, thetas, ks, set(tag_map), tag_map,
-        theta_p=(_theta_or_400(thetas, theta_p, "theta_p")
-                 if theta_p is not None else None),
-        theta_r=(_theta_or_400(thetas, theta_r, "theta_r")
-                 if theta_r is not None else None))
+        rows, tt, set(tag_map), tag_map,
+        theta1=(_theta_or_400(thetas, theta_p, "theta_p")
+                if theta_p is not None else None),
+        theta2=(_theta_or_400(thetas, theta_r, "theta_r")
+                if theta_r is not None else None))
     if detail is None:
         raise HTTPException(status_code=404,
                             detail=f"影片不在该 run 明细中：{tt!r}")

@@ -53,6 +53,7 @@ __all__ = [
     "DEFAULT_KS",
     "DEFAULT_K_P",
     "DEFAULT_K_R",
+    "DEFAULT_N",
     "DEFAULT_NS",
     "DEFAULT_PAIRS",
     "DEFAULT_THETA_P",
@@ -91,6 +92,8 @@ DEFAULT_KS: tuple[int, ...] = (10, 15, 20)
 # GT 名次窗倍数网格（N 轴：名次真值=对分数标定噪声免疫的稳健性补充；
 # 网格双 R 列，行级 R 口径 = 交集/K）
 DEFAULT_NS: tuple[int, ...] = (1, 2, 3)
+# 行级缺省 N（记录行 R@10(N=3)/单片明细缺省；DEFAULT_NS 末档）
+DEFAULT_N: int = 3
 # 分级 nDCG 三档 (θ1, θ2) 组合（θ1<θ2；记录行/缺省用 (0.2, 0.8)）
 DEFAULT_PAIRS: tuple[tuple[float, float], ...] = (
     (0.2, 0.5), (0.2, 0.8), (0.5, 0.8))

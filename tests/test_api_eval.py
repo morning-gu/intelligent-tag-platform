@@ -15,10 +15,12 @@ llm-raw）：14 端点 + 错误映射 + app 装配；open-eval Task 6 追加开�
 - GET report → report.json（无报告/截断 → 404，与 history 读侧容错同
   口径）；GET files/{name} → FileResponse 白名单五件套（report.json 走
   专用端点不在白名单、白名单外 404）；
-- GET runs/{id}/movies → 单片摘要包层 {theta_used, k_p, k_r, rows}（行
-  序失败置顶、P 升序）；GET runs/{id}/movies/{tt} → 单片明细三表；读侧
-  容错：raw_results.json 缺失/截断/非 list → 404「无单片明细」，meta
-  档位缺失/损坏 → DEFAULT 档（缺省取格 θ0.2/θ0.8、K10/20），未知 tt → 404；
+- GET runs/{id}/movies → 单片摘要包层 {theta1, theta2, k, n, thetas, ks,
+  ns, rows}（报告重设计 2026-12-01 门参化；行序失败置顶、P 升序）；
+  GET runs/{id}/movies/{tt} → 单片明细三表（produced 双 hit 门 + misses
+  双门一表）；读侧容错：raw_results.json 缺失/截断/非 list → 404
+  「无单片明细」，档位缺省走常量 0.2/0.8/10/3（meta 档不再参与取值），
+  未知 tt → 404；
 - GET runs/{id}/movies/{tt}/llm-raw（管线追踪 Task 4）→ 单片 LLM 原始
   输出下载（FileResponse 直下，不进 API 载荷）：三重守卫全 404——run
   目录越界 / tt 文件名白名单外 / tt 不在 raw 行或文件缺失（失败片与老
@@ -557,15 +559,19 @@ def _write_movies_run(client, *, run_id=_MOVIES_RUN, rows=None,
 
 
 def test_run_movies_endpoint(client):
-    """GET /runs/{id}/movies：包层来自 meta thetas/ks（缺省取格 0.2/0.6）；
-    行序失败置顶（输入序 A,B → 输出 B,A）；摘要行十键齐全 + 指标手算值。"""
+    """GET /runs/{id}/movies：包层常量缺省（0.2/0.8/10/3，meta 档不再
+    参与取值）；行序失败置顶（输入序 A,B → 输出 B,A）；摘要行全键齐 +
+    五指标手算值。"""
     _seed_dataset_and_library(client)
     _write_movies_run(client)
     r = client.get(f"{_BASE}/runs/{_MOVIES_RUN}/movies")
     assert r.status_code == 200
     body = r.json()
-    assert (body["theta_p"], body["theta_r"], body["k_p"],
-            body["k_r"]) == (0.2, 0.6, 10, 20)
+    assert (body["theta1"], body["theta2"], body["k"],
+            body["n"]) == (0.2, 0.8, 10, 3)
+    assert body["thetas"] == [0.2, 0.5, 0.8]
+    assert body["ks"] == [10, 15, 20]
+    assert body["ns"] == [1, 2, 3]
     assert [row["tt"] for row in body["rows"]] == ["tt0000002", "tt0000001"]
     fail, hit = body["rows"]
     assert fail["ok"] is False and fail["error"] == "boom"
@@ -573,40 +579,48 @@ def test_run_movies_endpoint(client):
     assert fail["spearman"] is None and fail["n_relevant"] == 1
     assert hit["ok"] is True
     assert hit["p_at_k"] == pytest.approx(0.2)  # 2 命中 / k=10
-    assert hit["r_at_k"] == pytest.approx(2 / 3)  # 2 / 3 个相关
+    assert hit["r_at_k"] == pytest.approx(2 / 3)  # 2 / 3 个相关（0.8 边界入 θ2 集）
+    assert hit["p_n_at_k"] == pytest.approx(1.0)  # 窗=全 gt → 3/3
+    assert hit["r_n_at_k"] == pytest.approx(0.3)  # 3/10（固k）
+    # 分级 nDCG@10 (0.2/0.8)：实际 [2,2,0]、理想 [2,2,2,0]
+    assert hit["ndcg_at_k"] == pytest.approx(0.7654, abs=1e-3)
     assert hit["spearman"] == pytest.approx(0.4)
     assert (hit["n_produced"], hit["n_relevant"]) == (4, 3)
-    # 摘要行十一键契约（不多不少；管线追踪 Task 4 增 funnel 恒在键——
+    # 摘要行全键契约（不多不少；管线追踪 Task 4 增 funnel 恒在键——
     # 本夹具 raw 行无 trace → null）
     assert {"tt", "title", "ok", "error", "spearman", "p_at_k", "r_at_k",
-            "elapsed_ms", "n_produced", "n_relevant",
-            "funnel"} == set(hit)
+            "p_n_at_k", "r_n_at_k", "ndcg_at_k", "elapsed_ms", "n_produced",
+            "n_relevant", "funnel"} == set(hit)
 
 
 def test_run_movie_detail_endpoint(client):
-    """GET /runs/{id}/movies/{tt}：三表齐全 + hit 标记 + misses 名称回填；
-    防御重排（produced 原始序 t2 在前 → t1 在前）；失败片三表全空；
-    未知 tt → 404。"""
+    """GET /runs/{id}/movies/{tt}：三表齐全 + 双 hit 门 + misses 双标记与
+    名称回填；防御重排（produced 原始序 t2 在前 → t1 在前）；失败片三表
+    全空；未知 tt → 404。"""
     _seed_dataset_and_library(client)
     _write_movies_run(client)
     r = client.get(f"{_BASE}/runs/{_MOVIES_RUN}/movies/tt0000001")
     assert r.status_code == 200
     body = r.json()
     assert body["tt"] == "tt0000001" and body["ok"] is True
-    assert (body["theta_p"], body["theta_r"], body["k_p"],
-            body["k_r"]) == (0.2, 0.6, 10, 20)
+    assert (body["theta1"], body["theta2"], body["k"],
+            body["n"]) == (0.2, 0.8, 10, 3)
     assert [p["tag_id"] for p in body["produced"]] == ["t1", "t2", "t9"]
-    assert [p["hit"] for p in body["produced"]] == [True, True, False]
+    # 双 hit 门：gt≥θ1 与 ∈窗（窗=全 gt 4 标签 < n·k=30 → 全 True）
+    assert [(p["hit_theta1"], p["hit_n"]) for p in body["produced"]] == [
+        (True, True), (True, True), (False, True)]
     assert body["produced"][0]["gt_score"] == 0.9
     assert body["produced"][0]["tag_name"] == "悬疑"
-    assert body["produced"][2]["gt_score"] == 0.1  # 产出但 <θ → 不命中
+    assert body["produced"][2]["gt_score"] == 0.1  # 产出但 <θ1 → 不命中
     assert set(body["produced"][0]) == {"tag_id", "tag_name", "sf",
                                         "confidence", "evidence_count",
-                                        "gt_score", "hit"}
+                                        "gt_score", "hit_theta1", "hit_n"}
     assert body["out_of_space"] == [
         {"tag_id": "zz", "tag_name": "噪声", "sf": 0.99}]
+    # misses：θ2 门 {t1,t2,t7} ∪ 窗 − top-K {t1,t2,t9} = {t7}（双标记全真）
     assert body["misses"] == [
         {"tag_id": "t7", "tag_name": "喜剧", "gt_score": 0.85,
+         "miss_theta2": True, "miss_n": True,
          "lost_at": None}]  # 夹具 raw 行无 trace → lost_at null（None≠0）
     # 失败片：三表全空、error 原样、档位键仍在
     r2 = client.get(f"{_BASE}/runs/{_MOVIES_RUN}/movies/tt0000002")
@@ -615,8 +629,8 @@ def test_run_movie_detail_endpoint(client):
     assert d2["ok"] is False and d2["error"] == "boom"
     assert (d2["produced"] == [] and d2["out_of_space"] == []
             and d2["misses"] == [])
-    assert (d2["theta_p"], d2["theta_r"], d2["k_p"],
-            d2["k_r"]) == (0.2, 0.6, 10, 20)
+    assert (d2["theta1"], d2["theta2"], d2["k"],
+            d2["n"]) == (0.2, 0.8, 10, 3)
     # 未知 tt → 404
     r3 = client.get(f"{_BASE}/runs/{_MOVIES_RUN}/movies/tt9999999")
     assert r3.status_code == 404
@@ -662,23 +676,23 @@ def test_movies_404_when_rows_not_dict_shaped(client):
 
 
 def test_movies_default_grid_when_meta_missing(client):
-    """meta.json 缺失 / 有 meta 但无 thetas·ks 键（老 run）→ DEFAULT 档
-    照常出数：缺省取格 0.2/0.8（DEFAULT_THETAS 四档）+ K10/20。"""
+    """meta.json 缺失 / 有 meta 但无 thetas·ks 键（老 run）/ 只有 ks 无
+    thetas → 档位一律常量缺省（报告重设计 2026-12-01：档位全局固定，
+    meta 档不再参与取值——含 ks 也不再用）。"""
     _seed_dataset_and_library(client)
     _write_movies_run(client, write_meta=False)
     r = client.get(f"{_BASE}/runs/{_MOVIES_RUN}/movies")
     assert r.status_code == 200
     body = r.json()
-    assert (body["theta_p"], body["theta_r"], body["k_p"],
-            body["k_r"]) == (0.2, 0.8, 10, 20)
+    assert (body["theta1"], body["theta2"], body["k"],
+            body["n"]) == (0.2, 0.8, 10, 3)
     assert len(body["rows"]) == 2  # 指标照算（rows 有数）
-    # meta 存在但缺 thetas/ks 键 → 同回落
+    # meta 存在但缺 thetas/ks 键 → 同常量缺省
     _write_movies_run(client, run_id="run-movies-oldmeta", grid=False)
     body2 = client.get(f"{_BASE}/runs/run-movies-oldmeta/movies").json()
-    assert (body2["theta_p"], body2["theta_r"], body2["k_p"],
-            body2["k_r"]) == (0.2, 0.8, 10, 20)
-    # meta 只有 ks 无 thetas → 两键独立回落：thetas 走 DEFAULT（取格 0.2/0.8），
-    # ks 照用（[5] 唯一元素即 P/R 两目标的最近档 → k_p=k_r=5）（终审 Minor）
+    assert (body2["theta1"], body2["theta2"], body2["k"],
+            body2["n"]) == (0.2, 0.8, 10, 3)
+    # meta 只有 ks 无 thetas → ks 也不参与（k 恒常量 10）
     out = Path(client.app.state.settings.eval_output_root)
     d3 = out / "run-movies-ks-only"
     d3.mkdir()
@@ -688,8 +702,8 @@ def test_movies_default_grid_when_meta_missing(client):
         json.dumps({"run_id": "run-movies-ks-only", "ks": [5]},
                    ensure_ascii=False), encoding="utf-8")
     body3 = client.get(f"{_BASE}/runs/run-movies-ks-only/movies").json()
-    assert (body3["theta_p"], body3["theta_r"]) == (0.2, 0.8)  # 缺 → DEFAULT 取格
-    assert body3["k_p"] == 5 and body3["k_r"] == 5  # ks=[5] 照用
+    assert (body3["theta1"], body3["theta2"], body3["k"],
+            body3["n"]) == (0.2, 0.8, 10, 3)
 
 
 def test_movies_run_dir_guard(client):
@@ -725,8 +739,9 @@ _THETA_GRID = [0.2, 0.4, 0.6, 0.8]
 
 
 def test_movies_theta_query_validation(client):
-    """θ query 参数：非网格档 → 400 带合法值清单（两端点）；合法拆门 →
-    p 用 θ_p、r/n_relevant 用 θ_r；缺省 → 统一取格 0.2/0.8 回归。"""
+    """θ query 参数（theta_p/theta_r 映射 theta1/theta2 门）：非网格档 →
+    400 带合法值清单（两端点）；合法拆门 → p 用 θ1、r/n_relevant 用 θ2；
+    缺省 → 常量 0.2/0.8。thetas 选项源回常量三档（meta 档不再参与）。"""
     _seed_dataset_and_library(client)
     _write_movies_run(client, rows=_theta_split_rows(), thetas=_THETA_GRID)
 
@@ -744,24 +759,25 @@ def test_movies_theta_query_validation(client):
                     params={"theta_p": 0.2, "theta_r": 0.8})
     assert ok.status_code == 200
     body = ok.json()
-    assert (body["theta_p"], body["theta_r"]) == (0.2, 0.8)
-    assert body["thetas"] == _THETA_GRID
+    assert (body["theta1"], body["theta2"]) == (0.2, 0.8)
+    assert body["thetas"] == [0.2, 0.5, 0.8]  # 选项源=常量三档
     row = body["rows"][0]
-    assert row["p_at_k"] == pytest.approx(0.2)  # θ_p=0.2：t1 入相关 → 2/10
-    assert row["r_at_k"] == pytest.approx(0.0)  # θ_r=0.8：分母只 t7，未产出
+    assert row["p_at_k"] == pytest.approx(0.2)  # θ1=0.2：t1 入相关 → 2/10
+    assert row["r_at_k"] == pytest.approx(0.0)  # θ2=0.8：分母只 t7，未产出
     assert row["n_relevant"] == 1  # 只数 ≥0.8
 
     default = client.get(f"{_BASE}/runs/{_MOVIES_RUN}/movies").json()
-    assert (default["theta_p"], default["theta_r"]) == (0.2, 0.8)
+    assert (default["theta1"], default["theta2"]) == (0.2, 0.8)
     drow = default["rows"][0]
-    assert drow["p_at_k"] == pytest.approx(0.2)  # θ_p=0.2：t1(0.3) 入相关 → 2/10
-    assert drow["r_at_k"] == pytest.approx(0.0)  # θ_r=0.8：分母只 t7，未产出
+    assert drow["p_at_k"] == pytest.approx(0.2)  # θ1=0.2：t1(0.3) 入相关 → 2/10
+    assert drow["r_at_k"] == pytest.approx(0.0)  # θ2=0.8：分母只 t7，未产出
     assert drow["n_relevant"] == 1
 
 
 def test_movie_detail_theta_query(client):
-    """明细带 θ：hit/漏检跟 theta_r（0.8 → 双 False、0.4 → t2 翻真）；
-    theta_p 只回显不参与分类。"""
+    """明细带门参：hit_theta1 跟 θ1（0.2 → t1/t2 双 True）、miss_theta2
+    跟 θ2；θ2 收紧/放宽改变 r 与 n_relevant（0.8 → r=0、n=1；0.4 →
+    t2 入相关 r=0.5、n=2）；misses 恒只 t7（t2 ∈top-K）。"""
     _seed_dataset_and_library(client)
     _write_movies_run(client, rows=_theta_split_rows(), thetas=_THETA_GRID)
 
@@ -769,14 +785,21 @@ def test_movie_detail_theta_query(client):
                    params={"theta_p": 0.2, "theta_r": 0.8})
     assert r.status_code == 200
     body = r.json()
-    assert (body["theta_p"], body["theta_r"]) == (0.2, 0.8)
-    assert [p["hit"] for p in body["produced"]] == [False, False]  # 0.3/0.7 < 0.8
-    assert [(m["tag_id"], m["gt_score"]) for m in body["misses"]] == [("t7", 0.9)]
+    assert (body["theta1"], body["theta2"]) == (0.2, 0.8)
+    assert [(p["hit_theta1"], p["hit_n"]) for p in body["produced"]] == [
+        (True, True), (True, True)]  # gt 0.3/0.7 ≥0.2；窗=全 gt
+    assert [(m["tag_id"], m["miss_theta2"], m["miss_n"])
+            for m in body["misses"]] == [("t7", True, True)]
 
     mid = client.get(f"{_BASE}/runs/{_MOVIES_RUN}/movies/tt-split",
                      params={"theta_r": 0.4}).json()
-    assert [p["hit"] for p in mid["produced"]] == [False, True]  # t2 0.7 ≥ 0.4
-    assert [m["tag_id"] for m in mid["misses"]] == ["t7"]
+    assert (mid["theta1"], mid["theta2"]) == (0.2, 0.4)
+    assert [m["tag_id"] for m in mid["misses"]] == ["t7"]  # t2 ∈top-K 不算漏
+    # 摘要侧 r/n_relevant 随 θ2 变
+    summary_mid = client.get(f"{_BASE}/runs/{_MOVIES_RUN}/movies",
+                             params={"theta_r": 0.4}).json()
+    assert summary_mid["rows"][0]["r_at_k"] == pytest.approx(0.5)  # t2 / 2 相关
+    assert summary_mid["rows"][0]["n_relevant"] == 2
 
 
 # ---------------------------------------------------------------- llm-raw 与 trace 键（管线追踪 Task 4）
@@ -859,7 +882,8 @@ def test_movies_endpoints_carry_trace_fields(client):
         "max_tags": 10,
     }
     assert detail["misses"] == [{"tag_id": "t7", "tag_name": "喜剧",
-                                 "gt_score": 0.85, "lost_at": "unmountable"}]
+                                 "gt_score": 0.85, "miss_theta2": True,
+                                 "miss_n": True, "lost_at": "unmountable"}]
     # 老 run（raw 行无 trace 键）：funnel / trace / lost_at 全 null（键恒在）
     _write_movies_run(client, run_id="run-no-trace")
     old = client.get(f"{_BASE}/runs/run-no-trace/movies").json()
