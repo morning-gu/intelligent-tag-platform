@@ -16,11 +16,8 @@ _ReviewFailStub）替换 `svc._review_client`——make_review_client 的
    test_eval_open_report.py）；
 2. FakeOpenProducer 收到 run 级 settings 副本（modalities / audit 目录
    生效）与 session=None（producer 不持会话，池饿死纪律）；
-3. 评审失败契约（spec §6 + 复判 Task 7）：整片评审失败（一次判决都没有 /
-   audit 缺 judge_payload / 调用异常）产出完整保留、行 review=None、
-   review_error 落 raw、不计入 produce 失败（failed=0）；部分漏判不整片
-   失败，只走行级失败契约（失败行 evaluated=False、三维投影
-   {score: None, reason: 错误串}）；
+3. 评审失败契约（spec §6）：产出完整保留、行 review=None、review_error
+   落 raw、不计入 produce 失败（failed=0）；
 4. 双熔断各自触发：produce 连败 ≥ABORT_CONSECUTIVE 与评审连败
    ≥ABORT_REVIEW_CONSECUTIVE 互相独立（ok=True 且 review_error 才计
    评审连败；produce 失败片不计评审连败）；
@@ -34,13 +31,7 @@ _ReviewFailStub）替换 `svc._review_client`——make_review_client 的
 9. review calibre（model / same_model / prompt_version）进 meta；
 10. history 五摘要键（pass_rate / new_pass / hit_pass / new_ratio /
     three_high）由 open_report._read_open_summary 读 report.json；
-    报告组装的专测在 test_eval_open_report.py；
-11. 评审行契约（复判 Task 7）：行携带 candidate_id（accepted 元组对齐
-    挂上）；review 恒 6 键（pass/relevance/semantics/value/reason/evaluated，
-    pass 由 verdict_pass 三轴复算、reason 引擎派生，quote/confidence/
-    evidence_scene_ids 随复判退役），meta.review 记 pass_mode=agreement；
-    B 输入 = audit judge_payload 的 accepted candidate_id 子集，rereview
-    走同一 audit 重建路径（旧协议 run 显式报错）。
+    报告组装的专测在 test_eval_open_report.py。
 """
 
 from __future__ import annotations
@@ -234,14 +225,12 @@ class FakeOpenProducer:
     def __init__(self, canned: dict | None = None, *,
                  gate: threading.Event | None = None,
                  fail_all: bool = False,
-                 fail_tts: set[str] | None = None,
-                 legacy_audit: bool = False) -> None:
+                 fail_tts: set[str] | None = None) -> None:
         self.canned = canned if canned is not None else self.DEFAULT_CANNED
         self.calls: list[dict] = []
         self._gate = gate
         self._fail_all = fail_all
         self._fail_tts = set(fail_tts or ())
-        self._legacy_audit = legacy_audit
 
     def produce(self, spec, session, llm, embedder, judge_client=None,
                 settings=None) -> list[ProducedTag]:
@@ -253,82 +242,27 @@ class FakeOpenProducer:
         if self._fail_all or spec.asset_id in self._fail_tts:
             raise RuntimeError(f"注入失败：{spec.asset_id}")
         tags = self.canned.get(spec.asset_id, self.canned.get("*", []))
-        self._write_audit(settings, spec.task_id, tags)
+        self._write_audit(settings, spec.task_id)
         return list(tags)
 
-    def _write_audit(self, settings, task_id: str, tags) -> None:
-        """镜像 pipeline._build_report 审计契约（复判 Task 4/7）：judge_payload
-        （8 键条目表全集）+ accepted（带 candidate_id）+ verdicts（带
-        candidate_id 的平分参考）+ merged/runs 漏斗键——runner 的
-        candidate_id 对齐、judge_reference 直取与 B 子集重建都消费这些键。
-        candidate_id 确定性编码 `f"{task_id}-c{i:03d}"`（部分漏判用例按它
-        指定命中条目）。legacy_audit=True 只落 task_id/stub 两键（复判协议
-        前形态——per-movie review_error 语义用）。"""
+    @staticmethod
+    def _write_audit(settings, task_id: str) -> None:
+        """镜像 pipeline._write_report 契约：mtg_report_dir/<task_id>.json。"""
         target = Path(settings.mtg_report_dir)
         target.mkdir(parents=True, exist_ok=True)
-        if self._legacy_audit:
-            body: dict = {"task_id": task_id, "stub": True}
-        else:
-            ids = [f"{task_id}-c{i:03d}" for i in range(len(tags))]
-            body = {
-                "task_id": task_id,
-                "runs": [{"items": len(tags)}],
-                "merged": [{"tag": tag.tag_name, "candidate_id": cid}
-                           for tag, cid in zip(tags, ids)],
-                "judge_payload": [{
-                    "id": cid, "name": tag.tag_name,
-                    "desc": tag.candidate_description or "",
-                    "level": tag.level,
-                    "target_type": tag.target_type or "content",
-                    "dir_path": "评测标签",
-                    "dir_description": "开放评测单测用迷你目录",
-                    "scene_ids": [ev.scene_id for ev in (tag.evidence or [])],
-                } for tag, cid in zip(tags, ids)],
-                "accepted": [{
-                    "tag": tag.tag_name, "candidate": tag.tag_name,
-                    "candidate_id": cid, "origin": tag.origin,
-                    "dir_id": tag.dir_id,
-                    "target_type": tag.target_type or "content",
-                    "confidence": tag.confidence, "band": None,
-                    "evidence": [ev.scene_id for ev in (tag.evidence or [])],
-                } for tag, cid in zip(tags, ids)],
-                "verdicts": [{
-                    "tag": tag.tag_name, "candidate_id": cid,
-                    "relevance": 4, "semantics": 3, "value": 3,
-                    "reason": "生产 judge 参考分", "quote": "",
-                } for tag, cid in zip(tags, ids)],
-            }
         (target / f"{task_id}.json").write_text(
-            json.dumps(body, ensure_ascii=False), encoding="utf-8")
-
-
-class _ReplacedNameProducer(FakeOpenProducer):
-    """命中名替换夹具（spec 定稿 #4 候选级展示）：`replaced_ids` 内的命中行
-    judge_payload name 改写为替换前生成侧名（与产出终态名不同）——复刻生产
-    形态「judge 在目录替换前判的是生成侧候选名」；其余命中行保持同名。"""
-
-    def __init__(self, *args, replaced_ids=("t1",), **kwargs) -> None:
-        super().__init__(*args, **kwargs)
-        self._replaced_ids = set(replaced_ids)
-
-    def _write_audit(self, settings, task_id: str, tags) -> None:
-        super()._write_audit(settings, task_id, tags)
-        path = Path(settings.mtg_report_dir) / f"{task_id}.json"
-        audit = json.loads(path.read_text(encoding="utf-8"))
-        for row, tag in zip(audit.get("judge_payload") or [], tags):
-            if tag.tag_id in self._replaced_ids:
-                row["name"] = f"生成侧·{tag.tag_name}"
-        path.write_text(json.dumps(audit, ensure_ascii=False), encoding="utf-8")
+            json.dumps({"task_id": task_id, "stub": True}, ensure_ascii=False),
+            encoding="utf-8")
 
 
 class _ReviewOkStub:
     model = "mock-1"
 
-    """评审替身：融合协议形状（复判 Task 6 统一条目表）——回三维分 4/3/3
-    （value 三方向 + 无 value 级总结 → 终判 reason 回退三方向拼接），v2
-    协议不再带 quote/scenes/confidence。返回纯文本（引擎 _unwrap 对 str 按
-    成功处理）；`total` 截断可制造漏判（漏判由引擎拆批恢复兜底）；
-    `delay` 供取消用例拉开片完成间隔。
+    """评审替身：回三维分 4/3/3，并引用两处夹具场景。
+
+    返回纯文本（open_review._unwrap 对 str 按成功处理）；多出的 id（超出
+    实际行数）由 open_review 按批内 index 出界忽略。`delay` 供取消用例
+    拉开片完成间隔。
     """
 
     def __init__(self, total: int = 48, delay: float = 0.0) -> None:
@@ -340,20 +274,19 @@ class _ReviewOkStub:
         if self._delay:
             time.sleep(self._delay)
         self.calls.append(run_id)
-        # 过渡期最小修补（复判 Task 6）：评审请求改单 user 消息统一条目表——
-        # 「## 待评估条目」节后条目表 JSON 在消息中部，raw_decode 取首值；
-        # 行回填语义迁移（tuple 返回 → 行拼接）留给 Task 7。
-        labels = json.JSONDecoder().raw_decode(
-            messages[-1]["content"].rsplit("## 待评估条目\n", 1)[1])[0]
+        labels = json.loads(messages[-1]["content"].rsplit("## 待评估标签\n", 1)[1])
         reviews = [{"id": label["id"],
+                    "pass": True if label["desc"] else None,
+                    "reason": "场景检索有独立价值" if label["desc"] else "缺少释义，暂无法决定",
                     "relevance": {"score": 4, "reason": "场景有据"},
                     "semantics": {"score": 3, "reason": "名称清晰"},
                     "value": {
                         "presentation": {"score": 3, "reason": "有内容看点"},
                         "search": {"score": 3, "reason": "支持检索"},
                         "recommendation": {"score": 3, "reason": "推荐可用"},
-                    }} for label in labels[:self._total]]
-        return json.dumps({"verdicts": reviews}, ensure_ascii=False)
+                    },
+                    "evidence_scene_ids": ["scene_001", "scene_002"]} for label in labels[:self._total]]
+        return json.dumps({"reviews": reviews}, ensure_ascii=False)
 
 
 class _ReviewFailStub:
@@ -365,33 +298,6 @@ class _ReviewFailStub:
     def complete(self, messages, run_id) -> str:
         self.calls.append(run_id)
         raise RuntimeError("评审端点宕机")
-
-
-class _ReviewPartialStub:
-    """评审替身：只给指定 id 的条目出判决，其余一律漏判（跨拆批持久——
-    漏判 id 在拆批/单条复试中永不出判决，引擎最终记 errors 的终态）——
-    制造「一成一败」混合行。ids 取夹具审计的确定性 candidate_id
-    （`f"{task_id}-c{i:03d}"`）。"""
-
-    model = "mock-1"
-
-    def __init__(self, hit_ids: set[str]) -> None:
-        self.hit_ids = hit_ids
-        self.calls: list[str] = []
-
-    def complete(self, messages, run_id) -> str:
-        self.calls.append(run_id)
-        labels = json.JSONDecoder().raw_decode(
-            messages[-1]["content"].rsplit("## 待评估条目\n", 1)[1])[0]
-        reviews = [{"id": label["id"],
-                    "relevance": {"score": 4, "reason": "场景有据"},
-                    "semantics": {"score": 3, "reason": "名称清晰"},
-                    "value": {
-                        "presentation": {"score": 3, "reason": "有内容看点"},
-                        "search": {"score": 3, "reason": "支持检索"},
-                        "recommendation": {"score": 3, "reason": "推荐可用"},
-                    }} for label in labels if label["id"] in self.hit_ids]
-        return json.dumps({"verdicts": reviews}, ensure_ascii=False)
 
 
 class _GateLLM(MockLLMClient):
@@ -533,13 +439,8 @@ def test_modalities_validation(open_setup):  # Review Focus 5
 
 def test_run_completes_writes_all_artifacts(open_setup):
     """跑完写盘六件 + audit/：meta / progress / raw / report.json /
-    report.md / metrics.csv / audit/<tt>.json（Task 5 接线报告三件套）。
-
-    复判行契约（Task 7）：行携带 candidate_id（accepted 元组对齐挂上）、
-    judge_reference 按 candidate_id 从 audit verdicts 直取、review 恒 6 键
-    （quote/confidence/evidence_scene_ids 退役）、meta pass_mode=agreement；
-    B 输入 = audit judge_payload 的 accepted candidate_id 子集。"""
-    svc, fake = open_setup(settings_kwargs={"mtg_judge_model": "mock-1"})
+    report.md / metrics.csv / audit/<tt>.json（Task 5 接线报告三件套）。"""
+    svc, fake = open_setup()
     stub = _ReviewOkStub()
     svc._review_client = stub
     run_id = svc.start("emotion", {"mode": "all"}, wait=True)
@@ -561,13 +462,11 @@ def test_run_completes_writes_all_artifacts(open_setup):
     report = json.loads((d / "report.json").read_text(encoding="utf-8"))
     assert report["sample_accounting"] == {
         "total": 2, "ok": 2, "failed": 0, "review_failed": 0}
-    # 全量成功、无失败核算超 10%：同模基准（评审客户端模型 = mtg_judge_model）
-    # 复判 Task 8：同模文案改复读对照警示
-    assert any("复读对照" in line for line in report["banner"])
-    # 夹具审计带漏斗键 → judge 段可见：全链 5/5，参考分三维齐全
-    assert report["judge"]["funnel"]["final"] == 5
-    assert report["judge"]["funnel"]["judge_passed"] == 5
-    assert report["judge"]["scores"]["relevance"]["n"] == 5
+    # 全量成功、无失败核算超 10%，但夹具未配独立评审端点 → 仅同模警示
+    assert any("共享判断偏差" in line for line in report["banner"])
+    # 替身审计（{"task_id","stub":True}）无漏斗键 → judge 空聚合
+    assert report["judge"]["funnel"] is None
+    assert report["judge"]["scores"]["relevance"]["n"] == 0
     assert report["calibre"]["review_same_model"] is True
     # 汇总：5 条产出（3+2），新词 2 条；替身评审全过线 → 通过率 1.0
     assert report["summary"]["total_tags"] == 5
@@ -575,8 +474,6 @@ def test_run_completes_writes_all_artifacts(open_setup):
     assert report["summary"]["new_ratio"] == pytest.approx(2 / 5)
     assert report["summary"]["pass_rate"] == pytest.approx(1.0)
     assert report["summary"]["metrics"]["relevance"]["average"] == pytest.approx(4.0)
-    # 行级 judge↔评审一致性：参考分与评审同分 → 分母 5、零分歧
-    assert report["summary"]["consistency"]["denominator"] == 5
 
     rows = _raw_rows(svc, run_id)
     assert len(rows) == 2 and all(r["ok"] for r in rows)
@@ -586,32 +483,21 @@ def test_run_completes_writes_all_artifacts(open_setup):
                          "review_error", "elapsed_ms"}
     assert row1["title"] == "A Movie" and row1["error"] is None
     assert row1["review_error"] is None
-    # 产出二分：命中行 / 新词行
+    # 产出二分：命中行 / 新词行（judge_reference 替身审计无判决 → None）
     assert len(row1["hits"]) == 2 and len(row1["new_words"]) == 1
     h1 = next(h for h in row1["hits"] if h["tag_id"] == "t1")
     assert h1["desc"] == "评测夹具标签"
     assert h1["scene_ids"] == ["scene_001"]
-    # 复判行契约（Task 7）：candidate_id 直连 + judge_reference 直取
-    assert h1["candidate_id"] == "tt0000001-c000"
-    assert h1["judge_reference"] == {"relevance": 4, "semantics": 3, "value": 3,
-                                     "reason": "生产 judge 参考分", "quote": ""}
-    # review 恒 6 键：quote/confidence/evidence_scene_ids 随复判退役
-    assert set(h1["review"]) == {"pass", "relevance", "semantics", "value",
-                                 "reason", "evaluated"}
-    assert h1["review"]["pass"] is True and h1["review"]["evaluated"] is True
+    assert h1["judge_reference"] is None
+    assert h1["review"]["pass"] is True
+    assert h1["review"]["reason"] == "场景检索有独立价值"
+    assert h1["review"]["evidence_scene_ids"] == ["scene_001", "scene_002"]
     assert h1["review"]["relevance"] == {"score": 4, "reason": "场景有据"}
-    assert h1["review"]["value"]["score"] == pytest.approx(3.0)
-    # pass 由 verdict_pass 三轴复算、reason 引擎派生（value 无级总结回退拼接）
-    assert h1["review"]["reason"] == ("相关性(4)：场景有据；语义(3)：名称清晰；"
-                                     "内容呈现(3)：有内容看点；内容搜索(3)：支持检索；"
-                                     "内容推荐(3)：推荐可用")
     hx = next(h for h in row1["hits"] if h["tag_id"] == "tX")
-    assert hx["candidate_id"] == "tt0000001-c001"
-    assert hx["review"]["pass"] is True
-    assert hx["review"]["semantics"]["score"] == 3
+    assert hx["review"]["pass"] is None
+    assert hx["review"]["semantics"]["score"] is None
     nw = row1["new_words"][0]
-    assert set(nw) == {"name", "candidate_id", "desc", "level", "scene_ids",
-                       "judge_reference", "review",
+    assert set(nw) == {"name", "desc", "level", "scene_ids", "judge_reference", "review",
                        "dir_id", "dir_name", "target_type"}
     assert (nw["dir_id"], nw["dir_name"], nw["target_type"]) == ("dir_eval", "评测标签", "content")
     assert nw["name"] == "新词甲" and nw["review"]["pass"] is True
@@ -637,36 +523,9 @@ def test_run_completes_writes_all_artifacts(open_setup):
     assert "thetas" not in meta  # 闭环遗留口径已移除
     assert meta["modalities"] == ["script", "dialogue"]
     assert meta["concurrency"] == DEFAULT_CONCURRENCY
-    # 复判口径：分数原样通过（无核验改判），pass_mode=agreement
-    assert meta["review"]["pass_mode"] == "agreement"
     assert (meta["status"], meta["done"], meta["total"],
             meta["failed"]) == ("succeeded", 2, 2, 0)
     assert meta.get("warning") is None  # 有交集 → 无 warning
-
-
-def test_hit_rows_carry_candidate_name_for_replaced_names(open_setup):
-    """spec 定稿 #4 候选级展示：judge_payload 的 name 是替换前生成侧名——
-    与产出终态名不同的命中行挂 candidate_name（B 判的是候选名），并透传
-    进 report.json；同名命中行与新词行不挂（键不存在，读侧按存在性渲染）。"""
-    svc, _ = open_setup(producer=_ReplacedNameProducer())
-    svc._review_client = _ReviewOkStub()
-    run_id = svc.start("emotion", {"mode": "all"}, wait=True)
-    assert svc.get(run_id).status == "succeeded"
-    row1 = next(r for r in _raw_rows(svc, run_id) if r["tt"] == "tt0000001")
-    h1 = next(h for h in row1["hits"] if h["tag_id"] == "t1")
-    assert h1["tag_name"] == "悬疑"  # 终态名（报告对照展示用）
-    assert h1["candidate_name"] == "生成侧·悬疑"  # judge_payload 替换前名
-    # 报告行透传（report.json 的 hits 行 = raw 行浅拷贝 + agreement）
-    report = json.loads((_run_dir(svc, run_id) / "report.json")
-                        .read_text(encoding="utf-8"))
-    movie = next(m for m in report["movies"] if m["tt"] == "tt0000001")
-    rh = next(h for h in movie["hits"] if h["tag_id"] == "t1")
-    assert rh["candidate_name"] == "生成侧·悬疑"
-    # 同名命中行（未替换）：不挂
-    hx = next(h for h in row1["hits"] if h["tag_id"] == "tX")
-    assert "candidate_name" not in hx
-    # 新词行：永不挂
-    assert all("candidate_name" not in nw for nw in row1["new_words"])
 
 
 def test_producer_receives_run_settings_copy_and_no_session(open_setup):
@@ -695,8 +554,7 @@ def test_producer_receives_run_settings_copy_and_no_session(open_setup):
 # ---------------------------------------------------------------- 评审失败契约
 
 def test_review_failure_preserves_output(open_setup):
-    """评审失败（spec §6）：整片一次判决都没有（评审端点宕机 → 引擎调用
-    失败记满 errors）→ 产出完整保留、行 review=None、review_error 落 raw、
+    """评审失败（spec §6）：产出完整保留、行 review=None、review_error 落 raw、
     片仍计 ok（不进 produce 失败），progress 行 review="failed"。"""
     svc, fake = open_setup()
     stub = _ReviewFailStub()
@@ -734,79 +592,6 @@ def test_review_failure_preserves_output(open_setup):
     assert "评审端点宕机" in trace["error"]
     assert trace["batches"][0]["error"].startswith("评审调用失败")
     assert trace["errors"]
-
-
-def test_review_partial_miss_projects_full_row_contract(open_setup):
-    """混合行投影（复判 Task 7）：部分漏判 salvage 后成功行保全值、失败行
-    恒 6 键且三维投影 {score: None, reason: 错误串}——行按 candidate_id 回填
-    （B 输入 = judge_payload accepted 子集，errors dict 不再整片失败）。"""
-    svc, fake = open_setup()
-    svc._review_client = _ReviewPartialStub(
-        {"tt0000001-c000", "tt0000002-c000"})
-    run_id = svc.start("emotion", {"mode": "all"}, wait=True)
-    state = svc.get(run_id)
-    assert state.status == "succeeded" and state.failed == 0
-    rows = _raw_rows(svc, run_id)
-    row1 = next(r for r in rows if r["tt"] == "tt0000001")
-    assert row1["review_error"] is None  # 部分漏判不再整片失败
-    # 成功行（tt0000001 首个标签 → candidate_id c000）：6 键齐、值原样保留
-    ok = next(h for h in row1["hits"] if h["tag_id"] == "t1")["review"]
-    assert set(ok) == {"pass", "relevance", "semantics", "value", "reason",
-                       "evaluated"}
-    assert ok["evaluated"] is True and ok["pass"] is True
-    assert ok["relevance"] == {"score": 4, "reason": "场景有据"}
-    # 漏判失败行（tX 交集外词 → c000 之外）：同 6 键、三维 {score: None,
-    # reason: 引擎错误串}、pass None、evaluated False（v14 失败行契约沿用）
-    missed = row1["hits"][1]["review"]
-    assert set(missed) == set(ok)
-    assert missed["evaluated"] is False and missed["pass"] is None
-    assert missed["relevance"]["score"] is None
-    assert missed["relevance"]["reason"]  # 引擎错误串进 reason
-    assert missed["semantics"]["score"] is None
-    assert missed["value"]["score"] is None
-    # 新词行（同样漏判）同契约
-    nw = row1["new_words"][0]["review"]
-    assert nw["evaluated"] is False and nw["pass"] is None
-    assert set(nw) == set(missed)
-    # progress 行仍 ok（部分漏判不算评审失败——review_status 只看片级）
-    entries = _progress_entries(svc, run_id)
-    assert all(e["review"] == "ok" and e["ok"] for e in entries)
-
-
-def test_legacy_audit_without_judge_payload_fails_review(open_setup):
-    """audit 缺 judge_payload（复判协议前形态）：该片 review_error 显式记录
-    「早于复判协议」，行 review 保持 None——不静默落回终态标签，评审端点
-    不被调用，产出不作废。"""
-    svc, fake = open_setup(producer=FakeOpenProducer(legacy_audit=True))
-    stub = _ReviewOkStub()
-    svc._review_client = stub
-    run_id = svc.start("emotion", {"mode": "all"}, wait=True)
-    state = svc.get(run_id)
-    assert state.status == "succeeded" and state.failed == 0  # 产出不作废
-    rows = _raw_rows(svc, run_id)
-    row1 = next(r for r in rows if r["tt"] == "tt0000001")
-    assert row1["review_error"] == "该 run 早于复判协议，无 judge 载荷，需重新起跑"
-    assert len(row1["hits"]) == 2 and len(row1["new_words"]) == 1  # 产出保留
-    assert all(h["review"] is None for h in row1["hits"])
-    assert all(n["review"] is None for n in row1["new_words"])
-    entries = _progress_entries(svc, run_id)
-    assert all(e["review"] == "failed" and e["ok"] for e in entries)
-    assert stub.calls == []  # 无 judge 载荷 → 评审不发起
-    report = json.loads((_run_dir(svc, run_id) / "report.json")
-                        .read_text(encoding="utf-8"))
-    assert report["sample_accounting"]["review_failed"] == 2
-    assert report["summary"]["pass_rate"] is None
-
-
-def test_rereview_rejects_legacy_run_without_judge_payload(open_setup):
-    """旧协议 run 重评 → EvalValidationError（「缺材料需重跑」先例语义，
-    orchestration 映射 400）——不静默落回终态标签重建 B 输入。"""
-    svc, _ = open_setup(producer=FakeOpenProducer(legacy_audit=True))
-    svc._review_client = _ReviewOkStub()
-    run_id = svc.start("emotion", {"mode": "all"}, wait=True)
-    _drain_active(svc)
-    with pytest.raises(EvalValidationError, match="复判协议"):
-        svc.rereview(run_id)
 
 
 # ---------------------------------------------------------------- 双熔断
@@ -932,9 +717,7 @@ def test_library_without_gt_overlap_proceeds(open_setup):
                         .read_text(encoding="utf-8"))
     assert report["sample_accounting"] == {
         "total": 2, "ok": 2, "failed": 0, "review_failed": 0}
-    # 复判 v2：缺释义置 null 规则退役 → desc 缺失行照常判定（v14 时 hit_pass
-    # 为 None：semantics 被 null 出分母）。
-    assert report["summary"]["hit_pass"] == pytest.approx(1.0)
+    assert report["summary"]["hit_pass"] == None
 
 
 # ---------------------------------------------------------------- 生命周期
@@ -999,8 +782,6 @@ def test_rereview_reuses_snapshot_without_produce(open_setup):
     d = _run_dir(svc, run_id)
     snapshot = json.loads((d / "produced" / "tt0000001.json").read_text(encoding="utf-8"))
     assert snapshot["labels"][0]["target_type"] == "content"
-    # 复判行契约：快照行携带 candidate_id（rereview 行回填主键）
-    assert snapshot["labels"][0]["candidate_id"] == "tt0000001-c000"
     calls_before = len(fake.calls)
     # 换评审替身为失败 → rereview 后评审失败但产出保留，produce 不重跑
     before = (d / "report.json").read_bytes()
@@ -1020,36 +801,6 @@ def test_rereview_reuses_snapshot_without_produce(open_setup):
     assert report["summary"]["total_tags"] == 5  # 产出不作废
     assert report["summary"]["pass_rate"] is None  # 评审失败排除出分母
     assert report["movies"][0]["hits"][0]["target_type"] == "content"
-
-
-def test_rereview_rows_carry_fused_contract(open_setup):
-    """rereview 行同复判契约（Task 7）：B 输入从复制进子 run 的 audit/
-    judge_payload 重建（同一 _review_produced 路径）——行恒 6 键、pass 为
-    verdict_pass 三轴复算；不重跑生成。"""
-    svc, fake = open_setup()
-    svc._review_client = _ReviewOkStub()
-    run_id = svc.start("emotion", {"mode": "all"}, wait=True)
-    _drain_active(svc)
-    calls_before = len(fake.calls)
-    out = svc.rereview(run_id)
-    assert out["reviewed"] == 2 and out["review_failed"] == 0
-    assert len(fake.calls) == calls_before  # 复用产出快照，不重跑生成
-    rows = _raw_rows(svc, out["run_id"])
-    row1 = next(r for r in rows if r["tt"] == "tt0000001")
-    h1 = next(h for h in row1["hits"] if h["tag_id"] == "t1")
-    review = h1["review"]
-    # 6 键契约（quote/confidence/evidence_scene_ids 随复判退役）
-    assert set(review) == {"pass", "relevance", "semantics", "value", "reason",
-                           "evaluated"}
-    assert review["pass"] is True  # 三轴复算（rel 4 / sem 3 / val 3.0 全过线）
-    assert review["evaluated"] is True
-    # B 终判 value 块原样透传（score/reason/tag_kind/weights/dimensions）
-    assert review["value"]["score"] == pytest.approx(3.0)
-    assert review["value"]["dimensions"]["presentation"]["score"] == 3
-    # 新词行同契约：6 键齐、终判原样回填
-    nw = row1["new_words"][0]
-    assert nw["review"]["pass"] is True and nw["review"]["evaluated"] is True
-    assert nw["candidate_id"] == "tt0000001-c002"
 
 
 def test_rereview_preserves_zero_output_and_original_produce_failure(open_setup):

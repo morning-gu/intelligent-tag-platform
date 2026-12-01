@@ -69,21 +69,7 @@ export interface DimensionScore {
   dimensions?: Record<'presentation' | 'search' | 'recommendation', ValueDirectionScore>
 }
 
-/** 行级一致率标签（B 复算 pass 三态映射，与 open_report._agreement 同键族，
- * 报告侧按行回填）：both_pass = A 过 B 过；a_pass_b_fail = A 过 B 否
- * （分歧）；b_null = B 复算无法判定（轴 null）。注意行级标签 ≠ 一致性桶
- * 成员——缺 judge_reference 且 B pass 的行 agreement 也是 both_pass 但计入
- * no_judge_reference 桶：文案不得把行级 agreement 行数当 denominator
- * （四计数以 summary.consistency 为准，勿自行数行）。 */
-export type AgreementLabel = 'both_pass' | 'a_pass_b_fail' | 'b_null'
-
-/** 标签评审结果（复判 6 键行契约，复判 Task 9）：B 终判各键
- * （relevance/semantics/value 为 {"score","reason"}，value 富键直透）+
- * reason 终判理由 + pass 由 verdict_pass 三轴复算 + evaluated。pass 语义
- * 随 calibre.review_config.pass_mode：agreement = 复判模式（B 与 judge
- * 同构调用，行级一致率标签见 AgreementLabel）；evidence_scene_ids/quote/
- * confidence 为 legacy 键（v14 旧行携带，v15 复判行恒无）——读侧按键
- * 存在性容错（键存在才渲染），类型保留可选仅为旧 run 夹具可表达。 */
+/** 标签评审结果，pass 由终评模型直接给出。 */
 export interface TagReview {
   pass: boolean | null
   relevance: DimensionScore
@@ -91,9 +77,7 @@ export interface TagReview {
   value: DimensionScore
   reason: string
   evaluated: boolean
-  evidence_scene_ids?: string[]
-  quote?: string | null
-  confidence?: number | null
+  evidence_scene_ids: string[]
 }
 
 /** 生产 judge 三维参考分（审计缺失时整条 null）：仅供参考，评审独立判断。 */
@@ -123,14 +107,6 @@ export interface OpenHitRow extends OpenLabelMount {
   scene_ids?: string[]
   judge_reference: JudgeReference | null
   review: TagReview | null
-  /** 复判行级键（复判 Task 9）：candidate_id = 复判行回填主键（audit 无
-   * candidate_id 或对齐失败时 null）；agreement = 行级一致率标签（B 复算
-   * pass 三态，B 漏判或评审失败 → null）。旧 schema v4 报告行缺这两键。 */
-  candidate_id?: string | null
-  agreement?: AgreementLabel | null
-  /** spec 定稿 #4 候选级展示：judge_payload 的替换前生成侧名——仅在与
-   * 终态 tag_name 不同时才有（同名命中/新词行无此键）。 */
-  candidate_name?: string
 }
 
 /** 新词行（tag_id 为空的产出）；desc 为生成侧通用释义。 */
@@ -141,8 +117,6 @@ export interface OpenNewWordRow extends OpenLabelMount {
   scene_ids?: string[]
   judge_reference: JudgeReference | null
   review: TagReview | null
-  candidate_id?: string | null
-  agreement?: AgreementLabel | null
 }
 
 /** 单维汇总（与后端 tag_quality.DimensionMetrics 一致）。 */
@@ -248,33 +222,8 @@ export interface OpenEvalReport {
     pass_rate: number | null
     new_pass: number | null
     hit_pass: number | null
-    /** pass_rate 的复判口径别名（A 放行子集上 B 复判通过率，分母只计
-     * B pass 非 None 的行——与 pass_rate 同值并存，复判 Task 8）。 */
-    b_pass_rate_on_a_passed: number | null
     review_missing: number
     metrics: QualityMetrics | null
-    /** 行级 judge↔评审一致性对照（复判 Task 8 schema v5，A 放行基准 ×
-     * B 复判；旧 run 缺键 → undefined，v4 报告读侧惰性升级后键族恒 v2）。
-     * 四计数互斥且合计 = evaluated True 行数：denominator = B 复算可判且
-     * judge_reference 三维数值齐的行数（A 判决对 v15 新 run 按构造恒在），
-     * 其中 B pass True 计 both_pass、False 计 a_pass_b_fail（分歧）；
-     * b_null = B 复算 None（轴 null）行数；no_judge_reference = B 可判但
-     * 缺 judge_reference 或三维不齐的行数。disagreement_rate = a_pass_b_fail
-     * / denominator（0 分母 → null，None≠0）。axis_delta 逐维取两侧都有
-     * 该维分数的行（value 用 judge_reference["value"] vs value.score）。 */
-    consistency?: {
-      denominator: number
-      both_pass: number
-      a_pass_b_fail: number
-      disagreement_rate: number | null
-      b_null: number
-      no_judge_reference: number
-      axis_delta?: Partial<Record<'relevance' | 'semantics' | 'value', {
-        mean_abs: number | null
-        exact_rate: number | null
-        n: number
-      }>>
-    }
   }
   produced_stats: {
     counts: { tt: string; hits: number; new_words: number }[]
@@ -299,9 +248,7 @@ export interface OpenEvalReport {
       reasoning_effort?: string | null
       max_tokens?: number | null
       max_concurrent_requests?: number
-      /** agreement = 复判模式（B 与 judge 同构调用，复判 Task 6 起现行）；
-       * threshold/model = 旧协议 run 的历史口径。 */
-      pass_mode?: 'model' | 'threshold' | 'agreement'
+      pass_mode?: 'model'
     }
     library_version: string | null
     dataset_id: string | null
@@ -313,12 +260,8 @@ export interface OpenEvalReport {
   warnings: string[]
 }
 
-/** 生产 judge 的一条判决（审计 verdicts 扁平行，键与 parse_verdicts 一致，
- * 由 pipeline._audit_verdict_rows 投影）：三维分 0-4（value 为三方向加权
- * 小数）或 null；relevance_reason/semantics_reason/value_reasons 为终判
- * 逐轴理由扁平投影；quote/scenes/verify_fail/confidence 随证据核验层退役
- * （复判 Task 2 起）——新审计不落或恒空值，旧 run 审计仍可携带，读侧对
- * 这四键缺失容忍；dir_fits/in_dir 仅兼容历史审计产物。 */
+/** 生产 judge 的一条判决（审计 verdicts 行，键与 parse_judge_items 一致）：
+ * 三维分 0-4（value 为三方向加权小数）或 null。dir_fits/in_dir 仅兼容历史审计产物。 */
 export interface JudgeVerdictRow {
   tag: string
   candidate_id?: string
@@ -327,41 +270,12 @@ export interface JudgeVerdictRow {
   value: number | null
   value_scores?: Record<string, number>
   tag_kind?: string
-  relevance_reason?: string
-  semantics_reason?: string
-  value_reasons?: string
-  verify_fail?: string | null
+  in_dir?: boolean | null
+  dir_fits?: Record<string, boolean>
   confidence?: number
   scenes?: string[]
   quote?: string | null
   reason?: string
-  in_dir?: boolean | null
-  dir_fits?: Record<string, boolean>
-}
-
-/** 统一判决引擎 trace（mtg.verdicts.run_verdicts，judge/评审同键族）：
- * batches 逐批调用现场（batch 批次号、attempt 轮次、targets 本批目标、
- * raw 原始响应、error 失败原因、missing 漏判目标），errors 为最终未获判决
- * 目标的 dict（target key → 原因），salvaged 为漏判恢复条数。 */
-export interface VerdictRunTrace {
-  batches: {
-    batch: string
-    attempt: number
-    targets?: string[]
-    raw?: string
-    error?: string | null
-    missing?: string[]
-  }[]
-  errors?: Record<string, string>
-  salvaged?: number
-}
-
-/** legacy judge trace（旧 run 审计产物）：逐次响应/错误按 attempt 索引的
- * 列表。与新键族按键存在性分流（前端读侧 `batches in trace`）。 */
-export interface LegacyJudgeTrace {
-  raw?: { attempt: number; content: string }[]
-  errors?: { attempt: number; error: string }[]
-  salvaged?: number
 }
 
 /** 生产审计（audit/<tt>.json 的诊断子集）：候选、判决、淘汰原因、最终保留。 */
@@ -389,7 +303,11 @@ export interface OpenMovieAudit {
     tag: string; candidate_id?: string; candidate?: string; dir_id?: string | null; origin?: string
   }[]
   library?: { truncated?: { tag: string; candidate_id?: string; band?: string | null }[] }
-  judge_trace?: VerdictRunTrace | LegacyJudgeTrace
+  judge_trace?: {
+    raw?: { attempt: number; content: string }[]
+    errors?: { attempt: number; error: string }[]
+    salvaged?: number
+  }
 }
 
 /** 评审现场（review/<tt>.json）：逐批原始响应与失败原因。 */

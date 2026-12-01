@@ -1,4 +1,4 @@
-"""开放式生成与评测请求的材料渲染、模态门控和输出契约。"""
+"""开放式生成与 Judge 的材料渲染、模态门控和输出契约。"""
 import json
 from pathlib import Path
 
@@ -6,9 +6,8 @@ import pytest
 
 from tagplatform.services.generation.open.mtg.prompts import (
     build_generation_messages,
+    build_judge_messages,
     build_scene_generation_messages,
-    render_content,
-    render_verdict_request,
     target_generation_directory,
 )
 from tagplatform.schemas import parse_content
@@ -99,9 +98,33 @@ def test_event_descriptions_stay_out_of_the_prompt():
     assert "这件事只出现在事件里" not in text
 
 
-def test_judge_request_keeps_scene_shape():
-    """去台词后场景行、氛围、人物情绪仍进评测请求的内容节：judge 靠这些
-    判「有没有依据」（统一条目表请求复用 render_content，门控与生成侧同源）。"""
+def test_judge_uses_dialogues_only_when_enabled():
+    content = _content_with_dialogues(6)
+    candidates = [{"tag": "示例", "scope": "scene", "scenes": [content.content.scenes[0].scene_id]}]
+    with_dialogue = build_judge_messages(content, candidates)[0]["content"]
+    without_dialogue = build_judge_messages(
+        content, candidates, include_dialogue=False)[0]["content"]
+
+    assert "scene 只在候选标明的依据场景内核验并引用原文" in with_dialogue
+    assert "第1句台词" in with_dialogue
+    assert "第1句台词" not in without_dialogue
+
+
+def test_judge_prompt_keeps_complete_candidate_reason_on_one_line():
+    content = _content_with_dialogues(1)
+    sentences = (
+        "分别和重逢两场都回到旧码头，两人用相同的称呼确认对方依然记得当初的约定。",
+        "地点与称呼的呼应表明这段关系跨越了多年的分别。",
+    )
+    text = build_judge_messages(content, [{
+        "tag": "命运羁绊", "dimension": "主题", "reason": "\n".join(sentences),
+    }])[0]["content"]
+
+    assert f"- 命运羁绊｜主题｜{' '.join(sentences)}" in text.splitlines()
+
+
+def test_judge_prompt_keeps_scene_shape():
+    """去台词后场景行、氛围、人物情绪仍在：judge 靠这些判「有没有依据」。"""
     data = json.loads(json.dumps(FIXTURE))
     scene = data["content"]["scenes"][0]
     scene["emotions"] = ["紧张"]
@@ -109,8 +132,9 @@ def test_judge_request_keeps_scene_shape():
     scene["dialogues"] = [{"speaker": "张三", "text": "只在台词里的一句话",
                            "start_ms": 0, "end_ms": 1}]
 
-    text = render_verdict_request(
-        render_content(parse_content(data), {"script"}), [])[0]["content"]
+    text = build_judge_messages(
+        parse_content(data), [{"tag": "示例", "dimension": "题材"}],
+        include_dialogue=False)[0]["content"]
 
     assert "  氛围：紧张" in text
     assert "  人物情绪：张三（愤怒）" in text
