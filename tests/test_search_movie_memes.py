@@ -4,18 +4,25 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import openai
+import pydantic
 import pytest
 
 from scripts import search_movie_memes as search
 from tagplatform.capabilities.tools import ToolResult
 
+QUERY = {"category": "film_derived", "lead": "片中称呼", "why": "确认片外有人沿用", "query": "片中称呼的用法"}
+
+
+def query_args(action: dict) -> list[str]:
+    return ["--query", action["query"], "--category", action["category"],
+            "--lead", action["lead"], "--why", action["why"]]
+
 
 def test_both_arms_receive_identical_prompts_results_and_budget(tmp_path, monkeypatch, capsys):
     film = "测试片（2001）"
-    query = {"query": "片中称呼的用法"}
     final = {"candidates": [{
-        "term": "片中称呼", "category": "film_derived", "film_link": "人物的称呼",
-        "usage_claim": "观众在片外沿用这个称呼", "confidence": "weak",
+        "term": "片中称呼", "hint": "人物的外号", "category": "film_derived", "scope": "this_film",
+        "film_link": "人物的称呼", "usage_claim": "观众在片外沿用这个称呼", "confidence": "weak",
         "evidence": [{"url": "https://example.com/a", "title": "访谈", "quotation": "观众的原话"}],
     }]}
     tool = Mock(name="bocha")
@@ -26,12 +33,13 @@ def test_both_arms_receive_identical_prompts_results_and_budget(tmp_path, monkey
     }])
     monkeypatch.setattr(search, "build_bocha_search_tool", lambda _: tool)
     completions = Mock()
-    actions = iter([query, final])
+    actions = iter([QUERY, final])
     prompts_seen = []
 
     def respond(**kwargs):
         prompts_seen.append(kwargs["messages"].copy())
         assert kwargs["model"] == search.MODEL
+        assert kwargs["response_format"] == {"type": "json_object"}
         choice = SimpleNamespace(delta=SimpleNamespace(content=json.dumps(next(actions))))
         return nullcontext([SimpleNamespace(model="test-gateway-model", choices=[choice])])
 
@@ -44,12 +52,13 @@ def test_both_arms_receive_identical_prompts_results_and_budget(tmp_path, monkey
     manual, auto = (str(tmp_path / arm) for arm in ("codex", "deepseek"))
     search.main([manual, "--start", *options])
     initial = json.loads(capsys.readouterr().out)
-    search.main([manual, "--query", query["query"]])
+    search.main([manual, *query_args(QUERY)])
     reply = json.loads(capsys.readouterr().out)
-    assert "总额度是 1 次" in initial[0]["content"] and film in initial[1]["content"]
+    assert "搜索额度：1 次" in initial[1]["content"] and film in initial[1]["content"]
     assert reply["remaining_searches"] == 0
+    assert reply["searches_by_category"] == {"film_derived": 1, "generic": 0}
     with pytest.raises(SystemExit):
-        search.main([manual, "--query", "再查一次"])
+        search.main([manual, *query_args({**QUERY, "query": "再查一次"})])
     submission = tmp_path / "submission.json"
     submission.write_text(json.dumps(final), encoding="utf-8")
     search.main([manual, "--final", str(submission)])
@@ -67,7 +76,9 @@ def test_both_arms_receive_identical_prompts_results_and_budget(tmp_path, monkey
     assert prompts_seen == [initial, traces["codex"]["messages"][:-1]]
     assert traces["deepseek"]["reported_models"] == ["test-gateway-model"]
     assert tool.execute.call_count == 2
-    assert tool.execute.call_args.args[0] == {**query, "mode": "web", "summary": True, "max_results": 8}
+    assert tool.execute.call_args.args[0] == {
+        "query": QUERY["query"], "mode": "web", "summary": True, "max_results": 8,
+    }
 
 
 def test_interrupted_search_stays_charged_on_resume(tmp_path, monkeypatch, capsys):
@@ -77,9 +88,9 @@ def test_interrupted_search_stays_charged_on_resume(tmp_path, monkeypatch, capsy
     monkeypatch.setattr(search, "build_bocha_search_tool", lambda _: tool)
     folder = str(tmp_path / "codex")
     search.main([folder, "--start", "--film", "原影片"])
-    assert "总额度是 10 次" in json.loads(capsys.readouterr().out)[0]["content"]
+    assert "搜索额度：10 次" in json.loads(capsys.readouterr().out)[1]["content"]
     with pytest.raises(KeyboardInterrupt):
-        search.main([folder, "--query", "已发出的查询"])
+        search.main([folder, *query_args(QUERY)])
     with pytest.raises(SystemExit):
         search.main([folder, "--start", "--film", "另一部片"])
     with pytest.raises(SystemExit):
@@ -90,5 +101,58 @@ def test_interrupted_search_stays_charged_on_resume(tmp_path, monkeypatch, capsy
     last = json.loads(capsys.readouterr().out)[-1]
     reply = json.loads(last["content"])
     assert reply["remaining_searches"] == 9
+    assert reply["searches_by_category"] == {"film_derived": 1, "generic": 0}
     assert not reply["ok"] and "中断" in reply["error"]
     tool.execute.assert_called_once()
+
+
+def test_search_replies_drop_redundant_page_fields(tmp_path, monkeypatch, capsys):
+    pages = [
+        {"title": "影评", "url": "https://example.com/a", "content": "完整摘要，含片段原文",
+         "snippet": "片段原文", "website": "", "date": ""},
+        {"title": "论坛", "url": "https://example.com/b", "content": "论坛摘要",
+         "snippet": "摘要外的片段", "website": "某论坛", "date": "2024-01-01"},
+    ]
+    tool = Mock()
+    tool.name = "bocha_search"
+    tool.execute.return_value = ToolResult(tool=tool.name, ok=True, items=pages)
+    monkeypatch.setattr(search, "build_bocha_search_tool", lambda _: tool)
+    folder = str(tmp_path / "codex")
+    search.main([folder, "--start", "--film", "测试片", "--budget", "2"])
+    capsys.readouterr()
+    search.main([folder, *query_args(QUERY)])
+    first = json.loads(capsys.readouterr().out)["items"]
+    search.main([folder, *query_args({**QUERY, "category": "generic", "query": "第二次"})])
+    second = json.loads(capsys.readouterr().out)
+    assert first == [
+        {"title": "影评", "url": "https://example.com/a", "summary": "完整摘要，含片段原文"},
+        {"title": "论坛", "url": "https://example.com/b", "summary": "论坛摘要",
+         "snippet": "摘要外的片段", "website": "某论坛", "date": "2024-01-01"},
+    ]
+    assert second["items"] == [{"title": page["title"], "url": page["url"], "repeat": True} for page in pages]
+    assert second["searches_by_category"] == {"film_derived": 1, "generic": 1}
+
+
+def test_prompt_examples_follow_schema_and_system_prompt_is_film_independent():
+    system = search.initial_messages("甲片", 3)[0]["content"]
+    assert system == search.initial_messages("乙片", 8)[0]["content"]
+    examples = [line for line in system.splitlines() if line.startswith("{")]
+    actions = [search.ACTION.validate_json(line) for line in examples]
+    assert [type(action) for action in actions] == [search.Query, search.Submission]
+    bracketed = json.loads(examples[1])
+    bracketed["candidates"][0]["term"] = "让子弹飞一会儿（先别急）"
+    with pytest.raises(pydantic.ValidationError, match="hint"):
+        search.Submission.model_validate(bracketed)
+
+
+def test_submission_rejects_unseen_evidence_url(tmp_path):
+    session = search.SearchSession(tmp_path, "codex", "测试片", 2)
+    submission = search.Submission.model_validate({
+        "candidates": [{
+            "term": "片中称呼", "hint": "人物的外号", "category": "film_derived", "scope": "this_film",
+            "film_link": "人物的称呼", "usage_claim": "片外沿用", "confidence": "corroborated",
+            "evidence": [{"url": "https://example.com/fabricated", "title": "假标题", "quotation": "假引文"}],
+        }],
+    })
+    with pytest.raises(ValueError, match="未见网址"):
+        session.advance(submission)
