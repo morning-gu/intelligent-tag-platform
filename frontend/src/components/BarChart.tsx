@@ -19,7 +19,14 @@ function barWidthPercent(value: number, max: number): number {
   return Math.round(ratio * 10000) / 100
 }
 
-export default function BarChart({ items }: { items: BarItem[] }) {
+export default function BarChart({
+  items,
+  onRowClick,
+}: {
+  items: BarItem[]
+  /** 行点击（可选——漏斗条点击下钻用）；未传时行不可点。 */
+  onRowClick?: (label: string) => void
+}): JSX.Element {
   // 缺省上限：全部条目 value 的最大值（空列表/全 0 → 0，逐行再兜底为 1）
   const defaultMax = Math.max(0, ...items.map((item) => item.value))
 
@@ -30,11 +37,19 @@ export default function BarChart({ items }: { items: BarItem[] }) {
         const max =
           item.max !== undefined && item.max > 0 ? item.max : defaultMax > 0 ? defaultMax : 1
         const widthPct = barWidthPercent(item.value, max)
+        const clickable = onRowClick !== undefined
         return (
           <div
             key={item.label}
             data-testid={`bar-row-${item.label}`}
-            style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 8 }}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 12,
+              marginBottom: 8,
+              cursor: clickable ? 'pointer' : 'default',
+            }}
+            onClick={clickable ? () => onRowClick(item.label) : undefined}
           >
             <span
               style={{

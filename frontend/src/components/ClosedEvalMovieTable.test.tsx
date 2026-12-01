@@ -33,6 +33,7 @@ import {
   getRunMovies,
   movieRawUrl,
   type FunnelCounts,
+  type MetricParams,
   type MovieDetail,
   type MovieSummaryPayload,
   type MovieTrace,
@@ -70,16 +71,18 @@ const FUNNEL: FunnelCounts = {
   max_tags: 6,
 }
 
-/** 摘要夹具：k_p=8 / k_r=20 档位（表头字面量 P@8 / R@20）。三行即服务端序：
- * 失败片置顶 → p=0.2 坏例片 → p=null 无交集片垫底。funnel：失败片无 trace
- * （trace 不落）→ null；两成功片有 trace → 计数对象（无交集片单独一份，
- * 防行间串数）。 */
+/** 摘要夹具：k=8 / n=2 档位（表头字面量 P@8 / R@8 / P@8(N2) / nDCG@8）。
+ * 三行即服务端序：失败片置顶 → p=0.2 坏例片 → p=null 无交集片垫底。
+ * funnel：失败片无 trace（trace 不落）→ null；两成功片有 trace → 计数对象
+ * （无交集片单独一份，防行间串数）。 */
 const SUMMARY: MovieSummaryPayload = {
-  theta_p: 0.2,
-  theta_r: 0.8,
-  thetas: [0.2, 0.4, 0.6, 0.8],
-  k_p: 8,
-  k_r: 20,
+  theta1: 0.2,
+  theta2: 0.8,
+  k: 8,
+  n: 2,
+  thetas: [0.2, 0.5, 0.8],
+  ks: [10, 15, 20],
+  ns: [1, 2, 3],
   rows: [
     {
       tt: 'tt0000003',
@@ -89,6 +92,9 @@ const SUMMARY: MovieSummaryPayload = {
       spearman: null,
       p_at_k: null,
       r_at_k: null,
+      p_n_at_k: null,
+      r_n_at_k: null,
+      ndcg_at_k: null,
       elapsed_ms: 1200,
       n_produced: 0,
       n_relevant: 5,
@@ -102,6 +108,9 @@ const SUMMARY: MovieSummaryPayload = {
       spearman: 0.3,
       p_at_k: 0.2,
       r_at_k: 0.1,
+      p_n_at_k: 0.7,
+      r_n_at_k: 0.5,
+      ndcg_at_k: 0.6,
       elapsed_ms: 8000,
       n_produced: 10,
       n_relevant: 10,
@@ -115,6 +124,9 @@ const SUMMARY: MovieSummaryPayload = {
       spearman: null,
       p_at_k: null,
       r_at_k: null,
+      p_n_at_k: null,
+      r_n_at_k: null,
+      ndcg_at_k: null,
       elapsed_ms: 3000,
       n_produced: 4,
       n_relevant: 0,
@@ -155,20 +167,21 @@ const TRACE: MovieTrace = {
   max_tags: 6,
 }
 
-/** 明细夹具（坏例片）：produced 含命中（●）/ 未命中（—）/ tag_name 缺失
- * （回退 tag_id）/ GT 分缺失（暂无）四类；out_of_space 与 misses（服务端已
- * 按 gt 分降序：0.9 → 0.6 → 0.5）各含条目；misses.lost_at 覆盖未召回/
- * 门控丢弃/null（kept-却-漏检防御）三态；trace 挂管线追踪夹具。 */
+/** 明细夹具（坏例片）：produced 双 hit 门四类——t-101 双命中（●●）、
+ * t-102 仅 θ1 门命中（gt 0.3 ≥0.2，N 门未命中 → ●—）、t-103 gt 缺失
+ * （——）+ tag_name 缺失回退；out_of_space 与 misses（服务端按 gt 分降序）
+ * 各含条目；misses 双标记 + lost_at 覆盖未召回/门控丢弃/kept_below_k/
+ * null 四态；trace 挂管线追踪夹具。 */
 const DETAIL: MovieDetail = {
   tt: 'tt0000001',
   title: '坏例片',
   ok: true,
   error: null,
   elapsed_ms: 8000,
-  theta_p: 0.2,
-  theta_r: 0.8,
-  k_p: 8,
-  k_r: 20,
+  theta1: 0.2,
+  theta2: 0.8,
+  k: 8,
+  n: 2,
   produced: [
     {
       tag_id: 't-101',
@@ -177,7 +190,8 @@ const DETAIL: MovieDetail = {
       confidence: 0.8,
       evidence_count: 3,
       gt_score: 0.85,
-      hit: true,
+      hit_theta1: true,
+      hit_n: true,
     },
     {
       tag_id: 't-102',
@@ -186,7 +200,8 @@ const DETAIL: MovieDetail = {
       confidence: 0.6,
       evidence_count: 2,
       gt_score: 0.3,
-      hit: false,
+      hit_theta1: true,
+      hit_n: false,
     },
     {
       tag_id: 't-103',
@@ -195,14 +210,20 @@ const DETAIL: MovieDetail = {
       confidence: 0.5,
       evidence_count: 1,
       gt_score: null,
-      hit: false,
+      hit_theta1: false,
+      hit_n: false,
     },
   ],
   out_of_space: [{ tag_id: 't-201', tag_name: '外空间甲', sf: 0.55 }],
   misses: [
-    { tag_id: 't-301', tag_name: '悲剧', gt_score: 0.9, lost_at: 'unrecalled' },
-    { tag_id: 't-302', tag_name: '悬疑', gt_score: 0.6, lost_at: 'gate' },
-    { tag_id: 't-303', tag_name: '喜剧', gt_score: 0.5, lost_at: null },
+    { tag_id: 't-301', tag_name: '悲剧', gt_score: 0.9,
+      miss_theta2: true, miss_n: true, lost_at: 'unrecalled' },
+    { tag_id: 't-302', tag_name: '悬疑', gt_score: 0.6,
+      miss_theta2: false, miss_n: true, lost_at: 'gate' },
+    { tag_id: 't-303', tag_name: '喜剧', gt_score: 0.5,
+      miss_theta2: false, miss_n: true, lost_at: 'kept_below_k' },
+    { tag_id: 't-304', tag_name: '动画', gt_score: 0.4,
+      miss_theta2: false, miss_n: true, lost_at: null },
   ],
   trace: TRACE,
 }
@@ -241,7 +262,7 @@ afterEach(() => {
 })
 
 describe('ClosedEvalMovieTable 单片明细表', () => {
-  it('服务端序渲染不重排，表头由档位拼出 P@8/R@20，状态与耗时列取整', async () => {
+  it('服务端序渲染不重排，表头由档位拼出五指标列，状态与耗时列取整', async () => {
     render(<ClosedEvalMovieTable runId={RUN_ID} />)
 
     // 三行按 mock 数组序出现（服务端已排序，前端不重排）：失败 → p=0.2 → null
@@ -256,9 +277,12 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
       badRow.compareDocumentPosition(noneRow) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy()
 
-    // 动态表头：k_p=8 / k_r=20 档位拼字面量
+    // 动态表头：k=8 / n=2 档位拼五指标字面量（P/R 跟 θ 门、N 系跟窗、nDCG 三档）
     expect(screen.getByText('P@8(θ0.2)')).toBeInTheDocument()
-    expect(screen.getByText('R@20(θ0.8)')).toBeInTheDocument()
+    expect(screen.getByText('R@8(θ0.8)')).toBeInTheDocument()
+    expect(screen.getByText('P@8(N2)')).toBeInTheDocument()
+    expect(screen.getByText('R@8(N2)')).toBeInTheDocument()
+    expect(screen.getByText('nDCG@8')).toBeInTheDocument()
 
     // 状态列成功/失败；耗时列 Math.round(elapsed_ms/1000)：8000→8 秒、3000→3 秒
     expect(within(failedRow).getByText('失败')).toBeInTheDocument()
@@ -267,22 +291,25 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     expect(within(noneRow).getByText('3')).toBeInTheDocument()
   })
 
-  it('展开懒加载明细并按 tt 缓存：三组对照渲染，收起再展开不重复请求', async () => {
+  it('展开懒加载明细并按 tt 缓存：双 hit 列渲染，收起再展开不重复请求', async () => {
     mockedGetRunMovieDetail.mockResolvedValue(DETAIL)
     render(<ClosedEvalMovieTable runId={RUN_ID} />)
     await screen.findByText('tt0000001')
 
     fireEvent.click(expandIconOf(rowOf('tt0000001')))
 
-    // 计分清单：● 命中 / — 未命中 / tag_name null 回退 tag_id / GT 分缺失暂无
+    // 计分清单双 hit 门：t-101 ●●（双命中）、t-102 ●—（θ1 门命中、N 门未命中；
+    // tag_name null 回退 tag_id）、t-103 ——（gt 缺失）
     const hitRow = (await screen.findByText('动作')).closest('tr')!
-    expect(within(hitRow).getByText('●')).toBeInTheDocument()
+    expect(within(hitRow).getAllByText('●')).toHaveLength(2)
     const fallbackRow = screen.getByText('t-102').closest('tr')!
+    expect(within(fallbackRow).getByText('●')).toBeInTheDocument()
     expect(within(fallbackRow).getByText('—')).toBeInTheDocument()
     expect(screen.getByText('0.85')).toBeInTheDocument()
     const noGtRow = screen.getByText('爱情').closest('tr')!
-    expect(within(noGtRow).getByText('暂无')).toBeInTheDocument()
-    // 空间外组与漏检组（misses 按服务端 gt 分降序：0.9 → 0.6）
+    expect(within(noGtRow).getAllByText('—')).toHaveLength(2)
+    expect(within(noGtRow).getByText('暂无')).toBeInTheDocument() // GT 分缺失
+    // 空间外组与漏检组（misses 按服务端 gt 分降序：悲剧 → 悬疑）
     expect(screen.getByText('外空间甲')).toBeInTheDocument()
     const missNames = within(screen.getByTestId('detail-misses')).getAllByText(
       /^(悲剧|悬疑)$/,
@@ -319,10 +346,10 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     render(<ClosedEvalMovieTable runId={RUN_ID} />)
     await screen.findByText('tt0000003')
 
-    // 失败片：Spearman/P@8/R@20 三格 null + 漏斗列无 trace（trace 不落）→
-    // 共 4 个暂无；无交集片漏斗有值仍 3 个；有值行不出暂无
-    expect(within(rowOf('tt0000003')).getAllByText('暂无')).toHaveLength(4)
-    expect(within(rowOf('tt0000002')).getAllByText('暂无')).toHaveLength(3)
+    // 失败片：Spearman + 五指标 null + 漏斗列无 trace（trace 不落）→
+    // 共 7 个暂无；无交集片五指标+Spearman null（漏斗有值）→ 6 个；有值行不出暂无
+    expect(within(rowOf('tt0000003')).getAllByText('暂无')).toHaveLength(7)
+    expect(within(rowOf('tt0000002')).getAllByText('暂无')).toHaveLength(6)
     expect(within(rowOf('tt0000001')).queryByText('暂无')).not.toBeInTheDocument()
   })
 
@@ -444,7 +471,7 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     expect(within(traceArea).queryByText('截断候选')).not.toBeInTheDocument()
   })
 
-  it('漏检表丢失环节列：未召回/门控丢弃 标签正确，null → 暂无', async () => {
+  it('漏检表双标记列 + 丢失环节列：未召回/门控丢弃/排序 K 外标签正确，null → 暂无', async () => {
     mockedGetRunMovieDetail.mockResolvedValue(DETAIL)
     render(<ClosedEvalMovieTable runId={RUN_ID} />)
     await screen.findByText('tt0000001')
@@ -452,13 +479,17 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     fireEvent.click(expandIconOf(rowOf('tt0000001')))
 
     const misses = await screen.findByTestId('detail-misses')
-    expect(within(within(misses).getByText('悲剧').closest('tr')!).getByText('未召回'))
-      .toBeInTheDocument()
-    expect(within(within(misses).getByText('悬疑').closest('tr')!).getByText('门控丢弃'))
-      .toBeInTheDocument()
-    // lost_at null（kept-却-漏检防御/老 run）→ 暂无
-    expect(within(within(misses).getByText('喜剧').closest('tr')!).getByText('暂无'))
-      .toBeInTheDocument()
+    const missRow = (tag: string) =>
+      within(misses).getByText(tag).closest('tr')!
+    // 双标记列：悲剧 miss_theta2+miss_n 双真；其余仅 N 门
+    expect(within(missRow('悲剧')).getAllByText('●')).toHaveLength(2)
+    expect(within(missRow('悬疑')).getByText('—')).toBeInTheDocument() // θ2 门未命中
+    expect(within(missRow('悬疑')).getByText('●')).toBeInTheDocument() // N 门命中
+    // 丢失环节：未召回/门控丢弃/kept_below_k（产出但排序在 K 外）/null 暂无
+    expect(within(missRow('悲剧')).getByText('未召回')).toBeInTheDocument()
+    expect(within(missRow('悬疑')).getByText('门控丢弃')).toBeInTheDocument()
+    expect(within(missRow('喜剧')).getByText('排序 K 外')).toBeInTheDocument()
+    expect(within(missRow('动画')).getByText('暂无')).toBeInTheDocument()
   })
 
   it('trace 为 null 的老 run 明细：渲染说明文案、无踪迹表/下载链接', async () => {
@@ -474,8 +505,8 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     expect(screen.queryByTestId('detail-funnel')).not.toBeInTheDocument()
     expect(screen.queryByTestId('detail-trace')).not.toBeInTheDocument()
     expect(screen.queryByTestId('llm-raw-download')).not.toBeInTheDocument()
-    // 老 run 的 misses.lost_at 全 null → 丢失环节列三个「暂无」
-    expect(within(screen.getByTestId('detail-misses')).getAllByText('暂无')).toHaveLength(3)
+    // 老 run 的 misses.lost_at 全 null → 丢失环节列四个「暂无」
+    expect(within(screen.getByTestId('detail-misses')).getAllByText('暂无')).toHaveLength(4)
   })
 
   it('下载 404：fetch mock 404 → message.error 透出，不崩视图', async () => {
@@ -562,210 +593,132 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     await waitFor(() => expect(screen.getByText('动作')).toBeVisible())
   })
 
-  // ---------- θ 可调（增补 2026-11-22） ----------
+  // ---------- 门参 props（报告重设计 2026-12-01：θ 选择器退役，报告页选择器经 params 透传） ----------
 
-  /** θ 切换用夹具：k_p=10 档（表头 P@10(θ…)），thetas 四档供选择器。 */
-  const SUMMARY_THETA: MovieSummaryPayload = {
-    ...SUMMARY,
-    k_p: 10,
-  }
-
-  it('θ_P 选择器切换：重拉摘要带 theta_p、明细缓存清空收起、再展开带参取数、表头带门', async () => {
+  it('params props 切换：摘要带参重拉、明细缓存清空收起、再展开带参取数', async () => {
     mockedGetRunMovies
-      .mockResolvedValueOnce(SUMMARY_THETA)
-      .mockResolvedValueOnce({ ...SUMMARY_THETA, theta_p: 0.4 })
+      .mockResolvedValueOnce(SUMMARY)
+      .mockResolvedValueOnce({ ...SUMMARY, k: 15, theta1: 0.5 })
     mockedGetRunMovieDetail.mockResolvedValue(DETAIL)
-    render(<ClosedEvalMovieTable runId={RUN_ID} />)
+    const { rerender } = render(<ClosedEvalMovieTable runId={RUN_ID} />)
     await screen.findByText('tt0000001')
-
     fireEvent.click(expandIconOf(rowOf('tt0000001')))
     await screen.findByText('动作')
     expect(mockedGetRunMovieDetail).toHaveBeenCalledTimes(1)
 
-    // 打开 θ_P 选择器 → 四档选项 → 选 0.4（初值 0.2——同值重选不发事件）
-    const pSelect = screen.getByTestId('theta-p-select')
-    fireEvent.mouseDown(pSelect)
-    const options = await screen.findAllByRole('option')
-    expect(options.map((o) => o.textContent)).toEqual(['0.2', '0.4', '0.6', '0.8'])
-    fireEvent.click(screen.getByTitle('0.4'))
-
-    // 重拉摘要带 theta_p（θ_R 未选不带）；明细不自动重拉但缓存清空、展开行收起
-    // （payload 替换后 rc-table 重渲染会把展开行卸载——图标收起场景才是
-    // 保持挂载，故断言兼容「不存在或不可见」两态）
+    // 报告页选择器切 K=15/θ1=0.5 → params 变化：重拉摘要带参；
+    // 明细不自动重拉但缓存清空、展开行收起
+    rerender(<ClosedEvalMovieTable runId={RUN_ID}
+      params={{ k: 15, theta1: 0.5, theta2: 0.8, n: 2 }} />)
     await waitFor(() => expect(mockedGetRunMovies).toHaveBeenCalledTimes(2))
-    expect(mockedGetRunMovies).toHaveBeenNthCalledWith(2, RUN_ID, { p: 0.4 })
+    expect(mockedGetRunMovies).toHaveBeenNthCalledWith(2, RUN_ID,
+      { k: 15, theta1: 0.5, theta2: 0.8, n: 2 })
     expect(mockedGetRunMovieDetail).toHaveBeenCalledTimes(1)
     await waitFor(() => {
       const el = screen.queryByText('动作')
       if (el !== null) expect(el).not.toBeVisible()
     })
 
-    // 再展开同一行：缓存已清 → 第二次明细调用带 theta_p=0.2
+    // 再展开同一行：缓存已清 → 第二次明细调用带参
     fireEvent.click(expandIconOf(rowOf('tt0000001')))
     await waitFor(() => expect(mockedGetRunMovieDetail).toHaveBeenCalledTimes(2))
-    expect(mockedGetRunMovieDetail).toHaveBeenNthCalledWith(
-      2, RUN_ID, 'tt0000001', { p: 0.4 },
-    )
-    await waitFor(() => expect(screen.getByText('动作')).toBeVisible())
-    // 表头带门字面量（第二份 payload theta_p=0.4、k_p=10）
-    expect(screen.getByText('P@10(θ0.4)')).toBeInTheDocument()
+    expect(mockedGetRunMovieDetail).toHaveBeenNthCalledWith(2, RUN_ID, 'tt0000001',
+      { k: 15, theta1: 0.5, theta2: 0.8, n: 2 })
   })
 
-  it('θ 选择器渲染：两 Select 初值=服务端回传档（0.2/0.8），θ_R 同样可切', async () => {
-    mockedGetRunMovies.mockResolvedValue(SUMMARY_THETA)
-    render(<ClosedEvalMovieTable runId={RUN_ID} />)
-    await screen.findByText('tt0000001')
-
-    // 两个选择器都存在且显示当前生效门 0.2/0.8
-    expect(screen.getByTestId('theta-p-select')).toBeInTheDocument()
-    expect(screen.getByTestId('theta-r-select')).toBeInTheDocument()
-    expect(screen.getByTestId('theta-p-select').textContent).toContain('0.2')
-    expect(screen.getByTestId('theta-r-select').textContent).toContain('0.8')
-
-    // θ_R 切到 0.6（初值 0.8——同值重选不发事件）→ 重拉带 theta_r
-    const rSelect = screen.getByTestId('theta-r-select')
-    fireEvent.mouseDown(rSelect)
-    fireEvent.click(await screen.findByTitle('0.6'))
-    await waitFor(() => expect(mockedGetRunMovies).toHaveBeenCalledTimes(2))
-    expect(mockedGetRunMovies).toHaveBeenNthCalledWith(2, RUN_ID, { r: 0.6 })
-  })
-
-  it('换 run 后 θ 状态回服务端默认：摘要重拉不带参、明细取数不带参', async () => {
-    mockedGetRunMovies.mockResolvedValue(SUMMARY_THETA)
-    mockedGetRunMovieDetail.mockResolvedValue(DETAIL)
-    const { rerender } = render(<ClosedEvalMovieTable runId={RUN_ID} />)
-    await screen.findByText('tt0000001')
-
-    // 先把 θ_P 切到 0.4（初值 0.2，弄脏状态）
-    const pSelect = screen.getByTestId('theta-p-select')
-    fireEvent.mouseDown(pSelect)
-    fireEvent.click(await screen.findByTitle('0.4'))
-    await waitFor(() => expect(mockedGetRunMovies).toHaveBeenCalledTimes(2))
-
-    // 换 run：θ 状态重置 → 摘要不带 θ 参数、选择器显示 0.4
-    rerender(<ClosedEvalMovieTable runId="run-B" />)
-    await waitFor(() => expect(mockedGetRunMovies).toHaveBeenCalledTimes(3))
-    expect(mockedGetRunMovies).toHaveBeenLastCalledWith('run-B')
-    await screen.findByText('tt0000001')
-    expect(screen.getByTestId('theta-p-select').textContent).toContain('0.2')  // 缺省取格 θ_p
-
-    // 明细取数不带 θ（默认门）
-    fireEvent.click(expandIconOf(rowOf('tt0000001')))
-    await waitFor(() => expect(mockedGetRunMovieDetail).toHaveBeenCalledWith(
-      'run-B', 'tt0000001',
-    ))
-  })
-
-  // ---------- 终审修复回归（generation 守卫） ----------
-
-  it('θ_r 切换时在途明细写回作废：不落缓存、重展开带参重新取数（终审 Important 1；θ_r 0.8→0.6）', async () => {
-    // 第一次明细（无 θ）用未决 promise 卡住在途；第二次（θ_r=0.8）返回新门明细
+  it('params 切换时在途明细写回作废：不落缓存、重展开带参重新取数', async () => {
     let resolveOld!: (d: MovieDetail) => void
-    mockedGetRunMovies.mockResolvedValue(SUMMARY_THETA)
-    mockedGetRunMovieDetail.mockImplementation((_rid: string, _tt: string, theta?: { r?: number }) => {
-      if (theta?.r === 0.6) {
-        return Promise.resolve({
-          ...DETAIL,
-          theta_r: 0.6,
-          produced: [{ ...DETAIL.produced[0], tag_name: '新门明细' }],
-        })
-      }
-      return new Promise<MovieDetail>((res) => {
-        resolveOld = res
+    mockedGetRunMovies.mockResolvedValue(SUMMARY)
+    mockedGetRunMovieDetail.mockImplementation(
+      (_rid: string, _tt: string, params?: MetricParams) => {
+        if (params?.k === 15) {
+          return Promise.resolve({
+            ...DETAIL,
+            produced: [{ ...DETAIL.produced[0], tag_name: '新参明细' }],
+          })
+        }
+        return new Promise<MovieDetail>((res) => { resolveOld = res })
       })
-    })
-    render(<ClosedEvalMovieTable runId={RUN_ID} />)
+    const { rerender } = render(<ClosedEvalMovieTable runId={RUN_ID} />)
     await screen.findByText('tt0000001')
     fireEvent.click(expandIconOf(rowOf('tt0000001')))
     await waitFor(() => expect(mockedGetRunMovieDetail).toHaveBeenCalledTimes(1))
 
-    // 切 θ_r 到 0.6（初值 0.8——同值重选不发事件；缓存清空、旧请求仍在途）
-    const rSelect = screen.getByTestId('theta-r-select')
-    fireEvent.mouseDown(rSelect)
-    fireEvent.click(await screen.findByTitle('0.6'))
+    rerender(<ClosedEvalMovieTable runId={RUN_ID}
+      params={{ k: 15, theta1: 0.2, theta2: 0.8, n: 2 }} />)
     await waitFor(() => expect(mockedGetRunMovies).toHaveBeenCalledTimes(2))
 
-    // 旧请求此刻才 resolve：写回必须作废（θ 代际已过）——不得落入缓存
-    await act(async () => {
-      resolveOld(DETAIL)
-    })
+    // 旧请求此刻才 resolve：写回必须作废（代际已过）——不得落入缓存
+    await act(async () => { resolveOld(DETAIL) })
 
-    // 重展开：缓存里没有旧 θ 明细 → 第二次带 theta_r=0.8 取数、渲染新门明细
     fireEvent.click(expandIconOf(rowOf('tt0000001')))
     await waitFor(() => expect(mockedGetRunMovieDetail).toHaveBeenCalledTimes(2))
-    expect(mockedGetRunMovieDetail).toHaveBeenLastCalledWith(
-      RUN_ID, 'tt0000001', { r: 0.6 },
-    )
-    expect(await screen.findByText('新门明细')).toBeVisible()
-    // 旧 θ 的明细内容（动作）未被串写渲染
+    expect(mockedGetRunMovieDetail).toHaveBeenLastCalledWith(RUN_ID, 'tt0000001',
+      { k: 15, theta1: 0.2, theta2: 0.8, n: 2 })
+    expect(await screen.findByText('新参明细')).toBeVisible()
     expect(screen.queryByText('动作')).not.toBeInTheDocument()
   })
 
-  it('连续切 θ：后到先回不覆盖，最后选择的门生效（终审 Important 2）', async () => {
-    // 行标题作覆盖探针：慢响应（θ=0.2）与快响应（θ=0.6）带不同标题——
-    // 表头 θ 取自 state 探测不到旧响应覆盖，必须看 rows 内容
-    const slowPayload: MovieSummaryPayload = {
-      ...SUMMARY_THETA,
-      theta_p: 0.4,
-      rows: SUMMARY_THETA.rows.map((r) =>
-        r.tt === 'tt0000001' ? { ...r, title: '旧门慢片' } : r),
-    }
-    const fastPayload: MovieSummaryPayload = {
-      ...SUMMARY_THETA,
-      theta_p: 0.6,
-      rows: SUMMARY_THETA.rows.map((r) =>
-        r.tt === 'tt0000001' ? { ...r, title: '新门快片' } : r),
-    }
-    let resolveSlow!: (p: MovieSummaryPayload) => void
+  it('params 重拉失败不毁视图：旧表保留、内联警示、成功即清除', async () => {
     mockedGetRunMovies
-      .mockResolvedValueOnce(SUMMARY_THETA) // 初载（无参）
-      .mockReturnValueOnce(new Promise<MovieSummaryPayload>((res) => { // θ_P=0.4（慢）
-        resolveSlow = res
-      }))
-      .mockResolvedValueOnce(fastPayload) // θ_P=0.6（快）
-    render(<ClosedEvalMovieTable runId={RUN_ID} />)
+      .mockResolvedValueOnce(SUMMARY)
+      .mockRejectedValueOnce(new Error('门参重拉失败'))
+      .mockResolvedValueOnce({ ...SUMMARY })
+    const { rerender } = render(<ClosedEvalMovieTable runId={RUN_ID} />)
     await screen.findByText('tt0000001')
 
-    const pSelect = screen.getByTestId('theta-p-select')
-    fireEvent.mouseDown(pSelect)
-    fireEvent.click(await screen.findByTitle('0.4')) // 慢请求在途
-    fireEvent.mouseDown(pSelect)
-    fireEvent.click(await screen.findByTitle('0.6')) // 快请求立即落地
-    await waitFor(() => expect(screen.getByText('新门快片')).toBeInTheDocument())
+    rerender(<ClosedEvalMovieTable runId={RUN_ID}
+      params={{ k: 10, theta1: 0.5, theta2: 0.8, n: 3 }} />)
+    // 失败：旧表（行仍在）+ 内联警示出现（不是整页 Alert 替换）
+    expect(await screen.findByTestId('params-refetch-error')).toBeInTheDocument()
+    expect(screen.getByText('tt0000001')).toBeInTheDocument()
 
-    // 慢请求（旧门数据）此刻才 resolve：作废，不得覆盖新门 rows
-    await act(async () => {
-      resolveSlow(slowPayload)
-    })
-    expect(screen.getByText('新门快片')).toBeInTheDocument()
-    expect(screen.queryByText('旧门慢片')).not.toBeInTheDocument()
+    // 再切一次（成功）：警示清除、表照常
+    rerender(<ClosedEvalMovieTable runId={RUN_ID}
+      params={{ k: 10, theta1: 0.2, theta2: 0.8, n: 3 }} />)
+    await waitFor(() =>
+      expect(screen.queryByTestId('params-refetch-error')).not.toBeInTheDocument())
+    expect(screen.getByText('tt0000001')).toBeInTheDocument()
   })
 
-  it('θ 重拉失败不毁视图：表格与选择器仍在、内联警示、再成功即清除（终审 Important 3）', async () => {
-    mockedGetRunMovies
-      .mockResolvedValueOnce(SUMMARY_THETA)
-      .mockRejectedValueOnce(new Error('θ 重拉失败'))
-      .mockResolvedValueOnce({ ...SUMMARY_THETA, theta_p: 0.4 })
+  it('漏斗条点击下钻：点「产出」条 → 踪迹表筛到 kept 行', async () => {
+    mockedGetRunMovieDetail.mockResolvedValue(DETAIL)
     render(<ClosedEvalMovieTable runId={RUN_ID} />)
     await screen.findByText('tt0000001')
+    fireEvent.click(expandIconOf(rowOf('tt0000001')))
+    const funnel = await screen.findByTestId('detail-funnel')
+    fireEvent.click(within(funnel).getByTestId('bar-row-产出'))
+    const traceArea = await screen.findByTestId('detail-trace')
+    await waitFor(() => {
+      expect(traceArea.querySelectorAll('.ant-table-tbody tr.ant-table-row')).toHaveLength(1)
+    })
+    expect(within(traceArea).getByText('保留候选')).toBeInTheDocument()
+    expect(within(traceArea).queryByText('门控候选')).not.toBeInTheDocument()
+  })
 
-    const pSelect = screen.getByTestId('theta-p-select')
-    fireEvent.mouseDown(pSelect)
-    fireEvent.click(await screen.findByTitle('0.6'))
+  it('produced 行展开完整字段：trace 候选联查（A/召回分/批次/结局），无匹配如实缺省', async () => {
+    const joined: MovieDetail = {
+      ...DETAIL,
+      produced: [
+        { ...DETAIL.produced[0], tag_id: 'c-1', tag_name: '保留候选' },
+        DETAIL.produced[2],  // t-103：不在 trace 候选里
+      ],
+    }
+    mockedGetRunMovieDetail.mockResolvedValue(joined)
+    render(<ClosedEvalMovieTable runId={RUN_ID} />)
+    await screen.findByText('tt0000001')
+    fireEvent.click(expandIconOf(rowOf('tt0000001')))
+    const producedTable = await screen.findByTestId('detail-produced')
 
-    // 失败：表格（行仍在）+ 两个选择器仍在 + 内联警示出现（不是整页 Alert 替换）
-    expect(await screen.findByTestId('theta-refetch-error')).toBeInTheDocument()
-    expect(screen.getByText('tt0000001')).toBeInTheDocument()
-    expect(screen.getByTestId('theta-p-select')).toBeInTheDocument()
-    expect(screen.getByTestId('theta-r-select')).toBeInTheDocument()
-
-    // 再切一次到 0.4（与失败前选的 0.6 不同值才触发 onChange）：
-    // 成功 → 警示清除、表头更新
-    fireEvent.mouseDown(pSelect)
-    fireEvent.click(screen.getByRole('option', { name: '0.4' }))
-    await waitFor(() => expect(screen.getByText('P@10(θ0.4)')).toBeInTheDocument())
-    await waitFor(() =>
-      expect(screen.queryByTestId('theta-refetch-error')).not.toBeInTheDocument())
+    // c-1 行：跑 trace 联查出完整字段（A 5/召回分 0.9/批次 0/结局 保留）
+    const cRow = within(producedTable).getByText('保留候选').closest('tr')!
+    fireEvent.click(cRow.querySelector('.ant-table-row-expand-icon')!)
+    expect(await screen.findByText(/A 5 · 召回分 0\.9 · 批次 0 · 结局 保留/))
+      .toBeInTheDocument()
+    // t-103 行：不在 trace 候选 → 如实标注无踪迹
+    const tRow = within(producedTable).getByText('爱情').closest('tr')!
+    fireEvent.click(tRow.querySelector('.ant-table-row-expand-icon')!)
+    expect(await screen.findByText(/无管线踪迹/)).toBeInTheDocument()
   })
 
   // ---------- 整体漏斗块（增补 2026-11-26） ----------
@@ -965,22 +918,28 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     expect(screen.getByTestId('run-funnel-survival')).toHaveTextContent('每片存活率 暂无')
   })
 
-  it('切 θ 重拉后整体块数值不变（payload.rows 纯派生，θ 不触碰聚合）', async () => {
+  /** params 切换夹具：k=10 档（表头 P@10(θ…)）。 */
+  const SUMMARY_THETA: MovieSummaryPayload = {
+    ...SUMMARY,
+    k: 10,
+  }
+
+  it('params 重拉后整体块数值不变（payload.rows 纯派生，门参不触碰聚合）', async () => {
     // 第二份 payload：同 funnel、指标行不同（spearman/p_at_k/r_at_k 变）
     mockedGetRunMovies
       .mockResolvedValueOnce(SUMMARY_THETA)
       .mockResolvedValueOnce({
         ...SUMMARY_THETA,
-        theta_p: 0.4,
+        theta1: 0.4,
         rows: SUMMARY_THETA.rows.map((r) =>
           r.tt === 'tt0000001' ? { ...r, spearman: 0.9, p_at_k: 0.9, r_at_k: 0.9 } : r),
       })
-    render(<ClosedEvalMovieTable runId={RUN_ID} />)
+    const { rerender } = render(<ClosedEvalMovieTable runId={RUN_ID} />)
     await screen.findByText('tt0000001')
     expect(screen.getByTestId('run-funnel-recall')).toHaveTextContent('召回9')
 
-    fireEvent.mouseDown(screen.getByTestId('theta-p-select'))
-    fireEvent.click(await screen.findByTitle('0.4'))
+    rerender(<ClosedEvalMovieTable runId={RUN_ID}
+      params={{ k: 10, theta1: 0.4, theta2: 0.8, n: 2 }} />)
     await waitFor(() => expect(screen.getByText('P@10(θ0.4)')).toBeInTheDocument())
 
     // 重拉落地：聚合值不漂移（九键/派生/覆盖全同）
@@ -994,12 +953,12 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
 
   // ---------- 轮询驱动 refreshTick（增补 2026-11-27） ----------
 
-  it('refreshTick 变化即重拉：带当前 θ 参数、展开与 θ 选择保留、旧表不闪', async () => {
-    // 初载 → 切 θ_P 重拉 → refreshTick 重拉（未决 promise 卡住——在途窗口
+  it('refreshTick 变化即重拉：带当前 params 参数、展开保留、旧表不闪', async () => {
+    // 初载 → params 重拉 → refreshTick 重拉（未决 promise 卡住——在途窗口
     // 断言旧表不闪）。重拉落地行不变 → 展开仍开、明细缓存命中不重发。
     mockedGetRunMovies
       .mockResolvedValueOnce(SUMMARY_THETA)
-      .mockResolvedValueOnce({ ...SUMMARY_THETA, theta_p: 0.4 })
+      .mockResolvedValueOnce({ ...SUMMARY_THETA, theta1: 0.4 })
     let resolveRefresh!: (p: MovieSummaryPayload) => void
     mockedGetRunMovies.mockReturnValueOnce(
       new Promise<MovieSummaryPayload>((res) => {
@@ -1015,35 +974,37 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     await waitFor(() => expect(mockedGetRunMovieDetail).toHaveBeenCalledTimes(1))
     await screen.findByText('动作')
 
-    // 切 θ_P 到 0.4（初值 0.2——同值重选不发事件）：重拉带参、缓存清空、展开收起
-    fireEvent.mouseDown(screen.getByTestId('theta-p-select'))
-    fireEvent.click(await screen.findByTitle('0.4'))
+    // params 切 θ1=0.4（报告页选择器）：重拉带参、缓存清空、展开收起
+    rerender(<ClosedEvalMovieTable runId={RUN_ID}
+      params={{ k: 10, theta1: 0.4, theta2: 0.8, n: 2 }} />)
     await waitFor(() => expect(mockedGetRunMovies).toHaveBeenCalledTimes(2))
-    expect(mockedGetRunMovies).toHaveBeenNthCalledWith(2, RUN_ID, { p: 0.4 })
+    expect(mockedGetRunMovies).toHaveBeenNthCalledWith(2, RUN_ID,
+      { k: 10, theta1: 0.4, theta2: 0.8, n: 2 })
 
-    // 重展开：缓存已清 → 明细带 θ 取数并回填缓存
+    // 重展开：缓存已清 → 明细带参取数并回填缓存
     fireEvent.click(expandIconOf(rowOf('tt0000001')))
     await waitFor(() => expect(mockedGetRunMovieDetail).toHaveBeenCalledTimes(2))
     await screen.findByText('动作')
 
-    // refreshTick 变化即重拉：带当前 θ 参数；在途窗口旧表不闪（行与展开
+    // refreshTick 变化即重拉：带当前 params；在途窗口旧表不闪（行与展开
     // 明细仍在——重拉不清 payload/展开态）
-    rerender(<ClosedEvalMovieTable runId={RUN_ID} refreshTick={1} />)
+    rerender(<ClosedEvalMovieTable runId={RUN_ID}
+      refreshTick={1} params={{ k: 10, theta1: 0.4, theta2: 0.8, n: 2 }} />)
     await waitFor(() => expect(mockedGetRunMovies).toHaveBeenCalledTimes(3))
-    expect(mockedGetRunMovies).toHaveBeenNthCalledWith(3, RUN_ID, { p: 0.4 })
+    expect(mockedGetRunMovies).toHaveBeenNthCalledWith(3, RUN_ID,
+      { k: 10, theta1: 0.4, theta2: 0.8, n: 2 })
     expect(screen.getByText('tt0000001')).toBeInTheDocument()
     expect(screen.getByText('动作')).toBeVisible()
 
-    // 重拉落地（行不变）→ 视图依旧：展开不收起、明细缓存命中不重发、θ 选择保留
+    // 重拉落地（行不变）→ 视图依旧：展开不收起、明细缓存命中不重发
     await act(async () => {
       resolveRefresh(SUMMARY_THETA)
     })
     expect(screen.getByText('动作')).toBeVisible()
     expect(mockedGetRunMovieDetail).toHaveBeenCalledTimes(2)
-    expect(screen.getByTestId('theta-p-select').textContent).toContain('0.4')
   })
 
-  it('refreshTick 重拉失败静默：旧表保留、无 error Alert、无 theta-refetch-error', async () => {
+  it('refreshTick 重拉失败静默：旧表保留、无 error Alert、无 params-refetch-error', async () => {
     // 初载 SUMMARY → refreshTick 重拉 reject → 静默
     mockedGetRunMovies
       .mockResolvedValueOnce(SUMMARY)
@@ -1054,11 +1015,11 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     rerender(<ClosedEvalMovieTable runId={RUN_ID} refreshTick={1} />)
     await waitFor(() => expect(mockedGetRunMovies).toHaveBeenCalledTimes(2))
 
-    // 静默：payload 仍是首次值（行与表头照旧）、无整页错误 Alert、无 θ 重拉警示
+    // 静默：payload 仍是首次值（行与表头照旧）、无整页错误 Alert、无重拉警示
     expect(screen.getByText('tt0000001')).toBeInTheDocument()
     expect(screen.getByText('P@8(θ0.2)')).toBeInTheDocument()
     expect(document.querySelector('.ant-alert-error')).toBeNull()
-    expect(screen.queryByTestId('theta-refetch-error')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('params-refetch-error')).not.toBeInTheDocument()
 
     // 下一 tick 重试成功 → 照常恢复
     mockedGetRunMovies.mockResolvedValueOnce(SUMMARY)
