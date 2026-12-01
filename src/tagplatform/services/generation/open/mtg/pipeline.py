@@ -181,15 +181,15 @@ def _sample_client(spec: GenerationSpec, client, stage, template):
 
 
 def _load_library_context(settings: Settings, spec: GenerationSpec, embedder,
-                          contents) -> tuple[object | None, list, list[str]]:
-    """读取任务范围内的标签目录、已有标签索引和生成提示。"""
+                          contents) -> tuple[list, list[str]]:
+    """读取任务范围内的已有标签索引和生成提示。"""
     tag_library = spec.library
     if not settings.open_library_enabled or tag_library is None:
-        return tag_library, [], []
+        return [], []
     library = library_index(tag_library, embedder, spec.policy.dir_ids)
     hints = (recall_library_hints(library, embedder, contents, settings.open_library_hint_count)
              if library and settings.open_library_hint_enabled else [])
-    return tag_library, library, hints
+    return library, hints
 
 
 @dataclass
@@ -684,15 +684,16 @@ def run_open_generation(spec: GenerationSpec, session: Session, llm, embedder,
     frame_count = sum(len(v) for v in frames.values())
     usage = {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0}
 
-    # ---- 0. 标签库：给模型看的"已有标签"清单（只读，绝不写库）----
-    tag_library, library, hints = _load_library_context(settings, spec, embedder, contents)
-
-    expandable_dirs = tag_library.new_tag_dirs(spec.policy.dir_ids) if tag_library else []
+    tag_library = spec.library
+    expandable_dirs = tag_library.open_generation_dirs(spec.policy.dir_ids) if tag_library else []
     if not spec.policy.allow_new_tags or not expandable_dirs:
         return []
     limits = _plan_generation_limits(spec, contents)
     if limits is None:
         return []
+
+    # ---- 0. 标签库：给模型看的"已有标签"清单（只读，绝不写库）----
+    library, hints = _load_library_context(settings, spec, embedder, contents)
     directories = _directory_entries(tag_library, expandable_dirs)
     dir_hint = sorted(directories, key=lambda item: (item["path"], item["dir_id"]))
     scene_client = _sample_client(

@@ -63,6 +63,24 @@ def _library_or_raise(session: Session) -> TagLibrary:
     return library
 
 
+def _validate_new_tag_directory(library: TagLibrary, row: PreAssetTag, dir_id: str) -> None:
+    directory = library.directory(dir_id)
+    if directory is None:
+        raise ValueError(f"目录不存在于标签库：{dir_id}")
+    if not directory.allows_new_tags:
+        raise ValueError(
+            f"目录「{directory.dir_name}」是静态目录（dir_static），不允许扩充新标签")
+    if row.origin == "open" and not library.is_open_generation_target(directory):
+        raise ValueError(
+            f"目录「{directory.dir_name}」不能扩充开放生成的新标签，"
+            "目标必须是已有具体标签定义的动态叶子目录（dir_dynamic）")
+    scope = library.scope_of(dir_id)
+    if row.target_type != scope:
+        raise ValueError(
+            f"目录「{directory.dir_name}」的挂载粒度是 {scope}，"
+            f"与候选行的 {row.target_type} 不一致")
+
+
 def _ingest_new_tag(session: Session, row: PreAssetTag,
                     library: TagLibrary, reviewer: str, *,
                     embedder=None) -> dict | None:
@@ -73,22 +91,7 @@ def _ingest_new_tag(session: Session, row: PreAssetTag,
         raise ValueError(
             f"新标签「{row.candidate_name}」没有归属目录，无法入库——"
             "请先用 modify 指定 dir_id")
-    directory = library.directory(row.candidate_dir_id)
-    if directory is None:
-        raise ValueError(f"目录不存在于标签库：{row.candidate_dir_id}")
-    # 目录校验（生成侧建候选时已挡过一遍，入库侧再挡一次：目录可能在两轮之间
-    # 被改成静态目录，或人工 modify 换了目录）。两条规则：
-    # 1) 只有可扩充目录（dir_dynamic/dir_asset）允许审核后扩充新标签，
-    #    静态目录的取值是固定的；
-    # 2) 候选行的挂载粒度必须与目录的 applicable_scope 一致，否则入的是挂不上资产的标签。
-    if not directory.allows_new_tags:
-        raise ValueError(
-            f"目录「{directory.dir_name}」是静态目录（dir_static），不允许扩充新标签")
-    scope = library.scope_of(row.candidate_dir_id)
-    if row.target_type != scope:
-        raise ValueError(
-            f"目录「{directory.dir_name}」的挂载粒度是 {scope}，"
-            f"与候选行的 {row.target_type} 不一致")
+    _validate_new_tag_directory(library, row, row.candidate_dir_id)
     source = {
         "asset_id": row.asset_id,
         "pre_asset_tag_id": row.id,
@@ -203,23 +206,7 @@ def apply_review(session: Session, row_id: int, action: str,
                 f"新标签「{final_name}」没有归属目录，无法入库——"
                 "请先用 modify 指定 dir_id")
         if final_dir and final_name:
-            directory = library.directory(final_dir)
-            if directory is None:
-                raise ValueError(f"目录不存在于标签库：{final_dir}")
-            # 目录校验（与生成侧同口径，入库前再挡一次：目录可能在这两轮之间
-            # 被改成静态，或人工 modify 换了目录/粒度）：
-            # 1) 只有可扩充目录（dir_dynamic/dir_asset）能扩充新标签，
-            #    静态目录取值固定；
-            # 2) 候选行的挂载粒度必须在目录的 applicable_scope 里。
-            if not directory.allows_new_tags:
-                raise ValueError(
-                    f"目录「{directory.dir_name}」是静态目录（dir_static），"
-                    "不允许扩充新标签")
-            scope = library.scope_of(final_dir)
-            if row.target_type != scope:
-                raise ValueError(
-                    f"目录「{directory.dir_name}」的挂载粒度是 {scope}，"
-                    f"与候选行的 {row.target_type} 不一致")
+            _validate_new_tag_directory(library, row, final_dir)
 
     # ---- 执行动作（前置已全部通过）----
     now = datetime.now(timezone.utc)

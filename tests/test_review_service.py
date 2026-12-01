@@ -20,7 +20,7 @@ import pytest
 from tagplatform.capabilities.storage.models import MediaAsset, PreAssetTag
 from tagplatform.services.tags.library import DIR_ASSET
 from tagplatform.services.generation.review import ConflictError, apply_review
-from tests.library_fixture import add_dirs
+from tests.library_fixture import add_dirs, add_tags
 
 
 @pytest.fixture(autouse=True)
@@ -268,20 +268,35 @@ def test_approve_new_word_in_static_dir_raises(session):
         apply_review(session, row.id, "approve", "alice", None)
 
 
-def test_approve_new_word_in_asset_dir_writes_tag_define(session):
-    """dir_asset 目录同 dir_dynamic：审核通过可扩充新标签。"""
+@pytest.mark.parametrize(("target_dir", "action"), [
+    ("dir_kw_asset", "approve"),
+    ("dir_theme", "approve"),
+    ("dir_child", "modify"),
+])
+def test_open_new_word_cannot_be_approved_into_ineligible_dirs(session, target_dir, action):
+    """审核不能把待审新词写进资产目录、动态父目录或空动态叶子目录。"""
     from tagplatform.capabilities.storage.models import TagDefine
 
-    add_dirs([{"dir_id": "dir_kw_asset", "level": 1, "dir_name": "搜索关键词",
-               "dir_type": DIR_ASSET, "applicable_scope": "content",
-               "description": "联网搜索获取的标签", "aliases": []}])
-    row = _seed_row(session, candidate_name="元数据新词")
-    row.candidate_dir_id = "dir_kw_asset"
-    session.commit()
-    apply_review(session, row.id, "approve", "alice", None)
-    created = (session.query(TagDefine)
-               .filter_by(dir_id="dir_kw_asset", tag_name="元数据新词").one())
-    assert created.status == "active"
+    add_dirs([
+        {"dir_id": "dir_kw_asset", "level": 1, "dir_name": "搜索关键词", "dir_type": DIR_ASSET},
+        {"dir_id": "dir_child", "parent_id": "dir_theme", "level": 3,
+         "dir_name": "空动态叶子目录", "dir_type": "dir_dynamic"},
+    ])
+    add_tags([{"tag_id": "tag_kw_asset", "dir_id": "dir_kw_asset", "tag_name": "出品方"}])
+    row = _seed_row(session, candidate_name="待审核新词")
+    payload = None
+    if action == "approve":
+        row.candidate_dir_id = target_dir
+        session.commit()
+    else:
+        payload = {"candidate_dir_id": target_dir}
+    original_dir = row.candidate_dir_id
+    with pytest.raises(ValueError, match="已有具体标签定义的动态叶子目录"):
+        apply_review(session, row.id, action, "alice", payload)
+    session.refresh(row)
+    assert row.review_status == "pending"
+    assert row.candidate_dir_id == original_dir
+    assert session.query(TagDefine).filter_by(tag_name="待审核新词").count() == 0
 
 
 def test_approve_new_word_scope_mismatch_raises(session):

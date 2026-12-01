@@ -169,6 +169,10 @@ class TagLibrary:
         self.source = source
         self._dirs: dict[str, Directory] = {d.dir_id: d for d in dirs}
         self._tags: dict[str, TagDef] = {t.tag_id: t for t in tags}
+        self._dirs_with_tag_definitions = {
+            tag.dir_id for tag in self._tags.values()
+            if tag.tag_name.strip() and not is_placeholder(tag.tag_name)
+        }
         # 父 → 子（保持模板顺序，保证同一份库的遍历顺序稳定）
         self._children: dict[str, list[str]] = {}
         for directory in dirs:
@@ -258,6 +262,17 @@ class TagLibrary:
         allowed = self.descendants(dir_ids)
         return [d for d in self._dirs.values()
                 if d.dir_id in allowed and d.allows_new_tags]
+
+    def is_open_generation_target(self, directory: Directory) -> bool:
+        """开放生成只扩充已有具体标签定义的动态叶子目录。"""
+        return (directory.dir_type == DIR_DYNAMIC
+                and not self._children.get(directory.dir_id)
+                and directory.dir_id in self._dirs_with_tag_definitions)
+
+    def open_generation_dirs(self, dir_ids: list[str] | None) -> list[Directory]:
+        allowed = self.descendants(dir_ids)
+        return [d for d in self._dirs.values()
+                if d.dir_id in allowed and self.is_open_generation_target(d)]
 
     # ---------- 构造 ----------
 

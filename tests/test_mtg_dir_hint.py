@@ -12,7 +12,7 @@ from tagplatform.services.generation.open.mtg.catalog_align import Alignment, BA
 from tagplatform.services.generation.open.producer import OpenTagProducer
 from tagplatform.services.tags.library import try_load_library
 from tagplatform.settings import Settings
-from tests.library_fixture import add_dirs
+from tests.library_fixture import add_dirs, add_tags
 
 
 def _scenes(content, count):
@@ -88,9 +88,21 @@ def dir_settings(tmp_path, monkeypatch):
 
 def test_directory_requests_and_film_context_before_clustering(
         session, content_fixture, dir_settings):
-    add_dirs([{"dir_id": "dir_combined", "level": 1, "dir_name": "全片扩展目录",
-               "dir_type": "dir_asset", "applicable_scope": "content",
-               "description": "全片扩展目录的定义"}])
+    add_dirs([
+        {"dir_id": "dir_parent", "level": 1, "dir_name": "动态父目录", "dir_type": "dir_dynamic"},
+        {"dir_id": "dir_combined", "parent_id": "dir_parent", "level": 2,
+         "dir_name": "全片扩展目录", "dir_type": "dir_dynamic",
+         "applicable_scope": "content", "description": "全片扩展目录的定义"},
+        {"dir_id": "dir_asset_only", "level": 1, "dir_name": "资产目录", "dir_type": "dir_asset"},
+        {"dir_id": "dir_empty", "level": 1, "dir_name": "空动态目录", "dir_type": "dir_dynamic"},
+        {"dir_id": "dir_placeholder", "level": 1, "dir_name": "仅占位目录", "dir_type": "dir_dynamic"},
+    ])
+    add_tags([
+        {"tag_id": "tag_parent", "dir_id": "dir_parent", "tag_name": "异国风情"},
+        {"tag_id": "tag_combined", "dir_id": "dir_combined", "tag_name": "时空交错"},
+        {"tag_id": "tag_asset", "dir_id": "dir_asset_only", "tag_name": "甲方公司"},
+        {"tag_id": "tag_placeholder", "dir_id": "dir_placeholder", "tag_name": "填写"},
+    ])
     content = _scenes(content_fixture, 3)
     ids = [scene.scene_id for scene in content.content.scenes]
 
@@ -120,6 +132,9 @@ def test_directory_requests_and_film_context_before_clustering(
     report = _report(dir_settings, "directory")
     scene_run, film_run = report["runs"]
     assert [(r["calls"], r["items"]) for r in report["runs"]] == [(12, 36), (2, 10)]
+    assert {r["dir_id"] for r in scene_run["requests"]} == {
+        "dir_combined", "dir_scene", "dir_theme", "dir_char",
+    }
     assert scene_run["after_exact_dedup"] == 12
     assert {r["dir_id"] for r in film_run["requests"]} == {"dir_theme", "dir_combined"}
     scene_rows = [row for row in report["merged"] if row["stage"] == 1]
