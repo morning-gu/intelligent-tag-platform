@@ -22,6 +22,9 @@ interface AuditRow {
   checks: string
   hasVerdict: boolean
   reason: string
+  semanticsReason: string
+  valueReasons: string
+  scoreReason: string
   quote: string
   outcome: string
   kept: boolean
@@ -33,6 +36,12 @@ const KIND_LABELS: Record<string, string> = {
   character: '人物级',
 }
 
+const VALUE_DIRECTIONS = [
+  ['presentation', '内容呈现'],
+  ['search', '内容搜索'],
+  ['recommendation', '内容推荐'],
+] as const
+
 function score(value: number | null | undefined): string {
   if (value === null || value === undefined) return 'null'
   return Number.isInteger(value) ? String(value) : value.toFixed(2)
@@ -43,13 +52,16 @@ function formatValueScores(
   tagKind: string | undefined,
 ): string {
   if (!scores) return ''
-  const parts = [
-    `内容呈现 ${score(scores.presentation)}`,
-    `内容搜索 ${score(scores.search)}`,
-    `内容推荐 ${score(scores.recommendation)}`,
-  ].join(' · ')
+  const parts = VALUE_DIRECTIONS
+    .map(([direction, label]) => `${label} ${score(scores[direction])}`).join(' · ')
   const kind = tagKind ? KIND_LABELS[tagKind] ?? tagKind : ''
   return kind ? `${kind}：${parts}` : parts
+}
+
+export function formatJudgeValueReasons(reasons?: Record<string, string>): string {
+  return VALUE_DIRECTIONS
+    .filter(([direction]) => reasons?.[direction])
+    .map(([direction, label]) => `${label}（${reasons?.[direction]}）`).join(' · ')
 }
 
 /** 新审计按候选编号对齐，旧审计仍可按标签名读取。 */
@@ -97,6 +109,9 @@ function auditRows(audit: NonNullable<OpenMovieDiagnostics['audit']>): AuditRow[
       checks,
       hasVerdict: verdict !== undefined,
       reason: verdict?.reason ?? '',
+      semanticsReason: verdict?.semantics_reason ?? '',
+      valueReasons: formatJudgeValueReasons(verdict?.value_reasons),
+      scoreReason: verdict?.score_reason ?? '',
       quote: verdict?.quote ?? '',
       outcome,
       kept: final !== undefined,
@@ -215,9 +230,16 @@ export default function OpenEvalMovieAudit({ runId, tt }: { runId: string; tt: s
                 expandedRowRender: (row) => (
                   <Descriptions size="small" column={1} bordered
                     items={[
-                      { key: 'reason', label: 'judge 理由', children: row.reason || NA },
-                      { key: 'quote', label: '原文摘录', children: row.quote || NA },
+                      { key: 'reason', label: row.scoreReason ? '相关性理由' : 'judge 理由',
+                        children: row.reason || NA },
+                      ...(row.semanticsReason ? [{ key: 'semantics-reason', label: '语义理由',
+                        children: row.semanticsReason }] : []),
+                      ...(row.quote ? [{ key: 'quote', label: '原文摘录', children: row.quote }] : []),
                       ...(row.valueBreakdown ? [{ key: 'value', label: '价值明细', children: row.valueBreakdown }] : []),
+                      ...(row.valueReasons ? [{ key: 'value-reasons', label: '价值理由',
+                        children: row.valueReasons }] : []),
+                      ...(row.scoreReason ? [{ key: 'score-reason', label: '评分判定',
+                        children: row.scoreReason }] : []),
                       ...(showLegacyDirFit && row.checks ? [{ key: 'dirs', label: '目录判决', children: row.checks }] : []),
                     ]} />
                 ),

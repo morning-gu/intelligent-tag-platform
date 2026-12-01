@@ -3,12 +3,8 @@
 移植自 MovieTagGen 的 04 生成 / 06 审核两段思路，但输入换成了任务一产出的
 资产 JSON（中文场景描述 + 氛围 + 人物情绪 + 台词）加按场景对齐的关键帧。
 
-两个契约必须与 `llm/mock.py` 咬合（测试与 mock 路径靠它识别分支）：
-- 生成 prompt 含标志串 `## 标签生成任务`；
-- 审核 prompt 含标志串 `## 审核任务`；
-- 场景行统一为 `- {scene_id} [{start_ms}-{end_ms}] {description}`（与
-  `services/generation/assemble._render_content_text` 同形，Mock 的 `_SCENE_LINE_RE` 直接可解析）；
-- 审核候选行统一为 `- {tag}｜{dimension}｜{reason}`（全角竖线分隔）。
+生成 prompt 的任务标题与场景行格式供 `llm/mock.py` 识别。Judge 与开放评测
+共用正文渲染和单标签评分请求。
 
 图片按场景内联：场景文字块之后紧跟该场景的关键帧（每张前有一行图注），
 让模型知道每张图属于哪个场景——这是"场景级视觉证据"能被模型引用的前提。
@@ -23,10 +19,10 @@ from tagplatform.schemas import ContentJSON
 from tagplatform.schemas.content import Character, Scene
 from tagplatform.capabilities.prompts.mtg import (
     FILM_GENERATION_TEMPLATE,
-    JUDGE_TEMPLATE,
     SCENE_GENERATION_TEMPLATE,
 )
-from tagplatform.services.tags.value_scoring import TAG_KIND_LABELS, normalize_tag_kind
+from tagplatform.capabilities.prompts.open_review import REVIEW_PROMPT, REVIEW_RETRY_HINT
+from tagplatform.services.tags.value_scoring import normalize_tag_kind
 
 # 五个生成维度（键与 MovieTagGen 的 dimensions 对齐，值为中文展示名）
 DIMENSIONS: dict[str, str] = {
@@ -47,12 +43,8 @@ def _scope_label(scope: str | None) -> str:
     return _SCOPE_LABELS.get(cleaned, cleaned)
 
 GENERATION_MARKER = "## 标签生成任务"
-JUDGE_MARKER = "## 审核任务"
-
-# 生成与 Judge 完整模板驻留于 tagplatform.capabilities.prompts.mtg（本模块 import 消费）。
 
 # prompt 内明细上限（控制 token；资产本身已按场景裁剪过台词）
-_MAX_CAST = 8
 _MAX_SCENE_DESC = 240
 _MAX_SUMMARY = 600
 # 台词不设上限：资产侧已按 asset_dialogue_limit 控量（8 条/场景），这里全用——
@@ -83,28 +75,14 @@ def _active(modalities) -> frozenset[str]:
     return names
 
 
-def render_content(content: ContentJSON, modalities=None, *, full_cast: bool = False) -> str:
-    """资产 → 内容文本；`modalities` 控制 script / dialogue 两段是否出现。
-
-    - 关掉 `script`：整段资产文本都不给（摘要/人物/场景行/氛围/情绪/地点/
-      音乐全部属于“文字剧本”通道；只留“台词”没有场景上下文，模型分不清
-      哪句属于哪场）；
-    - 关掉 `dialogue`：逐行滤掉 `台词：` 开头的行（与 judge 侧
-      `_render_judge_content` 的滤法同形）；
-    - `video` 不在这里处理——关键帧在 `build_generation_messages` 里内联。
-
-    默认（`modalities=None`）等价全模态，行为与旧版逐字一致。
-    """
+def render_content(content: ContentJSON, modalities=None) -> str:
+    """按选中的剧本和台词渲染影片正文。场景 ID 为台词提供归属。"""
     active = _active(modalities)
-    if "script" not in active:
+    if not active.intersection(("script", "dialogue")):
         return ""
-    characters = content.content.characters
-    if not full_cast:
-        characters = characters[:_MAX_CAST]
-    return "\n".join([
-        _render_film_context(content, characters),
-        *(render_scene(scene, active) for scene in content.content.scenes),
-    ])
+    film = ([_render_film_context(content, content.content.characters)]
+            if "script" in active else [])
+    return "\n".join([*film, *(render_scene(scene, active) for scene in content.content.scenes)])
 
 
 def _render_film_context(content: ContentJSON, characters: list[Character]) -> str:
@@ -135,10 +113,12 @@ def _scene_cast(content: ContentJSON, scene: Scene) -> list[Character]:
 
 def render_scene(scene: Scene, active: frozenset[str]) -> str:
     """只渲染该场材料。无剧本文本时保留场景标识供证据引用。"""
+    if not active.intersection(("script", "dialogue")):
+        return f"场景 ID：{scene.scene_id}"
+    header = f"- {scene.scene_id} [{scene.time_range.start_ms}-{scene.time_range.end_ms}]"
+    lines = [header]
     if "script" in active:
-        desc = scene.description[:_MAX_SCENE_DESC]
-        lines = [f"- {scene.scene_id}"
-                 f" [{scene.time_range.start_ms}-{scene.time_range.end_ms}] {desc}"]
+        lines[0] = f"{header} {scene.description[:_MAX_SCENE_DESC]}"
         if scene.emotions:
             lines.append("  氛围：" + "、".join(scene.emotions))
         emotions = [f"{ce.character}（{ce.emotion}）"
@@ -159,13 +139,12 @@ def render_scene(scene: Scene, active: frozenset[str]) -> str:
             lines.append(f"  地点：{scene.location}")
         if scene.background_music:
             lines.append(f"  音乐：{scene.background_music}")
-        if "dialogue" in active:
-            for dialogue in scene.dialogues:
-                tone = (f"（{dialogue.emotion.text_emotion}）"
-                        if dialogue.emotion and dialogue.emotion.text_emotion else "")
-                lines.append(f"  台词：{dialogue.speaker}{tone}：{dialogue.text}")
-        return "\n".join(lines)
-    return f"场景 ID：{scene.scene_id}"
+    if "dialogue" in active:
+        for dialogue in scene.dialogues:
+            tone = (f"（{dialogue.emotion.text_emotion}）"
+                    if dialogue.emotion and dialogue.emotion.text_emotion else "")
+            lines.append(f"  台词：{dialogue.speaker}{tone}：{dialogue.text}")
+    return "\n".join(lines)
 
 
 def _split_generation_template(scope: str) -> tuple[str, str]:
@@ -229,7 +208,6 @@ def build_generation_messages(content: ContentJSON,
     """影片级生成请求，给出按片序排列的每场候选（包括无候选的场景）。"""
     active = _active(modalities)
     scene_tags = scene_tags or {}
-    frame_parts: list[dict] = []
     per_scene = []
     for scene in content.content.scenes:
         per_scene.append({
@@ -239,9 +217,8 @@ def build_generation_messages(content: ContentJSON,
                 for item in scene_tags.get(scene.scene_id, [])
             ],
         })
-        if "video" in active:
-            frame_parts.extend(_scene_frame_parts(scene, frames_by_scene.get(scene.scene_id, ())))
-    body = render_content(content, active, full_cast=True)
+    frame_parts = film_frame_parts(content, frames_by_scene) if "video" in active else []
+    body = render_content(content, active)
     body += "\n\n## 第一轮逐场候选\n" + json.dumps(per_scene, ensure_ascii=False, indent=2)
     return _generation_messages(body, frame_parts, library_hint,
                                 scope="film", max_tags=max_tags)
@@ -255,12 +232,34 @@ def _scene_frame_parts(scene: Scene, frames: tuple[Path, ...]) -> list[dict]:
     ]
 
 
+def film_frame_parts(content: ContentJSON, frames_by_scene: dict[str, tuple[Path, ...]]) -> list[dict]:
+    """按影片中的场景顺序装入已选关键帧。"""
+    return [part for scene in content.content.scenes
+            for part in _scene_frame_parts(scene, frames_by_scene.get(scene.scene_id, ()))]
+
+
 def keyframe_parts(scene_id: str, order: int | str, total: int | str,
                    image_url: str) -> list[dict]:
     return [
         {"type": "text", "text": f"〔关键帧〕{scene_id} 第 {order}/{total} 张"},
         {"type": "image_url", "image_url": {"url": image_url}},
     ]
+
+
+def scoring_scene_ids(content: ContentJSON, modalities, frame_parts: list[dict] | None) -> set[str]:
+    """返回实际有选中模态材料的场景 ID。"""
+    active = _active(modalities)
+    if "script" in active:
+        return {scene.scene_id for scene in content.content.scenes}
+    framed = {
+        part["text"].removeprefix("〔关键帧〕").rsplit(" 第 ", 1)[0]
+        for part in frame_parts or []
+        if part.get("type") == "text" and part["text"].startswith("〔关键帧〕")
+    } if "video" in active else set()
+    return {
+        scene.scene_id for scene in content.content.scenes
+        if scene.scene_id in framed or ("dialogue" in active and scene.dialogues)
+    }
 
 
 def _generation_messages(body: str, frame_parts: list[dict],
@@ -316,104 +315,37 @@ def build_generation_template(scope: str) -> dict:
         messages, directory, scope=scope, max_tags=budget)}
 
 
-def build_judge_messages(content: ContentJSON, candidates: list[dict], *,
-                         include_dialogue: bool = True,
-                         dirs: list[dict] | None = None) -> list[dict]:
-    """构造 judge 请求：候选清单（含释义/目标目录/标签种类）+ 内容证据，要求逐条判定。
-
-    candidates 每项：{tag, desc, dimension, scope, tag_kind, reason, scenes, dir_ids, candidate_id}。
-    目标目录匹配度融合进语义准确性（semantics）评分，不再单独要求 dir_fits。
-    """
-    dir_scopes = {entry["dir_id"]: entry.get("scope") for entry in (dirs or [])
-                  if entry.get("dir_id") and entry.get("scope")}
-    lines = []
-    for candidate in candidates:
-        desc = " ".join((candidate.get("desc") or "").splitlines()).strip()
-        reason = " ".join((candidate.get("reason") or "").splitlines()).strip()
-        marks: list[str] = []
-        if candidate.get("scope"):
-            marks.append(candidate["scope"])
-            if candidate.get("scenes"):
-                marks.append("依据场景 " + "、".join(candidate["scenes"]))
-        raw_kind = candidate.get("tag_kind")
-        if not raw_kind and candidate.get("dir_ids"):
-            raw_kind = dir_scopes.get(candidate["dir_ids"][0])
-        if raw_kind:
-            marks.append("标签种类 " + TAG_KIND_LABELS[normalize_tag_kind(raw_kind)])
-        if candidate.get("dir_ids"):
-            marks.append("目录 " + "、".join(candidate["dir_ids"]))
-        if candidate.get("candidate_id"):
-            marks.append("候选 ID " + candidate["candidate_id"])
-        if desc and reason:
-            body = f"释义：{desc}；依据：{reason}"
-        elif desc:
-            body = f"释义：{desc}"
-        else:
-            body = reason
-        if marks:
-            body = f"〔{'｜'.join(marks)}〕{body}"
-        lines.append(candidate_line(candidate["tag"], candidate.get("dimension"), body))
-    modalities = {"script", "dialogue"} if include_dialogue else {"script"}
-    return render_judge_messages(
-        render_content(content, modalities), "\n".join(lines),
-        dir_block=judge_dir_block(dirs or []),
-        with_candidate_ids=any(candidate.get("candidate_id") for candidate in candidates),
-        with_excerpts=any(candidate.get("scope") == "excerpt" for candidate in candidates),
-    )
+def open_scoring_label(label_id: str, *, name: str | None, desc: str | None,
+                       level: str | None, target_type: str | None,
+                       dir_path: str | None, dir_description: str | None,
+                       scene_ids: list[str] | None, source_reason: str | None = None) -> dict:
+    """构造 Judge 与开放评测的统一标签输入。"""
+    return {
+        "id": label_id,
+        "name": name,
+        "desc": desc,
+        "level": level,
+        "target_type": normalize_tag_kind(target_type or ("scene" if level == "scene" else "content")),
+        "dir_path": dir_path,
+        "dir_description": dir_description,
+        "scene_ids": scene_ids or [],
+        "source_reason": source_reason,
+    }
 
 
-def judge_dir_block(dirs: list[dict]) -> str:
-    """格式化 judge 目标目录清单行（空清单 → 空串）。"""
-    if not dirs:
-        return ""
-    lines = []
-    for entry in dirs:
-        parts = [f"- {entry['dir_id']}", entry["path"]]
-        if entry.get("scope"):
-            scope_key = normalize_tag_kind(entry["scope"])
-            parts.append(f"适用种类：{TAG_KIND_LABELS.get(scope_key, entry['scope'])}")
-        description = " ".join((entry.get("description") or "").split())
-        if description:
-            parts.append(description)
-        lines.append("｜".join(parts))
-    return "\n".join(lines)
-
-
-def _judge_output_example(*, with_candidate_ids: bool) -> str:
-    fields = ['"tag":"候选标签原文"']
-    if with_candidate_ids:
-        fields.append('"candidate_id":"候选 ID"')
-    fields.extend([
-        '"relevance":4', '"semantics":3',
-        '"value_scores":{"presentation":3,"search":4,"recommendation":2}',
-        '"confidence":0.85',
-        '"scenes":["场景 id"]', '"quote":"原文逐字摘录"', '"reason":"30 字以内"',
-    ])
-    return '{"verdicts":[{' + ",".join(fields) + '}]}'
-
-
-def render_judge_messages(body: str, candidate_lines: str, *,
-                          dir_block: str = "", with_candidate_ids: bool = False,
-                          with_excerpts: bool = False) -> list[dict]:
-    text = JUDGE_TEMPLATE
-    if dir_block:
-        text = text.replace("{dirs}", dir_block)
-    else:
-        text = _strip_section(text, "\n\n## 目标目录\n", "\n\n## 评分标准")
-    if not with_excerpts:
-        text = _strip_section(text, "\n\n标为 excerpt 的候选", "\n\n候选行标有「候选 ID」时")
-    if not with_candidate_ids:
-        text = _strip_section(text, "\n\n候选行标有「候选 ID」时", "\n\n只输出一个 JSON 对象")
-    head, _ = text.rsplit("\n", 1)
-    example = _judge_output_example(with_candidate_ids=with_candidate_ids)
-    rendered = (
-        f"{head}\n{example}"
-        .replace("{candidates}", candidate_lines)
-        .replace("{content}", body)
-    )
-    return [{"role": "user", "content": rendered}]
-
-
-def candidate_line(tag: str, dimension: str | None, reason: str | None) -> str:
-    """审核候选行格式（Mock 与 judge 提示词共用，改动会同时影响两侧）。"""
-    return f"- {tag}｜{dimension or '未分类'}｜{reason or ''}"
+def build_open_scoring_messages(film_text: str, labels: list[dict], *,
+                                frame_parts: list[dict] | None = None,
+                                retry: bool = False) -> list[dict]:
+    label_text = ("\n\n## 待评估标签\n" + json.dumps(labels, ensure_ascii=False)
+                  + (REVIEW_RETRY_HINT if retry else ""))
+    user: str | list[dict] = film_text + label_text
+    if frame_parts:
+        user = [
+            *([{"type": "text", "text": film_text}] if film_text else []),
+            *frame_parts,
+            {"type": "text", "text": label_text},
+        ]
+    return [
+        {"role": "system", "content": REVIEW_PROMPT},
+        {"role": "user", "content": user},
+    ]

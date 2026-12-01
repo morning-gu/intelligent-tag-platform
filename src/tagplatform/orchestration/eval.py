@@ -72,6 +72,7 @@ from tagplatform.services.eval.service import (
     RunActiveError,
     RunBusyError,
 )
+from tagplatform.services.generation.base import GenerationPolicy
 from tagplatform.services.tags.library import try_load_library
 from tagplatform.settings import Settings
 
@@ -690,23 +691,21 @@ def create_open_run(
     service,
     dataset: str,
     movies: dict,
-    modalities: Sequence[str] | None,
     concurrency: int | None,
+    *, policy: GenerationPolicy | None = None,
 ) -> RunCreatedOut:
     """开放评测起跑（错误映射集中处，镜像 create_eval_run）：未知 dataset
-    404 → 服务层校验失败 400（选片越权/为空/modalities 非法/库未就绪/
+    404 → 服务层校验失败 400（选片越权/为空/生产模态配置非法/库未就绪/
     并发非法）→ busy 409（自有活跃或对端活跃——detail 含活跃 run_id）。
-    modalities/concurrency 缺省 None → 服务端默认（("script", "dialogue")
-    / OPEN_DEFAULT_CONCURRENCY）。"""
+    并发度缺省时使用 OPEN_DEFAULT_CONCURRENCY。"""
     _dataset_or_404(service.effective_root, dataset)
     try:
         run_id = service.start(
             dataset, movies,
-            modalities=(tuple(modalities) if modalities is not None
-                        else ("script", "dialogue")),
             concurrency=(concurrency if concurrency is not None
-                         else OPEN_DEFAULT_CONCURRENCY))
-    except OpenEvalValidationError as exc:  # 选片越权/为空/modalities/库未就绪
+                         else OPEN_DEFAULT_CONCURRENCY),
+            policy=policy)
+    except OpenEvalValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except OpenRunBusyError as exc:  # 单进程同时只允许一个评测 run（含跨服务）
         raise HTTPException(status_code=409, detail=str(exc))

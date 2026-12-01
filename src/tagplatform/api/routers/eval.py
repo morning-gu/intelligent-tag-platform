@@ -39,6 +39,7 @@ from tagplatform.orchestration.eval import (
     RunStateOut,
     RunSummaryOut,
 )
+from tagplatform.services.generation.base import GenerationPolicy
 from tagplatform.settings import Settings
 
 router = APIRouter(prefix="/api/v1/eval/closed")
@@ -67,16 +68,21 @@ class StartRunRequest(BaseModel):
     concurrency: int | None = None
 
 
+class OpenRunPolicyRequest(BaseModel):
+    """开放评测沿用生产任务表单支持的策略字段。"""
+
+    dir_ids: list[str] | None = None
+    max_tags: int | None = None
+    min_confidence: float | None = None
+
+
 class StartOpenRunRequest(BaseModel):
-    """开放评测起跑请求：modalities/concurrency 缺省 None → 服务端默认
-    （("script","dialogue") / DEFAULT_CONCURRENCY）；modalities 词表校验
-    （非空 ⊆ {script, dialogue} 且必含 script）在服务层 → 400。开放评测
-    无 gt 排序任务，不设 thetas（闭环遗留口径已移除）。"""
+    """开放评测起跑请求。影片模态沿用生产配置，并发度缺省时由服务端补齐。"""
 
     dataset: str
     movies: MovieSelection
-    modalities: list[str] | None = None
     concurrency: int | None = None
+    policy: OpenRunPolicyRequest | None = None
 
 
 class SetDatasetRootRequest(BaseModel):
@@ -294,9 +300,11 @@ def open_start_run(
 ) -> RunCreatedOut:
     """开放评测起跑：未知 dataset 404 → 校验失败 400 → busy 409（含跨服务
     互斥——closed 活跃时 detail 带对端 run_id）。"""
+    policy = (GenerationPolicy(**payload.policy.model_dump(exclude_none=True))
+              if payload.policy is not None else None)
     return eval_orch.create_open_run(
         service, payload.dataset, payload.movies.model_dump(),
-        payload.modalities, payload.concurrency)
+        payload.concurrency, policy=policy)
 
 
 @open_router.get("/runs", response_model=list[OpenRunSummaryOut])

@@ -37,9 +37,9 @@ _CLOSED_MARKER = "## 候选标签"
 # 模式 A 候选标签行：`- tag_id：{id} 标签名称：{name}`（tag_block 渲染，
 # 全角冒号，与场景行/审核行格式互斥）
 _CLOSED_TAG_RE = re.compile(r"^- tag_id：(\S+) 标签名称：(.+)$", re.MULTILINE)
-# 开放式生成（mtg 流水线）的标志串：生成 / 审核两种请求靠它分流
+# 开放式生成（mtg 流水线）的标志串
 _MTG_GEN_MARKER = "## 标签生成任务"
-_MTG_JUDGE_MARKER = "## 审核任务"
+_OPEN_SCORING_MARKER = "## 开放标签评分"
 # 相似度复核请求（services/generation/open/mtg/verify.py）：行格式同为全角竖线三段
 _MTG_VERIFY_MARKER = "## 相似度复核"
 # 标签描述补写请求（services/generation/open/mtg/descriptions.py）：行格式
@@ -49,8 +49,7 @@ _MTG_DESC_MARKER = "## 通用释义"
 # 正文 + 五级核验表；必须在 _CLOSED_MARKER 之前分流（核验 prompt 含场景行
 # 无组 JSON，掉进模式 A 会破坏确定性）
 _CLOSED_VERIFY_MARKER = "## 证据核验"
-# 审核候选行格式：`- {tag}｜{dimension}｜{reason}`（全角竖线，与场景行互斥）
-_JUDGE_LINE_RE = re.compile(r"^- (.+?)｜(.+?)｜(.*)$", re.MULTILINE)
+_VERIFY_LINE_RE = re.compile(r"^- (.+?)｜(.+?)｜(.*)$", re.MULTILINE)
 # 选中概率阈值（~40%）
 _SELECT_PROB = 0.4
 
@@ -223,43 +222,40 @@ def _verify_output(text: str) -> dict:
     results = [
         {"candidate": candidate.strip(),
          "same": candidate.strip() == library.strip()}
-        for candidate, library, _cos in _JUDGE_LINE_RE.findall(text)
+        for candidate, library, _cos in _VERIFY_LINE_RE.findall(text)
     ]
     return {"results": results}
 
 
-def _judge_output(text: str, run_id: str) -> list[dict]:
-    """judge：解析候选行，全部给过线三维分（4/3/三方向3分，confidence 0.9，引用首场景并摘原文）。
-
-    必须给 quote：流水线要求"评分引用内容原文"，模拟客户端从首场景描述里
-    截一段，口径与真实 judge 一致。目录匹配已融合进 semantics，不再输出 dir_fits。
-    """
-    scenes = _parse_scenes(text)
-    scene_id = scenes[0]["scene_id"] if scenes else None
-    quote = scenes[0]["description"][:12] if scenes else ""
-    items = []
-    candidates = text.partition("## 候选标签\n")[2].partition("## 影片内容\n")[0]
-    for tag, _dimension, reason in _JUDGE_LINE_RE.findall(candidates):
-        marks = reason.partition("〕")[0] if reason.startswith("〔") else ""
-        source = re.search(r"｜依据场景 ([^｜]+)", marks)
-        evidence = source.group(1).split("、") if source else ([scene_id] if scene_id else [])
-        candidate_id = re.search(r"(?:〔|｜)候选 ID ([^｜]+)", marks)
-        cited = next((scene for scene in scenes if scene["scene_id"] in evidence), None)
-        items.append({
-            "tag": tag.strip(),
-            "relevance": 4,
-            "semantics": 3,
-            "value_scores": {"presentation": 3, "search": 3, "recommendation": 3},
+def _open_scoring_output(text: str) -> dict:
+    """模拟共用评分协议，按输入 ID 和取证层级返回独立评分。"""
+    material, _, label_json = text.rpartition("\n\n## 待评估标签\n")
+    labels, _ = json.JSONDecoder().raw_decode(label_json)
+    scene_ids = re.findall(r"^- (\S+) \[\d+-\d+\]", material, re.MULTILINE)
+    if not scene_ids:
+        scene_ids = list(dict.fromkeys(re.findall(r"^〔关键帧〕(\S+) ", material, re.MULTILINE)))
+    reviews = []
+    for label in labels:
+        evidence = [scene_id for scene_id in label["scene_ids"] if scene_id in scene_ids]
+        if label["level"] != "scene" and len(evidence) < 2:
+            evidence = scene_ids[:2]
+        reviews.append({
+            "id": label["id"],
+            "relevance": {"score": 4 if evidence else None, "reason": "模拟场景依据"},
+            "semantics": {"score": 3 if label["desc"] else None,
+                          "reason": "模拟名称、释义和目录依据" if label["desc"] else "缺少释义"},
+            "value_scores": {
+                "presentation": {"score": 3, "reason": "模拟呈现依据"},
+                "search": {"score": 3, "reason": "模拟搜索依据"},
+                "recommendation": {"score": 3, "reason": "模拟推荐依据"},
+            },
             "confidence": 0.9,
-            "scenes": evidence,
-            "quote": cited["description"][:12] if cited else quote,
-            "reason": "模拟判定：所引原文支撑标签",
-            **({"candidate_id": candidate_id[1]} if candidate_id else {}),
+            "evidence_scene_ids": evidence,
         })
-    return items
+    return {"reviews": reviews}
 
 
-def _quality_output(text: str, *, open_review: bool = False) -> dict:
+def _quality_output(text: str) -> dict:
     material, _, label_json = text.rpartition("\n\n## 待评估标签\n")
     labels = json.loads(label_json)
     scenes = _parse_scenes(material)
@@ -267,24 +263,9 @@ def _quality_output(text: str, *, open_review: bool = False) -> dict:
         "id": label["id"],
         "relevance": {"score": 4 if scenes else None, "reason": "模拟内容评分"},
         "semantics": {"score": 4 if label["desc"] else None, "reason": "模拟语义评分"},
-        "value": (
-            {
-                "presentation": {"score": 4 if scenes else None, "reason": "模拟内容呈现评分"},
-                "search": {"score": 4 if scenes else None, "reason": "模拟内容搜索评分"},
-                "recommendation": {"score": 4 if scenes else None, "reason": "模拟内容推荐评分"},
-            }
-            if open_review
-            else {"score": 4 if scenes else None, "reason": "模拟标签价值评分"}
-        ),
+        "value": {"score": 4 if scenes else None, "reason": "模拟标签价值评分"},
         "evidence": scenes[:1],
     } for label in labels]
-    if open_review:
-        for row in rows:
-            row["pass"] = bool(scenes)
-            row["reason"] = "模拟总评：标签值得保留" if scenes else "模拟总评：影片缺少相关材料"
-            row["evidence_scene_ids"] = [scene["scene_id"] for scene in scenes[:2]]
-            del row["evidence"]
-        return {"reviews": rows}
     return {"tags": rows}
 
 
@@ -304,10 +285,11 @@ class MockLLMClient:
 
     def complete(self, messages: list[dict], run_id: str) -> LLMResponse:
         text = _extract_text(messages)
-        if str(messages[0]["content"]).startswith("## 标签质量评估"):
-            out = _quality_output(text, open_review="## 开放评测补充规则" in str(messages[0]["content"]))
-        elif _MTG_JUDGE_MARKER in text:
-            out = _judge_output(text, run_id)
+        first_message = str(messages[0]["content"])
+        if first_message.startswith(_OPEN_SCORING_MARKER):
+            out = _open_scoring_output(_extract_text(messages[1:]))
+        elif first_message.startswith("## 标签质量评估"):
+            out = _quality_output(text)
         elif _MTG_VERIFY_MARKER in text:
             out = _verify_output(text)
         elif _MTG_DESC_MARKER in text:

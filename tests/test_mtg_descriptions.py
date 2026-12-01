@@ -180,11 +180,17 @@ def test_pipeline_uses_model_desc_without_extra_call(session, content_fixture,
     assert llm.desc_calls == 0  # 合规就不再补写
 
 
-def test_pipeline_backfills_when_desc_missing(session, content_fixture, mtg_settings):
+@pytest.mark.parametrize("judge_enabled", [False, True])
+def test_pipeline_handles_missing_desc(session, content_fixture, mtg_settings, judge_enabled):
     llm = _TwoStageLLM([_tag()], descs=[("多线叙事", "以多条时间线并行推进的叙事结构")])
     out = OpenTagProducer().produce(
         _spec(content_fixture, "d2"), session, llm, MOCK_EMBEDDER,
-        judge_client=MOCK_LLM)
+        judge_client=MOCK_LLM,
+        settings=mtg_settings.model_copy(update={"mtg_judge_enabled": judge_enabled}))
+    if judge_enabled:
+        assert out == []
+        assert llm.desc_calls == 0
+        return
     assert out[0].candidate_description == "以多条时间线并行推进的叙事结构"
     assert llm.desc_calls == 1
 

@@ -458,6 +458,8 @@ def render_open_report_md(report: dict) -> str:
     summary = report.get("summary") or {}
     metrics = summary.get("metrics") or {}
     acc = report.get("sample_accounting") or {}
+    cal = report.get("calibre") or {}
+    pass_mode = (cal.get("review_config") or {}).get("pass_mode")
     lines = ["# 开放生成评测报告", ""]
     for banner in report.get("banner") or []:
         lines.append(f"> ⚠ {banner}")
@@ -561,6 +563,15 @@ def render_open_report_md(report: dict) -> str:
                 else:
                     passed = "是" if review["pass"] else "否"
                 reason = (review or {}).get("reason") or ""
+                if pass_mode == "score" and review and review["evaluated"]:
+                    reasons = [reason]
+                    for axis, label in (("relevance", "相关性"), ("semantics", "语义"),
+                                        ("value", "价值")):
+                        detail = review[axis]["reason"]
+                        if detail:
+                            reasons.append(f"{label}（{detail}）")
+                    reason = " · ".join(reasons)
+                reason = " ".join(reason.splitlines()).replace("|", "\\|")
                 lines.append(f"| {row['_group']} | {name} | {stage} | {directory} | {mount_level} "
                              f"| {_score_cell(review, 'relevance')} "
                              f"| {_score_cell(review, 'semantics')} "
@@ -576,7 +587,6 @@ def render_open_report_md(report: dict) -> str:
         lines += [f"- {m['tt']}：{m['review_error']}"
                   for m in report["review_failed_movies"]]
         lines.append("")
-    cal = report.get("calibre") or {}
     lines += ["## 口径", "",
               f"- 生成模型：{_fmt_cal(cal.get('llm_model'))}"
               f"（prompt {_fmt_cal(cal.get('prompt_version'))}）",
@@ -586,7 +596,10 @@ def render_open_report_md(report: dict) -> str:
               f"- 嵌入模型：{_fmt_cal(cal.get('embedding_model'))}",
               f"- 标签库版本：{_fmt_cal(cal.get('library_version'))}",
               f"- 数据集：{_fmt_cal(cal.get('dataset_id'))}"
-              f"，模态：{cal.get('modalities')}", ""]
+              f"，配置模态：{cal.get('modalities')}", ""]
+    pass_mode_label = {"score": "程序按共享评分规则判定", "model": "模型直接给出保留结论"}
+    if pass_mode in pass_mode_label:
+        lines.insert(-1, f"- 通过口径：{pass_mode_label[pass_mode]}")
     for warning in report.get("warnings") or []:
         lines.append(f"> ⚠ {warning}")
     return "\n".join(lines) + "\n"

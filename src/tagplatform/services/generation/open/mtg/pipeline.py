@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import time
 from dataclasses import dataclass, replace
 from functools import partial
@@ -44,16 +43,18 @@ from tagplatform.services.generation.open.mtg.merge import MergedCandidate
 from tagplatform.services.generation.open.mtg.normalization import normalize_key
 from tagplatform.services.generation.open.mtg.prompt_samples import SampledPromptClient
 from tagplatform.services.generation.open.mtg.prompts import (
-    build_generation_template,
-    render_content,
-    render_scene,
+    build_generation_template, film_frame_parts, scoring_scene_ids,
 )
 from tagplatform.services.generation.open.mtg.verify import build_verify_template, verify_pairs
 from tagplatform.services.tags.library import (
     library_index,
 )
 from tagplatform.services.tags.mounting import resolve_mount
-from tagplatform.services.tags.value_scoring import format_score, normalize_tag_kind
+from tagplatform.services.tags.open_scoring import (
+    FILM_SINGLE_SCENE, NO_SCENE_EVIDENCE, OPEN_SCORE_FLOORS, VALUE_DIRECTION_FLOOR,
+    open_scene_evidence_issue, select_open_scene_evidence,
+)
+from tagplatform.services.tags.value_scoring import normalize_tag_kind
 from tagplatform.settings import Settings, get_settings
 
 logger = logging.getLogger(__name__)
@@ -74,14 +75,10 @@ logger = logging.getLogger(__name__)
 # v13 = Judge 与开放评测对齐统一三维评分标准：目录匹配融合进 semantics，
 #       标签价值改为内容呈现/内容搜索/内容推荐三方向打分并按标签种类加权聚合。
 # v14 = 明确场景证据归属和各维评分边界。
-MTG_VERSION = "mtg-v14-scoring-evidence"
+MTG_VERSION = "mtg-v19-aligned-scoring-batches"
 
 # 单条证据保留的场景数（审核卡展示用，多了没意义）
 _MAX_EVIDENCE = 3
-
-# judge 三维分数的保留阈值：relevance ≥3、semantics ≥3（已融合目录匹配度与释义一致性）、
-# value ≥2.0（三方向按标签种类权重加权聚合分）。null 分按未过线处理，绝不猜分放行。
-_JUDGE_SCORE_FLOORS = {"relevance": 3, "semantics": 3, "value": 2}
 
 # 小节 4 过滤段（judge 判决 + 证据把关）的淘汰原因常量：审计读侧
 # （open_report 的数量漏斗）据 is_filter_stage_drop 把"过滤段淘汰"与
@@ -91,9 +88,8 @@ _DROP_NO_VERDICT = "judge 未返回判决"
 _DROP_DIR_MISMATCH = "标签含义不属于目标目录"
 _DROP_DIR_UNJUDGED = "judge 缺少有效目录判决"
 _DROP_SCORE_BELOW = "judge 评分未过线"
+_DROP_SCORE_UNDETERMINED = "judge 无法判断"
 _DROP_CONFIDENCE_BELOW = "judge 判定把握"
-_DROP_NO_EVIDENCE = "无有效场景证据"
-_DROP_SINGLE_SCENE = "全片级但只有单场支撑"
 
 
 def is_filter_stage_drop(why: str) -> bool:
@@ -104,50 +100,10 @@ def is_filter_stage_drop(why: str) -> bool:
     淘汰原因（无可归属目录等）不在此列——它们发生在排序配额之后，不影响
     judge 通过数。
     """
-    return (why in (_DROP_NO_VERDICT, _DROP_DIR_MISMATCH, _DROP_DIR_UNJUDGED, _DROP_NO_EVIDENCE,
-                    _DROP_SINGLE_SCENE)
-            or why.startswith((_DROP_SCORE_BELOW, _DROP_CONFIDENCE_BELOW)))
-
-
-# judge 必须引用原文：判决里给出 quote，与内容逐字对上（容忍标点/省略号差异）
-# 才采信。这条把"judge 复读生成侧理由"变成可检测的失败：没有原文锚点的
-# 高 relevance 分一律降档淘汰，而不是凭一句"内容有依据"放行。
-_QUOTE_MIN_CHARS = 8
-_QUOTE_STRIP_RE = re.compile(
-    r"[\s「」『』“”‘’\"'…—·,，。、；;：:！!？?（）()\[\]【】]+")
-
-
-def _normalize_quote(text: str) -> str:
-    return _QUOTE_STRIP_RE.sub("", text or "")
-
-
-def _quote_ok(quote: str | None, haystack: str) -> bool:
-    """quote 与内容有 ≥8 字连续重合即视为有效引用。"""
-    normalized = _normalize_quote(str(quote or ""))
-    if len(normalized) < _QUOTE_MIN_CHARS:
-        return False
-    for start in range(len(normalized) - _QUOTE_MIN_CHARS + 1):
-        if normalized[start:start + _QUOTE_MIN_CHARS] in haystack:
-            return True
-    return False
-
-
-def _require_quotes(verdicts: dict[str, dict], haystack: str,
-                    excerpts: dict[str, list[str]]) -> None:
-    """引用不到原文的高 relevance 评分压到 1（只有话题、无可核验依据）。
-
-    并入评分本身（不单开一道闸、不加淘汰原因）：judge 给了 ≥3 的内容支持
-    分但给不出可核对的原文，等同于没依据——降档后自然过不了保留阈值。
-    """
-    for key, verdict in verdicts.items():
-        relevance = verdict.get("relevance")
-        if not isinstance(relevance, int) or relevance < _JUDGE_SCORE_FLOORS["relevance"]:
-            continue
-        if any(_quote_ok(verdict.get("quote"), source)
-               for source in excerpts.get(key, (haystack,))):
-            continue
-        verdict["relevance"] = 1
-        verdict["reason"] = (verdict.get("reason") or "未引用可核对原文")[:40]
+    return (why in (_DROP_NO_VERDICT, _DROP_DIR_MISMATCH, _DROP_DIR_UNJUDGED, NO_SCENE_EVIDENCE,
+                    FILM_SINGLE_SCENE)
+            or why.startswith((_DROP_SCORE_BELOW, _DROP_SCORE_UNDETERMINED,
+                               _DROP_CONFIDENCE_BELOW)))
 
 
 def _make_stage_client(settings: Settings, llm, *, temperature: float,
@@ -200,22 +156,13 @@ def _directory_entries(tag_library, directories) -> list[dict]:
 
 def _evidence_for(candidate: MergedCandidate, verdict: dict | None,
                   scene_index: dict) -> list[Evidence]:
-    """候选 → 证据列表：judge 引用优先，回退生成侧场景，只保留真实场景。
-
-    judge 给了场景就只用它（那是"它凭什么判支持"的依据）；judge 没给场景
-    时才回退生成侧的场景并集——不把两边混在一起，避免证据卡里出现
-    与判定无关的场景。
-    """
-    verdict_scenes = [s for s in (verdict or {}).get("scenes") or []
-                      if s in scene_index
-                      and (candidate.scope != "scene" or s in candidate.scenes)]
-    source = verdict_scenes or [s for s in candidate.scenes if s in scene_index]
+    """优先取 Judge 的有效引用，缺少有效引用时使用生成侧场景。"""
+    verdict = verdict or {}
+    _, source = select_open_scene_evidence(
+        candidate.scope, scene_index.keys(), candidate.scenes,
+        verdict.get("scenes") or [], verdict.get("reason", ""))
     evidence: list[Evidence] = []
-    seen: set[str] = set()
-    for scene_id in source:
-        if scene_id in seen:
-            continue
-        seen.add(scene_id)
+    for scene_id in source[:_MAX_EVIDENCE]:
         scene = scene_index[scene_id]
         evidence.append(Evidence(
             scene_id=scene_id,
@@ -223,8 +170,6 @@ def _evidence_for(candidate: MergedCandidate, verdict: dict | None,
             end_ms=scene.time_range.end_ms,
             description=(scene.description or "")[:120],
         ))
-        if len(evidence) >= _MAX_EVIDENCE:
-            break
     return evidence
 
 
@@ -289,6 +234,7 @@ def _merged_audit_rows(merged) -> list[dict]:
 def _judge_merged_candidates(settings: Settings, spec: GenerationSpec, llm,
                              judge_client, contents, merged, modalities,
                              usage: dict, frame_count: int, started: float,
+                             frame_parts: list[dict],
                              *, trace: dict | None = None,
                              directory_entries: list[dict], directory_targets: dict,
                              runs: list[dict],
@@ -305,8 +251,7 @@ def _judge_merged_candidates(settings: Settings, spec: GenerationSpec, llm,
             build_judge_template)
         dir_scopes = {entry["dir_id"]: entry.get("scope") for entry in directory_entries}
         payload = [
-            {"tag": m.tag, "desc": m.desc, "dimension": m.dimension,
-             "scope": "excerpt" if m.candidate_id and m.scope == "scene" else m.scope,
+            {"tag": m.tag, "desc": m.desc, "scope": m.scope,
              "tag_kind": normalize_tag_kind(dir_scopes.get(m.dir_raw)),
              "reason": m.reason, "scenes": list(m.scenes),
              "dir_ids": directory_targets.get(m.candidate_id or m.tag, []),
@@ -316,7 +261,8 @@ def _judge_merged_candidates(settings: Settings, spec: GenerationSpec, llm,
         try:
             verdicts = judge_candidates(client, contents, payload,
                                         run_id=spec.run_id, usage=judge_usage,
-                                        include_dialogue="dialogue" in modalities and "script" in modalities,
+                                        modalities=modalities,
+                                        frame_parts=frame_parts,
                                         trace=trace, dirs=directory_entries,
                                         value_weights=settings.tag_value_weights)
         except Exception as exc:  # noqa: BLE001 —— 失败也要留审计现场
@@ -339,26 +285,11 @@ def _judge_merged_candidates(settings: Settings, spec: GenerationSpec, llm,
     return verdicts, judge_usage
 
 
-def _is_numeric_score(value) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
-
-
 def _filter_candidates(settings: Settings, contents, verdicts: dict[str, dict],
-                       modalities, merged) -> tuple[list, list[dict]]:
-    """小节 4：过滤 + 证据（judge 三维分与场景证据逐条把关，目录匹配已融合进 semantics）。"""
-    scene_index = {scene.scene_id: scene for scene in contents.content.scenes}
-    if settings.mtg_judge_enabled:
-        # 引用核对的底本必须与生成侧同口径：消融关掉台词后再拿全文去核，
-        # 会让“引用了模型没看过的台词”误判为有效。
-        scene_texts = {scene_id: _normalize_quote(render_scene(scene, modalities))
-                       for scene_id, scene in scene_index.items()}
-        excerpts = {
-            candidate.candidate_id: [scene_texts[s] for s in candidate.scenes
-                                     if s in scene_texts]
-            for candidate in merged if candidate.candidate_id and candidate.scope == "scene"
-        }
-        _require_quotes(verdicts, _normalize_quote(render_content(contents, modalities)),
-                        excerpts)
+                       merged, available_scene_ids: set[str]) -> tuple[list, list[dict]]:
+    """小节 4：逐条检查共享评分结论与生产场景门槛。"""
+    scene_index = {scene.scene_id: scene for scene in contents.content.scenes
+                   if scene.scene_id in available_scene_ids}
     accepted: list[tuple[MergedCandidate, dict | None, list[Evidence]]] = []
     dropped: list[dict] = []
     for candidate in merged:
@@ -368,22 +299,17 @@ def _filter_candidates(settings: Settings, contents, verdicts: dict[str, dict],
             if verdict is None:
                 dropped.append({**audit, "why": _DROP_NO_VERDICT})
                 continue
-            below = [f"{axis}={format_score(verdict.get(axis))}"
-                     f" < {floor}"
-                     for axis, floor in _JUDGE_SCORE_FLOORS.items()
-                     if not _is_numeric_score(verdict.get(axis))
-                     or verdict[axis] < floor]
-            if below:
-                dropped.append({**audit, "why": _DROP_SCORE_BELOW + "（" + "；".join(below) + "）"})
+            score_pass = verdict["score_pass"]
+            if score_pass is not True:
+                why = verdict["score_reason"]
+                if score_pass is not None:
+                    why = f"评分未过线（{why}）"
+                dropped.append({**audit, "why": f"judge {why}"})
                 continue
         evidence = _evidence_for(candidate, verdict, scene_index)
-        if not evidence:
-            dropped.append({**audit, "why": _DROP_NO_EVIDENCE})
-            continue
-        # 层级约束（只用于把关，不落库）：全片级必须有两个以上场景支撑，
-        # 单场支撑的"全片级"标签一律不进队列——它本质是场景级措辞被写大了
-        if candidate.scope == "film" and len(evidence) < 2:
-            dropped.append({**audit, "why": _DROP_SINGLE_SCENE})
+        issue = open_scene_evidence_issue(candidate.scope, len(evidence))
+        if issue:
+            dropped.append({**audit, "why": issue})
             continue
         accepted.append((candidate, verdict, evidence))
     return accepted, dropped
@@ -440,7 +366,7 @@ def _rank_by_value_and_similarity(alignment: dict[str, Alignment], row) -> tuple
         similarity = 1.0
     else:
         similarity = aligned.cosine if aligned.cosine is not None else 0.0
-    return (-(float(value) if _is_numeric_score(value) else 0.0), similarity)
+    return (-(value or 0.0), similarity)
 
 
 def _plan(alignment: dict[str, Alignment], settings: Settings,
@@ -665,7 +591,7 @@ def _build_report(settings: Settings, spec: GenerationSpec, llm, contents,
             "max_frames": settings.mtg_max_frames,
             "cluster_target": clustering["target"],
             "max_film_tags": limits.film_limit,
-            "judge_score_floors": dict(_JUDGE_SCORE_FLOORS),
+            "judge_score_floors": {**OPEN_SCORE_FLOORS, "any_value_direction": VALUE_DIRECTION_FLOOR},
             "value_weights": {kind: [round(w, 4) for w in triple]
                               for kind, triple in settings.tag_value_weights.items()},
             "max_final_tags": total_limit,
@@ -735,7 +661,7 @@ def run_open_generation(spec: GenerationSpec, session: Session, llm, embedder,
                         settings: Settings | None = None) -> list[ProducedTag]:
     """跑一次开放式生成，返回落库前的 ProducedTag 列表（不写库）。
 
-    `settings` 传 run 级副本（开放评测用：文本模态 + 重定向审计目录）；
+    `settings` 传 run 级副本（开放评测用：定格生产配置并重定向审计目录）；
     None 时回落进程级 `get_settings()`，生产执行器不传参，行为不变。
     """
     settings = settings or get_settings()
@@ -753,6 +679,8 @@ def run_open_generation(spec: GenerationSpec, session: Session, llm, embedder,
         extra_roots=settings.movie_asset_extra_roots,
     ) if "video" in modalities else {})
     spec.frames_by_scene = frames
+    if modalities == {"video"} and not frames:
+        raise ValueError("仅选择关键帧模态，但影片没有可用关键帧")
     frame_count = sum(len(v) for v in frames.values())
     usage = {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0}
 
@@ -778,14 +706,15 @@ def run_open_generation(spec: GenerationSpec, session: Session, llm, embedder,
 
     # ---- 3. judge ----
     judge_trace: dict = {}
+    frame_parts = film_frame_parts(contents, frames)
     verdicts, judge_usage = _judge_merged_candidates(
         settings, spec, llm, judge_client, contents, merged, modalities,
-        usage, frame_count, started, trace=judge_trace,
+        usage, frame_count, started, frame_parts, trace=judge_trace,
         directory_entries=directories, directory_targets=directory_targets, runs=runs)
 
     # ---- 4. 过滤 + 证据 + 目录匹配 ----
-    accepted, dropped = _filter_candidates(settings, contents, verdicts,
-                                           modalities, merged)
+    accepted, dropped = _filter_candidates(
+        settings, contents, verdicts, merged, scoring_scene_ids(contents, modalities, frame_parts))
 
     accepted, clustering, candidate_vectors = cluster_scene_candidates(
         accepted, embedder, scene_count=len(contents.content.scenes),

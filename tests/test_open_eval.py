@@ -22,9 +22,7 @@ _ReviewFailStub）替换 `svc._review_client`——make_review_client 的
    ≥ABORT_REVIEW_CONSECUTIVE 互相独立（ok=True 且 review_error 才计
    评审连败；produce 失败片不计评审连败）；
 5. 跨服务互斥两个方向（closed 活跃 → open RunBusyError，反之亦然）；
-6. modalities 校验：video 拒绝（v1 文本模态，关键帧为后续扩展）、
-   缺 script 拒绝（台词随 script 通道渲染，缺了评审材料为空）、
-   未知模态拒绝、空集拒绝；
+6. 起跑使用生产模态配置，配置含未知模态时拒绝；
 7. 无 gt 依赖：库标签与历史 gt 无交集也照常起跑（开放评测没有排序
    真值任务，θ/集合准确率口径已移除）；
 8. delete 路径守卫（`.`/嵌套段/越界按不存在，绝不 rmtree 输出根）；
@@ -177,23 +175,25 @@ _DISJOINT_TAGS = [
 
 # ---------------------------------------------------------------- 替身
 
-def _hit(tag_id: str, name: str = "命中标签") -> ProducedTag:
+def _hit(tag_id: str, name: str = "命中标签", reason: str | None = None) -> ProducedTag:
     """库内命中行（origin=catalog，tag_id 非空）——干跑产出的 canned 形。"""
     return ProducedTag(
         origin="catalog", tag_id=tag_id, tag_name=name, candidate_type=None,
         candidate_description=None, relevance_score=0.9, confidence=0.8,
         evidence=[Evidence(scene_id="scene_001", start_ms=0, end_ms=60000,
-                           description="开场证据")], level="film")
+                           description="开场证据")], level="film", generation_reason=reason)
 
 
-def _new_word(name: str, desc: str = "测试新词通用释义") -> ProducedTag:
+def _new_word(name: str, desc: str = "测试新词通用释义", *,
+              reason: str | None = None) -> ProducedTag:
     """新词行（origin=generated，tag_id=None）。"""
     return ProducedTag(
         origin="generated", tag_id=None, tag_name=name,
         candidate_type="val_fixed", candidate_description=desc,
         relevance_score=0.7, confidence=0.6,
         evidence=[Evidence(scene_id="scene_001", start_ms=0, end_ms=60000,
-                           description="开场证据")], level="film", dir_id="dir_eval")
+                           description="开场证据")], level="film", dir_id="dir_eval",
+        generation_reason=reason)
 
 
 class FakeOpenProducer:
@@ -216,8 +216,8 @@ class FakeOpenProducer:
     # 新词，tt0000002 = 一命中 + 一新词；其余影片（6 片数据集/兜底）各一
     # 命中 + 一新词——评审失败/评审熔断用例够用
     DEFAULT_CANNED = {
-        "tt0000001": [_hit("t1", "悬疑"), _hit("tX", "交集外词"),
-                      _new_word("新词甲")],
+        "tt0000001": [_hit("t1", "悬疑", reason="角色的说法彼此矛盾"), _hit("tX", "交集外词"),
+                      _new_word("新词甲", reason="开场冲突贯穿后续剧情")],
         "tt0000002": [_hit("t9", "爱情"), _new_word("新词乙")],
         "*": [_hit("t1"), _new_word("兜底新词")],
     }
@@ -267,6 +267,7 @@ class _ReviewOkStub:
 
     def __init__(self, total: int = 48, delay: float = 0.0) -> None:
         self.calls: list[str] = []
+        self.labels: list[dict] = []
         self._total = total
         self._delay = delay
 
@@ -275,12 +276,11 @@ class _ReviewOkStub:
             time.sleep(self._delay)
         self.calls.append(run_id)
         labels = json.loads(messages[-1]["content"].rsplit("## 待评估标签\n", 1)[1])
+        self.labels.extend(labels)
         reviews = [{"id": label["id"],
-                    "pass": True if label["desc"] else None,
-                    "reason": "场景检索有独立价值" if label["desc"] else "缺少释义，暂无法决定",
                     "relevance": {"score": 4, "reason": "场景有据"},
                     "semantics": {"score": 3, "reason": "名称清晰"},
-                    "value": {
+                    "value_scores": {
                         "presentation": {"score": 3, "reason": "有内容看点"},
                         "search": {"score": 3, "reason": "支持检索"},
                         "recommendation": {"score": 3, "reason": "推荐可用"},
@@ -419,20 +419,11 @@ def test_start_validation_order(open_setup):
     assert svc.active_run_id() is None
 
 
-def test_modalities_validation(open_setup):  # Review Focus 5
-    """modalities：video 拒绝（专属文案）/ 缺 script 拒绝 / 未知拒绝 / 空拒绝。"""
-    svc, _ = open_setup()
-    with pytest.raises(EvalValidationError, match="关键帧"):
-        svc.start("emotion", {"mode": "all"}, modalities=("video",))
-    with pytest.raises(EvalValidationError, match="关键帧"):
-        svc.start("emotion", {"mode": "all"}, modalities=("video", "script"))
-    with pytest.raises(EvalValidationError, match="script"):
-        svc.start("emotion", {"mode": "all"}, modalities=("dialogue",))
-    with pytest.raises(EvalValidationError, match="为空"):
-        svc.start("emotion", {"mode": "all"}, modalities=())
+def test_start_rejects_invalid_production_modalities(open_setup):
+    svc, _ = open_setup(settings_kwargs={"mtg_modalities": "script,foo"})
     with pytest.raises(EvalValidationError, match="未知模态"):
-        svc.start("emotion", {"mode": "all"}, modalities=("script", "foo"))
-    assert svc.active_run_id() is None  # 校验失败不占 busy 位
+        svc.start("emotion", {"mode": "all"})
+    assert svc.active_run_id() is None
 
 
 # ---------------------------------------------------------------- 干跑主流程
@@ -468,12 +459,18 @@ def test_run_completes_writes_all_artifacts(open_setup):
     assert report["judge"]["funnel"] is None
     assert report["judge"]["scores"]["relevance"]["n"] == 0
     assert report["calibre"]["review_same_model"] is True
+    assert report["calibre"]["review_config"]["pass_mode"] == "score"
     # 汇总：5 条产出（3+2），新词 2 条；替身评审全过线 → 通过率 1.0
     assert report["summary"]["total_tags"] == 5
     assert report["summary"]["new_words"] == 2
     assert report["summary"]["new_ratio"] == pytest.approx(2 / 5)
     assert report["summary"]["pass_rate"] == pytest.approx(1.0)
+    assert (report["summary"]["passed_tags"], report["summary"]["judged_tags"]) == (4, 4)
     assert report["summary"]["metrics"]["relevance"]["average"] == pytest.approx(4.0)
+    markdown = (d / "report.md").read_text(encoding="utf-8")
+    for explanation in ("程序按共享评分规则判定", "四项评分条件均达标", "无法判断",
+                        "场景有据", "名称清晰", "有内容看点", "支持检索", "推荐可用"):
+        assert explanation in markdown
 
     rows = _raw_rows(svc, run_id)
     assert len(rows) == 2 and all(r["ok"] for r in rows)
@@ -486,11 +483,11 @@ def test_run_completes_writes_all_artifacts(open_setup):
     # 产出二分：命中行 / 新词行（judge_reference 替身审计无判决 → None）
     assert len(row1["hits"]) == 2 and len(row1["new_words"]) == 1
     h1 = next(h for h in row1["hits"] if h["tag_id"] == "t1")
-    assert h1["desc"] == "评测夹具标签"
+    assert (h1["tag_name"], h1["desc"], h1["dir_id"]) == ("悬疑", "评测夹具标签", "dir_eval")
     assert h1["scene_ids"] == ["scene_001"]
     assert h1["judge_reference"] is None
     assert h1["review"]["pass"] is True
-    assert h1["review"]["reason"] == "场景检索有独立价值"
+    assert h1["review"]["reason"] == "四项评分条件均达标"
     assert h1["review"]["evidence_scene_ids"] == ["scene_001", "scene_002"]
     assert h1["review"]["relevance"] == {"score": 4, "reason": "场景有据"}
     hx = next(h for h in row1["hits"] if h["tag_id"] == "tX")
@@ -511,6 +508,10 @@ def test_run_completes_writes_all_artifacts(open_setup):
 
     # 评审按片发起：run_id 带 :tt 后缀（LLM 调用标签口径）
     assert len(stub.calls) == 2
+    reasons = {label["name"]: label["source_reason"] for label in stub.labels}
+    assert reasons["悬疑"] == "角色的说法彼此矛盾"
+    assert reasons["新词甲"] == "开场冲突贯穿后续剧情"
+    assert reasons["交集外词"] is None
     assert sorted(c.rsplit(":t", 1)[0] for c in stub.calls) == [
         f"{run_id}:tt0000001", f"{run_id}:tt0000002"]  # 批次范围后缀
 
@@ -521,7 +522,7 @@ def test_run_completes_writes_all_artifacts(open_setup):
     assert meta["llm_model"] == "mock-1" and meta["embedding_model"] == "mock"
     assert meta["movies"] == {"mode": "all", "ids": ["tt0000001", "tt0000002"]}
     assert "thetas" not in meta  # 闭环遗留口径已移除
-    assert meta["modalities"] == ["script", "dialogue"]
+    assert meta["modalities"] == sorted(svc.settings.mtg_modality_set)
     assert meta["concurrency"] == DEFAULT_CONCURRENCY
     assert (meta["status"], meta["done"], meta["total"],
             meta["failed"]) == ("succeeded", 2, 2, 0)
@@ -530,17 +531,17 @@ def test_run_completes_writes_all_artifacts(open_setup):
 
 def test_producer_receives_run_settings_copy_and_no_session(open_setup):
     """produce 收到 run 级 settings 副本（modalities / audit 目录生效）与 session=None。"""
-    svc, fake = open_setup()
+    svc, fake = open_setup(settings_kwargs={"mtg_modalities": "script"})
     svc._review_client = _ReviewOkStub()
     modalities_before = svc.settings.mtg_modalities
     report_dir_before = svc.settings.mtg_report_dir
-    run_id = svc.start("emotion", {"mode": "all"}, modalities=("script",),
-                       wait=True)
+    run_id = svc.start("emotion", {"mode": "all"}, wait=True)
     assert {c["asset_id"] for c in fake.calls} == {"tt0000001", "tt0000002"}
     call = next(c for c in fake.calls if c["asset_id"] == "tt0000001")
     assert call["session"] is None  # producer 不持会话（池饿死纪律）
     assert call["settings"] is not svc.settings  # run 级副本而非原对象
     assert call["settings"].mtg_modalities == "script"
+    assert _read_meta(svc, run_id)["modalities"] == ["script"]
     assert call["settings"].mtg_report_dir == str(
         Path(svc.settings.open_eval_output_root) / run_id / "audit")
     assert call["task_id"] == "tt0000001"  # 审计文件名 = task_id
@@ -782,6 +783,7 @@ def test_rereview_reuses_snapshot_without_produce(open_setup):
     d = _run_dir(svc, run_id)
     snapshot = json.loads((d / "produced" / "tt0000001.json").read_text(encoding="utf-8"))
     assert snapshot["labels"][0]["target_type"] == "content"
+    assert snapshot["labels"][0]["source_reason"] == "角色的说法彼此矛盾"
     calls_before = len(fake.calls)
     # 换评审替身为失败 → rereview 后评审失败但产出保留，produce 不重跑
     before = (d / "report.json").read_bytes()

@@ -8,10 +8,7 @@
 每次调用的原始响应都写进 `trace`（上层落审计 JSON）：整批归零时能分清
 到底是模型显式 null、漏字段，还是响应格式漂移。
 
-判决与候选的对齐是这里最容易出错的一环：真实调用里 judge 常把整行候选
-（`标签｜维度｜依据`）原样抄进 `tag` 字段。因此 `parse` 先按分隔符截断，
-本模块再做两级匹配：归一化精确匹配 → 唯一前缀匹配（防止近义标签错配）。
-一个候选只认一条判决，漏判的由上层淘汰。
+评分协议按请求 ID 对齐。旧形状的响应仍可用候选 ID 或标签名恢复匹配。
 
 judge 客户端与生成客户端分离：生成用 qwen3.7-plus，judge 用
 `settings.mtg_judge_model`（deepseek-v4.1-flash），temperature=0。
@@ -26,31 +23,26 @@ from tagplatform.capabilities.prompts.mtg import JUDGE_RETRY_HINT
 from tagplatform.services.generation.open.mtg.normalization import normalize_key
 from tagplatform.services.generation.open.mtg.parse import MTGParseError, parse_judge_items
 from tagplatform.services.generation.open.mtg.prompts import (
-    build_judge_messages, candidate_line, judge_dir_block, render_judge_messages,
+    build_open_scoring_messages, open_scoring_label, render_content,
 )
-from tagplatform.services.tags.value_scoring import aggregate_value_score, normalize_tag_kind
+from tagplatform.services.tags.open_scoring import (
+    OPEN_SCORING_BATCH_SIZE, decide_open_tag, semantics_without_definition,
+)
+from tagplatform.services.tags.value_scoring import aggregate_value_score
 from tagplatform.schemas import ContentJSON
 
 
 logger = logging.getLogger(__name__)
 
-_MAX_BATCH_SIZE = 20
-
-
-def build_judge_template(*, with_candidate_ids: bool = True) -> dict:
-    marks = "标签种类 {{标签种类}}｜目录 {{目录 ID}}"
-    if with_candidate_ids:
-        marks = "excerpt｜依据场景 {{来源场景 ID}}｜" + marks + "｜候选 ID {{候选 ID}}"
-    line = candidate_line(
-        "{{候选标签}}", "{{维度}}",
-        f"〔{marks}〕释义：{{{{生成侧通用释义}}}}；依据：{{{{生成侧的简短理由}}}}",
+def build_judge_template() -> dict:
+    label = open_scoring_label(
+        "{{标签 ID}}", name="{{标签名称}}", desc="{{通用释义}}",
+        level="scene", target_type="scene", dir_path="{{目录路径}}",
+        dir_description="{{目录定义}}", scene_ids=["{{来源场景 ID}}"],
+        source_reason="{{来源线索}}",
     )
-    dirs = [{"dir_id": "{{目录 ID}}", "path": "{{目录全路径}}",
-             "scope": "content", "description": "{{目录定义}}"}]
     return {
-        "messages": render_judge_messages(
-            "{{影片资料与按场景组织的内容文本}}", line, dir_block=judge_dir_block(dirs),
-            with_candidate_ids=with_candidate_ids, with_excerpts=with_candidate_ids),
+        "messages": build_open_scoring_messages("{{影片资料与按场景组织的内容文本}}", [label]),
         "retry_suffix": JUDGE_RETRY_HINT,
     }
 
@@ -94,7 +86,8 @@ def _map_items(items: list[dict], candidates: list[dict]) -> dict[str, dict]:
 def judge_candidates(
     client, content: ContentJSON, candidates: list[dict],
     *, run_id: str, retries: int = 1,
-    include_dialogue: bool = True,
+    modalities=("script", "dialogue"),
+    frame_parts: list[dict] | None = None,
     usage: dict | None = None,
     trace: dict | None = None,
     dirs: list[dict] | None = None,
@@ -109,14 +102,15 @@ def judge_candidates(
     """
     verdicts: dict[str, dict] = {}
     errors: list[JudgeError] = []
-    for start in range(0, len(candidates), _MAX_BATCH_SIZE):
-        batch = candidates[start:start + _MAX_BATCH_SIZE]
-        batch_run_id = (run_id if len(candidates) <= _MAX_BATCH_SIZE
-                        else f"{run_id}:batch-{start // _MAX_BATCH_SIZE + 1:03d}")
+    film_text = render_content(content, modalities=modalities)
+    for start in range(0, len(candidates), OPEN_SCORING_BATCH_SIZE):
+        batch = candidates[start:start + OPEN_SCORING_BATCH_SIZE]
+        batch_run_id = (run_id if len(candidates) <= OPEN_SCORING_BATCH_SIZE
+                        else f"{run_id}:batch-{start // OPEN_SCORING_BATCH_SIZE + 1:03d}")
         try:
             verdicts.update(_judge_batch(
-                client, content, batch, run_id=batch_run_id, retries=retries,
-                include_dialogue=include_dialogue, usage=usage, trace=trace,
+                client, film_text, batch, run_id=batch_run_id, retries=retries,
+                frame_parts=frame_parts, usage=usage, trace=trace,
                 dirs=dirs, value_weights=value_weights))
         except JudgeError as exc:
             errors.append(exc)
@@ -126,32 +120,36 @@ def judge_candidates(
     return verdicts
 
 
-def _candidate_tag_kind(candidate: dict, dir_index: dict[str, dict]) -> str:
-    raw = candidate.get("tag_kind")
-    if not raw and candidate.get("dir_ids"):
-        first_dir = dir_index.get(candidate["dir_ids"][0]) or {}
-        raw = first_dir.get("scope")
-    return normalize_tag_kind(raw)
+def _candidate_label(candidate: dict, index: int, dirs: dict[str, dict]) -> dict:
+    dir_id = next(iter(candidate.get("dir_ids") or []), None)
+    directory = dirs.get(dir_id, {})
+    level = candidate.get("scope")
+    return open_scoring_label(
+        candidate.get("candidate_id") or f"t{index}",
+        name=candidate["tag"], desc=candidate.get("desc"),
+        level="scene" if level == "excerpt" else level,
+        target_type=candidate.get("tag_kind") or directory.get("scope") or "content",
+        dir_path=directory.get("path"), dir_description=directory.get("description"),
+        scene_ids=candidate.get("scenes"), source_reason=candidate.get("reason"),
+    )
 
 
-def _judge_batch(client, content, candidates, *, run_id, retries, include_dialogue,
+def _judge_batch(client, film_text, candidates, *, run_id, retries, frame_parts,
                  usage, trace, dirs, value_weights) -> dict[str, dict]:
     pending = {row.get("candidate_id") or normalize_key(row["tag"]): row
                for row in candidates}
     trace_offset = len(trace.get("raw", [])) if trace is not None else 0
     verdicts: dict[str, dict] = {}
     dir_index = {entry["dir_id"]: entry for entry in (dirs or [])}
+    labels = {key: _candidate_label(candidate, index, dir_index)
+              for index, (key, candidate) in enumerate(pending.items())}
+    candidates_by_id = {label["id"]: pending[key] for key, label in labels.items()}
     last_error = ""
     last_raw = ""
     for attempt in range(retries + 1):
-        dir_ids = dict.fromkeys(dir_id for row in pending.values()
-                                for dir_id in row.get("dir_ids", [])
-                                if dir_id in dir_index)
-        request = build_judge_messages(
-            content, list(pending.values()), include_dialogue=include_dialogue,
-            dirs=[dir_index[dir_id] for dir_id in dir_ids])
-        if attempt:
-            request[0]["content"] += JUDGE_RETRY_HINT
+        request = build_open_scoring_messages(
+            film_text, [labels[key] for key in pending],
+            frame_parts=frame_parts, retry=attempt > 0)
         response = client.complete(request, f"{run_id}:judge{'' if attempt == 0 else attempt}")
         if usage is not None:
             accumulate_usage(usage, response.usage)
@@ -163,7 +161,7 @@ def _judge_batch(client, content, candidates, *, run_id, retries, include_dialog
         problems = []
         if response.ok:
             try:
-                items = parse_judge_items(raw_text)
+                items = parse_judge_items(raw_text, candidates_by_id=candidates_by_id)
             except MTGParseError as exc:
                 items = exc.items
                 problems.append(str(exc))
@@ -171,10 +169,15 @@ def _judge_batch(client, content, candidates, *, run_id, retries, include_dialog
                 if key not in pending:
                     continue
                 candidate = pending.pop(key)
-                tag_kind = _candidate_tag_kind(candidate, dir_index)
+                tag_kind = labels[key]["target_type"]
                 item["tag_kind"] = tag_kind
                 item["value"] = aggregate_value_score(
                     item["value_scores"], tag_kind, weights=value_weights)
+                if semantics_without_definition(item["semantics"], candidate.get("desc")):
+                    item["semantics"] = None
+                    item["semantics_reason"] = "缺少释义"
+                item["score_pass"], item["score_reason"] = decide_open_tag(
+                    item["relevance"], item["semantics"], item["value"], item["value_scores"])
                 verdicts[key] = item
         else:
             problems.append(f"judge 调用失败: {response.raw.get('error')}")

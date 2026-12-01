@@ -62,7 +62,7 @@ def _rows(count: int = 2) -> list[dict]:
     return (head + tail)[:count]
 
 
-def _v(r=4, s=3, v=3, evidence=("scene_001", "scene_002"), reason="台词有据", decision=True, overall="提供独立检索价值，建议保留"):
+def _v(r=4, s=3, v=3, evidence=("scene_001", "scene_002"), reason="台词有据"):
     if isinstance(v, dict):
         value_block = v
     else:
@@ -71,10 +71,9 @@ def _v(r=4, s=3, v=3, evidence=("scene_001", "scene_002"), reason="台词有据"
             "search": {"score": v, "reason": "搜索理由"},
             "recommendation": {"score": v, "reason": "推荐理由"},
         }
-    return {"pass": decision, "reason": overall,
-            "relevance": {"score": r, "reason": reason},
+    return {"relevance": {"score": r, "reason": reason},
             "semantics": {"score": s, "reason": "名称清晰"},
-            "value": value_block,
+            "value_scores": value_block,
             "evidence_scene_ids": list(evidence)}
 
 
@@ -108,7 +107,10 @@ class StubClient:
 
 
 def _targets(messages):
-    text = messages[1]["content"].rsplit("## 待评估标签\n", 1)[1]
+    material = messages[1]["content"]
+    if isinstance(material, list):
+        material = material[-1]["text"]
+    text = material.rsplit("## 待评估标签\n", 1)[1]
     return json.JSONDecoder().raw_decode(text)[0]
 
 
@@ -121,15 +123,23 @@ class MainLLM:
 
 def test_batch_message_has_full_labels_without_judge_reference():
     client = StubClient(default=_v())
-    review_movie_tags(client, _content(), _rows(), run_id="r1:m1")
+    rows = _rows()
+    rows[0]["source_reason"] = "广播准确说出他的行踪"
+    review_movie_tags(client, _content(), rows, run_id="r1:m1")
     assert len(client.calls) == 1
     assert [target["id"] for target in _targets(client.calls[0])] == ["t0", "t1"]
     assert _targets(client.calls[0])[1]["scene_ids"] == ["scene_001"]
+    assert [target["source_reason"] for target in _targets(client.calls[0])] == [
+        "广播准确说出他的行踪", None]
     assert "judge_reference" not in client.calls[0][1]["content"]
+    assert '"pass"' not in REVIEW_PROMPT
+    assert "每条标签独立评分" in REVIEW_PROMPT
+    example = json.loads(REVIEW_PROMPT.splitlines()[-1])["reviews"][0]
+    assert set(example) == {"id", "relevance", "semantics", "value_scores", "evidence_scene_ids", "confidence"}
 
 
 def test_normal_pass_and_fail():
-    client = StubClient(by_name={"逃离安排": _v(), "街道晨跑": _v(r=1, decision=False)})
+    client = StubClient(by_name={"逃离安排": _v(), "街道晨跑": _v(r=1)})
     rows = _rows()
     result = review_movie_tags(client, _content(), rows, run_id="r1:m1")
     assert result is rows
@@ -139,26 +149,19 @@ def test_normal_pass_and_fail():
     assert result[1]["relevance"]["score"] == 1
 
 
-@pytest.mark.parametrize(("verdict", "expected"), [
-    (_v(4, 4, 4, decision=False, overall="同组标签已完整表达该信息"), False),
-    (_v(2, 2, 1, decision=True), True),
-    (_v(4, 4, 4, decision=None, overall="无法确认用途"), None),
+@pytest.mark.parametrize(("verdict", "model_pass", "expected", "reason"), [
+    (_v(3, 3, 3), False, True, "四项评分条件均达标"),
+    (_v(4, 4, 2), True, False, "呈现、搜索、推荐均低于 3 分"),
+    (_v(2, 2, 1), True, False, "加权标签价值 1 < 2"),
+    (_v(None, 4, 4), True, None, "无法判断：内容相关性"),
 ])
-def test_model_decision_and_overall_reason_are_independent_of_scores(verdict, expected):
-    result = review_movie_tags(StubClient(default=verdict), _content(),
+def test_decision_comes_from_scores(verdict, model_pass, expected, reason):
+    row = {**verdict, "pass": model_pass, "reason": "旧协议总评"}
+    result = review_movie_tags(StubClient(default=row), _content(),
                                _rows(1), run_id="r1:m1")[0]
     assert result["pass"] is expected
-    assert result["reason"] == verdict["reason"]
+    assert reason in result["reason"]
     assert result["relevance"] == verdict["relevance"]
-
-
-@pytest.mark.parametrize("field", ["pass", "reason"])
-def test_missing_decision_or_overall_reason_is_not_inferred(field):
-    incomplete = _v()
-    incomplete.pop(field)
-    client = StubClient(by_name={"街道晨跑": incomplete}, default=_v())
-    rows = review_movie_tags(client, _content(), _rows(), run_id="r1:m1")
-    assert rows[1]["evaluated"] is False and rows[1]["pass"] is None
 
 
 def test_review_forwards_directory_and_aggregates_value_by_tag_kind():
@@ -186,6 +189,7 @@ def test_review_forwards_directory_and_aggregates_value_by_tag_kind():
     assert [item["target_type"] for item in sent] == ["content", "scene", "character"]
     # content: 0.30*4 + 0.40*2 + 0.30*0 = 2.0
     assert out[0]["value"]["score"] == 2.0
+    assert out[0]["pass"] is True
     assert out[0]["value"]["tag_kind"] == "content"
     assert out[0]["value"]["dimensions"]["presentation"] == {"score": 4, "reason": "看点鲜明"}
     # scene: 0.50*4 + 0.40*2 + 0.10*0 = 2.8
@@ -203,7 +207,7 @@ def test_review_rejects_legacy_scalar_value_and_retries():
         calls["n"] += 1
         targets = _targets(messages)
         if calls["n"] == 1:
-            bad = {**_v(), "value": {"score": 3, "reason": "旧标量格式"}}
+            bad = {**_v(), "value_scores": {"score": 3, "reason": "旧标量格式"}}
             return json.dumps({"reviews": [{"id": targets[0]["id"], **bad}]})
         return json.dumps({"reviews": [{"id": targets[0]["id"], **_v()}]})
 
@@ -224,25 +228,57 @@ def test_missing_desc_keeps_low_semantics_defect_but_nulls_high_score():
     assert out[1]["semantics"] == {"score": None, "reason": "缺少释义"}
 
 
-def test_film_high_relevance_requires_two_valid_distinct_scenes():
+def test_review_preserves_score_when_film_evidence_gate_fails():
     client = StubClient(default=_v(evidence=["scene_001", "scene_001", "invented"]))
     result = review_movie_tags(client, _content(), _rows(1), run_id="r1:m1")[0]
-    assert result["evaluated"] is True and result["pass"] is True
-    assert result["relevance"]["score"] is None
+    assert result["evaluated"] is True and result["pass"] is False
+    assert result["reason"] == "全片级但只有单场支撑"
+    assert result["relevance"]["score"] == 4
     assert result["evidence_scene_ids"] == ["scene_001"]
+
+
+def test_review_falls_back_to_valid_source_scenes_without_model_citations():
+    row = {**_rows()[0], "scene_ids": ["scene_001", "scene_002"]}
+    client = StubClient(default=_v(evidence=["invented"]))
+    result = review_movie_tags(client, _content(), [row], run_id="r1:m1")[0]
+    assert result["pass"] is True
+    assert result["evidence_scene_ids"] == []
+
+
+def test_video_only_evidence_counts_only_scenes_with_sent_frames():
+    from tagplatform.services.generation.open.mtg.prompts import keyframe_parts
+
+    row = {**_rows()[0], "scene_ids": ["scene_001", "scene_002"]}
+    client = StubClient(default=_v())
+    result = review_movie_tags(
+        client, _content(), [row], run_id="r1:m1", modalities=("video",),
+        frame_parts=keyframe_parts("scene_001", 1, 1, "data:image/png;base64,AA=="),
+    )[0]
+    assert result["evidence_scene_ids"] == ["scene_001"]
+    assert result["pass"] is False
+    assert result["reason"] == "全片级但只有单场支撑"
+
+
+def test_review_batches_at_most_twenty_labels_and_keeps_full_film():
+    client = StubClient(default=_v())
+    review_movie_tags(client, _content(), _rows(23), run_id="r1:m1")
+    assert [len(_targets(messages)) for messages in client.calls] == [20, 3]
+    for messages in client.calls:
+        assert "陈晓在小镇街道晨跑" in messages[1]["content"]
+        assert "陈晓从摄影棚出口逃离" in messages[1]["content"]
 
 
 def test_scene_evidence_must_be_in_target_scene_ids():
     client = StubClient(default=_v(evidence=["scene_002"]))
     result = review_movie_tags(client, _content(), [_rows()[1]], run_id="r1:m1")[0]
     assert result["pass"] is True
-    assert result["relevance"]["score"] is None
+    assert result["relevance"]["score"] == 4
     assert result["evidence_scene_ids"] == []
 
 
 def test_rationale_supplies_full_valid_scene_ids_when_structured_field_is_incomplete():
     client = StubClient(default=_v(
-        evidence=["scene_001"], reason="在scene_001确认起因", overall="scene_002体现结果，建议保留"))
+        evidence=["scene_001"], reason="在 scene_001 确认起因，scene_002 体现结果"))
     result = review_movie_tags(client, _content(), _rows(1), run_id="r1:m1")[0]
     assert result["evidence_scene_ids"] == ["scene_001", "scene_002"]
     assert result["relevance"]["score"] == 4
@@ -250,12 +286,20 @@ def test_rationale_supplies_full_valid_scene_ids_when_structured_field_is_incomp
 
 def test_rationale_cannot_supply_wrong_scene_or_a_partial_id():
     client = StubClient(default=_v(
-        evidence=[], reason="scene_002 和 scene_001_extra", overall="引用了另一场"))
+        evidence=[], reason="scene_002 和 scene_001_extra"))
     result = review_movie_tags(client, _content(), [_rows()[1]], run_id="r1:m1")[0]
     assert result["evidence_scene_ids"] == []
-    assert result["relevance"]["score"] is None
+    assert result["relevance"]["score"] == 4
     assert "scene_001_extra" in result["relevance"]["reason"]
     assert result["pass"] is True
+
+
+def test_missing_source_material_makes_scene_tag_undetermined():
+    row = {**_rows()[1], "scene_ids": ["不存在的场景"]}
+    result = review_movie_tags(StubClient(default=_v()), _content(), [row], run_id="r1:m1")[0]
+    assert result["evaluated"] is True
+    assert result["pass"] is None
+    assert result["relevance"] == {"score": None, "reason": "缺少指定来源场景的影片材料"}
 
 
 def test_honors_modalities():
@@ -266,10 +310,10 @@ def test_honors_modalities():
     assert "台词：" not in client.calls[0][1]["content"]
 
 
-def test_empty_material_raises():
+def test_video_without_frames_raises():
     with pytest.raises(ReviewRequestError, match="评审材料为空"):
         review_movie_tags(StubClient(default=_v()), _content(), _rows(),
-                          run_id="r1:m1", modalities=("dialogue",))
+                          run_id="r1:m1", modalities=("video",))
 
 
 # ---- 漏判 / 失败语义 ----
@@ -286,7 +330,7 @@ def test_partial_miss_marks_none():
 def test_explicit_null_is_not_missed():
     result = review_movie_tags(StubClient(default=_v(s=None)), _content(),
                                _rows(1), run_id="r1:m1")
-    assert result[0]["pass"] is True and result[0]["evaluated"] is True
+    assert result[0]["pass"] is None and result[0]["evaluated"] is True
     assert result[0]["semantics"]["score"] is None
 
 
@@ -295,13 +339,14 @@ def test_all_missed_raises():
         review_movie_tags(StubClient(default=None), _content(), _rows(), run_id="r1:m1")
 
 
-def test_truncated_batch_splits_with_full_context_and_keeps_partial_results():
+def test_truncated_batch_splits_with_only_target_labels_and_keeps_partial_results():
     def handler(attempt, messages):
         targets = _targets(messages)
         if len(targets) == 2:
             return LLMResponse("", {}, {"choices": [{"finish_reason": "length"}]}, True)
-        assert "该片其他标签（上下文）" in messages[1]["content"]
-        assert all(label["name"] in messages[1]["content"] for label in _rows())
+        assert "该片其他标签（上下文）" not in messages[1]["content"]
+        assert all(json.dumps(label["name"], ensure_ascii=False) not in messages[1]["content"]
+                   for label in _rows() if label["id"] != targets[0]["id"])
         target = targets[0]
         if target["id"] == "t1":
             raise RuntimeError("分批调用失败")
@@ -371,6 +416,7 @@ def test_partial_verdicts_resend_only_the_missing_labels():
         if len(targets) > 1:
             return json.dumps({"reviews": [{"id": "t0", **_v()}, {"id": "t1", "pass": True}]})
         assert [t["id"] for t in targets] == ["t1"]
+        assert "逃离安排" not in messages[1]["content"]
         return json.dumps({"reviews": [{"id": "t1", **_v()}]})
 
     client = StubClient(handler=handler)

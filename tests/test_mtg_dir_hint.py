@@ -44,6 +44,14 @@ def _result(items):
     return LLMResponse(content=json.dumps(items, ensure_ascii=False), usage={}, raw={}, ok=True)
 
 
+def _scored_labels(messages, run_id):
+    text = messages[1]["content"].rsplit("## 待评估标签\n", 1)[1]
+    labels, _ = json.JSONDecoder().raw_decode(text)
+    names = {label["id"]: label["name"] for label in labels}
+    response = json.loads(MOCK_LLM.complete(messages, run_id).content)
+    return response, names
+
+
 class _GenLLM:
     def __init__(self, items):
         self.items = items
@@ -66,7 +74,8 @@ class _GenerationScript:
 
 
 def _items(names, *, scenes=()):
-    return [{"tag": name, "scenes": list(scenes), "reason": "生成理由"} for name in names]
+    return [{"tag": name, "desc": f"{name}的通用释义",
+             "scenes": list(scenes), "reason": "生成理由"} for name in names]
 
 
 @pytest.fixture
@@ -132,11 +141,11 @@ def test_filter_rejects_out_of_directory_via_semantics_even_when_label_exists(
     """目标目录匹配度已融合进 semantics：不符目标目录的标签按低 semantics 淘汰。"""
     class Judge:
         def complete(self, messages, run_id):
-            rows = json.loads(MOCK_LLM.complete(messages, run_id).content)
-            for row in rows:
-                if row["tag"] == "复仇":
+            response, names = _scored_labels(messages, run_id)
+            for row in response["reviews"]:
+                if names[row["id"]] == "复仇":
                     row["semantics"] = 1
-            return _result(rows)
+            return _result(response)
 
     spec = _spec(content_fixture, "mismatch", GenerationPolicy(dir_ids=["dir_theme"]))
     llm = _GenerationScript(lambda key, messages: _items(("复仇", "名字合格")))
@@ -146,7 +155,7 @@ def test_filter_rejects_out_of_directory_via_semantics_even_when_label_exists(
     assert report["clustering"]["input"] == 1
     assert [row["tag"] for row in report["library"]["align"]] == ["名字合格"]
     assert [(row["tag"], row["why"]) for row in report["dropped"]] == [
-        ("复仇", "judge 评分未过线（semantics=1 < 3）")]
+        ("复仇", "judge 评分未过线（语义准确性 1 < 3）")]
     assert report["accepted"][0]["dir_source"] == "request"
 
 
@@ -183,13 +192,13 @@ def test_second_stage_uses_value_then_minimum_similarity(
 
     class Judge:
         def complete(self, messages, run_id):
-            rows = json.loads(MOCK_LLM.complete(messages, run_id).content)
-            for row in rows:
-                score = 2 if row["tag"] == names[2] else 4
+            response, names_by_id = _scored_labels(messages, run_id)
+            for row in response["reviews"]:
+                score = 3 if names_by_id[row["id"]] == names[2] else 4
                 row["value_scores"] = {
                     "presentation": score, "search": score, "recommendation": score,
                 }
-            return _result(rows)
+            return _result(response)
 
     monkeypatch.setattr(pipeline, "align_candidates", lambda library, embedder, names, **kwargs: {
         name: Alignment(BAND_NEW, "测试相似度", cosine=cosines[name]) for name in names})

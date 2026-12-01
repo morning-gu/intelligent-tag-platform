@@ -2,8 +2,7 @@
 // busy 探测走闭环 listRuns——镜像 ClosedEval.test.tsx 的 mock 结构，mock 到
 // 模块边界即隔离网络），覆盖：挂载双拉与历史行渲染（状态 Tag 文案、五指标
 // 列、null 一律「暂无」——None≠0 纪律）、datasets 拉取与选项交集数提示、
-// 起跑载荷组装（modalities 默认 script+dialogue、并发默认 4、custom 选片
-// ids、缺 script 客户端拒绝）、video 勾选禁用+tooltip（v1 文本模态）、
+// 起跑载荷组装（并发默认 4、custom 选片 ids，影片模态由生产配置统一提供）、
 // closed 活跃 → 起跑禁用并注明占用 run（跨服务互斥的前端半边）、open 活跃
 // 挂载发现接管轮询、2s 轮询推进 running→succeeded 与 running→failed（终态
 // 停表收卡片+起跑恢复；failed 是 worker 收敛异常兜底终态，closed 第 11 轮
@@ -21,6 +20,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import OpenEval from './OpenEval'
 import { ApiError } from '../../api/client'
+import { fetchTagDirectoryOptions } from '../../api/directoryOptions'
 import { listRuns, type DatasetInfo, type MovieRef, type RunSummary } from '../../api/eval'
 import {
   cancelOpenRun,
@@ -61,6 +61,8 @@ vi.mock('../../api/eval', async (importOriginal) => {
     listRuns: vi.fn(),
   }
 })
+
+vi.mock('../../api/directoryOptions', () => ({ fetchTagDirectoryOptions: vi.fn() }))
 
 const mockedListOpenDatasets = vi.mocked(listOpenDatasets)
 const mockedListOpenMovies = vi.mocked(listOpenMovies)
@@ -433,53 +435,40 @@ describe('OpenEval 开放评测页', () => {
     expect(screen.getByTitle('genome-tags-83（交集 61）')).toBeInTheDocument()
   })
 
-  it('video checkbox 禁用（v1 文本模态）+ tooltip 说明；script/dialogue 默认勾选', async () => {
-    mockIdleApis()
-    render(<OpenEval />)
-
-    const video = screen.getByRole('checkbox', { name: 'video' })
-    expect(video).toBeDisabled()
-    expect(video).not.toBeChecked()
-    expect(screen.getByRole('checkbox', { name: 'script' })).toBeChecked()
-    expect(screen.getByRole('checkbox', { name: 'script' })).not.toBeDisabled()
-    expect(screen.getByRole('checkbox', { name: 'dialogue' })).toBeChecked()
-    expect(screen.getByRole('checkbox', { name: 'dialogue' })).not.toBeDisabled()
-
-    // 悬停出 tooltip（disabled 控件外层包 span 承接 hover）
-    fireEvent.mouseEnter(video.closest('label')!.parentElement!)
-    expect(await screen.findByText('关键帧接入为后续扩展（v1 文本模态）')).toBeInTheDocument()
-  })
-
-  it('起跑：modalities（script+dialogue）进载荷，并发默认 4，无 thetas 键', async () => {
+  it('起跑沿用生产任务的模态设置，表单和请求均无模态选项', async () => {
     mockIdleApis()
     mockedStartOpenRun.mockResolvedValue({ run_id: 'run-20261121-120000-xy90' })
     render(<OpenEval />)
     await screen.findByText('2026-11-20 10:00:00')
+    expect(screen.queryByText('影片模态')).not.toBeInTheDocument()
+    expect(screen.queryByRole('checkbox', { name: /^(script|dialogue|video)$/ })).not.toBeInTheDocument()
 
     await selectDataset('genome-scores（交集 83）')
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
 
     await waitFor(() => expect(mockedStartOpenRun).toHaveBeenCalledTimes(1))
-    // 严格深比较：载荷不含 thetas 键（闭环遗留口径已移除）
     expect(mockedStartOpenRun).toHaveBeenCalledWith({
       dataset: 'genome-scores',
       movies: { mode: 'preset30' },
-      modalities: ['script', 'dialogue'],
       concurrency: 4,
     })
   })
 
-  it('模态校验：取消勾选 script → 客户端拒绝起跑（缺 script 评审材料为空）', async () => {
+  it('起跑只显示并提交适用于开放生成的生产策略选项', async () => {
     mockIdleApis()
+    vi.mocked(fetchTagDirectoryOptions).mockResolvedValue([{ value: 'dir_theme', label: '内容 / 主题' }])
+    mockedStartOpenRun.mockResolvedValue({ run_id: 'run-20261121-120000-xy90' })
     render(<OpenEval />)
-    await screen.findByText('2026-11-20 10:00:00')
-
+    expect(screen.queryByRole('checkbox', { name: '允许生成新词' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('spinbutton', { name: '每目录最大新词数' })).not.toBeInTheDocument()
     await selectDataset('genome-scores（交集 83）')
-    fireEvent.click(screen.getByRole('checkbox', { name: 'script' }))
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: '标签目录' }))
+    fireEvent.click(await screen.findByTitle('内容 / 主题'))
+    fireEvent.change(screen.getByRole('spinbutton', { name: '最大标签数' }), { target: { value: '8' } })
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
-
-    expect(await screen.findByText(/模态必须包含 script/)).toBeInTheDocument()
-    expect(mockedStartOpenRun).not.toHaveBeenCalled()
+    await waitFor(() => expect(mockedStartOpenRun).toHaveBeenCalledWith(expect.objectContaining({
+      policy: { max_tags: 8, dir_ids: ['dir_theme'] },
+    })))
   })
 
   it('自定义影片集：listOpenMovies 拉清单，选中 tt 进载荷 ids', async () => {
@@ -503,7 +492,6 @@ describe('OpenEval 开放评测页', () => {
     expect(mockedStartOpenRun).toHaveBeenCalledWith({
       dataset: 'genome-scores',
       movies: { mode: 'custom', ids: ['tt0000001', 'tt0000002'] },
-      modalities: ['script', 'dialogue'],
       concurrency: 4,
     })
   })

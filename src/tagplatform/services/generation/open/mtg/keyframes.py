@@ -57,6 +57,8 @@ def movie_id_of(content: ContentJSON) -> str | None:
     的 `ttXXXX_story_` 前缀反推；两者都没有则返回 None（纯文本生成）。
     """
     asset_id = content.asset.asset_id or ""
+    if re.fullmatch(r"tt\d+", asset_id):
+        return asset_id
     if asset_id.startswith("movie_"):
         return asset_id[len("movie_"):]
     for scene in content.content.scenes:
@@ -128,13 +130,13 @@ def plan_scene_frames(content: ContentJSON, dataset_root: str,
     ② MovieNet 数据集按 story 段现取（上传视频那条路一直走的就是它）。
     两处都没有就退化为纯文本 prompt。
     """
-    movie_id = movie_id_of(content)
-    if not movie_id:
-        return {}
     roots = _local_roots(movie_asset_root, extra_roots)
-    annotation = _load_annotation(dataset_root, movie_id)
+    movie_id = movie_id_of(content)
+    if not movie_id and not roots:
+        return {}
+    annotation = _load_annotation(dataset_root, movie_id) if movie_id else None
     story = (annotation or {}).get("story") or []
-    frames_dir = Path(dataset_root) / "frames" / "frames" / movie_id
+    frames_dir = Path(dataset_root) / "frames" / "frames" / (movie_id or "")
     asset_id = content.asset.asset_id
 
     plans: list[SceneFrames] = []

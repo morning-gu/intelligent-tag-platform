@@ -1,22 +1,24 @@
-"""开放评测的整片盲评、证据核验与通过判定。"""
+"""开放评测的逐标签评分、引用场景整理与通过判定。"""
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Mapping
 from contextlib import nullcontext
 
-from tagplatform.capabilities.prompts.open_review import (
-    REVIEW_PROMPT, REVIEW_PROMPT_VERSION, REVIEW_RETRY_HINT,
-)
+from tagplatform.capabilities.prompts.open_review import REVIEW_PROMPT_VERSION
 from tagplatform.schemas import ContentJSON
-from tagplatform.services.generation.open.mtg.prompts import render_content
+from tagplatform.services.generation.open.mtg.prompts import (
+    build_open_scoring_messages, open_scoring_label, render_content, scoring_scene_ids,
+)
+from tagplatform.services.tags.open_scoring import (
+    OPEN_SCORING_BATCH_SIZE, decide_open_tag, open_scene_evidence_issue, select_open_scene_evidence,
+    semantics_without_definition,
+)
 from tagplatform.services.tags.value_scoring import (
     VALUE_DIRECTIONS,
     VALUE_DIRECTION_ALIASES,
     VALUE_DIRECTION_LABELS,
     aggregate_value_score,
-    normalize_tag_kind,
     weights_dict_for_kind,
 )
 from tagplatform.settings import Settings
@@ -74,56 +76,49 @@ def review_calibre(settings: Settings, llm, client=None) -> dict:
         "reasoning_effort": (getattr(client, "extra_body", None) or {}).get("reasoning_effort"),
         "max_tokens": getattr(client, "max_tokens", None),
         "max_concurrent_requests": settings.open_eval_review_concurrency,
-        "pass_mode": "model",
-        "batch_mode": "movie",
+        "pass_mode": "score",
+        "batch_mode": "movie_batches",
+        "batch_size": OPEN_SCORING_BATCH_SIZE,
     }
 
 
 def review_movie_tags(
     client, content: ContentJSON, tag_rows: list[dict], *,
     run_id: str, modalities=("script", "dialogue"),
+    frame_parts: list[dict] | None = None,
     request_slot=None, trace: dict | None = None,
     value_weights: Mapping[str, tuple[float, float, float]] | None = None,
 ) -> list[dict]:
-    """整片评审，结构错误或截断时拆批，保留同片其余标签作上下文。
+    """分批评审整片产出，每批带全片材料。
 
     整批格式失败可重试一次。拆分后的子批先各试一次，单条补试排在所有
-    子批之后。最多 2 * 标签数 + 2 次调用，传输失败直接记录。
+    子批之后。最多 2 *（标签数 + 初始批数）次调用，传输失败直接记录。
     标签价值由模型分别对内容呈现/内容搜索/内容推荐打分，再按 target_type
     对应的权重聚合为保留两位小数的 value.score，同时保留三方向明细分。
     """
     if not tag_rows:
         return []
     haystack = render_content(content, modalities=modalities)
-    if not haystack.strip():
-        raise ReviewRequestError("评审材料为空（modalities 未含 script）")
-    scenes = {scene.scene_id for scene in content.content.scenes}
-    labels = [{
-        "id": f"t{index}",
-        "name": row.get("name"),
-        "desc": row.get("desc"),
-        "level": row.get("level"),
-        "target_type": normalize_tag_kind(
-            row.get("target_type")
-            or ("scene" if row.get("level") == "scene" else "content")
-        ),
-        "dir_path": row.get("dir_path") or row.get("dir_name"),
-        "dir_description": row.get("dir_description"),
-        "scene_ids": row.get("scene_ids") or [],
-    } for index, row in enumerate(tag_rows)]
+    if not haystack.strip() and not frame_parts:
+        raise ReviewRequestError("评审材料为空，所选模态无可用影片材料")
+    scenes = scoring_scene_ids(content, modalities, frame_parts)
+    labels = [open_scoring_label(
+        f"t{index}", name=row.get("name"), desc=row.get("desc"),
+        level=row.get("level"), target_type=row.get("target_type"),
+        dir_path=row.get("dir_path") or row.get("dir_name"),
+        dir_description=row.get("dir_description"), scene_ids=row.get("scene_ids"),
+        source_reason=row.get("source_reason"),
+    ) for index, row in enumerate(tag_rows)]
     results: dict[int, dict] = {}
     errors: dict[int, str] = {}
-    budget = 2 * len(labels) + 2
+    initial_batches = [labels[start:start + OPEN_SCORING_BATCH_SIZE]
+                       for start in range(0, len(labels), OPEN_SCORING_BATCH_SIZE)]
+    budget = 2 * (len(labels) + len(initial_batches))
     single_retries: list[dict] = []
     budget_error = "评审调用预算耗尽，未发出恢复请求"
 
-    def batch(targets, *, attempt=0):
+    def batch(targets, *, attempt=0, initial=False):
         nonlocal budget
-        context = ""
-        if len(targets) < len(labels):
-            other_labels = [label for label in labels if label not in targets]
-            context = "\n\n## 该片其他标签（上下文）\n" + json.dumps(other_labels, ensure_ascii=False)
-        user = haystack + context + "\n\n## 待评估标签\n" + json.dumps(targets, ensure_ascii=False)
         target_ids = {int(label["id"][1:]) for label in targets}
         batch_id = f"{run_id}:{targets[0]['id']}-{targets[-1]['id']}"
         if budget <= 0:
@@ -133,9 +128,9 @@ def review_movie_tags(
 
         budget -= 1
         # 恢复批次也带格式提醒，避免重复整批请求只为追加同一句话。
-        messages = [{"role": "system", "content": REVIEW_PROMPT},
-                    {"role": "user", "content": user + (
-                        REVIEW_RETRY_HINT if attempt or targets is not labels else "")}]
+        messages = build_open_scoring_messages(
+            haystack, targets, frame_parts=frame_parts,
+            retry=attempt > 0 or not initial)
         record = {"batch": batch_id, "attempt": attempt,
                   "targets": [label["id"] for label in targets], "raw": ""}
         if trace is not None:
@@ -176,8 +171,8 @@ def review_movie_tags(
         record.update(error=error, missing=[label["id"] for label in missing])
         results.update(accepted)
         if recovery:
-            if not accepted and targets is labels and attempt == 0 and retry_format:
-                batch(targets, attempt=1)
+            if not accepted and initial and attempt == 0 and retry_format:
+                batch(targets, attempt=1, initial=True)
                 return
             if accepted:
                 batch(missing)
@@ -192,7 +187,8 @@ def review_movie_tags(
         for label in missing:
             errors[int(label["id"][1:])] = error
 
-    batch(labels)
+    for targets in initial_batches:
+        batch(targets, initial=True)
     for label in single_retries:
         batch([label], attempt=1)
     if trace is not None and errors:
@@ -205,55 +201,41 @@ def review_movie_tags(
             row.update({"pass": None, "reason": error, "evidence_scene_ids": [], "evaluated": False})
         else:
             label = labels[index]
-            allowed = scenes
-            if label["level"] == "scene":
-                allowed = scenes.intersection(label["scene_ids"])
-            cited = allowed.intersection(verdict["evidence_scene_ids"])
             relevance = verdict["relevance"]
-            minimum = {"scene": 1, "film": 2}.get(label["level"], 1)
-            if relevance["score"] in (3, 4) and len(cited) < minimum:
-                # Some responses cite the actual scene only in the written rationale.
-                rationale = f"{relevance['reason']}\n{verdict['reason']}"
-                cited.update(_scene_mentions(rationale, allowed))
-                if len(cited) < minimum:
-                    reason = "有效引用场景不足，无法核验所给相关性高分"
-                    if relevance["reason"]:
-                        reason += "。模型理由：" + relevance["reason"]
-                    verdict["relevance"] = {"score": None, "reason": reason}
-            verdict["evidence_scene_ids"] = sorted(cited)
-            if not (label["desc"] or "").strip() and verdict["semantics"]["score"] not in (0, 1):
-                verdict["semantics"] = {"score": None, "reason": "缺少释义"}
-            raw_value = verdict["value"]
-            tag_kind = label["target_type"]
-            dims = raw_value["dimensions"]
-            agg_score = aggregate_value_score(
-                {d: dims[d]["score"] for d in VALUE_DIRECTIONS},
-                tag_kind, weights=value_weights,
+            cited, evidence = select_open_scene_evidence(
+                label["level"], scenes, label["scene_ids"], verdict["evidence_scene_ids"],
+                relevance["reason"],
             )
-            reason_text = raw_value.get("reason") or _summarize_value_reasons(dims)
+            if label["level"] == "scene" and not evidence and relevance["score"] is not None:
+                relevance = verdict["relevance"] = {
+                    "score": None, "reason": "缺少指定来源场景的影片材料"}
+            verdict["evidence_scene_ids"] = sorted(cited)
+            if semantics_without_definition(verdict["semantics"]["score"], label["desc"]):
+                verdict["semantics"] = {"score": None, "reason": "缺少释义"}
+            tag_kind = label["target_type"]
+            dims = verdict["value"]
+            value_scores = {direction: dims[direction]["score"] for direction in VALUE_DIRECTIONS}
+            agg_score = aggregate_value_score(value_scores, tag_kind, weights=value_weights)
             verdict["value"] = {
                 "score": agg_score,
-                "reason": reason_text,
+                "reason": _summarize_value_reasons(dims),
                 "tag_kind": tag_kind,
                 "weights": weights_dict_for_kind(tag_kind, value_weights),
                 "dimensions": dims,
             }
+            verdict["pass"], verdict["reason"] = decide_open_tag(
+                relevance["score"], verdict["semantics"]["score"], agg_score, value_scores)
+            issue = open_scene_evidence_issue(label["level"], len(evidence))
+            if verdict["pass"] is True and issue:
+                verdict["pass"], verdict["reason"] = False, issue
             row.update(verdict, evaluated=True)
     if not results:
         raise ReviewRequestError("；".join(dict.fromkeys(errors.values())))
     return tag_rows
 
 
-def _scene_mentions(text: str, scene_ids: set[str]) -> set[str]:
-    """Find complete, known scene IDs in a rationale without matching substrings."""
-    if not scene_ids:
-        return set()
-    ids = "|".join(re.escape(scene_id) for scene_id in sorted(scene_ids, key=len, reverse=True))
-    return set(re.findall(rf"(?<![A-Za-z0-9_-])(?:{ids})(?![A-Za-z0-9_-])", text))
-
-
 def _parse_reviews(raw: str, total: int) -> dict[int, dict]:
-    """按影片全局行序号解析三维分数、总评和引用场景。
+    """按影片全局行序号解析三维分数、理由和引用场景。
 
     畸形家族容错：首尾整圈 ``` 围栏剥除（tag_quality 同款）、直读失败按
     首尾大括号抠对象（verify._loads 同款）、reviews 为按 id 索引的单
@@ -304,16 +286,9 @@ def _parse_reviews(raw: str, total: int) -> dict[int, dict]:
         if value_payload is _MISSING:
             continue
         dimensions["value"] = value_payload
-        decision = item.get("pass")
-        reason = item.get("reason")
-        if ("pass" not in item or (decision is not None and not isinstance(decision, bool))
-                or not isinstance(reason, str) or not reason.strip()):
-            continue
         evidence = item.get("evidence_scene_ids")
         results[index] = {
             **dimensions,
-            "pass": decision,
-            "reason": reason.strip(),
             "evidence_scene_ids": ([scene_id for scene_id in evidence if isinstance(scene_id, str)]
                                    if isinstance(evidence, list) else []),
         }
@@ -352,12 +327,12 @@ def _clean_dimension(value) -> tuple:
 def _clean_value_block(item: dict):
     """解析 value 三方向（presentation / search / recommendation）评分对象。
 
-    接受 `item["value"]` 内含三方向对象（或 `item["value_scores"]` 兜底），
-    也容忍中文方向键名；任一方向缺失或分值非法返回 `_MISSING`（按漏判触发重试）。
+    读取 `value_scores`，也接受 `value` 或中文方向键名。任一方向缺失或
+    分值非法（含 null）返回 `_MISSING`，按漏判触发重试。
     """
-    raw = item.get("value")
+    raw = item.get("value_scores")
     if not isinstance(raw, dict):
-        raw = item.get("value_scores")
+        raw = item.get("value")
     if not isinstance(raw, dict):
         return _MISSING
     normalized: dict[str, object] = {}
@@ -373,12 +348,10 @@ def _clean_value_block(item: dict):
         if direction not in normalized:
             return _MISSING
         score, reason = _clean_dimension(normalized[direction])
-        if score is _MISSING:
+        if score is _MISSING or score is None:
             return _MISSING
         dims[direction] = {"score": score, "reason": reason}
-    summary_reason = raw.get("reason")
-    summary_reason = summary_reason.strip() if isinstance(summary_reason, str) else ""
-    return {"dimensions": dims, "reason": summary_reason}
+    return dims
 
 
 def _summarize_value_reasons(dims: dict[str, dict]) -> str:
@@ -387,7 +360,7 @@ def _summarize_value_reasons(dims: dict[str, dict]) -> str:
     for direction in VALUE_DIRECTIONS:
         entry = dims[direction]
         label = VALUE_DIRECTION_LABELS[direction]
-        score = "null" if entry["score"] is None else str(entry["score"])
+        score = entry["score"]
         reason = entry.get("reason") or ""
         parts.append(f"{label}({score})：{reason}" if reason else f"{label}({score})")
     return "；".join(parts)

@@ -6,7 +6,7 @@
 - 证据锚点必须落在资产真实场景里，编造的 scene_id 一律淘汰；
 - 空目录不报错（全部 generated）；命中目录（相似度 ≥ 阈值）标 catalog；
 - LLM / judge 失败显式抛错（任务置 failed，不静默放行）；
-- `builds_prompt=True` + `prompt_version=mtg-v14-scoring-evidence`：runner 不再取 DB 模板。
+- `builds_prompt=True`：runner 不再取 DB 模板。
 
 Mock 说明：`MOCK_LLM` 对生成 prompt 固定返回三个候选（多线叙事/情感张力/
 视听风格），对审核 prompt 全部给过线三维分（4/3/3）、confidence=0.9；`MOCK_EMBEDDER`
@@ -14,7 +14,6 @@ Mock 说明：`MOCK_LLM` 对生成 prompt 固定返回三个候选（多线叙�
 """
 
 import json
-import re
 
 import pytest
 from conftest import MOCK_EMBEDDER, MOCK_LLM
@@ -51,17 +50,11 @@ def mtg_settings(tmp_path, monkeypatch):
 
 
 class _JudgeClient:
-    """固定评分的 judge 桩：三维分/confidence/scenes/quote 由构造参数决定。
-
-    echo_full=True 复现真实调用的坏习惯：把整行候选（含维度/依据）抄进
-    tag 字段——对齐逻辑必须仍能匹配回候选。
-    quote 缺省时从审核 prompt 的首个场景行截一段原文（模拟"引用原文"）。
-    value_map 按标签名给 value 分（队列排序用例用）。
-    """
+    """按输入 ID 返回评分，echo_full 模拟旧响应的标签名称回显。"""
 
     def __init__(self, relevance=4, semantics=3, value=3, confidence=0.9,
                  scenes=None, omit: str | None = None, echo_full: bool = False,
-                 quote: str | None = "", value_map: dict | None = None):
+                 quote: str | None = None, value_map: dict | None = None):
         self.relevance = relevance
         self.semantics = semantics
         self.value = value
@@ -75,35 +68,30 @@ class _JudgeClient:
 
     def complete(self, messages, run_id):
         self.calls += 1
-        text = messages[0]["content"]
-        candidates = text.partition("## 候选标签\n")[2].partition("## 影片内容\n")[0]
-        rows = [line[2:] for line in candidates.splitlines()
-                if line.startswith("- ") and "｜" in line]
-        excerpts = dict(re.findall(r"^- (\S+) \[\d+-\d+\] (.+)$", text, re.MULTILINE))
+        material = messages[1]["content"]
+        if isinstance(material, list):
+            material = material[-1]["text"]
+        text = material.rsplit("## 待评估标签\n", 1)[1]
+        rows, _ = json.JSONDecoder().raw_decode(text)
         items = []
         for row in rows:
-            tag = row.split("｜")[0]
+            tag = row["name"]
             if tag == self.omit:
                 continue
-            dirs = re.search(r"(?:〔|｜)目录 ([^〕｜]+)", row)
-            identifier = re.search(r"｜候选 ID ([^〕｜]+)", row)
-            source = re.search(r"｜依据场景 ([^〕｜]+)", row)
-            scene_id = source[1].split("、")[0] if source else next(iter(excerpts), "")
-            quote = excerpts.get(scene_id, "")[:12] if self.quote == "" else self.quote
             val = self.value_map.get(tag, self.value)
             value_scores = (
                 val if isinstance(val, dict)
                 else {"presentation": val, "search": val, "recommendation": val}
             )
             items.append({
-                **({"candidate_id": identifier[1]} if identifier else {}),
-                "tag": row if self.echo_full else tag,
+                **({"candidate_id": row["id"], "tag": f"{tag}｜旧维度｜旧理由"}
+                   if self.echo_full else {"id": row["id"]}),
                 "relevance": self.relevance,
                 "semantics": self.semantics,
                 "value_scores": value_scores,
                 "confidence": self.confidence,
-                "scenes": self.scenes if self.scenes is not None else [],
-                "quote": quote,
+                "evidence_scene_ids": self.scenes or [],
+                **({"quote": self.quote} if self.quote is not None else {}),
                 "reason": "桩判定",
             })
         content = json.dumps(items, ensure_ascii=False)
@@ -130,6 +118,7 @@ class _FixedGenLLM:
 
     def complete(self, messages, run_id):
         items = self.items(run_id) if callable(self.items) else self.items
+        items = [{"desc": f"{item['tag']}的通用释义", **item} for item in items]
         return LLMResponse(content=json.dumps(items, ensure_ascii=False),
                            usage={"prompt_tokens": 100, "completion_tokens": 20},
                            raw={}, ok=True)
@@ -262,7 +251,7 @@ def test_open_judge_echoing_full_line_still_matches(session, content_fixture,
 
 def test_open_judge_object_wrapped_output_still_parsed(session, content_fixture,
                                                        mtg_settings):
-    """judge 把判决包成对象（{"verdicts":[...]} / 以标签为键）→ 仍能解析。"""
+    """判决数组及按 ID 索引的对象均可解析。"""
     class WrappedJudge(_JudgeClient):
         def __init__(self, keyed):
             super().__init__()
@@ -271,8 +260,8 @@ def test_open_judge_object_wrapped_output_still_parsed(session, content_fixture,
         def complete(self, messages, run_id):
             response = super().complete(messages, run_id)
             verdicts = json.loads(response.content)
-            payload = ({"verdicts": verdicts} if not self.keyed
-                       else {row["candidate_id"]: row for row in verdicts})
+            payload = {"reviews": ({row["id"]: row for row in verdicts}
+                                   if self.keyed else verdicts)}
             return LLMResponse(content=json.dumps(payload), usage=response.usage,
                                raw={}, ok=True)
 
@@ -365,6 +354,24 @@ def test_open_film_scope_needs_two_scenes(session, content_fixture, mtg_settings
     }
 
 
+def test_open_film_keeps_scene_gate_after_passing_scores(
+        session, content_fixture, mtg_settings, tmp_path):
+    content = _scene_content(content_fixture, "tt0000010", 2)
+    scenes = [scene.scene_id for scene in content.content.scenes]
+    llm = _FixedGenLLM(lambda run: [{"tag": "家族权力更迭", "scenes": scenes}]
+                       if ":film-dir-" in run else [])
+    spec = _build_spec(session, content, "film-judge-scenes", GenerationPolicy(dir_ids=["dir_theme"]))
+    out = OpenTagProducer().produce(
+        spec, session, llm, MOCK_EMBEDDER,
+        judge_client=_JudgeClient(scenes=[scenes[0], scenes[0], "不存在的场景"]))
+    assert out == []
+    report = json.loads(
+        (tmp_path / "audit" / "t-film-judge-scenes.json").read_text(encoding="utf-8"))
+    assert report["verdicts"][0]["score_pass"] is True
+    assert report["verdicts"][0]["relevance"] == 4
+    assert report["dropped"][0]["why"] == "全片级但只有单场支撑"
+
+
 def test_open_two_rounds_use_isolated_scenes_and_share_final_budget(
         session, content_fixture, mtg_settings, tmp_path, monkeypatch):
     content = _scene_content(content_fixture, "tt0000018", 3)
@@ -411,6 +418,7 @@ def test_open_two_rounds_use_isolated_scenes_and_share_final_budget(
                          if index < 2 else [])
             else:
                 return MOCK_LLM.complete(messages, run_id)
+            items = [{"desc": f"{item['tag']}的通用释义", **item} for item in items]
             return LLMResponse(content=json.dumps({"tags": items}), usage={}, raw={}, ok=True)
 
     out = OpenTagProducer().produce(spec, session, TwoRoundLLM(), MOCK_EMBEDDER,
@@ -424,17 +432,29 @@ def test_open_two_rounds_use_isolated_scenes_and_share_final_budget(
         ("scene", 3, 2), ("film", 1, 3)]
 
 
-# ---- 队列治理：judge 引用原文 + value 排序 ----
+# ---- 队列治理：Judge 评分门槛和价值排序 ----
 
 
-def test_open_judge_without_quote_downgraded(session, content_fixture,
-                                             mtg_settings):
-    """judge 给高 relevance 分但引用不到原文 → 降档到 1（淘汰）。"""
+@pytest.mark.parametrize("quote", [None, "这句原文根本不在影片内容里"])
+def test_open_judge_score_does_not_depend_on_quote(session, content_fixture,
+                                                    mtg_settings, tmp_path, quote):
     spec = _build_spec(session, content_fixture, run_id="rq1")
     out = OpenTagProducer().produce(
         spec, session, MOCK_LLM, MOCK_EMBEDDER,
-        judge_client=_JudgeClient(quote="这句原文根本不在影片内容里"))
+        judge_client=_JudgeClient(quote=quote))
+    assert len(out) == 1
+    report = json.loads((tmp_path / "audit" / "t-rq1.json").read_text(encoding="utf-8"))
+    assert all(row["relevance"] == 4 and "quote" not in row for row in report["verdicts"])
+
+
+def test_open_judge_requires_one_specific_use(session, content_fixture, mtg_settings, tmp_path):
+    spec = _build_spec(session, content_fixture, run_id="rq3")
+    out = OpenTagProducer().produce(
+        spec, session, MOCK_LLM, MOCK_EMBEDDER, judge_client=_JudgeClient(value=2))
     assert out == []
+    report = json.loads((tmp_path / "audit" / "t-rq3.json").read_text(encoding="utf-8"))
+    assert all(row["value"] == 2 and row["score_pass"] is False for row in report["verdicts"])
+    assert all("呈现、搜索、推荐均低于 3 分" in row["why"] for row in report["dropped"])
 
 
 def test_open_value_orders_queue(session, content_fixture, mtg_settings):

@@ -17,6 +17,9 @@ Depends 注入（session/executor）→ 调编排 → 返回。业务规则、�
 （404/422）随逻辑在编排层原样保留。
 """
 
+import json
+from dataclasses import asdict
+
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -31,6 +34,7 @@ from tagplatform.orchestration.tasks import (
     GenerationTaskOut,
     GenerationTaskRetryResponse,
 )
+from tagplatform.services.generation.base import GenerationPolicy
 from tagplatform.tasks import TaskExecutor
 
 router = APIRouter(prefix="/api/v1")
@@ -38,28 +42,12 @@ router = APIRouter(prefix="/api/v1")
 
 # ---------- 请求模型 ----------
 
-class GenerationPolicyIn(BaseModel):
-    """生成策略请求体：缺省值与 GenerationPolicy（生成引擎契约）一致。
-
-    `dir_ids` 限定本次生成的目录范围（空 = 全库）；`allow_new_tags=False`
-    时只产出命中库内标签的行；closed 模式下 `max_tags` 为全局输出上限
-    （每组最高分 1 条保底、保底间按分竞争截断，剩余按分补足），
-    `max_tags_per_dir` 仅 open 模式使用。
-    """
-
-    max_tags: int = 30
-    min_confidence: float = 0.7
-    dir_ids: list[str] = Field(default_factory=list)
-    allow_new_tags: bool = True
-    max_tags_per_dir: int = 0
-
-
 class GenerationTaskCreateRequest(BaseModel):
     """批量创建请求体：资产 id 非空列表 + mode + 可选策略。"""
 
     asset_ids: list[str] = Field(min_length=1)
     mode: str
-    policy: GenerationPolicyIn | None = None
+    policy: GenerationPolicy | None = None
 
 
 # ---------- 路由 ----------
@@ -71,7 +59,7 @@ def create_generation_tasks(
     executor: TaskExecutor = Depends(get_executor),
 ) -> GenerationTaskCreateResponse:
     """批量创建生成任务并提交执行（校验/归并/建任务/提交在编排层）。"""
-    policy_json = body.policy.model_dump_json() if body.policy is not None else None
+    policy_json = json.dumps(asdict(body.policy)) if body.policy is not None else None
     return tasks_orch.create_generation_tasks(
         session, executor, body.asset_ids, body.mode, policy_json)
 

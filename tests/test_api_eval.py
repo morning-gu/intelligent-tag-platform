@@ -40,6 +40,7 @@ sleep 赌机器快慢。
 
 from __future__ import annotations
 
+import base64
 import json
 import threading
 import time
@@ -1068,20 +1069,93 @@ def test_open_dataset_endpoints_share_closed_state(client, tmp_path):
 
 
 def test_open_start_validation_order(client):
-    """open 起跑校验序（端点层复验）：未知 dataset 404 → modalities 非法
-    400（video 显式拒绝文案 / 缺 script 文案，Review Focus 5）→
-    concurrency<1 400；detail 语义与闭环映射一致。"""
+    """open 起跑校验序与闭环的状态码映射一致。"""
     _seed_dataset_and_library(client)
     r = _open_start_run(client, dataset="nope")
     assert r.status_code == 404 and "不存在" in r.json()["detail"]
-    # modalities 含 video：400 带 v1 文本模态文案
-    r2 = _open_start_run(client, modalities=["video"])
-    assert r2.status_code == 400 and "video" in r2.json()["detail"]
-    # dialogue-only：400 缺 script 文案（台词随 script 通道渲染）
-    r3 = _open_start_run(client, modalities=["dialogue"])
-    assert r3.status_code == 400 and "script" in r3.json()["detail"]
-    r4 = _open_start_run(client, concurrency=0)
-    assert r4.status_code == 400
+    r = _open_start_run(client, concurrency=0)
+    assert r.status_code == 400
+
+
+@pytest.mark.parametrize("has_production_frames", [False, True])
+def test_open_video_uses_production_frames_for_generation_judge_review_and_replay(
+    client, tmp_path, monkeypatch, has_production_frames,
+):
+    _seed_open_dataset_and_library(client)
+    service = client.app.state.open_eval
+    monkeypatch.setattr(service.settings, "mtg_modalities", "script,dialogue,video")
+    production_assets = tmp_path / "production" / "assets"
+    production_assets.mkdir(parents=True)
+    monkeypatch.setattr(service.settings, "movie_asset_root", str(production_assets))
+    monkeypatch.setattr(service.settings, "movie_asset_extra_roots", "")
+    monkeypatch.setattr(service.settings, "dataset_root", str(tmp_path / "movienet"))
+
+    relative_frame = Path("tt0000001/frames/scene_001_frame_001.png")
+    eval_frame = Path(service.settings.eval_dataset_root) / "data" / relative_frame
+    eval_frame.parent.mkdir()
+    eval_frame.write_bytes(b"frame found only by the evaluation-specific lookup")
+    production_frame = production_assets / relative_frame
+    expected_urls = []
+    if has_production_frames:
+        production_frame.parent.mkdir(parents=True)
+        production_content = production_frame.parent.parent / "content.json"
+        production_content.write_bytes((eval_frame.parent.parent / "content.json").read_bytes())
+        production_frame.write_bytes(b"frame resolved by production")
+        expected_urls = ["data:image/png;base64," +
+                         base64.b64encode(production_frame.read_bytes()).decode("ascii")]
+    sent = {}
+
+    class RecordingModel(MockLLMClient):
+        def complete(self, messages, run_id):
+            content = next(message["content"] for message in messages if message["role"] == "user")
+            parts = content if isinstance(content, list) else [{"type": "text", "text": content}]
+            urls = [part["image_url"]["url"] for part in parts if part["type"] == "image_url"]
+            text = "\n".join(part["text"] for part in parts if part["type"] == "text")
+            sent[run_id] = (urls, text)
+            return super().complete(messages, run_id)
+
+    service._llm = service._review_client = RecordingModel()
+    response = _open_start_run(client, movies={"mode": "custom", "ids": ["tt0000001"]},
+                               modalities=["video"])
+    assert response.status_code == 200, response.text
+    run_id = response.json()["run_id"]
+    assert _await_terminal(client, run_id, base=_OPEN)["status"] == "succeeded"
+    _await_busy_released(service)
+    meta = _await_file(client, run_id, "meta.json", base=_OPEN).json()
+    assert meta["modalities"] == ["dialogue", "script", "video"]
+    for phase in (":scene-001-dir-", ":judge", ":t0-"):
+        requests = [request for key, request in sent.items() if phase in key]
+        assert requests, phase
+        for urls, text in requests:
+            assert urls == expected_urls, phase
+            assert "开场对话。" in text and "你好。" in text, phase
+
+    production_frame.unlink(missing_ok=True)
+    monkeypatch.setattr(service.settings, "mtg_modalities", "script")
+    sent.clear()
+    replay = service.rereview(run_id)
+    assert replay["review_failed"] == 0
+    assert [urls for urls, _ in sent.values()] == [expected_urls]
+
+
+def test_open_run_applies_same_generation_policy_as_a_production_task(client):
+    _seed_open_dataset_and_library(client)
+    policy = {"max_tags": 1, "dir_ids": ["dir_open_eval"]}
+    response = _open_start_run(
+        client, movies={"mode": "custom", "ids": ["tt0000001"]},
+        policy={**policy, "allow_new_tags": False, "max_tags_per_dir": 2})
+    assert response.status_code == 200, response.text
+    run_id = response.json()["run_id"]
+    report = _await_report(client, run_id, base=_OPEN).json()
+    assert report["summary"]["total_tags"] == 1
+    meta = _await_file(client, run_id, "meta.json", base=_OPEN).json()
+    assert meta["policy"] == {
+        **policy, "min_confidence": 0.7, "allow_new_tags": True, "max_tags_per_dir": 0,
+    }
+    run_dir = Path(client.app.state.settings.open_eval_output_root) / run_id
+    audit = json.loads((run_dir / "audit" / "tt0000001.json").read_text(encoding="utf-8"))
+    assert audit["params"]["max_total_tags"] == 1
+    assert {tuple(dirs) for dirs in audit["directory_targets"].values()} == {("dir_open_eval",)}
 
 
 def test_open_start_busy_409_cross_service(client):

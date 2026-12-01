@@ -214,10 +214,12 @@ describe('OpenEvalReport 报告视图', () => {
         judge_reference: {
           relevance: 4, semantics: 4, value: 3.1,
           value_scores: { presentation: 3, search: 4, recommendation: 2 },
-          tag_kind: 'content', reason: 'judge 依据', quote: '原文摘录',
+          tag_kind: 'content', reason: 'judge 依据', semantics_reason: '释义限定严谨科学设定',
+          value_reasons: { search: '限定科学设定作为筛选条件' },
         },
         review: {
           ...review(true, 4, 4, 2.85),
+          reason: '四项评分条件均达标',
           value: {
             score: 2.85,
             reason: '呈现与搜索价值突出',
@@ -232,7 +234,10 @@ describe('OpenEvalReport 报告视图', () => {
       }],
       new_words: [],
     })
-    render(<OpenEvalReport report={baseReport({ movies: [detailed] })} runId={RUN_ID} />)
+    const report = baseReport({ movies: [detailed] })
+    report.calibre.review_config = { pass_mode: 'score' }
+    render(<OpenEvalReport report={report} runId={RUN_ID} />)
+    expect(screen.getByText(/通过口径 程序按分数判定/)).toBeInTheDocument()
     const section = screen.getByRole('region', { name: '逐片明细' })
     fireEvent.click(within(section).getByText('铁道游击队'))
     expect(await within(section).findByText('2.85 / 4')).toBeInTheDocument()
@@ -240,6 +245,11 @@ describe('OpenEvalReport 报告视图', () => {
     const expandButtons = within(section).getAllByRole('button', { name: /展开行|Expand row/ })
     fireEvent.click(expandButtons[0])
     expect(await within(section).findByText(/价值 3\.10（呈现 3 \/ 搜索 4 \/ 推荐 2）/)).toBeInTheDocument()
+    expect(within(section).getByText('评分判定')).toBeInTheDocument()
+    expect(within(section).getByText('四项评分条件均达标')).toBeInTheDocument()
+    expect(within(section).getByText('释义限定严谨科学设定')).toBeInTheDocument()
+    expect(within(section).getByText('内容搜索（限定科学设定作为筛选条件）')).toBeInTheDocument()
+    expect(within(section).queryByText('生产 judge 摘录')).not.toBeInTheDocument()
   })
 
   it('评审失败片：警示注明产出保留，通过率暂无', async () => {
@@ -276,6 +286,7 @@ describe('OpenEvalReport 报告视图', () => {
   it('calibre 小字：同模评审标注与模态；独立评审不标注', () => {
     const { rerender } = render(<OpenEvalReport report={baseReport()} runId={RUN_ID} />)
     expect(screen.getByText(/deepseek-v4.1-flash/)).toBeInTheDocument()
+    expect(screen.getByText(/配置模态 script \+ dialogue/)).toBeInTheDocument()
     expect(screen.queryByText(/与生成同模/)).not.toBeInTheDocument()
     const sameModel = baseReport()
     sameModel.calibre = { ...sameModel.calibre, review_model: 'qwen3.8-27b', review_same_model: true }

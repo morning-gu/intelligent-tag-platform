@@ -3,7 +3,7 @@
 // 曾随端点增加而过时。类型形状与后端 tagplatform/api/routers/eval.py 的
 // Pydantic 模型、open_service 组装的 run 行、open_report.assemble_open_report
 // 组装的 report.json 结构一致：后端 None（无报告/评审失败/算不出）一律以 null 透传，前端按「暂无」口径呈现（None≠0 纪律）；起跑
-// 可选项缺省即不携带，由服务端回退默认模态/并发。dataset 三端点与
+// 可选项缺省即不携带，由服务端补齐默认并发和策略。dataset 三端点与
 // 闭环共享 override 状态（写的是同一个 override），本模块仍提供独立封装——
 // 路径语义清晰、两页互不 import。产物文件下载走 <a href> 原生下载，
 // openFileUrl 只拼路径不请求——同源导航自带会话 cookie，且文件是二进制/
@@ -16,20 +16,17 @@ import type {
   MovieSelection,
   RunStatus,
 } from './eval'
+import type { GenerationPolicyPayload } from './tasks'
 
 // 共享形状（与闭环后端契约逐一相同）经本模块转出口，页面侧一处 import：
 export type { DatasetInfo, DatasetRootInfo, MovieRef, MovieSelection, RunStatus }
 
-/** 起跑请求体（与后端 StartOpenRunRequest 一致）：modalities/concurrency
- * 缺省 → 服务端默认（("script","dialogue") / 4）。modalities 词表校验在
- * 服务层（非空 ⊆ {script, dialogue} 且必含 script——台词在 script 通道
- * 渲染，缺 script 评审材料为空；video 显式拒绝：v1 文本模态）→ 400。
- * 开放评测无 gt 排序任务，不设 thetas（闭环遗留口径已移除）。 */
+/** 起跑请求体（与后端 StartOpenRunRequest 一致）。影片模态沿用生产配置。 */
 export interface StartOpenRunRequest {
   dataset: string
   movies: MovieSelection
-  modalities?: string[]
   concurrency?: number
+  policy?: Pick<GenerationPolicyPayload, 'dir_ids' | 'max_tags' | 'min_confidence'>
 }
 
 /** 历史摘要行（与后端 OpenRunSummaryOut 一致）：基础行字段与闭环同形
@@ -69,7 +66,7 @@ export interface DimensionScore {
   dimensions?: Record<'presentation' | 'search' | 'recommendation', ValueDirectionScore>
 }
 
-/** 标签评审结果，pass 由终评模型直接给出。 */
+/** 标签评审结果。评审口径记录在 calibre.review_config.pass_mode。 */
 export interface TagReview {
   pass: boolean | null
   relevance: DimensionScore
@@ -86,6 +83,8 @@ export interface JudgeReference {
   semantics: number | null
   value: number | null
   value_scores?: Record<string, number>
+  value_reasons?: Record<string, string>
+  semantics_reason?: string
   tag_kind?: string
   reason: string
   quote?: string | null
@@ -248,7 +247,7 @@ export interface OpenEvalReport {
       reasoning_effort?: string | null
       max_tokens?: number | null
       max_concurrent_requests?: number
-      pass_mode?: 'model'
+      pass_mode?: 'model' | 'score'
     }
     library_version: string | null
     dataset_id: string | null
@@ -269,6 +268,9 @@ export interface JudgeVerdictRow {
   semantics: number | null
   value: number | null
   value_scores?: Record<string, number>
+  value_reasons?: Record<string, string>
+  semantics_reason?: string
+  score_reason?: string
   tag_kind?: string
   in_dir?: boolean | null
   dir_fits?: Record<string, boolean>
@@ -361,7 +363,7 @@ export function setOpenDatasetRoot(root: string): Promise<DatasetRootInfo> {
 }
 
 /** 起跑：返回受理 run_id（进度经 listOpenRuns 轮询）。错误映射：未知
- * dataset → 404、校验失败（选片越权/模态词表/θ 越界/库未就绪）→ 400、
+ * dataset → 404、校验失败（选片越权/生产模态配置非法/并发非法/库未就绪）→ 400、
  * 已有活跃 run → 409（含跨服务互斥——closed 活跃时 detail 带对端 run_id，
  * 均经 ApiError.message 透出后端 detail）。 */
 export function startOpenRun(req: StartOpenRunRequest): Promise<{ run_id: string }> {

@@ -10,7 +10,7 @@
 import { Alert, Collapse, Descriptions, Space, Table, Tag, Typography } from 'antd'
 import type { TableProps } from 'antd'
 import FunnelChart from './FunnelChart'
-import OpenEvalMovieAudit from './OpenEvalMovieAudit'
+import OpenEvalMovieAudit, { formatJudgeValueReasons } from './OpenEvalMovieAudit'
 import {
   openFileUrl,
   type DimensionMetrics,
@@ -212,15 +212,16 @@ const labelColumns: TableProps<LabelRow>['columns'] = [
   { title: '评审', render: (_, row) => passTag(row) },
 ]
 
-/** 展开行：评审理由 / 摘录核验 / judge 参考（仅供参考，评审独立判断）。 */
-function labelDetail(row: LabelRow, modelDecision: boolean) {
+/** 展开行显示评审结论和对应的生产 Judge 参考。 */
+function labelDetail(row: LabelRow, decisionLabel: string) {
   const reference = row.judge_reference
+  const valueReasons = formatJudgeValueReasons(reference?.value_reasons)
   return (
     <Descriptions size="small" column={1} items={[
-      { key: 'reason', label: modelDecision ? '评审理由' : '评分理由汇总', children: row.review?.reason || '—' },
+      { key: 'reason', label: decisionLabel, children: row.review?.reason || '—' },
       { key: 'source', label: '生成来源场景', children: row.sceneIds.join('、') || '—' },
       { key: 'evidence', label: '评审引用场景', children: row.review?.evidence_scene_ids?.join('、') || '—' },
-      { key: 'quote', label: '生产 judge 摘录', children: reference?.quote || '—' },
+      ...(reference?.quote ? [{ key: 'quote', label: '生产 judge 摘录', children: reference.quote }] : []),
       {
         key: 'judge',
         label: 'judge 参考',
@@ -234,6 +235,10 @@ function labelDetail(row: LabelRow, modelDecision: boolean) {
             {reference.reason && (
               <Typography.Text type="secondary">{reference.reason}</Typography.Text>
             )}
+            {reference.semantics_reason && (
+              <Typography.Text type="secondary">{reference.semantics_reason}</Typography.Text>
+            )}
+            {valueReasons && <Typography.Text type="secondary">{valueReasons}</Typography.Text>}
           </Space>
         ) : '—（审计无该标签判决）',
       },
@@ -249,6 +254,9 @@ function movieStatusTag(movie: OpenMovieRow) {
 
 export default function OpenEvalReport({ report, runId }: { report: OpenEvalReportData; runId: string }) {
   const { summary, sample_accounting: acc, judge, calibre } = report
+  const passMode = calibre.review_config?.pass_mode
+  const decisionLabel = passMode === 'score' ? '评分判定'
+    : passMode === 'model' ? '评审理由' : '评分理由汇总'
   const metrics = summary.metrics
   // 失败/评审失败片置顶，其余原序
   const movies = [...report.movies].sort((a, b) => {
@@ -361,7 +369,7 @@ export default function OpenEvalReport({ report, runId }: { report: OpenEvalRepo
                     dataSource={movieLabelRows(movie)}
                     pagination={false}
                     scroll={{ x: 1040 }}
-                    expandable={{ expandedRowRender: (row) => labelDetail(row, calibre.review_config?.pass_mode === 'model') }}
+                    expandable={{ expandedRowRender: (row) => labelDetail(row, decisionLabel) }}
                   />
                 )}
                 {/* 产出为 0 的影片上面一张表都没有：候选去向只能从这里看 */}
@@ -424,6 +432,7 @@ export default function OpenEvalReport({ report, runId }: { report: OpenEvalRepo
         （{calibre.prompt_version ?? NA}） · 评审 {calibre.review_model ?? NA}
         （{calibre.review_prompt_version ?? NA}
         {calibre.review_same_model ? '，与生成同模——通过率绝对值需打折解读' : ''}）
+        {passMode && <> · 通过口径 {passMode === 'score' ? '程序按分数判定' : '模型保留结论'}</>}
         {calibre.review_config && (
           <> · 推理强度 {calibre.review_config.reasoning_effort ?? '模型默认'}
             {' '}· 输出上限 {calibre.review_config.max_tokens ?? NA}
@@ -431,7 +440,7 @@ export default function OpenEvalReport({ report, runId }: { report: OpenEvalRepo
         )}
         {report.source_run_id && <> · 原运行 {report.source_run_id}</>}
         · 嵌入 {calibre.embedding_model || NA} · 库版本 {calibre.library_version ?? NA}
-        · 模态 {(calibre.modalities ?? []).join(' + ') || NA}
+        · 配置模态 {(calibre.modalities ?? []).join(' + ') || NA}
       </Typography.Text>
     </div>
   )
