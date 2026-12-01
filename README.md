@@ -148,17 +148,21 @@ python scripts/search_movie_memes.py data/search-experiments/we2/deepseek --film
 
 做模型对照时，让独立的 Codex 会话在自己的目录依次执行以下动作。两组使用相同的片名、搜索额度、
 博查 Web Search 及[提示词](scripts/prompts/movie_memes)。每组默认 10 次搜索，建组时可用
-`--budget` 调整。模型在开头看到总额度，每次调用后看到剩余额度，可以提前交稿。
+`--budget` 调整。模型在开头看到总额度，每次调用后看到剩余额度和两类已用次数，可以提前交稿。
 
 ```bash
 python scripts/search_movie_memes.py data/search-experiments/we2/codex --film "《流浪地球2》（2023）" --start
-python scripts/search_movie_memes.py data/search-experiments/we2/codex --query "模型拟定的关键词"
+python scripts/search_movie_memes.py data/search-experiments/we2/codex --query "模型拟定的关键词" \
+  --category film_derived --lead "要查证的候选" --why "这次想确认什么"
 python scripts/search_movie_memes.py data/search-experiments/we2/codex --final submission.json
 ```
 
-`--final` 读取 Codex 按提示词写出的 JSON。每组的 `trace.json` 保存实际提示词、查询和工具返回，
-`candidates.json` 保存模型交出的标签、影片联系和用例出处。DeepSeek 中断后，用原目录和 `--run`
-续跑会沿用剩余额度。
+`--query` 的四个参数对应 DeepSeek 每次回复的查询动作字段。`--final` 读取 Codex 按提示词写出的 JSON。
+每组的 `trace.json` 保存实际提示词、查询和工具返回，`candidates.json` 保存模型交出的标签、提示语、
+影片联系和用例出处。DeepSeek 中断后，用原目录和 `--run` 续跑会沿用剩余额度。
+
+system 提示词只含固定协议，动作与交稿字段的说明由脚本里的 pydantic 字段描述生成；片名和额度放在
+user 提示词末尾。修改动作或交稿字段时递增脚本里的 `PROTOCOL`，旧目录的记录不再续跑。
 
 ## 测试
 
