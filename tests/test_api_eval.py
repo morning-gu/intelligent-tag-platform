@@ -263,11 +263,12 @@ def test_run_end_to_end(client):
     # 文件白名单内：report.md 可下载（md/csv 在 json 后落盘，轮询到出现）
     assert _await_file(client, run_id, "report.md").status_code == 200
 
-    # 历史列表含本 run（摘要档随报告落盘：θ0.2 的 K=10 在默认档内）
+    # 历史列表含本 run（记录行五指标随报告落盘：格 (θ0.2, K10) 在固定档内）
     rows = client.get(f"{_BASE}/runs").json()
     mine = next(row for row in rows if row["run_id"] == run_id)
     assert mine["status"] == "succeeded" and mine["dataset_id"] == "emotion"
-    assert mine["ndcg10"] is not None
+    assert mine["p10"] is not None and mine["ndcg10_graded"] is not None
+    assert mine["p10_n3"] is not None and mine["r10_n3"] is not None
     assert mine["finished_at"] is not None  # 历史行也透出终态时刻
 
 
@@ -739,24 +740,24 @@ _THETA_GRID = [0.2, 0.4, 0.6, 0.8]
 
 
 def test_movies_theta_query_validation(client):
-    """θ query 参数（theta_p/theta_r 映射 theta1/theta2 门）：非网格档 →
-    400 带合法值清单（两端点）；合法拆门 → p 用 θ1、r/n_relevant 用 θ2；
-    缺省 → 常量 0.2/0.8。thetas 选项源回常量三档（meta 档不再参与）。"""
+    """门参校验（对固定常量三档）：θ 非三档 → 400 带合法值清单（两端点）；
+    合法拆门 → p 用 θ1、r/n_relevant 用 θ2；缺省 → 常量 0.2/0.8。
+    thetas 选项源回常量三档（meta 档不再参与）。"""
     _seed_dataset_and_library(client)
     _write_movies_run(client, rows=_theta_split_rows(), thetas=_THETA_GRID)
 
     bad_p = client.get(f"{_BASE}/runs/{_MOVIES_RUN}/movies",
-                       params={"theta_p": 0.3})
+                       params={"theta1": 0.3})
     assert bad_p.status_code == 400
     detail = bad_p.json()["detail"]
-    assert "theta_p" in detail and "0.2" in detail and "0.8" in detail
+    assert "theta1" in detail and "0.2" in detail and "0.8" in detail
     bad_r = client.get(f"{_BASE}/runs/{_MOVIES_RUN}/movies/tt-split",
-                       params={"theta_r": 0.5})
+                       params={"theta2": 0.3})
     assert bad_r.status_code == 400
-    assert "theta_r" in bad_r.json()["detail"]
+    assert "theta2" in bad_r.json()["detail"]
 
     ok = client.get(f"{_BASE}/runs/{_MOVIES_RUN}/movies",
-                    params={"theta_p": 0.2, "theta_r": 0.8})
+                    params={"theta1": 0.2, "theta2": 0.8})
     assert ok.status_code == 200
     body = ok.json()
     assert (body["theta1"], body["theta2"]) == (0.2, 0.8)
@@ -774,6 +775,54 @@ def test_movies_theta_query_validation(client):
     assert drow["n_relevant"] == 1
 
 
+def test_metric_params_validation_400(client):
+    """门参四参校验（对固定常量）：θ 非三档 / θ1≥θ2 / k 非档 / n 非档 →
+    400 带参数名与合法值清单（两端点同规）；合法组合照常出数。"""
+    _seed_dataset_and_library(client)
+    _write_movies_run(client)
+    base = f"{_BASE}/runs/{_MOVIES_RUN}/movies"
+    cases = [
+        ({"theta1": 0.4}, "theta1"),               # 非三档（0.4 已退役）
+        ({"theta2": 0.3}, "theta2"),
+        ({"theta1": 0.8, "theta2": 0.2}, "theta1"),  # θ1 ≥ θ2 → 拒
+        ({"theta1": 0.5, "theta2": 0.5}, "theta1"),  # 相等也拒
+        ({"k": 7}, "k"),
+        ({"n": 5}, "n"),
+    ]
+    for params, name in cases:
+        bad = client.get(base, params=params)
+        assert bad.status_code == 400, params
+        assert name in bad.json()["detail"], params
+    bad_detail = client.get(f"{base}/tt0000001", params={"k": 7})
+    assert bad_detail.status_code == 400 and "k" in bad_detail.json()["detail"]
+
+    # 合法组合：k=15 / θ1=0.5 / θ2=0.8 / n=2（A 片行五键 + p@15 手算）
+    ok = client.get(base, params={"k": 15, "theta1": 0.5, "theta2": 0.8,
+                                  "n": 2})
+    assert ok.status_code == 200
+    body = ok.json()
+    assert (body["theta1"], body["theta2"], body["k"], body["n"]) == (
+        0.5, 0.8, 15, 2)
+    row = body["rows"][1]  # 失败置顶后 A 片在第二行
+    assert {"p_at_k", "r_at_k", "p_n_at_k", "r_n_at_k",
+            "ndcg_at_k"} <= set(row)
+    assert row["p_at_k"] == pytest.approx(2 / 15)  # 2 命中 / k=15
+
+
+def test_start_run_ignores_thetas_ks(client):
+    """起跑自定义 θ/K 退役：payload 带 thetas/ks 被忽略（不 422），meta
+    落固定三档——用户 spec「启动阈值：档位只设置三档」。"""
+    _seed_dataset_and_library(client)
+    r = _start_run(client, thetas=[0.2, 0.4], ks=[5])
+    assert r.status_code == 200
+    run_id = r.json()["run_id"]
+    _await_terminal(client, run_id)
+    out = Path(client.app.state.settings.eval_output_root)
+    meta = json.loads((out / run_id / "meta.json").read_text(encoding="utf-8"))
+    assert meta["thetas"] == [0.2, 0.5, 0.8]
+    assert meta["ks"] == [10, 15, 20]
+
+
 def test_movie_detail_theta_query(client):
     """明细带门参：hit_theta1 跟 θ1（0.2 → t1/t2 双 True）、miss_theta2
     跟 θ2；θ2 收紧/放宽改变 r 与 n_relevant（0.8 → r=0、n=1；0.4 →
@@ -782,7 +831,7 @@ def test_movie_detail_theta_query(client):
     _write_movies_run(client, rows=_theta_split_rows(), thetas=_THETA_GRID)
 
     r = client.get(f"{_BASE}/runs/{_MOVIES_RUN}/movies/tt-split",
-                   params={"theta_p": 0.2, "theta_r": 0.8})
+                   params={"theta1": 0.2, "theta2": 0.8})
     assert r.status_code == 200
     body = r.json()
     assert (body["theta1"], body["theta2"]) == (0.2, 0.8)
@@ -792,12 +841,12 @@ def test_movie_detail_theta_query(client):
             for m in body["misses"]] == [("t7", True, True)]
 
     mid = client.get(f"{_BASE}/runs/{_MOVIES_RUN}/movies/tt-split",
-                     params={"theta_r": 0.4}).json()
-    assert (mid["theta1"], mid["theta2"]) == (0.2, 0.4)
+                     params={"theta2": 0.5}).json()
+    assert (mid["theta1"], mid["theta2"]) == (0.2, 0.5)
     assert [m["tag_id"] for m in mid["misses"]] == ["t7"]  # t2 ∈top-K 不算漏
-    # 摘要侧 r/n_relevant 随 θ2 变
+    # 摘要侧 r/n_relevant 随 θ2 变（θ2=0.5：t2/t7 相关 → r=1/2、n=2）
     summary_mid = client.get(f"{_BASE}/runs/{_MOVIES_RUN}/movies",
-                             params={"theta_r": 0.4}).json()
+                             params={"theta2": 0.5}).json()
     assert summary_mid["rows"][0]["r_at_k"] == pytest.approx(0.5)  # t2 / 2 相关
     assert summary_mid["rows"][0]["n_relevant"] == 2
 
@@ -987,7 +1036,7 @@ def test_movies_falls_back_to_live(client):
     body = r.json()
     assert [row["tt"] for row in body["rows"]] == ["tt0000002", "tt0000001"]
     assert body["rows"][1]["funnel"] == _FUNNEL
-    bad = client.get(f"{_BASE}/runs/run-live/movies", params={"theta_p": 0.3})
+    bad = client.get(f"{_BASE}/runs/run-live/movies", params={"theta1": 0.3})
     assert bad.status_code == 400
     detail = client.get(f"{_BASE}/runs/run-live/movies/tt0000001").json()
     assert detail["trace"]["counts"] == _FUNNEL

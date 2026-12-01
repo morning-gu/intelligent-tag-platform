@@ -51,7 +51,15 @@ from fastapi import HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from tagplatform.services.eval.closed_ranking import DEFAULT_KS, DEFAULT_THETAS
+from tagplatform.services.eval.closed_ranking import (
+    DEFAULT_K_P,
+    DEFAULT_KS,
+    DEFAULT_N,
+    DEFAULT_NS,
+    DEFAULT_THETA_P,
+    DEFAULT_THETA_R,
+    DEFAULT_THETAS,
+)
 from tagplatform.services.eval.dataset import movie_entries, scan_datasets
 from tagplatform.services.eval.movie_breakdown import breakdown_movie, summarize_movies
 from tagplatform.services.eval.open_report import (
@@ -132,9 +140,12 @@ class RunStateOut(BaseModel):
 
 
 class RunSummaryOut(BaseModel):
-    """历史行（history()）：摘要四键按统一取格约定出（p10/ndcg10 @θ≈0.2、
-    r20 @θ≈0.8 的最近有值格，custom-θ run 回退；无报告/无有值格 → None
-    宁缺勿崩）；finished_at 终态时刻（meta 终态写盘带出，老 run 无 → None）。"""
+    """历史行（history()）：记录行五指标 = 固定口径（报告重设计
+    2026-12-01，schema v2 版本门直取固定格，取格回退整套退役）——
+    P@10(θ0.2) / R@10(θ0.8)（带 n_valid）/ P@10(N=3) / R@10(N=3)=交集/10
+    （固k）/ nDCG@10 三档(0.2,0.8)；旧 schema 报告或运行中（report 未落
+    盘）→ 全 None 宁缺勿假。finished_at 终态时刻（meta 终态写盘带出，
+    老 run 无 → None）。"""
 
     run_id: str
     dataset_id: str | None = None
@@ -145,10 +156,12 @@ class RunSummaryOut(BaseModel):
     started_at: str | None = None
     finished_at: str | None = None
     error: str | None = None
-    ndcg10: float | None = None
     p10: float | None = None
-    r20: float | None = None
-    coverage_median: float | None = None
+    r10: float | None = None
+    r10_n_valid: int | None = None
+    p10_n3: float | None = None
+    r10_n3: float | None = None
+    ndcg10_graded: float | None = None
 
 
 class OpenRunSummaryOut(BaseModel):
@@ -403,20 +416,17 @@ def _run_state_out(state) -> RunStateOut:
                        finished_at=state.finished_at, error=state.error)
 
 
-def _movies_read(settings: Settings,
-                 run_id: str) -> tuple[list[dict], Sequence[float],
-                                       Sequence[int]]:
-    """单片明细两端点的共同读侧（协议转换，模式同 get_run_report）：
+def _movies_read(settings: Settings, run_id: str) -> list[dict]:
+    """单片明细端点的共同读侧（协议转换，模式同 get_run_report）：
 
     - run 目录守卫不过 → 404「run 不存在」（与 GET /runs/{run_id} 同口径）；
     - 行集读取回落序 raw_results.json → live.json（运行中增量发布的部分
       行集，与 raw 同形——实时进度明细）：缺失/截断/非 list、或行级不是
       带 tt 键的 dict（残缺行会在指标计算处 KeyError/AttributeError 打
       500）按该源缺失容错，首个合法源胜出；两处都无合法源 → 404「无单片
-      明细」（运行中 run 与 meta→raw 写序非原子窗口的既定容错，不 500）；
-    - meta.json 缺失/损坏 → 档位回落 DEFAULT_THETAS / DEFAULT_KS；thetas
-      与 ks 两键独立读取独立回落（缺一不影响另一——老 run 半残 meta
-      照常出数）。
+      明细」（运行中 run 与 meta→raw 写序非原子窗口的既定容错，不 500）。
+    - 档位读取退役（报告重设计 2026-12-01）：meta thetas/ks 不再参与
+      取值/校验——档位全局固定（closed_ranking 常量），meta 半残照常出数。
     """
     run_dir = _run_dir(settings, run_id)
     if run_dir is None:
@@ -438,33 +448,45 @@ def _movies_read(settings: Settings,
     if rows is None:
         raise HTTPException(status_code=404,
                             detail=f"该 run 无单片明细（未完成或产物缺失）：{run_id!r}")
-    thetas: Sequence[float] = DEFAULT_THETAS
-    ks: Sequence[int] = DEFAULT_KS
-    try:
-        meta = json.loads((run_dir / "meta.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        meta = None
-    if isinstance(meta, dict):
-        meta_thetas = meta.get("thetas")
-        if (isinstance(meta_thetas, list) and meta_thetas
-                and all(isinstance(x, (int, float)) for x in meta_thetas)):
-            thetas = meta_thetas
-        meta_ks = meta.get("ks")
-        if (isinstance(meta_ks, list) and meta_ks
-                and all(isinstance(x, int) for x in meta_ks)):
-            ks = meta_ks
-    return rows, thetas, ks
+    return rows
 
 
-def _theta_or_400(thetas: Sequence[float], value: float, name: str) -> float:
-    """query 传入的 θ 必须是 run 网格档之一（浮点相等比较；增补
-    2026-11-22）；否则 400 带合法值清单——语义校验集中本层（模式同
-    set_dataset_root 的目录校验段），pydantic 只管 float 形状。"""
-    if not any(value == t for t in thetas):
+def _metric_params_or_400(*, k: int | None, theta1: float | None,
+                          theta2: float | None, n: int | None) -> dict:
+    """门参四参校验（对固定常量，报告重设计 2026-12-01）：
+
+    - theta1/theta2 ∈ DEFAULT_THETAS；有效对（参数或缺省合成）须
+      theta1 < theta2（分级门约定）；
+    - k ∈ DEFAULT_KS、n ∈ DEFAULT_NS；
+    - 违规 → 400 带参数名与合法值清单（语义校验集中本层，模式同
+      set_dataset_root 的目录校验段，pydantic 只管形状）；
+    - 返回已置参的 kwargs dict（None 值剔除 → 服务端缺省档）。
+    """
+    if theta1 is not None and not any(theta1 == t for t in DEFAULT_THETAS):
         raise HTTPException(
             status_code=400,
-            detail=f"{name} 需为该 run 网格档之一：{list(thetas)}")
-    return value
+            detail=f"theta1 需为档位之一：{list(DEFAULT_THETAS)}")
+    if theta2 is not None and not any(theta2 == t for t in DEFAULT_THETAS):
+        raise HTTPException(
+            status_code=400,
+            detail=f"theta2 需为档位之一：{list(DEFAULT_THETAS)}")
+    effective1 = DEFAULT_THETA_P if theta1 is None else theta1
+    effective2 = DEFAULT_THETA_R if theta2 is None else theta2
+    if effective1 >= effective2:
+        raise HTTPException(
+            status_code=400,
+            detail=(f"theta1 须小于 theta2（分级门）："
+                    f"({effective1}, {effective2})"))
+    if k is not None and k not in DEFAULT_KS:
+        raise HTTPException(
+            status_code=400, detail=f"k 需为档位之一：{list(DEFAULT_KS)}")
+    if n is not None and n not in DEFAULT_NS:
+        raise HTTPException(
+            status_code=400, detail=f"n 需为档位之一：{list(DEFAULT_NS)}")
+    return {key: value
+            for key, value in (("k", k), ("theta1", theta1),
+                               ("theta2", theta2), ("n", n))
+            if value is not None}
 
 
 # ---------------------------------------------------------------- 用例
@@ -519,17 +541,15 @@ def create_eval_run(
     service,
     dataset: str,
     movies: dict,
-    thetas: Sequence[float] | None,
-    ks: Sequence[int] | None,
     concurrency: int | None,
 ) -> RunCreatedOut:
-    """起跑（错误映射集中处）：未知 dataset 404 → 校验失败 400 → busy 409。"""
+    """起跑（错误映射集中处）：未知 dataset 404 → 校验失败 400 → busy 409。
+    自定义 θ/K 档位退役（报告重设计 2026-12-01：档位全局固定，用户 spec
+    「启动阈值：档位只设置三档」——service.start 落固定档进 meta）。"""
     _dataset_or_404(service.effective_root, dataset)
     try:
         run_id = service.start(
             dataset, movies,
-            thetas=(thetas if thetas is not None else DEFAULT_THETAS),
-            ks=(ks if ks is not None else DEFAULT_KS),
             concurrency=(concurrency if concurrency is not None
                          else DEFAULT_CONCURRENCY))
     except EvalValidationError as exc:  # 选片越权/库未就绪/零交集/并发非法
@@ -616,21 +636,19 @@ def get_run_file(settings: Settings, run_id: str, name: str) -> FileResponse:
 def get_run_movies(
     settings: Settings,
     run_id: str,
-    theta_p: float | None,
-    theta_r: float | None,
+    k: int | None,
+    theta1: float | None,
+    theta2: float | None,
+    n: int | None,
 ) -> MovieSummaryOut:
     """run 的逐片摘要（badcase 视图主表）：读盘现算（落盘结构零改动，
-    历史 run 即时可用）——失败置顶、P@K 升序的坏例优先；门参化（报告
-    重设计 2026-12-01：theta_p/theta_r query 映射 theta1/theta2 门，非法
-    档 400 带合法清单；k/n 走常量缺省——终版四参校验随 Task 5），
-    档位包层回传、前端表头按其拼字面量。"""
-    rows, thetas, ks = _movies_read(settings, run_id)
+    历史 run 即时可用）——失败置顶、P@K 升序的坏例优先；门参四参
+    （k/theta1/theta2/n，校验对固定常量、缺省 10/0.2/0.8/3 与记录行
+    同源；非法值 400 带合法清单），档位包层回传、前端表头按其拼字面量。"""
+    rows = _movies_read(settings, run_id)
     payload = summarize_movies(
         rows, set(_library_tag_map()),
-        theta1=(_theta_or_400(thetas, theta_p, "theta_p")
-                if theta_p is not None else None),
-        theta2=(_theta_or_400(thetas, theta_r, "theta_r")
-                if theta_r is not None else None))
+        **_metric_params_or_400(k=k, theta1=theta1, theta2=theta2, n=n))
     return MovieSummaryOut(**payload)
 
 
@@ -638,21 +656,20 @@ def get_run_movie_detail(
     settings: Settings,
     run_id: str,
     tt: str,
-    theta_p: float | None,
-    theta_r: float | None,
+    k: int | None,
+    theta1: float | None,
+    theta2: float | None,
+    n: int | None,
 ) -> MovieDetailOut:
     """单片明细（摘要行展开懒加载）：计分清单（双 hit 门）+ 空间外 +
     漏检（双门一表）三表；misses 的 tag_name 从当前标签库回填（库缺该
     标签 → None）；tt 只做 JSON 行内查找、不参与路径拼接，未知 tt → 404；
-    门参同摘要端点（theta_p/theta_r query 映射 theta1/theta2，非法档 400）。"""
-    rows, thetas, ks = _movies_read(settings, run_id)
+    门参同摘要端点（k/theta1/theta2/n，非法值 400）。"""
+    rows = _movies_read(settings, run_id)
     tag_map = _library_tag_map()
     detail = breakdown_movie(
         rows, tt, set(tag_map), tag_map,
-        theta1=(_theta_or_400(thetas, theta_p, "theta_p")
-                if theta_p is not None else None),
-        theta2=(_theta_or_400(thetas, theta_r, "theta_r")
-                if theta_r is not None else None))
+        **_metric_params_or_400(k=k, theta1=theta1, theta2=theta2, n=n))
     if detail is None:
         raise HTTPException(status_code=404,
                             detail=f"影片不在该 run 明细中：{tt!r}")
@@ -675,7 +692,7 @@ def get_run_movie_raw_file(settings: Settings, run_id: str,
     if not _TT_FILENAME_RE.fullmatch(tt):
         raise HTTPException(status_code=404,
                             detail=f"该 run 无此影片的原始输出：{tt!r}")
-    rows, _, _ = _movies_read(settings, run_id)
+    rows = _movies_read(settings, run_id)
     if not any(row.get("tt") == tt for row in rows):
         raise HTTPException(status_code=404,
                             detail=f"该 run 无此影片的原始输出：{tt!r}")

@@ -381,7 +381,13 @@ def test_run_completes_and_writes_artifacts(svc, root):
     state = svc.get(run_id)
     assert state.finished_at is not None
     mine = next(r for r in svc.history() if r["run_id"] == run_id)
-    assert mine["status"] == "succeeded" and mine["finished_at"] is not None and mine["ndcg10"] is not None
+    assert mine["status"] == "succeeded" and mine["finished_at"] is not None
+    # 记录行五指标（schema v2 新 run：五格全有值——worker 产 schema 2）
+    assert mine["p10"] is not None and mine["r10"] is not None
+    assert mine["p10_n3"] is not None and mine["r10_n3"] is not None
+    assert mine["ndcg10_graded"] is not None
+    # meta 档位快照：起跑自定义退役 → 固定三档（用户 spec「只设置三档」）
+    assert meta["thetas"] == [0.2, 0.5, 0.8] and meta["ks"] == [10, 15, 20]
 
 
 def test_run_uses_run_start_library_snapshot(eval_setup):
@@ -918,16 +924,58 @@ def test_history_scans_disk_and_infers_interrupted(svc):  # Review Focus 4
     assert [r["run_id"] for r in rows] == ["run-new", "run-old",
                                            "run-wrongtheta", "run-trunc"]
     assert rows[0]["status"] == "interrupted"
-    assert rows[0]["ndcg10"] is None and rows[0]["r20"] is None
+    _SUMMARY_KEYS = ("p10", "r10", "r10_n_valid", "p10_n3", "r10_n3",
+                     "ndcg10_graded")
+    assert all(rows[0][key] is None for key in _SUMMARY_KEYS)
     assert rows[1]["status"] == "succeeded"
-    # 统一取格：p10/ndcg10 @θ0.2、r20 @θ0.8（都精确存在）
-    assert (rows[1]["ndcg10"], rows[1]["p10"], rows[1]["r20"],
-            rows[1]["coverage_median"]) == (0.75, 0.55, 0.45, 0.8)
-    assert (rows[2]["ndcg10"], rows[2]["p10"], rows[2]["r20"]) == (
-        0.9, 0.9, None)  # custom-θ 回退：K=10 落 0.6 格、无 K=20 行
-    assert rows[2]["coverage_median"] == 0.5  # 覆盖率与 θ 无关，照常读出
-    assert rows[3]["ndcg10"] is None and rows[3]["coverage_median"] is None
+    # 旧 schema（无 schema 键/新节）→ 版本门：五指标全 None（宁缺勿假，
+    # 等迁移重算——不读旧 grid 半新半旧）
+    assert all(rows[1][key] is None for key in _SUMMARY_KEYS)
+    assert all(rows[2][key] is None for key in _SUMMARY_KEYS)
+    assert all(rows[3][key] is None for key in _SUMMARY_KEYS)
     assert all(r["dataset_id"] == "emotion" for r in rows)
+
+
+def test_history_summary_five_metrics(svc):
+    """记录行五指标（schema v2 固定格直取，无取格回退）：p10/r10 ← grid
+    (0.2,10)/(0.8,10)、p10_n3/r10_n3 ← n_grid (10,3)、ndcg10_graded ←
+    ndcg.graded (0.2,0.8)@10；r10 带 n_valid。"""
+    out = Path(svc.settings.eval_output_root)
+    d = out / "run-v2"
+    d.mkdir(parents=True)
+    (d / "meta.json").write_text(json.dumps({
+        "run_id": "run-v2", "status": "succeeded", "done": 131, "total": 131,
+        "failed": 0, "started_at": "2026-11-27T10:59:59+00:00",
+        "dataset": {"id": "emotion"}}, ensure_ascii=False), encoding="utf-8")
+    (d / "report.json").write_text(json.dumps({
+        "schema": 2,
+        "grid": [
+            {"theta": 0.2, "k": 10, "n_valid": 131, "precision": 0.4127,
+             "recall": 0.29, "precision_ci": None, "recall_ci": None,
+             "precision_random": 0.1, "recall_random": 0.1},
+            {"theta": 0.8, "k": 10, "n_valid": 86, "precision": 0.5,
+             "recall": 0.62, "precision_ci": None, "recall_ci": None,
+             "precision_random": 0.1, "recall_random": 0.12},
+        ],
+        "n_grid": [
+            {"k": 10, "n": 3, "n_valid": 131, "p": 0.7115, "p_ci": None,
+             "r_fixk": 0.6863, "r_fixk_ci": None, "r_gtwin": 0.2288,
+             "r_gtwin_ci": None, "hits": 899, "p_random": 0.361,
+             "r_fixk_random": 0.361, "r_gtwin_random": 0.12},
+            {"k": 15, "n": 3, "n_valid": 131, "p": 0.8126, "p_ci": None,
+             "r_fixk": 0.7125, "r_fixk_ci": None, "r_gtwin": 0.2375,
+             "r_gtwin_ci": None, "hits": 1400, "p_random": 0.54,
+             "r_fixk_random": 0.54, "r_gtwin_random": 0.18},
+        ],
+        "ndcg": {"continuous": [], "graded": [
+            {"lo": 0.2, "hi": 0.8, "k": 10, "n_valid": 131, "ndcg": 0.6596,
+             "ndcg_ci": None, "ndcg_random": 0.5},
+        ]},
+    }, ensure_ascii=False), encoding="utf-8")
+    row = next(r for r in svc.history() if r["run_id"] == "run-v2")
+    assert (row["p10"], row["r10"], row["r10_n_valid"]) == (0.4127, 0.62, 86)
+    assert (row["p10_n3"], row["r10_n3"]) == (0.7115, 0.6863)
+    assert row["ndcg10_graded"] == 0.6596
 
 
 def test_history_running_progress_uses_registry(eval_setup, root6):
@@ -955,56 +1003,62 @@ def test_history_running_progress_uses_registry(eval_setup, root6):
         meta["done"], meta["total"], meta["failed"])
 
 
-def test_history_summary_theta_row_empty_falls_back_or_none(svc):  # Review Focus 2
-    """统一取格的「有值格」判定：目标 θ 行的格值为 null（该 θ 无有效影片）
-    → 不算有值，回退最近有值档；整档无值 → None（宁缺勿假）。"""
+def test_history_summary_schema2_null_cells_none(svc):  # Review Focus 2
+    """schema v2 固定格直取的 None 规则：目标格值为 null（该 θ 无有效
+    影片）→ 该键 None；节缺格（如无 n_grid 的残缺报告）→ None。宁缺勿
+    假，无回退（报告重设计：档位固定，取格回退整套退役）。"""
     out = Path(svc.settings.eval_output_root)
-    # run-emptyrow：θ0.2 行 K=10 格全 null、θ0.8 行 K=20 格 null → 回退
-    # θ0.4 有值格；K=20 只有 θ0.4 行有值 → r20 也回退 0.4
-    d = out / "run-emptyrow"
+    # run-emptycell：schema 2 但 (0.2,10) precision=None、(0.8,10) 缺行
+    # → p10=None、r10=None；n_grid (10,3) 在 → N 系两键照读
+    d = out / "run-emptycell"
     d.mkdir(parents=True)
     (d / "meta.json").write_text(json.dumps({
-        "run_id": "run-emptyrow", "status": "succeeded", "done": 2, "total": 2,
+        "run_id": "run-emptycell", "status": "succeeded", "done": 2, "total": 2,
         "failed": 0, "started_at": "2026-11-19T10:00:00+00:00",
         "dataset": {"id": "emotion"}}, ensure_ascii=False), encoding="utf-8")
     (d / "report.json").write_text(json.dumps({
+        "schema": 2,
         "grid": [
             {"theta": 0.2, "k": 10, "n_valid": 0, "precision": None,
-             "recall": None, "ndcg": None},
-            {"theta": 0.8, "k": 20, "n_valid": 0, "precision": None,
-             "recall": None, "ndcg": None},
-            {"theta": 0.4, "k": 10, "n_valid": 2, "precision": 0.3,
-             "recall": 0.4, "ndcg": 0.4},
-            {"theta": 0.4, "k": 20, "n_valid": 2, "precision": 0.2,
-             "recall": 0.25, "ndcg": 0.3},
+             "recall": None},
+            {"theta": 0.8, "k": 15, "n_valid": 2, "precision": 0.3,
+             "recall": 0.4},
+        ],
+        "n_grid": [
+            {"k": 10, "n": 3, "n_valid": 2, "p": 0.7, "r_fixk": 0.6,
+             "r_gtwin": 0.2},
         ]}, ensure_ascii=False), encoding="utf-8")
-    # run-allnull：四行全 null → 全 None（不取无值格的「θ」也不取值）
-    d2 = out / "run-allnull"
-    d2.mkdir(parents=True)
-    (d2 / "meta.json").write_text(json.dumps({
-        "run_id": "run-allnull", "status": "succeeded", "done": 2, "total": 2,
-        "failed": 0, "started_at": "2026-11-18T10:00:00+00:00",
-        "dataset": {"id": "emotion"}}, ensure_ascii=False), encoding="utf-8")
-    (d2 / "report.json").write_text(json.dumps({
-        "grid": [
-            {"theta": 0.2, "k": 10, "n_valid": 0, "precision": None,
-             "recall": None, "ndcg": None},
-            {"theta": 0.4, "k": 10, "n_valid": 0, "precision": None,
-             "recall": None, "ndcg": None},
-            {"theta": 0.8, "k": 20, "n_valid": 0, "precision": None,
-             "recall": None, "ndcg": None},
-            {"theta": 0.4, "k": 20, "n_valid": 0, "precision": None,
-             "recall": None, "ndcg": None},
-        ]}, ensure_ascii=False), encoding="utf-8")
-
     rows = svc.history()
-    by_id = {r["run_id"]: r for r in rows}
-    empty = by_id["run-emptyrow"]
-    assert (empty["ndcg10"], empty["p10"], empty["r20"]) == (
-        0.4, 0.3, 0.25)  # θ0.2/0.8 行无值 → 回退 θ0.4 有值格
-    allnull = by_id["run-allnull"]
-    assert (allnull["ndcg10"], allnull["p10"], allnull["r20"]) == (
-        None, None, None)  # 全 null → None（宁缺勿假）
+    row = next(r for r in rows if r["run_id"] == "run-emptycell")
+    assert row["p10"] is None        # (0.2,10) precision=None → None
+    assert row["r10"] is None        # 无 (0.8,10) 行 → None（不回退 K15）
+    assert row["r10_n_valid"] is None
+    assert (row["p10_n3"], row["r10_n3"]) == (0.7, 0.6)
+    assert row["ndcg10_graded"] is None  # 无 ndcg 节 → None
+
+
+def test_read_summary_old_schema_all_none(svc):  # Review Focus 1
+    """旧 schema report.json（手造、含旧 ndcg 键、无 schema/新节）→
+    记录行五指标全 None 不崩（版本门：等迁移重算——半新半旧宁缺勿假）。"""
+    out = Path(svc.settings.eval_output_root)
+    d = out / "run-oldschema"
+    d.mkdir(parents=True)
+    (d / "meta.json").write_text(json.dumps({
+        "run_id": "run-oldschema", "status": "succeeded", "done": 2,
+        "total": 2, "failed": 0, "started_at": "2026-11-19T10:00:00+00:00",
+        "dataset": {"id": "emotion"}}, ensure_ascii=False), encoding="utf-8")
+    (d / "report.json").write_text(json.dumps({
+        "grid": [
+            {"theta": 0.2, "k": 10, "n_valid": 2, "precision": 0.55,
+             "recall": 0.65, "ndcg": 0.75},
+            {"theta": 0.8, "k": 20, "n_valid": 2, "precision": 0.3,
+             "recall": 0.45, "ndcg": 0.5},
+        ],
+        "coverage": {"median": 0.8}}, ensure_ascii=False), encoding="utf-8")
+    row = next(r for r in svc.history() if r["run_id"] == "run-oldschema")
+    for key in ("p10", "r10", "r10_n_valid", "p10_n3", "r10_n3",
+                "ndcg10_graded"):
+        assert row[key] is None
 
 
 # ---------------------------------------------------------------- 数据集根快照（Task 2）
