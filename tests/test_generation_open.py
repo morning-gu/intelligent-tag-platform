@@ -22,6 +22,7 @@ from conftest import MOCK_EMBEDDER, MOCK_LLM
 from tagplatform.services.generation import GenerationPolicy, GenerationSpec, movie_memes
 from tagplatform.services.generation.open.mtg import keyframes as keyframes_mod
 from tagplatform.services.generation.open.mtg import pipeline as mtg_pipeline
+from tagplatform.services.generation.open.mtg import web_candidates
 from tagplatform.services.generation.open.mtg.merge import MergedCandidate
 from tagplatform.services.generation.open.mtg.web_candidates import WebSearch
 from tagplatform.services.generation.open.producer import OpenTagProducer
@@ -492,6 +493,33 @@ def test_open_web_candidates_share_judge_evidence_cap_and_dedup(
         "无足够全片依据": "全片级但只有单场支撑",
     }
     assert [row["tag"] for row in report["library"]["truncated"]] == ["网络配额淘汰"]
+
+
+@pytest.mark.parametrize("qianfan_key", ["qianfan-test-key", ""])
+def test_open_web_search_defaults_to_qianfan_without_provider_fallback(
+        content_fixture, monkeypatch, qianfan_key):
+    monkeypatch.delenv("TAGPLT_MTG_WEB_MEMES_PROVIDER", raising=False)
+    settings = Settings(
+        _env_file=None, use_mock_llm=False, mtg_judge_enabled=True,
+        mtg_web_memes_enabled=True, mtg_web_memes_max_tags=2,
+        baidu_search_api_key=qianfan_key, bocha_search_api_key="bocha-test-key",
+    )
+    scheduled = []
+    pending = Future()
+
+    def submit(fn, *args):
+        scheduled.append(args[3])
+        return pending
+
+    monkeypatch.setattr(web_candidates._pool, "submit", submit)
+    search = web_candidates.start_web_search(settings, content_fixture, [], object())
+
+    if qianfan_key:
+        assert scheduled == ["qianfan"]
+        assert search.audit["provider"] == "qianfan"
+    else:
+        assert scheduled == []
+        assert search.audit["status"] == "unconfigured"
 
 
 def test_web_search_timeout_cancels_pending_work():

@@ -137,7 +137,7 @@ class Settings(BaseSettings):
     mtg_judge_temperature: float = 0.0
     # 仅在已配置搜索密钥的真实开放生成中启用联网候选。
     mtg_web_memes_enabled: bool = True
-    mtg_web_memes_provider: Literal["auto", "bocha", "qianfan"] = "auto"
+    mtg_web_memes_provider: Literal["qianfan", "bocha"] = "qianfan"
     mtg_web_memes_model: str = "deepseek-v4.1-flash"
     mtg_web_memes_search_budget: int = Field(default=6, ge=1, le=20)
     mtg_web_memes_timeout: float = Field(default=180.0, gt=0)

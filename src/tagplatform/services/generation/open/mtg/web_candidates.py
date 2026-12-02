@@ -59,9 +59,7 @@ def start_web_search(settings: Settings, contents: ContentJSON, directories: lis
         return WebSearch({"status": "no_movie_title"})
     keys = {"bocha": settings.bocha_search_api_key, "qianfan": settings.baidu_search_api_key}
     provider = settings.mtg_web_memes_provider
-    if provider == "auto":
-        provider = next((name for name, key in keys.items() if key.strip()), None)
-    if not provider or not keys[provider].strip():
+    if not keys[provider].strip():
         return WebSearch({"status": "unconfigured"})
     deadline = time.monotonic() + settings.mtg_web_memes_timeout
     audit = {"status": "running", "provider": provider, "model": settings.mtg_web_memes_model,
