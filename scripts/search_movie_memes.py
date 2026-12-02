@@ -10,7 +10,7 @@ from filelock import FileLock, Timeout
 
 from tagplatform.services.generation.movie_memes import (
     CATEGORIES, DEFAULT_BUDGET, SEARCH_PROVIDERS, SOURCES, Query, SearchSession,
-    Submission, run_deepseek,
+    SubmitAction, run_deepseek,
 )
 
 
@@ -50,7 +50,7 @@ def main(argv: list[str] | None = None) -> None:
             elif args.query is not None:
                 result = session.advance(Query(**action_fields, query=args.query))
             else:
-                result = session.advance(Submission.model_validate_json(args.final.read_text(encoding="utf-8-sig")))
+                result = session.advance(SubmitAction.model_validate_json(args.final.read_text(encoding="utf-8-sig")))
         print(json.dumps(result, ensure_ascii=False, indent=2))
     except Timeout:
         parser.exit(1, "该实验目录正在使用中。\n")

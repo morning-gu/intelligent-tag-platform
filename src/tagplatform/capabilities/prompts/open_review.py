@@ -12,7 +12,7 @@ from tagplatform.capabilities.prompts._evaluation import (
     UNIFIED_EVALUATION_CRITERIA as _UNIFIED_EVALUATION_CRITERIA,
 )
 
-REVIEW_PROMPT_VERSION = "open-review-v20-web-memes"
+REVIEW_PROMPT_VERSION = "open-review-v21-web-source-context"
 
 _REVIEW_HEADER = """## 开放标签评分
 你是影视标签评估员。对「待评估标签」中的每条标签独立评分，原样返回每个 id。
@@ -34,9 +34,9 @@ REVIEW_PROMPT = (
     + "- evidence_scene_ids：填写实际支撑相关性结论的完整场景 ID，无引用时返回空数组。"
     "film 的 relevance ≥3 时列出至少两个独立场景。scene 只在该标签的 scene_ids 内取证。\n"
     "- web_usage_supported：带 web_meme 时必填 true 或 false。"
-    "影片衍生梗须有摘录支持观众实际玩梗、二创或片外挪用，纯复述和摘抄台词不足。"
-    "通用热词须有摘录支持相同含义的现实用法，可来自其他作品或日常语境。"
-    "检索方的用法主张用于理解线索，取舍依据是摘录本身。\\n"
+    "影片衍生梗须有网页摘要或片段支持观众实际玩梗、二创或片外挪用，纯复述和摘抄台词不足。"
+    "通用热词须有网页摘要或片段支持相同含义的现实用法，可来自其他作品或日常语境。"
+    "依据网页材料的语义判断其是否支持用法主张。可从语境和改写判断，词形一致只是一种线索。\n"
     "- confidence：0–1，对本条评分结果的把握。\n"
     "只输出一个 JSON 对象，每个目标 id 返回一次。例如：\n"
     '{"reviews":[{"id":"t0",'

@@ -37,7 +37,8 @@ def test_both_arms_receive_identical_prompts_results_and_budget(tmp_path, monkey
     }])
     monkeypatch.setattr(search, "build_bocha_search_tool", lambda _: tool)
     completions = Mock()
-    actions = iter([QUERY, final])
+    draft = {"candidates": [{**final["candidates"][0], "evidence": [{"url": "https://example.com/a"}]}]}
+    actions = iter([QUERY, draft])
     prompts_seen = []
 
     def respond(**kwargs):
@@ -64,7 +65,7 @@ def test_both_arms_receive_identical_prompts_results_and_budget(tmp_path, monkey
     with pytest.raises(SystemExit):
         main([manual, *query_args({**QUERY, "query": "再查一次"})])
     submission = tmp_path / "submission.json"
-    submission.write_text(json.dumps(final), encoding="utf-8")
+    submission.write_text(json.dumps(draft), encoding="utf-8")
     main([manual, "--final", str(submission)])
     (tmp_path / "codex" / "candidates.json").unlink()
     main([manual, "--final", str(submission)])
@@ -171,34 +172,58 @@ def test_prompt_examples_follow_schema_and_system_prompt_is_film_independent():
     assert system == search.initial_messages("乙片", 8)[0]["content"]
     examples = [line for line in system.splitlines() if line.startswith("{")]
     actions = [search.ACTION.validate_json(line) for line in examples]
-    assert [type(action) for action in actions] == [search.Query, search.Submission]
+    assert [type(action) for action in actions] == [search.Query, search.SubmitAction]
     bracketed = json.loads(examples[1])
     bracketed["candidates"][0]["term"] = "让子弹飞一会儿（先别急）"
     with pytest.raises(pydantic.ValidationError, match="hint"):
-        search.Submission.model_validate(bracketed)
+        search.SubmitAction.model_validate(bracketed)
 
 
-@pytest.mark.parametrize(("url", "title", "quote", "error"), [
-    ("https://example.com/fabricated", "访谈", "观众的原话", "未见网址"),
-    ("https://example.com/a", "假标题", "观众的原话", "evidence.title"),
-    ("https://example.com/a", "访谈", "假引文", "evidence.quotation"),
+@pytest.mark.parametrize(("url", "content", "snippet", "error"), [
+    ("https://example.com/a", "正文中的上下文", "观众的原话", None),
+    ("https://example.com/fabricated", "原文", "", "未见网址"),
+    ("https://example.com/a", " ", "", "缺少网页摘要或片段"),
 ])
-def test_submission_rejects_unmatched_evidence(tmp_path, monkeypatch, url, title, quote, error):
+def test_submission_uses_material_from_tool_record(tmp_path, monkeypatch, url, content, snippet, error):
     tool = Mock()
     tool.name = "bocha_search"
     tool.execute.return_value = ToolResult(tool=tool.name, ok=True, items=[{
-        "title": "访谈", "url": "https://example.com/a", "content": "正文",
-        "snippet": "观众的原话", "website": "", "date": "",
+        "title": "访谈", "url": "https://example.com/a", "content": content,
+        "snippet": snippet, "website": "", "date": "",
     }])
     monkeypatch.setattr(search, "build_bocha_search_tool", lambda _: tool)
     session = search.SearchSession(tmp_path, "codex", "测试片", 2)
     session.advance(search.Query.model_validate(QUERY))
-    submission = search.Submission.model_validate({
+    draft = search.SubmitAction.model_validate({
         "candidates": [{
             "term": "片中称呼", "hint": "人物的外号", "category": "film_derived", "scope": "this_film",
-            "film_link": "人物的称呼", "usage_claim": "片外沿用", "confidence": "corroborated",
-            "evidence": [{"url": url, "title": title, "quotation": quote}],
+            "film_link": "人物的称呼", "usage_claim": "观众在其他情境引用这个说法", "confidence": "corroborated",
+            "evidence": [{"url": url, "title": "模型概括的标题", "quotation": "模型转述"}],
         }],
     })
-    with pytest.raises(ValueError, match=error):
-        session.advance(submission)
+    if error:
+        with pytest.raises(ValueError, match=error):
+            session.advance(draft)
+        return
+    candidate, = session.advance(draft)["candidates"]
+    assert candidate["usage_claim"] == "观众在其他情境引用这个说法"
+    assert candidate["evidence"] == [{
+        "url": "https://example.com/a", "title": "访谈", "quotation": "正文中的上下文\n观众的原话",
+    }]
+    assert json.loads(session.messages[-1]["content"])["candidates"][0]["evidence"] == [{"url": url}]
+
+
+def test_reexports_completed_v3_results(tmp_path):
+    saved = {"candidates": [{
+        "term": "旧热梗", "hint": "常用称呼", "category": "film_derived", "scope": "this_film",
+        "film_link": "原片桥段", "usage_claim": "影迷在片外使用", "confidence": "corroborated",
+        "evidence": [{"url": "https://example.com/a", "title": "旧标题", "quotation": "旧摘录"}],
+    }]}
+    trace_path = tmp_path / "trace.json"
+    trace_path.write_text(json.dumps({
+        "protocol": 3, "arm": "codex", "stop_reason": "model_stopped",
+        "messages": [search.message("assistant", saved)],
+    }), encoding="utf-8")
+    session = search.SearchSession(tmp_path, "codex", None, None)
+    assert session.candidates() == saved
+    assert session.advance(search.SubmitAction.model_validate(saved)) == saved

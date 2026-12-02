@@ -17,8 +17,8 @@ from tagplatform.settings import Settings, get_settings
 
 MODEL = "deepseek-v4.1-flash"
 DEFAULT_BUDGET = 10
-# 动作或交稿字段变化时递增，旧目录的记录不再续跑。
-PROTOCOL = 3
+# 动作或交稿字段变化时递增。已结束的 v3 目录仍可恢复导出。
+PROTOCOL = 4
 PROMPTS = Path(__file__).parent
 NonEmptyText = Annotated[str, Field(pattern=r"\S")]
 Category = Literal["film_derived", "generic"]
@@ -55,13 +55,18 @@ class Query(Record):
     query: NonEmptyText = Field(description="发给网页搜索工具的关键词")
 
 
+class EvidenceReference(Record, extra="ignore"):
+    # 接受旧交稿的附带字段，实际证据从工具记录读取。
+    url: NonEmptyText = Field(description="本轮工具返回的网页网址。标题和材料由程序回填")
+
+
 class Evidence(Record):
-    url: NonEmptyText = Field(description="逐字照抄工具结果里的网址")
-    title: NonEmptyText = Field(description="逐字照抄该网页的标题")
-    quotation: NonEmptyText = Field(description="从该网页的 summary 或 snippet 逐字摘一小段")
+    url: NonEmptyText
+    title: NonEmptyText
+    quotation: NonEmptyText
 
 
-class Candidate(Record):
+class CandidateFields(Record):
     term: Term = Field(description="观众会直接说出口的叫法或一句流行句式，只写一个，不加括号说明")
     hint: NonEmptyText = Field(description="十几个字说明这条梗指什么，和标签一起展示")
     category: Category = Field(
@@ -76,14 +81,25 @@ class Candidate(Record):
     confidence: Literal["corroborated", "weak"] = Field(
         description="corroborated 表示工具结果里既能看到它和本片的对应，也能看到具体玩梗、二创或片外挪用（纯剧情复述、纯正经影评和纯台词摘抄不算）；"
                     "weak 表示只看到其中一侧，另一侧凭先验知识补上，并在 usage_claim 里注明缺哪一侧")
-    evidence: list[Evidence] = Field(min_length=1, description="支撑本条的网页，至少一项，每项含以下字段")
+
+
+class CandidateDraft(CandidateFields):
+    evidence: list[EvidenceReference] = Field(min_length=1, description="列出实际支撑本条用法的网页，至少一项")
+
+
+class Candidate(CandidateFields):
+    evidence: list[Evidence] = Field(min_length=1)
+
+
+class SubmitAction(Record):
+    candidates: list[CandidateDraft] = Field(max_length=8)
 
 
 class Submission(Record):
     candidates: list[Candidate] = Field(max_length=8)
 
 
-ACTION = TypeAdapter(Query | Submission)
+ACTION = TypeAdapter(Query | SubmitAction)
 
 
 def field_guide(model: type[BaseModel], indent: str = "") -> str:
@@ -102,7 +118,7 @@ def initial_messages(film: str, budget: int) -> list[dict]:
     """system 不含本轮参数，换片时可复用前缀缓存。"""
     values = {
         "film": film, "budget": budget,
-        "query_fields": field_guide(Query), "candidate_fields": field_guide(Candidate),
+        "query_fields": field_guide(Query), "candidate_fields": field_guide(CandidateDraft),
     }
     messages = []
     for role in ("system", "user"):
@@ -137,7 +153,8 @@ class SearchSession:
         self.path = folder / "trace.json" if folder is not None else None
         if self.path is not None and self.path.exists():
             self.trace = json.loads(self.path.read_text(encoding="utf-8"))
-            if self.trace.get("protocol") != PROTOCOL:
+            protocol = self.trace.get("protocol")
+            if protocol != PROTOCOL and not (protocol == 3 and self.trace.get("stop_reason")):
                 raise ValueError("该目录保存了早期协议的实验记录，请为新实验另选目录")
             self.provider = self.trace.get("provider", "bocha")
             if provider is not None and provider != self.provider:
@@ -175,35 +192,48 @@ class SearchSession:
             raise TimeoutError("网络热梗搜索超时")
         return min(default, remaining)
 
-    def candidates(self) -> dict:
-        result = json.loads(self.messages[-1]["content"])
+    def _resolve_submission(self, action: SubmitAction) -> dict:
+        pages = self.pages_by_url()
+        candidates = []
+        for draft in action.candidates:
+            sources = []
+            for url in dict.fromkeys(reference.url for reference in draft.evidence):
+                page = pages.get(url)
+                if page is None:
+                    raise ValueError(f"evidence.url 必须来自本轮网页搜索结果，未见网址：{url}")
+                text = "\n".join(value for field in ("summary", "snippet")
+                                 if (value := (page.get(field) or "").strip()))
+                if not text:
+                    raise ValueError(f"{draft.term} 的来源缺少网页摘要或片段：{url}")
+                sources.append({"url": url, "title": (page.get("title") or "").strip() or url,
+                                "quotation": text})
+            candidates.append({**draft.model_dump(exclude={"evidence"}), "evidence": sources})
+        return {"candidates": candidates}
+
+    def candidates(self, result: dict | None = None) -> dict:
+        if result is None:
+            saved = json.loads(self.messages[-1]["content"])
+            result = (self._resolve_submission(SubmitAction.model_validate(saved))
+                      if self.trace["protocol"] == PROTOCOL else saved)
         # trace 先于导出文件写入。若上次中断在两次写入之间，恢复时补齐。
         if self.folder is not None:
             write_json(self.folder / "candidates.json", result)
         return result
 
-    def advance(self, action: Query | Submission) -> dict:
+    def advance(self, action: Query | SubmitAction) -> dict:
         if self.trace["stop_reason"]:
-            if isinstance(action, Submission) and action.model_dump() == json.loads(self.messages[-1]["content"]):
-                return self.candidates()
+            if isinstance(action, SubmitAction):
+                previous = SubmitAction.model_validate_json(self.messages[-1]["content"])
+                if action == previous:
+                    return self.candidates()
             raise ValueError("本轮搜索已结束")
         remaining = self.trace["remaining_searches"]
-        if isinstance(action, Submission):
-            pages = self.pages_by_url()
-            for candidate in action.candidates:
-                for evidence in candidate.evidence:
-                    page = pages.get(evidence.url)
-                    if page is None:
-                        raise ValueError(f"evidence.url 必须逐字出自本轮网页搜索结果，未见网址：{evidence.url}")
-                    if evidence.title != page.get("title"):
-                        raise ValueError(f"{candidate.term} 的 evidence.title 与搜索结果不一致")
-                    if not any(evidence.quotation in (page.get(field) or "")
-                               for field in ("summary", "snippet")):
-                        raise ValueError(f"{candidate.term} 的 evidence.quotation 未逐字出现在网页摘要中")
+        if isinstance(action, SubmitAction):
+            resolved = self._resolve_submission(action)
             self.messages.append(message("assistant", action.model_dump()))
             self.trace["stop_reason"] = "model_stopped" if remaining else "budget_reached"
             self.save()
-            return self.candidates()
+            return self.candidates(resolved)
         if remaining == 0:
             raise ValueError("搜索额度已用完，请提交最终 candidates JSON")
 
@@ -337,6 +367,6 @@ def run_search(client, session: SearchSession) -> dict:
             if invalid >= 3:
                 raise ValueError("模型连续三次未提交有效动作，记录已保存") from exc
             continue
-        if isinstance(action, Submission):
+        if isinstance(action, SubmitAction):
             return result
         invalid = 0

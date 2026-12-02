@@ -162,11 +162,11 @@ python scripts/search_movie_memes.py data/search-experiments/we2/codex --final s
 ```
 
 `--query` 的五个参数对应 DeepSeek 每次回复的查询动作字段（`--source` 可选 `community` / `weibo` / `all`）。`--final` 读取 Codex 按提示词写出的 JSON。
-交稿的证据必须逐字匹配本轮网页的标题和摘要或片段。每组的 `trace.json` 保存搜索后端、实际提示词、查询和工具返回，`candidates.json` 保存模型交出的标签、提示语、
+交稿在 evidence 中引用本轮网页网址，在 usage_claim 中概括用法。程序从搜索结果回填标题和网页摘要或片段。每组的 `trace.json` 保存搜索后端、实际提示词、查询和工具返回，`candidates.json` 保存模型交出的标签、提示语、
 影片联系和用例出处。DeepSeek 中断后，用原目录和 `--run` 续跑会沿用原搜索后端和剩余额度。
 
 system 提示词只含固定协议，动作与交稿字段的说明由脚本里的 pydantic 字段描述生成；片名和额度放在
-user 提示词末尾。修改动作或交稿字段时递增脚本里的 `PROTOCOL`，旧目录的记录不再续跑。
+user 提示词末尾。修改动作或交稿字段时递增脚本里的 `PROTOCOL`，旧协议的未完成目录需新建实验，已完成的 v3 目录仍可恢复导出。
 
 ## 测试
 
