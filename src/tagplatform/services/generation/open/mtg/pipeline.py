@@ -714,7 +714,9 @@ def run_open_generation(spec: GenerationSpec, session: Session, llm, embedder,
         spec, llm, "generation_film", partial(build_generation_template, "film"))
     runs, merged = generate_directory_candidates(
         scene_client, film_client, contents, frames, modalities, directories=dir_hint,
-        hints=hints, run_id=spec.run_id, usage=usage)
+        hints=hints, run_id=spec.run_id, usage=usage,
+        scene_batch_size=settings.mtg_scene_batch_size,
+        directory_batch_size=settings.mtg_directory_batch_size)
     directory_targets = {candidate.candidate_id: [candidate.dir_raw] for candidate in merged}
 
     # ---- 3. judge ----

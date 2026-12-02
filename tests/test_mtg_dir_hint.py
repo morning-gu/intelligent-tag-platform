@@ -151,6 +151,52 @@ def test_directory_requests_and_film_context_before_clustering(
     assert sum(tag.level == "scene" for tag in out) == 2
 
 
+def test_generation_batches_keep_independent_slots_and_film_scope(content_fixture):
+    from tagplatform.services.generation.open.mtg.directory_candidates import generate_directory_candidates
+
+    content = _scenes(content_fixture, 3)
+    ids = [scene.scene_id for scene in content.content.scenes]
+    directories = [
+        {"dir_id": "d1", "path": "甲", "scope": "content"},
+        {"dir_id": "d2", "path": "乙", "scope": "content"},
+        {"dir_id": "d3", "path": "丙", "scope": "scene"},
+    ]
+
+    def output(key, messages):
+        prompt = _text(messages)
+        if key.startswith("film-"):
+            assert "ID：d1" in prompt and "ID：d2" in prompt and "ID：d3" not in prompt
+            assert "每个目录最多 5 条" in prompt
+            return [{"tag": "全片词", "dir": d, "scenes": ids[:2]} for d in ("d1", "d2", "d3")]
+        scene_num, dir_num = (int(part) for part in key.split("-")[1::2])
+        if (scene_num, dir_num) == (2, 2):
+            assert "路径：丙" in prompt and "当前场景" in prompt
+            return [{"tag": "边界单格"}]
+        scene_ids = ids[:2] if scene_num == 1 else ids[2:]
+        assert all(scene_id in prompt for scene_id in scene_ids)
+        dir_ids = ["d1", "d2"] if dir_num == 1 else ["d3"]
+        return [
+            {"tag": tag, "dir": directory, "scenes": [scene_id]}
+            for scene_id in [*scene_ids, "unknown"] for directory in dir_ids
+            for tag in ("共用词", "共用词", "第二词", "第三词", "超上限")
+        ] + [{"tag": "多场污染", "dir": dir_ids[0], "scenes": ids[:2]}]
+
+    client = _GenerationScript(output)
+    usage = {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0}
+    runs, candidates = generate_directory_candidates(
+        client, client, content, {}, {"script"}, directories=directories, hints=[],
+        run_id="batch", usage=usage, scene_batch_size=2, directory_batch_size=2)
+
+    assert [(run["calls"], run["items"]) for run in runs] == [(4, 25), (1, 2)]
+    assert runs[0]["requests"][0]["covered_slots"] == 4
+    assert runs[0]["requests"][0]["invalid_routes"] == 11
+    assert runs[1]["requests"][0]["invalid_routes"] == 1
+    assert [(row.dir_raw, row.scenes) for row in candidates if row.tag == "共用词"] == [
+        ("d1", tuple(ids)), ("d2", tuple(ids)), ("d3", tuple(ids[:2])),
+    ]
+    assert {row.tag for row in candidates} == {"共用词", "第二词", "第三词", "边界单格", "全片词"}
+
+
 def test_filter_rejects_out_of_directory_via_semantics_even_when_label_exists(
         session, content_fixture, dir_settings):
     """目标目录匹配度已融合进 semantics：不符目标目录的标签按低 semantics 淘汰。"""

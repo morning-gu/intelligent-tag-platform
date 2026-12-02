@@ -40,7 +40,7 @@ from tagplatform.orchestration.eval import (
     RunSummaryOut,
 )
 from tagplatform.services.generation.base import GenerationPolicy
-from tagplatform.settings import Settings
+from tagplatform.settings import OpenBatchSize, Settings
 
 router = APIRouter(prefix="/api/v1/eval/closed")
 open_router = APIRouter(prefix="/api/v1/eval/open")
@@ -76,6 +76,11 @@ class OpenRunPolicyRequest(BaseModel):
     min_confidence: float | None = None
 
 
+class OpenGenerationBatchRequest(BaseModel):
+    scenes: OpenBatchSize = 1
+    directories: OpenBatchSize = 1
+
+
 class StartOpenRunRequest(BaseModel):
     """开放评测起跑请求。影片模态沿用生产配置，并发度缺省时由服务端补齐。"""
 
@@ -83,6 +88,7 @@ class StartOpenRunRequest(BaseModel):
     movies: MovieSelection
     concurrency: int | None = None
     policy: OpenRunPolicyRequest | None = None
+    generation_batch: OpenGenerationBatchRequest | None = None
 
 
 class SetDatasetRootRequest(BaseModel):
@@ -313,7 +319,9 @@ def open_start_run(
               if payload.policy is not None else None)
     return eval_orch.create_open_run(
         service, payload.dataset, payload.movies.model_dump(),
-        payload.concurrency, policy=policy)
+        payload.concurrency, policy=policy,
+        generation_batch=(payload.generation_batch.scenes, payload.generation_batch.directories)
+        if payload.generation_batch is not None else None)
 
 
 @open_router.get("/runs", response_model=list[OpenRunSummaryOut])
