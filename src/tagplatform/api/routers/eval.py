@@ -58,13 +58,13 @@ class MovieSelection(BaseModel):
 
 
 class StartRunRequest(BaseModel):
-    """起跑请求：thetas/ks/concurrency 缺省 None → 服务端默认
-    （DEFAULT_THETAS / DEFAULT_KS / DEFAULT_CONCURRENCY）。"""
+    """起跑请求：concurrency 缺省 None → 服务端默认
+    （DEFAULT_CONCURRENCY）。自定义 θ/K 档位已退役（报告重设计
+    2026-12-01——用户 spec「启动阈值：档位只设置三档」，档位全局固定；
+    携带 thetas/ks 的旧客户端负载被忽略不报错）。"""
 
     dataset: str
     movies: MovieSelection
-    thetas: list[float] | None = None
-    ks: list[int] | None = None
     concurrency: int | None = None
 
 
@@ -142,7 +142,7 @@ def start_run(
     """起跑（错误映射集中处）：未知 dataset 404 → 校验失败 400 → busy 409。"""
     return eval_orch.create_eval_run(
         service, payload.dataset, payload.movies.model_dump(),
-        payload.thetas, payload.ks, payload.concurrency)
+        payload.concurrency)
 
 
 @router.get("/runs", response_model=list[RunSummaryOut])
@@ -208,30 +208,39 @@ def get_run_file(
 @router.get("/runs/{run_id}/movies", response_model=MovieSummaryOut)
 def get_run_movies(
     run_id: str,
-    theta_p: float | None = Query(
-        None, description="P 门 θ（须为 run 网格档；缺省=统一取格 θ≈0.2）"),
-    theta_r: float | None = Query(
-        None, description="R 门 θ（同上，缺省=统一取格 θ≈0.8；n_relevant 与明细 hit/漏检跟此门）"),
+    k: int | None = Query(
+        None, description="指标深度 K（须为档位 10/15/20；缺省=10）"),
+    theta1: float | None = Query(
+        None, description="θ1 门（须为三档 0.2/0.5/0.8 且 <θ2；缺省=0.2）"),
+    theta2: float | None = Query(
+        None, description="θ2 门（同三档；缺省=0.8，n_relevant 跟此门）"),
+    n: int | None = Query(
+        None, description="GT 名次窗倍数 N（须为 1/2/3；缺省=3）"),
     _admin: UserAccount = Depends(require_admin),
     settings: Settings = Depends(get_settings_dep),
 ) -> MovieSummaryOut:
-    """run 的逐片摘要（badcase 视图主表）：读盘现算，θ 门可拆。"""
-    return eval_orch.get_run_movies(settings, run_id, theta_p, theta_r)
+    """run 的逐片摘要（badcase 视图主表）：读盘现算，门参四参可拆。"""
+    return eval_orch.get_run_movies(settings, run_id, k, theta1, theta2, n)
 
 
 @router.get("/runs/{run_id}/movies/{tt}", response_model=MovieDetailOut)
 def get_run_movie_detail(
     run_id: str,
     tt: str,
-    theta_p: float | None = Query(
-        None, description="P 门 θ（只回显；明细分类不使用）"),
-    theta_r: float | None = Query(
-        None, description="R 门 θ（hit 标记与 misses 按此门）"),
+    k: int | None = Query(
+        None, description="指标深度 K（须为档位 10/15/20；缺省=10）"),
+    theta1: float | None = Query(
+        None, description="θ1 门（双 hit 的 hit_theta1 按此门）"),
+    theta2: float | None = Query(
+        None, description="θ2 门（misses 的 miss_theta2 按此门）"),
+    n: int | None = Query(
+        None, description="GT 名次窗倍数 N（hit_n/miss_n 按此窗）"),
     _admin: UserAccount = Depends(require_admin),
     settings: Settings = Depends(get_settings_dep),
 ) -> MovieDetailOut:
     """单片明细（摘要行展开懒加载）：计分清单 + 空间外 + 漏检三表。"""
-    return eval_orch.get_run_movie_detail(settings, run_id, tt, theta_p, theta_r)
+    return eval_orch.get_run_movie_detail(settings, run_id, tt,
+                                          k, theta1, theta2, n)
 
 
 @router.get("/runs/{run_id}/movies/{tt}/llm-raw")

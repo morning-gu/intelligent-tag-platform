@@ -33,13 +33,12 @@ export interface MovieSelection {
   ids?: string[]
 }
 
-/** 起跑请求体：thetas/ks/concurrency 缺省 → 服务端默认网格/并发
- * （前端仅在用户填写时逐字段携带）。 */
+/** 起跑请求体：concurrency 缺省 → 服务端默认并发。自定义 θ/K 档位已
+ * 退役（报告重设计 2026-12-01：档位全局固定——用户 spec「启动阈值：档位
+ * 只设置三档」；携带 thetas/ks 的旧客户端负载被后端忽略不报错）。 */
 export interface StartRunRequest {
   dataset: string
   movies: MovieSelection
-  thetas?: number[]
-  ks?: number[]
   concurrency?: number
 }
 
@@ -57,10 +56,12 @@ export interface RunStatus {
   error: string | null
 }
 
-/** 历史摘要行（与后端 RunSummaryOut 一致）：摘要四键按统一取格约定
- * （P@10/nDCG@10 @θ≈0.2、R@20 @θ≈0.8 的最近有值格，custom-θ run 回退；
- * 无报告/无有值格 → null，宁缺勿崩）；error 为失败留痕（终态 failed 才有）；
- * finished_at 终态时刻（老 run 无 → null）。 */
+/** 历史摘要行（与后端 RunSummaryOut 一致）：记录行五指标 = 固定口径
+ * （报告重设计 2026-12-01，schema v2 版本门直取——旧 schema 报告/运行中
+ * → 全 null 宁缺勿假，等迁移重算）：P@10(θ0.2) / R@10(θ0.8)（r10_n_valid
+ * 为该格参与片数）/ P@10(N=3) / R@10(N=3)=交集/10（固k）/ nDCG@10
+ * 三档(0.2,0.8)；error 为失败留痕（终态 failed 才有）；finished_at 终态
+ * 时刻（老 run 无 → null）。 */
 export interface RunSummary {
   run_id: string
   dataset_id: string | null
@@ -71,33 +72,76 @@ export interface RunSummary {
   started_at: string | null
   finished_at: string | null
   error: string | null
-  ndcg10: number | null
   p10: number | null
-  r20: number | null
-  coverage_median: number | null
+  r10: number | null
+  r10_n_valid: number | null
+  p10_n3: number | null
+  r10_n3: number | null
+  ndcg10_graded: number | null
 }
 
-/** θ×K 网格单格（report.json grid 行）：指标 null 表示该 θ 下无有效影片
- * （None≠0）；CI 为逐样本自举百分位区间 [lo, hi]。 */
+/** θ×K 网格单格（report.json grid 行，schema v2）：纯集合指标 P/R——
+ * nDCG 已迁独立节（格内 ndcg/ndcg_ci 退役）；指标 null 表示该 θ 下无有效
+ * 影片（None≠0）；CI 为逐样本自举百分位区间 [lo, hi]。 */
 export interface GridRow {
   theta: number
   k: number
   n_valid: number
   precision: number | null
   recall: number | null
-  ndcg: number | null
   precision_ci: [number, number] | null
   recall_ci: [number, number] | null
-  ndcg_ci: [number, number] | null
   precision_random: number | null
   recall_random: number | null
 }
 
-/** 闭环评测报告（GET /runs/{id}/report，report.json 原样透出，与后端
- * assemble_report 结构一致）：banner/warning 为部分口径提示（全量 →
- * null）；先验基线与系统吃同一指标管线，格值可比；note 为银标准警示
- * （genome relevance 是模型输出非人工标注），展示时恒不可省。 */
+/** N×K 网格单格（report.json n_grid 行，口径统一 2026-12-02）：与 θ×K
+ * 网格同形（relevant set = 名次窗）——p = 交集/K（固定分母）、r = 交集/
+ * 实际窗大小（真值数量，稠密 gt 下 = 交集/(N·K)）；hits = 全 run 命中总数
+ * （对账锚）。 */
+export interface NGridRow {
+  k: number
+  n: number
+  n_valid: number
+  p: number | null
+  p_ci: [number, number] | null
+  r: number | null
+  r_ci: [number, number] | null
+  hits: number
+  p_random: number | null
+  r_random: number | null
+}
+
+/** nDCG 节单行（连续）：IDCG≤0 的片剔出（n_valid 随降）；ndcg_random 为
+ * 解析随机期望（均值增益×折扣和/IDCG）。 */
+export interface NdcgRow {
+  k: number
+  n_valid: number
+  ndcg: number | null
+  ndcg_ci: [number, number] | null
+  ndcg_random: number | null
+}
+
+/** nDCG 节分级行（三档 0/1/2 增益，lo/hi 为分级门）。 */
+export interface GradedNdcgRow extends NdcgRow {
+  lo: number
+  hi: number
+}
+
+/** nDCG 节（schema v2）：continuous + graded 两表。 */
+export interface NdcgSection {
+  continuous: NdcgRow[]
+  graded: GradedNdcgRow[]
+}
+
+/** 闭环评测报告（GET /runs/{id}/report，report.json 原样透出，schema v2
+ * 与后端 assemble_report 结构一致）：banner/warning 为部分口径提示（全量
+ * → null）；baselines.prior 与系统同机制三节（格值可比）；note 为银标准
+ * 警示，展示恒不可省。**旧 schema 容错**：n_grid/ndcg 键可选缺失
+ * （旧报告 → 前端各节「暂无」）；baselines.prior 旧形态为裸数组——运行
+ * 时以「非 dict → 先验行暂无」容错。 */
 export interface ClosedEvalReport {
+  schema: number
   banner: string | null
   sample_accounting: {
     total: number
@@ -107,7 +151,15 @@ export interface ClosedEvalReport {
     no_gt: number
   }
   grid: GridRow[]
-  baselines: { prior: GridRow[] }
+  n_grid?: NGridRow[]
+  ndcg?: NdcgSection
+  baselines: {
+    prior: {
+      grid: GridRow[]
+      n_grid?: NGridRow[]
+      ndcg?: NdcgSection
+    }
+  }
   coverage: {
     min: number | null
     median: number | null
@@ -242,11 +294,11 @@ export interface FunnelCounts {
   max_tags: number
 }
 
-/** 单片摘要行（与后端 MovieSummaryRowOut 一致）：指标 float | None（None=
- * 算不出——失败片/无交集/θ-空相关集，前端「暂无」，None≠0）；行序由服务
- * 层给出（失败置顶 → p_at_k 升序 → null 垫底 → 同分按 tt），前端不重排；
- * funnel 为漏斗十键计数（新 run 且 raw 行带 trace 才有；老 run/失败片 →
- * null「暂无」）。 */
+/** 单片摘要行（与后端 MovieSummaryRowOut 一致）：五指标 float | null
+ * （None=算不出——失败片/无交集/θ-空相关集/全零分级增益，前端「暂无」，
+ * None≠0）；行序由服务层给出（失败置顶 → p_at_k 升序 → null 垫底 → 同分
+ * 按 tt），前端不重排；funnel 为漏斗十键计数（新 run 且 raw 行带 trace
+ * 才有；老 run/失败片 → null「暂无」）。 */
 export interface MovieSummaryRow {
   tt: string
   title: string
@@ -255,35 +307,45 @@ export interface MovieSummaryRow {
   spearman: number | null
   p_at_k: number | null
   r_at_k: number | null
+  p_n_at_k: number | null
+  r_n_at_k: number | null
+  ndcg_at_k: number | null
   elapsed_ms: number
   n_produced: number
   n_relevant: number
   funnel: FunnelCounts | null
 }
 
-/** 单片摘要包层（与后端 MovieSummaryOut 一致，增补 2026-11-22 拆 θ）：
- * theta_p/theta_r 为 P 门与 R 门实际取值（query 参数或统一取格约定的缺省
- * θ≈0.2/θ≈0.8）；thetas 为该 run 网格档（选择器选项源）；前端表头按这些键拼字面量
- * （P@{k_p}(θ{theta_p}) / R@{k_r}(θ{theta_r})）。 */
+/** 单片摘要包层（与后端 MovieSummaryOut 一致，报告重设计 2026-12-01
+ * 门参化）：theta1/theta2/k/n 为实际取值（query 参数或常量缺省
+ * 0.2/0.8/10/3，与记录行同源）；thetas/ks/ns 回传常量档（选择器选项
+ * 源）。前端表头按这些键拼字面量（P@{k}(θ{theta1}) / R@{k}(θ{theta2})
+ * / P@{k}(N{n}) / nDCG@{k}）。 */
 export interface MovieSummaryPayload {
-  theta_p: number
-  theta_r: number
+  theta1: number
+  theta2: number
+  k: number
+  n: number
   thetas: number[]
-  k_p: number
-  k_r: number
+  ks: number[]
+  ns: number[]
   rows: MovieSummaryRow[]
 }
 
-/** θ 门参数（getRunMovies/getRunMovieDetail 的可选 query）：p/r 各自独立，
- * 未选的字段不携带（服务端按缺省=最接近 0.4 取档）。 */
-export interface ThetaQuery {
-  p?: number
-  r?: number
+/** 门参四参（getRunMovies/getRunMovieDetail 的可选 query，报告重设计
+ * 2026-12-01）：k/theta1/theta2/n 各自独立，未传字段不携带（服务端按
+ * 常量缺省 10/0.2/0.8/3；非法值 400 带合法值清单）。 */
+export interface MetricParams {
+  k?: number
+  theta1?: number
+  theta2?: number
+  n?: number
 }
 
-/** 计分清单条目（与后端 ProducedTagOut 一致，GT 空间内按 -sf 序）：hit =
- * gt_score 非 null 且 ≥ theta_used；tag_name 沿用产出原文（null → 前端
- * 回退 tag_id）。 */
+/** 计分清单条目（与后端 ProducedTagOut 一致，GT 空间内按 -sf 序）：双
+ * hit 门——hit_theta1 = gt_score 非 null 且 ≥ theta1（P@K(θ1) 命中）、
+ * hit_n = ∈名次窗 top-n·k（P@K(N) 命中）；tag_name 沿用产出原文
+ * （null → 前端回退 tag_id）。 */
 export interface ProducedTag {
   tag_id: string
   tag_name: string | null
@@ -291,7 +353,8 @@ export interface ProducedTag {
   confidence: number
   evidence_count: number
   gt_score: number | null
-  hit: boolean
+  hit_theta1: boolean
+  hit_n: boolean
 }
 
 /** 空间外产出条目（与后端 OutOfSpaceTagOut 一致）：不在本批 GT 空间，
@@ -302,15 +365,19 @@ export interface OutOfSpaceTag {
   sf: number
 }
 
-/** 漏检条目（与后端 MissTagOut 一致）：相关未产出，服务端按 gt 分降序；
- * tag_name 从当前标签库回填（库缺该标签 → null → 前端回退 tag_id）；
- * lost_at 为丢失环节（unrecalled/unmentioned/gate/unmountable/m_cap）或
- * null——trace 缺失（老 run）与 kept-却-漏检的不自洽防御同走 null（None≠0，
- * 没数据≠没召回），前端做中文映射。 */
+/** 漏检条目（与后端 MissTagOut 一致，报告重设计语义：**相关 ∧ 不在系统
+ * top-K**，含产出但排序在 K 外）：一表双标记——miss_theta2（gt≥θ2 ∧
+ * ∉top-K）、miss_n（∈名次窗 ∧ ∉top-K），任一命中即入表；服务端按 gt 分
+ * 降序；tag_name 从当前标签库回填（库缺该标签 → null → 前端回退
+ * tag_id）；lost_at 为丢失环节（kept_below_k/unrecalled/unmentioned/gate/
+ * unmountable/m_cap）或 null——trace 缺失（老 run）与不自洽防御同走
+ * null（None≠0，没数据≠没召回），前端做中文映射。 */
 export interface MissTag {
   tag_id: string
   tag_name: string | null
   gt_score: number
+  miss_theta2: boolean
+  miss_n: boolean
   lost_at: string | null
 }
 
@@ -352,55 +419,58 @@ export interface MovieTrace {
 }
 
 /** 单片明细（与后端 MovieDetailOut 一致）：produced/out_of_space/misses 三
- * 表；失败片三表全空、error 原样（前端不为其发明细请求）；theta_p/theta_r
- * 与摘要包层同源（明细侧 hit/漏检分类跟 theta_r）；trace 为管线追踪包层
- * （成功片且 raw 行带 trace 才组装）或 null——null 一律「暂无」。 */
+ * 表；失败片三表全空、error 原样（前端不为其发明细请求）；theta1/theta2/
+ * k/n 与摘要包层同源（明细侧双 hit/misses 分类用全部门参）；trace 为管线
+ * 追踪包层（成功片且 raw 行带 trace 才组装）或 null——null 一律「暂无」。 */
 export interface MovieDetail {
   tt: string
   title: string
   ok: boolean
   error: string | null
   elapsed_ms: number
-  theta_p: number
-  theta_r: number
-  k_p: number
-  k_r: number
+  theta1: number
+  theta2: number
+  k: number
+  n: number
   produced: ProducedTag[]
   out_of_space: OutOfSpaceTag[]
   misses: MissTag[]
   trace: MovieTrace | null
 }
 
-/** θ query 拼接（增补 2026-11-22）：未传/空对象 → 无 query（服务端缺省）。 */
-function thetaQuery(theta?: ThetaQuery): string {
-  if (!theta) return ''
-  const params = new URLSearchParams()
-  if (theta.p !== undefined) params.set('theta_p', String(theta.p))
-  if (theta.r !== undefined) params.set('theta_r', String(theta.r))
-  const qs = params.toString()
+/** 门参 query 拼接（报告重设计 2026-12-01）：未传/空对象 → 无 query
+ * （服务端常量缺省 10/0.2/0.8/3）。 */
+function metricQuery(params?: MetricParams): string {
+  if (!params) return ''
+  const search = new URLSearchParams()
+  if (params.k !== undefined) search.set('k', String(params.k))
+  if (params.theta1 !== undefined) search.set('theta1', String(params.theta1))
+  if (params.theta2 !== undefined) search.set('theta2', String(params.theta2))
+  if (params.n !== undefined) search.set('n', String(params.n))
+  const qs = search.toString()
   return qs ? `?${qs}` : ''
 }
 
 /** run 的逐片摘要（badcase 视图主表，读盘现算）：无单片明细（运行中/产物
- * 缺失）→ 404，detail 经 ApiError.message 透出；theta 拆门可选（非法档
+ * 缺失）→ 404，detail 经 ApiError.message 透出；门参四参可选（非法值
  * 400 带合法值清单）。 */
 export function getRunMovies(
   runId: string,
-  theta?: ThetaQuery,
+  params?: MetricParams,
 ): Promise<MovieSummaryPayload> {
   return apiFetch<MovieSummaryPayload>(
-    `/api/v1/eval/closed/runs/${runId}/movies${thetaQuery(theta)}`)
+    `/api/v1/eval/closed/runs/${runId}/movies${metricQuery(params)}`)
 }
 
 /** 单片明细（摘要行展开懒加载）：未知 tt → 404（detail 经 ApiError.message
- * 透出）；theta 同摘要端点（明细 hit/漏检分类跟 theta_r）。 */
+ * 透出）；门参同摘要端点（produced 双 hit / misses 双门分类）。 */
 export function getRunMovieDetail(
   runId: string,
   tt: string,
-  theta?: ThetaQuery,
+  params?: MetricParams,
 ): Promise<MovieDetail> {
   return apiFetch<MovieDetail>(
-    `/api/v1/eval/closed/runs/${runId}/movies/${tt}${thetaQuery(theta)}`)
+    `/api/v1/eval/closed/runs/${runId}/movies/${tt}${metricQuery(params)}`)
 }
 
 /** 单片 LLM 原始输出下载路径（llm_raw/{tt}.json，FileResponse 直下）：纯路径

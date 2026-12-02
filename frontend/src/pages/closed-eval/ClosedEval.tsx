@@ -1,10 +1,12 @@
 // 闭环评测页（Task 8，admin）：以 genome 真值干跑闭环管线并出量化报告的页签。
 // 三块视图：① 创建表单——数据集下拉（选项带交集数提示）、影片集三态
-// （试点 30 / 全部 / 自定义多选，清单来自 datasets/{id}/movies）、θ/K 逗号
-// 档位（留空不携带 → 服务端回退默认网格）、并发度（默认 4）；② 进行中卡片
-// ——进度条 done/total + 取消（取消是受理语义，status 转 cancelled 终态由
-// 轮询推进发现，受理后不清轮询）；③ 历史表——多轮 nDCG@10 趋势一眼可见，
-// null 一律「暂无」（None≠0 纪律，时间列也走本口径而非 formatTime 的 '—'）。
+// （试点 30 / 全部 / 自定义多选，清单来自 datasets/{id}/movies）、并发度
+// （默认 4；θ/K 档位输入退役——报告重设计 2026-12-01，档位全局固定）；
+// ② 进行中卡片——进度条 done/total + 取消（取消是受理语义，status 转
+// cancelled 终态由轮询推进发现，受理后不清轮询）；③ 历史表——记录行
+// 五指标趋势一眼可见（P@10(θ0.2)/R@10(θ0.8)·n/P@10(N=3)/R@10(N=3)/
+// nDCG@10三档(0.2,0.8)），null 一律「暂无」（None≠0 纪律，时间列也走
+// 本口径而非 formatTime 的 '—'）。
 //
 // 单活跃 run 是后端硬约束（POST 二发 → 409）：前端在三个入口同步挡——
 // 挂载从历史发现 running 行、提交受理新 run、轮询推进到终态释放——
@@ -102,49 +104,25 @@ const STATUS_COLORS: Record<string, string> = {
   failed: 'volcano',
 }
 
-/** 表单值：dataset 必选；movieMode 三态；ids 仅 custom 需要；θ/K 是原始
- * 输入串（提交时才解析，空串 = 不携带）；concurrency 初始 4。 */
+/** 表单值：dataset 必选；movieMode 三态；ids 仅 custom 需要；concurrency
+ * 初始 4（θ/K 档位输入已退役——报告重设计 2026-12-01，档位全局固定）。 */
 interface EvalFormValues {
   dataset: string
   movieMode: MovieSelection['mode']
   ids?: string[]
-  thetas?: string
-  ks?: string
   concurrency?: number
 }
 
-/** 逗号分隔数字串 → number[]；空串/全空 token → undefined（不携带，服务端
- * 回退默认网格——起跑可选项缺省即不携带是 eval.ts 的既定口径）。容忍全角
- * 逗号（中文输入法顺手）。 */
-function parseNumList(raw?: string): number[] | undefined {
-  const nums = (raw ?? '')
-    .split(/[,，]/)
-    .map((s) => s.trim())
-    .filter((s) => s !== '')
-    .map(Number)
-    .filter((n) => Number.isFinite(n))
-  return nums.length > 0 ? nums : undefined
+/** 指标数值 4 位小数截尾（显示优化 2026-12-02：长浮点不再全精度上屏；
+ * 尾零保留原短形——0.52 不变 0.5200）。 */
+function fmtMetric(v: number): string {
+  return String(Number(v.toFixed(4)))
 }
 
-/** θ/K 档位校验：非空 token 必须可解析为有限数字——顿号/混字手误显式报错，
- * 不静默丢档（少一档的网格结果会被误当成完整口径）。 */
-function numListRule() {
-  return {
-    validator: (_rule: unknown, value?: string) => {
-      const bad = (value ?? '')
-        .split(/[,，]/)
-        .map((s) => s.trim())
-        .filter((s) => s !== '' && !Number.isFinite(Number(s)))
-      return bad.length > 0
-        ? Promise.reject(new Error(`无法识别的档位：${bad.join('、')}（应为逗号分隔的数字）`))
-        : Promise.resolve()
-    },
-  }
-}
-
-/** 数值列的 null 口径：None≠0，一律「暂无」。 */
-function metricText(v: number | null): string {
-  return v === null ? '暂无' : String(v)
+/** 数值列的 null/undefined 口径：None≠0，一律「暂无」（undefined 容错
+ * ——口径演进窗口下旧 run 缺新键降级不崩树）。 */
+function metricText(v: number | null | undefined): string {
+  return v == null ? '暂无' : fmtMetric(v)
 }
 
 /** 进度明细横幅文案（spec 口径：状态/已完成/失败数，轮询中追加自动刷新）。
@@ -198,11 +176,21 @@ const columns: NonNullable<TableProps<RunSummary>['columns']> = [
     render: (_, r) => (r.done === null || r.total === null ? '暂无' : `${r.done}/${r.total}`),
   },
   { title: '失败', dataIndex: 'failed', render: metricText },
-  // 列头标约定取格（后端 _read_summary 统一约定：θ0.2/θ0.8 最近有值格）
-  { title: 'nDCG@10(θ0.2)', dataIndex: 'ndcg10', render: metricText },
+  // 记录行指标列（固定口径，报告重设计 2026-12-01：后端 _read_summary
+  // schema v2 版本门直取固定格；显示优化 2026-12-02：nDCG@10三档列不显示
+  // ——ndcg10_graded 载荷字段保留；R@10 带 n_valid——θ0.8 集空片剔出宏
+  // 平均，title 浮参与片数防跨 run 误比）
   { title: 'P@10(θ0.2)', dataIndex: 'p10', render: metricText },
-  { title: 'R@20(θ0.8)', dataIndex: 'r20', render: metricText },
-  { title: '覆盖中位', dataIndex: 'coverage_median', render: metricText },
+  {
+    title: 'R@10(θ0.8)',
+    key: 'r10',
+    render: (_, r) =>
+      r.r10 == null
+        ? '暂无'
+        : `${fmtMetric(r.r10)}${r.r10_n_valid == null ? '' : `（n=${r.r10_n_valid}）`}`,
+  },
+  { title: 'P@10(N=3)', dataIndex: 'p10_n3', render: metricText },
+  { title: 'R@10(N=3)', dataIndex: 'r10_n3', render: metricText },
 ]
 
 export default function ClosedEval() {
@@ -475,11 +463,8 @@ export default function ClosedEval() {
         ? { mode: 'custom', ids: values.ids ?? [] }
         : { mode: values.movieMode }
     const req: StartRunRequest = { dataset: values.dataset, movies: selection }
-    // θ/K/concurrency 仅在用户填写时携带（空 → 服务端默认网格/并发）
-    const thetas = parseNumList(values.thetas)
-    if (thetas !== undefined) req.thetas = thetas
-    const ks = parseNumList(values.ks)
-    if (ks !== undefined) req.ks = ks
+    // concurrency 仅在用户填写时携带（空 → 服务端默认并发）；θ/K 档位退役
+    // ——档位全局固定，载荷恒不含 thetas/ks（报告重设计 2026-12-01）
     if (values.concurrency !== undefined && values.concurrency !== null) {
       req.concurrency = values.concurrency
     }
@@ -671,12 +656,6 @@ export default function ClosedEval() {
               />
             </Form.Item>
           )}
-          <Form.Item name="thetas" label="θ 档位" rules={[numListRule()]}>
-            <Input placeholder="默认档 0.2,0.4,0.6,0.8" allowClear />
-          </Form.Item>
-          <Form.Item name="ks" label="K 档位" rules={[numListRule()]}>
-            <Input placeholder="默认档 5,10,20,40" allowClear />
-          </Form.Item>
           <Form.Item name="concurrency" label="并发度" initialValue={4}>
             <InputNumber aria-label="并发度" min={1} style={{ width: 160 }} />
           </Form.Item>
