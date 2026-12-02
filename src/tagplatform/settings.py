@@ -5,13 +5,14 @@
 """
 
 from functools import lru_cache
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 OpenBatchSize = Annotated[int, Field(ge=1, le=16)]
+DEFAULT_WEB_MEME_SEARCH_BUDGET = 10
 
 
 class Settings(BaseSettings):
@@ -130,8 +131,8 @@ class Settings(BaseSettings):
     asset_frames: int = 3
     # 场景级并发（生成资产的模型调用）
     asset_workers: int = 4
-    # 每场景最多带几行字幕（进资产 JSON；标签生成会全量使用这些台词）
-    asset_dialogue_limit: int = 8
+    # 默认保留场景内全部字幕；显式配置时可为资产构建指定每场条数。
+    asset_dialogue_limit: int | None = None
     # 是否让模型推断数据集没有的字段（中文描述/氛围/事件/说话人/剧情时间地点）。
     # False = 只填数据集事实，一次模型调用都不发。
     asset_infer: bool = True
@@ -151,6 +152,12 @@ class Settings(BaseSettings):
     mtg_judge_model: str = "deepseek-v4.1-flash"
     mtg_judge_enabled: bool = True
     mtg_judge_temperature: float = 0.0
+    # 仅在已配置搜索密钥的真实开放生成中启用联网候选。
+    mtg_web_memes_enabled: bool = True
+    mtg_web_memes_provider: Literal["qianfan", "bocha"] = "qianfan"
+    mtg_web_memes_model: str = "deepseek-v4.1-flash"
+    mtg_web_memes_search_budget: int = Field(default=DEFAULT_WEB_MEME_SEARCH_BUDGET, ge=1, le=20)
+    mtg_web_memes_timeout: float = Field(default=180.0, gt=0)
     # 标签价值三方向权重（逗号分隔，顺序固定：内容呈现, 内容搜索, 内容推荐；
     # 运行时自动归一化，按标签种类 content/scene/character 分别取值，
     # Judge 过滤与开放评测评审共用同一组配置）
@@ -286,9 +293,9 @@ class Settings(BaseSettings):
     # ---------- 阶段 10：通用工具调用能力（2026-12） ----------
     # 百度千帆联网搜索 API Key（格式 bce-v3/AK/SK，作为 Bearer token）。
     # 在千帆控制台「应用密钥」页面创建；空串 = 未配置，工具调用时返回错误提示
-    baidu_search_api_key: str = ""
+    baidu_search_api_key: str = Field(default="", repr=False)
     # 博查开放平台 API Key（Web Search 和 AI Search 共用）。
-    bocha_search_api_key: str = ""
+    bocha_search_api_key: str = Field(default="", repr=False)
     # 企业内网 HTTP 代理地址（如 http://proxyhk.huawei.com:8080）。
     # 代理拦截 TLS 时需配合 http_verify_ssl=False；空串 = 直连
     http_proxy: str = ""

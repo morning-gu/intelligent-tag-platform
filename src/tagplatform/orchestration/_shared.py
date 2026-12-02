@@ -29,6 +29,7 @@ from pydantic import BaseModel, WrapSerializer, ValidationError
 from sqlalchemy.orm import Session
 
 from tagplatform.capabilities.storage.models import PreAssetTag, TagCatalog, TagDefine
+from tagplatform.services.generation.provenance import CandidateProvenance
 from tagplatform.services.tags.library import TagLibrary, try_load_library
 
 
@@ -63,7 +64,7 @@ class EvidenceOut(BaseModel):
     description: str
 
 
-class GenerationResultOut(BaseModel):
+class GenerationResultOut(CandidateProvenance):
     """生成结果摘要行：id 为 pre_asset_tag 行主键（审核操作路由与前端行操作
     的定位键）；tag_name 展示解析 candidate_name 优先、目录名回退。"""
 
@@ -87,7 +88,7 @@ class GenerationResultOut(BaseModel):
     evidence: list[EvidenceOut] = []
 
 
-class AssetTagOut(BaseModel):
+class AssetTagOut(CandidateProvenance):
     """资产正式挂载行（`asset_tag`）：审核通过后复制过来的挂载关系。
 
     - `id`：挂载行主键（审核接口返回的是**被审核的 pre 行**主键，两者语义
@@ -216,6 +217,7 @@ def _result_out(row: PreAssetTag, info: dict[str, dict],
         dir_name=dir_name,
         dir_path=dir_path,
         evidence=_parse_evidence(row.evidence_json),
+        **CandidateProvenance.from_storage(row.candidate_provenance_json).model_dump(),
     )
 
 

@@ -2,6 +2,7 @@
 // 与批量）、/tags 标准标签搜索的类型契约与取数函数 + 证据时间戳格式化。
 // 类型形状与后端 tagplatform/api/routers/review.py、tags.py 的 Pydantic
 // 模型一致；审核操作的 409 并发冲突经 client 的 ApiError.status 识别。
+import type { CandidateProvenance } from './candidateProvenance'
 import { apiFetch, buildSearchParams } from './client'
 
 /** 标签来源（= 任务模式：closed 闭环 / open 开放）。 */
@@ -39,7 +40,7 @@ export interface ReviewEvidence {
 /** 审核列表单行（与后端 ReviewItemOut 一致）：tag_name 取候选名优先、库内
  * 标签名回退；tag_type 只来自库内标签（库外新词为 null）；mode 与 origin
  * 同义；confidence/relevance 缺失时为 null。 */
-export interface ReviewItem {
+export interface ReviewItem extends CandidateProvenance {
   id: number
   asset_id: string
   asset_title: string | null

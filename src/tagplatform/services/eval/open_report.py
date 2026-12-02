@@ -246,6 +246,9 @@ def _judge_section(audit_dir: Path | None, ok_films: list[str],
                          if isinstance(row, dict)
                          and isinstance(row.get("items"), int))
                      if isinstance(runs, list) else 0)
+            web_search = audit.get("web_search")
+            if isinstance(web_search, dict) and isinstance(web_search.get("submitted"), int):
+                raw_n += web_search["submitted"]
             if any(isinstance(audit.get(key), list)
                    for key in ("runs", "merged", "verdicts", "accepted")):
                 funnel_contributed += 1
@@ -570,7 +573,9 @@ def render_open_report_md(report: dict) -> str:
             for row in rows:
                 review = row.get("review")
                 name = row.get("tag_name") or row.get("name")
-                stage = {"scene": "一阶段", "film": "二阶段"}.get(row.get("level"), "—")
+                source_labels = {"scene": "一阶段", "film": "二阶段", "web": "网络", "highlight": "网络"}
+                sources = row.get("candidate_sources") or [row.get("level")]
+                stage = " · ".join(source_labels[source] for source in sources if source in source_labels) or "—"
                 directory = row.get("dir_name") or row.get("dir_id") or "—"
                 mount_level = {"content": "全片级", "scene": "场景级", "character": "角色级"}.get(
                     row.get("target_type") or "", "—")

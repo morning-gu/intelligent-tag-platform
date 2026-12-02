@@ -32,6 +32,7 @@ from tagplatform.orchestration._shared import (
     _tag_info,
 )
 from tagplatform.services.generation.persist import SYSTEM_REVIEWER
+from tagplatform.services.generation.provenance import CandidateProvenance
 from tagplatform.services.generation.review import ConflictError, apply_review
 from tagplatform.services.tags.library import try_load_library
 
@@ -57,7 +58,7 @@ _REVIEW_STATUSES = ["pending", "approved", "rejected"]
 _GENERATION_MODES = ["closed", "open"]
 
 
-class ReviewItemOut(BaseModel):
+class ReviewItemOut(CandidateProvenance):
     """审核列表单行。
 
     tag_name/tag_type 展示解析 candidate_* 优先、目录回退：行带非空
@@ -283,6 +284,7 @@ def list_review_queue(
             dir_name=directory.dir_name if directory else None,
             dir_path="/".join(path) if path else None,
             evidence=_parse_evidence(row.evidence_json),
+            **CandidateProvenance.from_storage(row.candidate_provenance_json).model_dump(),
             task_id=row.task_id,
             reviewer_id=row.reviewer_id,
             review_comment=row.review_comment,

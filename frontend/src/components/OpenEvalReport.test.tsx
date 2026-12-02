@@ -59,7 +59,7 @@ function movie(over: Partial<OpenMovieRow> = {}): OpenMovieRow {
       review: review(true),
     }],
     new_words: [{
-      name: '新词甲', desc: '通用释义', level: 'scene',
+      name: '新词甲', desc: '通用释义', level: 'scene', candidate_sources: ['scene', 'web'],
       cluster_size: 3,
       dir_id: 'dir_story', target_type: 'content',
       judge_reference: null, review: review(false, 2),
@@ -173,7 +173,7 @@ describe('OpenEvalReport 报告视图', () => {
     expect(within(section).getAllByText('相关理由').length).toBeGreaterThan(0)
     expect(within(section).getByText('通过')).toBeInTheDocument()
     expect(within(section).getByText('未通过')).toBeInTheDocument()
-    expect(within(section).getByRole('columnheader', { name: '生成阶段' })).toBeInTheDocument()
+    expect(within(section).getByRole('columnheader', { name: '生成来源' })).toBeInTheDocument()
     expect(within(section).getByRole('columnheader', { name: '挂载目录' })).toBeInTheDocument()
     expect(within(section).getByRole('columnheader', { name: '挂载层级' })).toBeInTheDocument()
     const hit = within(section).getByRole('row', { name: /悬疑/ })
@@ -182,6 +182,7 @@ describe('OpenEvalReport 报告视图', () => {
     expect(within(hit).getByText('情绪氛围')).toBeInTheDocument()
     const word = within(section).getByRole('row', { name: /新词甲/ })
     expect(within(word).getByText('一阶段')).toHaveClass('ant-tag-cyan')
+    expect(within(word).getByText('网络')).toHaveClass('ant-tag-purple')
     expect(within(word).getByText('簇内 3 个样本')).toBeInTheDocument()
     expect(within(word).getByText('dir_story')).toBeInTheDocument()
     expect(within(word).getByText('全片级')).toBeInTheDocument()

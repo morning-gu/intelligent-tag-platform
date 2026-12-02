@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from tagplatform.capabilities.storage.models import AssetTag, MediaAsset, PreAssetTag
 from tagplatform.orchestration._shared import AssetTagOut, _dir_info, _tag_info
+from tagplatform.services.generation.provenance import CandidateProvenance
 from tagplatform.services.tags.library import try_load_library
 
 
@@ -77,5 +78,6 @@ def list_asset_tags(session: Session, asset_id: str) -> list[AssetTagOut]:
             dir_name=dir_name,
             dir_path=dir_path,
             created_at=mount.created_at,
+            **CandidateProvenance.from_storage(pre.candidate_provenance_json if pre else None).model_dump(),
         ))
     return out

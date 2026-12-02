@@ -233,6 +233,6 @@ def cluster_scene_candidates(accepted: list, embedder, *, scene_count: int,
             "representative": candidate_id,
             "members": [scene_rows[int(i)][0].candidate_id for i in members],
         })
-    kept = [row for row in accepted if row[0].scope == "film"
+    kept = [row for row in accepted if row[0].scope != "scene"
             or row[0].candidate_id in representatives]
     return kept, audit, by_name

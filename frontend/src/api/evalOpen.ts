@@ -8,6 +8,7 @@
 // 路径语义清晰、两页互不 import。产物文件下载走 <a href> 原生下载，
 // openFileUrl 只拼路径不请求——同源导航自带会话 cookie，且文件是二进制/
 // 文本流而非 JSON，apiFetch 的 response.json() 不适用。
+import type { CandidateProvenance, WebMeme } from './candidateProvenance'
 import { apiFetch } from './client'
 import type {
   DatasetInfo,
@@ -91,7 +92,7 @@ export interface JudgeReference {
 }
 
 /** 历史评测可能缺少部分挂载字段。 */
-export interface OpenLabelMount {
+export interface OpenLabelMount extends CandidateProvenance {
   dir_id?: string | null
   dir_name?: string | null
   target_type?: string | null
@@ -284,6 +285,7 @@ export interface JudgeVerdictRow {
 
 /** 生产审计（audit/<tt>.json 的诊断子集）：候选、判决、淘汰原因、最终保留。 */
 export interface OpenMovieAudit {
+  web_search?: { status: string; provider?: string; submitted?: number; bound?: number }
   version?: string
   error?: string
   merged?: {
@@ -293,6 +295,7 @@ export interface OpenMovieAudit {
     aliases?: string[]
     dimension?: string | null
     scope?: string | null
+    web_meme?: WebMeme
   }[]
   clustering?: {
     input: number

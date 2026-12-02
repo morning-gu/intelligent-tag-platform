@@ -12,9 +12,8 @@ She isn't coming yet, Toto.
 ...
 ```
 
-用途：给每个场景补台词。台词是**英文原文**（数据集只有英文字幕），只取
-场景时间窗内的行，并按上限等距抽样——全量字幕一部片上千行、会让资产 JSON
-从 22 KB 涨到 172 KB（台词占 85%），抽样是体积与证据价值的折中。
+用途：给每个场景补台词。台词是**英文原文**（数据集只有英文字幕）。默认保留与场景
+时间窗相交的全部行，显式指定上限时等距抽样。
 """
 from __future__ import annotations
 
@@ -104,12 +103,12 @@ def load_subtitles(zip_path: Path, movie_id: str) -> list[SubtitleLine]:
 
 
 def lines_for_scene(lines: list[SubtitleLine], start_ms: int, end_ms: int,
-                    limit: int = 5) -> list[SubtitleLine]:
-    """取与场景时间窗相交的字幕行，超过 limit 时等距抽样（保持时间序）。"""
-    if not lines or limit <= 0:
+                    limit: int | None = None) -> list[SubtitleLine]:
+    """取与场景时间窗相交的字幕行，仅在指定上限时等距抽样。"""
+    if limit is not None and limit <= 0:
         return []
     picked = [ln for ln in lines if ln.end_ms >= start_ms and ln.start_ms <= end_ms]
-    if len(picked) <= limit:
+    if limit is None or len(picked) <= limit:
         return picked
     if limit == 1:
         return [picked[len(picked) // 2]]

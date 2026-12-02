@@ -5,6 +5,7 @@
 // 未知资产/未完成内容识别 → 404（ApiError.status）。v2 语义：content_json
 // 直写影片级 media_asset 行，context 概念退役——contexts 数组与 contexts
 // 端点随之移除。
+import type { CandidateProvenance } from './candidateProvenance'
 import { apiFetch, buildSearchParams } from './client'
 import type { TagOrigin } from './review'
 
@@ -90,7 +91,7 @@ export interface AssetDetailData extends AssetSummary {
 /** 资产正式挂载行（与后端 AssetTagOut 一致）：asset_tag 只收审核通过的
  * 复制行，仅挂载关系与展示值——评分/证据/review_status 留在 pre 侧不出现；
  * origin 经同键 pre 行解析，无对应 pre 行时为 null。 */
-export interface AssetMount {
+export interface AssetMount extends CandidateProvenance {
   id: number
   tag_id: string
   tag_name: string

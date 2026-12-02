@@ -1,4 +1,6 @@
 // 单片生产审计与逐次模型响应，展开报告面板时取数。
+import type { WebMeme } from '../api/candidateProvenance'
+import { WebMemeEvidence } from './CandidateSourceTags'
 import { Alert, Descriptions, Space, Spin, Table, Tag, Typography } from 'antd'
 import type { TableProps } from 'antd'
 import { useEffect, useState } from 'react'
@@ -14,6 +16,7 @@ interface AuditRow {
   tag: string
   scope: string | null
   stage?: number
+  webMeme?: WebMeme
   relevance: number | null
   semantics: number | null
   value: number | null
@@ -101,6 +104,7 @@ function auditRows(audit: NonNullable<OpenMovieDiagnostics['audit']>): AuditRow[
       tag: candidate.tag,
       scope: candidate.scope ?? null,
       stage: candidate.stage,
+      webMeme: candidate.web_meme,
       relevance: verdict?.relevance ?? null,
       semantics: verdict?.semantics ?? null,
       value: verdict?.value ?? null,
@@ -152,7 +156,7 @@ function buildColumns(showLegacyDirFit: boolean): TableProps<AuditRow>['columns'
     {
       title: '生成来源',
       render: (_, row) => row.stage
-        ? (row.stage === 1 ? '一阶段' : '二阶段')
+        ? (row.stage === 1 ? '一阶段' : row.stage === 2 ? '二阶段' : '网络')
         : (row.scope === 'scene' ? '场景级' : row.scope === 'film' ? '全片级' : NA),
     },
     { title: '内容相关性', render: (_, row) => row.hasVerdict ? score(row.relevance) : '未判' },
@@ -189,6 +193,7 @@ export default function OpenEvalMovieAudit({ runId, tt }: { runId: string; tt: s
 
   const audit = data.audit
   const review = data.review
+  const web = audit?.web_search
   const rows = audit ? auditRows(audit) : []
   const showLegacyDirFit = (audit?.verdicts ?? []).some(
     (row) => (row.dir_fits && Object.keys(row.dir_fits).length > 0) || row.in_dir !== undefined,
@@ -218,6 +223,14 @@ export default function OpenEvalMovieAudit({ runId, tt }: { runId: string; tt: s
             {candidateLabel} {rows.length} 条 · judge 判决 {audit.verdicts?.length ?? 0} 条
             {' '}· 最终保留 {audit.accepted?.length ?? 0} 条
           </Typography.Text>
+          {web?.status === 'completed' && (
+            <Typography.Text type="secondary">
+              网络候选 {web.submitted ?? 0} 条 · 完成归类 {web.bound ?? 0} 条
+            </Typography.Text>
+          )}
+          {(web?.status === 'timeout' || web?.status === 'failed') && (
+            <Alert type="warning" showIcon message={web.status === 'timeout' ? '网络搜索超时' : '网络搜索失败'} />
+          )}
           {judgeErrors.size > 0 && (
             <Alert type="warning" showIcon message={`judge 有 ${judgeErrors.size} 次调用出现异常`} />
           )}
@@ -234,6 +247,8 @@ export default function OpenEvalMovieAudit({ runId, tt }: { runId: string; tt: s
                         children: row.reason || NA },
                       ...(row.semanticsReason ? [{ key: 'semantics-reason', label: '语义理由',
                         children: row.semanticsReason }] : []),
+                      ...(row.webMeme ? [{ key: 'web', label: '网页证据',
+                        children: <WebMemeEvidence memes={[row.webMeme]} /> }] : []),
                       ...(row.quote ? [{ key: 'quote', label: '原文摘录', children: row.quote }] : []),
                       ...(row.valueBreakdown ? [{ key: 'value', label: '价值明细', children: row.valueBreakdown }] : []),
                       ...(row.valueReasons ? [{ key: 'value-reasons', label: '价值理由',

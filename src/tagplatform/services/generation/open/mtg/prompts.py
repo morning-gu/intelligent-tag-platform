@@ -47,12 +47,6 @@ def _scope_label(scope: str | None) -> str:
 
 GENERATION_MARKER = "## 标签生成任务"
 
-# prompt 内明细上限（控制 token；资产本身已按场景裁剪过台词）
-_MAX_SCENE_DESC = 240
-_MAX_SUMMARY = 600
-# 台词不设上限：资产侧已按 asset_dialogue_limit 控量（8 条/场景），这里全用——
-# 台词是情绪与主题最直接的证据，按条数筛掉的往往正是关键那句。
-
 
 def encode_image(path: Path) -> str:
     """图片 → data URL（沿用资产生成链路的编码方式）。"""
@@ -91,7 +85,7 @@ def render_content(content: ContentJSON, modalities=None) -> str:
 def _render_film_context(content: ContentJSON, characters: list[Character]) -> str:
     """渲染片名、摘要和选定人物。场景内容由调用方按粒度附加。"""
     lines = [f"电影：《{content.asset.title}》",
-             f"摘要：{content.content.summary[:_MAX_SUMMARY]}"]
+             f"摘要：{content.content.summary}"]
     cast = [f"{ch.name}（{ch.description}）" if ch.description else ch.name
             for ch in characters]
     if cast:
@@ -121,11 +115,11 @@ def render_scene(scene: Scene, active: frozenset[str]) -> str:
     header = f"- {scene.scene_id} [{scene.time_range.start_ms}-{scene.time_range.end_ms}]"
     lines = [header]
     if "script" in active:
-        lines[0] = f"{header} {scene.description[:_MAX_SCENE_DESC]}"
+        lines[0] = f"{header} {scene.description}"
         if scene.emotions:
             lines.append("  氛围：" + "、".join(scene.emotions))
         emotions = [f"{ce.character}（{ce.emotion}）"
-                    for ce in scene.character_emotions[:6]]
+                    for ce in scene.character_emotions]
         if not emotions:
             seen: set[str] = set()
             for dialogue in scene.dialogues:
@@ -134,8 +128,6 @@ def render_scene(scene: Scene, active: frozenset[str]) -> str:
                 if tone and speaker and speaker not in seen:
                     seen.add(speaker)
                     emotions.append(f"{speaker}（{tone}）")
-                if len(emotions) >= 6:
-                    break
         if emotions:
             lines.append("  人物情绪：" + "、".join(emotions))
         if scene.location:
@@ -357,7 +349,8 @@ def build_generation_template(scope: str) -> dict:
 def open_scoring_label(label_id: str, *, name: str | None, desc: str | None,
                        level: str | None, target_type: str | None,
                        dir_path: str | None, dir_description: str | None,
-                       scene_ids: list[str] | None, source_reason: str | None = None) -> dict:
+                       scene_ids: list[str] | None, source_reason: str | None = None,
+                       web_meme: dict | None = None) -> dict:
     """构造 Judge 与开放评测的统一标签输入。"""
     return {
         "id": label_id,
@@ -369,6 +362,7 @@ def open_scoring_label(label_id: str, *, name: str | None, desc: str | None,
         "dir_description": dir_description,
         "scene_ids": scene_ids or [],
         "source_reason": source_reason,
+        **({"web_meme": web_meme} if web_meme is not None else {}),
     }
 
 

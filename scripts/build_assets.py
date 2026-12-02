@@ -60,8 +60,8 @@ def main() -> int:
                         help="成功生成多少部（跳过无 story 分段的）")
     parser.add_argument("--frames", type=int, default=3, help="每场景抽帧数")
     parser.add_argument("--workers", type=int, default=2, help="场景级并发")
-    parser.add_argument("--dialogue-limit", type=int, default=5,
-                        help="每场景最多带几行字幕（0=不带台词）")
+    parser.add_argument("--dialogue-limit", type=int,
+                        help="每场景的字幕上限（默认全量，0=不带台词）")
     parser.add_argument("--no-infer", dest="infer", action="store_false",
                         default=True,
                         help="只填数据集确有的字段，不调模型（对齐校验用）")
