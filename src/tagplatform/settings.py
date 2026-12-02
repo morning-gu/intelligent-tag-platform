@@ -117,8 +117,8 @@ class Settings(BaseSettings):
     asset_frames: int = 3
     # 场景级并发（生成资产的模型调用）
     asset_workers: int = 4
-    # 每场景最多带几行字幕（进资产 JSON；标签生成会全量使用这些台词）
-    asset_dialogue_limit: int = 8
+    # 默认保留场景内全部字幕；显式配置时可为资产构建指定每场条数。
+    asset_dialogue_limit: int | None = None
     # 是否让模型推断数据集没有的字段（中文描述/氛围/事件/说话人/剧情时间地点）。
     # False = 只填数据集事实，一次模型调用都不发。
     asset_infer: bool = True
