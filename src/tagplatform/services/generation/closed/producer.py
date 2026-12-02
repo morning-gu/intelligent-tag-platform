@@ -89,6 +89,7 @@ from tagplatform.services.generation.trace import ProduceTrace, TraceCandidate
 from tagplatform.services.generation.open.mtg.keyframes import _local_roots
 from tagplatform.services.generation.open.mtg.prompts import encode_image, keyframe_parts
 from tagplatform.services.generation.closed.recall import embed_content_texts, recall_candidates
+from tagplatform.services.generation.closed.generate_recall import generate_recall_candidates
 from tagplatform.services.generation.closed.tag_block import (
     render_candidate_block,
     splice_candidate_block,
@@ -156,6 +157,27 @@ def _resolve_frame_parts(spec: GenerationSpec) -> list[dict]:
     return parts
 
 
+def _merge_candidates(vector_leg: list, gen_leg: list) -> list:
+    """向量腿候选 + 生成腿候选合并（tag_id 去重，取较高分）。
+
+    向量腿序优先（召回序即降序）；生成腿只追加向量腿没有的 tag_id；
+    已有 tag_id 时生成腿分更高则原位替换（保留向量腿的位置语义——
+    组内批次切片按位置顺序）。合并结果交给后续 asset 目录过滤统一
+    处理（生成腿映射到 asset 目录的候选同被剔除）。
+    """
+    if not gen_leg:
+        return list(vector_leg)
+    merged = list(vector_leg)
+    positions = {c.tag_id: pos for pos, c in enumerate(merged)}
+    for candidate in gen_leg:
+        pos = positions.get(candidate.tag_id)
+        if pos is None:
+            merged.append(candidate)
+        elif candidate.score > merged[pos].score:
+            merged[pos] = candidate
+    return merged
+
+
 class ClosedTagProducer:
     """封闭式标签提取：从目录候选中挑选，origin 恒为 "catalog"。"""
 
@@ -178,14 +200,41 @@ class ClosedTagProducer:
         library = spec.library
         if library is None:
             raise ValueError("标签库未就绪，无法执行封闭式生成")
-        # 1. 向量召回全局 top-k，再按目录范围过滤（候选带目录与挂载粒度）
+        settings = get_settings()
+        # 1. ICXML 生成召回加法腿（阶段 2.6，默认关）：LLM 凭世界知识
+        #     自由生成基调词 + 整片基调中文概括 → 语义映射回库内 tag_id，
+        #     补向量召回的口语化/情绪化表述盲区。失败降级空列表不抛错
+        #     ——加法腿哑火时向量召回照常工作。开关关 = 生成腿缺席，向量
+        #     腿查询与旧路径逐字节一致（(f) 用例口径）。
+        gen_candidates: list = []
+        tone = ""
+        if settings.closed_generate_recall:
+            gen_candidates, tone = generate_recall_candidates(
+                library,
+                embedder,
+                spec,
+                llm,
+                count=settings.closed_generate_recall_count,
+                min_cos=settings.closed_generate_recall_min_cos,
+                trace=trace,
+            )
+        # 1.5 向量召回全局 top-k，再按目录范围过滤（候选带目录与挂载粒度）。
+        #     生成腿顺路产出的基调概括（tone）并入查询（阶段 2.7 B 扩展）：
+        #     治「英文内容查询 vs 中文标签索引」的跨语言余弦惩罚（实测
+        #     中文查询对中文索引 0.73-0.82、英文仅 0.50-0.58）。tone 为空
+        #     串时查询列表与旧路径逐字节一致。
+        queries = embed_content_texts(spec.content)
+        if tone:
+            queries = queries + [tone]
         candidates = recall_candidates(
             library,
             embedder,
-            embed_content_texts(spec.content),
+            queries,
             dir_ids=spec.policy.dir_ids,
-            top_k=get_settings().recall_top_k_per_type,
+            top_k=settings.recall_top_k_per_type,
         )
+        if settings.closed_generate_recall:
+            candidates = _merge_candidates(candidates, gen_candidates)
         # 2. dir_asset 目录（元数据/联网搜索来源）不做内容语义打分：剔除其
         #    候选后再判空（dir_type 逐目录判定，不沿子目录继承）
         asset_dir_ids = {d.dir_id for d in library.dirs()
