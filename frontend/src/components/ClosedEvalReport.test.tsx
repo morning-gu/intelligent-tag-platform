@@ -371,6 +371,26 @@ describe('ClosedEvalReport 报告视图（schema v2 八节）', () => {
     expect(within(priorRow).getAllByText('暂无')).toHaveLength(5)
   })
 
+  it('指标显示 4 位小数截尾：长浮点 0.4127 上屏，全精度串不出现', () => {
+    mockedGetRunMovies.mockResolvedValue({ theta1: 0.2, theta2: 0.8, k: 10,
+      n: 3, thetas: [0.2, 0.5, 0.8], ks: [10, 15, 20], ns: [1, 2, 3],
+      rows: [] })
+    const report: ClosedEvalReportData = {
+      ...REPORT,
+      n_grid: REPORT.n_grid!.map((row) =>
+        row.k === 10 && row.n === 3
+          ? { ...row, p: 0.41270967741935484, p_ci: [0.33, 0.49] as [number, number] }
+          : row),
+    }
+    render(<ClosedEvalReport report={report} runId={RUN_ID} />)
+
+    // N×K 网格与基线对照（P@10(N=3)）同步显示截尾值
+    expect(screen.getByText('0.4127 ± [0.33, 0.49]')).toBeInTheDocument()
+    expect(screen.queryByText(/0\.412709/)).not.toBeInTheDocument()
+    const sysRow = baselineRow('系统')
+    expect(within(sysRow).getByText('0.4127')).toBeInTheDocument()
+  })
+
   it('覆盖分布 / Spearman / 失败影片 / 下载 / 银标准：口径保留', () => {
     mockedGetRunMovies.mockResolvedValue({ theta1: 0.2, theta2: 0.8, k: 10,
       n: 3, thetas: [0.2, 0.5, 0.8], ks: [10, 15, 20], ns: [1, 2, 3],

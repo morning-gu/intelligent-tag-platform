@@ -61,9 +61,15 @@ const COVERAGE_BUCKETS = [
   { label: '[0.8,1.0]', lo: 0.8, hi: 1 },
 ]
 
-/** null → 「暂无」（None≠0）；数值原样字符串化（与历史表同口径）。 */
+/** 指标数值 4 位小数截尾（显示优化 2026-12-02：长浮点不再全精度上屏；
+ * 尾零保留原短形——0.52 不变 0.5200）。 */
+function fmtMetric(v: number): string {
+  return String(Number(v.toFixed(4)))
+}
+
+/** null → 「暂无」（None≠0）；数值原样字符串化（与历史表同口径）+ 4 位截尾。 */
 function na(v: number | null): string {
-  return v === null ? NA : String(v)
+  return v === null ? NA : fmtMetric(v)
 }
 
 /** 字符串版的 null 口径（calibre 可空字段用）。 */
@@ -71,10 +77,13 @@ function naText(v: string | null): string {
   return v ?? NA
 }
 
-/** 指标 ±CI 渲染：值 null → 暂无；CI 缺失只出值；统一 `0.42 ± [0.31, 0.53]`。 */
+/** 指标 ±CI 渲染：值 null → 暂无；CI 缺失只出值；统一 `0.42 ± [0.31, 0.53]`
+ * （数值 4 位截尾）。 */
 function ciText(v: number | null, ci: [number, number] | null): string {
   if (v === null) return NA
-  return ci === null ? String(v) : `${v} ± [${ci[0]}, ${ci[1]}]`
+  return ci === null
+    ? fmtMetric(v)
+    : `${fmtMetric(v)} ± [${fmtMetric(ci[0])}, ${fmtMetric(ci[1])}]`
 }
 
 /** 覆盖率值 → 5 桶计数（末桶右闭）。 */

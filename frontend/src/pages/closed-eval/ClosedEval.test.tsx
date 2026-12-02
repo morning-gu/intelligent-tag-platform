@@ -124,7 +124,7 @@ const RUNS_HISTORY: RunSummary[] = [
     finished_at: '2026-11-19T11:30:00',
     error: null,
     p10: 0.52,
-    r10: 0.31,
+    r10: 0.31270967,  // 长浮点：4 位小数截尾显示 0.3127（显示优化 2026-12-02）
     r10_n_valid: 86,
     p10_n3: 0.71,
     r10_n3: 0.69,
@@ -332,17 +332,16 @@ afterEach(() => {
 // ---------- 用例 ----------
 
 describe('ClosedEval 闭环评测页', () => {
-  it('挂载拉取数据集与历史：行渲染状态 Tag/完成/五指标列，null 一律「暂无」', async () => {
+  it('挂载拉取数据集与历史：行渲染状态 Tag/完成/四指标列，null 一律「暂无」，长浮点 4 位截尾', async () => {
     mockIdleApis()
     render(<ClosedEval />)
 
-    // 记录行五列（固定口径：P@10(θ0.2)/R@10(θ0.8)/P@10(N=3)/R@10(N=3)=
-    // 交集10/nDCG@10 三档(0.2,0.8)——报告重设计 2026-12-01）
+    // 记录行列（显示优化 2026-12-02：nDCG@10三档列不显示——载荷字段保留）
     expect(screen.getByText('P@10(θ0.2)')).toBeInTheDocument()
     expect(screen.getByText('R@10(θ0.8)')).toBeInTheDocument()
     expect(screen.getByText('P@10(N=3)')).toBeInTheDocument()
     expect(screen.getByText('R@10(N=3)')).toBeInTheDocument()
-    expect(screen.getByText('nDCG@10三档(0.2,0.8)')).toBeInTheDocument()
+    expect(screen.queryByText('nDCG@10三档(0.2,0.8)')).not.toBeInTheDocument()
 
     // succeeded 行出现即证明挂载历史拉取完成（数据集拉取由下拉选片用例证明）
     const okRow = (await screen.findByText('2026-11-19 10:00:00')).closest('tr')!
@@ -352,23 +351,23 @@ describe('ClosedEval 闭环评测页', () => {
     expect(okRow).toHaveTextContent('30/30')
     expect(within(okRow).getByText('2')).toBeInTheDocument()
     expect(okRow).toHaveTextContent('0.52')
-    expect(okRow).toHaveTextContent('0.31')
+    expect(okRow).toHaveTextContent('0.3127')  // 4 位小数截尾（夹具 0.31270967）
+    expect(okRow).not.toHaveTextContent('0.312709')
     expect(okRow).toHaveTextContent('0.71')
     expect(okRow).toHaveTextContent('0.69')
-    expect(okRow).toHaveTextContent('0.48')
 
-    // cancelled 行：12/30、失败 0，五指标 null → 暂无
+    // cancelled 行：12/30、失败 0，四指标 null → 暂无
     const cancelledRow = screen.getByText('2026-11-18 09:00:00').closest('tr')!
     expect(cancelledRow).toHaveTextContent('已取消')
     expect(cancelledRow).toHaveTextContent('12/30')
     expect(within(cancelledRow).getByText('0')).toBeInTheDocument()
-    expect(within(cancelledRow).getAllByText('暂无')).toHaveLength(5)
+    expect(within(cancelledRow).getAllByText('暂无')).toHaveLength(4)
 
     // interrupted 行（历史表无 run_id 列，全 null 行以状态 Tag 文案定位）：
-    // 进度/五指标/开始/结束时间/数据集全 null → 10 个「暂无」
+    // 进度/四指标/开始/结束时间/数据集全 null → 9 个「暂无」
     const interruptedRow = screen.getByText('已中断').closest('tr')!
     expect(interruptedRow).toHaveTextContent('已中断')
-    expect(within(interruptedRow).getAllByText('暂无')).toHaveLength(10)
+    expect(within(interruptedRow).getAllByText('暂无')).toHaveLength(9)
   })
 
   it('历史表渲染结束时间列：有值显示格式化时间，null → 暂无', async () => {

@@ -101,9 +101,15 @@ function funnelTitle(f: FunnelCounts): string {
   )
 }
 
-/** null → 「暂无」（None≠0，与 ClosedEvalReport 同口径）。 */
+/** 指标数值 4 位小数截尾（显示优化 2026-12-02：长浮点不再全精度上屏；
+ * 尾零保留原短形——0.9 不变 0.9000）。 */
+function fmtMetric(v: number): string {
+  return String(Number(v.toFixed(4)))
+}
+
+/** null → 「暂无」（None≠0，与 ClosedEvalReport 同口径）；数值 4 位截尾。 */
 function na(v: number | null): string {
-  return v === null ? NA : String(v)
+  return v === null ? NA : fmtMetric(v)
 }
 
 /** 可空指标列比较器：null 一律垫底（与服务端排序同口径）。 */
@@ -401,7 +407,7 @@ function DetailGroups({ detail, runId }: { detail: MovieDetail; runId: string })
       key: 'miss_theta2',
       render: (_, t) => mark(t.miss_theta2),
     },
-    { title: 'N 漏检', key: 'miss_n', render: (_, t) => mark(t.miss_n) },
+    // N 漏检列不显示（显示优化 2026-12-02——miss_n 字段与判定保留）
     {
       title: '丢失环节',
       dataIndex: 'lost_at',
@@ -720,12 +726,8 @@ export default function ClosedEvalMovieTable({
         render: na,
         sorter: nullsLast('r_n_at_k'),
       },
-      {
-        title: `nDCG@${payload.k}`,
-        dataIndex: 'ndcg_at_k',
-        render: na,
-        sorter: nullsLast('ndcg_at_k'),
-      },
+      // nDCG@{k} 列不显示（显示优化 2026-12-02——ndcg_at_k 字段与判定
+      // 保留，报告页 nDCG 节看分级值）
       {
         title: '耗时(秒)',
         key: 'elapsed_seconds',

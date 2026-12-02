@@ -254,7 +254,9 @@ ci_low,ci_high,random_baseline`——grid/n_grid/ndcg 三节）。历史列表�
 `P@10(θ0.2)` / `R@10(θ0.8)`（带 n_valid——θ0.8 集空片剔出宏平均，跨 run
 必须同读 n）/ `P@10(N=3)` / `R@10(N=3)`=交集/10（固k）/ `nDCG@10
 三档(0.2,0.8)`。旧 schema 报告（无 `schema: 2` 键）→ 五键全 None「暂无」
-（宁缺勿假半新半旧），等迁移重算。
+（宁缺勿假半新半旧），等迁移重算。**前端呈现（显示优化 2026-12-02）**：
+历史表只显示前四列（nDCG@10三档 载荷字段与计算保留、列隐藏）；指标数值
+一律 4 位小数截尾（尾零保留短形，长浮点不再全精度上屏）。
 
 ### 报告重设计口径变更声明（2026-12-01，schema v2）
 
@@ -274,6 +276,9 @@ ci_low,ci_high,random_baseline`——grid/n_grid/ndcg 三节）。历史列表�
    ——θ2 门与 N 门一表双标记（`miss_theta2`/`miss_n`）；produced 双 hit
    门（`hit_theta1`=gt≥θ1、`hit_n`=∈名次窗）；`lost_at` 新增
    `kept_below_k` 档（产出但排序在 K 外：管线无罪、排序不力，不依赖 trace）。
+   **前端呈现（显示优化 2026-12-02）**：漏检表只显示 θ2 门列（miss_n 字段
+   与判定保留、N 漏检列隐藏）；单片摘要主表 nDCG 列隐藏（ndcg_at_k 字段
+   与判定保留——分级 nDCG 在报告页 nDCG 节看）。
 7. **历史回填迁移**：`python scripts/migrate_closed_reports.py <输出根>
    [--run RUN_ID] [--dry-run]`——raw 在场则按 raw 自举（tag 空间 = 各行
    gt 键并集，与当前标签库解耦）经同一路径重写三件套；幂等可重跑；内置

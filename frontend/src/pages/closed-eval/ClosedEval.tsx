@@ -113,9 +113,15 @@ interface EvalFormValues {
   concurrency?: number
 }
 
+/** 指标数值 4 位小数截尾（显示优化 2026-12-02：长浮点不再全精度上屏；
+ * 尾零保留原短形——0.52 不变 0.5200）。 */
+function fmtMetric(v: number): string {
+  return String(Number(v.toFixed(4)))
+}
+
 /** 数值列的 null 口径：None≠0，一律「暂无」。 */
 function metricText(v: number | null): string {
-  return v === null ? '暂无' : String(v)
+  return v === null ? '暂无' : fmtMetric(v)
 }
 
 /** 进度明细横幅文案（spec 口径：状态/已完成/失败数，轮询中追加自动刷新）。
@@ -169,9 +175,10 @@ const columns: NonNullable<TableProps<RunSummary>['columns']> = [
     render: (_, r) => (r.done === null || r.total === null ? '暂无' : `${r.done}/${r.total}`),
   },
   { title: '失败', dataIndex: 'failed', render: metricText },
-  // 记录行五指标（固定口径，报告重设计 2026-12-01：后端 _read_summary
-  // schema v2 版本门直取固定格；R@10 带 n_valid——θ0.8 集空片剔出宏平均，
-  // title 浮参与片数防跨 run 误比）
+  // 记录行指标列（固定口径，报告重设计 2026-12-01：后端 _read_summary
+  // schema v2 版本门直取固定格；显示优化 2026-12-02：nDCG@10三档列不显示
+  // ——ndcg10_graded 载荷字段保留；R@10 带 n_valid——θ0.8 集空片剔出宏
+  // 平均，title 浮参与片数防跨 run 误比）
   { title: 'P@10(θ0.2)', dataIndex: 'p10', render: metricText },
   {
     title: 'R@10(θ0.8)',
@@ -179,11 +186,10 @@ const columns: NonNullable<TableProps<RunSummary>['columns']> = [
     render: (_, r) =>
       r.r10 === null
         ? '暂无'
-        : `${r.r10}${r.r10_n_valid === null ? '' : `（n=${r.r10_n_valid}）`}`,
+        : `${fmtMetric(r.r10)}${r.r10_n_valid === null ? '' : `（n=${r.r10_n_valid}）`}`,
   },
   { title: 'P@10(N=3)', dataIndex: 'p10_n3', render: metricText },
   { title: 'R@10(N=3)', dataIndex: 'r10_n3', render: metricText },
-  { title: 'nDCG@10三档(0.2,0.8)', dataIndex: 'ndcg10_graded', render: metricText },
 ]
 
 export default function ClosedEval() {

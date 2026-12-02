@@ -262,7 +262,7 @@ afterEach(() => {
 })
 
 describe('ClosedEvalMovieTable 单片明细表', () => {
-  it('服务端序渲染不重排，表头由档位拼出五指标列，状态与耗时列取整', async () => {
+  it('服务端序渲染不重排，表头由档位拼出四指标列（nDCG 列不显示），状态与耗时列取整', async () => {
     render(<ClosedEvalMovieTable runId={RUN_ID} />)
 
     // 三行按 mock 数组序出现（服务端已排序，前端不重排）：失败 → p=0.2 → null
@@ -277,18 +277,32 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
       badRow.compareDocumentPosition(noneRow) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy()
 
-    // 动态表头：k=8 / n=2 档位拼五指标字面量（P/R 跟 θ 门、N 系跟窗、nDCG 三档）
+    // 动态表头：k=8 / n=2 档位拼四指标字面量（P/R 跟 θ 门、N 系跟窗）；
+    // nDCG@8 列不显示（显示优化 2026-12-02——ndcg_at_k 字段与判定保留）
     expect(screen.getByText('P@8(θ0.2)')).toBeInTheDocument()
     expect(screen.getByText('R@8(θ0.8)')).toBeInTheDocument()
     expect(screen.getByText('P@8(N2)')).toBeInTheDocument()
     expect(screen.getByText('R@8(N2)')).toBeInTheDocument()
-    expect(screen.getByText('nDCG@8')).toBeInTheDocument()
+    expect(screen.queryByText('nDCG@8')).not.toBeInTheDocument()
 
     // 状态列成功/失败；耗时列 Math.round(elapsed_ms/1000)：8000→8 秒、3000→3 秒
     expect(within(failedRow).getByText('失败')).toBeInTheDocument()
     expect(within(badRow).getByText('成功')).toBeInTheDocument()
     expect(within(badRow).getByText('8')).toBeInTheDocument()
     expect(within(noneRow).getByText('3')).toBeInTheDocument()
+  })
+
+  it('指标显示 4 位小数截尾：长浮点 0.4127 上屏，全精度串不出现', async () => {
+    mockedGetRunMovies.mockResolvedValueOnce({
+      ...SUMMARY,
+      rows: [
+        { ...SUMMARY.rows[1], p_at_k: 0.41270967741935484 },
+      ],
+    })
+    render(<ClosedEvalMovieTable runId={RUN_ID} />)
+    expect(await screen.findByText('tt0000001')).toBeInTheDocument()
+    expect(screen.getByText('0.4127')).toBeInTheDocument()
+    expect(screen.queryByText(/0\.412709/)).not.toBeInTheDocument()
   })
 
   it('展开懒加载明细并按 tt 缓存：双 hit 列渲染，收起再展开不重复请求', async () => {
@@ -346,10 +360,10 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     render(<ClosedEvalMovieTable runId={RUN_ID} />)
     await screen.findByText('tt0000003')
 
-    // 失败片：Spearman + 五指标 null + 漏斗列无 trace（trace 不落）→
-    // 共 7 个暂无；无交集片五指标+Spearman null（漏斗有值）→ 6 个；有值行不出暂无
-    expect(within(rowOf('tt0000003')).getAllByText('暂无')).toHaveLength(7)
-    expect(within(rowOf('tt0000002')).getAllByText('暂无')).toHaveLength(6)
+    // 失败片：Spearman + 四指标 null + 漏斗列无 trace（trace 不落）→
+    // 共 6 个暂无；无交集片四指标+Spearman null（漏斗有值）→ 5 个；有值行不出暂无
+    expect(within(rowOf('tt0000003')).getAllByText('暂无')).toHaveLength(6)
+    expect(within(rowOf('tt0000002')).getAllByText('暂无')).toHaveLength(5)
     expect(within(rowOf('tt0000001')).queryByText('暂无')).not.toBeInTheDocument()
   })
 
@@ -471,7 +485,7 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     expect(within(traceArea).queryByText('截断候选')).not.toBeInTheDocument()
   })
 
-  it('漏检表双标记列 + 丢失环节列：未召回/门控丢弃/排序 K 外标签正确，null → 暂无', async () => {
+  it('漏检表 θ2 标记列 + 丢失环节列（N 漏检列不显示）：未召回/门控丢弃/排序 K 外/null → 暂无', async () => {
     mockedGetRunMovieDetail.mockResolvedValue(DETAIL)
     render(<ClosedEvalMovieTable runId={RUN_ID} />)
     await screen.findByText('tt0000001')
@@ -481,10 +495,10 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     const misses = await screen.findByTestId('detail-misses')
     const missRow = (tag: string) =>
       within(misses).getByText(tag).closest('tr')!
-    // 双标记列：悲剧 miss_theta2+miss_n 双真；其余仅 N 门
-    expect(within(missRow('悲剧')).getAllByText('●')).toHaveLength(2)
+    // θ2 标记列（显示优化 2026-12-02：N 漏检列不显示——miss_n 字段与判定保留）
+    expect(within(missRow('悲剧')).getByText('●')).toBeInTheDocument()   // θ2 门命中
     expect(within(missRow('悬疑')).getByText('—')).toBeInTheDocument() // θ2 门未命中
-    expect(within(missRow('悬疑')).getByText('●')).toBeInTheDocument() // N 门命中
+    expect(within(misses).queryByText('N 漏检')).not.toBeInTheDocument()
     // 丢失环节：未召回/门控丢弃/kept_below_k（产出但排序在 K 外）/null 暂无
     expect(within(missRow('悲剧')).getByText('未召回')).toBeInTheDocument()
     expect(within(missRow('悬疑')).getByText('门控丢弃')).toBeInTheDocument()
