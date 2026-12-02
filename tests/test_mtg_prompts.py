@@ -12,7 +12,7 @@ from tagplatform.services.generation.open.mtg.prompts import (
     target_generation_directory,
 )
 from tagplatform.schemas import parse_content
-from tagplatform.schemas.content import Character
+from tagplatform.schemas.content import Character, CharacterEmotion, DialogueEmotion
 
 FIXTURE = json.loads(
     (Path(__file__).parent / "fixtures" / "content_movie.json").read_text(
@@ -84,6 +84,29 @@ def test_all_dialogues_reach_the_prompt():
 
     for index in range(1, 7):
         assert f"第{index}句台词" in text
+
+
+@pytest.mark.parametrize("explicit_emotions", [True, False])
+def test_long_film_material_reaches_both_generation_stages_and_judge(explicit_emotions):
+    content = _content_with_dialogues(9)
+    scene = content.content.scenes[0]
+    content.content.summary = "摘要内容" * 350 + "摘要末尾的关键线索"
+    scene.description = "场景内容" * 80 + "场景末尾的关键线索"
+    if explicit_emotions:
+        scene.character_emotions = [CharacterEmotion(character=f"人物{i}", emotion="焦虑")
+                                    for i in range(1, 10)]
+    else:
+        for dialogue in scene.dialogues:
+            dialogue.emotion = DialogueEmotion(text_emotion="焦虑")
+
+    scene_body = build_scene_generation_messages(
+        scene, (), content=content, max_tags=1)[0]["content"][0]["text"]
+    judge_body = build_open_scoring_messages(render_content(content), [])[1]["content"]
+    for body in (scene_body, _prompt_text(content), judge_body):
+        assert content.content.summary in body
+        assert scene.description in body
+        assert "人物9（焦虑）" in body
+        assert "第9句台词" in body
 
 
 def test_event_descriptions_stay_out_of_the_prompt():

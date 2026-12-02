@@ -15,6 +15,7 @@ Mock 说明：`MOCK_LLM` 对生成 prompt 固定返回三个候选（多线叙�
 
 import json
 from concurrent.futures import Future
+from contextlib import nullcontext
 
 import pytest
 from conftest import MOCK_EMBEDDER, MOCK_LLM
@@ -437,6 +438,7 @@ def test_open_two_rounds_use_isolated_scenes_and_share_final_budget(
 def test_open_web_candidates_share_judge_and_dedup_without_output_caps(
         session, content_fixture, mtg_settings, tmp_path, monkeypatch):
     content = _scene_content(content_fixture, "tt0000019", 3)
+    content.content.scenes[0].description = "完整的影片证据" * 50
     scenes = [scene.scene_id for scene in content.content.scenes]
     spec = _build_spec(session, content, "web", GenerationPolicy(
         max_tags=1, max_tags_per_dir=1, dir_ids=["dir_theme"],
@@ -490,6 +492,7 @@ def test_open_web_candidates_share_judge_and_dedup_without_output_caps(
     assert by_name["全场都懂"].web_memes[0]["term"] == "全场、都懂"
     assert by_name["名场面热句"].level == "highlight"
     assert [item.scene_id for item in by_name["名场面热句"].evidence] == scenes[:1]
+    assert by_name["名场面热句"].evidence[0].description == content.content.scenes[0].description
     report = json.loads((tmp_path / "audit" / "t-web.json").read_text(encoding="utf-8"))
     assert report["accepted"][0]["merged_candidate_ids"] == ["web-1"]
     assert {row["tag"]: row["why"] for row in report["dropped"]} == {
@@ -525,6 +528,20 @@ def test_open_web_search_defaults_to_qianfan_without_provider_fallback(
     else:
         assert scheduled == []
         assert search.audit["status"] == "unconfigured"
+
+
+def test_open_web_search_uses_complete_film_summary(content_fixture, monkeypatch):
+    content_fixture.content.summary = "剧情摘要" * 350 + "片尾线索"
+    monkeypatch.setattr(movie_memes, "model_client", lambda _: nullcontext(object()))
+
+    def run_search(client, session):
+        assert session.messages[1]["content"].endswith(content_fixture.content.summary)
+        return {"candidates": []}
+
+    monkeypatch.setattr(movie_memes, "run_search", run_search)
+    settings = Settings(_env_file=None, mtg_modalities="script")
+    candidates, audit = web_candidates._discover(settings, content_fixture, [], "qianfan", float("inf"))
+    assert candidates == [] and audit["status"] == "completed"
 
 
 def test_web_search_timeout_cancels_pending_work():

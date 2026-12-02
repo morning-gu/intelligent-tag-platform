@@ -181,6 +181,7 @@ def test_prompt_examples_follow_schema_and_system_prompt_is_film_independent():
 
 @pytest.mark.parametrize(("url", "content", "snippet", "error"), [
     ("https://example.com/a", "正文中的上下文", "观众的原话", None),
+    ("https://example.com/a", "长摘要" * 500 + "末尾的用法", "长片段" * 250 + "末尾的语境", None),
     ("https://example.com/fabricated", "原文", "", "未见网址"),
     ("https://example.com/a", " ", "", "缺少网页摘要或片段"),
 ])
@@ -208,7 +209,7 @@ def test_submission_uses_material_from_tool_record(tmp_path, monkeypatch, url, c
     candidate, = session.advance(draft)["candidates"]
     assert candidate["usage_claim"] == "观众在其他情境引用这个说法"
     assert candidate["evidence"] == [{
-        "url": "https://example.com/a", "title": "访谈", "quotation": "正文中的上下文\n观众的原话",
+        "url": "https://example.com/a", "title": "访谈", "quotation": f"{content}\n{snippet}",
     }]
     assert json.loads(session.messages[-1]["content"])["candidates"][0]["evidence"] == [{"url": url}]
 

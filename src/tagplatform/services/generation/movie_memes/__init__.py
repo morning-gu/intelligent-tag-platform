@@ -290,13 +290,13 @@ class SearchSession:
 
 
 def page_item(page: dict, seen: set[str]) -> dict:
-    """压缩一条网页结果。本轮已返回过的网址只留标题和网址，摘要已含的 snippet 不再重复。"""
+    """保留网页摘要和片段，省略已经发送过的网址内容和摘要内重复的片段。"""
     url = page["url"]
     if url and url in seen:
         return {"title": page["title"], "url": url, "repeat": True}
     seen.add(url)
-    item = {"title": page["title"], "url": url, "summary": page["content"][:1400]}
-    snippet = page["snippet"][:650]
+    item = {"title": page["title"], "url": url, "summary": page["content"]}
+    snippet = page["snippet"]
     if snippet and snippet not in item["summary"]:
         item["snippet"] = snippet
     item.update({key: page[key] for key in ("website", "date") if page[key]})

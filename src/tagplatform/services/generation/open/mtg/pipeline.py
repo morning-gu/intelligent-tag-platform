@@ -80,7 +80,7 @@ logger = logging.getLogger(__name__)
 # v13 = Judge 与开放评测对齐统一三维评分标准：目录匹配融合进 semantics，
 #       标签价值改为内容呈现/内容搜索/内容推荐三方向打分并按标签种类加权聚合。
 # v14 = 明确场景证据归属和各维评分边界。
-MTG_VERSION = "mtg-v23-uncapped-web"
+MTG_VERSION = "mtg-v24-full-text-input"
 
 # 单条证据保留的场景数（审核卡展示用，多了没意义）
 _MAX_EVIDENCE = 3
@@ -174,7 +174,7 @@ def _evidence_for(candidate: MergedCandidate, verdict: dict | None,
             scene_id=scene_id,
             start_ms=scene.time_range.start_ms,
             end_ms=scene.time_range.end_ms,
-            description=(scene.description or "")[:120],
+            description=scene.description or "",
         ))
     return evidence
 
