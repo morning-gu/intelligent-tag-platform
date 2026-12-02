@@ -195,22 +195,32 @@ class SearchSession:
             raise TimeoutError("网络热梗搜索超时")
         return min(default, remaining)
 
-    def _resolve_submission(self, action: SubmitAction) -> dict:
+    def _resolve_submission(self, action: SubmitAction, rejected: list[dict] | None = None) -> dict:
         pages = self.pages_by_url()
         candidates = []
+        invalid = []
         for draft in action.candidates:
             sources = []
             for url in dict.fromkeys(reference.url for reference in draft.evidence):
                 page = pages.get(url)
                 if page is None:
-                    raise ValueError(f"evidence.url 必须来自本轮网页搜索结果，未见网址：{url}")
+                    invalid.append({"term": draft.term, "url": url, "reason": "未见网址"})
+                    continue
                 text = "\n".join(value for field in ("summary", "snippet")
                                  if (value := (page.get(field) or "").strip()))
                 if not text:
-                    raise ValueError(f"{draft.term} 的来源缺少网页摘要或片段：{url}")
+                    invalid.append({"term": draft.term, "url": url, "reason": "缺少网页摘要或片段"})
+                    continue
                 sources.append({"url": url, "title": (page.get("title") or "").strip() or url,
                                 "quotation": text})
-            candidates.append({**draft.model_dump(exclude={"evidence"}), "evidence": sources})
+            if sources:
+                candidates.append({**draft.model_dump(exclude={"evidence"}), "evidence": sources})
+        if invalid and not candidates:
+            first = invalid[0]
+            raise ValueError(f"{first['term']} 的来源无法核验，{first['reason']}：{first['url']}。"
+                             "证据须引用本轮返回的网页")
+        if rejected is not None:
+            rejected.extend(invalid)
         return {"candidates": candidates}
 
     def candidates(self, result: dict | None = None) -> dict:
@@ -234,7 +244,10 @@ class SearchSession:
         if isinstance(action, SubmitAction):
             if remaining and self.trace.get("require_full_budget"):
                 raise ValueError(f"本轮还需查询 {remaining} 次，请继续搜索不同线索再交稿")
-            resolved = self._resolve_submission(action)
+            rejected: list[dict] = []
+            resolved = self._resolve_submission(action, rejected)
+            if rejected:
+                self.trace["rejected_evidence"] = rejected
             self.messages.append(message("assistant", action.model_dump()))
             self.trace["stop_reason"] = "model_stopped" if remaining else "budget_reached"
             self.save()

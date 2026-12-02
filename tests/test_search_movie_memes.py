@@ -236,6 +236,34 @@ def test_submission_uses_material_from_tool_record(tmp_path, monkeypatch, url, c
     assert json.loads(session.messages[-1]["content"])["candidates"][0]["evidence"] == [{"url": url}]
 
 
+def test_invalid_evidence_does_not_discard_other_valid_candidates(tmp_path, monkeypatch):
+    url = "https://example.com/a"
+    invalid = "https://example.com/missing"
+    tool = Mock()
+    tool.name = "baidu_search"
+    tool.execute.return_value = ToolResult(tool="baidu_search", ok=True, items=[{
+        "title": "访谈", "url": url, "content": "观众的用法", "snippet": "", "website": "", "date": "",
+    }])
+    monkeypatch.setattr(search, "build_baidu_search_tool", lambda _: tool)
+    session = search.SearchSession(tmp_path, "codex", "测试片", 1, "qianfan")
+    session.advance(search.Query.model_validate(QUERY))
+    supported = {"term": "有证据", "hint": "人物的外号", "category": "film_derived", "scope": "this_film",
+                 "film_link": "片中人物", "usage_claim": "观众提到此人时用这个外号", "confidence": "corroborated",
+                 "evidence": [{"url": invalid}, {"url": url}]}
+    unsupported = {**supported, "term": "无证据", "evidence": [{"url": invalid}]}
+    action = search.SubmitAction.model_validate({"candidates": [unsupported, supported]})
+
+    result = session.advance(action)
+    candidate, = result["candidates"]
+    assert candidate["term"] == "有证据"
+    assert candidate["evidence"] == [{"url": url, "title": "访谈", "quotation": "观众的用法"}]
+    assert session.trace["rejected_evidence"] == [
+        {"term": term, "url": invalid, "reason": "未见网址"} for term in ("无证据", "有证据")
+    ]
+    resumed = search.SearchSession(tmp_path, "codex", None, None)
+    assert resumed.candidates() == result
+
+
 def test_reexports_completed_v3_results(tmp_path):
     saved = {"candidates": [{
         "term": "旧热梗", "hint": "常用称呼", "category": "film_derived", "scope": "this_film",
