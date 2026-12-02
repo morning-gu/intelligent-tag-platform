@@ -95,23 +95,21 @@ export interface GridRow {
   recall_random: number | null
 }
 
-/** N×K 网格单格（report.json n_grid 行）：名次窗三指标——p = 交集/实际
- * 条数、r_fixk = 交集/K（行级口径）、r_gtwin = 交集/(N·K)（仅网格出）；
- * hits = 全 run 命中总数（对账用）。 */
+/** N×K 网格单格（report.json n_grid 行，口径统一 2026-12-02）：与 θ×K
+ * 网格同形（relevant set = 名次窗）——p = 交集/K（固定分母）、r = 交集/
+ * 实际窗大小（真值数量，稠密 gt 下 = 交集/(N·K)）；hits = 全 run 命中总数
+ * （对账锚）。 */
 export interface NGridRow {
   k: number
   n: number
   n_valid: number
   p: number | null
   p_ci: [number, number] | null
-  r_fixk: number | null
-  r_fixk_ci: [number, number] | null
-  r_gtwin: number | null
-  r_gtwin_ci: [number, number] | null
+  r: number | null
+  r_ci: [number, number] | null
   hits: number
   p_random: number | null
-  r_fixk_random: number | null
-  r_gtwin_random: number | null
+  r_random: number | null
 }
 
 /** nDCG 节单行（连续）：IDCG≤0 的片剔出（n_valid 随降）；ndcg_random 为

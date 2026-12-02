@@ -71,21 +71,16 @@ const REPORT: ClosedEvalReportData = {
       precision_random: 0.01, recall_random: 0.06 },
   ],
   n_grid: [
-    { k: 10, n: 1, n_valid: 129, p: 0.41, p_ci: null, r_fixk: 0.39,
-      r_fixk_ci: null, r_gtwin: 0.39, r_gtwin_ci: null, hits: 517,
-      p_random: 0.12, r_fixk_random: 0.12, r_gtwin_random: 0.12 },
-    { k: 10, n: 2, n_valid: 129, p: 0.6, p_ci: null, r_fixk: 0.58,
-      r_fixk_ci: null, r_gtwin: 0.29, r_gtwin_ci: null, hits: 758,
-      p_random: 0.24, r_fixk_random: 0.24, r_gtwin_random: 0.12 },
-    { k: 10, n: 3, n_valid: 129, p: 0.71, p_ci: [0.63, 0.79], r_fixk: 0.69,
-      r_fixk_ci: null, r_gtwin: 0.23, r_gtwin_ci: null, hits: 899,
-      p_random: 0.36, r_fixk_random: 0.36, r_gtwin_random: 0.12 },
-    { k: 15, n: 3, n_valid: 129, p: 0.81, p_ci: null, r_fixk: 0.71,
-      r_fixk_ci: null, r_gtwin: 0.24, r_gtwin_ci: null, hits: 1400,
-      p_random: 0.54, r_fixk_random: 0.54, r_gtwin_random: 0.18 },
-    { k: 20, n: 3, n_valid: 129, p: 0.9, p_ci: null, r_fixk: 0.69,
-      r_fixk_ci: null, r_gtwin: 0.23, r_gtwin_ci: null, hits: 1801,
-      p_random: 0.72, r_fixk_random: 0.72, r_gtwin_random: 0.24 },
+    { k: 10, n: 1, n_valid: 129, p: 0.41, p_ci: null, r: 0.39, r_ci: null,
+      hits: 517, p_random: 0.12, r_random: 0.12 },
+    { k: 10, n: 2, n_valid: 129, p: 0.6, p_ci: null, r: 0.29, r_ci: null,
+      hits: 758, p_random: 0.24, r_random: 0.12 },
+    { k: 10, n: 3, n_valid: 129, p: 0.71, p_ci: [0.63, 0.79], r: 0.23,
+      r_ci: null, hits: 899, p_random: 0.36, r_random: 0.12 },
+    { k: 15, n: 3, n_valid: 129, p: 0.81, p_ci: null, r: 0.24, r_ci: null,
+      hits: 1400, p_random: 0.54, r_random: 0.18 },
+    { k: 20, n: 3, n_valid: 129, p: 0.9, p_ci: null, r: 0.23, r_ci: null,
+      hits: 1801, p_random: 0.72, r_random: 0.24 },
   ],
   ndcg: {
     continuous: [
@@ -126,9 +121,8 @@ const REPORT: ClosedEvalReportData = {
           precision_random: null, recall_random: null },
       ],
       n_grid: [
-        { k: 10, n: 3, n_valid: 129, p: 0.61, p_ci: null, r_fixk: 0.6,
-          r_fixk_ci: null, r_gtwin: 0.2, r_gtwin_ci: null, hits: 783,
-          p_random: null, r_fixk_random: null, r_gtwin_random: null },
+        { k: 10, n: 3, n_valid: 129, p: 0.61, p_ci: null, r: 0.2,
+          r_ci: null, hits: 783, p_random: null, r_random: null },
       ],
       ndcg: {
         continuous: [],
@@ -238,8 +232,8 @@ describe('ClosedEvalReport 报告视图（schema v2 八节）', () => {
     const sysRow = baselineRow('系统')
     expect(sysRow).toHaveTextContent('0.41')    // P@10(θ0.2) ← grid
     expect(sysRow).toHaveTextContent('0.66')    // R@10(θ0.8) ← grid
-    expect(sysRow).toHaveTextContent('0.71')    // P@10(N=3) ← n_grid
-    expect(sysRow).toHaveTextContent('0.69')    // R@10(N=3) 固k ← n_grid
+    expect(sysRow).toHaveTextContent('0.71')    // P@10(N=3) ← n_grid.p
+    expect(sysRow).toHaveTextContent('0.23')    // R@10(N=3) ← n_grid.r（口径统一）
     expect(sysRow).toHaveTextContent('0.6596')  // nDCG 三档(0.2,0.8)@10
 
     const priorRow = baselineRow('先验')
@@ -251,6 +245,7 @@ describe('ClosedEvalReport 报告视图（schema v2 八节）', () => {
     expect(randomRow).toHaveTextContent('0.02')  // grid (0.2,10) precision_random
     expect(randomRow).toHaveTextContent('0.12')  // θ2 侧 recall_random
     expect(randomRow).toHaveTextContent('0.36')  // n_grid p_random
+    expect(randomRow).toHaveTextContent('0.12')  // n_grid r_random（口径统一）
     expect(randomRow).toHaveTextContent('0.55')  // 分级 ndcg_random（五列全出）
 
     // 列头带缺省选择器字面量
@@ -327,8 +322,12 @@ describe('ClosedEvalReport 报告视图（schema v2 八节）', () => {
 
     const nGrid = screen.getByTestId('n-grid-section')
     expect(dataRows(nGrid)).toBe(5)  // 夹具 5 格
-    expect(within(nGrid).getByText('R固k（±CI）')).toBeInTheDocument()
-    expect(within(nGrid).getByText('R真值窗（±CI）')).toBeInTheDocument()
+    // 口径统一（2026-12-02）：P/R 双列（与 θ×K 网格同形——R固k/R真值窗
+    // 双列已统一为单 R）
+    expect(within(nGrid).getAllByText('P（±CI）')).toHaveLength(1)
+    expect(within(nGrid).getAllByText('R（±CI）')).toHaveLength(1)
+    expect(within(nGrid).queryByText('R固k（±CI）')).not.toBeInTheDocument()
+    expect(within(nGrid).queryByText('R真值窗（±CI）')).not.toBeInTheDocument()
     expect(screen.getByText('0.71 ± [0.63, 0.79]')).toBeInTheDocument()
     // 节脚注（角格解释力弱——论文口径建议 N≤2）
     expect(screen.getByText(/top-60\/83/)).toBeInTheDocument()

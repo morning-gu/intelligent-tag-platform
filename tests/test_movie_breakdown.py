@@ -62,11 +62,11 @@ def test_five_metrics_and_dual_gates():
             "ndcg_at_k"} <= set(srow)
     # 手算（θ1=0.2/θ2=0.8/k=10/n=3）：top-10 计分 2 条，命中 gC → p=1/10；
     # θ2 相关集 {gA}，未产出 → r=0/1=0.0；窗 top-30=全 gt → hits=2、
-    # p_n=2/2、r_n=2/10
+    # p_n=2/10（固定分母，2026-12-02 口径统一）、r_n=2/4（实际窗大小）
     assert srow["p_at_k"] == pytest.approx(0.1)
     assert srow["r_at_k"] == pytest.approx(0.0)
-    assert srow["p_n_at_k"] == pytest.approx(1.0)
-    assert srow["r_n_at_k"] == pytest.approx(0.2)
+    assert srow["p_n_at_k"] == pytest.approx(0.2)
+    assert srow["r_n_at_k"] == pytest.approx(0.5)
     # 手算：keys=[gA,gB,gC,gD]，xs=[0,0,0.95,0.9] 秩 [1.5,1.5,4,3]，
     # ys 秩 [4,3,2,1] → -3.5/√22.5 ≈ -0.7379
     assert srow["spearman"] == pytest.approx(-0.7379, abs=1e-3)
@@ -97,11 +97,13 @@ def test_five_metrics_and_dual_gates():
 
 def test_empty_theta2_set_vs_empty_scoring_list():
     # 片 A：gt={t0:0.5}、produced=[t0] → θ2=0.8 集空 → r_at_k=None
-    # （None≠0）；窗(top-30)={t0} → p_n=1/1=1.0 照算
+    # （None≠0）；窗(top-30)={t0} → p_n=1/10（固定分母）、r_n=1/1（实际窗
+    # 大小）照算
     rows_a = [_row("A", {"t0": 0.5}, [_prod("t0", 0.9)])]
     row = summarize_movies(rows_a, {"t0"})["rows"][0]
     assert row["r_at_k"] is None
-    assert row["p_n_at_k"] == pytest.approx(1.0)
+    assert row["p_n_at_k"] == pytest.approx(0.1)
+    assert row["r_n_at_k"] == pytest.approx(1.0)
     # 片 B：ok=True、produced=[]、gt={t0:0.5} → 计分清单空 → 零产出非
     # 缺数据：p_n=r_n=0.0（p_at_k 走原语 0/10=0.0）
     rows_b = [_row("B", {"t0": 0.5}, [])]
@@ -318,20 +320,18 @@ def test_reconciliation_with_grid():
     assert sum(pvals) / len(pvals) == gp.precision
 
     # N 系对账：单片 p_n/r_n 与 n_grid (k=10, n=3) 格逐值相等
-    # （mA/mB/mC 的 relevance 全部 ≤3 标签 → 窗=全 gt → hits=ranked 条数；
-    # mC relevance 非空照入 usable——N 系恒有定义，与 θ 网格的 valid 预滤
-    # 不同）
+    # （口径统一 2026-12-02：P=hits/K、R=hits/实际窗大小；mA/mB/mC 的窗
+    # =各自全 gt（≤3 标签 < n·k=30）——mC relevance 非空照入 usable）
     ng = report.n_grid[0]
     assert (ng.k, ng.n) == (10, 3)
     for r in rows[:3]:
         srow = by_tt[r["tt"]]
         expected_hits = sum(1 for p in r["produced"] if p["tag_id"] in r["gt"])
-        assert srow["p_n_at_k"] == pytest.approx(
-            expected_hits / len(r["produced"]))
-        assert srow["r_n_at_k"] == pytest.approx(expected_hits / 10)
+        assert srow["p_n_at_k"] == pytest.approx(expected_hits / 10)
+        assert srow["r_n_at_k"] == pytest.approx(expected_hits / len(r["gt"]))
     assert ng.hits == 5  # mA 2 + mB 2 + mC 1
-    assert ng.p == pytest.approx((1.0 + 1.0 + 1.0) / 3)
-    assert ng.r_fixk == pytest.approx((0.2 + 0.2 + 0.1) / 3)  # hits/k 均值
+    assert ng.p == pytest.approx((0.2 + 0.2 + 0.1) / 3)  # hits/k=10 均值
+    assert ng.r == pytest.approx((2 / 3 + 1.0 + 1.0) / 3)  # hits/实际窗大小  # hits/k 均值
 
     # 分级 nDCG 对账：单片 ndcg_at_k 与 ndcg_graded (0.2,0.8)@10 逐值相等
     # （mC 全零增益 → 两侧同 None 剔除）

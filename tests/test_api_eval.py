@@ -581,8 +581,10 @@ def test_run_movies_endpoint(client):
     assert hit["ok"] is True
     assert hit["p_at_k"] == pytest.approx(0.2)  # 2 命中 / k=10
     assert hit["r_at_k"] == pytest.approx(2 / 3)  # 2 / 3 个相关（0.8 边界入 θ2 集）
-    assert hit["p_n_at_k"] == pytest.approx(1.0)  # 窗=全 gt → 3/3
-    assert hit["r_n_at_k"] == pytest.approx(0.3)  # 3/10（固k）
+    # 口径统一 2026-12-02：窗=全 gt 4 标签（< n·k=30）→ hits=3 →
+    # p_n=3/10（固定分母）、r_n=3/4（实际窗大小）
+    assert hit["p_n_at_k"] == pytest.approx(0.3)
+    assert hit["r_n_at_k"] == pytest.approx(0.75)
     # 分级 nDCG@10 (0.2/0.8)：实际 [2,2,0]、理想 [2,2,2,0]
     assert hit["ndcg_at_k"] == pytest.approx(0.7654, abs=1e-3)
     assert hit["spearman"] == pytest.approx(0.4)

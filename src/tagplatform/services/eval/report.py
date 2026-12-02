@@ -86,17 +86,16 @@ def _grid_rows(grid) -> list[dict]:
 
 
 def _n_grid_rows(grid) -> list[dict]:
-    """ClosedReport.n_grid → report.json N×K 网格列表（同 CI 转换）。"""
+    """ClosedReport.n_grid → report.json N×K 网格列表（同 CI 转换；口径
+    统一 2026-12-02：P/R 双指标——与 θ×K 网格同形）。"""
     def _ci(value):
         return None if value is None else [value[0], value[1]]
 
     return [{"k": gp.k, "n": gp.n, "n_valid": gp.n_valid,
              "p": gp.p, "p_ci": _ci(gp.p_ci),
-             "r_fixk": gp.r_fixk, "r_fixk_ci": _ci(gp.r_fixk_ci),
-             "r_gtwin": gp.r_gtwin, "r_gtwin_ci": _ci(gp.r_gtwin_ci),
+             "r": gp.r, "r_ci": _ci(gp.r_ci),
              "hits": gp.hits,
-             "p_random": gp.p_random, "r_fixk_random": gp.r_fixk_random,
-             "r_gtwin_random": gp.r_gtwin_random}
+             "p_random": gp.p_random, "r_random": gp.r_random}
             for gp in grid]
 
 
@@ -301,23 +300,23 @@ def render_report_md(report: dict) -> str:
             f"{_fmt(g['precision_random'])} | {_fmt(g['recall_random'])} |")
     lines += [
         "",
-        "## N×K 网格（名次窗三指标 ± 95% 自举 CI）",
+        "## N×K 网格（名次窗 P/R ± 95% 自举 CI）",
         "",
-        "| K | N | n | P@K(N) | R固k | R真值窗 | 随机P | 随机R窗 |",
-        "|---|---|---|---|---|---|---|---|",
+        "| K | N | n | P | R | 随机P | 随机R |",
+        "|---|---|---|---|---|---|---|",
     ]
     for g in report.get("n_grid") or []:
         lines.append(
             f"| {g['k']} | {g['n']} | {g['n_valid']} | "
             f"{_fmt(g['p'])} {_fmt_ci(g['p_ci'])} | "
-            f"{_fmt(g['r_fixk'])} {_fmt_ci(g['r_fixk_ci'])} | "
-            f"{_fmt(g['r_gtwin'])} {_fmt_ci(g['r_gtwin_ci'])} | "
-            f"{_fmt(g['p_random'])} | {_fmt(g['r_gtwin_random'])} |")
+            f"{_fmt(g['r'])} {_fmt_ci(g['r_ci'])} | "
+            f"{_fmt(g['p_random'])} | {_fmt(g['r_random'])} |")
     lines += [
         "",
-        "> R固k = 交集/K（记录行/基线表行级口径）；R真值窗 = 交集/(N·K)"
-        "（仅网格出）。(K=20, N=3) 真值窗 = top-60/83（宇宙 72%），解释力"
-        "弱；论文引用口径建议 N≤2。",
+        "> 口径统一（2026-12-02）：与 θ×K 网格同形（relevant set = 名次窗）"
+        "——P = 交集/K（固定分母）、R = 交集/实际窗大小（真值数量，稠密 gt"
+        " 下 = 交集/(N·K)）。(K=20, N=3) 真值窗 = top-60/83（宇宙 72%），"
+        "解释力弱；论文引用口径建议 N≤2。",
         "",
         "## nDCG（连续增益）",
         "",
@@ -355,13 +354,13 @@ def render_report_md(report: dict) -> str:
             f"{_fmt(g['precision'])} | {_fmt(g['recall'])} |")
     lines += [
         "",
-        "| K | N | P@K(N) | R固k | R真值窗 |",
-        "|---|---|---|---|---|",
+        "| K | N | P | R |",
+        "|---|---|---|---|",
     ]
     for g in prior.get("n_grid") or []:
         lines.append(
             f"| {g['k']} | {g['n']} | "
-            f"{_fmt(g['p'])} | {_fmt(g['r_fixk'])} | {_fmt(g['r_gtwin'])} |")
+            f"{_fmt(g['p'])} | {_fmt(g['r'])} |")
     lines += [
         "",
         "| θ1 | θ2 | K | nDCG |",
@@ -445,8 +444,7 @@ def write_report(run_dir: Path, report: dict) -> None:
                                  _cell(g.get(random_key))])
         for g in report.get("n_grid") or []:
             for metric, random_key in (("p", "p_random"),
-                                       ("r_fixk", "r_fixk_random"),
-                                       ("r_gtwin", "r_gtwin_random")):
+                                       ("r", "r_random")):
                 ci = g.get(f"{metric}_ci")
                 lo, hi = _ci_cells(ci)
                 writer.writerow(["n_grid", "", g["k"], g["n"], "", "",

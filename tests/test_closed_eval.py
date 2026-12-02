@@ -657,11 +657,12 @@ def test_prior_baseline_present():
     exp = expected.grid[0]
     assert cell["precision"] == pytest.approx(exp.precision)
     assert cell["recall"] == pytest.approx(exp.recall)
-    # 先验侧新节（schema v2）：n_grid 与 ndcg 同机制同形
+    # 先验侧新节（schema v2）：n_grid 与 ndcg 同机制同形（口径统一 2026-12-02：
+    # P=hits/K、R=hits/实际窗大小）
     exp_ng = next(g for g in expected.n_grid if g.k == 5 and g.n == 1)
     got_ng = next(g for g in prior["n_grid"]
                   if g["k"] == 5 and g["n"] == 1)
-    assert got_ng["r_fixk"] == pytest.approx(exp_ng.r_fixk)
+    assert got_ng["r"] == pytest.approx(exp_ng.r)
     exp_graded = next(g for g in expected.ndcg_graded
                       if (g.lo, g.hi, g.k) == (0.2, 0.8, 5))
     got_graded = next(g for g in prior["ndcg"]["graded"]
@@ -747,10 +748,12 @@ def test_report_md_and_csv_written(tmp_path):
     assert lines[0] == ("section,theta,k,n_mult,lo,hi,metric,macro,"
                         "ci_low,ci_high,random_baseline")
     rows = [line.split(",") for line in lines[1:]]
-    # θ1×K1 → grid 2 行（P/R）；n_grid 1K×3N → 9 行；ndcg 1+3 行
-    assert len(rows) == 15
+    # θ1×K1 → grid 2 行（P/R）；n_grid 1K×3N → 3 格 × 2 指标 = 6 行；
+    # ndcg 1+3 行
+    assert len(rows) == 12
     assert {r[0] for r in rows} == {"grid", "n_grid", "ndcg"}
     assert not any(r[0] == "grid" and r[6] == "ndcg" for r in rows)
+    assert any(r[0] == "n_grid" and r[6] == "r" for r in rows)  # 口径统一后单 R
     assert any(r[0] == "ndcg" and r[3] == "" and r[6] == "ndcg"
                for r in rows)  # 连续行 n_mult 空
     assert any(r[0] == "ndcg" and r[4] == "0.2" and r[5] == "0.8"
@@ -776,17 +779,16 @@ def test_report_schema_v2_sections():
     # θ 网格格内 nDCG 退役（nDCG 迁独立节）
     assert "ndcg" not in report["grid"][0]
     assert "ndcg_ci" not in report["grid"][0]
-    # n_grid 键齐 + 手算锚（k=5, n=1：两片窗=各自全 gt，见 _GT2）
+    # n_grid 键齐 + 手算锚（k=5, n=1：窗=各自全 gt——m1 窗 {t1,t2,t3} 3 标签、
+    # m2 窗 {t1,t2,t3}；口径统一 2026-12-02：P=hits/K 固定、R=hits/实际窗大小）
     ng = next(g for g in report["n_grid"] if g["k"] == 5 and g["n"] == 1)
-    assert {"k", "n", "n_valid", "p", "p_ci", "r_fixk", "r_fixk_ci",
-            "r_gtwin", "r_gtwin_ci", "hits", "p_random", "r_fixk_random",
-            "r_gtwin_random"} <= set(ng)
-    # m1：窗 {t1,t2,t3}、top5=(t1,t2) → hits 2、p=2/2、R固k=R窗=2/5
-    # m2：top5=(t2,t3,t1) → hits 3、p=1.0、R固k=R窗=3/5
+    assert {"k", "n", "n_valid", "p", "p_ci", "r", "r_ci", "hits",
+            "p_random", "r_random"} <= set(ng)
+    # m1：top5=(t1,t2) → hits 2：P=2/5、R=2/3（窗大小 3）
+    # m2：top5=(t2,t3,t1) → hits 3：P=3/5、R=1.0（窗大小 3）
     assert ng["n_valid"] == 2 and ng["hits"] == 5
-    assert ng["p"] == pytest.approx(1.0)
-    assert ng["r_fixk"] == pytest.approx((2/5 + 3/5) / 2)
-    assert ng["r_gtwin"] == pytest.approx((2/5 + 3/5) / 2)
+    assert ng["p"] == pytest.approx((2 / 5 + 3 / 5) / 2)
+    assert ng["r"] == pytest.approx((2 / 3 + 1.0) / 2)
     # ndcg 节：连续 + 三档（缺省 pairs 含 (0.2,0.8)）
     cont = next(g for g in report["ndcg"]["continuous"] if g["k"] == 5)
     assert cont["lo"] is None and cont["hi"] is None
@@ -815,8 +817,7 @@ def test_report_v2_reconciles_with_metrics_module():
     exp_ng = next(g for g in expected.n_grid if g.k == 5 and g.n == 1)
     got_ng = next(g for g in report["n_grid"] if g["k"] == 5 and g["n"] == 1)
     assert got_ng["p"] == pytest.approx(exp_ng.p)
-    assert got_ng["r_fixk"] == pytest.approx(exp_ng.r_fixk)
-    assert got_ng["r_gtwin"] == pytest.approx(exp_ng.r_gtwin)
+    assert got_ng["r"] == pytest.approx(exp_ng.r)
     assert got_ng["hits"] == exp_ng.hits
     exp_graded = next(g for g in expected.ndcg_graded
                       if (g.lo, g.hi, g.k) == (0.2, 0.8, 5))
@@ -840,10 +841,12 @@ def test_csv_v2_header_and_rows(tmp_path):
     assert rows[0] == ["section", "theta", "k", "n_mult", "lo", "hi",
                        "metric", "macro", "ci_low", "ci_high",
                        "random_baseline"]
-    # 三节行都在：grid（P/R 两行/格）、n_grid（三指标/格）、ndcg（连续+三档）
+    # 三节行都在：grid（P/R 两行/格）、n_grid（口径统一后 P/R 两指标/格）、
+    # ndcg（连续+三档）
     assert {r[0] for r in rows[1:]} == {"grid", "n_grid", "ndcg"}
-    assert any(r[0] == "n_grid" and r[6] == "r_fixk" for r in rows[1:])
-    assert any(r[0] == "n_grid" and r[6] == "r_gtwin" for r in rows[1:])
+    assert any(r[0] == "n_grid" and r[6] == "r" for r in rows[1:])
+    assert not any(r[0] == "n_grid" and r[6] in ("r_fixk", "r_gtwin")
+                   for r in rows[1:])  # 双 R 列已统一为单 r
     assert any(r[0] == "ndcg" and r[4] == "" for r in rows[1:])       # 连续行
     assert any(r[0] == "ndcg" and r[4] == "0.2" and r[5] == "0.8"
                for r in rows[1:])
@@ -958,14 +961,12 @@ def test_history_summary_five_metrics(svc):
              "precision_random": 0.1, "recall_random": 0.12},
         ],
         "n_grid": [
-            {"k": 10, "n": 3, "n_valid": 131, "p": 0.7115, "p_ci": None,
-             "r_fixk": 0.6863, "r_fixk_ci": None, "r_gtwin": 0.2288,
-             "r_gtwin_ci": None, "hits": 899, "p_random": 0.361,
-             "r_fixk_random": 0.361, "r_gtwin_random": 0.12},
-            {"k": 15, "n": 3, "n_valid": 131, "p": 0.8126, "p_ci": None,
-             "r_fixk": 0.7125, "r_fixk_ci": None, "r_gtwin": 0.2375,
-             "r_gtwin_ci": None, "hits": 1400, "p_random": 0.54,
-             "r_fixk_random": 0.54, "r_gtwin_random": 0.18},
+            {"k": 10, "n": 3, "n_valid": 131, "p": 0.6863, "p_ci": None,
+             "r": 0.2288, "r_ci": None, "hits": 899,
+             "p_random": 0.361, "r_random": 0.12},
+            {"k": 15, "n": 3, "n_valid": 131, "p": 0.7125, "p_ci": None,
+             "r": 0.2375, "r_ci": None, "hits": 1400,
+             "p_random": 0.54, "r_random": 0.18},
         ],
         "ndcg": {"continuous": [], "graded": [
             {"lo": 0.2, "hi": 0.8, "k": 10, "n_valid": 131, "ndcg": 0.6596,
@@ -974,7 +975,9 @@ def test_history_summary_five_metrics(svc):
     }, ensure_ascii=False), encoding="utf-8")
     row = next(r for r in svc.history() if r["run_id"] == "run-v2")
     assert (row["p10"], row["r10"], row["r10_n_valid"]) == (0.4127, 0.62, 86)
-    assert (row["p10_n3"], row["r10_n3"]) == (0.7115, 0.6863)
+    # 口径统一 2026-12-02：P@10(N=3)=交集/10（旧 R固k 值）、R@10(N=3)=
+    # 交集/实际窗大小（稠密=旧 R真值窗值）
+    assert (row["p10_n3"], row["r10_n3"]) == (0.6863, 0.2288)
     assert row["ndcg10_graded"] == 0.6596
 
 
@@ -1025,8 +1028,7 @@ def test_history_summary_schema2_null_cells_none(svc):  # Review Focus 2
              "recall": 0.4},
         ],
         "n_grid": [
-            {"k": 10, "n": 3, "n_valid": 2, "p": 0.7, "r_fixk": 0.6,
-             "r_gtwin": 0.2},
+            {"k": 10, "n": 3, "n_valid": 2, "p": 0.7, "r": 0.6},
         ]}, ensure_ascii=False), encoding="utf-8")
     rows = svc.history()
     row = next(r for r in rows if r["run_id"] == "run-emptycell")

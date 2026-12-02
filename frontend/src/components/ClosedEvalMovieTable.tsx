@@ -715,12 +715,8 @@ export default function ClosedEvalMovieTable({
         render: na,
         sorter: nullsLast('p_n_at_k'),
       },
-      {
-        title: `R@${payload.k}(N${payload.n})`,
-        dataIndex: 'r_n_at_k',
-        render: na,
-        sorter: nullsLast('r_n_at_k'),
-      },
+      // R@{k}(N{n}) 列不显示（显示优化 2026-12-02 第三批——r_n_at_k 字段
+      // 与判定保留；R@(N) 在报告页 N×K 网格/基线对照看）
       // nDCG@{k} 列不显示（显示优化 2026-12-02——ndcg_at_k 字段与判定
       // 保留，报告页 nDCG 节看分级值）
       {

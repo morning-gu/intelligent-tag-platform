@@ -98,8 +98,9 @@ def _movie_metrics(row: dict, gt_space: set[str], relevance: dict[str, float],
     - p 与 r 各用各的门：θ1-相关集为空 → p=None、θ2-相关集为空 →
       r=None（原语对空相关集记 0.0，网格靠 valid_theta 预滤规避，单片
       必须先判空再调；各 θ 各对齐各 θ 的网格排除规则）；
-    - p_n / r_n：名次窗（gt 前 n·k）三指标——恒有定义；计分清单空 →
-      0.0（真实零产出，非缺数据）；
+    - p_n / r_n：名次窗（gt 前 n·k）两指标——口径统一 2026-12-02（与 θ 系
+      同形）：p_n = hits/k（固定分母）、r_n = hits/实际窗大小（真值数量）；
+      恒有定义；计分清单空 → 0.0（真实零产出，非缺数据）；
     - ndcg：三档分级（gain=make_grader(theta1, theta2)）——全零增益片
       （IDCG≤0）None 剔除（None≠0）；
     - spearman 与门参无关、与 assemble_report 同式：sorted(relevance) 上
@@ -115,9 +116,10 @@ def _movie_metrics(row: dict, gt_space: set[str], relevance: dict[str, float],
          if any(s >= theta2 for s in relevance.values()) else None)
     window = gt_top_ids(relevance, n * k)
     hits = window_hits(ranked, window, k)
-    actual = len(ranked[:k])
-    p_n = hits / actual if actual else 0.0
-    r_n = hits / k if k > 0 else 0.0
+    # 口径统一 2026-12-02：P 固定 K 分母（短表罚分）、R 实际窗大小
+    # （relevance 非空 → 窗恒非空，无除零）；清单空 → hits=0 双指标 0.0
+    p_n = hits / k if k > 0 else 0.0
+    r_n = hits / len(window)
     grader = make_grader(theta1, theta2)
     ndcg = (ndcg_at_k(ranked, relevance, k, gain=grader)
             if any(grader(v) > 0 for v in relevance.values()) else None)

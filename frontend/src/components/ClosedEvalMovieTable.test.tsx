@@ -262,7 +262,7 @@ afterEach(() => {
 })
 
 describe('ClosedEvalMovieTable 单片明细表', () => {
-  it('服务端序渲染不重排，表头由档位拼出四指标列（nDCG/Spearman/相关数/漏斗列不显示），状态与耗时列取整', async () => {
+  it('服务端序渲染不重排，表头由档位拼出三指标列（nDCG/R(N)/Spearman/相关数/漏斗列不显示），状态与耗时列取整', async () => {
     render(<ClosedEvalMovieTable runId={RUN_ID} />)
 
     // 三行按 mock 数组序出现（服务端已排序，前端不重排）：失败 → p=0.2 → null
@@ -277,15 +277,14 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
       badRow.compareDocumentPosition(noneRow) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy()
 
-    // 动态表头：k=8 / n=2 档位拼四指标字面量（P/R 跟 θ 门、N 系跟窗）；
-    // nDCG@8 列不显示（显示优化 2026-12-02——ndcg_at_k 字段与判定保留）；
-    // Spearman/相关数/漏斗列不显示（显示优化 2026-12-02 第二批——字段
-    // 与整体漏斗块保留，Spearman 在报告页看）
+    // 动态表头：k=8 / n=2 档位拼三指标字面量（P/R 跟 θ 门、P(N) 跟窗）；
+    // nDCG@8/R@(N2) 列不显示（显示优化 2026-12-02/第三批——ndcg_at_k 与
+    // r_n_at_k 字段保留）；Spearman/相关数/漏斗列不显示（第二批）
     expect(screen.getByText('P@8(θ0.2)')).toBeInTheDocument()
     expect(screen.getByText('R@8(θ0.8)')).toBeInTheDocument()
     expect(screen.getByText('P@8(N2)')).toBeInTheDocument()
-    expect(screen.getByText('R@8(N2)')).toBeInTheDocument()
     expect(screen.queryByText('nDCG@8')).not.toBeInTheDocument()
+    expect(screen.queryByText('R@8(N2)')).not.toBeInTheDocument()
     expect(screen.queryByText('Spearman')).not.toBeInTheDocument()
     expect(screen.queryByText('相关数')).not.toBeInTheDocument()
     expect(screen.queryByText('漏斗')).not.toBeInTheDocument()
@@ -364,10 +363,10 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     render(<ClosedEvalMovieTable runId={RUN_ID} />)
     await screen.findByText('tt0000003')
 
-    // 失败片：四指标 null → 4 个暂无（Spearman/漏斗列已隐藏）；
-    // 无交集片四指标 null → 4 个；有值行不出暂无
-    expect(within(rowOf('tt0000003')).getAllByText('暂无')).toHaveLength(4)
-    expect(within(rowOf('tt0000002')).getAllByText('暂无')).toHaveLength(4)
+    // 失败片：三指标 null → 3 个暂无（Spearman/漏斗列已隐藏）；
+    // 无交集片三指标 null → 3 个；有值行不出暂无
+    expect(within(rowOf('tt0000003')).getAllByText('暂无')).toHaveLength(3)
+    expect(within(rowOf('tt0000002')).getAllByText('暂无')).toHaveLength(3)
     expect(within(rowOf('tt0000001')).queryByText('暂无')).not.toBeInTheDocument()
   })
 

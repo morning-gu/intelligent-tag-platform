@@ -594,7 +594,7 @@ class ClosedEvalService:
                        and c.get("n") == DEFAULT_N), None)
             if ng is not None:
                 summary["p10_n3"] = _num(ng.get("p"))
-                summary["r10_n3"] = _num(ng.get("r_fixk"))
+                summary["r10_n3"] = _num(ng.get("r"))
 
         ndcg_section = report.get("ndcg")
         if isinstance(ndcg_section, dict):

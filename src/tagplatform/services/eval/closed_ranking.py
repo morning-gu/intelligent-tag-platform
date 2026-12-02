@@ -240,17 +240,16 @@ class GridPoint:
 class NGridPoint:
     """N×K 网格一格：某（k, n 倍数）名次窗组合下的宏平均与置信区间。
 
-    - `n`：GT 名次窗倍数（窗 = gt 按 (-分, tag_id) 前 n·k 个，见
-      `gt_top_ids`）；`n_valid`：参与样本数——N 系三指标恒有定义（窗恒
-      可构造），计分清单空的片记 0.0（零产出非缺数据，None≠0 不占位）；
-    - `p`：交集 / |ranked[:k]|（**实际条数**分母——设计 §4 P 双轨的 N 系
-      侧）；`r_fixk`：交集 / k（行级口径，记录行/基线表用）；`r_gtwin`：
-      交集 / (n·k)（真值窗口径，仅网格出）；
-    - `hits`：全 run 命中总数 Σ|top-K∩窗|（对账恒等式：
-      宏 r_fixk = hits / (n_valid·k)）；
+    口径统一（2026-12-02）：与 θ×K 网格同形——relevant set 换成「名次窗」
+    （gt 按 (-分, tag_id) 前 n·k 个，见 `gt_top_ids`）：
+    - `p` = 交集 / K（**固定分母**——短列表罚分，`precision_at_k` 同款）；
+    - `r` = 交集 / **实际窗大小**（真值数量——`recall_at_k` 分母=相关集实际
+      计数同款；稠密 gt（|gt| ≥ n·k）下 = 交集/(n·k)）；
+    - `n_valid`：参与样本数——N 系两指标恒有定义，计分清单空的 ok 片记
+      0.0（零产出非缺数据，None≠0 不占位）；
+    - `hits`：全 run 命中总数 Σ|top-K∩窗|（对账锚）；
     - `*_random`：逐片解析随机基线宏平均（`random_precision_recall`：
-      E[P]=E[R固k]=w/n、E[R真值窗]=min(k,n)/n，w=实际窗大小），
-      r_fixk_random 与 p_random 逐片同值。
+      E[P]=w/n、E[R]=min(k,n)/n，w=实际窗大小）。
     """
 
     k: int
@@ -258,14 +257,11 @@ class NGridPoint:
     n_valid: int
     p: float | None
     p_ci: tuple[float, float] | None
-    r_fixk: float | None
-    r_fixk_ci: tuple[float, float] | None
-    r_gtwin: float | None
-    r_gtwin_ci: tuple[float, float] | None
+    r: float | None
+    r_ci: tuple[float, float] | None
     hits: int
     p_random: float | None
-    r_fixk_random: float | None
-    r_gtwin_random: float | None
+    r_random: float | None
 
 
 @dataclass
@@ -393,40 +389,36 @@ def evaluate_closed(samples: list[ClosedSample],
             ))
     report.grid = grid
 
-    # N×K 网格：名次窗三指标（P 实际条数分母 / R固k / R真值窗）——恒有定义
+    # N×K 网格（口径统一 2026-12-02：与 θ×K 同形——relevant set = 名次窗，
+    # P=交集/K 固定分母、R=交集/实际窗大小）——恒有定义
     n_grid: list[NGridPoint] = []
     for k in ks:
         for n_mult in ns:
             hits_total = 0
             ps: list[float] = []
-            r_fixks: list[float] = []
-            r_gtwins: list[float] = []
+            rs: list[float] = []
             p_randoms: list[float] = []
-            r_gtwin_randoms: list[float] = []
+            r_randoms: list[float] = []
             for s in usable:
                 window = gt_top_ids(s.relevance, n_mult * k)
                 hits = window_hits(s.ranked, window, k)
                 hits_total += hits
-                actual = len(s.ranked[:k])
-                # 计分清单空 → 零产出记 0.0（设计 §4：非缺数据，不占 None）
-                ps.append(hits / actual if actual else 0.0)
-                r_fixks.append(hits / k if k > 0 else 0.0)
-                r_gtwins.append(hits / (n_mult * k))
+                # P 固定 K 分母（短表罚分）；R 实际窗大小（真值数量——
+                # usable 片窗恒非空，无除零）；计分清单空 → hits=0 双指标
+                # 记 0.0（零产出非缺数据）
+                ps.append(hits / k if k > 0 else 0.0)
+                rs.append(hits / len(window))
                 p_rand, r_rand = random_precision_recall(
                     len(s.relevance), len(window), k)
                 p_randoms.append(p_rand)
-                r_gtwin_randoms.append(r_rand)
+                r_randoms.append(r_rand)
             n_grid.append(NGridPoint(
                 k=k, n=n_mult, n_valid=len(usable),
                 p=macro_average(ps), p_ci=bootstrap_ci(ps),
-                r_fixk=macro_average(r_fixks),
-                r_fixk_ci=bootstrap_ci(r_fixks),
-                r_gtwin=macro_average(r_gtwins),
-                r_gtwin_ci=bootstrap_ci(r_gtwins),
+                r=macro_average(rs), r_ci=bootstrap_ci(rs),
                 hits=hits_total,
                 p_random=macro_average(p_randoms),
-                r_fixk_random=macro_average(p_randoms),
-                r_gtwin_random=macro_average(r_gtwin_randoms)))
+                r_random=macro_average(r_randoms)))
     report.n_grid = n_grid
 
     # nDCG 节：连续（原分）+ 三档分级（make_grader）——IDCG≤0 → None 剔除

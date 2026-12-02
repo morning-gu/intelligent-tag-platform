@@ -190,36 +190,37 @@ def test_n_grid_hand_case():
     ng = r.n_grid[0]        # k=5, n=2 → 窗 = gt 前 10 = 全部
     assert (ng.k, ng.n) == (5, 2)
     assert ng.hits == 5     # 前 5 全在窗内
-    assert ng.p == pytest.approx(1.0) and ng.r_fixk == pytest.approx(1.0)
-    assert ng.r_gtwin == pytest.approx(5 / 10)
+    # 口径统一（2026-12-02）：P = 交集/K（固定分母）、R = 交集/实际窗大小
+    assert ng.p == pytest.approx(1.0)
+    assert ng.r == pytest.approx(5 / 10)  # 实际窗大小 10
     assert ng.p_random == pytest.approx(10 / 10)   # w/n = 10/10
-    assert ng.r_gtwin_random == pytest.approx(5 / 10)  # min(k,n)/n
-    assert ng.r_fixk_random == ng.p_random
+    assert ng.r_random == pytest.approx(5 / 10)    # min(k,n)/n
     assert ng.n_valid == 1
 
 
-def test_n_grid_short_list_p_uses_actual_len():
-    # 产出仅 3 条（< k=5）：P=hits/3、R固k=hits/5（设计 §4 P 分母=实际条数）
+def test_n_grid_p_fixed_k_r_actual_window():
+    # 产出仅 3 条（< k=5）：P=hits/5（固定分母——短表罚分，与 θ 系同款，
+    # 2026-12-02 口径统一）；R=hits/实际窗大小（窗=gt 前 5 = t0..t4）
     rel = {f"t{i}": 0.9 - 0.1 * i for i in range(10)}
     s = ClosedSample(ranked=("t0", "t1", "t5"), relevance=rel,
                      system_scores={})
     r = evaluate_closed([s], thetas=(0.5,), ks=(5,), ns=(1,),
                         pairs=((0.2, 0.8),))
-    ng = r.n_grid[0]        # 窗 = gt 前 5 = t0..t4
+    ng = r.n_grid[0]
     assert ng.hits == 2
-    assert ng.p == pytest.approx(2 / 3) and ng.r_fixk == pytest.approx(2 / 5)
-    assert ng.r_gtwin == pytest.approx(2 / 5)
+    assert ng.p == pytest.approx(2 / 5)
+    assert ng.r == pytest.approx(2 / 5)  # 实际窗大小 5
 
 
 def test_n_grid_empty_scoring_list_records_zero():
-    # ok 片产出 0 条（计分清单空）→ 零产出非缺数据：三指标 0.0、n_valid 照计
+    # ok 片产出 0 条（计分清单空）→ 零产出非缺数据：P/R 记 0.0、n_valid 照计
     rel = {"t0": 0.9, "t1": 0.5}
     s = ClosedSample(ranked=(), relevance=rel, system_scores={})
     r = evaluate_closed([s], thetas=(0.2,), ks=(5,), ns=(1,),
                         pairs=((0.2, 0.8),))
     ng = r.n_grid[0]
     assert ng.hits == 0
-    assert (ng.p, ng.r_fixk, ng.r_gtwin) == (0.0, 0.0, 0.0)
+    assert (ng.p, ng.r) == (0.0, 0.0)
     assert ng.n_valid == 1
 
 

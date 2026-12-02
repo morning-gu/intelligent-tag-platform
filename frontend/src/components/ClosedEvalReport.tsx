@@ -170,16 +170,16 @@ const gridColumns: TableProps<GridRow>['columns'] = [
   { title: '随机 R', key: 'recall_random', render: (_, r) => na(r.recall_random) },
 ]
 
-/** N×K 网格列（名次窗三指标：P 实际条数 / R固k 行级 / R真值窗 仅网格）。 */
+/** N×K 网格列（口径统一 2026-12-02：与 θ×K 网格同形——P/R 双列，
+ * relevant set = 名次窗；R固k/R真值窗双列已统一为单 R）。 */
 const nGridColumns: TableProps<NGridRow>['columns'] = [
   { title: 'K', dataIndex: 'k' },
   { title: 'N', dataIndex: 'n' },
   { title: 'n', dataIndex: 'n_valid' },
   { title: 'P（±CI）', key: 'p', render: (_, r) => ciText(r.p, r.p_ci) },
-  { title: 'R固k（±CI）', key: 'r_fixk', render: (_, r) => ciText(r.r_fixk, r.r_fixk_ci) },
-  { title: 'R真值窗（±CI）', key: 'r_gtwin', render: (_, r) => ciText(r.r_gtwin, r.r_gtwin_ci) },
+  { title: 'R（±CI）', key: 'r', render: (_, r) => ciText(r.r, r.r_ci) },
   { title: '随机 P', key: 'p_random', render: (_, r) => na(r.p_random) },
-  { title: '随机 R窗', key: 'r_gtwin_random', render: (_, r) => na(r.r_gtwin_random) },
+  { title: '随机 R', key: 'r_random', render: (_, r) => na(r.r_random) },
 ]
 
 const ndcgContColumns: TableProps<NdcgRow>['columns'] = [
@@ -244,7 +244,7 @@ export default function ClosedEvalReport({
       p: num(gridCell(grid, theta1, k)?.precision),
       r: num(gridCell(grid, theta2, k)?.recall),
       pN: num(nCell(nGrid, k, n)?.p),
-      rN: num(nCell(nGrid, k, n)?.r_fixk),
+      rN: num(nCell(nGrid, k, n)?.r),
       ndcg: num(gradedCell(graded, theta1, theta2, k)?.ndcg),
     },
     {
@@ -252,7 +252,7 @@ export default function ClosedEvalReport({
       p: num(gridCell(prior.grid, theta1, k)?.precision),
       r: num(gridCell(prior.grid, theta2, k)?.recall),
       pN: num(nCell(prior.n_grid, k, n)?.p),
-      rN: num(nCell(prior.n_grid, k, n)?.r_fixk),
+      rN: num(nCell(prior.n_grid, k, n)?.r),
       ndcg: num(gradedCell(prior.graded, theta1, theta2, k)?.ndcg),
     },
     {
@@ -260,7 +260,7 @@ export default function ClosedEvalReport({
       p: num(gridCell(grid, theta1, k)?.precision_random),
       r: num(gridCell(grid, theta2, k)?.recall_random),
       pN: num(nCell(nGrid, k, n)?.p_random),
-      rN: num(nCell(nGrid, k, n)?.r_fixk_random),
+      rN: num(nCell(nGrid, k, n)?.r_random),
       ndcg: num(gradedCell(graded, theta1, theta2, k)?.ndcg_random),
     },
   ]
@@ -362,9 +362,9 @@ export default function ClosedEvalReport({
           size="small"
         />
         <Typography.Text type="secondary">
-          R固k = 交集/K（记录行/基线表行级口径）；R真值窗 = 交集/(N·K)（仅
-          网格出）。(K=20, N=3) 真值窗 = top-60/83（宇宙 72%），解释力弱；
-          论文引用口径建议 N≤2。
+          R = 交集/实际窗大小（真值数量，稠密 gt 下 = 交集/(N·K)）。
+          (K=20, N=3) 真值窗 = top-60/83（宇宙 72%），解释力弱；论文引用
+          口径建议 N≤2。
         </Typography.Text>
       </div>
 
