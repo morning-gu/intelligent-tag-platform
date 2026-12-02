@@ -47,6 +47,7 @@ from tagplatform.services.generation.open.mtg.prompts import (
 )
 from tagplatform.services.generation.open.mtg.verify import build_verify_template, verify_pairs
 from tagplatform.services.tags.library import (
+    SCOPE_CONTENT,
     library_index,
 )
 from tagplatform.services.tags.mounting import resolve_mount
@@ -75,10 +76,11 @@ logger = logging.getLogger(__name__)
 # v13 = Judge 与开放评测对齐统一三维评分标准：目录匹配融合进 semantics，
 #       标签价值改为内容呈现/内容搜索/内容推荐三方向打分并按标签种类加权聚合。
 # v14 = 明确场景证据归属和各维评分边界。
-MTG_VERSION = "mtg-v19-aligned-scoring-batches"
+MTG_VERSION = "mtg-v20-content-cluster-minimum"
 
 # 单条证据保留的场景数（审核卡展示用，多了没意义）
 _MAX_EVIDENCE = 3
+_MIN_CONTENT_CLUSTER_SIZE = 3
 
 # 小节 4 过滤段（judge 判决 + 证据把关）的淘汰原因常量：审计读侧
 # （open_report 的数量漏斗）据 is_filter_stage_drop 把"过滤段淘汰"与
@@ -389,7 +391,7 @@ def _plan(alignment: dict[str, Alignment], settings: Settings,
 
 def _assign_tag_dirs(spec: GenerationSpec, contents, library: list,
                      tag_library, accepted: list, plans: dict, dropped: list[dict],
-                     *, stage_limits: _GenerationLimits,
+                     *, stage_limits: _GenerationLimits, cluster_sizes: dict[str, int],
                      ) -> tuple[list[ProducedTag], list[dict], list[dict], list]:
     """解析挂载。逐目录生成仅对成功挂载且唯一的结果消耗阶段配额。"""
     tags: list[ProducedTag] = []
@@ -402,6 +404,15 @@ def _assign_tag_dirs(spec: GenerationSpec, contents, library: list,
 
     def add_output(candidate: MergedCandidate, tag: ProducedTag, row: dict) -> bool:
         metadata = _candidate_metadata(candidate)
+        cluster_size = cluster_sizes.get(candidate.candidate_id or "")
+        if (tag.level == "scene" and tag.target_type == SCOPE_CONTENT
+                and cluster_size is not None and cluster_size < _MIN_CONTENT_CLUSTER_SIZE):
+            dropped.append({
+                "tag": candidate.tag, **metadata, "target_type": tag.target_type,
+                "cluster_size": cluster_size,
+                "why": f"一阶段全片级挂载要求簇内至少 {_MIN_CONTENT_CLUSTER_SIZE} 个样本",
+            })
+            return False
         # 对应 pre_asset_tag 的库内标签和待审新词唯一索引。
         key = (tag.target_type, tag.target_id, tag.origin, tag.tag_id or tag.tag_name)
         if key in occupied:
@@ -590,6 +601,7 @@ def _build_report(settings: Settings, spec: GenerationSpec, llm, contents,
             "frames_per_scene": settings.mtg_frames_per_scene,
             "max_frames": settings.mtg_max_frames,
             "cluster_target": clustering["target"],
+            "min_content_cluster_size": _MIN_CONTENT_CLUSTER_SIZE,
             "max_film_tags": limits.film_limit,
             "judge_score_floors": {**OPEN_SCORE_FLOORS, "any_value_direction": VALUE_DIRECTION_FLOOR},
             "value_weights": {kind: [round(w, 4) for w in triple]
@@ -720,6 +732,8 @@ def run_open_generation(spec: GenerationSpec, session: Session, llm, embedder,
     accepted, clustering, candidate_vectors = cluster_scene_candidates(
         accepted, embedder, scene_count=len(contents.content.scenes),
         directory_count=len(directories))
+    cluster_sizes = {cluster["representative"]: len(cluster["members"])
+                     for cluster in clustering["clusters"]}
     alignment, verify_usage, verify_trace = _align_and_verify_candidates(
         settings, spec, llm, embedder, library, accepted, candidate_vectors=candidate_vectors)
     rank = partial(_rank_by_value_and_similarity, alignment)
@@ -729,7 +743,7 @@ def run_open_generation(spec: GenerationSpec, session: Session, llm, embedder,
              for candidate, _, _ in accepted}
     tags, tag_rows, replacements, truncated = _assign_tag_dirs(
         spec, contents, library, tag_library, accepted, plans, dropped,
-        stage_limits=limits,
+        stage_limits=limits, cluster_sizes=cluster_sizes,
     )
 
     # ---- 5.5 描述通用化 ----

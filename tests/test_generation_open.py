@@ -335,8 +335,7 @@ def test_open_respects_max_final_tags(session, content_fixture, mtg_settings):
 
 
 def test_open_film_scope_needs_two_scenes(session, content_fixture, mtg_settings):
-    """全片级但只有单场支撑 → 淘汰；场景级单场支撑 → 保留，且层级随
-    产出带出（film/scene 落库到 asset_tag.level）。"""
+    """二阶段候选至少需要两个来源场景，产出保留 film 阶段标记。"""
     content = _scene_content(content_fixture, "tt0000009", 2)
     spec = _build_spec(session, content, "rf", GenerationPolicy(dir_ids=["dir_theme"]))
     scenes = [s.scene_id for s in content.content.scenes]
@@ -344,14 +343,10 @@ def test_open_film_scope_needs_two_scenes(session, content_fixture, mtg_settings
         {"tag": "道德堕落", "scenes": scenes[:1]},
         {"tag": "家族权力更迭", "scenes": scenes, "reason": "两场共同支撑"},
     ]
-    llm = _FixedGenLLM(lambda run: film_items if ":film-dir-" in run else [
-        {"tag": "开场旁白", "scope": "film", "reason": "局部手法"},
-    ])
+    llm = _FixedGenLLM(lambda run: film_items if ":film-dir-" in run else [])
     out = OpenTagProducer().produce(spec, session, llm, MOCK_EMBEDDER,
                                     judge_client=_JudgeClient())
-    assert {tag.tag_name: tag.level for tag in out} == {
-        "开场旁白": "scene", "家族权力更迭": "film",
-    }
+    assert [(tag.tag_name, tag.level) for tag in out] == [("家族权力更迭", "film")]
 
 
 def test_open_film_keeps_scene_gate_after_passing_scores(

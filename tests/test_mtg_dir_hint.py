@@ -162,10 +162,11 @@ def test_filter_rejects_out_of_directory_via_semantics_even_when_label_exists(
                     row["semantics"] = 1
             return _result(response)
 
-    spec = _spec(content_fixture, "mismatch", GenerationPolicy(dir_ids=["dir_theme"]))
-    llm = _GenerationScript(lambda key, messages: _items(("复仇", "名字合格")))
+    spec = _spec(content_fixture, "mismatch", GenerationPolicy(dir_ids=["dir_theme", "dir_scene"]))
+    llm = _GenerationScript(lambda key, messages: _items(("复仇", "名字合格"))
+                            if "微观语义标签" in _text(messages) else [])
     out = OpenTagProducer().produce(spec, session, llm, MOCK_EMBEDDER, judge_client=Judge())
-    assert [(tag.tag_name, tag.dir_id) for tag in out] == [("名字合格", "dir_theme")]
+    assert [(tag.tag_name, tag.dir_id) for tag in out] == [("名字合格", "dir_scene")]
     report = _report(dir_settings, "mismatch")
     assert report["clustering"]["input"] == 1
     assert [row["tag"] for row in report["library"]["align"]] == ["名字合格"]
@@ -174,26 +175,86 @@ def test_filter_rejects_out_of_directory_via_semantics_even_when_label_exists(
     assert report["accepted"][0]["dir_source"] == "request"
 
 
+@pytest.mark.parametrize("size", [1, 2, 3])
+def test_stage_one_generated_content_requires_three_cluster_members(
+        session, content_fixture, dir_settings, size):
+    spec = _spec(content_fixture, "content-cluster", GenerationPolicy(dir_ids=["dir_theme"]))
+    llm = _GenerationScript(lambda key, messages: _items(("城门失守", "防线崩塌", "城防瓦解")[:size]))
+    out = OpenTagProducer().produce(spec, session, llm, MOCK_EMBEDDER)
+    report = _report(dir_settings, "content-cluster")
+    cluster, = report["clustering"]["clusters"]
+    assert len(cluster["members"]) == size
+    if size < 3:
+        assert out == []
+        dropped, = report["dropped"]
+        assert dropped["candidate_id"] == cluster["representative"]
+        assert dropped["cluster_size"] == size and dropped["target_type"] == "content"
+        assert "簇内至少 3 个样本" in dropped["why"]
+    else:
+        assert [(tag.level, tag.target_type, tag.origin) for tag in out] == [
+            ("scene", "content", "generated")]
+
+
+@pytest.mark.parametrize(("requested_dir", "name", "expected_mount"), [
+    ("微观语义标签", "复仇", None),
+    ("细分题材", "剧情反转", "scene"),
+    ("细分题材", "英雄", "character"),
+])
+def test_stage_one_cluster_gate_uses_catalog_tags_final_mount(
+        session, content_fixture, dir_settings, requested_dir, name, expected_mount):
+    content_fixture.content.scenes[0].character_ids = ["char_1"]
+    spec = _spec(content_fixture, "catalog-cluster")
+    llm = _GenerationScript(lambda key, messages: _items((name,))
+                            if requested_dir in _text(messages) else [])
+    out = OpenTagProducer().produce(spec, session, llm, MOCK_EMBEDDER)
+    report = _report(dir_settings, "catalog-cluster")
+    assert report["clustering"]["input"] == 1
+    if expected_mount is None:
+        assert out == []
+        dropped, = report["dropped"]
+        assert dropped["cluster_size"] == 1 and dropped["target_type"] == "content"
+    else:
+        assert [(tag.tag_name, tag.target_type, tag.origin) for tag in out] == [
+            (name, expected_mount, "catalog")]
+
+
 def test_film_priority_and_collision_backfill(session, content_fixture, dir_settings):
+    extra_dirs = ["dir_extra_1", "dir_extra_2"]
+    add_dirs([{"dir_id": dir_id, "dir_name": f"扩展目录{index}", "dir_type": "dir_dynamic",
+               "applicable_scope": "content", "level": 1}
+              for index, dir_id in enumerate(extra_dirs)])
+    add_tags([{"tag_id": f"tag_extra_{index}", "dir_id": dir_id, "tag_name": name}
+              for index, (dir_id, name) in enumerate(zip(extra_dirs, ("人生道路", "异域冒险"), strict=True))])
     content = _scenes(content_fixture, 3)
     ids = [scene.scene_id for scene in content.content.scenes]
 
     def output(key, messages):
+        is_theme = "细分题材" in _text(messages)
         if key.startswith("film-"):
-            return _items(("共同标签", "全片主题"), scenes=ids)
-        if "细分题材" in _text(messages):
-            return _items(("共同标签", "逐场备选"))
-        return []
+            return _items(("共同标签", "全片主题"), scenes=ids) if is_theme else []
+        names = ("共同标签", "逐场备选", "偶发细节") if is_theme else ("共同标签", "逐场备选")
+        return _items(names)
 
-    spec = _spec(content, "collision", GenerationPolicy(max_tags=3))
-    out = OpenTagProducer().produce(spec, session, _GenerationScript(output), MOCK_EMBEDDER)
+    class Judge:
+        def complete(self, messages, run_id):
+            response, names = _scored_labels(messages, run_id)
+            for row in response["reviews"]:
+                if names[row["id"]] in {"共同标签", "偶发细节"}:
+                    row["value_scores"] = {"presentation": 4, "search": 4, "recommendation": 4}
+            return _result(response)
+
+    policy = GenerationPolicy(max_tags=3, dir_ids=["dir_theme", *extra_dirs])
+    spec = _spec(content, "collision", policy)
+    out = OpenTagProducer().produce(spec, session, _GenerationScript(output), MOCK_EMBEDDER,
+                                    judge_client=Judge())
     assert {(tag.tag_name, tag.level) for tag in out} == {
         ("共同标签", "film"), ("全片主题", "film"), ("逐场备选", "scene"),
     }
     report = _report(dir_settings, "collision")
-    assert len(report["clustering"]["clusters"]) == 2
+    assert sorted(len(row["members"]) for row in report["clustering"]["clusters"]) == [1, 3, 3]
     drop = next(row for row in report["dropped"] if row["tag"] == "共同标签")
     assert drop["stage"] == 1 and "同一挂载点" in drop["why"]
+    assert next(row for row in report["dropped"] if row["tag"] == "偶发细节")["cluster_size"] == 1
 
 
 def test_second_stage_uses_value_then_minimum_similarity(
@@ -227,7 +288,7 @@ def test_scene_quota_caps_at_ten(session, content_fixture, dir_settings):
     content = _scenes(content_fixture, 12)
 
     def output(key, messages):
-        if key.startswith("scene-") and "细分题材" in _text(messages):
+        if key.startswith("scene-") and "微观语义标签" in _text(messages):
             return _items((f"现象{key.split('-')[1]}",))
         return []
 
