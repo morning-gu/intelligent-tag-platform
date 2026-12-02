@@ -35,6 +35,10 @@ os.environ.setdefault("TAGPLT_MTG_PROMPT_SAMPLE_DIR", "")
 # 评审模型默认空（同模回落）：env 优先级高于 .env，隔离本地 .env 里配的
 # 独立评审模型，避免「默认无评审模型」类单测被本地配置污染。
 os.environ.setdefault("TAGPLT_OPEN_EVAL_REVIEW_MODEL", "")
+# 生成召回腿默认关：同上理由，本地 .env 的 TAGPLT_CLOSED_GENERATE_RECALL=
+# true（33 部对比 run 时的实验开关）会污染「默认关零漂移」类单测——
+# 显式开启的用例经 monkeypatch 的 Settings 覆盖，不受此影响。
+os.environ.setdefault("TAGPLT_CLOSED_GENERATE_RECALL", "false")
 
 # 治理流水线（Task 7）等测试共用的确定性 mock 嵌入器（零网络、零模型下载）
 MOCK_EMBEDDER = make_embedder("mock", mock=True)

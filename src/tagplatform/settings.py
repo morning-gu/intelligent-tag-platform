@@ -65,6 +65,16 @@ class Settings(BaseSettings):
     # 模式 A 判定：目录组内候选标签分批上限（每批一次 LLM 调用，防输出
     # 截断）；组内全部批次完成后才合并门控截断。<=0 视为 1
     closed_batch_size: int = 1
+    # ---------- 阶段 2.6：ICXML 式生成召回（2026-12，实验开关） ----------
+    # LLM 自由生成标签词再语义映射回标签库（ICXML generate+rerank 的移植）：
+    # 在向量召回之外多开一条「生成腿」，两路候选按 tag_id 去重合并（取较高
+    # 映射余弦）。默认关（零行为变化）；TAGPLT_CLOSED_GENERATE_RECALL=true
+    # 开启（闭环评测/生成均生效）
+    closed_generate_recall: bool = False
+    # 生成腿让 LLM 自由生成的标签词数量上限
+    closed_generate_recall_count: int = 20
+    # 生成词映射回库的余弦下限（低于此值视为映射失败、不收该词）
+    closed_generate_recall_min_cos: float = 0.45
     # 封闭式生成的三模态证据权重（逗号分隔，顺序固定 content,scene,frame）：
     # 融合分 Sevi = Σ w_m×(S_m−1)/4。权重和会归一化处理，3:3:4 写成
     # "0.3,0.3,0.4" 或 "3,3,4" 均可（TAGPLT_CLOSED_EVI_WEIGHTS 可覆盖）
