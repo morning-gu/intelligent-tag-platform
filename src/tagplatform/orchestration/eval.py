@@ -693,6 +693,7 @@ def create_open_run(
     movies: dict,
     concurrency: int | None,
     *, policy: GenerationPolicy | None = None,
+    generation_batch: tuple[int, int] | None = None,
 ) -> RunCreatedOut:
     """开放评测起跑（错误映射集中处，镜像 create_eval_run）：未知 dataset
     404 → 服务层校验失败 400（选片越权/为空/生产模态配置非法/库未就绪/
@@ -704,7 +705,7 @@ def create_open_run(
             dataset, movies,
             concurrency=(concurrency if concurrency is not None
                          else OPEN_DEFAULT_CONCURRENCY),
-            policy=policy)
+            policy=policy, generation_batch=generation_batch)
     except OpenEvalValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except OpenRunBusyError as exc:  # 单进程同时只允许一个评测 run（含跨服务）

@@ -18,6 +18,9 @@ from pathlib import Path
 from tagplatform.schemas import ContentJSON
 from tagplatform.schemas.content import Character, Scene
 from tagplatform.capabilities.prompts.mtg import (
+    BATCH_FILM_GENERATION_RULES,
+    BATCH_GENERATION_OUTPUT,
+    BATCH_SCENE_GENERATION_RULES,
     FILM_GENERATION_TEMPLATE,
     SCENE_GENERATION_TEMPLATE,
 )
@@ -199,6 +202,22 @@ def build_scene_generation_messages(scene: Scene, frames: tuple[Path, ...], *,
     )
 
 
+def build_scene_batch_messages(scenes, frames_by_scene, *, content: ContentJSON,
+                               max_tags: int, modalities=None) -> list[dict]:
+    active = _active(modalities)
+    body = ""
+    if "script" in active:
+        cast = {id(character) for scene in scenes for character in _scene_cast(content, scene)}
+        characters = [character for character in content.content.characters if id(character) in cast]
+        body = "### 影片背景（用于理解人物和剧情）\n" + _render_film_context(content, characters)
+    parts = []
+    for scene in scenes:
+        parts.append({"type": "text", "text": "### 场景材料\n" + render_scene(scene, active)})
+        if "video" in active:
+            parts.extend(_scene_frame_parts(scene, frames_by_scene.get(scene.scene_id, ())))
+    return _generation_messages(body, parts, None, scope="scene", max_tags=max_tags)
+
+
 def build_generation_messages(content: ContentJSON,
                               frames_by_scene: dict[str, tuple[Path, ...]], *,
                               max_tags: int = 15,
@@ -291,6 +310,26 @@ def target_generation_directory(messages: list[dict], directory: dict, *,
         *message["content"][:-1],
         {"type": "text", "text": tail},
     ]}]
+
+
+def target_generation_batch(messages: list[dict], directories, *,
+                            scope: str, max_tags: int) -> list[dict]:
+    """用目录 ID 和证据场景 ID 为每条合批候选标记归属。"""
+    lines = []
+    for directory in directories:
+        lines.append(f"- ID：{directory['dir_id']}｜路径：{directory['path']}｜"
+                     f"适用范围：{_scope_label(directory.get('scope'))}｜"
+                     f"定义：{' '.join((directory.get('description') or '').split())}")
+    is_scene = scope == "scene"
+    rules = BATCH_SCENE_GENERATION_RULES if is_scene else BATCH_FILM_GENERATION_RULES
+    output = BATCH_GENERATION_OUTPUT.format(
+        unit="个场景与目录的组合" if is_scene else "个目录", max_tags=max_tags,
+        scene_rule="逐场标签只填一个场景 ID" if is_scene else "全片标签至少填两个不同场景 ID",
+        scene_example='["场景 ID"]' if is_scene else '["场景 ID 1","场景 ID 2"]',
+    )
+    message = messages[0]
+    tail = "## 目标目录\n" + "\n".join(lines) + "\n\n## 要求\n" + rules + "\n" + output
+    return [{**message, "content": [*message["content"][:-1], {"type": "text", "text": tail}]}]
 
 
 def build_generation_template(scope: str) -> dict:

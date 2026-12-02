@@ -5,9 +5,13 @@
 """
 
 from functools import lru_cache
+from typing import Annotated
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+OpenBatchSize = Annotated[int, Field(ge=1, le=16)]
 
 
 class Settings(BaseSettings):
@@ -130,6 +134,9 @@ class Settings(BaseSettings):
     # 每个场景取几张关键帧 / 全片最多几张（超出按场景轮转截断）
     mtg_frames_per_scene: int = 2
     mtg_max_frames: int = 24
+    # 一次候选生成请求中的场景数和目标目录数。
+    mtg_scene_batch_size: OpenBatchSize = 1
+    mtg_directory_batch_size: OpenBatchSize = 1
     # judge：模型与开关（关掉则不过滤）
     mtg_judge_model: str = "deepseek-v4.1-flash"
     mtg_judge_enabled: bool = True
