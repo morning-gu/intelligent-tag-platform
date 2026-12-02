@@ -247,7 +247,8 @@ def test_generation_e2e_open_generated_rows(client):
     tags = client.get("/api/v1/assets/movie_001/tags").json()
     assert len(tags) == len(results)
     for row in tags:
-        assert set(row.keys()) == ASSET_TAG_KEYS
+        assert set(row.keys()) == ASSET_TAG_KEYS | {"candidate_sources"}
+        assert row["candidate_sources"] == ["scene"]
         # 新词入库拿到自己的 tag_id（asset_tag 存的是库内 id，不是候选名）
         assert row["tag_id"] is not None
         assert row["candidate_name"] == row["tag_name"]

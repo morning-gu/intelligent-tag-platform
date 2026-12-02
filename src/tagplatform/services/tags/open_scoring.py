@@ -9,6 +9,7 @@ from tagplatform.services.tags.value_scoring import VALUE_DIRECTIONS, format_sco
 OPEN_SCORE_FLOORS = {"relevance": 3, "semantics": 3, "value": 2}
 OPEN_SCORING_BATCH_SIZE = 20
 VALUE_DIRECTION_FLOOR = 3
+WEB_USAGE_UNSUPPORTED = "网页摘录不足以支撑实际用法"
 NO_SCENE_EVIDENCE = "无有效场景证据"
 FILM_SINGLE_SCENE = "全片级但只有单场支撑"
 _SCORE_LABELS = {"relevance": "内容相关性", "semantics": "语义准确性", "value": "加权标签价值"}

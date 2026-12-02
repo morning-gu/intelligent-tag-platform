@@ -56,6 +56,7 @@ from tagplatform.services.tags.library import (
 from tagplatform.services.tags.mounting import resolve_mount
 from tagplatform.services.tags.open_scoring import (
     FILM_SINGLE_SCENE, NO_SCENE_EVIDENCE, OPEN_SCORE_FLOORS, VALUE_DIRECTION_FLOOR,
+    WEB_USAGE_UNSUPPORTED,
     open_scene_evidence_issue, select_open_scene_evidence,
 )
 from tagplatform.services.tags.value_scoring import normalize_tag_kind
@@ -89,7 +90,6 @@ _MIN_CONTENT_CLUSTER_SIZE = 3
 # （open_report 的数量漏斗）据 is_filter_stage_drop 把"过滤段淘汰"与
 # "目录归属段淘汰"分开——改文案必须同步分类函数，否则漏斗推导失真。
 _DROP_NO_VERDICT = "judge 未返回判决"
-_DROP_WEB_USAGE = "网页摘录不足以支撑实际用法"
 # 历史审计兼容（旧版目录契合独立硬闸与置信度硬过滤已移除，仅保留供漏斗统计读取历史审计）
 _DROP_DIR_MISMATCH = "标签含义不属于目标目录"
 _DROP_DIR_UNJUDGED = "judge 缺少有效目录判决"
@@ -106,7 +106,7 @@ def is_filter_stage_drop(why: str) -> bool:
     淘汰原因（无可归属目录等）不在此列——它们发生在排序配额之后，不影响
     judge 通过数。
     """
-    return (why in (_DROP_NO_VERDICT, _DROP_DIR_MISMATCH, _DROP_DIR_UNJUDGED, _DROP_WEB_USAGE, NO_SCENE_EVIDENCE,
+    return (why in (_DROP_NO_VERDICT, _DROP_DIR_MISMATCH, _DROP_DIR_UNJUDGED, WEB_USAGE_UNSUPPORTED, NO_SCENE_EVIDENCE,
                     FILM_SINGLE_SCENE)
             or why.startswith((_DROP_SCORE_BELOW, _DROP_SCORE_UNDETERMINED,
                                _DROP_CONFIDENCE_BELOW)))
@@ -318,7 +318,7 @@ def _filter_candidates(settings: Settings, contents, verdicts: dict[str, dict],
                 dropped.append({**audit, "why": f"judge {why}"})
                 continue
         if candidate.web_meme is not None and not (verdict or {}).get("web_usage_supported"):
-            dropped.append({**audit, "why": _DROP_WEB_USAGE})
+            dropped.append({**audit, "why": WEB_USAGE_UNSUPPORTED})
             continue
         evidence = _evidence_for(candidate, verdict, scene_index)
         issue = open_scene_evidence_issue(candidate.scope, len(evidence))

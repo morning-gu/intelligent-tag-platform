@@ -311,3 +311,27 @@ def test_0019_downgrade_and_roundtrip(rehearsal):
         engine.dispose()
 
     assert _fk_check(db_path) == []
+
+
+
+def test_0020_preserves_old_candidate_and_indexes(rehearsal):
+    cfg, db_path = rehearsal
+    command.upgrade(cfg, "0019")
+    indexes = _index_names(db_path)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "INSERT INTO media_asset (asset_id, asset_type, title) VALUES ('old-film', 'movie', '旧影片')"
+        )
+        conn.execute(
+            "INSERT INTO pre_asset_tag (asset_id, target_type, target_id, origin, candidate_name) "
+            "VALUES ('old-film', 'content', 'old-film', 'open', '旧候选')"
+        )
+    command.upgrade(cfg, "head")
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute(
+            "SELECT candidate_name, candidate_provenance_json FROM pre_asset_tag"
+        ).fetchone() == ("旧候选", None)
+    command.downgrade(cfg, "0019")
+    assert "candidate_provenance_json" not in {col[0] for col in _table_columns(db_path, "pre_asset_tag")}
+    assert _index_names(db_path) == indexes
+    assert _fk_check(db_path) == []

@@ -20,6 +20,7 @@ import json
 import pytest
 
 from tagplatform.capabilities.storage.models import AssetTag, MediaAsset, PreAssetTag, TagGenerationTask
+from tagplatform.orchestration.generation import list_asset_tags
 from tagplatform.services.generation import Evidence, ProducedTag
 from tagplatform.services.generation.persist import PersistSummary, persist_tags
 
@@ -85,6 +86,31 @@ def test_open_catalog_hit_is_auto_approved(session):
     # 自动通过同时写正式挂载（资产详情读 asset_tag，不能只靠 pre 行）
     mount = session.query(AssetTag).one()
     assert mount.tag_id == "tag_action" and mount.tag_name == "动作"
+
+
+def test_open_mount_retains_web_provenance_on_rerun(session):
+    tag = _ptag("tag_action", "动作")
+    tag.candidate_sources = ["film"]
+    persist_tags(session, "a1", "t1", [tag], "open")
+    session.commit()
+
+    tag.candidate_sources = ["web"]
+    tag.web_memes = [{
+        "term": "网络说法", "hint": "说法释义", "category": "generic",
+        "scope": "this_film", "film_link": "桥段线索", "usage_claim": "真实用法",
+        "confidence": "corroborated",
+        "evidence": [{"url": "https://example.com/a", "title": "标题", "quotation": "引文"}],
+    }]
+    for _ in range(2):
+        summary = persist_tags(session, "a1", "t2", [tag], "open")
+        session.commit()
+        assert summary.inserted == 0 and summary.skipped_finalized == 1
+
+    review_row = session.query(PreAssetTag).one()
+    assert review_row.task_id == "t1" and review_row.review_status == "approved"
+    mount, = list_asset_tags(session, "a1")
+    assert mount.candidate_sources == ["film", "web"]
+    assert [meme.model_dump() for meme in mount.web_memes] == tag.web_memes
 
 
 def test_open_catalog_similar_records_alias(session):

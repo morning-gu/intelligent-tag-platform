@@ -11,7 +11,8 @@ from tagplatform.services.generation.open.mtg.prompts import (
     build_open_scoring_messages, open_scoring_label, render_content, scoring_scene_ids,
 )
 from tagplatform.services.tags.open_scoring import (
-    OPEN_SCORING_BATCH_SIZE, decide_open_tag, open_scene_evidence_issue, select_open_scene_evidence,
+    OPEN_SCORING_BATCH_SIZE, WEB_USAGE_UNSUPPORTED, decide_open_tag, open_scene_evidence_issue,
+    select_open_scene_evidence,
     semantics_without_definition,
 )
 from tagplatform.services.tags.value_scoring import (
@@ -108,6 +109,7 @@ def review_movie_tags(
         dir_path=row.get("dir_path") or row.get("dir_name"),
         dir_description=row.get("dir_description"), scene_ids=row.get("scene_ids"),
         source_reason=row.get("source_reason"),
+        web_meme=next(iter(row.get("web_memes") or []), None),
     ) for index, row in enumerate(tag_rows)]
     results: dict[int, dict] = {}
     errors: dict[int, str] = {}
@@ -228,6 +230,12 @@ def review_movie_tags(
             issue = open_scene_evidence_issue(label["level"], len(evidence))
             if verdict["pass"] is True and issue:
                 verdict["pass"], verdict["reason"] = False, issue
+            if label.get("web_meme") is not None:
+                if (verdict["pass"] is True and (row.get("candidate_sources") or [])[:1] == ["web"]
+                        and verdict.get("web_usage_supported") is not True):
+                    verdict["pass"], verdict["reason"] = False, WEB_USAGE_UNSUPPORTED
+            else:
+                verdict.pop("web_usage_supported", None)
             row.update(verdict, evaluated=True)
     if not results:
         raise ReviewRequestError("；".join(dict.fromkeys(errors.values())))
@@ -289,6 +297,8 @@ def _parse_reviews(raw: str, total: int) -> dict[int, dict]:
         evidence = item.get("evidence_scene_ids")
         results[index] = {
             **dimensions,
+            **({"web_usage_supported": item["web_usage_supported"] is True}
+               if "web_usage_supported" in item else {}),
             "evidence_scene_ids": ([scene_id for scene_id in evidence if isinstance(scene_id, str)]
                                    if isinstance(evidence, list) else []),
         }

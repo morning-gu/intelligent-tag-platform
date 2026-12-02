@@ -749,6 +749,8 @@ class OpenEvalService:
                     "desc": (definition.description if definition
                              else tag.candidate_description),
                     "level": tag.level,
+                    "candidate_sources": tag.candidate_sources,
+                    "web_memes": tag.web_memes,
                     "dir_id": effective_dir_id,
                     "dir_name": (directory.dir_name if directory else None),
                     "dir_path": ("/".join(library.path_of(effective_dir_id))
@@ -825,6 +827,9 @@ class OpenEvalService:
                 new_words.append(row)
             row.update({key: item[key] for key in OPEN_MOUNT_FIELDS if key in item})
             row["scene_ids"] = list(item.get("scene_ids") or [])
+            for key in ("candidate_sources", "web_memes"):
+                if item.get(key):
+                    row[key] = item[key]
             review_rows.append({
                 "name": item["name"], "desc": item.get("desc"),
                 "level": item.get("level"),
@@ -834,6 +839,8 @@ class OpenEvalService:
                 "dir_description": item.get("dir_description"),
                 "scene_ids": row["scene_ids"],
                 "source_reason": item.get("source_reason"),
+                "candidate_sources": item.get("candidate_sources") or [],
+                "web_memes": item.get("web_memes") or [],
             })
             owners.append(row)
         with self._lock:
@@ -853,7 +860,8 @@ class OpenEvalService:
                     trace=review_trace, value_weights=self.settings.tag_value_weights)
                 fields = ("pass", "relevance", "semantics", "value", "reason",
                           "evidence_scene_ids", "evaluated")
-                reviews = [{key: row[key] for key in fields} for row in reviewed]
+                reviews = [{key: row[key] for key in (*fields, "web_usage_supported") if key in row}
+                       for row in reviewed]
         except Exception as exc:  # noqa: BLE001 —— 评审失败时保留生成产出
             review_error = f"{type(exc).__name__}: {exc}"
         with self._lock:
