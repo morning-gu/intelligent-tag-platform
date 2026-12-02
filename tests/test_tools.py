@@ -185,6 +185,24 @@ def test_baidu_search_default_max_results():
     assert captured["body"]["resource_type_filter"][0]["top_k"] == 10
 
 
+def test_baidu_search_site_whitelist():
+    bodies = []
+
+    def capturing_transport(url, headers, body):
+        bodies.append(json.loads(body))
+        return 200, json.dumps({"references": []})
+
+    tool = BaiduSearchTool("fake-key", transport=capturing_transport)
+    assert tool.execute({"query": "test", "sites": [" bilibili.com ", "douban.com"]}).ok
+    assert bodies[0]["search_filter"] == {"match": {"site": ["bilibili.com", "douban.com"]}}
+    assert tool.execute({"query": "test", "sites": []}).ok
+    assert "search_filter" not in bodies[1]
+
+    for sites in ("bilibili.com", [""], ["bilibili.com"] * 101):
+        assert not tool.execute({"query": "test", "sites": sites}).ok
+    assert len(bodies) == 2
+
+
 def test_baidu_search_authorization_header():
     """验证 Authorization 头使用 Bearer token 格式。"""
     captured = {}

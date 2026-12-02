@@ -1,4 +1,4 @@
-"""用博查为一部影片找热梗热词，DeepSeek 和逐步操作的 Codex 共用搜索会话。"""
+"""用博查或百度千帆为一部影片找热梗热词，DeepSeek 和逐步操作的 Codex 共用搜索会话。"""
 from __future__ import annotations
 
 import argparse
@@ -14,7 +14,7 @@ from dotenv import load_dotenv
 from filelock import FileLock, Timeout
 from pydantic import AfterValidator, BaseModel, Field, TypeAdapter
 
-from tagplatform.capabilities.tools import build_bocha_search_tool
+from tagplatform.capabilities.tools import build_baidu_search_tool, build_bocha_search_tool
 from tagplatform.settings import get_settings
 
 MODEL = "deepseek-v4.1-flash"
@@ -27,7 +27,9 @@ Category = Literal["film_derived", "generic"]
 CATEGORIES = get_args(Category)
 Source = Literal["community", "weibo", "all"]
 SOURCES = get_args(Source)
-SOURCE_INCLUDES = {"community": "bilibili.com|douban.com", "weibo": "weibo.com"}
+SOURCE_SITES = {"community": ("bilibili.com", "douban.com"), "weibo": ("weibo.com",)}
+SearchProvider = Literal["bocha", "qianfan"]
+SEARCH_PROVIDERS = get_args(SearchProvider)
 
 
 def _plain_term(value: str) -> str:
@@ -52,7 +54,7 @@ class Query(Record):
     lead: NonEmptyText = Field(
         description="要查证的候选或线索：写具体梗、一句话人物处境，或写“摸底本片热梗/外号/名场面”做广搜")
     why: NonEmptyText = Field(description="一两句话写想确认什么，以及结合已有结果为什么这样查")
-    query: NonEmptyText = Field(description="发给博查的关键词")
+    query: NonEmptyText = Field(description="发给网页搜索工具的关键词")
 
 
 class Evidence(Record):
@@ -123,13 +125,20 @@ def message(role: str, payload: dict) -> dict:
 
 
 class SearchSession:
-    def __init__(self, folder: Path, arm: str, film: str | None, budget: int | None):
+    def __init__(
+        self, folder: Path, arm: str, film: str | None, budget: int | None,
+        provider: SearchProvider | None = None,
+    ):
         self.folder = folder
+        self.provider = provider or "bocha"
         self.path = folder / "trace.json"
         if self.path.exists():
             self.trace = json.loads(self.path.read_text(encoding="utf-8"))
             if self.trace.get("protocol") != PROTOCOL:
                 raise ValueError("该目录保存了早期协议的实验记录，请为新实验另选目录")
+            self.provider = self.trace.get("provider", "bocha")
+            if provider is not None and provider != self.provider:
+                raise ValueError("该目录已有其他实验配置（provider），请核对目录")
             for key, value in (("arm", arm), ("film", film), ("budget", budget)):
                 if value is not None and self.trace.get(key) != value:
                     raise ValueError(f"该目录已有其他实验配置（{key}），请核对目录")
@@ -141,6 +150,7 @@ class SearchSession:
                 raise ValueError("搜索额度必须为正整数")
             self.trace = {
                 "protocol": PROTOCOL, "arm": arm, "film": film, "budget": budget,
+                "provider": self.provider,
                 "remaining_searches": budget, "searches_by_category": dict.fromkeys(CATEGORIES, 0),
                 "requested_model": MODEL if arm == "deepseek" else arm,
                 "reported_models": [], "stop_reason": None, "messages": initial_messages(film, budget),
@@ -167,7 +177,7 @@ class SearchSession:
             seen = self.seen_urls()
             missing = [ev.url for cand in action.candidates for ev in cand.evidence if ev.url not in seen]
             if missing:
-                raise ValueError(f"evidence.url 必须逐字出自本轮博查工具结果，未见网址：{missing[0]}")
+                raise ValueError(f"evidence.url 必须逐字出自本轮网页搜索结果，未见网址：{missing[0]}")
             self.messages.append(message("assistant", action.model_dump()))
             self.trace["stop_reason"] = "model_stopped" if remaining else "budget_reached"
             self.save()
@@ -176,7 +186,18 @@ class SearchSession:
             raise ValueError("搜索额度已用完，请提交最终 candidates JSON")
 
         query = action.query.strip()
-        tool = build_bocha_search_tool(get_settings())
+        sites = SOURCE_SITES.get(action.source, ())
+        params = {"query": query, "max_results": 8}
+        settings = get_settings()
+        if self.provider == "qianfan":
+            tool = build_baidu_search_tool(settings)
+            if sites:
+                params["sites"] = list(sites)
+        else:
+            tool = build_bocha_search_tool(settings)
+            params.update(mode="web", summary=True)
+            if sites:
+                params["include"] = "|".join(sites)
         remaining -= 1
         counts = self.trace["searches_by_category"]
         counts[action.category] += 1
@@ -187,14 +208,11 @@ class SearchSession:
             "next": ("自行决定继续查询或提交最终 candidates JSON" if remaining
                      else "搜索额度已用完，请输出最终 candidates JSON"),
         }
-        # 请求可能在博查扣费后中断。先记本次查询，恢复时沿用剩余额度。
+        # 请求可能在搜索服务扣费后中断。先记本次查询，恢复时沿用剩余额度。
         self.trace["remaining_searches"] = remaining
         self.messages.extend([message("assistant", action.model_dump()), message("user", reply)])
         self.save()
         seen = self.seen_urls()
-        params = {"query": query, "mode": "web", "summary": True, "max_results": 8}
-        if include := SOURCE_INCLUDES.get(action.source):
-            params["include"] = include
         result = tool.execute(params)
         reply.update(ok=result.ok, error=result.error, items=[page_item(page, seen) for page in result.items])
         self.messages[-1] = message("user", reply)
@@ -285,6 +303,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("folder", type=Path, help="本轮、当前模型独用的结果目录")
     parser.add_argument("--film", help="片名，可附原名与年份")
     parser.add_argument("--budget", type=int, help=f"本轮搜索上限，默认 {DEFAULT_BUDGET} 次")
+    parser.add_argument("--provider", choices=SEARCH_PROVIDERS, help="网页搜索后端，新实验默认为 bocha")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--run", action="store_true", help="用 DeepSeek 自动运行或续跑")
     group.add_argument("--start", action="store_true", help="返回 Codex 组的提示词和已有对话")
@@ -305,7 +324,9 @@ def main(argv: list[str] | None = None) -> None:
     try:
         args.folder.mkdir(parents=True, exist_ok=True)
         with FileLock(args.folder / ".lock", timeout=0):
-            session = SearchSession(args.folder, "deepseek" if args.run else "codex", args.film, args.budget)
+            session = SearchSession(
+                args.folder, "deepseek" if args.run else "codex", args.film, args.budget, args.provider,
+            )
             if args.start:
                 result = session.messages
             elif args.run:

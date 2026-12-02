@@ -85,6 +85,29 @@ def test_both_arms_receive_identical_prompts_results_and_budget(tmp_path, monkey
     }
 
 
+def test_qianfan_cli_preserves_provider_and_applies_source_filter(tmp_path, monkeypatch, capsys):
+    tool = Mock()
+    tool.name = "baidu_search"
+    tool.execute.return_value = ToolResult(tool=tool.name, ok=True)
+    monkeypatch.setattr(search, "build_baidu_search_tool", lambda _: tool)
+    folder = str(tmp_path)
+    search.main([folder, "--start", "--film", "测试片", "--provider", "qianfan"])
+    capsys.readouterr()
+    for source, sites in (
+        ("community", ["bilibili.com", "douban.com"]), ("weibo", ["weibo.com"]), ("all", None),
+    ):
+        search.main([folder, *query_args({**QUERY, "source": source})])
+        assert json.loads(capsys.readouterr().out)["tool"] == "baidu_search"
+        assert tool.execute.call_args.args[0] == {
+            "query": QUERY["query"], "max_results": 8, **({"sites": sites} if sites else {}),
+        }
+    trace = json.loads((tmp_path / "trace.json").read_text(encoding="utf-8"))
+    assert trace["provider"] == "qianfan"
+    with pytest.raises(SystemExit):
+        search.main([folder, "--start", "--provider", "bocha"])
+    assert "provider" in capsys.readouterr().err
+
+
 def test_interrupted_search_stays_charged_on_resume(tmp_path, monkeypatch, capsys):
     tool = Mock()
     tool.name = "bocha_search"
@@ -93,6 +116,10 @@ def test_interrupted_search_stays_charged_on_resume(tmp_path, monkeypatch, capsy
     folder = str(tmp_path / "codex")
     search.main([folder, "--start", "--film", "原影片"])
     assert "搜索额度：10 次" in json.loads(capsys.readouterr().out)[1]["content"]
+    trace_path = tmp_path / "codex" / "trace.json"
+    legacy_trace = json.loads(trace_path.read_text(encoding="utf-8"))
+    del legacy_trace["provider"]
+    trace_path.write_text(json.dumps(legacy_trace), encoding="utf-8")
     with pytest.raises(KeyboardInterrupt):
         search.main([folder, *query_args(QUERY)])
     with pytest.raises(SystemExit):
