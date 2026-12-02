@@ -74,6 +74,7 @@ def _discover(settings: Settings, contents: ContentJSON, directories: list[dict]
         None, "deepseek", contents.asset.title, settings.mtg_web_memes_search_budget,
         provider, settings=settings, deadline=deadline, model=settings.mtg_web_memes_model,
         film_context=contents.content.summary if "script" in settings.mtg_modality_set else "",
+        require_full_budget=True,
     )
     try:
         with movie_memes.model_client(session) as client:

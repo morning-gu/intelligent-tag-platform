@@ -110,6 +110,28 @@ def test_qianfan_cli_preserves_provider_and_applies_source_filter(tmp_path, monk
     assert "provider" in capsys.readouterr().err
 
 
+def test_production_search_waits_for_all_queries_before_submission(monkeypatch):
+    tool = Mock()
+    tool.name = "baidu_search"
+    tool.execute.return_value = ToolResult(tool=tool.name, ok=True)
+    monkeypatch.setattr(search, "build_baidu_search_tool", lambda _: tool)
+    production = search.SearchSession(None, "deepseek", "测试片", 2, "qianfan", require_full_budget=True)
+    manual = search.SearchSession(None, "codex", "测试片", 2, "qianfan")
+    submit = search.SubmitAction(candidates=[])
+
+    assert manual.advance(submit) == {"candidates": []}
+    assert manual.trace["stop_reason"] == "model_stopped"
+    assert "须用完搜索额度" in production.messages[1]["content"]
+
+    actions = [submit.model_dump(), QUERY, {**QUERY, "query": "另一个名场面"}, submit.model_dump()]
+    completion = Mock(side_effect=[json.dumps(action) for action in actions])
+    monkeypatch.setattr(search, "complete_json", completion)
+    assert search.run_search(object(), production) == {"candidates": []}
+    assert tool.execute.call_count == 2
+    assert production.trace["remaining_searches"] == 0
+    assert production.trace["stop_reason"] == "budget_reached"
+
+
 def test_interrupted_search_stays_charged_on_resume(tmp_path, monkeypatch, capsys):
     tool = Mock()
     tool.name = "bocha_search"

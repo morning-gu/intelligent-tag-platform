@@ -533,9 +533,12 @@ def test_open_web_search_defaults_to_qianfan_without_provider_fallback(
 def test_open_web_search_uses_complete_film_summary(content_fixture, monkeypatch):
     content_fixture.content.summary = "剧情摘要" * 350 + "片尾线索"
     monkeypatch.setattr(movie_memes, "model_client", lambda _: nullcontext(object()))
+    monkeypatch.delenv("TAGPLT_MTG_WEB_MEMES_SEARCH_BUDGET", raising=False)
 
     def run_search(client, session):
         assert session.messages[1]["content"].endswith(content_fixture.content.summary)
+        assert session.trace["remaining_searches"] == 10
+        assert session.trace["require_full_budget"] is True
         return {"candidates": []}
 
     monkeypatch.setattr(movie_memes, "run_search", run_search)

@@ -13,10 +13,10 @@ from dotenv import load_dotenv
 from pydantic import AfterValidator, BaseModel, Field, TypeAdapter
 
 from tagplatform.capabilities.tools import build_baidu_search_tool, build_bocha_search_tool
+from tagplatform.settings import DEFAULT_WEB_MEME_SEARCH_BUDGET as DEFAULT_BUDGET
 from tagplatform.settings import Settings, get_settings
 
 MODEL = "deepseek-v4.1-flash"
-DEFAULT_BUDGET = 10
 # 动作或交稿字段变化时递增。已结束的 v3 目录仍可恢复导出。
 PROTOCOL = 4
 PROMPTS = Path(__file__).parent
@@ -144,7 +144,7 @@ class SearchSession:
         provider: SearchProvider | None = None, *,
         settings: Settings | None = None, deadline: float | None = None,
         model: str = MODEL,
-        film_context: str = "",
+        film_context: str = "", require_full_budget: bool = False,
     ):
         self.folder = folder
         self.settings = settings
@@ -175,6 +175,9 @@ class SearchSession:
                 "requested_model": model if arm == "deepseek" else arm,
                 "reported_models": [], "stop_reason": None, "messages": initial_messages(film, budget),
             }
+            if require_full_budget:
+                self.trace["require_full_budget"] = True
+                self.trace["messages"][1]["content"] += "\n本轮须用完搜索额度再交稿。"
             if film_context:
                 self.trace["messages"][1]["content"] += "\n\n本片素材线索（仅用于搜索方向）\n" + film_context
             self.save()
@@ -229,6 +232,8 @@ class SearchSession:
             raise ValueError("本轮搜索已结束")
         remaining = self.trace["remaining_searches"]
         if isinstance(action, SubmitAction):
+            if remaining and self.trace.get("require_full_budget"):
+                raise ValueError(f"本轮还需查询 {remaining} 次，请继续搜索不同线索再交稿")
             resolved = self._resolve_submission(action)
             self.messages.append(message("assistant", action.model_dump()))
             self.trace["stop_reason"] = "model_stopped" if remaining else "budget_reached"
@@ -255,12 +260,17 @@ class SearchSession:
         remaining -= 1
         counts = self.trace["searches_by_category"]
         counts[action.category] += 1
+        if not remaining:
+            next_action = "搜索额度已用完，请输出最终 candidates JSON"
+        elif self.trace.get("require_full_budget"):
+            next_action = "请继续查询其他线索或补充用法证据"
+        else:
+            next_action = "自行决定继续查询或提交最终 candidates JSON"
         reply = {
             "tool": tool.name, "query": query, "ok": False, "items": [],
             "error": "上次搜索中断，此次已计入额度。", "remaining_searches": remaining,
             "searches_by_category": dict(counts),
-            "next": ("自行决定继续查询或提交最终 candidates JSON" if remaining
-                     else "搜索额度已用完，请输出最终 candidates JSON"),
+            "next": next_action,
         }
         # 请求可能在搜索服务扣费后中断。先记本次查询，恢复时沿用剩余额度。
         self.trace["remaining_searches"] = remaining
