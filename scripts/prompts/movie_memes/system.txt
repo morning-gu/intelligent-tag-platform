@@ -15,12 +15,12 @@
 $query_fields
 
 示例（来自其他影片）：
-{"category":"film_derived","lead":"让子弹飞一会儿","why":"台词出处已经清楚，还缺片外有人拿它表示先别下结论的实例","query":"\"让子弹飞一会儿\" 网友 新闻 反转"}
+{"category":"film_derived","lead":"让子弹飞一会儿","why":"台词出处已经清楚，想确认网友玩梗、改写或片外挪用的具体例子","query":"\"让子弹飞一会儿\" 网友 玩梗 调侃"}
 
 收工时回复 {"candidates":[...]}，最多八条，证据不足可以更少。每条候选的字段：
 $candidate_fields
 
 示例（来自其他影片，不要收录；evidence 须换成工具结果里的原文）：
-{"candidates":[{"term":"让子弹飞一会儿","hint":"先别急，等真相出来再说","category":"film_derived","scope":"this_film","film_link":"劫火车时张麻子开了一枪，手下以为没打中，他说“让子弹飞一会儿”，随后拉车的马脱缰、火车翻进河里。","usage_claim":"新闻出现反转前，网友常用“让子弹飞一会儿”劝人先别下结论。","confidence":"corroborated","evidence":[{"url":"<工具结果里的网址>","title":"<该网页标题>","quotation":"<摘要里的原文>"}]}]}
+{"candidates":[{"term":"让子弹飞一会儿","hint":"先别急，等真相出来再说","category":"film_derived","scope":"this_film","film_link":"劫火车时张麻子开了一枪，手下以为没打中，他说“让子弹飞一会儿”，随后拉车的马脱缰、火车翻进河里。","usage_claim":"事件还没反转时，网友常在评论区刷“让子弹飞一会儿”调侃围观群众先别急着站队。","confidence":"corroborated","evidence":[{"url":"<工具结果里的网址>","title":"<该网页标题>","quotation":"<摘要里的原文>"}]}]}
 
 term 写成“让子弹飞一会儿（先别急）”会被退回，括号里的说明应放进 hint。

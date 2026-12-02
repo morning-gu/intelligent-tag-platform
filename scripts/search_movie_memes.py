@@ -43,7 +43,8 @@ class Record(BaseModel, extra="forbid"):
 # 字段说明会原样渲染进 system 提示词，修改时同时检查提示词的读法。
 class Query(Record):
     category: Category = Field(description="这次搜索服务哪类候选，film_derived 或 generic")
-    lead: NonEmptyText = Field(description="要查证的候选或线索，写梗本身，或一句话写出人物处境")
+    lead: NonEmptyText = Field(
+        description="要查证的候选或线索：写具体梗、一句话人物处境，或写“摸底本片热梗/外号/名场面”做广搜")
     why: NonEmptyText = Field(description="一两句话写想确认什么，以及结合已有结果为什么这样查")
     query: NonEmptyText = Field(description="发给博查的关键词")
 
@@ -65,9 +66,9 @@ class Candidate(Record):
                     "prequel 表示前作情节或前作已传开的梗，本片沿用或呼应；series 表示整个系列或原著设定")
     film_link: NonEmptyText = Field(description="落到哪段剧情、哪个人物或哪个看点")
     usage_claim: NonEmptyText = Field(
-        description="网页呈现的片外具体用法，写清谁在什么事上这样说，必要时写出梗的原话")
+        description="网页呈现的具体玩法或片外用法：二创、改写、表情包、评论区/弹幕高频玩梗或片外挪用都算，写清谁怎么用，必要时写出梗的原话")
     confidence: Literal["corroborated", "weak"] = Field(
-        description="corroborated 表示工具结果里既能看到它和本片的对应，也能看到片外具体用法（影评和台词盘点不算片外用法）；"
+        description="corroborated 表示工具结果里既能看到它和本片的对应，也能看到具体玩梗、二创或片外挪用（纯剧情复述、纯正经影评和纯台词摘抄不算）；"
                     "weak 表示只看到其中一侧，另一侧凭先验知识补上，并在 usage_claim 里注明缺哪一侧")
     evidence: list[Evidence] = Field(min_length=1, description="支撑本条的网页，至少一项，每项含以下字段")
 
