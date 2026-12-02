@@ -119,9 +119,10 @@ function fmtMetric(v: number): string {
   return String(Number(v.toFixed(4)))
 }
 
-/** 数值列的 null 口径：None≠0，一律「暂无」。 */
-function metricText(v: number | null): string {
-  return v === null ? '暂无' : fmtMetric(v)
+/** 数值列的 null/undefined 口径：None≠0，一律「暂无」（undefined 容错
+ * ——口径演进窗口下旧 run 缺新键降级不崩树）。 */
+function metricText(v: number | null | undefined): string {
+  return v == null ? '暂无' : fmtMetric(v)
 }
 
 /** 进度明细横幅文案（spec 口径：状态/已完成/失败数，轮询中追加自动刷新）。
@@ -184,9 +185,9 @@ const columns: NonNullable<TableProps<RunSummary>['columns']> = [
     title: 'R@10(θ0.8)',
     key: 'r10',
     render: (_, r) =>
-      r.r10 === null
+      r.r10 == null
         ? '暂无'
-        : `${fmtMetric(r.r10)}${r.r10_n_valid === null ? '' : `（n=${r.r10_n_valid}）`}`,
+        : `${fmtMetric(r.r10)}${r.r10_n_valid == null ? '' : `（n=${r.r10_n_valid}）`}`,
   },
   { title: 'P@10(N=3)', dataIndex: 'p10_n3', render: metricText },
   { title: 'R@10(N=3)', dataIndex: 'r10_n3', render: metricText },

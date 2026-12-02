@@ -67,9 +67,12 @@ function fmtMetric(v: number): string {
   return String(Number(v.toFixed(4)))
 }
 
-/** null → 「暂无」（None≠0）；数值原样字符串化（与历史表同口径）+ 4 位截尾。 */
-function na(v: number | null): string {
-  return v === null ? NA : fmtMetric(v)
+/** null/undefined → 「暂无」（None≠0；**undefined 容错**——口径演进窗口
+ * 下旧形状报告缺新键（如口径统一前的 n_grid 无 r），降级为「暂无」不崩树：
+ * 147.3 白屏根因 2026-12-02，undefined 进 fmtMetric 的 toFixed 抛 TypeError
+ * 会卸载整棵 React 树）。 */
+function na(v: number | null | undefined): string {
+  return v == null ? NA : fmtMetric(v)
 }
 
 /** 字符串版的 null 口径（calibre 可空字段用）。 */
@@ -77,11 +80,12 @@ function naText(v: string | null): string {
   return v ?? NA
 }
 
-/** 指标 ±CI 渲染：值 null → 暂无；CI 缺失只出值；统一 `0.42 ± [0.31, 0.53]`
- * （数值 4 位截尾）。 */
-function ciText(v: number | null, ci: [number, number] | null): string {
-  if (v === null) return NA
-  return ci === null
+/** 指标 ±CI 渲染：值 null/undefined → 暂无；CI 缺失（null/undefined）只出
+ * 值；统一 `0.42 ± [0.31, 0.53]`（数值 4 位截尾）。 */
+function ciText(v: number | null | undefined,
+                ci: [number, number] | null | undefined): string {
+  if (v == null) return NA
+  return ci == null
     ? fmtMetric(v)
     : `${fmtMetric(v)} ± [${fmtMetric(ci[0])}, ${fmtMetric(ci[1])}]`
 }

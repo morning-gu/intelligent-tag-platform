@@ -98,9 +98,11 @@ function fmtMetric(v: number): string {
   return String(Number(v.toFixed(4)))
 }
 
-/** null → 「暂无」（None≠0，与 ClosedEvalReport 同口径）；数值 4 位截尾。 */
-function na(v: number | null): string {
-  return v === null ? NA : fmtMetric(v)
+/** null/undefined → 「暂无」（None≠0，与 ClosedEvalReport 同口径）；数值
+ * 4 位截尾。undefined 容错：口径演进窗口下旧载荷缺新键 → 降级「暂无」
+ * 不崩树（147.3 白屏教训 2026-12-02）。 */
+function na(v: number | null | undefined): string {
+  return v == null ? NA : fmtMetric(v)
 }
 
 /** 可空指标列比较器：null 一律垫底（与服务端排序同口径）。 */

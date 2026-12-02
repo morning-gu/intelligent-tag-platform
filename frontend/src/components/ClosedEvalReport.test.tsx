@@ -390,6 +390,32 @@ describe('ClosedEvalReport 报告视图（schema v2 八节）', () => {
     expect(within(sysRow).getByText('0.4127')).toBeInTheDocument()
   })
 
+  it('旧形状 n_grid（r_fixk/r_gtwin、无 r——口径统一前报告）：不崩、R 列「暂无」', () => {
+    // 147.3 白屏根因（2026-12-02）：run 由口径统一前 backend 产出（n_grid
+    // 行只有 r_fixk/r_gtwin 家族键），新前端读 r=undefined 进 toFixed 崩树。
+    // 期望：降级为「暂无」不崩（P/p_random 两代同名照常显示）。
+    mockedGetRunMovies.mockRejectedValue(new Error('无单片明细'))
+    const oldShape = {
+      ...REPORT,
+      n_grid: REPORT.n_grid!.map((row) => ({
+        k: row.k, n: row.n, n_valid: row.n_valid,
+        p: row.p, p_ci: row.p_ci, hits: row.hits, p_random: row.p_random,
+        r_fixk: 0.69, r_fixk_ci: null, r_gtwin: 0.23, r_gtwin_ci: null,
+        r_fixk_random: 0.36, r_gtwin_random: 0.12,
+      })),
+    } as unknown as ClosedEvalReportData
+    render(<ClosedEvalReport report={oldShape} runId={RUN_ID} />)
+
+    const nGrid = screen.getByTestId('n-grid-section')
+    expect(dataRows(nGrid)).toBe(5)  // 不崩：五格照常渲染
+    // P 列两代同名照常；R/随机 R（新键）→「暂无」：5 行 × 2 = 10
+    expect(screen.getByText('0.71 ± [0.63, 0.79]')).toBeInTheDocument()
+    expect(within(nGrid).getAllByText('暂无')).toHaveLength(10)
+    // 基线表 rN 走 num() 守卫 → 暂无（系统行 N 系 R 列）
+    const sysRow = baselineRow('系统')
+    expect(within(sysRow).getAllByText('暂无')).toHaveLength(1)
+  })
+
   it('覆盖分布 / Spearman / 失败影片 / 下载 / 银标准：口径保留', () => {
     mockedGetRunMovies.mockResolvedValue({ theta1: 0.2, theta2: 0.8, k: 10,
       n: 3, thetas: [0.2, 0.5, 0.8], ks: [10, 15, 20], ns: [1, 2, 3],
