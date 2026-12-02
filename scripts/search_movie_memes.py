@@ -20,11 +20,14 @@ from tagplatform.settings import get_settings
 MODEL = "deepseek-v4.1-flash"
 DEFAULT_BUDGET = 10
 # 动作或交稿字段变化时递增，旧目录的记录不再续跑。
-PROTOCOL = 2
+PROTOCOL = 3
 PROMPTS = Path(__file__).with_name("prompts") / "movie_memes"
 NonEmptyText = Annotated[str, Field(pattern=r"\S")]
 Category = Literal["film_derived", "generic"]
 CATEGORIES = get_args(Category)
+Source = Literal["community", "weibo", "all"]
+SOURCES = get_args(Source)
+SOURCE_INCLUDES = {"community": "bilibili.com|douban.com", "weibo": "weibo.com"}
 
 
 def _plain_term(value: str) -> str:
@@ -43,6 +46,9 @@ class Record(BaseModel, extra="forbid"):
 # 字段说明会原样渲染进 system 提示词，修改时同时检查提示词的读法。
 class Query(Record):
     category: Category = Field(description="这次搜索服务哪类候选，film_derived 或 generic")
+    source: Source = Field(
+        description="搜索范围：community 限 B 站和豆瓣，适合捞影迷玩梗、二创和社区讨论；"
+                    "weibo 限微博，适合看超话、热搜话题和网友实时吐槽；all 为全网搜索，适合补充或兜底")
     lead: NonEmptyText = Field(
         description="要查证的候选或线索：写具体梗、一句话人物处境，或写“摸底本片热梗/外号/名场面”做广搜")
     why: NonEmptyText = Field(description="一两句话写想确认什么，以及结合已有结果为什么这样查")
@@ -186,7 +192,10 @@ class SearchSession:
         self.messages.extend([message("assistant", action.model_dump()), message("user", reply)])
         self.save()
         seen = self.seen_urls()
-        result = tool.execute({"query": query, "mode": "web", "summary": True, "max_results": 8})
+        params = {"query": query, "mode": "web", "summary": True, "max_results": 8}
+        if include := SOURCE_INCLUDES.get(action.source):
+            params["include"] = include
+        result = tool.execute(params)
         reply.update(ok=result.ok, error=result.error, items=[page_item(page, seen) for page in result.items])
         self.messages[-1] = message("user", reply)
         self.save()
@@ -279,17 +288,18 @@ def main(argv: list[str] | None = None) -> None:
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--run", action="store_true", help="用 DeepSeek 自动运行或续跑")
     group.add_argument("--start", action="store_true", help="返回 Codex 组的提示词和已有对话")
-    group.add_argument("--query", help="执行 Codex 提交的一次查询，需同时给出 --category、--lead 和 --why")
+    group.add_argument("--query", help="执行 Codex 提交的一次查询，需同时给出 --category、--source、--lead 和 --why")
     group.add_argument("--final", type=Path, help="提交 Codex 的最终 candidates JSON 文件")
     parser.add_argument("--category", choices=CATEGORIES, help="查询动作的 category")
+    parser.add_argument("--source", choices=SOURCES, help="查询动作的 source")
     parser.add_argument("--lead", help="查询动作的 lead")
     parser.add_argument("--why", help="查询动作的 why")
     args = parser.parse_args(argv)
-    action_fields = {"category": args.category, "lead": args.lead, "why": args.why}
+    action_fields = {"category": args.category, "source": args.source, "lead": args.lead, "why": args.why}
     if args.query is not None and None in action_fields.values():
-        parser.error("--query 需同时提供 --category、--lead 和 --why")
+        parser.error("--query 需同时提供 --category、--source、--lead 和 --why")
     if args.query is None and any(value is not None for value in action_fields.values()):
-        parser.error("--category、--lead 和 --why 只用于 --query")
+        parser.error("--category、--source、--lead 和 --why 只用于 --query")
     if not (args.start or args.run) and not (args.folder / "trace.json").is_file():
         parser.error("请先用 --start 建立本轮实验")
     try:

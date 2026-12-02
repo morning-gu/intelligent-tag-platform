@@ -15,7 +15,7 @@
 $query_fields
 
 示例（来自其他影片）：
-{"category":"film_derived","lead":"让子弹飞一会儿","why":"台词出处已经清楚，想确认网友玩梗、改写或片外挪用的具体例子","query":"\"让子弹飞一会儿\" 网友 玩梗 调侃"}
+{"category":"film_derived","source":"community","lead":"让子弹飞一会儿","why":"台词出处已经清楚，想确认网友玩梗、改写或片外挪用的具体例子","query":"\"让子弹飞一会儿\" 网友 玩梗 调侃"}
 
 收工时回复 {"candidates":[...]}，最多八条，证据不足可以更少。每条候选的字段：
 $candidate_fields

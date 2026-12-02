@@ -153,11 +153,11 @@ python scripts/search_movie_memes.py data/search-experiments/we2/deepseek --film
 ```bash
 python scripts/search_movie_memes.py data/search-experiments/we2/codex --film "《流浪地球2》（2023）" --start
 python scripts/search_movie_memes.py data/search-experiments/we2/codex --query "模型拟定的关键词" \
-  --category film_derived --lead "要查证的候选" --why "这次想确认什么"
+  --category film_derived --source community --lead "要查证的候选" --why "这次想确认什么"
 python scripts/search_movie_memes.py data/search-experiments/we2/codex --final submission.json
 ```
 
-`--query` 的四个参数对应 DeepSeek 每次回复的查询动作字段。`--final` 读取 Codex 按提示词写出的 JSON。
+`--query` 的五个参数对应 DeepSeek 每次回复的查询动作字段（`--source` 可选 `community` / `weibo` / `all`）。`--final` 读取 Codex 按提示词写出的 JSON。
 每组的 `trace.json` 保存实际提示词、查询和工具返回，`candidates.json` 保存模型交出的标签、提示语、
 影片联系和用例出处。DeepSeek 中断后，用原目录和 `--run` 续跑会沿用剩余额度。
 
