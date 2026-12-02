@@ -60,6 +60,7 @@ class BaiduSearchTool:
         参数：
         - query: 搜索查询词（必填）
         - max_results: 最大返回条数（默认 10）
+        - sites: 可选站点域名列表，最多 100 个；空列表表示全网
         """
         query = (params.get("query") or "").strip()
         if not query:
@@ -70,6 +71,12 @@ class BaiduSearchTool:
                 error="未配置 BAIDU_SEARCH_API_KEY",
             )
 
+        sites = params.get("sites")
+        if sites is not None and (
+            not isinstance(sites, list) or len(sites) > 100
+            or any(not isinstance(site, str) or not site.strip() for site in sites)
+        ):
+            return ToolResult(tool=self.name, ok=False, error="sites 须为最多 100 个非空域名组成的列表")
         max_results = int(params.get("max_results") or 10)
         body: dict[str, Any] = {
             "messages": [{"content": query, "role": "user"}],
@@ -77,6 +84,8 @@ class BaiduSearchTool:
             "edition": "standard",
             "resource_type_filter": [{"type": "web", "top_k": max_results}],
         }
+        if sites:
+            body["search_filter"] = {"match": {"site": [site.strip() for site in sites]}}
         body_bytes = json.dumps(body).encode("utf-8")
         headers = {
             "Authorization": f"Bearer {self.api_key}",

@@ -123,7 +123,7 @@ unit、nginx 站点配置与 `requirements.lock` 均在 `deploy/` 下）。
 
 其余 `TAGPLT_*` 配置项（温度、限速间隔、白名单等）见 `src/tagplatform/settings.py`。
 
-## 博查搜索与影片热梗实验
+## 网页搜索与影片热梗实验
 
 配置 `TAGPLT_BOCHA_SEARCH_API_KEY` 后，可在 Python 中调用博查搜索。
 
@@ -141,25 +141,29 @@ result = tool.execute({"query": "电影《流浪地球》访谈", "max_results":
 
 在仓库根目录使用开发环境运行独立脚本，可以同时寻找影片衍生梗和贴合剧情的通用热词。DeepSeek
 使用 `deepseek-v4.1-flash`，需配置 `OPENAI_BASE_URL` 和 `OPENAI_API_KEY`。
+新实验默认用博查。配置 `TAGPLT_BAIDU_SEARCH_API_KEY` 后，创建实验时传入 `--provider qianfan`
+即可使用百度千帆 Web Search。两个后端都支持 `community`（B 站和豆瓣）、`weibo`（微博）
+和 `all`（全网）三种搜索范围。比较搜索后端时，为它们各建一个实验目录。
 
 ```bash
 python scripts/search_movie_memes.py data/search-experiments/we2/deepseek --film "《流浪地球2》（2023）" --run
+python scripts/search_movie_memes.py data/search-experiments/we2/qianfan --film "《流浪地球2》（2023）" --provider qianfan --run
 ```
 
 做模型对照时，让独立的 Codex 会话在自己的目录依次执行以下动作。两组使用相同的片名、搜索额度、
-博查 Web Search 及[提示词](scripts/prompts/movie_memes)。每组默认 10 次搜索，建组时可用
+网页搜索后端及[提示词](scripts/prompts/movie_memes)。每组默认 10 次搜索，建组时可用
 `--budget` 调整。模型在开头看到总额度，每次调用后看到剩余额度和两类已用次数，可以提前交稿。
 
 ```bash
 python scripts/search_movie_memes.py data/search-experiments/we2/codex --film "《流浪地球2》（2023）" --start
 python scripts/search_movie_memes.py data/search-experiments/we2/codex --query "模型拟定的关键词" \
-  --category film_derived --lead "要查证的候选" --why "这次想确认什么"
+  --category film_derived --source community --lead "要查证的候选" --why "这次想确认什么"
 python scripts/search_movie_memes.py data/search-experiments/we2/codex --final submission.json
 ```
 
-`--query` 的四个参数对应 DeepSeek 每次回复的查询动作字段。`--final` 读取 Codex 按提示词写出的 JSON。
-每组的 `trace.json` 保存实际提示词、查询和工具返回，`candidates.json` 保存模型交出的标签、提示语、
-影片联系和用例出处。DeepSeek 中断后，用原目录和 `--run` 续跑会沿用剩余额度。
+`--query` 的五个参数对应 DeepSeek 每次回复的查询动作字段（`--source` 可选 `community` / `weibo` / `all`）。`--final` 读取 Codex 按提示词写出的 JSON。
+每组的 `trace.json` 保存搜索后端、实际提示词、查询和工具返回，`candidates.json` 保存模型交出的标签、提示语、
+影片联系和用例出处。DeepSeek 中断后，用原目录和 `--run` 续跑会沿用原搜索后端和剩余额度。
 
 system 提示词只含固定协议，动作与交稿字段的说明由脚本里的 pydantic 字段描述生成；片名和额度放在
 user 提示词末尾。修改动作或交稿字段时递增脚本里的 `PROTOCOL`，旧目录的记录不再续跑。

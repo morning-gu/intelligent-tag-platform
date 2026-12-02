@@ -10,11 +10,14 @@ import pytest
 from scripts import search_movie_memes as search
 from tagplatform.capabilities.tools import ToolResult
 
-QUERY = {"category": "film_derived", "lead": "片中称呼", "why": "确认片外有人沿用", "query": "片中称呼的用法"}
+QUERY = {
+    "category": "film_derived", "source": "community",
+    "lead": "片中称呼", "why": "确认片外有人沿用", "query": "片中称呼的用法",
+}
 
 
 def query_args(action: dict) -> list[str]:
-    return ["--query", action["query"], "--category", action["category"],
+    return ["--query", action["query"], "--category", action["category"], "--source", action["source"],
             "--lead", action["lead"], "--why", action["why"]]
 
 
@@ -78,7 +81,31 @@ def test_both_arms_receive_identical_prompts_results_and_budget(tmp_path, monkey
     assert tool.execute.call_count == 2
     assert tool.execute.call_args.args[0] == {
         "query": QUERY["query"], "mode": "web", "summary": True, "max_results": 8,
+        "include": "bilibili.com|douban.com",
     }
+
+
+def test_qianfan_cli_preserves_provider_and_applies_source_filter(tmp_path, monkeypatch, capsys):
+    tool = Mock()
+    tool.name = "baidu_search"
+    tool.execute.return_value = ToolResult(tool=tool.name, ok=True)
+    monkeypatch.setattr(search, "build_baidu_search_tool", lambda _: tool)
+    folder = str(tmp_path)
+    search.main([folder, "--start", "--film", "测试片", "--provider", "qianfan"])
+    capsys.readouterr()
+    for source, sites in (
+        ("community", ["bilibili.com", "douban.com"]), ("weibo", ["weibo.com"]), ("all", None),
+    ):
+        search.main([folder, *query_args({**QUERY, "source": source})])
+        assert json.loads(capsys.readouterr().out)["tool"] == "baidu_search"
+        assert tool.execute.call_args.args[0] == {
+            "query": QUERY["query"], "max_results": 8, **({"sites": sites} if sites else {}),
+        }
+    trace = json.loads((tmp_path / "trace.json").read_text(encoding="utf-8"))
+    assert trace["provider"] == "qianfan"
+    with pytest.raises(SystemExit):
+        search.main([folder, "--start", "--provider", "bocha"])
+    assert "provider" in capsys.readouterr().err
 
 
 def test_interrupted_search_stays_charged_on_resume(tmp_path, monkeypatch, capsys):
@@ -89,6 +116,10 @@ def test_interrupted_search_stays_charged_on_resume(tmp_path, monkeypatch, capsy
     folder = str(tmp_path / "codex")
     search.main([folder, "--start", "--film", "原影片"])
     assert "搜索额度：10 次" in json.loads(capsys.readouterr().out)[1]["content"]
+    trace_path = tmp_path / "codex" / "trace.json"
+    legacy_trace = json.loads(trace_path.read_text(encoding="utf-8"))
+    del legacy_trace["provider"]
+    trace_path.write_text(json.dumps(legacy_trace), encoding="utf-8")
     with pytest.raises(KeyboardInterrupt):
         search.main([folder, *query_args(QUERY)])
     with pytest.raises(SystemExit):
@@ -122,8 +153,9 @@ def test_search_replies_drop_redundant_page_fields(tmp_path, monkeypatch, capsys
     capsys.readouterr()
     search.main([folder, *query_args(QUERY)])
     first = json.loads(capsys.readouterr().out)["items"]
-    search.main([folder, *query_args({**QUERY, "category": "generic", "query": "第二次"})])
+    search.main([folder, *query_args({**QUERY, "category": "generic", "source": "all", "query": "第二次"})])
     second = json.loads(capsys.readouterr().out)
+    assert "include" not in tool.execute.call_args.args[0]
     assert first == [
         {"title": "影评", "url": "https://example.com/a", "summary": "完整摘要，含片段原文"},
         {"title": "论坛", "url": "https://example.com/b", "summary": "论坛摘要",
