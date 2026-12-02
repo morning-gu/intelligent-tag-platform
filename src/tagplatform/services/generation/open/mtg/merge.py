@@ -2,6 +2,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from tagplatform.services.generation.movie_memes import Candidate
 
 
 @dataclass(frozen=True)
@@ -25,3 +29,10 @@ class MergedCandidate:
     # 目标目录 ID（逐目录生成时直接绑定请求的目录）。
     dir_raw: str | None = None
     candidate_id: str | None = None
+    web_meme: Candidate | None = None
+
+    @property
+    def source(self) -> str:
+        if self.web_meme is not None:
+            return "web"
+        return "scene" if self.scope == "scene" else "film"

@@ -318,7 +318,8 @@ def build_generation_template(scope: str) -> dict:
 def open_scoring_label(label_id: str, *, name: str | None, desc: str | None,
                        level: str | None, target_type: str | None,
                        dir_path: str | None, dir_description: str | None,
-                       scene_ids: list[str] | None, source_reason: str | None = None) -> dict:
+                       scene_ids: list[str] | None, source_reason: str | None = None,
+                       web_meme: dict | None = None) -> dict:
     """构造 Judge 与开放评测的统一标签输入。"""
     return {
         "id": label_id,
@@ -330,6 +331,7 @@ def open_scoring_label(label_id: str, *, name: str | None, desc: str | None,
         "dir_description": dir_description,
         "scene_ids": scene_ids or [],
         "source_reason": source_reason,
+        **({"web_meme": web_meme} if web_meme is not None else {}),
     }
 
 

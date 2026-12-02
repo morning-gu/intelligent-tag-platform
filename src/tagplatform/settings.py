@@ -5,6 +5,7 @@
 """
 
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -134,6 +135,13 @@ class Settings(BaseSettings):
     mtg_judge_model: str = "deepseek-v4.1-flash"
     mtg_judge_enabled: bool = True
     mtg_judge_temperature: float = 0.0
+    # 仅在已配置搜索密钥的真实开放生成中启用联网候选。
+    mtg_web_memes_enabled: bool = True
+    mtg_web_memes_provider: Literal["auto", "bocha", "qianfan"] = "auto"
+    mtg_web_memes_model: str = "deepseek-v4.1-flash"
+    mtg_web_memes_search_budget: int = Field(default=6, ge=1, le=20)
+    mtg_web_memes_timeout: float = Field(default=180.0, gt=0)
+    mtg_web_memes_max_tags: int = Field(default=2, ge=0)
     # 标签价值三方向权重（逗号分隔，顺序固定：内容呈现, 内容搜索, 内容推荐；
     # 运行时自动归一化，按标签种类 content/scene/character 分别取值，
     # Judge 过滤与开放评测评审共用同一组配置）
@@ -269,9 +277,9 @@ class Settings(BaseSettings):
     # ---------- 阶段 10：通用工具调用能力（2026-12） ----------
     # 百度千帆联网搜索 API Key（格式 bce-v3/AK/SK，作为 Bearer token）。
     # 在千帆控制台「应用密钥」页面创建；空串 = 未配置，工具调用时返回错误提示
-    baidu_search_api_key: str = ""
+    baidu_search_api_key: str = Field(default="", repr=False)
     # 博查开放平台 API Key（Web Search 和 AI Search 共用）。
-    bocha_search_api_key: str = ""
+    bocha_search_api_key: str = Field(default="", repr=False)
     # 企业内网 HTTP 代理地址（如 http://proxyhk.huawei.com:8080）。
     # 代理拦截 TLS 时需配合 http_verify_ssl=False；空串 = 直连
     http_proxy: str = ""

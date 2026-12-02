@@ -273,8 +273,8 @@ def page_item(page: dict, seen: set[str]) -> dict:
     return item
 
 
-def run_deepseek(session: SearchSession) -> dict:
-    from openai import APIError, OpenAI
+def model_client(session: SearchSession):
+    from openai import OpenAI
 
     load_dotenv()
     settings = session.settings or get_settings()
@@ -282,45 +282,61 @@ def run_deepseek(session: SearchSession) -> dict:
     key = os.environ.get(settings.llm_api_key_env)
     if not base_url or not key:
         raise ValueError(f"请配置 {settings.llm_base_url_env} 和 {settings.llm_api_key_env}")
-    with OpenAI(base_url=base_url, api_key=key, timeout=session.request_timeout(100.0), max_retries=0) as client:
+    return OpenAI(base_url=base_url, api_key=key,
+                  timeout=session.request_timeout(100.0), max_retries=0)
+
+
+def complete_json(client, session: SearchSession, messages: list[dict], *, max_tokens: int = 16000) -> str:
+    from openai import APIError
+
+    parts = []
+    models = set(session.trace["reported_models"])
+    try:
+        with client.chat.completions.create(
+            model=session.trace["requested_model"], messages=messages,
+            timeout=session.request_timeout(100.0), temperature=0,
+            max_tokens=max_tokens, stream=True,
+            response_format={"type": "json_object"},
+        ) as stream:
+            for chunk in stream:
+                session.request_timeout(100.0)
+                if chunk.model:
+                    models.add(chunk.model)
+                for choice in chunk.choices:
+                    if choice.delta.content:
+                        parts.append(choice.delta.content)
+    except APIError as exc:
+        raise ValueError(f"模型请求失败（{type(exc).__name__}）") from exc
+    session.trace["reported_models"] = sorted(models)
+    content = "".join(parts).strip()
+    lines = content.splitlines()
+    if len(lines) >= 2 and lines[0] in ("```json", "```") and lines[-1] == "```":
+        return "\n".join(lines[1:-1])
+    return content
+
+
+def run_deepseek(session: SearchSession) -> dict:
+    with model_client(session) as client:
+        return run_search(client, session)
+
+
+def run_search(client, session: SearchSession) -> dict:
+    invalid = 0
+    while True:
+        content = complete_json(client, session, session.messages)
+        try:
+            action = ACTION.validate_json(content)
+            result = session.advance(action)
+        except ValueError as exc:
+            session.messages.extend([
+                {"role": "assistant", "content": content},
+                {"role": "user", "content": f"请按约定修正 JSON 动作。{exc}"},
+            ])
+            session.save()
+            invalid += 1
+            if invalid >= 3:
+                raise ValueError("模型连续三次未提交有效动作，记录已保存") from exc
+            continue
+        if isinstance(action, Submission):
+            return result
         invalid = 0
-        while True:
-            parts = []
-            models = set(session.trace["reported_models"])
-            try:
-                request_timeout = session.request_timeout(100.0)
-                with client.chat.completions.create(
-                    model=session.trace["requested_model"], messages=session.messages, timeout=request_timeout,
-                    temperature=0, max_tokens=16000, stream=True,
-                    response_format={"type": "json_object"},
-                ) as stream:
-                    for chunk in stream:
-                        session.request_timeout(100.0)
-                        if chunk.model:
-                            models.add(chunk.model)
-                        for choice in chunk.choices:
-                            if choice.delta.content:
-                                parts.append(choice.delta.content)
-            except APIError as exc:
-                raise ValueError(f"模型请求失败（{type(exc).__name__}），可在同一目录继续") from exc
-            session.trace["reported_models"] = sorted(models)
-            content = "".join(parts).strip()
-            lines = content.splitlines()
-            if len(lines) >= 2 and lines[0] in ("```json", "```") and lines[-1] == "```":
-                content = "\n".join(lines[1:-1])
-            try:
-                action = ACTION.validate_json(content)
-                result = session.advance(action)
-            except ValueError as exc:
-                session.messages.extend([
-                    {"role": "assistant", "content": content},
-                    {"role": "user", "content": f"请按约定修正 JSON 动作。{exc}"},
-                ])
-                session.save()
-                invalid += 1
-                if invalid >= 3:
-                    raise ValueError("模型连续三次未提交有效动作，记录已保存") from exc
-                continue
-            if isinstance(action, Submission):
-                return result
-            invalid = 0

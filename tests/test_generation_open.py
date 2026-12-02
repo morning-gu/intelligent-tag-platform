@@ -14,13 +14,16 @@ Mock 说明：`MOCK_LLM` 对生成 prompt 固定返回三个候选（多线叙�
 """
 
 import json
+from concurrent.futures import Future
 
 import pytest
 from conftest import MOCK_EMBEDDER, MOCK_LLM
 
-from tagplatform.services.generation import GenerationPolicy, GenerationSpec
+from tagplatform.services.generation import GenerationPolicy, GenerationSpec, movie_memes
 from tagplatform.services.generation.open.mtg import keyframes as keyframes_mod
 from tagplatform.services.generation.open.mtg import pipeline as mtg_pipeline
+from tagplatform.services.generation.open.mtg.merge import MergedCandidate
+from tagplatform.services.generation.open.mtg.web_candidates import WebSearch
 from tagplatform.services.generation.open.producer import OpenTagProducer
 from tagplatform.capabilities.llm.client import LLMResponse
 from tagplatform.services.tags.library import try_load_library
@@ -54,7 +57,8 @@ class _JudgeClient:
 
     def __init__(self, relevance=4, semantics=3, value=3, confidence=0.9,
                  scenes=None, omit: str | None = None, echo_full: bool = False,
-                 quote: str | None = None, value_map: dict | None = None):
+                 quote: str | None = None, value_map: dict | None = None,
+                 web_support: dict | None = None):
         self.relevance = relevance
         self.semantics = semantics
         self.value = value
@@ -64,6 +68,7 @@ class _JudgeClient:
         self.echo_full = echo_full
         self.quote = quote
         self.value_map = value_map or {}
+        self.web_support = web_support or {}
         self.calls = 0
 
     def complete(self, messages, run_id):
@@ -92,6 +97,7 @@ class _JudgeClient:
                 "confidence": self.confidence,
                 "evidence_scene_ids": self.scenes or [],
                 **({"quote": self.quote} if self.quote is not None else {}),
+                **({"web_usage_supported": self.web_support.get(tag, False)} if "web_meme" in row else {}),
                 "reason": "桩判定",
             })
         content = json.dumps(items, ensure_ascii=False)
@@ -425,6 +431,76 @@ def test_open_two_rounds_use_isolated_scenes_and_share_final_budget(
     report = json.loads((tmp_path / "audit" / "t-two-rounds.json").read_text(encoding="utf-8"))
     assert [(run["scope"], run["calls"], run["items"]) for run in report["runs"]] == [
         ("scene", 3, 2), ("film", 1, 3)]
+
+
+def test_open_web_candidates_share_judge_evidence_cap_and_dedup(
+        session, content_fixture, mtg_settings, tmp_path, monkeypatch):
+    content = _scene_content(content_fixture, "tt0000019", 3)
+    scenes = [scene.scene_id for scene in content.content.scenes]
+    spec = _build_spec(session, content, "web", GenerationPolicy(max_tags=3, dir_ids=["dir_theme"]))
+    mtg_settings.mtg_web_memes_max_tags = 1
+
+    def web_candidate(index, term, level="highlight"):
+        meme = movie_memes.Candidate(
+            term=term, hint="定型说法", category="film_derived", scope="this_film", film_link="影片线索",
+            usage_claim="观众二创", confidence="corroborated",
+            evidence=[{"url": "https://example.com/a", "title": "二创", "quotation": "观众用法"}],
+        )
+        return MergedCandidate(term, None, (), 1, (), meme.film_link, desc=meme.hint, scope=level,
+                               dir_raw="dir_theme", candidate_id=f"web-{index}", web_meme=meme)
+
+    web_rows = [web_candidate(1, "全场、都懂"), web_candidate(2, "名场面热句"),
+                web_candidate(3, "无网络用例"), web_candidate(4, "无足够全片依据", "film"),
+                web_candidate(5, "网络配额淘汰")]
+    future = Future()
+    future.set_result((web_rows, {"status": "completed", "submitted": 5, "bound": 5}))
+    monkeypatch.setattr(mtg_pipeline, "start_web_search", lambda *args: WebSearch({}, future=future))
+    generated = _FixedGenLLM(
+        lambda run_id: [{"tag": "全场都懂", "scope": "film", "scenes": scenes}]
+        if "film-dir-" in run_id else [],
+    )
+    judge = _JudgeClient(
+        scenes=scenes[:1], value_map={"全场都懂": 4, "全场、都懂": 4},
+        web_support={row.tag: row.tag != "无网络用例" for row in web_rows},
+    )
+    complete = judge.complete
+
+    def judge_with_two_film_scenes(messages, run_id):
+        result = complete(messages, run_id)
+        material = messages[1]["content"]
+        labels = json.loads(material.rsplit("## 待评估标签\n", 1)[1])
+        scores = json.loads(result.content)
+        for label, score in zip(labels, scores, strict=True):
+            if label["name"] == "全场都懂":
+                score["evidence_scene_ids"] = scenes[:2]
+        result.content = json.dumps(scores)
+        return result
+
+    judge.complete = judge_with_two_film_scenes
+    out = OpenTagProducer().produce(spec, session, generated, MOCK_EMBEDDER, judge_client=judge)
+    assert [(t.tag_name, t.candidate_sources) for t in out] == [
+        ("全场都懂", ["film", "web"]), ("名场面热句", ["web"]),
+    ]
+    assert out[0].web_memes[0]["term"] == "全场、都懂"
+    assert out[1].level == "highlight"
+    assert [item.scene_id for item in out[1].evidence] == scenes[:1]
+    report = json.loads((tmp_path / "audit" / "t-web.json").read_text(encoding="utf-8"))
+    assert report["accepted"][0]["merged_candidate_ids"] == ["web-1"]
+    assert {row["tag"]: row["why"] for row in report["dropped"]} == {
+        "全场、都懂": "同一挂载点已有本次产出的相同标签",
+        "无网络用例": "网页摘录不足以支撑实际用法",
+        "无足够全片依据": "全片级但只有单场支撑",
+    }
+    assert [row["tag"] for row in report["library"]["truncated"]] == ["网络配额淘汰"]
+
+
+def test_web_search_timeout_cancels_pending_work():
+    pending = Future()
+    search = WebSearch({"status": "running"}, future=pending)
+
+    assert search.collect() == []
+    assert search.audit["status"] == "timeout"
+    assert pending.cancelled()
 
 
 # ---- 队列治理：Judge 评分门槛和价值排序 ----

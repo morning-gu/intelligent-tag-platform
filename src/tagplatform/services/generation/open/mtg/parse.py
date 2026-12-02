@@ -324,6 +324,8 @@ def parse_judge_items(text: str, *, candidates_by_id: dict[str, dict] | None = N
             "confidence": _clamp_confidence(entry.get("confidence")),
             "scenes": scenes,
             "reason": reasons["relevance"] or str(entry.get("reason") or "").strip(),
+            **({"web_usage_supported": entry.get("web_usage_supported") is True}
+               if "web_usage_supported" in entry else {}),
         })
     if problems:
         raise MTGParseError("判决不合协议（" + "；".join(problems[:5]) + "）",
