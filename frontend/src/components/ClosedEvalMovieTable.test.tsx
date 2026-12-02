@@ -262,7 +262,7 @@ afterEach(() => {
 })
 
 describe('ClosedEvalMovieTable 单片明细表', () => {
-  it('服务端序渲染不重排，表头由档位拼出四指标列（nDCG 列不显示），状态与耗时列取整', async () => {
+  it('服务端序渲染不重排，表头由档位拼出四指标列（nDCG/Spearman/相关数/漏斗列不显示），状态与耗时列取整', async () => {
     render(<ClosedEvalMovieTable runId={RUN_ID} />)
 
     // 三行按 mock 数组序出现（服务端已排序，前端不重排）：失败 → p=0.2 → null
@@ -278,12 +278,17 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     ).toBeTruthy()
 
     // 动态表头：k=8 / n=2 档位拼四指标字面量（P/R 跟 θ 门、N 系跟窗）；
-    // nDCG@8 列不显示（显示优化 2026-12-02——ndcg_at_k 字段与判定保留）
+    // nDCG@8 列不显示（显示优化 2026-12-02——ndcg_at_k 字段与判定保留）；
+    // Spearman/相关数/漏斗列不显示（显示优化 2026-12-02 第二批——字段
+    // 与整体漏斗块保留，Spearman 在报告页看）
     expect(screen.getByText('P@8(θ0.2)')).toBeInTheDocument()
     expect(screen.getByText('R@8(θ0.8)')).toBeInTheDocument()
     expect(screen.getByText('P@8(N2)')).toBeInTheDocument()
     expect(screen.getByText('R@8(N2)')).toBeInTheDocument()
     expect(screen.queryByText('nDCG@8')).not.toBeInTheDocument()
+    expect(screen.queryByText('Spearman')).not.toBeInTheDocument()
+    expect(screen.queryByText('相关数')).not.toBeInTheDocument()
+    expect(screen.queryByText('漏斗')).not.toBeInTheDocument()
 
     // 状态列成功/失败；耗时列 Math.round(elapsed_ms/1000)：8000→8 秒、3000→3 秒
     expect(within(failedRow).getByText('失败')).toBeInTheDocument()
@@ -323,14 +328,13 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     const noGtRow = screen.getByText('爱情').closest('tr')!
     expect(within(noGtRow).getAllByText('—')).toHaveLength(2)
     expect(within(noGtRow).getByText('暂无')).toBeInTheDocument() // GT 分缺失
-    // 空间外组与漏检组（misses 按服务端 gt 分降序：悲剧 → 悬疑）
+    // 空间外组与漏检组（漏检只显示 θ2 门命中行：夹具仅悲剧 gt 0.9 ≥ 0.8）
     expect(screen.getByText('外空间甲')).toBeInTheDocument()
     const missNames = within(screen.getByTestId('detail-misses')).getAllByText(
-      /^(悲剧|悬疑)$/,
+      /^悲剧$/,
     )
-    expect(missNames.map((el) => el.textContent)).toEqual(['悲剧', '悬疑'])
+    expect(missNames.map((el) => el.textContent)).toEqual(['悲剧'])
     expect(within(screen.getByTestId('detail-misses')).getByText('0.9')).toBeInTheDocument()
-    expect(within(screen.getByTestId('detail-misses')).getByText('0.6')).toBeInTheDocument()
 
     expect(mockedGetRunMovieDetail).toHaveBeenCalledTimes(1)
     expect(mockedGetRunMovieDetail).toHaveBeenCalledWith(RUN_ID, 'tt0000001')
@@ -360,10 +364,10 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     render(<ClosedEvalMovieTable runId={RUN_ID} />)
     await screen.findByText('tt0000003')
 
-    // 失败片：Spearman + 四指标 null + 漏斗列无 trace（trace 不落）→
-    // 共 6 个暂无；无交集片四指标+Spearman null（漏斗有值）→ 5 个；有值行不出暂无
-    expect(within(rowOf('tt0000003')).getAllByText('暂无')).toHaveLength(6)
-    expect(within(rowOf('tt0000002')).getAllByText('暂无')).toHaveLength(5)
+    // 失败片：四指标 null → 4 个暂无（Spearman/漏斗列已隐藏）；
+    // 无交集片四指标 null → 4 个；有值行不出暂无
+    expect(within(rowOf('tt0000003')).getAllByText('暂无')).toHaveLength(4)
+    expect(within(rowOf('tt0000002')).getAllByText('暂无')).toHaveLength(4)
     expect(within(rowOf('tt0000001')).queryByText('暂无')).not.toBeInTheDocument()
   })
 
@@ -378,23 +382,6 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
   })
 
   // ---------- 管线追踪（增补 2026-11-26） ----------
-
-  it('主表漏斗列：召回→提及→产出 三数渲染，无 trace 行「暂无」', async () => {
-    render(<ClosedEvalMovieTable runId={RUN_ID} />)
-    await screen.findByText('tt0000003')
-
-    // 成功行三数渲染；title 带全链十键计数
-    const chain = within(rowOf('tt0000001')).getByText('召回 5 → 提及 4 → 产出 1')
-    expect(chain).toHaveAttribute(
-      'title',
-      '召回 5 · 提及 4 · 产出 1 · 门控丢弃 1 · 挂载失败 1 · 上限截断 1 · '
-        + '编造 1 · 批次 2（重试 1） · 输出上限 6',
-    )
-    expect(within(rowOf('tt0000002')).getByText('召回 4 → 提及 4 → 产出 4')).toBeInTheDocument()
-    // 失败行无 trace → 漏斗格「暂无」（行尾最后一格，相关数列之后）
-    const funnelCell = rowOf('tt0000003').querySelector('td:last-child')!
-    expect(funnelCell.textContent).toBe('暂无')
-  })
 
   it('明细漏斗条渲染五计数与次要计数（门控/挂载/截断/编造/批次/上限）', async () => {
     mockedGetRunMovieDetail.mockResolvedValue(DETAIL)
@@ -485,7 +472,7 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     expect(within(traceArea).queryByText('截断候选')).not.toBeInTheDocument()
   })
 
-  it('漏检表 θ2 标记列 + 丢失环节列（N 漏检列不显示）：未召回/门控丢弃/排序 K 外/null → 暂无', async () => {
+  it('漏检表只显示 θ2 门命中的标签（GT≥θ2）：N 门独有行不出现，θ2 标记列恒 ●', async () => {
     mockedGetRunMovieDetail.mockResolvedValue(DETAIL)
     render(<ClosedEvalMovieTable runId={RUN_ID} />)
     await screen.findByText('tt0000001')
@@ -493,17 +480,15 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     fireEvent.click(expandIconOf(rowOf('tt0000001')))
 
     const misses = await screen.findByTestId('detail-misses')
-    const missRow = (tag: string) =>
-      within(misses).getByText(tag).closest('tr')!
-    // θ2 标记列（显示优化 2026-12-02：N 漏检列不显示——miss_n 字段与判定保留）
-    expect(within(missRow('悲剧')).getByText('●')).toBeInTheDocument()   // θ2 门命中
-    expect(within(missRow('悬疑')).getByText('—')).toBeInTheDocument() // θ2 门未命中
-    expect(within(misses).queryByText('N 漏检')).not.toBeInTheDocument()
-    // 丢失环节：未召回/门控丢弃/kept_below_k（产出但排序在 K 外）/null 暂无
-    expect(within(missRow('悲剧')).getByText('未召回')).toBeInTheDocument()
-    expect(within(missRow('悬疑')).getByText('门控丢弃')).toBeInTheDocument()
-    expect(within(missRow('喜剧')).getByText('排序 K 外')).toBeInTheDocument()
-    expect(within(missRow('动画')).getByText('暂无')).toBeInTheDocument()
+    // 夹具四行漏检：悲剧 gt 0.9（miss_theta2 真门命中）、悬疑 0.6/喜剧 0.5/
+    // 动画 0.4（<θ2=0.8，仅 N 门）→ 只显示悲剧（显示优化 2026-12-02 第二批
+    // ——miss_n/miss_theta2 字段与判定保留）
+    const missRow = within(misses).getByText('悲剧').closest('tr')!
+    expect(within(missRow).getByText('●')).toBeInTheDocument()
+    expect(within(missRow).getByText('未召回')).toBeInTheDocument()
+    expect(within(misses).queryByText('悬疑')).not.toBeInTheDocument()
+    expect(within(misses).queryByText('喜剧')).not.toBeInTheDocument()
+    expect(within(misses).queryByText('动画')).not.toBeInTheDocument()
   })
 
   it('trace 为 null 的老 run 明细：渲染说明文案、无踪迹表/下载链接', async () => {
@@ -519,8 +504,8 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     expect(screen.queryByTestId('detail-funnel')).not.toBeInTheDocument()
     expect(screen.queryByTestId('detail-trace')).not.toBeInTheDocument()
     expect(screen.queryByTestId('llm-raw-download')).not.toBeInTheDocument()
-    // 老 run 的 misses.lost_at 全 null → 丢失环节列四个「暂无」
-    expect(within(screen.getByTestId('detail-misses')).getAllByText('暂无')).toHaveLength(4)
+    // 老 run 的漏检只剩 θ2 门行（悲剧），lost_at null → 丢失环节 1 个「暂无」
+    expect(within(screen.getByTestId('detail-misses')).getAllByText('暂无')).toHaveLength(1)
   })
 
   it('下载 404：fetch mock 404 → message.error 透出，不崩视图', async () => {

@@ -1,11 +1,12 @@
 // 闭环评测单片明细表（badcase 视图）：run 的逐片摘要主表 + 行展开懒加载单片
 // 明细。摘要由服务端排好序（失败置顶 → P@K 升序 → null 垫底 → 同分按 tt），
 // 前端按数组序渲染不重排，数值列仅提供 sorter 供用户点选（不预激活）；表头
-// 五指标由服务端回传的档位键拼字面量、带门（P@{k}(θ{theta1}) / R@{k}(θ{theta2})
-// / P@{k}(N{n}) / R@{k}(N{n}) / nDCG@{k}——报告重设计 2026-12-01 门参化）。
+// 四指标由服务端回传的档位键拼字面量、带门（P@{k}(θ{theta1}) / R@{k}(θ{theta2})
+// / P@{k}(N{n}) / R@{k}(N{n})——报告重设计 2026-12-01 门参化；显示优化
+// 2026-12-02 两批：nDCG/Spearman/相关数/漏斗列不显示——字段保留，整体
+// 漏斗块与报告页各节看）。
 // null 一律「暂无」（None≠0 纪律：失败片/无交集/θ-空相关集/全零分级增益）。
-// 明细按 `runId:tt` 键懒加载并缓存（Map<key, 'pending' | MovieDetail | Error>）：
-// pending 挡住同键重复请求（在途窗口内收起再展开不重发）；键带 runId 命名
+// 明细按 `runId:tt` 键懒加载并缓存（Map<key, 'pending' | MovieDetail | Error>）：// pending 挡住同键重复请求（在途窗口内收起再展开不重发）；键带 runId 命名
 // 空间——换 run 后旧 run 的在途/缓存条目不可达，防跨 run 串写；失败片不发
 // 请求、展开只渲染 error 原文（后端对其三表全空）；明细请求失败在展开区透出
 // error.message。
@@ -88,18 +89,8 @@ function outcomeLabel(outcome: string): string {
   return OUTCOME_LABELS[outcome] ?? outcome
 }
 
-/** 布尔命中标记渲染（● 命中 / — 未命中，与双 hit/双 miss 列共用）。 */
+/** 布尔命中标记渲染（● 命中 / — 未命中，与双 hit/θ2 漏检列共用）。 */
 const mark = (hit: boolean): string => (hit ? '●' : '—')
-
-/** 漏斗全链计数浮窗文案（主表漏斗列 title；十键全量）。 */
-function funnelTitle(f: FunnelCounts): string {
-  return (
-    `召回 ${f.n_recall} · 提及 ${f.n_mentioned} · 产出 ${f.n_kept} · `
-    + `门控丢弃 ${f.n_gate} · 挂载失败 ${f.n_unmountable} · 上限截断 ${f.n_m_cap} · `
-    + `编造 ${f.n_fabricated} · 批次 ${f.n_batches}（重试 ${f.parse_retries}） · `
-    + `输出上限 ${f.max_tags}`
-  )
-}
 
 /** 指标数值 4 位小数截尾（显示优化 2026-12-02：长浮点不再全精度上屏；
  * 尾零保留原短形——0.9 不变 0.9000）。 */
@@ -488,11 +479,14 @@ function DetailGroups({ detail, runId }: { detail: MovieDetail; runId: string })
         />
       </div>
       <div data-testid="detail-misses">
-        <Typography.Title level={5}>漏检</Typography.Title>
+        <Typography.Title level={5}>漏检（θ2 门）</Typography.Title>
+        {/* 只显示 θ2 门命中的标签（显示优化 2026-12-02 第二批：GT ≥ θ2 的
+            相关未命中——与 R@K(θ2) 漏检语义对齐；N 门独有行不展示，
+            miss_n/miss_theta2 字段与判定保留） */}
         <Table<MissTag>
           rowKey="tag_id"
           columns={missColumns}
-          dataSource={detail.misses}
+          dataSource={detail.misses.filter((m) => m.miss_theta2)}
           pagination={false}
           size="small"
         />
@@ -701,7 +695,8 @@ export default function ClosedEvalMovieTable({
       { title: 'tt', dataIndex: 'tt' },
       { title: '标题', dataIndex: 'title' },
       { title: '状态', dataIndex: 'ok', render: (ok: boolean) => (ok ? '成功' : '失败') },
-      { title: 'Spearman', dataIndex: 'spearman', render: na, sorter: nullsLast('spearman') },
+      // Spearman/相关数/漏斗列不显示（显示优化 2026-12-02 第二批——字段
+      // 与整体漏斗块保留；Spearman 宏/每片在报告页看）
       {
         title: `P@${payload.k}(θ${effectiveTheta1})`,
         dataIndex: 'p_at_k',
@@ -735,20 +730,6 @@ export default function ClosedEvalMovieTable({
         sorter: byNumber('elapsed_ms'),
       },
       { title: '产出数', dataIndex: 'n_produced', sorter: byNumber('n_produced') },
-      { title: '相关数', dataIndex: 'n_relevant', sorter: byNumber('n_relevant') },
-      {
-        title: '漏斗',
-        key: 'funnel',
-        render: (_, r) =>
-          r.funnel === null ? (
-            NA
-          ) : (
-            <span title={funnelTitle(r.funnel)}>
-              {`召回 ${r.funnel.n_recall} → 提及 ${r.funnel.n_mentioned}`
-                + ` → 产出 ${r.funnel.n_kept}`}
-            </span>
-          ),
-      },
     ]
   }, [payload, effectiveTheta1, effectiveTheta2])
 

@@ -276,9 +276,11 @@ ci_low,ci_high,random_baseline`——grid/n_grid/ndcg 三节）。历史列表�
    ——θ2 门与 N 门一表双标记（`miss_theta2`/`miss_n`）；produced 双 hit
    门（`hit_theta1`=gt≥θ1、`hit_n`=∈名次窗）；`lost_at` 新增
    `kept_below_k` 档（产出但排序在 K 外：管线无罪、排序不力，不依赖 trace）。
-   **前端呈现（显示优化 2026-12-02）**：漏检表只显示 θ2 门列（miss_n 字段
-   与判定保留、N 漏检列隐藏）；单片摘要主表 nDCG 列隐藏（ndcg_at_k 字段
-   与判定保留——分级 nDCG 在报告页 nDCG 节看）。
+   **前端呈现（显示优化 2026-12-02）**：漏检表只显示 θ2 门命中行（GT ≥ θ2
+   ——与 R@K(θ2) 漏检语义对齐；miss_n/miss_theta2 字段与判定保留、N 门
+   独有行不展示）；单片摘要主表 nDCG/Spearman/相关数/漏斗列隐藏（字段
+   与整体漏斗块保留——分级 nDCG 在报告页 nDCG 节、Spearman 宏在报告页
+   Spearman 节看）。
 7. **历史回填迁移**：`python scripts/migrate_closed_reports.py <输出根>
    [--run RUN_ID] [--dry-run]`——raw 在场则按 raw 自举（tag 空间 = 各行
    gt 键并集，与当前标签库解耦）经同一路径重写三件套；幂等可重跑；内置
