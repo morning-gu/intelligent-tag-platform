@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import time
 from collections import Counter
 from datetime import datetime
@@ -18,6 +19,7 @@ DIRECTORIES = ("情感氛围", "共情主题", "情节事件")
 MOVIES = ("tt0454876", "tt1659337", "tt0947798")
 BATCHES = ((1, 1), (4, 1), (1, 3), (4, 3), (8, 3))
 DATASET = "genome-emotion-scores"
+EXPERIMENT_ROOT = Path("data/open-batching")
 TERMINAL = {"succeeded", "failed", "aborted", "cancelled", "interrupted"}
 
 
@@ -194,10 +196,10 @@ def save_comparison(root, payload, directory):
     (directory / "comparison.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def execute(url, batches, directory):
+def execute(url, batches, movies, report_dir):
     settings = get_settings()
     root = Path(settings.open_eval_output_root)
-    manifest = read_json(directory / "library.json")
+    manifest = read_json(EXPERIMENT_ROOT / "library.json")
     with httpx.Client(base_url=url, timeout=30, trust_env=False) as client:
         def request(method, path, **kwargs):
             response = client.request(method, path, **kwargs)
@@ -213,7 +215,7 @@ def execute(url, batches, directory):
 
         login()
         payload = {
-            "dataset": DATASET, "movies": {"mode": "custom", "ids": list(MOVIES)},
+            "dataset": DATASET, "movies": {"mode": "custom", "ids": list(movies)},
             "concurrency": 2, "policy": {"dir_ids": list(manifest["directories"].values())},
         }
         for j, k in batches:
@@ -251,7 +253,7 @@ def execute(url, batches, directory):
                 time.sleep(1)
             if not report_path.is_file():
                 raise SystemExit(f"任务已结束，未产生报告：{run_id}")
-            save_comparison(root, payload, directory)
+            save_comparison(root, payload, report_dir)
 
 
 def parse_batch(value):
@@ -264,18 +266,31 @@ def parse_batch(value):
     raise argparse.ArgumentTypeError("批大小用 JxK 表示，J 和 K 各为 1 到 16")
 
 
+def parse_movie(value):
+    if re.fullmatch(r"tt[0-9]+", value):
+        return value
+    raise argparse.ArgumentTypeError("影片 ID 应为 tt 后接数字")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, help="首次运行时从此标签工作簿初始化实验库")
     parser.add_argument("--url", default="http://127.0.0.1:8112")
     parser.add_argument("--batch", type=parse_batch, action="append")
+    parser.add_argument("--movie", type=parse_movie, action="append",
+                        help="指定影片 IMDb ID，可重复传入。显式选片的报告单独保存")
     args = parser.parse_args()
-    directory = Path("data/open-batching")
-    directory.mkdir(parents=True, exist_ok=True)
     if args.source:
-        seed(args.source, directory / "library.json")
-    else:
-        execute(args.url, args.batch or BATCHES, directory)
+        EXPERIMENT_ROOT.mkdir(parents=True, exist_ok=True)
+        seed(args.source, EXPERIMENT_ROOT / "library.json")
+        return
+
+    movies = sorted(set(args.movie or MOVIES))
+    report_dir = EXPERIMENT_ROOT
+    if args.movie:
+        report_dir /= "movies-" + "-".join(movies)
+    report_dir.mkdir(parents=True, exist_ok=True)
+    execute(args.url, args.batch or BATCHES, movies, report_dir)
 
 
 if __name__ == "__main__":
