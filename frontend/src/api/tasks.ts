@@ -5,6 +5,7 @@
 // closed|open）；列表按 created_at 降序、limit/offset 分页（后端默认
 // 100/0，前端一次拉默认页即可）；重试仅 failed 可用（422/404 经 client
 // 的 ApiError.message 透出后端 detail）。
+import type { CandidateProvenance } from './candidateProvenance'
 import { apiFetch, buildSearchParams } from './client'
 import type { ReviewEvidence, ReviewStatus, TagOrigin } from './review'
 
@@ -26,7 +27,7 @@ export interface GenerationTaskSummary {
  * 中心行操作的定位键）；tag_name 解析 = candidate_name（open 候选/审核
  * modify 落在行内的展示字段）优先，否则回退目录定义名；evidence 与审核
  * 列表证据同形，直接复用。 */
-export interface GenerationTaskResult {
+export interface GenerationTaskResult extends CandidateProvenance {
   id: number
   tag_name: string
   tag_id: string | null

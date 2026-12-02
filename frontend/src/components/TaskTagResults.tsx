@@ -1,3 +1,4 @@
+import CandidateSourceTags, { WebMemeEvidence } from './CandidateSourceTags'
 import { Button, Descriptions, Drawer, Table, Tag, Tooltip, Typography } from 'antd'
 import type { TableProps } from 'antd'
 import { useState } from 'react'
@@ -69,6 +70,11 @@ export default function TaskTagResults({ results, assetId }: {
         </Tag>
       ),
     },
+    ...(results.some((result) => result.candidate_sources?.length) ? [{
+      title: '来源', key: 'source', width: 115,
+      render: (_: unknown, { result }: ResultRow) => result.candidate_sources?.length
+        ? <CandidateSourceTags sources={result.candidate_sources} /> : '—',
+    }] : []),
     {
       title: '审核状态', key: 'status', width: 88,
       render: (_, { result }) => {
@@ -115,7 +121,12 @@ export default function TaskTagResults({ results, assetId }: {
             <Descriptions size="small" column={1} items={[
               { key: 'directory', label: '目录', children: selected.result.dir_path ??
                 selected.result.dir_name ?? '未归属' },
-              { key: 'origin', label: '来源', children: selected.result.origin === 'open' ? '开放' : '闭环' },
+              { key: 'origin', label: '来源', children: selected.result.candidate_sources?.length
+                ? <CandidateSourceTags sources={selected.result.candidate_sources} />
+                : selected.result.origin === 'open' ? '开放' : '闭环' },
+              ...(selected.result.web_memes?.length ? [{
+                key: 'web', label: '网页证据', children: <WebMemeEvidence memes={selected.result.web_memes} />,
+              }] : []),
             ]} />
             <section className="task-tag-drawer-section" aria-label="场景证据">
               <Text strong>{`场景证据（${evidence.length}）`}</Text>
