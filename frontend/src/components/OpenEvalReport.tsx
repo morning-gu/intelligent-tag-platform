@@ -127,6 +127,7 @@ interface LabelRow {
   sceneIds: string[]
   desc: string | null
   level: string | null
+  clusterSize?: number
   directory: string | null
   targetType: string | null
   judge_reference: JudgeReference | null
@@ -143,6 +144,7 @@ function movieLabelRows(movie: OpenMovieRow): LabelRow[] {
       sceneIds: hit.scene_ids ?? [],
       desc: hit.desc,
       level: hit.level,
+      clusterSize: hit.cluster_size,
       directory: hit.dir_name || hit.dir_id || null,
       targetType: hit.target_type ?? null,
       judge_reference: hit.judge_reference,
@@ -155,6 +157,7 @@ function movieLabelRows(movie: OpenMovieRow): LabelRow[] {
       sceneIds: word.scene_ids ?? [],
       desc: word.desc,
       level: word.level,
+      clusterSize: word.cluster_size,
       directory: word.dir_name || word.dir_id || null,
       targetType: word.target_type ?? null,
       judge_reference: word.judge_reference,
@@ -193,12 +196,21 @@ const labelColumns: TableProps<LabelRow>['columns'] = [
   {
     title: '生成阶段',
     dataIndex: 'level',
-    render: (level: string | null) => {
-      if (level === 'scene') return <Tag color="cyan">一阶段</Tag>
+    render: (level: string | null, row) => {
+      if (level === 'scene') {
+        return (
+          <Space direction="vertical" size={0}>
+            <Tag color="cyan">一阶段</Tag>
+            {row.clusterSize !== undefined && (
+              <Typography.Text type="secondary">簇内 {row.clusterSize} 个样本</Typography.Text>
+            )}
+          </Space>
+        )
+      }
       if (level === 'film') return <Tag>二阶段</Tag>
       return '—'
     },
-    width: 90,
+    width: 112,
   },
   { title: '挂载目录', dataIndex: 'directory', render: (directory) => directory ?? '—', width: 128 },
   {

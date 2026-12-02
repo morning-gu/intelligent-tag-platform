@@ -1244,10 +1244,20 @@ def test_open_report_falls_back_to_live(client):
         "run_id": "run-live-only", "status": "running", "done": 1,
         "total": 1, "dataset": {"id": "emotion"}}), encoding="utf-8")
     (d / "live.json").write_text(json.dumps({
-        "schema_version": 3, "status": "running", "summary": {"total_tags": 3}, "banner": []}), encoding="utf-8")
+        "schema_version": 3, "status": "running", "summary": {"total_tags": 1}, "banner": [],
+        "movies": [{"tt": "tt0067116", "hits": [], "new_words": [
+            {"name": "雨夜追踪", "level": "scene", "dir_id": "dir1", "target_type": "scene"},
+        ]}],
+    }), encoding="utf-8")
+    (d / "audit").mkdir()
+    (d / "audit" / "tt0067116.json").write_text(json.dumps({
+        "accepted": [{"tag": "雨夜追踪", "origin": "generated", "candidate_id": "s1"}],
+        "clustering": {"clusters": [{"representative": "s1", "members": ["s1", "s2"]}]},
+    }), encoding="utf-8")
     r = client.get(f"{_OPEN}/runs/run-live-only/report")
     assert r.status_code == 200
-    assert r.json()["summary"]["total_tags"] == 3
+    assert r.json()["summary"]["total_tags"] == 1
+    assert r.json()["movies"][0]["new_words"][0]["cluster_size"] == 2
 
 
 def test_old_open_report_is_gone(client):

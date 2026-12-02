@@ -60,6 +60,7 @@ function movie(over: Partial<OpenMovieRow> = {}): OpenMovieRow {
     }],
     new_words: [{
       name: '新词甲', desc: '通用释义', level: 'scene',
+      cluster_size: 3,
       dir_id: 'dir_story', target_type: 'content',
       judge_reference: null, review: review(false, 2),
     }],
@@ -177,9 +178,11 @@ describe('OpenEvalReport 报告视图', () => {
     expect(within(section).getByRole('columnheader', { name: '挂载层级' })).toBeInTheDocument()
     const hit = within(section).getByRole('row', { name: /悬疑/ })
     expect(within(hit).getByText('二阶段')).toBeInTheDocument()
+    expect(within(hit).queryByText(/簇内/)).not.toBeInTheDocument()
     expect(within(hit).getByText('情绪氛围')).toBeInTheDocument()
     const word = within(section).getByRole('row', { name: /新词甲/ })
     expect(within(word).getByText('一阶段')).toHaveClass('ant-tag-cyan')
+    expect(within(word).getByText('簇内 3 个样本')).toBeInTheDocument()
     expect(within(word).getByText('dir_story')).toBeInTheDocument()
     expect(within(word).getByText('全片级')).toBeInTheDocument()
     // 失败片置顶：第一个折叠头是失败片

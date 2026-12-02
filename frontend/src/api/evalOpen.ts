@@ -103,6 +103,7 @@ export interface OpenHitRow extends OpenLabelMount {
   tag_name: string
   desc: string | null
   level: string | null
+  cluster_size?: number
   scene_ids?: string[]
   judge_reference: JudgeReference | null
   review: TagReview | null
@@ -113,6 +114,7 @@ export interface OpenNewWordRow extends OpenLabelMount {
   name: string
   desc: string | null
   level: string
+  cluster_size?: number
   scene_ids?: string[]
   judge_reference: JudgeReference | null
   review: TagReview | null

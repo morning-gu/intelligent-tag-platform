@@ -56,7 +56,7 @@ from tagplatform.services.eval.dataset import movie_entries, scan_datasets
 from tagplatform.services.eval.movie_breakdown import breakdown_movie, summarize_movies
 from tagplatform.services.eval.open_report import (
     OPEN_REPORT_SCHEMA_VERSION,
-    fill_open_report_mounts,
+    fill_open_report_label_details,
     upgrade_open_report,
 )
 from tagplatform.services.eval.open_service import (
@@ -771,7 +771,7 @@ def delete_open_run(service, run_id: str) -> dict:
 
 
 def get_open_run_report(settings: Settings, run_id: str) -> dict:
-    """开放评测报告 JSON（report.json 原样透出，镜像 get_run_report）：
+    """读取开放评测报告 JSON，并从原运行审计补齐标签明细。
     无报告/截断 → 404（读侧容错，不把非原子写序窗口打成 500）。
 
     旧 schema 报告先尝试按原始材料惰性升级（upgrade_open_report，含
@@ -792,7 +792,7 @@ def get_open_run_report(settings: Settings, run_id: str) -> dict:
                     if upgraded is not None:
                         return upgraded
                     raise HTTPException(status_code=410, detail="旧版开放评测报告已停用")
-                fill_open_report_mounts(report.get("movies") or [], run_dir / "audit")
+                fill_open_report_label_details(report.get("movies") or [], run_dir / "audit")
                 return report
     raise HTTPException(status_code=404,
                         detail=f"该 run 无报告：{run_id!r}")
