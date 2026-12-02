@@ -161,6 +161,7 @@ export default function GenerationTasks() {
   // 弹窗上挡住下面的字段，这里每选一次就收起（再点输入框可继续加选）。
   const [assetOpen, setAssetOpen] = useState(false)
   const [createForm] = Form.useForm<CreateFormValues>()
+  const createMode = Form.useWatch('mode', createForm) ?? 'open'
 
   const loadTasks = useCallback(async () => {
     setLoading(true)
@@ -391,7 +392,9 @@ export default function GenerationTasks() {
               options={directoryChoices}
               placeholder="默认全库，选择目录时包含其子目录" />
           </Form.Item>
-          <Form.Item name="max_tags" label="最大标签数">
+          <Form.Item name="max_tags"
+            label={createMode === 'open' ? '一、二阶段标签上限' : '最大标签数'}
+            extra={createMode === 'open' ? '通过 Judge 且可挂载的网络标签另计。' : undefined}>
             <InputNumber min={1} placeholder="默认 30" style={{ width: '100%' }} />
           </Form.Item>
           <Form.Item name="min_confidence" label="最低置信度">

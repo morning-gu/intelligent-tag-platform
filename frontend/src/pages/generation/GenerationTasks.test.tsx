@@ -356,8 +356,11 @@ describe('GenerationTasks 生产任务页', () => {
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '资产多选' }))
     // 场景项 title 带归并后缀（· 场景，任务归并到所属影片）
     fireEvent.click(await screen.findByTitle(/^星际穿越-场景2（a-scene）/))
-    // 模式切为开放、最大标签数填 20（最低置信度留空走后端默认）
+    fireEvent.click(screen.getByRole('radio', { name: '闭环' }))
+    expect(await screen.findByText('最大标签数')).toBeInTheDocument()
+    // 开放任务的上限只管一、二阶段标签。
     fireEvent.click(screen.getByRole('radio', { name: '开放' }))
+    expect(await screen.findByText('通过 Judge 且可挂载的网络标签另计。')).toBeInTheDocument()
     fireEvent.change(screen.getByPlaceholderText('默认 30'), { target: { value: '20' } })
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '标签目录' }))
     fireEvent.click(await screen.findByTitle('情绪基调'))

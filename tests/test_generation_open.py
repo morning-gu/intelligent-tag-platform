@@ -434,12 +434,13 @@ def test_open_two_rounds_use_isolated_scenes_and_share_final_budget(
         ("scene", 3, 2), ("film", 1, 3)]
 
 
-def test_open_web_candidates_share_judge_evidence_cap_and_dedup(
+def test_open_web_candidates_share_judge_and_dedup_without_output_caps(
         session, content_fixture, mtg_settings, tmp_path, monkeypatch):
     content = _scene_content(content_fixture, "tt0000019", 3)
     scenes = [scene.scene_id for scene in content.content.scenes]
-    spec = _build_spec(session, content, "web", GenerationPolicy(max_tags=3, dir_ids=["dir_theme"]))
-    mtg_settings.mtg_web_memes_max_tags = 1
+    spec = _build_spec(session, content, "web", GenerationPolicy(
+        max_tags=1, max_tags_per_dir=1, dir_ids=["dir_theme"],
+    ))
 
     def web_candidate(index, term, level="highlight"):
         meme = movie_memes.Candidate(
@@ -452,12 +453,13 @@ def test_open_web_candidates_share_judge_evidence_cap_and_dedup(
 
     web_rows = [web_candidate(1, "全场、都懂"), web_candidate(2, "名场面热句"),
                 web_candidate(3, "无网络用例"), web_candidate(4, "无足够全片依据", "film"),
-                web_candidate(5, "网络配额淘汰")]
+                web_candidate(5, "观众流行简称"), web_candidate(6, "戏外复用热词")]
     future = Future()
-    future.set_result((web_rows, {"status": "completed", "submitted": 5, "bound": 5}))
+    future.set_result((web_rows, {"status": "completed", "submitted": 6, "bound": 6}))
     monkeypatch.setattr(mtg_pipeline, "start_web_search", lambda *args: WebSearch({}, future=future))
     generated = _FixedGenLLM(
-        lambda run_id: [{"tag": "全场都懂", "scope": "film", "scenes": scenes}]
+        lambda run_id: [{"tag": name, "scope": "film", "scenes": scenes}
+                        for name in ("全场都懂", "生成配额淘汰")]
         if "film-dir-" in run_id else [],
     )
     judge = _JudgeClient(
@@ -472,19 +474,22 @@ def test_open_web_candidates_share_judge_evidence_cap_and_dedup(
         labels = json.loads(material.rsplit("## 待评估标签\n", 1)[1])
         scores = json.loads(result.content)
         for label, score in zip(labels, scores, strict=True):
-            if label["name"] == "全场都懂":
+            if label["name"] in ("全场都懂", "生成配额淘汰"):
                 score["evidence_scene_ids"] = scenes[:2]
         result.content = json.dumps(scores)
         return result
 
     judge.complete = judge_with_two_film_scenes
     out = OpenTagProducer().produce(spec, session, generated, MOCK_EMBEDDER, judge_client=judge)
-    assert [(t.tag_name, t.candidate_sources) for t in out] == [
-        ("全场都懂", ["film", "web"]), ("名场面热句", ["web"]),
-    ]
-    assert out[0].web_memes[0]["term"] == "全场、都懂"
-    assert out[1].level == "highlight"
-    assert [item.scene_id for item in out[1].evidence] == scenes[:1]
+    assert {t.tag_name: t.candidate_sources for t in out} == {
+        "全场都懂": ["film", "web"], "名场面热句": ["web"],
+        "观众流行简称": ["web"], "戏外复用热词": ["web"],
+    }
+    assert {t.dir_id for t in out} == {"dir_theme"}
+    by_name = {t.tag_name: t for t in out}
+    assert by_name["全场都懂"].web_memes[0]["term"] == "全场、都懂"
+    assert by_name["名场面热句"].level == "highlight"
+    assert [item.scene_id for item in by_name["名场面热句"].evidence] == scenes[:1]
     report = json.loads((tmp_path / "audit" / "t-web.json").read_text(encoding="utf-8"))
     assert report["accepted"][0]["merged_candidate_ids"] == ["web-1"]
     assert {row["tag"]: row["why"] for row in report["dropped"]} == {
@@ -492,7 +497,7 @@ def test_open_web_candidates_share_judge_evidence_cap_and_dedup(
         "无网络用例": "网页摘录不足以支撑实际用法",
         "无足够全片依据": "全片级但只有单场支撑",
     }
-    assert [row["tag"] for row in report["library"]["truncated"]] == ["网络配额淘汰"]
+    assert [row["tag"] for row in report["library"]["truncated"]] == ["生成配额淘汰"]
 
 
 @pytest.mark.parametrize("qianfan_key", ["qianfan-test-key", ""])
@@ -501,7 +506,7 @@ def test_open_web_search_defaults_to_qianfan_without_provider_fallback(
     monkeypatch.delenv("TAGPLT_MTG_WEB_MEMES_PROVIDER", raising=False)
     settings = Settings(
         _env_file=None, use_mock_llm=False, mtg_judge_enabled=True,
-        mtg_web_memes_enabled=True, mtg_web_memes_max_tags=2,
+        mtg_web_memes_enabled=True,
         baidu_search_api_key=qianfan_key, bocha_search_api_key="bocha-test-key",
     )
     scheduled = []

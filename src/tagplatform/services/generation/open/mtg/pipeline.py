@@ -80,7 +80,7 @@ logger = logging.getLogger(__name__)
 # v13 = Judge 与开放评测对齐统一三维评分标准：目录匹配融合进 semantics，
 #       标签价值改为内容呈现/内容搜索/内容推荐三方向打分并按标签种类加权聚合。
 # v14 = 明确场景证据归属和各维评分边界。
-MTG_VERSION = "mtg-v22-web-source-context"
+MTG_VERSION = "mtg-v23-uncapped-web"
 
 # 单条证据保留的场景数（审核卡展示用，多了没意义）
 _MAX_EVIDENCE = 3
@@ -200,11 +200,10 @@ def _load_library_context(settings: Settings, spec: GenerationSpec, embedder,
 
 @dataclass
 class _GenerationLimits:
-    """任务、阶段和单次请求的配额。"""
+    """一、二阶段的任务、阶段和单次请求配额。"""
     total_limit: int
     scene_limit: int
     film_limit: int
-    web_limit: int
     scene_request_limit: int
     film_request_limit: int
 
@@ -218,7 +217,7 @@ def _plan_generation_limits(spec: GenerationSpec, contents) -> _GenerationLimits
     film_limit = FILM_REQUEST_LIMIT if len(scenes) >= 2 else 0
     total_limit = min(spec.policy.max_tags, scene_limit + film_limit)
     return _GenerationLimits(total_limit=total_limit, scene_limit=scene_limit,
-                             film_limit=film_limit, web_limit=0, scene_request_limit=SCENE_REQUEST_LIMIT,
+                             film_limit=film_limit, scene_request_limit=SCENE_REQUEST_LIMIT,
                              film_request_limit=film_limit)
 
 
@@ -414,13 +413,15 @@ def _assign_tag_dirs(spec: GenerationSpec, contents, library: list,
     truncated = []
     occupied: dict[tuple, tuple[ProducedTag, dict]] = {}
     names_at_mount: dict[tuple, tuple[ProducedTag, dict]] = {}
-    stage_caps = {"scene": stage_limits.scene_limit, "film": stage_limits.film_limit,
-                  "web": stage_limits.web_limit}
+    stage_caps = {"scene": stage_limits.scene_limit, "film": stage_limits.film_limit}
     per_stage_count = dict.fromkeys(stage_caps, 0)
     has_web = any(candidate.source == "web" for candidate, _, _ in accepted)
 
     def at_capacity(candidate: MergedCandidate) -> bool:
-        return len(tags) >= stage_limits.total_limit or per_stage_count[candidate.source] >= stage_caps[candidate.source]
+        return candidate.source in stage_caps and (
+            sum(per_stage_count.values()) >= stage_limits.total_limit
+            or per_stage_count[candidate.source] >= stage_caps[candidate.source]
+        )
 
     def add_output(candidate: MergedCandidate, tag: ProducedTag, row: dict,
                    verdict: dict | None) -> bool:
@@ -463,7 +464,7 @@ def _assign_tag_dirs(spec: GenerationSpec, contents, library: list,
         if at_capacity(candidate):
             truncated.append((candidate, verdict, tag.evidence))
             return False
-        if (tag.origin == "generated" and spec.policy.max_tags_per_dir
+        if (candidate.source != "web" and tag.origin == "generated" and spec.policy.max_tags_per_dir
                 and per_dir_count.get(tag.dir_id, 0) >= spec.policy.max_tags_per_dir):
             dropped.append({"tag": candidate.tag, **metadata,
                             "why": f"目录「{row['dir_name']}」已达产出上限"})
@@ -474,7 +475,8 @@ def _assign_tag_dirs(spec: GenerationSpec, contents, library: list,
         if has_web:
             for name in names:
                 names_at_mount.setdefault((*mount, name), (tag, result))
-        per_stage_count[candidate.source] += 1
+        if candidate.source in stage_caps:
+            per_stage_count[candidate.source] += 1
         tags.append(tag)
         tag_rows.append(result)
         return True
@@ -572,7 +574,7 @@ def _assign_tag_dirs(spec: GenerationSpec, contents, library: list,
             "confidence": confidence,
             "evidence": [e.scene_id for e in evidence],
         }, verdict)
-        if added:
+        if added and candidate.source != "web":
             per_dir_count[dir_id] = per_dir_count.get(dir_id, 0) + 1
     return tags, tag_rows, replacements, truncated
 
@@ -657,7 +659,7 @@ def _build_report(settings: Settings, spec: GenerationSpec, llm, contents,
             "cluster_target": clustering["target"],
             "min_content_cluster_size": _MIN_CONTENT_CLUSTER_SIZE,
             "max_film_tags": limits.film_limit,
-            "max_web_tags": limits.web_limit,
+            "web_exempt_from_output_caps": True,
             "judge_score_floors": {**OPEN_SCORE_FLOORS, "any_value_direction": VALUE_DIRECTION_FLOOR},
             "value_weights": {kind: [round(w, 4) for w in triple]
                               for kind, triple in settings.tag_value_weights.items()},
@@ -778,10 +780,7 @@ def run_open_generation(spec: GenerationSpec, session: Session, llm, embedder,
         if web.future is not None:
             web.future.cancel()
         raise
-    web_candidates = web.collect()
-    if web_candidates:
-        limits.web_limit = settings.mtg_web_memes_max_tags
-        merged.extend(web_candidates)
+    merged.extend(web.collect())
     directory_targets = {candidate.candidate_id: [candidate.dir_raw] for candidate in merged}
 
     # ---- 3. judge ----
@@ -824,10 +823,7 @@ def run_open_generation(spec: GenerationSpec, session: Session, llm, embedder,
             }
     rank = partial(_rank_by_value_and_similarity, alignment)
     stage_priority = {"film": 0, "scene": 1, "web": 2}
-    if any(row[0].source == "web" for row in accepted):
-        accepted.sort(key=lambda row: (*rank(row), stage_priority[row[0].source]))
-    else:
-        accepted.sort(key=lambda row: (stage_priority[row[0].source], *rank(row)))
+    accepted.sort(key=lambda row: (stage_priority[row[0].source], *rank(row)))
     plans = {candidate.tag: _plan(alignment, settings, candidate)
              for candidate, _, _ in accepted}
     tags, tag_rows, replacements, truncated = _assign_tag_dirs(

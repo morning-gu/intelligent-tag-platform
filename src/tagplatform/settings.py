@@ -141,7 +141,6 @@ class Settings(BaseSettings):
     mtg_web_memes_model: str = "deepseek-v4.1-flash"
     mtg_web_memes_search_budget: int = Field(default=6, ge=1, le=20)
     mtg_web_memes_timeout: float = Field(default=180.0, gt=0)
-    mtg_web_memes_max_tags: int = Field(default=2, ge=0)
     # 标签价值三方向权重（逗号分隔，顺序固定：内容呈现, 内容搜索, 内容推荐；
     # 运行时自动归一化，按标签种类 content/scene/character 分别取值，
     # Judge 过滤与开放评测评审共用同一组配置）
