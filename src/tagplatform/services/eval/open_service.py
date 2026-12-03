@@ -391,7 +391,8 @@ class OpenEvalService:
             "library": {"version": library.version,
                         "n_dirs": len(library.dirs()),
                         "n_tags": len(library.tags())},
-            "policy": asdict(context.policy),
+            "policy": {key: value for key, value in asdict(context.policy).items()
+                       if key != "generation_batch"},
             "prompt": {"mode": "open",
                        "version": context.producer.prompt_version},
             "review": {**review_calibre(self.settings, self._llm, self._review_client),

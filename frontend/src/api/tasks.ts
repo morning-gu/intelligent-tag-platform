@@ -7,6 +7,7 @@
 // 的 ApiError.message 透出后端 detail）。
 import type { CandidateProvenance } from './candidateProvenance'
 import { apiFetch, buildSearchParams } from './client'
+import type { OpenGenerationBatch } from './openGenerationBatch'
 import type { ReviewEvidence, ReviewStatus, TagOrigin } from './review'
 
 /** 任务列表行（与后端 GenerationTaskOut 一致；v2 任务外键直连
@@ -65,6 +66,7 @@ export interface GenerationTaskCreatePayload {
   asset_ids: string[]
   mode: string
   policy?: GenerationPolicyPayload
+  generation_batch?: OpenGenerationBatch
 }
 
 /** 创建响应单条：任务标识 + 资产 + 提交后状态（同步模式即终态）。 */

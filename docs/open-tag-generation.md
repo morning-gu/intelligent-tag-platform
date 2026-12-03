@@ -42,7 +42,7 @@ flowchart TD
 
 `j` 是单次候选请求最多处理的场景数，`k` 是最多处理的目录数。逐场候选请求数为 `ceil(场景数 / j) × ceil(开放目录数 / k)`，至少有两个场景时再加 `ceil(全片目录数 / k)` 次全片请求。每部影片单独切批，最后一批可以不足 `j` 个场景或 `k` 个目录。
 
-服务默认值为 `1×1`。开放评测可随起跑请求传入 `"generation_batch": {"scenes": 4, "directories": 3}`，参数只作用于本次评测。生产实例可分别通过 `TAGPLT_MTG_SCENE_BATCH_SIZE` 和 `TAGPLT_MTG_DIRECTORY_BATCH_SIZE` 配置默认值。`concurrency` 单独控制同一任务同时处理的影片数，实验脚本使用 2。 [开放评测入口](../src/tagplatform/api/routers/eval.py) · [合批实验脚本](../scripts/eval_open_batching.py)
+服务默认值为 `1×1`，可通过 `TAGPLT_MTG_SCENE_BATCH_SIZE` 和 `TAGPLT_MTG_DIRECTORY_BATCH_SIZE` 设置。创建开放生成任务和起跑开放评测时，页面会显示服务默认值，两个字段均接受 1 到 16 的整数。留空的项使用服务默认值。两种入口都支持请求字段 `"generation_batch": {"scenes": 4, "directories": 3}`。生成任务保存创建时的批大小，重试沿用同一组值。开放评测按次记录。评测的 `concurrency` 单独控制同时运行的影片数，实验脚本使用 2。 [生成任务入口](../src/tagplatform/api/routers/generation.py) · [开放评测入口](../src/tagplatform/api/routers/eval.py) · [合批实验脚本](../scripts/eval_open_batching.py)
 
 两轮各三部影片的同片对照中，`1×1` 和 `4×3` 的候选调用分别为 303 次和 33 次，合并复评结果分别是 79/85 和 77/83。样本使用三个目录及场景文本、台词。单独扩样的 `4×3` 有 11/12 部成功，复评合格 123/129 条。这些结果可用于估算调用量和选择后续实验配置，质量差值仍需要更多同片配对样本。
 

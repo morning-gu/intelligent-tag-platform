@@ -17,14 +17,11 @@ Depends 注入（session/executor）→ 调编排 → 返回。业务规则、�
 （404/422）随逻辑在编排层原样保留。
 """
 
-import json
-from dataclasses import asdict
-
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from tagplatform.api import get_executor, get_session
+from tagplatform.api import get_executor, get_session, get_settings_dep
 from tagplatform.orchestration import generation as generation_orch
 from tagplatform.orchestration import tasks as tasks_orch
 from tagplatform.orchestration._shared import AssetTagOut
@@ -34,7 +31,9 @@ from tagplatform.orchestration.tasks import (
     GenerationTaskOut,
     GenerationTaskRetryResponse,
 )
+from tagplatform.schemas.generation import OpenGenerationBatch
 from tagplatform.services.generation.base import GenerationPolicy
+from tagplatform.settings import Settings
 from tagplatform.tasks import TaskExecutor
 
 router = APIRouter(prefix="/api/v1")
@@ -48,20 +47,27 @@ class GenerationTaskCreateRequest(BaseModel):
     asset_ids: list[str] = Field(min_length=1)
     mode: str
     policy: GenerationPolicy | None = None
+    generation_batch: OpenGenerationBatch | None = None
 
 
 # ---------- 路由 ----------
+
+@router.get("/generation/open-batch-defaults", response_model=OpenGenerationBatch)
+def get_open_batch_defaults(settings: Settings = Depends(get_settings_dep)) -> OpenGenerationBatch:
+    return OpenGenerationBatch.from_settings(settings)
+
 
 @router.post("/generation/tasks", response_model=GenerationTaskCreateResponse)
 def create_generation_tasks(
     body: GenerationTaskCreateRequest,
     session: Session = Depends(get_session),
     executor: TaskExecutor = Depends(get_executor),
+    settings: Settings = Depends(get_settings_dep),
 ) -> GenerationTaskCreateResponse:
     """批量创建生成任务并提交执行（校验/归并/建任务/提交在编排层）。"""
-    policy_json = json.dumps(asdict(body.policy)) if body.policy is not None else None
     return tasks_orch.create_generation_tasks(
-        session, executor, body.asset_ids, body.mode, policy_json)
+        session, executor, body.asset_ids, body.mode, body.policy,
+        settings=settings, generation_batch=body.generation_batch)
 
 
 @router.get("/generation/tasks", response_model=list[GenerationTaskOut])

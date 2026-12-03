@@ -17,6 +17,7 @@ import type {
   MovieSelection,
   RunStatus,
 } from './eval'
+import type { OpenGenerationBatch } from './openGenerationBatch'
 import type { GenerationPolicyPayload } from './tasks'
 
 // 共享形状（与闭环后端契约逐一相同）经本模块转出口，页面侧一处 import：
@@ -28,6 +29,7 @@ export interface StartOpenRunRequest {
   movies: MovieSelection
   concurrency?: number
   policy?: Pick<GenerationPolicyPayload, 'dir_ids' | 'max_tags' | 'min_confidence'>
+  generation_batch?: OpenGenerationBatch
 }
 
 /** 历史摘要行（与后端 OpenRunSummaryOut 一致）：基础行字段与闭环同形

@@ -653,6 +653,8 @@ def _build_report(settings: Settings, spec: GenerationSpec, llm, contents,
             "max_scene_tags": scene_limit,
             "max_candidates_per_scene": scene_request_limit,
             "max_film_candidates": film_request_limit,
+            "generation_batch": {"scenes": settings.mtg_scene_batch_size,
+                                 "directories": settings.mtg_directory_batch_size},
             "modalities": sorted(modalities),
             "frames_per_scene": settings.mtg_frames_per_scene,
             "max_frames": settings.mtg_max_frames,
@@ -736,6 +738,12 @@ def run_open_generation(spec: GenerationSpec, session: Session, llm, embedder,
     None 时回落进程级 `get_settings()`，生产执行器不传参，行为不变。
     """
     settings = settings or get_settings()
+    batch = spec.policy.generation_batch
+    if batch is not None:
+        settings = settings.model_copy(update={
+            "mtg_scene_batch_size": batch.scenes,
+            "mtg_directory_batch_size": batch.directories,
+        })
     started = time.monotonic()
     contents = spec.content
 

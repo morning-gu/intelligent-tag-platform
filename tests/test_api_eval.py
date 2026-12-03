@@ -1309,6 +1309,21 @@ def test_open_run_end_to_end(client):
             "three_high"} <= set(mine)
 
 
+def test_open_eval_records_explicit_batch_override(client):
+    _seed_open_dataset_and_library(client)
+    batch = {"scenes": 4, "directories": 3}
+    start = _open_start_run(client, generation_batch=batch)
+    assert start.status_code == 200, start.text
+    run_id = start.json()["run_id"]
+    assert run_id.endswith("-j4-k3")
+    assert _await_terminal(client, run_id, base=_OPEN)["status"] == "succeeded"
+    meta = _await_file(client, run_id, "meta.json", base=_OPEN).json()
+    assert meta["generation_batch"] == batch
+    assert _open_start_run(client, generation_batch={
+        "scenes": 4, "directories": 17,
+    }).status_code == 422
+
+
 def test_open_report_falls_back_to_live(client):
     """运行中无 report.json → 报告端点回落 live.json（实时部分报告）。"""
     _seed_dataset_and_library(client)
