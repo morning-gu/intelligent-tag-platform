@@ -15,7 +15,9 @@
 接入层 router 只做 入参解析 → 调编排 → 返回。
 """
 
+import json
 import uuid
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 
 from fastapi import HTTPException
@@ -29,8 +31,10 @@ from tagplatform.orchestration._shared import (
     _tag_info,
 )
 from tagplatform.capabilities.storage.models import MediaAsset, PreAssetTag, TagGenerationTask
-from tagplatform.services.generation import list_producers
+from tagplatform.schemas.generation import OpenGenerationBatch
+from tagplatform.services.generation import GenerationPolicy, list_producers
 from tagplatform.services.tags.library import try_load_library
+from tagplatform.settings import Settings
 from tagplatform.tasks import TaskExecutor
 
 
@@ -125,7 +129,10 @@ def create_generation_tasks(
     executor: TaskExecutor,
     asset_ids: list[str],
     mode: str,
-    policy_json: str | None,
+    policy: GenerationPolicy | None,
+    *,
+    settings: Settings,
+    generation_batch: OpenGenerationBatch | None = None,
 ) -> GenerationTaskCreateResponse:
     """批量创建生成任务并提交执行。
 
@@ -148,6 +155,15 @@ def create_generation_tasks(
             status_code=422,
             detail=f"未知 mode: {mode}（可用: {', '.join(list_producers())}）")
 
+    if generation_batch is None and policy is not None:
+        generation_batch = policy.generation_batch
+    if mode == "open":
+        batch = generation_batch or OpenGenerationBatch.from_settings(settings)
+        policy = replace(policy or GenerationPolicy(), generation_batch=batch)
+    elif generation_batch is not None:
+        raise HTTPException(status_code=422, detail="合批配置仅适用于开放生成")
+    policy_json = json.dumps(asdict(policy)) if policy is not None else None
+
     assets: list[MediaAsset] = []
     seen: set[str] = set()
     for asset_id in asset_ids:
@@ -159,8 +175,7 @@ def create_generation_tasks(
 
     now = datetime.now(timezone.utc)
     batch_id = f"batch_{uuid.uuid4().hex}"
-    # 策略序列化持久化（执行器按 JSON 解析 GenerationPolicy）；未传则
-    # policy_json 置空，执行器回退默认策略（缺省值与请求模型一致）
+    # 开放任务保存本次生效的合批大小，排队和重试使用同一组值。
     created: list[TagGenerationTask] = []
     for asset in assets:
         task = TagGenerationTask(

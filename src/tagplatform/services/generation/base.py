@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Protocol
 from sqlalchemy.orm import Session
 
 from tagplatform.schemas import ContentJSON
+from tagplatform.schemas.generation import OpenGenerationBatch
 
 if TYPE_CHECKING:
     from tagplatform.services.generation.open.mtg.prompt_samples import PromptSampleBatch
@@ -41,6 +42,7 @@ class GenerationPolicy:
       open 为一、二阶段生成标签合并后的上限，网络候选另计；
     - `max_tags_per_dir`：单目录产出上限（0 = 不限），防止一个目录刷满队列
       （仅 open 的一、二阶段使用）。
+    - 合批参数可随开放任务保存，旧任务留空时使用服务配置。
     """
 
     max_tags: int = 30
@@ -48,6 +50,7 @@ class GenerationPolicy:
     dir_ids: list[str] = field(default_factory=list)
     allow_new_tags: bool = True
     max_tags_per_dir: int = 0
+    generation_batch: OpenGenerationBatch | None = None
 
 
 @dataclass
