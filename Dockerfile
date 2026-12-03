@@ -16,15 +16,20 @@ RUN npm run build          # tsc -b && vite build → /build/dist
 
 FROM python:3.12-slim AS runtime
 WORKDIR /app
-# 依赖层只依赖 pyproject.toml：日常代码变更命中层缓存，不重装依赖。
-# 依赖清单由 tomllib 现解析，避免 pyproject 与 Dockerfile 双份清单漂移
+# torch 层独立成层、不 COPY pyproject：缓存键=RUN 命令本身，pyproject 日常改动
+# （哪怕只动 dev 依赖/package-data，运行时 deps 未变）不再击穿 170MB 大轮子层。
+# 2026-12-04 部署"超时"根因即此：依赖层以 COPY pyproject.toml 为键整层失效，
+# download.pytorch.org 实测 ~0.19MB/s，torch-2.15.0+cpu aarch64 轮子 170.7MB
+# 需 ~15 分钟且 RUN 内 pip 无进度条，观感即卡死。
+# 仍走官方 CPU 索引：aarch64 的 PyPI 默认轮子 461MB（tuna 虽可达但体积 2.7 倍），
+# 保镜像精瘦；CPU torch 预装后 sentence-transformers 等依赖解析到已满足的版本，
+# 不拉 nvidia-*；需 GPU 推理时改用默认索引。pyproject 的 torch 约束变化时同步 bump 此 pin。
+RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch==2.15.0
+# 其余依赖层以 pyproject.toml 为缓存键：日常依赖改动只重装小包。
+# 清单由 tomllib 现解析，避免 pyproject 与 Dockerfile 双份清单漂移
 # （仅 project.dependencies，dev 依赖不进运行时镜像）。
 COPY pyproject.toml ./
-# torch 先从官方 CPU 索引单独装：无 NVIDIA GPU 的部署环境里，默认 pypi 轮子捆绑的
-# ~8G CUDA 依赖是纯死重（镜像体积主因）。CPU torch 装好后，sentence-transformers
-# 等依赖解析到已满足的版本，不再拉 nvidia-* 轮子；需 GPU 推理时改用默认索引。
-RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch \
- && python -c "import tomllib; print('\n'.join(tomllib.load(open('pyproject.toml','rb'))['project']['dependencies']))" > /tmp/deps.txt \
+RUN python -c "import tomllib; print('\n'.join(tomllib.load(open('pyproject.toml','rb'))['project']['dependencies']))" > /tmp/deps.txt \
  && pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple -r /tmp/deps.txt
 
 # 运行时环境：HF 缓存由 docker run 挂到 /hf-cache；.env 挂到 /app/.env
