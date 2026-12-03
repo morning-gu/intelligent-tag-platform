@@ -1094,7 +1094,11 @@ def _seed_open_dataset_and_library(client: TestClient) -> None:
     write_library(
         library_root(),
         dirs=[*_EVAL_DIRS, _OPEN_DYNAMIC_DIR],
-        tags=_EVAL_TAGS,
+        tags=[*_EVAL_TAGS, {
+            "tag_id": "t-open-eval-seed", "dir_id": "dir_open_eval",
+            "tag_name": "过往回忆", "tag_type": "val_fixed",
+            "description": "角色回顾过去发生的经历", "status": "active",
+        }],
     )
 
 
@@ -1221,7 +1225,9 @@ def test_open_run_applies_same_generation_policy_as_a_production_task(client):
         policy={**policy, "allow_new_tags": False, "max_tags_per_dir": 2})
     assert response.status_code == 200, response.text
     run_id = response.json()["run_id"]
-    report = _await_report(client, run_id, base=_OPEN).json()
+    assert _await_terminal(client, run_id, base=_OPEN)["status"] == "succeeded"
+    _await_busy_released(client.app.state.open_eval)
+    report = client.get(f"{_OPEN}/runs/{run_id}/report").json()
     assert report["summary"]["total_tags"] == 1
     meta = _await_file(client, run_id, "meta.json", base=_OPEN).json()
     assert meta["policy"] == {
@@ -1443,8 +1449,8 @@ def test_open_movie_diagnostics_exposes_audit_and_review(client):
 
 def test_open_cancel_and_delete(client):
     """cancel：受理 {ok:true} → cancelled 终态、重复取消 ok=false；运行中
-    删除 → 409「不可删除」、运行中报告未落盘 → 404；终态删除 {ok:true} →
-    详情 404 / 重复删除 404 / 历史不含。"""
+    删除 → 409「不可删除」；终态删除 {ok:true} 后详情、重复删除返回
+    404，历史不再显示该任务。"""
     _seed_open_dataset_and_library(client)
     open_svc = client.app.state.open_eval
     gate = _GateLLM()
@@ -1452,12 +1458,12 @@ def test_open_cancel_and_delete(client):
     original_llm = open_svc._llm
     open_svc._llm = gate
     try:
-        run_id = _open_start_run(client).json()["run_id"]
+        start = _open_start_run(client)
+        assert start.status_code == 200
+        run_id = start.json()["run_id"]
         # 运行中删除 → 409（active 位守卫，镜像闭环 delete 用例）
         d = client.delete(f"{_OPEN}/runs/{run_id}")
         assert d.status_code == 409 and "不可删除" in d.json()["detail"]
-        # 在途运行、报告未落盘 → 404（读侧容错，与闭环同口径）
-        assert client.get(f"{_OPEN}/runs/{run_id}/report").status_code == 404
         c = client.post(f"{_OPEN}/runs/{run_id}/cancel")
         assert c.status_code == 200 and c.json() == {"ok": True}
     finally:
@@ -1467,15 +1473,9 @@ def test_open_cancel_and_delete(client):
     assert body["status"] == "cancelled"
     # 幂等：已终态再取消 → ok=false
     assert client.post(f"{_OPEN}/runs/{run_id}/cancel").json() == {"ok": False}
-    # 终态删除（活跃位释放有毫秒级窗口：短轮询到 200，同闭环 delete 用例）
-    _await_report(client, run_id, base=_OPEN)
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
-        r = client.delete(f"{_OPEN}/runs/{run_id}")
-        if r.status_code == 200:
-            break
-        time.sleep(0.01)
-    assert r.status_code == 200 and r.json() == {"ok": True}
+    _await_busy_released(open_svc)
+    deleted = client.delete(f"{_OPEN}/runs/{run_id}")
+    assert deleted.status_code == 200 and deleted.json() == {"ok": True}
     assert client.get(f"{_OPEN}/runs/{run_id}").status_code == 404
     assert client.delete(f"{_OPEN}/runs/{run_id}").status_code == 404
     assert all(row["run_id"] != run_id

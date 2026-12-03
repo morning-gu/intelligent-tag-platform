@@ -94,14 +94,11 @@ def test_directory_requests_and_film_context_before_clustering(
          "dir_name": "全片扩展目录", "dir_type": "dir_dynamic",
          "applicable_scope": "content", "description": "全片扩展目录的定义"},
         {"dir_id": "dir_asset_only", "level": 1, "dir_name": "资产目录", "dir_type": "dir_asset"},
-        {"dir_id": "dir_empty", "level": 1, "dir_name": "空动态目录", "dir_type": "dir_dynamic"},
-        {"dir_id": "dir_placeholder", "level": 1, "dir_name": "仅占位目录", "dir_type": "dir_dynamic"},
     ])
     add_tags([
         {"tag_id": "tag_parent", "dir_id": "dir_parent", "tag_name": "异国风情"},
         {"tag_id": "tag_combined", "dir_id": "dir_combined", "tag_name": "时空交错"},
         {"tag_id": "tag_asset", "dir_id": "dir_asset_only", "tag_name": "甲方公司"},
-        {"tag_id": "tag_placeholder", "dir_id": "dir_placeholder", "tag_name": "填写"},
     ])
     content = _scenes(content_fixture, 3)
     ids = [scene.scene_id for scene in content.content.scenes]

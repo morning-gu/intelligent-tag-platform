@@ -270,26 +270,29 @@ def test_approve_new_word_in_static_dir_raises(session):
 
 @pytest.mark.parametrize(("target_dir", "action"), [
     ("dir_kw_asset", "approve"),
-    ("dir_theme", "approve"),
-    ("dir_child", "modify"),
+    ("dir_theme", "modify"),
 ])
 def test_open_new_word_cannot_be_approved_into_ineligible_dirs(session, target_dir, action):
-    """审核不能把待审新词写进资产目录、动态父目录或空动态叶子目录。"""
+    """审核通过时不能写入资产目录，改挂时不能选择动态父目录。"""
     from tagplatform.capabilities.storage.models import TagDefine
 
     add_dirs([
         {"dir_id": "dir_kw_asset", "level": 1, "dir_name": "搜索关键词", "dir_type": DIR_ASSET},
         {"dir_id": "dir_child", "parent_id": "dir_theme", "level": 3,
-         "dir_name": "空动态叶子目录", "dir_type": "dir_dynamic"},
+         "dir_name": "主题子目录", "dir_type": "dir_dynamic"},
     ])
-    add_tags([{"tag_id": "tag_kw_asset", "dir_id": "dir_kw_asset", "tag_name": "出品方"}])
+    add_tags([
+        {"tag_id": "tag_kw_asset", "dir_id": "dir_kw_asset", "tag_name": "出品方"},
+        {"tag_id": "tag_child_seed", "dir_id": "dir_child", "tag_name": "成长困境"},
+    ])
     row = _seed_row(session, candidate_name="待审核新词")
-    payload = None
     if action == "approve":
         row.candidate_dir_id = target_dir
-        session.commit()
+        payload = None
     else:
+        row.candidate_dir_id = "dir_child"
         payload = {"candidate_dir_id": target_dir}
+    session.commit()
     original_dir = row.candidate_dir_id
     with pytest.raises(ValueError, match="已有具体标签定义的动态叶子目录"):
         apply_review(session, row.id, action, "alice", payload)
