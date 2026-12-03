@@ -43,6 +43,11 @@ import {
   type GenerationTaskSummary,
 } from '../../api/tasks'
 import { formatTime } from '../../api/time'
+import OpenGenerationBatchFields, {
+  openGenerationBatchOverride,
+  useOpenGenerationBatchDefaults,
+  type OpenGenerationBatchDraft,
+} from '../../components/OpenGenerationBatchFields'
 import TaskTagResults from '../../components/TaskTagResults'
 import { ORIGIN_COLORS, ORIGIN_LABELS } from '../../shared/labels'
 
@@ -62,13 +67,14 @@ const TASK_STATUS_COLORS: Record<string, string> = {
   failed: 'red',
 }
 
-/** 创建弹窗表单值：资产非空多选 + mode（默认开放）+ 可选策略两项。 */
+/** 创建弹窗表单值：资产非空多选、生成模式和可选策略。 */
 interface CreateFormValues {
   asset_ids: string[]
   mode: string
   dir_ids?: string[]
   max_tags?: number
   min_confidence?: number
+  generation_batch?: OpenGenerationBatchDraft
 }
 
 /** 资产下拉单项文案：场景行标注归并语义（影片/剧集保持原格式）。 */
@@ -162,6 +168,7 @@ export default function GenerationTasks() {
   const [assetOpen, setAssetOpen] = useState(false)
   const [createForm] = Form.useForm<CreateFormValues>()
   const createMode = Form.useWatch('mode', createForm) ?? 'open'
+  const batchConfig = useOpenGenerationBatchDefaults(createOpen && createMode === 'open')
 
   const loadTasks = useCallback(async () => {
     setLoading(true)
@@ -235,12 +242,16 @@ export default function GenerationTasks() {
     if (values.max_tags !== undefined) policy.max_tags = values.max_tags
     if (values.min_confidence !== undefined) policy.min_confidence = values.min_confidence
     if (values.dir_ids?.length) policy.dir_ids = values.dir_ids
+    const batch = values.mode === 'open'
+      ? openGenerationBatchOverride(values.generation_batch, batchConfig.defaults)
+      : undefined
     setCreating(true)
     try {
       const res = await createGenerationTasks({
         asset_ids: values.asset_ids,
         mode: values.mode,
         ...(Object.keys(policy).length > 0 ? { policy } : {}),
+        ...(batch ? { generation_batch: batch } : {}),
       })
       message.success(`已创建 ${res.tasks.length} 个任务`)
       setCreateOpen(false)
@@ -392,6 +403,7 @@ export default function GenerationTasks() {
               options={directoryChoices}
               placeholder="默认全库，选择目录时包含其子目录" />
           </Form.Item>
+          {createMode === 'open' && <OpenGenerationBatchFields {...batchConfig} />}
           <Form.Item name="max_tags"
             label={createMode === 'open' ? '一、二阶段标签上限' : '最大标签数'}
             extra={createMode === 'open' ? '通过 Judge 且可挂载的网络标签另计。' : undefined}>

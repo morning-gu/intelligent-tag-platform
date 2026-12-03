@@ -47,6 +47,11 @@ import { listRuns } from '../../api/eval'
 import type { DatasetInfo, MovieRef, MovieSelection, RunStatus } from '../../api/eval'
 import { formatTime } from '../../api/time'
 import OpenEvalReportView from '../../components/OpenEvalReport'
+import OpenGenerationBatchFields, {
+  openGenerationBatchOverride,
+  useOpenGenerationBatchDefaults,
+  type OpenGenerationBatchDraft,
+} from '../../components/OpenGenerationBatchFields'
 import {
   cancelOpenRun,
   deleteOpenRun,
@@ -109,6 +114,7 @@ interface OpenEvalFormValues {
   ids?: string[]
   concurrency?: number
   policy?: StartOpenRunRequest['policy']
+  generation_batch?: OpenGenerationBatchDraft
 }
 
 /** 数值列的 null 口径：None≠0，一律「暂无」。 */
@@ -202,6 +208,7 @@ export default function OpenEval() {
   const [applyingRoot, setApplyingRoot] = useState(false)
 
   const [createForm] = Form.useForm<OpenEvalFormValues>()
+  const batchConfig = useOpenGenerationBatchDefaults()
   const [directoryOptions, setDirectoryOptions] = useState<{ value: string; label: string }[]>([])
   const [directoriesLoading, setDirectoriesLoading] = useState(false)
   const movieMode = Form.useWatch('movieMode', createForm)
@@ -436,6 +443,8 @@ export default function OpenEval() {
     if (max_tags != null) policy.max_tags = max_tags
     if (dir_ids?.length) policy.dir_ids = dir_ids
     if (Object.keys(policy).length) req.policy = policy
+    const batch = openGenerationBatchOverride(values.generation_batch, batchConfig.defaults)
+    if (batch) req.generation_batch = batch
     setSubmitting(true)
     try {
       const { run_id } = await startOpenRun(req)
@@ -647,6 +656,7 @@ export default function OpenEval() {
           <Form.Item name={['policy', 'max_tags']} label="最大标签数">
             <InputNumber aria-label="最大标签数" min={1} precision={0} placeholder="默认 30" />
           </Form.Item>
+          <OpenGenerationBatchFields {...batchConfig} />
           <Form.Item name="concurrency" label="并发度" initialValue={4}>
             <InputNumber aria-label="并发度" min={1} style={{ width: 160 }} />
           </Form.Item>
