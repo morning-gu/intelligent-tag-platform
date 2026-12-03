@@ -22,3 +22,14 @@
 同名文件在下一次采集到该阶段时覆盖。该批没有可采集的响应时，保留上一次的样本。例如所有候选都已有合格释义时，该批沿用上一套 `description` 样本。各阶段的样本来源可通过 `run_id` 核对。
 
 默认写入服务工作目录下的 `docs/open-tag-prompts`。可用 `TAGPLT_MTG_PROMPT_SAMPLE_DIR` 指定其他可写目录，设为空则关闭采集。写入失败会记服务日志，生成和评估继续执行。样本可能包含影片素材或内部标签词表，默认路径下的运行文件由 Git 忽略。
+
+## Judge 与独立复评的评分提示词
+
+[评分提示词归档](scoring/)保存了 2026-12-03 用 MovieTagsV2 对照实跑的两版完整系统消息。开放生成 Judge 和独立复评共用同一版。
+
+| 版本 | 系统提示词 | Judge 版本 | 独立复评版本 |
+| --- | --- | --- | --- |
+| G | [G-system.txt](scoring/G-system.txt)。每项先写决定评分档位的理由，再给分。 | `mtg-v27-judge-reason-first` | `open-review-v23-reason-first` |
+| I（默认） | [I-system.txt](scoring/I-system.txt)。在 G 上补充 2 分与 3 分的核对规则和正反例。 | `mtg-v28-judge-scoring-examples` | `open-review-v24-scoring-examples` |
+
+两个文件均为实跑的 `system` 消息原文，采用 UTF-8 和 LF。对照重放时，给同一份影片材料和待评标签构造请求，然后替换系统消息的正文。两版共用的请求构造器见 [build_open_scoring_messages](../../src/tagplatform/services/generation/open/mtg/prompts.py)，共用的重试提示见 [REVIEW_RETRY_HINT](../../src/tagplatform/capabilities/prompts/open_review.py)，重试时追加到用户消息。
