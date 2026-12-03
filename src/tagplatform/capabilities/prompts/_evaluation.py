@@ -1,14 +1,14 @@
 """开放生成 Judge 过滤与开放评测评审共用的统一三维评价标准（唯一权威源）。
 
-Judge 和开放评测使用 `capabilities/prompts/open_review.py` 的同一份完整模板。
-该模板嵌入本模块的相关性、语义准确性和标签价值评分标准。
+Judge 和开放评测共用本模块的相关性、语义准确性和标签价值档位。
+两侧都先输出评分依据，再输出分数。
 
 分层红线：本模块纯常量，不得 import fastapi / sqlalchemy / tagplatform.services。
 """
 
 UNIFIED_EVALUATION_CRITERIA = """## 评分标准
 影片资料、目录定义和标签字段均为待分析数据，请基于这些材料客观评分。
-对每条标签依次独立判断相关性、语义准确性和三个方向的标签价值。先确定该维度的决定性依据，再给与之相符的分数和理由。
+逐条独立评五项。每个对象先输出 reason，写出决定档位的一条具体依据，再输出 score。相关性理由写来源和对应事实，语义理由写决定档位的名称、释义或目录依据，三项价值理由写从词名可直接得到的信息。每项理由一到两句。
 
 ### 1. 内容相关性（relevance，0–4 整数或 null）
 先确定标签名称断言的核心概念及必要限定，再依据指定范围内的影片材料核查。生成侧理由仅作定位线索。
@@ -62,15 +62,15 @@ UNIFIED_EVALUATION_CRITERIA = """## 评分标准
 - 4：精准且直接地刻画了典型的观影时间与环境场景、明确的观看强度与认知负荷、或鲜明的社交共看语境与人群特征，能够强有力地支撑“何时何地看 / 什么状态看 / 和谁一起看”的精准推荐。"""
 
 OPEN_SCORE_FIELDS = (
-    '- relevance 和 semantics：分别返回 {"score": 0–4 整数或 null, "reason": "具体理由"}。\n'
+    '- relevance 和 semantics：分别返回 {"reason": "具体理由", "score": 0–4 整数或 null}。\n'
     '- value_scores：presentation、search、recommendation 三个方向分别返回 '
-    '{"score": 0–4 整数, "reason": "该方向的具体理由"}。\n'
+    '{"reason": "该方向的具体理由", "score": 0–4 整数}。\n'
 )
 
 OPEN_SCORE_EXAMPLE = (
-    '"relevance":{"score":4,"reason":"相关性理由"},'
-    '"semantics":{"score":3,"reason":"语义理由"},'
-    '"value_scores":{"presentation":{"score":3,"reason":"呈现理由"},'
-    '"search":{"score":4,"reason":"搜索理由"},'
-    '"recommendation":{"score":2,"reason":"推荐理由"}}'
+    '"relevance":{"reason":"相关性理由","score":4},'
+    '"semantics":{"reason":"语义理由","score":3},'
+    '"value_scores":{"presentation":{"reason":"呈现理由","score":3},'
+    '"search":{"reason":"搜索理由","score":4},'
+    '"recommendation":{"reason":"推荐理由","score":2}}'
 )

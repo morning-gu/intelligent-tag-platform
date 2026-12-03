@@ -6,7 +6,8 @@ import json
 import pytest
 
 from tagplatform.capabilities.llm import LLMResponse, MockLLMClient, OpenAIClient
-from tagplatform.capabilities.prompts.open_review import REVIEW_PROMPT
+from tagplatform.capabilities.prompts.mtg import JUDGE_RETRY_HINT, JUDGE_TEMPLATE
+from tagplatform.capabilities.prompts.open_review import REVIEW_PROMPT, REVIEW_RETRY_HINT
 from tagplatform.schemas import ContentJSON
 from tagplatform.services.eval.open_review import (
     ReviewRequestError,
@@ -14,6 +15,7 @@ from tagplatform.services.eval.open_review import (
     review_calibre,
     review_movie_tags,
 )
+from tagplatform.services.generation.open.mtg.judge import build_judge_template
 from tagplatform.settings import Settings
 
 QUOTE = "我要逃离这个被安排好的世界"
@@ -132,10 +134,20 @@ def test_batch_message_has_full_labels_without_judge_reference():
     assert [target["source_reason"] for target in _targets(client.calls[0])] == [
         "广播准确说出他的行踪", None]
     assert "judge_reference" not in client.calls[0][1]["content"]
+    assert client.calls[0][0] == {"role": "system", "content": REVIEW_PROMPT}
     assert '"pass"' not in REVIEW_PROMPT
     assert "每条标签独立评分" in REVIEW_PROMPT
     example = json.loads(REVIEW_PROMPT.splitlines()[-1])["reviews"][0]
     assert set(example) == {"id", "relevance", "semantics", "value_scores", "evidence_scene_ids", "confidence"}
+    for score in (example["relevance"], example["semantics"], *example["value_scores"].values()):
+        assert list(score) == ["reason", "score"]
+
+
+def test_judge_template_shares_review_prompt_and_retry_hint():
+    template = build_judge_template()
+    assert template["messages"][0] == {"role": "system", "content": REVIEW_PROMPT}
+    assert template["messages"][0]["content"] == JUDGE_TEMPLATE
+    assert template["retry_suffix"] == JUDGE_RETRY_HINT == REVIEW_RETRY_HINT
 
 
 def test_normal_pass_and_fail():
@@ -209,7 +221,10 @@ def test_review_rejects_legacy_scalar_value_and_retries():
         if calls["n"] == 1:
             bad = {**_v(), "value_scores": {"score": 3, "reason": "旧标量格式"}}
             return json.dumps({"reviews": [{"id": targets[0]["id"], **bad}]})
-        return json.dumps({"reviews": [{"id": targets[0]["id"], **_v()}]})
+        verdict = _v()
+        verdict["relevance"] = {"reason": "台词有据", "score": 4}
+        assert messages[0]["content"] == REVIEW_PROMPT
+        return json.dumps({"reviews": [{"id": targets[0]["id"], **verdict}]})
 
     out = review_movie_tags(StubClient(handler=handler), _content(), _rows(1), run_id="r1:m1")
     assert calls["n"] == 2

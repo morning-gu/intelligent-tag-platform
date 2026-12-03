@@ -20,6 +20,7 @@ from contextlib import nullcontext
 import pytest
 from conftest import MOCK_EMBEDDER, MOCK_LLM
 
+from tagplatform.capabilities.prompts.open_review import REVIEW_PROMPT
 from tagplatform.services.generation import GenerationPolicy, GenerationSpec, movie_memes
 from tagplatform.services.generation.open.mtg import keyframes as keyframes_mod
 from tagplatform.services.generation.open.mtg import pipeline as mtg_pipeline
@@ -266,8 +267,16 @@ def test_open_judge_object_wrapped_output_still_parsed(session, content_fixture,
             self.keyed = keyed
 
         def complete(self, messages, run_id):
+            assert messages[0] == {"role": "system", "content": REVIEW_PROMPT}
             response = super().complete(messages, run_id)
             verdicts = json.loads(response.content)
+            for row in verdicts:
+                for key in ("relevance", "semantics"):
+                    row[key] = {"reason": "桩判定", "score": row[key]}
+                row["value_scores"] = {
+                    key: {"reason": "桩判定", "score": score}
+                    for key, score in row["value_scores"].items()
+                }
             payload = {"reviews": ({row["id"]: row for row in verdicts}
                                    if self.keyed else verdicts)}
             return LLMResponse(content=json.dumps(payload), usage=response.usage,

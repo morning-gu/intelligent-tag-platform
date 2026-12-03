@@ -1,4 +1,4 @@
-"""开放生成 Judge 与开放评测共用的完整单标签评分提示词。
+"""开放生成 Judge 与独立复评的单标签评分提示词。
 
 两侧共用系统提示词、输入字段、输出协议和重试提示。模板或评测送审内容变更时更新版本号。
 
@@ -12,7 +12,7 @@ from tagplatform.capabilities.prompts._evaluation import (
     UNIFIED_EVALUATION_CRITERIA as _UNIFIED_EVALUATION_CRITERIA,
 )
 
-REVIEW_PROMPT_VERSION = "open-review-v22-full-text-input"
+REVIEW_PROMPT_VERSION = "open-review-v23-reason-first"
 
 _REVIEW_HEADER = """## 开放标签评分
 你是影视标签评估员。对「待评估标签」中的每条标签独立评分，原样返回每个 id。
