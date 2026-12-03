@@ -68,8 +68,9 @@ class Settings(BaseSettings):
     # 模式 A 向量召回全局 top-k；配置名为兼容旧环境变量/API 保留
     recall_top_k_per_type: int = 50
     # 模式 A 判定：目录组内候选标签分批上限（每批一次 LLM 调用，防输出
-    # 截断）；组内全部批次完成后才合并门控截断。<=0 视为 1
-    closed_batch_size: int = 1
+    # 截断）；v10 起为**均匀分批除数**——组内 n 条切成 ⌈n/B⌉ 批均匀分
+    # （前 n%b 批多 1 条，如 n=13、B=5 → [5,4,4]）；<=0 视为 1
+    closed_batch_size: int = 5
     # ---------- 阶段 2.6：ICXML 式生成召回（2026-12，实验开关） ----------
     # LLM 自由生成标签词再语义映射回标签库（ICXML generate+rerank 的移植）：
     # 在向量召回之外多开一条「生成腿」，两路候选按 tag_id 去重合并（取较高
