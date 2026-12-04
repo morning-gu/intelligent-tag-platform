@@ -1,6 +1,7 @@
 // 单片生产审计与逐次模型响应，展开报告面板时取数。
 import type { CandidateSource, WebMeme } from '../api/candidateProvenance'
 import CandidateSourceTags, { WebMemeEvidence } from './CandidateSourceTags'
+import OpenDropReasons from './OpenDropReasons'
 import { TARGET_TYPE_LABELS } from '../shared/labels'
 import { formatOpenScore, OPEN_SCORE_DIMENSIONS } from '../shared/openScoring'
 import { Alert, Descriptions, Space, Spin, Table, Tag, Typography } from 'antd'
@@ -198,7 +199,7 @@ function buildColumns(showLegacyDirFit: boolean): TableProps<AuditRow>['columns'
     { title: '挂载目录', render: (_, row) => row.mountDirectory ?? '—' },
     { title: '挂载层级', render: (_, row) => row.mountLevel ?? '—' },
     ...OPEN_SCORE_DIMENSIONS.map(({ key, title }) => ({
-      key, title, render: (_: unknown, row: AuditRow) => formatOpenScore(row[key]),
+      key, title, render: (_: unknown, row: AuditRow) => formatOpenScore(row[key], true),
     })),
     ...(showLegacyDirFit
       ? [{ title: '目录契合', render: (_: unknown, row: AuditRow) => row.directory }]
@@ -207,7 +208,8 @@ function buildColumns(showLegacyDirFit: boolean): TableProps<AuditRow>['columns'
       title: '去向',
       render: (_, row) => (row.kept
         ? <Tag color="green">{row.outcome}</Tag>
-        : <Typography.Text type="secondary">{row.outcome}</Typography.Text>),
+        : <Typography.Text type="secondary" ellipsis={{ tooltip: row.outcome }}
+            style={{ maxWidth: 220 }}>{row.outcome}</Typography.Text>),
     },
   ]
 }
@@ -244,6 +246,10 @@ export function OpenGenerationAudit({ audit, review }: {
   )
   const columns = buildColumns(showLegacyDirFit)
   const candidateLabel = rows.some((row) => row.stage) ? '送审候选' : '合并候选'
+  const dropCounts = new Map<string, number>()
+  for (const drop of audit?.dropped ?? []) {
+    dropCounts.set(drop.why, (dropCounts.get(drop.why) ?? 0) + 1)
+  }
   const judgeErrors = new Map(audit?.judge_trace?.errors?.map(({ attempt, error }) => [attempt, error]))
   const judgeRaw = new Map(audit?.judge_trace?.raw?.map(({ attempt, content }) => [attempt, content]))
   const judgeResponses = [...new Set([...judgeRaw.keys(), ...judgeErrors.keys()])]
@@ -282,6 +288,7 @@ export function OpenGenerationAudit({ audit, review }: {
           {(web?.status === 'timeout' || web?.status === 'failed') && (
             <Alert type="warning" showIcon message={web.status === 'timeout' ? '网络搜索超时' : '网络搜索失败'} />
           )}
+          <OpenDropReasons reasons={[...dropCounts].map(([reason, count]) => ({ reason, count }))} />
           {judgeErrors.size > 0 && (
             <Alert type="warning" showIcon message={`judge 有 ${judgeErrors.size} 次调用出现异常`} />
           )}
@@ -308,6 +315,7 @@ export function OpenGenerationAudit({ audit, review }: {
                         children: row.judgeScenes.join('、') }] : []),
                       ...(row.evidence.length ? [{ key: 'evidence', label: '挂载依据',
                         children: row.evidence.join('、') }] : []),
+                      ...(!row.kept ? [{ key: 'outcome', label: '去向', children: row.outcome }] : []),
                       { key: 'reason', label: row.scoreReason ? '相关性理由' : 'judge 理由',
                         children: row.reason || NA },
                       ...(row.semanticsReason ? [{ key: 'semantics-reason', label: '语义理由',

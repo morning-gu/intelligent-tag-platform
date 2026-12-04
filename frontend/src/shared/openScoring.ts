@@ -4,8 +4,9 @@ export const OPEN_SCORE_DIMENSIONS = [
   { key: 'value', title: '标签价值' },
 ] as const
 
-export function formatOpenScore(value: number | null | undefined): string {
+export function formatOpenScore(value: number | null | undefined, withScale = false): string {
   if (value === null) return '无法判断'
   if (value === undefined) return '—'
-  return Number.isInteger(value) ? String(value) : value.toFixed(2)
+  const score = Number.isInteger(value) ? String(value) : value.toFixed(2)
+  return withScale ? `${score} / 4` : score
 }

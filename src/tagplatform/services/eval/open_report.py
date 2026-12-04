@@ -89,8 +89,6 @@ def _group_stats(rows: list[dict]) -> dict:
     return {
         "pass_rate": _rate(passed, judged), "passed": passed, "judged": judged,
         "review_missing": missing, "pending": pending,
-        "three_judged": sum(all(review[axis]["score"] is not None for axis in _SCORE_AXES)
-                            for review in reviews),
         "metrics": quality_metrics(len(rows), reviews).model_dump() if rows else None,
     }
 
@@ -394,6 +392,8 @@ def assemble_open_report(results: list["OpenMovieResult"], meta: dict, *,
         "schema_version": OPEN_REPORT_SCHEMA_VERSION,
         "status": meta.get("status"),
         "source_run_id": meta.get("source_run_id"),
+        "started_at": meta.get("started_at"),
+        "finished_at": meta.get("finished_at"),
         "banner": _banner(meta, total, done, n_failed, n_review_failed),
         "sample_accounting": {
             "total": total,
@@ -408,7 +408,6 @@ def assemble_open_report(results: list["OpenMovieResult"], meta: dict, *,
             "judged_tags": overall["judged"],
             "new_judged_tags": new_stats["judged"],
             "hit_judged_tags": hit_stats["judged"],
-            "three_judged_tags": overall["three_judged"],
             "review_pending": overall["pending"] - review_failed_tags,
             "hits": hit_total,
             "new_words": new_total,
@@ -504,11 +503,9 @@ def render_open_report_md(report: dict) -> str:
         for axis, label in (("relevance", "内容相关性"),
                             ("semantics", "语义准确性"), ("value", "标签价值")):
             dim = metrics.get(axis) or {}
-            lines.append(f"- {label}：均分 {_fmt(dim.get('average'))}"
-                         f" / 满分率 {_pct(dim.get('high_rate'))}")
-        lines.append(f"- 三维满分率：{_pct(metrics.get('three_dimension_high_rate'))}")
+            lines.append(f"- {label}：均分 {_fmt(dim.get('average'))}")
     lines += ["", "## 评分分布（评审，0-4）", "",
-              "| 维度 | 0 | 1 | 2 | 3 | 4 | null | 均分 |",
+              "| 维度 | 0 | 1 | 2 | 3 | 4 | 无法判断 | 均分 |",
               "| --- | --- | --- | --- | --- | --- | --- | --- |"]
     for axis, label in (("relevance", "相关性"),
                         ("semantics", "语义"), ("value", "价值")):
@@ -541,14 +538,20 @@ def render_open_report_md(report: dict) -> str:
         ]
     else:
         lines.append("- 数量漏斗：—（审计缺失）")
-    lines += [f"- 分档：{judge.get('bands')}",
-              f"- 淘汰原因：{judge.get('dropped')}"]
+    lines.append(f"- 分档：{judge.get('bands')}")
+    dropped = judge.get("dropped") or {}
+    if dropped:
+        lines += ["", "| 淘汰原因 | 数量 |", "| --- | ---: |"]
+        for reason, count in sorted(dropped.items(), key=lambda item: (-item[1], item[0])):
+            reason = reason.replace("\n", " ").replace("|", r"\|")
+            lines.append(f"| {reason} | {count} |")
+        lines.append("")
     jscores = judge.get("scores") or {}
     for axis, label in (("relevance", "相关性"),
                         ("semantics", "语义"), ("value", "价值")):
         dim = jscores.get(axis) or {}
         lines.append(f"- judge {label}：均分 {_fmt(dim.get('average'))}"
-                     f"（{dim.get('n', 0)} 条评分，{dim.get('null', 0)} 条 null）")
+                     f"（{dim.get('n', 0)} 条评分，{dim.get('null', 0)} 条无法判断）")
     lines += ["", "## 逐片明细", ""]
     for movie in report.get("movies") or []:
         status = "ok" if movie.get("ok") else "produce 失败"
@@ -631,7 +634,7 @@ def render_open_report_md(report: dict) -> str:
 def write_open_report(run_dir: Path, report: dict) -> None:
     """报告三件套落盘：report.json / report.md / metrics.csv。
 
-    长表行 `metric,value,n`：通过率族 + 三维均分/满分率 + 新词占比。
+    长表行 `metric,value,n`：通过率、三维均分、新词占比和漏斗。
     写序在 meta/raw 之后（worker 终态序），读侧（history →
     _read_open_summary）对缺失/截断的 report.json 容错。
     """
@@ -657,13 +660,6 @@ def write_open_report(run_dir: Path, report: dict) -> None:
             writer.writerow([f"{axis}_average",
                              dim.get("average") if dim.get("average") is not None else "",
                              sum(dim.get("distribution") or [])])
-            writer.writerow([f"{axis}_high_rate",
-                             dim.get("high_rate") if dim.get("high_rate") is not None else "",
-                             sum(dim.get("distribution") or [])])
-        writer.writerow(["three_dimension_high_rate",
-                         metrics.get("three_dimension_high_rate")
-                         if metrics.get("three_dimension_high_rate") is not None else "",
-                         summary.get("three_judged_tags")])
         # judge 数量漏斗七率（n = 对应分母；审计缺失 → 空值）
         funnel = (report.get("judge") or {}).get("funnel") or {}
         rank_denominator = "cluster_kept" if "cluster_kept" in funnel else "judge_passed"

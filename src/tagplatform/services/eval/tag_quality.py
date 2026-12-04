@@ -24,7 +24,6 @@ DIMENSIONS = ("relevance", "semantics", "value")
 class DimensionMetrics(BaseModel):
     evaluated_tags: int
     average: float | None
-    high_rate: float | None
     distribution: list[int]
     undetermined: int
     undetermined_rate: float | None
@@ -35,8 +34,6 @@ class QualityMetrics(BaseModel):
     evaluated_tags: int
     max_score: Literal[4]
     coverage: float | None
-    joint_high_rate: float | None
-    three_dimension_high_rate: float | None
     undetermined_tags: int
     undetermined_rate: float | None
     relevance: DimensionMetrics
@@ -62,26 +59,13 @@ def _dimension_metrics(values: list[int | float | None]) -> DimensionMetrics:
     return DimensionMetrics(
         evaluated_tags=len(values),
         average=_ratio(sum(scored), judged),
-        high_rate=_ratio(distribution[-1], judged),
         distribution=distribution,
         undetermined=unknown, undetermined_rate=_ratio(unknown, len(values)),
     )
 
 
-def _joint_high_rate(
-    rows: list[dict[str, int | float | None]], axes: tuple[str, ...],
-) -> float | None:
-    ratings = [tuple(row.get(axis) for axis in axes) for row in rows]
-    complete = [rating for rating in ratings if all(_is_numeric_score(v) for v in rating)]
-    high = sum(
-        all(score_bucket(v, MAX_SCORE) == MAX_SCORE for v in rating)
-        for rating in complete
-    )
-    return _ratio(high, len(complete))
-
-
 def quality_metrics(total: int, scores: list[dict]) -> QualityMetrics:
-    """逐维均分/满分率/分布 + 联合满分率 + 无法判断占比。
+    """逐维均分、分布和无法判断占比。
 
     统一五档 0–4 量表（tag-quality-v4 起）。
     """
@@ -92,8 +76,6 @@ def quality_metrics(total: int, scores: list[dict]) -> QualityMetrics:
     return QualityMetrics(
         total_tags=total, evaluated_tags=len(rows), coverage=_ratio(len(rows), total),
         max_score=MAX_SCORE,
-        joint_high_rate=_joint_high_rate(rows, ("relevance", "semantics")),
-        three_dimension_high_rate=_joint_high_rate(rows, DIMENSIONS),
         undetermined_tags=unknown, undetermined_rate=_ratio(unknown, len(rows)),
         **{axis: _dimension_metrics([row[axis] for row in rows if axis in row])
            for axis in DIMENSIONS},

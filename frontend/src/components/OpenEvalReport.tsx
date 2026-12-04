@@ -1,7 +1,7 @@
 // 开放评测报告视图（三维评审口径，分支式内容组织）：report.json 的只读
 // 渲染——① banner 警示（list[str] 逐条 Alert.warning：部分运行/同模评审/
-// 小样本）+ warnings 口径警示 ② 汇总卡（样本核算 + 通过率族 + 三维均分/
-// 满分率 + 新词占比）③ 评分分布表（0-4 五档 + 无法判断 + 联合满分率）
+// 小样本）+ warnings 口径警示 ② 汇总卡（样本核算、通过率及新词占比）
+// ③ 评分分布表（0-4 五档及无法判断）
 // ④ judge 审计段（生产漏斗图 + 三维分聚合 + 淘汰原因 + 库内分档）
 // ⑤ 逐片折叠明细（每标签三维分 + 理由，展开看评审理由/摘录/judge 参考；
 //    内层「生产审计」再展开时懒加载候选去向，0 条产出的影片也有现场可看）
@@ -11,11 +11,13 @@ import type { CandidateProvenance, CandidateSource } from '../api/candidateProve
 import CandidateSourceTags, { WebMemeEvidence } from './CandidateSourceTags'
 import { Alert, Collapse, Descriptions, Space, Table, Tag, Typography } from 'antd'
 import type { TableProps } from 'antd'
+import { formatDuration, formatTime } from '../api/time'
+import { formatOpenScore, OPEN_SCORE_DIMENSIONS } from '../shared/openScoring'
 import FunnelChart from './FunnelChart'
+import OpenDropReasons from './OpenDropReasons'
 import OpenEvalMovieAudit, { formatJudgeValueReasons } from './OpenEvalMovieAudit'
 import {
   openFileUrl,
-  type DimensionMetrics,
   type DimensionScore,
   type JudgeReference,
   type OpenEvalReport as OpenEvalReportData,
@@ -26,12 +28,6 @@ import {
 } from '../api/evalOpen'
 
 const NA = '暂无'
-
-const DIMENSIONS = [
-  { key: 'relevance', title: '内容相关性' },
-  { key: 'semantics', title: '语义准确性' },
-  { key: 'value', title: '标签价值' },
-] as const
 
 /** 产物下载五件套（后端 files 端点白名单全量；report.json 有专用 /report
  * 端点、不在白名单）。 */
@@ -51,40 +47,41 @@ function average(value: number | null | undefined): string {
   return value === null || value === undefined ? NA : `${value.toFixed(2)} / 4`
 }
 
-/** 评分分布表（汇总与逐片共用）：逐维均分/满分率/0-4 分布/无法判断。 */
-function ScoreDistribution({ metrics }: { metrics: QualityMetrics }) {
-  type Row = DimensionMetrics & { key: string; title: string }
-  const rows: Row[] = DIMENSIONS.map(({ key, title }) => ({ key, title, ...metrics[key] }))
-  const columns: TableProps<Row>['columns'] = [
-    { title: '评分维度', dataIndex: 'title' },
-    { title: '均分', render: (_, row) => average(row.average) },
-    { title: '满分率', render: (_, row) => percent(row.high_rate) },
-    ...Array.from({ length: 5 }, (_, score) => ({
-      key: `score-${score}`,
-      title: `${score} 分`,
-      render: (_: unknown, row: Row) => row.distribution[score] ?? '—',
-    })),
-    { title: '无法判断', dataIndex: 'undetermined' },
-  ]
-  return (
-    <Space direction="vertical" style={{ display: 'flex' }}>
-      <Table<Row> rowKey="key" columns={columns} dataSource={rows} size="small"
-        pagination={false} scroll={{ x: 680 }} />
-      <Space wrap size="large">
-        <Typography.Text type="secondary">
-          内容与语义同时满分 {percent(metrics.joint_high_rate)}
-        </Typography.Text>
-        <Typography.Text type="secondary">
-          三维同时满分 {percent(metrics.three_dimension_high_rate)}
-        </Typography.Text>
-      </Space>
-    </Space>
-  )
+interface ScoreDistributionRow {
+  key: string
+  title: string
+  scored: number
+  average: number | null
+  distribution: number[]
+  undetermined: number
 }
 
-function formatScoreValue(value: number | null | undefined): string {
-  if (value === null || value === undefined) return 'null'
-  return Number.isInteger(value) ? String(value) : value.toFixed(2)
+function reviewDistribution(metrics: QualityMetrics): ScoreDistributionRow[] {
+  return OPEN_SCORE_DIMENSIONS.map(({ key, title }) => {
+    const row = metrics[key]
+    return {
+      key, title, average: row.average, distribution: row.distribution,
+      scored: row.evaluated_tags - row.undetermined, undetermined: row.undetermined,
+    }
+  })
+}
+
+const scoreDistributionColumns: TableProps<ScoreDistributionRow>['columns'] = [
+  { title: '评分维度', dataIndex: 'title', width: 160 },
+  { title: '评分条数', dataIndex: 'scored', width: 92, align: 'right' },
+  { title: '均分', render: (_, row) => average(row.average), width: 96, align: 'right' },
+  ...Array.from({ length: 5 }, (_, score) => ({
+    key: `score-${score}`,
+    title: `${score} 分`,
+    render: (_: unknown, row: ScoreDistributionRow) => row.distribution[score] ?? '—',
+    width: 64, align: 'right' as const,
+  })),
+  { title: '无法判断', dataIndex: 'undetermined', width: 96, align: 'right' },
+]
+
+function ScoreDistribution({ rows }: { rows: ScoreDistributionRow[] }) {
+  return <Table<ScoreDistributionRow> rowKey="key" columns={scoreDistributionColumns}
+    dataSource={rows} size="small" pagination={false} scroll={{ x: 764 }} />
 }
 
 function formatValueBreakdown(
@@ -94,7 +91,7 @@ function formatValueBreakdown(
   const p = dimensions.presentation?.score
   const s = dimensions.search?.score
   const r = dimensions.recommendation?.score
-  return `呈现 ${formatScoreValue(p)} · 搜索 ${formatScoreValue(s)} · 推荐 ${formatScoreValue(r)}`
+  return `呈现 ${formatOpenScore(p)} · 搜索 ${formatOpenScore(s)} · 推荐 ${formatOpenScore(r)}`
 }
 
 function formatJudgeValueBreakdown(scores: Record<string, number> | undefined): string {
@@ -103,20 +100,30 @@ function formatJudgeValueBreakdown(scores: Record<string, number> | undefined): 
   const s = scores.search
   const r = scores.recommendation
   if (p === undefined && s === undefined && r === undefined) return ''
-  return `（呈现 ${formatScoreValue(p)} / 搜索 ${formatScoreValue(s)} / 推荐 ${formatScoreValue(r)}）`
+  return `呈现 ${formatOpenScore(p)} · 搜索 ${formatOpenScore(s)} · 推荐 ${formatOpenScore(r)}`
 }
 
-/** 单维评分 cell：分值 + 三方向明细分（value 有明细时）+ 理由（null = 无法判断）。 */
-function ScoreCell({ rating }: { rating: DimensionScore | null | undefined }) {
-  if (!rating) return <Typography.Text type="secondary">—</Typography.Text>
-  const breakdown = formatValueBreakdown(rating.dimensions)
+/** 同一维的独立评审与生产 Judge 放在同一列。 */
+function ScoreCell({ rating, judgeScore, judgeValueScores }: {
+  rating?: DimensionScore | null
+  judgeScore?: number | null
+  judgeValueScores?: Record<string, number>
+}) {
+  const breakdown = formatValueBreakdown(rating?.dimensions)
+  const judgeBreakdown = formatJudgeValueBreakdown(judgeValueScores)
   return (
-    <Space direction="vertical" size={0}>
-      <Typography.Text strong>
-        {rating.score === null ? '无法判断' : `${formatScoreValue(rating.score)} / 4`}
-      </Typography.Text>
+    <Space direction="vertical" size={2}>
+      <Space size={4}>
+        <Typography.Text type="secondary">评审</Typography.Text>
+        <Typography.Text strong>{formatOpenScore(rating?.score, true)}</Typography.Text>
+      </Space>
       {breakdown && <Typography.Text type="secondary">{breakdown}</Typography.Text>}
-      <Typography.Text type="secondary">{rating.reason}</Typography.Text>
+      {rating?.reason && <Typography.Text type="secondary">{rating.reason}</Typography.Text>}
+      <Space size={4}>
+        <Typography.Text type="secondary">Judge</Typography.Text>
+        <Typography.Text strong>{formatOpenScore(judgeScore, true)}</Typography.Text>
+      </Space>
+      {judgeBreakdown && <Typography.Text type="secondary">{judgeBreakdown}</Typography.Text>}
     </Space>
   )
 }
@@ -223,9 +230,13 @@ const labelColumns: TableProps<LabelRow>['columns'] = [
     render: (_, row) => MOUNT_LEVELS.get(row.targetType ?? '') ?? '—',
     width: 90,
   },
-  { title: '内容相关性', render: (_, row) => <ScoreCell rating={row.review?.relevance} /> },
-  { title: '语义准确性', render: (_, row) => <ScoreCell rating={row.review?.semantics} /> },
-  { title: '标签价值', render: (_, row) => <ScoreCell rating={row.review?.value} /> },
+  ...OPEN_SCORE_DIMENSIONS.map(({ key, title }) => ({
+    key, title,
+    render: (_: unknown, row: LabelRow) => (
+      <ScoreCell rating={row.review?.[key]} judgeScore={row.judge_reference?.[key]}
+        judgeValueScores={key === 'value' ? row.judge_reference?.value_scores : undefined} />
+    ),
+  })),
   { title: '评审', render: (_, row) => passTag(row) },
 ]
 
@@ -244,14 +255,9 @@ function labelDetail(row: LabelRow, decisionLabel: string) {
       ...(reference?.quote ? [{ key: 'quote', label: '生产 judge 摘录', children: reference.quote }] : []),
       {
         key: 'judge',
-        label: 'judge 参考',
+        label: '生产 Judge 理由',
         children: reference ? (
           <Space direction="vertical" size={0}>
-            <Typography.Text>
-              相关 {formatScoreValue(reference.relevance)} · 语义 {formatScoreValue(reference.semantics)}
-              {' '}· 价值 {formatScoreValue(reference.value)}
-              {formatJudgeValueBreakdown(reference.value_scores)}（生产 judge，仅供参考）
-            </Typography.Text>
             {reference.reason && (
               <Typography.Text type="secondary">{reference.reason}</Typography.Text>
             )}
@@ -283,11 +289,16 @@ export default function OpenEvalReport({ report, runId }: { report: OpenEvalRepo
     const rank = (m: OpenMovieRow) => (!m.ok ? 0 : m.review_error ? 1 : 2)
     return rank(a) - rank(b)
   })
-  const judgeScoreRows = DIMENSIONS.map(({ key, title }) => ({
-    key,
-    title,
-    ...(judge.scores[key] ?? { n: 0, average: null, distribution: [], null: 0 }),
-  }))
+  const judgeScoreRows = OPEN_SCORE_DIMENSIONS.map(({ key, title }) => {
+    const row = judge.scores[key]
+    return {
+      key, title, average: row?.average ?? null, distribution: row?.distribution ?? [],
+      scored: row?.n ?? 0, undetermined: row?.null ?? 0,
+    }
+  })
+  const elapsed = report.started_at && report.finished_at
+    ? Date.parse(report.finished_at) - Date.parse(report.started_at)
+    : null
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       {report.banner.map((text) => (
@@ -307,7 +318,9 @@ export default function OpenEvalReport({ report, runId }: { report: OpenEvalRepo
           { key: 'new_pass', label: '新词通过率', children: percent(summary.new_pass) },
           { key: 'hit_pass', label: '命中通过率', children: percent(summary.hit_pass) },
           { key: 'new_ratio', label: '新词占比', children: percent(summary.new_ratio) },
-          { key: 'three_high', label: '三维同时满分', children: percent(metrics?.three_dimension_high_rate) },
+          { key: 'started', label: '开始时间', children: formatTime(report.started_at) },
+          { key: 'finished', label: '结束时间', children: formatTime(report.finished_at) },
+          { key: 'duration', label: '耗时', children: formatDuration(elapsed) },
           { key: 'undetermined', label: '无法判断', children: metrics ? `${metrics.undetermined_tags} 条` : NA },
         ]} />
       </section>
@@ -315,7 +328,7 @@ export default function OpenEvalReport({ report, runId }: { report: OpenEvalRepo
       {metrics && (
         <section aria-label="评分分布">
           <Typography.Title level={5}>评分分布（独立评审，0-4）</Typography.Title>
-          <ScoreDistribution metrics={metrics} />
+          <ScoreDistribution rows={reviewDistribution(metrics)} />
         </section>
       )}
 
@@ -331,30 +344,8 @@ export default function OpenEvalReport({ report, runId }: { report: OpenEvalRepo
             库内分档：
             {Object.entries(judge.bands).map(([band, count]) => `${band} ${count}`).join(' / ') || NA}
           </Typography.Text>
-          <Table
-            rowKey="key"
-            size="small"
-            pagination={false}
-            dataSource={judgeScoreRows}
-            columns={[
-              { title: 'judge 维度', dataIndex: 'title' },
-              { title: '均分', render: (_, row) => average(row.average) },
-              { title: '评分条数', dataIndex: 'n' },
-              { title: 'null', dataIndex: 'null' },
-              ...Array.from({ length: 5 }, (_, score) => ({
-                key: `judge-${score}`,
-                title: `${score} 分`,
-                render: (_: unknown, row: (typeof judgeScoreRows)[number]) =>
-                  row.distribution[score] ?? '—',
-              })),
-            ]}
-            scroll={{ x: 680 }}
-          />
-          {Object.keys(judge.dropped).length > 0 && (
-            <Typography.Text type="secondary">
-              淘汰原因：{Object.entries(judge.dropped).map(([why, count]) => `${why} ×${count}`).join('；')}
-            </Typography.Text>
-          )}
+          <ScoreDistribution rows={judgeScoreRows} />
+          <OpenDropReasons reasons={Object.entries(judge.dropped).map(([reason, count]) => ({ reason, count }))} />
         </Space>
       </section>
 
@@ -370,6 +361,7 @@ export default function OpenEvalReport({ report, runId }: { report: OpenEvalRepo
                 {movieStatusTag(movie)}
                 <Typography.Text type="secondary">
                   {movie.n_hits + movie.n_new_words} 条标签 · 通过率 {percent(movie.pass_rate)}
+                  {' '}· 耗时 {formatDuration(movie.elapsed_ms)}
                 </Typography.Text>
               </Space>
             ),
@@ -380,7 +372,7 @@ export default function OpenEvalReport({ report, runId }: { report: OpenEvalRepo
                   <Alert type="warning" showIcon
                     message={`评审失败（产出保留，不计入通过率）：${movie.review_error}`} />
                 )}
-                {movie.metrics && <ScoreDistribution metrics={movie.metrics} />}
+                {movie.metrics && <ScoreDistribution rows={reviewDistribution(movie.metrics)} />}
                 {movieLabelRows(movie).length > 0 && (
                   <Table<LabelRow>
                     size="small"

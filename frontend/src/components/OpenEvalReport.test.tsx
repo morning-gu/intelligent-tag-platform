@@ -1,8 +1,7 @@
 // 开放评测报告视图测试（三维评审口径，分支式内容组织）：以与后端
 // open_report.assemble_open_report 键逐一镜像的夹具驱动各块视图——
 // ① banner/warnings 逐条 Alert ② 汇总卡（通过率族
-// + 新词占比 + 三维满分率，null → 暂无）③ 评分分布表（0-4 五档 + 无法
-// 判断 + 联合满分率）④ judge 审计段（数量漏斗/三维聚合/dropped 中文键/
+// + 新词占比及耗时）③ 评分分布表（0-4 五档及无法判断）④ judge 审计段（数量漏斗/三维聚合/dropped 中文键/
 // bands）⑤ 逐片折叠明细（默认折叠；展开后失败片置顶、评审失败次之；
 // 标签三维分 + 理由，展开行看评审理由/摘录/judge 参考）⑥ 失败清单两块
 // 分开 ⑦ 下载五链接 href 字面量 ⑧ calibre 小字（同模标注）。
@@ -73,6 +72,7 @@ function movie(over: Partial<OpenMovieRow> = {}): OpenMovieRow {
 function baseReport(over: Partial<OpenEvalReportData> = {}): OpenEvalReportData {
   return {
     schema_version: 3, status: 'cancelled', source_run_id: null,
+    started_at: '2026-11-20T10:00:00', finished_at: '2026-11-20T10:01:10',
     banner: ['部分运行：指标仅覆盖完成影片，与全量口径不可直接横比'],
     sample_accounting: { total: 3, ok: 2, failed: 1, review_failed: 0 },
     summary: {
@@ -96,7 +96,10 @@ function baseReport(over: Partial<OpenEvalReportData> = {}): OpenEvalReportData 
         semantics: { n: 5, average: 3.0, distribution: [0, 0, 1, 2, 2], null: 0 },
         value: { n: 5, average: 2.8, distribution: [0, 1, 1, 2, 1], null: 0 },
       },
-      dropped: { 'judge 评分未过线（value=1 < 2）': 2 },
+      dropped: {
+        'judge 评分未过线（value=1 < 2）': 2,
+        'judge 评分未过线（relevance=1 < 2）': 1,
+      },
       bands: { duplicate: 3, suspect: 1, new: 2 },
     },
     calibre: {
@@ -122,24 +125,31 @@ describe('OpenEvalReport 报告视图', () => {
     expect(screen.getByText('评审失败 1 部，已整体排除出通过率')).toBeInTheDocument()
   })
 
-  it('汇总卡：通过率族 + 新词占比 + 三维满分率，样本核算三类分开', () => {
+  it('汇总卡：通过率、新词占比、样本核算及时间', () => {
     render(<OpenEvalReport report={baseReport()} runId={RUN_ID} />)
     const section = screen.getByRole('region', { name: '汇总' })
     expect(within(section).getByText('75.0%（3/4）')).toBeInTheDocument() // 评审通过率
     expect(within(section).getAllByText('50.0%').length).toBeGreaterThanOrEqual(2) // 新词通过率/新词占比同值
     expect(within(section).getByText('100.0%')).toBeInTheDocument() // 命中通过率
-    expect(within(section).getByText('25.0%')).toBeInTheDocument() // 三维同时满分
+    expect(within(section).queryByText('三维同时满分')).not.toBeInTheDocument()
+    expect(within(section).getByText('2026-11-20 10:00:00')).toBeVisible()
+    expect(within(section).getByText('2026-11-20 10:01:10')).toBeVisible()
+    expect(within(section).getByText('1 分 10 秒')).toBeVisible()
     expect(within(section).getByText(/2 产出成功（其中 0 部评审失败） \/ 1 产出失败（共 3）/)).toBeInTheDocument()
     expect(within(section).getByText(/4（新词 2 \/ 命中 2）/)).toBeInTheDocument()
   })
 
-  it('评分分布表：逐维均分/满分率/0-4 分布/无法判断 + 联合满分率', () => {
+  it('独立评审和 Judge 分布表共用列顺序，无法判断位置一致', () => {
     render(<OpenEvalReport report={baseReport()} runId={RUN_ID} />)
     const section = screen.getByRole('region', { name: '评分分布' })
     expect(within(section).getByText('内容相关性')).toBeInTheDocument()
     expect(within(section).getByText('3.20 / 4')).toBeInTheDocument()
-    expect(within(section).getByText('内容与语义同时满分 40.0%')).toBeInTheDocument()
-    expect(within(section).getByText('三维同时满分 25.0%')).toBeInTheDocument()
+    const judge = screen.getByRole('region', { name: 'judge 审计' })
+    const headers = (region: HTMLElement) => within(region).getAllByRole('columnheader').map((cell) => cell.textContent)
+    expect(headers(section)).toEqual([
+      '评分维度', '评分条数', '均分', '0 分', '1 分', '2 分', '3 分', '4 分', '无法判断',
+    ])
+    expect(headers(judge)).toEqual(headers(section))
   })
 
   it('judge 审计段：漏斗图 + 三维聚合 + dropped 中文键 + bands', () => {
@@ -153,7 +163,12 @@ describe('OpenEvalReport 报告视图', () => {
     expect(within(section).getByText('50.0% · 按已评分候选')).toBeInTheDocument()
     expect(within(section).getByText(/Judge 通过率（按合并候选）50\.0%/)).toBeInTheDocument()
     expect(within(section).getByText(/duplicate 3/)).toBeInTheDocument()
-    expect(within(section).getByText(/judge 评分未过线（value=1 < 2） ×2/)).toBeInTheDocument()
+    expect(within(section).queryByText('judge 评分未过线（value=1 < 2）')).not.toBeInTheDocument()
+    fireEvent.click(within(section).getByText('淘汰原因（3 条）'))
+    const group = within(section).getByRole('row', { name: /Judge 评分未过线 3/ })
+    expect(group).toBeInTheDocument()
+    fireEvent.click(within(group).getByRole('button', { name: /展开行|Expand row/ }))
+    expect(within(section).getByText('judge 评分未过线（value=1 < 2）')).toBeInTheDocument()
     expect(within(section).getByText('3.50 / 4')).toBeInTheDocument() // judge relevance 均分
   })
 
@@ -164,7 +179,8 @@ describe('OpenEvalReport 报告视图', () => {
     const report = baseReport({ movies: [movie(), failed] })
     render(<OpenEvalReport report={report} runId={RUN_ID} />)
     const section = screen.getByRole('region', { name: '逐片明细' })
-    // 折叠态：标签名不出现
+    // 折叠态已经能看到逐片耗时，标签详情仍折叠。
+    expect(within(section).getByRole('button', { name: /铁道游击队.*耗时 1 秒/ })).toBeVisible()
     expect(within(section).queryByText('悬疑')).not.toBeInTheDocument()
     fireEvent.click(within(section).getByText('铁道游击队'))
     expect(await within(section).findByText('悬疑')).toBeInTheDocument()
@@ -205,7 +221,7 @@ describe('OpenEvalReport 报告视图', () => {
     expect(within(section).getByText('scene_025')).toBeInTheDocument()
     expect(within(section).getByText('评审引用场景')).toBeInTheDocument()
     expect(await within(section).findByText('judge 依据')).toBeInTheDocument()
-    expect(within(section).getByText(/生产 judge，仅供参考/)).toBeInTheDocument()
+    expect(within(section).getByText('生产 Judge 理由')).toBeInTheDocument()
     expect(within(section).getAllByText('原文摘录').length).toBeGreaterThan(0)
   })
 
@@ -248,7 +264,8 @@ describe('OpenEvalReport 报告视图', () => {
     expect(within(section).getByText('呈现 3 · 搜索 4 · 推荐 1')).toBeInTheDocument()
     const expandButtons = within(section).getAllByRole('button', { name: /展开行|Expand row/ })
     fireEvent.click(expandButtons[0])
-    expect(await within(section).findByText(/价值 3\.10（呈现 3 \/ 搜索 4 \/ 推荐 2）/)).toBeInTheDocument()
+    expect(within(section).getByText('3.10 / 4')).toBeInTheDocument()
+    expect(within(section).getByText('呈现 3 · 搜索 4 · 推荐 2')).toBeInTheDocument()
     expect(within(section).getByText('评分判定')).toBeInTheDocument()
     expect(within(section).getByText('四项评分条件均达标')).toBeInTheDocument()
     expect(within(section).getByText('释义限定严谨科学设定')).toBeInTheDocument()

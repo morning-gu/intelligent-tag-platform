@@ -1297,7 +1297,11 @@ def test_open_run_end_to_end(client):
     assert body["finished_at"] is not None
 
     rep = _await_report(client, run_id, base=_OPEN)
-    assert rep.json()["sample_accounting"]["ok"] == 2
+    report = rep.json()
+    assert report["sample_accounting"]["ok"] == 2
+    assert report["started_at"] == body["started_at"]
+    assert report["finished_at"] >= report["started_at"]
+    assert all(movie["elapsed_ms"] >= 0 for movie in report["movies"])
 
     # 白名单五件套（md/csv 在 json 后毫秒级落盘，逐文件轮询——同闭环口径）
     for name in ("report.md", "metrics.csv", "raw_results.json",

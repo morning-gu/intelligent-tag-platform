@@ -128,7 +128,7 @@ export interface OpenNewWordRow extends OpenLabelMount {
 export interface DimensionMetrics {
   evaluated_tags: number
   average: number | null
-  high_rate: number | null
+  high_rate?: number | null
   distribution: number[]
   undetermined: number
   undetermined_rate: number | null
@@ -140,8 +140,8 @@ export interface QualityMetrics {
   evaluated_tags: number
   max_score: number | null
   coverage: number | null
-  joint_high_rate: number | null
-  three_dimension_high_rate: number | null
+  joint_high_rate?: number | null
+  three_dimension_high_rate?: number | null
   undetermined_tags: number
   undetermined_rate: number | null
   relevance: DimensionMetrics
@@ -186,7 +186,7 @@ export interface OpenMovieRow {
   ok: boolean
   error: string | null
   review_error: string | null
-  elapsed_ms: number
+  elapsed_ms: number | null
   n_hits: number
   n_new_words: number
   hits: OpenHitRow[]
@@ -206,6 +206,8 @@ export interface OpenMovieRow {
  * 只计有判定行，评审失败片整体排除（None≠0）。 */
 export interface OpenEvalReport {
   schema_version: number
+  started_at?: string | null
+  finished_at?: string | null
   status: string
   source_run_id: string | null
   banner: string[]

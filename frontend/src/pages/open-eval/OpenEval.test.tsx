@@ -387,16 +387,16 @@ afterEach(() => {
 // ---------- 用例 ----------
 
 describe('OpenEval 开放评测页', () => {
-  it('挂载拉取数据集与历史：表单骨架 + 五指标列渲染，null 一律「暂无」', async () => {
+  it('挂载拉取数据集与历史：表单骨架 + 四项历史指标，null 一律「暂无」', async () => {
     mockIdleApis()
     render(<OpenEval />)
 
-    // 摘要五键列头（后端 _read_open_summary 直读 summary）
+    // 摘要列头（历史满分率可读，但页面不再展示）
     expect(screen.getByText('评审通过率')).toBeInTheDocument()
     expect(screen.getByText('新词通过率')).toBeInTheDocument()
     expect(screen.getByText('命中通过率')).toBeInTheDocument()
     expect(screen.getByText('新词占比')).toBeInTheDocument()
-    expect(screen.getByText('三维满分率')).toBeInTheDocument()
+    expect(screen.queryByText('三维满分率')).not.toBeInTheDocument()
 
     // succeeded 行出现即证明挂载历史拉取完成
     const okRow = (await screen.findByText('2026-11-20 10:00:00')).closest('tr')!
@@ -409,19 +409,19 @@ describe('OpenEval 开放评测页', () => {
     expect(okRow).toHaveTextContent('0.8')
     expect(okRow).toHaveTextContent('0.72')
     expect(okRow).toHaveTextContent('0.21')
-    expect(okRow).toHaveTextContent('0.25')
+    expect(okRow).not.toHaveTextContent('0.25')
 
-    // cancelled 行：12/30、失败 0，五指标 null → 暂无
+    // cancelled 行：12/30、失败 0，四项指标 null → 暂无
     const cancelledRow = screen.getByText('2026-11-19 09:00:00').closest('tr')!
     expect(cancelledRow).toHaveTextContent('已取消')
     expect(cancelledRow).toHaveTextContent('12/30')
-    expect(within(cancelledRow).getAllByText('暂无')).toHaveLength(5)
+    expect(within(cancelledRow).getAllByText('暂无')).toHaveLength(4)
 
     // interrupted 行（全 null 行以状态 Tag 文案定位）：
-    // 时间/数据集/影片数 + 五指标 → 8 个「暂无」
+    // 时间/数据集/影片数 + 四项指标 → 7 个「暂无」
     const interruptedRow = screen.getByText('已中断').closest('tr')!
     expect(interruptedRow).toHaveTextContent('已中断')
-    expect(within(interruptedRow).getAllByText('暂无')).toHaveLength(8)
+    expect(within(interruptedRow).getAllByText('暂无')).toHaveLength(7)
 
     // 表单骨架与数据集根展示（页面两大常驻块）
     expect(screen.getByText('新建评测')).toBeInTheDocument()

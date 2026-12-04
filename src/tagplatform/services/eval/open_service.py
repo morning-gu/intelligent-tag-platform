@@ -175,7 +175,7 @@ class OpenMovieResult:
     hits: list[dict]
     new_words: list[dict]
     review_error: str | None
-    elapsed_ms: int
+    elapsed_ms: int | None
 
 
 @dataclass
@@ -394,7 +394,7 @@ class OpenEvalService:
                         "n_dirs": len(library.dirs()),
                         "n_tags": len(library.tags())},
             "policy": {key: value for key, value in asdict(context.policy).items()
-                       if key not in {"generation_batch", "web_memes_enabled"}},
+                       if key not in {"generation_batch", "web_memes_enabled", "search_provider"}},
             "prompt": {"mode": "open",
                        "version": context.producer.prompt_version},
             "review": {**review_calibre(self.settings, self._llm, self._review_client),
@@ -742,7 +742,7 @@ class OpenEvalService:
                 produced = []
         result = OpenMovieResult(tt=tt, title=title, ok=error is None,
                                  error=error, hits=hits, new_words=new_words,
-                                 review_error=review_error, elapsed_ms=0)
+                                 review_error=review_error, elapsed_ms=None)
         with self._lock:
             job.live[tt] = result
         if error is None:
@@ -802,7 +802,8 @@ class OpenEvalService:
                     results = [copy.deepcopy(job.live[tt]) for tt in job.movies if tt in job.live]
                     state = self._runs[job.run_id]
                     meta = {**job.meta, "status": "running", "done": state.done,
-                            "total": state.total, "failed": state.failed}
+                            "total": state.total, "failed": state.failed,
+                            "started_at": state.started_at, "finished_at": state.finished_at}
                 report = assemble_open_report(results, meta, audit_dir=run_dir / "audit")
                 temporary = run_dir / "live.json.tmp"
                 _dump_json(temporary, report)

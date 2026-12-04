@@ -4,7 +4,7 @@
 // 全部 / 自定义多选，清单来自 datasets/{id}/movies）、生成策略和并发度（默认 4）；
 // ② 进行中卡片——进度条 done/total + 取消（取消是受理语义，status 转
 // cancelled 终态由轮询推进发现，受理后不清轮询）；③ 历史表——五指标列
-// （评审通过率/新词通过率/命中通过率/新词占比/三维满分率）多轮趋势
+// （评审通过率/新词通过率/命中通过率/新词占比）多轮趋势
 // 一眼可见，null 一律「暂无」（None≠0 纪律）；④ 报告卡片——行点击取
 // report.json，OpenEvalReport 组件渲染报告视图（open-eval Task 8，镜像
 // ClosedEval.tsx 的 ClosedEvalReportView 接线，下载走 openFileUrl 五件套）。
@@ -148,7 +148,6 @@ const columns: NonNullable<TableProps<OpenRunSummary>['columns']> = [
   { title: '新词通过率', dataIndex: 'new_pass', render: metricText },
   { title: '命中通过率', dataIndex: 'hit_pass', render: metricText },
   { title: '新词占比', dataIndex: 'new_ratio', render: metricText },
-  { title: '三维满分率', dataIndex: 'three_high', render: metricText },
 ]
 
 export default function OpenEval() {

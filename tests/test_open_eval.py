@@ -887,7 +887,7 @@ def test_history_summary_from_report(open_setup):
     assert mine["new_pass"] == pytest.approx(1.0)
     assert mine["hit_pass"] == pytest.approx(1.0)
     assert mine["new_ratio"] == pytest.approx(2 / 5)
-    assert mine["three_high"] == pytest.approx(0.0)
+    assert mine["three_high"] is None  # 新报告停算，历史接口保留兼容字段
     assert by_id["run-ghost"]["status"] == "interrupted"
     five = ("pass_rate", "new_pass", "hit_pass", "new_ratio", "three_high")
     assert all(by_id["run-ghost"][k] is None for k in five)

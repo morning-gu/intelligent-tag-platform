@@ -170,8 +170,8 @@ def test_assemble_summary_micro_rates_and_metrics():
     assert metrics["relevance"]["average"] == pytest.approx((4 + 2 + 4 + 3) / 4)
     assert metrics["relevance"]["distribution"] == [0, 0, 1, 1, 2]
     assert metrics["relevance"]["undetermined"] == 0
-    # 三维满分率：仅新词甲 4/4/4，分母 = 三维均有分的 4 行
-    assert metrics["three_dimension_high_rate"] == pytest.approx(1 / 4)
+    # 新报告停算满分率，其余逐维分布仍照常统计。
+    assert "three_dimension_high_rate" not in metrics
 
 
 def test_review_failed_movie_excluded_but_output_kept():
@@ -505,7 +505,7 @@ def test_read_open_summary_five_keys(tmp_path):
                        "new_pass": pytest.approx(1.0),
                        "hit_pass": pytest.approx(1.0),
                        "new_ratio": pytest.approx(0.5),
-                       "three_high": pytest.approx(0.5)}
+                       "three_high": None}
 
 
 def test_read_open_summary_missing_or_broken(tmp_path):

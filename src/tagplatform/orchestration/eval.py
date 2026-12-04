@@ -821,6 +821,10 @@ def get_open_run_report(settings: Settings, run_id: str) -> dict:
                     if upgraded is not None:
                         return upgraded
                     raise HTTPException(status_code=410, detail="旧版开放评测报告已停用")
+                if "started_at" not in report or "finished_at" not in report:
+                    meta = _read_json_object(run_dir / "meta.json") or {}
+                    for key in ("started_at", "finished_at"):
+                        report.setdefault(key, meta.get(key))
                 fill_open_report_label_details(report.get("movies") or [], run_dir / "audit")
                 return report
     raise HTTPException(status_code=404,
