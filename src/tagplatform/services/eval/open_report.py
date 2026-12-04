@@ -205,8 +205,9 @@ def _judge_section(audit_dir: Path | None, ok_films: list[str],
       raw（原始生成 Σruns.items）→ merged（两级合并保留）→ verdicts
       （judge 返回判决）→ judge_passed（过小节 4 过滤：merged − 过滤段
       淘汰，按 is_filter_stage_drop 区分过滤段与目录归属段）→ cluster_kept
-      （一阶段聚类代表及二阶段通过项）→ rank_kept（配额保留）→ final（目录
-      归属成功 Σaccepted）。比率七项：合并保留率 / judge 返回覆盖率 /
+      （一阶段聚类代表及其他通过项）→ semantic_dedup_kept（语义判重后保留）
+      → rank_kept（配额保留）→ final（目录归属成功 Σaccepted）。
+      比率包括合并保留率 / judge 返回覆盖率 /
       judge 通过率（按合并候选与按已评分候选两个分母）/ 排序配额保留率 /
       目录挂载成功率 / 最终生产保留率。审计无漏斗键（替身/旧管线）→
       None；
@@ -217,9 +218,10 @@ def _judge_section(audit_dir: Path | None, ok_films: list[str],
     读不到 → 空段 + warnings 追加警示。
     """
     totals = dict.fromkeys(("raw", "merged", "verdicts", "judge_passed",
-                            "cluster_kept", "rank_kept", "final"), 0)
+                            "cluster_kept", "semantic_dedup_kept", "rank_kept", "final"), 0)
     funnel_contributed = contributed = 0
     has_clustering = False
+    has_semantic_dedup = False
     verdict_rows: list[dict] = []
     dropped: dict[str, int] = {}
     bands = {key: 0 for key in _BAND_KEYS}
@@ -265,6 +267,12 @@ def _judge_section(audit_dir: Path | None, ok_films: list[str],
                 has_clustering = True
                 pruned = max(0, clustering["input"] - len(clustering["clusters"]))
                 cluster_kept = max(0, judge_passed - pruned)
+            semantic_dedup = audit.get("semantic_dedup")
+            kept_count = semantic_dedup.get("kept") if isinstance(semantic_dedup, dict) else None
+            semantic_dedup_kept = cluster_kept
+            if type(kept_count) is int and 0 <= kept_count <= cluster_kept:
+                has_semantic_dedup = True
+                semantic_dedup_kept = kept_count
             library = audit.get("library")
             align = library.get("align") if isinstance(library, dict) else None
             truncated = (library.get("truncated")
@@ -275,7 +283,8 @@ def _judge_section(audit_dir: Path | None, ok_films: list[str],
             totals["verdicts"] += verdicts_n
             totals["judge_passed"] += judge_passed
             totals["cluster_kept"] += cluster_kept
-            totals["rank_kept"] += max(0, cluster_kept - truncated_n)
+            totals["semantic_dedup_kept"] += semantic_dedup_kept
+            totals["rank_kept"] += max(0, semantic_dedup_kept - truncated_n)
             totals["final"] += accepted_n
             for row in verdicts or []:
                 if isinstance(row, dict):
@@ -295,7 +304,7 @@ def _judge_section(audit_dir: Path | None, ok_films: list[str],
             "judge_pass_rate": _rate(totals["judge_passed"], totals["merged"]),
             "judge_pass_rate_scored": _rate(totals["judge_passed"],
                                             totals["verdicts"]),
-            "rank_keep_rate": _rate(totals["rank_kept"], totals["cluster_kept"]),
+            "rank_keep_rate": _rate(totals["rank_kept"], totals["semantic_dedup_kept"]),
             "dir_mount_rate": _rate(totals["final"], totals["rank_kept"]),
             "final_keep_rate": _rate(totals["final"], totals["merged"]),
         }
@@ -303,6 +312,11 @@ def _judge_section(audit_dir: Path | None, ok_films: list[str],
             funnel["cluster_keep_rate"] = _rate(totals["cluster_kept"], totals["judge_passed"])
         else:
             funnel.pop("cluster_kept")
+        if has_semantic_dedup:
+            funnel["semantic_dedup_keep_rate"] = _rate(
+                totals["semantic_dedup_kept"], totals["cluster_kept"])
+        else:
+            funnel.pop("semantic_dedup_kept")
     return {
         "funnel": funnel,
         "scores": _judge_score_summary(verdict_rows),
@@ -517,7 +531,8 @@ def render_open_report_md(report: dict) -> str:
     lines += ["", "## judge 审计与生产漏斗", ""]
     funnel = judge.get("funnel")
     if funnel:
-        rank_input = funnel.get("cluster_kept", funnel["judge_passed"])
+        cluster_kept = funnel.get("cluster_kept", funnel["judge_passed"])
+        rank_input = funnel.get("semantic_dedup_kept", cluster_kept)
         lines += [
             f"- 原始生成 → 合并保留：{funnel['merged']}/{funnel['raw']}"
             f"（{_pct(funnel.get('merge_keep_rate'))}）",
@@ -527,8 +542,11 @@ def render_open_report_md(report: dict) -> str:
             f"（{_pct(funnel.get('judge_pass_rate'))}）/ 按已评分候选"
             f" {funnel['judge_passed']}/{funnel['verdicts']}"
             f"（{_pct(funnel.get('judge_pass_rate_scored'))}）",
-            *([f"- 聚类后保留率：{rank_input}/{funnel['judge_passed']}"
+            *([f"- 聚类后保留率：{cluster_kept}/{funnel['judge_passed']}"
                f"（{_pct(funnel.get('cluster_keep_rate'))}）"] if "cluster_kept" in funnel else []),
+            *([f"- 语义判重后保留率：{rank_input}/{cluster_kept}"
+               f"（{_pct(funnel.get('semantic_dedup_keep_rate'))}）"]
+              if "semantic_dedup_kept" in funnel else []),
             f"- 排序配额保留率：{funnel['rank_kept']}/{rank_input}"
             f"（{_pct(funnel.get('rank_keep_rate'))}）",
             f"- 目录挂载成功率：{funnel['final']}/{funnel['rank_kept']}"
@@ -660,12 +678,16 @@ def write_open_report(run_dir: Path, report: dict) -> None:
             writer.writerow([f"{axis}_average",
                              dim.get("average") if dim.get("average") is not None else "",
                              sum(dim.get("distribution") or [])])
-        # judge 数量漏斗七率（n = 对应分母；审计缺失 → 空值）
+        # Judge 数量漏斗各环节保留率（n = 对应分母；审计缺失 → 空值）。
         funnel = (report.get("judge") or {}).get("funnel") or {}
-        rank_denominator = "cluster_kept" if "cluster_kept" in funnel else "judge_passed"
+        dedup_denominator = "cluster_kept" if "cluster_kept" in funnel else "judge_passed"
+        rank_denominator = "semantic_dedup_kept" if "semantic_dedup_kept" in funnel else dedup_denominator
         if "cluster_kept" in funnel:
             writer.writerow(["cluster_keep_rate", funnel.get("cluster_keep_rate"),
                              funnel.get("judge_passed")])
+        if "semantic_dedup_kept" in funnel:
+            writer.writerow(["semantic_dedup_keep_rate", funnel.get("semantic_dedup_keep_rate"),
+                             funnel.get(dedup_denominator)])
         for metric, denominator in (("merge_keep_rate", "raw"),
                                     ("judge_coverage", "merged"),
                                     ("judge_pass_rate", "merged"),

@@ -4,7 +4,7 @@
 //  口径（judge 通过率按合并候选、最终生产保留率）。null 比率「暂无」。
 import type { JudgeFunnel } from '../api/evalOpen'
 
-const COLORS = ['#1677ff', '#3d8bff', '#64a9ff', '#8bc7ff', '#b2e5ff', '#d6f0ff', '#e7f6ff']
+const COLORS = ['#1677ff', '#3d8bff', '#64a9ff', '#8bc7ff', '#b2e5ff', '#c4eaff', '#d6f0ff', '#e7f6ff']
 const ZERO_COLOR = '#d9d9d9'
 
 function percent(value: number | null): string {
@@ -22,7 +22,8 @@ interface Stage {
 }
 
 function stages(f: JudgeFunnel): Stage[] {
-  const rankInput = f.cluster_kept ?? f.judge_passed
+  const clusterKept = f.cluster_kept ?? f.judge_passed
+  const rankInput = f.semantic_dedup_kept ?? clusterKept
   return [
     { label: '原始生成', value: f.raw, fraction: `${f.raw}`, rate: null, rateLabel: '' },
     { label: f.cluster_kept === undefined ? '合并保留' : '送审候选', value: f.merged, fraction: `${f.merged} / ${f.raw}`, rate: f.merge_keep_rate, rateLabel: f.cluster_kept === undefined ? '合并保留率' : '送审保留率' },
@@ -32,6 +33,11 @@ function stages(f: JudgeFunnel): Stage[] {
       label: '聚类后保留', value: f.cluster_kept,
       fraction: `${f.cluster_kept} / ${f.judge_passed}`,
       rate: f.cluster_keep_rate ?? null, rateLabel: '聚类保留率',
+    }]),
+    ...(f.semantic_dedup_kept === undefined ? [] : [{
+      label: '语义判重后保留', value: f.semantic_dedup_kept,
+      fraction: `${f.semantic_dedup_kept} / ${clusterKept}`,
+      rate: f.semantic_dedup_keep_rate ?? null, rateLabel: '判重保留率',
     }]),
     { label: '排序配额保留', value: f.rank_kept, fraction: `${f.rank_kept} / ${rankInput}`, rate: f.rank_keep_rate, rateLabel: '配额保留率' },
     { label: '最终生产保留', value: f.final, fraction: `${f.final} / ${f.rank_kept}`, rate: f.dir_mount_rate, rateLabel: '挂载成功率' },

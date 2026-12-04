@@ -97,4 +97,4 @@ Judge 不再单独返回 `dir_fits` 目录契合布尔值，而是将标签与�
 
 一阶段代表词最终挂载到全片级时，所在簇须有至少 3 个候选样本，包含代表词自身。样本不足的候选记入 `dropped`，由后续合格候选补位。该门槛同时适用于新词与库内复用，场景级、角色级和二阶段产出继续使用各自的证据规则。
 
-审计用 `runs` 记录两阶段的原始候选和分批请求，用 `merged` 记录送审候选，用 `verdicts` 和 `judge_trace` 记录判决和原始响应。候选编号串起 `dropped` 的淘汰原因、`clustering` 的簇成员和代表、`library.truncated` 的配额淘汰及 `accepted` 的最终去向。评测漏斗单列聚类后的保留数。 [提示词样本](open-tag-prompts/README.md)
+审计用 `runs` 记录两阶段的原始候选和分批请求，用 `merged` 记录送审候选，用 `verdicts` 和 `judge_trace` 记录判决和原始响应。候选编号串起 `dropped` 的淘汰原因、`clustering` 的簇成员和代表、`semantic_dedup` 的组内选词、`library.truncated` 的配额淘汰及 `accepted` 的最终去向。评测漏斗分别展示聚类和语义判重后的保留数。 [提示词样本](open-tag-prompts/README.md)

@@ -151,13 +151,15 @@ export interface QualityMetrics {
 
 /** judge 生产数量漏斗（审计跨片求和后整 run 算比率，None≠0）：
  * raw 原始生成 → merged 合并保留 → verdicts judge 返回 → judge_passed
- * 过滤段通过 → rank_kept 排序配额保留 → final 目录归属成功。 */
+ * 过滤段通过 → cluster_kept 聚类后保留 → semantic_dedup_kept 语义判重后保留
+ * → rank_kept 排序配额保留 → final 目录归属成功。 */
 export interface JudgeFunnel {
   raw: number
   merged: number
   verdicts: number
   judge_passed: number
   cluster_kept?: number
+  semantic_dedup_kept?: number
   rank_kept: number
   final: number
   merge_keep_rate: number | null
@@ -165,6 +167,7 @@ export interface JudgeFunnel {
   judge_pass_rate: number | null
   judge_pass_rate_scored: number | null
   cluster_keep_rate?: number | null
+  semantic_dedup_keep_rate?: number | null
   rank_keep_rate: number | null
   dir_mount_rate: number | null
   final_keep_rate: number | null
@@ -317,7 +320,7 @@ export interface OpenMovieAudit {
   directory_targets?: Record<string, string[]>
   directory_paths?: Record<string, string>
   verdicts?: JudgeVerdictRow[]
-  dropped?: { tag: string; candidate_id?: string; why: string }[]
+  dropped?: { tag: string; candidate_id?: string; why: string; kept_candidate_id?: string }[]
   accepted?: (CandidateProvenance & {
     tag: string
     candidate_id?: string

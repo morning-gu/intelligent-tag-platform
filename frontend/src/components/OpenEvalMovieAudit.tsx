@@ -80,7 +80,7 @@ export function formatJudgeValueReasons(reasons?: Record<string, string>): strin
 /** 新审计按候选编号对齐，旧审计仍可按标签名读取。 */
 function auditRows(audit: OpenMovieAudit): AuditRow[] {
   const verdicts = new Map((audit.verdicts ?? []).map((row) => [row.candidate_id ?? row.tag, row]))
-  const dropped = new Map((audit.dropped ?? []).map((row) => [row.candidate_id ?? row.tag, row.why]))
+  const dropped = new Map((audit.dropped ?? []).map((row) => [row.candidate_id ?? row.tag, row]))
   const kept = new Map((audit.accepted ?? []).map((row) => [row.candidate_id ?? row.candidate ?? row.tag, row]))
   const mergedInto = new Map((audit.accepted ?? []).flatMap((row) =>
     (row.merged_candidate_ids ?? []).map((id) => [id, row.tag] as const)))
@@ -99,7 +99,9 @@ function auditRows(audit: OpenMovieAudit): AuditRow[] {
     const id = candidate.candidate_id ?? candidate.tag
     const verdict = verdicts.get(id)
     const final = kept.get(id)
-    const why = dropped.get(id)
+    const drop = dropped.get(id)
+    const dedupWinner = drop?.kept_candidate_id ? candidateNames.get(drop.kept_candidate_id) : undefined
+    const why = drop && (dedupWinner ? `${drop.why}（组内保留：${dedupWinner}）` : drop.why)
     const parentTag = mergedInto.get(id)
     const unassigned = audit.error ? '生产中断' : '未进入产出'
     const outcome = final

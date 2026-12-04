@@ -163,6 +163,22 @@ describe('OpenEvalMovieAudit 生产审计面板', () => {
     expect(screen.getByText('保留（库内标准名：镜像母题）')).toBeInTheDocument()
   })
 
+  it('判重淘汰项显示组内保留的原词', async () => {
+    mockedFetch.mockResolvedValue(diagnostics({
+      audit: {
+        merged: [
+          { tag: '复仇', candidate_id: 'film-1' },
+          { tag: '复仇失败', candidate_id: 'web-1' },
+        ],
+        dropped: [{
+          tag: '复仇', candidate_id: 'film-1', kept_candidate_id: 'web-1', why: '语义判重淘汰',
+        }],
+      },
+    }))
+    render(<OpenEvalMovieAudit runId={RUN_ID} tt="tt0067116" />)
+    expect(await screen.findByText('语义判重淘汰（组内保留：复仇失败）')).toBeInTheDocument()
+  })
+
   it('聚类记录缺少代表候选详情时仍显示原去向', async () => {
     mockedFetch.mockResolvedValue(diagnostics({
       audit: {
