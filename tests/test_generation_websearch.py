@@ -21,9 +21,9 @@ WebSearchProducer。
   带 tag_id 落来源目录；落点缺失的一侧零产出、库不可用/片名为空 → 空列表
   （生成不出来不算失败）；policy.allow_new_tags=False 只留素材来源、
   max_tags>0 截断奖项（0 视为不限，前端隐藏该字段时传 0 不应变零产出）；
-  零网络客户端（`llm.zero_network`）跳过检索——无证据卡、置信度取下档，
+  零网络客户端（`llm.zero_network`）跳过检索——无证据卡、置信度取下档（0），
   注入 transport 时检索资料进 prompt 并生成 `web:{序号}` 证据卡（置信度
-  取上档），两条检索词按 url 跨词去重。
+  取上档，1），两条检索词按 url 跨词去重。
 
 零网络红线：全程用 MockLLM（`zero_network = True`）或注入桩 transport，
 真实 httpx 不出网。MockLLM 按片名哈希确定性产出，用例据此钉死期望值
@@ -354,7 +354,7 @@ def test_producer_lands_awards_and_sources_on_their_dirs(content_fixture):
 
     # 零网络客户端跳过检索：无检索资料 → 无证据卡、置信度取下档
     assert all(t.evidence == [] for t in out)
-    assert {t.confidence for t in out} == {0.5}
+    assert {t.confidence for t in out} == {0.0}
 
 
 def test_producer_single_award_and_no_source_for_other_title(content_fixture):
@@ -466,7 +466,7 @@ def test_producer_searches_and_builds_evidence_cards(content_fixture):
     assert all(call["body"]["count"] == 6 for call in transport.calls)
 
     # 有检索资料 → 置信度上档，证据卡带 web:{序号}（本模式无场景可锚）
-    assert {t.confidence for t in out} == {0.7}
+    assert {t.confidence for t in out} == {1.0}
     assert out[0].evidence == [Evidence(
         scene_id="web:1", start_ms=0, end_ms=0,
         description="《示例电影》— 影片《示例电影》获第58届模拟国际电影节最佳影片奖。")]

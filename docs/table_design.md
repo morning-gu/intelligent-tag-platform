@@ -262,7 +262,7 @@ CREATE INDEX idx_pre_tag_review ON pre_asset_tag(review_status);
 | `candidate_alias` | 空 | 库内概念复核自动并入时保留的原候选词，审核通过后写入别名 | 空 |
 | `origin` | `closed` | `open`（不可变，记录产出来源） | `websearch`（不可变；不参与 open 的开放目录白名单校验，故奖项可落在 `dir_asset`） |
 
-websearch 行的 `confidence` 只有两档（有检索资料 0.7 / 无 0.5），`relevance_score` 恒空，
+websearch 行的 `confidence` 只有两档（有检索资料 1 / 无 0），`relevance_score` 恒空，
 `evidence_json` 存检索片段（`scene_id` 用 `web:{序号}`，`start_ms`/`end_ms` 均为 0）。
 
 v1 的 `candidate_type`（LLM 自拟分类）不再入表——生成端分类留在 mtg 审计文件，入库后的规范归属以目录为准。

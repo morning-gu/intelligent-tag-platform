@@ -63,9 +63,10 @@ _MAX_RESULTS_PER_QUERY = 6
 _MAX_HITS = 8
 #: 证据卡描述长度上限（审核抽屉里一行内可读）
 _MAX_EVIDENCE_CHARS = 300
-#: 置信度两档：本模式不做置信度建模，只用"检索资料有无"区分，供审核排序参考
-_CONFIDENCE_WITH_HITS = 0.7
-_CONFIDENCE_WITHOUT_HITS = 0.5
+#: 置信度两档：本模式不做置信度建模，只用"检索资料有无"区分（有=1 / 无=0），
+#: 供审核排序参考
+_CONFIDENCE_WITH_HITS = 1.0
+_CONFIDENCE_WITHOUT_HITS = 0.0
 
 __all__ = ["WebSearchProducer"]
 
