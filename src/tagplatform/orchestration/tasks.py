@@ -178,8 +178,7 @@ def create_generation_tasks(
     if mode == "open":
         batch = generation_batch or OpenGenerationBatch.from_settings(settings)
         policy = replace(policy or GenerationPolicy(), generation_batch=batch,
-                         web_memes_enabled=(settings.mtg_web_memes_enabled
-                                            if web_memes_enabled is None else web_memes_enabled))
+                         web_memes_enabled=web_memes_enabled is True)
     elif web_memes_enabled is not None:
         raise HTTPException(status_code=422, detail="网络热梗搜索开关只适用于开放生成")
     elif generation_batch is not None:

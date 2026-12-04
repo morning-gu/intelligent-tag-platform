@@ -356,8 +356,6 @@ class OpenEvalService:
         if generation_batch is not None:
             overrides = dict(zip(("mtg_scene_batch_size", "mtg_directory_batch_size"),
                                  generation_batch, strict=True))
-        if policy is not None and policy.web_memes_enabled is not None:
-            overrides["mtg_web_memes_enabled"] = policy.web_memes_enabled
         run_settings = self.settings.model_copy(update=overrides)
         try:
             modalities = sorted(run_settings.mtg_modality_set)
@@ -405,7 +403,7 @@ class OpenEvalService:
                        "ids": list(selected)},
             "modalities": modalities,
             "concurrency": concurrency,
-            "web_memes_enabled": run_settings.mtg_web_memes_enabled,
+            "web_memes_enabled": context.policy.web_memes_enabled is True,
             "generation_batch": {"scenes": run_settings.mtg_scene_batch_size,
                                  "directories": run_settings.mtg_directory_batch_size},
         }

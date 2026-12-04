@@ -360,7 +360,7 @@ def test_open_batch_settings_are_persisted_and_used_by_generation(client, tmp_pa
 
     response = client.get("/api/v1/generation/open-batch-defaults")
     assert response.status_code == 200
-    assert response.json() == {"scenes": 4, "directories": 3, "web_memes_enabled": True}
+    assert response.json() == {"scenes": 4, "directories": 3, "web_memes_enabled": False}
 
     _import_catalog(client)
     add_dirs([
@@ -384,9 +384,9 @@ def test_open_batch_settings_are_persisted_and_used_by_generation(client, tmp_pa
 
     payload = {"asset_ids": ["movie_001"], "mode": "open", "policy": {"max_tags": 4}}
     for override, batch, calls, web_enabled in [
-        ({}, {"scenes": 4, "directories": 3}, (1, 1), True),
-        ({"generation_batch": {"scenes": 1, "directories": 1}, "web_memes_enabled": False},
-         {"scenes": 1, "directories": 1}, (6, 2), False),
+        ({}, {"scenes": 4, "directories": 3}, (1, 1), False),
+        ({"generation_batch": {"scenes": 1, "directories": 1}, "web_memes_enabled": True},
+         {"scenes": 1, "directories": 1}, (6, 2), True),
     ]:
         response = client.post("/api/v1/generation/tasks", json={**payload, **override})
         assert response.status_code == 200, response.text
@@ -419,7 +419,7 @@ def test_open_batch_settings_are_persisted_and_used_by_generation(client, tmp_pa
         **payload, "mode": "closed", "web_memes_enabled": False,
     }).status_code == 422
     assert client.get("/api/v1/generation/open-batch-defaults").json() == {
-        "scenes": 4, "directories": 3, "web_memes_enabled": True,
+        "scenes": 4, "directories": 3, "web_memes_enabled": False,
     }
 
 def test_open_prompt_samples_capture_first_call_per_stage_and_batch(client, tmp_path,

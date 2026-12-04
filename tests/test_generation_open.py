@@ -450,7 +450,7 @@ def test_open_web_candidates_share_judge_and_dedup_without_output_caps(
     content.content.scenes[0].description = "完整的影片证据" * 50
     scenes = [scene.scene_id for scene in content.content.scenes]
     spec = _build_spec(session, content, "web", GenerationPolicy(
-        max_tags=1, max_tags_per_dir=1, dir_ids=["dir_theme"],
+        max_tags=1, max_tags_per_dir=1, dir_ids=["dir_theme"], web_memes_enabled=True,
     ))
 
     def web_candidate(index, term, level="highlight"):
@@ -467,7 +467,11 @@ def test_open_web_candidates_share_judge_and_dedup_without_output_caps(
                 web_candidate(5, "观众流行简称"), web_candidate(6, "戏外复用热词")]
     future = Future()
     future.set_result((web_rows, {"status": "completed", "submitted": 6, "bound": 6}))
-    monkeypatch.setattr(mtg_pipeline, "start_web_search", lambda *args: WebSearch({}, future=future))
+    def mock_web_search(*args, enabled):
+        assert enabled
+        return WebSearch({}, future=future)
+
+    monkeypatch.setattr(mtg_pipeline, "start_web_search", mock_web_search)
     generated = _FixedGenLLM(
         lambda run_id: [{"tag": name, "scope": "film", "scenes": scenes}
                         for name in ("全场都懂", "生成配额淘汰")]
@@ -518,7 +522,6 @@ def test_open_web_search_defaults_to_qianfan_without_provider_fallback(
     monkeypatch.delenv("TAGPLT_MTG_WEB_MEMES_PROVIDER", raising=False)
     settings = Settings(
         _env_file=None, use_mock_llm=False, mtg_judge_enabled=True,
-        mtg_web_memes_enabled=True,
         baidu_search_api_key=qianfan_key, bocha_search_api_key="bocha-test-key",
     )
     scheduled = []
@@ -529,7 +532,7 @@ def test_open_web_search_defaults_to_qianfan_without_provider_fallback(
         return pending
 
     monkeypatch.setattr(web_candidates._pool, "submit", submit)
-    search = web_candidates.start_web_search(settings, content_fixture, [], object())
+    search = web_candidates.start_web_search(settings, content_fixture, [], object(), enabled=True)
 
     if qianfan_key:
         assert scheduled == ["qianfan"]

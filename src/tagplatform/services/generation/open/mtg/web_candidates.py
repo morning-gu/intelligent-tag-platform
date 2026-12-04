@@ -50,8 +50,9 @@ class WebSearch:
         return candidates
 
 
-def start_web_search(settings: Settings, contents: ContentJSON, directories: list[dict], llm) -> WebSearch:
-    if not settings.mtg_web_memes_enabled:
+def start_web_search(settings: Settings, contents: ContentJSON, directories: list[dict], llm,
+                     *, enabled: bool) -> WebSearch:
+    if not enabled:
         return WebSearch({"status": "disabled"})
     if settings.use_mock_llm or getattr(llm, "zero_network", False) or not settings.mtg_judge_enabled:
         return WebSearch({"status": "skipped"})

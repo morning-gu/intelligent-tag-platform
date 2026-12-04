@@ -1,6 +1,6 @@
 import { Col, Form, InputNumber, Row, Switch, Typography } from 'antd'
 import { useEffect, useState } from 'react'
-import { fetchOpenGenerationBatchDefaults, type OpenGenerationBatch, type OpenGenerationDefaults } from '../api/openGenerationBatch'
+import { fetchOpenGenerationBatchDefaults, type OpenGenerationBatch } from '../api/openGenerationBatch'
 
 export interface OpenGenerationBatchDraft {
   scenes?: number | null
@@ -8,7 +8,7 @@ export interface OpenGenerationBatchDraft {
 }
 
 export function useOpenGenerationBatchDefaults(enabled = true) {
-  const [defaults, setDefaults] = useState<OpenGenerationDefaults>()
+  const [defaults, setDefaults] = useState<OpenGenerationBatch>()
   const [loadFailed, setLoadFailed] = useState(false)
 
   useEffect(() => {
@@ -52,7 +52,7 @@ const BATCH_FIELDS = [
 export default function OpenGenerationBatchFields({
   defaults, loadFailed,
 }: {
-  defaults?: OpenGenerationDefaults
+  defaults?: OpenGenerationBatch
   loadFailed: boolean
 }) {
   return (
@@ -84,12 +84,12 @@ export default function OpenGenerationBatchFields({
         name="web_memes_enabled"
         label="开启网络热梗搜索"
         preserve={false}
-        getValueProps={(value: boolean | undefined) => ({ checked: value ?? defaults?.web_memes_enabled })}
+        getValueProps={(value: boolean | undefined) => ({ checked: value ?? false })}
       >
-        <Switch aria-label="开启网络热梗搜索" disabled={defaults?.web_memes_enabled == null} />
+        <Switch aria-label="开启网络热梗搜索" />
       </Form.Item>
       {loadFailed && (
-        <Typography.Text type="secondary">读取开放生成默认配置失败，本次将使用服务配置。</Typography.Text>
+        <Typography.Text type="secondary">读取合批默认值失败，本次将使用服务配置。</Typography.Text>
       )}
     </>
   )

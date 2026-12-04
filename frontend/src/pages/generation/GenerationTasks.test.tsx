@@ -369,7 +369,7 @@ describe('GenerationTasks 生产任务页', () => {
     expect(screen.getByRole('spinbutton', { name: '每批目录数（k）' }))
       .toHaveAttribute('placeholder', '默认 3')
     const webSearch = screen.getByRole('switch', { name: '开启网络热梗搜索' })
-    expect(webSearch).toBeChecked()
+    expect(webSearch).not.toBeChecked()
     fireEvent.click(webSearch)
     fireEvent.change(sceneBatch, { target: { value: '6' } })
     fireEvent.change(screen.getByPlaceholderText('默认 30'), { target: { value: '20' } })
@@ -384,7 +384,7 @@ describe('GenerationTasks 生产任务页', () => {
       mode: 'open',
       policy: { max_tags: 20, dir_ids: ['dir_mood'] },
       generation_batch: { scenes: 6, directories: 3 },
-      web_memes_enabled: false,
+      web_memes_enabled: true,
     })
     expect(await screen.findByText('已创建 1 个任务')).toBeInTheDocument()
     // 成功后关弹窗并刷新列表

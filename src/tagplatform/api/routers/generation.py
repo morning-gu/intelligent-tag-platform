@@ -56,7 +56,7 @@ class GenerationTaskCreateRequest(BaseModel):
 class OpenGenerationDefaults(BaseModel):
     scenes: int
     directories: int
-    web_memes_enabled: bool
+    web_memes_enabled: bool = False
 
 
 @router.get("/generation/open-batch-defaults", response_model=OpenGenerationDefaults)
@@ -64,7 +64,6 @@ def get_open_batch_defaults(settings: Settings = Depends(get_settings_dep)) -> O
     return OpenGenerationDefaults(
         scenes=settings.mtg_scene_batch_size,
         directories=settings.mtg_directory_batch_size,
-        web_memes_enabled=settings.mtg_web_memes_enabled,
     )
 
 

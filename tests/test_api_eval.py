@@ -1319,21 +1319,25 @@ def test_open_run_end_to_end(client):
             "three_high"} <= set(mine)
 
 
-def test_open_eval_records_explicit_batch_override(client):
+@pytest.mark.parametrize("web_options, web_status", [
+    ({}, "disabled"),
+    ({"web_memes_enabled": True}, "skipped"),
+])
+def test_open_eval_records_batch_and_web_options(client, web_options, web_status):
     _seed_open_dataset_and_library(client)
     batch = {"scenes": 4, "directories": 3}
-    start = _open_start_run(client, generation_batch=batch, web_memes_enabled=False)
+    start = _open_start_run(client, generation_batch=batch, **web_options)
     assert start.status_code == 200, start.text
     run_id = start.json()["run_id"]
     assert run_id.endswith("-j4-k3")
     assert _await_terminal(client, run_id, base=_OPEN)["status"] == "succeeded"
     meta = _await_file(client, run_id, "meta.json", base=_OPEN).json()
     assert meta["generation_batch"] == batch
-    assert meta["web_memes_enabled"] is False
+    assert meta["web_memes_enabled"] is web_options.get("web_memes_enabled", False)
     audit_dir = Path(client.app.state.settings.open_eval_output_root) / run_id / "audit"
     audit_path = next(audit_dir.glob("*.json"))
     audit = json.loads(audit_path.read_text(encoding="utf-8"))
-    assert audit["web_search"]["status"] == "disabled"
+    assert audit["web_search"]["status"] == web_status
     assert _open_start_run(client, generation_batch={
         "scenes": 4, "directories": 17,
     }).status_code == 422

@@ -5,10 +5,6 @@ export interface OpenGenerationBatch {
   directories: number
 }
 
-export interface OpenGenerationDefaults extends OpenGenerationBatch {
-  web_memes_enabled?: boolean
-}
-
-export function fetchOpenGenerationBatchDefaults(): Promise<OpenGenerationDefaults> {
+export function fetchOpenGenerationBatchDefaults(): Promise<OpenGenerationBatch> {
   return apiFetch('/api/v1/generation/open-batch-defaults')
 }

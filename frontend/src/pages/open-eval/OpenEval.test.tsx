@@ -365,7 +365,7 @@ async function selectDataset(title: string) {
 
 beforeEach(() => {
   vi.mocked(fetchOpenGenerationBatchDefaults).mockReset().mockResolvedValue({
-    scenes: 4, directories: 3, web_memes_enabled: false,
+    scenes: 4, directories: 3,
   })
   mockedListOpenDatasets.mockReset()
   mockedListOpenMovies.mockReset()
