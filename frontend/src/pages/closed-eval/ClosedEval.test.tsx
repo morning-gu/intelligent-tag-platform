@@ -57,10 +57,17 @@ vi.mock('../../api/eval', async (importOriginal) => {
 
 // 明细表以模块级 stub 顶替（真实组件经 api mock 拉数——页面层只需断言挂载
 // 与 props 透传，模式同 ClosedEvalReport.test.tsx 的 movie-table mock；
-// vi.mocked(...).mock.calls.at(-1)[0] 即末次渲染 props）。
-vi.mock('../../components/ClosedEvalMovieTable', () => ({
-  default: vi.fn(() => <div data-testid="movie-table-stub" />),
-}))
+// vi.mocked(...).mock.calls.at(-1)[0] 即末次渲染 props）。RunFunnelSummary
+// 用真实实现（报告视图整体漏斗节消费——纯派生组件零请求）。
+vi.mock('../../components/ClosedEvalMovieTable', async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import('../../components/ClosedEvalMovieTable')
+  >()
+  return {
+    ...actual,
+    default: vi.fn(() => <div data-testid="movie-table-stub" />),
+  }
+})
 
 const mockedListDatasets = vi.mocked(listDatasets)
 const mockedListMovies = vi.mocked(listMovies)
@@ -102,7 +109,7 @@ const MOVIES: MovieRef[] = [
   { tt: 'tt0000003', title: '芙蓉镇' },
 ]
 
-/** 历史三行：succeeded（指标齐全）/ cancelled（四指标 null→暂无）/
+/** 历史三行：succeeded（五指标齐全）/ cancelled（五指标 null→暂无）/
  * interrupted（进度与指标全 null→暂无）。finished_at：succeeded/cancelled
  * 有终态时刻，interrupted（老 run）无 → 暂无。 */
 const RUNS_HISTORY: RunSummary[] = [
@@ -116,10 +123,12 @@ const RUNS_HISTORY: RunSummary[] = [
     started_at: '2026-11-19T10:00:00',
     finished_at: '2026-11-19T11:30:00',
     error: null,
-    ndcg10: 0.48,
     p10: 0.52,
-    r20: 0.31,
-    coverage_median: 0.55,
+    r10: 0.31270967,  // 长浮点：4 位小数截尾显示 0.3127（显示优化 2026-12-02）
+    r10_n_valid: 86,
+    p10_n3: 0.71,
+    r10_n3: 0.69,
+    ndcg10_graded: 0.48,
   },
   {
     run_id: 'run-20261118-090000-cd34',
@@ -131,10 +140,12 @@ const RUNS_HISTORY: RunSummary[] = [
     started_at: '2026-11-18T09:00:00',
     finished_at: '2026-11-18T10:05:00',
     error: null,
-    ndcg10: null,
     p10: null,
-    r20: null,
-    coverage_median: null,
+    r10: null,
+    r10_n_valid: null,
+    p10_n3: null,
+    r10_n3: null,
+    ndcg10_graded: null,
   },
   {
     run_id: 'run-20261117-080000-ef56',
@@ -146,14 +157,16 @@ const RUNS_HISTORY: RunSummary[] = [
     started_at: null,
     finished_at: null,
     error: null,
-    ndcg10: null,
     p10: null,
-    r20: null,
-    coverage_median: null,
+    r10: null,
+    r10_n_valid: null,
+    p10_n3: null,
+    r10_n3: null,
+    ndcg10_graded: null,
   },
 ]
 
-/** 挂载历史里发现的活跃 run 行（运行中无报告，四指标 null；终态时刻未到）。 */
+/** 挂载历史里发现的活跃 run 行（运行中无报告，五指标 null；终态时刻未到）。 */
 const RUNNING_SUMMARY: RunSummary = {
   run_id: 'run-20261120-120000-xy90',
   dataset_id: 'genome-scores',
@@ -164,10 +177,12 @@ const RUNNING_SUMMARY: RunSummary = {
   started_at: '2026-11-20T12:00:00',
   finished_at: null,
   error: null,
-  ndcg10: null,
   p10: null,
-  r20: null,
-  coverage_median: null,
+  r10: null,
+  r10_n_valid: null,
+  p10_n3: null,
+  r10_n3: null,
+  ndcg10_graded: null,
 }
 
 /** getRun 轮询中的进度快照（与 RUNNING_SUMMARY 同 run）。 */
@@ -206,10 +221,6 @@ const FAILED_SUMMARY: RunSummary = {
   status: 'failed',
   done: 14,
   error: 'RuntimeError: 收敛循环异常',
-  ndcg10: null,
-  p10: null,
-  r20: null,
-  coverage_median: null,
 }
 
 /** 终态刷新后的 succeeded 摘要行（404 写序窗口用例：行点击路由需要终态行）。 */
@@ -233,7 +244,10 @@ const INTERRUPTED_SKELETON_SUMMARY: RunSummary = {
 }
 
 /** getReport 成功夹具（与后端 report.json 组装结构同形，banner/warning 无）。 */
-const REPORT: ClosedEvalReport = {
+/** 旧 schema 形状的报告夹具（grid 带退役的 ndcg 键、baselines.prior 为旧
+ * 裸数组、无 schema/n_grid/ndcg 键——运行时容错全路径；类型断言豁免同
+ * ClosedEvalReport.test 的 OLD_REPORT 模式：旧形状本就不满足 v2 类型）。 */
+const REPORT = {
   banner: null,
   sample_accounting: { total: 30, ok: 28, failed: 2, invalid: 0, no_gt: 0 },
   grid: [
@@ -265,7 +279,7 @@ const REPORT: ClosedEvalReport = {
     gt_sha8: 'abcd1234',
   },
   note: 'genome relevance 是模型输出非人工标注',
-}
+} as unknown as ClosedEvalReport
 
 // ---------- mock 装配与查询辅助 ----------
 
@@ -318,14 +332,16 @@ afterEach(() => {
 // ---------- 用例 ----------
 
 describe('ClosedEval 闭环评测页', () => {
-  it('挂载拉取数据集与历史：行渲染状态 Tag/完成/指标列，null 一律「暂无」', async () => {
+  it('挂载拉取数据集与历史：行渲染状态 Tag/完成/四指标列，null 一律「暂无」，长浮点 4 位截尾', async () => {
     mockIdleApis()
     render(<ClosedEval />)
 
-    // 列头标约定取格（后端 _read_summary 统一约定：θ0.2/θ0.8 最近有值格）
-    expect(screen.getByText('nDCG@10(θ0.2)')).toBeInTheDocument()
+    // 记录行列（显示优化 2026-12-02：nDCG@10三档列不显示——载荷字段保留）
     expect(screen.getByText('P@10(θ0.2)')).toBeInTheDocument()
-    expect(screen.getByText('R@20(θ0.8)')).toBeInTheDocument()
+    expect(screen.getByText('R@10(θ0.8)')).toBeInTheDocument()
+    expect(screen.getByText('P@10(N=3)')).toBeInTheDocument()
+    expect(screen.getByText('R@10(N=3)')).toBeInTheDocument()
+    expect(screen.queryByText('nDCG@10三档(0.2,0.8)')).not.toBeInTheDocument()
 
     // succeeded 行出现即证明挂载历史拉取完成（数据集拉取由下拉选片用例证明）
     const okRow = (await screen.findByText('2026-11-19 10:00:00')).closest('tr')!
@@ -334,10 +350,11 @@ describe('ClosedEval 闭环评测页', () => {
     expect(okRow).toHaveTextContent('已成功')
     expect(okRow).toHaveTextContent('30/30')
     expect(within(okRow).getByText('2')).toBeInTheDocument()
-    expect(okRow).toHaveTextContent('0.48')
     expect(okRow).toHaveTextContent('0.52')
-    expect(okRow).toHaveTextContent('0.31')
-    expect(okRow).toHaveTextContent('0.55')
+    expect(okRow).toHaveTextContent('0.3127')  // 4 位小数截尾（夹具 0.31270967）
+    expect(okRow).not.toHaveTextContent('0.312709')
+    expect(okRow).toHaveTextContent('0.71')
+    expect(okRow).toHaveTextContent('0.69')
 
     // cancelled 行：12/30、失败 0，四指标 null → 暂无
     const cancelledRow = screen.getByText('2026-11-18 09:00:00').closest('tr')!
@@ -347,7 +364,7 @@ describe('ClosedEval 闭环评测页', () => {
     expect(within(cancelledRow).getAllByText('暂无')).toHaveLength(4)
 
     // interrupted 行（历史表无 run_id 列，全 null 行以状态 Tag 文案定位）：
-    // 进度/指标/开始/结束时间/数据集全 null → 9 个「暂无」
+    // 进度/四指标/开始/结束时间/数据集全 null → 9 个「暂无」
     const interruptedRow = screen.getByText('已中断').closest('tr')!
     expect(interruptedRow).toHaveTextContent('已中断')
     expect(within(interruptedRow).getAllByText('暂无')).toHaveLength(9)
@@ -418,7 +435,7 @@ describe('ClosedEval 闭环评测页', () => {
     expect(within(row).getByRole('button', { name: /删\s*除/ })).toBeDisabled()
   })
 
-  it('起跑：θ/K 逗号串解析为 number[]（默认档），并发度默认 4', async () => {
+  it('起跑：表单无 θ/K 档位输入（退役），载荷只有 dataset/movies/concurrency，并发度默认 4', async () => {
     mockIdleApis()
     mockedStartRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
     // 本用例只断言载荷：受理后的立即首拉给终态，轮询即止（不留活定时器跨卸载）
@@ -427,29 +444,25 @@ describe('ClosedEval 闭环评测页', () => {
     await screen.findByText('2026-11-19 10:00:00')
 
     await selectDataset('genome-scores（交集 83）')
-    // θ/K 填默认档（placeholder 即默认档位提示）
-    fireEvent.change(screen.getByPlaceholderText('默认档 0.2,0.4,0.6,0.8'), {
-      target: { value: '0.2,0.4,0.6,0.8' },
-    })
-    fireEvent.change(screen.getByPlaceholderText('默认档 5,10,20,40'), {
-      target: { value: '5,10,20,40' },
-    })
+    // θ/K 档位输入退役（报告重设计 2026-12-01：档位全局固定）
+    expect(screen.queryByText('θ 档位')).not.toBeInTheDocument()
+    expect(screen.queryByText('K 档位')).not.toBeInTheDocument()
+    expect(screen.queryByPlaceholderText(/默认档/)).not.toBeInTheDocument()
     // 并发度保持初始值 4（input value 为字符串）
     expect(screen.getByRole('spinbutton', { name: '并发度' })).toHaveValue('4')
 
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
 
     await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
+    // 严格深比较：载荷不含 thetas/ks 键（起跑档位退役）
     expect(mockedStartRun).toHaveBeenCalledWith({
       dataset: 'genome-scores',
       movies: { mode: 'preset30' },
-      thetas: [0.2, 0.4, 0.6, 0.8],
-      ks: [5, 10, 20, 40],
       concurrency: 4,
     })
   })
 
-  it('起跑：θ/K 留空不携带（服务端回退默认网格），影片集默认试点 30', async () => {
+  it('起跑：影片集默认试点 30（档位退役后载荷恒三键），服务端回退默认网格', async () => {
     mockIdleApis()
     mockedStartRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
     mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)

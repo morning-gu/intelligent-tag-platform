@@ -137,7 +137,7 @@ def normalize_scope(value) -> str | None:
 
 
 def parse_generation_items(text: str, max_items: int | None = 20, *,
-                           exact_names: bool = False) -> list[dict]:
+                           exact_names: bool = False, deduplicate: bool = True) -> list[dict]:
     """生成输出 → [{tag, scope, dimension, dir, scenes, reason, desc}]（非法项丢弃）。"""
     if max_items is not None and max_items <= 0:
         return []
@@ -150,9 +150,10 @@ def parse_generation_items(text: str, max_items: int | None = 20, *,
         if not tag or len(tag) > _MAX_TAG_LEN:
             continue
         key = tag if exact_names else tag.casefold()
-        if key in seen:
-            continue
-        seen.add(key)
+        if deduplicate:
+            if key in seen:
+                continue
+            seen.add(key)
         raw_scenes = entry.get("scenes")
         scenes = [s.strip() for s in raw_scenes if isinstance(s, str) and s.strip()] \
             if isinstance(raw_scenes, list) else []
@@ -324,6 +325,8 @@ def parse_judge_items(text: str, *, candidates_by_id: dict[str, dict] | None = N
             "confidence": _clamp_confidence(entry.get("confidence")),
             "scenes": scenes,
             "reason": reasons["relevance"] or str(entry.get("reason") or "").strip(),
+            **({"web_usage_supported": entry.get("web_usage_supported") is True}
+               if "web_usage_supported" in entry else {}),
         })
     if problems:
         raise MTGParseError("判决不合协议（" + "；".join(problems[:5]) + "）",

@@ -1,6 +1,10 @@
 // 纯 CSS 条形图（Task 9）：不引第三方图表库，每行以「标签 + 轨道 + 填充条 +
 // 数值」四段渲染；填充条宽度 = value/max 的百分比（行内 style，便于测试断言）。
 // max 可按行显式指定；缺省取全部条目 value 的最大值（全 0 时兜底为 1，避免除零）。
+// onRowClick（报告重设计 2026-12-01）：可选行点击——漏斗条点击下钻用；
+// 未传时行不可点。
+
+import type { JSX } from 'react'
 
 /** 单条数据：label 左侧文本、value 数值、max 显式上限（可选）、extra 附加说明（可选）。 */
 export interface BarItem {
@@ -19,7 +23,14 @@ function barWidthPercent(value: number, max: number): number {
   return Math.round(ratio * 10000) / 100
 }
 
-export default function BarChart({ items }: { items: BarItem[] }) {
+export default function BarChart({
+  items,
+  onRowClick,
+}: {
+  items: BarItem[]
+  /** 行点击（可选——漏斗条点击下钻用）；未传时行不可点。 */
+  onRowClick?: (label: string) => void
+}): JSX.Element {
   // 缺省上限：全部条目 value 的最大值（空列表/全 0 → 0，逐行再兜底为 1）
   const defaultMax = Math.max(0, ...items.map((item) => item.value))
 
@@ -30,11 +41,19 @@ export default function BarChart({ items }: { items: BarItem[] }) {
         const max =
           item.max !== undefined && item.max > 0 ? item.max : defaultMax > 0 ? defaultMax : 1
         const widthPct = barWidthPercent(item.value, max)
+        const clickable = onRowClick !== undefined
         return (
           <div
             key={item.label}
             data-testid={`bar-row-${item.label}`}
-            style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 8 }}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 12,
+              marginBottom: 8,
+              cursor: clickable ? 'pointer' : 'default',
+            }}
+            onClick={clickable ? () => onRowClick(item.label) : undefined}
           >
             <span
               style={{

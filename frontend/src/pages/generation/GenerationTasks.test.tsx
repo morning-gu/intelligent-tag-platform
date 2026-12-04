@@ -171,6 +171,7 @@ function mockApis(options: MockOptions = {}) {
     if (method === 'GET' && /^\/api\/v1\/generation\/tasks\/[^/]+$/.test(path)) {
       return options.detail ?? DETAIL
     }
+    if (path === '/api/v1/generation/open-batch-defaults') return { scenes: 4, directories: 3 }
     if (path === '/api/v1/assets' || path.startsWith('/api/v1/assets?')) return ASSETS
     if (path.startsWith('/api/v1/tags?')) return {
       items: [{ id: 'dir_mood', name: '情绪基调', parent_id: null }], total: 1,
@@ -356,8 +357,18 @@ describe('GenerationTasks 生产任务页', () => {
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '资产多选' }))
     // 场景项 title 带归并后缀（· 场景，任务归并到所属影片）
     fireEvent.click(await screen.findByTitle(/^星际穿越-场景2（a-scene）/))
-    // 模式切为开放、最大标签数填 20（最低置信度留空走后端默认）
+    fireEvent.click(screen.getByRole('radio', { name: '闭环' }))
+    expect(await screen.findByText('最大标签数')).toBeInTheDocument()
+    expect(screen.queryByRole('spinbutton', { name: '每批场景数（j）' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('spinbutton', { name: '每批目录数（k）' })).not.toBeInTheDocument()
+    // 开放任务的上限只管一、二阶段标签。
     fireEvent.click(screen.getByRole('radio', { name: '开放' }))
+    expect(await screen.findByText('通过 Judge 且可挂载的网络标签另计。')).toBeInTheDocument()
+    const sceneBatch = await screen.findByRole('spinbutton', { name: '每批场景数（j）' })
+    expect(sceneBatch).toHaveAttribute('placeholder', '默认 4')
+    expect(screen.getByRole('spinbutton', { name: '每批目录数（k）' }))
+      .toHaveAttribute('placeholder', '默认 3')
+    fireEvent.change(sceneBatch, { target: { value: '6' } })
     fireEvent.change(screen.getByPlaceholderText('默认 30'), { target: { value: '20' } })
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '标签目录' }))
     fireEvent.click(await screen.findByTitle('情绪基调'))
@@ -369,6 +380,7 @@ describe('GenerationTasks 生产任务页', () => {
       asset_ids: ['a-movie', 'a-scene'],
       mode: 'open',
       policy: { max_tags: 20, dir_ids: ['dir_mood'] },
+      generation_batch: { scenes: 6, directories: 3 },
     })
     expect(await screen.findByText('已创建 1 个任务')).toBeInTheDocument()
     // 成功后关弹窗并刷新列表

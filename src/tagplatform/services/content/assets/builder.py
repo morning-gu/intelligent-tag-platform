@@ -155,7 +155,7 @@ def scene_messages(title: str, year: str, genres: list[str],
                    cast_names: list[str], plan: ScenePlan,
                    image_urls: list[str]) -> list[dict]:
     """单场景分析请求：剧情原文 + 字幕行 + 关键帧 → 模板字段。"""
-    cast = "、".join(cast_names[:25]) or "（未提供，可按剧情推断但不要编造姓名）"
+    cast = "、".join(cast_names) or "（未提供，可按剧情推断但不要编造姓名）"
     lines = plan.dialogues
     if lines:
         dialogue_block = "\n".join(
@@ -433,7 +433,7 @@ def assemble_asset(movie_id: str, title: str, language: str, duration_ms: int,
 
 def plan_scenes(root: Path, movie_id: str, annotation: dict, k: int = 3,
                 subtitles: list[SubtitleLine] | None = None,
-                dialogue_limit: int = 5) -> list[ScenePlan]:
+                dialogue_limit: int | None = None) -> list[ScenePlan]:
     """annotation.story → ScenePlan 列表（含帧路径与该场景的字幕行）。"""
     frames_dir = root / "frames" / "frames" / movie_id
     plans: list[ScenePlan] = []
@@ -474,7 +474,7 @@ def _synopsis(meta: dict) -> str:
     return ""
 
 
-def _cast_entries(meta: dict, limit: int = 25) -> list[tuple[str, str | None]]:
+def _cast_entries(meta: dict) -> list[tuple[str, str | None]]:
     """meta.cast → [(角色名, 演员名)]（角色名缺失时退回演员名）。"""
     entries: list[tuple[str, str | None]] = []
     seen: set[str] = set()
@@ -484,8 +484,6 @@ def _cast_entries(meta: dict, limit: int = 25) -> list[tuple[str, str | None]]:
         if character and character not in seen:
             seen.add(character)
             entries.append((character, actor))
-        if len(entries) >= limit:
-            break
     return entries
 
 
@@ -507,7 +505,7 @@ class _MovieInputs:
 
 
 def _load_inputs(root: Path, movie_id: str, subtitles_zip: Path, k: int,
-                 dialogue_limit: int) -> _MovieInputs:
+                 dialogue_limit: int | None) -> _MovieInputs:
     """读盘段：meta/annotation/字幕 → 场景规划（一次模型调用都不发）。"""
     meta = json.loads((root / "meta_data" / "meta" / f"{movie_id}.json")
                       .read_text(encoding="utf-8"))
@@ -583,7 +581,7 @@ class AssetBuilder:
     """单部影片 → 上游模板格式的资产 JSON。客户端注入，便于离线测试。"""
 
     def __init__(self, root: Path, out_dir: Path, client, k: int = 3,
-                 workers: int = 2, sleep: float = 0.0, dialogue_limit: int = 5,
+                 workers: int = 2, sleep: float = 0.0, dialogue_limit: int | None = None,
                  subtitles_zip: Path | None = None, progress_cb=None,
                  infer: bool = True):
         self.root = Path(root)
@@ -683,7 +681,7 @@ class AssetBuilder:
                                 inputs.genres, inputs.cast_names, inputs.cast)
         scenes = _record_scene_stats(stats, plans, pairs, self.infer)
 
-        fallback = "；".join(s["description"] for s in scenes[:3])[:400]
+        fallback = "；".join(s["description"] for s in scenes if s["description"])
         summary, usage = self._summarize(movie_id, inputs.title, inputs.year,
                                          inputs.genres, _synopsis(inputs.meta),
                                          fallback)

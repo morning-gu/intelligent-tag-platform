@@ -40,6 +40,7 @@ from sqlalchemy.orm import Session
 from tagplatform.capabilities.prompts import get_prompt, render_prompt
 from tagplatform.services.tags.library import TagLibrary, try_load_library
 from tagplatform.schemas import ContentJSON
+from tagplatform.schemas.generation import OpenGenerationBatch
 from tagplatform.services.generation.base import (
     GenerationPolicy,
     GenerationSpec,
@@ -175,8 +176,10 @@ def load_assembly_context(mode: str, policy_json: str = "",
     library = try_load_library(session)
     # 策略解析（空 policy_json → 默认）
     raw_policy = (policy_json or "").strip()
-    policy = (GenerationPolicy(**json.loads(raw_policy))
-              if raw_policy else GenerationPolicy())
+    policy_fields = json.loads(raw_policy) if raw_policy else {}
+    if policy_fields.get("generation_batch") is not None:
+        policy_fields["generation_batch"] = OpenGenerationBatch(**policy_fields["generation_batch"])
+    policy = GenerationPolicy(**policy_fields)
     # producer 分发与模板常量：builds_prompt=True 的生产器自拼 prompt
     # （如 open 的多轮多模态流水线），不取模板；其余模式取本地模板常量
     # 原文（closed 候选分组由 ClosedTagProducer.produce 注入，不经占位符）

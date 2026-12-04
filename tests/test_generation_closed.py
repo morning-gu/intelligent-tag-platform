@@ -26,7 +26,12 @@ from tagplatform.services.generation import Evidence, GenerationPolicy, Generati
 from tagplatform.services.generation.closed import producer as closed_module
 from tagplatform.services.generation.closed.producer import ClosedTagProducer
 from tagplatform.services.generation.trace import ProduceTrace, TraceCandidate
-from tagplatform.services.generation.closed.recall import embed_content_texts, recall_candidates
+from tagplatform.services.generation.closed.recall import (
+    RecallCandidate, _dir_quota, embed_content_texts, recall_candidates,
+    recall_candidates_by_quota)
+from tagplatform.services.generation.closed.generate_recall import (
+    _GEN_RETRY_HINT, _extract_terms, _parse_gen_output,
+    generate_recall_candidates)
 from tagplatform.services.tags.library import (
     DIR_ASSET,
     Directory,
@@ -258,7 +263,136 @@ def test_closed_recall_respects_dir_scope():
     assert all(c.scope == "content" for c in cats)
 
 
-# ---- ClosedTagProducer：produce 七步流程（召回 → asset 过滤 → 判空 → 分组 → 逐组 LLM → 终分 → 映射） ----
+# ---- v10 分目录配额召回（_dir_quota / recall_candidates_by_quota） ----
+
+
+@pytest.mark.parametrize("tn,expected", [
+    (0, 0), (5, 5),          # 小目录全收
+    (6, 5), (15, 6), (83, 13), (450, 50),   # 5 + tn//10
+    (451, 50), (1000, 50),   # 封顶 50
+])
+def test_dir_quota_boundaries(tn, expected):
+    assert _dir_quota(tn) == expected
+
+
+def _quota_library(n_genre: int, n_mood: int) -> TagLibrary:
+    """两目录、各 n 条标签的库；嵌入文本全部落 passage_vectors 表里。"""
+    vectors = {f"类型{i}。描述{i}": [1.0, 0.0] for i in range(n_genre)}
+    vectors.update({f"情绪{i}。描述{i}": [0.6, 0.8]
+                    for i in range(n_mood)})
+    return vectors
+
+
+def test_quota_recall_small_dir_takes_all():
+    """tn≤5 全收；跨目录合并按最高余弦全局降序。"""
+    vectors = _quota_library(3, 2)
+    library = TagLibrary(
+        [Directory("dir_a", "目录A"), Directory("dir_b", "目录B")],
+        [TagDef(f"tag_g{i}", "dir_a", f"类型{i}", description=f"描述{i}")
+         for i in range(3)]
+        + [TagDef(f"tag_m{i}", "dir_b", f"情绪{i}", description=f"描述{i}")
+           for i in range(2)],
+    )
+    embedder = _FixedRecallEmbedder(vectors)
+    cats = recall_candidates_by_quota(library, embedder, ["查询"])
+    assert {c.tag_id for c in cats} == {"tag_g0", "tag_g1", "tag_g2",
+                                        "tag_m0", "tag_m1"}
+    # dir_a 通道 cos=1.0 > dir_b 通道 cos=0.8 → 全局降序 dir_a 在前
+    assert [c.dir_id for c in cats] == ["dir_a"] * 3 + ["dir_b"] * 2
+
+
+def test_quota_recall_caps_by_dir():
+    """tn=13 → 配额 6：目录内按余弦降序截 6 条，其余目录不受影响。"""
+    library = TagLibrary(
+        [Directory("dir_a", "目录A"), Directory("dir_b", "目录B")],
+        [TagDef(f"tag_g{i}", "dir_a", f"类型{i}", description=f"描述{i}")
+         for i in range(13)]
+        + [TagDef(f"tag_m{i}", "dir_b", f"情绪{i}", description=f"描述{i}")
+           for i in range(2)],
+    )
+    embedder = _FixedRecallEmbedder(_quota_library(13, 2))
+    cats = recall_candidates_by_quota(library, embedder, ["查询"])
+    by_dir: dict[str, set[str]] = {}
+    for c in cats:
+        by_dir.setdefault(c.dir_id, set()).add(c.tag_id)
+    assert by_dir["dir_a"] == {f"tag_g{i}" for i in range(6)}  # 5+13//10
+    assert by_dir["dir_b"] == {"tag_m0", "tag_m1"}
+
+
+def test_closed_produce_batches_uniform_sizes(session, content_fixture,
+                                              monkeypatch):
+    """v10 均匀分批：组内 13 条、B=5 → 批大小 [5,4,4]。
+
+    单目录 83 条标签 → 配额 5+83//10=13 条入组；closed_batch_size=5 切
+    ⌈13/5⌉=3 批，前 13%3=1 批多 1 条（[5,4,4]，而非连续切片的
+    [5,5,3]）；dir_mood tn=3 全收单批 [3]。判定回空数组（只验切分，
+    不关心产出）。
+    """
+    _seed_library(extra_tags=[
+        (f"tag_x{i:02d}", f"标签{i:02d}", "dir_genre", f"扩展描述{i:02d}")
+        for i in range(80)])
+    monkeypatch.setattr(closed_module, "get_settings",
+                        lambda: Settings(closed_batch_size=5))
+    spec = _build_spec(session, content_fixture, run_id="r30",
+                       policy=GenerationPolicy(max_tags=5))
+
+    class _RecordingLLM:
+        def __init__(self):
+            self.calls: list[str] = []
+
+        def complete(self, messages, run_id):
+            self.calls.append(messages[0]["content"])
+            return LLMResponse(content="[]", usage={}, raw={}, ok=True)
+
+    llm = _RecordingLLM()
+    ClosedTagProducer().produce(spec, session, llm, MOCK_EMBEDDER)
+    sizes_by_dir: dict[str, list[int]] = {}
+    for prompt in llm.calls:
+        dir_name, tag_ids = _parse_candidate_block(prompt)
+        sizes_by_dir.setdefault(dir_name, []).append(len(tag_ids))
+    assert sizes_by_dir["主类型"] == [5, 4, 4]
+    assert sizes_by_dir["情绪基调"] == [3]
+
+
+def test_closed_produce_v10_gate_relaxed_and_sf_floor(session,
+                                                       content_fixture):
+    """v10 双改：门控放宽 A≥3 + Sf≤0.5 过线淘汰。
+
+    tag_002（A=3/E=5）：旧门控 A≤3 整条丢弃，v10 放行，Sf≈0.575>0.5
+    保留；tag_006（A=5/E=1、Semb=0）：Sf = 0.2·0+0.5·1+0.3·0 = 0.5000
+    恰在线上 → "≤0.5" 含边界本身，淘汰（与 tag_001 的 0.5312 对照：
+    同 A/E 组合，仅 Semb 之差定生死）。
+    """
+    _seed_library()
+    spec = _build_spec(session, content_fixture, run_id="r31",
+                       policy=GenerationPolicy(max_tags=10))
+    responses = {
+        "dir_genre": [
+            {"tag_id": "tag_002", "applicability": 3,
+             "evidence": _evi(5, 5, 5)},
+            {"tag_id": "tag_001", "applicability": 5,
+             "evidence": _evi(1, 1, 1)},
+        ],
+        "dir_mood": [
+            {"tag_id": "tag_006", "applicability": 5,
+             "evidence": _evi(1, 1, 1)},
+        ],
+    }
+    out = ClosedTagProducer().produce(spec, session,
+                                       _ScriptedLLM(responses), MOCK_EMBEDDER)
+    assert {t.tag_id for t in out} == {"tag_001", "tag_002"}
+    # 恰界素材留档：tag_006 的 mock Semb 恰为 0 → Sf = 0.5000 整
+    semb = {c.tag_id: c.score for c in recall_candidates(
+        try_load_library(), MOCK_EMBEDDER,
+        embed_content_texts(content_fixture), top_k=50)}
+    assert semb["tag_006"] == 0.0
+    by_tag = {t.tag_id: t for t in out}
+    # A=3 放行后的显式算术：Sf = 0.2·Semb + 0.5·(3−1)/4 + 0.3·1.0
+    assert by_tag["tag_002"].relevance_score == pytest.approx(
+        0.2 * semb["tag_002"] + 0.25 + 0.3)
+
+
+# ---- ClosedTagProducer：produce 七步流程（召回 → asset 过滤 → 判定 → 分组 → 逐组 LLM → 终分 → 映射） ----
 
 
 def _build_spec(session: Session, content_fixture, run_id: str,
@@ -787,8 +921,9 @@ def test_closed_produce_unmountable_dropped_before_selection(
     复现线上"选满 30 只出 28"：角色目录标签在多角色内容上解析不出唯一
     挂载点。M=2 时若仍按老流程（先选后排挂载），tag_101 会以组头身份占走
     一个名额再被丢弃，输出只剩 1 条；前置后由可挂载的组头顶替，输出 2 条。
-    分值设计让胜负与 mock Semb 无关：A5/E5 组 Sf ∈ [0.6, 1.0]、A4/E1 组
-    ∈ [0.175, 0.575]，区间不重叠，结果确定。
+    分值设计让胜负与 mock Semb 无关：三组头（tag_101/tag_001 A5/E5、
+    tag_004 A4/E5）Sf ∈ [0.6, 1.0] 全部过 0.5 线，区间不重叠出前二，
+    结果确定。
     """
     import logging
 
@@ -809,7 +944,7 @@ def test_closed_produce_unmountable_dropped_before_selection(
              "evidence": _evi(5, 5, 5)}],
         "dir_mood": [
             {"tag_id": "tag_004", "applicability": 4,
-             "evidence": _evi(1, 1, 1)}],
+             "evidence": _evi(5, 5, 5)}],
     }
     with caplog.at_level(logging.INFO, logger="tagplatform.services.generation.closed.producer"):
         out = ClosedTagProducer().produce(spec, session,
@@ -843,7 +978,7 @@ def test_closed_produce_unmountable_scene_unknown_evidence_backfills(
                                          "evidence": "不存在的场景"}])}],
         "dir_genre": [
             {"tag_id": "tag_001", "applicability": 4,
-             "evidence": _evi(1, 1, 1)}],
+             "evidence": _evi(5, 5, 5)}],
         "dir_mood": [],
     }
     out = ClosedTagProducer().produce(spec, session,
@@ -855,7 +990,7 @@ def test_closed_produce_unmountable_scene_unknown_evidence_backfills(
 
 def test_closed_produce_gate_drops_applicability_below_four(
         session, content_fixture):
-    """门控 G：Sapp<0.75（A≤3）→ G=0 整条丢弃；A=4 恰在门线上保留。"""
+    """门控 G：v10 起 A≤2 整条丢弃（原 A≤3）；A=4 恰在门线上保留。"""
     _seed_library()
     spec = _build_spec(session, content_fixture, run_id="r4",
                        policy=GenerationPolicy(max_tags=10))
@@ -863,7 +998,7 @@ def test_closed_produce_gate_drops_applicability_below_four(
         "dir_genre": [
             {"tag_id": "tag_001", "applicability": 4,
              "evidence": _evi(5, 5, 5)},
-            {"tag_id": "tag_002", "applicability": 3,
+            {"tag_id": "tag_002", "applicability": 2,
              "evidence": _evi(5, 5, 5)},
         ],
         "dir_mood": [
@@ -875,7 +1010,7 @@ def test_closed_produce_gate_drops_applicability_below_four(
     }
     out = ClosedTagProducer().produce(spec, session,
                                       _ScriptedLLM(responses), MOCK_EMBEDDER)
-    # max_tags=10 富余：A∈{1,3} 被丢只能因门控，A=4 恰好放行
+    # max_tags=10 富余：A∈{1,2} 被丢只能因门控，A=4 恰好放行
     assert {t.tag_id for t in out} == {"tag_001", "tag_004"}
     semb = {c.tag_id: c.score for c in recall_candidates(
         try_load_library(), MOCK_EMBEDDER,
@@ -1254,12 +1389,12 @@ def _seed_funnel_library() -> None:
 def test_produce_trace_full_funnel(session, content_fixture, monkeypatch):
     """单目录 4 候选的全漏斗：五类结局各就各位，产出行为不变。
 
-    判定给 3 条（A=5 保留、A=5 落选 m_cap、A=3 门控）+ 1 条不提
-    + 1 条编造 id tag_999（A=5）；max_tags=1：同目录两条可挂载，证据
-    分差锁死胜负（tag_001 三模态全 5 → Sevi=1.0，tag_004 全 1 → Sevi=0，
-    Sf 区间 [0.8,1.0] 对 [0.5,0.7] 不重叠，与 mock Semb 取值无关），
-    次优者落 m_cap。批大小放大（50 > 4）：单目录单批，batches[0].n == 4、
-    编造 id 只记一次。
+    判定给 3 条（A=5 保留、A=5 落选 m_cap、A=3/E=3 → Sf=0.4250 不过线
+    落 gate）+ 1 条不提 + 1 条编造 id tag_999（A=5）；max_tags=1：同目录
+    两条可挂载，证据分差锁死胜负（tag_001 三模态全 5 → Sevi=1.0，
+    Sf≈0.8 过线稳赢，tag_004 全 1 → Sf≈0.544 过线，但不敌 tag_001，
+    次优者落 m_cap。批大小放大（50 > 4）：单目录单批，
+    batches[0].n == 4、编造 id 只记一次。
     """
     _seed_funnel_library()
     monkeypatch.setattr(closed_module, "get_settings",
@@ -1273,7 +1408,7 @@ def test_produce_trace_full_funnel(session, content_fixture, monkeypatch):
             {"tag_id": "tag_004", "applicability": 5,
              "evidence": _evi(1, 1, 1)},   # 可挂载但名额被截 → m_cap
             {"tag_id": "tag_002", "applicability": 3,
-             "evidence": _evi(3, 3, 3)},   # 门控不过 → gate
+             "evidence": _evi(3, 3, 3)},  # Sf=0.4250 不过线 → gate
             {"tag_id": "tag_999", "applicability": 5,
              "evidence": _evi(5, 5, 5)},   # 编造 id → fabricated
         ],  # tag_003 刻意不提 → unmentioned
@@ -1314,7 +1449,7 @@ def test_produce_trace_unmountable_outcome(session, content_fixture):
         "dir_genre": [{"tag_id": "tag_001", "applicability": 5,
                        "evidence": _evi(5, 5, 5)}],
         "dir_mood": [{"tag_id": "tag_004", "applicability": 4,
-                      "evidence": _evi(1, 1, 1)}],
+                      "evidence": _evi(5, 5, 5)}],
     }
     trace = ProduceTrace()
     out = ClosedTagProducer().produce(spec, session,
@@ -1348,11 +1483,11 @@ def test_produce_trace_none_matches_no_trace(session, content_fixture,
             {"tag_id": "tag_fake", "applicability": 5,
              "evidence": _evi(5, 5, 5)},  # 编造 id：采集路径也要走过
             {"tag_id": "tag_002", "applicability": 3,
-             "evidence": _evi(3, 3, 3)},  # 门控丢弃
+             "evidence": _evi(3, 3, 3)},  # v10：Sf=0.4250 不过线丢弃
         ],
         "dir_mood": [
             {"tag_id": "tag_004", "applicability": 4,
-             "evidence": _evi(1, 1, 1)},
+             "evidence": _evi(3, 3, 3)},
         ],
     }
     llm = _ScriptedLLM(responses)
@@ -1435,3 +1570,420 @@ def test_produce_trace_raw_rows_success_only(session, content_fixture,
     assert mood[0]["parse_retried"] is False  # 好组零重试
     # 快照批次行不带原始输出
     assert all("content" not in b for b in trace.snapshot()["batches"])
+
+
+# ---- ICXML 生成召回（generate_recall 加法腿，阶段 2.6 + 2.7 扩展） ----
+# 开关默认关：闭合路径与旧实现逐字节一致（(f) 证）；开启后生成腿在
+# 向量召回之前执行（terms 映射候选 + tone 并入向量查询），(a) 救回
+# 向量腿落榜的 tag_006、(a2) 验证 tone 并入查询后 tag_006 由向量腿
+# 自己召回；失败全部降级空列表不抛错（(d)/(e)）；_extract_terms、
+# _parse_gen_output 与 _merge_candidates 各自单元测（(b)/(h)/(g)）。
+
+
+class _GenLegEmbedder:
+    """按文本区分 query 向量的 2 维替身（生成腿语义专用）。
+
+    与 _FixedRecallEmbedder 的关键差异：query 向量按文本查表而非
+    统一 [1,0]——否则向量腿本身就会召回 tag_006，"生成腿救回"的
+    语义不成立。passage 口径与库一致（tag_name。description）：
+    tag_006「压抑。低沉沉重」→ [1,0]，其余五条 → [0,1]。内容
+    查询（摘要/场景描述）→ [0.6,0.8]，生成词「压抑沉闷」→ [1,0]：
+    与 tag_001-005 余弦 0.8、与 tag_006 余弦 0.6——无 tone 时向量
+    腿 top_k=2 出 {tag_001,tag_002}（0.8 并列取前二）而 tag_006 落
+    榜；tone 查询 [1,0] 并入后 tag_006 跨查询最高余弦 1.0 严格居
+    首，由向量腿召回（(a2) 口径）。生成词「压抑沉闷」只与 tag_006
+    余弦 1.0，映射回它。name 取独立值避开其余替身的向量缓存键。
+    """
+
+    name = "gen-recall"
+    dim = 2
+
+    # 生成腿顺路产出的基调概括（阶段 2.7 B 扩展）：_GenScriptedLLM 默认
+    # 输出的 tone 句。查询表为其单列向量 [1,0]——并入向量腿后 tag_006
+    # 也被向量腿召回（cos 1.0 > 内容查询对它的 0.6），供 (a2) 断言
+    # tone 扩展生效。
+    _TONE_QUERY = "整体基调压抑沉重，情绪低落的黑暗剧情片"
+
+    def __init__(self):
+        self.passages = {**{f"{_name}。{_desc}": [0.0, 1.0]
+                            for _tid, _name, _dir, _desc in
+                            _LIB_TAGS[:5]},
+                        "压抑。低沉沉重": [1.0, 0.0]}
+        self.queries = {
+            "影片整体剧情摘要": [0.6, 0.8],
+            "两名人物在仓库中发生激烈争执": [0.6, 0.8],
+            "压抑沉闷": [1.0, 0.0],
+            self._TONE_QUERY: [1.0, 0.0],
+        }
+
+    def embed(self, texts: list[str], *, role: str) -> np.ndarray:
+        if role == "passage":
+            vectors = [self.passages[text] for text in texts]
+        else:
+            vectors = [self.queries.get(text, [0.0, 1.0])
+                       for text in texts]
+        return np.asarray(vectors, dtype=np.float32)
+
+
+class _GenScriptedLLM:
+    """生成+判定双路由桩：生成 prompt 回固定词表，判定 prompt 按目录回放。"""
+
+    def __init__(self, responses: dict[str, list[dict]],
+                 gen_terms: list[str] | None = None,
+                 gen_tone: str | None = None,
+                 raw_output: str | None = None):
+        self._responses = responses
+        self._gen_terms = gen_terms if gen_terms is not None \
+            else ["压抑沉闷"]
+        # raw_output 注入原始生成输出（覆盖旧形态纯数组等异常路径）；
+        # 缺省按新契约输出 {"terms": [...], "tone": ...}（阶段 2.7）。
+        self._gen_tone = gen_tone
+        self._raw_output = raw_output
+        self.gen_calls: list[str] = []  # 每次生成调用的 prompt 全文
+
+    def complete(self, messages, run_id):
+        prompt = messages[0]["content"]
+        if prompt.startswith("## 影片基调标签自由生成"):
+            self.gen_calls.append(prompt)
+            if self._raw_output is not None:
+                content = self._raw_output
+            else:
+                content = json.dumps(
+                    {"terms": self._gen_terms,
+                     "tone": self._gen_tone
+                     if self._gen_tone is not None
+                     else _GenLegEmbedder._TONE_QUERY},
+                    ensure_ascii=False)
+            return LLMResponse(
+                content=content,
+                usage={}, raw={}, ok=True)
+        dir_name, _tag_ids = _parse_candidate_block(prompt)
+        dir_id = _DIR_NAME_IDS[dir_name]
+        return LLMResponse(
+            content=json.dumps(self._responses[dir_id],
+                               ensure_ascii=False),
+            usage={}, raw={}, ok=True)
+
+
+def _gen_leg_settings(**overrides) -> Settings:
+    """生成腿用例的公共 Settings：开关开 + 批大小放大。"""
+    values = dict(closed_batch_size=50, closed_generate_recall=True,
+                  recall_top_k_per_type=2,
+                  closed_generate_recall_count=5,
+                  closed_generate_recall_min_cos=0.45)
+    values.update(overrides)
+    return Settings(**values)
+
+
+def test_generate_leg_rescues_missed_candidate(session, content_fixture,
+                                               monkeypatch):
+    """(a) 开关开全链：生成腿救回向量腿落榜的 tag_006（tone 空）。
+
+    gen_tone="" 显式空基调：向量腿查询与旧路径一致（无 tone 扩展），
+    救回语义只由生成腿映射承担——保持阶段 2.6 用例口径不变。tone
+    并入查询的专项验证在 (a2)。
+    """
+    _seed_library()
+    monkeypatch.setattr(closed_module, "get_settings",
+                        lambda: _gen_leg_settings())
+    spec = _build_spec(session, content_fixture, run_id="r30")
+    embedder = _GenLegEmbedder()
+
+    # 前置证明：向量腿（top_k=2）不含 tag_006——它只能来自生成腿
+    vector_leg = recall_candidates(try_load_library(), embedder,
+                                   embed_content_texts(content_fixture),
+                                   top_k=2)
+    assert {c.tag_id for c in vector_leg} == {"tag_001", "tag_002"}
+
+    responses = {
+        "dir_genre": [{"tag_id": "tag_001", "applicability": 5,
+                       "evidence": _evi(5, 5, 5)}],
+        "dir_mood": [{"tag_id": "tag_006", "applicability": 5,
+                      "evidence": _evi(5, 5, 5)}],
+    }
+    llm = _GenScriptedLLM(responses, gen_tone="")
+    trace = ProduceTrace()
+    out = ClosedTagProducer().produce(spec, session, llm, embedder,
+                                       trace=trace)
+    # tag_006 被生成腿救回且经判定入册
+    assert {t.tag_id for t in out} == {"tag_001", "tag_006"}
+    # 生成调用恰一次（无重试）
+    assert len(llm.gen_calls) == 1
+    snap = trace.snapshot()
+    # 生成批先于判定批记入（生成腿先于向量召回执行）
+    assert snap["batches"][0] == {"dir_id": "__generate", "batch": 0,
+                                  "n": 1, "parse_retried": False}
+    # 原始生成输出只经 raw_rows 落盘（新契约 {"terms":..., "tone":...}）
+    raw = [r for r in trace.raw_rows() if r["dir_id"] == "__generate"]
+    assert len(raw) == 1 and raw[0]["content"] \
+        == json.dumps({"terms": ["压抑沉闷"], "tone": ""},
+                      ensure_ascii=False)
+    # 救回候选入册且终局 kept，recall = 生成腿映射余弦
+    by_id = {c["tag_id"]: c for c in snap["candidates"]}
+    assert by_id["tag_006"]["outcome"] == "kept"
+    assert by_id["tag_006"]["recall"] == pytest.approx(1.0)
+
+
+def test_generate_leg_tone_extends_vector_queries(session, content_fixture,
+                                                 monkeypatch):
+    """(a2) 阶段 2.7 B：tone 并入向量腿查询，tag_006 由向量腿自己召回。
+
+    tone 句向量 [1,0] 与 tag_006 余弦 1.0，严格高于内容查询对它的
+    0.6：并入后向量腿 top_k=2 变为 {tag_006, tag_001}（tag_006 以
+    1.0 居首）——即使生成腿映射全滤（min_cos=2.0 哑火），tag_006
+    仍在候选池，证明它来自 tone 扩展的查询而非生成腿。terms 解析
+    成功（["压抑沉闷"]）故生成批照记（映射候选全滤），candidates 里
+    tag_006 的 recall = 1.0 来自向量腿。
+    """
+    _seed_library()
+    monkeypatch.setattr(closed_module, "get_settings",
+                        lambda: _gen_leg_settings(
+                            closed_generate_recall_min_cos=2.0,
+                            recall_top_k_per_type=2))
+    spec = _build_spec(session, content_fixture, run_id="r30")
+    embedder = _GenLegEmbedder()
+
+    # 前置证明：无 tone 的向量腿查询召回不到 tag_006
+    vector_leg = recall_candidates(try_load_library(), embedder,
+                                   embed_content_texts(content_fixture),
+                                   top_k=2)
+    assert {c.tag_id for c in vector_leg} == {"tag_001", "tag_002"}
+
+    responses = {
+        "dir_genre": [{"tag_id": "tag_001", "applicability": 5,
+                       "evidence": _evi(5, 5, 5)}],
+        "dir_mood": [{"tag_id": "tag_006", "applicability": 5,
+                      "evidence": _evi(5, 5, 5)}],
+    }
+    # 生成腿默认 tone（_TONE_QUERY）；min_cos=2.0 让生成腿映射空
+    llm = _GenScriptedLLM(responses)
+    trace = ProduceTrace()
+    out = ClosedTagProducer().produce(spec, session, llm, embedder,
+                                       trace=trace)
+    assert {t.tag_id for t in out} == {"tag_001", "tag_006"}
+    snap = trace.snapshot()
+    # terms=["压抑沉闷"] 解析成功但映射全滤 → 生成腿批照记（调用发生过）
+    assert snap["batches"][0]["dir_id"] == "__generate"
+    # tag_006 的 recall 来自向量腿的 tone 扩展查询（cos 1.0）
+    by_id = {c["tag_id"]: c for c in snap["candidates"]}
+    assert by_id["tag_006"]["recall"] == pytest.approx(1.0)
+
+
+def test_extract_terms_element_normalization():
+    """(b) 元素层归一：字符串直收 / 对象按键取词 / 坏元素跳过 / 去重保序。"""
+    parsed = ["悬念", "  反转  ", {"tag": "黑色幽默"},
+              {"name": "诗意"}, {"label": "冷峻"}, {"value": "疏离"},
+              {"no_term": "x"}, {"tag": ""}, 42, None, "悬念", ""]
+    assert _extract_terms(parsed) == ["悬念", "反转", "黑色幽默",
+                                      "诗意", "冷峻", "疏离"]
+    assert _extract_terms([]) == []
+
+
+def test_generate_leg_off_by_default(monkeypatch, session,
+                                     content_fixture):
+    """(c) 默认关零漂移：min_cos=2.0 全滤下开关开/关两次输出全等。
+
+    生成腿候选取 min_cos=2.0 全滤为空（余弦域 [-1,1]），合并退化为
+    拷贝向量腿——两次 produce 输出全等即证明开关开且腿哑火时行为与
+    关完全一致（加法腿红线）。MOCK_LLM 对生成 prompt 落 _open_output
+    兜底分支（3 个 {"tag": ...} 对象，元素归一后照常映射），天然
+    覆盖「真实形态输出经元素归一」路径。
+    """
+    _seed_library()
+    monkeypatch.setattr(closed_module, "get_settings",
+                        lambda: _gen_leg_settings(
+                            closed_generate_recall_min_cos=2.0))
+    # r42：哈希门在候选池 {tag_001,tag_002,tag_004,tag_005} 中选中
+    # {tag_001,tag_002,tag_005}，保证输出非空（非假绿）。
+    spec = _build_spec(session, content_fixture, run_id="r42")
+    out_on = ClosedTagProducer().produce(spec, session, MOCK_LLM,
+                                          MOCK_EMBEDDER)
+    monkeypatch.setattr(closed_module, "get_settings",
+                        lambda: Settings(closed_batch_size=50,
+                                         recall_top_k_per_type=2))
+    spec2 = _build_spec(session, content_fixture, run_id="r42")
+    out_off = ClosedTagProducer().produce(spec2, session, MOCK_LLM,
+                                           MOCK_EMBEDDER)
+    assert out_on == out_off and out_on  # 全等且非空（非假绿）
+
+
+def test_generate_leg_transport_failure_degrades(session, content_fixture,
+                                                 monkeypatch):
+    """(d) 传输失败降级：一次调用不重试，produce 照常产出，无生成批。"""
+    _seed_library()
+    monkeypatch.setattr(closed_module, "get_settings",
+                        lambda: _gen_leg_settings())
+    spec = _build_spec(session, content_fixture, run_id="r32")
+
+    class _FailGenLLM(MOCK_LLM.__class__):
+        def complete(self, messages, run_id):
+            if str(messages[0]["content"]).startswith(
+                    "## 影片基调标签自由生成"):
+                return LLMResponse(content="", usage={}, raw={
+                    "error": "模拟传输失败"}, ok=False)
+            return super().complete(messages, run_id)
+
+    llm = _FailGenLLM()
+    calls: list[str] = []
+    orig = llm.complete
+
+    def _spy(messages, run_id):
+        calls.append(str(messages[0]["content"]))
+        return orig(messages, run_id)
+
+    llm.complete = _spy  # type: ignore[method-assign]
+    trace = ProduceTrace()
+    out = ClosedTagProducer().produce(spec, session, llm, MOCK_EMBEDDER,
+                                       trace=trace)
+    gen_prompts = [p for p in calls
+                   if p.startswith("## 影片基调标签自由生成")]
+    assert len(gen_prompts) == 1  # 传输失败不重调
+    assert out  # 向量召回照常工作
+    # 生成腿 terms 为空 → 不记 __generate 批
+    assert all(b["dir_id"] != "__generate"
+               for b in trace.snapshot()["batches"])
+
+
+def test_generate_leg_parse_retry_then_degrade(session, content_fixture,
+                                               monkeypatch):
+    """(e) 两次不可解析降级：重调一次带纠正提示，仍失败空列表不抛错。"""
+    _seed_library()
+    monkeypatch.setattr(closed_module, "get_settings",
+                        lambda: _gen_leg_settings())
+    # r39：哈希门在候选池中选中 tag_004，保证向量腿输出非空（非假绿）。
+    spec = _build_spec(session, content_fixture, run_id="r39")
+
+    class _BadGenLLM:
+        """生成 prompt 恒返回不可解析文本；判定 prompt 走 mock 分流。"""
+
+        def __init__(self):
+            self.gen_prompts: list[str] = []
+
+        def complete(self, messages, run_id):
+            prompt = str(messages[0]["content"])
+            if prompt.startswith("## 影片基调标签自由生成"):
+                self.gen_prompts.append(prompt)
+                return LLMResponse(content="抱歉，我无法按该格式输出",
+                                   usage={}, raw={}, ok=True)
+            return MOCK_LLM.complete(messages, run_id)
+
+    llm = _BadGenLLM()
+    trace = ProduceTrace()
+    out = ClosedTagProducer().produce(spec, session, llm, MOCK_EMBEDDER,
+                                       trace=trace)
+    assert len(llm.gen_prompts) == 2  # 首次 + 一次格式纠正重调
+    assert _GEN_RETRY_HINT in llm.gen_prompts[1]
+    assert "上一次输出无法解析" in llm.gen_prompts[1]
+    assert llm.gen_prompts[0].startswith("## 影片基调标签自由生成")
+    assert out  # 判定批照常产出
+    assert all(b["dir_id"] != "__generate"
+               for b in trace.snapshot()["batches"])
+
+
+def test_generate_leg_disabled_by_default(session, content_fixture,
+                                           monkeypatch):
+    """(f) 默认关：不传 closed_generate_recall 时零生成调用。"""
+    _seed_library()
+    monkeypatch.setattr(closed_module, "get_settings",
+                        lambda: Settings(closed_batch_size=50))
+    spec = _build_spec(session, content_fixture, run_id="r34")
+
+    class _GenSpyLLM(MOCK_LLM.__class__):
+        def __init__(self):
+            self.gen_prompts = 0
+
+        def complete(self, messages, run_id):
+            if str(messages[0]["content"]).startswith(
+                    "## 影片基调标签自由生成"):
+                self.gen_prompts += 1
+            return super().complete(messages, run_id)
+
+    llm = _GenSpyLLM()
+    out = ClosedTagProducer().produce(spec, session, llm, MOCK_EMBEDDER)
+    assert out and llm.gen_prompts == 0
+
+
+def test_merge_candidates_semantics():
+    """(g) _merge_candidates 三分支：拷贝 / 追加尾部 / 原位替换取高分。"""
+    def _rc(tag_id: str, score: float) -> RecallCandidate:
+        return RecallCandidate(
+            tag_id=tag_id, tag_name=f"标签{tag_id[-1]}", tag_type="val_fixed",
+            description="描述", dir_id="dir_mood", scope="content",
+            score=score)
+
+    # 空生成腿：返回向量腿拷贝（新列表对象，元素相等）
+    vector_leg = [_rc("tag_001", 0.9), _rc("tag_002", 0.8)]
+    merged = closed_module._merge_candidates(vector_leg, [])
+    assert merged == vector_leg and merged is not vector_leg
+    # 新 tag_id 追加尾部，向量腿序不动
+    merged = closed_module._merge_candidates(
+        vector_leg, [_rc("tag_006", 0.7)])
+    assert [c.tag_id for c in merged] == ["tag_001", "tag_002", "tag_006"]
+    # 已有 tag_id：生成分严格更高才原位替换，否则保向量腿行
+    merged = closed_module._merge_candidates(
+        vector_leg, [_rc("tag_002", 0.95), _rc("tag_001", 0.5)])
+    assert [c.tag_id for c in merged] == ["tag_001", "tag_002"]
+    assert merged[1].score == 0.95 and merged[0].score == 0.9
+
+
+def test_generate_recall_candidates_direct(content_fixture):
+    """generate_recall_candidates 直调单元：映射、阈值与 count 截断。
+
+    生成词经 embed 嵌入后与库标签对齐：词「压抑沉闷」与 tag_006
+    余弦 1.0（过阈值），其余 0.0 全滤；count 截断与 dir_ids 范围
+    （dir_ids=["dir_mood"] 时 tag_001/tag_002/tag_003 不入索引）。
+    返回值是 (candidates, tone) 二元组（阶段 2.7 扩展）。
+    """
+    _seed_library()
+    library = try_load_library()
+    spec = GenerationSpec(
+        task_id="t1", asset_id="movie_001", content=content_fixture,
+        policy=GenerationPolicy(dir_ids=["dir_mood"]),
+        prompt_text="unused", run_id="r35", library=library,
+    )
+    llm = _GenScriptedLLM({}, gen_terms=["压抑沉闷"], gen_tone="压抑基调")
+    out, tone = generate_recall_candidates(
+        library, _GenLegEmbedder(), spec, llm, count=5, min_cos=0.45)
+    assert [c.tag_id for c in out] == ["tag_006"]
+    assert out[0].score == pytest.approx(1.0)
+    assert tone == "压抑基调"  # tone 顺路产出（B 扩展契约）
+    # count 截断：0 < 1 → 空列表
+    out, tone = generate_recall_candidates(
+        library, _GenLegEmbedder(), spec, llm, count=0, min_cos=0.45)
+    assert out == [] and tone == ""
+    # min_cos 高于最高余弦 → 全滤（cos 域 [-1,1]，取 2.0 保证必滤；
+    # 0.99 不行——「压抑沉闷」与 tag_006 余弦恰为 1.0，1.0 < 0.99 为假）
+    out, tone = generate_recall_candidates(
+        library, _GenLegEmbedder(), spec, llm, count=5, min_cos=2.0)
+    assert out == [] and tone == "压抑基调"  # 词已产出，tone 照返
+
+
+def test_parse_gen_output_dual_forms():
+    """(h) _parse_gen_output 双形态：新契约对象 / 旧形态纯数组 / 坏输入。"""
+    # 新契约：terms 列表 + tone 字符串
+    elements, tone = _parse_gen_output(
+        '{"terms": ["压抑", "怪诞"], "tone": "整体基调压抑"}')
+    assert elements == ["压抑", "怪诞"] and tone == "整体基调压抑"
+    # 围栏包裹的新契约
+    fenced = "```json\n" + json.dumps(
+        {"terms": ["治愈"], "tone": "温暖治愈"}) + "\n```"
+    elements, tone = _parse_gen_output(fenced)
+    assert elements == ["治愈"] and tone == "温暖治愈"
+    # tone 缺失 → 空串；terms 元素层归一不在此做
+    elements, tone = _parse_gen_output('{"terms": ["压抑"]}')
+    assert elements == ["压抑"] and tone == ""
+    # tone 非字符串 → 空串
+    elements, tone = _parse_gen_output(
+        '{"terms": ["压抑"], "tone": 42}')
+    assert elements == ["压抑"] and tone == ""
+    # 旧形态纯数组（MockLLM 兜底 / 模型偶发回退）→ 兼容路径
+    elements, tone = _parse_gen_output(
+        json.dumps(["压抑沉闷", {"tag": "怪诞"}], ensure_ascii=False))
+    assert elements == ["压抑沉闷", {"tag": "怪诞"}] and tone == ""
+    # 非法 JSON / 非对象非数组 → LLMParseError
+    with pytest.raises(LLMParseError):
+        _parse_gen_output("抱歉，我无法按该格式输出")
+    with pytest.raises(LLMParseError):
+        _parse_gen_output('"单个字符串"')
+    with pytest.raises(LLMParseError):
+        _parse_gen_output('{"a": 1, "b": 2}')  # dict 无列表值

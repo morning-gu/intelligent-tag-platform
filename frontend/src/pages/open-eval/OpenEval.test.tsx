@@ -21,6 +21,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import OpenEval from './OpenEval'
 import { ApiError } from '../../api/client'
 import { fetchTagDirectoryOptions } from '../../api/directoryOptions'
+import { fetchOpenGenerationBatchDefaults } from '../../api/openGenerationBatch'
 import { listRuns, type DatasetInfo, type MovieRef, type RunSummary } from '../../api/eval'
 import {
   cancelOpenRun,
@@ -63,6 +64,7 @@ vi.mock('../../api/eval', async (importOriginal) => {
 })
 
 vi.mock('../../api/directoryOptions', () => ({ fetchTagDirectoryOptions: vi.fn() }))
+vi.mock('../../api/openGenerationBatch', () => ({ fetchOpenGenerationBatchDefaults: vi.fn() }))
 
 const mockedListOpenDatasets = vi.mocked(listOpenDatasets)
 const mockedListOpenMovies = vi.mocked(listOpenMovies)
@@ -208,10 +210,13 @@ const CLOSED_RUNNING_SUMMARY: RunSummary = {
   started_at: '2026-11-21T09:00:00',
   finished_at: null,
   error: null,
-  ndcg10: null,
+  // 记录行五指标（schema v2）：运行中无报告 → 全 null（None≠0「暂无」）
   p10: null,
-  r20: null,
-  coverage_median: null,
+  r10: null,
+  r10_n_valid: null,
+  p10_n3: null,
+  r10_n3: null,
+  ndcg10_graded: null,
 }
 
 /** getOpenReport 成功夹具（与后端 assemble_open_report 键逐一镜像）。 */
@@ -359,6 +364,9 @@ async function selectDataset(title: string) {
 }
 
 beforeEach(() => {
+  vi.mocked(fetchOpenGenerationBatchDefaults).mockReset().mockResolvedValue({
+    scenes: 4, directories: 3,
+  })
   mockedListOpenDatasets.mockReset()
   mockedListOpenMovies.mockReset()
   mockedGetOpenDatasetRoot.mockReset()
@@ -465,9 +473,16 @@ describe('OpenEval 开放评测页', () => {
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '标签目录' }))
     fireEvent.click(await screen.findByTitle('内容 / 主题'))
     fireEvent.change(screen.getByRole('spinbutton', { name: '最大标签数' }), { target: { value: '8' } })
+    const sceneBatch = await screen.findByRole('spinbutton', { name: '每批场景数（j）' })
+    const directoryBatch = screen.getByRole('spinbutton', { name: '每批目录数（k）' })
+    expect(sceneBatch).toHaveAttribute('placeholder', '默认 4')
+    expect(directoryBatch).toHaveAttribute('placeholder', '默认 3')
+    fireEvent.change(sceneBatch, { target: { value: '2' } })
+    fireEvent.change(directoryBatch, { target: { value: '5' } })
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
     await waitFor(() => expect(mockedStartOpenRun).toHaveBeenCalledWith(expect.objectContaining({
       policy: { max_tags: 8, dir_ids: ['dir_theme'] },
+      generation_batch: { scenes: 2, directories: 5 },
     })))
   })
 

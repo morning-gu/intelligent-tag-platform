@@ -66,7 +66,18 @@ v9 增量（prompt v2）：候选清单从「正文末尾追加组 JSON」改为
 文本块插入正文的「## 影视内容」节之前——字段逐行标注（tag_id/名称/描述/
 别名，全角冒号分隔），并补充标签别名（自库定义）。模板升 v2（评估流程 +
 输出前自查），prompt_version "1"→"2"。渲染与拼接统一走 closed/tag_block
-（与 confidence 的 Ccons 重评同构）。
+
+v10 增量（2026-12，分目录召回/均匀分批/分目录保留三规则）：
+- 召回换 `recall_candidates_by_quota`：配额按目录内标签数 tn 定
+  （tn≤5 全收；5<tn≤450 取 5+tn//10；tn>450 封顶 50），目录内按
+  最高余弦降序截配额，跨目录合并全局降序。旧全局 top_k 召回函数保留
+  （测试镜像仍用）。
+- 批次改为**均匀分批**：组内 n 条按 closed_batch_size（默认 5）切成
+  ⌈n/B⌉ 批，前 n%b 批多 1 条（n=13、B=5 → [5,4,4]），批号 = 批次
+  下标（enumerate），不再按切片起点除以批大小换算。
+- 门控放宽：applicability≥3 放行（原 ≥4），A≤2 才在门控段丢弃；
+  Sf 计算后新增过线淘汰——Sf≤0.5 的判定整条丢弃（trace 复用
+  "gate" 结局，带 applicability 与 sf），与门控共用 dropped_gate 计数。
 
 导入即注册：`register_producer(ClosedTagProducer())` 在模块顶层执行。
 分层红线：本模块不得 import fastapi（设计文档 §9.4）。
@@ -88,7 +99,11 @@ from tagplatform.services.generation.base import (
 from tagplatform.services.generation.trace import ProduceTrace, TraceCandidate
 from tagplatform.services.generation.open.mtg.keyframes import _local_roots
 from tagplatform.services.generation.open.mtg.prompts import encode_image, keyframe_parts
-from tagplatform.services.generation.closed.recall import embed_content_texts, recall_candidates
+from tagplatform.services.generation.closed.recall import (
+    embed_content_texts,
+    recall_candidates_by_quota,
+)
+from tagplatform.services.generation.closed.generate_recall import generate_recall_candidates
 from tagplatform.services.generation.closed.tag_block import (
     render_candidate_block,
     splice_candidate_block,
@@ -156,6 +171,27 @@ def _resolve_frame_parts(spec: GenerationSpec) -> list[dict]:
     return parts
 
 
+def _merge_candidates(vector_leg: list, gen_leg: list) -> list:
+    """向量腿候选 + 生成腿候选合并（tag_id 去重，取较高分）。
+
+    向量腿序优先（召回序即降序）；生成腿只追加向量腿没有的 tag_id；
+    已有 tag_id 时生成腿分更高则原位替换（保留向量腿的位置语义——
+    组内批次切片按位置顺序）。合并结果交给后续 asset 目录过滤统一
+    处理（生成腿映射到 asset 目录的候选同被剔除）。
+    """
+    if not gen_leg:
+        return list(vector_leg)
+    merged = list(vector_leg)
+    positions = {c.tag_id: pos for pos, c in enumerate(merged)}
+    for candidate in gen_leg:
+        pos = positions.get(candidate.tag_id)
+        if pos is None:
+            merged.append(candidate)
+        elif candidate.score > merged[pos].score:
+            merged[pos] = candidate
+    return merged
+
+
 class ClosedTagProducer:
     """封闭式标签提取：从目录候选中挑选，origin 恒为 "catalog"。"""
 
@@ -178,14 +214,43 @@ class ClosedTagProducer:
         library = spec.library
         if library is None:
             raise ValueError("标签库未就绪，无法执行封闭式生成")
-        # 1. 向量召回全局 top-k，再按目录范围过滤（候选带目录与挂载粒度）
-        candidates = recall_candidates(
+        settings = get_settings()
+        # 1. ICXML 生成召回加法腿（阶段 2.6，默认关）：LLM 凭世界知识
+        #     自由生成基调词 + 整片基调中文概括 → 语义映射回库内 tag_id，
+        #     补向量召回的口语化/情绪化表述盲区。失败降级空列表不抛错
+        #     ——加法腿哑火时向量召回照常工作。开关关 = 生成腿缺席，向量
+        #     腿查询与旧路径逐字节一致（(f) 用例口径）。
+        gen_candidates: list = []
+        tone = ""
+        if settings.closed_generate_recall:
+            gen_candidates, tone = generate_recall_candidates(
+                library,
+                embedder,
+                spec,
+                llm,
+                count=settings.closed_generate_recall_count,
+                min_cos=settings.closed_generate_recall_min_cos,
+                trace=trace,
+            )
+        # 1.5 向量召回全局 top-k，再按目录范围过滤（候选带目录与挂载粒度）。
+        #     生成腿顺路产出的基调概括（tone）并入查询（阶段 2.7 B 扩展）：
+        #     治「英文内容查询 vs 中文标签索引」的跨语言余弦惩罚（实测
+        #     中文查询对中文索引 0.73-0.82、英文仅 0.50-0.58）。tone 为空
+        #     串时查询列表与旧路径逐字节一致。
+        queries = embed_content_texts(spec.content)
+        if tone:
+            queries = queries + [tone]
+        # v10：分目录配额召回（配额按目录标签数 tn 定，目录内降序截取，
+        # 跨目录合并全局降序）——替换旧全局 top_k 召回；旧函数保留供
+        # 测试/smoke 镜像复用
+        candidates = recall_candidates_by_quota(
             library,
             embedder,
-            embed_content_texts(spec.content),
+            queries,
             dir_ids=spec.policy.dir_ids,
-            top_k=get_settings().recall_top_k_per_type,
         )
+        if settings.closed_generate_recall:
+            candidates = _merge_candidates(candidates, gen_candidates)
         # 2. dir_asset 目录（元数据/联网搜索来源）不做内容语义打分：剔除其
         #    候选后再判空（dir_type 逐目录判定，不沿子目录继承）
         asset_dir_ids = {d.dir_id for d in library.dirs()
@@ -215,27 +280,38 @@ class ClosedTagProducer:
         #    重试（client 层已有退避）。判定按 tag_id 去重保留 Sf 最高分
         #    （天然涵盖跨批重复——真实模型可能跨批重复判定同一标签）；
         #    组内不截断，全局选择统一在 5.5 步进行。run_id 沿用任务级 id
-        #    （Mock 哈希采样键不变）。丢弃计数贯穿全流程：门控（A≤3）/
-        #    编造 id/挂载失败三类
+        #    （Mock 哈希采样键不变）。丢弃计数贯穿全流程：门控（A≤2）/
+        #    不过线（Sf≤0.5）/编造 id/挂载失败
         items: list[tuple[float, dict]] = []
         dropped_gate = 0
         dropped_fabricated = 0
         batch_size = max(1, get_settings().closed_batch_size)
+        # v10 均匀分批：n 条切成 b = ⌈n/B⌉ 批，前 n%b 批多 1 条
+        # （n=13、B=5 → [5,4,4]）；批号 = 批次下标（enumerate）
         # 三模态权重（v8）：Sevi = Σ w_m×(S_m−1)/4，本地计算融合分
         w_content, w_scene, w_frame = get_settings().closed_evi_weight_values
         for dir_id, members in groups.items():
             directory = library.directory(dir_id)
             member_ids = {c.tag_id for c in members}
             scored_by_tag: dict[str, tuple[float, dict]] = {}
-            for start in range(0, len(members), batch_size):
-                batch = members[start:start + batch_size]
+            n_members = len(members)
+            n_batches = -(-n_members // batch_size)  # ⌈n/B⌉
+            base, extra = divmod(n_members, n_batches)
+            # 均匀批大小：前 extra 批多 1 条（n=13、B=5 → [5,4,4]）
+            sizes = [base + (1 if i < extra else 0)
+                     for i in range(n_batches)]
+            start = 0
+            for batch_no, size in enumerate(sizes):
+                batch = members[start:start + size]
+                start += size
                 if trace is not None:
-                    # 采集点 2：本批候选入册（batch 序 = 切片起点 ÷ 批大小，
-                    # recall = 召回余弦 Semb；结局留待各丢弃点 resolve 回填）
+                    # 采集点 2：本批候选入册（v10：批号 = 批次下标，
+                    # 不再按切片起点换算；recall = 召回余弦 Semb；
+                    # 结局留待各丢弃点 resolve 回填）
                     trace.add_candidates([
                         TraceCandidate(tag_id=c.tag_id, tag_name=c.tag_name,
                                        dir_id=c.dir_id, recall=c.score,
-                                       batch=start // batch_size)
+                                       batch=batch_no)
                         for c in batch
                     ])
                 block = render_candidate_block(
@@ -289,7 +365,7 @@ class ClosedTagProducer:
                     # 采集点 3：批次落册（紧随解析成功 break——attempt 为
                     # 成功那次的下标，parse_retried = 首败重调过；raw 只存
                     # 最终成功那份输出，首败原文仅存留于上方 warning 日志）
-                    trace.note_batch(dir_id, start // batch_size,
+                    trace.note_batch(dir_id, batch_no,
                                      len(batch), attempt == 1, resp.content)
                 # 6. 终分与门控（a/b/c = 0.2/0.5/0.3）：Sapp 由 1–5 分线性
                 #    映射到 0–1（(A−1)/4），Semb 取召回候选自带的余弦分；
@@ -300,16 +376,17 @@ class ClosedTagProducer:
                 logger.debug("闭环目录 %s 本批解析出 %d 条判定", dir_id,
                              len(parsed))
                 for it in parsed:
-                    if it["applicability"] < 4:
-                        # Sapp=(A−1)/4 < 0.75：门控关闭，G=0 → Sf=0 丢弃
+                    if it["applicability"] < 3:
+                        # v10 门控放宽：A≤2 → Sapp=(A−1)/4 ≤ 0.25，
+                        # 门控关闭整条丢弃（原 A≤3 即丢）
                         dropped_gate += 1
                         if trace is not None:
-                            # 采集点 4：门控丢弃（A≤3 → Sapp<0.75）
+                            # 采集点 4：门控丢弃（A≤2）
                             trace.resolve(it["tag_id"], "gate",
                                           applicability=it["applicability"])
                         logger.warning(
                             "闭环目录 %s 标签 %s 门控不过"
-                            "（applicability=%d < 4），已丢弃", dir_id,
+                            "（applicability=%d < 3），已丢弃", dir_id,
                             it.get("tag_id"), it["applicability"])
                         continue
                     if it["tag_id"] not in member_ids:
@@ -335,6 +412,19 @@ class ClosedTagProducer:
                              + w_frame * s_frame)
                     sf = (0.2 * candidate.score + 0.5 * s_app
                           + 0.3 * s_evi)
+                    if sf <= 0.5:
+                        # v10 过线淘汰：相关性分数不过 0.5 的判定整条
+                        # 丢弃（发生在重复判定去重之前），复用 gate 结局
+                        # 与计数（trace 携带 applicability 与 sf）
+                        dropped_gate += 1
+                        if trace is not None:
+                            trace.resolve(it["tag_id"], "gate",
+                                          applicability=it["applicability"],
+                                          sf=sf)
+                        logger.warning(
+                            "闭环目录 %s 标签 %s 相关性分数 %.4f 不过线"
+                            "（≤ 0.5），已丢弃", dir_id, it["tag_id"], sf)
+                        continue
                     prev = scored_by_tag.get(it["tag_id"])
                     if prev is not None:
                         # tag_id 去重：契约不拒绝重复输出，persist 也不
@@ -433,7 +523,7 @@ class ClosedTagProducer:
         #     数、组保底数、补足数、最终输出数，以及三类丢弃计数
         logger.info(
             "闭环全局选择完成：进入选择 %d 条 → 组保底 %d + 补足 %d = 输出 "
-            "%d 条（上限 M=%d）；丢弃：门控不过 %d、挂载失败 %d、"
+            "%d 条（上限 M=%d）；丢弃：门控/不过线 %d、挂载失败 %d、"
             "编造/越组 id %d",
             len(items), len(tops), len(selected) - len(tops), len(selected),
             max_tags, dropped_gate, dropped_unmountable, dropped_fabricated)

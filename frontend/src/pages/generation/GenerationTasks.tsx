@@ -46,6 +46,11 @@ import {
   type GenerationTaskSummary,
 } from '../../api/tasks'
 import { formatTime } from '../../api/time'
+import OpenGenerationBatchFields, {
+  openGenerationBatchOverride,
+  useOpenGenerationBatchDefaults,
+  type OpenGenerationBatchDraft,
+} from '../../components/OpenGenerationBatchFields'
 import TaskTagResults from '../../components/TaskTagResults'
 import {
   ORIGIN_COLORS,
@@ -79,6 +84,7 @@ interface CreateFormValues {
   max_tags?: number
   min_confidence?: number
   search_provider?: string
+  generation_batch?: OpenGenerationBatchDraft
 }
 
 /** 只凭片名执行的模式：不选目录、不设上限门槛，改选联网搜索供应商。 */
@@ -177,8 +183,9 @@ export default function GenerationTasks() {
   // 弹窗上挡住下面的字段，这里每选一次就收起（再点输入框可继续加选）。
   const [assetOpen, setAssetOpen] = useState(false)
   const [createForm] = Form.useForm<CreateFormValues>()
-    // 表单内当前 mode：只看不填（websearch 时隐藏目录/上限/置信度，改显供应商）
-    const createMode = Form.useWatch('mode', createForm)
+  // 表单内当前 mode：只看不填（websearch 时隐藏目录/上限/置信度，改显供应商）
+  const createMode = Form.useWatch('mode', createForm) ?? 'open'
+  const batchConfig = useOpenGenerationBatchDefaults(createOpen && createMode === 'open')
 
   const loadTasks = useCallback(async () => {
     setLoading(true)
@@ -249,22 +256,26 @@ export default function GenerationTasks() {
       return // 必填校验失败（资产/mode）：字段已原位提示
     }
     // 策略仅在用户填写时逐字段携带（未填字段交由后端默认值 30 / 0.7）；
-        // websearch 模式只带供应商——目录/上限/置信度对该模式无意义，
-        // 后端也不读（前端同时隐藏这些字段，避免用户以为生效）
+    // websearch 模式只带供应商——目录/上限/置信度对该模式无意义，
+    // 后端也不读（前端同时隐藏这些字段，避免用户以为生效）
     const policy: GenerationPolicyPayload = {}
-        if (values.mode === TITLE_ONLY_MODE) {
-          policy.search_provider = values.search_provider ?? 'bocha'
-        } else {
-          if (values.max_tags !== undefined) policy.max_tags = values.max_tags
-          if (values.min_confidence !== undefined) policy.min_confidence = values.min_confidence
-          if (values.dir_ids?.length) policy.dir_ids = values.dir_ids
-        }
+    if (values.mode === TITLE_ONLY_MODE) {
+      policy.search_provider = values.search_provider ?? 'bocha'
+    } else {
+      if (values.max_tags !== undefined) policy.max_tags = values.max_tags
+      if (values.min_confidence !== undefined) policy.min_confidence = values.min_confidence
+      if (values.dir_ids?.length) policy.dir_ids = values.dir_ids
+    }
+    const batch = values.mode === 'open'
+      ? openGenerationBatchOverride(values.generation_batch, batchConfig.defaults)
+      : undefined
     setCreating(true)
     try {
       const res = await createGenerationTasks({
         asset_ids: values.asset_ids,
         mode: values.mode,
         ...(Object.keys(policy).length > 0 ? { policy } : {}),
+        ...(batch ? { generation_batch: batch } : {}),
       })
       message.success(`已创建 ${res.tasks.length} 个任务`)
       setCreateOpen(false)
@@ -423,37 +434,40 @@ export default function GenerationTasks() {
                         }))}
             />
           </Form.Item>
-                    {createMode === TITLE_ONLY_MODE ? (
-                      <Form.Item
-                        name="search_provider"
-                        label="联网搜索 API"
-                        initialValue="bocha"
-                        extra="百度/博查两条检索通道；检索资料仅用于抽取，不写入标签。"
-                      >
-                        <Select
-                          aria-label="联网搜索 API"
-                          options={SEARCH_PROVIDER_FALLBACK.map((value) => ({
-                            value,
-                            label: SEARCH_PROVIDER_LABELS[value] ?? value,
-                          }))}
-                        />
-                      </Form.Item>
-                    ) : (
-                      <>
-                        <Form.Item name="dir_ids" label="标签目录">
-                          <Select mode="multiple" allowClear loading={directoriesLoading}
-                            showSearch={{ optionFilterProp: 'label' }}
-                            options={directoryChoices}
-                            placeholder="默认全库，选择目录时包含其子目录" />
-                        </Form.Item>
-                        <Form.Item name="max_tags" label="最大标签数">
-                          <InputNumber min={1} placeholder="默认 30" style={{ width: '100%' }} />
-                        </Form.Item>
-                        <Form.Item name="min_confidence" label="最低置信度">
-                          <InputNumber min={0} max={1} step={0.1} placeholder="默认 0.7" style={{ width: '100%' }} />
-                        </Form.Item>
-                      </>
-                    )}
+          {createMode === TITLE_ONLY_MODE ? (
+            <Form.Item
+              name="search_provider"
+              label="联网搜索 API"
+              initialValue="bocha"
+              extra="百度/博查两条检索通道；检索资料仅用于抽取，不写入标签。"
+            >
+              <Select
+                aria-label="联网搜索 API"
+                options={SEARCH_PROVIDER_FALLBACK.map((value) => ({
+                  value,
+                  label: SEARCH_PROVIDER_LABELS[value] ?? value,
+                }))}
+              />
+            </Form.Item>
+          ) : (
+            <>
+              <Form.Item name="dir_ids" label="标签目录">
+                <Select mode="multiple" allowClear loading={directoriesLoading}
+                  showSearch={{ optionFilterProp: 'label' }}
+                  options={directoryChoices}
+                  placeholder="默认全库，选择目录时包含其子目录" />
+              </Form.Item>
+              {createMode === 'open' && <OpenGenerationBatchFields {...batchConfig} />}
+              <Form.Item name="max_tags"
+                label={createMode === 'open' ? '一、二阶段标签上限' : '最大标签数'}
+                extra={createMode === 'open' ? '通过 Judge 且可挂载的网络标签另计。' : undefined}>
+                <InputNumber min={1} placeholder="默认 30" style={{ width: '100%' }} />
+              </Form.Item>
+              <Form.Item name="min_confidence" label="最低置信度">
+                <InputNumber min={0} max={1} step={0.1} placeholder="默认 0.7" style={{ width: '100%' }} />
+              </Form.Item>
+            </>
+          )}
         </Form>
       </Modal>
     </Card>

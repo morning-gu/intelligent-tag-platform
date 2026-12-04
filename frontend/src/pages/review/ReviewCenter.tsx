@@ -14,6 +14,7 @@
 // - 行展开 EvidenceCard 展示证据明细，点击跳内容详情并定位场景。
 // - 勾选行批量通过/拒绝（逐条独立端点，跨影片共享选择）；冲突处理：审核
 //   操作 409 → 统一提示"该标签已被他人处理"并自动刷新列表。
+import CandidateSourceTags, { WebMemeEvidence } from '../../components/CandidateSourceTags'
 import {
   Alert,
   Button,
@@ -333,9 +334,17 @@ export default function ReviewCenter() {
     {
       title: '来源',
       dataIndex: 'origin',
-      render: (v: string) => (
-        <Tag color={ORIGIN_COLORS[v] ?? 'default'}>{ORIGIN_LABELS[v] ?? v}</Tag>
-      ),
+      render: (v: string, row: ReviewItem) => row.candidate_sources?.length ? (
+        <>
+          <CandidateSourceTags sources={row.candidate_sources} />
+          {!!row.web_memes?.length && (
+            <details>
+              <summary>网页证据</summary>
+              <WebMemeEvidence memes={row.web_memes} />
+            </details>
+          )}
+        </>
+      ) : <Tag color={ORIGIN_COLORS[v] ?? 'default'}>{ORIGIN_LABELS[v] ?? v}</Tag>,
     },
     {
       title: '置信度',

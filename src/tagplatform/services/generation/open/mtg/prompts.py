@@ -18,6 +18,9 @@ from pathlib import Path
 from tagplatform.schemas import ContentJSON
 from tagplatform.schemas.content import Character, Scene
 from tagplatform.capabilities.prompts.mtg import (
+    BATCH_FILM_GENERATION_RULES,
+    BATCH_GENERATION_OUTPUT,
+    BATCH_SCENE_GENERATION_RULES,
     FILM_GENERATION_TEMPLATE,
     SCENE_GENERATION_TEMPLATE,
 )
@@ -43,12 +46,6 @@ def _scope_label(scope: str | None) -> str:
     return _SCOPE_LABELS.get(cleaned, cleaned)
 
 GENERATION_MARKER = "## 标签生成任务"
-
-# prompt 内明细上限（控制 token；资产本身已按场景裁剪过台词）
-_MAX_SCENE_DESC = 240
-_MAX_SUMMARY = 600
-# 台词不设上限：资产侧已按 asset_dialogue_limit 控量（8 条/场景），这里全用——
-# 台词是情绪与主题最直接的证据，按条数筛掉的往往正是关键那句。
 
 
 def encode_image(path: Path) -> str:
@@ -88,7 +85,7 @@ def render_content(content: ContentJSON, modalities=None) -> str:
 def _render_film_context(content: ContentJSON, characters: list[Character]) -> str:
     """渲染片名、摘要和选定人物。场景内容由调用方按粒度附加。"""
     lines = [f"电影：《{content.asset.title}》",
-             f"摘要：{content.content.summary[:_MAX_SUMMARY]}"]
+             f"摘要：{content.content.summary}"]
     cast = [f"{ch.name}（{ch.description}）" if ch.description else ch.name
             for ch in characters]
     if cast:
@@ -118,11 +115,11 @@ def render_scene(scene: Scene, active: frozenset[str]) -> str:
     header = f"- {scene.scene_id} [{scene.time_range.start_ms}-{scene.time_range.end_ms}]"
     lines = [header]
     if "script" in active:
-        lines[0] = f"{header} {scene.description[:_MAX_SCENE_DESC]}"
+        lines[0] = f"{header} {scene.description}"
         if scene.emotions:
             lines.append("  氛围：" + "、".join(scene.emotions))
         emotions = [f"{ce.character}（{ce.emotion}）"
-                    for ce in scene.character_emotions[:6]]
+                    for ce in scene.character_emotions]
         if not emotions:
             seen: set[str] = set()
             for dialogue in scene.dialogues:
@@ -131,8 +128,6 @@ def render_scene(scene: Scene, active: frozenset[str]) -> str:
                 if tone and speaker and speaker not in seen:
                     seen.add(speaker)
                     emotions.append(f"{speaker}（{tone}）")
-                if len(emotions) >= 6:
-                    break
         if emotions:
             lines.append("  人物情绪：" + "、".join(emotions))
         if scene.location:
@@ -197,6 +192,22 @@ def build_scene_generation_messages(scene: Scene, frames: tuple[Path, ...], *,
         _scene_frame_parts(scene, frames) if "video" in active else [],
         None, scope="scene", max_tags=max_tags,
     )
+
+
+def build_scene_batch_messages(scenes, frames_by_scene, *, content: ContentJSON,
+                               max_tags: int, modalities=None) -> list[dict]:
+    active = _active(modalities)
+    body = ""
+    if "script" in active:
+        cast = {id(character) for scene in scenes for character in _scene_cast(content, scene)}
+        characters = [character for character in content.content.characters if id(character) in cast]
+        body = "### 影片背景（用于理解人物和剧情）\n" + _render_film_context(content, characters)
+    parts = []
+    for scene in scenes:
+        parts.append({"type": "text", "text": "### 场景材料\n" + render_scene(scene, active)})
+        if "video" in active:
+            parts.extend(_scene_frame_parts(scene, frames_by_scene.get(scene.scene_id, ())))
+    return _generation_messages(body, parts, None, scope="scene", max_tags=max_tags)
 
 
 def build_generation_messages(content: ContentJSON,
@@ -293,6 +304,26 @@ def target_generation_directory(messages: list[dict], directory: dict, *,
     ]}]
 
 
+def target_generation_batch(messages: list[dict], directories, *,
+                            scope: str, max_tags: int) -> list[dict]:
+    """用目录 ID 和证据场景 ID 为每条合批候选标记归属。"""
+    lines = []
+    for directory in directories:
+        lines.append(f"- ID：{directory['dir_id']}｜路径：{directory['path']}｜"
+                     f"适用范围：{_scope_label(directory.get('scope'))}｜"
+                     f"定义：{' '.join((directory.get('description') or '').split())}")
+    is_scene = scope == "scene"
+    rules = BATCH_SCENE_GENERATION_RULES if is_scene else BATCH_FILM_GENERATION_RULES
+    output = BATCH_GENERATION_OUTPUT.format(
+        unit="个场景与目录的组合" if is_scene else "个目录", max_tags=max_tags,
+        scene_rule="逐场标签只填一个场景 ID" if is_scene else "全片标签至少填两个不同场景 ID",
+        scene_example='["场景 ID"]' if is_scene else '["场景 ID 1","场景 ID 2"]',
+    )
+    message = messages[0]
+    tail = "## 目标目录\n" + "\n".join(lines) + "\n\n## 要求\n" + rules + "\n" + output
+    return [{**message, "content": [*message["content"][:-1], {"type": "text", "text": tail}]}]
+
+
 def build_generation_template(scope: str) -> dict:
     if scope == "scene":
         body = ("### 影片背景（用于理解人物和剧情）\n"
@@ -318,7 +349,8 @@ def build_generation_template(scope: str) -> dict:
 def open_scoring_label(label_id: str, *, name: str | None, desc: str | None,
                        level: str | None, target_type: str | None,
                        dir_path: str | None, dir_description: str | None,
-                       scene_ids: list[str] | None, source_reason: str | None = None) -> dict:
+                       scene_ids: list[str] | None, source_reason: str | None = None,
+                       web_meme: dict | None = None) -> dict:
     """构造 Judge 与开放评测的统一标签输入。"""
     return {
         "id": label_id,
@@ -330,6 +362,7 @@ def open_scoring_label(label_id: str, *, name: str | None, desc: str | None,
         "dir_description": dir_description,
         "scene_ids": scene_ids or [],
         "source_reason": source_reason,
+        **({"web_meme": web_meme} if web_meme is not None else {}),
     }
 
 

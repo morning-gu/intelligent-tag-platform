@@ -304,6 +304,7 @@ class PreAssetTag(Base):
     relevance_score: Mapped[float | None] = mapped_column(REAL, nullable=True)
     confidence: Mapped[float | None] = mapped_column(REAL, nullable=True)
     evidence_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    candidate_provenance_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     task_id: Mapped[str | None] = mapped_column(
         ForeignKey("tag_generation_task.task_id"), nullable=True
     )

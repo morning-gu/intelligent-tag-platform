@@ -26,6 +26,7 @@ import {
 import { ApiError } from '../../api/client'
 import { formatTimestamp } from '../../api/review'
 import { formatTime } from '../../api/time'
+import CandidateSourceTags from '../../components/CandidateSourceTags'
 import SceneTimeline from '../../components/SceneTimeline'
 import VideoPlayer, { type VideoPlayerHandle } from '../../components/VideoPlayer'
 import { ORIGIN_COLORS, ORIGIN_LABELS } from '../../shared/labels'
@@ -150,8 +151,8 @@ export default function AssetDetail() {
     {
       title: '来源',
       dataIndex: 'origin',
-      render: (v: string | null) =>
-        v === null ? (
+      render: (v: string | null, row: AssetMount) =>
+        row.candidate_sources?.length ? <CandidateSourceTags sources={row.candidate_sources} /> : v === null ? (
           '—'
         ) : (
           <Tag color={ORIGIN_COLORS[v] ?? 'default'}>{ORIGIN_LABELS[v] ?? v}</Tag>

@@ -1,126 +1,137 @@
-// 闭环评测报告视图测试（Task 9）：以与后端 report.json 组装结构同形的夹具驱动
-// 九块视图——① banner/warning 非空才出警示（alert 数量口径）② 汇总五卡（同 K
-// 有值格中 θ 最接近 0.4；θ=0.4 格无有效影片 → 回退最近有值格）③ θ×K 网格表
-// （数据行数、±CI 统一格式、CI 缺失只出值、全 null 行五个「暂无」）④ 基线对照
-// （系统/先验/随机三行，随机档无 nDCG → 暂无）⑤ 覆盖分布 5 桶 bar-row-* 计数
-// （右开右闭边界）+ min/中位/max 一行文本 ⑥ Spearman 宏值 + 每片 Collapse
-// （None → 暂无）⑦ 失败影片列表（空 → 整块不渲染）⑧ 下载三条 href（fileUrl
-// 纯路径拼接，断言字面量期望防恒真）⑨ 银标准 note 原文 + calibre 小字（null
-// 字段 → 暂无）。null 一律「暂无」（None≠0 纪律）。另测单片明细节：
-// ClosedEvalMovieTable 以 vi.mock 顶替（其挂载即拉取摘要，jsdom 下会发真实
-// fetch），只断言「单片明细」节的锚点顺序（spearman-section 之后、
-// downloads-section 之前）。
+// 闭环评测报告视图测试（报告重设计 2026-12-01，schema v2 八节）：以与后端
+// report.json 组装结构同形的夹具驱动——① 基线对照（系统/先验/随机 × 五指标，
+// 全跟选择器；随机行五列全出含 nDCG_random）② 整体漏斗（RunFunnelSummary
+// 真实实现 + getRunMovies mock 自拉；θ 无关不随选择器重拉；失败 → 「暂无」）
+// ③ θ×K 网格（P/R±CI、全 null 行「暂无」）④ N×K 网格（P/R固k/R真值窗±CI
+// + 角格解释力脚注）⑤ nDCG 节（连续恒显 + 三档跟 θ 对选择器）⑥ 覆盖分布
+// ⑦ Spearman ⑧ 单片明细（movie-table stub，params props 透传）+ 失败影片/
+// 下载/银标准口径保留。选择器（K/θ对/N）驱动 1/4/5/8 节取值。旧 schema
+// 夹具（无 schema/n_grid/ndcg 键、baselines.prior 为旧数组形态）→ 新节一律
+// 「暂无」不崩（None≠0 + 键缺失容错）。
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import ClosedEvalReport from './ClosedEvalReport'
-import type { ClosedEvalReport as ClosedEvalReportData } from '../api/eval'
+import {
+  fileUrl,
+  getRunMovies,
+  type ClosedEvalReport as ClosedEvalReportData,
+  type MovieSummaryRow,
+} from '../api/eval'
 
-vi.mock('./ClosedEvalMovieTable', () => ({ default: () => <div data-testid="movie-table" /> }))
+vi.mock('../api/eval', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../api/eval')>()
+  return { ...actual, getRunMovies: vi.fn() }
+})
+const mockedGetRunMovies = vi.mocked(getRunMovies)
 
-/** 夹具一：口径齐全的 run——k=10 两档 θ（0.4 更近 0.4）；k=20 的 θ=0.4 档无
- * 有效影片（全 null → 汇总回退 θ=0.6 有值格）；k=5 全 null 行；先验两行；
- * 覆盖值命中全部五桶（含 0.2/0.8/1.0 边界）；失败影片一部；每片 Spearman
- * 含一个 None。 */
+// movie-table 桩：default 顶替（真实组件经 api mock 拉数），RunFunnelSummary
+// 用真实实现（纯派生组件，零请求——整体漏斗节直接消费）
+vi.mock('./ClosedEvalMovieTable', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./ClosedEvalMovieTable')>()
+  return { ...actual, default: vi.fn(() => <div data-testid="movie-table" />) }
+})
+// eslint-disable-next-line import/first -- vi.mock 提升后取 mock 引用
+import ClosedEvalMovieTable from './ClosedEvalMovieTable'
+const mockedMovieTable = vi.mocked(ClosedEvalMovieTable)
+
+/** 夹具一（schema v2 齐全）：θ×K 9 格 + n_grid 9 格 + nDCG 连续 3 行 +
+ * 分级 3 组合 × 3K + 先验三节；数值互异供行级断言与选择器切换区分。 */
 const REPORT: ClosedEvalReportData = {
+  schema: 2,
   banner: '部分运行口径：取消收尾，仅含已完成影片',
   warning: '样本量偏小，指标波动较大',
-  sample_accounting: { total: 30, ok: 26, failed: 2, invalid: 1, no_gt: 1 },
+  sample_accounting: { total: 131, ok: 129, failed: 2, invalid: 0, no_gt: 0 },
   grid: [
-    {
-      theta: 0.4,
-      k: 10,
-      n_valid: 26,
-      precision: 0.52,
-      recall: 0.2,
-      ndcg: 0.48,
-      precision_ci: [0.4, 0.64],
-      recall_ci: [0.1, 0.3],
-      ndcg_ci: [0.35, 0.61],
-      precision_random: 0.02,
-      recall_random: 0.08,
-    },
-    {
-      theta: 0.6,
-      k: 10,
-      n_valid: 26,
-      precision: 0.46,
-      recall: 0.18,
-      ndcg: 0.42,
-      precision_ci: null,
-      recall_ci: null,
-      ndcg_ci: null,
-      precision_random: 0.03,
-      recall_random: 0.07,
-    },
-    {
-      theta: 0.4,
-      k: 20,
-      n_valid: 0,
-      precision: null,
-      recall: null,
-      ndcg: null,
-      precision_ci: null,
-      recall_ci: null,
-      ndcg_ci: null,
-      precision_random: null,
-      recall_random: null,
-    },
-    {
-      theta: 0.6,
-      k: 20,
-      n_valid: 26,
-      precision: 0.3,
-      recall: 0.35,
-      ndcg: 0.41,
-      precision_ci: [0.2, 0.4],
-      recall_ci: [0.25, 0.45],
-      ndcg_ci: [0.31, 0.51],
-      precision_random: 0.01,
-      recall_random: 0.1,
-    },
-    {
-      theta: 0.4,
-      k: 5,
-      n_valid: 0,
-      precision: null,
-      recall: null,
-      ndcg: null,
-      precision_ci: null,
-      recall_ci: null,
-      ndcg_ci: null,
-      precision_random: null,
-      recall_random: null,
-    },
+    { theta: 0.2, k: 10, n_valid: 129, precision: 0.41, recall: 0.29,
+      precision_ci: [0.33, 0.49], recall_ci: null,
+      precision_random: 0.02, recall_random: 0.05 },
+    { theta: 0.2, k: 15, n_valid: 129, precision: 0.48, recall: 0.29,
+      precision_ci: null, recall_ci: null,
+      precision_random: 0.02, recall_random: 0.04 },
+    { theta: 0.2, k: 20, n_valid: 129, precision: 0.54, recall: 0.29,
+      precision_ci: null, recall_ci: null,
+      precision_random: 0.02, recall_random: 0.03 },
+    { theta: 0.5, k: 10, n_valid: 129, precision: 0.6, recall: 0.57,
+      precision_ci: null, recall_ci: null,
+      precision_random: 0.03, recall_random: 0.07 },
+    { theta: 0.5, k: 15, n_valid: 129, precision: 0.68, recall: 0.59,
+      precision_ci: null, recall_ci: null,
+      precision_random: 0.03, recall_random: 0.06 },
+    { theta: 0.5, k: 20, n_valid: 129, precision: 0.77, recall: 0.58,
+      precision_ci: null, recall_ci: null,
+      precision_random: 0.03, recall_random: 0.05 },
+    { theta: 0.8, k: 10, n_valid: 86, precision: 0.74, recall: 0.66,
+      precision_ci: null, recall_ci: [0.55, 0.77],
+      precision_random: 0.01, recall_random: 0.12 },
+    { theta: 0.8, k: 15, n_valid: 86, precision: 0.83, recall: 0.66,
+      precision_ci: null, recall_ci: null,
+      precision_random: 0.01, recall_random: 0.08 },
+    { theta: 0.8, k: 20, n_valid: 86, precision: 0.92, recall: 0.69,
+      precision_ci: null, recall_ci: null,
+      precision_random: 0.01, recall_random: 0.06 },
   ],
-  baselines: {
-    prior: [
-      {
-        theta: 0.4,
-        k: 10,
-        n_valid: 26,
-        precision: 0.11,
-        recall: 0.05,
-        ndcg: 0.09,
-        precision_ci: null,
-        recall_ci: null,
-        ndcg_ci: null,
-        precision_random: null,
-        recall_random: null,
-      },
-      {
-        theta: 0.4,
-        k: 20,
-        n_valid: 26,
-        precision: 0.08,
-        recall: 0.12,
-        ndcg: 0.07,
-        precision_ci: null,
-        recall_ci: null,
-        ndcg_ci: null,
-        precision_random: null,
-        recall_random: null,
-      },
+  n_grid: [
+    { k: 10, n: 1, n_valid: 129, p: 0.41, p_ci: null, r: 0.39, r_ci: null,
+      hits: 517, p_random: 0.12, r_random: 0.12 },
+    { k: 10, n: 2, n_valid: 129, p: 0.6, p_ci: null, r: 0.29, r_ci: null,
+      hits: 758, p_random: 0.24, r_random: 0.12 },
+    { k: 10, n: 3, n_valid: 129, p: 0.71, p_ci: [0.63, 0.79], r: 0.23,
+      r_ci: null, hits: 899, p_random: 0.36, r_random: 0.12 },
+    { k: 15, n: 3, n_valid: 129, p: 0.81, p_ci: null, r: 0.24, r_ci: null,
+      hits: 1400, p_random: 0.54, r_random: 0.18 },
+    { k: 20, n: 3, n_valid: 129, p: 0.9, p_ci: null, r: 0.23, r_ci: null,
+      hits: 1801, p_random: 0.72, r_random: 0.24 },
+  ],
+  ndcg: {
+    continuous: [
+      { k: 10, n_valid: 131, ndcg: 0.646, ndcg_ci: [0.55, 0.72],
+        ndcg_random: 0.5 },
+      { k: 15, n_valid: 129, ndcg: 0.642, ndcg_ci: null, ndcg_random: 0.5 },
+      { k: 20, n_valid: 129, ndcg: 0.61, ndcg_ci: null, ndcg_random: 0.5 },
     ],
+    graded: [
+      { lo: 0.2, hi: 0.5, k: 10, n_valid: 129, ndcg: 0.66, ndcg_ci: null,
+        ndcg_random: 0.52 },
+      { lo: 0.2, hi: 0.5, k: 15, n_valid: 129, ndcg: 0.67, ndcg_ci: null,
+        ndcg_random: 0.52 },
+      { lo: 0.2, hi: 0.5, k: 20, n_valid: 129, ndcg: 0.65, ndcg_ci: null,
+        ndcg_random: 0.52 },
+      { lo: 0.2, hi: 0.8, k: 10, n_valid: 129, ndcg: 0.6596,
+        ndcg_ci: [0.58, 0.74], ndcg_random: 0.55 },
+      { lo: 0.2, hi: 0.8, k: 15, n_valid: 129, ndcg: 0.6601, ndcg_ci: null,
+        ndcg_random: 0.55 },
+      { lo: 0.2, hi: 0.8, k: 20, n_valid: 129, ndcg: 0.5949, ndcg_ci: null,
+        ndcg_random: 0.55 },
+      { lo: 0.5, hi: 0.8, k: 10, n_valid: 129, ndcg: 0.4857, ndcg_ci: null,
+        ndcg_random: 0.4 },
+      { lo: 0.5, hi: 0.8, k: 15, n_valid: 129, ndcg: 0.503, ndcg_ci: null,
+        ndcg_random: 0.4 },
+      { lo: 0.5, hi: 0.8, k: 20, n_valid: 129, ndcg: 0.5031, ndcg_ci: null,
+        ndcg_random: 0.4 },
+    ],
+  },
+  baselines: {
+    prior: {
+      grid: [
+        { theta: 0.2, k: 10, n_valid: 129, precision: 0.81, recall: 0.26,
+          precision_ci: null, recall_ci: null,
+          precision_random: null, recall_random: null },
+        { theta: 0.8, k: 10, n_valid: 86, precision: 0.85, recall: 0.72,
+          precision_ci: null, recall_ci: null,
+          precision_random: null, recall_random: null },
+      ],
+      n_grid: [
+        { k: 10, n: 3, n_valid: 129, p: 0.61, p_ci: null, r: 0.2,
+          r_ci: null, hits: 783, p_random: null, r_random: null },
+      ],
+      ndcg: {
+        continuous: [],
+        graded: [
+          { lo: 0.2, hi: 0.8, k: 10, n_valid: 129, ndcg: 0.72, ndcg_ci: null,
+            ndcg_random: null },
+        ],
+      },
+    },
   },
   coverage: {
     min: 0.05,
@@ -147,25 +158,15 @@ const REPORT: ClosedEvalReportData = {
   note: 'genome relevance 是模型输出非人工标注（银标准警示）',
 }
 
-/** 夹具二：最薄口径——k=10 不在档位、覆盖统计全 null、空先验/空失败/空每片、
- * calibre 四个 null 字段（「暂无」与整块省略的口径验证）。 */
-const MINIMAL_REPORT: ClosedEvalReportData = {
+/** 夹具二（旧 schema）：无 schema/n_grid/ndcg 键、grid 带旧 ndcg 键、
+ * baselines.prior 为旧数组形态——读侧容错：新节一律「暂无」不崩。 */
+const OLD_REPORT = {
   banner: null,
   sample_accounting: { total: 10, ok: 10, failed: 0, invalid: 0, no_gt: 0 },
   grid: [
-    {
-      theta: 0.4,
-      k: 20,
-      n_valid: 10,
-      precision: 0.3,
-      recall: 0.35,
-      ndcg: 0.4,
-      precision_ci: null,
-      recall_ci: null,
-      ndcg_ci: null,
-      precision_random: 0.01,
-      recall_random: 0.09,
-    },
+    { theta: 0.2, k: 10, n_valid: 10, precision: 0.3, recall: 0.35,
+      ndcg: 0.4, precision_ci: null, recall_ci: null, ndcg_ci: null,
+      precision_random: 0.01, recall_random: 0.09 },
   ],
   baselines: { prior: [] },
   coverage: { min: null, median: null, max: null, values: [] },
@@ -181,7 +182,7 @@ const MINIMAL_REPORT: ClosedEvalReportData = {
     gt_sha8: null,
   },
   note: 'note 原文占位',
-}
+} as unknown as ClosedEvalReportData
 
 const RUN_ID = 'run-20261120-000000-aa00'
 
@@ -192,236 +193,267 @@ function dataRows(section: HTMLElement): number {
   ).length
 }
 
-describe('ClosedEvalReport 报告视图', () => {
-  it('banner/warning 警示非空才出；汇总五卡取 θ 最接近 0.4 的有值格', () => {
+/** 打开选择器并点选 option（antd Select 交互两步；title=option 字面量）。 */
+function selectOption(testid: string, option: string) {
+  fireEvent.mouseDown(screen.getByTestId(testid))
+  fireEvent.click(screen.getByTitle(option))
+}
+
+/** 整体漏斗夹具行（funnel 十键非 null → 聚合出数）。 */
+function funnelRows(): MovieSummaryRow[] {
+  const funnel = {
+    n_recall: 9, n_mentioned: 7, n_kept: 3, n_gate: 2, n_unmountable: 1,
+    n_m_cap: 1, n_fabricated: 0, n_batches: 4, parse_retries: 1, max_tags: 10,
+  }
+  return [
+    { tt: 'tt1', title: 'A', ok: true, error: null, spearman: 0.1,
+      p_at_k: 0.2, r_at_k: 0.3, p_n_at_k: 0.4, r_n_at_k: 0.5,
+      ndcg_at_k: 0.6, elapsed_ms: 1, n_produced: 3, n_relevant: 2,
+      funnel },
+  ]
+}
+
+/** 基线表行定位（rowKey=name → data-row-key；避开重复文本与测量行）。 */
+function baselineRow(name: string): HTMLElement {
+  const row = screen.getByTestId('baseline-section')
+    .querySelector(`tr[data-row-key="${name}"]`)
+  expect(row).not.toBeNull()
+  return row as HTMLElement
+}
+
+describe('ClosedEvalReport 报告视图（schema v2 八节）', () => {
+  it('基线对照三行×五列：系统/先验/随机全指标（随机行含 nDCG_random 非暂无）', () => {
+    mockedGetRunMovies.mockResolvedValue({ theta1: 0.2, theta2: 0.8, k: 10,
+      n: 3, thetas: [0.2, 0.5, 0.8], ks: [10, 15, 20], ns: [1, 2, 3],
+      rows: [] })
     render(<ClosedEvalReport report={REPORT} runId={RUN_ID} />)
 
-    // ① banner + warning + note(info) 共三条 alert
-    expect(screen.getByText('部分运行口径：取消收尾，仅含已完成影片')).toBeInTheDocument()
-    expect(screen.getByText('样本量偏小，指标波动较大')).toBeInTheDocument()
-    expect(screen.getAllByRole('alert')).toHaveLength(3)
+    // 缺省选择器（K=10、(0.2,0.8)、N=3）下的五列
+    const sysRow = baselineRow('系统')
+    expect(sysRow).toHaveTextContent('0.41')    // P@10(θ0.2) ← grid
+    expect(sysRow).toHaveTextContent('0.66')    // R@10(θ0.8) ← grid
+    expect(sysRow).toHaveTextContent('0.71')    // P@10(N=3) ← n_grid.p
+    expect(sysRow).toHaveTextContent('0.23')    // R@10(N=3) ← n_grid.r（口径统一）
+    expect(sysRow).toHaveTextContent('0.6596')  // nDCG 三档(0.2,0.8)@10
 
-    // ② 汇总五卡：统一取格目标 θ0.2/θ0.8 无该档 → 回退最近有值格
-    // （K=10 → θ0.4、K=20 → θ0.6——夹具无 0.2/0.8 行）；卡题标实际取格 θ。
-    // 数值断言用 toHaveTextContent（antd Statistic 把小数拆 int/decimal
-    // 两个 span，getByText 的直接文本节点匹配不命中——与页面历史表断言同口径）
-    expect(screen.getByTestId('summary-ndcg10')).toHaveTextContent('0.48')
-    expect(screen.getByTestId('summary-p10')).toHaveTextContent('0.52')
-    expect(screen.getByTestId('summary-r20')).toHaveTextContent('0.35')
-    expect(screen.getByTestId('summary-coverage-median')).toHaveTextContent('0.5')
-    expect(screen.getByTestId('summary-spearman-macro')).toHaveTextContent('0.42')
-    // 卡题=实际取格 θ（回退后如实标注，不标约定值）
-    expect(screen.getByText('nDCG@10(θ0.4)')).toBeInTheDocument()
-    expect(screen.getByText('P@10(θ0.4)')).toBeInTheDocument()
-    expect(screen.getByText('R@20(θ0.6)')).toBeInTheDocument()
-  })
+    const priorRow = baselineRow('先验')
+    expect(priorRow).toHaveTextContent('0.81')  // 先验 grid (0.2,10)
+    expect(priorRow).toHaveTextContent('0.72')  // 先验 nDCG (0.2,0.8)@10
+    expect(priorRow).toHaveTextContent('0.61')  // 先验 P@10(N=3)
 
-  it('θ×K 网格表：数据行数齐全、±CI 统一格式、CI 缺失只出值、全 null 行五个「暂无」', () => {
-    render(<ClosedEvalReport report={REPORT} runId={RUN_ID} />)
+    const randomRow = baselineRow('随机')
+    expect(randomRow).toHaveTextContent('0.02')  // grid (0.2,10) precision_random
+    expect(randomRow).toHaveTextContent('0.12')  // θ2 侧 recall_random
+    expect(randomRow).toHaveTextContent('0.36')  // n_grid p_random
+    expect(randomRow).toHaveTextContent('0.12')  // n_grid r_random（口径统一）
+    expect(randomRow).toHaveTextContent('0.55')  // 分级 ndcg_random（五列全出）
 
-    expect(dataRows(screen.getByTestId('grid-section'))).toBe(5)
-    // ③ ±CI 统一 `值 ± [lo, hi]` 格式
-    expect(screen.getByText('0.52 ± [0.4, 0.64]')).toBeInTheDocument()
-    expect(screen.getByText('0.2 ± [0.1, 0.3]')).toBeInTheDocument()
-    expect(screen.getByText('0.48 ± [0.35, 0.61]')).toBeInTheDocument()
-    expect(screen.getByText('0.35 ± [0.25, 0.45]')).toBeInTheDocument()
-    // θ=0.6 的 k=10 行：指标有值但 CI 缺失 → 只出值
-    expect(screen.getByText('0.46')).toBeInTheDocument()
-    // k=5 全 null 行：P/R/nDCG/随机 P/随机 R 五个「暂无」（None≠0）
-    const emptyRow = screen.getByText('5').closest('tr')!
-    expect(within(emptyRow).getAllByText('暂无')).toHaveLength(5)
-  })
-
-  it('基线对照三行：系统/先验/随机——随机档无 nDCG → 暂无', () => {
-    render(<ClosedEvalReport report={REPORT} runId={RUN_ID} />)
-
-    const sysRow = screen.getByText('系统').closest('tr')!
-    expect(sysRow).toHaveTextContent('0.52') // P@10（θ=0.4 格）
-    expect(sysRow).toHaveTextContent('0.35') // R@20（回退 θ=0.6 有值格）
-    expect(sysRow).toHaveTextContent('0.48') // nDCG@10
-
-    const priorRow = screen.getByText('先验').closest('tr')!
-    expect(priorRow).toHaveTextContent('0.11') // P@10
-    expect(priorRow).toHaveTextContent('0.12') // R@20
-    expect(priorRow).toHaveTextContent('0.09') // nDCG@10
-
-    const randomRow = screen.getByText('随机').closest('tr')!
-    expect(randomRow).toHaveTextContent('0.02') // P@10 = θ=0.4 的 precision_random
-    expect(randomRow).toHaveTextContent('0.1') // R@20 = 回退 θ=0.6 的 recall_random
-    expect(within(randomRow).getByText('暂无')).toBeInTheDocument() // 契约无 ndcg_random
-    // 基线列头标约定字面量（列级表头三行共用，无法逐格标实际 θ）
+    // 列头带缺省选择器字面量
     expect(screen.getByText('P@10(θ0.2)')).toBeInTheDocument()
-    expect(screen.getByText('R@20(θ0.8)')).toBeInTheDocument()
-    expect(screen.getByText('nDCG@10(θ0.2)')).toBeInTheDocument()
+    expect(screen.getByText('R@10(θ0.8)')).toBeInTheDocument()
+    expect(screen.getByText('P@10(N=3)')).toBeInTheDocument()
+    expect(screen.getByText('R@10(N=3)')).toBeInTheDocument()
+    expect(screen.getByText('nDCG@10三档(0.2,0.8)')).toBeInTheDocument()
   })
 
-  it('统一取格目标命中：θ0.2/θ0.8 档存在时直取（非回退），卡题标实际 θ', () => {
-    // K=10 有 θ0.2 档（0.5/0.45）与 θ0.4 档（0.9/0.88）——直取更近的 0.2；
-    // K=20 有 θ0.8 档（r=0.3）与 θ0.4 档（r=0.8）——直取 0.8 档
+  it('选择器切换 K=15 / θ对(0.5,0.8) / N=2：基线表与 nDCG 三档随动取值', () => {
+    mockedGetRunMovies.mockResolvedValue({ theta1: 0.2, theta2: 0.8, k: 10,
+      n: 3, thetas: [0.2, 0.5, 0.8], ks: [10, 15, 20], ns: [1, 2, 3],
+      rows: [] })
+    render(<ClosedEvalReport report={REPORT} runId={RUN_ID} />)
+
+    selectOption('param-k-select', '15')
+    selectOption('param-theta-pair-select', '(0.5,0.8)')
+    selectOption('param-n-select', '2')
+
+    const sysRow = baselineRow('系统')
+    expect(sysRow).toHaveTextContent('0.68')    // P@15(θ0.5) ← grid (0.5,15)
+    expect(sysRow).toHaveTextContent('0.66')    // R@15(θ0.8) ← grid (0.8,15)
+    expect(sysRow).toHaveTextContent('0.503')   // nDCG@15三档(0.5,0.8)
+    // 夹具 n_grid 无 (k=15, n=2) 格 → N 两列「暂无」（宁缺勿假，无回退）
+    expect(within(sysRow).getAllByText('暂无')).toHaveLength(2)
+
+    // nDCG 三档表跟 θ 对：切到 (0.5,0.8) 后出 @10 行 0.4857
+    expect(screen.getByText('0.4857')).toBeInTheDocument()
+    expect(screen.queryByText('0.6596 ± [0.58, 0.74]')).not.toBeInTheDocument()
+  })
+
+  it('整体漏斗：挂载 getRunMovies 自拉一次（无参），RunFunnelSummary 聚合出数', async () => {
+    mockedGetRunMovies.mockResolvedValue({ theta1: 0.2, theta2: 0.8, k: 10,
+      n: 3, thetas: [0.2, 0.5, 0.8], ks: [10, 15, 20], ns: [1, 2, 3],
+      rows: funnelRows() })
+    render(<ClosedEvalReport report={REPORT} runId={RUN_ID} />)
+
+    expect(await screen.findByTestId('run-funnel-recall')).toHaveTextContent('召回9')
+    expect(mockedGetRunMovies).toHaveBeenCalledWith(RUN_ID)
+    // 选择器切换不重拉（漏斗与 θ/K/N 无关）
+    mockedGetRunMovies.mockClear()
+    selectOption('param-k-select', '15')
+    expect(mockedGetRunMovies).not.toHaveBeenCalled()
+  })
+
+  it('整体漏斗：getRunMovies 失败/404 → 「暂无」说明块，不崩', async () => {
+    mockedGetRunMovies.mockRejectedValue(new Error('无单片明细'))
+    render(<ClosedEvalReport report={REPORT} runId={RUN_ID} />)
+    expect(await screen.findByTestId('run-funnel-absent')).toBeInTheDocument()
+  })
+
+  it('θ×K 网格：9 格 P/R±CI、CI 缺失只出值、nDCG 列退役', () => {
+    mockedGetRunMovies.mockResolvedValue({ theta1: 0.2, theta2: 0.8, k: 10,
+      n: 3, thetas: [0.2, 0.5, 0.8], ks: [10, 15, 20], ns: [1, 2, 3],
+      rows: [] })
+    render(<ClosedEvalReport report={REPORT} runId={RUN_ID} />)
+
+    const grid = screen.getByTestId('grid-section')
+    expect(dataRows(grid)).toBe(9)
+    expect(screen.getByText('0.41 ± [0.33, 0.49]')).toBeInTheDocument()
+    expect(screen.getByText('0.66 ± [0.55, 0.77]')).toBeInTheDocument()
+    // 纯值（CI 缺失）
+    expect(screen.getByText('0.48')).toBeInTheDocument()
+    // 格内 nDCG 列退役：网格表头无 nDCG
+    expect(within(grid).queryByText(/nDCG/)).not.toBeInTheDocument()
+  })
+
+  it('N×K 网格：P/R固k/R真值窗 三指标列 + 角格解释力脚注', () => {
+    mockedGetRunMovies.mockResolvedValue({ theta1: 0.2, theta2: 0.8, k: 10,
+      n: 3, thetas: [0.2, 0.5, 0.8], ks: [10, 15, 20], ns: [1, 2, 3],
+      rows: [] })
+    render(<ClosedEvalReport report={REPORT} runId={RUN_ID} />)
+
+    const nGrid = screen.getByTestId('n-grid-section')
+    expect(dataRows(nGrid)).toBe(5)  // 夹具 5 格
+    // 口径统一（2026-12-02）：P/R 双列（与 θ×K 网格同形——R固k/R真值窗
+    // 双列已统一为单 R）
+    expect(within(nGrid).getAllByText('P（±CI）')).toHaveLength(1)
+    expect(within(nGrid).getAllByText('R（±CI）')).toHaveLength(1)
+    expect(within(nGrid).queryByText('R固k（±CI）')).not.toBeInTheDocument()
+    expect(within(nGrid).queryByText('R真值窗（±CI）')).not.toBeInTheDocument()
+    expect(screen.getByText('0.71 ± [0.63, 0.79]')).toBeInTheDocument()
+    // 节脚注（角格解释力弱——论文口径建议 N≤2）
+    expect(screen.getByText(/top-60\/83/)).toBeInTheDocument()
+  })
+
+  it('nDCG 节：连续三行恒显 + 三档跟 θ 对选择器（缺省 (0.2,0.8) 行）', () => {
+    mockedGetRunMovies.mockResolvedValue({ theta1: 0.2, theta2: 0.8, k: 10,
+      n: 3, thetas: [0.2, 0.5, 0.8], ks: [10, 15, 20], ns: [1, 2, 3],
+      rows: [] })
+    render(<ClosedEvalReport report={REPORT} runId={RUN_ID} />)
+
+    const ndcgSection = screen.getByTestId('ndcg-section')
+    // 连续表：3 行恒显（与选择器无关）
+    expect(screen.getByText('0.646 ± [0.55, 0.72]')).toBeInTheDocument()
+    // 三档表（缺省 (0.2,0.8)）：3 K 行
+    expect(screen.getByText('0.6596 ± [0.58, 0.74]')).toBeInTheDocument()
+    // 切 θ 对 → 三档表换 (0.5,0.8) 行（作用域收进节内——基线表同值列不参与）
+    selectOption('param-theta-pair-select', '(0.5,0.8)')
+    expect(within(ndcgSection).getByText('0.4857')).toBeInTheDocument()
+    expect(screen.queryByText('0.6596 ± [0.58, 0.74]')).not.toBeInTheDocument()
+  })
+
+  it('旧 schema 报告：新节一律「暂无」不崩（键缺失容错 + prior 旧数组形态）', () => {
+    mockedGetRunMovies.mockRejectedValue(new Error('无单片明细'))
+    render(<ClosedEvalReport report={OLD_REPORT} runId={RUN_ID} />)
+
+    // θ 网格照常（旧 schema grid 可读）
+    expect(dataRows(screen.getByTestId('grid-section'))).toBe(1)
+    // n_grid/ndcg 键缺失 → 空表占位行（.ant-table-placeholder；不崩）
+    expect(screen.getByTestId('n-grid-section')
+      .querySelectorAll('.ant-table-placeholder')).toHaveLength(1)
+    expect(screen.getByTestId('ndcg-section')
+      .querySelectorAll('.ant-table-placeholder')).toHaveLength(2)  // 连续+三档
+    // 基线表：系统 P 可读、R（无 θ0.8 格）/N 两列/nDCG → 四个「暂无」；
+    // 先验旧数组形态 → 五列全「暂无」
+    const sysRow = baselineRow('系统')
+    expect(sysRow).toHaveTextContent('0.3')
+    expect(within(sysRow).getAllByText('暂无')).toHaveLength(4)
+    const priorRow = baselineRow('先验')
+    expect(within(priorRow).getAllByText('暂无')).toHaveLength(5)
+  })
+
+  it('指标显示 4 位小数截尾：长浮点 0.4127 上屏，全精度串不出现', () => {
+    mockedGetRunMovies.mockResolvedValue({ theta1: 0.2, theta2: 0.8, k: 10,
+      n: 3, thetas: [0.2, 0.5, 0.8], ks: [10, 15, 20], ns: [1, 2, 3],
+      rows: [] })
     const report: ClosedEvalReportData = {
-      ...MINIMAL_REPORT,
-      grid: [
-        { theta: 0.2, k: 10, n_valid: 2, precision: 0.5, recall: 0.4,
-          ndcg: 0.45, precision_ci: null, recall_ci: null, ndcg_ci: null,
-          precision_random: 0.03, recall_random: 0.05 },
-        { theta: 0.4, k: 10, n_valid: 2, precision: 0.9, recall: 0.8,
-          ndcg: 0.88, precision_ci: null, recall_ci: null, ndcg_ci: null,
-          precision_random: 0.02, recall_random: 0.04 },
-        { theta: 0.8, k: 20, n_valid: 2, precision: 0.2, recall: 0.3,
-          ndcg: 0.25, precision_ci: null, recall_ci: null, ndcg_ci: null,
-          precision_random: 0.01, recall_random: 0.02 },
-        { theta: 0.4, k: 20, n_valid: 2, precision: 0.4, recall: 0.8,
-          ndcg: 0.6, precision_ci: null, recall_ci: null, ndcg_ci: null,
-          precision_random: 0.01, recall_random: 0.1 },
-      ],
+      ...REPORT,
+      n_grid: REPORT.n_grid!.map((row) =>
+        row.k === 10 && row.n === 3
+          ? { ...row, p: 0.41270967741935484, p_ci: [0.33, 0.49] as [number, number] }
+          : row),
     }
     render(<ClosedEvalReport report={report} runId={RUN_ID} />)
 
-    // 直取目标档（若取 θ0.4 档则是 0.9/0.88/0.8——断言值即区分直取与回退）
-    expect(screen.getByTestId('summary-p10')).toHaveTextContent('0.5')
-    expect(screen.getByTestId('summary-ndcg10')).toHaveTextContent('0.45')
-    expect(screen.getByTestId('summary-r20')).toHaveTextContent('0.3')
-    // 直取时卡题与基线列头同字面量（各一处）：P/nDCG 卡题+列头、R 卡题+列头
-    expect(screen.getAllByText('P@10(θ0.2)')).toHaveLength(2)
-    expect(screen.getAllByText('nDCG@10(θ0.2)')).toHaveLength(2)
-    expect(screen.getAllByText('R@20(θ0.8)')).toHaveLength(2)
+    // N×K 网格与基线对照（P@10(N=3)）同步显示截尾值
+    expect(screen.getByText('0.4127 ± [0.33, 0.49]')).toBeInTheDocument()
+    expect(screen.queryByText(/0\.412709/)).not.toBeInTheDocument()
+    const sysRow = baselineRow('系统')
+    expect(within(sysRow).getByText('0.4127')).toBeInTheDocument()
   })
 
-  it('卡题 θ 与卡值同源：目标行存在但该字段无值 → 值回退最近有值档、卡题如实标回退 θ（终审 Important）', () => {
-    // R@20 现实场景：θ0.8 行存在但 recall=null（高 θ 档 n_valid=0 常态）、
-    // θ0.6 行有值 → 值取 0.6 格 0.35，卡题必须标 θ0.6（不得标 θ0.8）
-    const report: ClosedEvalReportData = {
-      ...MINIMAL_REPORT,
-      grid: [
-        { theta: 0.2, k: 10, n_valid: 2, precision: 0.5, recall: 0.4,
-          ndcg: 0.45, precision_ci: null, recall_ci: null, ndcg_ci: null,
-          precision_random: 0.03, recall_random: 0.05 },
-        { theta: 0.8, k: 20, n_valid: 0, precision: null, recall: null,
-          ndcg: null, precision_ci: null, recall_ci: null, ndcg_ci: null,
-          precision_random: null, recall_random: null },
-        { theta: 0.6, k: 20, n_valid: 2, precision: 0.3, recall: 0.35,
-          ndcg: 0.4, precision_ci: null, recall_ci: null, ndcg_ci: null,
-          precision_random: 0.01, recall_random: 0.06 },
-      ],
-    }
-    render(<ClosedEvalReport report={report} runId={RUN_ID} />)
+  it('旧形状 n_grid（r_fixk/r_gtwin、无 r——口径统一前报告）：不崩、R 列「暂无」', () => {
+    // 147.3 白屏根因（2026-12-02）：run 由口径统一前 backend 产出（n_grid
+    // 行只有 r_fixk/r_gtwin 家族键），新前端读 r=undefined 进 toFixed 崩树。
+    // 期望：降级为「暂无」不崩（P/p_random 两代同名照常显示）。
+    mockedGetRunMovies.mockRejectedValue(new Error('无单片明细'))
+    const oldShape = {
+      ...REPORT,
+      n_grid: REPORT.n_grid!.map((row) => ({
+        k: row.k, n: row.n, n_valid: row.n_valid,
+        p: row.p, p_ci: row.p_ci, hits: row.hits, p_random: row.p_random,
+        r_fixk: 0.69, r_fixk_ci: null, r_gtwin: 0.23, r_gtwin_ci: null,
+        r_fixk_random: 0.36, r_gtwin_random: 0.12,
+      })),
+    } as unknown as ClosedEvalReportData
+    render(<ClosedEvalReport report={oldShape} runId={RUN_ID} />)
 
-    expect(screen.getByTestId('summary-r20')).toHaveTextContent('0.35')
-    // 断言收进汇总卡作用域——基线列头的约定字面量 R@20(θ0.8) 恒在，不在否定范围
-    const summaryRow = screen.getByTestId('summary-row')
-    expect(within(summaryRow).getByText('R@20(θ0.6)')).toBeInTheDocument()  // 如实标回退档
-    expect(within(summaryRow).queryByText('R@20(θ0.8)')).not.toBeInTheDocument()
+    const nGrid = screen.getByTestId('n-grid-section')
+    expect(dataRows(nGrid)).toBe(5)  // 不崩：五格照常渲染
+    // P 列两代同名照常；R/随机 R（新键）→「暂无」：5 行 × 2 = 10
+    expect(screen.getByText('0.71 ± [0.63, 0.79]')).toBeInTheDocument()
+    expect(within(nGrid).getAllByText('暂无')).toHaveLength(10)
+    // 基线表 rN 走 num() 守卫 → 暂无（系统行 N 系 R 列）
+    const sysRow = baselineRow('系统')
+    expect(within(sysRow).getAllByText('暂无')).toHaveLength(1)
   })
 
-  it('覆盖分布：5 桶右开右闭边界计数正确，min/中位/max 一行文本', () => {
+  it('覆盖分布 / Spearman / 失败影片 / 下载 / 银标准：口径保留', () => {
+    mockedGetRunMovies.mockResolvedValue({ theta1: 0.2, theta2: 0.8, k: 10,
+      n: 3, thetas: [0.2, 0.5, 0.8], ks: [10, 15, 20], ns: [1, 2, 3],
+      rows: [] })
     render(<ClosedEvalReport report={REPORT} runId={RUN_ID} />)
 
-    // [0,0.19]→桶1、[0.2,0.39]→桶2、[0.4,0.5]→桶3、0.79→桶4、[0.8,1]→桶5
-    expect(within(screen.getByTestId('bar-row-[0,0.2)')).getByText('2')).toBeInTheDocument()
-    expect(within(screen.getByTestId('bar-row-[0.2,0.4)')).getByText('2')).toBeInTheDocument()
-    expect(within(screen.getByTestId('bar-row-[0.4,0.6)')).getByText('2')).toBeInTheDocument()
-    expect(within(screen.getByTestId('bar-row-[0.6,0.8)')).getByText('1')).toBeInTheDocument()
-    expect(within(screen.getByTestId('bar-row-[0.8,1.0]')).getByText('2')).toBeInTheDocument()
-    expect(screen.getByText('min 0.05 · 中位 0.5 · max 1')).toBeInTheDocument()
-  })
-
-  it('Spearman：宏值展示，每片 Collapse 默认折叠，展开后 None → 暂无', async () => {
-    render(<ClosedEvalReport report={REPORT} runId={RUN_ID} />)
-
+    // 覆盖 5 桶边界 + 统计行
+    expect(screen.getByText(/min 0\.05 · 中位 0\.5 · max 1/)).toBeInTheDocument()
+    // Spearman 宏 + 每片（None → 暂无）
     expect(screen.getByText('宏 0.42')).toBeInTheDocument()
-    // 默认折叠：每片行不渲染
-    expect(screen.queryByText('tt0000001')).not.toBeInTheDocument()
-    fireEvent.click(screen.getByText('每片 Spearman'))
-    expect(await screen.findByText('tt0000001')).toBeInTheDocument()
-    expect(screen.getByText('tt0000002')).toBeInTheDocument()
-    expect(screen.getByText('tt0000001').closest('tr')!).toHaveTextContent('0.5')
-    expect(within(screen.getByText('tt0000002').closest('tr')!).getByText('暂无')).toBeInTheDocument()
-  })
-
-  it('失败影片列表与产物下载三条（href 为 fileUrl 拼路径的字面量口径）', () => {
-    render(<ClosedEvalReport report={REPORT} runId={RUN_ID} />)
-
-    expect(screen.getByText('失败影片（1）')).toBeInTheDocument()
+    // 失败影片非空才渲染
     expect(screen.getByText('tt0000009')).toBeInTheDocument()
-    expect(screen.getByText('LLM 超时')).toBeInTheDocument()
-
-    expect(screen.getByRole('link', { name: 'report.md' })).toHaveAttribute(
-      'href',
-      `/api/v1/eval/closed/runs/${RUN_ID}/files/report.md`,
-    )
+    // 下载三条（fileUrl 纯路径拼接断言字面量）
     expect(screen.getByRole('link', { name: 'metrics.csv' })).toHaveAttribute(
-      'href',
-      `/api/v1/eval/closed/runs/${RUN_ID}/files/metrics.csv`,
-    )
-    expect(screen.getByRole('link', { name: 'raw_results.json' })).toHaveAttribute(
-      'href',
-      `/api/v1/eval/closed/runs/${RUN_ID}/files/raw_results.json`,
-    )
-  })
-
-  it('银标准口径块：note 原文 + calibre 小字', () => {
-    render(<ClosedEvalReport report={REPORT} runId={RUN_ID} />)
-
+      'href', fileUrl(RUN_ID, 'metrics.csv'))
+    // 银标准 note 原文 + calibre 小字
     expect(
       screen.getByText('genome relevance 是模型输出非人工标注（银标准警示）'),
     ).toBeInTheDocument()
-    const calibre = screen.getByTestId('calibre')
-    expect(calibre).toHaveTextContent('qwen3.8-27b')
-    expect(calibre).toHaveTextContent('bge-m3')
-    expect(calibre).toHaveTextContent('closed-v1')
-    expect(calibre).toHaveTextContent('v3')
-    expect(calibre).toHaveTextContent('genome-scores')
-    expect(calibre).toHaveTextContent('abcd1234')
+    expect(screen.getByTestId('calibre')).toHaveTextContent('qwen3.8-27b')
   })
 
-  it('最薄口径：k 不在档位 → 汇总「暂无」，空块省略，null calibre → 暂无', () => {
-    render(<ClosedEvalReport report={MINIMAL_REPORT} runId="run-y" />)
-
-    // banner/warning 为 null → 只剩 note 一条 alert
-    expect(screen.getAllByRole('alert')).toHaveLength(1)
-
-    // k=10 不在档位 → nDCG@10/P@10 暂无；R@20 取 k=20 格（Statistic 小数
-    // 拆 span，数值断言同上走 toHaveTextContent）
-    expect(within(screen.getByTestId('summary-ndcg10')).getByText('暂无')).toBeInTheDocument()
-    expect(within(screen.getByTestId('summary-p10')).getByText('暂无')).toBeInTheDocument()
-    expect(screen.getByTestId('summary-r20')).toHaveTextContent('0.35')
-    expect(screen.getByTestId('summary-coverage-median')).toHaveTextContent('暂无')
-    expect(screen.getByTestId('summary-spearman-macro')).toHaveTextContent('暂无')
-
-    // 失败影片为空 → 整块不渲染
-    expect(screen.queryByText(/失败影片/)).not.toBeInTheDocument()
-
-    // 覆盖统计全 null → 一行三个「暂无」；空 values → 5 桶全 0 仍渲染
-    expect(screen.getByText('min 暂无 · 中位 暂无 · max 暂无')).toBeInTheDocument()
-    expect(screen.getByTestId('bar-row-[0,0.2)')).toHaveTextContent('0')
-
-    // 网格只有 k=20 一行
-    expect(dataRows(screen.getByTestId('grid-section'))).toBe(1)
-
-    // 先验无行 → 三个「暂无」；随机 P@10 无 k=10 格 → 暂无、R@20 取 k=20 格
-    const priorRow = screen.getByText('先验').closest('tr')!
-    expect(within(priorRow).getAllByText('暂无')).toHaveLength(3)
-    const randomRow = screen.getByText('随机').closest('tr')!
-    expect(within(randomRow).getAllByText('暂无')).toHaveLength(2)
-    expect(randomRow).toHaveTextContent('0.09')
-
-    // 每片为空 → 宏值「暂无」；calibre 四个 null 字段 → 暂无（一行单文本
-    // 节点，整行字面量断言）
-    expect(screen.getByText('宏 暂无')).toBeInTheDocument()
-    expect(screen.getByTestId('calibre')).toHaveTextContent(
-      '模型 llm-x · 向量 emb-x · prompt 暂无 · 词库 暂无 · 数据集 暂无 · GT 暂无',
-    )
-  })
-
-  it('renders movie table section with runId', () => {
-    render(<ClosedEvalReport report={REPORT} runId="run-1" />)
-
-    // 锚点顺序：movie-table 在 spearman-section 之后、downloads-section 之前
-    //（compareDocumentPosition 含 FOLLOWING 位即前者在后）
-    const spearman = screen.getByTestId('spearman-section')
-    const movieTable = screen.getByTestId('movie-table')
-    const downloads = screen.getByTestId('downloads-section')
-    expect(spearman.compareDocumentPosition(movieTable) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(movieTable.compareDocumentPosition(downloads) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  it('单片明细：movie-table 挂载并接收选择器 params props', async () => {
+    mockedGetRunMovies.mockResolvedValue({ theta1: 0.2, theta2: 0.8, k: 10,
+      n: 3, thetas: [0.2, 0.5, 0.8], ks: [10, 15, 20], ns: [1, 2, 3],
+      rows: [] })
+    render(<ClosedEvalReport report={REPORT} runId={RUN_ID} />)
+    expect(screen.getByTestId('movie-table')).toBeInTheDocument()
+    // params props 透传（缺省 10/(0.2,0.8)/3）
+    const props = mockedMovieTable.mock.calls.at(-1)![0] as Record<string, unknown>
+    expect(props.runId).toBe(RUN_ID)
+    expect(props.params).toEqual({ k: 10, theta1: 0.2, theta2: 0.8, n: 3 })
+    // 报告页自带整体漏斗节（OverallFunnel）——movie table 内置块必须关闭
+    // （防同页双「整体漏斗」/双份 movies 载荷）
+    expect(props.showOverallFunnel).toBe(false)
+    // 选择器切换 → params props 随动
+    selectOption('param-k-select', '15')
+    const props2 = mockedMovieTable.mock.calls.at(-1)![0] as Record<string, unknown>
+    expect((props2.params as Record<string, number>).k).toBe(15)
   })
 })

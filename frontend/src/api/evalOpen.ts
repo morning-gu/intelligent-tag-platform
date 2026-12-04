@@ -8,6 +8,7 @@
 // 路径语义清晰、两页互不 import。产物文件下载走 <a href> 原生下载，
 // openFileUrl 只拼路径不请求——同源导航自带会话 cookie，且文件是二进制/
 // 文本流而非 JSON，apiFetch 的 response.json() 不适用。
+import type { CandidateProvenance, WebMeme } from './candidateProvenance'
 import { apiFetch } from './client'
 import type {
   DatasetInfo,
@@ -16,6 +17,7 @@ import type {
   MovieSelection,
   RunStatus,
 } from './eval'
+import type { OpenGenerationBatch } from './openGenerationBatch'
 import type { GenerationPolicyPayload } from './tasks'
 
 // 共享形状（与闭环后端契约逐一相同）经本模块转出口，页面侧一处 import：
@@ -27,6 +29,7 @@ export interface StartOpenRunRequest {
   movies: MovieSelection
   concurrency?: number
   policy?: Pick<GenerationPolicyPayload, 'dir_ids' | 'max_tags' | 'min_confidence'>
+  generation_batch?: OpenGenerationBatch
 }
 
 /** 历史摘要行（与后端 OpenRunSummaryOut 一致）：基础行字段与闭环同形
@@ -91,7 +94,7 @@ export interface JudgeReference {
 }
 
 /** 历史评测可能缺少部分挂载字段。 */
-export interface OpenLabelMount {
+export interface OpenLabelMount extends CandidateProvenance {
   dir_id?: string | null
   dir_name?: string | null
   target_type?: string | null
@@ -103,6 +106,7 @@ export interface OpenHitRow extends OpenLabelMount {
   tag_name: string
   desc: string | null
   level: string | null
+  cluster_size?: number
   scene_ids?: string[]
   judge_reference: JudgeReference | null
   review: TagReview | null
@@ -113,6 +117,7 @@ export interface OpenNewWordRow extends OpenLabelMount {
   name: string
   desc: string | null
   level: string
+  cluster_size?: number
   scene_ids?: string[]
   judge_reference: JudgeReference | null
   review: TagReview | null
@@ -282,6 +287,7 @@ export interface JudgeVerdictRow {
 
 /** 生产审计（audit/<tt>.json 的诊断子集）：候选、判决、淘汰原因、最终保留。 */
 export interface OpenMovieAudit {
+  web_search?: { status: string; provider?: string; submitted?: number; bound?: number }
   version?: string
   error?: string
   merged?: {
@@ -291,6 +297,7 @@ export interface OpenMovieAudit {
     aliases?: string[]
     dimension?: string | null
     scope?: string | null
+    web_meme?: WebMeme
   }[]
   clustering?: {
     input: number

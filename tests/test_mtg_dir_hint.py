@@ -94,14 +94,11 @@ def test_directory_requests_and_film_context_before_clustering(
          "dir_name": "全片扩展目录", "dir_type": "dir_dynamic",
          "applicable_scope": "content", "description": "全片扩展目录的定义"},
         {"dir_id": "dir_asset_only", "level": 1, "dir_name": "资产目录", "dir_type": "dir_asset"},
-        {"dir_id": "dir_empty", "level": 1, "dir_name": "空动态目录", "dir_type": "dir_dynamic"},
-        {"dir_id": "dir_placeholder", "level": 1, "dir_name": "仅占位目录", "dir_type": "dir_dynamic"},
     ])
     add_tags([
         {"tag_id": "tag_parent", "dir_id": "dir_parent", "tag_name": "异国风情"},
         {"tag_id": "tag_combined", "dir_id": "dir_combined", "tag_name": "时空交错"},
         {"tag_id": "tag_asset", "dir_id": "dir_asset_only", "tag_name": "甲方公司"},
-        {"tag_id": "tag_placeholder", "dir_id": "dir_placeholder", "tag_name": "填写"},
     ])
     content = _scenes(content_fixture, 3)
     ids = [scene.scene_id for scene in content.content.scenes]
@@ -151,6 +148,52 @@ def test_directory_requests_and_film_context_before_clustering(
     assert sum(tag.level == "scene" for tag in out) == 2
 
 
+def test_generation_batches_keep_independent_slots_and_film_scope(content_fixture):
+    from tagplatform.services.generation.open.mtg.directory_candidates import generate_directory_candidates
+
+    content = _scenes(content_fixture, 3)
+    ids = [scene.scene_id for scene in content.content.scenes]
+    directories = [
+        {"dir_id": "d1", "path": "甲", "scope": "content"},
+        {"dir_id": "d2", "path": "乙", "scope": "content"},
+        {"dir_id": "d3", "path": "丙", "scope": "scene"},
+    ]
+
+    def output(key, messages):
+        prompt = _text(messages)
+        if key.startswith("film-"):
+            assert "ID：d1" in prompt and "ID：d2" in prompt and "ID：d3" not in prompt
+            assert "每个目录最多 5 条" in prompt
+            return [{"tag": "全片词", "dir": d, "scenes": ids[:2]} for d in ("d1", "d2", "d3")]
+        scene_num, dir_num = (int(part) for part in key.split("-")[1::2])
+        if (scene_num, dir_num) == (2, 2):
+            assert "路径：丙" in prompt and "当前场景" in prompt
+            return [{"tag": "边界单格"}]
+        scene_ids = ids[:2] if scene_num == 1 else ids[2:]
+        assert all(scene_id in prompt for scene_id in scene_ids)
+        dir_ids = ["d1", "d2"] if dir_num == 1 else ["d3"]
+        return [
+            {"tag": tag, "dir": directory, "scenes": [scene_id]}
+            for scene_id in [*scene_ids, "unknown"] for directory in dir_ids
+            for tag in ("共用词", "共用词", "第二词", "第三词", "超上限")
+        ] + [{"tag": "多场污染", "dir": dir_ids[0], "scenes": ids[:2]}]
+
+    client = _GenerationScript(output)
+    usage = {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0}
+    runs, candidates = generate_directory_candidates(
+        client, client, content, {}, {"script"}, directories=directories, hints=[],
+        run_id="batch", usage=usage, scene_batch_size=2, directory_batch_size=2)
+
+    assert [(run["calls"], run["items"]) for run in runs] == [(4, 25), (1, 2)]
+    assert runs[0]["requests"][0]["covered_slots"] == 4
+    assert runs[0]["requests"][0]["invalid_routes"] == 11
+    assert runs[1]["requests"][0]["invalid_routes"] == 1
+    assert [(row.dir_raw, row.scenes) for row in candidates if row.tag == "共用词"] == [
+        ("d1", tuple(ids)), ("d2", tuple(ids)), ("d3", tuple(ids[:2])),
+    ]
+    assert {row.tag for row in candidates} == {"共用词", "第二词", "第三词", "边界单格", "全片词"}
+
+
 def test_filter_rejects_out_of_directory_via_semantics_even_when_label_exists(
         session, content_fixture, dir_settings):
     """目标目录匹配度已融合进 semantics：不符目标目录的标签按低 semantics 淘汰。"""
@@ -162,10 +205,11 @@ def test_filter_rejects_out_of_directory_via_semantics_even_when_label_exists(
                     row["semantics"] = 1
             return _result(response)
 
-    spec = _spec(content_fixture, "mismatch", GenerationPolicy(dir_ids=["dir_theme"]))
-    llm = _GenerationScript(lambda key, messages: _items(("复仇", "名字合格")))
+    spec = _spec(content_fixture, "mismatch", GenerationPolicy(dir_ids=["dir_theme", "dir_scene"]))
+    llm = _GenerationScript(lambda key, messages: _items(("复仇", "名字合格"))
+                            if "微观语义标签" in _text(messages) else [])
     out = OpenTagProducer().produce(spec, session, llm, MOCK_EMBEDDER, judge_client=Judge())
-    assert [(tag.tag_name, tag.dir_id) for tag in out] == [("名字合格", "dir_theme")]
+    assert [(tag.tag_name, tag.dir_id) for tag in out] == [("名字合格", "dir_scene")]
     report = _report(dir_settings, "mismatch")
     assert report["clustering"]["input"] == 1
     assert [row["tag"] for row in report["library"]["align"]] == ["名字合格"]
@@ -174,26 +218,86 @@ def test_filter_rejects_out_of_directory_via_semantics_even_when_label_exists(
     assert report["accepted"][0]["dir_source"] == "request"
 
 
+@pytest.mark.parametrize("size", [1, 2, 3])
+def test_stage_one_generated_content_requires_three_cluster_members(
+        session, content_fixture, dir_settings, size):
+    spec = _spec(content_fixture, "content-cluster", GenerationPolicy(dir_ids=["dir_theme"]))
+    llm = _GenerationScript(lambda key, messages: _items(("城门失守", "防线崩塌", "城防瓦解")[:size]))
+    out = OpenTagProducer().produce(spec, session, llm, MOCK_EMBEDDER)
+    report = _report(dir_settings, "content-cluster")
+    cluster, = report["clustering"]["clusters"]
+    assert len(cluster["members"]) == size
+    if size < 3:
+        assert out == []
+        dropped, = report["dropped"]
+        assert dropped["candidate_id"] == cluster["representative"]
+        assert dropped["cluster_size"] == size and dropped["target_type"] == "content"
+        assert "簇内至少 3 个样本" in dropped["why"]
+    else:
+        assert [(tag.level, tag.target_type, tag.origin) for tag in out] == [
+            ("scene", "content", "generated")]
+
+
+@pytest.mark.parametrize(("requested_dir", "name", "expected_mount"), [
+    ("微观语义标签", "复仇", None),
+    ("细分题材", "剧情反转", "scene"),
+    ("细分题材", "英雄", "character"),
+])
+def test_stage_one_cluster_gate_uses_catalog_tags_final_mount(
+        session, content_fixture, dir_settings, requested_dir, name, expected_mount):
+    content_fixture.content.scenes[0].character_ids = ["char_1"]
+    spec = _spec(content_fixture, "catalog-cluster")
+    llm = _GenerationScript(lambda key, messages: _items((name,))
+                            if requested_dir in _text(messages) else [])
+    out = OpenTagProducer().produce(spec, session, llm, MOCK_EMBEDDER)
+    report = _report(dir_settings, "catalog-cluster")
+    assert report["clustering"]["input"] == 1
+    if expected_mount is None:
+        assert out == []
+        dropped, = report["dropped"]
+        assert dropped["cluster_size"] == 1 and dropped["target_type"] == "content"
+    else:
+        assert [(tag.tag_name, tag.target_type, tag.origin) for tag in out] == [
+            (name, expected_mount, "catalog")]
+
+
 def test_film_priority_and_collision_backfill(session, content_fixture, dir_settings):
+    extra_dirs = ["dir_extra_1", "dir_extra_2"]
+    add_dirs([{"dir_id": dir_id, "dir_name": f"扩展目录{index}", "dir_type": "dir_dynamic",
+               "applicable_scope": "content", "level": 1}
+              for index, dir_id in enumerate(extra_dirs)])
+    add_tags([{"tag_id": f"tag_extra_{index}", "dir_id": dir_id, "tag_name": name}
+              for index, (dir_id, name) in enumerate(zip(extra_dirs, ("人生道路", "异域冒险"), strict=True))])
     content = _scenes(content_fixture, 3)
     ids = [scene.scene_id for scene in content.content.scenes]
 
     def output(key, messages):
+        is_theme = "细分题材" in _text(messages)
         if key.startswith("film-"):
-            return _items(("共同标签", "全片主题"), scenes=ids)
-        if "细分题材" in _text(messages):
-            return _items(("共同标签", "逐场备选"))
-        return []
+            return _items(("共同标签", "全片主题"), scenes=ids) if is_theme else []
+        names = ("共同标签", "逐场备选", "偶发细节") if is_theme else ("共同标签", "逐场备选")
+        return _items(names)
 
-    spec = _spec(content, "collision", GenerationPolicy(max_tags=3))
-    out = OpenTagProducer().produce(spec, session, _GenerationScript(output), MOCK_EMBEDDER)
+    class Judge:
+        def complete(self, messages, run_id):
+            response, names = _scored_labels(messages, run_id)
+            for row in response["reviews"]:
+                if names[row["id"]] in {"共同标签", "偶发细节"}:
+                    row["value_scores"] = {"presentation": 4, "search": 4, "recommendation": 4}
+            return _result(response)
+
+    policy = GenerationPolicy(max_tags=3, dir_ids=["dir_theme", *extra_dirs])
+    spec = _spec(content, "collision", policy)
+    out = OpenTagProducer().produce(spec, session, _GenerationScript(output), MOCK_EMBEDDER,
+                                    judge_client=Judge())
     assert {(tag.tag_name, tag.level) for tag in out} == {
         ("共同标签", "film"), ("全片主题", "film"), ("逐场备选", "scene"),
     }
     report = _report(dir_settings, "collision")
-    assert len(report["clustering"]["clusters"]) == 2
+    assert sorted(len(row["members"]) for row in report["clustering"]["clusters"]) == [1, 3, 3]
     drop = next(row for row in report["dropped"] if row["tag"] == "共同标签")
     assert drop["stage"] == 1 and "同一挂载点" in drop["why"]
+    assert next(row for row in report["dropped"] if row["tag"] == "偶发细节")["cluster_size"] == 1
 
 
 def test_second_stage_uses_value_then_minimum_similarity(
@@ -227,7 +331,7 @@ def test_scene_quota_caps_at_ten(session, content_fixture, dir_settings):
     content = _scenes(content_fixture, 12)
 
     def output(key, messages):
-        if key.startswith("scene-") and "细分题材" in _text(messages):
+        if key.startswith("scene-") and "微观语义标签" in _text(messages):
             return _items((f"现象{key.split('-')[1]}",))
         return []
 

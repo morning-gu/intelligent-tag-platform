@@ -381,7 +381,13 @@ def test_run_completes_and_writes_artifacts(svc, root):
     state = svc.get(run_id)
     assert state.finished_at is not None
     mine = next(r for r in svc.history() if r["run_id"] == run_id)
-    assert mine["status"] == "succeeded" and mine["finished_at"] is not None and mine["ndcg10"] is not None
+    assert mine["status"] == "succeeded" and mine["finished_at"] is not None
+    # 记录行五指标（schema v2 新 run：五格全有值——worker 产 schema 2）
+    assert mine["p10"] is not None and mine["r10"] is not None
+    assert mine["p10_n3"] is not None and mine["r10_n3"] is not None
+    assert mine["ndcg10_graded"] is not None
+    # meta 档位快照：起跑自定义退役 → 固定三档（用户 spec「只设置三档」）
+    assert meta["thetas"] == [0.2, 0.5, 0.8] and meta["ks"] == [10, 15, 20]
 
 
 def test_run_uses_run_start_library_snapshot(eval_setup):
@@ -614,9 +620,13 @@ def test_report_grid_matches_metrics_module():
     exp = expected.grid[0]
     assert cell["precision"] == pytest.approx(exp.precision)
     assert cell["recall"] == pytest.approx(exp.recall)
-    assert cell["ndcg"] == pytest.approx(exp.ndcg)
     assert cell["precision_random"] == pytest.approx(exp.precision_random)
     assert cell["recall_random"] == pytest.approx(exp.recall_random)
+    # nDCG 对账迁独立节（schema v2；格内键退役——见
+    # test_report_v2_reconciles_with_metrics_module 的三节逐值对账）
+    cont = next(g for g in report["ndcg"]["continuous"] if g["k"] == 5)
+    exp_cont = next(g for g in expected.ndcg_continuous if g.k == 5)
+    assert cont["ndcg"] == pytest.approx(exp_cont.ndcg)
     # 聚合侧同口径：coverage/Spearman 与 ClosedReport 一致；核算含 invalid/no_gt
     assert report["coverage"]["median"] == pytest.approx(expected.coverage_median)
     assert report["spearman"]["macro"] == pytest.approx(expected.spearman_macro)
@@ -634,7 +644,7 @@ def test_prior_baseline_present():
     report = assemble_report(results, _GT2, _UNIVERSE, (0.5,), (5,),
                              meta=_meta(done=2, total=2))
     prior = report["baselines"]["prior"]
-    assert prior  # 非空：先验样本与系统同机制算出的完整网格
+    assert prior["grid"]  # 非空：先验样本与系统同机制算出的完整网格
     prior_samples = [
         ClosedSample(ranked=("t2", "t1", "t3"), relevance=_GT2[m],
                      system_scores={"t2": 0.65, "t1": 0.55, "t3": 0.35},
@@ -642,11 +652,22 @@ def test_prior_baseline_present():
         for m in ("m1", "m2")
     ]
     expected = evaluate_closed(prior_samples, thetas=(0.5,), ks=(5,))
-    cell = next(g for g in prior if g["theta"] == 0.5 and g["k"] == 5)
+    cell = next(g for g in prior["grid"]
+                if g["theta"] == 0.5 and g["k"] == 5)
     exp = expected.grid[0]
     assert cell["precision"] == pytest.approx(exp.precision)
     assert cell["recall"] == pytest.approx(exp.recall)
-    assert cell["ndcg"] == pytest.approx(exp.ndcg)
+    # 先验侧新节（schema v2）：n_grid 与 ndcg 同机制同形（口径统一 2026-12-02：
+    # P=hits/K、R=hits/实际窗大小）
+    exp_ng = next(g for g in expected.n_grid if g.k == 5 and g.n == 1)
+    got_ng = next(g for g in prior["n_grid"]
+                  if g["k"] == 5 and g["n"] == 1)
+    assert got_ng["r"] == pytest.approx(exp_ng.r)
+    exp_graded = next(g for g in expected.ndcg_graded
+                      if (g.lo, g.hi, g.k) == (0.2, 0.8, 5))
+    got_graded = next(g for g in prior["ndcg"]["graded"]
+                      if (g["lo"], g["hi"], g["k"]) == (0.2, 0.8, 5))
+    assert got_graded["ndcg"] == pytest.approx(exp_graded.ndcg)
 
 
 def test_universe_filtering_no_gt_counted():  # spec §5 保护原则
@@ -722,11 +743,124 @@ def test_report_md_and_csv_written(tmp_path):
     md = (run_dir / "report.md").read_text(encoding="utf-8")
     assert md == render_report_md(report)
     assert "| θ |" in md and "银标准" in md and "mock-1" in md
+    assert "N×K 网格" in md and "nDCG（三档分级" in md
     lines = (run_dir / "metrics.csv").read_text(encoding="utf-8").splitlines()
-    assert lines[0] == "theta,k,metric,macro,ci_low,ci_high,random_baseline"
-    assert len(lines) - 1 == 3  # 格数（θ1×K1）× 指标数（P/R/nDCG）
-    assert {line.split(",")[2] for line in lines[1:]} == {
-        "precision", "recall", "ndcg"}
+    assert lines[0] == ("section,theta,k,n_mult,lo,hi,metric,macro,"
+                        "ci_low,ci_high,random_baseline")
+    rows = [line.split(",") for line in lines[1:]]
+    # θ1×K1 → grid 2 行（P/R）；n_grid 1K×3N → 3 格 × 2 指标 = 6 行；
+    # ndcg 1+3 行
+    assert len(rows) == 12
+    assert {r[0] for r in rows} == {"grid", "n_grid", "ndcg"}
+    assert not any(r[0] == "grid" and r[6] == "ndcg" for r in rows)
+    assert any(r[0] == "n_grid" and r[6] == "r" for r in rows)  # 口径统一后单 R
+    assert any(r[0] == "ndcg" and r[3] == "" and r[6] == "ndcg"
+               for r in rows)  # 连续行 n_mult 空
+    assert any(r[0] == "ndcg" and r[4] == "0.2" and r[5] == "0.8"
+               for r in rows)
+
+
+# ---------------------------------------------------------------- 报告 schema v2（报告重设计 Task 3）
+
+def _report_v2_fixture():
+    """schema v2 测试公共夹具：2 成功片 + m3 无交集（invalid）。"""
+    results = [
+        _movie("m1", [_prow("t1", 0.9), _prow("t2", 0.5)]),
+        _movie("m2", [_prow("t2", 0.8), _prow("t1", 0.2), _prow("t3", 0.55)]),
+        _movie("m3", [_prow("t5", 0.8)]),
+    ]
+    return assemble_report(results, _GT2, _UNIVERSE, (0.5,), (5,),
+                           meta=_meta())
+
+
+def test_report_schema_v2_sections():
+    report = _report_v2_fixture()
+    assert report["schema"] == 2
+    # θ 网格格内 nDCG 退役（nDCG 迁独立节）
+    assert "ndcg" not in report["grid"][0]
+    assert "ndcg_ci" not in report["grid"][0]
+    # n_grid 键齐 + 手算锚（k=5, n=1：窗=各自全 gt——m1 窗 {t1,t2,t3} 3 标签、
+    # m2 窗 {t1,t2,t3}；口径统一 2026-12-02：P=hits/K 固定、R=hits/实际窗大小）
+    ng = next(g for g in report["n_grid"] if g["k"] == 5 and g["n"] == 1)
+    assert {"k", "n", "n_valid", "p", "p_ci", "r", "r_ci", "hits",
+            "p_random", "r_random"} <= set(ng)
+    # m1：top5=(t1,t2) → hits 2：P=2/5、R=2/3（窗大小 3）
+    # m2：top5=(t2,t3,t1) → hits 3：P=3/5、R=1.0（窗大小 3）
+    assert ng["n_valid"] == 2 and ng["hits"] == 5
+    assert ng["p"] == pytest.approx((2 / 5 + 3 / 5) / 2)
+    assert ng["r"] == pytest.approx((2 / 3 + 1.0) / 2)
+    # ndcg 节：连续 + 三档（缺省 pairs 含 (0.2,0.8)）
+    cont = next(g for g in report["ndcg"]["continuous"] if g["k"] == 5)
+    assert cont["lo"] is None and cont["hi"] is None
+    graded = next(g for g in report["ndcg"]["graded"]
+                  if (g["lo"], g["hi"], g["k"]) == (0.2, 0.8, 5))
+    assert "ndcg_random" in graded and "n_valid" in graded
+    # baselines.prior 由裸列表改三节 dict（与系统节同形）
+    prior = report["baselines"]["prior"]
+    assert {"grid", "n_grid", "ndcg"} <= set(prior)
+    assert "ndcg" not in prior["grid"][0]
+
+
+def test_report_v2_reconciles_with_metrics_module():
+    # 对账模式照搬 test_report_grid_matches_metrics_module：n_grid/ndcg 节
+    # 与手工 ClosedSample 喂 evaluate_closed 逐值相等（服务层零指标逻辑）
+    report = _report_v2_fixture()
+    samples = [
+        ClosedSample(ranked=("t1", "t2"), relevance=_GT2["m1"],
+                     system_scores={"t1": 0.9, "t2": 0.5}, label="m1"),
+        ClosedSample(ranked=("t2", "t3", "t1"), relevance=_GT2["m2"],
+                     system_scores={"t2": 0.8, "t1": 0.2, "t3": 0.55},
+                     label="m2"),
+        ClosedSample(ranked=(), relevance={}, system_scores={}, label="m3"),
+    ]
+    expected = evaluate_closed(samples, thetas=(0.5,), ks=(5,))
+    exp_ng = next(g for g in expected.n_grid if g.k == 5 and g.n == 1)
+    got_ng = next(g for g in report["n_grid"] if g["k"] == 5 and g["n"] == 1)
+    assert got_ng["p"] == pytest.approx(exp_ng.p)
+    assert got_ng["r"] == pytest.approx(exp_ng.r)
+    assert got_ng["hits"] == exp_ng.hits
+    exp_graded = next(g for g in expected.ndcg_graded
+                      if (g.lo, g.hi, g.k) == (0.2, 0.8, 5))
+    got_graded = next(g for g in report["ndcg"]["graded"]
+                      if (g["lo"], g["hi"], g["k"]) == (0.2, 0.8, 5))
+    assert got_graded["ndcg"] == pytest.approx(exp_graded.ndcg)
+    assert got_graded["n_valid"] == exp_graded.n_valid
+    exp_cont = next(g for g in expected.ndcg_continuous if g.k == 5)
+    got_cont = next(g for g in report["ndcg"]["continuous"] if g["k"] == 5)
+    assert got_cont["ndcg"] == pytest.approx(exp_cont.ndcg)
+
+
+def test_csv_v2_header_and_rows(tmp_path):
+    import csv as _csv
+    report = _report_v2_fixture()
+    run_dir = tmp_path / "run-v2"
+    run_dir.mkdir()
+    write_report(run_dir, report)
+    with open(run_dir / "metrics.csv", encoding="utf-8") as f:
+        rows = list(_csv.reader(f))
+    assert rows[0] == ["section", "theta", "k", "n_mult", "lo", "hi",
+                       "metric", "macro", "ci_low", "ci_high",
+                       "random_baseline"]
+    # 三节行都在：grid（P/R 两行/格）、n_grid（口径统一后 P/R 两指标/格）、
+    # ndcg（连续+三档）
+    assert {r[0] for r in rows[1:]} == {"grid", "n_grid", "ndcg"}
+    assert any(r[0] == "n_grid" and r[6] == "r" for r in rows[1:])
+    assert not any(r[0] == "n_grid" and r[6] in ("r_fixk", "r_gtwin")
+                   for r in rows[1:])  # 双 R 列已统一为单 r
+    assert any(r[0] == "ndcg" and r[4] == "" for r in rows[1:])       # 连续行
+    assert any(r[0] == "ndcg" and r[4] == "0.2" and r[5] == "0.8"
+               for r in rows[1:])
+    # grid 行不再有 ndcg metric
+    assert not any(r[0] == "grid" and r[6] == "ndcg" for r in rows[1:])
+
+
+def test_md_v2_renders_new_sections_no_keyerror():
+    report = _report_v2_fixture()
+    md = render_report_md(report)
+    assert "θ×K 网格" in md
+    assert "N×K 网格" in md
+    assert "nDCG" in md
+    assert "先验基线" in md and "银标准" in md
 
 
 # ---------------------------------------------------------------- 历史扫描（Task 5）
@@ -793,16 +927,58 @@ def test_history_scans_disk_and_infers_interrupted(svc):  # Review Focus 4
     assert [r["run_id"] for r in rows] == ["run-new", "run-old",
                                            "run-wrongtheta", "run-trunc"]
     assert rows[0]["status"] == "interrupted"
-    assert rows[0]["ndcg10"] is None and rows[0]["r20"] is None
+    _SUMMARY_KEYS = ("p10", "r10", "r10_n_valid", "p10_n3", "r10_n3",
+                     "ndcg10_graded")
+    assert all(rows[0][key] is None for key in _SUMMARY_KEYS)
     assert rows[1]["status"] == "succeeded"
-    # 统一取格：p10/ndcg10 @θ0.2、r20 @θ0.8（都精确存在）
-    assert (rows[1]["ndcg10"], rows[1]["p10"], rows[1]["r20"],
-            rows[1]["coverage_median"]) == (0.75, 0.55, 0.45, 0.8)
-    assert (rows[2]["ndcg10"], rows[2]["p10"], rows[2]["r20"]) == (
-        0.9, 0.9, None)  # custom-θ 回退：K=10 落 0.6 格、无 K=20 行
-    assert rows[2]["coverage_median"] == 0.5  # 覆盖率与 θ 无关，照常读出
-    assert rows[3]["ndcg10"] is None and rows[3]["coverage_median"] is None
+    # 旧 schema（无 schema 键/新节）→ 版本门：五指标全 None（宁缺勿假，
+    # 等迁移重算——不读旧 grid 半新半旧）
+    assert all(rows[1][key] is None for key in _SUMMARY_KEYS)
+    assert all(rows[2][key] is None for key in _SUMMARY_KEYS)
+    assert all(rows[3][key] is None for key in _SUMMARY_KEYS)
     assert all(r["dataset_id"] == "emotion" for r in rows)
+
+
+def test_history_summary_five_metrics(svc):
+    """记录行五指标（schema v2 固定格直取，无取格回退）：p10/r10 ← grid
+    (0.2,10)/(0.8,10)、p10_n3/r10_n3 ← n_grid (10,3)、ndcg10_graded ←
+    ndcg.graded (0.2,0.8)@10；r10 带 n_valid。"""
+    out = Path(svc.settings.eval_output_root)
+    d = out / "run-v2"
+    d.mkdir(parents=True)
+    (d / "meta.json").write_text(json.dumps({
+        "run_id": "run-v2", "status": "succeeded", "done": 131, "total": 131,
+        "failed": 0, "started_at": "2026-11-27T10:59:59+00:00",
+        "dataset": {"id": "emotion"}}, ensure_ascii=False), encoding="utf-8")
+    (d / "report.json").write_text(json.dumps({
+        "schema": 2,
+        "grid": [
+            {"theta": 0.2, "k": 10, "n_valid": 131, "precision": 0.4127,
+             "recall": 0.29, "precision_ci": None, "recall_ci": None,
+             "precision_random": 0.1, "recall_random": 0.1},
+            {"theta": 0.8, "k": 10, "n_valid": 86, "precision": 0.5,
+             "recall": 0.62, "precision_ci": None, "recall_ci": None,
+             "precision_random": 0.1, "recall_random": 0.12},
+        ],
+        "n_grid": [
+            {"k": 10, "n": 3, "n_valid": 131, "p": 0.6863, "p_ci": None,
+             "r": 0.2288, "r_ci": None, "hits": 899,
+             "p_random": 0.361, "r_random": 0.12},
+            {"k": 15, "n": 3, "n_valid": 131, "p": 0.7125, "p_ci": None,
+             "r": 0.2375, "r_ci": None, "hits": 1400,
+             "p_random": 0.54, "r_random": 0.18},
+        ],
+        "ndcg": {"continuous": [], "graded": [
+            {"lo": 0.2, "hi": 0.8, "k": 10, "n_valid": 131, "ndcg": 0.6596,
+             "ndcg_ci": None, "ndcg_random": 0.5},
+        ]},
+    }, ensure_ascii=False), encoding="utf-8")
+    row = next(r for r in svc.history() if r["run_id"] == "run-v2")
+    assert (row["p10"], row["r10"], row["r10_n_valid"]) == (0.4127, 0.62, 86)
+    # 口径统一 2026-12-02：P@10(N=3)=交集/10（旧 R固k 值）、R@10(N=3)=
+    # 交集/实际窗大小（稠密=旧 R真值窗值）
+    assert (row["p10_n3"], row["r10_n3"]) == (0.6863, 0.2288)
+    assert row["ndcg10_graded"] == 0.6596
 
 
 def test_history_running_progress_uses_registry(eval_setup, root6):
@@ -830,56 +1006,61 @@ def test_history_running_progress_uses_registry(eval_setup, root6):
         meta["done"], meta["total"], meta["failed"])
 
 
-def test_history_summary_theta_row_empty_falls_back_or_none(svc):  # Review Focus 2
-    """统一取格的「有值格」判定：目标 θ 行的格值为 null（该 θ 无有效影片）
-    → 不算有值，回退最近有值档；整档无值 → None（宁缺勿假）。"""
+def test_history_summary_schema2_null_cells_none(svc):  # Review Focus 2
+    """schema v2 固定格直取的 None 规则：目标格值为 null（该 θ 无有效
+    影片）→ 该键 None；节缺格（如无 n_grid 的残缺报告）→ None。宁缺勿
+    假，无回退（报告重设计：档位固定，取格回退整套退役）。"""
     out = Path(svc.settings.eval_output_root)
-    # run-emptyrow：θ0.2 行 K=10 格全 null、θ0.8 行 K=20 格 null → 回退
-    # θ0.4 有值格；K=20 只有 θ0.4 行有值 → r20 也回退 0.4
-    d = out / "run-emptyrow"
+    # run-emptycell：schema 2 但 (0.2,10) precision=None、(0.8,10) 缺行
+    # → p10=None、r10=None；n_grid (10,3) 在 → N 系两键照读
+    d = out / "run-emptycell"
     d.mkdir(parents=True)
     (d / "meta.json").write_text(json.dumps({
-        "run_id": "run-emptyrow", "status": "succeeded", "done": 2, "total": 2,
+        "run_id": "run-emptycell", "status": "succeeded", "done": 2, "total": 2,
         "failed": 0, "started_at": "2026-11-19T10:00:00+00:00",
         "dataset": {"id": "emotion"}}, ensure_ascii=False), encoding="utf-8")
     (d / "report.json").write_text(json.dumps({
+        "schema": 2,
         "grid": [
             {"theta": 0.2, "k": 10, "n_valid": 0, "precision": None,
-             "recall": None, "ndcg": None},
-            {"theta": 0.8, "k": 20, "n_valid": 0, "precision": None,
-             "recall": None, "ndcg": None},
-            {"theta": 0.4, "k": 10, "n_valid": 2, "precision": 0.3,
-             "recall": 0.4, "ndcg": 0.4},
-            {"theta": 0.4, "k": 20, "n_valid": 2, "precision": 0.2,
-             "recall": 0.25, "ndcg": 0.3},
+             "recall": None},
+            {"theta": 0.8, "k": 15, "n_valid": 2, "precision": 0.3,
+             "recall": 0.4},
+        ],
+        "n_grid": [
+            {"k": 10, "n": 3, "n_valid": 2, "p": 0.7, "r": 0.6},
         ]}, ensure_ascii=False), encoding="utf-8")
-    # run-allnull：四行全 null → 全 None（不取无值格的「θ」也不取值）
-    d2 = out / "run-allnull"
-    d2.mkdir(parents=True)
-    (d2 / "meta.json").write_text(json.dumps({
-        "run_id": "run-allnull", "status": "succeeded", "done": 2, "total": 2,
-        "failed": 0, "started_at": "2026-11-18T10:00:00+00:00",
-        "dataset": {"id": "emotion"}}, ensure_ascii=False), encoding="utf-8")
-    (d2 / "report.json").write_text(json.dumps({
-        "grid": [
-            {"theta": 0.2, "k": 10, "n_valid": 0, "precision": None,
-             "recall": None, "ndcg": None},
-            {"theta": 0.4, "k": 10, "n_valid": 0, "precision": None,
-             "recall": None, "ndcg": None},
-            {"theta": 0.8, "k": 20, "n_valid": 0, "precision": None,
-             "recall": None, "ndcg": None},
-            {"theta": 0.4, "k": 20, "n_valid": 0, "precision": None,
-             "recall": None, "ndcg": None},
-        ]}, ensure_ascii=False), encoding="utf-8")
-
     rows = svc.history()
-    by_id = {r["run_id"]: r for r in rows}
-    empty = by_id["run-emptyrow"]
-    assert (empty["ndcg10"], empty["p10"], empty["r20"]) == (
-        0.4, 0.3, 0.25)  # θ0.2/0.8 行无值 → 回退 θ0.4 有值格
-    allnull = by_id["run-allnull"]
-    assert (allnull["ndcg10"], allnull["p10"], allnull["r20"]) == (
-        None, None, None)  # 全 null → None（宁缺勿假）
+    row = next(r for r in rows if r["run_id"] == "run-emptycell")
+    assert row["p10"] is None        # (0.2,10) precision=None → None
+    assert row["r10"] is None        # 无 (0.8,10) 行 → None（不回退 K15）
+    assert row["r10_n_valid"] is None
+    assert (row["p10_n3"], row["r10_n3"]) == (0.7, 0.6)
+    assert row["ndcg10_graded"] is None  # 无 ndcg 节 → None
+
+
+def test_read_summary_old_schema_all_none(svc):  # Review Focus 1
+    """旧 schema report.json（手造、含旧 ndcg 键、无 schema/新节）→
+    记录行五指标全 None 不崩（版本门：等迁移重算——半新半旧宁缺勿假）。"""
+    out = Path(svc.settings.eval_output_root)
+    d = out / "run-oldschema"
+    d.mkdir(parents=True)
+    (d / "meta.json").write_text(json.dumps({
+        "run_id": "run-oldschema", "status": "succeeded", "done": 2,
+        "total": 2, "failed": 0, "started_at": "2026-11-19T10:00:00+00:00",
+        "dataset": {"id": "emotion"}}, ensure_ascii=False), encoding="utf-8")
+    (d / "report.json").write_text(json.dumps({
+        "grid": [
+            {"theta": 0.2, "k": 10, "n_valid": 2, "precision": 0.55,
+             "recall": 0.65, "ndcg": 0.75},
+            {"theta": 0.8, "k": 20, "n_valid": 2, "precision": 0.3,
+             "recall": 0.45, "ndcg": 0.5},
+        ],
+        "coverage": {"median": 0.8}}, ensure_ascii=False), encoding="utf-8")
+    row = next(r for r in svc.history() if r["run_id"] == "run-oldschema")
+    for key in ("p10", "r10", "r10_n_valid", "p10_n3", "r10_n3",
+                "ndcg10_graded"):
+        assert row[key] is None
 
 
 # ---------------------------------------------------------------- 数据集根快照（Task 2）

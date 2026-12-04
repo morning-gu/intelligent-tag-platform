@@ -249,7 +249,8 @@ def test_generation_e2e_open_generated_rows(client):
     tags = client.get("/api/v1/assets/movie_001/tags").json()
     assert len(tags) == len(results)
     for row in tags:
-        assert set(row.keys()) == ASSET_TAG_KEYS
+        assert set(row.keys()) == ASSET_TAG_KEYS | {"candidate_sources"}
+        assert row["candidate_sources"] == ["scene"]
         # 新词入库拿到自己的 tag_id（asset_tag 存的是库内 id，不是候选名）
         assert row["tag_id"] is not None
         assert row["candidate_name"] == row["tag_name"]
@@ -339,6 +340,69 @@ def test_generation_e2e_websearch_without_target_dirs_yields_nothing(client):
     task_id = resp.json()["tasks"][0]["task_id"]
     assert client.get(f"/api/v1/generation/tasks/{task_id}").json()["results"] == []
 
+
+def test_open_batch_settings_are_persisted_and_used_by_generation(client, tmp_path, monkeypatch):
+    from tagplatform.capabilities.storage.models import TagGenerationTask
+    from tagplatform.services.generation.open.mtg import pipeline
+    from tests.library_fixture import add_dirs, add_tags
+
+    app_settings = client.app.state.settings
+    monkeypatch.setattr(app_settings, "mtg_scene_batch_size", 4)
+    monkeypatch.setattr(app_settings, "mtg_directory_batch_size", 3)
+    monkeypatch.setattr(pipeline, "get_settings", lambda: pipeline.Settings(
+        use_mock_llm=True, mtg_report_dir=str(tmp_path)))
+
+    response = client.get("/api/v1/generation/open-batch-defaults")
+    assert response.status_code == 200
+    assert response.json() == {"scenes": 4, "directories": 3}
+
+    _import_catalog(client)
+    add_dirs([
+        {"dir_id": "dir_theme", "dir_name": "叙事主题", "dir_type": "dir_dynamic",
+         "applicable_scope": "content"},
+        {"dir_id": "dir_event", "dir_name": "情节事件", "dir_type": "dir_dynamic",
+         "applicable_scope": "scene"},
+    ])
+    add_tags([
+        {"tag_id": "tag_theme", "dir_id": "dir_theme", "tag_name": "身份冲突"},
+        {"tag_id": "tag_event", "dir_id": "dir_event", "tag_name": "立场转变"},
+    ])
+    movie = deepcopy(CONTENT_FIXTURE_DICT)
+    scene = deepcopy(movie["content"]["scenes"][0])
+    scene["scene_id"] = "scene_002"
+    movie["content"]["scenes"].append(scene)
+    imported = client.post("/api/v1/content/import", json={
+        "kind": "platform", "video_root": None, "data": movie,
+    })
+    assert imported.status_code == 200
+
+    payload = {"asset_ids": ["movie_001"], "mode": "open", "policy": {"max_tags": 4}}
+    for override, batch, calls in [
+        ({}, {"scenes": 4, "directories": 3}, (1, 1)),
+        ({"generation_batch": {"scenes": 1, "directories": 1}},
+         {"scenes": 1, "directories": 1}, (6, 2)),
+    ]:
+        response = client.post("/api/v1/generation/tasks", json={**payload, **override})
+        assert response.status_code == 200, response.text
+        task, = response.json()["tasks"]
+        assert task["status"] == "succeeded"
+        with client.app.state.session_factory() as session:
+            stored = json.loads(session.get(TagGenerationTask, task["task_id"]).policy_json)
+        assert stored["generation_batch"] == batch
+        assert stored["max_tags"] == 4
+        audit = json.loads((tmp_path / f"{task['task_id']}.json").read_text(encoding="utf-8"))
+        assert audit["params"]["generation_batch"] == batch
+        assert tuple(run["calls"] for run in audit["runs"]) == calls
+
+    assert client.post("/api/v1/generation/tasks", json={
+        **payload, "generation_batch": {"scenes": 0, "directories": 3},
+    }).status_code == 422
+    assert client.post("/api/v1/generation/tasks", json={
+        **payload, "mode": "closed", "generation_batch": {"scenes": 4, "directories": 3},
+    }).status_code == 422
+    assert client.get("/api/v1/generation/open-batch-defaults").json() == {
+        "scenes": 4, "directories": 3,
+    }
 
 def test_open_prompt_samples_capture_first_call_per_stage_and_batch(client, tmp_path,
                                                                    monkeypatch):

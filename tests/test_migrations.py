@@ -6,7 +6,8 @@
   原样保留，v2 约束/部分唯一索引生效；
 - 0017：tag_change_log.task_id 回填与回滚；
 - 0019：tag_catalog.applicable_scope 历史组合值归一、CHECK 收紧、回滚重入；
-- 0020：tag_generation_task.mode 与 pre_asset_tag.origin 放行 websearch、
+- 0020：pre_asset_tag 增列 candidate_provenance_json，存量行与索引原样保留；
+- 0021：tag_generation_task.mode 与 pre_asset_tag.origin 放行 websearch、
   存量行逐列照搬、回滚丢弃 websearch 行并恢复两值约束、再升可重入。
 """
 
@@ -334,10 +335,10 @@ def _insert_task(conn, asset_id, task_id, mode):
     )
 
 
-def test_0020_upgrade_widens_mode_and_origin(rehearsal):
-    """0020 upgrade：两表 CHECK 放行 websearch，存量 closed/open 行逐列照搬。"""
+def test_0021_upgrade_widens_mode_and_origin(rehearsal):
+    """0021 upgrade：两表 CHECK 放行 websearch，存量 closed/open 行逐列照搬。"""
     cfg, db_path = rehearsal
-    command.upgrade(cfg, "0019")
+    command.upgrade(cfg, "0020")
 
     conn = sqlite3.connect(str(db_path))
     _insert_asset(conn, "asset_1")
@@ -396,8 +397,8 @@ def test_0020_upgrade_widens_mode_and_origin(rehearsal):
     assert _fk_check(db_path) == []
 
 
-def test_0020_downgrade_drops_websearch_and_roundtrips(rehearsal):
-    """0020 downgrade 回 0019：丢弃 websearch 产出、恢复两值 CHECK，可再升至 head。"""
+def test_0021_downgrade_drops_websearch_and_roundtrips(rehearsal):
+    """0021 downgrade 回 0020：丢弃 websearch 产出、恢复两值 CHECK，可再升至 head。"""
     cfg, db_path = rehearsal
     command.upgrade(cfg, "head")
 
@@ -416,7 +417,7 @@ def test_0020_downgrade_drops_websearch_and_roundtrips(rehearsal):
     conn.commit()
     conn.close()
 
-    command.downgrade(cfg, "0019")
+    command.downgrade(cfg, "0020")
     task_sql = _create_table_sql(db_path, "tag_generation_task") or ""
     pre_sql = _create_table_sql(db_path, "pre_asset_tag") or ""
     assert "mode IN ('closed', 'open')" in task_sql
@@ -434,4 +435,27 @@ def test_0020_downgrade_drops_websearch_and_roundtrips(rehearsal):
         _create_table_sql(db_path, "tag_generation_task") or "")
     assert "origin IN ('closed', 'open', 'websearch')" in (
         _create_table_sql(db_path, "pre_asset_tag") or "")
+    assert _fk_check(db_path) == []
+
+
+def test_0020_preserves_old_candidate_and_indexes(rehearsal):
+    cfg, db_path = rehearsal
+    command.upgrade(cfg, "0019")
+    indexes = _index_names(db_path)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "INSERT INTO media_asset (asset_id, asset_type, title) VALUES ('old-film', 'movie', '旧影片')"
+        )
+        conn.execute(
+            "INSERT INTO pre_asset_tag (asset_id, target_type, target_id, origin, candidate_name) "
+            "VALUES ('old-film', 'content', 'old-film', 'open', '旧候选')"
+        )
+    command.upgrade(cfg, "head")
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute(
+            "SELECT candidate_name, candidate_provenance_json FROM pre_asset_tag"
+        ).fetchone() == ("旧候选", None)
+    command.downgrade(cfg, "0019")
+    assert "candidate_provenance_json" not in {col[0] for col in _table_columns(db_path, "pre_asset_tag")}
+    assert _index_names(db_path) == indexes
     assert _fk_check(db_path) == []

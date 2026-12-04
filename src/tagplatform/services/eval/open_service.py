@@ -326,6 +326,7 @@ class OpenEvalService:
     def start(self, dataset_id: str, movies: dict, *,
               concurrency: int = DEFAULT_CONCURRENCY,
               policy: GenerationPolicy | None = None,
+              generation_batch: tuple[int, int] | None = None,
               wait: bool = False) -> str:
         """起一次开放评测 run（校验 → 注册 → 骨架 → daemon worker）→ run_id。
 
@@ -351,7 +352,11 @@ class OpenEvalService:
             raise EvalValidationError("评测影片集为空：选片结果 0 部")
         if concurrency < 1:
             raise EvalValidationError(f"concurrency 必须 ≥ 1（收到 {concurrency}）")
-        run_settings = self.settings.model_copy()
+        overrides = {}
+        if generation_batch is not None:
+            overrides = dict(zip(("mtg_scene_batch_size", "mtg_directory_batch_size"),
+                                 generation_batch, strict=True))
+        run_settings = self.settings.model_copy(update=overrides)
         try:
             modalities = sorted(run_settings.mtg_modality_set)
         except ValueError as exc:
@@ -372,7 +377,7 @@ class OpenEvalService:
             peer = self.busy_probe() if self.busy_probe else None
             if peer is not None:
                 raise RunBusyError(f"另一评测进行中：{peer}")
-            run_id = self._new_run_id()
+            run_id = self._new_run_id(generation_batch)
             started_at = _now_iso()
             self._runs[run_id] = RunState(
                 run_id=run_id, status="running", done=0, total=len(selected),
@@ -386,7 +391,8 @@ class OpenEvalService:
             "library": {"version": library.version,
                         "n_dirs": len(library.dirs()),
                         "n_tags": len(library.tags())},
-            "policy": asdict(context.policy),
+            "policy": {key: value for key, value in asdict(context.policy).items()
+                       if key != "generation_batch"},
             "prompt": {"mode": "open",
                        "version": context.producer.prompt_version},
             "review": {**review_calibre(self.settings, self._llm, self._review_client),
@@ -397,6 +403,8 @@ class OpenEvalService:
                        "ids": list(selected)},
             "modalities": modalities,
             "concurrency": concurrency,
+            "generation_batch": {"scenes": run_settings.mtg_scene_batch_size,
+                                 "directories": run_settings.mtg_directory_batch_size},
         }
         run_dir = Path(self.settings.open_eval_output_root) / run_id
         run_settings.mtg_report_dir = str(run_dir / "audit")
@@ -749,6 +757,8 @@ class OpenEvalService:
                     "desc": (definition.description if definition
                              else tag.candidate_description),
                     "level": tag.level,
+                    "candidate_sources": tag.candidate_sources,
+                    "web_memes": tag.web_memes,
                     "dir_id": effective_dir_id,
                     "dir_name": (directory.dir_name if directory else None),
                     "dir_path": ("/".join(library.path_of(effective_dir_id))
@@ -825,6 +835,9 @@ class OpenEvalService:
                 new_words.append(row)
             row.update({key: item[key] for key in OPEN_MOUNT_FIELDS if key in item})
             row["scene_ids"] = list(item.get("scene_ids") or [])
+            for key in ("candidate_sources", "web_memes"):
+                if item.get(key):
+                    row[key] = item[key]
             review_rows.append({
                 "name": item["name"], "desc": item.get("desc"),
                 "level": item.get("level"),
@@ -834,6 +847,8 @@ class OpenEvalService:
                 "dir_description": item.get("dir_description"),
                 "scene_ids": row["scene_ids"],
                 "source_reason": item.get("source_reason"),
+                "candidate_sources": item.get("candidate_sources") or [],
+                "web_memes": item.get("web_memes") or [],
             })
             owners.append(row)
         with self._lock:
@@ -853,7 +868,8 @@ class OpenEvalService:
                     trace=review_trace, value_weights=self.settings.tag_value_weights)
                 fields = ("pass", "relevance", "semantics", "value", "reason",
                           "evidence_scene_ids", "evaluated")
-                reviews = [{key: row[key] for key in fields} for row in reviewed]
+                reviews = [{key: row[key] for key in (*fields, "web_usage_supported") if key in row}
+                       for row in reviewed]
         except Exception as exc:  # noqa: BLE001 —— 评审失败时保留生成产出
             review_error = f"{type(exc).__name__}: {exc}"
         with self._lock:
@@ -1010,7 +1026,7 @@ class OpenEvalService:
         return os.path.join(self.settings.open_eval_output_root, run_id,
                             "progress.jsonl")
 
-    def _new_run_id(self) -> str:
+    def _new_run_id(self, generation_batch: tuple[int, int] | None = None) -> str:
         """`run-YYYYMMDD-HHMMSS-xxxx`：时间戳人读 + 2 字节随机防同秒撞名。
 
         输出根已有同名目录（撞名/残留）时换 token 重试，8 次仍撞 →
@@ -1019,6 +1035,9 @@ class OpenEvalService:
         for _ in range(8):
             stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
             run_id = f"run-{stamp}-{secrets.token_hex(2)}"
+            if generation_batch is not None:
+                scenes, directories = generation_batch
+                run_id += f"-j{scenes}-k{directories}"
             if not os.path.isdir(os.path.join(
                     self.settings.open_eval_output_root, run_id)):
                 return run_id

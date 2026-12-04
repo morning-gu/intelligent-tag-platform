@@ -34,6 +34,7 @@ from sqlalchemy.orm import Session
 
 from tagplatform.capabilities.storage.models import AssetTag, PreAssetTag
 from tagplatform.services.generation.base import ProducedTag
+from tagplatform.services.generation.provenance import CandidateProvenance
 
 # 人工已定稿状态：重跑一律跳过（不覆盖、不复活）
 FINALIZED_STATUSES = ("approved", "rejected")
@@ -188,11 +189,21 @@ def persist_tags(
             raise ValueError(
                 f"未知产出类型: {tag.origin!r}（合法取值 catalog|generated）")
 
+        provenance = CandidateProvenance(candidate_sources=tag.candidate_sources, web_memes=tag.web_memes)
         existing = _existing(session, asset_id, target_type, target_id,
                              field, value)
         if existing is not None:
-            # pending 行已被上一步清掉，这里命中的只可能是已定稿行或其他
-            # origin 的待审行：都不覆盖（不复活、不抢行）
+            # 已定稿的开放标签可以补充新核实的网络来源，审核决定和挂载保持原记录。
+            if (origin == existing.origin == "open" and existing.review_status == "approved"
+                    and provenance.web_memes):
+                stored = CandidateProvenance.from_storage(existing.candidate_provenance_json)
+                for source in provenance.candidate_sources:
+                    if source not in stored.candidate_sources:
+                        stored.candidate_sources.append(source)
+                for meme in provenance.web_memes:
+                    if meme not in stored.web_memes:
+                        stored.web_memes.append(meme)
+                existing.candidate_provenance_json = stored.model_dump_json()
             summary.skipped_finalized += 1
             continue
 
@@ -204,6 +215,7 @@ def persist_tags(
             relevance_score=tag.relevance_score,
             confidence=tag.confidence,
             evidence_json=_evidence_json(tag),
+            candidate_provenance_json=provenance.model_dump_json() if provenance.candidate_sources else None,
             review_status=status,
             reviewer_id=SYSTEM_REVIEWER if status == "approved" else None,
             review_comment=comment,

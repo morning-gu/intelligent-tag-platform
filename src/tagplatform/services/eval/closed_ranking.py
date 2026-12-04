@@ -38,13 +38,14 @@ from __future__ import annotations
 import math
 import statistics
 from dataclasses import dataclass, field
-from typing import Sequence
+from typing import Callable, Collection, Sequence
 
 from tagplatform.services.eval.ranking import (
     bootstrap_ci,
     macro_average,
     ndcg_at_k,
     precision_at_k,
+    random_baseline,
     recall_at_k,
 )
 
@@ -52,15 +53,23 @@ __all__ = [
     "DEFAULT_KS",
     "DEFAULT_K_P",
     "DEFAULT_K_R",
+    "DEFAULT_N",
+    "DEFAULT_NS",
+    "DEFAULT_PAIRS",
     "DEFAULT_THETA_P",
     "DEFAULT_THETA_R",
     "DEFAULT_THETAS",
     "ClosedReport",
     "ClosedSample",
     "GridPoint",
+    "NGridPoint",
+    "NdcgPoint",
     "evaluate_closed",
+    "gt_top_ids",
+    "make_grader",
     "random_precision_recall",
     "spearman",
+    "window_hits",
 ]
 
 # ---------------------------------------------------------------- 统一取格约定
@@ -74,10 +83,20 @@ DEFAULT_THETA_R: float = 0.8
 DEFAULT_K_P: int = 10
 DEFAULT_K_R: int = 20
 
-# 相关门槛网格：gt 分 ≥θ 才算相关；θ 拍一个数会漂移，整条网格一起看
-DEFAULT_THETAS: tuple[float, ...] = (0.2, 0.4, 0.6, 0.8)
-# 截断位置网格（与 ranking.DEFAULT_K_VALUES 风格一致，闭环候选量级更大）
-DEFAULT_KS: tuple[int, ...] = (5, 10, 20, 40)
+# 相关门槛网格（报告重设计 2026-12-01 收敛三档：0.5 为 genome 校准锚
+# 「标签适用于影片」，0.4/0.6 无判别信息退役）：gt 分 ≥θ 才算相关，
+# θ 拍一个数会漂移，整条网格一起看
+DEFAULT_THETAS: tuple[float, ...] = (0.2, 0.5, 0.8)
+# 截断位置网格（收敛 10/15/20——贴近产出现实中位 16 条/片；5/40 退役）
+DEFAULT_KS: tuple[int, ...] = (10, 15, 20)
+# GT 名次窗倍数网格（N 轴：名次真值=对分数标定噪声免疫的稳健性补充；
+# 网格双 R 列，行级 R 口径 = 交集/K）
+DEFAULT_NS: tuple[int, ...] = (1, 2, 3)
+# 行级缺省 N（记录行 R@10(N=3)/单片明细缺省；DEFAULT_NS 末档）
+DEFAULT_N: int = 3
+# 分级 nDCG 三档 (θ1, θ2) 组合（θ1<θ2；记录行/缺省用 (0.2, 0.8)）
+DEFAULT_PAIRS: tuple[tuple[float, float], ...] = (
+    (0.2, 0.5), (0.2, 0.8), (0.5, 0.8))
 
 
 # ---------------------------------------------------------------- Spearman
@@ -137,6 +156,40 @@ def random_precision_recall(n_candidates: int, n_relevant: int,
     return (precision, recall)
 
 
+# ---------------------------------------------------------------- N 系窗口与分级原语（报告重设计 2026-12-01）
+
+def gt_top_ids(relevance: dict[str, float], n: int) -> frozenset[str]:
+    """GT 名次窗：按 (-gt分, tag_id) 确定性排序取前 n 个 tag_id。
+
+    n 超界 → 全集（窗口只缩不放，不报错）；空表 → 空集。tie-break 与
+    全口径一致（(-分, tag_id)），同输入同输出（审阅焦点：确定性）。
+    """
+    ranked = sorted(relevance.items(), key=lambda kv: (-kv[1], kv[0]))
+    return frozenset(tag for tag, _ in ranked[:n])
+
+
+def window_hits(ranked: Sequence[str], window: Collection[str],
+                k: int) -> int:
+    """系统 top-K 落在名次窗内的条数——N 系三指标（P/R固k/R真值窗）公共分子。"""
+    return sum(1 for tag in ranked[:k] if tag in window)
+
+
+def make_grader(lo: float, hi: float) -> Callable[[float], float]:
+    """三档分级增益（不相关/有相关/高相关 → 0/1/2，线性）。
+
+    边界约定 ≥（平台 θ 网格同款）：v ≥ hi → 2.0；v ≥ lo → 1.0；否则 0.0。
+    供 `ranking.ndcg_at_k` 的 gain 参数消费（分级 nDCG）。
+    """
+    def grade(value: float) -> float:
+        if value >= hi:
+            return 2.0
+        if value >= lo:
+            return 1.0
+        return 0.0
+
+    return grade
+
+
 # ---------------------------------------------------------------- 样本与报告
 
 @dataclass(frozen=True)
@@ -163,11 +216,13 @@ class GridPoint:
     """网格上的一格：某（θ, k）组合下的宏平均与置信区间。
 
     - `n_valid`：该 θ 下相关集非空的影片数（实际参与平均的样本数）；
-    - `precision/recall/ndcg`：`valid_θ` 上的宏平均；ndcg 用连续增益
-      （不按 θ 二值化）；该 θ 下无有效影片时为 None（None≠0）；
+    - `precision/recall`：`valid_θ` 上的宏平均；该 θ 下无有效影片时为
+      None（None≠0）；
     - `*_ci`：逐样本值的百分位自举置信区间（复用 ranking 默认
       n_boot=2000、seed）；无有效影片时为 None；
     - `*_random`：逐片解析随机基线（`random_precision_recall`）的宏平均。
+    - nDCG 不在格内（报告重设计 2026-12-01 迁独立节 `NdcgPoint`——θ 行
+      只改 n_valid 的「同指标多连发」退役）。
     """
 
     theta: float
@@ -175,22 +230,73 @@ class GridPoint:
     n_valid: int
     precision: float | None
     recall: float | None
-    ndcg: float | None
     precision_ci: tuple[float, float] | None
     recall_ci: tuple[float, float] | None
-    ndcg_ci: tuple[float, float] | None
     precision_random: float | None
     recall_random: float | None
 
 
 @dataclass
+class NGridPoint:
+    """N×K 网格一格：某（k, n 倍数）名次窗组合下的宏平均与置信区间。
+
+    口径统一（2026-12-02）：与 θ×K 网格同形——relevant set 换成「名次窗」
+    （gt 按 (-分, tag_id) 前 n·k 个，见 `gt_top_ids`）：
+    - `p` = 交集 / K（**固定分母**——短列表罚分，`precision_at_k` 同款）；
+    - `r` = 交集 / **实际窗大小**（真值数量——`recall_at_k` 分母=相关集实际
+      计数同款；稠密 gt（|gt| ≥ n·k）下 = 交集/(n·k)）；
+    - `n_valid`：参与样本数——N 系两指标恒有定义，计分清单空的 ok 片记
+      0.0（零产出非缺数据，None≠0 不占位）；
+    - `hits`：全 run 命中总数 Σ|top-K∩窗|（对账锚）；
+    - `*_random`：逐片解析随机基线宏平均（`random_precision_recall`：
+      E[P]=w/n、E[R]=min(k,n)/n，w=实际窗大小）。
+    """
+
+    k: int
+    n: int
+    n_valid: int
+    p: float | None
+    p_ci: tuple[float, float] | None
+    r: float | None
+    r_ci: tuple[float, float] | None
+    hits: int
+    p_random: float | None
+    r_random: float | None
+
+
+@dataclass
+class NdcgPoint:
+    """nDCG 节一点：某 k（连续，lo/hi=None）或（lo, hi, k）三档分级。
+
+    - `n_valid`：IDCG>0 的样本数——分级下全零增益片剔出（设计 §5
+      None≠0：IDCG≤0 是「算不出」，与旧 θ 网格把 0.0 混入平均不同）；
+    - `ndcg_random`：逐片解析随机期望宏平均（`ranking.random_baseline`：
+      均值增益 × 折扣和 / IDCG），与值同一样本集；连续节用原分、分级节
+      过 make_grader 后喂入。
+    """
+
+    k: int
+    lo: float | None = None
+    hi: float | None = None
+    n_valid: int = 0
+    ndcg: float | None = None
+    ndcg_ci: tuple[float, float] | None = None
+    ndcg_random: float | None = None
+
+
+@dataclass
 class ClosedReport:
-    """一次闭环评测的完整结果：样本计数 + θ×K 网格 + coverage/Spearman。"""
+    """一次闭环评测的完整结果：样本计数 + θ×K/N×K 网格 + nDCG 节 +
+    coverage/Spearman（报告重设计 2026-12-01：nDCG 从 θ 网格格内迁
+    独立节，θ 网格纯集合指标 P/R）。"""
 
     n_total: int
     n_valid: int
     n_invalid: int
     grid: list[GridPoint] = field(default_factory=list)
+    n_grid: list[NGridPoint] = field(default_factory=list)
+    ndcg_continuous: list[NdcgPoint] = field(default_factory=list)
+    ndcg_graded: list[NdcgPoint] = field(default_factory=list)
     coverage: list[float] = field(default_factory=list)
     coverage_min: float | None = None
     coverage_median: float | None = None
@@ -206,13 +312,18 @@ def _n_relevant(sample: ClosedSample, theta: float) -> int:
 
 def evaluate_closed(samples: list[ClosedSample],
                     thetas: Sequence[float] = DEFAULT_THETAS,
-                    ks: Sequence[int] = DEFAULT_KS) -> ClosedReport:
-    """对一批闭环样本算完整报告（θ×K 网格 + coverage + Spearman）。
+                    ks: Sequence[int] = DEFAULT_KS,
+                    ns: Sequence[int] = DEFAULT_NS,
+                    pairs: Sequence[tuple[float, float]] = DEFAULT_PAIRS
+                    ) -> ClosedReport:
+    """对一批闭环样本算完整报告（θ×K/N×K 网格 + nDCG 节 + coverage + Spearman）。
 
     - 逐 θ 先筛出相关集非空（存在 gt 分 ≥θ）的影片再进该格平均——该 θ
       下无相关的影片不拉低该格（`GridPoint.n_valid` 记实际参与数）；
     - `relevance` 为空的影片（无交集）不进任何平均，只计 `n_invalid`；
-    - 格值为 None 表示该格无有效影片（None≠0）。
+    - 格值为 None 表示该格无有效影片（None≠0）；N×K 网格与 nDCG 节为
+      报告重设计（2026-12-01）新增：N 系三指标恒有定义（n_valid = ok 片数）、
+      nDCG 节 IDCG≤0 的片剔出（n_valid 随降）。
     """
     usable = [s for s in samples if s.relevance]
     report = ClosedReport(
@@ -261,7 +372,6 @@ def evaluate_closed(samples: list[ClosedSample],
             recalls = [recall_at_k(s.ranked, s.relevance, k,
                                    relevant_grade=theta)
                        for s in valid_theta]
-            ndcgs = [ndcg_at_k(s.ranked, s.relevance, k) for s in valid_theta]
             random_pairs = [
                 random_precision_recall(len(s.relevance), _n_relevant(s, theta), k)
                 for s in valid_theta
@@ -272,12 +382,67 @@ def evaluate_closed(samples: list[ClosedSample],
                 n_valid=len(valid_theta),
                 precision=macro_average(precisions),
                 recall=macro_average(recalls),
-                ndcg=macro_average(ndcgs),
                 precision_ci=bootstrap_ci(precisions),
                 recall_ci=bootstrap_ci(recalls),
-                ndcg_ci=bootstrap_ci(ndcgs),
                 precision_random=macro_average([p for p, _ in random_pairs]),
                 recall_random=macro_average([r for _, r in random_pairs]),
             ))
     report.grid = grid
+
+    # N×K 网格（口径统一 2026-12-02：与 θ×K 同形——relevant set = 名次窗，
+    # P=交集/K 固定分母、R=交集/实际窗大小）——恒有定义
+    n_grid: list[NGridPoint] = []
+    for k in ks:
+        for n_mult in ns:
+            hits_total = 0
+            ps: list[float] = []
+            rs: list[float] = []
+            p_randoms: list[float] = []
+            r_randoms: list[float] = []
+            for s in usable:
+                window = gt_top_ids(s.relevance, n_mult * k)
+                hits = window_hits(s.ranked, window, k)
+                hits_total += hits
+                # P 固定 K 分母（短表罚分）；R 实际窗大小（真值数量——
+                # usable 片窗恒非空，无除零）；计分清单空 → hits=0 双指标
+                # 记 0.0（零产出非缺数据）
+                ps.append(hits / k if k > 0 else 0.0)
+                rs.append(hits / len(window))
+                p_rand, r_rand = random_precision_recall(
+                    len(s.relevance), len(window), k)
+                p_randoms.append(p_rand)
+                r_randoms.append(r_rand)
+            n_grid.append(NGridPoint(
+                k=k, n=n_mult, n_valid=len(usable),
+                p=macro_average(ps), p_ci=bootstrap_ci(ps),
+                r=macro_average(rs), r_ci=bootstrap_ci(rs),
+                hits=hits_total,
+                p_random=macro_average(p_randoms),
+                r_random=macro_average(r_randoms)))
+    report.n_grid = n_grid
+
+    # nDCG 节：连续（原分）+ 三档分级（make_grader）——IDCG≤0 → None 剔除
+    def _ndcg_point(k: int, lo: float | None, hi: float | None,
+                    gain: Callable[[float], float] | None) -> NdcgPoint:
+        values: list[float] = []
+        randoms: list[float] = []
+        for s in usable:
+            grades = ({tag: gain(score)
+                       for tag, score in s.relevance.items()}
+                      if gain is not None else dict(s.relevance))
+            if not any(g > 0 for g in grades.values()):
+                continue  # IDCG≤0：算不出，剔出（None≠0）
+            values.append(ndcg_at_k(s.ranked, s.relevance, k, gain=gain))
+            randoms.append(random_baseline(
+                len(s.relevance), grades, k)["ndcg"])
+        return NdcgPoint(
+            k=k, lo=lo, hi=hi, n_valid=len(values),
+            ndcg=macro_average(values), ndcg_ci=bootstrap_ci(values),
+            ndcg_random=macro_average(randoms))
+
+    report.ndcg_continuous = [
+        _ndcg_point(k, None, None, None) for k in ks]
+    report.ndcg_graded = [
+        _ndcg_point(k, lo, hi, make_grader(lo, hi))
+        for lo, hi in pairs for k in ks]
     return report

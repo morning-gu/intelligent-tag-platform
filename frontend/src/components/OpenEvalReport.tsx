@@ -7,6 +7,8 @@
 //    内层「生产审计」再展开时懒加载候选去向，0 条产出的影片也有现场可看）
 // ⑥ 异常表（produce 失败 / 评审失败分开，产出不作废）⑦ 产物下载五链接
 // ⑧ calibre 口径小字。null 一律「暂无」（None≠0）。
+import type { CandidateProvenance, CandidateSource } from '../api/candidateProvenance'
+import CandidateSourceTags, { WebMemeEvidence } from './CandidateSourceTags'
 import { Alert, Collapse, Descriptions, Space, Table, Tag, Typography } from 'antd'
 import type { TableProps } from 'antd'
 import FunnelChart from './FunnelChart'
@@ -120,13 +122,14 @@ function ScoreCell({ rating }: { rating: DimensionScore | null | undefined }) {
 }
 
 /** 逐片标签表行：命中/新词统一形状（组别 + 名称 + 评审 + judge 参考）。 */
-interface LabelRow {
+interface LabelRow extends CandidateProvenance {
   key: string
   group: '命中' | '新词'
   name: string
   sceneIds: string[]
   desc: string | null
   level: string | null
+  clusterSize?: number
   directory: string | null
   targetType: string | null
   judge_reference: JudgeReference | null
@@ -143,6 +146,9 @@ function movieLabelRows(movie: OpenMovieRow): LabelRow[] {
       sceneIds: hit.scene_ids ?? [],
       desc: hit.desc,
       level: hit.level,
+      candidate_sources: hit.candidate_sources,
+      web_memes: hit.web_memes,
+      clusterSize: hit.cluster_size,
       directory: hit.dir_name || hit.dir_id || null,
       targetType: hit.target_type ?? null,
       judge_reference: hit.judge_reference,
@@ -155,6 +161,9 @@ function movieLabelRows(movie: OpenMovieRow): LabelRow[] {
       sceneIds: word.scene_ids ?? [],
       desc: word.desc,
       level: word.level,
+      candidate_sources: word.candidate_sources,
+      web_memes: word.web_memes,
+      clusterSize: word.cluster_size,
       directory: word.dir_name || word.dir_id || null,
       targetType: word.target_type ?? null,
       judge_reference: word.judge_reference,
@@ -191,14 +200,22 @@ const labelColumns: TableProps<LabelRow>['columns'] = [
     width: '24%',
   },
   {
-    title: '生成阶段',
-    dataIndex: 'level',
-    render: (level: string | null) => {
-      if (level === 'scene') return <Tag color="cyan">一阶段</Tag>
-      if (level === 'film') return <Tag>二阶段</Tag>
-      return '—'
+    title: '生成来源',
+    render: (_, row) => {
+      const legacySources: CandidateSource[] = row.level === 'scene' || row.level === 'film'
+        ? [row.level] : row.level === 'highlight' ? ['web'] : []
+      const sources = row.candidate_sources?.length ? row.candidate_sources : legacySources
+      if (!sources.length) return '—'
+      return (
+        <Space direction="vertical" size={0}>
+          <CandidateSourceTags sources={sources} />
+          {row.clusterSize !== undefined && (
+            <Typography.Text type="secondary">簇内 {row.clusterSize} 个样本</Typography.Text>
+          )}
+        </Space>
+      )
     },
-    width: 90,
+    width: 112,
   },
   { title: '挂载目录', dataIndex: 'directory', render: (directory) => directory ?? '—', width: 128 },
   {
@@ -220,6 +237,9 @@ function labelDetail(row: LabelRow, decisionLabel: string) {
     <Descriptions size="small" column={1} items={[
       { key: 'reason', label: decisionLabel, children: row.review?.reason || '—' },
       { key: 'source', label: '生成来源场景', children: row.sceneIds.join('、') || '—' },
+      ...(row.web_memes?.length ? [{
+        key: 'web', label: '网页证据', children: <WebMemeEvidence memes={row.web_memes} />,
+      }] : []),
       { key: 'evidence', label: '评审引用场景', children: row.review?.evidence_scene_ids?.join('、') || '—' },
       ...(reference?.quote ? [{ key: 'quote', label: '生产 judge 摘录', children: reference.quote }] : []),
       {

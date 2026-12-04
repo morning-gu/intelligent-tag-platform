@@ -41,7 +41,7 @@ OPEN_REPORT_SCHEMA_VERSION = 3
 
 __all__ = [
     "assemble_open_report",
-    "fill_open_report_mounts",
+    "fill_open_report_label_details",
     "render_open_report_md",
     "upgrade_open_report",
     "write_open_report",
@@ -121,8 +121,8 @@ def _movie_row(result: "OpenMovieResult") -> dict:
     }
 
 
-def fill_open_report_mounts(movies: list[dict], audit_dir: Path) -> None:
-    """用原运行审计补齐旧标签行的挂载字段，保留报告及目录历史口径。"""
+def fill_open_report_label_details(movies: list[dict], audit_dir: Path) -> None:
+    """从原运行审计补齐标签的挂载信息和一阶段代表标签的簇大小。"""
     groups = (("hits", "tag_name", "catalog"), ("new_words", "name", "generated"))
     for movie in movies:
         if not isinstance(movie, dict):
@@ -131,6 +131,7 @@ def fill_open_report_mounts(movies: list[dict], audit_dir: Path) -> None:
         if not isinstance(tt, str) or not re.fullmatch(r"tt[0-9]+", tt):
             continue
         if not any("dir_id" not in row or "target_type" not in row
+                   or (row.get("level") == "scene" and "cluster_size" not in row)
                    for key, _, _ in groups for row in movie.get(key, [])):
             continue
         try:
@@ -140,24 +141,41 @@ def fill_open_report_mounts(movies: list[dict], audit_dir: Path) -> None:
         accepted = audit.get("accepted") if isinstance(audit, dict) else None
         if not isinstance(accepted, list):
             continue
-        mounts = defaultdict(list)
+        clustering = audit.get("clustering")
+        clusters = clustering.get("clusters") if isinstance(clustering, dict) else None
+        cluster_sizes = {}
+        if isinstance(clusters, list):
+            for cluster in clusters:
+                if not isinstance(cluster, dict):
+                    continue
+                representative = cluster.get("representative")
+                members = cluster.get("members")
+                if (isinstance(representative, str) and isinstance(members, list)
+                        and representative in members):
+                    cluster_sizes[representative] = len(members)
+
+        accepted_by_name = defaultdict(list)
         for row in accepted:
             if (isinstance(row, dict) and row.get("origin") in ("catalog", "generated")
                     and isinstance(row.get("tag"), str)):
-                mounts[row.get("origin"), row["tag"]].append(row)
+                accepted_by_name[row["origin"], row["tag"]].append(row)
         for key, name_key, origin in groups:
             rows = list(movie.get(key, []))
             indexes = defaultdict(list)
             for index, row in enumerate(rows):
                 indexes[row.get(name_key)].append(index)
             for name, positions in indexes.items():
-                matches = mounts.get((origin, name), [])
+                matches = accepted_by_name.get((origin, name), [])
                 # 产出与审计同序，报告只是按来源分组。缺行时避免猜测同名词归属。
                 if len(matches) != len(positions):
                     continue
                 for index, match in zip(positions, matches, strict=True):
-                    rows[index] = {**{field: match[field] for field in OPEN_MOUNT_FIELDS
-                                      if field in match}, **rows[index]}
+                    details = {field: match[field] for field in OPEN_MOUNT_FIELDS if field in match}
+                    candidate_id = match.get("candidate_id")
+                    if (rows[index].get("level") == "scene" and isinstance(candidate_id, str)
+                            and candidate_id in cluster_sizes):
+                        details["cluster_size"] = cluster_sizes[candidate_id]
+                    rows[index] = {**details, **rows[index]}
             movie[key] = rows
 
 
@@ -228,6 +246,9 @@ def _judge_section(audit_dir: Path | None, ok_films: list[str],
                          if isinstance(row, dict)
                          and isinstance(row.get("items"), int))
                      if isinstance(runs, list) else 0)
+            web_search = audit.get("web_search")
+            if isinstance(web_search, dict) and isinstance(web_search.get("submitted"), int):
+                raw_n += web_search["submitted"]
             if any(isinstance(audit.get(key), list)
                    for key in ("runs", "merged", "verdicts", "accepted")):
                 funnel_contributed += 1
@@ -352,7 +373,7 @@ def assemble_open_report(results: list["OpenMovieResult"], meta: dict, *,
         movies.append(_movie_row(result))
 
     if audit_dir is not None:
-        fill_open_report_mounts(movies, audit_dir)
+        fill_open_report_label_details(movies, audit_dir)
 
     total = meta.get("total")
     if not isinstance(total, int):
@@ -552,7 +573,9 @@ def render_open_report_md(report: dict) -> str:
             for row in rows:
                 review = row.get("review")
                 name = row.get("tag_name") or row.get("name")
-                stage = {"scene": "一阶段", "film": "二阶段"}.get(row.get("level"), "—")
+                source_labels = {"scene": "一阶段", "film": "二阶段", "web": "网络", "highlight": "网络"}
+                sources = row.get("candidate_sources") or [row.get("level")]
+                stage = " · ".join(source_labels[source] for source in sources if source in source_labels) or "—"
                 directory = row.get("dir_name") or row.get("dir_id") or "—"
                 mount_level = {"content": "全片级", "scene": "场景级", "character": "角色级"}.get(
                     row.get("target_type") or "", "—")

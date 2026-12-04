@@ -131,6 +131,7 @@ def _candidate_label(candidate: dict, index: int, dirs: dict[str, dict]) -> dict
         target_type=candidate.get("tag_kind") or directory.get("scope") or "content",
         dir_path=directory.get("path"), dir_description=directory.get("description"),
         scene_ids=candidate.get("scenes"), source_reason=candidate.get("reason"),
+        web_meme=candidate.get("web_meme"),
     )
 
 

@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Protocol
 from sqlalchemy.orm import Session
 
 from tagplatform.schemas import ContentJSON
+from tagplatform.schemas.generation import OpenGenerationBatch
 
 if TYPE_CHECKING:
     from tagplatform.services.generation.open.mtg.prompt_samples import PromptSampleBatch
@@ -38,12 +39,13 @@ class GenerationPolicy:
       适合只做补全、不想扩库的场景；
     - `max_tags`：产出上限，语义随模式不同——closed 为**全局输出上限**（每组
       Sf 最高分 1 条保底、保底间按分竞争截断，剩余按分补足，2026/11/19 起），
-      open 为**全局上限**（合并结果截断）；
+      open 为一、二阶段生成标签合并后的上限，网络候选另计；
     - `max_tags_per_dir`：单目录产出上限（0 = 不限），防止一个目录刷满队列
-      （仅 open 使用）；
+      （仅 open 的一、二阶段使用）；
     - `search_provider`：联网搜索供应商（`bocha` | `baidu`，仅 websearch
       使用）——由前端在联网搜索模式下选择，落 policy_json 留痕，重试同一
-      任务时沿用原供应商。
+      任务时沿用原供应商；
+    - 合批参数可随开放任务保存，旧任务留空时使用服务配置。
     """
 
     max_tags: int = 30
@@ -52,6 +54,7 @@ class GenerationPolicy:
     allow_new_tags: bool = True
     max_tags_per_dir: int = 0
     search_provider: str = "bocha"
+    generation_batch: OpenGenerationBatch | None = None
 
 
 @dataclass
@@ -89,7 +92,7 @@ class ProducedTag:
     relevance_score: float | None
     confidence: float
     evidence: list[Evidence]
-    # 生成来源：film（全片）或 scene（逐场）。闭环使用默认值。
+    # 取证层级：film（全片）、scene（指定场景）、highlight（可从全片定位单个事件）。
     level: str = "film"
     # ---- v2 增量：目录归属与挂载点 ----
     dir_id: str | None = None
@@ -102,6 +105,8 @@ class ProducedTag:
     # 形态；Cmod（跨模态一致性）在置信度环节读它取差。open 产出不填
     #（置信度只对 closed 计算）。向后兼容：默认 None。
     evidence_scores: dict[str, int] | None = None
+    candidate_sources: list[str] = field(default_factory=list)
+    web_memes: list[dict] = field(default_factory=list)
 
 
 @dataclass

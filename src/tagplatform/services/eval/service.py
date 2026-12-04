@@ -68,8 +68,8 @@ from pathlib import Path
 
 from tagplatform.services.eval.closed_ranking import (
     DEFAULT_K_P,
-    DEFAULT_K_R,
     DEFAULT_KS,
+    DEFAULT_N,
     DEFAULT_THETA_P,
     DEFAULT_THETA_R,
     DEFAULT_THETAS,
@@ -277,11 +277,13 @@ class ClosedEvalService:
     # ---------------------------------------------------------------- 对外接口
 
     def start(self, dataset_id: str, movies: dict,
-              thetas: Sequence[float] = DEFAULT_THETAS,
-              ks: Sequence[int] = DEFAULT_KS,
               concurrency: int = DEFAULT_CONCURRENCY, *,
               wait: bool = False) -> str:
         """起一次评测 run（校验 → 注册 → 骨架 → daemon worker）→ run_id。
+
+        自定义 θ/K 档位退役（报告重设计 2026-12-01）：档位全局固定
+        （closed_ranking 常量三档），meta 落固定值供展示、worker 装配
+        报告走常量——用户 spec「启动阈值：档位只设置三档」。
 
         校验序（spec 钉死）：数据集存在 → 影片集（select_movies，custom
         越权/未知模式在此报错）→ gt 可读 → 库就绪 → 库∩gt 非空 →
@@ -372,8 +374,10 @@ class ClosedEvalService:
             "embedding_model": getattr(self._embedder, "name", ""),
             "movies": {"mode": (movies or {}).get("mode"),
                        "ids": list(selected)},
-            "thetas": list(thetas),
-            "ks": list(ks),
+            # 档位全局固定（报告重设计 2026-12-01）：meta 只作展示留痕，
+            # worker 装配报告/读侧校验一律走 closed_ranking 常量
+            "thetas": list(DEFAULT_THETAS),
+            "ks": list(DEFAULT_KS),
             "concurrency": concurrency,
         }
         job = _EvalJob(run_id=run_id, movies=list(selected), gt=gt,
@@ -541,51 +545,67 @@ class ClosedEvalService:
 
     @staticmethod
     def _read_summary(run_dir: Path) -> dict:
-        """report.json → 历史摘要四键（统一取格约定，2026-11-22）。
+        """report.json → 记录行五指标（报告重设计 2026-12-01，schema v2）。
 
-        p10/ndcg10 = θ≈DEFAULT_THETA_P(0.2) 的最近**有值**格 @K=10；
-        r20 = θ≈DEFAULT_THETA_R(0.8) 的最近有值格 @K=20。「有值」= 字段
-        值为数值（该 θ 无有效影片 → 格值 None 不算）；距离并列取小
-        （round 9 防浮点噪声）；无有值格 → None（宁缺勿假——custom-θ
-        run 回退最近有值档，不再因缺 0.4 档空列）。
+        固定口径直取（取格回退整套退役——档位全局固定）：
+        - p10 ← grid (θ0.2, K10) precision；r10 / r10_n_valid ← grid
+          (θ0.8, K10) recall / n_valid（θ0.8 集空片剔出宏平均，n_valid
+          必须随行展示才跨 run 可比）；
+        - p10_n3 / r10_n3 ← n_grid (K10, N3) p / r_fixk（R=交集/10 固k）；
+        - ndcg10_graded ← ndcg.graded (0.2, 0.8)@K10。
+        版本门：report 无 "schema": 2（旧报告）→ 五键全 None（宁缺勿假，
+        等迁移重算——不读旧 grid 半新半旧）；报告缺失/截断/格缺/null →
+        对应键 None。
         """
-        summary = {"ndcg10": None, "p10": None, "r20": None,
-                   "coverage_median": None}
+        summary = {"p10": None, "r10": None, "r10_n_valid": None,
+                   "p10_n3": None, "r10_n3": None, "ndcg10_graded": None}
         try:
             report = json.loads((run_dir / "report.json")
                                 .read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return summary
-        if not isinstance(report, dict):
-            return summary
+        if not isinstance(report, dict) or report.get("schema") != 2:
+            return summary  # 旧 schema：版本门全 None（None≠0）
+
+        def _num(value):
+            return value if isinstance(value, (int, float)) else None
+
         grid = report.get("grid")
         if isinstance(grid, list):
+            p10_cell = next((c for c in grid if isinstance(c, dict)
+                             and c.get("theta") == DEFAULT_THETA_P
+                             and c.get("k") == DEFAULT_K_P), None)
+            if p10_cell is not None:
+                summary["p10"] = _num(p10_cell.get("precision"))
+            r10_cell = next((c for c in grid if isinstance(c, dict)
+                             and c.get("theta") == DEFAULT_THETA_R
+                             and c.get("k") == DEFAULT_K_P), None)
+            if r10_cell is not None:
+                summary["r10"] = _num(r10_cell.get("recall"))
+                n_valid = r10_cell.get("n_valid")
+                summary["r10_n_valid"] = (n_valid
+                                          if isinstance(n_valid, int)
+                                          else None)
 
-            def _pick_valued_cell(theta_target: float, k: int,
-                                  field: str):
-                """统一取格：最接近 theta_target 的有值格（并列取小）。
-                与前端 ClosedEvalReport.pickField 同规则，勿单侧漂移。"""
-                valued = [
-                    point for point in grid
-                    if isinstance(point, dict)
-                    and isinstance(point.get("theta"), (int, float))
-                    and point.get("k") == k
-                    and isinstance(point.get(field), (int, float))]
-                if not valued:
-                    return None
-                return min(valued, key=lambda point: (
-                    round(abs(point["theta"] - theta_target), 9),
-                    point["theta"]))[field]
+        n_grid = report.get("n_grid")
+        if isinstance(n_grid, list):
+            ng = next((c for c in n_grid if isinstance(c, dict)
+                       and c.get("k") == DEFAULT_K_P
+                       and c.get("n") == DEFAULT_N), None)
+            if ng is not None:
+                summary["p10_n3"] = _num(ng.get("p"))
+                summary["r10_n3"] = _num(ng.get("r"))
 
-            summary["p10"] = _pick_valued_cell(
-                DEFAULT_THETA_P, DEFAULT_K_P, "precision")
-            summary["ndcg10"] = _pick_valued_cell(
-                DEFAULT_THETA_P, DEFAULT_K_P, "ndcg")
-            summary["r20"] = _pick_valued_cell(
-                DEFAULT_THETA_R, DEFAULT_K_R, "recall")
-        coverage = report.get("coverage")
-        if isinstance(coverage, dict):
-            summary["coverage_median"] = coverage.get("median")
+        ndcg_section = report.get("ndcg")
+        if isinstance(ndcg_section, dict):
+            graded = ndcg_section.get("graded")
+            if isinstance(graded, list):
+                point = next((p for p in graded if isinstance(p, dict)
+                              and p.get("lo") == DEFAULT_THETA_P
+                              and p.get("hi") == DEFAULT_THETA_R
+                              and p.get("k") == DEFAULT_K_P), None)
+                if point is not None:
+                    summary["ndcg10_graded"] = _num(point.get("ndcg"))
         return summary
 
     # ---------------------------------------------------------------- worker
@@ -831,9 +851,7 @@ class ClosedEvalService:
         _dump_json(run_dir / "meta.json", meta)
         _dump_json(run_dir / "raw_results.json", rows)
         report = assemble_report(results, job.gt, job.tag_universe,
-                                 job.meta.get("thetas") or DEFAULT_THETAS,
-                                 job.meta.get("ks") or DEFAULT_KS,
-                                 meta=meta)
+                                 DEFAULT_THETAS, DEFAULT_KS, meta=meta)
         write_report(run_dir, report)
         # live.json 终态清理（报告三件套之后的尾巴）：raw 优先级已盖过 live
         # （读侧回落序 raw → live），删是为目录语义干净（进程中断的残留

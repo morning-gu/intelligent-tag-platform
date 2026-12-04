@@ -5,9 +5,14 @@
 """
 
 from functools import lru_cache
+from typing import Annotated, Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+OpenBatchSize = Annotated[int, Field(ge=1, le=16)]
+DEFAULT_WEB_MEME_SEARCH_BUDGET = 10
 
 
 class Settings(BaseSettings):
@@ -63,8 +68,19 @@ class Settings(BaseSettings):
     # 模式 A 向量召回全局 top-k；配置名为兼容旧环境变量/API 保留
     recall_top_k_per_type: int = 50
     # 模式 A 判定：目录组内候选标签分批上限（每批一次 LLM 调用，防输出
-    # 截断）；组内全部批次完成后才合并门控截断。<=0 视为 1
-    closed_batch_size: int = 1
+    # 截断）；v10 起为**均匀分批除数**——组内 n 条切成 ⌈n/B⌉ 批均匀分
+    # （前 n%b 批多 1 条，如 n=13、B=5 → [5,4,4]）；<=0 视为 1
+    closed_batch_size: int = 5
+    # ---------- 阶段 2.6：ICXML 式生成召回（2026-12，实验开关） ----------
+    # LLM 自由生成标签词再语义映射回标签库（ICXML generate+rerank 的移植）：
+    # 在向量召回之外多开一条「生成腿」，两路候选按 tag_id 去重合并（取较高
+    # 映射余弦）。默认关（零行为变化）；TAGPLT_CLOSED_GENERATE_RECALL=true
+    # 开启（闭环评测/生成均生效）
+    closed_generate_recall: bool = False
+    # 生成腿让 LLM 自由生成的标签词数量上限
+    closed_generate_recall_count: int = 20
+    # 生成词映射回库的余弦下限（低于此值视为映射失败、不收该词）
+    closed_generate_recall_min_cos: float = 0.45
     # 封闭式生成的三模态证据权重（逗号分隔，顺序固定 content,scene,frame）：
     # 融合分 Sevi = Σ w_m×(S_m−1)/4。权重和会归一化处理，3:3:4 写成
     # "0.3,0.3,0.4" 或 "3,3,4" 均可（TAGPLT_CLOSED_EVI_WEIGHTS 可覆盖）
@@ -116,8 +132,8 @@ class Settings(BaseSettings):
     asset_frames: int = 3
     # 场景级并发（生成资产的模型调用）
     asset_workers: int = 4
-    # 每场景最多带几行字幕（进资产 JSON；标签生成会全量使用这些台词）
-    asset_dialogue_limit: int = 8
+    # 默认保留场景内全部字幕；显式配置时可为资产构建指定每场条数。
+    asset_dialogue_limit: int | None = None
     # 是否让模型推断数据集没有的字段（中文描述/氛围/事件/说话人/剧情时间地点）。
     # False = 只填数据集事实，一次模型调用都不发。
     asset_infer: bool = True
@@ -130,10 +146,19 @@ class Settings(BaseSettings):
     # 每个场景取几张关键帧 / 全片最多几张（超出按场景轮转截断）
     mtg_frames_per_scene: int = 2
     mtg_max_frames: int = 24
+    # 一次候选生成请求中的场景数和目标目录数。
+    mtg_scene_batch_size: OpenBatchSize = 1
+    mtg_directory_batch_size: OpenBatchSize = 1
     # judge：模型与开关（关掉则不过滤）
     mtg_judge_model: str = "deepseek-v4.1-flash"
     mtg_judge_enabled: bool = True
     mtg_judge_temperature: float = 0.0
+    # 仅在已配置搜索密钥的真实开放生成中启用联网候选。
+    mtg_web_memes_enabled: bool = True
+    mtg_web_memes_provider: Literal["qianfan", "bocha"] = "qianfan"
+    mtg_web_memes_model: str = "deepseek-v4.1-flash"
+    mtg_web_memes_search_budget: int = Field(default=DEFAULT_WEB_MEME_SEARCH_BUDGET, ge=1, le=20)
+    mtg_web_memes_timeout: float = Field(default=180.0, gt=0)
     # 标签价值三方向权重（逗号分隔，顺序固定：内容呈现, 内容搜索, 内容推荐；
     # 运行时自动归一化，按标签种类 content/scene/character 分别取值，
     # Judge 过滤与开放评测评审共用同一组配置）
@@ -269,9 +294,9 @@ class Settings(BaseSettings):
     # ---------- 阶段 10：通用工具调用能力（2026-12） ----------
     # 百度千帆联网搜索 API Key（格式 bce-v3/AK/SK，作为 Bearer token）。
     # 在千帆控制台「应用密钥」页面创建；空串 = 未配置，工具调用时返回错误提示
-    baidu_search_api_key: str = ""
+    baidu_search_api_key: str = Field(default="", repr=False)
     # 博查开放平台 API Key（Web Search 和 AI Search 共用）。
-    bocha_search_api_key: str = ""
+    bocha_search_api_key: str = Field(default="", repr=False)
     # 企业内网 HTTP 代理地址（如 http://proxyhk.huawei.com:8080）。
     # 代理拦截 TLS 时需配合 http_verify_ssl=False；空串 = 直连
     http_proxy: str = ""

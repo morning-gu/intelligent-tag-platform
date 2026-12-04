@@ -154,12 +154,14 @@ def test_clean_text_strips_sdh_marks():
 
 def test_lines_for_scene_caps_and_samples():
     lines = [SubtitleLine(i * 1000, i * 1000 + 500, f"line {i}") for i in range(20)]
+    assert lines_for_scene(lines, 0, 20_000) == lines
     picked = lines_for_scene(lines, 0, 20_000, limit=5)
     assert len(picked) == 5
     assert [p.start_ms for p in picked] == sorted(p.start_ms for p in picked)
     # 窗口落在两行之间的空档 → 无交集
     assert lines_for_scene(lines, 2600, 2900, limit=5) == []
     assert lines_for_scene([], 0, 10, limit=5) == []
+    assert lines_for_scene(lines, 0, 20_000, limit=0) == []
 
 
 # ---------------------------------------------------------------- 文件名匹配
@@ -346,12 +348,48 @@ def test_build_movie_skips_existing(tmp_path):
 def test_summary_fragment_falls_back_to_scenes(tmp_path):
     root = tmp_path / "mn"
     _make_dataset(root)
-    builder = AssetBuilder(root, tmp_path / "out", FakeClient(bad_summary=True),
-                           k=2, workers=1)
+    annotation_path = root / "annotation_data" / "annotation" / f"{MOVIE_ID}.json"
+    annotation = json.loads(annotation_path.read_text(encoding="utf-8"))
+    last_scene = "完整原始剧情描述" * 100 + "结尾依据"
+    annotation["story"].extend([
+        {"duration": [20, 30], "description": "第三场剧情"},
+        {"duration": [30, 40], "description": last_scene},
+    ])
+    annotation_path.write_text(json.dumps(annotation), encoding="utf-8")
+    client = FakeClient(bad_summary=True, fail_run_ids={f"{MOVIE_ID}_story_003",
+                                                       f"{MOVIE_ID}_story_003#retry"})
+    builder = AssetBuilder(root, tmp_path / "out", client, k=2, workers=1)
     stats = builder.build_movie(MOVIE_ID)
     data = json.loads(Path(stats.output).read_text(encoding="utf-8"))
     assert data["content"]["description"].startswith(f"{MOVIE_ID}_story_000")
+    assert data["content"]["description"].endswith(last_scene)
     assert "__summary_fallback__" in stats.failed_scenes
+
+
+def test_asset_build_keeps_full_cast_and_subtitles_by_default(tmp_path):
+    root = tmp_path / "mn"
+    _make_dataset(root)
+    meta_path = root / "meta_data" / "meta" / f"{MOVIE_ID}.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["cast"] = [{"name": f"Actor {i}", "character": f"Character {i}"} for i in range(1, 27)]
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+    subtitles = "\n\n".join(f"{i}\n00:00:0{i},000 --> 00:00:0{i},500\nLine {i}" for i in range(1, 10))
+    with zipfile.ZipFile(root / "subtitle1K.v1.zip", "w") as archive:
+        archive.writestr(f"subtitle/{MOVIE_ID}.srt", subtitles)
+
+    class RecordingClient(FakeClient):
+        def complete(self, messages, run_id):
+            if run_id.endswith("_story_000"):
+                body = messages[0]["content"][0]["text"]
+                assert "Character 26" in body
+                assert "Line 9" in body
+            return super().complete(messages, run_id)
+
+    stats = AssetBuilder(root, tmp_path / "out", RecordingClient()).build_movie(MOVIE_ID)
+    data = json.loads(Path(stats.output).read_text(encoding="utf-8"))
+    assert len(data["content"]["characters"]) == 26
+    assert [line["text"] for line in data["content"]["scenes"][0]["dialogues"]] == [
+        f"Line {i}" for i in range(1, 10)]
 
 
 def test_parse_summary_result_forms():

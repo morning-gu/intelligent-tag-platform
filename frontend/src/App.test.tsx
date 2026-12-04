@@ -151,6 +151,7 @@ function mockAdminApis() {
     // 开放评测页挂载：open 数据集/历史 + closed 活跃探测（跨服务互斥）
     if (path === '/api/v1/eval/open/datasets') return []
     if (path === '/api/v1/eval/open/runs') return []
+    if (path === '/api/v1/generation/open-batch-defaults') return { scenes: 1, directories: 1 }
     if (path === '/api/v1/eval/open/dataset-root') {
       return { root: '/cache/MovieTags', is_default: true }
     }

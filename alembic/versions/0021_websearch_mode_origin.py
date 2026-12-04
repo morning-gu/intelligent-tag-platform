@@ -1,15 +1,16 @@
 """放开 tag_generation_task.mode 与 pre_asset_tag.origin 的取值，容纳 websearch。
 
-Revision ID: 0020
-Revises: 0019
+Revision ID: 0021
+Revises: 0020
 
 第三种生成模式「联网搜索」（mode = origin = 'websearch'）需要两张表的 CHECK
 约束放行新取值：任务表 `ck_tag_gen_task_mode` 与候选表 `ck_pre_tag_origin`。
 SQLite 改不了既有 CHECK，按 0019 的表重建套路处理（PRAGMA foreign_keys=OFF
 → 建 _new → INSERT … SELECT → drop → rename → 重建索引）。数据逐列照搬，
-无归一逻辑——两个约束都只是枚举加宽，历史值一定合法。
+无归一逻辑——两个约束都只是枚举加宽，历史值一定合法。pre_asset_tag 重建时
+需带上 0020 已增的 candidate_provenance_json 列，否则该列会在重建中丢失。
 
-downgrade 回到 0019 的两值约束；若库里已有 websearch 行，降级前必须先处理
+downgrade 回到 0020 的两值约束；若库里已有 websearch 行，降级前必须先处理
 （否则重建时 CHECK 直接失败），因此这里先显式删除这些行再重建——与 upgrade
 的"只加宽不改数据"形成明确对称的取舍：降级即放弃该模式的全部产出。
 """
@@ -20,8 +21,8 @@ from alembic import op
 import sqlalchemy as sa
 
 
-revision: str = "0020"
-down_revision: Union[str, Sequence[str], None] = "0019"
+revision: str = "0021"
+down_revision: Union[str, Sequence[str], None] = "0020"
 branch_labels = None
 depends_on = None
 
@@ -82,6 +83,7 @@ def upgrade() -> None:
         sa.Column("candidate_dir_id", sa.Text(), nullable=True),
         sa.Column("candidate_description", sa.Text(), nullable=True),
         sa.Column("candidate_alias", sa.Text(), nullable=True),
+        sa.Column("candidate_provenance_json", sa.Text(), nullable=True),
         sa.Column("origin", sa.Text(), nullable=False),
         sa.Column("relevance_score", sa.Float(), nullable=True),
         sa.Column("confidence", sa.Float(), nullable=True),
@@ -115,13 +117,14 @@ def upgrade() -> None:
     op.execute(
         "INSERT INTO _pre_asset_tag_new (id, asset_id, target_type, target_id, "
         "tag_id, candidate_name, candidate_dir_id, candidate_description, "
-        "candidate_alias, origin, relevance_score, confidence, evidence_json, "
-        "task_id, review_status, reviewer_id, review_comment, created_at, "
-        "updated_at) "
+        "candidate_alias, candidate_provenance_json, origin, relevance_score, "
+        "confidence, evidence_json, task_id, review_status, reviewer_id, "
+        "review_comment, created_at, updated_at) "
         "SELECT id, asset_id, target_type, target_id, tag_id, candidate_name, "
-        "candidate_dir_id, candidate_description, candidate_alias, origin, "
-        "relevance_score, confidence, evidence_json, task_id, review_status, "
-        "reviewer_id, review_comment, created_at, updated_at FROM pre_asset_tag"
+        "candidate_dir_id, candidate_description, candidate_alias, "
+        "candidate_provenance_json, origin, relevance_score, confidence, "
+        "evidence_json, task_id, review_status, reviewer_id, review_comment, "
+        "created_at, updated_at FROM pre_asset_tag"
     )
     op.drop_table("pre_asset_tag")
     op.rename_table("_pre_asset_tag_new", "pre_asset_tag")
@@ -201,6 +204,7 @@ def downgrade() -> None:
         sa.Column("candidate_dir_id", sa.Text(), nullable=True),
         sa.Column("candidate_description", sa.Text(), nullable=True),
         sa.Column("candidate_alias", sa.Text(), nullable=True),
+        sa.Column("candidate_provenance_json", sa.Text(), nullable=True),
         sa.Column("origin", sa.Text(), nullable=False),
         sa.Column("relevance_score", sa.Float(), nullable=True),
         sa.Column("confidence", sa.Float(), nullable=True),
@@ -232,13 +236,14 @@ def downgrade() -> None:
     op.execute(
         "INSERT INTO _pre_asset_tag_old (id, asset_id, target_type, target_id, "
         "tag_id, candidate_name, candidate_dir_id, candidate_description, "
-        "candidate_alias, origin, relevance_score, confidence, evidence_json, "
-        "task_id, review_status, reviewer_id, review_comment, created_at, "
-        "updated_at) "
+        "candidate_alias, candidate_provenance_json, origin, relevance_score, "
+        "confidence, evidence_json, task_id, review_status, reviewer_id, "
+        "review_comment, created_at, updated_at) "
         "SELECT id, asset_id, target_type, target_id, tag_id, candidate_name, "
-        "candidate_dir_id, candidate_description, candidate_alias, origin, "
-        "relevance_score, confidence, evidence_json, task_id, review_status, "
-        "reviewer_id, review_comment, created_at, updated_at FROM pre_asset_tag"
+        "candidate_dir_id, candidate_description, candidate_alias, "
+        "candidate_provenance_json, origin, relevance_score, confidence, "
+        "evidence_json, task_id, review_status, reviewer_id, review_comment, "
+        "created_at, updated_at FROM pre_asset_tag"
     )
     op.drop_table("pre_asset_tag")
     op.rename_table("_pre_asset_tag_old", "pre_asset_tag")

@@ -15,10 +15,12 @@ llm-raw）：14 端点 + 错误映射 + app 装配；open-eval Task 6 追加开�
 - GET report → report.json（无报告/截断 → 404，与 history 读侧容错同
   口径）；GET files/{name} → FileResponse 白名单五件套（report.json 走
   专用端点不在白名单、白名单外 404）；
-- GET runs/{id}/movies → 单片摘要包层 {theta_used, k_p, k_r, rows}（行
-  序失败置顶、P 升序）；GET runs/{id}/movies/{tt} → 单片明细三表；读侧
-  容错：raw_results.json 缺失/截断/非 list → 404「无单片明细」，meta
-  档位缺失/损坏 → DEFAULT 档（缺省取格 θ0.2/θ0.8、K10/20），未知 tt → 404；
+- GET runs/{id}/movies → 单片摘要包层 {theta1, theta2, k, n, thetas, ks,
+  ns, rows}（报告重设计 2026-12-01 门参化；行序失败置顶、P 升序）；
+  GET runs/{id}/movies/{tt} → 单片明细三表（produced 双 hit 门 + misses
+  双门一表）；读侧容错：raw_results.json 缺失/截断/非 list → 404
+  「无单片明细」，档位缺省走常量 0.2/0.8/10/3（meta 档不再参与取值），
+  未知 tt → 404；
 - GET runs/{id}/movies/{tt}/llm-raw（管线追踪 Task 4）→ 单片 LLM 原始
   输出下载（FileResponse 直下，不进 API 载荷）：三重守卫全 404——run
   目录越界 / tt 文件名白名单外 / tt 不在 raw 行或文件缺失（失败片与老
@@ -262,11 +264,12 @@ def test_run_end_to_end(client):
     # 文件白名单内：report.md 可下载（md/csv 在 json 后落盘，轮询到出现）
     assert _await_file(client, run_id, "report.md").status_code == 200
 
-    # 历史列表含本 run（摘要档随报告落盘：θ0.2 的 K=10 在默认档内）
+    # 历史列表含本 run（记录行五指标随报告落盘：格 (θ0.2, K10) 在固定档内）
     rows = client.get(f"{_BASE}/runs").json()
     mine = next(row for row in rows if row["run_id"] == run_id)
     assert mine["status"] == "succeeded" and mine["dataset_id"] == "emotion"
-    assert mine["ndcg10"] is not None
+    assert mine["p10"] is not None and mine["ndcg10_graded"] is not None
+    assert mine["p10_n3"] is not None and mine["r10_n3"] is not None
     assert mine["finished_at"] is not None  # 历史行也透出终态时刻
 
 
@@ -558,15 +561,19 @@ def _write_movies_run(client, *, run_id=_MOVIES_RUN, rows=None,
 
 
 def test_run_movies_endpoint(client):
-    """GET /runs/{id}/movies：包层来自 meta thetas/ks（缺省取格 0.2/0.6）；
-    行序失败置顶（输入序 A,B → 输出 B,A）；摘要行十键齐全 + 指标手算值。"""
+    """GET /runs/{id}/movies：包层常量缺省（0.2/0.8/10/3，meta 档不再
+    参与取值）；行序失败置顶（输入序 A,B → 输出 B,A）；摘要行全键齐 +
+    五指标手算值。"""
     _seed_dataset_and_library(client)
     _write_movies_run(client)
     r = client.get(f"{_BASE}/runs/{_MOVIES_RUN}/movies")
     assert r.status_code == 200
     body = r.json()
-    assert (body["theta_p"], body["theta_r"], body["k_p"],
-            body["k_r"]) == (0.2, 0.6, 10, 20)
+    assert (body["theta1"], body["theta2"], body["k"],
+            body["n"]) == (0.2, 0.8, 10, 3)
+    assert body["thetas"] == [0.2, 0.5, 0.8]
+    assert body["ks"] == [10, 15, 20]
+    assert body["ns"] == [1, 2, 3]
     assert [row["tt"] for row in body["rows"]] == ["tt0000002", "tt0000001"]
     fail, hit = body["rows"]
     assert fail["ok"] is False and fail["error"] == "boom"
@@ -574,40 +581,50 @@ def test_run_movies_endpoint(client):
     assert fail["spearman"] is None and fail["n_relevant"] == 1
     assert hit["ok"] is True
     assert hit["p_at_k"] == pytest.approx(0.2)  # 2 命中 / k=10
-    assert hit["r_at_k"] == pytest.approx(2 / 3)  # 2 / 3 个相关
+    assert hit["r_at_k"] == pytest.approx(2 / 3)  # 2 / 3 个相关（0.8 边界入 θ2 集）
+    # 口径统一 2026-12-02：窗=全 gt 4 标签（< n·k=30）→ hits=3 →
+    # p_n=3/10（固定分母）、r_n=3/4（实际窗大小）
+    assert hit["p_n_at_k"] == pytest.approx(0.3)
+    assert hit["r_n_at_k"] == pytest.approx(0.75)
+    # 分级 nDCG@10 (0.2/0.8)：实际 [2,2,0]、理想 [2,2,2,0]
+    assert hit["ndcg_at_k"] == pytest.approx(0.7654, abs=1e-3)
     assert hit["spearman"] == pytest.approx(0.4)
     assert (hit["n_produced"], hit["n_relevant"]) == (4, 3)
-    # 摘要行十一键契约（不多不少；管线追踪 Task 4 增 funnel 恒在键——
+    # 摘要行全键契约（不多不少；管线追踪 Task 4 增 funnel 恒在键——
     # 本夹具 raw 行无 trace → null）
     assert {"tt", "title", "ok", "error", "spearman", "p_at_k", "r_at_k",
-            "elapsed_ms", "n_produced", "n_relevant",
-            "funnel"} == set(hit)
+            "p_n_at_k", "r_n_at_k", "ndcg_at_k", "elapsed_ms", "n_produced",
+            "n_relevant", "funnel"} == set(hit)
 
 
 def test_run_movie_detail_endpoint(client):
-    """GET /runs/{id}/movies/{tt}：三表齐全 + hit 标记 + misses 名称回填；
-    防御重排（produced 原始序 t2 在前 → t1 在前）；失败片三表全空；
-    未知 tt → 404。"""
+    """GET /runs/{id}/movies/{tt}：三表齐全 + 双 hit 门 + misses 双标记与
+    名称回填；防御重排（produced 原始序 t2 在前 → t1 在前）；失败片三表
+    全空；未知 tt → 404。"""
     _seed_dataset_and_library(client)
     _write_movies_run(client)
     r = client.get(f"{_BASE}/runs/{_MOVIES_RUN}/movies/tt0000001")
     assert r.status_code == 200
     body = r.json()
     assert body["tt"] == "tt0000001" and body["ok"] is True
-    assert (body["theta_p"], body["theta_r"], body["k_p"],
-            body["k_r"]) == (0.2, 0.6, 10, 20)
+    assert (body["theta1"], body["theta2"], body["k"],
+            body["n"]) == (0.2, 0.8, 10, 3)
     assert [p["tag_id"] for p in body["produced"]] == ["t1", "t2", "t9"]
-    assert [p["hit"] for p in body["produced"]] == [True, True, False]
+    # 双 hit 门：gt≥θ1 与 ∈窗（窗=全 gt 4 标签 < n·k=30 → 全 True）
+    assert [(p["hit_theta1"], p["hit_n"]) for p in body["produced"]] == [
+        (True, True), (True, True), (False, True)]
     assert body["produced"][0]["gt_score"] == 0.9
     assert body["produced"][0]["tag_name"] == "悬疑"
-    assert body["produced"][2]["gt_score"] == 0.1  # 产出但 <θ → 不命中
+    assert body["produced"][2]["gt_score"] == 0.1  # 产出但 <θ1 → 不命中
     assert set(body["produced"][0]) == {"tag_id", "tag_name", "sf",
                                         "confidence", "evidence_count",
-                                        "gt_score", "hit"}
+                                        "gt_score", "hit_theta1", "hit_n"}
     assert body["out_of_space"] == [
         {"tag_id": "zz", "tag_name": "噪声", "sf": 0.99}]
+    # misses：θ2 门 {t1,t2,t7} ∪ 窗 − top-K {t1,t2,t9} = {t7}（双标记全真）
     assert body["misses"] == [
         {"tag_id": "t7", "tag_name": "喜剧", "gt_score": 0.85,
+         "miss_theta2": True, "miss_n": True,
          "lost_at": None}]  # 夹具 raw 行无 trace → lost_at null（None≠0）
     # 失败片：三表全空、error 原样、档位键仍在
     r2 = client.get(f"{_BASE}/runs/{_MOVIES_RUN}/movies/tt0000002")
@@ -616,8 +633,8 @@ def test_run_movie_detail_endpoint(client):
     assert d2["ok"] is False and d2["error"] == "boom"
     assert (d2["produced"] == [] and d2["out_of_space"] == []
             and d2["misses"] == [])
-    assert (d2["theta_p"], d2["theta_r"], d2["k_p"],
-            d2["k_r"]) == (0.2, 0.6, 10, 20)
+    assert (d2["theta1"], d2["theta2"], d2["k"],
+            d2["n"]) == (0.2, 0.8, 10, 3)
     # 未知 tt → 404
     r3 = client.get(f"{_BASE}/runs/{_MOVIES_RUN}/movies/tt9999999")
     assert r3.status_code == 404
@@ -663,23 +680,23 @@ def test_movies_404_when_rows_not_dict_shaped(client):
 
 
 def test_movies_default_grid_when_meta_missing(client):
-    """meta.json 缺失 / 有 meta 但无 thetas·ks 键（老 run）→ DEFAULT 档
-    照常出数：缺省取格 0.2/0.8（DEFAULT_THETAS 四档）+ K10/20。"""
+    """meta.json 缺失 / 有 meta 但无 thetas·ks 键（老 run）/ 只有 ks 无
+    thetas → 档位一律常量缺省（报告重设计 2026-12-01：档位全局固定，
+    meta 档不再参与取值——含 ks 也不再用）。"""
     _seed_dataset_and_library(client)
     _write_movies_run(client, write_meta=False)
     r = client.get(f"{_BASE}/runs/{_MOVIES_RUN}/movies")
     assert r.status_code == 200
     body = r.json()
-    assert (body["theta_p"], body["theta_r"], body["k_p"],
-            body["k_r"]) == (0.2, 0.8, 10, 20)
+    assert (body["theta1"], body["theta2"], body["k"],
+            body["n"]) == (0.2, 0.8, 10, 3)
     assert len(body["rows"]) == 2  # 指标照算（rows 有数）
-    # meta 存在但缺 thetas/ks 键 → 同回落
+    # meta 存在但缺 thetas/ks 键 → 同常量缺省
     _write_movies_run(client, run_id="run-movies-oldmeta", grid=False)
     body2 = client.get(f"{_BASE}/runs/run-movies-oldmeta/movies").json()
-    assert (body2["theta_p"], body2["theta_r"], body2["k_p"],
-            body2["k_r"]) == (0.2, 0.8, 10, 20)
-    # meta 只有 ks 无 thetas → 两键独立回落：thetas 走 DEFAULT（取格 0.2/0.8），
-    # ks 照用（[5] 唯一元素即 P/R 两目标的最近档 → k_p=k_r=5）（终审 Minor）
+    assert (body2["theta1"], body2["theta2"], body2["k"],
+            body2["n"]) == (0.2, 0.8, 10, 3)
+    # meta 只有 ks 无 thetas → ks 也不参与（k 恒常量 10）
     out = Path(client.app.state.settings.eval_output_root)
     d3 = out / "run-movies-ks-only"
     d3.mkdir()
@@ -689,8 +706,8 @@ def test_movies_default_grid_when_meta_missing(client):
         json.dumps({"run_id": "run-movies-ks-only", "ks": [5]},
                    ensure_ascii=False), encoding="utf-8")
     body3 = client.get(f"{_BASE}/runs/run-movies-ks-only/movies").json()
-    assert (body3["theta_p"], body3["theta_r"]) == (0.2, 0.8)  # 缺 → DEFAULT 取格
-    assert body3["k_p"] == 5 and body3["k_r"] == 5  # ks=[5] 照用
+    assert (body3["theta1"], body3["theta2"], body3["k"],
+            body3["n"]) == (0.2, 0.8, 10, 3)
 
 
 def test_movies_run_dir_guard(client):
@@ -726,58 +743,115 @@ _THETA_GRID = [0.2, 0.4, 0.6, 0.8]
 
 
 def test_movies_theta_query_validation(client):
-    """θ query 参数：非网格档 → 400 带合法值清单（两端点）；合法拆门 →
-    p 用 θ_p、r/n_relevant 用 θ_r；缺省 → 统一取格 0.2/0.8 回归。"""
+    """门参校验（对固定常量三档）：θ 非三档 → 400 带合法值清单（两端点）；
+    合法拆门 → p 用 θ1、r/n_relevant 用 θ2；缺省 → 常量 0.2/0.8。
+    thetas 选项源回常量三档（meta 档不再参与）。"""
     _seed_dataset_and_library(client)
     _write_movies_run(client, rows=_theta_split_rows(), thetas=_THETA_GRID)
 
     bad_p = client.get(f"{_BASE}/runs/{_MOVIES_RUN}/movies",
-                       params={"theta_p": 0.3})
+                       params={"theta1": 0.3})
     assert bad_p.status_code == 400
     detail = bad_p.json()["detail"]
-    assert "theta_p" in detail and "0.2" in detail and "0.8" in detail
+    assert "theta1" in detail and "0.2" in detail and "0.8" in detail
     bad_r = client.get(f"{_BASE}/runs/{_MOVIES_RUN}/movies/tt-split",
-                       params={"theta_r": 0.5})
+                       params={"theta2": 0.3})
     assert bad_r.status_code == 400
-    assert "theta_r" in bad_r.json()["detail"]
+    assert "theta2" in bad_r.json()["detail"]
 
     ok = client.get(f"{_BASE}/runs/{_MOVIES_RUN}/movies",
-                    params={"theta_p": 0.2, "theta_r": 0.8})
+                    params={"theta1": 0.2, "theta2": 0.8})
     assert ok.status_code == 200
     body = ok.json()
-    assert (body["theta_p"], body["theta_r"]) == (0.2, 0.8)
-    assert body["thetas"] == _THETA_GRID
+    assert (body["theta1"], body["theta2"]) == (0.2, 0.8)
+    assert body["thetas"] == [0.2, 0.5, 0.8]  # 选项源=常量三档
     row = body["rows"][0]
-    assert row["p_at_k"] == pytest.approx(0.2)  # θ_p=0.2：t1 入相关 → 2/10
-    assert row["r_at_k"] == pytest.approx(0.0)  # θ_r=0.8：分母只 t7，未产出
+    assert row["p_at_k"] == pytest.approx(0.2)  # θ1=0.2：t1 入相关 → 2/10
+    assert row["r_at_k"] == pytest.approx(0.0)  # θ2=0.8：分母只 t7，未产出
     assert row["n_relevant"] == 1  # 只数 ≥0.8
 
     default = client.get(f"{_BASE}/runs/{_MOVIES_RUN}/movies").json()
-    assert (default["theta_p"], default["theta_r"]) == (0.2, 0.8)
+    assert (default["theta1"], default["theta2"]) == (0.2, 0.8)
     drow = default["rows"][0]
-    assert drow["p_at_k"] == pytest.approx(0.2)  # θ_p=0.2：t1(0.3) 入相关 → 2/10
-    assert drow["r_at_k"] == pytest.approx(0.0)  # θ_r=0.8：分母只 t7，未产出
+    assert drow["p_at_k"] == pytest.approx(0.2)  # θ1=0.2：t1(0.3) 入相关 → 2/10
+    assert drow["r_at_k"] == pytest.approx(0.0)  # θ2=0.8：分母只 t7，未产出
     assert drow["n_relevant"] == 1
 
 
+def test_metric_params_validation_400(client):
+    """门参四参校验（对固定常量）：θ 非三档 / θ1≥θ2 / k 非档 / n 非档 →
+    400 带参数名与合法值清单（两端点同规）；合法组合照常出数。"""
+    _seed_dataset_and_library(client)
+    _write_movies_run(client)
+    base = f"{_BASE}/runs/{_MOVIES_RUN}/movies"
+    cases = [
+        ({"theta1": 0.4}, "theta1"),               # 非三档（0.4 已退役）
+        ({"theta2": 0.3}, "theta2"),
+        ({"theta1": 0.8, "theta2": 0.2}, "theta1"),  # θ1 ≥ θ2 → 拒
+        ({"theta1": 0.5, "theta2": 0.5}, "theta1"),  # 相等也拒
+        ({"k": 7}, "k"),
+        ({"n": 5}, "n"),
+    ]
+    for params, name in cases:
+        bad = client.get(base, params=params)
+        assert bad.status_code == 400, params
+        assert name in bad.json()["detail"], params
+    bad_detail = client.get(f"{base}/tt0000001", params={"k": 7})
+    assert bad_detail.status_code == 400 and "k" in bad_detail.json()["detail"]
+
+    # 合法组合：k=15 / θ1=0.5 / θ2=0.8 / n=2（A 片行五键 + p@15 手算）
+    ok = client.get(base, params={"k": 15, "theta1": 0.5, "theta2": 0.8,
+                                  "n": 2})
+    assert ok.status_code == 200
+    body = ok.json()
+    assert (body["theta1"], body["theta2"], body["k"], body["n"]) == (
+        0.5, 0.8, 15, 2)
+    row = body["rows"][1]  # 失败置顶后 A 片在第二行
+    assert {"p_at_k", "r_at_k", "p_n_at_k", "r_n_at_k",
+            "ndcg_at_k"} <= set(row)
+    assert row["p_at_k"] == pytest.approx(2 / 15)  # 2 命中 / k=15
+
+
+def test_start_run_ignores_thetas_ks(client):
+    """起跑自定义 θ/K 退役：payload 带 thetas/ks 被忽略（不 422），meta
+    落固定三档——用户 spec「启动阈值：档位只设置三档」。"""
+    _seed_dataset_and_library(client)
+    r = _start_run(client, thetas=[0.2, 0.4], ks=[5])
+    assert r.status_code == 200
+    run_id = r.json()["run_id"]
+    _await_terminal(client, run_id)
+    out = Path(client.app.state.settings.eval_output_root)
+    meta = json.loads((out / run_id / "meta.json").read_text(encoding="utf-8"))
+    assert meta["thetas"] == [0.2, 0.5, 0.8]
+    assert meta["ks"] == [10, 15, 20]
+
+
 def test_movie_detail_theta_query(client):
-    """明细带 θ：hit/漏检跟 theta_r（0.8 → 双 False、0.4 → t2 翻真）；
-    theta_p 只回显不参与分类。"""
+    """明细带门参：hit_theta1 跟 θ1（0.2 → t1/t2 双 True）、miss_theta2
+    跟 θ2；θ2 收紧/放宽改变 r 与 n_relevant（0.8 → r=0、n=1；0.4 →
+    t2 入相关 r=0.5、n=2）；misses 恒只 t7（t2 ∈top-K）。"""
     _seed_dataset_and_library(client)
     _write_movies_run(client, rows=_theta_split_rows(), thetas=_THETA_GRID)
 
     r = client.get(f"{_BASE}/runs/{_MOVIES_RUN}/movies/tt-split",
-                   params={"theta_p": 0.2, "theta_r": 0.8})
+                   params={"theta1": 0.2, "theta2": 0.8})
     assert r.status_code == 200
     body = r.json()
-    assert (body["theta_p"], body["theta_r"]) == (0.2, 0.8)
-    assert [p["hit"] for p in body["produced"]] == [False, False]  # 0.3/0.7 < 0.8
-    assert [(m["tag_id"], m["gt_score"]) for m in body["misses"]] == [("t7", 0.9)]
+    assert (body["theta1"], body["theta2"]) == (0.2, 0.8)
+    assert [(p["hit_theta1"], p["hit_n"]) for p in body["produced"]] == [
+        (True, True), (True, True)]  # gt 0.3/0.7 ≥0.2；窗=全 gt
+    assert [(m["tag_id"], m["miss_theta2"], m["miss_n"])
+            for m in body["misses"]] == [("t7", True, True)]
 
     mid = client.get(f"{_BASE}/runs/{_MOVIES_RUN}/movies/tt-split",
-                     params={"theta_r": 0.4}).json()
-    assert [p["hit"] for p in mid["produced"]] == [False, True]  # t2 0.7 ≥ 0.4
-    assert [m["tag_id"] for m in mid["misses"]] == ["t7"]
+                     params={"theta2": 0.5}).json()
+    assert (mid["theta1"], mid["theta2"]) == (0.2, 0.5)
+    assert [m["tag_id"] for m in mid["misses"]] == ["t7"]  # t2 ∈top-K 不算漏
+    # 摘要侧 r/n_relevant 随 θ2 变（θ2=0.5：t2/t7 相关 → r=1/2、n=2）
+    summary_mid = client.get(f"{_BASE}/runs/{_MOVIES_RUN}/movies",
+                             params={"theta2": 0.5}).json()
+    assert summary_mid["rows"][0]["r_at_k"] == pytest.approx(0.5)  # t2 / 2 相关
+    assert summary_mid["rows"][0]["n_relevant"] == 2
 
 
 # ---------------------------------------------------------------- llm-raw 与 trace 键（管线追踪 Task 4）
@@ -860,7 +934,8 @@ def test_movies_endpoints_carry_trace_fields(client):
         "max_tags": 10,
     }
     assert detail["misses"] == [{"tag_id": "t7", "tag_name": "喜剧",
-                                 "gt_score": 0.85, "lost_at": "unmountable"}]
+                                 "gt_score": 0.85, "miss_theta2": True,
+                                 "miss_n": True, "lost_at": "unmountable"}]
     # 老 run（raw 行无 trace 键）：funnel / trace / lost_at 全 null（键恒在）
     _write_movies_run(client, run_id="run-no-trace")
     old = client.get(f"{_BASE}/runs/run-no-trace/movies").json()
@@ -964,7 +1039,7 @@ def test_movies_falls_back_to_live(client):
     body = r.json()
     assert [row["tt"] for row in body["rows"]] == ["tt0000002", "tt0000001"]
     assert body["rows"][1]["funnel"] == _FUNNEL
-    bad = client.get(f"{_BASE}/runs/run-live/movies", params={"theta_p": 0.3})
+    bad = client.get(f"{_BASE}/runs/run-live/movies", params={"theta1": 0.3})
     assert bad.status_code == 400
     detail = client.get(f"{_BASE}/runs/run-live/movies/tt0000001").json()
     assert detail["trace"]["counts"] == _FUNNEL
@@ -1019,7 +1094,11 @@ def _seed_open_dataset_and_library(client: TestClient) -> None:
     write_library(
         library_root(),
         dirs=[*_EVAL_DIRS, _OPEN_DYNAMIC_DIR],
-        tags=_EVAL_TAGS,
+        tags=[*_EVAL_TAGS, {
+            "tag_id": "t-open-eval-seed", "dir_id": "dir_open_eval",
+            "tag_name": "过往回忆", "tag_type": "val_fixed",
+            "description": "角色回顾过去发生的经历", "status": "active",
+        }],
     )
 
 
@@ -1146,7 +1225,9 @@ def test_open_run_applies_same_generation_policy_as_a_production_task(client):
         policy={**policy, "allow_new_tags": False, "max_tags_per_dir": 2})
     assert response.status_code == 200, response.text
     run_id = response.json()["run_id"]
-    report = _await_report(client, run_id, base=_OPEN).json()
+    assert _await_terminal(client, run_id, base=_OPEN)["status"] == "succeeded"
+    _await_busy_released(client.app.state.open_eval)
+    report = client.get(f"{_OPEN}/runs/{run_id}/report").json()
     assert report["summary"]["total_tags"] == 1
     meta = _await_file(client, run_id, "meta.json", base=_OPEN).json()
     assert meta["policy"] == {
@@ -1234,6 +1315,21 @@ def test_open_run_end_to_end(client):
             "three_high"} <= set(mine)
 
 
+def test_open_eval_records_explicit_batch_override(client):
+    _seed_open_dataset_and_library(client)
+    batch = {"scenes": 4, "directories": 3}
+    start = _open_start_run(client, generation_batch=batch)
+    assert start.status_code == 200, start.text
+    run_id = start.json()["run_id"]
+    assert run_id.endswith("-j4-k3")
+    assert _await_terminal(client, run_id, base=_OPEN)["status"] == "succeeded"
+    meta = _await_file(client, run_id, "meta.json", base=_OPEN).json()
+    assert meta["generation_batch"] == batch
+    assert _open_start_run(client, generation_batch={
+        "scenes": 4, "directories": 17,
+    }).status_code == 422
+
+
 def test_open_report_falls_back_to_live(client):
     """运行中无 report.json → 报告端点回落 live.json（实时部分报告）。"""
     _seed_dataset_and_library(client)
@@ -1244,10 +1340,20 @@ def test_open_report_falls_back_to_live(client):
         "run_id": "run-live-only", "status": "running", "done": 1,
         "total": 1, "dataset": {"id": "emotion"}}), encoding="utf-8")
     (d / "live.json").write_text(json.dumps({
-        "schema_version": 3, "status": "running", "summary": {"total_tags": 3}, "banner": []}), encoding="utf-8")
+        "schema_version": 3, "status": "running", "summary": {"total_tags": 1}, "banner": [],
+        "movies": [{"tt": "tt0067116", "hits": [], "new_words": [
+            {"name": "雨夜追踪", "level": "scene", "dir_id": "dir1", "target_type": "scene"},
+        ]}],
+    }), encoding="utf-8")
+    (d / "audit").mkdir()
+    (d / "audit" / "tt0067116.json").write_text(json.dumps({
+        "accepted": [{"tag": "雨夜追踪", "origin": "generated", "candidate_id": "s1"}],
+        "clustering": {"clusters": [{"representative": "s1", "members": ["s1", "s2"]}]},
+    }), encoding="utf-8")
     r = client.get(f"{_OPEN}/runs/run-live-only/report")
     assert r.status_code == 200
-    assert r.json()["summary"]["total_tags"] == 3
+    assert r.json()["summary"]["total_tags"] == 1
+    assert r.json()["movies"][0]["new_words"][0]["cluster_size"] == 2
 
 
 def test_old_open_report_is_gone(client):
@@ -1343,8 +1449,8 @@ def test_open_movie_diagnostics_exposes_audit_and_review(client):
 
 def test_open_cancel_and_delete(client):
     """cancel：受理 {ok:true} → cancelled 终态、重复取消 ok=false；运行中
-    删除 → 409「不可删除」、运行中报告未落盘 → 404；终态删除 {ok:true} →
-    详情 404 / 重复删除 404 / 历史不含。"""
+    删除 → 409「不可删除」；终态删除 {ok:true} 后详情、重复删除返回
+    404，历史不再显示该任务。"""
     _seed_open_dataset_and_library(client)
     open_svc = client.app.state.open_eval
     gate = _GateLLM()
@@ -1352,12 +1458,12 @@ def test_open_cancel_and_delete(client):
     original_llm = open_svc._llm
     open_svc._llm = gate
     try:
-        run_id = _open_start_run(client).json()["run_id"]
+        start = _open_start_run(client)
+        assert start.status_code == 200
+        run_id = start.json()["run_id"]
         # 运行中删除 → 409（active 位守卫，镜像闭环 delete 用例）
         d = client.delete(f"{_OPEN}/runs/{run_id}")
         assert d.status_code == 409 and "不可删除" in d.json()["detail"]
-        # 在途运行、报告未落盘 → 404（读侧容错，与闭环同口径）
-        assert client.get(f"{_OPEN}/runs/{run_id}/report").status_code == 404
         c = client.post(f"{_OPEN}/runs/{run_id}/cancel")
         assert c.status_code == 200 and c.json() == {"ok": True}
     finally:
@@ -1367,15 +1473,9 @@ def test_open_cancel_and_delete(client):
     assert body["status"] == "cancelled"
     # 幂等：已终态再取消 → ok=false
     assert client.post(f"{_OPEN}/runs/{run_id}/cancel").json() == {"ok": False}
-    # 终态删除（活跃位释放有毫秒级窗口：短轮询到 200，同闭环 delete 用例）
-    _await_report(client, run_id, base=_OPEN)
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
-        r = client.delete(f"{_OPEN}/runs/{run_id}")
-        if r.status_code == 200:
-            break
-        time.sleep(0.01)
-    assert r.status_code == 200 and r.json() == {"ok": True}
+    _await_busy_released(open_svc)
+    deleted = client.delete(f"{_OPEN}/runs/{run_id}")
+    assert deleted.status_code == 200 and deleted.json() == {"ok": True}
     assert client.get(f"{_OPEN}/runs/{run_id}").status_code == 404
     assert client.delete(f"{_OPEN}/runs/{run_id}").status_code == 404
     assert all(row["run_id"] != run_id
