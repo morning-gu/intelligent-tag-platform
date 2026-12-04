@@ -1,12 +1,16 @@
 // 单片生产审计与逐次模型响应，展开报告面板时取数。
-import type { WebMeme } from '../api/candidateProvenance'
-import { WebMemeEvidence } from './CandidateSourceTags'
+import type { CandidateSource, WebMeme } from '../api/candidateProvenance'
+import CandidateSourceTags, { WebMemeEvidence } from './CandidateSourceTags'
+import { TARGET_TYPE_LABELS } from '../shared/labels'
+import { formatOpenScore, OPEN_SCORE_DIMENSIONS } from '../shared/openScoring'
 import { Alert, Descriptions, Space, Spin, Table, Tag, Typography } from 'antd'
 import type { TableProps } from 'antd'
 import { useEffect, useState } from 'react'
 import {
   getOpenMovieDiagnostics,
+  type OpenMovieAudit,
   type OpenMovieDiagnostics,
+  type OpenMovieReviewTrace,
 } from '../api/evalOpen'
 
 const NA = '暂无'
@@ -16,14 +20,24 @@ interface AuditRow {
   tag: string
   scope: string | null
   stage?: number
-  webMeme?: WebMeme
-  relevance: number | null
-  semantics: number | null
-  value: number | null
+  sources: CandidateSource[]
+  webMemes: WebMeme[]
+  description: string | null
+  generationReason: string | null
+  generatedDirectory: string | null
+  mountDirectory: string | null
+  mountLevel: string | null
+  mountTarget: string | null
+  mountReason: string | null
+  generatedScenes: string[]
+  judgeScenes: string[]
+  evidence: string[]
+  relevance?: number | null
+  semantics?: number | null
+  value?: number | null
   valueBreakdown: string
   directory: string
   checks: string
-  hasVerdict: boolean
   reason: string
   semanticsReason: string
   valueReasons: string
@@ -45,18 +59,13 @@ const VALUE_DIRECTIONS = [
   ['recommendation', '内容推荐'],
 ] as const
 
-function score(value: number | null | undefined): string {
-  if (value === null || value === undefined) return 'null'
-  return Number.isInteger(value) ? String(value) : value.toFixed(2)
-}
-
 function formatValueScores(
   scores: Record<string, number> | undefined,
   tagKind: string | undefined,
 ): string {
   if (!scores) return ''
   const parts = VALUE_DIRECTIONS
-    .map(([direction, label]) => `${label} ${score(scores[direction])}`).join(' · ')
+    .map(([direction, label]) => `${label} ${formatOpenScore(scores[direction])}`).join(' · ')
   const kind = tagKind ? KIND_LABELS[tagKind] ?? tagKind : ''
   return kind ? `${kind}：${parts}` : parts
 }
@@ -68,10 +77,12 @@ export function formatJudgeValueReasons(reasons?: Record<string, string>): strin
 }
 
 /** 新审计按候选编号对齐，旧审计仍可按标签名读取。 */
-function auditRows(audit: NonNullable<OpenMovieDiagnostics['audit']>): AuditRow[] {
+function auditRows(audit: OpenMovieAudit): AuditRow[] {
   const verdicts = new Map((audit.verdicts ?? []).map((row) => [row.candidate_id ?? row.tag, row]))
   const dropped = new Map((audit.dropped ?? []).map((row) => [row.candidate_id ?? row.tag, row.why]))
   const kept = new Map((audit.accepted ?? []).map((row) => [row.candidate_id ?? row.candidate ?? row.tag, row]))
+  const mergedInto = new Map((audit.accepted ?? []).flatMap((row) =>
+    (row.merged_candidate_ids ?? []).map((id) => [id, row.tag] as const)))
   const truncated = new Set((audit.library?.truncated ?? []).map((row) => row.candidate_id ?? row.tag))
   const merged: NonNullable<typeof audit.merged> =
     audit.merged ?? (audit.candidates ?? []).map((tag) => ({ tag, scope: null }))
@@ -88,26 +99,43 @@ function auditRows(audit: NonNullable<OpenMovieDiagnostics['audit']>): AuditRow[
     const verdict = verdicts.get(id)
     const final = kept.get(id)
     const why = dropped.get(id)
+    const parentTag = mergedInto.get(id)
     const unassigned = audit.error ? '生产中断' : '未进入产出'
     const outcome = final
       ? (final.tag === candidate.tag ? '保留' : `保留（库内标准名：${final.tag}）`)
-      : why ?? (truncated.has(id) ? '超出队列配额' : clusterOutcomes.get(id) ?? unassigned)
+      : (parentTag ? `合并至「${parentTag}」` : why)
+        ?? (truncated.has(id) ? '超出队列配额' : clusterOutcomes.get(id) ?? unassigned)
     const fits = verdict?.dir_fits ?? {}
     const targets = audit.directory_targets?.[id] ?? Object.keys(fits)
-    const checks = targets.map((id) => `${id} ${directoryFit(fits[id])}`).join(' · ')
+    const directoryName = (id?: string | null) => id ? audit.directory_paths?.[id] ?? id : null
+    const checks = targets.map((id) => `${directoryName(id)} ${directoryFit(fits[id])}`).join(' · ')
     const displayedFit = final?.dir_id ? fits[final.dir_id] ?? verdict?.in_dir : verdict?.in_dir
     const directory = final?.origin === 'catalog'
       ? '库内复用'
       : displayedFit == null && Object.keys(fits).length ? '见目录判决' : directoryFit(displayedFit)
+    const stageSource: CandidateSource | undefined = candidate.stage === 1 ? 'scene'
+      : candidate.stage === 2 ? 'film' : candidate.stage === 3 ? 'web' : undefined
+    const source = candidate.candidate_source ?? stageSource
     return {
       key: candidate.candidate_id ?? `${candidate.tag}-${index}`,
       tag: candidate.tag,
       scope: candidate.scope ?? null,
       stage: candidate.stage,
-      webMeme: candidate.web_meme,
-      relevance: verdict?.relevance ?? null,
-      semantics: verdict?.semantics ?? null,
-      value: verdict?.value ?? null,
+      sources: final?.candidate_sources?.length ? final.candidate_sources : source ? [source] : [],
+      webMemes: final?.web_memes?.length ? final.web_memes : candidate.web_meme ? [candidate.web_meme] : [],
+      description: final?.description || candidate.description || null,
+      generationReason: candidate.generation_reason || null,
+      generatedDirectory: directoryName(candidate.generated_dir_id),
+      mountDirectory: final?.dir_path || directoryName(final?.dir_id),
+      mountLevel: final?.target_type ? TARGET_TYPE_LABELS[final.target_type] ?? final.target_type : null,
+      mountTarget: final?.target_id ?? null,
+      mountReason: final?.dir_reason ?? null,
+      generatedScenes: candidate.scenes ?? [],
+      judgeScenes: verdict?.scenes ?? [],
+      evidence: final?.evidence ?? [],
+      relevance: verdict?.relevance,
+      semantics: verdict?.semantics,
+      value: verdict?.value,
       valueBreakdown: formatValueScores(verdict?.value_scores, verdict?.tag_kind),
       directory,
       checks,
@@ -152,16 +180,26 @@ function ResponseDetails({ title, responses }: { title: string; responses: Respo
 
 function buildColumns(showLegacyDirFit: boolean): TableProps<AuditRow>['columns'] {
   return [
-    { title: '候选标签', dataIndex: 'tag' },
+    {
+      title: '候选标签', dataIndex: 'tag',
+      render: (tag, row) => (
+        <Space direction="vertical" size={0}>
+          <Typography.Text strong>{tag}</Typography.Text>
+          {row.description && <Typography.Text type="secondary">{row.description}</Typography.Text>}
+        </Space>
+      ),
+    },
     {
       title: '生成来源',
-      render: (_, row) => row.stage
-        ? (row.stage === 1 ? '一阶段' : row.stage === 2 ? '二阶段' : '网络')
-        : (row.scope === 'scene' ? '场景级' : row.scope === 'film' ? '全片级' : NA),
+      render: (_, row) => row.sources.length > 0
+        ? <CandidateSourceTags sources={row.sources} />
+        : row.scope === 'scene' ? '场景级' : row.scope === 'film' ? '全片级' : NA,
     },
-    { title: '内容相关性', render: (_, row) => row.hasVerdict ? score(row.relevance) : '未判' },
-    { title: '语义准确性', render: (_, row) => row.hasVerdict ? score(row.semantics) : '未判' },
-    { title: '标签价值', render: (_, row) => row.hasVerdict ? score(row.value) : '未判' },
+    { title: '挂载目录', render: (_, row) => row.mountDirectory ?? '—' },
+    { title: '挂载层级', render: (_, row) => row.mountLevel ?? '—' },
+    ...OPEN_SCORE_DIMENSIONS.map(({ key, title }) => ({
+      key, title, render: (_: unknown, row: AuditRow) => formatOpenScore(row[key]),
+    })),
     ...(showLegacyDirFit
       ? [{ title: '目录契合', render: (_: unknown, row: AuditRow) => row.directory }]
       : []),
@@ -191,8 +229,14 @@ export default function OpenEvalMovieAudit({ runId, tt }: { runId: string; tt: s
   if (error) return <Alert type="warning" showIcon message={`无法读取生产审计：${error}`} />
   if (!data) return <Spin size="small" />
 
-  const audit = data.audit
-  const review = data.review
+  return <OpenGenerationAudit audit={data.audit} review={data.review} />
+}
+
+export function OpenGenerationAudit({ audit, review }: {
+  audit: OpenMovieAudit | null
+  review?: OpenMovieReviewTrace | null
+}) {
+  const [rawOpen, setRawOpen] = useState(false)
   const web = audit?.web_search
   const rows = audit ? auditRows(audit) : []
   const showLegacyDirFit = (audit?.verdicts ?? []).some(
@@ -216,6 +260,7 @@ export default function OpenEvalMovieAudit({ runId, tt }: { runId: string; tt: s
 
   return (
     <Space direction="vertical" style={{ display: 'flex' }}>
+      {audit?.skipped_reason && <Typography.Text type="secondary">{audit.skipped_reason}</Typography.Text>}
       {audit?.error && <Alert type="error" showIcon message={`生产中断：${audit.error}`} />}
       {audit ? (
         <>
@@ -223,6 +268,12 @@ export default function OpenEvalMovieAudit({ runId, tt }: { runId: string; tt: s
             {candidateLabel} {rows.length} 条 · judge 判决 {audit.verdicts?.length ?? 0} 条
             {' '}· 最终保留 {audit.accepted?.length ?? 0} 条
           </Typography.Text>
+          {web?.status === 'disabled' && (
+            <Typography.Text type="secondary">本次已关闭网络热梗搜索</Typography.Text>
+          )}
+          {web?.status === 'unconfigured' && (
+            <Alert type="warning" showIcon message="网络热梗搜索服务未配置" />
+          )}
           {web?.status === 'completed' && (
             <Typography.Text type="secondary">
               网络候选 {web.submitted ?? 0} 条 · 完成归类 {web.bound ?? 0} 条
@@ -238,17 +289,31 @@ export default function OpenEvalMovieAudit({ runId, tt }: { runId: string; tt: s
             <Table<AuditRow>
               size="small" rowKey="key" columns={columns} dataSource={rows}
               pagination={rows.length > 50 ? { pageSize: 50, showSizeChanger: false } : false}
-              scroll={{ x: 720 }}
+              scroll={{ x: 1080 }}
               expandable={{
                 expandedRowRender: (row) => (
                   <Descriptions size="small" column={1} bordered
                     items={[
+                      ...(row.generationReason ? [{ key: 'generation-reason', label: '生成理由',
+                        children: row.generationReason }] : []),
+                      ...(row.generatedDirectory ? [{ key: 'generated-dir', label: '生成目录',
+                        children: row.generatedDirectory }] : []),
+                      ...(row.mountTarget ? [{ key: 'mount-target', label: '挂载对象',
+                        children: row.mountTarget }] : []),
+                      ...(row.mountReason ? [{ key: 'mount-reason', label: '挂载理由',
+                        children: row.mountReason }] : []),
+                      ...(row.generatedScenes.length ? [{ key: 'generated-scenes', label: '生成来源场景',
+                        children: row.generatedScenes.join('、') }] : []),
+                      ...(row.judgeScenes.length ? [{ key: 'judge-scenes', label: 'Judge 引用场景',
+                        children: row.judgeScenes.join('、') }] : []),
+                      ...(row.evidence.length ? [{ key: 'evidence', label: '挂载依据',
+                        children: row.evidence.join('、') }] : []),
                       { key: 'reason', label: row.scoreReason ? '相关性理由' : 'judge 理由',
                         children: row.reason || NA },
                       ...(row.semanticsReason ? [{ key: 'semantics-reason', label: '语义理由',
                         children: row.semanticsReason }] : []),
-                      ...(row.webMeme ? [{ key: 'web', label: '网页证据',
-                        children: <WebMemeEvidence memes={[row.webMeme]} /> }] : []),
+                      ...(row.webMemes.length ? [{ key: 'web', label: '网页证据',
+                        children: <WebMemeEvidence memes={row.webMemes} /> }] : []),
                       ...(row.quote ? [{ key: 'quote', label: '原文摘录', children: row.quote }] : []),
                       ...(row.valueBreakdown ? [{ key: 'value', label: '价值明细', children: row.valueBreakdown }] : []),
                       ...(row.valueReasons ? [{ key: 'value-reasons', label: '价值理由',
@@ -273,6 +338,16 @@ export default function OpenEvalMovieAudit({ runId, tt }: { runId: string; tt: s
       )}
       <ResponseDetails title="judge 原始响应" responses={judgeResponses} />
       <ResponseDetails title="独立评审原始响应" responses={reviewResponses} />
+      {audit && (
+        <details onToggle={(event) => setRawOpen(event.currentTarget.open)}>
+          <summary>完整生产审计</summary>
+          {rawOpen && (
+            <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 400, overflow: 'auto' }}>
+              {JSON.stringify(audit, null, 2)}
+            </pre>
+          )}
+        </details>
+      )}
     </Space>
   )
 }

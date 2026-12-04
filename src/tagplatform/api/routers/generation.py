@@ -98,10 +98,12 @@ def list_generation_tasks(
 
 @router.get("/generation/tasks/{task_id}", response_model=GenerationTaskDetail)
 def get_generation_task(
-    task_id: str, session: Session = Depends(get_session)
+    task_id: str,
+    session: Session = Depends(get_session),
+    settings: Settings = Depends(get_settings_dep),
 ) -> GenerationTaskDetail:
     """任务详情 + 结果摘要列表（tag_name 按 candidate_name/目录名解析）。"""
-    return tasks_orch.get_task_detail(session, task_id)
+    return tasks_orch.get_task_detail(session, task_id, settings)
 
 
 @router.post("/generation/tasks/{task_id}/retry",

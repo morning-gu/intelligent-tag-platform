@@ -193,6 +193,7 @@ class TagGenerationTask(Base):
     status: Mapped[str] = mapped_column(Text, nullable=False)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     batch_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     # 历史字段：生产附带质量评估已移除，不再写入（旧行保留）

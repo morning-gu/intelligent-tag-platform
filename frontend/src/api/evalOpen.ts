@@ -8,7 +8,7 @@
 // 路径语义清晰、两页互不 import。产物文件下载走 <a href> 原生下载，
 // openFileUrl 只拼路径不请求——同源导航自带会话 cookie，且文件是二进制/
 // 文本流而非 JSON，apiFetch 的 response.json() 不适用。
-import type { CandidateProvenance, WebMeme } from './candidateProvenance'
+import type { CandidateProvenance, CandidateSource, WebMeme } from './candidateProvenance'
 import { apiFetch } from './client'
 import type {
   DatasetInfo,
@@ -288,6 +288,7 @@ export interface JudgeVerdictRow {
 
 /** 生产审计（audit/<tt>.json 的诊断子集）：候选、判决、淘汰原因、最终保留。 */
 export interface OpenMovieAudit {
+  skipped_reason?: string
   web_search?: { status: string; provider?: string; submitted?: number; bound?: number }
   version?: string
   error?: string
@@ -298,6 +299,11 @@ export interface OpenMovieAudit {
     aliases?: string[]
     dimension?: string | null
     scope?: string | null
+    description?: string | null
+    generation_reason?: string | null
+    generated_dir_id?: string | null
+    candidate_source?: CandidateSource
+    scenes?: string[]
     web_meme?: WebMeme
   }[]
   clustering?: {
@@ -307,11 +313,23 @@ export interface OpenMovieAudit {
   }
   candidates?: string[]
   directory_targets?: Record<string, string[]>
+  directory_paths?: Record<string, string>
   verdicts?: JudgeVerdictRow[]
   dropped?: { tag: string; candidate_id?: string; why: string }[]
-  accepted?: {
-    tag: string; candidate_id?: string; candidate?: string; dir_id?: string | null; origin?: string
-  }[]
+  accepted?: (CandidateProvenance & {
+    tag: string
+    candidate_id?: string
+    candidate?: string
+    dir_id?: string | null
+    dir_path?: string | null
+    dir_reason?: string | null
+    description?: string | null
+    origin?: string
+    target_type?: string
+    target_id?: string
+    evidence?: string[]
+    merged_candidate_ids?: string[]
+  })[]
   library?: { truncated?: { tag: string; candidate_id?: string; band?: string | null }[] }
   judge_trace?: {
     raw?: { attempt: number; content: string }[]

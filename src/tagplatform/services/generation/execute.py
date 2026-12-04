@@ -52,6 +52,7 @@ from tagplatform.services.generation.closed.confidence import apply_confidence
 from tagplatform.services.generation.filtering import FilterContext, run_filter_chain
 from tagplatform.services.generation.open.mtg.prompt_samples import PromptSampleBatch
 from tagplatform.services.generation.persist import persist_tags
+from tagplatform.settings import Settings
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +91,7 @@ def _synthetic_content(asset: MediaAsset) -> ContentJSON:
 def run_generation_task(
     task_id: str, session: Session, llm, embedder, *,
     prompt_samples: PromptSampleBatch | None = None,
+    settings: Settings | None = None,
 ) -> TagGenerationTask:
     """执行单个生成任务：状态机 + 装配 + 生成 + 入库（内含完整事务）。
 
@@ -119,6 +121,7 @@ def run_generation_task(
         raise ValueError("任务状态非 queued")
     # 1. running 置位先落库：长任务期间其余会话可见，防重复提交
     task.status = "running"
+    task.started_at = datetime.now(timezone.utc)
     session.commit()
 
     # 2. 资产/内容缺失属数据错误：显式失败，不留 running 僵尸。
@@ -156,7 +159,10 @@ def run_generation_task(
                           asset_id=asset_id, run_id=run_id)
         spec.prompt_samples = prompt_samples
         # 6. 生成（producer 随 context 携带——注册表分发只在 load 级发生）
-        tags = context.producer.produce(spec, session, llm, embedder)
+        if task.mode == "open":
+            tags = context.producer.produce(spec, session, llm, embedder, settings=settings)
+        else:
+            tags = context.producer.produce(spec, session, llm, embedder)
         # 6.5 过滤责任链（合 main 的 filtering 能力）：质量评估 → 信息围栏，
         #     通过者才进审核队列。被丢弃的标签不落 pre 表、不以 rejected
         #     落库（rejected = 人工终审语义，重跑跳过）。两环节当前均占位

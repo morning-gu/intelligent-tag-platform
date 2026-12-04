@@ -74,6 +74,7 @@ class GenerationResultOut(CandidateProvenance):
     tag_id: str | None = None
     # 行内候选名（开放生成新词非空；closed 行是 None）
     candidate_name: str | None = None
+    description: str | None = None
     origin: str
     relevance_score: float | None = None
     confidence: float | None = None
@@ -157,6 +158,7 @@ def _tag_info(rows: list[PreAssetTag],
         info[tag_id] = {
             "tag_name": definition.tag_name,
             "tag_type": definition.tag_type,
+            "description": definition.description,
             "dir_id": definition.dir_id,
             "dir_name": directory.dir_name if directory else None,
         }
@@ -208,6 +210,7 @@ def _result_out(row: PreAssetTag, info: dict[str, dict],
         tag_name=tag_name,
         tag_id=row.tag_id,
         candidate_name=row.candidate_name,
+        description=row.candidate_description or definition.get("description"),
         origin=row.origin,
         relevance_score=row.relevance_score,
         confidence=row.confidence,

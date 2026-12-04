@@ -108,6 +108,8 @@ def test_fresh_db_full_chain(rehearsal):
 
     user_cols = {c[0] for c in _table_columns(db_path, "user_account")}
     assert user_cols == {c.name for c in UserAccount.__table__.columns}
+    task_cols = {c[0] for c in _table_columns(db_path, "tag_generation_task")}
+    assert task_cols == {c.name for c in TagGenerationTask.__table__.columns}
     assert "UNIQUE" in (_create_table_sql(db_path, "user_account") or "")
     assert _fk_check(db_path) == []
 
@@ -364,8 +366,8 @@ def test_0021_upgrade_widens_mode_and_origin(rehearsal):
     with sqlite3.connect(str(db_path)) as conn:
         # 存量数据原样保留（只加宽不改值）
         assert conn.execute(
-            "SELECT mode FROM tag_generation_task WHERE task_id='task_old'"
-        ).fetchone()[0] == "closed"
+            "SELECT mode, started_at FROM tag_generation_task WHERE task_id='task_old'"
+        ).fetchone() == ("closed", None)
         assert conn.execute(
             "SELECT origin FROM pre_asset_tag WHERE candidate_name='旧候选'"
         ).fetchone()[0] == "open"

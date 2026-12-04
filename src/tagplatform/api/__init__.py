@@ -162,7 +162,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.executor = TaskExecutor(
             app.state.session_factory, app.state.llm, app.state.embedder,
             workers=settings.generation_workers,
-            prompt_sample_dir=settings.mtg_prompt_sample_dir)
+            prompt_sample_dir=settings.mtg_prompt_sample_dir, settings=settings)
         app.state.tag_import_executor = TagImportExecutor(app.state.session_factory, app.state.embedder)
         try:
             with app.state.session_factory() as session:

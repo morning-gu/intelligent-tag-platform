@@ -6,6 +6,7 @@
 // 100/0，前端一次拉默认页即可）；重试仅 failed 可用（422/404 经 client
 // 的 ApiError.message 透出后端 detail）。
 import type { CandidateProvenance } from './candidateProvenance'
+import type { OpenMovieAudit } from './evalOpen'
 import { apiFetch, buildSearchParams } from './client'
 import type { OpenGenerationBatch } from './openGenerationBatch'
 import type { ReviewEvidence, ReviewStatus, TagOrigin } from './review'
@@ -33,6 +34,7 @@ export interface GenerationTaskResult extends CandidateProvenance {
   tag_name: string
   tag_id: string | null
   candidate_name: string | null
+  description?: string | null
   origin: TagOrigin
   relevance_score: number | null
   confidence: number | null
@@ -48,6 +50,10 @@ export interface GenerationTaskResult extends CandidateProvenance {
 
 /** 任务详情：列表字段之上附该任务全部结果摘要行（按入库行序）。 */
 export interface GenerationTaskDetail extends GenerationTaskSummary {
+  asset_title?: string | null
+  started_at?: string | null
+  elapsed_ms?: number | null
+  audit?: OpenMovieAudit | null
   results: GenerationTaskResult[]
 }
 

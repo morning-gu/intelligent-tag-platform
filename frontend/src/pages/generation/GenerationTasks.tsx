@@ -19,6 +19,7 @@ import {
   Alert,
   Button,
   Card,
+  Collapse,
   Descriptions,
   Form,
   InputNumber,
@@ -45,12 +46,13 @@ import {
   type GenerationTaskDetail,
   type GenerationTaskSummary,
 } from '../../api/tasks'
-import { formatTime } from '../../api/time'
+import { formatDuration, formatTime } from '../../api/time'
 import OpenGenerationBatchFields, {
   openGenerationBatchOverride,
   useOpenGenerationBatchDefaults,
   type OpenGenerationBatchDraft,
 } from '../../components/OpenGenerationBatchFields'
+import { OpenGenerationAudit } from '../../components/OpenEvalMovieAudit'
 import TaskTagResults from '../../components/TaskTagResults'
 import {
   ORIGIN_COLORS,
@@ -125,12 +127,14 @@ function TaskDetailPanel({ taskId }: { taskId: string }) {
 
   useEffect(() => {
     let cancelled = false
+    let refresh: ReturnType<typeof setTimeout> | undefined
     async function load() {
       try {
         const next = await fetchGenerationTask(taskId)
         if (cancelled) return
         setDetail(next)
         setLoadError(null)
+        if (next.status === 'queued' || next.status === 'running') refresh = setTimeout(load, 2000)
       } catch (err) {
         if (cancelled) return
         setLoadError(err instanceof Error ? err.message : '任务详情加载失败')
@@ -139,6 +143,7 @@ function TaskDetailPanel({ taskId }: { taskId: string }) {
     void load()
     return () => {
       cancelled = true
+      clearTimeout(refresh)
     }
   }, [taskId])
 
@@ -149,6 +154,8 @@ function TaskDetailPanel({ taskId }: { taskId: string }) {
     return <Typography.Text type="secondary">详情加载中…</Typography.Text>
   }
 
+  const results = <TaskTagResults assetId={detail.asset_id} results={detail.results} />
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
       <Descriptions
@@ -158,9 +165,34 @@ function TaskDetailPanel({ taskId }: { taskId: string }) {
           { key: 'model', label: '生成模型', children: detail.model_version ?? '暂无' },
           { key: 'prompt', label: '生成提示词', children: detail.prompt_version ?? '暂无' },
           { key: 'count', label: '当前结果', children: `${detail.results.length} 条` },
+          { key: 'start', label: '开始时间', children: formatTime(detail.started_at) },
+          { key: 'finish', label: '结束时间', children: formatTime(detail.finished_at) },
+          { key: 'duration', label: '耗时', children: formatDuration(detail.elapsed_ms) },
         ]}
       />
-      <TaskTagResults assetId={detail.asset_id} results={detail.results} />
+      {detail.error && <Alert type="error" showIcon message={detail.error} />}
+      {detail.mode === 'open' ? (
+        <section aria-label="逐片明细">
+          <Typography.Title level={5}>逐片明细</Typography.Title>
+          <Collapse size="small" defaultActiveKey={['movie']} items={[{
+            key: 'movie',
+            label: (
+              <Space wrap>
+                <Typography.Text strong>{detail.asset_title || detail.asset_id}</Typography.Text>
+                <Typography.Text type="secondary">耗时 {formatDuration(detail.elapsed_ms)}</Typography.Text>
+              </Space>
+            ),
+            children: detail.audit ? (
+              <Space direction="vertical" style={{ display: 'flex' }}>
+                <OpenGenerationAudit audit={detail.audit} />
+                <Collapse size="small" items={[{
+                  key: 'persisted', label: `入库结果（${detail.results.length} 条）`, children: results,
+                }]} />
+              </Space>
+            ) : results,
+          }]} />
+        </section>
+      ) : results}
     </div>
   )
 }

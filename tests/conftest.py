@@ -116,6 +116,7 @@ def client(tmp_path, request):
                         embedding_model="BAAI/bge-m3",
                         open_eval_review_model="",
                         mtg_prompt_sample_dir=str(tmp_path / "prompt-samples"),
+                        mtg_report_dir=str(tmp_path / "mtg-audit"),
                         # 数据集根指向空目录：上传不会误命中真实 MovieNet，
                         # 也避免测试去扫 /cache/MovieNet
                         dataset_root=str(tmp_path / "movienet"),

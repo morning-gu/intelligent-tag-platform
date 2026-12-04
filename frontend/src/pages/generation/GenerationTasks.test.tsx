@@ -491,6 +491,33 @@ describe('GenerationTasks 生产任务页', () => {
     expect(within(closedRow).getByText('内容特征标签/主类型')).toBeInTheDocument()
   })
 
+  it('开放任务详情共享生产审计，并在影片折叠标题显示耗时', async () => {
+    mockApis({
+      detail: {
+        ...DETAIL,
+        mode: 'open',
+        asset_title: '试验影片',
+        started_at: '2026-10-30T08:30:01',
+        elapsed_ms: 4000,
+        audit: {
+          merged: [{ tag: '竞逐意象', description: '反复出现的争夺意象', stage: 2 }],
+          verdicts: [{ tag: '竞逐意象', relevance: 4, semantics: 4, value: null }],
+          accepted: [{ tag: '竞逐意象', dir_path: '内容 / 主题', target_type: 'content' }],
+        },
+      },
+    })
+    renderGenerationTasks()
+    await screen.findByText('task-1')
+    fireEvent.click(document.querySelector('.ant-table-row-expand-icon') as Element)
+    const movie = await screen.findByRole('button', { name: /试验影片.*耗时 4 秒/ })
+    expect(movie).toBeVisible()
+    expect(screen.getByText('竞逐意象')).toBeVisible()
+    expect(screen.getByText('反复出现的争夺意象')).toBeVisible()
+    expect(screen.getByText('内容 / 主题')).toBeVisible()
+    expect(screen.getByText('无法判断')).toBeVisible()
+    expect(screen.getByText('2026-10-30 08:30:01')).toBeVisible()
+  })
+
   it('详情里点标签名：跳资产详情并带首个证据场景位置', async () => {
     mockApis()
     render(

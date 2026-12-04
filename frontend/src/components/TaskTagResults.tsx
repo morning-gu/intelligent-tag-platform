@@ -126,6 +126,9 @@ export default function TaskTagResults({ results, assetId }: {
         {selected && (
           <>
             <Descriptions size="small" column={1} items={[
+              ...(selected.result.description ? [{
+                key: 'description', label: '释义', children: selected.result.description,
+              }] : []),
               { key: 'directory', label: '目录', children: selected.result.dir_path ??
                 selected.result.dir_name ?? '未归属' },
               { key: 'origin', label: '来源', children: selected.result.candidate_sources?.length

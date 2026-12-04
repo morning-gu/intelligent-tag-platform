@@ -16,9 +16,11 @@
 """
 
 import json
+import os
 import uuid
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
+from pathlib import Path
 
 from fastapi import HTTPException
 from pydantic import BaseModel
@@ -72,6 +74,10 @@ class GenerationTaskOut(BaseModel):
 class GenerationTaskDetail(GenerationTaskOut):
     """任务详情：在列表字段之上附该任务全部结果摘要行。"""
 
+    asset_title: str | None = None
+    started_at: UtcDatetime | None = None
+    elapsed_ms: int | None = None
+    audit: dict | None = None
     results: list[GenerationResultOut]
 
 
@@ -254,7 +260,27 @@ def list_generation_tasks(
     ]
 
 
-def get_task_detail(session: Session, task_id: str) -> GenerationTaskDetail:
+def _read_open_task_audit(task: TagGenerationTask, settings: Settings) -> dict | None:
+    if task.mode != "open" or task.status not in ("succeeded", "failed"):
+        return None
+    try:
+        root = Path(settings.mtg_report_dir).resolve()
+        path = (root / f"{task.task_id}.json").resolve()
+        if path.parent != root:
+            return None
+        with path.open(encoding="utf-8") as source:
+            # 同一任务重试若在审计落盘前失败，忽略前一次执行的文件。
+            if task.started_at is not None:
+                started = task.started_at.replace(tzinfo=timezone.utc).timestamp()
+                if os.fstat(source.fileno()).st_mtime < started:
+                    return None
+            audit = json.load(source)
+    except (OSError, ValueError):
+        return None
+    return audit if isinstance(audit, dict) and audit.get("task_id") == task.task_id else None
+
+
+def get_task_detail(session: Session, task_id: str, settings: Settings) -> GenerationTaskDetail:
     """任务详情 + 结果摘要列表（tag_name 按 candidate_name/目录名解析）；
     未知任务 → 404。"""
     task = session.get(TagGenerationTask, task_id)
@@ -270,6 +296,15 @@ def get_task_detail(session: Session, task_id: str) -> GenerationTaskDetail:
     # _result_out 的目录解析共用同一份库视图
     library = try_load_library(session)
     info = _tag_info(rows, library)
+    asset = session.get(MediaAsset, task.asset_id)
+    audit = _read_open_task_audit(task, settings)
+    elapsed_ms = None
+    if task.started_at is not None and task.finished_at is not None:
+        elapsed_ms = max(0, round((task.finished_at - task.started_at).total_seconds() * 1000))
+    elif audit is not None:
+        elapsed_s = audit.get("elapsed_s")
+        if isinstance(elapsed_s, (int, float)) and 0 <= elapsed_s < float("inf"):
+            elapsed_ms = round(elapsed_s * 1000)
     return GenerationTaskDetail(
         task_id=task.task_id,
         asset_id=task.asset_id,
@@ -280,6 +315,10 @@ def get_task_detail(session: Session, task_id: str) -> GenerationTaskDetail:
         error=task.error,
         created_at=task.created_at,
         finished_at=task.finished_at,
+        started_at=task.started_at,
+        asset_title=asset.title if asset else None,
+        elapsed_ms=elapsed_ms,
+        audit=audit,
         results=[_result_out(row, info, library) for row in rows],
     )
 
@@ -299,6 +338,7 @@ def retry_generation_task(
         raise HTTPException(status_code=422, detail="仅失败任务可重试")
     task.status = "queued"
     task.error = None
+    task.started_at = None
     task.finished_at = None
     session.commit()
     executor.submit_batch([task_id], mode=task.mode)

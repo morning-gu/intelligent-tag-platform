@@ -34,6 +34,7 @@ from tagplatform.capabilities.storage.models import (
 )
 from tagplatform.services.generation.execute import run_generation_task
 from tagplatform.services.generation.open.mtg.prompt_samples import PromptSampleBatch
+from tagplatform.settings import Settings
 
 logger = logging.getLogger(__name__)
 
@@ -46,11 +47,12 @@ class TaskExecutor:
     """
 
     def __init__(self, session_factory, llm, embedder, workers: int = 2, *,
-                 prompt_sample_dir: str = ""):
+                 prompt_sample_dir: str = "", settings: Settings | None = None):
         self._session_factory = session_factory
         self._llm = llm
         self._embedder = embedder
         self._prompt_sample_dir = prompt_sample_dir
+        self._settings = settings
         self._pool = (None if workers <= 0 else
                       ThreadPoolExecutor(max_workers=workers,
                                          thread_name_prefix="generation"))
@@ -87,7 +89,7 @@ class TaskExecutor:
         try:
             with self._session_factory() as session:
                 run_generation_task(task_id, session, self._llm, self._embedder,
-                                    prompt_samples=prompt_samples)
+                                    prompt_samples=prompt_samples, settings=self._settings)
         except Exception:
             logger.exception("生成任务线程执行异常 task_id=%s", task_id)
 

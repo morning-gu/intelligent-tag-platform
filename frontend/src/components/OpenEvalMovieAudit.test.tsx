@@ -58,7 +58,7 @@ describe('OpenEvalMovieAudit 生产审计面板', () => {
     expect(screen.getByText('judge 评分未过线（value=null < 2）')).toBeInTheDocument()
     expect(screen.getByText('标签含义不属于目标目录')).toBeInTheDocument()
     expect(screen.getByText('合并候选 3 条 · judge 判决 3 条 · 最终保留 0 条')).toBeInTheDocument()
-    expect(screen.getAllByText('null').length).toBeGreaterThan(0)
+    expect(screen.getByText('无法判断')).toBeInTheDocument()
     expect(screen.getByText('不属于')).toBeInTheDocument()
     expect(mockedFetch).toHaveBeenCalledWith(RUN_ID, 'tt0067116')
   })
@@ -180,7 +180,9 @@ describe('OpenEvalMovieAudit 生产审计面板', () => {
     mockedFetch.mockResolvedValue(diagnostics({
       audit: {
         version: 'mtg-v15-single-tag-scoring',
-        merged: [{ tag: '雨夜追击', stage: 1, candidate_id: 'scene-1' }],
+        merged: [{ tag: '雨夜追击', stage: 1, candidate_id: 'scene-1',
+          description: '雨中展开的追逐', generation_reason: '路滑仍紧追目标',
+          scenes: ['scene-1'], generated_dir_id: 'dir_action' }],
         verdicts: [{
           tag: '雨夜追击', candidate_id: 'scene-1',
           relevance: 4, semantics: 4, value: 2.8, tag_kind: 'scene',
@@ -193,15 +195,20 @@ describe('OpenEvalMovieAudit 生产审计面板', () => {
           },
           score_reason: '四项评分条件均达标',
         }],
-        accepted: [{ tag: '雨夜追击', candidate_id: 'scene-1' }],
+        accepted: [{ tag: '雨夜追击', candidate_id: 'scene-1',
+          dir_path: '内容/动作', target_type: 'scene', target_id: 'scene-1', evidence: ['scene-1'] }],
       },
     }))
     render(<OpenEvalMovieAudit runId={RUN_ID} tt="tt0067116" />)
     expect(await screen.findByText('2.80')).toBeInTheDocument()
+    expect(screen.getByText('雨中展开的追逐')).toBeInTheDocument()
+    expect(screen.getByText('内容/动作')).toBeInTheDocument()
+    expect(screen.getByText('单场景')).toBeInTheDocument()
     expect(screen.queryByRole('columnheader', { name: '目录契合' })).not.toBeInTheDocument()
     fireEvent.click(document.querySelectorAll('.ant-table-row-expand-icon')[0])
     expect(await screen.findByText('场景级：内容呈现 4 · 内容搜索 2 · 内容推荐 0')).toBeInTheDocument()
     expect(screen.getByText('名称和释义均限定雨夜追逐')).toBeInTheDocument()
+    expect(screen.getByText('路滑仍紧追目标')).toBeInTheDocument()
     expect(screen.getByText(/雨夜追逐是明确的桥段.*只能粗略归入动作场景.*词名未提供观影语境/)).toBeInTheDocument()
     expect(screen.getByText('四项评分条件均达标')).toBeInTheDocument()
     expect(screen.queryByText('原文摘录')).not.toBeInTheDocument()

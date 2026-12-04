@@ -233,7 +233,8 @@ def _candidate_metadata(candidate: MergedCandidate) -> dict:
 def _merged_audit_rows(merged) -> list[dict]:
     return [{"tag": item.tag, "aliases": list(item.aliases), "runs": item.runs,
              "dimension": item.dimension, "scope": item.scope,
-             **({"scenes": list(item.scenes)} if item.candidate_id else {}),
+             "description": item.desc, "generation_reason": item.reason,
+             "scenes": list(item.scenes),
              **_candidate_metadata(item),
              **({"web_meme": item.web_meme.model_dump()} if item.web_meme is not None else {})}
             for item in merged]
@@ -289,6 +290,7 @@ def _judge_merged_candidates(settings: Settings, spec: GenerationSpec, llm,
                 "judge_trace": trace or {},
                 "merged": _merged_audit_rows(merged),
                 "directory_targets": directory_targets,
+                "directory_paths": {row["dir_id"]: row["path"] for row in directory_entries},
                 "elapsed_s": round(time.monotonic() - started, 1),
             })
             raise
@@ -686,9 +688,12 @@ def _build_report(settings: Settings, spec: GenerationSpec, llm, contents,
         **({"clustering": clustering} if clustering is not None else {}),
         "verdicts": verdict_rows,
         "directory_targets": directory_targets or {},
+        "directory_paths": {row["dir_id"]: row["path"] for row in dir_hint},
         "accepted": [{"tag": row["name"], "candidate": row["tag"],
                       "origin": row["origin"],
                       "dir_id": row.get("dir_id"),
+                      "dir_path": row.get("dir_path"),
+                      "description": row.get("description"),
                       "dir_source": row.get("dir_source"),
                       "dir_model_raw": row.get("dir_model_raw"),
                       "dir_reason": row.get("dir_reason"),
@@ -768,10 +773,22 @@ def run_open_generation(spec: GenerationSpec, session: Session, llm, embedder,
 
     tag_library = spec.library
     expandable_dirs = tag_library.open_generation_dirs(spec.policy.dir_ids) if tag_library else []
-    if not spec.policy.allow_new_tags or not expandable_dirs:
-        return []
     limits = _plan_generation_limits(spec, contents)
-    if limits is None:
+    skipped_reason = None
+    if not spec.policy.allow_new_tags:
+        skipped_reason = "策略禁止产出新词"
+    elif not expandable_dirs:
+        skipped_reason = "所选范围内没有开放生成目录"
+    elif limits is None:
+        skipped_reason = "没有可供生成的场景或产出配额为零"
+    if skipped_reason is not None:
+        _write_report(settings, spec.task_id, {
+            "task_id": spec.task_id,
+            "asset_id": spec.asset_id,
+            "version": MTG_VERSION,
+            "skipped_reason": skipped_reason,
+            "elapsed_s": round(time.monotonic() - started, 1),
+        })
         return []
 
     # ---- 0. 标签库：给模型看的"已有标签"清单（只读，绝不写库）----
@@ -851,6 +868,11 @@ def run_open_generation(spec: GenerationSpec, session: Session, llm, embedder,
     # 也不把某一部片的剧情当标签释义落库。
     descriptions_summary = _generalize_descriptions(spec, llm, contents, tags,
                                                     tag_library)
+
+    for tag, row in zip(tags, tag_rows, strict=True):
+        definition = tag_library.tag(tag.tag_id) if tag.tag_id else None
+        row["description"] = definition.description if definition else tag.candidate_description
+        row["dir_path"] = "/".join(tag_library.path_of(tag.dir_id)) if tag.dir_id else None
 
     # ---- 6. 审计落盘 ----
     elapsed = time.monotonic() - started

@@ -48,6 +48,7 @@ RESULT_KEYS = {"id", "tag_name", "tag_id", "candidate_name", "origin",
                "relevance_score", "confidence", "review_status", "target_type",
                "dir_id", "dir_name", "dir_path", "evidence"}
 ASSET_TAG_KEYS = RESULT_KEYS | {"created_at"}
+RESULT_KEYS = RESULT_KEYS | {"description"}
 # 任务列表项键集（brief 钉死九字段）
 TASK_KEYS = {"task_id", "asset_id", "mode", "status", "model_version",
              "prompt_version", "error", "created_at", "finished_at"}
@@ -226,6 +227,13 @@ def test_generation_e2e_open_generated_rows(client):
     assert detail["status"] == "succeeded"
     results = detail["results"]
     assert len(results) == 1
+    audit = detail["audit"]
+    assert audit["merged"] and all(
+        {"description", "generation_reason", "scenes", "generated_dir_id"} <= set(row)
+        for row in audit["merged"]
+    )
+    assert audit["accepted"][0]["dir_path"]
+    assert audit["accepted"][0]["description"] == results[0]["description"]
     names = {r["tag_name"] for r in results}
     assert names <= {"多线叙事", "情感张力", "视听风格"}
     for row in results:
@@ -343,14 +351,12 @@ def test_generation_e2e_websearch_without_target_dirs_yields_nothing(client):
 
 def test_open_batch_settings_are_persisted_and_used_by_generation(client, tmp_path, monkeypatch):
     from tagplatform.capabilities.storage.models import TagGenerationTask
-    from tagplatform.services.generation.open.mtg import pipeline
     from tests.library_fixture import add_dirs, add_tags
 
     app_settings = client.app.state.settings
     monkeypatch.setattr(app_settings, "mtg_scene_batch_size", 4)
     monkeypatch.setattr(app_settings, "mtg_directory_batch_size", 3)
-    monkeypatch.setattr(pipeline, "get_settings", lambda: pipeline.Settings(
-        use_mock_llm=True, mtg_report_dir=str(tmp_path)))
+    monkeypatch.setattr(app_settings, "mtg_report_dir", str(tmp_path))
 
     response = client.get("/api/v1/generation/open-batch-defaults")
     assert response.status_code == 200
@@ -395,6 +401,12 @@ def test_open_batch_settings_are_persisted_and_used_by_generation(client, tmp_pa
         assert audit["params"]["generation_batch"] == batch
         assert audit["params"]["web_memes_enabled"] is web_enabled
         assert audit["web_search"]["status"] == ("skipped" if web_enabled else "disabled")
+        detail = client.get(f"/api/v1/generation/tasks/{task['task_id']}").json()
+        assert detail["audit"] == audit
+        assert detail["asset_title"] == movie["asset"]["title"]
+        assert detail["finished_at"] >= detail["started_at"]
+        assert detail["elapsed_ms"] >= 0
+        assert audit["directory_paths"]["dir_theme"] == "叙事主题"
         assert tuple(run["calls"] for run in audit["runs"]) == calls
 
     assert client.post("/api/v1/generation/tasks", json={
@@ -436,8 +448,7 @@ def test_open_prompt_samples_capture_first_call_per_stage_and_batch(client, tmp_
     frame.write_bytes(b64decode(image))
     monkeypatch.setattr(pipeline.keyframes_mod, "plan_scene_frames",
                         lambda *args, **kwargs: {"scene_001": (frame,)})
-    monkeypatch.setattr(pipeline, "get_settings", lambda: pipeline.Settings(
-        use_mock_llm=True, mtg_report_dir=str(tmp_path / "audit")))
+    monkeypatch.setattr(client.app.state.settings, "mtg_report_dir", str(tmp_path / "audit"))
 
     calls = []
     original = MockLLMClient.complete
