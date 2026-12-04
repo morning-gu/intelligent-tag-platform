@@ -157,7 +157,8 @@ class TagDefine(Base):
 
 
 class TagGenerationTask(Base):
-    """标签生成任务：closed（目录内封闭生成）| open（开放候选生成）。
+    """标签生成任务：closed（目录内封闭生成）| open（开放候选生成）|
+        websearch（联网搜索：只凭影片名检索获奖/荣誉与素材来源）。
 
     v2 起任务直接绑资产（`asset_id`），不设 context 中转（v1 的
     `media_context` 已并入 `media_asset.content_json`）：任务与资产一对多
@@ -166,7 +167,10 @@ class TagGenerationTask(Base):
 
     __tablename__ = "tag_generation_task"
     __table_args__ = (
-        CheckConstraint("mode IN ('closed', 'open')", name="ck_tag_gen_task_mode"),
+            CheckConstraint(
+                "mode IN ('closed', 'open', 'websearch')",
+                name="ck_tag_gen_task_mode",
+            ),
         CheckConstraint(
             "status IN ('queued', 'running', 'succeeded', 'failed')",
             name="ck_tag_gen_task_status",
@@ -180,7 +184,7 @@ class TagGenerationTask(Base):
     asset_id: Mapped[str] = mapped_column(
         Text, ForeignKey("media_asset.asset_id"), nullable=False
     )
-    # 取值 closed|open
+    # 取值 closed|open|websearch
     mode: Mapped[str] = mapped_column(Text, nullable=False)
     model_version: Mapped[str | None] = mapped_column(Text, nullable=True)
     prompt_version: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -224,7 +228,7 @@ class TagQualityEvaluation(Base):
 class PreAssetTag(Base):
     """待审核标签：生成结果 + 审核队列（asset×tag 去重，每资产每标签一行）。
 
-    - `origin` 记录产出来源（closed/open），不可变；
+    - `origin` 记录产出来源（closed/open/websearch），不可变；
     - `tag_id` 有值 = 命中库内标签（closed 全量；open 的重复项合入时赋值）；
     - `tag_id` 为空 + `candidate_name` 有值 = 库外新词，审核通过后由合入流程
       补 `tag_id` / `candidate_dir_id`；
@@ -242,7 +246,10 @@ class PreAssetTag(Base):
             "target_type IN ('content', 'scene', 'character')",
             name="ck_pre_tag_target_type",
         ),
-        CheckConstraint("origin IN ('closed', 'open')", name="ck_pre_tag_origin"),
+        CheckConstraint(
+            "origin IN ('closed', 'open', 'websearch')",
+            name="ck_pre_tag_origin",
+        ),
         CheckConstraint(
             "review_status IN ('pending', 'approved', 'rejected')",
             name="ck_pre_tag_review_status",
@@ -292,7 +299,7 @@ class PreAssetTag(Base):
     candidate_description: Mapped[str | None] = mapped_column(Text, nullable=True)
     # 系统自动并入时模型给出的原词：将来写入 tag_define.aliases
     candidate_alias: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # 产出来源：closed | open（不可变）
+    # 产出来源：closed | open | websearch（不可变）
     origin: Mapped[str] = mapped_column(Text, nullable=False)
     relevance_score: Mapped[float | None] = mapped_column(REAL, nullable=True)
     confidence: Mapped[float | None] = mapped_column(REAL, nullable=True)

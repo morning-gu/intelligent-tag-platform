@@ -190,7 +190,7 @@ CREATE INDEX idx_tag_define_dir    ON tag_define(dir_id);
 CREATE TABLE tag_generation_task (
     task_id        TEXT PRIMARY KEY,
     asset_id       TEXT NOT NULL REFERENCES media_asset(asset_id),
-    mode           TEXT NOT NULL CHECK (mode IN ('closed', 'open')),
+    mode           TEXT NOT NULL CHECK (mode IN ('closed', 'open', 'websearch')),
     model_version  TEXT,
     prompt_version TEXT,
     policy_json    TEXT,
@@ -207,7 +207,7 @@ CREATE INDEX idx_gen_task_status ON tag_generation_task(status);
 CREATE INDEX idx_gen_task_batch  ON tag_generation_task(batch_id);
 ```
 
-外键从 v1 的 `context_id`（→media_context）改为 `asset_id`（随 media 合并）。closed 模式使用本地化提示词常量 `capabilities/prompts/templates.py`（`CLOSED_TEMPLATE_TEXT`）；open 模式由 `services/generation/open/mtg/` 逐目录两阶段流水线接管。
+外键从 v1 的 `context_id`（→media_context）改为 `asset_id`（随 media 合并）。closed 模式使用本地化提示词常量 `capabilities/prompts/templates.py`（`CLOSED_TEMPLATE_TEXT`）；open 模式由 `services/generation/open/mtg/` 逐目录两阶段流水线接管；websearch 模式由 `services/generation/websearch/` 接管（只读片名 + 搜索 API，`policy_json.search_provider` 记供应商）。
 
 ### 3.5 pre_asset_tag — 待审核标签（生成结果 + 审核队列）
 
@@ -225,7 +225,7 @@ CREATE TABLE pre_asset_tag (
     candidate_dir_id      TEXT REFERENCES tag_catalog(dir_id),
     candidate_description TEXT,
     candidate_alias       TEXT,               -- 自动并入库内标签时保留的原候选词（入库别名用）
-    origin                TEXT NOT NULL CHECK (origin IN ('closed', 'open')),
+    origin                TEXT NOT NULL CHECK (origin IN ('closed', 'open', 'websearch')),
     relevance_score       REAL,
     confidence            REAL,
     evidence_json         TEXT,
@@ -251,16 +251,19 @@ CREATE INDEX idx_pre_tag_task   ON pre_asset_tag(task_id);
 CREATE INDEX idx_pre_tag_review ON pre_asset_tag(review_status);
 ```
 
-**字段说明（closed / open 两模式）：**
+**字段说明（closed / open / websearch 三模式）：**
 
-| 字段 | closed 模式 | open 模式 |
-|---|---|---|
-| `tag_id` | 必填（来自 `tag_define`） | 库内对齐命中时即赋值；库外新词初始为空，审核通过入库后赋值 |
-| `candidate_name` | 空 | 库外新词必填（库内对齐命中时可空） |
-| `candidate_dir_id` | 空 | 逐目录开放生成时即写入目标目录，人工审核 `modify` 时可调整 |
-| `candidate_description` | 空 | 库外新词填写通用释义 |
-| `candidate_alias` | 空 | 库内概念复核自动并入时保留的原候选词，审核通过后写入别名 |
-| `origin` | `closed` | `open`（不可变，记录产出来源） |
+| 字段 | closed 模式 | open 模式 | websearch 模式 |
+|---|---|---|---|
+| `tag_id` | 必填（来自 `tag_define`） | 库内对齐命中时即赋值；库外新词初始为空，审核通过入库后赋值 | 素材来源命中（`origin=catalog`）必填；奖项新词（`origin=generated`）为空 |
+| `candidate_name` | 空 | 库外新词必填（库内对齐命中时可空） | 奖项新词必填（素材来源行可空） |
+| `candidate_dir_id` | 空 | 逐目录开放生成时即写入目标目录，人工审核 `modify` 时可调整 | 空（奖项行的落点写在 `dir_id` 侧，审核合入时补本列） |
+| `candidate_description` | 空 | 库外新词填写通用释义 | 奖项新词填写奖项说明（检索理由或默认句式） |
+| `candidate_alias` | 空 | 库内概念复核自动并入时保留的原候选词，审核通过后写入别名 | 空 |
+| `origin` | `closed` | `open`（不可变，记录产出来源） | `websearch`（不可变；不参与 open 的开放目录白名单校验，故奖项可落在 `dir_asset`） |
+
+websearch 行的 `confidence` 只有两档（有检索资料 1 / 无 0），`relevance_score` 恒空，
+`evidence_json` 存检索片段（`scene_id` 用 `web:{序号}`，`start_ms`/`end_ms` 均为 0）。
 
 v1 的 `candidate_type`（LLM 自拟分类）不再入表——生成端分类留在 mtg 审计文件，入库后的规范归属以目录为准。
 
@@ -477,7 +480,7 @@ SQLite 实现下余弦相似度在应用层计算（BLOB 解包 + numpy）；PG 
 | `pending` | **删旧插新**（最新一轮的证据/分数进审核队列） |
 | 无旧行 | 直接插入 |
 
-实现：任务写结果前先删除该资产**同 origin** 的全部 `pending` 行（沿用 v1 重跑语义——closed 重跑不清 open 的待审行），再逐行 `INSERT OR IGNORE`。open 候选（candidate_name）同一套规则。唯一索引即幂等边界——跨任务去重（非 per-task 存档），pre 表因此是 asset×tag 去重视图，每资产每标签至多一行。
+实现：任务写结果前先删除该资产**同 origin** 的全部 `pending` 行（沿用 v1 重跑语义——closed 重跑不清 open / websearch 的待审行），再逐行 `INSERT OR IGNORE`。open 候选（candidate_name）、websearch 奖项候选同一套规则。唯一索引即幂等边界——跨任务去重（非 per-task 存档），pre 表因此是 asset×tag 去重视图，每资产每标签至多一行。
 
 跨轮次生成质量分析（含阈值重校准）不查本表，查 mtg 审计文件（每轮原始输出全量落盘）。
 
@@ -555,7 +558,7 @@ open 生成时的库内对齐由 `catalog_align.py` 完成：精确重名直接�
 - 0007+ 系列重建 v2 变更所及的业务表（新结构 + 新表名）；`user_account` / `prompt_template` / `asset_build_task` **本期物理不动、ORM 保持 v1 形状**（§3.9–3.11 所示 DDL 与 v1 的差异留待 PG 迁移时统一对齐；`prompt_template` 后由四层重构迁移 0018 drop——prompt 本地化，见下）。
 - 旧表（media_context / review_record / v1 asset_tag / v1 tag_catalog / import_batch / generation_task）业务数据为空，直接 drop。
 - ~~旧迁移 0002/0005 从 `tagplatform.db.models` import 种子常量（`PROMPT_V1_SEED` / `PROMPT_DEPRECATED_OPEN_SEED`）——重写 models.py 必须保住这两个导出~~ **已解除**：四层重构（Task 1/2）把 0002/0005/0012/0013/0014/0016 全部冻结为字面量快照，迁移文件自包含、不再 import 任何活常量；prompt 文案随之本地化为代码常量（`tagplatform.capabilities.prompts.templates`，git 即版本），`prompt_template` 表由迁移 **0018 drop**（downgrade 重建 + 从 templates.py 常量回填），ORM 与常量已删。
-- 后续演进迁移：`0014` 新增 `tag_quality_evaluation`（现保留为历史表）；`0015` 扩展 `tag_catalog.dir_type` 支持 `dir_asset`；`0017` 为 `tag_change_log` 增加 `task_id` 索引列；`0018` 移除 `prompt_template` 表；`0019` 将 `tag_catalog.applicable_scope` 收紧为 `IN ('content', 'scene', 'character')` 且默认 `'content'`。
+- 后续演进迁移：`0014` 新增 `tag_quality_evaluation`（现保留为历史表）；`0015` 扩展 `tag_catalog.dir_type` 支持 `dir_asset`；`0017` 为 `tag_change_log` 增加 `task_id` 索引列；`0018` 移除 `prompt_template` 表；`0019` 将 `tag_catalog.applicable_scope` 收紧为 `IN ('content', 'scene', 'character')` 且默认 `'content'`；`0020` 为 `pre_asset_tag` 增加 `candidate_provenance_json` 列；`0021` 为 `tag_generation_task.mode` 与 `pre_asset_tag.origin` 的 CHECK 扩入 `websearch`（SQLite 表重建，带数据彩排法验证）。
 - 服务器升级流程不变：`alembic upgrade head`（沿用既有部署管线）。
 - 迁移按既有**带数据彩排法**验证：本地建库升到 0006 → 手工插父/子表数据（含外键行、账号、模板）→ upgrade head → 验证行数 / PRAGMA foreign_key_check / 约束。注意该环境 alembic 为非事务 DDL，PRAGMA foreign_keys=OFF 在迁移内真实生效。
 - **338 标签库在 v2 上线后再导入**（避免导两次）；分层 Excel 的层级列落到 tag_catalog（目录）+ tag_define（标签）两级，导入适配在实施计划中定义。
@@ -568,7 +571,7 @@ open 生成时的库内对齐由 `catalog_align.py` 完成：精确重名直接�
 |---|---|---|
 | `content` / `scene` 级挂载 + `val_fixed` 标签 | ✅ | ✅ 已启用 |
 | `character` 级挂载 | ✅ | ✅ 挂载逻辑已就位（开放评测盲评口径待补） |
-| `closed`（向量召回 + 分批 LLM 判定）/ `open`（逐目录两阶段 + Judge + 库内对齐） | ✅ | ✅ 已启用 |
+| `closed`（向量召回 + 分批 LLM 判定）/ `open`（逐目录两阶段 + Judge + 库内对齐）/ `websearch`（片名 + 联网搜索：奖项新词 + 素材来源库内命中） | ✅ | ✅ 已启用 |
 | `val_generalized` 泛化值 | ✅ 预留（`tag_type` + `asset_tag` 唯一键含 `tag_name`） | 后续 |
 | PostgreSQL + pgvector | —（§7 映射） | 后续迁移 |
 

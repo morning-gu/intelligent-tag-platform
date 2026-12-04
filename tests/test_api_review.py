@@ -531,7 +531,7 @@ def test_review_filters_endpoint(client):
     assert set(body.keys()) == {"tag_types", "statuses", "modes", "dirs"}
     assert body["tag_types"] == ["val_fixed", "val_generalized"]
     assert body["statuses"] == ["pending", "approved", "rejected"]
-    assert body["modes"] == ["closed", "open"]
+    assert body["modes"] == ["closed", "open", "websearch"]
     dirs = {d["dir_id"]: d for d in body["dirs"]}
     assert dirs["dir_theme"]["applicable_scope"] == "content"
     assert dirs["dir_theme"]["dir_type"] == "dir_dynamic"

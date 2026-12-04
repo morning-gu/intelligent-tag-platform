@@ -41,6 +41,7 @@ from uuid import uuid4
 from sqlalchemy.orm import Session
 
 from tagplatform.capabilities.storage.models import MediaAsset, TagGenerationTask
+from tagplatform.schemas.content import AssetInfo, ContentBody, ContentJSON, MetaInfo
 from tagplatform.services.content.content_io import load_content
 from tagplatform.services.content.ingest import record_alias
 from tagplatform.services.generation.assemble import (
@@ -54,6 +55,37 @@ from tagplatform.services.generation.persist import persist_tags
 
 logger = logging.getLogger(__name__)
 
+#: 只凭片名即可执行的模式：联网搜索只检索片名相关的获奖与素材来源，
+#: 不读内容 JSON，因此资产没有识别内容也能跑（这些模式见下 _synthetic_content）
+TITLE_ONLY_MODES = ("websearch",)
+
+
+def _synthetic_content(asset: MediaAsset) -> ContentJSON:
+    """无识别内容时用资产元信息合成最小内容（只填片名等既有字段）。
+
+    联网搜索只需要 `asset.title`；但 `GenerationSpec.content` 是必填契约，
+    producer 与过滤链也都按它取字段，所以这里给一份"空场景"的合法内容，
+    而不是让空内容漏进下游。摘要/场景/人物均为空，模型侧看不到任何编造
+    的剧情（prompt 里也只放片名）。
+    """
+    return ContentJSON(
+        schema_version="1.0",
+        asset=AssetInfo(
+            asset_id=asset.asset_id,
+            asset_type=asset.asset_type,
+            title=asset.title,
+            duration_ms=asset.duration_ms,
+            parent_id=asset.parent_id,
+            language=None,
+        ),
+        content=ContentBody(summary="", scenes=[], characters=[]),
+        metadata=MetaInfo(
+            source=asset.source or "",
+            model_version=None,
+            recognition_status="none",
+        ),
+    )
+
 
 def run_generation_task(
     task_id: str, session: Session, llm, embedder, *,
@@ -63,8 +95,10 @@ def run_generation_task(
 
     八步流程（计划钉死）：
     1. 取 task；非 queued → ValueError("任务状态非 queued")；置 running、commit；
-    2. 资产或其 content_json 缺失 → failed + error、commit、返回 task；
-    3. load_content(asset.content_json)；资产 id 即 task.asset_id（任务直绑资产）；
+    2. 资产缺失 → failed + error、commit、返回 task；内容缺失只对需要内容的
+           模式失败（`TITLE_ONLY_MODES` 里的联网搜索只凭片名检索，无内容也跑）；
+        3. load_content(asset.content_json)；无内容时合成只含片名的最小内容；
+           资产 id 即 task.asset_id（任务直绑资产）；
     4. 装配两级化（Task 5，闭环评测共用同一函数对）：load_assembly_context
        （库加载/策略解析/producer 分发/模板常量——唯一 DB 交互点，活库
        语义）→ build_spec（content 文本渲染进模板，纯内存）；
@@ -87,20 +121,29 @@ def run_generation_task(
     task.status = "running"
     session.commit()
 
-    # 2. 资产/内容缺失属数据错误：显式失败，不留 running 僵尸
+    # 2. 资产/内容缺失属数据错误：显式失败，不留 running 僵尸。
+    #    联网搜索（TITLE_ONLY_MODES）只凭片名检索，不需要 content_json；
+    #    资产本身不存在仍是数据错误，任何模式都失败。
     asset = session.get(MediaAsset, task.asset_id)
-    if asset is None or not (asset.content_json or "").strip():
+    needs_content = task.mode not in TITLE_ONLY_MODES
+    if asset is None or (needs_content
+                         and not (asset.content_json or "").strip()):
+        if asset is None:
+            task.error = f"资产不存在: {task.asset_id}"
+        else:
+            task.error = f"资产无识别内容: {task.asset_id}"
         task.status = "failed"
-        task.error = (
-            f"资产不存在: {task.asset_id}" if asset is None
-            else f"资产无识别内容: {task.asset_id}")
         task.finished_at = datetime.now(timezone.utc)
         session.commit()
         return task
 
     try:
-        # 3. 内容解析与资产归属（任务即资产，content 内 id 仅作校验兜底）
-        content = load_content(asset.content_json)
+        # 3. 内容解析与资产归属（任务即资产，content 内 id 仅作校验兜底）。
+        #    只凭片名的模式在无内容时合成最小内容（见 _synthetic_content）
+        if (asset.content_json or "").strip():
+            content = load_content(asset.content_json)
+        else:
+            content = _synthetic_content(asset)
         asset_id = task.asset_id
 
         # 4/5. 装配两级化（Task 5）：load（库/策略/producer/模板常量，

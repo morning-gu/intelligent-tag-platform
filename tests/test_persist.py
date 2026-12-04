@@ -11,6 +11,10 @@
 - 重跑替换：同 origin 的 pending 行先被清掉再插新（不叠行、值刷新）；
 - 已定稿保留：approved / rejected 行重跑跳过（不覆盖、不复活）；
 - origin 隔离：closed 重跑不清 open 的待审行，反之亦然；
+- **websearch 任务**：两类产出（奖项新词 origin=generated、素材来源库内
+  命中 origin=catalog）全部落 `pending`，不自动通过、不写正式挂载——联网
+  检索是"线索"，奖项名称与素材来源必须过人工；重跑只清本模式自己的待审
+  行；
 - 唯一索引兜底：同批重复产出只落一行（第二个被跳过）；
 - 契约校验：catalog 缺 tag_id / generated 缺 dir_id / 未知 origin → ValueError。
 """
@@ -253,3 +257,63 @@ def test_persist_catalog_without_tag_id_raises(session):
 def test_persist_unknown_origin_raises(session):
     with pytest.raises(ValueError):
         persist_tags(session, "a1", "t1", [_ptag("tag_action")], "alien")
+
+
+def test_websearch_catalog_hit_lands_pending(session):
+    """websearch 的素材来源命中库内也不自动通过：联网线索必须过人工。"""
+    s = persist_tags(session, "a1", "t1",
+                     [_ptag("tag_action", "动作")], "websearch")
+    row = session.query(PreAssetTag).one()
+    assert s == PersistSummary(cleared=0, inserted=1, skipped_finalized=0,
+                               auto_approved=0, mounted=0)
+    assert row.review_status == "pending"
+    assert row.reviewer_id is None and row.review_comment is None
+    assert row.origin == "websearch" and row.tag_id == "tag_action"
+    # 未自动通过 ⇒ 不写正式挂载
+    assert session.query(AssetTag).count() == 0
+
+
+def test_websearch_generated_award_lands_pending_with_dir(session):
+    """获奖新词落 pending 并带候选目录（此处借夹具目录，FK 只校验存在性）。"""
+    s = persist_tags(
+        session, "a1", "t1",
+        [_ptag(None, "第33届中国电影金鸡奖最佳故事片奖", origin="generated",
+               dir_id="dir_genre")], "websearch")
+    row = session.query(PreAssetTag).one()
+    assert s.auto_approved == 0 and s.mounted == 0
+    assert row.review_status == "pending"
+    assert row.origin == "websearch"
+    assert row.tag_id is None
+    assert row.candidate_name == "第33届中国电影金鸡奖最佳故事片奖"
+    assert row.candidate_dir_id == "dir_genre"
+
+
+def test_websearch_rerun_replaces_pending_keeps_other_origins(session):
+    """websearch 重跑只清本模式待审行，不动 closed/open 的未审行。"""
+    persist_tags(session, "a1", "t1",
+                 [_ptag("tag_action", "动作")], "closed")
+    persist_tags(session, "a1", "t1",
+                 [_ptag(None, "闭环新词", origin="generated",
+                        dir_id="dir_theme")], "websearch")
+    s = persist_tags(session, "a1", "t1",
+                     [_ptag(None, "新奖项", origin="generated",
+                            dir_id="dir_genre")], "websearch")
+    assert s.cleared == 1 and s.inserted == 1
+    rows = session.query(PreAssetTag).order_by(PreAssetTag.origin).all()
+    assert [r.origin for r in rows] == ["closed", "websearch"]
+    assert rows[1].candidate_name == "新奖项"
+
+
+def test_websearch_rerun_keeps_finalized(session):
+    """已审核定稿的 websearch 行不被重跑覆盖或复活。"""
+    persist_tags(session, "a1", "t1",
+                 [_ptag(None, "第33届中国电影金鸡奖最佳故事片奖",
+                        origin="generated", dir_id="dir_genre")], "websearch")
+    row = session.query(PreAssetTag).one()
+    row.review_status = "approved"
+    session.commit()
+    s = persist_tags(session, "a1", "t1",
+                     [_ptag(None, "第33届中国电影金鸡奖最佳故事片奖",
+                            origin="generated", dir_id="dir_genre")], "websearch")
+    assert s.skipped_finalized == 1 and s.cleared == 0
+    assert session.query(PreAssetTag).count() == 1
