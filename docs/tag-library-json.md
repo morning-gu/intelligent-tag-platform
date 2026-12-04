@@ -105,7 +105,7 @@ SQLite 不支持 DROP CONSTRAINT，迁移用 batch 重建表；`downgrade` 会�
 | `GET /api/v1/review/filters` | `tag_types` / `dirs`（标签库来源） |
 | `GET /api/v1/review/items?dir_id=` | 目录筛选（含子目录；库内行按标签目录算） |
 
-生成任务创建支持 `policy.dir_ids` / `allow_new_tags` / `max_tags_per_dir`。
+生成任务创建支持 `policy.dir_ids` / `allow_new_tags` / `max_tags_per_dir`。开放生成允许产出新词，`allow_new_tags` 由独立联网搜索模式使用。
 
 ## 8. 已知边界
 

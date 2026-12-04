@@ -594,9 +594,6 @@ def _assign_tag_dirs(spec: GenerationSpec, contents, library: list,
                 })
             continue
 
-        if not spec.policy.allow_new_tags:
-            dropped.append({**audit, "why": "策略禁止产出新词"})
-            continue
         if tag_library is None:
             dropped.append({**audit, "why": "标签库不可用，新词无处归属"})
             continue
@@ -846,9 +843,7 @@ def _run_open_generation(spec: GenerationSpec, llm, embedder, judge_client,
     expandable_dirs = tag_library.open_generation_dirs(spec.policy.dir_ids) if tag_library else []
     limits = _plan_generation_limits(spec, contents)
     skipped_reason = None
-    if not spec.policy.allow_new_tags:
-        skipped_reason = "策略禁止产出新词"
-    elif not expandable_dirs:
+    if not expandable_dirs:
         skipped_reason = "所选范围内没有开放生成目录"
     elif limits is None:
         skipped_reason = "没有可供生成的场景或产出配额为零"
