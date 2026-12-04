@@ -50,13 +50,16 @@ export interface GenerationTaskDetail extends GenerationTaskSummary {
 }
 
 /** 创建请求的生成策略：未填字段交由后端默认值（max_tags=30 /
- * min_confidence=0.7）；前端仅在用户填写时逐字段携带。 */
+ * min_confidence=0.7）；前端仅在用户填写时逐字段携带。
+ * search_provider 仅 websearch 模式使用（baidu | bocha，缺省 bocha）；
+ * 该模式下后端不读 max_tags/min_confidence/dir_ids。 */
 export interface GenerationPolicyPayload {
   max_tags?: number
   min_confidence?: number
   dir_ids?: string[]
   allow_new_tags?: boolean
   max_tags_per_dir?: number
+  search_provider?: string
 }
 
 /** 批量创建请求体：资产 id 非空列表 + mode + 可选策略。 */

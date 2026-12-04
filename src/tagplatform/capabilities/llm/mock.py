@@ -1,14 +1,16 @@
 """确定性 Mock LLM 客户端：测试与冒烟用，零网络、零随机源。
 
 与阶段 1 的 MockEmbedder 对应：无 random 模块、跨进程确定，全部行为由
-sha256 哈希驱动。按 prompt 内容识别两种模式（与任务 8 runner 的组装咬合）：
+sha256 哈希驱动。按 prompt 内容识别三种模式（与任务 8 runner 的组装咬合）：
 - 模式 A（封闭提取）：prompt 含 `## 候选标签` 节（ClosedTagProducer
   逐组再分批插入的候选标签块）→ 解析块内标签行（tag_id 从
   `- tag_id：... 标签名称：...` 行提取），按 sha256(run_id + tag_id) 以 ~40% 概率选中，输出 LLM 契约的
   三键（tag_id/applicability/evidence，v8 起 evidence 为 content/scene/
   frame 三模态嵌套节）；
 - 模式 B（开放生成）：固定返回 3 个候选（多线叙事/情感张力/视听风格），
-  不含 tag_id（模式 B 的 tag_id 由匹配层赋，LLM 不产出）。
+  不含 tag_id（模式 B 的 tag_id 由匹配层赋，LLM 不产出）；
+- 模式 C（联网搜索）：prompt 首行即 `## 联网搜索标签生成` 标志节，按片名
+  哈希确定性产出带届次/年份的奖项名与库内素材来源 tag_id。
 
 场景证据（Task 6）：两模式均解析 prompt 中的场景行（装配层
 assemble._render_content_text 组装的 `- {scene_id} [{start_ms}-{end_ms}] {description}`），
@@ -50,6 +52,11 @@ _MTG_DESC_MARKER = "## 通用释义"
 # 无组 JSON，掉进模式 A 会破坏确定性）
 _CLOSED_VERIFY_MARKER = "## 证据核验"
 _VERIFY_LINE_RE = re.compile(r"^- (.+?)｜(.+?)｜(.*)$", re.MULTILINE)
+# 联网搜索请求的标志节（services/generation/websearch/prompts.WEBSEARCH_MARKER
+# 逐字对齐；capabilities 不得反向依赖 services，故常量就地复制）与候选行
+# `- 素材来源：{tag_id}｜{name}`（同模块 SOURCE_LINE_TEMPLATE 渲染）
+_WEBSEARCH_MARKER = "## 联网搜索标签生成"
+_WEBSEARCH_SOURCE_RE = re.compile(r"^- 素材来源：(\S+)｜(.+)$", re.MULTILINE)
 # 选中概率阈值（~40%）
 _SELECT_PROB = 0.4
 
@@ -269,6 +276,43 @@ def _quality_output(text: str) -> dict:
     return {"tags": rows}
 
 
+# 片名行（prompts.build_websearch_prompt 的「## 影片」节，独占一行；
+# 规则示例里的《夺冠》等行首不是书名号，天然不误配）
+_WEBSEARCH_TITLE_RE = re.compile(r"^《(.+?)》$", re.MULTILINE)
+
+
+def _websearch_output(text: str) -> dict:
+    """联网搜索：按片名哈希确定性产出 1–2 条奖项 + 0–2 条库内素材来源。
+
+    奖项名称一律带届次或年份——parse 侧硬性要求"写清年份或届次"，无数字
+    的名称会被丢弃，mock 若不带数字就永远零产出、测不出主路径。素材来源
+    只从 prompt 候选清单里取 tag_id（与真实模型口径一致：库外名称不新造），
+    候选清单为空时 sources 自然为空数组。
+    """
+    match = _WEBSEARCH_TITLE_RE.search(text)
+    title = match.group(1) if match else ""
+    awards = [{
+        "name": (f"第{20 + int(_hash_unit('websearch|edition|' + title) * 40)}届"
+                 "模拟国际电影节最佳影片奖"),
+        "reason": "模拟检索资料：获奖记录",
+    }]
+    if _hash_unit("websearch|second|" + title) < 0.4:
+        awards.append({
+            "name": (f"{2018 + int(_hash_unit('websearch|year|' + title) * 7)}年度"
+                     "模拟优秀网络视听作品推选活动优秀作品"),
+            "reason": "模拟检索资料：荣誉记录",
+        })
+    picked: list[str] = []
+    for tag_id, _name in _WEBSEARCH_SOURCE_RE.findall(text):
+        if _hash_unit("websearch|source|" + title + tag_id) < 0.3:
+            picked.append(tag_id)
+    return {
+        "awards": awards,
+        "sources": [{"tag_id": tag_id, "reason": "模拟检索资料：来源线索"}
+                    for tag_id in picked[:2]],
+    }
+
+
 class MockLLMClient:
     """确定性伪 LLM：哈希即输出，测试与 mock 配置专用。
 
@@ -296,6 +340,8 @@ class MockLLMClient:
             out = _desc_output(text)
         elif _CLOSED_VERIFY_MARKER in text:
             out = _closed_verify_output(text, messages)
+        elif first_message.startswith(_WEBSEARCH_MARKER):
+            out = _websearch_output(text)
         elif _CLOSED_MARKER in text:
             out = _closed_output(text, run_id)
         else:

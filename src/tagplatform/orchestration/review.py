@@ -54,7 +54,7 @@ class BatchReviewResponse(BaseModel):
 
 # 契约固定枚举（statuses/modes 不查库，与数据模型注释的取值集合同源）
 _REVIEW_STATUSES = ["pending", "approved", "rejected"]
-_GENERATION_MODES = ["closed", "open"]
+_GENERATION_MODES = ["closed", "open", "websearch"]
 
 
 class ReviewItemOut(BaseModel):

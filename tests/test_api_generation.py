@@ -8,7 +8,9 @@
   （全部 open 自由候选行：origin=open、candidate_name 原文、tag_id 空）、
   mode 未知 422（列可用 mode）、资产未识别 422（自身及父链均无
   content_json；场景子资产则会归并到所属影片，归并后去重）、空 asset_ids
-  422、未知资产 404；
+    422、未知资产 404；websearch 模式（只凭片名）不要求 content_json——
+    奖项落「属性类标签/获奖情况/荣誉」新词候审、素材来源只取「内容类标签/
+    素材来源」既有词，两个落点目录缺失则任务成功但零产出；
 - GET /api/v1/generation/tasks：status/mode/asset_id 过滤 + created_at
   降序（task_id 决胜）+ limit/offset 分页；
 - GET /api/v1/generation/tasks/{task_id}：详情 + results 摘要（tag_name
@@ -252,6 +254,90 @@ def test_generation_e2e_open_generated_rows(client):
         assert row["tag_id"] is not None
         assert row["candidate_name"] == row["tag_name"]
     assert {row["candidate_name"] for row in tags} == names
+
+
+def test_generation_e2e_websearch_needs_only_title(client):
+    """websearch 模式只凭片名：资产无识别内容也受理，奖项→属性类标签下的
+    获奖情况/荣誉（新词候审），素材来源只从内容类标签/素材来源既有词取。"""
+    from tagplatform.capabilities.storage.models import MediaAsset
+    from tests.library_fixture import library_root, write_library
+
+    dirs = [
+        {"dir_id": "dir_attr", "parent_id": None, "level": 1,
+         "dir_name": "属性类标签", "dir_type": "dir_asset",
+         "applicable_scope": "content", "description": "", "aliases": []},
+        {"dir_id": "dir_award", "parent_id": "dir_attr", "level": 2,
+         "dir_name": "获奖情况/荣誉", "dir_type": "dir_asset",
+         "applicable_scope": "content", "description": "", "aliases": []},
+        {"dir_id": "dir_content", "parent_id": None, "level": 1,
+         "dir_name": "内容类标签", "dir_type": "dir_static",
+         "applicable_scope": "content", "description": "", "aliases": []},
+        {"dir_id": "dir_source", "parent_id": "dir_content", "level": 2,
+         "dir_name": "素材来源", "dir_type": "dir_asset",
+         "applicable_scope": "content", "description": "", "aliases": []},
+    ]
+    tags = [
+        {"tag_id": "tag_script", "dir_id": "dir_source", "tag_name": "剧本翻拍",
+         "tag_type": "val_fixed", "description": "翻拍来源",
+         "status": "active"},
+        {"tag_id": "tag_orig", "dir_id": "dir_source", "tag_name": "原创剧本",
+         "tag_type": "val_fixed", "description": "原创来源",
+         "status": "active"},
+    ]
+    write_library(library_root(), dirs=dirs, tags=tags)
+    # 只有片名、没有 content_json：websearch 不要求内容识别（也不归并到父级）
+    with client.app.state.session_factory() as s:
+        s.add(MediaAsset(asset_id="movie_title_only", asset_type="movie",
+                         title="示例电影", created_at=None))
+        s.commit()
+
+    resp = client.post("/api/v1/generation/tasks", json={
+        "asset_ids": ["movie_title_only"], "mode": "websearch",
+        "policy": {"search_provider": "baidu"}})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["tasks"][0]["status"] == "succeeded"
+    task_id = resp.json()["tasks"][0]["task_id"]
+
+    detail = client.get(f"/api/v1/generation/tasks/{task_id}").json()
+    assert detail["status"] == "succeeded"
+    assert detail["prompt_version"] == "websearch-v1"
+    assert detail["model_version"] == "mock-1"
+
+    results = detail["results"]
+    assert results
+    awards = [r for r in results if r["origin"] == "websearch"
+              and r["tag_id"] is None]
+    sources = [r for r in results if r["tag_id"] is not None]
+    assert len(awards) == 2
+    assert all(r["dir_name"] == "获奖情况/荣誉" for r in awards)
+    assert [r["tag_name"] for r in sources] == ["剧本翻拍"]
+    assert sources[0]["dir_name"] == "素材来源"
+    for row in results:
+        assert row["origin"] == "websearch"
+        assert row["review_status"] == "pending"
+        assert row["target_type"] == "content"
+        assert row["evidence"] == []
+    # 全部待人工审核：审核前不写正式挂载
+    assert client.get("/api/v1/assets/movie_title_only/tags").json() == []
+
+
+def test_generation_e2e_websearch_without_target_dirs_yields_nothing(client):
+    """两个落点目录都不存在时不"另找地方放"：任务仍成功，但零产出。"""
+    from tagplatform.capabilities.storage.models import MediaAsset
+    from tests.library_fixture import library_root, write_library
+
+    write_library(library_root(), dirs=[], tags=[])
+    with client.app.state.session_factory() as s:
+        s.add(MediaAsset(asset_id="movie_nowhere", asset_type="movie",
+                         title="示例电影", created_at=None))
+        s.commit()
+
+    resp = client.post("/api/v1/generation/tasks", json={
+        "asset_ids": ["movie_nowhere"], "mode": "websearch"})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["tasks"][0]["status"] == "succeeded"
+    task_id = resp.json()["tasks"][0]["task_id"]
+    assert client.get(f"/api/v1/generation/tasks/{task_id}").json()["results"] == []
 
 
 def test_open_prompt_samples_capture_first_call_per_stage_and_batch(client, tmp_path,

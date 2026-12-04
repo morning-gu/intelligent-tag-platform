@@ -3,16 +3,23 @@ import type { TableProps } from 'antd'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import type { GenerationTaskResult } from '../api/tasks'
+import {
+  ORIGIN_LABELS,
+  REVIEW_STATUS_COLORS,
+  REVIEW_STATUS_LABELS,
+  TARGET_TYPE_LABELS,
+} from '../shared/labels'
 import EvidenceCard from './EvidenceCard'
 import './TaskTagResults.css'
 
 const { Text } = Typography
-const targetLabels: Record<string, string> = { content: '整片', scene: '单场景', character: '人物' }
-const reviewLabels = {
-  pending: { label: '待审核', color: 'gold' },
-  approved: { label: '已通过', color: 'green' },
-  rejected: { label: '已拒绝', color: 'red' },
-}
+const targetLabels = TARGET_TYPE_LABELS
+const reviewLabels: Record<string, { label: string; color: string }> = Object.fromEntries(
+  Object.keys(REVIEW_STATUS_LABELS).map((key) => [
+    key,
+    { label: REVIEW_STATUS_LABELS[key], color: REVIEW_STATUS_COLORS[key] ?? 'default' },
+  ]),
+)
 
 interface ResultRow {
   id: number
@@ -115,7 +122,7 @@ export default function TaskTagResults({ results, assetId }: {
             <Descriptions size="small" column={1} items={[
               { key: 'directory', label: '目录', children: selected.result.dir_path ??
                 selected.result.dir_name ?? '未归属' },
-              { key: 'origin', label: '来源', children: selected.result.origin === 'open' ? '开放' : '闭环' },
+              { key: 'origin', label: '来源', children: ORIGIN_LABELS[selected.result.origin] ?? selected.result.origin },
             ]} />
             <section className="task-tag-drawer-section" aria-label="场景证据">
               <Text strong>{`场景证据（${evidence.length}）`}</Text>

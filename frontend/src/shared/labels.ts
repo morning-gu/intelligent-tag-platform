@@ -6,11 +6,19 @@
 // 页面专属的状态映射（任务状态、导入批次状态、标签生命周期、闭环评测
 // run 状态等）不在共享范围，仍留在各自页面。
 
-/** 来源中文展示（origin 即生成模式：closed 闭环 / open 开放）。 */
-export const ORIGIN_LABELS: Record<string, string> = { closed: '闭环', open: '开放' }
+/** 来源中文展示（origin 即生成模式：closed 闭环 / open 开放 / websearch 联网搜索）。 */
+export const ORIGIN_LABELS: Record<string, string> = {
+  closed: '闭环',
+  open: '开放',
+  websearch: '联网搜索',
+}
 
-/** 来源 Tag 颜色（沿 v1 模式列配色：闭环蓝 / 开放紫）。 */
-export const ORIGIN_COLORS: Record<string, string> = { closed: 'blue', open: 'purple' }
+/** 来源 Tag 颜色（沿 v1 模式列配色：闭环蓝 / 开放紫 / 联网搜索青）。 */
+export const ORIGIN_COLORS: Record<string, string> = {
+  closed: 'blue',
+  open: 'purple',
+  websearch: 'cyan',
+}
 
 /** 挂载粒度中文展示（目录 applicable_scope 的落库结果）。 */
 export const TARGET_TYPE_LABELS: Record<string, string> = {
@@ -37,4 +45,13 @@ export const REVIEW_STATUS_COLORS: Record<string, string> = {
 export const REVIEW_STATUS_FALLBACK = ['pending', 'approved', 'rejected']
 
 /** 来源下拉兜底（origins 为契约固定枚举，filters 失败时仍可筛）。 */
-export const ORIGIN_FALLBACK = ['closed', 'open']
+export const ORIGIN_FALLBACK = ['closed', 'open', 'websearch']
+
+/** 联网搜索 API 供应商展示（与后端 tools.search.SEARCH_PROVIDERS 一致）。 */
+export const SEARCH_PROVIDER_LABELS: Record<string, string> = {
+  baidu: '百度',
+  bocha: '博查',
+}
+
+/** 供应商下拉兜底（后端策略字段默认 bocha）。 */
+export const SEARCH_PROVIDER_FALLBACK = ['baidu', 'bocha']
