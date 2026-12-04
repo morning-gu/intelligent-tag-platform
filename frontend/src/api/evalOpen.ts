@@ -30,6 +30,7 @@ export interface StartOpenRunRequest {
   concurrency?: number
   policy?: Pick<GenerationPolicyPayload, 'dir_ids' | 'max_tags' | 'min_confidence'>
   generation_batch?: OpenGenerationBatch
+  web_memes_enabled?: boolean
 }
 
 /** 历史摘要行（与后端 OpenRunSummaryOut 一致）：基础行字段与闭环同形

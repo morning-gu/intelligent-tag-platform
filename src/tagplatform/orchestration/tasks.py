@@ -141,6 +141,7 @@ def create_generation_tasks(
     *,
     settings: Settings,
     generation_batch: OpenGenerationBatch | None = None,
+    web_memes_enabled: bool | None = None,
 ) -> GenerationTaskCreateResponse:
     """批量创建生成任务并提交执行。
 
@@ -163,11 +164,18 @@ def create_generation_tasks(
             status_code=422,
             detail=f"未知 mode: {mode}（可用: {', '.join(list_producers())}）")
 
-    if generation_batch is None and policy is not None:
-        generation_batch = policy.generation_batch
+    if policy is not None:
+        if generation_batch is None:
+            generation_batch = policy.generation_batch
+        if web_memes_enabled is None:
+            web_memes_enabled = policy.web_memes_enabled
     if mode == "open":
         batch = generation_batch or OpenGenerationBatch.from_settings(settings)
-        policy = replace(policy or GenerationPolicy(), generation_batch=batch)
+        policy = replace(policy or GenerationPolicy(), generation_batch=batch,
+                         web_memes_enabled=(settings.mtg_web_memes_enabled
+                                            if web_memes_enabled is None else web_memes_enabled))
+    elif web_memes_enabled is not None:
+        raise HTTPException(status_code=422, detail="网络热梗搜索开关只适用于开放生成")
     elif generation_batch is not None:
         raise HTTPException(status_code=422, detail="合批配置仅适用于开放生成")
     policy_json = json.dumps(asdict(policy)) if policy is not None else None

@@ -85,6 +85,7 @@ class StartOpenRunRequest(BaseModel):
     concurrency: int | None = None
     policy: OpenRunPolicyRequest | None = None
     generation_batch: OpenGenerationBatch | None = None
+    web_memes_enabled: bool | None = None
 
 
 class SetDatasetRootRequest(BaseModel):
@@ -311,8 +312,8 @@ def open_start_run(
 ) -> RunCreatedOut:
     """开放评测起跑：未知 dataset 404 → 校验失败 400 → busy 409（含跨服务
     互斥——closed 活跃时 detail 带对端 run_id）。"""
-    policy = (GenerationPolicy(**payload.policy.model_dump(exclude_none=True))
-              if payload.policy is not None else None)
+    options = payload.policy.model_dump(exclude_none=True) if payload.policy is not None else {}
+    policy = GenerationPolicy(**options, web_memes_enabled=payload.web_memes_enabled)
     return eval_orch.create_open_run(
         service, payload.dataset, payload.movies.model_dump(),
         payload.concurrency, policy=policy,

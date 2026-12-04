@@ -171,7 +171,7 @@ function mockApis(options: MockOptions = {}) {
     if (method === 'GET' && /^\/api\/v1\/generation\/tasks\/[^/]+$/.test(path)) {
       return options.detail ?? DETAIL
     }
-    if (path === '/api/v1/generation/open-batch-defaults') return { scenes: 4, directories: 3 }
+    if (path === '/api/v1/generation/open-batch-defaults') return { scenes: 4, directories: 3, web_memes_enabled: true }
     if (path === '/api/v1/assets' || path.startsWith('/api/v1/assets?')) return ASSETS
     if (path.startsWith('/api/v1/tags?')) return {
       items: [{ id: 'dir_mood', name: '情绪基调', parent_id: null }], total: 1,
@@ -368,6 +368,9 @@ describe('GenerationTasks 生产任务页', () => {
     expect(sceneBatch).toHaveAttribute('placeholder', '默认 4')
     expect(screen.getByRole('spinbutton', { name: '每批目录数（k）' }))
       .toHaveAttribute('placeholder', '默认 3')
+    const webSearch = screen.getByRole('switch', { name: '开启网络热梗搜索' })
+    expect(webSearch).toBeChecked()
+    fireEvent.click(webSearch)
     fireEvent.change(sceneBatch, { target: { value: '6' } })
     fireEvent.change(screen.getByPlaceholderText('默认 30'), { target: { value: '20' } })
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '标签目录' }))
@@ -381,6 +384,7 @@ describe('GenerationTasks 生产任务页', () => {
       mode: 'open',
       policy: { max_tags: 20, dir_ids: ['dir_mood'] },
       generation_batch: { scenes: 6, directories: 3 },
+      web_memes_enabled: false,
     })
     expect(await screen.findByText('已创建 1 个任务')).toBeInTheDocument()
     // 成功后关弹窗并刷新列表

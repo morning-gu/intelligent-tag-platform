@@ -85,6 +85,7 @@ interface CreateFormValues {
   min_confidence?: number
   search_provider?: string
   generation_batch?: OpenGenerationBatchDraft
+  web_memes_enabled?: boolean
 }
 
 /** 只凭片名执行的模式：不选目录、不设上限门槛，改选联网搜索供应商。 */
@@ -276,6 +277,7 @@ export default function GenerationTasks() {
         mode: values.mode,
         ...(Object.keys(policy).length > 0 ? { policy } : {}),
         ...(batch ? { generation_batch: batch } : {}),
+        ...(values.mode === 'open' ? { web_memes_enabled: values.web_memes_enabled } : {}),
       })
       message.success(`已创建 ${res.tasks.length} 个任务`)
       setCreateOpen(false)

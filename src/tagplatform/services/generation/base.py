@@ -55,6 +55,7 @@ class GenerationPolicy:
     max_tags_per_dir: int = 0
     search_provider: str = "bocha"
     generation_batch: OpenGenerationBatch | None = None
+    web_memes_enabled: bool | None = None
 
 
 @dataclass

@@ -661,6 +661,7 @@ def _build_report(settings: Settings, spec: GenerationSpec, llm, contents,
             "cluster_target": clustering["target"],
             "min_content_cluster_size": _MIN_CONTENT_CLUSTER_SIZE,
             "max_film_tags": limits.film_limit,
+            "web_memes_enabled": settings.mtg_web_memes_enabled,
             "web_exempt_from_output_caps": True,
             "judge_score_floors": {**OPEN_SCORE_FLOORS, "any_value_direction": VALUE_DIRECTION_FLOOR},
             "value_weights": {kind: [round(w, 4) for w in triple]
@@ -744,6 +745,8 @@ def run_open_generation(spec: GenerationSpec, session: Session, llm, embedder,
             "mtg_scene_batch_size": batch.scenes,
             "mtg_directory_batch_size": batch.directories,
         })
+    if spec.policy.web_memes_enabled is not None:
+        settings = settings.model_copy(update={"mtg_web_memes_enabled": spec.policy.web_memes_enabled})
     started = time.monotonic()
     contents = spec.content
 

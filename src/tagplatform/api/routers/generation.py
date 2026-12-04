@@ -48,13 +48,24 @@ class GenerationTaskCreateRequest(BaseModel):
     mode: str
     policy: GenerationPolicy | None = None
     generation_batch: OpenGenerationBatch | None = None
+    web_memes_enabled: bool | None = None
 
 
 # ---------- 路由 ----------
 
-@router.get("/generation/open-batch-defaults", response_model=OpenGenerationBatch)
-def get_open_batch_defaults(settings: Settings = Depends(get_settings_dep)) -> OpenGenerationBatch:
-    return OpenGenerationBatch.from_settings(settings)
+class OpenGenerationDefaults(BaseModel):
+    scenes: int
+    directories: int
+    web_memes_enabled: bool
+
+
+@router.get("/generation/open-batch-defaults", response_model=OpenGenerationDefaults)
+def get_open_batch_defaults(settings: Settings = Depends(get_settings_dep)) -> OpenGenerationDefaults:
+    return OpenGenerationDefaults(
+        scenes=settings.mtg_scene_batch_size,
+        directories=settings.mtg_directory_batch_size,
+        web_memes_enabled=settings.mtg_web_memes_enabled,
+    )
 
 
 @router.post("/generation/tasks", response_model=GenerationTaskCreateResponse)
@@ -67,7 +78,8 @@ def create_generation_tasks(
     """批量创建生成任务并提交执行（校验/归并/建任务/提交在编排层）。"""
     return tasks_orch.create_generation_tasks(
         session, executor, body.asset_ids, body.mode, body.policy,
-        settings=settings, generation_batch=body.generation_batch)
+        settings=settings, generation_batch=body.generation_batch,
+        web_memes_enabled=body.web_memes_enabled)
 
 
 @router.get("/generation/tasks", response_model=list[GenerationTaskOut])

@@ -365,7 +365,7 @@ async function selectDataset(title: string) {
 
 beforeEach(() => {
   vi.mocked(fetchOpenGenerationBatchDefaults).mockReset().mockResolvedValue({
-    scenes: 4, directories: 3,
+    scenes: 4, directories: 3, web_memes_enabled: false,
   })
   mockedListOpenDatasets.mockReset()
   mockedListOpenMovies.mockReset()
@@ -477,12 +477,16 @@ describe('OpenEval 开放评测页', () => {
     const directoryBatch = screen.getByRole('spinbutton', { name: '每批目录数（k）' })
     expect(sceneBatch).toHaveAttribute('placeholder', '默认 4')
     expect(directoryBatch).toHaveAttribute('placeholder', '默认 3')
+    const webSearch = screen.getByRole('switch', { name: '开启网络热梗搜索' })
+    expect(webSearch).not.toBeChecked()
+    fireEvent.click(webSearch)
     fireEvent.change(sceneBatch, { target: { value: '2' } })
     fireEvent.change(directoryBatch, { target: { value: '5' } })
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
     await waitFor(() => expect(mockedStartOpenRun).toHaveBeenCalledWith(expect.objectContaining({
       policy: { max_tags: 8, dir_ids: ['dir_theme'] },
       generation_batch: { scenes: 2, directories: 5 },
+      web_memes_enabled: true,
     })))
   })
 

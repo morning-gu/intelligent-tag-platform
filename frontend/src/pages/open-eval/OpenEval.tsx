@@ -115,6 +115,7 @@ interface OpenEvalFormValues {
   concurrency?: number
   policy?: StartOpenRunRequest['policy']
   generation_batch?: OpenGenerationBatchDraft
+  web_memes_enabled?: boolean
 }
 
 /** 数值列的 null 口径：None≠0，一律「暂无」。 */
@@ -445,6 +446,7 @@ export default function OpenEval() {
     if (Object.keys(policy).length) req.policy = policy
     const batch = openGenerationBatchOverride(values.generation_batch, batchConfig.defaults)
     if (batch) req.generation_batch = batch
+    if (values.web_memes_enabled != null) req.web_memes_enabled = values.web_memes_enabled
     setSubmitting(true)
     try {
       const { run_id } = await startOpenRun(req)

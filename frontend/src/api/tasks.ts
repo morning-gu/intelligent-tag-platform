@@ -70,6 +70,7 @@ export interface GenerationTaskCreatePayload {
   mode: string
   policy?: GenerationPolicyPayload
   generation_batch?: OpenGenerationBatch
+  web_memes_enabled?: boolean
 }
 
 /** 创建响应单条：任务标识 + 资产 + 提交后状态（同步模式即终态）。 */
