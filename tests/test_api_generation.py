@@ -476,6 +476,7 @@ def test_open_prompt_samples_capture_first_call_per_stage_and_batch(client, tmp_
         assert all(task["status"] == "succeeded" for task in tasks)
         initial_requests = {"generation_scene": ":scene-001-dir-001",
                             "generation_film": ":film-dir-001", "judge": ":judge",
+                            "semantic_dedup": ":semantic-dedup",
                             "verify": ":verify", "description": ":desc"}
         for stage, suffix in initial_requests.items():
             phase_calls = [call for call in calls if call[0].endswith(suffix)]

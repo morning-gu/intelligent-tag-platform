@@ -126,6 +126,8 @@ class _FixedGenLLM:
         self.items = items
 
     def complete(self, messages, run_id):
+        if run_id.endswith(":semantic-dedup"):
+            return LLMResponse(content='{"groups":[]}', usage={}, raw={}, ok=True)
         items = self.items(run_id) if callable(self.items) else self.items
         items = [{"desc": f"{item['tag']}的通用释义", **item} for item in items]
         return LLMResponse(content=json.dumps(items, ensure_ascii=False),
@@ -514,6 +516,102 @@ def test_open_web_candidates_share_judge_and_dedup_without_output_caps(
         "无足够全片依据": "全片级但只有单场支撑",
     }
     assert [row["tag"] for row in report["library"]["truncated"]] == ["生成配额淘汰"]
+
+
+@pytest.mark.parametrize("response_kind", ["valid", "unknown_id", "truncated"])
+def test_open_semantic_dedup_filters_all_sources_before_library_alignment(
+        session, content_fixture, mtg_settings, tmp_path, monkeypatch, response_kind):
+    content = _scene_content(content_fixture, "tt0000061", 3)
+    scene_ids = [scene.scene_id for scene in content.content.scenes]
+    spec = _build_spec(session, content, "semantic-dedup", GenerationPolicy(
+        dir_ids=["dir_theme"], web_memes_enabled=True,
+    ))
+    mtg_settings.open_library_verify_enabled = False
+    meme = movie_memes.Candidate(
+        term="复仇终成空", hint="复仇计划失败", category="film_derived",
+        scope="this_film", film_link="影片线索", usage_claim="观众二创", confidence="corroborated",
+        evidence=[{"url": "https://example.com/a", "title": "二创", "quotation": "观众用法"}],
+    )
+    future = Future()
+    future.set_result(([MergedCandidate(
+        meme.term, None, (), 1, (), meme.film_link, desc=meme.hint, scope="highlight",
+        dir_raw="dir_theme", candidate_id="web-1", web_meme=meme,
+    )], {"status": "completed"}))
+    monkeypatch.setattr(mtg_pipeline, "start_web_search",
+                        lambda *args, **kwargs: WebSearch({}, future=future))
+
+    scene_names = {"踏上复仇路", "替父寻仇"}
+    gen = _FixedGenLLM(lambda run_id: [
+        {"tag": "复仇失败", "scope": "film", "scenes": scene_ids},
+        {"tag": "未过审词", "scope": "film", "scenes": scene_ids},
+    ] if ":film-dir-" in run_id else [{"tag": name} for name in sorted(scene_names)])
+    judge = _JudgeClient(scenes=scene_ids[:2], value_map={"复仇失败": 4, "未过审词": 1},
+                         web_support={meme.term: True})
+    judge_complete = judge.complete
+    gen_complete = gen.complete
+    dedup_inputs = []
+    alignment_inputs = []
+    align = mtg_pipeline._align_and_verify_candidates
+
+    def score(messages, run_id):
+        result = judge_complete(messages, run_id)
+        rows = json.loads(messages[1]["content"].rsplit("## 待评估标签\n", 1)[1])
+        scores = json.loads(result.content)
+        for row, verdict in zip(rows, scores, strict=True):
+            if row["name"] == "复仇失败":
+                verdict["relevance"] = 3
+            if row["name"] == meme.term:
+                verdict["semantics"] = 4
+        result.content = json.dumps(scores)
+        return result
+
+    def group(messages, run_id):
+        if not run_id.endswith(":semantic-dedup"):
+            return gen_complete(messages, run_id)
+        candidates = json.loads(messages[1]["content"])
+        dedup_inputs.append(candidates)
+        # 模型先写两个生成词，再报告与网络热梗重复的一对。
+        groups = [[1, 2], [2, 99 if response_kind == "unknown_id" else 3]]
+        raw = {"choices": [{"finish_reason": "length"}]} if response_kind == "truncated" else {}
+        return LLMResponse(content=json.dumps({"groups": groups}), usage={}, raw=raw, ok=True)
+
+    def record_alignment(settings, spec, llm, embedder, library, accepted, **kwargs):
+        alignment_inputs.append([(candidate.tag, candidate.source, candidate.dir_raw)
+                                 for candidate, _, _ in accepted])
+        return align(settings, spec, llm, embedder, library, accepted, **kwargs)
+
+    judge.complete = score
+    gen.complete = group
+    monkeypatch.setattr(mtg_pipeline, "_align_and_verify_candidates", record_alignment)
+    out = OpenTagProducer().produce(spec, session, gen, MOCK_EMBEDDER, judge_client=judge)
+
+    (request,) = dedup_inputs
+    assert all(set(row) == {"id", "name", "description"} for row in request)
+    scene_rep, film_name, web_name = [row["name"] for row in request]
+    assert scene_rep in scene_names
+    assert (film_name, web_name) == ("复仇失败", meme.term)
+    report = json.loads((tmp_path / "audit" / "t-semantic-dedup.json").read_text(encoding="utf-8"))
+    assert report["clustering"]["input"] == 2
+    dedup = report["semantic_dedup"]
+    assert dedup["usage"]["calls"] == 1
+    if response_kind == "valid":
+        assert alignment_inputs == [[(meme.term, "web", "dir_theme")]]
+        assert [(tag.tag_name, tag.candidate_sources, tag.dir_id) for tag in out] == [
+            (meme.term, ["web"], "dir_theme"),
+        ]
+        assert dedup["status"] == "completed" and dedup["kept"] == 1
+        (decision,) = dedup["groups"]
+        assert decision["kept_candidate_id"] == "web-1"
+        assert {row["tag"]: row["score"] for row in decision["members"]} == {
+            scene_rep: 3.3, "复仇失败": 3.4, meme.term: 3.6,
+        }
+        assert {row["tag"] for row in report["dropped"] if row["why"] == "语义判重淘汰"} == {
+            scene_rep, "复仇失败",
+        }
+    else:
+        assert [row[0] for row in alignment_inputs[0]] == [scene_rep, film_name, web_name]
+        assert dedup["status"] == "failed" and dedup["kept"] == 3
+        assert dedup["groups"] == []
 
 
 @pytest.mark.parametrize("qianfan_key", ["qianfan-test-key", ""])

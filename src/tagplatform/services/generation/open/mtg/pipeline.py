@@ -1,7 +1,7 @@
-"""开放生成流水线：逐场逐目录 → 全片逐目录 → Judge 过滤 → 聚类、对齐与取额。
+"""开放生成流水线：逐场逐目录 → 全片逐目录 → Judge 过滤 → 聚类、判重、对齐与取额。
 
 生成阶段来源和目录适用范围分别控制候选配额与最终挂载。每任务写一份审计 JSON，
-记录请求、候选、Judge 判决、聚类、库内对齐和淘汰原因。生产执行器负责实际入库。
+记录请求、候选、Judge 判决、聚类、语义判重、库内对齐和淘汰原因。生产执行器负责实际入库。
 """
 from __future__ import annotations
 
@@ -45,10 +45,11 @@ from tagplatform.services.generation.open.mtg.prompt_samples import SampledPromp
 from tagplatform.services.generation.open.mtg.prompts import (
     build_generation_template, film_frame_parts, scoring_scene_ids,
 )
-from tagplatform.services.generation.open.mtg.verify import build_verify_template, verify_pairs
-from tagplatform.services.generation.open.mtg.web_candidates import (
-    start_web_search, web_similarity_pairs,
+from tagplatform.services.generation.open.mtg.semantic_dedup import (
+    build_semantic_dedup_template, select_duplicate_winners,
 )
+from tagplatform.services.generation.open.mtg.verify import build_verify_template, verify_pairs
+from tagplatform.services.generation.open.mtg.web_candidates import start_web_search
 from tagplatform.services.tags.library import (
     SCOPE_CONTENT,
     library_index,
@@ -80,7 +81,7 @@ logger = logging.getLogger(__name__)
 # v13 = Judge 与开放评测对齐统一三维评分标准：目录匹配融合进 semantics，
 #       标签价值改为内容呈现/内容搜索/内容推荐三方向打分并按标签种类加权聚合。
 # v14 = 明确场景证据归属和各维评分边界。
-MTG_VERSION = "mtg-v28-judge-scoring-examples"
+MTG_VERSION = "mtg-v29-semantic-dedup"
 
 # 单条证据保留的场景数（审核卡展示用，多了没意义）
 _MAX_EVIDENCE = 3
@@ -114,7 +115,7 @@ def is_filter_stage_drop(why: str) -> bool:
 
 def _make_stage_client(settings: Settings, llm, *, temperature: float,
                        max_tokens: int | None = None):
-    """judge / verify 阶段客户端工厂（原两函数 85% 相同，参数化合并）。
+    """Judge、候选判重、库词复核的客户端工厂。
 
     可复用判定按**能力探测**而非客户端类型：配置开关 settings.use_mock_llm，
     或客户端声明 `zero_network` 能力位（零网络替身，如 MockLLMClient）——
@@ -330,6 +331,27 @@ def _filter_candidates(settings: Settings, contents, verdicts: dict[str, dict],
     return accepted, dropped
 
 
+def _deduplicate_candidates(settings: Settings, spec: GenerationSpec, llm,
+                            accepted: list, dropped: list[dict]) -> tuple[list, dict]:
+    if not settings.mtg_judge_enabled or len(accepted) < 2:
+        reason = "judge_disabled" if not settings.mtg_judge_enabled else "too_few_candidates"
+        return accepted, {"status": "skipped", "reason": reason,
+                          "input": len(accepted), "kept": len(accepted)}
+    client = _sample_client(spec, _make_stage_client(settings, llm, temperature=0.0),
+                            "semantic_dedup", build_semantic_dedup_template)
+    losers, audit = select_duplicate_winners(client, accepted, run_id=spec.run_id)
+    kept = []
+    for index, row in enumerate(accepted, 1):
+        if index in losers:
+            candidate = row[0]
+            winner = accepted[losers[index] - 1][0]
+            dropped.append({"tag": candidate.tag, **_candidate_metadata(candidate),
+                            "why": "语义判重淘汰", "kept_candidate_id": winner.candidate_id})
+        else:
+            kept.append(row)
+    return kept, audit
+
+
 def _align_and_verify_candidates(settings: Settings, spec: GenerationSpec, llm,
                                  embedder, library: list, accepted: list, *,
                                  candidate_vectors=None) -> tuple[dict[str, Alignment], dict, dict]:
@@ -405,7 +427,6 @@ def _plan(alignment: dict[str, Alignment], settings: Settings,
 def _assign_tag_dirs(spec: GenerationSpec, contents, library: list,
                      tag_library, accepted: list, plans: dict, dropped: list[dict],
                      *, stage_limits: _GenerationLimits, cluster_sizes: dict[str, int],
-                     web_duplicates: dict[str, str],
                      ) -> tuple[list[ProducedTag], list[dict], list[dict], list]:
     """解析挂载。逐目录生成仅对成功挂载且唯一的结果消耗阶段配额。"""
     tags: list[ProducedTag] = []
@@ -439,9 +460,7 @@ def _assign_tag_dirs(spec: GenerationSpec, contents, library: list,
             return False
         mount = (tag.target_type, tag.target_id)
         key = (*mount, tag.origin, tag.tag_id or tag.tag_name)
-        names = {normalize_key(name) for name in (
-            candidate.tag, tag.tag_name, web_duplicates.get(candidate.tag),
-        )} - {""}
+        names = {normalize_key(candidate.tag), normalize_key(tag.tag_name)} - {""}
         existing = occupied.get(key)
         if existing is None and has_web:
             for name in sorted(names):
@@ -632,6 +651,7 @@ def _build_report(settings: Settings, spec: GenerationSpec, llm, contents,
                   replacements: list[dict], verify_trace: dict,
                   verify_usage: dict, truncated: list,
                   descriptions_summary: dict, dropped: list[dict],
+                  semantic_dedup: dict,
                   judge_trace: dict | None = None,
                   directory_targets: dict | None = None,
                   clustering: dict | None = None, web_search: dict | None = None) -> dict:
@@ -686,6 +706,7 @@ def _build_report(settings: Settings, spec: GenerationSpec, llm, contents,
         "judge_trace": judge_trace or {},
         "merged": _merged_audit_rows(merged),
         **({"clustering": clustering} if clustering is not None else {}),
+        "semantic_dedup": semantic_dedup,
         "verdicts": verdict_rows,
         "directory_targets": directory_targets or {},
         "directory_paths": {row["dir_id"]: row["path"] for row in dir_hint},
@@ -830,26 +851,9 @@ def run_open_generation(spec: GenerationSpec, session: Session, llm, embedder,
         directory_count=len(directories))
     cluster_sizes = {cluster["representative"]: len(cluster["members"])
                      for cluster in clustering["clusters"]}
+    accepted, semantic_dedup = _deduplicate_candidates(settings, spec, llm, accepted, dropped)
     alignment, verify_usage, verify_trace = _align_and_verify_candidates(
         settings, spec, llm, embedder, library, accepted, candidate_vectors=candidate_vectors)
-    web_duplicates = {}
-    if settings.open_library_verify_enabled:
-        pairs = web_similarity_pairs(
-            accepted, embedder, settings.open_library_suspect_cosine, candidate_vectors,
-        )
-        if pairs:
-            duplicates_usage: dict = {}
-            duplicates_trace: dict = {}
-            decisions = verify_pairs(
-                _make_verify_client(settings, llm), pairs, run_id=f"{spec.run_id}:web",
-                usage=duplicates_usage, trace=duplicates_trace,
-            )
-            web_duplicates = {web_name: other for web_name, other, _ in pairs
-                              if decisions.get(web_name) is True}
-            web.audit["semantic_dedup"] = {
-                "pairs": pairs, "decisions": decisions, "usage": duplicates_usage,
-                "trace": duplicates_trace,
-            }
     rank = partial(_rank_by_value_and_similarity, alignment)
     stage_priority = {"film": 0, "scene": 1, "web": 2}
     accepted.sort(key=lambda row: (stage_priority[row[0].source], *rank(row)))
@@ -857,7 +861,7 @@ def run_open_generation(spec: GenerationSpec, session: Session, llm, embedder,
              for candidate, _, _ in accepted}
     tags, tag_rows, replacements, truncated = _assign_tag_dirs(
         spec, contents, library, tag_library, accepted, plans, dropped,
-        stage_limits=limits, cluster_sizes=cluster_sizes, web_duplicates=web_duplicates,
+        stage_limits=limits, cluster_sizes=cluster_sizes,
     )
 
     # ---- 5.5 描述通用化 ----
@@ -879,7 +883,7 @@ def run_open_generation(spec: GenerationSpec, session: Session, llm, embedder,
                            frame_count, runs, limits, library, hints, dir_hint,
                            usage, judge_usage, merged, verdicts, tag_rows,
                            alignment, replacements, verify_trace, verify_usage,
-                           truncated, descriptions_summary, dropped,
+                           truncated, descriptions_summary, dropped, semantic_dedup,
                            judge_trace=judge_trace, directory_targets=directory_targets,
                            clustering=clustering, web_search=web.audit)
     _write_report(settings, spec.task_id, report)

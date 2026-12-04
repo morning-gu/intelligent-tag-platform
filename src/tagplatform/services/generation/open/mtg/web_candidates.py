@@ -7,8 +7,6 @@ import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 
-import numpy as np
-
 from tagplatform.schemas import ContentJSON
 from tagplatform.services.generation import movie_memes
 from tagplatform.services.generation.open.mtg.merge import MergedCandidate
@@ -136,32 +134,3 @@ def _bind_candidates(client, session: movie_memes.SearchSession, directories: li
             candidate_id=key, web_meme=item,
         ))
     return rows
-
-
-def web_similarity_pairs(accepted: list, embedder, min_cosine: float,
-                         candidate_vectors: dict | None) -> list[tuple[str, str, float]]:
-    """每条网络词召回一个最接近的生成词，交给已有的同义复核。"""
-    by_source: dict[str, dict[str, str]] = {"web": {}, "generated": {}}
-    for candidate, _, _ in accepted:
-        source = "web" if candidate.web_meme else "generated"
-        by_source[source].setdefault(normalize_key(candidate.tag), candidate.tag)
-    web, generated = by_source["web"], by_source["generated"]
-    if not web or not generated:
-        return []
-    vectors = dict(candidate_vectors or {})
-    names = list(dict.fromkeys([*web.values(), *generated.values()]))
-    missing = [name for name in names if name not in vectors]
-    if missing:
-        vectors.update(zip(missing, embedder.embed(missing, role="query"), strict=True))
-    generated_names = list(generated.values())
-    matrix = np.asarray([vectors[name] for name in generated_names])
-    pairs = []
-    for key, web_name in web.items():
-        if key in generated:
-            continue
-        similarities = matrix @ vectors[web_name]
-        index = int(np.argmax(similarities))
-        score = float(similarities[index])
-        if score >= min_cosine:
-            pairs.append((web_name, generated_names[index], score))
-    return pairs
