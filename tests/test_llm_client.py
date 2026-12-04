@@ -7,6 +7,7 @@ import sys
 from types import SimpleNamespace
 
 from tagplatform.capabilities.llm import MockLLMClient, OpenAIClient, make_llm_client
+from tagplatform.capabilities.llm.timing import timed_complete, timed_stage, timing_audit
 from tagplatform.settings import Settings
 
 
@@ -20,8 +21,16 @@ def test_openai_client_json_fallback_and_retry():
         if len(calls) == 1: raise RuntimeError("json_object not supported")
         return {"choices": [{"message": {"content": "[]"}}], "usage": {}}
     client = OpenAIClient("m", transport=flaky_transport, request_interval=0, max_retries=3)
-    resp = client.complete([{"role": "user", "content": "x"}], "r")
+    with timing_audit() as audit:
+        resp = timed_stage("judge", timed_complete, client, [{"role": "user", "content": "x"}],
+                           "r", attempt=1)
     assert resp.ok and resp.content == "[]" and calls[0] == {"type": "json_object"} and calls[1] is None
+    (call,) = audit["model_calls"]
+    assert (call["stage"], call["attempt"], call["ok"]) == ("judge", 1, True)
+    assert [(req["attempt"], req["json_mode"], req["ok"]) for req in call["requests"]] == [
+        (0, True, False), (1, False, True),
+    ]
+    assert all(0 <= req["elapsed_ms"] <= call["elapsed_ms"] for req in call["requests"])
 
 
 def test_openai_client_all_fail_returns_not_ok():
@@ -47,20 +56,32 @@ def test_openai_stream_preserves_finish_reason_and_trailing_usage(monkeypatch):
         assert kwargs["stream"] is True and kwargs["max_tokens"] == 8192
         return (SimpleNamespace(model_dump=lambda chunk=chunk: chunk) for chunk in stream)
 
+    class FakeHttpClient:
+        def send(self, request, **kwargs):
+            return SimpleNamespace(status_code=request)
+
     def fake_openai(**kwargs):
-        return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        def send_and_create(**request):
+            kwargs["http_client"].send(429)
+            kwargs["http_client"].send(200)
+            return create(**request)
+        return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=send_and_create)))
 
     monkeypatch.setenv("OPENAI_BASE_URL", "https://example.invalid/v1")
     monkeypatch.setenv("OPENAI_API_KEY", "fake-key")
-    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(OpenAI=fake_openai))
+    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(
+        OpenAI=fake_openai, DefaultHttpxClient=FakeHttpClient))
     client = OpenAIClient("m", request_interval=0, max_retries=1, max_tokens=8192)
 
-    response = client.complete([{"role": "user", "content": "评分"}], "r")
+    with timing_audit() as audit:
+        response = timed_complete(client, [{"role": "user", "content": "评分"}], "r")
 
     assert response.ok
     assert response.content == '{"tags":[{"id":1}'
     assert response.raw["choices"][0]["finish_reason"] == "length"
     assert response.usage == usage
+    (request,) = audit["model_calls"][0]["requests"]
+    assert [send["status_code"] for send in request["http_sends"]] == [429, 200]
 
 
 # ---------- 工厂与懒导入 ----------

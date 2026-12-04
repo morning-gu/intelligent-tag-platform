@@ -161,6 +161,11 @@ def test_open_end_to_end(session, content_fixture, mtg_settings, tmp_path):
     assert len(report["accepted"]) == 1
     assert report["clustering"]["input"] == 9
     assert len(report["clustering"]["clusters"]) == 1
+    timing = report["timing"]
+    assert {"generation", "judge", "clustering", "semantic_dedup", "library_alignment"} <= set(
+        timing["stages_ms"])
+    assert all(value >= 0 for value in timing["stages_ms"].values())
+    assert {row["stage"] for row in timing["model_calls"]} >= {"generation", "judge"}
     # judge 原始响应随审计落盘：整片归零时能分清 null / 漏字段 / 格式漂移。
     assert [row["attempt"] for row in report["judge_trace"]["raw"]] == [0]
     assert json.loads(report["judge_trace"]["raw"][0]["content"])
@@ -594,6 +599,8 @@ def test_open_semantic_dedup_filters_all_sources_before_library_alignment(
     assert report["clustering"]["input"] == 2
     dedup = report["semantic_dedup"]
     assert dedup["usage"]["calls"] == 1
+    (call,) = [call for call in report["timing"]["model_calls"] if call["stage"] == "semantic_dedup"]
+    assert call["elapsed_ms"] >= 0 and call["attempt"] == 0
     if response_kind == "valid":
         assert alignment_inputs == [[(meme.term, "web", "dir_theme")]]
         assert [(tag.tag_name, tag.candidate_sources, tag.dir_id) for tag in out] == [

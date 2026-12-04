@@ -98,3 +98,5 @@ Judge 不再单独返回 `dir_fits` 目录契合布尔值，而是将标签与�
 一阶段代表词最终挂载到全片级时，所在簇须有至少 3 个候选样本，包含代表词自身。样本不足的候选记入 `dropped`，由后续合格候选补位。该门槛同时适用于新词与库内复用，场景级、角色级和二阶段产出继续使用各自的证据规则。
 
 审计用 `runs` 记录两阶段的原始候选和分批请求，用 `merged` 记录送审候选，用 `verdicts` 和 `judge_trace` 记录判决和原始响应。候选编号串起 `dropped` 的淘汰原因、`clustering` 的簇成员和代表、`semantic_dedup` 的组内选词、`library.truncated` 的配额淘汰及 `accepted` 的最终去向。评测漏斗分别展示聚类和语义判重后的保留数。 [提示词样本](open-tag-prompts/README.md)
+
+生成审计的 `timing.stages_ms` 记录生成、Judge、过滤、聚类、语义判重、库词对齐、挂载和释义补写。开放评测在 `review/<影片 ID>.json` 中单独记录独立复评耗时。两个文件的 `timing.model_calls` 按次记录模型、请求编号、解析重试编号、是否为恢复请求和包含退避的总耗时。底层请求记录 JSON 模式、状态和包括读取完整响应在内的耗时；SDK 内部重复发送另记到收到 HTTP 响应头的耗时。整片生成重试的历史耗时保存在生成审计的 `generation_attempts`。开启热梗搜索时，其后台模型调用记录在 `web_search.search_trace.model_calls`。

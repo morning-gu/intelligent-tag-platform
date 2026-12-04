@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 
+from tagplatform.capabilities.llm.timing import timed_complete
 from tagplatform.capabilities.llm.usage import accumulate_usage
 from tagplatform.capabilities.prompts.mtg import SEMANTIC_DEDUP_PROMPT
 
@@ -67,7 +68,7 @@ def select_duplicate_winners(client, accepted: list, *, run_id: str) -> tuple[di
     audit = {"input": len(request), "kept": len(request), "groups": [],
              "weights": SCORE_WEIGHTS, "usage": usage}
     try:
-        response = client.complete(_messages(request), f"{run_id}:semantic-dedup")
+        response = timed_complete(client, _messages(request), f"{run_id}:semantic-dedup")
     except Exception as exc:  # 判重不可用时保留候选
         accumulate_usage(usage)
         logger.warning("候选语义判重调用失败：%s", type(exc).__name__)

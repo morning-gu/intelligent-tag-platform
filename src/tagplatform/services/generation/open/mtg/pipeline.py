@@ -15,6 +15,7 @@ from pathlib import Path
 
 from sqlalchemy.orm import Session
 
+from tagplatform.capabilities.llm.timing import current_timing, timed_stage, timing_audit
 from tagplatform.services.generation.base import Evidence, GenerationSpec, ProducedTag
 from tagplatform.services.generation.open.mtg import keyframes as keyframes_mod
 from tagplatform.services.generation.open.mtg.catalog_align import (
@@ -270,7 +271,7 @@ def _judge_merged_candidates(settings: Settings, spec: GenerationSpec, llm,
             for m in merged
         ]
         try:
-            verdicts = judge_candidates(client, contents, payload,
+            verdicts = timed_stage("judge", judge_candidates, client, contents, payload,
                                         run_id=spec.run_id, usage=judge_usage,
                                         modalities=modalities,
                                         frame_parts=frame_parts,
@@ -759,12 +760,22 @@ def _build_report(settings: Settings, spec: GenerationSpec, llm, contents,
 def run_open_generation(spec: GenerationSpec, session: Session, llm, embedder,
                         judge_client=None,
                         settings: Settings | None = None) -> list[ProducedTag]:
-    """跑一次开放式生成，返回落库前的 ProducedTag 列表（不写库）。
-
-    `settings` 传 run 级副本（开放评测用：定格生产配置并重定向审计目录）；
-    None 时回落进程级 `get_settings()`，生产执行器不传参，行为不变。
-    """
+    """跑一次开放生成，返回落库前的标签，并记录阶段和模型耗时。"""
     settings = settings or get_settings()
+    with timing_audit() as timing:
+        try:
+            return _run_open_generation(spec, llm, embedder, judge_client, settings)
+        except Exception as exc:
+            if not timing.get("report_written"):
+                _write_report(settings, spec.task_id, {
+                    "task_id": spec.task_id, "asset_id": spec.asset_id, "version": MTG_VERSION,
+                    "error": f"{type(exc).__name__}: {exc}",
+                })
+            raise
+
+
+def _run_open_generation(spec: GenerationSpec, llm, embedder, judge_client,
+                         settings: Settings) -> list[ProducedTag]:
     batch = spec.policy.generation_batch
     if batch is not None:
         settings = settings.model_copy(update={
@@ -777,8 +788,8 @@ def run_open_generation(spec: GenerationSpec, session: Session, llm, embedder,
     # 输入模态（默认三种全开）。消融实验只改这一项，其余参数一律不动——
     # 见 `eval/ablation.py` 的纪律说明。
     modalities = settings.mtg_modality_set
-    frames = (keyframes_mod.plan_scene_frames(
-        contents, settings.dataset_root,
+    frames = (timed_stage(
+        "frames", keyframes_mod.plan_scene_frames, contents, settings.dataset_root,
         per_scene=settings.mtg_frames_per_scene,
         max_frames=settings.mtg_max_frames,
         movie_asset_root=settings.movie_asset_root,
@@ -811,7 +822,8 @@ def run_open_generation(spec: GenerationSpec, session: Session, llm, embedder,
         return []
 
     # ---- 0. 标签库：给模型看的"已有标签"清单（只读，绝不写库）----
-    library, hints = _load_library_context(settings, spec, embedder, contents)
+    library, hints = timed_stage("library_context", _load_library_context,
+                                 settings, spec, embedder, contents)
     directories = _directory_entries(tag_library, expandable_dirs)
     dir_hint = sorted(directories, key=lambda item: (item["path"], item["dir_id"]))
     scene_client = _sample_client(
@@ -821,8 +833,8 @@ def run_open_generation(spec: GenerationSpec, session: Session, llm, embedder,
     web = start_web_search(settings, contents, dir_hint, llm,
                            enabled=spec.policy.web_memes_enabled is True)
     try:
-        runs, merged = generate_directory_candidates(
-            scene_client, film_client, contents, frames, modalities, directories=dir_hint,
+        runs, merged = timed_stage(
+            "generation", generate_directory_candidates, scene_client, film_client, contents, frames, modalities, directories=dir_hint,
             hints=hints, run_id=spec.run_id, usage=usage,
             scene_batch_size=settings.mtg_scene_batch_size,
             directory_batch_size=settings.mtg_directory_batch_size)
@@ -830,7 +842,7 @@ def run_open_generation(spec: GenerationSpec, session: Session, llm, embedder,
         if web.future is not None:
             web.future.cancel()
         raise
-    merged.extend(web.collect())
+    merged.extend(timed_stage("web_wait", web.collect))
     directory_targets = {candidate.candidate_id: [candidate.dir_raw] for candidate in merged}
 
     # ---- 3. judge ----
@@ -843,24 +855,25 @@ def run_open_generation(spec: GenerationSpec, session: Session, llm, embedder,
         web_search=web.audit)
 
     # ---- 4. 过滤 + 证据 + 目录匹配 ----
-    accepted, dropped = _filter_candidates(
-        settings, contents, verdicts, merged, scoring_scene_ids(contents, modalities, frame_parts))
+    accepted, dropped = timed_stage(
+        "filter", _filter_candidates, settings, contents, verdicts, merged, scoring_scene_ids(contents, modalities, frame_parts))
 
-    accepted, clustering, candidate_vectors = cluster_scene_candidates(
-        accepted, embedder, scene_count=len(contents.content.scenes),
+    accepted, clustering, candidate_vectors = timed_stage(
+        "clustering", cluster_scene_candidates, accepted, embedder, scene_count=len(contents.content.scenes),
         directory_count=len(directories))
     cluster_sizes = {cluster["representative"]: len(cluster["members"])
                      for cluster in clustering["clusters"]}
-    accepted, semantic_dedup = _deduplicate_candidates(settings, spec, llm, accepted, dropped)
-    alignment, verify_usage, verify_trace = _align_and_verify_candidates(
-        settings, spec, llm, embedder, library, accepted, candidate_vectors=candidate_vectors)
+    accepted, semantic_dedup = timed_stage(
+        "semantic_dedup", _deduplicate_candidates, settings, spec, llm, accepted, dropped)
+    alignment, verify_usage, verify_trace = timed_stage(
+        "library_alignment", _align_and_verify_candidates, settings, spec, llm, embedder, library, accepted, candidate_vectors=candidate_vectors)
     rank = partial(_rank_by_value_and_similarity, alignment)
     stage_priority = {"film": 0, "scene": 1, "web": 2}
     accepted.sort(key=lambda row: (stage_priority[row[0].source], *rank(row)))
     plans = {candidate.tag: _plan(alignment, settings, candidate)
              for candidate, _, _ in accepted}
-    tags, tag_rows, replacements, truncated = _assign_tag_dirs(
-        spec, contents, library, tag_library, accepted, plans, dropped,
+    tags, tag_rows, replacements, truncated = timed_stage(
+        "mount", _assign_tag_dirs, spec, contents, library, tag_library, accepted, plans, dropped,
         stage_limits=limits, cluster_sizes=cluster_sizes,
     )
 
@@ -869,8 +882,8 @@ def run_open_generation(spec: GenerationSpec, session: Session, llm, embedder,
     # 的通用释义。模型照提示给了 desc 就直接用；没给或写得像剧情（含片名/
     # 人名/场景/“本片”）的，这里批量补写一次；补不出来就留空——宁可没有描述，
     # 也不把某一部片的剧情当标签释义落库。
-    descriptions_summary = _generalize_descriptions(spec, llm, contents, tags,
-                                                    tag_library)
+    descriptions_summary = timed_stage(
+        "description", _generalize_descriptions, spec, llm, contents, tags, tag_library)
 
     for tag, row in zip(tags, tag_rows, strict=True):
         definition = tag_library.tag(tag.tag_id) if tag.tag_id else None
@@ -894,6 +907,10 @@ def run_open_generation(spec: GenerationSpec, session: Session, llm, embedder,
 
 def _write_report(settings: Settings, task_id: str, report: dict) -> None:
     """审计报告落盘；写失败只告警，不影响生成结果。"""
+    timing = current_timing()
+    if timing is not None:
+        timing["report_written"] = True
+        report["timing"] = {key: timing[key] for key in ("stages_ms", "model_calls")}
     try:
         target = Path(settings.mtg_report_dir)
         target.mkdir(parents=True, exist_ok=True)

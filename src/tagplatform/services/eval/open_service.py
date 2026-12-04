@@ -78,6 +78,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from tagplatform.schemas import ContentJSON
+from tagplatform.capabilities.llm.timing import elapsed_ms, timed_stage, timing_audit
 from tagplatform.capabilities.prompts.open_review import REVIEW_PROMPT_VERSION
 from tagplatform.services.eval.dataset import (
     load_movie_content,
@@ -224,15 +225,17 @@ class _OpenJob:
     live_lock: threading.Lock = field(default_factory=threading.Lock)
 
 
-def _judge_references(run_settings: Settings, tt: str) -> dict[tuple, dict]:
-    """按最终标签和挂载点取参考分，旧审计按最终标签名回退。"""
+def _read_generation_audit(path: Path) -> dict:
     try:
-        audit = json.loads((Path(run_settings.mtg_report_dir) / f"{tt}.json")
-                           .read_text(encoding="utf-8"))
+        audit = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    if not isinstance(audit, dict):
-        return {}
+    return audit if isinstance(audit, dict) else {}
+
+
+def _judge_references(run_settings: Settings, tt: str) -> dict[tuple, dict]:
+    """按最终标签和挂载点取参考分，旧审计按最终标签名回退。"""
+    audit = _read_generation_audit(Path(run_settings.mtg_report_dir) / f"{tt}.json")
     verdicts = {row.get("candidate_id") or row["tag"]: row
                 for row in audit.get("verdicts") or []
                 if isinstance(row, dict) and row.get("tag")}
@@ -722,13 +725,18 @@ class OpenEvalService:
         review_error: str | None = None
         produced: list = []
         frame_parts: list[dict] = []
-        for _attempt in range(1 + RETRY_PER_MOVIE):
+        generation_attempts = []
+        audit_path = Path(job.run_settings.mtg_report_dir) / f"{tt}.json"
+        for attempt in range(1 + RETRY_PER_MOVIE):
+            attempt_started = time.perf_counter()
+            produce_started = False
             try:
                 content = load_movie_content(job.dataset_root, tt)
                 title = content.asset.title
                 spec = build_spec(job.context, content=content,
                                   task_id=tt, asset_id=tt,
                                   run_id=f"{job.run_id}:{tt}")
+                produce_started = True
                 produced = job.context.producer.produce(
                     spec, None, self._llm, self._embedder,
                     settings=job.run_settings)
@@ -738,6 +746,19 @@ class OpenEvalService:
             except Exception as exc:  # noqa: BLE001 —— 单片失败兜底：记 error 继续收敛
                 error = f"{type(exc).__name__}: {exc}"
                 produced = []
+                generation_attempts.append({
+                    "attempt": attempt, "elapsed_ms": elapsed_ms(attempt_started), "error": error,
+                    "timing": _read_generation_audit(audit_path).get("timing") if produce_started else None,
+                })
+        if generation_attempts:
+            audit = _read_generation_audit(audit_path)
+            if error is None:
+                generation_attempts.append({"attempt": attempt, "elapsed_ms": elapsed_ms(attempt_started)})
+            try:
+                audit_path.parent.mkdir(parents=True, exist_ok=True)
+                _dump_json(audit_path, {**audit, "generation_attempts": generation_attempts})
+            except OSError:
+                logger.exception("无法保存开放生成重试耗时 %s", tt)
         result = OpenMovieResult(tt=tt, title=title, ok=error is None,
                                  error=error, hits=hits, new_words=new_words,
                                  review_error=review_error, elapsed_ms=None)
@@ -863,11 +884,14 @@ class OpenEvalService:
         review_trace: dict = {}
         try:
             if review_rows:
-                reviewed = review_movie_tags(
-                    self._review_client, content, review_rows, modalities=modalities,
-                    frame_parts=frame_parts,
-                    run_id=f"{run_id}:{tt}", request_slot=self._review_slots,
-                    trace=review_trace, value_weights=self.settings.tag_value_weights)
+                with timing_audit() as review_timing:
+                    review_trace["timing"] = review_timing
+                    reviewed = timed_stage(
+                        "independent_review", review_movie_tags, self._review_client,
+                        content, review_rows, modalities=modalities,
+                        frame_parts=frame_parts,
+                        run_id=f"{run_id}:{tt}", request_slot=self._review_slots,
+                        trace=review_trace, value_weights=self.settings.tag_value_weights)
                 fields = ("pass", "relevance", "semantics", "value", "reason",
                           "evidence_scene_ids", "evaluated")
                 reviews = [{key: row[key] for key in (*fields, "web_usage_supported") if key in row}
