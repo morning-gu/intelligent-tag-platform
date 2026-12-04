@@ -93,39 +93,64 @@ unit、nginx 站点配置与 `requirements.lock` 均在 `deploy/` 下）。
 
 前缀 `TAGPLT_`（读 `.env` 与进程环境）：
 
-| 变量                                     | 默认值                  | 说明                                                                                            |
-| ---------------------------------------- | ----------------------- | ----------------------------------------------------------------------------------------------- |
-| `OPENAI_BASE_URL` / `OPENAI_API_KEY` | 无                      | OpenAI 兼容端点地址与密钥；LLM 生成必需，未设置时 complete 报错指引复制 `.env.example`        |
-| `TAGPLT_DATABASE_PATH`                 | `data/tagplatform.db` | SQLite 数据库文件路径（迁移与应用共用）                                                         |
-| `TAGPLT_ADMIN_PASSWORD`                | `admin123`            | 首管理员启动引导密码（user_account 空表时创建 admin 账号；生产务必经本变量改强密码）            |
-| `TAGPLT_SESSION_SECRET`                | `dev-secret`          | 会话令牌 HMAC 密钥；**生产必改**（默认值仅供开发/测试，泄漏即可伪造任意用户登录态）       |
-| `TAGPLT_USE_MOCK_LLM`                  | `false`               | true = 确定性 MockLLMClient（零网络，测试/冒烟）                                                |
-| `TAGPLT_USE_MOCK_EMBEDDER`             | `false`               | true = 确定性 MockEmbedder（不下载模型）                                                        |
-| `TAGPLT_EMBEDDING_BACKEND`             | `local`               | 嵌入后端：`local`（sentence-transformers 本地）/ `remote`（OpenAI 兼容 /v1/embeddings）         |
-| `TAGPLT_EMBEDDING_MODEL`               | `BAAI/bge-m3`         | local 后端句向量模型名或本地模型路径（1024 维）                                                 |
-| `TAGPLT_EMBEDDING_API_BASE`            | 空                    | remote 后端服务地址（含 `/v1` 前缀，如 `http://9.15.87.193:8193/v1`）；backend=remote 时必填   |
-| `TAGPLT_EMBEDDING_API_MODEL`           | `bge-m3`              | remote 后端请求的 model 名                                                                      |
-| `TAGPLT_EMBEDDING_API_BATCH`           | `32`                  | remote 后端分批请求上限（大目录标签集按批编码）                                                 |
-| `TAGPLT_EMBEDDING_API_TIMEOUT`         | `60`                  | remote 后端单请求超时秒数                                                                       |
-| `TAGPLT_GENERATION_WORKERS`            | `2`                   | 生成任务线程池大小；0 = 同步执行（submit 返回即任务完成）                                       |
-| `TAGPLT_LLM_MODEL`                     | `qwen3.7-plus`        | LLM 模型名                                                                                      |
-| `TAGPLT_MTG_JUDGE_MODEL`               | `deepseek-v4.1-flash` | 模式 B 开放生成 Judge 审核模型名                                                                |
-| `TAGPLT_RECALL_TOP_K_PER_TYPE`         | `50`                  | 模式 A 向量 + BM25 召回经 RRF 融合后的全局候选上限（变量名为兼容旧配置保留）                     |
-| `TAGPLT_CLOSED_BATCH_SIZE`             | `1`                   | 模式 A 目录组内分批上限：每批一次 LLM 调用（防输出截断），组内批次全部完成后合并再门控截断      |
-| `TAGPLT_OPEN_LIBRARY_SUSPECT_COSINE`   | `0.75`                | 模式 B 库内对齐疑似余弦阈值：与库内最近标签相似度 ≥ 该值时送 LLM 概念复核                       |
-| `TAGPLT_OPEN_LIBRARY_NAME_OVERLAP`     | `0.40`                | 模式 B 库内对齐疑似字面重合阈值：字符 Jaccard ≥ 该值时送 LLM 概念复核                           |
-| `TAGPLT_MEDIA_ROOT`                    | `data/media/`         | 上传视频存盘根目录（上传时按需创建；数据备份需覆盖该目录）                                      |
+| 变量                                     | 默认值                  | 说明                                                                                                                                |
+| ---------------------------------------- | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `OPENAI_BASE_URL` / `OPENAI_API_KEY` | 无                      | OpenAI 兼容端点地址与密钥；LLM 生成必需，未设置时 complete 报错指引复制 `.env.example`                                            |
+| `TAGPLT_DATABASE_PATH`                 | `data/tagplatform.db` | SQLite 数据库文件路径（迁移与应用共用）                                                                                             |
+| `TAGPLT_ADMIN_PASSWORD`                | `admin123`            | 首管理员启动引导密码（user_account 空表时创建 admin 账号；生产务必经本变量改强密码）                                                |
+| `TAGPLT_SESSION_SECRET`                | `dev-secret`          | 会话令牌 HMAC 密钥；**生产必改**（默认值仅供开发/测试，泄漏即可伪造任意用户登录态）                                           |
+| `TAGPLT_USE_MOCK_LLM`                  | `false`               | true = 确定性 MockLLMClient（零网络，测试/冒烟）                                                                                    |
+| `TAGPLT_USE_MOCK_EMBEDDER`             | `false`               | true = 确定性 MockEmbedder（不下载模型）                                                                                            |
+| `TAGPLT_EMBEDDING_BACKEND`             | `local`               | 嵌入后端：`local`（sentence-transformers 本地）/ `remote`（OpenAI 兼容 /v1/embeddings）                                         |
+| `TAGPLT_EMBEDDING_MODEL`               | `BAAI/bge-m3`         | local 后端句向量模型名或本地模型路径（1024 维）                                                                                     |
+| `TAGPLT_EMBEDDING_API_BASE`            | 空                      | remote 后端服务地址（含 `/v1` 前缀，如 `http://9.15.87.193:8193/v1`）；backend=remote 时必填                                    |
+| `TAGPLT_EMBEDDING_API_MODEL`           | `bge-m3`              | remote 后端请求的 model 名                                                                                                          |
+| `TAGPLT_EMBEDDING_API_BATCH`           | `32`                  | remote 后端分批请求上限（大目录标签集按批编码）                                                                                     |
+| `TAGPLT_EMBEDDING_API_TIMEOUT`         | `60`                  | remote 后端单请求超时秒数                                                                                                           |
+| `TAGPLT_GENERATION_WORKERS`            | `2`                   | 生成任务线程池大小；0 = 同步执行（submit 返回即任务完成）                                                                           |
+| `TAGPLT_LLM_MODEL`                     | `qwen3.7-plus`        | LLM 模型名                                                                                                                          |
+| `TAGPLT_MTG_JUDGE_MODEL`               | `deepseek-v4.1-flash` | 模式 B 开放生成 Judge 审核模型名                                                                                                    |
+| `TAGPLT_RECALL_TOP_K_PER_TYPE`         | `50`                  | 模式 A 向量 + BM25 召回经 RRF 融合后的全局候选上限（变量名为兼容旧配置保留）                                                        |
+| `TAGPLT_CLOSED_BATCH_SIZE`             | `1`                   | 模式 A 目录组内分批上限：每批一次 LLM 调用（防输出截断），组内批次全部完成后合并再门控截断                                          |
+| `TAGPLT_OPEN_LIBRARY_SUSPECT_COSINE`   | `0.75`                | 模式 B 库内对齐疑似余弦阈值：与库内最近标签相似度 ≥ 该值时送 LLM 概念复核                                                          |
+| `TAGPLT_OPEN_LIBRARY_NAME_OVERLAP`     | `0.40`                | 模式 B 库内对齐疑似字面重合阈值：字符 Jaccard ≥ 该值时送 LLM 概念复核                                                              |
+| `TAGPLT_MEDIA_ROOT`                    | `data/media/`         | 上传视频存盘根目录（上传时按需创建；数据备份需覆盖该目录）                                                                          |
 | `TAGPLT_EVAL_DATASET_ROOT`             | `/cache/MovieTags`    | 闭环/开放评测基准数据集根（`gt/*.csv` 三列 gt + `data/<ttID>/content.json`，全程只读；换数据集 = 改本变量，不接受前端提交路径） |
-| `TAGPLT_EVAL_OUTPUT_ROOT`              | `data/eval/closed`    | 闭环评测产物落盘根（meta/进度/报告三件套；闭环评测代码唯一的写盘位置）                          |
-| `TAGPLT_OPEN_EVAL_OUTPUT_ROOT`         | `data/eval/open`      | 开放评测产物落盘根（meta/报告/产出与评审快照；开放评测代码唯一的写盘位置）                      |
-| `TAGPLT_OPEN_EVAL_REVIEW_MODEL`        | 空                    | 开放评测独立评审模型名；留空时回落 `TAGPLT_LLM_MODEL`                                           |
-| `TAGPLT_LOG_LEVEL`                     | `INFO`                | 根日志级别；生成流水线与过滤责任链的逐步日志走 INFO，设 `DEBUG` 可看到每环节传入/传出的标签名 |
+| `TAGPLT_EVAL_OUTPUT_ROOT`              | `data/eval/closed`    | 闭环评测产物落盘根（meta/进度/报告三件套；闭环评测代码唯一的写盘位置）                                                              |
+| `TAGPLT_OPEN_EVAL_OUTPUT_ROOT`         | `data/eval/open`      | 开放评测产物落盘根（meta/报告/产出与评审快照；开放评测代码唯一的写盘位置）                                                          |
+| `TAGPLT_OPEN_EVAL_REVIEW_MODEL`        | 空                      | 开放评测独立评审模型名；留空时回落 `TAGPLT_LLM_MODEL`                                                                             |
+| `TAGPLT_BAIDU_SEARCH_API_KEY`          | 空                      | 百度千帆联网搜索 API Key（`bce-v3/AK/SK`，作 Bearer token）；空 = 该供应商不可用                                                  |
+| `TAGPLT_BOCHA_SEARCH_API_KEY`          | 空                      | 博查开放平台 API Key（Web Search 与 AI Search 共用）；空 = 该供应商不可用                                                           |
+| `TAGPLT_HTTP_PROXY`                    | 空                      | 联网搜索与工具调用统一 HTTP 代理；空 = 直连                                                                                         |
+| `TAGPLT_HTTP_VERIFY_SSL`               | `true`                | HTTP SSL 证书校验；企业内网代理拦截 TLS 时设 `false`，外网保持 `true`                                                           |
+| `TAGPLT_HTTP_TIMEOUT`                  | `15`                  | 联网搜索单请求超时秒数                                                                                                              |
+| `TAGPLT_LOG_LEVEL`                     | `INFO`                | 根日志级别；生成流水线与过滤责任链的逐步日志走 INFO，设 `DEBUG` 可看到每环节传入/传出的标签名                                     |
 
 其余 `TAGPLT_*` 配置项（温度、限速间隔、白名单等）见 `src/tagplatform/settings.py`。
 
 ## 网页搜索与影片热梗实验
 
-配置 `TAGPLT_BOCHA_SEARCH_API_KEY` 后，可在 Python 中调用博查搜索。
+联网搜索有两个可互换的供应商（博查 / 百度千帆），统一入口在
+`tagplatform.capabilities.tools.search`：
+
+```python
+from tagplatform.capabilities.tools import SEARCH_PROVIDERS, build_web_search_tool, web_search
+from tagplatform.settings import get_settings
+
+# provider 取 "bocha" | "baidu"；未知值直接抛 ValueError，不静默回落到另一家
+tool = build_web_search_tool(get_settings(), "bocha")
+hits, error = web_search(tool, "电影《流浪地球》获奖", max_results=5)
+for hit in hits:
+    print(hit.title, hit.url, hit.text[:80])
+```
+
+`web_search` 把两家不同形状的 items 归一成 `SearchHit(title, url, text, source)`，
+失败时 `hits` 为空、`error` 给原因。供应商密钥见环境变量表：
+`TAGPLT_BOCHA_SEARCH_API_KEY` / `TAGPLT_BAIDU_SEARCH_API_KEY`，两条链路共用
+`TAGPLT_HTTP_PROXY` / `TAGPLT_HTTP_VERIFY_SSL` / `TAGPLT_HTTP_TIMEOUT`。
+
+需要更细的供应商能力（博查 AI Search、百度 `markdown_content` 与评分数）时，
+仍可直接用各自工厂：
 
 ```python
 from tagplatform.capabilities.tools import build_bocha_search_tool
@@ -138,6 +163,7 @@ result = tool.execute({"query": "电影《流浪地球》访谈", "max_results":
 默认返回带摘要的网页。传入 `"mode": "ai"` 可使用非流式 AI Search，传入
 `"answer": True` 可请求生成答案。网页见返回值的 `items`，生成答案和模态卡见 `raw`。
 [博查 Web Search](https://docs.bocha.cn/api/web-search) · [博查 AI Search](https://docs.bocha.cn/api/ai-search)
+· [百度千帆 AI 搜索](https://cloud.baidu.com/doc/qianfan-api/s/Fm7tunn8c)
 
 在仓库根目录使用开发环境运行独立脚本，可以同时寻找影片衍生梗和贴合剧情的通用热词。DeepSeek
 使用 `deepseek-v4.1-flash`，需配置 `OPENAI_BASE_URL` 和 `OPENAI_API_KEY`。
@@ -168,6 +194,34 @@ python scripts/search_movie_memes.py data/search-experiments/we2/codex --final s
 system 提示词只含固定协议，动作与交稿字段的说明由脚本里的 pydantic 字段描述生成；片名和额度放在
 user 提示词末尾。修改动作或交稿字段时递增脚本里的 `PROTOCOL`，旧协议的未完成目录需新建实验，已完成的 v3 目录仍可恢复导出。
 
+## 标签生成模式
+
+「内容打标 → 创建任务」支持三种生成模式，模式决定输入哪些参数：
+
+| 模式           | 模式键        | 必填参数                                         | 产出                                                         |
+| -------------- | ------------- | ------------------------------------------------ | ------------------------------------------------------------ |
+| 封闭式（闭环） | `closed`    | 标签目录、最大标签数、最低置信度                 | 从所选目录的既有标签里挑选（`origin=closed`）              |
+| 开放式         | `open`      | 标签目录、最大标签数、最低置信度                 | 逐目录两阶段生成新词 + 库内对齐（`origin=open`）           |
+| 联网搜索       | `websearch` | 仅需影片名称 + 搜索 API（`bocha` / `baidu`） | 获奖情况/荣誉新词 + 素材来源库内命中（`origin=websearch`） |
+
+**联网搜索模式**不读识别内容（片名即全部输入：`MediaAsset.title`），也不选目录、
+不设最大标签数与最低置信度。标签落点由标签库结构固定：
+
+- **获奖情况/荣誉** → `属性类标签 / 获奖情况/荣誉`，作为新词候选进审核队列。每项
+  奖项一条独立标签值，写全颁奖机构、届次与具体奖项（如"第33届中国电影金鸡奖
+  最佳故事片奖"、"第92届奥斯卡金像奖最佳影片"）；覆盖国内外省级以上、国家级
+  协会/机构与国际专业组织颁发的奖项。
+- **素材来源** → `内容类标签 / 素材来源` 的**既有词表**，只在库内标签中挑选
+  （`origin=catalog`，与模式 A 同口径），不生成新词。
+
+两个目标目录都由标签库按名字解析：**目录缺失则该类零产出**，不会另找位置落库；
+两类都缺或片名为空时本轮零产出。检索失败按"无检索资料"继续（prompt 里显式说明），
+只有 LLM 调用失败或两次解析失败才让任务失败。产出全部为 `pending`，等人工审核。
+
+供应商选择落 `policy_json.search_provider` 留痕，重试同一任务沿用原供应商。
+mock LLM（`TAGPLT_USE_MOCK_LLM=true`）自带 `zero_network`，会跳过检索、只凭片名作答，
+因此测试与冒烟全程不联网。
+
 ## 测试
 
 ```bash
@@ -194,7 +248,7 @@ src/tagplatform/
 │   ├── storage/            SQLAlchemy ORM 模型与数据库会话（结构由 alembic 管理）
 │   ├── embed/ + vectors.py 句向量嵌入（local / remote / mock）与相似度计算
 │   ├── llm/                OpenAI 兼容客户端 / Mock / 用量统计
-│   ├── tools/              外部工具协议、注册表与联网搜索
+│   ├── tools/              外部工具协议、注册表与联网搜索（`search` 统一分发博查/百度）
 │   ├── prompts/            本地化提示词常量与只读注册表（closed / open / open_review / assets）
 │   └── adapters/           内容源与视觉模型适配
 ├── schemas/                影视内容 JSON 契约与上游数据解析
@@ -202,7 +256,9 @@ src/tagplatform/
 │   ├── tags/               阶段 1：标签库导入治理（Excel/XML）、目录树读取与挂载点解析
 │   ├── content/            内容识别导入、视频资产构建、审核后标签入库
 │   ├── generation/         阶段 2：模式 A（closed 封闭提取）、模式 B（open/mtg 逐目录两阶段
-│   │                       生成 + Judge + 聚类 + 库内对齐）、过滤责任链、结果落库与人工审核
+│   │                       生成 + Judge + 聚类 + 库内对齐）、模式 C（websearch 只凭片名的
+│   │                       联网搜索：获奖情况/荣誉新词 + 素材来源库内命中）、过滤责任链、
+│   │                       结果落库与人工审核
 │   ├── eval/               闭环评测、开放评测（独立盲评与报告）、消融/排序/一致性与质量指标
 │   └── auth/               阶段 3：账号密码哈希、会话认证与用户管理
 ├── orchestration/          跨服务编排与接口 DTO 装配（供 api/ 调用）

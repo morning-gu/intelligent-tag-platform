@@ -5,7 +5,10 @@
 - v1（0006）带数据升至 head：旧业务表清除，user_account 与父/子 media_asset
   原样保留，v2 约束/部分唯一索引生效；
 - 0017：tag_change_log.task_id 回填与回滚；
-- 0019：tag_catalog.applicable_scope 历史组合值归一、CHECK 收紧、回滚重入。
+- 0019：tag_catalog.applicable_scope 历史组合值归一、CHECK 收紧、回滚重入；
+- 0020：pre_asset_tag 增列 candidate_provenance_json，存量行与索引原样保留；
+- 0021：tag_generation_task.mode 与 pre_asset_tag.origin 放行 websearch、
+  存量行逐列照搬、回滚丢弃 websearch 行并恢复两值约束、再升可重入。
 """
 
 import os
@@ -23,6 +26,7 @@ from tagplatform.capabilities.storage.models import (
     PreAssetTag,
     TagCatalog,
     TagDefine,
+    TagGenerationTask,
     UserAccount,
 )
 from tagplatform.settings import get_settings
@@ -312,6 +316,126 @@ def test_0019_downgrade_and_roundtrip(rehearsal):
 
     assert _fk_check(db_path) == []
 
+
+def _insert_asset(conn, asset_id):
+    """彩排用最小资产行（多次调用同一 id 会撞主键，故单列出来）。"""
+    conn.execute(
+        "INSERT INTO media_asset (asset_id, asset_type, parent_id, title,"
+        " duration_ms, video_uri, created_at)"
+        " VALUES (?, 'movie', NULL, '彩排影片', 120000, NULL, ?)",
+        (asset_id, TS),
+    )
+
+
+def _insert_task(conn, asset_id, task_id, mode):
+    conn.execute(
+        "INSERT INTO tag_generation_task (task_id, asset_id, mode, status)"
+        " VALUES (?, ?, ?, 'succeeded')",
+        (task_id, asset_id, mode),
+    )
+
+
+def test_0021_upgrade_widens_mode_and_origin(rehearsal):
+    """0021 upgrade：两表 CHECK 放行 websearch，存量 closed/open 行逐列照搬。"""
+    cfg, db_path = rehearsal
+    command.upgrade(cfg, "0020")
+
+    conn = sqlite3.connect(str(db_path))
+    _insert_asset(conn, "asset_1")
+    _insert_task(conn, "asset_1", "task_old", "closed")
+    conn.execute(
+        "INSERT INTO pre_asset_tag (asset_id, target_type, target_id,"
+        " candidate_name, origin, review_status)"
+        " VALUES ('asset_1', 'content', 'asset_1', '旧候选', 'open', 'pending')"
+    )
+    conn.commit()
+    conn.close()
+
+    command.upgrade(cfg, "head")
+
+    task_sql = _create_table_sql(db_path, "tag_generation_task") or ""
+    pre_sql = _create_table_sql(db_path, "pre_asset_tag") or ""
+    assert "mode IN ('closed', 'open', 'websearch')" in task_sql
+    assert "origin IN ('closed', 'open', 'websearch')" in pre_sql
+    assert {"idx_gen_task_asset", "idx_gen_task_status", "idx_gen_task_batch",
+            "idx_pre_tag_asset", "idx_pre_tag_task", "idx_pre_tag_review",
+            "ux_pre_tag_catalog", "ux_pre_tag_candidate"} <= _index_names(db_path)
+
+    with sqlite3.connect(str(db_path)) as conn:
+        # 存量数据原样保留（只加宽不改值）
+        assert conn.execute(
+            "SELECT mode FROM tag_generation_task WHERE task_id='task_old'"
+        ).fetchone()[0] == "closed"
+        assert conn.execute(
+            "SELECT origin FROM pre_asset_tag WHERE candidate_name='旧候选'"
+        ).fetchone()[0] == "open"
+
+    # 新取值可落库，旧枚举之外的取值仍被 CHECK 挡住
+    engine = create_engine_for(str(db_path))
+    try:
+        with make_session_factory(engine)() as s:
+            s.add(PreAssetTag(asset_id="asset_1", target_type="content",
+                              target_id="asset_1",
+                              candidate_name="第33届中国电影金鸡奖最佳故事片奖",
+                              origin="websearch", review_status="pending",
+                              task_id="task_old"))
+            s.commit()
+            task = s.get(TagGenerationTask, "task_old")
+            task.mode = "websearch"
+            s.commit()
+            assert s.query(PreAssetTag).filter_by(origin="websearch").count() == 1
+    finally:
+        engine.dispose()
+
+    with sqlite3.connect(str(db_path)) as conn:
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO tag_generation_task (task_id, asset_id, mode, status)"
+                " VALUES ('task_bad', 'asset_1', 'dummy', 'succeeded')"
+            )
+
+    assert _fk_check(db_path) == []
+
+
+def test_0021_downgrade_drops_websearch_and_roundtrips(rehearsal):
+    """0021 downgrade 回 0020：丢弃 websearch 产出、恢复两值 CHECK，可再升至 head。"""
+    cfg, db_path = rehearsal
+    command.upgrade(cfg, "head")
+
+    conn = sqlite3.connect(str(db_path))
+    _insert_asset(conn, "asset_1")
+    _insert_task(conn, "asset_1", "task_closed", "closed")
+    _insert_task(conn, "asset_1", "task_ws", "websearch")
+    for name, origin, task_id in [("闭环候选", "closed", "task_closed"),
+                                  ("联网奖项", "websearch", "task_ws")]:
+        conn.execute(
+            "INSERT INTO pre_asset_tag (asset_id, target_type, target_id,"
+            " candidate_name, origin, task_id, review_status)"
+            " VALUES ('asset_1', 'content', 'asset_1', ?, ?, ?, 'pending')",
+            (name, origin, task_id),
+        )
+    conn.commit()
+    conn.close()
+
+    command.downgrade(cfg, "0020")
+    task_sql = _create_table_sql(db_path, "tag_generation_task") or ""
+    pre_sql = _create_table_sql(db_path, "pre_asset_tag") or ""
+    assert "mode IN ('closed', 'open')" in task_sql
+    assert "origin IN ('closed', 'open')" in pre_sql
+    with sqlite3.connect(str(db_path)) as conn:
+        assert conn.execute(
+            "SELECT task_id FROM tag_generation_task ORDER BY task_id"
+        ).fetchall() == [("task_closed",)]
+        assert conn.execute(
+            "SELECT candidate_name FROM pre_asset_tag ORDER BY candidate_name"
+        ).fetchall() == [("闭环候选",)]
+
+    command.upgrade(cfg, "head")
+    assert "mode IN ('closed', 'open', 'websearch')" in (
+        _create_table_sql(db_path, "tag_generation_task") or "")
+    assert "origin IN ('closed', 'open', 'websearch')" in (
+        _create_table_sql(db_path, "pre_asset_tag") or "")
+    assert _fk_check(db_path) == []
 
 
 def test_0020_preserves_old_candidate_and_indexes(rehearsal):

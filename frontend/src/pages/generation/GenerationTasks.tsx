@@ -8,6 +8,9 @@
 // - 创建任务 Modal：资产多选（GET /assets，选完即收起下拉）+ mode 单选
 //   （默认开放）+ 可选策略两个数字输入 → POST tasks → 成功提示 + 刷新；策略仅在填写时携带，
 //   未填字段交由后端默认值（30 / 0.7）。
+// - 联网搜索模式（websearch）：只凭片名出标签（奖项/荣誉 + 素材来源），
+//   因此不选目录、不设最大标签数/最低置信度，改为选检索供应商（百度/
+//   博查）；该模式下也不做场景归并——片名就是全部输入。
 // - 场景资产（asset_type='scene'）：v2 内容识别只落影片级，场景行
 //   content_json 恒为 NULL——后端会把选中场景上溯归并到所属影片建任务，
 //   因此下拉里场景紧跟父影片排列并标注"归并到影片"，避免误解为按场景出
@@ -49,7 +52,12 @@ import OpenGenerationBatchFields, {
   type OpenGenerationBatchDraft,
 } from '../../components/OpenGenerationBatchFields'
 import TaskTagResults from '../../components/TaskTagResults'
-import { ORIGIN_COLORS, ORIGIN_LABELS } from '../../shared/labels'
+import {
+  ORIGIN_COLORS,
+  ORIGIN_LABELS,
+  SEARCH_PROVIDER_FALLBACK,
+  SEARCH_PROVIDER_LABELS,
+} from '../../shared/labels'
 
 /** 任务状态中文展示（键集与后端任务状态机一致）。 */
 const TASK_STATUS_LABELS: Record<string, string> = {
@@ -67,26 +75,34 @@ const TASK_STATUS_COLORS: Record<string, string> = {
   failed: 'red',
 }
 
-/** 创建弹窗表单值：资产非空多选、生成模式和可选策略。 */
+/** 创建弹窗表单值：资产非空多选 + mode（默认开放）+ 可选策略。
+ * websearch 模式只带 search_provider（供应商），不带目录/上限/置信度。 */
 interface CreateFormValues {
   asset_ids: string[]
   mode: string
   dir_ids?: string[]
   max_tags?: number
   min_confidence?: number
+  search_provider?: string
   generation_batch?: OpenGenerationBatchDraft
 }
 
-/** 资产下拉单项文案：场景行标注归并语义（影片/剧集保持原格式）。 */
-function assetOptionLabel(a: AssetSummary): string {
+/** 只凭片名执行的模式：不选目录、不设上限门槛，改选联网搜索供应商。 */
+const TITLE_ONLY_MODE = 'websearch'
+
+/** 资产下拉单项文案：场景行标注归并语义（影片/剧集保持原格式）。
+ * 联网搜索模式不做归并（只读片名），场景行按原样展示。 */
+function assetOptionLabel(a: AssetSummary, mergeHint: boolean): string {
   const base = `${a.title}（${a.asset_id}）`
-  return a.asset_type === 'scene' ? `${base}· 场景，任务归并到所属影片` : base
+  return a.asset_type === 'scene' && mergeHint
+    ? `${base}· 场景，任务归并到所属影片`
+    : base
 }
 
 /** 资产下拉候选：同一父级聚合——影片/剧集在前、其场景紧随其后。
  * 后端归并（场景 → 父影片）在 UI 上必须可见：光标选中场景时用户看到的
  * 是"会归并到影片"，任务列表出现的 asset_id 也就能对得上。 */
-function assetOptions(assets: AssetSummary[]) {
+function assetOptions(assets: AssetSummary[], mergeHint = true) {
   const groupOf = (a: AssetSummary) =>
     a.asset_type === 'scene' && a.parent_id !== null ? a.parent_id : a.asset_id
   return [...assets]
@@ -97,7 +113,7 @@ function assetOptions(assets: AssetSummary[]) {
       if (a.asset_type !== b.asset_type) return a.asset_type === 'scene' ? 1 : -1
       return a.asset_id < b.asset_id ? -1 : 1
     })
-    .map((a) => ({ value: a.asset_id, label: assetOptionLabel(a) }))
+    .map((a) => ({ value: a.asset_id, label: assetOptionLabel(a, mergeHint) }))
 }
 
 /** 行展开的任务详情面板：按 task_id 拉取详情，展示模型/Prompt 版本与
@@ -167,6 +183,7 @@ export default function GenerationTasks() {
   // 弹窗上挡住下面的字段，这里每选一次就收起（再点输入框可继续加选）。
   const [assetOpen, setAssetOpen] = useState(false)
   const [createForm] = Form.useForm<CreateFormValues>()
+  // 表单内当前 mode：只看不填（websearch 时隐藏目录/上限/置信度，改显供应商）
   const createMode = Form.useWatch('mode', createForm) ?? 'open'
   const batchConfig = useOpenGenerationBatchDefaults(createOpen && createMode === 'open')
 
@@ -215,6 +232,7 @@ export default function GenerationTasks() {
       .catch((err) => message.error(err instanceof Error ? err.message : '资产列表加载失败'))
       .finally(() => setAssetsLoading(false))
     setCreateOpen(true)
+      // 目录候选仅非 websearch 模式用得上，弹窗打开即预载（切模式就位）
     void loadDirectories()
   }
 
@@ -237,11 +255,17 @@ export default function GenerationTasks() {
     } catch {
       return // 必填校验失败（资产/mode）：字段已原位提示
     }
-    // 策略仅在用户填写时逐字段携带（未填字段交由后端默认值 30 / 0.7）
+    // 策略仅在用户填写时逐字段携带（未填字段交由后端默认值 30 / 0.7）；
+    // websearch 模式只带供应商——目录/上限/置信度对该模式无意义，
+    // 后端也不读（前端同时隐藏这些字段，避免用户以为生效）
     const policy: GenerationPolicyPayload = {}
-    if (values.max_tags !== undefined) policy.max_tags = values.max_tags
-    if (values.min_confidence !== undefined) policy.min_confidence = values.min_confidence
-    if (values.dir_ids?.length) policy.dir_ids = values.dir_ids
+    if (values.mode === TITLE_ONLY_MODE) {
+      policy.search_provider = values.search_provider ?? 'bocha'
+    } else {
+      if (values.max_tags !== undefined) policy.max_tags = values.max_tags
+      if (values.min_confidence !== undefined) policy.min_confidence = values.min_confidence
+      if (values.dir_ids?.length) policy.dir_ids = values.dir_ids
+    }
     const batch = values.mode === 'open'
       ? openGenerationBatchOverride(values.generation_batch, batchConfig.defaults)
       : undefined
@@ -376,7 +400,11 @@ export default function GenerationTasks() {
             name="asset_ids"
             label="资产"
             rules={[{ required: true, message: '请选择至少一个资产' }]}
-            extra="选场景资产也会归并到所属影片建任务（内容识别在影片级）。"
+                      extra={
+                        createMode === TITLE_ONLY_MODE
+                          ? '联网搜索只读取片名，场景资产按自身建任务、不归并到影片。'
+                          : '选场景资产也会归并到所属影片建任务（内容识别在影片级）。'
+                      }
           >
             <Select
               aria-label="资产多选"
@@ -385,33 +413,61 @@ export default function GenerationTasks() {
               onDropdownVisibleChange={setAssetOpen}
               onChange={() => setAssetOpen(false)}
               loading={assetsLoading}
-              options={assetOptions(assets)}
+              options={assetOptions(assets, createMode !== TITLE_ONLY_MODE)}
               placeholder="选择要生成标签的资产"
             />
           </Form.Item>
-          <Form.Item name="mode" label="模式" initialValue="open">
+          <Form.Item
+                      name="mode"
+                      label="模式"
+                      initialValue="open"
+                      extra={
+                        createMode === TITLE_ONLY_MODE
+                          ? '联网搜索只凭影片名称检索奖项/荣誉与素材来源：奖项落在「属性类标签/获奖情况/荣誉」，素材来源只从「内容类标签/素材来源」既有标签里选。'
+                          : undefined
+                      }
+                    >
             <Radio.Group
-              options={[
-                { value: 'open', label: ORIGIN_LABELS.open },
-                { value: 'closed', label: ORIGIN_LABELS.closed },
-              ]}
+                        options={Object.entries(ORIGIN_LABELS).map(([value, label]) => ({
+                          value,
+                          label,
+                        }))}
             />
           </Form.Item>
-          <Form.Item name="dir_ids" label="标签目录">
-            <Select mode="multiple" allowClear loading={directoriesLoading}
-              showSearch={{ optionFilterProp: 'label' }}
-              options={directoryChoices}
-              placeholder="默认全库，选择目录时包含其子目录" />
-          </Form.Item>
-          {createMode === 'open' && <OpenGenerationBatchFields {...batchConfig} />}
-          <Form.Item name="max_tags"
-            label={createMode === 'open' ? '一、二阶段标签上限' : '最大标签数'}
-            extra={createMode === 'open' ? '通过 Judge 且可挂载的网络标签另计。' : undefined}>
-            <InputNumber min={1} placeholder="默认 30" style={{ width: '100%' }} />
-          </Form.Item>
-          <Form.Item name="min_confidence" label="最低置信度">
-            <InputNumber min={0} max={1} step={0.1} placeholder="默认 0.7" style={{ width: '100%' }} />
-          </Form.Item>
+          {createMode === TITLE_ONLY_MODE ? (
+            <Form.Item
+              name="search_provider"
+              label="联网搜索 API"
+              initialValue="bocha"
+              extra="百度/博查两条检索通道；检索资料仅用于抽取，不写入标签。"
+            >
+              <Select
+                aria-label="联网搜索 API"
+                options={SEARCH_PROVIDER_FALLBACK.map((value) => ({
+                  value,
+                  label: SEARCH_PROVIDER_LABELS[value] ?? value,
+                }))}
+              />
+            </Form.Item>
+          ) : (
+            <>
+              <Form.Item name="dir_ids" label="标签目录">
+                <Select mode="multiple" allowClear loading={directoriesLoading}
+                  showSearch={{ optionFilterProp: 'label' }}
+                  options={directoryChoices}
+                  placeholder="默认全库，选择目录时包含其子目录" />
+              </Form.Item>
+              {createMode === 'open' && <OpenGenerationBatchFields {...batchConfig} />}
+              <Form.Item name="max_tags"
+                label={createMode === 'open' ? '一、二阶段标签上限' : '最大标签数'}
+                extra={createMode === 'open' ? '通过 Judge 且可挂载的网络标签另计。' : undefined}>
+                <InputNumber min={1} placeholder="默认 30" style={{ width: '100%' }} />
+              </Form.Item>
+              <Form.Item name="min_confidence" label="最低置信度">
+                <InputNumber min={0} max={1} step={0.1} placeholder="默认 0.7" style={{ width: '100%' }} />
+              </Form.Item>
+            </>
+          )}
         </Form>
       </Modal>
     </Card>

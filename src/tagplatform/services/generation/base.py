@@ -41,7 +41,10 @@ class GenerationPolicy:
       Sf 最高分 1 条保底、保底间按分竞争截断，剩余按分补足，2026/11/19 起），
       open 为一、二阶段生成标签合并后的上限，网络候选另计；
     - `max_tags_per_dir`：单目录产出上限（0 = 不限），防止一个目录刷满队列
-      （仅 open 的一、二阶段使用）。
+      （仅 open 的一、二阶段使用）；
+    - `search_provider`：联网搜索供应商（`bocha` | `baidu`，仅 websearch
+      使用）——由前端在联网搜索模式下选择，落 policy_json 留痕，重试同一
+      任务时沿用原供应商；
     - 合批参数可随开放任务保存，旧任务留空时使用服务配置。
     """
 
@@ -50,6 +53,7 @@ class GenerationPolicy:
     dir_ids: list[str] = field(default_factory=list)
     allow_new_tags: bool = True
     max_tags_per_dir: int = 0
+    search_provider: str = "bocha"
     generation_batch: OpenGenerationBatch | None = None
 
 

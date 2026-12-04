@@ -5,8 +5,8 @@
 import type { CandidateProvenance } from './candidateProvenance'
 import { apiFetch, buildSearchParams } from './client'
 
-/** 标签来源（= 任务模式：closed 闭环 / open 开放）。 */
-export type TagOrigin = 'closed' | 'open'
+/** 标签来源（= 任务模式：closed 闭环 / open 开放 / websearch 联网搜索）。 */
+export type TagOrigin = 'closed' | 'open' | 'websearch'
 
 /** 审核状态三态（与后端 _REVIEW_STATUSES 一致）。 */
 export type ReviewStatus = 'pending' | 'approved' | 'rejected'

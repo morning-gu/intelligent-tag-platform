@@ -43,7 +43,7 @@ def test_register_and_get_producer(restore_registry):
     p = _DummyProducer()
     register_producer(p)
     assert get_producer("dummy") is p
-    assert list_producers() == ["closed", "dummy", "open"]
+    assert list_producers() == ["closed", "dummy", "open", "websearch"]
 
 
 def test_register_duplicate_mode_raises_valueerror(restore_registry):

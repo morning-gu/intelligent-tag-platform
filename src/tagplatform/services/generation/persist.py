@@ -12,6 +12,10 @@
   `reviewer_id="system"` 并同步写正式挂载；库外新词（`origin ==
   "generated"`）落 `pending`，带候选目录（`candidate_dir_id`）与挂载点，
   等人工审核；
+- **websearch 任务**（`origin == "websearch"`）：两类产出**全部落 `pending`**
+  进人工审核——奖项是库外新词（需人核对届次/机构是否写全），素材来源虽是
+  库内既有标签，但"这部片子是不是改编"这个判断本身要人确认（用户口径：
+  命中才建标签进审核，不命中就不建）。因此本模式不进自动通过名单。
 - 已定稿行（approved / rejected）不动——重跑不得复活人工已定或已驳回的标签；
 - 去重边界是两个部分唯一索引：`ux_pre_tag_catalog`（asset×target×tag_id）
   与 `ux_pre_tag_candidate`（asset×target×candidate_name）。
@@ -36,6 +40,13 @@ from tagplatform.services.generation.provenance import CandidateProvenance
 FINALIZED_STATUSES = ("approved", "rejected")
 # 系统自动判定的审核人标识
 SYSTEM_REVIEWER = "system"
+# 合法产出来源（= 任务 mode，落 pre_asset_tag.origin，入库后不可变）
+LEGAL_ORIGINS = ("closed", "open", "websearch")
+# 库内命中即自动通过的来源：只有 open 走这条"重复不入审"口径。
+# websearch 的素材来源虽然是库内标签，但"该片是否改编自它"要人确认，
+# 因此明确不在名单内（原写法 `if origin == "closed"` 是二选一的白名单
+# 反面，加第三种模式时会静默把 websearch 归到自动通过一侧）。
+AUTO_APPROVE_ORIGINS = ("open",)
 
 
 @dataclass
@@ -122,10 +133,12 @@ def persist_tags(
 ) -> PersistSummary:
     """把 Producer 产出写进 `pre_asset_tag`（不 commit，调用方统一提交）。
 
-    origin：任务模式（closed / open），即行的产出来源，落库后不可变。
+    origin：任务模式（closed / open / websearch），即行的产出来源，落库后
+    不可变；只有 `AUTO_APPROVE_ORIGINS` 里的来源会让库内命中直接通过。
     """
-    if origin not in ("closed", "open"):
-        raise ValueError(f"未知 origin: {origin!r}（合法取值 closed|open）")
+    if origin not in LEGAL_ORIGINS:
+        raise ValueError(
+            f"未知 origin: {origin!r}（合法取值 {'|'.join(LEGAL_ORIGINS)}）")
     now = datetime.now(timezone.utc)
     cleared = session.execute(
         delete(PreAssetTag).where(
@@ -150,14 +163,14 @@ def persist_tags(
                 "candidate_description": None,
                 "candidate_alias": tag.alias_name,
             }
-            if origin == "closed":
-                # 闭环产出全部入审（doc §3.3）：打分与证据需人复审，
-                # 不做系统自动通过，也不在入库时写正式挂载
-                status = "pending"
-                comment = None
-            else:
+            if origin in AUTO_APPROVE_ORIGINS:
                 status = "approved"
                 comment = _auto_comment(tag)
+            else:
+                # closed 打分需人复审、websearch 的来源判断需人确认
+                # （doc §3.3）：都入审，不自动通过，也不在入库时写正式挂载
+                status = "pending"
+                comment = None
         elif tag.origin == "generated":
             if not tag.dir_id:
                 raise ValueError(

@@ -33,6 +33,7 @@ from tagplatform.orchestration._shared import (
 from tagplatform.capabilities.storage.models import MediaAsset, PreAssetTag, TagGenerationTask
 from tagplatform.schemas.generation import OpenGenerationBatch
 from tagplatform.services.generation import GenerationPolicy, list_producers
+from tagplatform.services.generation.execute import TITLE_ONLY_MODES
 from tagplatform.services.tags.library import try_load_library
 from tagplatform.settings import Settings
 from tagplatform.tasks import TaskExecutor
@@ -83,7 +84,8 @@ class GenerationTaskRetryResponse(BaseModel):
 
 # ---------- 组装辅助 ----------
 
-def _resolve_target_asset(session: Session, asset_id: str) -> MediaAsset:
+def _resolve_target_asset(session: Session, asset_id: str,
+                          mode: str | None = None) -> MediaAsset:
     """请求资产 → 真正带识别内容的打标目标（场景资产上溯父影片）。
 
     v2 内容只落影片级：场景子资产（asset_type='scene'）的 content_json
@@ -96,11 +98,17 @@ def _resolve_target_asset(session: Session, asset_id: str) -> MediaAsset:
     - 自身无内容但父级有内容 → 返回该父级（场景 → 影片的归并）；
     - 整条父链都没有内容（上传占位资产/父级未识别）→ 422，detail 指明
       是被归并的原资产与最终父级，便于定位是"没识别"还是"选错了"。
+
+    `mode` 为只凭片名执行的模式（`TITLE_ONLY_MODES`，目前仅 websearch）时
+    不做内容要求：联网搜索只按影片名检索，任何资产（含未识别的上传占位
+    资产与场景行）都直接按自身建任务——上溯/422 只服务于"要读内容"的模式。
     """
     asset = session.get(MediaAsset, asset_id)
     if asset is None:
         raise HTTPException(status_code=404, detail=f"资产不存在：{asset_id}")
     if asset.content_json:
+        return asset
+    if mode in TITLE_ONLY_MODES:
         return asset
     # 上溯父链：visited 防御脏数据形成的环（parent 自指/互指）导致死循环
     current = asset
@@ -143,7 +151,7 @@ def create_generation_tasks(
       影片级，场景行 content_json 恒为 NULL）：请求里的场景资产沿
       parent_id 上溯到最近带 content_json 的祖先，任务挂影片级资产跑；
       自身上溯后仍无内容（上传占位/父级未识别）才 422，detail 指明原资产
-      与父级。
+          与父级。只凭片名执行的模式（websearch）不做内容要求也不上溯。
     归并后按 asset_id 去重（同时选中影片与其场景只建一条任务，保持请求
     顺序）。每资产建一条 queued 任务（policy_json 持久化请求策略），先
     落库（执行器线程用独立会话读行）再逐条 executor.submit；随后重读真实
@@ -167,7 +175,7 @@ def create_generation_tasks(
     assets: list[MediaAsset] = []
     seen: set[str] = set()
     for asset_id in asset_ids:
-        asset = _resolve_target_asset(session, asset_id)
+        asset = _resolve_target_asset(session, asset_id, mode)
         if asset.asset_id in seen:
             continue  # 归并后重复（影片与其场景同选）：只建一条任务
         seen.add(asset.asset_id)

@@ -21,21 +21,33 @@ from tagplatform.capabilities.tools.bocha_search import (
     build_bocha_search_tool,
     make_bocha_search_tool,
 )
+from tagplatform.capabilities.tools.search import (
+    DEFAULT_MAX_RESULTS,
+    SEARCH_PROVIDERS,
+    SearchHit,
+    build_web_search_tool,
+    web_search,
+)
 
 __all__ = [
     "BAIDU_SEARCH_URL",
     "BOCHA_AI_SEARCH_URL",
     "BOCHA_SEARCH_URL",
+    "DEFAULT_MAX_RESULTS",
+    "SEARCH_PROVIDERS",
     "BaiduSearchTool",
     "BochaSearchTool",
     "HttpTransport",
+    "SearchHit",
     "Tool",
     "ToolResult",
     "build_baidu_search_tool",
     "build_bocha_search_tool",
+    "build_web_search_tool",
     "get_tool",
     "list_tools",
     "make_baidu_search_tool",
     "make_bocha_search_tool",
     "register_tool",
+    "web_search",
 ]
