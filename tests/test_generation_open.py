@@ -22,16 +22,18 @@ from conftest import MOCK_EMBEDDER, MOCK_LLM
 
 from tagplatform.capabilities.prompts.open_review import REVIEW_PROMPT
 from tagplatform.services.generation import GenerationPolicy, GenerationSpec, movie_memes
+from tagplatform.services.generation.base import Evidence
 from tagplatform.services.generation.open.mtg import keyframes as keyframes_mod
 from tagplatform.services.generation.open.mtg import pipeline as mtg_pipeline
 from tagplatform.services.generation.open.mtg import web_candidates
+from tagplatform.services.generation.open.mtg.catalog_align import Alignment, BAND_DUPLICATE, BAND_NEW
 from tagplatform.services.generation.open.mtg.merge import MergedCandidate
 from tagplatform.services.generation.open.mtg.web_candidates import WebSearch
 from tagplatform.services.generation.open.producer import OpenTagProducer
 from tagplatform.capabilities.llm.client import LLMResponse
-from tagplatform.services.tags.library import try_load_library
+from tagplatform.services.tags.library import library_index, try_load_library
 from tagplatform.settings import Settings
-from tests.library_fixture import add_tags
+from tests.library_fixture import DEFAULT_DIRS, add_tags, write_library
 
 
 def _build_spec(session, content_fixture, run_id: str, policy=None) -> GenerationSpec:
@@ -391,7 +393,7 @@ def test_open_film_keeps_scene_gate_after_passing_scores(
     assert report["dropped"][0]["why"] == "全片级但只有单场支撑"
 
 
-def test_open_two_rounds_use_isolated_scenes_and_share_final_budget(
+def test_open_two_rounds_use_isolated_scenes_and_share_content_directory_budget(
         session, content_fixture, mtg_settings, tmp_path, monkeypatch):
     content = _scene_content(content_fixture, "tt0000018", 3)
     for index, scene in enumerate(content.content.scenes):
@@ -406,6 +408,8 @@ def test_open_two_rounds_use_isolated_scenes_and_share_final_budget(
 
     class TwoRoundLLM:
         def complete(self, messages, run_id):
+            if ":film-dir-" not in run_id and ":scene-" not in run_id:
+                return MOCK_LLM.complete(messages, run_id)
             parts = messages[0]["content"]
             text = parts[0]["text"]
             calls.append(run_id)
@@ -435,8 +439,6 @@ def test_open_two_rounds_use_isolated_scenes_and_share_final_budget(
                 items = ([{"tag": tags[index], "scope": "scene",
                            "scenes": [scenes[index].scene_id], "reason": "场景理由"}]
                          if index < 2 else [])
-            else:
-                return MOCK_LLM.complete(messages, run_id)
             items = [{"desc": f"{item['tag']}的通用释义", **item} for item in items]
             return LLMResponse(content=json.dumps({"tags": items}), usage={}, raw={}, ok=True)
 
@@ -445,19 +447,21 @@ def test_open_two_rounds_use_isolated_scenes_and_share_final_budget(
     assert [call.rsplit(":", 1)[1] for call in calls[:4]] == [
         "scene-001-dir-001", "scene-002-dir-001", "scene-003-dir-001", "film-dir-001"]
     assert {(tag.tag_name, tag.level) for tag in out} == {
-        ("秩序崩解", "film"), ("人物蜕变", "film"), ("超出预算", "film")}
+        ("秩序崩解", "film"), ("人物蜕变", "film")}
     report = json.loads((tmp_path / "audit" / "t-two-rounds.json").read_text(encoding="utf-8"))
     assert [(run["scope"], run["calls"], run["items"]) for run in report["runs"]] == [
         ("scene", 3, 2), ("film", 1, 3)]
+    assert any(row["tag"] == "超出预算" and "2 条产出上限" in row["why"]
+               for row in report["dropped"])
 
 
-def test_open_web_candidates_share_judge_and_dedup_without_output_caps(
+def test_open_web_candidates_share_judge_and_content_directory_cap(
         session, content_fixture, mtg_settings, tmp_path, monkeypatch):
     content = _scene_content(content_fixture, "tt0000019", 3)
     content.content.scenes[0].description = "完整的影片证据" * 50
     scenes = [scene.scene_id for scene in content.content.scenes]
     spec = _build_spec(session, content, "web", GenerationPolicy(
-        max_tags=1, max_tags_per_dir=1, dir_ids=["dir_theme"], web_memes_enabled=True,
+        max_tags=3, max_tags_per_dir=1, dir_ids=["dir_theme"], web_memes_enabled=True,
     ))
 
     def web_candidate(index, term, level="highlight"):
@@ -485,7 +489,9 @@ def test_open_web_candidates_share_judge_and_dedup_without_output_caps(
         if "film-dir-" in run_id else [],
     )
     judge = _JudgeClient(
-        scenes=scenes[:1], value_map={"全场都懂": 4, "全场、都懂": 4},
+        scenes=scenes[:1], value_map={"全场都懂": 4, "全场、都懂": 4, "名场面热句": {
+            "presentation": 4, "search": 4, "recommendation": 3,
+        }},
         web_support={row.tag: row.tag != "无网络用例" for row in web_rows},
     )
     complete = judge.complete
@@ -505,7 +511,6 @@ def test_open_web_candidates_share_judge_and_dedup_without_output_caps(
     out = OpenTagProducer().produce(spec, session, generated, MOCK_EMBEDDER, judge_client=judge)
     assert {t.tag_name: t.candidate_sources for t in out} == {
         "全场都懂": ["film", "web"], "名场面热句": ["web"],
-        "观众流行简称": ["web"], "戏外复用热词": ["web"],
     }
     assert {t.dir_id for t in out} == {"dir_theme"}
     by_name = {t.tag_name: t for t in out}
@@ -515,12 +520,15 @@ def test_open_web_candidates_share_judge_and_dedup_without_output_caps(
     assert by_name["名场面热句"].evidence[0].description == content.content.scenes[0].description
     report = json.loads((tmp_path / "audit" / "t-web.json").read_text(encoding="utf-8"))
     assert report["accepted"][0]["merged_candidate_ids"] == ["web-1"]
-    assert {row["tag"]: row["why"] for row in report["dropped"]} == {
+    assert {row["tag"]: row["why"] for row in report["dropped"]
+            if "2 条产出上限" not in row["why"]} == {
         "全场、都懂": "同一挂载点已有本次产出的相同标签",
         "无网络用例": "网页摘录不足以支撑实际用法",
         "无足够全片依据": "全片级但只有单场支撑",
     }
-    assert [row["tag"] for row in report["library"]["truncated"]] == ["生成配额淘汰"]
+    assert {row["tag"] for row in report["dropped"] if "2 条产出上限" in row["why"]} == {
+        "生成配额淘汰", "观众流行简称", "戏外复用热词",
+    }
 
 
 @pytest.mark.parametrize("response_kind", ["valid", "unknown_id", "truncated"])
@@ -713,6 +721,72 @@ def test_open_value_orders_queue(session, content_fixture, mtg_settings):
             "次要标签": {"presentation": 4, "search": 2, "recommendation": 2},
         }))
     assert [tag.tag_name for tag in out] == ["核心标签", "次要标签"]
+
+
+@pytest.mark.parametrize("task_limit", [1, 30])
+def test_content_top_ten_and_final_directory_caps_in_mixed_scope_task(
+        session, content_fixture, mtg_settings, task_limit):
+    content = _scene_content(content_fixture, "tt0000062", 4)
+    scene = content.content.scenes[0]
+    scene.character_ids = ["character-1"]
+    content_dirs = ["dir_theme", *(f"dir_extra_{index}" for index in range(5))]
+    write_library(dirs=[*DEFAULT_DIRS, *(
+        {"dir_id": dir_id, "dir_name": dir_id, "dir_type": "dir_dynamic",
+         "applicable_scope": "content", "level": 1} for dir_id in content_dirs[1:]
+    )])
+    spec = _build_spec(session, content, "mixed-content-quota", GenerationPolicy(max_tags=task_limit))
+    library = library_index(spec.library, MOCK_EMBEDDER)
+    accepted, alignment, cluster_sizes = [], {}, {}
+    evidence = [Evidence(scene.scene_id, 0, 1000, "测试证据")]
+
+    def add(name, directory, stage, value, similarity, *, matched_id=None):
+        candidate_id = f"{stage}-{len(accepted)}"
+        accepted.append((MergedCandidate(
+            name, None, (scene.scene_id,), 1, (), "证据", scope=stage,
+            dir_raw=directory, candidate_id=candidate_id,
+        ), {"confidence": 0.9, "value": value}, evidence))
+        cluster_sizes[candidate_id] = 3
+        if matched_id:
+            alignment[name] = Alignment(BAND_DUPLICATE, "同名", name, matched_id, similarity)
+        else:
+            alignment[name] = Alignment(BAND_NEW, "新词", cosine=similarity)
+
+    add("二阶段低分", "dir_theme", "film", 3, 0.1)
+    add("二阶段高相似度", "dir_theme", "film", 3 if task_limit == 1 else 4, 0.9)
+    add("一阶段高分", "dir_theme", "scene", 4, 0.25)
+    # 库内命中移到 dir_theme，应与其中的新词共享两个名额。
+    add("复仇", "dir_scene", "scene", 4, 0.1, matched_id="tag_revenge")
+    # 二阶段库词改挂场景，也按价值竞争任务总额。
+    add("剧情反转", "dir_theme", "film", 3.5, 0.2, matched_id="tag_twist")
+    for index, directory in enumerate(content_dirs[1:]):
+        value = 3 if task_limit == 1 or index == 4 else 4
+        for position in range(2):
+            add(f"全片候选{index}-{position}", directory, "film", value, 0.30 + position / 10)
+    for directory in ("dir_scene", "dir_char"):
+        for position in range(2 if directory == "dir_scene" else 3):
+            add(f"{directory}-{position}", directory, "scene", 3, 0.5)
+
+    plans = {candidate.tag: mtg_pipeline._plan(alignment, mtg_settings, candidate)
+             for candidate, _, _ in accepted}
+    tags, _, _, truncated = mtg_pipeline._assign_tag_dirs(
+        spec, content, library, spec.library, accepted, plans, alignment, [],
+        stage_limits=mtg_pipeline._plan_generation_limits(spec, content),
+        cluster_sizes=cluster_sizes,
+    )
+    if task_limit == 1:
+        assert [tag.tag_name for tag in tags] == ["复仇"]
+        return
+    content_tags = [tag for tag in tags if tag.target_type == "content"]
+    assert len(content_tags) == 10
+    assert [(tag.tag_name, tag.origin) for tag in content_tags[:2]] == [
+        ("复仇", "catalog"), ("一阶段高分", "generated"),
+    ]
+    assert {tag.dir_id for tag in content_tags} == set(content_dirs[:-1])
+    assert all(sum(tag.dir_id == directory for tag in content_tags) == 2
+               for directory in content_dirs[:-1])
+    other_scopes = [(tag.dir_id, tag.target_type) for tag in tags if tag.target_type != "content"]
+    assert other_scopes == [("dir_scene", "scene")] * 3 + [("dir_char", "character")] * 3
+    assert {candidate.tag for candidate, _, _ in truncated} >= {"全片候选4-0", "全片候选4-1"}
 
 
 # ---- 失败语义 ----
