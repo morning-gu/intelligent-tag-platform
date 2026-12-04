@@ -21,6 +21,7 @@ import Login from './pages/Login'
 import OpenEval from './pages/open-eval/OpenEval'
 import ReviewCenter from './pages/review/ReviewCenter'
 import TagManagement from './pages/tag-management/TagManagement'
+import WebSearchEval from './pages/websearch-eval/WebSearchEval'
 
 type GateState =
   | { phase: 'loading' }
@@ -91,6 +92,7 @@ export default function App() {
             <Route path="config" element={<ConfigManagement />} />
             <Route path="eval-closed" element={<ClosedEval />} />
             <Route path="eval-open" element={<OpenEval />} />
+            <Route path="eval-websearch" element={<WebSearchEval />} />
           </Route>
         </Route>
       </Route>

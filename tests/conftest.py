@@ -131,6 +131,10 @@ def client(tmp_path, request):
                         # 开放评测产物根同理隔离（open-eval Task 6）：默认
                         # data/eval/open 是相对路径，会污染真实工作区
                         open_eval_output_root=str(tmp_path / "open-eval-out"),
+                        # 联网搜索评测产物根同理隔离：默认 data/eval/
+                        # websearch 是相对路径，会污染真实工作区
+                        websearch_eval_output_root=str(
+                            tmp_path / "websearch-eval-out"),
                         # 置信度 MD 报告目录同理隔离（closed 置信度）：
                         # 默认 data/audit/confidence 是相对路径，会污染
                         # 真实工作区

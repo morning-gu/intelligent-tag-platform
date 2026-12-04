@@ -1,0 +1,712 @@
+"""websearch_eval 单测：WebSearchEvalService 干跑运行器的口径钉死。
+
+夹具镜像 tests/test_open_eval.py（迷你 MovieTags 数据集 + 文件 DB + 迷你
+评测标签库），runner 契约测试不跑真管线：monkeypatch
+`websearch_service.WebSearchProducer` 名字把 producer 换成
+FakeWebSearchProducer 工厂（canned ProducedTag），管线行为已有
+test_generation_websearch.py 覆盖。本测试无评审替身——联网搜索评测没有
+评审步骤（produce 统计型）。
+
+钉死口径：
+
+1. 跑完写盘六件：meta.json / progress.jsonl / raw_results.json /
+   report.json / report.md / metrics.csv（+ 运行中 live.json）；
+2. FakeWebSearchProducer 收到 session=None（producer 不持会话，池饿死
+   纪律）；
+3. produce 熔断：完成序连续 ABORT_CONSECUTIVE 片失败 → aborted；
+4. 三方互斥（closed/open/websearch）：任一对端活跃 → 本服务 start
+   RunBusyError；对端探针组合两对端；
+5. 起跑校验序（数据集 → 选片 → 并发 → 库就绪 → busy）；
+6. delete 路径守卫（`.`/嵌套段/越界按不存在，绝不 rmtree 输出根）；
+7. cancel 契约：在途片跑完、结果保留、status=cancelled；
+8. history 五摘要键（awards / sources / new_ratio /
+   confidence_with_hits / avg_per_movie）由 websearch_report.
+   _read_websearch_summary 读 report.json；报告组装的专断言在
+   test_websearch_report.py；
+9. producer 注入：run 级 settings 副本构造（服务模块的
+   WebSearchProducer 名字被 monkeypatch，起跑内构造）。
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from conftest import MOCK_EMBEDDER, MOCK_LLM
+from tagplatform.capabilities.llm import MockLLMClient
+from tagplatform.services.eval import websearch_service
+from tagplatform.services.eval.service import ClosedEvalService
+from tagplatform.services.eval.websearch_service import (
+    ABORT_CONSECUTIVE,
+    DEFAULT_CONCURRENCY,
+    RETRY_PER_MOVIE,
+    EvalValidationError,
+    RunBusyError,
+    WebSearchEvalService,
+)
+from tagplatform.services.generation.base import Evidence, ProducedTag
+from tagplatform.settings import Settings
+from tests.library_fixture import (
+    bind_engine,
+    library_root,
+    unbind_engine,
+    write_library,
+)
+
+
+# ---------------------------------------------------------------- 夹具
+
+_UPSTREAM_TEMPLATE = """{{
+  "schema_version": "1.0",
+  "asset": {{"asset_id": "{tt}", "asset_type": "movie", "title": "{title}"}},
+  "content": {{
+    "description": "一部测试影片的整体剧情描述。",
+    "characters": [{{"character_id": "character_001", "name": "主角"}}],
+    "scenes": [
+      {{
+        "scene_id": "scene_001", "start_ms": 0, "end_ms": 60000,
+        "description": "两名人物在开场场景中发生激烈争执。",
+        "dialogues": [
+          {{"dialogue_id": "d1", "speak_id": "character_001", "text": "你好。",
+             "start_ms": 1000, "end_ms": 2000}}
+        ]
+      }},
+      {{"scene_id": "scene_002", "start_ms": 60000, "end_ms": 90000,
+        "description": "两人再次相遇并解释冲突起因。"}}
+    ]
+  }}
+}}
+"""
+
+
+def _write_dataset(root: Path, *, six: bool = False) -> None:
+    """内置夹具：迷你 MovieTags 数据集（gt 两份 + 影片内容 JSON）。
+
+    形制与 tests/test_open_eval.py 同款（gt/emotion.csv 三片 × 4 标签 +
+    畸形 bad.csv + data/<tt>/content.json；six=True 扩到 6 片）。
+    """
+    gt = root / "gt"
+    gt.mkdir(parents=True)
+    gt_ids = ["tt0000001", "tt0000002", "tt0000003"]
+    if six:
+        gt_ids += ["tt0000004", "tt0000005", "tt0000006"]
+    rows = ["movieId,tagId,relevance"]
+    for tt in gt_ids:
+        for tag, rel in (("t1", "0.9"), ("t2", "0.4"), ("t7", "0.1"),
+                         ("t9", "0.8")):
+            rows.append(f"{tt},{tag},{rel}")
+    (gt / "emotion.csv").write_text("\n".join(rows) + "\n", encoding="utf-8")
+    (gt / "bad.csv").write_text("movieId,tagId\ntt0000001,t1\n",
+                                encoding="utf-8")
+    entries = [("tt0000001", "A Movie"), ("tt0000002", "B Movie")]
+    if six:
+        entries += [("tt0000003", "C Movie"), ("tt0000004", "D Movie"),
+                    ("tt0000005", "E Movie"), ("tt0000006", "F Movie")]
+    data = root / "data"
+    for tt, title in entries:
+        movie_dir = data / tt
+        movie_dir.mkdir(parents=True)
+        (movie_dir / "content.json").write_text(
+            _UPSTREAM_TEMPLATE.format(tt=tt, title=title), encoding="utf-8")
+
+
+@pytest.fixture
+def root(tmp_path):
+    """临时数据集根（str）：每测试独立一套迷你 MovieTags（2 片可用）。"""
+    _write_dataset(tmp_path)
+    return str(tmp_path)
+
+
+@pytest.fixture
+def root6(tmp_path):
+    """6 片数据集根（熔断用例：完成序连败后须有从未启动的余量片）。"""
+    _write_dataset(tmp_path / "ds6", six=True)
+    return str(tmp_path / "ds6")
+
+
+@pytest.fixture
+def engine(tmp_path):
+    """评测服务用文件 DB（跨线程可见；:memory: 工作线程看不到主线程数据）。"""
+    from tagplatform.capabilities.storage import create_engine_for
+    from tagplatform.capabilities.storage.models import Base
+
+    eng = create_engine_for(str(tmp_path / "websearch-eval.db"))
+    Base.metadata.create_all(eng)
+    yield eng
+    eng.dispose()
+
+
+# 评测迷你标签库：gt 标签 t1/t2/t7/t9 全部入库（交集非空），挂 content
+# 级目录（与 test_open_eval.py 同款）
+_EVAL_DIRS = [
+    {"dir_id": "dir_eval", "parent_id": None, "level": 1, "dir_name": "评测标签",
+     "dir_type": "dir_static", "applicable_scope": "content",
+     "description": "联网搜索评测单测用迷你目录", "aliases": []},
+]
+_EVAL_TAGS = [
+    {"tag_id": tag_id, "dir_id": "dir_eval", "tag_name": name,
+     "tag_type": "val_fixed", "description": "评测夹具标签", "status": "active"}
+    for tag_id, name in (("t1", "悬疑"), ("t2", "动作"),
+                         ("t7", "喜剧"), ("t9", "爱情"))
+]
+
+
+# ---------------------------------------------------------------- 替身
+
+def _hit(tag_id: str, name: str = "命中标签", reason: str | None = None,
+         *, confidence: float = 1.0) -> ProducedTag:
+    """库内命中行（origin=catalog，tag_id 非空）——素材来源的 canned 形。"""
+    return ProducedTag(
+        origin="catalog", tag_id=tag_id, tag_name=name, candidate_type=None,
+        candidate_description=None, relevance_score=0.9, confidence=confidence,
+        evidence=[Evidence(scene_id="scene_001", start_ms=0, end_ms=60000,
+                           description="开场证据")], level="film", generation_reason=reason)
+
+
+def _award(name: str, desc: str = "测试奖项通用释义", *,
+           reason: str | None = None) -> ProducedTag:
+    """奖项新词行（origin=generated，tag_id=None）。"""
+    return ProducedTag(
+        origin="generated", tag_id=None, tag_name=name,
+        candidate_type="val_fixed", candidate_description=desc,
+        relevance_score=0.7, confidence=1.0,
+        evidence=[Evidence(scene_id="scene_001", start_ms=0, end_ms=60000,
+                           description="开场证据")], level="film", dir_id="dir_eval",
+        generation_reason=reason)
+
+
+class _GateLLM(MockLLMClient):
+    """闸门 LLM（互斥用例的 closed 侧）：hold 后阻塞调用，保持 run 活跃；
+    10s 未放行自恢复防挂死，放行后走 mock 正常完成。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.gate = threading.Event()
+
+    def complete(self, messages, run_id):
+        self.gate.wait(10)
+        return super().complete(messages, run_id)
+
+
+class FakeWebSearchProducer:
+    """WebSearchProducer 替身：canned 产出 + 调用记录（无审计契约）。
+
+    - 记录每次 produce 的 (task_id, asset_id, run_id, session)——
+      websearch 运行器无 audit 目录契约，无需镜像审计落盘；
+    - `gate` 非空时 produce 阻塞其上（busy/取消用例的时间窗）；
+    - `fail_all` / `fail_tts` 注入 produce 失败（熔断用例，每次尝试都抛）。
+
+    canned 行分 origin：generated → 奖项新词（tag_id=None），catalog →
+    素材来源命中。confidence 字段为片级两档（canned 全 1.0——检索到
+    资料；无资料档用 confidence=0.0 的行构造）。
+    """
+
+    mode = "websearch"
+    builds_prompt = True
+    prompt_version = "websearch-fake-v1"
+
+    # 缺省 canned：tt0000001 = 两来源命中（t1 库内 + tX 库外）+ 一奖项
+    # 新词；tt0000002 = 一来源 + 一奖项；兜底（6 片数据集）各一来源 +
+    # 一奖项——熔断用例够用
+    DEFAULT_CANNED = {
+        "tt0000001": [_hit("t1", "悬疑", reason="网络资料提到获奖记录"),
+                      _hit("tX", "交集外词"),
+                      _award("金棕榈奖", reason="检索到的获奖条目")],
+        "tt0000002": [_hit("t9", "爱情"),
+                      _award("奥斯卡最佳影片", reason="检索到条目")],
+        "*": [_hit("t1"), _award("兜底奖项")],
+    }
+
+    def __init__(self, canned: dict | None = None, *,
+                 gate: threading.Event | None = None,
+                 fail_all: bool = False,
+                 fail_tts: set[str] | None = None) -> None:
+        self.canned = canned if canned is not None else self.DEFAULT_CANNED
+        self.calls: list[dict] = []
+        self._gate = gate
+        self._fail_all = fail_all
+        self._fail_tts = set(fail_tts or ())
+
+    def produce(self, spec, session, llm, embedder, trace=None) -> list:
+        self.calls.append({"task_id": spec.task_id, "asset_id": spec.asset_id,
+                           "run_id": spec.run_id, "session": session})
+        if self._gate is not None:
+            self._gate.wait(10)
+        if self._fail_all or spec.asset_id in self._fail_tts:
+            raise RuntimeError(f"注入失败：{spec.asset_id}")
+        return list(self.canned.get(spec.asset_id,
+                                    self.canned.get("*", [])))
+
+
+# ---------------------------------------------------------------- 服务夹具
+
+@pytest.fixture
+def websearch_setup(tmp_path, root, engine, monkeypatch):
+    """联网搜索评测服务工厂：文件 DB + 迷你评测标签库 + 临时输出根 +
+    fake producer 注入。
+
+    monkeypatch `websearch_service.WebSearchProducer` 名字：服务模块
+    start 内 `WebSearchProducer(settings=run_settings)` 构造被替换为返回
+    fake 的工厂（替身构造器收 keyword-only settings 兼容该调用形态）。
+    teardown 统一等 worker 收尾再解绑库引擎——不让 daemon 线程碰已
+    dispose 的引擎。
+    """
+    bind_engine(engine)
+    write_library(library_root(), dirs=_EVAL_DIRS, tags=_EVAL_TAGS)
+    made: list[tuple[WebSearchEvalService, FakeWebSearchProducer]] = []
+
+    def _make(llm=MOCK_LLM, producer: FakeWebSearchProducer | None = None,
+              dataset_root: str | None = None,
+              settings_kwargs: dict | None = None,
+              dataset_root_owner=None
+              ) -> tuple[WebSearchEvalService, FakeWebSearchProducer]:
+        fake = producer if producer is not None else FakeWebSearchProducer()
+
+        def _fake_producer_ctor(*, search_transport=None, settings=None):
+            return fake
+
+        monkeypatch.setattr(websearch_service, "WebSearchProducer",
+                            _fake_producer_ctor)
+        settings = Settings(
+            eval_dataset_root=dataset_root or root,
+            websearch_eval_output_root=str(tmp_path / "websearch-out"),
+            eval_output_root=str(tmp_path / "closed-out"),
+            **(settings_kwargs or {}))
+        svc = WebSearchEvalService(llm, MOCK_EMBEDDER, settings,
+                                   dataset_root_owner=dataset_root_owner)
+        made.append((svc, fake))
+        return svc, fake
+
+    yield _make
+    for svc, _fake in made:
+        _drain_active(svc)
+    unbind_engine(engine)
+
+
+def _closed_service(root: str, output_root: str,
+                    llm=MOCK_LLM) -> ClosedEvalService:
+    """闭环服务（互斥/owner 用例）：同根、临时输出根、可注入慢速 LLM。"""
+    return ClosedEvalService(llm, MOCK_EMBEDDER,
+                             Settings(eval_dataset_root=root,
+                                      eval_output_root=output_root))
+
+
+# ---------------------------------------------------------------- 断言助手
+
+def _run_dir(service, run_id) -> Path:
+    return Path(service.settings.websearch_eval_output_root) / run_id
+
+
+def _raw_rows(service, run_id) -> list[dict]:
+    return json.loads((_run_dir(service, run_id) / "raw_results.json")
+                      .read_text(encoding="utf-8"))
+
+
+def _read_meta(service, run_id) -> dict:
+    return json.loads((_run_dir(service, run_id) / "meta.json")
+                      .read_text(encoding="utf-8"))
+
+
+def _progress_entries(service, run_id) -> list[dict]:
+    lines = (_run_dir(service, run_id) / "progress.jsonl") \
+        .read_text(encoding="utf-8").splitlines()
+    return [json.loads(line) for line in lines]
+
+
+def _await_terminal(service, run_id, timeout=15.0):
+    """轮询 get() 至终态（取消后 worker 还要收尾在途片，需给它时间）。"""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        state = service.get(run_id)
+        if state is not None and state.status != "running":
+            return state
+        time.sleep(0.01)
+    pytest.fail(f"run {run_id} 未在 {timeout}s 内到达终态")
+
+
+def _drain_active(service, timeout=15.0):
+    """teardown 用：等活跃 run 完全收尾（worker 退出、busy 位释放）。"""
+    deadline = time.monotonic() + timeout
+    while service.active_run_id() is not None and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+
+# ---------------------------------------------------------------- 起跑校验
+
+def test_start_validation_order(websearch_setup):
+    """校验序：数据集存在 → 选片非空 → concurrency（失败不占 busy 位）。"""
+    svc, _ = websearch_setup()
+    with pytest.raises(EvalValidationError, match="数据集不存在"):
+        svc.start("nope", {"mode": "all"})
+    with pytest.raises(EvalValidationError, match="选片"):
+        svc.start("emotion", {"mode": "custom", "ids": []})
+    with pytest.raises(EvalValidationError, match="concurrency"):
+        svc.start("emotion", {"mode": "all"}, concurrency=0)
+    assert svc.active_run_id() is None
+
+
+def test_start_rejects_when_library_unready(websearch_setup, monkeypatch):
+    """库未就绪（load_assembly_context 返回 library=None）→ EvalValidationError。"""
+    svc, _ = websearch_setup()
+
+    class _EmptyCtx:
+        library = None
+        producer = None
+        prompt_text = ""
+        policy = None
+
+    monkeypatch.setattr(websearch_service, "load_assembly_context",
+                        lambda *a, **k: _EmptyCtx())
+    with pytest.raises(EvalValidationError, match="标签库未就绪"):
+        svc.start("emotion", {"mode": "all"})
+    assert svc.active_run_id() is None
+
+
+# ---------------------------------------------------------------- 干跑主流程
+
+def test_run_completes_writes_all_artifacts(websearch_setup):
+    """跑完写盘六件：meta / progress / raw / report.json / report.md /
+    metrics.csv（+ 运行中 live.json）；产出二分与置信度两档钉死。"""
+    svc, fake = websearch_setup()
+    run_id = svc.start("emotion", {"mode": "all"}, wait=True)
+    assert svc.get(run_id).status == "succeeded"
+    d = _run_dir(svc, run_id)
+    assert (d / "meta.json").exists()
+    assert (d / "progress.jsonl").exists()
+    assert (d / "raw_results.json").exists()
+    assert (d / "report.json").exists()
+    assert (d / "report.md").exists()
+    assert (d / "metrics.csv").exists()
+    assert (d / "live.json").exists()
+
+    report = json.loads((d / "report.json").read_text(encoding="utf-8"))
+    assert report["sample_accounting"] == {"total": 2, "ok": 2, "failed": 0}
+    # 汇总：tt0000001（2 来源 + 1 奖项）+ tt0000002（1 来源 + 1 奖项）
+    # = awards 2 / sources 3 / produced_total 5
+    assert report["summary"]["awards"] == 2
+    assert report["summary"]["sources"] == 3
+    assert report["summary"]["produced_total"] == 5
+    assert report["summary"]["new_ratio"] == pytest.approx(2 / 5)
+    # canned 全部 confidence=1.0（检索到资料）→ 有检索资料片占比 1.0
+    assert report["summary"]["confidence_with_hits"] == pytest.approx(1.0)
+    assert report["summary"]["avg_per_movie"] == pytest.approx(2.5)
+    # 全量成功 → 无部分运行 banner
+    assert report["banner"] == []
+    assert report["calibre"]["prompt_version"] == "websearch-fake-v1"
+    assert report["calibre"]["search_provider"] == "bocha"  # GenerationPolicy 默认
+
+    rows = _raw_rows(svc, run_id)
+    assert len(rows) == 2 and all(r["ok"] for r in rows)
+    row1 = next(r for r in rows if r["tt"] == "tt0000001")
+    # raw 行契约（websearch：无 review/audit 键）
+    assert set(row1) == {"tt", "title", "ok", "error", "awards",
+                         "sources", "confidence", "elapsed_ms"}
+    assert row1["title"] == "A Movie" and row1["error"] is None
+    assert row1["confidence"] == 1.0
+    assert len(row1["awards"]) == 1 and len(row1["sources"]) == 2
+    a1 = row1["awards"][0]
+    assert set(a1) == {"name", "desc", "reason"}
+    assert a1["name"] == "金棕榈奖"
+    assert a1["reason"] == "检索到的获奖条目"
+    s1 = next(s for s in row1["sources"] if s["tag_id"] == "t1")
+    assert set(s1) == {"tag_id", "tag_name", "reason"}
+    assert s1["tag_name"] == "悬疑"
+    assert s1["reason"] == "网络资料提到获奖记录"
+
+    # 增量进度：每片一行，键含 confidence
+    entries = _progress_entries(svc, run_id)
+    assert len(entries) == 2
+    assert all({"tt", "ok", "awards", "sources", "confidence", "elapsed_ms"}
+               <= set(e) for e in entries)
+    assert all(e["ok"] for e in entries)
+
+    # meta 口径快照
+    meta = _read_meta(svc, run_id)
+    assert meta["dataset"]["id"] == "emotion"
+    assert meta["prompt"] == {"mode": "websearch", "version": "websearch-fake-v1"}
+    assert meta["llm_model"] == "mock-1" and meta["embedding_model"] == "mock"
+    assert meta["movies"] == {"mode": "all", "ids": ["tt0000001", "tt0000002"]}
+    assert meta["concurrency"] == DEFAULT_CONCURRENCY
+    assert (meta["status"], meta["done"], meta["total"],
+            meta["failed"]) == ("succeeded", 2, 2, 0)
+    assert meta["policy"]["search_provider"] == "bocha"
+
+    # producer 收到 session=None 与正确 run_id 形态
+    assert {c["asset_id"] for c in fake.calls} == {"tt0000001", "tt0000002"}
+    call = next(c for c in fake.calls if c["asset_id"] == "tt0000001")
+    assert call["session"] is None  # producer 不持会话（池饿死纪律）
+    assert call["task_id"] == "tt0000001"
+    assert call["run_id"] == f"{run_id}:tt0000001"
+
+
+def test_zero_produced_confidence_is_zero(websearch_setup):
+    """零产出成功片 confidence=0.0（检索到资料但抽取为空无从判定，与
+    producer 无资料档同口径归 0）；无资料档（confidence=0.0 行）→
+    confidence_with_hits=0。"""
+    no_hits = {"tt0000001": [_hit("t1", confidence=0.0)],
+               "tt0000002": []}
+    svc, _ = websearch_setup(producer=FakeWebSearchProducer(canned=no_hits))
+    run_id = svc.start("emotion", {"mode": "all"}, wait=True)
+    assert svc.get(run_id).status == "succeeded"
+    rows = _raw_rows(svc, run_id)
+    row1 = next(r for r in rows if r["tt"] == "tt0000001")
+    assert row1["confidence"] == 0.0
+    row2 = next(r for r in rows if r["tt"] == "tt0000002")
+    assert row2["confidence"] == 0.0  # 零产出 → 0.0 档
+    report = json.loads((_run_dir(svc, run_id) / "report.json")
+                        .read_text(encoding="utf-8"))
+    assert report["summary"]["confidence_with_hits"] == pytest.approx(0.0)
+    assert report["summary"]["avg_per_movie"] == pytest.approx(0.5)
+
+
+# ---------------------------------------------------------------- 熔断
+
+def test_produce_fuse_aborts(websearch_setup, root6):
+    """produce 熔断：完成序连续 5 片失败 → aborted，余量片从未进池（并发 1）。"""
+    svc, fake = websearch_setup(
+        producer=FakeWebSearchProducer(fail_all=True), dataset_root=root6)
+    run_id = svc.start("emotion", {"mode": "all"}, concurrency=1, wait=True)
+    state = svc.get(run_id)
+    assert state.status == "aborted"
+    assert state.done == ABORT_CONSECUTIVE
+    assert state.failed == ABORT_CONSECUTIVE
+    assert len(_raw_rows(svc, run_id)) == ABORT_CONSECUTIVE
+    # 每失败片 1 + RETRY_PER_MOVIE 次尝试
+    attempts: dict[str, int] = {}
+    for call in fake.calls:
+        attempts[call["asset_id"]] = attempts.get(call["asset_id"], 0) + 1
+    assert set(attempts.values()) == {1 + RETRY_PER_MOVIE}
+    meta = _read_meta(svc, run_id)
+    assert meta["status"] == "aborted" and meta["done"] < meta["total"]
+    # 失败片报告口径：awards/sources 清空、confidence=None（未知）
+    rows = _raw_rows(svc, run_id)
+    assert all(r["awards"] == [] and r["sources"] == [] and
+               r["confidence"] is None for r in rows)
+    report = json.loads((_run_dir(svc, run_id) / "report.json")
+                        .read_text(encoding="utf-8"))
+    assert report["sample_accounting"]["failed"] == ABORT_CONSECUTIVE
+    # aborted → 部分运行 banner
+    assert any("部分" in line for line in report["banner"])
+
+
+def test_partial_movie_failure_does_not_abort(websearch_setup):
+    """单片失败不熔断（连续 <5）：run 照常 succeeded，该片 confidence=None。"""
+    svc, _ = websearch_setup(producer=FakeWebSearchProducer(
+        fail_tts={"tt0000002"}))
+    run_id = svc.start("emotion", {"mode": "all"}, wait=True)
+    state = svc.get(run_id)
+    assert state.status == "succeeded"
+    assert (state.done, state.total, state.failed) == (2, 2, 1)
+    rows = _raw_rows(svc, run_id)
+    row2 = next(r for r in rows if r["tt"] == "tt0000002")
+    assert row2["ok"] is False and row2["confidence"] is None
+    assert row2["awards"] == [] and row2["sources"] == []
+    report = json.loads((_run_dir(svc, run_id) / "report.json")
+                        .read_text(encoding="utf-8"))
+    # 2 片 1 失败 = 50% > 10% → 小样本警示
+    assert any("小样本" in line for line in report["banner"])
+
+
+# ---------------------------------------------------------------- 三方互斥
+
+def test_cross_service_mutex_closed_active(websearch_setup, root, tmp_path):
+    """closed 活跃 → websearch 起跑 RunBusyError（三方互斥方向一）。"""
+    closed_llm = _GateLLM()
+    closed_svc = _closed_service(root, str(tmp_path / "closed-out"),
+                                 llm=closed_llm)
+    svc, _ = websearch_setup()
+    svc.busy_probe = closed_svc.active_run_id_lockless
+
+    closed_llm.gate.clear()
+    closed_run = closed_svc.start("emotion", {"mode": "all"})
+    try:
+        with pytest.raises(RunBusyError, match="另一评测进行中"):
+            svc.start("emotion", {"mode": "all"})
+        assert svc.active_run_id() is None  # 校验失败不占 busy 位
+    finally:
+        closed_llm.gate.set()
+    _await_terminal(closed_svc, closed_run)
+    _drain_active(closed_svc)
+
+
+def test_cross_service_mutex_websearch_active_blocks_closed(websearch_setup,
+                                                            root, tmp_path):
+    """websearch 活跃 → closed 起跑 RunBusyError（三方互斥方向二）。"""
+    from tagplatform.services.eval.service import (
+        RunBusyError as ClosedRunBusyError,
+    )
+
+    closed_svc = _closed_service(root, str(tmp_path / "closed-out"))
+    gate = threading.Event()
+    svc, _ = websearch_setup(producer=FakeWebSearchProducer(gate=gate))
+    closed_svc.busy_probe = svc.active_run_id_lockless
+    run_id = svc.start("emotion", {"mode": "all"})
+    try:
+        assert svc.active_run_id() == run_id
+        with pytest.raises(ClosedRunBusyError, match="另一评测进行中"):
+            closed_svc.start("emotion", {"mode": "all"})
+    finally:
+        gate.set()
+    _await_terminal(svc, run_id)
+    _drain_active(svc)
+
+
+def test_own_busy_rejects(websearch_setup):
+    """websearch 自有 busy 位：同服务重复起跑拒绝（与对端探针无关）。"""
+    gate = threading.Event()
+    svc, _ = websearch_setup(producer=FakeWebSearchProducer(gate=gate))
+    run_id = svc.start("emotion", {"mode": "all"})
+    try:
+        assert svc.active_run_id() == run_id
+        with pytest.raises(RunBusyError, match="已有评测 run 进行中"):
+            svc.start("emotion", {"mode": "all"})
+    finally:
+        gate.set()
+    _await_terminal(svc, run_id)
+    _drain_active(svc)
+
+
+def test_effective_root_uses_owner_override(websearch_setup, root):
+    """effective_root：owner（ClosedEvalService）优先——共享闭环页 override。"""
+    closed_svc = _closed_service(root, str(root) + "-out")
+    closed_svc.dataset_root_override = "/cache/Other"
+    svc, _ = websearch_setup(dataset_root_owner=closed_svc)
+    assert svc.effective_root == "/cache/Other"
+    svc2, _ = websearch_setup()
+    assert svc2.effective_root == root  # 无 owner → settings.eval_dataset_root
+
+
+# ---------------------------------------------------------------- 生命周期
+
+def test_delete_path_guards(websearch_setup):
+    """delete 路径守卫：`.`/嵌套段/越界按不存在，绝不 rmtree 输出根。"""
+    svc, _ = websearch_setup()
+    run_id = svc.start("emotion", {"mode": "all"}, wait=True)
+    _drain_active(svc)
+    assert svc.delete(".") is False
+    assert svc.delete("a/b") is False
+    assert svc.delete("../outside") is False
+    assert svc.delete("run-nope") is False
+    # 爆炸半径核验：输出根与已完成 run 均完好
+    out = Path(svc.settings.websearch_eval_output_root)
+    assert out.exists() and _run_dir(svc, run_id).exists()
+    assert svc.delete(run_id) is True
+    assert not _run_dir(svc, run_id).exists()
+    assert svc.get(run_id) is None
+
+
+def test_get_and_cancel_unknown(websearch_setup):
+    svc, _ = websearch_setup()
+    assert svc.get("run-nope") is None
+    assert svc.cancel("run-nope") is False
+
+
+def test_cancel_keeps_completed_results(websearch_setup, root6):
+    """取消：在途片跑完、结果保留、status=cancelled、done<total。"""
+    gate = threading.Event()
+    # 并发 1 + 闸门 producer：完成 1 片后置闸门再取消，稳住部分完成窗口
+    svc, _ = websearch_setup(dataset_root=root6,
+                             producer=FakeWebSearchProducer(gate=gate))
+    run_id = svc.start("emotion", {"mode": "all"}, concurrency=1)
+    deadline = time.monotonic() + 15.0
+    while time.monotonic() < deadline and svc.get(run_id).done < 1:
+        time.sleep(0.01)
+    assert svc.cancel(run_id) is True
+    gate.set()  # 放行在途片（若尚有）
+    state = _await_terminal(svc, run_id)
+    _drain_active(svc)
+    assert state.status == "cancelled"
+    rows = _raw_rows(svc, run_id)
+    assert 1 <= len(rows) < state.total
+    assert all(r["ok"] for r in rows)
+    meta = _read_meta(svc, run_id)
+    assert meta["status"] == "cancelled" and meta["done"] < meta["total"]
+
+
+# ---------------------------------------------------------------- 历史扫描
+
+def test_history_running_progress_uses_registry(websearch_setup, root6):
+    """回归：运行中 history 行进度取注册表活值，而非 meta.json 起跑值。"""
+    gate = threading.Event()
+    svc, _ = websearch_setup(dataset_root=root6,
+                             producer=FakeWebSearchProducer(gate=gate))
+    run_id = svc.start("emotion", {"mode": "all"}, concurrency=1)
+    deadline = time.monotonic() + 15.0
+    while time.monotonic() < deadline and svc.get(run_id).done < 1:
+        time.sleep(0.01)
+    state = svc.get(run_id)
+    assert state.status == "running" and state.done >= 1
+    assert _read_meta(svc, run_id)["done"] == 0  # 运行中 meta 不推进
+    row = next(r for r in svc.history() if r["run_id"] == run_id)
+    assert row["status"] == "running"
+    assert 1 <= row["done"] < row["total"]
+    assert row["total"] == state.total
+    gate.set()
+    assert svc.cancel(run_id) is True
+    _await_terminal(svc, run_id)
+    _drain_active(svc)
+    meta = _read_meta(svc, run_id)
+    row = next(r for r in svc.history() if r["run_id"] == run_id)
+    assert (row["done"], row["total"], row["failed"]) == (
+        meta["done"], meta["total"], meta["failed"])
+
+
+def test_history_summary_from_report(websearch_setup):
+    """history 五摘要键由 _read_websearch_summary 读 report.json；磁盘
+    running 残留不在注册表 → interrupted、无报告 → 五键 None。"""
+    svc, _ = websearch_setup()
+    run_id = svc.start("emotion", {"mode": "all"}, wait=True)
+    _drain_active(svc)
+    out = Path(svc.settings.websearch_eval_output_root)
+    # run-ghost：meta 残留 running 且不在进程内注册表 → interrupted
+    ghost = out / "run-ghost"
+    ghost.mkdir()
+    (ghost / "meta.json").write_text(json.dumps({
+        "run_id": "run-ghost", "status": "running", "done": 1, "total": 3,
+        "failed": 0, "started_at": "2026-12-04T10:00:00+00:00",
+        "dataset": {"id": "emotion"}}, ensure_ascii=False), encoding="utf-8")
+
+    rows = svc.history()
+    by_id = {r["run_id"]: r for r in rows}
+    mine = by_id[run_id]
+    assert mine["status"] == "succeeded"
+    assert mine["finished_at"] is not None
+    assert mine["dataset_id"] == "emotion"
+    # canned：awards 2 / sources 3 / new_ratio 2/5 / 全 1.0 档 / 片均 2.5
+    assert mine["awards"] == 2
+    assert mine["sources"] == 3
+    assert mine["new_ratio"] == pytest.approx(2 / 5)
+    assert mine["confidence_with_hits"] == pytest.approx(1.0)
+    assert mine["avg_per_movie"] == pytest.approx(2.5)
+    assert by_id["run-ghost"]["status"] == "interrupted"
+    five = ("awards", "sources", "new_ratio", "confidence_with_hits",
+            "avg_per_movie")
+    assert all(by_id["run-ghost"][k] is None for k in five)
+    # started_at 降序
+    started = [r["started_at"] or "" for r in rows]
+    assert started == sorted(started, reverse=True)
+
+
+def test_history_empty_when_root_missing(tmp_path):
+    """输出根不存在 → []（宁缺勿崩）。"""
+    svc = WebSearchEvalService(MOCK_LLM, MOCK_EMBEDDER, Settings(
+        websearch_eval_output_root=str(tmp_path / "no-such-root")))
+    assert svc.history() == []
+
+
+def test_policy_search_provider_flows_to_meta(websearch_setup):
+    """policy.search_provider 覆盖进 meta 与报告 calibre（bocha → baidu）。"""
+    from tagplatform.services.generation.base import GenerationPolicy
+
+    svc, _ = websearch_setup()
+    run_id = svc.start("emotion", {"mode": "all"}, wait=True,
+                       policy=GenerationPolicy(search_provider="baidu"))
+    meta = _read_meta(svc, run_id)
+    assert meta["policy"]["search_provider"] == "baidu"
+    report = json.loads((_run_dir(svc, run_id) / "report.json")
+                        .read_text(encoding="utf-8"))
+    assert report["calibre"]["search_provider"] == "baidu"

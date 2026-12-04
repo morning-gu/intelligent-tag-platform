@@ -29,6 +29,7 @@ const BASE_MENU_ITEMS: MenuItems = [
 const ADMIN_MENU_ITEMS: MenuItems = [
   { key: '/eval-closed', label: '闭环评测' },
   { key: '/eval-open', label: '开放评测' },
+  { key: '/eval-websearch', label: '联网搜索评测' },
   { key: '/config', label: '配置管理' },
 ]
 
