@@ -292,7 +292,32 @@ export interface JudgeVerdictRow {
 }
 
 /** 生产审计（audit/<tt>.json 的诊断子集）：候选、判决、淘汰原因、最终保留。 */
+export interface OpenAuditTiming {
+  stages_ms: Record<string, number>
+  model_calls: {
+    stage: string | null
+    run_id: string
+    model: string | null
+    attempt: number
+    recovery: boolean
+    ok: boolean
+    elapsed_ms: number
+    error?: string
+    requests: {
+      attempt: number
+      elapsed_ms: number
+      json_mode: boolean
+      ok: boolean
+      error?: string
+      status_code?: number
+      http_sends?: { attempt: number; headers_elapsed_ms: number; status_code?: number; error?: string }[]
+    }[]
+  }[]
+}
+
 export interface OpenMovieAudit {
+  timing?: OpenAuditTiming
+  generation_attempts?: { attempt: number; elapsed_ms: number; timing?: OpenAuditTiming | null; error?: string }[]
   skipped_reason?: string
   web_search?: { status: string; provider?: string; submitted?: number; bound?: number }
   version?: string
@@ -346,6 +371,7 @@ export interface OpenMovieAudit {
 /** 评审现场（review/<tt>.json）：逐批原始响应与失败原因。 */
 export interface OpenMovieReviewTrace {
   error: string | null
+  timing?: OpenAuditTiming
   batches?: { batch: string; attempt: number; raw: string; error?: string; targets?: string[]; missing?: string[] }[]
   errors?: Record<string, string>
 }
