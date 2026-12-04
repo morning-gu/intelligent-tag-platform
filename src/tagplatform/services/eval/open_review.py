@@ -4,8 +4,9 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from contextlib import nullcontext
+from time import perf_counter
 
-from tagplatform.capabilities.llm.timing import timed_complete
+from tagplatform.capabilities.llm.timing import elapsed_ms, timed_complete
 from tagplatform.capabilities.prompts.open_review import REVIEW_PROMPT_VERSION
 from tagplatform.schemas import ContentJSON
 from tagplatform.services.generation.open.mtg.prompts import (
@@ -142,7 +143,9 @@ def review_movie_tags(
         recovery = False
         retry_format = False
         try:
+            queued = perf_counter()
             with request_slot if request_slot is not None else nullcontext():
+                record["queue_ms"] = elapsed_ms(queued)
                 response = timed_complete(client, messages, batch_id, attempt=attempt,
                                           recovery=not initial)
         except Exception as exc:  # noqa: BLE001

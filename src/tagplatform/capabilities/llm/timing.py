@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
+from hashlib import sha256
 from time import perf_counter
 
 _audit: ContextVar[dict | None] = ContextVar("llm_timing_audit", default=None)
@@ -20,13 +21,62 @@ def current_timing() -> dict | None:
 
 
 @contextmanager
-def timing_audit():
+def timing_audit(*, detailed: bool = False):
     audit = {"stages_ms": {}, "model_calls": []}
+    if detailed:
+        audit.update(stage_details={}, embedding_requests=[])
     token = _audit.set(audit)
     try:
         yield audit
     finally:
         _audit.reset(token)
+
+
+def audit_stage(name, **details):
+    audit = _audit.get()
+    if audit is not None and "stage_details" in audit:
+        audit["stage_details"][name] = details
+
+
+def detailed_audit_enabled():
+    audit = _audit.get()
+    return audit is not None and "stage_details" in audit
+
+
+@contextmanager
+def timed_embedding(model, texts):
+    audit = _audit.get()
+    if audit is None or "embedding_requests" not in audit:
+        yield None
+        return
+    record = {"stage": _stage.get(), "model": model, "inputs": texts, "count": len(texts)}
+    audit["embedding_requests"].append(record)
+    started = perf_counter()
+    try:
+        yield record
+    except Exception as exc:
+        record.update(ok=False, error=str(exc))
+        raise
+    else:
+        record["ok"] = True
+    finally:
+        record["elapsed_ms"] = elapsed_ms(started)
+
+
+def _message_snapshot(messages):
+    def snapshot_part(part):
+        if part.get("type") != "image_url":
+            return part
+        url = part["image_url"]["url"]
+        if url.startswith("data:"):
+            return {"type": "image_url", "data_sha256": sha256(url.encode()).hexdigest()}
+        return part
+
+    return [
+        {**message, "content": [snapshot_part(part) for part in message["content"]]}
+        if isinstance(message.get("content"), list) else message
+        for message in messages
+    ]
 
 
 def timed_stage(name, fn, *args, **kwargs):
@@ -50,11 +100,18 @@ def timed_complete(client, messages, run_id, *, attempt: int = 0, recovery: bool
               "model": getattr(client, "model", None), "attempt": attempt,
               "recovery": recovery, "requests": []}
     audit["model_calls"].append(record)
+    detailed = "stage_details" in audit
+    if detailed:
+        record["messages"] = _message_snapshot(messages)
     started = perf_counter()
     token = _call.set(record)
     try:
         result = client.complete(messages, run_id)
         record["ok"] = getattr(result, "ok", True)
+        if detailed:
+            record["response"] = {
+                "content": result.content, "usage": result.usage, "raw": result.raw,
+            }
         return result
     except Exception as exc:
         record.update(ok=False, error=type(exc).__name__)

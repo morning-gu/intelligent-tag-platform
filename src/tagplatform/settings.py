@@ -290,6 +290,7 @@ class Settings(BaseSettings):
     open_eval_review_reasoning_effort: str = "low"
     open_eval_review_max_tokens: int = Field(default=8192, gt=0)
     open_eval_review_concurrency: int = Field(default=4, gt=0)
+    open_eval_detailed_audit: bool = False
     # ---------- 阶段 10：通用工具调用能力（2026-12） ----------
     # 百度千帆联网搜索 API Key（格式 bce-v3/AK/SK，作为 Bearer token）。
     # 在千帆控制台「应用密钥」页面创建；空串 = 未配置，工具调用时返回错误提示

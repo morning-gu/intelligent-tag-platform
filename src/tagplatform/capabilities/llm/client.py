@@ -73,9 +73,11 @@ class OpenAIClient:
             # fuyao 网关即使非流式也返回 SSE chunk，故显式 stream=True 并累积
             content_parts: list[str] = []
             finish_reason: str | None = None
+            response_model: str | None = None
             usage: dict = {}
             for chunk in sdk.chat.completions.create(**kwargs):
                 d = chunk.model_dump() if hasattr(chunk, "model_dump") else {}
+                response_model = d.get("model") or response_model
                 choices = d.get("choices", [])
                 if choices:
                     choice = choices[0]
@@ -89,7 +91,7 @@ class OpenAIClient:
                     usage = d["usage"]
             content = "".join(content_parts)
             return {"choices": [{"message": {"content": content}, "finish_reason": finish_reason}],
-                    "usage": usage, "model": model}
+                    "usage": usage, "model": model, "response_model": response_model}
 
         return transport
 

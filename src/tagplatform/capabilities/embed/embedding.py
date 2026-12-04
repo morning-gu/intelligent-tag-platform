@@ -25,6 +25,8 @@ embed_texts 缓存层与 ApiEmbedder 不随迁——远程通道按 OpenAI 兼�
 """
 from __future__ import annotations
 
+from tagplatform.capabilities.llm.timing import timed_embedding
+
 import hashlib
 import threading
 from typing import Callable, Protocol
@@ -241,8 +243,11 @@ class RemoteEmbedder:
         mats: list[np.ndarray] = []
         for i in range(0, len(texts), self.batch_size):
             chunk = texts[i:i + self.batch_size]
-            raw = self._transport(url, self.model, chunk)
-            mat = np.asarray(_extract_vectors(raw, len(chunk)), dtype=np.float32)
+            with timed_embedding(self.model, chunk) as audit:
+                raw = self._transport(url, self.model, chunk)
+                mat = np.asarray(_extract_vectors(raw, len(chunk)), dtype=np.float32)
+                if audit is not None:
+                    audit.update(response_model=raw.get("model"), dimensions=mat.shape[1])
             if self.dim is None:
                 self.dim = int(mat.shape[1])
             elif mat.shape[1] != self.dim:

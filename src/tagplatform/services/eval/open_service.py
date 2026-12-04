@@ -406,6 +406,7 @@ class OpenEvalService:
                        "ids": list(selected)},
             "modalities": modalities,
             "concurrency": concurrency,
+            "detailed_audit": run_settings.open_eval_detailed_audit,
             "web_memes_enabled": context.policy.web_memes_enabled is True,
             "generation_batch": {"scenes": run_settings.mtg_scene_batch_size,
                                  "directories": run_settings.mtg_directory_batch_size},
@@ -884,7 +885,7 @@ class OpenEvalService:
         review_trace: dict = {}
         try:
             if review_rows:
-                with timing_audit() as review_timing:
+                with timing_audit(detailed=self.settings.open_eval_detailed_audit) as review_timing:
                     review_trace["timing"] = review_timing
                     reviewed = timed_stage(
                         "independent_review", review_movie_tags, self._review_client,

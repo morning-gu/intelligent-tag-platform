@@ -343,14 +343,24 @@ def test_scene_quota_caps_at_ten(session, content_fixture, dir_settings):
     assert len(report["library"]["truncated"]) == 2
 
 
-def test_scene_only_directory_has_no_film_request(session, content_fixture, dir_settings):
+@pytest.mark.parametrize("detailed_audit", [False, True])
+def test_scene_only_directory_has_no_film_request(session, content_fixture, dir_settings, detailed_audit):
     content = _scenes(content_fixture, 2)
     spec = _spec(content, "scene-only", GenerationPolicy(dir_ids=["dir_scene"]))
     llm = _GenerationScript(lambda key, messages: _items(("开场对峙",)))
-    out = OpenTagProducer().produce(spec, session, llm, MOCK_EMBEDDER)
+    settings = dir_settings.model_copy(update={"open_eval_detailed_audit": detailed_audit})
+    out = OpenTagProducer().produce(spec, session, llm, MOCK_EMBEDDER, settings=settings)
     assert len(out) == 1 and out[0].target_type == "scene"
     assert len(llm.generation_calls) == 2
-    assert [run["scope"] for run in _report(dir_settings, "scene-only")["runs"]] == ["scene"]
+    report = _report(dir_settings, "scene-only")
+    assert [run["scope"] for run in report["runs"]] == ["scene"]
+    assert ("stage_details" in report["timing"]) == detailed_audit
+    if detailed_audit:
+        assert report["runs"][0]["requests"][0]["routed_tags"][0]["tag"] == "开场对峙"
+        assert report["timing"]["model_calls"][0]["response"]["content"]
+        filtered = report["timing"]["stage_details"]["filter"]["tags"]
+        assert filtered[0]["tag"] == "开场对峙"
+        assert filtered[0]["evidence_count"] == len(filtered[0]["evidence"]) > 0
 
 
 def test_static_scope_skips_open_generation(

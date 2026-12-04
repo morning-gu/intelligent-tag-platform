@@ -8,14 +8,16 @@ from __future__ import annotations
 import json
 import logging
 import time
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from functools import partial
 from itertools import zip_longest
 from pathlib import Path
 
 from sqlalchemy.orm import Session
 
-from tagplatform.capabilities.llm.timing import current_timing, timed_stage, timing_audit
+from tagplatform.capabilities.llm.timing import (
+    audit_stage, current_timing, detailed_audit_enabled, timed_stage, timing_audit,
+)
 from tagplatform.services.generation.base import Evidence, GenerationSpec, ProducedTag
 from tagplatform.services.generation.open.mtg import keyframes as keyframes_mod
 from tagplatform.services.generation.open.mtg.catalog_align import (
@@ -240,6 +242,15 @@ def _merged_audit_rows(merged) -> list[dict]:
              **_candidate_metadata(item),
              **({"web_meme": item.web_meme.model_dump()} if item.web_meme is not None else {})}
             for item in merged]
+
+
+def _audit_accepted(name, accepted):
+    if detailed_audit_enabled():
+        rows = _merged_audit_rows(candidate for candidate, _, _ in accepted)
+        for row, (_, verdict, evidence) in zip(rows, accepted, strict=True):
+            row.update(verdict=verdict, evidence=[asdict(item) for item in evidence],
+                       evidence_count=len(evidence))
+        audit_stage(name, count=len(rows), tags=rows)
 
 
 def _judge_merged_candidates(settings: Settings, spec: GenerationSpec, llm,
@@ -800,7 +811,7 @@ def run_open_generation(spec: GenerationSpec, session: Session, llm, embedder,
                         settings: Settings | None = None) -> list[ProducedTag]:
     """跑一次开放生成，返回落库前的标签，并记录阶段和模型耗时。"""
     settings = settings or get_settings()
-    with timing_audit() as timing:
+    with timing_audit(detailed=settings.open_eval_detailed_audit) as timing:
         try:
             return _run_open_generation(spec, llm, embedder, judge_client, settings)
         except Exception as exc:
@@ -879,6 +890,8 @@ def _run_open_generation(spec: GenerationSpec, llm, embedder, judge_client,
             web.future.cancel()
         raise
     merged.extend(timed_stage("web_wait", web.collect))
+    if detailed_audit_enabled():
+        audit_stage("generation", count=len(merged))
     directory_targets = {candidate.candidate_id: [candidate.dir_raw] for candidate in merged}
 
     # ---- 3. judge ----
@@ -889,18 +902,23 @@ def _run_open_generation(spec: GenerationSpec, llm, embedder, judge_client,
         usage, frame_count, started, frame_parts, trace=judge_trace,
         directory_entries=directories, directory_targets=directory_targets, runs=runs,
         web_search=web.audit)
+    if detailed_audit_enabled():
+        audit_stage("judge", verdicts=verdicts, count=len(verdicts))
 
     # ---- 4. 过滤 + 证据 + 目录匹配 ----
     accepted, dropped = timed_stage(
         "filter", _filter_candidates, settings, contents, verdicts, merged, scoring_scene_ids(contents, modalities, frame_parts))
+    _audit_accepted("filter", accepted)
 
     accepted, clustering, candidate_vectors = timed_stage(
         "clustering", cluster_scene_candidates, accepted, embedder, scene_count=len(contents.content.scenes),
         directory_count=len(directories))
+    _audit_accepted("clustering", accepted)
     cluster_sizes = {cluster["representative"]: len(cluster["members"])
                      for cluster in clustering["clusters"]}
     accepted, semantic_dedup = timed_stage(
         "semantic_dedup", _deduplicate_candidates, settings, spec, llm, accepted, dropped)
+    _audit_accepted("semantic_dedup", accepted)
     alignment, verify_usage, verify_trace = timed_stage(
         "library_alignment", _align_and_verify_candidates, settings, spec, llm, embedder, library, accepted, candidate_vectors=candidate_vectors)
     plans = {candidate.tag: _plan(alignment, settings, candidate)
@@ -910,6 +928,8 @@ def _run_open_generation(spec: GenerationSpec, llm, embedder, judge_client,
         alignment, dropped,
         stage_limits=limits, cluster_sizes=cluster_sizes,
     )
+    if detailed_audit_enabled():
+        audit_stage("mount", count=len(tag_rows), tags=[dict(row) for row in tag_rows])
 
     # ---- 5.5 描述通用化 ----
     # 生成侧只天然知道"本片哪里有依据"（reason），而库里要的是"这个词是什么"
@@ -944,7 +964,8 @@ def _write_report(settings: Settings, task_id: str, report: dict) -> None:
     timing = current_timing()
     if timing is not None:
         timing["report_written"] = True
-        report["timing"] = {key: timing[key] for key in ("stages_ms", "model_calls")}
+        report["timing"] = {key: value for key, value in timing.items()
+                            if key != "report_written"}
     try:
         target = Path(settings.mtg_report_dir)
         target.mkdir(parents=True, exist_ok=True)
