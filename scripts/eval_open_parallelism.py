@@ -169,22 +169,57 @@ def execute(service, root, entry, policy, update):
         raise RuntimeError(f"{run_id} {state['status']}: {state['error']}")
 
 
+def task_queue(concurrencies, *, largest_first=False):
+    batches = sorted(BATCHES, key=lambda batch: -batch[0] * batch[1]) if largest_first else BATCHES
+    return [
+        {"label": f"{j}x{k}-c{count}", "j": j, "k": k, "concurrency": count,
+         "review_concurrency": count, "status": "pending"}
+        for count in concurrencies for j, k in batches
+    ]
+
+
+def resume_queue(root, after, concurrencies, *, largest_first):
+    previous = read_json(root / "progress.json")
+    last = next(entry for entry in previous["tasks"] if entry["label"] == after)
+    if last["status"] != "succeeded":
+        raise RuntimeError(f"接续点 {after} 尚未成功归档")
+    run_dir = root / "eval" / last["run_id"]
+    if any(not (run_dir / name).is_file()
+           for name in ("meta.json", "raw_results.json", "report.json", "report.md", "metrics.csv")):
+        raise RuntimeError(f"接续点 {after} 缺少终态归档")
+    if problem := gateway_problem(run_dir, read_json(run_dir / "raw_results.json")):
+        raise RuntimeError(problem)
+    if any(entry["status"] == "running" for entry in previous["tasks"]):
+        raise RuntimeError("仍有评审任务在运行")
+    completed = [entry for entry in previous["tasks"] if entry["status"] == "succeeded"]
+    completed_labels = {entry["label"] for entry in completed}
+    pending = [entry for entry in task_queue(concurrencies, largest_first=largest_first)
+               if entry["label"] not in completed_labels]
+    kept_labels = completed_labels | {entry["label"] for entry in pending}
+    skipped = [{**entry, "status": "skipped"} for entry in previous["tasks"]
+               if entry["label"] not in kept_labels]
+    write_json(root / "progress-before-resume.json", previous)
+    return completed + pending + skipped
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workbook", required=True, type=Path)
     parser.add_argument("--dataset-root", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--resume-after", metavar="TASK")
+    parser.add_argument("--concurrency", type=int, choices=CONCURRENCIES, action="append")
+    parser.add_argument("--largest-first", action="store_true")
     args = parser.parse_args()
+    concurrencies = tuple(dict.fromkeys(args.concurrency or CONCURRENCIES))
     root = args.output.resolve()
     root.mkdir(parents=True, exist_ok=True)
     # 即使误启动两个后台进程，也只有一个能领取该归档目录。
-    with (root / "runner.lock").open("x", encoding="utf-8") as lock:
+    lock_name = "resume.lock" if args.resume_after else "runner.lock"
+    with (root / lock_name).open("x", encoding="utf-8") as lock:
         lock.write(f"{os.getpid()}\n")
-    entries = [
-        {"label": f"{j}x{k}-c{count}", "j": j, "k": k, "concurrency": count,
-         "review_concurrency": count, "status": "pending"}
-        for count in CONCURRENCIES for j, k in BATCHES
-    ]
+    entries = (resume_queue(root, args.resume_after, concurrencies, largest_first=args.largest_first)
+               if args.resume_after else task_queue(concurrencies, largest_first=args.largest_first))
     state = {"pid": os.getpid(), "tasks": entries}
 
     def update(status, **extras):
@@ -234,8 +269,7 @@ def main():
             })
         os.environ["TAGPLT_DATABASE_PATH"] = settings.database_path
         get_settings.cache_clear()
-        command.upgrade(Config("alembic.ini"), "head")
-        write_json(root / "manifest.json", {
+        manifest = {
             "source_commit": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
             "workbook": str(workbook), "workbook_sha256": digest(workbook),
             "dataset_root": str(dataset), "dataset_selector": DATASET,
@@ -246,16 +280,28 @@ def main():
                          if key.startswith(("llm_", "mtg_", "open_library_", "open_eval_", "tag_value_",
                                             "embedding_"))
                          and not key.endswith(("_key", "_token"))},
-        })
-        app = create_app(settings.model_copy(update={"open_eval_review_concurrency": CONCURRENCIES[0]}))
-        dir_ids = seed(workbook, app, root)
+        }
+        app = create_app(settings.model_copy(update={"open_eval_review_concurrency": concurrencies[0]}))
+        if args.resume_after:
+            previous = read_json(root / "manifest.json")
+            for key in ("workbook_sha256", "dataset_selector_sha256", "movies", "settings"):
+                if previous[key] != manifest[key]:
+                    raise RuntimeError(f"接续实验时原配置已变化：{key}")
+            if not Path(settings.database_path).is_file():
+                raise RuntimeError("原实验标签数据库缺失")
+            dir_ids = list(read_json(root / "library.json")["directories"])
+            write_json(root / "manifest-resumed.json", manifest)
+        else:
+            command.upgrade(Config("alembic.ini"), "head")
+            write_json(root / "manifest.json", manifest)
+            dir_ids = seed(workbook, app, root)
         policy = GenerationPolicy(dir_ids=dir_ids, web_memes_enabled=False)
-        for count in CONCURRENCIES:
-            if count != CONCURRENCIES[0]:
+        for count in concurrencies:
+            if count != concurrencies[0]:
                 app.state.engine.dispose()
                 app = create_app(settings.model_copy(update={"open_eval_review_concurrency": count}))
             for entry in entries:
-                if entry["concurrency"] == count:
+                if entry["concurrency"] == count and entry["status"] == "pending":
                     execute(app.state.open_eval, root, entry, policy, update)
         app.state.engine.dispose()
         update("succeeded")
