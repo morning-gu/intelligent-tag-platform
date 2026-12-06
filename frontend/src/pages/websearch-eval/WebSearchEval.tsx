@@ -53,6 +53,7 @@ import {
   websearchFileUrl,
   type StartWebSearchRunRequest,
   type WebSearchEvalReport,
+  type WebSearchEvidenceRow,
   type WebSearchRunSummary,
 } from '../../api/evalWebsearch'
 
@@ -712,40 +713,185 @@ export default function WebSearchEval() {
   )
 }
 
-/** 报告表行展开：影片逐条明细——产出项与检索证据按序交错列举
- *（奖项1（来源1）→ 检索证据1；奖项2（来源2）→ 检索证据2……与生成
- * 任务的词条-证据同款结构；报告层不显示产出/置信度汇总口径）。 */
+/* ---------- 证据内容归属匹配 ----------
+ * 报告层证据是全片共享池（producer 把全部检索命中做成一张 Evidence 表
+ * 挂到每个产出，报告/原始层均无逐奖项证据字段），逐奖项归属只能在前端
+ * 按归一文本探针完成：奖项名与证据描述两侧同归一（去空白+中文数字→阿
+ * 拉伯），再做包含/同现判定。 */
+
+/** 中文数字串 → 数值：十八→18、二十六→26、四十五→45、一百零五→105
+ *（纯数字串直转；非法字符返回 null 保持原文）。 */
+function zhNumToArabic(s: string): number | null {
+  if (/^\d+$/.test(s)) return Number(s)
+  const digits: Record<string, number> = {
+    零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9,
+  }
+  const units: Record<string, number> = { 十: 10, 百: 100, 千: 1000 }
+  let total = 0
+  let current = 0
+  let seen = false
+  for (const ch of s) {
+    if (ch in digits) {
+      current = digits[ch]
+      seen = true
+    } else if (ch in units) {
+      total += (current === 0 ? 1 : current) * units[ch]
+      current = 0
+      seen = true
+    } else {
+      return null
+    }
+  }
+  return seen ? total + current : null
+}
+
+/** 匹配用归一：去全部空白 + 「第X届」的中文数字转阿拉伯（证据文本常写
+ * 「第十八届」而奖项名是「第18届」）。 */
+function normalizeForMatch(s: string): string {
+  return s
+    .replace(/\s+/g, '')
+    .replace(/第([零〇一二两三四五六七八九十百千]+|\d+)届/g, (_m, g1: string) => {
+      const v = zhNumToArabic(g1)
+      return v === null ? `第${g1}届` : `第${v}届`
+    })
+}
+
+/** 奖项 → 命中证据索引列表（内容归属）：T1 全名包含；T2 「第N届」与主
+ * 办词干同现——「奥斯卡金像奖/奥斯卡奖」「英国电影学院奖/英国电影和电
+ * 视艺术学院奖」等表述差异靠词干前缀（全长、去尾奖、4字、3字）兜住；
+ * 无届次奖项退化为「主办词干+门类词」同现。有届次奖项必须带届次匹配
+ * （跨届误配比漏配更糟：第63届提名行不该挂到第45届获奖上）。 */
+function matchAwardEvidence(awardName: string, evidences: WebSearchEvidenceRow[]): number[] {
+  const name = normalizeForMatch(awardName)
+  const ordinalMatch = name.match(/^第(\d+)届(.*)$/)
+  const ordinal = ordinalMatch !== null ? `第${ordinalMatch[1]}届` : null
+  const rest = ordinalMatch !== null ? ordinalMatch[2] : name
+  const orgMatch = rest.match(/^(.{1,14}?奖)/)
+  const org = orgMatch !== null ? orgMatch[1] : null
+  const category = org !== null ? rest.slice(org.length) : rest
+  const base = org !== null ? org.replace(/奖$/, '') : null
+  const stems = new Set<string>()
+  if (base !== null && base.length >= 2) {
+    stems.add(base)
+    if (org !== null) stems.add(org)
+    for (let len = base.length - 1; len >= 2; len--) stems.add(base.slice(0, len))
+  }
+  const hits: number[] = []
+  evidences.forEach((e, idx) => {
+    const text = normalizeForMatch(e.description)
+    if (name.length >= 4 && text.includes(name)) {
+      hits.push(idx)
+      return
+    }
+    if (ordinal === null) {
+      if (base !== null && category.length >= 3 && text.includes(base) && text.includes(category)) {
+        hits.push(idx)
+      }
+      return
+    }
+    if (text.includes(ordinal)) {
+      for (const stem of stems) {
+        if (text.includes(stem)) {
+          hits.push(idx)
+          return
+        }
+      }
+    }
+  })
+  return hits
+}
+
+/** 素材来源（库内词命中）→ 证据索引：词面直接包含，或 ≥2 个相邻二字窗
+ * 同时命中（「小说改编」→「小说」「改编」都在；交叉窗「说改」天然不出
+ * 现，不设额外门槛）。 */
+function matchSourceEvidence(tagName: string, evidences: WebSearchEvidenceRow[]): number[] {
+  const name = normalizeForMatch(tagName)
+  if (name.length < 2) return []
+  const bigrams = new Set<string>()
+  for (let i = 0; i + 2 <= name.length; i++) bigrams.add(name.slice(i, i + 2))
+  const hits: number[] = []
+  evidences.forEach((e, idx) => {
+    const text = normalizeForMatch(e.description)
+    if (name.length >= 4 && text.includes(name)) {
+      hits.push(idx)
+      return
+    }
+    let overlapped = 0
+    bigrams.forEach((g) => {
+      if (text.includes(g)) overlapped += 1
+    })
+    if (overlapped >= 2) hits.push(idx)
+  })
+  return hits
+}
+
+/** 归属证据链接组：命中索引渲染为逐条链接（url 为 null 的证据纯文本）；
+ * 空命中给出「未直接提及」口径说明，避免空白观感。 */
+function EvidenceLinks({ evidences, hits }: { evidences: WebSearchEvidenceRow[]; hits: number[] }) {
+  if (hits.length === 0) {
+    return (
+      <div style={{ paddingLeft: 12 }}>
+        <Typography.Text type="secondary">
+          未在该片检索证据文本中直接提及（检索证据为全片共享池）
+        </Typography.Text>
+      </div>
+    )
+  }
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 4, paddingLeft: 12 }}>
+      {hits.map((idx) => {
+        const e = evidences[idx]
+        return (
+          <div key={`evidence-${idx}`} style={{ wordBreak: 'break-all' }}>
+            {e.url !== null ? (
+              <a href={e.url} target="_blank" rel="noopener noreferrer">
+                {e.description}
+              </a>
+            ) : (
+              e.description
+            )}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+/** 报告表行展开：逐产出项内容归属列举——奖项N + 该奖项命中的检索证据
+ *（可多条链接）→ 素材来源N + 命中证据 → 其余未归属共享证据兜底展示
+ *（保证全片证据不丢显；与生成任务的词条-证据同款结构；报告层不显示
+ * 产出/置信度汇总口径）。 */
 function WebSearchMovieDetail({ row }: { row: WebSearchEvalReport['movies'][number] }) {
-  const count = Math.max(row.awards.length, row.sources.length, row.evidence.length)
-  if (count === 0) {
+  const awardHits = row.awards.map((a) => matchAwardEvidence(a.name, row.evidence))
+  const sourceHits = row.sources.map((s) => matchSourceEvidence(s.tag_name, row.evidence))
+  const attributed = new Set<number>()
+  awardHits.forEach((hits) => hits.forEach((idx) => attributed.add(idx)))
+  sourceHits.forEach((hits) => hits.forEach((idx) => attributed.add(idx)))
+  const remainder = row.evidence.map((_, idx) => idx).filter((idx) => !attributed.has(idx))
+  if (row.awards.length === 0 && row.sources.length === 0 && row.evidence.length === 0) {
     return <Typography.Text type="secondary">—</Typography.Text>
   }
-  const units = Array.from({ length: count }, (_, i) => ({
-    award: row.awards[i]?.name,
-    source: row.sources[i]?.tag_name,
-    evidence: row.evidence[i],
-  }))
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-      {units.map((u, i) => (
-        <div key={`${row.tt}-unit-${i}`} data-testid={`websearch-movie-unit-${i + 1}`}>
-          <Typography.Text strong>{u.award ?? '—'}</Typography.Text>
-          {u.source !== undefined && (
-            <Typography.Text type="secondary">{`（${u.source}）`}</Typography.Text>
-          )}
-          {u.evidence !== undefined && (
-            <div style={{ wordBreak: 'break-all' }}>
-              {u.evidence.url ? (
-                <a href={u.evidence.url} target="_blank" rel="noopener noreferrer">
-                  {u.evidence.description}
-                </a>
-              ) : (
-                u.evidence.description
-              )}
-            </div>
-          )}
+      {row.awards.map((a, i) => (
+        <div key={`${row.tt}-award-${i}`} data-testid={`websearch-movie-unit-${i + 1}`}>
+          <Typography.Text strong>{a.name}</Typography.Text>
+          <EvidenceLinks evidences={row.evidence} hits={awardHits[i]} />
         </div>
       ))}
+      {row.sources.map((s, i) => (
+        <div key={`${row.tt}-source-${i}`} data-testid={`websearch-movie-source-${i + 1}`}>
+          <Typography.Text strong>{s.tag_name}</Typography.Text>
+          <Typography.Text type="secondary">（素材来源）</Typography.Text>
+          <EvidenceLinks evidences={row.evidence} hits={sourceHits[i]} />
+        </div>
+      ))}
+      {remainder.length > 0 && (
+        <div key={`${row.tt}-evidence-rest`}>
+          <Typography.Text type="secondary">其他检索证据（全片共享）</Typography.Text>
+          <EvidenceLinks evidences={row.evidence} hits={remainder} />
+        </div>
+      )}
     </div>
   )
 }
