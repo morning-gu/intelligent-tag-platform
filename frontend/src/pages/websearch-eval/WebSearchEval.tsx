@@ -715,7 +715,7 @@ export default function WebSearchEval() {
 /** 报告卡内联视图：统计型报告（无评审链路），汇总 + 口径 + 逐片明细 +
  * 失败片 + banner 警示，全在一张卡片内。 */
 function WebSearchReportBody({ data }: { data: WebSearchEvalReport }) {
-  const { summary, calibre, produced_stats } = data
+  const { summary, calibre } = data
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       {data.banner.length > 0 && (
@@ -734,17 +734,11 @@ function WebSearchReportBody({ data }: { data: WebSearchEvalReport }) {
       )}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 24 }}>
         <Typography.Text>
-          奖项新词 <b>{summary.awards}</b> · 素材来源 <b>{summary.sources}</b> · 产出合计{' '}
-          <b>{summary.produced_total}</b>
+          奖项新词 <b>{summary.awards}</b> · 素材来源 <b>{summary.sources}</b>
         </Typography.Text>
         <Typography.Text>
           新词占比 <b>{metricText(summary.new_ratio)}</b> · 有检索资料占比{' '}
-          <b>{metricText(summary.confidence_with_hits)}</b> · 片均产出{' '}
-          <b>{metricText(summary.avg_per_movie)}</b>
-        </Typography.Text>
-        <Typography.Text>
-          片产出量：最小 <b>{metricText(produced_stats.min)}</b> / 中位{' '}
-          <b>{metricText(produced_stats.median)}</b> / 最大 <b>{metricText(produced_stats.max)}</b>
+          <b>{metricText(summary.confidence_with_hits)}</b>
         </Typography.Text>
         <Typography.Text type="secondary">
           {`样本 ${data.sample_accounting.ok}/${data.sample_accounting.total} 成功、${data.sample_accounting.failed} 失败 · LLM ${calibre.llm_model} · 检索 ${calibre.search_provider ?? '—'} · 库 ${calibre.library_version ?? '—'} · 提示词 ${calibre.prompt_version ?? '—'}`}
@@ -757,19 +751,31 @@ function WebSearchReportBody({ data }: { data: WebSearchEvalReport }) {
         dataSource={data.movies}
         columns={[
           { title: '影片', dataIndex: 'tt' },
-          { title: '产出', render: (_, r) => `${r.awards.length + r.sources.length} 条` },
-          {
-            title: '置信度',
-            dataIndex: 'confidence',
-            render: (v: number | null) => (v === null ? '暂无' : String(v)),
-          },
           {
             title: '奖项新词',
-            render: (_, r) => r.awards.map((a) => a.name).join('、') || '—',
+            render: (_, r) =>
+              r.awards.length === 0 ? (
+                '—'
+              ) : (
+                <ul style={{ margin: 0, paddingLeft: 16 }}>
+                  {r.awards.map((a, i) => (
+                    <li key={`${r.tt}-aw-${i}`}>{a.name}</li>
+                  ))}
+                </ul>
+              ),
           },
           {
             title: '素材来源',
-            render: (_, r) => r.sources.map((s) => s.tag_name).join('、') || '—',
+            render: (_, r) =>
+              r.sources.length === 0 ? (
+                '—'
+              ) : (
+                <ul style={{ margin: 0, paddingLeft: 16 }}>
+                  {r.sources.map((s, i) => (
+                    <li key={`${r.tt}-src-${i}`}>{s.tag_name}</li>
+                  ))}
+                </ul>
+              ),
           },
           {
             title: '检索证据',
