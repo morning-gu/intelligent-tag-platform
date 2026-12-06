@@ -64,6 +64,13 @@ export interface WebSearchSourceRow {
   reason: string | null
 }
 
+/** 检索证据行（report.json movies[].evidence 行）：producer 全片共享的
+ * Evidence 去重转行——url 为 null 表示该条无来源链接（仍有描述）。 */
+export interface WebSearchEvidenceRow {
+  description: string
+  url: string | null
+}
+
 /** 逐片明细行（report.json movies 行）。 */
 export interface WebSearchMovieRow {
   tt: string
@@ -73,6 +80,7 @@ export interface WebSearchMovieRow {
   elapsed_ms: number
   awards: WebSearchAwardRow[]
   sources: WebSearchSourceRow[]
+  evidence: WebSearchEvidenceRow[]
   confidence: number | null
 }
 

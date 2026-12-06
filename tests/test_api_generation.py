@@ -147,7 +147,7 @@ def test_generation_e2e_closed_succeeded(client):
     # 各一条卡展平；fixture 单场景 → 三模态都取同一场景行（恒定）
     expected_card = {
         "scene_id": "scene_001", "start_ms": 120000, "end_ms": 180000,
-        "description": "两名人物在仓库中发生激烈争执"}
+        "description": "两名人物在仓库中发生激烈争执", "url": None}
     assert first["evidence"] == [expected_card] * 3
 
     # pending 行不写正式挂载：等审核通过后由 review 服务挂载
@@ -247,7 +247,7 @@ def test_generation_e2e_open_generated_rows(client):
         # MockLLM 场景证据：open 行证据卡同样来自场景行（单场景恒定）
         assert row["evidence"] == [{
             "scene_id": "scene_001", "start_ms": 120000, "end_ms": 180000,
-            "description": "两名人物在仓库中发生激烈争执"}]
+            "description": "两名人物在仓库中发生激烈争执", "url": None}]
 
     # 新词行审核通过前不进正式挂载；通过后由审核链路写 asset_tag（带新词 tag_id）
     assert client.get("/api/v1/assets/movie_001/tags").json() == []

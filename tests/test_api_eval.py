@@ -1552,13 +1552,17 @@ class _CannedWebsearchProducer:
         from tagplatform.services.generation.base import (
             Evidence, ProducedTag)
 
+        def _evidence(index):
+            url = None if index == 2 else f"https://example.test/api-{index}"
+            return Evidence(scene_id=f"web:{index}", start_ms=0, end_ms=0,
+                            description=f"api canned 证据 {index}", url=url)
+
         def _hit(tag_id, name):
             return ProducedTag(
                 origin="catalog", tag_id=tag_id, tag_name=name,
                 candidate_type=None, candidate_description=None,
                 relevance_score=0.9, confidence=1.0,
-                evidence=[Evidence(scene_id="scene_001", start_ms=0,
-                                   end_ms=60000, description="开场证据")],
+                evidence=[_evidence(1), _evidence(2)],
                 level="film", generation_reason=None)
 
         def _award(name):
@@ -1567,8 +1571,7 @@ class _CannedWebsearchProducer:
                 candidate_type="val_fixed",
                 candidate_description="测试奖项通用释义",
                 relevance_score=0.7, confidence=1.0,
-                evidence=[Evidence(scene_id="scene_001", start_ms=0,
-                                   end_ms=60000, description="开场证据")],
+                evidence=[_evidence(1), _evidence(2)],
                 level="film", dir_id="dir_eval",
                 generation_reason=None)
 
@@ -1649,6 +1652,12 @@ def test_websearch_run_end_to_end(client, monkeypatch):
     assert summary["new_ratio"] == pytest.approx(2 / 5)
     assert summary["confidence_with_hits"] == pytest.approx(1.0)
     assert summary["avg_per_movie"] == pytest.approx(2.5)
+    # 证据链透出：movies 行带 evidence（描述 + 链接，None 档随行）
+    mrow = next(m for m in report["movies"] if m["tt"] == "tt0000001")
+    assert mrow["evidence"] == [
+        {"description": "api canned 证据 1",
+         "url": "https://example.test/api-1"},
+        {"description": "api canned 证据 2", "url": None}]
     for name in ("report.md", "metrics.csv", "raw_results.json",
                  "meta.json", "progress.jsonl"):
         got = _await_file(client, run_id, name, base=_WEBSEARCH)

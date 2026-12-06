@@ -465,11 +465,12 @@ def test_producer_searches_and_builds_evidence_cards(content_fixture):
     assert queries == ["《示例电影》获奖 奖项 荣誉", "《示例电影》改编自 原著 剧本来源"]
     assert all(call["body"]["count"] == 6 for call in transport.calls)
 
-    # 有检索资料 → 置信度上档，证据卡带 web:{序号}（本模式无场景可锚）
+    # 有检索资料 → 置信度上档，证据卡带 web:{序号} + 来源链接（本模式无场景可锚）
     assert {t.confidence for t in out} == {1.0}
     assert out[0].evidence == [Evidence(
         scene_id="web:1", start_ms=0, end_ms=0,
-        description="《示例电影》— 影片《示例电影》获第58届模拟国际电影节最佳影片奖。")]
+        description="《示例电影》— 影片《示例电影》获第58届模拟国际电影节最佳影片奖。",
+        url="https://example.test/award")]
 
     prompt = llm.prompts[0]
     assert prompt.startswith(WEBSEARCH_MARKER)

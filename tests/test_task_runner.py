@@ -139,7 +139,8 @@ def test_run_task_success_writes_tags(session):
     card = json.loads(row.evidence_json)[0]
     assert card == {"scene_id": "scene_001", "start_ms": 120000,
                     "end_ms": 180000,
-                    "description": "两名人物在仓库中发生激烈争执"}
+                    "description": "两名人物在仓库中发生激烈争执",
+                    "url": None}
 
 
 def test_run_task_llm_failure_atomic(session):

@@ -346,7 +346,7 @@ def test_review_items_default_ordering_and_row_shape(client):
     assert r1["review_status"] == "pending" and r1["task_id"] == "gen_closed"
     assert r1["target_type"] == "content"
     assert r1["evidence"] == [{"scene_id": "s1", "start_ms": 0, "end_ms": 100,
-                               "description": "开场反转"}]
+                               "description": "开场反转", "url": None}]
     r2 = by_id[ids["r2"]]
     assert r2["tag_id"] == "tag_action"
     assert r2["tag_name"] == "动作" and r2["tag_type"] == "val_fixed"

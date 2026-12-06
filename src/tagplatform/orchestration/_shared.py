@@ -62,6 +62,8 @@ class EvidenceOut(BaseModel):
     start_ms: int
     end_ms: int
     description: str
+    # 联网检索证据的来源链接（库内场景锚点证据为 null）
+    url: str | None = None
 
 
 class GenerationResultOut(CandidateProvenance):
