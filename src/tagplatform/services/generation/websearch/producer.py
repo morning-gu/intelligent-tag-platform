@@ -11,12 +11,14 @@
   目录缺失就对应零产出，绝不"另找地方放"（`targets.resolve_targets`）；
 - **外部依赖是搜索 API**：供应商由 `policy.search_provider` 决定
   （`bocha` | `baidu`），出厂经 `tools.search.build_web_search_tool` 统一
-  分发。零网络 LLM 替身（`llm.zero_network`）跳过检索——mock 驱动下不碰
-  外网，prompt 里显式说明"无检索资料"，模型仍可只凭片名作答。
+  分发。零网络 LLM 替身（`llm.zero_network`）跳过检索，与检索失败、零
+  结果同口径处理。
 
-失败语义：库不可用/落点缺失/片名为空 → 告警 + 空列表（"生成不出来不算
-失败"），不写半截结果；LLM 调用失败抛 RuntimeError、两次解析失败抛
-LLMParseError，由执行器落任务失败（与 closed 同口径，问题要在界面上看得见）。
+失败语义：库不可用/落点缺失/片名为空/检索无命中（零网络跳过、检索失败、
+零结果）→ 告警 + 空列表（"生成不出来不算失败"），不写半截结果——**证据
+只来自搜索 API 命中，不采用 LLM 凭片名作答**；LLM 调用失败抛 RuntimeError、
+两次解析失败抛 LLMParseError，由执行器落任务失败（与 closed 同口径，问题
+要在界面上看得见）。
 
 分层红线：本模块不得 import fastapi（设计文档 §9.4）。
 """
@@ -63,10 +65,8 @@ _MAX_RESULTS_PER_QUERY = 6
 _MAX_HITS = 8
 #: 证据卡描述长度上限（审核抽屉里一行内可读）
 _MAX_EVIDENCE_CHARS = 300
-#: 置信度两档：本模式不做置信度建模，只用"检索资料有无"区分（有=1 / 无=0），
-#: 供审核排序参考
+#: 置信度：有检索命中才有产出（证据口径），产出即有据
 _CONFIDENCE_WITH_HITS = 1.0
-_CONFIDENCE_WITHOUT_HITS = 0.0
 
 __all__ = ["WebSearchProducer"]
 
@@ -124,7 +124,7 @@ class WebSearchProducer:
                       llm) -> tuple[list[SearchHit], str]:
         """跑两条检索词并归一去重，返回 (hits, 失败原因)。"""
         if getattr(llm, "zero_network", False):
-            logger.info("联网搜索：零网络客户端，跳过检索，仅凭片名生成")
+            logger.info("联网搜索：零网络客户端，跳过检索")
             return [], ""
         try:
             tool = build_web_search_tool(settings, provider,
@@ -190,9 +190,15 @@ class WebSearchProducer:
 
         provider = spec.policy.search_provider
         hits, search_error = self._collect_hits(settings, provider, title, llm)
-        if search_error:
-            logger.warning("联网搜索：检索失败（provider=%s）：%s",
-                           provider, search_error)
+        if not hits:
+            # 证据口径：没有搜索 API 命中就没有产出——不采用 LLM 凭片名
+            # 作答的结果（零网络跳过/检索失败/零结果同口径，均为告警 +
+            # 空列表，任务照常 succeeded）
+            detail = f"，检索失败：{search_error}" if search_error else ""
+            logger.warning(
+                "联网搜索：无检索命中（provider=%s%s），本轮零产出",
+                provider, detail)
+            return []
 
         prompt = build_websearch_prompt(
             title,
@@ -203,8 +209,7 @@ class WebSearchProducer:
         output = self._ask(llm, prompt, spec, targets)
 
         evidence = _evidence(title, hits)
-        confidence = (_CONFIDENCE_WITH_HITS if hits
-                      else _CONFIDENCE_WITHOUT_HITS)
+        confidence = _CONFIDENCE_WITH_HITS
         produced: list[ProducedTag] = []
 
         awards = output.awards
