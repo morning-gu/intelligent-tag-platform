@@ -6,7 +6,9 @@
 // （受理语义，status 转 cancelled 终态由轮询发现，受理后不清轮询）；
 // ③ 历史表——五摘要列（奖项数/来源数/新词占比/有资料占比/片均产出）
 // 多轮趋势一眼可见，null 一律「暂无」（None≠0 纪律）；④ 报告卡片——
-// 行点击取 report.json（运行中 live.json 回落，实时报告可见逐片产出）。
+// 行点击取 report.json（运行中 live.json 回落，实时报告可见逐片产出）；
+// 报告明细只展示检索 API 命中的证据——LLM 抽取的奖项/素材来源不显示
+// （可凭参数化知识凭空产出），无证据整块不渲染。
 //
 // 单活跃 run 是后端硬约束且**三方互斥**（closed/open/websearch 任意一边
 // 活跃，POST 二发 → 409）：前端在三个入口同步挡——挂载从 websearch 历史
@@ -705,193 +707,37 @@ export default function WebSearchEval() {
   )
 }
 
-/* ---------- 证据内容归属匹配 ----------
- * 报告层证据是全片共享池（producer 把全部检索命中做成一张 Evidence 表
- * 挂到每个产出，报告/原始层均无逐奖项证据字段），逐奖项归属只能在前端
- * 按归一文本探针完成：奖项名与证据描述两侧同归一（去空白+中文数字→阿
- * 拉伯），再做包含/同现判定。 */
+/* ---------- 纯检索证据列表 ----------
+ * 报告层证据是全片共享池（producer 把全部检索命中做成一张 Evidence 表，
+ * 挂在每个产出）。本页口径：明细只展示检索 API 真实命中的证据——LLM 抽
+ * 取的奖项/素材来源（可凭片名参数化知识凭空产出）不参与展示，evidence
+ * 为空时整块不渲染，不出占位文案。 */
 
-/** 中文数字串 → 数值：十八→18、二十六→26、四十五→45、一百零五→105
- *（纯数字串直转；非法字符返回 null 保持原文）。 */
-function zhNumToArabic(s: string): number | null {
-  if (/^\d+$/.test(s)) return Number(s)
-  const digits: Record<string, number> = {
-    零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9,
-  }
-  const units: Record<string, number> = { 十: 10, 百: 100, 千: 1000 }
-  let total = 0
-  let current = 0
-  let seen = false
-  for (const ch of s) {
-    if (ch in digits) {
-      current = digits[ch]
-      seen = true
-    } else if (ch in units) {
-      total += (current === 0 ? 1 : current) * units[ch]
-      current = 0
-      seen = true
-    } else {
-      return null
-    }
-  }
-  return seen ? total + current : null
-}
-
-/** 匹配用归一：去全部空白 + 「第X届」的中文数字转阿拉伯（证据文本常写
- * 「第十八届」而奖项名是「第18届」）。 */
-function normalizeForMatch(s: string): string {
-  return s
-    .replace(/\s+/g, '')
-    .replace(/第([零〇一二两三四五六七八九十百千]+|\d+)届/g, (_m, g1: string) => {
-      const v = zhNumToArabic(g1)
-      return v === null ? `第${g1}届` : `第${v}届`
-    })
-}
-
-/** 奖项 → 命中证据索引列表（内容归属）：T1 全名包含；T2 「第N届」与主
- * 办词干同现——「奥斯卡金像奖/奥斯卡奖」「英国电影学院奖/英国电影和电
- * 视艺术学院奖」等表述差异靠词干前缀（全长、去尾奖、4字、3字）兜住；
- * 无届次奖项退化为「主办词干+门类词」同现。有届次奖项必须带届次匹配
- * （跨届误配比漏配更糟：第63届提名行不该挂到第45届获奖上）。 */
-function matchAwardEvidence(awardName: string, evidences: WebSearchEvidenceRow[]): number[] {
-  const name = normalizeForMatch(awardName)
-  const ordinalMatch = name.match(/^第(\d+)届(.*)$/)
-  const ordinal = ordinalMatch !== null ? `第${ordinalMatch[1]}届` : null
-  const rest = ordinalMatch !== null ? ordinalMatch[2] : name
-  const orgMatch = rest.match(/^(.{1,14}?奖)/)
-  const org = orgMatch !== null ? orgMatch[1] : null
-  const category = org !== null ? rest.slice(org.length) : rest
-  const base = org !== null ? org.replace(/奖$/, '') : null
-  const stems = new Set<string>()
-  if (base !== null && base.length >= 2) {
-    stems.add(base)
-    if (org !== null) stems.add(org)
-    for (let len = base.length - 1; len >= 2; len--) stems.add(base.slice(0, len))
-  }
-  const hits: number[] = []
-  evidences.forEach((e, idx) => {
-    const text = normalizeForMatch(e.description)
-    if (name.length >= 4 && text.includes(name)) {
-      hits.push(idx)
-      return
-    }
-    if (ordinal === null) {
-      if (base !== null && category.length >= 3 && text.includes(base) && text.includes(category)) {
-        hits.push(idx)
-      }
-      return
-    }
-    if (text.includes(ordinal)) {
-      for (const stem of stems) {
-        if (text.includes(stem)) {
-          hits.push(idx)
-          return
-        }
-      }
-    }
-  })
-  return hits
-}
-
-/** 素材来源（库内词命中）→ 证据索引：词面直接包含，或 ≥2 个相邻二字窗
- * 同时命中（「小说改编」→「小说」「改编」都在；交叉窗「说改」天然不出
- * 现，不设额外门槛）。 */
-function matchSourceEvidence(tagName: string, evidences: WebSearchEvidenceRow[]): number[] {
-  const name = normalizeForMatch(tagName)
-  if (name.length < 2) return []
-  const bigrams = new Set<string>()
-  for (let i = 0; i + 2 <= name.length; i++) bigrams.add(name.slice(i, i + 2))
-  const hits: number[] = []
-  evidences.forEach((e, idx) => {
-    const text = normalizeForMatch(e.description)
-    if (name.length >= 4 && text.includes(name)) {
-      hits.push(idx)
-      return
-    }
-    let overlapped = 0
-    bigrams.forEach((g) => {
-      if (text.includes(g)) overlapped += 1
-    })
-    if (overlapped >= 2) hits.push(idx)
-  })
-  return hits
-}
-
-/** 归属证据链接组：命中索引渲染为逐条链接（url 为 null 的证据纯文本）；
- * 空命中不再只给口径说明——直接展开该片全部共享证据（producer 本就把
- * 整张证据表挂到每个产出，全池即该产出可见的证据，内容匹配只是精选），
- * 杜绝「有奖项无证据」的观感；evidence 本身为空时整组不渲染（无检索
- * 证据就不展示，不出占位文案）。 */
-function EvidenceLinks({ evidences, hits }: { evidences: WebSearchEvidenceRow[]; hits: number[] }) {
+/** 证据链接组：逐条渲染检索命中（url 为 null 的纯文本）；evidence 为
+ * 空时整组不渲染（无检索证据就不展示）。 */
+function EvidenceLinks({ evidences }: { evidences: WebSearchEvidenceRow[] }) {
   if (evidences.length === 0) return null
-  const indices = hits.length > 0 ? hits : evidences.map((_, idx) => idx)
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 4, paddingLeft: 12 }}>
-      {hits.length === 0 && (
-        <Typography.Text type="secondary">
-          未在该片检索证据文本中直接提及，以下为该片共享检索证据：
-        </Typography.Text>
-      )}
-      {indices.map((idx) => {
-        const e = evidences[idx]
-        return (
-          <div key={`evidence-${idx}`} style={{ wordBreak: 'break-all' }}>
-            {e.url !== null ? (
-              <a href={e.url} target="_blank" rel="noopener noreferrer">
-                {e.description}
-              </a>
-            ) : (
-              e.description
-            )}
-          </div>
-        )
-      })}
+      {evidences.map((e, idx) => (
+        <div key={`evidence-${idx}`} style={{ wordBreak: 'break-all' }}>
+          {e.url !== null ? (
+            <a href={e.url} target="_blank" rel="noopener noreferrer">
+              {e.description}
+            </a>
+          ) : (
+            e.description
+          )}
+        </div>
+      ))}
     </div>
   )
 }
 
-/** 报告表行展开：逐产出项内容归属列举——奖项N + 该奖项命中的检索证据
- *（可多条链接；未命中项展开该片全部共享证据）→ 素材来源N + 命中证据
- * → 其余未归属共享证据兜底展示（与生成任务的词条-证据同款结构；报告
- * 层不显示产出/置信度汇总口径）。 */
+/** 报告表行展开：该片全部检索证据（全片共享池直出，逐条链接）；LLM 抽
+ * 取的奖项/素材来源不在此展示。 */
 function WebSearchMovieDetail({ row }: { row: WebSearchEvalReport['movies'][number] }) {
-  const awardHits = row.awards.map((a) => matchAwardEvidence(a.name, row.evidence))
-  const sourceHits = row.sources.map((s) => matchSourceEvidence(s.tag_name, row.evidence))
-  const attributed = new Set<number>()
-  awardHits.forEach((hits) => hits.forEach((idx) => attributed.add(idx)))
-  sourceHits.forEach((hits) => hits.forEach((idx) => attributed.add(idx)))
-  const hasUnmatched =
-    awardHits.some((hits) => hits.length === 0) || sourceHits.some((hits) => hits.length === 0)
-  // 有未命中项时其块内已展开全池证据，剩余共享证据不再重复列举
-  const remainder = hasUnmatched
-    ? []
-    : row.evidence.map((_, idx) => idx).filter((idx) => !attributed.has(idx))
-  if (row.awards.length === 0 && row.sources.length === 0 && row.evidence.length === 0) {
-    return <Typography.Text type="secondary">—</Typography.Text>
-  }
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-      {row.awards.map((a, i) => (
-        <div key={`${row.tt}-award-${i}`} data-testid={`websearch-movie-unit-${i + 1}`}>
-          <Typography.Text strong>{a.name}</Typography.Text>
-          <EvidenceLinks evidences={row.evidence} hits={awardHits[i]} />
-        </div>
-      ))}
-      {row.sources.map((s, i) => (
-        <div key={`${row.tt}-source-${i}`} data-testid={`websearch-movie-source-${i + 1}`}>
-          <Typography.Text strong>{s.tag_name}</Typography.Text>
-          <Typography.Text type="secondary">（素材来源）</Typography.Text>
-          <EvidenceLinks evidences={row.evidence} hits={sourceHits[i]} />
-        </div>
-      ))}
-      {remainder.length > 0 && (
-        <div key={`${row.tt}-evidence-rest`}>
-          <Typography.Text type="secondary">其他检索证据（全片共享）</Typography.Text>
-          <EvidenceLinks evidences={row.evidence} hits={remainder} />
-        </div>
-      )}
-    </div>
-  )
+  return <EvidenceLinks evidences={row.evidence} />
 }
 
 /** 报告卡内联视图：统计型报告（无评审链路），汇总 + 口径 + 逐片明细 +

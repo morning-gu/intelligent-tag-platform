@@ -52,6 +52,14 @@ export default function TaskTagResults({ results, assetId }: {
       title: '标签', key: 'name', width: 155, fixed: 'left',
       render: (_, row) => {
         const first = row.result.evidence[0]
+        if (first?.url != null) {
+          // 联网搜索标签：首条证据是 web 链接，标签名点击直达来源页；
+          // scene_id/0ms 是占位锚点，不做库内场景跳转。
+          return (
+            <a className="task-tag-ellipsis" title={row.name}
+              href={first.url} target="_blank" rel="noopener noreferrer">{row.name}</a>
+          )
+        }
         return first ? (
           <Link className="task-tag-ellipsis" title={row.name}
             to={`/assets/${assetId}?scene=${encodeURIComponent(first.scene_id)}&t=${first.start_ms}`}>{row.name}</Link>
@@ -138,10 +146,12 @@ export default function TaskTagResults({ results, assetId }: {
                 key: 'web', label: '网页证据', children: <WebMemeEvidence memes={selected.result.web_memes} />,
               }] : []),
             ]} />
-            <section className="task-tag-drawer-section" aria-label="场景证据">
-              <Text strong>{`场景证据（${evidence.length}）`}</Text>
-              <EvidenceCard assetId={assetId} evidence={evidence} />
-            </section>
+            {evidence.length > 0 && (
+              <section className="task-tag-drawer-section" aria-label="场景证据">
+                <Text strong>{`场景证据（${evidence.length}）`}</Text>
+                <EvidenceCard assetId={assetId} evidence={evidence} />
+              </section>
+            )}
           </>
         )}
       </Drawer>
