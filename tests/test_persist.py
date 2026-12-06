@@ -244,7 +244,7 @@ def test_persist_writes_evidence_json_and_timestamps(session):
     row = session.query(PreAssetTag).one()
     assert json.loads(row.evidence_json) == [
         {"scene_id": "scene_001", "start_ms": 1000, "end_ms": 2000,
-         "description": "证据"}
+         "description": "证据", "url": None}
     ]
     assert row.created_at is not None and row.updated_at is not None
 

@@ -90,13 +90,15 @@ def _dedupe(hits: list[SearchHit]) -> list[SearchHit]:
 
 
 def _evidence(title: str, hits: list[SearchHit]) -> list[Evidence]:
-    """检索资料 → 证据卡（`scene_id` 用 `web:{序号}` 前缀，与本模式无场景对应）。"""
+    """检索资料 → 证据卡（`scene_id` 用 `web:{序号}` 前缀，与本模式无场景对应；
+    `url` 随行携带来源链接——审核抽屉/评测报告据此渲染可点的证据出处）。"""
     return [
         Evidence(
             scene_id=f"web:{index}",
             start_ms=0,
             end_ms=0,
             description=f"《{title}》— {hit.text}"[:_MAX_EVIDENCE_CHARS],
+            url=hit.url or None,
         )
         for index, hit in enumerate(hits, 1)
     ]

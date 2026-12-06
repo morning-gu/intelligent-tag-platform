@@ -771,6 +771,27 @@ function WebSearchReportBody({ data }: { data: WebSearchEvalReport }) {
             title: '素材来源',
             render: (_, r) => r.sources.map((s) => s.tag_name).join('、') || '—',
           },
+          {
+            title: '检索证据',
+            render: (_, r) =>
+              r.evidence.length === 0 ? (
+                '—'
+              ) : (
+                <ul style={{ margin: 0, paddingLeft: 16 }}>
+                  {r.evidence.map((e, i) => (
+                    <li key={`${r.tt}-ev-${i}`} style={{ wordBreak: 'break-all' }}>
+                      {e.url ? (
+                        <a href={e.url} target="_blank" rel="noopener noreferrer">
+                          {e.description}
+                        </a>
+                      ) : (
+                        e.description
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              ),
+          },
           { title: '耗时(ms)', dataIndex: 'elapsed_ms' },
         ]}
       />

@@ -131,6 +131,8 @@ class WebSearchMovieResult:
       tag_id=None——挂「获奖情况/荣誉」目录的候选新词）；
     - `sources` 行 `{"tag_id","tag_name","reason"}`：素材来源库内命中
       （origin=catalog，tag_id 必填库内词）；
+    - `evidence` 行 `{"description","url"}`：本片检索证据（producer 全片
+      共享同一 Evidence 列表——逐条去重后转行；url 为 None 时仍展示描述）；
     - `confidence`：片级置信度两档（producer 同口径）——1.0=检索到资料 /
       0.0=无检索资料；produce 失败片为 None（未知）；
     - `ok=False` 时 `error` 记最后一次 produce 异常（含异常类型名），
@@ -144,6 +146,7 @@ class WebSearchMovieResult:
     error: str | None
     awards: list[dict]
     sources: list[dict]
+    evidence: list[dict]
     confidence: float | None
     elapsed_ms: int
 
@@ -610,6 +613,7 @@ class WebSearchEvalService:
                 produced = []
         awards: list[dict] = []
         sources: list[dict] = []
+        evidence: list[dict] = []
         confidence: float | None = None
         if error is None:
             confidence = produced[0].confidence if produced else 0.0
@@ -622,9 +626,24 @@ class WebSearchEvalService:
                     sources.append({"tag_id": tag.tag_id,
                                     "tag_name": tag.tag_name,
                                     "reason": tag.generation_reason})
+            # 证据随行：全片标签共享同一 Evidence 列表（producer 同一
+            # list 的浅拷贝），逐标签遍历后按 url/描述去重转行。零产出片
+            # 无 produced → 无证据（producer 证据只附着在产出行上）。
+            # scene_id/start/end 是库内锚点概念，本模式无场景——报告面
+            # 只需要描述 + 链接。
+            seen: set[str] = set()
+            for tag in produced:
+                for ev in tag.evidence:
+                    key = ev.url or ev.description
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    evidence.append({"description": ev.description,
+                                     "url": ev.url})
         result = WebSearchMovieResult(
             tt=tt, title=title, ok=error is None, error=error,
-            awards=awards, sources=sources, confidence=confidence,
+            awards=awards, sources=sources, evidence=evidence,
+            confidence=confidence,
             elapsed_ms=int((time.perf_counter() - started) * 1000))
         with self._lock:
             job.live[tt] = result
@@ -656,6 +675,7 @@ class WebSearchEvalService:
             return
         line = {"tt": result.tt, "ok": result.ok,
                 "awards": result.awards, "sources": result.sources,
+                "evidence": result.evidence,
                 "confidence": result.confidence,
                 "elapsed_ms": result.elapsed_ms}
         if result.error is not None:

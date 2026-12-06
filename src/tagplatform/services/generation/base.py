@@ -66,6 +66,9 @@ class Evidence:
     start_ms: int
     end_ms: int
     description: str
+    #: 联网检索证据的来源链接（联网搜索模式填充；库内锚点证据为 None）。
+    #: 尾部可选字段：既有位置构造/序列化按 asdict 自然带上，additive 无破坏。
+    url: str | None = None
 
 
 @dataclass

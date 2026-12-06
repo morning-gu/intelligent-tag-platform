@@ -157,14 +157,22 @@ _EVAL_TAGS = [
 
 # ---------------------------------------------------------------- 替身
 
+def _web_evidence(index: int) -> Evidence:
+    """canned 检索证据行（带来源链接，url=None 档用 index=2）。"""
+    url = None if index == 2 else f"https://example.test/source-{index}"
+    return Evidence(scene_id=f"web:{index}", start_ms=0, end_ms=0,
+                    description=f"《A Movie》— 第{index}条检索摘要",
+                    url=url)
+
+
 def _hit(tag_id: str, name: str = "命中标签", reason: str | None = None,
          *, confidence: float = 1.0) -> ProducedTag:
     """库内命中行（origin=catalog，tag_id 非空）——素材来源的 canned 形。"""
     return ProducedTag(
         origin="catalog", tag_id=tag_id, tag_name=name, candidate_type=None,
         candidate_description=None, relevance_score=0.9, confidence=confidence,
-        evidence=[Evidence(scene_id="scene_001", start_ms=0, end_ms=60000,
-                           description="开场证据")], level="film", generation_reason=reason)
+        evidence=[_web_evidence(1), _web_evidence(2)], level="film",
+        generation_reason=reason)
 
 
 def _award(name: str, desc: str = "测试奖项通用释义", *,
@@ -174,9 +182,8 @@ def _award(name: str, desc: str = "测试奖项通用释义", *,
         origin="generated", tag_id=None, tag_name=name,
         candidate_type="val_fixed", candidate_description=desc,
         relevance_score=0.7, confidence=1.0,
-        evidence=[Evidence(scene_id="scene_001", start_ms=0, end_ms=60000,
-                           description="开场证据")], level="film", dir_id="dir_eval",
-        generation_reason=reason)
+        evidence=[_web_evidence(1), _web_evidence(2)], level="film",
+        dir_id="dir_eval", generation_reason=reason)
 
 
 class _GateLLM(MockLLMClient):
@@ -404,10 +411,16 @@ def test_run_completes_writes_all_artifacts(websearch_setup):
     row1 = next(r for r in rows if r["tt"] == "tt0000001")
     # raw 行契约（websearch：无 review/audit 键）
     assert set(row1) == {"tt", "title", "ok", "error", "awards",
-                         "sources", "confidence", "elapsed_ms"}
+                         "sources", "evidence", "confidence", "elapsed_ms"}
     assert row1["title"] == "A Movie" and row1["error"] is None
     assert row1["confidence"] == 1.0
     assert len(row1["awards"]) == 1 and len(row1["sources"]) == 2
+    # 证据链：全片标签共享同一 Evidence 列表 → 去重后 2 行（url 档 + None 档）
+    assert row1["evidence"] == [
+        {"description": "《A Movie》— 第1条检索摘要",
+         "url": "https://example.test/source-1"},
+        {"description": "《A Movie》— 第2条检索摘要", "url": None},
+    ]
     a1 = row1["awards"][0]
     assert set(a1) == {"name", "desc", "reason"}
     assert a1["name"] == "金棕榈奖"
@@ -417,12 +430,20 @@ def test_run_completes_writes_all_artifacts(websearch_setup):
     assert s1["tag_name"] == "悬疑"
     assert s1["reason"] == "网络资料提到获奖记录"
 
-    # 增量进度：每片一行，键含 confidence
+    # 增量进度：每片一行，键含 confidence 与 evidence
     entries = _progress_entries(svc, run_id)
     assert len(entries) == 2
-    assert all({"tt", "ok", "awards", "sources", "confidence", "elapsed_ms"}
-               <= set(e) for e in entries)
+    assert all({"tt", "ok", "awards", "sources", "evidence", "confidence",
+                "elapsed_ms"} <= set(e) for e in entries)
     assert all(e["ok"] for e in entries)
+    assert entries[0]["evidence"][0]["url"] == "https://example.test/source-1"
+
+    # report.json movies 行携带证据 + report.md 渲染证据与链接
+    mrow1 = next(m for m in report["movies"] if m["tt"] == "tt0000001")
+    assert mrow1["evidence"] == row1["evidence"]
+    md = (d / "report.md").read_text(encoding="utf-8")
+    assert "https://example.test/source-1" in md
+    assert "第1条检索摘要" in md
 
     # meta 口径快照
     meta = _read_meta(svc, run_id)

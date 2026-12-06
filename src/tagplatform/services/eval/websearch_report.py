@@ -65,7 +65,7 @@ def _banner(meta: dict, total: int, done: int, n_failed: int) -> list[str]:
 
 
 def _movie_row(result: "WebSearchMovieResult") -> dict:  # noqa: F821
-    """单片行（movies 明细）：产出二分全量展示，含片级置信度与理由。"""
+    """单片行（movies 明细）：产出二分全量展示，含片级置信度、理由与证据。"""
     return {
         "tt": result.tt,
         "title": result.title,
@@ -73,6 +73,7 @@ def _movie_row(result: "WebSearchMovieResult") -> dict:  # noqa: F821
         "error": result.error,
         "awards": result.awards,
         "sources": result.sources,
+        "evidence": result.evidence,
         "confidence": result.confidence,
         "elapsed_ms": result.elapsed_ms,
     }
@@ -221,17 +222,41 @@ def render_websearch_report_md(report: dict) -> str:
         "",
         "## 逐片明细",
         "",
-        "| 影片 | 置信度 | 奖项 | 来源 | 耗时(ms) |",
-        "| --- | --- | --- | --- | --- |",
     ]
     for row in report.get("movies") or []:
-        if row.get("ok"):
-            lines.append(
-                f"| {row.get('tt')} {_fmt(row.get('title'))}"
-                f" | {_fmt(row.get('confidence'))}"
-                f" | {len(row.get('awards') or [])}"
-                f" | {len(row.get('sources') or [])}"
-                f" | {row.get('elapsed_ms', '—')} |")
+        if not row.get("ok"):
+            continue
+        lines.append(f"### {row.get('tt')} {_fmt(row.get('title'))}")
+        lines.append("")
+        lines.append(f"- 置信度：{_fmt(row.get('confidence'))}"
+                     f"（1=有检索资料）；耗时 {row.get('elapsed_ms', '—')}ms")
+        awards = row.get("awards") or []
+        if awards:
+            lines.append(f"- 奖项新词（{len(awards)} 条）：")
+            lines += [f"  - {a.get('name')}：{a.get('reason') or '—'}"
+                      for a in awards]
+        else:
+            lines.append("- 奖项新词：无")
+        sources = row.get("sources") or []
+        if sources:
+            lines.append(f"- 素材来源（{len(sources)} 条）：")
+            lines += [f"  - {s.get('tag_name')}（{s.get('tag_id')}）："
+                      f"{s.get('reason') or '—'}" for s in sources]
+        else:
+            lines.append("- 素材来源：无")
+        evidence = row.get("evidence") or []
+        if evidence:
+            lines.append(f"- 检索证据（{len(evidence)} 条）：")
+            for ev in evidence:
+                desc = ev.get("description") or "—"
+                url = ev.get("url")
+                if url:
+                    lines.append(f"  - {desc}\n    <{url}>")
+                else:
+                    lines.append(f"  - {desc}")
+        else:
+            lines.append("- 检索证据：无")
+        lines.append("")
     failed = report.get("failed_movies") or []
     if failed:
         lines += [
