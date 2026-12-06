@@ -19,11 +19,11 @@ import type {
 export type { DatasetInfo, DatasetRootInfo, MovieRef, MovieSelection, RunStatus }
 
 /** 起跑请求体（与后端 StartWebSearchRunRequest 一致）。policy 仅
- * search_provider 可选（bocha/baidu），其余策略走服务端默认。 */
+ * search_provider 可选（bocha/baidu），其余策略（含并发度）走服务端
+ * 默认——表单不再暴露并发度字段。 */
 export interface StartWebSearchRunRequest {
   dataset: string
   movies: MovieSelection
-  concurrency?: number
   policy?: { search_provider?: 'bocha' | 'baidu' }
 }
 

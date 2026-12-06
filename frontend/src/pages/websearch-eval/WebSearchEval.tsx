@@ -2,7 +2,7 @@
 // 命中两路产出，无评审步骤——纯统计型报告）的页签。四块视图镜像
 // OpenEval.tsx：① 创建表单——数据集下拉、影片集三态（试点 30 / 全部 /
 // 自定义多选，清单来自 datasets/{id}/movies）、search_provider（bocha/
-// baidu）和并发度（默认 4）；② 进行中卡片——进度条 done/total + 取消
+// baidu——并发度由服务端默认补齐，表单不暴露）；② 进行中卡片——进度条 done/total + 取消
 // （受理语义，status 转 cancelled 终态由轮询发现，受理后不清轮询）；
 // ③ 历史表——五摘要列（奖项数/来源数/新词占比/有资料占比/片均产出）
 // 多轮趋势一眼可见，null 一律「暂无」（None≠0 纪律）；④ 报告卡片——
@@ -22,7 +22,6 @@ import {
   Card,
   Form,
   Input,
-  InputNumber,
   Popconfirm,
   Progress,
   Radio,
@@ -100,7 +99,6 @@ interface WebSearchEvalFormValues {
   dataset: string
   movieMode: MovieSelection['mode']
   ids?: string[]
-  concurrency?: number
   search_provider?: 'bocha' | 'baidu'
 }
 
@@ -414,9 +412,6 @@ export default function WebSearchEval() {
       dataset: values.dataset,
       movies: selection,
     }
-    if (values.concurrency !== undefined && values.concurrency !== null) {
-      req.concurrency = values.concurrency
-    }
     if (values.search_provider) {
       req.policy = { search_provider: values.search_provider }
     }
@@ -624,9 +619,6 @@ export default function WebSearchEval() {
               ]}
             />
           </Form.Item>
-          <Form.Item name="concurrency" label="并发度" initialValue={4}>
-            <InputNumber aria-label="并发度" min={1} style={{ width: 160 }} />
-          </Form.Item>
           <Space wrap>
             <Button
               type="primary"
@@ -828,15 +820,10 @@ function matchSourceEvidence(tagName: string, evidences: WebSearchEvidenceRow[])
 /** 归属证据链接组：命中索引渲染为逐条链接（url 为 null 的证据纯文本）；
  * 空命中不再只给口径说明——直接展开该片全部共享证据（producer 本就把
  * 整张证据表挂到每个产出，全池即该产出可见的证据，内容匹配只是精选），
- * 杜绝「有奖项无证据」的观感。 */
+ * 杜绝「有奖项无证据」的观感；evidence 本身为空时整组不渲染（无检索
+ * 证据就不展示，不出占位文案）。 */
 function EvidenceLinks({ evidences, hits }: { evidences: WebSearchEvidenceRow[]; hits: number[] }) {
-  if (evidences.length === 0) {
-    return (
-      <div style={{ paddingLeft: 12 }}>
-        <Typography.Text type="secondary">该片无检索证据</Typography.Text>
-      </div>
-    )
-  }
+  if (evidences.length === 0) return null
   const indices = hits.length > 0 ? hits : evidences.map((_, idx) => idx)
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 4, paddingLeft: 12 }}>
