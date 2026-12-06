@@ -1,22 +1,28 @@
 """评测 admin API 薄路由：闭环 `/api/v1/eval/closed`（14 端点）+ 开放
-`/api/v1/eval/open`（11 端点，open-eval Task 6），全部仅 admin。
+`/api/v1/eval/open`（11 端点，open-eval Task 6）+ 联网搜索
+`/api/v1/eval/websearch`（10 端点，produce 统计型），全部仅 admin。
 
 接入层只做协议转换：请求模型声明校验（mode 词表外 / 类型不符 → 422 自动）
 → Depends 注入（admin 门槛 require_admin、ClosedEvalService /
-OpenEvalService 单例、Settings）→ 调编排 → 返回。起跑校验序、run 目录
-守卫（路径越界防拼接）、读侧容错（非原子写序窗口不 500）与 θ 门校验全部
-在 tagplatform.orchestration.eval（用例清单见该模块 docstring）；闭环服务
-层是 tagplatform.services.eval.service.ClosedEvalService，开放服务层是
-tagplatform.services.eval.open_service.OpenEvalService（数据集扫描/干跑
-运行器/报告与历史，DB 零写入）。错误映射随逻辑在编排层原样保留：未知
-dataset → 404、服务层 EvalValidationError → 400、RunBusyError → 409
-（detail 含活跃 run_id——open 起跑的 busy 含跨服务互斥，对端活跃同样
-409）、θ 非法档 → 400 带合法值清单。
+OpenEvalService / WebSearchEvalService 单例、Settings）→ 调编排 → 返回。
+起跑校验序、run 目录守卫（路径越界防拼接）、读侧容错（非原子写序窗口
+不 500）与 θ 门校验全部在 tagplatform.orchestration.eval（用例清单见该
+模块 docstring）；闭环服务层是 tagplatform.services.eval.service.
+ClosedEvalService，开放服务层是 tagplatform.services.eval.open_service.
+OpenEvalService，联网搜索服务层是 tagplatform.services.eval.
+websearch_service.WebSearchEvalService（数据集扫描/干跑运行器/报告与
+历史，DB 零写入）。错误映射随逻辑在编排层原样保留：未知 dataset →
+404、服务层 EvalValidationError → 400、RunBusyError → 409（detail
+含活跃 run_id——open/websearch 起跑的 busy 含跨服务互斥，任一对端活跃
+同样 409）、θ 非法档 → 400 带合法值清单。
 
-open 端点族（第二个 router，同一文件）：dataset 三别名
-（GET/POST dataset-root、GET datasets、GET datasets/{id}/movies）与闭环
-共享 override 状态——Depends(get_closed_eval) 直调闭环编排函数零新逻辑；
-runs 族 Depends(get_open_eval)，产物读侧走 settings.open_eval_output_root。
+open 与 websearch 端点族（同一文件各一 router）：dataset 三别名
+（GET/POST dataset-root、GET datasets、GET datasets/{id}/movies）与
+闭环共享 override 状态——Depends(get_closed_eval) 直调闭环编排函数零
+新逻辑；runs 族分别 Depends(get_open_eval) / Depends(get_websearch_eval)，
+产物读侧分别走 settings.open_eval_output_root /
+settings.websearch_eval_output_root。websearch 无 rereview/diagnostics
+端点——produce 统计型无评审段。
 """
 
 from typing import Literal
@@ -24,7 +30,12 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 
-from tagplatform.api import get_closed_eval, get_open_eval, get_settings_dep
+from tagplatform.api import (
+    get_closed_eval,
+    get_open_eval,
+    get_settings_dep,
+    get_websearch_eval,
+)
 from tagplatform.api.depends import require_admin
 from tagplatform.capabilities.storage.models import UserAccount
 from tagplatform.orchestration import eval as eval_orch
@@ -38,6 +49,7 @@ from tagplatform.orchestration.eval import (
     RunCreatedOut,
     RunStateOut,
     RunSummaryOut,
+    WebSearchRunSummaryOut,
 )
 from tagplatform.schemas.generation import OpenGenerationBatch
 from tagplatform.services.generation.base import GenerationPolicy
@@ -45,6 +57,7 @@ from tagplatform.settings import Settings
 
 router = APIRouter(prefix="/api/v1/eval/closed")
 open_router = APIRouter(prefix="/api/v1/eval/open")
+websearch_router = APIRouter(prefix="/api/v1/eval/websearch")
 
 
 # ---------------------------------------------------------------- 请求模型
@@ -86,6 +99,24 @@ class StartOpenRunRequest(BaseModel):
     policy: OpenRunPolicyRequest | None = None
     generation_batch: OpenGenerationBatch | None = None
     web_memes_enabled: bool | None = None
+
+
+class WebSearchRunPolicyRequest(BaseModel):
+    """联网搜索评测策略：联网搜索模态的产出结构固定（奖项新词 + 库内
+    素材来源），目录/标签上限/置信度阈值沿用生产配置，表单只放开搜索
+    供应商。其余字段与开放请求同理忽略不报错。"""
+
+    search_provider: Literal["bocha", "baidu"] | None = None
+
+
+class StartWebSearchRunRequest(BaseModel):
+    """联网搜索评测起跑请求（无 generation_batch——该字段开放侧为评审
+    对齐生产批次快照用，联网搜索无评审对齐诉求）。"""
+
+    dataset: str
+    movies: MovieSelection
+    concurrency: int | None = None
+    policy: WebSearchRunPolicyRequest | None = None
 
 
 class SetDatasetRootRequest(BaseModel):
@@ -401,3 +432,128 @@ def open_get_run_file(
 ):
     """开放评测产物下载（白名单五件套；report.json 走 /report 端点）。"""
     return eval_orch.get_open_run_file(settings, run_id, name)
+
+
+# ---------------------------------------------------------------- 联网搜索评测端点
+#
+# 与 open 端点族同款三段：dataset 三别名 Depends(get_closed_eval) 直调
+# 闭环编排（override 状态一处写入多端可见）；runs 族 Depends(
+# get_websearch_eval)；产物读侧走 settings.websearch_eval_output_root。
+# 无 rereview/diagnostics 端点——produce 统计型无评审段。
+
+
+@websearch_router.get("/dataset-root", response_model=DatasetRootOut)
+def websearch_get_dataset_root(
+    _admin: UserAccount = Depends(require_admin),
+    service=Depends(get_closed_eval),
+) -> DatasetRootOut:
+    """当前生效的数据集根（override ?? .env 默认）与是否默认。"""
+    return eval_orch.get_dataset_root(service)
+
+
+@websearch_router.post("/dataset-root", response_model=DatasetRootOut)
+def websearch_set_dataset_root(
+    payload: SetDatasetRootRequest,
+    _admin: UserAccount = Depends(require_admin),
+    service=Depends(get_closed_eval),
+) -> DatasetRootOut:
+    """设置数据集根（进程内 override，重启回落 .env 默认）。"""
+    return eval_orch.set_dataset_root(service, payload.root)
+
+
+@websearch_router.get("/datasets", response_model=list[DatasetInfoOut])
+def websearch_list_datasets(
+    _admin: UserAccount = Depends(require_admin),
+    service=Depends(get_closed_eval),
+) -> list[DatasetInfoOut]:
+    """可评数据集列表（与闭环/开放同源同形）。"""
+    return eval_orch.list_datasets(service)
+
+
+@websearch_router.get("/datasets/{dataset_id}/movies",
+                      response_model=list[MovieRefOut])
+def websearch_list_dataset_movies(
+    dataset_id: str,
+    _admin: UserAccount = Depends(require_admin),
+    service=Depends(get_closed_eval),
+) -> list[MovieRefOut]:
+    """数据集的 usable 影片清单（选片列表用）；未知 dataset → 404。"""
+    return eval_orch.list_dataset_movies(service, dataset_id)
+
+
+@websearch_router.post("/runs", response_model=RunCreatedOut)
+def websearch_start_run(
+    payload: StartWebSearchRunRequest,
+    _admin: UserAccount = Depends(require_admin),
+    service=Depends(get_websearch_eval),
+) -> RunCreatedOut:
+    """联网搜索评测起跑：未知 dataset 404 → 校验失败 400 → busy 409（含
+    三方互斥——closed/open 任一活跃时 detail 带活跃 run_id）。"""
+    policy = (GenerationPolicy(**payload.policy.model_dump(exclude_none=True))
+              if payload.policy is not None else None)
+    return eval_orch.create_websearch_run(
+        service, payload.dataset, payload.movies.model_dump(),
+        payload.concurrency, policy=policy)
+
+
+@websearch_router.get("/runs", response_model=list[WebSearchRunSummaryOut])
+def websearch_list_runs(
+    _admin: UserAccount = Depends(require_admin),
+    service=Depends(get_websearch_eval),
+) -> list[WebSearchRunSummaryOut]:
+    """联网搜索评测历史 run 摘要（磁盘扫描，started_at 降序；摘要五键
+    无报告 → None）。"""
+    return eval_orch.list_websearch_runs(service)
+
+
+@websearch_router.get("/runs/{run_id}", response_model=RunStateOut)
+def websearch_get_run(
+    run_id: str,
+    _admin: UserAccount = Depends(require_admin),
+    service=Depends(get_websearch_eval),
+) -> RunStateOut:
+    """联网搜索评测 run 进度详情（注册表优先；磁盘历史兜底；两处都没
+    有 → 404）。"""
+    return eval_orch.get_websearch_run(service, run_id)
+
+
+@websearch_router.post("/runs/{run_id}/cancel")
+def websearch_cancel_run(
+    run_id: str,
+    _admin: UserAccount = Depends(require_admin),
+    service=Depends(get_websearch_eval),
+) -> dict:
+    """请求取消 → {ok}（幂等意图，重复取消不报错）。"""
+    return eval_orch.cancel_websearch_run(service, run_id)
+
+
+@websearch_router.delete("/runs/{run_id}")
+def websearch_delete_run(
+    run_id: str,
+    _admin: UserAccount = Depends(require_admin),
+    service=Depends(get_websearch_eval),
+) -> dict:
+    """删除终态 websearch run（磁盘产物 + 进程内注册表）→ {ok: true}。"""
+    return eval_orch.delete_websearch_run(service, run_id)
+
+
+@websearch_router.get("/runs/{run_id}/report")
+def websearch_get_run_report(
+    run_id: str,
+    _admin: UserAccount = Depends(require_admin),
+    settings: Settings = Depends(get_settings_dep),
+) -> dict:
+    """联网搜索评测报告 JSON（report.json 原样透出）：无报告/截断 →
+    404。"""
+    return eval_orch.get_websearch_run_report(settings, run_id)
+
+
+@websearch_router.get("/runs/{run_id}/files/{name}")
+def websearch_get_run_file(
+    run_id: str,
+    name: str,
+    _admin: UserAccount = Depends(require_admin),
+    settings: Settings = Depends(get_settings_dep),
+):
+    """联网搜索评测产物下载（白名单五件套；report.json 走 /report 端点）。"""
+    return eval_orch.get_websearch_run_file(settings, run_id, name)

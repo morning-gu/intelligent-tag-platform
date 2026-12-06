@@ -1,11 +1,13 @@
-"""评测域编排（闭环 14 个 + 开放 7 个 admin 用例）——orchestration/eval 域。
+"""评测域编排（闭环 14 个 + 开放 7 个 + 联网搜索 7 个 admin 用例）——orchestration/eval 域。
 
 用例清单（原 api/routers/eval.py 的装配与读侧容错，Task 11 原样下沉；
-开放评测 7 用例随 open-eval Task 6 追加——错误映射与 `_run_dir` 守卫
-逐条镜像闭环同名函数，数据集族直接复用闭环函数零新逻辑）。闭环服务层
-是 tagplatform.services.eval.service.ClosedEvalService，开放服务层是
-tagplatform.services.eval.open_service.OpenEvalService（数据集扫描/
-干跑运行器/报告与历史，DB 零写入；SQL 装配零语义变化）：
+开放评测 7 用例随 open-eval Task 6 追加、联网搜索评测 7 用例随后追加
+——错误映射与 `_run_dir` 守卫逐条镜像闭环同名函数，数据集族直接复用
+闭环函数零新逻辑）。闭环服务层是 tagplatform.services.eval.service.
+ClosedEvalService，开放服务层是 tagplatform.services.eval.open_service.
+OpenEvalService，联网搜索服务层是 tagplatform.services.eval.
+websearch_service.WebSearchEvalService（数据集扫描/干跑运行器/报告与
+历史，DB 零写入；SQL 装配零语义变化）：
 
 - `get_dataset_root`     当前生效数据集根（override ?? .env 默认）
 - `set_dataset_root`     设置数据集根（目录存在 + 扫描出数据集才生效）
@@ -35,11 +37,27 @@ tagplatform.services.eval.open_service.OpenEvalService（数据集扫描/
 - `get_open_run_file`    开放评测产物下载（白名单五件套）
 - `get_open_movie_diagnostics` 单片诊断（生产审计 + 评审原始响应）
 
-run_id 守卫（`_run_dir` / `_open_run_dir` 路径越界防拼接）、读侧容错
-（非原子写序窗口不 500）随逻辑下沉本层原样保留；数据集三别名
-（/open/dataset-root、/open/datasets、/open/datasets/{id}/movies）与
-闭环共用上述 dataset 用例——override 状态挂在闭环服务上，open 路由
-Depends(get_closed_eval) 直读，一处写入两端可见。
+联网搜索评测（produce 统计型，无评审链路；读侧走
+settings.websearch_eval_output_root）：
+
+- `create_websearch_run`    联网搜索评测起跑（404 → 400 → busy 409，
+                           busy 含三方互斥——detail 带任一活跃 run_id）
+- `list_websearch_runs`     联网搜索评测历史行（磁盘扫描 + 摘要五键，
+                           None 安全）
+- `get_websearch_run`      联网搜索评测 run 进度详情（注册表优先、磁盘
+                           兜底）
+- `cancel_websearch_run`    请求取消（幂等 {ok}）
+- `delete_websearch_run`    删除终态 run（活跃 409 / 不存在 404）
+- `get_websearch_run_report` 联网搜索评测报告 JSON（缺失/截断 404，
+                           不 500）
+- `get_websearch_run_file`  联网搜索评测产物下载（白名单五件套）
+
+run_id 守卫（`_run_dir` / `_open_run_dir` / `_websearch_run_dir` 路径
+越界防拼接）、读侧容错（非原子写序窗口不 500）随逻辑下沉本层原样
+保留；数据集三别名（/open/dataset-root、/open/datasets、/open/
+datasets/{id}/movies 与联网搜索同款三别名）与闭环共用上述 dataset
+用例——override 状态挂在闭环服务上，open/websearch 路由
+Depends(get_closed_eval) 直读，一处写入多端可见。
 """
 
 import json
@@ -72,6 +90,15 @@ from tagplatform.services.eval.open_service import (
     EvalValidationError as OpenEvalValidationError,
     RunActiveError as OpenRunActiveError,
     RunBusyError as OpenRunBusyError,
+)
+from tagplatform.services.eval.websearch_report import (
+    WEBSEARCH_REPORT_SCHEMA_VERSION,
+)
+from tagplatform.services.eval.websearch_service import (
+    DEFAULT_CONCURRENCY as WEBSEARCH_DEFAULT_CONCURRENCY,
+    EvalValidationError as WebSearchEvalValidationError,
+    RunActiveError as WebSearchRunActiveError,
+    RunBusyError as WebSearchRunBusyError,
 )
 from tagplatform.services.eval.service import (
     _TT_FILENAME_RE,  # 管线追踪 Task 4：llm_raw 文件名白名单（单一常量定义源）
@@ -186,6 +213,30 @@ class OpenRunSummaryOut(BaseModel):
     hit_pass: float | None = None
     new_ratio: float | None = None
     three_high: float | None = None
+
+
+class WebSearchRunSummaryOut(BaseModel):
+    """联网搜索评测历史行（WebSearchEvalService.history()）：基础行字段
+    与闭环/开放同形；摘要五键（awards / sources / new_ratio /
+    confidence_with_hits / avg_per_movie）由 websearch_report.
+    _read_websearch_summary 读 report.json 出（报告缺失/截断 → 对应键
+    None 宁缺勿假，None 安全）。闭环侧的 θ/排序指标与开放侧的评审指标
+    都不在联网搜索口径内，不设字段。"""
+
+    run_id: str
+    dataset_id: str | None = None
+    status: str
+    done: int | None = None
+    total: int | None = None
+    failed: int | None = None
+    started_at: str | None = None
+    finished_at: str | None = None
+    error: str | None = None
+    awards: int | None = None
+    sources: int | None = None
+    new_ratio: float | None = None
+    confidence_with_hits: float | None = None
+    avg_per_movie: float | None = None
 
 
 class FunnelCountsOut(BaseModel):
@@ -401,6 +452,18 @@ def _open_run_dir(settings: Settings, run_id: str) -> Path | None:
     """开放评测 run 目录守卫（open-eval Task 6）：逻辑镜像闭环 `_run_dir`，
     输出根换成 settings.open_eval_output_root。"""
     root = Path(settings.open_eval_output_root)
+    candidate = (root / run_id).resolve()
+    try:
+        candidate.relative_to(root.resolve())
+    except ValueError:
+        return None
+    return candidate
+
+
+def _websearch_run_dir(settings: Settings, run_id: str) -> Path | None:
+    """联网搜索评测 run 目录守卫：逻辑镜像闭环 `_run_dir`，输出根换成
+    settings.websearch_eval_output_root。"""
+    root = Path(settings.websearch_eval_output_root)
     candidate = (root / run_id).resolve()
     try:
         candidate.relative_to(root.resolve())
@@ -871,6 +934,130 @@ def get_open_run_file(settings: Settings, run_id: str, name: str) -> FileRespons
         raise HTTPException(status_code=404,
                             detail=f"评测产物文件不存在：{name!r}")
     run_dir = _open_run_dir(settings, run_id)
+    path = run_dir / name if run_dir is not None else None
+    if path is None or not path.is_file():
+        raise HTTPException(status_code=404,
+                            detail=f"评测产物文件不存在：{name!r}")
+    return FileResponse(path, filename=name)
+
+
+# ---------------------------------------------------------------- 联网搜索评测用例
+#
+# 与开放同名函数逐条镜像（去评审链路）：错误映射、`_run_dir` 守卫、读侧
+# 容错、白名单全部同款，差异只有两处——服务层换成 WebSearchEvalService
+# （busy 409 含三方互斥：detail 带任一活跃评测 run_id，probe 语义见
+# websearch_service 模块 docstring）、读侧输出根换成
+# settings.websearch_eval_output_root。数据集三别名不设新用例：websearch
+# 路由与开放路由一样 Depends(get_closed_eval) 直调 dataset 用例。
+# 无 rereview/diagnostics 用例——produce 统计型无评审段，无重评无单步
+# 诊断产物。
+
+
+def create_websearch_run(
+    service,
+    dataset: str,
+    movies: dict,
+    concurrency: int | None,
+    *,
+    policy: GenerationPolicy | None = None,
+) -> RunCreatedOut:
+    """联网搜索评测起跑（错误映射集中处，镜像 create_open_run）：未知
+    dataset 404 → 服务层校验失败 400（选片越权/为空/并发非法/库未就绪）
+    → busy 409（自有活跃或任一对端活跃——detail 含活跃 run_id）。
+    并发度缺省时使用 WEBSEARCH_DEFAULT_CONCURRENCY。"""
+    _dataset_or_404(service.effective_root, dataset)
+    try:
+        run_id = service.start(
+            dataset, movies,
+            concurrency=(concurrency if concurrency is not None
+                         else WEBSEARCH_DEFAULT_CONCURRENCY),
+            policy=policy)
+    except WebSearchEvalValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except WebSearchRunBusyError as exc:  # 三方互斥：closed/open/websearch 任一活跃
+        raise HTTPException(status_code=409, detail=str(exc))
+    return RunCreatedOut(run_id=run_id)
+
+
+def list_websearch_runs(service) -> list[WebSearchRunSummaryOut]:
+    """联网搜索评测历史 run 摘要（磁盘扫描，started_at 降序；摘要五键无
+    报告 → None，history() 行已 None 安全——WebSearchRunSummaryOut 逐键
+    直映射）。"""
+    return [WebSearchRunSummaryOut(**row) for row in service.history()]
+
+
+def get_websearch_run(service, run_id: str) -> RunStateOut:
+    """联网搜索评测 run 进度详情（镜像 get_open_run）：注册表优先（活值）；
+    磁盘历史兜底（上一进程的 run/中断 run）；两处都没有 → 404。"""
+    state = service.get(run_id)
+    if state is not None:
+        return _run_state_out(state)
+    row = next((r for r in service.history() if r["run_id"] == run_id), None)
+    if row is None:
+        raise HTTPException(status_code=404,
+                            detail=f"评测 run 不存在：{run_id!r}")
+    return RunStateOut(run_id=row["run_id"], status=row["status"],
+                       done=row["done"], total=row["total"],
+                       failed=row["failed"], started_at=row["started_at"],
+                       finished_at=row["finished_at"], error=row["error"])
+
+
+def cancel_websearch_run(service, run_id: str) -> dict:
+    """请求取消（镜像 cancel_open_run）→ {ok}：受理 true（worker 不再提交
+    新片，在途片跑完）；run 不存在或已终态 → false（幂等意图）。"""
+    return {"ok": service.cancel(run_id)}
+
+
+def delete_websearch_run(service, run_id: str) -> dict:
+    """删除终态 websearch run（磁盘产物 + 进程内注册表，镜像
+    delete_open_run）。
+
+    错误映射：活跃 run（含终态落盘窄窗口）→ 409 带原因；不存在/已删 →
+    404（与 GET 未知 run 同口径，重复删除即 404）。只动
+    websearch_eval_output_root 下本 run 目录，DB 零写入红线不变。"""
+    try:
+        ok = service.delete(run_id)
+    except WebSearchRunActiveError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    if not ok:
+        raise HTTPException(
+            status_code=404,
+            detail=f"评测 run 不存在：{run_id!r}")
+    return {"ok": True}
+
+
+def get_websearch_run_report(settings: Settings, run_id: str) -> dict:
+    """读取联网搜索评测报告 JSON。
+
+    无报告/截断 → 404（读侧容错，不把非原子写序窗口打成 500）。终态
+    report.json 优先；运行中回落 live.json（逐片增量发布，前端轮询即可
+    看到产出逐片出现）。schema_version 不符 → 410（首版即当前版，无
+    升级分支）。"""
+    run_dir = _websearch_run_dir(settings, run_id)
+    if run_dir is not None:
+        for name in ("report.json", "live.json"):
+            try:
+                report = json.loads((run_dir / name)
+                                    .read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                report = None
+            if isinstance(report, dict):
+                if report.get("schema_version") != WEBSEARCH_REPORT_SCHEMA_VERSION:
+                    raise HTTPException(
+                        status_code=410, detail="旧版联网搜索评测报告已停用")
+                return report
+    raise HTTPException(status_code=404,
+                        detail=f"该 run 无报告：{run_id!r}")
+
+
+def get_websearch_run_file(settings: Settings, run_id: str, name: str) -> FileResponse:
+    """联网搜索评测产物下载（镜像 get_open_run_file）：白名单五件套
+    （report.json 走 /report 端点不在白名单）；白名单外 404；run 目录
+    越界或文件不存在 → 404。"""
+    if name not in _FILE_WHITELIST:
+        raise HTTPException(status_code=404,
+                            detail=f"评测产物文件不存在：{name!r}")
+    run_dir = _websearch_run_dir(settings, run_id)
     path = run_dir / name if run_dir is not None else None
     if path is None or not path.is_file():
         raise HTTPException(status_code=404,

@@ -1232,6 +1232,7 @@ def test_open_run_applies_same_generation_policy_as_a_production_task(client):
     meta = _await_file(client, run_id, "meta.json", base=_OPEN).json()
     assert meta["policy"] == {
         **policy, "min_confidence": 0.7, "allow_new_tags": True, "max_tags_per_dir": 0,
+        "search_provider": "bocha",
     }
     run_dir = Path(client.app.state.settings.open_eval_output_root) / run_id
     audit = json.loads((run_dir / "audit" / "tt0000001.json").read_text(encoding="utf-8"))
@@ -1521,6 +1522,279 @@ def test_open_admin_403_401(client):
         lambda: client.delete(f"{_OPEN}/runs/{run_id}"),
         lambda: client.get(f"{_OPEN}/runs/{run_id}/report"),
         lambda: client.get(f"{_OPEN}/runs/{run_id}/files/report.md"),
+    ]
+    for check in checks:
+        assert check().status_code == 403
+    client.post("/api/v1/auth/logout")
+    for check in checks:
+        assert check().status_code == 401
+
+
+# ============================================================== 联网搜索评测
+# websearch Task 6 追加：/api/v1/eval/websearch 10 端点（镜像 open 段，
+# 去评审链路——统计型报告无 judge/review）。替身注入方式与
+# test_websearch_eval.py 同款：monkeypatch websearch_service 模块名
+# `WebSearchProducer` 为返回替身的工厂（start 内
+# `WebSearchProducer(settings=run_settings)` keyword-only 调用兼容）。
+
+_WEBSEARCH = "/api/v1/eval/websearch"
+
+
+class _CannedWebsearchProducer:
+    """canned 产出替身（镜像 test_websearch_eval.py 的
+    FakeWebSearchProducer 缺省 canned；类内 import 保持本文件顶部零新依赖）。"""
+
+    mode = "websearch"
+    builds_prompt = True
+    prompt_version = "websearch-fake-v1"
+
+    def produce(self, spec, session, llm, embedder, trace=None):
+        from tagplatform.services.generation.base import (
+            Evidence, ProducedTag)
+
+        def _hit(tag_id, name):
+            return ProducedTag(
+                origin="catalog", tag_id=tag_id, tag_name=name,
+                candidate_type=None, candidate_description=None,
+                relevance_score=0.9, confidence=1.0,
+                evidence=[Evidence(scene_id="scene_001", start_ms=0,
+                                   end_ms=60000, description="开场证据")],
+                level="film", generation_reason=None)
+
+        def _award(name):
+            return ProducedTag(
+                origin="generated", tag_id=None, tag_name=name,
+                candidate_type="val_fixed",
+                candidate_description="测试奖项通用释义",
+                relevance_score=0.7, confidence=1.0,
+                evidence=[Evidence(scene_id="scene_001", start_ms=0,
+                                   end_ms=60000, description="开场证据")],
+                level="film", dir_id="dir_eval",
+                generation_reason=None)
+
+        canned = {
+            "tt0000001": [_hit("t1", "悬疑"), _hit("tX", "交集外词"),
+                           _award("金棕榈奖")],
+            "tt0000002": [_hit("t9", "爱情"), _award("奥斯卡最佳影片")],
+        }
+        return list(canned.get(spec.asset_id, []))
+
+
+def _fake_producer_module(monkeypatch, producer) -> None:
+    """把 websearch_service.WebSearchProducer 换成返回替身的工厂。"""
+    from tagplatform.services.eval import websearch_service
+
+    def _fake_ctor(*, search_transport=None, settings=None):
+        return producer
+
+    monkeypatch.setattr(websearch_service, "WebSearchProducer", _fake_ctor)
+
+
+def _websearch_start_run(client: TestClient, dataset: str = "emotion",
+                         movies: dict | None = None, **extra):
+    """websearch 起跑（默认 all 模式）→ 响应。"""
+    payload = {"dataset": dataset,
+               "movies": movies or {"mode": "all"}, **extra}
+    return client.post(f"{_WEBSEARCH}/runs", json=payload)
+
+
+def test_websearch_dataset_endpoints_share_closed_state(client, tmp_path):
+    """dataset 三别名共享 closed override 状态（与 open 段同款）。"""
+    _seed_dataset_and_library(client)
+    assert client.get(f"{_WEBSEARCH}/dataset-root").json() == {
+        "root": str(client.app.state.settings.eval_dataset_root),
+        "is_default": True}
+    root_b = tmp_path / "ds-websearch-b"
+    root_b.mkdir()
+    _write_dataset(root_b)
+    assert client.post(f"{_WEBSEARCH}/dataset-root",
+                       json={"root": str(root_b)}).status_code == 200
+    assert client.get(f"{_WEBSEARCH}/dataset-root").json() == {
+        "root": str(root_b), "is_default": False}
+    rows = client.get(f"{_WEBSEARCH}/datasets").json()
+    assert len(rows) == 1 and rows[0]["id"] == "emotion"
+    assert client.get(f"{_WEBSEARCH}/datasets/emotion/movies").json() == [
+        {"tt": "tt0000001", "title": "A Movie"},
+        {"tt": "tt0000002", "title": "B Movie"}]
+    assert client.get(f"{_WEBSEARCH}/datasets/nope/movies").status_code == 404
+
+
+def test_websearch_start_validation_order(client, monkeypatch):
+    """起跑校验序（端点层）：未知 dataset 404 → 选片空/并发非法 400。"""
+    _seed_dataset_and_library(client)
+    _fake_producer_module(monkeypatch, _CannedWebsearchProducer())
+    r = _websearch_start_run(client, dataset="nope")
+    assert r.status_code == 404 and "不存在" in r.json()["detail"]
+    r = _websearch_start_run(client, movies={"mode": "custom", "ids": []})
+    assert r.status_code == 400
+    r = _websearch_start_run(client, concurrency=0)
+    assert r.status_code == 400
+
+
+def test_websearch_run_end_to_end(client, monkeypatch):
+    """起跑 → 终态 succeeded → 报告五摘要键 → 产物五件套可下载。"""
+    _seed_dataset_and_library(client)
+    _fake_producer_module(monkeypatch, _CannedWebsearchProducer())
+    r = _websearch_start_run(client)
+    assert r.status_code == 200, r.text
+    run_id = r.json()["run_id"]
+    body = _await_terminal(client, run_id, base=_WEBSEARCH)
+    assert body["status"] == "succeeded" and body["total"] == 2
+    _await_busy_released(client.app.state.websearch_eval)
+    report = _await_report(client, run_id, base=_WEBSEARCH).json()
+    assert report["schema_version"] == 1
+    summary = report["summary"]
+    assert summary["awards"] == 2 and summary["sources"] == 3
+    assert summary["produced_total"] == 5
+    assert summary["new_ratio"] == pytest.approx(2 / 5)
+    assert summary["confidence_with_hits"] == pytest.approx(1.0)
+    assert summary["avg_per_movie"] == pytest.approx(2.5)
+    for name in ("report.md", "metrics.csv", "raw_results.json",
+                 "meta.json", "progress.jsonl"):
+        got = _await_file(client, run_id, name, base=_WEBSEARCH)
+        assert got.status_code == 200
+    # report.json 走专用端点、不进文件白名单
+    assert client.get(
+        f"{_WEBSEARCH}/runs/{run_id}/files/report.json").status_code == 404
+
+
+def test_websearch_start_busy_409_cross_service(client, monkeypatch):
+    """三方互斥（端点层）：closed 活跃（闸门 LLM）→ websearch 起跑 409，
+    detail 带对端 run_id。"""
+    _seed_open_dataset_and_library(client)
+    closed = client.app.state.closed_eval
+    gate = _GateLLM()
+    gate.hold()
+    original_llm = closed._llm
+    closed._llm = gate
+    _fake_producer_module(monkeypatch, _CannedWebsearchProducer())
+    try:
+        closed_start = client.post(f"{_BASE}/runs", json={
+            "dataset": "emotion", "movies": {"mode": "all"}})
+        assert closed_start.status_code == 200
+        blocked = _websearch_start_run(client)
+        assert blocked.status_code == 409
+        assert closed_start.json()["run_id"] in blocked.json()["detail"]
+    finally:
+        gate.release()
+        closed._llm = original_llm
+    _await_terminal(client, closed_start.json()["run_id"], base=_BASE)
+    _await_busy_released(closed)
+
+
+def test_websearch_cancel_and_delete(client, monkeypatch):
+    """cancel：受理 {ok:true} → cancelled 终态、幂等；终态删除 {ok:true}
+    后 404。"""
+    _seed_dataset_and_library(client)
+    import threading
+
+    gate = threading.Event()
+
+    class _GateProducer(_CannedWebsearchProducer):
+        def produce(self, spec, session, llm, embedder, trace=None):
+            gate.wait(10)
+            return super().produce(spec, session, llm, embedder, trace)
+
+    _fake_producer_module(monkeypatch, _GateProducer())
+    start = _websearch_start_run(client)
+    assert start.status_code == 200
+    run_id = start.json()["run_id"]
+    cancel = client.post(f"{_WEBSEARCH}/runs/{run_id}/cancel")
+    assert cancel.status_code == 200 and cancel.json() == {"ok": True}
+    gate.set()
+    body = _await_terminal(client, run_id, base=_WEBSEARCH)
+    assert body["status"] == "cancelled"
+    assert client.post(f"{_WEBSEARCH}/runs/{run_id}/cancel").json() == {
+        "ok": False}
+    _await_busy_released(client.app.state.websearch_eval)
+    deleted = client.delete(f"{_WEBSEARCH}/runs/{run_id}")
+    assert deleted.status_code == 200 and deleted.json() == {"ok": True}
+    assert client.get(f"{_WEBSEARCH}/runs/{run_id}").status_code == 404
+
+
+def test_websearch_history_summary_five_keys(client):
+    """history 摘要五键取值透出（磁盘夹具模式，镜像 open 段同款用例）。"""
+    _seed_dataset_and_library(client)
+    out = Path(client.app.state.settings.websearch_eval_output_root)
+    d = out / "run-websearch-disk"
+    d.mkdir(parents=True)
+    (d / "meta.json").write_text(json.dumps({
+        "run_id": "run-websearch-disk", "status": "succeeded", "done": 2,
+        "total": 2, "failed": 0, "started_at": "2026-12-04T10:00:00+00:00",
+        "finished_at": "2026-12-04T10:00:05+00:00",
+        "dataset": {"id": "emotion"}}, ensure_ascii=False), encoding="utf-8")
+    (d / "report.json").write_text(json.dumps({
+        "schema_version": 1,
+        "summary": {"awards": 3, "sources": 4, "new_ratio": 0.43,
+                    "confidence_with_hits": 1.0, "avg_per_movie": 3.5},
+    }, ensure_ascii=False), encoding="utf-8")
+    rows = client.get(f"{_WEBSEARCH}/runs").json()
+    mine = next(row for row in rows
+                if row["run_id"] == "run-websearch-disk")
+    assert mine["status"] == "succeeded" and mine["dataset_id"] == "emotion"
+    assert mine["awards"] == 3 and mine["sources"] == 4
+    assert mine["new_ratio"] == pytest.approx(0.43)
+    assert mine["confidence_with_hits"] == pytest.approx(1.0)
+    assert mine["avg_per_movie"] == pytest.approx(3.5)
+    # 详情端点磁盘兜底
+    body = client.get(f"{_WEBSEARCH}/runs/run-websearch-disk").json()
+    assert body["status"] == "succeeded" and body["total"] == 2
+
+
+def test_websearch_report_falls_back_to_live(client):
+    """运行中无 report.json → 报告端点回落 live.json。"""
+    _seed_dataset_and_library(client)
+    out = Path(client.app.state.settings.websearch_eval_output_root)
+    d = out / "run-live-websearch"
+    d.mkdir(parents=True)
+    (d / "meta.json").write_text(json.dumps({
+        "run_id": "run-live-websearch", "status": "running", "done": 1,
+        "total": 2, "dataset": {"id": "emotion"}}), encoding="utf-8")
+    (d / "live.json").write_text(json.dumps({
+        "schema_version": 1, "status": "running",
+        "summary": {"awards": 1, "sources": 2, "produced_total": 3,
+                    "new_ratio": 1 / 3, "confidence_with_hits": 0.5,
+                    "avg_per_movie": 1.5}, "banner": []}), encoding="utf-8")
+    r = client.get(f"{_WEBSEARCH}/runs/run-live-websearch/report")
+    assert r.status_code == 200
+    assert r.json()["summary"]["produced_total"] == 3
+
+
+def test_websearch_run_dir_guard(client):
+    """run_id 路径守卫（镜像 open 段用例）。"""
+    _seed_dataset_and_library(client)
+    assert client.get(
+        f"{_WEBSEARCH}/runs/..%2Fescape/files/report.md").status_code == 404
+    r = client.get(f"{_WEBSEARCH}/runs/..%5Cescape/files/report.md")
+    assert r.status_code == 404 and "不存在" in r.json()["detail"]
+    r3 = client.get(f"{_WEBSEARCH}/runs/..%5Cescape/report")
+    assert r3.status_code == 404 and "无报告" in r3.json()["detail"]
+
+
+def test_websearch_admin_403_401(client):
+    """websearch 端点族 10 个全部仅 admin：reviewer → 403；未登录 → 401。"""
+    _seed_dataset_and_library(client)
+    assert client.post("/api/v1/users", json={
+        "username": "bob2", "password": "pw-bob-2", "role": "reviewer"
+    }).status_code == 200
+    client.post("/api/v1/auth/logout")
+    client.post("/api/v1/auth/login",
+                json={"username": "bob2", "password": "pw-bob-2"})
+    run_id = "run-anything"
+    checks = [
+        lambda: client.get(f"{_WEBSEARCH}/dataset-root"),
+        lambda: client.post(f"{_WEBSEARCH}/dataset-root",
+                            json={"root": "/cache/MovieTags"}),
+        lambda: client.get(f"{_WEBSEARCH}/datasets"),
+        lambda: client.get(f"{_WEBSEARCH}/datasets/emotion/movies"),
+        lambda: client.post(f"{_WEBSEARCH}/runs",
+                            json={"dataset": "emotion",
+                                  "movies": {"mode": "all"}}),
+        lambda: client.get(f"{_WEBSEARCH}/runs"),
+        lambda: client.get(f"{_WEBSEARCH}/runs/{run_id}"),
+        lambda: client.post(f"{_WEBSEARCH}/runs/{run_id}/cancel"),
+        lambda: client.delete(f"{_WEBSEARCH}/runs/{run_id}"),
+        lambda: client.get(f"{_WEBSEARCH}/runs/{run_id}/report"),
     ]
     for check in checks:
         assert check().status_code == 403

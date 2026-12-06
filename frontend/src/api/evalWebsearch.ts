@@ -1,0 +1,200 @@
+// 联网搜索评测 API：/eval/websearch 路由族的类型契约与取数函数。
+// 镜像 evalOpen.ts 但去评审链路（统计型报告无 judge/review/诊断端点）。
+// 类型形状与后端 tagplatform/api/routers/eval.py 的 Pydantic 模型、
+// websearch_report.assemble_websearch_report 组装的 report.json 结构一致：
+// 后端 None（无报告/算不出）一律以 null 透传，前端按「暂无」口径呈现
+// （None≠0 纪律）。dataset 三端点与闭环共享 override 状态（写的是同一个
+// override），本模块仍提供独立封装——路径语义清晰、两页互不 import。
+// 产物文件下载走 <a href> 原生下载，websearchFileUrl 只拼路径不请求。
+import { apiFetch } from './client'
+import type {
+  DatasetInfo,
+  DatasetRootInfo,
+  MovieRef,
+  MovieSelection,
+  RunStatus,
+} from './eval'
+
+// 共享形状（与闭环后端契约逐一相同）经本模块转出口，页面侧一处 import：
+export type { DatasetInfo, DatasetRootInfo, MovieRef, MovieSelection, RunStatus }
+
+/** 起跑请求体（与后端 StartWebSearchRunRequest 一致）。policy 仅
+ * search_provider 可选（bocha/baidu），其余策略走服务端默认。 */
+export interface StartWebSearchRunRequest {
+  dataset: string
+  movies: MovieSelection
+  concurrency?: number
+  policy?: { search_provider?: 'bocha' | 'baidu' }
+}
+
+/** 历史摘要行（与后端 WebSearchRunSummaryOut 一致）：基础行字段与闭环
+ * 同形（done/total/failed 等允许 null——磁盘兜底行宁缺勿崩）；摘要五键
+ * 由 _read_websearch_summary 直读 report.json 的 summary 出（报告缺失/
+ * 截断 → 对应键 null，宁缺勿假）。 */
+export interface WebSearchRunSummary {
+  run_id: string
+  dataset_id: string | null
+  status: string
+  done: number | null
+  total: number | null
+  failed: number | null
+  started_at: string | null
+  finished_at: string | null
+  error: string | null
+  awards: number | null
+  sources: number | null
+  new_ratio: number | null
+  confidence_with_hits: number | null
+  avg_per_movie: number | null
+}
+
+/** 奖项新词行（report.json movies[].awards 行）：origin=generated、
+ * tag_id=None 的产出——挂「获奖情况/荣誉」目录的候选新词。 */
+export interface WebSearchAwardRow {
+  name: string
+  desc: string | null
+  reason: string | null
+}
+
+/** 素材来源命中行（report.json movies[].sources 行）：origin=catalog、
+ * tag_id 必填库内词。 */
+export interface WebSearchSourceRow {
+  tag_id: string
+  tag_name: string
+  reason: string | null
+}
+
+/** 逐片明细行（report.json movies 行）。 */
+export interface WebSearchMovieRow {
+  tt: string
+  title: string
+  ok: boolean
+  error: string | null
+  elapsed_ms: number
+  awards: WebSearchAwardRow[]
+  sources: WebSearchSourceRow[]
+  confidence: number | null
+}
+
+/** 联网搜索评测报告（GET /runs/{id}/report，report.json 原样透出，与
+ * assemble_websearch_report 结构一致，键名逐一镜像 websearch_report.py，
+ * 改动前先读该模块的组装代码）：banner 为 **list[str]**（部分运行/小样本，
+ * 全量干净 run → 空数组）；summary 摘要五键见 WebSearchRunSummary。 */
+export interface WebSearchEvalReport {
+  schema_version: number
+  status: string
+  banner: string[]
+  sample_accounting: {
+    total: number
+    ok: number
+    failed: number
+  }
+  summary: {
+    awards: number
+    sources: number
+    produced_total: number
+    new_ratio: number | null
+    confidence_with_hits: number | null
+    avg_per_movie: number | null
+  }
+  produced_stats: {
+    min: number | null
+    median: number | null
+    max: number | null
+  }
+  calibre: {
+    llm_model: string
+    embedding_model: string
+    prompt_version: string | null
+    library_version: string | null
+    dataset_id: string | null
+    search_provider: string | null
+  }
+  movies: WebSearchMovieRow[]
+  failed_movies: { tt: string; error: string }[]
+  warnings: string[]
+}
+
+/** 产物文件名（后端 files 端点白名单五件套；report.json 有专用 /report
+ * 端点、不在白名单——结构化读走 getWebSearchReport，文件端点只供下载
+ * 原始产物）。 */
+export type WebSearchFileName =
+  | 'report.md'
+  | 'metrics.csv'
+  | 'raw_results.json'
+  | 'meta.json'
+  | 'progress.jsonl'
+
+/** 可评数据集列表（与闭环同状态：读路径走共享 effective_root）。 */
+export function listWebSearchDatasets(): Promise<DatasetInfo[]> {
+  return apiFetch<DatasetInfo[]>('/api/v1/eval/websearch/datasets')
+}
+
+/** 数据集的 usable 影片清单（选片列表用）；未知 dataset → 404。 */
+export function listWebSearchMovies(datasetId: string): Promise<MovieRef[]> {
+  return apiFetch<MovieRef[]>(`/api/v1/eval/websearch/datasets/${datasetId}/movies`)
+}
+
+/** 当前生效的数据集根（与闭环共享同一 override 状态：页面「当前生效」
+ * 展示的服务端真相）。 */
+export function getWebSearchDatasetRoot(): Promise<DatasetRootInfo> {
+  return apiFetch<DatasetRootInfo>('/api/v1/eval/websearch/dataset-root')
+}
+
+/** 设置数据集根（写的是闭环服务的同一 override，重启回落 .env 默认）。 */
+export function setWebSearchDatasetRoot(root: string): Promise<DatasetRootInfo> {
+  return apiFetch<DatasetRootInfo>('/api/v1/eval/websearch/dataset-root', {
+    method: 'POST',
+    body: JSON.stringify({ root }),
+  })
+}
+
+/** 起跑：返回受理 run_id（进度经 listWebSearchRuns 轮询）。错误映射：
+ * 未知 dataset → 404、校验失败（选片空/并发非法/库未就绪）→ 400、已有
+ * 活跃 run → 409（含三方互斥——closed/open 任一活跃时 detail 带对端
+ * run_id，均经 ApiError.message 透出后端 detail）。 */
+export function startWebSearchRun(req: StartWebSearchRunRequest): Promise<{ run_id: string }> {
+  return apiFetch<{ run_id: string }>('/api/v1/eval/websearch/runs', {
+    method: 'POST',
+    body: JSON.stringify(req),
+  })
+}
+
+/** 联网搜索评测历史 run 摘要（磁盘扫描，started_at 降序；摘要五键无
+ * 报告 → null）。 */
+export function listWebSearchRuns(): Promise<WebSearchRunSummary[]> {
+  return apiFetch<WebSearchRunSummary[]>('/api/v1/eval/websearch/runs')
+}
+
+/** run 进度详情：注册表优先（活值）、磁盘历史兜底；两处都没有 → 404。 */
+export function getWebSearchRun(runId: string): Promise<RunStatus> {
+  return apiFetch<RunStatus>(`/api/v1/eval/websearch/runs/${runId}`)
+}
+
+/** 请求取消 → ok：受理 true（worker 不再提交新片，在途片跑完）；run
+ * 不存在或已终态 → false（幂等意图，重复取消不报错）。 */
+export function cancelWebSearchRun(runId: string): Promise<{ ok: boolean }> {
+  return apiFetch<{ ok: boolean }>(`/api/v1/eval/websearch/runs/${runId}/cancel`, {
+    method: 'POST',
+  })
+}
+
+/** 删除终态 run（磁盘产物 + 进程内注册表）→ {ok: true}；运行中 → 409
+ * detail 带原因；不存在/已删 → 404。经 ApiError.message 透出后端 detail。 */
+export function deleteWebSearchRun(runId: string): Promise<{ ok: boolean }> {
+  return apiFetch<{ ok: boolean }>(`/api/v1/eval/websearch/runs/${runId}`, {
+    method: 'DELETE',
+  })
+}
+
+/** 报告 JSON（report.json 原样透出；运行中回落 live.json）：无报告/截断
+ * → 404（读侧容错不抛 500）。 */
+export function getWebSearchReport(runId: string): Promise<WebSearchEvalReport> {
+  return apiFetch<WebSearchEvalReport>(`/api/v1/eval/websearch/runs/${runId}/report`)
+}
+
+/** 产物下载路径（白名单五件套）：纯路径拼接供 <a href>/window.open 使用，
+ * 不经 apiFetch（非 JSON 响应）。 */
+export function websearchFileUrl(runId: string, name: WebSearchFileName): string {
+  return `/api/v1/eval/websearch/runs/${runId}/files/${name}`
+}

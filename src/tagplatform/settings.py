@@ -305,6 +305,11 @@ class Settings(BaseSettings):
     # HTTP 请求超时秒数（工具调用统一）
     http_timeout: float = 15.0
 
+    # ---------- 阶段 11：联网搜索评测（2026-12） ----------
+    # 联网搜索评测产物落盘根（报告/meta/进度），评测代码唯一的写盘位置
+    # （DB 零写入红线；TAGPLT_WEBSEARCH_EVAL_OUTPUT_ROOT 可覆盖）
+    websearch_eval_output_root: str = "data/eval/websearch"
+
 
 @lru_cache
 def get_settings() -> Settings:
