@@ -266,8 +266,10 @@ def test_generation_e2e_open_generated_rows(client):
 
 
 def test_generation_e2e_websearch_needs_only_title(client):
-    """websearch 模式只凭片名：资产无识别内容也受理，奖项→属性类标签下的
-    获奖情况/荣誉（新词候审），素材来源只从内容类标签/素材来源既有词取。"""
+    """websearch 模式只凭片名：资产无识别内容也受理。e2e 环境零网络
+    （MOCK_LLM.zero_network）→ 无搜索 API 命中 → 按证据口径零产出
+    （任务照常 succeeded，LLM 不被调用）；有检索命中的正向路径由
+    test_generation_websearch.py 的 producer 级测试覆盖。"""
     from tagplatform.capabilities.storage.models import MediaAsset
     from tests.library_fixture import library_root, write_library
 
@@ -312,21 +314,9 @@ def test_generation_e2e_websearch_needs_only_title(client):
     assert detail["prompt_version"] == "websearch-v1"
     assert detail["model_version"] == "mock-1"
 
-    results = detail["results"]
-    assert results
-    awards = [r for r in results if r["origin"] == "websearch"
-              and r["tag_id"] is None]
-    sources = [r for r in results if r["tag_id"] is not None]
-    assert len(awards) == 2
-    assert all(r["dir_name"] == "获奖情况/荣誉" for r in awards)
-    assert [r["tag_name"] for r in sources] == ["剧本翻拍"]
-    assert sources[0]["dir_name"] == "素材来源"
-    for row in results:
-        assert row["origin"] == "websearch"
-        assert row["review_status"] == "pending"
-        assert row["target_type"] == "content"
-        assert row["evidence"] == []
-    # 全部待人工审核：审核前不写正式挂载
+    # 零网络无检索命中 → 零产出（不采用 LLM 凭片名结果）
+    assert detail["results"] == []
+    # 审核前不写正式挂载
     assert client.get("/api/v1/assets/movie_title_only/tags").json() == []
 
 

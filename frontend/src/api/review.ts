@@ -35,6 +35,8 @@ export interface ReviewEvidence {
   start_ms: number
   end_ms: number
   description: string
+  /** 联网搜索证据的来源链接（websearch 模式下发；库内场景证据为 null）。 */
+  url?: string | null
 }
 
 /** 审核列表单行（与后端 ReviewItemOut 一致）：tag_name 取候选名优先、库内

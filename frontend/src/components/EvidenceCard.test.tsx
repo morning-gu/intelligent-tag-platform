@@ -1,5 +1,6 @@
-// 证据卡测试（Task 10）：渲染证据明细（场景号/mm:ss 时间段/描述），点击
-// 一项生成内容详情定位导航参数（mock useNavigate，断言 scene 与 t 入参）。
+// 证据卡测试（Task 10）：库内场景证据渲染（场景号/mm:ss 时间段/描述），
+// 点击一项生成内容详情定位导航参数（mock useNavigate，断言 scene 与 t
+// 入参）；联网搜索证据（url 非 null）渲染外链，不做场景跳转。
 import { fireEvent, render, screen } from '@testing-library/react'
 import { useNavigate } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -16,6 +17,13 @@ const mockedUseNavigate = vi.mocked(useNavigate)
 const EVIDENCE: ReviewEvidence[] = [
   { scene_id: 's2', start_ms: 65_000, end_ms: 71_000, description: '主角争执推搡' },
   { scene_id: 's5', start_ms: 0, end_ms: 3_000, description: '片头冲突镜头' },
+]
+
+const WEB_EVIDENCE: ReviewEvidence[] = [
+  { scene_id: 'web:1', start_ms: 0, end_ms: 0, description: '《示例电影》— 获奖记录',
+    url: 'https://example.test/award' },
+  { scene_id: 'web:2', start_ms: 0, end_ms: 0, description: '《示例电影》— 改编信息',
+    url: null },
 ]
 
 beforeEach(() => {
@@ -66,5 +74,19 @@ describe('EvidenceCard 证据卡', () => {
     expect(onEvidenceClick).toHaveBeenCalledTimes(1)
     expect(onEvidenceClick).toHaveBeenCalledWith(EVIDENCE[0])
     expect(navigate).not.toHaveBeenCalled()
+  })
+
+  it('联网搜索证据（url 非 null）渲染外链：不展示场景号/时间段，url null 走场景分支', () => {
+    const navigate = vi.fn()
+    mockedUseNavigate.mockReturnValue(navigate)
+
+    render(<EvidenceCard assetId="a1" evidence={WEB_EVIDENCE} />)
+
+    const link = screen.getByRole('link', { name: '《示例电影》— 获奖记录' })
+    expect(link).toHaveAttribute('href', 'https://example.test/award')
+    expect(link).toHaveAttribute('target', '_blank')
+    // url null 的条目仍是库内场景证据分支（Tag + Button 场景跳转）
+    fireEvent.click(screen.getByRole('button', { name: /web:2/ }))
+    expect(navigate).toHaveBeenCalledWith('/assets/a1?scene=web:2&t=0')
   })
 })

@@ -19,16 +19,19 @@ WebSearchProducer。
 - WebSearchProducer：奖项 → `origin="generated"` 落奖项目录（目录 scope
   决定 target_type，content → 挂 asset_id）；素材来源 → `origin="catalog"`
   带 tag_id 落来源目录；落点缺失的一侧零产出、库不可用/片名为空 → 空列表
-  （生成不出来不算失败）；policy.allow_new_tags=False 只留素材来源、
-  max_tags>0 截断奖项（0 视为不限，前端隐藏该字段时传 0 不应变零产出）；
-  零网络客户端（`llm.zero_network`）跳过检索——无证据卡、置信度取下档（0），
-  注入 transport 时检索资料进 prompt 并生成 `web:{序号}` 证据卡（置信度
-  取上档，1），两条检索词按 url 跨词去重。
+  （生成不出来不算失败）；**证据口径：无搜索 API 命中即零产出**——零网络
+  客户端跳过检索、检索失败、零结果一律告警 + 空列表，不采用 LLM 凭片名
+  作答的结果（任务照常 succeeded）；有命中时检索资料进 prompt 并生成
+  `web:{序号}` 证据卡（带来源链接，置信度取上档 1），两条检索词按 url
+  跨词去重；policy.allow_new_tags=False 只留素材来源、max_tags>0 截断
+  奖项（0 视为不限，前端隐藏该字段时传 0 不应变零产出）。
 
-零网络红线：全程用 MockLLM（`zero_network = True`）或注入桩 transport，
-真实 httpx 不出网。MockLLM 按片名哈希确定性产出，用例据此钉死期望值
-（片名 `示例电影` = 2 条奖项 + 1 条库内素材来源；片名 `流浪地球` = 1 条
-奖项 + 0 条来源）。
+零网络红线：全程用 MockLLM（`zero_network = True`，命中"零网络 → 零产出"
+分支）或注入桩 transport（`_bocha_transport` + `_RecordingLLM` 去零网络
+能力位 + 带 bocha key 的 Settings），真实 httpx 不出网。MockLLM 按片名
+哈希确定性产出，正向路径用例（注入检索命中）据此钉死期望值（片名
+`示例电影` = 2 条奖项 + 1 条库内素材来源；片名 `流浪地球` = 1 条奖项 +
+0 条来源）。
 """
 
 import json
@@ -324,14 +327,31 @@ def _spec(content, run_id="ws1", policy=None, library=_UNSET):
 
 
 def _produce(content, **kwargs):
+    """默认零产出口径：MOCK_LLM 零网络 → 无检索命中 → 空列表。"""
     return WebSearchProducer().produce(
         _spec(content, **kwargs), None, MOCK_LLM, MOCK_EMBEDDER)
 
 
+def _producing(content, pages, **kwargs):
+    """正向路径：注入博查桩（有检索命中）+ 去零网络 LLM + bocha key。"""
+    producer = WebSearchProducer(
+        search_transport=_bocha_transport(pages),
+        settings=Settings(bocha_search_api_key="bocha-key"))
+    return producer.produce(_spec(content, **kwargs), None,
+                            _RecordingLLM(), MOCK_EMBEDDER)
+
+
+def _award_page(title: str, text: str, url: str = "https://example.test/award",
+                name: str | None = None) -> dict:
+    """正向路径用检索页：文本进证据卡描述，url 随行。"""
+    return {"name": name or f"《{title}》获奖记录", "url": url, "summary": text}
+
+
 def test_producer_lands_awards_and_sources_on_their_dirs(content_fixture):
-    """片名 `示例电影` → 2 条奖项新词 + 1 条库内素材来源（零网络口径）。"""
+    """片名 `示例电影` → 2 条奖项新词 + 1 条库内素材来源（注入检索命中）。"""
     _seed_library()
-    out = _produce(content_fixture)
+    out = _producing(content_fixture, [_award_page(
+        "示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")])
     awards = [t for t in out if t.origin == "generated"]
     sources = [t for t in out if t.origin == "catalog"]
 
@@ -352,9 +372,10 @@ def test_producer_lands_awards_and_sources_on_their_dirs(content_fixture):
     assert sources[0].candidate_description is None
     assert sources[0].generation_reason == "模拟检索资料：来源线索"
 
-    # 零网络客户端跳过检索：无检索资料 → 无证据卡、置信度取下档
-    assert all(t.evidence == [] for t in out)
-    assert {t.confidence for t in out} == {0.0}
+    # 有检索命中 → 每条产出带 web 证据卡（描述 + 来源链接），置信度上档
+    assert all(len(t.evidence) == 1 for t in out)
+    assert all(t.evidence[0].url == "https://example.test/award" for t in out)
+    assert {t.confidence for t in out} == {1.0}
 
 
 def test_producer_single_award_and_no_source_for_other_title(content_fixture):
@@ -363,7 +384,8 @@ def test_producer_single_award_and_no_source_for_other_title(content_fixture):
                                _tag("tag_script", "dir_source", "剧本翻拍")])
     content = content_fixture.model_copy(update={
         "asset": content_fixture.asset.model_copy(update={"title": "流浪地球"})})
-    out = _produce(content)
+    out = _producing(content, [_award_page(
+        "流浪地球", "影片《流浪地球》获第20届模拟国际电影节最佳影片奖。")])
     awards = [t for t in out if t.origin == "generated"]
     assert [t.tag_name for t in awards] == ["第20届模拟国际电影节最佳影片奖"]
     assert not [t for t in out if t.origin == "catalog"]
@@ -371,14 +393,16 @@ def test_producer_single_award_and_no_source_for_other_title(content_fixture):
 
 def test_producer_missing_award_dir_drops_awards(content_fixture):
     _seed_library(award=False)
-    out = _produce(content_fixture)
+    out = _producing(content_fixture, [_award_page(
+        "示例电影", "影片《示例电影》翻拍自既有剧本。")])
     assert [t.origin for t in out] == ["catalog"]
     assert out[0].tag_id == "tag_script"
 
 
 def test_producer_missing_source_dir_drops_sources(content_fixture):
     _seed_library(source=False)
-    out = _produce(content_fixture)
+    out = _producing(content_fixture, [_award_page(
+        "示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")])
     assert {t.origin for t in out} == {"generated"}
     assert len(out) == 2
 
@@ -403,14 +427,18 @@ def test_producer_blank_title_yields_nothing(content_fixture):
 
 def test_producer_allow_new_tags_false_keeps_catalog_hits(content_fixture):
     _seed_library()
-    out = _produce(content_fixture, policy=GenerationPolicy(allow_new_tags=False))
+    out = _producing(content_fixture, [_award_page(
+        "示例电影", "影片《示例电影》翻拍自既有剧本。")],
+        policy=GenerationPolicy(allow_new_tags=False))
     assert [t.origin for t in out] == ["catalog"]
     assert out[0].tag_id == "tag_script"
 
 
 def test_producer_max_tags_caps_awards(content_fixture):
     _seed_library()
-    out = _produce(content_fixture, policy=GenerationPolicy(max_tags=1))
+    out = _producing(content_fixture, [_award_page(
+        "示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")],
+        policy=GenerationPolicy(max_tags=1))
     assert len([t for t in out if t.origin == "generated"]) == 1
     assert len([t for t in out if t.origin == "catalog"]) == 1
 
@@ -418,8 +446,39 @@ def test_producer_max_tags_caps_awards(content_fixture):
 def test_producer_max_tags_zero_means_unlimited(content_fixture):
     """字段被前端隐藏时传 0 不能被当成"零产出"。"""
     _seed_library()
-    out = _produce(content_fixture, policy=GenerationPolicy(max_tags=0))
+    out = _producing(content_fixture, [_award_page(
+        "示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")],
+        policy=GenerationPolicy(max_tags=0))
     assert len([t for t in out if t.origin == "generated"]) == 2
+
+
+# ---- 证据口径：无搜索 API 命中 → 零产出（不采用 LLM 凭片名结果） ----
+
+def test_producer_zero_network_llm_yields_nothing(content_fixture):
+    """零网络客户端跳过检索 → 无命中 → 空列表，LLM 不被调用。"""
+    _seed_library()
+    assert _produce(content_fixture) == []
+
+
+def test_producer_search_failure_yields_nothing(content_fixture):
+    """检索接口报错（博查非 200）→ 无命中 → 空列表，不凭片名生成。"""
+    _seed_library()
+
+    def failing(url, headers, body):
+        return 500, json.dumps({"code": 500, "msg": "bocha down"})
+
+    producer = WebSearchProducer(
+        search_transport=failing,
+        settings=Settings(bocha_search_api_key="bocha-key"))
+    out = producer.produce(_spec(content_fixture), None,
+                           _RecordingLLM(), MOCK_EMBEDDER)
+    assert out == []
+
+
+def test_producer_no_hits_yields_nothing(content_fixture):
+    """检索成功但 0 结果 → 无命中 → 空列表。"""
+    _seed_library()
+    assert _producing(content_fixture, []) == []
 
 
 def _bocha_transport(pages):
