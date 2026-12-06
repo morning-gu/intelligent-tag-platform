@@ -712,55 +712,40 @@ export default function WebSearchEval() {
   )
 }
 
-/** 报告表行展开：影片逐条明细——奖项新词/素材来源/检索证据逐条列举
- *（与闭环单片明细同款展开交互；报告层不显示产出/置信度汇总口径）。 */
+/** 报告表行展开：影片逐条明细——产出项与检索证据按序交错列举
+ *（奖项1（来源1）→ 检索证据1；奖项2（来源2）→ 检索证据2……与生成
+ * 任务的词条-证据同款结构；报告层不显示产出/置信度汇总口径）。 */
 function WebSearchMovieDetail({ row }: { row: WebSearchEvalReport['movies'][number] }) {
+  const count = Math.max(row.awards.length, row.sources.length, row.evidence.length)
+  if (count === 0) {
+    return <Typography.Text type="secondary">—</Typography.Text>
+  }
+  const units = Array.from({ length: count }, (_, i) => ({
+    award: row.awards[i]?.name,
+    source: row.sources[i]?.tag_name,
+    evidence: row.evidence[i],
+  }))
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      <div data-testid="websearch-movie-awards">
-        <Typography.Text strong>奖项新词（{row.awards.length}）</Typography.Text>
-        {row.awards.length === 0 ? (
-          <Typography.Text type="secondary"> —</Typography.Text>
-        ) : (
-          <ul style={{ margin: '4px 0 0', paddingLeft: 20 }}>
-            {row.awards.map((a, i) => (
-              <li key={`${row.tt}-aw-${i}`}>{a.name}</li>
-            ))}
-          </ul>
-        )}
-      </div>
-      <div data-testid="websearch-movie-sources">
-        <Typography.Text strong>素材来源（{row.sources.length}）</Typography.Text>
-        {row.sources.length === 0 ? (
-          <Typography.Text type="secondary"> —</Typography.Text>
-        ) : (
-          <ul style={{ margin: '4px 0 0', paddingLeft: 20 }}>
-            {row.sources.map((s, i) => (
-              <li key={`${row.tt}-src-${i}`}>{s.tag_name}</li>
-            ))}
-          </ul>
-        )}
-      </div>
-      <div data-testid="websearch-movie-evidence">
-        <Typography.Text strong>检索证据（{row.evidence.length}）</Typography.Text>
-        {row.evidence.length === 0 ? (
-          <Typography.Text type="secondary"> —</Typography.Text>
-        ) : (
-          <ul style={{ margin: '4px 0 0', paddingLeft: 20 }}>
-            {row.evidence.map((e, i) => (
-              <li key={`${row.tt}-ev-${i}`} style={{ wordBreak: 'break-all' }}>
-                {e.url ? (
-                  <a href={e.url} target="_blank" rel="noopener noreferrer">
-                    {e.description}
-                  </a>
-                ) : (
-                  e.description
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      {units.map((u, i) => (
+        <div key={`${row.tt}-unit-${i}`} data-testid={`websearch-movie-unit-${i + 1}`}>
+          <Typography.Text strong>{u.award ?? '—'}</Typography.Text>
+          {u.source !== undefined && (
+            <Typography.Text type="secondary">{`（${u.source}）`}</Typography.Text>
+          )}
+          {u.evidence !== undefined && (
+            <div style={{ wordBreak: 'break-all' }}>
+              {u.evidence.url ? (
+                <a href={u.evidence.url} target="_blank" rel="noopener noreferrer">
+                  {u.evidence.description}
+                </a>
+              ) : (
+                u.evidence.description
+              )}
+            </div>
+          )}
+        </div>
+      ))}
     </div>
   )
 }
