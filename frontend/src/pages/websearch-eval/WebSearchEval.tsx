@@ -826,20 +826,26 @@ function matchSourceEvidence(tagName: string, evidences: WebSearchEvidenceRow[])
 }
 
 /** 归属证据链接组：命中索引渲染为逐条链接（url 为 null 的证据纯文本）；
- * 空命中给出「未直接提及」口径说明，避免空白观感。 */
+ * 空命中不再只给口径说明——直接展开该片全部共享证据（producer 本就把
+ * 整张证据表挂到每个产出，全池即该产出可见的证据，内容匹配只是精选），
+ * 杜绝「有奖项无证据」的观感。 */
 function EvidenceLinks({ evidences, hits }: { evidences: WebSearchEvidenceRow[]; hits: number[] }) {
-  if (hits.length === 0) {
+  if (evidences.length === 0) {
     return (
       <div style={{ paddingLeft: 12 }}>
-        <Typography.Text type="secondary">
-          未在该片检索证据文本中直接提及（检索证据为全片共享池）
-        </Typography.Text>
+        <Typography.Text type="secondary">该片无检索证据</Typography.Text>
       </div>
     )
   }
+  const indices = hits.length > 0 ? hits : evidences.map((_, idx) => idx)
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 4, paddingLeft: 12 }}>
-      {hits.map((idx) => {
+      {hits.length === 0 && (
+        <Typography.Text type="secondary">
+          未在该片检索证据文本中直接提及，以下为该片共享检索证据：
+        </Typography.Text>
+      )}
+      {indices.map((idx) => {
         const e = evidences[idx]
         return (
           <div key={`evidence-${idx}`} style={{ wordBreak: 'break-all' }}>
@@ -858,16 +864,21 @@ function EvidenceLinks({ evidences, hits }: { evidences: WebSearchEvidenceRow[];
 }
 
 /** 报告表行展开：逐产出项内容归属列举——奖项N + 该奖项命中的检索证据
- *（可多条链接）→ 素材来源N + 命中证据 → 其余未归属共享证据兜底展示
- *（保证全片证据不丢显；与生成任务的词条-证据同款结构；报告层不显示
- * 产出/置信度汇总口径）。 */
+ *（可多条链接；未命中项展开该片全部共享证据）→ 素材来源N + 命中证据
+ * → 其余未归属共享证据兜底展示（与生成任务的词条-证据同款结构；报告
+ * 层不显示产出/置信度汇总口径）。 */
 function WebSearchMovieDetail({ row }: { row: WebSearchEvalReport['movies'][number] }) {
   const awardHits = row.awards.map((a) => matchAwardEvidence(a.name, row.evidence))
   const sourceHits = row.sources.map((s) => matchSourceEvidence(s.tag_name, row.evidence))
   const attributed = new Set<number>()
   awardHits.forEach((hits) => hits.forEach((idx) => attributed.add(idx)))
   sourceHits.forEach((hits) => hits.forEach((idx) => attributed.add(idx)))
-  const remainder = row.evidence.map((_, idx) => idx).filter((idx) => !attributed.has(idx))
+  const hasUnmatched =
+    awardHits.some((hits) => hits.length === 0) || sourceHits.some((hits) => hits.length === 0)
+  // 有未命中项时其块内已展开全池证据，剩余共享证据不再重复列举
+  const remainder = hasUnmatched
+    ? []
+    : row.evidence.map((_, idx) => idx).filter((idx) => !attributed.has(idx))
   if (row.awards.length === 0 && row.sources.length === 0 && row.evidence.length === 0) {
     return <Typography.Text type="secondary">—</Typography.Text>
   }
