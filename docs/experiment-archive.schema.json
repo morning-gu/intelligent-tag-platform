@@ -1,37 +1,22 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "智能标签平台实验存档 v1",
-  "oneOf": [{"$ref": "#/$defs/archive"}, {"$ref": "#/$defs/experiment"}, {"$ref": "#/$defs/run"}, {"$ref": "#/$defs/movie"}],
+  "oneOf": [
+    {"$ref": "#/$defs/archive"},
+    {"$ref": "#/$defs/experiment"},
+    {"$ref": "#/$defs/run"},
+    {"$ref": "#/$defs/movie"}
+  ],
   "$defs": {
-    "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,95}$"},
-    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-    "artifact": {
-      "type": "object",
-      "required": ["path", "sha256", "bytes", "media_type", "visibility"],
-      "properties": {
-        "path": {"type": "string", "pattern": "^artifacts/[^\\\\]+$"},
-        "sha256": {"$ref": "#/$defs/sha256"},
-        "bytes": {"type": "integer", "minimum": 0},
-        "media_type": {"type": "string", "minLength": 1},
-        "visibility": {"enum": ["normal", "restricted"]}
-      }
-    },
-    "gap": {
-      "type": "object",
-      "required": ["path", "reason", "detail"],
-      "properties": {
-        "path": {"type": "string", "pattern": "^/"},
-        "reason": {"enum": ["not_captured", "unavailable", "not_applicable", "redacted"]},
-        "detail": {"type": "string", "minLength": 1}
-      }
-    },
+    "id": {"type": "string"},
+    "artifact": {"type": "string", "description": "相对运行目录的附件路径。"},
     "lineage": {
       "type": "object",
       "required": ["experiment_id", "relation", "reason"],
       "properties": {
         "experiment_id": {"$ref": "#/$defs/id"},
         "relation": {"enum": ["continues", "forks", "merges", "replicates"]},
-        "reason": {"type": "string", "minLength": 1}
+        "reason": {"type": "string"}
       }
     },
     "experimentLink": {
@@ -40,7 +25,7 @@
       "properties": {
         "experiment_id": {"$ref": "#/$defs/id"},
         "relation": {"enum": ["merges", "compares_with", "inspired_by"]},
-        "reason": {"type": "string", "minLength": 1}
+        "reason": {"type": "string"}
       }
     },
     "tagRef": {
@@ -53,8 +38,8 @@
       "required": ["run_id", "relation", "reason"],
       "properties": {
         "run_id": {"$ref": "#/$defs/id"},
-        "relation": {"enum": ["repeats", "retries", "resumes", "replays", "compares_with", "supersedes"]},
-        "reason": {"type": "string", "minLength": 1}
+        "relation": {"enum": ["repeats", "retries", "resumes", "replays", "compares_with"]},
+        "reason": {"type": "string"}
       }
     },
     "archive": {
@@ -64,20 +49,16 @@
         "schema_version": {"const": 1},
         "record_type": {"const": "archive"},
         "archive_id": {"$ref": "#/$defs/id"},
-        "title": {"type": "string", "minLength": 1},
+        "title": {"type": "string"},
         "tracks": {
           "type": "array",
           "items": {
             "type": "object",
             "required": ["track_id", "title"],
-            "properties": {
-              "track_id": {"$ref": "#/$defs/id"},
-              "title": {"type": "string", "minLength": 1},
-              "description": {"type": "string", "minLength": 1}
-            }
+            "properties": {"track_id": {"$ref": "#/$defs/id"}, "title": {"type": "string"}, "description": {"type": "string"}}
           }
         },
-        "experiment_ids": {"type": "array", "items": {"$ref": "#/$defs/id"}, "uniqueItems": true}
+        "experiment_ids": {"type": "array", "items": {"$ref": "#/$defs/id"}}
       }
     },
     "experiment": {
@@ -101,19 +82,19 @@
         "record_type": {"const": "experiment"},
         "experiment_id": {"$ref": "#/$defs/id"},
         "track_id": {"$ref": "#/$defs/id"},
-        "title": {"type": "string", "minLength": 1},
-        "created_at": {"type": "string", "format": "date-time"},
+        "title": {"type": "string"},
+        "created_at": {"type": "string"},
         "primary_parent": {"anyOf": [{"$ref": "#/$defs/lineage"}, {"type": "null"}]},
         "links": {"type": "array", "items": {"$ref": "#/$defs/experimentLink"}},
         "brief": {
           "type": "object",
           "required": ["background", "question", "hypothesis", "design", "success_criteria"],
           "properties": {
-            "background": {"type": "string", "minLength": 1},
-            "question": {"type": "string", "minLength": 1},
-            "hypothesis": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
-            "design": {"type": "string", "minLength": 1},
-            "success_criteria": {"type": "array", "items": {"type": "string", "minLength": 1}}
+            "background": {"type": "string"},
+            "question": {"type": "string"},
+            "hypothesis": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+            "design": {"type": "string"},
+            "success_criteria": {"type": "array", "items": {"type": "string"}}
           }
         },
         "changes": {
@@ -123,7 +104,7 @@
             "required": ["area", "description"],
             "properties": {
               "area": {"enum": ["code", "prompt", "pipeline", "config", "sample", "rubric", "other"]},
-              "description": {"type": "string", "minLength": 1},
+              "description": {"type": "string"},
               "before": {},
               "after": {}
             }
@@ -136,11 +117,11 @@
             "required": ["variant_id", "title", "purpose", "planned_parameters"],
             "properties": {
               "variant_id": {"$ref": "#/$defs/id"},
-              "title": {"type": "string", "minLength": 1},
+              "title": {"type": "string"},
               "purpose": {"enum": ["baseline", "treatment", "exploratory"]},
               "planned_parameters": {"type": "object"},
               "plan_status": {"enum": ["planned", "skipped"]},
-              "plan_note": {"type": "string", "minLength": 1}
+              "plan_note": {"type": "string"}
             }
           }
         },
@@ -149,11 +130,7 @@
           "items": {
             "type": "object",
             "required": ["run_id", "variant_id", "attempt"],
-            "properties": {
-              "run_id": {"$ref": "#/$defs/id"},
-              "variant_id": {"$ref": "#/$defs/id"},
-              "attempt": {"type": "integer", "minimum": 1}
-            }
+            "properties": {"run_id": {"$ref": "#/$defs/id"}, "variant_id": {"$ref": "#/$defs/id"}, "attempt": {"type": "integer"}}
           }
         },
         "outcome": {
@@ -166,9 +143,9 @@
                 "type": "object",
                 "required": ["statement", "run_ids"],
                 "properties": {
-                  "statement": {"type": "string", "minLength": 1},
-                  "run_ids": {"type": "array", "items": {"$ref": "#/$defs/id"}, "uniqueItems": true},
-                  "metric_ids": {"type": "array", "items": {"$ref": "#/$defs/id"}, "uniqueItems": true},
+                  "statement": {"type": "string"},
+                  "run_ids": {"type": "array", "items": {"$ref": "#/$defs/id"}},
+                  "metric_ids": {"type": "array", "items": {"$ref": "#/$defs/id"}},
                   "examples": {"type": "array", "items": {"$ref": "#/$defs/tagRef"}}
                 }
               }
@@ -178,24 +155,23 @@
                 {
                   "type": "object",
                   "required": ["action", "reason"],
-                  "properties": {"action": {"enum": ["adopt", "reject", "continue", "inconclusive"]}, "reason": {"type": "string", "minLength": 1}}
+                  "properties": {"action": {"enum": ["adopt", "reject", "continue", "inconclusive"]}, "reason": {"type": "string"}}
                 },
                 {"type": "null"}
               ]
             },
-            "limitations": {"type": "array", "items": {"type": "string", "minLength": 1}}
+            "limitations": {"type": "array", "items": {"type": "string"}}
           }
-        },
-        "gaps": {"type": "array", "items": {"$ref": "#/$defs/gap"}}
+        }
       }
     },
     "source": {
       "type": "object",
       "required": ["repo", "commit", "ref", "dirty"],
       "properties": {
-        "repo": {"type": "string", "minLength": 1},
-        "commit": {"type": "string", "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"},
-        "ref": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "repo": {"type": "string"},
+        "commit": {"type": "string"},
+        "ref": {"anyOf": [{"type": "string"}, {"type": "null"}]},
         "dirty": {"type": "boolean"},
         "patch": {"$ref": "#/$defs/artifact"},
         "code_snapshot": {"$ref": "#/$defs/artifact"}
@@ -205,10 +181,10 @@
       "type": "object",
       "required": ["provider", "model", "revision"],
       "properties": {
-        "provider": {"type": "string", "minLength": 1},
-        "model": {"type": "string", "minLength": 1},
-        "revision": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
-        "endpoint_alias": {"type": "string", "minLength": 1},
+        "provider": {"type": "string"},
+        "model": {"type": "string"},
+        "revision": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "endpoint_alias": {"type": "string"},
         "parameters": {"type": "object"}
       }
     },
@@ -216,22 +192,21 @@
       "type": "object",
       "required": ["title", "dimensions", "rule"],
       "properties": {
-        "title": {"type": "string", "minLength": 1},
+        "title": {"type": "string"},
         "dimensions": {
           "type": "object",
-          "propertyNames": {"$ref": "#/$defs/id"},
           "additionalProperties": {
             "type": "object",
             "required": ["title", "min", "max"],
             "properties": {
-              "title": {"type": "string", "minLength": 1},
+              "title": {"type": "string"},
               "min": {"type": "number"},
               "max": {"type": "number"},
-              "description": {"type": "string", "minLength": 1}
+              "description": {"type": "string"}
             }
           }
         },
-        "rule": {"type": "string", "minLength": 1},
+        "rule": {"type": "string"},
         "artifact": {"$ref": "#/$defs/artifact"}
       }
     },
@@ -239,10 +214,10 @@
       "type": "object",
       "required": ["title", "unit", "population", "definition"],
       "properties": {
-        "title": {"type": "string", "minLength": 1},
+        "title": {"type": "string"},
         "unit": {"enum": ["count", "ratio", "score", "ms", "other"]},
-        "population": {"type": "string", "minLength": 1},
-        "definition": {"type": "string", "minLength": 1},
+        "population": {"type": "string"},
+        "definition": {"type": "string"},
         "rubric_id": {"$ref": "#/$defs/id"},
         "assessor_id": {"$ref": "#/$defs/id"}
       }
@@ -252,9 +227,9 @@
       "required": ["value"],
       "properties": {
         "value": {"anyOf": [{"type": "number"}, {"type": "null"}]},
-        "numerator": {"type": "integer", "minimum": 0},
-        "denominator": {"type": "integer", "minimum": 0},
-        "sample_size": {"type": "integer", "minimum": 0}
+        "numerator": {"type": "integer"},
+        "denominator": {"type": "integer"},
+        "sample_size": {"type": "integer"}
       }
     },
     "movieStatus": {"enum": ["succeeded", "partial", "failed", "skipped", "cancelled", "interrupted"]},
@@ -288,13 +263,13 @@
         "experiment_id": {"$ref": "#/$defs/id"},
         "run_id": {"$ref": "#/$defs/id"},
         "variant_id": {"$ref": "#/$defs/id"},
-        "attempt": {"type": "integer", "minimum": 1},
+        "attempt": {"type": "integer"},
         "kind": {"enum": ["tagging", "evaluation"]},
         "mode": {"enum": ["open", "closed", "websearch", "other"]},
         "execution": {"enum": ["generate", "generate_and_evaluate", "evaluate_only"]},
         "status": {"enum": ["completed", "partial", "failed", "cancelled", "interrupted"]},
-        "started_at": {"type": "string", "format": "date-time"},
-        "finished_at": {"type": "string", "format": "date-time"},
+        "started_at": {"type": "string"},
+        "finished_at": {"type": "string"},
         "error": {"$ref": "#/$defs/error"},
         "source": {"$ref": "#/$defs/source"},
         "links": {"type": "array", "items": {"$ref": "#/$defs/runLink"}},
@@ -302,15 +277,15 @@
           "type": "object",
           "required": ["selection", "dataset", "library"],
           "properties": {
-            "selection": {"type": "string", "minLength": 1},
+            "selection": {"type": "string"},
             "dataset": {
               "anyOf": [
                 {
                   "type": "object",
                   "required": ["id", "version"],
                   "properties": {
-                    "id": {"type": "string", "minLength": 1},
-                    "version": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+                    "id": {"type": "string"},
+                    "version": {"anyOf": [{"type": "string"}, {"type": "null"}]},
                     "snapshot": {"$ref": "#/$defs/artifact"}
                   }
                 },
@@ -323,8 +298,8 @@
                   "type": "object",
                   "required": ["id", "version"],
                   "properties": {
-                    "id": {"type": "string", "minLength": 1},
-                    "version": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+                    "id": {"type": "string"},
+                    "version": {"anyOf": [{"type": "string"}, {"type": "null"}]},
                     "snapshot": {"$ref": "#/$defs/artifact"}
                   }
                 },
@@ -339,7 +314,7 @@
           "properties": {
             "effective": {"type": "object"},
             "requested": {"type": "object"},
-            "models": {"type": "object", "propertyNames": {"$ref": "#/$defs/id"}, "additionalProperties": {"$ref": "#/$defs/model"}},
+            "models": {"type": "object", "additionalProperties": {"$ref": "#/$defs/model"}},
             "prompts": {
               "type": "array",
               "items": {
@@ -348,15 +323,14 @@
                 "properties": {
                   "prompt_id": {"$ref": "#/$defs/id"},
                   "stage_id": {"$ref": "#/$defs/id"},
-                  "role": {"type": "string", "minLength": 1},
+                  "role": {"type": "string"},
                   "template": {"$ref": "#/$defs/artifact"}
                 }
               }
             },
-            "rubrics": {"type": "object", "propertyNames": {"$ref": "#/$defs/id"}, "additionalProperties": {"$ref": "#/$defs/rubric"}},
+            "rubrics": {"type": "object", "additionalProperties": {"$ref": "#/$defs/rubric"}},
             "assessors": {
               "type": "object",
-              "propertyNames": {"$ref": "#/$defs/id"},
               "additionalProperties": {
                 "type": "object",
                 "required": ["role", "independence"],
@@ -364,7 +338,7 @@
                   "role": {"enum": ["judge", "independent_review", "human_review", "reference_scoring"]},
                   "independence": {"enum": ["same_model", "different_model", "human", "reference", "unknown"]},
                   "model_id": {"$ref": "#/$defs/id"},
-                  "label": {"type": "string", "minLength": 1}
+                  "label": {"type": "string"}
                 }
               }
             }
@@ -377,18 +351,14 @@
             "required": ["stage_id", "title", "depends_on"],
             "properties": {
               "stage_id": {"$ref": "#/$defs/id"},
-              "title": {"type": "string", "minLength": 1},
-              "depends_on": {"type": "array", "items": {"$ref": "#/$defs/id"}, "uniqueItems": true},
+              "title": {"type": "string"},
+              "depends_on": {"type": "array", "items": {"$ref": "#/$defs/id"}},
               "model_id": {"$ref": "#/$defs/id"}
             }
           }
         },
-        "metric_definitions": {
-          "type": "object",
-          "propertyNames": {"$ref": "#/$defs/id"},
-          "additionalProperties": {"$ref": "#/$defs/metricDef"}
-        },
-        "metrics": {"type": "object", "propertyNames": {"$ref": "#/$defs/id"}, "additionalProperties": {"$ref": "#/$defs/metric"}},
+        "metric_definitions": {"type": "object", "additionalProperties": {"$ref": "#/$defs/metricDef"}},
+        "metrics": {"type": "object", "additionalProperties": {"$ref": "#/$defs/metric"}},
         "movies": {
           "type": "array",
           "items": {
@@ -396,20 +366,19 @@
             "required": ["movie_id", "title", "status"],
             "properties": {
               "movie_id": {"$ref": "#/$defs/id"},
-              "title": {"type": "string", "minLength": 1},
+              "title": {"type": "string"},
               "status": {"$ref": "#/$defs/movieStatus"}
             }
           }
         },
         "audit": {"type": "array", "items": {"$ref": "#/$defs/stageAudit"}},
-        "artifacts": {"type": "array", "items": {"$ref": "#/$defs/artifact"}},
-        "gaps": {"type": "array", "items": {"$ref": "#/$defs/gap"}}
+        "artifacts": {"type": "array", "items": {"$ref": "#/$defs/artifact"}}
       }
     },
     "error": {
       "type": "object",
       "required": ["code", "message"],
-      "properties": {"code": {"$ref": "#/$defs/id"}, "message": {"type": "string", "minLength": 1}, "stage_id": {"$ref": "#/$defs/id"}}
+      "properties": {"code": {"$ref": "#/$defs/id"}, "message": {"type": "string"}, "stage_id": {"$ref": "#/$defs/id"}}
     },
     "stageAudit": {
       "type": "object",
@@ -420,17 +389,9 @@
         "timing": {
           "type": "object",
           "required": [],
-          "properties": {
-            "wall_ms": {"type": "integer", "minimum": 0},
-            "queue_ms": {"type": "integer", "minimum": 0},
-            "call_sum_ms": {"type": "integer", "minimum": 0}
-          }
+          "properties": {"wall_ms": {"type": "integer"}, "queue_ms": {"type": "integer"}, "call_sum_ms": {"type": "integer"}}
         },
-        "counts": {
-          "type": "object",
-          "propertyNames": {"$ref": "#/$defs/id"},
-          "additionalProperties": {"type": "integer", "minimum": 0}
-        },
+        "counts": {"type": "object", "additionalProperties": {"type": "integer"}},
         "error": {"$ref": "#/$defs/error"},
         "artifacts": {"type": "array", "items": {"$ref": "#/$defs/artifact"}}
       }
@@ -441,12 +402,12 @@
       "properties": {
         "evidence_id": {"$ref": "#/$defs/id"},
         "kind": {"enum": ["script", "dialogue", "keyframe", "synopsis", "web", "reference", "other"]},
-        "locator": {"type": "string", "minLength": 1},
+        "locator": {"type": "string"},
         "scene_id": {"$ref": "#/$defs/id"},
-        "quote": {"type": "string", "minLength": 1},
-        "url": {"type": "string", "format": "uri"},
-        "start_ms": {"type": "integer", "minimum": 0},
-        "end_ms": {"type": "integer", "minimum": 0},
+        "quote": {"type": "string"},
+        "url": {"type": "string"},
+        "start_ms": {"type": "integer"},
+        "end_ms": {"type": "integer"},
         "artifact": {"$ref": "#/$defs/artifact"}
       }
     },
@@ -459,9 +420,9 @@
         "assessor_id": {"$ref": "#/$defs/id"},
         "rubric_id": {"anyOf": [{"$ref": "#/$defs/id"}, {"type": "null"}]},
         "verdict": {"enum": ["pass", "fail", "scored", "unscored", "error"]},
-        "scores": {"type": "object", "propertyNames": {"$ref": "#/$defs/id"}, "additionalProperties": {"type": "number"}},
-        "reason": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
-        "evidence_ids": {"type": "array", "items": {"$ref": "#/$defs/id"}, "uniqueItems": true},
+        "scores": {"type": "object", "additionalProperties": {"type": "number"}},
+        "reason": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "evidence_ids": {"type": "array", "items": {"$ref": "#/$defs/id"}},
         "artifact": {"$ref": "#/$defs/artifact"}
       }
     },
@@ -471,8 +432,8 @@
       "properties": {
         "stage_id": {"$ref": "#/$defs/id"},
         "action": {"enum": ["keep", "drop", "merge", "replace", "mount", "skip"]},
-        "reason": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
-        "other_tag_ids": {"type": "array", "items": {"$ref": "#/$defs/id"}, "uniqueItems": true}
+        "reason": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "other_tag_ids": {"type": "array", "items": {"$ref": "#/$defs/id"}}
       }
     },
     "tag": {
@@ -490,14 +451,14 @@
       ],
       "properties": {
         "tag_id": {"$ref": "#/$defs/id"},
-        "name": {"type": "string", "minLength": 1},
-        "description": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "name": {"type": "string"},
+        "description": {"anyOf": [{"type": "string"}, {"type": "null"}]},
         "scope": {
           "type": "object",
           "required": ["level", "scene_ids"],
           "properties": {
             "level": {"enum": ["film", "scene", "unknown"]},
-            "scene_ids": {"type": "array", "items": {"$ref": "#/$defs/id"}, "uniqueItems": true}
+            "scene_ids": {"type": "array", "items": {"$ref": "#/$defs/id"}}
           }
         },
         "catalog": {
@@ -505,21 +466,19 @@
           "required": ["match_type"],
           "properties": {
             "match_type": {"enum": ["catalog_hit", "new_word", "unknown"]},
-            "tag_key": {"type": "string", "minLength": 1},
-            "directory_key": {"type": "string", "minLength": 1},
-            "directory_path": {"type": "array", "items": {"type": "string", "minLength": 1}}
+            "tag_key": {"type": "string"},
+            "directory_key": {"type": "string"},
+            "directory_path": {"type": "array", "items": {"type": "string"}}
           }
         },
         "origin": {"enum": ["generated", "catalog_recall", "web_search", "replayed", "reference", "unknown"]},
         "origin_ref": {"$ref": "#/$defs/tagRef"},
-        "source_reason": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
-        "source_evidence_ids": {"type": "array", "items": {"$ref": "#/$defs/id"}, "uniqueItems": true},
+        "source_reason": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "source_evidence_ids": {"type": "array", "items": {"$ref": "#/$defs/id"}},
         "assessments": {"type": "array", "items": {"$ref": "#/$defs/assessment"}},
         "decisions": {"type": "array", "items": {"$ref": "#/$defs/decision"}},
-        "gaps": {"type": "array", "items": {"$ref": "#/$defs/gap"}},
         "metrics": {"$ref": "#/$defs/movie/properties/metrics"}
-      },
-      "allOf": [{"if": {"properties": {"origin": {"const": "replayed"}}}, "then": {"required": ["origin_ref"]}}]
+      }
     },
     "movie": {
       "type": "object",
@@ -543,12 +502,8 @@
         "record_type": {"const": "movie"},
         "run_id": {"$ref": "#/$defs/id"},
         "movie_id": {"$ref": "#/$defs/id"},
-        "title": {"type": "string", "minLength": 1},
-        "external_ids": {
-          "type": "object",
-          "propertyNames": {"$ref": "#/$defs/id"},
-          "additionalProperties": {"type": "string", "minLength": 1}
-        },
+        "title": {"type": "string"},
+        "external_ids": {"type": "object", "additionalProperties": {"type": "string"}},
         "status": {"$ref": "#/$defs/movieStatus"},
         "error": {"$ref": "#/$defs/error"},
         "inputs": {
@@ -558,25 +513,19 @@
             "required": ["role", "label"],
             "properties": {
               "role": {"enum": ["content", "scene_list", "reference_labels", "candidate_payload", "other"]},
-              "label": {"type": "string", "minLength": 1},
+              "label": {"type": "string"},
               "artifact": {"$ref": "#/$defs/artifact"},
-              "sha256": {"$ref": "#/$defs/sha256"},
-              "external_id": {"type": "string", "minLength": 1}
+              "external_id": {"type": "string"}
             }
           }
         },
-        "tag_sets": {
-          "type": "object",
-          "propertyNames": {"$ref": "#/$defs/id"},
-          "additionalProperties": {"type": "array", "items": {"$ref": "#/$defs/id"}, "uniqueItems": true}
-        },
+        "tag_sets": {"type": "object", "additionalProperties": {"type": "array", "items": {"$ref": "#/$defs/id"}}},
         "tags": {"type": "array", "items": {"$ref": "#/$defs/tag"}},
         "evidence": {"type": "array", "items": {"$ref": "#/$defs/evidence"}},
         "audit": {"type": "array", "items": {"$ref": "#/$defs/stageAudit"}},
-        "metrics": {"type": "object", "propertyNames": {"$ref": "#/$defs/id"}, "additionalProperties": {"$ref": "#/$defs/metric"}},
+        "metrics": {"type": "object", "additionalProperties": {"$ref": "#/$defs/metric"}},
         "artifacts": {"type": "array", "items": {"$ref": "#/$defs/artifact"}},
-        "gaps": {"type": "array", "items": {"$ref": "#/$defs/gap"}},
-        "modalities": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true}
+        "modalities": {"type": "array", "items": {"type": "string"}}
       }
     }
   }
