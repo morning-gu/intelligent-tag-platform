@@ -138,24 +138,9 @@ export default function OpenGenerationTaskReport({ detail, status }: {
   const title = detail.asset_title || detail.asset_id || detail.task_id
   return (
     <div className="open-task-report">
-      <section aria-label="汇总">
-        <Typography.Title level={5}>汇总</Typography.Title>
-        <Descriptions size="small" column={{ xs: 1, sm: 2, lg: 3 }} items={[
-          { key: 'tags', label: '入库标签',
-            children: `${results.length} 条（命中 ${hits} / 新词 ${results.length - hits}）` },
-          { key: 'pending', label: '待审核', children: `${pending} 条` },
-          { key: 'duration', label: '生成耗时', children: formatDuration(detail.elapsed_ms) },
-          { key: 'model', label: '生成模型', children: detail.model_version ?? audit?.model ?? '暂无' },
-          { key: 'prompt', label: '生成提示词', children: detail.prompt_version ?? '暂无' },
-          { key: 'judge', label: 'Judge 模型', children: audit?.judge_model ?? '暂无' },
-          { key: 'start', label: '开始时间', children: formatTime(detail.started_at) },
-          { key: 'finish', label: '结束时间', children: formatTime(detail.finished_at) },
-        ]} />
-      </section>
-      {judge && <OpenJudgeSection judge={judge} />}
       <section aria-label="逐片明细">
         <Typography.Title level={5}>逐片明细</Typography.Title>
-        <Collapse items={[{
+        <Collapse defaultActiveKey={['movie']} items={[{
           key: 'movie',
           label: <Space wrap size={8}>
             <Typography.Text strong>{title}</Typography.Text>
@@ -191,22 +176,43 @@ export default function OpenGenerationTaskReport({ detail, status }: {
           <Alert type="error" showIcon title={detail.error} />
         </section>
       )}
-      <section aria-label="产物下载">
-        <Typography.Title level={5}>产物下载</Typography.Title>
-        <OpenTaskArtifacts detail={detail} />
-      </section>
-      {audit?.params && (
-        <section aria-label="生成口径">
-          <Typography.Title level={5}>生成口径</Typography.Title>
-          <Descriptions size="small" column={{ xs: 1, sm: 2, lg: 3 }} items={[
+      <Collapse size="small" items={[
+        {
+          key: 'summary',
+          label: '汇总',
+          children: <Descriptions size="small" column={{ xs: 1, sm: 2, lg: 3 }} items={[
+            { key: 'tags', label: '入库标签',
+              children: `${results.length} 条（命中 ${hits} / 新词 ${results.length - hits}）` },
+            { key: 'pending', label: '待审核', children: `${pending} 条` },
+            { key: 'duration', label: '生成耗时', children: formatDuration(detail.elapsed_ms) },
+            { key: 'model', label: '生成模型', children: detail.model_version ?? audit?.model ?? '暂无' },
+            { key: 'prompt', label: '生成提示词', children: detail.prompt_version ?? '暂无' },
+            { key: 'judge', label: 'Judge 模型', children: audit?.judge_model ?? '暂无' },
+            { key: 'start', label: '开始时间', children: formatTime(detail.started_at) },
+            { key: 'finish', label: '结束时间', children: formatTime(detail.finished_at) },
+          ]} />,
+        },
+        ...(judge ? [{
+          key: 'judge',
+          label: 'Judge 审计与生产漏斗',
+          children: <OpenJudgeSection judge={judge} showTitle={false} />,
+        }] : []),
+        ...(audit?.params ? [{
+          key: 'parameters',
+          label: '生成口径',
+          children: <Descriptions size="small" column={{ xs: 1, sm: 2, lg: 3 }} items={[
             { key: 'modalities', label: '输入模态', children: audit.params.modalities?.join('、') || '暂无' },
             { key: 'batch', label: '场景 × 目录合批', children: audit.params.generation_batch
               ? `${audit.params.generation_batch.scenes} × ${audit.params.generation_batch.directories}` : '暂无' },
             { key: 'web', label: '网络热梗搜索', children: audit.params.web_memes_enabled == null
               ? '暂无' : audit.params.web_memes_enabled ? '已启用' : '已关闭' },
-          ]} />
-        </section>
-      )}
+          ]} />,
+        }] : []),
+      ]} />
+      <section aria-label="产物下载">
+        <Typography.Title level={5}>产物下载</Typography.Title>
+        <OpenTaskArtifacts detail={detail} />
+      </section>
       <OpenTaskEvidenceDrawer row={evidenceRow} onClose={() => setEvidenceRow(null)} />
     </div>
   )

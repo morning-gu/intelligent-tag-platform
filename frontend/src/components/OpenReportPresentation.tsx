@@ -113,7 +113,10 @@ export function OpenLabelIdentity({ group, name, description }: {
   )
 }
 
-export function OpenJudgeSection({ judge }: { judge: OpenEvalReport['judge'] }) {
+export function OpenJudgeSection({ judge, showTitle = true }: {
+  judge: OpenEvalReport['judge']
+  showTitle?: boolean
+}) {
   const judgeScoreRows = OPEN_SCORE_DIMENSIONS.map(({ key, title }) => {
     const row = judge.scores[key]
     return {
@@ -123,7 +126,7 @@ export function OpenJudgeSection({ judge }: { judge: OpenEvalReport['judge'] }) 
   })
   return (
     <section aria-label="judge 审计">
-      <Typography.Title level={5}>judge 审计与生产漏斗</Typography.Title>
+      {showTitle && <Typography.Title level={5}>judge 审计与生产漏斗</Typography.Title>}
       <Space orientation="vertical" style={{ display: 'flex' }}>
         {judge.funnel ? (
           <FunnelChart funnel={judge.funnel} />

@@ -491,7 +491,7 @@ describe('GenerationTasks 生产任务页', () => {
     expect(within(closedRow).getByText('内容特征标签/主类型')).toBeInTheDocument()
   })
 
-  it('开放任务报告展示入库结果和三维判分，展开标签看理由，淘汰候选留在审计中', async () => {
+  it('开放任务先展示逐片标签和三维判分，汇总、漏斗和生成口径按需展开', async () => {
     mockApis({
       detail: {
         ...DETAIL,
@@ -519,6 +519,7 @@ describe('GenerationTasks 生产任务页', () => {
           },
         }],
         audit: {
+          params: { generation_batch: { scenes: 4, directories: 1 } },
           merged: [
             { tag: '入库前的候选原名', stage: 2 },
             { tag: '竞逐意象', description: '反复出现的争夺意象', stage: 2 },
@@ -533,13 +534,20 @@ describe('GenerationTasks 生产任务页', () => {
     await screen.findByText('task-1')
     fireEvent.click(document.querySelector('.ant-table-row-expand-icon') as Element)
     const movie = await screen.findByRole('button', { name: /试验影片.*耗时 4 秒/ })
-    expect(movie).toHaveAttribute('aria-expanded', 'false')
-    expect(screen.getByRole('region', { name: '汇总' })).toBeVisible()
-    expect(screen.getByRole('region', { name: 'judge 审计' })).toBeVisible()
+    const summary = screen.getByRole('button', { name: '汇总' })
+    const funnel = screen.getByRole('button', { name: 'Judge 审计与生产漏斗' })
+    const parameters = screen.getByRole('button', { name: '生成口径' })
+    expect(movie).toHaveAttribute('aria-expanded', 'true')
+    expect(movie.compareDocumentPosition(summary) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(summary).toHaveAttribute('aria-expanded', 'false')
+    expect(funnel).toHaveAttribute('aria-expanded', 'false')
+    expect(parameters).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText('生成模型')).not.toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'judge 审计' })).not.toBeInTheDocument()
+    expect(screen.queryByText('4 × 1')).not.toBeInTheDocument()
     expect(screen.queryByRole('region', { name: '独立复评' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '查看逐片标签' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '原始结果（JSON）' })).toBeVisible()
-    fireEvent.click(movie)
     const result = (await screen.findByText('主角争执')).closest('tr')!
     expect(within(result).queryByRole('link', { name: '主角争执' })).not.toBeInTheDocument()
     expect(within(result).getByText('角色之间的冲突推动叙事')).toBeVisible()
@@ -575,7 +583,12 @@ describe('GenerationTasks 生产任务页', () => {
     expect(screen.getAllByText('入库前的候选原名').some((tag) => tag.closest('tr'))).toBe(true)
     expect(screen.getByText('Judge 评分未过线')).toBeVisible()
     expect(within(droppedRow).getByText('无法判断')).toBeVisible()
+    fireEvent.click(summary)
     expect(screen.getByText('2026-10-30 08:30:01')).toBeVisible()
+    fireEvent.click(funnel)
+    expect(screen.getByRole('region', { name: 'judge 审计' })).toBeVisible()
+    fireEvent.click(parameters)
+    expect(screen.getByText('4 × 1')).toBeVisible()
   })
 
   it('详情里点标签名：跳资产详情并带首个证据场景位置', async () => {
