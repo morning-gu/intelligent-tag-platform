@@ -710,7 +710,7 @@ def test_web_binding_retry_and_raw_response_audit(content_fixture, monkeypatch, 
 
     assert search.audit["status"] == status
     assert [tag.tag for tag in tags] == (["测试热梗"] if status == "completed" else [])
-    limits = [16000, 24000][:len(responses)]
+    limits = [24000, 32000][:len(responses)]
     assert [invocation.kwargs["max_tokens"] for invocation in create.call_args_list] == limits
     calls = search.audit["binding_calls"]
     assert [(call["raw"], call["finish_reason"]) for call in calls] == responses
@@ -725,13 +725,13 @@ def test_web_binding_retry_and_raw_response_audit(content_fixture, monkeypatch, 
 def test_web_search_timeout_preserves_completed_binding_attempt():
     running = Future()
     assert running.set_running_or_notify_cancel()
-    first_call = {"raw": "", "finish_reason": "length", "max_tokens": 16000}
+    first_call = {"raw": "", "finish_reason": "length", "max_tokens": 24000}
     calls = [first_call]
     search = WebSearch({"status": "running"}, future=running, binding_calls=calls)
 
     assert search.collect() == []
     assert search.audit["status"] == "timeout"
-    calls.append({"max_tokens": 24000})
+    calls.append({"max_tokens": 32000})
     assert search.audit["binding_calls"] == [first_call]
 
 
