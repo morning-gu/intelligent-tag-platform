@@ -11,6 +11,7 @@ import time
 from dataclasses import dataclass
 from typing import Callable
 
+from tagplatform.capabilities.llm.timing import timed_http_send, timed_request
 from tagplatform.settings import Settings
 
 Transport = Callable[[str, list[dict], float, dict | None, dict | None, int | None], dict]
@@ -50,9 +51,13 @@ class OpenAIClient:
             raise RuntimeError(
                 f"环境变量 {self.base_url_env} / {self.api_key_env} 未设置"
                 "（复制 .env.example 为 .env 并填入）")
-        from openai import OpenAI  # 懒导入：mock/测试路径不需要安装后首次 import 的开销
+        from openai import DefaultHttpxClient, OpenAI
 
-        sdk = OpenAI(base_url=base_url, api_key=api_key)
+        class TimedHttpClient(DefaultHttpxClient):
+            def send(self, request, **kwargs):
+                return timed_http_send(super().send, request, **kwargs)
+
+        sdk = OpenAI(base_url=base_url, api_key=api_key, http_client=TimedHttpClient())
 
         def transport(model: str, messages: list[dict], temperature: float,
                       response_format: dict | None, extra_body: dict | None,
@@ -103,7 +108,8 @@ class OpenAIClient:
         use_json = True
         for attempt in range(self.max_retries):
             try:
-                return self._call(self._transport, messages, allow_json=use_json)
+                with timed_request(attempt, json_mode=use_json):
+                    return self._call(self._transport, messages, allow_json=use_json)
             except Exception as e:  # noqa: BLE001 —— 传输层任何异常统一处理
                 if use_json and _detect_json_format_error(e):
                     use_json = False   # 端点不支持 json_object → 降级后重试

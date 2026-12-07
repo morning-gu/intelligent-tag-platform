@@ -38,6 +38,18 @@ describe('FunnelChart 生产漏斗图', () => {
     expect(screen.getByText('40.0% · 配额保留率')).toBeInTheDocument()
   })
 
+  it('单列语义判重并按判重后的数量计算配额保留率', () => {
+    render(<FunnelChart funnel={{
+      ...FUNNEL, cluster_kept: 140, cluster_keep_rate: 0.5, semantic_dedup_kept: 112,
+      semantic_dedup_keep_rate: 0.8, rank_keep_rate: 0.5,
+    }} />)
+    expect(screen.getByText('语义判重后保留')).toBeInTheDocument()
+    expect(screen.getByText('112 / 140')).toBeInTheDocument()
+    expect(screen.getByText('80.0% · 判重保留率')).toBeInTheDocument()
+    expect(screen.getByText('56 / 112')).toBeInTheDocument()
+    expect(screen.getByText('50.0% · 配额保留率')).toBeInTheDocument()
+  })
+
   it('全零漏斗：比率「暂无」，不出现 NaN', () => {
     const zero: JudgeFunnel = {
       raw: 0, merged: 0, verdicts: 0, judge_passed: 0, rank_kept: 0, final: 0,

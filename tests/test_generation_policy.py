@@ -2,8 +2,7 @@
 
 覆盖契约：
 - dir_ids 限定召回范围：范围外目录的标签不参与对齐，也不产生新词；
-- allow_new_tags=False：只产出命中库内的行，新词一律丢弃（审计 dropped
-  写明原因）；
+- 开放生成兼容历史任务的 allow_new_tags=False，照常产出新词；
 - max_tags_per_dir：同一目录超限的候选丢弃；
 - closed 模式遵守 dir_ids：候选只来自范围内目录。
 """
@@ -42,12 +41,11 @@ def test_open_dir_scope_character_without_cast_drops(content_fixture):
     assert OpenTagProducer().produce(spec, None, MOCK_LLM, MOCK_EMBEDDER) == []
 
 
-def test_open_allow_new_tags_false_drops_new_words(content_fixture):
+def test_open_allow_new_tags_false_still_produces_new_words(content_fixture):
     spec = _spec(content_fixture, "p2",
-                 GenerationPolicy(min_confidence=0.5, allow_new_tags=False))
+                 GenerationPolicy(dir_ids=["dir_theme"], allow_new_tags=False))
     out = OpenTagProducer().produce(spec, None, MOCK_LLM, MOCK_EMBEDDER)
-    assert all(t.origin == "catalog" for t in out)
-    assert not out  # 默认库没有同名标签 → 全部按新词丢弃
+    assert any(tag.origin == "generated" and tag.dir_id == "dir_theme" for tag in out)
 
 
 def _with_two_scenes(content):

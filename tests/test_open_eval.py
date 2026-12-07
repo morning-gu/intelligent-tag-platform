@@ -592,6 +592,9 @@ def test_review_failure_preserves_output(open_setup):
                        .read_text(encoding="utf-8"))
     assert "评审端点宕机" in trace["error"]
     assert trace["batches"][0]["error"].startswith("评审调用失败")
+    assert trace["timing"]["stages_ms"]["independent_review"] >= 0
+    (call,) = trace["timing"]["model_calls"]
+    assert call["stage"] == "independent_review" and call["ok"] is False
     assert trace["errors"]
 
 

@@ -8,6 +8,7 @@ from dataclasses import replace
 
 import numpy as np
 
+from tagplatform.capabilities.llm.timing import timed_complete
 from tagplatform.capabilities.llm.usage import accumulate_usage
 from tagplatform.services.generation.open.mtg.merge import MergedCandidate
 from tagplatform.services.generation.open.mtg.parse import parse_generation_items
@@ -25,7 +26,7 @@ FILM_REQUEST_LIMIT = 5
 
 def request_generation_items(client, messages, *, run_id, suffix, usage,
                              grouped: bool = False) -> list[dict] | None:
-    response = client.complete(messages, f"{run_id}:{suffix}")
+    response = timed_complete(client, messages, f"{run_id}:{suffix}")
     accumulate_usage(usage, response.usage)
     if not response.ok:
         raise RuntimeError(f"LLM 调用失败（{suffix}）: {response.raw.get('error')}")

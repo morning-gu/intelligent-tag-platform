@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 
+from tagplatform.capabilities.llm.timing import timed_complete
 from tagplatform.capabilities.llm.usage import accumulate_usage
 from tagplatform.capabilities.prompts.mtg import (
     VERIFY_RETRY_HINT, VERIFY_TEMPLATE,
@@ -108,8 +109,9 @@ def _verify_batch(client, pairs, *, run_id, usage, retries, trace) -> dict[str, 
         request = messages if attempt == 0 else [
             {"role": "user", "content": messages[0]["content"] + VERIFY_RETRY_HINT}]
         try:
-            response = client.complete(request,
-                                       f"{run_id}:verify{'' if attempt == 0 else attempt}")
+            response = timed_complete(client, request,
+                                      f"{run_id}:verify{'' if attempt == 0 else attempt}",
+                                      attempt=attempt)
         except Exception as exc:  # noqa: BLE001 —— 复核失败不该拖垮任务
             logger.warning("相似度复核调用失败：%s", exc)
             return {}

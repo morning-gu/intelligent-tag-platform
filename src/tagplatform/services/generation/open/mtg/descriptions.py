@@ -16,6 +16,7 @@ import logging
 import re
 from collections.abc import Iterable, Sequence
 
+from tagplatform.capabilities.llm.timing import timed_complete
 from tagplatform.capabilities.llm.usage import accumulate_usage
 from tagplatform.capabilities.prompts.mtg import (
     DESCRIPTION_RETRY_HINT, DESCRIPTION_TEMPLATE,
@@ -134,8 +135,8 @@ def fill_descriptions(client, items: Sequence[dict], *, names: Iterable[str] = (
             "content": messages[0]["content"] + DESCRIPTION_RETRY_HINT,
         }]
         try:
-            response = client.complete(
-                request, f"{run_id}:desc{'' if attempt == 0 else attempt}")
+            response = timed_complete(
+                client, request, f"{run_id}:desc{'' if attempt == 0 else attempt}", attempt=attempt)
         except Exception as exc:  # noqa: BLE001 —— 网络/超时都不该拖垮任务
             logger.warning("补写标签描述失败（第 %d 次）：%s", attempt + 1, exc)
             continue

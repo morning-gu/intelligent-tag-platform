@@ -5,6 +5,7 @@ import json
 from collections.abc import Mapping
 from contextlib import nullcontext
 
+from tagplatform.capabilities.llm.timing import timed_complete
 from tagplatform.capabilities.prompts.open_review import REVIEW_PROMPT_VERSION
 from tagplatform.schemas import ContentJSON
 from tagplatform.services.generation.open.mtg.prompts import (
@@ -142,7 +143,8 @@ def review_movie_tags(
         retry_format = False
         try:
             with request_slot if request_slot is not None else nullcontext():
-                response = client.complete(messages, batch_id)
+                response = timed_complete(client, messages, batch_id, attempt=attempt,
+                                          recovery=not initial)
         except Exception as exc:  # noqa: BLE001
             error = f"评审调用失败：{exc}"
         else:

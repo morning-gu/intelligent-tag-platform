@@ -163,6 +163,52 @@ describe('OpenEvalMovieAudit 生产审计面板', () => {
     expect(screen.getByText('保留（库内标准名：镜像母题）')).toBeInTheDocument()
   })
 
+  it('分别展示生产和独立复评耗时，并可查看底层重试', async () => {
+    mockedFetch.mockResolvedValue(diagnostics({
+      audit: {
+        timing: {
+          stages_ms: { judge: 61500, semantic_dedup: 2200 },
+          model_calls: [{
+            stage: 'judge', run_id: 't:judge', model: 'test', attempt: 0,
+            recovery: false, ok: true, elapsed_ms: 61000,
+            requests: [
+              { attempt: 0, elapsed_ms: 1000, json_mode: true, ok: false, error: 'RuntimeError' },
+              { attempt: 1, elapsed_ms: 59000, json_mode: false, ok: true },
+            ],
+          }],
+        },
+      },
+      review: {
+        error: null,
+        timing: { stages_ms: { independent_review: 8000 }, model_calls: [] },
+      },
+    }))
+    render(<OpenEvalMovieAudit runId={RUN_ID} tt="tt0067116" />)
+    fireEvent.click(await screen.findByText('生成阶段耗时'))
+    expect(screen.getByText('Judge · 1 分 1 秒')).toBeVisible()
+    expect(screen.getByText('语义判重 · 2.20 秒')).toBeVisible()
+    fireEvent.click(screen.getByText('模型调用（1 次）'))
+    expect(screen.getByText('传输重试 1 · 59.00 秒 · 普通模式')).toBeVisible()
+    fireEvent.click(screen.getByText('独立复评耗时'))
+    expect(screen.getByText('独立复评 · 8.00 秒')).toBeVisible()
+  })
+
+  it('判重淘汰项显示组内保留的原词', async () => {
+    mockedFetch.mockResolvedValue(diagnostics({
+      audit: {
+        merged: [
+          { tag: '复仇', candidate_id: 'film-1' },
+          { tag: '复仇失败', candidate_id: 'web-1' },
+        ],
+        dropped: [{
+          tag: '复仇', candidate_id: 'film-1', kept_candidate_id: 'web-1', why: '语义判重淘汰',
+        }],
+      },
+    }))
+    render(<OpenEvalMovieAudit runId={RUN_ID} tt="tt0067116" />)
+    expect(await screen.findByText('语义判重淘汰（组内保留：复仇失败）')).toBeInTheDocument()
+  })
+
   it('聚类记录缺少代表候选详情时仍显示原去向', async () => {
     mockedFetch.mockResolvedValue(diagnostics({
       audit: {

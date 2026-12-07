@@ -334,6 +334,8 @@ class MockLLMClient:
             out = _open_scoring_output(_extract_text(messages[1:]))
         elif first_message.startswith("## 标签质量评估"):
             out = _quality_output(text)
+        elif first_message.startswith("## 候选语义判重"):
+            out = {"groups": []}
         elif _MTG_VERIFY_MARKER in text:
             out = _verify_output(text)
         elif _MTG_DESC_MARKER in text:

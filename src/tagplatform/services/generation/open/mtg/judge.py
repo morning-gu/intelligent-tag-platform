@@ -18,6 +18,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping
 
+from tagplatform.capabilities.llm.timing import timed_complete
 from tagplatform.capabilities.llm.usage import accumulate_usage
 from tagplatform.capabilities.prompts.mtg import JUDGE_RETRY_HINT
 from tagplatform.services.generation.open.mtg.normalization import normalize_key
@@ -151,7 +152,8 @@ def _judge_batch(client, film_text, candidates, *, run_id, retries, frame_parts,
         request = build_open_scoring_messages(
             film_text, [labels[key] for key in pending],
             frame_parts=frame_parts, retry=attempt > 0)
-        response = client.complete(request, f"{run_id}:judge{'' if attempt == 0 else attempt}")
+        response = timed_complete(client, request, f"{run_id}:judge{'' if attempt == 0 else attempt}",
+                                  attempt=attempt)
         if usage is not None:
             accumulate_usage(usage, response.usage)
         raw_text = response.content or ""

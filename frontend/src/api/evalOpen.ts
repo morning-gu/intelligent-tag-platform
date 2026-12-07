@@ -151,13 +151,15 @@ export interface QualityMetrics {
 
 /** judge 生产数量漏斗（审计跨片求和后整 run 算比率，None≠0）：
  * raw 原始生成 → merged 合并保留 → verdicts judge 返回 → judge_passed
- * 过滤段通过 → rank_kept 排序配额保留 → final 目录归属成功。 */
+ * 过滤段通过 → cluster_kept 聚类后保留 → semantic_dedup_kept 语义判重后保留
+ * → rank_kept 排序配额保留 → final 目录归属成功。 */
 export interface JudgeFunnel {
   raw: number
   merged: number
   verdicts: number
   judge_passed: number
   cluster_kept?: number
+  semantic_dedup_kept?: number
   rank_kept: number
   final: number
   merge_keep_rate: number | null
@@ -165,6 +167,7 @@ export interface JudgeFunnel {
   judge_pass_rate: number | null
   judge_pass_rate_scored: number | null
   cluster_keep_rate?: number | null
+  semantic_dedup_keep_rate?: number | null
   rank_keep_rate: number | null
   dir_mount_rate: number | null
   final_keep_rate: number | null
@@ -289,7 +292,32 @@ export interface JudgeVerdictRow {
 }
 
 /** 生产审计（audit/<tt>.json 的诊断子集）：候选、判决、淘汰原因、最终保留。 */
+export interface OpenAuditTiming {
+  stages_ms: Record<string, number>
+  model_calls: {
+    stage: string | null
+    run_id: string
+    model: string | null
+    attempt: number
+    recovery: boolean
+    ok: boolean
+    elapsed_ms: number
+    error?: string
+    requests: {
+      attempt: number
+      elapsed_ms: number
+      json_mode: boolean
+      ok: boolean
+      error?: string
+      status_code?: number
+      http_sends?: { attempt: number; headers_elapsed_ms: number; status_code?: number; error?: string }[]
+    }[]
+  }[]
+}
+
 export interface OpenMovieAudit {
+  timing?: OpenAuditTiming
+  generation_attempts?: { attempt: number; elapsed_ms: number; timing?: OpenAuditTiming | null; error?: string }[]
   skipped_reason?: string
   web_search?: { status: string; provider?: string; submitted?: number; bound?: number }
   version?: string
@@ -317,7 +345,7 @@ export interface OpenMovieAudit {
   directory_targets?: Record<string, string[]>
   directory_paths?: Record<string, string>
   verdicts?: JudgeVerdictRow[]
-  dropped?: { tag: string; candidate_id?: string; why: string }[]
+  dropped?: { tag: string; candidate_id?: string; why: string; kept_candidate_id?: string }[]
   accepted?: (CandidateProvenance & {
     tag: string
     candidate_id?: string
@@ -343,6 +371,7 @@ export interface OpenMovieAudit {
 /** 评审现场（review/<tt>.json）：逐批原始响应与失败原因。 */
 export interface OpenMovieReviewTrace {
   error: string | null
+  timing?: OpenAuditTiming
   batches?: { batch: string; attempt: number; raw: string; error?: string; targets?: string[]; missing?: string[] }[]
   errors?: Record<string, string>
 }

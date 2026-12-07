@@ -339,7 +339,24 @@ def model_client(session: SearchSession):
                   timeout=session.request_timeout(100.0), max_retries=0)
 
 
-def complete_json(client, session: SearchSession, messages: list[dict], *, max_tokens: int = 16000) -> str:
+def complete_json(client, session: SearchSession, messages: list[dict], *, max_tokens: int = 16000,
+                  attempt: int = 0) -> str:
+    record = {"attempt": attempt, "model": session.trace["requested_model"]}
+    session.trace.setdefault("model_calls", []).append(record)
+    started = time.perf_counter()
+    try:
+        content = _complete_json(client, session, messages, max_tokens=max_tokens)
+    except Exception as exc:
+        record.update(ok=False, error=type(exc).__name__)
+        raise
+    else:
+        record["ok"] = True
+        return content
+    finally:
+        record["elapsed_ms"] = round((time.perf_counter() - started) * 1000)
+
+
+def _complete_json(client, session: SearchSession, messages: list[dict], *, max_tokens: int) -> str:
     from openai import APIError
 
     parts = []
@@ -376,7 +393,7 @@ def run_deepseek(session: SearchSession) -> dict:
 def run_search(client, session: SearchSession) -> dict:
     invalid = 0
     while True:
-        content = complete_json(client, session, session.messages)
+        content = complete_json(client, session, session.messages, attempt=invalid)
         try:
             action = ACTION.validate_json(content)
             result = session.advance(action)

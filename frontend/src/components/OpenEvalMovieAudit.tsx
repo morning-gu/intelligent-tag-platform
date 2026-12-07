@@ -9,6 +9,7 @@ import type { TableProps } from 'antd'
 import { useEffect, useState } from 'react'
 import {
   getOpenMovieDiagnostics,
+  type OpenAuditTiming,
   type OpenMovieAudit,
   type OpenMovieDiagnostics,
   type OpenMovieReviewTrace,
@@ -80,7 +81,7 @@ export function formatJudgeValueReasons(reasons?: Record<string, string>): strin
 /** 新审计按候选编号对齐，旧审计仍可按标签名读取。 */
 function auditRows(audit: OpenMovieAudit): AuditRow[] {
   const verdicts = new Map((audit.verdicts ?? []).map((row) => [row.candidate_id ?? row.tag, row]))
-  const dropped = new Map((audit.dropped ?? []).map((row) => [row.candidate_id ?? row.tag, row.why]))
+  const dropped = new Map((audit.dropped ?? []).map((row) => [row.candidate_id ?? row.tag, row]))
   const kept = new Map((audit.accepted ?? []).map((row) => [row.candidate_id ?? row.candidate ?? row.tag, row]))
   const mergedInto = new Map((audit.accepted ?? []).flatMap((row) =>
     (row.merged_candidate_ids ?? []).map((id) => [id, row.tag] as const)))
@@ -99,7 +100,9 @@ function auditRows(audit: OpenMovieAudit): AuditRow[] {
     const id = candidate.candidate_id ?? candidate.tag
     const verdict = verdicts.get(id)
     const final = kept.get(id)
-    const why = dropped.get(id)
+    const drop = dropped.get(id)
+    const dedupWinner = drop?.kept_candidate_id ? candidateNames.get(drop.kept_candidate_id) : undefined
+    const why = drop && (dedupWinner ? `${drop.why}（组内保留：${dedupWinner}）` : drop.why)
     const parentTag = mergedInto.get(id)
     const unassigned = audit.error ? '生产中断' : '未进入产出'
     const outcome = final
@@ -234,6 +237,70 @@ export default function OpenEvalMovieAudit({ runId, tt }: { runId: string; tt: s
   return <OpenGenerationAudit audit={data.audit} review={data.review} />
 }
 
+const STAGE_LABELS: Record<string, string> = {
+  frames: '关键帧准备', library_context: '库词素材准备', generation: '候选生成',
+  web_wait: '等待网络热梗', judge: 'Judge', filter: '候选过滤', clustering: '聚类',
+  semantic_dedup: '语义判重', library_alignment: '库词对齐', mount: '配额与挂载',
+  description: '释义补写', independent_review: '独立复评',
+}
+
+function duration(ms: number): string {
+  if (ms < 1000) return `${ms} 毫秒`
+  if (ms < 60000) return `${(ms / 1000).toFixed(2)} 秒`
+  return `${Math.floor(ms / 60000)} 分 ${Math.floor(ms / 1000) % 60} 秒`
+}
+
+function AuditTiming({ timing, label }: { timing: OpenAuditTiming; label: string }) {
+  return (
+    <details>
+      <summary>{label}</summary>
+      <ul>
+        {Object.entries(timing.stages_ms).map(([stage, ms]) => (
+          <li key={stage}>{STAGE_LABELS[stage] ?? stage} · {duration(ms)}</li>
+        ))}
+      </ul>
+      {timing.model_calls.length > 0 && (
+        <details>
+          <summary>模型调用（{timing.model_calls.length} 次）</summary>
+          <ol>
+            {timing.model_calls.map((call, index) => (
+              <li key={index}>
+                {call.stage ? STAGE_LABELS[call.stage] ?? call.stage : '模型'} · {duration(call.elapsed_ms)}
+                {call.attempt > 0 && ` · 业务重试 ${call.attempt}`}
+                {call.recovery && ' · 恢复请求'}
+                {!call.ok && ` · 失败${call.error ? `（${call.error}）` : ''}`}
+                {' · '}{call.run_id}{call.model && ` · ${call.model}`}
+                {call.requests.length > 0 && (
+                  <ul>
+                    {call.requests.map((request) => (
+                      <li key={request.attempt}>
+                        {request.attempt === 0 ? '底层请求' : `传输重试 ${request.attempt}`}
+                        {' · '}{duration(request.elapsed_ms)} · {request.json_mode ? 'JSON 模式' : '普通模式'}
+                        {!request.ok && ` · ${request.error ?? '失败'}`}
+                        {!!request.http_sends?.length && (
+                          <ul>
+                            {request.http_sends.map((send) => (
+                              <li key={send.attempt}>
+                                {send.attempt === 0 ? 'HTTP 发送' : `SDK 重试 ${send.attempt}`}
+                                {' · 到响应头 '}{duration(send.headers_elapsed_ms)}
+                                {' · '}{send.status_code ?? send.error ?? '未返回状态'}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </li>
+            ))}
+          </ol>
+        </details>
+      )}
+    </details>
+  )
+}
+
 export function OpenGenerationAudit({ audit, review }: {
   audit: OpenMovieAudit | null
   review?: OpenMovieReviewTrace | null
@@ -266,6 +333,12 @@ export function OpenGenerationAudit({ audit, review }: {
 
   return (
     <Space direction="vertical" style={{ display: 'flex' }}>
+      {audit?.generation_attempts?.map((attempt) => attempt.timing && (
+        <AuditTiming key={attempt.attempt} timing={attempt.timing}
+          label={`第 ${attempt.attempt + 1} 次生成耗时（${duration(attempt.elapsed_ms)}）`} />
+      ))}
+      {audit?.timing && <AuditTiming timing={audit.timing} label="生成阶段耗时" />}
+      {review?.timing && <AuditTiming timing={review.timing} label="独立复评耗时" />}
       {audit?.skipped_reason && <Typography.Text type="secondary">{audit.skipped_reason}</Typography.Text>}
       {audit?.error && <Alert type="error" showIcon message={`生产中断：${audit.error}`} />}
       {audit ? (
