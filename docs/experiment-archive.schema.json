@@ -1,0 +1,583 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "智能标签平台实验存档 v1",
+  "oneOf": [{"$ref": "#/$defs/archive"}, {"$ref": "#/$defs/experiment"}, {"$ref": "#/$defs/run"}, {"$ref": "#/$defs/movie"}],
+  "$defs": {
+    "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,95}$"},
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "artifact": {
+      "type": "object",
+      "required": ["path", "sha256", "bytes", "media_type", "visibility"],
+      "properties": {
+        "path": {"type": "string", "pattern": "^artifacts/[^\\\\]+$"},
+        "sha256": {"$ref": "#/$defs/sha256"},
+        "bytes": {"type": "integer", "minimum": 0},
+        "media_type": {"type": "string", "minLength": 1},
+        "visibility": {"enum": ["normal", "restricted"]}
+      }
+    },
+    "gap": {
+      "type": "object",
+      "required": ["path", "reason", "detail"],
+      "properties": {
+        "path": {"type": "string", "pattern": "^/"},
+        "reason": {"enum": ["not_captured", "unavailable", "not_applicable", "redacted"]},
+        "detail": {"type": "string", "minLength": 1}
+      }
+    },
+    "lineage": {
+      "type": "object",
+      "required": ["experiment_id", "relation", "reason"],
+      "properties": {
+        "experiment_id": {"$ref": "#/$defs/id"},
+        "relation": {"enum": ["continues", "forks", "merges", "replicates"]},
+        "reason": {"type": "string", "minLength": 1}
+      }
+    },
+    "experimentLink": {
+      "type": "object",
+      "required": ["experiment_id", "relation", "reason"],
+      "properties": {
+        "experiment_id": {"$ref": "#/$defs/id"},
+        "relation": {"enum": ["merges", "compares_with", "inspired_by"]},
+        "reason": {"type": "string", "minLength": 1}
+      }
+    },
+    "tagRef": {
+      "type": "object",
+      "required": ["run_id", "movie_id", "tag_id"],
+      "properties": {"run_id": {"$ref": "#/$defs/id"}, "movie_id": {"$ref": "#/$defs/id"}, "tag_id": {"$ref": "#/$defs/id"}}
+    },
+    "runLink": {
+      "type": "object",
+      "required": ["run_id", "relation", "reason"],
+      "properties": {
+        "run_id": {"$ref": "#/$defs/id"},
+        "relation": {"enum": ["repeats", "retries", "resumes", "replays", "compares_with", "supersedes"]},
+        "reason": {"type": "string", "minLength": 1}
+      }
+    },
+    "archive": {
+      "type": "object",
+      "required": ["schema_version", "record_type", "archive_id", "title", "tracks", "experiment_ids"],
+      "properties": {
+        "schema_version": {"const": 1},
+        "record_type": {"const": "archive"},
+        "archive_id": {"$ref": "#/$defs/id"},
+        "title": {"type": "string", "minLength": 1},
+        "tracks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["track_id", "title"],
+            "properties": {
+              "track_id": {"$ref": "#/$defs/id"},
+              "title": {"type": "string", "minLength": 1},
+              "description": {"type": "string", "minLength": 1}
+            }
+          }
+        },
+        "experiment_ids": {"type": "array", "items": {"$ref": "#/$defs/id"}, "uniqueItems": true}
+      }
+    },
+    "experiment": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "record_type",
+        "experiment_id",
+        "track_id",
+        "title",
+        "created_at",
+        "primary_parent",
+        "links",
+        "brief",
+        "changes",
+        "variants",
+        "runs"
+      ],
+      "properties": {
+        "schema_version": {"const": 1},
+        "record_type": {"const": "experiment"},
+        "experiment_id": {"$ref": "#/$defs/id"},
+        "track_id": {"$ref": "#/$defs/id"},
+        "title": {"type": "string", "minLength": 1},
+        "created_at": {"type": "string", "format": "date-time"},
+        "primary_parent": {"anyOf": [{"$ref": "#/$defs/lineage"}, {"type": "null"}]},
+        "links": {"type": "array", "items": {"$ref": "#/$defs/experimentLink"}},
+        "brief": {
+          "type": "object",
+          "required": ["background", "question", "hypothesis", "design", "success_criteria"],
+          "properties": {
+            "background": {"type": "string", "minLength": 1},
+            "question": {"type": "string", "minLength": 1},
+            "hypothesis": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+            "design": {"type": "string", "minLength": 1},
+            "success_criteria": {"type": "array", "items": {"type": "string", "minLength": 1}}
+          }
+        },
+        "changes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["area", "description"],
+            "properties": {
+              "area": {"enum": ["code", "prompt", "pipeline", "config", "sample", "rubric", "other"]},
+              "description": {"type": "string", "minLength": 1},
+              "before": {},
+              "after": {}
+            }
+          }
+        },
+        "variants": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["variant_id", "title", "purpose", "planned_parameters"],
+            "properties": {
+              "variant_id": {"$ref": "#/$defs/id"},
+              "title": {"type": "string", "minLength": 1},
+              "purpose": {"enum": ["baseline", "treatment", "exploratory"]},
+              "planned_parameters": {"type": "object"},
+              "plan_status": {"enum": ["planned", "skipped"]},
+              "plan_note": {"type": "string", "minLength": 1}
+            }
+          }
+        },
+        "runs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["run_id", "variant_id", "attempt"],
+            "properties": {
+              "run_id": {"$ref": "#/$defs/id"},
+              "variant_id": {"$ref": "#/$defs/id"},
+              "attempt": {"type": "integer", "minimum": 1}
+            }
+          }
+        },
+        "outcome": {
+          "type": "object",
+          "required": ["observations", "decision", "limitations"],
+          "properties": {
+            "observations": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["statement", "run_ids"],
+                "properties": {
+                  "statement": {"type": "string", "minLength": 1},
+                  "run_ids": {"type": "array", "items": {"$ref": "#/$defs/id"}, "uniqueItems": true},
+                  "metric_ids": {"type": "array", "items": {"$ref": "#/$defs/id"}, "uniqueItems": true},
+                  "examples": {"type": "array", "items": {"$ref": "#/$defs/tagRef"}}
+                }
+              }
+            },
+            "decision": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "required": ["action", "reason"],
+                  "properties": {"action": {"enum": ["adopt", "reject", "continue", "inconclusive"]}, "reason": {"type": "string", "minLength": 1}}
+                },
+                {"type": "null"}
+              ]
+            },
+            "limitations": {"type": "array", "items": {"type": "string", "minLength": 1}}
+          }
+        },
+        "gaps": {"type": "array", "items": {"$ref": "#/$defs/gap"}}
+      }
+    },
+    "source": {
+      "type": "object",
+      "required": ["repo", "commit", "ref", "dirty"],
+      "properties": {
+        "repo": {"type": "string", "minLength": 1},
+        "commit": {"type": "string", "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"},
+        "ref": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "dirty": {"type": "boolean"},
+        "patch": {"$ref": "#/$defs/artifact"},
+        "code_snapshot": {"$ref": "#/$defs/artifact"}
+      }
+    },
+    "model": {
+      "type": "object",
+      "required": ["provider", "model", "revision"],
+      "properties": {
+        "provider": {"type": "string", "minLength": 1},
+        "model": {"type": "string", "minLength": 1},
+        "revision": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "endpoint_alias": {"type": "string", "minLength": 1},
+        "parameters": {"type": "object"}
+      }
+    },
+    "rubric": {
+      "type": "object",
+      "required": ["title", "dimensions", "rule"],
+      "properties": {
+        "title": {"type": "string", "minLength": 1},
+        "dimensions": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/id"},
+          "additionalProperties": {
+            "type": "object",
+            "required": ["title", "min", "max"],
+            "properties": {
+              "title": {"type": "string", "minLength": 1},
+              "min": {"type": "number"},
+              "max": {"type": "number"},
+              "description": {"type": "string", "minLength": 1}
+            }
+          }
+        },
+        "rule": {"type": "string", "minLength": 1},
+        "artifact": {"$ref": "#/$defs/artifact"}
+      }
+    },
+    "metricDef": {
+      "type": "object",
+      "required": ["title", "unit", "population", "definition"],
+      "properties": {
+        "title": {"type": "string", "minLength": 1},
+        "unit": {"enum": ["count", "ratio", "score", "ms", "other"]},
+        "population": {"type": "string", "minLength": 1},
+        "definition": {"type": "string", "minLength": 1},
+        "rubric_id": {"$ref": "#/$defs/id"},
+        "assessor_id": {"$ref": "#/$defs/id"}
+      }
+    },
+    "metric": {
+      "type": "object",
+      "required": ["value"],
+      "properties": {
+        "value": {"anyOf": [{"type": "number"}, {"type": "null"}]},
+        "numerator": {"type": "integer", "minimum": 0},
+        "denominator": {"type": "integer", "minimum": 0},
+        "sample_size": {"type": "integer", "minimum": 0}
+      }
+    },
+    "movieStatus": {"enum": ["succeeded", "partial", "failed", "skipped", "cancelled", "interrupted"]},
+    "run": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "record_type",
+        "experiment_id",
+        "run_id",
+        "variant_id",
+        "attempt",
+        "kind",
+        "mode",
+        "execution",
+        "status",
+        "started_at",
+        "finished_at",
+        "source",
+        "links",
+        "inputs",
+        "config",
+        "stages",
+        "metric_definitions",
+        "metrics",
+        "movies"
+      ],
+      "properties": {
+        "schema_version": {"const": 1},
+        "record_type": {"const": "run"},
+        "experiment_id": {"$ref": "#/$defs/id"},
+        "run_id": {"$ref": "#/$defs/id"},
+        "variant_id": {"$ref": "#/$defs/id"},
+        "attempt": {"type": "integer", "minimum": 1},
+        "kind": {"enum": ["tagging", "evaluation"]},
+        "mode": {"enum": ["open", "closed", "websearch", "other"]},
+        "execution": {"enum": ["generate", "generate_and_evaluate", "evaluate_only"]},
+        "status": {"enum": ["completed", "partial", "failed", "cancelled", "interrupted"]},
+        "started_at": {"type": "string", "format": "date-time"},
+        "finished_at": {"type": "string", "format": "date-time"},
+        "error": {"$ref": "#/$defs/error"},
+        "source": {"$ref": "#/$defs/source"},
+        "links": {"type": "array", "items": {"$ref": "#/$defs/runLink"}},
+        "inputs": {
+          "type": "object",
+          "required": ["selection", "dataset", "library"],
+          "properties": {
+            "selection": {"type": "string", "minLength": 1},
+            "dataset": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "required": ["id", "version"],
+                  "properties": {
+                    "id": {"type": "string", "minLength": 1},
+                    "version": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+                    "snapshot": {"$ref": "#/$defs/artifact"}
+                  }
+                },
+                {"type": "null"}
+              ]
+            },
+            "library": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "required": ["id", "version"],
+                  "properties": {
+                    "id": {"type": "string", "minLength": 1},
+                    "version": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+                    "snapshot": {"$ref": "#/$defs/artifact"}
+                  }
+                },
+                {"type": "null"}
+              ]
+            }
+          }
+        },
+        "config": {
+          "type": "object",
+          "required": ["effective", "models", "prompts", "rubrics", "assessors"],
+          "properties": {
+            "effective": {"type": "object"},
+            "requested": {"type": "object"},
+            "models": {"type": "object", "propertyNames": {"$ref": "#/$defs/id"}, "additionalProperties": {"$ref": "#/$defs/model"}},
+            "prompts": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["prompt_id", "stage_id", "role", "template"],
+                "properties": {
+                  "prompt_id": {"$ref": "#/$defs/id"},
+                  "stage_id": {"$ref": "#/$defs/id"},
+                  "role": {"type": "string", "minLength": 1},
+                  "template": {"$ref": "#/$defs/artifact"}
+                }
+              }
+            },
+            "rubrics": {"type": "object", "propertyNames": {"$ref": "#/$defs/id"}, "additionalProperties": {"$ref": "#/$defs/rubric"}},
+            "assessors": {
+              "type": "object",
+              "propertyNames": {"$ref": "#/$defs/id"},
+              "additionalProperties": {
+                "type": "object",
+                "required": ["role", "independence"],
+                "properties": {
+                  "role": {"enum": ["judge", "independent_review", "human_review", "reference_scoring"]},
+                  "independence": {"enum": ["same_model", "different_model", "human", "reference", "unknown"]},
+                  "model_id": {"$ref": "#/$defs/id"},
+                  "label": {"type": "string", "minLength": 1}
+                }
+              }
+            }
+          }
+        },
+        "stages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["stage_id", "title", "depends_on"],
+            "properties": {
+              "stage_id": {"$ref": "#/$defs/id"},
+              "title": {"type": "string", "minLength": 1},
+              "depends_on": {"type": "array", "items": {"$ref": "#/$defs/id"}, "uniqueItems": true},
+              "model_id": {"$ref": "#/$defs/id"}
+            }
+          }
+        },
+        "metric_definitions": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/id"},
+          "additionalProperties": {"$ref": "#/$defs/metricDef"}
+        },
+        "metrics": {"type": "object", "propertyNames": {"$ref": "#/$defs/id"}, "additionalProperties": {"$ref": "#/$defs/metric"}},
+        "movies": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["movie_id", "title", "status"],
+            "properties": {
+              "movie_id": {"$ref": "#/$defs/id"},
+              "title": {"type": "string", "minLength": 1},
+              "status": {"$ref": "#/$defs/movieStatus"}
+            }
+          }
+        },
+        "audit": {"type": "array", "items": {"$ref": "#/$defs/stageAudit"}},
+        "artifacts": {"type": "array", "items": {"$ref": "#/$defs/artifact"}},
+        "gaps": {"type": "array", "items": {"$ref": "#/$defs/gap"}}
+      }
+    },
+    "error": {
+      "type": "object",
+      "required": ["code", "message"],
+      "properties": {"code": {"$ref": "#/$defs/id"}, "message": {"type": "string", "minLength": 1}, "stage_id": {"$ref": "#/$defs/id"}}
+    },
+    "stageAudit": {
+      "type": "object",
+      "required": ["stage_id", "status", "timing", "counts"],
+      "properties": {
+        "stage_id": {"$ref": "#/$defs/id"},
+        "status": {"enum": ["completed", "failed", "skipped", "interrupted", "partial"]},
+        "timing": {
+          "type": "object",
+          "required": [],
+          "properties": {
+            "wall_ms": {"type": "integer", "minimum": 0},
+            "queue_ms": {"type": "integer", "minimum": 0},
+            "call_sum_ms": {"type": "integer", "minimum": 0}
+          }
+        },
+        "counts": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/id"},
+          "additionalProperties": {"type": "integer", "minimum": 0}
+        },
+        "error": {"$ref": "#/$defs/error"},
+        "artifacts": {"type": "array", "items": {"$ref": "#/$defs/artifact"}}
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "required": ["evidence_id", "kind", "locator"],
+      "properties": {
+        "evidence_id": {"$ref": "#/$defs/id"},
+        "kind": {"enum": ["script", "dialogue", "keyframe", "synopsis", "web", "reference", "other"]},
+        "locator": {"type": "string", "minLength": 1},
+        "scene_id": {"$ref": "#/$defs/id"},
+        "quote": {"type": "string", "minLength": 1},
+        "url": {"type": "string", "format": "uri"},
+        "start_ms": {"type": "integer", "minimum": 0},
+        "end_ms": {"type": "integer", "minimum": 0},
+        "artifact": {"$ref": "#/$defs/artifact"}
+      }
+    },
+    "assessment": {
+      "type": "object",
+      "required": ["assessment_id", "stage_id", "assessor_id", "rubric_id", "verdict", "scores", "reason", "evidence_ids"],
+      "properties": {
+        "assessment_id": {"$ref": "#/$defs/id"},
+        "stage_id": {"$ref": "#/$defs/id"},
+        "assessor_id": {"$ref": "#/$defs/id"},
+        "rubric_id": {"anyOf": [{"$ref": "#/$defs/id"}, {"type": "null"}]},
+        "verdict": {"enum": ["pass", "fail", "scored", "unscored", "error"]},
+        "scores": {"type": "object", "propertyNames": {"$ref": "#/$defs/id"}, "additionalProperties": {"type": "number"}},
+        "reason": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "evidence_ids": {"type": "array", "items": {"$ref": "#/$defs/id"}, "uniqueItems": true},
+        "artifact": {"$ref": "#/$defs/artifact"}
+      }
+    },
+    "decision": {
+      "type": "object",
+      "required": ["stage_id", "action", "reason"],
+      "properties": {
+        "stage_id": {"$ref": "#/$defs/id"},
+        "action": {"enum": ["keep", "drop", "merge", "replace", "mount", "skip"]},
+        "reason": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "other_tag_ids": {"type": "array", "items": {"$ref": "#/$defs/id"}, "uniqueItems": true}
+      }
+    },
+    "tag": {
+      "type": "object",
+      "required": [
+        "tag_id",
+        "name",
+        "description",
+        "scope",
+        "origin",
+        "source_reason",
+        "source_evidence_ids",
+        "assessments",
+        "decisions"
+      ],
+      "properties": {
+        "tag_id": {"$ref": "#/$defs/id"},
+        "name": {"type": "string", "minLength": 1},
+        "description": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "scope": {
+          "type": "object",
+          "required": ["level", "scene_ids"],
+          "properties": {
+            "level": {"enum": ["film", "scene", "unknown"]},
+            "scene_ids": {"type": "array", "items": {"$ref": "#/$defs/id"}, "uniqueItems": true}
+          }
+        },
+        "catalog": {
+          "type": "object",
+          "required": ["match_type"],
+          "properties": {
+            "match_type": {"enum": ["catalog_hit", "new_word", "unknown"]},
+            "tag_key": {"type": "string", "minLength": 1},
+            "directory_key": {"type": "string", "minLength": 1},
+            "directory_path": {"type": "array", "items": {"type": "string", "minLength": 1}}
+          }
+        },
+        "origin": {"enum": ["generated", "catalog_recall", "web_search", "replayed", "reference", "unknown"]},
+        "origin_ref": {"$ref": "#/$defs/tagRef"},
+        "source_reason": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "source_evidence_ids": {"type": "array", "items": {"$ref": "#/$defs/id"}, "uniqueItems": true},
+        "assessments": {"type": "array", "items": {"$ref": "#/$defs/assessment"}},
+        "decisions": {"type": "array", "items": {"$ref": "#/$defs/decision"}},
+        "gaps": {"type": "array", "items": {"$ref": "#/$defs/gap"}},
+        "metrics": {"$ref": "#/$defs/movie/properties/metrics"}
+      },
+      "allOf": [{"if": {"properties": {"origin": {"const": "replayed"}}}, "then": {"required": ["origin_ref"]}}]
+    },
+    "movie": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "record_type",
+        "run_id",
+        "movie_id",
+        "title",
+        "external_ids",
+        "status",
+        "inputs",
+        "tag_sets",
+        "tags",
+        "evidence",
+        "audit",
+        "metrics"
+      ],
+      "properties": {
+        "schema_version": {"const": 1},
+        "record_type": {"const": "movie"},
+        "run_id": {"$ref": "#/$defs/id"},
+        "movie_id": {"$ref": "#/$defs/id"},
+        "title": {"type": "string", "minLength": 1},
+        "external_ids": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/id"},
+          "additionalProperties": {"type": "string", "minLength": 1}
+        },
+        "status": {"$ref": "#/$defs/movieStatus"},
+        "error": {"$ref": "#/$defs/error"},
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["role", "label"],
+            "properties": {
+              "role": {"enum": ["content", "scene_list", "reference_labels", "candidate_payload", "other"]},
+              "label": {"type": "string", "minLength": 1},
+              "artifact": {"$ref": "#/$defs/artifact"},
+              "sha256": {"$ref": "#/$defs/sha256"},
+              "external_id": {"type": "string", "minLength": 1}
+            }
+          }
+        },
+        "tag_sets": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/id"},
+          "additionalProperties": {"type": "array", "items": {"$ref": "#/$defs/id"}, "uniqueItems": true}
+        },
+        "tags": {"type": "array", "items": {"$ref": "#/$defs/tag"}},
+        "evidence": {"type": "array", "items": {"$ref": "#/$defs/evidence"}},
+        "audit": {"type": "array", "items": {"$ref": "#/$defs/stageAudit"}},
+        "metrics": {"type": "object", "propertyNames": {"$ref": "#/$defs/id"}, "additionalProperties": {"$ref": "#/$defs/metric"}},
+        "artifacts": {"type": "array", "items": {"$ref": "#/$defs/artifact"}},
+        "gaps": {"type": "array", "items": {"$ref": "#/$defs/gap"}},
+        "modalities": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true}
+      }
+    }
+  }
+}
