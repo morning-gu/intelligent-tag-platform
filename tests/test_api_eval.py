@@ -1232,7 +1232,6 @@ def test_open_run_applies_same_generation_policy_as_a_production_task(client):
     meta = _await_file(client, run_id, "meta.json", base=_OPEN).json()
     assert meta["policy"] == {
         **policy, "min_confidence": 0.7, "allow_new_tags": True, "max_tags_per_dir": 0,
-        "search_provider": "bocha",
     }
     run_dir = Path(client.app.state.settings.open_eval_output_root) / run_id
     audit = json.loads((run_dir / "audit" / "tt0000001.json").read_text(encoding="utf-8"))

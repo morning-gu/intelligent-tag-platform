@@ -144,8 +144,12 @@ def test_directory_requests_and_film_context_before_clustering(
     assert clustering["target"] == 4 and clustering["input"] == 12
     # mock 对 AI 和 ai 编出相同向量，同名标签也跨目录进入同一个簇。
     assert sorted(len(row["members"]) for row in clustering["clusters"]) == [4, 8]
-    assert sum(tag.level == "film" for tag in out) == 5
-    assert sum(tag.level == "scene" for tag in out) == 2
+    assert all(tag.level == "film" and tag.target_type == "content" for tag in out)
+    assert sorted(tag.dir_id for tag in out) == [
+        "dir_combined", "dir_combined", "dir_theme", "dir_theme",
+    ]
+    assert any(row["tag"] == "贯穿线索" and "2 条产出上限" in row["why"]
+               for row in report["dropped"])
 
 
 def test_generation_batches_keep_independent_slots_and_film_scope(content_fixture):
@@ -261,7 +265,8 @@ def test_stage_one_cluster_gate_uses_catalog_tags_final_mount(
             (name, expected_mount, "catalog")]
 
 
-def test_film_priority_and_collision_backfill(session, content_fixture, dir_settings):
+def test_content_collision_keeps_first_candidate_and_respects_directory_cap(
+        session, content_fixture, dir_settings):
     extra_dirs = ["dir_extra_1", "dir_extra_2"]
     add_dirs([{"dir_id": dir_id, "dir_name": f"扩展目录{index}", "dir_type": "dir_dynamic",
                "applicable_scope": "content", "level": 1}
@@ -290,14 +295,16 @@ def test_film_priority_and_collision_backfill(session, content_fixture, dir_sett
     spec = _spec(content, "collision", policy)
     out = OpenTagProducer().produce(spec, session, _GenerationScript(output), MOCK_EMBEDDER,
                                     judge_client=Judge())
-    assert {(tag.tag_name, tag.level) for tag in out} == {
-        ("共同标签", "film"), ("全片主题", "film"), ("逐场备选", "scene"),
-    }
+    assert [(tag.tag_name, tag.level) for tag in out] == [
+        ("共同标签", "scene"), ("全片主题", "film"),
+    ]
+    assert out[0].candidate_sources == ["scene", "film"]
     report = _report(dir_settings, "collision")
     assert sorted(len(row["members"]) for row in report["clustering"]["clusters"]) == [1, 3, 3]
-    drop = next(row for row in report["dropped"] if row["tag"] == "共同标签")
-    assert drop["stage"] == 1 and "同一挂载点" in drop["why"]
-    assert next(row for row in report["dropped"] if row["tag"] == "偶发细节")["cluster_size"] == 1
+    dropped = {row["tag"]: row for row in report["dropped"]}
+    assert dropped["共同标签"]["stage"] == 2 and "同一挂载点" in dropped["共同标签"]["why"]
+    assert dropped["偶发细节"]["cluster_size"] == 1
+    assert "2 条产出上限" in dropped["逐场备选"]["why"]
 
 
 def test_second_stage_uses_value_then_minimum_similarity(

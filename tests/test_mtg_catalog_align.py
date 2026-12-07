@@ -250,7 +250,7 @@ def test_pipeline_marks_duplicate_and_keeps_generated(
     assert report["library"]["hints"]
 
 
-def test_pipeline_ranks_library_and_generated_items_under_same_stage_quota(
+def test_pipeline_ranks_library_and_generated_items_under_same_content_quota(
         session, content_fixture, mtg_settings):
     _seed_json("tag_cat_1", "多线叙事")
     content = _two_scenes(content_fixture)
@@ -258,12 +258,16 @@ def test_pipeline_ranks_library_and_generated_items_under_same_stage_quota(
                        policy=GenerationPolicy(max_tags=2, dir_ids=["dir_theme"]))
 
     out = OpenTagProducer().produce(spec, session, MOCK_LLM, MOCK_EMBEDDER)
-    assert len(out) == 2
-    assert all(tag.origin == "generated" and tag.level == "film" for tag in out)
+    assert [(tag.tag_name, tag.origin, tag.level) for tag in out] == [
+        ("多线叙事", "catalog", "scene"),
+        ("情感张力", "generated", "film"),
+    ]
+    assert all(tag.dir_id == "dir_theme" and tag.target_type == "content" for tag in out)
+    assert out[0].tag_id == "tag_cat_1"
+    assert out[0].candidate_sources == ["scene", "film"]
     report = json.loads(pathlib.Path(mtg_settings.mtg_report_dir, "t-align2.json")
                         .read_text(encoding="utf-8"))
-    assert any(row["tag"] == "多线叙事" and row["band"] == BAND_DUPLICATE and row["stage"] == 2
-               for row in report["library"]["truncated"])
+    assert [row["tag"] for row in report["library"]["truncated"]] == ["视听风格"]
 
 
 def test_library_index_backfills_missing_and_wrong_dimension_embeddings(session):
