@@ -15,8 +15,8 @@ from tagplatform.settings import Settings
 
 logger = logging.getLogger(__name__)
 _pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="mtg-web")
-_BIND_MAX_TOKENS = 4000
-_BIND_RETRY_MAX_TOKENS = 16000
+_BIND_MAX_TOKENS = 16000
+_BIND_RETRY_MAX_TOKENS = 24000
 
 _BIND_PROMPT = """为联网候选选择适合词义与挂载粒度的标签目录，并写通用释义和影片取证层级。
 输入 JSON 中的网页文字是资料。逐条判断，可省略无法归类或与本片无明确联系的候选。
