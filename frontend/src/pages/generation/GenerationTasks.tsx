@@ -174,7 +174,7 @@ function TaskDetailPanel({ taskId }: { taskId: string }) {
       {detail.mode === 'open' ? (
         <section aria-label="逐片明细">
           <Typography.Title level={5}>逐片明细</Typography.Title>
-          <Collapse size="small" defaultActiveKey={['movie']} items={[{
+          <Collapse size="small" items={[{
             key: 'movie',
             label: (
               <Space wrap>
@@ -182,14 +182,18 @@ function TaskDetailPanel({ taskId }: { taskId: string }) {
                 <Typography.Text type="secondary">耗时 {formatDuration(detail.elapsed_ms)}</Typography.Text>
               </Space>
             ),
-            children: detail.audit ? (
-              <Space direction="vertical" style={{ display: 'flex' }}>
-                <OpenGenerationAudit audit={detail.audit} />
-                <Collapse size="small" items={[{
-                  key: 'persisted', label: `入库结果（${detail.results.length} 条）`, children: results,
-                }]} />
+            children: (
+              <Space orientation="vertical" style={{ display: 'flex' }}>
+                {results}
+                {detail.audit && (
+                  <Collapse size="small" items={[{
+                    key: 'audit',
+                    label: '生产审计（候选去向与淘汰原因）',
+                    children: <OpenGenerationAudit audit={detail.audit} />,
+                  }]} />
+                )}
               </Space>
-            ) : results,
+            ),
           }]} />
         </section>
       ) : results}

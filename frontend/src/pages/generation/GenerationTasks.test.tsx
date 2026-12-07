@@ -491,7 +491,7 @@ describe('GenerationTasks 生产任务页', () => {
     expect(within(closedRow).getByText('内容特征标签/主类型')).toBeInTheDocument()
   })
 
-  it('开放任务详情共享生产审计，并在影片折叠标题显示耗时', async () => {
+  it('开放任务逐片明细先显示入库结果，展开生产审计才看到淘汰候选', async () => {
     mockApis({
       detail: {
         ...DETAIL,
@@ -500,9 +500,13 @@ describe('GenerationTasks 生产任务页', () => {
         started_at: '2026-10-30T08:30:01',
         elapsed_ms: 4000,
         audit: {
-          merged: [{ tag: '竞逐意象', description: '反复出现的争夺意象', stage: 2 }],
+          merged: [
+            { tag: '入库前的候选原名', stage: 2 },
+            { tag: '竞逐意象', description: '反复出现的争夺意象', stage: 2 },
+          ],
           verdicts: [{ tag: '竞逐意象', relevance: 4, semantics: 4, value: null }],
-          accepted: [{ tag: '竞逐意象', dir_path: '内容 / 主题', target_type: 'content' }],
+          accepted: [{ tag: '主角争执', candidate: '入库前的候选原名', target_type: 'content' }],
+          dropped: [{ tag: '竞逐意象', why: 'Judge 评分未过线' }],
         },
       },
     })
@@ -510,10 +514,19 @@ describe('GenerationTasks 生产任务页', () => {
     await screen.findByText('task-1')
     fireEvent.click(document.querySelector('.ant-table-row-expand-icon') as Element)
     const movie = await screen.findByRole('button', { name: /试验影片.*耗时 4 秒/ })
-    expect(movie).toBeVisible()
-    expect(screen.getByText('竞逐意象')).toBeVisible()
+    expect(movie).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(movie)
+    expect(await screen.findByText('主角争执')).toBeVisible()
+    expect(screen.queryByText('竞逐意象')).not.toBeInTheDocument()
+    expect(screen.queryByText('入库前的候选原名')).not.toBeInTheDocument()
+
+    const audit = screen.getByRole('button', { name: '生产审计（候选去向与淘汰原因）' })
+    expect(audit).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(audit)
+    expect(await screen.findByText('竞逐意象')).toBeVisible()
     expect(screen.getByText('反复出现的争夺意象')).toBeVisible()
-    expect(screen.getByText('内容 / 主题')).toBeVisible()
+    expect(screen.getByText('入库前的候选原名')).toBeVisible()
+    expect(screen.getByText('Judge 评分未过线')).toBeVisible()
     expect(screen.getByText('无法判断')).toBeVisible()
     expect(screen.getByText('2026-10-30 08:30:01')).toBeVisible()
   })
