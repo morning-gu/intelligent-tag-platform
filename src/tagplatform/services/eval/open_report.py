@@ -23,6 +23,7 @@ import json
 import re
 import statistics
 from collections import defaultdict
+from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -43,6 +44,7 @@ __all__ = [
     "assemble_open_report",
     "fill_open_report_label_details",
     "render_open_report_md",
+    "summarize_open_judge",
     "upgrade_open_report",
     "write_open_report",
 ]
@@ -198,6 +200,30 @@ def _judge_score_summary(verdict_rows: list[dict]) -> dict:
 
 def _judge_section(audit_dir: Path | None, ok_films: list[str],
                    warnings: list[str]) -> dict:
+    contributed = False
+
+    def read_audits() -> Iterable[dict]:
+        nonlocal contributed
+        if audit_dir is None:
+            return
+        for tt in ok_films:
+            try:
+                audit = json.loads((audit_dir / f"{tt}.json")
+                                   .read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(audit, dict):
+                continue
+            contributed = True
+            yield audit
+
+    judge = summarize_open_judge(read_audits())
+    if ok_films and not contributed:
+        warnings.append(_JUDGE_MISSING)
+    return judge
+
+
+def summarize_open_judge(audits: Iterable[dict]) -> dict:
     """评审官审计跨片聚合（微口径、整 run 汇总；audit/<tt>.json 键形见
     mtg pipeline._build_report）。
 
@@ -214,87 +240,74 @@ def _judge_section(audit_dir: Path | None, ok_films: list[str],
     - `scores`：judge 三维分聚合（均分/分布/null）；
     - `dropped`：drop 原因（why 字段）计数；
     - `bands`：目录对齐分档计数（library.align 的 band 字段）。
-    容错：文件缺失/损坏/非 dict → 跳过该片贡献；有 ok 片但一篇审计都
-    读不到 → 空段 + warnings 追加警示。
     """
     totals = dict.fromkeys(("raw", "merged", "verdicts", "judge_passed",
                             "cluster_kept", "semantic_dedup_kept", "rank_kept", "final"), 0)
-    funnel_contributed = contributed = 0
+    funnel_contributed = 0
     has_clustering = False
     has_semantic_dedup = False
     verdict_rows: list[dict] = []
     dropped: dict[str, int] = {}
     bands = {key: 0 for key in _BAND_KEYS}
-    if audit_dir is not None:
-        for tt in ok_films:
-            try:
-                audit = json.loads((audit_dir / f"{tt}.json")
-                                   .read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            if not isinstance(audit, dict):
-                continue
-            contributed += 1
-            merged = audit.get("merged")
-            accepted = audit.get("accepted")
-            verdicts = audit.get("verdicts")
-            runs = audit.get("runs")
-            merged_n = len(merged) if isinstance(merged, list) else 0
-            accepted_n = len(accepted) if isinstance(accepted, list) else 0
-            verdicts_n = len(verdicts) if isinstance(verdicts, list) else 0
-            raw_n = (sum(row["items"] for row in runs
-                         if isinstance(row, dict)
-                         and isinstance(row.get("items"), int))
-                     if isinstance(runs, list) else 0)
-            web_search = audit.get("web_search")
-            if isinstance(web_search, dict) and isinstance(web_search.get("submitted"), int):
-                raw_n += web_search["submitted"]
-            if any(isinstance(audit.get(key), list)
-                   for key in ("runs", "merged", "verdicts", "accepted")):
-                funnel_contributed += 1
-            filter_dropped = 0
-            for row in audit.get("dropped") or []:
-                if isinstance(row, dict):
-                    reason = str(row.get("why") or "未知")
-                    dropped[reason] = dropped.get(reason, 0) + 1
-                    if is_filter_stage_drop(reason):
-                        filter_dropped += 1
-            judge_passed = max(0, merged_n - filter_dropped)
-            cluster_kept = judge_passed
-            clustering = audit.get("clustering")
-            if (isinstance(clustering, dict) and isinstance(clustering.get("input"), int)
-                    and isinstance(clustering.get("clusters"), list)):
-                has_clustering = True
-                pruned = max(0, clustering["input"] - len(clustering["clusters"]))
-                cluster_kept = max(0, judge_passed - pruned)
-            semantic_dedup = audit.get("semantic_dedup")
-            kept_count = semantic_dedup.get("kept") if isinstance(semantic_dedup, dict) else None
-            semantic_dedup_kept = cluster_kept
-            if type(kept_count) is int and 0 <= kept_count <= cluster_kept:
-                has_semantic_dedup = True
-                semantic_dedup_kept = kept_count
-            library = audit.get("library")
-            align = library.get("align") if isinstance(library, dict) else None
-            truncated = (library.get("truncated")
-                         if isinstance(library, dict) else None)
-            truncated_n = len(truncated) if isinstance(truncated, list) else 0
-            totals["raw"] += raw_n
-            totals["merged"] += merged_n
-            totals["verdicts"] += verdicts_n
-            totals["judge_passed"] += judge_passed
-            totals["cluster_kept"] += cluster_kept
-            totals["semantic_dedup_kept"] += semantic_dedup_kept
-            totals["rank_kept"] += max(0, semantic_dedup_kept - truncated_n)
-            totals["final"] += accepted_n
-            for row in verdicts or []:
-                if isinstance(row, dict):
-                    verdict_rows.append(row)
-            for row in align or []:
-                if isinstance(row, dict) and row.get("band") is not None:
-                    band = str(row["band"])
-                    bands[band] = bands.get(band, 0) + 1
-    if ok_films and contributed == 0:
-        warnings.append(_JUDGE_MISSING)
+    for audit in audits:
+        merged = audit.get("merged")
+        accepted = audit.get("accepted")
+        verdicts = audit.get("verdicts")
+        runs = audit.get("runs")
+        merged_n = len(merged) if isinstance(merged, list) else 0
+        accepted_n = len(accepted) if isinstance(accepted, list) else 0
+        verdicts_n = len(verdicts) if isinstance(verdicts, list) else 0
+        raw_n = (sum(row["items"] for row in runs
+                     if isinstance(row, dict)
+                     and isinstance(row.get("items"), int))
+                 if isinstance(runs, list) else 0)
+        web_search = audit.get("web_search")
+        if isinstance(web_search, dict) and isinstance(web_search.get("submitted"), int):
+            raw_n += web_search["submitted"]
+        if any(isinstance(audit.get(key), list)
+               for key in ("runs", "merged", "verdicts", "accepted")):
+            funnel_contributed += 1
+        filter_dropped = 0
+        for row in audit.get("dropped") or []:
+            if isinstance(row, dict):
+                reason = str(row.get("why") or "未知")
+                dropped[reason] = dropped.get(reason, 0) + 1
+                if is_filter_stage_drop(reason):
+                    filter_dropped += 1
+        judge_passed = max(0, merged_n - filter_dropped)
+        cluster_kept = judge_passed
+        clustering = audit.get("clustering")
+        if (isinstance(clustering, dict) and isinstance(clustering.get("input"), int)
+                and isinstance(clustering.get("clusters"), list)):
+            has_clustering = True
+            pruned = max(0, clustering["input"] - len(clustering["clusters"]))
+            cluster_kept = max(0, judge_passed - pruned)
+        semantic_dedup = audit.get("semantic_dedup")
+        kept_count = semantic_dedup.get("kept") if isinstance(semantic_dedup, dict) else None
+        semantic_dedup_kept = cluster_kept
+        if type(kept_count) is int and 0 <= kept_count <= cluster_kept:
+            has_semantic_dedup = True
+            semantic_dedup_kept = kept_count
+        library = audit.get("library")
+        align = library.get("align") if isinstance(library, dict) else None
+        truncated = (library.get("truncated")
+                     if isinstance(library, dict) else None)
+        truncated_n = len(truncated) if isinstance(truncated, list) else 0
+        totals["raw"] += raw_n
+        totals["merged"] += merged_n
+        totals["verdicts"] += verdicts_n
+        totals["judge_passed"] += judge_passed
+        totals["cluster_kept"] += cluster_kept
+        totals["semantic_dedup_kept"] += semantic_dedup_kept
+        totals["rank_kept"] += max(0, semantic_dedup_kept - truncated_n)
+        totals["final"] += accepted_n
+        for row in verdicts or []:
+            if isinstance(row, dict):
+                verdict_rows.append(row)
+        for row in align or []:
+            if isinstance(row, dict) and row.get("band") is not None:
+                band = str(row["band"])
+                bands[band] = bands.get(band, 0) + 1
     funnel = None
     if funnel_contributed:
         funnel = {

@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from tagplatform.orchestration._shared import (
@@ -32,8 +32,15 @@ from tagplatform.orchestration._shared import (
     _result_out,
     _tag_info,
 )
-from tagplatform.capabilities.storage.models import MediaAsset, PreAssetTag, TagGenerationTask
+from tagplatform.capabilities.storage.models import (
+    MediaAsset,
+    PreAssetTag,
+    TagGenerationTask,
+    TagQualityEvaluation,
+)
 from tagplatform.schemas.generation import OpenGenerationBatch
+from tagplatform.services.eval.open_report import summarize_open_judge
+from tagplatform.services.eval.tag_quality import QualityMetrics, quality_metrics
 from tagplatform.services.generation import GenerationPolicy, list_producers
 from tagplatform.services.generation.execute import TITLE_ONLY_MODES
 from tagplatform.services.tags.library import try_load_library
@@ -71,6 +78,28 @@ class GenerationTaskOut(BaseModel):
     finished_at: UtcDatetime | None = None
 
 
+class OpenTaskLabelAudit(BaseModel):
+    candidate: str | None = None
+    generation_reason: str | None = None
+    generated_scenes: list[str]
+    mount_reason: str | None = None
+    judge: dict | None = None
+
+
+class GenerationTaskResultOut(GenerationResultOut):
+    production_audit: OpenTaskLabelAudit | None = Field(default=None, exclude_if=lambda value: value is None)
+    independent_review: dict | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class OpenTaskReview(BaseModel):
+    status: str
+    model: str
+    prompt_version: str
+    error: str | None = None
+    note: str | None = None
+    metrics: QualityMetrics
+
+
 class GenerationTaskDetail(GenerationTaskOut):
     """任务详情：在列表字段之上附该任务全部结果摘要行。"""
 
@@ -78,7 +107,9 @@ class GenerationTaskDetail(GenerationTaskOut):
     started_at: UtcDatetime | None = None
     elapsed_ms: int | None = None
     audit: dict | None = None
-    results: list[GenerationResultOut]
+    judge: dict | None = None
+    independent_review: OpenTaskReview | None = None
+    results: list[GenerationTaskResultOut]
 
 
 class GenerationTaskRetryResponse(BaseModel):
@@ -279,6 +310,40 @@ def _read_open_task_audit(task: TagGenerationTask, settings: Settings) -> dict |
     return audit if isinstance(audit, dict) and audit.get("task_id") == task.task_id else None
 
 
+def _with_open_label_audit(
+    audit: dict, row: PreAssetTag, result: GenerationResultOut,
+) -> OpenTaskLabelAudit | None:
+    names = {result.tag_name, row.candidate_alias} - {None}
+    matches = [
+        item for item in audit.get("accepted") or []
+        if isinstance(item, dict) and item.get("tag") in names
+        and item.get("target_type") in (None, row.target_type)
+        and item.get("target_id") in (None, row.target_id)
+    ]
+    if len(matches) > 1:
+        matches = [item for item in matches if item.get("dir_id") == result.dir_id]
+    if len(matches) != 1:
+        return None
+    item = matches[0]
+    candidate_key = item.get("candidate_id") or item.get("candidate") or item["tag"]
+
+    def candidate_row(section: str) -> dict | None:
+        rows = [
+            entry for entry in audit.get(section) or []
+            if isinstance(entry, dict) and (entry.get("candidate_id") or entry.get("tag")) == candidate_key
+        ]
+        return rows[0] if len(rows) == 1 else None
+
+    source = candidate_row("merged") or {}
+    return OpenTaskLabelAudit(
+        candidate=item.get("candidate"),
+        generation_reason=source.get("generation_reason"),
+        generated_scenes=source.get("scenes") or [],
+        mount_reason=item.get("dir_reason"),
+        judge=candidate_row("verdicts"),
+    )
+
+
 def get_task_detail(session: Session, task_id: str, settings: Settings) -> GenerationTaskDetail:
     """任务详情 + 结果摘要列表（tag_name 按 candidate_name/目录名解析）；
     未知任务 → 404。"""
@@ -297,6 +362,16 @@ def get_task_detail(session: Session, task_id: str, settings: Settings) -> Gener
     info = _tag_info(rows, library)
     asset = session.get(MediaAsset, task.asset_id)
     audit = _read_open_task_audit(task, settings)
+    review = session.get(TagQualityEvaluation, task_id) if task.mode == "open" else None
+    reviews = review.scores if review is not None else {}
+    results = []
+    for row in rows:
+        result = _result_out(row, info, library)
+        results.append(GenerationTaskResultOut(
+            **result.model_dump(),
+            production_audit=_with_open_label_audit(audit, row, result) if audit else None,
+            independent_review=reviews.get(str(row.id)),
+        ))
     elapsed_ms = None
     if task.started_at is not None and task.finished_at is not None:
         elapsed_ms = max(0, round((task.finished_at - task.started_at).total_seconds() * 1000))
@@ -318,7 +393,13 @@ def get_task_detail(session: Session, task_id: str, settings: Settings) -> Gener
         asset_title=asset.title if asset else None,
         elapsed_ms=elapsed_ms,
         audit=audit,
-        results=[_result_out(row, info, library) for row in rows],
+        judge=summarize_open_judge([audit]) if audit else None,
+        independent_review=OpenTaskReview(
+            status=review.status, model=review.model, prompt_version=review.prompt_version,
+            error=review.error, note=review.note,
+            metrics=quality_metrics(len(review.labels), list(reviews.values())),
+        ) if review is not None else None,
+        results=results,
     )
 
 

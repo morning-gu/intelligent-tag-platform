@@ -234,6 +234,12 @@ def test_generation_e2e_open_generated_rows(client):
     )
     assert audit["accepted"][0]["dir_path"]
     assert audit["accepted"][0]["description"] == results[0]["description"]
+    accepted = audit["accepted"][0]
+    verdict = next(row for row in audit["verdicts"]
+                   if row["candidate_id"] == accepted["candidate_id"])
+    assert results[0]["production_audit"]["judge"] == verdict
+    assert detail["judge"]["funnel"]["final"] == 1
+    assert detail["independent_review"] is None
     names = {r["tag_name"] for r in results}
     assert names <= {"多线叙事", "情感张力", "视听风格"}
     for row in results:
@@ -263,6 +269,47 @@ def test_generation_e2e_open_generated_rows(client):
         assert row["tag_id"] is not None
         assert row["candidate_name"] == row["tag_name"]
     assert {row["candidate_name"] for row in tags} == names
+
+
+def test_open_task_detail_uses_kept_candidate_and_reads_existing_review(client):
+    from tagplatform.capabilities.storage.models import TagQualityEvaluation
+
+    _import_catalog(client)
+    _import_content(client)
+    response = client.post("/api/v1/generation/tasks", json={
+        "asset_ids": ["movie_001"], "mode": "open",
+    })
+    assert response.status_code == 200, response.text
+    task_id = response.json()["tasks"][0]["task_id"]
+    url = f"/api/v1/generation/tasks/{task_id}"
+    original = client.get(url).json()
+    result = original["results"][0]
+    audit = original["audit"]
+    kept_judge = result["production_audit"]["judge"]
+    audit["verdicts"].append({
+        **kept_judge, "candidate_id": "same-name-dropped", "relevance": 0,
+    })
+    audit["dropped"].append({
+        "tag": kept_judge["tag"], "candidate_id": "same-name-dropped", "why": "未过线",
+    })
+    path = Path(client.app.state.settings.mtg_report_dir) / f"{task_id}.json"
+    path.write_text(json.dumps(audit), encoding="utf-8")
+    score = {"relevance": {"score": 3, "reason": "历史复评理由"}}
+    with client.app.state.session_factory() as session:
+        session.add(TagQualityEvaluation(
+            task_id=task_id, status="completed", model="review-model", prompt_version="v4",
+            labels=[{"id": result["id"], "name": result["tag_name"]}],
+            scores={str(result["id"]): score}, frame_paths={},
+        ))
+        session.commit()
+
+    response = client.get(url)
+    assert response.status_code == 200, response.text
+    detail = response.json()
+    assert detail["results"][0]["production_audit"]["judge"] == kept_judge
+    assert detail["results"][0]["independent_review"] == score
+    assert detail["independent_review"]["metrics"]["relevance"]["average"] == 3
+    assert detail["judge"]["scores"]["relevance"]["distribution"][0] >= 1
 
 
 def test_generation_e2e_websearch_needs_only_title(client):
