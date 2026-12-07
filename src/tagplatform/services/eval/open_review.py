@@ -6,13 +6,15 @@ from collections.abc import Mapping
 from contextlib import nullcontext
 
 from tagplatform.capabilities.llm.timing import timed_complete
-from tagplatform.capabilities.prompts.open_review import REVIEW_PROMPT_VERSION
+from tagplatform.capabilities.prompts.open_review import (
+    REVIEW_PROMPT_VERSION, WEB_MEME_REVIEW_PROMPT_VERSION,
+)
 from tagplatform.schemas import ContentJSON
 from tagplatform.services.generation.open.mtg.prompts import (
     build_open_scoring_messages, open_scoring_label, render_content, scoring_scene_ids,
 )
 from tagplatform.services.tags.open_scoring import (
-    OPEN_SCORING_BATCH_SIZE, WEB_USAGE_UNSUPPORTED, decide_open_tag, open_scene_evidence_issue,
+    OPEN_SCORING_BATCH_SIZE, WEB_USAGE_UNSUPPORTED, decide_open_tag, open_scene_evidence_issue, open_scoring_batches,
     select_open_scene_evidence,
     semantics_without_definition,
 )
@@ -114,8 +116,9 @@ def review_movie_tags(
     ) for index, row in enumerate(tag_rows)]
     results: dict[int, dict] = {}
     errors: dict[int, str] = {}
-    initial_batches = [labels[start:start + OPEN_SCORING_BATCH_SIZE]
-                       for start in range(0, len(labels), OPEN_SCORING_BATCH_SIZE)]
+    web_meme_ids = {label["id"] for label, row in zip(labels, tag_rows, strict=True)
+                    if "web_meme" in label and (row.get("candidate_sources") or [])[:1] == ["web"]}
+    initial_batches = open_scoring_batches(labels, lambda label: label["id"] in web_meme_ids)
     budget = 2 * (len(labels) + len(initial_batches))
     single_retries: list[dict] = []
     budget_error = "评审调用预算耗尽，未发出恢复请求"
@@ -131,11 +134,14 @@ def review_movie_tags(
 
         budget -= 1
         # 恢复批次也带格式提醒，避免重复整批请求只为追加同一句话。
+        is_web_meme = targets[0]["id"] in web_meme_ids
         messages = build_open_scoring_messages(
-            haystack, targets, frame_parts=frame_parts,
-            retry=attempt > 0 or not initial)
+            haystack, targets, frame_parts=frame_parts, retry=attempt > 0 or not initial,
+            web_meme_film_title=content.asset.title if is_web_meme else None)
         record = {"batch": batch_id, "attempt": attempt,
                   "targets": [label["id"] for label in targets], "raw": ""}
+        if is_web_meme:
+            record["prompt_version"] = WEB_MEME_REVIEW_PROMPT_VERSION
         if trace is not None:
             trace.setdefault("batches", []).append(record)
         accepted = {}
@@ -191,7 +197,7 @@ def review_movie_tags(
         for label in missing:
             errors[int(label["id"][1:])] = error
 
-    for targets in initial_batches:
+    for _, targets in initial_batches:
         batch(targets, initial=True)
     for label in single_retries:
         batch([label], attempt=1)

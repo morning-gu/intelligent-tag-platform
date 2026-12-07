@@ -59,6 +59,31 @@ class _ScriptedJudge:
         return LLMResponse(content=self.responses[index], usage={}, raw={}, ok=True)
 
 
+def test_judge_routes_web_candidates_to_separate_prompt(content_fixture):
+    from tagplatform.capabilities.prompts.open_review import (
+        REVIEW_PROMPT, WEB_MEME_REVIEW_PROMPT, WEB_MEME_REVIEW_PROMPT_VERSION,
+    )
+
+    regular = _ScriptedJudge(_text(_verdict("被人跟踪", id="scene-1")))
+    web = _ScriptedJudge(_text(_verdict("替罪羊", id="web-1", web_usage_supported=True)))
+    trace = {}
+    result = judge_candidates(
+        regular, content_fixture, [
+            {"tag": "替罪羊", "desc": "被诬陷并替人担责", "candidate_id": "web-1",
+             "web_meme": {"category": "generic", "usage_claim": "被人冤枉"}},
+            {"tag": "被人跟踪", "desc": "有人暗中跟踪", "candidate_id": "scene-1"},
+        ], run_id="r", trace=trace, web_meme_client=web,
+    )
+    assert set(result) == {"scene-1", "web-1"}
+    assert regular.messages[0][0]["content"] == REVIEW_PROMPT
+    assert web.messages[0][0]["content"] == WEB_MEME_REVIEW_PROMPT
+    assert [row["id"] for row in _labels(regular.messages[0])] == ["scene-1"]
+    assert [row["id"] for row in _labels(web.messages[0])] == ["web-1"]
+    assert content_fixture.asset.title in web.messages[0][1]["content"]
+    assert result["web-1"]["web_usage_supported"] is True
+    assert [call.get("prompt_version") for call in trace["raw"]] == [None, WEB_MEME_REVIEW_PROMPT_VERSION]
+
+
 # ---- 解析层：显式 null / 漏字段 / 非法值 ----
 
 
@@ -290,7 +315,9 @@ def test_candidate_ids_keep_same_name_verdicts_separate_across_batches(
         content_fixture, monkeypatch):
     from tagplatform.services.generation.open.mtg import judge
 
-    monkeypatch.setattr(judge, "OPEN_SCORING_BATCH_SIZE", 2)
+    from tagplatform.services.tags import open_scoring
+
+    monkeypatch.setattr(open_scoring, "OPEN_SCORING_BATCH_SIZE", 2)
     same_name = "宿命循环"
     candidates = [
         {"tag": same_name, "candidate_id": f"c{i}", "dir_ids": [f"d{i}"]}

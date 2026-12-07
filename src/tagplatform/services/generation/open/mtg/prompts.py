@@ -24,7 +24,9 @@ from tagplatform.capabilities.prompts.mtg import (
     FILM_GENERATION_TEMPLATE,
     SCENE_GENERATION_TEMPLATE,
 )
-from tagplatform.capabilities.prompts.open_review import REVIEW_PROMPT, REVIEW_RETRY_HINT
+from tagplatform.capabilities.prompts.open_review import (
+    REVIEW_PROMPT, REVIEW_RETRY_HINT, WEB_MEME_REVIEW_PROMPT,
+)
 from tagplatform.services.tags.value_scoring import normalize_tag_kind
 
 # 五个生成维度（键与 MovieTagGen 的 dimensions 对齐，值为中文展示名）
@@ -368,9 +370,15 @@ def open_scoring_label(label_id: str, *, name: str | None, desc: str | None,
 
 def build_open_scoring_messages(film_text: str, labels: list[dict], *,
                                 frame_parts: list[dict] | None = None,
-                                retry: bool = False) -> list[dict]:
+                                retry: bool = False,
+                                web_meme_film_title: str | None = None) -> list[dict]:
     label_text = ("\n\n## 待评估标签\n" + json.dumps(labels, ensure_ascii=False)
                   + (REVIEW_RETRY_HINT if retry else ""))
+    system = REVIEW_PROMPT
+    if web_meme_film_title is not None:
+        system = WEB_MEME_REVIEW_PROMPT
+        title = json.dumps(web_meme_film_title, ensure_ascii=False)
+        film_text = f"## 片卡上可见的片名\n{title}\n\n## 仅供第二步核验的影片材料\n{film_text}"
     user: str | list[dict] = film_text + label_text
     if frame_parts:
         user = [
@@ -379,6 +387,6 @@ def build_open_scoring_messages(film_text: str, labels: list[dict], *,
             {"type": "text", "text": label_text},
         ]
     return [
-        {"role": "system", "content": REVIEW_PROMPT},
+        {"role": "system", "content": system},
         {"role": "user", "content": user},
     ]

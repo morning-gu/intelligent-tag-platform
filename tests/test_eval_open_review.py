@@ -7,7 +7,9 @@ import pytest
 
 from tagplatform.capabilities.llm import LLMResponse, MockLLMClient, OpenAIClient
 from tagplatform.capabilities.prompts.mtg import JUDGE_RETRY_HINT, JUDGE_TEMPLATE
-from tagplatform.capabilities.prompts.open_review import REVIEW_PROMPT, REVIEW_RETRY_HINT
+from tagplatform.capabilities.prompts.open_review import (
+    REVIEW_PROMPT, REVIEW_RETRY_HINT, WEB_MEME_REVIEW_PROMPT, WEB_MEME_REVIEW_PROMPT_VERSION,
+)
 from tagplatform.schemas import ContentJSON
 from tagplatform.services.eval.open_review import (
     ReviewRequestError,
@@ -148,6 +150,37 @@ def test_judge_template_shares_review_prompt_and_retry_hint():
     assert template["messages"][0] == {"role": "system", "content": REVIEW_PROMPT}
     assert template["messages"][0]["content"] == JUDGE_TEMPLATE
     assert template["retry_suffix"] == JUDGE_RETRY_HINT == REVIEW_RETRY_HINT
+
+
+def test_web_meme_review_uses_own_prompt_for_primary_source_and_retry():
+    rows = _rows(3)
+    web_meme = {"category": "generic", "usage_claim": "观众的实际用法"}
+    rows[0].update(candidate_sources=["scene", "web"], web_memes=[web_meme])
+    rows[1].update(candidate_sources=["web", "scene"], web_memes=[web_meme])
+
+    def respond(call, messages):
+        if call == 2:
+            return "暂时无法解析"
+        return json.dumps({"reviews": [
+            {"id": label["id"], **_v(), **({"web_usage_supported": True} if call == 3 else {})}
+            for label in _targets(messages)
+        ]})
+
+    client = StubClient(handler=respond)
+    trace = {}
+    result = review_movie_tags(client, _content(), rows, run_id="r1:m1", trace=trace)
+    assert [row["id"] for row in result] == ["t0", "t1", "t2"]
+    assert all(row["pass"] is True for row in result)
+    assert [[target["id"] for target in _targets(call)] for call in client.calls] == [
+        ["t0", "t2"], ["t1"], ["t1"],
+    ]
+    assert [call[0]["content"] for call in client.calls] == [
+        REVIEW_PROMPT, WEB_MEME_REVIEW_PROMPT, WEB_MEME_REVIEW_PROMPT,
+    ]
+    assert '## 片卡上可见的片名\n"逃离摄影棚"' in client.calls[1][1]["content"]
+    assert [batch.get("prompt_version") for batch in trace["batches"]] == [
+        None, WEB_MEME_REVIEW_PROMPT_VERSION, WEB_MEME_REVIEW_PROMPT_VERSION,
+    ]
 
 
 def test_normal_pass_and_fail():

@@ -21,13 +21,14 @@ from collections.abc import Mapping
 from tagplatform.capabilities.llm.timing import timed_complete
 from tagplatform.capabilities.llm.usage import accumulate_usage
 from tagplatform.capabilities.prompts.mtg import JUDGE_RETRY_HINT
+from tagplatform.capabilities.prompts.open_review import WEB_MEME_REVIEW_PROMPT_VERSION
 from tagplatform.services.generation.open.mtg.normalization import normalize_key
 from tagplatform.services.generation.open.mtg.parse import MTGParseError, parse_judge_items
 from tagplatform.services.generation.open.mtg.prompts import (
     build_open_scoring_messages, open_scoring_label, render_content,
 )
 from tagplatform.services.tags.open_scoring import (
-    OPEN_SCORING_BATCH_SIZE, decide_open_tag, semantics_without_definition,
+    decide_open_tag, open_scoring_batches, semantics_without_definition,
 )
 from tagplatform.services.tags.value_scoring import aggregate_value_score
 from tagplatform.schemas import ContentJSON
@@ -35,15 +36,20 @@ from tagplatform.schemas import ContentJSON
 
 logger = logging.getLogger(__name__)
 
-def build_judge_template() -> dict:
+def build_judge_template(*, web_meme: bool = False) -> dict:
     label = open_scoring_label(
         "{{标签 ID}}", name="{{标签名称}}", desc="{{通用释义}}",
         level="scene", target_type="scene", dir_path="{{目录路径}}",
         dir_description="{{目录定义}}", scene_ids=["{{来源场景 ID}}"],
         source_reason="{{来源线索}}",
+        web_meme={"category": "{{热梗类型}}", "usage_claim": "{{实际用法}}", "evidence": [
+            {"url": "{{网页地址}}", "title": "{{网页标题}}", "quotation": "{{网页摘录}}"}]}
+        if web_meme else None,
     )
     return {
-        "messages": build_open_scoring_messages("{{影片资料与按场景组织的内容文本}}", [label]),
+        "messages": build_open_scoring_messages(
+            "{{影片资料与按场景组织的内容文本}}", [label],
+            web_meme_film_title="{{片名}}" if web_meme else None),
         "retry_suffix": JUDGE_RETRY_HINT,
     }
 
@@ -93,6 +99,7 @@ def judge_candidates(
     trace: dict | None = None,
     dirs: list[dict] | None = None,
     value_weights: Mapping[str, tuple[float, float, float]] | None = None,
+    web_meme_client=None,
 ) -> dict[str, dict]:
     """候选 → {候选 ID 或归一化标签名: 判决 dict}。
 
@@ -104,15 +111,16 @@ def judge_candidates(
     verdicts: dict[str, dict] = {}
     errors: list[JudgeError] = []
     film_text = render_content(content, modalities=modalities)
-    for start in range(0, len(candidates), OPEN_SCORING_BATCH_SIZE):
-        batch = candidates[start:start + OPEN_SCORING_BATCH_SIZE]
-        batch_run_id = (run_id if len(candidates) <= OPEN_SCORING_BATCH_SIZE
-                        else f"{run_id}:batch-{start // OPEN_SCORING_BATCH_SIZE + 1:03d}")
+    batches = open_scoring_batches(candidates, lambda row: row.get("web_meme") is not None)
+    for number, (is_web_meme, batch) in enumerate(batches, 1):
+        batch_run_id = run_id if len(batches) == 1 else f"{run_id}:batch-{number:03d}"
+        batch_client = web_meme_client if is_web_meme and web_meme_client is not None else client
         try:
             verdicts.update(_judge_batch(
-                client, film_text, batch, run_id=batch_run_id, retries=retries,
+                batch_client, film_text, batch, run_id=batch_run_id, retries=retries,
                 frame_parts=frame_parts, usage=usage, trace=trace,
-                dirs=dirs, value_weights=value_weights))
+                dirs=dirs, value_weights=value_weights,
+                web_meme_film_title=content.asset.title if is_web_meme else None))
         except JudgeError as exc:
             errors.append(exc)
             logger.warning("judge 批次 %s 未取得有效判决：%s", batch_run_id, exc)
@@ -137,7 +145,7 @@ def _candidate_label(candidate: dict, index: int, dirs: dict[str, dict]) -> dict
 
 
 def _judge_batch(client, film_text, candidates, *, run_id, retries, frame_parts,
-                 usage, trace, dirs, value_weights) -> dict[str, dict]:
+                 usage, trace, dirs, value_weights, web_meme_film_title=None) -> dict[str, dict]:
     pending = {row.get("candidate_id") or normalize_key(row["tag"]): row
                for row in candidates}
     trace_offset = len(trace.get("raw", [])) if trace is not None else 0
@@ -151,7 +159,7 @@ def _judge_batch(client, film_text, candidates, *, run_id, retries, frame_parts,
     for attempt in range(retries + 1):
         request = build_open_scoring_messages(
             film_text, [labels[key] for key in pending],
-            frame_parts=frame_parts, retry=attempt > 0)
+            frame_parts=frame_parts, retry=attempt > 0, web_meme_film_title=web_meme_film_title)
         response = timed_complete(client, request, f"{run_id}:judge{'' if attempt == 0 else attempt}",
                                   attempt=attempt)
         if usage is not None:
@@ -159,8 +167,10 @@ def _judge_batch(client, film_text, candidates, *, run_id, retries, frame_parts,
         raw_text = response.content or ""
         last_raw = raw_text[:400]
         if trace is not None:
-            trace.setdefault("raw", []).append(
-                {"attempt": trace_offset + attempt, "content": raw_text})
+            record = {"attempt": trace_offset + attempt, "content": raw_text}
+            if web_meme_film_title is not None:
+                record["prompt_version"] = WEB_MEME_REVIEW_PROMPT_VERSION
+            trace.setdefault("raw", []).append(record)
         problems = []
         if response.ok:
             try:

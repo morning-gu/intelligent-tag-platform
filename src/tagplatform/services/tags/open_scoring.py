@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 
 from tagplatform.services.tags.value_scoring import VALUE_DIRECTIONS, format_score
 
@@ -13,6 +13,17 @@ WEB_USAGE_UNSUPPORTED = "网页摘录不足以支撑实际用法"
 NO_SCENE_EVIDENCE = "无有效场景证据"
 FILM_SINGLE_SCENE = "全片级但只有单场支撑"
 _SCORE_LABELS = {"relevance": "内容相关性", "semantics": "语义准确性", "value": "加权标签价值"}
+
+
+def open_scoring_batches(rows: list[dict], is_web_meme: Callable[[dict], bool]) -> list[tuple[bool, list[dict]]]:
+    """按评分提示分组，保留每组输入顺序和原有批大小。"""
+    regular = []
+    web = []
+    for row in rows:
+        (web if is_web_meme(row) else regular).append(row)
+    return [(is_web, group[start:start + OPEN_SCORING_BATCH_SIZE])
+            for is_web, group in ((False, regular), (True, web))
+            for start in range(0, len(group), OPEN_SCORING_BATCH_SIZE)]
 
 
 def semantics_without_definition(score: int | None, description: str | None) -> bool:

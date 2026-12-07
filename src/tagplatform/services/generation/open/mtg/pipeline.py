@@ -257,9 +257,10 @@ def _judge_merged_candidates(settings: Settings, spec: GenerationSpec, llm,
     verdicts: dict[str, dict] = {}
     judge_usage: dict = {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0}
     if settings.mtg_judge_enabled and merged:
-        client = _sample_client(
-            spec, judge_client or _make_judge_client(settings, llm), "judge",
-            build_judge_template)
+        base_client = judge_client or _make_judge_client(settings, llm)
+        client = _sample_client(spec, base_client, "judge", build_judge_template)
+        web_meme_client = _sample_client(
+            spec, base_client, "judge_web_meme", partial(build_judge_template, web_meme=True))
         dir_scopes = {entry["dir_id"]: entry.get("scope") for entry in directory_entries}
         payload = [
             {"tag": m.tag, "desc": m.desc, "scope": m.scope,
@@ -276,7 +277,8 @@ def _judge_merged_candidates(settings: Settings, spec: GenerationSpec, llm,
                                         modalities=modalities,
                                         frame_parts=frame_parts,
                                         trace=trace, dirs=directory_entries,
-                                        value_weights=settings.tag_value_weights)
+                                        value_weights=settings.tag_value_weights,
+                                        web_meme_client=web_meme_client)
         except Exception as exc:  # noqa: BLE001 —— 失败也要留审计现场
             _write_report(settings, spec.task_id, {
                 "version": MTG_VERSION,
