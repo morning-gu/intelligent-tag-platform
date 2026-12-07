@@ -491,7 +491,7 @@ describe('GenerationTasks 生产任务页', () => {
     expect(within(closedRow).getByText('内容特征标签/主类型')).toBeInTheDocument()
   })
 
-  it('开放任务逐片明细先显示入库结果，展开生产审计才看到淘汰候选', async () => {
+  it('开放任务报告展示入库结果和三维判分，展开标签看理由，淘汰候选留在审计中', async () => {
     mockApis({
       detail: {
         ...DETAIL,
@@ -499,6 +499,25 @@ describe('GenerationTasks 生产任务页', () => {
         asset_title: '试验影片',
         started_at: '2026-10-30T08:30:01',
         elapsed_ms: 4000,
+        judge: { funnel: null, scores: {}, dropped: {}, bands: {} },
+        results: [{
+          ...DETAIL.results[0],
+          description: '角色之间的冲突推动叙事',
+          production_audit: {
+            candidate: '入库前的候选原名',
+            generation_reason: '场景对话中有正面冲突',
+            generated_scenes: ['scene_001'],
+            mount_reason: '适用于整片',
+            judge: {
+              tag: '入库前的候选原名', relevance: 4, semantics: 3, value: 2.7,
+              value_scores: { presentation: 2, search: 3, recommendation: 3 },
+              reason: '直接对应主要人物冲突',
+              semantics_reason: '标签能够准确指向人物关系',
+              value_reasons: { search: '便于检索人物冲突相关作品' },
+              quote: '你为什么不跟我说？',
+            },
+          },
+        }],
         audit: {
           merged: [
             { tag: '入库前的候选原名', stage: 2 },
@@ -515,19 +534,47 @@ describe('GenerationTasks 生产任务页', () => {
     fireEvent.click(document.querySelector('.ant-table-row-expand-icon') as Element)
     const movie = await screen.findByRole('button', { name: /试验影片.*耗时 4 秒/ })
     expect(movie).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getByRole('region', { name: '汇总' })).toBeVisible()
+    expect(screen.getByRole('region', { name: 'judge 审计' })).toBeVisible()
+    expect(screen.queryByRole('region', { name: '独立复评' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '查看逐片标签' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '原始结果（JSON）' })).toBeVisible()
     fireEvent.click(movie)
-    expect(await screen.findByText('主角争执')).toBeVisible()
+    const result = (await screen.findByText('主角争执')).closest('tr')!
+    expect(within(result).queryByRole('link', { name: '主角争执' })).not.toBeInTheDocument()
+    expect(within(result).getByText('角色之间的冲突推动叙事')).toBeVisible()
+    expect(within(result).getByText('待审核')).toBeVisible()
+    expect(within(result).getByText('4 / 4')).toBeVisible()
+    expect(within(result).getByText('3 / 4')).toBeVisible()
+    expect(within(result).getByText('2.70 / 4')).toBeVisible()
     expect(screen.queryByText('竞逐意象')).not.toBeInTheDocument()
     expect(screen.queryByText('入库前的候选原名')).not.toBeInTheDocument()
+
+    fireEvent.click(within(result).getByRole('button', { name: 'Expand row' }))
+    expect(await screen.findByText('直接对应主要人物冲突')).toBeVisible()
+    expect(screen.getByText('标签能够准确指向人物关系')).toBeVisible()
+    expect(screen.getByText(/便于检索人物冲突相关作品/)).toBeVisible()
+    expect(screen.getByText('你为什么不跟我说？')).toBeVisible()
+    expect(screen.getByText('场景对话中有正面冲突')).toBeVisible()
+    expect(screen.getByText('适用于整片')).toBeVisible()
+    expect(screen.getByText(/01:05–01:11/)).toBeVisible()
+    expect(screen.queryByText('主角争执推搡')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '查看场景证据（1 段）' }))
+    const drawer = await screen.findByRole('dialog')
+    expect(within(drawer).getByText('主角争执推搡')).toBeVisible()
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    fireEvent.click(within(result).getByRole('button', { name: 'Collapse row' }))
 
     const audit = screen.getByRole('button', { name: '生产审计（候选去向与淘汰原因）' })
     expect(audit).toHaveAttribute('aria-expanded', 'false')
     fireEvent.click(audit)
-    expect(await screen.findByText('竞逐意象')).toBeVisible()
+    const droppedRow = (await screen.findByText('竞逐意象')).closest('tr')!
+    expect(droppedRow).toBeVisible()
     expect(screen.getByText('反复出现的争夺意象')).toBeVisible()
-    expect(screen.getByText('入库前的候选原名')).toBeVisible()
+    expect(screen.getAllByText('入库前的候选原名').some((tag) => tag.closest('tr'))).toBe(true)
     expect(screen.getByText('Judge 评分未过线')).toBeVisible()
-    expect(screen.getByText('无法判断')).toBeVisible()
+    expect(within(droppedRow).getByText('无法判断')).toBeVisible()
     expect(screen.getByText('2026-10-30 08:30:01')).toBeVisible()
   })
 

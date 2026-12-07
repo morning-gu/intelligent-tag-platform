@@ -316,6 +316,13 @@ export interface OpenAuditTiming {
 }
 
 export interface OpenMovieAudit {
+  model?: string
+  judge_model?: string
+  params?: {
+    modalities?: string[]
+    generation_batch?: { scenes: number; directories: number }
+    web_memes_enabled?: boolean
+  }
   timing?: OpenAuditTiming
   generation_attempts?: { attempt: number; elapsed_ms: number; timing?: OpenAuditTiming | null; error?: string }[]
   skipped_reason?: string

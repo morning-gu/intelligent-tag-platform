@@ -2,7 +2,7 @@
 // - 任务 Table：状态 Tag 色映射（queued 蓝/running 橙/succeeded 绿/failed 红）、
 //   模式 Tag、错误列 Tooltip 展示、创建/完成时间；created_at 降序由后端保证，
 //   列表一次拉默认 100 条（前端分页仅做展示分页）。
-// - 行展开任务详情：标签产出和证据在同一张表浏览，明细在侧栏查看。
+// - 行展开任务详情：开放任务按评测报告展示汇总、判分、逐片标签与生产审计。
 // - failed 行"重试"：POST retry → 成功提示 + 刷新列表；422（非 failed）/
 //   404 透出后端 detail。
 // - 创建任务 Modal：资产多选（GET /assets，选完即收起下拉）+ mode 单选
@@ -19,7 +19,6 @@ import {
   Alert,
   Button,
   Card,
-  Collapse,
   Descriptions,
   Form,
   InputNumber,
@@ -52,7 +51,7 @@ import OpenGenerationBatchFields, {
   useOpenGenerationBatchDefaults,
   type OpenGenerationBatchDraft,
 } from '../../components/OpenGenerationBatchFields'
-import { OpenGenerationAudit } from '../../components/OpenEvalMovieAudit'
+import OpenGenerationTaskReport from '../../components/OpenGenerationTaskReport'
 import TaskTagResults from '../../components/TaskTagResults'
 import {
   ORIGIN_COLORS,
@@ -154,7 +153,12 @@ function TaskDetailPanel({ taskId }: { taskId: string }) {
     return <Typography.Text type="secondary">详情加载中…</Typography.Text>
   }
 
-  const results = <TaskTagResults assetId={detail.asset_id} results={detail.results} />
+  if (detail.mode === 'open') {
+    return <OpenGenerationTaskReport detail={detail} status={{
+      label: TASK_STATUS_LABELS[detail.status] ?? detail.status,
+      color: TASK_STATUS_COLORS[detail.status] ?? 'default',
+    }} />
+  }
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
@@ -171,32 +175,7 @@ function TaskDetailPanel({ taskId }: { taskId: string }) {
         ]}
       />
       {detail.error && <Alert type="error" showIcon message={detail.error} />}
-      {detail.mode === 'open' ? (
-        <section aria-label="逐片明细">
-          <Typography.Title level={5}>逐片明细</Typography.Title>
-          <Collapse size="small" items={[{
-            key: 'movie',
-            label: (
-              <Space wrap>
-                <Typography.Text strong>{detail.asset_title || detail.asset_id}</Typography.Text>
-                <Typography.Text type="secondary">耗时 {formatDuration(detail.elapsed_ms)}</Typography.Text>
-              </Space>
-            ),
-            children: (
-              <Space orientation="vertical" style={{ display: 'flex' }}>
-                {results}
-                {detail.audit && (
-                  <Collapse size="small" items={[{
-                    key: 'audit',
-                    label: '生产审计（候选去向与淘汰原因）',
-                    children: <OpenGenerationAudit audit={detail.audit} />,
-                  }]} />
-                )}
-              </Space>
-            ),
-          }]} />
-        </section>
-      ) : results}
+      <TaskTagResults assetId={detail.asset_id} results={detail.results} />
     </div>
   )
 }
