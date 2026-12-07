@@ -32,15 +32,9 @@ from tagplatform.orchestration._shared import (
     _result_out,
     _tag_info,
 )
-from tagplatform.capabilities.storage.models import (
-    MediaAsset,
-    PreAssetTag,
-    TagGenerationTask,
-    TagQualityEvaluation,
-)
+from tagplatform.capabilities.storage.models import MediaAsset, PreAssetTag, TagGenerationTask
 from tagplatform.schemas.generation import OpenGenerationBatch
 from tagplatform.services.eval.open_report import summarize_open_judge
-from tagplatform.services.eval.tag_quality import QualityMetrics, quality_metrics
 from tagplatform.services.generation import GenerationPolicy, list_producers
 from tagplatform.services.generation.execute import TITLE_ONLY_MODES
 from tagplatform.services.tags.library import try_load_library
@@ -88,16 +82,6 @@ class OpenTaskLabelAudit(BaseModel):
 
 class GenerationTaskResultOut(GenerationResultOut):
     production_audit: OpenTaskLabelAudit | None = Field(default=None, exclude_if=lambda value: value is None)
-    independent_review: dict | None = Field(default=None, exclude_if=lambda value: value is None)
-
-
-class OpenTaskReview(BaseModel):
-    status: str
-    model: str
-    prompt_version: str
-    error: str | None = None
-    note: str | None = None
-    metrics: QualityMetrics
 
 
 class GenerationTaskDetail(GenerationTaskOut):
@@ -108,7 +92,6 @@ class GenerationTaskDetail(GenerationTaskOut):
     elapsed_ms: int | None = None
     audit: dict | None = None
     judge: dict | None = None
-    independent_review: OpenTaskReview | None = None
     results: list[GenerationTaskResultOut]
 
 
@@ -362,15 +345,12 @@ def get_task_detail(session: Session, task_id: str, settings: Settings) -> Gener
     info = _tag_info(rows, library)
     asset = session.get(MediaAsset, task.asset_id)
     audit = _read_open_task_audit(task, settings)
-    review = session.get(TagQualityEvaluation, task_id) if task.mode == "open" else None
-    reviews = review.scores if review is not None else {}
     results = []
     for row in rows:
         result = _result_out(row, info, library)
         results.append(GenerationTaskResultOut(
             **result.model_dump(),
             production_audit=_with_open_label_audit(audit, row, result) if audit else None,
-            independent_review=reviews.get(str(row.id)),
         ))
     elapsed_ms = None
     if task.started_at is not None and task.finished_at is not None:
@@ -394,11 +374,6 @@ def get_task_detail(session: Session, task_id: str, settings: Settings) -> Gener
         elapsed_ms=elapsed_ms,
         audit=audit,
         judge=summarize_open_judge([audit]) if audit else None,
-        independent_review=OpenTaskReview(
-            status=review.status, model=review.model, prompt_version=review.prompt_version,
-            error=review.error, note=review.note,
-            metrics=quality_metrics(len(review.labels), list(reviews.values())),
-        ) if review is not None else None,
         results=results,
     )
 

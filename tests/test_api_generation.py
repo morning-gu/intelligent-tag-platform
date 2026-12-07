@@ -239,7 +239,7 @@ def test_generation_e2e_open_generated_rows(client):
                    if row["candidate_id"] == accepted["candidate_id"])
     assert results[0]["production_audit"]["judge"] == verdict
     assert detail["judge"]["funnel"]["final"] == 1
-    assert detail["independent_review"] is None
+    assert "independent_review" not in detail
     names = {r["tag_name"] for r in results}
     assert names <= {"多线叙事", "情感张力", "视听风格"}
     for row in results:
@@ -271,9 +271,7 @@ def test_generation_e2e_open_generated_rows(client):
     assert {row["candidate_name"] for row in tags} == names
 
 
-def test_open_task_detail_uses_kept_candidate_and_reads_existing_review(client):
-    from tagplatform.capabilities.storage.models import TagQualityEvaluation
-
+def test_open_task_detail_uses_kept_candidate_when_another_candidate_with_same_name_was_dropped(client):
     _import_catalog(client)
     _import_content(client)
     response = client.post("/api/v1/generation/tasks", json={
@@ -294,21 +292,10 @@ def test_open_task_detail_uses_kept_candidate_and_reads_existing_review(client):
     })
     path = Path(client.app.state.settings.mtg_report_dir) / f"{task_id}.json"
     path.write_text(json.dumps(audit), encoding="utf-8")
-    score = {"relevance": {"score": 3, "reason": "历史复评理由"}}
-    with client.app.state.session_factory() as session:
-        session.add(TagQualityEvaluation(
-            task_id=task_id, status="completed", model="review-model", prompt_version="v4",
-            labels=[{"id": result["id"], "name": result["tag_name"]}],
-            scores={str(result["id"]): score}, frame_paths={},
-        ))
-        session.commit()
-
     response = client.get(url)
     assert response.status_code == 200, response.text
     detail = response.json()
     assert detail["results"][0]["production_audit"]["judge"] == kept_judge
-    assert detail["results"][0]["independent_review"] == score
-    assert detail["independent_review"]["metrics"]["relevance"]["average"] == 3
     assert detail["judge"]["scores"]["relevance"]["distribution"][0] >= 1
 
 
