@@ -549,3 +549,21 @@ def test_review_items_hides_system_auto_rows(client):
     assert body["total"] == 1
     # 全量列表同样不含系统行（5 行种子 + 1 行系统行 → 仍是 5）
     assert client.get("/api/v1/review/items?page_size=50").json()["total"] == 5
+
+
+def test_review_items_closed_ordered_by_relevance_desc(client):
+    """闭环筛选时按相关度从高到低排列（null 置后）。"""
+    _seed_list_scene(client)
+    factory = client.app.state.session_factory
+    with factory() as s:
+        s.add(PreAssetTag(
+            asset_id="a1", target_type="content", target_id="a1",
+            tag_id=None, candidate_name="低相关闭环", candidate_dir_id="dir_genre",
+            origin="closed", relevance_score=0.61, confidence=0.95,
+            evidence_json="[]", review_status="pending",
+            created_at=_NOW, updated_at=_NOW))
+        s.commit()
+
+    body = client.get("/api/v1/review/items", params={"origin": "closed"}).json()
+    relevances = [item["relevance"] for item in body["items"]]
+    assert relevances == [0.9, 0.61, None]
