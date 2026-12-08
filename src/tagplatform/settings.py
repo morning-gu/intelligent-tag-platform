@@ -33,6 +33,10 @@ class Settings(BaseSettings):
     # （统一由 database_engine_url property 裁决，database_path 旧口径
     # 继续兼容；TAGPLT_DATABASE_URL 可覆盖）
     database_url: str = ""
+    # Gauss/PG：TAGPLT_DATABASE_PASSWORD 整串覆盖 URL 密码段（密码含 @ 免转义）
+    database_password: str = Field(default="", repr=False)
+    # Gauss 目标 schema（search_path 隔离；共享实例默认收敛 tagplatform）
+    db_schema: str = "tagplatform"
     # 句向量模型（1024 维）。2026-11-05 由 e5-base 换到 BGE-M3：
     # 同一批 87 条人工标注上 AUC 0.903→0.928，且"重复 vs 新词"的分差
     # 0.028→0.187（e5 把所有中文短词挤在 0.85-0.95，阈值只能在噪声里切）。

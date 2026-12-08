@@ -36,6 +36,14 @@ os.environ.setdefault("TAGPLT_OPEN_EVAL_REVIEW_MODEL", "")
 # true（33 部对比 run 时的实验开关）会污染「默认关零漂移」类单测——
 # 显式开启的用例经 monkeypatch 的 Settings 覆盖，不受此影响。
 os.environ.setdefault("TAGPLT_CLOSED_GENERATE_RECALL", "false")
+# Gauss 三变量：无条件置空（.env 激活与运维 shell 残留一并压掉——pydantic 进程
+# env 强于 .env，setdefault 挡不住 shell 毒化）。不屏蔽则 app 级测试全走 psycopg2
+# creator（进程无 LD_LIBRARY_PATH 即 ImportError），且可能真连共享库。Gauss 彩排
+# 走专用变量 TAGPLT_GAUSS_REHEARSAL_URL/_PASSWORD（本清空不碰），测试体内注入
+# ——见 Task 4。
+os.environ["TAGPLT_DATABASE_URL"] = ""
+os.environ["TAGPLT_DATABASE_PASSWORD"] = ""
+os.environ["TAGPLT_DB_SCHEMA"] = ""
 
 # 治理流水线（Task 7）等测试共用的确定性 mock 嵌入器（零网络、零模型下载）
 MOCK_EMBEDDER = make_embedder("mock", mock=True)

@@ -1,14 +1,26 @@
-"""数据库引擎工厂测试（数据层重构 Task 1）。
+"""数据库引擎工厂测试（数据层重构 Task 1；GaussVector 接入 Task 1 扩写）。
 
 覆盖契约：`create_engine_from_url(url)` 按方言分发——sqlite 分支逐连接
-强制 foreign_keys=ON；未注册后端（如 postgresql）抛 ValueError；
+强制 foreign_keys=ON；postgresql 分支已注册 Gauss 钩子（kwargs 解析：多
+host 选主 / 密码覆盖 / 查询串拒绝 / SQL_ASCII 红线 client_encoding；多
+host netloc 的 make_url 解析不了端口段，分发器回落 scheme 前缀取后端名；
+版本 shim 幂等）；未注册后端（如 mysql）抛 ValueError；
 `Settings.database_engine_url` 在 `database_url` 为空时回落 sqlite 文件路径。
+Gauss 路径零网络红线：psycopg2 以 sys.modules 假驱动顶替（属性集照抄
+feat/v3-gauss 的假驱动——SA 方言构建期要读 __version__/paramstyle/
+extensions/extras，creator 异常路径读 Error），连接只到 kwargs 断言即止。
 """
 
-import pytest
+import sys
+import types
 
-from tagplatform.capabilities.storage.engines import create_engine_from_url
-from tagplatform.settings import Settings
+import pytest
+from sqlalchemy.dialects.postgresql.base import PGDialect
+
+from tagplatform.capabilities.storage.engines import (
+    _gauss_connect_kwargs, _register_gauss_version_shim,
+    create_engine_from_url)
+from tagplatform.settings import Settings, get_settings
 
 
 def test_sqlite_url_gets_pragma():
@@ -19,9 +31,83 @@ def test_sqlite_url_gets_pragma():
 
 def test_unknown_backend_raises():
     with pytest.raises(ValueError, match="未注册数据库后端"):
-        create_engine_from_url("postgresql+psycopg://u:p@h/db")
+        create_engine_from_url("mysql+pymysql://u:p@h/db")
 
 
 def test_settings_url_fallback():
     assert Settings(database_path="x.db").database_engine_url == "sqlite:///x.db"
     assert Settings(database_url="sqlite:///y.db").database_engine_url == "sqlite:///y.db"
+
+
+def test_gauss_kwargs_multihost_and_overrides():
+    kw = _gauss_connect_kwargs(
+        "postgresql+psycopg2://ragdbuser:Ragdbg%402025@9.15.111.154:27103,9.15.111.154:27104/ragdb",
+        password="pw@1", schema="tagplatform")
+    assert kw["host"] == "9.15.111.154,9.15.111.154"
+    assert kw["port"] == "27103,27104"
+    assert kw["dbname"] == "ragdb" and kw["user"] == "ragdbuser"
+    assert kw["password"] == "pw@1"          # password 参数覆盖 URL 段
+    assert kw["client_encoding"] == "UTF8"   # SQL_ASCII 红线
+    assert kw["target_session_attrs"] == "primary"
+    assert kw["connect_timeout"] == 10
+    assert kw["options"] == "-c search_path=tagplatform"
+
+
+def test_gauss_kwargs_url_password_and_schema_default():
+    kw = _gauss_connect_kwargs("postgresql+psycopg2://u:p%40ss@h:5432/db")
+    assert kw["password"] == "p@ss"          # URL 段经 unquote
+    assert kw["options"] == "-c search_path=public"  # schema 缺省
+
+
+def test_gauss_kwargs_rejects_query():
+    with pytest.raises(ValueError, match="sslmode"):
+        _gauss_connect_kwargs("postgresql+psycopg2://u:p@h/db?sslmode=require")
+
+
+def test_gauss_shim_idempotent():
+    _register_gauss_version_shim()
+    first = PGDialect._get_server_version_info
+    _register_gauss_version_shim()
+    assert PGDialect._get_server_version_info is first
+    assert getattr(first, "_gauss_shim", False)
+
+
+def test_gauss_engine_dispatch(monkeypatch):
+    calls = {}
+    class _Stub:
+        # SA 方言构建期读 dbapi 的 __version__/paramstyle/extensions/extras，
+        # creator 异常路径读 Error——裸 connect 会 AttributeError（属性集与
+        # feat/v3-gauss 的假驱动同款）
+        __version__ = "2.9.10-stub"
+        paramstyle = "pyformat"
+        extensions = types.ModuleType("psycopg2.extensions")
+        extras = types.ModuleType("psycopg2.extras")
+
+        class Error(Exception):
+            pass
+
+        @staticmethod
+        def connect(**kw):
+            calls.update(kw); raise RuntimeError("stub-stop")
+    monkeypatch.setitem(sys.modules, "psycopg2", _Stub)
+    monkeypatch.setenv("TAGPLT_DB_SCHEMA", "tagplatform")
+    get_settings.cache_clear()
+    try:
+        engine = create_engine_from_url("postgresql+psycopg2://u:p@h1:1,h2:2/db")
+        assert engine.dialect.name == "postgresql"
+        with pytest.raises(RuntimeError, match="stub-stop"):
+            engine.connect()                  # 触发 creator，验证 kwargs 真实送达
+        assert calls["options"] == "-c search_path=tagplatform"
+        assert calls["host"] == "h1,h2"
+    finally:
+        get_settings.cache_clear()
+
+
+def test_settings_gauss_defaults(monkeypatch):
+    monkeypatch.delenv("TAGPLT_DB_SCHEMA", raising=False)
+    assert Settings(_env_file=None).db_schema == "tagplatform"
+    # repr=False 卫生口径（口令不进 repr）：断言字段名缺席——简报原文
+    # "secret" not in repr 会误命中 session_secret 默认值 'dev-secret'
+    # 的子串，永不成立（pydantic 排除 repr=False 字段时字段名一并缺席）
+    assert "database_password" not in repr(
+        Settings(_env_file=None, database_password="secret"))
