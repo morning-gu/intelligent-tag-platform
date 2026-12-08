@@ -128,12 +128,13 @@ def list_assets(state: DatasetRootState) -> list[DatasetAssetOut]:
     """可浏览资产清单：扫 `data/*/content.json`（空/坏 JSON 目录跳过）。
 
     列表 = 可加载集合的硬不变量（T5 DatasetReader 契约）；缺根 → 空列表
-    不抛异常。title 取 content 标题，读不出回退目录名。
+    不抛异常。title 取 content 标题，读不出回退目录名。走
+    `list_asset_summaries` 单遍一次拿全（旧路径 list_assets + 逐资产
+    asset_name 每资产解析两遍；现命中 mtime 指纹缓存时整份零解析）。
     """
     reader = DatasetReader(state.effective_root)
-    return [DatasetAssetOut(asset_id=asset_id,
-                            title=reader.asset_name(asset_id))
-            for asset_id in reader.list_assets()]
+    return [DatasetAssetOut(asset_id=summary.asset_id, title=summary.title)
+            for summary in reader.list_asset_summaries()]
 
 
 def get_asset(state: DatasetRootState, asset_id: str) -> ContentJSON:

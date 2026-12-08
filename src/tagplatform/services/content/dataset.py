@@ -11,24 +11,41 @@ Task 5 起 eval 的 `load_movie_content` 委托本模块，行为逐字不变。
   ContentJSON。台词 `speak_id`（远端数据集笔误）统一改名 `speaker_id`
   ——不改名会被上游模型的 extra=ignore 静默吞掉、说话人退化成
   「未知说话人」；
-- `DatasetReader`：数据集根的资产发现与逐片加载。`list_assets` 扫
-  `data/*/content.json`，**缺 content.json 的目录与坏 JSON 目录都跳过**
-  （宁缺勿崩：列表 = 可加载集合的硬不变量）；`load` 缺失 →
+- `DatasetReader`：数据集根的资产发现与逐片加载。资产发现（`list_asset_summaries`
+  / 其 id 投影 `list_assets`）扫 `data/*/content.json`，**缺 content.json
+  的目录与坏 JSON 目录都跳过**（宁缺勿崩：列表 = 可加载集合的硬不变量），
+  **单遍**解析同时完成可加载性过滤与标题提取；`load` 缺失 →
   FileNotFoundError；`asset_name` 取 content 标题，读不出回退目录名。
 
 分层红线：纯文件系统读，零 DB、不 import fastapi（设计文档 §9.4）；
-数据集根只读。不做进程内缓存（评测/生成侧各自按需包缓存，见
+数据集根只读。缓存分两层：**清单级**（`list_asset_summaries`）带
+mtime_ns+size 指纹的进程内缓存（`_LISTING_CACHE`）——列表页/生成弹窗
+每请求全量解析 content.json 太慢，指纹 stat 毫秒级、命中零解析；
+**内容级**（load/asset_name）不缓存，评测/生成侧各自按需包缓存（见
 `eval/dataset` 的 _GT_CACHE/_TITLE_CACHE）。
 """
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from pathlib import Path
 
 from tagplatform.schemas.content import ContentJSON
 from tagplatform.services.content.content_io import load_content
 
-__all__ = ["DatasetReader", "load_dataset_content"]
+__all__ = ["AssetSummary", "DatasetReader", "load_dataset_content"]
+
+
+@dataclass(frozen=True)
+class AssetSummary:
+    """资产摘要行：目录名（asset_id）+ 显示标题（空标题回退目录名）。
+
+    `list_asset_summaries` 的产物与缓存载荷——列表页/生成弹窗的资产
+    清单只需要这两个字段，无需整份 ContentJSON。
+    """
+
+    asset_id: str
+    title: str
 
 
 def _rename_speak_id(data: dict) -> None:
@@ -63,31 +80,95 @@ def load_dataset_content(path: Path) -> ContentJSON:
     return load_content(json.dumps(data, ensure_ascii=False))
 
 
+#: 资产清单指纹：`data/*/content.json` 的 (目录名, mtime_ns, size) 元组。
+#: 排序保证稳定（glob 顺序不保证跨平台/跨调用一致）；mtime_ns+size 双
+#: 因子同 eval gt 表口径（见 `services/eval/dataset.py` 的 _GT_CACHE
+#: 注释——size 防同 ns 窗口内改写 mtime 恰不变的失效盲区）。
+_ListingFingerprint = tuple[tuple[str, int, int], ...]
+
+#: 清单缓存：resolve 后的根路径 → (指纹, AssetSummary 清单)。
+#: 指纹（stat 而非解析，毫秒级）变化即整目录重解析；命中直接回缓存
+#: 清单（零 content.json 解析）。纯内存 dict、零 DB：线程安全靠单键
+#: 赋值的原子性——并发读到旧值最多多解析一遍（结果一致），无害；
+#: 测试间隔离直接 clear（见 tests/test_dataset_reader.py 的 autouse 夹具）。
+_LISTING_CACHE: dict[str, tuple[_ListingFingerprint, list[AssetSummary]]] = {}
+
+
 class DatasetReader:
     """数据集根（`data/<asset_id>/content.json` 布局）的资产读器。
 
-    eval / generation 共用的纯文件系统读入口：发现（list_assets）、加载
-    （load）、显示名（asset_name）。零 DB、根只读、无缓存。
+    eval / generation / API 浏览共用的纯文件系统读入口：发现
+    （list_asset_summaries / list_assets，共享 mtime 指纹缓存）、加载
+    （load）、显示名（asset_name）。零 DB、根只读；load/asset_name 不
+    走缓存（评测/生成侧各自按需包缓存）。
     """
 
     def __init__(self, root: str | Path):
         self._root = Path(root)
+
+    def list_asset_summaries(self) -> list[AssetSummary]:
+        """扫 `root/data/*/content.json` → 资产摘要清单（按 asset_id 排序）。
+
+        **单遍解析**：一次 `load_dataset_content` 同时完成可加载性过滤
+        与标题提取（旧路径 list_assets 全量解析 + asset_name 逐资产再
+        解析）。缺 content.json 的目录与坏 JSON（解析/校验失败）目录都
+        跳过——清单里出现的 asset_id 保证 `load` 得到（宁缺勿崩）；
+        标题读不出/为空回退目录名（与 asset_name 同口径）；
+        `data/` 不存在 → 空清单。
+
+        结果按 (mtime_ns, size) 指纹缓存在模块级 `_LISTING_CACHE`（键 =
+        `Path(root).resolve()`）：命中零解析直接回缓存清单，未命中单遍
+        解析后写入（新 reader 实例共享同键缓存）。返回值为缓存共享
+        清单，调用方只读、不得就地修改。
+        """
+        cache_key = str(self._root.resolve())
+        fingerprint = self._listing_fingerprint()
+        cached = _LISTING_CACHE.get(cache_key)
+        if cached is not None and cached[0] == fingerprint:
+            return cached[1]
+        summaries = self._scan_summaries()
+        # 单键赋值原子：并发写后到者胜，两份结果一致（同指纹同目录树）
+        _LISTING_CACHE[cache_key] = (fingerprint, summaries)
+        return summaries
 
     def list_assets(self) -> list[str]:
         """扫 `root/data/*/content.json` → 可加载 asset_id 列表（排序）。
 
         缺 content.json 的目录与坏 JSON（解析/校验失败）目录都跳过——
         列表里出现的 asset_id 保证 `load` 得到（宁缺勿崩，与 eval 扫描
-        gt 的口径一致）；`data/` 不存在 → 空列表。
+        gt 的口径一致）；`data/` 不存在 → 空列表。内部为
+        `list_asset_summaries` 的 asset_id 投影（共享同一份指纹缓存，
+        签名不变）。
         """
-        assets: list[str] = []
+        return [summary.asset_id for summary in self.list_asset_summaries()]
+
+    def _listing_fingerprint(self) -> _ListingFingerprint:
+        """清单指纹：每份 content.json 的 (目录名, mtime_ns, size) 排序元组。
+
+        只 stat 不解析（毫秒级）；stat 失败（并发删除等）的文件不进
+        指纹——真删了下一轮指纹即变，缓存自愈。
+        """
+        entries: list[tuple[str, int, int]] = []
+        for path in (self._root / "data").glob("*/content.json"):
+            try:
+                st = path.stat()
+            except OSError:
+                continue
+            entries.append((path.parent.name, st.st_mtime_ns, st.st_size))
+        return tuple(sorted(entries))
+
+    def _scan_summaries(self) -> list[AssetSummary]:
+        """单遍解析（不碰缓存）：扫 → 逐份解析 → 过滤与标题一次拿全。"""
+        summaries: list[AssetSummary] = []
         for path in sorted((self._root / "data").glob("*/content.json")):
             try:
-                load_dataset_content(path)
+                title = (load_dataset_content(path).asset.title
+                         or path.parent.name)
             except (OSError, ValueError):
                 continue  # 坏 JSON / 读不了：跳过该目录（宁缺勿崩）
-            assets.append(path.parent.name)
-        return assets
+            summaries.append(AssetSummary(asset_id=path.parent.name,
+                                          title=title))
+        return summaries
 
     def load(self, asset_id: str) -> ContentJSON:
         """`data/<asset_id>/content.json` → 平台内部 ContentJSON。
