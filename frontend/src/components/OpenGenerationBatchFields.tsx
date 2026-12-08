@@ -25,7 +25,9 @@ export function useOpenGenerationBatchDefaults(enabled = true) {
         setDefaults(undefined)
         setLoadFailed(true)
       })
-    return () => { cancelled = true }
+    return () => {
+      cancelled = true
+    }
   }, [enabled])
 
   return { defaults, loadFailed }
@@ -50,24 +52,30 @@ const BATCH_FIELDS = [
 ] as const
 
 export default function OpenGenerationBatchFields({
-  defaults, loadFailed,
+  defaults,
+  loadFailed,
 }: {
   defaults?: OpenGenerationBatch
   loadFailed: boolean
 }) {
   return (
-    <>
-      <Row gutter={16}>
+    <div className="ui-subpanel" style={{ marginBottom: 16 }}>
+      <Row gutter={16} align="bottom">
         {BATCH_FIELDS.map(({ key, label }) => (
-          <Col xs={24} sm={12} key={key}>
+          <Col xs={24} sm={8} key={key}>
             <Form.Item
               name={['generation_batch', key]}
               label={label}
               preserve={false}
-              rules={[{
-                type: 'integer', min: MIN_BATCH_SIZE, max: MAX_BATCH_SIZE,
-                message: '请输入 1 到 16 的整数',
-              }]}
+              style={{ marginBottom: 0 }}
+              rules={[
+                {
+                  type: 'integer',
+                  min: MIN_BATCH_SIZE,
+                  max: MAX_BATCH_SIZE,
+                  message: '请输入 1 到 16 的整数',
+                },
+              ]}
             >
               <InputNumber
                 min={MIN_BATCH_SIZE}
@@ -79,18 +87,23 @@ export default function OpenGenerationBatchFields({
             </Form.Item>
           </Col>
         ))}
+        <Col xs={24} sm={8}>
+          <Form.Item
+            name="web_memes_enabled"
+            label="开启网络热梗搜索"
+            preserve={false}
+            style={{ marginBottom: 0 }}
+            getValueProps={(value: boolean | undefined) => ({ checked: value ?? false })}
+          >
+            <Switch aria-label="开启网络热梗搜索" />
+          </Form.Item>
+        </Col>
       </Row>
-      <Form.Item
-        name="web_memes_enabled"
-        label="开启网络热梗搜索"
-        preserve={false}
-        getValueProps={(value: boolean | undefined) => ({ checked: value ?? false })}
-      >
-        <Switch aria-label="开启网络热梗搜索" />
-      </Form.Item>
       {loadFailed && (
-        <Typography.Text type="secondary">读取合批默认值失败，本次将使用服务配置。</Typography.Text>
+        <Typography.Text type="secondary" style={{ display: 'block', marginTop: 8, fontSize: 12 }}>
+          读取合批默认值失败，本次将使用服务配置。
+        </Typography.Text>
       )}
-    </>
+    </div>
   )
 }

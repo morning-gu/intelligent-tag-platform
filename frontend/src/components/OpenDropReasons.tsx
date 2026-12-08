@@ -36,30 +36,42 @@ export default function OpenDropReasons({ reasons }: { reasons: ReasonRow[] }) {
   const total = sorted.reduce((sum, group) => sum + group.count, 0)
 
   return (
-    <Collapse size="small" items={[{
-      key: 'reasons',
-      label: `淘汰原因（${total} 条）`,
-      children: (
-        <Table<ReasonGroup>
-          size="small" rowKey="label" dataSource={sorted} pagination={false}
-          columns={[
-            { title: '原因分类', dataIndex: 'label' },
-            { title: '数量', dataIndex: 'count', width: 96, align: 'right' },
-          ]}
-          expandable={{
-            expandedRowRender: ({ rows }) => (
-              <Table<ReasonRow> size="small" rowKey="reason"
-                dataSource={[...rows].sort((a, b) => b.count - a.count || a.reason.localeCompare(b.reason))}
-                columns={[
-                  { title: '具体原因', dataIndex: 'reason' },
-                  { title: '数量', dataIndex: 'count', width: 80, align: 'right' },
-                ]}
-                pagination={rows.length > 8 ? { pageSize: 8, showSizeChanger: false } : false}
-              />
-            ),
-          }}
-        />
-      ),
-    }]} />
+    <Collapse
+      size="small"
+      items={[
+        {
+          key: 'reasons',
+          label: `淘汰原因（${total} 条）`,
+          children: (
+            <Table<ReasonGroup>
+              size="small"
+              rowKey="label"
+              dataSource={sorted}
+              pagination={false}
+              columns={[
+                { title: '原因分类', dataIndex: 'label' },
+                { title: '数量', dataIndex: 'count', width: 96, align: 'right' },
+              ]}
+              expandable={{
+                expandedRowRender: ({ rows }) => (
+                  <Table<ReasonRow>
+                    size="small"
+                    rowKey="reason"
+                    dataSource={[...rows].sort(
+                      (a, b) => b.count - a.count || a.reason.localeCompare(b.reason),
+                    )}
+                    columns={[
+                      { title: '具体原因', dataIndex: 'reason' },
+                      { title: '数量', dataIndex: 'count', width: 80, align: 'right' },
+                    ]}
+                    pagination={rows.length > 8 ? { pageSize: 8, showSizeChanger: false } : false}
+                  />
+                ),
+              }}
+            />
+          ),
+        },
+      ]}
+    />
   )
 }

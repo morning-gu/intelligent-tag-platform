@@ -1,8 +1,6 @@
 // 场景时间轴（Task 11）：横向条带，每场景宽度 ∝ 场景时长（占 duration_ms
 // 百分比）。三种视觉态：基色（未涉及）、证据高亮（标签 evidence 涉及的
-// 场景集合——承诺二①"标签反向高亮"，金色）、选中（当前定位场景，主蓝，
-// 优先级高于证据高亮）。hover 经 Tooltip 显示场景描述，点击回调 onSceneClick
-// （父组件负责 seek 到场景起始毫秒）。
+// 场景集合——金色）、选中（当前定位场景，靛蓝主色，优先级高于证据高亮）。
 import { Tooltip, Typography } from 'antd'
 import type { DatasetScene } from '../api/dataset'
 
@@ -35,31 +33,54 @@ export default function SceneTimeline({
   const fallbackPct = 100 / scenes.length
 
   return (
-    <div className="scene-timeline" data-testid="scene-timeline">
-      {scenes.map((scene) => {
-        const span = scene.end_ms - scene.start_ms
-        const pct = durationMs > 0 ? (span / durationMs) * 100 : fallbackPct
-        const isSelected = scene.scene_id === selectedSceneId
-        // 选中态优先于证据高亮（一个分段只呈现一种主色）
-        const className = isSelected
-          ? 'scene-timeline-segment scene-timeline-selected'
-          : highlighted.has(scene.scene_id)
-            ? 'scene-timeline-segment scene-timeline-highlighted'
-            : 'scene-timeline-segment'
-        return (
-          <Tooltip key={scene.scene_id} title={`${scene.scene_id}：${scene.description}`}>
-            <button
-              type="button"
-              className={className}
-              data-scene-id={scene.scene_id}
-              style={{ width: `${pct}%` }}
-              onClick={() => onSceneClick?.(scene)}
-            >
-              {scene.scene_id}
-            </button>
-          </Tooltip>
-        )
-      })}
+    <div className="scene-timeline-wrap">
+      <div className="scene-timeline-header">
+        <Typography.Text type="secondary" style={{ fontSize: 12, fontWeight: 500 }}>
+          场景时间轴（点击分段定位）
+        </Typography.Text>
+        <div className="scene-timeline-legend" aria-hidden="true">
+          <span className="scene-timeline-legend-item">
+            <span className="scene-timeline-swatch" style={{ background: '#e2e6ed' }} />
+            常规
+          </span>
+          {highlightSceneIds.length > 0 && (
+            <span className="scene-timeline-legend-item">
+              <span className="scene-timeline-swatch" style={{ background: '#fcd34d' }} />
+              证据关联
+            </span>
+          )}
+          <span className="scene-timeline-legend-item">
+            <span className="scene-timeline-swatch" style={{ background: 'var(--accent)' }} />
+            当前定位
+          </span>
+        </div>
+      </div>
+      <div className="scene-timeline" data-testid="scene-timeline">
+        {scenes.map((scene) => {
+          const span = scene.end_ms - scene.start_ms
+          const pct = durationMs > 0 ? (span / durationMs) * 100 : fallbackPct
+          const isSelected = scene.scene_id === selectedSceneId
+          // 选中态优先于证据高亮（一个分段只呈现一种主色）
+          const className = isSelected
+            ? 'scene-timeline-segment scene-timeline-selected'
+            : highlighted.has(scene.scene_id)
+              ? 'scene-timeline-segment scene-timeline-highlighted'
+              : 'scene-timeline-segment'
+          return (
+            <Tooltip key={scene.scene_id} title={`${scene.scene_id}：${scene.description}`}>
+              <button
+                type="button"
+                className={className}
+                data-scene-id={scene.scene_id}
+                style={{ width: `${pct}%` }}
+                onClick={() => onSceneClick?.(scene)}
+              >
+                {scene.scene_id}
+              </button>
+            </Tooltip>
+          )
+        })}
+      </div>
     </div>
   )
 }

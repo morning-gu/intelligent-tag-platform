@@ -925,6 +925,72 @@ details details {
   background: var(--accent-soft) !important;
 }
 
+/* 条形图可点击行微高亮 */
+.ui-bar-row--clickable:hover {
+  background: var(--bg-hover);
+}
+
+/* 证据卡列表项 */
+.ui-evidence-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ui-evidence-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-light);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: normal;
+  word-break: break-word;
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+
+.ui-evidence-item:hover {
+  border-color: var(--accent-border);
+  background: var(--bg-hover);
+}
+
+.ui-evidence-time {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+  padding-top: 1px;
+}
+
+.ui-evidence-web {
+  display: block;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-light);
+  background: var(--bg-surface);
+  word-break: break-word;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.ui-meme-quote {
+  margin-top: 3px;
+  padding-left: 10px;
+  border-left: 2px solid var(--border-strong);
+  color: var(--ink-muted);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
 /* ==========================================================================
    响应式适配
    ========================================================================== */
