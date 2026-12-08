@@ -40,7 +40,6 @@ import csv
 import json
 import os
 import random
-from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -81,10 +80,10 @@ _TITLE_CACHE: dict[str, str] = {}
 
 @dataclass
 class DatasetInfo:
-    """扫描出的一份可评数据集：gt 概况 + 与当前标签库的可用性。
+    """扫描出的一份可评数据集：gt 概况（数据集=gt 文件，零库依赖——
+    交集口径已随「gt 非必选与数据集交集退役」删除）。
 
     - `n_movies/n_tags`：gt 里的影片数与标签数（去重）；
-    - `library_overlap`：gt 标签 ∩ 库标签——换库后哪个 gt 还能用一眼可见；
     - `usable_movies`：gt 有分 ∩ `data/<movieId>/content.json` 存在，
       按 movieId 排序（评测只评内容齐备的片）。
     """
@@ -93,7 +92,6 @@ class DatasetInfo:
     gt_path: str
     n_movies: int
     n_tags: int
-    library_overlap: int
     usable_movies: list[str]
 
 
@@ -131,18 +129,19 @@ def _read_gt_table(path: str) -> dict[str, dict[str, float]] | None:
     return table
 
 
-def scan_datasets(root: str, library_tag_ids: Collection[str]) -> list[DatasetInfo]:
+def scan_datasets(root: str) -> list[DatasetInfo]:
     """扫 `root/gt/*.csv` → 可评数据集列表（按 id 排序）。
 
     畸形 gt（首行不对/数据行不可解析）跳过该文件，不影响其余（宁缺勿崩）；
     根目录不存在 → 空列表。gt 表读取走 (path, mtime) 进程内缓存。
+    数据集发现零库依赖（交集口径退役：gt 目录下的 csv 文件就是数据集，
+    是否可评与标签库无关——换库后哪个 gt 还能用不再由列表预判）。
     """
     gt_dir = os.path.join(root, "gt")
     try:
         names = sorted(os.listdir(gt_dir))
     except OSError:
         return []
-    library = set(library_tag_ids)
     infos: list[DatasetInfo] = []
     for name in names:
         if not name.endswith(".csv"):
@@ -157,7 +156,6 @@ def scan_datasets(root: str, library_tag_ids: Collection[str]) -> list[DatasetIn
             gt_path=path,
             n_movies=len(table),
             n_tags=len(tag_ids),
-            library_overlap=len(tag_ids & library),
             usable_movies=usable_movies(root, table),
         ))
     infos.sort(key=lambda info: info.id)
@@ -244,7 +242,7 @@ def movie_entries(root: str, dataset_id: str) -> list[dict[str, str]]:
     标题读 content.json 的 asset.title（进程内缓存）；数据集不存在/畸形
     → ValueError（与 load_gt 同口径）。
     """
-    info = next((i for i in scan_datasets(root, set()) if i.id == dataset_id),
+    info = next((i for i in scan_datasets(root) if i.id == dataset_id),
                 None)
     if info is None:
         raise ValueError(f"数据集不存在或无法解析：dataset_id={dataset_id!r}"

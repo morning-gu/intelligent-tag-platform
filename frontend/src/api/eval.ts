@@ -10,13 +10,13 @@
 import { apiFetch } from './client'
 
 /** 可评数据集视图（与后端 DatasetInfoOut 一致）：usable_movies 输出为
- * 数量（服务层是清单——列表页只要计数，选片清单走 listMovies）。 */
+ * 数量（服务层是清单——列表页只要计数，选片清单走 listMovies）。
+ * 交集口径已退役（数据集=gt 文件，列表零库依赖）。 */
 export interface DatasetInfo {
   id: string
   gt_path: string
   n_movies: number
   n_tags: number
-  library_overlap: number
   usable_movies: number
 }
 
@@ -39,8 +39,8 @@ export interface MovieSelection {
  * 客户端负载被后端忽略不报错）。
  * - `library_xlsx_path`（**必填**，类型层钉死）：标签库 xlsx 文件路径——
  *   评测链零 DB，库装配唯一来源就是这份 xlsx（不存在/解析失败 → 422 带明细）；
- * - `gt_path`：gt 文件路径（显式优先；与 dataset 至少其一——留空按
- *   `root/gt/{dataset}.csv` 推导，都给时以 gt_path 为准）；
+ * - `gt_path`：gt 文件路径（兼容可选——UI 不再填，选数据集即选真值，
+ *   服务端按 `root/gt/{dataset}.csv` 推导；显式给出时以该文件为准）；
  * - `dataset_root`：数据集根（留空回落进程 override / settings；请求字段
  *   是优先级最高的第三个覆盖入口，一次性不持久化）。
  * gt_path/dataset_root 留空即不携带（服务端 None 语义同效）。 */
@@ -203,7 +203,7 @@ export type EvalFileName =
   | 'meta.json'
   | 'progress.jsonl'
 
-/** 可评数据集列表（畸形 gt 已在扫描层跳过；overlap 对当前标签库）。 */
+/** 可评数据集列表（畸形 gt 已在扫描层跳过；数据集=gt 文件，零库依赖）。 */
 export function listDatasets(): Promise<DatasetInfo[]> {
   return apiFetch<DatasetInfo[]>('/api/v1/eval/closed/datasets')
 }

@@ -133,13 +133,22 @@ def root(tmp_path):
 # ---------------------------------------------------------------- 扫描
 
 def test_scan_datasets_skips_invalid(root):  # Review Focus 1
-    infos = scan_datasets(root, library_tag_ids={"t1", "t9"})
+    infos = scan_datasets(root)
     assert [i.id for i in infos] == ["emotion"]
-    assert (infos[0].n_movies, infos[0].n_tags, infos[0].library_overlap) == (3, 4, 2)
+    assert (infos[0].n_movies, infos[0].n_tags) == (3, 4)
+    # 交集口径退役（数据集列表优化 Task 2）：DatasetInfo 不再有库交集字段
+    assert not hasattr(infos[0], "library_overlap")
+
+
+def test_scan_datasets_new_signature(root):
+    """scan_datasets 新签名只收 root：library_tag_ids 形参已随数据集交集
+    退役删除（数据集发现零库依赖——gt 目录下的 csv 文件就是数据集）。"""
+    with pytest.raises(TypeError):
+        scan_datasets(root, set())  # type: ignore[misc]
 
 
 def test_scan_datasets_usable_excludes_missing_content(root):
-    assert scan_datasets(root, set())[0].usable_movies == ["tt0000001", "tt0000002"]
+    assert scan_datasets(root)[0].usable_movies == ["tt0000001", "tt0000002"]
 
 
 # ---------------------------------------------------------------- gt 加载
@@ -159,10 +168,10 @@ def test_load_gt_shape(root):
 
 def test_gt_cache_rereads_after_mtime_change(root):
     # 进程内缓存按 (path, mtime) 失效：文件变化后复扫必须看到新行数
-    assert scan_datasets(root, set())[0].n_movies == 3
+    assert scan_datasets(root)[0].n_movies == 3
     with (Path(root) / "gt" / "emotion.csv").open("a", encoding="utf-8") as f:
         f.write("tt0000009,t1,0.5\n")
-    assert scan_datasets(root, set())[0].n_movies == 4
+    assert scan_datasets(root)[0].n_movies == 4
 
 
 # ---------------------------------------------------------------- 影片加载

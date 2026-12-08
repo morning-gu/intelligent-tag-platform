@@ -4,8 +4,8 @@ llm-raw）：14 端点 + 错误映射 + app 装配；open-eval Task 6 追加开�
 
 路由契约钉死（plan Task 6，全部端点 require_admin）：
 - GET /datasets → DatasetInfoOut（usable_movies 输出为**数量**；畸形 gt
-  文件在扫描层就被跳过，API 列表只见合法数据集；overlap 对「当前标签
-  库」= 进程内最近一次起跑所用的 xlsx 库——数据层重构 Task 10 起零 DB）；
+  文件在扫描层就被跳过，API 列表只见合法数据集；gt 目录下的 csv 文件
+  就是数据集——列表零库依赖，library_overlap 键已随交集口径退役）；
 - GET /datasets/{id}/movies → [{tt, title}]（未知 dataset 404）；
 - POST /runs（Task 10 三路径输入）：错误映射集中在编排层——输入路径
   422（library_xlsx_path 必填/文件存在、gt_path 或 dataset 至少其一、
@@ -100,8 +100,8 @@ def _seed_dataset_and_library(client: TestClient) -> Path:
     - 库 = eval 根下 library.xlsx（双表模板形制，t1/t2/t7/t9 与 gt 全
       交集）——起跑请求缺省的 library_xlsx_path 指向它（数据层重构
       Task 10：评测库来自磁盘 xlsx，DB 不再灌评测库）；
-    - 进程内「当前标签库」（datasets overlap / movies 名称回填的口径
-      源）同步指到该库——等价于一次起跑后的 remember 状态，供不起跑
+    - 进程内「当前标签库」（movies 端点 gt∩库相关集与 misses 名称回填
+      的口径源）同步指到该库——等价于一次起跑后的 remember 状态，供不起跑
       就调读侧端点的用例；
     - 激活 closed 模板由建表钩子自动播种（见模块 docstring），无需手插。
     """
@@ -200,7 +200,8 @@ def _await_busy_released(service, timeout: float = 5.0) -> None:
 
 
 def test_datasets_endpoint_shape(client):
-    """GET /datasets：合法数据集列表 + 字段契约（usable_movies 是数量）。"""
+    """GET /datasets：合法数据集列表 + 字段契约（usable_movies 是数量；
+    交集口径退役——响应不含 library_overlap 键）。"""
     _seed_dataset_and_library(client)
     r = client.get(f"{_BASE}/datasets")
     assert r.status_code == 200
@@ -208,7 +209,8 @@ def test_datasets_endpoint_shape(client):
     # 畸形 bad.csv 被扫描层跳过：列表只有 emotion
     assert len(rows) == 1 and rows[0]["id"] == "emotion"
     assert rows[0]["n_movies"] == 3 and rows[0]["n_tags"] == 4
-    assert rows[0]["library_overlap"] == 4  # gt {t1,t2,t7,t9} ∩ 评测库全集
+    # 数据集=gt 文件，列表零库依赖：library_overlap 键已退役
+    assert "library_overlap" not in rows[0]
     # usable_movies 输出为数量：tt0000003 只有 gt 分没有 content.json → 2
     assert rows[0]["usable_movies"] == 2
     assert rows[0]["gt_path"].endswith("emotion.csv")
@@ -387,22 +389,24 @@ def test_start_run_dataset_root_request_priority(client, tmp_path):
         "root": str(root_b), "is_default": False}
 
 
-def test_datasets_overlap_uses_run_library(client):
-    """overlap 口径切内存库（零 DB）：无起跑 → 0；起跑（xlsx 库）后 →
-    gt∩库（remember 语义——最近一次起跑所用的库）。"""
+def test_datasets_response_has_no_overlap_key(client):
+    """交集口径退役（数据集列表优化 Task 2）：datasets 响应零库依赖——
+    起跑（xlsx 库进入进程）前后都不含 library_overlap 键，列表与
+    remember 的「当前标签库」状态无关。"""
     root = Path(client.app.state.settings.eval_dataset_root)
     _write_dataset(root)
-    # 库文件就位但未起跑：库未进入进程 → overlap 0（宁缺勿假）
+    # 库文件就位但未起跑：库未进入进程
     (root / "library.xlsx").write_bytes(_eval_xlsx_bytes())
     rows = client.get(f"{_BASE}/datasets").json()
-    assert rows[0]["library_overlap"] == 0
+    assert "library_overlap" not in rows[0]
     r = _start_run(client)
     assert r.status_code == 200
     run_id = r.json()["run_id"]
     _await_terminal(client, run_id)
     _await_busy_released(client.app.state.closed_eval)
+    # 起跑后库已 remember 进进程：列表依旧零库依赖（不再读库算交集）
     rows = client.get(f"{_BASE}/datasets").json()
-    assert rows[0]["library_overlap"] == 4  # gt {t1,t2,t7,t9} ∩ xlsx 库
+    assert "library_overlap" not in rows[0]
 
 
 # ---------------------------------------------------------------- 端到端

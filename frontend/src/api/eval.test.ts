@@ -1,10 +1,11 @@
 // 闭环评测 API 契约测试：mock apiFetch 模块，断言数据集列表/影片清单/
 // 起跑/取消/历史/详情/报告端点的路径与方法形状、起跑载荷 JSON 序列化
-// （三路径输入——数据层重构 Task 13：library_xlsx_path 必填、
-// gt_path/dataset_root 留空不携带），以及 fileUrl 纯路径拼接（不走
-// apiFetch）。类型形状与后端
+// （library_xlsx_path 必填；gt_path 请求字段保留兼容——UI 不再填，服务端
+// 按 dataset 推导；dataset_root 留空不携带），以及 fileUrl 纯路径拼接
+// （不走 apiFetch）。类型形状与后端
 // tagplatform/api/routers/eval.py 的 Pydantic 模型、closed_eval 的
-// report.json 结构对齐（None → null 口径）。
+// report.json 结构对齐（None → null 口径；DatasetInfo 不含交集键——
+// 数据集=gt 文件，列表零库依赖）。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiFetch } from './client'
 import {
@@ -17,6 +18,7 @@ import {
   listRuns,
   startRun,
   type ClosedEvalReport,
+  type DatasetInfo,
   type StartRunRequest,
 } from './eval'
 
@@ -36,23 +38,25 @@ afterEach(() => {
 })
 
 describe('取数端点契约', () => {
-  it('listDatasets：GET /api/v1/eval/closed/datasets', async () => {
-    mockedApiFetch.mockResolvedValue([
-      {
-        id: 'movie-tags-silver',
-        gt_path: 'datasets/movie-tags/gt.csv',
-        n_movies: 1100,
-        n_tags: 82,
-        library_overlap: 83,
-        usable_movies: 297,
-      },
-    ] as never)
+  it('listDatasets：GET /api/v1/eval/closed/datasets（响应不含交集键）', async () => {
+    // 交集口径退役（数据集列表优化 Task 2）：DatasetInfo 不再有
+    // library_overlap——夹具按类型直接钉形（重新加回必填字段会让此处
+    // 编译失败，契约即文档）
+    const row: DatasetInfo = {
+      id: 'movie-tags-silver',
+      gt_path: 'datasets/movie-tags/gt.csv',
+      n_movies: 1100,
+      n_tags: 82,
+      usable_movies: 297,
+    }
+    mockedApiFetch.mockResolvedValue([row] as never)
 
     const datasets = await listDatasets()
 
     expect(mockedApiFetch).toHaveBeenCalledWith('/api/v1/eval/closed/datasets')
     expect(datasets).toHaveLength(1)
     expect(datasets[0].usable_movies).toBe(297)
+    expect(datasets[0]).not.toHaveProperty('library_overlap')
   })
 
   it('listMovies：GET /api/v1/eval/closed/datasets/{dataset_id}/movies', async () => {
@@ -113,9 +117,10 @@ describe('起跑/取消端点契约', () => {
   it('startRun：POST /api/v1/eval/closed/runs，载荷 JSON 序列化（全参数）', async () => {
     mockedApiFetch.mockResolvedValue({ run_id: 'run-1' } as never)
     // 注解钉死 mode 词表（字面量宽化为 string 会编译报错——契约即文档）。
-    // 自定义 θ/K 已退役（报告重设计 2026-12-01）；三路径输入（数据层重构
-    // Task 13）：library_xlsx_path 必填、gt_path 显式优先、dataset_root
-    // 一次性最高优先覆盖（后端口径见 routers/eval.py 的 StartRunRequest）
+    // 自定义 θ/K 已退役（报告重设计 2026-12-01）；library_xlsx_path 必填；
+    // gt_path 请求字段保留兼容（显式优先——UI 不再填，服务端按 dataset
+    // 推导）；dataset_root 一次性最高优先覆盖（后端口径见 routers/
+    // eval.py 的 StartRunRequest）
     const req: StartRunRequest = {
       dataset: 'movie-tags-silver',
       movies: { mode: 'custom', ids: ['tt0111161', 'tt1375666'] },

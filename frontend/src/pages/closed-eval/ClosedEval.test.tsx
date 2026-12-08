@@ -1,7 +1,7 @@
 // 闭环评测页测试：mock ../api/eval 的取数函数（页面只依赖该模块，mock 到
 // 模块边界即隔离网络），覆盖：挂载双拉与历史行渲染（状态 Tag 文案、指标列、
-// null 一律「暂无」——None≠0 纪律）、起跑载荷组装（三路径输入——数据层
-// 重构 Task 13：library_xlsx_path 必填留空被表单拦下、gt_path 填写才携带、
+// null 一律「暂无」——None≠0 纪律）、起跑载荷组装（library_xlsx_path 必填
+// 留空被表单拦下、gt 输入已退役——数据集即真值，载荷不含 gt_path、
 // dataset_root 取根输入挂载预填值；422 三路径校验明细在表单区 Alert 透出；
 // 并发默认 4、custom 选片 ids）、活跃 run 的
 // 起跑禁用+提示（挂载从历史发现 running 行 → getRun 接管轮询——Review
@@ -91,7 +91,6 @@ const DATASETS: DatasetInfo[] = [
     gt_path: '/cache/MovieTags/gt/genome-scores.csv',
     n_movies: 131,
     n_tags: 147,
-    library_overlap: 83,
     usable_movies: 131,
   },
   {
@@ -99,7 +98,6 @@ const DATASETS: DatasetInfo[] = [
     gt_path: '/cache/MovieTags/gt/genome-tags-83.csv',
     n_movies: 131,
     n_tags: 83,
-    library_overlap: 61,
     usable_movies: 129,
   },
 ]
@@ -454,7 +452,7 @@ describe('ClosedEval 闭环评测页', () => {
     render(<ClosedEval />)
     await screen.findByText('2026-11-19 10:00:00')
 
-    await selectDataset('genome-scores（交集 83）')
+    await selectDataset('genome-scores')
     // 三路径输入（Task 13）：库 xlsx 必填；gt 留空不携带（服务端按
     // 根/gt/{dataset}.csv 推导）；dataset_root 取根输入的挂载预填值
     await fillStartPaths()
@@ -485,7 +483,7 @@ describe('ClosedEval 闭环评测页', () => {
     render(<ClosedEval />)
     await screen.findByText('2026-11-19 10:00:00')
 
-    await selectDataset('genome-scores（交集 83）')
+    await selectDataset('genome-scores')
     await fillStartPaths()
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
 
@@ -500,27 +498,27 @@ describe('ClosedEval 闭环评测页', () => {
     })
   })
 
-  it('起跑三路径：gt 文件路径填写进载荷（显式优先于 dataset 推导口径）', async () => {
+  it('起跑表单无 gt 文件输入（数据集即真值），载荷不含 gt_path 键', async () => {
     mockIdleApis()
     mockedStartRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
     mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
     render(<ClosedEval />)
     await screen.findByText('2026-11-19 10:00:00')
 
-    await selectDataset('genome-scores（交集 83）')
+    // gt 文件输入已随「gt 非必选」退役：选数据集即选真值（服务端按
+    // root/gt/{dataset}.csv 推导），表单不再出现 gt 文件路径输入
+    expect(screen.queryByRole('textbox', { name: 'gt 文件路径' })).not.toBeInTheDocument()
+    await selectDataset('genome-scores')
     await fillStartPaths()
-    fireEvent.change(screen.getByRole('textbox', { name: 'gt 文件路径' }), {
-      target: { value: '/cache/MovieTagsV2/gt/genome-scores.csv' },
-    })
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
 
     await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
+    // 严格深比较：载荷不含 gt_path 键（gt 由服务端按 dataset 推导）
     expect(mockedStartRun).toHaveBeenCalledWith({
       dataset: 'genome-scores',
       movies: { mode: 'preset30' },
       concurrency: 4,
       library_xlsx_path: '/cache/library.xlsx',
-      gt_path: '/cache/MovieTagsV2/gt/genome-scores.csv',
       dataset_root: '/cache/MovieTags',
     })
   })
@@ -530,7 +528,7 @@ describe('ClosedEval 闭环评测页', () => {
     render(<ClosedEval />)
     await screen.findByText('2026-11-19 10:00:00')
 
-    await selectDataset('genome-scores（交集 83）')
+    await selectDataset('genome-scores')
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
 
     expect(await screen.findByText('请填写标签库 xlsx 文件路径')).toBeInTheDocument()
@@ -544,7 +542,7 @@ describe('ClosedEval 闭环评测页', () => {
     render(<ClosedEval />)
     await screen.findByText('2026-11-19 10:00:00')
 
-    await selectDataset('genome-scores（交集 83）')
+    await selectDataset('genome-scores')
     await fillStartPaths()
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
 
@@ -564,7 +562,7 @@ describe('ClosedEval 闭环评测页', () => {
     render(<ClosedEval />)
     await screen.findByText('2026-11-19 10:00:00')
 
-    await selectDataset('genome-scores（交集 83）')
+    await selectDataset('genome-scores')
     fireEvent.click(screen.getByRole('radio', { name: '自定义' }))
 
     // custom 选中后按数据集拉影片清单
@@ -592,7 +590,7 @@ describe('ClosedEval 闭环评测页', () => {
     render(<ClosedEval />)
     await screen.findByText('2026-11-19 10:00:00')
 
-    await selectDataset('genome-scores（交集 83）')
+    await selectDataset('genome-scores')
     fireEvent.click(screen.getByRole('radio', { name: '自定义' }))
     await waitFor(() => expect(mockedListMovies).toHaveBeenCalledWith('genome-scores'))
 
@@ -614,7 +612,7 @@ describe('ClosedEval 闭环评测页', () => {
     render(<ClosedEval />)
     await screen.findByText('2026-11-19 10:00:00')
 
-    await selectDataset('genome-scores（交集 83）')
+    await selectDataset('genome-scores')
     fireEvent.click(screen.getByRole('radio', { name: '自定义' }))
     await waitFor(() => expect(mockedListMovies).toHaveBeenCalledWith('genome-scores'))
 
@@ -666,7 +664,7 @@ describe('ClosedEval 闭环评测页', () => {
       render(<ClosedEval />)
       await screen.findByText('2026-11-19 10:00:00')
 
-      await selectDataset('genome-scores（交集 83）')
+      await selectDataset('genome-scores')
       await fillStartPaths()
       fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
 
@@ -702,7 +700,7 @@ describe('ClosedEval 闭环评测页', () => {
       render(<ClosedEval />)
       await screen.findByText('2026-11-19 10:00:00')
 
-      await selectDataset('genome-scores（交集 83）')
+      await selectDataset('genome-scores')
       await fillStartPaths()
       fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
 
@@ -796,7 +794,7 @@ describe('ClosedEval 闭环评测页', () => {
     render(<ClosedEval />)
     await screen.findByText('2026-11-19 10:00:00')
 
-    await selectDataset('genome-scores（交集 83）')
+    await selectDataset('genome-scores')
     await fillStartPaths()
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
 

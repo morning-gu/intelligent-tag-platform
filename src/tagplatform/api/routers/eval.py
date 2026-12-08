@@ -179,7 +179,7 @@ def list_datasets(
     _admin: AuthUser = Depends(require_admin),
     service=Depends(get_closed_eval),
 ) -> list[DatasetInfoOut]:
-    """可评数据集列表（畸形 gt 已在扫描层跳过；overlap 对当前标签库）。"""
+    """可评数据集列表（畸形 gt 已在扫描层跳过；数据集=gt 文件，零库依赖）。"""
     return eval_orch.list_datasets(service)
 
 

@@ -1,13 +1,14 @@
 // 联网搜索评测页（admin）：零漂移干跑联网搜索管线（获奖新词 + 库内来源
 // 命中两路产出，无评审步骤——纯统计型报告）的页签。四块视图镜像
-// OpenEval.tsx：① 创建表单——数据集下拉、标签库 xlsx 路径与 gt 文件路径
-// （三路径输入——数据层重构 Task 13：库 xlsx 必填（评测链零 DB，库装配
-// 唯一来源就是这份 xlsx）、gt 留空按 根/gt/{数据集}.csv 推导；数据集根
+// OpenEval.tsx：① 创建表单——数据集下拉（自动识别清单，唯一真值选择——
+// 数据集就是 gt 文件，gt 文件路径输入已随「gt 非必选」退役：服务端按
+// 根/gt/{数据集}.csv 推导）、标签库 xlsx 路径（库 xlsx 必填——评测链零
+// DB，库装配唯一来源就是这份 xlsx；数据集根
 // 复用页顶既有根输入——请求字段是优先级最高的一次性覆盖，所见即所跑）、
 // 影片集三态（试点 30 / 全部 / 自定义多选，清单来自
 // datasets/{id}/movies）、search_provider（bocha/
 // baidu——并发度由服务端默认补齐，表单不暴露）；起跑 422（三路径校验：
-// 库文件不存在/解析失败、gt 缺失、根非目录）的明细在表单区 Alert 透出，
+// 库文件不存在/解析失败、根非目录）的明细在表单区 Alert 透出，
 // 其余错误走 toast；② 进行中卡片——进度条 done/total + 取消
 // （受理语义，status 转 cancelled 终态由轮询发现，受理后不清轮询）；
 // ③ 历史表——五摘要列（奖项数/来源数/新词占比/有资料占比/片均产出）
@@ -103,15 +104,15 @@ const STATUS_COLORS: Record<string, string> = {
 }
 
 /** 表单值：dataset 必选；movieMode 三态；search_provider 默认 bocha；
- * 三路径输入（Task 13）：library_xlsx_path 必填、gt_path 留空走推导
- * （dataset_root 不在表单——复用页顶根输入的当前值）。 */
+ * library_xlsx_path 必填（gt 文件输入已退役——选数据集即选真值，服务端按
+ * 根/gt/{dataset}.csv 推导；dataset_root 不在表单——复用页顶根输入的
+ * 当前值）。 */
 interface WebSearchEvalFormValues {
   dataset: string
   movieMode: MovieSelection['mode']
   ids?: string[]
   search_provider?: 'bocha' | 'baidu'
   library_xlsx_path: string
-  gt_path?: string
 }
 
 /** 数值列的 null 口径：None≠0，一律「暂无」。 */
@@ -426,13 +427,12 @@ export default function WebSearchEval() {
     const req: StartWebSearchRunRequest = {
       dataset: values.dataset,
       movies: selection,
-      // 三路径输入（Task 13）：库 xlsx 必填（表单校验拦空）；gt 留空走
-      // 根/gt/{dataset}.csv 推导；dataset_root 取根输入当前值——请求字段
-      // 优先级高于进程 override，所见即所跑
+      // 输入装配（gt 非必选）：库 xlsx 必填（表单校验拦空）；gt 由服务端按
+      // 根/gt/{dataset}.csv 推导（gt 文件输入已退役，数据集即真值——载荷
+      // 不含 gt_path）；dataset_root 取根输入当前值——请求字段优先级高于
+      // 进程 override，所见即所跑
       library_xlsx_path: values.library_xlsx_path.trim(),
     }
-    const gtPath = values.gt_path?.trim()
-    if (gtPath) req.gt_path = gtPath
     const root = rootInput.trim()
     if (root) req.dataset_root = root
     if (values.search_provider) {
@@ -456,7 +456,7 @@ export default function WebSearchEval() {
       })
       beginPolling(run_id)
     } catch (err) {
-      // 422（三路径校验：库文件不存在/解析失败、gt 缺失或不存在、根非
+      // 422（输入校验：库文件不存在/解析失败、根非
       // 目录）的明细在表单区 Alert 透出；409（三方互斥竞态——任一服务
       // 占用，detail 带占用 run_id）/400/404 走 toast
       if (err instanceof ApiError && err.status === 422) {
@@ -516,7 +516,8 @@ export default function WebSearchEval() {
 
   const datasetOptions = datasets.map((d) => ({
     value: d.id,
-    label: `${d.id}（交集 ${d.library_overlap}）`,
+    // 数据集=gt 文件（零库依赖）：交集数提示已退役，选项只出 id
+    label: d.id,
   }))
 
   /** 起跑禁用口径：closed/open/websearch 任一活跃（三方互斥的前端半边）。
@@ -626,16 +627,6 @@ export default function WebSearchEval() {
             <Input
               aria-label="标签库 xlsx 路径"
               placeholder="服务器上的标签库 xlsx 文件路径，如 /cache/library.xlsx"
-            />
-          </Form.Item>
-          <Form.Item
-            name="gt_path"
-            label="gt 文件路径"
-            extra="留空按 根目录/gt/{数据集}.csv 推导；填写则以该文件为准"
-          >
-            <Input
-              aria-label="gt 文件路径"
-              placeholder="如 /cache/MovieTags/gt/movie-tags-silver.csv"
             />
           </Form.Item>
           <Form.Item name="movieMode" label="影片集" initialValue="preset30">

@@ -308,9 +308,8 @@ class OpenEvalService:
         """`dataset_root_owner`：ClosedEvalService 实例——共享数据集状态
         挂闭环服务（数据集根 override：open 的数据集三端点
         Depends(get_closed_eval)，override 只写闭环服务，本服务的
-        effective_root 直读 owner；当前标签库：Task 10 起本服务起跑成功
-        后经 owner.remember_library 回写，datasets overlap / misses 名称
-        回填随最近一次任一评测起跑走）；
+        effective_root 直读 owner；owner 的「当前标签库」回写已随
+        datasets 交集口径退役删除，本服务不再写 owner 的库状态）；
         `busy_probe`：对端评测服务的活跃 run 无锁读
         （active_run_id_lockless）——跨服务互斥用，见模块 docstring。
         评审客户端在构造时按 settings 建立一次（make_review_client：
@@ -373,7 +372,7 @@ class OpenEvalService:
         # gt：显式路径优先；缺省按 dataset id 走扫描校验（兼容口径——
         # 未知/畸形 dataset 的报错文案与既往一致）
         if gt_path is None:
-            info = next((i for i in scan_datasets(root, set())
+            info = next((i for i in scan_datasets(root)
                          if i.id == dataset_id), None)
             if info is None:
                 raise EvalValidationError(
@@ -429,12 +428,10 @@ class OpenEvalService:
                 failed=0, started_at=started_at)
             self._cancel_events[run_id] = threading.Event()
             self._active_run_id = run_id
-        # run 实际启动后同步共享的「当前标签库」（closed 服务的
-        # current_library——datasets overlap / misses 名称回填的口径源，
-        # 三模式一致：最近一次任一评测起跑所用的库；无 owner 时无处可记，
-        # 库快照只随本 run 的 job.context 存在）
-        if self.dataset_root_owner is not None:
-            self.dataset_root_owner.remember_library(library)
+        # （原「起跑后向 owner 回写当前标签库」已随 datasets 交集口径退役
+        # 删除——该共享库的唯一剩余消费者是 closed movies 端点的名称回填，
+        # open 起跑的库与 closed run 的 badcase 口径无关；库快照只随本 run
+        # 的 job.context 存在）
 
         meta = {
             "run_id": run_id,

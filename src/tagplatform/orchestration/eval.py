@@ -14,8 +14,8 @@ websearch_service.WebSearchEvalService（数据集扫描/干跑运行器/报告�
 
 - `get_dataset_root`     当前生效数据集根（override ?? .env 默认）
 - `set_dataset_root`     设置数据集根（目录存在 + 扫描出数据集才生效）
-- `list_datasets`        可评数据集列表（overlap 对「当前标签库」=
-                         进程内最近一次起跑所用的 xlsx 库）
+- `list_datasets`        可评数据集列表（数据集=gt 文件，零库依赖——
+                         交集口径已随「gt 非必选」退役）
 - `list_dataset_movies`  数据集 usable 影片清单（选片列表）
 - `create_eval_run`      起跑（错误映射集中处：三路径输入 422 → 未知
                          dataset 404 → 校验失败 400 → busy 409）
@@ -134,14 +134,14 @@ class DatasetRootOut(BaseModel):
 
 
 class DatasetInfoOut(BaseModel):
-    """数据集视图：usable_movies 输出为**数量**（服务层是清单——列表页只要
-    计数，选片清单走 /movies 端点）。"""
+    """数据集视图（usable_movies 输出为**数量**——服务层是清单，列表页只要
+    计数，选片清单走 /movies 端点；数据集=gt 文件零库依赖，交集口径已
+    退役）。"""
 
     id: str
     gt_path: str
     n_movies: int
     n_tags: int
-    library_overlap: int
     usable_movies: int
 
 
@@ -413,17 +413,10 @@ class MovieDetailOut(BaseModel):
 # ---------------------------------------------------------------- 内部装配
 
 
-def _library_tag_ids(service) -> list[str]:
-    """「当前标签库」（进程内最近一次起跑所用，service.current_library——
-    Task 10 零 DB 后 overlap 的口径源）的全部 tag_id；无 → 空表：overlap
-    全 0，如实反映。"""
-    library = service.current_library
-    return [tag.tag_id for tag in library.tags()] if library else []
-
-
 def _library_tag_map(service) -> dict[str, str]:
-    """「当前标签库」tag_id → tag_name 映射（misses 名称回填、gt∩库相关集
-    的口径源——与 _library_tag_ids 同库同款容错：无 → 空表）。"""
+    """「当前标签库」（closed 起跑随 library 形参 remember 进程的库快照）
+    tag_id → tag_name 映射（misses 名称回填、gt∩库相关集的口径源——
+    评测链零 DB 后库只随起跑进入进程；无 → 空表，如实反映）。"""
     library = service.current_library
     return ({tag.tag_id: tag.tag_name for tag in library.tags()}
             if library else {})
@@ -491,8 +484,7 @@ def _dataset_or_404(root: str, dataset_id: str):
     root 为当前生效根（service.effective_root）——页面级 override 后，
     数据集的存在性以新根为准。
     """
-    info = next((i for i in scan_datasets(root, set())
-                 if i.id == dataset_id), None)
+    info = next((i for i in scan_datasets(root) if i.id == dataset_id), None)
     if info is None:
         raise HTTPException(
             status_code=404,
@@ -636,7 +628,7 @@ def set_dataset_root(service, root: str) -> DatasetRootOut:
         raise HTTPException(
             status_code=400,
             detail=f"数据集根目录不存在或不是目录：{root}")
-    if not scan_datasets(root, set()):
+    if not scan_datasets(root):
         raise HTTPException(
             status_code=400,
             detail=f"目录 {root} 下未扫描到有效数据集（需 gt 三列 CSV）")
@@ -645,12 +637,11 @@ def set_dataset_root(service, root: str) -> DatasetRootOut:
 
 
 def list_datasets(service) -> list[DatasetInfoOut]:
-    """可评数据集列表（畸形 gt 已在扫描层跳过；overlap 对「当前标签库」
-    ——Task 10 零 DB 后即进程内最近一次起跑所用的 xlsx 库，无起跑 → 0）。"""
-    infos = scan_datasets(service.effective_root, _library_tag_ids(service))
+    """可评数据集列表（畸形 gt 已在扫描层跳过；数据集=gt 目录下的 csv 文件，
+    零库依赖——交集口径已随「gt 非必选」退役，列表不再读任何标签库）。"""
+    infos = scan_datasets(service.effective_root)
     return [DatasetInfoOut(id=i.id, gt_path=i.gt_path, n_movies=i.n_movies,
-                           n_tags=i.n_tags, library_overlap=i.library_overlap,
-                           usable_movies=len(i.usable_movies))
+                           n_tags=i.n_tags, usable_movies=len(i.usable_movies))
             for i in infos]
 
 
@@ -785,8 +776,9 @@ def get_run_movies(
     历史 run 即时可用）——失败置顶、P@K 升序的坏例优先；门参四参
     （k/theta1/theta2/n，校验对固定常量、缺省 10/0.2/0.8/3 与记录行
     同源；非法值 400 带合法清单），档位包层回传、前端表头按其拼字面量。
-    gt∩库相关集按「当前标签库」（service.current_library——Task 10 零 DB
-    后即最近一次起跑所用的 xlsx 库）算。"""
+    gt∩库相关集按「当前标签库」（closed 起跑随 library 形参 remember 进
+    service.current_library 的库快照——评测链零 DB 后库只随起跑进入
+    进程）算。"""
     rows = _movies_read(settings, run_id)
     payload = summarize_movies(
         rows, set(_library_tag_map(service)),

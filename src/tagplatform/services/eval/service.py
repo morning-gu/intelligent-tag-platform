@@ -275,9 +275,10 @@ class ClosedEvalService:
         # 进程内生效，重启回落 settings 默认；起跑时经 effective_root 快照
         # （Task 10 起 start 的 dataset_root 形参是优先级更高的第三入口）
         self.dataset_root_override: str | None = None
-        # 当前标签库（Task 10）：最近一次起跑所用的库快照——评测链零 DB
-        # 后，datasets 列表 overlap 与 movies 端点的 misses 名称回填按它算
-        # （open/websearch 经 dataset_root_owner 共享本状态）
+        # 当前标签库（Task 10）：closed 起跑随 library 形参更新的库快照——
+        # 评测链零 DB 后库只随起跑进入进程，movies 端点（badcase 视图）的
+        # gt∩库相关集与 misses 名称回填按它算（datasets 列表的交集口径
+        # 已随「gt 非必选与数据集交集退役」删除，本状态不再喂列表）
         self.current_library: TagLibrary | None = None
 
     @property
@@ -288,12 +289,12 @@ class ClosedEvalService:
                 else self.settings.eval_dataset_root)
 
     def remember_library(self, library: TagLibrary) -> None:
-        """记录「当前标签库」（进程内）：最近一次起跑所用的库快照。
+        """记录「当前标签库」（进程内）：起跑传入的库快照。
 
         数据层重构 Task 10 口径：评测链零 DB，库只随起跑进入进程——
-        list_datasets 的 overlap 与 movies 端点的 misses 名称回填不再读
-        tag_catalog/tag_define，改读本属性（未起跑 → None，按空库如实
-        反映）。open/websearch 起跑经 dataset_root_owner 调本方法同步。
+        movies 端点（badcase 视图）的 gt∩库相关集与 misses 名称回填不再
+        读 tag_catalog/tag_define，改读本属性（未起跑 → None，按空库如实
+        反映）。datasets 列表的交集口径已退役（不再读本属性）。
         """
         self.current_library = library
 
@@ -336,7 +337,7 @@ class ClosedEvalService:
         # gt：显式路径优先；缺省按 dataset id 走扫描校验（兼容口径——
         # 未知/畸形 dataset 的报错文案与既往一致），再统一按文件读表
         if gt_path is None:
-            info = next((i for i in scan_datasets(root, set())
+            info = next((i for i in scan_datasets(root)
                          if i.id == dataset_id), None)
             if info is None:
                 raise EvalValidationError(

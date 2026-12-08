@@ -22,9 +22,9 @@ export type { DatasetInfo, DatasetRootInfo, MovieRef, MovieSelection, RunStatus 
  * search_provider 可选（bocha/baidu），其余策略（含并发度）走服务端
  * 默认——表单不再暴露并发度字段。三路径输入（数据层重构 Task 10/13）
  * 同闭环：library_xlsx_path 必填（类型层钉死——评测链零 DB，库装配唯一
- * 来源就是这份 xlsx）、gt_path 显式优先（与 dataset 至少其一，留空按
- * root/gt/{dataset}.csv 推导）、dataset_root 留空回落进程
- * override/settings（一次性最高优先覆盖）。 */
+ * 来源就是这份 xlsx）、gt_path 兼容可选（UI 不再填——选数据集即选真值，
+ * 服务端按 root/gt/{dataset}.csv 推导；显式给出时以该文件为准）、
+ * dataset_root 留空回落进程 override/settings（一次性最高优先覆盖）。 */
 export interface StartWebSearchRunRequest {
   dataset: string
   movies: MovieSelection
