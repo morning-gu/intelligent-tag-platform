@@ -1,8 +1,10 @@
 """开放评测干跑运行器（OpenEvalService）：守护线程 + run 生命周期（Task 4）。
 
 与闭环运行器（service.py ClosedEvalService）同构：起跑校验（spec 钉死
-顺序）→ 起跑时 `load_assembly_context("open")` 装配一次（快照语义，库/
-策略/生产器起跑时定格，随 _OpenJob 快照携带）→ daemon worker 持线程池
+顺序）→ 起跑时 `load_assembly_context("open", library=...)` 装配一次
+（快照语义，库/策略/生产器起跑时定格，随 _OpenJob 快照携带——数据层
+重构 Task 10：库经 start 的 library 形参显式传入，编排层
+library_from_xlsx 读磁盘 xlsx 桥接，评测链零 DB）→ daemon worker 持线程池
 逐片生成 → 终态落盘。每片走与正式生成零漂移的路径：`build_spec`（同一
 装配函数对的纯内存第二级）→ `OpenTagProducer.produce`（producer 本就
 不落库），干跑全程对业务表零写入；评测产物只写
@@ -82,9 +84,11 @@ from tagplatform.schemas import ContentJSON
 from tagplatform.capabilities.llm.timing import elapsed_ms, timed_stage, timing_audit
 from tagplatform.capabilities.prompts.open_review import REVIEW_PROMPT_VERSION
 from tagplatform.services.eval.dataset import (
+    _gt_path,
     load_movie_content,
     scan_datasets,
     select_movies,
+    usable_movies_from_gt,
 )
 from tagplatform.services.eval.open_report import (
     OPEN_MOUNT_FIELDS,
@@ -105,6 +109,7 @@ from tagplatform.services.generation.assemble import (
 )
 from tagplatform.services.generation.base import GenerationPolicy
 from tagplatform.services.generation.open.mtg.prompts import ALL_MODALITIES, film_frame_parts
+from tagplatform.services.tags.library import TagLibrary
 from tagplatform.settings import Settings
 
 __all__ = [
@@ -279,7 +284,8 @@ class OpenEvalService:
     """开放评测干跑运行器：起跑校验 → 线程池逐片生成+评审 → 终态落盘。
 
     DB 零写入红线（spec §5/§9，与闭环同款）：起跑时
-    `load_assembly_context("open")` 装配一次，`_run_movie` 只调
+    `load_assembly_context("open", library=...)` 装配一次（Task 10 起
+    库经 start 的 library 形参显式传入——装配零 DB），`_run_movie` 只调
     `build_spec` 与 `context.producer.produce`（第二参传 None——producer
     本不落库），干跑循环全程零 DB 交互；评测唯一的写盘位置是
     `settings.open_eval_output_root/<run_id>/`（audit/ 由管线经 produce
@@ -299,9 +305,12 @@ class OpenEvalService:
 
     def __init__(self, llm, embedder, settings: Settings, *,
                  dataset_root_owner=None, busy_probe: Callable[[], str | None] | None = None) -> None:
-        """`dataset_root_owner`：ClosedEvalService 实例——数据集根共享其
-        override 状态（open 的数据集三端点 Depends(get_closed_eval)，
-        override 只写闭环服务；本服务的 effective_root 直读 owner）；
+        """`dataset_root_owner`：ClosedEvalService 实例——共享数据集状态
+        挂闭环服务（数据集根 override：open 的数据集三端点
+        Depends(get_closed_eval)，override 只写闭环服务，本服务的
+        effective_root 直读 owner；当前标签库：Task 10 起本服务起跑成功
+        后经 owner.remember_library 回写，datasets overlap / misses 名称
+        回填随最近一次任一评测起跑走）；
         `busy_probe`：对端评测服务的活跃 run 无锁读
         （active_run_id_lockless）——跨服务互斥用，见模块 docstring。
         评审客户端在构造时按 settings 建立一次（make_review_client：
@@ -335,25 +344,49 @@ class OpenEvalService:
 
     def start(self, dataset_id: str, movies: dict, *,
               concurrency: int = DEFAULT_CONCURRENCY,
+              library: TagLibrary | None = None,
+              gt_path: str | None = None,
+              dataset_root: str | None = None,
               policy: GenerationPolicy | None = None,
               generation_batch: tuple[int, int] | None = None,
               wait: bool = False) -> str:
         """起一次开放评测 run（校验 → 注册 → 骨架 → daemon worker）→ run_id。
 
-        校验序：数据集存在 → 选片非空 → concurrency ≥ 1 → 生产模态配置
+        三路径输入（数据层重构 Task 10，编排层已完成输入校验后调用）：
+        `library`（起跑库快照——编排层 library_from_xlsx 桥接，评测链零 DB
+        的库唯一来源，缺省 → 「库未就绪」校验失败）、`gt_path`（显式 gt
+        文件路径，影片清单按该文件算；缺省按 root/gt/{dataset_id}.csv 推导
+        ——兼容口径）、`dataset_root`（请求级数据集根，优先于
+        effective_root 的进程 override/settings，起跑快照进 job）。
+
+        校验序：数据集/gt 可读 → 选片非空 → concurrency ≥ 1 → 生产模态配置
         → 库就绪 → busy（自有 + 对端
         probe）。校验失败抛 `EvalValidationError`（不占 busy 位）；
         已有 run 在跑抛 `RunBusyError`。`wait=True` 供测试同步等完
         （join worker 线程后返回）。
         """
-        root = self.effective_root
-        info = next((i for i in scan_datasets(root, set())
-                     if i.id == dataset_id), None)
-        if info is None:
-            raise EvalValidationError(
-                f"评测数据集不存在或不可解析：{dataset_id!r}（{root}）")
+        root = dataset_root if dataset_root else self.effective_root
+        if library is None:
+            # 评测链零 DB（Task 10）：库必须显式传入（编排层总是传
+            # library_from_xlsx 的桥接结果），漏传按库未就绪报错
+            raise EvalValidationError("标签库未就绪，无法启动开放评测")
+        # gt：显式路径优先；缺省按 dataset id 走扫描校验（兼容口径——
+        # 未知/畸形 dataset 的报错文案与既往一致）
+        if gt_path is None:
+            info = next((i for i in scan_datasets(root, set())
+                         if i.id == dataset_id), None)
+            if info is None:
+                raise EvalValidationError(
+                    f"评测数据集不存在或不可解析：{dataset_id!r}（{root}）")
+            gt_file = _gt_path(root, dataset_id)
+        else:
+            gt_file = gt_path
         try:
-            selected = select_movies(info.usable_movies,
+            usable = usable_movies_from_gt(root, gt_file)
+        except ValueError as exc:
+            raise EvalValidationError(str(exc)) from None
+        try:
+            selected = select_movies(usable,
                                      (movies or {}).get("mode"),
                                      (movies or {}).get("ids"))
         except ValueError as exc:
@@ -373,7 +406,9 @@ class OpenEvalService:
             raise EvalValidationError(str(exc)) from exc
         # 装配一次（快照语义）：库/策略/生产器在起跑时定格——干跑循环
         # 只走 build_spec（纯内存），run 中途改库行不影响本 run 产出
-        context = load_assembly_context("open", json.dumps(asdict(policy)) if policy is not None else "")
+        context = load_assembly_context(
+            "open", json.dumps(asdict(policy)) if policy is not None else "",
+            library=library)
         if context.library is None:
             raise EvalValidationError("标签库未就绪，无法启动开放评测")
         library = context.library
@@ -394,6 +429,12 @@ class OpenEvalService:
                 failed=0, started_at=started_at)
             self._cancel_events[run_id] = threading.Event()
             self._active_run_id = run_id
+        # run 实际启动后同步共享的「当前标签库」（closed 服务的
+        # current_library——datasets overlap / misses 名称回填的口径源，
+        # 三模式一致：最近一次任一评测起跑所用的库；无 owner 时无处可记，
+        # 库快照只随本 run 的 job.context 存在）
+        if self.dataset_root_owner is not None:
+            self.dataset_root_owner.remember_library(library)
 
         meta = {
             "run_id": run_id,

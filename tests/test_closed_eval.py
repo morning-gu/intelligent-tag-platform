@@ -223,6 +223,60 @@ _DISJOINT_TAGS = [
 ]
 
 
+# ---------------------------------------------------------------- 三路径输入（数据层重构 Task 10）
+#
+# 起跑输入 = 标签库 xlsx（必填）+ gt 文件路径（显式优先，dataset 推导兜底）
+# + 数据集根（可空回落 override/settings）；评测链自 Task 10 起零 DB——
+# 库快照来自 library_from_xlsx 桥接，不再回落 tag_catalog/tag_define。
+
+
+def _eval_xlsx_bytes(dirs=None, tags=None) -> bytes:
+    """迷你评测标签库 xlsx 字节流（双表模板形制，三路径输入的库文件）。
+
+    行内容与 _EVAL_DIRS/_EVAL_TAGS（或传入覆盖）同构：tag_id / 目录名逐字
+    对齐，库装配走 library_from_xlsx 与生产同源。API 层用例把字节写盘作
+    library_xlsx_path；服务层用例直接桥接成 TagLibrary 传入。
+    """
+    import io
+
+    import openpyxl
+    from tagplatform.services.tags.governance.excel import (
+        DUAL_DIR_COLUMNS,
+        DUAL_DIR_SHEET,
+        DUAL_TAG_COLUMNS,
+        DUAL_TAG_SHEET,
+    )
+
+    dir_list = _EVAL_DIRS if dirs is None else dirs
+    tag_list = _EVAL_TAGS if tags is None else tags
+    dir_name_by_id = {d["dir_id"]: d["dir_name"] for d in dir_list}
+    workbook = openpyxl.Workbook()
+    workbook.active.title = "填写说明"
+    workbook.active.append(["模板说明：评测迷你库"])
+    sheet = workbook.create_sheet(DUAL_DIR_SHEET)
+    sheet.append(list(DUAL_DIR_COLUMNS))
+    for d in dir_list:
+        sheet.append([d["dir_id"], d.get("level"), None, d["dir_name"],
+                      d.get("dir_type"), d.get("applicable_scope"),
+                      d.get("description") or "", None])
+    sheet = workbook.create_sheet(DUAL_TAG_SHEET)
+    sheet.append(list(DUAL_TAG_COLUMNS))
+    for t in tag_list:
+        sheet.append([t["tag_id"], t["tag_name"],
+                      dir_name_by_id.get(t["dir_id"]), t.get("tag_type"),
+                      t.get("description") or "", None])
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
+
+
+def _eval_library(dirs=None, tags=None):
+    """迷你评测库（xlsx 桥接同源）→ 内存 TagLibrary（服务层 start 的 library 形参）。"""
+    from tagplatform.services.tags.library_xlsx import library_from_xlsx
+
+    return library_from_xlsx(_eval_xlsx_bytes(dirs=dirs, tags=tags))
+
+
 class _FailMovieLLM(MockLLMClient):
     """失败注入：仅指定影片恒抛错（producer 收到的 spec.run_id 以 :tt 结尾）。
 
@@ -284,7 +338,6 @@ def eval_setup(tmp_path, root, engine):
     用例经 dataset_root 换数据集根。teardown 统一等 worker 收尾再解绑库
     引擎——不让 daemon 线程碰已 dispose 的引擎（输出保整洁）。
     """
-    from tagplatform.capabilities.storage import make_session_factory
     from tagplatform.settings import Settings
     from tests.library_fixture import (
         bind_engine,
@@ -352,7 +405,7 @@ def _drain_active(service, timeout=15.0):
 
 
 def test_run_completes_and_writes_artifacts(svc, root):
-    run_id = svc.start("emotion", {"mode": "all"}, wait=True)
+    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(), wait=True)
     assert svc.get(run_id).status == "succeeded"
     d = Path(svc.settings.eval_output_root) / run_id
     assert (d / "meta.json").exists() and (d / "raw_results.json").exists()
@@ -410,7 +463,7 @@ def test_run_uses_run_start_library_snapshot(eval_setup):
     llm = _RecordingGateLLM()
     service = eval_setup(llm=llm)
     llm.hold()
-    run_id = service.start("emotion", {"mode": "all"})
+    run_id = service.start("emotion", {"mode": "all"}, library=_eval_library())
     write_library(library_root(), dirs=[], tags=[])  # 起跑装配后清空库行
     llm.release()
     state = _await_terminal(service, run_id)
@@ -425,9 +478,72 @@ def test_run_uses_run_start_library_snapshot(eval_setup):
     assert meta["library"]["n_tags"] == 4  # 起跑快照口径，非清空后口径
 
 
+# ---------------------------------------------------------------- 三路径输入（Task 10）
+
+
+def test_start_requires_explicit_library(svc):
+    """评测链零 DB：起跑库必须显式传入（library 形参），缺省不再回落
+    DB——未传 → EvalValidationError（不占 busy 位）。"""
+    with pytest.raises(EvalValidationError, match="标签库未就绪"):
+        svc.start("emotion", {"mode": "all"})
+    assert svc.active_run_id() is None
+
+
+def test_start_uses_passed_library_not_db(eval_setup):
+    """库快照来自显式传入（xlsx 桥接），与 DB 当前库无关：DB 换零交集库
+    起跑照常（若回落 DB 会以「零交集」拒绝）——评测链零 DB 的服务层验收。"""
+    from tests.library_fixture import library_root, write_library
+
+    write_library(library_root(), dirs=_EVAL_DIRS, tags=_DISJOINT_TAGS)
+    service = eval_setup()
+    run_id = service.start("emotion", {"mode": "all"},
+                           library=_eval_library(), wait=True)
+    assert service.get(run_id).status == "succeeded"
+    meta = _read_meta(service, run_id)
+    assert meta["library"]["n_tags"] == 4  # 传入库口径（xlsx 四标签）
+
+
+def test_start_explicit_gt_path(svc, root, tmp_path):
+    """显式 gt 文件路径：可位于 root/gt 之外（自定义位置照跑）；dataset
+    标签沿用传入 id，meta 的 gt_path 如实记显式路径，gt 向量按该文件。"""
+    gt = tmp_path / "custom" / "my-gt.csv"
+    gt.parent.mkdir()
+    gt.write_text("movieId,tagId,relevance\n"
+                  "tt0000001,t1,0.9\ntt0000001,t9,0.8\n",
+                  encoding="utf-8")
+    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                       gt_path=str(gt), wait=True)
+    state = svc.get(run_id)
+    assert state.status == "succeeded" and state.total == 1
+    meta = _read_meta(svc, run_id)
+    assert meta["dataset"]["gt_path"] == str(gt)
+    assert meta["dataset"]["id"] == "emotion"
+    assert _raw_rows(svc, run_id)[0]["gt"] == {"t1": 0.9, "t9": 0.8}
+
+
+def test_start_explicit_gt_path_missing_file(svc, root, tmp_path):
+    """显式 gt 路径文件不存在 → EvalValidationError（带路径，不占 busy 位）。"""
+    with pytest.raises(EvalValidationError, match="gt 数据不存在"):
+        svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                  gt_path=str(tmp_path / "nope.csv"))
+    assert svc.active_run_id() is None
+
+
+def test_start_dataset_root_request_field(svc, root, root6):
+    """dataset_root 起跑参数（第三覆盖入口）：请求根优先于服务生效根，
+    快照进 job——worker 按请求根选片与加载内容。"""
+    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                       dataset_root=root6, wait=True)
+    state = svc.get(run_id)
+    # root 只有 2 部 usable；root6 有 6 部——总数证明用的是请求根
+    assert state.status == "succeeded" and state.total == 6
+    meta = _read_meta(svc, run_id)
+    assert meta["dataset"]["gt_path"].startswith(str(root6))
+
+
 def test_delete_terminal_run_removes_disk_and_registry(svc):
     """删除终态 run：磁盘 run 目录、注册表、历史列表三处一并清除。"""
-    run_id = svc.start("emotion", {"mode": "all"}, wait=True)
+    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(), wait=True)
     _drain_active(svc)  # worker 完全收尾（active 位释放）
     assert svc.delete(run_id) is True
     assert svc.get(run_id) is None
@@ -440,7 +556,7 @@ def test_delete_active_run_refused(eval_setup):
     gate = _RecordingGateLLM()
     gate.hold()
     service = eval_setup(llm=gate)
-    run_id = service.start("emotion", {"mode": "all"})
+    run_id = service.start("emotion", {"mode": "all"}, library=_eval_library())
     try:
         with pytest.raises(RunActiveError):
             service.delete(run_id)
@@ -457,7 +573,7 @@ def test_delete_unknown_returns_false(svc):
 
 def test_delete_interrupted_disk_residual(svc):
     """进程死亡残留（磁盘 status=running、注册表无）= interrupted，可删。"""
-    run_id = svc.start("emotion", {"mode": "all"}, wait=True)
+    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(), wait=True)
     with svc._lock:
         svc._runs.pop(run_id)
     assert svc.delete(run_id) is True
@@ -472,7 +588,7 @@ def test_delete_path_traversal_returns_false(svc):
 def test_delete_dot_and_nested_rejected(svc):
     """「解析后等于根」与嵌套段形态按不存在处理（终审 Critical）：
     delete(".") 曾把整个 eval_output_root 连同全部 run 目录 rmtree 清空。"""
-    run_id = svc.start("emotion", {"mode": "all"}, wait=True)
+    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(), wait=True)
     _drain_active(svc)
     assert svc.delete(".") is False
     assert svc.delete("a/b") is False
@@ -483,7 +599,7 @@ def test_delete_dot_and_nested_rejected(svc):
 
 
 def test_db_zero_writes(engine, svc, root):  # Review Focus 3
-    svc.start("emotion", {"mode": "all"}, wait=True)
+    svc.start("emotion", {"mode": "all"}, library=_eval_library(), wait=True)
     with engine.connect() as con:
         for table in ("media_asset", "pre_asset_tag", "tag_generation_task",
                       "asset_build_task", "tag_quality_evaluation"):
@@ -491,18 +607,21 @@ def test_db_zero_writes(engine, svc, root):  # Review Focus 3
 
 
 def test_intersection_empty_rejected(svc, root):  # Review Focus 2
+    """库∩gt 零交集拒绝：传入零交集库（xlsx 桥接的 _DISJOINT_TAGS）→
+    EvalValidationError（DB 侧写不写零交集库都不影响——评测链零 DB）。"""
     from tests.library_fixture import library_root, write_library
 
     write_library(library_root(), dirs=_EVAL_DIRS, tags=_DISJOINT_TAGS)
     with pytest.raises(EvalValidationError):
-        svc.start("emotion", {"mode": "all"}, wait=True)
+        svc.start("emotion", {"mode": "all"},
+                  library=_eval_library(tags=_DISJOINT_TAGS), wait=True)
     assert svc.active_run_id() is None  # 校验失败不占 busy 位
 
 
 def test_single_movie_failure_records_and_continues(eval_setup, root):
     failer = _FailMovieLLM("tt0000002")
     service = eval_setup(failer)
-    run_id = service.start("emotion", {"mode": "all"}, wait=True)
+    run_id = service.start("emotion", {"mode": "all"}, library=_eval_library(), wait=True)
     state = service.get(run_id)
     assert state.status == "succeeded" and state.failed == 1
     rows = _raw_rows(service, run_id)
@@ -524,7 +643,7 @@ def test_single_movie_failure_records_and_continues(eval_setup, root):
 def test_six_movies_full_run_default_concurrency(eval_setup, root6):
     # 默认并发 4 × 6 片：滑窗补位提交两波（131 部全量评测的实际路径）
     service = eval_setup(dataset_root=root6)
-    run_id = service.start("emotion", {"mode": "all"}, wait=True)
+    run_id = service.start("emotion", {"mode": "all"}, library=_eval_library(), wait=True)
     state = service.get(run_id)
     assert state.status == "succeeded"
     assert state.done == state.total == 6 and state.failed == 0
@@ -533,7 +652,8 @@ def test_six_movies_full_run_default_concurrency(eval_setup, root6):
 
 def test_consecutive_failures_abort(eval_setup, root6):
     service = eval_setup(_FailAllLLM(), dataset_root=root6)
-    run_id = service.start("emotion", {"mode": "all"}, concurrency=1, wait=True)
+    run_id = service.start("emotion", {"mode": "all"}, library=_eval_library(),
+                          concurrency=1, wait=True)
     state = service.get(run_id)
     assert state.status == "aborted"
     assert state.done < state.total
@@ -547,11 +667,11 @@ def test_consecutive_failures_abort(eval_setup, root6):
 
 def test_busy_run_rejects(eval_setup, root):
     service = eval_setup(_SlowLLM())
-    r1 = service.start("emotion", {"mode": "all"})  # wait=False
+    r1 = service.start("emotion", {"mode": "all"}, library=_eval_library())  # wait=False
     try:
         assert service.active_run_id() == r1
         with pytest.raises(RunBusyError):
-            service.start("emotion", {"mode": "all"})
+            service.start("emotion", {"mode": "all"}, library=_eval_library())
     finally:
         assert service.cancel(r1) is True
     _await_terminal(service, r1)  # 在途片跑完再退出（teardown 不碰活线程）
@@ -559,7 +679,8 @@ def test_busy_run_rejects(eval_setup, root):
 
 def test_cancel_keeps_completed_results(eval_setup, root6):
     service = eval_setup(_SlowLLM(), dataset_root=root6)
-    run_id = service.start("emotion", {"mode": "all"}, concurrency=1)
+    run_id = service.start("emotion", {"mode": "all"}, library=_eval_library(),
+                          concurrency=1)
     deadline = time.monotonic() + 15.0
     while time.monotonic() < deadline and service.get(run_id).done < 1:
         time.sleep(0.01)
@@ -992,7 +1113,8 @@ def test_history_running_progress_uses_registry(eval_setup, root6):
     写盘，运行中 done 恒 0——列表「进度」列取 meta 会一路 0/N 到终态
     才跳满）。终态后回落 meta 值。"""
     service = eval_setup(_SlowLLM(), dataset_root=root6)
-    run_id = service.start("emotion", {"mode": "all"}, concurrency=1)
+    run_id = service.start("emotion", {"mode": "all"}, library=_eval_library(),
+                          concurrency=1)
     deadline = time.monotonic() + 15.0
     while time.monotonic() < deadline and service.get(run_id).done < 1:
         time.sleep(0.01)
@@ -1120,7 +1242,7 @@ def test_run_with_override_uses_override_root(tmp_path, eval_setup):
     llm = _RecordingGateLLM()
     svc = eval_setup(llm=llm, dataset_root=str(root_a))
     svc.dataset_root_override = str(root_b)
-    svc.start("emotion", {"mode": "all"}, wait=True)
+    svc.start("emotion", {"mode": "all"}, library=_eval_library(), wait=True)
     blob = "".join(llm.prompts)
     assert "MARKER_B" in blob
     assert "MARKER_A" not in blob
@@ -1142,7 +1264,8 @@ def test_root_switch_mid_run_uses_snapshot(tmp_path, eval_setup):
     llm = _RecordingGateLLM()
     svc = eval_setup(llm=llm, dataset_root=str(root_a))
     llm.hold()
-    svc.start("emotion", {"mode": "all"}, concurrency=1)  # 不等：首片阻塞在闸上
+    svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                          concurrency=1)  # 不等：首片阻塞在闸上
     svc.dataset_root_override = str(root_b)
     llm.release()
     _drain_active(svc)
@@ -1185,7 +1308,7 @@ class _FailFirstCallLLM(MockLLMClient):
 def test_run_writes_trace_and_llm_raw(svc, root):
     """成功 run 三处落盘：raw_results 正典行带 trace、progress 增量行带
     trace、llm_raw/{tt}.json 每片原始输出（行含 content=成功份全文）。"""
-    run_id = svc.start("emotion", {"mode": "all"}, wait=True)
+    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(), wait=True)
     rows = _raw_rows(svc, run_id)
     for r in rows:                                   # 成功片：trace 键 + 结构
         assert {"max_tags", "candidates", "batches", "fabricated"} <= set(r["trace"])
@@ -1205,7 +1328,7 @@ def test_failed_movie_has_no_trace(eval_setup):
     """失败片三处全不落（None≠0「暂无」纪律）：raw 正典行与 progress 增量
     行都无 trace 键、llm_raw/ 无该 tt 文件；成功片对照三处照常落。"""
     service = eval_setup(_FailMovieLLM("tt0000002"))
-    run_id = service.start("emotion", {"mode": "all"}, wait=True)
+    run_id = service.start("emotion", {"mode": "all"}, library=_eval_library(), wait=True)
     assert service.get(run_id).failed == 1
     rows = _raw_rows(service, run_id)
     bad = next(r for r in rows if r["tt"] == "tt0000002")
@@ -1227,7 +1350,7 @@ def test_retry_keeps_only_last_success(eval_setup):
     半截采集不得并入）；llm_raw 与一次成功片无差别落盘。"""
     llm = _FailFirstCallLLM()
     service = eval_setup(llm)
-    run_id = service.start("emotion", {"mode": "all"}, wait=True)
+    run_id = service.start("emotion", {"mode": "all"}, library=_eval_library(), wait=True)
     state = service.get(run_id)
     assert state.status == "succeeded" and state.failed == 0
     for r in _raw_rows(service, run_id):
@@ -1305,7 +1428,8 @@ def test_live_json_lifecycle(eval_setup):
     tmp 无残留）。concurrency=1 + gate 第二片。"""
     gate = threading.Event()
     svc = eval_setup(llm=_GateLLM("tt0000002", gate))
-    run_id = svc.start("emotion", {"mode": "all"}, concurrency=1)
+    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                          concurrency=1)
     assert _read_live(svc, run_id) == []          # start 返回即有（不依赖调度）
     rows = _await_live(svc, run_id, 1)
     assert rows[0]["tt"] == "tt0000001"
@@ -1337,7 +1461,7 @@ def test_live_publish_failure_tolerated(eval_setup, monkeypatch):
 
     monkeypatch.setattr(svc_mod, "_dump_json", _boom)
     svc = eval_setup()
-    run_id = svc.start("emotion", {"mode": "all"}, wait=True)
+    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(), wait=True)
     assert svc.get(run_id).status == "succeeded"
     d = _run_dir(svc, run_id)
     assert (d / "raw_results.json").exists()

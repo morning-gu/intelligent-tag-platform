@@ -5,14 +5,18 @@
 接入层只做协议转换：请求模型声明校验（mode 词表外 / 类型不符 → 422 自动）
 → Depends 注入（admin 门槛 require_admin、ClosedEvalService /
 OpenEvalService / WebSearchEvalService 单例、Settings）→ 调编排 → 返回。
-起跑校验序、run 目录守卫（路径越界防拼接）、读侧容错（非原子写序窗口
+起跑输入是三路径（数据层重构 Task 10：library_xlsx_path 必填、gt_path
+显式优先（dataset 推导兜底——至少其一）、dataset_root 可空回落进程
+override/settings；评测链零 DB，库来自磁盘 xlsx）。起跑校验序（三路径
+422）、run 目录守卫（路径越界防拼接）、读侧容错（非原子写序窗口
 不 500）与 θ 门校验全部在 tagplatform.orchestration.eval（用例清单见该
 模块 docstring）；闭环服务层是 tagplatform.services.eval.service.
 ClosedEvalService，开放服务层是 tagplatform.services.eval.open_service.
 OpenEvalService，联网搜索服务层是 tagplatform.services.eval.
 websearch_service.WebSearchEvalService（数据集扫描/干跑运行器/报告与
-历史，DB 零写入）。错误映射随逻辑在编排层原样保留：未知 dataset →
-404、服务层 EvalValidationError → 400、RunBusyError → 409（detail
+历史，DB 零写入）。错误映射随逻辑在编排层原样保留：三路径输入 422 →
+未知 dataset（推导口径）→ 404、服务层 EvalValidationError → 400、
+RunBusyError → 409（detail
 含活跃 run_id——open/websearch 起跑的 busy 含跨服务互斥，任一对端活跃
 同样 409）、θ 非法档 → 400 带合法值清单。
 
@@ -72,14 +76,28 @@ class MovieSelection(BaseModel):
 
 
 class StartRunRequest(BaseModel):
-    """起跑请求：concurrency 缺省 None → 服务端默认
-    （DEFAULT_CONCURRENCY）。自定义 θ/K 档位已退役（报告重设计
-    2026-12-01——用户 spec「启动阈值：档位只设置三档」，档位全局固定；
-    携带 thetas/ks 的旧客户端负载被忽略不报错）。"""
+    """起跑请求（三路径输入，数据层重构 Task 10）：
 
-    dataset: str
+    - `library_xlsx_path`：标签库 xlsx 文件路径（**必填**——评测链零 DB，
+      库装配唯一来源；文件不存在/解析失败 → 422 带明细）；
+    - `gt_path`：gt 文件路径（显式优先；与 `dataset` 至少其一——兼容口径
+      「起跑时至少有 gt_path 或 dataset 之一」：老调用只传 dataset 时按
+      `root/gt/{dataset}.csv` 推导；都给时以 gt_path 为准，dataset 降级
+      为 id 标签）；
+    - `dataset_root`：数据集根（可空 = 回落进程 override / settings；
+      请求字段是优先级最高的第三个覆盖入口，一次性不持久化）。
+
+    concurrency 缺省 None → 服务端默认（DEFAULT_CONCURRENCY）。自定义
+    θ/K 档位已退役（报告重设计 2026-12-01——用户 spec「启动阈值：档位
+    只设置三档」，档位全局固定；携带 thetas/ks 的旧客户端负载被忽略
+    不报错）。"""
+
+    dataset: str | None = None
     movies: MovieSelection
     concurrency: int | None = None
+    library_xlsx_path: str = Field(min_length=1)
+    gt_path: str | None = None
+    dataset_root: str | None = None
 
 
 class OpenRunPolicyRequest(BaseModel):
@@ -91,14 +109,18 @@ class OpenRunPolicyRequest(BaseModel):
 
 
 class StartOpenRunRequest(BaseModel):
-    """开放评测起跑请求。影片模态沿用生产配置，并发度缺省时由服务端补齐。"""
+    """开放评测起跑请求（三路径输入同闭环，Task 10）。影片模态沿用生产
+    配置，并发度缺省时由服务端补齐。"""
 
-    dataset: str
+    dataset: str | None = None
     movies: MovieSelection
     concurrency: int | None = None
     policy: OpenRunPolicyRequest | None = None
     generation_batch: OpenGenerationBatch | None = None
     web_memes_enabled: bool | None = None
+    library_xlsx_path: str = Field(min_length=1)
+    gt_path: str | None = None
+    dataset_root: str | None = None
 
 
 class WebSearchRunPolicyRequest(BaseModel):
@@ -110,13 +132,17 @@ class WebSearchRunPolicyRequest(BaseModel):
 
 
 class StartWebSearchRunRequest(BaseModel):
-    """联网搜索评测起跑请求（无 generation_batch——该字段开放侧为评审
-    对齐生产批次快照用，联网搜索无评审对齐诉求）。"""
+    """联网搜索评测起跑请求（三路径输入同闭环，Task 10；无
+    generation_batch——该字段开放侧为评审对齐生产批次快照用，联网搜索
+    无评审对齐诉求）。"""
 
-    dataset: str
+    dataset: str | None = None
     movies: MovieSelection
     concurrency: int | None = None
     policy: WebSearchRunPolicyRequest | None = None
+    library_xlsx_path: str = Field(min_length=1)
+    gt_path: str | None = None
+    dataset_root: str | None = None
 
 
 class SetDatasetRootRequest(BaseModel):
@@ -173,10 +199,13 @@ def start_run(
     _admin: UserAccount = Depends(require_admin),
     service=Depends(get_closed_eval),
 ) -> RunCreatedOut:
-    """起跑（错误映射集中处）：未知 dataset 404 → 校验失败 400 → busy 409。"""
+    """起跑（错误映射集中处）：输入路径 422（三路径校验）→ 未知 dataset
+    404 → 校验失败 400 → busy 409。"""
     return eval_orch.create_eval_run(
         service, payload.dataset, payload.movies.model_dump(),
-        payload.concurrency)
+        payload.concurrency,
+        library_xlsx_path=payload.library_xlsx_path,
+        gt_path=payload.gt_path, dataset_root=payload.dataset_root)
 
 
 @router.get("/runs", response_model=list[RunSummaryOut])
@@ -252,9 +281,12 @@ def get_run_movies(
         None, description="GT 名次窗倍数 N（须为 1/2/3；缺省=3）"),
     _admin: UserAccount = Depends(require_admin),
     settings: Settings = Depends(get_settings_dep),
+    service=Depends(get_closed_eval),
 ) -> MovieSummaryOut:
-    """run 的逐片摘要（badcase 视图主表）：读盘现算，门参四参可拆。"""
-    return eval_orch.get_run_movies(settings, run_id, k, theta1, theta2, n)
+    """run 的逐片摘要（badcase 视图主表）：读盘现算，门参四参可拆
+    （gt∩库相关集按当前标签库——service.current_library）。"""
+    return eval_orch.get_run_movies(service, settings, run_id, k, theta1,
+                                    theta2, n)
 
 
 @router.get("/runs/{run_id}/movies/{tt}", response_model=MovieDetailOut)
@@ -271,9 +303,11 @@ def get_run_movie_detail(
         None, description="GT 名次窗倍数 N（hit_n/miss_n 按此窗）"),
     _admin: UserAccount = Depends(require_admin),
     settings: Settings = Depends(get_settings_dep),
+    service=Depends(get_closed_eval),
 ) -> MovieDetailOut:
-    """单片明细（摘要行展开懒加载）：计分清单 + 空间外 + 漏检三表。"""
-    return eval_orch.get_run_movie_detail(settings, run_id, tt,
+    """单片明细（摘要行展开懒加载）：计分清单 + 空间外 + 漏检三表
+    （misses 名称回填按当前标签库——service.current_library）。"""
+    return eval_orch.get_run_movie_detail(service, settings, run_id, tt,
                                           k, theta1, theta2, n)
 
 
@@ -341,15 +375,18 @@ def open_start_run(
     _admin: UserAccount = Depends(require_admin),
     service=Depends(get_open_eval),
 ) -> RunCreatedOut:
-    """开放评测起跑：未知 dataset 404 → 校验失败 400 → busy 409（含跨服务
-    互斥——closed 活跃时 detail 带对端 run_id）。"""
+    """开放评测起跑：输入路径 422（三路径校验）→ 未知 dataset 404 →
+    校验失败 400 → busy 409（含跨服务互斥——closed 活跃时 detail 带对端
+    run_id）。"""
     options = payload.policy.model_dump(exclude_none=True) if payload.policy is not None else {}
     policy = GenerationPolicy(**options, web_memes_enabled=payload.web_memes_enabled)
     return eval_orch.create_open_run(
         service, payload.dataset, payload.movies.model_dump(),
         payload.concurrency, policy=policy,
         generation_batch=(payload.generation_batch.scenes, payload.generation_batch.directories)
-        if payload.generation_batch is not None else None)
+        if payload.generation_batch is not None else None,
+        library_xlsx_path=payload.library_xlsx_path,
+        gt_path=payload.gt_path, dataset_root=payload.dataset_root)
 
 
 @open_router.get("/runs", response_model=list[OpenRunSummaryOut])
@@ -487,13 +524,16 @@ def websearch_start_run(
     _admin: UserAccount = Depends(require_admin),
     service=Depends(get_websearch_eval),
 ) -> RunCreatedOut:
-    """联网搜索评测起跑：未知 dataset 404 → 校验失败 400 → busy 409（含
-    三方互斥——closed/open 任一活跃时 detail 带活跃 run_id）。"""
+    """联网搜索评测起跑：输入路径 422（三路径校验）→ 未知 dataset 404 →
+    校验失败 400 → busy 409（含三方互斥——closed/open 任一活跃时 detail
+    带活跃 run_id）。"""
     policy = (GenerationPolicy(**payload.policy.model_dump(exclude_none=True))
               if payload.policy is not None else None)
     return eval_orch.create_websearch_run(
         service, payload.dataset, payload.movies.model_dump(),
-        payload.concurrency, policy=policy)
+        payload.concurrency, policy=policy,
+        library_xlsx_path=payload.library_xlsx_path,
+        gt_path=payload.gt_path, dataset_root=payload.dataset_root)
 
 
 @websearch_router.get("/runs", response_model=list[WebSearchRunSummaryOut])

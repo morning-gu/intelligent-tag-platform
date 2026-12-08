@@ -50,6 +50,7 @@ from tagplatform.services.eval.websearch_service import (
 )
 from tagplatform.services.generation.base import Evidence, ProducedTag
 from tagplatform.settings import Settings
+from test_closed_eval import _DISJOINT_TAGS, _eval_library
 from tests.library_fixture import (
     bind_engine,
     library_root,
@@ -347,12 +348,68 @@ def test_start_validation_order(websearch_setup):
     """校验序：数据集存在 → 选片非空 → concurrency（失败不占 busy 位）。"""
     svc, _ = websearch_setup()
     with pytest.raises(EvalValidationError, match="数据集不存在"):
-        svc.start("nope", {"mode": "all"})
+        svc.start("nope", {"mode": "all"}, library=_eval_library())
     with pytest.raises(EvalValidationError, match="选片"):
-        svc.start("emotion", {"mode": "custom", "ids": []})
+        svc.start("emotion", {"mode": "custom", "ids": []},
+                  library=_eval_library())
     with pytest.raises(EvalValidationError, match="concurrency"):
-        svc.start("emotion", {"mode": "all"}, concurrency=0)
+        svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                  concurrency=0)
     assert svc.active_run_id() is None
+
+
+# ---------------------------------------------------------------- 三路径输入（数据层重构 Task 10）
+
+
+def test_start_requires_explicit_library(websearch_setup):
+    """评测链零 DB：起跑库必须显式传入，缺省不再回落 DB（零 DB 红线）。"""
+    svc, _ = websearch_setup()
+    with pytest.raises(EvalValidationError, match="标签库未就绪"):
+        svc.start("emotion", {"mode": "all"})
+    assert svc.active_run_id() is None
+
+
+def test_start_uses_passed_library_not_db(websearch_setup):
+    """库快照来自显式传入（xlsx 桥接），与 DB 当前库无关：DB 换零交集库
+    起跑照常——meta 的 library 口径是传入库（xlsx 四标签）。"""
+    write_library(library_root(), dirs=_EVAL_DIRS, tags=_DISJOINT_TAGS)
+    svc, _ = websearch_setup()
+    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                       wait=True)
+    assert svc.get(run_id).status == "succeeded"
+    meta = _read_meta(svc, run_id)
+    assert meta["library"]["n_tags"] == 4  # 传入库口径（xlsx 四标签）
+
+
+def test_start_explicit_gt_path(websearch_setup, tmp_path):
+    """显式 gt 文件路径：影片清单按该文件算（root 之外的 gt 照跑）。"""
+    svc, _ = websearch_setup()
+    gt = tmp_path / "websearch-gt.csv"
+    gt.write_text("movieId,tagId,relevance\ntt0000001,t1,0.9\n",
+                  encoding="utf-8")
+    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                       gt_path=str(gt), wait=True)
+    state = svc.get(run_id)
+    assert state.status == "succeeded" and state.total == 1
+
+
+def test_start_explicit_gt_path_missing_file(websearch_setup, tmp_path):
+    """显式 gt 路径文件不存在 → EvalValidationError（带路径）。"""
+    svc, _ = websearch_setup()
+    with pytest.raises(EvalValidationError, match="gt 数据不存在"):
+        svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                  gt_path=str(tmp_path / "nope.csv"))
+    assert svc.active_run_id() is None
+
+
+def test_start_dataset_root_request_field(websearch_setup, root, root6):
+    """dataset_root 起跑参数（第三覆盖入口）：请求根优先于服务生效根。"""
+    svc, _ = websearch_setup()
+    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                       dataset_root=root6, wait=True)
+    state = svc.get(run_id)
+    # root 只有 2 部 usable；root6 有 6 部——总数证明用的是请求根
+    assert state.status == "succeeded" and state.total == 6
 
 
 def test_start_rejects_when_library_unready(websearch_setup, monkeypatch):
@@ -368,7 +425,7 @@ def test_start_rejects_when_library_unready(websearch_setup, monkeypatch):
     monkeypatch.setattr(websearch_service, "load_assembly_context",
                         lambda *a, **k: _EmptyCtx())
     with pytest.raises(EvalValidationError, match="标签库未就绪"):
-        svc.start("emotion", {"mode": "all"})
+        svc.start("emotion", {"mode": "all"}, library=_eval_library())
     assert svc.active_run_id() is None
 
 
@@ -378,7 +435,7 @@ def test_run_completes_writes_all_artifacts(websearch_setup):
     """跑完写盘六件：meta / progress / raw / report.json / report.md /
     metrics.csv（+ 运行中 live.json）；产出二分与置信度两档钉死。"""
     svc, fake = websearch_setup()
-    run_id = svc.start("emotion", {"mode": "all"}, wait=True)
+    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(), wait=True)
     assert svc.get(run_id).status == "succeeded"
     d = _run_dir(svc, run_id)
     assert (d / "meta.json").exists()
@@ -469,7 +526,7 @@ def test_zero_produced_confidence_is_zero(websearch_setup):
     no_hits = {"tt0000001": [_hit("t1", confidence=0.0)],
                "tt0000002": []}
     svc, _ = websearch_setup(producer=FakeWebSearchProducer(canned=no_hits))
-    run_id = svc.start("emotion", {"mode": "all"}, wait=True)
+    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(), wait=True)
     assert svc.get(run_id).status == "succeeded"
     rows = _raw_rows(svc, run_id)
     row1 = next(r for r in rows if r["tt"] == "tt0000001")
@@ -488,7 +545,8 @@ def test_produce_fuse_aborts(websearch_setup, root6):
     """produce 熔断：完成序连续 5 片失败 → aborted，余量片从未进池（并发 1）。"""
     svc, fake = websearch_setup(
         producer=FakeWebSearchProducer(fail_all=True), dataset_root=root6)
-    run_id = svc.start("emotion", {"mode": "all"}, concurrency=1, wait=True)
+    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                        concurrency=1, wait=True)
     state = svc.get(run_id)
     assert state.status == "aborted"
     assert state.done == ABORT_CONSECUTIVE
@@ -516,7 +574,7 @@ def test_partial_movie_failure_does_not_abort(websearch_setup):
     """单片失败不熔断（连续 <5）：run 照常 succeeded，该片 confidence=None。"""
     svc, _ = websearch_setup(producer=FakeWebSearchProducer(
         fail_tts={"tt0000002"}))
-    run_id = svc.start("emotion", {"mode": "all"}, wait=True)
+    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(), wait=True)
     state = svc.get(run_id)
     assert state.status == "succeeded"
     assert (state.done, state.total, state.failed) == (2, 2, 1)
@@ -541,10 +599,10 @@ def test_cross_service_mutex_closed_active(websearch_setup, root, tmp_path):
     svc.busy_probe = closed_svc.active_run_id_lockless
 
     closed_llm.gate.clear()
-    closed_run = closed_svc.start("emotion", {"mode": "all"})
+    closed_run = closed_svc.start("emotion", {"mode": "all"}, library=_eval_library())
     try:
         with pytest.raises(RunBusyError, match="另一评测进行中"):
-            svc.start("emotion", {"mode": "all"})
+            svc.start("emotion", {"mode": "all"}, library=_eval_library())
         assert svc.active_run_id() is None  # 校验失败不占 busy 位
     finally:
         closed_llm.gate.set()
@@ -563,11 +621,11 @@ def test_cross_service_mutex_websearch_active_blocks_closed(websearch_setup,
     gate = threading.Event()
     svc, _ = websearch_setup(producer=FakeWebSearchProducer(gate=gate))
     closed_svc.busy_probe = svc.active_run_id_lockless
-    run_id = svc.start("emotion", {"mode": "all"})
+    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library())
     try:
         assert svc.active_run_id() == run_id
         with pytest.raises(ClosedRunBusyError, match="另一评测进行中"):
-            closed_svc.start("emotion", {"mode": "all"})
+            closed_svc.start("emotion", {"mode": "all"}, library=_eval_library())
     finally:
         gate.set()
     _await_terminal(svc, run_id)
@@ -578,11 +636,11 @@ def test_own_busy_rejects(websearch_setup):
     """websearch 自有 busy 位：同服务重复起跑拒绝（与对端探针无关）。"""
     gate = threading.Event()
     svc, _ = websearch_setup(producer=FakeWebSearchProducer(gate=gate))
-    run_id = svc.start("emotion", {"mode": "all"})
+    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library())
     try:
         assert svc.active_run_id() == run_id
         with pytest.raises(RunBusyError, match="已有评测 run 进行中"):
-            svc.start("emotion", {"mode": "all"})
+            svc.start("emotion", {"mode": "all"}, library=_eval_library())
     finally:
         gate.set()
     _await_terminal(svc, run_id)
@@ -604,7 +662,7 @@ def test_effective_root_uses_owner_override(websearch_setup, root):
 def test_delete_path_guards(websearch_setup):
     """delete 路径守卫：`.`/嵌套段/越界按不存在，绝不 rmtree 输出根。"""
     svc, _ = websearch_setup()
-    run_id = svc.start("emotion", {"mode": "all"}, wait=True)
+    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(), wait=True)
     _drain_active(svc)
     assert svc.delete(".") is False
     assert svc.delete("a/b") is False
@@ -630,7 +688,8 @@ def test_cancel_keeps_completed_results(websearch_setup, root6):
     # 并发 1 + 闸门 producer：完成 1 片后置闸门再取消，稳住部分完成窗口
     svc, _ = websearch_setup(dataset_root=root6,
                              producer=FakeWebSearchProducer(gate=gate))
-    run_id = svc.start("emotion", {"mode": "all"}, concurrency=1)
+    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                        concurrency=1)
     deadline = time.monotonic() + 15.0
     while time.monotonic() < deadline and svc.get(run_id).done < 1:
         time.sleep(0.01)
@@ -653,7 +712,8 @@ def test_history_running_progress_uses_registry(websearch_setup, root6):
     gate = threading.Event()
     svc, _ = websearch_setup(dataset_root=root6,
                              producer=FakeWebSearchProducer(gate=gate))
-    run_id = svc.start("emotion", {"mode": "all"}, concurrency=1)
+    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                        concurrency=1)
     deadline = time.monotonic() + 15.0
     while time.monotonic() < deadline and svc.get(run_id).done < 1:
         time.sleep(0.01)
@@ -678,7 +738,7 @@ def test_history_summary_from_report(websearch_setup):
     """history 五摘要键由 _read_websearch_summary 读 report.json；磁盘
     running 残留不在注册表 → interrupted、无报告 → 五键 None。"""
     svc, _ = websearch_setup()
-    run_id = svc.start("emotion", {"mode": "all"}, wait=True)
+    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(), wait=True)
     _drain_active(svc)
     out = Path(svc.settings.websearch_eval_output_root)
     # run-ghost：meta 残留 running 且不在进程内注册表 → interrupted
@@ -722,8 +782,8 @@ def test_policy_search_provider_flows_to_meta(websearch_setup):
     from tagplatform.services.generation.base import GenerationPolicy
 
     svc, _ = websearch_setup()
-    run_id = svc.start("emotion", {"mode": "all"}, wait=True,
-                       policy=GenerationPolicy(search_provider="baidu"))
+    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                       wait=True, policy=GenerationPolicy(search_provider="baidu"))
     meta = _read_meta(svc, run_id)
     assert meta["policy"]["search_provider"] == "baidu"
     report = json.loads((_run_dir(svc, run_id) / "report.json")

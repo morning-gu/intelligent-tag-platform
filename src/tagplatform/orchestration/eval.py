@@ -7,13 +7,18 @@
 ClosedEvalService，开放服务层是 tagplatform.services.eval.open_service.
 OpenEvalService，联网搜索服务层是 tagplatform.services.eval.
 websearch_service.WebSearchEvalService（数据集扫描/干跑运行器/报告与
-历史，DB 零写入；SQL 装配零语义变化）：
+历史，DB 零写入；数据层重构 Task 10 起评测链**零 DB**：起跑输入 =
+三路径（标签库 xlsx 必填、gt 文件路径显式优先、dataset_root 可空回落
+进程 override/settings），库经 library_from_xlsx 桥接进内存 TagLibrary
+——本编排层与三个服务不再读写任何库表）：
 
 - `get_dataset_root`     当前生效数据集根（override ?? .env 默认）
 - `set_dataset_root`     设置数据集根（目录存在 + 扫描出数据集才生效）
-- `list_datasets`        可评数据集列表（overlap 对当前标签库）
+- `list_datasets`        可评数据集列表（overlap 对「当前标签库」=
+                         进程内最近一次起跑所用的 xlsx 库）
 - `list_dataset_movies`  数据集 usable 影片清单（选片列表）
-- `create_eval_run`      起跑（错误映射集中处：404 → 400 → busy 409）
+- `create_eval_run`      起跑（错误映射集中处：三路径输入 422 → 未知
+                         dataset 404 → 校验失败 400 → busy 409）
 - `list_eval_runs`       历史 run 摘要（磁盘扫描）
 - `get_eval_run`         run 进度详情（注册表优先、磁盘兜底）
 - `cancel_eval_run`      请求取消（幂等 {ok}）
@@ -108,7 +113,8 @@ from tagplatform.services.eval.service import (
     RunBusyError,
 )
 from tagplatform.services.generation.base import GenerationPolicy
-from tagplatform.services.tags.library import try_load_library
+from tagplatform.services.tags.library import TagLibrary
+from tagplatform.services.tags.library_xlsx import library_from_xlsx
 from tagplatform.settings import Settings
 
 # files 端点白名单（plan 钉死五件套）：report.json 有专用 /report 端点、
@@ -407,18 +413,76 @@ class MovieDetailOut(BaseModel):
 # ---------------------------------------------------------------- 内部装配
 
 
-def _library_tag_ids() -> list[str]:
-    """当前标签库的全部 tag_id（库未就绪 → 空表：overlap 全 0，如实反映）。"""
-    library = try_load_library()
+def _library_tag_ids(service) -> list[str]:
+    """「当前标签库」（进程内最近一次起跑所用，service.current_library——
+    Task 10 零 DB 后 overlap 的口径源）的全部 tag_id；无 → 空表：overlap
+    全 0，如实反映。"""
+    library = service.current_library
     return [tag.tag_id for tag in library.tags()] if library else []
 
 
-def _library_tag_map() -> dict[str, str]:
-    """当前标签库 tag_id → tag_name 映射（库未就绪 → 空表：misses 名称
-    留空、相关性按空库如实反映——与 _library_tag_ids 同款容错）。"""
-    library = try_load_library()
+def _library_tag_map(service) -> dict[str, str]:
+    """「当前标签库」tag_id → tag_name 映射（misses 名称回填、gt∩库相关集
+    的口径源——与 _library_tag_ids 同库同款容错：无 → 空表）。"""
+    library = service.current_library
     return ({tag.tag_id: tag.tag_name for tag in library.tags()}
             if library else {})
+
+
+def _resolve_start_inputs(service, dataset: str | None, gt_path: str | None,
+                          dataset_root: str | None,
+                          library_xlsx_path: str) -> tuple[str, str,
+                                                            TagLibrary, bool]:
+    """评测三模式起跑的三路径输入解析与校验（数据层重构 Task 10）。
+
+    输入契约（违规 → 422，先于 404/400/409 的业务校验）：
+
+    - `library_xlsx_path`（必填）：库文件不存在 → 422 带路径；
+      `library_from_xlsx` 解析失败（header 级/行级 ValueError）→ 422 带
+      明细——评测链零 DB，库装配唯一来源就是这份 xlsx；
+    - gt：显式 `gt_path` 优先（文件不存在 → 422 带路径）；缺省按
+      `root/gt/{dataset}.csv` 推导（兼容口径：老调用只传 dataset——
+      dataset 与 gt_path 至少其一，都给时以 gt_path 为准，dataset 降级为
+      id 标签，缺省取 gt 文件名 stem）；
+    - `dataset_root`：请求字段 > 进程 override（service.effective_root）
+      > settings（第三个覆盖入口，一次性不持久化；不是目录 → 422）。
+
+    返回 (root, dataset_id, library, gt_explicit)；gt_explicit=True 时
+    调用方跳过 dataset 扫描 404 校验（gt 已按显式文件校验，dataset 只是
+    标签；推导口径的未知 dataset 404 语义保留在调用方）。
+    """
+    if dataset_root:
+        if not Path(dataset_root).is_dir():
+            raise HTTPException(
+                status_code=422,
+                detail=f"数据集根目录不存在或不是目录：{dataset_root}")
+        root = dataset_root
+    else:
+        root = service.effective_root
+    if gt_path:
+        gt_file = Path(gt_path)
+        if not gt_file.is_file():
+            raise HTTPException(
+                status_code=422, detail=f"gt 文件不存在：{gt_path}")
+        dataset_id = dataset if dataset else gt_file.stem
+        gt_explicit = True
+    elif dataset:
+        dataset_id = dataset
+        gt_explicit = False
+    else:
+        raise HTTPException(
+            status_code=422,
+            detail="起跑需要 gt_path 或 dataset 之一（gt 文件路径或数据集"
+                   " id——老调用只传 dataset 时按 root/gt/{dataset}.csv 推导）")
+    library_path = Path(library_xlsx_path)
+    if not library_path.is_file():
+        raise HTTPException(
+            status_code=422, detail=f"标签库文件不存在：{library_xlsx_path}")
+    try:
+        library = library_from_xlsx(library_path.read_bytes())
+    except ValueError as exc:  # header 级/行级错误，明细随 422 透出
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    return root, dataset_id, library, gt_explicit
 
 
 def _dataset_or_404(root: str, dataset_id: str):
@@ -581,8 +645,9 @@ def set_dataset_root(service, root: str) -> DatasetRootOut:
 
 
 def list_datasets(service) -> list[DatasetInfoOut]:
-    """可评数据集列表（畸形 gt 已在扫描层跳过；overlap 对当前标签库）。"""
-    infos = scan_datasets(service.effective_root, _library_tag_ids())
+    """可评数据集列表（畸形 gt 已在扫描层跳过；overlap 对「当前标签库」
+    ——Task 10 零 DB 后即进程内最近一次起跑所用的 xlsx 库，无起跑 → 0）。"""
+    infos = scan_datasets(service.effective_root, _library_tag_ids(service))
     return [DatasetInfoOut(id=i.id, gt_path=i.gt_path, n_movies=i.n_movies,
                            n_tags=i.n_tags, library_overlap=i.library_overlap,
                            usable_movies=len(i.usable_movies))
@@ -603,19 +668,29 @@ def list_dataset_movies(service, dataset_id: str) -> list[MovieRefOut]:
 
 def create_eval_run(
     service,
-    dataset: str,
+    dataset: str | None,
     movies: dict,
     concurrency: int | None,
+    *,
+    library_xlsx_path: str,
+    gt_path: str | None = None,
+    dataset_root: str | None = None,
 ) -> RunCreatedOut:
-    """起跑（错误映射集中处）：未知 dataset 404 → 校验失败 400 → busy 409。
+    """起跑（错误映射集中处）：输入路径 422（三路径校验，Task 10）→
+    未知 dataset 404（推导口径才扫描——显式 gt_path 已按文件校验）→
+    校验失败 400 → busy 409。
     自定义 θ/K 档位退役（报告重设计 2026-12-01：档位全局固定，用户 spec
     「启动阈值：档位只设置三档」——service.start 落固定档进 meta）。"""
-    _dataset_or_404(service.effective_root, dataset)
+    root, dataset_id, library, gt_explicit = _resolve_start_inputs(
+        service, dataset, gt_path, dataset_root, library_xlsx_path)
+    if not gt_explicit:
+        _dataset_or_404(root, dataset_id)
     try:
         run_id = service.start(
-            dataset, movies,
+            dataset_id, movies,
             concurrency=(concurrency if concurrency is not None
-                         else DEFAULT_CONCURRENCY))
+                         else DEFAULT_CONCURRENCY),
+            library=library, gt_path=gt_path, dataset_root=root)
     except EvalValidationError as exc:  # 选片越权/库未就绪/零交集/并发非法
         raise HTTPException(status_code=400, detail=str(exc))
     except RunBusyError as exc:  # 单进程同时只允许一个 run
@@ -698,6 +773,7 @@ def get_run_file(settings: Settings, run_id: str, name: str) -> FileResponse:
 
 
 def get_run_movies(
+    service,
     settings: Settings,
     run_id: str,
     k: int | None,
@@ -708,15 +784,18 @@ def get_run_movies(
     """run 的逐片摘要（badcase 视图主表）：读盘现算（落盘结构零改动，
     历史 run 即时可用）——失败置顶、P@K 升序的坏例优先；门参四参
     （k/theta1/theta2/n，校验对固定常量、缺省 10/0.2/0.8/3 与记录行
-    同源；非法值 400 带合法清单），档位包层回传、前端表头按其拼字面量。"""
+    同源；非法值 400 带合法清单），档位包层回传、前端表头按其拼字面量。
+    gt∩库相关集按「当前标签库」（service.current_library——Task 10 零 DB
+    后即最近一次起跑所用的 xlsx 库）算。"""
     rows = _movies_read(settings, run_id)
     payload = summarize_movies(
-        rows, set(_library_tag_map()),
+        rows, set(_library_tag_map(service)),
         **_metric_params_or_400(k=k, theta1=theta1, theta2=theta2, n=n))
     return MovieSummaryOut(**payload)
 
 
 def get_run_movie_detail(
+    service,
     settings: Settings,
     run_id: str,
     tt: str,
@@ -726,11 +805,12 @@ def get_run_movie_detail(
     n: int | None,
 ) -> MovieDetailOut:
     """单片明细（摘要行展开懒加载）：计分清单（双 hit 门）+ 空间外 +
-    漏检（双门一表）三表；misses 的 tag_name 从当前标签库回填（库缺该
-    标签 → None）；tt 只做 JSON 行内查找、不参与路径拼接，未知 tt → 404；
+    漏检（双门一表）三表；misses 的 tag_name 从「当前标签库」
+    （service.current_library——Task 10 零 DB 口径）回填（库缺该标签 →
+    None）；tt 只做 JSON 行内查找、不参与路径拼接，未知 tt → 404；
     门参同摘要端点（k/theta1/theta2/n，非法值 400）。"""
     rows = _movies_read(settings, run_id)
-    tag_map = _library_tag_map()
+    tag_map = _library_tag_map(service)
     detail = breakdown_movie(
         rows, tt, set(tag_map), tag_map,
         **_metric_params_or_400(k=k, theta1=theta1, theta2=theta2, n=n))
@@ -780,22 +860,31 @@ def get_run_movie_raw_file(settings: Settings, run_id: str,
 
 def create_open_run(
     service,
-    dataset: str,
+    dataset: str | None,
     movies: dict,
     concurrency: int | None,
     *, policy: GenerationPolicy | None = None,
     generation_batch: tuple[int, int] | None = None,
+    library_xlsx_path: str,
+    gt_path: str | None = None,
+    dataset_root: str | None = None,
 ) -> RunCreatedOut:
-    """开放评测起跑（错误映射集中处，镜像 create_eval_run）：未知 dataset
-    404 → 服务层校验失败 400（选片越权/为空/生产模态配置非法/库未就绪/
-    并发非法）→ busy 409（自有活跃或对端活跃——detail 含活跃 run_id）。
+    """开放评测起跑（错误映射集中处，镜像 create_eval_run）：输入路径 422
+    （三路径校验，Task 10）→ 未知 dataset 404（推导口径）→ 服务层校验
+    失败 400（选片越权/为空/生产模态配置非法/库未就绪/并发非法）→ busy
+    409（自有活跃或对端活跃——detail 含活跃 run_id）。库来自
+    library_xlsx_path 的 xlsx 桥接（评测链零 DB）。
     并发度缺省时使用 OPEN_DEFAULT_CONCURRENCY。"""
-    _dataset_or_404(service.effective_root, dataset)
+    root, dataset_id, library, gt_explicit = _resolve_start_inputs(
+        service, dataset, gt_path, dataset_root, library_xlsx_path)
+    if not gt_explicit:
+        _dataset_or_404(root, dataset_id)
     try:
         run_id = service.start(
-            dataset, movies,
+            dataset_id, movies,
             concurrency=(concurrency if concurrency is not None
                          else OPEN_DEFAULT_CONCURRENCY),
+            library=library, gt_path=gt_path, dataset_root=root,
             policy=policy, generation_batch=generation_batch)
     except OpenEvalValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -955,22 +1044,31 @@ def get_open_run_file(settings: Settings, run_id: str, name: str) -> FileRespons
 
 def create_websearch_run(
     service,
-    dataset: str,
+    dataset: str | None,
     movies: dict,
     concurrency: int | None,
     *,
     policy: GenerationPolicy | None = None,
+    library_xlsx_path: str,
+    gt_path: str | None = None,
+    dataset_root: str | None = None,
 ) -> RunCreatedOut:
-    """联网搜索评测起跑（错误映射集中处，镜像 create_open_run）：未知
-    dataset 404 → 服务层校验失败 400（选片越权/为空/并发非法/库未就绪）
-    → busy 409（自有活跃或任一对端活跃——detail 含活跃 run_id）。
+    """联网搜索评测起跑（错误映射集中处，镜像 create_open_run）：输入
+    路径 422（三路径校验，Task 10）→ 未知 dataset 404（推导口径）→
+    服务层校验失败 400（选片越权/为空/并发非法/库未就绪）→ busy 409
+    （自有活跃或任一对端活跃——detail 含活跃 run_id）。库来自
+    library_xlsx_path 的 xlsx 桥接（评测链零 DB）。
     并发度缺省时使用 WEBSEARCH_DEFAULT_CONCURRENCY。"""
-    _dataset_or_404(service.effective_root, dataset)
+    root, dataset_id, library, gt_explicit = _resolve_start_inputs(
+        service, dataset, gt_path, dataset_root, library_xlsx_path)
+    if not gt_explicit:
+        _dataset_or_404(root, dataset_id)
     try:
         run_id = service.start(
-            dataset, movies,
+            dataset_id, movies,
             concurrency=(concurrency if concurrency is not None
                          else WEBSEARCH_DEFAULT_CONCURRENCY),
+            library=library, gt_path=gt_path, dataset_root=root,
             policy=policy)
     except WebSearchEvalValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
