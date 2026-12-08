@@ -4,7 +4,7 @@
 
 **Goal:** 同一套代码开发态跑 SQLite、线上跑 GaussVector（ragdb），`TAGPLT_DATABASE_URL` 切换；alembic 迁移链清零重启为单条基线，两库 drop + Excel 重导。
 
-**Architecture:** 引擎工厂注册 postgresql 钩子（creator 注入 + 版本 shim + search_path + client_encoding，四件套自 `feat/v3-gauss` @e001136 移植）；alembic 旧链 0001–0024 删除，新链单条基线迁移 `v4_0001`；env.py 方言化（PRAGMA 门控 + schema 冷启动）。数据不搬家，线上 drop + Excel 重导。
+**Architecture:** 引擎工厂注册 Gauss 钩子（backend 注册键必须为 `postgresql`——SQLAlchemy 后端名口径，URL 方言决定；creator 注入 + 版本 shim + search_path + client_encoding，四件套自 `feat/v3-gauss` @e001136 移植）；alembic 旧链 0001–0024 删除，新链单条基线迁移 `v4_0001`；env.py 方言化（PRAGMA 门控 + schema 冷启动）。数据不搬家，线上 drop + Excel 重导。
 
 **Tech Stack:** Python 3.11 + SQLAlchemy 2.x + alembic + psycopg2（官方 Gauss cp39 驱动，`/workspace/gaussvector/driver-py39/`）。
 
@@ -13,7 +13,8 @@
 ## Global Constraints
 
 - ragdb 服务端编码 SQL_ASCII：creator 必须 `client_encoding="UTF8"`（spec 约束节）。
-- Gauss wire 专有 SASL：连 Gauss 的进程必须 `LD_LIBRARY_PATH=/workspace/gaussvector/driver-py39/lib`；psycopg2 只准在 pg 钩子与 env.py pg 分支内惰性导入。
+- Gauss wire 专有 SASL：连 Gauss 的进程必须 `LD_LIBRARY_PATH=/workspace/gaussvector/driver-py39/lib`；psycopg2 只准在 gauss 钩子与 env.py gauss 分支内惰性导入。
+- 命名口径：自有标识符/注释一律 gauss（`_gauss_connect_kwargs`、gauss 钩子、gauss 分支）；**必须保持 postgresql 字样的三处**——`register_backend("postgresql", ...)` 注册键、URL scheme `postgresql+psycopg2://`、系统目录表名 `pg_namespace`/`pg_tables`/`pg_indexes`。
 - 连接参数固定：多 host 逗号串 + `target_session_attrs="primary"`、`connect_timeout=10`、`pool_pre_ping=True`、`options="-c search_path={schema}"`。
 - `db_schema` 代码默认 `"tagplatform"`（防共享库误落 public）；URL 查询串参数抛 `ValueError`，不静默丢弃。
 - partial 唯一索引必须 `sqlite_where` + `postgresql_where` 双写；迁移文件自包含字面量，不 import 活代码（仓库既有约定，env.py docstring）。
@@ -32,7 +33,7 @@
 
 ---
 
-### Task 1: pg 引擎钩子（engines.py + Settings 字段 + conftest 屏蔽）
+### Task 1: Gauss 引擎钩子（engines.py + Settings 字段 + conftest 屏蔽）
 
 **Files:**
 - Modify: `src/tagplatform/capabilities/storage/engines.py`
@@ -42,7 +43,7 @@
 
 **Interfaces:**
 - Consumes: 既有 `register_backend(name, hook)` / `create_engine_from_url(url)`（engines.py:26,59）。
-- Produces: `_psycopg_connect_kwargs(database_url: str, *, password: str = "", schema: str = "") -> dict`；`_register_gauss_version_shim() -> None`；`_create_gauss_engine(url: str) -> Engine`（已 `register_backend("postgresql", _create_gauss_engine)`）；`Settings.database_password: str`（repr=False）、`Settings.db_schema: str`（默认 `"tagplatform"`）。
+- Produces: `_gauss_connect_kwargs(database_url: str, *, password: str = "", schema: str = "") -> dict`；`_register_gauss_version_shim() -> None`；`_create_gauss_engine(url: str) -> Engine`（已 `register_backend("postgresql", _create_gauss_engine)`——键为 SQLAlchemy 后端名，不可用 gauss）；`Settings.database_password: str`（repr=False）、`Settings.db_schema: str`（默认 `"tagplatform"`）。
 
 - [ ] **Step 1: 写失败测试（tests/test_engines.py 扩写）**
 
@@ -52,13 +53,13 @@ import pytest
 from sqlalchemy.dialects.postgresql.base import PGDialect
 
 from tagplatform.capabilities.storage.engines import (
-    _psycopg_connect_kwargs, _register_gauss_version_shim,
+    _gauss_connect_kwargs, _register_gauss_version_shim,
     create_engine_from_url)
 from tagplatform.settings import Settings, get_settings
 
 
-def test_psycopg_kwargs_multihost_and_overrides():
-    kw = _psycopg_connect_kwargs(
+def test_gauss_kwargs_multihost_and_overrides():
+    kw = _gauss_connect_kwargs(
         "postgresql+psycopg2://ragdbuser:Ragdbg%402025@9.15.111.154:27103,9.15.111.154:27104/ragdb",
         password="pw@1", schema="tagplatform")
     assert kw["host"] == "9.15.111.154,9.15.111.154"
@@ -70,14 +71,14 @@ def test_psycopg_kwargs_multihost_and_overrides():
     assert kw["connect_timeout"] == 10
     assert kw["options"] == "-c search_path=tagplatform"
 
-def test_psycopg_kwargs_url_password_and_schema_default():
-    kw = _psycopg_connect_kwargs("postgresql+psycopg2://u:p%40ss@h:5432/db")
+def test_gauss_kwargs_url_password_and_schema_default():
+    kw = _gauss_connect_kwargs("postgresql+psycopg2://u:p%40ss@h:5432/db")
     assert kw["password"] == "p@ss"          # URL 段经 unquote
     assert kw["options"] == "-c search_path=public"  # schema 缺省
 
-def test_psycopg_kwargs_rejects_query():
+def test_gauss_kwargs_rejects_query():
     with pytest.raises(ValueError, match="sslmode"):
-        _psycopg_connect_kwargs("postgresql+psycopg2://u:p@h/db?sslmode=require")
+        _gauss_connect_kwargs("postgresql+psycopg2://u:p@h/db?sslmode=require")
 
 def test_gauss_shim_idempotent():
     _register_gauss_version_shim()
@@ -116,11 +117,11 @@ def test_settings_gauss_defaults(monkeypatch):
 - [ ] **Step 2: 跑测试确认失败**
 
 Run: `.venv/bin/python -m pytest tests/test_engines.py -v`
-Expected: FAIL（ImportError: cannot import name `_psycopg_connect_kwargs`）
+Expected: FAIL（ImportError: cannot import name `_gauss_connect_kwargs`）
 
 - [ ] **Step 3: 实现（engines.py + settings.py + conftest.py）**
 
-`engines.py`：按 `git show feat/v3-gauss:src/tagplatform/capabilities/storage/__init__.py` 的 `_psycopg_connect_kwargs` / `_register_gauss_version_shim` 函数体移植（含 URL 查询串抛错、多 host 解析、unquote、空 schema→public、`client_encoding="UTF8"`、`connect_timeout=10`、`target_session_attrs="primary"`、`options` search_path）；新增钩子并注册：
+`engines.py`：按 `git show feat/v3-gauss:src/tagplatform/capabilities/storage/__init__.py` 的 `_psycopg_connect_kwargs` / `_register_gauss_version_shim` 函数体移植（前者**更名 `_gauss_connect_kwargs`**；含 URL 查询串抛错、多 host 解析、unquote、空 schema→public、`client_encoding="UTF8"`、`connect_timeout=10`、`target_session_attrs="primary"`、`options` search_path）；模块 docstring 的"pg 预留挂点"口径改为"gauss 后端现役（注册键 postgresql——后端名口径）"；新增钩子并注册：
 
 ```python
 def _create_gauss_engine(url: str) -> Engine:
@@ -138,7 +139,7 @@ register_backend("postgresql", _create_gauss_engine)
 ```python
     # Gauss/PG：TAGPLT_DATABASE_PASSWORD 整串覆盖 URL 密码段（密码含 @ 免转义）
     database_password: str = Field(default="", repr=False)
-    # PG 目标 schema（search_path 隔离；共享实例默认收敛 tagplatform）
+    # Gauss 目标 schema（search_path 隔离；共享实例默认收敛 tagplatform）
     db_schema: str = "tagplatform"
 ```
 
@@ -166,7 +167,7 @@ Expected: 全套件 PASS（conftest 屏蔽后仍走 sqlite）
 
 ```bash
 git add src/tagplatform/capabilities/storage/engines.py src/tagplatform/settings.py tests/conftest.py tests/test_engines.py
-git commit -m "feat(storage): 引擎工厂注册 Gauss pg 钩子（creator/shim/编码/主备选主）"
+git commit -m "feat(storage): 引擎工厂注册 Gauss 钩子（creator/shim/编码/主备选主）"
 ```
 
 ### Task 2: env.py 方言化 + ensure_schema
@@ -178,7 +179,7 @@ git commit -m "feat(storage): 引擎工厂注册 Gauss pg 钩子（creator/shim/
 
 **Interfaces:**
 - Consumes: Task 1 的 `get_settings` 钩子取值路径。
-- Produces: `ensure_schema(connection, schema: str) -> None`（幂等；Gauss 9.2 无 `CREATE SCHEMA IF NOT EXISTS`，先查 `pg_namespace`）；env.py 在线迁移对 sqlite 才执行 `PRAGMA foreign_keys=OFF`，pg 先 `ensure_schema`。
+- Produces: `ensure_schema(connection, schema: str) -> None`（幂等；Gauss 9.2 无 `CREATE SCHEMA IF NOT EXISTS`，先查 `pg_namespace`）；env.py 在线迁移对 sqlite 才执行 `PRAGMA foreign_keys=OFF`，gauss 先 `ensure_schema`。
 
 - [ ] **Step 1: 写失败测试**
 
@@ -207,7 +208,7 @@ Expected: FAIL（ImportError: `ensure_schema`）
 `engines.py` 追加（照 `git show feat/v3-gauss:alembic/env.py` 的 `_ensure_schema` 语义，落位 engines）：
 ```python
 def ensure_schema(connection, schema: str) -> None:
-    """pg 目标 schema 幂等保证（Gauss 9.2 无 CREATE SCHEMA IF NOT EXISTS）。"""
+    """gauss 目标 schema 幂等保证（Gauss 9.2 无 CREATE SCHEMA IF NOT EXISTS）。"""
     exists = connection.exec_driver_sql(
         "select 1 from pg_namespace where nspname = %(s)s", {"s": schema}).scalar()
     if not exists:
@@ -391,7 +392,7 @@ TAGPLT_DATABASE_URL='<.env 注释块中的 postgresql+psycopg2 多 host URL>' \
 TAGPLT_DATABASE_PASSWORD='<.env 注释块中的明文密码>' \
   .venv/bin/python -m pytest tests/test_gauss_rehearsal.py -v
 ```
-Expected: PASS（含 pg partial 索引 WHERE 与中文往返断言）
+Expected: PASS（含 Gauss 侧 partial 索引 WHERE 断言——经系统目录 `pg_indexes`——与中文往返）
 
 - [ ] **Step 4: Commit**
 

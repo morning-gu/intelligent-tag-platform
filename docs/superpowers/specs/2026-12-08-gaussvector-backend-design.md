@@ -54,7 +54,7 @@ search_path 隔离 + client_encoding=UTF8）曾实跑 236 标签入库，不在 
   连 Gauss 的进程需 `LD_LIBRARY_PATH` 指其 lib 目录；PyPI psycopg2-binary 物理不可用。
 - Gauss `server_version` 报 9.2.4（openGauss 血统）：SQLAlchemy pg 方言按 PG 9.2 取
   特性集，版本 shim 必须在引擎创建前注册；Gauss 9.2 不支持 `CREATE SCHEMA IF NOT
-  EXISTS`（env.py pg 分支先查 pg_namespace 再建）。
+  EXISTS`（env.py gauss 分支先查 pg_namespace 再建）。
 - 密码含 `@`：URL 密码段转义易错 → `TAGPLT_DATABASE_PASSWORD` 整串覆盖（`.env`
   注释块已按此备好）。
 - 沿用仓库既有部署习惯：alembic 工具保留（alembic.ini / env.py），只清零历史链。
@@ -82,7 +82,7 @@ search_path 隔离 + client_encoding=UTF8）曾实跑 236 标签入库，不在 
   的既有 parity 口径 + 彩排断言共同守护。
 - **`db_schema` 代码默认 `"tagplatform"`**：builder 审查指出"字段默认空串 →
   search_path 落 public"在共享库上是坑；给默认值后只配 URL 也不会误落 public。
-- **pg 钩子内取 Settings**：hook 签名只有 url，`database_password` / `db_schema`
+- **gauss 钩子内取 Settings**：hook 签名只有 url，`database_password` / `db_schema`
   由钩子内部经 `get_settings()` 读取。Settings 新增两字段：
   `database_password: str = Field(default="", repr=False)`、`db_schema: str =
   "tagplatform"`。
@@ -90,10 +90,10 @@ search_path 隔离 + client_encoding=UTF8）曾实跑 236 标签入库，不在 
 - **连接参数**：多 host 逗号串 + `target_session_attrs="primary"` 自动选主
   （27103/27104 反代双通道）、`connect_timeout=10`、`pool_pre_ping=True`（反代长闲
   断连兜底）、`options="-c search_path={schema}"`。
-- **psycopg2 只准在 pg 钩子与 env.py 的 pg 分支内惰性导入**：开发态/测试进程无驱动
+- **psycopg2 只准在 gauss 钩子与 env.py 的 gauss 分支内惰性导入**：开发态/测试进程无驱动
   与 LD_LIBRARY_PATH 时不得在 import 期炸。
 - **env.py 方言化**：`PRAGMA foreign_keys=OFF` 仅 sqlite 方言执行（现无条件执行，
-  Gauss 上语法报错）；pg 连接先 `_ensure_schema`（查 pg_namespace 无则 CREATE
+  Gauss 上语法报错）；gauss 连接先 `_ensure_schema`（查 pg_namespace 无则 CREATE
   SCHEMA——alembic_version 表先于任何迁移按 search_path 落库，schema 不在场冷启动
   即失败）。两者从 `feat/v3-gauss` env.py 移植。
 - **conftest 屏蔽三变量**：`os.environ.setdefault("TAGPLT_DATABASE_URL", "")`（及
@@ -111,8 +111,9 @@ search_path 隔离 + client_encoding=UTF8）曾实跑 236 标签入库，不在 
 ## 目标架构
 
 ```python
-# capabilities/storage/engines.py —— 新增 postgresql 分支（移植映射）
-_psycopg_connect_kwargs(url, password, schema) -> dict   # 纯函数：URL→creator 参数
+# capabilities/storage/engines.py —— 新增 gauss 钩子（移植映射；注册键必须为
+# postgresql——SQLAlchemy 后端名口径，URL 方言决定，不可叫 gauss）
+_gauss_connect_kwargs(url, password, schema) -> dict     # 纯函数：URL→creator 参数
                                                           # （拒绝查询串；多 host 解析）
 _register_gauss_version_shim()                           # 幂等：PGDialect._get_server
                                                           # _version_info 读 show server
@@ -125,7 +126,7 @@ register_backend("postgresql", _create_gauss_engine)     # postgresql+psycopg / 
 
 # alembic/env.py —— 方言化两处（自 feat/v3-gauss 移植）
 # ① PRAGMA foreign_keys=OFF 仅 sqlite
-# ② _ensure_schema：pg 先查 pg_namespace 无则 CREATE SCHEMA
+# ② _ensure_schema：gauss 先查 pg_namespace 无则 CREATE SCHEMA
 
 # alembic/versions/v4_0001_baseline.py —— 新链唯一起点
 # create_table × 4 + 索引/约束（对齐 models，partial 索引双方言）
@@ -139,7 +140,7 @@ run 磁盘协议零改动。
 
 | # | 项 | 内容 |
 |---|---|---|
-| W1 | 引擎接入 | engines.py pg 钩子 + Settings 两字段 + conftest 三变量屏蔽 + test_engines 更新 |
+| W1 | 引擎接入 | engines.py gauss 钩子 + Settings 两字段 + conftest 三变量屏蔽 + test_engines 更新 |
 | W2 | 迁移链清零 | 单条基线迁移（对齐 models 双方言）+ env.py 方言化（PRAGMA 门控 + schema 冷启动） |
 | W3 | 旧链清扫 | 删 0001–0024 + test_migrations + 过时数据脚本（先核实）+ 注释/文档/依赖口径收口 |
 | W4 | Gauss 彩排测试 | env 门控：rehearsal schema 上 `upgrade head` → 断言 4 表 + partial 索引存在 → drop 清场；永不进默认 CI |
