@@ -37,6 +37,7 @@ from tagplatform.services.eval.open_report import summarize_open_judge
 from tagplatform.services.generation import GenerationPolicy, list_producers
 from tagplatform.services.generation.open.mtg.prompts import ALL_MODALITIES, render_scene
 from tagplatform.services.generation.results import produced_tag_from_dict
+from tagplatform.services.tags.library import try_load_library
 from tagplatform.services.runs.protocol import (
     AUDIT_DIRNAME,
     _RUN_ID_RE,
@@ -68,13 +69,13 @@ __all__ = [
 
 
 class GenerationRunRequest(BaseModel):
-    """创建生成 run 请求：数据集根 + 资产子集（None=全部）+ mode + 策略。
+    """创建生成 run 请求：数据集根（缺省复用内容管理生效配置）+ 资产子集（None=全部）+ mode + 策略。
 
     assets 给空列表 → 422（显式子集不允许为空；全部资产走 None）；
     generation_batch / web_memes_enabled 仅 open 合法（编排层 422）。
     """
 
-    dataset_root: str
+    dataset_root: str | None = None
     assets: list[str] | None = None
     mode: str
     policy: GenerationPolicy | None = None
@@ -110,6 +111,8 @@ class GenerationRunResultOut(BaseModel):
     evidence: list[dict] = []
     level: str = "film"
     dir_id: str | None = None
+    dir_name: str | None = None
+    dir_path: str | None = None
     target_type: str = "content"
     target_id: str | None = None
     alias_name: str | None = None
@@ -243,16 +246,14 @@ def _merge_policy(body: GenerationRunRequest,
 
 def start_generation_run(session, executor: TaskExecutor,
                          body: GenerationRunRequest, *,
-                         settings: Settings) -> RunCreatedOut:
+                         settings: Settings,
+                         default_dataset_root: str | None = None) -> RunCreatedOut:
     """创建生成 run 并提交执行（校验全过才建目录，零部分创建）。
 
     校验序：mode 注册（422 列可用 mode）→ 策略定形（合批/热梗仅 open，
-    422）→ 数据集存在性与资产清单（422/404）。随后在
-    generation_output_root 下建 run 目录（create_run_dir）、写 running
-    骨架 meta（run_id/mode/dataset_root/assets/policy/counts/started_at）、
-    executor.submit_run（workers=0 同步：提交返回即终态——重读 meta 回
-    真实状态；异步回 running 受理态）。`session` 形参是编排层统一签名
-    （本用例校验只读文件系统数据集，不触 DB）。
+    422）→ 数据集存在性与资产清单（422/404；请求未传 dataset_root 时
+    默认采用内容管理当前生效根）。随后在 generation_output_root 下建
+    run 目录（create_run_dir）、写 running 骨架 meta、executor.submit_run。
     """
     if body.mode not in list_producers():
         raise HTTPException(
@@ -260,25 +261,40 @@ def start_generation_run(session, executor: TaskExecutor,
             detail=f"未知 mode: {body.mode}（可用: "
                    f"{', '.join(list_producers())}）")
     policy = _merge_policy(body, settings)
-    assets = _resolve_assets(body.dataset_root, body.assets)
+    dataset_root = (
+        (body.dataset_root or "").strip()
+        or (default_dataset_root or "").strip()
+    )
+    if not dataset_root:
+        raise HTTPException(
+            status_code=422,
+            detail="未配置数据集根目录，请先在内容管理页设置数据集根")
+    assets = _resolve_assets(dataset_root, body.assets)
+    reader = DatasetReader(dataset_root)
+    asset_names = {aid: reader.asset_name(aid) for aid in assets}
 
     run_id, run_dir = create_run_dir(_run_root(settings))
-    write_meta(run_dir, {
+    meta_payload: dict = {
         "run_id": run_id,
         "status": "running",
         "mode": body.mode,
-        "dataset_root": body.dataset_root,
+        "dataset_root": dataset_root,
         "assets": assets,
+        "asset_names": asset_names,
         "policy": (json.loads(json.dumps(asdict(policy), default=str))
                    if policy is not None else None),
         "total": len(assets),
         "done": 0,
         "failed": 0,
         "started_at": _now_iso(),
-    })
+    }
+    if len(assets) == 1:
+        meta_payload["asset_id"] = assets[0]
+        meta_payload["asset_name"] = asset_names[assets[0]]
+    write_meta(run_dir, meta_payload)
 
     executor.submit_run(run_dir, GenerationRunParams(
-        dataset_root=body.dataset_root, asset_ids=assets, mode=body.mode,
+        dataset_root=dataset_root, asset_ids=assets, mode=body.mode,
         policy=policy, generation_batch=body.generation_batch,
         web_memes_enabled=body.web_memes_enabled))
 
@@ -294,10 +310,102 @@ def start_generation_run(session, executor: TaskExecutor,
 # ---------------------------------------------------------------- 读侧
 
 
+def _enrich_meta_identity(run_dir: Path, meta: dict) -> dict:
+    """补全任务对应的影片标识（asset_id/asset_name）与产出计数，兼容旧 run。"""
+    assets = meta.get("assets")
+    if not meta.get("asset_id") and isinstance(assets, list) and assets:
+        meta["asset_id"] = assets[0]
+    asset_id = meta.get("asset_id")
+    if asset_id and not meta.get("asset_name"):
+        asset_names = meta.get("asset_names")
+        if isinstance(asset_names, dict) and asset_names.get(asset_id):
+            meta["asset_name"] = asset_names[asset_id]
+        else:
+            for row in read_results(run_dir):
+                if isinstance(row, dict) and row.get("asset_id") == asset_id and row.get("asset_name"):
+                    meta["asset_name"] = str(row["asset_name"])
+                    break
+            if not meta.get("asset_name"):
+                root = meta.get("dataset_root")
+                if isinstance(root, str) and root:
+                    try:
+                        meta["asset_name"] = DatasetReader(root).asset_name(str(asset_id))
+                    except OSError:
+                        pass
+    if meta.get("produced") is None and meta.get("status") != "running":
+        progress = read_progress(run_dir)
+        if progress:
+            meta["produced"] = sum(int(row.get("produced") or 0) for row in progress)
+            if meta.get("elapsed_ms") is None:
+                elapsed = sum(int(row.get("elapsed_ms") or 0) for row in progress)
+                if elapsed > 0:
+                    meta["elapsed_ms"] = elapsed
+    return meta
+
+
 def list_generation_runs(settings: Settings) -> list[dict]:
     """run 列表：磁盘扫描 meta（目录名降序 = 最新在前；坏目录跳过，
     meta 缺 run_id 回填目录名——list_runs_with_ids 的消费侧裁定）。"""
-    return list_runs_with_ids(_run_root(settings))
+    root = _run_root(settings)
+    runs = list_runs_with_ids(root)
+    for meta in runs:
+        run_id = meta.get("run_id")
+        if isinstance(run_id, str):
+            _enrich_meta_identity(root / run_id, meta)
+    return runs
+
+
+def _read_mode_json_audits(run_dir: Path, meta: dict, expected_mode: str) -> dict[str, dict] | None:
+    """读取 `run_dir/audit/*.json` 中指定模式的逐资产结构化审计字典。"""
+    if meta.get("mode") != expected_mode:
+        return None
+    audits: dict[str, dict] = {}
+    try:
+        entries = sorted((run_dir / AUDIT_DIRNAME).glob("*.json"))
+    except OSError:
+        return None
+    for path in entries:
+        try:
+            audit = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(audit, dict) and audit.get("asset_id") == path.stem:
+            if audit.get("mode") in (None, expected_mode):
+                audits[path.stem] = audit
+    return audits or None
+
+
+def _closed_run_scene_text(run_dir: Path, meta: dict) -> dict[str, dict[str, str]]:
+    """从任务固定的数据集根读取闭环结果引用的场景全文。"""
+    root = meta.get("dataset_root")
+    if not isinstance(root, str) or not root:
+        return {}
+    by_asset: dict[str, set[str]] = {}
+    for row in read_results(run_dir):
+        if not isinstance(row, dict):
+            continue
+        aid = row.get("asset_id")
+        if not isinstance(aid, str) or not aid:
+            continue
+        for ev in row.get("evidence") or []:
+            if isinstance(ev, dict) and isinstance(ev.get("scene_id"), str) and not ev.get("url"):
+                by_asset.setdefault(aid, set()).add(ev["scene_id"])
+    if not by_asset:
+        return {}
+    reader = DatasetReader(root)
+    texts: dict[str, dict[str, str]] = {}
+    for asset_id, scene_ids in by_asset.items():
+        if asset_id in {".", ".."} or not re.fullmatch(r"[^/\\:]+", asset_id):
+            continue
+        try:
+            content = reader.load(asset_id)
+        except (OSError, ValueError):
+            continue
+        texts[asset_id] = {
+            scene.scene_id: render_scene(scene, ALL_MODALITIES)
+            for scene in content.content.scenes if scene.scene_id in scene_ids
+        }
+    return texts
 
 
 def _read_open_run_audit(run_dir: Path, meta: dict) -> dict[str, dict] | None:
@@ -379,7 +487,7 @@ def _open_run_scene_text(meta: dict, audits: dict[str, dict]) -> dict[str, dict[
 
 
 def get_run_state(run_id: str, settings: Settings) -> dict:
-    """run 详情：meta + progress 尾部（`_PROGRESS_TAIL` 行）+ open 审计。
+    """run 详情：meta + progress 尾部（`_PROGRESS_TAIL` 行）+ 按模式聚合审计。
 
     坏 run 目录（meta 缺失/坏 JSON）与形态外 run_id → 404 不 500（T2
     读侧容错的编排层兑现）。
@@ -388,12 +496,42 @@ def get_run_state(run_id: str, settings: Settings) -> dict:
     meta = read_meta(run_dir) or {}
     state = dict(meta)
     state.setdefault("run_id", run_dir.name)
+    _enrich_meta_identity(run_dir, state)
     state["progress"] = read_progress(run_dir)[-_PROGRESS_TAIL:]
-    audit = _read_open_run_audit(run_dir, meta)
-    if audit is not None:
-        state["audit"] = audit
-        state["judge"] = summarize_open_judge(audit.values())
-        state["scene_text"] = _open_run_scene_text(meta, audit)
+    mode = meta.get("mode")
+    if mode == "open":
+        audit = _read_open_run_audit(run_dir, meta)
+        if audit is not None:
+            state["audit"] = audit
+            state["judge"] = summarize_open_judge(audit.values())
+            state["scene_text"] = _open_run_scene_text(meta, audit)
+    elif mode == "closed":
+        closed_audit = _read_mode_json_audits(run_dir, meta, "closed")
+        if closed_audit is not None:
+            state["closed_audit"] = closed_audit
+        try:
+            md_files = sorted((run_dir / AUDIT_DIRNAME).glob("*.md"))
+        except OSError:
+            md_files = []
+        if md_files:
+            state["closed_report_files"] = [f"{AUDIT_DIRNAME}/{p.name}" for p in md_files]
+            try:
+                state["closed_report_markdown"] = md_files[0].read_text(encoding="utf-8")
+            except OSError:
+                pass
+        try:
+            raw_files = sorted((run_dir / "llm_raw").glob("*.json"))
+        except OSError:
+            raw_files = []
+        if raw_files:
+            state["llm_raw_files"] = [f"llm_raw/{p.name}" for p in raw_files]
+        scene_text = _closed_run_scene_text(run_dir, meta)
+        if scene_text:
+            state["scene_text"] = scene_text
+    elif mode == "websearch":
+        ws_audit = _read_mode_json_audits(run_dir, meta, "websearch")
+        if ws_audit is not None:
+            state["websearch_audit"] = ws_audit
     return state
 
 
@@ -402,16 +540,45 @@ def get_run_results(run_id: str,
     """run 正典结果：results.json 透传（缺/坏文件 → 空列表，不 500）。
 
     响应模型 `GenerationRunResultOut` 逐字段列出正典键——审核字段无
-    容身之处（结构保证而非约定）。行经 `produced_tag_from_dict` 宽容还
-    原再由模型整形（行内字段缺失回落默认值、坏行跳过，与 T2 读侧容错
-    互补）。
+    容身之处（结构保证而非约定）。附带由标签库解析出的 dir_name/dir_path
+    便于前端直接展示目录名称/路径而非裸 ID。
     """
     run_dir = _run_dir_or_404(settings, run_id)
+    library = try_load_library()
+    # 兜底：若库已变动，从 run 自己的 audit/*.json 读取历史目录路径映射
+    audit_dir_paths: dict[str, str] = {}
+    try:
+        for path in sorted((run_dir / AUDIT_DIRNAME).glob("*.json")):
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(payload, dict) and isinstance(payload.get("directory_paths"), dict):
+                for k, v in payload["directory_paths"].items():
+                    if isinstance(k, str) and isinstance(v, str):
+                        audit_dir_paths[k] = v
+    except OSError:
+        pass
+
     rows: list[GenerationRunResultOut] = []
     for row in read_results(run_dir):
         if not isinstance(row, dict):
             continue
         asset_id, asset_name, tag = produced_tag_from_dict(row)
+        dir_name: str | None = None
+        dir_path: str | None = None
+        if tag.dir_id:
+            if library is not None:
+                directory = library.directory(tag.dir_id)
+                if directory is not None:
+                    dir_name = directory.dir_name
+                path_parts = library.path_of(tag.dir_id)
+                if path_parts:
+                    dir_path = "/".join(path_parts)
+            if dir_path is None and tag.dir_id in audit_dir_paths:
+                dir_path = audit_dir_paths[tag.dir_id]
+                if dir_name is None:
+                    dir_name = dir_path.rsplit("/", 1)[-1]
         try:
             rows.append(GenerationRunResultOut(
                 asset_id=asset_id, asset_name=asset_name,
@@ -422,6 +589,7 @@ def get_run_results(run_id: str,
                 confidence=tag.confidence,
                 evidence=[asdict(item) for item in tag.evidence],
                 level=tag.level, dir_id=tag.dir_id,
+                dir_name=dir_name, dir_path=dir_path,
                 target_type=tag.target_type, target_id=tag.target_id,
                 alias_name=tag.alias_name,
                 generation_reason=tag.generation_reason,
