@@ -11,10 +11,12 @@
    该文件**而不是让整个扫描崩掉（宁缺勿崩）——三份 gt 有一份手滑改坏
    列名，其余两份照常可评，坏的那份从列表里消失即可见；
 2. **每部片怎么读**：`load_gt` 取 {movieId: {tagId: relevance}} 真值表；
-   `load_movie_content` 经 `content_io.load_content` 走上游形态自动识别
-   转换——远端 content.json 的台词字段是 `speak_id`（历史上游笔误），
-   平台契约是 `speaker_id`，读入口统一改名，否则该字段被上游模型的
-   extra=ignore 静默吞掉、说话人退化成「未知说话人」；
+   `load_movie_content` 委托 content 域共享读入口
+   `content.dataset.load_dataset_content`（数据层重构 Task 5 收编：
+   远端 content.json 台词字段是 `speak_id`（历史上游笔误）、平台契约是
+   `speaker_id`，读入口统一改名 + 上游形态自动识别转换都在共享函数里，
+   eval/generation 只此一份——不改名该字段会被上游模型的 extra=ignore
+   静默吞掉、说话人退化成「未知说话人」）；
 3. **评哪些片**：`select_movies` 三种模式（preset30 固定 seed 抽样 /
    all / custom 越权显式拒绝）。
 
@@ -37,9 +39,10 @@ import os
 import random
 from collections.abc import Collection
 from dataclasses import dataclass
+from pathlib import Path
 
 from tagplatform.schemas import ContentJSON
-from tagplatform.services.content.content_io import load_content
+from tagplatform.services.content.dataset import load_dataset_content
 
 __all__ = [
     "PRESET_SEED",
@@ -178,37 +181,15 @@ def load_gt(root: str, dataset_id: str) -> dict[str, dict[str, float]]:
     return {movie_id: dict(tags) for movie_id, tags in table.items()}
 
 
-def _rename_speak_id(data: dict) -> None:
-    """把台词的 `speak_id` 键改名为平台契约的 `speaker_id`（就地改）。
-
-    /cache/MovieTags 的 content.json 台词字段是 `speak_id`（spec §4 记录的
-    已知差异），平台上游 schema 是 `speaker_id`；不改名会被上游模型的
-    extra="ignore" 静默吞掉，说话人退化成「未知说话人」。浅遍历
-    content.scenes[*].dialogues[*]，键存在才改。
-    """
-    content = data.get("content")
-    if not isinstance(content, dict):
-        return
-    for scene in content.get("scenes") or []:
-        if not isinstance(scene, dict):
-            continue
-        for dialogue in scene.get("dialogues") or []:
-            if isinstance(dialogue, dict) and "speak_id" in dialogue:
-                dialogue["speaker_id"] = dialogue.pop("speak_id")
-
-
 def load_movie_content(root: str, tt: str) -> ContentJSON:
     """读 `data/<tt>/content.json` → 平台内部 ContentJSON。
 
-    读 JSON 后先改 `speak_id` → `speaker_id`，再交 `content_io.load_content`
-    （上游形态自动识别转换；平台内部形态的旧数据同样可读）。文件缺失由
-    open 抛 FileNotFoundError（调用方按"该片不可评"处理）。
+    读入口收编至 `content.dataset.load_dataset_content`（数据层重构
+    Task 5，eval/generation 共用）：`speak_id` → `speaker_id` 改名与
+    `content_io.load_content` 上游形态自动识别转换都在共享函数里；文件
+    缺失由 open 抛 FileNotFoundError（调用方按"该片不可评"处理）。
     """
-    path = os.path.join(root, "data", tt, "content.json")
-    with open(path, encoding="utf-8") as f:
-        data = json.load(f)
-    _rename_speak_id(data)
-    return load_content(json.dumps(data, ensure_ascii=False))
+    return load_dataset_content(Path(root) / "data" / tt / "content.json")
 
 
 def _read_title(path: str) -> str:

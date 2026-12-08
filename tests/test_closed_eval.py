@@ -35,6 +35,7 @@ import pytest
 from sqlalchemy import text
 
 from conftest import MOCK_EMBEDDER, MOCK_LLM
+from tagplatform.services.content.dataset import load_dataset_content
 from tagplatform.services.eval.dataset import (
     PRESET_SEED,
     PRESET_SIZE,
@@ -167,12 +168,17 @@ def test_gt_cache_rereads_after_mtime_change(root):
 # ---------------------------------------------------------------- 影片加载
 
 def test_load_movie_content_renames_speak_id(root):
-    content = load_movie_content(root, "tt0000001")
-    d = content.content.scenes[0].dialogues[0]
-    # speak_id 改名后按角色表反查真名：说话人不得退化成「未知」或裸 id
-    assert d.speaker == "主角"
-    assert d.speaker_name == "主角"
-    assert d.speaker_id == "character_001"
+    # 收编验收（数据层重构 Task 5）：eval 包装与共享纯函数
+    # content.dataset.load_dataset_content 同一份文件同结果——
+    # speak_id 改名 + 形态转换只有一份实现
+    path = Path(root) / "data" / "tt0000001" / "content.json"
+    for content in (load_movie_content(root, "tt0000001"),
+                    load_dataset_content(path)):
+        d = content.content.scenes[0].dialogues[0]
+        # speak_id 改名后按角色表反查真名：说话人不得退化成「未知」或裸 id
+        assert d.speaker == "主角"
+        assert d.speaker_name == "主角"
+        assert d.speaker_id == "character_001"
 
 
 def test_movie_entries_titles(root):
