@@ -108,8 +108,8 @@ const WIDTH = 760
 export default function FunnelChart({ funnel }: { funnel: JudgeFunnel }) {
   const rows = stages(funnel)
   const height = PAD_TOP + rows.length * ROW_H + 4
-  const base = Math.max(funnel.raw, 1)
-  const half = (value: number) => Math.max(MIN_HALF, (MAX_HALF * value) / base)
+  const base = Math.max(1, ...rows.map((s) => s.value))
+  const half = (value: number) => Math.max(MIN_HALF, Math.min(MAX_HALF, (MAX_HALF * value) / base))
   const summary = `生产数量漏斗：` + rows.map((s) => `${s.label} ${s.value}`).join(' → ')
   return (
     <div className="ui-subpanel" style={{ display: 'grid', gap: 8 }}>

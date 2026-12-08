@@ -24,16 +24,16 @@ export function WebMemeEvidence({ memes }: { memes: WebMeme[] }) {
           <Typography.Text strong style={{ fontSize: 13 }}>
             {meme.term} · {meme.category === 'film_derived' ? '影片衍生梗' : '通用热词'}
           </Typography.Text>
-          {meme.evidence.map(({ url, title, quotation }, idx) => (
-            <div key={url + idx} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-              {/^https?:\/\//i.test(url) ? (
+          {(meme.evidence ?? []).map(({ url, title, quotation }, idx) => (
+            <div key={(url ?? title ?? '') + idx} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+              {url && /^https?:\/\//i.test(url) ? (
                 <a href={url} target="_blank" rel="noopener noreferrer" style={{ fontSize: 13 }}>
                   {title}
                 </a>
               ) : (
                 <Typography.Text style={{ fontSize: 13 }}>{title}</Typography.Text>
               )}
-              <div className="ui-meme-quote">{quotation}</div>
+              {quotation && <div className="ui-meme-quote">{quotation}</div>}
             </div>
           ))}
         </div>
