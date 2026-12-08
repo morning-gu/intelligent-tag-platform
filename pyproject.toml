@@ -16,6 +16,8 @@ dependencies = [
     "sentence-transformers",
     "scikit-learn",
     "openpyxl",
+    # 用户账号配置文件（users yaml，认证配置化 Task 11）解析
+    "pyyaml",
     # OpenAI 兼容 LLM SDK（懒导入：mock/测试路径不触发 import）
     "openai",
     # make_llm_client 工厂内 load_dotenv 读 .env

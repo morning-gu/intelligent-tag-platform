@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 
 from tagplatform.api import get_dataset_root_state
 from tagplatform.api.depends import require_admin
-from tagplatform.capabilities.storage.models import UserAccount
+from tagplatform.services.auth.users import AuthUser
 from tagplatform.orchestration import content as content_orch
 from tagplatform.orchestration.content import (
     DatasetAssetOut,
@@ -56,7 +56,7 @@ def get_dataset_root(
 @router.post("/root", response_model=DatasetRootOut)
 def set_dataset_root(
     payload: SetDatasetRootRequest,
-    _admin: UserAccount = Depends(require_admin),
+    _admin: AuthUser = Depends(require_admin),
     state: DatasetRootState = Depends(get_dataset_root_state),
 ) -> DatasetRootOut:
     """设置数据集根（进程内 override，重启回落 settings 默认）。

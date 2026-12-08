@@ -1,4 +1,4 @@
-"""会话认证与 API 保护（B2）测试。
+"""会话认证与 API 保护（B2）测试；账号来源为配置用户（Task 11 配置化）。
 
 契约咬合面：
 - 令牌：`base64url(payload JSON)` + "." + HMAC-SHA256 签名 hex；载荷
@@ -6,15 +6,20 @@
   返回 None 不抛。
 - 路由：login（错 → 401 {"detail": "用户名或密码错误"}，成功下发 HttpOnly
   cookie `tagplatform_session`）、logout（清 cookie）、me（登录态摘要）。
-- 全 API 保护：/api/v1/* 无 cookie 401（/health 例外开放）；users 路由仅
-  admin（非 admin 403），role 取值 admin|reviewer 之外 422。
+- 全 API 保护：/api/v1/* 无 cookie 401（/health 例外开放）；admin 门槛
+  require_admin 对配置用户角色判 403。
+- 用户来源（Task 11）：`users_file` yaml（自建 app 覆盖）或空值回落单
+  admin（conftest client fixture 登录即证明，fixture 零改动）；users 建号
+  API 已随 DB 账号服务退役，换用户/改口令 = 改配置重启。
 - 既有 1/2 阶段 API 测试断言零改动：conftest client fixture 登录后全绿
   （本文件用同一 fixture，即默认处于已登录 admin 上下文）。
 """
 
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 
+from tagplatform.services.auth.password import hash_password
 from tagplatform.services.auth.session import create_session_token, parse_session_token
 
 # conftest client fixture 的 Settings 未覆盖 session_secret，默认即此值
@@ -79,7 +84,11 @@ def test_token_bad_format_none(bad):
 # ---------- 登录 / 登出 / me ----------
 
 def test_login_success_sets_httponly_cookie(client):
-    """登录成功：200 + {user_id,username,role}，下发 HttpOnly 会话 cookie。"""
+    """登录成功：200 + {user_id,username,role}，下发 HttpOnly 会话 cookie。
+
+    client fixture 未配 users_file → 走默认回落单 admin（口令
+    TAGPLT_ADMIN_PASSWORD，默认 admin123）——conftest fixture 零改动登录
+    成功，即「默认回落 admin 可登录」的证明（Task 11 配置化验收项）。"""
     resp = client.post("/api/v1/auth/login",
                        json={"username": "admin", "password": "admin123"})
     assert resp.status_code == 200
@@ -112,18 +121,20 @@ def test_login_unknown_user_401(client):
 def test_login_unknown_user_runs_dummy_verify(client, monkeypatch):
     """用户不存在路径也执行一次真实代价的密码校验（固定 dummy 存储串），
     抹平"用户存在但密码错（真 verify）vs 用户不存在（旧代码零 verify）"
-    的响应时序差——账号存在性探测侧信道消除（Task 12 auth 加固）。"""
-    from tagplatform.api.routers import auth as auth_router
+    的响应时序差——账号存在性探测侧信道消除（Task 12 auth 加固）。
+    （凭据校验随配置化收进 services.auth.service.authenticate——spy
+    目标同步迁移。）"""
     from tagplatform.services.auth import DUMMY_VERIFY_HASH
+    from tagplatform.services.auth import service as auth_service
 
     calls: list[tuple[str, str]] = []
-    real = auth_router.verify_password
+    real = auth_service.verify_password
 
     def spy(pwd, stored):
         calls.append((pwd, stored))
         return real(pwd, stored)
 
-    monkeypatch.setattr(auth_router, "verify_password", spy)
+    monkeypatch.setattr(auth_service, "verify_password", spy)
     resp = client.post("/api/v1/auth/login",
                        json={"username": "nobody", "password": "guess-1"})
     assert resp.status_code == 401
@@ -199,93 +210,110 @@ def test_expired_session_cookie_401(client):
     assert client.get("/api/v1/tags").status_code == 401
 
 
-# ---------- 用户管理（仅 admin） ----------
+# ---------- 配置用户（yaml 多用户，Task 11 配置化） ----------
 
-def test_admin_creates_reviewer_account(client):
-    """admin 建号：返回账号视图（不含 password_hash），列表可见，新号可登录。"""
-    resp = client.post("/api/v1/users", json={
-        "username": "alice", "password": "pw-alice-1", "role": "reviewer"})
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["username"] == "alice"
-    assert body["role"] == "reviewer"
-    assert body["user_id"].startswith("user_")
-    assert "password_hash" not in body
+def _build_users_yaml_app(tmp_path, entries: list[dict]):
+    """写 users yaml 并构建 app（mock 嵌入器/LLM + 临时文件库，与 conftest
+    client fixture 同参数集，仅 users_file 指向临时 yaml）。"""
+    from tagplatform.api import create_app
+    from tagplatform.capabilities.storage import create_engine_for
+    from tagplatform.capabilities.storage.models import Base
+    from tagplatform.settings import Settings
 
-    listing = client.get("/api/v1/users").json()["items"]
-    names = {u["username"] for u in listing}
-    assert names == {"admin", "alice"}
-    assert all("password_hash" not in u for u in listing)
-
-    # 新号端到端可登录（密码以哈希落库），me 显示 reviewer 角色
-    login = client.post("/api/v1/auth/login",
-                        json={"username": "alice", "password": "pw-alice-1"})
-    assert login.status_code == 200
-    assert client.get("/api/v1/auth/me").json()["role"] == "reviewer"
+    users_file = tmp_path / "users.yaml"
+    users_file.write_text(yaml.safe_dump(entries), encoding="utf-8")
+    db_path = tmp_path / "tagplatform.db"
+    settings = Settings(database_path=str(db_path), use_mock_embedder=True,
+                        use_mock_llm=True, generation_workers=0,
+                        users_file=str(users_file))
+    engine = create_engine_for(str(db_path))
+    Base.metadata.create_all(engine)
+    engine.dispose()  # 建表引擎即弃，app 内部自建引擎
+    return create_app(settings)
 
 
-def test_reviewer_forbidden_on_user_management(client):
-    """非 admin（reviewer）访问用户管理 → 403；普通 API 仍可用。"""
-    assert client.post("/api/v1/users", json={
-        "username": "bob", "password": "pw-bob-1", "role": "reviewer"}
-    ).status_code == 200  # admin 先建 reviewer 账号
-    client.post("/api/v1/auth/logout")
-    client.post("/api/v1/auth/login",
-                json={"username": "bob", "password": "pw-bob-1"})
+def test_yaml_users_login_and_role_gates(tmp_path):
+    """yaml 多用户登录与角色断言：admin/reviewer 均可登录（哈希由
+    hash_password 生成——算法与 yaml 内哈希咬合）；reviewer 对 admin 端点
+    403、普通业务 API 放行；错误口令 401。"""
+    app = _build_users_yaml_app(tmp_path, [
+        {"username": "admin", "password_hash": hash_password("pw-admin-1"),
+         "role": "admin"},
+        {"username": "bob", "password_hash": hash_password("pw-bob-1"),
+         "role": "reviewer"},
+    ])
+    try:
+        with TestClient(app) as c:
+            admin_login = c.post("/api/v1/auth/login", json={
+                "username": "admin", "password": "pw-admin-1"})
+            assert admin_login.status_code == 200
+            body = admin_login.json()
+            assert body["username"] == "admin"
+            assert body["role"] == "admin"
+            assert body["user_id"].startswith("user_")
 
-    assert client.get("/api/v1/users").status_code == 403
-    assert client.post("/api/v1/users", json={
-        "username": "carol", "password": "pw-c-1", "role": "reviewer"}
-    ).status_code == 403
-    # reviewer 是合法登录用户：普通业务 API 放行
-    assert client.get("/api/v1/tags").status_code == 200
-    assert client.get("/api/v1/auth/me").json()["role"] == "reviewer"
+            reviewer_login = c.post("/api/v1/auth/login", json={
+                "username": "bob", "password": "pw-bob-1"})
+            assert reviewer_login.status_code == 200
+            assert c.get("/api/v1/auth/me").json()["role"] == "reviewer"
 
+            # reviewer 是合法登录用户：普通业务 API 放行；admin 端点 403
+            assert c.get("/api/v1/tags").status_code == 200
+            assert c.get("/api/v1/config").status_code == 403
 
-def test_create_user_invalid_role_422(client):
-    """role 取值 admin|reviewer 之外 → 422。"""
-    resp = client.post("/api/v1/users", json={
-        "username": "mallory", "password": "pw-m-1", "role": "superadmin"})
-    assert resp.status_code == 422
-
-
-def test_create_user_duplicate_username_409(client):
-    """重名建号 → 409（服务层 ValueError 映射冲突）。"""
-    payload = {"username": "dup", "password": "pw-dup-1", "role": "reviewer"}
-    assert client.post("/api/v1/users", json=payload).status_code == 200
-    assert client.post("/api/v1/users", json=payload).status_code == 409
-
-
-def test_create_user_unique_race_409(client, monkeypatch):
-    """建号竞态：服务层重名校验通过后、提交前并发插入同名行（username
-    UNIQUE 约束拒第二笔 commit）→ IntegrityError 兜底转 ValueError →
-    路由 409，不再泄漏为 500（Task 12）。
-
-    竞态窗口模拟：monkeypatch 服务层 get_user_by_username 恒返回 None
-    （重名预检被绕过），同名行实际已存在 → 提交撞唯一索引。
-    """
-    from tagplatform.services.auth import service as auth_service
-
-    payload = {"username": "racer", "password": "pw-race-1", "role": "reviewer"}
-    assert client.post("/api/v1/users", json=payload).status_code == 200
-    monkeypatch.setattr(auth_service, "get_user_by_username",
-                        lambda *args, **kwargs: None)
-    resp = client.post("/api/v1/users", json=payload)
-    assert resp.status_code == 409
-    assert "racer" in resp.json()["detail"]
-    # 竞态落库状态一致：仍只有一个 racer（失败事务已回滚）
-    listing = client.get("/api/v1/users").json()["items"]
-    assert [u["username"] for u in listing if u["username"] == "racer"] == ["racer"]
+            # 错误口令 → 401 固定文案（不区分用户名/密码哪个错）
+            wrong = c.post("/api/v1/auth/login",
+                           json={"username": "bob", "password": "wrong"})
+            assert wrong.status_code == 401
+            assert wrong.json() == {"detail": "用户名或密码错误"}
+    finally:
+        app.state.engine.dispose()
 
 
-def test_create_user_empty_fields_422(client):
-    """空 username / 空 password 建号 → 422（空密码账号过不了登录守卫）。"""
-    assert client.post("/api/v1/users", json={
-        "username": "", "password": "pw-x-1", "role": "reviewer"}
-    ).status_code == 422
-    assert client.post("/api/v1/users", json={
-        "username": "empty-pw", "password": "", "role": "reviewer"}
-    ).status_code == 422
+def test_yaml_removed_user_session_401(tmp_path):
+    """账号从配置移除（重启后）→ 存量令牌回查不到用户 → 401：配置用户是
+    会话身份回查的唯一来源（令牌仅承载身份，不保登录态）。"""
+    app = _build_users_yaml_app(tmp_path, [
+        {"username": "bob", "password_hash": hash_password("pw-bob-1"),
+         "role": "reviewer"},
+    ])
+    try:
+        with TestClient(app) as c:
+            assert c.post("/api/v1/auth/login", json={
+                "username": "bob", "password": "pw-bob-1"}).status_code == 200
+            assert c.get("/api/v1/tags").status_code == 200
+            # 模拟「重启后 bob 已从配置移除」：替换启动时装载的用户列表
+            from tagplatform.services.auth.users import AuthUser
+
+            c.app.state.users = [AuthUser(
+                username="admin", password_hash=hash_password("admin123"),
+                role="admin")]
+            assert c.get("/api/v1/tags").status_code == 401
+    finally:
+        app.state.engine.dispose()
+
+
+def test_yaml_role_change_effective_without_relogin(tmp_path):
+    """配置改角色（重启后）→ 存量令牌按当前配置角色生效：reviewer 令牌升
+    admin 即可过 admin 门槛（角色以配置现值为准，令牌载荷不承载授权）。"""
+    app = _build_users_yaml_app(tmp_path, [
+        {"username": "bob", "password_hash": hash_password("pw-bob-1"),
+         "role": "reviewer"},
+    ])
+    try:
+        with TestClient(app) as c:
+            assert c.post("/api/v1/auth/login", json={
+                "username": "bob", "password": "pw-bob-1"}).status_code == 200
+            assert c.get("/api/v1/config").status_code == 403
+            # 模拟「重启后 bob 角色改为 admin」
+            from tagplatform.services.auth.users import AuthUser
+
+            c.app.state.users = [AuthUser(
+                username="bob", password_hash=hash_password("pw-bob-1"),
+                role="admin")]
+            assert c.get("/api/v1/config").status_code == 200
+    finally:
+        app.state.engine.dispose()
 
 
 # ---------- 会话密钥来自 Settings（TAGPLT_SESSION_SECRET 生效） ----------

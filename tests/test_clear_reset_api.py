@@ -15,6 +15,8 @@ Important-1 的锚点用例随之删除；守卫对存量 processing 行仍生�
 
 from fastapi.testclient import TestClient
 
+from tests.users_fixture import become_reviewer
+
 from tagplatform.capabilities.storage.models import (
     AssetBuildTask,
     AssetTag,
@@ -138,12 +140,7 @@ def test_library_clear_keeps_api_usable(client):
 
 def test_admin_only_403(client):
     _seed(client)
-    created = client.post("/api/v1/users", json={
-        "username": "bob", "password": "pw-bob-1", "role": "reviewer"})
-    assert created.status_code == 201 or created.status_code == 200
-    login = client.post("/api/v1/auth/login", json={
-        "username": "bob", "password": "pw-bob-1"})
-    assert login.status_code == 200
+    become_reviewer(client)
     for method, path in _ENDPOINTS:
         resp = getattr(client, method)(path)
         assert resp.status_code == 403, f"{method} {path} → {resp.status_code}"

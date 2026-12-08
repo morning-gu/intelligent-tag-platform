@@ -1,7 +1,7 @@
 """HMAC 会话令牌编解码（阶段 3 B2，纯函数层）。
 
 分层红线：本模块不得 import fastapi（设计文档 §9.4）——令牌如何从 cookie
-取出、解析出的身份如何变成 UserAccount、cookie 如何下发，全部由 api 层
+取出、解析出的身份如何变成配置用户（users.AuthUser）、cookie 如何下发，全部由 api 层
 （api/depends.py 与登录路由）负责，本模块只做令牌字符串 ↔ 载荷 dict 的
 编解码与校验。
 

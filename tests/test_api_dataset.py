@@ -26,6 +26,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.users_fixture import become_reviewer
+
 # 与 test_dataset_reader 同款上游模板：台词字段用 speak_id（远端数据集
 # 笔误，读入口统一改名 speaker_id）——detail 端点断言改名契约
 _UPSTREAM_TEMPLATE = """{{
@@ -247,13 +249,7 @@ def test_set_root_admin_only_gets_login_level(client, tmp_path):
     """POST root 仅 admin（reviewer 403）；GET 端点 reviewer 可读。"""
     root = tmp_path / "ds"
     _write_mini_dataset(root)
-    created = client.post("/api/v1/users", json={
-        "username": "bob", "password": "pw-bob-1", "role": "reviewer"})
-    assert created.status_code in (200, 201), created.text
-    client.post("/api/v1/auth/logout")
-    login = client.post("/api/v1/auth/login", json={
-        "username": "bob", "password": "pw-bob-1"})
-    assert login.status_code == 200
+    become_reviewer(client)
 
     assert client.post(
         "/api/v1/dataset/root", json={"root": str(root)}).status_code == 403

@@ -55,8 +55,10 @@ npm run dev
 - **代理说明**：`vite.config.ts` 将 `/api` 代理到 `http://127.0.0.1:8000`——
   前端代码只写相对路径（免 CORS），需先按上文步骤把 FastAPI 跑在 8000 端口。
 - **登录**：浏览器打开 `http://localhost:5173`，用 admin 账号登录
-  （首管理员密码见环境变量 `TAGPLT_ADMIN_PASSWORD`，默认 `admin123`）；
-  会话为 HttpOnly cookie，401 统一跳登录页。
+  （账号来自配置：`TAGPLT_USERS_FILE` 指向用户 yaml，未配置时单管理员
+  admin，密码取 `TAGPLT_ADMIN_PASSWORD`，默认 `admin123`）；会话为
+  HttpOnly cookie，401 统一跳登录页。换用户/改口令 = 改配置后重启
+  （无运行时建号）。
 - **测试与构建**：`npm test`（Vitest + Testing Library）、`npm run build`
   （tsc 类型检查 + 产物输出 `dist/`）。
 
@@ -97,7 +99,8 @@ unit、nginx 站点配置与 `requirements.lock` 均在 `deploy/` 下）。
 | ---------------------------------------- | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | `OPENAI_BASE_URL` / `OPENAI_API_KEY` | 无                      | OpenAI 兼容端点地址与密钥；LLM 生成必需，未设置时 complete 报错指引复制 `.env.example`                                            |
 | `TAGPLT_DATABASE_PATH`                 | `data/tagplatform.db` | SQLite 数据库文件路径（迁移与应用共用）                                                                                             |
-| `TAGPLT_ADMIN_PASSWORD`                | `admin123`            | 首管理员启动引导密码（user_account 空表时创建 admin 账号；生产务必经本变量改强密码）                                                |
+| `TAGPLT_USERS_FILE`                    | 空                      | 用户账号 yaml（顶层列表，每条 username/password_hash/role——口令为 hash_password 哈希值非明文）；空 = 单管理员 admin。换用户/改口令 = 改文件重启 |
+| `TAGPLT_ADMIN_PASSWORD`                | `admin123`            | 未配置 users_file 时的单管理员口令（生产务必经 users_file 或本变量改强密码）                                                        |
 | `TAGPLT_SESSION_SECRET`                | `dev-secret`          | 会话令牌 HMAC 密钥；**生产必改**（默认值仅供开发/测试，泄漏即可伪造任意用户登录态）                                           |
 | `TAGPLT_USE_MOCK_LLM`                  | `false`               | true = 确定性 MockLLMClient（零网络，测试/冒烟）                                                                                    |
 | `TAGPLT_USE_MOCK_EMBEDDER`             | `false`               | true = 确定性 MockEmbedder（不下载模型）                                                                                            |

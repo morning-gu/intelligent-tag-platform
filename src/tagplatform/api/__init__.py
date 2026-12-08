@@ -18,12 +18,13 @@
 - `get_current_user` / `require_admin`（api/depends.py）：会话认证两级
   门槛（阶段 3 B2）。
 
-生命周期（lifespan）：启动时先做首管理员引导（user_account 空表经
-`bootstrap_admin` 创建 admin，密码取 `TAGPLT_ADMIN_PASSWORD`，默认
-admin123），随后构建执行器并孤儿清理（进程重启留下的资产构建在途任务
-复位 failed；生成侧随任务表退役——run 状态在磁盘 meta，无 DB 在途行；
-标签导入执行器与任务表随 Task 9 同步化退役）；关停时 `executor.shutdown()`
-等待在途任务。
+生命周期（lifespan）：启动时构建执行器并做孤儿清理（进程重启留下的资产
+构建在途任务复位 failed；生成侧随任务表退役——run 状态在磁盘 meta，无
+DB 在途行；标签导入执行器与任务表随 Task 9 同步化退役）；关停时
+`executor.shutdown()` 等待在途任务。配置用户（数据层重构 Task 11 配置
+化）在 create_app 装载：`load_users`（users_file yaml 或默认回落 admin）
+→ `app.state.users`，登录校验与会话回查全部对它进行——换用户/改口令 =
+改配置重启，无运行时建号 API。
 
 全 API 保护（阶段 3 B2）：除 `/health` 外的全部业务 router 在 create_app
 include 时统一挂 `dependencies=[Depends(get_current_user)]`（一处 include
@@ -36,13 +37,12 @@ depends 与 router 模块会 `from tagplatform.api import get_session` 反向
 """
 
 import logging
-import os
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Request
 from sqlalchemy.orm import Session
-from tagplatform.services.auth import bootstrap_admin
+from tagplatform.services.auth import load_users
 from tagplatform.services.eval.open_service import OpenEvalService
 from tagplatform.services.eval.service import ClosedEvalService
 from tagplatform.services.eval.websearch_service import WebSearchEvalService
@@ -135,7 +135,6 @@ from tagplatform.api.routers import (  # noqa: E402  (须在依赖定义之后)
     prompts,
     review,
     tags,
-    users,
 )
 from tagplatform.api.routers import eval as eval_router  # noqa: E402
 
@@ -151,12 +150,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
       优先，空则 sqlite 文件路径；文件库父目录由引擎工厂的 sqlite 分支
       确保；表结构由 alembic 迁移管理，应用不建表）；
     - 嵌入器按 use_mock_embedder 构建单例（mock 用于测试与冒烟）；
-    - LLM 客户端按 use_mock_llm 构建单例（mock 零网络，测试与冒烟）。
-    lifespan：启动时先做首管理员引导（空表创建 admin，密码取
-    TAGPLT_ADMIN_PASSWORD，默认 admin123），随后按 generation_workers 构建
-    TaskExecutor（0 = 同步执行，生成 run 的四步执行序住执行器）并孤儿清理
-    （资产构建 running 复位 failed；标签导入执行器/任务表已随 Task 9
-    同步化退役）；关停时关线程池等待在途任务结束。
+    - LLM 客户端按 use_mock_llm 构建单例（mock 零网络，测试与冒烟）；
+    - 配置用户按 users_file 装载单例（Task 11 配置化：yaml 多用户或
+      默认回落 admin，口令 TAGPLT_ADMIN_PASSWORD；换用户/改口令 = 改
+      配置重启）。
+    lifespan：启动时按 generation_workers 构建 TaskExecutor（0 = 同步
+    执行，生成 run 的四步执行序住执行器）并孤儿清理（资产构建 running
+    复位 failed；标签导入执行器/任务表已随 Task 9 同步化退役）；关停时
+    关线程池等待在途任务结束。
     """
     if settings is None:
         settings = get_settings()
@@ -164,17 +165,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        """启动：首管理员引导（最前）+ executor 构建 + 孤儿清理；关停：线程池等待在途任务。"""
-        # 启动引导放最前（先于 executor 构建与孤儿清理）：user_account 空表
-        # 时创建首管理员 admin（密码取 TAGPLT_ADMIN_PASSWORD，默认 admin123，
-        # 生产环境务必经环境变量改密——README 注明）
-        session = app.state.session_factory()
-        try:
-            bootstrap_admin(
-                session,
-                os.environ.get("TAGPLT_ADMIN_PASSWORD", "admin123"))
-        finally:
-            session.close()
+        """启动：executor 构建 + 孤儿清理；关停：线程池等待在途任务。"""
         app.state.executor = TaskExecutor(
             app.state.session_factory, app.state.llm, app.state.embedder,
             workers=settings.generation_workers,
@@ -187,6 +178,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="影视智能标签平台", lifespan=lifespan)
     app.state.settings = settings
+    # 配置用户（Task 11 配置化）：启动装载一次挂 state，登录校验（登录
+    # 路由 authenticate）与会话回查（get_current_user）共用；坏配置在
+    # create_app 即抛（fail fast）
+    app.state.users = load_users(settings)
     app.state.engine = create_engine_from_url(settings.database_engine_url)
     app.state.session_factory = make_session_factory(app.state.engine)
     # 标签库直接读 tag_catalog / tag_define：把 app 引擎绑成"当前数据源"，
@@ -233,8 +228,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lambda: (app.state.closed_eval.active_run_id_lockless()
                  or app.state.open_eval.active_run_id_lockless()))
     # /health 开放（存活探测无需登录）；其余业务 router 统一挂会话保护
-    # （一处 include 统一做法；users router 的 admin 门槛在其端点级
-    # require_admin——依赖缓存保证 get_current_user 每请求只解析一次）
+    # （一处 include 统一做法；admin 专属端点在其端点级 require_admin——
+    # 依赖缓存保证 get_current_user 每请求只解析一次）
     protected_deps = [Depends(get_current_user)]
     app.include_router(health.router)
     app.include_router(tags.router, dependencies=protected_deps)
@@ -243,7 +238,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(dataset.router, dependencies=protected_deps)
     app.include_router(generation.router, dependencies=protected_deps)
     app.include_router(prompts.router, dependencies=protected_deps)
-    app.include_router(users.router, dependencies=protected_deps)
     app.include_router(review.router, dependencies=protected_deps)
     app.include_router(metrics.router, dependencies=protected_deps)
     app.include_router(config.router, dependencies=protected_deps)

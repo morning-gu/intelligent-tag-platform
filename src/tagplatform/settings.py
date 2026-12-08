@@ -108,6 +108,12 @@ class Settings(BaseSettings):
     # 会话令牌 HMAC 密钥（TAGPLT_SESSION_SECRET）；默认值仅供开发/测试，
     # 生产必改（泄漏即可伪造任意用户登录态，README 环境变量表警告）
     session_secret: str = "dev-secret"
+    # 用户账号配置文件（TAGPLT_USERS_FILE 可覆盖）：yaml 顶层列表，每条
+    # username / password_hash / role——口令是哈希值（hash_password 产物，
+    # 不是明文）。空 = 回落单管理员 admin（口令 TAGPLT_ADMIN_PASSWORD，
+    # 默认 admin123）。换用户/改口令 = 改此文件后重启（无运行时建号 API，
+    # 数据层重构 Task 11 配置化）
+    users_file: str = ""
 
     # ---------- 阶段 4：运营收尾（上传占位） ----------
 

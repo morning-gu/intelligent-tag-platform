@@ -57,6 +57,8 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.users_fixture import become_reviewer
+
 from tagplatform.capabilities.llm import MockLLMClient
 from tagplatform.services.tags.library_xlsx import library_from_xlsx
 from test_closed_eval import _EVAL_DIRS, _EVAL_TAGS, _eval_xlsx_bytes, _write_dataset
@@ -624,12 +626,7 @@ def test_dataset_root_default_and_switch(client, tmp_path):
 def test_admin_only_all_endpoints(client):
     """全部 13 端点仅 admin：建 reviewer → 换登录态 → 逐一 403。"""
     _seed_dataset_and_library(client)
-    assert client.post("/api/v1/users", json={
-        "username": "bob", "password": "pw-bob-1", "role": "reviewer"
-    }).status_code == 200
-    client.post("/api/v1/auth/logout")
-    client.post("/api/v1/auth/login",
-                json={"username": "bob", "password": "pw-bob-1"})
+    become_reviewer(client)
 
     run_id = "run-anything"
     checks = [
@@ -1153,12 +1150,7 @@ def test_llm_raw_admin_gate(client):
     _write_llm_raw(d)
     url = f"{_BASE}/runs/{_MOVIES_RUN}/movies/tt0000001/llm-raw"
     assert client.get(url).status_code == 200  # admin 登录态（client fixture）
-    assert client.post("/api/v1/users", json={
-        "username": "bob", "password": "pw-bob-1", "role": "reviewer"
-    }).status_code == 200
-    client.post("/api/v1/auth/logout")
-    client.post("/api/v1/auth/login",
-                json={"username": "bob", "password": "pw-bob-1"})
+    become_reviewer(client)
     assert client.get(url).status_code == 403
     client.post("/api/v1/auth/logout")
     assert client.get(url).status_code == 401
@@ -1669,12 +1661,7 @@ def test_open_admin_403_401(client):
     """open 端点族 11 个全部仅 admin：reviewer → 403（require_admin）；
     未登录 → 401（get_current_user 先行短路）。"""
     _seed_dataset_and_library(client)
-    assert client.post("/api/v1/users", json={
-        "username": "bob", "password": "pw-bob-1", "role": "reviewer"
-    }).status_code == 200
-    client.post("/api/v1/auth/logout")
-    client.post("/api/v1/auth/login",
-                json={"username": "bob", "password": "pw-bob-1"})
+    become_reviewer(client)
     run_id = "run-anything"
     checks = [
         lambda: client.get(f"{_OPEN}/dataset-root"),
@@ -1956,12 +1943,7 @@ def test_websearch_run_dir_guard(client):
 def test_websearch_admin_403_401(client):
     """websearch 端点族 10 个全部仅 admin：reviewer → 403；未登录 → 401。"""
     _seed_dataset_and_library(client)
-    assert client.post("/api/v1/users", json={
-        "username": "bob2", "password": "pw-bob-2", "role": "reviewer"
-    }).status_code == 200
-    client.post("/api/v1/auth/logout")
-    client.post("/api/v1/auth/login",
-                json={"username": "bob2", "password": "pw-bob-2"})
+    become_reviewer(client)
     run_id = "run-anything"
     checks = [
         lambda: client.get(f"{_WEBSEARCH}/dataset-root"),
