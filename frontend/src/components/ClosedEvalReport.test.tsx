@@ -248,12 +248,13 @@ describe('ClosedEvalReport 报告视图（schema v2 八节）', () => {
     expect(randomRow).toHaveTextContent('0.12')  // n_grid r_random（口径统一）
     expect(randomRow).toHaveTextContent('0.55')  // 分级 ndcg_random（五列全出）
 
-    // 列头带缺省选择器字面量
-    expect(screen.getByText('P@10(θ0.2)')).toBeInTheDocument()
-    expect(screen.getByText('R@10(θ0.8)')).toBeInTheDocument()
-    expect(screen.getByText('P@10(N=3)')).toBeInTheDocument()
-    expect(screen.getByText('R@10(N=3)')).toBeInTheDocument()
-    expect(screen.getByText('nDCG@10三档(0.2,0.8)')).toBeInTheDocument()
+    // 列头带缺省选择器字面量（基线表作用域，避开顶部 KPI 卡同名标签）
+    const baseSec = screen.getByTestId('baseline-section')
+    expect(within(baseSec).getByText('P@10(θ0.2)')).toBeInTheDocument()
+    expect(within(baseSec).getByText('R@10(θ0.8)')).toBeInTheDocument()
+    expect(within(baseSec).getByText('P@10(N=3)')).toBeInTheDocument()
+    expect(within(baseSec).getByText('R@10(N=3)')).toBeInTheDocument()
+    expect(within(baseSec).getByText('nDCG@10三档(0.2,0.8)')).toBeInTheDocument()
   })
 
   it('选择器切换 K=15 / θ对(0.5,0.8) / N=2：基线表与 nDCG 三档随动取值', () => {
@@ -267,13 +268,13 @@ describe('ClosedEvalReport 报告视图（schema v2 八节）', () => {
     selectOption('param-n-select', '2')
 
     const sysRow = baselineRow('系统')
-    expect(sysRow).toHaveTextContent('0.68')    // P@15(θ0.5) ← grid (0.5,15)
-    expect(sysRow).toHaveTextContent('0.66')    // R@15(θ0.8) ← grid (0.8,15)
-    expect(sysRow).toHaveTextContent('0.503')   // nDCG@15三档(0.5,0.8)
-    // 夹具 n_grid 无 (k=15, n=2) 格 → N 两列「暂无」（宁缺勿假，无回退）
+    expect(sysRow).toHaveTextContent('0.68')
+    expect(sysRow).toHaveTextContent('0.66')
+    expect(sysRow).toHaveTextContent('0.503')
     expect(within(sysRow).getAllByText('暂无')).toHaveLength(2)
 
-    // nDCG 三档表跟 θ 对：切到 (0.5,0.8) 后出 @10 行 0.4857
+    // 切到「指标网格」页签验证 nDCG 三档表跟 θ 对
+    fireEvent.click(screen.getByRole('tab', { name: /指标网格/ }))
     expect(screen.getByText('0.4857')).toBeInTheDocument()
     expect(screen.queryByText('0.6596 ± [0.58, 0.74]')).not.toBeInTheDocument()
   })
@@ -303,14 +304,13 @@ describe('ClosedEvalReport 报告视图（schema v2 八节）', () => {
       n: 3, thetas: [0.2, 0.5, 0.8], ks: [10, 15, 20], ns: [1, 2, 3],
       rows: [] })
     render(<ClosedEvalReport report={REPORT} runId={RUN_ID} />)
+    fireEvent.click(screen.getByRole('tab', { name: /指标网格/ }))
 
     const grid = screen.getByTestId('grid-section')
     expect(dataRows(grid)).toBe(9)
     expect(screen.getByText('0.41 ± [0.33, 0.49]')).toBeInTheDocument()
     expect(screen.getByText('0.66 ± [0.55, 0.77]')).toBeInTheDocument()
-    // 纯值（CI 缺失）
     expect(screen.getByText('0.48')).toBeInTheDocument()
-    // 格内 nDCG 列退役：网格表头无 nDCG
     expect(within(grid).queryByText(/nDCG/)).not.toBeInTheDocument()
   })
 
@@ -319,17 +319,15 @@ describe('ClosedEvalReport 报告视图（schema v2 八节）', () => {
       n: 3, thetas: [0.2, 0.5, 0.8], ks: [10, 15, 20], ns: [1, 2, 3],
       rows: [] })
     render(<ClosedEvalReport report={REPORT} runId={RUN_ID} />)
+    fireEvent.click(screen.getByRole('tab', { name: /指标网格/ }))
 
     const nGrid = screen.getByTestId('n-grid-section')
-    expect(dataRows(nGrid)).toBe(5)  // 夹具 5 格
-    // 口径统一（2026-12-02）：P/R 双列（与 θ×K 网格同形——R固k/R真值窗
-    // 双列已统一为单 R）
+    expect(dataRows(nGrid)).toBe(5)
     expect(within(nGrid).getAllByText('P（±CI）')).toHaveLength(1)
     expect(within(nGrid).getAllByText('R（±CI）')).toHaveLength(1)
     expect(within(nGrid).queryByText('R固k（±CI）')).not.toBeInTheDocument()
     expect(within(nGrid).queryByText('R真值窗（±CI）')).not.toBeInTheDocument()
     expect(screen.getByText('0.71 ± [0.63, 0.79]')).toBeInTheDocument()
-    // 节脚注（角格解释力弱——论文口径建议 N≤2）
     expect(screen.getByText(/top-60\/83/)).toBeInTheDocument()
   })
 
@@ -338,13 +336,11 @@ describe('ClosedEvalReport 报告视图（schema v2 八节）', () => {
       n: 3, thetas: [0.2, 0.5, 0.8], ks: [10, 15, 20], ns: [1, 2, 3],
       rows: [] })
     render(<ClosedEvalReport report={REPORT} runId={RUN_ID} />)
+    fireEvent.click(screen.getByRole('tab', { name: /指标网格/ }))
 
     const ndcgSection = screen.getByTestId('ndcg-section')
-    // 连续表：3 行恒显（与选择器无关）
     expect(screen.getByText('0.646 ± [0.55, 0.72]')).toBeInTheDocument()
-    // 三档表（缺省 (0.2,0.8)）：3 K 行
     expect(screen.getByText('0.6596 ± [0.58, 0.74]')).toBeInTheDocument()
-    // 切 θ 对 → 三档表换 (0.5,0.8) 行（作用域收进节内——基线表同值列不参与）
     selectOption('param-theta-pair-select', '(0.5,0.8)')
     expect(within(ndcgSection).getByText('0.4857')).toBeInTheDocument()
     expect(screen.queryByText('0.6596 ± [0.58, 0.74]')).not.toBeInTheDocument()
@@ -354,20 +350,18 @@ describe('ClosedEvalReport 报告视图（schema v2 八节）', () => {
     mockedGetRunMovies.mockRejectedValue(new Error('无单片明细'))
     render(<ClosedEvalReport report={OLD_REPORT} runId={RUN_ID} />)
 
-    // θ 网格照常（旧 schema grid 可读）
-    expect(dataRows(screen.getByTestId('grid-section'))).toBe(1)
-    // n_grid/ndcg 键缺失 → 空表占位行（.ant-table-placeholder；不崩）
-    expect(screen.getByTestId('n-grid-section')
-      .querySelectorAll('.ant-table-placeholder')).toHaveLength(1)
-    expect(screen.getByTestId('ndcg-section')
-      .querySelectorAll('.ant-table-placeholder')).toHaveLength(2)  // 连续+三档
-    // 基线表：系统 P 可读、R（无 θ0.8 格）/N 两列/nDCG → 四个「暂无」；
-    // 先验旧数组形态 → 五列全「暂无」
     const sysRow = baselineRow('系统')
     expect(sysRow).toHaveTextContent('0.3')
     expect(within(sysRow).getAllByText('暂无')).toHaveLength(4)
     const priorRow = baselineRow('先验')
     expect(within(priorRow).getAllByText('暂无')).toHaveLength(5)
+
+    fireEvent.click(screen.getByRole('tab', { name: /指标网格/ }))
+    expect(dataRows(screen.getByTestId('grid-section'))).toBe(1)
+    expect(screen.getByTestId('n-grid-section')
+      .querySelectorAll('.ant-table-placeholder')).toHaveLength(1)
+    expect(screen.getByTestId('ndcg-section')
+      .querySelectorAll('.ant-table-placeholder')).toHaveLength(2)
   })
 
   it('指标显示 4 位小数截尾：长浮点 0.4127 上屏，全精度串不出现', () => {
@@ -383,17 +377,14 @@ describe('ClosedEvalReport 报告视图（schema v2 八节）', () => {
     }
     render(<ClosedEvalReport report={report} runId={RUN_ID} />)
 
-    // N×K 网格与基线对照（P@10(N=3)）同步显示截尾值
-    expect(screen.getByText('0.4127 ± [0.33, 0.49]')).toBeInTheDocument()
-    expect(screen.queryByText(/0\.412709/)).not.toBeInTheDocument()
     const sysRow = baselineRow('系统')
     expect(within(sysRow).getByText('0.4127')).toBeInTheDocument()
+    expect(screen.queryByText(/0\.412709/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('tab', { name: /指标网格/ }))
+    expect(screen.getByText('0.4127 ± [0.33, 0.49]')).toBeInTheDocument()
   })
 
   it('旧形状 n_grid（r_fixk/r_gtwin、无 r——口径统一前报告）：不崩、R 列「暂无」', () => {
-    // 147.3 白屏根因（2026-12-02）：run 由口径统一前 backend 产出（n_grid
-    // 行只有 r_fixk/r_gtwin 家族键），新前端读 r=undefined 进 toFixed 崩树。
-    // 期望：降级为「暂无」不崩（P/p_random 两代同名照常显示）。
     mockedGetRunMovies.mockRejectedValue(new Error('无单片明细'))
     const oldShape = {
       ...REPORT,
@@ -406,14 +397,13 @@ describe('ClosedEvalReport 报告视图（schema v2 八节）', () => {
     } as unknown as ClosedEvalReportData
     render(<ClosedEvalReport report={oldShape} runId={RUN_ID} />)
 
-    const nGrid = screen.getByTestId('n-grid-section')
-    expect(dataRows(nGrid)).toBe(5)  // 不崩：五格照常渲染
-    // P 列两代同名照常；R/随机 R（新键）→「暂无」：5 行 × 2 = 10
-    expect(screen.getByText('0.71 ± [0.63, 0.79]')).toBeInTheDocument()
-    expect(within(nGrid).getAllByText('暂无')).toHaveLength(10)
-    // 基线表 rN 走 num() 守卫 → 暂无（系统行 N 系 R 列）
     const sysRow = baselineRow('系统')
     expect(within(sysRow).getAllByText('暂无')).toHaveLength(1)
+    fireEvent.click(screen.getByRole('tab', { name: /指标网格/ }))
+    const nGrid = screen.getByTestId('n-grid-section')
+    expect(dataRows(nGrid)).toBe(5)
+    expect(screen.getByText('0.71 ± [0.63, 0.79]')).toBeInTheDocument()
+    expect(within(nGrid).getAllByText('暂无')).toHaveLength(10)
   })
 
   it('覆盖分布 / Spearman / 失败影片 / 下载 / 银标准：口径保留', () => {
@@ -422,16 +412,13 @@ describe('ClosedEvalReport 报告视图（schema v2 八节）', () => {
       rows: [] })
     render(<ClosedEvalReport report={REPORT} runId={RUN_ID} />)
 
-    // 覆盖 5 桶边界 + 统计行
     expect(screen.getByText(/min 0\.05 · 中位 0\.5 · max 1/)).toBeInTheDocument()
-    // Spearman 宏 + 每片（None → 暂无）
     expect(screen.getByText('宏 0.42')).toBeInTheDocument()
-    // 失败影片非空才渲染
+    // 失败影片、产物下载与银标准口径在「异常与产物」页签
+    fireEvent.click(screen.getByRole('tab', { name: /异常与产物/ }))
     expect(screen.getByText('tt0000009')).toBeInTheDocument()
-    // 下载三条（fileUrl 纯路径拼接断言字面量）
     expect(screen.getByRole('link', { name: 'metrics.csv' })).toHaveAttribute(
       'href', fileUrl(RUN_ID, 'metrics.csv'))
-    // 银标准 note 原文 + calibre 小字
     expect(
       screen.getByText('genome relevance 是模型输出非人工标注（银标准警示）'),
     ).toBeInTheDocument()
@@ -443,15 +430,12 @@ describe('ClosedEvalReport 报告视图（schema v2 八节）', () => {
       n: 3, thetas: [0.2, 0.5, 0.8], ks: [10, 15, 20], ns: [1, 2, 3],
       rows: [] })
     render(<ClosedEvalReport report={REPORT} runId={RUN_ID} />)
+    fireEvent.click(screen.getByRole('tab', { name: '单片诊断' }))
     expect(screen.getByTestId('movie-table')).toBeInTheDocument()
-    // params props 透传（缺省 10/(0.2,0.8)/3）
     const props = mockedMovieTable.mock.calls.at(-1)![0] as Record<string, unknown>
     expect(props.runId).toBe(RUN_ID)
     expect(props.params).toEqual({ k: 10, theta1: 0.2, theta2: 0.8, n: 3 })
-    // 报告页自带整体漏斗节（OverallFunnel）——movie table 内置块必须关闭
-    // （防同页双「整体漏斗」/双份 movies 载荷）
     expect(props.showOverallFunnel).toBe(false)
-    // 选择器切换 → params props 随动
     selectOption('param-k-select', '15')
     const props2 = mockedMovieTable.mock.calls.at(-1)![0] as Record<string, unknown>
     expect((props2.params as Record<string, number>).k).toBe(15)

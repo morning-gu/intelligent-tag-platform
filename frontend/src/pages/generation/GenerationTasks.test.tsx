@@ -212,26 +212,26 @@ afterEach(() => {
 // ---------- 用例 ----------
 
 describe('GenerationTasks 内容打标页（run 列表）', () => {
-  it('渲染 run 行：状态/模式 Tag、进度列、错误列、时间与 null 兜底', async () => {
+  it('渲染 run 列表项：状态/模式 Tag、进度、错误与时间，默认选中首条并在右侧展开详情', async () => {
     mockApis()
     renderGenerationTasks()
 
-    const row1 = (await screen.findByText('run-20261208-120000-aa01')).closest('tr')!
-    expect(row1).toHaveTextContent('闭环')
-    expect(row1).toHaveTextContent('已成功')
-    expect(row1).toHaveTextContent('完成 3 / 3')
-    expect(row1).toHaveTextContent('2026-12-08 08:30:00')
-    expect(row1).toHaveTextContent('2026-12-08 08:30:05')
-    const row2 = screen.getByText('run-20261208-130000-bb02').closest('tr')!
-    expect(row2).toHaveTextContent('开放')
-    expect(row2).toHaveTextContent('已失败')
-    expect(row2).toHaveTextContent('失败 2')
-    expect(row2).toHaveTextContent('ValueError: 数据集读取失败')
-    const row3 = screen.getByText('run-20261208-140000-cc03').closest('tr')!
-    expect(row3).toHaveTextContent('执行中')
-    expect(row3).toHaveTextContent('完成 1 / 2')
-    // finished_at 缺省兜底
-    expect(row3.textContent?.match(/—/g)).not.toBeNull()
+    const rail = await screen.findByLabelText('生成任务列表')
+    const item1 = (await within(rail).findByText('run-20261208-120000-aa01')).closest('button')!
+    expect(item1).toHaveTextContent('闭环')
+    expect(item1).toHaveTextContent('已成功')
+    expect(item1).toHaveTextContent('完成 3 / 3')
+    expect(item1).toHaveTextContent('2026-12-08 08:30:00')
+    const item2 = within(rail).getByText('run-20261208-130000-bb02').closest('button')!
+    expect(item2).toHaveTextContent('开放')
+    expect(item2).toHaveTextContent('已失败')
+    expect(item2).toHaveTextContent('失败 2')
+    expect(item2).toHaveTextContent('ValueError: 数据集读取失败')
+    const item3 = within(rail).getByText('run-20261208-140000-cc03').closest('button')!
+    expect(item3).toHaveTextContent('执行中')
+    expect(item3).toHaveTextContent('完成 1 / 2')
+    // 右侧详情默认加载首条 run 的结束时间
+    expect(await screen.findByText('2026-12-08 08:30:05')).toBeInTheDocument()
     // 旧任务链的重试入口已随 run 化退役：无重试按钮
     expect(screen.queryByRole('button', { name: /重\s*试/ })).not.toBeInTheDocument()
 
@@ -246,27 +246,29 @@ describe('GenerationTasks 内容打标页（run 列表）', () => {
     })
     renderGenerationTasks()
 
-    const row = (await screen.findByText('run-utc')).closest('tr')!
+    const rail = await screen.findByLabelText('生成任务列表')
+    const item = (await within(rail).findByText('run-utc')).closest('button')!
     const expectLocal = (iso: string) => {
       const d = new Date(iso)
       const p = (n: number) => String(n).padStart(2, '0')
       return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ` +
         `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
     }
-    expect(row).toHaveTextContent(expectLocal(utcStarted))
+    expect(item).toHaveTextContent(expectLocal(utcStarted))
   })
 
-  it('状态筛选选已失败：本地过滤只剩失败行，不再发请求', async () => {
+  it('状态筛选选已失败：本地过滤只剩失败项，不再发请求', async () => {
     mockApis()
     renderGenerationTasks()
-    await screen.findByText('run-20261208-120000-aa01')
+    const rail = await screen.findByLabelText('生成任务列表')
+    await within(rail).findByText('run-20261208-120000-aa01')
 
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '状态筛选' }))
     fireEvent.click(await screen.findByTitle('已失败'))
 
-    expect(await screen.findByText('run-20261208-130000-bb02')).toBeInTheDocument()
-    expect(screen.queryByText('run-20261208-120000-aa01')).not.toBeInTheDocument()
-    expect(screen.queryByText('run-20261208-140000-cc03')).not.toBeInTheDocument()
+    expect(await within(rail).findByText('run-20261208-130000-bb02')).toBeInTheDocument()
+    expect(within(rail).queryByText('run-20261208-120000-aa01')).not.toBeInTheDocument()
+    expect(within(rail).queryByText('run-20261208-140000-cc03')).not.toBeInTheDocument()
     // 本地过滤：列表端点仍只调用过一次
     expect(listCallCount()).toBe(1)
   })
@@ -285,39 +287,45 @@ describe('GenerationTasks 内容打标页（run 列表）', () => {
     mockApis({ runs: [interruptedRun, RUNS[0]] })
     renderGenerationTasks()
 
-    const row = (await screen.findByText('run-20261208-150000-dd04')).closest('tr')!
-    // 中断终态有中文标签（不透出英文 interrupted），孤儿复位原因进错误列
-    expect(row).toHaveTextContent('中断')
-    expect(row).not.toHaveTextContent('已中断') // 生成页口径是「中断」（非评测页「已中断」）
-    expect(row).toHaveTextContent('进程重启前未完成')
+    const rail = await screen.findByLabelText('生成任务列表')
+    const item = (await within(rail).findByText('run-20261208-150000-dd04')).closest('button')!
+    // 中断终态有中文标签（不透出英文 interrupted），孤儿复位原因进错误提示
+    expect(item).toHaveTextContent('中断')
+    expect(item).not.toHaveTextContent('已中断') // 生成页口径是「中断」（非评测页「已中断」）
+    expect(item).toHaveTextContent('进程重启前未完成')
 
-    // 状态筛选下拉含「中断」项，选中后本地过滤只剩 interrupted 行
+    // 状态筛选下拉含「中断」项，选中后本地过滤只剩 interrupted 项
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '状态筛选' }))
     fireEvent.click(await screen.findByTitle('中断'))
-    expect(screen.getByText('run-20261208-150000-dd04')).toBeInTheDocument()
-    expect(screen.queryByText('run-20261208-120000-aa01')).not.toBeInTheDocument()
+    expect(within(rail).getByText('run-20261208-150000-dd04')).toBeInTheDocument()
+    expect(within(rail).queryByText('run-20261208-120000-aa01')).not.toBeInTheDocument()
     expect(listCallCount()).toBe(1)
   })
 
-  it('模式筛选选闭环：本地过滤只剩闭环行', async () => {
+  it('模式筛选选闭环：本地过滤只剩闭环项', async () => {
     mockApis()
     renderGenerationTasks()
-    await screen.findByText('run-20261208-120000-aa01')
+    const rail = await screen.findByLabelText('生成任务列表')
+    await within(rail).findByText('run-20261208-120000-aa01')
 
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '模式筛选' }))
     fireEvent.click(await screen.findByTitle('闭环'))
 
-    expect(await screen.findByText('run-20261208-120000-aa01')).toBeInTheDocument()
-    expect(screen.queryByText('run-20261208-130000-bb02')).not.toBeInTheDocument()
+    expect(await within(rail).findByText('run-20261208-120000-aa01')).toBeInTheDocument()
+    expect(within(rail).queryByText('run-20261208-130000-bb02')).not.toBeInTheDocument()
     expect(listCallCount()).toBe(1)
   })
 
   it('存在 running 行时 2s 轮询刷新，全部终态后自动停', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
-    const options: MockOptions = { runs: [RUNS[2]] }
+    const options: MockOptions = {
+      runs: [RUNS[2]],
+      detail: { ...RUNS[2], progress: [] },
+    }
     mockApis(options)
     renderGenerationTasks()
-    await screen.findByText('run-20261208-140000-cc03')
+    const rail = await screen.findByLabelText('生成任务列表')
+    await within(rail).findByText('run-20261208-140000-cc03')
     expect(listCallCount()).toBe(1)
 
     // 2s 后重拉（running 行仍在 → interval 续跑）
@@ -328,11 +336,12 @@ describe('GenerationTasks 内容打标页（run 列表）', () => {
 
     // run 推进到终态：本轮重拉后 interval 停
     options.runs = [{ ...RUNS[2], status: 'succeeded', done: 2, failed: 0 }]
+    options.detail = { ...RUNS[2], status: 'succeeded', done: 2, failed: 0, progress: [] }
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2000)
     })
     expect(listCallCount()).toBe(3)
-    expect(await screen.findByText('已成功')).toBeInTheDocument()
+    expect(await within(rail).findByText('已成功')).toBeInTheDocument()
     await act(async () => {
       await vi.advanceTimersByTimeAsync(4000)
     })
@@ -354,7 +363,7 @@ describe('GenerationTasks 创建生成任务', () => {
   it('弹窗预填当前生效数据集根并预载资产候选；多选资产 + policy 提交载荷并刷新', async () => {
     mockApis({ runs: STABLE_RUNS })
     renderGenerationTasks()
-    await screen.findByText('run-20261208-120000-aa01')
+    await screen.findByLabelText('生成任务列表')
 
     fireEvent.click(screen.getByRole('button', { name: '创建任务' }))
     // 打开弹窗即预载资产候选（GET /dataset/assets）
@@ -397,7 +406,7 @@ describe('GenerationTasks 创建生成任务', () => {
   it('留空资产 = 全部资产：载荷 assets 为 null', async () => {
     mockApis({ runs: STABLE_RUNS })
     renderGenerationTasks()
-    await screen.findByText('run-20261208-120000-aa01')
+    await screen.findByLabelText('生成任务列表')
 
     fireEvent.click(screen.getByRole('button', { name: '创建任务' }))
     fireEvent.click(screen.getByRole('button', { name: /创\s*建$/ }))
@@ -413,7 +422,7 @@ describe('GenerationTasks 创建生成任务', () => {
   it('开放模式带合批与热梗开关；联网搜索模式只带供应商', async () => {
     mockApis({ runs: STABLE_RUNS })
     renderGenerationTasks()
-    await screen.findByText('run-20261208-120000-aa01')
+    await screen.findByLabelText('生成任务列表')
 
     fireEvent.click(screen.getByRole('button', { name: '创建任务' }))
     // open（默认）：合批字段出现，热梗开关默认关
@@ -473,25 +482,10 @@ describe('GenerationTasks 创建生成任务', () => {
   })
 })
 
-describe('GenerationTasks run 详情（行展开）', () => {
-  /** 展开指定行（第一处展开图标）。 */
-  async function expandFirstRow() {
-    const expandIcon = document.querySelector('.ant-table-row-expand-icon')
-    expect(expandIcon).not.toBeNull()
-    fireEvent.click(expandIcon as Element)
-    // 详情端点按 run_id 请求
-    await waitFor(() => {
-      expect(
-        mockedApiFetch.mock.calls.some(([p]) => p === '/api/v1/generation/runs/run-20261208-120000-aa01'),
-      ).toBe(true)
-    })
-  }
-
+describe('GenerationTasks run 详情（右侧工作区）', () => {
   it('结果表来自磁盘正典：无审核状态列，目录给 dir_id，粒度/置信度/证据照常', async () => {
     mockApis({ runs: STABLE_RUNS })
     renderGenerationTasks()
-    await screen.findByText('run-20261208-120000-aa01')
-    await expandFirstRow()
 
     expect(await screen.findByText('主角争执')).toBeInTheDocument()
     const openRow = screen.getByText('主角争执').closest('tr')!
@@ -520,8 +514,9 @@ describe('GenerationTasks run 详情（行展开）', () => {
     // 目录列给 dir_id（正典行只有目录 id，无全层级路径）
     expect(within(openRow).getByText('dir_theme')).toBeInTheDocument()
     expect(within(openRow).getByText('整片')).toBeInTheDocument()
-    // 进度表：progress 尾行（成功/失败 Tag 与产出数）
-    expect(screen.getByText('tt0068646')).toBeInTheDocument()
+    // 切换到「资产进度」标签页：progress 尾行（成功/失败 Tag 与产出数）
+    fireEvent.click(screen.getByRole('tab', { name: /资产进度/ }))
+    expect(await screen.findByText('tt0068646')).toBeInTheDocument()
     expect(screen.getByText('tt0111161')).toBeInTheDocument()
     expect(screen.getByText('ValueError: 坏行')).toBeInTheDocument()
   })
@@ -548,16 +543,13 @@ describe('GenerationTasks run 详情（行展开）', () => {
       },
     })
     renderGenerationTasks()
-    await screen.findByText('run-20261208-130000-bb02')
-    // 唯一行（failed open run）展开
-    fireEvent.click(document.querySelector('.ant-table-row-expand-icon') as Element)
 
     const tag = await screen.findByText('主角争执')
     expect(tag).toBeVisible()
     expect(screen.getByText('内容 / 主题')).toBeVisible()
     const tagRow = tag.closest('tr')!
     expect(within(tagRow).getByText('4 / 4')).toBeVisible()
-    expect(screen.getByRole('button', { name: /生产审计/ })).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getByRole('tab', { name: /生产审计/ })).toHaveAttribute('aria-selected', 'false')
     fireEvent.click(tagRow.querySelector('.ant-table-row-expand-icon')!)
     expect(await screen.findByText('对抗贯穿全片')).toBeVisible()
     fireEvent.click(screen.getByRole('button', { name: '查看场景证据（1 段）' }))
@@ -576,8 +568,6 @@ describe('GenerationTasks run 详情（行展开）', () => {
         </Routes>
       </MemoryRouter>,
     )
-    await screen.findByText('run-20261208-120000-aa01')
-    fireEvent.click(document.querySelector('.ant-table-row-expand-icon') as Element)
     const link = await screen.findByText('主角争执')
 
     fireEvent.click(link)

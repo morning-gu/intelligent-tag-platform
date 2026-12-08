@@ -1,24 +1,13 @@
-// 审核中心（v2 行即日志）：按影片分组的标签行审核。
-// - 顶部筛选栏：状态/目录/置信度区间/来源（statuses/modes 为契约固定
-//   枚举，dirs 动态取自 /review/filters，按 dir_id 精确过滤）；默认拉
-//   status=pending，后端 confidence 升序返回（低分先审）；一次取回
-//   GROUPED_PAGE_SIZE 行供分组，不分页。
-// - 列表按影片分组（Collapse）：组头是片名 + 条数，默认全部折叠，逐部
-//   展开审核；排序沿用后端顺序（低置信度优先，片内同序）。
-// - 表格列：标签名/目录（dir_path 完整路径，缺路径回退 dir_name，都无则
-//   "—"）/来源（closed→Tag 闭环 / open→Tag 开放）/置信度/相关度/状态。
-// - 行内动作：通过/拒绝/修改/合并（通过=按候选目录入库；合并=候选名记成
-//   库内标签别名，后端仅此一支，新建标签走"通过入库"）。
-// - 相关度 = 与库内最相近标签的余弦（后端对齐 top-1）：判成新词也有值，
-//   是"离库里的东西最近有多近"的信号。
-// - 行展开 EvidenceCard 展示证据明细，点击跳内容详情并定位场景。
-// - 勾选行批量通过/拒绝（逐条独立端点，跨影片共享选择）；冲突处理：审核
-//   操作 409 → 统一提示"该标签已被他人处理"并自动刷新列表。
+// 审核中心（流式分栏审核工作台）：
+// - 顶部状态快速切换 + 目录/来源/置信度筛选 + 批量操作条；
+// - 左侧待审影片队列（支持按影片聚焦或查看全部影片）；
+// - 右侧流式审核卡片：每条候选标签以独立轻卡片呈现名称、目录、粒度、来源、置信度、相关度、
+//   直接可见/一键展开的场景证据及右侧通过/拒绝/修改/合并操作组，彻底告别手风琴套宽表。
 import CandidateSourceTags, { WebMemeEvidence } from '../../components/CandidateSourceTags'
 import {
   Alert,
   Button,
-  Collapse,
+  Checkbox,
   Empty,
   Form,
   Input,
@@ -26,14 +15,14 @@ import {
   Modal,
   Popconfirm,
   Progress,
+  Segmented,
   Select,
   Space,
-  Table,
+  Spin,
   Tag,
   Typography,
   message,
 } from 'antd'
-import type { TableProps } from 'antd'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { ApiError } from '../../api/client'
 import { fetchTagCatalog, type TagNode } from '../../api/catalog'
@@ -47,6 +36,7 @@ import {
   type ReviewItem,
 } from '../../api/review'
 import EvidenceCard from '../../components/EvidenceCard'
+import PageHeader from '../../components/ui/PageHeader'
 import {
   ORIGIN_COLORS,
   ORIGIN_FALLBACK,
@@ -57,33 +47,28 @@ import {
   TARGET_TYPE_LABELS,
 } from '../../shared/labels'
 
-/** 一次拉取上限：审核队列按影片分组展示，分组需要完整行集，故用大
- * page_size 一次取回；超出时页面提示收窄筛选。 */
 const GROUPED_PAGE_SIZE = 500
+const ALL_MOVIES_KEY = '__all__'
 
-/** 修改弹窗表单值（候选名/候选描述至少其一 + 可选备注；提交即通过）。 */
 interface ModifyFormValues {
   candidate_name?: string
   candidate_description?: string
   comment?: string
 }
 
-/** 合并弹窗表单值：目标标签（merge_to_tag_id）+ 可选备注。 */
 interface MergeFormValues {
   merge_to_tag_id?: string
   comment?: string
 }
 
 export default function ReviewCenter() {
-  // —— 列表数据：按影片分组展示，一次取回全部匹配行 ——
   const [items, setItems] = useState<ReviewItem[]>([])
   const [total, setTotal] = useState(0)
-  // 展开的影片分组：默认全部折叠（先看影片与待审条数，逐部展开审核）
-  const [openKeys, setOpenKeys] = useState<string[]>([])
+  const [selectedAssetKey, setSelectedAssetKey] = useState<string>(ALL_MOVIES_KEY)
+  const [expandedEvidenceIds, setExpandedEvidenceIds] = useState<number[]>([])
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
 
-  // —— 筛选状态（默认拉待审核）——
   const [status, setStatus] = useState<string | undefined>('pending')
   const [dirId, setDirId] = useState<string | undefined>()
   const [confidenceMin, setConfidenceMin] = useState<number | undefined>()
@@ -91,7 +76,6 @@ export default function ReviewCenter() {
   const [origin, setOrigin] = useState<string | undefined>()
   const [filters, setFilters] = useState<ReviewFilters | null>(null)
 
-  // —— 行选择（批量操作）与弹窗（修改/合并）——
   const [selectedIds, setSelectedIds] = useState<number[]>([])
   const [editing, setEditing] = useState<ReviewItem | null>(null)
   const [merging, setMerging] = useState<ReviewItem | null>(null)
@@ -123,12 +107,8 @@ export default function ReviewCenter() {
     }
   }, [status, dirId, confidenceMin, confidenceMax, origin])
 
-  /** 按影片分组（保持后端返回顺序：低置信度优先，影片内同样低分在前）。 */
   const groups = useMemo(() => {
-    const map = new Map<
-      string,
-      { assetId: string; title: string; rows: ReviewItem[] }
-    >()
+    const map = new Map<string, { assetId: string; title: string; rows: ReviewItem[] }>()
     for (const item of items) {
       const group = map.get(item.asset_id) ?? {
         assetId: item.asset_id,
@@ -141,9 +121,20 @@ export default function ReviewCenter() {
     return [...map.values()]
   }, [items])
 
+  const effectiveAssetKey =
+    selectedAssetKey === ALL_MOVIES_KEY || groups.some((g) => g.assetId === selectedAssetKey)
+      ? selectedAssetKey
+      : ALL_MOVIES_KEY
+
+  const visibleRows = useMemo(
+    () =>
+      effectiveAssetKey === ALL_MOVIES_KEY
+        ? items
+        : (groups.find((g) => g.assetId === effectiveAssetKey)?.rows ?? []),
+    [effectiveAssetKey, groups, items],
+  )
+
   useEffect(() => {
-    // 微任务后启动加载（loading 置位在异步边界内，不在 effect 同步置
-    // state）；cancelled 丢弃卸载/依赖变更后的过期触发
     let cancelled = false
     queueMicrotask(() => {
       if (!cancelled) void loadItems()
@@ -154,7 +145,6 @@ export default function ReviewCenter() {
   }, [loadItems])
 
   useEffect(() => {
-    // 筛选项加载失败不阻塞列表（下拉留空仍可审核），静默忽略
     let cancelled = false
     fetchReviewFilters().then(
       (f) => {
@@ -167,8 +157,6 @@ export default function ReviewCenter() {
     }
   }, [])
 
-  /** 审核操作统一错误处理：409（已被他人处理/并发抢先）→ 固定文案 +
-   * 自动刷新列表回显最新状态；其余透出后端 detail（404/422）。 */
   function handleReviewError(err: unknown) {
     if (err instanceof ApiError && err.status === 409) {
       message.error('该标签已被他人处理')
@@ -182,6 +170,7 @@ export default function ReviewCenter() {
     try {
       await reviewAssetTag(item.id, action)
       message.success(action === 'approve' ? '已通过' : '已拒绝')
+      setSelectedIds((prev) => prev.filter((id) => id !== item.id))
       await loadItems()
     } catch (err) {
       handleReviewError(err)
@@ -190,8 +179,6 @@ export default function ReviewCenter() {
 
   function openModify(item: ReviewItem) {
     modifyForm.resetFields()
-    // 预填展示名（后端 tag_name 已是"候选名优先、目录名回退"）；提交落在
-    // 行内 candidate_name 作展示名覆盖，不动目录定义
     modifyForm.setFieldsValue({ candidate_name: item.tag_name })
     setEditing(item)
   }
@@ -202,11 +189,10 @@ export default function ReviewCenter() {
     try {
       values = await modifyForm.validateFields()
     } catch {
-      return // 表单校验失败：字段已原位提示
+      return
     }
     const candidateName = values.candidate_name?.trim()
     const candidateDescription = values.candidate_description?.trim()
-    // 后端要求 modify 至少一个可修改字段（否则 422），前置拦截省一次往返
     if (!candidateName && !candidateDescription) {
       message.warning('请至少填写一个修改字段（候选名/候选描述）')
       return
@@ -227,15 +213,13 @@ export default function ReviewCenter() {
     }
   }
 
-  /** 标准标签搜索（合并弹窗数据源）：即查即显（内部工具、limit=20 限流，
-   * 不做防抖）；kind=tag 只取标签，不混入目录节点。 */
   async function searchTags(q: string) {
     setTagSearching(true)
     try {
       const res = await fetchTagCatalog({ kind: 'tag', q: q || undefined, limit: 20 })
       setTagOptions(res.items)
     } catch {
-      setTagOptions([]) // 搜索失败：清空候选不阻塞弹窗，再次搜索可恢复
+      setTagOptions([])
     } finally {
       setTagSearching(false)
     }
@@ -244,7 +228,7 @@ export default function ReviewCenter() {
   function openMerge(item: ReviewItem) {
     mergeForm.resetFields()
     setMerging(item)
-    void searchTags('') // 打开弹窗即预载候选标签
+    void searchTags('')
   }
 
   async function handleMergeSubmit() {
@@ -253,15 +237,14 @@ export default function ReviewCenter() {
     try {
       values = await mergeForm.validateFields()
     } catch {
-      return // 必填校验失败（合并目标）：字段已原位提示
+      return
     }
     const comment = values.comment?.trim() || undefined
-    // 合并只有一支：候选名记为库内标签的别名（后端 merge_to_tag_id）；
-    // "新建标签"走通过入库（approve 按目录建 tag_define），不在这里绕。
     const mergeTo = values.merge_to_tag_id as string
-    const payload: ReviewActionPayload = comment !== undefined
-      ? { merge_to_tag_id: mergeTo, comment }
-      : { merge_to_tag_id: mergeTo }
+    const payload: ReviewActionPayload =
+      comment !== undefined
+        ? { merge_to_tag_id: mergeTo, comment }
+        : { merge_to_tag_id: mergeTo }
     try {
       await reviewAssetTag(merging.id, 'merge', payload)
       message.success('已合并到目标标签')
@@ -281,7 +264,6 @@ export default function ReviewCenter() {
       if (failed.length === 0) {
         message.success(`批量${actionLabel}成功（${res.results.length} 条）`)
       } else {
-        // 逐条独立：失败不中断成功项，失败原因去重后汇总（Review Focus 4）
         const details = [...new Set(failed.map((f) => f.detail ?? '未知原因'))].join('；')
         message.warning(
           `批量操作：成功 ${res.results.length - failed.length} 条，失败 ${failed.length} 条（${details}）`,
@@ -296,228 +278,391 @@ export default function ReviewCenter() {
     }
   }
 
-  const statusOptions = (filters?.statuses ?? REVIEW_STATUS_FALLBACK).map((s) => ({
-    value: s,
-    label: REVIEW_STATUS_LABELS[s] ?? s,
-  }))
+  const statusSegmentOptions = [
+    ...(filters?.statuses ?? REVIEW_STATUS_FALLBACK).map((s) => ({
+      value: s,
+      label: REVIEW_STATUS_LABELS[s] ?? s,
+    })),
+    { value: '__all__', label: '全部状态' },
+  ]
   const originOptions = (filters?.modes ?? ORIGIN_FALLBACK).map((o) => ({
     value: o,
     label: ORIGIN_LABELS[o] ?? o,
   }))
-  // 目录下拉按 dir_id 精确过滤（后端 dir_id 入参），展示用全路径
   const dirOptions = (filters?.dirs ?? []).map((d) => ({
     value: d.dir_id,
     label: d.path || d.dir_name,
   }))
 
-  const columns: TableProps<ReviewItem>['columns'] = [
-    { title: '标签名', dataIndex: 'tag_name' },
-    {
-      title: '目录',
-      dataIndex: 'dir_path',
-      // 完整目录路径（根→叶，如"内容特征标签/情感/父子关系"）；只有名称
-      // 回退，两者都没有（新词候选未定目录）才是"—"
-      render: (_: string | null, item) =>
-        item.dir_path ?? item.dir_name ?? '—',
-    },
-    {
-      title: '粒度',
-      dataIndex: 'target_type',
-      // 这条标签挂在哪一级（目录 applicable_scope 的落库结果）：整片/单场景/人物。
-      // 审核时要判断"这条标签该不该挂在这一级"，缺了这列只能靠猜。
-      render: (v: string) => (
-        <Tag color={v === 'content' ? 'default' : 'cyan'}>
-          {TARGET_TYPE_LABELS[v] ?? v}
-        </Tag>
-      ),
-    },
-    {
-      title: '来源',
-      dataIndex: 'origin',
-      render: (v: string, row: ReviewItem) => row.candidate_sources?.length ? (
-        <>
-          <CandidateSourceTags sources={row.candidate_sources} />
-          {!!row.web_memes?.length && (
-            <details>
-              <summary>网页证据</summary>
-              <WebMemeEvidence memes={row.web_memes} />
-            </details>
-          )}
-        </>
-      ) : <Tag color={ORIGIN_COLORS[v] ?? 'default'}>{ORIGIN_LABELS[v] ?? v}</Tag>,
-    },
-    {
-      title: '置信度',
-      dataIndex: 'confidence',
-      render: (v: number | null) =>
-        v === null ? '暂无' : <Progress percent={Math.round(v * 100)} size="small" />,
-    },
-    {
-      title: '相关度',
-      dataIndex: 'relevance',
-      render: (v: number | null) => (v === null ? '暂无' : v.toFixed(2)),
-    },
-    {
-      title: '状态',
-      dataIndex: 'review_status',
-      render: (v: string) => (
-        <Tag color={REVIEW_STATUS_COLORS[v] ?? 'default'}>{REVIEW_STATUS_LABELS[v] ?? v}</Tag>
-      ),
-    },
-    {
-      title: '操作',
-      key: 'actions',
-      render: (_, item) => (
-        <Space size={0}>
-          {/* 通过 = 按候选目录入库（后端 record_tag_definition）：新词、库内
-              命中行都能通过；目录校验不过返回 422，前端透出 detail */}
-          <Popconfirm
-            title="确认通过该标签？"
-            okText="确定"
-            cancelText="取消"
-            onConfirm={() => void handleReview(item, 'approve')}
-          >
-            <Button type="link" size="small">通过</Button>
-          </Popconfirm>
-          <Popconfirm
-            title="确认拒绝该标签？"
-            okText="确定"
-            cancelText="取消"
-            onConfirm={() => void handleReview(item, 'reject')}
-          >
-            <Button type="link" size="small" danger>拒绝</Button>
-          </Popconfirm>
-          {item.tag_id === null && (
-            <Button type="link" size="small" onClick={() => openModify(item)}>修改</Button>
-          )}
-          {/* 合并 = 候选名记为库内标签别名（不改标准名） */}
-          <Button type="link" size="small" onClick={() => openMerge(item)}>合并</Button>
-        </Space>
-      ),
-    },
-  ]
+  const visibleIds = visibleRows.map((r) => r.id)
+  const allVisibleSelected =
+    visibleIds.length > 0 && visibleIds.every((id) => selectedIds.includes(id))
+  const someVisibleSelected =
+    !allVisibleSelected && visibleIds.some((id) => selectedIds.includes(id))
+
+  function toggleSelectAllVisible(checked: boolean) {
+    if (checked) {
+      setSelectedIds((prev) => [...new Set([...prev, ...visibleIds])])
+    } else {
+      const visibleSet = new Set(visibleIds)
+      setSelectedIds((prev) => prev.filter((id) => !visibleSet.has(id)))
+    }
+  }
+
+  function toggleRowSelection(id: number, checked: boolean) {
+    setSelectedIds((prev) =>
+      checked ? (prev.includes(id) ? prev : [...prev, id]) : prev.filter((x) => x !== id),
+    )
+  }
+
+  function toggleEvidence(id: number) {
+    setExpandedEvidenceIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    )
+  }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <Space wrap size="middle">
-        <Select
-          aria-label="状态筛选"
-          value={status}
-          onChange={(v) => { setStatus(v) }}
-          options={statusOptions}
-          allowClear
-          placeholder="状态"
-          style={{ width: 140 }}
-        />
-        <Select
-          aria-label="目录筛选"
-          value={dirId}
-          onChange={(v) => { setDirId(v) }}
-          options={dirOptions}
-          allowClear
-          showSearch
-          optionFilterProp="label"
-          placeholder="目录"
-          style={{ width: 200 }}
-        />
-        <InputNumber
-          placeholder="最低置信度"
-          min={0}
-          max={1}
-          step={0.1}
-          value={confidenceMin}
-          onChange={(v) => { setConfidenceMin(v ?? undefined) }}
-          style={{ width: 130 }}
-        />
-        <InputNumber
-          placeholder="最高置信度"
-          min={0}
-          max={1}
-          step={0.1}
-          value={confidenceMax}
-          onChange={(v) => { setConfidenceMax(v ?? undefined) }}
-          style={{ width: 130 }}
-        />
-        <Select
-          aria-label="来源筛选"
-          value={origin}
-          onChange={(v) => { setOrigin(v) }}
-          options={originOptions}
-          allowClear
-          placeholder="来源"
-          style={{ width: 120 }}
-        />
-      </Space>
-      <Space>
-        <Popconfirm
-          title={`确认批量通过选中的 ${selectedIds.length} 个标签？`}
-          okText="确定"
-          cancelText="取消"
-          onConfirm={() => void handleBatch('approve')}
-        >
-          <Button disabled={selectedIds.length === 0} loading={batchLoading}>批量通过</Button>
-        </Popconfirm>
-        <Popconfirm
-          title={`确认批量拒绝选中的 ${selectedIds.length} 个标签？`}
-          okText="确定"
-          cancelText="取消"
-          onConfirm={() => void handleBatch('reject')}
-        >
-          <Button danger disabled={selectedIds.length === 0} loading={batchLoading}>批量拒绝</Button>
-        </Popconfirm>
-      </Space>
-      {loadError !== null && (
-        <Alert type="error" showIcon message="审核列表加载失败" description={loadError} />
-      )}
-      <Typography.Text type="secondary">
-        {`共 ${total} 条 · 涉及 ${groups.length} 部影片`}
-        {total > GROUPED_PAGE_SIZE
-          ? `（仅展示前 ${GROUPED_PAGE_SIZE} 条，请用筛选收窄范围）`
-          : ''}
-      </Typography.Text>
-      {groups.length === 0 ? (
-        loading ? null : <Empty description="当前筛选下没有标签" />
-      ) : (
-        <Collapse
-          activeKey={openKeys}
-          onChange={(keys) => setOpenKeys(keys as string[])}
-          items={groups.map((group) => ({
-            key: group.assetId,
-            label: (
-              <Space>
-                <Typography.Text strong>{group.title}</Typography.Text>
-                <Tag>{`${group.rows.length} 条`}</Tag>
-              </Space>
-            ),
-            children: (
-              <Table<ReviewItem>
-                rowKey="id"
-                columns={columns}
-                dataSource={group.rows}
-                loading={loading}
-                rowSelection={{
-                  selectedRowKeys: selectedIds,
-                  // 每部影片一张表，跨表共享选择：只替换本表范围内的选择，
-                  // 保留其他影片已勾选的行（批量操作按全集提交）
-                  onChange: (keys) => {
-                    const groupIds = new Set(group.rows.map((row) => row.id))
-                    const kept = selectedIds.filter((id) => !groupIds.has(id))
-                    setSelectedIds([...kept, ...keys.map(Number)])
-                  },
-                }}
-                expandable={{
-                  expandedRowRender: (item) => (
-                    <EvidenceCard assetId={item.asset_id} evidence={item.evidence} />
-                  ),
-                  rowExpandable: (item) => item.evidence.length > 0,
-                }}
-                pagination={false}
-                size="small"
+    <div className="ui-page">
+      <PageHeader
+        title="审核中心"
+        subtitle="左侧按影片切换队列，右侧逐条核对证据并批量或单条裁决"
+        extra={
+          <span className="ui-count-pill" style={{ height: 28, padding: '0 12px' }}>
+            {`共 ${total} 条 · 涉及 ${groups.length} 部影片`}
+            {total > GROUPED_PAGE_SIZE
+              ? `（仅展示前 ${GROUPED_PAGE_SIZE} 条，请用筛选收窄范围）`
+              : ''}
+          </span>
+        }
+      />
+
+      <section
+        className="ui-surface ui-surface--compact"
+        style={{ display: 'flex', flexDirection: 'column', gap: 12 }}
+      >
+        <div className="ui-toolbar">
+          <Segmented
+            aria-label="状态筛选"
+            value={status ?? '__all__'}
+            onChange={(v) => setStatus(v === '__all__' ? undefined : String(v))}
+            options={statusSegmentOptions}
+          />
+          <div className="ui-toolbar-group">
+            <Select
+              aria-label="目录筛选"
+              value={dirId}
+              onChange={(v) => setDirId(v)}
+              options={dirOptions}
+              allowClear
+              showSearch
+              optionFilterProp="label"
+              placeholder="按目录筛选"
+              style={{ width: 200 }}
+            />
+            <Select
+              aria-label="来源筛选"
+              value={origin}
+              onChange={(v) => setOrigin(v)}
+              options={originOptions}
+              allowClear
+              placeholder="来源"
+              style={{ width: 118 }}
+            />
+            <Space size={4}>
+              <InputNumber
+                placeholder="最低置信度"
+                min={0}
+                max={1}
+                step={0.1}
+                value={confidenceMin}
+                onChange={(v) => setConfidenceMin(v ?? undefined)}
+                style={{ width: 112 }}
               />
-            ),
-          }))}
-        />
+              <Typography.Text type="secondary">–</Typography.Text>
+              <InputNumber
+                placeholder="最高置信度"
+                min={0}
+                max={1}
+                step={0.1}
+                value={confidenceMax}
+                onChange={(v) => setConfidenceMax(v ?? undefined)}
+                style={{ width: 112 }}
+              />
+            </Space>
+          </div>
+        </div>
+
+        <div
+          className="ui-toolbar"
+          style={{ paddingTop: 10, borderTop: '1px solid var(--border-light)' }}
+        >
+          <div className="ui-toolbar-group">
+            <Checkbox
+              checked={allVisibleSelected}
+              indeterminate={someVisibleSelected}
+              disabled={visibleIds.length === 0}
+              onChange={(e) => toggleSelectAllVisible(e.target.checked)}
+            >
+              全选当前视图
+            </Checkbox>
+            <Popconfirm
+              title={`确认批量通过选中的 ${selectedIds.length} 个标签？`}
+              okText="确定"
+              cancelText="取消"
+              onConfirm={() => void handleBatch('approve')}
+            >
+              <Button
+                type={selectedIds.length > 0 ? 'primary' : 'default'}
+                size="small"
+                disabled={selectedIds.length === 0}
+                loading={batchLoading}
+              >
+                批量通过
+              </Button>
+            </Popconfirm>
+            <Popconfirm
+              title={`确认批量拒绝选中的 ${selectedIds.length} 个标签？`}
+              okText="确定"
+              cancelText="取消"
+              onConfirm={() => void handleBatch('reject')}
+            >
+              <Button
+                danger
+                size="small"
+                disabled={selectedIds.length === 0}
+                loading={batchLoading}
+              >
+                批量拒绝
+              </Button>
+            </Popconfirm>
+            {selectedIds.length > 0 && (
+              <span className="ui-count-pill">{`已选 ${selectedIds.length} 项`}</span>
+            )}
+          </div>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            默认按置信度升序排列，低置信度条目优先审阅
+          </Typography.Text>
+        </div>
+      </section>
+
+      {loadError !== null && (
+        <Alert type="error" showIcon title="审核列表加载失败" description={loadError} />
       )}
+
+      {loading && items.length === 0 ? (
+        <div
+          className="ui-surface"
+          style={{ display: 'flex', justifyContent: 'center', padding: '56px 20px' }}
+        >
+          <Spin />
+        </div>
+      ) : groups.length === 0 ? (
+        <div className="ui-surface" style={{ padding: '48px 20px' }}>
+          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前筛选下没有标签" />
+        </div>
+      ) : (
+        <div className="ui-split ui-split--narrow-rail">
+          <aside className="ui-rail" aria-label="影片审核队列">
+            <div className="ui-rail-header">
+              <h2 className="ui-rail-title">影片队列</h2>
+              <span className="ui-count-pill">{`${groups.length} 部`}</span>
+            </div>
+            <div className="ui-rail-body">
+              <button
+                type="button"
+                className={`ui-rail-item${effectiveAssetKey === ALL_MOVIES_KEY ? ' ui-rail-item--active' : ''}`}
+                onClick={() => setSelectedAssetKey(ALL_MOVIES_KEY)}
+              >
+                <div className="ui-rail-item-top">
+                  <span className="ui-rail-item-title">全部影片</span>
+                  <span className="ui-count-pill">{`${items.length} 条`}</span>
+                </div>
+              </button>
+              {groups.map((group) => {
+                const active = effectiveAssetKey === group.assetId
+                const checkedCount = group.rows.filter((r) => selectedIds.includes(r.id)).length
+                return (
+                  <button
+                    key={group.assetId}
+                    type="button"
+                    className={`ui-rail-item${active ? ' ui-rail-item--active' : ''}`}
+                    onClick={() => setSelectedAssetKey(group.assetId)}
+                  >
+                    <div className="ui-rail-item-top">
+                      <span className="ui-rail-item-title">{group.title}</span>
+                      <span className="ui-count-pill">{`${group.rows.length} 条`}</span>
+                    </div>
+                    <div className="ui-rail-item-meta">
+                      <span className="ui-mono" style={{ fontSize: 11.5 }}>
+                        {group.assetId}
+                      </span>
+                      {checkedCount > 0 && (
+                        <span style={{ color: 'var(--accent)', fontWeight: 500 }}>
+                          {`· 已选 ${checkedCount}`}
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
+          </aside>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 }}>
+            {visibleRows.map((item) => {
+              const checked = selectedIds.includes(item.id)
+              const evidenceOpen = expandedEvidenceIds.includes(item.id)
+              return (
+                <article
+                  key={item.id}
+                  className={`ui-review-card${checked ? ' ui-review-card--selected' : ''}`}
+                >
+                  <div className="ui-review-card-top">
+                    <div className="ui-review-card-identity">
+                      <Checkbox
+                        aria-label={`选择标签 ${item.tag_name}`}
+                        checked={checked}
+                        onChange={(e) => toggleRowSelection(item.id, e.target.checked)}
+                        style={{ marginTop: 2 }}
+                      />
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
+                        <Space wrap size={6} align="center">
+                          <Typography.Text strong style={{ fontSize: 15 }}>
+                            {item.tag_name}
+                          </Typography.Text>
+                          <Tag
+                            color={REVIEW_STATUS_COLORS[item.review_status] ?? 'default'}
+                            style={{ marginInlineEnd: 0 }}
+                          >
+                            {REVIEW_STATUS_LABELS[item.review_status] ?? item.review_status}
+                          </Tag>
+                          <Tag
+                            color={item.target_type === 'content' ? 'default' : 'cyan'}
+                            style={{ marginInlineEnd: 0 }}
+                          >
+                            {TARGET_TYPE_LABELS[item.target_type] ?? item.target_type}
+                          </Tag>
+                          {item.candidate_sources?.length ? (
+                            <CandidateSourceTags sources={item.candidate_sources} />
+                          ) : (
+                            <Tag
+                              color={ORIGIN_COLORS[item.origin] ?? 'default'}
+                              style={{ marginInlineEnd: 0 }}
+                            >
+                              {ORIGIN_LABELS[item.origin] ?? item.origin}
+                            </Tag>
+                          )}
+                        </Space>
+
+                        <div className="ui-review-card-metrics">
+                          {effectiveAssetKey === ALL_MOVIES_KEY && (
+                            <span>
+                              影片：<strong>{item.asset_title ?? item.asset_id}</strong>
+                            </span>
+                          )}
+                          <span>
+                            目录：
+                            <span style={{ color: 'var(--ink-primary)' }}>
+                              {item.dir_path ?? item.dir_name ?? '—'}
+                            </span>
+                          </span>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                            <span>置信度</span>
+                            {item.confidence === null ? (
+                              <Typography.Text type="secondary">暂无</Typography.Text>
+                            ) : (
+                              <span style={{ width: 96, display: 'inline-block' }}>
+                                <Progress
+                                  percent={Math.round(item.confidence * 100)}
+                                  size="small"
+                                />
+                              </span>
+                            )}
+                          </span>
+                          <span className="ui-num">
+                            相关度：
+                            {item.relevance === null ? '暂无' : item.relevance.toFixed(2)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <Space size={6} wrap>
+                      <Popconfirm
+                        title="确认通过该标签？"
+                        okText="确定"
+                        cancelText="取消"
+                        onConfirm={() => void handleReview(item, 'approve')}
+                      >
+                        <Button size="small" type="primary" ghost>
+                          通过
+                        </Button>
+                      </Popconfirm>
+                      <Popconfirm
+                        title="确认拒绝该标签？"
+                        okText="确定"
+                        cancelText="取消"
+                        onConfirm={() => void handleReview(item, 'reject')}
+                      >
+                        <Button size="small" danger>
+                          拒绝
+                        </Button>
+                      </Popconfirm>
+                      {item.tag_id === null && (
+                        <Button size="small" onClick={() => openModify(item)}>
+                          修改
+                        </Button>
+                      )}
+                      <Button size="small" onClick={() => openMerge(item)}>
+                        合并
+                      </Button>
+                    </Space>
+                  </div>
+
+                  {(item.evidence.length > 0 || !!item.web_memes?.length) && (
+                    <div
+                      style={{
+                        paddingTop: 8,
+                        borderTop: '1px solid var(--border-light)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 8,
+                      }}
+                    >
+                      <Space wrap size={10}>
+                        {item.evidence.length > 0 && (
+                          <Button
+                            type="link"
+                            size="small"
+                            style={{ padding: 0, height: 'auto', fontSize: 12.5 }}
+                            onClick={() => toggleEvidence(item.id)}
+                          >
+                            {evidenceOpen
+                              ? `收起场景证据（${item.evidence.length} 段）`
+                              : `展开场景证据（${item.evidence.length} 段）`}
+                          </Button>
+                        )}
+                        {!!item.web_memes?.length && (
+                          <details>
+                            <summary>网页证据</summary>
+                            <WebMemeEvidence memes={item.web_memes} />
+                          </details>
+                        )}
+                      </Space>
+                      {evidenceOpen && item.evidence.length > 0 && (
+                        <div className="ui-subpanel" style={{ padding: 10 }}>
+                          <EvidenceCard assetId={item.asset_id} evidence={item.evidence} />
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </article>
+              )
+            })}
+          </div>
+        </div>
+      )}
+
       <Modal
         title={`修改标签：${editing?.tag_name ?? ''}`}
         open={editing !== null}
@@ -526,7 +671,7 @@ export default function ReviewCenter() {
         onOk={() => void handleModifySubmit()}
         onCancel={() => setEditing(null)}
       >
-        <Form form={modifyForm} layout="vertical">
+        <Form form={modifyForm} layout="vertical" style={{ marginTop: 8 }}>
           <Form.Item name="candidate_name" label="候选名">
             <Input />
           </Form.Item>
@@ -538,6 +683,7 @@ export default function ReviewCenter() {
           </Form.Item>
         </Form>
       </Modal>
+
       <Modal
         title={`合并标签：${merging?.tag_name ?? ''}`}
         open={merging !== null}
@@ -546,7 +692,7 @@ export default function ReviewCenter() {
         onOk={() => void handleMergeSubmit()}
         onCancel={() => setMerging(null)}
       >
-        <Form form={mergeForm} layout="vertical">
+        <Form form={mergeForm} layout="vertical" style={{ marginTop: 8 }}>
           <Form.Item
             name="merge_to_tag_id"
             label="合并目标（库内标签）"

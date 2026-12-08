@@ -1,25 +1,20 @@
-// 标签库页（v2 混合树）：/tags 目录+标签合并列表的查询与详情查看。
-// - 目录 Table：根视图（root=true）/scope 视图（parent_id）/子级展开
-//   （parent_id）/q 名称+别名子串搜索（提交触发）。徽标直接取节点 kind
-//   （目录/标签），has_children 驱动展开箭头语义；目录节点无 status 列，
-//   状态列显示 "—" 且详情无生命周期按钮（v2 后端对目录生命周期操作一律 404）。
-// - TreeSelect 目录层级选择器：懒加载沿 parent_id 递归且只拉目录（kind=dir）。
-// - 行点击 → 详情 Drawer：GET /tags/{id}（目录/标签通用），含 path 路径
-//   （父目录可点击跳 scope）与 aliases；启用/停用 + 删除仅对 kind=tag 渲染，
-//   删除后跳转 result.parent_id 对应 scope。
-// - 标签导出按钮：downloadTagCatalog 走 /tags/export，与本页筛选联动。
+// 标签库页（类文件浏览器双栏结构）：
+// - 左侧目录导航树（懒加载 kind=dir）：始终清晰呈现分类体系，点击目录即切换右侧范围；
+// - 右侧内容工作区：顶部路径面包屑 + 搜索/导出/清空工具栏 + 扁平子项列表（点击目录钻入，
+//   点击标签或「详情」打开右侧抽屉，彻底告别杂糅展开行与伪返回行）；
+// - 右侧详情抽屉：完整路径跳转、别名徽章、启用/停用与删除（仅 kind=tag）。
 import {
   Alert,
+  Breadcrumb,
   Button,
-  Card,
   Descriptions,
   Drawer,
+  Empty,
   Input,
   Modal,
   Space,
   Table,
   Tag,
-  TreeSelect,
   Typography,
 } from 'antd'
 import type { TableProps } from 'antd'
@@ -39,10 +34,9 @@ import { clearTagLibrary } from '../../api/clear'
 import { listImportTasks } from '../../api/imports'
 import ClearConfirmModal from '../../components/ClearConfirmModal'
 import type { ClearOpConfig } from '../../components/ClearConfirmModal'
+import { ChevronRightIcon, DownloadIcon, FolderIcon } from '../../components/ui/Icons'
 import type { AuthedOutlet } from '../Layout'
 
-/** 标签状态中文展示与 Tag 颜色（active/deprecated 与 v2 治理流水线入库语义
- * 一致；目录节点 status 恒 null，两表均不查值直接显示 "—"）。 */
 const TAG_STATUS_LABELS: Record<string, string> = {
   active: '启用',
   deprecated: '停用',
@@ -52,47 +46,65 @@ const TAG_STATUS_COLORS: Record<string, string> = {
   deprecated: 'orange',
 }
 
-/** 目录行排前（与后端目录先排序一致；搜索结果兜底）。 */
 function sortDirectoriesFirst<T extends TagNode>(items: T[]): T[] {
   return [...items].sort(
     (left, right) => Number(right.kind === 'dir') - Number(left.kind === 'dir'),
   )
 }
 
-/** 页内树形装配节点：API TagNode 之上挂客户端下级缓存（仅内存态，不随请求
- * 发送；后端 TagNode 无 children 字段）。 */
-type TagTreeNode = TagNode & { children?: TagTreeNode[] }
+type DirTreeNode = TagNode & { children?: DirTreeNode[] }
 
-function attachExpandedRows(
-  items: TagNode[], childrenByParent: Map<string, TagNode[]>,
-): TagTreeNode[] {
-  return sortDirectoriesFirst(items).map((item) => {
-    const children = childrenByParent.get(item.id)
-    return children ? { ...item, children: attachExpandedRows(children, childrenByParent) } : item
+function updateDirChildren(
+  nodes: DirTreeNode[],
+  parentId: string,
+  children: TagNode[],
+): DirTreeNode[] {
+  return nodes.map((node) => {
+    if (node.id === parentId) {
+      return {
+        ...node,
+        children: sortDirectoriesFirst(children.filter((c) => c.kind === 'dir')),
+      }
+    }
+    if (node.children) {
+      return { ...node, children: updateDirChildren(node.children, parentId, children) }
+    }
+    return node
   })
 }
 
+function findBreadcrumbPath(
+  nodes: DirTreeNode[],
+  targetId: string,
+): Array<{ id: string; name: string }> | null {
+  for (const node of nodes) {
+    if (node.id === targetId) return [{ id: node.id, name: node.name }]
+    if (node.children) {
+      const sub = findBreadcrumbPath(node.children, targetId)
+      if (sub) return [{ id: node.id, name: node.name }, ...sub]
+    }
+  }
+  return null
+}
+
 export default function TagCatalog() {
-  // —— 树状目录：首屏只加载根节点，展开时按父节点加载子节点 ——
-  const [items, setItems] = useState<TagTreeNode[]>([])
-  const [directoryItems, setDirectoryItems] = useState<TagTreeNode[]>([])
+  // —— 左侧目录树（独立维护已加载的目录层级） ——
+  const [dirTree, setDirTree] = useState<DirTreeNode[]>([])
+  const [expandedDirIds, setExpandedDirIds] = useState<string[]>([])
+
+  // —— 右侧当前范围内容列表 ——
+  const [items, setItems] = useState<TagNode[]>([])
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [exporting, setExporting] = useState(false)
 
-  // —— 筛选状态：名称搜索在提交（回车/按钮）时生效 ——
+  // —— 当前目录范围与搜索 ——
   const [searchQ, setSearchQ] = useState('')
   const [inputQ, setInputQ] = useState('')
   const [scopeId, setScopeId] = useState<string | undefined>()
   const [scopeLabel, setScopeLabel] = useState<string | undefined>()
-  const [expandedRowKeys, setExpandedRowKeys] = useState<string[]>([])
-  const expandedRows = useRef<string[]>([])
   const latestImport = useRef<string | null>(null)
   const catalogRequest = useRef(0)
-
-  useEffect(() => {
-    expandedRows.current = expandedRowKeys
-  }, [expandedRowKeys])
 
   // —— 详情 Drawer ——
   const [selectedTagId, setSelectedTagId] = useState<string | null>(null)
@@ -102,26 +114,24 @@ export default function TagCatalog() {
   const [statusUpdating, setStatusUpdating] = useState(false)
   const [deleting, setDeleting] = useState(false)
 
-  // —— 清空标签库（clear-reset）：登录态门控 + 弹窗配置 ——
+  // —— 清空标签库（admin 门控） ——
   const outlet = useOutletContext<AuthedOutlet>() as AuthedOutlet | undefined
   const isAdmin = outlet?.user?.role === 'admin'
   const [clearOp, setClearOp] = useState<ClearOpConfig | null>(null)
 
-  /** 打开"清空标签库"确认弹窗：附导出备份入口，成功后回根目录并重载。 */
   function openClearLibrary() {
     setClearOp({
       title: '清空标签库',
       description:
         '将删除全部标签目录与标签定义，连同全部内容的标签数据与生成任务历史。导入批次与审计日志保留。此操作不可撤销。',
       execute: clearTagLibrary,
-      // 清空后当前 scope 可能指向已删目录：回根视图重载。注意根视图下
-      // selectDirectory 的各 state 同值 bail out、effect 不会重跑——此时
-      // 直接补一次 loadCatalog；非根/带搜索时重置 state 经 effect 重载
       onDone: () => {
+        setDirTree([])
+        setExpandedDirIds([])
         if (scopeId === undefined && searchQ === '') {
           void loadCatalog()
         } else {
-          void selectDirectory(undefined)
+          selectDirectory(undefined)
         }
       },
       onExport: () => void exportCatalog(),
@@ -145,25 +155,28 @@ export default function TagCatalog() {
     }
   }
 
-  const loadCatalog = useCallback(async (expandedIds: string[] = []) => {
+  const loadCatalog = useCallback(async () => {
     const request = ++catalogRequest.current
     setLoading(true)
     try {
       const res = await fetchTagCatalog({
         q: searchQ,
         parent_id: scopeId,
-        // 默认只展示一级节点；搜索时返回所有匹配节点，避免子级标签
-        // 因 root=true 被过滤掉，同时保留目录节点的下级展开能力。
         root: scopeId === undefined && searchQ === '' ? true : undefined,
       })
-      const childrenByParent = new Map(await Promise.all(expandedIds.map(async (id) => {
-        const children = await fetchTagCatalog({ parent_id: id })
-        return [id, children.items] as const
-      })))
       if (request !== catalogRequest.current) return false
-      const sortedItems = attachExpandedRows(res.items, childrenByParent)
-      setItems(sortedItems)
-      if (scopeId === undefined && searchQ === '') setDirectoryItems(sortedItems)
+      const sorted = sortDirectoriesFirst(res.items)
+      setItems(sorted)
+      if (scopeId === undefined && searchQ === '') {
+        setDirTree((prev) => {
+          const prevMap = new Map(prev.map((n) => [n.id, n]))
+          return sorted
+            .filter((n) => n.kind === 'dir')
+            .map((n) => ({ ...n, children: prevMap.get(n.id)?.children }))
+        })
+      } else if (scopeId !== undefined && searchQ === '') {
+        setDirTree((prev) => updateDirChildren(prev, scopeId, sorted))
+      }
       setLoadError(null)
       return true
     } catch (err) {
@@ -177,8 +190,6 @@ export default function TagCatalog() {
   }, [scopeId, searchQ])
 
   useEffect(() => {
-    // 微任务后启动加载（loading 置位在异步边界内，不在 effect 同步置
-    // state）；cancelled 丢弃卸载/依赖变更后的过期触发
     let cancelled = false
     queueMicrotask(() => {
       if (!cancelled) void loadCatalog()
@@ -199,13 +210,14 @@ export default function TagCatalog() {
           const revision = tasks
             .filter((task) => task.status === 'succeeded' && task.finished_at)
             .map((task) => `${task.finished_at}:${task.run_id}`)
-            .sort().at(-1)
+            .sort()
+            .at(-1)
           if (revision && revision !== latestImport.current) {
-            if (await loadCatalog(expandedRows.current)) latestImport.current = revision
+            if (await loadCatalog()) latestImport.current = revision
           }
         }
       } catch {
-        // 刷新提示不可用不影响标签库的常规操作。
+        // 刷新提示不可用不影响标签库常规操作
       }
       if (!stopped) timer = setTimeout(() => void checkImports(), 2000)
     }
@@ -216,8 +228,6 @@ export default function TagCatalog() {
     }
   }, [loadCatalog])
 
-  /** 打开节点详情 Drawer：在事件内重置详情态（含上次残留）并记录节点 ID，
-   * 拉取交给下方 effect（effect 内不做同步 setState）。 */
   function openTag(tagId: string) {
     setDetail(null)
     setDetailError(null)
@@ -225,7 +235,6 @@ export default function TagCatalog() {
     setSelectedTagId(tagId)
   }
 
-  // selectedTagId 变化即拉取节点详情（目录或标签通用，仅异步置 state）
   useEffect(() => {
     if (selectedTagId === null) return
     let cancelled = false
@@ -248,37 +257,30 @@ export default function TagCatalog() {
     }
   }, [selectedTagId])
 
-  /** TreeSelect 目录懒加载：只拉目录（kind=dir），标签不进层级选择器。 */
-  async function loadDirectoryChildren(node: { value?: string | number }) {
-    if (typeof node.value !== 'string') return
-    const parentId = node.value
-    const res = await fetchTagCatalog({ parent_id: parentId, kind: 'dir' })
-    setDirectoryItems((current) => updateDirectoryChildren(current, parentId, res.items))
-  }
-
-  function updateDirectoryChildren(
-    nodes: TagTreeNode[],
-    parentId: string,
-    children: TagTreeNode[],
-  ): TagTreeNode[] {
-    return nodes.map((node) => {
-      if (node.id === parentId) {
-        return { ...node, children: sortDirectoriesFirst(children) }
-      }
-      if (node.children) {
-        return { ...node, children: updateDirectoryChildren(node.children, parentId, children) }
-      }
-      return node
-    })
-  }
-
   function selectDirectory(directoryId: string | undefined, directoryName?: string) {
     setSelectedTagId(null)
     setSearchQ('')
     setInputQ('')
     setScopeId(directoryId)
     setScopeLabel(directoryName)
-    setExpandedRowKeys([])
+    if (directoryId) {
+      setExpandedDirIds((prev) => (prev.includes(directoryId) ? prev : [...prev, directoryId]))
+    }
+  }
+
+  async function toggleTreeDir(node: DirTreeNode) {
+    const isOpen = expandedDirIds.includes(node.id)
+    setExpandedDirIds((prev) =>
+      isOpen ? prev.filter((id) => id !== node.id) : [...prev, node.id],
+    )
+    if (!isOpen && node.children === undefined && node.has_children) {
+      try {
+        const res = await fetchTagCatalog({ parent_id: node.id, kind: 'dir' })
+        setDirTree((current) => updateDirChildren(current, node.id, res.items))
+      } catch (err) {
+        setLoadError(err instanceof Error ? err.message : '下级目录加载失败')
+      }
+    }
   }
 
   function confirmDeleteTag(tag: TagNodeDetail) {
@@ -292,9 +294,13 @@ export default function TagCatalog() {
         setDeleting(true)
         try {
           const result = await deleteTag(tag.id)
+          const nextParent = result.parent_id ?? undefined
           setSelectedTagId(null)
-          selectDirectory(result.parent_id ?? undefined, result.parent_name ?? undefined)
-          await loadCatalog()
+          if (nextParent === scopeId && searchQ === '') {
+            await loadCatalog()
+          } else {
+            selectDirectory(nextParent, result.parent_name ?? undefined)
+          }
         } catch (err) {
           setDetailError(err instanceof Error ? err.message : '删除标签失败')
         } finally {
@@ -304,351 +310,429 @@ export default function TagCatalog() {
     })
   }
 
-  function findDirectory(nodes: TagTreeNode[], id: string): TagTreeNode | undefined {
-    for (const node of nodes) {
-      if (node.id === id) return node
-      if (node.children) {
-        const found = findDirectory(node.children, id)
-        if (found) return found
-      }
-    }
-    return undefined
+  function renderDirNodes(nodes: DirTreeNode[], depth = 0) {
+    return nodes.map((node) => {
+      const expanded = expandedDirIds.includes(node.id)
+      const active = scopeId === node.id && searchQ === ''
+      return (
+        <div key={node.id}>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              paddingLeft: depth * 14,
+            }}
+          >
+            {node.has_children ? (
+              <button
+                type="button"
+                className="ui-tree-expand-btn"
+                aria-label={expanded ? `收起 ${node.name}` : `展开 ${node.name}`}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  void toggleTreeDir(node)
+                }}
+              >
+                <ChevronRightIcon
+                  style={{
+                    transform: expanded ? 'rotate(90deg)' : 'rotate(0deg)',
+                    transition: 'transform 0.15s ease',
+                  }}
+                />
+              </button>
+            ) : (
+              <span style={{ width: 20, flexShrink: 0 }} />
+            )}
+            <button
+              type="button"
+              className={`ui-tree-item${active ? ' ui-tree-item--active' : ''}`}
+              onClick={() => selectDirectory(node.id, node.name)}
+            >
+              <FolderIcon style={{ flexShrink: 0 }} />
+              <span
+                style={{
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {node.name}
+              </span>
+            </button>
+          </div>
+          {expanded && node.children && node.children.length > 0 && (
+            <div>{renderDirNodes(node.children, depth + 1)}</div>
+          )}
+        </div>
+      )
+    })
   }
 
-  function goToParentDirectory() {
-    if (scopeId === undefined) return
-    const current = findDirectory(directoryItems, scopeId)
-    const parent = current?.parent_id ? findDirectory(directoryItems, current.parent_id) : undefined
-    selectDirectory(parent?.id, parent?.name)
-  }
+  const trail =
+    scopeId !== undefined
+      ? (findBreadcrumbPath(dirTree, scopeId) ?? [{ id: scopeId, name: scopeLabel ?? scopeId }])
+      : []
 
-  async function expandSelectedDirectory(record: TagTreeNode) {
-    if (record.has_children !== true) return
-    setExpandedRowKeys((current) =>
-      current.includes(record.id)
-        ? current.filter((key) => key !== record.id)
-        : [...current, record.id],
-    )
-    if (record.children !== undefined) return
-    try {
-      const res = await fetchTagCatalog({ parent_id: record.id })
-      setItems((current) => updateDirectoryChildren(current, record.id, res.items))
-    } catch (err) {
-      setLoadError(err instanceof Error ? err.message : '下级标签加载失败')
-    }
-  }
+  const dirCount = items.filter((i) => i.kind === 'dir').length
+  const tagCount = items.length - dirCount
 
-  function toTreeData(nodes: TagTreeNode[]): Array<{
-    title: string
-    value: string
-    children?: Array<{
-      title: string
-      value: string
-      children?: ReturnType<typeof toTreeData>
-      isLeaf?: boolean
-    }>
-    isLeaf?: boolean
-  }> {
-    return nodes
-      .filter((node) => node.kind === 'dir' && node.has_children === true)
-      .map((node) => ({
-      title: node.name,
-      value: node.id,
-      children: node.children ? toTreeData(node.children) : undefined,
-      isLeaf: false,
-      }))
-  }
-
-  const columns: TableProps<TagTreeNode>['columns'] = [
+  const columns: TableProps<TagNode>['columns'] = [
     {
       title: '名称',
       dataIndex: 'name',
-      render: (name: string, record: TagTreeNode) => (
-        record.id === '__back__' ? (
-          <Button type="link" onClick={goToParentDirectory} style={{ padding: 0 }}>
-            ← {name}
-          </Button>
-        ) : (
+      width: '28%',
+      render: (name: string, record: TagNode) => (
         <Space size={8}>
           <span
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              minWidth: 42,
-              height: 22,
-              padding: '0 6px',
-              borderRadius: 11,
-              background: record.kind === 'dir' ? '#e6f4ff' : '#f6ffed',
-              color: record.kind === 'dir' ? '#1677ff' : '#389e0d',
-              fontSize: 12,
-              lineHeight: '22px',
-            }}
+            className={`ui-kind-badge ${
+              record.kind === 'dir' ? 'ui-kind-badge--dir' : 'ui-kind-badge--tag'
+            }`}
           >
             {record.kind === 'dir' ? '目录' : '标签'}
           </span>
-          <span>{name}</span>
+          <Typography.Text strong={record.kind === 'dir'}>{name}</Typography.Text>
         </Space>
-        )
       ),
     },
-    { title: '描述', dataIndex: 'description' },
+    {
+      title: '描述',
+      dataIndex: 'description',
+      render: (v: string, record: TagNode) => (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <Typography.Text style={{ color: 'var(--ink-secondary)' }}>
+            {v || '—'}
+          </Typography.Text>
+          {record.aliases.length > 0 && (
+            <Space wrap size={[4, 4]}>
+              {record.aliases.slice(0, 4).map((alias) => (
+                <Tag key={alias} style={{ marginInlineEnd: 0, fontSize: 11.5 }}>
+                  {alias}
+                </Tag>
+              ))}
+              {record.aliases.length > 4 && (
+                <Typography.Text type="secondary" style={{ fontSize: 11.5 }}>
+                  {`+${record.aliases.length - 4}`}
+                </Typography.Text>
+              )}
+            </Space>
+          )}
+        </div>
+      ),
+    },
     {
       title: '状态',
       dataIndex: 'status',
+      width: 88,
       render: (v: string | null) =>
         v === null ? (
-          '—'
+          <Typography.Text type="secondary">—</Typography.Text>
         ) : (
           <Tag color={TAG_STATUS_COLORS[v] ?? 'default'}>{TAG_STATUS_LABELS[v] ?? v}</Tag>
         ),
     },
+    {
+      title: '操作',
+      key: 'actions',
+      width: 116,
+      render: (_, record) => (
+        <Space size={4} onClick={(e) => e.stopPropagation()}>
+          {record.kind === 'dir' && record.has_children && (
+            <Button
+              type="link"
+              size="small"
+              style={{ paddingInline: 4 }}
+              onClick={() => selectDirectory(record.id, record.name)}
+            >
+              进入
+            </Button>
+          )}
+          <Button
+            type="link"
+            size="small"
+            style={{ paddingInline: 4 }}
+            onClick={() => openTag(record.id)}
+          >
+            详情
+          </Button>
+        </Space>
+      ),
+    },
   ]
 
-  const displayItems: TagTreeNode[] = scopeId
-    ? [
-        {
-          id: '__back__',
-          name: '返回上级目录',
-          kind: 'tag',
-          dir_type: null,
-          description: '',
-          parent_id: null,
-          status: null,
-          has_children: false,
-          aliases: [],
-        },
-        ...items,
-      ]
-    : items
-
   return (
-    <Card title="标签库">
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-        <Space wrap>
-          <TreeSelect
-            aria-label="目录层级"
-            treeData={[
-              { title: '所有', value: '__all__', isLeaf: true },
-              ...(scopeId && scopeLabel && !directoryItems.some((item) => item.id === scopeId)
-                ? [{ title: scopeLabel, value: scopeId, isLeaf: true }]
-                : []),
-              ...toTreeData(directoryItems),
-            ]}
-            value={scopeId ?? '__all__'}
-            onChange={(value, label) => {
-              const nextId = value === '__all__' ? undefined : value
-              setScopeId(nextId)
-              setScopeLabel(typeof label === 'string' ? label : undefined)
-            }}
-            loadData={loadDirectoryChildren}
-            treeDefaultExpandAll={false}
-            placeholder="目录层级"
-            style={{ width: 220 }}
-          />
-          <Input.Search
-            aria-label="名称搜索"
-            placeholder="名称/别名搜索"
-            enterButton="搜索"
-            value={inputQ}
-            onChange={(e) => setInputQ(e.target.value)}
-            onSearch={(v) => {
-              setSearchQ(v)
-            }}
-            style={{ width: 280 }}
-          />
-          <Button type="primary" onClick={() => void exportCatalog()} loading={exporting}>
-            标签导出
-          </Button>
-          {isAdmin && <Button danger onClick={openClearLibrary}>清空标签库</Button>}
-        </Space>
+    <div className="ui-split ui-split--narrow-rail">
+      <aside className="ui-rail" aria-label="目录导航">
+        <div className="ui-rail-header">
+          <h2 className="ui-rail-title">目录结构</h2>
+          <span className="ui-count-pill">{`${dirTree.length} 根`}</span>
+        </div>
+        <div className="ui-rail-body">
+          <button
+            type="button"
+            className={`ui-tree-item${scopeId === undefined && searchQ === '' ? ' ui-tree-item--active' : ''}`}
+            onClick={() => selectDirectory(undefined)}
+          >
+            <FolderIcon style={{ flexShrink: 0 }} />
+            <span>全部目录</span>
+          </button>
+          {dirTree.length === 0 && !loading ? (
+            <Typography.Text
+              type="secondary"
+              style={{ padding: '12px 10px', fontSize: 12.5 }}
+            >
+              暂无目录节点
+            </Typography.Text>
+          ) : (
+            renderDirNodes(dirTree)
+          )}
+        </div>
+      </aside>
+
+      <section
+        className="ui-surface"
+        style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
+      >
+        <div className="ui-toolbar">
+          <div className="ui-toolbar-group">
+            <Breadcrumb
+              items={[
+                {
+                  title: (
+                    <Button
+                      type="link"
+                      size="small"
+                      style={{ padding: 0, height: 'auto' }}
+                      onClick={() => selectDirectory(undefined)}
+                    >
+                      全部目录
+                    </Button>
+                  ),
+                },
+                ...trail.map((node, idx) => ({
+                  title:
+                    idx === trail.length - 1 ? (
+                      <Typography.Text strong>{node.name}</Typography.Text>
+                    ) : (
+                      <Button
+                        type="link"
+                        size="small"
+                        style={{ padding: 0, height: 'auto' }}
+                        onClick={() => selectDirectory(node.id, node.name)}
+                      >
+                        {node.name}
+                      </Button>
+                    ),
+                })),
+                ...(searchQ
+                  ? [{ title: <Typography.Text type="secondary">{`搜索：${searchQ}`}</Typography.Text> }]
+                  : []),
+              ]}
+            />
+            <span className="ui-count-pill">{`${dirCount} 目录 · ${tagCount} 标签`}</span>
+          </div>
+
+          <div className="ui-toolbar-group">
+            <Input.Search
+              aria-label="名称搜索"
+              placeholder="名称/别名搜索"
+              enterButton="搜索"
+              allowClear
+              value={inputQ}
+              onChange={(e) => setInputQ(e.target.value)}
+              onSearch={(v) => setSearchQ(v)}
+              style={{ width: 250 }}
+            />
+            <Button
+              type="primary"
+              icon={<DownloadIcon />}
+              onClick={() => void exportCatalog()}
+              loading={exporting}
+            >
+              标签导出
+            </Button>
+            {isAdmin && (
+              <Button danger onClick={openClearLibrary}>
+                清空标签库
+              </Button>
+            )}
+          </div>
+        </div>
+
         {loadError !== null && (
-          <Alert type="error" showIcon message="标签库加载失败" description={loadError} />
+          <Alert type="error" showIcon title="标签库加载失败" description={loadError} />
         )}
-        <Table<TagTreeNode>
-          rowKey="id"
-          columns={columns}
-          dataSource={displayItems}
-          loading={loading}
-          expandable={{
-            rowExpandable: (record) => record.has_children === true,
-            expandedRowKeys,
-            expandRowByClick: false,
-            expandIcon: ({ expanded, onExpand, record }) =>
-              record.has_children === true ? (
-                <button
-                  type="button"
-                  aria-label={expanded ? '收起下级目录' : '展开下级目录'}
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    void expandSelectedDirectory(record)
-                    onExpand(record, event)
-                  }}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    width: 24,
-                    height: 24,
-                    border: '1px solid #91caff',
-                    borderRadius: 6,
-                    background: expanded ? '#e6f4ff' : '#fff',
-                    color: '#1677ff',
-                    cursor: 'pointer',
-                    padding: 0,
-                  }}
-                >
-                  <span
-                    style={{
-                      width: expanded ? 11 : 2,
-                      height: expanded ? 2 : 11,
-                      background: 'currentColor',
-                      transition: 'all 0.2s ease',
-                    }}
-                  />
-                </button>
-              ) : null,
-          }}
-          onRow={(record) => ({
-            onClick: () => {
-              if (record.id === '__back__') {
-                goToParentDirectory()
-              } else if (record.has_children === true) {
-                void expandSelectedDirectory(record)
-              } else {
-                openTag(record.id)
-              }
-            },
-            style: { cursor: 'pointer' },
-          })}
-          pagination={false}
-        />
-      </div>
+
+        {items.length === 0 && !loading ? (
+          <div style={{ padding: '36px 0' }}>
+            <Empty
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description={searchQ ? '未找到匹配的标签或目录' : '当前目录下暂无内容'}
+            />
+          </div>
+        ) : (
+          <Table<TagNode>
+            rowKey="id"
+            size="small"
+            columns={columns}
+            dataSource={items}
+            loading={loading}
+            onRow={(record) => ({
+              onClick: () => {
+                if (record.kind === 'dir' && record.has_children) {
+                  selectDirectory(record.id, record.name)
+                } else {
+                  openTag(record.id)
+                }
+              },
+              style: { cursor: 'pointer' },
+            })}
+            pagination={false}
+          />
+        )}
+      </section>
+
       <Drawer
         title="节点详情"
         open={selectedTagId !== null}
-        width={520}
+        size={520}
         destroyOnHidden
         onClose={() => setSelectedTagId(null)}
       >
         {detailError !== null && (
-          <Alert type="error" showIcon message="标签详情加载失败" description={detailError} />
+          <Alert
+            type="error"
+            showIcon
+            title="标签详情加载失败"
+            description={detailError}
+            style={{ marginBottom: 16 }}
+          />
         )}
         {detailLoading && <Typography.Text type="secondary">详情加载中…</Typography.Text>}
         {detail !== null && (
-          <>
-          <Descriptions
-            column={1}
-            items={[
-              {
-                key: 'kind',
-                label: '种类',
-                children: (
-                  <Tag color={detail.kind === 'dir' ? 'blue' : 'green'}>
-                    {detail.kind === 'dir' ? '目录' : '标签'}
-                  </Tag>
-                ),
-              },
-              { key: 'id', label: 'ID', children: detail.id },
-              {
-                key: 'name',
-                label: '名称',
-                children: (
-                  <Space size={4} wrap>
-                    {(detail.path ?? [detail.name]).map((name, index) => {
-                      const isSelf = index === (detail.path?.length ?? 1) - 1
-                      const directoryId = detail.path_ids?.[index]
-                      return isSelf || directoryId === undefined ? (
-                        <span key={`${name}-${index}`}>
-                          {index > 0 ? ' / ' : ''}
-                          {name}
-                        </span>
-                      ) : (
-                        <span key={`${name}-${index}`}>
-                          {index > 0 ? ' / ' : ''}
-                          <Button
-                            type="link"
-                            size="small"
-                            onClick={() => selectDirectory(directoryId, name)}
-                            style={{ padding: 0 }}
-                          >
-                            {name}
-                          </Button>
-                        </span>
-                      )
-                    })}
-                  </Space>
-                ),
-              },
-              { key: 'desc', label: '描述', children: detail.description },
-              {
-                key: 'status',
-                label: '状态',
-                children:
-                  detail.status === null ? (
-                    '—'
-                  ) : (
-                    <Tag color={TAG_STATUS_COLORS[detail.status] ?? 'default'}>
-                      {TAG_STATUS_LABELS[detail.status] ?? detail.status}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+            <Descriptions
+              column={1}
+              size="small"
+              styles={{ label: { width: 76 } }}
+              items={[
+                {
+                  key: 'kind',
+                  label: '种类',
+                  children: (
+                    <Tag color={detail.kind === 'dir' ? 'blue' : 'green'}>
+                      {detail.kind === 'dir' ? '目录' : '标签'}
                     </Tag>
                   ),
-              },
-              {
-                key: 'aliases',
-                label: '别名',
-                children:
-                  detail.aliases.length === 0 ? (
-                    '—'
-                  ) : (
-                    <Space wrap size={4}>
-                      {detail.aliases.map((a) => (
-                        <Tag key={a}>{a}</Tag>
-                      ))}
+                },
+                {
+                  key: 'id',
+                  label: 'ID',
+                  children: <span className="ui-mono">{detail.id}</span>,
+                },
+                {
+                  key: 'name',
+                  label: '名称',
+                  children: (
+                    <Space size={4} wrap>
+                      {(detail.path ?? [detail.name]).map((name, index) => {
+                        const isSelf = index === (detail.path?.length ?? 1) - 1
+                        const directoryId = detail.path_ids?.[index]
+                        return isSelf || directoryId === undefined ? (
+                          <span key={`${name}-${index}`}>
+                            {index > 0 ? ' / ' : ''}
+                            <strong>{name}</strong>
+                          </span>
+                        ) : (
+                          <span key={`${name}-${index}`}>
+                            {index > 0 ? ' / ' : ''}
+                            <Button
+                              type="link"
+                              size="small"
+                              onClick={() => selectDirectory(directoryId, name)}
+                              style={{ padding: 0 }}
+                            >
+                              {name}
+                            </Button>
+                          </span>
+                        )
+                      })}
                     </Space>
                   ),
-              },
-            ]}
-          />
-          {/* 生命周期操作仅对标签渲染：目录节点 status 恒 null 且后端对目录
-              的生命周期操作一律 404，前端直接不显示入口。 */}
-          {detail.kind === 'tag' && (
-            <>
-            <Button
-              danger={detail.status === 'active'}
-              loading={statusUpdating}
-              onClick={async () => {
-                setStatusUpdating(true)
-                try {
-                  const next = detail.status === 'deprecated'
-                    ? await activateTag(detail.id)
-                    : await deactivateTag(detail.id)
-                  setDetail(next)
-                } catch (err) {
-                  setDetailError(err instanceof Error ? err.message : '状态更新失败')
-                } finally {
-                  setStatusUpdating(false)
-                }
-              }}
-            >
-              {detail.status === 'deprecated' ? '启用' : '停用'}
-            </Button>
-            <Button
-              danger
-              loading={deleting}
-              onClick={() => confirmDeleteTag(detail)}
-            >
-              删除
-            </Button>
-            </>
-          )}
-          </>
+                },
+                { key: 'desc', label: '描述', children: detail.description || '—' },
+                {
+                  key: 'status',
+                  label: '状态',
+                  children:
+                    detail.status === null ? (
+                      '—'
+                    ) : (
+                      <Tag color={TAG_STATUS_COLORS[detail.status] ?? 'default'}>
+                        {TAG_STATUS_LABELS[detail.status] ?? detail.status}
+                      </Tag>
+                    ),
+                },
+                {
+                  key: 'aliases',
+                  label: '别名',
+                  children:
+                    detail.aliases.length === 0 ? (
+                      '—'
+                    ) : (
+                      <Space wrap size={[4, 4]}>
+                        {detail.aliases.map((a) => (
+                          <Tag key={a} style={{ marginInlineEnd: 0 }}>
+                            {a}
+                          </Tag>
+                        ))}
+                      </Space>
+                    ),
+                },
+              ]}
+            />
+            {detail.kind === 'tag' && (
+              <div
+                style={{
+                  display: 'flex',
+                  gap: 10,
+                  paddingTop: 14,
+                  borderTop: '1px solid var(--border-light)',
+                }}
+              >
+                <Button
+                  danger={detail.status === 'active'}
+                  loading={statusUpdating}
+                  onClick={async () => {
+                    setStatusUpdating(true)
+                    try {
+                      const next =
+                        detail.status === 'deprecated'
+                          ? await activateTag(detail.id)
+                          : await deactivateTag(detail.id)
+                      setDetail(next)
+                    } catch (err) {
+                      setDetailError(err instanceof Error ? err.message : '状态更新失败')
+                    } finally {
+                      setStatusUpdating(false)
+                    }
+                  }}
+                >
+                  {detail.status === 'deprecated' ? '启用' : '停用'}
+                </Button>
+                <Button danger loading={deleting} onClick={() => confirmDeleteTag(detail)}>
+                  删除
+                </Button>
+              </div>
+            )}
+          </div>
         )}
       </Drawer>
+
       <ClearConfirmModal
         open={clearOp !== null}
         onClose={() => setClearOp(null)}
         config={clearOp}
       />
-    </Card>
+    </div>
   )
 }

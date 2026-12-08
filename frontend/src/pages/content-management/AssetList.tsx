@@ -1,17 +1,11 @@
-// 内容管理页（数据层重构 Task 12）：数据集目录只读浏览。
-// - 数据集根：GET /dataset/root 展示当前生效值（override ?? settings 默认，
-//   is_default 提示重启回落）；admin 可 POST /dataset/root 设定（进程内
-//   override，坏根 422 透出 detail 且不变更生效值——同评测页根切换交互）。
-// - 资产列表：GET /dataset/assets（data/<asset_id>/content.json 扫描，空/坏
-//   JSON 目录跳过）；标题搜索为本地子串过滤（提交触发）；行点击进入详情
-//   页 /assets/{asset_id}（ContentJSON 浏览）。
-// 上传视频/目录导入/媒体预览等 DB 资产登记 UI 已随媒体链下线删除。
+// 内容管理页：卡片网格 / 紧凑列表双视图浏览影视资产 + 顶部轻量数据集根配置条。
 import {
   Alert,
   Button,
-  Card,
   Empty,
   Input,
+  Popover,
+  Segmented,
   Space,
   Table,
   Typography,
@@ -21,30 +15,28 @@ import type { TableProps } from 'antd'
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate, useOutletContext } from 'react-router-dom'
 import { getDatasetRoot, listAssets, setDatasetRoot, type DatasetAsset } from '../../api/dataset'
+import { FolderIcon } from '../../components/ui/Icons'
+import PageHeader from '../../components/ui/PageHeader'
 import type { AuthedOutlet } from '../Layout'
 
-/** localStorage 记上次输入的数据集根：仅作输入预填（服务端重启后 override
- * 消失、is_default=true 时提示上次选择）；生效值真相以 GET 返回为准。 */
 const ROOT_LS_KEY = 'dataset-browse-root'
 
 export default function AssetList() {
   const navigate = useNavigate()
-  // 登录态经 Layout 的 Outlet context 下发；裸渲染（无 Router context）
-  // 时 undefined → 非 admin 不渲染设定按钮（既有测试兼容）
   const outlet = useOutletContext<AuthedOutlet>() as AuthedOutlet | undefined
   const isAdmin = outlet?.user?.role === 'admin'
 
   const [assets, setAssets] = useState<DatasetAsset[]>([])
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
-  // —— 搜索状态：提交（回车/按钮）时才生效，本地子串过滤 ——
   const [searchQ, setSearchQ] = useState('')
   const [inputQ, setInputQ] = useState('')
+  const [viewMode, setViewMode] = useState<'cards' | 'table'>('cards')
 
-  // —— 数据集根（页面级切换：输入值 / 服务端生效值 / 应用中） ——
   const [rootInput, setRootInput] = useState('')
   const [effectiveRoot, setEffectiveRoot] = useState<string | null>(null)
   const [applyingRoot, setApplyingRoot] = useState(false)
+  const [rootPopoverOpen, setRootPopoverOpen] = useState(false)
 
   const loadAssets = useCallback(async () => {
     setLoading(true)
@@ -59,11 +51,7 @@ export default function AssetList() {
     }
   }, [])
 
-  // 挂载双拉：根（展示生效值 + is_default 时预填 localStorage 存值）与
-  // 资产清单两路独立容错，一路挂了不拖累另一路。
   useEffect(() => {
-    // 微任务后启动加载（loading 置位在异步边界内，不在 effect 同步置
-    // state）；cancelled 丢弃卸载/依赖变更后的过期触发
     let cancelled = false
     queueMicrotask(() => {
       if (!cancelled) void loadAssets()
@@ -84,9 +72,6 @@ export default function AssetList() {
     }
   }, [loadAssets])
 
-  /** 应用数据集根（admin）：POST 校验通过 → 更新生效展示 + 重拉资产清单
-   * （新根的资产）+ 存 localStorage；失败经 message 透出后端 detail，
-   * 不变更状态（失败零副作用由后端保证）。 */
   const applyRoot = async () => {
     const value = rootInput.trim()
     if (!value || applyingRoot) return
@@ -96,6 +81,7 @@ export default function AssetList() {
       message.success('数据集根已应用')
       setEffectiveRoot(info.root)
       localStorage.setItem(ROOT_LS_KEY, value)
+      setRootPopoverOpen(false)
       await loadAssets()
     } catch (err) {
       message.error(err instanceof Error ? err.message : '数据集根应用失败')
@@ -104,59 +90,201 @@ export default function AssetList() {
     }
   }
 
-  // —— 本地标题子串过滤（清单来自磁盘扫描，无后端查询参数）——
-  const filtered = searchQ === ''
-    ? assets
-    : assets.filter(
-        (a) =>
-          a.title.toLowerCase().includes(searchQ.toLowerCase()) ||
-          a.asset_id.toLowerCase().includes(searchQ.toLowerCase()),
-      )
+  const filtered =
+    searchQ === ''
+      ? assets
+      : assets.filter(
+          (a) =>
+            a.title.toLowerCase().includes(searchQ.toLowerCase()) ||
+            a.asset_id.toLowerCase().includes(searchQ.toLowerCase()),
+        )
 
   const columns: TableProps<DatasetAsset>['columns'] = [
-    { title: '资产', dataIndex: 'asset_id' },
-    { title: '标题', dataIndex: 'title' },
+    {
+      title: '资产',
+      dataIndex: 'asset_id',
+      width: 220,
+      render: (v: string) => <span className="ui-mono">{v}</span>,
+    },
+    {
+      title: '标题',
+      dataIndex: 'title',
+      render: (v: string) => <Typography.Text strong>{v}</Typography.Text>,
+    },
+    {
+      title: '操作',
+      key: 'go',
+      width: 110,
+      render: (_, record) => (
+        <Button
+          type="link"
+          size="small"
+          style={{ paddingInline: 0 }}
+          onClick={(e) => {
+            e.stopPropagation()
+            navigate(`/assets/${record.asset_id}`)
+          }}
+        >
+          查看档案 →
+        </Button>
+      ),
+    },
   ]
 
+  const rootEditor = (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10, width: 380 }}>
+      <Typography.Text strong style={{ fontSize: 13 }}>
+        切换数据集根目录
+      </Typography.Text>
+      <Input
+        aria-label="数据集根路径"
+        value={rootInput}
+        onChange={(e) => setRootInput(e.target.value)}
+        placeholder="服务器上的数据集根目录，如 /cache/MovieTags"
+      />
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+          扫描 data/&lt;资产&gt;/content.json
+        </Typography.Text>
+        <Button
+          type="primary"
+          size="small"
+          onClick={() => void applyRoot()}
+          loading={applyingRoot}
+          disabled={rootInput.trim() === ''}
+        >
+          应用
+        </Button>
+      </div>
+    </div>
+  )
+
   return (
-    <Card title="内容资产">
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-        <Space wrap>
-          <Input
-            aria-label="数据集根路径"
-            value={rootInput}
-            onChange={(e) => setRootInput(e.target.value)}
-            placeholder="服务器上的数据集根目录，如 /cache/MovieTags"
-            style={{ width: 360 }}
-          />
-          {isAdmin && (
-            <Button
-              onClick={() => void applyRoot()}
-              loading={applyingRoot}
-              disabled={rootInput.trim() === ''}
-            >
-              应用
-            </Button>
-          )}
-          <Typography.Text type="secondary">
-            当前生效：{effectiveRoot ?? '未知'}
-          </Typography.Text>
-        </Space>
+    <div className="ui-page">
+      <PageHeader
+        title="内容资产"
+        subtitle="浏览数据集内的影视档案、剧情摘要、角色与结构化分场时间轴"
+        badge={<span className="ui-count-pill">{`${filtered.length} 部资产`}</span>}
+        extra={
+          <div className="ui-path-pill">
+            <FolderIcon />
+            <span className="ui-mono" style={{ fontSize: 12 }}>
+              {`当前生效：${effectiveRoot ?? '未知'}`}
+            </span>
+            {isAdmin && (
+              <Popover
+                content={rootEditor}
+                trigger="click"
+                placement="bottomRight"
+                open={rootPopoverOpen}
+                onOpenChange={setRootPopoverOpen}
+              >
+                <Button type="link" size="small" style={{ padding: '0 2px', height: 'auto' }}>
+                  切换目录
+                </Button>
+              </Popover>
+            )}
+          </div>
+        }
+      />
+
+      <div className="ui-toolbar">
         <Input.Search
           aria-label="标题搜索"
-          placeholder="标题或资产 ID 搜索"
+          placeholder="搜索片名或资产 ID"
           enterButton="搜索"
+          allowClear
           value={inputQ}
           onChange={(e) => setInputQ(e.target.value)}
           onSearch={(v) => setSearchQ(v)}
-          style={{ width: 280 }}
+          style={{ width: 320 }}
         />
-        {loadError !== null && (
-          <Alert type="error" showIcon message="资产列表加载失败" description={loadError} />
-        )}
-        {assets.length === 0 && !loading ? (
-          <Empty description="暂无资产（目录下未扫描到 data/<资产>/content.json）" />
+        <Space size={10}>
+          <Segmented
+            value={viewMode}
+            onChange={(v) => setViewMode(v as 'cards' | 'table')}
+            options={[
+              { value: 'cards', label: '卡片视图' },
+              { value: 'table', label: '列表视图' },
+            ]}
+          />
+        </Space>
+      </div>
+
+      {loadError !== null && (
+        <Alert type="error" showIcon title="资产列表加载失败" description={loadError} />
+      )}
+
+      {assets.length === 0 && !loading ? (
+        <div className="ui-surface" style={{ padding: '48px 20px' }}>
+          <Empty
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description="暂无资产（目录下未扫描到 data/<资产>/content.json）"
+          />
+        </div>
+      ) : viewMode === 'cards' ? (
+        filtered.length === 0 ? (
+          <div className="ui-surface" style={{ padding: '40px 20px' }}>
+            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="未找到匹配的影视资产" />
+          </div>
         ) : (
+          <div className="ui-asset-grid">
+            {filtered.map((asset) => {
+              const glyph = asset.title.trim().slice(0, 1) || '影'
+              return (
+                <button
+                  key={asset.asset_id}
+                  type="button"
+                  className="ui-asset-card"
+                  onClick={() => navigate(`/assets/${asset.asset_id}`)}
+                >
+                  <div className="ui-asset-card-head">
+                    <span className="ui-asset-poster" aria-hidden="true">
+                      {glyph}
+                    </span>
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div
+                        style={{
+                          fontSize: 15,
+                          fontWeight: 600,
+                          color: 'var(--ink-primary)',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {asset.title}
+                      </div>
+                      <div
+                        className="ui-mono"
+                        style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 2 }}
+                      >
+                        {asset.asset_id}
+                      </div>
+                    </div>
+                  </div>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      paddingTop: 10,
+                      borderTop: '1px solid var(--border-light)',
+                      fontSize: 12.5,
+                      color: 'var(--accent)',
+                      fontWeight: 500,
+                    }}
+                  >
+                    <span style={{ color: 'var(--ink-muted)', fontWeight: 400 }}>ContentJSON</span>
+                    <span>查看档案 →</span>
+                  </div>
+                </button>
+              )
+            })}
+          </div>
+        )
+      ) : (
+        <section className="ui-surface">
           <Table<DatasetAsset>
             rowKey="asset_id"
             columns={columns}
@@ -169,8 +297,8 @@ export default function AssetList() {
             pagination={{ pageSize: 20, showTotal: (t) => `共 ${t} 条` }}
             size="small"
           />
-        )}
-      </div>
-    </Card>
+        </section>
+      )}
+    </div>
   )
 }

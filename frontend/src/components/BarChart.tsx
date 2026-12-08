@@ -34,8 +34,10 @@ export default function BarChart({
   // 缺省上限：全部条目 value 的最大值（空列表/全 0 → 0，逐行再兜底为 1）
   const defaultMax = Math.max(0, ...items.map((item) => item.value))
 
+  const hasExtra = items.some((item) => item.extra !== undefined)
+
   return (
-    <div>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
       {items.map((item) => {
         // 行上限：显式 max（须为正）优先，否则全局缺省；全 0 时取 1 防除零
         const max =
@@ -46,24 +48,29 @@ export default function BarChart({
           <div
             key={item.label}
             data-testid={`bar-row-${item.label}`}
+            className={clickable ? 'ui-bar-row ui-bar-row--clickable' : 'ui-bar-row'}
             style={{
               display: 'flex',
               alignItems: 'center',
               gap: 12,
-              marginBottom: 8,
+              padding: '4px 6px',
+              borderRadius: 6,
               cursor: clickable ? 'pointer' : 'default',
+              transition: 'background 0.15s ease',
             }}
             onClick={clickable ? () => onRowClick(item.label) : undefined}
           >
             <span
+              title={item.label}
               style={{
-                width: 120,
+                width: 96,
                 flexShrink: 0,
                 textAlign: 'right',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap',
-                color: 'rgba(0, 0, 0, 0.65)',
+                fontSize: 12.5,
+                color: 'var(--ink-secondary, #4b5563)',
               }}
             >
               {item.label}
@@ -71,9 +78,9 @@ export default function BarChart({
             <div
               style={{
                 flex: 1,
-                height: 16,
-                background: '#f5f5f5',
-                borderRadius: 2,
+                height: 10,
+                background: '#eaedf3',
+                borderRadius: 999,
                 overflow: 'hidden',
               }}
             >
@@ -82,15 +89,36 @@ export default function BarChart({
                 style={{
                   width: `${widthPct}%`,
                   height: '100%',
-                  background: '#1677ff',
-                  borderRadius: 2,
+                  background: 'linear-gradient(90deg, #4c6ef5 0%, #3b5bdb 100%)',
+                  borderRadius: 999,
+                  transition: 'width 0.25s ease',
                 }}
               />
             </div>
-            <span style={{ width: 140, flexShrink: 0, fontSize: 12 }}>
+            <span
+              className="ui-num"
+              style={{
+                width: hasExtra ? 116 : 48,
+                flexShrink: 0,
+                textAlign: hasExtra ? 'left' : 'right',
+                fontSize: 12.5,
+                fontWeight: 500,
+                color: 'var(--ink-primary, #111827)',
+                whiteSpace: 'nowrap',
+              }}
+            >
               {item.value}
               {item.extra !== undefined && (
-                <span style={{ marginLeft: 8, color: 'rgba(0, 0, 0, 0.45)' }}>{item.extra}</span>
+                <span
+                  style={{
+                    marginLeft: 8,
+                    fontSize: 12,
+                    fontWeight: 400,
+                    color: 'var(--ink-muted, #6b7280)',
+                  }}
+                >
+                  {item.extra}
+                </span>
               )}
             </span>
           </div>

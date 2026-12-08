@@ -3,7 +3,7 @@
 // 详情路由、标题/资产 ID 本地子串过滤（提交触发）、admin 设定数据集根
 // （POST /dataset/root 成功重拉资产清单 / 422 失败透出且不刷新）、非
 // admin 无设定按钮、列表加载失败提示与空态。
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Outlet, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AssetList from './AssetList'
@@ -84,29 +84,30 @@ afterEach(() => {
 // ---------- 用例 ----------
 
 describe('AssetList 数据集浏览', () => {
-  it('渲染资产行（asset_id/标题）与当前生效根', async () => {
+  it('渲染资产卡片（asset_id/标题）与当前生效根', async () => {
     mockApis()
     renderAssetListAs()
 
-    const row1 = (await screen.findByText('tt0068646')).closest('tr')!
-    expect(within(row1).getByText('教父')).toBeInTheDocument()
+    expect(await screen.findByText('tt0068646')).toBeInTheDocument()
+    expect(screen.getByText('教父')).toBeInTheDocument()
     expect(screen.getByText('tt0111161')).toBeInTheDocument()
     expect(screen.getByText('低俗小说')).toBeInTheDocument()
     // 当前生效根展示服务端真相
     expect(screen.getByText(/当前生效：\/data\/MovieTags/)).toBeInTheDocument()
-    // 根输入预填当前生效值
-    expect(screen.getByLabelText('数据集根路径')).toHaveValue('/data/MovieTags')
+    // 点击切换目录气泡，根输入预填当前生效值
+    fireEvent.click(screen.getByRole('button', { name: '切换目录' }))
+    expect(await screen.findByLabelText('数据集根路径')).toHaveValue('/data/MovieTags')
     // 上传/目录导入入口已随媒体链下线
     expect(screen.queryByRole('button', { name: '上传视频' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '从目录导入' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /清空/ })).not.toBeInTheDocument()
   })
 
-  it('行点击进入详情路由 /assets/{asset_id}', async () => {
+  it('卡片点击进入详情路由 /assets/{asset_id}', async () => {
     mockApis()
     renderAssetListAs()
 
-    fireEvent.click((await screen.findByText('tt0111161')).closest('tr')!)
+    fireEvent.click((await screen.findByText('tt0111161')).closest('button')!)
 
     expect(await screen.findByText('详情页占位')).toBeInTheDocument()
   })
@@ -139,7 +140,8 @@ describe('AssetList 数据集浏览', () => {
     await screen.findByText('tt0068646')
     expect(assetsCallCount()).toBe(1)
 
-    const input = screen.getByLabelText('数据集根路径')
+    fireEvent.click(screen.getByRole('button', { name: '切换目录' }))
+    const input = await screen.findByLabelText('数据集根路径')
     fireEvent.change(input, { target: { value: '/cache/MovieTags' } })
     fireEvent.click(screen.getByRole('button', { name: /应\s*用/ }))
 
@@ -161,7 +163,8 @@ describe('AssetList 数据集浏览', () => {
     renderAssetListAs()
     await screen.findByText('tt0068646')
 
-    fireEvent.change(screen.getByLabelText('数据集根路径'), { target: { value: '/nope' } })
+    fireEvent.click(screen.getByRole('button', { name: '切换目录' }))
+    fireEvent.change(await screen.findByLabelText('数据集根路径'), { target: { value: '/nope' } })
     fireEvent.click(screen.getByRole('button', { name: /应\s*用/ }))
 
     expect(await screen.findByText('目录 /nope 下未扫描到可加载资产')).toBeInTheDocument()
@@ -170,14 +173,15 @@ describe('AssetList 数据集浏览', () => {
     expect(assetsCallCount()).toBe(1)
   })
 
-  it('非 admin：无应用按钮（设定根是运维动作，后端 403 最终裁决）', async () => {
+  it('非 admin：无切换目录与应用按钮（设定根是运维动作，后端 403 最终裁决）', async () => {
     mockApis()
     renderAssetListAs({ user_id: 'u2', username: 'alice', role: 'reviewer' })
     await screen.findByText('tt0068646')
 
+    expect(screen.queryByRole('button', { name: '切换目录' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /应\s*用/ })).not.toBeInTheDocument()
-    // 根输入仍可见（只读展示当前生效值）
-    expect(screen.getByLabelText('数据集根路径')).toHaveValue('/data/MovieTags')
+    // 当前生效根展示仍可见
+    expect(screen.getByText(/当前生效：\/data\/MovieTags/)).toBeInTheDocument()
   })
 
   it('列表加载失败：渲染错误提示（透出错误文案）', async () => {

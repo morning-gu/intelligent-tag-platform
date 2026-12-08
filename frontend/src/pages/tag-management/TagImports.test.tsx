@@ -79,7 +79,7 @@ describe('TagImports 后台导入', () => {
     rows = [{ ...SUCCESS, status: 'failed' }]
     render(<TagImports />)
     expect(await screen.findByText('Excel 表头缺少必要列')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '查看详情' })).toBeInTheDocument()
+    expect(screen.getByText('导入详情：标签库.xlsx')).toBeInTheDocument()
   })
 
   it('网络上传失败后恢复选择按钮', async () => {

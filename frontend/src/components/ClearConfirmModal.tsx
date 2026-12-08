@@ -75,7 +75,8 @@ export default function ClearConfirmModal({
       (err) => {
         if (!cancelled) {
           setPreviewError(
-            err instanceof Error ? err.message : '计数预览加载失败')
+            err instanceof Error ? err.message : '计数预览加载失败',
+          )
         }
       },
     )
@@ -118,57 +119,65 @@ export default function ClearConfirmModal({
       confirmLoading={executing}
       onOk={() => void handleOk()}
       onCancel={onClose}
-      destroyOnClose
+      destroyOnHidden
     >
-      <Typography.Paragraph>{config.description}</Typography.Paragraph>
-      {previewError !== null && (
-        <Alert
-          type="warning"
-          showIcon
-          message="计数预览加载失败"
-          description={previewError}
-          style={{ marginBottom: 12 }}
-        />
-      )}
-      {counts !== null && rows.length > 0 && (
-        <div style={{ marginBottom: 12 }}>
-          <Typography.Text type="secondary">将删除：</Typography.Text>
-          <Space direction="vertical" size={2} style={{ display: 'flex' }}>
-            {rows.map(([key, value]) => (
-              <Typography.Text key={key}>
-                {`${CLEAR_COUNT_LABELS[key]}：${value}`}
-              </Typography.Text>
-            ))}
-          </Space>
-        </div>
-      )}
-      {counts !== null && rows.length === 0 && (
-        <Typography.Paragraph type="secondary" style={{ marginBottom: 12 }}>
-          当前没有可删除的数据。
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingTop: 4 }}>
+        <Typography.Paragraph style={{ marginBottom: 0, color: 'var(--ink-secondary)' }}>
+          {config.description}
         </Typography.Paragraph>
-      )}
-      {config.onExport !== undefined && (
-        <Typography.Link
-          onClick={config.onExport}
-          style={{ display: 'block', marginBottom: 12 }}
-        >
-          先导出备份
-        </Typography.Link>
-      )}
-      {actionError !== null && (
-        <Alert
-          type="error"
-          showIcon
-          message={actionError}
-          style={{ marginBottom: 12 }}
+        {previewError !== null && (
+          <Alert
+            type="warning"
+            showIcon
+            title="计数预览加载失败"
+            description={previewError}
+          />
+        )}
+        {counts !== null && rows.length > 0 && (
+          <div
+            className="ui-subpanel"
+            style={{
+              background: 'var(--danger-bg)',
+              borderColor: 'var(--danger-border)',
+              padding: '10px 14px',
+            }}
+          >
+            <Typography.Text
+              style={{
+                display: 'block',
+                fontSize: 12,
+                fontWeight: 600,
+                color: 'var(--danger-text)',
+                marginBottom: 6,
+              }}
+            >
+              将删除：
+            </Typography.Text>
+            <Space orientation="vertical" size={4} style={{ display: 'flex' }}>
+              {rows.map(([key, value]) => (
+                <Typography.Text key={key} className="ui-num" style={{ fontSize: 13 }}>
+                  {`${CLEAR_COUNT_LABELS[key]}：${value}`}
+                </Typography.Text>
+              ))}
+            </Space>
+          </div>
+        )}
+        {counts !== null && rows.length === 0 && (
+          <Typography.Text type="secondary">当前没有可删除的数据。</Typography.Text>
+        )}
+        {config.onExport !== undefined && (
+          <div>
+            <Typography.Link onClick={config.onExport}>先导出备份</Typography.Link>
+          </div>
+        )}
+        {actionError !== null && <Alert type="error" showIcon title={actionError} />}
+        <Input
+          aria-label="清空确认输入"
+          placeholder={`输入“${CONFIRM_WORD}”二字确认`}
+          value={confirmWord}
+          onChange={(e) => setConfirmWord(e.target.value)}
         />
-      )}
-      <Input
-        aria-label="清空确认输入"
-        placeholder={`输入“${CONFIRM_WORD}”二字确认`}
-        value={confirmWord}
-        onChange={(e) => setConfirmWord(e.target.value)}
-      />
+      </div>
     </Modal>
   )
 }

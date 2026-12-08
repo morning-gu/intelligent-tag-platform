@@ -358,17 +358,30 @@ function mockActiveRunApis() {
   mockedListRuns.mockResolvedValue([])
 }
 
+/** 打开「新建评测」右侧抽屉。 */
+function openNewEvalDrawer() {
+  fireEvent.click(screen.getByRole('button', { name: '新建评测' }))
+}
+
+/** 打开顶部「切换目录」气泡。 */
+function openRootPopover() {
+  fireEvent.click(screen.getByRole('button', { name: '切换目录' }))
+}
+
 /** 选中数据集下拉第一项（打开下拉 → 按 title 定位点击，与 ClosedEval
  * 测试的 antd v6 下拉交互方式一致）。 */
 async function selectDataset(title: string) {
-  fireEvent.mouseDown(screen.getByRole('combobox', { name: '数据集' }))
+  if (!screen.queryByRole('combobox', { name: '数据集' })) {
+    openNewEvalDrawer()
+  }
+  fireEvent.mouseDown(await screen.findByRole('combobox', { name: '数据集' }))
   fireEvent.click(await screen.findByTitle(title))
 }
 
 /** 起跑前置：等数据集根挂载预填（dataset_root 进载荷的前提）+ 填标签库
  * xlsx 路径（表单必填项——留空被校验拦下不发请求）。 */
 async function fillStartPaths(library = '/cache/library.xlsx') {
-  await screen.findByText(/当前生效：\/cache\/MovieTags/)
+  await screen.findAllByText(/当前生效：\/cache\/MovieTags/)
   fireEvent.change(screen.getByRole('textbox', { name: '标签库 xlsx 路径' }), {
     target: { value: library },
   })
@@ -434,13 +447,15 @@ describe('OpenEval 开放评测页', () => {
     expect(interruptedRow).toHaveTextContent('已中断')
     expect(within(interruptedRow).getAllByText('暂无')).toHaveLength(7)
 
-    // 表单骨架与数据集根展示（页面两大常驻块）
-    expect(screen.getByText('新建评测')).toBeInTheDocument()
+    // 页面顶栏入口与数据集根展示
+    expect(screen.getByRole('button', { name: '新建评测' })).toBeInTheDocument()
     expect(screen.getByText('评测历史')).toBeInTheDocument()
-    expect(screen.getByRole('textbox', { name: '数据集根路径' })).toBeInTheDocument()
     expect(screen.getByText(/当前生效：\/cache\/MovieTags/)).toBeInTheDocument()
-    // 并发度初始 4（θ 网格已随闭环遗留口径移除）
-    expect(screen.getByRole('spinbutton', { name: '并发度' })).toHaveValue('4')
+    // 打开切换目录气泡与新建评测抽屉验证表单骨架
+    openRootPopover()
+    expect(await screen.findByRole('textbox', { name: '数据集根路径' })).toBeInTheDocument()
+    openNewEvalDrawer()
+    expect(await screen.findByRole('spinbutton', { name: '并发度' })).toHaveValue('4')
     expect(screen.queryByRole('textbox', { name: 'θ 网格' })).not.toBeInTheDocument()
   })
 
@@ -449,10 +464,10 @@ describe('OpenEval 开放评测页', () => {
     render(<OpenEval />)
     await screen.findByText('2026-11-20 10:00:00')
 
-    fireEvent.mouseDown(screen.getByRole('combobox', { name: '数据集' }))
+    openNewEvalDrawer()
+    fireEvent.mouseDown(await screen.findByRole('combobox', { name: '数据集' }))
     expect(await screen.findByTitle('genome-scores')).toBeInTheDocument()
     expect(screen.getByTitle('genome-tags-83')).toBeInTheDocument()
-    // 交集文案退役：数据集列表零库依赖（数据集=gt 文件）
     expect(screen.queryByText(/交集/)).not.toBeInTheDocument()
   })
 
@@ -600,7 +615,8 @@ describe('OpenEval 开放评测页', () => {
     render(<OpenEval />)
     await screen.findByText('2026-11-20 10:00:00')
 
-    expect(screen.getByRole('button', { name: /起\s*跑/ })).toBeDisabled()
+    openNewEvalDrawer()
+    expect(await screen.findByRole('button', { name: /起\s*跑/ })).toBeDisabled()
     expect(
       screen.getByText(/闭环评测 run（run-closed-20261121-090000-zz77）进行中/),
     ).toBeInTheDocument()
@@ -610,13 +626,13 @@ describe('OpenEval 开放评测页', () => {
     mockActiveRunApis()
     render(<OpenEval />)
 
-    // 接管轮询的立即首拉把真实进度补上
     expect(await screen.findByText(/已完成\s*8\s*\/\s*30/)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /起\s*跑/ })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /取\s*消/ })).toBeInTheDocument()
+    openNewEvalDrawer()
+    expect(await screen.findByRole('button', { name: /起\s*跑/ })).toBeDisabled()
     expect(
       screen.getByText(/已有进行中的开放评测 run（run-20261121-120000-xy90）/),
     ).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /取\s*消/ })).toBeInTheDocument()
   })
 
   it('open 活跃：实时报告按钮取 live 报告并标注评审进行中', async () => {
@@ -663,7 +679,8 @@ describe('OpenEval 开放评测页', () => {
       })
       expect(mockedListOpenRuns).toHaveBeenCalledTimes(3)
       expect(screen.queryByText(/已完成\s*8\s*\/\s*30/)).not.toBeInTheDocument()
-      expect(screen.getByRole('button', { name: /起\s*跑/ })).not.toBeDisabled()
+      openNewEvalDrawer()
+      expect(await screen.findByRole('button', { name: /起\s*跑/ })).not.toBeDisabled()
       // 终态行已在本周期刷新进历史表
       expect(screen.getByText('已成功')).toBeInTheDocument()
 
@@ -693,7 +710,8 @@ describe('OpenEval 开放评测页', () => {
       })
       expect(mockedListOpenRuns).toHaveBeenCalledTimes(3)
       expect(screen.queryByText(/已完成\s*8\s*\/\s*30/)).not.toBeInTheDocument()
-      expect(screen.getByRole('button', { name: /起\s*跑/ })).not.toBeDisabled()
+      openNewEvalDrawer()
+      expect(await screen.findByRole('button', { name: /起\s*跑/ })).not.toBeDisabled()
       // failed 行渲染「已失败」Tag（中文文案而非英文原文）
       const failedRow = screen.getByText('已失败').closest('tr')!
       expect(failedRow).toHaveTextContent('14/30')
@@ -783,7 +801,8 @@ describe('OpenEval 开放评测页', () => {
     expect(
       screen.getByText('部分运行：cancelled/aborted/failed 或 done<total 的 run 不可与全量横比'),
     ).toBeInTheDocument()
-    // 下载链接走 openFileUrl 纯路径拼接（字面量期望防恒真）
+    // 下载链接在「产物与口径」页签
+    fireEvent.click(screen.getByRole('tab', { name: '产物与口径' }))
     expect(screen.getByRole('link', { name: 'metrics.csv' })).toHaveAttribute(
       'href',
       '/api/v1/eval/open/runs/run-20261120-100000-ab12/files/metrics.csv',
@@ -812,10 +831,9 @@ describe('OpenEval 开放评测页', () => {
     mockIdleApis()
     render(<OpenEval />)
 
-    // 当前生效 = GET 返回的服务端真相
     expect(await screen.findByText(/当前生效：\/cache\/MovieTags/)).toBeInTheDocument()
-    // is_default=true（重启后 override 已消失）→ 输入框预填上次选择，仅提示
-    expect(screen.getByRole('textbox', { name: '数据集根路径' })).toHaveValue('/cache/MovieTagsV2')
+    openRootPopover()
+    expect(await screen.findByRole('textbox', { name: '数据集根路径' })).toHaveValue('/cache/MovieTagsV2')
   })
 
   it('应用数据集根：调 setOpenDatasetRoot → 刷新数据集列表与生效根、存 localStorage', async () => {
@@ -824,13 +842,13 @@ describe('OpenEval 开放评测页', () => {
     render(<OpenEval />)
     await screen.findByText(/当前生效：\/cache\/MovieTags/)
 
-    fireEvent.change(screen.getByRole('textbox', { name: '数据集根路径' }), {
+    openRootPopover()
+    fireEvent.change(await screen.findByRole('textbox', { name: '数据集根路径' }), {
       target: { value: '/cache/MovieTagsV2' },
     })
     fireEvent.click(screen.getByRole('button', { name: /应\s*用/ }))
 
     await waitFor(() => expect(mockedSetOpenDatasetRoot).toHaveBeenCalledWith('/cache/MovieTagsV2'))
-    // 成功后：数据集列表重拉（新根的数据集）+ 生效展示更新 + localStorage 记上次输入
     await waitFor(() => expect(mockedListOpenDatasets).toHaveBeenCalledTimes(2))
     expect(await screen.findByText(/当前生效：\/cache\/MovieTagsV2/)).toBeInTheDocument()
     expect(localStorage.getItem('open-eval-dataset-root')).toBe('/cache/MovieTagsV2')
@@ -844,13 +862,13 @@ describe('OpenEval 开放评测页', () => {
     render(<OpenEval />)
     await screen.findByText(/当前生效：\/cache\/MovieTags/)
 
-    fireEvent.change(screen.getByRole('textbox', { name: '数据集根路径' }), {
+    openRootPopover()
+    fireEvent.change(await screen.findByRole('textbox', { name: '数据集根路径' }), {
       target: { value: '/nope' },
     })
     fireEvent.click(screen.getByRole('button', { name: /应\s*用/ }))
 
     expect(await screen.findByText(/不存在或不是目录：\/nope/)).toBeInTheDocument()
-    // 失败不落 localStorage
     expect(localStorage.getItem('open-eval-dataset-root')).toBeNull()
   })
 
@@ -859,6 +877,7 @@ describe('OpenEval 开放评测页', () => {
     mockedListOpenRuns.mockResolvedValue([])
     mockedListRuns.mockResolvedValue([])
     render(<OpenEval />)
+    openNewEvalDrawer()
 
     expect(await screen.findByText('数据集列表加载失败')).toBeInTheDocument()
     expect(screen.getByText('后端不可用')).toBeInTheDocument()

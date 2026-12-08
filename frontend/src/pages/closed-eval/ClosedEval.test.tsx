@@ -304,17 +304,30 @@ function lastTableProps(): { runId: string; refreshTick?: number } {
   return call![0]
 }
 
+/** 打开「新建评测」右侧抽屉。 */
+function openNewEvalDrawer() {
+  fireEvent.click(screen.getByRole('button', { name: '新建评测' }))
+}
+
+/** 打开顶部「切换目录」气泡。 */
+function openRootPopover() {
+  fireEvent.click(screen.getByRole('button', { name: '切换目录' }))
+}
+
 /** 选中数据集下拉第一项（打开下拉 → 按 title 定位点击，与 GenerationTasks
  * 测试的 antd v6 下拉交互方式一致）。 */
 async function selectDataset(title: string) {
-  fireEvent.mouseDown(screen.getByRole('combobox', { name: '数据集' }))
+  if (!screen.queryByRole('combobox', { name: '数据集' })) {
+    openNewEvalDrawer()
+  }
+  fireEvent.mouseDown(await screen.findByRole('combobox', { name: '数据集' }))
   fireEvent.click(await screen.findByTitle(title))
 }
 
 /** 起跑前置：等数据集根挂载预填（dataset_root 进载荷的前提）+ 填标签库
  * xlsx 路径（表单必填项——留空被校验拦下不发请求）。 */
 async function fillStartPaths(library = '/cache/library.xlsx') {
-  await screen.findByText(/当前生效：\/cache\/MovieTags/)
+  await screen.findAllByText(/当前生效：\/cache\/MovieTags/)
   fireEvent.change(screen.getByRole('textbox', { name: '标签库 xlsx 路径' }), {
     target: { value: library },
   })
@@ -636,8 +649,9 @@ describe('ClosedEval 闭环评测页', () => {
     // 进行中卡片：进度文本与取消按钮
     expect(await screen.findByText(/已完成\s*8\s*\/\s*30/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /取\s*消/ })).toBeInTheDocument()
-    // 起跑禁用 + 提示文案
-    expect(screen.getByRole('button', { name: /起\s*跑/ })).toBeDisabled()
+    // 打开新建评测抽屉：起跑禁用 + 提示文案
+    openNewEvalDrawer()
+    expect(await screen.findByRole('button', { name: /起\s*跑/ })).toBeDisabled()
     expect(screen.getByText(/已有进行中的评测 run/)).toBeInTheDocument()
   })
 
@@ -679,7 +693,8 @@ describe('ClosedEval 闭环评测页', () => {
       expect(mockedGetRun).toHaveBeenCalledTimes(2)
       expect(screen.queryByText(/已完成\s*8\s*\/\s*30/)).not.toBeInTheDocument()
       expect(mockedListRuns).toHaveBeenCalledTimes(2)
-      expect(screen.getByRole('button', { name: /起\s*跑/ })).not.toBeDisabled()
+      openNewEvalDrawer()
+      expect(await screen.findByRole('button', { name: /起\s*跑/ })).not.toBeDisabled()
 
       // 终态后定时器已清：继续推进不产生新轮询
       await act(async () => {
@@ -717,7 +732,8 @@ describe('ClosedEval 闭环评测页', () => {
       })
       expect(mockedGetRun).toHaveBeenCalledTimes(2)
       expect(screen.queryByText(/已完成\s*8\s*\/\s*30/)).not.toBeInTheDocument()
-      expect(screen.getByRole('button', { name: /起\s*跑/ })).not.toBeDisabled()
+      openNewEvalDrawer()
+      expect(await screen.findByRole('button', { name: /起\s*跑/ })).not.toBeDisabled()
 
       // 历史表渲染「已失败」Tag（中文文案而非英文原文）
       const failedRow = screen.getByText('已失败').closest('tr')!
@@ -777,7 +793,8 @@ describe('ClosedEval 闭环评测页', () => {
     fireEvent.click(within(screen.getByText('2026-11-19 10:00:00').closest('tr')!).getByText('已成功'))
 
     expect(await screen.findByText(/评测报告：run-20261119-100000-ab12/)).toBeInTheDocument()
-    // 报告视图内容（Task 9 组件接管占位区）：银标准 note 原文与产物下载链接
+    // 银标准 note 原文与产物下载链接在「异常与产物」页签
+    fireEvent.click(screen.getByRole('tab', { name: /异常与产物/ }))
     expect(
       await screen.findByText('genome relevance 是模型输出非人工标注'),
     ).toBeInTheDocument()
@@ -808,6 +825,7 @@ describe('ClosedEval 闭环评测页', () => {
     mockedListDatasets.mockRejectedValue(new Error('后端不可用'))
     mockedListRuns.mockResolvedValue([])
     render(<ClosedEval />)
+    openNewEvalDrawer()
 
     expect(await screen.findByText('数据集列表加载失败')).toBeInTheDocument()
     expect(screen.getByText('后端不可用')).toBeInTheDocument()
@@ -820,8 +838,9 @@ describe('ClosedEval 闭环评测页', () => {
 
     // 当前生效 = GET 返回的服务端真相
     expect(await screen.findByText(/当前生效：\/cache\/MovieTags/)).toBeInTheDocument()
-    // is_default=true（重启后 override 已消失）→ 输入框预填上次选择，仅提示
-    expect(screen.getByRole('textbox', { name: '数据集根路径' })).toHaveValue('/cache/MovieTagsV2')
+    // 打开切换目录气泡：输入框预填上次选择
+    openRootPopover()
+    expect(await screen.findByRole('textbox', { name: '数据集根路径' })).toHaveValue('/cache/MovieTagsV2')
   })
 
   it('应用数据集根：调 setDatasetRoot → 刷新数据集列表与生效根、存 localStorage', async () => {
@@ -830,13 +849,13 @@ describe('ClosedEval 闭环评测页', () => {
     render(<ClosedEval />)
     await screen.findByText(/当前生效：\/cache\/MovieTags/)
 
-    fireEvent.change(screen.getByRole('textbox', { name: '数据集根路径' }), {
+    openRootPopover()
+    fireEvent.change(await screen.findByRole('textbox', { name: '数据集根路径' }), {
       target: { value: '/cache/MovieTagsV2' },
     })
     fireEvent.click(screen.getByRole('button', { name: /应\s*用/ }))
 
     await waitFor(() => expect(mockedSetDatasetRoot).toHaveBeenCalledWith('/cache/MovieTagsV2'))
-    // 成功后：数据集列表重拉（新根的数据集）+ 生效展示更新（POST 返回值）+ localStorage 记上次输入
     await waitFor(() => expect(mockedListDatasets).toHaveBeenCalledTimes(2))
     expect(await screen.findByText(/当前生效：\/cache\/MovieTagsV2/)).toBeInTheDocument()
     expect(localStorage.getItem('closed-eval-dataset-root')).toBe('/cache/MovieTagsV2')
@@ -849,13 +868,13 @@ describe('ClosedEval 闭环评测页', () => {
     render(<ClosedEval />)
     await screen.findByText(/当前生效：\/cache\/MovieTags/)
 
-    fireEvent.change(screen.getByRole('textbox', { name: '数据集根路径' }), {
+    openRootPopover()
+    fireEvent.change(await screen.findByRole('textbox', { name: '数据集根路径' }), {
       target: { value: '/nope' },
     })
     fireEvent.click(screen.getByRole('button', { name: /应\s*用/ }))
 
     expect(await screen.findByText(/不存在或不是目录：\/nope/)).toBeInTheDocument()
-    // 失败不落 localStorage
     expect(localStorage.getItem('closed-eval-dataset-root')).toBeNull()
   })
 

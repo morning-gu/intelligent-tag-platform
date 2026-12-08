@@ -1,11 +1,8 @@
 // 证据卡（Task 10）：审核行的证据明细列表。库内场景证据（url 为 null）：
 // 场景号 + 时间段（毫秒 → mm:ss）+ 描述，点击跳内容资产详情并定位到该
-// 场景（scene + 起始毫秒入参）；Task 11 起支持宿主页面传入
-// onEvidenceClick 原位消费（内容详情页改走播放器 seek + 场景高亮，不再
-// 跳转）。联网搜索证据（url 非 null）：渲染外链（新窗口打开）——web 证据
-// 的 scene_id（web:序号）与 0ms 时间段是占位锚点，不是库内场景定位，不
-// 展示也不参与跳转。
-import { Button, Tag, Typography } from 'antd'
+// 场景（scene + 起始毫秒入参）；支持宿主页面传入 onEvidenceClick 原位消费。
+// 联网搜索证据（url 非 null）：渲染外链（新窗口打开）。
+import { Tag, Typography } from 'antd'
 import { useNavigate } from 'react-router-dom'
 import { formatTimestamp, type ReviewEvidence } from '../api/review'
 
@@ -26,36 +23,21 @@ export default function EvidenceCard({ assetId, evidence, onEvidenceClick }: Evi
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+    <div className="ui-evidence-list">
       {evidence.map((ev) =>
         ev.url != null ? (
           // 联网搜索证据：纯外链，描述即正文；onEvidenceClick 是库内场景
           // 的原位定位协议，对 web 证据无意义，恒走外链。
-          <Typography.Text
-            key={`${ev.scene_id}-${ev.start_ms}-${ev.url}`}
-            style={{ wordBreak: 'break-word' }}
-          >
+          <div key={`${ev.scene_id}-${ev.start_ms}-${ev.url}`} className="ui-evidence-web">
             <a href={ev.url} target="_blank" rel="noopener noreferrer">
               {ev.description}
             </a>
-          </Typography.Text>
+          </div>
         ) : (
-          <Button
+          <button
+            type="button"
             key={`${ev.scene_id}-${ev.start_ms}`}
-            size="small"
-            style={{
-              justifyContent: 'flex-start',
-              // 多行证据：场景号/时间段顶对齐，长描述换行后不悬在中间
-              alignItems: 'flex-start',
-              height: 'auto',
-              paddingInline: 8,
-              textAlign: 'left',
-              // antd Button 默认 white-space:nowrap，长描述（开放模式单条
-              // 可达 120 字）会把按钮顶到近 2000px，宿主表格 min-content
-              // 被撑爆后其余列被压到逐字换行。这里放开工换行是根治点。
-              whiteSpace: 'normal',
-              wordBreak: 'break-word',
-            }}
+            className="ui-evidence-item"
             onClick={() => {
               if (onEvidenceClick !== undefined) {
                 onEvidenceClick(ev)
@@ -64,21 +46,19 @@ export default function EvidenceCard({ assetId, evidence, onEvidenceClick }: Evi
               }
             }}
           >
-            <Tag style={{ marginInlineEnd: 8, flexShrink: 0 }}>{ev.scene_id}</Tag>
-            {/* 时间段固定单行：按钮是 flex 布局，可收缩的文本会被压到逐字
-                换行（竖排观感），这里禁止收缩与换行，只让长描述换行。 */}
-            <Typography.Text
-              type="secondary"
-              style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+            <Tag
+              color="geekblue"
+              style={{ marginInlineEnd: 0, flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 11.5 }}
             >
+              {ev.scene_id}
+            </Tag>
+            <span className="ui-evidence-time">
               {`${formatTimestamp(ev.start_ms)} - ${formatTimestamp(ev.end_ms)}`}
-            </Typography.Text>
-            <Typography.Text
-              style={{ marginInlineStart: 8, wordBreak: 'break-word' }}
-            >
+            </span>
+            <span style={{ wordBreak: 'break-word', color: 'var(--ink-primary)' }}>
               {ev.description}
-            </Typography.Text>
-          </Button>
+            </span>
+          </button>
         ),
       )}
     </div>

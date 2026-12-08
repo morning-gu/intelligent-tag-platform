@@ -100,16 +100,19 @@ function mockIdleApis() {
   mockedListOpenRuns.mockResolvedValue([])
 }
 
-/** 选中数据集下拉第一项（与 ClosedEval/OpenEval 测试的 antd v6 交互一致）。 */
+/** 选中数据集下拉第一项（先打开新建评测抽屉，再打开下拉按 title 点击）。 */
 async function selectDataset(title: string) {
-  fireEvent.mouseDown(screen.getByRole('combobox', { name: '数据集' }))
+  if (!screen.queryByRole('combobox', { name: '数据集' })) {
+    fireEvent.click(screen.getByRole('button', { name: '新建评测' }))
+  }
+  fireEvent.mouseDown(await screen.findByRole('combobox', { name: '数据集' }))
   fireEvent.click(await screen.findByTitle(title))
 }
 
 /** 起跑前置：等数据集根挂载预填（dataset_root 进载荷的前提）+ 填标签库
  * xlsx 路径（表单必填项——留空被校验拦下不发请求）。 */
 async function fillStartPaths(library = '/cache/library.xlsx') {
-  await screen.findByText(/当前生效：\/cache\/MovieTags/)
+  await screen.findAllByText(/当前生效：\/cache\/MovieTags/)
   fireEvent.change(screen.getByRole('textbox', { name: '标签库 xlsx 路径' }), {
     target: { value: library },
   })

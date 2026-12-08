@@ -8,7 +8,7 @@
 // 加载失败提示。
 // 写端点契约锁定（POST → 405 / activate → 404 / 无写函数导出）在
 // api/prompts.test.ts，本文件不重复。
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ModelConfig from './ModelConfig'
 import { apiFetch } from '../../api/client'
@@ -170,21 +170,20 @@ describe('ModelConfig 模型配置中心页（只读）', () => {
     mockApis()
     render(<ModelConfig />)
 
+    fireEvent.click(await screen.findByRole('tab', { name: 'Prompt 模板' }))
     expect(
       await screen.findByText('Prompt 模板 · 封闭生成（closed）'),
     ).toBeInTheDocument()
-    // 模板正文与 API 契约逐字一致（toHaveTextContent 对实际文本做空白
-    // 归一化，换行折叠为空格——期望串按归一化口径书写）
     const closedPre = screen.getByText(/闭卷：\{content\}/)
     expect(closedPre).toHaveTextContent('闭卷：{content} 候选清单：{candidates} 只输出 JSON。')
-    // 页头只读标识（Prompt 模板卡与流水线文案卡各一枚）
-    expect(screen.getAllByText('只读 · 文案随代码版本')).toHaveLength(2)
+    expect(screen.getByText('只读 · 文案随代码版本')).toBeInTheDocument()
   })
 
   it('必需占位符说明动态来自 GET /prompts 契约（不手写文案）', async () => {
     mockApis()
     render(<ModelConfig />)
 
+    fireEvent.click(await screen.findByRole('tab', { name: 'Prompt 模板' }))
     expect(await screen.findByText('必需占位符：{content}、{candidates}')).toBeInTheDocument()
   })
 
@@ -192,6 +191,7 @@ describe('ModelConfig 模型配置中心页（只读）', () => {
     mockApis()
     render(<ModelConfig />)
 
+    fireEvent.click(await screen.findByRole('tab', { name: 'Prompt 模板' }))
     expect(await screen.findByText('可用字段：')).toBeInTheDocument()
     expect(screen.getByText('genres')).toBeInTheDocument()
     expect(screen.getByText('title')).toBeInTheDocument()
@@ -200,11 +200,11 @@ describe('ModelConfig 模型配置中心页（只读）', () => {
   it('GET /api/v1/prompts 无 mode 过滤一次拉全（不再逐 Tab 拉版本清单）', async () => {
     mockApis()
     render(<ModelConfig />)
+    fireEvent.click(await screen.findByRole('tab', { name: 'Prompt 模板' }))
     await screen.findByText(/闭卷：\{content\}/)
 
     expect(promptsCallCount()).toBe(1)
     expect(mockedApiFetch).toHaveBeenCalledWith('/api/v1/prompts')
-    // 也不再请求 mode 过滤的版本列表（旧页签交互退役）
     expect(mockedApiFetch).not.toHaveBeenCalledWith('/api/v1/prompts?mode=closed')
     expect(mockedApiFetch).not.toHaveBeenCalledWith('/api/v1/prompts?mode=open')
   })
@@ -212,15 +212,14 @@ describe('ModelConfig 模型配置中心页（只读）', () => {
   it('只读语义：无新建版本/激活按钮、无版本列与编辑入口', async () => {
     mockApis()
     render(<ModelConfig />)
+    fireEvent.click(await screen.findByRole('tab', { name: 'Prompt 模板' }))
     await screen.findByText(/闭卷：\{content\}/)
 
     expect(screen.queryByRole('button', { name: '新建版本' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /激\s*活/ })).not.toBeInTheDocument()
-    // 旧版本表的痕迹全部消失：激活 Tag、版本列、新建弹窗的模板正文输入
     expect(screen.queryByText(/激活中|已停用/)).not.toBeInTheDocument()
     expect(screen.queryByText('模板正文')).not.toBeInTheDocument()
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
-    // 旧弹窗不存在
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
@@ -270,16 +269,18 @@ describe('ModelConfig 模型配置中心页（只读）', () => {
     mockApis({ promptsError: new Error('后端不可用') })
     render(<ModelConfig />)
 
+    // config 卡在默认页签独立加载不受影响
+    expect(await screen.findByText('qwen-plus')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('tab', { name: 'Prompt 模板' }))
     expect(await screen.findByText('Prompt 模板契约加载失败')).toBeInTheDocument()
     expect(screen.getByText('后端不可用')).toBeInTheDocument()
-    // config 卡独立加载不受影响
-    expect(await screen.findByText('qwen-plus')).toBeInTheDocument()
   })
 
   it('空契约清单（后端未返回任何 mode）：渲染暂无文案', async () => {
     mockApis({ prompts: [] })
     render(<ModelConfig />)
 
+    fireEvent.click(await screen.findByRole('tab', { name: 'Prompt 模板' }))
     expect(await screen.findByText('暂无模板契约')).toBeInTheDocument()
   })
 
@@ -296,23 +297,26 @@ describe('ModelConfig 模型配置中心页（只读）', () => {
     expect(screen.getByText('后端不可用')).toBeInTheDocument()
   })
 
-  it('流水线文案区：按分组折叠渲染常量名与文案（默认展开）', async () => {
+  it('流水线文案区：左侧目录大纲 + 右侧文档阅读器按点击切换常量文案', async () => {
     mockApis()
     render(<ModelConfig />)
 
-    expect(await screen.findByText('流水线文案')).toBeInTheDocument()
-    expect(screen.getByText('开放评审')).toBeInTheDocument()
-    expect(screen.getByText('REVIEW_PROMPT_VERSION')).toBeInTheDocument()
-    expect(screen.getByText('open-review-v8')).toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('tab', { name: /流水线文案/ }))
+    const outline = await screen.findByLabelText('流水线文案目录')
+    expect(within(outline).getByText('开放评审')).toBeInTheDocument()
+    fireEvent.click(within(outline).getByText('REVIEW_PROMPT_VERSION'))
+    expect(await screen.findByText('open-review-v8')).toBeInTheDocument()
   })
 
   it('registry 加载失败：区内错误提示，Prompt 模板区不受影响', async () => {
     mockApis({ registryError: new Error('后端不可用') })
     render(<ModelConfig />)
 
+    fireEvent.click(await screen.findByRole('tab', { name: /流水线文案/ }))
     expect(await screen.findByText('流水线文案加载失败')).toBeInTheDocument()
     expect(screen.getByText('后端不可用')).toBeInTheDocument()
     // Prompt 模板区独立加载不受影响
+    fireEvent.click(screen.getByRole('tab', { name: 'Prompt 模板' }))
     expect(await screen.findByText('Prompt 模板 · 封闭生成（closed）')).toBeInTheDocument()
   })
 
@@ -320,19 +324,16 @@ describe('ModelConfig 模型配置中心页（只读）', () => {
     mockApis()
     render(<ModelConfig />)
 
+    fireEvent.click(await screen.findByRole('tab', { name: 'Prompt 模板' }))
     const closedCard = await screen
       .findByText('Prompt 模板 · 封闭生成（closed）')
       .then((el) => el.closest('.ant-card') as HTMLElement)
-    // 组装说明出现在 closed 卡内（模板正文之后），标题与 {content} 特征串逐字可见
     expect(
       within(closedCard).getByText(/组装说明（closed 生成 · 原始资产插入位置）/, {
         exact: false,
       }),
     ).toBeInTheDocument()
-    // 条目常量名作为说明区标题渲染
     expect(within(closedCard).getByText('CLOSED_ASSEMBLY_NOTE')).toBeInTheDocument()
-    // 组装说明仅 closed 卡渲染（open 模板已停用，MODES 收敛为 closed，
-    // 页面不会再出现 open 模板卡——反证组装说明不会外溢到其他卡）
     expect(screen.queryByText('Prompt 模板 · 开放生成（open）')).not.toBeInTheDocument()
   })
 
@@ -340,16 +341,15 @@ describe('ModelConfig 模型配置中心页（只读）', () => {
     mockApis()
     render(<ModelConfig />)
 
+    fireEvent.click(await screen.findByRole('tab', { name: 'Prompt 模板' }))
     const confidenceCard = await screen
       .findByText('置信度计算 · 提示词（closed）')
       .then((el) => el.closest('.ant-card') as HTMLElement)
-    // 卡头携带资产总标注（高亮段落）：指明 Ccons/Cver 携带原始资产与关键帧
     expect(
       within(confidenceCard).getByText(/携带资产：Ccons 重评与 Cver 核验/, {
         exact: false,
       }),
     ).toBeInTheDocument()
-    // 公式序三分区标题
     expect(
       within(confidenceCard).getByText('① Ccons · 评分一致性重评'),
     ).toBeInTheDocument()
@@ -359,10 +359,8 @@ describe('ModelConfig 模型配置中心页（只读）', () => {
     expect(
       within(confidenceCard).getByText('③ Cmod · 跨模态一致性（本地计算）'),
     ).toBeInTheDocument()
-    // Cver 分区聚合核验 prompt 本体（常量名 + 文案），open 评审常量不混入
     expect(within(confidenceCard).getByText('CLOSED_VERIFICATION_PROMPT')).toBeInTheDocument()
     expect(within(confidenceCard).queryByText('REVIEW')).not.toBeInTheDocument()
-    // 三段组装说明常量名与其文案
     expect(within(confidenceCard).getByText('CLOSED_CONFIDENCE_CCONS_NOTE')).toBeInTheDocument()
     expect(within(confidenceCard).getByText('CLOSED_CONFIDENCE_CVER_NOTE')).toBeInTheDocument()
     expect(within(confidenceCard).getByText('CLOSED_CONFIDENCE_CMOD_NOTE')).toBeInTheDocument()
@@ -375,7 +373,6 @@ describe('ModelConfig 模型配置中心页（只读）', () => {
   })
 
   it('registry 无 closed 组装条目：closed 卡与置信度内层卡静默跳过', async () => {
-    // 覆盖 fallback 语义：closed 组装说明与置信度卡整体缺席
     mockApis({
       registry: [
         {
@@ -387,10 +384,10 @@ describe('ModelConfig 模型配置中心页（只读）', () => {
     })
     render(<ModelConfig />)
 
+    fireEvent.click(await screen.findByRole('tab', { name: 'Prompt 模板' }))
     expect(
       await screen.findByText('Prompt 模板 · 封闭生成（closed）'),
     ).toBeInTheDocument()
-    // 置信度卡整体不渲染：内层卡标题、分区标题与携带资产标注均缺席
     expect(screen.queryByText('置信度计算 · 提示词（closed）')).not.toBeInTheDocument()
     expect(screen.queryByText('① Ccons · 评分一致性重评')).not.toBeInTheDocument()
     expect(screen.queryByText(/携带资产：Ccons 重评与 Cver 核验/, { exact: false })).not.toBeInTheDocument()
