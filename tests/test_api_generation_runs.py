@@ -242,22 +242,32 @@ def test_run_assets_subset_runs_only_requested_assets(client, tmp_path):
 
 
 def test_run_open_audit_lands_in_run_dir(client, tmp_path):
-    """open run：mtg 审计落 run_dir/audit/{run_id}.json，详情内联返回。"""
+    """open run：mtg 审计按资产分文件落 run_dir/audit/（多资产 N 份独立
+    文件，不互相覆盖），详情端点聚合内联返回。"""
     _seed_library()
-    dataset_root = _write_dataset(tmp_path / "dataset", assets=1)
+    dataset_root = _write_dataset(tmp_path / "dataset")
     resp = _post_run(client, dataset_root, mode="open",
                      policy={"min_confidence": 0.5})
     assert resp.status_code == 200, resp.text
     assert resp.json()["status"] == "succeeded"
     run_id = resp.json()["run_id"]
 
-    audit_path = _run_dir(client, run_id) / "audit" / f"{run_id}.json"
-    assert audit_path.is_file(), "mtg 审计应落 run_dir/audit/"
-    audit = json.loads(audit_path.read_text(encoding="utf-8"))
-    assert audit["task_id"] == run_id
+    # 两资产 run → audit/ 下两份独立审计（按资产命名，Task 7 修复）
+    audit_dir = _run_dir(client, run_id) / "audit"
+    audit_files = sorted(audit_dir.glob("*.json"))
+    assert [path.name for path in audit_files] == [
+        "movie_001.json", "movie_002.json"]
+    audit = json.loads((audit_dir / "movie_001.json").read_text(encoding="utf-8"))
+    assert audit["asset_id"] == "movie_001"
+    assert audit["task_id"] == run_id  # spec.task_id = run_id（控制者钉死）
 
     detail = client.get(f"/api/v1/generation/runs/{run_id}").json()
-    assert detail["audit"] == audit
+    assert detail["audit"] == {
+        "movie_001": json.loads((audit_dir / "movie_001.json")
+                                .read_text(encoding="utf-8")),
+        "movie_002": json.loads((audit_dir / "movie_002.json")
+                                .read_text(encoding="utf-8")),
+    }
     assert detail["status"] == "succeeded"
 
     # open 产出新词行（origin=generated，库内命中判定）→ pending 进审核
@@ -285,7 +295,7 @@ def test_run_open_policy_recorded_in_meta_and_audit(client, tmp_path, monkeypatc
     assert meta["policy"]["generation_batch"] == {"scenes": 1, "directories": 1}
     assert meta["policy"]["web_memes_enabled"] is True
     assert meta["policy"]["max_tags"] == 4
-    audit = json.loads((run_dir / "audit" / f"{run_id}.json")
+    audit = json.loads((run_dir / "audit" / "movie_001.json")
                        .read_text(encoding="utf-8"))
     assert audit["params"]["generation_batch"] == {"scenes": 1, "directories": 1}
     assert audit["params"]["web_memes_enabled"] is True

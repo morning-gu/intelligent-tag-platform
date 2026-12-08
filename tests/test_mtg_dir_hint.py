@@ -33,9 +33,13 @@ def _spec(content, run_id, policy=None):
     )
 
 
-def _report(settings, run):
-    return json.loads((generation_audit_root(settings.output_root)
-                       / f"t-{run}.json").read_text(encoding="utf-8"))
+def _report(settings, _run):
+    """读本测试唯一的 mtg 审计（Task 7 起按 spec 资产维度命名——本文件
+    各用例单次 produce 单份审计，取目录内唯一 json；_run 形参保留调用点
+    兼容）。"""
+    audit_dir = generation_audit_root(settings.output_root)
+    (path,) = audit_dir.glob("*.json")
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def _text(messages):

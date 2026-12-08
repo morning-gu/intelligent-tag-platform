@@ -36,6 +36,7 @@ from tagplatform.services.content.dataset import DatasetReader
 from tagplatform.services.generation import GenerationPolicy, list_producers
 from tagplatform.services.generation.results import produced_tag_from_dict
 from tagplatform.services.runs.protocol import (
+    AUDIT_DIRNAME,
     _RUN_ID_RE,
     create_run_dir,
     list_runs_with_ids,
@@ -297,34 +298,41 @@ def list_generation_runs(settings: Settings) -> list[dict]:
     return list_runs_with_ids(_run_root(settings))
 
 
-def _read_open_run_audit(run_dir: Path, meta: dict) -> dict | None:
-    """open run 的 mtg 审计：`run_dir/audit/{run_id}.json`（T7 起 mtg 管线
-    以 spec.task_id=run_id 命名落 run 级 audit 目录）。
+def _read_open_run_audit(run_dir: Path, meta: dict) -> dict[str, dict] | None:
+    """open run 的 mtg 审计：`run_dir/audit/` 下**按资产分文件**聚合。
 
-    原 `_read_open_task_audit`（orchestration/tasks）逻辑迁移：mtime 须
-    不早于 meta.started_at（run 时间戳的等价校验——run 目录新建即空，
-    防的是手写/搬移的陈旧审计文件）；audit.task_id 须等于 run_id。读不
-    出（缺文件/坏 JSON/校验不过）回 None，详情照常返回。
+    Task 7 修复（控制者裁决）：mtg 管线按 spec 资产维度命名审计文件
+    （`audit/<asset_id>.json`，同 run 逐资产独立），本函数扫描目录聚合
+    成 `{asset_id: 审计}` 字典。原 `_read_open_task_audit`（orchestration/
+    tasks）语义等价迁移：每文件 mtime 须不早于 meta.started_at（防手写/
+    搬移的陈旧文件——run 目录新建即空）；内容须为 dict 且
+    `audit.asset_id` 与文件名一致。坏文件逐个跳过（不 500），全空 → None
+    （详情照常返回，不带 audit 键）。
     """
     if meta.get("mode") != "open" or meta.get("status") not in ("succeeded",
                                                                 "failed"):
         return None
-    run_id = meta.get("run_id") or run_dir.name
-    path = run_dir / "audit" / f"{run_id}.json"
+    started = meta.get("started_at")
+    started_ts = (datetime.fromisoformat(started).timestamp()
+                  if isinstance(started, str) else None)
+    audits: dict[str, dict] = {}
     try:
-        started = meta.get("started_at")
-        started_ts = (datetime.fromisoformat(started).timestamp()
-                      if isinstance(started, str) else None)
-        with path.open(encoding="utf-8") as source:
-            if (started_ts is not None
-                    and os.fstat(source.fileno()).st_mtime < started_ts):
-                return None
-            audit = json.load(source)
-    except (OSError, ValueError):
+        entries = sorted((run_dir / AUDIT_DIRNAME).glob("*.json"))
+    except OSError:
         return None
-    if isinstance(audit, dict) and audit.get("task_id") == run_id:
-        return audit
-    return None
+    for path in entries:
+        try:
+            with path.open(encoding="utf-8") as source:
+                if (started_ts is not None
+                        and os.fstat(source.fileno()).st_mtime < started_ts):
+                    continue
+                audit = json.load(source)
+        except (OSError, ValueError):
+            continue
+        if (isinstance(audit, dict)
+                and audit.get("asset_id") == path.stem):
+            audits[path.stem] = audit
+    return audits or None
 
 
 def get_run_state(run_id: str, settings: Settings) -> dict:

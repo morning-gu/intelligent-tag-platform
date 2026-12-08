@@ -199,8 +199,9 @@ def test_submit_run_open_mode_succeeds(tmp_path):
         meta = read_meta(run_dir)
         assert meta["status"] == "succeeded", meta
         assert meta["prompt_version"]  # mtg 口径版本
-        # mtg 审计落 run_dir/audit/{run_id}.json（T7：不再落兜底目录）
-        audit_path = run_dir / "audit" / f"{meta['run_id']}.json"
+        # mtg 审计按资产分文件落 run_dir/audit（T7 修复：不落兜底目录、
+        # 不按 run_id 命名——多资产独立）
+        audit_path = run_dir / "audit" / "movie_001.json"
         assert audit_path.is_file()
         fallback = Path(output_root) / "generation" / "audit"
         assert not fallback.exists() or not any(fallback.iterdir())

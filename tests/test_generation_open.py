@@ -166,7 +166,7 @@ def test_open_end_to_end(session, content_fixture, mtg_settings, tmp_path):
     assert all(e.scene_id in scene_ids for t in out for e in t.evidence)
 
     # 单场不具备全片级标签的跨场证据条件。
-    report = json.loads((_audit_dir(tmp_path) / "t-r1.json").read_text(encoding="utf-8"))
+    report = json.loads((_audit_dir(tmp_path) / f"{spec.asset_id}.json").read_text(encoding="utf-8"))
     assert report["version"] == OpenTagProducer.prompt_version
     assert [run["scope"] for run in report["runs"]] == ["scene"]
     assert {m["runs"] for m in report["merged"]} == {1}
@@ -392,7 +392,7 @@ def test_open_film_keeps_scene_gate_after_passing_scores(
         judge_client=_JudgeClient(scenes=[scenes[0], scenes[0], "不存在的场景"]))
     assert out == []
     report = json.loads(
-        (_audit_dir(tmp_path) / "t-film-judge-scenes.json").read_text(encoding="utf-8"))
+        (_audit_dir(tmp_path) / f"{spec.asset_id}.json").read_text(encoding="utf-8"))
     assert report["verdicts"][0]["score_pass"] is True
     assert report["verdicts"][0]["relevance"] == 4
     assert report["dropped"][0]["why"] == "全片级但只有单场支撑"
@@ -453,7 +453,7 @@ def test_open_two_rounds_use_isolated_scenes_and_share_content_directory_budget(
         "scene-001-dir-001", "scene-002-dir-001", "scene-003-dir-001", "film-dir-001"]
     assert {(tag.tag_name, tag.level) for tag in out} == {
         ("秩序崩解", "film"), ("人物蜕变", "film")}
-    report = json.loads((_audit_dir(tmp_path) / "t-two-rounds.json").read_text(encoding="utf-8"))
+    report = json.loads((_audit_dir(tmp_path) / f"{spec.asset_id}.json").read_text(encoding="utf-8"))
     assert [(run["scope"], run["calls"], run["items"]) for run in report["runs"]] == [
         ("scene", 3, 2), ("film", 1, 3)]
     assert any(row["tag"] == "超出预算" and "2 条产出上限" in row["why"]
@@ -523,7 +523,7 @@ def test_open_web_candidates_share_judge_and_content_directory_cap(
     assert by_name["名场面热句"].level == "highlight"
     assert [item.scene_id for item in by_name["名场面热句"].evidence] == scenes[:1]
     assert by_name["名场面热句"].evidence[0].description == content.content.scenes[0].description
-    report = json.loads((_audit_dir(tmp_path) / "t-web.json").read_text(encoding="utf-8"))
+    report = json.loads((_audit_dir(tmp_path) / f"{spec.asset_id}.json").read_text(encoding="utf-8"))
     assert report["accepted"][0]["merged_candidate_ids"] == ["web-1"]
     assert {row["tag"]: row["why"] for row in report["dropped"]
             if "2 条产出上限" not in row["why"]} == {
@@ -608,7 +608,7 @@ def test_open_semantic_dedup_filters_all_sources_before_library_alignment(
     scene_rep, film_name, web_name = [row["name"] for row in request]
     assert scene_rep in scene_names
     assert (film_name, web_name) == ("复仇失败", meme.term)
-    report = json.loads((_audit_dir(tmp_path) / "t-semantic-dedup.json").read_text(encoding="utf-8"))
+    report = json.loads((_audit_dir(tmp_path) / f"{spec.asset_id}.json").read_text(encoding="utf-8"))
     assert report["clustering"]["input"] == 2
     dedup = report["semantic_dedup"]
     assert dedup["usage"]["calls"] == 1
@@ -697,7 +697,7 @@ def test_open_judge_score_does_not_depend_on_quote(session, content_fixture,
         spec, MOCK_LLM, MOCK_EMBEDDER,
         judge_client=_JudgeClient(quote=quote))
     assert len(out) == 1
-    report = json.loads((_audit_dir(tmp_path) / "t-rq1.json").read_text(encoding="utf-8"))
+    report = json.loads((_audit_dir(tmp_path) / f"{spec.asset_id}.json").read_text(encoding="utf-8"))
     assert all(row["relevance"] == 4 and "quote" not in row for row in report["verdicts"])
 
 
@@ -706,7 +706,7 @@ def test_open_judge_requires_one_specific_use(session, content_fixture, mtg_sett
     out = OpenTagProducer().produce(
         spec, MOCK_LLM, MOCK_EMBEDDER, judge_client=_JudgeClient(value=2))
     assert out == []
-    report = json.loads((_audit_dir(tmp_path) / "t-rq3.json").read_text(encoding="utf-8"))
+    report = json.loads((_audit_dir(tmp_path) / f"{spec.asset_id}.json").read_text(encoding="utf-8"))
     assert all(row["value"] == 2 and row["score_pass"] is False for row in report["verdicts"])
     assert all("呈现、搜索、推荐均低于 3 分" in row["why"] for row in report["dropped"])
 
@@ -811,7 +811,7 @@ def test_open_judge_parse_failure_raises(session, content_fixture, mtg_settings,
         OpenTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER,
                                   judge_client=_GarbageJudge())
 
-    audit = json.loads((_audit_dir(tmp_path) / "t-r9.json").read_text(encoding="utf-8"))
+    audit = json.loads((_audit_dir(tmp_path) / f"{spec.asset_id}.json").read_text(encoding="utf-8"))
     assert {row["tag"] for row in audit["merged"]} == {"多线叙事", "情感张力", "视听风格"}
     assert all(row["scope"] == "scene" for row in audit["merged"])
     assert len(audit["judge_trace"]["errors"]) == 2
@@ -906,9 +906,9 @@ def test_run_open_generation_honors_explicit_settings(session, content_fixture,
 
     assert len(out) == 1
     assert out[0].tag_name in {"多线叙事", "情感张力", "视听风格"}
-    # 1) 审计恰一份，落在重定向目录（task_id 命名）。
+    # 1) 审计恰一份，落在重定向目录（按 spec 资产维度命名，Task 7 起）。
     audits = list(tmp_path.glob("*.json"))
-    assert [p.name for p in audits] == ["t-r-explicit.json"]
+    assert [p.name for p in audits] == [f"{spec.asset_id}.json"]
     # 2) 文本模态：视频帧相关字段为 0 / 只剩文本两模态。
     report = json.loads(audits[0].read_text(encoding="utf-8"))
     assert report["frames"] == 0
@@ -933,4 +933,4 @@ def test_run_open_generation_settings_none_falls_back(session, content_fixture,
 
     assert len(out) == 1
     assert out[0].tag_name in {"多线叙事", "情感张力", "视听风格"}
-    assert (_audit_dir(tmp_path) / "t-r-fallback.json").exists()
+    assert (_audit_dir(tmp_path) / f"{spec.asset_id}.json").exists()
