@@ -34,6 +34,8 @@ export default function BarChart({
   // 缺省上限：全部条目 value 的最大值（空列表/全 0 → 0，逐行再兜底为 1）
   const defaultMax = Math.max(0, ...items.map((item) => item.value))
 
+  const hasExtra = items.some((item) => item.extra !== undefined)
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
       {items.map((item) => {
@@ -61,7 +63,7 @@ export default function BarChart({
             <span
               title={item.label}
               style={{
-                width: 112,
+                width: 96,
                 flexShrink: 0,
                 textAlign: 'right',
                 overflow: 'hidden',
@@ -77,7 +79,7 @@ export default function BarChart({
               style={{
                 flex: 1,
                 height: 10,
-                background: 'var(--bg-muted, #f2f4f7)',
+                background: '#eaedf3',
                 borderRadius: 999,
                 overflow: 'hidden',
               }}
@@ -96,8 +98,9 @@ export default function BarChart({
             <span
               className="ui-num"
               style={{
-                width: 132,
+                width: hasExtra ? 116 : 48,
                 flexShrink: 0,
+                textAlign: hasExtra ? 'left' : 'right',
                 fontSize: 12.5,
                 fontWeight: 500,
                 color: 'var(--ink-primary, #111827)',

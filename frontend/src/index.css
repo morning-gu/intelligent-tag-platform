@@ -798,10 +798,20 @@ details details {
   box-shadow: var(--shadow-surface);
 }
 
+.ant-table-wrapper .ant-table-content {
+  overflow-x: auto;
+}
+
 .ant-table-wrapper .ant-table-thead > tr > th {
   font-weight: 600;
   font-size: 12.5px;
   letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.ant-modal-content,
+.ant-modal-container {
+  background: var(--bg-surface) !important;
 }
 
 .ant-table-wrapper .ant-table-tbody > tr > td {
@@ -995,13 +1005,13 @@ details details {
    响应式适配
    ========================================================================== */
 
-@media (max-width: 1120px) {
+@media (max-width: 960px) {
   .ui-bento-3 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
-@media (max-width: 860px) {
+@media (max-width: 760px) {
   .app-content.ant-layout-content {
     padding: 16px 16px 32px;
   }

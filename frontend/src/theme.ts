@@ -140,6 +140,9 @@ export const appTheme: ThemeConfig = {
     Modal: {
       borderRadiusLG: 14,
       titleFontSize: 16,
+      contentBg: '#FFFFFF',
+      headerBg: '#FFFFFF',
+      footerBg: '#FFFFFF',
     },
     Alert: {
       borderRadiusLG: 10,

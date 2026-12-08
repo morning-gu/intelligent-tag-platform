@@ -641,7 +641,7 @@ export default function OpenEval() {
               />
             </Form.Item>
             <Form.Item name="concurrency" label="并发度" initialValue={4}>
-              <InputNumber aria-label="并发度" min={1} style={{ width: 160 }} />
+              <InputNumber aria-label="并发度" min={1} style={{ width: '100%' }} />
             </Form.Item>
           </div>
 
