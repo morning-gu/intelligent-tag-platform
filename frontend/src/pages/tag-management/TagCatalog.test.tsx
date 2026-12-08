@@ -221,13 +221,13 @@ describe('TagCatalog 标签库页（v2 混合树）', () => {
     }
     mockApis(options)
     render(<TagCatalog />)
-    fireEvent.click(await screen.findByRole('button', { name: '展开下级目录' }))
+    const dirRail = await screen.findByLabelText('目录导航')
+    fireEvent.click(await within(dirRail).findByText('剧情'))
     expect(await screen.findByText(CHILD_TAG.name)).toBeInTheDocument()
     options.children!['dir-root'].push({ ...CHILD_TAG, id: 'tag-new', name: '新导入标签' })
     options.imports = [{ ...task, status: 'succeeded', step: 'finished',
       finished_at: '2026-12-08T03:01:00Z' }]
     expect(await screen.findByText('新导入标签', {}, { timeout: 4000 })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '收起下级目录' })).toBeInTheDocument()
   })
 
   it('根视图混合树渲染：kind 徽标（目录/标签）、目录状态为 "—"、deprecated 标签显示停用', async () => {
@@ -235,14 +235,15 @@ describe('TagCatalog 标签库页（v2 混合树）', () => {
     renderTagCatalog()
 
     // 徽标直接取节点 kind：目录行 → 目录徽标 + 状态 "—"（目录无 status 列）
-    const dirRow = (await screen.findByText('剧情')).closest('tr')!
+    const table = await screen.findByRole('table')
+    const dirRow = within(table).getByText('剧情').closest('tr')!
     expect(dirRow).toHaveTextContent('目录')
     expect(dirRow).toHaveTextContent('—')
     // 标签行 → 标签徽标 + 状态徽标（deprecated → 停用）
-    const activeRow = screen.getByText('反转').closest('tr')!
+    const activeRow = within(table).getByText('反转').closest('tr')!
     expect(activeRow).toHaveTextContent('标签')
     expect(activeRow).toHaveTextContent('启用')
-    const deprecatedRow = screen.getByText('烂尾').closest('tr')!
+    const deprecatedRow = within(table).getByText('烂尾').closest('tr')!
     expect(deprecatedRow).toHaveTextContent('停用')
 
     // 首屏参数：root=true 显式发送
@@ -253,8 +254,9 @@ describe('TagCatalog 标签库页（v2 混合树）', () => {
     mockApis({ root: [ROOT_TAG_ACTIVE, ROOT_DIR] })
     renderTagCatalog()
 
-    const dirRow = (await screen.findByText('剧情')).closest('tr')!
-    const tagRow = screen.getByText('反转').closest('tr')!
+    const table = await screen.findByRole('table')
+    const dirRow = within(table).getByText('剧情').closest('tr')!
+    const tagRow = within(table).getByText('反转').closest('tr')!
     expect(dirRow.compareDocumentPosition(tagRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
@@ -275,53 +277,48 @@ describe('TagCatalog 标签库页（v2 混合树）', () => {
     expect(catalogCallPaths()[1]).toBe(`/api/v1/tags?q=${encodeURIComponent('烂尾')}`)
   })
 
-  it('点击目录行展开并展示混合子级（子目录 + 子标签，parent_id 拉取）', async () => {
+  it('点击目录行进入子目录并展示混合子级（子目录 + 子标签，parent_id 拉取）', async () => {
     mockApis({
       root: [ROOT_DIR],
       children: { 'dir-root': [SUB_DIR, CHILD_TAG] },
     })
     renderTagCatalog()
-    await screen.findByText('剧情')
-
-    fireEvent.click(screen.getByText('剧情'))
+    const table = await screen.findByRole('table')
+    fireEvent.click(within(table).getByText('剧情'))
 
     await waitFor(() => {
       expect(
         mockedApiFetch.mock.calls.some(([path]) => path === '/api/v1/tags?parent_id=dir-root'),
       ).toBe(true)
     })
-    expect(await screen.findByText('悬疑')).toBeInTheDocument()
-    expect(screen.getByText('打斗')).toBeInTheDocument()
-    expect(screen.getByText('剧情')).toBeInTheDocument() // 父级行仍在
+    expect(await within(table).findByText('悬疑')).toBeInTheDocument()
+    expect(within(table).getByText('打斗')).toBeInTheDocument()
+    // 顶部面包屑展示当前目录路径
+    const nav = screen.getByLabelText('目录导航')
+    expect(within(nav).getByText('剧情')).toBeInTheDocument()
   })
 
-  it('TreeSelect 目录层级：下拉只展示目录；展开节点懒加载只拉目录（kind=dir）', async () => {
+  it('左侧目录导航树：只展示目录；展开节点懒加载只拉目录（kind=dir）', async () => {
     mockApis({
       root: [ROOT_DIR, CHILD_TAG],
       children: { 'dir-root': [SUB_DIR_WITH_CHILDREN, CHILD_TAG] },
     })
     renderTagCatalog()
-    await screen.findByText('剧情')
+    const dirRail = await screen.findByLabelText('目录导航')
+    await within(dirRail).findByText('剧情')
 
-    fireEvent.mouseDown(screen.getByRole('combobox', { name: '目录层级' }))
+    // 左侧目录树只有目录"剧情"，不含叶子标签"打斗"
+    expect(within(dirRail).queryByText('打斗')).not.toBeInTheDocument()
 
-    // 下拉树只有目录"剧情"（表格行 + 下拉选项 = 2 处）；叶子标签"打斗"只在表格 = 1 处
-    await waitFor(() => expect(screen.getAllByText('剧情')).toHaveLength(2))
-    expect(screen.getAllByText('打斗')).toHaveLength(1)
-
-    // 展开下拉树中的"剧情"节点：loadData 传 kind=dir，只回子目录
-    const switcher = document.querySelector(
-      '.ant-select-tree-switcher:not(.ant-select-tree-switcher-noop)',
-    ) as HTMLElement
-    fireEvent.click(switcher)
+    // 展开左侧目录树中的"剧情"节点：只拉目录（kind=dir）
+    fireEvent.click(within(dirRail).getByRole('button', { name: '展开 剧情' }))
 
     await waitFor(() => {
       expect(
         catalogCallPaths().some((p) => p === '/api/v1/tags?parent_id=dir-root&kind=dir'),
       ).toBe(true)
     })
-    // 下拉树内挂上子目录"悬疑"（表格里没有 → 全页仅 1 处）
-    expect(await screen.findByText('悬疑')).toBeInTheDocument()
+    expect(await within(dirRail).findByText('悬疑')).toBeInTheDocument()
   })
 
   it('标签行点击打开详情抽屉：种类/路径面包屑（父目录可跳 scope）/别名/状态', async () => {
@@ -365,10 +362,10 @@ describe('TagCatalog 标签库页（v2 混合树）', () => {
       detail: { ...EMPTY_DIR, path: ['空目录'], path_ids: ['dir-empty'] },
     })
     renderTagCatalog()
-    await screen.findByText('空目录')
+    const table = await screen.findByRole('table')
 
     // 空目录无子级可展开 → 行点击走详情抽屉
-    fireEvent.click(screen.getByText('空目录'))
+    fireEvent.click(within(table).getByText('空目录'))
 
     const drawer = drawerOf(await screen.findByText('节点详情'))
     const kindItem = within(drawer).getByText('种类').closest('.ant-descriptions-item')!
@@ -424,8 +421,10 @@ describe('TagCatalog 标签库页（v2 混合树）', () => {
         ),
       ).toBe(true)
     })
-    // 删除后跳转 result.parent_id 对应 scope：出现"返回上级目录"行
-    expect(await screen.findByText(/返回上级目录/)).toBeInTheDocument()
+    // 删除后跳转 result.parent_id 对应 scope，并重新请求上级目录内容
+    await waitFor(() => {
+      expect(catalogCallPaths().some((p) => p === '/api/v1/tags?parent_id=dir-root')).toBe(true)
+    })
   })
 
   it('目录加载失败：渲染错误提示（透出错误文案）', async () => {
@@ -489,7 +488,7 @@ describe('TagCatalog 清空标签库', () => {
 
     mockApis({ root: [ROOT_DIR, ROOT_TAG_ACTIVE] })
     renderTagCatalogAs(REVIEWER)
-    await screen.findByText('剧情') // 页面就绪后再断言按钮缺席
+    await screen.findByText('反转') // 页面就绪后再断言按钮缺席
     expect(screen.queryByText('清空标签库')).toBeNull()
   })
 
@@ -520,7 +519,7 @@ describe('TagCatalog 清空标签库', () => {
     vi.stubGlobal('fetch', fetchMock)
     try {
       renderTagCatalogAs(ADMIN)
-      await screen.findByText('剧情')
+      await screen.findByRole('table')
       fireEvent.click(screen.getByText('清空标签库'))
       fireEvent.click(await screen.findByText('先导出备份'))
       await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))

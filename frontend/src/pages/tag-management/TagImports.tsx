@@ -1,16 +1,21 @@
+// 导入批次页（主从分栏工作台）：
+// - 顶部轻上传条：选择 .xlsx / .xml 提交后台导入；
+// - 左栏：历史导入批次卡片列表（文件名、状态、实时进度与提交时间）；
+// - 右栏：选中批次的专属摘要工作区（三栏 KPI 计数卡 + 治理问题/解析失败双标签页）。
 import {
   Alert,
   Button,
-  Collapse,
+  Empty,
   Space,
   Statistic,
   Table,
+  Tabs,
   Tag,
   Typography,
   Upload,
   message,
 } from 'antd'
-import { useEffect, useState, type ReactElement } from 'react'
+import { useEffect, useState } from 'react'
 import {
   getImportTask,
   importTags,
@@ -46,71 +51,85 @@ function importProgress(task: ImportTask) {
   return STATUS_LABELS[task.status]
 }
 
-/** 结果摘要视图：total/inserted/skipped 统计 + 治理问题/解析失败折叠明细表。 */
 function SummaryView({ summary }: { summary: ImportSummary }) {
-  const panels: { key: string; label: string; children: ReactElement }[] = []
-  if (summary.issues.length > 0) {
-    panels.push({
-      key: 'issues',
-      label: `治理问题（${summary.issues.length}）`,
-      children: (
-        <Table<ImportSummary['issues'][number]>
-          rowKey={(r) => `${r.tag_name}-${r.code}-${r.detail}`}
-          size="small"
-          columns={[
-            { title: '标签名', dataIndex: 'tag_name' },
-            {
-              title: '问题码',
-              dataIndex: 'code',
-              render: (v: string) => <span className="ui-mono">{v}</span>,
-            },
-            { title: '明细', dataIndex: 'detail' },
-          ]}
-          dataSource={summary.issues}
-          pagination={false}
-        />
-      ),
-    })
-  }
-  if (summary.parse_errors.length > 0) {
-    panels.push({
-      key: 'parse_errors',
-      label: `解析失败（${summary.parse_errors.length}）`,
-      children: (
-        <Table<ImportSummary['parse_errors'][number]>
-          rowKey={(r) => `${r.row_number}-${r.code}-${r.detail}`}
-          size="small"
-          columns={[
-            { title: '行号', dataIndex: 'row_number', width: 80 },
-            {
-              title: '标签名',
-              dataIndex: 'tag_name',
-              render: (v: string | null) => v ?? '—',
-            },
-            {
-              title: '问题码',
-              dataIndex: 'code',
-              render: (v: string) => <span className="ui-mono">{v}</span>,
-            },
-            { title: '明细', dataIndex: 'detail' },
-          ]}
-          dataSource={summary.parse_errors}
-          pagination={false}
-        />
-      ),
-    })
-  }
+  const tabItems = [
+    ...(summary.issues.length > 0
+      ? [
+          {
+            key: 'issues',
+            label: `治理问题（${summary.issues.length}）`,
+            children: (
+              <Table<ImportSummary['issues'][number]>
+                rowKey={(r) => `${r.tag_name}-${r.code}-${r.detail}`}
+                size="small"
+                columns={[
+                  {
+                    title: '标签名',
+                    dataIndex: 'tag_name',
+                    render: (v: string) => <Typography.Text strong>{v}</Typography.Text>,
+                  },
+                  {
+                    title: '问题码',
+                    dataIndex: 'code',
+                    width: 150,
+                    render: (v: string) => <span className="ui-mono">{v}</span>,
+                  },
+                  { title: '明细', dataIndex: 'detail' },
+                ]}
+                dataSource={summary.issues}
+                pagination={false}
+              />
+            ),
+          },
+        ]
+      : []),
+    ...(summary.parse_errors.length > 0
+      ? [
+          {
+            key: 'parse_errors',
+            label: `解析失败（${summary.parse_errors.length}）`,
+            children: (
+              <Table<ImportSummary['parse_errors'][number]>
+                rowKey={(r) => `${r.row_number}-${r.code}-${r.detail}`}
+                size="small"
+                columns={[
+                  { title: '行号', dataIndex: 'row_number', width: 80 },
+                  {
+                    title: '标签名',
+                    dataIndex: 'tag_name',
+                    render: (v: string | null) => v ?? '—',
+                  },
+                  {
+                    title: '问题码',
+                    dataIndex: 'code',
+                    width: 160,
+                    render: (v: string) => <span className="ui-mono">{v}</span>,
+                  },
+                  { title: '明细', dataIndex: 'detail' },
+                ]}
+                dataSource={summary.parse_errors}
+                pagination={false}
+              />
+            ),
+          },
+        ]
+      : []),
+  ]
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <div className="ui-subpanel">
-        <div className="ui-kpi-row">
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+      <div className="ui-bento-3">
+        <div className="ui-subpanel">
           <Statistic title="传入标签行数" value={summary.total} />
+        </div>
+        <div className="ui-subpanel">
           <Statistic
             title="新增入库"
             value={summary.inserted}
             styles={{ content: { color: 'var(--success-text)' } }}
           />
+        </div>
+        <div className="ui-subpanel">
           <Statistic
             title="跳过"
             value={summary.skipped}
@@ -118,10 +137,21 @@ function SummaryView({ summary }: { summary: ImportSummary }) {
           />
         </div>
       </div>
-      {panels.length === 0 ? (
-        <Typography.Text type="success">本批无治理问题与解析失败</Typography.Text>
+
+      {tabItems.length === 0 ? (
+        <div
+          className="ui-subpanel"
+          style={{
+            background: 'var(--success-bg)',
+            borderColor: 'var(--success-border)',
+            color: 'var(--success-text)',
+            fontWeight: 500,
+          }}
+        >
+          本批无治理问题与解析失败
+        </div>
       ) : (
-        <Collapse defaultActiveKey={panels.map((p) => p.key)} items={panels} />
+        <Tabs items={tabItems} />
       )}
     </div>
   )
@@ -138,7 +168,7 @@ function TaskDetail({
 }) {
   if (isActive(task)) {
     return (
-      <div className="ui-subpanel--accent ui-subpanel">
+      <div className="ui-subpanel ui-subpanel--accent">
         <Space size={8}>
           <span className="ui-live-dot" />
           <Typography.Text>{importProgress(task)}</Typography.Text>
@@ -229,13 +259,13 @@ export default function TagImports() {
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <section className="ui-surface ui-surface--compact">
         <div className="ui-toolbar">
           <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
             <h2 className="ui-surface-title">上传标签文件</h2>
             <span className="ui-surface-meta">
-              支持 .xlsx 与 .xml 格式，提交后在后台解析、计算向量并写入标签库
+              支持 .xlsx 与 .xml 格式，提交后后台解析、计算向量并自动同步标签库
             </span>
           </div>
           <Upload
@@ -245,7 +275,7 @@ export default function TagImports() {
             disabled={uploading}
             beforeUpload={(file) => {
               void handleUpload(file)
-              return false // 阻断 antd 自带上传，改由 handleUpload 走 apiFetch
+              return false
             }}
           >
             <Button
@@ -260,79 +290,70 @@ export default function TagImports() {
         </div>
       </section>
 
-      <section className="ui-surface">
-        <div className="ui-surface-header">
-          <h2 className="ui-surface-title">导入记录</h2>
-          <span className="ui-count-pill">{`共 ${tasks.length} 批`}</span>
-        </div>
-        {loadError && (
-          <Alert type="error" showIcon title={loadError} style={{ marginBottom: 14 }} />
-        )}
-        <Table<ImportTask>
-          rowKey="run_id"
-          size="small"
-          dataSource={tasks}
-          rowClassName={(task) => (task.run_id === selected?.run_id ? 'ui-row-active' : '')}
-          columns={[
-            {
-              title: '文件',
-              dataIndex: 'file_name',
-              render: (v: string) => <Typography.Text strong>{v}</Typography.Text>,
-            },
-            {
-              title: '进度',
-              render: (_, task) => (
-                <Space size={8}>
-                  <Tag color={STATUS_COLORS[task.status]} style={{ marginInlineEnd: 0 }}>
-                    {STATUS_LABELS[task.status]}
-                  </Tag>
-                  {isActive(task) && (
-                    <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
-                      {importProgress(task)}
-                    </Typography.Text>
-                  )}
-                </Space>
-              ),
-            },
-            {
-              title: '提交时间',
-              dataIndex: 'created_at',
-              render: (date: string) => (
-                <span className="ui-num" style={{ color: 'var(--ink-muted)' }}>
-                  {new Date(date).toLocaleString()}
-                </span>
-              ),
-            },
-            {
-              title: '操作',
-              width: 100,
-              render: (_, task) => (
-                <Button
-                  type="link"
-                  size="small"
-                  style={{ paddingInline: 0 }}
-                  onClick={() => setSelectedId(task.run_id)}
-                >
-                  查看详情
-                </Button>
-              ),
-            },
-          ]}
-        />
-      </section>
+      {loadError && <Alert type="error" showIcon title={loadError} />}
 
-      {selected && (
-        <section className="ui-surface">
-          <div className="ui-surface-header">
-            <h2 className="ui-surface-title">{`导入详情：${selected.file_name}`}</h2>
-            <Tag color={STATUS_COLORS[selected.status]}>{STATUS_LABELS[selected.status]}</Tag>
-          </div>
-          <TaskDetail
-            task={selected}
-            details={details?.run_id === selected.run_id ? details : null}
-            error={detailError?.runId === selected.run_id ? detailError.message : undefined}
-          />
-        </section>
+      {tasks.length === 0 ? (
+        <div className="ui-surface" style={{ padding: '44px 20px' }}>
+          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无导入记录，上传文件后在此追踪进度与治理摘要" />
+        </div>
+      ) : (
+        <div className="ui-split ui-split--wide-rail">
+          <aside className="ui-rail" aria-label="导入记录">
+            <div className="ui-rail-header">
+              <h2 className="ui-rail-title">导入记录</h2>
+              <span className="ui-count-pill">{`${tasks.length} 批`}</span>
+            </div>
+            <div className="ui-rail-body">
+              {tasks.map((task) => {
+                const active = task.run_id === selected?.run_id
+                return (
+                  <button
+                    key={task.run_id}
+                    type="button"
+                    className={`ui-rail-item${active ? ' ui-rail-item--active' : ''}`}
+                    onClick={() => setSelectedId(task.run_id)}
+                  >
+                    <div className="ui-rail-item-top">
+                      <span className="ui-rail-item-title">{task.file_name}</span>
+                      <Tag color={STATUS_COLORS[task.status]} style={{ marginInlineEnd: 0 }}>
+                        {STATUS_LABELS[task.status]}
+                      </Tag>
+                    </div>
+                    <div className="ui-rail-item-meta">
+                      <span className="ui-num">{new Date(task.created_at).toLocaleString()}</span>
+                    </div>
+                    {isActive(task) && (
+                      <div style={{ fontSize: 12, color: 'var(--accent)' }}>
+                        {importProgress(task)}
+                      </div>
+                    )}
+                  </button>
+                )
+              })}
+            </div>
+          </aside>
+
+          <section className="ui-surface">
+            {selected && (
+              <>
+                <div className="ui-surface-header">
+                  <div>
+                    <h2 className="ui-surface-title">{`导入详情：${selected.file_name}`}</h2>
+                    <span className="ui-surface-meta ui-mono">{selected.run_id}</span>
+                  </div>
+                  <Tag color={STATUS_COLORS[selected.status]}>
+                    {STATUS_LABELS[selected.status]}
+                  </Tag>
+                </div>
+                <TaskDetail
+                  task={selected}
+                  details={details?.run_id === selected.run_id ? details : null}
+                  error={detailError?.runId === selected.run_id ? detailError.message : undefined}
+                />
+              </>
+            )}
+          </section>
+        </div>
       )}
     </div>
   )

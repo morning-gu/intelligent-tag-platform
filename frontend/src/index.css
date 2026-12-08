@@ -1002,6 +1002,406 @@ details details {
 }
 
 /* ==========================================================================
+   信息架构级布局原语：Split-Pane 主从分栏 / 审核流卡片 / 资产网格 / 指标条
+   ========================================================================== */
+
+/* 左右主从分栏工作区（标签库目录树、导入记录、生成任务流、审核队列、开放逐片、流水线文案） */
+.ui-split {
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+  min-width: 0;
+}
+
+.ui-split--wide-rail {
+  grid-template-columns: 330px minmax(0, 1fr);
+}
+
+.ui-split--narrow-rail {
+  grid-template-columns: 256px minmax(0, 1fr);
+}
+
+.ui-rail {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-surface);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-width: 0;
+}
+
+.ui-rail-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border-light);
+  background: var(--bg-subtle);
+}
+
+.ui-rail-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.ui-rail-body {
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+  gap: 3px;
+  max-height: calc(100vh - 230px);
+  overflow-y: auto;
+}
+
+.ui-rail-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+  color: var(--ink-primary);
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.ui-rail-item:hover {
+  background: var(--bg-subtle);
+}
+
+.ui-rail-item--active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+
+.ui-rail-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ui-rail-item-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-rail-item--active .ui-rail-item-title {
+  color: var(--accent);
+}
+
+.ui-rail-item-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+/* 左侧目录树节点 */
+.ui-tree-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.ui-tree-item:hover {
+  background: var(--bg-subtle);
+  color: var(--ink-primary);
+}
+
+.ui-tree-item--active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.ui-tree-expand-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink-subtle);
+  cursor: pointer;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.ui-tree-expand-btn:hover {
+  background: var(--bg-muted);
+  color: var(--ink-primary);
+}
+
+/* 顶部四栏独立指标条 */
+.ui-stat-grid-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.ui-stat-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-surface);
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ui-stat-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ui-stat-label {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-muted);
+}
+
+.ui-stat-value {
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--ink-primary);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.025em;
+}
+
+.ui-stat-foot {
+  font-size: 12px;
+  color: var(--ink-muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* 比例分布条（审核动作通过/驳回可视化） */
+.ui-ratio-bar {
+  display: flex;
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--bg-muted);
+  overflow: hidden;
+  gap: 2px;
+}
+
+/* 电影资产卡片网格 */
+.ui-asset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 14px;
+}
+
+.ui-asset-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  cursor: pointer;
+  text-align: left;
+  font-family: inherit;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.14s ease;
+}
+
+.ui-asset-card:hover {
+  border-color: var(--accent-border);
+  box-shadow: 0 6px 20px rgba(59, 91, 219, 0.08);
+  transform: translateY(-1px);
+}
+
+.ui-asset-card-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.ui-asset-poster {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #eef2ff 0%, #e0e7ff 100%);
+  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+/* 审核中心流式卡片 */
+.ui-review-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.ui-review-card:hover {
+  border-color: #d5dcf0;
+}
+
+.ui-review-card--selected {
+  border-color: var(--accent-border);
+  background: #fafbff;
+}
+
+.ui-review-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.ui-review-card-identity {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ui-review-card-metrics {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+}
+
+/* 数据源路径轻量头部胶囊 */
+.ui-path-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  max-width: 100%;
+}
+
+/* 置信度三步流程卡 */
+.ui-step-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.ui-step-card {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+/* 影视档案头部元数据标签带 */
+.ui-meta-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 14px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+  font-size: 13px;
+}
+
+.ui-meta-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ui-meta-key {
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+
+.ui-meta-val {
+  color: var(--ink-primary);
+  font-weight: 500;
+}
+
+/* 响应断点扩展 */
+@media (max-width: 1120px) {
+  .ui-stat-grid-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .ui-step-grid-3 {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 960px) {
+  .ui-split,
+  .ui-split--wide-rail,
+  .ui-split--narrow-rail {
+    grid-template-columns: 1fr;
+  }
+
+  .ui-rail-body {
+    max-height: 260px;
+  }
+}
+
+/* ==========================================================================
    响应式适配
    ========================================================================== */
 
