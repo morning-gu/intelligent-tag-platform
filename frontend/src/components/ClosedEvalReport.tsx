@@ -1,7 +1,8 @@
-// 闭环评测报告视图（报告重设计 2026-12-01，schema v2 八节）：report.json 的
-// 只读渲染——顶部三选择器（K / θ 对 / N）驱动基线对照、网格、nDCG、覆盖分布、
-// Spearman 与单片明细。清晰章节分割与双列并排消除冗长堆叠。
-import { Alert, Collapse, Select, Spin, Table, Typography } from 'antd'
+// 闭环评测报告视图（四标签页工作区）：
+// - 顶部口径选择器条（K / θ 对 / N）+ 4 栏核心指标 KPI 卡片；
+// - 四标签页分治：总览与漏斗 | 指标网格（θ×K / N×K / nDCG）| 单片诊断 | 异常与产物，
+//   彻底告别 8 节长表纵向无限堆叠。
+import { Alert, Collapse, Empty, Select, Spin, Table, Tabs, Typography } from 'antd'
 import type { TableProps } from 'antd'
 import { useEffect, useState } from 'react'
 import type { JSX } from 'react'
@@ -212,15 +213,17 @@ export default function ClosedEvalReport({
   const continuous = report.ndcg?.continuous
   const prior = priorSection(report)
 
+  const sysRow: BaselineRow = {
+    name: '系统',
+    p: num(gridCell(grid, theta1, k)?.precision),
+    r: num(gridCell(grid, theta2, k)?.recall),
+    pN: num(nCell(nGrid, k, n)?.p),
+    rN: num(nCell(nGrid, k, n)?.r),
+    ndcg: num(gradedCell(graded, theta1, theta2, k)?.ndcg),
+  }
+
   const baselineRows: BaselineRow[] = [
-    {
-      name: '系统',
-      p: num(gridCell(grid, theta1, k)?.precision),
-      r: num(gridCell(grid, theta2, k)?.recall),
-      pN: num(nCell(nGrid, k, n)?.p),
-      rN: num(nCell(nGrid, k, n)?.r),
-      ndcg: num(gradedCell(graded, theta1, theta2, k)?.ndcg),
-    },
+    sysRow,
     {
       name: '先验',
       p: num(gridCell(prior.grid, theta1, k)?.precision),
@@ -252,16 +255,15 @@ export default function ClosedEvalReport({
   ]
 
   const gradedRows = (graded ?? []).filter((r) => r.lo === theta1 && r.hi === theta2)
-
   const coverageStats = `min ${na(report.coverage.min)} · 中位 ${na(report.coverage.median)} · max ${na(report.coverage.max)}`
   const calibre = report.calibre
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       {report.banner !== null && <Alert type="warning" showIcon title={report.banner} />}
       {report.warning !== null && <Alert type="warning" showIcon title={report.warning} />}
 
-      {/* 选择器：K / θ 对 / N（全组合预计算，切换零请求） */}
+      {/* 顶部指标口径选择器 + 4 栏关键结果速览 */}
       <div
         data-testid="report-params"
         className="ui-subpanel"
@@ -269,224 +271,283 @@ export default function ClosedEvalReport({
           display: 'flex',
           gap: 10,
           alignItems: 'center',
+          justifyContent: 'space-between',
           flexWrap: 'wrap',
           padding: '10px 14px',
         }}
       >
-        <Typography.Text style={{ fontSize: 13, fontWeight: 500, color: 'var(--ink-secondary)' }}>
-          指标口径：
-        </Typography.Text>
-        <Select
-          data-testid="param-k-select"
-          aria-label="K 档"
-          size="small"
-          style={{ width: 84 }}
-          value={k}
-          options={K_OPTIONS.map((v) => ({ value: v, label: String(v) }))}
-          virtual={false}
-          onChange={(v) => setParams((p) => ({ ...p, k: v }))}
-        />
-        <Select
-          data-testid="param-theta-pair-select"
-          aria-label="θ 对"
-          size="small"
-          style={{ width: 124 }}
-          value={`${theta1},${theta2}`}
-          options={THETA_PAIRS.map(([lo, hi]) => ({
-            value: `${lo},${hi}`,
-            label: `(${lo},${hi})`,
-          }))}
-          virtual={false}
-          onChange={(v) => {
-            const [lo, hi] = v.split(',').map(Number)
-            setParams((p) => ({ ...p, theta1: lo, theta2: hi }))
-          }}
-        />
-        <Select
-          data-testid="param-n-select"
-          aria-label="N 档"
-          size="small"
-          style={{ width: 84 }}
-          value={n}
-          options={N_OPTIONS.map((v) => ({ value: v, label: String(v) }))}
-          virtual={false}
-          onChange={(v) => setParams((p) => ({ ...p, n: v }))}
-        />
-      </div>
-
-      <div className="ui-report-section" data-testid="baseline-section">
-        <Typography.Title level={5} className="ui-section-heading">
-          基线对照
-        </Typography.Title>
-        <Table<BaselineRow>
-          rowKey="name"
-          columns={baselineColumns}
-          dataSource={baselineRows}
-          pagination={false}
-          size="small"
-        />
-      </div>
-
-      <div className="ui-report-section" data-testid="funnel-section">
-        <OverallFunnel runId={runId} />
-      </div>
-
-      <div className="ui-report-section" data-testid="grid-section">
-        <Typography.Title level={5} className="ui-section-heading">
-          θ×K 网格
-        </Typography.Title>
-        <Table<GridRow>
-          rowKey={(r) => `${r.theta}-${r.k}`}
-          columns={gridColumns}
-          dataSource={grid}
-          pagination={false}
-          size="small"
-        />
-      </div>
-
-      <div className="ui-report-section" data-testid="n-grid-section">
-        <Typography.Title level={5} className="ui-section-heading">
-          N×K 网格
-        </Typography.Title>
-        <Table<NGridRow>
-          rowKey={(r) => `${r.k}-${r.n}`}
-          columns={nGridColumns}
-          dataSource={nGrid ?? []}
-          pagination={false}
-          size="small"
-        />
-        <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
-          R = 交集/实际窗大小（真值数量，稠密 gt 下 = 交集/(N·K)）。 (K=20, N=3) 真值窗 =
-          top-60/83（宇宙 72%），解释力弱；论文引用 口径建议 N≤2。
+        <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+          <Typography.Text style={{ fontSize: 13, fontWeight: 500, color: 'var(--ink-secondary)' }}>
+            指标口径：
+          </Typography.Text>
+          <Select
+            data-testid="param-k-select"
+            aria-label="K 档"
+            size="small"
+            style={{ width: 84 }}
+            value={k}
+            options={K_OPTIONS.map((v) => ({ value: v, label: String(v) }))}
+            virtual={false}
+            onChange={(v) => setParams((p) => ({ ...p, k: v }))}
+          />
+          <Select
+            data-testid="param-theta-pair-select"
+            aria-label="θ 对"
+            size="small"
+            style={{ width: 124 }}
+            value={`${theta1},${theta2}`}
+            options={THETA_PAIRS.map(([lo, hi]) => ({
+              value: `${lo},${hi}`,
+              label: `(${lo},${hi})`,
+            }))}
+            virtual={false}
+            onChange={(v) => {
+              const [lo, hi] = v.split(',').map(Number)
+              setParams((p) => ({ ...p, theta1: lo, theta2: hi }))
+            }}
+          />
+          <Select
+            data-testid="param-n-select"
+            aria-label="N 档"
+            size="small"
+            style={{ width: 84 }}
+            value={n}
+            options={N_OPTIONS.map((v) => ({ value: v, label: String(v) }))}
+            virtual={false}
+            onChange={(v) => setParams((p) => ({ ...p, n: v }))}
+          />
+        </div>
+        <Typography.Text type="secondary" className="ui-num" style={{ fontSize: 12.5 }}>
+          {`样本 ${report.sample_accounting.ok} / ${report.sample_accounting.total} 成功 · 失败 ${report.sample_accounting.failed}`}
         </Typography.Text>
       </div>
 
-      <div className="ui-report-section" data-testid="ndcg-section">
-        <div className="ui-bento-2">
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
-            <Typography.Title level={5} className="ui-section-heading">
-              nDCG（连续增益）
-            </Typography.Title>
-            <Table<NdcgRow>
-              rowKey={(r) => `cont-${r.k}`}
-              columns={ndcgContColumns}
-              dataSource={continuous ?? []}
-              pagination={false}
-              size="small"
-            />
+      <div className="ui-stat-grid-4">
+        <div className="ui-subpanel">
+          <div className="ui-stat-label">{`P@${k}(θ${theta1})`}</div>
+          <div className="ui-stat-value" style={{ fontSize: 22, color: 'var(--accent)' }}>
+            {na(sysRow.p)}
           </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
-            <Typography.Title level={5} className="ui-section-heading">
-              nDCG（三档分级）
-            </Typography.Title>
-            <Table<GradedNdcgRow>
-              rowKey={(r) => `graded-${r.lo}-${r.hi}-${r.k}`}
-              columns={ndcgGradedColumns}
-              dataSource={gradedRows}
-              pagination={false}
-              size="small"
-            />
+        </div>
+        <div className="ui-subpanel">
+          <div className="ui-stat-label">{`R@${k}(θ${theta2})`}</div>
+          <div className="ui-stat-value" style={{ fontSize: 22 }}>
+            {na(sysRow.r)}
+          </div>
+        </div>
+        <div className="ui-subpanel">
+          <div className="ui-stat-label">{`P@${k}(N=${n})`}</div>
+          <div className="ui-stat-value" style={{ fontSize: 22 }}>
+            {na(sysRow.pN)}
+          </div>
+        </div>
+        <div className="ui-subpanel">
+          <div className="ui-stat-label">{`nDCG@${k}三档(${theta1},${theta2})`}</div>
+          <div className="ui-stat-value" style={{ fontSize: 22 }}>
+            {na(sysRow.ndcg)}
           </div>
         </div>
       </div>
 
-      <div className="ui-report-section">
-        <div className="ui-bento-2">
-          <div
-            data-testid="coverage-section"
-            style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}
-          >
-            <Typography.Title level={5} className="ui-section-heading">
-              覆盖分布
-            </Typography.Title>
-            <BarChart items={coverageBars(report.coverage.values)} />
-            <Typography.Text type="secondary" className="ui-num" style={{ fontSize: 12.5 }}>
-              {coverageStats}
-            </Typography.Text>
-          </div>
+      <Tabs
+        items={[
+          {
+            key: 'overview',
+            label: '总览与漏斗',
+            children: (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+                <div data-testid="baseline-section" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <Typography.Title level={5} className="ui-section-heading">
+                    基线对照
+                  </Typography.Title>
+                  <Table<BaselineRow>
+                    rowKey="name"
+                    columns={baselineColumns}
+                    dataSource={baselineRows}
+                    pagination={false}
+                    size="small"
+                  />
+                </div>
 
-          <div
-            data-testid="spearman-section"
-            style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <Typography.Title level={5} className="ui-section-heading">
-                Spearman 相关性
-              </Typography.Title>
-              <Typography.Text className="ui-count-pill">
-                {`宏 ${na(report.spearman.macro)}`}
-              </Typography.Text>
-            </div>
-            <Collapse
-              size="small"
-              items={[
-                {
-                  key: 'per-movie',
-                  label: '每片 Spearman',
-                  children: (
-                    <Table
-                      rowKey="tt"
-                      columns={perMovieColumns}
-                      dataSource={report.spearman.per_movie}
+                <div data-testid="funnel-section">
+                  <OverallFunnel runId={runId} />
+                </div>
+
+                <div className="ui-bento-2">
+                  <div
+                    data-testid="coverage-section"
+                    style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}
+                  >
+                    <Typography.Title level={5} className="ui-section-heading">
+                      覆盖分布
+                    </Typography.Title>
+                    <BarChart items={coverageBars(report.coverage.values)} />
+                    <Typography.Text type="secondary" className="ui-num" style={{ fontSize: 12.5 }}>
+                      {coverageStats}
+                    </Typography.Text>
+                  </div>
+
+                  <div
+                    data-testid="spearman-section"
+                    style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                      <Typography.Title level={5} className="ui-section-heading">
+                        Spearman 相关性
+                      </Typography.Title>
+                      <Typography.Text className="ui-count-pill">
+                        {`宏 ${na(report.spearman.macro)}`}
+                      </Typography.Text>
+                    </div>
+                    <Collapse
+                      size="small"
+                      items={[
+                        {
+                          key: 'per-movie',
+                          label: '每片 Spearman',
+                          children: (
+                            <Table
+                              rowKey="tt"
+                              columns={perMovieColumns}
+                              dataSource={report.spearman.per_movie}
+                              pagination={false}
+                              size="small"
+                            />
+                          ),
+                        },
+                      ]}
+                    />
+                  </div>
+                </div>
+              </div>
+            ),
+          },
+          {
+            key: 'grids',
+            label: '指标网格（θ×K / N×K / nDCG）',
+            children: (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+                <div data-testid="grid-section" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <Typography.Title level={5} className="ui-section-heading">
+                    θ×K 网格
+                  </Typography.Title>
+                  <Table<GridRow>
+                    rowKey={(r) => `${r.theta}-${r.k}`}
+                    columns={gridColumns}
+                    dataSource={grid}
+                    pagination={false}
+                    size="small"
+                  />
+                </div>
+
+                <div data-testid="n-grid-section" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <Typography.Title level={5} className="ui-section-heading">
+                    N×K 网格
+                  </Typography.Title>
+                  <Table<NGridRow>
+                    rowKey={(r) => `${r.k}-${r.n}`}
+                    columns={nGridColumns}
+                    dataSource={nGrid ?? []}
+                    pagination={false}
+                    size="small"
+                  />
+                  <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
+                    R = 交集/实际窗大小（真值数量，稠密 gt 下 = 交集/(N·K)）。 (K=20, N=3) 真值窗 =
+                    top-60/83（宇宙 72%），解释力弱；论文引用 口径建议 N≤2。
+                  </Typography.Text>
+                </div>
+
+                <div data-testid="ndcg-section" className="ui-bento-2">
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
+                    <Typography.Title level={5} className="ui-section-heading">
+                      nDCG（连续增益）
+                    </Typography.Title>
+                    <Table<NdcgRow>
+                      rowKey={(r) => `cont-${r.k}`}
+                      columns={ndcgContColumns}
+                      dataSource={continuous ?? []}
                       pagination={false}
                       size="small"
                     />
-                  ),
-                },
-              ]}
-            />
-          </div>
-        </div>
-      </div>
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
+                    <Typography.Title level={5} className="ui-section-heading">
+                      nDCG（三档分级）
+                    </Typography.Title>
+                    <Table<GradedNdcgRow>
+                      rowKey={(r) => `graded-${r.lo}-${r.hi}-${r.k}`}
+                      columns={ndcgGradedColumns}
+                      dataSource={gradedRows}
+                      pagination={false}
+                      size="small"
+                    />
+                  </div>
+                </div>
+              </div>
+            ),
+          },
+          {
+            key: 'movies',
+            label: '单片诊断',
+            children: (
+              <div data-testid="movie-section">
+                <ClosedEvalMovieTable runId={runId} params={params} showOverallFunnel={false} />
+              </div>
+            ),
+          },
+          {
+            key: 'artifacts',
+            label: `异常与产物${report.failed_movies.length > 0 ? `（${report.failed_movies.length} 失败）` : ''}`,
+            children: (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+                {report.failed_movies.length > 0 ? (
+                  <div data-testid="failed-section" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <Typography.Title level={5} className="ui-section-heading">
+                      {`失败影片（${report.failed_movies.length}）`}
+                    </Typography.Title>
+                    <Table
+                      rowKey="tt"
+                      columns={failedColumns}
+                      dataSource={report.failed_movies}
+                      pagination={false}
+                      size="small"
+                    />
+                  </div>
+                ) : (
+                  <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="本批无失败影片" />
+                )}
 
-      <div className="ui-report-section" data-testid="movie-section">
-        <Typography.Title level={5} className="ui-section-heading">
-          单片明细
-        </Typography.Title>
-        <ClosedEvalMovieTable runId={runId} params={params} showOverallFunnel={false} />
-      </div>
+                <div data-testid="downloads-section" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <Typography.Title level={5} className="ui-section-heading">
+                    产物下载
+                  </Typography.Title>
+                  <div className="ui-download-list">
+                    {DOWNLOADS.map((name) => (
+                      <a key={name} className="ui-download-pill" href={fileUrl(runId, name)} download>
+                        <DownloadIcon />
+                        <span>{name}</span>
+                      </a>
+                    ))}
+                  </div>
+                </div>
 
-      {report.failed_movies.length > 0 && (
-        <div className="ui-report-section" data-testid="failed-section">
-          <Typography.Title level={5} className="ui-section-heading">
-            {`失败影片（${report.failed_movies.length}）`}
-          </Typography.Title>
-          <Table
-            rowKey="tt"
-            columns={failedColumns}
-            dataSource={report.failed_movies}
-            pagination={false}
-            size="small"
-          />
-        </div>
-      )}
-
-      <div className="ui-report-section" data-testid="downloads-section">
-        <Typography.Title level={5} className="ui-section-heading">
-          产物下载
-        </Typography.Title>
-        <div className="ui-download-list">
-          {DOWNLOADS.map((name) => (
-            <a key={name} className="ui-download-pill" href={fileUrl(runId, name)} download>
-              <DownloadIcon />
-              <span>{name}</span>
-            </a>
-          ))}
-        </div>
-      </div>
-
-      <Alert
-        type="info"
-        showIcon
-        title="银标准口径"
-        description={
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <span>{report.note}</span>
-            <Typography.Text type="secondary" style={{ fontSize: 12 }} data-testid="calibre">
-              {`模型 ${calibre.llm_model} · 向量 ${calibre.embedding_model} · prompt ${naText(calibre.prompt_version)} · 词库 ${naText(calibre.library_version)} · 数据集 ${naText(calibre.dataset_id)} · GT ${naText(calibre.gt_sha8)}`}
-            </Typography.Text>
-          </div>
-        }
+                <Alert
+                  type="info"
+                  showIcon
+                  title="银标准口径"
+                  description={
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      <span>{report.note}</span>
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }} data-testid="calibre">
+                        {`模型 ${calibre.llm_model} · 向量 ${calibre.embedding_model} · prompt ${naText(calibre.prompt_version)} · 词库 ${naText(calibre.library_version)} · 数据集 ${naText(calibre.dataset_id)} · GT ${naText(calibre.gt_sha8)}`}
+                      </Typography.Text>
+                    </div>
+                  }
+                />
+              </div>
+            ),
+          },
+        ]}
       />
     </div>
   )

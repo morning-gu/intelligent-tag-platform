@@ -1,10 +1,12 @@
-// 联网搜索评测页（admin）：零漂移干跑联网搜索管线（获奖新词 + 库内来源命中）。
+// 联网搜索评测工作台（历史与报告优先 + 滑出抽屉新建评测）：
 import {
   Alert,
   Button,
+  Drawer,
   Form,
   Input,
   Popconfirm,
+  Popover,
   Progress,
   Radio,
   Select,
@@ -118,6 +120,9 @@ export default function WebSearchEval() {
   const [runs, setRuns] = useState<WebSearchRunSummary[]>([])
   const [runsLoading, setRunsLoading] = useState(false)
   const [runsError, setRunsError] = useState<string | null>(null)
+
+  const [createOpen, setCreateOpen] = useState(false)
+  const [rootPopoverOpen, setRootPopoverOpen] = useState(false)
 
   const [activeRun, setActiveRun] = useState<RunStatus | null>(null)
   const [closedBusyRunId, setClosedBusyRunId] = useState<string | null>(null)
@@ -275,6 +280,7 @@ export default function WebSearchEval() {
       message.success('数据集根已应用')
       setEffectiveRoot(info.root)
       localStorage.setItem(ROOT_LS_KEY, value)
+      setRootPopoverOpen(false)
       try {
         const rows = await listWebSearchDatasets()
         setDatasets(rows)
@@ -373,6 +379,7 @@ export default function WebSearchEval() {
     try {
       const { run_id } = await startWebSearchRun(req)
       message.success(`已受理联网搜索评测 run ${run_id}`)
+      setCreateOpen(false)
       setActiveRun({
         run_id,
         status: 'running',
@@ -433,10 +440,7 @@ export default function WebSearchEval() {
     }
   }
 
-  const datasetOptions = datasets.map((d) => ({
-    value: d.id,
-    label: d.id,
-  }))
+  const datasetOptions = datasets.map((d) => ({ value: d.id, label: d.id }))
 
   const busyHint =
     activeRun !== null
@@ -451,11 +455,19 @@ export default function WebSearchEval() {
     {
       title: '操作',
       key: 'actions',
-      width: 78,
+      width: 132,
       render: (_, r) => {
         const deletable = TERMINAL_STATUSES.has(r.status)
         return (
-          <span onClick={(e) => e.stopPropagation()}>
+          <Space size={6} onClick={(e) => e.stopPropagation()}>
+            <Button
+              type="link"
+              size="small"
+              style={{ paddingInline: 0 }}
+              onClick={() => void openReport(r.run_id)}
+            >
+              报告
+            </Button>
             <Popconfirm
               title="删除该 run 及其产物？"
               description="磁盘目录与历史记录一并移除，不可恢复"
@@ -464,15 +476,40 @@ export default function WebSearchEval() {
               disabled={!deletable}
               onConfirm={() => void handleDelete(r.run_id)}
             >
-              <Button danger size="small" disabled={!deletable}>
+              <Button danger size="small" type="text" disabled={!deletable}>
                 删除
               </Button>
             </Popconfirm>
-          </span>
+          </Space>
         )
       },
     },
   ]
+
+  const rootEditor = (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10, width: 380 }}>
+      <Typography.Text strong style={{ fontSize: 13 }}>
+        切换评测数据集根目录
+      </Typography.Text>
+      <Input
+        aria-label="数据集根路径"
+        value={rootInput}
+        onChange={(e) => setRootInput(e.target.value)}
+        placeholder="服务器上的数据集根目录，如 /cache/MovieTags"
+      />
+      <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+        <Button
+          type="primary"
+          size="small"
+          onClick={() => void applyRoot()}
+          loading={applyingRoot}
+          disabled={rootInput.trim() === ''}
+        >
+          应用
+        </Button>
+      </div>
+    </div>
+  )
 
   return (
     <div className="ui-page">
@@ -480,148 +517,31 @@ export default function WebSearchEval() {
         title="联网搜索评测"
         subtitle="干跑联网搜索标签抽取管线，统计奖项新词、素材来源命中与检索证据覆盖"
         badge={<span className="ui-count-pill">{`${runs.length} 次记录`}</span>}
-      />
-
-      <div className="ui-config-bar">
-        <div className="ui-toolbar-group" style={{ flex: 1, minWidth: 260 }}>
-          <span className="ui-config-bar-label">
-            <FolderIcon />
-            <span>数据集根</span>
-          </span>
-          <Input
-            aria-label="数据集根路径"
-            value={rootInput}
-            onChange={(e) => setRootInput(e.target.value)}
-            placeholder="服务器上的数据集根目录，如 /cache/MovieTags"
-            style={{ maxWidth: 420, flex: 1 }}
-          />
-          <Button
-            onClick={() => void applyRoot()}
-            loading={applyingRoot}
-            disabled={rootInput.trim() === ''}
-          >
-            应用
-          </Button>
-        </div>
-        <Typography.Text className="ui-config-bar-effective">
-          {`当前生效：${effectiveRoot ?? '未知'}`}
-        </Typography.Text>
-      </div>
-
-      <section className="ui-surface">
-        <div className="ui-surface-header">
-          <h2 className="ui-surface-title">新建评测</h2>
-          <span className="ui-surface-meta">评测链零 DB，与闭环/开放评测三方互斥</span>
-        </div>
-
-        {datasetsError !== null && (
-          <Alert
-            type="error"
-            showIcon
-            title="数据集列表加载失败"
-            description={datasetsError}
-            style={{ marginBottom: 14 }}
-          />
-        )}
-        {startError !== null && (
-          <Alert
-            type="error"
-            showIcon
-            title="起跑输入校验失败"
-            description={startError}
-            style={{ marginBottom: 14 }}
-          />
-        )}
-
-        <Form
-          form={createForm}
-          layout="vertical"
-          onFinish={(values) => void handleStart(values)}
-        >
-          <div className="ui-form-grid">
-            <Form.Item
-              name="dataset"
-              label="数据集"
-              rules={[{ required: true, message: '请选择评测数据集' }]}
-            >
-              <Select
-                aria-label="数据集"
-                options={datasetOptions}
-                placeholder="选择评测数据集"
-                onChange={() => createForm.setFieldValue('ids', undefined)}
-              />
-            </Form.Item>
-            <Form.Item
-              name="library_xlsx_path"
-              label="标签库 xlsx 路径"
-              rules={[{ required: true, whitespace: true, message: '请填写标签库 xlsx 文件路径' }]}
-              extra="评测链零 DB：标签库从这份 xlsx 装配，文件不存在或解析失败将被 422 拒绝"
-            >
-              <Input
-                aria-label="标签库 xlsx 路径"
-                placeholder="服务器上的标签库 xlsx 文件路径，如 /cache/library.xlsx"
-              />
-            </Form.Item>
-            <Form.Item name="movieMode" label="影片集" initialValue="preset30">
-              <Radio.Group
-                options={[
-                  { value: 'preset30', label: '试点 30' },
-                  { value: 'all', label: '全部' },
-                  { value: 'custom', label: '自定义' },
-                ]}
-              />
-            </Form.Item>
-            <Form.Item name="search_provider" label="搜索服务商" initialValue="bocha">
-              <Radio.Group
-                options={[
-                  { value: 'bocha', label: '博查' },
-                  { value: 'baidu', label: '百度' },
-                ]}
-              />
-            </Form.Item>
-            {movieMode === 'custom' && (
-              <Form.Item
-                className="ui-form-span-2"
-                name="ids"
-                label="影片清单"
-                preserve={false}
-                rules={[{ required: true, message: '自定义影片集需至少选择一部影片' }]}
+        extra={
+          <>
+            <div className="ui-path-pill">
+              <FolderIcon />
+              <span className="ui-mono" style={{ fontSize: 12 }}>
+                {`当前生效：${effectiveRoot ?? '未知'}`}
+              </span>
+              <Popover
+                content={rootEditor}
+                trigger="click"
+                placement="bottomRight"
+                open={rootPopoverOpen}
+                onOpenChange={setRootPopoverOpen}
               >
-                <Select
-                  aria-label="影片清单"
-                  mode="multiple"
-                  showSearch
-                  filterOption={(input, option) => {
-                    const q = input.trim().toLowerCase()
-                    if (q === '') return true
-                    const value = String(option?.value ?? '').toLowerCase()
-                    const label = String(option?.label ?? '').toLowerCase()
-                    return value.includes(q) || label.includes(q)
-                  }}
-                  loading={moviesLoading}
-                  options={movies.map((m) => ({ value: m.tt, label: m.title }))}
-                  placeholder="搜索并选择影片（按标题或 tt 编号）"
-                />
-              </Form.Item>
-            )}
-          </div>
-          <Space wrap>
-            <Button
-              type="primary"
-              htmlType="submit"
-              loading={submitting}
-              disabled={
-                activeRun !== null || closedBusyRunId !== null || openBusyRunId !== null
-              }
-            >
-              起跑
+                <Button type="link" size="small" style={{ padding: '0 2px', height: 'auto' }}>
+                  切换目录
+                </Button>
+              </Popover>
+            </div>
+            <Button type="primary" onClick={() => setCreateOpen(true)}>
+              新建评测
             </Button>
-            {busyHint !== null && (
-              <Typography.Text type="secondary">{busyHint}</Typography.Text>
-            )}
-          </Space>
-        </Form>
-      </section>
+          </>
+        }
+      />
 
       {activeRun !== null && (
         <section className="ui-live-surface">
@@ -674,7 +594,7 @@ export default function WebSearchEval() {
           dataSource={runs}
           loading={runsLoading}
           rowClassName={(r) => (r.run_id === report?.runId ? 'ui-row-active' : '')}
-          pagination={{ showTotal: (t) => `共 ${t} 条` }}
+          pagination={{ pageSize: 8, showTotal: (t) => `共 ${t} 条` }}
           onRow={(row) => ({
             onClick: () => void openReport(row.run_id),
             style: { cursor: 'pointer' },
@@ -711,6 +631,141 @@ export default function WebSearchEval() {
           <WebSearchReportBody data={report.data} />
         </section>
       )}
+
+      <Drawer
+        title="新建联网搜索评测"
+        open={createOpen}
+        size={540}
+        onClose={() => setCreateOpen(false)}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          {datasetsError !== null && (
+            <Alert
+              type="error"
+              showIcon
+              title="数据集列表加载失败"
+              description={datasetsError}
+            />
+          )}
+          {startError !== null && (
+            <Alert
+              type="error"
+              showIcon
+              title="起跑输入校验失败"
+              description={startError}
+            />
+          )}
+          <div className="ui-subpanel" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <Typography.Text strong style={{ fontSize: 12.5 }}>
+              数据集根目录
+            </Typography.Text>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <Input
+                aria-label="数据集根路径"
+                value={rootInput}
+                onChange={(e) => setRootInput(e.target.value)}
+                placeholder="服务器上的数据集根目录，如 /cache/MovieTags"
+              />
+              <Button
+                onClick={() => void applyRoot()}
+                loading={applyingRoot}
+                disabled={rootInput.trim() === ''}
+              >
+                应用
+              </Button>
+            </div>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              {`当前生效：${effectiveRoot ?? '未知'}`}
+            </Typography.Text>
+          </div>
+
+          <Form
+            form={createForm}
+            layout="vertical"
+            onFinish={(values) => void handleStart(values)}
+          >
+            <Form.Item
+              name="dataset"
+              label="数据集"
+              rules={[{ required: true, message: '请选择评测数据集' }]}
+            >
+              <Select
+                aria-label="数据集"
+                options={datasetOptions}
+                placeholder="选择评测数据集"
+                onChange={() => createForm.setFieldValue('ids', undefined)}
+              />
+            </Form.Item>
+            <Form.Item
+              name="library_xlsx_path"
+              label="标签库 xlsx 路径"
+              rules={[{ required: true, whitespace: true, message: '请填写标签库 xlsx 文件路径' }]}
+              extra="评测链零 DB：标签库从这份 xlsx 装配，文件不存在或解析失败将被 422 拒绝"
+            >
+              <Input
+                aria-label="标签库 xlsx 路径"
+                placeholder="服务器上的标签库 xlsx 文件路径，如 /cache/library.xlsx"
+              />
+            </Form.Item>
+            <Form.Item name="movieMode" label="影片集" initialValue="preset30">
+              <Radio.Group
+                options={[
+                  { value: 'preset30', label: '试点 30' },
+                  { value: 'all', label: '全部' },
+                  { value: 'custom', label: '自定义' },
+                ]}
+              />
+            </Form.Item>
+            {movieMode === 'custom' && (
+              <Form.Item
+                name="ids"
+                label="影片清单"
+                preserve={false}
+                rules={[{ required: true, message: '自定义影片集需至少选择一部影片' }]}
+              >
+                <Select
+                  aria-label="影片清单"
+                  mode="multiple"
+                  showSearch
+                  filterOption={(input, option) => {
+                    const q = input.trim().toLowerCase()
+                    if (q === '') return true
+                    const value = String(option?.value ?? '').toLowerCase()
+                    const label = String(option?.label ?? '').toLowerCase()
+                    return value.includes(q) || label.includes(q)
+                  }}
+                  loading={moviesLoading}
+                  options={movies.map((m) => ({ value: m.tt, label: m.title }))}
+                  placeholder="搜索并选择影片（按标题或 tt 编号）"
+                />
+              </Form.Item>
+            )}
+            <Form.Item name="search_provider" label="搜索服务商" initialValue="bocha">
+              <Radio.Group
+                options={[
+                  { value: 'bocha', label: '博查' },
+                  { value: 'baidu', label: '百度' },
+                ]}
+              />
+            </Form.Item>
+            <Space wrap>
+              <Button
+                type="primary"
+                htmlType="submit"
+                loading={submitting}
+                disabled={
+                  activeRun !== null || closedBusyRunId !== null || openBusyRunId !== null
+                }
+              >
+                起跑
+              </Button>
+              {busyHint !== null && (
+                <Typography.Text type="secondary">{busyHint}</Typography.Text>
+              )}
+            </Space>
+          </Form>
+        </div>
+      </Drawer>
     </div>
   )
 }
@@ -756,23 +811,40 @@ function WebSearchReportBody({ data }: { data: WebSearchEvalReport }) {
           }
         />
       )}
-      <div
-        className="ui-subpanel"
-        style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
-      >
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 24 }}>
-          <Typography.Text className="ui-num">
-            奖项新词 <b>{summary.awards}</b> · 素材来源 <b>{summary.sources}</b>
-          </Typography.Text>
-          <Typography.Text className="ui-num">
-            新词占比 <b>{metricText(summary.new_ratio)}</b> · 有检索资料占比{' '}
-            <b>{metricText(summary.confidence_with_hits)}</b>
-          </Typography.Text>
+
+      <div className="ui-stat-grid-4">
+        <div className="ui-subpanel">
+          <div className="ui-stat-label">奖项新词</div>
+          <div className="ui-stat-value" style={{ fontSize: 22, color: 'var(--accent)' }}>
+            {summary.awards}
+          </div>
         </div>
+        <div className="ui-subpanel">
+          <div className="ui-stat-label">素材来源</div>
+          <div className="ui-stat-value" style={{ fontSize: 22 }}>
+            {summary.sources}
+          </div>
+        </div>
+        <div className="ui-subpanel">
+          <div className="ui-stat-label">新词占比</div>
+          <div className="ui-stat-value" style={{ fontSize: 22 }}>
+            {metricText(summary.new_ratio)}
+          </div>
+        </div>
+        <div className="ui-subpanel">
+          <div className="ui-stat-label">有检索资料占比</div>
+          <div className="ui-stat-value" style={{ fontSize: 22, color: 'var(--success-text)' }}>
+            {metricText(summary.confidence_with_hits)}
+          </div>
+        </div>
+      </div>
+
+      <div className="ui-meta-strip">
         <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
           {`样本 ${data.sample_accounting.ok}/${data.sample_accounting.total} 成功、${data.sample_accounting.failed} 失败 · LLM ${calibre.llm_model} · 检索 ${calibre.search_provider ?? '—'} · 库 ${calibre.library_version ?? '—'} · 提示词 ${calibre.prompt_version ?? '—'}`}
         </Typography.Text>
       </div>
+
       <Table<WebSearchEvalReport['movies'][number]>
         rowKey="tt"
         size="small"
@@ -798,6 +870,7 @@ function WebSearchReportBody({ data }: { data: WebSearchEvalReport }) {
           { title: '耗时(ms)', dataIndex: 'elapsed_ms' },
         ]}
       />
+
       {data.failed_movies.length > 0 && (
         <Alert
           type="error"

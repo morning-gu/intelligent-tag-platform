@@ -243,11 +243,21 @@ function rowOf(tt: string): HTMLElement {
   return screen.getByText(tt).closest('tr')!
 }
 
-/** 行的展开图标（antd 图标按钮无可访问名，走 class 查询）。 */
-function expandIconOf(row: HTMLElement): Element {
-  const icon = row.querySelector('.ant-table-row-expand-icon')
-  expect(icon).not.toBeNull()
-  return icon as Element
+/** 点击影片行打开右侧诊断抽屉。 */
+function openDrawerFor(tt: string) {
+  fireEvent.click(rowOf(tt))
+}
+
+/** 关闭右侧诊断抽屉。 */
+function closeDrawer() {
+  const closeBtn = document.querySelector('.ant-drawer-close')
+  expect(closeBtn).not.toBeNull()
+  fireEvent.click(closeBtn as Element)
+}
+
+/** 在诊断抽屉内切换到「管线追踪」页签。 */
+async function openTraceTab() {
+  fireEvent.click(await screen.findByRole('tab', { name: '管线追踪' }))
 }
 
 beforeEach(() => {
@@ -309,15 +319,13 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     expect(screen.queryByText(/0\.412709/)).not.toBeInTheDocument()
   })
 
-  it('展开懒加载明细并按 tt 缓存：双 hit 列渲染，收起再展开不重复请求', async () => {
+  it('点击行打开抽屉懒加载明细并按 tt 缓存：双 hit 列渲染，关闭再打开不重复请求', async () => {
     mockedGetRunMovieDetail.mockResolvedValue(DETAIL)
     render(<ClosedEvalMovieTable runId={RUN_ID} />)
     await screen.findByText('tt0000001')
 
-    fireEvent.click(expandIconOf(rowOf('tt0000001')))
+    openDrawerFor('tt0000001')
 
-    // 计分清单双 hit 门：t-101 ●●（双命中）、t-102 ●—（θ1 门命中、N 门未命中；
-    // tag_name null 回退 tag_id）、t-103 ——（gt 缺失）
     const hitRow = (await screen.findByText('动作')).closest('tr')!
     expect(within(hitRow).getAllByText('●')).toHaveLength(2)
     const fallbackRow = screen.getByText('t-102').closest('tr')!
@@ -326,8 +334,7 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     expect(screen.getByText('0.85')).toBeInTheDocument()
     const noGtRow = screen.getByText('爱情').closest('tr')!
     expect(within(noGtRow).getAllByText('—')).toHaveLength(2)
-    expect(within(noGtRow).getByText('暂无')).toBeInTheDocument() // GT 分缺失
-    // 空间外组与漏检组（漏检只显示 θ2 门命中行：夹具仅悲剧 gt 0.9 ≥ 0.8）
+    expect(within(noGtRow).getByText('暂无')).toBeInTheDocument()
     expect(screen.getByText('外空间甲')).toBeInTheDocument()
     const missNames = within(screen.getByTestId('detail-misses')).getAllByText(
       /^悲剧$/,
@@ -338,20 +345,19 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     expect(mockedGetRunMovieDetail).toHaveBeenCalledTimes(1)
     expect(mockedGetRunMovieDetail).toHaveBeenCalledWith(RUN_ID, 'tt0000001')
 
-    // 收起再展开：缓存命中，仍只 1 次请求。注意 rc-table v6 收起后展开行
-    // 保持挂载（display:none 隐藏不卸载），断言可见性变化而非节点移除
-    fireEvent.click(expandIconOf(rowOf('tt0000001')))
-    await waitFor(() => expect(screen.getByText('动作')).not.toBeVisible())
-    fireEvent.click(expandIconOf(rowOf('tt0000001')))
-    await waitFor(() => expect(screen.getByText('动作')).toBeVisible())
+    // 关闭再打开抽屉：缓存命中，仍只 1 次请求
+    closeDrawer()
+    await waitFor(() => expect(screen.queryByText('动作')).not.toBeInTheDocument())
+    openDrawerFor('tt0000001')
+    expect(await screen.findByText('动作')).toBeVisible()
     expect(mockedGetRunMovieDetail).toHaveBeenCalledTimes(1)
   })
 
-  it('失败片展开只渲染 error 原文，不发明细请求', async () => {
+  it('失败片打开抽屉只渲染 error 原文，不发明细请求', async () => {
     render(<ClosedEvalMovieTable runId={RUN_ID} />)
     await screen.findByText('tt0000003')
 
-    fireEvent.click(expandIconOf(rowOf('tt0000003')))
+    openDrawerFor('tt0000003')
 
     expect(await screen.findByText('LLM 超时')).toBeInTheDocument()
     expect(mockedGetRunMovieDetail).not.toHaveBeenCalled()
@@ -370,12 +376,12 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     expect(within(rowOf('tt0000001')).queryByText('暂无')).not.toBeInTheDocument()
   })
 
-  it('明细 fetch 失败：展开区显示 error.message', async () => {
+  it('明细 fetch 失败：抽屉显示 error.message', async () => {
     mockedGetRunMovieDetail.mockRejectedValueOnce(new Error('boom'))
     render(<ClosedEvalMovieTable runId={RUN_ID} />)
     await screen.findByText('tt0000001')
 
-    fireEvent.click(expandIconOf(rowOf('tt0000001')))
+    openDrawerFor('tt0000001')
 
     expect(await screen.findByText('boom')).toBeInTheDocument()
   })
@@ -387,10 +393,9 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     render(<ClosedEvalMovieTable runId={RUN_ID} />)
     await screen.findByText('tt0000001')
 
-    fireEvent.click(expandIconOf(rowOf('tt0000001')))
+    openDrawerFor('tt0000001')
+    await openTraceTab()
 
-    // 五阶段主链 mini BarChart（复用 FunnelBars）：门控过 = 提及 4 − 门控丢弃 1
-    // = 3；挂载成 = 3 − 挂载失败 1 = 2；显式 max=召回 5 行间可比
     const bar = await screen.findByTestId('detail-funnel')
     const barValues = [
       ['召回', '5'],
@@ -403,7 +408,6 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
       const barRow = within(bar).getByTestId(`bar-row-${label}`)
       expect(within(barRow).getByText(value)).toBeInTheDocument()
     }
-    // 次要计数：分流/编造/批次（含解析重试）/输出上限
     expect(bar).toHaveTextContent('门控丢弃 1')
     expect(bar).toHaveTextContent('挂载失败 1')
     expect(bar).toHaveTextContent('上限截断 1')
@@ -413,8 +417,6 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
   })
 
   it('召回 0 的单片明细：五行 bar-row 渲染无 NaN（BarChart 全 0 兜底为 1）', async () => {
-    // 候选全灭片：主链五键全 0（真实求和 0，可渲染——与 None≠0「算不出」
-    // 区分）；BarChart 显式 max=召回 0 非正 → 逐行兜底 1 防除零，不渲染 NaN
     mockedGetRunMovieDetail.mockResolvedValue({
       ...DETAIL,
       trace: {
@@ -428,7 +430,8 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     render(<ClosedEvalMovieTable runId={RUN_ID} />)
     await screen.findByText('tt0000001')
 
-    fireEvent.click(expandIconOf(rowOf('tt0000001')))
+    openDrawerFor('tt0000001')
+    await openTraceTab()
 
     const bar = await screen.findByTestId('detail-funnel')
     for (const label of ['召回', '提及', '门控过', '挂载成', '产出'] as const) {
@@ -443,22 +446,20 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     render(<ClosedEvalMovieTable runId={RUN_ID} />)
     await screen.findByText('tt0000001')
 
-    fireEvent.click(expandIconOf(rowOf('tt0000001')))
+    openDrawerFor('tt0000001')
+    await openTraceTab()
 
     const traceArea = await screen.findByTestId('detail-trace')
-    // 服务端序=召回序，不重排：五候选按数组序出（tag_name null 回退 tag_id）
     const names = within(traceArea)
       .getAllByText(/^(保留候选|c-2|门控候选|挂载候选|截断候选)$/)
       .map((el) => el.textContent)
     expect(names).toEqual(['保留候选', 'c-2', '门控候选', '挂载候选', '截断候选'])
-    // unmentioned 行 applicability/sf 双 null → A/Sf 两格暂无；gate 行 sf null → 一格暂无
     const unmentionedRow = within(traceArea).getByText('c-2').closest('tr')!
     expect(within(unmentionedRow).getAllByText('暂无')).toHaveLength(2)
     const gateRow = within(traceArea).getByText('门控候选').closest('tr')!
     expect(within(gateRow).getByText('暂无')).toBeInTheDocument()
     expect(within(gateRow).getByText('门控丢弃')).toBeInTheDocument()
 
-    // 结局筛选（本地受控状态）：选「门控丢弃」→ 只剩门控行
     fireEvent.mouseDown(screen.getByTestId('trace-outcome-select'))
     fireEvent.click(await screen.findByTitle('门控丢弃'))
     await waitFor(() => {
@@ -476,12 +477,9 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     render(<ClosedEvalMovieTable runId={RUN_ID} />)
     await screen.findByText('tt0000001')
 
-    fireEvent.click(expandIconOf(rowOf('tt0000001')))
+    openDrawerFor('tt0000001')
 
     const misses = await screen.findByTestId('detail-misses')
-    // 夹具四行漏检：悲剧 gt 0.9（miss_theta2 真门命中）、悬疑 0.6/喜剧 0.5/
-    // 动画 0.4（<θ2=0.8，仅 N 门）→ 只显示悲剧（显示优化 2026-12-02 第二批
-    // ——miss_n/miss_theta2 字段与判定保留）
     const missRow = within(misses).getByText('悲剧').closest('tr')!
     expect(within(missRow).getByText('●')).toBeInTheDocument()
     expect(within(missRow).getByText('未召回')).toBeInTheDocument()
@@ -495,16 +493,16 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     render(<ClosedEvalMovieTable runId={RUN_ID} />)
     await screen.findByText('tt0000001')
 
-    fireEvent.click(expandIconOf(rowOf('tt0000001')))
+    openDrawerFor('tt0000001')
+    expect(within(await screen.findByTestId('detail-misses')).getAllByText('暂无')).toHaveLength(1)
 
+    await openTraceTab()
     expect(await screen.findByTestId('detail-trace-absent')).toHaveTextContent(
       '本 run 早于管线追踪功能，无解剖数据',
     )
     expect(screen.queryByTestId('detail-funnel')).not.toBeInTheDocument()
     expect(screen.queryByTestId('detail-trace')).not.toBeInTheDocument()
     expect(screen.queryByTestId('llm-raw-download')).not.toBeInTheDocument()
-    // 老 run 的漏检只剩 θ2 门行（悲剧），lost_at null → 丢失环节 1 个「暂无」
-    expect(within(screen.getByTestId('detail-misses')).getAllByText('暂无')).toHaveLength(1)
   })
 
   it('下载 404：fetch mock 404 → message.error 透出，不崩视图', async () => {
@@ -520,20 +518,18 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     render(<ClosedEvalMovieTable runId={RUN_ID} />)
     await screen.findByText('tt0000001')
 
-    fireEvent.click(expandIconOf(rowOf('tt0000001')))
+    openDrawerFor('tt0000001')
+    await openTraceTab()
     fireEvent.click(await screen.findByTestId('llm-raw-download'))
 
-    // 请求打在新端点上；后端 detail 经 message.error 透出
     await waitFor(() =>
       expect(vi.mocked(fetch)).toHaveBeenCalledWith(movieRawUrl(RUN_ID, 'tt0000001')))
     expect(await screen.findByText(/原始输出下载失败/)).toBeInTheDocument()
     expect(screen.getByText(/该 run 无此影片的原始输出/)).toBeInTheDocument()
-    // 视图不崩：踪迹表仍在
     expect(screen.getByTestId('detail-trace')).toBeInTheDocument()
   })
 
-  it('runId 切换后：A run 在途明细不落入 B run 缓存，B run 展开重新请求', async () => {
-    // run A 的明细用未决 promise 卡住（模拟在途），run B 的明细即时返回
+  it('runId 切换后：A run 在途明细不落入 B run 缓存，B run 打开抽屉重新请求', async () => {
     let resolveA!: (d: MovieDetail) => void
     mockedGetRunMovieDetail.mockImplementation((rid: string) => {
       if (rid === 'run-A') {
@@ -549,26 +545,23 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     })
     const { rerender } = render(<ClosedEvalMovieTable runId="run-A" />)
     await screen.findByText('tt0000001')
-    fireEvent.click(expandIconOf(rowOf('tt0000001')))
+    openDrawerFor('tt0000001')
     await waitFor(() => expect(mockedGetRunMovieDetail).toHaveBeenCalledWith('run-A', 'tt0000001'))
 
-    // 切到 run B（摘要重拉、展开态清空），A 的明细请求仍在途
     rerender(<ClosedEvalMovieTable runId="run-B" />)
     await screen.findByText('tt0000001')
 
-    // A 的在途请求此刻才 resolve：不得写成 B run 可命中的缓存
     await act(async () => {
       resolveA(DETAIL)
     })
-    fireEvent.click(expandIconOf(rowOf('tt0000001')))
+    openDrawerFor('tt0000001')
     expect(mockedGetRunMovieDetail).toHaveBeenCalledTimes(2)
     expect(mockedGetRunMovieDetail).toHaveBeenNthCalledWith(2, 'run-B', 'tt0000001')
-    // 渲染的是 run B 的明细（B 专属标签），而非 A 的缓存串写
     expect(await screen.findByText('运行乙专属')).toBeInTheDocument()
     expect(screen.queryByText('动作')).not.toBeInTheDocument()
   })
 
-  it('首次明细在途时收起再展开不重复请求（pending 去重）', async () => {
+  it('首次明细在途时关闭再打开不重复请求（pending 去重）', async () => {
     let resolve!: (d: MovieDetail) => void
     mockedGetRunMovieDetail.mockReturnValueOnce(
       new Promise<MovieDetail>((res) => {
@@ -577,54 +570,45 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     )
     render(<ClosedEvalMovieTable runId={RUN_ID} />)
     await screen.findByText('tt0000001')
-    fireEvent.click(expandIconOf(rowOf('tt0000001')))
+    openDrawerFor('tt0000001')
     await waitFor(() => expect(mockedGetRunMovieDetail).toHaveBeenCalledTimes(1))
 
-    // 在途窗口内收起再展开：pending 标记挡住重复请求
-    fireEvent.click(expandIconOf(rowOf('tt0000001')))
-    fireEvent.click(expandIconOf(rowOf('tt0000001')))
+    closeDrawer()
+    openDrawerFor('tt0000001')
     expect(mockedGetRunMovieDetail).toHaveBeenCalledTimes(1)
 
     await act(async () => {
       resolve(DETAIL)
     })
-    await waitFor(() => expect(screen.getByText('动作')).toBeVisible())
+    expect(await screen.findByText('动作')).toBeVisible()
   })
 
-  // ---------- 门参 props（报告重设计 2026-12-01：θ 选择器退役，报告页选择器经 params 透传） ----------
-
-  it('params props 切换：摘要带参重拉、明细缓存清空收起、再展开带参取数', async () => {
+  it('params props 切换：摘要带参重拉、明细缓存清空关闭抽屉、再打开带参取数', async () => {
     mockedGetRunMovies
       .mockResolvedValueOnce(SUMMARY)
       .mockResolvedValueOnce({ ...SUMMARY, k: 15, theta1: 0.5 })
     mockedGetRunMovieDetail.mockResolvedValue(DETAIL)
     const { rerender } = render(<ClosedEvalMovieTable runId={RUN_ID} />)
     await screen.findByText('tt0000001')
-    fireEvent.click(expandIconOf(rowOf('tt0000001')))
+    openDrawerFor('tt0000001')
     await screen.findByText('动作')
     expect(mockedGetRunMovieDetail).toHaveBeenCalledTimes(1)
 
-    // 报告页选择器切 K=15/θ1=0.5 → params 变化：重拉摘要带参；
-    // 明细不自动重拉但缓存清空、展开行收起
     rerender(<ClosedEvalMovieTable runId={RUN_ID}
       params={{ k: 15, theta1: 0.5, theta2: 0.8, n: 2 }} />)
     await waitFor(() => expect(mockedGetRunMovies).toHaveBeenCalledTimes(2))
     expect(mockedGetRunMovies).toHaveBeenNthCalledWith(2, RUN_ID,
       { k: 15, theta1: 0.5, theta2: 0.8, n: 2 })
     expect(mockedGetRunMovieDetail).toHaveBeenCalledTimes(1)
-    await waitFor(() => {
-      const el = screen.queryByText('动作')
-      if (el !== null) expect(el).not.toBeVisible()
-    })
+    await waitFor(() => expect(screen.queryByText('动作')).not.toBeInTheDocument())
 
-    // 再展开同一行：缓存已清 → 第二次明细调用带参
-    fireEvent.click(expandIconOf(rowOf('tt0000001')))
+    openDrawerFor('tt0000001')
     await waitFor(() => expect(mockedGetRunMovieDetail).toHaveBeenCalledTimes(2))
     expect(mockedGetRunMovieDetail).toHaveBeenNthCalledWith(2, RUN_ID, 'tt0000001',
       { k: 15, theta1: 0.5, theta2: 0.8, n: 2 })
   })
 
-  it('params 切换时在途明细写回作废：不落缓存、重展开带参重新取数', async () => {
+  it('params 切换时在途明细写回作废：不落缓存、重开带参重新取数', async () => {
     let resolveOld!: (d: MovieDetail) => void
     mockedGetRunMovies.mockResolvedValue(SUMMARY)
     mockedGetRunMovieDetail.mockImplementation(
@@ -639,17 +623,16 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
       })
     const { rerender } = render(<ClosedEvalMovieTable runId={RUN_ID} />)
     await screen.findByText('tt0000001')
-    fireEvent.click(expandIconOf(rowOf('tt0000001')))
+    openDrawerFor('tt0000001')
     await waitFor(() => expect(mockedGetRunMovieDetail).toHaveBeenCalledTimes(1))
 
     rerender(<ClosedEvalMovieTable runId={RUN_ID}
       params={{ k: 15, theta1: 0.2, theta2: 0.8, n: 2 }} />)
     await waitFor(() => expect(mockedGetRunMovies).toHaveBeenCalledTimes(2))
 
-    // 旧请求此刻才 resolve：写回必须作废（代际已过）——不得落入缓存
     await act(async () => { resolveOld(DETAIL) })
 
-    fireEvent.click(expandIconOf(rowOf('tt0000001')))
+    openDrawerFor('tt0000001')
     await waitFor(() => expect(mockedGetRunMovieDetail).toHaveBeenCalledTimes(2))
     expect(mockedGetRunMovieDetail).toHaveBeenLastCalledWith(RUN_ID, 'tt0000001',
       { k: 15, theta1: 0.2, theta2: 0.8, n: 2 })
@@ -683,7 +666,8 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     mockedGetRunMovieDetail.mockResolvedValue(DETAIL)
     render(<ClosedEvalMovieTable runId={RUN_ID} />)
     await screen.findByText('tt0000001')
-    fireEvent.click(expandIconOf(rowOf('tt0000001')))
+    openDrawerFor('tt0000001')
+    await openTraceTab()
     const funnel = await screen.findByTestId('detail-funnel')
     fireEvent.click(within(funnel).getByTestId('bar-row-产出'))
     const traceArea = await screen.findByTestId('detail-trace')
@@ -705,7 +689,7 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     mockedGetRunMovieDetail.mockResolvedValue(joined)
     render(<ClosedEvalMovieTable runId={RUN_ID} />)
     await screen.findByText('tt0000001')
-    fireEvent.click(expandIconOf(rowOf('tt0000001')))
+    openDrawerFor('tt0000001')
     const producedTable = await screen.findByTestId('detail-produced')
 
     // c-1 行：跑 trace 联查出完整字段（A 5/召回分 0.9/批次 0/结局 保留）
@@ -983,20 +967,20 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     const { rerender } = render(<ClosedEvalMovieTable runId={RUN_ID} />)
     await screen.findByText('tt0000001')
 
-    // 先展开一行：明细取数并入缓存
-    fireEvent.click(expandIconOf(rowOf('tt0000001')))
+    // 先打开抽屉：明细取数并入缓存
+    openDrawerFor('tt0000001')
     await waitFor(() => expect(mockedGetRunMovieDetail).toHaveBeenCalledTimes(1))
     await screen.findByText('动作')
 
-    // params 切 θ1=0.4（报告页选择器）：重拉带参、缓存清空、展开收起
+    // params 切 θ1=0.4（报告页选择器）：重拉带参、缓存清空、抽屉关闭
     rerender(<ClosedEvalMovieTable runId={RUN_ID}
       params={{ k: 10, theta1: 0.4, theta2: 0.8, n: 2 }} />)
     await waitFor(() => expect(mockedGetRunMovies).toHaveBeenCalledTimes(2))
     expect(mockedGetRunMovies).toHaveBeenNthCalledWith(2, RUN_ID,
       { k: 10, theta1: 0.4, theta2: 0.8, n: 2 })
 
-    // 重展开：缓存已清 → 明细带参取数并回填缓存
-    fireEvent.click(expandIconOf(rowOf('tt0000001')))
+    // 重新打开抽屉：缓存已清 → 明细带参取数并回填缓存
+    openDrawerFor('tt0000001')
     await waitFor(() => expect(mockedGetRunMovieDetail).toHaveBeenCalledTimes(2))
     await screen.findByText('动作')
 
@@ -1007,7 +991,7 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     await waitFor(() => expect(mockedGetRunMovies).toHaveBeenCalledTimes(3))
     expect(mockedGetRunMovies).toHaveBeenNthCalledWith(3, RUN_ID,
       { k: 10, theta1: 0.4, theta2: 0.8, n: 2 })
-    expect(screen.getByText('tt0000001')).toBeInTheDocument()
+    expect(screen.getAllByText('tt0000001').length).toBeGreaterThanOrEqual(1)
     expect(screen.getByText('动作')).toBeVisible()
 
     // 重拉落地（行不变）→ 视图依旧：展开不收起、明细缓存命中不重发

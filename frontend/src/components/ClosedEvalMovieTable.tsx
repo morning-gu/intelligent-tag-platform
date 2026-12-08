@@ -1,7 +1,9 @@
-// 闭环评测单片明细表（badcase 视图）：run 的逐片摘要主表 + 行展开懒加载单片明细。
+// 闭环评测单片明细表（badcase 视图）：
+// - 逐片摘要主表（点击行或「诊断」打开右侧滑出式 Badcase 诊断抽屉，彻底消除表内套 5 张子表的深层嵌套）；
+// - 诊断抽屉分两标签页：「计分与漏检（计分清单 / 空间外 / θ2 漏检）」与「管线追踪（漏斗下钻 / 候选踪迹 / 原始输出下载）」。
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { JSX, Key } from 'react'
-import { Alert, Button, Select, Spin, Statistic, Table, Tag, Typography, message } from 'antd'
+import type { JSX } from 'react'
+import { Alert, Button, Drawer, Select, Space, Spin, Statistic, Table, Tabs, Tag, Typography, message } from 'antd'
 import type { TableProps } from 'antd'
 import BarChart from './BarChart'
 import { DownloadIcon } from './ui/Icons'
@@ -242,7 +244,7 @@ function FunnelBar({
   return (
     <div data-testid="detail-funnel" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
       <Typography.Title level={5} className="ui-section-heading">
-        管线漏斗
+        管线漏斗（点击阶段筛选下方候选）
       </Typography.Title>
       <FunnelBars counts={counts} onSelect={onSelect} />
       <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
@@ -271,7 +273,11 @@ function TraceSection({
   const columns: TableProps<TraceCandidate>['columns'] = [
     { title: '标签', key: 'tag', render: (_, c) => c.tag_name ?? c.tag_id },
     { title: '召回分', dataIndex: 'recall', render: na },
-    { title: '目录', dataIndex: 'dir_id', render: (v: string) => <span className="ui-mono">{v}</span> },
+    {
+      title: '目录',
+      dataIndex: 'dir_id',
+      render: (v: string) => <span className="ui-mono">{v}</span>,
+    },
     { title: '批次', dataIndex: 'batch', render: na },
     { title: 'A', dataIndex: 'applicability', render: na },
     { title: 'Sf', dataIndex: 'sf', render: na },
@@ -299,7 +305,7 @@ function TraceSection({
         dataSource={rows}
         pagination={false}
         size="small"
-        scroll={{ y: 240 }}
+        scroll={{ y: 320 }}
       />
     </div>
   )
@@ -370,91 +376,95 @@ function DetailGroups({ detail, runId }: { detail: MovieDetail; runId: string })
     }
   }
 
+  const missesTheta2 = detail.misses.filter((m) => m.miss_theta2)
+
   return (
-    <div
-      className="ui-subpanel ui-subpanel--accent"
-      style={{ display: 'flex', flexDirection: 'column', gap: 16 }}
-    >
-      <div data-testid="detail-produced" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-        <Typography.Title level={5} className="ui-section-heading">
-          计分清单
-        </Typography.Title>
-        <Table<ProducedTag>
-          rowKey="tag_id"
-          columns={producedColumns}
-          dataSource={detail.produced}
-          pagination={false}
-          size="small"
-          scroll={{ y: 240 }}
-          expandable={{
-            expandedRowRender: (t) => traceLineOf(t.tag_id),
-            rowExpandable: (t) => t.hit_theta1 !== undefined,
-          }}
-        />
-      </div>
-
-      <div className="ui-bento-2">
-        <div
-          data-testid="detail-out-of-space"
-          style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}
-        >
-          <Typography.Title level={5} className="ui-section-heading">
-            空间外
-          </Typography.Title>
-          <Table<OutOfSpaceTag>
-            rowKey="tag_id"
-            columns={outOfSpaceColumns}
-            dataSource={detail.out_of_space}
-            pagination={false}
-            size="small"
-          />
-        </div>
-        <div
-          data-testid="detail-misses"
-          style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}
-        >
-          <Typography.Title level={5} className="ui-section-heading">
-            漏检（θ2 门）
-          </Typography.Title>
-          <Table<MissTag>
-            rowKey="tag_id"
-            columns={missColumns}
-            dataSource={detail.misses.filter((m) => m.miss_theta2)}
-            pagination={false}
-            size="small"
-          />
-        </div>
-      </div>
-
-      {detail.trace === null ? (
-        <div data-testid="detail-trace-absent">
-          <Typography.Text type="secondary">
-            本 run 早于管线追踪功能，无解剖数据
-          </Typography.Text>
-        </div>
-      ) : (
-        <>
-          <FunnelBar counts={detail.trace.counts} onSelect={setTraceOutcome} />
-          <TraceSection
-            trace={detail.trace}
-            outcome={traceOutcome}
-            onOutcomeChange={setTraceOutcome}
-          />
-          <div>
-            <Button
-              size="small"
-              icon={<DownloadIcon />}
-              data-testid="llm-raw-download"
-              onClick={() => {
-                void downloadRaw()
-              }}
-            >
-              下载 LLM 原始输出
-            </Button>
-          </div>
-        </>
-      )}
-    </div>
+    <Tabs
+      items={[
+        {
+          key: 'scoring',
+          label: `计分与漏检（${detail.produced.length} / ${missesTheta2.length}）`,
+          children: (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+              <div data-testid="detail-produced" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <Typography.Title level={5} className="ui-section-heading">
+                  计分清单
+                </Typography.Title>
+                <Table<ProducedTag>
+                  rowKey="tag_id"
+                  columns={producedColumns}
+                  dataSource={detail.produced}
+                  pagination={false}
+                  size="small"
+                  scroll={{ y: 260 }}
+                  expandable={{
+                    expandedRowRender: (t) => traceLineOf(t.tag_id),
+                    rowExpandable: (t) => t.hit_theta1 !== undefined,
+                  }}
+                />
+              </div>
+              <div data-testid="detail-misses" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <Typography.Title level={5} className="ui-section-heading">
+                  漏检（θ2 门）
+                </Typography.Title>
+                <Table<MissTag>
+                  rowKey="tag_id"
+                  columns={missColumns}
+                  dataSource={missesTheta2}
+                  pagination={false}
+                  size="small"
+                />
+              </div>
+              <div data-testid="detail-out-of-space" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <Typography.Title level={5} className="ui-section-heading">
+                  空间外
+                </Typography.Title>
+                <Table<OutOfSpaceTag>
+                  rowKey="tag_id"
+                  columns={outOfSpaceColumns}
+                  dataSource={detail.out_of_space}
+                  pagination={false}
+                  size="small"
+                />
+              </div>
+            </div>
+          ),
+        },
+        {
+          key: 'trace',
+          label: '管线追踪',
+          children:
+            detail.trace === null ? (
+              <div data-testid="detail-trace-absent">
+                <Typography.Text type="secondary">
+                  本 run 早于管线追踪功能，无解剖数据
+                </Typography.Text>
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+                <FunnelBar counts={detail.trace.counts} onSelect={setTraceOutcome} />
+                <TraceSection
+                  trace={detail.trace}
+                  outcome={traceOutcome}
+                  onOutcomeChange={setTraceOutcome}
+                />
+                <div>
+                  <Button
+                    size="small"
+                    icon={<DownloadIcon />}
+                    data-testid="llm-raw-download"
+                    onClick={() => {
+                      void downloadRaw()
+                    }}
+                  >
+                    下载 LLM 原始输出
+                  </Button>
+                </div>
+              </div>
+            ),
+        },
+      ]}
+    />
   )
 }
 
@@ -475,7 +485,7 @@ export default function ClosedEvalMovieTable({
 }): JSX.Element {
   const [payload, setPayload] = useState<MovieSummaryPayload | null>(null)
   const [summaryError, setSummaryError] = useState<string | null>(null)
-  const [expandedKeys, setExpandedKeys] = useState<Key[]>([])
+  const [selectedRow, setSelectedRow] = useState<MovieSummaryRow | null>(null)
   const [details, setDetails] = useState<Map<string, 'pending' | MovieDetail | Error>>(new Map())
   const [refetchError, setRefetchError] = useState<string | null>(null)
   const genRef = useRef(0)
@@ -486,7 +496,6 @@ export default function ClosedEvalMovieTable({
   } | null>(null)
 
   const paramsKey = useMemo(() => JSON.stringify(params ?? null), [params])
-
   const effective = useMemo<MetricParams | undefined>(
     () => (paramsKey === 'null' ? undefined : (JSON.parse(paramsKey) as MetricParams)),
     [paramsKey],
@@ -511,7 +520,7 @@ export default function ClosedEvalMovieTable({
       setPayload(null)
       setSummaryError(null)
     }
-    setExpandedKeys([])
+    setSelectedRow(null)
     setDetails(new Map())
     setRefetchError(null)
     fetchMovies(runId, effective)
@@ -530,7 +539,7 @@ export default function ClosedEvalMovieTable({
     return () => {
       cancelled = true
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- paramsKey 是 params 的稳定序列化
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runId, paramsKey])
 
   useEffect(() => {
@@ -557,14 +566,12 @@ export default function ClosedEvalMovieTable({
     return () => {
       cancelled = true
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- effective 由 paramsKey 派生
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshTick, runId, paramsKey])
 
-  function handleExpand(expanded: boolean, record: MovieSummaryRow): void {
-    setExpandedKeys((keys) =>
-      expanded ? [...keys, record.tt] : keys.filter((k) => k !== record.tt),
-    )
-    if (!expanded || !record.ok) return
+  function openMovieInspector(record: MovieSummaryRow): void {
+    setSelectedRow(record)
+    if (!record.ok) return
     const key = detailKey(runId, record.tt)
     if (details.has(key)) return
     setDetails((prev) => new Map(prev).set(key, 'pending'))
@@ -582,9 +589,9 @@ export default function ClosedEvalMovieTable({
       })
   }
 
-  function renderDetail(record: MovieSummaryRow): JSX.Element {
+  function renderInspectorBody(record: MovieSummaryRow): JSX.Element {
     if (!record.ok) {
-      return <Typography.Text type="danger">{record.error}</Typography.Text>
+      return <Alert type="error" showIcon title="该片执行失败" description={record.error} />
     }
     const cached = details.get(detailKey(runId, record.tt))
     if (cached === undefined || cached === 'pending') return <Spin size="small" />
@@ -598,7 +605,11 @@ export default function ClosedEvalMovieTable({
     if (payload === null) return []
     return [
       { title: 'tt', dataIndex: 'tt', render: (v: string) => <span className="ui-mono">{v}</span> },
-      { title: '标题', dataIndex: 'title', render: (v: string) => <Typography.Text strong>{v}</Typography.Text> },
+      {
+        title: '标题',
+        dataIndex: 'title',
+        render: (v: string) => <Typography.Text strong>{v}</Typography.Text>,
+      },
       {
         title: '状态',
         dataIndex: 'ok',
@@ -630,8 +641,27 @@ export default function ClosedEvalMovieTable({
         sorter: byNumber('elapsed_ms'),
       },
       { title: '产出数', dataIndex: 'n_produced', sorter: byNumber('n_produced') },
+      {
+        title: '操作',
+        key: 'inspect',
+        width: 82,
+        render: (_, r) => (
+          <Button
+            type="link"
+            size="small"
+            style={{ paddingInline: 0 }}
+            onClick={(e) => {
+              e.stopPropagation()
+              openMovieInspector(r)
+            }}
+          >
+            诊断 →
+          </Button>
+        ),
+      },
     ]
-  }, [payload, effectiveTheta1, effectiveTheta2])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [payload, effectiveTheta1, effectiveTheta2, runId, details])
 
   if (summaryError !== null) {
     return <Alert type="error" showIcon title={summaryError} />
@@ -639,6 +669,7 @@ export default function ClosedEvalMovieTable({
   if (payload === null) {
     return <Spin />
   }
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       {showOverallFunnel && <RunFunnelSummary rows={payload.rows} />}
@@ -648,11 +679,11 @@ export default function ClosedEvalMovieTable({
         dataSource={payload.rows}
         pagination={false}
         size="small"
-        expandable={{
-          expandedRowKeys: expandedKeys,
-          onExpand: handleExpand,
-          expandedRowRender: renderDetail,
-        }}
+        rowClassName={(r) => (r.tt === selectedRow?.tt ? 'ui-row-active' : '')}
+        onRow={(record) => ({
+          onClick: () => openMovieInspector(record),
+          style: { cursor: 'pointer' },
+        })}
       />
       {refetchError !== null && (
         <Alert
@@ -662,6 +693,29 @@ export default function ClosedEvalMovieTable({
           title={`门参重拉失败，当前显示旧口径数据：${refetchError}`}
         />
       )}
+      <Drawer
+        open={selectedRow !== null}
+        onClose={() => setSelectedRow(null)}
+        size="min(780px, 95vw)"
+        destroyOnHidden
+        title={
+          selectedRow ? (
+            <Space size={8}>
+              <span>{selectedRow.title}</span>
+              <span className="ui-mono" style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
+                {selectedRow.tt}
+              </span>
+              <Tag color={selectedRow.ok ? 'green' : 'red'}>
+                {selectedRow.ok ? '成功' : '失败'}
+              </Tag>
+            </Space>
+          ) : (
+            '单片诊断'
+          )
+        }
+      >
+        {selectedRow !== null && renderInspectorBody(selectedRow)}
+      </Drawer>
     </div>
   )
 }

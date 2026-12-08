@@ -1,8 +1,11 @@
-// 开放评测报告视图（三维评审口径，分支式内容组织）：report.json 的只读渲染。
+// 开放评测报告视图（四标签页 + 逐片左列表右工作区分栏）：
+// - 顶部 4 栏核心通过率/新词占比 KPI 卡片 + 样本核算/耗时元信息带；
+// - 四标签页分治：总览与漏斗 | 逐片明细（左片右详分栏 + 产出/审计子标签）| 异常清单 | 产物与口径。
 import type { CandidateProvenance, CandidateSource } from '../api/candidateProvenance'
 import CandidateSourceTags, { WebMemeEvidence } from './CandidateSourceTags'
-import { Alert, Collapse, Descriptions, Space, Table, Tag, Typography } from 'antd'
+import { Alert, Descriptions, Empty, Space, Table, Tabs, Tag, Typography } from 'antd'
 import type { TableProps } from 'antd'
+import { useState } from 'react'
 import { formatDuration, formatTime } from '../api/time'
 import { OPEN_SCORE_DIMENSIONS } from '../shared/openScoring'
 import {
@@ -212,6 +215,7 @@ export default function OpenEvalReport({
   report: OpenEvalReportData
   runId: string
 }) {
+  const [selectedTt, setSelectedTt] = useState<string | null>(null)
   const { summary, sample_accounting: acc, judge, calibre } = report
   const passMode = calibre.review_config?.pass_mode
   const decisionLabel =
@@ -221,13 +225,17 @@ export default function OpenEvalReport({
     const rank = (m: OpenMovieRow) => (!m.ok ? 0 : m.review_error ? 1 : 2)
     return rank(a) - rank(b)
   })
+  const activeMovie =
+    movies.find((m) => m.tt === selectedTt) ?? movies[0] ?? null
+  const activeMovieRows = activeMovie ? movieLabelRows(activeMovie) : []
   const elapsed =
     report.started_at && report.finished_at
       ? Date.parse(report.finished_at) - Date.parse(report.started_at)
       : null
+  const issueCount = report.failed_movies.length + report.review_failed_movies.length
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       {report.banner.map((text) => (
         <Alert key={text} type="warning" showIcon title={text} />
       ))}
@@ -235,208 +243,328 @@ export default function OpenEvalReport({
         <Alert key={text} type="info" showIcon title={text} />
       ))}
 
-      <section className="ui-report-section" aria-label="汇总">
-        <Typography.Title level={5} className="ui-section-heading">
-          汇总
-        </Typography.Title>
-        <div className="ui-subpanel">
-          <Descriptions
-            size="small"
-            column={{ xs: 1, sm: 2, lg: 3 }}
-            items={[
-              {
-                key: 'movies',
-                label: '影片',
-                children: `${acc.ok} 产出成功（其中 ${acc.review_failed} 部评审失败） / ${acc.failed} 产出失败（共 ${acc.total}）`,
-              },
-              {
-                key: 'tags',
-                label: '产出标签',
-                children: `${summary.total_tags}（新词 ${summary.new_words} / 命中 ${summary.hits}）`,
-              },
-              {
-                key: 'reviewed',
-                label: '已评审',
-                children: `${summary.reviewed_tags} / ${summary.total_tags}（漏判或失败 ${summary.review_missing}，待评 ${summary.review_pending}）`,
-              },
-              {
-                key: 'pass',
-                label: '评审通过率',
-                children: (
-                  <Typography.Text strong style={{ color: 'var(--accent)' }}>
-                    {`${percent(summary.pass_rate)}（${summary.passed_tags}/${summary.judged_tags}）`}
-                  </Typography.Text>
-                ),
-              },
-              { key: 'new_pass', label: '新词通过率', children: percent(summary.new_pass) },
-              { key: 'hit_pass', label: '命中通过率', children: percent(summary.hit_pass) },
-              { key: 'new_ratio', label: '新词占比', children: percent(summary.new_ratio) },
-              { key: 'started', label: '开始时间', children: formatTime(report.started_at) },
-              { key: 'finished', label: '结束时间', children: formatTime(report.finished_at) },
-              { key: 'duration', label: '耗时', children: formatDuration(elapsed) },
-              {
-                key: 'undetermined',
-                label: '无法判断',
-                children: metrics ? `${metrics.undetermined_tags} 条` : NA,
-              },
-            ]}
-          />
+      <section aria-label="汇总" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div className="ui-stat-grid-4">
+          <div className="ui-subpanel">
+            <div className="ui-stat-label">评审通过率</div>
+            <div className="ui-stat-value" style={{ fontSize: 22, color: 'var(--accent)' }}>
+              {`${percent(summary.pass_rate)}`}
+            </div>
+            <div className="ui-stat-foot ui-num">
+              <span>{`${percent(summary.pass_rate)}（${summary.passed_tags}/${summary.judged_tags}）`}</span>
+            </div>
+          </div>
+          <div className="ui-subpanel">
+            <div className="ui-stat-label">新词通过率</div>
+            <div className="ui-stat-value" style={{ fontSize: 22, color: 'var(--success-text)' }}>
+              {percent(summary.new_pass)}
+            </div>
+            <div className="ui-stat-foot ui-num">
+              <span>{`新词 ${summary.new_words} 条`}</span>
+            </div>
+          </div>
+          <div className="ui-subpanel">
+            <div className="ui-stat-label">命中通过率</div>
+            <div className="ui-stat-value" style={{ fontSize: 22 }}>
+              {percent(summary.hit_pass)}
+            </div>
+            <div className="ui-stat-foot ui-num">
+              <span>{`命中 ${summary.hits} 条`}</span>
+            </div>
+          </div>
+          <div className="ui-subpanel">
+            <div className="ui-stat-label">新词占比</div>
+            <div className="ui-stat-value" style={{ fontSize: 22 }}>
+              {percent(summary.new_ratio)}
+            </div>
+            <div className="ui-stat-foot ui-num">
+              <span>{`总产出 ${summary.total_tags} 条`}</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="ui-meta-strip">
+          <div className="ui-meta-pair">
+            <span className="ui-meta-key">影片</span>
+            <span className="ui-meta-val ui-num">
+              {`${acc.ok} 产出成功（其中 ${acc.review_failed} 部评审失败） / ${acc.failed} 产出失败（共 ${acc.total}）`}
+            </span>
+          </div>
+          <div className="ui-meta-pair">
+            <span className="ui-meta-key">产出标签</span>
+            <span className="ui-meta-val ui-num">
+              {`${summary.total_tags}（新词 ${summary.new_words} / 命中 ${summary.hits}）`}
+            </span>
+          </div>
+          <div className="ui-meta-pair">
+            <span className="ui-meta-key">已评审</span>
+            <span className="ui-meta-val ui-num">
+              {`${summary.reviewed_tags} / ${summary.total_tags}（漏判或失败 ${summary.review_missing}，待评 ${summary.review_pending}）`}
+            </span>
+          </div>
+          <div className="ui-meta-pair">
+            <span className="ui-meta-key">无法判断</span>
+            <span className="ui-meta-val ui-num">
+              {metrics ? `${metrics.undetermined_tags} 条` : NA}
+            </span>
+          </div>
+          <div className="ui-meta-pair">
+            <span className="ui-meta-key">开始时间</span>
+            <span className="ui-meta-val ui-num">{formatTime(report.started_at)}</span>
+          </div>
+          <div className="ui-meta-pair">
+            <span className="ui-meta-key">结束时间</span>
+            <span className="ui-meta-val ui-num">{formatTime(report.finished_at)}</span>
+          </div>
+          <div className="ui-meta-pair">
+            <span className="ui-meta-key">耗时</span>
+            <span className="ui-meta-val ui-num">{formatDuration(elapsed)}</span>
+          </div>
         </div>
       </section>
 
-      {metrics && (
-        <section className="ui-report-section" aria-label="评分分布">
-          <Typography.Title level={5} className="ui-section-heading">
-            评分分布（独立评审，0-4）
-          </Typography.Title>
-          <OpenScoreDistribution rows={reviewDistribution(metrics)} />
-        </section>
-      )}
+      <Tabs
+        items={[
+          {
+            key: 'scores',
+            label: '评分与生产漏斗',
+            children: (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+                {metrics && (
+                  <section aria-label="评分分布" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <Typography.Title level={5} className="ui-section-heading">
+                      评分分布（独立评审，0-4）
+                    </Typography.Title>
+                    <OpenScoreDistribution rows={reviewDistribution(metrics)} />
+                  </section>
+                )}
+                <OpenJudgeSection judge={judge} />
+              </div>
+            ),
+          },
+          {
+            key: 'movies',
+            label: `逐片明细（${movies.length}）`,
+            children:
+              movies.length === 0 ? (
+                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无逐片数据" />
+              ) : (
+                <section aria-label="逐片明细" className="ui-split ui-split--narrow-rail">
+                  <aside className="ui-rail" aria-label="评测影片列表">
+                    <div className="ui-rail-header">
+                      <h3 className="ui-rail-title">影片列表</h3>
+                      <span className="ui-count-pill">{movies.length}</span>
+                    </div>
+                    <div className="ui-rail-body">
+                      {movies.map((m) => {
+                        const active = m.tt === activeMovie?.tt
+                        return (
+                          <button
+                            key={m.tt}
+                            type="button"
+                            className={`ui-rail-item${active ? ' ui-rail-item--active' : ''}`}
+                            onClick={() => setSelectedTt(m.tt)}
+                          >
+                            <div className="ui-rail-item-top">
+                              <span className="ui-rail-item-title">{m.title || m.tt}</span>
+                              {movieStatusTag(m)}
+                            </div>
+                            <div className="ui-rail-item-meta ui-num">
+                              <span className="ui-mono" style={{ fontSize: 11.5 }}>
+                                {m.tt}
+                              </span>
+                              <span>·</span>
+                              <span>{`${m.n_hits + m.n_new_words} 条`}</span>
+                              <span>·</span>
+                              <span>{`通过 ${percent(m.pass_rate)}`}</span>
+                            </div>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </aside>
 
-      <OpenJudgeSection judge={judge} />
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 14, minWidth: 0 }}>
+                    {activeMovie && (
+                      <>
+                        <div className="ui-subpanel" style={{ padding: '12px 14px' }}>
+                          <Space wrap size={10}>
+                            <Typography.Text strong style={{ fontSize: 15 }}>
+                              {activeMovie.title || activeMovie.tt}
+                            </Typography.Text>
+                            <span className="ui-mono" style={{ color: 'var(--ink-muted)' }}>
+                              {activeMovie.tt}
+                            </span>
+                            {movieStatusTag(activeMovie)}
+                            <Typography.Text type="secondary" className="ui-num" style={{ fontSize: 12.5 }}>
+                              {`${activeMovie.n_hits + activeMovie.n_new_words} 条标签 · 通过率 ${percent(activeMovie.pass_rate)} · 耗时 ${formatDuration(activeMovie.elapsed_ms)}`}
+                            </Typography.Text>
+                          </Space>
+                        </div>
 
-      {movies.length > 0 && (
-        <section className="ui-report-section" aria-label="逐片明细">
-          <Typography.Title level={5} className="ui-section-heading">
-            逐片明细
-          </Typography.Title>
-          <Collapse
-            items={movies.map((movie) => ({
-              key: movie.tt,
-              label: (
-                <Space wrap size={8}>
-                  <Typography.Text strong>{movie.title || movie.tt}</Typography.Text>
-                  <Typography.Text type="secondary" className="ui-mono">
-                    {movie.tt}
-                  </Typography.Text>
-                  {movieStatusTag(movie)}
-                  <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
-                    {movie.n_hits + movie.n_new_words} 条标签 · 通过率 {percent(movie.pass_rate)}{' '}
-                    · 耗时 {formatDuration(movie.elapsed_ms)}
-                  </Typography.Text>
-                </Space>
+                        {activeMovie.error && (
+                          <Alert type="error" showIcon title={activeMovie.error} />
+                        )}
+                        {activeMovie.review_error && (
+                          <Alert
+                            type="warning"
+                            showIcon
+                            title={`评审失败（产出保留，不计入通过率）：${activeMovie.review_error}`}
+                          />
+                        )}
+
+                        <Tabs
+                          size="small"
+                          items={[
+                            {
+                              key: 'tags',
+                              label: `标签评审（${activeMovieRows.length}）`,
+                              children: (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                                  {activeMovie.metrics && (
+                                    <OpenScoreDistribution
+                                      rows={reviewDistribution(activeMovie.metrics)}
+                                    />
+                                  )}
+                                  {activeMovieRows.length > 0 ? (
+                                    <Table<LabelRow>
+                                      size="small"
+                                      rowKey="key"
+                                      columns={labelColumns}
+                                      dataSource={activeMovieRows}
+                                      pagination={false}
+                                      expandable={{
+                                        expandedRowRender: (row) =>
+                                          labelDetail(row, decisionLabel),
+                                      }}
+                                    />
+                                  ) : (
+                                    <Empty
+                                      image={Empty.PRESENTED_IMAGE_SIMPLE}
+                                      description="该片暂无产出标签，请切换至「生产审计」查看候选淘汰原因"
+                                    />
+                                  )}
+                                </div>
+                              ),
+                            },
+                            {
+                              key: 'audit',
+                              label: '生产审计（候选去向与淘汰原因）',
+                              children: (
+                                <OpenEvalMovieAudit
+                                  key={`${runId}-${activeMovie.tt}`}
+                                  runId={runId}
+                                  tt={activeMovie.tt}
+                                />
+                              ),
+                            },
+                          ]}
+                        />
+                      </>
+                    )}
+                  </div>
+                </section>
               ),
-              children: (
-                <Space orientation="vertical" size={12} style={{ display: 'flex' }}>
-                  {movie.error && <Alert type="error" showIcon title={movie.error} />}
-                  {movie.review_error && (
-                    <Alert
-                      type="warning"
-                      showIcon
-                      title={`评审失败（产出保留，不计入通过率）：${movie.review_error}`}
-                    />
+          },
+          {
+            key: 'issues',
+            label: `异常清单${issueCount > 0 ? `（${issueCount}）` : ''}`,
+            children:
+              issueCount === 0 ? (
+                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="本批无 produce 或评审异常影片" />
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+                  {report.failed_movies.length > 0 && (
+                    <section aria-label="produce 失败影片" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                      <Typography.Title level={5} className="ui-section-heading">
+                        produce 失败（{report.failed_movies.length} 部）
+                      </Typography.Title>
+                      <Table
+                        rowKey="tt"
+                        size="small"
+                        pagination={false}
+                        dataSource={report.failed_movies}
+                        columns={[
+                          {
+                            title: '影片',
+                            dataIndex: 'tt',
+                            render: (v: string) => <span className="ui-mono">{v}</span>,
+                          },
+                          { title: '原因', dataIndex: 'error' },
+                        ]}
+                      />
+                    </section>
                   )}
-                  {movie.metrics && (
-                    <OpenScoreDistribution rows={reviewDistribution(movie.metrics)} />
+                  {report.review_failed_movies.length > 0 && (
+                    <section aria-label="评审失败影片" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                      <Typography.Title level={5} className="ui-section-heading">
+                        评审失败（{report.review_failed_movies.length} 部，产出保留）
+                      </Typography.Title>
+                      <Table
+                        rowKey="tt"
+                        size="small"
+                        pagination={false}
+                        dataSource={report.review_failed_movies}
+                        columns={[
+                          {
+                            title: '影片',
+                            dataIndex: 'tt',
+                            render: (v: string) => <span className="ui-mono">{v}</span>,
+                          },
+                          { title: '原因', dataIndex: 'review_error' },
+                        ]}
+                      />
+                    </section>
                   )}
-                  {movieLabelRows(movie).length > 0 && (
-                    <Table<LabelRow>
-                      size="small"
-                      rowKey="key"
-                      columns={labelColumns}
-                      dataSource={movieLabelRows(movie)}
-                      pagination={false}
-                      scroll={{ x: 1040 }}
-                      expandable={{ expandedRowRender: (row) => labelDetail(row, decisionLabel) }}
-                    />
-                  )}
-                  <Collapse
-                    size="small"
-                    items={[
-                      {
-                        key: 'audit',
-                        label: '生产审计（候选去向与淘汰原因）',
-                        children: <OpenEvalMovieAudit runId={runId} tt={movie.tt} />,
-                      },
-                    ]}
-                  />
-                </Space>
+                </div>
               ),
-            }))}
-          />
-        </section>
-      )}
+          },
+          {
+            key: 'artifacts',
+            label: '产物与口径',
+            children: (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+                <section aria-label="产物下载" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <Typography.Title level={5} className="ui-section-heading">
+                    产物下载
+                  </Typography.Title>
+                  <div className="ui-download-list">
+                    {DOWNLOADS.map((name) => (
+                      <a key={name} className="ui-download-pill" href={openFileUrl(runId, name)} download>
+                        <DownloadIcon />
+                        <span>{name}</span>
+                      </a>
+                    ))}
+                  </div>
+                </section>
 
-      {report.failed_movies.length > 0 && (
-        <section className="ui-report-section" aria-label="produce 失败影片">
-          <Typography.Title level={5} className="ui-section-heading">
-            produce 失败（{report.failed_movies.length} 部）
-          </Typography.Title>
-          <Table
-            rowKey="tt"
-            size="small"
-            pagination={false}
-            dataSource={report.failed_movies}
-            columns={[
-              {
-                title: '影片',
-                dataIndex: 'tt',
-                render: (v: string) => <span className="ui-mono">{v}</span>,
-              },
-              { title: '原因', dataIndex: 'error' },
-            ]}
-          />
-        </section>
-      )}
-
-      {report.review_failed_movies.length > 0 && (
-        <section className="ui-report-section" aria-label="评审失败影片">
-          <Typography.Title level={5} className="ui-section-heading">
-            评审失败（{report.review_failed_movies.length} 部，产出保留）
-          </Typography.Title>
-          <Table
-            rowKey="tt"
-            size="small"
-            pagination={false}
-            dataSource={report.review_failed_movies}
-            columns={[
-              {
-                title: '影片',
-                dataIndex: 'tt',
-                render: (v: string) => <span className="ui-mono">{v}</span>,
-              },
-              { title: '原因', dataIndex: 'review_error' },
-            ]}
-          />
-        </section>
-      )}
-
-      <section className="ui-report-section" aria-label="产物下载">
-        <Typography.Title level={5} className="ui-section-heading">
-          产物下载
-        </Typography.Title>
-        <div className="ui-download-list">
-          {DOWNLOADS.map((name) => (
-            <a key={name} className="ui-download-pill" href={openFileUrl(runId, name)} download>
-              <DownloadIcon />
-              <span>{name}</span>
-            </a>
-          ))}
-        </div>
-      </section>
-
-      <div className="ui-subpanel" style={{ padding: '10px 14px' }}>
-        <Typography.Text type="secondary" style={{ fontSize: 12.5, lineHeight: 1.65 }}>
-          口径：数据集 {calibre.dataset_id ?? NA} · 生成 {calibre.llm_model || NA}（
-          {calibre.prompt_version ?? NA}） · 评审 {calibre.review_model ?? NA}（
-          {calibre.review_prompt_version ?? NA}
-          {calibre.review_same_model ? '，与生成同模——通过率绝对值需打折解读' : ''}）
-          {passMode && (
-            <> · 通过口径 {passMode === 'score' ? '程序按分数判定' : '模型保留结论'}</>
-          )}
-          {calibre.review_config && (
-            <>
-              {' '}
-              · 推理强度 {calibre.review_config.reasoning_effort ?? '模型默认'} · 输出上限{' '}
-              {calibre.review_config.max_tokens ?? NA} · 同时评审上限{' '}
-              {calibre.review_config.max_concurrent_requests ?? NA}
-            </>
-          )}
-          {report.source_run_id && <> · 原运行 {report.source_run_id}</>} · 嵌入{' '}
-          {calibre.embedding_model || NA} · 库版本 {calibre.library_version ?? NA} · 配置模态{' '}
-          {(calibre.modalities ?? []).join(' + ') || NA}
-        </Typography.Text>
-      </div>
+                <div className="ui-subpanel" style={{ padding: '12px 14px' }}>
+                  <Typography.Text type="secondary" style={{ fontSize: 12.5, lineHeight: 1.7 }}>
+                    口径：数据集 {calibre.dataset_id ?? NA} · 生成 {calibre.llm_model || NA}（
+                    {calibre.prompt_version ?? NA}） · 评审 {calibre.review_model ?? NA}（
+                    {calibre.review_prompt_version ?? NA}
+                    {calibre.review_same_model ? '，与生成同模——通过率绝对值需打折解读' : ''}）
+                    {passMode && (
+                      <> · 通过口径 {passMode === 'score' ? '程序按分数判定' : '模型保留结论'}</>
+                    )}
+                    {calibre.review_config && (
+                      <>
+                        {' '}
+                        · 推理强度 {calibre.review_config.reasoning_effort ?? '模型默认'} · 输出上限{' '}
+                        {calibre.review_config.max_tokens ?? NA} · 同时评审上限{' '}
+                        {calibre.review_config.max_concurrent_requests ?? NA}
+                      </>
+                    )}
+                    {report.source_run_id && <> · 原运行 {report.source_run_id}</>} · 嵌入{' '}
+                    {calibre.embedding_model || NA} · 库版本 {calibre.library_version ?? NA} · 配置模态{' '}
+                    {(calibre.modalities ?? []).join(' + ') || NA}
+                  </Typography.Text>
+                </div>
+              </div>
+            ),
+          },
+        ]}
+      />
     </div>
   )
 }

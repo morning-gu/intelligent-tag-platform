@@ -172,19 +172,24 @@ describe('OpenEvalReport 报告视图', () => {
     expect(within(section).getByText('3.50 / 4')).toBeInTheDocument() // judge relevance 均分
   })
 
-  it('逐片明细：默认折叠，展开后标签三维分与理由出现；失败片置顶', async () => {
+  it('逐片明细：左侧影片列表失败片置顶，点击影片展示标签三维分与理由', async () => {
     const failed = movie({ tt: 'tt0000009', title: '失败片', ok: false,
       error: 'RuntimeError: boom', hits: [], new_words: [], n_hits: 0,
       n_new_words: 0, pass_rate: null, metrics: null })
     const report = baseReport({ movies: [movie(), failed] })
     render(<OpenEvalReport report={report} runId={RUN_ID} />)
-    const section = screen.getByRole('region', { name: '逐片明细' })
-    // 折叠态已经能看到逐片耗时，标签详情仍折叠。
-    expect(within(section).getByRole('button', { name: /铁道游击队.*耗时 1 秒/ })).toBeVisible()
-    expect(within(section).queryByText('悬疑')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('tab', { name: /逐片明细/ }))
+    const section = await screen.findByRole('region', { name: '逐片明细' })
+    // 失败片置顶：左侧列表首项即失败片（自动选中）
+    const railButtons = within(section).getAllByRole('button').filter((b) =>
+      b.className.includes('ui-rail-item'),
+    )
+    expect(railButtons[0]).toHaveTextContent('produce 失败')
+    // 点击「铁道游击队」切换到该片
     fireEvent.click(within(section).getByText('铁道游击队'))
     expect(await within(section).findByText('悬疑')).toBeInTheDocument()
     expect(within(section).getByText('新词甲')).toBeInTheDocument()
+    expect(within(section).getByText(/耗时 1 秒/)).toBeVisible()
     expect(within(section).getAllByText('4 / 4').length).toBeGreaterThan(0)
     expect(within(section).getAllByText('相关理由').length).toBeGreaterThan(0)
     expect(within(section).getByText('通过')).toBeInTheDocument()
@@ -202,17 +207,13 @@ describe('OpenEvalReport 报告视图', () => {
     expect(within(word).getByText('簇内 3 个样本')).toBeInTheDocument()
     expect(within(word).getByText('dir_story')).toBeInTheDocument()
     expect(within(word).getByText('全片级')).toBeInTheDocument()
-    // 失败片置顶：第一个折叠头是失败片
-    const headers = within(section).getAllByText(/produce 失败|完成/)
-    expect(headers[0]).toHaveTextContent('produce 失败')
   })
 
   it('标签展开行：评审理由 / 原文摘录 / judge 参考（仅供参考标注）', async () => {
     render(<OpenEvalReport report={baseReport()} runId={RUN_ID} />)
-    const section = screen.getByRole('region', { name: '逐片明细' })
-    fireEvent.click(within(section).getByText('铁道游击队'))
+    fireEvent.click(screen.getByRole('tab', { name: /逐片明细/ }))
+    const section = await screen.findByRole('region', { name: '逐片明细' })
     await within(section).findByText('悬疑')
-    // 展开第一行（antd 展开按钮 aria-label）
     const expandButtons = within(section).getAllByRole('button', { name: /展开行|Expand row/ })
     fireEvent.click(expandButtons[0])
     expect(await within(section).findByText('有独立检索价值，建议保留')).toBeInTheDocument()
@@ -257,9 +258,10 @@ describe('OpenEvalReport 报告视图', () => {
     const report = baseReport({ movies: [detailed] })
     report.calibre.review_config = { pass_mode: 'score' }
     render(<OpenEvalReport report={report} runId={RUN_ID} />)
+    fireEvent.click(screen.getByRole('tab', { name: '产物与口径' }))
     expect(screen.getByText(/通过口径 程序按分数判定/)).toBeInTheDocument()
-    const section = screen.getByRole('region', { name: '逐片明细' })
-    fireEvent.click(within(section).getByText('铁道游击队'))
+    fireEvent.click(screen.getByRole('tab', { name: /逐片明细/ }))
+    const section = await screen.findByRole('region', { name: '逐片明细' })
     expect(await within(section).findByText('2.85 / 4')).toBeInTheDocument()
     expect(within(section).getByText('呈现 3 · 搜索 4 · 推荐 1')).toBeInTheDocument()
     const expandButtons = within(section).getAllByRole('button', { name: /展开行|Expand row/ })
@@ -282,10 +284,10 @@ describe('OpenEvalReport 报告视图', () => {
       pass_rate: null, new_pass: null, hit_pass: null, metrics: null,
     })
     render(<OpenEvalReport report={baseReport({ movies: [reviewed] })} runId={RUN_ID} />)
-    const section = screen.getByRole('region', { name: '逐片明细' })
-    fireEvent.click(within(section).getByText('评审失败片'))
+    fireEvent.click(screen.getByRole('tab', { name: /逐片明细/ }))
+    const section = await screen.findByRole('region', { name: '逐片明细' })
     expect(await within(section).findByText(/评审失败（产出保留，不计入通过率）/)).toBeInTheDocument()
-    expect(within(section).getByText('评审失败', { exact: true })).toBeInTheDocument()
+    expect(within(section).getAllByText('评审失败').length).toBeGreaterThanOrEqual(1)
     expect(within(section).getByText(/通过率 暂无/)).toBeInTheDocument()
   })
 
@@ -294,10 +296,12 @@ describe('OpenEvalReport 报告视图', () => {
       review_failed_movies: [{ tt: 'tt0000002', review_error: 'ReviewRequestError: 超时' }],
     })
     render(<OpenEvalReport report={report} runId={RUN_ID} />)
+    fireEvent.click(screen.getByRole('tab', { name: /异常清单/ }))
     expect(screen.getByRole('region', { name: 'produce 失败影片' })).toBeInTheDocument()
     expect(screen.getByRole('region', { name: '评审失败影片' })).toBeInTheDocument()
     expect(screen.getByText('RuntimeError: produce 失败')).toBeInTheDocument()
     expect(screen.getByText('ReviewRequestError: 超时')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('tab', { name: '产物与口径' }))
     for (const name of ['report.md', 'metrics.csv', 'raw_results.json', 'meta.json', 'progress.jsonl']) {
       expect(screen.getByRole('link', { name })).toHaveAttribute(
         'href', `/api/v1/eval/open/runs/${RUN_ID}/files/${name}`)
@@ -306,6 +310,7 @@ describe('OpenEvalReport 报告视图', () => {
 
   it('calibre 小字：同模评审标注与模态；独立评审不标注', () => {
     const { rerender } = render(<OpenEvalReport report={baseReport()} runId={RUN_ID} />)
+    fireEvent.click(screen.getByRole('tab', { name: '产物与口径' }))
     expect(screen.getByText(/deepseek-v4.1-flash/)).toBeInTheDocument()
     expect(screen.getByText(/配置模态 script \+ dialogue/)).toBeInTheDocument()
     expect(screen.queryByText(/与生成同模/)).not.toBeInTheDocument()

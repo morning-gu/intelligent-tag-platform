@@ -1,11 +1,13 @@
-// 开放评测页（admin）：零漂移干跑开放管线并出通过率/三维评分/新词占比报告。
+// 开放评测工作台（历史与报告优先 + 滑出抽屉新建评测）：
 import {
   Alert,
   Button,
+  Drawer,
   Form,
   Input,
   InputNumber,
   Popconfirm,
+  Popover,
   Progress,
   Radio,
   Select,
@@ -125,6 +127,9 @@ export default function OpenEval() {
   const [runs, setRuns] = useState<OpenRunSummary[]>([])
   const [runsLoading, setRunsLoading] = useState(false)
   const [runsError, setRunsError] = useState<string | null>(null)
+
+  const [createOpen, setCreateOpen] = useState(false)
+  const [rootPopoverOpen, setRootPopoverOpen] = useState(false)
 
   const [activeRun, setActiveRun] = useState<RunStatus | null>(null)
   const [closedBusyRunId, setClosedBusyRunId] = useState<string | null>(null)
@@ -278,6 +283,7 @@ export default function OpenEval() {
       message.success('数据集根已应用')
       setEffectiveRoot(info.root)
       localStorage.setItem(ROOT_LS_KEY, value)
+      setRootPopoverOpen(false)
       try {
         const rows = await listOpenDatasets()
         setDatasets(rows)
@@ -396,6 +402,7 @@ export default function OpenEval() {
     try {
       const { run_id } = await startOpenRun(req)
       message.success(`已受理开放评测 run ${run_id}`)
+      setCreateOpen(false)
       setActiveRun({
         run_id,
         status: 'running',
@@ -456,10 +463,7 @@ export default function OpenEval() {
     }
   }
 
-  const datasetOptions = datasets.map((d) => ({
-    value: d.id,
-    label: d.id,
-  }))
+  const datasetOptions = datasets.map((d) => ({ value: d.id, label: d.id }))
 
   const busyHint =
     activeRun !== null
@@ -472,11 +476,19 @@ export default function OpenEval() {
     {
       title: '操作',
       key: 'actions',
-      width: 78,
+      width: 132,
       render: (_, r) => {
         const deletable = TERMINAL_STATUSES.has(r.status)
         return (
-          <span onClick={(e) => e.stopPropagation()}>
+          <Space size={6} onClick={(e) => e.stopPropagation()}>
+            <Button
+              type="link"
+              size="small"
+              style={{ paddingInline: 0 }}
+              onClick={() => void openReport(r.run_id)}
+            >
+              报告
+            </Button>
             <Popconfirm
               title="删除该 run 及其产物？"
               description="磁盘目录与历史记录一并移除，不可恢复"
@@ -485,15 +497,40 @@ export default function OpenEval() {
               disabled={!deletable}
               onConfirm={() => void handleDelete(r.run_id)}
             >
-              <Button danger size="small" disabled={!deletable}>
+              <Button danger size="small" type="text" disabled={!deletable}>
                 删除
               </Button>
             </Popconfirm>
-          </span>
+          </Space>
         )
       },
     },
   ]
+
+  const rootEditor = (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10, width: 380 }}>
+      <Typography.Text strong style={{ fontSize: 13 }}>
+        切换评测数据集根目录
+      </Typography.Text>
+      <Input
+        aria-label="数据集根路径"
+        value={rootInput}
+        onChange={(e) => setRootInput(e.target.value)}
+        placeholder="服务器上的数据集根目录，如 /cache/MovieTags"
+      />
+      <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+        <Button
+          type="primary"
+          size="small"
+          onClick={() => void applyRoot()}
+          loading={applyingRoot}
+          disabled={rootInput.trim() === ''}
+        >
+          应用
+        </Button>
+      </div>
+    </div>
+  )
 
   return (
     <div className="ui-page">
@@ -501,167 +538,31 @@ export default function OpenEval() {
         title="开放评测"
         subtitle="零漂移干跑开放标签管线与独立三维评审，量化通过率、新词占比与生产漏斗"
         badge={<span className="ui-count-pill">{`${runs.length} 次记录`}</span>}
-      />
-
-      <div className="ui-config-bar">
-        <div className="ui-toolbar-group" style={{ flex: 1, minWidth: 260 }}>
-          <span className="ui-config-bar-label">
-            <FolderIcon />
-            <span>数据集根</span>
-          </span>
-          <Input
-            aria-label="数据集根路径"
-            value={rootInput}
-            onChange={(e) => setRootInput(e.target.value)}
-            placeholder="服务器上的数据集根目录，如 /cache/MovieTags"
-            style={{ maxWidth: 420, flex: 1 }}
-          />
-          <Button
-            onClick={() => void applyRoot()}
-            loading={applyingRoot}
-            disabled={rootInput.trim() === ''}
-          >
-            应用
-          </Button>
-        </div>
-        <Typography.Text className="ui-config-bar-effective">
-          {`当前生效：${effectiveRoot ?? '未知'}`}
-        </Typography.Text>
-      </div>
-
-      <section className="ui-surface">
-        <div className="ui-surface-header">
-          <h2 className="ui-surface-title">新建评测</h2>
-          <span className="ui-surface-meta">评测链零 DB，与闭环评测互斥执行</span>
-        </div>
-
-        {datasetsError !== null && (
-          <Alert
-            type="error"
-            showIcon
-            title="数据集列表加载失败"
-            description={datasetsError}
-            style={{ marginBottom: 14 }}
-          />
-        )}
-        {startError !== null && (
-          <Alert
-            type="error"
-            showIcon
-            title="起跑输入校验失败"
-            description={startError}
-            style={{ marginBottom: 14 }}
-          />
-        )}
-
-        <Form
-          form={createForm}
-          layout="vertical"
-          onFinish={(values) => void handleStart(values)}
-        >
-          <div className="ui-form-grid">
-            <Form.Item
-              name="dataset"
-              label="数据集"
-              rules={[{ required: true, message: '请选择评测数据集' }]}
-            >
-              <Select
-                aria-label="数据集"
-                options={datasetOptions}
-                placeholder="选择评测数据集"
-                onChange={() => createForm.setFieldValue('ids', undefined)}
-              />
-            </Form.Item>
-            <Form.Item
-              name="library_xlsx_path"
-              label="标签库 xlsx 路径"
-              rules={[{ required: true, whitespace: true, message: '请填写标签库 xlsx 文件路径' }]}
-              extra="评测链零 DB：标签库从这份 xlsx 装配，文件不存在或解析失败将被 422 拒绝"
-            >
-              <Input
-                aria-label="标签库 xlsx 路径"
-                placeholder="服务器上的标签库 xlsx 文件路径，如 /cache/library.xlsx"
-              />
-            </Form.Item>
-            <Form.Item name="movieMode" label="影片集" initialValue="preset30">
-              <Radio.Group
-                options={[
-                  { value: 'preset30', label: '试点 30' },
-                  { value: 'all', label: '全部' },
-                  { value: 'custom', label: '自定义' },
-                ]}
-              />
-            </Form.Item>
-            <Form.Item name={['policy', 'dir_ids']} label="标签目录">
-              <Select
-                aria-label="标签目录"
-                mode="multiple"
-                allowClear
-                loading={directoriesLoading}
-                showSearch={{ optionFilterProp: 'label' }}
-                options={directoryOptions}
-                onOpenChange={(open) => {
-                  if (open) void loadDirectories()
-                }}
-                placeholder="默认全库，选择目录时包含其子目录"
-              />
-            </Form.Item>
-            {movieMode === 'custom' && (
-              <Form.Item
-                className="ui-form-span-2"
-                name="ids"
-                label="影片清单"
-                preserve={false}
-                rules={[{ required: true, message: '自定义影片集需至少选择一部影片' }]}
+        extra={
+          <>
+            <div className="ui-path-pill">
+              <FolderIcon />
+              <span className="ui-mono" style={{ fontSize: 12 }}>
+                {`当前生效：${effectiveRoot ?? '未知'}`}
+              </span>
+              <Popover
+                content={rootEditor}
+                trigger="click"
+                placement="bottomRight"
+                open={rootPopoverOpen}
+                onOpenChange={setRootPopoverOpen}
               >
-                <Select
-                  aria-label="影片清单"
-                  mode="multiple"
-                  showSearch
-                  filterOption={(input, option) => {
-                    const q = input.trim().toLowerCase()
-                    if (q === '') return true
-                    const value = String(option?.value ?? '').toLowerCase()
-                    const label = String(option?.label ?? '').toLowerCase()
-                    return value.includes(q) || label.includes(q)
-                  }}
-                  loading={moviesLoading}
-                  options={movies.map((m) => ({ value: m.tt, label: m.title }))}
-                  placeholder="搜索并选择影片（按标题或 tt 编号）"
-                />
-              </Form.Item>
-            )}
-            <Form.Item name={['policy', 'max_tags']} label="最大标签数">
-              <InputNumber
-                aria-label="最大标签数"
-                min={1}
-                precision={0}
-                placeholder="默认 30"
-                style={{ width: '100%' }}
-              />
-            </Form.Item>
-            <Form.Item name="concurrency" label="并发度" initialValue={4}>
-              <InputNumber aria-label="并发度" min={1} style={{ width: '100%' }} />
-            </Form.Item>
-          </div>
-
-          <OpenGenerationBatchFields {...batchConfig} />
-
-          <Space wrap>
-            <Button
-              type="primary"
-              htmlType="submit"
-              loading={submitting}
-              disabled={activeRun !== null || closedBusyRunId !== null}
-            >
-              起跑
+                <Button type="link" size="small" style={{ padding: '0 2px', height: 'auto' }}>
+                  切换目录
+                </Button>
+              </Popover>
+            </div>
+            <Button type="primary" onClick={() => setCreateOpen(true)}>
+              新建评测
             </Button>
-            {busyHint !== null && (
-              <Typography.Text type="secondary">{busyHint}</Typography.Text>
-            )}
-          </Space>
-        </Form>
-      </section>
+          </>
+        }
+      />
 
       {activeRun !== null && (
         <section className="ui-live-surface">
@@ -696,7 +597,7 @@ export default function OpenEval() {
       <section className="ui-surface">
         <div className="ui-surface-header">
           <h2 className="ui-surface-title">评测历史</h2>
-          <span className="ui-surface-meta">点击任意历史行打开三维评审报告与逐片审计</span>
+          <span className="ui-surface-meta">点击任意历史行打开三维评审报告与逐片审计工作区</span>
         </div>
         {runsError !== null && (
           <Alert
@@ -714,7 +615,7 @@ export default function OpenEval() {
           dataSource={runs}
           loading={runsLoading}
           rowClassName={(r) => (r.run_id === report?.runId ? 'ui-row-active' : '')}
-          pagination={{ showTotal: (t) => `共 ${t} 条` }}
+          pagination={{ pageSize: 8, showTotal: (t) => `共 ${t} 条` }}
           onRow={(row) => ({
             onClick: () => void openReport(row.run_id),
             style: { cursor: 'pointer' },
@@ -735,6 +636,160 @@ export default function OpenEval() {
           <OpenEvalReportView report={report.data} runId={report.runId} />
         </section>
       )}
+
+      <Drawer
+        title="新建开放评测"
+        open={createOpen}
+        size={560}
+        onClose={() => setCreateOpen(false)}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          {datasetsError !== null && (
+            <Alert
+              type="error"
+              showIcon
+              title="数据集列表加载失败"
+              description={datasetsError}
+            />
+          )}
+          {startError !== null && (
+            <Alert
+              type="error"
+              showIcon
+              title="起跑输入校验失败"
+              description={startError}
+            />
+          )}
+          <div className="ui-subpanel" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <Typography.Text strong style={{ fontSize: 12.5 }}>
+              数据集根目录
+            </Typography.Text>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <Input
+                aria-label="数据集根路径"
+                value={rootInput}
+                onChange={(e) => setRootInput(e.target.value)}
+                placeholder="服务器上的数据集根目录，如 /cache/MovieTags"
+              />
+              <Button
+                onClick={() => void applyRoot()}
+                loading={applyingRoot}
+                disabled={rootInput.trim() === ''}
+              >
+                应用
+              </Button>
+            </div>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              {`当前生效：${effectiveRoot ?? '未知'}`}
+            </Typography.Text>
+          </div>
+
+          <Form
+            form={createForm}
+            layout="vertical"
+            onFinish={(values) => void handleStart(values)}
+          >
+            <Form.Item
+              name="dataset"
+              label="数据集"
+              rules={[{ required: true, message: '请选择评测数据集' }]}
+            >
+              <Select
+                aria-label="数据集"
+                options={datasetOptions}
+                placeholder="选择评测数据集"
+                onChange={() => createForm.setFieldValue('ids', undefined)}
+              />
+            </Form.Item>
+            <Form.Item
+              name="library_xlsx_path"
+              label="标签库 xlsx 路径"
+              rules={[{ required: true, whitespace: true, message: '请填写标签库 xlsx 文件路径' }]}
+              extra="评测链零 DB：标签库从这份 xlsx 装配，文件不存在或解析失败将被 422 拒绝"
+            >
+              <Input
+                aria-label="标签库 xlsx 路径"
+                placeholder="服务器上的标签库 xlsx 文件路径，如 /cache/library.xlsx"
+              />
+            </Form.Item>
+            <Form.Item name="movieMode" label="影片集" initialValue="preset30">
+              <Radio.Group
+                options={[
+                  { value: 'preset30', label: '试点 30' },
+                  { value: 'all', label: '全部' },
+                  { value: 'custom', label: '自定义' },
+                ]}
+              />
+            </Form.Item>
+            {movieMode === 'custom' && (
+              <Form.Item
+                name="ids"
+                label="影片清单"
+                preserve={false}
+                rules={[{ required: true, message: '自定义影片集需至少选择一部影片' }]}
+              >
+                <Select
+                  aria-label="影片清单"
+                  mode="multiple"
+                  showSearch
+                  filterOption={(input, option) => {
+                    const q = input.trim().toLowerCase()
+                    if (q === '') return true
+                    const value = String(option?.value ?? '').toLowerCase()
+                    const label = String(option?.label ?? '').toLowerCase()
+                    return value.includes(q) || label.includes(q)
+                  }}
+                  loading={moviesLoading}
+                  options={movies.map((m) => ({ value: m.tt, label: m.title }))}
+                  placeholder="搜索并选择影片（按标题或 tt 编号）"
+                />
+              </Form.Item>
+            )}
+            <Form.Item name={['policy', 'dir_ids']} label="标签目录">
+              <Select
+                aria-label="标签目录"
+                mode="multiple"
+                allowClear
+                loading={directoriesLoading}
+                showSearch={{ optionFilterProp: 'label' }}
+                options={directoryOptions}
+                onOpenChange={(open) => {
+                  if (open) void loadDirectories()
+                }}
+                placeholder="默认全库，选择目录时包含其子目录"
+              />
+            </Form.Item>
+            <div className="ui-form-grid">
+              <Form.Item name={['policy', 'max_tags']} label="最大标签数">
+                <InputNumber
+                  aria-label="最大标签数"
+                  min={1}
+                  precision={0}
+                  placeholder="默认 30"
+                  style={{ width: '100%' }}
+                />
+              </Form.Item>
+              <Form.Item name="concurrency" label="并发度" initialValue={4}>
+                <InputNumber aria-label="并发度" min={1} style={{ width: '100%' }} />
+              </Form.Item>
+            </div>
+            <OpenGenerationBatchFields {...batchConfig} />
+            <Space wrap>
+              <Button
+                type="primary"
+                htmlType="submit"
+                loading={submitting}
+                disabled={activeRun !== null || closedBusyRunId !== null}
+              >
+                起跑
+              </Button>
+              {busyHint !== null && (
+                <Typography.Text type="secondary">{busyHint}</Typography.Text>
+              )}
+            </Space>
+          </Form>
+        </div>
+      </Drawer>
     </div>
   )
 }
