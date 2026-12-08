@@ -400,8 +400,8 @@ export type OpenFileName =
   | 'meta.json'
   | 'progress.jsonl'
 
-/** 可评数据集列表（与闭环同状态：读路径走共享 effective_root；overlap 对
- * 当前标签库）。 */
+/** 可评数据集列表（与闭环同状态：读路径走共享 effective_root；数据集=gt
+ * 文件，零库依赖）。 */
 export function listOpenDatasets(): Promise<DatasetInfo[]> {
   return apiFetch<DatasetInfo[]>('/api/v1/eval/open/datasets')
 }

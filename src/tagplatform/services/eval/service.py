@@ -408,7 +408,7 @@ class ClosedEvalService:
             self._cancel_events[run_id] = threading.Event()
             self._active_run_id = run_id
         # run 实际启动后才更新「当前标签库」（校验失败/忙时不覆盖——
-        # overlap/misses 名称回填的口径源随最近一次成功起跑走）
+        # gt∩库相关集/misses 名称回填的口径源随最近一次成功起跑走）
         self.remember_library(library)
 
         meta = {
