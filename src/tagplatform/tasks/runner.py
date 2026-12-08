@@ -159,14 +159,13 @@ class TaskExecutor:
            （open 的 mtg 审计与 closed 的置信度报告都写 `run_dir/audit/`）
            → 过滤责任链（占位环节透传）→ progress.jsonl 追加一行 +
            llm_raw/<asset_id>.json（closed 漏斗原始输出，按资产分文件）；
-        3. **落盘**：`write_results`（正典一次性原子写）+ meta 终态
-           （succeeded/failed + 计数 + model/prompt 版本留痕）。资产级
+        3. **落盘**：`write_results`（正典一次性原子写）。资产级
            失败逐资产记录（progress 行 + meta 计数）不中断收敛，任一资产
            失败即 run failed（error 透出首个失败原因，产出照常落盘）；
         4. **入库**（DB 之二）：`GenerationImportRepository.import_run`
            把 results.json 写进 pre_asset_tag（删旧插新/审核分流/别名
-           回写，一事务内提交）；失败只记 `meta.import_error`，**不改
-           run 终态**（磁盘正典已落，入库可重放）。
+           回写，一事务内提交）。入库期间 meta 保持 running，入库
+           结束后写终态；生成或入库失败都置 failed，保留磁盘结果。
         """
         meta = read_meta(run_dir) or {}
         run_id = str(meta.get("run_id") or run_dir.name)
@@ -214,26 +213,13 @@ class TaskExecutor:
             first_error = f"{type(exc).__name__}: {exc}"
             logger.exception("生成 run %s 装配失败", run_id)
 
-        # 步骤 3：落盘（results 正典 + meta 终态）
+        # 步骤 3：先落盘正典，供入库仓储读取。
         write_results(run_dir, rows)
-        meta.update({
-            "status": "failed" if first_error is not None else "succeeded",
-            "done": len(params.asset_ids) - failed,
-            "failed": failed,
-            "error": first_error,
-            "finished_at": _now_iso(),
-        })
-        if prompt_version is not None:
-            meta["model_version"] = getattr(self._llm, "model", None)
-            meta["prompt_version"] = prompt_version
-        write_meta(run_dir, meta)
         try:
-            # 步骤 4：入库（失败记 import_error，不改终态）
+            # 步骤 4：入库事务结束后才能发布任务终态。
             summary = self._import_repo.import_run(run_dir, origin=params.mode)
-        except Exception as exc:  # noqa: BLE001 —— 入库失败不推翻 run 终态
-            meta = read_meta(run_dir) or meta
+        except Exception as exc:  # noqa: BLE001 —— 保留磁盘正典及入库失败原因
             meta["import_error"] = f"{type(exc).__name__}: {exc}"
-            write_meta(run_dir, meta)
             logger.exception("生成 run %s 入库失败（正典已落盘，可重放）",
                              run_id)
         else:
@@ -243,6 +229,17 @@ class TaskExecutor:
                 run_id, len(rows), summary.inserted,
                 summary.auto_approved, summary.mounted,
                 summary.skipped_finalized)
+        meta.update({
+            "status": "failed" if first_error or meta.get("import_error") else "succeeded",
+            "done": len(params.asset_ids) - failed,
+            "failed": failed,
+            "error": first_error,
+            "finished_at": _now_iso(),
+        })
+        if prompt_version is not None:
+            meta["model_version"] = getattr(self._llm, "model", None)
+            meta["prompt_version"] = prompt_version
+        write_meta(run_dir, meta)
 
     def _produce_asset(self, run_dir: Path, run_id: str, asset_id: str,
                        reader: DatasetReader, context,

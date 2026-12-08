@@ -526,7 +526,7 @@ describe('GenerationTasks run 详情（行展开）', () => {
     expect(screen.getByText('ValueError: 坏行')).toBeInTheDocument()
   })
 
-  it('open 模式详情双 Tab：逐片审计（按资产聚合）与生成结果互切', async () => {
+  it('open 模式默认展示逐片标签，按候选编号显示 Judge 理由与场景全文', async () => {
     mockApis({
       runs: [RUNS[1]],
       detail: {
@@ -534,11 +534,17 @@ describe('GenerationTasks run 详情（行展开）', () => {
         progress: [{ asset_id: 'tt0068646', ok: true, produced: 4, error: null, elapsed_ms: 800 }],
         audit: {
           tt0068646: {
-            merged: [{ tag: '竞逐意象', description: '反复出现的争夺意象', stage: 2 }],
-            verdicts: [{ tag: '竞逐意象', relevance: 4, semantics: 4, value: null }],
-            accepted: [{ tag: '竞逐意象', dir_path: '内容 / 主题', target_type: 'content' }],
+            merged: [{ tag: '竞逐意象', candidate_id: 'winner', stage: 2 }],
+            verdicts: [
+              { tag: '竞逐意象', candidate_id: 'other', relevance: 0, semantics: 0, value: 0 },
+              { tag: '竞逐意象', candidate_id: 'winner', relevance: 4, semantics: 3, value: 2,
+                reason: '对抗贯穿全片', scenes: ['s2'] },
+            ],
+            accepted: [{ tag: '主角争执', candidate: '竞逐意象', candidate_id: 'winner',
+              dir_path: '内容 / 主题', dir_id: 'dir_theme', target_type: 'content' }],
           },
         },
+        scene_text: { tt0068646: { s2: '主角推门走进房间，两人因家族事务发生争执。' } },
       },
     })
     renderGenerationTasks()
@@ -546,18 +552,17 @@ describe('GenerationTasks run 详情（行展开）', () => {
     // 唯一行（failed open run）展开
     fireEvent.click(document.querySelector('.ant-table-row-expand-icon') as Element)
 
-    // 审计 Tab 默认激活：折叠标题给资产名（正典行的 asset_name），审计表渲染
-    const movie = await screen.findByRole('button', { name: /教父/ })
-    expect(movie).toBeVisible()
-    expect(screen.getByText('竞逐意象')).toBeVisible()
-    expect(screen.getByText('反复出现的争夺意象')).toBeVisible()
+    const tag = await screen.findByText('主角争执')
+    expect(tag).toBeVisible()
     expect(screen.getByText('内容 / 主题')).toBeVisible()
-    // 切到生成结果 Tab：正典结果表出现；审计面板仍在 DOM 但已隐藏
-    // （antd Tabs 切换后保留已渲染面板，以 aria-hidden 断言）
-    fireEvent.click(screen.getByRole('tab', { name: /生成结果/ }))
-    expect(await screen.findByText('主角争执')).toBeInTheDocument()
-    const auditPane = screen.getByText('反复出现的争夺意象').closest('[role="tabpanel"]')
-    expect(auditPane?.getAttribute('aria-hidden')).toBe('true')
+    const tagRow = tag.closest('tr')!
+    expect(within(tagRow).getByText('4 / 4')).toBeVisible()
+    expect(screen.getByRole('button', { name: /生产审计/ })).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(tagRow.querySelector('.ant-table-row-expand-icon')!)
+    expect(await screen.findByText('对抗贯穿全片')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: '查看场景证据（1 段）' }))
+    const drawer = await screen.findByRole('dialog')
+    expect(within(drawer).getByText('主角推门走进房间，两人因家族事务发生争执。')).toBeVisible()
   })
 
   it('详情里点标签名：跳资产详情并带首个证据场景位置', async () => {

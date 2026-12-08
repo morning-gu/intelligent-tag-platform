@@ -1,9 +1,6 @@
-// 标签导入 API 契约测试（同步化 Task 12）：断言 multipart 上传载荷与
-// ImportSummary 响应映射。旧任务链端点（/import/tasks* 列表/详情/撤销/
-// 导出）已随任务表退役，仅剩同步上传一处。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiFetch } from './client'
-import { importTags, type ImportSummary } from './imports'
+import { getImportTask, importTags, listImportTasks, type ImportTask } from './imports'
 
 vi.mock('./client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./client')>()
@@ -20,29 +17,33 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-describe('importTags 同步上传', () => {
-  it('POST /api/v1/imports：body 为含 file 字段的 FormData，响应回 ImportSummary', async () => {
-    const summary: ImportSummary = {
-      total: 10,
-      inserted: 8,
-      skipped: 2,
-      issues: [{ tag_name: '打斗', code: 'duplicate', detail: '与现有标签重复' }],
-      parse_errors: [
-        { row_number: 33, tag_name: null, code: 'missing_tag_name', detail: '标签名缺失' },
-      ],
+describe('后台标签导入 API', () => {
+  it('通过 multipart 上传文件并返回已受理的任务', async () => {
+    const task: ImportTask = {
+      run_id: 'run-x', file_name: 'tags.xlsx', status: 'queued', step: 'queued',
+      created_at: '2026-12-08T03:00:00Z', finished_at: null, parsed_rows: null, parse_error_count: null,
     }
-    mockedApiFetch.mockResolvedValue(summary as never)
+    mockedApiFetch.mockResolvedValue(task as never)
 
     const file = new File(['fake-xlsx'], 'tags.xlsx')
     const response = await importTags(file)
 
     expect(mockedApiFetch).toHaveBeenCalledTimes(1)
     const [path, init] = mockedApiFetch.mock.calls[0] as [string, RequestInit]
-    expect(path).toBe('/api/v1/imports')
+    expect(path).toBe('/api/v1/imports/tasks')
     expect(init.method).toBe('POST')
     expect(init.body).toBeInstanceOf(FormData)
     const form = init.body as FormData
     expect(form.get('file')).toBe(file)
-    expect(response).toBe(summary)
+    expect(response).toBe(task)
+  })
+
+  it('从任务端点读取历史和详情', async () => {
+    mockedApiFetch.mockResolvedValue([] as never)
+    await listImportTasks()
+    await getImportTask('run-x')
+    expect(mockedApiFetch.mock.calls.map(([path]) => path)).toEqual([
+      '/api/v1/imports/tasks', '/api/v1/imports/tasks/run-x',
+    ])
   })
 })

@@ -11,8 +11,8 @@ TaskExecutor.submit_run(run_dir, GenerationRunParams) 的四步执行序契约�
   run_dir/audit、不回填向量）；
 - test_submit_run_empty_library_fails：空库 closed → run failed（error
   透出"候选标签为空"）、零入库、results 空正典照常落盘；
-- test_submit_run_import_failure_keeps_terminal_state：入库失败（桩
-  抛错）不改 run 终态，meta.import_error 留痕。
+- test_submit_run_import_failure_marks_run_failed：入库失败（桩
+  抛错）将 run 置为 failed，meta.import_error 留痕。
 
 夹具口径同 test_api_generation_runs：迷你数据集（data/<asset_id>/
 content.json）+ 30 枚库标签（MockLLM 模式 A 按 sha256(run_id+tag_id)
@@ -243,8 +243,8 @@ def test_submit_run_empty_library_fails(tmp_path):
     engine.dispose()
 
 
-def test_submit_run_import_failure_keeps_terminal_state(tmp_path, monkeypatch):
-    """入库失败（桩抛错）：run 终态不变，meta.import_error 留痕。"""
+def test_submit_run_import_failure_marks_run_failed(tmp_path, monkeypatch):
+    """入库时仍处于 running，失败后发布 failed 并保留产物。"""
     from tests.library_fixture import bind_engine, unbind_engine
 
     engine = create_engine_for(str(tmp_path / "runner_import.db"))
@@ -256,7 +256,10 @@ def test_submit_run_import_failure_keeps_terminal_state(tmp_path, monkeypatch):
     output_root = tmp_path / "outputs"
     dataset_root = _write_dataset(tmp_path / "dataset")
 
+    observed = {}
+
     def boom(self, run_dir, *, origin):
+        observed.update(read_meta(run_dir))
         raise RuntimeError("导入桩故障")
 
     monkeypatch.setattr(SqlGenerationImportRepository, "import_run", boom)
@@ -266,8 +269,12 @@ def test_submit_run_import_failure_keeps_terminal_state(tmp_path, monkeypatch):
         executor.submit_run(run_dir, GenerationRunParams(
             dataset_root=dataset_root, asset_ids=["movie_001"], mode="closed"))
         meta = read_meta(run_dir)
-        assert meta["status"] == "succeeded"  # 终态不被入库失败推翻
+        assert observed["status"] == "running"
+        assert not observed.get("finished_at")
+        assert meta["status"] == "failed"
+        assert meta["finished_at"]
         assert "导入桩故障" in meta["import_error"]
+        assert json.loads((run_dir / "results.json").read_text(encoding="utf-8"))
         with factory() as s:
             assert s.query(PreAssetTag).count() == 0
     finally:

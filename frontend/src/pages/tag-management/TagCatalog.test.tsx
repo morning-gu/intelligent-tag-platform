@@ -12,6 +12,7 @@ import type { UserBrief } from '../../api/client'
 import { clearTagLibrary, fetchClearPreview } from '../../api/clear'
 import type { ClearPreview, ClearResult } from '../../api/clear'
 import type { TagNode, TagNodeDetail } from '../../api/catalog'
+import type { ImportTask } from '../../api/imports'
 
 vi.mock('../../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../api/client')>()
@@ -133,6 +134,7 @@ const TAG_DETAIL: TagNodeDetail = {
 // ---------- mock 装配与查询辅助 ----------
 
 interface MockOptions {
+  imports?: ImportTask[]
   root?: TagNode[]
   children?: Record<string, TagNode[]>
   search?: TagNode[]
@@ -144,6 +146,7 @@ interface MockOptions {
  * kind=dir）/q 搜索/单条详情/DELETE 生命周期各走各的夹具。 */
 function mockApis(options: MockOptions = {}) {
   mockedApiFetch.mockImplementation(async (path: string, init?: RequestInit) => {
+    if (path === '/api/v1/imports/tasks') return options.imports ?? []
     const method = init?.method ?? 'GET'
     if (method === 'DELETE' && /^\/api\/v1\/tags\/[^/]+$/.test(path)) {
       return options.deleteResult ?? { tag_id: 'tag-3', parent_id: 'dir-root', parent_name: '剧情' }
@@ -208,6 +211,25 @@ afterEach(() => {
 // ---------- 用例 ----------
 
 describe('TagCatalog 标签库页（v2 混合树）', () => {
+  it('后台导入完成时自动更新已展开的目录', async () => {
+    const task: ImportTask = {
+      run_id: 'run-new', file_name: 'tags.xlsx', status: 'running', step: 'importing',
+      created_at: '2026-12-08T03:00:00Z', finished_at: null, parsed_rows: 1, parse_error_count: 0,
+    }
+    const options: MockOptions = {
+      root: [ROOT_DIR], children: { 'dir-root': [CHILD_TAG] }, imports: [task],
+    }
+    mockApis(options)
+    render(<TagCatalog />)
+    fireEvent.click(await screen.findByRole('button', { name: '展开下级目录' }))
+    expect(await screen.findByText(CHILD_TAG.name)).toBeInTheDocument()
+    options.children!['dir-root'].push({ ...CHILD_TAG, id: 'tag-new', name: '新导入标签' })
+    options.imports = [{ ...task, status: 'succeeded', step: 'finished',
+      finished_at: '2026-12-08T03:01:00Z' }]
+    expect(await screen.findByText('新导入标签', {}, { timeout: 4000 })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '收起下级目录' })).toBeInTheDocument()
+  })
+
   it('根视图混合树渲染：kind 徽标（目录/标签）、目录状态为 "—"、deprecated 标签显示停用', async () => {
     mockApis({ root: [ROOT_TAG_ACTIVE, ROOT_DIR, ROOT_TAG_DEPRECATED] })
     renderTagCatalog()

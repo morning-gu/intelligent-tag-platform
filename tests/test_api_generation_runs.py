@@ -274,6 +274,16 @@ def test_run_open_audit_lands_in_run_dir(client, tmp_path):
     resp = client.get(f"/api/v1/generation/runs/{run_id}/results")
     rows = resp.json()
     assert rows and all(row["origin"] == "generated" for row in rows)
+    assert detail["judge"]["funnel"]["final"] == len(rows)
+    scene_id = audit["accepted"][0]["evidence"][0]
+    scene = next(row for row in CONTENT_FIXTURE_DICT["content"]["scenes"]
+                 if row["scene_id"] == scene_id)
+    assert scene["description"] in detail["scene_text"]["movie_001"][scene_id]
+
+    (Path(dataset_root) / "data" / "movie_001" / "content.json").unlink()
+    after = client.get(f"/api/v1/generation/runs/{run_id}").json()
+    assert after["audit"] == detail["audit"]
+    assert "movie_001" not in after["scene_text"]
 
 
 def test_run_open_policy_recorded_in_meta_and_audit(client, tmp_path, monkeypatch):
@@ -587,7 +597,7 @@ def test_run_empty_library_fails_with_error(client, tmp_path):
 
 
 def test_run_import_failure_records_import_error(client, tmp_path, monkeypatch):
-    """入库失败：run 终态不变（succeeded），meta.import_error 留痕。"""
+    """入库失败：创建响应和 run 详情都报告 failed 并保留失败原因。"""
     from tagplatform.capabilities.storage.repositories.generation import (
         SqlGenerationImportRepository,
     )
@@ -603,12 +613,12 @@ def test_run_import_failure_records_import_error(client, tmp_path, monkeypatch):
                      policy={"min_confidence": 0.5})
     assert resp.status_code == 200
     body = resp.json()
-    assert body["status"] == "succeeded"  # 终态不受入库失败影响
+    assert body["status"] == "failed"
 
-    meta = json.loads((_run_dir(client, body["run_id"]) / "meta.json")
-                      .read_text(encoding="utf-8"))
-    assert meta["status"] == "succeeded"
-    assert "导入故障" in meta["import_error"]
+    detail = client.get(f"/api/v1/generation/runs/{body['run_id']}")
+    assert detail.status_code == 200
+    assert detail.json()["status"] == "failed"
+    assert "导入故障" in detail.json()["import_error"]
 
     with client.app.state.session_factory() as session:
         from tagplatform.capabilities.storage.models import PreAssetTag

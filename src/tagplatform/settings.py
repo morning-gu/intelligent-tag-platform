@@ -356,6 +356,11 @@ class Settings(BaseSettings):
         return str(Path(self.output_root) / "generation")
 
     @property
+    def tag_import_output_root(self) -> str:
+        """后台标签导入任务落盘根。"""
+        return str(Path(self.output_root) / "imports")
+
+    @property
     def eval_output_root(self) -> str:
         """闭环评测产物落盘根（评测代码唯一的写盘位置，DB 零写入红线）：
         `output_root/eval/closed`。"""

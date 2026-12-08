@@ -1,8 +1,4 @@
-// 标签导入 API（同步化 Task 12）：multipart 上传 → 请求内解析 + 治理双表
-// 直写 → 200 一次性返回 ImportSummary（含行级解析错误明细）。旧任务链
-// 端点（/import/tasks* 的列表/详情/撤销/导出）已随任务表退役删除；
-// 坏表头/坏文件 → 422（header/坏字节错误明细经 ApiError.message 透出），
-// 行级解析错误不拦截（明细随摘要 parse_errors 返回）。
+// 标签导入 API：上传后返回已受理的后台任务，结果通过任务详情读取。
 import { apiFetch } from './client'
 
 /** 单条治理问题明细（与后端 IssueOut / governance.Issue 字段一一对应）。 */
@@ -31,9 +27,32 @@ export interface ImportSummary {
   parse_errors: ImportParseError[]
 }
 
-/** 同步上传标签 Excel/XML：解析 → 治理双表直写 → 摘要一次性返回。 */
-export function importTags(file: File): Promise<ImportSummary> {
+export interface ImportTask {
+  run_id: string
+  file_name: string
+  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'interrupted'
+  step: 'queued' | 'parsing' | 'importing' | 'finished'
+  created_at: string
+  finished_at: string | null
+  parsed_rows: number | null
+  parse_error_count: number | null
+}
+
+export interface ImportTaskDetail extends ImportTask {
+  summary: ImportSummary | null
+  error: string | null
+}
+
+export function importTags(file: File): Promise<ImportTask> {
   const form = new FormData()
   form.append('file', file)
-  return apiFetch<ImportSummary>('/api/v1/imports', { method: 'POST', body: form })
+  return apiFetch<ImportTask>('/api/v1/imports/tasks', { method: 'POST', body: form })
+}
+
+export function listImportTasks(): Promise<ImportTask[]> {
+  return apiFetch<ImportTask[]>('/api/v1/imports/tasks')
+}
+
+export function getImportTask(runId: string): Promise<ImportTaskDetail> {
+  return apiFetch<ImportTaskDetail>(`/api/v1/imports/tasks/${encodeURIComponent(runId)}`)
 }

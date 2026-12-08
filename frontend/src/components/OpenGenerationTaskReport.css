@@ -1,0 +1,26 @@
+.open-task-report {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.open-task-report h5.ant-typography {
+  margin-block: 0 8px;
+}
+
+.open-task-label-detail .ant-btn-link {
+  padding-inline: 0;
+}
+
+.open-task-evidence article + article {
+  margin-block-start: 16px;
+  padding-block-start: 16px;
+  border-top: 1px solid #f0f0f0;
+}
+
+.open-task-evidence article .ant-typography:last-child {
+  margin-block: 6px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

@@ -1,0 +1,210 @@
+import { Button, Collapse, Descriptions, Drawer, Space, Table, Tag, Typography } from 'antd'
+import type { TableProps } from 'antd'
+import { useState } from 'react'
+import { Link } from 'react-router-dom'
+import type { OpenMovieAudit } from '../api/evalOpen'
+import { runFileUrl, type GenerationRunDetail, type GenerationRunResult } from '../api/generationRuns'
+import { formatTimestamp } from '../api/review'
+import { formatDuration } from '../api/time'
+import { TARGET_TYPE_LABELS } from '../shared/labels'
+import { OPEN_SCORE_DIMENSIONS } from '../shared/openScoring'
+import CandidateSourceTags, { WebMemeEvidence } from './CandidateSourceTags'
+import { OpenGenerationAudit, formatJudgeValueReasons } from './OpenEvalMovieAudit'
+import { OpenJudgeSection, OpenLabelIdentity, OpenScoreCell } from './OpenReportPresentation'
+import './OpenGenerationTaskReport.css'
+
+function labelDetails(result: GenerationRunResult, audit?: OpenMovieAudit) {
+  const matches = (audit?.accepted ?? []).filter((item) =>
+    (item.tag === result.tag_name || (result.alias_name != null && item.candidate === result.alias_name)) &&
+    (item.dir_id == null || item.dir_id === result.dir_id) &&
+    (item.target_type == null || item.target_type === result.target_type) &&
+    (item.target_id == null || item.target_id === result.target_id))
+  const accepted = matches.length === 1 ? matches[0] : undefined
+  const candidateKey = accepted && (accepted.candidate_id ?? accepted.candidate ?? accepted.tag)
+  const verdicts = audit?.verdicts?.filter((item) => (item.candidate_id ?? item.tag) === candidateKey)
+  const sources = audit?.merged?.filter((item) => (item.candidate_id ?? item.tag) === candidateKey)
+  return {
+    result,
+    accepted,
+    judge: verdicts?.length === 1 ? verdicts[0] : undefined,
+    source: sources?.length === 1 ? sources[0] : undefined,
+    directory: accepted?.dir_path ?? (result.dir_id && audit?.directory_paths?.[result.dir_id]) ?? result.dir_id,
+  }
+}
+
+type LabelRow = ReturnType<typeof labelDetails> & { key: number }
+
+const columns: TableProps<LabelRow>['columns'] = [
+  {
+    title: '标签', key: 'label', width: '25%',
+    render: (_, { result, accepted }) => {
+      const first = result.evidence[0]
+      const name = first?.url
+        ? <a href={first.url} target="_blank" rel="noopener noreferrer">{result.tag_name}</a>
+        : first ? <Link to={`/assets/${result.asset_id}?scene=${encodeURIComponent(first.scene_id)}&t=${first.start_ms}`}>
+            {result.tag_name}
+          </Link> : result.tag_name
+      return <OpenLabelIdentity group={result.tag_id ? '命中' : '新词'}
+        name={name} description={result.candidate_description ?? accepted?.description} />
+    },
+  },
+  {
+    title: '生成来源', key: 'source', width: 110,
+    render: (_, { result }) => result.candidate_sources?.length
+      ? <CandidateSourceTags sources={result.candidate_sources} /> : '—',
+  },
+  {
+    title: '挂载目录与层级', key: 'directory', width: 155,
+    render: (_, { result, directory }) => <Space orientation="vertical" size={2}>
+      <Typography.Text>{directory ?? '—'}</Typography.Text>
+      <Typography.Text type="secondary">
+        {TARGET_TYPE_LABELS[result.target_type] ?? result.target_type}
+      </Typography.Text>
+    </Space>,
+  },
+  ...OPEN_SCORE_DIMENSIONS.map(({ key, title }) => ({
+    key, title, width: key === 'value' ? 144 : 108,
+    render: (_: unknown, { judge }: LabelRow) => <OpenScoreCell showReview={false}
+      judgeScore={judge?.[key]} judgeValueScores={key === 'value' ? judge?.value_scores : undefined} />,
+  })),
+]
+
+function LabelDetail({ row, onEvidence }: { row: LabelRow; onEvidence: () => void }) {
+  const { result, judge, accepted, source } = row
+  const original = accepted?.candidate ?? result.alias_name
+  const items = [
+    { key: 'candidate', label: '生成原词', children: original === result.tag_name ? null : original },
+    { key: 'relevance', label: '内容相关性理由', children: judge?.reason },
+    { key: 'semantics', label: '语义准确性理由', children: judge?.semantics_reason },
+    { key: 'value', label: '标签价值理由', children: formatJudgeValueReasons(judge?.value_reasons) },
+    { key: 'decision', label: '评分判定', children: judge?.score_reason },
+    { key: 'quote', label: '原文摘录', children: judge?.quote },
+    { key: 'generation', label: '生成理由', children: source?.generation_reason ?? result.generation_reason },
+    { key: 'source', label: '生成来源场景', children: source?.scenes?.join('、') },
+    { key: 'judge-scenes', label: 'Judge 引用场景', children: judge?.scenes?.join('、') },
+    { key: 'mount', label: '挂载理由', children: accepted?.dir_reason },
+    { key: 'similarity', label: '库词相似度', children: result.relevance_score?.toFixed(2) },
+    { key: 'confidence', label: '生成置信度', children: result.confidence.toFixed(2) },
+  ].filter(({ children }) => children)
+  return (
+    <div className="open-task-label-detail">
+      <Descriptions size="small" column={1} items={items} />
+      {(result.evidence.length > 0 || !!result.web_memes?.length) && (
+        <Button type="link" size="small" onClick={onEvidence}>
+          {result.evidence.length ? `查看场景证据（${result.evidence.length} 段）` : '查看网页证据'}
+        </Button>
+      )}
+    </div>
+  )
+}
+
+export default function OpenGenerationTaskReport({ detail, results }: {
+  detail: GenerationRunDetail
+  results: GenerationRunResult[]
+}) {
+  const [evidenceRow, setEvidenceRow] = useState<GenerationRunResult | null>(null)
+  const audits = detail.audit ?? {}
+  const byAsset = new Map<string, GenerationRunResult[]>()
+  for (const result of results) {
+    const tags = byAsset.get(result.asset_id)
+    if (tags) tags.push(result)
+    else byAsset.set(result.asset_id, [result])
+  }
+  const progress = new Map(detail.progress.map((row) => [row.asset_id, row]))
+  const assetIds = [...new Set([...byAsset.keys(), ...Object.keys(audits), ...progress.keys()])]
+  const audit = Object.values(audits)[0]
+  const params = audit?.params
+  const selectedScenes = evidenceRow && detail.scene_text?.[evidenceRow.asset_id]
+
+  return (
+    <div className="open-task-report">
+      <section aria-label="逐片明细">
+        <Typography.Title level={5}>逐片明细</Typography.Title>
+        {assetIds.length === 0
+          ? <Typography.Text type="secondary">暂无逐片结果</Typography.Text>
+          : <Collapse key={assetIds[0]} defaultActiveKey={assetIds.slice(0, 1)}
+              items={assetIds.map((assetId) => {
+                const tags = byAsset.get(assetId) ?? []
+                const movieAudit = audits[assetId]
+                const movieProgress = progress.get(assetId)
+                return {
+                  key: assetId,
+                  label: <Space wrap size={8}>
+                    <Typography.Text strong>{tags[0]?.asset_name || assetId}</Typography.Text>
+                    <Typography.Text type="secondary">{tags.length} 条标签</Typography.Text>
+                    {movieProgress && <Tag color={movieProgress.ok ? 'green' : 'red'}>
+                      {movieProgress.ok ? '成功' : '失败'}
+                    </Tag>}
+                    {movieProgress?.elapsed_ms != null &&
+                      <Typography.Text type="secondary">{formatDuration(movieProgress.elapsed_ms)}</Typography.Text>}
+                  </Space>,
+                  children: <Space orientation="vertical" style={{ display: 'flex' }}>
+                    {movieProgress?.error && <Typography.Text type="danger">{movieProgress.error}</Typography.Text>}
+                    <Table<LabelRow> rowKey="key" size="small" columns={columns}
+                      dataSource={tags.map((tag, key) => ({ ...labelDetails(tag, movieAudit), key }))}
+                      pagination={false} scroll={{ x: 840 }} locale={{ emptyText: '暂无标签产出' }}
+                      expandable={{ expandedRowRender: (row) =>
+                        <LabelDetail row={row} onEvidence={() => setEvidenceRow(row.result)} /> }}
+                    />
+                    {movieAudit && <Collapse size="small" items={[{
+                      key: 'audit',
+                      label: '生产审计（候选去向与淘汰原因）',
+                      children: <OpenGenerationAudit audit={movieAudit} />,
+                    }]} />}
+                  </Space>,
+                }
+              })} />}
+      </section>
+      <Collapse size="small" items={[
+        ...(detail.judge ? [{
+          key: 'judge',
+          label: 'Judge 审计与生产漏斗',
+          children: <OpenJudgeSection judge={detail.judge} showTitle={false} />,
+        }] : []),
+        ...(params ? [{
+          key: 'parameters',
+          label: '生成口径',
+          children: <Descriptions size="small" column={{ xs: 1, sm: 2, lg: 3 }} items={[
+            { key: 'modalities', label: '输入模态', children: params.modalities?.join('、') || '暂无' },
+            { key: 'batch', label: '场景 × 目录合批', children: params.generation_batch
+              ? `${params.generation_batch.scenes} × ${params.generation_batch.directories}` : '暂无' },
+            { key: 'web', label: '网络热梗搜索', children: params.web_memes_enabled == null
+              ? '暂无' : params.web_memes_enabled ? '已启用' : '已关闭' },
+          ]} />,
+        }] : []),
+        {
+          key: 'artifacts',
+          label: '产物下载',
+          children: <Space wrap>
+            <a href={runFileUrl(detail.run_id, 'meta.json')} download>任务信息</a>
+            {results.length > 0 && <a href={runFileUrl(detail.run_id, 'results.json')} download>生成结果</a>}
+            {Object.keys(audits).map((assetId) =>
+              <a key={assetId} href={runFileUrl(detail.run_id, `audit/${encodeURIComponent(assetId)}.json`)}
+                download>{assetId} 审计</a>)}
+          </Space>,
+        },
+      ]} />
+      <Drawer open={evidenceRow !== null} onClose={() => setEvidenceRow(null)} mask={false}
+        size="min(680px, 100vw)" title={evidenceRow ? `${evidenceRow.tag_name} · 证据` : '证据'}>
+        {evidenceRow && <div className="open-task-evidence">
+          {evidenceRow.evidence.map((evidence, index) => (
+            <article key={`${evidence.scene_id}-${index}`}>
+              {evidence.url
+                ? <a href={evidence.url} target="_blank" rel="noopener noreferrer">证据来源</a>
+                : <Space wrap size={8}>
+                    <Tag>{evidence.scene_id}</Tag>
+                    <Typography.Text type="secondary">
+                      {formatTimestamp(evidence.start_ms)} – {formatTimestamp(evidence.end_ms)}
+                    </Typography.Text>
+                  </Space>}
+              <Typography.Paragraph>{evidence.description}</Typography.Paragraph>
+              {!evidence.url && selectedScenes?.[evidence.scene_id] &&
+                <Typography.Paragraph>{selectedScenes[evidence.scene_id]}</Typography.Paragraph>}
+            </article>
+          ))}
+          {!!evidenceRow.web_memes?.length && <WebMemeEvidence memes={evidenceRow.web_memes} />}
+        </div>}
+      </Drawer>
+    </div>
+  )
+}

@@ -33,7 +33,9 @@ from pydantic import BaseModel, ValidationError
 
 from tagplatform.schemas.generation import OpenGenerationBatch
 from tagplatform.services.content.dataset import DatasetReader
+from tagplatform.services.eval.open_report import summarize_open_judge
 from tagplatform.services.generation import GenerationPolicy, list_producers
+from tagplatform.services.generation.open.mtg.prompts import ALL_MODALITIES, render_scene
 from tagplatform.services.generation.results import produced_tag_from_dict
 from tagplatform.services.runs.protocol import (
     AUDIT_DIRNAME,
@@ -341,6 +343,41 @@ def _read_open_run_audit(run_dir: Path, meta: dict) -> dict[str, dict] | None:
     return audits or None
 
 
+def _open_run_scene_text(meta: dict, audits: dict[str, dict]) -> dict[str, dict[str, str]]:
+    """从任务固定的数据集根读取产出标签引用的场景全文。"""
+    root = meta.get("dataset_root")
+    if not isinstance(root, str) or not root:
+        return {}
+    reader = DatasetReader(root)
+    texts: dict[str, dict[str, str]] = {}
+    asset_ids = meta.get("assets") or []
+    for asset_id, audit in audits.items():
+        if (asset_id not in asset_ids or asset_id in {".", ".."}
+                or not re.fullmatch(r"[^/\\:]+", asset_id)):
+            continue
+        accepted = audit.get("accepted")
+        if not isinstance(accepted, list):
+            continue
+        scene_ids = {
+            scene_id
+            for row in accepted
+            if isinstance(row, dict) and isinstance(row.get("evidence"), list)
+            for scene_id in row["evidence"]
+            if isinstance(scene_id, str)
+        }
+        if not scene_ids:
+            continue
+        try:
+            content = reader.load(asset_id)
+        except (OSError, ValueError):
+            continue
+        texts[asset_id] = {
+            scene.scene_id: render_scene(scene, ALL_MODALITIES)
+            for scene in content.content.scenes if scene.scene_id in scene_ids
+        }
+    return texts
+
+
 def get_run_state(run_id: str, settings: Settings) -> dict:
     """run 详情：meta + progress 尾部（`_PROGRESS_TAIL` 行）+ open 审计。
 
@@ -355,6 +392,8 @@ def get_run_state(run_id: str, settings: Settings) -> dict:
     audit = _read_open_run_audit(run_dir, meta)
     if audit is not None:
         state["audit"] = audit
+        state["judge"] = summarize_open_judge(audit.values())
+        state["scene_text"] = _open_run_scene_text(meta, audit)
     return state
 
 

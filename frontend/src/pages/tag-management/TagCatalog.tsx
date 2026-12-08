@@ -23,7 +23,7 @@ import {
   Typography,
 } from 'antd'
 import type { TableProps } from 'antd'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useOutletContext } from 'react-router-dom'
 import {
   downloadTagCatalog,
@@ -36,6 +36,7 @@ import {
   type TagNodeDetail,
 } from '../../api/catalog'
 import { clearTagLibrary } from '../../api/clear'
+import { listImportTasks } from '../../api/imports'
 import ClearConfirmModal from '../../components/ClearConfirmModal'
 import type { ClearOpConfig } from '../../components/ClearConfirmModal'
 import type { AuthedOutlet } from '../Layout'
@@ -62,6 +63,15 @@ function sortDirectoriesFirst<T extends TagNode>(items: T[]): T[] {
  * 发送；后端 TagNode 无 children 字段）。 */
 type TagTreeNode = TagNode & { children?: TagTreeNode[] }
 
+function attachExpandedRows(
+  items: TagNode[], childrenByParent: Map<string, TagNode[]>,
+): TagTreeNode[] {
+  return sortDirectoriesFirst(items).map((item) => {
+    const children = childrenByParent.get(item.id)
+    return children ? { ...item, children: attachExpandedRows(children, childrenByParent) } : item
+  })
+}
+
 export default function TagCatalog() {
   // —— 树状目录：首屏只加载根节点，展开时按父节点加载子节点 ——
   const [items, setItems] = useState<TagTreeNode[]>([])
@@ -76,6 +86,13 @@ export default function TagCatalog() {
   const [scopeId, setScopeId] = useState<string | undefined>()
   const [scopeLabel, setScopeLabel] = useState<string | undefined>()
   const [expandedRowKeys, setExpandedRowKeys] = useState<string[]>([])
+  const expandedRows = useRef<string[]>([])
+  const latestImport = useRef<string | null>(null)
+  const catalogRequest = useRef(0)
+
+  useEffect(() => {
+    expandedRows.current = expandedRowKeys
+  }, [expandedRowKeys])
 
   // —— 详情 Drawer ——
   const [selectedTagId, setSelectedTagId] = useState<string | null>(null)
@@ -128,7 +145,8 @@ export default function TagCatalog() {
     }
   }
 
-  const loadCatalog = useCallback(async () => {
+  const loadCatalog = useCallback(async (expandedIds: string[] = []) => {
+    const request = ++catalogRequest.current
     setLoading(true)
     try {
       const res = await fetchTagCatalog({
@@ -138,14 +156,23 @@ export default function TagCatalog() {
         // 因 root=true 被过滤掉，同时保留目录节点的下级展开能力。
         root: scopeId === undefined && searchQ === '' ? true : undefined,
       })
-      const sortedItems = sortDirectoriesFirst(res.items)
+      const childrenByParent = new Map(await Promise.all(expandedIds.map(async (id) => {
+        const children = await fetchTagCatalog({ parent_id: id })
+        return [id, children.items] as const
+      })))
+      if (request !== catalogRequest.current) return false
+      const sortedItems = attachExpandedRows(res.items, childrenByParent)
       setItems(sortedItems)
       if (scopeId === undefined && searchQ === '') setDirectoryItems(sortedItems)
       setLoadError(null)
+      return true
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : '标签库加载失败')
+      if (request === catalogRequest.current) {
+        setLoadError(err instanceof Error ? err.message : '标签库加载失败')
+      }
+      return false
     } finally {
-      setLoading(false)
+      if (request === catalogRequest.current) setLoading(false)
     }
   }, [scopeId, searchQ])
 
@@ -158,6 +185,34 @@ export default function TagCatalog() {
     })
     return () => {
       cancelled = true
+    }
+  }, [loadCatalog])
+
+  useEffect(() => {
+    let stopped = false
+    let timer: ReturnType<typeof setTimeout>
+    async function checkImports() {
+      try {
+        if (!document.hidden) {
+          const tasks = await listImportTasks()
+          if (stopped) return
+          const revision = tasks
+            .filter((task) => task.status === 'succeeded' && task.finished_at)
+            .map((task) => `${task.finished_at}:${task.run_id}`)
+            .sort().at(-1)
+          if (revision && revision !== latestImport.current) {
+            if (await loadCatalog(expandedRows.current)) latestImport.current = revision
+          }
+        }
+      } catch {
+        // 刷新提示不可用不影响标签库的常规操作。
+      }
+      if (!stopped) timer = setTimeout(() => void checkImports(), 2000)
+    }
+    void checkImports()
+    return () => {
+      stopped = true
+      clearTimeout(timer)
     }
   }, [loadCatalog])
 
