@@ -4,8 +4,8 @@
 （TaskExecutor：submit_run/shutdown，workers=0 同步模式）与生成 run 的
 启动孤儿清理（reset_orphan_runs，Task 14）。生成侧的完整执行序列住
 `_execute_run`（四步序，见其 docstring）：旧任务链的 DB 任务行读写已随
-任务表删除（0024）——run 的状态机唯一真相是 run 目录的 meta.json
-（T2 协议），提交即传 run_dir + GenerationRunParams。
+任务表退役——v4_0001 基线不含任务表，run 的状态机唯一真相是 run 目录的
+meta.json（T2 协议），提交即传 run_dir + GenerationRunParams。
 
 TaskExecutor 为线程池封装：workers=0 时不建池、submit_run 即同步执行
 （Settings.generation_workers=0 的钉死语义，测试与单步调试用）；DB 只

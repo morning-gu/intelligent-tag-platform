@@ -1,9 +1,9 @@
 """全新库端到端冒烟（v2 表结构全平台切换收官）。
 
 create_app + TestClient + create_all（conftest client fixture 同口径——
-应用自身不建表，先按 Base.metadata 建临时文件库再启动；alembic 迁移链由
-test_migration_0007 独立覆盖，两路互斥不重复）。自建 app 不经 client
-fixture：登录是冒烟链路的第 1 步，须由用例自己断言，而非 fixture 预置。
+应用自身不建表，先按 Base.metadata 建临时文件库再启动；alembic 基线
+迁移由 test_baseline_migration 独立覆盖，两路互斥不重复）。自建 app 不经
+client fixture：登录是冒烟链路的第 1 步，须由用例自己断言，而非 fixture 预置。
 
 链路（真 app、真文件 DB、Mock 嵌入器/LLM 零网络）：
 1. 登录 admin → 200 + HttpOnly 会话 cookie + me 可用；
