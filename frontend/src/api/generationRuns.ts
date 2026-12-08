@@ -13,7 +13,7 @@
 //   + audit/ 报告），文件流不经 apiFetch（同 eval.ts fileUrl 模式）。
 import type { CandidateSource, WebMeme } from './candidateProvenance'
 import { apiFetch } from './client'
-import type { OpenMovieAudit } from './evalOpen'
+import type { OpenEvalReport, OpenMovieAudit } from './evalOpen'
 import type { OpenGenerationBatch } from './openGenerationBatch'
 import type { ReviewEvidence } from './review'
 
@@ -54,6 +54,8 @@ export interface GenerationRunMeta {
 export interface GenerationRunDetail extends GenerationRunMeta {
   progress: GenerationProgressRow[]
   audit?: Record<string, OpenMovieAudit>
+  judge?: OpenEvalReport['judge']
+  scene_text?: Record<string, Record<string, string>>
 }
 
 /** run 正典结果单行（与后端 GenerationRunResultOut 一致，produced_tag_to_dict

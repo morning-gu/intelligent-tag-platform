@@ -274,6 +274,16 @@ def test_run_open_audit_lands_in_run_dir(client, tmp_path):
     resp = client.get(f"/api/v1/generation/runs/{run_id}/results")
     rows = resp.json()
     assert rows and all(row["origin"] == "generated" for row in rows)
+    assert detail["judge"]["funnel"]["final"] == len(rows)
+    scene_id = audit["accepted"][0]["evidence"][0]
+    scene = next(row for row in CONTENT_FIXTURE_DICT["content"]["scenes"]
+                 if row["scene_id"] == scene_id)
+    assert scene["description"] in detail["scene_text"]["movie_001"][scene_id]
+
+    (Path(dataset_root) / "data" / "movie_001" / "content.json").unlink()
+    after = client.get(f"/api/v1/generation/runs/{run_id}").json()
+    assert after["audit"] == detail["audit"]
+    assert "movie_001" not in after["scene_text"]
 
 
 def test_run_open_policy_recorded_in_meta_and_audit(client, tmp_path, monkeypatch):

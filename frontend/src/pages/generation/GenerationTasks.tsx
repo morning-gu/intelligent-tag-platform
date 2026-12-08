@@ -6,9 +6,7 @@
 // - 行展开 run 详情：GET /generation/runs/{run_id}（meta + progress 尾部 +
 //   open 审计内联）与 GET /results 正典结果双路并取（结果失败非致命降级），
 //   run 运行中同样 2s 轮询推进。
-// - open 模式双 Tab：逐片审计（audit 按资产分文件聚合内联在详情里）/
-//   生成结果（TaskTagResults，数据源为磁盘 results.json——无审核字段，
-//   审核口径走审核中心）。
+// - open 模式默认展示逐片标签，按资产结合正典结果和生产审计。
 // - 创建弹窗：数据集根（预填当前生效根，起跑即固定为该 run 的数据源）+
 //   资产多选（GET /dataset/assets，留空=全部资产走 assets=null）+ mode
 //   单选（默认开放）+ 可选策略两个数字输入 → POST /generation/runs；
@@ -30,7 +28,6 @@ import {
   Select,
   Space,
   Table,
-  Tabs,
   Tag,
   Tooltip,
   Typography,
@@ -57,7 +54,7 @@ import OpenGenerationBatchFields, {
   useOpenGenerationBatchDefaults,
   type OpenGenerationBatchDraft,
 } from '../../components/OpenGenerationBatchFields'
-import { OpenGenerationAudit } from '../../components/OpenEvalMovieAudit'
+import OpenGenerationTaskReport from '../../components/OpenGenerationTaskReport'
 import TaskTagResults from '../../components/TaskTagResults'
 import {
   ORIGIN_COLORS,
@@ -177,42 +174,33 @@ function RunDetailPanel({ runId }: { runId: string }) {
     return <Typography.Text type="secondary">详情加载中…</Typography.Text>
   }
 
-  /** 审计折叠标题的资产展示名：正典行带 asset_name，读不到回退 asset_id。 */
-  const assetNames = new Map(results.map((row) => [row.asset_id, row.asset_name]))
-  const audits = detail.audit ?? {}
-  const resultsView = (
-    <>
-      {resultsError !== null && (
-        <Alert
-          type="warning"
-          showIcon
-          message="生成结果加载失败"
-          description={resultsError}
-        />
-      )}
-      <TaskTagResults results={results} />
-    </>
+  const summary = (
+    <Descriptions
+      size="small"
+      column={{ xs: 1, sm: 3 }}
+      items={[
+        { key: 'model', label: '生成模型', children: detail.model_version ?? '暂无' },
+        { key: 'prompt', label: '生成提示词', children: detail.prompt_version ?? '暂无' },
+        { key: 'count', label: '当前结果', children: `${results.length} 条` },
+        {
+          key: 'progress',
+          label: '进度',
+          children: `完成 ${detail.done ?? 0} / ${detail.total ?? '—'}，失败 ${detail.failed ?? 0}`,
+        },
+        { key: 'start', label: '开始时间', children: formatTime(detail.started_at ?? null) },
+        { key: 'finish', label: '结束时间', children: formatTime(detail.finished_at ?? null) },
+        { key: 'root', label: '数据集根', children: detail.dataset_root ?? '暂无' },
+        ...(detail.audit ? [{
+          key: 'judge', label: 'Judge 模型', children: Object.values(detail.audit)[0]?.judge_model ?? '暂无',
+        }] : []),
+      ]}
+    />
   )
+  const isOpen = detail.mode === 'open'
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
-      <Descriptions
-        size="small"
-        column={{ xs: 1, sm: 3 }}
-        items={[
-          { key: 'model', label: '生成模型', children: detail.model_version ?? '暂无' },
-          { key: 'prompt', label: '生成提示词', children: detail.prompt_version ?? '暂无' },
-          { key: 'count', label: '当前结果', children: `${results.length} 条` },
-          {
-            key: 'progress',
-            label: '进度',
-            children: `完成 ${detail.done ?? 0} / ${detail.total ?? '—'}，失败 ${detail.failed ?? 0}`,
-          },
-          { key: 'start', label: '开始时间', children: formatTime(detail.started_at ?? null) },
-          { key: 'finish', label: '结束时间', children: formatTime(detail.finished_at ?? null) },
-          { key: 'root', label: '数据集根', children: detail.dataset_root ?? '暂无' },
-        ]}
-      />
+      {!isOpen && summary}
       {(detail.error || detail.import_error) && (
         <Alert
           type="error"
@@ -221,7 +209,10 @@ function RunDetailPanel({ runId }: { runId: string }) {
           description={detail.import_error ? `入库：${detail.import_error}` : undefined}
         />
       )}
-      {detail.progress.length > 0 && (
+      {resultsError !== null && (
+        <Alert type="warning" showIcon message="生成结果加载失败" description={resultsError} />
+      )}
+      {!isOpen && detail.progress.length > 0 && (
         <Table<GenerationRunDetail['progress'][number]>
           rowKey="asset_id"
           size="small"
@@ -248,37 +239,12 @@ function RunDetailPanel({ runId }: { runId: string }) {
           pagination={false}
         />
       )}
-      {detail.mode === 'open' ? (
-        <Tabs
-          items={[
-            {
-              key: 'audit',
-              label: '逐片审计',
-              children:
-                Object.keys(audits).length > 0 ? (
-                  <Collapse
-                    size="small"
-                    defaultActiveKey={Object.keys(audits)}
-                    items={Object.entries(audits).map(([assetId, audit]) => ({
-                      key: assetId,
-                      label: assetNames.get(assetId) || assetId,
-                      children: <OpenGenerationAudit audit={audit} />,
-                    }))}
-                  />
-                ) : (
-                  <Typography.Text type="secondary">无生产审计（未落盘或非终态）</Typography.Text>
-                ),
-            },
-            {
-              key: 'results',
-              label: `生成结果（${results.length} 条）`,
-              children: resultsView,
-            },
-          ]}
-        />
-      ) : (
-        resultsView
-      )}
+      {isOpen ? (
+        <>
+          <OpenGenerationTaskReport detail={detail} results={results} />
+          <Collapse size="small" items={[{ key: 'summary', label: '汇总', children: summary }]} />
+        </>
+      ) : <TaskTagResults results={results} />}
     </div>
   )
 }
