@@ -199,13 +199,14 @@ def _new_word(name: str, desc: str = "测试新词通用释义", *,
 class FakeOpenProducer:
     """OpenTagProducer 替身：canned 产出 + 调用记录 + 审计落盘契约镜像。
 
-    - 记录每次 produce 的 (task_id, asset_id, run_id, session, settings)，
-      供断言 run 级 settings 副本与 session=None；
+    - 记录每次 produce 的 (task_id, asset_id, run_id, session, settings,
+      report_dir)，供断言 run 级 settings 副本、session=None 与审计目录
+      重定向；
     - `gate` 非空时 produce 阻塞其上（busy/取消用例的时间窗）；
     - `fail_all` / `fail_tts` 注入 produce 失败（熔断用例，每次尝试都抛）；
-    - 成功路径镜像真管线的审计契约：settings.mtg_report_dir/<task_id>.json
-      ——runner 的职责是把 audit 目录重定向进 run 目录，替身落一份 stub
-      JSON 让「四件写盘」断言可见（审计内容归管线测试管）。
+    - 成功路径镜像真管线的审计契约：report_dir/<task_id>.json——runner 的
+      职责是把 report_dir 重定向进 run 目录（Task 2 参数化），替身落一份
+      stub JSON 让「四件写盘」断言可见（审计内容归管线测试管）。
     """
 
     mode = "open"
@@ -233,22 +234,22 @@ class FakeOpenProducer:
         self._fail_tts = set(fail_tts or ())
 
     def produce(self, spec, session, llm, embedder, judge_client=None,
-                settings=None) -> list[ProducedTag]:
+                settings=None, report_dir=None) -> list[ProducedTag]:
         self.calls.append({"task_id": spec.task_id, "asset_id": spec.asset_id,
                            "run_id": spec.run_id, "session": session,
-                           "settings": settings})
+                           "settings": settings, "report_dir": report_dir})
         if self._gate is not None:
             self._gate.wait(10)
         if self._fail_all or spec.asset_id in self._fail_tts:
             raise RuntimeError(f"注入失败：{spec.asset_id}")
         tags = self.canned.get(spec.asset_id, self.canned.get("*", []))
-        self._write_audit(settings, spec.task_id)
+        self._write_audit(report_dir, spec.task_id)
         return list(tags)
 
     @staticmethod
-    def _write_audit(settings, task_id: str) -> None:
-        """镜像 pipeline._write_report 契约：mtg_report_dir/<task_id>.json。"""
-        target = Path(settings.mtg_report_dir)
+    def _write_audit(report_dir, task_id: str) -> None:
+        """镜像 pipeline._write_report 契约：report_dir/<task_id>.json。"""
+        target = Path(report_dir)
         target.mkdir(parents=True, exist_ok=True)
         (target / f"{task_id}.json").write_text(
             json.dumps({"task_id": task_id, "stub": True}, ensure_ascii=False),
@@ -343,8 +344,7 @@ def open_setup(tmp_path, root, engine, monkeypatch):
         monkeypatch.setattr(open_service, "load_assembly_context", _fake_load)
         settings = Settings(
             eval_dataset_root=dataset_root or root,
-            open_eval_output_root=str(tmp_path / "open-out"),
-            eval_output_root=str(tmp_path / "closed-out"),
+            output_root=str(tmp_path / "outputs"),
             **(settings_kwargs or {}))
         svc = OpenEvalService(llm, MOCK_EMBEDDER, settings,
                               dataset_root_owner=dataset_root_owner)
@@ -362,7 +362,7 @@ def _closed_service(root: str, output_root: str,
     """闭环服务（互斥/owner 用例）：同根、临时输出根、可注入慢速 LLM。"""
     return ClosedEvalService(llm, MOCK_EMBEDDER,
                              Settings(eval_dataset_root=root,
-                                      eval_output_root=output_root))
+                                      output_root=output_root))
 
 
 # ---------------------------------------------------------------- 断言助手
@@ -530,11 +530,11 @@ def test_run_completes_writes_all_artifacts(open_setup):
 
 
 def test_producer_receives_run_settings_copy_and_no_session(open_setup):
-    """produce 收到 run 级 settings 副本（modalities / audit 目录生效）与 session=None。"""
+    """produce 收到 run 级 settings 副本（modalities 生效）、session=None
+    与 run 级审计目录重定向（report_dir = run_dir/audit，Task 2 参数化）。"""
     svc, fake = open_setup(settings_kwargs={"mtg_modalities": "script"})
     svc._review_client = _ReviewOkStub()
     modalities_before = svc.settings.mtg_modalities
-    report_dir_before = svc.settings.mtg_report_dir
     run_id = svc.start("emotion", {"mode": "all"}, wait=True)
     assert {c["asset_id"] for c in fake.calls} == {"tt0000001", "tt0000002"}
     call = next(c for c in fake.calls if c["asset_id"] == "tt0000001")
@@ -542,14 +542,12 @@ def test_producer_receives_run_settings_copy_and_no_session(open_setup):
     assert call["settings"] is not svc.settings  # run 级副本而非原对象
     assert call["settings"].mtg_modalities == "script"
     assert _read_meta(svc, run_id)["modalities"] == ["script"]
-    assert call["settings"].mtg_report_dir == str(
-        Path(svc.settings.open_eval_output_root) / run_id / "audit")
+    assert call["report_dir"] == Path(
+        svc.settings.open_eval_output_root) / run_id / "audit"
     assert call["task_id"] == "tt0000001"  # 审计文件名 = task_id
     assert call["run_id"] == f"{run_id}:tt0000001"
-    # 原服务 settings 不被 run 副本污染（起跑前后原值不变，不写死默认——
-    # conftest 会经环境变量改 mtg_report_dir）
+    # 原服务 settings 不被 run 副本污染（起跑前后原值不变，不写死默认）
     assert svc.settings.mtg_modalities == modalities_before
-    assert svc.settings.mtg_report_dir == report_dir_before
 
 
 # ---------------------------------------------------------------- 评审失败契约
@@ -902,5 +900,5 @@ def test_history_summary_from_report(open_setup):
 def test_history_empty_when_root_missing(tmp_path):
     """输出根不存在 → []（宁缺勿崩）。"""
     svc = OpenEvalService(MOCK_LLM, MOCK_EMBEDDER, Settings(
-        open_eval_output_root=str(tmp_path / "no-such-root")))
+        output_root=str(tmp_path / "no-such-root")))
     assert svc.history() == []

@@ -13,7 +13,7 @@
 | 挂载粒度 | `target_type` 与目录 `applicable_scope` 严格取 `content` / `scene` / `character` 之一（默认 `content`，`0019` 收紧数据库 `CHECK`）；生成落库已通过 `services/tags/mounting.py` 按目录适用范围解析挂载点（开放评测盲评对 `character` 级暂缓待补） | 拍板 |
 | 标签取值 | `val_generalized`（泛化值）**结构预留**，本期只跑 `val_fixed` | 拍板 |
 | 重跑语义 | 幂等唯一索引按 asset×target×tag（候选名）；旧行 approved/rejected 跳过（终审），pending 删旧插新（§6.1） | 拍板 |
-| 存档口径 | pre 表 = asset×tag 去重后的生成与审核记录；**全量原始档案由 mtg 审计文件兼任**（data/audit/mtg） | 拍板 |
+| 存档口径 | pre 表 = asset×tag 去重后的生成与审核记录；**全量原始档案由 mtg 审计文件兼任**（数据层重构 2026-12 起位于 `output_root/generation` 下的 audit 目录，原 data/audit/mtg） | 拍板 |
 | 实施范围 | **一次性全平台切换**：表 + ORM + 服务 + API + 前端 + 测试同步改绿，服务器一次 `alembic upgrade head` 后平台即恢复可用 | 拍板 |
 | API 兼容口径 | **随 v2 重设计**：语义未变的 URL 保持稳定，概念变了的改（前端同步改）；无外部 API 消费者 | 拍板 |
 | `review_record` 删除 | 行即日志：新模型下每行至多一审且终态不被覆盖，reviewer/comment/status 落行即完整审核事实（§6.2） | 裁量 |

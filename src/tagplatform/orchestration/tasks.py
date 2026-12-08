@@ -20,7 +20,6 @@ import os
 import uuid
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
-from pathlib import Path
 
 from fastapi import HTTPException
 from pydantic import BaseModel
@@ -36,6 +35,7 @@ from tagplatform.capabilities.storage.models import MediaAsset, PreAssetTag, Tag
 from tagplatform.schemas.generation import OpenGenerationBatch
 from tagplatform.services.generation import GenerationPolicy, list_producers
 from tagplatform.services.generation.execute import TITLE_ONLY_MODES
+from tagplatform.services.runs.protocol import generation_audit_root
 from tagplatform.services.tags.library import try_load_library
 from tagplatform.settings import Settings
 from tagplatform.tasks import TaskExecutor
@@ -263,7 +263,9 @@ def _read_open_task_audit(task: TagGenerationTask, settings: Settings) -> dict |
     if task.mode != "open" or task.status not in ("succeeded", "failed"):
         return None
     try:
-        root = Path(settings.mtg_report_dir).resolve()
+        # DB 任务执行路径暂无 run 目录：mtg 审计落调用方兜底目录
+        # output_root/generation/audit（Task 6 换 run 目录后随之切换）
+        root = generation_audit_root(settings.output_root).resolve()
         path = (root / f"{task.task_id}.json").resolve()
         if path.parent != root:
             return None

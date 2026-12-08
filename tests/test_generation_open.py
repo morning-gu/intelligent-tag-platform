@@ -16,6 +16,7 @@ Mock 说明：`MOCK_LLM` 对生成 prompt 固定返回三个候选（多线叙�
 import json
 from concurrent.futures import Future
 from contextlib import nullcontext
+from pathlib import Path
 
 import pytest
 from conftest import MOCK_EMBEDDER, MOCK_LLM
@@ -30,6 +31,7 @@ from tagplatform.services.generation.open.mtg.catalog_align import Alignment, BA
 from tagplatform.services.generation.open.mtg.merge import MergedCandidate
 from tagplatform.services.generation.open.mtg.web_candidates import WebSearch
 from tagplatform.services.generation.open.producer import OpenTagProducer
+from tagplatform.services.runs.protocol import generation_audit_root
 from tagplatform.capabilities.llm.client import LLMResponse
 from tagplatform.services.tags.library import library_index, try_load_library
 from tagplatform.settings import Settings
@@ -47,14 +49,23 @@ def _build_spec(session, content_fixture, run_id: str, policy=None) -> Generatio
 
 @pytest.fixture
 def mtg_settings(tmp_path, monkeypatch):
-    """隔离 settings：mock 判定、报告落临时目录、数据集指向空目录。"""
+    """隔离 settings：mock 判定、输出根落临时目录、数据集指向空目录。
+
+    审计落盘目录 = output_root/generation/audit（无 run 目录时的兜底，
+    数据层重构 Task 2），读侧经 `_audit_dir(tmp_path)` 取同一路径。
+    """
     settings = Settings(
         use_mock_llm=True,
         dataset_root=str(tmp_path / "movienet"),
-        mtg_report_dir=str(tmp_path / "audit"),
+        output_root=str(tmp_path / "outputs"),
     )
     monkeypatch.setattr(mtg_pipeline, "get_settings", lambda: settings)
     return settings
+
+
+def _audit_dir(tmp_path) -> Path:
+    """mtg_settings 夹具下流水线审计的落盘目录（output_root 派生）。"""
+    return generation_audit_root(tmp_path / "outputs")
 
 
 class _JudgeClient:
@@ -155,7 +166,7 @@ def test_open_end_to_end(session, content_fixture, mtg_settings, tmp_path):
     assert all(e.scene_id in scene_ids for t in out for e in t.evidence)
 
     # 单场不具备全片级标签的跨场证据条件。
-    report = json.loads((tmp_path / "audit" / "t-r1.json").read_text(encoding="utf-8"))
+    report = json.loads((_audit_dir(tmp_path) / "t-r1.json").read_text(encoding="utf-8"))
     assert report["version"] == OpenTagProducer.prompt_version
     assert [run["scope"] for run in report["runs"]] == ["scene"]
     assert {m["runs"] for m in report["merged"]} == {1}
@@ -387,7 +398,7 @@ def test_open_film_keeps_scene_gate_after_passing_scores(
         judge_client=_JudgeClient(scenes=[scenes[0], scenes[0], "不存在的场景"]))
     assert out == []
     report = json.loads(
-        (tmp_path / "audit" / "t-film-judge-scenes.json").read_text(encoding="utf-8"))
+        (_audit_dir(tmp_path) / "t-film-judge-scenes.json").read_text(encoding="utf-8"))
     assert report["verdicts"][0]["score_pass"] is True
     assert report["verdicts"][0]["relevance"] == 4
     assert report["dropped"][0]["why"] == "全片级但只有单场支撑"
@@ -448,7 +459,7 @@ def test_open_two_rounds_use_isolated_scenes_and_share_content_directory_budget(
         "scene-001-dir-001", "scene-002-dir-001", "scene-003-dir-001", "film-dir-001"]
     assert {(tag.tag_name, tag.level) for tag in out} == {
         ("秩序崩解", "film"), ("人物蜕变", "film")}
-    report = json.loads((tmp_path / "audit" / "t-two-rounds.json").read_text(encoding="utf-8"))
+    report = json.loads((_audit_dir(tmp_path) / "t-two-rounds.json").read_text(encoding="utf-8"))
     assert [(run["scope"], run["calls"], run["items"]) for run in report["runs"]] == [
         ("scene", 3, 2), ("film", 1, 3)]
     assert any(row["tag"] == "超出预算" and "2 条产出上限" in row["why"]
@@ -518,7 +529,7 @@ def test_open_web_candidates_share_judge_and_content_directory_cap(
     assert by_name["名场面热句"].level == "highlight"
     assert [item.scene_id for item in by_name["名场面热句"].evidence] == scenes[:1]
     assert by_name["名场面热句"].evidence[0].description == content.content.scenes[0].description
-    report = json.loads((tmp_path / "audit" / "t-web.json").read_text(encoding="utf-8"))
+    report = json.loads((_audit_dir(tmp_path) / "t-web.json").read_text(encoding="utf-8"))
     assert report["accepted"][0]["merged_candidate_ids"] == ["web-1"]
     assert {row["tag"]: row["why"] for row in report["dropped"]
             if "2 条产出上限" not in row["why"]} == {
@@ -603,7 +614,7 @@ def test_open_semantic_dedup_filters_all_sources_before_library_alignment(
     scene_rep, film_name, web_name = [row["name"] for row in request]
     assert scene_rep in scene_names
     assert (film_name, web_name) == ("复仇失败", meme.term)
-    report = json.loads((tmp_path / "audit" / "t-semantic-dedup.json").read_text(encoding="utf-8"))
+    report = json.loads((_audit_dir(tmp_path) / "t-semantic-dedup.json").read_text(encoding="utf-8"))
     assert report["clustering"]["input"] == 2
     dedup = report["semantic_dedup"]
     assert dedup["usage"]["calls"] == 1
@@ -692,7 +703,7 @@ def test_open_judge_score_does_not_depend_on_quote(session, content_fixture,
         spec, session, MOCK_LLM, MOCK_EMBEDDER,
         judge_client=_JudgeClient(quote=quote))
     assert len(out) == 1
-    report = json.loads((tmp_path / "audit" / "t-rq1.json").read_text(encoding="utf-8"))
+    report = json.loads((_audit_dir(tmp_path) / "t-rq1.json").read_text(encoding="utf-8"))
     assert all(row["relevance"] == 4 and "quote" not in row for row in report["verdicts"])
 
 
@@ -701,7 +712,7 @@ def test_open_judge_requires_one_specific_use(session, content_fixture, mtg_sett
     out = OpenTagProducer().produce(
         spec, session, MOCK_LLM, MOCK_EMBEDDER, judge_client=_JudgeClient(value=2))
     assert out == []
-    report = json.loads((tmp_path / "audit" / "t-rq3.json").read_text(encoding="utf-8"))
+    report = json.loads((_audit_dir(tmp_path) / "t-rq3.json").read_text(encoding="utf-8"))
     assert all(row["value"] == 2 and row["score_pass"] is False for row in report["verdicts"])
     assert all("呈现、搜索、推荐均低于 3 分" in row["why"] for row in report["dropped"])
 
@@ -806,7 +817,7 @@ def test_open_judge_parse_failure_raises(session, content_fixture, mtg_settings,
         OpenTagProducer().produce(spec, session, MOCK_LLM, MOCK_EMBEDDER,
                                   judge_client=_GarbageJudge())
 
-    audit = json.loads((tmp_path / "audit" / "t-r9.json").read_text(encoding="utf-8"))
+    audit = json.loads((_audit_dir(tmp_path) / "t-r9.json").read_text(encoding="utf-8"))
     assert {row["tag"] for row in audit["merged"]} == {"多线叙事", "情感张力", "视听风格"}
     assert all(row["scope"] == "scene" for row in audit["merged"])
     assert len(audit["judge_trace"]["errors"]) == 2
@@ -885,18 +896,19 @@ def test_plan_scene_frames_missing_annotation_is_empty(tmp_path, content_fixture
 
 def test_run_open_generation_honors_explicit_settings(session, content_fixture,
                                                      mtg_settings, tmp_path):
-    """显式传 run 级 settings 副本：审计重定向 + 文本模态，原报告目录零写入。
+    """显式传 run 级 settings 副本 + report_dir：审计重定向 + 文本模态，
+    回退目录零写入。
 
-    开放评测给每次 run 传 `get_settings()` 的 model_copy（只改模态与审计
-    目录），不得影响进程级配置——所以副本生效的同时，get_settings 指向
-    的原报告目录必须一个字节都不写。
+    开放评测给每次 run 传 `get_settings()` 的 model_copy（只改模态）与
+    report_dir=run 的 audit/（Task 2 参数化），不得影响进程级配置——
+    所以重定向生效的同时，get_settings 兜底的审计目录必须一个字节都
+    不写。
     """
     spec = _build_spec(session, content_fixture, run_id="r-explicit")
     run_settings = mtg_settings.model_copy(update={
-        "mtg_modalities": "script,dialogue",
-        "mtg_report_dir": str(tmp_path)})
+        "mtg_modalities": "script,dialogue"})
     out = OpenTagProducer().produce(spec, session, MOCK_LLM, MOCK_EMBEDDER,
-                                    settings=run_settings)
+                                    settings=run_settings, report_dir=tmp_path)
 
     assert len(out) == 1
     assert out[0].tag_name in {"多线叙事", "情感张力", "视听风格"}
@@ -907,18 +919,19 @@ def test_run_open_generation_honors_explicit_settings(session, content_fixture,
     report = json.loads(audits[0].read_text(encoding="utf-8"))
     assert report["frames"] == 0
     assert report["params"]["modalities"] == ["dialogue", "script"]
-    # 3) settings 原 mtg_report_dir（回退路径的目标目录）无新文件——
-    #    连目录都不该建出来。
-    audit_dir = tmp_path / "audit"
+    # 3) report_dir 未传时的兜底目录（output_root/generation/audit）无新
+    #    文件——连目录都不该建出来。
+    audit_dir = _audit_dir(tmp_path)
     assert not audit_dir.exists() or list(audit_dir.iterdir()) == []
 
 
 def test_run_open_generation_settings_none_falls_back(session, content_fixture,
                                                       mtg_settings, tmp_path):
-    """settings=None：回落 get_settings()，行为与现状一致。
+    """settings=None：回落 get_settings()，审计落兜底目录。
 
     沿用 `mtg_settings` 夹具的 monkeypatch 风格：get_settings 返回定制
-    settings，settings=None 时审计必须落进它的报告目录——证明回退被使用。
+    settings，settings=None 时审计必须落进它派生的
+    output_root/generation/audit——证明回退被使用。
     """
     spec = _build_spec(session, content_fixture, run_id="r-fallback")
     out = mtg_pipeline.run_open_generation(spec, session, MOCK_LLM,
@@ -926,4 +939,4 @@ def test_run_open_generation_settings_none_falls_back(session, content_fixture,
 
     assert len(out) == 1
     assert out[0].tag_name in {"多线叙事", "情感张力", "视听风格"}
-    assert (tmp_path / "audit" / "t-r-fallback.json").exists()
+    assert (_audit_dir(tmp_path) / "t-r-fallback.json").exists()

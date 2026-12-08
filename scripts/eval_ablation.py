@@ -62,6 +62,7 @@ from tagplatform.services.eval import (
     compare,
     variant_by_name,
 )
+from tagplatform.services.runs.protocol import generation_audit_root
 from tagplatform.settings import get_settings
 
 # 报告里判"新词"的分档名（与 `catalog_align` 的 BAND_NEW 一致）
@@ -209,7 +210,7 @@ def build_payload(full: VariantResult, with_others: list[VariantResult],
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="输入模态消融评测（只读）")
     parser.add_argument("--dir", default=None,
-                        help="审计报告目录（默认取 settings.mtg_report_dir）")
+                        help="审计报告目录（默认取 output_root/generation/audit）")
     parser.add_argument("--full", default="full",
                         help="对照组变体名（默认 full，必须是全模态）")
     parser.add_argument("--variant", nargs="+", default=None,
@@ -220,10 +221,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="把结果写成 JSON（供改动前后对比）")
     args = parser.parse_args(argv)
 
-    directory = Path(args.dir or get_settings().mtg_report_dir)
+    directory = Path(args.dir or generation_audit_root(get_settings().output_root))
     if not directory.exists():
         print(f"审计目录不存在：{directory}")
-        print("提示：跑过开放式生成任务后才会产生 mtg_report_dir/<task_id>.json。")
+        print("提示：跑过开放式生成任务后才会产生审计目录下的 <task_id>.json。")
         return 1
 
     by_variant, problems = load_reports(directory)

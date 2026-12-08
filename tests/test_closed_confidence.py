@@ -441,11 +441,8 @@ def test_apply_confidence_full_flow(session, tmp_path, monkeypatch):
         dir_id="dir_genre", evidence_scores={"content": 5, "scene": 5, "frame": 5},
     )
     report_dir = tmp_path / "conf-out"
-    monkeypatch.setenv("TAGPLT_CLOSED_CONFIDENCE_REPORT_DIR", str(report_dir))
-    # 重置 settings 缓存使 env 生效
-    get_settings.cache_clear()
-
-    results = apply_confidence([tag_a, tag_b], spec, "测试资产", session, llm)
+    results = apply_confidence([tag_a, tag_b], spec, "测试资产", session, llm,
+                               report_dir=report_dir)
 
     assert len(results) == 2
     ra, rb = results
@@ -521,11 +518,8 @@ def test_apply_confidence_degrades_when_llm_fails(session, tmp_path,
         evidence=[], dir_id="dir_genre",
         evidence_scores={"content": 4, "scene": 5, "frame": 4},
     )
-    monkeypatch.setenv("TAGPLT_CLOSED_CONFIDENCE_REPORT_DIR",
-                       str(tmp_path / "broken-out"))
-    get_settings.cache_clear()
-
-    results = apply_confidence([tag], spec, "炸了也稳", session, BrokenLLM())
+    results = apply_confidence([tag], spec, "炸了也稳", session, BrokenLLM(),
+                               report_dir=tmp_path / "broken-out")
 
     assert len(results) == 1
     r = results[0]
@@ -574,11 +568,8 @@ def test_apply_confidence_missing_evidence_scores_degrades(session,
         evidence=[], dir_id="dir_genre",
         # evidence_scores 缺省（None）
     )
-    monkeypatch.setenv("TAGPLT_CLOSED_CONFIDENCE_REPORT_DIR",
-                       str(tmp_path / "noscore-out"))
-    get_settings.cache_clear()
-
-    results = apply_confidence([tag], spec, "缺读数", session, llm)
+    results = apply_confidence([tag], spec, "缺读数", session, llm,
+                               report_dir=tmp_path / "noscore-out")
     r = results[0]
     assert r.mod_partial
     assert r.c_mod == pytest.approx(0.5)

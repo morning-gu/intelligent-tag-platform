@@ -297,7 +297,7 @@ def eval_setup(tmp_path, root, engine):
         service = ClosedEvalService(
             llm, MOCK_EMBEDDER,
             Settings(eval_dataset_root=dataset_root or root,
-                     eval_output_root=str(tmp_path / "eval-out")))
+                     output_root=str(tmp_path / "outputs")))
         made.append(service)
         return service
 
@@ -1240,8 +1240,8 @@ def test_write_llm_raw_skips_unsafe_tt(tmp_path):
     from tagplatform.settings import Settings
 
     service = ClosedEvalService(MOCK_LLM, MOCK_EMBEDDER,
-                                Settings(eval_output_root=str(tmp_path / "out")))
-    run_dir = tmp_path / "out" / "run-unit"
+                                Settings(output_root=str(tmp_path / "out")))
+    run_dir = Path(service.settings.eval_output_root) / "run-unit"
     run_dir.mkdir(parents=True)  # 生产时序：run 目录骨架在 start 即建好
     job = SimpleNamespace(run_id="run-unit")  # _write_llm_raw 只消费 job.run_id
     rows = [{"dir_id": "dir_eval", "batch": 0, "n": 1,

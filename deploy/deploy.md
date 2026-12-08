@@ -135,20 +135,32 @@ curl -i http://<服务器IP>/api/v1/tags     # 期望 401（JSON detail"未登�
 
 ## 8. 数据备份与恢复
 
-平台全部持久化状态 = **SQLite 数据库文件 + `data/media` 目录**（媒体文件
-不入库，video_uri 只存路径），备份即拷贝二者：
+平台全部持久化状态 = **SQLite 数据库文件 + `data/media` 目录 + `data/outputs`
+目录**（媒体文件不入库，video_uri 只存路径；`data/outputs` 是任务产物统一
+输出根——评测 run 报告、mtg 审计与置信度报告，可按
+`TAGPLT_OUTPUT_ROOT` 重定位），备份即拷贝三者：
 
 ```bash
 # 建议先停写入（避免拷到半截事务）：sudo systemctl stop tagplatform
 # 在线备份 SQLite 可用 sqlite3 <db> ".backup /backup/tagplatform-<日期>.db"
 cp /opt/tagplatform/data/tagplatform.db  /backup/tagplatform-$(date +%F).db
 cp -r /opt/tagplatform/data/media        /backup/media-$(date +%F)/
+cp -r /opt/tagplatform/data/outputs      /backup/outputs-$(date +%F)/
 ```
 
-恢复 = 停服务 → 用备份覆盖这两个位置（库文件名与 `TAGPLT_DATABASE_PATH`
+恢复 = 停服务 → 用备份覆盖这三个位置（库文件名与 `TAGPLT_DATABASE_PATH`
 一致）→ `systemctl start tagplatform`。迁移版本随库文件走（alembic_version
 表在库内），旧库 + 新代码先跑 `alembic upgrade head` 再启动（unit 的
 ExecStartPre 会自动做）。
+
+> 环境变量变更（数据层重构 2026-12）：五个独立产物根/审计目录变量
+> （`TAGPLT_EVAL_OUTPUT_ROOT` / `TAGPLT_OPEN_EVAL_OUTPUT_ROOT` /
+> `TAGPLT_WEBSEARCH_EVAL_OUTPUT_ROOT` / `TAGPLT_MTG_REPORT_DIR` /
+> `TAGPLT_CLOSED_CONFIDENCE_REPORT_DIR`）已删除，统一由
+> `TAGPLT_OUTPUT_ROOT`（默认 `data/outputs`）派生。`.env` 里若残留旧
+> 变量会被忽略（`extra="ignore"`）；从旧部署升级时原 `data/eval/` 与
+> `data/audit/` 产物不会自动迁移，需要保留历史 run 就整目录挪到
+> `data/outputs/eval/` 对应子目录下。
 
 ## 9. 关于容器化
 

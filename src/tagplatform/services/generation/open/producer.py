@@ -20,6 +20,8 @@ generated 并只进审计与排序），实现"用库提升新标签质量"而�
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from sqlalchemy.orm import Session
 
 from tagplatform.services.generation.base import GenerationSpec, ProducedTag, register_producer
@@ -37,12 +39,19 @@ class OpenTagProducer:
     def produce(self, spec: GenerationSpec, session: Session, llm,
                 embedder, judge_client=None,
                 settings: Settings | None = None,
-                trace=None) -> list[ProducedTag]:
+                trace=None,
+                report_dir: Path | None = None) -> list[ProducedTag]:
         """执行开放生成管线；trace 接受并忽略，开放侧语义未实现（漏斗
-        追踪为 closed 侧采集，此处仅为协议签名兼容）。"""
-        # settings：run 级副本（开放评测用），None 时由流水线回落 get_settings()。
+        追踪为 closed 侧采集，此处仅为协议签名兼容）。
+
+        settings：run 级副本（开放评测用），None 时由流水线回落
+        get_settings()；report_dir：审计报告目录（调用方传参，数据层
+        重构 Task 2）——None 时流水线兜底 output_root/generation/audit，
+        run 内调用方传 run_dir/audit。
+        """
         return run_open_generation(spec, session, llm, embedder,
-                                   judge_client=judge_client, settings=settings)
+                                   judge_client=judge_client, settings=settings,
+                                   report_dir=report_dir)
 
 
 register_producer(OpenTagProducer())

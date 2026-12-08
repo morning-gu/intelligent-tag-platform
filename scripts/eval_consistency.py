@@ -9,7 +9,7 @@
 数据来源
 ========
 
-直接读开放式生成的审计报告（`mtg_report_dir/<task_id>.json`）。每份报告里
+直接读开放式生成的审计报告（审计目录下的 `<task_id>.json`）。每份报告里
 `runs[].tags` 是**同一部片每一轮各自产出的标签名**，这正是一致性需要的
 `(n_runs, tags)` 原始观测——`tagplatform/generation/mtg/pipeline.py` 逐轮
 把它写进报告，所以算一致性不必重跑模型（重跑不但贵，而且每次都是新样本，
@@ -60,6 +60,7 @@ from tagplatform.services.eval import (
     presence_matrix,
     stable_share,
 )
+from tagplatform.services.runs.protocol import generation_audit_root
 from tagplatform.settings import get_settings
 
 
@@ -177,17 +178,17 @@ def build_payload(rows: list[dict], problems: list[str]) -> dict:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="开放式生成一致性评测（只读）")
     parser.add_argument("--dir", default=None,
-                        help="审计报告目录（默认取 settings.mtg_report_dir）")
+                        help="审计报告目录（默认取 output_root/generation/audit）")
     parser.add_argument("--min-runs", type=int, default=2,
                         help="至少几轮有标签记录才纳入评测（默认 2）")
     parser.add_argument("--json", dest="json_path", default=None,
                         help="把结果写成 JSON（供改动前后对比）")
     args = parser.parse_args(argv)
 
-    directory = Path(args.dir or get_settings().mtg_report_dir)
+    directory = Path(args.dir or generation_audit_root(get_settings().output_root))
     if not directory.exists():
         print(f"审计目录不存在：{directory}")
-        print("提示：跑过开放式生成任务后才会产生 mtg_report_dir/<task_id>.json。")
+        print("提示：跑过开放式生成任务后才会产生审计目录下的 <task_id>.json。")
         return 1
 
     reports, problems = load_reports(directory, min_runs=args.min_runs)

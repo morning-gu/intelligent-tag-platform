@@ -32,7 +32,7 @@ def mtg_settings(tmp_path, monkeypatch):
     settings = Settings(
         use_mock_llm=True,
         dataset_root=str(tmp_path / "movienet"),
-        mtg_report_dir=str(tmp_path / "audit"),
+        output_root=str(tmp_path / "outputs"),
     )
     monkeypatch.setattr(mtg_pipeline, "get_settings", lambda: settings)
     return settings

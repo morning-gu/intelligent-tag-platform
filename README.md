@@ -63,7 +63,7 @@ npm run dev
 ### 开放评测（admin）
 
 「开放评测」页（仅 admin）零漂移干跑整条开放生成管线（不写入业务库，产物只落
-`TAGPLT_OPEN_EVAL_OUTPUT_ROOT`），并由独立评审模型按 0–4 五档量表逐条盲评
+`TAGPLT_OUTPUT_ROOT` 下的 `eval/open/`），并由独立评审模型按 0–4 五档量表逐条盲评
 内容相关性、语义准确性、标签价值，再综合给出保留结论。报告提供评审通过率、新词占比、
 三维均分与分布，并支持展开单部影片查看生产审计与逐次评审诊断，以及基于产出快照发起重评。
 
@@ -77,9 +77,9 @@ npm run dev
 选数据集与影片（preset30 固定抽样 / all / custom）起跑 → 进度轮询与取消 →
 θ×K 网格报告（P/R/nDCG ± 自举 CI，附先验基线、覆盖率与样本核算），产物
 （report.md / metrics.csv / raw_results.json 等）可下载。单进程同时只允许
-一个 run（重复起跑 409）。数据集根与产物根由 `TAGPLT_EVAL_DATASET_ROOT` /
-`TAGPLT_EVAL_OUTPUT_ROOT` 配置；评测全程对业务库只读（DB 零写入），产物只
-落 `TAGPLT_EVAL_OUTPUT_ROOT`。
+一个 run（重复起跑 409）。数据集根由 `TAGPLT_EVAL_DATASET_ROOT` 配置、
+产物落 `TAGPLT_OUTPUT_ROOT` 下的 `eval/closed/`；评测全程对业务库只读
+（DB 零写入），产物只落该输出根。
 
 ### 生产部署（同源反代）
 
@@ -116,8 +116,7 @@ unit、nginx 站点配置与 `requirements.lock` 均在 `deploy/` 下）。
 | `TAGPLT_OPEN_LIBRARY_NAME_OVERLAP`     | `0.40`                | 模式 B 库内对齐疑似字面重合阈值：字符 Jaccard ≥ 该值时送 LLM 概念复核                                                              |
 | `TAGPLT_MEDIA_ROOT`                    | `data/media/`         | 上传视频存盘根目录（上传时按需创建；数据备份需覆盖该目录）                                                                          |
 | `TAGPLT_EVAL_DATASET_ROOT`             | `/cache/MovieTags`    | 闭环/开放评测基准数据集根（`gt/*.csv` 三列 gt + `data/<ttID>/content.json`，全程只读；换数据集 = 改本变量，不接受前端提交路径） |
-| `TAGPLT_EVAL_OUTPUT_ROOT`              | `data/eval/closed`    | 闭环评测产物落盘根（meta/进度/报告三件套；闭环评测代码唯一的写盘位置）                                                              |
-| `TAGPLT_OPEN_EVAL_OUTPUT_ROOT`         | `data/eval/open`      | 开放评测产物落盘根（meta/报告/产出与评审快照；开放评测代码唯一的写盘位置）                                                          |
+| `TAGPLT_OUTPUT_ROOT`                   | `data/outputs`        | 任务产物统一落盘根（数据层重构 2026-12）：`eval/closed`/`eval/open`/`eval/websearch` 为评测产物根（评测代码唯一的写盘位置），`generation` 下含 mtg 审计与置信度报告兜底目录；取代原 `TAGPLT_EVAL_OUTPUT_ROOT`/`TAGPLT_OPEN_EVAL_OUTPUT_ROOT`/`TAGPLT_WEBSEARCH_EVAL_OUTPUT_ROOT`/`TAGPLT_MTG_REPORT_DIR`/`TAGPLT_CLOSED_CONFIDENCE_REPORT_DIR` 五变量 |
 | `TAGPLT_OPEN_EVAL_REVIEW_MODEL`        | 空                      | 开放评测独立评审模型名；留空时回落 `TAGPLT_LLM_MODEL`                                                                             |
 | `TAGPLT_BAIDU_SEARCH_API_KEY`          | 空                      | 百度千帆联网搜索 API Key（`bce-v3/AK/SK`，作 Bearer token）；空 = 该供应商不可用                                                  |
 | `TAGPLT_BOCHA_SEARCH_API_KEY`          | 空                      | 博查开放平台 API Key（Web Search 与 AI Search 共用）；空 = 该供应商不可用                                                           |

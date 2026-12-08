@@ -280,8 +280,7 @@ def websearch_setup(tmp_path, root, engine, monkeypatch):
                             _fake_producer_ctor)
         settings = Settings(
             eval_dataset_root=dataset_root or root,
-            websearch_eval_output_root=str(tmp_path / "websearch-out"),
-            eval_output_root=str(tmp_path / "closed-out"),
+            output_root=str(tmp_path / "outputs"),
             **(settings_kwargs or {}))
         svc = WebSearchEvalService(llm, MOCK_EMBEDDER, settings,
                                    dataset_root_owner=dataset_root_owner)
@@ -299,7 +298,7 @@ def _closed_service(root: str, output_root: str,
     """闭环服务（互斥/owner 用例）：同根、临时输出根、可注入慢速 LLM。"""
     return ClosedEvalService(llm, MOCK_EMBEDDER,
                              Settings(eval_dataset_root=root,
-                                      eval_output_root=output_root))
+                                      output_root=output_root))
 
 
 # ---------------------------------------------------------------- 断言助手
@@ -715,7 +714,7 @@ def test_history_summary_from_report(websearch_setup):
 def test_history_empty_when_root_missing(tmp_path):
     """输出根不存在 → []（宁缺勿崩）。"""
     svc = WebSearchEvalService(MOCK_LLM, MOCK_EMBEDDER, Settings(
-        websearch_eval_output_root=str(tmp_path / "no-such-root")))
+        output_root=str(tmp_path / "no-such-root")))
     assert svc.history() == []
 
 

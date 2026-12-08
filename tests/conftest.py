@@ -21,15 +21,12 @@ from tagplatform.capabilities.embed import make_embedder
 from tagplatform.capabilities.llm import MockLLMClient
 from tagplatform.settings import Settings
 
-# 测试隔离：mtg 流水线的审计报告与数据集根都指向临时目录，
-# 避免单测往仓库里写文件、或误扫 /cache/MovieNet（零网络、零外部依赖红线）。
-os.environ.setdefault("TAGPLT_MTG_REPORT_DIR", tempfile.mkdtemp(prefix="mtg-audit-"))
+# 测试隔离：统一输出根与数据集根都指向临时目录，避免单测往仓库里写
+# 文件、或误扫 /cache/MovieNet（零网络、零外部依赖红线）。get_settings()
+# 的进程级缓存会带上这里的 TAGPLT_OUTPUT_ROOT（execute 路径的置信度
+# 报告、mtg 审计兜底目录随之隔离；client fixture 另传每测试 tmp 输出根）。
+os.environ.setdefault("TAGPLT_OUTPUT_ROOT", tempfile.mkdtemp(prefix="outputs-"))
 os.environ.setdefault("TAGPLT_DATASET_ROOT", tempfile.mkdtemp(prefix="mtg-dataset-"))
-# 置信度 MD 报告目录（closed/confidence.py 落盘）：默认真实目录
-# data/audit/confidence——测试必须重定向，否则全量回归会往仓库写文件。
-os.environ.setdefault(
-    "TAGPLT_CLOSED_CONFIDENCE_REPORT_DIR",
-    tempfile.mkdtemp(prefix="confidence-audit-"))
 # 只由显式指定临时目录的夹具采样，避免 Mock 流程覆盖本地实跑样本。
 os.environ.setdefault("TAGPLT_MTG_PROMPT_SAMPLE_DIR", "")
 # 评审模型默认空（同模回落）：env 优先级高于 .env，隔离本地 .env 里配的
@@ -116,7 +113,6 @@ def client(tmp_path, request):
                         embedding_model="BAAI/bge-m3",
                         open_eval_review_model="",
                         mtg_prompt_sample_dir=str(tmp_path / "prompt-samples"),
-                        mtg_report_dir=str(tmp_path / "mtg-audit"),
                         # 数据集根指向空目录：上传不会误命中真实 MovieNet，
                         # 也避免测试去扫 /cache/MovieNet
                         dataset_root=str(tmp_path / "movienet"),
@@ -125,22 +121,13 @@ def client(tmp_path, request):
                         # 工作区（2026-11-18 曾泄漏 26 个文件到 data/media）
                         media_root=str(tmp_path / "media"),
                         # 评测根同理隔离：数据集根指向空目录（评测 API 测试
-                        # 往这里写迷你 MovieTags，绝不扫真实 /cache/MovieTags），
-                        # 产物根指向 tmp（报告/meta 落盘不污染 data/eval）
+                        # 往这里写迷你 MovieTags，绝不扫真实 /cache/MovieTags）；
+                        # 产物统一根 output_root 隔离进 tmp（数据层重构
+                        # Task 2：eval closed/open/websearch 与 generation
+                        # 的派生根、mtg 审计与置信度报告兜底目录全部落在
+                        # tmp 下，报告/meta 落盘不污染 data/）
                         eval_dataset_root=str(tmp_path / "eval-ds"),
-                        eval_output_root=str(tmp_path / "eval-out"),
-                        # 开放评测产物根同理隔离（open-eval Task 6）：默认
-                        # data/eval/open 是相对路径，会污染真实工作区
-                        open_eval_output_root=str(tmp_path / "open-eval-out"),
-                        # 联网搜索评测产物根同理隔离：默认 data/eval/
-                        # websearch 是相对路径，会污染真实工作区
-                        websearch_eval_output_root=str(
-                            tmp_path / "websearch-eval-out"),
-                        # 置信度 MD 报告目录同理隔离（closed 置信度）：
-                        # 默认 data/audit/confidence 是相对路径，会污染
-                        # 真实工作区
-                        closed_confidence_report_dir=str(
-                            tmp_path / "confidence-out"))
+                        output_root=str(tmp_path / "outputs"))
     engine = create_engine_for(str(db_path))
     Base.metadata.create_all(engine)
     engine.dispose()  # 建表引擎即弃，app 内部自建引擎

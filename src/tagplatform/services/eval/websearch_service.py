@@ -12,7 +12,7 @@ produce → 终态落盘。每片走与正式生成零漂移的路径：`build_s
 终态由 worker 主线程写 meta + raw + 报告三件套
 （assemble_websearch_report → write_websearch_report，report.json /
 report.md / metrics.csv）。联网搜索生产器不落审计（无 audit/ 目录，
-mtg_report_dir 无重定向需求）。
+produce 调用无 report_dir 传参需求）。
 
 **无评审**：联网搜索产出是「检索 + 抽取」的统计型事实（奖项新词 + 库内
 素材来源命中），没有排序真值也没有可争辩的三维质量判定，本服务没有

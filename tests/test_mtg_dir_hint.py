@@ -10,6 +10,7 @@ from tagplatform.services.generation import GenerationPolicy, GenerationSpec
 from tagplatform.services.generation.open.mtg import pipeline
 from tagplatform.services.generation.open.mtg.catalog_align import Alignment, BAND_NEW
 from tagplatform.services.generation.open.producer import OpenTagProducer
+from tagplatform.services.runs.protocol import generation_audit_root
 from tagplatform.services.tags.library import try_load_library
 from tagplatform.settings import Settings
 from tests.library_fixture import add_dirs, add_tags
@@ -33,7 +34,8 @@ def _spec(content, run_id, policy=None):
 
 
 def _report(settings, run):
-    return json.loads((Path(settings.mtg_report_dir) / f"t-{run}.json").read_text(encoding="utf-8"))
+    return json.loads((generation_audit_root(settings.output_root)
+                       / f"t-{run}.json").read_text(encoding="utf-8"))
 
 
 def _text(messages):
@@ -80,7 +82,7 @@ def _items(names, *, scenes=()):
 
 @pytest.fixture
 def dir_settings(tmp_path, monkeypatch):
-    settings = Settings(use_mock_llm=True, mtg_report_dir=str(tmp_path / "audit"),
+    settings = Settings(use_mock_llm=True, output_root=str(tmp_path / "outputs"),
                         mtg_modalities="script,dialogue")
     monkeypatch.setattr(pipeline, "get_settings", lambda: settings)
     return settings

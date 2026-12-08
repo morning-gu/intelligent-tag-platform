@@ -5,6 +5,7 @@
 """
 
 from functools import lru_cache
+from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import Field
@@ -99,8 +100,6 @@ class Settings(BaseSettings):
     closed_confidence_variance_tolerance: float = 0.2
     # Cmod 的融合系数 j：Cmod = j·Cs + (1−j)·(1−Cc)
     closed_confidence_fusion_j: float = 0.5
-    # 置信度 MD 报告落盘目录（文件名：资产名_时间戳.md；每任务一份）
-    closed_confidence_report_dir: str = "data/audit/confidence"
     # 生成任务线程池大小；0 = 同步执行（测试与单步调试）
     generation_workers: int = 2
 
@@ -169,8 +168,6 @@ class Settings(BaseSettings):
     tag_value_weights_content: str = "0.30,0.40,0.30"
     tag_value_weights_scene: str = "0.50,0.40,0.10"
     tag_value_weights_character: str = "0.55,0.30,0.15"
-    # 审计报告落盘目录（每任务一份 JSON：候选、判决、用量、耗时）
-    mtg_report_dir: str = "data/audit/mtg"
     # 平台开放生成按批采集提示词样本；空字符串可关闭。
     mtg_prompt_sample_dir: str = "docs/open-tag-prompts"
 
@@ -286,14 +283,8 @@ class Settings(BaseSettings):
     # data/<ttID>/content.json），全程只读。不支持前端提交任意路径
     # （防误指）——换数据集根 = 改 .env（TAGPLT_EVAL_DATASET_ROOT）。
     eval_dataset_root: str = "/cache/MovieTags"
-    # 评测产物落盘根（报告/meta/进度），评测代码唯一的写盘位置
-    # （DB 零写入红线；TAGPLT_EVAL_OUTPUT_ROOT 可覆盖）
-    eval_output_root: str = "data/eval/closed"
 
     # ---------- 阶段 9：开放评测（2026-11） ----------
-    # 开放评测产物落盘根（报告/meta/进度），评测代码唯一的写盘位置
-    # （DB 零写入红线；TAGPLT_OPEN_EVAL_OUTPUT_ROOT 可覆盖）
-    open_eval_output_root: str = "data/eval/open"
     # 评审模型三件套（spec §6）：独立评审端点。回落链：三键全空 = 回落主
     # LLM 设置（llm_model + llm_base_url_env/llm_api_key_env，当前即同模
     # 评审——同模时报告头固定渲染警示）；model 配了而两个 env 名空时，
@@ -322,10 +313,40 @@ class Settings(BaseSettings):
     # HTTP 请求超时秒数（工具调用统一）
     http_timeout: float = 15.0
 
-    # ---------- 阶段 11：联网搜索评测（2026-12） ----------
-    # 联网搜索评测产物落盘根（报告/meta/进度），评测代码唯一的写盘位置
-    # （DB 零写入红线；TAGPLT_WEBSEARCH_EVAL_OUTPUT_ROOT 可覆盖）
-    websearch_eval_output_root: str = "data/eval/websearch"
+    # ---------- 数据层重构（2026-12）：统一输出根 ----------
+    # 四域（generation / eval closed / open / websearch）任务产物的共同
+    # 落盘根（TAGPLT_OUTPUT_ROOT 可覆盖），run 目录协议见
+    # services/runs/protocol.py。原五个独立根/审计目录字段
+    # （eval_output_root / open_eval_output_root /
+    # websearch_eval_output_root / mtg_report_dir /
+    # closed_confidence_report_dir）收敛为下方派生 property（同名替换，
+    # eval 三服务取值点零改动）；mtg 审计与置信度报告目录不再走
+    # Settings——由调用方传 `run_dir/audit`（无 run 目录时兜底
+    # output_root/generation/audit，见 protocol.generation_audit_root）。
+    output_root: str = "data/outputs"
+
+    @property
+    def generation_output_root(self) -> str:
+        """生成 run 落盘根：`output_root/generation`。"""
+        return str(Path(self.output_root) / "generation")
+
+    @property
+    def eval_output_root(self) -> str:
+        """闭环评测产物落盘根（评测代码唯一的写盘位置，DB 零写入红线）：
+        `output_root/eval/closed`。"""
+        return str(Path(self.output_root) / "eval" / "closed")
+
+    @property
+    def open_eval_output_root(self) -> str:
+        """开放评测产物落盘根（评测代码唯一的写盘位置，DB 零写入红线）：
+        `output_root/eval/open`。"""
+        return str(Path(self.output_root) / "eval" / "open")
+
+    @property
+    def websearch_eval_output_root(self) -> str:
+        """联网搜索评测产物落盘根（评测代码唯一的写盘位置，DB 零写入
+        红线）：`output_root/eval/websearch`。"""
+        return str(Path(self.output_root) / "eval" / "websearch")
 
 
 @lru_cache

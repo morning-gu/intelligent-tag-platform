@@ -346,7 +346,8 @@ def test_open_batch_settings_are_persisted_and_used_by_generation(client, tmp_pa
     app_settings = client.app.state.settings
     monkeypatch.setattr(app_settings, "mtg_scene_batch_size", 4)
     monkeypatch.setattr(app_settings, "mtg_directory_batch_size", 3)
-    monkeypatch.setattr(app_settings, "mtg_report_dir", str(tmp_path))
+    # 审计兜底目录 = output_root/generation/audit（数据层重构 Task 2）
+    monkeypatch.setattr(app_settings, "output_root", str(tmp_path))
 
     response = client.get("/api/v1/generation/open-batch-defaults")
     assert response.status_code == 200
@@ -387,7 +388,8 @@ def test_open_batch_settings_are_persisted_and_used_by_generation(client, tmp_pa
         assert stored["generation_batch"] == batch
         assert stored["web_memes_enabled"] is web_enabled
         assert stored["max_tags"] == 4
-        audit = json.loads((tmp_path / f"{task['task_id']}.json").read_text(encoding="utf-8"))
+        audit = json.loads((tmp_path / "generation" / "audit"
+                            / f"{task['task_id']}.json").read_text(encoding="utf-8"))
         assert audit["params"]["generation_batch"] == batch
         assert audit["params"]["web_memes_enabled"] is web_enabled
         assert audit["web_search"]["status"] == ("skipped" if web_enabled else "disabled")
@@ -438,7 +440,8 @@ def test_open_prompt_samples_capture_first_call_per_stage_and_batch(client, tmp_
     frame.write_bytes(b64decode(image))
     monkeypatch.setattr(pipeline.keyframes_mod, "plan_scene_frames",
                         lambda *args, **kwargs: {"scene_001": (frame,)})
-    monkeypatch.setattr(client.app.state.settings, "mtg_report_dir", str(tmp_path / "audit"))
+    monkeypatch.setattr(client.app.state.settings, "output_root",
+                        str(tmp_path / "outputs"))
 
     calls = []
     original = MockLLMClient.complete
