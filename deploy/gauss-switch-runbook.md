@@ -176,6 +176,11 @@ curl http://127.0.0.1:8102/health
 tab → 上传 `data/MovieTags/movietags-qr1.xlsx`（后端 `POST
 /api/v1/tags/import`，同步直写并返回批次号与结果摘要）。
 
+> 上传源口径：文件经**操作员浏览机**的文件选择器选取，非服务器进程读盘。
+> 服务器上 `data/MovieTags/movietags-qr1.xlsx` 为 root:root 0600：需先
+> `sudo chmod a+r` 或 sudo/scp 拷到浏览机；或直接用逐字节相同的可读副本
+> `docs/movietags-qr1.xlsx`（同源：16 目录 / 236 标签）。
+
 验证：
 
 ```bash
