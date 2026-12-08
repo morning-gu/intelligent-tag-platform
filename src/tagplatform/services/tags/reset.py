@@ -2,9 +2,10 @@
 
 五操作矩阵（spec §1）中 ①②③ 的删除半径落在本模块。删除顺序 FK 子先
 父后：pre_asset_tag → asset_tag → tag_quality_evaluation → tag_generation_task
-→（③）tag_define → tag_catalog。（①② 的作用域展开——资产闭包——原由
-services.content.reset 提供，随内容资产链下线删除，Task 8 起本模块不再
-组合 ④⑤；① 直接按显式 asset_id 集合清空。）
+→（③）tag_define → tag_catalog。（①②④⑤ 的端点与 ④⑤ 的资产闭包原语
+随内容资产链下线删除，Task 8；本模块现存 ③ 的 clear_library、守卫计数
+active_task_counts 与作用域原语 clear_tag_data——显式 asset_id 集合或
+全库。）
 
 分层红线：本模块属 services 层，不得 import fastapi / sqlalchemy.orm 之外
 的 web 框架；HTTP 错误映射在 orchestration 层。
