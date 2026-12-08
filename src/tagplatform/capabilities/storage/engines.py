@@ -13,7 +13,9 @@ sqlite 分支保留原 `storage/__init__.py` 的全部行为：文件库自建�
 Task 1，自 feat/v3-gauss 移植）：URL 解析为 psycopg2 creator 显式连接
 参数（多 host 选主 / 密码覆盖 / 查询串拒绝 / UTF8 编码），PGDialect 版本
 shim 幂等挂接；psycopg2 只在钩子内惰性导入——无驱动环境不得在 import
-期炸（设计文档红线）。
+期炸（设计文档红线）。`ensure_schema` 供 alembic 在线迁移冷启动调用：
+Gauss 9.2 血统无 `CREATE SCHEMA IF NOT EXISTS`，先查 pg_namespace 再幂等
+补建目标 schema，保证 alembic_version 表落得了库。
 """
 
 from collections.abc import Callable
@@ -171,3 +173,11 @@ def create_engine_from_url(url: str) -> Engine:
     if hook is None:
         raise ValueError(f"未注册数据库后端: {backend!r}，URL: {url}")
     return hook(url)
+
+
+def ensure_schema(connection, schema: str) -> None:
+    """gauss 目标 schema 幂等保证（Gauss 9.2 无 CREATE SCHEMA IF NOT EXISTS）。"""
+    exists = connection.exec_driver_sql(
+        "select 1 from pg_namespace where nspname = %(s)s", {"s": schema}).scalar()
+    if not exists:
+        connection.exec_driver_sql(f'CREATE SCHEMA "{schema}"')

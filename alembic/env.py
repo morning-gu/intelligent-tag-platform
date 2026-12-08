@@ -17,6 +17,7 @@ from logging.config import fileConfig
 from alembic import context
 
 from tagplatform.capabilities.storage import create_engine_from_url
+from tagplatform.capabilities.storage.engines import ensure_schema
 from tagplatform.capabilities.storage.models import Base
 from tagplatform.settings import get_settings
 
@@ -56,18 +57,28 @@ def run_migrations_online() -> None:
     # WAL/foreign_keys
     connectable = create_engine_from_url(_database_url())
     with connectable.connect() as connection:
-        # SQLite 批重建（batch_alter_table）要 drop 再改名父表；外键开着时
-        # 带子行的父表删不掉。PRAGMA 在事务里是空操作，必须在 SQLAlchemy
-        # 隐式 BEGIN 之前、用原始 DBAPI 连接关掉外键检查。
-        raw = connection.connection.dbapi_connection
-        cursor = raw.cursor()
-        cursor.execute("PRAGMA foreign_keys=OFF")
-        cursor.close()
+        if connectable.dialect.name == "sqlite":
+            # SQLite 批重建（batch_alter_table）要 drop 再改名父表；外键开着时
+            # 带子行的父表删不掉。PRAGMA 在事务里是空操作，必须在 SQLAlchemy
+            # 隐式 BEGIN 之前、用原始 DBAPI 连接关掉外键检查。
+            raw = connection.connection.dbapi_connection
+            cursor = raw.cursor()
+            cursor.execute("PRAGMA foreign_keys=OFF")
+            cursor.close()
         context.configure(
             connection=connection,
             target_metadata=Base.metadata,
             render_as_batch=True,
         )
+        if connectable.dialect.name != "sqlite":
+            # alembic_version 先于任何迁移按 search_path 落库，schema 缺席即
+            # 冷启动失败——先幂等补建（Gauss 9.2 无 CREATE SCHEMA IF NOT
+            # EXISTS，engines.ensure_schema 先查 pg_namespace 再建）。位置必须
+            # 在 configure 之后、run_migrations 之前：configure 时连接若已
+            # autobegin（in_transaction 为真），alembic 会记为"外部事务接管"
+            # 而全程不提交，连接关闭即回滚、静默零落库；先 configure 后补建，
+            # 该事务由 alembic 的 begin_transaction 接管并在迁移后正常提交。
+            ensure_schema(connection, get_settings().db_schema)
         with context.begin_transaction():
             context.run_migrations()
 
