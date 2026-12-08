@@ -8,7 +8,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -35,8 +35,23 @@ class Settings(BaseSettings):
     database_url: str = ""
     # Gauss/PG：TAGPLT_DATABASE_PASSWORD 整串覆盖 URL 密码段（密码含 @ 免转义）
     database_password: str = Field(default="", repr=False)
-    # Gauss 目标 schema（search_path 隔离；共享实例默认收敛 tagplatform）
+    # Gauss 目标 schema（search_path 隔离；共享实例默认收敛 tagplatform）。
+    # 空值归一见 _normalize_db_schema：显式空串（pydantic present-but-empty
+    # 会覆盖默认值）视同未配置，堵共享库 public 落点
     db_schema: str = "tagplatform"
+
+    @field_validator("db_schema")
+    @classmethod
+    def _normalize_db_schema(cls, value: str) -> str:
+        """db_schema 归一：去首尾空白，空串 → tagplatform（默认口径）。
+
+        共享 Gauss 实例上空 schema 会在连接层（engines._gauss_connect_
+        kwargs）兜底 public——多租户互踩同一 schema。app 装配与 alembic
+        env 都经 Settings 取值，这里归一后空 schema 到不了连接层；连接层
+        自身的 public 兜底仅服务直接调用该纯函数的场景（测试钉死，不改）。
+        """
+        return value.strip() or "tagplatform"
+
     # 句向量模型（1024 维）。2026-11-05 由 e5-base 换到 BGE-M3：
     # 同一批 87 条人工标注上 AUC 0.903→0.928，且"重复 vs 新词"的分差
     # 0.028→0.187（e5 把所有中文短词挤在 0.85-0.95，阈值只能在噪声里切）。

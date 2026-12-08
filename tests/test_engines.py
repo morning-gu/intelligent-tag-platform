@@ -5,7 +5,9 @@
 host 选主 / 密码覆盖 / 查询串拒绝 / SQL_ASCII 红线 client_encoding；多
 host netloc 的 make_url 解析不了端口段，分发器回落 scheme 前缀取后端名；
 版本 shim 幂等）；未注册后端（如 mysql）抛 ValueError；
-`Settings.database_engine_url` 在 `database_url` 为空时回落 sqlite 文件路径。
+`Settings.database_engine_url` 在 `database_url` 为空时回落 sqlite 文件路径；
+Settings 层 db_schema 空值/纯空白归一 tagplatform（共享库 public 落点在
+Settings 层堵死，连接层 public 兜底仅剩直接调用纯函数一条路）。
 `ensure_schema`（GaussVector 接入 Task 2，alembic 在线迁移冷启动用）幂等
 语义：schema 缺席先查 pg_namespace 再建、在场只查不建——桩连接只记录
 `exec_driver_sql(sql, params)` 调用序并按 existing 出 scalar 结果，零网络。
@@ -114,6 +116,21 @@ def test_settings_gauss_defaults(monkeypatch):
     # 的子串，永不成立（pydantic 排除 repr=False 字段时字段名一并缺席）
     assert "database_password" not in repr(
         Settings(_env_file=None, database_password="secret"))
+
+
+def test_settings_db_schema_empty_normalizes_to_tagplatform(monkeypatch):
+    monkeypatch.delenv("TAGPLT_DB_SCHEMA", raising=False)
+    # db_schema 归一（Settings validator）：显式空串/纯空白（pydantic
+    # present-but-empty 会覆盖默认值）视同未配置，归一回 tagplatform——
+    # 共享 Gauss 实例上空 schema 会在连接层回落 public（多租户互踩），
+    # 该入口在 Settings 层堵死；非空值仅去首尾空白
+    assert Settings(_env_file=None, db_schema="").db_schema == "tagplatform"
+    assert Settings(_env_file=None, db_schema="  ").db_schema == "tagplatform"
+    assert Settings(_env_file=None, db_schema="custom").db_schema == "custom"
+    assert Settings(_env_file=None, db_schema=" custom ").db_schema == "custom"
+    # 环境变量留空（TAGPLT_DB_SCHEMA 设了但值空白）走同一 validator 归一
+    monkeypatch.setenv("TAGPLT_DB_SCHEMA", "  ")
+    assert Settings(_env_file=None).db_schema == "tagplatform"
 
 
 class _StubScalar:

@@ -73,7 +73,11 @@ def _gauss_connect_kwargs(database_url: str, *, password: str = "",
     netloc 约定：`user:pass@h1:p1,h2:p2`——userinfo 前缀整体，hostport 按
     逗号切分，host/port 各自拼逗号串（libpq 多 host + target_session_attrs
     自动选主）。URL 密码段经 unquote 解码；password 参数非空时覆盖。
-    schema 去首尾空白，空 → 显式 public（与 alembic/env.py 归一口径一致）。
+    schema 去首尾空白，空 → 兜底 public：该兜底仅覆盖直接调用本纯函数且
+    显式传空 schema 的场景（行为有测试钉死）；app 路径（_create_gauss_
+    engine 经 get_settings）与 alembic/env.py 送达的是同一 Settings 值，
+    Settings 的 db_schema validator 已把空串归一 tagplatform——空 schema
+    到不了这里，public 兜底不会在共享实例上静默生效。
     URL 查询串参数不透传：非空即抛 ValueError 点名被丢参数（如 sslmode），
     防静默丢配置——连接属性一律走显式入参/环境变量，勿放 URL query。
     """
