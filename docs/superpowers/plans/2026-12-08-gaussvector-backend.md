@@ -245,7 +245,7 @@ def ensure_schema(connection, schema: str) -> None:
         connection.exec_driver_sql(f'CREATE SCHEMA "{schema}"')
 ```
 
-`alembic/env.py` 的 `run_migrations_online` 中，把无条件 PRAGMA 块（现 57-64 行）改为：
+`alembic/env.py` 的 `run_migrations_online` 中，把无条件 PRAGMA 块（现 57-64 行）改为（**ensure_schema 落位 = configure 之后、begin_transaction 之前**，feat/v3-gauss 同款——alembic 在 configure 时刻捕获 in_transaction，若 ensure_schema 先执行其 SELECT/DDL 会隐式 BEGIN，begin_transaction() 判定外部事务接管退化为 nullcontext、无人 commit，schema 与迁移静默回滚零落库；alembic 1.20.1 migration.py:154-156/406-407 实证）：
 ```python
         if connectable.dialect.name == "sqlite":
             # （保留原注释）PRAGMA 必须在 SQLAlchemy 隐式 BEGIN 之前执行
@@ -253,9 +253,16 @@ def ensure_schema(connection, schema: str) -> None:
             cursor = raw.cursor()
             cursor.execute("PRAGMA foreign_keys=OFF")
             cursor.close()
-        else:
+        context.configure(
+            connection=connection,
+            target_metadata=Base.metadata,
+            render_as_batch=True,
+        )
+        if connectable.dialect.name != "sqlite":
             # alembic_version 先于任何迁移按 search_path 落库，schema 缺席即冷启动失败
             ensure_schema(connection, get_settings().db_schema)
+        with context.begin_transaction():
+            context.run_migrations()
 ```
 
 - [ ] **Step 4: 跑测试确认通过**
