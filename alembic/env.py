@@ -2,8 +2,10 @@
 
 约定：
 - 数据库 URL 不硬编码于 alembic.ini，运行时从
-  `tagplatform.settings.get_settings().database_path` 动态构造，
-  支持 `TAGPLT_DATABASE_PATH` 环境变量覆盖（供迁移测试使用）。
+  `tagplatform.settings.get_settings().database_engine_url` 动态取
+  （`database_url` 优先，空则按 `database_path` 构造 sqlite URL），
+  支持 `TAGPLT_DATABASE_URL` / `TAGPLT_DATABASE_PATH` 环境变量覆盖
+  （供迁移测试使用）。
 - target_metadata 指向 `tagplatform.capabilities.storage.models.Base`
   （四层重构 Task 2 起 ORM 于此处；迁移文件自身一律自包含字面量，
   不 import 活代码——0018 的 downgrade 从 templates.py 常量回填属
@@ -14,7 +16,7 @@ from logging.config import fileConfig
 
 from alembic import context
 
-from tagplatform.capabilities.storage import create_engine_for
+from tagplatform.capabilities.storage import create_engine_from_url
 from tagplatform.capabilities.storage.models import Base
 from tagplatform.settings import get_settings
 
@@ -30,15 +32,15 @@ if config.config_file_name is not None:
     fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 
-def _database_path() -> str:
-    """从全局 Settings 读取数据库路径。"""
-    return get_settings().database_path
+def _database_url() -> str:
+    """从全局 Settings 读取数据库 URL（database_url 优先，空则 sqlite 文件路径）。"""
+    return get_settings().database_engine_url
 
 
 def run_migrations_offline() -> None:
     """离线模式：不连库，仅生成 SQL 脚本。"""
     context.configure(
-        url=f"sqlite:///{_database_path()}",
+        url=_database_url(),
         target_metadata=Base.metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
@@ -50,8 +52,9 @@ def run_migrations_offline() -> None:
 
 def run_migrations_online() -> None:
     """在线模式：连接数据库执行迁移。"""
-    # 复用基础层引擎：自动确保父目录存在，并逐连接强制 WAL/foreign_keys
-    connectable = create_engine_for(_database_path())
+    # 复用引擎工厂（sqlite 分支）：自动确保父目录存在，并逐连接强制
+    # WAL/foreign_keys
+    connectable = create_engine_from_url(_database_url())
     with connectable.connect() as connection:
         # SQLite 批重建（batch_alter_table）要 drop 再改名父表；外键开着时
         # 带子行的父表删不掉。PRAGMA 在事务里是空操作，必须在 SQLAlchemy

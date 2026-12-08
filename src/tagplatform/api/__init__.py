@@ -41,7 +41,7 @@ from tagplatform.services.auth import bootstrap_admin
 from tagplatform.services.eval.open_service import OpenEvalService
 from tagplatform.services.eval.service import ClosedEvalService
 from tagplatform.services.eval.websearch_service import WebSearchEvalService
-from tagplatform.capabilities.storage import create_engine_for, make_session_factory
+from tagplatform.capabilities.storage import create_engine_from_url, make_session_factory
 from tagplatform.capabilities.embed import Embedder, build_embedder
 from tagplatform.capabilities.llm import make_llm_client
 from tagplatform.settings import Settings, get_settings
@@ -139,8 +139,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     传入的自定义 settings（如测试用临时文件库）挂到 `app.state.settings`
     供依赖取用。app 级资源（引擎/会话工厂/嵌入器/LLM 客户端）各构建一次
     挂 state：
-    - 引擎与会话工厂绑定 settings.database_path（文件库父目录由
-      create_engine_for 确保；表结构由 alembic 迁移管理，应用不建表）；
+    - 引擎与会话工厂绑定 settings.database_engine_url（database_url
+      优先，空则 sqlite 文件路径；文件库父目录由引擎工厂的 sqlite 分支
+      确保；表结构由 alembic 迁移管理，应用不建表）；
     - 嵌入器按 use_mock_embedder 构建单例（mock 用于测试与冒烟）；
     - LLM 客户端按 use_mock_llm 构建单例（mock 零网络，测试与冒烟）。
     lifespan：启动时先做首管理员引导（空表创建 admin，密码取
@@ -182,7 +183,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="影视智能标签平台", lifespan=lifespan)
     app.state.settings = settings
-    app.state.engine = create_engine_for(settings.database_path)
+    app.state.engine = create_engine_from_url(settings.database_engine_url)
     app.state.session_factory = make_session_factory(app.state.engine)
     # 标签库直接读 tag_catalog / tag_define：把 app 引擎绑成"当前数据源"，
     # 生成线程池里的工作线程也因此取到同一个库视图（见 library.bind_engine）

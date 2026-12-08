@@ -27,6 +27,11 @@ class Settings(BaseSettings):
 
     # SQLite 数据库文件路径
     database_path: str = "data/tagplatform.db"
+    # 数据库 URL（数据层重构 Task 1）：如 sqlite:///data/tagplatform.db
+    # 或 postgresql+psycopg://…；空串 = 未指定，回落 sqlite 文件路径口径
+    # （统一由 database_engine_url property 裁决，database_path 旧口径
+    # 继续兼容；TAGPLT_DATABASE_URL 可覆盖）
+    database_url: str = ""
     # 句向量模型（1024 维）。2026-11-05 由 e5-base 换到 BGE-M3：
     # 同一批 87 条人工标注上 AUC 0.903→0.928，且"重复 vs 新词"的分差
     # 0.028→0.187（e5 把所有中文短词挤在 0.85-0.95，阈值只能在噪声里切）。
@@ -168,6 +173,18 @@ class Settings(BaseSettings):
     mtg_report_dir: str = "data/audit/mtg"
     # 平台开放生成按批采集提示词样本；空字符串可关闭。
     mtg_prompt_sample_dir: str = "docs/open-tag-prompts"
+
+    @property
+    def database_engine_url(self) -> str:
+        """实际建库 URL：`database_url` 优先，空则按 sqlite 文件路径构造。
+
+        引擎工厂（capabilities/storage/engines.py）与应用装配（api 与
+        alembic env）统一从这里取 URL——多库切换只需配 `database_url`，
+        旧 `database_path` 口径经回落分支保持兼容。
+        """
+        if self.database_url:
+            return self.database_url
+        return f"sqlite:///{self.database_path}"
 
     @property
     def mtg_modality_set(self) -> frozenset[str]:
