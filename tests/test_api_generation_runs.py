@@ -587,7 +587,7 @@ def test_run_empty_library_fails_with_error(client, tmp_path):
 
 
 def test_run_import_failure_records_import_error(client, tmp_path, monkeypatch):
-    """入库失败：run 终态不变（succeeded），meta.import_error 留痕。"""
+    """入库失败：创建响应和 run 详情都报告 failed 并保留失败原因。"""
     from tagplatform.capabilities.storage.repositories.generation import (
         SqlGenerationImportRepository,
     )
@@ -603,12 +603,12 @@ def test_run_import_failure_records_import_error(client, tmp_path, monkeypatch):
                      policy={"min_confidence": 0.5})
     assert resp.status_code == 200
     body = resp.json()
-    assert body["status"] == "succeeded"  # 终态不受入库失败影响
+    assert body["status"] == "failed"
 
-    meta = json.loads((_run_dir(client, body["run_id"]) / "meta.json")
-                      .read_text(encoding="utf-8"))
-    assert meta["status"] == "succeeded"
-    assert "导入故障" in meta["import_error"]
+    detail = client.get(f"/api/v1/generation/runs/{body['run_id']}")
+    assert detail.status_code == 200
+    assert detail.json()["status"] == "failed"
+    assert "导入故障" in detail.json()["import_error"]
 
     with client.app.state.session_factory() as session:
         from tagplatform.capabilities.storage.models import PreAssetTag
