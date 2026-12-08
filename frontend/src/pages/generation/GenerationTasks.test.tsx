@@ -405,7 +405,7 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
 
     const detailSection = await screen.findByLabelText('任务详情')
     // 双 Tab：标签展示 + 审计
-    expect(within(detailSection).getByRole('tab', { name: /标签展示/ })).toHaveAttribute(
+    expect(await within(detailSection).findByRole('tab', { name: /标签展示/ })).toHaveAttribute(
       'aria-selected',
       'true',
     )
