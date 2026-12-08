@@ -234,7 +234,10 @@ class PreAssetTag(Base):
     - `tag_id` 为空 + `candidate_name` 有值 = 库外新词，审核通过后由合入流程
       补 `tag_id` / `candidate_dir_id`；
     - `target_type/target_id` 显式挂载粒度，本期只写 content（= asset_id），
-      scene/character 为结构预留（取 `content_json` 里的 scene_id/character_id）。
+      scene/character 为结构预留（取 `content_json` 里的 scene_id/character_id）；
+    - `asset_id` 无 media_asset 外键（0023 起）：run 正典链路（T7）的入库行
+      来自数据集资产，DB 未必有资产行——资产标识经 `asset_name` 快照与
+      `run_id` 回指自描述；`task_id` 为旧任务链留痕列（T14 删除）。
 
     v2 的 `tag_id` 外键目标是 `tag_define`、`candidate_dir_id` 指向
     `tag_catalog`(目录表)；标签库已从 v1 的 `tag_catalog` 单表拆成
@@ -263,6 +266,7 @@ class PreAssetTag(Base):
             "tag_id",
             unique=True,
             sqlite_where=text("tag_id IS NOT NULL"),
+            postgresql_where=text("tag_id IS NOT NULL"),
         ),
         Index(
             "ux_pre_tag_candidate",
@@ -272,6 +276,8 @@ class PreAssetTag(Base):
             "candidate_name",
             unique=True,
             sqlite_where=text("tag_id IS NULL AND candidate_name IS NOT NULL"),
+            postgresql_where=text(
+                "tag_id IS NULL AND candidate_name IS NOT NULL"),
         ),
         Index("idx_pre_tag_asset", "asset_id"),
         Index("idx_pre_tag_task", "task_id"),
@@ -279,9 +285,10 @@ class PreAssetTag(Base):
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    asset_id: Mapped[str] = mapped_column(
-        Text, ForeignKey("media_asset.asset_id"), nullable=False
-    )
+    # 普通 Text（0023 去 FK）：run 链路资产来自数据集，DB 无 media_asset 行
+    asset_id: Mapped[str] = mapped_column(Text, nullable=False)
+    # 资产名快照（run 正典行携带；审核列表/资产详情不再 join media_asset）
+    asset_name: Mapped[str | None] = mapped_column(Text, nullable=True)
     # 挂载粒度：content（本期启用）| scene | character（结构预留）
     target_type: Mapped[str] = mapped_column(
         Text, nullable=False, server_default="content"
@@ -309,6 +316,9 @@ class PreAssetTag(Base):
     task_id: Mapped[str | None] = mapped_column(
         ForeignKey("tag_generation_task.task_id"), nullable=True
     )
+    # run 回指（0023 起）：产出该行的生成 run 目录 id（run-YYYYMMDD-…）；
+    # 旧任务链过渡期沿用 task_id 值（T7 换 run 正典链路）
+    run_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     review_status: Mapped[str] = mapped_column(
         Text, nullable=False, server_default="pending"
     )
@@ -326,7 +336,8 @@ class AssetTag(Base):
     只保留挂载关系与展示值（`tag_name` 冗余拷贝），评分/证据留在
     `pre_asset_tag`；`ux_asset_tag` 含 `tag_name` 是为泛化值预留——同一
     tag_id 可在同一资产挂多个实际值（如多位导演）。与 main 分支逐字对齐，
-    v2 重建（v1 的 15 列旧表已废弃）。
+    v2 重建（v1 的 15 列旧表已废弃）。`asset_id` 无 media_asset 外键
+    （0023 起，与 `pre_asset_tag` 同口径——入库行自描述资产）。
     """
 
     __tablename__ = "asset_tag"
@@ -348,9 +359,8 @@ class AssetTag(Base):
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    asset_id: Mapped[str] = mapped_column(
-        Text, ForeignKey("media_asset.asset_id"), nullable=False
-    )
+    # 普通 Text（0023 去 FK，与 pre_asset_tag 同口径）
+    asset_id: Mapped[str] = mapped_column(Text, nullable=False)
     # 挂载粒度：content（本期启用）| scene | character（结构预留）
     target_type: Mapped[str] = mapped_column(
         Text, nullable=False, server_default="content"

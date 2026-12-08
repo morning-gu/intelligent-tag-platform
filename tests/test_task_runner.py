@@ -200,7 +200,9 @@ def test_run_task_persist_failure_rolls_back_partial_writes(session, monkeypatch
 
     _seed_catalog(session)
 
-    def boom(sess, asset_id, task_id, tags, mode):
+    def boom(sess, asset_id, task_id, tags, mode, *, asset_name="", run_id=None):
+        # 桩签名跟 persist_tags 全参（Task 6 增 asset_name/run_id——执行器
+        # 过渡调用带 kwargs，桩漏参会让 TypeError 抢在桩错之前失败）
         sess.add(PreAssetTag(asset_id=asset_id, target_type="content",
                              target_id=asset_id, candidate_name="半截写入",
                              origin="closed", review_status="pending"))

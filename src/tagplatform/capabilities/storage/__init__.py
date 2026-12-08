@@ -9,6 +9,9 @@
 能力层定位（四层重构 Task 2）：本包是存储技术基础（引擎/会话工厂，
 models.py 为 ORM 列契约）；业务查询与事务流程归服务层；防滑坡规则：
 流程编排、算法、领域规则禁止入层，业务知识上限 = schema 常量。
+**例外（Task 6 起的 repositories 子包）**：控制者裁定"仓储接口在 services
+层定义、SQLAlchemy 实现归本包"——该子包为实现落点，允许 import
+tagplatform.services.*（见其 `__init__` docstring 的裁定记录）。
 """
 
 from sqlalchemy.engine import Engine

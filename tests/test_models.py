@@ -4,7 +4,9 @@
 - `AssetTag` 的 `ux_asset_tag` 唯一键真实触发 IntegrityError；同一标签不同
   tag_name（泛化值）允许共存；
 - `PreAssetTag` 两个部分唯一索引、外键与 target_type CHECK 真实触发 IntegrityError；
-- `TagCatalog` / `MediaAsset` / `AssetBuildTask` 枚举 CHECK 约束真实拦截非法值。
+- `TagCatalog` / `MediaAsset` / `AssetBuildTask` 枚举 CHECK 约束真实拦截非法值；
+- 0023 起两表 `asset_id` 无 media_asset 外键（入库行不要求资产行先存在）、
+  `pre_asset_tag` 增 `asset_name` / `run_id`（run 正典行携带资产标识与回指）。
 """
 
 import pytest
@@ -98,6 +100,33 @@ def test_pre_asset_tag_target_type_check(session):
                             origin="closed"))
     with pytest.raises(IntegrityError):
         session.commit()
+
+
+def test_pre_and_asset_tag_asset_id_has_no_media_asset_fk(session):
+    """0023：两表 asset_id 去 FK——入库行不再要求 media_asset 父行先存在。"""
+    _add_library(session)
+    session.flush()
+    session.add(PreAssetTag(asset_id="tt_no_such_asset",
+                            target_id="tt_no_such_asset", tag_id="t1",
+                            origin="closed"))
+    session.add(AssetTag(asset_id="tt_no_such_asset",
+                         target_id="tt_no_such_asset", tag_id="t1",
+                         tag_name="悬疑"))
+    session.commit()
+    assert session.query(PreAssetTag).count() == 1
+    assert session.query(AssetTag).count() == 1
+
+
+def test_pre_asset_tag_run_columns_round_trip(session):
+    """0023 增列：asset_name（资产名快照）与 run_id（run 回指）可写可读。"""
+    session.add(PreAssetTag(asset_id="tt_x", target_id="tt_x",
+                            candidate_name="新词", origin="open",
+                            asset_name="影片X",
+                            run_id="run-20261208-060000-ab12"))
+    session.commit()
+    row = session.query(PreAssetTag).one()
+    assert row.asset_name == "影片X"
+    assert row.run_id == "run-20261208-060000-ab12"
 
 
 def test_tag_catalog_dir_type_enum(session):

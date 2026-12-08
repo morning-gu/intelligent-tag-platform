@@ -8,7 +8,9 @@
 - 0019：tag_catalog.applicable_scope 历史组合值归一、CHECK 收紧、回滚重入；
 - 0020：pre_asset_tag 增列 candidate_provenance_json，存量行与索引原样保留；
 - 0021：tag_generation_task.mode 与 pre_asset_tag.origin 放行 websearch、
-  存量行逐列照搬、回滚丢弃 websearch 行并恢复两值约束、再升可重入。
+  存量行逐列照搬、回滚丢弃 websearch 行并恢复两值约束、再升可重入；
+- 0023：pre_asset_tag 增 asset_name/run_id 两列、两表 asset_id 去 media_asset
+  外键并清空重开张、partial 唯一索引重建；回滚可回 0022 形态。
 """
 
 import os
@@ -35,12 +37,14 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 TS = "2026-12-01 08:00:00"
 
 GONE_V1_TABLES = {"review_record", "media_context", "import_batch", "generation_task"}
+# head 期望 11 张表（7 张任务/账号/评估表 0024 才删）
 EXPECTED_HEAD_TABLES = {
     "media_asset",
     "asset_build_task",
     "tag_catalog",
     "tag_define",
     "tag_generation_task",
+    "tag_quality_evaluation",
     "pre_asset_tag",
     "asset_tag",
     "tag_import_task",
@@ -71,6 +75,16 @@ def rehearsal(tmp_path):
 def _table_names(db_path: Path) -> set[str]:
     with sqlite3.connect(str(db_path)) as conn:
         return {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+
+
+def _pre_columns(db_path: Path) -> set[str]:
+    return {c[0] for c in _table_columns(db_path, "pre_asset_tag")}
+
+
+def _fk_referents(db_path: Path, table: str) -> set[str]:
+    """某表外键引用的目标表集合（PRAGMA foreign_key_list 的第 3 列）。"""
+    with sqlite3.connect(str(db_path)) as conn:
+        return {fk[2] for fk in conn.execute(f"PRAGMA foreign_key_list({table})")}
 
 
 def _table_columns(db_path: Path, table: str) -> list[tuple]:
@@ -110,6 +124,9 @@ def test_fresh_db_full_chain(rehearsal):
     assert user_cols == {c.name for c in UserAccount.__table__.columns}
     task_cols = {c[0] for c in _table_columns(db_path, "tag_generation_task")}
     assert task_cols == {c.name for c in TagGenerationTask.__table__.columns}
+    # 0023 后 pre_asset_tag 的列集与 ORM 对齐（含 asset_name / run_id）
+    assert _pre_columns(db_path) == {
+        c.name for c in PreAssetTag.__table__.columns}
     assert "UNIQUE" in (_create_table_sql(db_path, "user_account") or "")
     assert _fk_check(db_path) == []
 
@@ -353,6 +370,19 @@ def test_0021_upgrade_widens_mode_and_origin(rehearsal):
     conn.commit()
     conn.close()
 
+    command.upgrade(cfg, "0021")
+
+    # 0021 的语义在 0021 验收（0023 起两表清空重开张，不再有存量行）；
+    # started_at 是 0022 增列，0021 时刻尚不存在
+    with sqlite3.connect(str(db_path)) as conn:
+        # 存量数据原样保留（只加宽不改值）
+        assert conn.execute(
+            "SELECT mode FROM tag_generation_task WHERE task_id='task_old'"
+        ).fetchone() == ("closed",)
+        assert conn.execute(
+            "SELECT origin FROM pre_asset_tag WHERE candidate_name='旧候选'"
+        ).fetchone()[0] == "open"
+
     command.upgrade(cfg, "head")
 
     task_sql = _create_table_sql(db_path, "tag_generation_task") or ""
@@ -362,15 +392,16 @@ def test_0021_upgrade_widens_mode_and_origin(rehearsal):
     assert {"idx_gen_task_asset", "idx_gen_task_status", "idx_gen_task_batch",
             "idx_pre_tag_asset", "idx_pre_tag_task", "idx_pre_tag_review",
             "ux_pre_tag_catalog", "ux_pre_tag_candidate"} <= _index_names(db_path)
-
+    # 0023 清空重开张：升级链走到 head 后候选行已清；任务表（0023 不动）
+    # 存量照旧，0022 的 started_at 为空
     with sqlite3.connect(str(db_path)) as conn:
-        # 存量数据原样保留（只加宽不改值）
         assert conn.execute(
-            "SELECT mode, started_at FROM tag_generation_task WHERE task_id='task_old'"
+            "SELECT COUNT(*) FROM pre_asset_tag WHERE candidate_name='旧候选'"
+        ).fetchone()[0] == 0
+        assert conn.execute(
+            "SELECT mode, started_at FROM tag_generation_task"
+            " WHERE task_id='task_old'"
         ).fetchone() == ("closed", None)
-        assert conn.execute(
-            "SELECT origin FROM pre_asset_tag WHERE candidate_name='旧候选'"
-        ).fetchone()[0] == "open"
 
     # 新取值可落库，旧枚举之外的取值仍被 CHECK 挡住
     engine = create_engine_for(str(db_path))
@@ -402,7 +433,7 @@ def test_0021_upgrade_widens_mode_and_origin(rehearsal):
 def test_0021_downgrade_drops_websearch_and_roundtrips(rehearsal):
     """0021 downgrade 回 0020：丢弃 websearch 产出、恢复两值 CHECK，可再升至 head。"""
     cfg, db_path = rehearsal
-    command.upgrade(cfg, "head")
+    command.upgrade(cfg, "0021")
 
     conn = sqlite3.connect(str(db_path))
     _insert_asset(conn, "asset_1")
@@ -452,12 +483,112 @@ def test_0020_preserves_old_candidate_and_indexes(rehearsal):
             "INSERT INTO pre_asset_tag (asset_id, target_type, target_id, origin, candidate_name) "
             "VALUES ('old-film', 'content', 'old-film', 'open', '旧候选')"
         )
-    command.upgrade(cfg, "head")
+    # 0020 的语义在 0020 验收：增列不改值、索引原样（0023 起两表清空重开张）
+    command.upgrade(cfg, "0020")
     with sqlite3.connect(db_path) as conn:
         assert conn.execute(
             "SELECT candidate_name, candidate_provenance_json FROM pre_asset_tag"
         ).fetchone() == ("旧候选", None)
+    command.upgrade(cfg, "head")
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM pre_asset_tag"
+        ).fetchone()[0] == 0
     command.downgrade(cfg, "0019")
-    assert "candidate_provenance_json" not in {col[0] for col in _table_columns(db_path, "pre_asset_tag")}
+    assert "candidate_provenance_json" not in _pre_columns(db_path)
     assert _index_names(db_path) == indexes
+    assert _fk_check(db_path) == []
+
+
+def test_0023_clears_tables_drops_media_asset_fk_and_adds_columns(rehearsal):
+    """0023：清空重开张、asset_id 去 FK、增 asset_name/run_id、索引与约束保留。"""
+    cfg, db_path = rehearsal
+    command.upgrade(cfg, "0022")
+
+    conn = sqlite3.connect(str(db_path))
+    _insert_asset(conn, "asset_1")
+    _insert_task(conn, "asset_1", "task_old", "closed")
+    conn.execute(
+        "INSERT INTO tag_catalog (dir_id, dir_name, dir_type, description)"
+        " VALUES ('dir_root', '根', 'dir_static', '')"
+    )
+    conn.execute(
+        "INSERT INTO tag_define (tag_id, tag_name, tag_type, description, dir_id)"
+        " VALUES ('tag_1', '标签', 'val_fixed', '释义', 'dir_root')"
+    )
+    conn.execute(
+        "INSERT INTO pre_asset_tag (asset_id, target_type, target_id, tag_id,"
+        " origin, task_id, review_status)"
+        " VALUES ('asset_1', 'content', 'asset_1', 'tag_1', 'closed',"
+        " 'task_old', 'pending')"
+    )
+    conn.execute(
+        "INSERT INTO asset_tag (asset_id, target_type, target_id, tag_id, tag_name)"
+        " VALUES ('asset_1', 'content', 'asset_1', 'tag_1', '标签')"
+    )
+    conn.commit()
+    conn.close()
+
+    command.upgrade(cfg, "head")
+
+    # 清空重开张（用户已确认：旧任务链数据不作迁移）
+    with sqlite3.connect(str(db_path)) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM pre_asset_tag").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM asset_tag").fetchone()[0] == 0
+
+    # 增列到位、外键解除（其余外键保留）
+    assert {"asset_name", "run_id"} <= _pre_columns(db_path)
+    assert _fk_referents(db_path, "pre_asset_tag") == {
+        "tag_define", "tag_catalog", "tag_generation_task"}
+    assert _fk_referents(db_path, "asset_tag") == {"tag_define"}
+
+    # 索引全量重建（含 partial 唯一索引）
+    assert {"idx_pre_tag_asset", "idx_pre_tag_task", "idx_pre_tag_review",
+            "ux_pre_tag_catalog", "ux_pre_tag_candidate",
+            "idx_asset_tag_asset", "idx_asset_tag_tag"} <= _index_names(db_path)
+
+    # 行为验收：无 media_asset 父行可入库、tag_id 外键与 partial 唯一仍生效
+    engine = create_engine_for(str(db_path))
+    try:
+        with make_session_factory(engine)() as s:
+            s.add(PreAssetTag(asset_id="tt_no_asset", target_id="tt_no_asset",
+                              candidate_name="新词", origin="open",
+                              run_id="run-20261208-060000-ab12",
+                              asset_name="无资产行的影片"))
+            s.commit()
+            s.add(PreAssetTag(asset_id="tt_no_asset", target_id="tt_no_asset",
+                              candidate_name="新词", origin="open"))
+            with pytest.raises(IntegrityError):
+                s.commit()
+            s.rollback()
+            s.add(PreAssetTag(asset_id="tt_no_asset", target_id="tt_no_asset",
+                              tag_id="tag_nope", origin="closed"))
+            with pytest.raises(IntegrityError):
+                s.commit()
+            s.rollback()
+    finally:
+        engine.dispose()
+
+    assert _fk_check(db_path) == []
+
+
+def test_0023_downgrade_restores_fk_and_roundtrips(rehearsal):
+    """0023 downgrade 回 0022：去两列、恢复 asset_id 外键，再升至 head 可重入。"""
+    cfg, db_path = rehearsal
+    command.upgrade(cfg, "head")
+    command.downgrade(cfg, "0022")
+
+    assert "asset_name" not in _pre_columns(db_path)
+    assert "run_id" not in _pre_columns(db_path)
+    assert _fk_referents(db_path, "pre_asset_tag") == {
+        "media_asset", "tag_define", "tag_catalog", "tag_generation_task"}
+    assert _fk_referents(db_path, "asset_tag") == {"media_asset", "tag_define"}
+    assert {"idx_pre_tag_asset", "idx_pre_tag_task", "idx_pre_tag_review",
+            "ux_pre_tag_catalog", "ux_pre_tag_candidate",
+            "idx_asset_tag_asset", "idx_asset_tag_tag"} <= _index_names(db_path)
+
+    command.upgrade(cfg, "head")
+    assert {"asset_name", "run_id"} <= _pre_columns(db_path)
+    assert _fk_referents(db_path, "pre_asset_tag") == {
+        "tag_define", "tag_catalog", "tag_generation_task"}
     assert _fk_check(db_path) == []

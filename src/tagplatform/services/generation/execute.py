@@ -190,8 +190,12 @@ def run_generation_task(
             apply_confidence(tags, spec, asset.title or task.asset_id,
                              session, llm)
         # 7. 结果入库（不 commit）：persist_tags 内部先清同 origin 的 pending
-        #    行再逐条插入，重跑不会在审核队列里叠加历史候选
-        summary = persist_tags(session, asset_id, task.task_id, tags, task.mode)
+        #    行再逐条插入，重跑不会在审核队列里叠加历史候选。过渡期参数
+        #    （T7 删本链路）：asset_name 取资产标题快照（无则空串）、
+        #    run_id 沿用旧 task_id 值（run 正典列先落同值，不留空列）
+        summary = persist_tags(session, asset_id, task.task_id, tags,
+                               task.mode, asset_name=asset.title or "",
+                               run_id=task.task_id)
         # persist 口径留痕：产出 N 条 ≠ 入库 N 条——命中资产既有行（任何
         # origin、任何状态）会被静默跳过且不留痕，"选了 M 个只入库 k 个"
         # 的排查两次都扑在这个观测盲点上，故每次必打、零跳过也打
