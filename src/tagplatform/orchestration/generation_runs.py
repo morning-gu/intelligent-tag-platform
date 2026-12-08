@@ -515,10 +515,6 @@ def get_run_state(run_id: str, settings: Settings) -> dict:
             md_files = []
         if md_files:
             state["closed_report_files"] = [f"{AUDIT_DIRNAME}/{p.name}" for p in md_files]
-            try:
-                state["closed_report_markdown"] = md_files[0].read_text(encoding="utf-8")
-            except OSError:
-                pass
         try:
             raw_files = sorted((run_dir / "llm_raw").glob("*.json"))
         except OSError:

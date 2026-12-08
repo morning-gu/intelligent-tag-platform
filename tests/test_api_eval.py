@@ -1092,7 +1092,7 @@ def test_movies_endpoints_carry_trace_fields(client):
         f"{_BASE}/runs/{_MOVIES_RUN}/movies/tt0000001").json()
     assert detail["trace"] == {
         "counts": _FUNNEL,
-        "candidates": _TRACE["candidates"],
+        "candidates": [{"dir_path": None, **c} for c in _TRACE["candidates"]],
         "batches": _TRACE["batches"],
         "fabricated": ["zz"],
         "max_tags": 10,

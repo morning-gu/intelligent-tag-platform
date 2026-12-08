@@ -403,6 +403,7 @@ export interface TraceCandidate {
   tag_id: string
   tag_name: string | null
   dir_id: string
+  dir_path?: string | null
   recall: number | null
   batch: number | null
   outcome: string

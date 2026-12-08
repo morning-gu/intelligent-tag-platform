@@ -269,11 +269,7 @@ function buildColumns(showLegacyDirFit: boolean): TableProps<AuditRow>['columns'
         row.kept ? (
           <Tag color="green">{row.outcome}</Tag>
         ) : (
-          <Typography.Text
-            type="secondary"
-            ellipsis={{ tooltip: row.outcome }}
-            style={{ maxWidth: 220 }}
-          >
+          <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
             {row.outcome}
           </Typography.Text>
         ),

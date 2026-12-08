@@ -279,7 +279,7 @@ function ClosedAssetAuditBlock({ audit }: { audit: ClosedMovieAudit }) {
     {
       title: '目录',
       dataIndex: 'dir_id',
-      render: (dirId: string) => audit.directory_paths?.[dirId] ?? dirId,
+      render: (dirId: string, c) => c.dir_path ?? audit.directory_paths?.[dirId] ?? dirId,
     },
     {
       title: '召回分 (Semb)',
@@ -380,7 +380,7 @@ function ClosedAssetAuditBlock({ audit }: { audit: ClosedMovieAudit }) {
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
       <section className="ui-report-section" aria-label="闭环召回与筛选漏斗">
         <Typography.Title level={5} className="ui-section-heading">
-          召回与筛选漏斗（点击阶段可筛选候选踪迹）
+          召回与筛选漏斗
         </Typography.Title>
         <div className="ui-subpanel" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <div className="ui-kpi-row">
@@ -451,7 +451,7 @@ function ClosedAssetAuditBlock({ audit }: { audit: ClosedMovieAudit }) {
   )
 }
 
-/** 闭环模式审计：召回漏斗、候选踪迹、置信度三分量明细（老 run 兜底展示 Markdown 报告）。 */
+/** 闭环模式审计：有结构化审计数据时展示漏斗、候选踪迹与置信度三分量；无数据时留空态。 */
 function ClosedTaskAudit({
   detail,
   results,
@@ -488,15 +488,6 @@ function ClosedTaskAudit({
             <ClosedAssetAuditBlock audit={audit} />
           </div>
         ))
-      ) : detail.closed_report_markdown ? (
-        <section className="ui-report-section" aria-label="历史置信度报告">
-          <Typography.Title level={5} className="ui-section-heading">
-            置信度计算报告
-          </Typography.Title>
-          <pre className="ui-code-block" style={{ maxHeight: 520 }}>
-            {detail.closed_report_markdown}
-          </pre>
-        </section>
       ) : (
         <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无闭环审计数据" />
       )}

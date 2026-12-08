@@ -66,7 +66,7 @@ _SCORE_AXES = ("relevance", "semantics", "value")
 
 # metrics.csv 长表列（Excel/后续分析消费；None → 空格）
 _CSV_HEADER = ("metric", "value", "n")
-OPEN_MOUNT_FIELDS = ("dir_id", "dir_name", "target_type")
+OPEN_MOUNT_FIELDS = ("dir_id", "dir_name", "dir_path", "target_type")
 
 
 def _rate(passed: int, judged: int) -> float | None:
@@ -122,26 +122,46 @@ def _movie_row(result: "OpenMovieResult") -> dict:
 
 
 def fill_open_report_label_details(movies: list[dict], audit_dir: Path) -> None:
-    """从原运行审计补齐标签的挂载信息和一阶段代表标签的簇大小。"""
+    """从原运行审计（及当前标签库兜底）补齐标签的完整挂载路径与一阶段簇大小。"""
+    from tagplatform.services.tags.library import try_load_library
+
     groups = (("hits", "tag_name", "catalog"), ("new_words", "name", "generated"))
+    library = None
+    library_loaded = False
+
+    def resolve_library_path(dir_id: str | None) -> str | None:
+        nonlocal library, library_loaded
+        if not dir_id:
+            return None
+        if not library_loaded:
+            library = try_load_library()
+            library_loaded = True
+        if library is None:
+            return None
+        parts = library.path_of(dir_id)
+        return "/".join(parts) if parts else None
+
     for movie in movies:
         if not isinstance(movie, dict):
             continue
         tt = movie.get("tt")
         if not isinstance(tt, str) or not re.fullmatch(r"tt[0-9]+", tt):
             continue
-        if not any("dir_id" not in row or "target_type" not in row
+        if not any("dir_id" not in row or "dir_path" not in row or "target_type" not in row
                    or (row.get("level") == "scene" and "cluster_size" not in row)
                    for key, _, _ in groups for row in movie.get(key, [])):
             continue
         try:
             audit = json.loads((audit_dir / f"{tt}.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            continue
+            audit = None
         accepted = audit.get("accepted") if isinstance(audit, dict) else None
-        if not isinstance(accepted, list):
-            continue
-        clustering = audit.get("clustering")
+        audit_dir_paths = (
+            audit.get("directory_paths")
+            if isinstance(audit, dict) and isinstance(audit.get("directory_paths"), dict)
+            else {}
+        )
+        clustering = audit.get("clustering") if isinstance(audit, dict) else None
         clusters = clustering.get("clusters") if isinstance(clustering, dict) else None
         cluster_sizes = {}
         if isinstance(clusters, list):
@@ -155,10 +175,11 @@ def fill_open_report_label_details(movies: list[dict], audit_dir: Path) -> None:
                     cluster_sizes[representative] = len(members)
 
         accepted_by_name = defaultdict(list)
-        for row in accepted:
-            if (isinstance(row, dict) and row.get("origin") in ("catalog", "generated")
-                    and isinstance(row.get("tag"), str)):
-                accepted_by_name[row["origin"], row["tag"]].append(row)
+        if isinstance(accepted, list):
+            for row in accepted:
+                if (isinstance(row, dict) and row.get("origin") in ("catalog", "generated")
+                        and isinstance(row.get("tag"), str)):
+                    accepted_by_name[row["origin"], row["tag"]].append(row)
         for key, name_key, origin in groups:
             rows = list(movie.get(key, []))
             indexes = defaultdict(list)
@@ -166,16 +187,23 @@ def fill_open_report_label_details(movies: list[dict], audit_dir: Path) -> None:
                 indexes[row.get(name_key)].append(index)
             for name, positions in indexes.items():
                 matches = accepted_by_name.get((origin, name), [])
-                # 产出与审计同序，报告只是按来源分组。缺行时避免猜测同名词归属。
-                if len(matches) != len(positions):
-                    continue
-                for index, match in zip(positions, matches, strict=True):
-                    details = {field: match[field] for field in OPEN_MOUNT_FIELDS if field in match}
-                    candidate_id = match.get("candidate_id")
-                    if (rows[index].get("level") == "scene" and isinstance(candidate_id, str)
-                            and candidate_id in cluster_sizes):
-                        details["cluster_size"] = cluster_sizes[candidate_id]
-                    rows[index] = {**details, **rows[index]}
+                if len(matches) == len(positions):
+                    for index, match in zip(positions, matches, strict=True):
+                        details = {field: match[field] for field in OPEN_MOUNT_FIELDS if field in match}
+                        candidate_id = match.get("candidate_id")
+                        if (rows[index].get("level") == "scene" and isinstance(candidate_id, str)
+                                and candidate_id in cluster_sizes):
+                            details["cluster_size"] = cluster_sizes[candidate_id]
+                        rows[index] = {**details, **rows[index]}
+            for index, row in enumerate(rows):
+                if not row.get("dir_path"):
+                    dir_id = row.get("dir_id")
+                    full_path = (
+                        (audit_dir_paths.get(dir_id) if isinstance(dir_id, str) else None)
+                        or resolve_library_path(dir_id if isinstance(dir_id, str) else None)
+                    )
+                    if full_path:
+                        rows[index] = {**row, "dir_path": full_path}
             movie[key] = rows
 
 
@@ -610,7 +638,7 @@ def render_open_report_md(report: dict) -> str:
                 source_labels = {"scene": "一阶段", "film": "二阶段", "web": "网络", "highlight": "网络"}
                 sources = row.get("candidate_sources") or [row.get("level")]
                 stage = " · ".join(source_labels[source] for source in sources if source in source_labels) or "—"
-                directory = row.get("dir_name") or row.get("dir_id") or "—"
+                directory = row.get("dir_path") or row.get("dir_name") or row.get("dir_id") or "—"
                 mount_level = {"content": "全片级", "scene": "场景级", "character": "角色级"}.get(
                     row.get("target_type") or "", "—")
                 if review is None:

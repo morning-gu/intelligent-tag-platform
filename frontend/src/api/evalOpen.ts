@@ -106,6 +106,7 @@ export interface JudgeReference {
 export interface OpenLabelMount extends CandidateProvenance {
   dir_id?: string | null
   dir_name?: string | null
+  dir_path?: string | null
   target_type?: string | null
 }
 

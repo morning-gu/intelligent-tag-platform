@@ -132,7 +132,6 @@ export interface GenerationRunDetail extends GenerationRunMeta {
   scene_text?: Record<string, Record<string, string>>
   closed_audit?: Record<string, ClosedMovieAudit>
   closed_report_files?: string[]
-  closed_report_markdown?: string
   llm_raw_files?: string[]
   websearch_audit?: Record<string, WebSearchMovieAudit>
 }

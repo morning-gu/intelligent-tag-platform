@@ -338,6 +338,7 @@ class TraceCandidateOut(BaseModel):
     tag_id: str
     tag_name: str | None = None
     dir_id: str
+    dir_path: str | None = None
     recall: float | None = None
     batch: int | None = None
     outcome: str
@@ -809,6 +810,18 @@ def get_run_movie_detail(
     if detail is None:
         raise HTTPException(status_code=404,
                             detail=f"影片不在该 run 明细中：{tt!r}")
+    trace = detail.get("trace")
+    if isinstance(trace, dict) and isinstance(trace.get("candidates"), list):
+        from tagplatform.services.tags.library import try_load_library
+
+        library = service.current_library or try_load_library()
+        if library is not None:
+            for candidate in trace["candidates"]:
+                dir_id = candidate.get("dir_id")
+                if isinstance(dir_id, str) and not candidate.get("dir_path"):
+                    parts = library.path_of(dir_id)
+                    if parts:
+                        candidate["dir_path"] = "/".join(parts)
     return MovieDetailOut(**detail)
 
 
