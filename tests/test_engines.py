@@ -41,11 +41,11 @@ def test_settings_url_fallback():
 
 def test_gauss_kwargs_multihost_and_overrides():
     kw = _gauss_connect_kwargs(
-        "postgresql+psycopg2://ragdbuser:Ragdbg%402025@9.15.111.154:27103,9.15.111.154:27104/ragdb",
+        "postgresql+psycopg2://gaussuser:pw%40fixture@10.1.1.1:27103,10.1.1.1:27104/ragdb",
         password="pw@1", schema="tagplatform")
-    assert kw["host"] == "9.15.111.154,9.15.111.154"
+    assert kw["host"] == "10.1.1.1,10.1.1.1"
     assert kw["port"] == "27103,27104"
-    assert kw["dbname"] == "ragdb" and kw["user"] == "ragdbuser"
+    assert kw["dbname"] == "ragdb" and kw["user"] == "gaussuser"
     assert kw["password"] == "pw@1"          # password 参数覆盖 URL 段
     assert kw["client_encoding"] == "UTF8"   # SQL_ASCII 红线
     assert kw["target_session_attrs"] == "primary"
