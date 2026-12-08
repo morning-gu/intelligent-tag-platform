@@ -1,0 +1,725 @@
+// 内容打标任务详情「审计」Tab：根据不同生成模式（open / closed / websearch）
+// 各自中间过程与数据结构展示对应的审计内容与产物下载。
+import {
+  Alert,
+  Descriptions,
+  Empty,
+  Select,
+  Space,
+  Statistic,
+  Table,
+  Tag,
+  Typography,
+} from 'antd'
+import type { TableProps } from 'antd'
+import { useState } from 'react'
+import type { TraceCandidate } from '../api/eval'
+import {
+  runFileUrl,
+  type ClosedMovieAudit,
+  type ClosedTagConfidenceAudit,
+  type GenerationRunDetail,
+  type GenerationRunResult,
+  type WebSearchMovieAudit,
+} from '../api/generationRuns'
+import { SEARCH_PROVIDER_LABELS } from '../shared/labels'
+import { FunnelBars } from './ClosedEvalMovieTable'
+import { OpenGenerationAudit } from './OpenEvalMovieAudit'
+import { OpenJudgeSection } from './OpenReportPresentation'
+import { DownloadIcon } from './ui/Icons'
+
+const NA = '—'
+
+const CLOSED_OUTCOME_LABELS: Record<string, string> = {
+  kept: '保留',
+  unmentioned: '未提及',
+  gate: '门控丢弃',
+  unmountable: '挂载失败',
+  m_cap: '上限截断',
+}
+
+const CLOSED_OUTCOME_COLORS: Record<string, string> = {
+  kept: 'green',
+  unmentioned: 'default',
+  gate: 'orange',
+  unmountable: 'volcano',
+  m_cap: 'blue',
+}
+
+const CLOSED_OUTCOME_OPTIONS = [
+  { value: 'all', label: '全部结局' },
+  ...Object.entries(CLOSED_OUTCOME_LABELS).map(([value, label]) => ({ value, label })),
+]
+
+const MODALITY_LABELS: Record<string, string> = {
+  content: '剧情描述 (content)',
+  scene: '场景描述 (scene)',
+  frame: '关键帧 (frame)',
+}
+
+function fmtNum(v: number | null | undefined, digits = 4): string {
+  if (v == null) return NA
+  return Number(v.toFixed(digits)).toString()
+}
+
+function ArtifactDownloads({
+  runId,
+  hasResults,
+  extraFiles,
+}: {
+  runId: string
+  hasResults: boolean
+  extraFiles: Array<{ path: string; label: string }>
+}) {
+  return (
+    <section className="ui-report-section" aria-label="产物下载">
+      <Typography.Title level={5} className="ui-section-heading">
+        产物下载
+      </Typography.Title>
+      <div className="ui-download-list">
+        <a className="ui-download-pill" href={runFileUrl(runId, 'meta.json')} download>
+          <DownloadIcon />
+          <span>任务信息 (meta.json)</span>
+        </a>
+        {hasResults && (
+          <a className="ui-download-pill" href={runFileUrl(runId, 'results.json')} download>
+            <DownloadIcon />
+            <span>生成结果 (results.json)</span>
+          </a>
+        )}
+        {extraFiles.map((file) => (
+          <a
+            key={file.path}
+            className="ui-download-pill"
+            href={runFileUrl(runId, file.path)}
+            download
+          >
+            <DownloadIcon />
+            <span>{file.label}</span>
+          </a>
+        ))}
+      </div>
+    </section>
+  )
+}
+
+/** 开放模式审计：Judge 漏斗、评分分布、生成口径与候选生产审计明细。 */
+function OpenTaskAudit({
+  detail,
+  results,
+}: {
+  detail: GenerationRunDetail
+  results: GenerationRunResult[]
+}) {
+  const audits = detail.audit ?? {}
+  const entries = Object.entries(audits)
+  const firstAudit = entries[0]?.[1]
+  const params = firstAudit?.params
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+      {detail.judge && <OpenJudgeSection judge={detail.judge} />}
+
+      {params && (
+        <section className="ui-report-section" aria-label="生成口径">
+          <Typography.Title level={5} className="ui-section-heading">
+            生成口径
+          </Typography.Title>
+          <div className="ui-subpanel">
+            <Descriptions
+              size="small"
+              column={{ xs: 1, sm: 3 }}
+              items={[
+                {
+                  key: 'modalities',
+                  label: '输入模态',
+                  children: params.modalities?.join('、') || NA,
+                },
+                {
+                  key: 'batch',
+                  label: '场景 × 目录合批',
+                  children: params.generation_batch
+                    ? `${params.generation_batch.scenes} × ${params.generation_batch.directories}`
+                    : NA,
+                },
+                {
+                  key: 'web',
+                  label: '网络热梗搜索',
+                  children:
+                    params.web_memes_enabled == null
+                      ? NA
+                      : params.web_memes_enabled
+                        ? '已启用'
+                        : '已关闭',
+                },
+              ]}
+            />
+          </div>
+        </section>
+      )}
+
+      <section className="ui-report-section" aria-label="生产审计">
+        <Typography.Title level={5} className="ui-section-heading">
+          候选流向与阶段耗时
+        </Typography.Title>
+        {entries.length === 0 ? (
+          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无开放生产审计数据" />
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            {entries.map(([assetId, audit]) => (
+              <div key={assetId} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {entries.length > 1 && (
+                  <Typography.Text strong className="ui-mono">
+                    {assetId}
+                  </Typography.Text>
+                )}
+                <OpenGenerationAudit audit={audit} />
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <ArtifactDownloads
+        runId={detail.run_id}
+        hasResults={results.length > 0}
+        extraFiles={entries.map(([assetId]) => ({
+          path: `audit/${encodeURIComponent(assetId)}.json`,
+          label: `${assetId} 审计 JSON`,
+        }))}
+      />
+    </div>
+  )
+}
+
+function ClosedConfidenceDetail({ row }: { row: ClosedTagConfidenceAudit }) {
+  const modalities = ['content', 'scene', 'frame']
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <div className="ui-bento-3">
+        <div className="ui-subpanel">
+          <Typography.Text strong style={{ fontSize: 12.5 }}>
+            Ccons 评分一致性
+          </Typography.Text>
+          {row.cons_partial && (
+            <Tag color="orange" style={{ marginLeft: 8 }}>
+              降级补位
+            </Tag>
+          )}
+          <div style={{ marginTop: 6, fontSize: 12.5, color: 'var(--ink-secondary)' }} className="ui-num">
+            <div>{`三次 Sevi：${row.sevi_scores.map((s) => fmtNum(s)).join(' / ') || NA}`}</div>
+            <div>{`方差 As：${fmtNum(row.variance)}`}</div>
+            <div>{`Ccons：${fmtNum(row.c_cons)}`}</div>
+          </div>
+        </div>
+
+        <div className="ui-subpanel">
+          <Typography.Text strong style={{ fontSize: 12.5 }}>
+            Cver 证据核验
+          </Typography.Text>
+          {row.ver_partial && (
+            <Tag color="orange" style={{ marginLeft: 8 }}>
+              占位 0.5
+            </Tag>
+          )}
+          <div style={{ marginTop: 6, fontSize: 12.5, color: 'var(--ink-secondary)' }} className="ui-num">
+            {modalities.map((m) => {
+              const verdict = row.verify_score?.[m]
+              if (!verdict) return null
+              return (
+                <div key={m}>
+                  {`${MODALITY_LABELS[m] ?? m}: Rn=${verdict.r} ${verdict.sufficiency || NA} T=${verdict.t ?? NA} V=${verdict.v ?? NA} Qn=${fmtNum(row.ver_weights?.[m], 2)}`}
+                </div>
+              )
+            })}
+            <div>{`Cver：${fmtNum(row.c_ver)}`}</div>
+          </div>
+        </div>
+
+        <div className="ui-subpanel">
+          <Typography.Text strong style={{ fontSize: 12.5 }}>
+            Cmod 跨模态一致性
+          </Typography.Text>
+          {row.mod_partial && (
+            <Tag color="orange" style={{ marginLeft: 8 }}>
+              占位 0.5
+            </Tag>
+          )}
+          <div style={{ marginTop: 6, fontSize: 12.5, color: 'var(--ink-secondary)' }} className="ui-num">
+            <div>
+              {`强度：${modalities.map((m) => `${m}=${row.modality_scores?.[m] ?? NA}`).join(' · ')}`}
+            </div>
+            <div>
+              {`差值：d12=${fmtNum(row.pairwise_d?.d12, 2)} d13=${fmtNum(row.pairwise_d?.d13, 2)} d23=${fmtNum(row.pairwise_d?.d23, 2)}`}
+            </div>
+            <div>{`Cs=${fmtNum(row.c_s)} · Cc=${fmtNum(row.c_c)} · Cmod=${fmtNum(row.c_mod)}`}</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function ClosedAssetAuditBlock({ audit }: { audit: ClosedMovieAudit }) {
+  const [outcomeFilter, setOutcomeFilter] = useState<string>('all')
+  const counts = audit.funnel
+  const passedGate = counts.n_mentioned - counts.n_gate
+  const mountedOk = passedGate - counts.n_unmountable
+  const filteredCandidates =
+    outcomeFilter === 'all'
+      ? audit.trace.candidates
+      : audit.trace.candidates.filter((c) => c.outcome === outcomeFilter)
+
+  const traceColumns: TableProps<TraceCandidate>['columns'] = [
+    {
+      title: '标签',
+      key: 'tag',
+      render: (_, c) => <Typography.Text strong>{c.tag_name ?? c.tag_id}</Typography.Text>,
+    },
+    {
+      title: '目录',
+      dataIndex: 'dir_id',
+      render: (dirId: string) => audit.directory_paths?.[dirId] ?? dirId,
+    },
+    {
+      title: '召回分 (Semb)',
+      dataIndex: 'recall',
+      width: 112,
+      align: 'right',
+      render: (v: number) => <span className="ui-num">{fmtNum(v)}</span>,
+    },
+    {
+      title: '批次',
+      dataIndex: 'batch',
+      width: 68,
+      align: 'right',
+      render: (v: number) => <span className="ui-num">{v}</span>,
+    },
+    {
+      title: '适用度 (A)',
+      dataIndex: 'applicability',
+      width: 90,
+      align: 'right',
+      render: (v: number | null) => <span className="ui-num">{v ?? NA}</span>,
+    },
+    {
+      title: '综合分 (Sf)',
+      dataIndex: 'sf',
+      width: 96,
+      align: 'right',
+      render: (v: number | null) => <span className="ui-num">{fmtNum(v)}</span>,
+    },
+    {
+      title: '结局',
+      dataIndex: 'outcome',
+      width: 100,
+      render: (outcome: string) => (
+        <Tag color={CLOSED_OUTCOME_COLORS[outcome] ?? 'default'} style={{ marginInlineEnd: 0 }}>
+          {CLOSED_OUTCOME_LABELS[outcome] ?? outcome}
+        </Tag>
+      ),
+    },
+  ]
+
+  const confidenceColumns: TableProps<ClosedTagConfidenceAudit>['columns'] = [
+    {
+      title: '标签',
+      dataIndex: 'tag_name',
+      render: (v: string) => <Typography.Text strong>{v}</Typography.Text>,
+    },
+    {
+      title: 'Ccons（评分一致）',
+      dataIndex: 'c_cons',
+      width: 140,
+      align: 'right',
+      render: (v: number | null, r) => (
+        <Space size={4}>
+          <span className="ui-num">{fmtNum(v)}</span>
+          {r.cons_partial && <Tag color="orange">降级</Tag>}
+        </Space>
+      ),
+    },
+    {
+      title: 'Cver（证据核验）',
+      dataIndex: 'c_ver',
+      width: 140,
+      align: 'right',
+      render: (v: number | null, r) => (
+        <Space size={4}>
+          <span className="ui-num">{fmtNum(v)}</span>
+          {r.ver_partial && <Tag color="orange">降级</Tag>}
+        </Space>
+      ),
+    },
+    {
+      title: 'Cmod（跨模态一致）',
+      dataIndex: 'c_mod',
+      width: 150,
+      align: 'right',
+      render: (v: number | null, r) => (
+        <Space size={4}>
+          <span className="ui-num">{fmtNum(v)}</span>
+          {r.mod_partial && <Tag color="orange">降级</Tag>}
+        </Space>
+      ),
+    },
+    {
+      title: 'Craw（综合置信度）',
+      dataIndex: 'c_raw',
+      width: 150,
+      align: 'right',
+      render: (v: number | null) => (
+        <Typography.Text strong className="ui-num">
+          {fmtNum(v)}
+        </Typography.Text>
+      ),
+    },
+  ]
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+      <section className="ui-report-section" aria-label="闭环召回与筛选漏斗">
+        <Typography.Title level={5} className="ui-section-heading">
+          召回与筛选漏斗（点击阶段可筛选候选踪迹）
+        </Typography.Title>
+        <div className="ui-subpanel" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div className="ui-kpi-row">
+            <Statistic title="召回候选" value={counts.n_recall} />
+            <Statistic title="模型提及" value={counts.n_mentioned} />
+            <Statistic title="门控通过" value={passedGate} />
+            <Statistic title="挂载成功" value={mountedOk} />
+            <Statistic
+              title="最终产出"
+              value={counts.n_kept}
+              styles={{ content: { color: 'var(--accent)' } }}
+            />
+          </div>
+          <FunnelBars counts={counts} onSelect={setOutcomeFilter} />
+          <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
+            {`门控/过线丢弃 ${counts.n_gate} · 挂载失败 ${counts.n_unmountable} · ` +
+              `上限截断 ${counts.n_m_cap} · 编造 ID ${counts.n_fabricated} · ` +
+              `调用批次 ${counts.n_batches}（解析重试 ${counts.parse_retries}） · 输出上限 M=${counts.max_tags}`}
+          </Typography.Text>
+        </div>
+      </section>
+
+      <section className="ui-report-section" aria-label="闭环候选踪迹">
+        <div className="ui-toolbar">
+          <Typography.Title level={5} className="ui-section-heading">
+            {`候选踪迹（${filteredCandidates.length} / ${audit.trace.candidates.length}）`}
+          </Typography.Title>
+          <Select
+            aria-label="候选结局筛选"
+            size="small"
+            style={{ width: 140 }}
+            value={outcomeFilter}
+            options={CLOSED_OUTCOME_OPTIONS}
+            onChange={setOutcomeFilter}
+          />
+        </div>
+        <Table<TraceCandidate>
+          rowKey={(r) => `${r.dir_id}-${r.tag_id}-${r.batch}`}
+          size="small"
+          columns={traceColumns}
+          dataSource={filteredCandidates}
+          pagination={
+            filteredCandidates.length > 20 ? { pageSize: 20, showSizeChanger: false } : false
+          }
+        />
+      </section>
+
+      <section className="ui-report-section" aria-label="置信度计算明细">
+        <Typography.Title level={5} className="ui-section-heading">
+          {`置信度计算明细（${audit.confidence.length} 条）`}
+        </Typography.Title>
+        {audit.confidence.length === 0 ? (
+          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无置信度明细记录" />
+        ) : (
+          <Table<ClosedTagConfidenceAudit>
+            rowKey={(r) => r.tag_id ?? r.tag_name}
+            size="small"
+            columns={confidenceColumns}
+            dataSource={audit.confidence}
+            pagination={false}
+            expandable={{
+              expandedRowRender: (row) => <ClosedConfidenceDetail row={row} />,
+            }}
+          />
+        )}
+      </section>
+    </div>
+  )
+}
+
+/** 闭环模式审计：召回漏斗、候选踪迹、置信度三分量明细（老 run 兜底展示 Markdown 报告）。 */
+function ClosedTaskAudit({
+  detail,
+  results,
+}: {
+  detail: GenerationRunDetail
+  results: GenerationRunResult[]
+}) {
+  const closedAudits = detail.closed_audit ? Object.entries(detail.closed_audit) : []
+  const extraFiles: Array<{ path: string; label: string }> = [
+    ...closedAudits.map(([assetId]) => ({
+      path: `audit/${encodeURIComponent(assetId)}.json`,
+      label: `${assetId} 闭环审计 JSON`,
+    })),
+    ...(detail.closed_report_files ?? []).map((path) => ({
+      path,
+      label: `置信度报告 (${path.split('/').pop()})`,
+    })),
+    ...(detail.llm_raw_files ?? []).map((path) => ({
+      path,
+      label: `LLM 原始输出 (${path.split('/').pop()})`,
+    })),
+  ]
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+      {closedAudits.length > 0 ? (
+        closedAudits.map(([assetId, audit]) => (
+          <div key={assetId} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            {closedAudits.length > 1 && (
+              <Typography.Text strong className="ui-mono">
+                {`${audit.asset_name}（${assetId}）`}
+              </Typography.Text>
+            )}
+            <ClosedAssetAuditBlock audit={audit} />
+          </div>
+        ))
+      ) : detail.closed_report_markdown ? (
+        <section className="ui-report-section" aria-label="历史置信度报告">
+          <Typography.Title level={5} className="ui-section-heading">
+            置信度计算报告
+          </Typography.Title>
+          <pre className="ui-code-block" style={{ maxHeight: 520 }}>
+            {detail.closed_report_markdown}
+          </pre>
+        </section>
+      ) : (
+        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无闭环审计数据" />
+      )}
+
+      <ArtifactDownloads
+        runId={detail.run_id}
+        hasResults={results.length > 0}
+        extraFiles={extraFiles}
+      />
+    </div>
+  )
+}
+
+function WebSearchAssetAuditBlock({ audit }: { audit: WebSearchMovieAudit }) {
+  const providerLabel = SEARCH_PROVIDER_LABELS[audit.provider] ?? audit.provider
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+      {audit.skipped_reason && (
+        <Alert type="warning" showIcon title={audit.skipped_reason} />
+      )}
+      {audit.search_error && !audit.skipped_reason && (
+        <Alert type="warning" showIcon title={`检索过程部分异常：${audit.search_error}`} />
+      )}
+
+      <div className="ui-subpanel">
+        <Descriptions
+          size="small"
+          column={{ xs: 1, sm: 3 }}
+          items={[
+            { key: 'provider', label: '搜索引擎', children: providerLabel },
+            { key: 'hits', label: '命中资料数', children: `${audit.hits.length} 条` },
+            {
+              key: 'counts',
+              label: '抽取产出',
+              children: `奖项 ${audit.awards_count} 条 · 素材来源 ${audit.sources_count} 条（解析丢弃 ${audit.parse_dropped} 条）`,
+            },
+            { key: 'award_dir', label: '奖项落点目录', children: audit.target_award_dir ?? '未配置' },
+            {
+              key: 'source_dir',
+              label: '素材来源目录',
+              children: audit.target_source_dir
+                ? `${audit.target_source_dir}（候选词表 ${audit.source_vocab_count} 条）`
+                : '未配置',
+            },
+            {
+              key: 'queries',
+              label: '构造检索词',
+              children:
+                audit.queries.length > 0 ? (
+                  <Space wrap size={6}>
+                    {audit.queries.map((q) => (
+                      <Tag key={q} style={{ marginInlineEnd: 0 }}>
+                        {q}
+                      </Tag>
+                    ))}
+                  </Space>
+                ) : (
+                  NA
+                ),
+            },
+          ]}
+        />
+      </div>
+
+      <section className="ui-report-section" aria-label="检索命中资料">
+        <Typography.Title level={5} className="ui-section-heading">
+          {`检索命中资料（${audit.hits.length} 条）`}
+        </Typography.Title>
+        {audit.hits.length === 0 ? (
+          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="本次检索无命中资料" />
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {audit.hits.map((hit, idx) => (
+              <article
+                key={`${hit.url ?? hit.title}-${idx}`}
+                className="ui-subpanel"
+                style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 4 }}
+              >
+                <Space wrap size={8}>
+                  <Tag style={{ marginInlineEnd: 0 }}>{`#${idx + 1}`}</Tag>
+                  <Typography.Text strong>{hit.title || '无标题资料'}</Typography.Text>
+                  {hit.url && (
+                    <a
+                      href={hit.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      style={{ fontSize: 12, wordBreak: 'break-all' }}
+                    >
+                      查看来源
+                    </a>
+                  )}
+                </Space>
+                <Typography.Paragraph
+                  type="secondary"
+                  style={{ marginBottom: 0, fontSize: 12.5, lineHeight: 1.6 }}
+                >
+                  {hit.text || NA}
+                </Typography.Paragraph>
+              </article>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {audit.llm_raw && (
+        <details>
+          <summary>
+            {`LLM 抽取原始响应${audit.parse_retried ? '（经格式重试）' : ''}`}
+          </summary>
+          <pre className="ui-code-block">{audit.llm_raw}</pre>
+        </details>
+      )}
+    </div>
+  )
+}
+
+/** 联网搜索模式审计：检索配置、检索词、命中资料、抽取统计与 LLM 原始输出。 */
+function WebSearchTaskAudit({
+  detail,
+  results,
+}: {
+  detail: GenerationRunDetail
+  results: GenerationRunResult[]
+}) {
+  const wsAudits = detail.websearch_audit ? Object.entries(detail.websearch_audit) : []
+  const policyProvider =
+    typeof detail.policy === 'object' && detail.policy !== null
+      ? (detail.policy as { search_provider?: string }).search_provider
+      : undefined
+
+  // 老 run 兜底：从 results 中去重汇总 web 证据
+  const fallbackEvidences = Array.from(
+    new Map(
+      results
+        .flatMap((r) => r.evidence)
+        .filter((ev) => ev.url || ev.description)
+        .map((ev) => [ev.url ?? ev.description, ev]),
+    ).values(),
+  )
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+      {wsAudits.length > 0 ? (
+        wsAudits.map(([assetId, audit]) => (
+          <div key={assetId} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            {wsAudits.length > 1 && (
+              <Typography.Text strong className="ui-mono">
+                {`${audit.title || assetId}（${assetId}）`}
+              </Typography.Text>
+            )}
+            <WebSearchAssetAuditBlock audit={audit} />
+          </div>
+        ))
+      ) : (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div className="ui-subpanel">
+            <Descriptions
+              size="small"
+              column={2}
+              items={[
+                {
+                  key: 'provider',
+                  label: '搜索引擎',
+                  children: policyProvider
+                    ? (SEARCH_PROVIDER_LABELS[policyProvider] ?? policyProvider)
+                    : NA,
+                },
+                { key: 'produced', label: '产出标签数', children: `${results.length} 条` },
+              ]}
+            />
+          </div>
+          {fallbackEvidences.length > 0 ? (
+            <section className="ui-report-section" aria-label="检索证据汇总">
+              <Typography.Title level={5} className="ui-section-heading">
+                {`检索资料摘要（${fallbackEvidences.length} 条）`}
+              </Typography.Title>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {fallbackEvidences.map((ev, idx) => (
+                  <div key={idx} className="ui-evidence-web">
+                    {ev.url ? (
+                      <a href={ev.url} target="_blank" rel="noopener noreferrer">
+                        {ev.description}
+                      </a>
+                    ) : (
+                      ev.description
+                    )}
+                  </div>
+                ))}
+              </div>
+            </section>
+          ) : (
+            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无联网搜索审计数据" />
+          )}
+        </div>
+      )}
+
+      <ArtifactDownloads
+        runId={detail.run_id}
+        hasResults={results.length > 0}
+        extraFiles={wsAudits.map(([assetId]) => ({
+          path: `audit/${encodeURIComponent(assetId)}.json`,
+          label: `${assetId} 检索审计 JSON`,
+        }))}
+      />
+    </div>
+  )
+}
+
+export default function TaskAuditPanel({
+  detail,
+  results,
+}: {
+  detail: GenerationRunDetail
+  results: GenerationRunResult[]
+}) {
+  if (detail.mode === 'open') {
+    return <OpenTaskAudit detail={detail} results={results} />
+  }
+  if (detail.mode === 'closed') {
+    return <ClosedTaskAudit detail={detail} results={results} />
+  }
+  if (detail.mode === 'websearch') {
+    return <WebSearchTaskAudit detail={detail} results={results} />
+  }
+  return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前任务类型暂无专属审计视图" />
+}

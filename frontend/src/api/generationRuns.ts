@@ -13,6 +13,7 @@
 //   + audit/ 报告），文件流不经 apiFetch（同 eval.ts fileUrl 模式）。
 import type { CandidateSource, WebMeme } from './candidateProvenance'
 import { apiFetch } from './client'
+import type { FunnelCounts, TraceCandidate } from './eval'
 import type { OpenEvalReport, OpenMovieAudit } from './evalOpen'
 import type { OpenGenerationBatch } from './openGenerationBatch'
 import type { ReviewEvidence } from './review'
@@ -31,12 +32,17 @@ export interface GenerationProgressRow {
  * 列出的字段）。 */
 export interface GenerationRunMeta {
   run_id: string
-  /** 状态机：running | succeeded | failed（列表/详情同源 meta.status）。 */
+  /** 状态机：running | succeeded | failed | interrupted（列表/详情同源 meta.status）。 */
   status: string
   /** 生成模式（closed | open | websearch）。 */
   mode: string
   dataset_root?: string
   assets?: string[]
+  asset_id?: string | null
+  asset_name?: string | null
+  asset_names?: Record<string, string>
+  produced?: number | null
+  elapsed_ms?: number | null
   total?: number
   done?: number
   failed?: number
@@ -49,13 +55,86 @@ export interface GenerationRunMeta {
   [key: string]: unknown
 }
 
-/** run 详情：meta 之上附 progress 尾部（20 行）与 open 审计（open 终态才有
- * audit 键——{asset_id: 审计}，逐资产分文件聚合）。 */
+export interface ClosedModalityVerdict {
+  r: number
+  sufficiency: string
+  t: number | null
+  v: number | null
+}
+
+export interface ClosedTagConfidenceAudit {
+  tag_id: string | null
+  tag_name: string
+  sevi_scores: number[]
+  variance: number | null
+  c_cons: number | null
+  cons_partial: boolean
+  verify_score: Record<string, ClosedModalityVerdict>
+  ver_weights: Record<string, number>
+  c_ver: number | null
+  ver_partial: boolean
+  modality_scores: Record<string, number>
+  s_values: Record<string, number>
+  pairwise_d: Record<string, number>
+  c_s: number | null
+  c_c: number | null
+  c_mod: number | null
+  mod_partial: boolean
+  c_raw: number | null
+}
+
+export interface ClosedMovieAudit {
+  mode: 'closed'
+  asset_id: string
+  asset_name: string
+  funnel: FunnelCounts
+  trace: {
+    max_tags: number
+    candidates: TraceCandidate[]
+    batches: Array<{ dir_id: string; batch: number; n: number; parse_retried: boolean }>
+    fabricated: string[]
+  }
+  directory_paths?: Record<string, string>
+  confidence: ClosedTagConfidenceAudit[]
+  has_llm_raw?: boolean
+}
+
+export interface WebSearchAuditHit {
+  title: string
+  url: string | null
+  text: string
+}
+
+export interface WebSearchMovieAudit {
+  mode: 'websearch'
+  asset_id: string
+  title: string
+  provider: string
+  queries: string[]
+  search_error: string
+  skipped_reason: string
+  hits: WebSearchAuditHit[]
+  target_award_dir: string | null
+  target_source_dir: string | null
+  source_vocab_count: number
+  awards_count: number
+  sources_count: number
+  parse_dropped: number
+  parse_retried?: boolean
+  llm_raw?: string
+}
+
+/** run 详情：meta 之上附 progress 尾部与三模式各自的结构化审计数据。 */
 export interface GenerationRunDetail extends GenerationRunMeta {
   progress: GenerationProgressRow[]
   audit?: Record<string, OpenMovieAudit>
   judge?: OpenEvalReport['judge']
   scene_text?: Record<string, Record<string, string>>
+  closed_audit?: Record<string, ClosedMovieAudit>
+  closed_report_files?: string[]
+  closed_report_markdown?: string
+  llm_raw_files?: string[]
+  websearch_audit?: Record<string, WebSearchMovieAudit>
 }
 
 /** run 正典结果单行（与后端 GenerationRunResultOut 一致，produced_tag_to_dict
@@ -75,6 +154,8 @@ export interface GenerationRunResult {
   evidence: ReviewEvidence[]
   level: string
   dir_id: string | null
+  dir_name?: string | null
+  dir_path?: string | null
   target_type: string
   target_id: string | null
   alias_name: string | null
@@ -95,10 +176,10 @@ export interface GenerationPolicyPayload {
   search_provider?: string
 }
 
-/** 创建 run 请求体：dataset_root + 资产子集（null=全部资产，空列表 422）+
- * mode + 可选策略；generation_batch/web_memes_enabled 仅 open 合法。 */
+/** 创建 run 请求体：dataset_root 可省略（默认复用内容管理数据集配置）；
+ * assets 为影片 ID 列表；mode + 可选策略。 */
 export interface GenerationRunCreatePayload {
-  dataset_root: string
+  dataset_root?: string
   assets: string[] | null
   mode: string
   policy?: GenerationPolicyPayload
