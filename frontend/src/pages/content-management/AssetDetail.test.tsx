@@ -2,12 +2,15 @@
 // 覆盖：ContentJSON 渲染（元信息 Descriptions/剧情摘要/角色表/场景时间轴
 // 与场景表）、URL query ?scene= 定位选中场景、场景点击切换选中、404
 // （无 content.json/坏 JSON）整页错误提示、加载失败提示。
+// 夹具是 **HTTP 响应的线上形态**（后端 ContentJSON：Scene 时间区间为嵌套
+// time_range）——getAsset 边界拍平后才到组件，夹具与后端序列化形态一致
+// 即钉死真实契约（拍平层闪失则渲染断言红）。
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AssetDetail from './AssetDetail'
 import { ApiError, apiFetch } from '../../api/client'
-import type { DatasetContent } from '../../api/dataset'
+import type { DatasetCharacter } from '../../api/dataset'
 
 vi.mock('../../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../api/client')>()
@@ -16,9 +19,34 @@ vi.mock('../../api/client', async (importOriginal) => {
 
 const mockedApiFetch = vi.mocked(apiFetch)
 
-// ---------- 夹具（与后端 ContentJSON schema v1.0 契约同形） ----------
+// ---------- 夹具（后端 ContentJSON schema v1.0 的线上序列化形态） ----------
 
-const CONTENT: DatasetContent = {
+/** ContentJSON 的线上场景行（schemas/content.py 的 Scene：嵌套 time_range）。 */
+interface WireScene {
+  scene_id: string
+  time_range: { start_ms: number; end_ms: number }
+  description: string
+  location?: string | null
+  emotions?: string[]
+  character_ids?: string[]
+}
+
+interface WireContent {
+  schema_version: string
+  asset: {
+    asset_id: string | null
+    asset_type: 'movie' | 'series' | 'scene'
+    title: string
+    duration_ms: number | null
+    video_uri: string | null
+    parent_id: string | null
+    language?: string | null
+  }
+  content: { summary: string; scenes: WireScene[]; characters: DatasetCharacter[] }
+  metadata: { source: string; model_version: string | null; recognition_status: string }
+}
+
+const CONTENT: WireContent = {
   schema_version: '1.0',
   asset: {
     asset_id: 'tt0068646',
@@ -34,8 +62,7 @@ const CONTENT: DatasetContent = {
     scenes: [
       {
         scene_id: 's1',
-        start_ms: 0,
-        end_ms: 60_000,
+        time_range: { start_ms: 0, end_ms: 60_000 },
         description: '书房会谈：维托接见求助者。',
         location: '书房',
         emotions: ['压迫', '紧张'],
@@ -43,8 +70,7 @@ const CONTENT: DatasetContent = {
       },
       {
         scene_id: 's2',
-        start_ms: 60_000,
-        end_ms: 180_000,
+        time_range: { start_ms: 60_000, end_ms: 180_000 },
         description: '婚礼现场，家族成员悉数登场。',
         location: '花园',
       },

@@ -5,8 +5,9 @@
 // 默认）→ 扫 data/<asset_id>/content.json 列资产 → 看单资产内容。
 // 错误映射：坏根（不存在/非目录/零可加载资产）→ 422 带原因（失败不变更
 // 生效值）；未知资产/无 content.json/坏 JSON/路径穿越形态 → 404。
-// 场景字段取 ContentJSON Scene 的展示子集（time_range 拍平为 start_ms/
-// end_ms 供场景时间轴消费，其余键按详情面板需要取用）。
+// 场景行在 getAsset 边界拍平：后端 Scene 序列化为嵌套 time_range
+// （TimeRange，校验 end_ms >= start_ms），页面消费扁平 start_ms/end_ms
+// （场景时间轴与场景表的展示形态）——映射只做这一个键，其余字段透传。
 import { apiFetch } from './client'
 
 /** 当前生效的数据集根（override ?? settings 默认）与是否默认（重启后
@@ -22,7 +23,7 @@ export interface DatasetAsset {
   title: string
 }
 
-/** 场景展示子集（ContentJSON Scene 的扁平化：time_range → start_ms/end_ms）。
+/** 场景展示子集（getAsset 拍平后的消费形态：time_range → start_ms/end_ms）。
  * SceneTimeline 消费 scene_id/start_ms/end_ms/description，其余键供详情
  * 面板表格列取用。 */
 export interface DatasetScene {
@@ -49,7 +50,8 @@ export interface DatasetCharacter {
   actor?: string | null
 }
 
-/** 单资产 ContentJSON（schema v1.0 + 上游扩展字段）。 */
+/** 单资产 ContentJSON 的消费形态（schema v1.0 + 上游扩展字段，场景行
+ * 已拍平为 DatasetScene）。 */
 export interface DatasetContent {
   schema_version: string
   asset: {
@@ -74,6 +76,46 @@ export interface DatasetContent {
   }
 }
 
+/** ContentJSON 场景行的**线上形态**（schemas/content.py 的 Scene 序列化
+ * 形状：时间区间为嵌套 time_range，TimeRange 校验 end_ms >= start_ms）。
+ * 仅作 getAsset 的输入边界类型，页面一律消费拍平后的 DatasetScene。 */
+interface ContentSceneWire {
+  scene_id: string
+  time_range: { start_ms: number; end_ms: number }
+  description: string
+  location?: string | null
+  virtual_time?: string | null
+  emotions?: string[]
+  character_ids?: string[]
+}
+
+/** 单资产 ContentJSON 的线上形态（场景行带嵌套 time_range）。 */
+interface DatasetContentWire {
+  schema_version: string
+  asset: DatasetContent['asset']
+  content: {
+    summary: string
+    scenes: ContentSceneWire[]
+    characters: DatasetCharacter[]
+  }
+  metadata: DatasetContent['metadata']
+}
+
+/** 线上形态 → 消费形态：逐场景拍平 time_range（其余键透传）。 */
+function mapContent(wire: DatasetContentWire): DatasetContent {
+  return {
+    ...wire,
+    content: {
+      ...wire.content,
+      scenes: wire.content.scenes.map(({ time_range, ...rest }) => ({
+        ...rest,
+        start_ms: time_range.start_ms,
+        end_ms: time_range.end_ms,
+      })),
+    },
+  }
+}
+
 /** 当前生效的数据集根（页面「当前生效」展示的服务端真相）。 */
 export function getDatasetRoot(): Promise<DatasetRootInfo> {
   return apiFetch<DatasetRootInfo>('/api/v1/dataset/root')
@@ -94,8 +136,9 @@ export function listAssets(): Promise<DatasetAsset[]> {
   return apiFetch<DatasetAsset[]>('/api/v1/dataset/assets')
 }
 
-/** 单资产 ContentJSON（speak_id→speaker_id 改名在后端读入口完成）；
+/** 单资产 ContentJSON（线上形态带嵌套 time_range，边界拍平为扁平
+ * start_ms/end_ms；speak_id→speaker_id 改名在后端读入口完成）；
  * 未知资产/无 content.json/坏 JSON → 404（经 ApiError 抛出）。 */
 export function getAsset(assetId: string): Promise<DatasetContent> {
-  return apiFetch<DatasetContent>(`/api/v1/dataset/assets/${assetId}`)
+  return apiFetch<DatasetContentWire>(`/api/v1/dataset/assets/${assetId}`).then(mapContent)
 }

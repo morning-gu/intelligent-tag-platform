@@ -55,8 +55,11 @@ describe('dataset 浏览端点契约', () => {
     expect(result).toBe(assets)
   })
 
-  it('getAsset：GET /api/v1/dataset/assets/{asset_id}（ContentJSON；无 content.json → 404）', async () => {
-    const content = {
+  it('getAsset：GET /api/v1/dataset/assets/{asset_id}（ContentJSON 线上形态带嵌套 time_range，边界拍平为扁平 start_ms/end_ms）', async () => {
+    // 线上形态与后端 ContentJSON（schemas/content.py）一致：Scene 的
+    // 时间区间是嵌套 time_range——夹具按真实序列化形态给，映射层若有
+    // 闪失（漏拍平/字段错位）测试即红。
+    const wireContent = {
       schema_version: '1.0',
       asset: {
         asset_id: 'tt0068646',
@@ -66,14 +69,55 @@ describe('dataset 浏览端点契约', () => {
         video_uri: null,
         parent_id: null,
       },
-      content: { summary: '柯里昂家族的权力更迭。', scenes: [], characters: [] },
+      content: {
+        summary: '柯里昂家族的权力更迭。',
+        scenes: [
+          {
+            scene_id: 's1',
+            time_range: { start_ms: 0, end_ms: 60_000 },
+            description: '书房会谈。',
+            location: '书房',
+            emotions: ['压迫'],
+            character_ids: ['c1'],
+          },
+          {
+            scene_id: 's2',
+            time_range: { start_ms: 60_000, end_ms: 180_000 },
+            description: '婚礼现场。',
+          },
+        ],
+        characters: [
+          { character_id: 'c1', name: '维托·柯里昂', aliases: ['教父'], description: '家族首领' },
+        ],
+      },
       metadata: { source: 'upstream', model_version: null, recognition_status: 'done' },
     }
-    mockedApiFetch.mockResolvedValue(content as never)
+    mockedApiFetch.mockResolvedValue(wireContent as never)
 
     const result = await getAsset('tt0068646')
 
     expect(mockedApiFetch).toHaveBeenCalledWith('/api/v1/dataset/assets/tt0068646')
-    expect(result).toBe(content)
+    // 消费形态：场景时间已拍平（start_ms/end_ms 平键，无 time_range 键）
+    expect(result.content.scenes).toEqual([
+      {
+        scene_id: 's1',
+        start_ms: 0,
+        end_ms: 60_000,
+        description: '书房会谈。',
+        location: '书房',
+        emotions: ['压迫'],
+        character_ids: ['c1'],
+      },
+      {
+        scene_id: 's2',
+        start_ms: 60_000,
+        end_ms: 180_000,
+        description: '婚礼现场。',
+      },
+    ])
+    // 其余字段透传（asset/metadata/characters 不动）
+    expect(result.asset.title).toBe('教父')
+    expect(result.metadata.recognition_status).toBe('done')
+    expect(result.content.characters[0].name).toBe('维托·柯里昂')
   })
 })
