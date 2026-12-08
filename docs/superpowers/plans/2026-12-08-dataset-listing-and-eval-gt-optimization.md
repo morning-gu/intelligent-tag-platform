@@ -21,14 +21,14 @@
 
 ## Review Focus
 
-1. **缓存失效正确性**：content.json 内容变化但 mtime 不变（同 ns 窗口改写）理论上可漏失效——mtime_ns+size 双因子已覆盖实际场景；缓存命中的清单与无缓存路径逐字一致。测试钉在 Task A。
-2. **坏目录语义保持**：坏 JSON/空目录跳过、title 回退目录名——单遍改造后不得漂移。测试钉在 Task A。
-3. **gt 推导闭环**：UI 只选 dataset（不填 gt_path）→ 起跑成功且 run 读的是 `root/gt/{dataset}.csv`。测试钉在 Task B（后端已有兼容口径用例，前端补请求体断言）。
-4. **overlap 退役彻底**：`library_overlap`/`scan_datasets(library_tag_ids)`/"最近起跑库"进程状态全链零残留。grep 钉在 Task B。
+1. **缓存失效正确性**：content.json 内容变化但 mtime 不变（同 ns 窗口改写）理论上可漏失效——mtime_ns+size 双因子已覆盖实际场景；缓存命中的清单与无缓存路径逐字一致。测试钉在 Task 1。
+2. **坏目录语义保持**：坏 JSON/空目录跳过、title 回退目录名——单遍改造后不得漂移。测试钉在 Task 1。
+3. **gt 推导闭环**：UI 只选 dataset（不填 gt_path）→ 起跑成功且 run 读的是 `root/gt/{dataset}.csv`。测试钉在 Task 2（后端已有兼容口径用例，前端补请求体断言）。
+4. **overlap 退役彻底**：`library_overlap`/`scan_datasets(library_tag_ids)`/"最近起跑库"进程状态全链零残留。grep 钉在 Task 2。
 
 ---
 
-### Task A: 数据集列表单遍解析与 mtime 指纹缓存
+### Task 1: 数据集列表单遍解析与 mtime 指纹缓存
 
 **Files:**
 - Modify: `src/tagplatform/services/content/dataset.py`（新增 `list_asset_summaries() -> list[AssetSummary]`（`AssetSummary: asset_id, title`）单遍实现；`list_assets()` 改为其 id 投影；模块级缓存 `_LISTING_CACHE: dict[str, tuple[fingerprint, list[AssetSummary]]]`，fingerprint = `data/*/content.json` 的 `(目录名, mtime_ns, size)` 有序元组；命中直接回缓存，未命中单遍解析后写入；`load()`/`asset_name()` 行为不变）
@@ -44,7 +44,7 @@
 - [ ] **Step 3: 全量回归不新增失败 + 前端 `npm run test` 不受影响（响应契约未变可抽查）**
 - [ ] **Step 4: Commit**（`perf(content): 数据集列表单遍解析与 mtime 指纹缓存`，末尾 Co-Authored-By 行）
 
-### Task B: 评测 gt 非必选与数据集交集退役
+### Task 2: 评测 gt 非必选与数据集交集退役
 
 **Files:**
 - Modify: `src/tagplatform/services/eval/dataset.py`（`DatasetInfo` 删 `library_overlap` 字段；`scan_datasets(root)` 删 `library_tag_ids` 形参与交集计算；相关 docstring 同步）
@@ -54,7 +54,7 @@
 - Test: 改 `tests/test_api_eval.py` 相关断言 + `frontend/src/api/*.test.ts` 与三页测试（请求体不含 gt_path、表单无 gt 输入、起跑成功闭环）
 
 **Interfaces:**
-- Consumes: Task A 无交集（独立）。
+- Consumes: Task 1 无交集（独立）。
 - Produces: `GET /api/v1/eval/{mode}/datasets` 响应无 `library_overlap` 键；`scan_datasets(root: str) -> list[DatasetInfo]` 新签名；前端起跑请求体 = `{library_xlsx_path, dataset, dataset_root?}`（gt_path 不携带）。
 
 - [ ] **Step 1: 失败测试**：后端——datasets 响应无 overlap 键、scan 新签名、grep `library_overlap|最近一次起跑|last_library` 零残留；前端——三页请求体断言不含 gt_path、表单无 gt 输入、数据集选择后起跑 mock 成功
