@@ -1,6 +1,7 @@
 // 内容打标页（数据层重构 Task 12）：生成 run 的列表/详情/创建。
 // - run 表：GET /generation/runs（磁盘 meta 扫描，最新在前）；状态列来自
-//   meta.status（running/succeeded/failed），列表存在 running 行时 2s 轮询
+//   meta.status（running/succeeded/failed/interrupted——interrupted 为
+//   进程重启孤儿复位终态），列表存在 running 行时 2s 轮询
 //   刷新（终态自动停）；status/mode 筛选为本地过滤（端点无查询参数）。
 // - 行展开 run 详情：GET /generation/runs/{run_id}（meta + progress 尾部 +
 //   open 审计内联）与 GET /results 正典结果双路并取（结果失败非致命降级），
@@ -68,18 +69,22 @@ import {
 /** 轮询间隔：与评测页同节奏（2s），run 状态推进跟手即可。 */
 const POLL_INTERVAL_MS = 2000
 
-/** run 状态中文展示（键集与后端 meta 状态机一致：running → succeeded|failed）。 */
+/** run 状态中文展示（键集与后端 meta 状态机一致：running → succeeded|
+ * failed|interrupted——interrupted 为进程重启孤儿复位终态，runner 的
+ * reset_orphan_runs）。 */
 const RUN_STATUS_LABELS: Record<string, string> = {
   running: '执行中',
   succeeded: '已成功',
   failed: '已失败',
+  interrupted: '中断',
 }
 
-/** run 状态 Tag 颜色（running 橙/succeeded 绿/failed 红）。 */
+/** run 状态 Tag 颜色（running 橙/succeeded 绿/failed 红/interrupted 灰）。 */
 const RUN_STATUS_COLORS: Record<string, string> = {
   running: 'orange',
   succeeded: 'green',
   failed: 'red',
+  interrupted: 'default',
 }
 
 /** localStorage 记上次提交的数据集根：仅作输入预填（服务端真相以

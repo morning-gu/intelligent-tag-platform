@@ -271,6 +271,34 @@ describe('GenerationTasks 内容打标页（run 列表）', () => {
     expect(listCallCount()).toBe(1)
   })
 
+  it('interrupted 终态（进程重启孤儿复位）渲染中文标签并可按其筛选', async () => {
+    const interruptedRun: GenerationRunMeta = {
+      run_id: 'run-20261208-150000-dd04',
+      mode: 'closed',
+      status: 'interrupted',
+      total: 5,
+      done: 2,
+      failed: 0,
+      started_at: '2026-12-08T10:00:00',
+      error: '进程重启前未完成（启动时自动置为 interrupted）',
+    }
+    mockApis({ runs: [interruptedRun, RUNS[0]] })
+    renderGenerationTasks()
+
+    const row = (await screen.findByText('run-20261208-150000-dd04')).closest('tr')!
+    // 中断终态有中文标签（不透出英文 interrupted），孤儿复位原因进错误列
+    expect(row).toHaveTextContent('中断')
+    expect(row).not.toHaveTextContent('已中断') // 生成页口径是「中断」（非评测页「已中断」）
+    expect(row).toHaveTextContent('进程重启前未完成')
+
+    // 状态筛选下拉含「中断」项，选中后本地过滤只剩 interrupted 行
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: '状态筛选' }))
+    fireEvent.click(await screen.findByTitle('中断'))
+    expect(screen.getByText('run-20261208-150000-dd04')).toBeInTheDocument()
+    expect(screen.queryByText('run-20261208-120000-aa01')).not.toBeInTheDocument()
+    expect(listCallCount()).toBe(1)
+  })
+
   it('模式筛选选闭环：本地过滤只剩闭环行', async () => {
     mockApis()
     renderGenerationTasks()
