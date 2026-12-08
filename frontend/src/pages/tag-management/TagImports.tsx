@@ -1,21 +1,39 @@
 import {
   Alert,
   Button,
-  Card,
   Collapse,
   Space,
   Statistic,
   Table,
+  Tag,
   Typography,
   Upload,
   message,
 } from 'antd'
 import { useEffect, useState, type ReactElement } from 'react'
-import { getImportTask, importTags, listImportTasks, type ImportSummary,
-  type ImportTask, type ImportTaskDetail } from '../../api/imports'
+import {
+  getImportTask,
+  importTags,
+  listImportTasks,
+  type ImportSummary,
+  type ImportTask,
+  type ImportTaskDetail,
+} from '../../api/imports'
 
 const STATUS_LABELS = {
-  queued: '排队中', running: '导入中', succeeded: '导入成功', failed: '导入失败', interrupted: '已中断',
+  queued: '排队中',
+  running: '导入中',
+  succeeded: '导入成功',
+  failed: '导入失败',
+  interrupted: '已中断',
+}
+
+const STATUS_COLORS: Record<ImportTask['status'], string> = {
+  queued: 'default',
+  running: 'blue',
+  succeeded: 'green',
+  failed: 'red',
+  interrupted: 'orange',
 }
 
 function isActive(task: ImportTask) {
@@ -28,12 +46,8 @@ function importProgress(task: ImportTask) {
   return STATUS_LABELS[task.status]
 }
 
-/** 结果摘要视图：total/inserted/skipped 统计 + 治理问题/解析失败折叠明细表。
- * 口径注记（v2）：total 仅计标签定义行（目录行落 tag_catalog 不进计数），
- * inserted 为其中新入库数，skipped = total - inserted。
- * 空明细的折叠面板不渲染。 */
+/** 结果摘要视图：total/inserted/skipped 统计 + 治理问题/解析失败折叠明细表。 */
 function SummaryView({ summary }: { summary: ImportSummary }) {
-  // 折叠面板按需构建（空明细不渲染面板，children 惰性渲染进表格）
   const panels: { key: string; label: string; children: ReactElement }[] = []
   if (summary.issues.length > 0) {
     panels.push({
@@ -45,7 +59,11 @@ function SummaryView({ summary }: { summary: ImportSummary }) {
           size="small"
           columns={[
             { title: '标签名', dataIndex: 'tag_name' },
-            { title: '问题码', dataIndex: 'code' },
+            {
+              title: '问题码',
+              dataIndex: 'code',
+              render: (v: string) => <span className="ui-mono">{v}</span>,
+            },
             { title: '明细', dataIndex: 'detail' },
           ]}
           dataSource={summary.issues}
@@ -69,7 +87,11 @@ function SummaryView({ summary }: { summary: ImportSummary }) {
               dataIndex: 'tag_name',
               render: (v: string | null) => v ?? '—',
             },
-            { title: '问题码', dataIndex: 'code' },
+            {
+              title: '问题码',
+              dataIndex: 'code',
+              render: (v: string) => <span className="ui-mono">{v}</span>,
+            },
             { title: '明细', dataIndex: 'detail' },
           ]}
           dataSource={summary.parse_errors}
@@ -81,32 +103,52 @@ function SummaryView({ summary }: { summary: ImportSummary }) {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <Card size="small">
-        <Space size="large">
+      <div className="ui-subpanel">
+        <div className="ui-kpi-row">
           <Statistic title="传入标签行数" value={summary.total} />
-          <Statistic title="新增入库" value={summary.inserted} />
-          <Statistic title="跳过" value={summary.skipped} />
-        </Space>
-      </Card>
+          <Statistic
+            title="新增入库"
+            value={summary.inserted}
+            styles={{ content: { color: 'var(--success-text)' } }}
+          />
+          <Statistic
+            title="跳过"
+            value={summary.skipped}
+            styles={{ content: { color: 'var(--ink-secondary)' } }}
+          />
+        </div>
+      </div>
       {panels.length === 0 ? (
         <Typography.Text type="success">本批无治理问题与解析失败</Typography.Text>
       ) : (
-        // 有明细的面板默认展开（导入后即可见问题），仍可手工折叠
         <Collapse defaultActiveKey={panels.map((p) => p.key)} items={panels} />
       )}
     </div>
   )
 }
 
-function TaskDetail({ task, details, error }: {
+function TaskDetail({
+  task,
+  details,
+  error,
+}: {
   task: ImportTask
   details: ImportTaskDetail | null
   error?: string
 }) {
-  if (isActive(task)) return <Typography.Text>{importProgress(task)}</Typography.Text>
+  if (isActive(task)) {
+    return (
+      <div className="ui-subpanel--accent ui-subpanel">
+        <Space size={8}>
+          <span className="ui-live-dot" />
+          <Typography.Text>{importProgress(task)}</Typography.Text>
+        </Space>
+      </div>
+    )
+  }
   if (details?.summary) return <SummaryView summary={details.summary} />
   const problem = details?.error ?? error
-  if (problem) return <Alert type="error" showIcon message={problem} />
+  if (problem) return <Alert type="error" showIcon title={problem} />
   return <Typography.Text type="secondary">正在加载导入详情</Typography.Text>
 }
 
@@ -157,13 +199,17 @@ export default function TagImports() {
         }
       },
       (err) => {
-        if (!stopped) setDetailError({
-          runId: finishedId,
-          message: err instanceof Error ? err.message : '导入详情加载失败',
-        })
+        if (!stopped) {
+          setDetailError({
+            runId: finishedId,
+            message: err instanceof Error ? err.message : '导入详情加载失败',
+          })
+        }
       },
     )
-    return () => { stopped = true }
+    return () => {
+      stopped = true
+    }
   }, [finishedId])
 
   async function handleUpload(file: File) {
@@ -183,49 +229,110 @@ export default function TagImports() {
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <Card title="上传标签文件">
-        <Upload
-          accept=".xlsx,.xml"
-          maxCount={1}
-          showUploadList={false}
-          disabled={uploading}
-          beforeUpload={(file) => {
-            void handleUpload(file)
-            return false // 阻断 antd 自带上传，改由 handleUpload 走 apiFetch
-          }}
-        >
-          <Button type="primary" aria-label="选择 Excel/XML 文件上传"
-            loading={uploading} disabled={uploading}>
-            选择 Excel/XML 文件上传
-          </Button>
-        </Upload>
-      </Card>
-      <Card title="导入记录">
-        {loadError && <Alert type="error" showIcon message={loadError} />}
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+      <section className="ui-surface ui-surface--compact">
+        <div className="ui-toolbar">
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+            <h2 className="ui-surface-title">上传标签文件</h2>
+            <span className="ui-surface-meta">
+              支持 .xlsx 与 .xml 格式，提交后在后台解析、计算向量并写入标签库
+            </span>
+          </div>
+          <Upload
+            accept=".xlsx,.xml"
+            maxCount={1}
+            showUploadList={false}
+            disabled={uploading}
+            beforeUpload={(file) => {
+              void handleUpload(file)
+              return false // 阻断 antd 自带上传，改由 handleUpload 走 apiFetch
+            }}
+          >
+            <Button
+              type="primary"
+              aria-label="选择 Excel/XML 文件上传"
+              loading={uploading}
+              disabled={uploading}
+            >
+              选择 Excel/XML 文件上传
+            </Button>
+          </Upload>
+        </div>
+      </section>
+
+      <section className="ui-surface">
+        <div className="ui-surface-header">
+          <h2 className="ui-surface-title">导入记录</h2>
+          <span className="ui-count-pill">{`共 ${tasks.length} 批`}</span>
+        </div>
+        {loadError && (
+          <Alert type="error" showIcon title={loadError} style={{ marginBottom: 14 }} />
+        )}
         <Table<ImportTask>
           rowKey="run_id"
           size="small"
           dataSource={tasks}
+          rowClassName={(task) => (task.run_id === selected?.run_id ? 'ui-row-active' : '')}
           columns={[
-            { title: '文件', dataIndex: 'file_name' },
-            { title: '进度', render: (_, task) => importProgress(task) },
-            { title: '提交时间', dataIndex: 'created_at',
-              render: (date: string) => new Date(date).toLocaleString() },
-            { title: '操作', render: (_, task) => (
-              <Button type="link" onClick={() => setSelectedId(task.run_id)}>查看详情</Button>
-            ) },
+            {
+              title: '文件',
+              dataIndex: 'file_name',
+              render: (v: string) => <Typography.Text strong>{v}</Typography.Text>,
+            },
+            {
+              title: '进度',
+              render: (_, task) => (
+                <Space size={8}>
+                  <Tag color={STATUS_COLORS[task.status]} style={{ marginInlineEnd: 0 }}>
+                    {STATUS_LABELS[task.status]}
+                  </Tag>
+                  {isActive(task) && (
+                    <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
+                      {importProgress(task)}
+                    </Typography.Text>
+                  )}
+                </Space>
+              ),
+            },
+            {
+              title: '提交时间',
+              dataIndex: 'created_at',
+              render: (date: string) => (
+                <span className="ui-num" style={{ color: 'var(--ink-muted)' }}>
+                  {new Date(date).toLocaleString()}
+                </span>
+              ),
+            },
+            {
+              title: '操作',
+              width: 100,
+              render: (_, task) => (
+                <Button
+                  type="link"
+                  size="small"
+                  style={{ paddingInline: 0 }}
+                  onClick={() => setSelectedId(task.run_id)}
+                >
+                  查看详情
+                </Button>
+              ),
+            },
           ]}
         />
-      </Card>
+      </section>
+
       {selected && (
-        <Card title={`导入详情：${selected.file_name}`}>
+        <section className="ui-surface">
+          <div className="ui-surface-header">
+            <h2 className="ui-surface-title">{`导入详情：${selected.file_name}`}</h2>
+            <Tag color={STATUS_COLORS[selected.status]}>{STATUS_LABELS[selected.status]}</Tag>
+          </div>
           <TaskDetail
             task={selected}
             details={details?.run_id === selected.run_id ? details : null}
             error={detailError?.runId === selected.run_id ? detailError.message : undefined}
           />
-        </Card>
+        </section>
       )}
     </div>
   )
