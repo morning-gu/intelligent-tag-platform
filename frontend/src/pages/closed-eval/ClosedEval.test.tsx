@@ -1,7 +1,9 @@
 // 闭环评测页测试：mock ../api/eval 的取数函数（页面只依赖该模块，mock 到
 // 模块边界即隔离网络），覆盖：挂载双拉与历史行渲染（状态 Tag 文案、指标列、
-// null 一律「暂无」——None≠0 纪律）、起跑载荷组装（θ/K 逗号串→number[]、
-// 留空不携带走服务端默认网格、并发默认 4、custom 选片 ids）、活跃 run 的
+// null 一律「暂无」——None≠0 纪律）、起跑载荷组装（三路径输入——数据层
+// 重构 Task 13：library_xlsx_path 必填留空被表单拦下、gt_path 填写才携带、
+// dataset_root 取根输入挂载预填值；422 三路径校验明细在表单区 Alert 透出；
+// 并发默认 4、custom 选片 ids）、活跃 run 的
 // 起跑禁用+提示（挂载从历史发现 running 行 → getRun 接管轮询——Review
 // Focus 6 的前端半边）、取消按钮调 cancelRun、2s 轮询推进 running→succeeded
 // 与 running→failed（终态清定时器+刷新历史+起跑恢复；failed 是后端第五终态
@@ -311,6 +313,15 @@ async function selectDataset(title: string) {
   fireEvent.click(await screen.findByTitle(title))
 }
 
+/** 起跑前置：等数据集根挂载预填（dataset_root 进载荷的前提）+ 填标签库
+ * xlsx 路径（表单必填项——留空被校验拦下不发请求）。 */
+async function fillStartPaths(library = '/cache/library.xlsx') {
+  await screen.findByText(/当前生效：\/cache\/MovieTags/)
+  fireEvent.change(screen.getByRole('textbox', { name: '标签库 xlsx 路径' }), {
+    target: { value: library },
+  })
+}
+
 beforeEach(() => {
   mockedListDatasets.mockReset()
   mockedListMovies.mockReset()
@@ -435,7 +446,7 @@ describe('ClosedEval 闭环评测页', () => {
     expect(within(row).getByRole('button', { name: /删\s*除/ })).toBeDisabled()
   })
 
-  it('起跑：表单无 θ/K 档位输入（退役），载荷只有 dataset/movies/concurrency，并发度默认 4', async () => {
+  it('起跑：表单无 θ/K 档位输入（退役），载荷含三路径输入，并发度默认 4', async () => {
     mockIdleApis()
     mockedStartRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
     // 本用例只断言载荷：受理后的立即首拉给终态，轮询即止（不留活定时器跨卸载）
@@ -444,6 +455,9 @@ describe('ClosedEval 闭环评测页', () => {
     await screen.findByText('2026-11-19 10:00:00')
 
     await selectDataset('genome-scores（交集 83）')
+    // 三路径输入（Task 13）：库 xlsx 必填；gt 留空不携带（服务端按
+    // 根/gt/{dataset}.csv 推导）；dataset_root 取根输入的挂载预填值
+    await fillStartPaths()
     // θ/K 档位输入退役（报告重设计 2026-12-01：档位全局固定）
     expect(screen.queryByText('θ 档位')).not.toBeInTheDocument()
     expect(screen.queryByText('K 档位')).not.toBeInTheDocument()
@@ -454,15 +468,17 @@ describe('ClosedEval 闭环评测页', () => {
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
 
     await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
-    // 严格深比较：载荷不含 thetas/ks 键（起跑档位退役）
+    // 严格深比较：载荷不含 thetas/ks 键（起跑档位退役）；三路径字段就位
     expect(mockedStartRun).toHaveBeenCalledWith({
       dataset: 'genome-scores',
       movies: { mode: 'preset30' },
       concurrency: 4,
+      library_xlsx_path: '/cache/library.xlsx',
+      dataset_root: '/cache/MovieTags',
     })
   })
 
-  it('起跑：影片集默认试点 30（档位退役后载荷恒三键），服务端回退默认网格', async () => {
+  it('起跑：影片集默认试点 30（无 custom ids），载荷含三路径，服务端回退默认网格', async () => {
     mockIdleApis()
     mockedStartRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
     mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
@@ -470,15 +486,74 @@ describe('ClosedEval 闭环评测页', () => {
     await screen.findByText('2026-11-19 10:00:00')
 
     await selectDataset('genome-scores（交集 83）')
+    await fillStartPaths()
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
 
     await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
-    // 严格深比较：载荷不含 thetas/ks 键
+    // 严格深比较：载荷不含 thetas/ks 键；gt_path 留空不携带
     expect(mockedStartRun).toHaveBeenCalledWith({
       dataset: 'genome-scores',
       movies: { mode: 'preset30' },
       concurrency: 4,
+      library_xlsx_path: '/cache/library.xlsx',
+      dataset_root: '/cache/MovieTags',
     })
+  })
+
+  it('起跑三路径：gt 文件路径填写进载荷（显式优先于 dataset 推导口径）', async () => {
+    mockIdleApis()
+    mockedStartRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
+    mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+
+    await selectDataset('genome-scores（交集 83）')
+    await fillStartPaths()
+    fireEvent.change(screen.getByRole('textbox', { name: 'gt 文件路径' }), {
+      target: { value: '/cache/MovieTagsV2/gt/genome-scores.csv' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+
+    await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
+    expect(mockedStartRun).toHaveBeenCalledWith({
+      dataset: 'genome-scores',
+      movies: { mode: 'preset30' },
+      concurrency: 4,
+      library_xlsx_path: '/cache/library.xlsx',
+      gt_path: '/cache/MovieTagsV2/gt/genome-scores.csv',
+      dataset_root: '/cache/MovieTags',
+    })
+  })
+
+  it('起跑三路径：标签库 xlsx 路径留空被表单必填校验拦下（不发请求）', async () => {
+    mockIdleApis()
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+
+    await selectDataset('genome-scores（交集 83）')
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+
+    expect(await screen.findByText('请填写标签库 xlsx 文件路径')).toBeInTheDocument()
+    expect(mockedStartRun).not.toHaveBeenCalled()
+  })
+
+  it('起跑 422（三路径校验）：表单区 Alert 透出后端明细，不进进行中卡片', async () => {
+    mockIdleApis()
+    mockedStartRun.mockRejectedValue(
+      new ApiError(422, '标签库文件不存在：/cache/library.xlsx'))
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+
+    await selectDataset('genome-scores（交集 83）')
+    await fillStartPaths()
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+
+    // 422 明细（库文件不存在/解析失败/gt 缺失/根非目录）在表单区透出
+    expect(await screen.findByText('起跑输入校验失败')).toBeInTheDocument()
+    expect(screen.getByText('标签库文件不存在：/cache/library.xlsx')).toBeInTheDocument()
+    expect(screen.queryByText(/已完成\s*\d+\s*\/\s*\d+/)).not.toBeInTheDocument()
+    // 起跑按钮仍可用（修正输入后可重试）
+    expect(screen.getByRole('button', { name: /起\s*跑/ })).not.toBeDisabled()
   })
 
   it('自定义影片集：listMovies 拉清单，选中 tt 进载荷 ids', async () => {
@@ -498,6 +573,7 @@ describe('ClosedEval 闭环评测页', () => {
     fireEvent.click(await screen.findByTitle('铁道游击队'))
     fireEvent.click(await screen.findByTitle('高山下的花环'))
 
+    await fillStartPaths()
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
 
     await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
@@ -505,6 +581,8 @@ describe('ClosedEval 闭环评测页', () => {
       dataset: 'genome-scores',
       movies: { mode: 'custom', ids: ['tt0000001', 'tt0000002'] },
       concurrency: 4,
+      library_xlsx_path: '/cache/library.xlsx',
+      dataset_root: '/cache/MovieTags',
     })
   })
 
@@ -589,6 +667,7 @@ describe('ClosedEval 闭环评测页', () => {
       await screen.findByText('2026-11-19 10:00:00')
 
       await selectDataset('genome-scores（交集 83）')
+      await fillStartPaths()
       fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
 
       // 受理后立即首拉（running）→ 进行中卡片
@@ -624,6 +703,7 @@ describe('ClosedEval 闭环评测页', () => {
       await screen.findByText('2026-11-19 10:00:00')
 
       await selectDataset('genome-scores（交集 83）')
+      await fillStartPaths()
       fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
 
       // 受理后立即首拉（running）→ 进行中卡片
@@ -717,6 +797,7 @@ describe('ClosedEval 闭环评测页', () => {
     await screen.findByText('2026-11-19 10:00:00')
 
     await selectDataset('genome-scores（交集 83）')
+    await fillStartPaths()
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
 
     expect(await screen.findByText('已有活跃 run：run-other')).toBeInTheDocument()

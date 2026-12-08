@@ -1,6 +1,8 @@
 // 闭环评测 API 契约测试：mock apiFetch 模块，断言数据集列表/影片清单/
-// 起跑/取消/历史/详情/报告端点的路径与方法形状、起跑载荷 JSON 序列化，
-// 以及 fileUrl 纯路径拼接（不走 apiFetch）。类型形状与后端
+// 起跑/取消/历史/详情/报告端点的路径与方法形状、起跑载荷 JSON 序列化
+// （三路径输入——数据层重构 Task 13：library_xlsx_path 必填、
+// gt_path/dataset_root 留空不携带），以及 fileUrl 纯路径拼接（不走
+// apiFetch）。类型形状与后端
 // tagplatform/api/routers/eval.py 的 Pydantic 模型、closed_eval 的
 // report.json 结构对齐（None → null 口径）。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -111,11 +113,16 @@ describe('起跑/取消端点契约', () => {
   it('startRun：POST /api/v1/eval/closed/runs，载荷 JSON 序列化（全参数）', async () => {
     mockedApiFetch.mockResolvedValue({ run_id: 'run-1' } as never)
     // 注解钉死 mode 词表（字面量宽化为 string 会编译报错——契约即文档）。
-    // 自定义 θ/K 已退役（报告重设计 2026-12-01）：载荷只有三键
+    // 自定义 θ/K 已退役（报告重设计 2026-12-01）；三路径输入（数据层重构
+    // Task 13）：library_xlsx_path 必填、gt_path 显式优先、dataset_root
+    // 一次性最高优先覆盖（后端口径见 routers/eval.py 的 StartRunRequest）
     const req: StartRunRequest = {
       dataset: 'movie-tags-silver',
       movies: { mode: 'custom', ids: ['tt0111161', 'tt1375666'] },
       concurrency: 4,
+      library_xlsx_path: '/cache/library.xlsx',
+      gt_path: '/cache/MovieTags/gt/movie-tags-silver.csv',
+      dataset_root: '/cache/MovieTags',
     }
 
     const created = await startRun(req)
@@ -127,18 +134,34 @@ describe('起跑/取消端点契约', () => {
     expect(created).toEqual({ run_id: 'run-1' })
   })
 
-  it('startRun：可选项缺省时载荷不含该键（服务端回退默认并发）', async () => {
+  it('startRun：可选项缺省时载荷不含该键（服务端回退默认并发与 gt 推导）', async () => {
     mockedApiFetch.mockResolvedValue({ run_id: 'run-1' } as never)
 
-    await startRun({ dataset: 'movie-tags-silver', movies: { mode: 'preset30' } })
+    await startRun({
+      dataset: 'movie-tags-silver',
+      movies: { mode: 'preset30' },
+      library_xlsx_path: '/cache/library.xlsx',
+    })
 
     expect(mockedApiFetch).toHaveBeenCalledWith('/api/v1/eval/closed/runs', {
       method: 'POST',
       body: JSON.stringify({
         dataset: 'movie-tags-silver',
         movies: { mode: 'preset30' },
+        library_xlsx_path: '/cache/library.xlsx',
       }),
     })
+  })
+
+  it('library_xlsx_path 类型层必填：缺字段的起跑载荷构造不出', () => {
+    // @ts-expect-error 缺 library_xlsx_path——StartRunRequest 必填钉死（评测
+    // 链零 DB，库装配唯一来源就是这份 xlsx）；字段一旦被改成可选，此注释变
+    // 「unused expect-error」令构建失败，缺字段的载荷形状无法再构造出来
+    const invalid: StartRunRequest = {
+      dataset: 'movie-tags-silver',
+      movies: { mode: 'preset30' },
+    }
+    expect(invalid.dataset).toBe('movie-tags-silver')
   })
 
   it('cancelRun：POST /api/v1/eval/closed/runs/{run_id}/cancel', async () => {

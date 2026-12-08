@@ -23,7 +23,11 @@ import type { GenerationPolicyPayload } from './generationRuns'
 // 共享形状（与闭环后端契约逐一相同）经本模块转出口，页面侧一处 import：
 export type { DatasetInfo, DatasetRootInfo, MovieRef, MovieSelection, RunStatus }
 
-/** 起跑请求体（与后端 StartOpenRunRequest 一致）。影片模态沿用生产配置。 */
+/** 起跑请求体（与后端 StartOpenRunRequest 一致）。影片模态沿用生产配置。
+ * 三路径输入（数据层重构 Task 10/13）同闭环：library_xlsx_path 必填（类型
+ * 层钉死——评测链零 DB，库装配唯一来源就是这份 xlsx）、gt_path 显式优先
+ * （与 dataset 至少其一，留空按 root/gt/{dataset}.csv 推导）、dataset_root
+ * 留空回落进程 override/settings（一次性最高优先覆盖）。 */
 export interface StartOpenRunRequest {
   dataset: string
   movies: MovieSelection
@@ -31,6 +35,9 @@ export interface StartOpenRunRequest {
   policy?: Pick<GenerationPolicyPayload, 'dir_ids' | 'max_tags' | 'min_confidence'>
   generation_batch?: OpenGenerationBatch
   web_memes_enabled?: boolean
+  library_xlsx_path: string
+  gt_path?: string
+  dataset_root?: string
 }
 
 /** 历史摘要行（与后端 OpenRunSummaryOut 一致）：基础行字段与闭环同形
@@ -419,9 +426,11 @@ export function setOpenDatasetRoot(root: string): Promise<DatasetRootInfo> {
   })
 }
 
-/** 起跑：返回受理 run_id（进度经 listOpenRuns 轮询）。错误映射：未知
- * dataset → 404、校验失败（选片越权/生产模态配置非法/并发非法/库未就绪）→ 400、
- * 已有活跃 run → 409（含跨服务互斥——closed 活跃时 detail 带对端 run_id，
+/** 起跑：返回受理 run_id（进度经 listOpenRuns 轮询）。错误映射：三路径
+ * 输入 422（库文件不存在/解析失败、gt 缺失或文件不存在、数据集根非目录
+ * ——detail 带路径/明细，表单区透出）、未知 dataset → 404、校验失败
+ * （选片越权/生产模态配置非法/并发非法/库未就绪）→ 400、已有活跃
+ * run → 409（含跨服务互斥——closed 活跃时 detail 带对端 run_id，
  * 均经 ApiError.message 透出后端 detail）。 */
 export function startOpenRun(req: StartOpenRunRequest): Promise<{ run_id: string }> {
   return apiFetch<{ run_id: string }>('/api/v1/eval/open/runs', {

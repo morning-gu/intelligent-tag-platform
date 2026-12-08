@@ -2,7 +2,10 @@
 // busy 探测走闭环 listRuns——镜像 ClosedEval.test.tsx 的 mock 结构，mock 到
 // 模块边界即隔离网络），覆盖：挂载双拉与历史行渲染（状态 Tag 文案、五指标
 // 列、null 一律「暂无」——None≠0 纪律）、datasets 拉取与选项交集数提示、
-// 起跑载荷组装（并发默认 4、custom 选片 ids，影片模态由生产配置统一提供）、
+// 起跑载荷组装（三路径输入——数据层重构 Task 13：library_xlsx_path 必填
+// 留空被表单拦下、gt_path 填写才携带、dataset_root 取根输入挂载预填值；
+// 422 三路径校验明细在表单区 Alert 透出；并发默认 4、custom 选片 ids，
+// 影片模态由生产配置统一提供）、
 // closed 活跃 → 起跑禁用并注明占用 run（跨服务互斥的前端半边）、open 活跃
 // 挂载发现接管轮询、2s 轮询推进 running→succeeded 与 running→failed（终态
 // 停表收卡片+起跑恢复；failed 是 worker 收敛异常兜底终态，closed 第 11 轮
@@ -363,6 +366,15 @@ async function selectDataset(title: string) {
   fireEvent.click(await screen.findByTitle(title))
 }
 
+/** 起跑前置：等数据集根挂载预填（dataset_root 进载荷的前提）+ 填标签库
+ * xlsx 路径（表单必填项——留空被校验拦下不发请求）。 */
+async function fillStartPaths(library = '/cache/library.xlsx') {
+  await screen.findByText(/当前生效：\/cache\/MovieTags/)
+  fireEvent.change(screen.getByRole('textbox', { name: '标签库 xlsx 路径' }), {
+    target: { value: library },
+  })
+}
+
 beforeEach(() => {
   vi.mocked(fetchOpenGenerationBatchDefaults).mockReset().mockResolvedValue({
     scenes: 4, directories: 3,
@@ -443,7 +455,7 @@ describe('OpenEval 开放评测页', () => {
     expect(screen.getByTitle('genome-tags-83（交集 61）')).toBeInTheDocument()
   })
 
-  it('起跑沿用生产任务的模态设置，表单和请求均无模态选项', async () => {
+  it('起跑沿用生产任务的模态设置，表单和请求均无模态选项（载荷含三路径）', async () => {
     mockIdleApis()
     mockedStartOpenRun.mockResolvedValue({ run_id: 'run-20261121-120000-xy90' })
     render(<OpenEval />)
@@ -452,6 +464,9 @@ describe('OpenEval 开放评测页', () => {
     expect(screen.queryByRole('checkbox', { name: /^(script|dialogue|video)$/ })).not.toBeInTheDocument()
 
     await selectDataset('genome-scores（交集 83）')
+    // 三路径输入（Task 13）：库 xlsx 必填；gt 留空不携带（服务端按
+    // 根/gt/{dataset}.csv 推导）；dataset_root 取根输入的挂载预填值
+    await fillStartPaths()
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
 
     await waitFor(() => expect(mockedStartOpenRun).toHaveBeenCalledTimes(1))
@@ -459,7 +474,64 @@ describe('OpenEval 开放评测页', () => {
       dataset: 'genome-scores',
       movies: { mode: 'preset30' },
       concurrency: 4,
+      library_xlsx_path: '/cache/library.xlsx',
+      dataset_root: '/cache/MovieTags',
     })
+  })
+
+  it('起跑三路径：gt 文件路径填写进载荷（显式优先于 dataset 推导口径）', async () => {
+    mockIdleApis()
+    mockedStartOpenRun.mockResolvedValue({ run_id: 'run-20261121-120000-xy90' })
+    render(<OpenEval />)
+    await screen.findByText('2026-11-20 10:00:00')
+
+    await selectDataset('genome-scores（交集 83）')
+    await fillStartPaths()
+    fireEvent.change(screen.getByRole('textbox', { name: 'gt 文件路径' }), {
+      target: { value: '/cache/MovieTagsV2/gt/genome-scores.csv' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+
+    await waitFor(() => expect(mockedStartOpenRun).toHaveBeenCalledTimes(1))
+    expect(mockedStartOpenRun).toHaveBeenCalledWith({
+      dataset: 'genome-scores',
+      movies: { mode: 'preset30' },
+      concurrency: 4,
+      library_xlsx_path: '/cache/library.xlsx',
+      gt_path: '/cache/MovieTagsV2/gt/genome-scores.csv',
+      dataset_root: '/cache/MovieTags',
+    })
+  })
+
+  it('起跑三路径：标签库 xlsx 路径留空被表单必填校验拦下（不发请求）', async () => {
+    mockIdleApis()
+    render(<OpenEval />)
+    await screen.findByText('2026-11-20 10:00:00')
+
+    await selectDataset('genome-scores（交集 83）')
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+
+    expect(await screen.findByText('请填写标签库 xlsx 文件路径')).toBeInTheDocument()
+    expect(mockedStartOpenRun).not.toHaveBeenCalled()
+  })
+
+  it('起跑 422（三路径校验）：表单区 Alert 透出后端明细，不进进行中卡片', async () => {
+    mockIdleApis()
+    mockedStartOpenRun.mockRejectedValue(
+      new ApiError(422, '标签库文件不存在：/cache/library.xlsx'))
+    render(<OpenEval />)
+    await screen.findByText('2026-11-20 10:00:00')
+
+    await selectDataset('genome-scores（交集 83）')
+    await fillStartPaths()
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+
+    // 422 明细（库文件不存在/解析失败/gt 缺失/根非目录）在表单区透出
+    expect(await screen.findByText('起跑输入校验失败')).toBeInTheDocument()
+    expect(screen.getByText('标签库文件不存在：/cache/library.xlsx')).toBeInTheDocument()
+    expect(screen.queryByText(/已完成\s*\d+\s*\/\s*\d+/)).not.toBeInTheDocument()
+    // 起跑按钮仍可用（修正输入后可重试）
+    expect(screen.getByRole('button', { name: /起\s*跑/ })).not.toBeDisabled()
   })
 
   it('起跑只显示并提交适用于开放生成的生产策略选项', async () => {
@@ -482,11 +554,14 @@ describe('OpenEval 开放评测页', () => {
     fireEvent.click(webSearch)
     fireEvent.change(sceneBatch, { target: { value: '2' } })
     fireEvent.change(directoryBatch, { target: { value: '5' } })
+    await fillStartPaths()
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
     await waitFor(() => expect(mockedStartOpenRun).toHaveBeenCalledWith(expect.objectContaining({
       policy: { max_tags: 8, dir_ids: ['dir_theme'] },
       generation_batch: { scenes: 2, directories: 5 },
       web_memes_enabled: true,
+      library_xlsx_path: '/cache/library.xlsx',
+      dataset_root: '/cache/MovieTags',
     })))
   })
 
@@ -505,6 +580,7 @@ describe('OpenEval 开放评测页', () => {
     fireEvent.click(await screen.findByTitle('铁道游击队'))
     fireEvent.click(await screen.findByTitle('高山下的花环'))
 
+    await fillStartPaths()
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
 
     await waitFor(() => expect(mockedStartOpenRun).toHaveBeenCalledTimes(1))
@@ -512,6 +588,8 @@ describe('OpenEval 开放评测页', () => {
       dataset: 'genome-scores',
       movies: { mode: 'custom', ids: ['tt0000001', 'tt0000002'] },
       concurrency: 4,
+      library_xlsx_path: '/cache/library.xlsx',
+      dataset_root: '/cache/MovieTags',
     })
   })
 
