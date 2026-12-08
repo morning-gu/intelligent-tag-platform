@@ -23,7 +23,7 @@ from sqlalchemy import nullslast, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from tagplatform.capabilities.storage.models import MediaAsset, PreAssetTag
+from tagplatform.capabilities.storage.models import PreAssetTag
 from tagplatform.orchestration._shared import (
     AssetTagOut,
     EvidenceOut,
@@ -194,20 +194,19 @@ def list_review_queue(
 ) -> ReviewItemsResponse:
     """审核列表：待审核/已审行，八筛选参数自由组合。
 
-    join media_asset（asset_title）/tag_catalog（库内标签名与类型）；mode 与
-    origin 同义（行的产出来源即任务模式）；默认 confidence 升序（低分先审，
-    无置信度行置后）；page/page_size 分页，total 为过滤后总数；未知筛选值
-    一律空列表（不报错）。两个 outerjoin 均按对方主键 1:1 关联，无行放大。
+    asset_title 取 `pre_asset_tag.asset_name` 快照（Task 7：0023 起行自
+    描述资产，media_asset join 退役——历史行该列为空即显示空，无回退）；
+    库内标签名与类型经 try_load_library 的库视图解析（`_tag_info`，非 SQL
+    join）；mode 与 origin 同义（行的产出来源即任务模式）；默认
+    confidence 升序（低分先审，无置信度行置后）；page/page_size 分页，
+    total 为过滤后总数；未知筛选值一律空列表（不报错）。
     """
     library = try_load_library()
-    query = (
-        session.query(PreAssetTag, MediaAsset.title)
-        .outerjoin(MediaAsset, PreAssetTag.asset_id == MediaAsset.asset_id)
-    )
+    query = session.query(PreAssetTag, PreAssetTag.asset_name)
     # 审核中心只放"人要看"的行：库内命中（同名 / 疑似重复被判重）由后端自动
     # 判定——同名的直接忽略，判重的把模型原词记成库内标签别名——这两类都不
-    # 该出现在这里（它们不是待审候选，也没有可审的标签属性）。留在表里是因为
-    # `GET /assets/{id}/tags` 的"已通过标签"要读这些行。
+    # 该出现在这里（它们不是待审候选，也没有可审的标签属性）。留在表里供
+    # 系统自动通过行的追溯（origin/挂载语义随行自描述）。
     query = query.filter(or_(
         PreAssetTag.reviewer_id.is_(None),
         PreAssetTag.reviewer_id != SYSTEM_REVIEWER,

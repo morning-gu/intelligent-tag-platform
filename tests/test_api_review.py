@@ -289,7 +289,8 @@ def _seed_list_scene(client) -> dict[str, int]:
         s.flush()
 
         def _row(asset_id, **kw) -> int:
-            base = dict(asset_id=asset_id, target_type="content",
+            base = dict(asset_id=asset_id, asset_name="悬疑片A" if asset_id == "a1" else "剧集B",
+                        target_type="content",
                         target_id=asset_id, created_at=_NOW, updated_at=_NOW,
                         review_status="pending", evidence_json="[]")
             base.update(kw)
@@ -491,11 +492,13 @@ def test_modify_rejected_on_catalog_row_and_synced_on_candidate_row(client):
     assert items[catalog_id]["tag_id"] == "tag_action"
     assert items[catalog_id]["review_status"] == "pending"
     assert items[cand_id]["tag_name"] == "修正新词"
-    detail = client.get("/api/v1/generation/tasks/gen_mod").json()
-    by_id = {row["id"]: row for row in detail["results"]}
-    assert by_id[cand_id]["tag_name"] == "修正新词"
-    tags = client.get("/api/v1/assets/a_mod/tags").json()
-    assert [t["tag_name"] for t in tags] == ["修正新词"]
+    # 修改同步写 tag_define 与正式挂载（asset_tag 行——挂载视图端点已随
+    # 旧任务链退役，DB 断言挂载名）
+    from tagplatform.capabilities.storage.models import AssetTag
+
+    with client.app.state.session_factory() as s:
+        mounts = s.query(AssetTag).filter(AssetTag.asset_id == "a_mod").all()
+        assert [m.tag_name for m in mounts] == ["修正新词"]
 
 
 def test_bad_evidence_degrades_to_empty_list(client):
@@ -518,9 +521,10 @@ def test_bad_evidence_degrades_to_empty_list(client):
     assert listing["total"] == 1
     assert listing["items"][0]["evidence"] == []
 
-    detail = client.get("/api/v1/generation/tasks/gen_bad")
+    # 详情行（审核列表同一装配口径）对坏证据同样降级为空列表不 500
+    detail = client.get("/api/v1/review/items?asset_id=a_bad")
     assert detail.status_code == 200
-    assert detail.json()["results"][0]["evidence"] == []
+    assert detail.json()["items"][0]["evidence"] == []
 
 
 def test_review_filters_endpoint(client):

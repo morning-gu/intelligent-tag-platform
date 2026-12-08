@@ -1,32 +1,23 @@
 """过滤责任链测试：注册表顺序、占位环节透传、自定义环节丢弃与执行
-序列集成（execute.py 第 6.5 步）。
+序列集成（TaskExecutor 四步序的核心循环段）。
 
 覆盖契约：
 - 默认链初始态 list_filters() == ["quality", "fence"]（顺序即执行序，
   质量评估在前、信息围栏在后）；
 - name 重复注册抛 ValueError；空链原样透传（run_filter_chain 不改动）；
 - 两占位环节原样透传：条数不变、dropped 恒 0、note 标明未评估/未围栏；
-- 自定义环节丢弃后执行序列只落通过行，任务仍 succeeded（"过滤掉不算
-  失败"）；环节抛错 → 任务 failed + 零半截写入（任务级事务）。
+- 自定义环节丢弃后 run 只落通过行、run 仍 succeeded（"过滤掉不算失败"）；
+  环节抛错 → 资产级失败（run failed + error 透出原因 + 零入库）。
 """
 
 import json
-from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 from conftest import MOCK_EMBEDDER, MOCK_LLM
-from sqlalchemy.orm import Session
 
-from tagplatform.capabilities.storage.models import (
-    MediaAsset,
-    PreAssetTag,
-    TagCatalog,
-    TagDefine,
-    TagGenerationTask,
-)
+from tagplatform.capabilities.storage.models import PreAssetTag
 from tagplatform.services.generation import ProducedTag
-from tagplatform.services.generation.execute import run_generation_task
 from tagplatform.services.generation.filtering import (
     FilterContext,
     FilterOutcome,
@@ -35,7 +26,9 @@ from tagplatform.services.generation.filtering import (
 )
 from tagplatform.services.generation.filtering.base import _CHAIN
 from tagplatform.schemas import parse_content
-from tagplatform.capabilities.vectors import encode_vector
+from tagplatform.services.runs.protocol import read_meta
+from tagplatform.settings import Settings
+from tagplatform.tasks import GenerationRunParams, TaskExecutor
 
 _CONTENT_DATA = json.loads(
     (Path(__file__).parent / "fixtures" / "content_movie.json").read_text(
@@ -43,10 +36,6 @@ _CONTENT_DATA = json.loads(
 )
 _CONTENT_JSON = json.dumps(_CONTENT_DATA, ensure_ascii=False)
 _CONTENT = parse_content(json.loads(_CONTENT_JSON))
-
-
-def _utcnow() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 def _tag(name: str, tag_id: str | None = "tag_x") -> ProducedTag:
@@ -138,59 +127,39 @@ def test_exception_propagates(restore_chain):
         run_filter_chain([_tag("甲")], _ctx(), None)
 
 
-# ---- 执行序列集成（execute.run_generation_task 第 6.5 步） ----
+# ---- 执行序列集成（TaskExecutor 四步序的核心循环段） ----
 
 
-def _seed_asset(session: Session, content_json: str | None = _CONTENT_JSON) -> None:
-    session.add(MediaAsset(
-        asset_id="movie_001", asset_type="movie", title="测试影片",
-        content_json=content_json, source="test", created_at=_utcnow(),
-    ))
-    session.flush()
+def _submit_closed_run(session, tmp_path) -> tuple:
+    """在 session 的库上跑一个 closed run（workers=0 同步），返回
+    (run_dir, meta)——库种子沿用 test_task_runner 的 30 枚口径。"""
+    from tagplatform.capabilities.storage import make_session_factory
+    from tests.test_task_runner import _new_run_dir, _seed_catalog, _write_dataset
 
-
-def _seed_catalog(session: Session, per_dir: int = 15) -> None:
-    session.add(TagCatalog(dir_id="dir_g", dir_name="类型目录",
-                           dir_type="dir_static", description="题材类目"))
-    session.flush()
-    for i in range(per_dir):
-        name, desc = f"类型标签{i}", f"类型描述文本{i}"
-        vec = MOCK_EMBEDDER.embed([f"{name}。{desc}"], role="passage")[0]
-        session.add(TagDefine(
-            tag_id=f"tag_g_{i:02d}", tag_name=name, tag_type="val_fixed",
-            description=desc, dir_id="dir_g", status="active",
-            embedding=encode_vector(vec),
-        ))
-    session.commit()
-
-
-def _make_task(session: Session, task_id: str = "task_filter_1") -> TagGenerationTask:
-    _seed_asset(session)
-    task = TagGenerationTask(
-        task_id=task_id, asset_id="movie_001", mode="closed",
-        # min_confidence=0.5：MockLLM confidence 恒过线，保证确有产出可过滤
-        policy_json='{"min_confidence": 0.5}',
-        status="queued", created_at=_utcnow(),
-    )
-    session.add(task)
-    session.commit()
-    return task
-
-
-def test_runner_drops_before_persist(session, restore_chain):
-    """全丢弃环节生效：任务 succeeded（不算失败）但零 pre 行。"""
     _seed_catalog(session)
-    t = _make_task(session)
+    engine = session.get_bind()
+    factory = make_session_factory(engine)
+    output_root = tmp_path / "outputs"
+    dataset_root = _write_dataset(tmp_path / "dataset")
+    executor = TaskExecutor(factory, MOCK_LLM, MOCK_EMBEDDER, 0,
+                            settings=Settings(output_root=str(output_root)))
+    run_dir = _new_run_dir(output_root)
+    executor.submit_run(run_dir, GenerationRunParams(
+        dataset_root=dataset_root, asset_ids=["movie_001"], mode="closed",
+        policy=None))
+    return run_dir, read_meta(run_dir)
+
+
+def test_runner_drops_before_persist(session, tmp_path, restore_chain):
+    """全丢弃环节生效：run succeeded（过滤掉不算失败）但零 pre 行。"""
     register_filter(_DropAll())
-    done = run_generation_task(t.task_id, session, MOCK_LLM, MOCK_EMBEDDER)
-    assert done.status == "succeeded"
+    _run_dir, meta = _submit_closed_run(session, tmp_path)
+    assert meta["status"] == "succeeded" and meta["error"] is None
     assert session.query(PreAssetTag).count() == 0
 
 
-def test_runner_filter_error_fails_task(session, restore_chain):
-    """环节抛错：任务 failed + error 透出原因 + 零半截写入。"""
-    _seed_catalog(session)
-    t = _make_task(session, task_id="task_filter_2")
+def test_runner_filter_error_fails_run(session, tmp_path, restore_chain):
+    """环节抛错：资产级失败——run failed + error 透出原因 + 零入库。"""
 
     class _Boom:
         name = "test_boom_runner"
@@ -199,7 +168,8 @@ def test_runner_filter_error_fails_task(session, restore_chain):
             raise RuntimeError("围栏服务不可用")
 
     register_filter(_Boom())
-    done = run_generation_task(t.task_id, session, MOCK_LLM, MOCK_EMBEDDER)
-    assert done.status == "failed" and "围栏服务不可用" in done.error
-    assert done.finished_at is not None
+    _run_dir, meta = _submit_closed_run(session, tmp_path)
+    assert meta["status"] == "failed"
+    assert "围栏服务不可用" in meta["error"]
+    assert meta["failed"] == 1
     assert session.query(PreAssetTag).count() == 0

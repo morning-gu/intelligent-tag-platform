@@ -23,10 +23,15 @@ import json
 
 import pytest
 
-from tagplatform.capabilities.storage.models import AssetTag, MediaAsset, PreAssetTag, TagGenerationTask
-from tagplatform.orchestration.generation import list_asset_tags
+from tagplatform.capabilities.storage.models import (
+    AssetTag,
+    MediaAsset,
+    PreAssetTag,
+    TagGenerationTask,
+)
 from tagplatform.services.generation import Evidence, ProducedTag
 from tagplatform.services.generation.persist import PersistSummary, persist_tags
+from tagplatform.services.generation.provenance import CandidateProvenance
 
 
 def _ptag(tag_id=None, name="悬疑", origin="catalog", conf=0.9, *,
@@ -43,6 +48,9 @@ def _ptag(tag_id=None, name="悬疑", origin="catalog", conf=0.9, *,
 
 @pytest.fixture(autouse=True)
 def _seed_fk_parents(session):
+    # task_id 外键父行（旧任务链留痕列，T14 删除）；MediaAsset 行是
+    # tag_generation_task.asset_id 外键的父行（pre_asset_tag.asset_id 自
+    # 0023 起无外键——行自描述资产）
     session.add(MediaAsset(asset_id="a1", asset_type="movie", title="测试影片"))
     session.add_all([
         TagGenerationTask(task_id="t1", asset_id="a1", mode="closed",
@@ -112,9 +120,11 @@ def test_open_mount_retains_web_provenance_on_rerun(session):
 
     review_row = session.query(PreAssetTag).one()
     assert review_row.task_id == "t1" and review_row.review_status == "approved"
-    mount, = list_asset_tags(session, "a1")
-    assert mount.candidate_sources == ["film", "web"]
-    assert [meme.model_dump() for meme in mount.web_memes] == tag.web_memes
+    # provenance 随 pre 行落库（挂载视图读侧经 pre 行回填——asset_tag 不存来源）
+    provenance = CandidateProvenance.from_storage(
+        review_row.candidate_provenance_json)
+    assert provenance.candidate_sources == ["film", "web"]
+    assert [meme.model_dump() for meme in provenance.web_memes] == tag.web_memes
 
 
 def test_open_catalog_similar_records_alias(session):

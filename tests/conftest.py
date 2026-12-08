@@ -84,8 +84,8 @@ def client(tmp_path, request):
     - use_mock_embedder=True 使 create_app 构建确定性 MockEmbedder；
     - use_mock_llm=True 使 create_app 构建确定性 MockLLMClient（零网络，
       生成路由端到端可用，Task 9）；
-    - generation_workers=0 钉死同步执行：executor.submit 返回即任务完成，
-      POST /generation/tasks 响应已是终态（T9 的端到端测试模式）；
+    - generation_workers=0 钉死同步执行：executor.submit_run 返回即 run
+      完成，POST /generation/runs 响应已是真实终态（T7 的端到端测试模式）；
     - 表结构先经 Base.metadata.create_all 写入临时库（应用不负责建表）；
     - 启动（lifespan 引导 admin）后即以 admin 登录：cookie 随 TestClient
       会话自动携带，既有 API 测试断言零改动即处于已认证上下文（阶段 3 B2

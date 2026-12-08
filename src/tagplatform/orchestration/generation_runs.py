@@ -1,0 +1,405 @@
+"""生成 run 编排（创建/列表/详情/结果/产物）——orchestration/generation_runs 域。
+
+数据层重构 Task 7 cutover：生成任务链（任务表 + /generation/tasks*）整
+体退役，正典切 run 磁盘目录（T2 协议）。用例清单：
+
+- `start_generation_run`   创建 run（校验 mode 注册/数据集存在性/资产
+  清单 → 建目录写 running meta → executor.submit_run；同步模式
+  （generation_workers=0）提交返回即终态，POST 响应回真实状态）
+- `list_generation_runs`   run 列表（磁盘扫描 meta，目录名降序 = 最新
+  在前；坏目录跳过——`list_runs_with_ids` 缺 run_id 回填目录名）
+- `get_run_state`          run 详情（meta + progress 尾部 + open 审计）
+- `get_run_results`        results.json 正典行（响应模型无任何审核字段）
+- `get_run_file`           产物下载（resolve_run_file 白名单守卫）
+
+错误映射（HTTP 语义集中本层，接入层只做协议转换）：mode 未知 422（detail
+列可用 mode）、数据集不存在 422、空资产清单 422、资产不在数据集 404、
+合批/热梗开关用于非 open 422；读侧（详情/列表/结果）对坏 run 目录一律
+404 不 500（T2 读侧容错的编排层兑现）；文件白名单外/越界 404。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from dataclasses import asdict, replace
+from datetime import datetime, timezone
+from pathlib import Path
+
+from fastapi import HTTPException
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, ValidationError
+
+from tagplatform.schemas.generation import OpenGenerationBatch
+from tagplatform.services.content.dataset import DatasetReader
+from tagplatform.services.generation import GenerationPolicy, list_producers
+from tagplatform.services.generation.results import produced_tag_from_dict
+from tagplatform.services.runs.protocol import (
+    _RUN_ID_RE,
+    create_run_dir,
+    list_runs_with_ids,
+    read_meta,
+    read_progress,
+    read_results,
+    resolve_run_file,
+    write_meta,
+)
+from tagplatform.settings import Settings
+from tagplatform.tasks import TaskExecutor
+from tagplatform.tasks.runner import GenerationRunParams
+
+__all__ = [
+    "GenerationRunRequest",
+    "GenerationRunResultOut",
+    "RunCreatedOut",
+    "get_run_file",
+    "get_run_results",
+    "get_run_state",
+    "list_generation_runs",
+    "start_generation_run",
+]
+
+
+# ---------------------------------------------------------------- 请求/响应模型
+
+
+class GenerationRunRequest(BaseModel):
+    """创建生成 run 请求：数据集根 + 资产子集（None=全部）+ mode + 策略。
+
+    assets 给空列表 → 422（显式子集不允许为空；全部资产走 None）；
+    generation_batch / web_memes_enabled 仅 open 合法（编排层 422）。
+    """
+
+    dataset_root: str
+    assets: list[str] | None = None
+    mode: str
+    policy: GenerationPolicy | None = None
+    generation_batch: OpenGenerationBatch | None = None
+    web_memes_enabled: bool | None = None
+
+
+class RunCreatedOut(BaseModel):
+    """创建受理：run_id + 提交后状态（同步模式即真实终态，异步回 running）。"""
+
+    run_id: str
+    status: str
+
+
+class GenerationRunResultOut(BaseModel):
+    """results 端点单行：正典键集（produced_tag_to_dict 的行形态）。
+
+    **无任何审核字段**——审核口径（review_status/reviewer_id/
+    review_comment）在 pre_asset_tag 与 review 端点，本端点只透出生成
+    产出正典。字段与 ProducedTag 一一对应（evidence 行 = Evidence 卡），
+    结构上不给审核字段留容身之处（显式列字段而非裸 dict 透传）。
+    """
+
+    asset_id: str
+    asset_name: str = ""
+    origin: str
+    tag_id: str | None = None
+    tag_name: str
+    candidate_type: str | None = None
+    candidate_description: str | None = None
+    relevance_score: float | None = None
+    confidence: float = 0.0
+    evidence: list[dict] = []
+    level: str = "film"
+    dir_id: str | None = None
+    target_type: str = "content"
+    target_id: str | None = None
+    alias_name: str | None = None
+    generation_reason: str | None = None
+    evidence_scores: dict[str, int] | None = None
+    candidate_sources: list[str] = []
+    web_memes: list[dict] = []
+
+
+# files 端点白名单：三件套 + 报告名（静态）；llm_raw/<asset>.json 与
+# audit/ 下报告为动态名，经正则单独守卫后并入白名单元组——
+# resolve_run_file 仍做逐字命中 + 防穿越的最终守卫
+_FILE_WHITELIST = ("report.json", "report.md", "meta.json",
+                   "progress.jsonl", "results.json")
+#: llm_raw 文件名（资产 id 段）的安全形态（口径同执行器写侧守卫）
+_LLM_RAW_NAME_RE = re.compile(r"^llm_raw/[A-Za-z0-9_-]{1,64}\.json$")
+#: audit 报告文件名的安全形态（closed 置信度 MD / mtg 审计 JSON——
+#: 文件段不含路径分隔符，穿越由 resolve_run_file 兜底拦）
+_AUDIT_NAME_RE = re.compile(r"^audit/[^/\\]+\.(json|md)$")
+#: 详情端点 progress 尾部行数（全量增量行在 progress.jsonl 文件）
+_PROGRESS_TAIL = 20
+
+
+def _now_iso() -> str:
+    """UTC ISO 时间戳（含微秒：历史按 started_at 精排需可分辨同秒 run）。"""
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _run_root(settings: Settings) -> Path:
+    """生成 run 落盘根（settings.generation_output_root）。"""
+    return Path(settings.generation_output_root)
+
+
+def _run_dir(settings: Settings, run_id: str) -> Path | None:
+    """run 目录守卫：run_id 锚定形态校验 + 解析后必须仍在输出根内。
+
+    run_id 先过 `_RUN_ID_RE.fullmatch`（T2 停靠项：消费时锚定——`..`、
+    分隔符变体、绝对路径等形态外 id 直接 None → 404）；再按评测侧
+    `_run_dir` 同款 resolve 防穿越。
+    """
+    if not _RUN_ID_RE.fullmatch(run_id):
+        return None
+    root = _run_root(settings)
+    candidate = (root / run_id).resolve()
+    try:
+        candidate.relative_to(root.resolve())
+    except ValueError:
+        return None
+    return candidate
+
+
+def _run_dir_or_404(settings: Settings, run_id: str) -> Path:
+    """run 目录守卫 + 存在性（坏 meta 一律 404，不 500）。"""
+    run_dir = _run_dir(settings, run_id)
+    if run_dir is None or read_meta(run_dir) is None:
+        raise HTTPException(status_code=404,
+                            detail=f"生成 run 不存在：{run_id!r}")
+    return run_dir
+
+
+# ---------------------------------------------------------------- 创建
+
+
+def _resolve_assets(dataset_root: str, assets: list[str] | None) -> list[str]:
+    """资产清单校验：数据集存在性 + 资产可用性（去重保序）。
+
+    - 数据集根不存在/不是目录 → 422；
+    - 数据集无可打标资产（data/ 缺失或全部坏目录）→ 422；
+    - 显式 assets 空列表 → 422；子集里任一资产不在数据集（list_assets
+      的可加载集合）→ 404（沿旧任务链未知资产口径）。
+    """
+    root = Path(dataset_root)
+    if not root.is_dir():
+        raise HTTPException(
+            status_code=422,
+            detail=f"数据集不存在或不可读：{dataset_root!r}")
+    available = DatasetReader(root).list_assets()
+    if not available:
+        raise HTTPException(
+            status_code=422,
+            detail=f"数据集无可打标资产（data/<资产>/content.json 为空）："
+                   f"{dataset_root!r}")
+    if assets is None:
+        return available
+    if not assets:
+        raise HTTPException(status_code=422,
+                            detail="assets 不能为空列表（全部资产请传 null）")
+    allowed = set(available)
+    for asset_id in assets:
+        if asset_id not in allowed:
+            raise HTTPException(status_code=404,
+                                detail=f"资产不在数据集中：{asset_id!r}")
+    seen: set[str] = set()
+    unique: list[str] = []
+    for asset_id in assets:
+        if asset_id not in seen:
+            seen.add(asset_id)
+            unique.append(asset_id)
+    return unique
+
+
+def _merge_policy(body: GenerationRunRequest,
+                  settings: Settings) -> GenerationPolicy | None:
+    """策略定形（沿旧任务链 create 口径）：open 并合批/热梗开关进 policy。
+
+    合批配置/热梗开关只适用于 open（其余 422）；policy 缺省 None 时
+    open 用默认策略 + settings 合批缺省；web_memes_enabled 三态归并
+    （请求 > policy 字段 > False）。
+    """
+    policy = body.policy
+    generation_batch = body.generation_batch
+    web_memes_enabled = body.web_memes_enabled
+    if policy is not None:
+        if generation_batch is None:
+            generation_batch = policy.generation_batch
+        if web_memes_enabled is None:
+            web_memes_enabled = policy.web_memes_enabled
+    if body.mode == "open":
+        batch = generation_batch or OpenGenerationBatch.from_settings(settings)
+        policy = replace(policy or GenerationPolicy(),
+                         generation_batch=batch,
+                         web_memes_enabled=web_memes_enabled is True)
+    elif web_memes_enabled is not None:
+        raise HTTPException(status_code=422,
+                            detail="网络热梗搜索开关只适用于开放生成")
+    elif generation_batch is not None:
+        raise HTTPException(status_code=422,
+                            detail="合批配置仅适用于开放生成")
+    return policy
+
+
+def start_generation_run(session, executor: TaskExecutor,
+                         body: GenerationRunRequest, *,
+                         settings: Settings) -> RunCreatedOut:
+    """创建生成 run 并提交执行（校验全过才建目录，零部分创建）。
+
+    校验序：mode 注册（422 列可用 mode）→ 策略定形（合批/热梗仅 open，
+    422）→ 数据集存在性与资产清单（422/404）。随后在
+    generation_output_root 下建 run 目录（create_run_dir）、写 running
+    骨架 meta（run_id/mode/dataset_root/assets/policy/counts/started_at）、
+    executor.submit_run（workers=0 同步：提交返回即终态——重读 meta 回
+    真实状态；异步回 running 受理态）。`session` 形参是编排层统一签名
+    （本用例校验只读文件系统数据集，不触 DB）。
+    """
+    if body.mode not in list_producers():
+        raise HTTPException(
+            status_code=422,
+            detail=f"未知 mode: {body.mode}（可用: "
+                   f"{', '.join(list_producers())}）")
+    policy = _merge_policy(body, settings)
+    assets = _resolve_assets(body.dataset_root, body.assets)
+
+    run_id, run_dir = create_run_dir(_run_root(settings))
+    write_meta(run_dir, {
+        "run_id": run_id,
+        "status": "running",
+        "mode": body.mode,
+        "dataset_root": body.dataset_root,
+        "assets": assets,
+        "policy": (json.loads(json.dumps(asdict(policy), default=str))
+                   if policy is not None else None),
+        "total": len(assets),
+        "done": 0,
+        "failed": 0,
+        "started_at": _now_iso(),
+    })
+
+    executor.submit_run(run_dir, GenerationRunParams(
+        dataset_root=body.dataset_root, asset_ids=assets, mode=body.mode,
+        policy=policy, generation_batch=body.generation_batch,
+        web_memes_enabled=body.web_memes_enabled))
+
+    # 同步模式（workers=0）：submit 返回即执行完——重读 meta 回真实状态；
+    # 异步模式 meta 尚为 running（受理态），实际终态经 GET 轮询
+    status = "running"
+    meta = read_meta(run_dir)
+    if meta is not None and isinstance(meta.get("status"), str):
+        status = meta["status"]
+    return RunCreatedOut(run_id=run_id, status=status)
+
+
+# ---------------------------------------------------------------- 读侧
+
+
+def list_generation_runs(settings: Settings) -> list[dict]:
+    """run 列表：磁盘扫描 meta（目录名降序 = 最新在前；坏目录跳过，
+    meta 缺 run_id 回填目录名——list_runs_with_ids 的消费侧裁定）。"""
+    return list_runs_with_ids(_run_root(settings))
+
+
+def _read_open_run_audit(run_dir: Path, meta: dict) -> dict | None:
+    """open run 的 mtg 审计：`run_dir/audit/{run_id}.json`（T7 起 mtg 管线
+    以 spec.task_id=run_id 命名落 run 级 audit 目录）。
+
+    原 `_read_open_task_audit`（orchestration/tasks）逻辑迁移：mtime 须
+    不早于 meta.started_at（run 时间戳的等价校验——run 目录新建即空，
+    防的是手写/搬移的陈旧审计文件）；audit.task_id 须等于 run_id。读不
+    出（缺文件/坏 JSON/校验不过）回 None，详情照常返回。
+    """
+    if meta.get("mode") != "open" or meta.get("status") not in ("succeeded",
+                                                                "failed"):
+        return None
+    run_id = meta.get("run_id") or run_dir.name
+    path = run_dir / "audit" / f"{run_id}.json"
+    try:
+        started = meta.get("started_at")
+        started_ts = (datetime.fromisoformat(started).timestamp()
+                      if isinstance(started, str) else None)
+        with path.open(encoding="utf-8") as source:
+            if (started_ts is not None
+                    and os.fstat(source.fileno()).st_mtime < started_ts):
+                return None
+            audit = json.load(source)
+    except (OSError, ValueError):
+        return None
+    if isinstance(audit, dict) and audit.get("task_id") == run_id:
+        return audit
+    return None
+
+
+def get_run_state(run_id: str, settings: Settings) -> dict:
+    """run 详情：meta + progress 尾部（`_PROGRESS_TAIL` 行）+ open 审计。
+
+    坏 run 目录（meta 缺失/坏 JSON）与形态外 run_id → 404 不 500（T2
+    读侧容错的编排层兑现）。
+    """
+    run_dir = _run_dir_or_404(settings, run_id)
+    meta = read_meta(run_dir) or {}
+    state = dict(meta)
+    state.setdefault("run_id", run_dir.name)
+    state["progress"] = read_progress(run_dir)[-_PROGRESS_TAIL:]
+    audit = _read_open_run_audit(run_dir, meta)
+    if audit is not None:
+        state["audit"] = audit
+    return state
+
+
+def get_run_results(run_id: str,
+                    settings: Settings) -> list[GenerationRunResultOut]:
+    """run 正典结果：results.json 透传（缺/坏文件 → 空列表，不 500）。
+
+    响应模型 `GenerationRunResultOut` 逐字段列出正典键——审核字段无
+    容身之处（结构保证而非约定）。行经 `produced_tag_from_dict` 宽容还
+    原再由模型整形（行内字段缺失回落默认值、坏行跳过，与 T2 读侧容错
+    互补）。
+    """
+    run_dir = _run_dir_or_404(settings, run_id)
+    rows: list[GenerationRunResultOut] = []
+    for row in read_results(run_dir):
+        if not isinstance(row, dict):
+            continue
+        asset_id, asset_name, tag = produced_tag_from_dict(row)
+        try:
+            rows.append(GenerationRunResultOut(
+                asset_id=asset_id, asset_name=asset_name,
+                origin=tag.origin, tag_id=tag.tag_id, tag_name=tag.tag_name,
+                candidate_type=tag.candidate_type,
+                candidate_description=tag.candidate_description,
+                relevance_score=tag.relevance_score,
+                confidence=tag.confidence,
+                evidence=[asdict(item) for item in tag.evidence],
+                level=tag.level, dir_id=tag.dir_id,
+                target_type=tag.target_type, target_id=tag.target_id,
+                alias_name=tag.alias_name,
+                generation_reason=tag.generation_reason,
+                evidence_scores=tag.evidence_scores,
+                candidate_sources=list(tag.candidate_sources),
+                web_memes=[dict(item) for item in tag.web_memes],
+            ))
+        except ValidationError:
+            continue  # 行级容错：坏行跳过，不让单个畸形行打 500
+    return rows
+
+
+def get_run_file(settings: Settings, run_id: str, name: str) -> FileResponse:
+    """run 产物下载：白名单（三件套 + 报告 + llm_raw/<资产>.json +
+    audit/ 报告）守卫；白名单外/越界/文件缺失 → 404。
+
+    动态名（llm_raw 资产文件、audit 报告）先过正则再并入白名单元组，
+    `resolve_run_file` 做逐字命中 + 防穿越的最终守卫（白名单外形态一律
+    拒绝——tmp 残留、空名、`..` 变体）。
+    """
+    whitelist = _FILE_WHITELIST
+    if _LLM_RAW_NAME_RE.fullmatch(name) or _AUDIT_NAME_RE.fullmatch(name):
+        whitelist = _FILE_WHITELIST + (name,)
+    run_dir = _run_dir_or_404(settings, run_id)
+    try:
+        path = resolve_run_file(run_dir, name, whitelist)
+    except ValueError:
+        raise HTTPException(
+            status_code=404,
+            detail=f"生成 run 产物不存在：{name!r}") from None
+    if not path.is_file():
+        raise HTTPException(status_code=404,
+                            detail=f"生成 run 产物不存在：{name!r}")
+    return FileResponse(path, filename=Path(name).name)

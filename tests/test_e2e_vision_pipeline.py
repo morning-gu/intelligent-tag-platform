@@ -1,23 +1,29 @@
-﻿"""端到端：上游资产 JSON → 导入 → 开放生成 → 待审核行。
+﻿"""端到端：上游资产 JSON → 导入 → 开放生成 run → 待审核行。
 
 这条链路是「视频理解部门给资产 → 平台出标签 → 人工审核」的最小闭环，
 用 mock LLM/Embedder 固定行为（零网络），断言四件事：
 1. 上游格式经 vision 适配器可直接导入，资产/上下文/场景三级行落库；
-2. 生成任务（mode=open）在导入的上下文上跑通；
+2. 生成 run（mode=open）在数据集内容上跑通（磁盘正典 + 自动入库）；
 3. 产出全部是 `review_status="pending"` 的待审核行（可审核状态）；
 4. 证据锚定到上游场景（scene_id + 毫秒区间）——不是空证据。
+
+数据层重构 Task 7：生成走 run 磁盘正典（数据集根 + TaskExecutor
+四步序），任务表不再参与。
 """
 
 import json
-from datetime import datetime, timezone
+import tempfile
+from pathlib import Path
 
 from conftest import MOCK_EMBEDDER, MOCK_LLM
 
 from tagplatform.capabilities.adapters import get_adapter
 from tagplatform.services.content.content_import import import_content
-from tagplatform.capabilities.storage.models import MediaAsset, PreAssetTag, TagGenerationTask
-from tagplatform.services.generation.execute import run_generation_task
+from tagplatform.capabilities.storage.models import MediaAsset, PreAssetTag
 from tagplatform.services.generation.open.producer import OpenTagProducer
+from tagplatform.services.runs.protocol import read_meta
+from tagplatform.settings import Settings
+from tagplatform.tasks import GenerationRunParams, TaskExecutor
 
 UPSTREAM = {
     "schema_version": "1.0",
@@ -66,7 +72,7 @@ UPSTREAM = {
 }
 
 
-def test_upstream_to_pending_tags(session):
+def test_upstream_to_pending_tags(session, tmp_path):
     # 1. 适配 + 导入（服务层内部提交）
     content = get_adapter("vision").adapt(UPSTREAM)
     result = import_content(content, session, None)
@@ -75,18 +81,28 @@ def test_upstream_to_pending_tags(session):
     assert session.get(MediaAsset, "movie_e2e_001") is not None
     assert session.get(MediaAsset, "movie_e2e_001").content_json is not None
 
-    # 2. 逐目录运行两阶段 mock 生成，任务内容来自 media_asset.content_json。
-    task = TagGenerationTask(
-        task_id="task_e2e_001", asset_id="movie_e2e_001", mode="open",
-        policy_json='{"min_confidence": 0.5}',
-        status="queued", created_at=datetime.now(timezone.utc))
-    session.add(task)
-    session.commit()
+    # 2. run 磁盘正典链路：同一份内容落数据集根，open 生成（workers=0 同步）
+    dataset_root = tmp_path / "dataset"
+    asset_dir = dataset_root / "data" / "movie_e2e_001"
+    asset_dir.mkdir(parents=True)
+    (asset_dir / "content.json").write_text(
+        json.dumps(UPSTREAM, ensure_ascii=False), encoding="utf-8")
+    from tagplatform.capabilities.storage import make_session_factory
+    from tagplatform.services.runs.protocol import create_run_dir, write_meta
 
-    run_generation_task(task.task_id, session, MOCK_LLM, MOCK_EMBEDDER)
-    session.refresh(task)
-    assert task.status == "succeeded", task.error
-    assert task.prompt_version == OpenTagProducer.prompt_version
+    output_root = Path(tempfile.mkdtemp(prefix="e2e-outputs-"))
+    run_id, run_dir = create_run_dir(output_root / "generation")
+    write_meta(run_dir, {"run_id": run_id, "status": "running", "mode": "open",
+                         "total": 1, "done": 0, "failed": 0})
+    executor = TaskExecutor(
+        make_session_factory(session.get_bind()), MOCK_LLM, MOCK_EMBEDDER, 0,
+        settings=Settings(output_root=str(output_root)))
+    executor.submit_run(run_dir, GenerationRunParams(
+        dataset_root=str(dataset_root), asset_ids=["movie_e2e_001"],
+        mode="open", policy=None))
+    meta = read_meta(run_dir)
+    assert meta["status"] == "succeeded", meta["error"]
+    assert meta["prompt_version"] == OpenTagProducer.prompt_version
 
     # 3. 产出是待审核行（人工审核入口可见），不是已定终态
     rows = session.query(PreAssetTag).filter(

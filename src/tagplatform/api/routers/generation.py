@@ -1,57 +1,46 @@
-"""`/api/v1/generation` 与 `/api/v1/assets/{asset_id}/tags` 薄路由。
+"""`/api/v1/generation` 薄路由（数据层重构 Task 7：runs 端点族）。
 
-接入层只做协议转换：请求模型声明校验（policy 形状）→
-Depends 注入（session/executor）→ 调编排 → 返回。业务规则、读路径 SQL
-与响应装配全部在编排层：
+接入层只做协议转换：请求模型声明校验（policy 形状）→ Depends 注入
+（session/executor/settings）→ 调编排 → 返回。业务规则与读路径装配全部
+在编排层 `tagplatform.orchestration.generation_runs`：
 
-- tagplatform.orchestration.tasks——生成任务生命周期（创建/列表/详情/
-  任务重跑）；
-- tagplatform.orchestration.generation——资产正式挂载视图；
-- tagplatform.orchestration._shared——AssetTagOut 行模型与装配三件套。
+- `POST /api/v1/generation/runs`：创建 run（校验/建目录/提交在编排层；
+  同步模式 generation_workers=0 下 POST 响应即真实终态，异步回 running
+  受理态，终态经 GET 轮询）；
+- `GET /api/v1/generation/runs`：run 列表（磁盘扫描 meta）；
+- `GET /api/v1/generation/runs/{run_id}`：run 详情（meta + progress 尾部
+  + open 审计内联）；
+- `GET /api/v1/generation/runs/{run_id}/results`：正典结果行（响应模型
+  `GenerationRunResultOut` 显式列字段——无任何审核字段）；
+- `GET /api/v1/generation/runs/{run_id}/files/{name}`：产物下载
+  （resolve_run_file 白名单守卫：三件套 + 报告 + llm_raw/<资产>.json +
+  audit/ 报告）；
+- `GET /api/v1/generation/open-batch-defaults`：开放生成合批缺省（沿旧
+  端点原样保留）。
 
-契约要点（详见编排层模块 docstring）：v2 任务直连 asset_id，创建时场景
-子资产归并到所属影片；同步模式（Settings.generation_workers=0，测试与
-单步调试）创建响应即真实终态，异步模式回 queued/running 中间态；重试
-响应按契约恒回 queued（提交受理语义）；/assets/{id}/tags 只回正式挂载
-（asset_tag 审核通过复制行，评分/证据留在 pre 侧）。HTTP 错误映射
-（404/422）随逻辑在编排层原样保留。
+旧任务链端点（/generation/tasks* 与 /assets/{asset_id}/tags）已随任务表
+退役删除：生成的正典状态在 run 磁盘目录，结果经审核中心（/review/items
+与 /asset-tags/*）消费。
 """
 
-from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from tagplatform.api import get_executor, get_session, get_settings_dep
-from tagplatform.orchestration import generation as generation_orch
-from tagplatform.orchestration import tasks as tasks_orch
-from tagplatform.orchestration._shared import AssetTagOut
-from tagplatform.orchestration.tasks import (
-    GenerationTaskCreateResponse,
-    GenerationTaskDetail,
-    GenerationTaskOut,
-    GenerationTaskRetryResponse,
+from tagplatform.orchestration import generation_runs as runs_orch
+from tagplatform.orchestration.generation_runs import (
+    GenerationRunRequest,
+    GenerationRunResultOut,
+    RunCreatedOut,
 )
-from tagplatform.schemas.generation import OpenGenerationBatch
-from tagplatform.services.generation.base import GenerationPolicy
 from tagplatform.settings import Settings
 from tagplatform.tasks import TaskExecutor
 
 router = APIRouter(prefix="/api/v1")
 
 
-# ---------- 请求模型 ----------
-
-class GenerationTaskCreateRequest(BaseModel):
-    """批量创建请求体：资产 id 非空列表 + mode + 可选策略。"""
-
-    asset_ids: list[str] = Field(min_length=1)
-    mode: str
-    policy: GenerationPolicy | None = None
-    generation_batch: OpenGenerationBatch | None = None
-    web_memes_enabled: bool | None = None
-
-
-# ---------- 路由 ----------
+# ---------- 端点 ----------
 
 class OpenGenerationDefaults(BaseModel):
     scenes: int
@@ -60,65 +49,63 @@ class OpenGenerationDefaults(BaseModel):
 
 
 @router.get("/generation/open-batch-defaults", response_model=OpenGenerationDefaults)
-def get_open_batch_defaults(settings: Settings = Depends(get_settings_dep)) -> OpenGenerationDefaults:
+def get_open_batch_defaults(
+    settings: Settings = Depends(get_settings_dep),
+) -> OpenGenerationDefaults:
     return OpenGenerationDefaults(
         scenes=settings.mtg_scene_batch_size,
         directories=settings.mtg_directory_batch_size,
     )
 
 
-@router.post("/generation/tasks", response_model=GenerationTaskCreateResponse)
-def create_generation_tasks(
-    body: GenerationTaskCreateRequest,
+@router.post("/generation/runs", response_model=RunCreatedOut)
+def create_generation_run(
+    body: GenerationRunRequest,
     session: Session = Depends(get_session),
     executor: TaskExecutor = Depends(get_executor),
     settings: Settings = Depends(get_settings_dep),
-) -> GenerationTaskCreateResponse:
-    """批量创建生成任务并提交执行（校验/归并/建任务/提交在编排层）。"""
-    return tasks_orch.create_generation_tasks(
-        session, executor, body.asset_ids, body.mode, body.policy,
-        settings=settings, generation_batch=body.generation_batch,
-        web_memes_enabled=body.web_memes_enabled)
+) -> RunCreatedOut:
+    """创建生成 run 并提交执行（校验/建目录/提交在编排层）。"""
+    return runs_orch.start_generation_run(session, executor, body,
+                                          settings=settings)
 
 
-@router.get("/generation/tasks", response_model=list[GenerationTaskOut])
-def list_generation_tasks(
-    status: str | None = Query(None),
-    mode: str | None = Query(None),
-    asset_id: str | None = Query(None),
-    limit: int = Query(100, ge=1),
-    offset: int = Query(0, ge=0),
-    session: Session = Depends(get_session),
-) -> list[GenerationTaskOut]:
-    """任务列表：status/mode/asset_id 过滤，created_at 降序，limit/offset 分页。"""
-    return tasks_orch.list_generation_tasks(
-        session, status, mode, asset_id, limit, offset)
-
-
-@router.get("/generation/tasks/{task_id}", response_model=GenerationTaskDetail)
-def get_generation_task(
-    task_id: str,
-    session: Session = Depends(get_session),
+@router.get("/generation/runs")
+def list_generation_runs(
     settings: Settings = Depends(get_settings_dep),
-) -> GenerationTaskDetail:
-    """任务详情 + 结果摘要列表（tag_name 按 candidate_name/目录名解析）。"""
-    return tasks_orch.get_task_detail(session, task_id, settings)
+) -> list[dict]:
+    """run 列表（磁盘扫描 meta，最新在前；坏 run 目录跳过）。"""
+    return runs_orch.list_generation_runs(settings)
 
 
-@router.post("/generation/tasks/{task_id}/retry",
-             response_model=GenerationTaskRetryResponse)
-def retry_generation_task(
-    task_id: str,
-    session: Session = Depends(get_session),
-    executor: TaskExecutor = Depends(get_executor),
-) -> GenerationTaskRetryResponse:
-    """重试失败任务（仅 failed 可重试，否则 422；受理态 queued）。"""
-    return tasks_orch.retry_generation_task(session, executor, task_id)
+@router.get("/generation/runs/{run_id}")
+def get_generation_run(
+    run_id: str,
+    settings: Settings = Depends(get_settings_dep),
+) -> dict:
+    """run 详情：meta + progress 尾部（+ open 审计内联）。"""
+    return runs_orch.get_run_state(run_id, settings)
 
 
-@router.get("/assets/{asset_id}/tags", response_model=list[AssetTagOut])
-def list_asset_tags(
-    asset_id: str, session: Session = Depends(get_session)
-) -> list[AssetTagOut]:
-    """资产正式挂载标签（asset_tag 权威口径；origin/目录列编排层解析）。"""
-    return generation_orch.list_asset_tags(session, asset_id)
+@router.get("/generation/runs/{run_id}/results",
+            response_model=list[GenerationRunResultOut])
+def get_generation_run_results(
+    run_id: str,
+    settings: Settings = Depends(get_settings_dep),
+) -> list[GenerationRunResultOut]:
+    """run 正典结果（results.json 透传；响应模型无任何审核字段）。"""
+    return runs_orch.get_run_results(run_id, settings)
+
+
+@router.get("/generation/runs/{run_id}/files/{name:path}")
+def get_generation_run_file(
+    run_id: str,
+    name: str,
+    settings: Settings = Depends(get_settings_dep),
+):
+    """run 产物下载（白名单守卫；llm_raw/<资产>.json 与 audit/ 报告按需放行）。
+
+    `name` 用 path 转换器（白名单项可含子路径，如 llm_raw/<资产>.json）；
+    穿越与白名单外形态由 resolve_run_file 守卫拦（404）。
+    """
+    return runs_orch.get_run_file(settings, run_id, name)

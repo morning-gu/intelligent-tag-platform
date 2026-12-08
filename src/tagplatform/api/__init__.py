@@ -17,8 +17,9 @@
 
 生命周期（lifespan）：启动时先做首管理员引导（user_account 空表经
 `bootstrap_admin` 创建 admin，密码取 `TAGPLT_ADMIN_PASSWORD`，默认
-admin123），随后构建执行器并孤儿清理（进程重启留下的 running 任务复位
-failed）；关停时 `executor.shutdown()` 等待在途任务。
+admin123），随后构建执行器并孤儿清理（进程重启留下的资产构建/标签导入
+在途任务复位 failed；生成侧随任务表退役——run 状态在磁盘 meta，无 DB
+在途行）；关停时 `executor.shutdown()` 等待在途任务。
 
 全 API 保护（阶段 3 B2）：除 `/health` 外的全部业务 router 在 create_app
 include 时统一挂 `dependencies=[Depends(get_current_user)]`（一处 include
@@ -45,7 +46,7 @@ from tagplatform.capabilities.storage import create_engine_from_url, make_sessio
 from tagplatform.capabilities.embed import Embedder, build_embedder
 from tagplatform.capabilities.llm import make_llm_client
 from tagplatform.settings import Settings, get_settings
-from tagplatform.tasks import TaskExecutor, reset_orphan_running, reset_orphan_tasks
+from tagplatform.tasks import TaskExecutor, reset_orphan_tasks
 from tagplatform.tasks.tag_import import TagImportExecutor
 
 
@@ -146,9 +147,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     - LLM 客户端按 use_mock_llm 构建单例（mock 零网络，测试与冒烟）。
     lifespan：启动时先做首管理员引导（空表创建 admin，密码取
     TAGPLT_ADMIN_PASSWORD，默认 admin123），随后按 generation_workers 构建
-    TaskExecutor（0 = 同步执行）并孤儿清理（生成任务 running、资产构建
-    running 与标签导入 processing 一并复位 failed）；关停时关线程池等待
-    在途任务结束。
+    TaskExecutor（0 = 同步执行，生成 run 的四步执行序住执行器）并孤儿清理
+    （资产构建 running 与标签导入 processing 复位 failed；生成侧随任务表
+    退役，无 DB 在途行）；关停时关线程池等待在途任务结束。
     """
     if settings is None:
         settings = get_settings()
@@ -173,8 +174,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             prompt_sample_dir=settings.mtg_prompt_sample_dir, settings=settings)
         app.state.tag_import_executor = TagImportExecutor(app.state.session_factory, app.state.embedder)
         try:
-            with app.state.session_factory() as session:
-                reset_orphan_running(session)
             reset_orphan_tasks(app.state.engine)
             yield
         finally:

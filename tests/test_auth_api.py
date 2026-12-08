@@ -171,7 +171,7 @@ def test_protected_api_without_cookie_401_health_open(client):
     assert client.get("/api/v1/tags").status_code == 401
     assert client.get("/api/v1/import/tasks").status_code == 401
     assert client.get("/api/v1/assets").status_code == 401
-    assert client.get("/api/v1/generation/tasks").status_code == 401
+    assert client.get("/api/v1/generation/runs").status_code == 401
     assert client.get("/api/v1/prompts").status_code == 401
     # health 例外：无 cookie 仍 200 且返回 ok
     health = client.get("/health")

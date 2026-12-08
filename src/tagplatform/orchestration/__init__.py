@@ -16,8 +16,8 @@
 
 - `_shared.py`    跨域公共装配：pre_asset_tag 行输出三件套、导入结果摘要、
                   标签库导出归档
-- `tasks.py`      生成任务生命周期（创建/列表/详情/质量评估重跑/任务重跑）
-- `generation.py` 资产正式挂载视图（GET /assets/{asset_id}/tags）
+- `generation_runs.py`  生成 run 生命周期（创建/列表/详情/结果/产物，
+                  Task 7：run 磁盘正典 + 自动入库）
 - `tags.py`       标签库查询/导入/生命周期/导出 + 标签库统计视图（library/ingest）
 - `review.py`     审核操作（单条/批量）与审核列表/筛选
 - `imports.py`    标签导入任务（接收/列表/详情/导出/撤销）

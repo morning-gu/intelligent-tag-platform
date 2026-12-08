@@ -69,8 +69,8 @@ class TagFilter(Protocol):
     - `name` 唯一标识环节（同一 name 不可重复注册）；
     - `filter` 返回 `FilterOutcome`；允许返回空列表（全部丢弃，任务仍算
       成功——同"生成不出来不算失败"）；
-    - 环节内异常直接上抛：由执行序列（execute.run_generation_task）的
-      任务级事务统一落 failed 并回滚。
+    - 环节内异常直接上抛：由执行序列（TaskExecutor 的 run 四步序，核心
+      循环对资产级失败记录后继续）捕获记档；
     """
 
     name: str

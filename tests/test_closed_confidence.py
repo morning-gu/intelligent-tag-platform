@@ -51,7 +51,7 @@ from tagplatform.services.generation.closed.parse import LLMParseError
 from tagplatform.settings import get_settings
 from tests.library_fixture import write_library
 
-from tests.test_task_runner import _make_task, _seed_catalog, _CONTENT_DATA
+from tests.test_task_runner import _CONTENT_DATA, _seed_catalog
 
 
 # ---- 纯数学层：Cmod / Sevi ----
