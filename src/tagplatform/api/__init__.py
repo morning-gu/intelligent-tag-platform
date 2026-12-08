@@ -12,6 +12,9 @@
   评测对业务表只读、产物只写 settings.eval_output_root，Task 6）；
 - `get_open_eval`：app 级开放评测服务单例（同上，产物只写
   settings.open_eval_output_root，open-eval Task 6）；
+- `get_dataset_root_state`：数据集浏览根状态单例（Task 8：进程内 override、
+  重启回落 settings.eval_dataset_root；与评测侧闭环服务的 override 各持
+  一份互不串扰）；
 - `get_current_user` / `require_admin`（api/depends.py）：会话认证两级
   门槛（阶段 3 B2）。
 
@@ -112,23 +115,31 @@ def get_tag_import_executor(request: Request) -> TagImportExecutor:
     return request.app.state.tag_import_executor
 
 
+# 数据集浏览根状态类型（Task 8）：依赖定义在 router 导入之前（见模块尾注）
+from tagplatform.orchestration.content import DatasetRootState  # noqa: E402
+
+
+def get_dataset_root_state(request: Request) -> DatasetRootState:
+    """数据集浏览根状态依赖：create_app 构建的 app 级单例
+    （进程内 override，重启回落 settings 默认，见 orchestration.content）。"""
+    return request.app.state.dataset_root_state
+
+
 from tagplatform.api.depends import get_current_user, require_admin  # noqa: E402
 
 from tagplatform.api.routers import (  # noqa: E402  (须在依赖定义之后)
     auth,
     config,
-    content,
+    dataset,
     generation,
     health,
     imports,
     library,
-    media,
     metrics,
     prompts,
     review,
     tags,
     users,
-    video,
 )
 from tagplatform.api.routers import eval as eval_router  # noqa: E402
 
@@ -214,6 +225,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.websearch_eval = WebSearchEvalService(
         app.state.llm, app.state.embedder, settings,
         dataset_root_owner=app.state.closed_eval)
+    # 数据集浏览根状态（Task 8）：app 级单例——进程内 override、重启回落
+    # settings.eval_dataset_root（数据集布局 data/<asset_id>/content.json 与
+    # MovieTags 同构）；与评测闭环服务的 override 互不串扰（各持一份）
+    app.state.dataset_root_state = DatasetRootState(settings.eval_dataset_root)
     app.state.closed_eval.busy_probe = (
         lambda: (app.state.open_eval.active_run_id_lockless()
                  or app.state.websearch_eval.active_run_id_lockless()))
@@ -231,13 +246,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(tags.router, dependencies=protected_deps)
     app.include_router(library.router, dependencies=protected_deps)
     app.include_router(imports.router, dependencies=protected_deps)
-    app.include_router(content.router, dependencies=protected_deps)
-    app.include_router(media.router, dependencies=protected_deps)
+    app.include_router(dataset.router, dependencies=protected_deps)
     app.include_router(generation.router, dependencies=protected_deps)
     app.include_router(prompts.router, dependencies=protected_deps)
     app.include_router(users.router, dependencies=protected_deps)
     app.include_router(review.router, dependencies=protected_deps)
-    app.include_router(video.router, dependencies=protected_deps)
     app.include_router(metrics.router, dependencies=protected_deps)
     app.include_router(config.router, dependencies=protected_deps)
     app.include_router(eval_router.router, dependencies=protected_deps)

@@ -1,19 +1,17 @@
-"""内容 JSON 的存储形态与读取。
+"""内容 JSON 的读取与形态判别（跨域共享的领域工具）。
 
-`media_asset.content_json` 一律存**上游模板形态**（`new_json.txt`：每个
-字段都在，缺值 null、空列表 []），由 `content_template.to_template()` 归一化
-后写入；`GET /assets/{id}/content` 也按同一形态返回。
-
-平台内部仍需要归一化结构（生成标签、渲染 prompt、算证据），所以在**读**的
-时候才转换一次：`load_content()` 判别存储形态后返回 `ContentJSON`。
+数据层重构 Task 8：DB 资产登记链（media_asset.content_json 的模板形态
+存取，content_import/content_template）随内容管理切数据集浏览下线；
+本模块保留的职责是**读**——`load_content()` 判别两种历史形态后返回
+平台内部 `ContentJSON`（数据集 content.json 的读取入口
+`dataset.load_dataset_content` 走这里；平台内部形态的旧数据同样可读，
+不需要迁移）。
 
 判别规则（两种形态的互斥特征）：
 - 上游模板：`content.description` + `scenes[].start_ms`
 - 平台内部：`content.summary` + `scenes[].time_range`
-
-历史数据（2026-11 之前导入的内部形态）继续可读，不需要迁移；读端点会把它
-按模板反推（情绪 code 词表反查，见 `content_template`）。
 """
+
 from __future__ import annotations
 
 import json

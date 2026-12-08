@@ -48,10 +48,9 @@ from tagplatform.orchestration._shared import (
     _build_export_archive,
 )
 from tagplatform.services.content.ingest import recent_ingest
-from tagplatform.services.content.reset import active_task_counts
 from tagplatform.services.tags.governance import run_governance
 from tagplatform.services.tags.library import parse_aliases, try_load_library
-from tagplatform.services.tags.reset import clear_library
+from tagplatform.services.tags.reset import active_task_counts, clear_library
 from tagplatform.tasks.tag_import import TagImportFileError, parse_upload
 
 

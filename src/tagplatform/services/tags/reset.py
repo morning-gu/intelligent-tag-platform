@@ -1,17 +1,18 @@
 """标签数据与标签库的级联清空原语（clear-reset Task 1）。
 
-五操作矩阵（spec §1）中 ①②③ 的删除半径落在本模块；④⑤ 经
-services.content.reset 组合调用本模块的组合原语。删除顺序 FK 子先父后：
-pre_asset_tag → asset_tag → tag_quality_evaluation → tag_generation_task
-→（③）tag_define → tag_catalog。
+五操作矩阵（spec §1）中 ①②③ 的删除半径落在本模块。删除顺序 FK 子先
+父后：pre_asset_tag → asset_tag → tag_quality_evaluation → tag_generation_task
+→（③）tag_define → tag_catalog。（①② 的作用域展开——资产闭包——原由
+services.content.reset 提供，随内容资产链下线删除，Task 8 起本模块不再
+组合 ④⑤；① 直接按显式 asset_id 集合清空。）
 
 分层红线：本模块属 services 层，不得 import fastapi / sqlalchemy.orm 之外
 的 web 框架；HTTP 错误映射在 orchestration 层。
 
 事务契约：`delete_tag_data_rows` 是组合原语——只删不 commit，由组合方
-（`clear_library` / content 侧 `delete_assets`）保证"每操作单事务"；
-`clear_tag_data` 独立使用时自持事务（末尾一次 commit）。dry_run 与实删
-共用同一计数实现（先 COUNT 后 DELETE，数字同源不漂移）。
+（`clear_library`）保证"每操作单事务"；`clear_tag_data` 独立使用时自持
+事务（末尾一次 commit）。dry_run 与实删共用同一计数实现（先 COUNT 后
+DELETE，数字同源不漂移）。
 """
 
 from collections.abc import Collection
@@ -20,11 +21,13 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from tagplatform.capabilities.storage.models import (
+    AssetBuildTask,
     AssetTag,
     PreAssetTag,
     TagCatalog,
     TagDefine,
     TagGenerationTask,
+    TagImportTask,
     TagQualityEvaluation,
 )
 
@@ -130,3 +133,33 @@ def clear_library(session: Session, *, dry_run: bool = False) -> dict[str, int]:
     session.query(TagCatalog).delete(synchronize_session=False)
     session.commit()
     return counts
+
+
+def active_task_counts(session: Session,
+                       asset_ids: Collection[str] | None = None
+                       ) -> dict[str, int]:
+    """守卫计数：running 生成/构建（按资产行集合过滤，None=全库）+
+    processing 导入（恒全库）。queued 不计（spec §3.3：删除即取消）。
+
+    原住 services.content.reset（clear-reset Task 1），随内容资产删除链
+    下线迁入（Task 8）——唯一存活消费方是 ③ 清空标签库前的并发守卫
+    （orchestration/tags）。口径不变：running 生成（TagGenerationTask）/
+    running 构建（AssetBuildTask——任务表随媒体链退役后恒空行，读侧照数
+    不误报）/ processing 导入（TagImportTask）。
+    """
+    def _running(status, model_pk, status_col, filter_col):
+        q = session.query(func.count(model_pk)).filter(status_col == status)
+        if asset_ids is not None:
+            q = q.filter(filter_col.in_(asset_ids))
+        return q.scalar() or 0
+
+    return {
+        "running_generation": _running("running", TagGenerationTask.task_id,
+                                       TagGenerationTask.status,
+                                       TagGenerationTask.asset_id),
+        "running_build": _running("running", AssetBuildTask.task_id,
+                                  AssetBuildTask.status,
+                                  AssetBuildTask.asset_id),
+        "processing_import": session.query(func.count(TagImportTask.task_id))
+        .filter(TagImportTask.status == "processing").scalar() or 0,
+    }

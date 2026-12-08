@@ -10,8 +10,8 @@ fixture：登录是冒烟链路的第 1 步，须由用例自己断言，而非 
 2. POST /api/v1/tags/import 层级 Excel（openpyxl 内存造三级行）→
    {task_id, summary}，total/inserted 均 == 30（v2 口径仅计标签行，
    目录行不进任何计数）；
-3. POST /api/v1/content/import（platform 适配器形状 JSON）→ asset_id，
-   详情 recognized=True；
+3. 内容落数据集根（`data/<asset_id>/content.json`——DB 资产登记链已随
+   Task 8 下线，生成/审核全程不再依赖 media_asset 行）；
 4. POST /api/v1/generation/runs mode="closed"（数据集根指向同一份内容
    落盘；MockLLM/MockEmbedder 经 Settings 环境开关默认接入；workers=0
    同步）→ run succeeded；GET /generation/runs/{id}/results 非空
@@ -43,7 +43,6 @@ import openpyxl
 import pytest
 from fastapi.testclient import TestClient
 
-from tagplatform.capabilities.storage.models import MediaAsset
 
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "content_movie.json"
 CONTENT_FIXTURE_DICT = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
@@ -137,23 +136,18 @@ def test_fresh_db_smoke_full_chain(smoke_client, tmp_path):
     assert task_detail.status_code == 200
     assert task_detail.json()["status"] == "completed"
 
-    # 3. 导入内容（platform 适配器形状 JSON）→ asset_id + 场景资产行
-    resp = client.post("/api/v1/content/import", json={
-        "kind": "platform", "video_root": None, "data": CONTENT_FIXTURE_DICT})
-    assert resp.status_code == 200, resp.text
-    asset_id = resp.json()["asset_id"]
+    # 3. 内容落数据集根（run 正典链路读 data/<asset_id>/content.json；DB
+    #    资产登记链已随 Task 8 下线——生成/审核全程不依赖 media_asset 行，
+    #    待审行的 asset_name 快照来自 content.json 本身）
+    asset_id = CONTENT_FIXTURE_DICT["asset"]["asset_id"]
     assert asset_id == "movie_001"
-    assert resp.json()["scene_asset_ids"] == ["movie_001::scene_001"]
-    detail = client.get(f"/api/v1/assets/{asset_id}")
-    assert detail.status_code == 200 and detail.json()["recognized"] is True
-
-    # 4. closed 生成 run：同步模式（workers=0）POST 返回即终态 succeeded；
-    #    内容同一份落数据集根（run 正典链路读 data/<asset_id>/content.json），
-    #    GET results 响应 = 正典键集（无审核字段——审核口径在 review 端点）
     dataset_root = tmp_path / "dataset"
     (dataset_root / "data" / asset_id).mkdir(parents=True)
     (dataset_root / "data" / asset_id / "content.json").write_text(
         json.dumps(CONTENT_FIXTURE_DICT, ensure_ascii=False), encoding="utf-8")
+
+    # 4. closed 生成 run：同步模式（workers=0）POST 返回即终态 succeeded；
+    #    GET results 响应 = 正典键集（无审核字段——审核口径在 review 端点）
     resp = client.post("/api/v1/generation/runs", json={
         "dataset_root": str(dataset_root), "mode": "closed",
         "policy": {"max_tags": 30, "min_confidence": 0.5}})
@@ -179,13 +173,15 @@ def test_fresh_db_smoke_full_chain(smoke_client, tmp_path):
     assert first["evidence"][0]["end_ms"] == 180000
 
     # 召回中间量钉死（消静默退化：治理导入漏算向量/召回行被拦减少时在此
-    # 暴露，而非仅靠 MockLLM 选中概率兜底）——按 runner 同款路径复算：
+    # 暴露，而非仅靠 MockLLM 选中概率兜底）——按 runner 同款路径复算
+    # （内容读数据集文件，与执行器同源）：
     # 30 枚导入标签全量召回（top_k=50 ≥ 每目录 10 枚）
-    from tagplatform.services.content.content_io import load_content
+    from tagplatform.services.content.dataset import load_dataset_content
     from tagplatform.services.generation.closed.recall import embed_content_texts, recall_candidates
     from tagplatform.services.tags.library import load_library
+    content = load_dataset_content(
+        dataset_root / "data" / asset_id / "content.json")
     with client.app.state.session_factory() as s:
-        content = load_content(s.get(MediaAsset, asset_id).content_json)
         candidates = recall_candidates(load_library(s),
                                        client.app.state.embedder,
                                        embed_content_texts(content), top_k=50)

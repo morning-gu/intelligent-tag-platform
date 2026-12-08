@@ -1,9 +1,13 @@
-"""clear-reset Task 2 API 测试：五端点 + 两预览的契约。
+"""clear-reset Task 2 API 测试：③ 清空标签库 + 预览的契约（Task 8 修剪）。
 
 覆盖 spec §3.1/§3.3：counts 九键精确断言、preview 与 DELETE 同数、
-404（未知资产）/409（running 生成构建、processing 导入）/403（reviewer）/
-401（未登录）、queued 随删不设防、③ 后既有接口空库可用、③ 幸存
-（导入批次/审计日志）。
+409（running 生成构建、processing 导入）/403（reviewer）/401（未登录）、
+③ 后既有接口空库可用、③ 幸存（导入批次/审计日志）。
+
+Task 8：①②④⑤ 端点（/assets/{id}/tags、/content/tags、/assets/{id}、
+/assets、/content/clear-preview）随内容资产链下线删除，本文件只剩 ③
+（DELETE /api/v1/tags + GET /api/v1/tags/clear-preview）与同步导入的
+processing 守卫锚点。
 """
 
 from fastapi.testclient import TestClient
@@ -23,14 +27,9 @@ from tagplatform.capabilities.storage.models import (
     TagQualityEvaluation,
 )
 
-# admin 专属的七个端点（403/401 用例逐一探测）
+# admin 专属的两个端点（403/401 用例逐一探测）
 _ENDPOINTS = [
-    ("delete", "/api/v1/assets/m1/tags"),
-    ("delete", "/api/v1/content/tags"),
     ("delete", "/api/v1/tags"),
-    ("delete", "/api/v1/assets/m1"),
-    ("delete", "/api/v1/assets"),
-    ("get", "/api/v1/content/clear-preview?scope=all-tags"),
     ("get", "/api/v1/tags/clear-preview"),
 ]
 
@@ -40,14 +39,11 @@ def _db(client):
 
 
 def _seed(client):
-    """形状同 Task 1 夹具：m1(movie)+s1/s2(scene)+m2(movie)，m1 全链数据。"""
+    """m1(movie)+m2(movie)；m1 挂全链标签数据（④⑤ 端点已删，资产行只做
+    ①作用域过滤的历史形态陪衬）。"""
     with _db(client) as s:
         s.add_all([
             MediaAsset(asset_id="m1", asset_type="movie", title="片一"),
-            MediaAsset(asset_id="m1-s1", asset_type="scene", parent_id="m1",
-                       title="场一"),
-            MediaAsset(asset_id="m1-s2", asset_type="scene", parent_id="m1",
-                       title="场二"),
             MediaAsset(asset_id="m2", asset_type="movie", title="片二"),
         ])
         task = TagGenerationTask(task_id="g1", asset_id="m1", mode="closed",
@@ -72,67 +68,23 @@ def _seed(client):
         s.commit()
 
 
-def test_clear_asset_tags_endpoint(client):
+def test_clear_library_endpoint(client):
+    """③ 清空标签库：两库表 + 全部标签数据清零，资产与批次幸存。"""
     _seed(client)
-    resp = client.delete("/api/v1/assets/m1/tags")
+    resp = client.delete("/api/v1/tags")
     assert resp.status_code == 200
     body = resp.json()
     assert body["ok"] is True
     assert body["counts"] == {
         "pre_asset_tag": 2, "asset_tag": 1, "generation_tasks": 1,
         "quality_evaluations": 1, "asset_build_task": 0, "media_assets": 0,
-        "scenes": 0, "tag_define": 0, "tag_catalog": 0,
+        "scenes": 0, "tag_define": 7, "tag_catalog": 5,
     }
     with _db(client) as s:
         for model in (PreAssetTag, AssetTag, TagGenerationTask,
-                      TagQualityEvaluation):
+                      TagQualityEvaluation, TagDefine, TagCatalog):
             assert s.query(model).count() == 0
-        assert s.query(MediaAsset).count() == 4
-        assert s.query(TagDefine).count() == 7
-
-
-def test_delete_asset_endpoint(client):
-    _seed(client)
-    resp = client.delete("/api/v1/assets/m1")
-    assert resp.status_code == 200
-    assert resp.json()["counts"] == {
-        "pre_asset_tag": 2, "asset_tag": 1, "generation_tasks": 1,
-        "quality_evaluations": 1, "asset_build_task": 1, "media_assets": 1,
-        "scenes": 2, "tag_define": 0, "tag_catalog": 0,
-    }
-    with _db(client) as s:
-        for asset_id in ("m1", "m1-s1", "m1-s2"):
-            assert s.get(MediaAsset, asset_id) is None
-        assert s.get(MediaAsset, "m2") is not None
-        assert s.query(AssetBuildTask).count() == 0
-        assert s.query(TagDefine).count() == 7  # 库幸存
-
-
-def test_preview_matches_delete_counts(client):
-    _seed(client)
-    preview = client.get(
-        "/api/v1/content/clear-preview?scope=all-assets")
-    assert preview.status_code == 200
-    pv = preview.json()
-    assert pv["scope"] == "all-assets"
-    deleted = client.delete("/api/v1/assets")
-    assert deleted.json()["counts"] == pv["counts"]  # 九键逐项相等
-
-
-def test_preview_asset_scopes(client):
-    _seed(client)
-    ok = client.get(
-        "/api/v1/content/clear-preview?scope=asset-tags&asset_id=m1")
-    assert ok.status_code == 200
-    assert ok.json()["counts"]["pre_asset_tag"] == 2
-    missing = client.get("/api/v1/content/clear-preview?scope=asset-tags")
-    assert missing.status_code == 422
-    bad_scope = client.get(
-        "/api/v1/content/clear-preview?scope=library")
-    assert bad_scope.status_code == 422
-    unknown = client.get(
-        "/api/v1/content/clear-preview?scope=asset&asset_id=nope")
-    assert unknown.status_code == 404
+        assert s.query(MediaAsset).count() == 2  # 资产幸存
 
 
 def test_tags_preview_endpoint(client):
@@ -146,29 +98,21 @@ def test_tags_preview_endpoint(client):
     assert body["counts"]["pre_asset_tag"] == 2
 
 
-def test_unknown_asset_404(client):
-    _seed(client)
-    assert client.delete("/api/v1/assets/nope/tags").status_code == 404
-    assert client.delete("/api/v1/assets/nope").status_code == 404
-
-
 def test_running_tasks_409(client):
+    """③ 清库守卫：running 生成/构建任务在途 → 409。"""
     _seed(client)
     with _db(client) as s:
         s.add(TagGenerationTask(task_id="g-run", asset_id="m1",
                                 mode="closed", status="running"))
         s.commit()
-    blocked = client.delete("/api/v1/assets/m1/tags")  # ① 作用域内 running
+    blocked = client.delete("/api/v1/tags")
     assert blocked.status_code == 409
     assert "生成/构建任务正在执行" in blocked.json()["detail"]
     with _db(client) as s:
         s.add(AssetBuildTask(task_id="b-run", asset_id="m2",
                              movie_id="tt2", status="running"))
         s.commit()
-    assert client.delete("/api/v1/content/tags").status_code == 409  # ②
-    assert client.delete("/api/v1/assets").status_code == 409  # ⑤
-    # ④ 单删该资产：b-run 挂在 m2，闭包内 running → 409
-    assert client.delete("/api/v1/assets/m2").status_code == 409
+    assert client.delete("/api/v1/tags").status_code == 409
 
 
 def test_processing_import_409_library_only(client):
@@ -180,8 +124,6 @@ def test_processing_import_409_library_only(client):
     blocked = client.delete("/api/v1/tags")  # ③
     assert blocked.status_code == 409
     assert "标签导入任务正在执行" in blocked.json()["detail"]
-    fine = client.delete("/api/v1/content/tags")  # ② 导入不涉 content 域
-    assert fine.status_code == 200
 
 
 def test_library_clear_keeps_api_usable(client):
@@ -190,9 +132,7 @@ def test_library_clear_keeps_api_usable(client):
     tags = client.get("/api/v1/tags")
     assert tags.status_code == 200
     assert tags.json()["items"] == []
-    assert client.get("/api/v1/assets").status_code == 200
-    assert client.delete("/api/v1/assets").status_code == 200  # ⑤
-    assert client.get("/api/v1/tags").status_code == 200  # ⑤ 后库仍在
+    assert client.get("/api/v1/tags").status_code == 200  # ③ 后库仍在
 
 
 def test_admin_only_403(client):

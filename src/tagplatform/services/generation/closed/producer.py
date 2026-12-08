@@ -109,7 +109,7 @@ from tagplatform.services.generation.closed.tag_block import (
 from tagplatform.services.tags.library import DIR_ASSET
 from tagplatform.services.generation.closed.parse import LLMParseError, parse_closed_output
 from tagplatform.services.tags.mounting import Mount, resolve_mount
-from tagplatform.services.content.movie_import import resolve_scene_frames
+from tagplatform.services.content.frames import resolve_scene_frames
 from tagplatform.settings import get_settings
 
 logger = logging.getLogger(__name__)
