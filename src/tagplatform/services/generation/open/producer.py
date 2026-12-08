@@ -22,8 +22,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from sqlalchemy.orm import Session
-
 from tagplatform.services.generation.base import GenerationSpec, ProducedTag, register_producer
 from tagplatform.services.generation.open.mtg.pipeline import MTG_VERSION, run_open_generation
 from tagplatform.settings import Settings
@@ -36,8 +34,8 @@ class OpenTagProducer:
     builds_prompt = True
     prompt_version = MTG_VERSION
 
-    def produce(self, spec: GenerationSpec, session: Session, llm,
-                embedder, judge_client=None,
+    def produce(self, spec: GenerationSpec, llm, embedder,
+                judge_client=None,
                 settings: Settings | None = None,
                 trace=None,
                 report_dir: Path | None = None) -> list[ProducedTag]:
@@ -49,7 +47,7 @@ class OpenTagProducer:
         重构 Task 2）——None 时流水线兜底 output_root/generation/audit，
         run 内调用方传 run_dir/audit。
         """
-        return run_open_generation(spec, session, llm, embedder,
+        return run_open_generation(spec, llm, embedder,
                                    judge_client=judge_client, settings=settings,
                                    report_dir=report_dir)
 

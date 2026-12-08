@@ -585,8 +585,8 @@ class WebSearchEvalService:
         """单片干跑（线程池内执行）：produce 共 1+RETRY_PER_MOVIE 次尝试。
 
         每次尝试：load（数据集快照根）→ build_spec（起跑装配快照渲染，
-        纯内存零 DB）→ produce（不写库；session=None——producer 本不落
-        库）。produce 失败清空产出（半截产出不可信）。成功后产出二分：
+        纯内存零 DB）→ produce（不写库；协议无 session 形参——producer
+        本不落库）。produce 失败清空产出（半截产出不可信）。成功后产出二分：
         origin=generated → 奖项新词行，origin=catalog → 素材来源命中行；
         片级置信度取产出行首条的 confidence（同一片的行同值：1.0=有检索
         资料 / 0.0=无；零产出按 0.0——检索到资料但抽取为空无从判定，与
@@ -605,7 +605,7 @@ class WebSearchEvalService:
                                   task_id=tt, asset_id=tt,
                                   run_id=f"{job.run_id}:{tt}")
                 produced = job.context.producer.produce(
-                    spec, None, self._llm, self._embedder)
+                    spec, self._llm, self._embedder)
                 error = None
                 break
             except Exception as exc:  # noqa: BLE001 —— 单片失败兜底：记 error 继续收敛

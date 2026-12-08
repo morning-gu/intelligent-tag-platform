@@ -57,7 +57,7 @@ class _StubProducer:
     builds_prompt: bool = True   # 跳过 DB 模板，避免依赖 prompts 表
     prompt_version: str = "stub"
 
-    def produce(self, spec, session, llm, embedder):
+    def produce(self, spec, llm, embedder):
         return [
             ProducedTag(
                 origin="catalog", tag_id="tag_revenge", tag_name="复仇",

@@ -28,7 +28,7 @@ def test_open_dir_scope_limits_new_tag_dirs(content_fixture):
     """dir_ids 只留 dir_theme：新词全部归到该目录、挂 content。"""
     spec = _spec(content_fixture, "p1",
                  GenerationPolicy(min_confidence=0.5, dir_ids=["dir_theme"]))
-    out = OpenTagProducer().produce(spec, None, MOCK_LLM, MOCK_EMBEDDER)
+    out = OpenTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
     assert out
     assert {t.dir_id for t in out} == {"dir_theme"}
     assert {t.target_type for t in out} == {"content"}
@@ -38,13 +38,13 @@ def test_open_dir_scope_character_without_cast_drops(content_fixture):
     """范围只剩角色目录、素材里没有角色 → 挂载点解析失败，全丢（不挂错）。"""
     spec = _spec(content_fixture, "p1b",
                  GenerationPolicy(min_confidence=0.5, dir_ids=["dir_char"]))
-    assert OpenTagProducer().produce(spec, None, MOCK_LLM, MOCK_EMBEDDER) == []
+    assert OpenTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER) == []
 
 
 def test_open_allow_new_tags_false_still_produces_new_words(content_fixture):
     spec = _spec(content_fixture, "p2",
                  GenerationPolicy(dir_ids=["dir_theme"], allow_new_tags=False))
-    out = OpenTagProducer().produce(spec, None, MOCK_LLM, MOCK_EMBEDDER)
+    out = OpenTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
     assert any(tag.origin == "generated" and tag.dir_id == "dir_theme" for tag in out)
 
 
@@ -61,7 +61,7 @@ def test_open_max_tags_per_dir_caps_output(content_fixture):
                "description": "多线叙事", "status": "active"}])
     spec = _spec(_with_two_scenes(content_fixture), "p3",
                  GenerationPolicy(max_tags_per_dir=1, dir_ids=["dir_theme"]))
-    out = OpenTagProducer().produce(spec, None, MOCK_LLM, MOCK_EMBEDDER)
+    out = OpenTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
     assert [t.dir_id for t in out if t.origin == "generated"] == ["dir_theme"]
     assert [t.tag_id for t in out if t.origin == "catalog"] == ["tag_extra"]
 
@@ -75,4 +75,4 @@ def test_closed_respects_dir_scope(session, content_fixture):
                "applicable_scope": "content", "description": "", "aliases": []}])
     spec = _spec(content_fixture, "p5", GenerationPolicy(dir_ids=["dir_empty"]))
     with pytest.raises(ValueError, match="候选标签为空"):
-        ClosedTagProducer().produce(spec, session, MOCK_LLM, MOCK_EMBEDDER)
+        ClosedTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)

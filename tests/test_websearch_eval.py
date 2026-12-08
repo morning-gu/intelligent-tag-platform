@@ -11,8 +11,8 @@ test_generation_websearch.py 覆盖。本测试无评审替身——联网搜索
 
 1. 跑完写盘六件：meta.json / progress.jsonl / raw_results.json /
    report.json / report.md / metrics.csv（+ 运行中 live.json）；
-2. FakeWebSearchProducer 收到 session=None（producer 不持会话，池饿死
-   纪律）；
+2. FakeWebSearchProducer 收到正确 run_id 形态（produce 协议无 session
+   形参——Task 4，池饿死纪律由结构保证）；
 3. produce 熔断：完成序连续 ABORT_CONSECUTIVE 片失败 → aborted；
 4. 三方互斥（closed/open/websearch）：任一对端活跃 → 本服务 start
    RunBusyError；对端探针组合两对端；
@@ -202,7 +202,7 @@ class _GateLLM(MockLLMClient):
 class FakeWebSearchProducer:
     """WebSearchProducer 替身：canned 产出 + 调用记录（无审计契约）。
 
-    - 记录每次 produce 的 (task_id, asset_id, run_id, session)——
+    - 记录每次 produce 的 (task_id, asset_id, run_id)——
       websearch 运行器无 audit 目录契约，无需镜像审计落盘；
     - `gate` 非空时 produce 阻塞其上（busy/取消用例的时间窗）；
     - `fail_all` / `fail_tts` 注入 produce 失败（熔断用例，每次尝试都抛）。
@@ -238,9 +238,9 @@ class FakeWebSearchProducer:
         self._fail_all = fail_all
         self._fail_tts = set(fail_tts or ())
 
-    def produce(self, spec, session, llm, embedder, trace=None) -> list:
+    def produce(self, spec, llm, embedder, trace=None) -> list:
         self.calls.append({"task_id": spec.task_id, "asset_id": spec.asset_id,
-                           "run_id": spec.run_id, "session": session})
+                           "run_id": spec.run_id})
         if self._gate is not None:
             self._gate.wait(10)
         if self._fail_all or spec.asset_id in self._fail_tts:
@@ -455,10 +455,9 @@ def test_run_completes_writes_all_artifacts(websearch_setup):
             meta["failed"]) == ("succeeded", 2, 2, 0)
     assert meta["policy"]["search_provider"] == "bocha"
 
-    # producer 收到 session=None 与正确 run_id 形态
+    # producer 收到正确的 task/run_id 形态（无 session 形参——Task 4）
     assert {c["asset_id"] for c in fake.calls} == {"tt0000001", "tt0000002"}
     call = next(c for c in fake.calls if c["asset_id"] == "tt0000001")
-    assert call["session"] is None  # producer 不持会话（池饿死纪律）
     assert call["task_id"] == "tt0000001"
     assert call["run_id"] == f"{run_id}:tt0000001"
 

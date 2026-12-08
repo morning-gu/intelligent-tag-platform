@@ -27,8 +27,6 @@ from __future__ import annotations
 
 import logging
 
-from sqlalchemy.orm import Session
-
 from tagplatform.capabilities.tools.search import (
     SearchHit,
     build_web_search_tool,
@@ -169,7 +167,7 @@ class WebSearchProducer:
 
     # ------------------------------------------------------------- 主流程
 
-    def produce(self, spec: GenerationSpec, session: Session, llm, embedder,
+    def produce(self, spec: GenerationSpec, llm, embedder,
                 trace=None) -> list[ProducedTag]:
         """产出奖项新词 + 素材来源库内命中；trace 接受并忽略（漏斗追踪仅 closed 采集）。"""
         settings = self._settings or get_settings()

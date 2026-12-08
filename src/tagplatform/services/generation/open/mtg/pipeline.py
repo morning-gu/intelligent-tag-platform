@@ -13,8 +13,6 @@ from functools import partial
 from itertools import zip_longest
 from pathlib import Path
 
-from sqlalchemy.orm import Session
-
 from tagplatform.capabilities.llm.timing import current_timing, timed_stage, timing_audit
 from tagplatform.services.generation.base import Evidence, GenerationSpec, ProducedTag
 from tagplatform.services.generation.open.mtg import keyframes as keyframes_mod
@@ -797,7 +795,7 @@ def _build_report(settings: Settings, spec: GenerationSpec, llm, contents,
     }
 
 
-def run_open_generation(spec: GenerationSpec, session: Session, llm, embedder,
+def run_open_generation(spec: GenerationSpec, llm, embedder,
                         judge_client=None,
                         settings: Settings | None = None,
                         report_dir: Path | None = None) -> list[ProducedTag]:

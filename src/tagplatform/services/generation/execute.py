@@ -106,7 +106,7 @@ def run_generation_task(
        语义）→ build_spec（content 文本渲染进模板，纯内存）；
     5. policy_json 空 → 默认 GenerationPolicy，否则按 JSON 构造（load 级
        完成，坏 JSON 原样外抛走任务级事务落 failed）；
-    6. context.producer.produce(spec, session, llm, embedder)——任一异常：
+    6. context.producer.produce(spec, llm, embedder)——任一异常：
        回滚半截写入后置 failed（error=str(e)、finished_at）、commit、返回
        task（不 re-raise，调用方看状态）；
     7. persist_tags 写 pre_asset_tag（不 commit，随终态同事务落库）；
@@ -158,11 +158,12 @@ def run_generation_task(
         spec = build_spec(context, content=content, task_id=task.task_id,
                           asset_id=asset_id, run_id=run_id)
         spec.prompt_samples = prompt_samples
-        # 6. 生成（producer 随 context 携带——注册表分发只在 load 级发生）
+        # 6. 生成（producer 随 context 携带——注册表分发只在 load 级发生；
+        #    Task 4 起 produce 无 session 形参，producer 不持会话）
         if task.mode == "open":
-            tags = context.producer.produce(spec, session, llm, embedder, settings=settings)
+            tags = context.producer.produce(spec, llm, embedder, settings=settings)
         else:
-            tags = context.producer.produce(spec, session, llm, embedder)
+            tags = context.producer.produce(spec, llm, embedder)
         # 6.5 过滤责任链（合 main 的 filtering 能力）：质量评估 → 信息围栏，
         #     通过者才进审核队列。被丢弃的标签不落 pre 表、不以 rejected
         #     落库（rejected = 人工终审语义，重跑跳过）。两环节当前均占位

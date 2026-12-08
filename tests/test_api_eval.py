@@ -1547,7 +1547,7 @@ class _CannedWebsearchProducer:
     builds_prompt = True
     prompt_version = "websearch-fake-v1"
 
-    def produce(self, spec, session, llm, embedder, trace=None):
+    def produce(self, spec, llm, embedder, trace=None):
         from tagplatform.services.generation.base import (
             Evidence, ProducedTag)
 
@@ -1699,9 +1699,9 @@ def test_websearch_cancel_and_delete(client, monkeypatch):
     gate = threading.Event()
 
     class _GateProducer(_CannedWebsearchProducer):
-        def produce(self, spec, session, llm, embedder, trace=None):
+        def produce(self, spec, llm, embedder, trace=None):
             gate.wait(10)
-            return super().produce(spec, session, llm, embedder, trace)
+            return super().produce(spec, llm, embedder, trace)
 
     _fake_producer_module(monkeypatch, _GateProducer())
     start = _websearch_start_run(client)

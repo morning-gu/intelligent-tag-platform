@@ -3,8 +3,10 @@
 契约（brief 三测试 + 支撑钉死）：
 - test_build_spec_pure_memory：build_spec 纯内存零 DB——装配第二级不得
   触碰 try_load_library / get_prompt（模板已随 context 快照携带）；
-- test_load_passes_session_through：load_assembly_context 是装配层唯一
-  DB 交互点，session 参数透传 try_load_library（缺省 None = 全局引擎）；
+- test_load_assembly_context_has_no_session_param /
+  test_load_uses_global_engine_for_library：load_assembly_context 是装配
+  层唯一 DB 交互点，无 session 形参——try_load_library 零实参经全局
+  绑定引擎（Task 4 起）；
 - test_snapshot_isolation_after_db_change：context 装好后变更 DB 库行，
   context 与 build_spec 产出仍用旧库（评测快照语义的单元级验收；服务级
   验收见 test_closed_eval.py::test_run_uses_run_start_library_snapshot）；
@@ -14,6 +16,8 @@
   test_open_mode_skips_template：原 runner.assemble_spec 两测试的两级化
   迁移 + builds_prompt 规则钉死。
 """
+
+import inspect
 
 import tagplatform.services.generation.assemble as assemble_mod
 from tagplatform.services.generation.assemble import (
@@ -58,6 +62,34 @@ def test_build_spec_pure_memory(monkeypatch, content_fixture):
     assert spec.policy is context.policy  # 策略随 context 携带
     assert spec.library is context.library  # 库视图随 context 携带
     assert spec.prompt_text == f"模板 {assemble_mod._render_content_text(content_fixture)}"
+
+
+# ---- Task 4：load_assembly_context 去 session ----
+
+
+def test_load_assembly_context_has_no_session_param():
+    """装配函数无 session 形参（Task 4）：DB 交互经全局绑定引擎。"""
+    params = inspect.signature(load_assembly_context).parameters
+    assert "session" not in params
+    assert list(params) == ["mode", "policy_json"]
+
+
+def test_load_uses_global_engine_for_library(monkeypatch):
+    """装配层唯一 DB 交互点经全局绑定引擎：try_load_library 零实参调用。
+
+    Task 4 去 session 形参后库加载不再透传调用方会话——engine 由
+    capabilities.storage 全局绑定（conftest 的 tag_library 夹具即走该
+    路径），生成（execute）与评测（closed/open/websearch）两侧共用。
+    """
+    calls: list[tuple] = []
+    monkeypatch.setattr(
+        assemble_mod, "try_load_library",
+        lambda *args: calls.append(args) or None)
+
+    context = load_assembly_context("closed")
+
+    assert calls == [()]  # 零实参：不再存在 session 透传路径
+    assert context.library is None  # 桩返回 None，装配照常走无库语义
 
 
 def test_snapshot_isolation_after_db_change(content_fixture):

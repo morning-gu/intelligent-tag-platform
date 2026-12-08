@@ -15,7 +15,7 @@ _ReviewFailStub）替换 `svc._review_client`——make_review_client 的
    接线后 _write_artifacts 末尾组装报告三件套（组装口径归
    test_eval_open_report.py）；
 2. FakeOpenProducer 收到 run 级 settings 副本（modalities / audit 目录
-   生效）与 session=None（producer 不持会话，池饿死纪律）；
+   生效；produce 协议无 session 形参——Task 4，池饿死纪律由结构保证）；
 3. 评审失败契约（spec §6）：产出完整保留、行 review=None、review_error
    落 raw、不计入 produce 失败（failed=0）；
 4. 双熔断各自触发：produce 连败 ≥ABORT_CONSECUTIVE 与评审连败
@@ -199,9 +199,8 @@ def _new_word(name: str, desc: str = "测试新词通用释义", *,
 class FakeOpenProducer:
     """OpenTagProducer 替身：canned 产出 + 调用记录 + 审计落盘契约镜像。
 
-    - 记录每次 produce 的 (task_id, asset_id, run_id, session, settings,
-      report_dir)，供断言 run 级 settings 副本、session=None 与审计目录
-      重定向；
+    - 记录每次 produce 的 (task_id, asset_id, run_id, settings,
+      report_dir)，供断言 run 级 settings 副本与审计目录重定向；
     - `gate` 非空时 produce 阻塞其上（busy/取消用例的时间窗）；
     - `fail_all` / `fail_tts` 注入 produce 失败（熔断用例，每次尝试都抛）；
     - 成功路径镜像真管线的审计契约：report_dir/<task_id>.json——runner 的
@@ -233,10 +232,10 @@ class FakeOpenProducer:
         self._fail_all = fail_all
         self._fail_tts = set(fail_tts or ())
 
-    def produce(self, spec, session, llm, embedder, judge_client=None,
+    def produce(self, spec, llm, embedder, judge_client=None,
                 settings=None, report_dir=None) -> list[ProducedTag]:
         self.calls.append({"task_id": spec.task_id, "asset_id": spec.asset_id,
-                           "run_id": spec.run_id, "session": session,
+                           "run_id": spec.run_id,
                            "settings": settings, "report_dir": report_dir})
         if self._gate is not None:
             self._gate.wait(10)
@@ -337,8 +336,8 @@ def open_setup(tmp_path, root, engine, monkeypatch):
               dataset_root_owner=None) -> tuple[OpenEvalService, FakeOpenProducer]:
         fake = producer if producer is not None else FakeOpenProducer()
 
-        def _fake_load(mode, policy_json="", session=None):
-            ctx = real_load(mode, policy_json, session)
+        def _fake_load(mode, policy_json=""):
+            ctx = real_load(mode, policy_json)
             return replace(ctx, producer=fake)
 
         monkeypatch.setattr(open_service, "load_assembly_context", _fake_load)
@@ -529,16 +528,16 @@ def test_run_completes_writes_all_artifacts(open_setup):
     assert meta.get("warning") is None  # 有交集 → 无 warning
 
 
-def test_producer_receives_run_settings_copy_and_no_session(open_setup):
-    """produce 收到 run 级 settings 副本（modalities 生效）、session=None
-    与 run 级审计目录重定向（report_dir = run_dir/audit，Task 2 参数化）。"""
+def test_producer_receives_run_settings_copy(open_setup):
+    """produce 收到 run 级 settings 副本（modalities 生效）与 run 级审计
+    目录重定向（report_dir = run_dir/audit，Task 2 参数化）；produce 协议
+    无 session 形参（Task 4），producer 不持会话由签名结构保证。"""
     svc, fake = open_setup(settings_kwargs={"mtg_modalities": "script"})
     svc._review_client = _ReviewOkStub()
     modalities_before = svc.settings.mtg_modalities
     run_id = svc.start("emotion", {"mode": "all"}, wait=True)
     assert {c["asset_id"] for c in fake.calls} == {"tt0000001", "tt0000002"}
     call = next(c for c in fake.calls if c["asset_id"] == "tt0000001")
-    assert call["session"] is None  # producer 不持会话（池饿死纪律）
     assert call["settings"] is not svc.settings  # run 级副本而非原对象
     assert call["settings"].mtg_modalities == "script"
     assert _read_meta(svc, run_id)["modalities"] == ["script"]

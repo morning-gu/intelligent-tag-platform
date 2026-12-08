@@ -710,10 +710,10 @@ class ClosedEvalService:
         干跑循环全程零 DB 交互：库/模板/策略随 job.context 起跑快照携带
         （Task 5 快照语义——装配后变更库行，干跑产出不变），池饿死事故
         （2026-11-21：会话横跨 produce 占死 QueuePool）的"produce 不持
-        会话"纪律由结构保证——循环里根本没有会话可持。produce 第二参传
-        None（producer 本不落库；未来 producer 改用会话会以 AttributeError
-        显式失败，不静默漂移）。内容从起跑快照根加载（job.dataset_root）
-        ——运行中切 override 不影响本 run。
+        会话"纪律由结构保证——循环里根本没有会话可持，且 Task 4 起
+        produce 协议已无 session 形参（producer 本不落库——未来 producer
+        改用会话得先改协议签名，不会静默漂移）。内容从起跑快照根加载
+        （job.dataset_root）——运行中切 override 不影响本 run。
 
         管线追踪（Task 2）：每 attempt 新建 ProduceTrace 传入 produce
         （trace=sink）——成功 attempt 的 snapshot() 随 MovieResult 带回，
@@ -736,7 +736,7 @@ class ClosedEvalService:
                                   task_id=f"eval-{job.run_id}", asset_id=tt,
                                   run_id=f"{job.run_id}:{tt}")
                 tags = job.context.producer.produce(
-                    spec, None, self._llm, self._embedder, trace=sink)
+                    spec, self._llm, self._embedder, trace=sink)
                 produced = _produced_rows(tags)
                 trace = sink.snapshot()
                 self._write_llm_raw(job, tt, sink.raw_rows())

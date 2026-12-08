@@ -714,9 +714,9 @@ class OpenEvalService:
         成功后评审一次（评审不重试——评审失败按契约保留产出）。
 
         每次尝试：load（数据集快照根）→ build_spec（起跑装配快照渲染，
-        纯内存零 DB）→ produce（不写库；session=None——producer 本不落
-        库，未来 producer 改用会话会以 AttributeError 显式失败，不静默
-        漂移；run 级 settings 副本随片传入，模态在起跑定格；审计目录经
+        纯内存零 DB）→ produce（不写库；协议无 session 形参——producer
+        本不落库，未来 producer 改用会话得先改协议签名，不会静默漂移；
+        run 级 settings 副本随片传入，模态在起跑定格；审计目录经
         produce 的 report_dir 参数传本 run 的 audit/）。
         produce 失败清空产出（半截产出不可信）。成功后产出二分：
         tag_id 非空 = 命中行，否则新词
@@ -746,7 +746,7 @@ class OpenEvalService:
                                   run_id=f"{job.run_id}:{tt}")
                 produce_started = True
                 produced = job.context.producer.produce(
-                    spec, None, self._llm, self._embedder,
+                    spec, self._llm, self._embedder,
                     settings=job.run_settings, report_dir=job.audit_dir)
                 frame_parts = film_frame_parts(content, spec.frames_by_scene)
                 error = None

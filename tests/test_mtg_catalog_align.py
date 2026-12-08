@@ -244,7 +244,7 @@ def test_pipeline_marks_duplicate_and_keeps_generated(
     spec = _build_spec(content, run_id="align1",
                        policy=GenerationPolicy(dir_ids=["dir_theme"]))
 
-    out = OpenTagProducer().produce(spec, session, MOCK_LLM, MOCK_EMBEDDER)
+    out = OpenTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
     by_name = {tag.tag_name: tag for tag in out}
     assert by_name["多线叙事"].origin == "catalog"
     assert by_name["多线叙事"].tag_id == "tag_cat_1"
@@ -263,7 +263,7 @@ def test_pipeline_ranks_library_and_generated_items_under_same_content_quota(
     spec = _build_spec(content, run_id="align2",
                        policy=GenerationPolicy(max_tags=2, dir_ids=["dir_theme"]))
 
-    out = OpenTagProducer().produce(spec, session, MOCK_LLM, MOCK_EMBEDDER)
+    out = OpenTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
     assert [(tag.tag_name, tag.origin, tag.level) for tag in out] == [
         ("多线叙事", "catalog", "scene"),
         ("情感张力", "generated", "film"),
@@ -332,7 +332,7 @@ def test_pipeline_replaces_suspect_when_verified(
                         lambda settings, llm: _VerifyClient(same=True))
 
     spec = _build_spec(content_fixture, run_id="align4")
-    out = OpenTagProducer().produce(spec, session, MOCK_LLM, MOCK_EMBEDDER)
+    out = OpenTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
 
     replaced = [t for t in out if t.origin == "catalog"]
     assert replaced and replaced[0].tag_name == "多线"
@@ -354,7 +354,7 @@ def test_pipeline_keeps_candidate_when_verify_says_different(
                         lambda settings, llm: _VerifyClient(same=False))
 
     spec = _build_spec(content_fixture, run_id="align5")
-    out = OpenTagProducer().produce(spec, session, MOCK_LLM, MOCK_EMBEDDER)
+    out = OpenTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
 
     names = {t.tag_name for t in out}
     assert "多线叙事" in names
@@ -377,7 +377,7 @@ def test_pipeline_replace_switch_off_keeps_generated(
     monkeypatch.setattr(mtg_settings, "open_library_replace_enabled", False)
 
     spec = _build_spec(content_fixture, run_id="align6")
-    out = OpenTagProducer().produce(spec, session, MOCK_LLM, MOCK_EMBEDDER)
+    out = OpenTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
 
     assert all(t.tag_name != "多线" for t in out)
 
@@ -389,7 +389,7 @@ def test_pipeline_switch_off_disables_library(
     monkeypatch.setattr(mtg_settings, "open_library_enabled", False)
 
     spec = _build_spec(content_fixture, run_id="align3")
-    out = OpenTagProducer().produce(spec, session, MOCK_LLM, MOCK_EMBEDDER)
+    out = OpenTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
 
     assert out
     assert all(t.origin == "generated" for t in out)
