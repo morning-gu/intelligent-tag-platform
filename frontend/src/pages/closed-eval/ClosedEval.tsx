@@ -455,22 +455,11 @@ export default function ClosedEval() {
     {
       title: '操作',
       key: 'actions',
-      width: 132,
+      width: 76,
       render: (_, r) => {
         const deletable = TERMINAL_STATUSES.has(r.status)
         return (
-          <Space size={6} onClick={(e) => e.stopPropagation()}>
-            <Button
-              type="link"
-              size="small"
-              style={{ paddingInline: 0 }}
-              onClick={() => {
-                if (r.status === 'running' || r.status === 'interrupted') openLive(r.run_id)
-                else void openReport(r.run_id)
-              }}
-            >
-              {r.status === 'running' || r.status === 'interrupted' ? '明细' : '报告'}
-            </Button>
+          <span onClick={(e) => e.stopPropagation()}>
             <Popconfirm
               title="删除该 run 及其产物？"
               description="磁盘目录与历史记录一并移除，不可恢复"
@@ -483,7 +472,7 @@ export default function ClosedEval() {
                 删除
               </Button>
             </Popconfirm>
-          </Space>
+          </span>
         )
       },
     },

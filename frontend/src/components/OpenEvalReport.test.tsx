@@ -172,7 +172,7 @@ describe('OpenEvalReport 报告视图', () => {
     expect(within(section).getByText('3.50 / 4')).toBeInTheDocument() // judge relevance 均分
   })
 
-  it('逐片明细：左侧影片列表失败片置顶，点击影片展示标签三维分与理由', async () => {
+  it('逐片明细：顶部影片快选条失败片置顶，点击影片展示标签三维分与理由', async () => {
     const failed = movie({ tt: 'tt0000009', title: '失败片', ok: false,
       error: 'RuntimeError: boom', hits: [], new_words: [], n_hits: 0,
       n_new_words: 0, pass_rate: null, metrics: null })
@@ -180,13 +180,13 @@ describe('OpenEvalReport 报告视图', () => {
     render(<OpenEvalReport report={report} runId={RUN_ID} />)
     fireEvent.click(screen.getByRole('tab', { name: /逐片明细/ }))
     const section = await screen.findByRole('region', { name: '逐片明细' })
-    // 失败片置顶：左侧列表首项即失败片（自动选中）
-    const railButtons = within(section).getAllByRole('button').filter((b) =>
-      b.className.includes('ui-rail-item'),
+    // 失败片置顶：影片快选条首项即失败片（自动选中）
+    const chipButtons = within(section).getAllByRole('button').filter((b) =>
+      b.className.includes('ui-movie-chip'),
     )
-    expect(railButtons[0]).toHaveTextContent('produce 失败')
+    expect(chipButtons[0]).toHaveTextContent('produce 失败')
     // 点击「铁道游击队」切换到该片
-    fireEvent.click(within(section).getByText('铁道游击队'))
+    fireEvent.click(within(section).getByRole('button', { name: /铁道游击队/ }))
     expect(await within(section).findByText('悬疑')).toBeInTheDocument()
     expect(within(section).getByText('新词甲')).toBeInTheDocument()
     expect(within(section).getByText(/耗时 1 秒/)).toBeVisible()
