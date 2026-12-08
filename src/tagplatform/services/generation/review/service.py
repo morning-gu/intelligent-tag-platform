@@ -1,8 +1,9 @@
 """人工审核服务：`pre_asset_tag` 待审行的审核动作。
 
 动作语义（v2 设计文档 §6.2 + 本期目录归属口径）：
-- approve：`review_status → approved`；若该行是库外新词，按候选目录登记一条
-  "待写 tag_define"的入库预览行（`tagplatform.services.content.ingest`）；
+- approve：`review_status → approved`；若该行是库外新词，按候选目录经
+  `TagLibraryRepository.merge_new_tag`（Task 6 起，语义迁自
+  `content.ingest.record_tag_definition`）写一行 `tag_define`；
 - reject：`review_status → rejected`；
 - modify：payload 字段写回行内（名称/描述/目录），随后**直接按通过处理**
   ——v2 把“修改”定义为“改完即可入库”，不再回 pending 重排；
@@ -32,7 +33,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from tagplatform.capabilities.storage.models import AssetTag, PreAssetTag, TagDefine
-from tagplatform.services.content.ingest import record_alias, record_tag_definition
+from tagplatform.capabilities.storage.repositories import (
+    SqlTagLibraryRepository,
+    append_tag_alias,
+)
 from tagplatform.services.tags.library import TagLibrary, try_load_library
 
 logger = logging.getLogger(__name__)
@@ -83,8 +87,14 @@ def _validate_new_tag_directory(library: TagLibrary, row: PreAssetTag, dir_id: s
 
 def _ingest_new_tag(session: Session, row: PreAssetTag,
                     library: TagLibrary, reviewer: str, *,
-                    embedder=None) -> dict | None:
-    """把一条已通过的新词写进 `tag_define`（无新词语义时返回 None）。"""
+                    embedder=None) -> str | None:
+    """把一条已通过的新词写进 `tag_define`（无新词语义时返回 None）。
+
+    Task 6 起改调 `TagLibraryRepository.merge_new_tag`（语义自
+    `ingest.record_tag_definition` 迁入仓储实现）：传入现成 Session 构造，
+    仓储只 flush 不 commit——与审核动作同事务落库（调用方统一提交）。
+    返回新标签的 tag_id。
+    """
     if row.tag_id or not row.candidate_name:
         return None
     if not row.candidate_dir_id:
@@ -95,19 +105,17 @@ def _ingest_new_tag(session: Session, row: PreAssetTag,
     source = {
         "asset_id": row.asset_id,
         "pre_asset_tag_id": row.id,
-        "task_id": row.task_id,
         "reviewer": reviewer,
         "target_type": row.target_type,
         "target_id": row.target_id,
     }
-    return record_tag_definition(
-        session, library,
-        tag_name=row.candidate_name,
+    repo = SqlTagLibraryRepository(session, embedder=embedder)
+    return repo.merge_new_tag(
         dir_id=row.candidate_dir_id,
+        tag_name=row.candidate_name,
         description=row.candidate_description or "",
         aliases=[row.candidate_alias] if row.candidate_alias else [],
         source=source,
-        embedder=embedder,
     )
 
 
@@ -245,24 +253,27 @@ def apply_review(session: Session, row_id: int, action: str,
 
     # ---- 入库（审核已生效，单独提交；写失败只记日志，可人工重放）----
     source = {"asset_id": row.asset_id, "pre_asset_tag_id": row.id,
-              "task_id": row.task_id, "reviewer": reviewer}
+              "reviewer": reviewer}
     try:
         if merged_alias and merge_to:
-            record_alias(session, tag_id=merge_to, alias=merged_alias,
+            append_tag_alias(session, tag_id=merge_to, alias=merged_alias,
                          source=source)
             define = session.get(TagDefine, merge_to)
             if define is not None:
                 _mount_asset_tag(session, row, tag_id=define.tag_id,
                                  tag_name=define.tag_name, now=now)
         elif row.review_status == "approved" and not row.tag_id:
-            ingested = _ingest_new_tag(session, row, library, reviewer,
-                                       embedder=embedder)
-            if ingested:
+            tag_id = _ingest_new_tag(session, row, library, reviewer,
+                                     embedder=embedder)
+            if tag_id:
                 # 回填行内 tag_id：审核后 pre 行与 asset_tag 用同一个库内 id，
                 # 否则资产详情只能按候选名兜底匹配（历史行就是这么缺的）
-                row.tag_id = str(ingested["tag_id"])
-                _mount_asset_tag(session, row, tag_id=str(ingested["tag_id"]),
-                                 tag_name=str(ingested["tag_name"]), now=now)
+                row.tag_id = tag_id
+                define = session.get(TagDefine, tag_id)
+                tag_name = (define.tag_name if define is not None
+                            else (row.candidate_name or "").strip())
+                _mount_asset_tag(session, row, tag_id=tag_id,
+                                 tag_name=tag_name, now=now)
         elif row.review_status == "approved" and row.tag_id:
             # 命中库内标签的候选（judge 判重后替换成库内名 / 人工 modify 到库内名）：
             # 原候选名作为别名落进 `tag_define.aliases`，再写正式挂载行。
@@ -271,7 +282,7 @@ def apply_review(session: Session, row_id: int, action: str,
                 raise ValueError(f"标签定义不存在：{row.tag_id}")
             alias = (row.candidate_alias or "").strip()
             if alias and alias != define.tag_name:
-                record_alias(session, tag_id=define.tag_id, alias=alias,
+                append_tag_alias(session, tag_id=define.tag_id, alias=alias,
                              source=source)
             _mount_asset_tag(session, row, tag_id=define.tag_id,
                              tag_name=define.tag_name, now=now)
@@ -291,9 +302,9 @@ def refresh_mounted_tag_names(session: Session, tag_id: str) -> int:
 
     doc §6.3：`asset_tag.tag_name` 是 `tag_define.tag_name` 的冗余拷贝
     （val_fixed），定义侧改名/合并后调用本助手消除两处漂移。调用方先改
-    `TagDefine.tag_name`（自行写 tag_change_log 留证）并提交；本助手只做
-    挂载侧批量 UPDATE，flush 不 commit，与调用方同事务原子落库。
-    定义不存在 → ValueError（API 层映射 422）。
+    `TagDefine.tag_name` 并提交（变更日志留痕段已随变更日志表删除，
+    Task 14）；本助手只做挂载侧批量 UPDATE，flush 不 commit，与调用方
+    同事务原子落库。定义不存在 → ValueError（API 层映射 422）。
     """
     define = session.get(TagDefine, tag_id)
     if define is None:

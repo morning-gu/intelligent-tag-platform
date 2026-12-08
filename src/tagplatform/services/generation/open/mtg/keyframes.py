@@ -6,7 +6,7 @@
 1. 把每个场景对回 MovieNet `annotation.story[i]`：优先用 scene_id 的
    `_story_{index}` 后缀定位（资产生成时就是按这个规则编号的），对不上
    再按时间区间就近匹配（容忍 5s，`renumber_ids` 过的资产走这条路）；
-2. 在 story 段的 `shot` 区间内取帧（复用 `assets.builder.pick_keyframes`），
+2. 在 story 段的 `shot` 区间内取帧（复用 `content.frames.pick_keyframes`（Task 8 自 assets.builder 迁入）），
    全片超出上限时按"先每个场景一张、再回填第二张"的方式轮转截断，
    保证场景覆盖优先于单场景厚度。
 
@@ -20,8 +20,10 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
-from tagplatform.services.content.assets.builder import pick_keyframes
-from tagplatform.services.content.movie_import import resolve_scene_frames as imported_scene_frames
+from tagplatform.services.content.frames import (
+    pick_keyframes,
+    resolve_scene_frames as imported_scene_frames,
+)
 from tagplatform.schemas import ContentJSON
 
 _STORY_SUFFIX_RE = re.compile(r"_story_(\d+)$")
@@ -123,7 +125,7 @@ def plan_scene_frames(content: ContentJSON, dataset_root: str,
     """资产场景 → 每场景若干帧；返回 {scene_id: (Path, ...)}（顺序同资产）。
 
     帧来源两处，**目录导入的资产优先**：
-    ① 目录导入时那套已挑好的帧：`movie_import.resolve_scene_frames` 会自动
+    ① 目录导入时那套已挑好的帧：`content.frames.resolve_scene_frames` 会自动（Task 8 自 movie_import 迁入）
        拼接路径——先按目录名/imdb 后缀找，再按 content.json 里的 asset_id
        反查（覆盖"从上一层目录导入""目录名改过"这两种情况）；根目录是
        `settings.movie_asset_root` + 它的父目录 + `extra_roots`（逗号分隔）；

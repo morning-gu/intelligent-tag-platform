@@ -4,19 +4,19 @@
 // 优先级高于证据高亮）。hover 经 Tooltip 显示场景描述，点击回调 onSceneClick
 // （父组件负责 seek 到场景起始毫秒）。
 import { Tooltip, Typography } from 'antd'
-import type { AssetScene } from '../api/assets'
+import type { DatasetScene } from '../api/dataset'
 
 interface SceneTimelineProps {
-  /** 场景列表（来自内容 JSON，按时间顺序）。 */
-  scenes: AssetScene[]
+  /** 场景列表（来自 ContentJSON，按时间顺序）。 */
+  scenes: DatasetScene[]
   /** 总时长毫秒（宽度百分比基准；<= 0 时退化为等宽分布）。 */
   durationMs: number
   /** 当前选中场景 id（场景点击/证据定位写入）。 */
   selectedSceneId?: string | null
   /** 标签 evidence 涉及的场景 id 集合（金色反向高亮）。 */
   highlightSceneIds?: string[]
-  /** 场景分段点击回调（父组件 seek + 选中）。 */
-  onSceneClick?: (scene: AssetScene) => void
+  /** 场景分段点击回调（父组件选中高亮）。 */
+  onSceneClick?: (scene: DatasetScene) => void
 }
 
 export default function SceneTimeline({

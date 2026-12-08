@@ -12,8 +12,10 @@
 - 语义相似拦截退役：不同名同向量（余弦 1.0）不再被拦——疑似同义
   直接放行入库，由人工甄别；同名不同目录合法共存钉住放行语义；
 - 父链：parent_not_found / 批内成环 parent_cycle / 兜底级联零静默搁浅；
-- tag_change_log action='import'：after_json 带 task_id（revoke/export
-  反查键），kind 区分 dir/tag 行；
+- 去任务表（Task 9）：零 tag_import_task / tag_change_log 写入——批次号
+  纯生成（无任务行）、审计段删除；结果摘要纯计算随 GovernanceResult
+  直接返回（原写入任务行 result_summary 的 JSON 形态，parse_errors
+  仅在传入时进摘要）；
 - 复活：deprecated 同 (dir,name) 再导入恢复 active、保留原 tag_id；
 - 批量编码：全批一次 embed 调用；GovernanceConfig 空壳与 Issue.similar_to
   占位已删除（v1 allowed_tag_types 白名单校验早已随 tag_type 枚举化退役）。
@@ -21,15 +23,14 @@
 状态字面量：v2 统一 "deprecated"（v1 "deprecate" 退役）。
 """
 
-import json
 from datetime import datetime, timezone
 
 import numpy as np
 import pytest
 
 from conftest import MOCK_EMBEDDER
-from tagplatform.capabilities.storage.models import TagCatalog, TagChangeLog, TagDefine, TagImportTask
-from tagplatform.services.tags.governance import TagRow, parse_tag_excel, run_governance
+from tagplatform.capabilities.storage.models import TagCatalog, TagDefine
+from tagplatform.services.tags.governance import RowError, TagRow, run_governance
 from tagplatform.services.tags.governance.pipeline import (
     is_directory_row,
     referenced_dir_names,
@@ -153,10 +154,6 @@ def test_empty_leaf_directory_marked_is_dir_stays_directory(session):
     # 空目录不进标签表，也不触发「未分类」
     assert [t.tag_name for t in session.query(TagDefine).all()] == ["剧情"]
     assert "未分类" not in dirs
-    # 空目录的审计日志 kind='dir'（撤销照常反查得到）
-    kinds = {json.loads(e.after_json).get("kind")
-             for e in session.query(TagChangeLog).all()}
-    assert kinds == {"dir", "tag"}
 
 
 def test_dir_type_values_normalized_on_insert(session):
@@ -249,10 +246,8 @@ def test_semantic_similar_retired_allows_insertion(session):
     assert res.issues == [] and len(res.inserted) == 1
     defines = {t.tag_name for t in session.query(TagDefine).all()}
     assert defines == {"推理", "侦探"}
-    # result_summary.issues 为空明细列表（导入任务详情端点消费契约）
-    task = session.get(TagImportTask, res.task_id)
-    detail = json.loads(task.result_summary)
-    assert detail["issues"] == [] and detail["inserted"] == 1
+    # 摘要纯计算直接返回（原写入任务行 result_summary 的 JSON 形态）
+    assert res.summary["issues"] == [] and res.summary["inserted"] == 1
 
 
 def test_same_name_different_dirs_coexists(session):
@@ -320,7 +315,6 @@ def test_deprecated_same_name_is_reactivated_on_import(session):
     res = run_governance(
         [_row("悬疑", desc="以悬念为核心")], session, MOCK_EMBEDDER)
     assert res.inserted == ["tag_dep0001"] and res.issues == []
-    assert session.get(TagImportTask, res.task_id) is not None
     assert session.query(TagDefine).count() == 1
     row = session.get(TagDefine, "tag_dep0001")
     assert row.status == "active" and row.dir_id == "dir_dep0001"
@@ -335,31 +329,37 @@ def test_status_literal_normalized_to_deprecated(session):
     assert session.get(TagDefine, res.inserted[0]).status == "deprecated"
 
 
-# ---------- 审计日志 ----------
+# ---------- 去任务表（Task 9） ----------
 
-def test_change_log_import_rows_carry_task_id(session):
-    # 审计直测：每个新建目录/标签行各落一条 tag_change_log(action='import')，
-    # after_json 带 task_id（revoke/export 的反查键，替代 v1 batch_id）与
-    # kind（'dir'|'tag'，撤销据此区分删除对象）；日志 tag_id 分别指向
-    # tag_catalog.dir_id 与 tag_define.tag_id
+def test_no_task_or_audit_rows_written(session):
+    """治理全程零 tag_import_task / tag_change_log 写入。
+
+    任务表退役：批次号 task_id 纯生成（无任务行承载状态与摘要）；治理
+    审计段删除（revoke/export 反查链随任务端点下线）。摘要不再落库，
+    纯计算随 GovernanceResult 直接返回。
+    """
     res = run_governance([
         _row("内容", None, ""),
         _row("剧情", "内容", ""),
         _row("反转", "剧情", "情节反转"),
     ], session, MOCK_EMBEDDER)
-    logs = session.query(TagChangeLog).filter_by(action="import").all()
-    by_id = {log.tag_id: log for log in logs}
-    dirs = {d.dir_name: d for d in session.query(TagCatalog).all()}
-    tags = {t.tag_name: t for t in session.query(TagDefine).all()}
-    assert set(by_id) == {
-        dirs["内容"].dir_id, dirs["剧情"].dir_id, tags["反转"].tag_id}
-    for log in logs:
-        after = json.loads(log.after_json)
-        assert after["task_id"] == res.task_id
-        assert after["kind"] in ("dir", "tag")
-    assert json.loads(by_id[tags["反转"].tag_id].after_json)["kind"] == "tag"
-    assert json.loads(by_id[dirs["内容"].dir_id].after_json)["kind"] == "dir"
-    assert json.loads(by_id[dirs["剧情"].dir_id].after_json)["kind"] == "dir"
+    assert len(res.inserted) == 1 and res.issues == []
+    assert res.task_id.startswith("task_")  # 纯生成批次号
+    # 零任务行/审计行写入（0024 删表后由结构保证——治理只写双表）
+    # 摘要 = 原 result_summary JSON 形态（parse_errors 未传时不进摘要）
+    assert res.summary == {
+        "total": 1, "inserted": 1, "skipped": 0, "issues": []}
+
+
+def test_summary_carries_parse_errors_when_passed(session):
+    """parse_errors 传入时进摘要（行级解析错误明细原样透传给调用方）。"""
+    error = RowError(row_number=3, tag_name=None, code="missing_field",
+                     detail="缺少必需字段：标签名称")
+    res = run_governance([_row("悬疑", desc="以悬念为核心")], session,
+                         MOCK_EMBEDDER, parse_errors=[error])
+    assert res.summary["parse_errors"] == [{
+        "row_number": 3, "tag_name": None,
+        "code": "missing_field", "detail": "缺少必需字段：标签名称"}]
 
 
 # ---------- 配置与批量编码 ----------

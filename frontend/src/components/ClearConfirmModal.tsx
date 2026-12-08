@@ -1,28 +1,24 @@
-// 清空确认弹窗（clear-reset Task 3）：内容/标签两页共用的危险操作确认层。
-// 行为契约（spec §4）：打开即拉 preview 计数 → 只渲染非零键清单（键中文名
-// 映射 CLEAR_COUNT_LABELS）；Input 输入恰为"清空"才点亮 danger 确认按钮；
-// 确认 → execute → message.success（非零键中文摘要）→ onDone → onClose；
-// ApiError（含 409 守卫文案）→ 弹窗内 Alert 透出且不关窗；preview 失败 →
-// 独立 Alert、描述文案不依赖 preview 仍可确认；onExport 提供时渲染
-// "先导出备份"链接（③ 清空标签库用，复用既有标签导出）。
+// 清空确认弹窗（clear-reset Task 3，数据层重构 Task 12 收缩为标签库清
+// 空）：危险操作确认层。行为契约（spec §4）：打开即拉 preview 计数 →
+// 只渲染非零键清单（键中文名映射 CLEAR_COUNT_LABELS）；Input 输入恰为
+// "清空"才点亮 danger 确认按钮；确认 → execute → message.success（非零键
+// 中文摘要）→ onDone → onClose；ApiError（含 409 守卫文案）→ 弹窗内
+// Alert 透出且不关窗；preview 失败 → 独立 Alert、描述文案不依赖 preview
+// 仍可确认；onExport 提供时渲染"先导出备份"链接（清空标签库用，复用
+// 既有标签导出）。
 import { Alert, Input, Modal, Space, Typography, message } from 'antd'
 import { useEffect, useState } from 'react'
 import {
   fetchClearPreview,
   type ClearCounts,
-  type ClearPreviewScope,
   type ClearResult,
 } from '../api/clear'
 
-/** counts 键 → 弹窗计数清单中文名（键序即 ClearCounts 字面序）。 */
+/** counts 键 → 弹窗计数清单中文名（键序即 ClearCounts 字面序；
+ * 四键口径——任务/评估/审计/资产表已随 0024 删除，Task 14）。 */
 export const CLEAR_COUNT_LABELS: Record<keyof ClearCounts, string> = {
   pre_asset_tag: '待审核标签',
   asset_tag: '正式挂载',
-  generation_tasks: '生成任务',
-  quality_evaluations: '质量评估',
-  asset_build_task: '构建任务',
-  media_assets: '内容资产',
-  scenes: '场景',
   tag_define: '标签定义',
   tag_catalog: '标签目录',
 }
@@ -30,12 +26,10 @@ export const CLEAR_COUNT_LABELS: Record<keyof ClearCounts, string> = {
 /** 确认词：输入恰好等于它才点亮确认按钮（用户拍板：输入"清空"确认够）。 */
 const CONFIRM_WORD = '清空'
 
-/** 单个危险操作的装配描述：两页按钮点击时构造、传给本弹窗。 */
+/** 单个危险操作的装配描述：清空按钮点击时构造、传给本弹窗。 */
 export interface ClearOpConfig {
   title: string
   description: string
-  previewScope: ClearPreviewScope
-  assetId?: string
   execute: () => Promise<ClearResult>
   onDone?: () => Promise<void> | void
   onExport?: () => void
@@ -74,7 +68,7 @@ export default function ClearConfirmModal({
     setConfirmWord('')
     setActionError(null)
     let cancelled = false
-    fetchClearPreview(config.previewScope, config.assetId).then(
+    fetchClearPreview().then(
       (preview) => {
         if (!cancelled) setCounts(preview.counts)
       },

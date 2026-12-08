@@ -1,4 +1,4 @@
-"""标签治理流水线 v2：TagRow 行集 → 目录/标签双表落位 + 导入任务与审计。
+"""标签治理流水线 v2：TagRow 行集 → 目录/标签双表落位 + 结果摘要直返。
 
 落位规则（计划契约速查，docs/table_design.md §2.1/§8）：
 - 行分类：解析层显式标记优先（`TagRow.is_dir` 三态：True 目录行 /
@@ -19,11 +19,10 @@
   （批内同名根目录计划 > 库内 > 自动创建，不重复建第二个同名根目录）；
   三者皆不中报 parent_not_found；
 - 目录行幂等复用：同 (父目录, 目录名) 已存在（库内或批内已计划）则
-  复用，不报 issue、不重复建、不写变更日志；
+  复用，不报 issue、不重复建；
 - 状态字面量 v2 统一 "deprecated"：行 status 的 v1 取值 "deprecate"
   一并归一，其余取值按 active 入库（CHECK 约束兜底）；
-- 停用标签同 (dir, name) 再导入复活：保留原 tag_id 恢复 active，写
-  before_json 供撤销还原（v1 语义沿用）；
+- 停用标签同 (dir, name) 再导入复活：保留原 tag_id 恢复 active；
 - 别名冲突收窄至标签命名空间（v1 单表为目录/标签混用全员）：别名撞
   「标签名」（库内非停用 tag_define 名 / 批内标签行名）或批内共享判
   冲突，目录行与标签行同规则；目录名不入该命名空间（目录不是标签）。
@@ -42,19 +41,21 @@ flush——自引用外键无 relationship()，保证父行先落库）。判定
 调用，判定与插入共用同一批向量）。手动导入不再做语义相似拦截——
 疑似同义标签由人工经待处理列表甄别。
 
-审计：每个新建目录/标签行写 tag_change_log(action='import')，after_json
-带 task_id（revoke/export 反查键，替代 v1 的 batch_id 字段名）与 kind
-（'dir'|'tag'，撤销需区分删除对象——目录行复用不记日志）。task_id 同时
-落 0017 批键列（索引 idx_change_log_task）——批次反查走索引列，不再
-全表扫描后逐行解析 after_json 文本匹配（Task 12）。
+去任务表（Task 9，Excel 导入同步化）：导入不再落任务行与治理审计行
+——批次号 `task_id` 纯生成（诊断关联用，
+无任务行承载状态/摘要，撤销与批次导出随任务端点下线）；原写入任务行
+result_summary 的结果摘要改为纯计算随 GovernanceResult 直接返回。事务
+边界：本流水线只 flush 不 commit——提交归调用方（仓储 Session 形态
+flush-only / sessionmaker 形态仓储自持一事务，见 repositories.library）。
 
-记账不变量（v2 口径）：每行要么产生新实体（inserted / 变更日志）、要么
-幂等复用已有目录、要么有 issue。
+记账不变量（v2 口径）：每行要么产生新实体（inserted）、要么幂等复用
+已有目录、要么有 issue。
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -62,15 +63,14 @@ from datetime import datetime, timezone
 import numpy as np
 from sqlalchemy.orm import Session
 
-from tagplatform.capabilities.storage.models import TagCatalog, TagChangeLog, TagDefine, TagImportTask
+from tagplatform.capabilities.storage.models import TagCatalog, TagDefine
 from tagplatform.services.tags.governance.excel import RowError, TagRow
 from tagplatform.capabilities.vectors import encode_vector
 
+logger = logging.getLogger(__name__)
+
 # 扁平标签行（parent_tag 为空）落入的自动根目录
 _UNCATEGORIZED_DIR_NAME = "未分类"
-
-# 审计日志操作者标识：本流水线产生的 import 动作统一记 governance
-_OPERATOR = "governance"
 
 # v2 落位常量：导入路径缺省值——动态目录 + content 适用范围 + 固定值标签
 # （行值优先，非法枚举归一回默认；dir_type=dir_static / dir_asset /
@@ -95,17 +95,23 @@ class Issue:
 
 @dataclass
 class GovernanceResult:
-    """治理结果：本批 task_id、入库标签 tag_id 列表（目录行不计入——
+    """治理结果：批内批次号、入库标签 tag_id 列表（目录行不计入——
     inserted 语义沿 v1 为"标签入库数"，目录创建属结构落位）、问题列表
-    （与插入行不相交；目录复用行既不在 inserted 也无 issue）。
+    （与插入行不相交；目录复用行既不在 inserted 也无 issue）与结果摘要。
 
-    v2 计数口径统一为标签行：result_summary 的 total（= 标签行数）/
+    task_id（Task 9 去任务表）：纯生成的批次标识——无任务行承载、无
+    撤销/批次导出反查能力，仅作调用方日志/响应回显的关联号。
+
+    v2 计数口径统一为标签行：summary 的 total（= 标签行数）/
     inserted / skipped（= total - inserted）三键同口径；目录行与
-    parse_errors 不进任何计数。"""
+    parse_errors 不进任何计数。summary 为原写入任务行 result_summary
+    的 JSON 形态（{total, inserted, skipped, issues}，parse_errors 仅在
+    调用方传入时进摘要）——纯计算直接返回，调用方按响应契约转译。"""
 
     task_id: str
     inserted: list[str]
     issues: list[Issue]
+    summary: dict = field(default_factory=dict)
 
 
 @dataclass(eq=False)
@@ -413,7 +419,7 @@ def _check_tag_rows(rows: list[TagRow], dir_indexes: set[int],
     return valid_tags
 
 
-def _insert_planned_rows(session: Session, now: datetime, task_id: str,
+def _insert_planned_rows(session: Session, now: datetime,
                          checked_plans: list[_DirPlan],
                          valid_tags: list[_ValidTag], *, needs_uncat: bool,
                          uncat_existing, uncat_plan, uncat_dir_id: str,
@@ -421,12 +427,13 @@ def _insert_planned_rows(session: Session, now: datetime, task_id: str,
     """第二遍：双表拓扑序统一插入（逐行 flush 保证父行先落库）。
 
     （Task 8 拆分：判定产物 checked_plans/valid_tags 与「未分类」回退值
-    显式传参，插入体逐字随迁。）
+    显式传参，插入体逐字随迁；Task 9 去任务表——治理审计段删除，
+    只插目录/标签行。）
     """
     inserted: list[str] = []
 
     # 1) 目录：按拓扑序插入未复用计划（自引用外键无 relationship()，逐行
-    #    flush 保证父行先落库）；复用计划不插入不记日志
+    #    flush 保证父行先落库）；复用计划不插入
     for plan in checked_plans:
         if plan.reused:
             continue
@@ -446,22 +453,6 @@ def _insert_planned_rows(session: Session, now: datetime, task_id: str,
             updated_at=now,
         ))
         session.flush()
-        after = {
-            "kind": "dir",
-            "dir_id": plan.dir_id,
-            "dir_name": plan.row.tag_name,
-            "parent_id": parent_id,
-            "task_id": task_id,
-        }
-        session.add(TagChangeLog(
-            tag_id=plan.dir_id,
-            action="import",
-            before_json=None,
-            after_json=json.dumps(after, ensure_ascii=False),
-            operator=_OPERATOR,
-            created_at=now,
-            task_id=task_id,
-        ))
 
     # 2) 「未分类」根目录：有扁平标签落点、批内无同名根目录计划且库内没有
     #    时创建（幂等复用；批内计划已在 1) 按拓扑序落库）
@@ -479,27 +470,10 @@ def _insert_planned_rows(session: Session, now: datetime, task_id: str,
             updated_at=now,
         ))
         session.flush()
-        after = {
-            "kind": "dir",
-            "dir_id": uncat_dir_id,
-            "dir_name": _UNCATEGORIZED_DIR_NAME,
-            "parent_id": None,
-            "task_id": task_id,
-        }
-        session.add(TagChangeLog(
-            tag_id=uncat_dir_id,
-            action="import",
-            before_json=None,
-            after_json=json.dumps(after, ensure_ascii=False),
-            operator=_OPERATOR,
-            created_at=now,
-            task_id=task_id,
-        ))
 
-    # 3) 标签：逐行插入 / 复活（dir_id 已就绪），逐行 flush + 变更日志
+    # 3) 标签：逐行插入 / 复活（dir_id 已就绪）
     for v in valid_tags:
         existing = v.reactivate
-        before_json = None
         if existing is None:
             session.add(TagDefine(
                 tag_id=v.tag_id,
@@ -515,8 +489,6 @@ def _insert_planned_rows(session: Session, now: datetime, task_id: str,
                 updated_at=now,
             ))
         else:
-            before_json = json.dumps(
-                {"status": existing.status}, ensure_ascii=False)
             existing.tag_type = _normalize_tag_type(v.row.tag_type)
             existing.description = v.row.description
             existing.dir_id = v.dir_id
@@ -528,35 +500,19 @@ def _insert_planned_rows(session: Session, now: datetime, task_id: str,
             existing.embedding = encode_vector(v.vec)
             existing.updated_at = now
         session.flush()
-        after = {
-            "kind": "tag",
-            "tag_id": v.tag_id,
-            "tag_name": v.row.tag_name,
-            "dir_id": v.dir_id,
-            "description": v.row.description,
-            "aliases": v.row.aliases,
-            "status": _normalize_status(v.row.status),
-            "task_id": task_id,
-        }
-        session.add(TagChangeLog(
-            tag_id=v.tag_id,
-            action="import",
-            before_json=before_json,
-            after_json=json.dumps(after, ensure_ascii=False),
-            operator=_OPERATOR,
-            created_at=now,
-            task_id=task_id,
-        ))
         inserted.append(v.tag_id)
     return inserted
 
 
-def _write_import_summary(session: Session, task: TagImportTask, total: int,
-                          ordered_issues: list[Issue], inserted: list[str],
-                          parse_errors: list[RowError] | None) -> None:
-    """导入任务摘要落库并提交（status=completed + result_summary JSON）。
+def _build_summary(total: int, ordered_issues: list[Issue],
+                   inserted: list[str],
+                   parse_errors: list[RowError] | None) -> dict:
+    """结果摘要（原写入任务行 result_summary 的 JSON 形态，纯计算）。
 
-    （Task 8 拆分：判定/插入产物与 total 显式传参，摘要体逐字随迁。）
+    total 仅计标签定义行（目录行不计）：与 inserted/skipped 的标签行
+    口径一致——目录创建属结构落位，不进计数（如 37 目录 + 514 标签的
+    模板文件 total=514 而非 551）。parse_errors 仅在调用方传入时进摘要
+    （None = 不表态，键不出现在摘要里——与旧任务行写入口径一致）。
     """
     summary = {
         "total": total,
@@ -566,10 +522,7 @@ def _write_import_summary(session: Session, task: TagImportTask, total: int,
     }
     if parse_errors is not None:
         summary["parse_errors"] = [asdict(error) for error in parse_errors]
-    task.status = "completed"
-    task.result_summary = json.dumps(summary, ensure_ascii=False)
-    session.add(task)
-    session.commit()
+    return summary
 
 
 def _load_db_baseline(session: Session) -> tuple[
@@ -653,17 +606,19 @@ def _embed_rows(rows: list[TagRow], dir_indexes: set[int], embedder,
 
 
 def run_governance(rows: list[TagRow], session: Session, embedder, *,
-                   task: TagImportTask | None = None,
                    file_name: str = "governance",
                    parse_errors: list[RowError] | None = None) -> GovernanceResult:
-    """治理一批标签行：分类落位 → 校验 → 双表拓扑序入库 → 任务摘要与
-    审计日志落库并提交。"""
+    """治理一批标签行：分类落位 → 校验 → 双表拓扑序入库 → 摘要直返。
+
+    去任务表（Task 9）：批次号纯生成（无任务行）；摘要纯计算随
+    GovernanceResult 直接返回；只 flush 不 commit——提交归调用方
+    （仓储两形态的事务契约见 repositories.library）。file_name 是调用方
+    诊断标识（原任务行的文件名列），随批次记一条 INFO 日志供导入留痕。
+    """
     now = datetime.now(timezone.utc)
-    if task is None:
-        task = TagImportTask(
-            task_id=f"task_{uuid.uuid4().hex[:8]}", file_name=file_name, created_at=now,
-        )
-    task_id = task.task_id
+    task_id = f"task_{uuid.uuid4().hex[:8]}"
+    logger.info("治理导入开始：file=%s batch=%s rows=%d", file_name, task_id,
+                len(rows))
 
     # ---------- 库内基线 ----------
     (db_dir_by_name, db_dir_by_key, db_define_by_key,
@@ -703,16 +658,16 @@ def run_governance(rows: list[TagRow], session: Session, embedder, *,
 
     # ---------- 第二遍：双表拓扑序统一插入（逐行 flush 保证父行先落库） ----------
     inserted = _insert_planned_rows(
-        session, now, task_id, state.checked_plans, valid_tags,
+        session, now, state.checked_plans, valid_tags,
         needs_uncat=needs_uncat, uncat_existing=uncat_existing,
         uncat_plan=uncat_plan, uncat_dir_id=uncat_dir_id, uncat_vec=uncat_vec)
 
-    # ---------- 导入任务摘要落库并提交 ----------
-    # total 仅计标签定义行（目录行不计）：同 inserted/skipped 的标签行
-    # 口径——目录创建属结构落位，不进计数（如 37 目录 + 514 标签的模板
-    # 文件 total=514 而非 551）
+    # ---------- 结果摘要（纯计算直返；total 仅计标签定义行） ----------
     total = len(rows) - len(dir_items)
     ordered_issues = [issue for _i, issue in sorted(issues, key=lambda pair: pair[0])]
-    _write_import_summary(session, task, total, ordered_issues, inserted,
-                          parse_errors)
-    return GovernanceResult(task_id=task_id, inserted=inserted, issues=ordered_issues)
+    return GovernanceResult(
+        task_id=task_id,
+        inserted=inserted,
+        issues=ordered_issues,
+        summary=_build_summary(total, ordered_issues, inserted, parse_errors),
+    )

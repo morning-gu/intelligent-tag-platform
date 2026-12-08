@@ -1,52 +1,38 @@
-"""生成任务执行器测试（Task 8）。
+"""生成 run 执行器测试（数据层重构 Task 7 cutover）。
 
-覆盖契约（brief 六测试 + 两项支撑锁定）：
-- test_run_task_success_writes_tags：成功路径写 asset_tag、回填
-  prompt_version/model_version/finished_at、模式 A 摘要向量在生成时实时
-  计算（v2 起没有 media_context 向量缓存）；
-- test_run_task_llm_failure_atomic：LLM 失败任务置 failed 且零半截
-  asset_tag（Review Focus 1：任务级事务，异常回滚）；
-- test_run_task_empty_catalog_fails：空目录显式失败（error 含"候选标签为空"）；
-- test_run_task_wrong_status_rejected：非 queued 拒绝执行（ValueError），
-  且拒绝不改动状态；
-- test_orphan_running_reset：running 孤儿 → failed（error="进程重启中断"），
-  仅清 running、重复调用幂等；
-- test_executor_thread_pool：真线程池 + 文件库（:memory: 每连接独立，
-  跨线程不可见），submit 后轮询状态至 succeeded（上限 10s），验证线程内
-  独立 session 路径与 open 模式不回填向量；
-- test_run_task_persist_failure_rolls_back_partial_writes：persist 中途
-  契约校验失败（catalog 缺 tag_id）时，先前未提交的插行一并回滚（零残留）；
-- test_executor_workers_zero_synchronous：workers=0 同步执行（submit 即
-  完成）——T9 钉死的 generation_workers=0 测试模式所依赖的语义。
+TaskExecutor.submit_run(run_dir, GenerationRunParams) 的四步执行序契约：
+- test_submit_run_sync_writes_artifacts_and_imports：workers=0 同步执行
+  （submit 返回即终态）——meta/progress/results/llm_raw 齐备、pre 行
+  pending 带 asset_name/run_id（run 回指 meta 的 run id；任务留痕列已删）；
+- test_submit_run_thread_pool：真线程池 + 文件库（:memory: 每连接独立，
+  跨线程不可见），submit 后轮询 meta 至 succeeded（上限 10s），验证
+  线程内仓储短会话路径（装配快照与入库两处 DB）；
+- test_submit_run_open_mode_succeeds：open 模式走 mtg 产线（审计落
+  run_dir/audit、不回填向量）；
+- test_submit_run_empty_library_fails：空库 closed → run failed（error
+  透出"候选标签为空"）、零入库、results 空正典照常落盘；
+- test_submit_run_import_failure_keeps_terminal_state：入库失败（桩
+  抛错）不改 run 终态，meta.import_error 留痕。
 
-Mock 技巧（与 llm/mock.py 咬合）：
-- MockLLM 模式 A 按 sha256(run_id + tag_id) < 0.4 独立采样选中，分值为
-  4 或 5；run_id 由执行序列（execute.py）内部 uuid 生成不可控——成功路径
-  测试播种 30 枚候选，零选中
-  概率 0.6^30 ≈ 2e-7，构造上消除 flake；默认 policy 解析路径由失败类测试
-  覆盖（produce 异常前 policy 已解析）。
+夹具口径同 test_api_generation_runs：迷你数据集（data/<asset_id>/
+content.json）+ 30 枚库标签（MockLLM 模式 A 按 sha256(run_id+tag_id)
+< 0.4 独立采样选中，30 枚零选中概率 0.6^30 ≈ 2e-7）。
 """
 
 import json
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 
-import pytest
 from conftest import MOCK_EMBEDDER, MOCK_LLM
-from sqlalchemy.orm import Session
 
 from tagplatform.capabilities.storage import create_engine_for, make_session_factory
-from tagplatform.capabilities.storage.models import (
-    Base,
-    MediaAsset,
-    PreAssetTag,
-    TagGenerationTask,
+from tagplatform.capabilities.storage.models import Base, PreAssetTag
+from tagplatform.capabilities.storage.repositories.generation import (
+    SqlGenerationImportRepository,
 )
-from tagplatform.capabilities.llm.client import LLMResponse
-from tagplatform.services.generation.execute import run_generation_task
-from tagplatform.tasks import TaskExecutor, reset_orphan_running
-from tagplatform.capabilities.vectors import encode_vector
+from tagplatform.services.runs.protocol import read_meta, read_progress
+from tagplatform.settings import Settings
+from tagplatform.tasks import GenerationRunParams, TaskExecutor
 
 _CONTENT_DATA = json.loads(
     (Path(__file__).parent / "fixtures" / "content_movie.json").read_text(
@@ -54,45 +40,10 @@ _CONTENT_DATA = json.loads(
 )
 
 
-def _utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+def _seed_catalog(session, per_type: int = 15) -> None:
+    """播种 per_type × 2（genre/mood）枚目录标签（30 枚消 Mock 采样 flake）。
 
-
-def _make_task(session: Session, mode: str = "closed",
-               task_id: str = "task_runner_1", policy_json: str | None = None
-               ) -> TagGenerationTask:
-    """播种 asset（带 content_json）+ tag_generation_task(queued)，返回任务。
-
-    v2 起任务直绑资产、内容读 media_asset.content_json：资产首次创建时写入
-    内容并复用（重复播种复用同一行）。
-    """
-    asset_info = _CONTENT_DATA["asset"]
-    asset = session.get(MediaAsset, asset_info["asset_id"])
-    if asset is None:
-        asset = MediaAsset(
-            asset_id=asset_info["asset_id"],
-            asset_type=asset_info["asset_type"],
-            title=asset_info["title"],
-            created_at=_utcnow(),
-        )
-        session.add(asset)
-    asset.content_json = json.dumps(_CONTENT_DATA, ensure_ascii=False)
-    session.flush()
-    task = TagGenerationTask(
-        task_id=task_id, asset_id=asset_info["asset_id"], mode=mode,
-        policy_json=policy_json, status="queued", created_at=_utcnow(),
-    )
-    session.add(task)
-    session.commit()
-    return task
-
-
-def _seed_catalog(session: Session, per_type: int = 15) -> None:
-    """播种 per_type × 2（genre/mood）枚目录标签，embedding 由 MockEmbedder 现算。
-
-    数量取 30：MockLLM 模式 A 按 sha256(run_id+tag_id) < 0.4 独立采样
-    （run_id 随机不可控），候选越多零选中概率越低，把 flake 概率压到
-    0.6^30 ≈ 2e-7。
+    沿用 v2 库口径：write_library 直灌已绑定引擎（tag_catalog/tag_define）。
     """
     from tests.library_fixture import library_root, write_library
 
@@ -118,162 +69,36 @@ def _seed_catalog(session: Session, per_type: int = 15) -> None:
     write_library(library_root(), dirs=dirs, tags=tags)
 
 
-# ---- run_generation_task：状态机 + 生成 + 入库 ----
+def _write_dataset(root: Path) -> str:
+    """迷你数据集：data/movie_001/content.json（平台形态 fixture）。"""
+    asset_dir = root / "data" / "movie_001"
+    asset_dir.mkdir(parents=True, exist_ok=True)
+    (asset_dir / "content.json").write_text(
+        json.dumps(_CONTENT_DATA, ensure_ascii=False), encoding="utf-8")
+    return str(root)
 
 
-def test_run_task_success_writes_tags(session):
-    _seed_catalog(session)
-    # 顺带覆盖 policy_json 解析路径；Mock applicability 恒大于 3
-    t = _make_task(session, policy_json='{"min_confidence": 0.5}')
-    done = run_generation_task(t.task_id, session, MOCK_LLM, MOCK_EMBEDDER)
-    assert done is t
-    assert t.status == "succeeded" and t.prompt_version == "2" and t.model_version == "mock-1"
-    assert session.query(PreAssetTag).count() >= 1 and t.finished_at is not None
-    # v2：任务直绑资产，结果行 target 固定 content、origin = 任务模式
-    assert session.query(PreAssetTag).first().target_id == t.asset_id
-    assert session.query(PreAssetTag).first().origin == "closed"
-    # MockLLM 场景证据（Task 6）：runner 渲染文本 prompt 含场景行 → 落库
-    # evidence_json 非空，证据卡数据来自场景行（fixture 单场景 scene_001）
-    row = session.query(PreAssetTag).filter(
-        PreAssetTag.task_id == t.task_id).first()
-    card = json.loads(row.evidence_json)[0]
-    assert card == {"scene_id": "scene_001", "start_ms": 120000,
-                    "end_ms": 180000,
-                    "description": "两名人物在仓库中发生激烈争执",
-                    "url": None}
+def _make_executor(factory, workers: int, *, output_root: Path) -> TaskExecutor:
+    """构建执行器（workers=0 同步 / >0 线程池），输出根指向 tmp。"""
+    settings = Settings(output_root=str(output_root))
+    return TaskExecutor(factory, MOCK_LLM, MOCK_EMBEDDER, workers,
+                        settings=settings)
 
 
-def test_run_task_llm_failure_atomic(session):
-    class BrokenLLM:
-        model = "broken"
-        def complete(self, messages, run_id):
-            return LLMResponse(content="", usage={}, raw={"error": "boom"}, ok=False)
+def _new_run_dir(output_root: Path) -> Path:
+    """建 run 目录并写 running 骨架 meta（模拟编排层提交前的准备）。"""
+    from tagplatform.services.runs.protocol import create_run_dir, write_meta
 
-    # 有候选才会走到 LLM 调用（空候选在 produce 内先行失败，到不了 LLM）
-    _seed_catalog(session)
-    t = _make_task(session)
-    run_generation_task(t.task_id, session, BrokenLLM(), MOCK_EMBEDDER)
-    assert t.status == "failed" and "LLM 调用失败" in t.error
-    assert session.query(PreAssetTag).count() == 0   # Review Focus 1：零半截写入
-    assert t.finished_at is not None
+    run_id, run_dir = create_run_dir(Path(output_root) / "generation")
+    write_meta(run_dir, {"run_id": run_id, "status": "running", "mode": "closed",
+                         "total": 1, "done": 0, "failed": 0})
+    return run_dir
 
 
-def test_run_task_empty_catalog_fails(session):
-    """空标签库 → 召回零候选 → 任务 failed（提示先导入标签库）。"""
-    from tests.library_fixture import library_root, write_library
-
-    write_library(library_root(), dirs=[], tags=[])
-    t = _make_task(session)
-    run_generation_task(t.task_id, session, MOCK_LLM, MOCK_EMBEDDER)
-    assert t.status == "failed" and "候选标签为空" in t.error
-    assert session.query(PreAssetTag).count() == 0
+# ---- submit_run：workers=0 同步模式 ----
 
 
-def test_run_task_wrong_status_rejected(session):
-    t = _make_task(session)
-    t.status = "running"
-    session.commit()
-    with pytest.raises(ValueError, match="非 queued"):
-        run_generation_task(t.task_id, session, MOCK_LLM, MOCK_EMBEDDER)
-    assert t.status == "running"  # 拒绝执行不改动状态
-
-
-def test_orphan_running_reset(session):
-    t = _make_task(session)
-    t.status = "running"
-    session.commit()
-    queued = _make_task(session, task_id="task_runner_queued")
-    assert reset_orphan_running(session) == 1
-    assert t.status == "failed" and t.error == "进程重启中断"
-    assert t.finished_at is not None
-    assert queued.status == "queued"  # 仅清 running，queued 不受影响
-    assert reset_orphan_running(session) == 0  # 幂等：无 running 可再清
-
-
-def test_run_task_persist_failure_rolls_back_partial_writes(session, monkeypatch):
-    """persist 抛错：任务 failed，且 persist 里已 add 的行随事务回滚。
-
-    闭环生产器会先滤掉未知候选，所以
-    这里直接替换 persist_tags 制造"已写一半再失败"。
-    """
-    from tagplatform.capabilities.storage.models import PreAssetTag
-
-    _seed_catalog(session)
-
-    def boom(sess, asset_id, task_id, tags, mode):
-        sess.add(PreAssetTag(asset_id=asset_id, target_type="content",
-                             target_id=asset_id, candidate_name="半截写入",
-                             origin="closed", review_status="pending"))
-        sess.flush()
-        raise ValueError("persist 中途失败（桩）")
-
-    monkeypatch.setattr("tagplatform.services.generation.execute.persist_tags", boom)
-    t = _make_task(session)
-    run_generation_task(t.task_id, session, MOCK_LLM, MOCK_EMBEDDER)
-    assert t.status == "failed" and "persist 中途失败" in t.error
-    # persist 中途失败：先前插行随任务级事务回滚，零残留
-    assert session.query(PreAssetTag).count() == 0
-
-
-# ---- TaskExecutor：线程池与同步模式 ----
-
-
-def test_executor_thread_pool(tmp_path):
-    """真线程池 + 文件库：线程内独立 session 执行，submit 后轮询至 succeeded。
-
-    :memory: 库每连接独立，工作线程会话看不到主线程数据——必须文件库。
-    同时覆盖 open 模式 runner 路径（无候选组装，不回填上下文向量）。
-    """
-    from tests.library_fixture import bind_engine, unbind_engine
-
-    engine = create_engine_for(str(tmp_path / "runner_pool.db"))
-    Base.metadata.create_all(engine)
-    bind_engine(engine)  # 标签库 JSON → tag_catalog/tag_define（外键父行）
-    factory = make_session_factory(engine)
-    with factory() as s:
-        _seed_catalog(s)
-        closed = _make_task(s, task_id="pool_closed",
-                            policy_json='{"min_confidence": 0.5}')
-        open_task = _make_task(s, mode="open", task_id="pool_open")
-        closed_id, open_id = closed.task_id, open_task.task_id
-
-    executor = TaskExecutor(factory, MOCK_LLM, MOCK_EMBEDDER, workers=2)
-    try:
-        executor.submit(closed_id)
-        executor.submit(open_id)
-        # 轮询 task.status 至双双 succeeded（上限 10s）
-        deadline = time.monotonic() + 10.0
-        statuses: dict[str, str] = {}
-        while time.monotonic() < deadline:
-            with factory() as s:
-                statuses = {row.task_id: row.status
-                            for row in s.query(TagGenerationTask).all()}
-            if all(statuses.get(tid) == "succeeded"
-                   for tid in (closed_id, open_id)):
-                break
-            time.sleep(0.05)
-        with factory() as s:
-            closed_row = s.get(TagGenerationTask, closed_id)
-            open_row = s.get(TagGenerationTask, open_id)
-            assert closed_row.status == "succeeded", statuses
-            assert open_row.status == "succeeded", statuses
-            assert closed_row.model_version == "mock-1"
-            # prompt_version 列为 Text（Task 3 模型契约）：写入侧即字符串
-            # （runner 写 str(template.version)），新会话读回仍为 "2"
-            assert str(closed_row.prompt_version) == "2"
-            # closed 任务有标签产出（min_confidence=0.5 下零选中概率 ≈ 2e-7）
-            assert s.query(PreAssetTag).filter(
-                PreAssetTag.task_id == closed_id).count() >= 1
-            assert closed_row.asset_id == _CONTENT_DATA["asset"]["asset_id"]
-            assert open_row.asset_id == _CONTENT_DATA["asset"]["asset_id"]
-    finally:
-        unbind_engine(engine)
-        executor.shutdown()
-    engine.dispose()
-
-
-def test_executor_workers_zero_synchronous(tmp_path):
-    """workers=0 同步执行：submit 返回即完成（T9 generation_workers=0 测试模式）。"""
+def test_submit_run_sync_writes_artifacts_and_imports(tmp_path):
     from tests.library_fixture import bind_engine, unbind_engine
 
     engine = create_engine_for(str(tmp_path / "runner_sync.db"))
@@ -282,23 +107,170 @@ def test_executor_workers_zero_synchronous(tmp_path):
     factory = make_session_factory(engine)
     with factory() as s:
         _seed_catalog(s)
-        t = _make_task(s, policy_json='{"min_confidence": 0.5}')
-        task_id = t.task_id
+    output_root = tmp_path / "outputs"
+    dataset_root = _write_dataset(tmp_path / "dataset")
 
-    executor = TaskExecutor(factory, MOCK_LLM, MOCK_EMBEDDER, workers=0)
+    executor = _make_executor(factory, 0, output_root=output_root)
     try:
-        executor.submit(task_id)
+        run_dir = _new_run_dir(output_root)
+        executor.submit_run(run_dir, GenerationRunParams(
+            dataset_root=dataset_root, asset_ids=["movie_001"],
+            mode="closed", policy=None))
+        meta = read_meta(run_dir)
+        assert meta["status"] == "succeeded" and meta["error"] is None
+        assert meta["total"] == 1 and meta["done"] == 1 and meta["failed"] == 0
+        assert meta["model_version"] == "mock-1" and meta["prompt_version"] == "2"
+        assert meta.get("import_error") is None
+        progress = read_progress(run_dir)
+        assert len(progress) == 1 and progress[0]["ok"]
+        assert progress[0]["produced"] >= 1
+        assert (run_dir / "llm_raw" / "movie_001.json").is_file()
+        results = json.loads((run_dir / "results.json").read_text())
+        assert results and results[0]["asset_id"] == "movie_001"
         with factory() as s:
-            row = s.get(TagGenerationTask, task_id)
-            assert row.status == "succeeded" and row.finished_at is not None
-            assert s.query(PreAssetTag).filter(
-                PreAssetTag.task_id == task_id).count() >= 1
+            rows = s.query(PreAssetTag).all()
+            assert rows
+            assert all(r.run_id == meta["run_id"] for r in rows)
+            assert all(r.asset_name == _CONTENT_DATA["asset"]["title"]
+                       for r in rows)
     finally:
         unbind_engine(engine)
         executor.shutdown()
     engine.dispose()
 
 
-# spec 组装公共段的两级化测试（load_assembly_context/build_spec）已迁往
-# tests/test_assemble.py（四层重构 Task 5）；本文件的端到端用例经
-# run_generation_task 走 load → build 全链路。
+def test_submit_run_thread_pool(tmp_path):
+    """真线程池 + 文件库：线程内仓储短会话执行，submit 后轮询 meta 至终态。
+
+    :memory: 库每连接独立，工作线程会话看不到主线程数据——必须文件库。
+    """
+    from tests.library_fixture import bind_engine, unbind_engine
+
+    engine = create_engine_for(str(tmp_path / "runner_pool.db"))
+    Base.metadata.create_all(engine)
+    bind_engine(engine)
+    factory = make_session_factory(engine)
+    with factory() as s:
+        _seed_catalog(s)
+    output_root = tmp_path / "outputs"
+    dataset_root = _write_dataset(tmp_path / "dataset")
+
+    executor = _make_executor(factory, 2, output_root=output_root)
+    try:
+        run_dir = _new_run_dir(output_root)
+        executor.submit_run(run_dir, GenerationRunParams(
+            dataset_root=dataset_root, asset_ids=["movie_001"], mode="closed"))
+        deadline = time.monotonic() + 10.0
+        meta = read_meta(run_dir) or {}
+        while time.monotonic() < deadline:
+            meta = read_meta(run_dir) or {}
+            if meta.get("status") not in (None, "running"):
+                break
+            time.sleep(0.05)
+        assert meta.get("status") == "succeeded", meta
+        with factory() as s:
+            assert s.query(PreAssetTag).count() >= 1
+    finally:
+        unbind_engine(engine)
+        executor.shutdown()
+    engine.dispose()
+
+
+def test_submit_run_open_mode_succeeds(tmp_path):
+    """open 模式走 mtg 产线：run 终态 succeeded、审计落 run_dir/audit。"""
+    from tests.library_fixture import bind_engine, unbind_engine
+
+    engine = create_engine_for(str(tmp_path / "runner_open.db"))
+    Base.metadata.create_all(engine)
+    bind_engine(engine)
+    factory = make_session_factory(engine)
+    with factory() as s:
+        _seed_catalog(s)
+    output_root = tmp_path / "outputs"
+    dataset_root = _write_dataset(tmp_path / "dataset")
+
+    executor = _make_executor(factory, 0, output_root=output_root)
+    try:
+        run_dir = _new_run_dir(output_root)
+        meta = read_meta(run_dir)
+        executor.submit_run(run_dir, GenerationRunParams(
+            dataset_root=dataset_root, asset_ids=["movie_001"], mode="open"))
+        meta = read_meta(run_dir)
+        assert meta["status"] == "succeeded", meta
+        assert meta["prompt_version"]  # mtg 口径版本
+        # mtg 审计按资产分文件落 run_dir/audit（T7 修复：不落兜底目录、
+        # 不按 run_id 命名——多资产独立）
+        audit_path = run_dir / "audit" / "movie_001.json"
+        assert audit_path.is_file()
+        fallback = Path(output_root) / "generation" / "audit"
+        assert not fallback.exists() or not any(fallback.iterdir())
+        with factory() as s:
+            assert s.query(PreAssetTag).count() >= 1
+    finally:
+        unbind_engine(engine)
+        executor.shutdown()
+    engine.dispose()
+
+
+def test_submit_run_empty_library_fails(tmp_path):
+    """空库 closed → run failed（error 透出原因），零入库。"""
+    from tests.library_fixture import bind_engine, library_root, unbind_engine, write_library
+
+    engine = create_engine_for(str(tmp_path / "runner_empty.db"))
+    Base.metadata.create_all(engine)
+    bind_engine(engine)
+    write_library(library_root(), dirs=[], tags=[])
+    factory = make_session_factory(engine)
+    output_root = tmp_path / "outputs"
+    dataset_root = _write_dataset(tmp_path / "dataset")
+
+    executor = _make_executor(factory, 0, output_root=output_root)
+    try:
+        run_dir = _new_run_dir(output_root)
+        executor.submit_run(run_dir, GenerationRunParams(
+            dataset_root=dataset_root, asset_ids=["movie_001"], mode="closed"))
+        meta = read_meta(run_dir)
+        assert meta["status"] == "failed"
+        assert "候选标签为空" in meta["error"]
+        assert meta["failed"] == 1 and meta["done"] == 0
+        results = json.loads((run_dir / "results.json").read_text())
+        assert results == []  # 失败 run 的正典照常落盘（空集）
+        with factory() as s:
+            assert s.query(PreAssetTag).count() == 0
+    finally:
+        unbind_engine(engine)
+        executor.shutdown()
+    engine.dispose()
+
+
+def test_submit_run_import_failure_keeps_terminal_state(tmp_path, monkeypatch):
+    """入库失败（桩抛错）：run 终态不变，meta.import_error 留痕。"""
+    from tests.library_fixture import bind_engine, unbind_engine
+
+    engine = create_engine_for(str(tmp_path / "runner_import.db"))
+    Base.metadata.create_all(engine)
+    bind_engine(engine)
+    factory = make_session_factory(engine)
+    with factory() as s:
+        _seed_catalog(s)
+    output_root = tmp_path / "outputs"
+    dataset_root = _write_dataset(tmp_path / "dataset")
+
+    def boom(self, run_dir, *, origin):
+        raise RuntimeError("导入桩故障")
+
+    monkeypatch.setattr(SqlGenerationImportRepository, "import_run", boom)
+    executor = _make_executor(factory, 0, output_root=output_root)
+    try:
+        run_dir = _new_run_dir(output_root)
+        executor.submit_run(run_dir, GenerationRunParams(
+            dataset_root=dataset_root, asset_ids=["movie_001"], mode="closed"))
+        meta = read_meta(run_dir)
+        assert meta["status"] == "succeeded"  # 终态不被入库失败推翻
+        assert "导入桩故障" in meta["import_error"]
+        with factory() as s:
+            assert s.query(PreAssetTag).count() == 0
+    finally:
+        unbind_engine(engine)
+        executor.shutdown()
+    engine.dispose()

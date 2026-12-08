@@ -20,11 +20,18 @@ export type { DatasetInfo, DatasetRootInfo, MovieRef, MovieSelection, RunStatus 
 
 /** 起跑请求体（与后端 StartWebSearchRunRequest 一致）。policy 仅
  * search_provider 可选（bocha/baidu），其余策略（含并发度）走服务端
- * 默认——表单不再暴露并发度字段。 */
+ * 默认——表单不再暴露并发度字段。三路径输入（数据层重构 Task 10/13）
+ * 同闭环：library_xlsx_path 必填（类型层钉死——评测链零 DB，库装配唯一
+ * 来源就是这份 xlsx）、gt_path 兼容可选（UI 不再填——选数据集即选真值，
+ * 服务端按 root/gt/{dataset}.csv 推导；显式给出时以该文件为准）、
+ * dataset_root 留空回落进程 override/settings（一次性最高优先覆盖）。 */
 export interface StartWebSearchRunRequest {
   dataset: string
   movies: MovieSelection
   policy?: { search_provider?: 'bocha' | 'baidu' }
+  library_xlsx_path: string
+  gt_path?: string
+  dataset_root?: string
 }
 
 /** 历史摘要行（与后端 WebSearchRunSummaryOut 一致）：基础行字段与闭环
@@ -158,9 +165,11 @@ export function setWebSearchDatasetRoot(root: string): Promise<DatasetRootInfo> 
 }
 
 /** 起跑：返回受理 run_id（进度经 listWebSearchRuns 轮询）。错误映射：
- * 未知 dataset → 404、校验失败（选片空/并发非法/库未就绪）→ 400、已有
- * 活跃 run → 409（含三方互斥——closed/open 任一活跃时 detail 带对端
- * run_id，均经 ApiError.message 透出后端 detail）。 */
+ * 三路径输入 422（库文件不存在/解析失败、gt 缺失或文件不存在、数据集根
+ * 非目录——detail 带路径/明细，表单区透出）、未知 dataset → 404、校验
+ * 失败（选片空/并发非法/库未就绪）→ 400、已有活跃 run → 409（含三方
+ * 互斥——closed/open 任一活跃时 detail 带对端 run_id，均经
+ * ApiError.message 透出后端 detail）。 */
 export function startWebSearchRun(req: StartWebSearchRunRequest): Promise<{ run_id: string }> {
   return apiFetch<{ run_id: string }>('/api/v1/eval/websearch/runs', {
     method: 'POST',

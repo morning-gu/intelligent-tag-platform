@@ -1,8 +1,10 @@
 """联网搜索评测干跑运行器（WebSearchEvalService）：守护线程 + run 生命周期。
 
 与闭环（service.py）/ 开放（open_service.py）运行器同构：起跑校验 →
-起跑时 `load_assembly_context("websearch")` 装配一次（快照语义，库/
-策略在起跑定格，随 _WebSearchJob 快照携带）→ daemon worker 持线程池逐片
+起跑时 `load_assembly_context("websearch", library=...)` 装配一次（快照
+语义，库/策略在起跑定格，随 _WebSearchJob 快照携带——数据层重构
+Task 10：库经 start 的 library 形参显式传入，编排层 library_from_xlsx 读
+磁盘 xlsx 桥接，评测链零 DB）→ daemon worker 持线程池逐片
 produce → 终态落盘。每片走与正式生成零漂移的路径：`build_spec`（同一装配
 函数对的纯内存第二级）→ `WebSearchProducer.produce`（producer 本就不落
 库，第二参传 None），干跑全程对业务表零写入；评测产物只写
@@ -12,7 +14,7 @@ produce → 终态落盘。每片走与正式生成零漂移的路径：`build_s
 终态由 worker 主线程写 meta + raw + 报告三件套
 （assemble_websearch_report → write_websearch_report，report.json /
 report.md / metrics.csv）。联网搜索生产器不落审计（无 audit/ 目录，
-mtg_report_dir 无重定向需求）。
+produce 调用无 report_dir 传参需求）。
 
 **无评审**：联网搜索产出是「检索 + 抽取」的统计型事实（奖项新词 + 库内
 素材来源命中），没有排序真值也没有可争辩的三维质量判定，本服务没有
@@ -68,9 +70,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from tagplatform.services.eval.dataset import (
+    _gt_path,
     load_movie_content,
     scan_datasets,
     select_movies,
+    usable_movies_from_gt,
 )
 from tagplatform.services.eval.report import _dump_json
 from tagplatform.services.eval.websearch_report import (
@@ -85,6 +89,7 @@ from tagplatform.services.generation.assemble import (
 )
 from tagplatform.services.generation.base import GenerationPolicy
 from tagplatform.services.generation.websearch.producer import WebSearchProducer
+from tagplatform.services.tags.library import TagLibrary
 from tagplatform.settings import Settings
 
 __all__ = [
@@ -206,7 +211,8 @@ class WebSearchEvalService:
     """联网搜索评测干跑运行器：起跑校验 → 线程池逐片 produce → 终态落盘。
 
     DB 零写入红线（与闭环/开放同款）：起跑时
-    `load_assembly_context("websearch")` 装配一次，`_run_movie` 只调
+    `load_assembly_context("websearch", library=...)` 装配一次（Task 10
+    起库经 start 的 library 形参显式传入——装配零 DB），`_run_movie` 只调
     `build_spec` 与 `context.producer.produce`（第二参传 None——producer
     本不落库），干跑循环全程零 DB 交互；评测唯一的写盘位置是
     `settings.websearch_eval_output_root/<run_id>/`。
@@ -226,9 +232,11 @@ class WebSearchEvalService:
     def __init__(self, llm, embedder, settings: Settings, *,
                  dataset_root_owner=None,
                  busy_probe: Callable[[], str | None] | None = None) -> None:
-        """`dataset_root_owner`：ClosedEvalService 实例——数据集根共享其
-        override 状态（websearch 的数据集三端点 Depends(get_closed_eval)，
-        override 只写闭环服务；本服务的 effective_root 直读 owner）；
+        """`dataset_root_owner`：ClosedEvalService 实例——共享数据集状态
+        挂闭环服务（数据集根 override：websearch 的数据集三端点
+        Depends(get_closed_eval)，override 只写闭环服务，本服务的
+        effective_root 直读 owner；owner 的「当前标签库」回写已随
+        datasets 交集口径退役删除，本服务不再写 owner 的库状态）；
         `busy_probe`：对端评测服务的活跃 run 无锁读组合（三方互斥用，
         见模块 docstring）。
         """
@@ -255,23 +263,47 @@ class WebSearchEvalService:
 
     def start(self, dataset_id: str, movies: dict, *,
               concurrency: int = DEFAULT_CONCURRENCY,
+              library: TagLibrary | None = None,
+              gt_path: str | None = None,
+              dataset_root: str | None = None,
               policy: GenerationPolicy | None = None,
               wait: bool = False) -> str:
         """起一次联网搜索评测 run（校验 → 注册 → 骨架 → daemon worker）。
 
-        校验序：数据集存在 → 选片非空 → concurrency ≥ 1 → 库就绪 →
+        三路径输入（数据层重构 Task 10，编排层已完成输入校验后调用）：
+        `library`（起跑库快照——编排层 library_from_xlsx 桥接，评测链零 DB
+        的库唯一来源，缺省 → 「库未就绪」校验失败）、`gt_path`（显式 gt
+        文件路径，影片清单按该文件算；缺省按 root/gt/{dataset_id}.csv 推导
+        ——兼容口径）、`dataset_root`（请求级数据集根，优先于
+        effective_root 的进程 override/settings，起跑快照进 job）。
+
+        校验序：数据集/gt 可读 → 选片非空 → concurrency ≥ 1 → 库就绪 →
         busy（自有 + 对端 probe）。校验失败抛 `EvalValidationError`
         （不占 busy 位）；已有 run 在跑抛 `RunBusyError`。`wait=True`
         供测试同步等完（join worker 线程后返回）。
         """
-        root = self.effective_root
-        info = next((i for i in scan_datasets(root, set())
-                     if i.id == dataset_id), None)
-        if info is None:
-            raise EvalValidationError(
-                f"评测数据集不存在或不可解析：{dataset_id!r}（{root}）")
+        root = dataset_root if dataset_root else self.effective_root
+        if library is None:
+            # 评测链零 DB（Task 10）：库必须显式传入（编排层总是传
+            # library_from_xlsx 的桥接结果），漏传按库未就绪报错
+            raise EvalValidationError("标签库未就绪，无法启动联网搜索评测")
+        # gt：显式路径优先；缺省按 dataset id 走扫描校验（兼容口径——
+        # 未知/畸形 dataset 的报错文案与既往一致）
+        if gt_path is None:
+            info = next((i for i in scan_datasets(root)
+                         if i.id == dataset_id), None)
+            if info is None:
+                raise EvalValidationError(
+                    f"评测数据集不存在或不可解析：{dataset_id!r}（{root}）")
+            gt_file = _gt_path(root, dataset_id)
+        else:
+            gt_file = gt_path
         try:
-            selected = select_movies(info.usable_movies,
+            usable = usable_movies_from_gt(root, gt_file)
+        except ValueError as exc:
+            raise EvalValidationError(str(exc)) from None
+        try:
+            selected = select_movies(usable,
                                      (movies or {}).get("mode"),
                                      (movies or {}).get("ids"))
         except ValueError as exc:
@@ -287,7 +319,8 @@ class WebSearchEvalService:
         # settings kwarg，settings 经实例持有——见模块 docstring）
         context = load_assembly_context(
             "websearch",
-            json.dumps(asdict(policy)) if policy is not None else "")
+            json.dumps(asdict(policy)) if policy is not None else "",
+            library=library)
         if context.library is None:
             raise EvalValidationError("标签库未就绪，无法启动联网搜索评测")
         library = context.library
@@ -310,6 +343,10 @@ class WebSearchEvalService:
                 failed=0, started_at=started_at)
             self._cancel_events[run_id] = threading.Event()
             self._active_run_id = run_id
+        # （原「起跑后向 owner 回写当前标签库」已随 datasets 交集口径退役
+        # 删除——该共享库的唯一剩余消费者是 closed movies 端点的名称回填，
+        # websearch 起跑的库与 closed run 的 badcase 口径无关；库快照只随
+        # 本 run 的 job.context 存在）
 
         meta = {
             "run_id": run_id,
@@ -585,8 +622,8 @@ class WebSearchEvalService:
         """单片干跑（线程池内执行）：produce 共 1+RETRY_PER_MOVIE 次尝试。
 
         每次尝试：load（数据集快照根）→ build_spec（起跑装配快照渲染，
-        纯内存零 DB）→ produce（不写库；session=None——producer 本不落
-        库）。produce 失败清空产出（半截产出不可信）。成功后产出二分：
+        纯内存零 DB）→ produce（不写库；协议无 session 形参——producer
+        本不落库）。produce 失败清空产出（半截产出不可信）。成功后产出二分：
         origin=generated → 奖项新词行，origin=catalog → 素材来源命中行；
         片级置信度取产出行首条的 confidence（同一片的行同值：1.0=有检索
         资料 / 0.0=无；零产出按 0.0——检索到资料但抽取为空无从判定，与
@@ -605,7 +642,7 @@ class WebSearchEvalService:
                                   task_id=tt, asset_id=tt,
                                   run_id=f"{job.run_id}:{tt}")
                 produced = job.context.producer.produce(
-                    spec, None, self._llm, self._embedder)
+                    spec, self._llm, self._embedder)
                 error = None
                 break
             except Exception as exc:  # noqa: BLE001 —— 单片失败兜底：记 error 继续收敛

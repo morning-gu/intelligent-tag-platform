@@ -12,7 +12,12 @@ list_producers() == ["closed", "open", "websearch"] 是预期初始态。
 - `open/`：模式 B——producer（注册入口）+ mtg/（MovieTagGen 移植管线）；
 - `websearch/`：模式 C——producer（联网检索 + 抽取）/ targets（两个落点
   解析）/ prompts / parse（奖项 + 素材来源两类输出契约）；
-- `review/`：人工审核服务（pre_asset_tag 四动作行操作）。
+- `review/`：人工审核服务（pre_asset_tag 四动作行操作）；
+- `persist`：ProducedTag → pre_asset_tag 删旧插新（不 commit，调用方
+  统一提交）；`assemble`：装配两级化（load_assembly_context + build_spec）；
+- `results`（Task 6）：ProducedTag ↔ run 目录 results.json 行序列化；
+- `repository`（Task 6）：GenerationImportRepository 接口（run 结果入库
+  仓储；SQLAlchemy 实现在 capabilities.storage.repositories）。
 """
 
 from tagplatform.services.generation.base import (

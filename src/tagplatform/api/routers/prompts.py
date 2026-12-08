@@ -2,8 +2,8 @@
 
 四层重构 Task 3 prompt 本地化：文案是代码常量
 （tagplatform.capabilities.prompts.templates，git 即版本机制），
-prompt_template 表由迁移 0018 drop，DB 版本机制（POST 新版本 /
-activate 切换）随之删除。本路由只读——GET 返回各 mode 模板文本 +
+prompt_template 表不在 v4_0001 基线——旧链 0018 曾 drop，DB 版本机制
+（POST 新版本 / activate 切换）随之删除。本路由只读——GET 返回各 mode 模板文本 +
 allowed/required 占位符（兼作契约单一来源：前端配置页只读展示、
 生成流水线与测试按同一契约渲染）；写端点消失（POST → 405 Method
 Not Allowed、activate 路径 → 404，契约锁定测试钉死于
@@ -27,7 +27,8 @@ router = APIRouter(prefix="/api/v1")
 class PromptContractOut(BaseModel):
     """只读契约项：mode + 模板正文 + 占位符白名单/必需项。
 
-    无版本字段——git 即版本，DB 版本机制已随 0018 删除（配置页只读）。
+    无版本字段——git 即版本，DB 版本机制已随 prompt_template 表退役
+    （v4_0001 基线不含该表，配置页只读）。
     """
 
     mode: str

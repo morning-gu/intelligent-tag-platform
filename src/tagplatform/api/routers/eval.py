@@ -5,14 +5,18 @@
 接入层只做协议转换：请求模型声明校验（mode 词表外 / 类型不符 → 422 自动）
 → Depends 注入（admin 门槛 require_admin、ClosedEvalService /
 OpenEvalService / WebSearchEvalService 单例、Settings）→ 调编排 → 返回。
-起跑校验序、run 目录守卫（路径越界防拼接）、读侧容错（非原子写序窗口
+起跑输入是三路径（数据层重构 Task 10：library_xlsx_path 必填、gt_path
+显式优先（dataset 推导兜底——至少其一）、dataset_root 可空回落进程
+override/settings；评测链零 DB，库来自磁盘 xlsx）。起跑校验序（三路径
+422）、run 目录守卫（路径越界防拼接）、读侧容错（非原子写序窗口
 不 500）与 θ 门校验全部在 tagplatform.orchestration.eval（用例清单见该
 模块 docstring）；闭环服务层是 tagplatform.services.eval.service.
 ClosedEvalService，开放服务层是 tagplatform.services.eval.open_service.
 OpenEvalService，联网搜索服务层是 tagplatform.services.eval.
 websearch_service.WebSearchEvalService（数据集扫描/干跑运行器/报告与
-历史，DB 零写入）。错误映射随逻辑在编排层原样保留：未知 dataset →
-404、服务层 EvalValidationError → 400、RunBusyError → 409（detail
+历史，DB 零写入）。错误映射随逻辑在编排层原样保留：三路径输入 422 →
+未知 dataset（推导口径）→ 404、服务层 EvalValidationError → 400、
+RunBusyError → 409（detail
 含活跃 run_id——open/websearch 起跑的 busy 含跨服务互斥，任一对端活跃
 同样 409）、θ 非法档 → 400 带合法值清单。
 
@@ -37,7 +41,7 @@ from tagplatform.api import (
     get_websearch_eval,
 )
 from tagplatform.api.depends import require_admin
-from tagplatform.capabilities.storage.models import UserAccount
+from tagplatform.services.auth.users import AuthUser
 from tagplatform.orchestration import eval as eval_orch
 from tagplatform.orchestration.eval import (
     DatasetInfoOut,
@@ -72,14 +76,28 @@ class MovieSelection(BaseModel):
 
 
 class StartRunRequest(BaseModel):
-    """起跑请求：concurrency 缺省 None → 服务端默认
-    （DEFAULT_CONCURRENCY）。自定义 θ/K 档位已退役（报告重设计
-    2026-12-01——用户 spec「启动阈值：档位只设置三档」，档位全局固定；
-    携带 thetas/ks 的旧客户端负载被忽略不报错）。"""
+    """起跑请求（三路径输入，数据层重构 Task 10）：
 
-    dataset: str
+    - `library_xlsx_path`：标签库 xlsx 文件路径（**必填**——评测链零 DB，
+      库装配唯一来源；文件不存在/解析失败 → 422 带明细）；
+    - `gt_path`：gt 文件路径（显式优先；与 `dataset` 至少其一——兼容口径
+      「起跑时至少有 gt_path 或 dataset 之一」：老调用只传 dataset 时按
+      `root/gt/{dataset}.csv` 推导；都给时以 gt_path 为准，dataset 降级
+      为 id 标签）；
+    - `dataset_root`：数据集根（可空 = 回落进程 override / settings；
+      请求字段是优先级最高的第三个覆盖入口，一次性不持久化）。
+
+    concurrency 缺省 None → 服务端默认（DEFAULT_CONCURRENCY）。自定义
+    θ/K 档位已退役（报告重设计 2026-12-01——用户 spec「启动阈值：档位
+    只设置三档」，档位全局固定；携带 thetas/ks 的旧客户端负载被忽略
+    不报错）。"""
+
+    dataset: str | None = None
     movies: MovieSelection
     concurrency: int | None = None
+    library_xlsx_path: str = Field(min_length=1)
+    gt_path: str | None = None
+    dataset_root: str | None = None
 
 
 class OpenRunPolicyRequest(BaseModel):
@@ -91,14 +109,18 @@ class OpenRunPolicyRequest(BaseModel):
 
 
 class StartOpenRunRequest(BaseModel):
-    """开放评测起跑请求。影片模态沿用生产配置，并发度缺省时由服务端补齐。"""
+    """开放评测起跑请求（三路径输入同闭环，Task 10）。影片模态沿用生产
+    配置，并发度缺省时由服务端补齐。"""
 
-    dataset: str
+    dataset: str | None = None
     movies: MovieSelection
     concurrency: int | None = None
     policy: OpenRunPolicyRequest | None = None
     generation_batch: OpenGenerationBatch | None = None
     web_memes_enabled: bool | None = None
+    library_xlsx_path: str = Field(min_length=1)
+    gt_path: str | None = None
+    dataset_root: str | None = None
 
 
 class WebSearchRunPolicyRequest(BaseModel):
@@ -110,13 +132,17 @@ class WebSearchRunPolicyRequest(BaseModel):
 
 
 class StartWebSearchRunRequest(BaseModel):
-    """联网搜索评测起跑请求（无 generation_batch——该字段开放侧为评审
-    对齐生产批次快照用，联网搜索无评审对齐诉求）。"""
+    """联网搜索评测起跑请求（三路径输入同闭环，Task 10；无
+    generation_batch——该字段开放侧为评审对齐生产批次快照用，联网搜索
+    无评审对齐诉求）。"""
 
-    dataset: str
+    dataset: str | None = None
     movies: MovieSelection
     concurrency: int | None = None
     policy: WebSearchRunPolicyRequest | None = None
+    library_xlsx_path: str = Field(min_length=1)
+    gt_path: str | None = None
+    dataset_root: str | None = None
 
 
 class SetDatasetRootRequest(BaseModel):
@@ -131,7 +157,7 @@ class SetDatasetRootRequest(BaseModel):
 
 @router.get("/dataset-root", response_model=DatasetRootOut)
 def get_dataset_root(
-    _admin: UserAccount = Depends(require_admin),
+    _admin: AuthUser = Depends(require_admin),
     service=Depends(get_closed_eval),
 ) -> DatasetRootOut:
     """当前生效的数据集根（override ?? .env 默认）与是否默认。"""
@@ -141,7 +167,7 @@ def get_dataset_root(
 @router.post("/dataset-root", response_model=DatasetRootOut)
 def set_dataset_root(
     payload: SetDatasetRootRequest,
-    _admin: UserAccount = Depends(require_admin),
+    _admin: AuthUser = Depends(require_admin),
     service=Depends(get_closed_eval),
 ) -> DatasetRootOut:
     """设置数据集根（进程内 override，重启回落 .env 默认）。"""
@@ -150,17 +176,17 @@ def set_dataset_root(
 
 @router.get("/datasets", response_model=list[DatasetInfoOut])
 def list_datasets(
-    _admin: UserAccount = Depends(require_admin),
+    _admin: AuthUser = Depends(require_admin),
     service=Depends(get_closed_eval),
 ) -> list[DatasetInfoOut]:
-    """可评数据集列表（畸形 gt 已在扫描层跳过；overlap 对当前标签库）。"""
+    """可评数据集列表（畸形 gt 已在扫描层跳过；数据集=gt 文件，零库依赖）。"""
     return eval_orch.list_datasets(service)
 
 
 @router.get("/datasets/{dataset_id}/movies", response_model=list[MovieRefOut])
 def list_dataset_movies(
     dataset_id: str,
-    _admin: UserAccount = Depends(require_admin),
+    _admin: AuthUser = Depends(require_admin),
     service=Depends(get_closed_eval),
 ) -> list[MovieRefOut]:
     """数据集的 usable 影片清单（选片列表用）；未知 dataset → 404。"""
@@ -170,18 +196,21 @@ def list_dataset_movies(
 @router.post("/runs", response_model=RunCreatedOut)
 def start_run(
     payload: StartRunRequest,
-    _admin: UserAccount = Depends(require_admin),
+    _admin: AuthUser = Depends(require_admin),
     service=Depends(get_closed_eval),
 ) -> RunCreatedOut:
-    """起跑（错误映射集中处）：未知 dataset 404 → 校验失败 400 → busy 409。"""
+    """起跑（错误映射集中处）：输入路径 422（三路径校验）→ 未知 dataset
+    404 → 校验失败 400 → busy 409。"""
     return eval_orch.create_eval_run(
         service, payload.dataset, payload.movies.model_dump(),
-        payload.concurrency)
+        payload.concurrency,
+        library_xlsx_path=payload.library_xlsx_path,
+        gt_path=payload.gt_path, dataset_root=payload.dataset_root)
 
 
 @router.get("/runs", response_model=list[RunSummaryOut])
 def list_runs(
-    _admin: UserAccount = Depends(require_admin),
+    _admin: AuthUser = Depends(require_admin),
     service=Depends(get_closed_eval),
 ) -> list[RunSummaryOut]:
     """历史 run 摘要（磁盘扫描，started_at 降序；摘要档无 → None）。"""
@@ -191,7 +220,7 @@ def list_runs(
 @router.get("/runs/{run_id}", response_model=RunStateOut)
 def get_run(
     run_id: str,
-    _admin: UserAccount = Depends(require_admin),
+    _admin: AuthUser = Depends(require_admin),
     service=Depends(get_closed_eval),
 ) -> RunStateOut:
     """run 进度详情（注册表优先；磁盘历史兜底；两处都没有 → 404）。"""
@@ -201,7 +230,7 @@ def get_run(
 @router.post("/runs/{run_id}/cancel")
 def cancel_run(
     run_id: str,
-    _admin: UserAccount = Depends(require_admin),
+    _admin: AuthUser = Depends(require_admin),
     service=Depends(get_closed_eval),
 ) -> dict:
     """请求取消 → {ok}（幂等意图，重复取消不报错）。"""
@@ -211,7 +240,7 @@ def cancel_run(
 @router.delete("/runs/{run_id}")
 def delete_run(
     run_id: str,
-    _admin: UserAccount = Depends(require_admin),
+    _admin: AuthUser = Depends(require_admin),
     service=Depends(get_closed_eval),
 ) -> dict:
     """删除终态 run（磁盘产物 + 进程内注册表）→ {ok: true}。"""
@@ -221,7 +250,7 @@ def delete_run(
 @router.get("/runs/{run_id}/report")
 def get_run_report(
     run_id: str,
-    _admin: UserAccount = Depends(require_admin),
+    _admin: AuthUser = Depends(require_admin),
     settings: Settings = Depends(get_settings_dep),
 ) -> dict:
     """报告 JSON（report.json 原样透出）：无报告/截断 → 404。"""
@@ -232,7 +261,7 @@ def get_run_report(
 def get_run_file(
     run_id: str,
     name: str,
-    _admin: UserAccount = Depends(require_admin),
+    _admin: AuthUser = Depends(require_admin),
     settings: Settings = Depends(get_settings_dep),
 ):
     """产物下载（白名单五件套；report.json 走 /report 端点）。"""
@@ -250,11 +279,14 @@ def get_run_movies(
         None, description="θ2 门（同三档；缺省=0.8，n_relevant 跟此门）"),
     n: int | None = Query(
         None, description="GT 名次窗倍数 N（须为 1/2/3；缺省=3）"),
-    _admin: UserAccount = Depends(require_admin),
+    _admin: AuthUser = Depends(require_admin),
     settings: Settings = Depends(get_settings_dep),
+    service=Depends(get_closed_eval),
 ) -> MovieSummaryOut:
-    """run 的逐片摘要（badcase 视图主表）：读盘现算，门参四参可拆。"""
-    return eval_orch.get_run_movies(settings, run_id, k, theta1, theta2, n)
+    """run 的逐片摘要（badcase 视图主表）：读盘现算，门参四参可拆
+    （gt∩库相关集按当前标签库——service.current_library）。"""
+    return eval_orch.get_run_movies(service, settings, run_id, k, theta1,
+                                    theta2, n)
 
 
 @router.get("/runs/{run_id}/movies/{tt}", response_model=MovieDetailOut)
@@ -269,11 +301,13 @@ def get_run_movie_detail(
         None, description="θ2 门（misses 的 miss_theta2 按此门）"),
     n: int | None = Query(
         None, description="GT 名次窗倍数 N（hit_n/miss_n 按此窗）"),
-    _admin: UserAccount = Depends(require_admin),
+    _admin: AuthUser = Depends(require_admin),
     settings: Settings = Depends(get_settings_dep),
+    service=Depends(get_closed_eval),
 ) -> MovieDetailOut:
-    """单片明细（摘要行展开懒加载）：计分清单 + 空间外 + 漏检三表。"""
-    return eval_orch.get_run_movie_detail(settings, run_id, tt,
+    """单片明细（摘要行展开懒加载）：计分清单 + 空间外 + 漏检三表
+    （misses 名称回填按当前标签库——service.current_library）。"""
+    return eval_orch.get_run_movie_detail(service, settings, run_id, tt,
                                           k, theta1, theta2, n)
 
 
@@ -281,7 +315,7 @@ def get_run_movie_detail(
 def get_run_movie_raw_file(
     run_id: str,
     tt: str,
-    _admin: UserAccount = Depends(require_admin),
+    _admin: AuthUser = Depends(require_admin),
     settings: Settings = Depends(get_settings_dep),
 ):
     """单片 LLM 原始输出下载（llm_raw/{tt}.json；三重守卫 404，FileResponse
@@ -298,7 +332,7 @@ def get_run_movie_raw_file(
 
 @open_router.get("/dataset-root", response_model=DatasetRootOut)
 def open_get_dataset_root(
-    _admin: UserAccount = Depends(require_admin),
+    _admin: AuthUser = Depends(require_admin),
     service=Depends(get_closed_eval),
 ) -> DatasetRootOut:
     """当前生效的数据集根（开放评测与闭环共享同一 override 状态）。"""
@@ -308,7 +342,7 @@ def open_get_dataset_root(
 @open_router.post("/dataset-root", response_model=DatasetRootOut)
 def open_set_dataset_root(
     payload: SetDatasetRootRequest,
-    _admin: UserAccount = Depends(require_admin),
+    _admin: AuthUser = Depends(require_admin),
     service=Depends(get_closed_eval),
 ) -> DatasetRootOut:
     """设置数据集根（写的是闭环服务的同一 override，重启回落 .env 默认）。"""
@@ -317,7 +351,7 @@ def open_set_dataset_root(
 
 @open_router.get("/datasets", response_model=list[DatasetInfoOut])
 def open_list_datasets(
-    _admin: UserAccount = Depends(require_admin),
+    _admin: AuthUser = Depends(require_admin),
     service=Depends(get_closed_eval),
 ) -> list[DatasetInfoOut]:
     """可评数据集列表（与闭环同状态：读路径走共享 effective_root）。"""
@@ -328,7 +362,7 @@ def open_list_datasets(
                  response_model=list[MovieRefOut])
 def open_list_dataset_movies(
     dataset_id: str,
-    _admin: UserAccount = Depends(require_admin),
+    _admin: AuthUser = Depends(require_admin),
     service=Depends(get_closed_eval),
 ) -> list[MovieRefOut]:
     """数据集的 usable 影片清单（选片列表用）；未知 dataset → 404。"""
@@ -338,23 +372,26 @@ def open_list_dataset_movies(
 @open_router.post("/runs", response_model=RunCreatedOut)
 def open_start_run(
     payload: StartOpenRunRequest,
-    _admin: UserAccount = Depends(require_admin),
+    _admin: AuthUser = Depends(require_admin),
     service=Depends(get_open_eval),
 ) -> RunCreatedOut:
-    """开放评测起跑：未知 dataset 404 → 校验失败 400 → busy 409（含跨服务
-    互斥——closed 活跃时 detail 带对端 run_id）。"""
+    """开放评测起跑：输入路径 422（三路径校验）→ 未知 dataset 404 →
+    校验失败 400 → busy 409（含跨服务互斥——closed 活跃时 detail 带对端
+    run_id）。"""
     options = payload.policy.model_dump(exclude_none=True) if payload.policy is not None else {}
     policy = GenerationPolicy(**options, web_memes_enabled=payload.web_memes_enabled)
     return eval_orch.create_open_run(
         service, payload.dataset, payload.movies.model_dump(),
         payload.concurrency, policy=policy,
         generation_batch=(payload.generation_batch.scenes, payload.generation_batch.directories)
-        if payload.generation_batch is not None else None)
+        if payload.generation_batch is not None else None,
+        library_xlsx_path=payload.library_xlsx_path,
+        gt_path=payload.gt_path, dataset_root=payload.dataset_root)
 
 
 @open_router.get("/runs", response_model=list[OpenRunSummaryOut])
 def open_list_runs(
-    _admin: UserAccount = Depends(require_admin),
+    _admin: AuthUser = Depends(require_admin),
     service=Depends(get_open_eval),
 ) -> list[OpenRunSummaryOut]:
     """开放评测历史 run 摘要（磁盘扫描，started_at 降序；摘要五键无报告
@@ -365,7 +402,7 @@ def open_list_runs(
 @open_router.get("/runs/{run_id}", response_model=RunStateOut)
 def open_get_run(
     run_id: str,
-    _admin: UserAccount = Depends(require_admin),
+    _admin: AuthUser = Depends(require_admin),
     service=Depends(get_open_eval),
 ) -> RunStateOut:
     """开放评测 run 进度详情（注册表优先；磁盘历史兜底；两处都没有 → 404）。"""
@@ -375,7 +412,7 @@ def open_get_run(
 @open_router.post("/runs/{run_id}/cancel")
 def open_cancel_run(
     run_id: str,
-    _admin: UserAccount = Depends(require_admin),
+    _admin: AuthUser = Depends(require_admin),
     service=Depends(get_open_eval),
 ) -> dict:
     """请求取消 → {ok}（幂等意图，重复取消不报错）。"""
@@ -385,7 +422,7 @@ def open_cancel_run(
 @open_router.post("/runs/{run_id}/rereview")
 def open_rereview_run(
     run_id: str,
-    _admin: UserAccount = Depends(require_admin),
+    _admin: AuthUser = Depends(require_admin),
     service=Depends(get_open_eval),
 ) -> dict:
     """复用产出和材料快照，创建独立的重评报告。"""
@@ -395,7 +432,7 @@ def open_rereview_run(
 @open_router.delete("/runs/{run_id}")
 def open_delete_run(
     run_id: str,
-    _admin: UserAccount = Depends(require_admin),
+    _admin: AuthUser = Depends(require_admin),
     service=Depends(get_open_eval),
 ) -> dict:
     """删除终态 open run（磁盘产物 + 进程内注册表）→ {ok: true}。"""
@@ -405,7 +442,7 @@ def open_delete_run(
 @open_router.get("/runs/{run_id}/report")
 def open_get_run_report(
     run_id: str,
-    _admin: UserAccount = Depends(require_admin),
+    _admin: AuthUser = Depends(require_admin),
     settings: Settings = Depends(get_settings_dep),
 ) -> dict:
     """开放评测报告 JSON（report.json 原样透出）：无报告/截断 → 404。"""
@@ -416,7 +453,7 @@ def open_get_run_report(
 def open_get_movie_diagnostics(
     run_id: str,
     tt: str,
-    _admin: UserAccount = Depends(require_admin),
+    _admin: AuthUser = Depends(require_admin),
     settings: Settings = Depends(get_settings_dep),
 ) -> dict:
     """单片诊断（展开时懒加载）：生产审计 + 评审原始响应；都没有 → 404。"""
@@ -427,7 +464,7 @@ def open_get_movie_diagnostics(
 def open_get_run_file(
     run_id: str,
     name: str,
-    _admin: UserAccount = Depends(require_admin),
+    _admin: AuthUser = Depends(require_admin),
     settings: Settings = Depends(get_settings_dep),
 ):
     """开放评测产物下载（白名单五件套；report.json 走 /report 端点）。"""
@@ -444,7 +481,7 @@ def open_get_run_file(
 
 @websearch_router.get("/dataset-root", response_model=DatasetRootOut)
 def websearch_get_dataset_root(
-    _admin: UserAccount = Depends(require_admin),
+    _admin: AuthUser = Depends(require_admin),
     service=Depends(get_closed_eval),
 ) -> DatasetRootOut:
     """当前生效的数据集根（override ?? .env 默认）与是否默认。"""
@@ -454,7 +491,7 @@ def websearch_get_dataset_root(
 @websearch_router.post("/dataset-root", response_model=DatasetRootOut)
 def websearch_set_dataset_root(
     payload: SetDatasetRootRequest,
-    _admin: UserAccount = Depends(require_admin),
+    _admin: AuthUser = Depends(require_admin),
     service=Depends(get_closed_eval),
 ) -> DatasetRootOut:
     """设置数据集根（进程内 override，重启回落 .env 默认）。"""
@@ -463,7 +500,7 @@ def websearch_set_dataset_root(
 
 @websearch_router.get("/datasets", response_model=list[DatasetInfoOut])
 def websearch_list_datasets(
-    _admin: UserAccount = Depends(require_admin),
+    _admin: AuthUser = Depends(require_admin),
     service=Depends(get_closed_eval),
 ) -> list[DatasetInfoOut]:
     """可评数据集列表（与闭环/开放同源同形）。"""
@@ -474,7 +511,7 @@ def websearch_list_datasets(
                       response_model=list[MovieRefOut])
 def websearch_list_dataset_movies(
     dataset_id: str,
-    _admin: UserAccount = Depends(require_admin),
+    _admin: AuthUser = Depends(require_admin),
     service=Depends(get_closed_eval),
 ) -> list[MovieRefOut]:
     """数据集的 usable 影片清单（选片列表用）；未知 dataset → 404。"""
@@ -484,21 +521,24 @@ def websearch_list_dataset_movies(
 @websearch_router.post("/runs", response_model=RunCreatedOut)
 def websearch_start_run(
     payload: StartWebSearchRunRequest,
-    _admin: UserAccount = Depends(require_admin),
+    _admin: AuthUser = Depends(require_admin),
     service=Depends(get_websearch_eval),
 ) -> RunCreatedOut:
-    """联网搜索评测起跑：未知 dataset 404 → 校验失败 400 → busy 409（含
-    三方互斥——closed/open 任一活跃时 detail 带活跃 run_id）。"""
+    """联网搜索评测起跑：输入路径 422（三路径校验）→ 未知 dataset 404 →
+    校验失败 400 → busy 409（含三方互斥——closed/open 任一活跃时 detail
+    带活跃 run_id）。"""
     policy = (GenerationPolicy(**payload.policy.model_dump(exclude_none=True))
               if payload.policy is not None else None)
     return eval_orch.create_websearch_run(
         service, payload.dataset, payload.movies.model_dump(),
-        payload.concurrency, policy=policy)
+        payload.concurrency, policy=policy,
+        library_xlsx_path=payload.library_xlsx_path,
+        gt_path=payload.gt_path, dataset_root=payload.dataset_root)
 
 
 @websearch_router.get("/runs", response_model=list[WebSearchRunSummaryOut])
 def websearch_list_runs(
-    _admin: UserAccount = Depends(require_admin),
+    _admin: AuthUser = Depends(require_admin),
     service=Depends(get_websearch_eval),
 ) -> list[WebSearchRunSummaryOut]:
     """联网搜索评测历史 run 摘要（磁盘扫描，started_at 降序；摘要五键
@@ -509,7 +549,7 @@ def websearch_list_runs(
 @websearch_router.get("/runs/{run_id}", response_model=RunStateOut)
 def websearch_get_run(
     run_id: str,
-    _admin: UserAccount = Depends(require_admin),
+    _admin: AuthUser = Depends(require_admin),
     service=Depends(get_websearch_eval),
 ) -> RunStateOut:
     """联网搜索评测 run 进度详情（注册表优先；磁盘历史兜底；两处都没
@@ -520,7 +560,7 @@ def websearch_get_run(
 @websearch_router.post("/runs/{run_id}/cancel")
 def websearch_cancel_run(
     run_id: str,
-    _admin: UserAccount = Depends(require_admin),
+    _admin: AuthUser = Depends(require_admin),
     service=Depends(get_websearch_eval),
 ) -> dict:
     """请求取消 → {ok}（幂等意图，重复取消不报错）。"""
@@ -530,7 +570,7 @@ def websearch_cancel_run(
 @websearch_router.delete("/runs/{run_id}")
 def websearch_delete_run(
     run_id: str,
-    _admin: UserAccount = Depends(require_admin),
+    _admin: AuthUser = Depends(require_admin),
     service=Depends(get_websearch_eval),
 ) -> dict:
     """删除终态 websearch run（磁盘产物 + 进程内注册表）→ {ok: true}。"""
@@ -540,7 +580,7 @@ def websearch_delete_run(
 @websearch_router.get("/runs/{run_id}/report")
 def websearch_get_run_report(
     run_id: str,
-    _admin: UserAccount = Depends(require_admin),
+    _admin: AuthUser = Depends(require_admin),
     settings: Settings = Depends(get_settings_dep),
 ) -> dict:
     """联网搜索评测报告 JSON（report.json 原样透出）：无报告/截断 →
@@ -552,7 +592,7 @@ def websearch_get_run_report(
 def websearch_get_run_file(
     run_id: str,
     name: str,
-    _admin: UserAccount = Depends(require_admin),
+    _admin: AuthUser = Depends(require_admin),
     settings: Settings = Depends(get_settings_dep),
 ):
     """联网搜索评测产物下载（白名单五件套；report.json 走 /report 端点）。"""

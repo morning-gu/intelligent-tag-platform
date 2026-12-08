@@ -1,0 +1,212 @@
+// 联网搜索评测页测试（数据层重构 Task 13 聚焦套件）：mock ../api/
+// evalWebsearch 与对端 ../api/eval、../api/evalOpen（三方互斥 busy 探测走
+// 对端清单——镜像 OpenEval.test.tsx 的 mock 结构，mock 到模块边界即隔离
+// 网络），只覆盖起跑表单的输入：library_xlsx_path 必填（留空被表单
+// 校验拦下不发请求）、gt 文件输入已退役（数据集即真值——载荷不含
+// gt_path，服务端按 dataset 推导）、
+// dataset_root 取根输入的挂载预填值（后端口径：请求字段是优先级最高的
+// 一次性覆盖，见 routers/eval.py 的 StartWebSearchRunRequest 与
+// orchestration/eval 的 _resolve_start_inputs）；422 输入校验明细（库
+// 文件不存在/解析失败/根非目录）在表单区 Alert 透出。
+// 注意：antd 对两个汉字的按钮自动插入空隙（"起跑"渲染为"起 跑"），按钮
+// 可访问名查询一律用宽容正则（与 ClosedEval/OpenEval 测试同理）。
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import WebSearchEval from './WebSearchEval'
+import { ApiError } from '../../api/client'
+import { listRuns, type DatasetInfo, type RunSummary } from '../../api/eval'
+import { listOpenRuns } from '../../api/evalOpen'
+import {
+  getWebSearchDatasetRoot,
+  listWebSearchDatasets,
+  listWebSearchRuns,
+  startWebSearchRun,
+  type WebSearchRunSummary,
+} from '../../api/evalWebsearch'
+
+vi.mock('../../api/evalWebsearch', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../api/evalWebsearch')>()
+  return {
+    ...actual,
+    listWebSearchDatasets: vi.fn(),
+    listWebSearchMovies: vi.fn(),
+    getWebSearchDatasetRoot: vi.fn(),
+    setWebSearchDatasetRoot: vi.fn(),
+    startWebSearchRun: vi.fn(),
+    listWebSearchRuns: vi.fn(),
+    cancelWebSearchRun: vi.fn(),
+    deleteWebSearchRun: vi.fn(),
+    getWebSearchReport: vi.fn(),
+  }
+})
+
+// 三方互斥探测消费对端清单（closed listRuns / open listOpenRuns）
+vi.mock('../../api/eval', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../api/eval')>()
+  return { ...actual, listRuns: vi.fn() }
+})
+vi.mock('../../api/evalOpen', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../api/evalOpen')>()
+  return { ...actual, listOpenRuns: vi.fn() }
+})
+
+const mockedListWebSearchDatasets = vi.mocked(listWebSearchDatasets)
+const mockedGetWebSearchDatasetRoot = vi.mocked(getWebSearchDatasetRoot)
+const mockedStartWebSearchRun = vi.mocked(startWebSearchRun)
+const mockedListWebSearchRuns = vi.mocked(listWebSearchRuns)
+const mockedListRuns = vi.mocked(listRuns)
+const mockedListOpenRuns = vi.mocked(listOpenRuns)
+
+// ---------- 夹具（与后端 DatasetInfoOut / WebSearchRunSummaryOut 契约同形） ----------
+
+const DATASETS: DatasetInfo[] = [
+  {
+    id: 'genome-scores',
+    gt_path: '/cache/MovieTags/gt/genome-scores.csv',
+    n_movies: 131,
+    n_tags: 147,
+    usable_movies: 131,
+  },
+]
+
+/** 历史一行 succeeded（摘要五键齐全），挂载渲染即证明清单拉取完成。 */
+const RUNS_HISTORY: WebSearchRunSummary[] = [
+  {
+    run_id: 'run-20261120-100000-ab12',
+    dataset_id: 'genome-scores',
+    status: 'succeeded',
+    done: 30,
+    total: 30,
+    failed: 0,
+    started_at: '2026-11-20T10:00:00',
+    finished_at: '2026-11-20T11:30:00',
+    error: null,
+    awards: 12,
+    sources: 45,
+    new_ratio: 0.21,
+    confidence_with_hits: 0.8,
+    avg_per_movie: 1.9,
+  },
+]
+
+// ---------- mock 装配与查询辅助 ----------
+
+/** 无活跃 run 的常规桩：websearch 数据集/历史、根展示与对端 busy 探测齐备。 */
+function mockIdleApis() {
+  mockedListWebSearchDatasets.mockResolvedValue(DATASETS)
+  mockedListWebSearchRuns.mockResolvedValue(RUNS_HISTORY)
+  mockedGetWebSearchDatasetRoot.mockResolvedValue({ root: '/cache/MovieTags', is_default: true })
+  mockedListRuns.mockResolvedValue([] as RunSummary[])
+  mockedListOpenRuns.mockResolvedValue([])
+}
+
+/** 选中数据集下拉第一项（与 ClosedEval/OpenEval 测试的 antd v6 交互一致）。 */
+async function selectDataset(title: string) {
+  fireEvent.mouseDown(screen.getByRole('combobox', { name: '数据集' }))
+  fireEvent.click(await screen.findByTitle(title))
+}
+
+/** 起跑前置：等数据集根挂载预填（dataset_root 进载荷的前提）+ 填标签库
+ * xlsx 路径（表单必填项——留空被校验拦下不发请求）。 */
+async function fillStartPaths(library = '/cache/library.xlsx') {
+  await screen.findByText(/当前生效：\/cache\/MovieTags/)
+  fireEvent.change(screen.getByRole('textbox', { name: '标签库 xlsx 路径' }), {
+    target: { value: library },
+  })
+}
+
+beforeEach(() => {
+  mockedListWebSearchDatasets.mockReset()
+  mockedListWebSearchRuns.mockReset()
+  mockedGetWebSearchDatasetRoot.mockReset()
+  mockedStartWebSearchRun.mockReset()
+  mockedListRuns.mockReset()
+  mockedListOpenRuns.mockReset()
+  localStorage.clear()
+})
+
+afterEach(() => {
+  vi.clearAllMocks()
+})
+
+// ---------- 用例 ----------
+
+describe('WebSearchEval 联网搜索评测页（起跑三路径输入，Task 13 聚焦）', () => {
+  it('起跑载荷含三路径：library_xlsx_path 必填输入、dataset_root 取根输入预填值、gt 留空不携带', async () => {
+    mockIdleApis()
+    mockedStartWebSearchRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
+    render(<WebSearchEval />)
+    await screen.findByText('2026-11-20 10:00:00')
+
+    await selectDataset('genome-scores')
+    await fillStartPaths()
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+
+    await waitFor(() => expect(mockedStartWebSearchRun).toHaveBeenCalledTimes(1))
+    // 严格深比较：三路径就位（gt_path 留空不携带）；search_provider 默认
+    // bocha 随 policy 携带（并发度不暴露——服务端默认补齐）
+    expect(mockedStartWebSearchRun).toHaveBeenCalledWith({
+      dataset: 'genome-scores',
+      movies: { mode: 'preset30' },
+      policy: { search_provider: 'bocha' },
+      library_xlsx_path: '/cache/library.xlsx',
+      dataset_root: '/cache/MovieTags',
+    })
+  })
+
+  it('起跑表单无 gt 文件输入（数据集即真值），载荷不含 gt_path 键', async () => {
+    mockIdleApis()
+    mockedStartWebSearchRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
+    render(<WebSearchEval />)
+    await screen.findByText('2026-11-20 10:00:00')
+
+    // gt 文件输入已随「gt 非必选」退役：选数据集即选真值（服务端按
+    // root/gt/{dataset}.csv 推导），表单不再出现 gt 文件路径输入
+    expect(screen.queryByRole('textbox', { name: 'gt 文件路径' })).not.toBeInTheDocument()
+    await selectDataset('genome-scores')
+    await fillStartPaths()
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+
+    await waitFor(() => expect(mockedStartWebSearchRun).toHaveBeenCalledTimes(1))
+    // 严格深比较：载荷不含 gt_path 键（gt 由服务端按 dataset 推导）；
+    // search_provider 默认 bocha 随 policy 携带
+    expect(mockedStartWebSearchRun).toHaveBeenCalledWith({
+      dataset: 'genome-scores',
+      movies: { mode: 'preset30' },
+      policy: { search_provider: 'bocha' },
+      library_xlsx_path: '/cache/library.xlsx',
+      dataset_root: '/cache/MovieTags',
+    })
+  })
+
+  it('起跑三路径：标签库 xlsx 路径留空被表单必填校验拦下（不发请求）', async () => {
+    mockIdleApis()
+    render(<WebSearchEval />)
+    await screen.findByText('2026-11-20 10:00:00')
+
+    await selectDataset('genome-scores')
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+
+    expect(await screen.findByText('请填写标签库 xlsx 文件路径')).toBeInTheDocument()
+    expect(mockedStartWebSearchRun).not.toHaveBeenCalled()
+  })
+
+  it('起跑 422（三路径校验）：表单区 Alert 透出后端明细，不进进行中卡片', async () => {
+    mockIdleApis()
+    mockedStartWebSearchRun.mockRejectedValue(
+      new ApiError(422, '标签库文件不存在：/cache/library.xlsx'))
+    render(<WebSearchEval />)
+    await screen.findByText('2026-11-20 10:00:00')
+
+    await selectDataset('genome-scores')
+    await fillStartPaths()
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+
+    // 422 明细（库文件不存在/解析失败/gt 缺失/根非目录）在表单区透出
+    expect(await screen.findByText('起跑输入校验失败')).toBeInTheDocument()
+    expect(screen.getByText('标签库文件不存在：/cache/library.xlsx')).toBeInTheDocument()
+    expect(screen.queryByText(/已完成\s*\d+\s*\/\s*\d+/)).not.toBeInTheDocument()
+    // 起跑按钮仍可用（修正输入后可重试）
+    expect(screen.getByRole('button', { name: /起\s*跑/ })).not.toBeDisabled()
+  })
+})

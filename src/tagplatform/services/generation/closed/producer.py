@@ -87,8 +87,6 @@ from __future__ import annotations
 
 import logging
 
-from sqlalchemy.orm import Session
-
 from tagplatform.capabilities.prompts.templates import CLOSED_RETRY_HINT
 from tagplatform.services.generation.base import (
     Evidence,
@@ -111,7 +109,7 @@ from tagplatform.services.generation.closed.tag_block import (
 from tagplatform.services.tags.library import DIR_ASSET
 from tagplatform.services.generation.closed.parse import LLMParseError, parse_closed_output
 from tagplatform.services.tags.mounting import Mount, resolve_mount
-from tagplatform.services.content.movie_import import resolve_scene_frames
+from tagplatform.services.content.frames import resolve_scene_frames
 from tagplatform.settings import get_settings
 
 logger = logging.getLogger(__name__)
@@ -203,9 +201,8 @@ class ClosedTagProducer:
     # 升 v2（候选块前置 + 评估流程/自查）——git 即版本
     prompt_version = "2"
 
-    def produce(self, spec: GenerationSpec, session: Session, llm,
-                embedder, trace: ProduceTrace | None = None,
-                ) -> list[ProducedTag]:
+    def produce(self, spec: GenerationSpec, llm, embedder,
+                trace: ProduceTrace | None = None) -> list[ProducedTag]:
         """按 spec 生成候选标签列表。
 
         trace 非空时在各既有流程点顺路上报漏斗踪迹（纯旁观，不参与任何

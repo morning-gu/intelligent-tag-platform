@@ -1,8 +1,15 @@
 // 联网搜索评测页（admin）：零漂移干跑联网搜索管线（获奖新词 + 库内来源
 // 命中两路产出，无评审步骤——纯统计型报告）的页签。四块视图镜像
-// OpenEval.tsx：① 创建表单——数据集下拉、影片集三态（试点 30 / 全部 /
-// 自定义多选，清单来自 datasets/{id}/movies）、search_provider（bocha/
-// baidu——并发度由服务端默认补齐，表单不暴露）；② 进行中卡片——进度条 done/total + 取消
+// OpenEval.tsx：① 创建表单——数据集下拉（自动识别清单，唯一真值选择——
+// 数据集就是 gt 文件，gt 文件路径输入已随「gt 非必选」退役：服务端按
+// 根/gt/{数据集}.csv 推导）、标签库 xlsx 路径（库 xlsx 必填——评测链零
+// DB，库装配唯一来源就是这份 xlsx；数据集根
+// 复用页顶既有根输入——请求字段是优先级最高的一次性覆盖，所见即所跑）、
+// 影片集三态（试点 30 / 全部 / 自定义多选，清单来自
+// datasets/{id}/movies）、search_provider（bocha/
+// baidu——并发度由服务端默认补齐，表单不暴露）；起跑 422（三路径校验：
+// 库文件不存在/解析失败、根非目录）的明细在表单区 Alert 透出，
+// 其余错误走 toast；② 进行中卡片——进度条 done/total + 取消
 // （受理语义，status 转 cancelled 终态由轮询发现，受理后不清轮询）；
 // ③ 历史表——五摘要列（奖项数/来源数/新词占比/有资料占比/片均产出）
 // 多轮趋势一眼可见，null 一律「暂无」（None≠0 纪律）；④ 报告卡片——
@@ -96,12 +103,16 @@ const STATUS_COLORS: Record<string, string> = {
   failed: 'volcano',
 }
 
-/** 表单值：dataset 必选；movieMode 三态；search_provider 默认 bocha。 */
+/** 表单值：dataset 必选；movieMode 三态；search_provider 默认 bocha；
+ * library_xlsx_path 必填（gt 文件输入已退役——选数据集即选真值，服务端按
+ * 根/gt/{dataset}.csv 推导；dataset_root 不在表单——复用页顶根输入的
+ * 当前值）。 */
 interface WebSearchEvalFormValues {
   dataset: string
   movieMode: MovieSelection['mode']
   ids?: string[]
   search_provider?: 'bocha' | 'baidu'
+  library_xlsx_path: string
 }
 
 /** 数值列的 null 口径：None≠0，一律「暂无」。 */
@@ -151,6 +162,9 @@ export default function WebSearchEval() {
   const [closedBusyRunId, setClosedBusyRunId] = useState<string | null>(null)
   const [openBusyRunId, setOpenBusyRunId] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  // 起跑 422（三路径校验）的表单区错误位：路径/解析明细原样透出，重提交
+  // 时清空（沿用 datasetsError 的 Alert 展示模式）
+  const [startError, setStartError] = useState<string | null>(null)
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   // 轮询会话号：清定时器/换 run 时 bump，在途响应对不上号即丢弃
   const pollSessionRef = useRef(0)
@@ -413,11 +427,19 @@ export default function WebSearchEval() {
     const req: StartWebSearchRunRequest = {
       dataset: values.dataset,
       movies: selection,
+      // 输入装配（gt 非必选）：库 xlsx 必填（表单校验拦空）；gt 由服务端按
+      // 根/gt/{dataset}.csv 推导（gt 文件输入已退役，数据集即真值——载荷
+      // 不含 gt_path）；dataset_root 取根输入当前值——请求字段优先级高于
+      // 进程 override，所见即所跑
+      library_xlsx_path: values.library_xlsx_path.trim(),
     }
+    const root = rootInput.trim()
+    if (root) req.dataset_root = root
     if (values.search_provider) {
       req.policy = { search_provider: values.search_provider }
     }
     setSubmitting(true)
+    setStartError(null)
     try {
       const { run_id } = await startWebSearchRun(req)
       message.success(`已受理联网搜索评测 run ${run_id}`)
@@ -434,9 +456,14 @@ export default function WebSearchEval() {
       })
       beginPolling(run_id)
     } catch (err) {
-      // 409（三方互斥竞态——任一服务占用，detail 带占用 run_id）/400/404
-      // 透出后端 detail
-      message.error(err instanceof Error ? err.message : '起跑失败')
+      // 422（输入校验：库文件不存在/解析失败、根非
+      // 目录）的明细在表单区 Alert 透出；409（三方互斥竞态——任一服务
+      // 占用，detail 带占用 run_id）/400/404 走 toast
+      if (err instanceof ApiError && err.status === 422) {
+        setStartError(err.message)
+      } else {
+        message.error(err instanceof Error ? err.message : '起跑失败')
+      }
     } finally {
       setSubmitting(false)
     }
@@ -489,7 +516,8 @@ export default function WebSearchEval() {
 
   const datasetOptions = datasets.map((d) => ({
     value: d.id,
-    label: `${d.id}（交集 ${d.library_overlap}）`,
+    // 数据集=gt 文件（零库依赖）：交集数提示已退役，选项只出 id
+    label: d.id,
   }))
 
   /** 起跑禁用口径：closed/open/websearch 任一活跃（三方互斥的前端半边）。
@@ -545,6 +573,15 @@ export default function WebSearchEval() {
             style={{ marginBottom: 16 }}
           />
         )}
+        {startError !== null && (
+          <Alert
+            type="error"
+            showIcon
+            message="起跑输入校验失败"
+            description={startError}
+            style={{ marginBottom: 16 }}
+          />
+        )}
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16 }}>
           <Input
             aria-label="数据集根路径"
@@ -579,6 +616,17 @@ export default function WebSearchEval() {
               placeholder="选择评测数据集"
               // 换数据集后旧选中影片不再属于新清单：清掉 custom 选择
               onChange={() => createForm.setFieldValue('ids', undefined)}
+            />
+          </Form.Item>
+          <Form.Item
+            name="library_xlsx_path"
+            label="标签库 xlsx 路径"
+            rules={[{ required: true, whitespace: true, message: '请填写标签库 xlsx 文件路径' }]}
+            extra="评测链零 DB：标签库从这份 xlsx 装配，文件不存在或解析失败将被 422 拒绝"
+          >
+            <Input
+              aria-label="标签库 xlsx 路径"
+              placeholder="服务器上的标签库 xlsx 文件路径，如 /cache/library.xlsx"
             />
           </Form.Item>
           <Form.Item name="movieMode" label="影片集" initialValue="preset30">

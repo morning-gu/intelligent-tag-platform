@@ -1,18 +1,16 @@
-// 内容资产详情测试（v2）：mock apiFetch 按路径分发（未命中即抛错），覆盖：
-// 三路并取渲染（视频 src/识别徽标/摘要/场景时间轴/挂载表新列）、URL query
-// ?scene=&t= 挂载定位（seek 赋值 + 场景选中高亮）、时间轴点击 seek、未识别
-// （content 404）非致命降级——警示 + 播放器/挂载表照常、内容加载失败非致命、
-// 整页加载失败。
-// v1→v2 语义映射：挂载表瘦身（评分/相关度/审核状态列与行展开证据卡删除，
-// 证据查看走审核中心与任务详情）；origin 词表 generated/catalog → closed/
-// open（历史挂载无对应 pre 行时为 null → "—"）；v1 "暂无识别上下文" 空态
-// → content 404 的 "未完成内容识别" 警示降级。
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+// 数据集资产详情测试（数据层重构 Task 12）：mock apiFetch 按路径分发，
+// 覆盖：ContentJSON 渲染（元信息 Descriptions/剧情摘要/角色表/场景时间轴
+// 与场景表）、URL query ?scene= 定位选中场景、场景点击切换选中、404
+// （无 content.json/坏 JSON）整页错误提示、加载失败提示。
+// 夹具是 **HTTP 响应的线上形态**（后端 ContentJSON：Scene 时间区间为嵌套
+// time_range）——getAsset 边界拍平后才到组件，夹具与后端序列化形态一致
+// 即钉死真实契约（拍平层闪失则渲染断言红）。
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AssetDetail from './AssetDetail'
 import { ApiError, apiFetch } from '../../api/client'
-import type { AssetDetailData, AssetMount, ContentContext } from '../../api/assets'
+import type { DatasetCharacter } from '../../api/dataset'
 
 vi.mock('../../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../api/client')>()
@@ -21,97 +19,91 @@ vi.mock('../../api/client', async (importOriginal) => {
 
 const mockedApiFetch = vi.mocked(apiFetch)
 
-// ---------- 夹具（与后端 AssetDetail / ContentJSON / AssetTagOut 契约同形） ----------
+// ---------- 夹具（后端 ContentJSON schema v1.0 的线上序列化形态） ----------
 
-const DETAIL: AssetDetailData = {
-  asset_id: 'a1',
-  asset_type: 'movie',
-  parent_id: null,
-  title: '星际穿越',
-  duration_ms: 180_000,
-  video_uri: 'movies/interstellar.mp4',
-  has_content: true,
-  created_at: '2026-10-30T08:30:00',
-  updated_at: '2026-10-31T09:00:00',
-  recognized: true,
+/** ContentJSON 的线上场景行（schemas/content.py 的 Scene：嵌套 time_range）。 */
+interface WireScene {
+  scene_id: string
+  time_range: { start_ms: number; end_ms: number }
+  description: string
+  location?: string | null
+  emotions?: string[]
+  character_ids?: string[]
 }
 
-const SCENES = [
-  { scene_id: 's1', start_ms: 0, end_ms: 60_000, description: '日常训练',
-    dialogues: [], events: [] },
-  { scene_id: 's2', start_ms: 60_000, end_ms: 120_000, description: '主角争执推搡',
-    dialogues: [], events: [] },
-  { scene_id: 's3', start_ms: 120_000, end_ms: 180_000, description: '离别远行',
-    dialogues: [], events: [] },
-]
+interface WireContent {
+  schema_version: string
+  asset: {
+    asset_id: string | null
+    asset_type: 'movie' | 'series' | 'scene'
+    title: string
+    duration_ms: number | null
+    video_uri: string | null
+    parent_id: string | null
+    language?: string | null
+  }
+  content: { summary: string; scenes: WireScene[]; characters: DatasetCharacter[] }
+  metadata: { source: string; model_version: string | null; recognition_status: string }
+}
 
-const CONTEXT: ContentContext = {
+const CONTENT: WireContent = {
   schema_version: '1.0',
   asset: {
-    asset_id: 'a1', asset_type: 'movie', title: '星际穿越', duration_ms: 180_000,
-    video_uri: 'movies/interstellar.mp4', parent_id: null,
+    asset_id: 'tt0068646',
+    asset_type: 'movie',
+    title: '教父',
+    duration_ms: 10_800_000,
+    video_uri: null,
+    parent_id: null,
+    language: 'zh-CN',
   },
-  content: { description: '主角在太空遇难', characters: [], scenes: SCENES },
+  content: {
+    summary: '柯里昂家族的权力更迭。',
+    scenes: [
+      {
+        scene_id: 's1',
+        time_range: { start_ms: 0, end_ms: 60_000 },
+        description: '书房会谈：维托接见求助者。',
+        location: '书房',
+        emotions: ['压迫', '紧张'],
+        character_ids: ['c1'],
+      },
+      {
+        scene_id: 's2',
+        time_range: { start_ms: 60_000, end_ms: 180_000 },
+        description: '婚礼现场，家族成员悉数登场。',
+        location: '花园',
+      },
+    ],
+    characters: [
+      {
+        character_id: 'c1',
+        name: '维托·柯里昂',
+        aliases: ['教父'],
+        description: '家族首领',
+        actor: '马龙·白兰度',
+      },
+    ],
+  },
+  metadata: {
+    source: 'upstream',
+    model_version: 'vlm-v2',
+    recognition_status: 'done',
+  },
 }
 
-const TAGS: AssetMount[] = [
-  {
-    id: 1,
-    tag_id: 'tag-quarrel',
-    tag_name: '主角争执',
-    origin: 'closed',
-    created_at: '2026-11-01T10:00:00',
-  },
-  {
-    id: 2,
-    tag_id: 'tag-war',
-    tag_name: '枪战',
-    origin: 'open',
-    created_at: null,
-  },
-  {
-    id: 3,
-    tag_id: 'tag-legacy',
-    tag_name: '历史挂载',
-    origin: null,
-    created_at: '2026-10-20T08:00:00',
-  },
-]
+// ---------- mock 装配 ----------
 
-interface MockOptions {
-  detail?: AssetDetailData
-  content?: ContentContext | null
-  tags?: AssetMount[]
-  /** content 端点抛 ApiError(contentStatus)：404 = 未识别（降级空态），
-   * 其他 = 加载失败（警示透出 contentFailMessage）。 */
-  contentStatus?: number
-  contentFailMessage?: string
-}
-
-/** 按路径分发的 apiFetch 桩（详情/内容/挂载标签三端点）。 */
-function mockApis(options: MockOptions = {}) {
+function mockApis() {
   mockedApiFetch.mockImplementation(async (path: string) => {
-    if (path === '/api/v1/assets/a1') return options.detail ?? DETAIL
-    if (path === '/api/v1/assets/a1/content') {
-      if (options.contentStatus !== undefined) {
-        throw new ApiError(options.contentStatus, options.contentFailMessage ?? '内容加载失败')
-      }
-      return options.content ?? CONTEXT
-    }
-    if (path === '/api/v1/assets/a1/tags') return options.tags ?? TAGS
+    if (path === '/api/v1/dataset/assets/tt0068646') return CONTENT
     throw new Error(`未预期的请求：${path}`)
   })
 }
 
-function videoEl(container: HTMLElement): HTMLVideoElement {
-  const el = container.querySelector('video')
-  expect(el).not.toBeNull()
-  return el as HTMLVideoElement
-}
-
-function renderDetail(initialEntry = '/assets/a1') {
+function renderAssetDetail(entry = '/assets/tt0068646') {
   return render(
-    <MemoryRouter initialEntries={[initialEntry]}>
+    <MemoryRouter initialEntries={[entry]}>
       <Routes>
         <Route path="/assets/:assetId" element={<AssetDetail />} />
       </Routes>
@@ -127,117 +119,102 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-describe('AssetDetail 内容资产详情', () => {
-  it('三路并取渲染：视频/识别徽标/摘要/场景时间轴/挂载表新列', async () => {
+// ---------- 用例 ----------
+
+describe('AssetDetail 数据集资产详情（ContentJSON 浏览）', () => {
+  it('渲染元信息/摘要/角色表/场景时间轴与场景表', async () => {
     mockApis()
-    const { container } = renderDetail()
+    renderAssetDetail()
 
-    // 视频 src 直连视频流端点（Range 206 供拖动）
-    expect(videoEl(container).src).toContain('/api/v1/assets/a1/video')
-    expect(await screen.findByText('星际穿越')).toBeInTheDocument()
-    // 识别状态徽标（recognized = true → 识别完成）
-    expect(screen.getByText('识别完成')).toBeInTheDocument()
-    // 摘要与三场景时间轴
-    expect(screen.getByText('主角在太空遇难')).toBeInTheDocument()
-    expect(screen.getByText('s1')).toBeInTheDocument()
-    expect(screen.getByText('s2')).toBeInTheDocument()
-    expect(screen.getByText('s3')).toBeInTheDocument()
-
-    // 挂载表新列：标签名/来源/创建时间
-    expect(screen.getByText('标签名')).toBeInTheDocument()
-    expect(screen.getByText('来源')).toBeInTheDocument()
-    expect(screen.getByText('创建时间')).toBeInTheDocument()
-    // v1 的评分/相关度/审核状态列删除
-    expect(screen.queryByText('置信度')).not.toBeInTheDocument()
-    expect(screen.queryByText('相关度')).not.toBeInTheDocument()
-    expect(screen.queryByText('状态')).not.toBeInTheDocument()
-
-    // origin 词表 v2：closed → 闭环 / open → 开放 / null（历史挂载）→ "—"；
-    // created_at 格式化（T → 空格截秒）与 null → "—"
-    const rowA = screen.getByText('主角争执').closest('tr')!
-    expect(rowA).toHaveTextContent('闭环')
-    expect(rowA).toHaveTextContent('2026-11-01 10:00:00')
-    expect(rowA.textContent).not.toContain('—')
-    const rowB = screen.getByText('枪战').closest('tr')!
-    expect(rowB).toHaveTextContent('开放')
-    expect(within(rowB).getByText('—')).toBeInTheDocument()
-    const rowC = screen.getByText('历史挂载').closest('tr')!
-    expect(within(rowC).getByText('—')).toBeInTheDocument()
-    expect(rowC).toHaveTextContent('2026-10-20 08:00:00')
-
-    // 行展开（证据卡）随挂载表瘦身删除：无展开钮——证据查看走审核中心
-    expect(document.querySelector('.ant-table-row-expand-icon')).toBeNull()
-  })
-
-  it('URL query ?scene=&t=：挂载即 seek 到 t 毫秒并选中场景', async () => {
-    mockApis()
-    const { container } = renderDetail('/assets/a1?scene=s2&t=65000')
-
-    await screen.findByText('星际穿越')
-
-    // 65000ms → currentTime 65 秒（播放器不依赖详情加载，挂载即可定位）
-    expect(videoEl(container).currentTime).toBe(65)
-    await waitFor(() => expect(screen.getByText('s2')).toHaveClass('scene-timeline-selected'))
-  })
-
-  it('URL query 定位后点击其他场景：选中随点击切换（点击覆盖 query 派生值）', async () => {
-    mockApis()
-    const { container } = renderDetail('/assets/a1?scene=s2&t=65000')
-    await screen.findByText('s1')
-
-    fireEvent.click(screen.getByText('s3'))
-
-    expect(videoEl(container).currentTime).toBe(120)
+    // 元信息 Descriptions：标题 + 类型/时长/语种/来源/识别模型/状态
+    // （「教父」同时是卡片标题与角色别名，以摘要文本等待渲染完成）
+    expect(await screen.findByText('柯里昂家族的权力更迭。')).toBeInTheDocument()
+    expect(screen.getByText('电影')).toBeInTheDocument()
+    expect(screen.getByText('3 小时 0 分 0 秒')).toBeInTheDocument()
+    expect(screen.getByText('zh-CN')).toBeInTheDocument()
+    expect(screen.getByText('upstream')).toBeInTheDocument()
+    expect(screen.getByText('vlm-v2')).toBeInTheDocument()
+    expect(screen.getByText('done')).toBeInTheDocument()
+    // 剧情摘要
+    expect(screen.getByText('柯里昂家族的权力更迭。')).toBeInTheDocument()
+    // 角色表：名字/别名/演员/描述
+    const charRow = screen.getByText('维托·柯里昂').closest('tr')!
+    expect(within(charRow).getByText('教父')).toBeInTheDocument()
+    expect(within(charRow).getByText('马龙·白兰度')).toBeInTheDocument()
+    expect(within(charRow).getByText('家族首领')).toBeInTheDocument()
+    // 场景时间轴渲染（两段；场景号同时出现在时间轴与场景表，先收窄容器）
     const timeline = screen.getByTestId('scene-timeline')
-    expect(within(timeline).getByText('s3')).toHaveClass('scene-timeline-selected')
-    expect(within(timeline).getByText('s2')).not.toHaveClass('scene-timeline-selected')
+    expect(within(timeline).getByText('s1')).toBeInTheDocument()
+    expect(within(timeline).getByText('s2')).toBeInTheDocument()
+    // 场景表：时间段/描述/地点/氛围
+    const sceneRow = screen.getByText('婚礼现场，家族成员悉数登场。').closest('tr')!
+    expect(within(sceneRow).getByText('01:00 - 03:00')).toBeInTheDocument()
+    expect(within(sceneRow).getByText('花园')).toBeInTheDocument()
+    const s1Row = screen.getByText('书房会谈：维托接见求助者。').closest('tr')!
+    expect(within(s1Row).getByText('书房')).toBeInTheDocument()
+    expect(within(s1Row).getByText('压迫、紧张')).toBeInTheDocument()
+    // 播放器已随媒体链下线
+    expect(document.querySelector('video')).toBeNull()
   })
 
-  it('点击场景分段：seek 到场景起始毫秒 + 选中高亮', async () => {
+  it('URL query ?scene=：挂载即选中该场景（时间轴高亮 + 场景表行选中）', async () => {
     mockApis()
-    const { container } = renderDetail()
-    await screen.findByText('s1')
+    renderAssetDetail('/assets/tt0068646?scene=s2&t=60000')
 
-    fireEvent.click(screen.getByText('s3'))
-
-    expect(videoEl(container).currentTime).toBe(120)
-    expect(screen.getByText('s3')).toHaveClass('scene-timeline-selected')
-    expect(screen.getByText('s1')).not.toHaveClass('scene-timeline-selected')
+    await screen.findByText('婚礼现场，家族成员悉数登场。')
+    const timeline = screen.getByTestId('scene-timeline')
+    expect(within(timeline).getByText('s2')).toHaveClass('scene-timeline-selected')
+    expect(within(timeline).getByText('s1')).not.toHaveClass('scene-timeline-selected')
+    const sceneRow = screen.getByText('婚礼现场，家族成员悉数登场。').closest('tr')!
+    expect(sceneRow).toHaveClass('dataset-scene-selected')
   })
 
-  it('未识别（content 404）非致命降级：警示"未完成内容识别"，播放器与挂载表照常', async () => {
-    mockApis({ detail: { ...DETAIL, recognized: false }, contentStatus: 404 })
-    const { container } = renderDetail()
+  it('点击场景分段：选中随点击切换（点击覆盖 query 派生值）', async () => {
+    mockApis()
+    renderAssetDetail('/assets/tt0068646?scene=s2')
+    await screen.findByText('婚礼现场，家族成员悉数登场。')
 
-    expect(await screen.findByText('未完成内容识别')).toBeInTheDocument()
-    // 头部识别徽标同步未识别
-    expect(screen.getByText('未识别')).toBeInTheDocument()
-    // 播放器与挂载表照常渲染（降级不波及主功能）
-    expect(videoEl(container).src).toContain('/api/v1/assets/a1/video')
-    expect(await screen.findByText('主角争执')).toBeInTheDocument()
-    // 时间轴不渲染（无场景数据）
-    expect(screen.queryByTestId('scene-timeline')).not.toBeInTheDocument()
+    fireEvent.click(within(screen.getByTestId('scene-timeline')).getByText('s1'))
+
+    const timeline = screen.getByTestId('scene-timeline')
+    expect(within(timeline).getByText('s1')).toHaveClass('scene-timeline-selected')
+    expect(within(timeline).getByText('s2')).not.toHaveClass('scene-timeline-selected')
+    const s1Row = screen.getByText('书房会谈：维托接见求助者。').closest('tr')!
+    expect(s1Row).toHaveClass('dataset-scene-selected')
   })
 
-  it('内容加载失败（非 404）非致命：警示透出错误文案，挂载表仍可用', async () => {
-    mockApis({ contentStatus: 500, contentFailMessage: '内容服务不可用' })
-    const { container } = renderDetail()
-
-    expect(await screen.findByText('场景数据加载失败')).toBeInTheDocument()
-    expect(screen.getByText('内容服务不可用')).toBeInTheDocument()
-    // 挂载表与播放器不受影响
-    expect(await screen.findByText('主角争执')).toBeInTheDocument()
-    expect(videoEl(container).src).toContain('/api/v1/assets/a1/video')
-  })
-
-  it('详情/标签加载失败：整页错误提示（透出错误文案）', async () => {
-    mockedApiFetch.mockImplementation(async (path: string) => {
-      if (path === '/api/v1/assets/a1/tags') return TAGS
-      throw new Error('资产不存在：a1')
+  it('404（无 content.json 的资产）：整页错误提示，透出后端 detail', async () => {
+    mockedApiFetch.mockImplementation(async () => {
+      throw new ApiError(404, '资产不存在或不可读：bad_asset')
     })
-    renderDetail()
+    renderAssetDetail('/assets/bad_asset')
 
     expect(await screen.findByText('资产详情加载失败')).toBeInTheDocument()
-    expect(screen.getByText('资产不存在：a1')).toBeInTheDocument()
+    expect(screen.getByText('资产不存在或不可读：bad_asset')).toBeInTheDocument()
+  })
+
+  it('非 404 加载失败：整页错误提示（透出错误文案）', async () => {
+    mockedApiFetch.mockImplementation(async () => {
+      throw new Error('后端不可用')
+    })
+    renderAssetDetail()
+
+    expect(await screen.findByText('资产详情加载失败')).toBeInTheDocument()
+    expect(screen.getByText('后端不可用')).toBeInTheDocument()
+  })
+
+  it('duration 缺失：时间轴回落场景最大结束毫秒为宽度基准（不崩）', async () => {
+    mockedApiFetch.mockImplementation(async () => ({
+      ...CONTENT,
+      asset: { ...CONTENT.asset, duration_ms: null },
+    }))
+    renderAssetDetail()
+
+    await screen.findByText('婚礼现场，家族成员悉数登场。')
+    const timeline = screen.getByTestId('scene-timeline')
+    const s2 = within(timeline).getByText('s2') as HTMLElement
+    // s1 占 60/180、s2 占 120/180（回落基准 = 场景最大结束毫秒）
+    expect(s2.style.width).toBe('66.66666666666666%')
+    expect((within(timeline).getByText('s1') as HTMLElement).style.width).toBe('33.33333333333333%')
   })
 })

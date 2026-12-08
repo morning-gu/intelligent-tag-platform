@@ -13,8 +13,6 @@ from functools import partial
 from itertools import zip_longest
 from pathlib import Path
 
-from sqlalchemy.orm import Session
-
 from tagplatform.capabilities.llm.timing import current_timing, timed_stage, timing_audit
 from tagplatform.services.generation.base import Evidence, GenerationSpec, ProducedTag
 from tagplatform.services.generation.open.mtg import keyframes as keyframes_mod
@@ -51,6 +49,7 @@ from tagplatform.services.generation.open.mtg.semantic_dedup import (
 )
 from tagplatform.services.generation.open.mtg.verify import build_verify_template, verify_pairs
 from tagplatform.services.generation.open.mtg.web_candidates import start_web_search
+from tagplatform.services.runs.protocol import generation_audit_root
 from tagplatform.services.tags.library import (
     SCOPE_CONTENT,
     library_index,
@@ -249,6 +248,7 @@ def _judge_merged_candidates(settings: Settings, spec: GenerationSpec, llm,
                              *, trace: dict | None = None,
                              directory_entries: list[dict], directory_targets: dict,
                              runs: list[dict], web_search: dict,
+                             report_dir: Path,
                              ) -> tuple[dict[str, dict], dict]:
     """小节 3：judge 逐条判内容支持度；失败也留审计现场后原样抛出。
 
@@ -278,7 +278,7 @@ def _judge_merged_candidates(settings: Settings, spec: GenerationSpec, llm,
                                         trace=trace, dirs=directory_entries,
                                         value_weights=settings.tag_value_weights)
         except Exception as exc:  # noqa: BLE001 —— 失败也要留审计现场
-            _write_report(settings, spec.task_id, {
+            _write_report(report_dir, spec.asset_id, {
                 "version": MTG_VERSION,
                 "task_id": spec.task_id,
                 "asset_id": spec.asset_id,
@@ -795,17 +795,27 @@ def _build_report(settings: Settings, spec: GenerationSpec, llm, contents,
     }
 
 
-def run_open_generation(spec: GenerationSpec, session: Session, llm, embedder,
+def run_open_generation(spec: GenerationSpec, llm, embedder,
                         judge_client=None,
-                        settings: Settings | None = None) -> list[ProducedTag]:
-    """跑一次开放生成，返回落库前的标签，并记录阶段和模型耗时。"""
+                        settings: Settings | None = None,
+                        report_dir: Path | None = None) -> list[ProducedTag]:
+    """跑一次开放生成，返回落库前的标签，并记录阶段和模型耗时。
+
+    `report_dir`：审计报告目录（调用方传参，Task 2 参数化）——None 时
+    兜底 `settings.output_root/generation/audit`（DB 任务执行路径暂无
+    run 目录）；run 内调用方（评测 open / Task 6 生成 run）传
+    `run_dir/audit`。
+    """
     settings = settings or get_settings()
+    audit_dir = (report_dir if report_dir is not None
+                 else generation_audit_root(settings.output_root))
     with timing_audit() as timing:
         try:
-            return _run_open_generation(spec, llm, embedder, judge_client, settings)
+            return _run_open_generation(spec, llm, embedder, judge_client,
+                                        settings, audit_dir)
         except Exception as exc:
             if not timing.get("report_written"):
-                _write_report(settings, spec.task_id, {
+                _write_report(audit_dir, spec.asset_id, {
                     "task_id": spec.task_id, "asset_id": spec.asset_id, "version": MTG_VERSION,
                     "error": f"{type(exc).__name__}: {exc}",
                 })
@@ -813,7 +823,8 @@ def run_open_generation(spec: GenerationSpec, session: Session, llm, embedder,
 
 
 def _run_open_generation(spec: GenerationSpec, llm, embedder, judge_client,
-                         settings: Settings) -> list[ProducedTag]:
+                         settings: Settings,
+                         report_dir: Path) -> list[ProducedTag]:
     batch = spec.policy.generation_batch
     if batch is not None:
         settings = settings.model_copy(update={
@@ -848,7 +859,7 @@ def _run_open_generation(spec: GenerationSpec, llm, embedder, judge_client,
     elif limits is None:
         skipped_reason = "没有可供生成的场景或产出配额为零"
     if skipped_reason is not None:
-        _write_report(settings, spec.task_id, {
+        _write_report(report_dir, spec.asset_id, {
             "task_id": spec.task_id,
             "asset_id": spec.asset_id,
             "version": MTG_VERSION,
@@ -888,7 +899,7 @@ def _run_open_generation(spec: GenerationSpec, llm, embedder, judge_client,
         settings, spec, llm, judge_client, contents, merged, modalities,
         usage, frame_count, started, frame_parts, trace=judge_trace,
         directory_entries=directories, directory_targets=directory_targets, runs=runs,
-        web_search=web.audit)
+        web_search=web.audit, report_dir=report_dir)
 
     # ---- 4. 过滤 + 证据 + 目录匹配 ----
     accepted, dropped = timed_stage(
@@ -933,22 +944,30 @@ def _run_open_generation(spec: GenerationSpec, llm, embedder, judge_client,
                            truncated, descriptions_summary, dropped, semantic_dedup,
                            judge_trace=judge_trace, directory_targets=directory_targets,
                            clustering=clustering, web_search=web.audit)
-    _write_report(settings, spec.task_id, report)
+    _write_report(report_dir, spec.asset_id, report)
     logger.info("mtg 完成：%d 轮 / %d 帧 / 合并 %d / 接受 %d / %.1fs",
                 len(runs), frame_count, len(merged), len(tags), elapsed)
     return tags
 
 
-def _write_report(settings: Settings, task_id: str, report: dict) -> None:
-    """审计报告落盘；写失败只告警，不影响生成结果。"""
+def _write_report(report_dir: Path, stem: str, report: dict) -> None:
+    """审计报告落盘（`report_dir/<stem>.json`）；写失败只告警，不影响生成结果。
+
+    stem 取 spec 的**资产维度**值（Task 7 控制者裁决：mtg 审计按 tt 分
+    文件——生成 run 里 spec.task_id 是 run_id，多资产共用一个 run 目录
+    时按 task_id 命名会逐资产互相覆盖；评测侧 task_id == asset_id == tt，
+    命名不变）。report_dir 经调用方传参（数据层重构 Task 2）：run 内 =
+    `run_dir/audit`（评测 open 的 per-run 重定向、生成 run 的逐资产审计）；
+    无 run 目录时由 run_open_generation 兜底 `output_root/generation/audit`。
+    """
     timing = current_timing()
     if timing is not None:
         timing["report_written"] = True
         report["timing"] = {key: timing[key] for key in ("stages_ms", "model_calls")}
     try:
-        target = Path(settings.mtg_report_dir)
+        target = Path(report_dir)
         target.mkdir(parents=True, exist_ok=True)
-        (target / f"{task_id}.json").write_text(
+        (target / f"{stem}.json").write_text(
             json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
     except OSError as exc:  # 磁盘问题不该让任务失败
-        logger.warning("审计报告写入失败 %s：%s", task_id, exc)
+        logger.warning("审计报告写入失败 %s：%s", stem, exc)

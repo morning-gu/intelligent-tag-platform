@@ -7,6 +7,8 @@
 
 import json
 
+from tests.users_fixture import become_reviewer
+
 # 契约字段集合（精确相等断言：既不缺字段，也不得多余键——多余键可能泄密）
 EXPECTED_KEYS = {
     "llm_model", "llm_temperature", "mtg_judge_model", "mtg_judge_enabled",
@@ -44,12 +46,7 @@ def test_config_contains_no_secrets(client):
 
 def test_config_requires_admin(client):
     """reviewer → 403（已登录用户被权限门槛挡下）；未登录 → 401。"""
-    assert client.post("/api/v1/users", json={
-        "username": "bob", "password": "pw-bob-1", "role": "reviewer"}
-    ).status_code == 200
-    client.post("/api/v1/auth/logout")
-    client.post("/api/v1/auth/login",
-                json={"username": "bob", "password": "pw-bob-1"})
+    become_reviewer(client)
     assert client.get("/api/v1/config").status_code == 403
 
     client.cookies.delete("tagplatform_session")

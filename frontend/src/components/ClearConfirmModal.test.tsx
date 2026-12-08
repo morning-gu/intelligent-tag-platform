@@ -16,24 +16,18 @@ vi.mock('../api/clear', async (importOriginal) => {
 const mockedPreview = vi.mocked(fetchClearPreview)
 
 const PREVIEW: ClearPreview = {
-  scope: 'all-tags',
+  scope: 'library',
   counts: {
     pre_asset_tag: 2,
     asset_tag: 1,
-    generation_tasks: 3,
-    quality_evaluations: 0,
-    asset_build_task: 0,
-    media_assets: 0,
-    scenes: 0,
     tag_define: 0,
     tag_catalog: 0,
   },
 }
 
 const BASE_CONFIG: ClearOpConfig = {
-  title: '清空全部内容的标签',
-  description: '将删除全部内容的待审核标签、正式挂载与生成任务历史。标签库保留。',
-  previewScope: 'all-tags',
+  title: '清空标签库',
+  description: '将删除全部待审核标签、正式挂载与标签库定义。',
   execute: vi.fn().mockResolvedValue({ ok: true, counts: PREVIEW.counts }),
   onDone: vi.fn().mockResolvedValue(undefined),
 }
@@ -69,8 +63,6 @@ describe('ClearConfirmModal 清空确认弹窗', () => {
   it('只渲染非零计数键的中文名（零键不出现）', async () => {
     await openAndReady()
     expect(screen.getByText('正式挂载：1')).toBeInTheDocument()
-    expect(screen.getByText('生成任务：3')).toBeInTheDocument()
-    expect(screen.queryByText(/质量评估/)).toBeNull()
     expect(screen.queryByText(/标签定义/)).toBeNull()
   })
 
@@ -108,12 +100,12 @@ describe('ClearConfirmModal 清空确认弹窗', () => {
     const config: ClearOpConfig = {
       ...BASE_CONFIG,
       execute: vi.fn().mockRejectedValue(
-        new ApiError(409, '有 2 个生成/构建任务正在执行，请先等待其完成')),
+        new ApiError(409, '有 2 个生成 run 正在执行，请先等待其完成')),
     }
     const { onClose } = await openAndReady(config)
     typeConfirmWord()
     fireEvent.click(screen.getByRole('button', { name: '确认清空' }))
-    await screen.findByText('有 2 个生成/构建任务正在执行，请先等待其完成')
+    await screen.findByText('有 2 个生成 run 正在执行，请先等待其完成')
     expect(onClose).not.toHaveBeenCalled()
     expect(screen.getByText(BASE_CONFIG.title)).toBeInTheDocument()
   })

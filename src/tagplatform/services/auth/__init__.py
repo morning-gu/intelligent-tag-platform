@@ -1,8 +1,12 @@
-"""认证域核心包：密码哈希/校验、会话令牌与用户账号服务（阶段 3 B1/B2）。
+"""认证域核心包：密码哈希/校验、配置用户装载、登录校验与会话令牌。
 
-分层红线：本包不得 import fastapi（设计文档 §9.4）——登录路由、
-会话 cookie 下发与 get_current_user 依赖在 api 层，本包只提供核心密码学、
-令牌编解码与账号管理逻辑，供 api 层与 lifespan 引导复用。
+分层红线：本包不得 import fastapi（设计文档 §9.4）——登录路由、会话
+cookie 下发与 get_current_user 依赖在 api 层，本包只提供核心密码学、
+配置用户装载（users.py）、凭据校验与令牌编解码，供 api 层复用。
+
+数据层重构 Task 11（账号配置文件化）：create_user / get_user_by_username /
+bootstrap_admin 的 DB 版本随 users 路由退役——账号来源是 users.load_users
+（users_file yaml 或默认回落单 admin），换用户/改口令 = 改配置重启。
 """
 
 from tagplatform.services.auth.password import (
@@ -11,11 +15,11 @@ from tagplatform.services.auth.password import (
     verify_password,
 )
 from tagplatform.services.auth.service import (
-    bootstrap_admin,
-    create_user,
-    get_user_by_username,
+    authenticate,
+    find_user_by_username,
 )
 from tagplatform.services.auth.session import create_session_token, parse_session_token
+from tagplatform.services.auth.users import AuthUser, load_users, stable_user_id
 
 __all__ = [
     "hash_password",
@@ -23,7 +27,9 @@ __all__ = [
     "DUMMY_VERIFY_HASH",
     "create_session_token",
     "parse_session_token",
-    "create_user",
-    "get_user_by_username",
-    "bootstrap_admin",
+    "authenticate",
+    "find_user_by_username",
+    "load_users",
+    "AuthUser",
+    "stable_user_id",
 ]

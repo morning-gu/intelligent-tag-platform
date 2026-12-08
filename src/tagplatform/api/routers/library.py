@@ -1,16 +1,16 @@
-"""`/api/v1/library` 与 `/api/v1/ingest` 薄路由：标签库视图与入库记录。
+"""`/api/v1/library` 薄路由：标签库视图。
 
 接入层只做协议转换：query 参数解析 → 调编排 → 返回。库统计/目录树/标签
-列表/入库记录的装配逻辑全部在 tagplatform.orchestration.tags（标签域，
-用例清单见该模块 docstring）：
+列表的装配逻辑全部在 tagplatform.orchestration.tags（标签域，用例清单见
+该模块 docstring）：
 
 - GET /library/tree     目录树（含 dir_type / applicable_scope / 标签数）
 - GET /library/tags     标签列表（可按 dir_id 过滤，含目录与别名）
 - GET /library/stats    库统计（目录数/标签数/可扩展目录数/范围分布）
-- GET /ingest/preview   最近入库记录（新标签 + 新别名，读 tag_change_log）
 
 只读，无副作用（入库由审核动作写入 tag_define）；库未就绪 → 503
-（映射在编排层 _library_or_404）。
+（映射在编排层 _library_or_404）。最近入库记录端点（/ingest/preview，
+读变更日志）已随变更日志表删除（数据层重构 Task 14）。
 """
 
 from fastapi import APIRouter, Depends, Query
@@ -41,10 +41,3 @@ def library_tags(dir_id: str | None = Query(None),
                  session: Session = Depends(get_session)) -> dict:
     """标签列表：可按目录（含子目录）与名称关键字过滤。"""
     return tags_orch.library_tags(session, dir_id, query, limit)
-
-
-@router.get("/ingest/preview")
-def ingest_preview(limit: int = Query(50, ge=1, le=500),
-                   session: Session = Depends(get_session)) -> dict:
-    """最近入库记录：审核写入的新标签与别名（读 tag_change_log）。"""
-    return tags_orch.ingest_preview(session, limit)

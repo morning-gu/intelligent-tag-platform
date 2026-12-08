@@ -10,6 +10,7 @@ from tagplatform.services.generation import GenerationPolicy, GenerationSpec
 from tagplatform.services.generation.open.mtg import pipeline
 from tagplatform.services.generation.open.mtg.catalog_align import Alignment, BAND_NEW
 from tagplatform.services.generation.open.producer import OpenTagProducer
+from tagplatform.services.runs.protocol import generation_audit_root
 from tagplatform.services.tags.library import try_load_library
 from tagplatform.settings import Settings
 from tests.library_fixture import add_dirs, add_tags
@@ -32,8 +33,13 @@ def _spec(content, run_id, policy=None):
     )
 
 
-def _report(settings, run):
-    return json.loads((Path(settings.mtg_report_dir) / f"t-{run}.json").read_text(encoding="utf-8"))
+def _report(settings, _run):
+    """读本测试唯一的 mtg 审计（Task 7 起按 spec 资产维度命名——本文件
+    各用例单次 produce 单份审计，取目录内唯一 json；_run 形参保留调用点
+    兼容）。"""
+    audit_dir = generation_audit_root(settings.output_root)
+    (path,) = audit_dir.glob("*.json")
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def _text(messages):
@@ -80,7 +86,7 @@ def _items(names, *, scenes=()):
 
 @pytest.fixture
 def dir_settings(tmp_path, monkeypatch):
-    settings = Settings(use_mock_llm=True, mtg_report_dir=str(tmp_path / "audit"),
+    settings = Settings(use_mock_llm=True, output_root=str(tmp_path / "outputs"),
                         mtg_modalities="script,dialogue")
     monkeypatch.setattr(pipeline, "get_settings", lambda: settings)
     return settings
@@ -125,7 +131,7 @@ def test_directory_requests_and_film_context_before_clustering(
         return _items([f"{group}全片词{i}" for i in range(6)], scenes=ids)
 
     llm = _GenerationScript(output)
-    out = OpenTagProducer().produce(_spec(content, "directory"), session, llm, MOCK_EMBEDDER)
+    out = OpenTagProducer().produce(_spec(content, "directory"), llm, MOCK_EMBEDDER)
     report = _report(dir_settings, "directory")
     scene_run, film_run = report["runs"]
     assert [(r["calls"], r["items"]) for r in report["runs"]] == [(12, 36), (2, 10)]
@@ -212,7 +218,7 @@ def test_filter_rejects_out_of_directory_via_semantics_even_when_label_exists(
     spec = _spec(content_fixture, "mismatch", GenerationPolicy(dir_ids=["dir_theme", "dir_scene"]))
     llm = _GenerationScript(lambda key, messages: _items(("复仇", "名字合格"))
                             if "微观语义标签" in _text(messages) else [])
-    out = OpenTagProducer().produce(spec, session, llm, MOCK_EMBEDDER, judge_client=Judge())
+    out = OpenTagProducer().produce(spec, llm, MOCK_EMBEDDER, judge_client=Judge())
     assert [(tag.tag_name, tag.dir_id) for tag in out] == [("名字合格", "dir_scene")]
     report = _report(dir_settings, "mismatch")
     assert report["clustering"]["input"] == 1
@@ -227,7 +233,7 @@ def test_stage_one_generated_content_requires_three_cluster_members(
         session, content_fixture, dir_settings, size):
     spec = _spec(content_fixture, "content-cluster", GenerationPolicy(dir_ids=["dir_theme"]))
     llm = _GenerationScript(lambda key, messages: _items(("城门失守", "防线崩塌", "城防瓦解")[:size]))
-    out = OpenTagProducer().produce(spec, session, llm, MOCK_EMBEDDER)
+    out = OpenTagProducer().produce(spec, llm, MOCK_EMBEDDER)
     report = _report(dir_settings, "content-cluster")
     cluster, = report["clustering"]["clusters"]
     assert len(cluster["members"]) == size
@@ -253,7 +259,7 @@ def test_stage_one_cluster_gate_uses_catalog_tags_final_mount(
     spec = _spec(content_fixture, "catalog-cluster")
     llm = _GenerationScript(lambda key, messages: _items((name,))
                             if requested_dir in _text(messages) else [])
-    out = OpenTagProducer().produce(spec, session, llm, MOCK_EMBEDDER)
+    out = OpenTagProducer().produce(spec, llm, MOCK_EMBEDDER)
     report = _report(dir_settings, "catalog-cluster")
     assert report["clustering"]["input"] == 1
     if expected_mount is None:
@@ -293,7 +299,7 @@ def test_content_collision_keeps_first_candidate_and_respects_directory_cap(
 
     policy = GenerationPolicy(max_tags=3, dir_ids=["dir_theme", *extra_dirs])
     spec = _spec(content, "collision", policy)
-    out = OpenTagProducer().produce(spec, session, _GenerationScript(output), MOCK_EMBEDDER,
+    out = OpenTagProducer().produce(spec, _GenerationScript(output), MOCK_EMBEDDER,
                                     judge_client=Judge())
     assert [(tag.tag_name, tag.level) for tag in out] == [
         ("共同标签", "scene"), ("全片主题", "film"),
@@ -329,7 +335,7 @@ def test_second_stage_uses_value_then_minimum_similarity(
     monkeypatch.setattr(pipeline, "align_candidates", lambda library, embedder, names, **kwargs: {
         name: Alignment(BAND_NEW, "测试相似度", cosine=cosines[name]) for name in names})
     spec = _spec(content, "sort", GenerationPolicy(dir_ids=["dir_theme"], max_tags=2))
-    out = OpenTagProducer().produce(spec, session, llm, MOCK_EMBEDDER, judge_client=Judge())
+    out = OpenTagProducer().produce(spec, llm, MOCK_EMBEDDER, judge_client=Judge())
     assert [tag.tag_name for tag in out] == [names[1], names[0]]
     assert _report(dir_settings, "sort")["library"]["truncated"][0]["tag"] == names[2]
 
@@ -342,7 +348,7 @@ def test_scene_quota_caps_at_ten(session, content_fixture, dir_settings):
             return _items((f"现象{key.split('-')[1]}",))
         return []
 
-    out = OpenTagProducer().produce(_spec(content, "cap"), session,
+    out = OpenTagProducer().produce(_spec(content, "cap"),
                                     _GenerationScript(output), MOCK_EMBEDDER)
     assert len(out) == 10 and all(tag.level == "scene" for tag in out)
     report = _report(dir_settings, "cap")
@@ -354,7 +360,7 @@ def test_scene_only_directory_has_no_film_request(session, content_fixture, dir_
     content = _scenes(content_fixture, 2)
     spec = _spec(content, "scene-only", GenerationPolicy(dir_ids=["dir_scene"]))
     llm = _GenerationScript(lambda key, messages: _items(("开场对峙",)))
-    out = OpenTagProducer().produce(spec, session, llm, MOCK_EMBEDDER)
+    out = OpenTagProducer().produce(spec, llm, MOCK_EMBEDDER)
     assert len(out) == 1 and out[0].target_type == "scene"
     assert len(llm.generation_calls) == 2
     assert [run["scope"] for run in _report(dir_settings, "scene-only")["runs"]] == ["scene"]
@@ -373,7 +379,7 @@ def test_static_scope_skips_open_generation(
             return super().complete(messages, run_id)
 
     assert OpenTagProducer().produce(
-        spec, session, RecordingLLM([]), MOCK_EMBEDDER) == []
+        spec, RecordingLLM([]), MOCK_EMBEDDER) == []
     assert messages_by_run == {}
 
 
@@ -426,7 +432,7 @@ def test_same_name_in_two_mounted_directories_gets_its_own_definition(
         return []
 
     spec = _spec(content, "descriptions", GenerationPolicy(dir_ids=["dir_theme", "dir_scene"]))
-    out = OpenTagProducer().produce(spec, session, LLM(output), MOCK_EMBEDDER)
+    out = OpenTagProducer().produce(spec, LLM(output), MOCK_EMBEDDER)
     assert {tag.target_type for tag in out} == {"content", "scene"}
     assert {tag.dir_id: tag.candidate_description for tag in out} == descriptions
     assert _report(dir_settings, "descriptions")["descriptions"]["filled"] == 2

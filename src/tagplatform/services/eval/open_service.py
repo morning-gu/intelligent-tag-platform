@@ -1,8 +1,10 @@
 """开放评测干跑运行器（OpenEvalService）：守护线程 + run 生命周期（Task 4）。
 
 与闭环运行器（service.py ClosedEvalService）同构：起跑校验（spec 钉死
-顺序）→ 起跑时 `load_assembly_context("open")` 装配一次（快照语义，库/
-策略/生产器起跑时定格，随 _OpenJob 快照携带）→ daemon worker 持线程池
+顺序）→ 起跑时 `load_assembly_context("open", library=...)` 装配一次
+（快照语义，库/策略/生产器起跑时定格，随 _OpenJob 快照携带——数据层
+重构 Task 10：库经 start 的 library 形参显式传入，编排层
+library_from_xlsx 读磁盘 xlsx 桥接，评测链零 DB）→ daemon worker 持线程池
 逐片生成 → 终态落盘。每片走与正式生成零漂移的路径：`build_spec`（同一
 装配函数对的纯内存第二级）→ `OpenTagProducer.produce`（producer 本就
 不落库），干跑全程对业务表零写入；评测产物只写
@@ -10,8 +12,9 @@
 （status=running——进程中断可被历史扫描标 interrupted）、每片完成锁内
 追加 progress.jsonl、终态由 worker 主线程写 meta + raw + 报告三件套
 （assemble_open_report → write_open_report，report.json / report.md /
-metrics.csv）。**audit/<tt>.json 由 mtg 管线自己落盘**：run 级 settings
-副本把 mtg_report_dir 重定向进 run 目录、task_id=影片 id，审计随 run
+metrics.csv）。**audit/<tt>.json 由 mtg 管线自己落盘**：produce 调用带
+`report_dir=run 的 audit/`（Task 2 参数化，沿用原 per-run 重定向机制，
+替代旧的 run 级 settings 副本改字段）、task_id=影片 id，审计随 run
 归档（报告组装的 judge 段按 run_dir/audit 读）。
 
 run 语义契约（本模块的三个核心语义，改动前先读）
@@ -81,9 +84,11 @@ from tagplatform.schemas import ContentJSON
 from tagplatform.capabilities.llm.timing import elapsed_ms, timed_stage, timing_audit
 from tagplatform.capabilities.prompts.open_review import REVIEW_PROMPT_VERSION
 from tagplatform.services.eval.dataset import (
+    _gt_path,
     load_movie_content,
     scan_datasets,
     select_movies,
+    usable_movies_from_gt,
 )
 from tagplatform.services.eval.open_report import (
     OPEN_MOUNT_FIELDS,
@@ -104,6 +109,7 @@ from tagplatform.services.generation.assemble import (
 )
 from tagplatform.services.generation.base import GenerationPolicy
 from tagplatform.services.generation.open.mtg.prompts import ALL_MODALITIES, film_frame_parts
+from tagplatform.services.tags.library import TagLibrary
 from tagplatform.settings import Settings
 
 __all__ = [
@@ -202,7 +208,10 @@ class _OpenJob:
     """一次 run 的不可变上下文（start 时快照，worker 线程消费）。
 
     - `run_settings`：起跑时的生产 settings 副本，随片传给 produce。
-      模态和素材查找路径随副本定格，mtg_report_dir 指向 run 的 audit/；
+      模态和素材查找路径随副本定格；
+    - `audit_dir`：本 run 的审计目录（`run_dir/audit`），随片作为
+      produce 的 report_dir 传参——mtg 管线把 audit/<tt>.json 落进来
+      （原 per-run 重定向机制的参数化形态，数据层重构 Task 2）；
     - 库/模板版本在 start 时定格——run 中途换库不影响本 run 的口径记录；
     - `context` 是起跑时 `load_assembly_context("open")` 的装配快照：
       干跑循环经它走 build_spec（纯内存），run 中途改库行不影响本 run
@@ -219,6 +228,9 @@ class _OpenJob:
     dataset_root: str
     context: AssemblyContext
     run_settings: Settings
+    # 本 run 的审计目录（run_dir/audit）：produce 的 report_dir 传参目标，
+    # mtg 管线落 audit/<tt>.json、重试耗时回写也走这里
+    audit_dir: Path
     # 实时报告状态：tt → OpenMovieResult（整片评审完成后回填，_publish_live 增量
     # 落 live.json）。受 service._lock 保护；仅运行期使用，终态以 report.json 为准。
     live: dict = field(default_factory=dict)
@@ -233,9 +245,9 @@ def _read_generation_audit(path: Path) -> dict:
     return audit if isinstance(audit, dict) else {}
 
 
-def _judge_references(run_settings: Settings, tt: str) -> dict[tuple, dict]:
+def _judge_references(audit_dir: Path, tt: str) -> dict[tuple, dict]:
     """按最终标签和挂载点取参考分，旧审计按最终标签名回退。"""
-    audit = _read_generation_audit(Path(run_settings.mtg_report_dir) / f"{tt}.json")
+    audit = _read_generation_audit(audit_dir / f"{tt}.json")
     verdicts = {row.get("candidate_id") or row["tag"]: row
                 for row in audit.get("verdicts") or []
                 if isinstance(row, dict) and row.get("tag")}
@@ -272,11 +284,12 @@ class OpenEvalService:
     """开放评测干跑运行器：起跑校验 → 线程池逐片生成+评审 → 终态落盘。
 
     DB 零写入红线（spec §5/§9，与闭环同款）：起跑时
-    `load_assembly_context("open")` 装配一次，`_run_movie` 只调
+    `load_assembly_context("open", library=...)` 装配一次（Task 10 起
+    库经 start 的 library 形参显式传入——装配零 DB），`_run_movie` 只调
     `build_spec` 与 `context.producer.produce`（第二参传 None——producer
     本不落库），干跑循环全程零 DB 交互；评测唯一的写盘位置是
-    `settings.open_eval_output_root/<run_id>/`（audit/ 由管线经 run 级
-    settings 副本落进同一目录）。
+    `settings.open_eval_output_root/<run_id>/`（audit/ 由管线经 produce
+    的 report_dir 传参落进同一目录）。
 
     线程模型（镜像闭环）：`start` 起 daemon worker；worker 主线程持
     ThreadPoolExecutor 按 tt 序滑动提交 `_run_movie`（每片独立线程）
@@ -292,9 +305,11 @@ class OpenEvalService:
 
     def __init__(self, llm, embedder, settings: Settings, *,
                  dataset_root_owner=None, busy_probe: Callable[[], str | None] | None = None) -> None:
-        """`dataset_root_owner`：ClosedEvalService 实例——数据集根共享其
-        override 状态（open 的数据集三端点 Depends(get_closed_eval)，
-        override 只写闭环服务；本服务的 effective_root 直读 owner）；
+        """`dataset_root_owner`：ClosedEvalService 实例——共享数据集状态
+        挂闭环服务（数据集根 override：open 的数据集三端点
+        Depends(get_closed_eval)，override 只写闭环服务，本服务的
+        effective_root 直读 owner；owner 的「当前标签库」回写已随
+        datasets 交集口径退役删除，本服务不再写 owner 的库状态）；
         `busy_probe`：对端评测服务的活跃 run 无锁读
         （active_run_id_lockless）——跨服务互斥用，见模块 docstring。
         评审客户端在构造时按 settings 建立一次（make_review_client：
@@ -328,25 +343,49 @@ class OpenEvalService:
 
     def start(self, dataset_id: str, movies: dict, *,
               concurrency: int = DEFAULT_CONCURRENCY,
+              library: TagLibrary | None = None,
+              gt_path: str | None = None,
+              dataset_root: str | None = None,
               policy: GenerationPolicy | None = None,
               generation_batch: tuple[int, int] | None = None,
               wait: bool = False) -> str:
         """起一次开放评测 run（校验 → 注册 → 骨架 → daemon worker）→ run_id。
 
-        校验序：数据集存在 → 选片非空 → concurrency ≥ 1 → 生产模态配置
+        三路径输入（数据层重构 Task 10，编排层已完成输入校验后调用）：
+        `library`（起跑库快照——编排层 library_from_xlsx 桥接，评测链零 DB
+        的库唯一来源，缺省 → 「库未就绪」校验失败）、`gt_path`（显式 gt
+        文件路径，影片清单按该文件算；缺省按 root/gt/{dataset_id}.csv 推导
+        ——兼容口径）、`dataset_root`（请求级数据集根，优先于
+        effective_root 的进程 override/settings，起跑快照进 job）。
+
+        校验序：数据集/gt 可读 → 选片非空 → concurrency ≥ 1 → 生产模态配置
         → 库就绪 → busy（自有 + 对端
         probe）。校验失败抛 `EvalValidationError`（不占 busy 位）；
         已有 run 在跑抛 `RunBusyError`。`wait=True` 供测试同步等完
         （join worker 线程后返回）。
         """
-        root = self.effective_root
-        info = next((i for i in scan_datasets(root, set())
-                     if i.id == dataset_id), None)
-        if info is None:
-            raise EvalValidationError(
-                f"评测数据集不存在或不可解析：{dataset_id!r}（{root}）")
+        root = dataset_root if dataset_root else self.effective_root
+        if library is None:
+            # 评测链零 DB（Task 10）：库必须显式传入（编排层总是传
+            # library_from_xlsx 的桥接结果），漏传按库未就绪报错
+            raise EvalValidationError("标签库未就绪，无法启动开放评测")
+        # gt：显式路径优先；缺省按 dataset id 走扫描校验（兼容口径——
+        # 未知/畸形 dataset 的报错文案与既往一致）
+        if gt_path is None:
+            info = next((i for i in scan_datasets(root)
+                         if i.id == dataset_id), None)
+            if info is None:
+                raise EvalValidationError(
+                    f"评测数据集不存在或不可解析：{dataset_id!r}（{root}）")
+            gt_file = _gt_path(root, dataset_id)
+        else:
+            gt_file = gt_path
         try:
-            selected = select_movies(info.usable_movies,
+            usable = usable_movies_from_gt(root, gt_file)
+        except ValueError as exc:
+            raise EvalValidationError(str(exc)) from None
+        try:
+            selected = select_movies(usable,
                                      (movies or {}).get("mode"),
                                      (movies or {}).get("ids"))
         except ValueError as exc:
@@ -366,7 +405,9 @@ class OpenEvalService:
             raise EvalValidationError(str(exc)) from exc
         # 装配一次（快照语义）：库/策略/生产器在起跑时定格——干跑循环
         # 只走 build_spec（纯内存），run 中途改库行不影响本 run 产出
-        context = load_assembly_context("open", json.dumps(asdict(policy)) if policy is not None else "")
+        context = load_assembly_context(
+            "open", json.dumps(asdict(policy)) if policy is not None else "",
+            library=library)
         if context.library is None:
             raise EvalValidationError("标签库未就绪，无法启动开放评测")
         library = context.library
@@ -387,6 +428,10 @@ class OpenEvalService:
                 failed=0, started_at=started_at)
             self._cancel_events[run_id] = threading.Event()
             self._active_run_id = run_id
+        # （原「起跑后向 owner 回写当前标签库」已随 datasets 交集口径退役
+        # 删除——该共享库的唯一剩余消费者是 closed movies 端点的名称回填，
+        # open 起跑的库与 closed run 的 badcase 口径无关；库快照只随本 run
+        # 的 job.context 存在）
 
         meta = {
             "run_id": run_id,
@@ -411,11 +456,11 @@ class OpenEvalService:
                                  "directories": run_settings.mtg_directory_batch_size},
         }
         run_dir = Path(self.settings.open_eval_output_root) / run_id
-        run_settings.mtg_report_dir = str(run_dir / "audit")
+        audit_dir = run_dir / "audit"
         job = _OpenJob(run_id=run_id, movies=list(selected),
                        concurrency=concurrency, started_at=started_at,
                        meta=meta, dataset_root=root, context=context,
-                       run_settings=run_settings)
+                       run_settings=run_settings, audit_dir=audit_dir)
 
         # run 目录骨架：meta 先行落盘 status=running（进程中断后可被历史
         # 扫描识别为 interrupted，不留无名目录）
@@ -707,9 +752,10 @@ class OpenEvalService:
         成功后评审一次（评审不重试——评审失败按契约保留产出）。
 
         每次尝试：load（数据集快照根）→ build_spec（起跑装配快照渲染，
-        纯内存零 DB）→ produce（不写库；session=None——producer 本不落
-        库，未来 producer 改用会话会以 AttributeError 显式失败，不静默
-        漂移；run 级 settings 副本随片传入，模态与审计目录在起跑定格）。
+        纯内存零 DB）→ produce（不写库；协议无 session 形参——producer
+        本不落库，未来 producer 改用会话得先改协议签名，不会静默漂移；
+        run 级 settings 副本随片传入，模态在起跑定格；审计目录经
+        produce 的 report_dir 参数传本 run 的 audit/）。
         produce 失败清空产出（半截产出不可信）。成功后产出二分：
         tag_id 非空 = 命中行，否则新词
         行；两路行合拼成评审清单（id 按位置合成，open_review 侧再按批次
@@ -726,7 +772,7 @@ class OpenEvalService:
         produced: list = []
         frame_parts: list[dict] = []
         generation_attempts = []
-        audit_path = Path(job.run_settings.mtg_report_dir) / f"{tt}.json"
+        audit_path = job.audit_dir / f"{tt}.json"
         for attempt in range(1 + RETRY_PER_MOVIE):
             attempt_started = time.perf_counter()
             produce_started = False
@@ -738,8 +784,8 @@ class OpenEvalService:
                                   run_id=f"{job.run_id}:{tt}")
                 produce_started = True
                 produced = job.context.producer.produce(
-                    spec, None, self._llm, self._embedder,
-                    settings=job.run_settings)
+                    spec, self._llm, self._embedder,
+                    settings=job.run_settings, report_dir=job.audit_dir)
                 frame_parts = film_frame_parts(content, spec.frames_by_scene)
                 error = None
                 break
@@ -766,7 +812,7 @@ class OpenEvalService:
             job.live[tt] = result
         if error is None:
             # 生产 Judge 的分数和理由供报告展示，快照另外保存供重评。
-            references = _judge_references(job.run_settings, tt)
+            references = _judge_references(job.audit_dir, tt)
             library = job.context.library
             snapshot = []
             for tag in produced:

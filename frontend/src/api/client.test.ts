@@ -77,7 +77,7 @@ describe('apiFetch', () => {
   it('401（非登录请求）：抛 UnauthorizedError 且跳转 /login', async () => {
     stubFetch(async () => jsonResponse(401, { detail: '未登录' }))
 
-    await expect(apiFetch('/api/v1/assets')).rejects.toBeInstanceOf(UnauthorizedError)
+    await expect(apiFetch('/api/v1/generation/runs')).rejects.toBeInstanceOf(UnauthorizedError)
 
     expect(locationStub.href).toBe('/login')
   })

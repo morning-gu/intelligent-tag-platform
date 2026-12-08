@@ -10,11 +10,16 @@
    = 首行三列 `movieId,tagId,relevance` 且数据行可解析。畸形文件**跳过
    该文件**而不是让整个扫描崩掉（宁缺勿崩）——三份 gt 有一份手滑改坏
    列名，其余两份照常可评，坏的那份从列表里消失即可见；
-2. **每部片怎么读**：`load_gt` 取 {movieId: {tagId: relevance}} 真值表；
-   `load_movie_content` 经 `content_io.load_content` 走上游形态自动识别
-   转换——远端 content.json 的台词字段是 `speak_id`（历史上游笔误），
-   平台契约是 `speaker_id`，读入口统一改名，否则该字段被上游模型的
-   extra=ignore 静默吞掉、说话人退化成「未知说话人」；
+2. **每部片怎么读**：`load_gt` 取 {movieId: {tagId: relevance}} 真值表
+   （数据集 id 推导口径）；数据层重构 Task 10 增 `load_gt_file` /
+   `usable_movies_from_gt`（显式 gt 文件路径口径——起跑三路径输入的
+   gt_path 直读，可位于 root/gt 之外）；
+   `load_movie_content` 委托 content 域共享读入口
+   `content.dataset.load_dataset_content`（数据层重构 Task 5 收编：
+   远端 content.json 台词字段是 `speak_id`（历史上游笔误）、平台契约是
+   `speaker_id`，读入口统一改名 + 上游形态自动识别转换都在共享函数里，
+   eval/generation 只此一份——不改名该字段会被上游模型的 extra=ignore
+   静默吞掉、说话人退化成「未知说话人」）；
 3. **评哪些片**：`select_movies` 三种模式（preset30 固定 seed 抽样 /
    all / custom 越权显式拒绝）。
 
@@ -35,21 +40,24 @@ import csv
 import json
 import os
 import random
-from collections.abc import Collection
 from dataclasses import dataclass
+from pathlib import Path
 
 from tagplatform.schemas import ContentJSON
-from tagplatform.services.content.content_io import load_content
+from tagplatform.services.content.dataset import load_dataset_content
 
 __all__ = [
     "PRESET_SEED",
     "PRESET_SIZE",
     "DatasetInfo",
     "load_gt",
+    "load_gt_file",
     "load_movie_content",
     "movie_entries",
     "scan_datasets",
     "select_movies",
+    "usable_movies",
+    "usable_movies_from_gt",
 ]
 
 # 试点 30 部：seed 钉死保证换机器重跑抽到同一批片（spec §6）
@@ -72,10 +80,10 @@ _TITLE_CACHE: dict[str, str] = {}
 
 @dataclass
 class DatasetInfo:
-    """扫描出的一份可评数据集：gt 概况 + 与当前标签库的可用性。
+    """扫描出的一份可评数据集：gt 概况（数据集=gt 文件，零库依赖——
+    交集口径已随「gt 非必选与数据集交集退役」删除）。
 
     - `n_movies/n_tags`：gt 里的影片数与标签数（去重）；
-    - `library_overlap`：gt 标签 ∩ 库标签——换库后哪个 gt 还能用一眼可见；
     - `usable_movies`：gt 有分 ∩ `data/<movieId>/content.json` 存在，
       按 movieId 排序（评测只评内容齐备的片）。
     """
@@ -84,7 +92,6 @@ class DatasetInfo:
     gt_path: str
     n_movies: int
     n_tags: int
-    library_overlap: int
     usable_movies: list[str]
 
 
@@ -122,18 +129,19 @@ def _read_gt_table(path: str) -> dict[str, dict[str, float]] | None:
     return table
 
 
-def scan_datasets(root: str, library_tag_ids: Collection[str]) -> list[DatasetInfo]:
+def scan_datasets(root: str) -> list[DatasetInfo]:
     """扫 `root/gt/*.csv` → 可评数据集列表（按 id 排序）。
 
     畸形 gt（首行不对/数据行不可解析）跳过该文件，不影响其余（宁缺勿崩）；
     根目录不存在 → 空列表。gt 表读取走 (path, mtime) 进程内缓存。
+    数据集发现零库依赖（交集口径退役：gt 目录下的 csv 文件就是数据集，
+    是否可评与标签库无关——换库后哪个 gt 还能用不再由列表预判）。
     """
     gt_dir = os.path.join(root, "gt")
     try:
         names = sorted(os.listdir(gt_dir))
     except OSError:
         return []
-    library = set(library_tag_ids)
     infos: list[DatasetInfo] = []
     for name in names:
         if not name.endswith(".csv"):
@@ -148,12 +156,7 @@ def scan_datasets(root: str, library_tag_ids: Collection[str]) -> list[DatasetIn
             gt_path=path,
             n_movies=len(table),
             n_tags=len(tag_ids),
-            library_overlap=len(tag_ids & library),
-            usable_movies=[
-                movie_id for movie_id in sorted(table)
-                if os.path.isfile(os.path.join(root, "data", movie_id,
-                                               "content.json"))
-            ],
+            usable_movies=usable_movies(root, table),
         ))
     infos.sort(key=lambda info: info.id)
     return infos
@@ -163,6 +166,36 @@ def scan_datasets(root: str, library_tag_ids: Collection[str]) -> list[DatasetIn
 
 def _gt_path(root: str, dataset_id: str) -> str:
     return os.path.join(root, "gt", f"{dataset_id}.csv")
+
+
+def usable_movies(root: str, table: dict[str, dict[str, float]]) -> list[str]:
+    """gt 表 → usable 片清单（gt 有分 ∩ `data/<tt>/content.json` 存在，按
+    movieId 排序）——scan_datasets 与三路径起跑（显式 gt 文件）共一口径。"""
+    return [movie_id for movie_id in sorted(table)
+            if os.path.isfile(os.path.join(root, "data", movie_id,
+                                           "content.json"))]
+
+
+def load_gt_file(gt_path: str) -> dict[str, dict[str, float]]:
+    """显式 gt 文件路径 → {movieId: {tagId: relevance}}（数据层重构 Task 10
+    三路径输入：gt_path 显式给出时的读入口）。
+
+    文件不存在/畸形 → ValueError 带路径（与 load_gt 的 dataset 口径互补，
+    缓存同样走 _read_gt_table 的 (path, mtime+size) 表）。
+    """
+    table = _read_gt_table(gt_path)
+    if table is None:
+        raise ValueError(f"gt 数据不存在或无法解析：{gt_path}")
+    return {movie_id: dict(tags) for movie_id, tags in table.items()}
+
+
+def usable_movies_from_gt(root: str, gt_path: str) -> list[str]:
+    """gt 文件 → usable 片清单（open/websearch 起跑的显式 gt 口径：无 gt
+    分值语义，只取影片清单）；文件不存在/畸形 → ValueError 带路径。"""
+    table = _read_gt_table(gt_path)
+    if table is None:
+        raise ValueError(f"gt 数据不存在或无法解析：{gt_path}")
+    return usable_movies(root, table)
 
 
 def load_gt(root: str, dataset_id: str) -> dict[str, dict[str, float]]:
@@ -178,37 +211,15 @@ def load_gt(root: str, dataset_id: str) -> dict[str, dict[str, float]]:
     return {movie_id: dict(tags) for movie_id, tags in table.items()}
 
 
-def _rename_speak_id(data: dict) -> None:
-    """把台词的 `speak_id` 键改名为平台契约的 `speaker_id`（就地改）。
-
-    /cache/MovieTags 的 content.json 台词字段是 `speak_id`（spec §4 记录的
-    已知差异），平台上游 schema 是 `speaker_id`；不改名会被上游模型的
-    extra="ignore" 静默吞掉，说话人退化成「未知说话人」。浅遍历
-    content.scenes[*].dialogues[*]，键存在才改。
-    """
-    content = data.get("content")
-    if not isinstance(content, dict):
-        return
-    for scene in content.get("scenes") or []:
-        if not isinstance(scene, dict):
-            continue
-        for dialogue in scene.get("dialogues") or []:
-            if isinstance(dialogue, dict) and "speak_id" in dialogue:
-                dialogue["speaker_id"] = dialogue.pop("speak_id")
-
-
 def load_movie_content(root: str, tt: str) -> ContentJSON:
     """读 `data/<tt>/content.json` → 平台内部 ContentJSON。
 
-    读 JSON 后先改 `speak_id` → `speaker_id`，再交 `content_io.load_content`
-    （上游形态自动识别转换；平台内部形态的旧数据同样可读）。文件缺失由
-    open 抛 FileNotFoundError（调用方按"该片不可评"处理）。
+    读入口收编至 `content.dataset.load_dataset_content`（数据层重构
+    Task 5，eval/generation 共用）：`speak_id` → `speaker_id` 改名与
+    `content_io.load_content` 上游形态自动识别转换都在共享函数里；文件
+    缺失由 open 抛 FileNotFoundError（调用方按"该片不可评"处理）。
     """
-    path = os.path.join(root, "data", tt, "content.json")
-    with open(path, encoding="utf-8") as f:
-        data = json.load(f)
-    _rename_speak_id(data)
-    return load_content(json.dumps(data, ensure_ascii=False))
+    return load_dataset_content(Path(root) / "data" / tt / "content.json")
 
 
 def _read_title(path: str) -> str:
@@ -231,7 +242,7 @@ def movie_entries(root: str, dataset_id: str) -> list[dict[str, str]]:
     标题读 content.json 的 asset.title（进程内缓存）；数据集不存在/畸形
     → ValueError（与 load_gt 同口径）。
     """
-    info = next((i for i in scan_datasets(root, set()) if i.id == dataset_id),
+    info = next((i for i in scan_datasets(root) if i.id == dataset_id),
                 None)
     if info is None:
         raise ValueError(f"数据集不存在或无法解析：dataset_id={dataset_id!r}"

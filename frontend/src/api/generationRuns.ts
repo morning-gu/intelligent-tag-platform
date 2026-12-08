@@ -1,0 +1,143 @@
+// 生成 run API（数据层重构 Task 12）：/generation/runs 端点族的类型契约
+// 与取数函数。类型形状与后端 tagplatform/orchestration/generation_runs.py
+// 的请求/响应模型一致：正典状态在 run 磁盘目录（meta.json 状态机 + progress
+// 增量 + results 正典），旧任务链端点（/generation/tasks*）已随任务表退役。
+// - listRuns：磁盘扫描 meta（目录名降序 = 最新在前，坏 run 目录跳过）；
+// - getRun：meta + progress 尾部（20 行）+ open 审计内联（audit/{asset}.json
+//   聚合为 {asset_id: 审计} 字典）；
+// - getRunResults：results.json 正典行——**无任何审核字段**（审核口径在
+//   /review 与 /asset-tags/*，类型层面钉死，见 GenerationRunResult）；
+// - startGenerationRun：创建 run（同步模式响应即真实终态，异步回 running
+//   受理态，终态经 getRun/listRuns 轮询）；
+// - runFileUrl：产物下载纯路径拼接（白名单三件套 + 报告 + llm_raw/<资产>.json
+//   + audit/ 报告），文件流不经 apiFetch（同 eval.ts fileUrl 模式）。
+import type { CandidateSource, WebMeme } from './candidateProvenance'
+import { apiFetch } from './client'
+import type { OpenMovieAudit } from './evalOpen'
+import type { OpenGenerationBatch } from './openGenerationBatch'
+import type { ReviewEvidence } from './review'
+
+/** progress.jsonl 单行（每资产一行的增量进度：ok/产出数/错误/耗时）。 */
+export interface GenerationProgressRow {
+  asset_id: string
+  ok: boolean
+  produced: number
+  error: string | null
+  elapsed_ms?: number
+}
+
+/** run meta（meta.json 透传：起跑骨架 + 终态收尾键）。列表行与详情基座
+ * 同形；policy 等其余键以索引签名宽进（后端 meta 是自由 dict，前端只消费
+ * 列出的字段）。 */
+export interface GenerationRunMeta {
+  run_id: string
+  /** 状态机：running | succeeded | failed（列表/详情同源 meta.status）。 */
+  status: string
+  /** 生成模式（closed | open | websearch）。 */
+  mode: string
+  dataset_root?: string
+  assets?: string[]
+  total?: number
+  done?: number
+  failed?: number
+  started_at?: string | null
+  finished_at?: string | null
+  error?: string | null
+  model_version?: string | null
+  prompt_version?: string | null
+  import_error?: string | null
+  [key: string]: unknown
+}
+
+/** run 详情：meta 之上附 progress 尾部（20 行）与 open 审计（open 终态才有
+ * audit 键——{asset_id: 审计}，逐资产分文件聚合）。 */
+export interface GenerationRunDetail extends GenerationRunMeta {
+  progress: GenerationProgressRow[]
+  audit?: Record<string, OpenMovieAudit>
+}
+
+/** run 正典结果单行（与后端 GenerationRunResultOut 一致，produced_tag_to_dict
+ * 行形态）。**无任何审核字段**——origin 是库内命中判定（catalog=命中库内
+ * 标签、generated=模型新造），不是生成模式（模式在 meta.mode）；evidence
+ * 与审核列表证据同形；confidence 契约必填（默认 0.0）。 */
+export interface GenerationRunResult {
+  asset_id: string
+  asset_name: string
+  origin: string
+  tag_id: string | null
+  tag_name: string
+  candidate_type: string | null
+  candidate_description: string | null
+  relevance_score: number | null
+  confidence: number
+  evidence: ReviewEvidence[]
+  level: string
+  dir_id: string | null
+  target_type: string
+  target_id: string | null
+  alias_name: string | null
+  generation_reason: string | null
+  evidence_scores: Record<string, number> | null
+  candidate_sources: CandidateSource[]
+  web_memes: WebMeme[]
+}
+
+/** 创建请求的生成策略：未填字段交由后端默认值（max_tags=30 /
+ * min_confidence=0.7）；search_provider 仅 websearch 模式使用。 */
+export interface GenerationPolicyPayload {
+  max_tags?: number
+  min_confidence?: number
+  dir_ids?: string[]
+  allow_new_tags?: boolean
+  max_tags_per_dir?: number
+  search_provider?: string
+}
+
+/** 创建 run 请求体：dataset_root + 资产子集（null=全部资产，空列表 422）+
+ * mode + 可选策略；generation_batch/web_memes_enabled 仅 open 合法。 */
+export interface GenerationRunCreatePayload {
+  dataset_root: string
+  assets: string[] | null
+  mode: string
+  policy?: GenerationPolicyPayload
+  generation_batch?: OpenGenerationBatch
+  web_memes_enabled?: boolean
+}
+
+/** 创建受理响应：run_id + 提交后状态（同步模式即真实终态）。 */
+export interface GenerationRunCreated {
+  run_id: string
+  status: string
+}
+
+/** run 列表（磁盘扫描 meta，最新在前；坏 run 目录跳过）。 */
+export function listRuns(): Promise<GenerationRunMeta[]> {
+  return apiFetch<GenerationRunMeta[]>('/api/v1/generation/runs')
+}
+
+/** run 详情（meta + progress 尾部 + open 审计内联）；未知/坏 run 目录 → 404。 */
+export function getRun(runId: string): Promise<GenerationRunDetail> {
+  return apiFetch<GenerationRunDetail>(`/api/v1/generation/runs/${runId}`)
+}
+
+/** run 正典结果（results.json 透传，缺/坏文件 → 空列表）。 */
+export function getRunResults(runId: string): Promise<GenerationRunResult[]> {
+  return apiFetch<GenerationRunResult[]>(`/api/v1/generation/runs/${runId}/results`)
+}
+
+/** 创建生成 run：mode 未知/数据集不存在/空资产清单 → 422、资产不在数据集
+ * → 404（均经 ApiError.message 透出后端 detail）。 */
+export function startGenerationRun(
+  payload: GenerationRunCreatePayload,
+): Promise<GenerationRunCreated> {
+  return apiFetch<GenerationRunCreated>('/api/v1/generation/runs', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+/** run 产物下载路径（白名单守卫在后端）：纯路径拼接供 <a href> 使用，
+ * 不经 apiFetch（非 JSON 响应）。 */
+export function runFileUrl(runId: string, name: string): string {
+  return `/api/v1/generation/runs/${runId}/files/${name}`
+}

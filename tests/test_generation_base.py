@@ -3,8 +3,11 @@
 覆盖契约：
 - 正常注册与按 mode 查询；重复注册同 mode 抛 ValueError；
 - 未知 mode 抛 KeyError 且信息列出可用 mode；
-- 协议成员缺失或类型不符时在 register_producer 阶段即抛 TypeError。
+- 协议成员缺失或类型不符时在 register_producer 阶段即抛 TypeError；
+- produce 协议签名无 session 形参（Task 4，签名级守卫）。
 """
+
+import inspect
 
 import pytest
 
@@ -23,7 +26,7 @@ class _DummyProducer:
     builds_prompt = False
     prompt_version = "dummy"
 
-    def produce(self, spec, session, llm, embedder):
+    def produce(self, spec, llm, embedder, trace=None):
         return []
 
 
@@ -74,7 +77,7 @@ def test_register_missing_prompt_version_raises_typeerror(restore_registry):
         mode = "no_pv"
         builds_prompt = False
 
-        def produce(self, spec, session, llm, embedder):
+        def produce(self, spec, llm, embedder, trace=None):
             return []
 
     with pytest.raises(TypeError):
@@ -88,7 +91,7 @@ def test_register_missing_builds_prompt_raises_typeerror(restore_registry):
         mode = "no_bp"
         prompt_version = "1"
 
-        def produce(self, spec, session, llm, embedder):
+        def produce(self, spec, llm, embedder, trace=None):
             return []
 
     with pytest.raises(TypeError):
@@ -103,8 +106,37 @@ def test_register_wrong_member_type_raises_typeerror(restore_registry):
         builds_prompt = False
         prompt_version = 1  # 协议声明 str（TEXT 列写入侧即字符串）
 
-        def produce(self, spec, session, llm, embedder):
+        def produce(self, spec, llm, embedder, trace=None):
             return []
 
     with pytest.raises(TypeError):
         register_producer(_BadType())
+
+
+# ---- 协议签名守卫（Task 4：produce 去 session）----
+
+
+def test_produce_signature_has_no_session():
+    """TagProducer.produce 与三个实现类的形参不含 session（Task 4）。
+
+    session 透传是历史包袱：producer 本就不读它（落库职责在执行器），
+    评测侧一直传 None。从协议签名删除后，producer 要用会话必须先改
+    协议（显式决策、全仓 grep 可见），不会静默漂移。trace 形参保留
+    （漏斗追踪收集器，closed 采集、open/websearch 接受并忽略）。
+    """
+    from tagplatform.services.generation.closed.producer import ClosedTagProducer
+    from tagplatform.services.generation.open.producer import OpenTagProducer
+    from tagplatform.services.generation.websearch.producer import WebSearchProducer
+
+    targets = {
+        "TagProducer.produce": generation_base.TagProducer.produce,
+        "ClosedTagProducer.produce": ClosedTagProducer.produce,
+        "OpenTagProducer.produce": OpenTagProducer.produce,
+        "WebSearchProducer.produce": WebSearchProducer.produce,
+    }
+    for name, fn in targets.items():
+        params = inspect.signature(fn).parameters
+        assert "session" not in params, f"{name} 仍含 session 形参"
+    # trace 保留为协议可选形参（Task 4 只删 session）
+    assert "trace" in inspect.signature(
+        generation_base.TagProducer.produce).parameters

@@ -42,7 +42,9 @@
 - 本模块入口 `apply_confidence()` 永不抛错（内部兜底 try/except），
   Craw 算不出时保持 producer 原值不动。
 
-报告：`closed_confidence_report_dir`（默认 data/audit/confidence）下
+报告：目录经调用方传参 `report_dir`（run 内 = `run_dir/audit`；无 run
+目录时兜底 `output_root/generation/audit`——数据层重构 Task 2，原
+`closed_confidence_report_dir` 字段退役），文件名
 `{资产名清洗}_{时间戳}.md`，每个标签一节：Ccons 三次分数 + 方差表、
 Cver 证据 + 评分表、Cmod 中间计算表（s1/s2/s3、d12/d13/d23、Cs/Cc），
 partial 环节显式标注。资产名取 asset.title。
@@ -60,8 +62,6 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sqlalchemy.orm import Session
-
 from tagplatform.capabilities.prompts.templates import (
     CLOSED_VERIFICATION_PROMPT,
 )
@@ -76,6 +76,7 @@ from tagplatform.services.generation.closed.tag_block import (
     render_candidate_block,
     splice_candidate_block,
 )
+from tagplatform.services.runs.protocol import generation_audit_root
 from tagplatform.settings import get_settings
 
 logger = logging.getLogger(__name__)
@@ -589,8 +590,8 @@ def _render_report(
     return "\n".join(lines)
 
 
-def _write_report(asset_title: str, report_dir: str, content: str) -> Path:
-    """报告落盘：{资产名清洗}_{UTC 时间戳}.md（目录不存在自动建）。"""
+def _write_report(asset_title: str, report_dir: Path, content: str) -> Path:
+    """报告落盘：`report_dir/{资产名清洗}_{UTC 时间戳}.md`（目录自动建）。"""
     root = Path(report_dir)
     root.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -603,15 +604,20 @@ def apply_confidence(
     tags: list[ProducedTag],
     spec: GenerationSpec,
     asset_title: str,
-    session: Session,
+    session: object | None,
     llm,
+    report_dir: Path | None = None,
 ) -> list[TagConfidence]:
     """置信度主入口：算 Craw、覆写 tags[*].confidence、写 MD 报告。
 
-    挂在 execute 的 run_filter_chain 之后、persist_tags 之前（closed-only）。
-    永不抛错：任何内部异常只 log warning，保持 producer 原 confidence 不动
-    （降级语义——置信度环节绝不把任务落 failed）。session 参数留作未来
-    扩展（当前计算不落库，Craw 经 persist_tags 随行写入）。
+    挂在过滤责任链之后、入库之前（closed-only）。永不抛错：任何内部异常
+    只 log warning，保持 producer 原 confidence 不动（降级语义——置信度
+    环节绝不把 run 落 failed）。session 形参为结构预留（恒 None，中性
+    类型 object | None——本模块在 T14 分层 lint 检查树内，零 sqlalchemy
+    import；当前计算不落库，Craw 随行经入库仓储写入）。
+    `report_dir`：报告目录经调用方传参（数据层重构 Task 2，run 内 =
+    run_dir/audit）；None 时兜底 `output_root/generation/audit`（execute
+    路径暂无 run 目录，Task 6 换成 per-run 传参）。
     """
     if not tags:
         return []
@@ -638,7 +644,9 @@ def apply_confidence(
         report_path = None
         try:
             report_path = _write_report(
-                asset_title, settings.closed_confidence_report_dir,
+                asset_title,
+                report_dir if report_dir is not None
+                else generation_audit_root(settings.output_root),
                 _render_report(asset_title, spec.task_id, spec.run_id,
                                weights, b, j, results))
             logger.info("置信度报告已写入：%s（标签 %d 条）",

@@ -1,7 +1,13 @@
 // 闭环评测页（Task 8，admin）：以 genome 真值干跑闭环管线并出量化报告的页签。
-// 三块视图：① 创建表单——数据集下拉（选项带交集数提示）、影片集三态
-// （试点 30 / 全部 / 自定义多选，清单来自 datasets/{id}/movies）、并发度
-// （默认 4；θ/K 档位输入退役——报告重设计 2026-12-01，档位全局固定）；
+// 三块视图：① 创建表单——数据集下拉（自动识别清单，唯一真值选择——数据集
+// 就是 gt 文件，gt 文件路径输入已随「gt 非必选」退役：服务端按
+// 根/gt/{数据集}.csv 推导）、标签库 xlsx 路径（三路径输入——数据层重构
+// Task 13：库 xlsx 必填（评测链零 DB，库装配唯一来源就是这份 xlsx）；
+// 数据集根复用页顶既有根输入——请求字段是优先级最高的一次性覆盖，
+// 所见即所跑）、影片集三态（试点 30 / 全部 / 自定义多选，清单来自
+// datasets/{id}/movies）、并发度（默认 4；θ/K 档位输入退役——报告重设计
+// 2026-12-01，档位全局固定）；起跑 422（输入校验：库文件不存在/解析
+// 失败、根非目录）的明细在表单区 Alert 透出，其余错误走 toast；
 // ② 进行中卡片——进度条 done/total + 取消（取消是受理语义，status 转
 // cancelled 终态由轮询推进发现，受理后不清轮询）；③ 历史表——记录行
 // 五指标趋势一眼可见（P@10(θ0.2)/R@10(θ0.8)·n/P@10(N=3)/R@10(N=3)/
@@ -105,12 +111,16 @@ const STATUS_COLORS: Record<string, string> = {
 }
 
 /** 表单值：dataset 必选；movieMode 三态；ids 仅 custom 需要；concurrency
- * 初始 4（θ/K 档位输入已退役——报告重设计 2026-12-01，档位全局固定）。 */
+ * 初始 4（θ/K 档位输入已退役——报告重设计 2026-12-01，档位全局固定）；
+ * library_xlsx_path 必填（gt 文件输入已退役——选数据集即选真值，服务端按
+ * 根/gt/{dataset}.csv 推导；dataset_root 不在表单——复用页顶根输入的
+ * 当前值）。 */
 interface EvalFormValues {
   dataset: string
   movieMode: MovieSelection['mode']
   ids?: string[]
   concurrency?: number
+  library_xlsx_path: string
 }
 
 /** 指标数值 4 位小数截尾（显示优化 2026-12-02：长浮点不再全精度上屏；
@@ -204,6 +214,9 @@ export default function ClosedEval() {
   // —— 活跃 run（提交受理 / 挂载从历史发现）与轮询生命周期 ——
   const [activeRun, setActiveRun] = useState<RunStatus | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  // 起跑 422（三路径校验）的表单区错误位：路径/解析明细原样透出，重提交
+  // 时清空（沿用 datasetsError 的 Alert 展示模式）
+  const [startError, setStartError] = useState<string | null>(null)
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   // 轮询会话号：清定时器/换 run 时 bump，在途响应对不上号即丢弃
   const pollSessionRef = useRef(0)
@@ -462,13 +475,24 @@ export default function ClosedEval() {
       values.movieMode === 'custom'
         ? { mode: 'custom', ids: values.ids ?? [] }
         : { mode: values.movieMode }
-    const req: StartRunRequest = { dataset: values.dataset, movies: selection }
+    // 输入装配（gt 非必选）：库 xlsx 必填（表单校验拦空）；gt 由服务端按
+    // 根/gt/{dataset}.csv 推导（gt 文件输入已退役，数据集即真值——载荷
+    // 不含 gt_path）；dataset_root 取根输入当前值——请求字段优先级高于
+    // 进程 override，所见即所跑
+    const req: StartRunRequest = {
+      dataset: values.dataset,
+      movies: selection,
+      library_xlsx_path: values.library_xlsx_path.trim(),
+    }
+    const root = rootInput.trim()
+    if (root) req.dataset_root = root
     // concurrency 仅在用户填写时携带（空 → 服务端默认并发）；θ/K 档位退役
     // ——档位全局固定，载荷恒不含 thetas/ks（报告重设计 2026-12-01）
     if (values.concurrency !== undefined && values.concurrency !== null) {
       req.concurrency = values.concurrency
     }
     setSubmitting(true)
+    setStartError(null)
     try {
       const { run_id } = await startRun(req)
       message.success(`已受理评测 run ${run_id}`)
@@ -485,8 +509,13 @@ export default function ClosedEval() {
       })
       beginPolling(run_id)
     } catch (err) {
-      // 409（双发竞态）/400/404 透出后端 detail
-      message.error(err instanceof Error ? err.message : '起跑失败')
+      // 422（输入校验：库文件不存在/解析失败、根非
+      // 目录）的明细在表单区 Alert 透出；409（双发竞态）/400/404 走 toast
+      if (err instanceof ApiError && err.status === 422) {
+        setStartError(err.message)
+      } else {
+        message.error(err instanceof Error ? err.message : '起跑失败')
+      }
     } finally {
       setSubmitting(false)
     }
@@ -528,7 +557,8 @@ export default function ClosedEval() {
 
   const datasetOptions = datasets.map((d) => ({
     value: d.id,
-    label: `${d.id}（交集 ${d.library_overlap}）`,
+    // 数据集=gt 文件（零库依赖）：交集数提示已退役，选项只出 id
+    label: d.id,
   }))
 
   /** 操作列（组件内构造：需要 handleDelete 闭包）：仅终态行可删，运行行
@@ -583,6 +613,15 @@ export default function ClosedEval() {
             style={{ marginBottom: 16 }}
           />
         )}
+        {startError !== null && (
+          <Alert
+            type="error"
+            showIcon
+            message="起跑输入校验失败"
+            description={startError}
+            style={{ marginBottom: 16 }}
+          />
+        )}
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16 }}>
           <Input
             aria-label="数据集根路径"
@@ -619,6 +658,17 @@ export default function ClosedEval() {
               // 换数据集后旧选中影片不再属于新清单：清掉 custom 选择
               // （越权/为空由服务端校验，但 UI 先挡住更省一轮 400）
               onChange={() => createForm.setFieldValue('ids', undefined)}
+            />
+          </Form.Item>
+          <Form.Item
+            name="library_xlsx_path"
+            label="标签库 xlsx 路径"
+            rules={[{ required: true, whitespace: true, message: '请填写标签库 xlsx 文件路径' }]}
+            extra="评测链零 DB：标签库从这份 xlsx 装配，文件不存在或解析失败将被 422 拒绝"
+          >
+            <Input
+              aria-label="标签库 xlsx 路径"
+              placeholder="服务器上的标签库 xlsx 文件路径，如 /cache/library.xlsx"
             />
           </Form.Item>
           <Form.Item name="movieMode" label="影片集" initialValue="preset30">

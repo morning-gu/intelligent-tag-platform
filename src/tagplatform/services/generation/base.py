@@ -19,8 +19,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
-from sqlalchemy.orm import Session
-
 from tagplatform.schemas import ContentJSON
 from tagplatform.schemas.generation import OpenGenerationBatch
 
@@ -162,7 +160,6 @@ class TagProducer(Protocol):
     def produce(
         self,
         spec: GenerationSpec,
-        session: Session,
         llm,
         embedder,
         trace: ProduceTrace | None = None,

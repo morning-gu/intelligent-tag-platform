@@ -329,7 +329,7 @@ def _spec(content, run_id="ws1", policy=None, library=_UNSET):
 def _produce(content, **kwargs):
     """默认零产出口径：MOCK_LLM 零网络 → 无检索命中 → 空列表。"""
     return WebSearchProducer().produce(
-        _spec(content, **kwargs), None, MOCK_LLM, MOCK_EMBEDDER)
+        _spec(content, **kwargs), MOCK_LLM, MOCK_EMBEDDER)
 
 
 def _producing(content, pages, **kwargs):
@@ -337,7 +337,7 @@ def _producing(content, pages, **kwargs):
     producer = WebSearchProducer(
         search_transport=_bocha_transport(pages),
         settings=Settings(bocha_search_api_key="bocha-key"))
-    return producer.produce(_spec(content, **kwargs), None,
+    return producer.produce(_spec(content, **kwargs),
                             _RecordingLLM(), MOCK_EMBEDDER)
 
 
@@ -410,7 +410,7 @@ def test_producer_missing_source_dir_drops_sources(content_fixture):
 def test_producer_without_any_target_dir_yields_nothing(content_fixture):
     """默认库（既无奖项目录也无来源目录）→ 空列表，不"另找地方放"。"""
     assert WebSearchProducer().produce(
-        _spec(content_fixture), None, MOCK_LLM, MOCK_EMBEDDER) == []
+        _spec(content_fixture), MOCK_LLM, MOCK_EMBEDDER) == []
 
 
 def test_producer_without_library_yields_nothing(content_fixture):
@@ -470,7 +470,7 @@ def test_producer_search_failure_yields_nothing(content_fixture):
     producer = WebSearchProducer(
         search_transport=failing,
         settings=Settings(bocha_search_api_key="bocha-key"))
-    out = producer.produce(_spec(content_fixture), None,
+    out = producer.produce(_spec(content_fixture),
                            _RecordingLLM(), MOCK_EMBEDDER)
     assert out == []
 
@@ -517,7 +517,7 @@ def test_producer_searches_and_builds_evidence_cards(content_fixture):
     producer = WebSearchProducer(
         search_transport=transport,
         settings=Settings(bocha_search_api_key="bocha-key"))
-    out = producer.produce(_spec(content_fixture), None, llm, MOCK_EMBEDDER)
+    out = producer.produce(_spec(content_fixture), llm, MOCK_EMBEDDER)
 
     assert len(transport.calls) == 2
     queries = [call["body"]["query"] for call in transport.calls]

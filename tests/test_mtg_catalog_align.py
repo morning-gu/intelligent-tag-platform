@@ -36,6 +36,7 @@ from tagplatform.services.generation.open.mtg.catalog_align import (
     summarize_bands,
 )
 from tagplatform.services.generation.open.producer import OpenTagProducer
+from tagplatform.services.runs.protocol import generation_audit_root
 from tagplatform.settings import Settings
 from tagplatform.capabilities.vectors import encode_vector
 
@@ -218,10 +219,15 @@ def mtg_settings(tmp_path, monkeypatch):
     settings = Settings(
         use_mock_llm=True,
         dataset_root=str(tmp_path / "movienet"),
-        mtg_report_dir=str(tmp_path / "audit"),
+        output_root=str(tmp_path / "outputs"),
     )
     monkeypatch.setattr(mtg_pipeline, "get_settings", lambda: settings)
     return settings
+
+
+def _audit(mtg_settings, name: str) -> pathlib.Path:
+    """流水线审计文件路径：output_root/generation/audit/<spec 资产维度名>.json（Task 7 起按资产命名）。"""
+    return pathlib.Path(generation_audit_root(mtg_settings.output_root), name)
 
 
 def _two_scenes(content):
@@ -238,12 +244,12 @@ def test_pipeline_marks_duplicate_and_keeps_generated(
     spec = _build_spec(content, run_id="align1",
                        policy=GenerationPolicy(dir_ids=["dir_theme"]))
 
-    out = OpenTagProducer().produce(spec, session, MOCK_LLM, MOCK_EMBEDDER)
+    out = OpenTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
     by_name = {tag.tag_name: tag for tag in out}
     assert by_name["多线叙事"].origin == "catalog"
     assert by_name["多线叙事"].tag_id == "tag_cat_1"
     assert any(tag.origin == "generated" for tag in out)
-    report = json.loads(pathlib.Path(mtg_settings.mtg_report_dir, "t-align1.json")
+    report = json.loads(_audit(mtg_settings, f"{spec.asset_id}.json")
                         .read_text(encoding="utf-8"))
     assert report["library"]["bands"][BAND_DUPLICATE] == 1
     assert report["library"]["size"] == 3
@@ -257,7 +263,7 @@ def test_pipeline_ranks_library_and_generated_items_under_same_content_quota(
     spec = _build_spec(content, run_id="align2",
                        policy=GenerationPolicy(max_tags=2, dir_ids=["dir_theme"]))
 
-    out = OpenTagProducer().produce(spec, session, MOCK_LLM, MOCK_EMBEDDER)
+    out = OpenTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
     assert [(tag.tag_name, tag.origin, tag.level) for tag in out] == [
         ("多线叙事", "catalog", "scene"),
         ("情感张力", "generated", "film"),
@@ -265,7 +271,7 @@ def test_pipeline_ranks_library_and_generated_items_under_same_content_quota(
     assert all(tag.dir_id == "dir_theme" and tag.target_type == "content" for tag in out)
     assert out[0].tag_id == "tag_cat_1"
     assert out[0].candidate_sources == ["scene", "film"]
-    report = json.loads(pathlib.Path(mtg_settings.mtg_report_dir, "t-align2.json")
+    report = json.loads(_audit(mtg_settings, f"{spec.asset_id}.json")
                         .read_text(encoding="utf-8"))
     assert [row["tag"] for row in report["library"]["truncated"]] == ["视听风格"]
 
@@ -326,13 +332,13 @@ def test_pipeline_replaces_suspect_when_verified(
                         lambda settings, llm: _VerifyClient(same=True))
 
     spec = _build_spec(content_fixture, run_id="align4")
-    out = OpenTagProducer().produce(spec, session, MOCK_LLM, MOCK_EMBEDDER)
+    out = OpenTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
 
     replaced = [t for t in out if t.origin == "catalog"]
     assert replaced and replaced[0].tag_name == "多线"
     assert replaced[0].tag_id == "tag_cat_1"
-    report = json.loads(pathlib.Path(
-        mtg_settings.mtg_report_dir, "t-align4.json").read_text(encoding="utf-8"))
+    report = json.loads(_audit(mtg_settings, f"{spec.asset_id}.json")
+                        .read_text(encoding="utf-8"))
     replacement, = report["library"]["replacements"]
     assert replacement["generated"] == "多线叙事"
     assert replacement["library"] == "多线"
@@ -348,13 +354,13 @@ def test_pipeline_keeps_candidate_when_verify_says_different(
                         lambda settings, llm: _VerifyClient(same=False))
 
     spec = _build_spec(content_fixture, run_id="align5")
-    out = OpenTagProducer().produce(spec, session, MOCK_LLM, MOCK_EMBEDDER)
+    out = OpenTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
 
     names = {t.tag_name for t in out}
     assert "多线叙事" in names
     assert all(t.origin == "generated" for t in out if t.tag_name == "多线叙事")
-    report = json.loads(pathlib.Path(
-        mtg_settings.mtg_report_dir, "t-align5.json").read_text(encoding="utf-8"))
+    report = json.loads(_audit(mtg_settings, f"{spec.asset_id}.json")
+                        .read_text(encoding="utf-8"))
     assert report["library"]["replacements"] == []
     # 复核否定 → 分档改回 new：它确实是一条新标签，不该继续当疑似压排名
     row = next(r for r in report["library"]["align"] if r["tag"] == "多线叙事")
@@ -371,7 +377,7 @@ def test_pipeline_replace_switch_off_keeps_generated(
     monkeypatch.setattr(mtg_settings, "open_library_replace_enabled", False)
 
     spec = _build_spec(content_fixture, run_id="align6")
-    out = OpenTagProducer().produce(spec, session, MOCK_LLM, MOCK_EMBEDDER)
+    out = OpenTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
 
     assert all(t.tag_name != "多线" for t in out)
 
@@ -383,12 +389,12 @@ def test_pipeline_switch_off_disables_library(
     monkeypatch.setattr(mtg_settings, "open_library_enabled", False)
 
     spec = _build_spec(content_fixture, run_id="align3")
-    out = OpenTagProducer().produce(spec, session, MOCK_LLM, MOCK_EMBEDDER)
+    out = OpenTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
 
     assert out
     assert all(t.origin == "generated" for t in out)
-    report = json.loads(pathlib.Path(
-        mtg_settings.mtg_report_dir, "t-align3.json").read_text(encoding="utf-8"))
+    report = json.loads(_audit(mtg_settings, f"{spec.asset_id}.json")
+                        .read_text(encoding="utf-8"))
     assert report["library"]["enabled"] is False
     assert report["library"]["hints"] == []
 

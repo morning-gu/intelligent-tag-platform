@@ -1,9 +1,10 @@
 """内容资产构建（builder）的指令文案常量：唯一权威源（git 即版本机制）。
 
 2026-11-22 文案集中（prompt-copy-centralization Task 2）：逐字搬自
-services/content/assets/builder.py 的 scene_messages / summary_messages 的
+原 services/content/assets/builder.py（该构建链已随媒体功能下线删除，
+数据层重构 Task 8）的 scene_messages / summary_messages 的
 无参数文案段。含参数槽的行（电影头/场景时间/已知角色/剧情/字幕行、嵌
-MOODS/FEELINGS 词表的要求块）留在 builder 组装函数内——本模块只收
+MOODS/FEELINGS 词表的要求块）留在原 builder 组装函数内——本模块只收
 无参数槽的完整文案块。改文案 = 改常量 + 全量回归 + commit。
 
 分层红线：本模块纯常量，不得 import fastapi / sqlalchemy /

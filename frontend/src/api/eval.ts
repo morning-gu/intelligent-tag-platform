@@ -10,13 +10,13 @@
 import { apiFetch } from './client'
 
 /** 可评数据集视图（与后端 DatasetInfoOut 一致）：usable_movies 输出为
- * 数量（服务层是清单——列表页只要计数，选片清单走 listMovies）。 */
+ * 数量（服务层是清单——列表页只要计数，选片清单走 listMovies）。
+ * 交集口径已退役（数据集=gt 文件，列表零库依赖）。 */
 export interface DatasetInfo {
   id: string
   gt_path: string
   n_movies: number
   n_tags: number
-  library_overlap: number
   usable_movies: number
 }
 
@@ -33,13 +33,24 @@ export interface MovieSelection {
   ids?: string[]
 }
 
-/** 起跑请求体：concurrency 缺省 → 服务端默认并发。自定义 θ/K 档位已
- * 退役（报告重设计 2026-12-01：档位全局固定——用户 spec「启动阈值：档位
- * 只设置三档」；携带 thetas/ks 的旧客户端负载被后端忽略不报错）。 */
+/** 起跑请求体（三路径输入，数据层重构 Task 10/13）：concurrency 缺省 →
+ * 服务端默认并发。自定义 θ/K 档位已退役（报告重设计 2026-12-01：档位
+ * 全局固定——用户 spec「启动阈值：档位只设置三档」；携带 thetas/ks 的旧
+ * 客户端负载被后端忽略不报错）。
+ * - `library_xlsx_path`（**必填**，类型层钉死）：标签库 xlsx 文件路径——
+ *   评测链零 DB，库装配唯一来源就是这份 xlsx（不存在/解析失败 → 422 带明细）；
+ * - `gt_path`：gt 文件路径（兼容可选——UI 不再填，选数据集即选真值，
+ *   服务端按 `root/gt/{dataset}.csv` 推导；显式给出时以该文件为准）；
+ * - `dataset_root`：数据集根（留空回落进程 override / settings；请求字段
+ *   是优先级最高的第三个覆盖入口，一次性不持久化）。
+ * gt_path/dataset_root 留空即不携带（服务端 None 语义同效）。 */
 export interface StartRunRequest {
   dataset: string
   movies: MovieSelection
   concurrency?: number
+  library_xlsx_path: string
+  gt_path?: string
+  dataset_root?: string
 }
 
 /** run 进度快照（与后端 RunStateOut 一致）：done/total/failed/started_at
@@ -192,7 +203,7 @@ export type EvalFileName =
   | 'meta.json'
   | 'progress.jsonl'
 
-/** 可评数据集列表（畸形 gt 已在扫描层跳过；overlap 对当前标签库）。 */
+/** 可评数据集列表（畸形 gt 已在扫描层跳过；数据集=gt 文件，零库依赖）。 */
 export function listDatasets(): Promise<DatasetInfo[]> {
   return apiFetch<DatasetInfo[]>('/api/v1/eval/closed/datasets')
 }
@@ -224,9 +235,11 @@ export function getDatasetRoot(): Promise<DatasetRootInfo> {
   return apiFetch<DatasetRootInfo>('/api/v1/eval/closed/dataset-root')
 }
 
-/** 起跑：返回受理 run_id（进度经 getRun 轮询）。错误映射：未知 dataset
- * → 404、校验失败（选片越权/库未就绪/零交集/并发非法）→ 400、已有活跃
- * run → 409（detail 含占用的 run_id，均经 ApiError.message 透出后端 detail）。 */
+/** 起跑：返回受理 run_id（进度经 getRun 轮询）。错误映射：三路径输入 422
+ * （库文件不存在/解析失败、gt 缺失或文件不存在、数据集根非目录——detail
+ * 带路径/明细，表单区透出）、未知 dataset（推导口径）→ 404、校验失败
+ * （选片越权/库未就绪/零交集/并发非法）→ 400、已有活跃 run → 409
+ * （detail 含占用的 run_id，均经 ApiError.message 透出后端 detail）。 */
 export function startRun(req: StartRunRequest): Promise<{ run_id: string }> {
   return apiFetch<{ run_id: string }>('/api/v1/eval/closed/runs', {
     method: 'POST',

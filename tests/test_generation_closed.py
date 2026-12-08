@@ -345,7 +345,7 @@ def test_closed_produce_batches_uniform_sizes(session, content_fixture,
             return LLMResponse(content="[]", usage={}, raw={}, ok=True)
 
     llm = _RecordingLLM()
-    ClosedTagProducer().produce(spec, session, llm, MOCK_EMBEDDER)
+    ClosedTagProducer().produce(spec, llm, MOCK_EMBEDDER)
     sizes_by_dir: dict[str, list[int]] = {}
     for prompt in llm.calls:
         dir_name, tag_ids = _parse_candidate_block(prompt)
@@ -378,7 +378,7 @@ def test_closed_produce_v10_gate_relaxed_and_sf_floor(session,
              "evidence": _evi(1, 1, 1)},
         ],
     }
-    out = ClosedTagProducer().produce(spec, session,
+    out = ClosedTagProducer().produce(spec,
                                        _ScriptedLLM(responses), MOCK_EMBEDDER)
     assert {t.tag_id for t in out} == {"tag_001", "tag_002"}
     # 恰界素材留档：tag_006 的 mock Semb 恰为 0 → Sf = 0.5000 整
@@ -436,7 +436,7 @@ class _ScriptedLLM:
 def test_closed_produce_end_to_end(session, content_fixture):
     _seed_library()
     spec = _build_spec(session, content_fixture, run_id="r2")
-    out = ClosedTagProducer().produce(spec, session, MOCK_LLM, MOCK_EMBEDDER)
+    out = ClosedTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
     assert out and all(t.origin == "catalog" and t.tag_id for t in out)
     assert all(t.confidence >= 0.7 for t in out) and len(out) <= 30
     assert any(t.tag_id == "tag_001" for t in out)  # 必选中 run_id（r2）
@@ -473,7 +473,7 @@ def test_closed_produce_groups_by_directory(session, content_fixture,
             calls.append(messages[0]["content"])
             return super().complete(messages, run_id)
 
-    out = ClosedTagProducer().produce(spec, session, _SpyLLM(), MOCK_EMBEDDER)
+    out = ClosedTagProducer().produce(spec, _SpyLLM(), MOCK_EMBEDDER)
     assert out  # 合并各组结果非空
 
     # 召回候选的目录集合 = 分组组数 = LLM 调用数（批大小 50 → 每组一批）
@@ -568,7 +568,7 @@ def test_closed_produce_batches_within_group(session, content_fixture,
                                usage={}, raw={}, ok=True)
 
     llm = _BatchScriptedLLM()
-    out = ClosedTagProducer().produce(spec, session, llm, MOCK_EMBEDDER)
+    out = ClosedTagProducer().produce(spec, llm, MOCK_EMBEDDER)
     library = try_load_library()
     candidates = recall_candidates(
         library, MOCK_EMBEDDER, embed_content_texts(content_fixture),
@@ -638,7 +638,7 @@ def test_closed_produce_scores_and_selects_globally(session, content_fixture):
         ],
     }
 
-    out = ClosedTagProducer().produce(spec, session,
+    out = ClosedTagProducer().produce(spec,
                                       _ScriptedLLM(responses), MOCK_EMBEDDER)
     # 镜像召回：与 produce 同参数，拿每个候选的 Semb（mock 确定性）
     candidates = recall_candidates(
@@ -707,7 +707,7 @@ def test_closed_produce_global_selection_rules(session, content_fixture):
              "evidence": _evi(5, 5, 5)},  # 门控外：丢弃
         ],
     }
-    out = ClosedTagProducer().produce(spec, session,
+    out = ClosedTagProducer().produce(spec,
                                       _ScriptedLLM(responses), MOCK_EMBEDDER)
     candidates = recall_candidates(
         try_load_library(), MOCK_EMBEDDER,
@@ -759,7 +759,7 @@ def test_closed_produce_groups_compete_when_exceeding_max(
         "dir_mood": [{"tag_id": "tag_004", "applicability": 5,
                       "evidence": _evi(5, 5, 5)}],
     }
-    out = ClosedTagProducer().produce(spec, session,
+    out = ClosedTagProducer().produce(spec,
                                       _ScriptedLLM(responses), MOCK_EMBEDDER)
     # tag_004 的 Sf = 0.2·Semb + 0.5 + 0.3 ≥ 0.8；tag_003 的 Sevi=0，
     # Sf 上界 0.2 + 0.5 + 0 = 0.7 < 0.8 → 保底竞争 tag_004 胜出
@@ -789,7 +789,7 @@ def test_closed_produce_fabricated_id_filtered_before_scoring(
              "evidence": _evi(4, 4, 4)},
         ],
     }
-    out = ClosedTagProducer().produce(spec, session,
+    out = ClosedTagProducer().produce(spec,
                                       _ScriptedLLM(responses), MOCK_EMBEDDER)
     # tag_fake 丢弃；dir_genre 保底 = tag_001；dir_mood 的越组 tag_001 被剔，
     # 保底 = tag_004 → 全局 {tag_001, tag_004}，tag_001 只出现一次
@@ -849,7 +849,7 @@ def test_closed_produce_parse_retry_recovers(
     llm = _FlakyLLM()
     with caplog.at_level(logging.WARNING,
                          logger="tagplatform.services.generation.closed.producer"):
-        out = ClosedTagProducer().produce(spec, session,
+        out = ClosedTagProducer().produce(spec,
                                           llm, MOCK_EMBEDDER)
     # 重试后该组正常贡献：两组标签都在，任务未失败
     assert {t.tag_id for t in out} == {"tag_001", "tag_004"}
@@ -894,7 +894,7 @@ def test_closed_produce_parse_retry_exhaustion_raises(
 
     llm = _AlwaysBadLLM()
     with pytest.raises(LLMParseError, match=r"dir_(genre|mood)") as excinfo:
-        ClosedTagProducer().produce(spec, session, llm, MOCK_EMBEDDER)
+        ClosedTagProducer().produce(spec, llm, MOCK_EMBEDDER)
     # 坏组恰好重试了一次（2 次调用）后放弃
     assert len(llm.calls) == 1 and list(llm.calls.values()) == [2]
     failed_dir = next(iter(llm.calls))
@@ -947,7 +947,7 @@ def test_closed_produce_unmountable_dropped_before_selection(
              "evidence": _evi(5, 5, 5)}],
     }
     with caplog.at_level(logging.INFO, logger="tagplatform.services.generation.closed.producer"):
-        out = ClosedTagProducer().produce(spec, session,
+        out = ClosedTagProducer().produce(spec,
                                           _ScriptedLLM(responses), MOCK_EMBEDDER)
     # tag_101 挂载失败在前置阶段淘汰：M=2 名额由两个可挂载组头占满
     assert len(out) == 2
@@ -981,7 +981,7 @@ def test_closed_produce_unmountable_scene_unknown_evidence_backfills(
              "evidence": _evi(5, 5, 5)}],
         "dir_mood": [],
     }
-    out = ClosedTagProducer().produce(spec, session,
+    out = ClosedTagProducer().produce(spec,
                                       _ScriptedLLM(responses), MOCK_EMBEDDER)
     # tag_201 前置淘汰，M=1 回填给 tag_001（老流程：tag_201 占位后丢弃 → 空）
     assert [t.tag_id for t in out] == ["tag_001"]
@@ -1008,7 +1008,7 @@ def test_closed_produce_gate_drops_applicability_below_four(
              "evidence": _evi(5, 5, 5)},
         ],
     }
-    out = ClosedTagProducer().produce(spec, session,
+    out = ClosedTagProducer().produce(spec,
                                       _ScriptedLLM(responses), MOCK_EMBEDDER)
     # max_tags=10 富余：A∈{1,2} 被丢只能因门控，A=4 恰好放行
     assert {t.tag_id for t in out} == {"tag_001", "tag_004"}
@@ -1044,7 +1044,7 @@ def test_closed_produce_dedups_repeated_judgments(session, content_fixture):
              "evidence": _evi(5, 5, 5)},
         ],
     }
-    out = ClosedTagProducer().produce(spec, session,
+    out = ClosedTagProducer().produce(spec,
                                       _ScriptedLLM(responses), MOCK_EMBEDDER)
     assert [t.tag_id for t in out].count("tag_001") == 1
     assert [t.tag_id for t in out].count("tag_004") == 1
@@ -1066,7 +1066,7 @@ def test_closed_no_candidates_raises(session, content_fixture):
                           prompt_text="", run_id="r1",
                           library=TagLibrary([], []))
     with pytest.raises(ValueError, match="候选标签为空"):
-        ClosedTagProducer().produce(spec, session, MOCK_LLM, MOCK_EMBEDDER)
+        ClosedTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
 
 
 def test_closed_produce_skips_dir_asset(session, content_fixture, monkeypatch):
@@ -1099,7 +1099,7 @@ def test_closed_produce_skips_dir_asset(session, content_fixture, monkeypatch):
             calls.append(messages[0]["content"])
             return super().complete(messages, run_id)
 
-    out = ClosedTagProducer().produce(spec, session, _SpyLLM(), MOCK_EMBEDDER)
+    out = ClosedTagProducer().produce(spec, _SpyLLM(), MOCK_EMBEDDER)
 
     # 只为非 asset 目录建组调 LLM（静态 + 动态 = 2 组）
     assert len(calls) == 2
@@ -1122,7 +1122,7 @@ def test_closed_all_dir_asset_raises(session, content_fixture):
     spec = _build_spec(session, content_fixture, run_id="r2",
                        policy=GenerationPolicy(dir_ids=["dir_actor"]))
     with pytest.raises(ValueError, match="候选标签为空"):
-        ClosedTagProducer().produce(spec, session, MOCK_LLM, MOCK_EMBEDDER)
+        ClosedTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
 
 
 def test_closed_without_library_raises(session, content_fixture):
@@ -1130,7 +1130,7 @@ def test_closed_without_library_raises(session, content_fixture):
                           content=content_fixture, policy=GenerationPolicy(),
                           prompt_text="", run_id="r1", library=None)
     with pytest.raises(ValueError, match="标签库未就绪"):
-        ClosedTagProducer().produce(spec, session, MOCK_LLM, MOCK_EMBEDDER)
+        ClosedTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
 
 
 # ---- parse_closed_output：模式 A 契约校验（v8 嵌套三模态 evidence） ----
@@ -1414,7 +1414,7 @@ def test_produce_trace_full_funnel(session, content_fixture, monkeypatch):
         ],  # tag_003 刻意不提 → unmentioned
     }
     trace = ProduceTrace()
-    out = ClosedTagProducer().produce(spec, session,
+    out = ClosedTagProducer().produce(spec,
                                       _ScriptedLLM(responses), MOCK_EMBEDDER,
                                       trace=trace)
     snap = trace.snapshot()
@@ -1452,7 +1452,7 @@ def test_produce_trace_unmountable_outcome(session, content_fixture):
                       "evidence": _evi(5, 5, 5)}],
     }
     trace = ProduceTrace()
-    out = ClosedTagProducer().produce(spec, session,
+    out = ClosedTagProducer().produce(spec,
                                       _ScriptedLLM(responses), MOCK_EMBEDDER,
                                       trace=trace)
     by_id = {c["tag_id"]: c for c in trace.snapshot()["candidates"]}
@@ -1491,9 +1491,9 @@ def test_produce_trace_none_matches_no_trace(session, content_fixture,
         ],
     }
     llm = _ScriptedLLM(responses)
-    out_with = ClosedTagProducer().produce(spec, session, llm, MOCK_EMBEDDER,
+    out_with = ClosedTagProducer().produce(spec, llm, MOCK_EMBEDDER,
                                            trace=ProduceTrace())
-    out_without = ClosedTagProducer().produce(spec, session, llm,
+    out_without = ClosedTagProducer().produce(spec, llm,
                                               MOCK_EMBEDDER)
     assert out_with == out_without
     assert len(out_with) == 2  # tag_001 + tag_004：等值且非恒空
@@ -1556,7 +1556,7 @@ def test_produce_trace_raw_rows_success_only(session, content_fixture,
                 usage={}, raw={}, ok=True)
 
     trace = ProduceTrace()
-    out = ClosedTagProducer().produce(spec, session, _RetryRawLLM(),
+    out = ClosedTagProducer().produce(spec, _RetryRawLLM(),
                                       MOCK_EMBEDDER, trace=trace)
     assert {t.tag_id for t in out} == {"tag_001", "tag_004"}  # 重试后正常产出
     rows = trace.raw_rows()
@@ -1703,7 +1703,7 @@ def test_generate_leg_rescues_missed_candidate(session, content_fixture,
     }
     llm = _GenScriptedLLM(responses, gen_tone="")
     trace = ProduceTrace()
-    out = ClosedTagProducer().produce(spec, session, llm, embedder,
+    out = ClosedTagProducer().produce(spec, llm, embedder,
                                        trace=trace)
     # tag_006 被生成腿救回且经判定入册
     assert {t.tag_id for t in out} == {"tag_001", "tag_006"}
@@ -1758,7 +1758,7 @@ def test_generate_leg_tone_extends_vector_queries(session, content_fixture,
     # 生成腿默认 tone（_TONE_QUERY）；min_cos=2.0 让生成腿映射空
     llm = _GenScriptedLLM(responses)
     trace = ProduceTrace()
-    out = ClosedTagProducer().produce(spec, session, llm, embedder,
+    out = ClosedTagProducer().produce(spec, llm, embedder,
                                        trace=trace)
     assert {t.tag_id for t in out} == {"tag_001", "tag_006"}
     snap = trace.snapshot()
@@ -1796,13 +1796,13 @@ def test_generate_leg_off_by_default(monkeypatch, session,
     # r42：哈希门在候选池 {tag_001,tag_002,tag_004,tag_005} 中选中
     # {tag_001,tag_002,tag_005}，保证输出非空（非假绿）。
     spec = _build_spec(session, content_fixture, run_id="r42")
-    out_on = ClosedTagProducer().produce(spec, session, MOCK_LLM,
+    out_on = ClosedTagProducer().produce(spec, MOCK_LLM,
                                           MOCK_EMBEDDER)
     monkeypatch.setattr(closed_module, "get_settings",
                         lambda: Settings(closed_batch_size=50,
                                          recall_top_k_per_type=2))
     spec2 = _build_spec(session, content_fixture, run_id="r42")
-    out_off = ClosedTagProducer().produce(spec2, session, MOCK_LLM,
+    out_off = ClosedTagProducer().produce(spec2, MOCK_LLM,
                                            MOCK_EMBEDDER)
     assert out_on == out_off and out_on  # 全等且非空（非假绿）
 
@@ -1833,7 +1833,7 @@ def test_generate_leg_transport_failure_degrades(session, content_fixture,
 
     llm.complete = _spy  # type: ignore[method-assign]
     trace = ProduceTrace()
-    out = ClosedTagProducer().produce(spec, session, llm, MOCK_EMBEDDER,
+    out = ClosedTagProducer().produce(spec, llm, MOCK_EMBEDDER,
                                        trace=trace)
     gen_prompts = [p for p in calls
                    if p.startswith("## 影片基调标签自由生成")]
@@ -1869,7 +1869,7 @@ def test_generate_leg_parse_retry_then_degrade(session, content_fixture,
 
     llm = _BadGenLLM()
     trace = ProduceTrace()
-    out = ClosedTagProducer().produce(spec, session, llm, MOCK_EMBEDDER,
+    out = ClosedTagProducer().produce(spec, llm, MOCK_EMBEDDER,
                                        trace=trace)
     assert len(llm.gen_prompts) == 2  # 首次 + 一次格式纠正重调
     assert _GEN_RETRY_HINT in llm.gen_prompts[1]
@@ -1899,7 +1899,7 @@ def test_generate_leg_disabled_by_default(session, content_fixture,
             return super().complete(messages, run_id)
 
     llm = _GenSpyLLM()
-    out = ClosedTagProducer().produce(spec, session, llm, MOCK_EMBEDDER)
+    out = ClosedTagProducer().produce(spec, llm, MOCK_EMBEDDER)
     assert out and llm.gen_prompts == 0
 
 

@@ -1,9 +1,10 @@
 // 路由门禁与菜单测试：App 以 MemoryRouter 驱动（BrowserRouter 由 main.tsx 提供）。
 // api/client 整体 mock——门禁只关心 getMe 结果：拒绝 → 登录页；成功 → 布局与菜单
-// （八项菜单，其中"闭环评测"/"开放评测"/"配置管理"仅 admin 角色可见；"质量评估"
-// 已并入工作台总览、"标签库/导入任务"合一为标签管理、"用户/模型配置"合一为
-// 配置管理）。登录态下工作台会挂载并请求三个指标端点，apiFetch 桩默认为永不
-// 落定的 Promise，页面停留在加载态。
+// （八项菜单，其中"闭环评测"/"开放评测"/"联网搜索评测"/"配置管理"仅 admin
+// 角色可见；"质量评估"已并入工作台总览、"标签库/导入任务"合一为标签管理、
+// 用户管理页已随账号配置文件化下线——配置管理只剩模型与 Prompt）。登录态下
+// 工作台会挂载并请求三个指标端点，apiFetch 桩默认为永不落定的 Promise，页面
+// 停留在加载态。
 //
 // 路由装配集成用例（2026-11-02 白屏回归增补）：整棵 <App /> 在真实路由嵌套下
 // 渲染。各页面单测孤立渲染组件，门禁用例只看菜单项——RequireAuth → Layout →
@@ -74,7 +75,7 @@ describe('路由门禁（requireAuth）', () => {
     expect(await screen.findByRole('menuitem', { name: '审核中心' })).toBeInTheDocument()
     const menuItems = screen.getAllByRole('menuitem')
     // 菜单顺序即模块顺序：工作台 → 标签管理 → 内容管理 → 内容打标 →
-    // 审核中心 → 闭环评测 → 开放评测 → 配置管理
+    // 审核中心 → 闭环评测 → 开放评测 → 联网搜索评测 → 配置管理
     expect(menuItems.map((el) => el.textContent)).toEqual([
       '工作台',
       '标签管理',
@@ -83,13 +84,14 @@ describe('路由门禁（requireAuth）', () => {
       '审核中心',
       '闭环评测',
       '开放评测',
+      '联网搜索评测',
       '配置管理',
     ])
     // 顶部显示用户名
     expect(screen.getByText('admin')).toBeInTheDocument()
   })
 
-  it('普通用户：菜单为终态前五项，不显示 admin 专属三项', async () => {
+  it('普通用户：菜单为终态前五项，不显示 admin 专属四项', async () => {
     mockedGetMe.mockResolvedValue({ user_id: 'u2', username: 'alice', role: 'reviewer' })
 
     renderAt('/')
@@ -104,23 +106,17 @@ describe('路由门禁（requireAuth）', () => {
     ])
     expect(screen.queryByRole('menuitem', { name: '闭环评测' })).not.toBeInTheDocument()
     expect(screen.queryByRole('menuitem', { name: '开放评测' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: '联网搜索评测' })).not.toBeInTheDocument()
     expect(screen.queryByRole('menuitem', { name: '配置管理' })).not.toBeInTheDocument()
   })
 })
 
 // ---------- 路由装配集成（白屏回归位） ----------
 
-/** admin 登录态的 apiFetch 桩：按路径分发，覆盖两个管理页所需的全部端点。 */
+/** admin 登录态的 apiFetch 桩：按路径分发，覆盖各管理页所需的端点。 */
 function mockAdminApis() {
   mockedGetMe.mockResolvedValue({ user_id: 'u-admin', username: 'admin', role: 'admin' })
   mockedApiFetch.mockImplementation(async (path: string) => {
-    if (path === '/api/v1/users') {
-      return {
-        items: [
-          { user_id: 'u-admin', username: 'admin', role: 'admin', created_at: null },
-        ],
-      }
-    }
     if (path === '/api/v1/config') {
       return {
         llm_model: 'qwen3.7-plus', llm_temperature: 0.7,
@@ -155,8 +151,6 @@ function mockAdminApis() {
     if (path === '/api/v1/eval/open/dataset-root') {
       return { root: '/cache/MovieTags', is_default: true }
     }
-    // 标签管理导入 tab 挂载拉取导入批次
-    if (path === '/api/v1/import/tasks') return []
     throw new Error(`未预期的请求：${path}`)
   })
 }
@@ -171,15 +165,9 @@ function mockReviewerApis() {
         review_stats: {
           approved: { count: 0, ratio: null },
           rejected: { count: 0, ratio: null },
-          merged: { count: 0, ratio: null },
-          modified: { count: 0, ratio: null },
         },
         generated_pass_rate: null,
         evidence_coverage: null,
-        task_stats: {
-          total: 0, succeeded: 0, failed: 0,
-          success_rate: null, avg_duration_ms: null,
-        },
       }
     }
     if (path === '/api/v1/metrics/confidence-distribution') return []
@@ -189,24 +177,23 @@ function mockReviewerApis() {
 }
 
 describe('路由装配（Layout → AdminRoute → 页面）', () => {
-  it('admin 访问 /config：整树渲染出用户管理页（默认 tab）', async () => {
+  it('admin 访问 /config：整树渲染出模型与 Prompt 配置页（用户管理已下线）', async () => {
     // 回归位：AdminRoute 解构 useOutletContext 曾抛 TypeError 白屏——
-    // 能等到页面内容即证明 RequireAuth→Layout→AdminRoute→Config→Users 全链路通了
+    // 能等到页面内容即证明 RequireAuth→Layout→AdminRoute→ModelConfig 全链路通了
     mockAdminApis()
     renderAt('/config')
-    expect(await screen.findByText('创建用户')).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: '用户' })).toHaveAttribute('aria-selected', 'true')
+    expect(await screen.findByText('Prompt 模板')).toBeInTheDocument()
+    expect(screen.getByText('当前运行配置')).toBeInTheDocument()
+    // 用户管理页已随账号配置文件化下线：无用户 tab 与创建入口
+    expect(screen.queryByRole('tab', { name: '用户' })).not.toBeInTheDocument()
+    expect(screen.queryByText('创建用户')).not.toBeInTheDocument()
   })
 
-  it('admin 访问旧书签 /model-config：重定向到配置管理并激活"模型与 Prompt" tab', async () => {
+  it('admin 访问旧书签 /model-config：重定向到配置管理（模型与 Prompt）', async () => {
     mockAdminApis()
     renderAt('/model-config')
     expect(await screen.findByText('Prompt 模板')).toBeInTheDocument()
     expect(screen.getByText('当前运行配置')).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: '模型与 Prompt' })).toHaveAttribute(
-      'aria-selected',
-      'true',
-    )
   })
 
   it('admin 访问 /eval-closed：渲染出闭环评测页（新建表单与历史骨架）', async () => {
@@ -232,7 +219,7 @@ describe('路由装配（Layout → AdminRoute → 页面）', () => {
     expect(mockedApiFetch).toHaveBeenCalledWith('/api/v1/eval/closed/runs')
   })
 
-  it('admin 访问旧书签 /imports：重定向到标签管理并激活导入批次 tab', async () => {
+  it('admin 访问旧书签 /imports：重定向到标签管理并激活导入 tab', async () => {
     // 回归位：旧独立路由删除后书签直达必须落在合并页的正确 tab
     mockAdminApis()
     renderAt('/imports')
@@ -240,8 +227,9 @@ describe('路由装配（Layout → AdminRoute → 页面）', () => {
       'aria-selected',
       'true',
     )
-    // 导入页本体渲染（任务历史卡）
-    expect(await screen.findByText('任务历史')).toBeInTheDocument()
+    // 导入页本体渲染（同步上传卡；挂载零请求——任务历史已随任务链退役）
+    expect(await screen.findByText('上传标签文件')).toBeInTheDocument()
+    expect(mockedApiFetch).not.toHaveBeenCalled()
     // 旧独立菜单项不再存在
     expect(screen.queryByRole('menuitem', { name: '导入任务' })).not.toBeInTheDocument()
   })
@@ -255,11 +243,11 @@ describe('路由装配（Layout → AdminRoute → 页面）', () => {
   })
 
   it('reviewer 直接访问旧书签 /users：重定向链经 AdminRoute 拦回工作台', async () => {
-    // 链路：/users → /config?tab=users →（非 admin）AdminRoute → / 工作台
+    // 链路：/users → /config →（非 admin）AdminRoute → / 工作台
     mockReviewerApis()
     renderAt('/users')
     expect(await screen.findByText('待审核标签')).toBeInTheDocument()
     // 重定向后管理页内容不应出现
-    expect(screen.queryByText('创建用户')).not.toBeInTheDocument()
+    expect(screen.queryByText('当前运行配置')).not.toBeInTheDocument()
   })
 })

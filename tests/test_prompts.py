@@ -13,6 +13,8 @@ import string
 
 import pytest
 
+from tests.users_fixture import become_reviewer
+
 from tagplatform.capabilities.prompts import (
     ALLOWED_FIELDS,
     REQUIRED_PLACEHOLDERS,
@@ -100,11 +102,7 @@ def test_prompts_endpoint_contract_filter_and_non_admin_read(client):
     assert [r["mode"] for r in client.get("/api/v1/prompts", params={"mode": "closed"}).json()] == ["closed"]
     assert client.get("/api/v1/prompts", params={"mode": "hybrid"}).json() == []
 
-    assert client.post("/api/v1/users", json={
-        "username": "bob", "password": "pw-bob-1", "role": "reviewer",
-    }).status_code == 200
-    client.post("/api/v1/auth/logout")
-    client.post("/api/v1/auth/login", json={"username": "bob", "password": "pw-bob-1"})
+    become_reviewer(client)
     reviewer_resp = client.get("/api/v1/prompts")
     assert reviewer_resp.status_code == 200
     assert [r["mode"] for r in reviewer_resp.json()] == ["closed"]

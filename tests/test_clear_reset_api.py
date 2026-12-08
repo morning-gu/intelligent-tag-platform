@@ -1,36 +1,36 @@
-"""clear-reset Task 2 API 测试：五端点 + 两预览的契约。
+"""clear-reset Task 2 API 测试：③ 清空标签库 + 预览的契约（Task 8 修剪，
+Task 14 收口）。
 
-覆盖 spec §3.1/§3.3：counts 九键精确断言、preview 与 DELETE 同数、
-404（未知资产）/409（running 生成构建、processing 导入）/403（reviewer）/
-401（未登录）、queued 随删不设防、③ 后既有接口空库可用、③ 幸存
-（导入批次/审计日志）。
+覆盖 spec §3.1/§3.3：counts 四键精确断言、preview 与 DELETE 同数、
+409（running 生成 run 在途——磁盘 meta 守卫）/403（reviewer）/401
+（未登录）、③ 后既有接口空库可用。
+
+Task 8：①②④⑤ 端点（/assets/{id}/tags、/content/tags、/assets/{id}、
+/assets、/content/clear-preview）随内容资产链下线删除，本文件只剩 ③
+（DELETE /api/v1/tags + GET /api/v1/tags/clear-preview）。
+
+Task 14 收口：DB 任务表删除——守卫改扫生成 run 磁盘 meta（running
+run 在途 → 409，与 reset_orphan_runs 同一正典）；counts 契约收缩为
+四键（标签数据两表 + 标签库两表）。
 """
+
+import json
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-import pytest
+from tests.users_fixture import become_reviewer
 
 from tagplatform.capabilities.storage.models import (
-    AssetBuildTask,
     AssetTag,
-    MediaAsset,
     PreAssetTag,
     TagCatalog,
-    TagChangeLog,
     TagDefine,
-    TagGenerationTask,
-    TagImportTask,
-    TagQualityEvaluation,
 )
 
-# admin 专属的七个端点（403/401 用例逐一探测）
+# admin 专属的两个端点（403/401 用例逐一探测）
 _ENDPOINTS = [
-    ("delete", "/api/v1/assets/m1/tags"),
-    ("delete", "/api/v1/content/tags"),
     ("delete", "/api/v1/tags"),
-    ("delete", "/api/v1/assets/m1"),
-    ("delete", "/api/v1/assets"),
-    ("get", "/api/v1/content/clear-preview?scope=all-tags"),
     ("get", "/api/v1/tags/clear-preview"),
 ]
 
@@ -40,23 +40,9 @@ def _db(client):
 
 
 def _seed(client):
-    """形状同 Task 1 夹具：m1(movie)+s1/s2(scene)+m2(movie)，m1 全链数据。"""
+    """m1 挂全链标签数据（资产无 DB 行——行自描述，作用域只按显式
+    asset_id 过滤）。"""
     with _db(client) as s:
-        s.add_all([
-            MediaAsset(asset_id="m1", asset_type="movie", title="片一"),
-            MediaAsset(asset_id="m1-s1", asset_type="scene", parent_id="m1",
-                       title="场一"),
-            MediaAsset(asset_id="m1-s2", asset_type="scene", parent_id="m1",
-                       title="场二"),
-            MediaAsset(asset_id="m2", asset_type="movie", title="片二"),
-        ])
-        task = TagGenerationTask(task_id="g1", asset_id="m1", mode="closed",
-                                 status="succeeded")
-        s.add(task)
-        s.flush()
-        s.add(TagQualityEvaluation(task_id="g1", status="completed",
-                                   model="m", prompt_version="v", labels=[],
-                                   scores={}, frame_paths={}))
         s.add_all([
             PreAssetTag(asset_id="m1", target_type="content", target_id="m1",
                         tag_id="tag_action", origin="closed",
@@ -66,73 +52,41 @@ def _seed(client):
                         review_status="pending"),
             AssetTag(asset_id="m1", target_type="content", target_id="m1",
                      tag_id="tag_action", tag_name="动作"),
-            AssetBuildTask(task_id="b1", asset_id="m1", movie_id="tt1",
-                           status="succeeded"),
         ])
         s.commit()
 
 
-def test_clear_asset_tags_endpoint(client):
+def _make_running_run(client, run_id: str) -> Path:
+    """在 client 的生成输出根下造一个 running run 目录（守卫的挡路对象）。"""
+    root = Path(client.app.state.settings.generation_output_root)
+    run_dir = root / run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "meta.json").write_text(
+        json.dumps({"run_id": run_id, "status": "running"}), encoding="utf-8")
+    return run_dir
+
+
+def test_clear_library_endpoint(client):
+    """③ 清空标签库：四表清零，run 磁盘产物不在删除半径。"""
     _seed(client)
-    resp = client.delete("/api/v1/assets/m1/tags")
+    run_dir = _make_running_run(client, "run-20261208-070000-ab12")
+    # 终态 run 不挡路（守卫只看 running）
+    (run_dir / "meta.json").write_text(
+        json.dumps({"run_id": "run-20261208-070000-ab12",
+                    "status": "succeeded"}), encoding="utf-8")
+    resp = client.delete("/api/v1/tags")
     assert resp.status_code == 200
     body = resp.json()
     assert body["ok"] is True
     assert body["counts"] == {
-        "pre_asset_tag": 2, "asset_tag": 1, "generation_tasks": 1,
-        "quality_evaluations": 1, "asset_build_task": 0, "media_assets": 0,
-        "scenes": 0, "tag_define": 0, "tag_catalog": 0,
+        "pre_asset_tag": 2, "asset_tag": 1,
+        "tag_define": 7, "tag_catalog": 5,
     }
     with _db(client) as s:
-        for model in (PreAssetTag, AssetTag, TagGenerationTask,
-                      TagQualityEvaluation):
+        for model in (PreAssetTag, AssetTag, TagDefine, TagCatalog):
             assert s.query(model).count() == 0
-        assert s.query(MediaAsset).count() == 4
-        assert s.query(TagDefine).count() == 7
-
-
-def test_delete_asset_endpoint(client):
-    _seed(client)
-    resp = client.delete("/api/v1/assets/m1")
-    assert resp.status_code == 200
-    assert resp.json()["counts"] == {
-        "pre_asset_tag": 2, "asset_tag": 1, "generation_tasks": 1,
-        "quality_evaluations": 1, "asset_build_task": 1, "media_assets": 1,
-        "scenes": 2, "tag_define": 0, "tag_catalog": 0,
-    }
-    with _db(client) as s:
-        for asset_id in ("m1", "m1-s1", "m1-s2"):
-            assert s.get(MediaAsset, asset_id) is None
-        assert s.get(MediaAsset, "m2") is not None
-        assert s.query(AssetBuildTask).count() == 0
-        assert s.query(TagDefine).count() == 7  # 库幸存
-
-
-def test_preview_matches_delete_counts(client):
-    _seed(client)
-    preview = client.get(
-        "/api/v1/content/clear-preview?scope=all-assets")
-    assert preview.status_code == 200
-    pv = preview.json()
-    assert pv["scope"] == "all-assets"
-    deleted = client.delete("/api/v1/assets")
-    assert deleted.json()["counts"] == pv["counts"]  # 九键逐项相等
-
-
-def test_preview_asset_scopes(client):
-    _seed(client)
-    ok = client.get(
-        "/api/v1/content/clear-preview?scope=asset-tags&asset_id=m1")
-    assert ok.status_code == 200
-    assert ok.json()["counts"]["pre_asset_tag"] == 2
-    missing = client.get("/api/v1/content/clear-preview?scope=asset-tags")
-    assert missing.status_code == 422
-    bad_scope = client.get(
-        "/api/v1/content/clear-preview?scope=library")
-    assert bad_scope.status_code == 422
-    unknown = client.get(
-        "/api/v1/content/clear-preview?scope=asset&asset_id=nope")
-    assert unknown.status_code == 404
+    # run 磁盘产物幸存（正典不在 DB 删除半径）
+    assert (run_dir / "meta.json").is_file()
 
 
 def test_tags_preview_endpoint(client):
@@ -146,42 +100,22 @@ def test_tags_preview_endpoint(client):
     assert body["counts"]["pre_asset_tag"] == 2
 
 
-def test_unknown_asset_404(client):
+def test_running_generation_run_409(client):
+    """③ 清库守卫（Task 14 口径）：running 生成 run 在途 → 409。"""
     _seed(client)
-    assert client.delete("/api/v1/assets/nope/tags").status_code == 404
-    assert client.delete("/api/v1/assets/nope").status_code == 404
-
-
-def test_running_tasks_409(client):
-    _seed(client)
-    with _db(client) as s:
-        s.add(TagGenerationTask(task_id="g-run", asset_id="m1",
-                                mode="closed", status="running"))
-        s.commit()
-    blocked = client.delete("/api/v1/assets/m1/tags")  # ① 作用域内 running
+    _make_running_run(client, "run-20261208-070001-cd34")
+    blocked = client.delete("/api/v1/tags")
     assert blocked.status_code == 409
-    assert "生成/构建任务正在执行" in blocked.json()["detail"]
+    assert "生成 run 正在执行" in blocked.json()["detail"]
+    # 库未被动过（守卫挡在删除前）
     with _db(client) as s:
-        s.add(AssetBuildTask(task_id="b-run", asset_id="m2",
-                             movie_id="tt2", status="running"))
-        s.commit()
-    assert client.delete("/api/v1/content/tags").status_code == 409  # ②
-    assert client.delete("/api/v1/assets").status_code == 409  # ⑤
-    # ④ 单删该资产：b-run 挂在 m2，闭包内 running → 409
-    assert client.delete("/api/v1/assets/m2").status_code == 409
-
-
-def test_processing_import_409_library_only(client):
-    _seed(client)
-    with _db(client) as s:
-        s.add(TagImportTask(task_id="imp-run", file_name="x.xlsx",
-                            status="processing"))
-        s.commit()
-    blocked = client.delete("/api/v1/tags")  # ③
-    assert blocked.status_code == 409
-    assert "标签导入任务正在执行" in blocked.json()["detail"]
-    fine = client.delete("/api/v1/content/tags")  # ② 导入不涉 content 域
-    assert fine.status_code == 200
+        assert s.query(TagDefine).count() == 7
+    # run 跑完（meta 终态）后清库放行
+    root = Path(client.app.state.settings.generation_output_root)
+    (root / "run-20261208-070001-cd34" / "meta.json").write_text(
+        json.dumps({"run_id": "run-20261208-070001-cd34",
+                    "status": "succeeded"}), encoding="utf-8")
+    assert client.delete("/api/v1/tags").status_code == 200
 
 
 def test_library_clear_keeps_api_usable(client):
@@ -190,19 +124,12 @@ def test_library_clear_keeps_api_usable(client):
     tags = client.get("/api/v1/tags")
     assert tags.status_code == 200
     assert tags.json()["items"] == []
-    assert client.get("/api/v1/assets").status_code == 200
-    assert client.delete("/api/v1/assets").status_code == 200  # ⑤
-    assert client.get("/api/v1/tags").status_code == 200  # ⑤ 后库仍在
+    assert client.get("/api/v1/tags").status_code == 200  # ③ 后库仍在
 
 
 def test_admin_only_403(client):
     _seed(client)
-    created = client.post("/api/v1/users", json={
-        "username": "bob", "password": "pw-bob-1", "role": "reviewer"})
-    assert created.status_code == 201 or created.status_code == 200
-    login = client.post("/api/v1/auth/login", json={
-        "username": "bob", "password": "pw-bob-1"})
-    assert login.status_code == 200
+    become_reviewer(client)
     for method, path in _ENDPOINTS:
         resp = getattr(client, method)(path)
         assert resp.status_code == 403, f"{method} {path} → {resp.status_code}"
@@ -214,76 +141,3 @@ def test_requires_login_401(client):
     for method, path in _ENDPOINTS:
         resp = getattr(anon, method)(path)
         assert resp.status_code == 401, f"{method} {path} → {resp.status_code}"
-
-
-# ---------- 终审 Important-1：同步导入的 processing 守卫锚点 ----------
-
-class _FakeParsed:
-    rows: list = []
-    errors: list = []
-
-
-class _FakeResult:
-    task_id = ""
-
-
-def _patch_sync_import(monkeypatch, run_governance_impl):
-    """桩掉同步导入的解析与治理：parse_upload 返回空批，run_governance 可控。"""
-    from tagplatform.orchestration import tags as tags_orch_mod
-
-    monkeypatch.setattr(tags_orch_mod, "parse_upload",
-                        lambda data, file_name: _FakeParsed())
-    monkeypatch.setattr(tags_orch_mod, "run_governance", run_governance_impl)
-
-
-def test_sync_import_writes_processing_row_during_governance(
-        client, monkeypatch):
-    """同步导入执行期间库内须有 processing 行——③ 清空标签库守卫的数据源。
-
-    终审 Important-1：原实现治理全程不落 task 行（收尾才 completed 一次
-    提交），③ 的 processing 守卫对同步导入在途窗口失效。
-    """
-    seen = {}
-
-    def fake_run(rows, session, embedder, *, task=None,
-                 file_name="governance", parse_errors=None):
-        seen["status_at_run"] = task.status
-        seen["task_id"] = task.task_id
-        # 治理执行期间的"③ 并发查"视角：跨会话读 processing 行
-        with _db(client) as other:
-            seen["processing_rows_during"] = other.query(
-                TagImportTask).filter_by(status="processing").count()
-        result = _FakeResult()
-        result.task_id = task.task_id
-        # 收尾模仿 _write_import_summary 的最小行为（ImportSummary 契约）
-        task.status = "completed"
-        task.result_summary = (
-            '{"total": 0, "inserted": 0, "skipped": 0, "issues": []}')
-        session.add(task)
-        session.commit()
-        return result
-
-    _patch_sync_import(monkeypatch, fake_run)
-    resp = client.post("/api/v1/tags/import",
-                       files={"file": ("tags.xlsx", b"stub", "application/octet-stream")})
-    assert resp.status_code == 200
-    assert seen["status_at_run"] == "processing"
-    assert seen["processing_rows_during"] == 1
-    assert resp.json()["task_id"] == seen["task_id"]
-
-
-def test_sync_import_failure_marks_task_failed(client, monkeypatch):
-    """治理中途异常：processing 行复位 failed（不留永久 processing 守卫死锁）。"""
-
-    def fake_run(rows, session, embedder, *, task=None,
-                 file_name="governance", parse_errors=None):
-        raise RuntimeError("治理崩溃")
-
-    _patch_sync_import(monkeypatch, fake_run)
-    with pytest.raises(RuntimeError):
-        client.post(
-            "/api/v1/tags/import",
-            files={"file": ("tags.xlsx", b"stub", "application/octet-stream")})
-    with _db(client) as s:
-        row = s.query(TagImportTask).one()
-        assert row.status == "failed"

@@ -14,7 +14,7 @@
   中途改库行/换模板不影响本 run 产出（Review Focus #4 验收口径）。
 
 分工红线：`load_assembly_context` 是装配层**唯一** DB 交互点
-（try_load_library 经参数 session 或全局引擎；模板走 get_prompt 本地
+（try_load_library 经全局绑定引擎；模板走 get_prompt 本地
 常量——Task 3 起 prompt 不读 DB，git 即版本）；`build_spec` 纯内存零
 DB——评测"干跑循环 DB 零交互"由此在结构上成立，而非依赖调用纪律。
 
@@ -34,8 +34,6 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-
-from sqlalchemy.orm import Session
 
 from tagplatform.capabilities.prompts import get_prompt, render_prompt
 from tagplatform.services.tags.library import TagLibrary, try_load_library
@@ -163,17 +161,20 @@ class AssemblyContext:
 
 
 def load_assembly_context(mode: str, policy_json: str = "",
-                          session: Session | None = None) -> AssemblyContext:
+                           library: TagLibrary | None = None) -> AssemblyContext:
     """装配第一级：库加载 + 策略解析 + producer 分发 + 模板常量读取。
 
-    装配层唯一 DB 交互点：try_load_library 经参数 session（调用方自带
-    会话时透传）或全局引擎（缺省 None，原 assemble_spec 同款——库在
-    任务开始时按内容指纹加载，命中缓存即复用旧视图）。prompt 走
+    装配层唯一 DB 交互点：`library` 形参（Task 7 控制者裁决 R1）缺省 None
+    时经全局绑定引擎 `try_load_library`（活库语义——Task 4 起无 session
+    形参，库在任务开始时按内容指纹加载，命中缓存即复用旧视图）；生成
+    run 执行器显式传 `TagLibraryRepository.load_snapshot()` 的快照——
+    装配前一次库读取，run 执行序列的核心循环因此零 DB。prompt 走
     get_prompt 本地常量（无 DB）。异常语义不变：坏 policy JSON、未注册
     mode 原样外抛。
     """
-    # 标签库加载（执行时刻的库；JSON 读取有内容指纹缓存）
-    library = try_load_library(session)
+    # 标签库加载：显式快照优先（R1）；None = 内部经绑定引擎加载（现行为）
+    if library is None:
+        library = try_load_library()
     # 策略解析（空 policy_json → 默认）
     raw_policy = (policy_json or "").strip()
     policy_fields = json.loads(raw_policy) if raw_policy else {}

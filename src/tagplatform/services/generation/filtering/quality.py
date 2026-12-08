@@ -16,8 +16,6 @@ from __future__ import annotations
 
 import logging
 
-from sqlalchemy.orm import Session
-
 from tagplatform.services.generation.base import ProducedTag
 from tagplatform.services.generation.filtering.base import FilterContext, FilterOutcome
 
@@ -33,7 +31,7 @@ class QualityFilter:
         self,
         tags: list[ProducedTag],
         context: FilterContext,
-        session: Session,
+        session: object | None,
     ) -> FilterOutcome:
         # 占位：评估逻辑未接入，全部放行（不丢弃、不改写）
         logger.info(

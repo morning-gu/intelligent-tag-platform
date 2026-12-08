@@ -1,7 +1,8 @@
 """Prompt 本地化设施：模板常量读取与渲染（纯读、无 DB、无状态）。
 
-四层重构 Task 3 起 prompt 不再外置 DB（prompt_template 表由迁移 0018
-drop，DB 版本机制随之删除）：文案是开发者资产，git 即版本机制。本包是
+四层重构 Task 3 起 prompt 不再外置 DB（prompt_template 表不在 v4_0001
+基线——旧链 0018 曾 drop 该表，DB 版本机制随之删除）：文案是开发者
+资产，git 即版本机制。本包是
 纯读设施——get_prompt 返回本地常量（未知 mode 抛 ValueError，调用方
 显式失败），render_prompt 是纯文本渲染函数（str.format 语义）；占位符
 契约（白名单 / 必需项）由 ALLOWED_FIELDS / REQUIRED_PLACEHOLDERS 导出，

@@ -1,12 +1,20 @@
-"""认证域（B1）测试：密码哈希/校验、账号服务与启动引导。"""
+"""认证域（B1）测试：密码哈希/校验与配置用户装载（数据层重构 Task 11）。
+
+DB 账号服务（create_user / get_user_by_username / bootstrap_admin）与
+users 建号路由已随账号配置文件化退役：账号来源是 users.load_users——
+`users_file` yaml（口令为哈希值）或空值回落单管理员 admin（口令取
+TAGPLT_ADMIN_PASSWORD，默认 admin123）。坏配置启动即抛 ValueError
+（fail fast，不带着半套账号上线）。
+"""
 
 import pytest
+import yaml
 
+from tagplatform.settings import Settings
 from tagplatform.services.auth import (
-    bootstrap_admin,
-    create_user,
-    get_user_by_username,
+    AuthUser,
     hash_password,
+    load_users,
     verify_password,
 )
 
@@ -41,82 +49,121 @@ def test_verify_bad_format_false_no_raise(stored):
     assert verify_password("anything", stored) is False
 
 
-# ---------- 账号服务 ----------
+# ---------- 配置用户装载（users.py，Task 11 配置化） ----------
 
-def test_create_user_and_get_by_username(session):
-    """建号后按用户名可查回：user_id 前缀 user_、哈希可校验、时间戳显式。"""
-    user = create_user(session, "alice", "pw-123", "reviewer")
-    assert user.user_id.startswith("user_") and len(user.user_id) > len("user_")
-    assert user.role == "reviewer"
-    assert user.created_at is not None
-    assert verify_password("pw-123", user.password_hash)
+def test_load_users_from_yaml(tmp_path):
+    """yaml 多用户装载：username/password_hash/role 三字段逐条映射、文件
+    序保持；口令是哈希值——由 hash_password 生成再装载，同算法可校验
+    （yaml 哈希格式与 hash_password 咬合）。"""
+    users_file = tmp_path / "users.yaml"
+    users_file.write_text(yaml.safe_dump([
+        {"username": "admin", "password_hash": hash_password("pw-admin-1"),
+         "role": "admin"},
+        {"username": "bob", "password_hash": hash_password("pw-bob-1"),
+         "role": "reviewer"},
+    ]), encoding="utf-8")
 
-    fetched = get_user_by_username(session, "alice")
-    assert fetched is not None and fetched.user_id == user.user_id
-    assert get_user_by_username(session, "nobody") is None
+    users = load_users(Settings(users_file=str(users_file)))
+
+    assert isinstance(users[0], AuthUser)
+    assert [(u.username, u.role) for u in users] == [
+        ("admin", "admin"), ("bob", "reviewer")]
+    assert verify_password("pw-admin-1", users[0].password_hash)
+    assert verify_password("pw-bob-1", users[1].password_hash)
 
 
-def test_create_user_duplicate_raises_valueerror(session):
-    """重名建号抛 ValueError（服务层校验，表无 CHECK 约束）。"""
-    create_user(session, "bob", "pw-1", "admin")
-    with pytest.raises(ValueError):
-        create_user(session, "bob", "pw-2", "reviewer")
-
-
-# ---------- 启动引导 ----------
-
-def test_bootstrap_admin_empty_table_creates(session):
-    """空表引导：创建 admin 账号并返回 True，密码可校验。"""
-    assert bootstrap_admin(session, "boot-pw") is True
-    admin = get_user_by_username(session, "admin")
-    assert admin is not None
+def test_load_users_empty_file_falls_back_admin(monkeypatch):
+    """users_file 空 → 回落单管理员 admin（口令 TAGPLT_ADMIN_PASSWORD，
+    默认 admin123）——conftest client fixture 登录走的就是这条路（零改动）。"""
+    monkeypatch.delenv("TAGPLT_ADMIN_PASSWORD", raising=False)
+    users = load_users(Settings(users_file=""))
+    assert len(users) == 1
+    admin = users[0]
+    assert admin.username == "admin"
     assert admin.role == "admin"
-    assert verify_password("boot-pw", admin.password_hash)
+    assert verify_password("admin123", admin.password_hash)
 
 
-def test_bootstrap_admin_nonempty_table_skips(session):
-    """表非空（含仅 reviewer 用户）引导跳过：返回 False 且不覆盖既有账号。"""
-    create_user(session, "someone", "pw-x", "reviewer")
-    assert bootstrap_admin(session, "boot-pw") is False
-    # 既有账号未被触碰，也未新建 admin
-    assert get_user_by_username(session, "admin") is None
-    assert verify_password("pw-x", get_user_by_username(session, "someone").password_hash)
-
-    # 已有 admin 时再次引导同样跳过（幂等：每次启动都会调用）
-    assert bootstrap_admin(session, "boot-pw") is False
-    assert verify_password("pw-x", get_user_by_username(session, "someone").password_hash)
+def test_load_users_fallback_password_from_env(tmp_path, monkeypatch):
+    """回落口令取 TAGPLT_ADMIN_PASSWORD（与 conftest 登录同源）。"""
+    monkeypatch.setenv("TAGPLT_ADMIN_PASSWORD", "e2e-admin-pw")
+    users = load_users(Settings(users_file=""))
+    assert verify_password("e2e-admin-pw", users[0].password_hash)
+    assert not verify_password("admin123", users[0].password_hash)
 
 
-def test_lifespan_bootstrap_creates_admin(tmp_path, monkeypatch):
-    """app 启动 lifespan 触发引导：临时文件库落 admin，密码取环境变量。
+def test_load_users_fallback_password_from_env_file(tmp_path, monkeypatch):
+    """回落口令支持 .env 口径（审查修复钉死用例）：TAGPLT_ADMIN_PASSWORD
+    只写在 .env（进程 env 未设）也必须生效——Settings 字段化
+    （admin_password）后 pydantic-settings 直接读 .env，不依赖
+    make_llm_client 里 load_dotenv 的合并时机（旧实现直读 os.environ，
+    而 load_users 在 create_app 早于该合并——.env 口令被静默丢掉回落
+    admin123）。"""
+    monkeypatch.delenv("TAGPLT_ADMIN_PASSWORD", raising=False)
+    env_file = tmp_path / ".env"
+    env_file.write_text("TAGPLT_ADMIN_PASSWORD=strong-pass-1\n",
+                        encoding="utf-8")
+    users = load_users(Settings(users_file="", _env_file=str(env_file)))
+    assert users[0].username == "admin"
+    assert verify_password("strong-pass-1", users[0].password_hash)
+    assert not verify_password("admin123", users[0].password_hash)
 
-    不用 conftest 的 client fixture（其 lifespan 在 monkeypatch 之前启动
-    无法保证 fixture 顺序），本测试自建 app：先设 env 再启动 TestClient，
-    顺序完全可控；表结构与配置复制 client fixture 的做法（create_all +
-    mock 嵌入器/LLM + 同步 executor），conftest 本身零改动。
-    """
-    from fastapi.testclient import TestClient
 
+def test_admin_password_process_env_overrides_env_file(tmp_path, monkeypatch):
+    """进程 env 优先于 .env（与 load_dotenv override=False 的旧口径等价：
+    两者并存时以进程 env 为准）。"""
+    monkeypatch.setenv("TAGPLT_ADMIN_PASSWORD", "proc-pass-1")
+    env_file = tmp_path / ".env"
+    env_file.write_text("TAGPLT_ADMIN_PASSWORD=file-pass-1\n",
+                        encoding="utf-8")
+    users = load_users(Settings(users_file="", _env_file=str(env_file)))
+    assert verify_password("proc-pass-1", users[0].password_hash)
+    assert not verify_password("file-pass-1", users[0].password_hash)
+
+
+@pytest.mark.parametrize("content", [
+    "username: admin\n",  # 顶层非列表
+    "[]\n",  # 空列表（无任何可登录账号）
+    "- password_hash: pbkdf2$200000$aa$bb\n  role: admin\n",  # 缺 username
+    "- username: admin\n  role: admin\n",  # 缺 password_hash
+    "- username: admin\n  password_hash: pbkdf2$200000$aa$bb\n",  # 缺 role
+    "- username: admin\n  password_hash: pbkdf2$200000$aa$bb\n"
+    "  role: superuser\n",  # 非法角色
+    "- username: admin\n  password_hash: plaintext-not-hash\n"
+    "  role: admin\n",  # 口令放明文（不是 hash_password 产物）
+    "- username: a\n  password_hash: pbkdf2$200000$aa$bb\n  role: admin\n"
+    "- username: a\n  password_hash: pbkdf2$200000$cc$dd\n  role: reviewer\n",
+])
+def test_load_users_rejects_bad_yaml(tmp_path, content):
+    """坏配置一律 ValueError（启动即炸）：结构/字段/角色/明文口令/重名。"""
+    users_file = tmp_path / "users.yaml"
+    users_file.write_text(content, encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_users(Settings(users_file=str(users_file)))
+
+
+def test_load_users_missing_file_fails_fast(tmp_path):
+    """users_file 指向不存在的文件 → ValueError（不静默回落默认 admin：
+    指了文件就是想要多用户，静默回落会把鉴权面悄悄变成单 admin）。"""
+    with pytest.raises(ValueError):
+        load_users(Settings(users_file=str(tmp_path / "nope.yaml")))
+
+
+def test_create_app_loads_users_state(tmp_path, monkeypatch):
+    """create_app 装载配置用户到 app.state.users（请求期零 IO）：回落路径
+    的 TAGPLT_ADMIN_PASSWORD 在构建期生效（原 lifespan 引导的等价物，
+    Task 11 配置化）。"""
     from tagplatform.api import create_app
-    from tagplatform.capabilities.storage import create_engine_for
-    from tagplatform.capabilities.storage.models import Base
-    from tagplatform.settings import Settings
 
     monkeypatch.setenv("TAGPLT_ADMIN_PASSWORD", "e2e-admin-pw")
-
-    db_path = tmp_path / "tagplatform.db"
-    settings = Settings(database_path=str(db_path), use_mock_embedder=True,
-                        use_mock_llm=True, generation_workers=0)
-    engine = create_engine_for(str(db_path))
-    Base.metadata.create_all(engine)
-    engine.dispose()  # 建表引擎即弃，app 内部自建引擎
-
+    settings = Settings(database_path=str(tmp_path / "tagplatform.db"),
+                        use_mock_embedder=True, use_mock_llm=True,
+                        generation_workers=0)
     app = create_app(settings)
-    with TestClient(app):  # 进入上下文即触发 lifespan（含启动引导）
-        pass
-    app.state.engine.dispose()  # 释放 app 级连接（Windows 文件句柄）
-
-    with app.state.session_factory() as s:
-        admin = get_user_by_username(s, "admin")
-    assert admin is not None and admin.role == "admin"
-    assert verify_password("e2e-admin-pw", admin.password_hash)
+    try:
+        users = app.state.users
+        assert [u.username for u in users] == ["admin"]
+        assert users[0].role == "admin"
+        assert verify_password("e2e-admin-pw", users[0].password_hash)
+    finally:
+        app.state.engine.dispose()

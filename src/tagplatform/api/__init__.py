@@ -12,13 +12,20 @@
   评测对业务表只读、产物只写 settings.eval_output_root，Task 6）；
 - `get_open_eval`：app 级开放评测服务单例（同上，产物只写
   settings.open_eval_output_root，open-eval Task 6）；
+- `get_dataset_root_state`：数据集浏览根状态单例（Task 8：进程内 override、
+  重启回落 settings.eval_dataset_root；与评测侧闭环服务的 override 各持
+  一份互不串扰）；
 - `get_current_user` / `require_admin`（api/depends.py）：会话认证两级
   门槛（阶段 3 B2）。
 
-生命周期（lifespan）：启动时先做首管理员引导（user_account 空表经
-`bootstrap_admin` 创建 admin，密码取 `TAGPLT_ADMIN_PASSWORD`，默认
-admin123），随后构建执行器并孤儿清理（进程重启留下的 running 任务复位
-failed）；关停时 `executor.shutdown()` 等待在途任务。
+生命周期（lifespan）：启动时构建执行器并做生成 run 孤儿复位（进程重启
+留下 status==running 的 run 置 interrupted——执行器是进程内线程池，本
+进程启动时不可能仍在跑它们；DB 任务表已随 0024 删除，无 DB 在途行可
+复位；标签导入已同步化（T9）、账号已配置化（T11））；关停时
+`executor.shutdown()` 等待在途任务。配置用户（数据层重构 Task 11 配置
+化）在 create_app 装载：`load_users`（users_file yaml 或默认回落 admin）
+→ `app.state.users`，登录校验与会话回查全部对它进行——换用户/改口令 =
+改配置重启，无运行时建号 API。
 
 全 API 保护（阶段 3 B2）：除 `/health` 外的全部业务 router 在 create_app
 include 时统一挂 `dependencies=[Depends(get_current_user)]`（一处 include
@@ -31,22 +38,20 @@ depends 与 router 模块会 `from tagplatform.api import get_session` 反向
 """
 
 import logging
-import os
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Request
 from sqlalchemy.orm import Session
-from tagplatform.services.auth import bootstrap_admin
+from tagplatform.services.auth import load_users
 from tagplatform.services.eval.open_service import OpenEvalService
 from tagplatform.services.eval.service import ClosedEvalService
 from tagplatform.services.eval.websearch_service import WebSearchEvalService
-from tagplatform.capabilities.storage import create_engine_for, make_session_factory
+from tagplatform.capabilities.storage import create_engine_from_url, make_session_factory
 from tagplatform.capabilities.embed import Embedder, build_embedder
 from tagplatform.capabilities.llm import make_llm_client
 from tagplatform.settings import Settings, get_settings
-from tagplatform.tasks import TaskExecutor, reset_orphan_running, reset_orphan_tasks
-from tagplatform.tasks.tag_import import TagImportExecutor
+from tagplatform.tasks import TaskExecutor, reset_orphan_runs
 
 
 def _configure_logging(settings: Settings) -> None:
@@ -107,8 +112,14 @@ def get_websearch_eval(request: Request) -> WebSearchEvalService:
     return request.app.state.websearch_eval
 
 
-def get_tag_import_executor(request: Request) -> TagImportExecutor:
-    return request.app.state.tag_import_executor
+# 数据集浏览根状态类型（Task 8）：依赖定义在 router 导入之前（见模块尾注）
+from tagplatform.orchestration.content import DatasetRootState  # noqa: E402
+
+
+def get_dataset_root_state(request: Request) -> DatasetRootState:
+    """数据集浏览根状态依赖：create_app 构建的 app 级单例
+    （进程内 override，重启回落 settings 默认，见 orchestration.content）。"""
+    return request.app.state.dataset_root_state
 
 
 from tagplatform.api.depends import get_current_user, require_admin  # noqa: E402
@@ -116,18 +127,15 @@ from tagplatform.api.depends import get_current_user, require_admin  # noqa: E40
 from tagplatform.api.routers import (  # noqa: E402  (须在依赖定义之后)
     auth,
     config,
-    content,
+    dataset,
     generation,
     health,
     imports,
     library,
-    media,
     metrics,
     prompts,
     review,
     tags,
-    users,
-    video,
 )
 from tagplatform.api.routers import eval as eval_router  # noqa: E402
 
@@ -139,15 +147,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     传入的自定义 settings（如测试用临时文件库）挂到 `app.state.settings`
     供依赖取用。app 级资源（引擎/会话工厂/嵌入器/LLM 客户端）各构建一次
     挂 state：
-    - 引擎与会话工厂绑定 settings.database_path（文件库父目录由
-      create_engine_for 确保；表结构由 alembic 迁移管理，应用不建表）；
+    - 引擎与会话工厂绑定 settings.database_engine_url（database_url
+      优先，空则 sqlite 文件路径；文件库父目录由引擎工厂的 sqlite 分支
+      确保；表结构由 alembic 迁移管理，应用不建表）；
     - 嵌入器按 use_mock_embedder 构建单例（mock 用于测试与冒烟）；
-    - LLM 客户端按 use_mock_llm 构建单例（mock 零网络，测试与冒烟）。
-    lifespan：启动时先做首管理员引导（空表创建 admin，密码取
-    TAGPLT_ADMIN_PASSWORD，默认 admin123），随后按 generation_workers 构建
-    TaskExecutor（0 = 同步执行）并孤儿清理（生成任务 running、资产构建
-    running 与标签导入 processing 一并复位 failed）；关停时关线程池等待
-    在途任务结束。
+    - LLM 客户端按 use_mock_llm 构建单例（mock 零网络，测试与冒烟）；
+    - 配置用户按 users_file 装载单例（Task 11 配置化：yaml 多用户或
+      默认回落 admin，口令 TAGPLT_ADMIN_PASSWORD；换用户/改口令 = 改
+      配置重启）。
+    lifespan：启动时按 generation_workers 构建 TaskExecutor（0 = 同步
+    执行，生成 run 的四步执行序住执行器）并做生成 run 孤儿复位
+    （meta=running 置 interrupted——run 磁盘正典的启动期清扫，Task 14）；
+    关停时关线程池等待在途任务结束。
     """
     if settings is None:
         settings = get_settings()
@@ -155,34 +166,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        """启动：首管理员引导（最前）+ executor 构建 + 孤儿清理；关停：线程池等待在途任务。"""
-        # 启动引导放最前（先于 executor 构建与孤儿清理）：user_account 空表
-        # 时创建首管理员 admin（密码取 TAGPLT_ADMIN_PASSWORD，默认 admin123，
-        # 生产环境务必经环境变量改密——README 注明）
-        session = app.state.session_factory()
-        try:
-            bootstrap_admin(
-                session,
-                os.environ.get("TAGPLT_ADMIN_PASSWORD", "admin123"))
-        finally:
-            session.close()
+        """启动：executor 构建 + 生成 run 孤儿复位；关停：线程池等待在途任务。"""
         app.state.executor = TaskExecutor(
             app.state.session_factory, app.state.llm, app.state.embedder,
             workers=settings.generation_workers,
             prompt_sample_dir=settings.mtg_prompt_sample_dir, settings=settings)
-        app.state.tag_import_executor = TagImportExecutor(app.state.session_factory, app.state.embedder)
         try:
-            with app.state.session_factory() as session:
-                reset_orphan_running(session)
-            reset_orphan_tasks(app.state.engine)
+            reset_orphan_runs(settings.generation_output_root)
             yield
         finally:
-            app.state.tag_import_executor.shutdown()
             app.state.executor.shutdown()
 
     app = FastAPI(title="影视智能标签平台", lifespan=lifespan)
     app.state.settings = settings
-    app.state.engine = create_engine_for(settings.database_path)
+    # 配置用户（Task 11 配置化）：启动装载一次挂 state，登录校验（登录
+    # 路由 authenticate）与会话回查（get_current_user）共用；坏配置在
+    # create_app 即抛（fail fast）
+    app.state.users = load_users(settings)
+    app.state.engine = create_engine_from_url(settings.database_engine_url)
     app.state.session_factory = make_session_factory(app.state.engine)
     # 标签库直接读 tag_catalog / tag_define：把 app 引擎绑成"当前数据源"，
     # 生成线程池里的工作线程也因此取到同一个库视图（见 library.bind_engine）
@@ -214,6 +215,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.websearch_eval = WebSearchEvalService(
         app.state.llm, app.state.embedder, settings,
         dataset_root_owner=app.state.closed_eval)
+    # 数据集浏览根状态（Task 8）：app 级单例——进程内 override、重启回落
+    # settings.eval_dataset_root（数据集布局 data/<asset_id>/content.json 与
+    # MovieTags 同构）；与评测闭环服务的 override 互不串扰（各持一份）
+    app.state.dataset_root_state = DatasetRootState(settings.eval_dataset_root)
     app.state.closed_eval.busy_probe = (
         lambda: (app.state.open_eval.active_run_id_lockless()
                  or app.state.websearch_eval.active_run_id_lockless()))
@@ -224,20 +229,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lambda: (app.state.closed_eval.active_run_id_lockless()
                  or app.state.open_eval.active_run_id_lockless()))
     # /health 开放（存活探测无需登录）；其余业务 router 统一挂会话保护
-    # （一处 include 统一做法；users router 的 admin 门槛在其端点级
-    # require_admin——依赖缓存保证 get_current_user 每请求只解析一次）
+    # （一处 include 统一做法；admin 专属端点在其端点级 require_admin——
+    # 依赖缓存保证 get_current_user 每请求只解析一次）
     protected_deps = [Depends(get_current_user)]
     app.include_router(health.router)
     app.include_router(tags.router, dependencies=protected_deps)
     app.include_router(library.router, dependencies=protected_deps)
     app.include_router(imports.router, dependencies=protected_deps)
-    app.include_router(content.router, dependencies=protected_deps)
-    app.include_router(media.router, dependencies=protected_deps)
+    app.include_router(dataset.router, dependencies=protected_deps)
     app.include_router(generation.router, dependencies=protected_deps)
     app.include_router(prompts.router, dependencies=protected_deps)
-    app.include_router(users.router, dependencies=protected_deps)
     app.include_router(review.router, dependencies=protected_deps)
-    app.include_router(video.router, dependencies=protected_deps)
     app.include_router(metrics.router, dependencies=protected_deps)
     app.include_router(config.router, dependencies=protected_deps)
     app.include_router(eval_router.router, dependencies=protected_deps)

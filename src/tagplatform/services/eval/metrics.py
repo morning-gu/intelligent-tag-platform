@@ -2,38 +2,40 @@
 
 三个公开函数（session 级纯读，可独立于 API 复用）：
 - `compute_metrics`：总览指标——pending 计数、review_status 终态分布
-  （approved/rejected 按行计数、merged 取变更日志 merge 事件数）、生成
-  产出通过率、evidence 覆盖率、生成任务统计；
+  （approved/rejected 按行计数）、生成产出通过率、evidence 覆盖率；
 - `confidence_distribution`：pre_asset_tag 的 confidence 等宽分桶；
 - `tag_dir_coverage`：每目录的标签行数与已通过数（v1 tag_type_coverage
   更名——目录/标签拆双表后 tag_type 维度退役，目录成为覆盖统计的维度）。
 
+统计口径（数据层重构 Task 14 收口裁定）：四表（tag_catalog / tag_define /
+pre_asset_tag / asset_tag）能算的保留——全部指标取自 pre_asset_tag 行与
+两库表；依赖已删表的两段退役——`merged` 键（原取变更日志 merge 事件数，
+行终态口径本就归 approved，删除后 approved/rejected 两键即完整终态分布）
+与 `task_stats` 任务统计段（原取生成任务表；生成侧正典已切 run 磁盘
+meta，任务健康度看 /generation/runs 列表，不入本总览）。
+
 语义约定（doc §6.2 指标口径 + v1 沿革）：
 - 占比/通过率/覆盖率的**分母为 0 一律返回 None**（前端显示"暂无"），
-  与计数为 0（正常返回 0.0，如 success_rate = 0/total）区分开；
+  与计数为 0（正常返回 0.0）区分开；
 - review_stats 按 review_status 终态分布（行即日志，doc §6.2——v1 按
   review_record.action 的动作分布退役）：approved/rejected 按
-  pre_asset_tag.review_status 行数计；merged 取 tag_change_log
-  (action='merge') 事件数（一次合入新建落一条日志；并入既有不落日志、
-  行终态与 approve 相同均为 approved——merged 是事件数、不是行数）。
-  三键 ratio 的分母**统一为 pre_asset_tag 总行数**：merged 是事件数、
-  不入分母构成，与另两键同分母保证三键占比可直接对比；
+  pre_asset_tag.review_status 行数计。两键 ratio 的分母**统一为
+  pre_asset_tag 总行数**，保证两键占比可直接对比；
 - 生成产出通过率分母 = pre 已终审（approved/rejected）行，numerator =
-  其中 approved 行（pending 不进分母；v2 行状态枚举无 merged——merge
-  动作的终态归 approved；pre 表整体即生成产出，closed/open 都是生成
-  模式，v1 的 origin='generated' 过滤随源表切换退役）；
+  其中 approved 行（pending 不进分母；merge 动作的行终态归 approved，
+  pre 表整体即生成产出，closed/open 都是生成模式，v1 的 origin='generated'
+  过滤随源表切换退役）；
 - evidence 覆盖率分母 = pre 总行数（evidence_json 非空且非 "[]" 计入
-  分子）；
-- avg_duration_ms 只统计终态（succeeded/failed）且两个时间戳齐全的任务。
+  分子）。
 
 分层红线：本模块纯读不写、不得 import fastapi（设计文档 §9.4，与
-review/service 同规）。
+review/service 同规）；T14 分层 lint 的排除清单成员（审核运营指标域，
+非评测 run 链——控制者 T10 裁决）。
 """
 
 from __future__ import annotations
 
 from bisect import bisect_right
-from datetime import datetime, timezone
 
 from sqlalchemy import case, func
 from sqlalchemy.orm import Session
@@ -41,9 +43,7 @@ from sqlalchemy.orm import Session
 from tagplatform.capabilities.storage.models import (
     PreAssetTag,
     TagCatalog,
-    TagChangeLog,
     TagDefine,
-    TagGenerationTask,
 )
 
 # 已终审的行状态（生成产出通过率的分母集合；pending 不计入。v2 行状态
@@ -51,12 +51,8 @@ from tagplatform.capabilities.storage.models import (
 # 审核动作而非行状态，其行终态归 approved，doc §6.2）
 _TERMINAL_REVIEW_STATUSES = ("approved", "rejected")
 
-# 终态任务状态（时长均值只统计有始有终的任务；queued/running 无 finished_at）
-_TERMINAL_TASK_STATUSES = ("succeeded", "failed")
-
-# review_stats 展示键（approved/rejected = pre 行状态计数；merged = 变更
-# 日志 merge 事件计数——计数源差异见模块 docstring 口径注释）
-_REVIEW_STAT_KEYS = ("approved", "rejected", "merged")
+# review_stats 展示键（approved/rejected = pre 行状态计数）
+_REVIEW_STAT_KEYS = ("approved", "rejected")
 
 # tag_dir_coverage：tag_id 与 candidate_dir_id 都解析不出目录时的兜底桶
 # （生成端自由候选尚未归置——candidate_dir_id 审核合并时才赋值，doc §6.4）
@@ -70,21 +66,9 @@ def _ratio(numerator: int, denominator: int | None) -> float | None:
     return numerator / denominator
 
 
-def _as_naive_utc(dt: datetime | None) -> datetime | None:
-    """aware datetime → naive UTC（去 tzinfo）；naive/None 原样返回。
-
-    runner/审核服务落库用 aware（datetime.now(timezone.utc)），SQLite 往返
-    后变 naive；混存防御——统一按 UTC 转成 naive 再相减，避免 TypeError。
-    """
-    if dt is not None and dt.tzinfo is not None:
-        return dt.astimezone(timezone.utc).replace(tzinfo=None)
-    return dt
-
-
 def compute_metrics(session: Session) -> dict:
     """审核推导质量指标总览（字段结构与各分母语义见模块 docstring）。"""
-    # pre 总行数：review_stats 三键 ratio 的统一分母（merged 事件数不构成
-    # 独立分母、也不加入分母，见模块 docstring 口径注释）
+    # pre 总行数：review_stats 两键 ratio 的统一分母
     total_pre = session.query(func.count(PreAssetTag.id)).scalar()
 
     # pending 计数：pre 表全部 pending 行（closed/open 都是生成产出，不分源）
@@ -94,23 +78,16 @@ def compute_metrics(session: Session) -> dict:
         .scalar()
     )
 
-    # review_status 终态分布（doc §6.2）：行状态分组一次取出（approved/
-    # rejected 行数），merged 另取变更日志 merge 事件数；三键 ratio 分母
-    # 统一 = total_pre
+    # review_status 终态分布（doc §6.2）：行状态分组一次取出
+    # （approved/rejected 行数）；两键 ratio 分母统一 = total_pre
     status_counts = dict(
         session.query(PreAssetTag.review_status, func.count(PreAssetTag.id))
         .group_by(PreAssetTag.review_status)
         .all()
     )
-    merge_events = (
-        session.query(func.count(TagChangeLog.log_id))
-        .filter(TagChangeLog.action == "merge")
-        .scalar()
-    )
     counts = {
         "approved": status_counts.get("approved", 0),
         "rejected": status_counts.get("rejected", 0),
-        "merged": merge_events,
     }
     review_stats = {
         key: {"count": counts[key], "ratio": _ratio(counts[key], total_pre)}
@@ -135,50 +112,11 @@ def compute_metrics(session: Session) -> dict:
     )
     evidence_coverage = _ratio(covered_tags, total_pre)
 
-    # 任务统计：success_rate 分母 = 全部任务（含 queued/running）；
-    # avg_duration_ms 只统计终态且两时间戳齐全的任务，无则 None
-    task_total = session.query(func.count(TagGenerationTask.task_id)).scalar()
-    succeeded = (
-        session.query(func.count(TagGenerationTask.task_id))
-        .filter(TagGenerationTask.status == "succeeded")
-        .scalar()
-    )
-    failed = (
-        session.query(func.count(TagGenerationTask.task_id))
-        .filter(TagGenerationTask.status == "failed")
-        .scalar()
-    )
-    durations_ms = [
-        (_as_naive_utc(finished_at) - _as_naive_utc(created_at)).total_seconds()
-        * 1000.0
-        for created_at, finished_at in (
-            session.query(
-                TagGenerationTask.created_at, TagGenerationTask.finished_at
-            )
-            .filter(
-                TagGenerationTask.status.in_(_TERMINAL_TASK_STATUSES),
-                TagGenerationTask.created_at.isnot(None),
-                TagGenerationTask.finished_at.isnot(None),
-            )
-            .all()
-        )
-    ]
-    avg_duration_ms = (
-        sum(durations_ms) / len(durations_ms) if durations_ms else None
-    )
-
     return {
         "pending_count": pending_count,
         "review_stats": review_stats,
         "generated_pass_rate": generated_pass_rate,
         "evidence_coverage": evidence_coverage,
-        "task_stats": {
-            "total": task_total,
-            "succeeded": succeeded,
-            "failed": failed,
-            "success_rate": _ratio(succeeded, task_total),
-            "avg_duration_ms": avg_duration_ms,
-        },
     }
 
 

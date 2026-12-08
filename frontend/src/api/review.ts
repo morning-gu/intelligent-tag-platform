@@ -63,7 +63,6 @@ export interface ReviewItem extends CandidateProvenance {
   /** 目录全路径（"内容特征标签/主类型"），列表展示用。 */
   dir_path: string | null
   evidence: ReviewEvidence[]
-  task_id: string | null
   reviewer_id: string | null
   review_comment: string | null
 }

@@ -1,32 +1,36 @@
-// 生产任务页（Task 12）：批量生成任务的列表/详情/重试/创建。
-// - 任务 Table：状态 Tag 色映射（queued 蓝/running 橙/succeeded 绿/failed 红）、
-//   模式 Tag、错误列 Tooltip 展示、创建/完成时间；created_at 降序由后端保证，
-//   列表一次拉默认 100 条（前端分页仅做展示分页）。
-// - 行展开任务详情：开放任务按评测报告展示汇总、判分、逐片标签与生产审计。
-// - failed 行"重试"：POST retry → 成功提示 + 刷新列表；422（非 failed）/
-//   404 透出后端 detail。
-// - 创建任务 Modal：资产多选（GET /assets，选完即收起下拉）+ mode 单选
-//   （默认开放）+ 可选策略两个数字输入 → POST tasks → 成功提示 + 刷新；策略仅在填写时携带，
-//   未填字段交由后端默认值（30 / 0.7）。
+// 内容打标页（数据层重构 Task 12）：生成 run 的列表/详情/创建。
+// - run 表：GET /generation/runs（磁盘 meta 扫描，最新在前）；状态列来自
+//   meta.status（running/succeeded/failed/interrupted——interrupted 为
+//   进程重启孤儿复位终态），列表存在 running 行时 2s 轮询
+//   刷新（终态自动停）；status/mode 筛选为本地过滤（端点无查询参数）。
+// - 行展开 run 详情：GET /generation/runs/{run_id}（meta + progress 尾部 +
+//   open 审计内联）与 GET /results 正典结果双路并取（结果失败非致命降级），
+//   run 运行中同样 2s 轮询推进。
+// - open 模式双 Tab：逐片审计（audit 按资产分文件聚合内联在详情里）/
+//   生成结果（TaskTagResults，数据源为磁盘 results.json——无审核字段，
+//   审核口径走审核中心）。
+// - 创建弹窗：数据集根（预填当前生效根，起跑即固定为该 run 的数据源）+
+//   资产多选（GET /dataset/assets，留空=全部资产走 assets=null）+ mode
+//   单选（默认开放）+ 可选策略两个数字输入 → POST /generation/runs；
+//   策略仅在填写时携带，未填字段交由后端默认值（30 / 0.7）。
 // - 联网搜索模式（websearch）：只凭片名出标签（奖项/荣誉 + 素材来源），
 //   因此不选目录、不设最大标签数/最低置信度，改为选检索供应商（百度/
 //   博查）；该模式下也不做场景归并——片名就是全部输入。
-// - 场景资产（asset_type='scene'）：v2 内容识别只落影片级，场景行
-//   content_json 恒为 NULL——后端会把选中场景上溯归并到所属影片建任务，
-//   因此下拉里场景紧跟父影片排列并标注"归并到影片"，避免误解为按场景出
-//   标签（场景级打标本期不支持）。
 import {
   Alert,
   Button,
   Card,
+  Collapse,
   Descriptions,
   Form,
+  Input,
   InputNumber,
   Modal,
   Radio,
   Select,
   Space,
   Table,
+  Tabs,
   Tag,
   Tooltip,
   Typography,
@@ -34,24 +38,26 @@ import {
 } from 'antd'
 import type { TableProps } from 'antd'
 import { useCallback, useEffect, useState } from 'react'
-import { fetchAssets, type AssetSummary } from '../../api/assets'
 import { fetchTagDirectoryOptions } from '../../api/directoryOptions'
 import {
-  createGenerationTasks,
-  fetchGenerationTask,
-  fetchGenerationTasks,
-  retryGenerationTask,
+  getRun,
+  getRunResults,
+  listRuns,
+  startGenerationRun,
+  type GenerationRunCreatePayload,
+  type GenerationRunDetail,
+  type GenerationRunMeta,
+  type GenerationRunResult,
   type GenerationPolicyPayload,
-  type GenerationTaskDetail,
-  type GenerationTaskSummary,
-} from '../../api/tasks'
+} from '../../api/generationRuns'
+import { getDatasetRoot, listAssets, type DatasetAsset } from '../../api/dataset'
 import { formatDuration, formatTime } from '../../api/time'
 import OpenGenerationBatchFields, {
   openGenerationBatchOverride,
   useOpenGenerationBatchDefaults,
   type OpenGenerationBatchDraft,
 } from '../../components/OpenGenerationBatchFields'
-import OpenGenerationTaskReport from '../../components/OpenGenerationTaskReport'
+import { OpenGenerationAudit } from '../../components/OpenEvalMovieAudit'
 import TaskTagResults from '../../components/TaskTagResults'
 import {
   ORIGIN_COLORS,
@@ -60,26 +66,36 @@ import {
   SEARCH_PROVIDER_LABELS,
 } from '../../shared/labels'
 
-/** 任务状态中文展示（键集与后端任务状态机一致）。 */
-const TASK_STATUS_LABELS: Record<string, string> = {
-  queued: '排队中',
+/** 轮询间隔：与评测页同节奏（2s），run 状态推进跟手即可。 */
+const POLL_INTERVAL_MS = 2000
+
+/** run 状态中文展示（键集与后端 meta 状态机一致：running → succeeded|
+ * failed|interrupted——interrupted 为进程重启孤儿复位终态，runner 的
+ * reset_orphan_runs）。 */
+const RUN_STATUS_LABELS: Record<string, string> = {
   running: '执行中',
   succeeded: '已成功',
   failed: '已失败',
+  interrupted: '中断',
 }
 
-/** 任务状态 Tag 颜色（queued 蓝/running 橙/succeeded 绿/failed 红）。 */
-const TASK_STATUS_COLORS: Record<string, string> = {
-  queued: 'blue',
+/** run 状态 Tag 颜色（running 橙/succeeded 绿/failed 红/interrupted 灰）。 */
+const RUN_STATUS_COLORS: Record<string, string> = {
   running: 'orange',
   succeeded: 'green',
   failed: 'red',
+  interrupted: 'default',
 }
 
-/** 创建弹窗表单值：资产非空多选 + mode（默认开放）+ 可选策略。
- * websearch 模式只带 search_provider（供应商），不带目录/上限/置信度。 */
+/** localStorage 记上次提交的数据集根：仅作输入预填（服务端真相以
+ * GET /dataset/root 返回为准）。 */
+const ROOT_LS_KEY = 'generation-dataset-root'
+
+/** 创建弹窗表单值：数据集根 + 资产多选（留空=全部）+ mode（默认开放）+
+ * 可选策略。websearch 模式只带 search_provider（供应商），不带目录/上限/置信度。 */
 interface CreateFormValues {
-  asset_ids: string[]
+  dataset_root: string
+  asset_ids?: string[]
   mode: string
   dir_ids?: string[]
   max_tags?: number
@@ -92,73 +108,91 @@ interface CreateFormValues {
 /** 只凭片名执行的模式：不选目录、不设上限门槛，改选联网搜索供应商。 */
 const TITLE_ONLY_MODE = 'websearch'
 
-/** 资产下拉单项文案：场景行标注归并语义（影片/剧集保持原格式）。
- * 联网搜索模式不做归并（只读片名），场景行按原样展示。 */
-function assetOptionLabel(a: AssetSummary, mergeHint: boolean): string {
-  const base = `${a.title}（${a.asset_id}）`
-  return a.asset_type === 'scene' && mergeHint
-    ? `${base}· 场景，任务归并到所属影片`
-    : base
+/** 资产下拉单项文案。 */
+function assetOptionLabel(a: DatasetAsset): string {
+  return `${a.title}（${a.asset_id}）`
 }
 
-/** 资产下拉候选：同一父级聚合——影片/剧集在前、其场景紧随其后。
- * 后端归并（场景 → 父影片）在 UI 上必须可见：光标选中场景时用户看到的
- * 是"会归并到影片"，任务列表出现的 asset_id 也就能对得上。 */
-function assetOptions(assets: AssetSummary[], mergeHint = true) {
-  const groupOf = (a: AssetSummary) =>
-    a.asset_type === 'scene' && a.parent_id !== null ? a.parent_id : a.asset_id
-  return [...assets]
-    .sort((a, b) => {
-      const ga = groupOf(a)
-      const gb = groupOf(b)
-      if (ga !== gb) return ga < gb ? -1 : 1
-      if (a.asset_type !== b.asset_type) return a.asset_type === 'scene' ? 1 : -1
-      return a.asset_id < b.asset_id ? -1 : 1
-    })
-    .map((a) => ({ value: a.asset_id, label: assetOptionLabel(a, mergeHint) }))
-}
-
-/** 行展开的任务详情面板：按 task_id 拉取详情，展示模型/Prompt 版本与
- * 结果行列表；详情加载失败透出错误文案（不影响外层列表）。 */
-function TaskDetailPanel({ taskId }: { taskId: string }) {
-  const [detail, setDetail] = useState<GenerationTaskDetail | null>(null)
+/** 行展开的 run 详情面板：按 run_id 拉详情（meta + progress 尾部 + open
+ * 审计）与正典结果；详情加载失败透出错误文案（不影响外层列表）；run
+ * 运行中 2s 轮询推进，终态自动停。 */
+function RunDetailPanel({ runId }: { runId: string }) {
+  const [detail, setDetail] = useState<GenerationRunDetail | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
+  const [results, setResults] = useState<GenerationRunResult[]>([])
+  const [resultsError, setResultsError] = useState<string | null>(null)
 
   useEffect(() => {
     let cancelled = false
-    let refresh: ReturnType<typeof setTimeout> | undefined
+    let timer: ReturnType<typeof setInterval> | null = null
+    const stop = () => {
+      if (timer !== null) {
+        clearInterval(timer)
+        timer = null
+      }
+    }
     async function load() {
       try {
-        const next = await fetchGenerationTask(taskId)
+        // 双路并取：结果（results.json）失败就地转降级标记，不让整面板炸掉
+        const resultsRes = getRunResults(runId).then(
+          (value) => ({ ok: true as const, value }),
+          (error: unknown) => ({ ok: false as const, error }),
+        )
+        const [nextDetail, nextResults] = await Promise.all([getRun(runId), resultsRes])
         if (cancelled) return
-        setDetail(next)
+        setDetail(nextDetail)
         setLoadError(null)
-        if (next.status === 'queued' || next.status === 'running') refresh = setTimeout(load, 2000)
+        if (nextResults.ok) {
+          setResults(nextResults.value)
+          setResultsError(null)
+        } else {
+          setResults([])
+          setResultsError(
+            nextResults.error instanceof Error ? nextResults.error.message : '结果加载失败',
+          )
+        }
+        // run 运行中才续轮询（interval 按需启停，终态自动停）
+        if (nextDetail.status === 'running') {
+          if (timer === null) timer = setInterval(() => void load(), POLL_INTERVAL_MS)
+        } else {
+          stop()
+        }
       } catch (err) {
         if (cancelled) return
-        setLoadError(err instanceof Error ? err.message : '任务详情加载失败')
+        stop()
+        setLoadError(err instanceof Error ? err.message : 'run 详情加载失败')
       }
     }
     void load()
     return () => {
       cancelled = true
-      clearTimeout(refresh)
+      stop()
     }
-  }, [taskId])
+  }, [runId])
 
   if (loadError !== null && detail === null) {
-    return <Alert type="error" showIcon message="任务详情加载失败" description={loadError} />
+    return <Alert type="error" showIcon message="run 详情加载失败" description={loadError} />
   }
   if (detail === null) {
     return <Typography.Text type="secondary">详情加载中…</Typography.Text>
   }
 
-  if (detail.mode === 'open') {
-    return <OpenGenerationTaskReport detail={detail} status={{
-      label: TASK_STATUS_LABELS[detail.status] ?? detail.status,
-      color: TASK_STATUS_COLORS[detail.status] ?? 'default',
-    }} />
-  }
+  /** 审计折叠标题的资产展示名：正典行带 asset_name，读不到回退 asset_id。 */
+  const assetNames = new Map(results.map((row) => [row.asset_id, row.asset_name]))
+  const audits = detail.audit ?? {}
+  const resultsView = (
+    <>
+      {resultsError !== null && (
+        <Alert
+          type="warning"
+          showIcon
+          message="生成结果加载失败"
+          description={resultsError}
+        />
+      )}
+      <TaskTagResults results={results} />
+    </>
+  )
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
@@ -168,29 +202,101 @@ function TaskDetailPanel({ taskId }: { taskId: string }) {
         items={[
           { key: 'model', label: '生成模型', children: detail.model_version ?? '暂无' },
           { key: 'prompt', label: '生成提示词', children: detail.prompt_version ?? '暂无' },
-          { key: 'count', label: '当前结果', children: `${detail.results.length} 条` },
-          { key: 'start', label: '开始时间', children: formatTime(detail.started_at) },
-          { key: 'finish', label: '结束时间', children: formatTime(detail.finished_at) },
-          { key: 'duration', label: '耗时', children: formatDuration(detail.elapsed_ms) },
+          { key: 'count', label: '当前结果', children: `${results.length} 条` },
+          {
+            key: 'progress',
+            label: '进度',
+            children: `完成 ${detail.done ?? 0} / ${detail.total ?? '—'}，失败 ${detail.failed ?? 0}`,
+          },
+          { key: 'start', label: '开始时间', children: formatTime(detail.started_at ?? null) },
+          { key: 'finish', label: '结束时间', children: formatTime(detail.finished_at ?? null) },
+          { key: 'root', label: '数据集根', children: detail.dataset_root ?? '暂无' },
         ]}
       />
-      {detail.error && <Alert type="error" showIcon message={detail.error} />}
-      <TaskTagResults assetId={detail.asset_id} results={detail.results} />
+      {(detail.error || detail.import_error) && (
+        <Alert
+          type="error"
+          showIcon
+          message={detail.error ?? undefined}
+          description={detail.import_error ? `入库：${detail.import_error}` : undefined}
+        />
+      )}
+      {detail.progress.length > 0 && (
+        <Table<GenerationRunDetail['progress'][number]>
+          rowKey="asset_id"
+          size="small"
+          columns={[
+            { title: '资产', dataIndex: 'asset_id' },
+            {
+              title: '状态',
+              dataIndex: 'ok',
+              render: (ok: boolean) => (ok ? <Tag color="green">成功</Tag> : <Tag color="red">失败</Tag>),
+            },
+            { title: '产出', dataIndex: 'produced', render: (v: number) => `${v} 条` },
+            {
+              title: '耗时',
+              dataIndex: 'elapsed_ms',
+              render: (v: number | undefined) => formatDuration(v ?? null),
+            },
+            {
+              title: '错误',
+              dataIndex: 'error',
+              render: (v: string | null) => v ?? '—',
+            },
+          ]}
+          dataSource={detail.progress}
+          pagination={false}
+        />
+      )}
+      {detail.mode === 'open' ? (
+        <Tabs
+          items={[
+            {
+              key: 'audit',
+              label: '逐片审计',
+              children:
+                Object.keys(audits).length > 0 ? (
+                  <Collapse
+                    size="small"
+                    defaultActiveKey={Object.keys(audits)}
+                    items={Object.entries(audits).map(([assetId, audit]) => ({
+                      key: assetId,
+                      label: assetNames.get(assetId) || assetId,
+                      children: <OpenGenerationAudit audit={audit} />,
+                    }))}
+                  />
+                ) : (
+                  <Typography.Text type="secondary">无生产审计（未落盘或非终态）</Typography.Text>
+                ),
+            },
+            {
+              key: 'results',
+              label: `生成结果（${results.length} 条）`,
+              children: resultsView,
+            },
+          ]}
+        />
+      ) : (
+        resultsView
+      )}
     </div>
   )
 }
 
 export default function GenerationTasks() {
-  // —— 列表数据与筛选状态（status/mode 变更即拉取，created_at 降序由后端保证）——
-  const [tasks, setTasks] = useState<GenerationTaskSummary[]>([])
+  // —— run 列表数据与筛选状态（status/mode 本地过滤；最新在前由后端保证）——
+  const [runs, setRuns] = useState<GenerationRunMeta[]>([])
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [status, setStatus] = useState<string | undefined>()
   const [mode, setMode] = useState<string | undefined>()
+  // 创建成功后 bump 触发列表立即重载（轮询循环的依赖）
+  const [reloadTick, setReloadTick] = useState(0)
 
   // —— 创建弹窗状态 ——
   const [createOpen, setCreateOpen] = useState(false)
-  const [assets, setAssets] = useState<AssetSummary[]>([])
+  const [rootInput, setRootInput] = useState('')
+  const [assets, setAssets] = useState<DatasetAsset[]>([])
   const [assetsLoading, setAssetsLoading] = useState(false)
   const [directoryChoices, setDirectoryChoices] = useState<{ value: string; label: string }[]>([])
   const [directoriesLoading, setDirectoriesLoading] = useState(false)
@@ -203,52 +309,83 @@ export default function GenerationTasks() {
   const createMode = Form.useWatch('mode', createForm) ?? 'open'
   const batchConfig = useOpenGenerationBatchDefaults(createOpen && createMode === 'open')
 
-  const loadTasks = useCallback(async () => {
-    setLoading(true)
-    try {
-      const rows = await fetchGenerationTasks({ status, mode })
-      setTasks(rows)
-      setLoadError(null)
-    } catch (err) {
-      setLoadError(err instanceof Error ? err.message : '生产任务列表加载失败')
-    } finally {
-      setLoading(false)
-    }
-  }, [status, mode])
-
+  // 挂载取数据集根：预填创建弹窗的根输入（上次提交值 ?? 当前生效根）。
+  // is_default 时（重启后 override 已消失）以 localStorage 存值预填（仅提示，
+  // 非真相）；失败不阻塞页面（用户可在弹窗内手填）。
   useEffect(() => {
-    // 微任务后启动加载（loading 置位在异步边界内，不在 effect 同步置
-    // state）；cancelled 丢弃卸载/依赖变更后的过期触发
     let cancelled = false
-    queueMicrotask(() => {
-      if (!cancelled) void loadTasks()
-    })
+    void (async () => {
+      let root = ''
+      try {
+        const info = await getDatasetRoot()
+        if (cancelled) return
+        const stored = localStorage.getItem(ROOT_LS_KEY)
+        root = stored !== null && info.is_default ? stored : info.root
+      } catch {
+        root = localStorage.getItem(ROOT_LS_KEY) ?? ''
+      }
+      if (!cancelled) setRootInput(root)
+    })()
     return () => {
       cancelled = true
     }
-  }, [loadTasks])
+  }, [])
 
-  /** 重试失败任务：成功提示 + 刷新列表；422（非 failed）/404 透出 detail。 */
-  async function handleRetry(task: GenerationTaskSummary) {
+  // —— 列表加载 + running 行 2s 轮询（终态自动停；卸载/重载清定时器）——
+  const loadRuns = useCallback(async () => {
+    setLoading(true)
     try {
-      await retryGenerationTask(task.task_id)
-      message.success(`任务 ${task.task_id} 已重新排队`)
-      await loadTasks()
+      const rows = await listRuns()
+      setRuns(rows)
+      setLoadError(null)
+      return rows
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '重试失败')
+      setLoadError(err instanceof Error ? err.message : '生成 run 列表加载失败')
+      return []
+    } finally {
+      setLoading(false)
     }
-  }
+  }, [])
 
-  /** 打开创建弹窗并预载资产候选（GET /assets 全量）；加载失败仅提示不阻塞。 */
+  useEffect(() => {
+    let cancelled = false
+    let timer: ReturnType<typeof setInterval> | null = null
+    const stop = () => {
+      if (timer !== null) {
+        clearInterval(timer)
+        timer = null
+      }
+    }
+    async function tick() {
+      const rows = await loadRuns()
+      if (cancelled) return
+      // 有 running 行才续轮询（interval 按需启停）；列表加载失败不续
+      // （rows 为空 → 停，宁缺勿崩，不打死循环）
+      if (rows.some((row) => row.status === 'running')) {
+        if (timer === null) timer = setInterval(() => void tick(), POLL_INTERVAL_MS)
+      } else {
+        stop()
+      }
+    }
+    void tick()
+    return () => {
+      cancelled = true
+      stop()
+    }
+  }, [loadRuns, reloadTick])
+
+  /** 打开创建弹窗并预载资产候选（GET /dataset/assets 全量）；加载失败仅
+   * 提示不阻塞（根/资产/策略可正常填）。 */
   function openCreate() {
     createForm.resetFields()
+    createForm.setFieldValue('dataset_root', rootInput)
     setAssetsLoading(true)
-    fetchAssets()
+    listAssets()
       .then((rows) => setAssets(rows))
       .catch((err) => message.error(err instanceof Error ? err.message : '资产列表加载失败'))
       .finally(() => setAssetsLoading(false))
     setCreateOpen(true)
-      // 目录候选仅非 websearch 模式用得上，弹窗打开即预载（切模式就位）
+    // 目录候选仅非 websearch 模式用得上，弹窗打开即预载（切模式就位）
     void loadDirectories()
   }
 
@@ -269,7 +406,7 @@ export default function GenerationTasks() {
     try {
       values = await createForm.validateFields()
     } catch {
-      return // 必填校验失败（资产/mode）：字段已原位提示
+      return // 必填校验失败（数据集根/mode）：字段已原位提示
     }
     // 策略仅在用户填写时逐字段携带（未填字段交由后端默认值 30 / 0.7）；
     // websearch 模式只带供应商——目录/上限/置信度对该模式无意义，
@@ -285,29 +422,42 @@ export default function GenerationTasks() {
     const batch = values.mode === 'open'
       ? openGenerationBatchOverride(values.generation_batch, batchConfig.defaults)
       : undefined
+    const payload: GenerationRunCreatePayload = {
+      // 数据集根起跑即固定为该 run 的数据源（不随浏览根 override 变更）
+      dataset_root: values.dataset_root.trim(),
+      // 留空 = 全部资产（显式子集为空列表会被后端 422 拒）
+      assets: values.asset_ids?.length ? values.asset_ids : null,
+      mode: values.mode,
+      ...(Object.keys(policy).length > 0 ? { policy } : {}),
+      ...(batch ? { generation_batch: batch } : {}),
+      ...(values.mode === 'open' ? { web_memes_enabled: values.web_memes_enabled } : {}),
+    }
     setCreating(true)
     try {
-      const res = await createGenerationTasks({
-        asset_ids: values.asset_ids,
-        mode: values.mode,
-        ...(Object.keys(policy).length > 0 ? { policy } : {}),
-        ...(batch ? { generation_batch: batch } : {}),
-        ...(values.mode === 'open' ? { web_memes_enabled: values.web_memes_enabled } : {}),
-      })
-      message.success(`已创建 ${res.tasks.length} 个任务`)
+      const res = await startGenerationRun(payload)
+      localStorage.setItem(ROOT_LS_KEY, payload.dataset_root)
+      message.success(
+        `已受理生成 run ${res.run_id}（${RUN_STATUS_LABELS[res.status] ?? res.status}）`,
+      )
       setCreateOpen(false)
-      await loadTasks()
+      setReloadTick((n) => n + 1)
     } catch (err) {
-      // 422（mode 未知/资产及其父级均无识别内容）/404（资产不存在）透出后端 detail
-      message.error(err instanceof Error ? err.message : '创建任务失败')
+      // 422（mode 未知/数据集不存在/空资产清单）/404（资产不在数据集）透出后端 detail
+      message.error(err instanceof Error ? err.message : '创建生成 run 失败')
     } finally {
       setCreating(false)
     }
   }
 
-  const columns: TableProps<GenerationTaskSummary>['columns'] = [
-    { title: '任务 ID', dataIndex: 'task_id' },
-    { title: '资产', dataIndex: 'asset_id', render: (v: string | null) => v ?? '—' },
+  // —— 本地筛选（端点无查询参数，过滤在渲染期完成）——
+  const filteredRuns = runs.filter(
+    (row) =>
+      (status === undefined || row.status === status) &&
+      (mode === undefined || row.mode === mode),
+  )
+
+  const columns: TableProps<GenerationRunMeta>['columns'] = [
+    { title: 'Run ID', dataIndex: 'run_id' },
     {
       title: '模式',
       dataIndex: 'mode',
@@ -319,14 +469,20 @@ export default function GenerationTasks() {
       title: '状态',
       dataIndex: 'status',
       render: (v: string) => (
-        <Tag color={TASK_STATUS_COLORS[v] ?? 'default'}>{TASK_STATUS_LABELS[v] ?? v}</Tag>
+        <Tag color={RUN_STATUS_COLORS[v] ?? 'default'}>{RUN_STATUS_LABELS[v] ?? v}</Tag>
       ),
+    },
+    {
+      title: '进度',
+      key: 'progress',
+      render: (_, run) =>
+        `完成 ${run.done ?? 0} / ${run.total ?? '—'}${run.failed ? `，失败 ${run.failed}` : ''}`,
     },
     {
       title: '错误',
       dataIndex: 'error',
-      render: (v: string | null) =>
-        v === null || v === '' ? (
+      render: (v: string | null | undefined) =>
+        v === null || v === undefined || v === '' ? (
           '—'
         ) : (
           <Tooltip title={v}>
@@ -345,23 +501,13 @@ export default function GenerationTasks() {
           </Tooltip>
         ),
     },
-    { title: '创建时间', dataIndex: 'created_at', render: formatTime },
-    { title: '完成时间', dataIndex: 'finished_at', render: formatTime },
-    {
-      title: '操作',
-      key: 'actions',
-      render: (_, task) =>
-        task.status === 'failed' ? (
-          <Button type="link" size="small" danger onClick={() => void handleRetry(task)}>
-            重试
-          </Button>
-        ) : null,
-    },
+    { title: '开始时间', dataIndex: 'started_at', render: (v?: string | null) => formatTime(v) },
+    { title: '结束时间', dataIndex: 'finished_at', render: (v?: string | null) => formatTime(v) },
   ]
 
   return (
     <Card
-      title="生产任务"
+      title="生成任务"
       extra={<Button type="primary" onClick={openCreate}>创建任务</Button>}
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -370,7 +516,7 @@ export default function GenerationTasks() {
             aria-label="状态筛选"
             value={status}
             onChange={(v) => setStatus(v)}
-            options={Object.entries(TASK_STATUS_LABELS).map(([value, label]) => ({
+            options={Object.entries(RUN_STATUS_LABELS).map(([value, label]) => ({
               value,
               label,
             }))}
@@ -389,16 +535,16 @@ export default function GenerationTasks() {
           />
         </Space>
         {loadError !== null && (
-          <Alert type="error" showIcon message="生产任务列表加载失败" description={loadError} />
+          <Alert type="error" showIcon message="生成 run 列表加载失败" description={loadError} />
         )}
-        <Table<GenerationTaskSummary>
-          rowKey="task_id"
+        <Table<GenerationRunMeta>
+          rowKey="run_id"
           columns={columns}
-          dataSource={tasks}
+          dataSource={filteredRuns}
           loading={loading}
           expandable={{
-            expandedRowRender: (task, _index, _indent, expanded) =>
-              expanded ? <TaskDetailPanel taskId={task.task_id} /> : null,
+            expandedRowRender: (run, _index, _indent, expanded) =>
+              expanded ? <RunDetailPanel runId={run.run_id} /> : null,
           }}
           pagination={{ showTotal: (t) => `共 ${t} 条` }}
         />
@@ -414,14 +560,17 @@ export default function GenerationTasks() {
       >
         <Form form={createForm} layout="vertical">
           <Form.Item
+            name="dataset_root"
+            label="数据集根"
+            rules={[{ required: true, message: '请输入数据集根目录' }]}
+            extra="服务器上的数据集根目录（data/<资产>/content.json 布局），起跑即固定。"
+          >
+            <Input aria-label="数据集根路径" placeholder="如 /cache/MovieTags" />
+          </Form.Item>
+          <Form.Item
             name="asset_ids"
             label="资产"
-            rules={[{ required: true, message: '请选择至少一个资产' }]}
-                      extra={
-                        createMode === TITLE_ONLY_MODE
-                          ? '联网搜索只读取片名，场景资产按自身建任务、不归并到影片。'
-                          : '选场景资产也会归并到所属影片建任务（内容识别在影片级）。'
-                      }
+            extra="留空 = 数据集内全部资产；所选资产需在该数据集内。"
           >
             <Select
               aria-label="资产多选"
@@ -430,25 +579,29 @@ export default function GenerationTasks() {
               onDropdownVisibleChange={setAssetOpen}
               onChange={() => setAssetOpen(false)}
               loading={assetsLoading}
-              options={assetOptions(assets, createMode !== TITLE_ONLY_MODE)}
-              placeholder="选择要生成标签的资产"
+              showSearch
+              filterOption={(input, option) =>
+                String(option?.label ?? '').toLowerCase().includes(input.trim().toLowerCase())
+              }
+              options={assets.map((a) => ({ value: a.asset_id, label: assetOptionLabel(a) }))}
+              placeholder="选择要生成标签的资产（留空为全部）"
             />
           </Form.Item>
           <Form.Item
-                      name="mode"
-                      label="模式"
-                      initialValue="open"
-                      extra={
-                        createMode === TITLE_ONLY_MODE
-                          ? '联网搜索只凭影片名称检索奖项/荣誉与素材来源：奖项落在「属性类标签/获奖情况/荣誉」，素材来源只从「内容类标签/素材来源」既有标签里选。'
-                          : undefined
-                      }
-                    >
+            name="mode"
+            label="模式"
+            initialValue="open"
+            extra={
+              createMode === TITLE_ONLY_MODE
+                ? '联网搜索只凭影片名称检索奖项/荣誉与素材来源：奖项落在「属性类标签/获奖情况/荣誉」，素材来源只从「内容类标签/素材来源」既有标签里选。'
+                : undefined
+            }
+          >
             <Radio.Group
-                        options={Object.entries(ORIGIN_LABELS).map(([value, label]) => ({
-                          value,
-                          label,
-                        }))}
+              options={Object.entries(ORIGIN_LABELS).map(([value, label]) => ({
+                value,
+                label,
+              }))}
             />
           </Form.Item>
           {createMode === TITLE_ONLY_MODE ? (

@@ -46,7 +46,7 @@ def test_recall_embeds_content_as_query():
 def test_open_producer_embeds_candidates_as_query(session, content_fixture):
     spec = _build_spec(session, content_fixture, run_id="r1")
     rec = RecordingEmbedder()
-    OpenTagProducer().produce(spec, session, MOCK_LLM, rec)
+    OpenTagProducer().produce(spec, MOCK_LLM, rec)
     # 候选走 query；库索引走 passage，两边不混
     assert set(rec.roles()) <= {"query", "passage"}
     assert {"多线叙事", "情感张力", "视听风格"} <= set(rec.texts_by_role("query"))

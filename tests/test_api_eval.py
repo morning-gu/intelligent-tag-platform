@@ -4,11 +4,14 @@ llm-raw）：14 端点 + 错误映射 + app 装配；open-eval Task 6 追加开�
 
 路由契约钉死（plan Task 6，全部端点 require_admin）：
 - GET /datasets → DatasetInfoOut（usable_movies 输出为**数量**；畸形 gt
-  文件在扫描层就被跳过，API 列表只见合法数据集）；
+  文件在扫描层就被跳过，API 列表只见合法数据集；gt 目录下的 csv 文件
+  就是数据集——列表零库依赖，library_overlap 键已随交集口径退役）；
 - GET /datasets/{id}/movies → [{tt, title}]（未知 dataset 404）；
-- POST /runs：错误映射集中在 router 层——未知 dataset 404（先以
-  scan_datasets 结果校验 dataset_id）、服务层 EvalValidationError → 400、
-  RunBusyError → 409（detail 含活跃 run_id）；pydantic 形状校验 422 自动；
+- POST /runs（Task 10 三路径输入）：错误映射集中在编排层——输入路径
+  422（library_xlsx_path 必填/文件存在、gt_path 或 dataset 至少其一、
+  dataset_root 是目录）、未知 dataset 404（推导口径才扫描）、服务层
+  EvalValidationError → 400、RunBusyError → 409（detail 含活跃
+  run_id）；pydantic 形状校验 422 自动；
 - GET /runs → history 摘要行；GET /runs/{id} → RunState 形（404 未知；
   进程内注册表没有时按磁盘历史兜底——/runs 列表里有的 id，详情必须能
   打开）；POST cancel → {ok}（未知/已终态 → ok=false，幂等意图）；
@@ -16,9 +19,11 @@ llm-raw）：14 端点 + 错误映射 + app 装配；open-eval Task 6 追加开�
   口径）；GET files/{name} → FileResponse 白名单五件套（report.json 走
   专用端点不在白名单、白名单外 404）；
 - GET runs/{id}/movies → 单片摘要包层 {theta1, theta2, k, n, thetas, ks,
-  ns, rows}（报告重设计 2026-12-01 门参化；行序失败置顶、P 升序）；
+  ns, rows}（报告重设计 2026-12-01 门参化；行序失败置顶、P 升序；gt∩库
+  相关集按当前标签库——Task 10 起即 service.current_library）；
   GET runs/{id}/movies/{tt} → 单片明细三表（produced 双 hit 门 + misses
-  双门一表）；读侧容错：raw_results.json 缺失/截断/非 list → 404
+  双门一表；misses 名称回填同按当前标签库）；读侧容错：raw_results.json
+  缺失/截断/非 list → 404
   「无单片明细」，档位缺省走常量 0.2/0.8/10/3（meta 档不再参与取值），
   未知 tt → 404；
 - GET runs/{id}/movies/{tt}/llm-raw（管线追踪 Task 4）→ 单片 LLM 原始
@@ -30,9 +35,10 @@ llm-raw）：14 端点 + 错误映射 + app 装配；open-eval Task 6 追加开�
 夹具：`_write_dataset`（来自 test_closed_eval.py）往
 client.app.state.settings.eval_dataset_root 写迷你 MovieTags（绝不扫
 /cache/*）；激活 closed 模板由 Base.metadata.create_all 的 after_create
-钩子自动播种（Task 3 发现，无需手插）；评测库经 write_library 换成 gt
-标签全集（write_library 镜像进所有已绑引擎含 app 引擎；tag_library
-fixture 每测试开头重置回默认库，换库只在当前测试内生效）。
+钩子自动播种（Task 3 发现，无需手插）；评测库 = eval 根下 library.xlsx
+（`_eval_xlsx_bytes` 双表模板形制，与 gt 标签全集同 id 同名）——Task 10
+起评测链零 DB，DB 不再灌评测库，进程内「当前标签库」由种子直设
+current_library（等价一次起跑后的 remember 状态）。
 
 busy / cancel / 运行中无报告的确定性时间窗：`_GateLLM` 以 Event 闸住
 LLM 调用（经文档化测试缝隙 `app.state.closed_eval._llm` 换入）——首发
@@ -51,8 +57,11 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.users_fixture import become_reviewer
+
 from tagplatform.capabilities.llm import MockLLMClient
-from test_closed_eval import _EVAL_DIRS, _EVAL_TAGS, _write_dataset
+from tagplatform.services.tags.library_xlsx import library_from_xlsx
+from test_closed_eval import _EVAL_DIRS, _EVAL_TAGS, _eval_xlsx_bytes, _write_dataset
 
 # 评测 API 端点前缀（本文件所有用例共用）
 _BASE = "/api/v1/eval/closed"
@@ -83,26 +92,42 @@ class _GateLLM(MockLLMClient):
         return super().complete(messages, run_id)
 
 
-def _seed_dataset_and_library(client: TestClient) -> None:
-    """往 app 的评测数据集根写迷你 MovieTags + 把库换成 gt 标签全集。
+def _seed_dataset_and_library(client: TestClient) -> Path:
+    """往 app 的评测数据集根写迷你 MovieTags + 三路径输入用的库 xlsx。
 
     - 数据集根来自 client fixture 的隔离设置（tmp_path/eval-ds），测试
       间零残留；
-    - write_library 镜像进所有已绑引擎（含 app 引擎）：库标签 = gt 标签
-      全集（t1/t2/t7/t9）→ 库∩gt 非空，run 能起跑；
+    - 库 = eval 根下 library.xlsx（双表模板形制，t1/t2/t7/t9 与 gt 全
+      交集）——起跑请求缺省的 library_xlsx_path 指向它（数据层重构
+      Task 10：评测库来自磁盘 xlsx，DB 不再灌评测库）；
+    - 进程内「当前标签库」（movies 端点 gt∩库相关集与 misses 名称回填
+      的口径源）同步指到该库——等价于一次起跑后的 remember 状态，供不起跑
+      就调读侧端点的用例；
     - 激活 closed 模板由建表钩子自动播种（见模块 docstring），无需手插。
     """
-    from tests.library_fixture import library_root, write_library
+    root = Path(client.app.state.settings.eval_dataset_root)
+    _write_dataset(root)
+    path = root / "library.xlsx"
+    path.write_bytes(_eval_xlsx_bytes())
+    client.app.state.closed_eval.current_library = library_from_xlsx(
+        path.read_bytes())
+    return path
 
-    _write_dataset(Path(client.app.state.settings.eval_dataset_root))
-    write_library(library_root(), dirs=_EVAL_DIRS, tags=_EVAL_TAGS)
+
+def _library_xlsx_path(client: TestClient) -> str:
+    """三路径输入用例的库文件路径（_seed_* 夹具写入 eval 根的 library.xlsx）。"""
+    return str(Path(client.app.state.settings.eval_dataset_root) / "library.xlsx")
 
 
 def _start_run(client: TestClient, dataset: str = "emotion",
                movies: dict | None = None, **extra) -> dict:
-    """起跑（默认 all 模式）→ 响应 body（断言 200 由调用方按需做）。"""
+    """起跑（默认 all 模式）→ 响应 body（断言 200 由调用方按需做）。
+
+    library_xlsx_path 缺省指向种子库文件（Task 10 起必填）；显式传
+    library_xlsx_path/gt_path/dataset_root 的用例经 **extra 覆盖。"""
     payload = {"dataset": dataset,
-               "movies": movies or {"mode": "all"}, **extra}
+               "movies": movies or {"mode": "all"},
+               "library_xlsx_path": _library_xlsx_path(client), **extra}
     return client.post(f"{_BASE}/runs", json=payload)
 
 
@@ -175,7 +200,8 @@ def _await_busy_released(service, timeout: float = 5.0) -> None:
 
 
 def test_datasets_endpoint_shape(client):
-    """GET /datasets：合法数据集列表 + 字段契约（usable_movies 是数量）。"""
+    """GET /datasets：合法数据集列表 + 字段契约（usable_movies 是数量；
+    交集口径退役——响应不含 library_overlap 键）。"""
     _seed_dataset_and_library(client)
     r = client.get(f"{_BASE}/datasets")
     assert r.status_code == 200
@@ -183,7 +209,8 @@ def test_datasets_endpoint_shape(client):
     # 畸形 bad.csv 被扫描层跳过：列表只有 emotion
     assert len(rows) == 1 and rows[0]["id"] == "emotion"
     assert rows[0]["n_movies"] == 3 and rows[0]["n_tags"] == 4
-    assert rows[0]["library_overlap"] == 4  # gt {t1,t2,t7,t9} ∩ 评测库全集
+    # 数据集=gt 文件，列表零库依赖：library_overlap 键已退役
+    assert "library_overlap" not in rows[0]
     # usable_movies 输出为数量：tt0000003 只有 gt 分没有 content.json → 2
     assert rows[0]["usable_movies"] == 2
     assert rows[0]["gt_path"].endswith("emotion.csv")
@@ -238,6 +265,148 @@ def test_start_busy_409(client):
         service._llm = original_llm
     # 放行后首发 run 正常收敛（终态 succeeded，busy 位随 worker 释放）
     assert _await_terminal(client, run_id)["status"] == "succeeded"
+
+
+# ---------------------------------------------------------------- 三路径输入（数据层重构 Task 10）
+#
+# 起跑请求新口径：library_xlsx_path（必填）+ gt_path（显式优先，dataset
+# 推导兜底）+ dataset_root（可空回落 override/settings）；库来自磁盘 xlsx
+# （library_from_xlsx 桥接），评测链零 DB。
+
+
+def test_start_run_three_path_inputs(client):
+    """三路径给全：library_xlsx_path + gt_path + dataset_root → 起跑成功，
+    meta 的 gt_path/dataset 口径如实记录。"""
+    _seed_dataset_and_library(client)
+    root = client.app.state.settings.eval_dataset_root
+    gt = str(Path(root) / "gt" / "emotion.csv")
+    r = _start_run(client, gt_path=gt, dataset_root=root)
+    assert r.status_code == 200, r.text
+    run_id = r.json()["run_id"]
+    assert _await_terminal(client, run_id)["status"] == "succeeded"
+    meta = _await_file(client, run_id, "meta.json").json()
+    assert meta["dataset"]["gt_path"] == gt
+    assert meta["dataset"]["id"] == "emotion"
+    assert meta["library"]["n_tags"] == 4  # xlsx 库口径
+
+
+@pytest.mark.empty_library
+def test_start_run_library_not_from_db(client):
+    """库不读 DB（零 DB 红线）：DB 标签两表为空（empty_library 关掉默认
+    灌入）起跑仍成功——库来自 library_xlsx_path 的 xlsx。"""
+    _seed_dataset_and_library(client)
+    from sqlalchemy import text
+
+    with client.app.state.engine.connect() as con:
+        for table in ("tag_catalog", "tag_define"):
+            assert con.execute(
+                text(f"select count(*) from {table}")).scalar() == 0
+    r = _start_run(client)
+    assert r.status_code == 200, r.text
+    run_id = r.json()["run_id"]
+    assert _await_terminal(client, run_id)["status"] == "succeeded"
+
+
+def test_start_run_input_path_errors_422(client):
+    """三路径输入校验（422 口径，输入契约先于 404/400/409）：
+
+    - library_xlsx_path 文件不存在 → 422 带路径；
+    - 库文件坏字节（非 xlsx）→ 422 带 library_from_xlsx 解析明细；
+    - gt_path 文件不存在 → 422 带路径；
+    - gt_path 与 dataset 都缺 → 422（兼容口径：至少其一）；
+    - dataset_root 不是目录 → 422 带路径。
+    """
+    _seed_dataset_and_library(client)
+    r = _start_run(client, library_xlsx_path="/no/such/library.xlsx")
+    assert r.status_code == 422 and "/no/such/library.xlsx" in r.json()["detail"]
+    bad = Path(client.app.state.settings.eval_dataset_root) / "bad-library.xlsx"
+    bad.write_bytes(b"not-an-xlsx")
+    r = _start_run(client, library_xlsx_path=str(bad))
+    assert r.status_code == 422 and "header" in r.json()["detail"]
+    r = _start_run(client, gt_path="/no/such/gt.csv")
+    assert r.status_code == 422 and "/no/such/gt.csv" in r.json()["detail"]
+    r = client.post(f"{_BASE}/runs", json={
+        "library_xlsx_path": _library_xlsx_path(client),
+        "movies": {"mode": "all"}})
+    assert r.status_code == 422 and "gt_path" in r.json()["detail"]
+    r = _start_run(client, dataset_root="/no/such/root")
+    assert r.status_code == 422 and "/no/such/root" in r.json()["detail"]
+    # 输入契约失败不占 busy 位：紧随其后的合法起跑照常受理
+    r_ok = _start_run(client)
+    assert r_ok.status_code == 200
+    assert _await_terminal(client, r_ok.json()["run_id"])["status"] == "succeeded"
+
+
+def test_start_run_gt_path_wins_over_dataset(client, tmp_path):
+    """兼容口径：gt_path 与 dataset 都给以 gt_path 为准（dataset 只作 id
+    标签，不再走扫描 404）；老调用只传 dataset 时按 root/gt/{dataset}.csv
+    推导照常起跑。"""
+    _seed_dataset_and_library(client)
+    root = Path(client.app.state.settings.eval_dataset_root)
+    # 1) gt_path 优先：指向 emotion.csv 的副本，dataset 给扫描不存在的 id
+    gt = tmp_path / "renamed-gt.csv"
+    gt.write_text((root / "gt" / "emotion.csv").read_text(encoding="utf-8"),
+                  encoding="utf-8")
+    r = _start_run(client, dataset="nope-id", gt_path=str(gt))
+    assert r.status_code == 200, r.text
+    run_id = r.json()["run_id"]
+    assert _await_terminal(client, run_id)["status"] == "succeeded"
+    _await_busy_released(client.app.state.closed_eval)
+    meta = _await_file(client, run_id, "meta.json").json()
+    assert meta["dataset"]["gt_path"] == str(gt)
+    assert meta["dataset"]["id"] == "nope-id"  # dataset 仅作标签
+    # 2) 老调用只传 dataset：推导 root/gt/{dataset}.csv（未知 dataset 404 保留）
+    r2 = _start_run(client)
+    assert r2.status_code == 200
+    run_id2 = r2.json()["run_id"]
+    assert _await_terminal(client, run_id2)["status"] == "succeeded"
+    meta2 = _await_file(client, run_id2, "meta.json").json()
+    assert meta2["dataset"]["gt_path"] == str(root / "gt" / "emotion.csv")
+    _await_busy_released(client.app.state.closed_eval)
+    missing = _start_run(client, dataset="nope")
+    assert missing.status_code == 404 and "不存在" in missing.json()["detail"]
+
+
+def test_start_run_dataset_root_request_priority(client, tmp_path):
+    """dataset_root 请求字段优先级最高（请求根 > 进程 override > settings），
+    且不持久化——起跑后生效根仍是 override。"""
+    _seed_dataset_and_library(client)
+    root_b = tmp_path / "ds-root-b"
+    root_b.mkdir()
+    _write_dataset(root_b)
+    root_c = tmp_path / "ds-root-c"
+    root_c.mkdir()
+    _write_dataset(root_c)
+    assert client.post(f"{_BASE}/dataset-root",
+                       json={"root": str(root_b)}).status_code == 200
+    r = _start_run(client, dataset_root=str(root_c))
+    assert r.status_code == 200, r.text
+    run_id = r.json()["run_id"]
+    meta = _await_file(client, run_id, "meta.json").json()
+    assert meta["dataset"]["gt_path"].startswith(str(root_c))
+    # 请求字段只是一次性覆盖：生效根仍是 override（root_b）
+    assert client.get(f"{_BASE}/dataset-root").json() == {
+        "root": str(root_b), "is_default": False}
+
+
+def test_datasets_response_has_no_overlap_key(client):
+    """交集口径退役（数据集列表优化 Task 2）：datasets 响应零库依赖——
+    起跑（xlsx 库进入进程）前后都不含 library_overlap 键，列表与
+    remember 的「当前标签库」状态无关。"""
+    root = Path(client.app.state.settings.eval_dataset_root)
+    _write_dataset(root)
+    # 库文件就位但未起跑：库未进入进程
+    (root / "library.xlsx").write_bytes(_eval_xlsx_bytes())
+    rows = client.get(f"{_BASE}/datasets").json()
+    assert "library_overlap" not in rows[0]
+    r = _start_run(client)
+    assert r.status_code == 200
+    run_id = r.json()["run_id"]
+    _await_terminal(client, run_id)
+    _await_busy_released(client.app.state.closed_eval)
+    # 起跑后库已 remember 进进程：列表依旧零库依赖（不再读库算交集）
+    rows = client.get(f"{_BASE}/datasets").json()
+    assert "library_overlap" not in rows[0]
 
 
 # ---------------------------------------------------------------- 端到端
@@ -461,12 +630,7 @@ def test_dataset_root_default_and_switch(client, tmp_path):
 def test_admin_only_all_endpoints(client):
     """全部 13 端点仅 admin：建 reviewer → 换登录态 → 逐一 403。"""
     _seed_dataset_and_library(client)
-    assert client.post("/api/v1/users", json={
-        "username": "bob", "password": "pw-bob-1", "role": "reviewer"
-    }).status_code == 200
-    client.post("/api/v1/auth/logout")
-    client.post("/api/v1/auth/login",
-                json={"username": "bob", "password": "pw-bob-1"})
+    become_reviewer(client)
 
     run_id = "run-anything"
     checks = [
@@ -990,12 +1154,7 @@ def test_llm_raw_admin_gate(client):
     _write_llm_raw(d)
     url = f"{_BASE}/runs/{_MOVIES_RUN}/movies/tt0000001/llm-raw"
     assert client.get(url).status_code == 200  # admin 登录态（client fixture）
-    assert client.post("/api/v1/users", json={
-        "username": "bob", "password": "pw-bob-1", "role": "reviewer"
-    }).status_code == 200
-    client.post("/api/v1/auth/logout")
-    client.post("/api/v1/auth/login",
-                json={"username": "bob", "password": "pw-bob-1"})
+    become_reviewer(client)
     assert client.get(url).status_code == 403
     client.post("/api/v1/auth/logout")
     assert client.get(url).status_code == 401
@@ -1084,29 +1243,36 @@ _OPEN_DYNAMIC_DIR = {
     "description": "开放评测单测用可扩展目录",
     "aliases": [],
 }
+_OPEN_SEED_TAG = {
+    "tag_id": "t-open-eval-seed", "dir_id": "dir_open_eval",
+    "tag_name": "过往回忆", "tag_type": "val_fixed",
+    "description": "角色回顾过去发生的经历", "status": "active",
+}
 
 
-def _seed_open_dataset_and_library(client: TestClient) -> None:
-    """迷你 MovieTags + 含可扩展目录的评测库（兼顾 closed 跨服务互斥与 open 生成）。"""
-    from tests.library_fixture import library_root, write_library
-
-    _write_dataset(Path(client.app.state.settings.eval_dataset_root))
-    write_library(
-        library_root(),
+def _seed_open_dataset_and_library(client: TestClient) -> Path:
+    """迷你 MovieTags + 含可扩展目录的评测库 xlsx（兼顾 closed 跨服务互斥
+    与 open 生成）。库写 eval 根 library.xlsx（Task 10 三路径输入口径，
+    DB 不灌评测库）。"""
+    root = Path(client.app.state.settings.eval_dataset_root)
+    _write_dataset(root)
+    path = root / "library.xlsx"
+    path.write_bytes(_eval_xlsx_bytes(
         dirs=[*_EVAL_DIRS, _OPEN_DYNAMIC_DIR],
-        tags=[*_EVAL_TAGS, {
-            "tag_id": "t-open-eval-seed", "dir_id": "dir_open_eval",
-            "tag_name": "过往回忆", "tag_type": "val_fixed",
-            "description": "角色回顾过去发生的经历", "status": "active",
-        }],
-    )
+        tags=[*_EVAL_TAGS, _OPEN_SEED_TAG]))
+    client.app.state.closed_eval.current_library = library_from_xlsx(
+        path.read_bytes())
+    return path
 
 
 def _open_start_run(client: TestClient, dataset: str = "emotion",
                     movies: dict | None = None, **extra) -> dict:
-    """open 起跑（默认 all 模式）→ 响应 body（断言 200 由调用方按需做）。"""
+    """open 起跑（默认 all 模式）→ 响应 body（断言 200 由调用方按需做）。
+
+    library_xlsx_path 缺省指向种子库文件（Task 10 起必填）。"""
     payload = {"dataset": dataset,
-               "movies": movies or {"mode": "all"}, **extra}
+               "movies": movies or {"mode": "all"},
+               "library_xlsx_path": _library_xlsx_path(client), **extra}
     return client.post(f"{_OPEN}/runs", json=payload)
 
 
@@ -1499,12 +1665,7 @@ def test_open_admin_403_401(client):
     """open 端点族 11 个全部仅 admin：reviewer → 403（require_admin）；
     未登录 → 401（get_current_user 先行短路）。"""
     _seed_dataset_and_library(client)
-    assert client.post("/api/v1/users", json={
-        "username": "bob", "password": "pw-bob-1", "role": "reviewer"
-    }).status_code == 200
-    client.post("/api/v1/auth/logout")
-    client.post("/api/v1/auth/login",
-                json={"username": "bob", "password": "pw-bob-1"})
+    become_reviewer(client)
     run_id = "run-anything"
     checks = [
         lambda: client.get(f"{_OPEN}/dataset-root"),
@@ -1547,7 +1708,7 @@ class _CannedWebsearchProducer:
     builds_prompt = True
     prompt_version = "websearch-fake-v1"
 
-    def produce(self, spec, session, llm, embedder, trace=None):
+    def produce(self, spec, llm, embedder, trace=None):
         from tagplatform.services.generation.base import (
             Evidence, ProducedTag)
 
@@ -1594,9 +1755,12 @@ def _fake_producer_module(monkeypatch, producer) -> None:
 
 def _websearch_start_run(client: TestClient, dataset: str = "emotion",
                          movies: dict | None = None, **extra):
-    """websearch 起跑（默认 all 模式）→ 响应。"""
+    """websearch 起跑（默认 all 模式）→ 响应。
+
+    library_xlsx_path 缺省指向种子库文件（Task 10 起必填）。"""
     payload = {"dataset": dataset,
-               "movies": movies or {"mode": "all"}, **extra}
+               "movies": movies or {"mode": "all"},
+               "library_xlsx_path": _library_xlsx_path(client), **extra}
     return client.post(f"{_WEBSEARCH}/runs", json=payload)
 
 
@@ -1678,7 +1842,8 @@ def test_websearch_start_busy_409_cross_service(client, monkeypatch):
     _fake_producer_module(monkeypatch, _CannedWebsearchProducer())
     try:
         closed_start = client.post(f"{_BASE}/runs", json={
-            "dataset": "emotion", "movies": {"mode": "all"}})
+            "dataset": "emotion", "movies": {"mode": "all"},
+            "library_xlsx_path": _library_xlsx_path(client)})
         assert closed_start.status_code == 200
         blocked = _websearch_start_run(client)
         assert blocked.status_code == 409
@@ -1699,9 +1864,9 @@ def test_websearch_cancel_and_delete(client, monkeypatch):
     gate = threading.Event()
 
     class _GateProducer(_CannedWebsearchProducer):
-        def produce(self, spec, session, llm, embedder, trace=None):
+        def produce(self, spec, llm, embedder, trace=None):
             gate.wait(10)
-            return super().produce(spec, session, llm, embedder, trace)
+            return super().produce(spec, llm, embedder, trace)
 
     _fake_producer_module(monkeypatch, _GateProducer())
     start = _websearch_start_run(client)
@@ -1782,12 +1947,7 @@ def test_websearch_run_dir_guard(client):
 def test_websearch_admin_403_401(client):
     """websearch 端点族 10 个全部仅 admin：reviewer → 403；未登录 → 401。"""
     _seed_dataset_and_library(client)
-    assert client.post("/api/v1/users", json={
-        "username": "bob2", "password": "pw-bob-2", "role": "reviewer"
-    }).status_code == 200
-    client.post("/api/v1/auth/logout")
-    client.post("/api/v1/auth/login",
-                json={"username": "bob2", "password": "pw-bob-2"})
+    become_reviewer(client)
     run_id = "run-anything"
     checks = [
         lambda: client.get(f"{_WEBSEARCH}/dataset-root"),

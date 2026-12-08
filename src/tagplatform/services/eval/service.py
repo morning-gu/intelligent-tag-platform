@@ -3,13 +3,17 @@
 干跑运行器（Task 4）
 ====================
 
-起跑校验（spec 钉死顺序）→ 起跑时 `load_assembly_context` 装配**一次**
-（快照语义，四层重构 Task 5：库/策略/生产器/模板常量在起跑时定格，随
-_EvalJob 快照携带）→ daemon worker 持线程池逐片生成 → 终态落盘。
-每片走与正式生成**零漂移**的路径：`build_spec`（同一装配函数对的纯内存
-第二级，起跑快照渲染 content 文本）→ `ClosedTagProducer.produce`（producer
-本就不落库——落库是正式执行器的职责），所以干跑全程对业务表只读（DB
-零写入红线，且干跑循环零 DB 交互——装配只在起跑发生一次），评测
+起跑校验（spec 钉死顺序）→ 起跑时 `load_assembly_context("closed",
+library=...)` 装配**一次**（快照语义，四层重构 Task 5：库/策略/生产器/模板
+常量在起跑时定格，随 _EvalJob 快照携带）→ daemon worker 持线程池逐片生成
+→ 终态落盘。库快照来自起调用方显式传入的 `library` 形参（数据层重构
+Task 10：编排层 library_from_xlsx 读磁盘 xlsx 桥接成 TagLibrary——评测链
+零 DB，本服务不再回落 tag_catalog/tag_define；不传 → 「标签库未就绪」
+校验失败）。每片走与正式生成**零漂移**的路径：`build_spec`（同一装配函数
+对的纯内存第二级，起跑快照渲染 content 文本）→
+`ClosedTagProducer.produce`（producer 本就不落库——落库是正式执行器的
+职责），所以干跑全程对业务表只读（DB 零写入红线，且干跑循环零 DB 交互
+——装配只在起跑发生一次），评测
 产物只写 `settings.eval_output_root/<run_id>/`（七个固定文件外，管线
 追踪起另有 llm_raw/{tt}.json 每片原始输出，管线追踪 Task 2）：起跑即写
 meta.json 骨架（status=running——进程中断可被历史扫描标 interrupted）
@@ -76,10 +80,11 @@ from tagplatform.services.eval.closed_ranking import (
 )
 from tagplatform.services.eval.dataset import (
     _gt_path,
-    load_gt,
+    load_gt_file,
     load_movie_content,
     scan_datasets,
     select_movies,
+    usable_movies,
 )
 from tagplatform.services.eval.report import (
     _dump_json,
@@ -92,6 +97,7 @@ from tagplatform.services.generation.assemble import (
     load_assembly_context,
 )
 from tagplatform.services.generation.trace import ProduceTrace
+from tagplatform.services.tags.library import TagLibrary
 from tagplatform.settings import Settings
 
 __all__ = [
@@ -226,9 +232,11 @@ def _produced_rows(tags: list) -> list[dict]:
 class ClosedEvalService:
     """闭环评测干跑运行器：起跑校验 → 线程池逐片生成 → 终态落盘。
 
-    DB 零写入红线（spec §5/§9）：起跑时 `load_assembly_context` 装配一次
-    （Task 5 快照语义），`_run_movie` 只调 `build_spec`（起跑快照纯内存
-    渲染）与 `context.producer.produce`（producer 不落库——落库是正式
+    DB 零写入红线（spec §5/§9）：起跑时 `load_assembly_context("closed",
+    library=...)` 装配一次（Task 5 快照语义；Task 10 起库经 start 的
+    library 形参显式传入——编排层 library_from_xlsx 桥接，装配零 DB），
+    `_run_movie` 只调 `build_spec`（起跑快照纯内存渲染）与
+    `context.producer.produce`（producer 不落库——落库是正式
     执行器的事），干跑循环全程零 DB 交互；评测唯一的写盘位置是
     `settings.eval_output_root/<run_id>/`。与正式生成复用同一装配函数对
     与 producer，评测结果因此可直接对照生产口径。
@@ -248,10 +256,10 @@ class ClosedEvalService:
     """
 
     def __init__(self, llm, embedder, settings: Settings) -> None:
-        """session_factory 参数已随四层重构 Task 11 裁定删除：Task 5 装配
-        两级化后干跑循环零 DB（起跑装配走全局引擎，见 load_assembly_context），
-        服务体内不再开会话，该参数自池饿死改造时代起零消费者（仅赋值从不
-        读取），删除为零行为变化。"""
+        """旧 DB 会话工厂形参已随四层重构 Task 11 裁定删除（自池饿死改造
+        时代起零消费者，仅赋值从不读取，删除为零行为变化）；Task 5 装配
+        两级化后干跑循环零 DB，Task 10 起装配输入也零 DB——库经 start 的
+        library 形参显式传入（见 remember_library 注释）。"""
         self.settings = settings
         self._llm = llm
         self._embedder = embedder
@@ -265,7 +273,13 @@ class ClosedEvalService:
         self.busy_probe = None
         # 数据集根页面级 override（POST /eval/closed/dataset-root 写入）：
         # 进程内生效，重启回落 settings 默认；起跑时经 effective_root 快照
+        # （Task 10 起 start 的 dataset_root 形参是优先级更高的第三入口）
         self.dataset_root_override: str | None = None
+        # 当前标签库（Task 10）：closed 起跑随 library 形参更新的库快照——
+        # 评测链零 DB 后库只随起跑进入进程，movies 端点（badcase 视图）的
+        # gt∩库相关集与 misses 名称回填按它算（datasets 列表的交集口径
+        # 已随「gt 非必选与数据集交集退役」删除，本状态不再喂列表）
+        self.current_library: TagLibrary | None = None
 
     @property
     def effective_root(self) -> str:
@@ -274,32 +288,69 @@ class ClosedEvalService:
                 if self.dataset_root_override is not None
                 else self.settings.eval_dataset_root)
 
+    def remember_library(self, library: TagLibrary) -> None:
+        """记录「当前标签库」（进程内）：起跑传入的库快照。
+
+        数据层重构 Task 10 口径：评测链零 DB，库只随起跑进入进程——
+        movies 端点（badcase 视图）的 gt∩库相关集与 misses 名称回填不再
+        读 tag_catalog/tag_define，改读本属性（未起跑 → None，按空库如实
+        反映）。datasets 列表的交集口径已退役（不再读本属性）。
+        """
+        self.current_library = library
+
     # ---------------------------------------------------------------- 对外接口
 
     def start(self, dataset_id: str, movies: dict,
               concurrency: int = DEFAULT_CONCURRENCY, *,
+              library: TagLibrary | None = None,
+              gt_path: str | None = None,
+              dataset_root: str | None = None,
               wait: bool = False) -> str:
         """起一次评测 run（校验 → 注册 → 骨架 → daemon worker）→ run_id。
+
+        三路径输入（数据层重构 Task 10，编排层已完成输入校验后调用）：
+
+        - `library`：起跑库快照（编排层 library_from_xlsx 读磁盘 xlsx 的
+          桥接结果）——评测链零 DB 的库唯一来源，缺省 None → 「库未就绪」
+          校验失败（不再回落 tag_catalog/tag_define）；
+        - `gt_path`：显式 gt 文件路径（优先）；缺省按 root/gt/{dataset_id}
+          .csv 推导（兼容口径：老调用只传 dataset id）；
+        - `dataset_root`：起跑数据集根（请求级，优先于
+          effective_root 的进程 override/settings——起跑快照进 job）。
 
         自定义 θ/K 档位退役（报告重设计 2026-12-01）：档位全局固定
         （closed_ranking 常量三档），meta 落固定值供展示、worker 装配
         报告走常量——用户 spec「启动阈值：档位只设置三档」。
 
-        校验序（spec 钉死）：数据集存在 → 影片集（select_movies，custom
-        越权/未知模式在此报错）→ gt 可读 → 库就绪 → 库∩gt 非空 →
+        校验序（spec 钉死）：数据集/gt 可读 → 影片集（select_movies，
+        custom 越权/未知模式在此报错）→ 并发 ≥1 → 库就绪 → 库∩gt 非空 →
         Busy（自有活跃 + 对端评测服务 probe）。校验失败抛
         `EvalValidationError`（不占 busy 位）；已有 run 在跑抛
         `RunBusyError`。`wait=True` 供测试同步等完（join
         worker 线程后返回）。
         """
-        root = self.effective_root
-        info = next((i for i in scan_datasets(root, set())
-                     if i.id == dataset_id), None)
-        if info is None:
-            raise EvalValidationError(
-                f"评测数据集不存在或不可解析：{dataset_id!r}（{root}）")
+        root = dataset_root if dataset_root else self.effective_root
+        if library is None:
+            # 评测链零 DB（Task 10）：库必须显式传入——编排层总是传
+            # library_from_xlsx 的桥接结果，直接调用方漏传按库未就绪报错
+            raise EvalValidationError("标签库未就绪，无法启动闭环评测")
+        # gt：显式路径优先；缺省按 dataset id 走扫描校验（兼容口径——
+        # 未知/畸形 dataset 的报错文案与既往一致），再统一按文件读表
+        if gt_path is None:
+            info = next((i for i in scan_datasets(root)
+                         if i.id == dataset_id), None)
+            if info is None:
+                raise EvalValidationError(
+                    f"评测数据集不存在或不可解析：{dataset_id!r}（{root}）")
+            gt_file = _gt_path(root, dataset_id)
+        else:
+            gt_file = gt_path
         try:
-            selected = select_movies(info.usable_movies,
+            gt = load_gt_file(gt_file)
+        except ValueError as exc:
+            raise EvalValidationError(str(exc)) from None
+        try:
+            selected = select_movies(usable_movies(root, gt),
                                      (movies or {}).get("mode"),
                                      (movies or {}).get("ids"))
         except ValueError as exc:
@@ -308,14 +359,10 @@ class ClosedEvalService:
             raise EvalValidationError("评测影片集为空：选片结果 0 部")
         if concurrency < 1:
             raise EvalValidationError(f"concurrency 必须 ≥ 1（收到 {concurrency}）")
-        try:
-            gt = load_gt(root, dataset_id)
-        except ValueError as exc:
-            raise EvalValidationError(str(exc)) from None
-        # 装配一次（Task 5 快照语义）：库/策略/生产器/模板常量在起跑时
-        # 定格——干跑循环只走 build_spec（纯内存），run 中途改库行/换模板
-        # 不影响本 run 产出（Review Focus #4 的结构保证）
-        context = load_assembly_context("closed")
+        # 装配一次（Task 5 快照语义 + Task 10 零 DB）：库/策略/生产器/模板
+        # 常量在起跑时定格——干跑循环只走 build_spec（纯内存），run 中途
+        # 改库行/换模板不影响本 run 产出（Review Focus #4 的结构保证）
+        context = load_assembly_context("closed", library=library)
         if context.library is None:
             raise EvalValidationError("标签库未就绪，无法启动闭环评测")
         library = context.library
@@ -328,10 +375,9 @@ class ClosedEvalService:
                 "全 0 指标的假报告")
 
         # run 上下文快照（口径起跑时定格；纯读，失败前置到校验段）
-        gt_path = _gt_path(root, dataset_id)
         n_rows = sum(len(row) for row in gt.values())
         try:
-            with open(gt_path, "rb") as f:
+            with open(gt_file, "rb") as f:
                 gt_sha8 = hashlib.sha256(f.read()).hexdigest()[:8]
         except OSError:
             gt_sha8 = ""
@@ -361,10 +407,13 @@ class ClosedEvalService:
                 failed=0, started_at=started_at)
             self._cancel_events[run_id] = threading.Event()
             self._active_run_id = run_id
+        # run 实际启动后才更新「当前标签库」（校验失败/忙时不覆盖——
+        # gt∩库相关集/misses 名称回填的口径源随最近一次成功起跑走）
+        self.remember_library(library)
 
         meta = {
             "run_id": run_id,
-            "dataset": {"id": dataset_id, "gt_path": gt_path,
+            "dataset": {"id": dataset_id, "gt_path": gt_file,
                         "gt_sha8": gt_sha8, "n_rows": n_rows},
             "library": {"version": library.version,
                         "n_dirs": len(library.dirs()),
@@ -710,10 +759,10 @@ class ClosedEvalService:
         干跑循环全程零 DB 交互：库/模板/策略随 job.context 起跑快照携带
         （Task 5 快照语义——装配后变更库行，干跑产出不变），池饿死事故
         （2026-11-21：会话横跨 produce 占死 QueuePool）的"produce 不持
-        会话"纪律由结构保证——循环里根本没有会话可持。produce 第二参传
-        None（producer 本不落库；未来 producer 改用会话会以 AttributeError
-        显式失败，不静默漂移）。内容从起跑快照根加载（job.dataset_root）
-        ——运行中切 override 不影响本 run。
+        会话"纪律由结构保证——循环里根本没有会话可持，且 Task 4 起
+        produce 协议已无 session 形参（producer 本不落库——未来 producer
+        改用会话得先改协议签名，不会静默漂移）。内容从起跑快照根加载
+        （job.dataset_root）——运行中切 override 不影响本 run。
 
         管线追踪（Task 2）：每 attempt 新建 ProduceTrace 传入 produce
         （trace=sink）——成功 attempt 的 snapshot() 随 MovieResult 带回，
@@ -736,7 +785,7 @@ class ClosedEvalService:
                                   task_id=f"eval-{job.run_id}", asset_id=tt,
                                   run_id=f"{job.run_id}:{tt}")
                 tags = job.context.producer.produce(
-                    spec, None, self._llm, self._embedder, trace=sink)
+                    spec, self._llm, self._embedder, trace=sink)
                 produced = _produced_rows(tags)
                 trace = sink.snapshot()
                 self._write_llm_raw(job, tt, sink.raw_rows())

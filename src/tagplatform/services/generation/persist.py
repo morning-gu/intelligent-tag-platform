@@ -40,7 +40,8 @@ from tagplatform.services.generation.provenance import CandidateProvenance
 FINALIZED_STATUSES = ("approved", "rejected")
 # 系统自动判定的审核人标识
 SYSTEM_REVIEWER = "system"
-# 合法产出来源（= 任务 mode，落 pre_asset_tag.origin，入库后不可变）
+# 合法产出来源（= 任务 mode / run 的生成模式，落 pre_asset_tag.origin，
+# 入库后不可变）
 LEGAL_ORIGINS = ("closed", "open", "websearch")
 # 库内命中即自动通过的来源：只有 open 走这条"重复不入审"口径。
 # websearch 的素材来源虽然是库内标签，但"该片是否改编自它"要人确认，
@@ -127,14 +128,21 @@ def _auto_comment(tag: ProducedTag) -> str:
 def persist_tags(
     session: Session,
     asset_id: str,
-    task_id: str,
     tags: list[ProducedTag],
     origin: str,
+    *,
+    asset_name: str = "",
+    run_id: str | None = None,
 ) -> PersistSummary:
     """把 Producer 产出写进 `pre_asset_tag`（不 commit，调用方统一提交）。
 
-    origin：任务模式（closed / open / websearch），即行的产出来源，落库后
+    origin：生成模式（closed / open / websearch），即行的产出来源，落库后
     不可变；只有 `AUTO_APPROVE_ORIGINS` 里的来源会让库内命中直接通过。
+
+    `asset_name` / `run_id`（Task 6 增参）：入库行携带资产名快照与 run
+    回指——行自描述资产（asset_id 无资产行外键）；run 链路
+    （`GenerationImportRepository.import_run`）传 meta 的 run_id。旧
+    任务链的 `task_id` 形参与列已删除，v4_0001 基线不含（Task 14）。
     """
     if origin not in LEGAL_ORIGINS:
         raise ValueError(
@@ -209,6 +217,8 @@ def persist_tags(
 
         row = PreAssetTag(
             asset_id=asset_id,
+            asset_name=asset_name,
+            run_id=run_id,
             target_type=target_type,
             target_id=target_id,
             origin=origin,
@@ -219,7 +229,6 @@ def persist_tags(
             review_status=status,
             reviewer_id=SYSTEM_REVIEWER if status == "approved" else None,
             review_comment=comment,
-            task_id=task_id,
             created_at=now,
             updated_at=now,
             **values,

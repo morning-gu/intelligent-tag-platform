@@ -16,6 +16,7 @@ Mock 说明：`MOCK_LLM` 对生成 prompt 固定返回三个候选（多线叙�
 import json
 from concurrent.futures import Future
 from contextlib import nullcontext
+from pathlib import Path
 
 import pytest
 from conftest import MOCK_EMBEDDER, MOCK_LLM
@@ -30,6 +31,7 @@ from tagplatform.services.generation.open.mtg.catalog_align import Alignment, BA
 from tagplatform.services.generation.open.mtg.merge import MergedCandidate
 from tagplatform.services.generation.open.mtg.web_candidates import WebSearch
 from tagplatform.services.generation.open.producer import OpenTagProducer
+from tagplatform.services.runs.protocol import generation_audit_root
 from tagplatform.capabilities.llm.client import LLMResponse
 from tagplatform.services.tags.library import library_index, try_load_library
 from tagplatform.settings import Settings
@@ -47,14 +49,23 @@ def _build_spec(session, content_fixture, run_id: str, policy=None) -> Generatio
 
 @pytest.fixture
 def mtg_settings(tmp_path, monkeypatch):
-    """隔离 settings：mock 判定、报告落临时目录、数据集指向空目录。"""
+    """隔离 settings：mock 判定、输出根落临时目录、数据集指向空目录。
+
+    审计落盘目录 = output_root/generation/audit（无 run 目录时的兜底，
+    数据层重构 Task 2），读侧经 `_audit_dir(tmp_path)` 取同一路径。
+    """
     settings = Settings(
         use_mock_llm=True,
         dataset_root=str(tmp_path / "movienet"),
-        mtg_report_dir=str(tmp_path / "audit"),
+        output_root=str(tmp_path / "outputs"),
     )
     monkeypatch.setattr(mtg_pipeline, "get_settings", lambda: settings)
     return settings
+
+
+def _audit_dir(tmp_path) -> Path:
+    """mtg_settings 夹具下流水线审计的落盘目录（output_root 派生）。"""
+    return generation_audit_root(tmp_path / "outputs")
 
 
 class _JudgeClient:
@@ -143,7 +154,7 @@ class _FixedGenLLM:
 def test_open_end_to_end(session, content_fixture, mtg_settings, tmp_path):
     """单场资产只生成场景级标签，judge 全过后输出带证据的候选。"""
     spec = _build_spec(session, content_fixture, run_id="r1")
-    out = OpenTagProducer().produce(spec, session, MOCK_LLM, MOCK_EMBEDDER)
+    out = OpenTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
 
     assert len(out) == 1
     assert out[0].tag_name in {"多线叙事", "情感张力", "视听风格"}
@@ -155,7 +166,7 @@ def test_open_end_to_end(session, content_fixture, mtg_settings, tmp_path):
     assert all(e.scene_id in scene_ids for t in out for e in t.evidence)
 
     # 单场不具备全片级标签的跨场证据条件。
-    report = json.loads((tmp_path / "audit" / "t-r1.json").read_text(encoding="utf-8"))
+    report = json.loads((_audit_dir(tmp_path) / f"{spec.asset_id}.json").read_text(encoding="utf-8"))
     assert report["version"] == OpenTagProducer.prompt_version
     assert [run["scope"] for run in report["runs"]] == ["scene"]
     assert {m["runs"] for m in report["merged"]} == {1}
@@ -177,7 +188,7 @@ def test_open_judge_rejected_dropped(session, content_fixture, mtg_settings):
     """judge 给低 relevance 分（<3）→ 不进审核队列。"""
     spec = _build_spec(session, content_fixture, run_id="r2")
     out = OpenTagProducer().produce(
-        spec, session, MOCK_LLM, MOCK_EMBEDDER,
+        spec, MOCK_LLM, MOCK_EMBEDDER,
         judge_client=_JudgeClient(relevance=1))
     assert out == []
 
@@ -186,7 +197,7 @@ def test_open_judge_null_score_dropped(session, content_fixture, mtg_settings):
     """judge 某维给 null（材料不足以区分相邻档）→ 按未过线淘汰，不猜分放行。"""
     spec = _build_spec(session, content_fixture, run_id="r2b")
     out = OpenTagProducer().produce(
-        spec, session, MOCK_LLM, MOCK_EMBEDDER,
+        spec, MOCK_LLM, MOCK_EMBEDDER,
         judge_client=_JudgeClient(relevance=None))
     assert out == []
 
@@ -195,12 +206,11 @@ def test_open_judge_semantics_floor(session, content_fixture, mtg_settings):
     """semantics=2（名称边界模糊）< 3 → 淘汰；=3 保留。"""
     spec = _build_spec(session, content_fixture, run_id="r2c")
     out = OpenTagProducer().produce(
-        spec, session, MOCK_LLM, MOCK_EMBEDDER,
+        spec, MOCK_LLM, MOCK_EMBEDDER,
         judge_client=_JudgeClient(semantics=2))
     assert out == []
     kept = OpenTagProducer().produce(
-        _build_spec(session, content_fixture, run_id="r2d"),
-        session, MOCK_LLM, MOCK_EMBEDDER,
+        _build_spec(session, content_fixture, run_id="r2d"), MOCK_LLM, MOCK_EMBEDDER,
         judge_client=_JudgeClient(semantics=3))
     assert len(kept) == 1
 
@@ -209,22 +219,20 @@ def test_open_judge_value_floor(session, content_fixture, mtg_settings):
     """加权聚合价值分 < 2.0 → 淘汰；>= 2.0 → 保留（支持两位小数阈值）。"""
     spec = _build_spec(session, content_fixture, run_id="r2e")
     out = OpenTagProducer().produce(
-        spec, session, MOCK_LLM, MOCK_EMBEDDER,
+        spec, MOCK_LLM, MOCK_EMBEDDER,
         judge_client=_JudgeClient(value=1))
     assert out == []
     # content 权重 (0.30, 0.40, 0.30): (2, 2, 1) -> 1.70 < 2.0 淘汰
     out_float = OpenTagProducer().produce(
         _build_spec(session, content_fixture, run_id="r2e2",
-                    policy=GenerationPolicy(dir_ids=["dir_theme"])),
-        session, MOCK_LLM, MOCK_EMBEDDER,
+                    policy=GenerationPolicy(dir_ids=["dir_theme"])), MOCK_LLM, MOCK_EMBEDDER,
         judge_client=_JudgeClient(
             value={"presentation": 2, "search": 2, "recommendation": 1}))
     assert out_float == []
     # content 权重 (0.30, 0.40, 0.30): (3, 2, 1) -> 2.00 >= 2.0 保留
     kept = OpenTagProducer().produce(
         _build_spec(session, content_fixture, run_id="r2f",
-                    policy=GenerationPolicy(dir_ids=["dir_theme"])),
-        session, MOCK_LLM, MOCK_EMBEDDER,
+                    policy=GenerationPolicy(dir_ids=["dir_theme"])), MOCK_LLM, MOCK_EMBEDDER,
         judge_client=_JudgeClient(
             value={"presentation": 3, "search": 2, "recommendation": 1}))
     assert len(kept) == 1
@@ -234,14 +242,13 @@ def test_open_judge_low_confidence_not_dropped(session, content_fixture, mtg_set
     """judge 只按三维分/摘录/目录契合过滤，低 confidence 不再触发淘汰。"""
     spec = _build_spec(session, content_fixture, run_id="r3")
     low = OpenTagProducer().produce(
-        spec, session, MOCK_LLM, MOCK_EMBEDDER,
+        spec, MOCK_LLM, MOCK_EMBEDDER,
         judge_client=_JudgeClient(confidence=0.2))
     assert len(low) == 1
     assert {t.confidence for t in low} == {0.2}
 
     kept = OpenTagProducer().produce(
-        _build_spec(session, content_fixture, run_id="r3b"),
-        session, MOCK_LLM, MOCK_EMBEDDER,
+        _build_spec(session, content_fixture, run_id="r3b"), MOCK_LLM, MOCK_EMBEDDER,
         judge_client=_JudgeClient(confidence=0.6))
     assert len(kept) == 1
     assert {t.confidence for t in kept} == {0.6}
@@ -251,7 +258,7 @@ def test_open_missing_verdict_dropped(session, content_fixture, mtg_settings):
     """judge 漏判某候选（omit）→ 该候选按未返回处理，淘汰。"""
     spec = _build_spec(session, content_fixture, run_id="r4")
     out = OpenTagProducer().produce(
-        spec, session, MOCK_LLM, MOCK_EMBEDDER,
+        spec, MOCK_LLM, MOCK_EMBEDDER,
         judge_client=_JudgeClient(omit="情感张力"))
     assert len(out) == 1 and out[0].tag_name in {"多线叙事", "视听风格"}
 
@@ -261,7 +268,7 @@ def test_open_judge_echoing_full_line_still_matches(session, content_fixture,
     """judge 把整行候选抄进 tag（真实调用出现过）→ 仍能对齐，不误判"未返回"。"""
     spec = _build_spec(session, content_fixture, run_id="r10")
     out = OpenTagProducer().produce(
-        spec, session, MOCK_LLM, MOCK_EMBEDDER,
+        spec, MOCK_LLM, MOCK_EMBEDDER,
         judge_client=_JudgeClient(echo_full=True))
     assert len(out) == 1
     assert out[0].tag_name in {"多线叙事", "情感张力", "视听风格"}
@@ -294,7 +301,7 @@ def test_open_judge_object_wrapped_output_still_parsed(session, content_fixture,
     for keyed in (False, True):
         spec = _build_spec(session, content_fixture, run_id="r11")
         out = OpenTagProducer().produce(
-            spec, session, MOCK_LLM, MOCK_EMBEDDER, judge_client=WrappedJudge(keyed))
+            spec, MOCK_LLM, MOCK_EMBEDDER, judge_client=WrappedJudge(keyed))
         assert len(out) == 1
 
 
@@ -306,7 +313,7 @@ def test_open_scene_evidence_stays_with_source(session, content_fixture, mtg_set
     generated = _FixedGenLLM(lambda run: [item] if ":scene-001-" in run else [])
     spec = _build_spec(session, content, "r12", GenerationPolicy(dir_ids=["dir_scene"]))
     out = OpenTagProducer().produce(
-        spec, session, generated, MOCK_EMBEDDER,
+        spec, generated, MOCK_EMBEDDER,
         judge_client=_JudgeClient(scenes=["tt0000003_story_001"]))
     assert len(out) == 1
     assert [e.scene_id for e in out[0].evidence] == ["tt0000003_story_000"]
@@ -320,7 +327,7 @@ def test_open_film_without_valid_evidence_dropped(session, content_fixture, mtg_
     spec = _build_spec(session, content, "r5", GenerationPolicy(dir_ids=["dir_theme"]))
     judge = _JudgeClient()
     assert OpenTagProducer().produce(
-        spec, session, garbage, MOCK_EMBEDDER, judge_client=judge) == []
+        spec, garbage, MOCK_EMBEDDER, judge_client=judge) == []
     assert judge.calls == 0
 
 
@@ -330,7 +337,7 @@ def test_open_catalog_match_sets_catalog_origin(session, content_fixture, mtg_se
                "tag_name": "多线叙事", "tag_type": "val_fixed",
                "description": "多线叙事", "status": "active"}])
     spec = _build_spec(session, content_fixture, run_id="r6")
-    out = OpenTagProducer().produce(spec, session, MOCK_LLM, MOCK_EMBEDDER)
+    out = OpenTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
     hits = [t for t in out if t.origin == "catalog"]
     assert len(hits) == 1
     assert hits[0].tag_id == "tag_cat_1"
@@ -344,15 +351,13 @@ def test_open_respects_max_final_tags(session, content_fixture, mtg_settings):
     content = _scene_content(content_fixture, "tt0000007", 2)
     full = OpenTagProducer().produce(
         _build_spec(session, content, run_id="r7-full",
-                    policy=GenerationPolicy(max_tags=30)),
-        session, MOCK_LLM, MOCK_EMBEDDER,
+                    policy=GenerationPolicy(max_tags=30)), MOCK_LLM, MOCK_EMBEDDER,
     )
     assert len(full) > 1
 
     capped = OpenTagProducer().produce(
         _build_spec(session, content, run_id="r7-cap",
-                    policy=GenerationPolicy(max_tags=1)),
-        session, MOCK_LLM, MOCK_EMBEDDER,
+                    policy=GenerationPolicy(max_tags=1)), MOCK_LLM, MOCK_EMBEDDER,
     )
     assert len(capped) == 1
 
@@ -370,7 +375,7 @@ def test_open_film_scope_needs_two_scenes(session, content_fixture, mtg_settings
         {"tag": "家族权力更迭", "scenes": scenes, "reason": "两场共同支撑"},
     ]
     llm = _FixedGenLLM(lambda run: film_items if ":film-dir-" in run else [])
-    out = OpenTagProducer().produce(spec, session, llm, MOCK_EMBEDDER,
+    out = OpenTagProducer().produce(spec, llm, MOCK_EMBEDDER,
                                     judge_client=_JudgeClient())
     assert [(tag.tag_name, tag.level) for tag in out] == [("家族权力更迭", "film")]
 
@@ -383,11 +388,11 @@ def test_open_film_keeps_scene_gate_after_passing_scores(
                        if ":film-dir-" in run else [])
     spec = _build_spec(session, content, "film-judge-scenes", GenerationPolicy(dir_ids=["dir_theme"]))
     out = OpenTagProducer().produce(
-        spec, session, llm, MOCK_EMBEDDER,
+        spec, llm, MOCK_EMBEDDER,
         judge_client=_JudgeClient(scenes=[scenes[0], scenes[0], "不存在的场景"]))
     assert out == []
     report = json.loads(
-        (tmp_path / "audit" / "t-film-judge-scenes.json").read_text(encoding="utf-8"))
+        (_audit_dir(tmp_path) / f"{spec.asset_id}.json").read_text(encoding="utf-8"))
     assert report["verdicts"][0]["score_pass"] is True
     assert report["verdicts"][0]["relevance"] == 4
     assert report["dropped"][0]["why"] == "全片级但只有单场支撑"
@@ -442,13 +447,13 @@ def test_open_two_rounds_use_isolated_scenes_and_share_content_directory_budget(
             items = [{"desc": f"{item['tag']}的通用释义", **item} for item in items]
             return LLMResponse(content=json.dumps({"tags": items}), usage={}, raw={}, ok=True)
 
-    out = OpenTagProducer().produce(spec, session, TwoRoundLLM(), MOCK_EMBEDDER,
+    out = OpenTagProducer().produce(spec, TwoRoundLLM(), MOCK_EMBEDDER,
                                     judge_client=_JudgeClient())
     assert [call.rsplit(":", 1)[1] for call in calls[:4]] == [
         "scene-001-dir-001", "scene-002-dir-001", "scene-003-dir-001", "film-dir-001"]
     assert {(tag.tag_name, tag.level) for tag in out} == {
         ("秩序崩解", "film"), ("人物蜕变", "film")}
-    report = json.loads((tmp_path / "audit" / "t-two-rounds.json").read_text(encoding="utf-8"))
+    report = json.loads((_audit_dir(tmp_path) / f"{spec.asset_id}.json").read_text(encoding="utf-8"))
     assert [(run["scope"], run["calls"], run["items"]) for run in report["runs"]] == [
         ("scene", 3, 2), ("film", 1, 3)]
     assert any(row["tag"] == "超出预算" and "2 条产出上限" in row["why"]
@@ -508,7 +513,7 @@ def test_open_web_candidates_share_judge_and_content_directory_cap(
         return result
 
     judge.complete = judge_with_two_film_scenes
-    out = OpenTagProducer().produce(spec, session, generated, MOCK_EMBEDDER, judge_client=judge)
+    out = OpenTagProducer().produce(spec, generated, MOCK_EMBEDDER, judge_client=judge)
     assert {t.tag_name: t.candidate_sources for t in out} == {
         "全场都懂": ["film", "web"], "名场面热句": ["web"],
     }
@@ -518,7 +523,7 @@ def test_open_web_candidates_share_judge_and_content_directory_cap(
     assert by_name["名场面热句"].level == "highlight"
     assert [item.scene_id for item in by_name["名场面热句"].evidence] == scenes[:1]
     assert by_name["名场面热句"].evidence[0].description == content.content.scenes[0].description
-    report = json.loads((tmp_path / "audit" / "t-web.json").read_text(encoding="utf-8"))
+    report = json.loads((_audit_dir(tmp_path) / f"{spec.asset_id}.json").read_text(encoding="utf-8"))
     assert report["accepted"][0]["merged_candidate_ids"] == ["web-1"]
     assert {row["tag"]: row["why"] for row in report["dropped"]
             if "2 条产出上限" not in row["why"]} == {
@@ -596,14 +601,14 @@ def test_open_semantic_dedup_filters_all_sources_before_library_alignment(
     judge.complete = score
     gen.complete = group
     monkeypatch.setattr(mtg_pipeline, "_align_and_verify_candidates", record_alignment)
-    out = OpenTagProducer().produce(spec, session, gen, MOCK_EMBEDDER, judge_client=judge)
+    out = OpenTagProducer().produce(spec, gen, MOCK_EMBEDDER, judge_client=judge)
 
     (request,) = dedup_inputs
     assert all(set(row) == {"id", "name", "description"} for row in request)
     scene_rep, film_name, web_name = [row["name"] for row in request]
     assert scene_rep in scene_names
     assert (film_name, web_name) == ("复仇失败", meme.term)
-    report = json.loads((tmp_path / "audit" / "t-semantic-dedup.json").read_text(encoding="utf-8"))
+    report = json.loads((_audit_dir(tmp_path) / f"{spec.asset_id}.json").read_text(encoding="utf-8"))
     assert report["clustering"]["input"] == 2
     dedup = report["semantic_dedup"]
     assert dedup["usage"]["calls"] == 1
@@ -689,19 +694,19 @@ def test_open_judge_score_does_not_depend_on_quote(session, content_fixture,
                                                     mtg_settings, tmp_path, quote):
     spec = _build_spec(session, content_fixture, run_id="rq1")
     out = OpenTagProducer().produce(
-        spec, session, MOCK_LLM, MOCK_EMBEDDER,
+        spec, MOCK_LLM, MOCK_EMBEDDER,
         judge_client=_JudgeClient(quote=quote))
     assert len(out) == 1
-    report = json.loads((tmp_path / "audit" / "t-rq1.json").read_text(encoding="utf-8"))
+    report = json.loads((_audit_dir(tmp_path) / f"{spec.asset_id}.json").read_text(encoding="utf-8"))
     assert all(row["relevance"] == 4 and "quote" not in row for row in report["verdicts"])
 
 
 def test_open_judge_requires_one_specific_use(session, content_fixture, mtg_settings, tmp_path):
     spec = _build_spec(session, content_fixture, run_id="rq3")
     out = OpenTagProducer().produce(
-        spec, session, MOCK_LLM, MOCK_EMBEDDER, judge_client=_JudgeClient(value=2))
+        spec, MOCK_LLM, MOCK_EMBEDDER, judge_client=_JudgeClient(value=2))
     assert out == []
-    report = json.loads((tmp_path / "audit" / "t-rq3.json").read_text(encoding="utf-8"))
+    report = json.loads((_audit_dir(tmp_path) / f"{spec.asset_id}.json").read_text(encoding="utf-8"))
     assert all(row["value"] == 2 and row["score_pass"] is False for row in report["verdicts"])
     assert all("呈现、搜索、推荐均低于 3 分" in row["why"] for row in report["dropped"])
 
@@ -714,7 +719,7 @@ def test_open_value_orders_queue(session, content_fixture, mtg_settings):
     items = [{"tag": tag, "desc": f"{tag}通用释义", "scenes": scenes} for tag in ("次要标签", "核心标签")]
     llm = _FixedGenLLM(lambda run: items if ":film-dir-" in run else [])
     out = OpenTagProducer().produce(
-        spec, session, llm, MOCK_EMBEDDER,
+        spec, llm, MOCK_EMBEDDER,
         judge_client=_JudgeClient(value_map={
             # content 权重 0.30/0.40/0.30 -> 核心标签=3.10, 次要标签=2.80
             "核心标签": {"presentation": 3, "search": 4, "recommendation": 2},
@@ -795,7 +800,7 @@ def test_content_top_ten_and_final_directory_caps_in_mixed_scope_task(
 def test_open_llm_failure_raises(session, content_fixture, mtg_settings):
     spec = _build_spec(session, content_fixture, run_id="r8")
     with pytest.raises(RuntimeError, match="LLM 调用失败"):
-        OpenTagProducer().produce(spec, session, _FailingLLM(), MOCK_EMBEDDER)
+        OpenTagProducer().produce(spec, _FailingLLM(), MOCK_EMBEDDER)
 
 
 def test_open_judge_parse_failure_raises(session, content_fixture, mtg_settings, tmp_path):
@@ -803,10 +808,10 @@ def test_open_judge_parse_failure_raises(session, content_fixture, mtg_settings,
     from tagplatform.services.generation.open.mtg.judge import JudgeError
     spec = _build_spec(session, content_fixture, run_id="r9")
     with pytest.raises(JudgeError):
-        OpenTagProducer().produce(spec, session, MOCK_LLM, MOCK_EMBEDDER,
+        OpenTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER,
                                   judge_client=_GarbageJudge())
 
-    audit = json.loads((tmp_path / "audit" / "t-r9.json").read_text(encoding="utf-8"))
+    audit = json.loads((_audit_dir(tmp_path) / f"{spec.asset_id}.json").read_text(encoding="utf-8"))
     assert {row["tag"] for row in audit["merged"]} == {"多线叙事", "情感张力", "视听风格"}
     assert all(row["scope"] == "scene" for row in audit["merged"])
     assert len(audit["judge_trace"]["errors"]) == 2
@@ -885,45 +890,47 @@ def test_plan_scene_frames_missing_annotation_is_empty(tmp_path, content_fixture
 
 def test_run_open_generation_honors_explicit_settings(session, content_fixture,
                                                      mtg_settings, tmp_path):
-    """显式传 run 级 settings 副本：审计重定向 + 文本模态，原报告目录零写入。
+    """显式传 run 级 settings 副本 + report_dir：审计重定向 + 文本模态，
+    回退目录零写入。
 
-    开放评测给每次 run 传 `get_settings()` 的 model_copy（只改模态与审计
-    目录），不得影响进程级配置——所以副本生效的同时，get_settings 指向
-    的原报告目录必须一个字节都不写。
+    开放评测给每次 run 传 `get_settings()` 的 model_copy（只改模态）与
+    report_dir=run 的 audit/（Task 2 参数化），不得影响进程级配置——
+    所以重定向生效的同时，get_settings 兜底的审计目录必须一个字节都
+    不写。
     """
     spec = _build_spec(session, content_fixture, run_id="r-explicit")
     run_settings = mtg_settings.model_copy(update={
-        "mtg_modalities": "script,dialogue",
-        "mtg_report_dir": str(tmp_path)})
-    out = OpenTagProducer().produce(spec, session, MOCK_LLM, MOCK_EMBEDDER,
-                                    settings=run_settings)
+        "mtg_modalities": "script,dialogue"})
+    out = OpenTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER,
+                                    settings=run_settings, report_dir=tmp_path)
 
     assert len(out) == 1
     assert out[0].tag_name in {"多线叙事", "情感张力", "视听风格"}
-    # 1) 审计恰一份，落在重定向目录（task_id 命名）。
+    # 1) 审计恰一份，落在重定向目录（按 spec 资产维度命名，Task 7 起）。
     audits = list(tmp_path.glob("*.json"))
-    assert [p.name for p in audits] == ["t-r-explicit.json"]
+    assert [p.name for p in audits] == [f"{spec.asset_id}.json"]
     # 2) 文本模态：视频帧相关字段为 0 / 只剩文本两模态。
     report = json.loads(audits[0].read_text(encoding="utf-8"))
     assert report["frames"] == 0
     assert report["params"]["modalities"] == ["dialogue", "script"]
-    # 3) settings 原 mtg_report_dir（回退路径的目标目录）无新文件——
-    #    连目录都不该建出来。
-    audit_dir = tmp_path / "audit"
+    # 3) report_dir 未传时的兜底目录（output_root/generation/audit）无新
+    #    文件——连目录都不该建出来。
+    audit_dir = _audit_dir(tmp_path)
     assert not audit_dir.exists() or list(audit_dir.iterdir()) == []
 
 
 def test_run_open_generation_settings_none_falls_back(session, content_fixture,
                                                       mtg_settings, tmp_path):
-    """settings=None：回落 get_settings()，行为与现状一致。
+    """settings=None：回落 get_settings()，审计落兜底目录。
 
     沿用 `mtg_settings` 夹具的 monkeypatch 风格：get_settings 返回定制
-    settings，settings=None 时审计必须落进它的报告目录——证明回退被使用。
+    settings，settings=None 时审计必须落进它派生的
+    output_root/generation/audit——证明回退被使用。
     """
     spec = _build_spec(session, content_fixture, run_id="r-fallback")
-    out = mtg_pipeline.run_open_generation(spec, session, MOCK_LLM,
+    out = mtg_pipeline.run_open_generation(spec, MOCK_LLM,
                                            MOCK_EMBEDDER, settings=None)
 
     assert len(out) == 1
     assert out[0].tag_name in {"多线叙事", "情感张力", "视听风格"}
-    assert (tmp_path / "audit" / "t-r-fallback.json").exists()
+    assert (_audit_dir(tmp_path) / f"{spec.asset_id}.json").exists()

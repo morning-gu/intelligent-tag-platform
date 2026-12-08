@@ -32,7 +32,7 @@ def mtg_settings(tmp_path, monkeypatch):
     settings = Settings(
         use_mock_llm=True,
         dataset_root=str(tmp_path / "movienet"),
-        mtg_report_dir=str(tmp_path / "audit"),
+        output_root=str(tmp_path / "outputs"),
     )
     monkeypatch.setattr(mtg_pipeline, "get_settings", lambda: settings)
     return settings
@@ -173,7 +173,7 @@ def test_pipeline_uses_model_desc_without_extra_call(session, content_fixture,
         [_tag(desc="以多条时间线并行推进的叙事结构")],
         descs=[("多线叙事", "不该被用到")])
     out = OpenTagProducer().produce(
-        _spec(content_fixture, "d1"), session, llm, MOCK_EMBEDDER,
+        _spec(content_fixture, "d1"), llm, MOCK_EMBEDDER,
         judge_client=MOCK_LLM)
     assert len(out) == 1
     assert out[0].candidate_description == "以多条时间线并行推进的叙事结构"
@@ -184,7 +184,7 @@ def test_pipeline_uses_model_desc_without_extra_call(session, content_fixture,
 def test_pipeline_handles_missing_desc(session, content_fixture, mtg_settings, judge_enabled):
     llm = _TwoStageLLM([_tag()], descs=[("多线叙事", "以多条时间线并行推进的叙事结构")])
     out = OpenTagProducer().produce(
-        _spec(content_fixture, "d2"), session, llm, MOCK_EMBEDDER,
+        _spec(content_fixture, "d2"), llm, MOCK_EMBEDDER,
         judge_client=MOCK_LLM,
         settings=mtg_settings.model_copy(update={"mtg_judge_enabled": judge_enabled}))
     if judge_enabled:
@@ -202,6 +202,6 @@ def test_pipeline_drops_plot_style_desc_instead_of_storing_it(
     llm = _TwoStageLLM([_tag(desc=plot_style)],
                        descs=[("多线叙事", "示例电影的多线叙事")])  # 仍含片名
     out = OpenTagProducer().produce(
-        _spec(content_fixture, "d3"), session, llm, MOCK_EMBEDDER,
+        _spec(content_fixture, "d3"), llm, MOCK_EMBEDDER,
         judge_client=MOCK_LLM)
     assert out[0].candidate_description is None
