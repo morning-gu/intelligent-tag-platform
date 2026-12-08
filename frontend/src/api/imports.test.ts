@@ -1,7 +1,9 @@
-// 断言 multipart 上传载荷、导入任务列表、详情及撤销端点的契约。
+// 标签导入 API 契约测试（同步化 Task 12）：断言 multipart 上传载荷与
+// ImportSummary 响应映射。旧任务链端点（/import/tasks* 列表/详情/撤销/
+// 导出）已随任务表退役，仅剩同步上传一处。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiFetch } from './client'
-import { fetchImportTask, fetchImportTasks, importTags, revokeImportTask } from './imports'
+import { importTags, type ImportSummary } from './imports'
 
 vi.mock('./client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./client')>()
@@ -18,59 +20,29 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-describe('importTags multipart 上传', () => {
-  it('POST /api/v1/import/tasks：body 为含 file 字段的 FormData，响应回 task_id', async () => {
-    mockedApiFetch.mockResolvedValue({
-      task_id: 'imp-1',
-      status: 'processing',
-      file_name: 'tags.xlsx',
-      created_at: null,
-    } as never)
+describe('importTags 同步上传', () => {
+  it('POST /api/v1/imports：body 为含 file 字段的 FormData，响应回 ImportSummary', async () => {
+    const summary: ImportSummary = {
+      total: 10,
+      inserted: 8,
+      skipped: 2,
+      issues: [{ tag_name: '打斗', code: 'duplicate', detail: '与现有标签重复' }],
+      parse_errors: [
+        { row_number: 33, tag_name: null, code: 'missing_tag_name', detail: '标签名缺失' },
+      ],
+    }
+    mockedApiFetch.mockResolvedValue(summary as never)
 
     const file = new File(['fake-xlsx'], 'tags.xlsx')
     const response = await importTags(file)
 
     expect(mockedApiFetch).toHaveBeenCalledTimes(1)
     const [path, init] = mockedApiFetch.mock.calls[0] as [string, RequestInit]
-    expect(path).toBe('/api/v1/import/tasks')
+    expect(path).toBe('/api/v1/imports')
     expect(init.method).toBe('POST')
     expect(init.body).toBeInstanceOf(FormData)
     const form = init.body as FormData
     expect(form.get('file')).toBe(file)
-    expect(response.task_id).toBe('imp-1')
-    expect(response.status).toBe('processing')
-  })
-})
-
-describe('导入任务端点契约（v2：batches → tasks）', () => {
-  it('fetchImportTasks：GET /api/v1/import/tasks', async () => {
-    mockedApiFetch.mockResolvedValue([] as never)
-
-    await fetchImportTasks()
-
-    expect(mockedApiFetch).toHaveBeenCalledWith('/api/v1/import/tasks')
-  })
-
-  it('fetchImportTask：GET /api/v1/import/tasks/{task_id}', async () => {
-    mockedApiFetch.mockResolvedValue({ task_id: 'imp-9', summary: null } as never)
-
-    await fetchImportTask('imp-9')
-
-    expect(mockedApiFetch).toHaveBeenCalledWith('/api/v1/import/tasks/imp-9')
-  })
-
-  it('revokeImportTask：POST /api/v1/import/tasks/{task_id}/revoke', async () => {
-    mockedApiFetch.mockResolvedValue({
-      task_id: 'imp-9',
-      file_name: 'tags.xlsx',
-      status: 'revoked',
-      created_at: null,
-    } as never)
-
-    await revokeImportTask('imp-9')
-
-    const [path, init] = mockedApiFetch.mock.calls[0] as unknown as [string, RequestInit]
-    expect(path).toBe('/api/v1/import/tasks/imp-9/revoke')
-    expect(init.method).toBe('POST')
+    expect(response).toBe(summary)
   })
 })
