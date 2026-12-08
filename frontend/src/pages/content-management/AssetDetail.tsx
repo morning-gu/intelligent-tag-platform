@@ -1,9 +1,7 @@
-// 数据集资产详情（数据层重构 Task 12）：GET /dataset/assets/{asset_id} 读
-// 单资产 ContentJSON 的只读浏览页。
-// - 404（资产无 content.json/坏 JSON/形态外 asset_id）→ 整页错误提示；加载中 Spin。
-// - 资产元信息 Descriptions + 剧情摘要 + 场景时间轴 + 角色表 + 场景表。
-// - URL query ?scene={scene_id} 定位选中场景。
-import { Alert, Descriptions, Spin, Table, Tag, Typography } from 'antd'
+// 数据集资产详情（影视档案视图）：
+// - 顶部档案概览：紧凑元信息带 + 剧情摘要 + 交互式场景时间轴 + 当前定位场景高亮速览卡；
+// - 下方标签页切换：分场明细 / 角色清单，避免长列表层叠滚动。
+import { Alert, Space, Spin, Table, Tabs, Tag, Typography } from 'antd'
 import type { TableProps } from 'antd'
 import { useCallback, useEffect, useState } from 'react'
 import { useParams, useSearchParams } from 'react-router-dom'
@@ -18,7 +16,6 @@ import { formatDuration } from '../../api/time'
 import SceneTimeline from '../../components/SceneTimeline'
 import PageHeader from '../../components/ui/PageHeader'
 
-/** 资产类型中文展示（取值域与 ContentJSON 契约的 Literal 一致）。 */
 const ASSET_TYPE_LABELS: Record<string, string> = {
   movie: '电影',
   series: '剧集',
@@ -91,6 +88,7 @@ export default function AssetDetail() {
   const scenes = content.content.scenes
   const durationMs =
     content.asset.duration_ms ?? scenes.reduce((m, s) => Math.max(m, s.end_ms ?? 0), 0)
+  const activeScene = scenes.find((s) => s.scene_id === selectedSceneId) ?? null
 
   const characterColumns: TableProps<DatasetCharacter>['columns'] = [
     {
@@ -159,6 +157,59 @@ export default function AssetDetail() {
     },
   ]
 
+  const metaItems = [
+    { label: '资产 ID', value: <span className="ui-mono">{content.asset.asset_id ?? assetId}</span> },
+    { label: '类型', value: <Tag style={{ marginInlineEnd: 0 }}>{ASSET_TYPE_LABELS[content.asset.asset_type] ?? content.asset.asset_type}</Tag> },
+    {
+      label: '时长',
+      value: content.asset.duration_ms === null ? '未知' : formatDuration(content.asset.duration_ms),
+    },
+    { label: '语种', value: content.asset.language ?? '—' },
+    { label: '内容来源', value: content.metadata.source },
+    { label: '识别模型', value: <span className="ui-mono">{content.metadata.model_version ?? '—'}</span> },
+    { label: '识别状态', value: content.metadata.recognition_status },
+  ]
+
+  const detailTabs = [
+    {
+      key: 'scenes',
+      label: `分场明细（${scenes.length}）`,
+      children: (
+        <Table<DatasetScene>
+          rowKey="scene_id"
+          size="small"
+          columns={sceneColumns}
+          dataSource={scenes}
+          rowClassName={(s) => (s.scene_id === selectedSceneId ? 'dataset-scene-selected' : '')}
+          onRow={(s) => ({
+            onClick: () => handleSceneClick(s),
+            style: { cursor: 'pointer' },
+          })}
+          pagination={
+            scenes.length > 20 ? { pageSize: 20, showTotal: (t) => `共 ${t} 条` } : false
+          }
+        />
+      ),
+    },
+    ...(content.content.characters.length > 0
+      ? [
+          {
+            key: 'characters',
+            label: `角色清单（${content.content.characters.length}）`,
+            children: (
+              <Table<DatasetCharacter>
+                rowKey="character_id"
+                size="small"
+                columns={characterColumns}
+                dataSource={content.content.characters}
+                pagination={false}
+              />
+            ),
+          },
+        ]
+      : []),
+  ]
+
   return (
     <div className="ui-page">
       <PageHeader
@@ -167,60 +218,22 @@ export default function AssetDetail() {
         backLabel="返回内容资产"
       />
 
-      <section className="ui-surface" style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-        <Descriptions
-          size="small"
-          column={{ xs: 1, sm: 2, lg: 4 }}
-          items={[
-            {
-              key: 'id',
-              label: '资产 ID',
-              children: <span className="ui-mono">{content.asset.asset_id ?? assetId}</span>,
-            },
-            {
-              key: 'type',
-              label: '类型',
-              children: (
-                <Tag>{ASSET_TYPE_LABELS[content.asset.asset_type] ?? content.asset.asset_type}</Tag>
-              ),
-            },
-            {
-              key: 'duration',
-              label: '时长',
-              children:
-                content.asset.duration_ms === null
-                  ? '未知'
-                  : formatDuration(content.asset.duration_ms),
-            },
-            { key: 'language', label: '语种', children: content.asset.language ?? '—' },
-            { key: 'source', label: '内容来源', children: content.metadata.source },
-            {
-              key: 'model',
-              label: '识别模型',
-              children: content.metadata.model_version ?? '—',
-            },
-            {
-              key: 'status',
-              label: '识别状态',
-              children: content.metadata.recognition_status,
-            },
-          ]}
-        />
+      <section className="ui-surface" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <div className="ui-meta-strip">
+          {metaItems.map((m) => (
+            <div key={m.label} className="ui-meta-pair">
+              <span className="ui-meta-key">{m.label}</span>
+              <span className="ui-meta-val">{m.value}</span>
+            </div>
+          ))}
+        </div>
 
-        <div className="ui-subpanel">
-          <Typography.Text
-            style={{
-              display: 'block',
-              fontSize: 12,
-              fontWeight: 600,
-              color: 'var(--ink-muted)',
-              marginBottom: 6,
-            }}
-          >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <Typography.Text style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink-muted)' }}>
             剧情摘要
           </Typography.Text>
           <Typography.Paragraph
-            style={{ marginBottom: 0, color: 'var(--ink-secondary)', lineHeight: 1.65 }}
+            style={{ marginBottom: 0, color: 'var(--ink-secondary)', lineHeight: 1.7 }}
           >
             {content.content.summary || '（无剧情描述）'}
           </Typography.Paragraph>
@@ -232,40 +245,32 @@ export default function AssetDetail() {
           selectedSceneId={selectedSceneId}
           onSceneClick={handleSceneClick}
         />
+
+        {activeScene && (
+          <div className="ui-subpanel ui-subpanel--accent">
+            <Space wrap size={10} style={{ marginBottom: 6 }}>
+              <Tag color="geekblue" className="ui-mono" style={{ marginInlineEnd: 0 }}>
+                {activeScene.scene_id}
+              </Tag>
+              <span className="ui-mono" style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
+                {`${formatTimestamp(activeScene.start_ms)} - ${formatTimestamp(activeScene.end_ms)}`}
+              </span>
+              {activeScene.location && <Tag style={{ marginInlineEnd: 0 }}>{activeScene.location}</Tag>}
+              {activeScene.emotions?.length ? (
+                <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
+                  {activeScene.emotions.join('、')}
+                </Typography.Text>
+              ) : null}
+            </Space>
+            <Typography.Paragraph style={{ marginBottom: 0, fontSize: 13.5 }}>
+              {activeScene.description || '—'}
+            </Typography.Paragraph>
+          </div>
+        )}
       </section>
 
-      {content.content.characters.length > 0 && (
-        <section className="ui-surface">
-          <div className="ui-surface-header">
-            <h2 className="ui-surface-title">{`角色（${content.content.characters.length}）`}</h2>
-          </div>
-          <Table<DatasetCharacter>
-            rowKey="character_id"
-            size="small"
-            columns={characterColumns}
-            dataSource={content.content.characters}
-            pagination={false}
-          />
-        </section>
-      )}
-
       <section className="ui-surface">
-        <div className="ui-surface-header">
-          <h2 className="ui-surface-title">{`场景（${scenes.length}）`}</h2>
-          {selectedSceneId && (
-            <span className="ui-count-pill">{`当前定位：${selectedSceneId}`}</span>
-          )}
-        </div>
-        <Table<DatasetScene>
-          rowKey="scene_id"
-          size="small"
-          columns={sceneColumns}
-          dataSource={scenes}
-          rowClassName={(s) => (s.scene_id === selectedSceneId ? 'dataset-scene-selected' : '')}
-          pagination={
-            scenes.length > 20 ? { pageSize: 20, showTotal: (t) => `共 ${t} 条` } : false
-          }
-        />
+        <Tabs items={detailTabs} />
       </section>
     </div>
   )

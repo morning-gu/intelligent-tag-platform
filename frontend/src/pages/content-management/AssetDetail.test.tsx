@@ -137,22 +137,24 @@ describe('AssetDetail 数据集资产详情（ContentJSON 浏览）', () => {
     expect(screen.getByText('done')).toBeInTheDocument()
     // 剧情摘要
     expect(screen.getByText('柯里昂家族的权力更迭。')).toBeInTheDocument()
-    // 角色表：名字/别名/演员/描述
-    const charRow = screen.getByText('维托·柯里昂').closest('tr')!
-    expect(within(charRow).getByText('教父')).toBeInTheDocument()
-    expect(within(charRow).getByText('马龙·白兰度')).toBeInTheDocument()
-    expect(within(charRow).getByText('家族首领')).toBeInTheDocument()
     // 场景时间轴渲染（两段；场景号同时出现在时间轴与场景表，先收窄容器）
     const timeline = screen.getByTestId('scene-timeline')
     expect(within(timeline).getByText('s1')).toBeInTheDocument()
     expect(within(timeline).getByText('s2')).toBeInTheDocument()
     // 场景表：时间段/描述/地点/氛围
-    const sceneRow = screen.getByText('婚礼现场，家族成员悉数登场。').closest('tr')!
+    const sceneTable = screen.getByRole('table')
+    const sceneRow = within(sceneTable).getByText('婚礼现场，家族成员悉数登场。').closest('tr')!
     expect(within(sceneRow).getByText('01:00 - 03:00')).toBeInTheDocument()
     expect(within(sceneRow).getByText('花园')).toBeInTheDocument()
-    const s1Row = screen.getByText('书房会谈：维托接见求助者。').closest('tr')!
+    const s1Row = within(sceneTable).getByText('书房会谈：维托接见求助者。').closest('tr')!
     expect(within(s1Row).getByText('书房')).toBeInTheDocument()
     expect(within(s1Row).getByText('压迫、紧张')).toBeInTheDocument()
+    // 切换到角色清单标签页：名字/别名/演员/描述
+    fireEvent.click(screen.getByRole('tab', { name: /角色清单/ }))
+    const charRow = (await screen.findByText('维托·柯里昂')).closest('tr')!
+    expect(within(charRow).getByText('教父')).toBeInTheDocument()
+    expect(within(charRow).getByText('马龙·白兰度')).toBeInTheDocument()
+    expect(within(charRow).getByText('家族首领')).toBeInTheDocument()
     // 播放器已随媒体链下线
     expect(document.querySelector('video')).toBeNull()
   })
@@ -161,25 +163,25 @@ describe('AssetDetail 数据集资产详情（ContentJSON 浏览）', () => {
     mockApis()
     renderAssetDetail('/assets/tt0068646?scene=s2&t=60000')
 
-    await screen.findByText('婚礼现场，家族成员悉数登场。')
+    const table = await screen.findByRole('table')
     const timeline = screen.getByTestId('scene-timeline')
     expect(within(timeline).getByText('s2')).toHaveClass('scene-timeline-selected')
     expect(within(timeline).getByText('s1')).not.toHaveClass('scene-timeline-selected')
-    const sceneRow = screen.getByText('婚礼现场，家族成员悉数登场。').closest('tr')!
+    const sceneRow = within(table).getByText('婚礼现场，家族成员悉数登场。').closest('tr')!
     expect(sceneRow).toHaveClass('dataset-scene-selected')
   })
 
   it('点击场景分段：选中随点击切换（点击覆盖 query 派生值）', async () => {
     mockApis()
     renderAssetDetail('/assets/tt0068646?scene=s2')
-    await screen.findByText('婚礼现场，家族成员悉数登场。')
+    const table = await screen.findByRole('table')
 
     fireEvent.click(within(screen.getByTestId('scene-timeline')).getByText('s1'))
 
     const timeline = screen.getByTestId('scene-timeline')
     expect(within(timeline).getByText('s1')).toHaveClass('scene-timeline-selected')
     expect(within(timeline).getByText('s2')).not.toHaveClass('scene-timeline-selected')
-    const s1Row = screen.getByText('书房会谈：维托接见求助者。').closest('tr')!
+    const s1Row = within(table).getByText('书房会谈：维托接见求助者。').closest('tr')!
     expect(s1Row).toHaveClass('dataset-scene-selected')
   })
 
