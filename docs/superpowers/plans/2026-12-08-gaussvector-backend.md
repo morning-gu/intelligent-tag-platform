@@ -306,8 +306,9 @@ def test_baseline_upgrade_idempotent_and_downgrade(tmp_path, monkeypatch):
     assert tables == {"tag_catalog", "tag_define", "pre_asset_tag", "asset_tag"}
     with engine.connect() as c:
         assert c.execute(sa.text("select version_num from alembic_version")).scalar() == "v4_0001"
+        # fetchall 先物化再 dict：直接 dict(CursorResult) 走 Result.keys() 映射路径，SA 2.x 报 not subscriptable
         idx = dict(c.execute(sa.text(
-            "select name, sql from sqlite_master where type='index' and sql is not null")))
+            "select name, sql from sqlite_master where type='index' and sql is not null")).fetchall())
         assert "WHERE" in idx["ux_pre_tag_catalog"]
         assert "WHERE" in idx["ux_pre_tag_candidate"]
     command.upgrade(cfg, "head")                 # 幂等：二次 upgrade 无操作
