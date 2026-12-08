@@ -25,6 +25,10 @@ TAGPLT_USE_MOCK_LLM=true \
 curl http://127.0.0.1:8000/health        # {"status":"ok"}
 ```
 
+> 切换 GaussVector 生产主库不走上文 SQLite 默认流程，按
+> `deploy/gauss-switch-runbook.md` 专册执行（彩排门禁 → 删库重建 →
+> Excel 重导 → 冒烟，含回退路径）。
+
 冒烟开关说明：
 
 - `TAGPLT_USE_MOCK_LLM=true`：用确定性 MockLLMClient（哈希即输出），不访问任何 LLM 端点；
@@ -275,10 +279,11 @@ src/tagplatform/
 `tag_define`（标签）、`pre_asset_tag`（待审核）、`asset_tag`（正式挂载）。
 原任务/评估/审计/账号/资产表（`media_asset`、`tag_generation_task`、
 `tag_quality_evaluation`、`tag_import_task`、`tag_change_log`、`user_account`、
-`asset_build_task`）已随 0024 迁移删除：生成任务状态的正典是
+`asset_build_task`）不在 v4 基线（旧 24 步迁移链已于 2026-12-08 清零为
+`v4_0001` 单基线）：生成任务状态的正典是
 `TAGPLT_OUTPUT_ROOT` 下 run 目录的 `meta.json`（磁盘正典），导入为同步直写
 （无任务表），账号经 `TAGPLT_USERS_FILE` yaml 配置。`prompt_template` 表
-已于迁移 `0018` 移除，提示词统一本地化维护于 `capabilities/prompts/`。
+不在 v4 基线，提示词统一本地化维护于 `capabilities/prompts/`。
 
 **三阶段功能一览**：
 

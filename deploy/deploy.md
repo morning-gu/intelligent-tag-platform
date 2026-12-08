@@ -83,6 +83,12 @@ TAGPLT_DATABASE_PATH=/opt/tagplatform/data/tagplatform.db \
 > `ExecStartPre` 每次启动都会自动重跑迁移，此步只在首次部署手动执行一次
 > （或提前验证迁移无报错）。
 
+> **GaussVector 主库切换**：改用 `postgresql+psycopg2` 生产主库时**不走**
+> 本文默认的 SQLite 流程，按 `deploy/gauss-switch-runbook.md` 专册执行
+> （彩排门禁 → drop 旧 schema → 激活 `.env` Gauss 三行 → 迁移 → 启动 →
+> Excel 重导 → 冒烟，含回退路径；含 Gauss 专用的 `LD_LIBRARY_PATH` 驱动
+> 前缀）。
+
 ## 4. 前端构建
 
 ```bash
@@ -154,9 +160,13 @@ cp -r /opt/tagplatform/data/outputs      /backup/outputs-$(date +%F)/
 ```
 
 恢复 = 停服务 → 用备份覆盖这两个位置（库文件名与 `TAGPLT_DATABASE_PATH`
-一致）→ `systemctl start tagplatform`。迁移版本随库文件走（alembic_version
-表在库内），旧库 + 新代码先跑 `alembic upgrade head` 再启动（unit 的
-ExecStartPre 会自动做）。
+一致）→ `systemctl start tagplatform`（unit 的 `ExecStartPre` 自动重跑
+`alembic upgrade head`，在链版本上幂等空跑）。迁移版本随库文件走
+（alembic_version 表在库内）；但旧链血统库（2026-12-08 迁移链清零前的
+24 步历史链库）与新链不兼容——旧版本号不在 `v4_0001` 单基线上、升级
+直接拒绝，此类备份恢复后不能原地续跑，需按「删库 → `alembic upgrade
+head` → Excel 重导」重建（空库起步的迁移与重导步骤见
+`deploy/gauss-switch-runbook.md`）。
 
 ### 从 2026-12 数据层重构前的部署升级（一次性步骤）
 
@@ -181,11 +191,14 @@ ExecStartPre 会自动做）。
    # （T6 起生成审计/置信度报告都写 run 目录内 audit/ 子目录）。
    ```
 
-2. **跑删表迁移（0024）**：`alembic upgrade head` 会删除 7 张历史表
-   （媒体资产/生成任务/质量评估/导入任务/变更日志/用户账号/资产构建），
-   **表内数据随表删除、不做迁移**（与 0023"清空重开张"的既定口径一致——
-   生成正典已切 run 磁盘目录、导入已同步直写、账号已配置文件化）。升级前
-   建议按上文先备份数据库文件。
+2. **删库重建（不可原地升级）**：旧链血统库（2026-12-08 迁移链清零前的
+   24 步历史链库）与新链不兼容——旧版本号不在 `v4_0001` 单基线上，
+   `alembic upgrade head` 直接拒绝。处理口径 = **删库 → `alembic
+   upgrade head` → Excel 重导**；旧链 7 张历史表（媒体资产/生成任务/
+   质量评估/导入任务/变更日志/用户账号/资产构建）连同数据随删库消失、
+   不做迁移（生成正典在 run 磁盘目录、导入可重放、账号已配置文件化，
+   均不依赖旧表）。升级前建议按上文先备份数据库文件（留作旧链血统
+   存档）。
 
 3. **账号核对**：`user_account` 表已删除，登录账号改经
    `TAGPLT_USERS_FILE`（yaml）或回落 `TAGPLT_ADMIN_PASSWORD` 单管理员。
