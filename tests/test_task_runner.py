@@ -3,7 +3,7 @@
 TaskExecutor.submit_run(run_dir, GenerationRunParams) 的四步执行序契约：
 - test_submit_run_sync_writes_artifacts_and_imports：workers=0 同步执行
   （submit 返回即终态）——meta/progress/results/llm_raw 齐备、pre 行
-  pending 带 asset_name/run_id、task_id 留空（旧任务链退役）；
+  pending 带 asset_name/run_id（run 回指 meta 的 run id；任务留痕列已删）；
 - test_submit_run_thread_pool：真线程池 + 文件库（:memory: 每连接独立，
   跨线程不可见），submit 后轮询 meta 至 succeeded（上限 10s），验证
   线程内仓储短会话路径（装配快照与入库两处 DB）；
@@ -131,7 +131,6 @@ def test_submit_run_sync_writes_artifacts_and_imports(tmp_path):
             rows = s.query(PreAssetTag).all()
             assert rows
             assert all(r.run_id == meta["run_id"] for r in rows)
-            assert all(r.task_id is None for r in rows)
             assert all(r.asset_name == _CONTENT_DATA["asset"]["title"]
                        for r in rows)
     finally:

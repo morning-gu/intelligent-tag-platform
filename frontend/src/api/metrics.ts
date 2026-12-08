@@ -1,8 +1,11 @@
 // 指标 API（v2）：/metrics 三个端点的类型契约与取数函数 + 展示格式化。
 // 类型形状与后端 tagplatform/api/routers/metrics.py 的 Pydantic 模型一致；
 // 占比/率类字段分母为 0 时后端返回 null，前端统一以"暂无"呈现。v2 口径：
-// review_stats 为 review_status 终态分布三键（modified 随"修改即通过"语义
-// 退役）、覆盖维度由 tag_type 改目录（tag-type-coverage → dir-coverage）。
+// review_stats 为 review_status 终态分布两键（modified 随"修改即通过"语义
+// 退役、merged 随变更日志表删除退役——Task 14 收口，merge 行终态归
+// approved）、覆盖维度由 tag_type 改目录（tag-type-coverage → dir-coverage）。
+// task_stats 段已随任务表删除退役（Task 14：生成任务健康度看
+// /generation/runs 列表，不入本总览）。
 import { apiFetch } from './client'
 
 /** 单个审核状态键的计数与占比（分母 0 → ratio 为 null）。 */
@@ -11,21 +14,11 @@ export interface ReviewStatusStat {
   ratio: number | null
 }
 
-/** review_status 终态分布：approved/rejected 按 pre 行状态计数，merged 为
- * 变更日志 merge 事件数（不是行数）；三键同分母（pre 总行数）。 */
+/** review_status 终态分布：approved/rejected 按 pre 行状态计数；
+ * 两键同分母（pre 总行数）。 */
 export interface ReviewStats {
   approved: ReviewStatusStat
   rejected: ReviewStatusStat
-  merged: ReviewStatusStat
-}
-
-/** 生成任务统计（avg_duration_ms 仅终态且有始有终的任务均值，无 → null）。 */
-export interface TaskStats {
-  total: number
-  succeeded: number
-  failed: number
-  success_rate: number | null
-  avg_duration_ms: number | null
 }
 
 /** GET /metrics/summary 响应：质量指标总览（承诺二③）。 */
@@ -34,7 +27,6 @@ export interface MetricsSummary {
   review_stats: ReviewStats
   generated_pass_rate: number | null
   evidence_coverage: number | null
-  task_stats: TaskStats
 }
 
 /** GET /metrics/confidence-distribution 单条：桶标签（如 "0.0-0.1"）与行数。 */
@@ -52,7 +44,7 @@ export interface DirCoverageRow {
 }
 
 /** 质量指标总览：pending / review_status 终态分布 / 新标签通过率 /
- * evidence 覆盖率 / 任务统计。 */
+ * evidence 覆盖率。 */
 export function fetchMetricsSummary(): Promise<MetricsSummary> {
   return apiFetch<MetricsSummary>('/api/v1/metrics/summary')
 }
@@ -73,12 +65,4 @@ export function formatPercent(ratio: number | null): string {
     return '暂无'
   }
   return `${(ratio * 100).toFixed(1)}%`
-}
-
-/** 毫秒时长展示：null → "暂无"；否则四舍五入取整带单位（1234.6 → "1235 ms"）。 */
-export function formatDuration(ms: number | null): string {
-  if (ms === null) {
-    return '暂无'
-  }
-  return `${Math.round(ms)} ms`
 }

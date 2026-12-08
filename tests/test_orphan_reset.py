@@ -1,78 +1,109 @@
-"""孤儿任务启动复位测试（Task 13）。
+"""孤儿 run 启动复位测试（Task 14，T7 停放项的低成本实现）。
 
-覆盖契约（brief 用例 + 非 running 行不受影响）：
-- test_asset_build_orphan_reset：AssetBuildTask running 孤儿 → failed
-  （error="进程重启中断"、finished_at 落库——措辞对齐 generation
-  reset_orphan_running 现文案）；
-- test_orphan_reset_ignores_non_running：非在途行（queued/succeeded）不受
-  影响，复位计数只含在途孤儿（幂等语义同 reset_orphan_running：无在途
-  可清时返回 0）。
+覆盖契约（reset_orphan_runs，扫 generation_output_root 的磁盘 meta）：
+- meta=running 的 run → status=interrupted（终态）+ error 注明"进程重启前
+  未完成"，其余 meta 键原样保留；
+- 非在途（succeeded/failed/interrupted）与坏 meta（缺/坏 JSON）不受影响，
+  复位计数只含在途孤儿；
+- 根不存在 → 0（零孤儿语义；幂等：再调返回 0）；
+- lifespan 集成：app 启动（TestClient 进入）时执行复位——上一进程残留
+  的 running run 在新进程首个请求前已是 interrupted。
 
-Task 9：标签导入任务表退役（同步导入不再落任务行），reset_orphan_tasks
-的 TagImportTask processing 复位段随之删除——本模块只剩资产构建孤儿。
-
-reset_orphan_tasks(engine) 收引擎：内部自建独立 session 一次事务提交
-（与 lifespan 启动期调用形态一致）；测试经 session.get_bind() 取当前
-内存库引擎，复位后 expire_all 强制重读（跨 session 写入不进本 session
-身份映射）。
+reset_orphan_runs 收输出根（run 磁盘正典——执行器是进程内线程池，本
+进程启动时不可能有存活的执行线程，running 一律为上一进程崩溃/被杀残留）。
 """
 
-from tagplatform.capabilities.storage.models import (
-    AssetBuildTask,
-    MediaAsset,
-)
-from tagplatform.tasks import reset_orphan_tasks
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from tagplatform.services.runs.protocol import read_meta, write_meta
+from tagplatform.tasks import reset_orphan_runs
 
 
-def _seed_asset(session, asset_id: str = "movie_orphan_1") -> None:
-    """播种媒体资产父行（asset_build_task.asset_id 外键指向 media_asset）。"""
-    if session.get(MediaAsset, asset_id) is None:
-        session.add(MediaAsset(asset_id=asset_id, asset_type="movie",
-                               title="孤儿复位测试", created_at=None))
-        session.flush()
+def _make_run(root: Path, run_id: str, meta: dict | None) -> Path:
+    """在 root 下建一个 run 目录并写 meta（None = 只建目录不写文件）。"""
+    run_dir = root / run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+    if meta is not None:
+        write_meta(run_dir, {"run_id": run_id, **meta})
+    return run_dir
 
 
-def _add_build_task(session, task_id: str, status: str) -> AssetBuildTask:
-    task = AssetBuildTask(task_id=task_id, asset_id="movie_orphan_1",
-                          movie_id="movie_orphan_1", status=status,
-                          total_scenes=3, done_scenes=1)
-    session.add(task)
-    return task
+def _running_meta() -> dict:
+    return {"status": "running", "mode": "closed", "total": 3, "done": 1}
 
 
-def test_asset_build_orphan_reset(session):
-    """AssetBuildTask running 孤儿复位 failed：error 含重启说明 + finished_at 落库。"""
-    _seed_asset(session)
-    _add_build_task(session, "build_orphan", "running")
-    session.commit()
+def test_orphan_running_runs_reset_to_interrupted(tmp_path):
+    """running 孤儿 → interrupted：error 注明进程重启、其余 meta 键保留。"""
+    root = tmp_path / "outputs" / "generation"
+    _make_run(root, "run-20261208-060000-ab12", _running_meta())
 
-    engine = session.get_bind()
-    assert reset_orphan_tasks(engine) == 1
+    assert reset_orphan_runs(root) == 1
 
-    session.expire_all()
-    row = session.get(AssetBuildTask, "build_orphan")
-    assert row.status == "failed"
-    assert row.error == "进程重启中断"
-    assert row.finished_at is not None
+    meta = read_meta(root / "run-20261208-060000-ab12")
+    assert meta["status"] == "interrupted"
+    assert "进程重启" in meta["error"]
+    assert meta["mode"] == "closed"  # 其余键原样
+    assert meta["total"] == 3 and meta["done"] == 1
 
 
-def test_orphan_reset_ignores_non_running(session):
-    """非在途行不受影响：queued/succeeded 原样保留，复位计数只含 running。"""
-    _seed_asset(session)
-    _add_build_task(session, "build_queued", "queued")
-    _add_build_task(session, "build_succeeded", "succeeded")
-    _add_build_task(session, "build_running", "running")
-    session.commit()
+def test_orphan_reset_ignores_non_running_and_bad_meta(tmp_path):
+    """非在途（succeeded/failed/interrupted）与坏 meta 不动，计数只含 running。"""
+    root = tmp_path / "outputs" / "generation"
+    _make_run(root, "run-20261208-060001-0001",
+              {"status": "succeeded", "done": 3})
+    _make_run(root, "run-20261208-060001-0002",
+              {"status": "failed", "error": "boom"})
+    _make_run(root, "run-20261208-060001-0003",
+              {"status": "interrupted", "error": "上次重启"})
+    _make_run(root, "run-20261208-060001-0004", _running_meta())
+    # 坏 meta：坏 JSON 与缺文件各一
+    bad_json = root / "run-20261208-060001-0005"
+    bad_json.mkdir(parents=True)
+    (bad_json / "meta.json").write_text("{not-json", encoding="utf-8")
+    _make_run(root, "run-20261208-060001-0006", None)
+    # 非目录条目忽略
+    (root / "progress.jsonl").write_text("", encoding="utf-8")
 
-    engine = session.get_bind()
-    assert reset_orphan_tasks(engine) == 1
+    assert reset_orphan_runs(root) == 1
 
-    session.expire_all()
-    statuses = {t.task_id: t.status for t in session.query(AssetBuildTask).all()}
-    assert statuses == {
-        "build_queued": "queued",
-        "build_succeeded": "succeeded",
-        "build_running": "failed",
-    }
-    # 幂等：在途孤儿清零后再调返回 0（与 reset_orphan_running 同语义）
-    assert reset_orphan_tasks(engine) == 0
+    assert read_meta(root / "run-20261208-060001-0001")["status"] == "succeeded"
+    assert read_meta(root / "run-20261208-060001-0002")["status"] == "failed"
+    assert read_meta(
+        root / "run-20261208-060001-0003")["status"] == "interrupted"
+    assert read_meta(
+        root / "run-20261208-060001-0004")["status"] == "interrupted"
+    # 坏 JSON 文件原样未动（复位跳过，不重写不删除）
+    assert (bad_json / "meta.json").read_text(encoding="utf-8") == "{not-json"
+    assert not (root / "run-20261208-060001-0006" / "meta.json").exists()
+
+    # 幂等：在途孤儿清零后再调返回 0
+    assert reset_orphan_runs(root) == 0
+
+
+def test_orphan_reset_missing_root_returns_zero(tmp_path):
+    """输出根不存在 → 0（无 run 可复位，不抛）。"""
+    assert reset_orphan_runs(tmp_path / "no-such-root") == 0
+
+
+def test_orphan_reset_empty_root_returns_zero(tmp_path):
+    """输出根存在但无 run 目录 → 0。"""
+    root = tmp_path / "outputs" / "generation"
+    root.mkdir(parents=True)
+    assert reset_orphan_runs(root) == 0
+
+
+def test_lifespan_resets_orphans_on_startup(tmp_path, client):
+    """lifespan 集成：新 TestClient 进入（启动）时复位上一进程残留的
+    running run——服务就绪前 meta 已是 interrupted（client fixture 的 app
+    复用同一 tmp 输出根，用第二个 TestClient 模拟"重启后启动"）。"""
+    root = Path(client.app.state.settings.generation_output_root)
+    _make_run(root, "run-20261208-060002-cd34", _running_meta())
+
+    with TestClient(client.app) as restarted:
+        # 启动即复位：无需发请求，进入上下文后 meta 已是终态
+        assert read_meta(root / "run-20261208-060002-cd34")["status"] == (
+            "interrupted")
+        # 应用照常服务（fresh 客户端无 cookie → 401，即路由栈已就绪）
+        assert restarted.get("/api/v1/metrics/summary").status_code == 401

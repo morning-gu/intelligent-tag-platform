@@ -1,7 +1,8 @@
 """生成入库仓储测试：GenerationImportRepository.import_run（Task 6）。
 
 覆盖契约（与旧 persist_tags 语义逐条对齐 + run 正典增量）：
-- pending 行带 `asset_name` / `run_id`（run_id 取 meta.json），`task_id`
+- pending 行带 `asset_name` / `run_id`（run_id 取 meta.json；行不写任务
+  留痕列——`task_id` 列已随 0024 删除）
   为空——run 链路无任务行，旧列不落值（外键不放行）；
 - 重跑同 asset×origin 清旧 pending 行、不叠行（值刷新、run_id 换新）；
 - finalized（approved）行保留不动（不覆盖、不复活）；
@@ -26,7 +27,6 @@ from sqlalchemy.orm import sessionmaker
 from tagplatform.capabilities.storage.models import (
     AssetTag,
     PreAssetTag,
-    TagChangeLog,
     TagDefine,
 )
 from tagplatform.capabilities.storage.repositories import (
@@ -94,7 +94,7 @@ def test_import_closed_pending_rows_carry_asset_name_and_run_id(repo, session,
     row = session.query(PreAssetTag).one()
     assert row.review_status == "pending"
     assert row.asset_name == "复仇者" and row.run_id == RUN_ID
-    assert row.task_id is None          # run 链路无任务行
+    # run 链路无任务行：行只经 run_id 回指（task_id 列已随 0024 删除）
     assert row.candidate_name == "多线叙事" and row.candidate_dir_id == "dir_theme"
     assert session.query(AssetTag).count() == 0
 
@@ -239,7 +239,7 @@ def test_import_from_rows_runs_governance_pipeline(session):
     merge_new_tag 的 flush-only 同契约）；调用返回时会话仍在事务中，
     调用方 commit 后写入持久。
     """
-    from tagplatform.capabilities.storage.models import TagCatalog, TagImportTask
+    from tagplatform.capabilities.storage.models import TagCatalog
     from tagplatform.services.tags.governance.models import TagRow
 
     repo = SqlTagLibraryRepository(session, embedder=MOCK_EMBEDDER)
@@ -254,8 +254,7 @@ def test_import_from_rows_runs_governance_pipeline(session):
     assert session.in_transaction()
     assert {d.dir_name for d in session.query(TagCatalog).all()} >= {"内容"}
     assert (session.query(TagDefine).filter_by(tag_name="反转").count() == 1)
-    # 去任务表（T9）：导入不落 tag_import_task 行（表此时尚在 models）
-    assert session.query(TagImportTask).count() == 0
+    # 去任务表（T9）：导入不落任务行（表已随 0024 删除——结构保证）
     # 调用方提交后写入持久（rollback 不丢）
     session.commit()
     session.rollback()
@@ -279,11 +278,8 @@ def test_merge_new_tag_creates_row_idempotently_with_source(session):
     assert (session.query(TagDefine)
             .filter_by(dir_id="dir_theme", tag_name="时间循环").count() == 1)
 
-    # 来源留痕进变更日志（operator 取 source.reviewer）
-    log = (session.query(TagChangeLog)
-           .filter_by(tag_id=tag_id, action="create").one())
-    assert log.operator == "alice"
-    assert '"pre_asset_tag_id": 42' in (log.after_json or "")
+    # 变更日志留痕段已随变更日志表删除（Task 14）：入库动作本身不变，
+    # source 形参保留为调用方语义锚点（忽略不落库）——幂等/建行断言如上
 
 
 def test_merge_new_tag_persists_embedding_with_unified_text(session):
@@ -320,9 +316,6 @@ def test_append_tag_alias_appends_and_dedupes(session):
     session.commit()
     row = session.get(TagDefine, "tag_revenge")
     assert "报仇" in (row.aliases or "")
-    log = (session.query(TagChangeLog)
-           .filter_by(tag_id="tag_revenge", action="update").one())
-    assert "报仇" in (log.after_json or "")
     with pytest.raises(ValueError, match="标签不存在"):
         append_tag_alias(session, tag_id="tag_nope", alias="x")
 

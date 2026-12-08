@@ -119,11 +119,6 @@ class Settings(BaseSettings):
     # repr（与 api key 字段同卫生口径）
     admin_password: str = Field(default="admin123", repr=False)
 
-    # ---------- 阶段 4：运营收尾（上传占位） ----------
-
-    # 上传视频落盘根目录（TAGPLT_MEDIA_ROOT 可覆盖）；上传时按需创建目录
-    media_root: str = "data/media/"
-
     # ---------- 日志 ----------
 
     # 根日志级别（TAGPLT_LOG_LEVEL 可覆盖）。生成流水线与过滤责任链的

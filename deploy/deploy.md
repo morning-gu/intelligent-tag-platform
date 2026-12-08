@@ -50,7 +50,8 @@ python3 -m venv .venv
 两种方式任选（同一变量只在其中一处配置，勿双源并存）：
 
 - **方式 A（推荐，不进 unit 文件）**：`cp .env.example .env` 后填入
-  `TAGPLT_DATABASE_PATH`、`TAGPLT_SESSION_SECRET`（强随机）、
+  `TAGPLT_DATABASE_PATH`（或 `TAGPLT_DATABASE_URL`——见下）、
+  `TAGPLT_SESSION_SECRET`（强随机）、
   `TAGPLT_ADMIN_PASSWORD`（强密码）、`OPENAI_BASE_URL`、`OPENAI_API_KEY`；
   systemd unit 的密钥类注释行保持注释，另加一行
   `EnvironmentFile=/opt/tagplatform/.env`（去掉注释）。
@@ -73,6 +74,11 @@ TAGPLT_DATABASE_PATH=/opt/tagplatform/data/tagplatform.db \
   .venv/bin/python -m alembic upgrade head
 ```
 
+> 数据库地址两种口径（数据层重构 2026-12）：`TAGPLT_DATABASE_PATH`
+> 指向 SQLite 文件（上文用法，与应用共用同一变量）；或改设
+> `TAGPLT_DATABASE_URL=sqlite:///…` / `postgresql+psycopg://…`（URL 优先，
+> 旧路径口径映射为 sqlite URL 作兼容）。
+>
 > 顺序红线：应用启动即查询业务表，空库（未迁移）直接崩溃。systemd unit 的
 > `ExecStartPre` 每次启动都会自动重跑迁移，此步只在首次部署手动执行一次
 > （或提前验证迁移无报错）。
@@ -93,8 +99,8 @@ npm run build # tsc 类型检查 + 产物输出 frontend/dist/
 # 5.1 先按第 2 节改好 unit 文件（部署路径 / 运行用户 / 密钥），再复制或软链：
 sudo ln -s /opt/tagplatform/deploy/tagplatform.service /etc/systemd/system/tagplatform.service
 
-# 5.2 创建数据目录并赋权给运行用户（SQLite 与媒体文件都落在这里）
-sudo mkdir -p /opt/tagplatform/data/media
+# 5.2 创建数据目录并赋权给运行用户（SQLite 库与任务产物输出根都落在这里）
+sudo mkdir -p /opt/tagplatform/data/outputs
 sudo chown -R CHANGE_ME:CHANGE_ME /opt/tagplatform/data
 
 # 5.3 启用并启动
@@ -135,32 +141,56 @@ curl -i http://<服务器IP>/api/v1/tags     # 期望 401（JSON detail"未登�
 
 ## 8. 数据备份与恢复
 
-平台全部持久化状态 = **SQLite 数据库文件 + `data/media` 目录 + `data/outputs`
-目录**（媒体文件不入库，video_uri 只存路径；`data/outputs` 是任务产物统一
-输出根——评测 run 报告、mtg 审计与置信度报告，可按
-`TAGPLT_OUTPUT_ROOT` 重定位），备份即拷贝三者：
+平台全部持久化状态 = **SQLite 数据库文件 + `data/outputs` 目录**
+（`data/outputs` 是四域任务产物统一输出根——generation run 正典、
+评测 run 报告与 mtg 审计/置信度报告，可按 `TAGPLT_OUTPUT_ROOT`
+重定位；上传媒体链路已随四表收口下线，无媒体目录），备份即拷贝两者：
 
 ```bash
 # 建议先停写入（避免拷到半截事务）：sudo systemctl stop tagplatform
 # 在线备份 SQLite 可用 sqlite3 <db> ".backup /backup/tagplatform-<日期>.db"
 cp /opt/tagplatform/data/tagplatform.db  /backup/tagplatform-$(date +%F).db
-cp -r /opt/tagplatform/data/media        /backup/media-$(date +%F)/
 cp -r /opt/tagplatform/data/outputs      /backup/outputs-$(date +%F)/
 ```
 
-恢复 = 停服务 → 用备份覆盖这三个位置（库文件名与 `TAGPLT_DATABASE_PATH`
+恢复 = 停服务 → 用备份覆盖这两个位置（库文件名与 `TAGPLT_DATABASE_PATH`
 一致）→ `systemctl start tagplatform`。迁移版本随库文件走（alembic_version
 表在库内），旧库 + 新代码先跑 `alembic upgrade head` 再启动（unit 的
 ExecStartPre 会自动做）。
 
-> 环境变量变更（数据层重构 2026-12）：五个独立产物根/审计目录变量
+### 从 2026-12 数据层重构前的部署升级（一次性步骤）
+
+> 环境变量变更：五个独立产物根/审计目录变量
 > （`TAGPLT_EVAL_OUTPUT_ROOT` / `TAGPLT_OPEN_EVAL_OUTPUT_ROOT` /
 > `TAGPLT_WEBSEARCH_EVAL_OUTPUT_ROOT` / `TAGPLT_MTG_REPORT_DIR` /
 > `TAGPLT_CLOSED_CONFIDENCE_REPORT_DIR`）已删除，统一由
-> `TAGPLT_OUTPUT_ROOT`（默认 `data/outputs`）派生。`.env` 里若残留旧
-> 变量会被忽略（`extra="ignore"`）；从旧部署升级时原 `data/eval/` 与
-> `data/audit/` 产物不会自动迁移，需要保留历史 run 就整目录挪到
-> `data/outputs/eval/` 对应子目录下。
+> `TAGPLT_OUTPUT_ROOT`（默认 `data/outputs`）派生；`TAGPLT_MEDIA_ROOT`
+> 随媒体链路下线删除。`.env` 里若残留旧变量会被忽略（`extra="ignore"`）。
+
+1. **迁移历史评测产物**（代码不做双根兼容，需要保留历史 run 就一次性
+   挪目录）：
+
+   ```bash
+   # 旧部署的评测产物在 data/eval/（closed/open/websearch 子目录）与
+   # data/audit/（mtg 审计兜底）——按域挪进统一输出根：
+   mkdir -p /opt/tagplatform/data/outputs/eval
+   mv /opt/tagplatform/data/eval/closed   /opt/tagplatform/data/outputs/eval/   # 存在才执行
+   mv /opt/tagplatform/data/eval/open     /opt/tagplatform/data/outputs/eval/   # 存在才执行
+   mv /opt/tagplatform/data/eval/websearch /opt/tagplatform/data/outputs/eval/  # 存在才执行
+   # data/audit/ 为生成侧兜底审计目录，确认无历史价值后可直接删除
+   # （T6 起生成审计/置信度报告都写 run 目录内 audit/ 子目录）。
+   ```
+
+2. **跑删表迁移（0024）**：`alembic upgrade head` 会删除 7 张历史表
+   （媒体资产/生成任务/质量评估/导入任务/变更日志/用户账号/资产构建），
+   **表内数据随表删除、不做迁移**（与 0023"清空重开张"的既定口径一致——
+   生成正典已切 run 磁盘目录、导入已同步直写、账号已配置文件化）。升级前
+   建议按上文先备份数据库文件。
+
+3. **账号核对**：`user_account` 表已删除，登录账号改经
+   `TAGPLT_USERS_FILE`（yaml）或回落 `TAGPLT_ADMIN_PASSWORD` 单管理员。
+   旧库里的账号不迁移——部署前用 `hash_password` 生成口令哈希写进
+   users yaml（格式见 README 环境变量表）。
 
 ## 9. 关于容器化
 

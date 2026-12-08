@@ -70,7 +70,7 @@ npm run dev
 三维均分与分布，并支持展开单部影片查看生产审计与逐次评审诊断，以及基于产出快照发起重评。
 
 > 注：早期内嵌在「生产任务」中的附带标签质量评估已退役并由独立的「开放评测」替代；
-> 历史评估记录保留于数据库兼容表。详细口径见 [评测方法 §5](docs/eval.md)，
+> 历史评估产物在评测输出根下以 run 目录保留。详细口径见 [评测方法 §5](docs/eval.md)，
 > 三维五档评分标准见 [标签质量评估设计](docs/open-tag-quality-evaluation.md)。
 
 ### 闭环评测（admin）
@@ -98,7 +98,8 @@ unit、nginx 站点配置与 `requirements.lock` 均在 `deploy/` 下）。
 | 变量                                     | 默认值                  | 说明                                                                                                                                |
 | ---------------------------------------- | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | `OPENAI_BASE_URL` / `OPENAI_API_KEY` | 无                      | OpenAI 兼容端点地址与密钥；LLM 生成必需，未设置时 complete 报错指引复制 `.env.example`                                            |
-| `TAGPLT_DATABASE_PATH`                 | `data/tagplatform.db` | SQLite 数据库文件路径（迁移与应用共用）                                                                                             |
+| `TAGPLT_DATABASE_URL`                 | 空                      | 数据库 URL（数据层重构 2026-12）：`sqlite:///data/tagplatform.db` 或 `postgresql+psycopg://…`；空则回落下行 `TAGPLT_DATABASE_PATH` 的 sqlite 文件口径 |
+| `TAGPLT_DATABASE_PATH`                 | `data/tagplatform.db` | SQLite 数据库文件路径（迁移与应用共用；`TAGPLT_DATABASE_URL` 配置时本变量被忽略——保留作旧口径兼容映射）                            |
 | `TAGPLT_USERS_FILE`                    | 空                      | 用户账号 yaml（顶层列表，每条 username/password_hash/role——口令为 hash_password 哈希值非明文）；空 = 单管理员 admin。换用户/改口令 = 改文件重启 |
 | `TAGPLT_ADMIN_PASSWORD`                | `admin123`            | 未配置 users_file 时的单管理员口令（生产务必经 users_file 或本变量改强密码）                                                        |
 | `TAGPLT_SESSION_SECRET`                | `dev-secret`          | 会话令牌 HMAC 密钥；**生产必改**（默认值仅供开发/测试，泄漏即可伪造任意用户登录态）                                           |
@@ -117,7 +118,6 @@ unit、nginx 站点配置与 `requirements.lock` 均在 `deploy/` 下）。
 | `TAGPLT_CLOSED_BATCH_SIZE`             | `1`                   | 模式 A 目录组内分批上限：每批一次 LLM 调用（防输出截断），组内批次全部完成后合并再门控截断                                          |
 | `TAGPLT_OPEN_LIBRARY_SUSPECT_COSINE`   | `0.75`                | 模式 B 库内对齐疑似余弦阈值：与库内最近标签相似度 ≥ 该值时送 LLM 概念复核                                                          |
 | `TAGPLT_OPEN_LIBRARY_NAME_OVERLAP`     | `0.40`                | 模式 B 库内对齐疑似字面重合阈值：字符 Jaccard ≥ 该值时送 LLM 概念复核                                                              |
-| `TAGPLT_MEDIA_ROOT`                    | `data/media/`         | 上传视频存盘根目录（上传时按需创建；数据备份需覆盖该目录）                                                                          |
 | `TAGPLT_EVAL_DATASET_ROOT`             | `/cache/MovieTags`    | 闭环/开放评测基准数据集根（`gt/*.csv` 三列 gt + `data/<ttID>/content.json`，全程只读；换数据集 = 改本变量，不接受前端提交路径） |
 | `TAGPLT_OUTPUT_ROOT`                   | `data/outputs`        | 任务产物统一落盘根（数据层重构 2026-12）：`eval/closed`/`eval/open`/`eval/websearch` 为评测产物根（评测代码唯一的写盘位置），`generation` 下含 mtg 审计与置信度报告兜底目录；取代原 `TAGPLT_EVAL_OUTPUT_ROOT`/`TAGPLT_OPEN_EVAL_OUTPUT_ROOT`/`TAGPLT_WEBSEARCH_EVAL_OUTPUT_ROOT`/`TAGPLT_MTG_REPORT_DIR`/`TAGPLT_CLOSED_CONFIDENCE_REPORT_DIR` 五变量 |
 | `TAGPLT_OPEN_EVAL_REVIEW_MODEL`        | 空                      | 开放评测独立评审模型名；留空时回落 `TAGPLT_LLM_MODEL`                                                                             |
@@ -255,35 +255,40 @@ src/tagplatform/
 │   └── adapters/           内容源与视觉模型适配
 ├── schemas/                影视内容 JSON 契约与上游数据解析
 ├── services/               核心业务服务层：
-│   ├── tags/               阶段 1：标签库导入治理（Excel/XML）、目录树读取与挂载点解析
-│   ├── content/            内容识别导入、视频资产构建、审核后标签入库
+│   ├── tags/               阶段 1：标签库导入治理（Excel/XML 同步直写）、目录树读取与挂载点解析
+│   ├── content/            数据集 content 纯读助手与帧定位（媒体/导入链已下线）
 │   ├── generation/         阶段 2：模式 A（closed 封闭提取）、模式 B（open/mtg 逐目录两阶段
 │   │                       生成 + Judge + 聚类 + 库内对齐）、模式 C（websearch 只凭片名的
 │   │                       联网搜索：获奖情况/荣誉新词 + 素材来源库内命中）、过滤责任链、
-│   │                       结果落库与人工审核
+│   │                       run 结果入库与人工审核
 │   ├── eval/               闭环评测、开放评测（独立盲评与报告）、消融/排序/一致性与质量指标
-│   └── auth/               阶段 3：账号密码哈希、会话认证与用户管理
+│   ├── runs/               四域共用的 run 目录磁盘协议（meta/progress/results/audit）
+│   └── auth/               阶段 3：账号密码哈希、会话认证（账号经 users yaml 配置）
 ├── orchestration/          跨服务编排与接口 DTO 装配（供 api/ 调用）
-├── tasks/                  后台任务执行器：生成队列状态机、线程池、孤儿清理与标签导入任务
+├── tasks/                  后台任务执行器：生成 run 线程池与启动孤儿复位
 ├── api/                    FastAPI 薄层（唯一 import fastapi 的入口；routers 仅做协议转换）
 ├── settings.py             全局配置（TAGPLT_* 环境变量）
 └── reembed.py              标签/目录向量批量重灌命令行入口
 ```
 
-**数据表**：10 张现行表——`media_asset`、`tag_catalog`（目录）、`tag_define`（标签）、
-`tag_generation_task`、`pre_asset_tag`、`asset_tag`、`tag_import_task`、
-`tag_change_log`、`user_account`、`asset_build_task`，另保留 1 张历史兼容表
-`tag_quality_evaluation`。`prompt_template` 表已于迁移 `0018` 移除，提示词统一
-本地化维护于 `capabilities/prompts/`。
+**数据表**（数据层重构 2026-12 收口）：4 张核心表——`tag_catalog`（目录）、
+`tag_define`（标签）、`pre_asset_tag`（待审核）、`asset_tag`（正式挂载）。
+原任务/评估/审计/账号/资产表（`media_asset`、`tag_generation_task`、
+`tag_quality_evaluation`、`tag_import_task`、`tag_change_log`、`user_account`、
+`asset_build_task`）已随 0024 迁移删除：生成任务状态的正典是
+`TAGPLT_OUTPUT_ROOT` 下 run 目录的 `meta.json`（磁盘正典），导入为同步直写
+（无任务表），账号经 `TAGPLT_USERS_FILE` yaml 配置。`prompt_template` 表
+已于迁移 `0018` 移除，提示词统一本地化维护于 `capabilities/prompts/`。
 
 **三阶段功能一览**：
 
 - **阶段 1（导入与治理）**：Excel/XML 标签库上传 → 解析/检测 → 语义归一与向量持久化 →
-  入库；批次与变更全程留痕（`tag_import_task` / `tag_change_log`）。
-- **阶段 2（生成引擎）**：内容识别 JSON 导入或视频资产构建 → 建生成任务（模式 A
-  从库内混合召回候选做封闭式提取 / 模式 B 逐目录两阶段开放生成、Judge 三维过滤、
-  场景聚类与库内概念对齐）→ 后台线程池执行（0 = 同步）→ 过过滤责任链 →
-  按目录适用范围挂载并落库，任务可查询、失败可重试。
+  同步直写入库（一次性返回批次号与结果摘要，无任务轮询）。
+- **阶段 2（生成引擎）**：数据集资产（`data/<资产>/content.json`）→ 起生成 run
+  （模式 A 从库内混合召回候选做封闭式提取 / 模式 B 逐目录两阶段开放生成、
+  Judge 三维过滤、场景聚类与库内概念对齐 / 模式 C 联网搜索）→ 后台线程池执行
+  （0 = 同步）→ 过过滤责任链 → results.json 磁盘正典 + 自动入库
+  （`pre_asset_tag`，行携带资产名快照与 run_id 回指）。
 - **阶段 3（审核后台与评测）**：登录认证（admin/reviewer 两级角色，除 `/health`
   外全 API 保护）→ 审核中心执行 `approve` / `reject` / `modify`（仅限库外新词）/ `merge`
   单条与批量审核（并发冲突保护、逐条独立不中断；新词通过自动入库并写入向量）→

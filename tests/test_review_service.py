@@ -17,7 +17,7 @@
 
 import pytest
 
-from tagplatform.capabilities.storage.models import MediaAsset, PreAssetTag
+from tagplatform.capabilities.storage.models import PreAssetTag
 from tagplatform.services.tags.library import DIR_ASSET
 from tagplatform.services.generation.review import ConflictError, apply_review
 from tests.library_fixture import add_dirs, add_tags
@@ -25,8 +25,10 @@ from tests.library_fixture import add_dirs, add_tags
 
 @pytest.fixture(autouse=True)
 def _seed_parents(session):
-    """库内标签来自 tests/conftest 的 JSON 标签库（tag_action / tag_drama…）。"""
-    session.add(MediaAsset(asset_id="a1", asset_type="movie", title="测试影片"))
+    """库内标签来自 tests/conftest 的 JSON 标签库（tag_action / tag_drama…）。
+
+    资产无 DB 行（0023 起 pre 行自描述资产）——本夹具只确保会话可用。
+    """
     session.commit()
 
 
@@ -228,19 +230,19 @@ def test_service_commits_immediately(session):
 
 
 def test_approve_new_word_writes_tag_define(session):
-    """通过一条新词 → 真的插进 tag_define（含 create 日志与来源追溯）。"""
-    from tagplatform.capabilities.storage.models import TagChangeLog, TagDefine
+    """通过一条新词 → 真的插进 tag_define（active 落库）。
+
+    变更日志留痕断言已随变更日志表删除（Task 14——audit 行为随表退役，
+    入库动作本身语义不变）。
+    """
+    from tagplatform.capabilities.storage.models import TagDefine
 
     row = _seed_row(session, candidate_name="时间循环")
     apply_review(session, row.id, "approve", "alice", {"comment": "新增"})
     created = (session.query(TagDefine)
                .filter_by(dir_id="dir_theme", tag_name="时间循环").one())
     assert created.status == "active"
-    log = session.query(TagChangeLog).filter_by(
-        tag_id=created.tag_id, action="create").one()
-    assert log.operator == "alice"
-    assert '"reviewer": "alice"' in (log.after_json or "")
-    assert f'"pre_asset_tag_id": {row.id}' in (log.after_json or "")
+    assert created.tag_id is not None
 
 
 def test_approve_new_word_writes_tag_define_embedding(session):

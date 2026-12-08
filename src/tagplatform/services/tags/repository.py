@@ -55,8 +55,8 @@ class TagLibraryRepository(Protocol):
         `ingest.record_tag_definition` 语义）。
 
         - 同目录同名幂等：返回既有行的 tag_id，不重复建行；
-        - `source`：留痕进 tag_change_log（reviewer 记 operator，
-          其余键进 after_json 供追溯——原 record_tag_definition 同口径）；
+        - `source`：调用方语义锚点（变更日志表删除后不再落库，
+          Task 14；形参保留兼容既有调用方）；
         - 会话形态（实现构造入参）：session_factory 时一事务内提交；传入
           现成 Session 时只 flush、由调用方统一提交（审核事务同提交的
           旧语义）。

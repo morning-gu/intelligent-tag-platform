@@ -116,10 +116,6 @@ def client(tmp_path, request):
                         # 数据集根指向空目录：上传不会误命中真实 MovieNet，
                         # 也避免测试去扫 /cache/MovieNet
                         dataset_root=str(tmp_path / "movienet"),
-                        # 上传落盘同样隔离进 tmp：缺这一项时默认
-                        # data/media/（相对仓库根），测试上传会污染真实
-                        # 工作区（2026-11-18 曾泄漏 26 个文件到 data/media）
-                        media_root=str(tmp_path / "media"),
                         # 评测根同理隔离：数据集根指向空目录（评测 API 测试
                         # 往这里写迷你 MovieTags，绝不扫真实 /cache/MovieTags）；
                         # 产物统一根 output_root 隔离进 tmp（数据层重构

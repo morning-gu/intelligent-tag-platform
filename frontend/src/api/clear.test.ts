@@ -1,7 +1,8 @@
-// clear API 模块契约测试（clear-reset，数据层重构 Task 12 收缩）：标签库
-// 清空 DELETE 端点的路径与方法 + 预览端点（library scope 走 tags 路径免参）。
-// 与后端 orchestration/_shared.py 的 ClearCountsOut 九键同形。内容侧
-// scope（asset-tags/all-tags/asset/all-assets）已随媒体链下线删除。
+// clear API 模块契约测试（clear-reset，数据层重构 Task 12 收缩、Task 14
+// 四表收口）：标签库清空 DELETE 端点的路径与方法 + 预览端点（library
+// scope 走 tags 路径免参）。与后端 orchestration/_shared.py 的
+// ClearCountsOut 四键同形（任务/评估/审计/资产表已随 0024 删除）。
+// 内容侧 scope（asset-tags/all-tags/asset/all-assets）已随媒体链下线删除。
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   clearTagLibrary,
@@ -22,17 +23,12 @@ function jsonResponse(status: number, body: unknown): Response {
   })
 }
 
-/** 与后端 ClearResultOut 同形的夹具（九键全量）。 */
+/** 与后端 ClearResultOut 同形的夹具（四键全量）。 */
 const RESULT: ClearResult = {
   ok: true,
   counts: {
     pre_asset_tag: 2,
     asset_tag: 1,
-    generation_tasks: 3,
-    quality_evaluations: 1,
-    asset_build_task: 0,
-    media_assets: 0,
-    scenes: 0,
     tag_define: 0,
     tag_catalog: 0,
   },

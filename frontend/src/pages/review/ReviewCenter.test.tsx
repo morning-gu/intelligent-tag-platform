@@ -72,7 +72,6 @@ const ROW_A: ReviewItem = {
   dir_name: '情感',
   dir_path: '内容特征标签/情感/父子关系',
   evidence: [{ scene_id: 's2', start_ms: 65_000, end_ms: 71_000, description: '主角争执推搡' }],
-  task_id: 'task-1',
   reviewer_id: null,
   review_comment: null,
 }
@@ -95,7 +94,6 @@ const ROW_CANDIDATE: ReviewItem = {
   dir_name: null,
   dir_path: null,
   evidence: [],
-  task_id: 'task-1',
   reviewer_id: null,
   review_comment: null,
 }

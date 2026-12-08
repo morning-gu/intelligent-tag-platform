@@ -1,33 +1,31 @@
-"""clear-reset Task 2 API 测试：③ 清空标签库 + 预览的契约（Task 8 修剪）。
+"""clear-reset Task 2 API 测试：③ 清空标签库 + 预览的契约（Task 8 修剪，
+Task 14 收口）。
 
-覆盖 spec §3.1/§3.3：counts 九键精确断言、preview 与 DELETE 同数、
-409（running 生成构建、processing 导入）/403（reviewer）/401（未登录）、
-③ 后既有接口空库可用、③ 幸存（导入批次/审计日志）。
+覆盖 spec §3.1/§3.3：counts 四键精确断言、preview 与 DELETE 同数、
+409（running 生成 run 在途——磁盘 meta 守卫）/403（reviewer）/401
+（未登录）、③ 后既有接口空库可用。
 
 Task 8：①②④⑤ 端点（/assets/{id}/tags、/content/tags、/assets/{id}、
 /assets、/content/clear-preview）随内容资产链下线删除，本文件只剩 ③
 （DELETE /api/v1/tags + GET /api/v1/tags/clear-preview）。
 
-Task 9：导入任务表退役——同步导入不再落 processing 锚点行（原终审
-Important-1 的锚点用例随之删除；守卫对存量 processing 行仍生效，表与
-守卫的清理归 Task 14）。
+Task 14 收口：DB 任务表删除——守卫改扫生成 run 磁盘 meta（running
+run 在途 → 409，与 reset_orphan_runs 同一正典）；counts 契约收缩为
+四键（标签数据两表 + 标签库两表）。
 """
+
+import json
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 
 from tests.users_fixture import become_reviewer
 
 from tagplatform.capabilities.storage.models import (
-    AssetBuildTask,
     AssetTag,
-    MediaAsset,
     PreAssetTag,
     TagCatalog,
-    TagChangeLog,
     TagDefine,
-    TagGenerationTask,
-    TagImportTask,
-    TagQualityEvaluation,
 )
 
 # admin 专属的两个端点（403/401 用例逐一探测）
@@ -42,20 +40,9 @@ def _db(client):
 
 
 def _seed(client):
-    """m1(movie)+m2(movie)；m1 挂全链标签数据（④⑤ 端点已删，资产行只做
-    ①作用域过滤的历史形态陪衬）。"""
+    """m1 挂全链标签数据（资产无 DB 行——行自描述，作用域只按显式
+    asset_id 过滤）。"""
     with _db(client) as s:
-        s.add_all([
-            MediaAsset(asset_id="m1", asset_type="movie", title="片一"),
-            MediaAsset(asset_id="m2", asset_type="movie", title="片二"),
-        ])
-        task = TagGenerationTask(task_id="g1", asset_id="m1", mode="closed",
-                                 status="succeeded")
-        s.add(task)
-        s.flush()
-        s.add(TagQualityEvaluation(task_id="g1", status="completed",
-                                   model="m", prompt_version="v", labels=[],
-                                   scores={}, frame_paths={}))
         s.add_all([
             PreAssetTag(asset_id="m1", target_type="content", target_id="m1",
                         tag_id="tag_action", origin="closed",
@@ -65,29 +52,41 @@ def _seed(client):
                         review_status="pending"),
             AssetTag(asset_id="m1", target_type="content", target_id="m1",
                      tag_id="tag_action", tag_name="动作"),
-            AssetBuildTask(task_id="b1", asset_id="m1", movie_id="tt1",
-                           status="succeeded"),
         ])
         s.commit()
 
 
+def _make_running_run(client, run_id: str) -> Path:
+    """在 client 的生成输出根下造一个 running run 目录（守卫的挡路对象）。"""
+    root = Path(client.app.state.settings.generation_output_root)
+    run_dir = root / run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "meta.json").write_text(
+        json.dumps({"run_id": run_id, "status": "running"}), encoding="utf-8")
+    return run_dir
+
+
 def test_clear_library_endpoint(client):
-    """③ 清空标签库：两库表 + 全部标签数据清零，资产与批次幸存。"""
+    """③ 清空标签库：四表清零，run 磁盘产物不在删除半径。"""
     _seed(client)
+    run_dir = _make_running_run(client, "run-20261208-070000-ab12")
+    # 终态 run 不挡路（守卫只看 running）
+    (run_dir / "meta.json").write_text(
+        json.dumps({"run_id": "run-20261208-070000-ab12",
+                    "status": "succeeded"}), encoding="utf-8")
     resp = client.delete("/api/v1/tags")
     assert resp.status_code == 200
     body = resp.json()
     assert body["ok"] is True
     assert body["counts"] == {
-        "pre_asset_tag": 2, "asset_tag": 1, "generation_tasks": 1,
-        "quality_evaluations": 1, "asset_build_task": 0, "media_assets": 0,
-        "scenes": 0, "tag_define": 7, "tag_catalog": 5,
+        "pre_asset_tag": 2, "asset_tag": 1,
+        "tag_define": 7, "tag_catalog": 5,
     }
     with _db(client) as s:
-        for model in (PreAssetTag, AssetTag, TagGenerationTask,
-                      TagQualityEvaluation, TagDefine, TagCatalog):
+        for model in (PreAssetTag, AssetTag, TagDefine, TagCatalog):
             assert s.query(model).count() == 0
-        assert s.query(MediaAsset).count() == 2  # 资产幸存
+    # run 磁盘产物幸存（正典不在 DB 删除半径）
+    assert (run_dir / "meta.json").is_file()
 
 
 def test_tags_preview_endpoint(client):
@@ -101,32 +100,22 @@ def test_tags_preview_endpoint(client):
     assert body["counts"]["pre_asset_tag"] == 2
 
 
-def test_running_tasks_409(client):
-    """③ 清库守卫：running 生成/构建任务在途 → 409。"""
+def test_running_generation_run_409(client):
+    """③ 清库守卫（Task 14 口径）：running 生成 run 在途 → 409。"""
     _seed(client)
-    with _db(client) as s:
-        s.add(TagGenerationTask(task_id="g-run", asset_id="m1",
-                                mode="closed", status="running"))
-        s.commit()
+    _make_running_run(client, "run-20261208-070001-cd34")
     blocked = client.delete("/api/v1/tags")
     assert blocked.status_code == 409
-    assert "生成/构建任务正在执行" in blocked.json()["detail"]
+    assert "生成 run 正在执行" in blocked.json()["detail"]
+    # 库未被动过（守卫挡在删除前）
     with _db(client) as s:
-        s.add(AssetBuildTask(task_id="b-run", asset_id="m2",
-                             movie_id="tt2", status="running"))
-        s.commit()
-    assert client.delete("/api/v1/tags").status_code == 409
-
-
-def test_processing_import_409_library_only(client):
-    _seed(client)
-    with _db(client) as s:
-        s.add(TagImportTask(task_id="imp-run", file_name="x.xlsx",
-                            status="processing"))
-        s.commit()
-    blocked = client.delete("/api/v1/tags")  # ③
-    assert blocked.status_code == 409
-    assert "标签导入任务正在执行" in blocked.json()["detail"]
+        assert s.query(TagDefine).count() == 7
+    # run 跑完（meta 终态）后清库放行
+    root = Path(client.app.state.settings.generation_output_root)
+    (root / "run-20261208-070001-cd34" / "meta.json").write_text(
+        json.dumps({"run_id": "run-20261208-070001-cd34",
+                    "status": "succeeded"}), encoding="utf-8")
+    assert client.delete("/api/v1/tags").status_code == 200
 
 
 def test_library_clear_keeps_api_usable(client):

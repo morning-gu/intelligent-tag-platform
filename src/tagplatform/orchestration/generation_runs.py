@@ -313,8 +313,14 @@ def _read_open_run_audit(run_dir: Path, meta: dict) -> dict[str, dict] | None:
                                                                 "failed"):
         return None
     started = meta.get("started_at")
-    started_ts = (datetime.fromisoformat(started).timestamp()
-                  if isinstance(started, str) else None)
+    started_ts: float | None = None
+    if isinstance(started, str):
+        try:
+            started_ts = datetime.fromisoformat(started).timestamp()
+        except ValueError:
+            # T7 停放项（终审必修候选）：坏 run 不 500——畸形 started_at
+            # 按"无起点"处理（mtime 陈旧守卫失活），详情照常返回
+            started_ts = None
     audits: dict[str, dict] = {}
     try:
         entries = sorted((run_dir / AUDIT_DIRNAME).glob("*.json"))

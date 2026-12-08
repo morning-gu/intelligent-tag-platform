@@ -8,7 +8,7 @@
 覆盖清单（brief Step 1）：
 - POST closed 端到端：run_id 返回、meta/results/progress/llm_raw 齐备
   （llm_raw 按资产分文件）、audit/ 有置信度 MD 报告、pre_asset_tag 行
-  pending 带 asset_name/run_id（task_id 为旧链留痕列 → None）；
+  pending 带 asset_name/run_id（行自描述资产 + run 回指）；
 - GET results：响应键 = produced_tag_to_dict 的正典键集，**无任何审核
   字段**（review_status/reviewer_id/review_comment 不得出现）；
 - GET /generation/runs：列表来自磁盘扫描（坏 run 目录跳过不 500）；
@@ -199,7 +199,7 @@ def test_run_results_endpoint_has_no_review_fields(client, tmp_path):
 
 
 def test_run_imports_pending_rows_with_asset_name_and_run_id(client, tmp_path):
-    """自动入库：pre 行 pending、asset_name/run_id 快照齐、task_id 留空。"""
+    """自动入库：pre 行 pending、asset_name/run_id 快照齐（行自描述）。"""
     from tagplatform.capabilities.storage.models import PreAssetTag
 
     _seed_library()
@@ -214,7 +214,6 @@ def test_run_imports_pending_rows_with_asset_name_and_run_id(client, tmp_path):
             assert row.origin == "closed"
             assert row.review_status == "pending"
             assert row.run_id == run_id
-            assert row.task_id is None  # 旧任务链留痕列不再落值
             assert row.asset_name in ("示例电影", "示例电影2")
 
     # 审核中心能看到这些行：asset_title 来自 pre 行 asset_name 快照

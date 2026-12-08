@@ -128,7 +128,6 @@ def _auto_comment(tag: ProducedTag) -> str:
 def persist_tags(
     session: Session,
     asset_id: str,
-    task_id: str | None,
     tags: list[ProducedTag],
     origin: str,
     *,
@@ -141,10 +140,9 @@ def persist_tags(
     不可变；只有 `AUTO_APPROVE_ORIGINS` 里的来源会让库内命中直接通过。
 
     `asset_name` / `run_id`（Task 6 增参）：入库行携带资产名快照与 run
-    回指——0023 起两表 asset_id 无 media_asset 外键，行自描述资产；
-    run 链路（`GenerationImportRepository.import_run`）传 meta 的 run_id、
-    task_id 传 None；旧任务链（execute.py，T7 删除）过渡期传 task_id
-    兼作 run_id。`task_id` 形参落旧任务列（T14 删列）。
+    回指——行自描述资产（asset_id 无资产行外键）；run 链路
+    （`GenerationImportRepository.import_run`）传 meta 的 run_id。旧
+    任务链的 `task_id` 形参与列已随 0024 删除（Task 14）。
     """
     if origin not in LEGAL_ORIGINS:
         raise ValueError(
@@ -231,7 +229,6 @@ def persist_tags(
             review_status=status,
             reviewer_id=SYSTEM_REVIEWER if status == "approved" else None,
             review_comment=comment,
-            task_id=task_id,
             created_at=now,
             updated_at=now,
             **values,

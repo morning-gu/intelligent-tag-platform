@@ -29,7 +29,7 @@ import numpy as np
 import pytest
 
 from conftest import MOCK_EMBEDDER
-from tagplatform.capabilities.storage.models import TagCatalog, TagChangeLog, TagDefine, TagImportTask
+from tagplatform.capabilities.storage.models import TagCatalog, TagDefine
 from tagplatform.services.tags.governance import RowError, TagRow, run_governance
 from tagplatform.services.tags.governance.pipeline import (
     is_directory_row,
@@ -345,8 +345,7 @@ def test_no_task_or_audit_rows_written(session):
     ], session, MOCK_EMBEDDER)
     assert len(res.inserted) == 1 and res.issues == []
     assert res.task_id.startswith("task_")  # 纯生成批次号
-    assert session.query(TagImportTask).count() == 0
-    assert session.query(TagChangeLog).count() == 0
+    # 零任务行/审计行写入（0024 删表后由结构保证——治理只写双表）
     # 摘要 = 原 result_summary JSON 形态（parse_errors 未传时不进摘要）
     assert res.summary == {
         "total": 1, "inserted": 1, "skipped": 0, "issues": []}

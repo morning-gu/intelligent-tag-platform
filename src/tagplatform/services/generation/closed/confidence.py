@@ -62,8 +62,6 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sqlalchemy.orm import Session
-
 from tagplatform.capabilities.prompts.templates import (
     CLOSED_VERIFICATION_PROMPT,
 )
@@ -606,16 +604,17 @@ def apply_confidence(
     tags: list[ProducedTag],
     spec: GenerationSpec,
     asset_title: str,
-    session: Session,
+    session: object | None,
     llm,
     report_dir: Path | None = None,
 ) -> list[TagConfidence]:
     """置信度主入口：算 Craw、覆写 tags[*].confidence、写 MD 报告。
 
-    挂在 execute 的 run_filter_chain 之后、persist_tags 之前（closed-only）。
-    永不抛错：任何内部异常只 log warning，保持 producer 原 confidence 不动
-    （降级语义——置信度环节绝不把任务落 failed）。session 参数留作未来
-    扩展（当前计算不落库，Craw 经 persist_tags 随行写入）。
+    挂在过滤责任链之后、入库之前（closed-only）。永不抛错：任何内部异常
+    只 log warning，保持 producer 原 confidence 不动（降级语义——置信度
+    环节绝不把 run 落 failed）。session 形参为结构预留（恒 None，中性
+    类型 object | None——本模块在 T14 分层 lint 检查树内，零 sqlalchemy
+    import；当前计算不落库，Craw 随行经入库仓储写入）。
     `report_dir`：报告目录经调用方传参（数据层重构 Task 2，run 内 =
     run_dir/audit）；None 时兜底 `output_root/generation/audit`（execute
     路径暂无 run 目录，Task 6 换成 per-run 传参）。

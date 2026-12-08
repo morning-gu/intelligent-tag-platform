@@ -14,7 +14,7 @@ HTTP 错误映射（404 未知 tag_id/目录、409 引用冲突、422 解析失�
 from fastapi import APIRouter, Depends, File, Query, UploadFile
 from sqlalchemy.orm import Session
 
-from tagplatform.api import get_embedder, get_session
+from tagplatform.api import get_embedder, get_session, get_settings_dep
 from tagplatform.api.depends import require_admin
 from tagplatform.services.auth.users import AuthUser
 from tagplatform.orchestration import tags as tags_orch
@@ -25,6 +25,7 @@ from tagplatform.orchestration.tags import (
     TagListResponse,
     TagNodeDetail,
 )
+from tagplatform.settings import Settings
 
 router = APIRouter(prefix="/api/v1/tags")
 
@@ -85,10 +86,14 @@ def tags_clear_preview(
 @router.delete("", response_model=ClearResultOut)
 def clear_tag_library(
     session: Session = Depends(get_session),
+    settings: Settings = Depends(get_settings_dep),
     user: AuthUser = Depends(require_admin),
 ) -> ClearResultOut:
-    """③ 清空标签库（级联全部内容标签数据与任务历史；批次/日志幸存）。"""
-    return tags_orch.clear_tag_library(session)
+    """③ 清空标签库（级联全部内容标签数据；run 磁盘产物幸存）。
+
+    守卫在编排层：running 生成 run → 409（扫 run 磁盘 meta，Task 14）。
+    """
+    return tags_orch.clear_tag_library(session, settings)
 
 
 @router.get("/{node_id}", response_model=TagNodeDetail)

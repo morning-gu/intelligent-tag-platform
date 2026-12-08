@@ -4,8 +4,8 @@ run 目录的 `results.json` 是生成结果的正典落盘（T2 协议一次性
 行形态由本模块定义：
 
 - `produced_tag_to_dict`：Producer 产出 + 资产标识（asset_id / asset_name，
-  随行自描述——入库仓储据此分组，不依赖 media_asset 外键）打包为可 JSON
-  行；evidence 经 `asdict` 序列化（含 url 尾部可选字段）；
+  随行自描述——入库仓储据此分组，不依赖资产行）打包为可 JSON 行；
+  evidence 经 `asdict` 序列化（含 url 尾部可选字段）；
 - `produced_tag_from_dict`：读侧还原 `(asset_id, asset_name, ProducedTag)`，
   evidence 逐条重建 Evidence；缺可选键回落 dataclass 默认值（与 T2 协议
   "坏文件宁弃勿假"的读侧容错互补——行内字段缺失不抛，整文件坏了协议层

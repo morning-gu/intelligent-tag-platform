@@ -601,8 +601,9 @@ def test_delete_dot_and_nested_rejected(svc):
 def test_db_zero_writes(engine, svc, root):  # Review Focus 3
     svc.start("emotion", {"mode": "all"}, library=_eval_library(), wait=True)
     with engine.connect() as con:
-        for table in ("media_asset", "pre_asset_tag", "tag_generation_task",
-                      "asset_build_task", "tag_quality_evaluation"):
+        # 评测零 DB 写入红线：业务表无新增行（tag_catalog/tag_define 为
+        # 夹具预置的标签库，不计入——四表收口后评测可写的只剩标签数据两表）
+        for table in ("pre_asset_tag", "asset_tag"):
             assert con.execute(text(f"select count(*) from {table}")).scalar() == 0
 
 

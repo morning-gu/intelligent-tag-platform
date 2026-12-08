@@ -39,7 +39,7 @@ def seed(source: Path, manifest: Path):
 
     from tagplatform.capabilities.embed.embedding import build_embedder
     from tagplatform.capabilities.storage import create_engine_for, make_session_factory
-    from tagplatform.capabilities.storage.models import MediaAsset, TagCatalog, TagDefine
+    from tagplatform.capabilities.storage.models import TagCatalog, TagDefine
     from tagplatform.services.tags.governance.excel import parse_tag_excel
     from tagplatform.services.tags.governance.pipeline import run_governance
     from tagplatform.services.tags.library import TagLibrary
@@ -72,9 +72,9 @@ def seed(source: Path, manifest: Path):
     engine = create_engine_for(str(database))
     with make_session_factory(engine)() as session:
         counts = [session.scalar(select(func.count()).select_from(model))
-                  for model in (TagCatalog, TagDefine, MediaAsset)]
+                  for model in (TagCatalog, TagDefine)]
         if any(counts):
-            raise SystemExit(f"实验库初始化要求目录、标签和资产为空：{counts}")
+            raise SystemExit(f"实验库初始化要求目录和标签为空：{counts}")
         result = run_governance(rows, session, build_embedder(settings), file_name=source.name)
         dirs = session.scalars(select(TagCatalog)).all()
         tags = session.scalars(select(TagDefine)).all()

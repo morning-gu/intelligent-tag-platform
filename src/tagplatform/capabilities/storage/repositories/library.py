@@ -14,10 +14,10 @@ commit（原"导入任务摘要落库并提交"段已删），两种方法的事
 上表同一口径：Session 形态 flush-only、sessionmaker 形态仓储自持提交。
 
 `merge_new_tag` 的函数体自 record_tag_definition 迁移（幂等建行、
-_next_tag_id 稳定 id、embedding 统一口径、tag_change_log 留痕）；
-`append_tag_alias` 自 `services.content.ingest.record_alias` 迁入（Task 9
-清理 ingest 的 DB 写函数：别名追加幂等 + update 留痕——消费方为审核
-合并与生成入库的别名回写）。
+_next_tag_id 稳定 id、embedding 统一口径）；`append_tag_alias` 自
+`services.content.ingest.record_alias` 迁入（Task 9 清理 ingest 的 DB
+写函数：别名追加幂等）。两函数原先的变更日志留痕段已随变更日志表删除
+（数据层重构 Task 14，audit 行为随表退役；入库动作本身语义不变）。
 
 分层：本模块属 capabilities.storage.repositories——import
 `tagplatform.services.*`（library / governance）是控制者裁定下本包的
@@ -35,7 +35,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
 
-from tagplatform.capabilities.storage.models import TagChangeLog, TagDefine
+from tagplatform.capabilities.storage.models import TagDefine
 from tagplatform.capabilities.vectors import encode_vector
 from tagplatform.services.tags.governance import GovernanceResult, RowError, TagRow, run_governance
 from tagplatform.services.tags.library import (
@@ -143,10 +143,12 @@ def _merge_new_tag(
 ) -> str:
     """新词入库：插一行 `tag_define`；同目录同名幂等返回既有 tag_id。
 
-    自 `services/content/ingest.record_tag_definition` 逐字迁移（Task 6
+    自 `services/content.ingest.record_tag_definition` 逐字迁移（Task 6
     裁定：语义迁入仓储，ingest 原函数保留至 T9 清理）。目录校验经
     `try_load_library`（库不可用时跳过——与原函数 library=None 同口径，
     dir_id 的外键仍是最后防线）。只 flush 不 commit（事务归调用形态）。
+    变更日志留痕段已随变更日志表删除（数据层重构 Task 14）；`source`
+    形参保留为调用方语义锚点（忽略不落库）。
     """
     name = tag_name.strip()
     if not name:
@@ -183,22 +185,6 @@ def _merge_new_tag(
     )
     session.add(row)
     session.flush()
-    payload = {
-        "tag_id": row.tag_id,
-        "dir_id": row.dir_id,
-        "dir_name": directory.dir_name if directory else None,
-        "tag_name": row.tag_name,
-        "tag_type": row.tag_type,
-        "description": row.description or "",
-        "aliases": parse_aliases(row.aliases, normalize=True),
-        "status": row.status,
-        "source": source or {},
-    }
-    session.add(TagChangeLog(
-        tag_id=row.tag_id, action="create",
-        after_json=json.dumps(payload, ensure_ascii=False),
-        operator=(source or {}).get("reviewer"), created_at=_now(),
-    ))
     return row.tag_id
 
 
@@ -206,11 +192,11 @@ def append_tag_alias(session: Session, *, tag_id: str, alias: str,
                      source: dict | None = None) -> bool:
     """库内标签新增别名：写进 `tag_define.aliases`；已存在返回 False。
 
-    自 `services.content.ingest.record_alias` 迁入（Task 9：ingest 的 DB
-    写函数清理，语义逐字随迁——幂等追加 + update 留痕，operator 取
-    source.reviewer）。消费方：审核合并（review service）与生成入库的
-    别名回写（repositories.generation）。只 flush 不 commit（事务归
-    调用方）。
+    自 `services/content.ingest.record_alias` 迁入（Task 9：ingest 的 DB
+    写函数清理，语义逐字随迁——幂等追加）。消费方：审核合并（review
+    service）与生成入库的别名回写（repositories.generation）。只 flush
+    不 commit（事务归调用方）。update 留痕段已随变更日志表删除（数据层
+    重构 Task 14）；`source` 形参保留为调用方语义锚点（忽略不落库）。
     """
     alias = alias.strip()
     if not alias:
@@ -221,17 +207,7 @@ def append_tag_alias(session: Session, *, tag_id: str, alias: str,
     current = parse_aliases(row.aliases, normalize=True)
     if alias in current:
         return False
-    updated = [*current, alias]
-    before = {"aliases": current}
-    row.aliases = _dump(updated)
+    row.aliases = _dump([*current, alias])
     row.updated_at = _now()
-    session.add(TagChangeLog(
-        tag_id=tag_id, action="update",
-        before_json=json.dumps(before, ensure_ascii=False),
-        after_json=json.dumps({"tag_id": row.tag_id, "tag_name": row.tag_name,
-                               "dir_id": row.dir_id, "aliases": updated},
-                              ensure_ascii=False),
-        operator=(source or {}).get("reviewer"), created_at=_now(),
-    ))
     session.flush()
     return True

@@ -165,15 +165,9 @@ function mockReviewerApis() {
         review_stats: {
           approved: { count: 0, ratio: null },
           rejected: { count: 0, ratio: null },
-          merged: { count: 0, ratio: null },
-          modified: { count: 0, ratio: null },
         },
         generated_pass_rate: null,
         evidence_coverage: null,
-        task_stats: {
-          total: 0, succeeded: 0, failed: 0,
-          success_rate: null, avg_duration_ms: null,
-        },
       }
     }
     if (path === '/api/v1/metrics/confidence-distribution') return []

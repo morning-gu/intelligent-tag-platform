@@ -25,9 +25,7 @@ import pytest
 
 from tagplatform.capabilities.storage.models import (
     AssetTag,
-    MediaAsset,
     PreAssetTag,
-    TagGenerationTask,
 )
 from tagplatform.services.generation import Evidence, ProducedTag
 from tagplatform.services.generation.persist import PersistSummary, persist_tags
@@ -46,24 +44,9 @@ def _ptag(tag_id=None, name="悬疑", origin="catalog", conf=0.9, *,
     )
 
 
-@pytest.fixture(autouse=True)
-def _seed_fk_parents(session):
-    # task_id 外键父行（旧任务链留痕列，T14 删除）；MediaAsset 行是
-    # tag_generation_task.asset_id 外键的父行（pre_asset_tag.asset_id 自
-    # 0023 起无外键——行自描述资产）
-    session.add(MediaAsset(asset_id="a1", asset_type="movie", title="测试影片"))
-    session.add_all([
-        TagGenerationTask(task_id="t1", asset_id="a1", mode="closed",
-                          status="succeeded"),
-        TagGenerationTask(task_id="t2", asset_id="a1", mode="closed",
-                          status="succeeded"),
-    ])
-    session.commit()
-
-
 def test_closed_catalog_lands_pending(session):
     """closed 任务库内命中也入审：pending、无审核人、不写正式挂载。"""
-    s = persist_tags(session, "a1", "t1", [_ptag("tag_action", "动作")], "closed")
+    s = persist_tags(session, "a1", [_ptag("tag_action", "动作")], "closed")
     row = session.query(PreAssetTag).one()
     assert s == PersistSummary(cleared=0, inserted=1, skipped_finalized=0,
                                auto_approved=0, mounted=0)
@@ -78,7 +61,7 @@ def test_closed_catalog_lands_pending(session):
 
 def test_closed_catalog_keeps_alias_preview(session):
     """closed 相似并入的别名预览保留在候选行，等审核时参考。"""
-    s = persist_tags(session, "a1", "t1",
+    s = persist_tags(session, "a1",
                      [_ptag("tag_revenge", "复仇", alias="报仇雪恨")], "closed")
     row = session.query(PreAssetTag).one()
     assert s.inserted == 1 and s.auto_approved == 0
@@ -88,7 +71,7 @@ def test_closed_catalog_keeps_alias_preview(session):
 
 def test_open_catalog_hit_is_auto_approved(session):
     """open 任务库内命中沿用 v2 口径：系统自动通过并同步挂载。"""
-    s = persist_tags(session, "a1", "t1", [_ptag("tag_action", "动作")], "open")
+    s = persist_tags(session, "a1", [_ptag("tag_action", "动作")], "open")
     row = session.query(PreAssetTag).one()
     assert s == PersistSummary(cleared=0, inserted=1, skipped_finalized=0,
                                auto_approved=1, mounted=1)
@@ -103,7 +86,7 @@ def test_open_catalog_hit_is_auto_approved(session):
 def test_open_mount_retains_web_provenance_on_rerun(session):
     tag = _ptag("tag_action", "动作")
     tag.candidate_sources = ["film"]
-    persist_tags(session, "a1", "t1", [tag], "open")
+    persist_tags(session, "a1", [tag], "open", run_id="run-t1")
     session.commit()
 
     tag.candidate_sources = ["web"]
@@ -114,12 +97,13 @@ def test_open_mount_retains_web_provenance_on_rerun(session):
         "evidence": [{"url": "https://example.com/a", "title": "标题", "quotation": "引文"}],
     }]
     for _ in range(2):
-        summary = persist_tags(session, "a1", "t2", [tag], "open")
+        summary = persist_tags(session, "a1", [tag], "open",
+                                run_id="run-t2")
         session.commit()
         assert summary.inserted == 0 and summary.skipped_finalized == 1
 
     review_row = session.query(PreAssetTag).one()
-    assert review_row.task_id == "t1" and review_row.review_status == "approved"
+    assert review_row.run_id == "run-t1" and review_row.review_status == "approved"
     # provenance 随 pre 行落库（挂载视图读侧经 pre 行回填——asset_tag 不存来源）
     provenance = CandidateProvenance.from_storage(
         review_row.candidate_provenance_json)
@@ -128,7 +112,7 @@ def test_open_mount_retains_web_provenance_on_rerun(session):
 
 
 def test_open_catalog_similar_records_alias(session):
-    s = persist_tags(session, "a1", "t1",
+    s = persist_tags(session, "a1",
                      [_ptag("tag_revenge", "复仇", alias="报仇雪恨")], "open")
     row = session.query(PreAssetTag).one()
     assert s.auto_approved == 1
@@ -137,7 +121,7 @@ def test_open_catalog_similar_records_alias(session):
 
 
 def test_scene_scope_mounts_on_scene(session):
-    persist_tags(session, "a1", "t1",
+    persist_tags(session, "a1",
                  [_ptag("tag_twist", "剧情反转", target_type="scene",
                         target_id="scene_001")], "closed")
     row = session.query(PreAssetTag).one()
@@ -145,7 +129,7 @@ def test_scene_scope_mounts_on_scene(session):
 
 
 def test_generated_candidate_lands_pending_with_dir(session):
-    s = persist_tags(session, "a1", "t1",
+    s = persist_tags(session, "a1",
                      [_ptag(None, "多线叙事", origin="generated",
                             dir_id="dir_theme")], "open")
     row = session.query(PreAssetTag).one()
@@ -159,65 +143,65 @@ def test_generated_candidate_lands_pending_with_dir(session):
 
 def test_generated_without_dir_raises(session):
     with pytest.raises(ValueError):
-        persist_tags(session, "a1", "t1",
+        persist_tags(session, "a1",
                      [_ptag(None, "多线叙事", origin="generated")], "open")
 
 
 def test_rerun_replaces_pending_generated(session):
-    persist_tags(session, "a1", "t1",
+    persist_tags(session, "a1",
                  [_ptag(None, "多线叙事", origin="generated", dir_id="dir_theme",
-                        conf=0.95)], "open")
-    s = persist_tags(session, "a1", "t2",
+                        conf=0.95)], "open", run_id="run-t1")
+    s = persist_tags(session, "a1",
                      [_ptag(None, "多线叙事", origin="generated", dir_id="dir_theme",
-                            conf=0.5)], "open")
+                            conf=0.5)], "open", run_id="run-t2")
     row = session.query(PreAssetTag).one()
     assert s.cleared == 1 and s.inserted == 1
-    assert row.confidence == 0.5 and row.task_id == "t2"
+    assert row.confidence == 0.5 and row.run_id == "run-t2"
 
 
 def test_rerun_replaces_pending_catalog(session):
     """closed 重跑替换 pending 行：值刷新（closed 全量入审后的重跑语义）。"""
-    persist_tags(session, "a1", "t1", [_ptag("tag_action", "动作", conf=0.95)],
-                 "closed")
-    s = persist_tags(session, "a1", "t2", [_ptag("tag_action", "动作", conf=0.5)],
-                     "closed")
+    persist_tags(session, "a1", [_ptag("tag_action", "动作", conf=0.95)],
+                 "closed", run_id="run-t1")
+    s = persist_tags(session, "a1", [_ptag("tag_action", "动作", conf=0.5)],
+                     "closed", run_id="run-t2")
     row = session.query(PreAssetTag).one()
     assert s.cleared == 1 and s.inserted == 1
     assert row.review_status == "pending"
-    assert row.confidence == 0.5 and row.task_id == "t2"
+    assert row.confidence == 0.5 and row.run_id == "run-t2"
 
 
 def test_rerun_keeps_finalized_catalog(session):
     """人工已定稿的 closed 行重跑不覆盖：approved/rejected 都跳过。"""
-    persist_tags(session, "a1", "t1", [_ptag("tag_action", "动作", conf=0.95)],
-                 "closed")
+    persist_tags(session, "a1", [_ptag("tag_action", "动作", conf=0.95)],
+                 "closed", run_id="run-t1")
     session.query(PreAssetTag).one().review_status = "approved"
     session.commit()
-    s = persist_tags(session, "a1", "t2", [_ptag("tag_action", "动作", conf=0.5)],
-                     "closed")
+    s = persist_tags(session, "a1", [_ptag("tag_action", "动作", conf=0.5)],
+                     "closed", run_id="run-t2")
     row = session.query(PreAssetTag).one()
     assert s.skipped_finalized == 1
-    assert row.confidence == 0.95 and row.task_id == "t1"
+    assert row.confidence == 0.95 and row.run_id == "run-t1"
 
 
 def test_open_rerun_keeps_auto_approved(session):
     """open 系统自动通过的行是定稿行：重跑不覆盖（避免置信度来回跳）。"""
-    persist_tags(session, "a1", "t1", [_ptag("tag_action", "动作", conf=0.95)],
-                 "open")
-    s = persist_tags(session, "a1", "t2", [_ptag("tag_action", "动作", conf=0.5)],
-                     "open")
+    persist_tags(session, "a1", [_ptag("tag_action", "动作", conf=0.95)],
+                 "open", run_id="run-t1")
+    s = persist_tags(session, "a1", [_ptag("tag_action", "动作", conf=0.5)],
+                     "open", run_id="run-t2")
     row = session.query(PreAssetTag).one()
     assert s.skipped_finalized == 1
-    assert row.confidence == 0.95 and row.task_id == "t1"
+    assert row.confidence == 0.95 and row.run_id == "run-t1"
 
 
 def test_rerun_keeps_rejected(session):
-    persist_tags(session, "a1", "t1",
+    persist_tags(session, "a1",
                  [_ptag(None, "多线叙事", origin="generated", dir_id="dir_theme")],
                  "open")
     session.query(PreAssetTag).one().review_status = "rejected"
     session.commit()
-    s = persist_tags(session, "a1", "t2",
+    s = persist_tags(session, "a1",
                      [_ptag(None, "多线叙事", origin="generated",
                             dir_id="dir_theme", conf=0.5)], "open")
     row = session.query(PreAssetTag).one()
@@ -227,14 +211,14 @@ def test_rerun_keeps_rejected(session):
 
 def test_origin_isolation(session):
     """closed 的待审行不被 open 重跑清掉（两模式各管各的未审行）。"""
-    persist_tags(session, "a1", "t1",
+    persist_tags(session, "a1",
                  [_ptag(None, "闭环新词", origin="generated", dir_id="dir_theme")],
                  "closed")
-    persist_tags(session, "a1", "t2",
+    persist_tags(session, "a1",
                  [_ptag(None, "多线叙事", origin="generated", dir_id="dir_theme")],
                  "open")
     assert session.query(PreAssetTag).count() == 2
-    s = persist_tags(session, "a1", "t2",
+    s = persist_tags(session, "a1",
                      [_ptag(None, "多线叙事", origin="generated",
                             dir_id="dir_theme")], "open")
     assert s.cleared == 1 and session.query(PreAssetTag).count() == 2
@@ -242,7 +226,7 @@ def test_origin_isolation(session):
 
 def test_duplicate_in_batch_lands_once(session):
     """同一批里的重复产出只落一行（库内唯一索引 + 逐条存在性检查）。"""
-    s = persist_tags(session, "a1", "t1",
+    s = persist_tags(session, "a1",
                      [_ptag("tag_action", "动作"),
                       _ptag("tag_action", "动作", conf=0.4)], "closed")
     assert s.inserted == 1
@@ -250,7 +234,7 @@ def test_duplicate_in_batch_lands_once(session):
 
 
 def test_persist_writes_evidence_json_and_timestamps(session):
-    persist_tags(session, "a1", "t1", [_ptag("tag_action", "动作")], "closed")
+    persist_tags(session, "a1", [_ptag("tag_action", "动作")], "closed")
     row = session.query(PreAssetTag).one()
     assert json.loads(row.evidence_json) == [
         {"scene_id": "scene_001", "start_ms": 1000, "end_ms": 2000,
@@ -261,17 +245,17 @@ def test_persist_writes_evidence_json_and_timestamps(session):
 
 def test_persist_catalog_without_tag_id_raises(session):
     with pytest.raises(ValueError):
-        persist_tags(session, "a1", "t1", [_ptag(None)], "closed")
+        persist_tags(session, "a1", [_ptag(None)], "closed")
 
 
 def test_persist_unknown_origin_raises(session):
     with pytest.raises(ValueError):
-        persist_tags(session, "a1", "t1", [_ptag("tag_action")], "alien")
+        persist_tags(session, "a1", [_ptag("tag_action")], "alien")
 
 
 def test_websearch_catalog_hit_lands_pending(session):
     """websearch 的素材来源命中库内也不自动通过：联网线索必须过人工。"""
-    s = persist_tags(session, "a1", "t1",
+    s = persist_tags(session, "a1",
                      [_ptag("tag_action", "动作")], "websearch")
     row = session.query(PreAssetTag).one()
     assert s == PersistSummary(cleared=0, inserted=1, skipped_finalized=0,
@@ -286,7 +270,7 @@ def test_websearch_catalog_hit_lands_pending(session):
 def test_websearch_generated_award_lands_pending_with_dir(session):
     """获奖新词落 pending 并带候选目录（此处借夹具目录，FK 只校验存在性）。"""
     s = persist_tags(
-        session, "a1", "t1",
+        session, "a1",
         [_ptag(None, "第33届中国电影金鸡奖最佳故事片奖", origin="generated",
                dir_id="dir_genre")], "websearch")
     row = session.query(PreAssetTag).one()
@@ -300,12 +284,12 @@ def test_websearch_generated_award_lands_pending_with_dir(session):
 
 def test_websearch_rerun_replaces_pending_keeps_other_origins(session):
     """websearch 重跑只清本模式待审行，不动 closed/open 的未审行。"""
-    persist_tags(session, "a1", "t1",
+    persist_tags(session, "a1",
                  [_ptag("tag_action", "动作")], "closed")
-    persist_tags(session, "a1", "t1",
+    persist_tags(session, "a1",
                  [_ptag(None, "闭环新词", origin="generated",
                         dir_id="dir_theme")], "websearch")
-    s = persist_tags(session, "a1", "t1",
+    s = persist_tags(session, "a1",
                      [_ptag(None, "新奖项", origin="generated",
                             dir_id="dir_genre")], "websearch")
     assert s.cleared == 1 and s.inserted == 1
@@ -316,13 +300,13 @@ def test_websearch_rerun_replaces_pending_keeps_other_origins(session):
 
 def test_websearch_rerun_keeps_finalized(session):
     """已审核定稿的 websearch 行不被重跑覆盖或复活。"""
-    persist_tags(session, "a1", "t1",
+    persist_tags(session, "a1",
                  [_ptag(None, "第33届中国电影金鸡奖最佳故事片奖",
                         origin="generated", dir_id="dir_genre")], "websearch")
     row = session.query(PreAssetTag).one()
     row.review_status = "approved"
     session.commit()
-    s = persist_tags(session, "a1", "t1",
+    s = persist_tags(session, "a1",
                      [_ptag(None, "第33届中国电影金鸡奖最佳故事片奖",
                             origin="generated", dir_id="dir_genre")], "websearch")
     assert s.skipped_finalized == 1 and s.cleared == 0

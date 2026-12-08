@@ -41,8 +41,8 @@ flush——自引用外键无 relationship()，保证父行先落库）。判定
 调用，判定与插入共用同一批向量）。手动导入不再做语义相似拦截——
 疑似同义标签由人工经待处理列表甄别。
 
-去任务表（Task 9，Excel 导入同步化）：导入不再写 tag_import_task 任务
-行与 tag_change_log 治理审计行——批次号 `task_id` 纯生成（诊断关联用，
+去任务表（Task 9，Excel 导入同步化）：导入不再落任务行与治理审计行
+——批次号 `task_id` 纯生成（诊断关联用，
 无任务行承载状态/摘要，撤销与批次导出随任务端点下线）；原写入任务行
 result_summary 的结果摘要改为纯计算随 GovernanceResult 直接返回。事务
 边界：本流水线只 flush 不 commit——提交归调用方（仓储 Session 形态
@@ -427,8 +427,8 @@ def _insert_planned_rows(session: Session, now: datetime,
     """第二遍：双表拓扑序统一插入（逐行 flush 保证父行先落库）。
 
     （Task 8 拆分：判定产物 checked_plans/valid_tags 与「未分类」回退值
-    显式传参，插入体逐字随迁；Task 9 去任务表——tag_change_log 治理
-    审计段删除，只插目录/标签行。）
+    显式传参，插入体逐字随迁；Task 9 去任务表——治理审计段删除，
+    只插目录/标签行。）
     """
     inserted: list[str] = []
 

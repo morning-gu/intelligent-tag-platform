@@ -14,15 +14,11 @@ import {
   type ClearResult,
 } from '../api/clear'
 
-/** counts 键 → 弹窗计数清单中文名（键序即 ClearCounts 字面序）。 */
+/** counts 键 → 弹窗计数清单中文名（键序即 ClearCounts 字面序；
+ * 四键口径——任务/评估/审计/资产表已随 0024 删除，Task 14）。 */
 export const CLEAR_COUNT_LABELS: Record<keyof ClearCounts, string> = {
   pre_asset_tag: '待审核标签',
   asset_tag: '正式挂载',
-  generation_tasks: '生成任务',
-  quality_evaluations: '质量评估',
-  asset_build_task: '构建任务',
-  media_assets: '内容资产',
-  scenes: '场景',
   tag_define: '标签定义',
   tag_catalog: '标签目录',
 }

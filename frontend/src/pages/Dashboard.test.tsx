@@ -1,6 +1,6 @@
 // 工作台总览测试（Task 1 吸收质量评估）：mock apiFetch 按请求路径分发三个
-// 指标端点夹具，断言总览四卡（待审核/任务成功率/证据覆盖率/平均任务耗时）+
-// 审核动作分布三卡（通过/驳回/合并，modified 退役）+ 生成质量 + 任务统计 +
+// 指标端点夹具，断言总览两卡（待审核/证据覆盖率）+ 审核动作分布两卡
+//（通过/驳回——merged 随变更日志表删除退役，Task 14）+ 生成质量 +
 // 置信度分布、目录覆盖两张条形图；率/占比字段 null → "暂无"；快捷入口
 // 进入审核 → /review、创建任务 → /tasks；单端点 reject → 错误 Alert。
 import { fireEvent, render, screen } from '@testing-library/react'
@@ -23,17 +23,9 @@ const SUMMARY: MetricsSummary = {
   review_stats: {
     approved: { count: 12, ratio: 0.6 },
     rejected: { count: 5, ratio: 0.25 },
-    merged: { count: 2, ratio: 0.1 },
   },
   generated_pass_rate: 0.8,
   evidence_coverage: 0.5,
-  task_stats: {
-    total: 20,
-    succeeded: 15,
-    failed: 4,
-    success_rate: 0.75,
-    avg_duration_ms: 3000,
-  },
 }
 
 /** 置信度分桶夹具（真实接口恒 10 桶，这里取代表桶断言渲染即可）。 */
@@ -85,45 +77,28 @@ afterEach(() => {
 })
 
 describe('Dashboard 工作台总览', () => {
-  it('渲染总览四卡与审核动作分布三卡（计数+占比）及生成质量', async () => {
+  it('渲染总览两卡与审核动作分布两卡（计数+占比）及生成质量', async () => {
     mockMetricsApis(SUMMARY, CONFIDENCE, COVERAGE)
 
     renderDashboard()
 
-    // 总览四卡（沿用旧工作台口径）
+    // 总览两卡（任务统计随任务表删除退役，Task 14）
     expect(await screen.findByText('待审核标签')).toBeInTheDocument()
     expect(screen.getByText('6')).toBeInTheDocument()
-    expect(screen.getByText('任务成功率')).toBeInTheDocument()
     expect(screen.getByText('证据覆盖率')).toBeInTheDocument()
     expect(screen.getByText('50.0%')).toBeInTheDocument()
-    expect(screen.getByText('平均任务耗时')).toBeInTheDocument()
-    // 审核动作分布三卡（modified 随"修改即通过"语义退役）
+    // 审核动作分布两卡（modified 随"修改即通过"退役、merged 随变更日志表删除退役）
     expect(screen.getByText('审核动作分布')).toBeInTheDocument()
     expect(screen.getByText('通过（60.0%）')).toBeInTheDocument()
     expect(screen.getByText('12')).toBeInTheDocument()
     expect(screen.getByText('驳回（25.0%）')).toBeInTheDocument()
     expect(screen.getByText('5')).toBeInTheDocument()
-    expect(screen.getByText('合并（10.0%）')).toBeInTheDocument()
     expect(screen.queryByText(/修改（/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/合并（/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/任务统计|任务成功率|平均任务耗时/)).not.toBeInTheDocument()
     // 生成质量
     expect(screen.getByText('新标签通过率')).toBeInTheDocument()
     expect(screen.getByText('80.0%')).toBeInTheDocument()
-  })
-
-  it('渲染任务统计卡五字段（顶部卡与统计卡的重复值各出现两处）', async () => {
-    mockMetricsApis(SUMMARY, CONFIDENCE, COVERAGE)
-
-    renderDashboard()
-
-    expect(await screen.findByText('任务总数')).toBeInTheDocument()
-    expect(screen.getByText('20')).toBeInTheDocument()
-    expect(screen.getByText('成功')).toBeInTheDocument()
-    expect(screen.getByText('15')).toBeInTheDocument()
-    expect(screen.getByText('失败')).toBeInTheDocument()
-    expect(screen.getByText('4')).toBeInTheDocument()
-    // 成功率 75.0% 与平均耗时 3000 ms 在总览行和任务统计卡各渲染一次
-    expect(screen.getAllByText('75.0%')).toHaveLength(2)
-    expect(screen.getAllByText('3000 ms')).toHaveLength(2)
   })
 
   it('渲染置信度分布与目录覆盖两张条形图，三个指标端点各请求一次', async () => {
@@ -148,18 +123,16 @@ describe('Dashboard 工作台总览', () => {
     expect(mockedApiFetch).toHaveBeenCalledWith('/api/v1/metrics/dir-coverage')
   })
 
-  it('率/占比/耗时字段为 null 时显示"暂无"（总览三处+指标六处共九处）', async () => {
+  it('率/占比字段为 null 时显示"暂无"（总览一处 + 指标三处共四处）', async () => {
     mockMetricsApis(
       {
         pending_count: 0,
         review_stats: {
           approved: { count: 0, ratio: null },
           rejected: { count: 0, ratio: null },
-          merged: { count: 0, ratio: null },
         },
         generated_pass_rate: null,
         evidence_coverage: null,
-        task_stats: { total: 0, succeeded: 0, failed: 0, success_rate: null, avg_duration_ms: null },
       },
       CONFIDENCE,
       COVERAGE,
@@ -167,9 +140,8 @@ describe('Dashboard 工作台总览', () => {
 
     renderDashboard()
 
-    // 总览行：任务成功率/证据覆盖率/平均任务耗时 3 处
-    // 审核动作分布 3 处占比 + 新标签通过率 1 处 + 任务统计成功率/平均耗时 2 处
-    expect(await screen.findAllByText(/暂无/)).toHaveLength(9)
+    // 总览行：证据覆盖率 1 处；审核动作分布 2 处占比 + 新标签通过率 1 处
+    expect(await screen.findAllByText(/暂无/)).toHaveLength(4)
   })
 
   it('覆盖数据为空时展示空态提示', async () => {

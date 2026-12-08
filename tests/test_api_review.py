@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 
 from fastapi.testclient import TestClient
 
-from tagplatform.capabilities.storage.models import MediaAsset, PreAssetTag, TagGenerationTask
+from tagplatform.capabilities.storage.models import PreAssetTag
 
 _NOW = datetime(2026, 11, 1, 12, 0, 0, tzinfo=timezone.utc)
 
@@ -33,7 +33,7 @@ ASSET_TAG_KEYS = {"id", "tag_name", "origin", "relevance_score", "confidence",
 REVIEW_ITEM_KEYS = {"id", "asset_id", "asset_title", "tag_id", "tag_name", "origin",
                     "mode", "tag_type", "confidence", "relevance",
                     "review_status", "target_type", "dir_id", "dir_name",
-                    "dir_path", "evidence", "task_id", "reviewer_id",
+                    "dir_path", "evidence", "reviewer_id",
                     "review_comment"}
 
 
@@ -41,8 +41,7 @@ def _seed_rows(client, count=1, origin="open") -> list[int]:
     """向 client fixture 的临时库播种 pending pre_asset_tag 行，返回行 id。"""
     factory = client.app.state.session_factory
     with factory() as s:
-        s.add(MediaAsset(asset_id="a1", asset_type="movie", title="测试影片"))
-        s.flush()
+        # 行自描述资产（0023 起 asset_id 无资产行外键，无需播种父行）
         ids = []
         for i in range(count):
             row = PreAssetTag(
@@ -278,14 +277,7 @@ def _seed_list_scene(client) -> dict[str, int]:
     """
     factory = client.app.state.session_factory
     with factory() as s:
-        s.add(MediaAsset(asset_id="a1", asset_type="movie", title="悬疑片A"))
-        s.add(MediaAsset(asset_id="a2", asset_type="series", title="剧集B"))
-        s.add(TagGenerationTask(task_id="gen_closed", asset_id="a1",
-                                mode="closed", status="succeeded",
-                                created_at=_NOW))
-        s.add(TagGenerationTask(task_id="gen_open", asset_id="a1",
-                                mode="open", status="succeeded",
-                                created_at=_NOW))
+        # 行自描述资产（0023 起 asset_id 无资产行外键；任务留痕列已删）
         s.flush()
 
         def _row(asset_id, **kw) -> int:
@@ -304,22 +296,18 @@ def _seed_list_scene(client) -> dict[str, int]:
                        candidate_dir_id="dir_scene",
                        confidence=0.3, relevance_score=None,
                        evidence_json='[{"scene_id": "s1", "start_ms": 0, '
-                                     '"end_ms": 100, "description": "开场反转"}]',
-                       task_id="gen_closed"),
+                                     '"end_ms": 100, "description": "开场反转"}]'),
             "r2": _row("a1", tag_id="tag_action", origin="closed",
-                       relevance_score=0.9, confidence=0.7,
-                       task_id="gen_closed"),
+                       relevance_score=0.9, confidence=0.7),
             "r3": _row("a2", tag_id="tag_epic", origin="open", confidence=0.5,
-                       relevance_score=0.8, review_status="approved",
-                       task_id=None),
+                       relevance_score=0.8, review_status="approved"),
             "r4": _row("a2", candidate_name="群像", origin="open",
                        candidate_dir_id="dir_char",
                        confidence=0.95, relevance_score=None,
-                       review_status="rejected", task_id=None),
+                       review_status="rejected"),
             "r5": _row("a1", candidate_name="老友重逢", origin="open",
                        candidate_dir_id="dir_theme",
-                       confidence=0.6, relevance_score=None,
-                       task_id="gen_open"),
+                       confidence=0.6, relevance_score=None),
         }
         s.commit()
     return ids
@@ -344,7 +332,7 @@ def test_review_items_default_ordering_and_row_shape(client):
     assert r1["origin"] == "closed" and r1["mode"] == "closed"
     assert r1["asset_id"] == "a1" and r1["asset_title"] == "悬疑片A"
     assert r1["confidence"] == 0.3 and r1["relevance"] is None
-    assert r1["review_status"] == "pending" and r1["task_id"] == "gen_closed"
+    assert r1["review_status"] == "pending"
     assert r1["target_type"] == "content"
     assert r1["evidence"] == [{"scene_id": "s1", "start_ms": 0, "end_ms": 100,
                                "description": "开场反转", "url": None}]
@@ -454,23 +442,19 @@ def test_modify_rejected_on_catalog_row_and_synced_on_candidate_row(client):
     """库内已有标签行禁止 modify（422）；新词候选行 modify 后审核列表、任务详情与资产标签同步。"""
     factory = client.app.state.session_factory
     with factory() as s:
-        s.add(MediaAsset(asset_id="a_mod", asset_type="movie", title="改名影片"))
-        s.add(TagGenerationTask(task_id="gen_mod", asset_id="a_mod",
-                                mode="open", status="succeeded",
-                                created_at=_NOW))
         s.flush()
         catalog_row = PreAssetTag(asset_id="a_mod", target_type="content",
                                   target_id="a_mod", tag_id="tag_action",
                                   origin="closed", confidence=0.8,
                                   evidence_json="[]", review_status="pending",
-                                  task_id="gen_mod", created_at=_NOW, updated_at=_NOW)
+                                   created_at=_NOW, updated_at=_NOW)
         cand_row = PreAssetTag(asset_id="a_mod", target_type="content",
                                target_id="a_mod", tag_id=None,
                                candidate_name="原始新词", candidate_description="原始定义",
                                candidate_dir_id="dir_theme",
                                origin="open", confidence=0.7,
                                evidence_json="[]", review_status="pending",
-                               task_id="gen_mod", created_at=_NOW, updated_at=_NOW)
+                                created_at=_NOW, updated_at=_NOW)
         s.add_all([catalog_row, cand_row])
         s.flush()
         catalog_id, cand_id = catalog_row.id, cand_row.id
@@ -504,16 +488,12 @@ def test_modify_rejected_on_catalog_row_and_synced_on_candidate_row(client):
 def test_bad_evidence_degrades_to_empty_list(client):
     factory = client.app.state.session_factory
     with factory() as s:
-        s.add(MediaAsset(asset_id="a_bad", asset_type="movie", title="坏证据影片"))
-        s.add(TagGenerationTask(task_id="gen_bad", asset_id="a_bad",
-                                mode="closed", status="succeeded",
-                                created_at=_NOW))
         s.flush()
         s.add(PreAssetTag(
             asset_id="a_bad", target_type="content", target_id="a_bad",
             candidate_name="坏证据行", origin="closed", confidence=0.4,
             evidence_json='[{"scene_id": "s1"}]',  # 缺 start_ms/end_ms/description
-            review_status="pending", task_id="gen_bad",
+            review_status="pending",
             created_at=_NOW, updated_at=_NOW))
         s.commit()
 

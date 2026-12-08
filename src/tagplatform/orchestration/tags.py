@@ -9,22 +9,21 @@
 - `list_tags`        混合树列表（目录/标签合并、scope 递归、q 过滤、分页）
 - `export_tags`      目录作用域/名称筛选导出 zip（xlsx+xml，共享归档构建器）
 - `get_node`         节点详情（目录或标签，含别名与根→节点路径）
-- `set_tag_status`   标签定义生命周期状态切换（activate/deactivate 共用，
-  写 tag_change_log）
+- `set_tag_status`   标签定义生命周期状态切换（activate/deactivate 共用）
 - `delete_tag`       删除标签定义 + 自下而上剪除空祖先目录（引用 409）
 - `library_stats`    标签库统计（目录/标签/可扩展目录/范围与类型分布）
 - `library_tree`     目录树（dir_type/applicable_scope/标签数）
 - `library_tags`     标签列表（目录/关键字过滤）
-- `ingest_preview`   最近入库记录（tag_change_log）
 
-别名解析裁定（Task 9 遗留顺带）：展示层原私有 `_parse_aliases`（仅 JSON、
-坏 JSON 返 []）退役，统一改调 `services.tags.library.parse_aliases`——坏
-JSON 逗号回落（与 ingest 落库侧同一份解析器，行为变化经裁定与 Task 9 的
-统一同向）。
+生命周期写变更日志的段已随变更日志表删除（Task 14，audit 行为随表退役，
+函数其余语义不变）。别名解析裁定（Task 9 遗留顺带）：展示层原私有
+`_parse_aliases`（仅 JSON、坏 JSON 返 []）退役，统一改调
+`services.tags.library.parse_aliases`——坏 JSON 逗号回落（与治理落库侧
+同一份解析器）。
 """
 
-import json
 from datetime import datetime, timezone
+from pathlib import Path
 
 from fastapi import HTTPException
 from fastapi.responses import Response
@@ -36,7 +35,6 @@ from tagplatform.capabilities.storage.models import (
     AssetTag,
     PreAssetTag,
     TagCatalog,
-    TagChangeLog,
     TagDefine,
 )
 from tagplatform.orchestration._shared import (
@@ -47,9 +45,10 @@ from tagplatform.orchestration._shared import (
     _build_export_archive,
     run_sync_import,
 )
-from tagplatform.services.content.ingest import recent_ingest
+from tagplatform.services.runs.protocol import list_runs
 from tagplatform.services.tags.library import parse_aliases, try_load_library
-from tagplatform.services.tags.reset import active_task_counts, clear_library
+from tagplatform.services.tags.reset import clear_library
+from tagplatform.settings import Settings
 
 
 # ---------- 响应模型 ----------
@@ -147,8 +146,7 @@ def import_tag_file(
 
     Task 9 去任务表：治理经 TagLibraryRepository.import_from_rows 直调
     （共享用例体 `_shared.run_sync_import`——/api/v1/imports 同源），
-    不再落 processing 任务行（③ 清库守卫的导入在途锚点随之退役，守卫
-    与表的清理归 T14）；task_id 为纯生成批次号（诊断关联，无任务行）。
+    不落任务行；task_id 为纯生成批次号（诊断关联，无任务行）。
     """
     result = run_sync_import(session, embedder, data, file_name)
     return ImportResponse(
@@ -414,25 +412,17 @@ def get_node(session: Session, node_id: str) -> TagNodeDetail:
 def set_tag_status(
     session: Session, tag_id: str, status: str, action: str
 ) -> TagNodeDetail:
-    """改标签定义状态并写变更日志；同状态重复调用早返回不重复记日志。
+    """改标签定义状态；同状态重复调用早返回。
 
     状态字面量 v2 统一 deprecated（v1 "deprecate" 退役，doc §3.3）；action
-    沿 v1 枚举现值：停用记 deprecate、启用记 update（operator 沿 v1 记
-    governance——治理/生命周期为平台自身操作）。
+    沿 v1 枚举现值：停用 deprecate、启用 update（变更日志留痕段已随
+    变更日志表删除——Task 14，状态切换语义不变）。
     """
     define = _get_define_or_404(tag_id, session)
     if define.status == status:
         return get_node(session, tag_id)
-    before = {"status": define.status}
     define.status = status
     define.updated_at = datetime.now(timezone.utc)
-    session.add(TagChangeLog(
-        tag_id=tag_id,
-        action=action,
-        before_json=json.dumps(before, ensure_ascii=False),
-        after_json=json.dumps({"status": status}, ensure_ascii=False),
-        operator="governance",
-    ))
     session.commit()
     return get_node(session, tag_id)
 
@@ -442,9 +432,8 @@ def delete_tag(session: Session, tag_id: str) -> TagDeleteResponse:
 
     被 asset_tag 正式挂载或 pre_asset_tag 待审核候选引用 → 409；删除后自下
     而上剪除空祖先目录（空 = 无子目录且无挂载标签，v1 手法沿用）；响应带
-    重定向上级目录。变更日志沿 v1 生命周期行为写 action="delete"（该值
-    2026-11-06 已补入 doc §3.8 的 CHECK 枚举——v1 无 CHECK 属历史漏网的
-    文档缺口），before_json 留全量快照、after_json 为空。
+    重定向上级目录。变更日志留痕段已随变更日志表删除（Task 14，删除语义
+    不变——before 快照无落点，动作留痕经运行日志）。
     """
     define = _get_define_or_404(tag_id, session)
     if session.query(AssetTag.id).filter(AssetTag.tag_id == tag_id).first():
@@ -452,13 +441,6 @@ def delete_tag(session: Session, tag_id: str) -> TagDeleteResponse:
     if session.query(PreAssetTag.id).filter(PreAssetTag.tag_id == tag_id).first():
         raise HTTPException(status_code=409, detail="标签已被待审核候选引用，无法删除")
 
-    before = {
-        "tag_id": define.tag_id,
-        "tag_name": define.tag_name,
-        "tag_type": define.tag_type,
-        "dir_id": define.dir_id,
-        "status": define.status,
-    }
     parent = session.get(TagCatalog, define.dir_id) if define.dir_id else None
     deleted_parent_ids: set[str] = set()
     session.delete(define)
@@ -484,13 +466,6 @@ def delete_tag(session: Session, tag_id: str) -> TagDeleteResponse:
         session.flush()
         parent = next_parent
 
-    session.add(TagChangeLog(
-        tag_id=tag_id,
-        action="delete",
-        before_json=json.dumps(before, ensure_ascii=False),
-        after_json=None,
-        operator="governance",
-    ))
     redirect_target = parent
     if parent is not None and parent.dir_id in deleted_parent_ids:
         redirect_target = (
@@ -508,23 +483,28 @@ def delete_tag(session: Session, tag_id: str) -> TagDeleteResponse:
 
 # ---------- clear-reset（2026-11-24 spec §3.2：③ 清空标签库 + 预览） ----------
 
-def clear_tag_library(session: Session) -> ClearResultOut:
-    """③ 清空标签库：级联全部标签数据与任务历史；批次/日志幸存。
+def _running_generation_runs(settings: Settings) -> int:
+    """在途生成 run 计数：扫 generation_output_root 的 meta（status==running）。
 
-    守卫（删除前）：running 生成/构建 + processing 导入 → 409
-    （spec §3.3——只有正在执行的写方挡路，queued 在删除半径内）。
+    Task 14 收口：DB 任务表删除后 spec §3.3"只有正在执行的写方挡路"
+    的守卫改看 run 磁盘正典——坏目录跳过（list_runs 容错），缺根 → 0。
     """
-    active = active_task_counts(session, None)
-    running = active["running_generation"] + active["running_build"]
+    return sum(1 for meta in list_runs(Path(settings.generation_output_root))
+               if meta.get("status") == "running")
+
+
+def clear_tag_library(session: Session, settings: Settings) -> ClearResultOut:
+    """③ 清空标签库：级联全部标签数据；批次号与 run 产物幸存（磁盘正典）。
+
+    守卫（删除前）：running 生成 run → 409（spec §3.3——只有正在执行的
+    写方挡路；导入已同步化（T9）、账号已配置化（T11），无其余 DB 在途
+    写方）。
+    """
+    running = _running_generation_runs(settings)
     if running > 0:
         raise HTTPException(
             status_code=409,
-            detail=f"有 {running} 个生成/构建任务正在执行，请先等待其完成")
-    if active["processing_import"] > 0:
-        raise HTTPException(
-            status_code=409,
-            detail=f"有 {active['processing_import']} 个标签导入任务正在执行，"
-                   "请先等待其完成")
+            detail=f"有 {running} 个生成 run 正在执行，请先等待其完成")
     counts = clear_library(session)
     return ClearResultOut(ok=True, counts=ClearCountsOut(**counts))
 
@@ -614,11 +594,3 @@ def library_tags(
             "status": tag.status,
         })
     return {"total": len(tags), "items": rows}
-
-
-def ingest_preview(session: Session, limit: int) -> dict:
-    """最近入库记录：审核写入的新标签与别名（读 tag_change_log）。"""
-    definitions, aliases = recent_ingest(session, limit=limit)
-    return {"tag_define": definitions, "aliases": aliases,
-            "tag_define_count": len(definitions),
-            "alias_count": len(aliases)}

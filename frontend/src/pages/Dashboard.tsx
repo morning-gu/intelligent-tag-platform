@@ -1,9 +1,9 @@
 // 工作台总览（Task 1 吸收质量评估）：登录落地页。
-// - 总览行四卡：待审核标签 / 任务成功率 / 证据覆盖率 / 平均任务耗时
-//   （沿用旧工作台口径，数据同样来自 /metrics/summary）。
-// - 指标看板（原质量评估页整体收编）：审核动作分布（通过/驳回/合并，
-//   modified 随"修改即通过"语义退役，merged 为变更日志 merge 事件数）/
-//   生成质量 / 任务统计三组卡片 + 置信度分布、目录覆盖两张纯 CSS 条形图。
+// - 总览行两卡：待审核标签 / 证据覆盖率（任务成功率与平均任务耗时随
+//   任务表删除退役——Task 14 收口：任务统计看 /generation/runs 列表）。
+// - 指标看板（原质量评估页整体收编）：审核动作分布（通过/驳回两键，
+//   modified 随"修改即通过"退役、merged 随变更日志表删除退役）/
+//   生成质量 + 置信度分布、目录覆盖两张纯 CSS 条形图。
 // - 快捷入口：进入审核（/review）、创建任务（/tasks）。
 // 三个指标端点并行拉取；占比类字段 null（分母为 0）展示为"暂无"；
 // 任一端点失败 → 页面级错误 Alert（沿用原质量评估行为）。
@@ -15,7 +15,6 @@ import {
   fetchConfidenceDistribution,
   fetchMetricsSummary,
   fetchTagDirCoverage,
-  formatDuration,
   formatPercent,
   type ConfidenceBucket,
   type DirCoverageRow,
@@ -30,12 +29,10 @@ interface OverviewData {
   coverage: DirCoverageRow[]
 }
 
-/** 审核状态展示键 → 卡片标题（与后端 review_stats 键一一对应；modified
- * 随"修改即通过"语义退役，merged 为变更日志 merge 事件数）。 */
+/** 审核状态展示键 → 卡片标题（与后端 review_stats 键一一对应）。 */
 const REVIEW_ACTION_CARDS: { key: keyof ReviewStats; title: string }[] = [
   { key: 'approved', title: '通过' },
   { key: 'rejected', title: '驳回' },
-  { key: 'merged', title: '合并' },
 ]
 
 export default function Dashboard() {
@@ -67,16 +64,13 @@ export default function Dashboard() {
   }
 
   const { summary, confidence, coverage } = data
-  const taskStats = summary.task_stats
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <Card title="总览">
         <div style={{ display: 'flex', gap: 32, flexWrap: 'wrap' }}>
           <Statistic title="待审核标签" value={String(summary.pending_count)} />
-          <Statistic title="任务成功率" value={formatPercent(taskStats.success_rate)} />
           <Statistic title="证据覆盖率" value={formatPercent(summary.evidence_coverage)} />
-          <Statistic title="平均任务耗时" value={formatDuration(taskStats.avg_duration_ms)} />
         </div>
       </Card>
       <Card title="审核动作分布">
@@ -92,15 +86,6 @@ export default function Dashboard() {
       </Card>
       <Card title="生成质量">
         <Statistic title="新标签通过率" value={formatPercent(summary.generated_pass_rate)} />
-      </Card>
-      <Card title="任务统计">
-        <div style={{ display: 'flex', gap: 32, flexWrap: 'wrap' }}>
-          <Statistic title="任务总数" value={String(taskStats.total)} />
-          <Statistic title="成功" value={String(taskStats.succeeded)} />
-          <Statistic title="失败" value={String(taskStats.failed)} />
-          <Statistic title="成功率" value={formatPercent(taskStats.success_rate)} />
-          <Statistic title="平均耗时" value={formatDuration(taskStats.avg_duration_ms)} />
-        </div>
       </Card>
       <Card title="置信度分布">
         {/* 分桶恒返回全部桶（含 0 计数），直接作图基线 */}

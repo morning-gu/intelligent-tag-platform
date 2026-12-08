@@ -105,7 +105,6 @@ def _ingest_new_tag(session: Session, row: PreAssetTag,
     source = {
         "asset_id": row.asset_id,
         "pre_asset_tag_id": row.id,
-        "task_id": row.task_id,
         "reviewer": reviewer,
         "target_type": row.target_type,
         "target_id": row.target_id,
@@ -254,7 +253,7 @@ def apply_review(session: Session, row_id: int, action: str,
 
     # ---- 入库（审核已生效，单独提交；写失败只记日志，可人工重放）----
     source = {"asset_id": row.asset_id, "pre_asset_tag_id": row.id,
-              "task_id": row.task_id, "reviewer": reviewer}
+              "reviewer": reviewer}
     try:
         if merged_alias and merge_to:
             append_tag_alias(session, tag_id=merge_to, alias=merged_alias,
@@ -303,9 +302,9 @@ def refresh_mounted_tag_names(session: Session, tag_id: str) -> int:
 
     doc §6.3：`asset_tag.tag_name` 是 `tag_define.tag_name` 的冗余拷贝
     （val_fixed），定义侧改名/合并后调用本助手消除两处漂移。调用方先改
-    `TagDefine.tag_name`（自行写 tag_change_log 留证）并提交；本助手只做
-    挂载侧批量 UPDATE，flush 不 commit，与调用方同事务原子落库。
-    定义不存在 → ValueError（API 层映射 422）。
+    `TagDefine.tag_name` 并提交（变更日志留痕段已随变更日志表删除，
+    Task 14）；本助手只做挂载侧批量 UPDATE，flush 不 commit，与调用方
+    同事务原子落库。定义不存在 → ValueError（API 层映射 422）。
     """
     define = session.get(TagDefine, tag_id)
     if define is None:

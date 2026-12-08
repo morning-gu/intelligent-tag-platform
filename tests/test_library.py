@@ -8,7 +8,8 @@
 - resolve_mount：content → asset_id；scene → 首个真实 scene_id；
   character → 恰好一个 character_id 才挂（0/2 个都返回 None）；
 - 别名解析器统一语义（parse_aliases：JSON 优先、坏 JSON 逗号回落）；
-- API：/library/stats、/library/tree、/library/tags、/ingest/preview。
+- API：/library/stats、/library/tree、/library/tags（/ingest/preview 已随
+  变更日志表删除——最近入库记录视图退役，Task 14）。
 
 ingest 的 DB 写函数（record_tag_definition / record_alias）已随 Task 9
 清理迁入仓储（merge_new_tag / append_tag_alias，用例见
@@ -320,34 +321,3 @@ def test_library_tags_api_filters(client):
     assert body["total"] == 1 and body["items"][0]["tag_id"] == "tag_revenge"
 
 
-def test_ingest_preview_api(client):
-    """审核通过新词 + 合并别名 → /ingest/preview 反映最近入库记录。"""
-    from tagplatform.capabilities.storage.models import MediaAsset, PreAssetTag
-
-    factory = client.app.state.session_factory
-    with factory() as s:
-        s.add(MediaAsset(asset_id="a1", asset_type="movie", title="测试影片"))
-        s.flush()
-        new_word = PreAssetTag(asset_id="a1", target_type="content",
-                               target_id="a1", candidate_name="时间循环",
-                               candidate_dir_id="dir_theme", origin="open",
-                               review_status="pending")
-        merger = PreAssetTag(asset_id="a1", target_type="content",
-                             target_id="a1", candidate_name="报仇",
-                             candidate_dir_id="dir_theme", origin="open",
-                             review_status="pending")
-        s.add_all([new_word, merger])
-        s.commit()
-        new_id, merge_id = new_word.id, merger.id
-
-    assert client.post(f"/api/v1/asset-tags/{new_id}/review",
-                       json={"action": "approve"}).status_code == 200
-    assert client.post(f"/api/v1/asset-tags/{merge_id}/review",
-                       json={"action": "merge",
-                             "payload": {"merge_to_tag_id": "tag_revenge"}}
-                       ).status_code == 200
-
-    body = client.get("/api/v1/ingest/preview").json()
-    assert body["tag_define_count"] == 1 and body["alias_count"] == 1
-    assert body["tag_define"][0]["tag_name"] == "时间循环"
-    assert body["aliases"][0]["alias"] == "报仇"

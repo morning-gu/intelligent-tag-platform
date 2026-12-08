@@ -222,9 +222,9 @@ def test_fresh_db_smoke_full_chain(smoke_client, tmp_path):
         assert all(r.run_id == run_id and r.asset_name == "示例电影"
                    for r in pre_rows)
 
-    # 7. metrics：summary 三键（终审分布 / 通过率）+ 证据覆盖满值 +
-    #    dir-coverage 非空且 approved 汇总一致；task_stats 随任务表退役
-    #    归零（Task 7：run 状态在磁盘 meta，metrics 侧仍读旧任务表）
+    # 7. metrics：summary 两键（终审分布 / 通过率）+ 证据覆盖满值 +
+    #    dir-coverage 非空且 approved 汇总一致；task_stats 段已随任务表
+    #    删除退役（Task 14：生成任务健康度看 /generation/runs 列表）
     metrics = client.get("/api/v1/metrics/summary")
     assert metrics.status_code == 200
     m = metrics.json()
@@ -232,8 +232,7 @@ def test_fresh_db_smoke_full_chain(smoke_client, tmp_path):
     assert m["review_stats"]["approved"]["count"] == len(results)
     assert m["generated_pass_rate"] == 1.0  # 全部终审行都是 approve
     assert m["evidence_coverage"] == 1.0    # 全部生成行带场景证据
-    assert m["task_stats"]["total"] == 0
-    assert m["task_stats"]["succeeded"] == 0
+    assert "task_stats" not in m  # 任务统计段已随任务表删除（Task 14）
     coverage = client.get("/api/v1/metrics/dir-coverage")
     assert coverage.status_code == 200
     rows = coverage.json()

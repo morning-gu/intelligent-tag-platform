@@ -1,9 +1,10 @@
-"""内容域包出口：数据集读助手/帧定位/入库（媒体与导入链已下线）。
+"""内容域包出口：数据集读助手/帧定位（媒体与导入链已下线）。
 
 数据层重构 Task 8：内容资产登记链（media 上传、asset_build、
 content_import、movie_import 导入流程、reset、assets 构建包、
 content_template 模板形态）随「内容管理切数据集浏览」整段下线；
-本包只剩跨域共享的纯读助手与入库动作（ingest 待 Task 9 治理改造）。
+Task 14 收口后本包只剩跨域共享的纯读助手（ingest 模块随变更日志表
+删除——新词入库/别名登记在 capabilities.storage.repositories.library）。
 
 分层红线：本包不得 import fastapi（设计文档 §9.4）。
 
@@ -17,10 +18,7 @@ content_template 模板形态）随「内容管理切数据集浏览」整段下
   API 层数据集浏览也走这里）；
 - `frames`：帧文件纯助手（`resolve_scene_frames` 多根目录自动定位场景帧、
   `pick_keyframes` shot 区间等距取关键帧——Task 8 自 movie_import /
-  assets.builder 迁入，闭环 producer 与开放 mtg keyframes 共用）；
-- `ingest`：入库动作（审核通过的新标签/新别名写 `tag_define` + 变更日志）
-  ——写侧服务操作；别名解析复用 `services.tags.library.parse_aliases`
-  （Task 9 统一双解析器，JSON 优先 + 坏 JSON 回落逗号切分）。
+  assets.builder 迁入，闭环 producer 与开放 mtg keyframes 共用）。
 
 公共名字都在子模块（`tagplatform.services.content.dataset` 等），
 本包不做重导出——消费方统一从子模块 import 保持 import 图可读。

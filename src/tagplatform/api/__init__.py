@@ -18,9 +18,10 @@
 - `get_current_user` / `require_admin`（api/depends.py）：会话认证两级
   门槛（阶段 3 B2）。
 
-生命周期（lifespan）：启动时构建执行器并做孤儿清理（进程重启留下的资产
-构建在途任务复位 failed；生成侧随任务表退役——run 状态在磁盘 meta，无
-DB 在途行；标签导入执行器与任务表随 Task 9 同步化退役）；关停时
+生命周期（lifespan）：启动时构建执行器并做生成 run 孤儿复位（进程重启
+留下 status==running 的 run 置 interrupted——执行器是进程内线程池，本
+进程启动时不可能仍在跑它们；DB 任务表已随 0024 删除，无 DB 在途行可
+复位；标签导入已同步化（T9）、账号已配置化（T11））；关停时
 `executor.shutdown()` 等待在途任务。配置用户（数据层重构 Task 11 配置
 化）在 create_app 装载：`load_users`（users_file yaml 或默认回落 admin）
 → `app.state.users`，登录校验与会话回查全部对它进行——换用户/改口令 =
@@ -50,7 +51,7 @@ from tagplatform.capabilities.storage import create_engine_from_url, make_sessio
 from tagplatform.capabilities.embed import Embedder, build_embedder
 from tagplatform.capabilities.llm import make_llm_client
 from tagplatform.settings import Settings, get_settings
-from tagplatform.tasks import TaskExecutor, reset_orphan_tasks
+from tagplatform.tasks import TaskExecutor, reset_orphan_runs
 
 
 def _configure_logging(settings: Settings) -> None:
@@ -155,9 +156,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
       默认回落 admin，口令 TAGPLT_ADMIN_PASSWORD；换用户/改口令 = 改
       配置重启）。
     lifespan：启动时按 generation_workers 构建 TaskExecutor（0 = 同步
-    执行，生成 run 的四步执行序住执行器）并孤儿清理（资产构建 running
-    复位 failed；标签导入执行器/任务表已随 Task 9 同步化退役）；关停时
-    关线程池等待在途任务结束。
+    执行，生成 run 的四步执行序住执行器）并做生成 run 孤儿复位
+    （meta=running 置 interrupted——run 磁盘正典的启动期清扫，Task 14）；
+    关停时关线程池等待在途任务结束。
     """
     if settings is None:
         settings = get_settings()
@@ -165,13 +166,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        """启动：executor 构建 + 孤儿清理；关停：线程池等待在途任务。"""
+        """启动：executor 构建 + 生成 run 孤儿复位；关停：线程池等待在途任务。"""
         app.state.executor = TaskExecutor(
             app.state.session_factory, app.state.llm, app.state.embedder,
             workers=settings.generation_workers,
             prompt_sample_dir=settings.mtg_prompt_sample_dir, settings=settings)
         try:
-            reset_orphan_tasks(app.state.engine)
+            reset_orphan_runs(settings.generation_output_root)
             yield
         finally:
             app.state.executor.shutdown()

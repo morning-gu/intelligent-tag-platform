@@ -6,9 +6,10 @@
 统一挂载（同 review/video，本文件零认证代码）。
 
 - GET /metrics/summary：审核推导质量指标总览（pending 计数、review_status
-  终态分布三键 approved/rejected/merged、生成产出通过率、evidence 覆盖
-  率、任务统计）——承诺二③；占比类字段分母为 0 时为 null（前端显示
-  "暂无"）；
+  终态分布两键 approved/rejected、生成产出通过率、evidence 覆盖率）——
+  承诺二③；占比类字段分母为 0 时为 null（前端显示"暂无"）。Task 14
+  收口裁定：四表能算的保留——依赖已删表的 merged 键与任务统计段
+  （task_stats）退役（生成任务健康度看 /generation/runs 列表）；
 - GET /metrics/confidence-distribution：confidence 等宽分桶（buckets
   可调 1-100，默认 10）；
 - GET /metrics/dir-coverage：每目录的标签行数与已通过数——承诺二④
@@ -31,33 +32,19 @@ router = APIRouter(prefix="/api/v1")
 
 
 class ReviewStatusStat(BaseModel):
-    """单个审核状态键的计数与占比：approved/rejected 按 pre 行状态计数，
-    merged 为变更日志 merge 事件数（不是行数）；占比分母统一 =
-    pre_asset_tag 总行数（分母 0 → None）。"""
+    """单个审核状态键的计数与占比：approved/rejected 按 pre 行状态计数；
+    占比分母统一 = pre_asset_tag 总行数（分母 0 → None）。"""
 
     count: int
     ratio: float | None
 
 
 class ReviewStatsOut(BaseModel):
-    """review_status 终态分布：approved/rejected/merged 三键各自的计数
-    与占比（merged 是事件数、与另两键同分母，口径见 metrics 模块
-    docstring）。"""
+    """review_status 终态分布：approved/rejected 两键各自的计数与占比
+    （口径见 metrics 模块 docstring；merged 键随变更日志表删除退役）。"""
 
     approved: ReviewStatusStat
     rejected: ReviewStatusStat
-    merged: ReviewStatusStat
-
-
-class TaskStatsOut(BaseModel):
-    """生成任务统计（success_rate 分母 = 全部任务；avg_duration_ms 仅
-    终态且两时间戳齐全的任务均值，无 → None）。"""
-
-    total: int
-    succeeded: int
-    failed: int
-    success_rate: float | None
-    avg_duration_ms: float | None
 
 
 class MetricsSummaryOut(BaseModel):
@@ -67,7 +54,6 @@ class MetricsSummaryOut(BaseModel):
     review_stats: ReviewStatsOut
     generated_pass_rate: float | None
     evidence_coverage: float | None
-    task_stats: TaskStatsOut
 
 
 class ConfidenceBucketOut(BaseModel):
@@ -89,7 +75,7 @@ class DirCoverageOut(BaseModel):
 @router.get("/metrics/summary", response_model=MetricsSummaryOut)
 def get_metrics_summary(session: Session = Depends(get_session)) -> dict:
     """质量指标总览：pending / review_status 终态分布 / 生成产出通过率 /
-    evidence 覆盖率 / 任务统计（推导语义见
+    evidence 覆盖率（推导语义见
     tagplatform.services.eval.metrics.compute_metrics）。"""
     return compute_metrics(session)
 

@@ -57,7 +57,7 @@ class SqlGenerationImportRepository:
         with self._session_factory() as session:
             for asset_id, (asset_name, tags) in grouped.items():
                 summary = persist_tags(
-                    session, asset_id, None, tags, origin,
+                    session, asset_id, tags, origin,
                     asset_name=asset_name, run_id=run_id)
                 _absorb(total, summary)
                 _record_aliases(session, tags, asset_id=asset_id,

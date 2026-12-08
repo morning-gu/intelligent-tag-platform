@@ -24,9 +24,7 @@ import pytest
 
 from tagplatform.capabilities.storage.models import (
     TagCatalog,
-    TagChangeLog,
     TagDefine,
-    TagImportTask,
 )
 
 # 本模块断言导入后的**精确行数**：测试夹具不得预置标签库默认行
@@ -77,10 +75,6 @@ def test_sync_import_returns_summary_and_writes_db(client):
         assert set(dirs) == {"内容", "剧情"}
         assert [t.tag_name for t in session.query(TagDefine).all()] == ["反转"]
         assert dirs["剧情"].parent_id == dirs["内容"].dir_id
-        # 无 tag_import_task 行写入（任务表退役；表此时尚在 models）
-        assert session.query(TagImportTask).count() == 0
-        # 治理审计段删除：无 tag_change_log 写入
-        assert session.query(TagChangeLog).count() == 0
 
 
 def test_sync_import_xml(client):
@@ -114,7 +108,6 @@ def test_sync_import_duplicate_reports_issue(client):
         # 幂等：目录与标签都不重复建
         assert session.query(TagCatalog).count() == 1  # 「未分类」
         assert session.query(TagDefine).count() == 1
-        assert session.query(TagImportTask).count() == 0
 
 
 def test_corrupt_file_422(client):
@@ -123,7 +116,6 @@ def test_corrupt_file_422(client):
     assert resp.json()["detail"] == "文件无法解析为有效的 XML 或 xlsx 文件"
     with client.app.state.session_factory() as session:
         assert session.query(TagDefine).count() == 0
-        assert session.query(TagImportTask).count() == 0
 
 
 def test_bad_header_422(client):
@@ -132,8 +124,6 @@ def test_bad_header_422(client):
                        files={"file": ("x.xlsx", BAD_HEADER_BYTES)})
     assert resp.status_code == 422
     assert "表头" in resp.json()["detail"]
-    with client.app.state.session_factory() as session:
-        assert session.query(TagImportTask).count() == 0
 
 
 def test_row_level_parse_errors_in_summary(client):

@@ -1,10 +1,10 @@
 """生成任务管理器（横切执行器）：线程池调度与 run 提交。
 
 数据层重构 Task 7 定稿：本模块仍是**纯任务管理器**——线程池封装
-（TaskExecutor：submit_run/shutdown，workers=0 同步模式）与非生成类
-孤儿清理（reset_orphan_tasks）。生成侧的完整执行序列住
-`_execute_run`（四步序，见其 docstring）：任务表（tag_generation_task）
-读写随旧任务链一并退役——run 的状态机唯一真相是 run 目录的 meta.json
+（TaskExecutor：submit_run/shutdown，workers=0 同步模式）与生成 run 的
+启动孤儿清理（reset_orphan_runs，Task 14）。生成侧的完整执行序列住
+`_execute_run`（四步序，见其 docstring）：旧任务链的 DB 任务行读写已随
+任务表删除（0024）——run 的状态机唯一真相是 run 目录的 meta.json
 （T2 协议），提交即传 run_dir + GenerationRunParams。
 
 TaskExecutor 为线程池封装：workers=0 时不建池、submit_run 即同步执行
@@ -13,10 +13,9 @@ TaskExecutor 为线程池封装：workers=0 时不建池、submit_run 即同步�
 （GenerationImportRepository.import_run，实现自持 session_factory 开短
 事务）两处——核心循环（逐资产 produce）零 session。llm/embedder 由
 应用装配（create_app 构建后注入，沿用既有构造方式）。shutdown 供应用
-退出时关池。reset_orphan_tasks 供 create_app 启动时清理进程重启留下的
-在途孤儿（资产构建 running；标签导入执行器与任务表已随 Task 9 同步化
-退役）；生成任务侧的孤儿清理随任务表退役（run 无 DB 状态，崩溃残留的
-meta=running 目录由列表扫描原样展示）。
+退出时关池。reset_orphan_runs 供 create_app 启动时复位进程重启留下的
+在途孤儿（meta=running 的 run——执行器是进程内线程池，本进程启动时
+不可能有存活的执行线程，一律置 interrupted 终态）。
 
 分层红线：本模块不得 import fastapi（设计文档 §9.4）。
 """
@@ -32,10 +31,6 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sqlalchemy import Engine
-from sqlalchemy.orm import Session
-
-from tagplatform.capabilities.storage.models import AssetBuildTask
 from tagplatform.capabilities.storage.repositories import (
     SqlGenerationImportRepository,
     SqlTagLibraryRepository,
@@ -143,8 +138,8 @@ class TaskExecutor:
 
         run 自身的失败已由 _execute_run 落进 meta（failed + error），能
         外抛的只剩基础设施级意外（会话工厂故障等）——记日志留痕，不向
-        线程池外传播；滞留 running 的极端情况由 meta 原样展示（无 DB
-        孤儿位，重启不再复位）。
+        线程池外传播；进程重启后滞留 running 的 run 由启动期
+        reset_orphan_runs 复位 interrupted（见模块 docstring）。
         """
         try:
             self._execute_run(Path(run_dir), params)
@@ -307,25 +302,30 @@ def _write_llm_raw(run_dir: Path, asset_id: str, rows: list[dict]) -> None:
         json.dumps(rows, ensure_ascii=False), encoding="utf-8")
 
 
-def reset_orphan_tasks(engine: Engine) -> int:
-    """进程重启后的非生成类孤儿清理：资产构建任务复位 failed。
+def reset_orphan_runs(output_root: str | Path) -> int:
+    """进程重启后的生成 run 孤儿清理：meta=running 的 run 置 interrupted。
 
-    AssetBuildTask 的 running 行复位为 failed（error="进程重启中断"）。
-    收引擎、内部自建独立 session 一次事务提交（lifespan 启动时调用），
-    返回复位总数。生成任务侧孤儿清理随任务表退役（Task 7：run 状态在
-    磁盘 meta，无 DB 在途行可复位）；标签导入任务侧随 Task 9 同步化
-    退役（导入不再落任务行，无孤儿可复位）。
+    数据层重构 Task 14（T7 停放项的低成本实现）：执行器是进程内线程池，
+    本进程启动时不可能有存活的执行线程——generation_output_root 下
+    status=="running" 的 run 一律是上一进程崩溃/被杀的残留。meta 置
+    `interrupted`（终态；评测域同名词，eval 侧 TERMINAL 集含它）并写
+    error 注明"进程重启前未完成"。坏 meta（缺/坏 JSON）跳过（read_meta
+    容错），根不存在 → 0；返回复位 run 数。lifespan 启动时调用（在
+    executor 构建后、服务就绪前）。
     """
-    with Session(engine) as session:
-        now = datetime.now(timezone.utc)
-        builds = (
-            session.query(AssetBuildTask)
-            .filter(AssetBuildTask.status == "running")
-            .all()
-        )
-        for task in builds:
-            task.status = "failed"
-            task.error = "进程重启中断"
-            task.finished_at = now
-        session.commit()
-        return len(builds)
+    root = Path(output_root)
+    try:
+        entries = [entry for entry in root.iterdir() if entry.is_dir()]
+    except OSError:
+        return 0
+    reset = 0
+    for entry in entries:
+        meta = read_meta(entry)
+        if meta is None or meta.get("status") != "running":
+            continue
+        meta["status"] = "interrupted"
+        meta["error"] = "进程重启前未完成（启动时自动置为 interrupted）"
+        write_meta(entry, meta)
+        logger.warning("生成 run 孤儿复位 interrupted：%s", entry.name)
+        reset += 1
+    return reset

@@ -255,10 +255,10 @@ class ParseErrorOut(BaseModel):
 class ImportSummary(BaseModel):
     """导入结果摘要：total/inserted/skipped 计数 + issues/parse_errors 明细列表。
 
-    语义与治理流水线直返的 GovernanceResult.summary 一致（Task 9 去任务表
-    前为 tag_import_task.result_summary）：total 为传入治理的**标签定义
-    行**数（目录行落 tag_catalog 不计入；行级解析错误的行不进 rows，
-    不计入），inserted 仅计标签行，skipped = total -
+    语义与治理流水线直返的 GovernanceResult.summary 一致（Task 9 去任务
+    表前曾落任务行的 result_summary，现纯计算直返）：total 为传入治理的
+    **标签定义行**数（目录行落 tag_catalog 不计入；行级解析错误的行不进
+    rows，不计入），inserted 仅计标签行，skipped = total -
     inserted，issues 为治理问题明细（与入库行不相交）；
     parse_errors 为行级解析错误明细，计数以列表长度为准。
     """
@@ -362,19 +362,16 @@ def _build_export_archive(
 # ---------- clear-reset 响应模型（2026-11-24 spec §3.1，content/tags 共用） ----------
 
 class ClearCountsOut(BaseModel):
-    """清空/删除操作的行数快照：九键固定（缺省 0 不省略）。
+    """清空/删除操作的行数快照：四键固定（缺省 0 不省略）。
 
-    media_assets（顶层行）与 scenes（子场景行）不重叠；generation_tasks
-    含被一并删除的 queued 任务。消费者：GET preview 与 DELETE 同形。
+    数据层重构 Task 14 收口：任务/评估/审计/资产表（生成任务、质量评估、
+    导入任务、变更日志、资产构建、媒体资产）随四表收口删除，counts 契约
+    从九键收缩为四键（标签数据两表 + 标签库两表）。消费者：GET preview
+    与 DELETE 同形。
     """
 
     pre_asset_tag: int = 0
     asset_tag: int = 0
-    generation_tasks: int = 0
-    quality_evaluations: int = 0
-    asset_build_task: int = 0
-    media_assets: int = 0
-    scenes: int = 0
     tag_define: int = 0
     tag_catalog: int = 0
 

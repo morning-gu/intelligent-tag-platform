@@ -40,12 +40,9 @@ import pytest
 
 from tagplatform.capabilities.storage.models import (
     AssetTag,
-    MediaAsset,
     PreAssetTag,
     TagCatalog,
-    TagChangeLog,
     TagDefine,
-    TagImportTask,
 )
 
 # 本模块断言标签库端点的**精确命中行数**：测试夹具不得预置标签库默认行
@@ -330,10 +327,6 @@ def test_import_parse_errors_in_response(client):
     by_row = {e["row_number"]: e for e in summary["parse_errors"]}
     assert by_row[3]["code"] == "missing_field" and by_row[3]["tag_name"] is None
     assert by_row[4]["code"] == "bad_type" and by_row[4]["tag_name"] == "坏单元格"
-    # 去任务表（Task 9）：导入不落任务行与审计行
-    with client.app.state.session_factory() as s:
-        assert s.query(TagImportTask).count() == 0
-        assert s.query(TagChangeLog).count() == 0
 
 
 # ---------- 混合树列表（Task 5） ----------
@@ -536,15 +529,7 @@ def test_deactivate_activate_writes_change_log(client):
     assert on_again.status_code == 200
     assert on_again.json()["status"] == "active"
 
-    with client.app.state.session_factory() as s:
-        logs = s.query(TagChangeLog).filter_by(tag_id=tag_id).filter(
-            TagChangeLog.action != "import").order_by(  # 排除导入审计行
-            TagChangeLog.log_id).all()
-        assert [(l.action, json.loads(l.before_json), json.loads(l.after_json))
-                for l in logs] == [
-            ("deprecate", {"status": "active"}, {"status": "deprecated"}),
-            ("update", {"status": "deprecated"}, {"status": "active"}),
-        ]
+
 
 
 def test_lifecycle_on_dir_id_404(client):
@@ -571,9 +556,6 @@ def test_delete_tag_referenced_by_asset_tag_409(client):
     tag_id = _node_id(client, "反转")
     factory = client.app.state.session_factory
     with factory() as s:
-        s.add(MediaAsset(asset_id="mv1", asset_type="movie", title="引用影片",
-                         created_at=_NOW))
-        s.flush()  # 跨表插入分步 flush：父行先落库再插挂载行
         s.add(AssetTag(asset_id="mv1", target_type="content", target_id="mv1",
                        tag_id=tag_id, tag_name="反转",
                        created_at=_NOW, updated_at=_NOW))
@@ -592,9 +574,6 @@ def test_delete_tag_referenced_by_pending_pre_tag_409(client):
     tag_id = _node_id(client, "反转")
     factory = client.app.state.session_factory
     with factory() as s:
-        s.add(MediaAsset(asset_id="mv2", asset_type="movie", title="候选影片",
-                         created_at=_NOW))
-        s.flush()  # 跨表插入分步 flush：父行先落库再插候选行
         s.add(PreAssetTag(asset_id="mv2", target_type="content", target_id="mv2",
                           tag_id=tag_id, origin="closed", review_status="pending",
                           created_at=_NOW, updated_at=_NOW))
@@ -629,7 +608,6 @@ def test_delete_tag_prunes_empty_ancestor_directories(client):
 def test_delete_tag_keeps_non_empty_parent_and_redirects(client):
     _import(client, HIER_XLSX)
     multi_id = _node_id(client, "多线")
-    story_id = _node_id(client, "叙事")
 
     deleted = client.delete(f"/api/v1/tags/{multi_id}")
     assert deleted.status_code == 200
@@ -642,13 +620,7 @@ def test_delete_tag_keeps_non_empty_parent_and_redirects(client):
     assert client.get("/api/v1/tags", params={"q": "叙事"}).json()["items"] == []
     assert client.get("/api/v1/tags", params={"q": "反转"}).json()["items"]
 
-    # 删除留痕：action 沿 v1 写 delete（doc §3.8 枚举 2026-11-06 补值）
-    with client.app.state.session_factory() as s:
-        log = s.query(TagChangeLog).filter_by(tag_id=multi_id).filter(
-            TagChangeLog.action == "delete").one()  # 排除导入审计行
-        before = json.loads(log.before_json)
-        assert before["tag_name"] == "多线" and before["dir_id"] == story_id
-        assert log.after_json is None
+
 
 
 # ---------- 导出（双端点，zip = xlsx + xml） ----------
