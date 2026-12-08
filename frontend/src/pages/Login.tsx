@@ -1,9 +1,10 @@
 // 登录页：AntD 表单提交 login；成功跳工作台，失败原位 Alert 提示
 // （401 detail 透传，即后端"用户名或密码错误"）。
-import { Alert, Button, Card, Form, Input } from 'antd'
+import { Alert, Button, Form, Input } from 'antd'
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { login } from '../api/client'
+import { BrandMark } from '../components/ui/Icons'
 
 interface LoginFormValues {
   username: string
@@ -30,20 +31,25 @@ export default function Login() {
   }
 
   return (
-    <div
-      style={{
-        display: 'flex',
-        justifyContent: 'center',
-        alignItems: 'center',
-        minHeight: '100vh',
-        background: '#f5f5f5',
-      }}
-    >
-      <Card title="影视智能标签平台" style={{ width: 360 }}>
+    <div className="login-stage">
+      <div className="login-card">
+        <div className="login-header">
+          <div className="login-logo">
+            <BrandMark width={22} height={22} />
+          </div>
+          <h1 className="login-title">影视智能标签平台</h1>
+          <p className="login-subtitle">内容打标、人工审核与质量评测工作台</p>
+        </div>
         {error !== null && (
-          <Alert type="error" message={error} showIcon style={{ marginBottom: 16 }} />
+          <Alert type="error" title={error} showIcon style={{ marginBottom: 18 }} />
         )}
-        <Form<LoginFormValues> layout="vertical" onFinish={handleFinish} disabled={submitting}>
+        <Form<LoginFormValues>
+          layout="vertical"
+          size="large"
+          onFinish={handleFinish}
+          disabled={submitting}
+          requiredMark={false}
+        >
           <Form.Item
             name="username"
             label="用户名"
@@ -55,6 +61,7 @@ export default function Login() {
             name="password"
             label="密码"
             rules={[{ required: true, message: '请输入密码' }]}
+            style={{ marginBottom: 24 }}
           >
             <Input.Password placeholder="密码" autoComplete="current-password" />
           </Form.Item>
@@ -62,7 +69,7 @@ export default function Login() {
             登录
           </Button>
         </Form>
-      </Card>
+      </div>
     </div>
   )
 }
