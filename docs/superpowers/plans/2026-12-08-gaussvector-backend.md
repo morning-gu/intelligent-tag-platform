@@ -121,7 +121,10 @@ def test_gauss_engine_dispatch(monkeypatch):
 def test_settings_gauss_defaults(monkeypatch):
     monkeypatch.delenv("TAGPLT_DB_SCHEMA", raising=False)
     assert Settings(_env_file=None).db_schema == "tagplatform"
-    assert "secret" not in repr(Settings(_env_file=None, database_password="secret"))
+    # repr=False：字段名不出现（不能断言 "secret" 子串——无关的
+    # session_secret="dev-secret" 默认值恒含该子串，永假）
+    assert "database_password" not in repr(
+        Settings(_env_file=None, database_password="secret"))
 ```
 
 同时改既有 `test_unknown_backend_raises`（test_engines.py:20）的 URL 为 `mysql+pymysql://u:p@h/db`（postgresql 已注册，不能再当未注册样本），并更新模块 docstring 口径。
