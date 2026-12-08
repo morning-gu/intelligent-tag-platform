@@ -49,6 +49,7 @@
 
 ```python
 import sys
+import types
 import pytest
 from sqlalchemy.dialects.postgresql.base import PGDialect
 
@@ -90,6 +91,17 @@ def test_gauss_shim_idempotent():
 def test_gauss_engine_dispatch(monkeypatch):
     calls = {}
     class _Stub:
+        # SA 方言构建期读 dbapi 的 __version__/paramstyle/extensions/extras，
+        # creator 异常路径读 Error——裸 connect 会 AttributeError（属性集与
+        # feat/v3-gauss 的假驱动同款）
+        __version__ = "2.9.10-stub"
+        paramstyle = "pyformat"
+        extensions = types.ModuleType("psycopg2.extensions")
+        extras = types.ModuleType("psycopg2.extras")
+
+        class Error(Exception):
+            pass
+
         @staticmethod
         def connect(**kw):
             calls.update(kw); raise RuntimeError("stub-stop")
@@ -135,6 +147,19 @@ def _create_gauss_engine(url: str) -> Engine:
 register_backend("postgresql", _create_gauss_engine)
 ```
 
+`create_engine_from_url` 分发器加回落（多 host netloc 的 `make_url` 直接 `ValueError: int('1,h2:2')`——线上 `.env` 的 Gauss URL 正是多 host，不修则分发到不了钩子）：
+
+```python
+    try:
+        backend = make_url(url).get_backend_name()
+    except ValueError:
+        # libpq 多 host netloc（h1:1,h2:2）make_url 解析不了端口段：回落 scheme
+        # 前缀取后端名（与 make_url 后端名口径一致），URL 原样交钩子解析
+        backend = url.split("://", 1)[0].split("+", 1)[0]
+```
+
+可解析 URL 走原路径零变化；`test_gauss_engine_dispatch` 的多 host 断言（`host == "h1,h2"`）即验证该回落。
+
 `settings.py`（`database_url` 字段后）：
 ```python
     # Gauss/PG：TAGPLT_DATABASE_PASSWORD 整串覆盖 URL 密码段（密码含 @ 免转义）
@@ -145,12 +170,14 @@ register_backend("postgresql", _create_gauss_engine)
 
 `tests/conftest.py`（line 38 后）：
 ```python
-# Gauss 三变量：部署 .env 激活 TAGPLT_DATABASE_URL 后不屏蔽，则 app 级测试全走
-# psycopg2 creator（进程无 LD_LIBRARY_PATH 即 ImportError），且可能真连共享库。
-# env 优先级高于 .env：置空即恢复「URL 未设走 sqlite」。显式设值的彩排测试不受影响。
-os.environ.setdefault("TAGPLT_DATABASE_URL", "")
-os.environ.setdefault("TAGPLT_DATABASE_PASSWORD", "")
-os.environ.setdefault("TAGPLT_DB_SCHEMA", "")
+# Gauss 三变量：无条件置空（.env 激活与运维 shell 残留一并压掉——pydantic 进程
+# env 强于 .env，setdefault 挡不住 shell 毒化）。不屏蔽则 app 级测试全走 psycopg2
+# creator（进程无 LD_LIBRARY_PATH 即 ImportError），且可能真连共享库。Gauss 彩排
+# 走专用变量 TAGPLT_GAUSS_REHEARSAL_URL/_PASSWORD（本清空不碰），测试体内注入
+# ——见 Task 4。
+os.environ["TAGPLT_DATABASE_URL"] = ""
+os.environ["TAGPLT_DATABASE_PASSWORD"] = ""
+os.environ["TAGPLT_DB_SCHEMA"] = ""
 ```
 
 - [ ] **Step 4: 跑测试确认通过**
@@ -339,11 +366,14 @@ from alembic.config import Config
 REHEARSAL_SCHEMA = "tagplatform_rehearsal"
 pytestmark = pytest.mark.skipif(
     not os.environ.get("TAGPLT_GAUSS_REHEARSAL"),
-    reason="需显式 TAGPLT_GAUSS_REHEARSAL=1 + Gauss 连接 env（见 deploy/gauss-switch-runbook.md）")
+    reason="需显式 TAGPLT_GAUSS_REHEARSAL=1 + TAGPLT_GAUSS_REHEARSAL_URL（见 deploy/gauss-switch-runbook.md）")
 
 def test_gauss_rehearsal_full_chain(tmp_path, monkeypatch):
-    # 前置：进程 env 已带 TAGPLT_DATABASE_URL（postgresql+psycopg2 多 host）与
-    # TAGPLT_DATABASE_PASSWORD（凭据从 .env 注释块取，不入库）
+    # 连接走专用变量（conftest 无条件清空 TAGPLT_DATABASE_* 三变量，shell 直设
+    # 会被清掉）：测试体内注入，晚于 conftest 生效。凭据从 .env 注释块取，不入库。
+    monkeypatch.setenv("TAGPLT_DATABASE_URL", os.environ["TAGPLT_GAUSS_REHEARSAL_URL"])
+    monkeypatch.setenv("TAGPLT_DATABASE_PASSWORD",
+                       os.environ.get("TAGPLT_GAUSS_REHEARSAL_PASSWORD", ""))
     monkeypatch.setenv("TAGPLT_DB_SCHEMA", REHEARSAL_SCHEMA)
     get_settings.cache_clear()
     try:
@@ -384,13 +414,13 @@ Expected: SKIP（1 skipped）
 - [ ] **Step 3: 真库彩排（本机执行，凭据取 `.env` 注释块）**
 
 ```bash
-# 连接值逐行从 .env 注释块复制（URL 已按多 host+转义密码备好；明文密码走
-# TAGPLT_DATABASE_PASSWORD 覆盖），此处一律占位——凭据不入库（Global Constraints）
+# 连接值逐行从 .env 注释块复制（URL 已按多 host+转义密码备好），此处一律占位
+# ——凭据不入库（Global Constraints）。彩排专用变量，conftest 清空不影响。
 LD_LIBRARY_PATH=/workspace/gaussvector/driver-py39/lib \
 TAGPLT_GAUSS_REHEARSAL=1 \
-TAGPLT_DATABASE_URL='<.env 注释块中的 postgresql+psycopg2 多 host URL>' \
-TAGPLT_DATABASE_PASSWORD='<.env 注释块中的明文密码>' \
-  .venv/bin/python -m pytest tests/test_gauss_rehearsal.py -v
+TAGPLT_GAUSS_REHEARSAL_URL='<.env 注释块中的 postgresql+psycopg2 多 host URL>' \
+TAGPLT_GAUSS_REHEARSAL_PASSWORD='<.env 注释块中的明文密码>' \
+  PYTHONPATH=src .venv/bin/python -m pytest tests/test_gauss_rehearsal.py -v
 ```
 Expected: PASS（含 Gauss 侧 partial 索引 WHERE 断言——经系统目录 `pg_indexes`——与中文往返）
 
