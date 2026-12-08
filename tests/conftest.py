@@ -87,11 +87,17 @@ def client(tmp_path, request):
     - generation_workers=0 钉死同步执行：executor.submit_run 返回即 run
       完成，POST /generation/runs 响应已是真实终态（T7 的端到端测试模式）；
     - 表结构先经 Base.metadata.create_all 写入临时库（应用不负责建表）；
-    - 启动（lifespan 引导 admin）后即以 admin 登录：cookie 随 TestClient
-      会话自动携带，既有 API 测试断言零改动即处于已认证上下文（阶段 3 B2
-      全 API 保护）。密码与 lifespan 同源（TAGPLT_ADMIN_PASSWORD，默认
-      admin123）——在 fixture 内读取环境变量而非依赖测试内 monkeypatch
-      （fixture 与测试体的执行顺序不保证）。
+    - 启动后即以 admin 登录：cookie 随 TestClient 会话自动携带，既有
+      API 测试断言零改动即处于已认证上下文（阶段 3 B2 全 API 保护）。
+      口令取 settings.admin_password——与 create_app 内 load_users 的
+      回落口令**同源同对象**（Task 11 账号配置化：users_file 为空时回落
+      单管理员 admin、口令即 settings.admin_password；lifespan 已不再
+      引导 admin）。不直读 os.environ：pydantic-settings 使进程 env 与
+      .env 均生效（进程 env 优先），而 os.environ 要等 create_app 内
+      make_llm_client 的 load_dotenv 把 .env 合并进进程 env 后才看得见
+      口令——旧写法靠这层偶合时序才碰巧同值，走 settings 则无论合并
+      与否都与登录校验侧同源。在 fixture 内读取而非依赖测试体
+      monkeypatch（fixture 与测试体的执行顺序不保证）。
     """
     # api 延迟 import：与 session/content_fixture 同理——顶部 import 会经
     # tagplatform.api → tasks/routers 拉起全链路服务模块，其 models 导入在
@@ -137,9 +143,11 @@ def client(tmp_path, request):
     if not request.node.get_closest_marker("empty_library"):
         seed_database(app.state.engine)
     with TestClient(app) as http_client:
+        # 口令与 load_users 回落口令同源（settings 而非 os.environ：
+        # .env 里配的口令也生效——终审必修项 2）
         login = http_client.post("/api/v1/auth/login", json={
             "username": "admin",
-            "password": os.environ.get("TAGPLT_ADMIN_PASSWORD", "admin123"),
+            "password": settings.admin_password,
         })
         assert login.status_code == 200, f"client fixture 登录失败：{login.text}"
         yield http_client

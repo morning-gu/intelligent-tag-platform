@@ -1,8 +1,9 @@
 """xlsx → TagLibrary 桥接测试（评测任务去 DB 的前置件，数据层重构 Task 3）。
 
 覆盖契约（brief 三用例 + 双表模板实例 + 映射细节）：
-- 真实双表实例（data/MovieTags/movietags-qr1.xlsx，与 docs/movietags-qr1.xlsx
-  同源的运行期副本，data/* 不入库）→ 有目录有标签、tag_id 全非空的库；
+- 真实双表实例（docs/movietags-qr1.xlsx，入库的同源副本——data/* 被
+  gitignore，直读 data/MovieTags/ 在 fresh clone/CI 上必
+  FileNotFoundError）→ 有目录有标签、tag_id 全非空的库；
 - docs/movietags-template.xlsx 双表模板（ID 列整体留空 → id 由桥接层生成，
   37 目录 + 514 标签，与治理管线同口径）；
 - 坏字节（非 xlsx）→ header 口径 ValueError（match "header"）；缺数据
@@ -18,7 +19,8 @@
   推断为目录（与治理分类同规则）。
 
 xlsx 字节流由 _build_dual_xlsx 用 openpyxl 现场构造（双表模板形制），
-不依赖外部文件；真实实例按 pytest 运行根相对解析。
+不依赖外部文件；两处真实实例（docs/movietags-qr1.xlsx 与模板）均按
+pytest 运行根相对解析、仓库内自包含。
 """
 
 import io
@@ -60,7 +62,10 @@ def _build_dual_xlsx(dir_rows: list[list] | None = None,
 
 
 def test_real_movietags_xlsx():
-    lib = library_from_xlsx((Path("data/MovieTags/movietags-qr1.xlsx")).read_bytes())
+    # 读入库的 docs 副本（与 data/MovieTags/ 运行期副本同源同字节）：
+    # data/* 不入库，读 data 路径在 fresh clone/CI 上必 FileNotFoundError
+    # 而非解析失败——测试须仓库内自包含（终审必修项 1）
+    lib = library_from_xlsx(Path("docs/movietags-qr1.xlsx").read_bytes())
     assert lib.tags() and lib.dirs()
     assert all(t.tag_id for t in lib.tags())
 

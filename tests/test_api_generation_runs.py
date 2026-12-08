@@ -439,6 +439,35 @@ def test_bad_run_dir_get_detail_not_500(client, tmp_path):
     assert "不存在" in resp.json()["detail"]
 
 
+def test_run_open_terminal_malformed_started_at_not_500(client, tmp_path):
+    """open 终态 run 的 meta.started_at 畸形：详情 200 不 500（回归钉）。
+
+    _read_open_run_audit 对 started_at 做 fromisoformat（mtime 陈旧守卫的
+    起点）——畸形值在修复前直接 ValueError 冒泡 500，修复后按"无起点"
+    处理（守卫失活），详情照常返回且 audit 聚合不受影响。对照
+    test_bad_run_dir_get_detail_not_500 的写法：真跑一个 open run（audit
+    已落盘）→ 只把 started_at 改写成畸形值（meta 其余字段保持完好）。
+    """
+    _seed_library()
+    dataset_root = _write_dataset(tmp_path / "dataset")
+    run_id = _post_run(client, dataset_root, mode="open",
+                       policy={"min_confidence": 0.5}).json()["run_id"]
+    meta_path = _run_dir(client, run_id) / "meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    assert meta["status"] == "succeeded"  # open 终态（audit 已落盘）
+
+    meta["started_at"] = "not-a-timestamp"  # 畸形：fromisoformat 必炸
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+
+    resp = client.get(f"/api/v1/generation/runs/{run_id}")
+    assert resp.status_code == 200, resp.text
+    state = resp.json()
+    assert state["status"] == "succeeded"
+    assert state["started_at"] == "not-a-timestamp"
+    # open 终态 audit 聚合照常返回（mtime 守卫失活，asset_id 校验仍在）
+    assert set(state.get("audit") or {}) == {"movie_001", "movie_002"}
+
+
 def test_run_id_path_guard(client):
     """run_id 路径守卫：越界形态（反斜杠/绝对路径）404 非 500；未知 run 404。"""
     assert client.get(
