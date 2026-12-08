@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from typing import Protocol, runtime_checkable
 
-from tagplatform.services.tags.governance import GovernanceResult
+from tagplatform.services.tags.governance import GovernanceResult, RowError
 from tagplatform.services.tags.governance.models import TagRow
 from tagplatform.services.tags.library import TagLibrary
 
@@ -28,12 +28,17 @@ class TagLibraryRepository(Protocol):
         """读当前库快照（tag_catalog + tag_define → TagLibrary 视图）。"""
         ...
 
-    def import_from_rows(self, rows: list[TagRow]) -> GovernanceResult:
-        """治理一批导入行落库（包 run_governance；去任务表改造见 T9）。
+    def import_from_rows(
+        self, rows: list[TagRow], *,
+        parse_errors: list[RowError] | None = None,
+    ) -> GovernanceResult:
+        """治理一批导入行落库（包 run_governance；T9 去任务表后的契约）。
 
-        事务语义：run_governance 内部自带 commit（导入任务摘要落库并
-        提交段）——**调用返回时已提交**；传 Session 构造实现的调用方事务
-        会在调用内被提交（与 merge_new_tag 的 flush-only 不同，T9 收敛）。
+        事务语义：治理流水线只 flush 不 commit——Session 形态构造的实现
+        flush-only、提交归调用方；sessionmaker 形态仓储自持一事务内
+        提交（与 merge_new_tag 同口径，T9 收敛）。治理零任务表/审计表
+        写入，批次号与结果摘要随 GovernanceResult 直接返回；
+        `parse_errors` 传入时进摘要（行级解析错误明细）。
         """
         ...
 

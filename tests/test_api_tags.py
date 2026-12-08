@@ -1,14 +1,14 @@
 """标签 API 测试：import 用例（v2 契约，Task 4）+ 混合树/详情/生命周期/导出（Task 5）。
 
 覆盖契约：
-- POST /api/v1/tags/import：响应 {task_id, summary}（v1 batch_id 退役），
-  total/inserted 均仅计标签行（目录行落 tag_catalog 不计入任何计数）；
-  重复导入 skipped==1
+- POST /api/v1/tags/import：响应 {task_id, summary}（task_id 为治理批次号
+  ——纯生成标识，任务表已退役无轮询对象），total/inserted 均仅计标签行
+  （目录行落 tag_catalog 不计入任何计数）；重复导入 skipped==1
   且 200（Review Focus 2：重复导入不 5xx）；层级模板同名标签挂不同目录
   合法共存；坏表头 422 {"detail": header_error}；损坏 xlsx 字节（openpyxl
-  抛异常）由 API 层映射 422；行级解析错误进响应 parse_errors 并回写任务
-  result_summary（该行不计入 total）；停用标签再导入复活（deprecated →
-  active）。
+  抛异常）由 API 层映射 422；行级解析错误进响应 parse_errors（该行不计入
+  total；导入不再写任务行——同步导入的契约用例见 test_api_imports）；
+  停用标签再导入复活（deprecated → active）。
 - GET /api/v1/tags 混合树（TagNodeOut 契约）：parent_id 下同时返回子目录
   + 直挂叶子标签（目录先、名字序；kind/dir_type/status/has_children/
   aliases 按契约）、root 仅顶层目录（标签必挂目录，无根标签）、scope_id
@@ -22,7 +22,7 @@
   无引用删除并自下而上剪空祖先目录，响应带 parent 重定向信息
   （change_log action 沿 v1 写 "delete"——该值 2026-11-06 补入 doc §3.8
   枚举，v1 无 CHECK 属历史漏网的文档缺口修复）；
-- 导出双端点（GET /tags/export 与 GET /import/tasks/{task_id}/export）：
+- 导出端点（GET /tags/export；导入批次导出随任务端点在 Task 9 下线）：
   zip 含 xlsx+xml，叶子 = tag_define 行、祖先路径 = tag_catalog 链
   （xlsx 六列与 xml 嵌套逐字沿 v1 格式，仅叶子标签入库导出）。
 
@@ -45,6 +45,7 @@ from tagplatform.capabilities.storage.models import (
     TagCatalog,
     TagChangeLog,
     TagDefine,
+    TagImportTask,
 )
 
 # 本模块断言标签库端点的**精确命中行数**：测试夹具不得预置标签库默认行
@@ -295,11 +296,6 @@ def test_import_dual_sheet_empty_leaf_directory_stays_directory(client):
         # 空目录不得落标签表
         assert [t.tag_name for t in s.query(TagDefine).all()] == ["剧情"]
         assert s.query(TagDefine).filter_by(tag_name="社交与话题").count() == 0
-        # 空目录的变更日志 kind 为 dir（撤销可反查到它）
-        log = next(e for e in s.query(TagChangeLog).all()
-                   if json.loads(e.after_json)["dir_id"] == empty.dir_id)
-        assert json.loads(log.after_json)["kind"] == "dir"
-        assert json.loads(log.after_json)["dir_name"] == "社交与话题"
 
 
 def test_bad_header_422(client):
@@ -315,9 +311,9 @@ def test_corrupt_xlsx_422(client):
     assert resp.status_code == 422
 
 
-def test_import_parse_errors_in_response_and_batch(client):
-    """行级解析错误不再整条丢弃——响应 parse_errors 明细 + 回写任务
-    result_summary（total 语义维持"进入治理的标签行数"，坏行不计入）。
+def test_import_parse_errors_in_response(client):
+    """行级解析错误不再整条丢弃——响应 parse_errors 明细（total 语义维持
+    "进入治理的标签行数"，坏行不计入）；任务详情回写已随任务表退役。
     """
     mixed = build_xlsx([
         ["tag_name", "tag_type", "description", "parent_tag"],
@@ -334,14 +330,10 @@ def test_import_parse_errors_in_response_and_batch(client):
     by_row = {e["row_number"]: e for e in summary["parse_errors"]}
     assert by_row[3]["code"] == "missing_field" and by_row[3]["tag_name"] is None
     assert by_row[4]["code"] == "bad_type" and by_row[4]["tag_name"] == "坏单元格"
-
-    # 导入任务详情的 result_summary 同样带 parse_errors 明细（API 层回写）
-    detail = client.get(f"/api/v1/import/tasks/{resp.json()['task_id']}")
-    assert detail.status_code == 200
-    detail_summary = detail.json()["summary"]
-    assert len(detail_summary["parse_errors"]) == 2
-    assert {e["row_number"] for e in detail_summary["parse_errors"]} == {3, 4}
-    assert detail_summary["total"] == 1 and detail_summary["inserted"] == 1
+    # 去任务表（Task 9）：导入不落任务行与审计行
+    with client.app.state.session_factory() as s:
+        assert s.query(TagImportTask).count() == 0
+        assert s.query(TagChangeLog).count() == 0
 
 
 # ---------- 混合树列表（Task 5） ----------
@@ -740,22 +732,10 @@ def test_export_scope_and_q_filters(client):
                       params={"scope_id": "dir_none"}).status_code == 404
 
 
-def test_import_task_export_zip(client):
-    """GET /import/tasks/{task_id}/export：批内标签经同一构建器导出。"""
+def test_import_batch_export_endpoint_removed(client):
+    """导入批次导出端点（GET /import/tasks/{task_id}/export）随任务链下线
+    → 404；标签导出继续走 GET /tags/export（格式用例见上方 export 系列）。
+    """
     imported = _import(client, XLSX_BYTES)
     task_id = imported["task_id"]
-
-    resp = client.get(f"/api/v1/import/tasks/{task_id}/export")
-    assert resp.status_code == 200
-    assert resp.headers["content-type"].startswith("application/zip")
-    assert f"{task_id}-export.zip" in resp.headers["content-disposition"]
-    with zipfile.ZipFile(io.BytesIO(resp.content)) as archive:
-        workbook = openpyxl.load_workbook(io.BytesIO(archive.read("tags-export.xlsx")))
-        xml_root = ET.fromstring(archive.read("tags-export.xml"))
-    rows = [_norm_row(r)
-            for r in workbook.active.iter_rows(min_row=2, values_only=True)]
-    assert rows == [("未分类", "悬疑", "", "悬疑", "以悬念为核心", "系统生成")]
-    assert xml_root.find("level1").get("name") == "未分类"
-    assert xml_root.find(".//tag").text == "悬疑"
-
-    assert client.get("/api/v1/import/tasks/task_none/export").status_code == 404
+    assert client.get(f"/api/v1/import/tasks/{task_id}/export").status_code == 404

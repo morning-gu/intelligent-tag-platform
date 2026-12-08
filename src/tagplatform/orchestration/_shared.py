@@ -8,13 +8,15 @@ imports.py:27 的寄生 import）在此归位——编排层同层互不 import�
 共享装配只进本模块，消费方：orchestration/{tasks,generation,review,imports,tags}
 与接入层对应 router。
 
-内容三组：
+内容四组：
 - 时间戳序列化类型 `UtcDatetime`（原 api/schemas.py，响应模型随编排层
   下沉后定义随之迁移——编排层不得反向 import api）；
 - pre_asset_tag 行输出三件套 + 三个行模型（生成任务详情 results、审核
   返回行、资产正式挂载视图共用同一套行装配）；
-- 标签导入结果摘要三模型 + 导出归档构建器（/tags/export 与导入批次导出
-  共用，zip 格式逐字沿 v1）。
+- 标签导入结果摘要三模型 + 导出归档构建器（/tags/export 用；导入批次
+  导出已随任务端点在 Task 9 下线）；
+- Excel 同步导入共享用例体 `run_sync_import`（Task 9：tags / imports
+  两域共用——parse 分发 + 仓储直调 + 提交，两域只差响应形状）。
 """
 
 import io
@@ -25,11 +27,14 @@ from datetime import datetime, timezone
 from typing import Annotated
 
 import openpyxl
+from fastapi import HTTPException
 from pydantic import BaseModel, WrapSerializer, ValidationError
 from sqlalchemy.orm import Session
 
 from tagplatform.capabilities.storage.models import PreAssetTag, TagCatalog, TagDefine
+from tagplatform.capabilities.storage.repositories import SqlTagLibraryRepository
 from tagplatform.services.generation.provenance import CandidateProvenance
+from tagplatform.services.tags.governance import GovernanceResult, TagImportFileError, parse_upload
 from tagplatform.services.tags.library import TagLibrary, try_load_library
 
 
@@ -250,9 +255,10 @@ class ParseErrorOut(BaseModel):
 class ImportSummary(BaseModel):
     """导入结果摘要：total/inserted/skipped 计数 + issues/parse_errors 明细列表。
 
-    语义与 tag_import_task.result_summary（治理流水线写入）一致：total 为
-    传入治理的**标签定义行**数（目录行落 tag_catalog 不计入；行级解析错误
-    的行不进 rows，不计入），inserted 仅计标签行，skipped = total -
+    语义与治理流水线直返的 GovernanceResult.summary 一致（Task 9 去任务表
+    前为 tag_import_task.result_summary）：total 为传入治理的**标签定义
+    行**数（目录行落 tag_catalog 不计入；行级解析错误的行不进 rows，
+    不计入），inserted 仅计标签行，skipped = total -
     inserted，issues 为治理问题明细（与入库行不相交）；
     parse_errors 为行级解析错误明细，计数以列表长度为准。
     """
@@ -262,6 +268,28 @@ class ImportSummary(BaseModel):
     skipped: int
     issues: list[IssueOut]
     parse_errors: list[ParseErrorOut] = []
+
+
+def run_sync_import(session: Session, embedder, data: bytes,
+                    file_name: str) -> GovernanceResult:
+    """Excel/XML 同步导入共享用例体（Task 9，tags / imports 两域消费）。
+
+    parse_upload（xml/xlsx 格式分发；`TagImportFileError` → 422）→
+    `TagLibraryRepository.import_from_rows` 治理直写 → 请求会话统一提交。
+    行级解析错误不拦截：有效行照常入库，坏行明细随结果摘要的
+    parse_errors 返回（与坏表头/坏字节的 422 分档）。返回治理结果
+    （批次号 + 摘要 dict），响应形状（ImportResponse / ImportSummary）
+    由各域编排与接入层自行转译。
+    """
+    try:
+        parsed = parse_upload(data, file_name)
+    except TagImportFileError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    repo = SqlTagLibraryRepository(session, embedder=embedder)
+    result = repo.import_from_rows(parsed.rows,
+                                   parse_errors=parsed.errors)
+    session.commit()  # 请求作用域会话：仓储 Session 形态 flush-only
+    return result
 
 
 def _tag_path(tag: TagDefine, dirs_by_id: dict[str, TagCatalog]) -> list[str]:

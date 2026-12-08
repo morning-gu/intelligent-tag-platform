@@ -4,7 +4,8 @@
 装配逻辑，Task 11 原样下沉；list 分页已 SQL LIMIT/OFFSET 下推 + total 计
 数、导出已分批/按需装配（产物字节不变），Task 12）：
 
-- `import_tag_file`  上传标签 Excel/XML：解析 → 治理双表入库 → 任务号与摘要
+- `import_tag_file`  上传标签 Excel/XML：解析 → 治理双表直写（仓储直调，
+  Task 9 去任务表）→ 批次号与摘要
 - `list_tags`        混合树列表（目录/标签合并、scope 递归、q 过滤、分页）
 - `export_tags`      目录作用域/名称筛选导出 zip（xlsx+xml，共享归档构建器）
 - `get_node`         节点详情（目录或标签，含别名与根→节点路径）
@@ -23,7 +24,6 @@ JSON 逗号回落（与 ingest 落库侧同一份解析器，行为变化经裁�
 """
 
 import json
-import uuid
 from datetime import datetime, timezone
 
 from fastapi import HTTPException
@@ -38,7 +38,6 @@ from tagplatform.capabilities.storage.models import (
     TagCatalog,
     TagChangeLog,
     TagDefine,
-    TagImportTask,
 )
 from tagplatform.orchestration._shared import (
     ClearCountsOut,
@@ -46,12 +45,11 @@ from tagplatform.orchestration._shared import (
     ClearResultOut,
     ImportSummary,
     _build_export_archive,
+    run_sync_import,
 )
 from tagplatform.services.content.ingest import recent_ingest
-from tagplatform.services.tags.governance import run_governance
 from tagplatform.services.tags.library import parse_aliases, try_load_library
 from tagplatform.services.tags.reset import active_task_counts, clear_library
-from tagplatform.tasks.tag_import import TagImportFileError, parse_upload
 
 
 # ---------- 响应模型 ----------
@@ -106,7 +104,8 @@ class TagDeleteResponse(BaseModel):
 
 
 class ImportResponse(BaseModel):
-    """导入响应：本批导入任务号 + 结果摘要（v1 batch_id 字段退役）。"""
+    """导入响应：治理批次号 + 结果摘要（Task 9 去任务表——task_id 为纯
+    生成标识，无任务行、无轮询/撤销对象）。"""
 
     task_id: str
     summary: ImportSummary
@@ -141,46 +140,20 @@ def _library_or_404(session: Session):
 def import_tag_file(
     session: Session, embedder, data: bytes, file_name: str
 ) -> ImportResponse:
-    """上传标签 Excel/XML：解析 → 治理双表入库 → 返回导入任务号与结果摘要。
+    """上传标签 Excel/XML：解析 → 治理双表直写 → 返回批次号与结果摘要。
 
     解析失败（TagImportFileError）→ 422；治理流水线（embed + DB）为阻塞
     操作，接入层以同步 def 走线程池不占事件循环。
 
-    治理执行前先落 task(status=processing) 并提交（与异步导入
-    TagImportExecutor.submit 同构）——这是 ③ 清空标签库 processing 守卫的
-    数据锚点（clear-reset 终审 Important-1：原实现治理全程不落行，守卫对
-    同步导入在途窗口失效）。治理异常时把 task 复位 failed 后原样上抛
-    （不留永久 processing 行挡死守卫）。
+    Task 9 去任务表：治理经 TagLibraryRepository.import_from_rows 直调
+    （共享用例体 `_shared.run_sync_import`——/api/v1/imports 同源），
+    不再落 processing 任务行（③ 清库守卫的导入在途锚点随之退役，守卫
+    与表的清理归 T14）；task_id 为纯生成批次号（诊断关联，无任务行）。
     """
-    try:
-        parsed = parse_upload(data, file_name)
-    except TagImportFileError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-    task = TagImportTask(
-        task_id=f"task_{uuid.uuid4().hex[:8]}",
-        file_name=file_name,
-        status="processing",
-        created_at=datetime.now(timezone.utc),
-    )
-    session.add(task)
-    session.commit()
-    try:
-        result = run_governance(parsed.rows, session, embedder, task=task,
-                                parse_errors=parsed.errors)
-    except Exception:
-        session.rollback()
-        task.status = "failed"
-        task.result_summary = json.dumps(
-            {"error": "导入处理失败，请重新上传文件或联系管理员"},
-            ensure_ascii=False)
-        session.add(task)
-        session.commit()
-        raise
-    row = session.get(TagImportTask, result.task_id)
+    result = run_sync_import(session, embedder, data, file_name)
     return ImportResponse(
         task_id=result.task_id,
-        summary=ImportSummary.model_validate_json(row.result_summary),
+        summary=ImportSummary.model_validate(result.summary),
     )
 
 

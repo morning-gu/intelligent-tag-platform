@@ -6,8 +6,10 @@
 
 分层：本模块属 capabilities.storage.repositories——控制者裁定的
 "接口在 services 层、SQLAlchemy 实现归本包"落地处，因此 import
-`tagplatform.services.*`（persist_tags / record_alias / T2 协议）是本包
+`tagplatform.services.*`（persist_tags / T2 协议）是本包
 的显式豁免（见包 `__init__` docstring）；业务语义仍以服务层为唯一事实。
+别名回写（append_tag_alias，Task 9 前住 services.content.ingest）已随
+ingest 的 DB 写函数清理迁入本包（repositories.library）。
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ from pathlib import Path
 
 from sqlalchemy.orm import Session
 
-from tagplatform.services.content.ingest import record_alias
+from tagplatform.capabilities.storage.repositories.library import append_tag_alias
 from tagplatform.services.generation.base import ProducedTag
 from tagplatform.services.generation.persist import PersistSummary, persist_tags
 from tagplatform.services.generation.results import produced_tag_from_dict
@@ -80,12 +82,12 @@ def _record_aliases(session: Session, tags: list[ProducedTag], *,
     """相似并入的别名回写 `tag_define.aliases`（原 execute.py 循环迁入）。
 
     失败不影响导入主流程（同旧链路口径：记 warning，人工可重放——
-    record_alias 幂等）。
+    append_tag_alias 幂等）。
     """
     for tag in tags:
         if tag.origin == "catalog" and tag.alias_name and tag.tag_id:
             try:
-                record_alias(
+                append_tag_alias(
                     session, tag_id=tag.tag_id, alias=tag.alias_name,
                     source={"asset_id": asset_id, "run_id": run_id,
                             "origin": origin, "auto": True})

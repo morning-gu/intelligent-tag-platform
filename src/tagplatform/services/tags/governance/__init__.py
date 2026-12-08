@@ -14,6 +14,10 @@ from tagplatform.services.tags.governance.excel import (
     TagRow,
     parse_tag_excel,
 )
+from tagplatform.services.tags.governance.upload import (
+    TagImportFileError,
+    parse_upload,
+)
 from tagplatform.services.tags.governance.xml import parse_tag_xml
 from tagplatform.services.tags.governance.pipeline import (
     GovernanceResult,
@@ -30,7 +34,9 @@ __all__ = [
     "Issue",
     "RowError",
     "TagRow",
+    "TagImportFileError",
     "parse_tag_excel",
     "parse_tag_xml",
+    "parse_upload",
     "run_governance",
 ]

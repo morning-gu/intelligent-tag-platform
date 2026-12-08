@@ -169,7 +169,7 @@ def test_protected_api_without_cookie_401_health_open(client):
     client.cookies.delete("tagplatform_session")
     assert client.get("/api/v1/auth/me").status_code == 401
     assert client.get("/api/v1/tags").status_code == 401
-    assert client.get("/api/v1/import/tasks").status_code == 401
+    assert client.post("/api/v1/imports").status_code == 401
     assert client.get("/api/v1/dataset/assets").status_code == 401
     assert client.get("/api/v1/generation/runs").status_code == 401
     assert client.get("/api/v1/prompts").status_code == 401

@@ -33,8 +33,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from tagplatform.capabilities.storage.models import AssetTag, PreAssetTag, TagDefine
-from tagplatform.capabilities.storage.repositories import SqlTagLibraryRepository
-from tagplatform.services.content.ingest import record_alias
+from tagplatform.capabilities.storage.repositories import (
+    SqlTagLibraryRepository,
+    append_tag_alias,
+)
 from tagplatform.services.tags.library import TagLibrary, try_load_library
 
 logger = logging.getLogger(__name__)
@@ -255,7 +257,7 @@ def apply_review(session: Session, row_id: int, action: str,
               "task_id": row.task_id, "reviewer": reviewer}
     try:
         if merged_alias and merge_to:
-            record_alias(session, tag_id=merge_to, alias=merged_alias,
+            append_tag_alias(session, tag_id=merge_to, alias=merged_alias,
                          source=source)
             define = session.get(TagDefine, merge_to)
             if define is not None:
@@ -281,7 +283,7 @@ def apply_review(session: Session, row_id: int, action: str,
                 raise ValueError(f"标签定义不存在：{row.tag_id}")
             alias = (row.candidate_alias or "").strip()
             if alias and alias != define.tag_name:
-                record_alias(session, tag_id=define.tag_id, alias=alias,
+                append_tag_alias(session, tag_id=define.tag_id, alias=alias,
                              source=source)
             _mount_asset_tag(session, row, tag_id=define.tag_id,
                              tag_name=define.tag_name, now=now)

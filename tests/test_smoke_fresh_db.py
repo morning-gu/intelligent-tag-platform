@@ -122,7 +122,8 @@ def test_fresh_db_smoke_full_chain(smoke_client, tmp_path):
 
     # 2. 导入层级标签 Excel → {task_id, summary}；inserted 仅计标签行
     #    （4 个目录行 + 30 个标签行进治理：v2 口径 total 仅计标签行 = 30、
-    #    inserted=30、skipped=0，目录行不进任何计数）
+    #    inserted=30、skipped=0，目录行不进任何计数；任务表已退役——
+    #    task_id 为纯生成批次号，导入不落任务行）
     resp = client.post("/api/v1/tags/import",
                        files={"file": ("tags.xlsx", _hierarchy_xlsx())})
     assert resp.status_code == 200, resp.text
@@ -132,9 +133,6 @@ def test_fresh_db_smoke_full_chain(smoke_client, tmp_path):
     assert summary["inserted"] == 30 > 0
     assert summary["total"] == 30 and summary["skipped"] == 0
     assert summary["issues"] == [] and summary["parse_errors"] == []
-    task_detail = client.get(f"/api/v1/import/tasks/{body['task_id']}")
-    assert task_detail.status_code == 200
-    assert task_detail.json()["status"] == "completed"
 
     # 3. 内容落数据集根（run 正典链路读 data/<asset_id>/content.json；DB
     #    资产登记链已随 Task 8 下线——生成/审核全程不依赖 media_asset 行，

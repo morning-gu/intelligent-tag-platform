@@ -19,9 +19,11 @@ from tagplatform.capabilities.storage.repositories.generation import (
 )
 from tagplatform.capabilities.storage.repositories.library import (
     SqlTagLibraryRepository,
+    append_tag_alias,
 )
 
 __all__ = [
     "SqlGenerationImportRepository",
     "SqlTagLibraryRepository",
+    "append_tag_alias",
 ]

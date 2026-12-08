@@ -14,9 +14,9 @@ TaskExecutor 为线程池封装：workers=0 时不建池、submit_run 即同步�
 事务）两处——核心循环（逐资产 produce）零 session。llm/embedder 由
 应用装配（create_app 构建后注入，沿用既有构造方式）。shutdown 供应用
 退出时关池。reset_orphan_tasks 供 create_app 启动时清理进程重启留下的
-在途孤儿（资产构建 running 与标签导入 processing）；生成任务侧的孤儿
-清理随任务表退役（run 无 DB 状态，崩溃残留的 meta=running 目录由列表
-扫描原样展示）。
+在途孤儿（资产构建 running；标签导入执行器与任务表已随 Task 9 同步化
+退役）；生成任务侧的孤儿清理随任务表退役（run 无 DB 状态，崩溃残留的
+meta=running 目录由列表扫描原样展示）。
 
 分层红线：本模块不得 import fastapi（设计文档 §9.4）。
 """
@@ -35,10 +35,7 @@ from pathlib import Path
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
-from tagplatform.capabilities.storage.models import (
-    AssetBuildTask,
-    TagImportTask,
-)
+from tagplatform.capabilities.storage.models import AssetBuildTask
 from tagplatform.capabilities.storage.repositories import (
     SqlGenerationImportRepository,
     SqlTagLibraryRepository,
@@ -311,15 +308,13 @@ def _write_llm_raw(run_dir: Path, asset_id: str, rows: list[dict]) -> None:
 
 
 def reset_orphan_tasks(engine: Engine) -> int:
-    """进程重启后的非生成类孤儿清理：资产构建与标签导入任务复位 failed。
+    """进程重启后的非生成类孤儿清理：资产构建任务复位 failed。
 
-    AssetBuildTask 的 running 行复位为 failed（error="进程重启中断"）；
-    TagImportTask 的在途行（processing，其 "running" 等位状态）复位为
-    failed——该表无 error 列，说明写 result_summary JSON，文案保留导入
-    侧含用户恢复指引的既有文案（前端展示用，controller 裁定；与导入
-    失败收尾同构）。收引擎、内部自建独立 session 一次事务提交（lifespan
-    启动时调用），返回复位总数。生成任务侧孤儿清理随任务表退役（Task 7：
-    run 状态在磁盘 meta，无 DB 在途行可复位）。
+    AssetBuildTask 的 running 行复位为 failed（error="进程重启中断"）。
+    收引擎、内部自建独立 session 一次事务提交（lifespan 启动时调用），
+    返回复位总数。生成任务侧孤儿清理随任务表退役（Task 7：run 状态在
+    磁盘 meta，无 DB 在途行可复位）；标签导入任务侧随 Task 9 同步化
+    退役（导入不再落任务行，无孤儿可复位）。
     """
     with Session(engine) as session:
         now = datetime.now(timezone.utc)
@@ -332,15 +327,5 @@ def reset_orphan_tasks(engine: Engine) -> int:
             task.status = "failed"
             task.error = "进程重启中断"
             task.finished_at = now
-        imports = (
-            session.query(TagImportTask)
-            .filter(TagImportTask.status == "processing")
-            .all()
-        )
-        for task in imports:
-            task.status = "failed"
-            task.result_summary = json.dumps(
-                {"error": "服务重启中断了导入，请重新上传文件"},
-                ensure_ascii=False)
         session.commit()
-        return len(builds) + len(imports)
+        return len(builds)

@@ -7,10 +7,12 @@
 - assign_dir：只在可扩展目录里挑，按描述相似度排序，返回多条候选；
 - resolve_mount：content → asset_id；scene → 首个真实 scene_id；
   character → 恰好一个 character_id 才挂（0/2 个都返回 None）；
-- ingest：新词按 (dir_id, tag_name) 幂等、别名按 (tag_id, alias) 幂等，
-  行形状对齐 tag_define（tag_id/dir_id/tag_name/tag_type/description/
-  aliases/status/source）；
+- 别名解析器统一语义（parse_aliases：JSON 优先、坏 JSON 逗号回落）；
 - API：/library/stats、/library/tree、/library/tags、/ingest/preview。
+
+ingest 的 DB 写函数（record_tag_definition / record_alias）已随 Task 9
+清理迁入仓储（merge_new_tag / append_tag_alias，用例见
+test_generation_repository.py）；本模块只剩只读预览与库语义。
 """
 
 import json
@@ -20,7 +22,6 @@ import pytest
 from conftest import MOCK_EMBEDDER
 
 from tagplatform.api import get_session  # noqa: F401  (确保 API 包可导入)
-from tagplatform.services.content.ingest import record_alias, record_tag_definition
 from tagplatform.services.tags.library import (
     DIR_ASSET,
     DIR_DYNAMIC,
@@ -235,80 +236,10 @@ def test_mount_scene_without_evidence_returns_none():
         "content", content.asset.asset_id)
 
 
-# ---------------------------------------------------------------- 入库（写 tag_define）
+# ---------------------------------------------------------------- 入库（写路径已迁仓储，见 test_generation_repository）
 
 
-def test_record_tag_definition_writes_row_and_is_idempotent(session):
-    """新词入库：插一行 tag_define + 一条 create 日志；同目录同名不重复插。"""
-    from tagplatform.capabilities.storage.models import TagChangeLog, TagDefine
-
-    library = try_load_library(session)
-    first = record_tag_definition(
-        session, library, tag_name="时间循环", dir_id="dir_theme",
-        description="同一段时间反复重来",
-        source={"asset_id": "a1", "reviewer": "alice"})
-    session.commit()
-    again = record_tag_definition(session, library, tag_name="时间循环",
-                                  dir_id="dir_theme", description="重复登记不应新增")
-    assert first["tag_id"] == again["tag_id"] and again["created"] is False
-    rows = session.query(TagDefine).filter_by(tag_id=first["tag_id"]).all()
-    assert len(rows) == 1
-    assert set(first) >= {"tag_id", "dir_id", "dir_name", "tag_name", "tag_type",
-                          "description", "aliases", "status", "created", "source"}
-    assert first["tag_id"].startswith("tag_") and len(first["tag_id"]) == 12
-    assert first["dir_name"] == "细分题材" and first["status"] == "active"
-    log = session.query(TagChangeLog).filter_by(
-        tag_id=first["tag_id"], action="create").one()
-    assert log.operator == "alice"
-    # 库里真正多了一条：再载入标签库能看到
-    assert try_load_library(session).tag(first["tag_id"]).tag_name == "时间循环"
-
-
-def test_record_tag_definition_persists_embedding_with_unified_text(session):
-    """传 embedder 时同步按“标签名。描述”（passage）写入 tag_define.embedding。"""
-    from tagplatform.capabilities.storage.models import TagDefine
-    from tagplatform.capabilities.vectors import decode_vector
-
-    library = try_load_library(session)
-    created = record_tag_definition(
-        session, library, tag_name="时间循环", dir_id="dir_theme",
-        description="同一段时间反复重来", embedder=MOCK_EMBEDDER)
-    session.commit()
-    row = session.get(TagDefine, created["tag_id"])
-    assert row is not None and row.embedding is not None
-    expected = MOCK_EMBEDDER.embed(["时间循环。同一段时间反复重来"], role="passage")[0]
-    assert np.allclose(decode_vector(row.embedding), expected)
-
-
-def test_record_tag_definition_rejects_unknown_dir(session):
-    library = try_load_library(session)
-    with pytest.raises(ValueError, match="目录不存在"):
-        record_tag_definition(session, library, tag_name="x", dir_id="dir_nope")
-
-
-def test_record_tag_definition_rejects_blank_name(session):
-    library = try_load_library(session)
-    with pytest.raises(ValueError, match="标签名不能为空"):
-        record_tag_definition(session, library, tag_name="  ", dir_id="dir_theme")
-
-
-def test_record_alias_appends_and_dedupes(session):
-    """别名入库：追加进 tag_define.aliases，重复返回 False，记 update 日志。"""
-    from tagplatform.capabilities.storage.models import TagChangeLog, TagDefine
-
-    assert record_alias(session, tag_id="tag_revenge", alias="报仇") is True
-    assert record_alias(session, tag_id="tag_revenge", alias="报仇") is False
-    session.commit()
-    row = session.get(TagDefine, "tag_revenge")
-    assert "报仇" in (row.aliases or "")
-    log = session.query(TagChangeLog).filter_by(
-        tag_id="tag_revenge", action="update").one()
-    assert "报仇" in (log.after_json or "")
-    with pytest.raises(ValueError, match="标签不存在"):
-        record_alias(session, tag_id="tag_nope", alias="x")
-
-
-# ------------------------------------------------ aliases 解析器统一（Task 9）
+# ------------------------------------------------ aliases 解析器统一（旧 Task 9）
 
 
 def test_parse_aliases_unified_semantics():
@@ -332,12 +263,12 @@ def test_parse_aliases_unified_semantics():
     assert parse_aliases("[]") == []
 
 
-def test_bad_json_aliases_read_identically_on_both_sides(session):
-    """同一段坏 JSON，ingest 与 library 两侧读出同一别名集（统一语义钉死）。
+def test_library_reads_bad_json_aliases_with_fallback(session):
+    """历史坏 JSON 别名列（老逗号格式）经 TagLibrary 读出逗号回落结果。
 
-    ingest 侧经 record_tag_definition 命中既有行（payload["aliases"]）；
-    library 侧经 TagLibrary 读（TagDef.aliases 元组）。统一前 ingest 对
-    坏 JSON 返回 []，与 library 的逗号回落结果不一致。
+    统一解析器（旧 Task 9）前 ingest 侧对坏 JSON 读 []、library 侧逗号
+    回落；统一后两侧同源（parse_aliases）。ingest 写函数已随本任务迁
+    仓储，此处保留库侧读语义钉死。
     """
     from datetime import datetime, timezone
 
@@ -353,9 +284,6 @@ def test_bad_json_aliases_read_identically_on_both_sides(session):
 
     library = try_load_library(session)
     assert library.tag("tag_badjson").aliases == ("[悬疑", "推理")
-    payload = record_tag_definition(session, library, tag_name="坏JSON别名",
-                                    dir_id="dir_theme")
-    assert payload["aliases"] == ["[悬疑", "推理"]
 
 
 # ---------------------------------------------------------------- API

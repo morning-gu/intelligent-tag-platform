@@ -13,9 +13,13 @@
 - 一个 run 多资产：按 asset 分组逐组入库（asset_name 各随各行）；
 - 坏 run 目录（无 meta / 无 results）→ 空导入不抛（T2 协议读侧容错）；
 - TagLibraryRepository（同包实现）：merge_new_tag 承接
-  record_tag_definition 语义（建行+幂等+来源留痕）、load_snapshot 读库。
+  record_tag_definition 语义（建行+幂等+来源留痕）、load_snapshot 读库、
+  import_from_rows 包治理流水线（T9 去任务表：flush-only 事务契约、
+  摘要直接返回、零任务/审计行）；append_tag_alias 自 ingest.record_alias
+  迁入（别名追加幂等 + update 留痕）。
 """
 
+import numpy as np
 import pytest
 from sqlalchemy.orm import sessionmaker
 
@@ -230,9 +234,10 @@ def test_tag_library_load_snapshot_reads_tables(session):
 def test_import_from_rows_runs_governance_pipeline(session):
     """import_from_rows 包 run_governance：行落双表、返回治理结果。
 
-    事务语义钉死：run_governance 内部自带 commit——传 Session 构造的
-    调用方事务在调用内已被提交（与 merge_new_tag 的 flush-only 不同，
-    见实现与接口 docstring；T9 治理改造时收敛）。
+    事务语义钉死（T9 治理去任务表后收敛）：run_governance 不再内部
+    commit——传 Session 构造的实现只 flush，提交归调用方（与
+    merge_new_tag 的 flush-only 同契约）；调用返回时会话仍在事务中，
+    调用方 commit 后写入持久。
     """
     from tagplatform.capabilities.storage.models import TagCatalog, TagImportTask
     from tagplatform.services.tags.governance.models import TagRow
@@ -243,13 +248,16 @@ def test_import_from_rows_runs_governance_pipeline(session):
         TagRow(None, "反转", "val_fixed", "情节反转", "内容", [], None, None),
     ])
     assert result.issues == [] and len(result.inserted) == 1
-    # 调用返回时治理事务已提交（会话不在事务中=中途已 commit）
-    assert not session.in_transaction()
+    # 摘要纯计算随结果返回（原任务行 result_summary 的 JSON 形态）
+    assert result.summary["total"] == 1 and result.summary["inserted"] == 1
+    # 仓储只 flush 不 commit：调用方事务未被提交（会话仍在事务中）
+    assert session.in_transaction()
     assert {d.dir_name for d in session.query(TagCatalog).all()} >= {"内容"}
     assert (session.query(TagDefine).filter_by(tag_name="反转").count() == 1)
-    # run_governance 现语义（T9 去任务表）：导入行落 tag_import_task
-    assert session.query(TagImportTask).count() == 1
-    # 提交后回滚不丢治理写入（再次验证中途提交的事实）
+    # 去任务表（T9）：导入不落 tag_import_task 行（表此时尚在 models）
+    assert session.query(TagImportTask).count() == 0
+    # 调用方提交后写入持久（rollback 不丢）
+    session.commit()
     session.rollback()
     assert session.query(TagDefine).filter_by(tag_name="反转").count() == 1
 
@@ -276,6 +284,47 @@ def test_merge_new_tag_creates_row_idempotently_with_source(session):
            .filter_by(tag_id=tag_id, action="create").one())
     assert log.operator == "alice"
     assert '"pre_asset_tag_id": 42' in (log.after_json or "")
+
+
+def test_merge_new_tag_persists_embedding_with_unified_text(session):
+    """新词入库同步按「标签名。描述」（role=passage）写 embedding。
+
+    自 tests/test_library.py 的 record_tag_definition 用例随 ingest DB 写
+    函数清理迁入（Task 9）：统一嵌入文本口径在仓储路径继续钉死。
+    """
+    from tagplatform.capabilities.vectors import decode_vector
+
+    repo = SqlTagLibraryRepository(session, embedder=MOCK_EMBEDDER)
+    tag_id = repo.merge_new_tag(dir_id="dir_theme", tag_name="时间循环",
+                                description="同一段时间反复重来")
+    session.commit()
+    row = session.get(TagDefine, tag_id)
+    assert row is not None and row.embedding is not None
+    expected = MOCK_EMBEDDER.embed(
+        ["时间循环。同一段时间反复重来"], role="passage")[0]
+    assert np.allclose(decode_vector(row.embedding), expected)
+
+
+def test_append_tag_alias_appends_and_dedupes(session):
+    """别名追加（自 ingest.record_alias 迁入，Task 9）：幂等、记 update 日志。
+
+    消费方：审核合并（review service）与生成入库的别名回写
+    （repositories.generation._record_aliases）。
+    """
+    from tagplatform.capabilities.storage.repositories import append_tag_alias
+
+    assert append_tag_alias(session, tag_id="tag_revenge",
+                            alias="报仇") is True
+    assert append_tag_alias(session, tag_id="tag_revenge",
+                            alias="报仇") is False
+    session.commit()
+    row = session.get(TagDefine, "tag_revenge")
+    assert "报仇" in (row.aliases or "")
+    log = (session.query(TagChangeLog)
+           .filter_by(tag_id="tag_revenge", action="update").one())
+    assert "报仇" in (log.after_json or "")
+    with pytest.raises(ValueError, match="标签不存在"):
+        append_tag_alias(session, tag_id="tag_nope", alias="x")
 
 
 def test_merge_new_tag_rejects_blank_name_and_unknown_dir(session):

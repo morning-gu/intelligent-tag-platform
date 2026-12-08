@@ -3,18 +3,21 @@
 会话持有两种形态（构造入参二选一）：
 
 - `sessionmaker`（或任何返回 Session 的可调用）：**自管事务**——每次调用
-  开短会话、一事务内提交（merge_new_tag 的批量调用方语义）；
-- 现成 `Session`：**调用方事务**——`merge_new_tag` 只 flush 不 commit
-  不关闭，由调用方统一提交（审核动作 apply_review 的"审核结果与新词
-  入库同事务"旧语义，承接原 `ingest.record_tag_definition` 的"调用方
-  负责 commit"）。**例外——`import_from_rows`**：它包的 `run_governance`
-  内部自带 `session.commit()`（pipeline"导入任务摘要落库并提交"段），
-  两种形态下提交都由治理流水线完成，传 Session 的调用方事务会在调用
-  内被提交（T9 治理区改造时收敛此契约）。
+  开短会话、一事务内提交（merge_new_tag / import_from_rows 的批量调用方
+  语义）；
+- 现成 `Session`：**调用方事务**——只 flush 不 commit 不关闭，由调用方
+  统一提交（审核动作 apply_review 的"审核结果与新词入库同事务"旧语义，
+  承接原 `ingest.record_tag_definition` 的"调用方负责 commit"）。
+
+T9 治理去任务表后，`import_from_rows` 包的 `run_governance` 不再内部
+commit（原"导入任务摘要落库并提交"段已删），两种方法的事务契约收敛为
+上表同一口径：Session 形态 flush-only、sessionmaker 形态仓储自持提交。
 
 `merge_new_tag` 的函数体自 record_tag_definition 迁移（幂等建行、
-_next_tag_id 稳定 id、embedding 统一口径、tag_change_log 留痕）；原函数
-在 ingest.py 保留至 T9 统一清理，实现不依赖它（T9 删函数不破坏本包）。
+_next_tag_id 稳定 id、embedding 统一口径、tag_change_log 留痕）；
+`append_tag_alias` 自 `services.content.ingest.record_alias` 迁入（Task 9
+清理 ingest 的 DB 写函数：别名追加幂等 + update 留痕——消费方为审核
+合并与生成入库的别名回写）。
 
 分层：本模块属 capabilities.storage.repositories——import
 `tagplatform.services.*`（library / governance）是控制者裁定下本包的
@@ -34,7 +37,7 @@ from sqlalchemy.orm import Session
 
 from tagplatform.capabilities.storage.models import TagChangeLog, TagDefine
 from tagplatform.capabilities.vectors import encode_vector
-from tagplatform.services.tags.governance import GovernanceResult, TagRow, run_governance
+from tagplatform.services.tags.governance import GovernanceResult, RowError, TagRow, run_governance
 from tagplatform.services.tags.library import (
     TagLibrary,
     load_library,
@@ -75,16 +78,24 @@ class SqlTagLibraryRepository:
 
     # ---------- 写：治理导入 ----------
 
-    def import_from_rows(self, rows: list[TagRow]) -> GovernanceResult:
+    def import_from_rows(
+        self, rows: list[TagRow], *,
+        parse_errors: list[RowError] | None = None,
+    ) -> GovernanceResult:
         """治理一批导入行落库（包 run_governance）。
 
-        事务语义：`run_governance` 内部自带 `session.commit()`（导入任务
-        摘要落库并提交段）——**调用返回时已提交**，传 Session 构造的调用
-        方事务会在调用内被提交（与 merge_new_tag 的 flush-only 不同；
-        T9 治理区改造时收敛）。
+        事务语义（T9 治理去任务表后收敛，与 merge_new_tag 同契约）：
+        Session 形态只 flush、提交归调用方；sessionmaker 形态仓储自持
+        一事务内提交（短会话退出即关）。`parse_errors` 透传给治理流水
+        线进结果摘要（行级解析错误明细随 GovernanceResult.summary 返回）。
         """
         with self._session_scope() as session:
-            return run_governance(rows, session, self._embedder)
+            result = run_governance(rows, session, self._embedder,
+                                    parse_errors=parse_errors)
+            if self._session is None:
+                # 自管会话：一事务内提交（短会话退出即关）
+                session.commit()
+            return result
 
     # ---------- 写：新词入库（原 ingest.record_tag_definition 语义） ----------
 
@@ -189,3 +200,38 @@ def _merge_new_tag(
         operator=(source or {}).get("reviewer"), created_at=_now(),
     ))
     return row.tag_id
+
+
+def append_tag_alias(session: Session, *, tag_id: str, alias: str,
+                     source: dict | None = None) -> bool:
+    """库内标签新增别名：写进 `tag_define.aliases`；已存在返回 False。
+
+    自 `services.content.ingest.record_alias` 迁入（Task 9：ingest 的 DB
+    写函数清理，语义逐字随迁——幂等追加 + update 留痕，operator 取
+    source.reviewer）。消费方：审核合并（review service）与生成入库的
+    别名回写（repositories.generation）。只 flush 不 commit（事务归
+    调用方）。
+    """
+    alias = alias.strip()
+    if not alias:
+        return False
+    row = session.get(TagDefine, tag_id)
+    if row is None:
+        raise ValueError(f"标签不存在: {tag_id}")
+    current = parse_aliases(row.aliases, normalize=True)
+    if alias in current:
+        return False
+    updated = [*current, alias]
+    before = {"aliases": current}
+    row.aliases = _dump(updated)
+    row.updated_at = _now()
+    session.add(TagChangeLog(
+        tag_id=tag_id, action="update",
+        before_json=json.dumps(before, ensure_ascii=False),
+        after_json=json.dumps({"tag_id": row.tag_id, "tag_name": row.tag_name,
+                               "dir_id": row.dir_id, "aliases": updated},
+                              ensure_ascii=False),
+        operator=(source or {}).get("reviewer"), created_at=_now(),
+    ))
+    session.flush()
+    return True
