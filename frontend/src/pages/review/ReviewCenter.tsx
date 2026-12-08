@@ -1,9 +1,13 @@
-// 审核中心（v2 行即日志）：按影片分组的标签行审核。
+// 审核中心（流式分栏审核工作台）：
+// - 顶部状态快速切换 + 目录/来源/置信度筛选 + 批量操作条；
+// - 左侧待审影片队列（支持按影片聚焦或查看全部影片）；
+// - 右侧流式审核卡片：每条候选标签以独立轻卡片呈现名称、目录、粒度、来源、置信度、相关度、
+//   直接可见/一键展开的场景证据及右侧通过/拒绝/修改/合并操作组，彻底告别手风琴套宽表。
 import CandidateSourceTags, { WebMemeEvidence } from '../../components/CandidateSourceTags'
 import {
   Alert,
   Button,
-  Collapse,
+  Checkbox,
   Empty,
   Form,
   Input,
@@ -11,14 +15,14 @@ import {
   Modal,
   Popconfirm,
   Progress,
+  Segmented,
   Select,
   Space,
-  Table,
+  Spin,
   Tag,
   Typography,
   message,
 } from 'antd'
-import type { TableProps } from 'antd'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { ApiError } from '../../api/client'
 import { fetchTagCatalog, type TagNode } from '../../api/catalog'
@@ -44,6 +48,7 @@ import {
 } from '../../shared/labels'
 
 const GROUPED_PAGE_SIZE = 500
+const ALL_MOVIES_KEY = '__all__'
 
 interface ModifyFormValues {
   candidate_name?: string
@@ -59,7 +64,8 @@ interface MergeFormValues {
 export default function ReviewCenter() {
   const [items, setItems] = useState<ReviewItem[]>([])
   const [total, setTotal] = useState(0)
-  const [openKeys, setOpenKeys] = useState<string[]>([])
+  const [selectedAssetKey, setSelectedAssetKey] = useState<string>(ALL_MOVIES_KEY)
+  const [expandedEvidenceIds, setExpandedEvidenceIds] = useState<number[]>([])
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
 
@@ -115,6 +121,19 @@ export default function ReviewCenter() {
     return [...map.values()]
   }, [items])
 
+  const effectiveAssetKey =
+    selectedAssetKey === ALL_MOVIES_KEY || groups.some((g) => g.assetId === selectedAssetKey)
+      ? selectedAssetKey
+      : ALL_MOVIES_KEY
+
+  const visibleRows = useMemo(
+    () =>
+      effectiveAssetKey === ALL_MOVIES_KEY
+        ? items
+        : (groups.find((g) => g.assetId === effectiveAssetKey)?.rows ?? []),
+    [effectiveAssetKey, groups, items],
+  )
+
   useEffect(() => {
     let cancelled = false
     queueMicrotask(() => {
@@ -151,6 +170,7 @@ export default function ReviewCenter() {
     try {
       await reviewAssetTag(item.id, action)
       message.success(action === 'approve' ? '已通过' : '已拒绝')
+      setSelectedIds((prev) => prev.filter((id) => id !== item.id))
       await loadItems()
     } catch (err) {
       handleReviewError(err)
@@ -258,10 +278,13 @@ export default function ReviewCenter() {
     }
   }
 
-  const statusOptions = (filters?.statuses ?? REVIEW_STATUS_FALLBACK).map((s) => ({
-    value: s,
-    label: REVIEW_STATUS_LABELS[s] ?? s,
-  }))
+  const statusSegmentOptions = [
+    ...(filters?.statuses ?? REVIEW_STATUS_FALLBACK).map((s) => ({
+      value: s,
+      label: REVIEW_STATUS_LABELS[s] ?? s,
+    })),
+    { value: '__all__', label: '全部状态' },
+  ]
   const originOptions = (filters?.modes ?? ORIGIN_FALLBACK).map((o) => ({
     value: o,
     label: ORIGIN_LABELS[o] ?? o,
@@ -271,212 +294,117 @@ export default function ReviewCenter() {
     label: d.path || d.dir_name,
   }))
 
-  const columns: TableProps<ReviewItem>['columns'] = [
-    {
-      title: '标签名',
-      dataIndex: 'tag_name',
-      render: (v: string) => <Typography.Text strong>{v}</Typography.Text>,
-    },
-    {
-      title: '目录',
-      dataIndex: 'dir_path',
-      render: (_: string | null, item) => (
-        <Typography.Text style={{ color: 'var(--ink-secondary)' }}>
-          {item.dir_path ?? item.dir_name ?? '—'}
-        </Typography.Text>
-      ),
-    },
-    {
-      title: '粒度',
-      dataIndex: 'target_type',
-      width: 82,
-      render: (v: string) => (
-        <Tag color={v === 'content' ? 'default' : 'cyan'}>{TARGET_TYPE_LABELS[v] ?? v}</Tag>
-      ),
-    },
-    {
-      title: '来源',
-      dataIndex: 'origin',
-      render: (v: string, row: ReviewItem) =>
-        row.candidate_sources?.length ? (
-          <Space orientation="vertical" size={4}>
-            <CandidateSourceTags sources={row.candidate_sources} />
-            {!!row.web_memes?.length && (
-              <details>
-                <summary>网页证据</summary>
-                <WebMemeEvidence memes={row.web_memes} />
-              </details>
-            )}
-          </Space>
-        ) : (
-          <Tag color={ORIGIN_COLORS[v] ?? 'default'}>{ORIGIN_LABELS[v] ?? v}</Tag>
-        ),
-    },
-    {
-      title: '置信度',
-      dataIndex: 'confidence',
-      width: 130,
-      render: (v: number | null) =>
-        v === null ? (
-          <Typography.Text type="secondary">暂无</Typography.Text>
-        ) : (
-          <Progress percent={Math.round(v * 100)} size="small" />
-        ),
-    },
-    {
-      title: '相关度',
-      dataIndex: 'relevance',
-      width: 78,
-      align: 'right',
-      render: (v: number | null) =>
-        v === null ? <Typography.Text type="secondary">暂无</Typography.Text> : v.toFixed(2),
-    },
-    {
-      title: '状态',
-      dataIndex: 'review_status',
-      width: 88,
-      render: (v: string) => (
-        <Tag color={REVIEW_STATUS_COLORS[v] ?? 'default'}>{REVIEW_STATUS_LABELS[v] ?? v}</Tag>
-      ),
-    },
-    {
-      title: '操作',
-      key: 'actions',
-      width: 196,
-      render: (_, item) => (
-        <Space size={2}>
-          <Popconfirm
-            title="确认通过该标签？"
-            okText="确定"
-            cancelText="取消"
-            onConfirm={() => void handleReview(item, 'approve')}
-          >
-            <Button type="link" size="small" style={{ paddingInline: 6 }}>
-              通过
-            </Button>
-          </Popconfirm>
-          <Popconfirm
-            title="确认拒绝该标签？"
-            okText="确定"
-            cancelText="取消"
-            onConfirm={() => void handleReview(item, 'reject')}
-          >
-            <Button type="link" size="small" danger style={{ paddingInline: 6 }}>
-              拒绝
-            </Button>
-          </Popconfirm>
-          {item.tag_id === null && (
-            <Button
-              type="link"
-              size="small"
-              style={{ paddingInline: 6 }}
-              onClick={() => openModify(item)}
-            >
-              修改
-            </Button>
-          )}
-          <Button
-            type="link"
-            size="small"
-            style={{ paddingInline: 6 }}
-            onClick={() => openMerge(item)}
-          >
-            合并
-          </Button>
-        </Space>
-      ),
-    },
-  ]
+  const visibleIds = visibleRows.map((r) => r.id)
+  const allVisibleSelected =
+    visibleIds.length > 0 && visibleIds.every((id) => selectedIds.includes(id))
+  const someVisibleSelected =
+    !allVisibleSelected && visibleIds.some((id) => selectedIds.includes(id))
 
-  const allExpanded = groups.length > 0 && openKeys.length === groups.length
+  function toggleSelectAllVisible(checked: boolean) {
+    if (checked) {
+      setSelectedIds((prev) => [...new Set([...prev, ...visibleIds])])
+    } else {
+      const visibleSet = new Set(visibleIds)
+      setSelectedIds((prev) => prev.filter((id) => !visibleSet.has(id)))
+    }
+  }
+
+  function toggleRowSelection(id: number, checked: boolean) {
+    setSelectedIds((prev) =>
+      checked ? (prev.includes(id) ? prev : [...prev, id]) : prev.filter((x) => x !== id),
+    )
+  }
+
+  function toggleEvidence(id: number) {
+    setExpandedEvidenceIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    )
+  }
 
   return (
     <div className="ui-page">
       <PageHeader
         title="审核中心"
-        subtitle="按影片分组逐条审核候选标签与场景证据，默认优先呈现低置信度条目"
+        subtitle="左侧按影片切换队列，右侧逐条核对证据并批量或单条裁决"
         extra={
-          <Typography.Text type="secondary" className="ui-count-pill" style={{ height: 28, padding: '0 12px' }}>
+          <span className="ui-count-pill" style={{ height: 28, padding: '0 12px' }}>
             {`共 ${total} 条 · 涉及 ${groups.length} 部影片`}
             {total > GROUPED_PAGE_SIZE
               ? `（仅展示前 ${GROUPED_PAGE_SIZE} 条，请用筛选收窄范围）`
               : ''}
-          </Typography.Text>
+          </span>
         }
       />
 
       <section
         className="ui-surface ui-surface--compact"
-        style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
+        style={{ display: 'flex', flexDirection: 'column', gap: 12 }}
       >
-        <div className="ui-toolbar-group">
-          <Select
+        <div className="ui-toolbar">
+          <Segmented
             aria-label="状态筛选"
-            value={status}
-            onChange={(v) => {
-              setStatus(v)
-            }}
-            options={statusOptions}
-            allowClear
-            placeholder="状态"
-            style={{ width: 136 }}
+            value={status ?? '__all__'}
+            onChange={(v) => setStatus(v === '__all__' ? undefined : String(v))}
+            options={statusSegmentOptions}
           />
-          <Select
-            aria-label="目录筛选"
-            value={dirId}
-            onChange={(v) => {
-              setDirId(v)
-            }}
-            options={dirOptions}
-            allowClear
-            showSearch
-            optionFilterProp="label"
-            placeholder="目录"
-            style={{ width: 220 }}
-          />
-          <Space size={6}>
-            <InputNumber
-              placeholder="最低置信度"
-              min={0}
-              max={1}
-              step={0.1}
-              value={confidenceMin}
-              onChange={(v) => {
-                setConfidenceMin(v ?? undefined)
-              }}
-              style={{ width: 122 }}
+          <div className="ui-toolbar-group">
+            <Select
+              aria-label="目录筛选"
+              value={dirId}
+              onChange={(v) => setDirId(v)}
+              options={dirOptions}
+              allowClear
+              showSearch
+              optionFilterProp="label"
+              placeholder="按目录筛选"
+              style={{ width: 200 }}
             />
-            <Typography.Text type="secondary">–</Typography.Text>
-            <InputNumber
-              placeholder="最高置信度"
-              min={0}
-              max={1}
-              step={0.1}
-              value={confidenceMax}
-              onChange={(v) => {
-                setConfidenceMax(v ?? undefined)
-              }}
-              style={{ width: 122 }}
+            <Select
+              aria-label="来源筛选"
+              value={origin}
+              onChange={(v) => setOrigin(v)}
+              options={originOptions}
+              allowClear
+              placeholder="来源"
+              style={{ width: 118 }}
             />
-          </Space>
-          <Select
-            aria-label="来源筛选"
-            value={origin}
-            onChange={(v) => {
-              setOrigin(v)
-            }}
-            options={originOptions}
-            allowClear
-            placeholder="来源"
-            style={{ width: 124 }}
-          />
+            <Space size={4}>
+              <InputNumber
+                placeholder="最低置信度"
+                min={0}
+                max={1}
+                step={0.1}
+                value={confidenceMin}
+                onChange={(v) => setConfidenceMin(v ?? undefined)}
+                style={{ width: 112 }}
+              />
+              <Typography.Text type="secondary">–</Typography.Text>
+              <InputNumber
+                placeholder="最高置信度"
+                min={0}
+                max={1}
+                step={0.1}
+                value={confidenceMax}
+                onChange={(v) => setConfidenceMax(v ?? undefined)}
+                style={{ width: 112 }}
+              />
+            </Space>
+          </div>
         </div>
 
         <div
           className="ui-toolbar"
-          style={{ paddingTop: 12, borderTop: '1px solid var(--border-light)' }}
+          style={{ paddingTop: 10, borderTop: '1px solid var(--border-light)' }}
         >
           <div className="ui-toolbar-group">
+            <Checkbox
+              checked={allVisibleSelected}
+              indeterminate={someVisibleSelected}
+              disabled={visibleIds.length === 0}
+              onChange={(e) => toggleSelectAllVisible(e.target.checked)}
+            >
+              全选当前视图
+            </Checkbox>
             <Popconfirm
               title={`确认批量通过选中的 ${selectedIds.length} 个标签？`}
               okText="确定"
@@ -485,6 +413,7 @@ export default function ReviewCenter() {
             >
               <Button
                 type={selectedIds.length > 0 ? 'primary' : 'default'}
+                size="small"
                 disabled={selectedIds.length === 0}
                 loading={batchLoading}
               >
@@ -497,7 +426,12 @@ export default function ReviewCenter() {
               cancelText="取消"
               onConfirm={() => void handleBatch('reject')}
             >
-              <Button danger disabled={selectedIds.length === 0} loading={batchLoading}>
+              <Button
+                danger
+                size="small"
+                disabled={selectedIds.length === 0}
+                loading={batchLoading}
+              >
                 批量拒绝
               </Button>
             </Popconfirm>
@@ -505,17 +439,9 @@ export default function ReviewCenter() {
               <span className="ui-count-pill">{`已选 ${selectedIds.length} 项`}</span>
             )}
           </div>
-          {groups.length > 0 && (
-            <Button
-              type="text"
-              size="small"
-              onClick={() =>
-                setOpenKeys(allExpanded ? [] : groups.map((group) => group.assetId))
-              }
-            >
-              {allExpanded ? '全部收起' : '展开全部'}
-            </Button>
-          )}
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            默认按置信度升序排列，低置信度条目优先审阅
+          </Typography.Text>
         </div>
       </section>
 
@@ -523,52 +449,218 @@ export default function ReviewCenter() {
         <Alert type="error" showIcon title="审核列表加载失败" description={loadError} />
       )}
 
-      {groups.length === 0 ? (
-        loading ? null : (
-          <div className="ui-surface" style={{ padding: '44px 20px' }}>
-            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前筛选下没有标签" />
-          </div>
-        )
+      {loading && items.length === 0 ? (
+        <div
+          className="ui-surface"
+          style={{ display: 'flex', justifyContent: 'center', padding: '56px 20px' }}
+        >
+          <Spin />
+        </div>
+      ) : groups.length === 0 ? (
+        <div className="ui-surface" style={{ padding: '48px 20px' }}>
+          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前筛选下没有标签" />
+        </div>
       ) : (
-        <Collapse
-          activeKey={openKeys}
-          onChange={(keys) => setOpenKeys(keys as string[])}
-          items={groups.map((group) => ({
-            key: group.assetId,
-            label: (
-              <Space size={10}>
-                <Typography.Text strong>{group.title}</Typography.Text>
-                <Tag style={{ marginInlineEnd: 0 }}>{`${group.rows.length} 条`}</Tag>
-              </Space>
-            ),
-            children: (
-              <Table<ReviewItem>
-                rowKey="id"
-                columns={columns}
-                dataSource={group.rows}
-                loading={loading}
-                rowSelection={{
-                  selectedRowKeys: selectedIds,
-                  onChange: (keys) => {
-                    const groupIds = new Set(group.rows.map((row) => row.id))
-                    const kept = selectedIds.filter((id) => !groupIds.has(id))
-                    setSelectedIds([...kept, ...keys.map(Number)])
-                  },
-                }}
-                expandable={{
-                  expandedRowRender: (item) => (
-                    <div className="ui-subpanel">
-                      <EvidenceCard assetId={item.asset_id} evidence={item.evidence} />
+        <div className="ui-split ui-split--narrow-rail">
+          <aside className="ui-rail" aria-label="影片审核队列">
+            <div className="ui-rail-header">
+              <h2 className="ui-rail-title">影片队列</h2>
+              <span className="ui-count-pill">{`${groups.length} 部`}</span>
+            </div>
+            <div className="ui-rail-body">
+              <button
+                type="button"
+                className={`ui-rail-item${effectiveAssetKey === ALL_MOVIES_KEY ? ' ui-rail-item--active' : ''}`}
+                onClick={() => setSelectedAssetKey(ALL_MOVIES_KEY)}
+              >
+                <div className="ui-rail-item-top">
+                  <span className="ui-rail-item-title">全部影片</span>
+                  <span className="ui-count-pill">{`${items.length} 条`}</span>
+                </div>
+              </button>
+              {groups.map((group) => {
+                const active = effectiveAssetKey === group.assetId
+                const checkedCount = group.rows.filter((r) => selectedIds.includes(r.id)).length
+                return (
+                  <button
+                    key={group.assetId}
+                    type="button"
+                    className={`ui-rail-item${active ? ' ui-rail-item--active' : ''}`}
+                    onClick={() => setSelectedAssetKey(group.assetId)}
+                  >
+                    <div className="ui-rail-item-top">
+                      <span className="ui-rail-item-title">{group.title}</span>
+                      <span className="ui-count-pill">{`${group.rows.length} 条`}</span>
                     </div>
-                  ),
-                  rowExpandable: (item) => item.evidence.length > 0,
-                }}
-                pagination={false}
-                size="small"
-              />
-            ),
-          }))}
-        />
+                    <div className="ui-rail-item-meta">
+                      <span className="ui-mono" style={{ fontSize: 11.5 }}>
+                        {group.assetId}
+                      </span>
+                      {checkedCount > 0 && (
+                        <span style={{ color: 'var(--accent)', fontWeight: 500 }}>
+                          {`· 已选 ${checkedCount}`}
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
+          </aside>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 }}>
+            {visibleRows.map((item) => {
+              const checked = selectedIds.includes(item.id)
+              const evidenceOpen = expandedEvidenceIds.includes(item.id)
+              return (
+                <article
+                  key={item.id}
+                  className={`ui-review-card${checked ? ' ui-review-card--selected' : ''}`}
+                >
+                  <div className="ui-review-card-top">
+                    <div className="ui-review-card-identity">
+                      <Checkbox
+                        aria-label={`选择标签 ${item.tag_name}`}
+                        checked={checked}
+                        onChange={(e) => toggleRowSelection(item.id, e.target.checked)}
+                        style={{ marginTop: 2 }}
+                      />
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
+                        <Space wrap size={6} align="center">
+                          <Typography.Text strong style={{ fontSize: 15 }}>
+                            {item.tag_name}
+                          </Typography.Text>
+                          <Tag
+                            color={REVIEW_STATUS_COLORS[item.review_status] ?? 'default'}
+                            style={{ marginInlineEnd: 0 }}
+                          >
+                            {REVIEW_STATUS_LABELS[item.review_status] ?? item.review_status}
+                          </Tag>
+                          <Tag
+                            color={item.target_type === 'content' ? 'default' : 'cyan'}
+                            style={{ marginInlineEnd: 0 }}
+                          >
+                            {TARGET_TYPE_LABELS[item.target_type] ?? item.target_type}
+                          </Tag>
+                          {item.candidate_sources?.length ? (
+                            <CandidateSourceTags sources={item.candidate_sources} />
+                          ) : (
+                            <Tag
+                              color={ORIGIN_COLORS[item.origin] ?? 'default'}
+                              style={{ marginInlineEnd: 0 }}
+                            >
+                              {ORIGIN_LABELS[item.origin] ?? item.origin}
+                            </Tag>
+                          )}
+                        </Space>
+
+                        <div className="ui-review-card-metrics">
+                          {effectiveAssetKey === ALL_MOVIES_KEY && (
+                            <span>
+                              影片：<strong>{item.asset_title ?? item.asset_id}</strong>
+                            </span>
+                          )}
+                          <span>
+                            目录：
+                            <span style={{ color: 'var(--ink-primary)' }}>
+                              {item.dir_path ?? item.dir_name ?? '—'}
+                            </span>
+                          </span>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                            <span>置信度</span>
+                            {item.confidence === null ? (
+                              <Typography.Text type="secondary">暂无</Typography.Text>
+                            ) : (
+                              <span style={{ width: 96, display: 'inline-block' }}>
+                                <Progress
+                                  percent={Math.round(item.confidence * 100)}
+                                  size="small"
+                                />
+                              </span>
+                            )}
+                          </span>
+                          <span className="ui-num">
+                            相关度：
+                            {item.relevance === null ? '暂无' : item.relevance.toFixed(2)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <Space size={6} wrap>
+                      <Popconfirm
+                        title="确认通过该标签？"
+                        okText="确定"
+                        cancelText="取消"
+                        onConfirm={() => void handleReview(item, 'approve')}
+                      >
+                        <Button size="small" type="primary" ghost>
+                          通过
+                        </Button>
+                      </Popconfirm>
+                      <Popconfirm
+                        title="确认拒绝该标签？"
+                        okText="确定"
+                        cancelText="取消"
+                        onConfirm={() => void handleReview(item, 'reject')}
+                      >
+                        <Button size="small" danger>
+                          拒绝
+                        </Button>
+                      </Popconfirm>
+                      {item.tag_id === null && (
+                        <Button size="small" onClick={() => openModify(item)}>
+                          修改
+                        </Button>
+                      )}
+                      <Button size="small" onClick={() => openMerge(item)}>
+                        合并
+                      </Button>
+                    </Space>
+                  </div>
+
+                  {(item.evidence.length > 0 || !!item.web_memes?.length) && (
+                    <div
+                      style={{
+                        paddingTop: 8,
+                        borderTop: '1px solid var(--border-light)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 8,
+                      }}
+                    >
+                      <Space wrap size={10}>
+                        {item.evidence.length > 0 && (
+                          <Button
+                            type="link"
+                            size="small"
+                            style={{ padding: 0, height: 'auto', fontSize: 12.5 }}
+                            onClick={() => toggleEvidence(item.id)}
+                          >
+                            {evidenceOpen
+                              ? `收起场景证据（${item.evidence.length} 段）`
+                              : `展开场景证据（${item.evidence.length} 段）`}
+                          </Button>
+                        )}
+                        {!!item.web_memes?.length && (
+                          <details>
+                            <summary>网页证据</summary>
+                            <WebMemeEvidence memes={item.web_memes} />
+                          </details>
+                        )}
+                      </Space>
+                      {evidenceOpen && item.evidence.length > 0 && (
+                        <div className="ui-subpanel" style={{ padding: 10 }}>
+                          <EvidenceCard assetId={item.asset_id} evidence={item.evidence} />
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </article>
+              )
+            })}
+          </div>
+        </div>
       )}
 
       <Modal

@@ -1,22 +1,26 @@
-// 内容打标页（数据层重构 Task 12）：生成 run 的列表/详情/创建。
+// 内容打标页（主从分栏工作台）：
+// - 左侧任务流列表：状态/模式即时筛选，展示每条 run 的 ID、模式、状态、进度与时间；
+// - 右侧专属任务工作区：完整呈现选中 run 的元信息条、错误信息、逐片标签结果、执行进度与生产审计，
+//   彻底告别表内行展开套娃；
+// - 顶部「创建任务」弹窗：参数分区清晰、支持闭环/开放/联网搜索三模式。
 import {
   Alert,
   Button,
-  Collapse,
-  Descriptions,
+  Empty,
   Form,
   Input,
   InputNumber,
   Modal,
+  Progress,
   Radio,
   Select,
+  Space,
+  Spin,
   Table,
+  Tabs,
   Tag,
-  Tooltip,
-  Typography,
   message,
 } from 'antd'
-import type { TableProps } from 'antd'
 import { useCallback, useEffect, useState } from 'react'
 import { fetchTagDirectoryOptions } from '../../api/directoryOptions'
 import {
@@ -47,7 +51,6 @@ import {
   SEARCH_PROVIDER_LABELS,
 } from '../../shared/labels'
 
-/** 轮询间隔：与评测页同节奏（2s），run 状态推进跟手即可。 */
 const POLL_INTERVAL_MS = 2000
 
 const RUN_STATUS_LABELS: Record<string, string> = {
@@ -84,8 +87,9 @@ function assetOptionLabel(a: DatasetAsset): string {
   return `${a.title}（${a.asset_id}）`
 }
 
-/** 行展开的 run 详情面板：浅色内嵌托盘与左侧主题强调线，消除多重套框感。 */
-function RunDetailPanel({ runId }: { runId: string }) {
+/** 右侧专属任务详情工作区：按选中 runId 拉取详情与正典结果，运行中 2s 自动轮询。 */
+function RunDetailWorkspace({ run }: { run: GenerationRunMeta }) {
+  const runId = run.run_id
   const [detail, setDetail] = useState<GenerationRunDetail | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [results, setResults] = useState<GenerationRunResult[]>([])
@@ -141,101 +145,143 @@ function RunDetailPanel({ runId }: { runId: string }) {
     return <Alert type="error" showIcon title="run 详情加载失败" description={loadError} />
   }
   if (detail === null) {
-    return <Typography.Text type="secondary">详情加载中…</Typography.Text>
+    return (
+      <div style={{ display: 'flex', justifyContent: 'center', padding: '48px 0' }}>
+        <Spin />
+      </div>
+    )
   }
 
-  const summary = (
-    <Descriptions
-      size="small"
-      column={{ xs: 1, sm: 3 }}
-      items={[
-        { key: 'model', label: '生成模型', children: detail.model_version ?? '暂无' },
-        { key: 'prompt', label: '生成提示词', children: detail.prompt_version ?? '暂无' },
-        { key: 'count', label: '当前结果', children: `${results.length} 条` },
-        {
-          key: 'progress',
-          label: '进度',
-          children: `完成 ${detail.done ?? 0} / ${detail.total ?? '—'}，失败 ${detail.failed ?? 0}`,
-        },
-        { key: 'start', label: '开始时间', children: formatTime(detail.started_at ?? null) },
-        { key: 'finish', label: '结束时间', children: formatTime(detail.finished_at ?? null) },
-        {
-          key: 'root',
-          label: '数据集根',
-          children: <span className="ui-mono">{detail.dataset_root ?? '暂无'}</span>,
-        },
-        ...(detail.audit
-          ? [
-              {
-                key: 'judge',
-                label: 'Judge 模型',
-                children: Object.values(detail.audit)[0]?.judge_model ?? '暂无',
-              },
-            ]
-          : []),
-      ]}
-    />
-  )
   const isOpen = detail.mode === 'open'
+  const progressPct =
+    detail.total != null && detail.total > 0
+      ? Math.round(((detail.done ?? 0) / detail.total) * 100)
+      : 0
+
+  const metaItems = [
+    { label: '生成模型', value: detail.model_version ?? '暂无' },
+    { label: '生成提示词', value: detail.prompt_version ?? '暂无' },
+    { label: '当前结果', value: `${results.length} 条` },
+    {
+      label: '进度',
+      value: `完成 ${detail.done ?? 0} / ${detail.total ?? '—'}，失败 ${detail.failed ?? 0}`,
+    },
+    { label: '开始时间', value: formatTime(detail.started_at ?? null) },
+    { label: '结束时间', value: formatTime(detail.finished_at ?? null) },
+    { label: '数据集根', value: <span className="ui-mono">{detail.dataset_root ?? '暂无'}</span> },
+    ...(detail.audit
+      ? [
+          {
+            label: 'Judge 模型',
+            value: Object.values(detail.audit)[0]?.judge_model ?? '暂无',
+          },
+        ]
+      : []),
+  ]
 
   return (
-    <div
-      className="ui-subpanel ui-subpanel--accent"
-      style={{ display: 'flex', flexDirection: 'column', gap: 14, minWidth: 0 }}
-    >
-      {!isOpen && summary}
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16, minWidth: 0 }}>
+      <div className="ui-surface-header" style={{ marginBottom: 0 }}>
+        <Space wrap size={8}>
+          {detail.status === 'running' && <span className="ui-live-dot" />}
+          <h2 className="ui-surface-title ui-mono" style={{ fontSize: 14.5 }}>
+            {detail.run_id}
+          </h2>
+          <Tag color={ORIGIN_COLORS[detail.mode] ?? 'default'}>
+            {ORIGIN_LABELS[detail.mode] ?? detail.mode}
+          </Tag>
+          <Tag color={RUN_STATUS_COLORS[detail.status] ?? 'default'}>
+            {RUN_STATUS_LABELS[detail.status] ?? detail.status}
+          </Tag>
+        </Space>
+        {detail.status === 'running' && (
+          <div style={{ width: 160 }}>
+            <Progress percent={progressPct} size="small" status="active" />
+          </div>
+        )}
+      </div>
+
+      <div className="ui-meta-strip">
+        {metaItems.map((item) => (
+          <div key={item.label} className="ui-meta-pair">
+            <span className="ui-meta-key">{item.label}</span>
+            <span className="ui-meta-val ui-num">{item.value}</span>
+          </div>
+        ))}
+      </div>
+
       {(detail.error || detail.import_error) && (
         <Alert
           type="error"
           showIcon
-          title={detail.error ?? undefined}
+          title={detail.error ?? '任务执行异常'}
           description={detail.import_error ? `入库：${detail.import_error}` : undefined}
         />
       )}
+
       {resultsError !== null && (
         <Alert type="warning" showIcon title="生成结果加载失败" description={resultsError} />
       )}
-      {!isOpen && detail.progress.length > 0 && (
-        <Table<GenerationRunDetail['progress'][number]>
-          rowKey="asset_id"
-          size="small"
-          columns={[
-            {
-              title: '资产',
-              dataIndex: 'asset_id',
-              render: (v: string) => <span className="ui-mono">{v}</span>,
-            },
-            {
-              title: '状态',
-              dataIndex: 'ok',
-              width: 84,
-              render: (ok: boolean) =>
-                ok ? <Tag color="green">成功</Tag> : <Tag color="red">失败</Tag>,
-            },
-            { title: '产出', dataIndex: 'produced', width: 92, render: (v: number) => `${v} 条` },
-            {
-              title: '耗时',
-              dataIndex: 'elapsed_ms',
-              width: 110,
-              render: (v: number | undefined) => formatDuration(v ?? null),
-            },
-            {
-              title: '错误',
-              dataIndex: 'error',
-              render: (v: string | null) => v ?? '—',
-            },
-          ]}
-          dataSource={detail.progress}
-          pagination={false}
-        />
-      )}
+
       {isOpen ? (
-        <>
-          <OpenGenerationTaskReport detail={detail} results={results} />
-          <Collapse size="small" items={[{ key: 'summary', label: '汇总', children: summary }]} />
-        </>
+        <OpenGenerationTaskReport detail={detail} results={results} />
       ) : (
-        <TaskTagResults results={results} />
+        <Tabs
+          items={[
+            {
+              key: 'results',
+              label: `产出标签（${results.length}）`,
+              children: <TaskTagResults results={results} />,
+            },
+            ...(detail.progress.length > 0
+              ? [
+                  {
+                    key: 'progress',
+                    label: `资产进度（${detail.progress.length}）`,
+                    children: (
+                      <Table<GenerationRunDetail['progress'][number]>
+                        rowKey="asset_id"
+                        size="small"
+                        columns={[
+                          {
+                            title: '资产',
+                            dataIndex: 'asset_id',
+                            render: (v: string) => <span className="ui-mono">{v}</span>,
+                          },
+                          {
+                            title: '状态',
+                            dataIndex: 'ok',
+                            width: 84,
+                            render: (ok: boolean) =>
+                              ok ? <Tag color="green">成功</Tag> : <Tag color="red">失败</Tag>,
+                          },
+                          {
+                            title: '产出',
+                            dataIndex: 'produced',
+                            width: 92,
+                            render: (v: number) => `${v} 条`,
+                          },
+                          {
+                            title: '耗时',
+                            dataIndex: 'elapsed_ms',
+                            width: 110,
+                            render: (v: number | undefined) => formatDuration(v ?? null),
+                          },
+                          {
+                            title: '错误',
+                            dataIndex: 'error',
+                            render: (v: string | null) => v ?? '—',
+                          },
+                        ]}
+                        dataSource={detail.progress}
+                        pagination={false}
+                      />
+                    ),
+                  },
+                ]
+              : []),
+          ]}
+        />
       )}
     </div>
   )
@@ -243,6 +289,7 @@ function RunDetailPanel({ runId }: { runId: string }) {
 
 export default function GenerationTasks() {
   const [runs, setRuns] = useState<GenerationRunMeta[]>([])
+  const [selectedRunId, setSelectedRunId] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [status, setStatus] = useState<string | undefined>()
@@ -378,6 +425,7 @@ export default function GenerationTasks() {
       message.success(
         `已受理生成 run ${res.run_id}（${RUN_STATUS_LABELS[res.status] ?? res.status}）`,
       )
+      setSelectedRunId(res.run_id)
       setCreateOpen(false)
       setReloadTick((n) => n + 1)
     } catch (err) {
@@ -393,89 +441,14 @@ export default function GenerationTasks() {
       (mode === undefined || row.mode === mode),
   )
 
-  const columns: TableProps<GenerationRunMeta>['columns'] = [
-    {
-      title: 'Run ID',
-      dataIndex: 'run_id',
-      render: (v: string) => <span className="ui-mono">{v}</span>,
-    },
-    {
-      title: '模式',
-      dataIndex: 'mode',
-      width: 100,
-      render: (v: string) => (
-        <Tag color={ORIGIN_COLORS[v] ?? 'default'}>{ORIGIN_LABELS[v] ?? v}</Tag>
-      ),
-    },
-    {
-      title: '状态',
-      dataIndex: 'status',
-      width: 96,
-      render: (v: string) => (
-        <Tag color={RUN_STATUS_COLORS[v] ?? 'default'}>{RUN_STATUS_LABELS[v] ?? v}</Tag>
-      ),
-    },
-    {
-      title: '进度',
-      key: 'progress',
-      width: 165,
-      render: (_, run) => (
-        <span className="ui-num">
-          {`完成 ${run.done ?? 0} / ${run.total ?? '—'}${run.failed ? `，失败 ${run.failed}` : ''}`}
-        </span>
-      ),
-    },
-    {
-      title: '错误',
-      dataIndex: 'error',
-      render: (v: string | null | undefined) =>
-        v === null || v === undefined || v === '' ? (
-          <Typography.Text type="secondary">—</Typography.Text>
-        ) : (
-          <Tooltip title={v}>
-            <span
-              style={{
-                display: 'inline-block',
-                maxWidth: 220,
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-                verticalAlign: 'bottom',
-                color: 'var(--danger-text)',
-              }}
-            >
-              {v}
-            </span>
-          </Tooltip>
-        ),
-    },
-    {
-      title: '开始时间',
-      dataIndex: 'started_at',
-      width: 168,
-      render: (v?: string | null) => (
-        <span className="ui-num" style={{ color: 'var(--ink-muted)' }}>
-          {formatTime(v)}
-        </span>
-      ),
-    },
-    {
-      title: '结束时间',
-      dataIndex: 'finished_at',
-      width: 168,
-      render: (v?: string | null) => (
-        <span className="ui-num" style={{ color: 'var(--ink-muted)' }}>
-          {formatTime(v)}
-        </span>
-      ),
-    },
-  ]
+  const activeRun =
+    filteredRuns.find((r) => r.run_id === selectedRunId) ?? filteredRuns[0] ?? null
 
   return (
     <div className="ui-page">
       <PageHeader
         title="生成任务"
-        subtitle="发起并追踪闭环、开放与联网搜索模式的批量标签生成任务"
+        subtitle="选择左侧任务流查看逐片产出、Judge 评分漏斗与生产审计"
         badge={<span className="ui-count-pill">{`${filteredRuns.length} 条记录`}</span>}
         extra={
           <Button type="primary" onClick={openCreate}>
@@ -484,50 +457,123 @@ export default function GenerationTasks() {
         }
       />
 
-      <section className="ui-surface" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-        <div className="ui-toolbar">
-          <div className="ui-toolbar-group">
-            <Select
-              aria-label="状态筛选"
-              value={status}
-              onChange={(v) => setStatus(v)}
-              options={Object.entries(RUN_STATUS_LABELS).map(([value, label]) => ({
-                value,
-                label,
-              }))}
-              allowClear
-              placeholder="状态"
-              style={{ width: 140 }}
-            />
-            <Select
-              aria-label="模式筛选"
-              value={mode}
-              onChange={(v) => setMode(v)}
-              options={Object.entries(ORIGIN_LABELS).map(([value, label]) => ({ value, label }))}
-              allowClear
-              placeholder="模式"
-              style={{ width: 130 }}
-            />
+      {loadError !== null && (
+        <Alert type="error" showIcon title="生成 run 列表加载失败" description={loadError} />
+      )}
+
+      <div className="ui-split ui-split--wide-rail">
+        <aside className="ui-rail" aria-label="生成任务列表">
+          <div className="ui-rail-header" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <h2 className="ui-rail-title">任务记录</h2>
+              <span className="ui-count-pill">{filteredRuns.length}</span>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+              <Select
+                aria-label="状态筛选"
+                size="small"
+                value={status}
+                onChange={(v) => setStatus(v)}
+                options={Object.entries(RUN_STATUS_LABELS).map(([value, label]) => ({
+                  value,
+                  label,
+                }))}
+                allowClear
+                placeholder="状态"
+              />
+              <Select
+                aria-label="模式筛选"
+                size="small"
+                value={mode}
+                onChange={(v) => setMode(v)}
+                options={Object.entries(ORIGIN_LABELS).map(([value, label]) => ({
+                  value,
+                  label,
+                }))}
+                allowClear
+                placeholder="模式"
+              />
+            </div>
           </div>
-          <span className="ui-surface-meta">点击行首展开图标查看逐片标签与生产审计</span>
-        </div>
 
-        {loadError !== null && (
-          <Alert type="error" showIcon title="生成 run 列表加载失败" description={loadError} />
-        )}
+          <div className="ui-rail-body">
+            {loading && runs.length === 0 ? (
+              <div style={{ display: 'flex', justifyContent: 'center', padding: 28 }}>
+                <Spin size="small" />
+              </div>
+            ) : filteredRuns.length === 0 ? (
+              <div style={{ padding: '28px 12px' }}>
+                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无匹配任务" />
+              </div>
+            ) : (
+              filteredRuns.map((run) => {
+                const selected = run.run_id === activeRun?.run_id
+                return (
+                  <button
+                    key={run.run_id}
+                    type="button"
+                    className={`ui-rail-item${selected ? ' ui-rail-item--active' : ''}`}
+                    onClick={() => setSelectedRunId(run.run_id)}
+                  >
+                    <div className="ui-rail-item-top">
+                      <span className="ui-rail-item-title ui-mono" style={{ fontSize: 12.5 }}>
+                        {run.run_id}
+                      </span>
+                      <Tag
+                        color={RUN_STATUS_COLORS[run.status] ?? 'default'}
+                        style={{ marginInlineEnd: 0 }}
+                      >
+                        {RUN_STATUS_LABELS[run.status] ?? run.status}
+                      </Tag>
+                    </div>
+                    <div className="ui-rail-item-meta">
+                      <Tag
+                        color={ORIGIN_COLORS[run.mode] ?? 'default'}
+                        style={{ marginInlineEnd: 0, fontSize: 11.5 }}
+                      >
+                        {ORIGIN_LABELS[run.mode] ?? run.mode}
+                      </Tag>
+                      <span className="ui-num">
+                        {`完成 ${run.done ?? 0} / ${run.total ?? '—'}${run.failed ? `，失败 ${run.failed}` : ''}`}
+                      </span>
+                    </div>
+                    <div className="ui-rail-item-meta ui-num">
+                      <span>{formatTime(run.started_at)}</span>
+                    </div>
+                    {run.error && (
+                      <div
+                        style={{
+                          fontSize: 12,
+                          color: 'var(--danger-text)',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                        title={run.error}
+                      >
+                        {run.error}
+                      </div>
+                    )}
+                  </button>
+                )
+              })
+            )}
+          </div>
+        </aside>
 
-        <Table<GenerationRunMeta>
-          rowKey="run_id"
-          columns={columns}
-          dataSource={filteredRuns}
-          loading={loading}
-          expandable={{
-            expandedRowRender: (run, _index, _indent, expanded) =>
-              expanded ? <RunDetailPanel runId={run.run_id} /> : null,
-          }}
-          pagination={{ showTotal: (t) => `共 ${t} 条` }}
-        />
-      </section>
+        <section className="ui-surface" style={{ minHeight: 420 }}>
+          {activeRun === null ? (
+            <div style={{ padding: '64px 20px' }}>
+              <Empty
+                image={Empty.PRESENTED_IMAGE_SIMPLE}
+                description="从左侧选择一条生成任务，或点击右上角「创建任务」发起新批次"
+              />
+            </div>
+          ) : (
+            <RunDetailWorkspace key={activeRun.run_id} run={activeRun} />
+          )}
+        </section>
+      </div>
 
       <Modal
         title="创建生成任务"
