@@ -110,10 +110,14 @@ class Settings(BaseSettings):
     session_secret: str = "dev-secret"
     # 用户账号配置文件（TAGPLT_USERS_FILE 可覆盖）：yaml 顶层列表，每条
     # username / password_hash / role——口令是哈希值（hash_password 产物，
-    # 不是明文）。空 = 回落单管理员 admin（口令 TAGPLT_ADMIN_PASSWORD，
-    # 默认 admin123）。换用户/改口令 = 改此文件后重启（无运行时建号 API，
-    # 数据层重构 Task 11 配置化）
+    # 不是明文）。空 = 回落单管理员 admin（口令 admin_password）。换用户/
+    # 改口令 = 改此文件后重启（无运行时建号 API，数据层重构 Task 11 配置化）
     users_file: str = ""
+    # 回落单管理员的口令（TAGPLT_ADMIN_PASSWORD：进程 env 与 .env 均生效，
+    # 进程 env 优先——pydantic-settings 口径）。users_file 配了多用户时本
+    # 字段不参与（yaml 口令是哈希值）。repr=False：口令不进 Settings 的
+    # repr（与 api key 字段同卫生口径）
+    admin_password: str = Field(default="admin123", repr=False)
 
     # ---------- 阶段 4：运营收尾（上传占位） ----------
 

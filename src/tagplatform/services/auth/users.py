@@ -3,8 +3,10 @@
 用户不再落库：`settings.users_file` 指向的 yaml 是唯一账号来源——顶层
 列表，每条 username / password_hash / role 三字段，**口令是哈希值**
 （hash_password 产物，`pbkdf2$200000$salt_hex$hash_hex`，不是明文）；
-文件为空时回落单管理员 admin，口令取环境变量 TAGPLT_ADMIN_PASSWORD
-（默认 admin123，与 conftest 登录流程同源）。
+文件为空时回落单管理员 admin，口令取 `settings.admin_password`
+（TAGPLT_ADMIN_PASSWORD：进程 env 与 .env 均生效、进程 env 优先——走
+Settings 字段而非直读 os.environ，否则 load_users 在 create_app 里早于
+make_llm_client 的 load_dotenv，只在 .env 配的口令会被静默丢掉）。
 
 产品语义：换用户/改口令 = 改配置（yaml 或环境变量）后重启——无运行时
 建号/改密 API（users 路由与 DB 账号服务已退役）。装载在 create_app 一次
@@ -14,7 +16,6 @@
 """
 
 import hashlib
-import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -26,9 +27,6 @@ from tagplatform.settings import Settings
 # 回落管理员的固定用户名与角色（users_file 为空时）
 ADMIN_USERNAME = "admin"
 ADMIN_ROLE = "admin"
-# 回落口令的环境变量名与默认值（与原 lifespan 启动引导同口径）
-ADMIN_PASSWORD_ENV = "TAGPLT_ADMIN_PASSWORD"
-DEFAULT_ADMIN_PASSWORD = "admin123"
 
 # 合法角色取值（与旧建号 API 的 Literal["admin", "reviewer"] 同口径）
 _ROLES = ("admin", "reviewer")
@@ -55,15 +53,20 @@ def stable_user_id(username: str) -> str:
 def load_users(settings: Settings) -> list[AuthUser]:
     """装载配置用户：`users_file` 非空读 yaml；为空回落单管理员 admin。
 
+    回落口令走 `settings.admin_password`（TAGPLT_ADMIN_PASSWORD：进程 env
+    与 .env 均生效、进程 env 优先）——不直读 os.environ：load_users 在
+    create_app 里早于 make_llm_client 的 load_dotenv（.env 合并进进程
+    env 发生在 llm 工厂里），直读进程 env 会把只在 .env 配置的口令静默
+    丢掉、回落 admin123。
+
     坏配置（文件缺失/YAML 解析失败/顶层非列表/字段缺失或为空/角色非法/
     口令不是哈希/重名/空列表）一律抛 ValueError——fail fast，不带着半套
     账号上线（指了 users_file 却读不出来时静默回落单 admin，等于把鉴权
     面悄悄改掉，宁可启动炸）。
     """
     if not settings.users_file:
-        password = os.environ.get(ADMIN_PASSWORD_ENV, DEFAULT_ADMIN_PASSWORD)
         return [AuthUser(username=ADMIN_USERNAME,
-                         password_hash=hash_password(password),
+                         password_hash=hash_password(settings.admin_password),
                          role=ADMIN_ROLE)]
     return _load_users_file(settings.users_file)
 

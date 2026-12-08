@@ -84,12 +84,41 @@ def test_load_users_empty_file_falls_back_admin(monkeypatch):
     assert verify_password("admin123", admin.password_hash)
 
 
-def test_load_users_fallback_password_from_env(monkeypatch):
-    """回落口令取 TAGPLT_ADMIN_PASSWORD（与 conftest 登录同源读取）。"""
+def test_load_users_fallback_password_from_env(tmp_path, monkeypatch):
+    """回落口令取 TAGPLT_ADMIN_PASSWORD（与 conftest 登录同源）。"""
     monkeypatch.setenv("TAGPLT_ADMIN_PASSWORD", "e2e-admin-pw")
     users = load_users(Settings(users_file=""))
     assert verify_password("e2e-admin-pw", users[0].password_hash)
     assert not verify_password("admin123", users[0].password_hash)
+
+
+def test_load_users_fallback_password_from_env_file(tmp_path, monkeypatch):
+    """回落口令支持 .env 口径（审查修复钉死用例）：TAGPLT_ADMIN_PASSWORD
+    只写在 .env（进程 env 未设）也必须生效——Settings 字段化
+    （admin_password）后 pydantic-settings 直接读 .env，不依赖
+    make_llm_client 里 load_dotenv 的合并时机（旧实现直读 os.environ，
+    而 load_users 在 create_app 早于该合并——.env 口令被静默丢掉回落
+    admin123）。"""
+    monkeypatch.delenv("TAGPLT_ADMIN_PASSWORD", raising=False)
+    env_file = tmp_path / ".env"
+    env_file.write_text("TAGPLT_ADMIN_PASSWORD=strong-pass-1\n",
+                        encoding="utf-8")
+    users = load_users(Settings(users_file="", _env_file=str(env_file)))
+    assert users[0].username == "admin"
+    assert verify_password("strong-pass-1", users[0].password_hash)
+    assert not verify_password("admin123", users[0].password_hash)
+
+
+def test_admin_password_process_env_overrides_env_file(tmp_path, monkeypatch):
+    """进程 env 优先于 .env（与 load_dotenv override=False 的旧口径等价：
+    两者并存时以进程 env 为准）。"""
+    monkeypatch.setenv("TAGPLT_ADMIN_PASSWORD", "proc-pass-1")
+    env_file = tmp_path / ".env"
+    env_file.write_text("TAGPLT_ADMIN_PASSWORD=file-pass-1\n",
+                        encoding="utf-8")
+    users = load_users(Settings(users_file="", _env_file=str(env_file)))
+    assert verify_password("proc-pass-1", users[0].password_hash)
+    assert not verify_password("file-pass-1", users[0].password_hash)
 
 
 @pytest.mark.parametrize("content", [
