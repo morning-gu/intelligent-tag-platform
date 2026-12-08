@@ -228,7 +228,12 @@ def test_tag_library_load_snapshot_reads_tables(session):
 
 
 def test_import_from_rows_runs_governance_pipeline(session):
-    """import_from_rows 包 run_governance：行落双表、返回治理结果。"""
+    """import_from_rows 包 run_governance：行落双表、返回治理结果。
+
+    事务语义钉死：run_governance 内部自带 commit——传 Session 构造的
+    调用方事务在调用内已被提交（与 merge_new_tag 的 flush-only 不同，
+    见实现与接口 docstring；T9 治理改造时收敛）。
+    """
     from tagplatform.capabilities.storage.models import TagCatalog, TagImportTask
     from tagplatform.services.tags.governance.models import TagRow
 
@@ -238,10 +243,15 @@ def test_import_from_rows_runs_governance_pipeline(session):
         TagRow(None, "反转", "val_fixed", "情节反转", "内容", [], None, None),
     ])
     assert result.issues == [] and len(result.inserted) == 1
+    # 调用返回时治理事务已提交（会话不在事务中=中途已 commit）
+    assert not session.in_transaction()
     assert {d.dir_name for d in session.query(TagCatalog).all()} >= {"内容"}
     assert (session.query(TagDefine).filter_by(tag_name="反转").count() == 1)
     # run_governance 现语义（T9 去任务表）：导入行落 tag_import_task
     assert session.query(TagImportTask).count() == 1
+    # 提交后回滚不丢治理写入（再次验证中途提交的事实）
+    session.rollback()
+    assert session.query(TagDefine).filter_by(tag_name="反转").count() == 1
 
 
 def test_merge_new_tag_creates_row_idempotently_with_source(session):

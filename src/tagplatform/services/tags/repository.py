@@ -29,7 +29,12 @@ class TagLibraryRepository(Protocol):
         ...
 
     def import_from_rows(self, rows: list[TagRow]) -> GovernanceResult:
-        """治理一批导入行落库（包 run_governance；去任务表改造见 T9）。"""
+        """治理一批导入行落库（包 run_governance；去任务表改造见 T9）。
+
+        事务语义：run_governance 内部自带 commit（导入任务摘要落库并
+        提交段）——**调用返回时已提交**；传 Session 构造实现的调用方事务
+        会在调用内被提交（与 merge_new_tag 的 flush-only 不同，T9 收敛）。
+        """
         ...
 
     def merge_new_tag(

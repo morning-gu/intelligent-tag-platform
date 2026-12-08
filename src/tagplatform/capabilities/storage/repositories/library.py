@@ -1,12 +1,16 @@
 """TagLibraryRepository 的 SQLAlchemy 实现（数据层重构 Task 6）。
 
-会话持有两种形态（构造入参 `source` 二选一）：
+会话持有两种形态（构造入参二选一）：
 
 - `sessionmaker`（或任何返回 Session 的可调用）：**自管事务**——每次调用
   开短会话、一事务内提交（merge_new_tag 的批量调用方语义）；
-- 现成 `Session`：**调用方事务**——方法只 flush 不 commit 不关闭，由调用
-  方统一提交（审核动作 apply_review 的"审核结果与新词入库同事务"旧
-  语义，承接原 `ingest.record_tag_definition` 的"调用方负责 commit"）。
+- 现成 `Session`：**调用方事务**——`merge_new_tag` 只 flush 不 commit
+  不关闭，由调用方统一提交（审核动作 apply_review 的"审核结果与新词
+  入库同事务"旧语义，承接原 `ingest.record_tag_definition` 的"调用方
+  负责 commit"）。**例外——`import_from_rows`**：它包的 `run_governance`
+  内部自带 `session.commit()`（pipeline"导入任务摘要落库并提交"段），
+  两种形态下提交都由治理流水线完成，传 Session 的调用方事务会在调用
+  内被提交（T9 治理区改造时收敛此契约）。
 
 `merge_new_tag` 的函数体自 record_tag_definition 迁移（幂等建行、
 _next_tag_id 稳定 id、embedding 统一口径、tag_change_log 留痕）；原函数
@@ -72,7 +76,13 @@ class SqlTagLibraryRepository:
     # ---------- 写：治理导入 ----------
 
     def import_from_rows(self, rows: list[TagRow]) -> GovernanceResult:
-        """治理一批导入行落库（包 run_governance；流水线内部提交）。"""
+        """治理一批导入行落库（包 run_governance）。
+
+        事务语义：`run_governance` 内部自带 `session.commit()`（导入任务
+        摘要落库并提交段）——**调用返回时已提交**，传 Session 构造的调用
+        方事务会在调用内被提交（与 merge_new_tag 的 flush-only 不同；
+        T9 治理区改造时收敛）。
+        """
         with self._session_scope() as session:
             return run_governance(rows, session, self._embedder)
 
