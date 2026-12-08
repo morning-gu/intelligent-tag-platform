@@ -1,19 +1,22 @@
-// 生产任务页测试（Task 12）：mock apiFetch 按路径/方法分发（未命中即抛错），
-// 覆盖：列表渲染（状态/模式 Tag、错误列、时间与 null 兜底、failed 行重试按钮）、
-// 状态与模式筛选传参、失败行重试 POST 与刷新（含 422 错误透出不刷新）、
-// 创建弹窗预载资产与提交载荷（policy 按填写组装/未填省略）、行展开详情
-// 统一标签表和证据侧栏。
+// 内容打标页测试（数据层重构 Task 12）：mock apiFetch 按路径/方法分发
+// （未命中即抛错），覆盖：run 列表渲染（状态/模式 Tag、进度列、错误列、
+// 时间与 null 兜底）、状态/模式本地筛选（不再发请求）、running 行 2s 轮询
+// 刷新与终态自动停（fake timers）、创建弹窗（数据集根预填 + 资产多选/留空
+// = 全部 + policy 载荷组装/未填省略）、行展开 run 详情（Descriptions 版本
+// 与进度表 + 正典结果表——**无审核状态列**）、open 模式双 Tab（逐片审计/
+// 生成结果）、详情里点标签名跳资产详情带场景定位、列表加载失败提示。
 import { ConfigProvider } from 'antd'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import GenerationTasks from './GenerationTasks'
 import { ApiError, apiFetch } from '../../api/client'
-import type { AssetSummary } from '../../api/assets'
+import type { DatasetAsset } from '../../api/dataset'
 import type {
-  GenerationTaskDetail,
-  GenerationTaskSummary,
-} from '../../api/tasks'
+  GenerationRunDetail,
+  GenerationRunMeta,
+  GenerationRunResult,
+} from '../../api/generationRuns'
 
 vi.mock('../../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../api/client')>()
@@ -22,135 +25,124 @@ vi.mock('../../api/client', async (importOriginal) => {
 
 const mockedApiFetch = vi.mocked(apiFetch)
 
-// ---------- 夹具（与后端 GenerationTaskOut / GenerationTaskDetail 契约同形） ----------
+// ---------- 夹具（与后端 generation_runs 编排的 meta/results 契约同形） ----------
 
-/** 四状态任务各一：succeeded（含版本与时间）、failed（含错误）、
- * queued（时间 null 兜底）、running（v2 asset_id 恒非空）。 */
-const TASKS: GenerationTaskSummary[] = [
+/** 三状态 run 各一：succeeded（含版本与时间）、failed（含错误）、running
+ * （finished_at 缺省——meta 起跑骨架形态）。 */
+const RUNS: GenerationRunMeta[] = [
   {
-    task_id: 'task-1',
-    asset_id: 'a1',
+    run_id: 'run-20261208-120000-aa01',
     mode: 'closed',
     status: 'succeeded',
+    dataset_root: '/data/MovieTags',
+    total: 3,
+    done: 3,
+    failed: 0,
+    started_at: '2026-12-08T08:30:00',
+    finished_at: '2026-12-08T08:30:05',
+    error: null,
     model_version: 'mock-vision-v1',
     prompt_version: 'p1',
-    error: null,
-    created_at: '2026-10-30T08:30:00',
-    finished_at: '2026-10-30T08:30:05',
   },
   {
-    task_id: 'task-2',
-    asset_id: 'a2',
+    run_id: 'run-20261208-130000-bb02',
     mode: 'open',
     status: 'failed',
-    model_version: null,
-    prompt_version: null,
-    error: '模型调用超时',
-    created_at: '2026-10-30T09:00:00',
-    finished_at: null,
+    total: 2,
+    done: 0,
+    failed: 2,
+    started_at: '2026-12-08T09:00:00',
+    finished_at: '2026-12-08T09:00:03',
+    error: 'ValueError: 数据集读取失败',
   },
   {
-    task_id: 'task-3',
-    asset_id: 'a3',
-    mode: 'closed',
-    status: 'queued',
-    model_version: null,
-    prompt_version: null,
-    error: null,
-    created_at: null,
-    finished_at: null,
-  },
-  {
-    task_id: 'task-4',
-    asset_id: 'a2',
+    run_id: 'run-20261208-140000-cc03',
     mode: 'open',
     status: 'running',
-    model_version: null,
-    prompt_version: null,
-    error: null,
-    created_at: '2026-10-30T09:10:00',
-    finished_at: null,
+    total: 2,
+    done: 1,
+    failed: 0,
+    started_at: '2026-12-08T09:10:00',
   },
 ]
 
-/** task-1 详情：open 行（含置信度/证据）+ closed 行（双 null 兜底）。
- * origin 词表 v2：open=开放候选（tag_id 空、candidate_name 有值）、
- * closed=目录闭环（tag_id 指向目录定义）。 */
-const DETAIL: GenerationTaskDetail = {
-  ...TASKS[0],
-  results: [
-    {
-      id: 11,
-      tag_name: '主角争执',
-      tag_id: null,
-      candidate_name: '主角争执',
-      origin: 'open',
-      relevance_score: 0.87,
-      confidence: 0.92,
-      review_status: 'pending',
-      target_type: 'content',
-      dir_id: 'dir_theme',
-      dir_name: '细分题材',
-      dir_path: '内容特征标签/细分题材',
-      evidence: [
-        { scene_id: 's2', start_ms: 65_000, end_ms: 71_000, description: '主角争执推搡' },
-      ],
-    },
-    {
-      id: 12,
-      tag_name: '犯罪',
-      tag_id: 'tag-crime-1',
-      candidate_name: null,
-      origin: 'closed',
-      relevance_score: null,
-      confidence: null,
-      review_status: 'approved',
-      target_type: 'content',
-      dir_id: 'dir_genre',
-      dir_name: '主类型',
-      dir_path: '内容特征标签/主类型',
-      evidence: [],
-    },
+/** run-…-aa01 详情（closed 终态）：meta + progress 尾行。 */
+const DETAIL: GenerationRunDetail = {
+  ...RUNS[0],
+  progress: [
+    { asset_id: 'tt0068646', ok: true, produced: 5, error: null, elapsed_ms: 1200 },
+    { asset_id: 'tt0111161', ok: false, produced: 0, error: 'ValueError: 坏行', elapsed_ms: 30 },
   ],
 }
 
-/** 创建弹窗资产候选（GET /assets 全量）。 */
-const ASSETS: AssetSummary[] = [
+/** 正典结果行（GenerationRunResultOut 形状——无任何审核字段）：
+ * generated 行（含置信度/证据）+ catalog 行（relevance null 兜底）。 */
+const RESULTS: GenerationRunResult[] = [
   {
-    asset_id: 'a-movie',
-    asset_type: 'movie',
-    parent_id: null,
-    title: '星际穿越',
-    duration_ms: 10_800_000,
-    video_uri: null,
-    has_content: false,
-    created_at: null,
-    updated_at: null,
+    asset_id: 'tt0068646',
+    asset_name: '教父',
+    origin: 'generated',
+    tag_id: null,
+    tag_name: '主角争执',
+    candidate_type: null,
+    candidate_description: '主角之间的对抗关系',
+    relevance_score: 0.87,
+    confidence: 0.92,
+    evidence: [
+      { scene_id: 's2', start_ms: 65_000, end_ms: 71_000, description: '主角争执推搡' },
+    ],
+    level: 'film',
+    dir_id: 'dir_theme',
+    target_type: 'content',
+    target_id: 'tt0068646',
+    alias_name: null,
+    generation_reason: '贯穿全片的对抗主线',
+    evidence_scores: null,
+    candidate_sources: [],
+    web_memes: [],
   },
   {
-    asset_id: 'a-scene',
-    asset_type: 'scene',
-    parent_id: 'a-movie',
-    title: '星际穿越-场景2',
-    duration_ms: 65_000,
-    video_uri: null,
-    has_content: false,
-    created_at: null,
-    updated_at: null,
+    asset_id: 'tt0068646',
+    asset_name: '教父',
+    origin: 'catalog',
+    tag_id: 'tag-crime-1',
+    tag_name: '犯罪',
+    candidate_type: null,
+    candidate_description: null,
+    relevance_score: null,
+    confidence: 0,
+    evidence: [],
+    level: 'film',
+    dir_id: 'dir_genre',
+    target_type: 'content',
+    target_id: 'tt0068646',
+    alias_name: null,
+    generation_reason: null,
+    evidence_scores: null,
+    candidate_sources: [],
+    web_memes: [],
   },
 ]
 
-const CREATE_RESULT = {
-  tasks: [{ task_id: 'task-new-1', asset_id: 'a-movie', status: 'queued' }],
-}
+/** 创建弹窗资产候选（GET /dataset/assets）。 */
+const ASSETS: DatasetAsset[] = [
+  { asset_id: 'tt0068646', title: '教父' },
+  { asset_id: 'tt0111161', title: '肖申克的救赎' },
+]
+
+/** 无 running 行的列表夹具（创建/详情类长交互用例防轮询串计数）。 */
+const STABLE_RUNS: GenerationRunMeta[] = [RUNS[0], RUNS[1]]
+
+const CREATE_RESULT = { run_id: 'run-new-1', status: 'running' }
 
 // ---------- mock 装配与查询辅助 ----------
 
 interface MockOptions {
-  tasks?: GenerationTaskSummary[]
-  detail?: GenerationTaskDetail
-  /** 重试端点的拒绝行为（非 failed → 422 等分支）。 */
-  retryError?: Error
+  runs?: GenerationRunMeta[]
+  detail?: GenerationRunDetail
+  results?: GenerationRunResult[]
+  /** 创建端点的拒绝行为（422 数据集不存在等分支）。 */
+  createError?: Error
   createResult?: typeof CREATE_RESULT
 }
 
@@ -158,45 +150,39 @@ interface MockOptions {
 function mockApis(options: MockOptions = {}) {
   mockedApiFetch.mockImplementation(async (path: string, init?: RequestInit) => {
     const method = init?.method ?? 'GET'
-    if (method === 'POST' && path === '/api/v1/generation/tasks') {
+    if (method === 'POST' && path === '/api/v1/generation/runs') {
+      if (options.createError) throw options.createError
       return options.createResult ?? CREATE_RESULT
     }
-    if (method === 'POST' && /^\/api\/v1\/generation\/tasks\/[^/]+\/retry$/.test(path)) {
-      if (options.retryError) throw options.retryError
-      return { task_id: 'task-2', status: 'queued' }
+    if (method === 'GET' && /^\/api\/v1\/generation\/runs\/[^/]+\/results$/.test(path)) {
+      return options.results ?? RESULTS
     }
-    if (path === '/api/v1/generation/tasks' || path.startsWith('/api/v1/generation/tasks?')) {
-      return options.tasks ?? TASKS
-    }
-    if (method === 'GET' && /^\/api\/v1\/generation\/tasks\/[^/]+$/.test(path)) {
+    if (method === 'GET' && /^\/api\/v1\/generation\/runs\/[^/]+$/.test(path)) {
       return options.detail ?? DETAIL
     }
-    if (path === '/api/v1/generation/open-batch-defaults') return { scenes: 4, directories: 3, web_memes_enabled: true }
-    if (path === '/api/v1/assets' || path.startsWith('/api/v1/assets?')) return ASSETS
-    if (path.startsWith('/api/v1/tags?')) return {
-      items: [{ id: 'dir_mood', name: '情绪基调', parent_id: null }], total: 1,
+    if (path === '/api/v1/generation/runs') return options.runs ?? RUNS
+    if (path === '/api/v1/generation/open-batch-defaults') return { scenes: 4, directories: 3 }
+    if (path === '/api/v1/dataset/root') return { root: '/data/MovieTags', is_default: true }
+    if (path === '/api/v1/dataset/assets') return ASSETS
+    if (path.startsWith('/api/v1/tags?')) {
+      return { items: [{ id: 'dir_mood', name: '情绪基调', parent_id: null }], total: 1 }
     }
     throw new Error(`未预期的请求：${method} ${path}`)
   })
 }
 
-/** 任务列表端点的请求路径（按调用顺序，断言筛选参数用；仅 GET——排除
- * 同路径的创建 POST 与详情/重试路径）。 */
-function listCallPaths(): string[] {
-  return mockedApiFetch.mock.calls
-    .filter(
-      ([p, init]) =>
-        typeof p === 'string' &&
-        (init?.method ?? 'GET') === 'GET' &&
-        (p === '/api/v1/generation/tasks' || p.startsWith('/api/v1/generation/tasks?')),
-    )
-    .map((call) => call[0] as string)
+/** run 列表端点的调用次数（筛选/创建后刷新断言用；仅 GET——排除同路径的
+ * 创建 POST 与详情/结果路径）。 */
+function listCallCount(): number {
+  return mockedApiFetch.mock.calls.filter(
+    ([p, init]) => p === '/api/v1/generation/runs' && (init?.method ?? 'GET') === 'GET',
+  ).length
 }
 
-/** 指定路径的 POST 请求体（JSON 字符串；未请求过返回 undefined）。 */
-function postedBody(path: string): string | undefined {
+/** 创建端点的请求体（JSON 字符串；未请求过返回 undefined）。 */
+function postedBody(): string | undefined {
   const call = mockedApiFetch.mock.calls.find(
-    ([p, init]) => p === path && (init as RequestInit | undefined)?.method === 'POST',
+    ([p, init]) => p === '/api/v1/generation/runs' && init?.method === 'POST',
   )
   return call === undefined ? undefined : String((call[1] as RequestInit).body)
 }
@@ -215,260 +201,276 @@ function renderGenerationTasks() {
 
 beforeEach(() => {
   mockedApiFetch.mockReset()
+  localStorage.clear()
 })
 
 afterEach(() => {
   vi.clearAllMocks()
+  vi.useRealTimers()
 })
 
 // ---------- 用例 ----------
 
-describe('GenerationTasks 生产任务页', () => {
-  it('渲染任务行：状态/模式 Tag、错误列、时间与 null 兜底、failed 行重试按钮', async () => {    mockApis()
+describe('GenerationTasks 内容打标页（run 列表）', () => {
+  it('渲染 run 行：状态/模式 Tag、进度列、错误列、时间与 null 兜底', async () => {
+    mockApis()
     renderGenerationTasks()
 
-    const row1 = (await screen.findByText('task-1')).closest('tr')!
-    expect(row1).toHaveTextContent('a1')
+    const row1 = (await screen.findByText('run-20261208-120000-aa01')).closest('tr')!
     expect(row1).toHaveTextContent('闭环')
     expect(row1).toHaveTextContent('已成功')
-    expect(row1).toHaveTextContent('2026-10-30 08:30:00')
-    expect(row1).toHaveTextContent('2026-10-30 08:30:05')
-    const row2 = screen.getByText('task-2').closest('tr')!
+    expect(row1).toHaveTextContent('完成 3 / 3')
+    expect(row1).toHaveTextContent('2026-12-08 08:30:00')
+    expect(row1).toHaveTextContent('2026-12-08 08:30:05')
+    const row2 = screen.getByText('run-20261208-130000-bb02').closest('tr')!
     expect(row2).toHaveTextContent('开放')
     expect(row2).toHaveTextContent('已失败')
-    expect(row2).toHaveTextContent('模型调用超时')
-    const row3 = screen.getByText('task-3').closest('tr')!
-    expect(row3).toHaveTextContent('排队中')
-    expect(row3).toHaveTextContent('—') // created_at/finished_at/error null 兜底
-    expect(screen.getByText('task-4').closest('tr')).toHaveTextContent('执行中')
+    expect(row2).toHaveTextContent('失败 2')
+    expect(row2).toHaveTextContent('ValueError: 数据集读取失败')
+    const row3 = screen.getByText('run-20261208-140000-cc03').closest('tr')!
+    expect(row3).toHaveTextContent('执行中')
+    expect(row3).toHaveTextContent('完成 1 / 2')
+    // finished_at 缺省兜底
+    expect(row3.textContent?.match(/—/g)).not.toBeNull()
+    // 旧任务链的重试入口已随 run 化退役：无重试按钮
+    expect(screen.queryByRole('button', { name: /重\s*试/ })).not.toBeInTheDocument()
 
-    // 仅 failed 行有重试按钮
-    expect(within(row2).getByRole('button', { name: /重\s*试/ })).toBeInTheDocument()
-    expect(within(row1).queryByRole('button', { name: /重\s*试/ })).not.toBeInTheDocument()
-
-    // 默认无筛选：不带查询串
-    expect(listCallPaths()).toEqual(['/api/v1/generation/tasks'])
+    // 默认无筛选：一次拉全量列表
+    expect(listCallCount()).toBe(1)
   })
 
   it('带 Z 的 UTC 时间戳按本地时区渲染（gen_4845957f9239 误读修复回归）', async () => {
-    // 后端 2026-11-19 起输出带 Z 的 UTC；期望值动态计算，任意时区跑均成立
-    const utcCreated = '2026-11-18T02:31:32Z' // UTC 02:31:32
+    const utcStarted = '2026-12-07T18:31:32Z'
     mockApis({
-      tasks: [
-        {
-          ...TASKS[0],
-          task_id: 'task-utc',
-          created_at: utcCreated,
-          finished_at: '2026-11-18T02:35:37Z',
-        },
-      ],
+      runs: [{ ...RUNS[0], run_id: 'run-utc', started_at: utcStarted }],
     })
     renderGenerationTasks()
 
-    const row = (await screen.findByText('task-utc')).closest('tr')!
+    const row = (await screen.findByText('run-utc')).closest('tr')!
     const expectLocal = (iso: string) => {
       const d = new Date(iso)
       const p = (n: number) => String(n).padStart(2, '0')
       return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ` +
         `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
     }
-    expect(row).toHaveTextContent(expectLocal(utcCreated))
-    expect(row).toHaveTextContent(expectLocal('2026-11-18T02:35:37Z'))
+    expect(row).toHaveTextContent(expectLocal(utcStarted))
   })
 
-  it('状态筛选选已失败：携带 status=failed 重新拉取', async () => {
+  it('状态筛选选已失败：本地过滤只剩失败行，不再发请求', async () => {
     mockApis()
     renderGenerationTasks()
-    await screen.findByText('task-1')
+    await screen.findByText('run-20261208-120000-aa01')
 
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '状态筛选' }))
-    // antd v6 下拉存在隐藏的无障碍克隆（role=option、无点击处理器），
-    // 真实可点选项带 title 属性——以 title 定位点击
     fireEvent.click(await screen.findByTitle('已失败'))
 
-    await waitFor(() => expect(listCallPaths()).toHaveLength(2))
-    expect(listCallPaths()[1]).toBe('/api/v1/generation/tasks?status=failed')
+    expect(await screen.findByText('run-20261208-130000-bb02')).toBeInTheDocument()
+    expect(screen.queryByText('run-20261208-120000-aa01')).not.toBeInTheDocument()
+    expect(screen.queryByText('run-20261208-140000-cc03')).not.toBeInTheDocument()
+    // 本地过滤：列表端点仍只调用过一次
+    expect(listCallCount()).toBe(1)
   })
 
-  it('模式筛选选开放：携带 mode=open 重新拉取', async () => {
+  it('模式筛选选闭环：本地过滤只剩闭环行', async () => {
     mockApis()
     renderGenerationTasks()
-    await screen.findByText('task-1')
+    await screen.findByText('run-20261208-120000-aa01')
 
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '模式筛选' }))
-    fireEvent.click(await screen.findByTitle('开放'))
+    fireEvent.click(await screen.findByTitle('闭环'))
 
-    await waitFor(() => expect(listCallPaths()).toHaveLength(2))
-    expect(listCallPaths()[1]).toBe('/api/v1/generation/tasks?mode=open')
+    expect(await screen.findByText('run-20261208-120000-aa01')).toBeInTheDocument()
+    expect(screen.queryByText('run-20261208-130000-bb02')).not.toBeInTheDocument()
+    expect(listCallCount()).toBe(1)
   })
 
-  it('失败行重试：POST retry 后提示成功并刷新列表', async () => {
-    mockApis()
+  it('存在 running 行时 2s 轮询刷新，全部终态后自动停', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const options: MockOptions = { runs: [RUNS[2]] }
+    mockApis(options)
     renderGenerationTasks()
-    await screen.findByText('task-2')
+    await screen.findByText('run-20261208-140000-cc03')
+    expect(listCallCount()).toBe(1)
 
-    fireEvent.click(
-      within(screen.getByText('task-2').closest('tr')!).getByRole('button', { name: /重\s*试/ }),
-    )
-
-    await waitFor(() => {
-      const call = mockedApiFetch.mock.calls.find(
-        ([p]) => p === '/api/v1/generation/tasks/task-2/retry',
-      )
-      expect(call?.[1]?.method).toBe('POST')
+    // 2s 后重拉（running 行仍在 → interval 续跑）
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000)
     })
-    expect(await screen.findByText(/已重新排队/)).toBeInTheDocument()
-    // 成功后自动刷新列表（第二次拉取）
-    await waitFor(() => expect(listCallPaths()).toHaveLength(2))
+    expect(listCallCount()).toBe(2)
+
+    // run 推进到终态：本轮重拉后 interval 停
+    options.runs = [{ ...RUNS[2], status: 'succeeded', done: 2, failed: 0 }]
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000)
+    })
+    expect(listCallCount()).toBe(3)
+    expect(await screen.findByText('已成功')).toBeInTheDocument()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4000)
+    })
+    expect(listCallCount()).toBe(3)
   })
 
-  it('重试失败（非 failed 任务）：透出后端 detail 且不刷新列表', async () => {
-    mockApis({ retryError: new ApiError(422, '仅失败任务可重试') })
+  it('列表加载失败：渲染错误提示（透出错误文案）', async () => {
+    mockedApiFetch.mockImplementation(async () => {
+      throw new Error('后端不可用')
+    })
     renderGenerationTasks()
-    await screen.findByText('task-2')
 
-    fireEvent.click(
-      within(screen.getByText('task-2').closest('tr')!).getByRole('button', { name: /重\s*试/ }),
-    )
-
-    expect(await screen.findByText('仅失败任务可重试')).toBeInTheDocument()
-    expect(listCallPaths()).toHaveLength(1)
+    expect(await screen.findByText('生成 run 列表加载失败')).toBeInTheDocument()
+    expect(screen.getByText('后端不可用')).toBeInTheDocument()
   })
+})
 
-  it('创建弹窗：预载资产候选，多选资产 + mode + policy 提交载荷并刷新', async () => {
-    mockApis()
+describe('GenerationTasks 创建生成任务', () => {
+  it('弹窗预填当前生效数据集根并预载资产候选；多选资产 + policy 提交载荷并刷新', async () => {
+    mockApis({ runs: STABLE_RUNS })
     renderGenerationTasks()
-    await screen.findByText('task-1')
+    await screen.findByText('run-20261208-120000-aa01')
 
     fireEvent.click(screen.getByRole('button', { name: '创建任务' }))
-    // 打开弹窗即预载资产候选（GET /assets）
+    // 打开弹窗即预载资产候选（GET /dataset/assets）
     await waitFor(() => {
-      expect(mockedApiFetch.mock.calls.some(([p]) => p === '/api/v1/assets')).toBe(true)
+      expect(mockedApiFetch.mock.calls.some(([p]) => p === '/api/v1/dataset/assets')).toBe(true)
     })
+    // 数据集根预填当前生效值
+    expect(screen.getByLabelText('数据集根路径')).toHaveValue('/data/MovieTags')
 
     // 选项仅在下拉展开后渲染：先 mouseDown 再按 title 定位点击
-    // 场景项 title 带归并后缀（后端会把场景归并到所属影片跑任务）
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '资产多选' }))
-    fireEvent.click(await screen.findByTitle('星际穿越（a-movie）'))
+    fireEvent.click(await screen.findByTitle('教父（tt0068646）'))
     // 选完即收起：combobox 的 aria-expanded 回到 false
     await waitFor(() => expect(
       screen.getByRole('combobox', { name: '资产多选' }).getAttribute('aria-expanded'),
     ).toBe('false'))
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '资产多选' }))
-    // 场景项 title 带归并后缀（· 场景，任务归并到所属影片）
-    fireEvent.click(await screen.findByTitle(/^星际穿越-场景2（a-scene）/))
+    fireEvent.click(await screen.findByTitle('肖申克的救赎（tt0111161）'))
     fireEvent.click(screen.getByRole('radio', { name: '闭环' }))
     expect(await screen.findByText('最大标签数')).toBeInTheDocument()
     expect(screen.queryByRole('spinbutton', { name: '每批场景数（j）' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('spinbutton', { name: '每批目录数（k）' })).not.toBeInTheDocument()
-    // 开放任务的上限只管一、二阶段标签。
-    fireEvent.click(screen.getByRole('radio', { name: '开放' }))
-    expect(await screen.findByText('通过 Judge 且可挂载的网络标签另计。')).toBeInTheDocument()
-    const sceneBatch = await screen.findByRole('spinbutton', { name: '每批场景数（j）' })
-    expect(sceneBatch).toHaveAttribute('placeholder', '默认 4')
-    expect(screen.getByRole('spinbutton', { name: '每批目录数（k）' }))
-      .toHaveAttribute('placeholder', '默认 3')
-    const webSearch = screen.getByRole('switch', { name: '开启网络热梗搜索' })
-    expect(webSearch).not.toBeChecked()
-    fireEvent.click(webSearch)
-    fireEvent.change(sceneBatch, { target: { value: '6' } })
     fireEvent.change(screen.getByPlaceholderText('默认 30'), { target: { value: '20' } })
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '标签目录' }))
     fireEvent.click(await screen.findByTitle('情绪基调'))
     // 弹窗确定按钮为两字"创建"（antd 渲染为"创 建"），与触发按钮区分
     fireEvent.click(screen.getByRole('button', { name: /创\s*建$/ }))
 
-    await waitFor(() => expect(postedBody('/api/v1/generation/tasks')).toBeDefined())
-    expect(JSON.parse(postedBody('/api/v1/generation/tasks')!)).toEqual({
-      asset_ids: ['a-movie', 'a-scene'],
-      mode: 'open',
+    await waitFor(() => expect(postedBody()).toBeDefined())
+    expect(JSON.parse(postedBody()!)).toEqual({
+      dataset_root: '/data/MovieTags',
+      assets: ['tt0068646', 'tt0111161'],
+      mode: 'closed',
       policy: { max_tags: 20, dir_ids: ['dir_mood'] },
+    })
+    expect(await screen.findByText(/已受理生成 run run-new-1/)).toBeInTheDocument()
+    // 成功后关弹窗并刷新列表（第二次拉取）
+    await waitFor(() => expect(listCallCount()).toBe(2))
+  })
+
+  it('留空资产 = 全部资产：载荷 assets 为 null', async () => {
+    mockApis({ runs: STABLE_RUNS })
+    renderGenerationTasks()
+    await screen.findByText('run-20261208-120000-aa01')
+
+    fireEvent.click(screen.getByRole('button', { name: '创建任务' }))
+    fireEvent.click(screen.getByRole('button', { name: /创\s*建$/ }))
+
+    await waitFor(() => expect(postedBody()).toBeDefined())
+    expect(JSON.parse(postedBody()!)).toEqual({
+      dataset_root: '/data/MovieTags',
+      assets: null,
+      mode: 'open',
+    })
+  })
+
+  it('开放模式带合批与热梗开关；联网搜索模式只带供应商', async () => {
+    mockApis({ runs: STABLE_RUNS })
+    renderGenerationTasks()
+    await screen.findByText('run-20261208-120000-aa01')
+
+    fireEvent.click(screen.getByRole('button', { name: '创建任务' }))
+    // open（默认）：合批字段出现，热梗开关默认关
+    const sceneBatch = await screen.findByRole('spinbutton', { name: '每批场景数（j）' })
+    expect(sceneBatch).toHaveAttribute('placeholder', '默认 4')
+    const webSearch = screen.getByRole('switch', { name: '开启网络热梗搜索' })
+    expect(webSearch).not.toBeChecked()
+    fireEvent.click(webSearch)
+    fireEvent.change(sceneBatch, { target: { value: '6' } })
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: '资产多选' }))
+    fireEvent.click(await screen.findByTitle('教父（tt0068646）'))
+    fireEvent.click(screen.getByRole('button', { name: /创\s*建$/ }))
+
+    await waitFor(() => expect(postedBody()).toBeDefined())
+    expect(JSON.parse(postedBody()!)).toEqual({
+      dataset_root: '/data/MovieTags',
+      assets: ['tt0068646'],
+      mode: 'open',
       generation_batch: { scenes: 6, directories: 3 },
       web_memes_enabled: true,
     })
-    expect(await screen.findByText('已创建 1 个任务')).toBeInTheDocument()
-    // 成功后关弹窗并刷新列表
-    await waitFor(() => expect(listCallPaths()).toHaveLength(2))
-  })
 
-  it('创建弹窗：场景候选紧跟父影片且标注归并到影片（后端归并语义可见）', async () => {
-    mockApis()
-    renderGenerationTasks()
-    await screen.findByText('task-1')
-
+    // websearch：隐藏合批/目录/上限，改显供应商
     fireEvent.click(screen.getByRole('button', { name: '创建任务' }))
-    fireEvent.mouseDown(await screen.findByRole('combobox', { name: '资产多选' }))
-
-    const movieOption = await screen.findByTitle('星际穿越（a-movie）')
-    const sceneOption = await screen.findByTitle(/^星际穿越-场景2（a-scene）/)
-    // 场景标注归并语义（用户能预期任务列表里出现的是影片 asset_id）
-    expect(sceneOption.textContent).toContain('归并到所属影片')
-    // 同组内影片排在其场景之前：DOM 顺序即下拉展示顺序
-    expect(
-      movieOption.compareDocumentPosition(sceneOption) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy()
-  })
-
-  it('创建弹窗：未填策略时不携带 policy 字段（mode 默认开放）', async () => {
-    mockApis()
-    renderGenerationTasks()
-    await screen.findByText('task-1')
-
-    fireEvent.click(screen.getByRole('button', { name: '创建任务' }))
-    fireEvent.mouseDown(await screen.findByRole('combobox', { name: '资产多选' }))
-    fireEvent.click(await screen.findByTitle('星际穿越（a-movie）'))
+    fireEvent.click(screen.getByRole('radio', { name: '联网搜索' }))
+    expect(await screen.findByRole('combobox', { name: '联网搜索 API' })).toBeInTheDocument()
+    expect(screen.queryByRole('spinbutton', { name: '每批场景数（j）' })).not.toBeInTheDocument()
+    expect(screen.queryByText('最大标签数')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /创\s*建$/ }))
 
-    await waitFor(() => expect(postedBody('/api/v1/generation/tasks')).toBeDefined())
-    expect(JSON.parse(postedBody('/api/v1/generation/tasks')!)).toEqual({
-      asset_ids: ['a-movie'],
-      mode: 'open',
+    await waitFor(() => {
+      const bodies = mockedApiFetch.mock.calls
+        .filter(([p, init]) => p === '/api/v1/generation/runs' && init?.method === 'POST')
+        .map((call) => String((call[1] as RequestInit).body))
+      expect(bodies).toHaveLength(2)
+      expect(JSON.parse(bodies[1])).toEqual({
+        dataset_root: '/data/MovieTags',
+        assets: null,
+        mode: 'websearch',
+        policy: { search_provider: 'bocha' },
+      })
     })
   })
 
-  it('创建失败（资产无识别内容 422）：透出后端 detail 且不关弹窗', async () => {
-    mockApis()
-    mockedApiFetch.mockImplementation(async (path: string, init?: RequestInit) => {
-      if (init?.method === 'POST' && path === '/api/v1/generation/tasks') {
-        throw new ApiError(422, '资产 a-movie 无识别内容')
-      }
-      if (path.startsWith('/api/v1/generation/tasks')) return TASKS
-      if (path === '/api/v1/assets' || path.startsWith('/api/v1/assets?')) return ASSETS
-      if (path.startsWith('/api/v1/tags?')) return { items: [], total: 0 }
-      throw new Error(`未预期的请求：${init?.method ?? 'GET'} ${path}`)
-    })
+  it('创建失败（数据集不存在 422）：透出后端 detail 且不关弹窗不刷新', async () => {
+    mockApis({ runs: STABLE_RUNS, createError: new ApiError(422, '数据集不存在或不可读') })
     renderGenerationTasks()
-    await screen.findByText('task-1')
+    await screen.findByText('run-20261208-120000-aa01')
 
     fireEvent.click(screen.getByRole('button', { name: '创建任务' }))
-    fireEvent.mouseDown(await screen.findByRole('combobox', { name: '资产多选' }))
-    fireEvent.click(await screen.findByTitle('星际穿越（a-movie）'))
     fireEvent.click(screen.getByRole('button', { name: /创\s*建$/ }))
 
-    expect(await screen.findByText('资产 a-movie 无识别内容')).toBeInTheDocument()
+    expect(await screen.findByText('数据集不存在或不可读')).toBeInTheDocument()
+    // 弹窗保持打开（标题仍可见）且列表未刷新
+    expect(screen.getByText('创建生成任务')).toBeInTheDocument()
+    expect(listCallCount()).toBe(1)
   })
+})
 
-  it('行展开详情：results 列表（来源/审核状态/置信度/相关度/证据）与版本展示', async () => {
-    mockApis()
-    renderGenerationTasks()
-    await screen.findByText('task-1')
-
-    // 展开第一行（task-1）
+describe('GenerationTasks run 详情（行展开）', () => {
+  /** 展开指定行（第一处展开图标）。 */
+  async function expandFirstRow() {
     const expandIcon = document.querySelector('.ant-table-row-expand-icon')
     expect(expandIcon).not.toBeNull()
     fireEvent.click(expandIcon as Element)
-
-    // 详情端点按 task_id 请求
+    // 详情端点按 run_id 请求
     await waitFor(() => {
       expect(
-        mockedApiFetch.mock.calls.some(([p]) => p === '/api/v1/generation/tasks/task-1'),
+        mockedApiFetch.mock.calls.some(([p]) => p === '/api/v1/generation/runs/run-20261208-120000-aa01'),
       ).toBe(true)
     })
-    // open 行：标签名/来源/审核状态/置信度/相关度/证据描述与时间戳
+  }
+
+  it('结果表来自磁盘正典：无审核状态列，目录给 dir_id，粒度/置信度/证据照常', async () => {
+    mockApis({ runs: STABLE_RUNS })
+    renderGenerationTasks()
+    await screen.findByText('run-20261208-120000-aa01')
+    await expandFirstRow()
+
     expect(await screen.findByText('主角争执')).toBeInTheDocument()
     const openRow = screen.getByText('主角争执').closest('tr')!
-    expect(within(openRow).getByText('待审核')).toBeInTheDocument()
+    // 无任何审核状态 UI（列头与单元格）
+    expect(screen.queryByText('审核状态')).not.toBeInTheDocument()
+    expect(within(openRow).queryByText('待审核')).not.toBeInTheDocument()
+    expect(screen.queryByText('已通过')).not.toBeInTheDocument()
     expect(screen.getByText('0.92')).toBeInTheDocument()
     expect(screen.getByText('0.87')).toBeInTheDocument()
     expect(screen.queryByText('主角争执推搡')).not.toBeInTheDocument()
@@ -476,50 +478,62 @@ describe('GenerationTasks 生产任务页', () => {
     const drawer = await screen.findByRole('dialog')
     expect(within(drawer).getByText('主角争执推搡')).toBeInTheDocument()
     expect(within(drawer).getByText('01:05 - 01:11')).toBeInTheDocument()
-    expect(within(drawer).getByText('开放')).toBeInTheDocument()
-    expect(within(openRow).queryByText('主角争执推搡')).not.toBeInTheDocument()
-    // closed 行：已通过，relevance/confidence 双 null 兜底
+    // 释义（candidate_description）与生成理由进 Drawer；来源为模型生成
+    expect(within(drawer).getByText('主角之间的对抗关系')).toBeInTheDocument()
+    expect(within(drawer).getByText('贯穿全片的对抗主线')).toBeInTheDocument()
+    expect(within(drawer).getByText('模型生成')).toBeInTheDocument()
+    // closed（catalog）行：relevance null 兜底
     const closedRow = screen.getByText('犯罪').closest('tr')!
-    expect(within(closedRow).getByText('已通过')).toBeInTheDocument()
-    expect(screen.getAllByText('暂无')).toHaveLength(2)
-    // 详情头部：模型/Prompt 版本展示
+    expect(within(closedRow).getByText('暂无')).toBeInTheDocument()
+    // 详情头部：模型/Prompt 版本与进度展示
     expect(screen.getByText('mock-vision-v1')).toBeInTheDocument()
     expect(screen.getByText('p1')).toBeInTheDocument()
-    // 目录列给全层级路径（不是只有末级名），粒度列给中文
-    expect(within(openRow).getByText('内容特征标签/细分题材')).toBeInTheDocument()
+    expect(screen.getByText('完成 3 / 3，失败 0')).toBeInTheDocument()
+    // 目录列给 dir_id（正典行只有目录 id，无全层级路径）
+    expect(within(openRow).getByText('dir_theme')).toBeInTheDocument()
     expect(within(openRow).getByText('整片')).toBeInTheDocument()
-    expect(within(closedRow).getByText('内容特征标签/主类型')).toBeInTheDocument()
+    // 进度表：progress 尾行（成功/失败 Tag 与产出数）
+    expect(screen.getByText('tt0068646')).toBeInTheDocument()
+    expect(screen.getByText('tt0111161')).toBeInTheDocument()
+    expect(screen.getByText('ValueError: 坏行')).toBeInTheDocument()
   })
 
-  it('开放任务详情共享生产审计，并在影片折叠标题显示耗时', async () => {
+  it('open 模式详情双 Tab：逐片审计（按资产聚合）与生成结果互切', async () => {
     mockApis({
+      runs: [RUNS[1]],
       detail: {
-        ...DETAIL,
-        mode: 'open',
-        asset_title: '试验影片',
-        started_at: '2026-10-30T08:30:01',
-        elapsed_ms: 4000,
+        ...RUNS[1],
+        progress: [{ asset_id: 'tt0068646', ok: true, produced: 4, error: null, elapsed_ms: 800 }],
         audit: {
-          merged: [{ tag: '竞逐意象', description: '反复出现的争夺意象', stage: 2 }],
-          verdicts: [{ tag: '竞逐意象', relevance: 4, semantics: 4, value: null }],
-          accepted: [{ tag: '竞逐意象', dir_path: '内容 / 主题', target_type: 'content' }],
+          tt0068646: {
+            merged: [{ tag: '竞逐意象', description: '反复出现的争夺意象', stage: 2 }],
+            verdicts: [{ tag: '竞逐意象', relevance: 4, semantics: 4, value: null }],
+            accepted: [{ tag: '竞逐意象', dir_path: '内容 / 主题', target_type: 'content' }],
+          },
         },
       },
     })
     renderGenerationTasks()
-    await screen.findByText('task-1')
+    await screen.findByText('run-20261208-130000-bb02')
+    // 唯一行（failed open run）展开
     fireEvent.click(document.querySelector('.ant-table-row-expand-icon') as Element)
-    const movie = await screen.findByRole('button', { name: /试验影片.*耗时 4 秒/ })
+
+    // 审计 Tab 默认激活：折叠标题给资产名（正典行的 asset_name），审计表渲染
+    const movie = await screen.findByRole('button', { name: /教父/ })
     expect(movie).toBeVisible()
     expect(screen.getByText('竞逐意象')).toBeVisible()
     expect(screen.getByText('反复出现的争夺意象')).toBeVisible()
     expect(screen.getByText('内容 / 主题')).toBeVisible()
-    expect(screen.getByText('无法判断')).toBeVisible()
-    expect(screen.getByText('2026-10-30 08:30:01')).toBeVisible()
+    // 切到生成结果 Tab：正典结果表出现；审计面板仍在 DOM 但已隐藏
+    // （antd Tabs 切换后保留已渲染面板，以 aria-hidden 断言）
+    fireEvent.click(screen.getByRole('tab', { name: /生成结果/ }))
+    expect(await screen.findByText('主角争执')).toBeInTheDocument()
+    const auditPane = screen.getByText('反复出现的争夺意象').closest('[role="tabpanel"]')
+    expect(auditPane?.getAttribute('aria-hidden')).toBe('true')
   })
 
   it('详情里点标签名：跳资产详情并带首个证据场景位置', async () => {
-    mockApis()
+    mockApis({ runs: STABLE_RUNS })
     render(
       <MemoryRouter initialEntries={['/tasks']}>
         <Routes>
@@ -529,22 +543,12 @@ describe('GenerationTasks 生产任务页', () => {
         </Routes>
       </MemoryRouter>,
     )
-    await screen.findByText('task-1')
+    await screen.findByText('run-20261208-120000-aa01')
     fireEvent.click(document.querySelector('.ant-table-row-expand-icon') as Element)
     const link = await screen.findByText('主角争执')
 
     fireEvent.click(link)
 
     expect(await screen.findByText('资产详情占位')).toBeInTheDocument()
-  })
-
-  it('列表加载失败：渲染错误提示（透出错误文案）', async () => {
-    mockedApiFetch.mockImplementation(async () => {
-      throw new Error('后端不可用')
-    })
-    renderGenerationTasks()
-
-    expect(await screen.findByText('生产任务列表加载失败')).toBeInTheDocument()
-    expect(screen.getByText('后端不可用')).toBeInTheDocument()
   })
 })

@@ -18,7 +18,7 @@ import type {
   RunStatus,
 } from './eval'
 import type { OpenGenerationBatch } from './openGenerationBatch'
-import type { GenerationPolicyPayload } from './tasks'
+import type { GenerationPolicyPayload } from './generationRuns'
 
 // 共享形状（与闭环后端契约逐一相同）经本模块转出口，页面侧一处 import：
 export type { DatasetInfo, DatasetRootInfo, MovieRef, MovieSelection, RunStatus }
