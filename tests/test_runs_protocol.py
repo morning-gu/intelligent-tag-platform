@@ -162,6 +162,28 @@ def test_list_runs_scans_meta_and_skips_bad_dirs(tmp_path):
     assert list_runs(tmp_path / "no-such-root") == []
 
 
+def test_list_runs_with_ids_fills_missing_run_id_from_dirname(tmp_path):
+    """list_runs_with_ids（Task 7 消费侧）：meta 缺 run_id 回填目录名
+    （setdefault——已有值不覆盖）；坏目录同 list_runs 跳过。"""
+    from tagplatform.services.runs.protocol import list_runs_with_ids
+
+    root = tmp_path / "outputs"
+    _, good1 = create_run_dir(root)
+    write_meta(good1, {"status": "succeeded"})  # 缺 run_id：回填目录名
+    _, good2 = create_run_dir(root)
+    write_meta(good2, {"run_id": "custom-id", "status": "running"})  # 已有：不覆盖
+    create_run_dir(root)  # 无 meta：跳过
+
+    runs = list_runs_with_ids(root)
+    by_status = {r["status"]: r for r in runs}
+    assert by_status["succeeded"]["run_id"] == good1.name
+    assert by_status["running"]["run_id"] == "custom-id"
+    assert len(runs) == 2
+    # list_runs 本体不回填（原契约不变：缺 run_id 的 meta 原样返回）
+    plain = [r for r in list_runs(root) if r["status"] == "succeeded"]
+    assert "run_id" not in plain[0]
+
+
 # ---------------------------------------------------------------- resolve_run_file
 
 _WHITELIST = ("meta.json", "results.json", "progress.jsonl")

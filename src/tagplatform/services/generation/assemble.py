@@ -160,16 +160,21 @@ class AssemblyContext:
     producer: TagProducer
 
 
-def load_assembly_context(mode: str, policy_json: str = "") -> AssemblyContext:
+def load_assembly_context(mode: str, policy_json: str = "",
+                           library: TagLibrary | None = None) -> AssemblyContext:
     """装配第一级：库加载 + 策略解析 + producer 分发 + 模板常量读取。
 
-    装配层唯一 DB 交互点：try_load_library 经全局绑定引擎（Task 4 起
-    无 session 形参——库在任务开始时按内容指纹加载，命中缓存即复用
-    旧视图）。prompt 走 get_prompt 本地常量（无 DB）。异常语义不变：
-    坏 policy JSON、未注册 mode 原样外抛。
+    装配层唯一 DB 交互点：`library` 形参（Task 7 控制者裁决 R1）缺省 None
+    时经全局绑定引擎 `try_load_library`（活库语义——Task 4 起无 session
+    形参，库在任务开始时按内容指纹加载，命中缓存即复用旧视图）；生成
+    run 执行器显式传 `TagLibraryRepository.load_snapshot()` 的快照——
+    装配前一次库读取，run 执行序列的核心循环因此零 DB。prompt 走
+    get_prompt 本地常量（无 DB）。异常语义不变：坏 policy JSON、未注册
+    mode 原样外抛。
     """
-    # 标签库加载（执行时刻的库；JSON 读取有内容指纹缓存）
-    library = try_load_library()
+    # 标签库加载：显式快照优先（R1）；None = 内部经绑定引擎加载（现行为）
+    if library is None:
+        library = try_load_library()
     # 策略解析（空 policy_json → 默认）
     raw_policy = (policy_json or "").strip()
     policy_fields = json.loads(raw_policy) if raw_policy else {}

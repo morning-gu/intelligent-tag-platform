@@ -135,8 +135,8 @@ def read_results(run_dir: Path) -> list[dict]:
     return data if isinstance(data, list) else []
 
 
-def list_runs(root: Path) -> list[dict]:
-    """扫 root 下各 run 目录的 meta.json → meta 列表（目录名降序）。
+def _scan_run_dirs(root: Path) -> list[tuple[Path, dict]]:
+    """扫 root 下各 run 目录 → `(run 目录, meta)` 对（目录名降序）。
 
     坏目录（meta 缺失/坏 JSON/非 dict）与非目录条目一律跳过；root 不
     存在 → []。排序按目录名降序——run_id 内嵌时间戳，名字序即时间序
@@ -149,11 +149,34 @@ def list_runs(root: Path) -> list[dict]:
                          key=lambda entry: entry.name, reverse=True)
     except OSError:
         return []
-    metas = []
+    scanned: list[tuple[Path, dict]] = []
     for entry in entries:
         meta = read_meta(entry)
         if meta is not None:
-            metas.append(meta)
+            scanned.append((entry, meta))
+    return scanned
+
+
+def list_runs(root: Path) -> list[dict]:
+    """扫 root 下各 run 目录的 meta.json → meta 列表（目录名降序）。
+
+    坏目录（meta 缺失/坏 JSON/非 dict）与非目录条目一律跳过；root 不
+    存在 → []。排序语义与容错见 `_scan_run_dirs`。
+    """
+    return [meta for _entry, meta in _scan_run_dirs(root)]
+
+
+def list_runs_with_ids(root: Path) -> list[dict]:
+    """同 `list_runs`，但 meta 缺 `run_id` 键时回填目录名（setdefault）。
+
+    Task 7 消费侧裁定：列表消费方（编排层 runs 端点）以 run_id 定位
+    详情与产物，历史/手写的 meta 可能缺该键——目录名即缺省身份
+    （run 目录名 = run_id 是 create_run_dir 的创建约定）。
+    """
+    metas: list[dict] = []
+    for entry, meta in _scan_run_dirs(root):
+        meta.setdefault("run_id", entry.name)
+        metas.append(meta)
     return metas
 
 

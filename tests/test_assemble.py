@@ -68,10 +68,29 @@ def test_build_spec_pure_memory(monkeypatch, content_fixture):
 
 
 def test_load_assembly_context_has_no_session_param():
-    """装配函数无 session 形参（Task 4）：DB 交互经全局绑定引擎。"""
+    """装配函数无 session 形参（Task 4）：DB 交互经全局绑定引擎或显式
+    库快照形参（Task 7 R1——`library` 缺省 None = 内部经绑定引擎加载）。"""
     params = inspect.signature(load_assembly_context).parameters
     assert "session" not in params
-    assert list(params) == ["mode", "policy_json"]
+    assert list(params) == ["mode", "policy_json", "library"]
+    assert params["library"].default is None
+
+
+def test_load_explicit_library_skips_internal_load(monkeypatch):
+    """R1：显式传 library（生成 run 的装配快照）时不再内部加载——
+    核心循环零 DB 的结构保证；None 时照旧经全局绑定引擎。"""
+    calls: list[tuple] = []
+    monkeypatch.setattr(
+        assemble_mod, "try_load_library",
+        lambda *args: calls.append(args) or None)
+
+    sentinel = object()
+    context = load_assembly_context("closed", library=sentinel)
+    assert calls == []  # 显式快照：内部加载不发生
+    assert context.library is sentinel
+
+    load_assembly_context("closed")
+    assert calls == [()]  # 缺省路径：零实参全局引擎（原行为不变）
 
 
 def test_load_uses_global_engine_for_library(monkeypatch):
