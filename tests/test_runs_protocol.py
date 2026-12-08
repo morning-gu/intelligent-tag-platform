@@ -110,6 +110,25 @@ def test_read_progress_skips_bad_lines(tmp_path):
     assert read_progress(run_dir) == [{"tt": "tt1", "ok": True}]
 
 
+def test_read_progress_truncated_mid_multibyte_no_raise(tmp_path):
+    """截断在多字节字符中间的半写尾行（中文 JSON 进程中断的最常见形态）：
+    read_text 抛 UnicodeDecodeError（ValueError 子类），读侧必须吸收不外抛。
+
+    整文件 UTF-8 解码失败按坏文件口径整体回 []（与 read_meta /
+    read_results 捕 (OSError, ValueError) 对称——宁弃勿假）；行级坏 JSON
+    （合法 UTF-8）才走逐行跳过（上一用例）。
+    """
+    _, run_dir = create_run_dir(tmp_path)
+    append_progress(run_dir, {"tt": "tt1", "ok": True})
+    append_progress(run_dir, {"tt": "tt2", "error": "网络超时"})
+    path = run_dir / "progress.jsonl"
+    raw = path.read_bytes()
+    # 截在「网」（3 字节 UTF-8）的第 1 字节之后：文件尾成非法 UTF-8
+    cut = raw.index("网络超时".encode("utf-8")) + 1
+    path.write_bytes(raw[:cut])
+    assert read_progress(run_dir) == []
+
+
 # ---------------------------------------------------------------- results
 
 def test_results_round_trip(tmp_path):

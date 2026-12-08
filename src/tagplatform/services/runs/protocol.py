@@ -97,10 +97,17 @@ def append_progress(run_dir: Path, record: dict) -> None:
 
 
 def read_progress(run_dir: Path) -> list[dict]:
-    """读 progress.jsonl：缺文件 → []；坏行/半写行跳过（不抛）。"""
+    """读 progress.jsonl：缺文件 → []；坏行/半写行跳过（不抛）。
+
+    整文件读侧与 read_meta / read_results 同口径捕 (OSError, ValueError)：
+    截断在多字节字符中间的半写尾行（中文 JSON 进程中断的常见形态）会让
+    整文件 UTF-8 解码失败，按坏文件整体回 []（宁弃勿假）；合法解码后的
+    行级坏 JSON 才走逐行跳过。
+    """
     try:
         lines = (Path(run_dir) / PROGRESS_NAME).read_text(encoding="utf-8").splitlines()
-    except OSError:
+    except (OSError, ValueError):
+        # UnicodeDecodeError ⊂ ValueError：多字节截断与缺文件同回 []
         return []
     rows: list[dict] = []
     for line in lines:
