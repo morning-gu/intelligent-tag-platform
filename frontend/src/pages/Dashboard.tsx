@@ -121,6 +121,9 @@ export default function Dashboard() {
             size={{ height: 6 }}
             strokeColor="var(--accent)"
           />
+          <div className="ui-stat-foot">
+            <span>含场景或来源佐证占比</span>
+          </div>
         </section>
 
         <section className="ui-stat-card" aria-label="生成质量">
@@ -136,6 +139,9 @@ export default function Dashboard() {
             size={{ height: 6 }}
             strokeColor="#16a34a"
           />
+          <div className="ui-stat-foot">
+            <span>开放新词人工复核通过率</span>
+          </div>
         </section>
 
         <section className="ui-stat-card" aria-label="审核动作分布">

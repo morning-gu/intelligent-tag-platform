@@ -798,6 +798,19 @@ details details {
   box-shadow: var(--shadow-surface);
 }
 
+.ant-tabs,
+.ant-tabs-content-holder,
+.ant-tabs-content,
+.ant-tabs-tabpane {
+  width: 100%;
+  min-width: 0;
+}
+
+.ant-table-wrapper {
+  width: 100%;
+  min-width: 0;
+}
+
 .ant-table-wrapper .ant-table-content {
   overflow-x: auto;
 }
@@ -806,7 +819,13 @@ details details {
   font-weight: 600;
   font-size: 12.5px;
   letter-spacing: 0.01em;
-  white-space: nowrap;
+  white-space: nowrap !important;
+}
+
+.ant-tooltip .ant-tooltip-inner,
+.ant-tooltip .ant-tooltip-container {
+  background: #0f172a !important;
+  color: #f8fafc !important;
 }
 
 .ant-modal-content,
@@ -1011,6 +1030,11 @@ details details {
   grid-template-columns: 280px minmax(0, 1fr);
   gap: 16px;
   align-items: start;
+  width: 100%;
+  min-width: 0;
+}
+
+.ui-split > * {
   min-width: 0;
 }
 

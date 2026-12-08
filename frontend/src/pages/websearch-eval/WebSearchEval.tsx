@@ -80,7 +80,8 @@ interface WebSearchEvalFormValues {
 }
 
 function metricText(v: number | null): string {
-  return v === null ? '暂无' : String(v)
+  if (v === null) return '暂无'
+  return Number.isInteger(v) ? String(v) : String(Number(v.toFixed(4)))
 }
 
 const columns: NonNullable<TableProps<WebSearchRunSummary>['columns']> = [

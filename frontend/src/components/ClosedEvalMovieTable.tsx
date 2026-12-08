@@ -223,7 +223,7 @@ export function RunFunnelSummary({ rows }: { rows: MovieSummaryRow[] }): JSX.Ele
           <Typography.Text type="secondary" data-testid="run-funnel-survival">
             {survival === null
               ? `每片存活率 ${NA}`
-              : `每片存活率 min ${survival.min} · 中位 ${survival.median} · max ${survival.max}`}
+              : `每片存活率 min ${na(survival.min)} · 中位 ${na(survival.median)} · max ${na(survival.max)}`}
           </Typography.Text>
           <Typography.Text type="secondary" data-testid="run-funnel-coverage">
             {`合计覆盖 ${agg.n_movies} 部 / 共 ${rows.length} 部`}
