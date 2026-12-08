@@ -103,8 +103,10 @@ search_path 隔离 + client_encoding=UTF8）曾实跑 236 标签入库，不在 
 - **`test_engines.py` 更新**：现断言"未注册 postgresql 抛 ValueError"的用例改写为
   注册后行为。
 - **清扫范围**：alembic/versions 旧 24 条 + `tests/test_migrations.py`（655 行）+
-  `scripts/` 下过时数据割接脚本（backfill_asset_tags.py / migrate_closed_reports.py
-  ——计划阶段逐个核实确属旧 schema 遗物再删）+ 全仓 alembic 历史链注释与 deploy/
+  `scripts/backfill_asset_tags.py`（核实为旧 schema 遗物、零引用，删除）；
+  **`scripts/migrate_closed_reports.py` 经核实保留**（磁盘侧报告格式一次性迁移
+  工具，非旧 schema 遗物——带活测试与 docs/eval.md 产品文档引用，退役属另行
+  决策）+ 全仓 alembic 历史链注释与 deploy/
   README/docs 引用改口径。`tests/test_smoke_fresh_db.py` 只改注释口径。
 - **未来迁移的移植纪律**：双方言、无 SQLite 专属函数；downgrade 照仓库惯例继续写
   （Gauss 线上降级场景少，但不禁止）。

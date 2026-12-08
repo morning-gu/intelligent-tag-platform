@@ -445,18 +445,18 @@ git commit -m "test(storage): Gauss 彩排门禁——rehearsal schema 全链升
 ### Task 5: 旧割接脚本清扫 + 切换 runbook
 
 **Files:**
-- Delete: `scripts/backfill_asset_tags.py`、`scripts/migrate_closed_reports.py`（均一次性脚本：前者补写旧 FK 时代 pre→asset 差额（0023 已清空相关存量，对象不存在）；后者 2026-12-01 报告重设计一次性回填，目标 run 已迁移完毕）
+- Delete: `scripts/backfill_asset_tags.py`（零引用、旧 FK 时代补数对象已随 0023 清空——真遗物）。**`scripts/migrate_closed_reports.py` 经核实保留**：磁盘侧报告格式一次性迁移工具，非旧 schema 遗物——带 7 个活测试（tests/test_migrate_closed_reports.py）与 docs/eval.md 产品文档引用，退役属另行决策。
 - Create: `deploy/gauss-switch-runbook.md`
 - Modify: `README.md:16` 附近、`deploy/deploy.md:157-158,184`、`docs/table_design.md` 尾注
 
 **Interfaces:**
-- Consumes: 无代码依赖（两个脚本均 standalone，`sys.path` 自插入，无 import 方）。
+- Consumes: 无代码依赖（backfill_asset_tags standalone，`sys.path` 自插入，无 import 方）。
 - Produces: runbook = Task 6 的执行脚本；文档口径与新链一致。
 
 - [ ] **Step 1: 核实并删除脚本**
 
-Run: `grep -rn "backfill_asset_tags\|migrate_closed_reports" --include='*.py' --include='*.md' src/ tests/ deploy/ README.md docs/ | grep -v superpowers`
-Expected: 除脚本自身与历史 spec/plan 外零引用 → `git rm scripts/backfill_asset_tags.py scripts/migrate_closed_reports.py`
+Run: `grep -rn "backfill_asset_tags" --include='*.py' --include='*.md' src/ tests/ deploy/ README.md docs/ | grep -v superpowers`
+Expected: 除脚本自身与历史 spec/plan 外零引用 → `git rm scripts/backfill_asset_tags.py`
 
 - [ ] **Step 2: 写 runbook（deploy/gauss-switch-runbook.md）**
 
@@ -482,7 +482,7 @@ Run: `.venv/bin/python -m pytest -q`（全绿）；`grep -rn "0024" deploy/ READ
 
 ```bash
 git add -A scripts/ deploy/ README.md docs/table_design.md
-git commit -m "chore(deploy): 旧割接脚本退役与 Gauss 切换 runbook 入库"
+git commit -m "chore(deploy): backfill_asset_tags 退役与 Gauss 切换 runbook 入库"
 ```
 
 ### Task 6: 上线切换执行（ops，需用户在场确认）
