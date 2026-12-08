@@ -46,6 +46,7 @@ from tagplatform.orchestration._shared import (
     run_sync_import,
 )
 from tagplatform.services.runs.protocol import list_runs
+from tagplatform.tasks.tag_import import ACTIVE_IMPORT_STATUSES
 from tagplatform.services.tags.library import parse_aliases, try_load_library
 from tagplatform.services.tags.reset import clear_library
 from tagplatform.settings import Settings
@@ -496,15 +497,16 @@ def _running_generation_runs(settings: Settings) -> int:
 def clear_tag_library(session: Session, settings: Settings) -> ClearResultOut:
     """③ 清空标签库：级联全部标签数据；批次号与 run 产物幸存（磁盘正典）。
 
-    守卫（删除前）：running 生成 run → 409（spec §3.3——只有正在执行的
-    写方挡路；导入已同步化（T9）、账号已配置化（T11），无其余 DB 在途
-    写方）。
+    后台导入排队或执行时，清空会与导入写入互相覆盖，返回 409。
     """
     running = _running_generation_runs(settings)
     if running > 0:
         raise HTTPException(
             status_code=409,
             detail=f"有 {running} 个生成 run 正在执行，请先等待其完成")
+    if any(task.get("status") in ACTIVE_IMPORT_STATUSES
+           for task in list_runs(Path(settings.tag_import_output_root))):
+        raise HTTPException(status_code=409, detail="请等待后台标签导入完成后再清空标签库")
     counts = clear_library(session)
     return ClearResultOut(ok=True, counts=ClearCountsOut(**counts))
 

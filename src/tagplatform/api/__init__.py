@@ -52,6 +52,7 @@ from tagplatform.capabilities.embed import Embedder, build_embedder
 from tagplatform.capabilities.llm import make_llm_client
 from tagplatform.settings import Settings, get_settings
 from tagplatform.tasks import TaskExecutor, reset_orphan_runs
+from tagplatform.tasks.tag_import import TagImportExecutor
 
 
 def _configure_logging(settings: Settings) -> None:
@@ -166,14 +167,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        """启动：executor 构建 + 生成 run 孤儿复位；关停：线程池等待在途任务。"""
+        """启动与关闭生成、标签导入执行器。"""
         app.state.executor = TaskExecutor(
             app.state.session_factory, app.state.llm, app.state.embedder,
             workers=settings.generation_workers,
             prompt_sample_dir=settings.mtg_prompt_sample_dir, settings=settings)
         try:
             reset_orphan_runs(settings.generation_output_root)
-            yield
+            app.state.tag_import_executor = TagImportExecutor(
+                settings.tag_import_output_root, app.state.session_factory, app.state.embedder)
+            try:
+                yield
+            finally:
+                app.state.tag_import_executor.shutdown()
         finally:
             app.state.executor.shutdown()
 
