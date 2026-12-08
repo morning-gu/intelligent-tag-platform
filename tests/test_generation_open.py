@@ -17,6 +17,8 @@ import json
 from concurrent.futures import Future
 from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from conftest import MOCK_EMBEDDER, MOCK_LLM
@@ -675,6 +677,67 @@ def test_open_web_search_uses_complete_film_summary(content_fixture, monkeypatch
     settings = Settings(_env_file=None, mtg_modalities="script")
     candidates, audit = web_candidates._discover(settings, content_fixture, [], "qianfan", float("inf"))
     assert candidates == [] and audit["status"] == "completed"
+
+
+_VALID_WEB_BINDING = ' {"bindings":[{"id":"web-1","dir_id":"dir_theme","level":"highlight","desc":"名场面"}]} '
+
+
+@pytest.mark.parametrize(("responses", "status"), [
+    ([(_VALID_WEB_BINDING, "stop")], "completed"),
+    ([("  \n", "stop"), (_VALID_WEB_BINDING, "stop")], "completed"),
+    ([(_VALID_WEB_BINDING, "length"), (_VALID_WEB_BINDING, "stop")], "completed"),
+    ([('{"bindings":[{"desc":"未闭合', "stop"), (_VALID_WEB_BINDING, "stop")], "completed"),
+    ([("", "length"), ('{"bindings":[', None)], "failed"),
+    ([('{"unexpected":[]}', "stop")], "failed"),
+], ids=["success", "empty", "length", "unmarked-truncation", "retry-exhausted", "wrong-schema"])
+def test_web_binding_retry_and_raw_response_audit(content_fixture, monkeypatch, responses, status):
+    submitted = {
+        "term": "测试热梗", "hint": "名场面称呼", "category": "film_derived", "scope": "this_film",
+        "film_link": "影片里的名场面", "usage_claim": "观众讨论", "confidence": "corroborated",
+        "evidence": [{"url": "https://example.com/a", "title": "影评", "quotation": "用法原文"}],
+    }
+    monkeypatch.setattr(movie_memes, "run_search", lambda *_: {"candidates": [submitted]})
+
+    streams = []
+    for raw, finish_reason in responses:
+        parts = [SimpleNamespace(delta=SimpleNamespace(content=part), finish_reason=None)
+                 for part in (raw[:5], raw[5:])]
+        parts.append(SimpleNamespace(delta=SimpleNamespace(content=None), finish_reason=finish_reason))
+        streams.append(nullcontext([SimpleNamespace(model="test-model", choices=[part]) for part in parts]))
+    create = Mock(side_effect=streams)
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    monkeypatch.setattr(movie_memes, "model_client", lambda _: nullcontext(client))
+    settings = Settings(_env_file=None, use_mock_llm=False, mtg_judge_enabled=True,
+                        mtg_web_memes_provider="qianfan", baidu_search_api_key="test")
+    search = web_candidates.start_web_search(
+        settings, content_fixture, [{"dir_id": "dir_theme"}], object(), enabled=True)
+    tags = search.collect()
+
+    assert search.audit["status"] == status
+    assert [tag.tag for tag in tags] == (["测试热梗"] if status == "completed" else [])
+    limits = [24000, 32000][:len(responses)]
+    assert [invocation.kwargs["max_tokens"] for invocation in create.call_args_list] == limits
+    calls = search.audit["binding_calls"]
+    assert [(call["raw"], call["finish_reason"]) for call in calls] == responses
+    assert [call["max_tokens"] for call in calls] == limits
+    assert [call["attempt"] for call in calls] == list(range(len(responses)))
+    assert [("parse_error" in call) for call in calls] == [
+        i < len(responses) - 1 or status == "failed" for i in range(len(responses))
+    ]
+    assert all(call["ok"] and call["elapsed_ms"] >= 0 for call in calls)
+
+
+def test_web_search_timeout_preserves_completed_binding_attempt():
+    running = Future()
+    assert running.set_running_or_notify_cancel()
+    first_call = {"raw": "", "finish_reason": "length", "max_tokens": 24000}
+    calls = [first_call]
+    search = WebSearch({"status": "running"}, future=running, binding_calls=calls)
+
+    assert search.collect() == []
+    assert search.audit["status"] == "timeout"
+    calls.append({"max_tokens": 32000})
+    assert search.audit["binding_calls"] == [first_call]
 
 
 def test_web_search_timeout_cancels_pending_work():

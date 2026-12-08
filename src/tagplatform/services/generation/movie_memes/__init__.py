@@ -340,12 +340,12 @@ def model_client(session: SearchSession):
 
 
 def complete_json(client, session: SearchSession, messages: list[dict], *, max_tokens: int = 16000,
-                  attempt: int = 0) -> str:
+                  attempt: int = 0, capture: dict | None = None) -> str:
     record = {"attempt": attempt, "model": session.trace["requested_model"]}
     session.trace.setdefault("model_calls", []).append(record)
     started = time.perf_counter()
     try:
-        content = _complete_json(client, session, messages, max_tokens=max_tokens)
+        content = _complete_json(client, session, messages, max_tokens=max_tokens, capture=capture)
     except Exception as exc:
         record.update(ok=False, error=type(exc).__name__)
         raise
@@ -354,12 +354,16 @@ def complete_json(client, session: SearchSession, messages: list[dict], *, max_t
         return content
     finally:
         record["elapsed_ms"] = round((time.perf_counter() - started) * 1000)
+        if capture is not None:
+            capture.update(record, max_tokens=max_tokens)
 
 
-def _complete_json(client, session: SearchSession, messages: list[dict], *, max_tokens: int) -> str:
+def _complete_json(client, session: SearchSession, messages: list[dict], *, max_tokens: int,
+                   capture: dict | None) -> str:
     from openai import APIError
 
     parts = []
+    finish_reason = None
     models = set(session.trace["reported_models"])
     try:
         with client.chat.completions.create(
@@ -369,16 +373,22 @@ def _complete_json(client, session: SearchSession, messages: list[dict], *, max_
             response_format={"type": "json_object"},
         ) as stream:
             for chunk in stream:
-                session.request_timeout(100.0)
                 if chunk.model:
                     models.add(chunk.model)
                 for choice in chunk.choices:
                     if choice.delta.content:
                         parts.append(choice.delta.content)
+                    if capture is not None and choice.finish_reason is not None:
+                        finish_reason = choice.finish_reason
+                session.request_timeout(100.0)
     except APIError as exc:
         raise ValueError(f"模型请求失败（{type(exc).__name__}）") from exc
+    finally:
+        raw = "".join(parts)
+        if capture is not None:
+            capture.update(raw=raw, finish_reason=finish_reason)
     session.trace["reported_models"] = sorted(models)
-    content = "".join(parts).strip()
+    content = raw.strip()
     lines = content.splitlines()
     if len(lines) >= 2 and lines[0] in ("```json", "```") and lines[-1] == "```":
         return "\n".join(lines[1:-1])
