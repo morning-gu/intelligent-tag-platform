@@ -3,8 +3,10 @@
 # v2 起标签库就是 tag_catalog / tag_define 两张正式表，早期
 # data/taglibrary/*.json（JSON 库）已删除，不再有需要入库的种子文件。
 data/*
+data
 __pycache__/
 .venv/
+.venv
 *.db
 dist/
 
