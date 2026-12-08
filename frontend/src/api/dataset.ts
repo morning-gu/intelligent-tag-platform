@@ -17,10 +17,13 @@ export interface DatasetRootInfo {
   is_default: boolean
 }
 
-/** 可浏览资产清单行（目录名 asset_id + content 标题，读不出回退目录名）。 */
+/** 可浏览资产清单行（目录名 asset_id、标题、时长、角色数、场景数）。 */
 export interface DatasetAsset {
   asset_id: string
   title: string
+  duration_ms?: number | null
+  character_count?: number
+  scene_count?: number
 }
 
 /** 场景展示子集（getAsset 拍平后的消费形态：time_range → start_ms/end_ms）。

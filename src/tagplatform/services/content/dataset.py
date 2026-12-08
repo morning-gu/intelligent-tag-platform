@@ -38,14 +38,17 @@ __all__ = ["AssetSummary", "DatasetReader", "load_dataset_content"]
 
 @dataclass(frozen=True)
 class AssetSummary:
-    """资产摘要行：目录名（asset_id）+ 显示标题（空标题回退目录名）。
+    """资产摘要行：目录名（asset_id）、显示标题及基本统计（时长/角色数/场景数）。
 
     `list_asset_summaries` 的产物与缓存载荷——列表页/生成弹窗的资产
-    清单只需要这两个字段，无需整份 ContentJSON。
+    清单只需要这些摘要字段，无需整份 ContentJSON。
     """
 
     asset_id: str
     title: str
+    duration_ms: int | None = None
+    character_count: int = 0
+    scene_count: int = 0
 
 
 def _rename_speak_id(data: dict) -> None:
@@ -158,16 +161,26 @@ class DatasetReader:
         return tuple(sorted(entries))
 
     def _scan_summaries(self) -> list[AssetSummary]:
-        """单遍解析（不碰缓存）：扫 → 逐份解析 → 过滤与标题一次拿全。"""
+        """单遍解析（不碰缓存）：扫 → 逐份解析 → 过滤与摘要一次拿全。"""
         summaries: list[AssetSummary] = []
         for path in sorted((self._root / "data").glob("*/content.json")):
             try:
-                title = (load_dataset_content(path).asset.title
-                         or path.parent.name)
+                content = load_dataset_content(path)
             except (OSError, ValueError):
                 continue  # 坏 JSON / 读不了：跳过该目录（宁缺勿崩）
-            summaries.append(AssetSummary(asset_id=path.parent.name,
-                                          title=title))
+            title = content.asset.title or path.parent.name
+            scenes = content.content.scenes
+            duration_ms = content.asset.duration_ms
+            if duration_ms is None and scenes:
+                max_end = max((s.time_range.end_ms for s in scenes), default=0)
+                duration_ms = max_end if max_end > 0 else None
+            summaries.append(AssetSummary(
+                asset_id=path.parent.name,
+                title=title,
+                duration_ms=duration_ms,
+                character_count=len(content.content.characters),
+                scene_count=len(scenes),
+            ))
         return summaries
 
     def load(self, asset_id: str) -> ContentJSON:

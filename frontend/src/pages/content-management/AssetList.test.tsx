@@ -20,9 +20,9 @@ const mockedApiFetch = vi.mocked(apiFetch)
 // ---------- 夹具（与后端 DatasetAssetOut 契约同形） ----------
 
 const ASSETS: DatasetAsset[] = [
-  { asset_id: 'tt0068646', title: '教父' },
-  { asset_id: 'tt0111161', title: '肖申克的救赎' },
-  { asset_id: 'movie_tt0110912', title: '低俗小说' },
+  { asset_id: 'tt0068646', title: '教父', duration_ms: 10_500_000, character_count: 12, scene_count: 45 },
+  { asset_id: 'tt0111161', title: '肖申克的救赎', duration_ms: 8_520_000, character_count: 8, scene_count: 30 },
+  { asset_id: 'movie_tt0110912', title: '低俗小说', duration_ms: null, character_count: 0, scene_count: 0 },
 ]
 
 const ROOT_INFO = { root: '/data/MovieTags', is_default: true }
@@ -90,8 +90,18 @@ describe('AssetList 数据集浏览', () => {
 
     expect(await screen.findByText('tt0068646')).toBeInTheDocument()
     expect(screen.getByText('教父')).toBeInTheDocument()
+    expect(screen.getByText('角色 12')).toBeInTheDocument()
+    expect(screen.getByText('场景 45')).toBeInTheDocument()
     expect(screen.getByText('tt0111161')).toBeInTheDocument()
     expect(screen.getByText('低俗小说')).toBeInTheDocument()
+    // 切换列表视图同样展示资产 ID、标题、时长、角色个数、场景个数
+    fireEvent.click(screen.getByText('列表视图'))
+    expect(await screen.findByText('角色个数')).toBeInTheDocument()
+    expect(screen.getByText('场景个数')).toBeInTheDocument()
+    expect(screen.getByText('时长')).toBeInTheDocument()
+    expect(screen.getByText('45')).toBeInTheDocument()
+    // 切回卡片视图
+    fireEvent.click(screen.getByText('卡片视图'))
     // 当前生效根展示服务端真相
     expect(screen.getByText(/当前生效：\/data\/MovieTags/)).toBeInTheDocument()
     // 点击切换目录气泡，根输入预填当前生效值
