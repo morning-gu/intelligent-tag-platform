@@ -1,10 +1,11 @@
-import { Button, Descriptions, Drawer, Space, Table, Tag, Tooltip, Typography } from 'antd'
+import { Button, Descriptions, Drawer, Space, Table, Tag, Typography } from 'antd'
 import type { TableProps } from 'antd'
 import { useState } from 'react'
 import type { OpenMovieAudit } from '../api/evalOpen'
 import type { GenerationRunResult } from '../api/generationRuns'
 import { formatTimestamp } from '../api/review'
 import { TARGET_TYPE_LABELS } from '../shared/labels'
+import { computeOpenNovelty, getNoveltyMeta, getRelevanceMeta } from '../shared/novelty'
 import { WebMemeEvidence } from './CandidateSourceTags'
 import './TaskTagResults.css'
 
@@ -50,26 +51,29 @@ function resolveOpenAuditExtras(
 }
 
 export default function TaskTagResults({
+  mode,
   results,
   openAudits,
   directoryPaths,
   sceneText,
 }: {
+  mode?: string
   results: GenerationRunResult[]
   openAudits?: Record<string, OpenMovieAudit>
   directoryPaths?: Record<string, string>
   sceneText?: Record<string, Record<string, string>>
 }) {
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
+  const isOpen = mode === 'open'
 
   const rows: ResultRow[] = results.map((result, index) => {
     const openAudit = openAudits?.[result.asset_id]
     const extras = resolveOpenAuditExtras(result, openAudit)
     const directoryLabel =
       result.dir_path ||
-      result.dir_name ||
       extras.dirPath ||
       (result.dir_id ? directoryPaths?.[result.dir_id] : undefined) ||
+      result.dir_name ||
       result.dir_id ||
       '未归属'
     const reasonText = result.generation_reason || extras.reason || null
@@ -92,15 +96,11 @@ export default function TaskTagResults({
       width: 170,
       render: (_, { result }) => (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-          <Text strong className="task-tag-ellipsis" title={result.tag_name}>
-            {result.tag_name}
-          </Text>
+          <Text strong>{result.tag_name}</Text>
           {result.candidate_description && (
-            <Tooltip title={result.candidate_description} placement="topLeft">
-              <Text type="secondary" className="task-tag-ellipsis" style={{ fontSize: 12 }}>
-                {result.candidate_description}
-              </Text>
-            </Tooltip>
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              {result.candidate_description}
+            </Text>
           )}
         </div>
       ),
@@ -108,14 +108,12 @@ export default function TaskTagResults({
     {
       title: '目录',
       key: 'directory',
-      width: 190,
+      width: 210,
       render: (_, row) =>
         row.directoryLabel === '未归属' ? (
           <Text type="secondary">未归属</Text>
         ) : (
-          <Tooltip title={row.directoryLabel} placement="topLeft">
-            <span className="task-tag-ellipsis">{row.directoryLabel}</span>
-          </Tooltip>
+          <span>{row.directoryLabel}</span>
         ),
     },
     {
@@ -129,15 +127,33 @@ export default function TaskTagResults({
       ),
     },
     {
-      title: '相关度',
+      title: isOpen ? '新颖度' : '相关度',
       key: 'relevance_score',
-      width: 82,
-      align: 'right',
-      render: (_, { result }) => (
-        <span className="ui-num">
-          {result.relevance_score != null ? result.relevance_score.toFixed(2) : '—'}
-        </span>
-      ),
+      width: 126,
+      render: (_, { result }) => {
+        const score = isOpen
+          ? computeOpenNovelty(result.relevance_score)
+          : result.relevance_score
+        if (score == null) {
+          return <Text type="secondary">—</Text>
+        }
+        const meta = isOpen ? getNoveltyMeta(score) : getRelevanceMeta(score)
+        return (
+          <span
+            className="ui-score-meter"
+            style={{
+              color: meta.color,
+              background: meta.bg,
+              borderColor: meta.border,
+            }}
+          >
+            <strong className="ui-num" style={{ fontSize: 12.5 }}>
+              {score.toFixed(2)}
+            </strong>
+            <span style={{ fontSize: 11, fontWeight: 600 }}>{meta.label}</span>
+          </span>
+        )
+      },
     },
     {
       title: '置信度',
@@ -155,9 +171,7 @@ export default function TaskTagResults({
       key: 'generation_reason',
       render: (_, row) =>
         row.reasonText ? (
-          <Tooltip title={row.reasonText} placement="topLeft">
-            <span className="task-tag-ellipsis">{row.reasonText}</span>
-          </Tooltip>
+          <span>{row.reasonText}</span>
         ) : (
           <Text type="secondary">—</Text>
         ),

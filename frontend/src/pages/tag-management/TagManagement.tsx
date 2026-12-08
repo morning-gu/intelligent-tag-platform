@@ -5,10 +5,7 @@ import TagCatalog from './TagCatalog'
 export default function TagManagement() {
   return (
     <div className="ui-page">
-      <PageHeader
-        title="标签管理"
-        subtitle="浏览与维护标签层级目录、别名定义，支持 Excel / XML 标签文件导入与导出"
-      />
+      <PageHeader title="标签管理" />
       <TagCatalog />
     </div>
   )

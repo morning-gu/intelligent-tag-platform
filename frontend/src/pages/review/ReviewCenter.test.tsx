@@ -206,7 +206,7 @@ describe('ReviewCenter 审核中心', () => {
 
     const cardC = cardOf('主角争执')
     expect(cardC).toHaveTextContent('新颖度')
-    expect(cardC).toHaveTextContent('0.94')
+    expect(cardC).toHaveTextContent('0.88')
     expect(cardC).toHaveTextContent('高新颖')
 
     // 点击顶部影片胶囊筛选第一部影片

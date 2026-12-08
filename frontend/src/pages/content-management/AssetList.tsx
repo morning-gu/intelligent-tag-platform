@@ -186,7 +186,6 @@ export default function AssetList() {
     <div className="ui-page">
       <PageHeader
         title="内容资产"
-        subtitle="浏览数据集内的影视档案、剧情摘要、角色与结构化分场时间轴"
         badge={<span className="ui-count-pill">{`${filtered.length} 部资产`}</span>}
         extra={
           <div className="ui-path-pill">

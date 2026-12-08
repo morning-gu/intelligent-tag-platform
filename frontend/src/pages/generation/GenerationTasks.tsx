@@ -275,6 +275,7 @@ function RunDetailWorkspace({
             label: `标签展示（${results.length}）`,
             children: (
               <TaskTagResults
+                mode={detail.mode}
                 results={results}
                 openAudits={detail.audit}
                 directoryPaths={closedDirectoryPaths}
@@ -480,7 +481,7 @@ export default function GenerationTasks() {
             <Typography.Text
               type="danger"
               style={{ fontSize: 12, maxWidth: 220 }}
-              ellipsis={{ tooltip: run.error }}
+              ellipsis
             >
               {run.error}
             </Typography.Text>
@@ -530,7 +531,6 @@ export default function GenerationTasks() {
     <div className="ui-page">
       <PageHeader
         title="内容打标"
-        subtitle="以单部影片为单元发起打标任务，点击任意任务查看统一标签结果与分模式过程审计"
         badge={<span className="ui-count-pill">{`${filteredRuns.length} 条任务`}</span>}
         extra={
           <Button type="primary" onClick={openCreate}>
@@ -547,7 +547,6 @@ export default function GenerationTasks() {
         <div className="ui-toolbar" style={{ marginBottom: 14 }}>
           <div className="ui-toolbar-group">
             <h2 className="ui-surface-title">任务列表</h2>
-            <span className="ui-surface-meta">点击任意行切换下方任务详情</span>
           </div>
           <div className="ui-toolbar-group">
             <Input
@@ -633,7 +632,6 @@ export default function GenerationTasks() {
             name="asset_id"
             label="选择影片"
             rules={[{ required: true, message: '请选择一部要打标的影片' }]}
-            extra="直接读取「内容管理」当前生效的数据集配置，每个任务对应单部影片。"
           >
             <Select
               aria-label="选择影片"
@@ -648,16 +646,7 @@ export default function GenerationTasks() {
               placeholder="搜索并选择一部影片"
             />
           </Form.Item>
-          <Form.Item
-            name="mode"
-            label="模式"
-            initialValue="open"
-            extra={
-              createMode === TITLE_ONLY_MODE
-                ? '联网搜索只凭影片名称检索奖项/荣誉与素材来源：奖项落在「属性类标签/获奖情况/荣誉」，素材来源只从「内容类标签/素材来源」既有标签里选。'
-                : undefined
-            }
-          >
+          <Form.Item name="mode" label="模式" initialValue="open">
             <Radio.Group
               options={Object.entries(ORIGIN_LABELS).map(([value, label]) => ({
                 value,
@@ -670,7 +659,6 @@ export default function GenerationTasks() {
               name="search_provider"
               label="联网搜索 API"
               initialValue="bocha"
-              extra="百度/博查两条检索通道；检索资料仅用于抽取，不写入标签。"
             >
               <Select
                 aria-label="联网搜索 API"
@@ -697,9 +685,6 @@ export default function GenerationTasks() {
                 <Form.Item
                   name="max_tags"
                   label={createMode === 'open' ? '一、二阶段标签上限' : '最大标签数'}
-                  extra={
-                    createMode === 'open' ? '通过 Judge 且可挂载的网络标签另计。' : undefined
-                  }
                 >
                   <InputNumber min={1} placeholder="默认 30" style={{ width: '100%' }} />
                 </Form.Item>

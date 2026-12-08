@@ -19,7 +19,6 @@ import {
   Space,
   Spin,
   Tag,
-  Tooltip,
   Typography,
   message,
 } from 'antd'
@@ -98,43 +97,38 @@ function RelevanceOrNoveltyMeter({ item }: { item: ReviewItem }) {
 
   const meta = isOpen ? getNoveltyMeta(value) : getRelevanceMeta(value)
   const pct = Math.round(Math.min(1, Math.max(0, value)) * 100)
-  const tooltipTitle = isOpen
-    ? `新颖度 ${value.toFixed(2)}（由库词相关度 ${item.relevance?.toFixed(2)} 经曲线 1 - ((r - 0.4)/0.6)^1.6 换算）`
-    : `相关度 ${value.toFixed(2)}（${meta.label}）`
 
   return (
-    <Tooltip title={tooltipTitle}>
+    <span
+      className="ui-score-meter"
+      style={{
+        color: meta.color,
+        background: meta.bg,
+        borderColor: meta.border,
+      }}
+    >
+      <span style={{ fontWeight: 500 }}>{label}</span>
+      <span className="ui-score-meter-track" aria-hidden="true">
+        <span
+          className="ui-score-meter-fill"
+          style={{ width: `${pct}%`, background: meta.color }}
+        />
+      </span>
+      <strong className="ui-num" style={{ fontSize: 12.5 }}>
+        {value.toFixed(2)}
+      </strong>
       <span
-        className="ui-score-meter"
         style={{
-          color: meta.color,
-          background: meta.bg,
-          borderColor: meta.border,
+          fontSize: 11,
+          fontWeight: 600,
+          padding: '0 5px',
+          borderRadius: 999,
+          background: 'rgba(255, 255, 255, 0.72)',
         }}
       >
-        <span style={{ fontWeight: 500 }}>{label}</span>
-        <span className="ui-score-meter-track" aria-hidden="true">
-          <span
-            className="ui-score-meter-fill"
-            style={{ width: `${pct}%`, background: meta.color }}
-          />
-        </span>
-        <strong className="ui-num" style={{ fontSize: 12.5 }}>
-          {value.toFixed(2)}
-        </strong>
-        <span
-          style={{
-            fontSize: 11,
-            fontWeight: 600,
-            padding: '0 5px',
-            borderRadius: 999,
-            background: 'rgba(255, 255, 255, 0.72)',
-          }}
-        >
-          {meta.label}
-        </span>
+        {meta.label}
       </span>
-    </Tooltip>
+    </span>
   )
 }
 
@@ -414,18 +408,10 @@ export default function ReviewCenter() {
     )
   }
 
-  const sortHint =
-    origin === 'closed'
-      ? '闭环标签按相关度从高到低排列'
-      : origin === 'open'
-        ? '开放标签以新颖度替代相关度，默认按置信度升序排列'
-        : '闭环标签按相关度降序排列，其余按置信度升序排列'
-
   return (
     <div className="ui-page">
       <PageHeader
         title="审核中心"
-        subtitle="按状态、打标模式与影片快速筛选候选标签，全宽逐条核对证据并批量或单条裁决"
         extra={
           <span className="ui-count-pill" style={{ height: 28, padding: '0 12px' }}>
             {`共 ${total} 条 · 涉及 ${groups.length} 部影片`}
@@ -605,9 +591,6 @@ export default function ReviewCenter() {
               <span className="ui-count-pill">{`已选 ${selectedIds.length} 项`}</span>
             )}
           </div>
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            {sortHint}
-          </Typography.Text>
         </div>
       </section>
 

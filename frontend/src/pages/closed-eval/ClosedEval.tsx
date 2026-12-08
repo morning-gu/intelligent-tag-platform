@@ -5,10 +5,10 @@
 import {
   Alert,
   Button,
-  Drawer,
   Form,
   Input,
   InputNumber,
+  Modal,
   Popconfirm,
   Popover,
   Progress,
@@ -516,7 +516,6 @@ export default function ClosedEval() {
     <div className="ui-page">
       <PageHeader
         title="闭环评测"
-        subtitle="以 Genome 真值量化评估召回、排序、漏斗与单片 Badcase"
         badge={<span className="ui-count-pill">{`${runs.length} 次记录`}</span>}
         extra={
           <>
@@ -577,7 +576,6 @@ export default function ClosedEval() {
       <section className="ui-surface">
         <div className="ui-surface-header">
           <h2 className="ui-surface-title">评测历史</h2>
-          <span className="ui-surface-meta">点击任意行打开下方多标签评测报告或进度明细</span>
         </div>
         {runsError !== null && (
           <Alert
@@ -645,11 +643,12 @@ export default function ClosedEval() {
         </section>
       )}
 
-      <Drawer
+      <Modal
         title="新建闭环评测"
         open={createOpen}
-        size={540}
-        onClose={() => setCreateOpen(false)}
+        width={600}
+        footer={null}
+        onCancel={() => setCreateOpen(false)}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           {datasetsError !== null && (
@@ -713,7 +712,6 @@ export default function ClosedEval() {
               name="library_xlsx_path"
               label="标签库 xlsx 路径"
               rules={[{ required: true, whitespace: true, message: '请填写标签库 xlsx 文件路径' }]}
-              extra="评测链零 DB：标签库从这份 xlsx 装配，文件不存在或解析失败将被 422 拒绝"
             >
               <Input
                 aria-label="标签库 xlsx 路径"
@@ -773,7 +771,7 @@ export default function ClosedEval() {
             </Space>
           </Form>
         </div>
-      </Drawer>
+      </Modal>
     </div>
   )
 }

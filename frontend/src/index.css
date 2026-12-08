@@ -999,6 +999,15 @@ details details {
   background: var(--bg-hover);
 }
 
+.ui-evidence-item--static {
+  cursor: default;
+}
+
+.ui-evidence-item--static:hover {
+  border-color: var(--border-light);
+  background: var(--bg-surface);
+}
+
 .ui-evidence-time {
   font-family: var(--font-mono);
   font-size: 12px;

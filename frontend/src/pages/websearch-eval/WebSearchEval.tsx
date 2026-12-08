@@ -2,9 +2,9 @@
 import {
   Alert,
   Button,
-  Drawer,
   Form,
   Input,
+  Modal,
   Popconfirm,
   Popover,
   Progress,
@@ -508,7 +508,6 @@ export default function WebSearchEval() {
     <div className="ui-page">
       <PageHeader
         title="联网搜索评测"
-        subtitle="干跑联网搜索标签抽取管线，统计奖项新词、素材来源命中与检索证据覆盖"
         badge={<span className="ui-count-pill">{`${runs.length} 次记录`}</span>}
         extra={
           <>
@@ -569,7 +568,6 @@ export default function WebSearchEval() {
       <section className="ui-surface">
         <div className="ui-surface-header">
           <h2 className="ui-surface-title">评测历史</h2>
-          <span className="ui-surface-meta">点击任意历史行查看统计报告与逐片检索证据</span>
         </div>
         {runsError !== null && (
           <Alert
@@ -625,11 +623,12 @@ export default function WebSearchEval() {
         </section>
       )}
 
-      <Drawer
+      <Modal
         title="新建联网搜索评测"
         open={createOpen}
-        size={540}
-        onClose={() => setCreateOpen(false)}
+        width={600}
+        footer={null}
+        onCancel={() => setCreateOpen(false)}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           {datasetsError !== null && (
@@ -693,7 +692,6 @@ export default function WebSearchEval() {
               name="library_xlsx_path"
               label="标签库 xlsx 路径"
               rules={[{ required: true, whitespace: true, message: '请填写标签库 xlsx 文件路径' }]}
-              extra="评测链零 DB：标签库从这份 xlsx 装配，文件不存在或解析失败将被 422 拒绝"
             >
               <Input
                 aria-label="标签库 xlsx 路径"
@@ -758,7 +756,7 @@ export default function WebSearchEval() {
             </Space>
           </Form>
         </div>
-      </Drawer>
+      </Modal>
     </div>
   )
 }

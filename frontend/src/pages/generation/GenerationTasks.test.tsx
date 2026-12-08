@@ -472,6 +472,10 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
 
     const detailSection = await screen.findByLabelText('任务详情')
     expect(await within(detailSection).findByRole('tab', { name: /标签展示/ })).toBeInTheDocument()
+    // 开放任务详情页将「相关度」替换为「新颖度」（0.87 -> 1 - 0.87^3 = 0.34）
+    expect(within(detailSection).getByRole('columnheader', { name: '新颖度' })).toBeInTheDocument()
+    expect(within(detailSection).queryByRole('columnheader', { name: '相关度' })).not.toBeInTheDocument()
+    expect(within(detailSection).getByText('0.34')).toBeInTheDocument()
     fireEvent.click(within(detailSection).getByRole('tab', { name: '审计' }))
     expect(await within(detailSection).findByLabelText('生成口径')).toBeInTheDocument()
     expect(within(detailSection).getByText('4 × 3')).toBeInTheDocument()
