@@ -8,7 +8,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from tagplatform.capabilities.llm.timing import timed_complete
+from tagplatform.capabilities.llm.timing import detailed_audit_enabled, timed_complete
 from tagplatform.capabilities.llm.usage import accumulate_usage
 from tagplatform.services.generation.open.mtg.merge import MergedCandidate
 from tagplatform.services.generation.open.mtg.parse import parse_generation_items
@@ -112,6 +112,10 @@ def _generate_scene_candidates(client, contents, frames, modalities, *,
                 "covered_slots": len(slots), "invalid_routes": invalid,
                 **({"scene_id": scene_ids[0], "dir_id": dir_ids[0]} if not grouped else {}),
             })
+            if detailed_audit_enabled():
+                requests[-1].update(parsed_tags=items, routed_tags=[
+                    item for slot in slots.values() for item in slot.values()
+                ])
 
     scene_items = [item for items in per_scene.values() for item in items]
     audit = _run_audit("scene", 0, requests, scene_items, before, usage)
@@ -156,6 +160,8 @@ def _generate_film_candidates(client, contents, frames, modalities, *, per_scene
             "covered_slots": sum(bool(slot) for slot in by_dir.values()), "invalid_routes": invalid,
             **({"dir_id": dir_ids[0]} if not grouped else {}),
         })
+        if detailed_audit_enabled():
+            requests[-1].update(parsed_tags=items, routed_tags=accepted)
         film_items.extend(accepted)
     audit = _run_audit("film", 1, requests, film_items, before, usage)
     audit["elapsed_s"] = round(time.monotonic() - started, 3)
