@@ -96,7 +96,6 @@ export default function TagCatalog() {
       title: '清空标签库',
       description:
         '将删除全部标签目录与标签定义，连同全部内容的标签数据与生成任务历史。导入批次与审计日志保留。此操作不可撤销。',
-      previewScope: 'library',
       execute: clearTagLibrary,
       // 清空后当前 scope 可能指向已删目录：回根视图重载。注意根视图下
       // selectDirectory 的各 state 同值 bail out、effect 不会重跑——此时

@@ -16,7 +16,7 @@ vi.mock('../api/clear', async (importOriginal) => {
 const mockedPreview = vi.mocked(fetchClearPreview)
 
 const PREVIEW: ClearPreview = {
-  scope: 'all-tags',
+  scope: 'library',
   counts: {
     pre_asset_tag: 2,
     asset_tag: 1,
@@ -31,9 +31,8 @@ const PREVIEW: ClearPreview = {
 }
 
 const BASE_CONFIG: ClearOpConfig = {
-  title: '清空全部内容的标签',
-  description: '将删除全部内容的待审核标签、正式挂载与生成任务历史。标签库保留。',
-  previewScope: 'all-tags',
+  title: '清空标签库',
+  description: '将删除全部待审核标签、正式挂载与生成任务历史。',
   execute: vi.fn().mockResolvedValue({ ok: true, counts: PREVIEW.counts }),
   onDone: vi.fn().mockResolvedValue(undefined),
 }

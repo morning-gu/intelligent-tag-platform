@@ -39,3 +39,9 @@ body {
   background: #1677ff;
   color: #fff;
 }
+
+/* 数据集资产详情（Task 12）：URL ?scene= 定位到的场景表行高亮
+   （与任务结果表的选中行同色 #eaf3ff——同一处"当前定位"语义）。 */
+.dataset-scene-selected > td {
+  background: #eaf3ff !important;
+}

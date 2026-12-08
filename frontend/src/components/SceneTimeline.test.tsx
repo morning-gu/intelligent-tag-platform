@@ -4,20 +4,18 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import SceneTimeline from './SceneTimeline'
-import type { AssetScene } from '../api/assets'
+import type { DatasetScene } from '../api/dataset'
 
-function makeScene(sceneId: string, startMs: number, endMs: number): AssetScene {
+function makeScene(sceneId: string, startMs: number, endMs: number): DatasetScene {
   return {
     scene_id: sceneId,
     start_ms: startMs,
     end_ms: endMs,
     description: `${sceneId} 的描述文本`,
-    dialogues: [],
-    events: [],
   }
 }
 
-const SCENES: AssetScene[] = [
+const SCENES: DatasetScene[] = [
   makeScene('s1', 0, 1000),
   makeScene('s2', 1000, 3000),
 ]
