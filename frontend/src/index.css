@@ -4,14 +4,16 @@
 
 :root {
   /* 表面与画布层级（三层清晰区分，消除盒套盒压迫感） */
-  --bg-canvas: #f7f8fa;
+  --bg-canvas: #edf2f8;
   --bg-surface: #ffffff;
-  --bg-subtle: #f9fafb;
-  --bg-muted: #f2f4f7;
+  --bg-subtle: #f4f7fc;
+  --bg-muted: #e9eff7;
   --bg-hover: #f5f7ff;
 
+  --bg-table-header: #f1f5fa;
+
   /* 线条与分割 */
-  --border-subtle: #eaecf0;
+  --border-subtle: #e1e8f2;
   --border-light: #eef0f4;
   --border-strong: #d5dae3;
 
@@ -91,7 +93,7 @@ body {
 }
 
 /* ==========================================================================
-   应用外壳（Light Sidebar + Sticky Header + Responsive Workspace）
+   应用外壳（深色导航栏与浅色工作区）
    ========================================================================== */
 
 .app-shell {
@@ -100,8 +102,6 @@ body {
 }
 
 .app-sider.ant-layout-sider {
-  background: var(--bg-surface) !important;
-  border-right: 1px solid var(--border-subtle);
   position: sticky;
   top: 0;
   height: 100vh;
@@ -122,7 +122,7 @@ body {
   gap: 10px;
   height: 56px;
   padding: 0 16px;
-  border-bottom: 1px solid var(--border-light);
+  border-bottom: 1px solid #2c3d58;
   flex-shrink: 0;
   cursor: pointer;
   user-select: none;
@@ -156,7 +156,7 @@ body {
 .app-brand-title {
   font-size: 14px;
   font-weight: 600;
-  color: var(--ink-primary);
+  color: #f5f8ff;
   letter-spacing: -0.01em;
   white-space: nowrap;
   overflow: hidden;
@@ -165,7 +165,7 @@ body {
 
 .app-brand-sub {
   font-size: 11px;
-  color: var(--ink-subtle);
+  color: #a0b2cb;
   white-space: nowrap;
 }
 
@@ -186,7 +186,7 @@ body {
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
-  color: var(--ink-subtle);
+  color: #a0b2cb;
 }
 
 .app-sider .ant-menu-item {
@@ -200,7 +200,7 @@ body {
 
 .app-sider-footer {
   padding: 10px 12px;
-  border-top: 1px solid var(--border-light);
+  border-top: 1px solid #2c3d58;
   display: flex;
   justify-content: flex-end;
 }
@@ -218,14 +218,14 @@ body {
   border-radius: 7px;
   border: 1px solid transparent;
   background: transparent;
-  color: var(--ink-muted);
+  color: #ced9ea;
   cursor: pointer;
   transition: background 0.15s ease, color 0.15s ease;
 }
 
 .app-sider-toggle:hover {
-  background: var(--bg-muted);
-  color: var(--ink-primary);
+  background: #223653;
+  color: #f5f8ff;
 }
 
 .app-header.ant-layout-header {
@@ -235,7 +235,7 @@ body {
   height: 56px;
   line-height: 56px;
   padding: 0 24px;
-  background: rgba(255, 255, 255, 0.86);
+  background: rgba(248, 250, 253, 0.94);
   backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--border-subtle);
   display: flex;
@@ -1309,7 +1309,7 @@ details details {
 }
 
 .ui-review-header {
-  background: var(--bg-subtle);
+  background: var(--bg-table-header);
   border-bottom: 1px solid var(--border-light);
   font-weight: 600;
   font-size: 12.5px;
