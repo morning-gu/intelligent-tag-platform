@@ -1286,14 +1286,16 @@ details details {
 
 .ui-review-grid {
   display: grid;
-  grid-template-columns: 36px minmax(220px, 1.4fr) minmax(110px, 0.8fr) minmax(180px, 1.3fr) 108px 256px;
+  grid-template-columns: 40px minmax(240px, 1.5fr) minmax(120px, 0.9fr) minmax(180px, 1.2fr) 144px 228px;
+  column-gap: 8px;
   align-items: center;
-  min-width: 920px;
+  min-width: 960px;
 }
 
 .ui-review-grid--single-movie {
-  grid-template-columns: 36px minmax(220px, 1.5fr) minmax(200px, 1.5fr) 108px 256px;
-  min-width: 820px;
+  grid-template-columns: 40px minmax(240px, 1.6fr) minmax(200px, 1.4fr) 144px 228px;
+  column-gap: 8px;
+  min-width: 840px;
 }
 
 .ui-review-header {
@@ -1336,6 +1338,10 @@ details details {
   min-height: 39px;
 }
 
+.ui-review-row-main--expandable {
+  cursor: pointer;
+}
+
 .ui-review-cell {
   padding: 8px 12px;
   line-height: 22px;
@@ -1351,7 +1357,7 @@ details details {
 }
 
 .ui-review-cell--actions {
-  text-align: right;
+  text-align: left;
 }
 
 .ui-review-row-left {
@@ -1388,15 +1394,15 @@ details details {
 }
 
 .ui-review-confidence-bar {
-  width: 84px;
+  width: 108px;
   display: inline-block;
 }
 
 .ui-review-row-actions {
   display: inline-flex;
   align-items: center;
-  justify-content: flex-end;
-  gap: 5px;
+  justify-content: flex-start;
+  gap: 6px;
   flex-wrap: nowrap;
   white-space: nowrap;
 }

@@ -438,19 +438,16 @@ describe('ReviewCenter 审核中心', () => {
     expect(await screen.findByText('批量拒绝成功（2 条）')).toBeInTheDocument()
   })
 
-  it('点击右侧「查看详情」向下展开场景证据，每个场景默认单行省略且可点击展开', async () => {
+  it('点击标签行向下展开/折叠场景证据（无查看详情按钮），每个场景默认单行省略且可点击展开', async () => {
     mockApis()
     renderReviewCenter()
     await screen.findByText('犯罪')
 
     const rowA = cardOf('犯罪')
-    const rowC = cardOf('主角争执')
-    // 无场景证据时「查看详情」按钮禁用
-    expect(within(rowC).getByRole('button', { name: '查看详情' })).toBeDisabled()
+    expect(within(rowA).queryByRole('button', { name: '查看详情' })).not.toBeInTheDocument()
 
-    // 点击「查看详情」向下展开场景证据
-    fireEvent.click(within(rowA).getByRole('button', { name: '查看详情' }))
-    expect(within(rowA).getByRole('button', { name: '收起详情' })).toBeInTheDocument()
+    // 点击标签行向下展开场景证据
+    fireEvent.click(within(rowA).getByText('犯罪'))
 
     const evidenceText = await within(rowA).findByText('主角争执推搡')
     expect(within(rowA).getByText('s2')).toBeInTheDocument()
@@ -463,6 +460,10 @@ describe('ReviewCenter 审核中心', () => {
     fireEvent.click(sceneBtn)
     expect(sceneBtn).toHaveAttribute('aria-expanded', 'true')
     expect(evidenceText).toHaveClass('ui-evidence-desc--expanded')
+
+    // 再次点击标签行折叠场景证据
+    fireEvent.click(within(rowA).getByText('犯罪'))
+    expect(within(rowA).queryByText('主角争执推搡')).not.toBeInTheDocument()
   })
 
   it('列表加载失败：渲染错误提示（透出错误文案）', async () => {

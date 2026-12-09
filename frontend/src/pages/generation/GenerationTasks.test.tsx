@@ -296,7 +296,7 @@ describe('GenerationTasks 内容打标页（单影片任务列表与行内展开
     const row2 = within(listSection).getByText('肖申克的救赎').closest('tr')!
     expect(row2).toHaveTextContent('开放')
     expect(row2).toHaveTextContent('已失败')
-    expect(row2).toHaveTextContent('ValueError: 数据集读取失败')
+    expect(row2).not.toHaveTextContent('ValueError: 数据集读取失败')
 
     // 默认折叠：未点击任务前不渲染任务详情
     expect(screen.queryByLabelText('任务详情')).not.toBeInTheDocument()

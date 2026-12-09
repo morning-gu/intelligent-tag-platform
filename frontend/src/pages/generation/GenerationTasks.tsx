@@ -489,23 +489,15 @@ export default function GenerationTasks() {
     {
       title: '当前状态',
       dataIndex: 'status',
-      width: 136,
+      width: 108,
       onHeaderCell: () => NOWRAP_CELL,
-      render: (v: string, run) => (
-        <Space size={6} wrap>
+      onCell: () => NOWRAP_CELL,
+      render: (v: string) => (
+        <Space size={6}>
           {v === 'running' && <span className="ui-live-dot" />}
           <Tag color={RUN_STATUS_COLORS[v] ?? 'default'} style={{ marginInlineEnd: 0 }}>
             {RUN_STATUS_LABELS[v] ?? v}
           </Tag>
-          {run.error && (
-            <Typography.Text
-              type="danger"
-              style={{ fontSize: 12, maxWidth: 120 }}
-              ellipsis={{ tooltip: run.error }}
-            >
-              {run.error}
-            </Typography.Text>
-          )}
         </Space>
       ),
     },

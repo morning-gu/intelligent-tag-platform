@@ -555,9 +555,15 @@ export default function ReviewCenter() {
                 className={`ui-review-row${checked ? ' ui-review-row--selected' : ''}`}
               >
                 <div
-                  className={`ui-review-grid ui-review-row-main${effectiveAssetKey === ALL_MOVIES_KEY ? '' : ' ui-review-grid--single-movie'}`}
+                  className={`ui-review-grid ui-review-row-main${effectiveAssetKey === ALL_MOVIES_KEY ? '' : ' ui-review-grid--single-movie'}${hasDetails ? ' ui-review-row-main--expandable' : ''}`}
+                  onClick={() => {
+                    if (hasDetails) toggleEvidence(item.id)
+                  }}
                 >
-                  <div className="ui-review-cell ui-review-cell--check">
+                  <div
+                    className="ui-review-cell ui-review-cell--check"
+                    onClick={(e) => e.stopPropagation()}
+                  >
                     <Checkbox
                       aria-label={`选择标签 ${item.tag_name}`}
                       checked={checked}
@@ -624,17 +630,10 @@ export default function ReviewCenter() {
                     )}
                   </div>
 
-                  <div className="ui-review-cell ui-review-row-actions">
-                    <Button
-                      size="small"
-                      type={evidenceOpen ? 'primary' : 'default'}
-                      ghost={evidenceOpen}
-                      disabled={!hasDetails}
-                      title={hasDetails ? undefined : '暂无场景证据'}
-                      onClick={() => toggleEvidence(item.id)}
-                    >
-                      {evidenceOpen ? '收起详情' : '查看详情'}
-                    </Button>
+                  <div
+                    className="ui-review-cell ui-review-row-actions"
+                    onClick={(e) => e.stopPropagation()}
+                  >
                     <Popconfirm
                       title="确认通过该标签？"
                       okText="确定"
