@@ -348,23 +348,6 @@ def test_open_catalog_match_sets_catalog_origin(session, content_fixture, mtg_se
     assert hits[0].candidate_type is None and hits[0].candidate_description is None
 
 
-@pytest.mark.parametrize("legacy_max_tags", [0, 1])
-def test_open_ignores_legacy_max_tags(session, content_fixture, mtg_settings, legacy_max_tags):
-    content = _scene_content(content_fixture, "tt0000007", 2)
-    full = OpenTagProducer().produce(
-        _build_spec(session, content, run_id="r7-full"), MOCK_LLM, MOCK_EMBEDDER,
-    )
-    assert len(full) > 1
-
-    with_legacy_policy = OpenTagProducer().produce(
-        _build_spec(session, content, run_id="r7-legacy",
-                    policy=GenerationPolicy(max_tags=legacy_max_tags)), MOCK_LLM, MOCK_EMBEDDER,
-    )
-    assert [(tag.tag_name, tag.target_type) for tag in with_legacy_policy] == [
-        (tag.tag_name, tag.target_type) for tag in full
-    ]
-
-
 # ---- 层级约束（内部把关 + 层级落库） ----
 
 

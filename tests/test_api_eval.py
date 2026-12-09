@@ -1386,9 +1386,12 @@ def test_open_video_uses_production_frames_for_generation_judge_review_and_repla
 def test_open_run_applies_same_generation_policy_as_a_production_task(client):
     _seed_open_dataset_and_library(client)
     policy = {"dir_ids": ["dir_open_eval"]}
+    rejected = _open_start_run(client, policy={"max_tags": 10})
+    assert rejected.status_code == 422, rejected.text
+
     response = _open_start_run(
         client, movies={"mode": "custom", "ids": ["tt0000001"]},
-        policy={**policy, "max_tags": 0, "allow_new_tags": False, "max_tags_per_dir": 2})
+        policy=policy)
     assert response.status_code == 200, response.text
     run_id = response.json()["run_id"]
     assert _await_terminal(client, run_id, base=_OPEN)["status"] == "succeeded"

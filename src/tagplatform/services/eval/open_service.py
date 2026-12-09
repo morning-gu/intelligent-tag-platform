@@ -439,9 +439,12 @@ class OpenEvalService:
             "library": {"version": library.version,
                         "n_dirs": len(library.dirs()),
                         "n_tags": len(library.tags())},
-            "policy": {key: value for key, value in asdict(context.policy).items()
-                       if key not in {"generation_batch", "web_memes_enabled", "search_provider",
-                                      "max_tags"}},
+            "policy": {
+                "dir_ids": context.policy.dir_ids,
+                "min_confidence": context.policy.min_confidence,
+                "allow_new_tags": context.policy.allow_new_tags,
+                "max_tags_per_dir": context.policy.max_tags_per_dir,
+            },
             "prompt": {"mode": "open",
                        "version": context.producer.prompt_version},
             "review": {**review_calibre(self.settings, self._llm, self._review_client),
