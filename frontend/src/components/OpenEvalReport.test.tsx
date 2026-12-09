@@ -172,7 +172,7 @@ describe('OpenEvalReport 报告视图', () => {
     expect(within(section).getByText('3.50 / 4')).toBeInTheDocument() // judge relevance 均分
   })
 
-  it('逐片明细：顶部影片快选条失败片置顶，点击影片展示标签三维分与理由', async () => {
+  it('逐片明细：下拉框切换影片（无胶囊摊开）、失败片置顶，折叠态仅展示分数，点击行展开全部理由', async () => {
     const failed = movie({ tt: 'tt0000009', title: '失败片', ok: false,
       error: 'RuntimeError: boom', hits: [], new_words: [], n_hits: 0,
       n_new_words: 0, pass_rate: null, metrics: null })
@@ -180,18 +180,19 @@ describe('OpenEvalReport 报告视图', () => {
     render(<OpenEvalReport report={report} runId={RUN_ID} />)
     fireEvent.click(screen.getByRole('tab', { name: /逐片明细/ }))
     const section = await screen.findByRole('region', { name: '逐片明细' })
-    // 失败片置顶：影片快选条首项即失败片（自动选中）
-    const chipButtons = within(section).getAllByRole('button').filter((b) =>
-      b.className.includes('ui-movie-chip'),
-    )
-    expect(chipButtons[0]).toHaveTextContent('produce 失败')
-    // 点击「铁道游击队」切换到该片
-    fireEvent.click(within(section).getByRole('button', { name: /铁道游击队/ }))
+    // 无胶囊摊开式影片列表，失败片置顶并默认选中
+    expect(section.querySelector('.ui-movie-chip')).toBeNull()
+    expect(within(section).getByText('RuntimeError: boom')).toBeInTheDocument()
+
+    // 通过下拉框切换到「铁道游击队」
+    fireEvent.mouseDown(within(section).getByRole('combobox', { name: '搜索切换影片' }))
+    fireEvent.click(await screen.findByTitle(/铁道游击队/))
     expect(await within(section).findByText('悬疑')).toBeInTheDocument()
     expect(within(section).getByText('新词甲')).toBeInTheDocument()
     expect(within(section).getByText(/耗时 1 秒/)).toBeVisible()
     expect(within(section).getAllByText('4 / 4').length).toBeGreaterThan(0)
-    expect(within(section).getAllByText('相关理由').length).toBeGreaterThan(0)
+    // 折叠态不显示理由，只展示分数
+    expect(within(section).queryByText('相关理由')).not.toBeInTheDocument()
     expect(within(section).getByText('通过')).toBeInTheDocument()
     expect(within(section).getByText('未通过')).toBeInTheDocument()
     expect(within(section).getByRole('columnheader', { name: '生成来源' })).toBeInTheDocument()
@@ -204,18 +205,21 @@ describe('OpenEvalReport 报告视图', () => {
     const word = within(section).getByRole('row', { name: /新词甲/ })
     expect(within(word).getByText('一阶段')).toHaveClass('ant-tag-cyan')
     expect(within(word).getByText('网络')).toHaveClass('ant-tag-purple')
-    expect(within(word).getByText('簇内 3 个样本')).toBeInTheDocument()
     expect(within(word).getByText('dir_story')).toBeInTheDocument()
     expect(within(word).getByText('全片级')).toBeInTheDocument()
+
+    // 点击行展开后可见理由与簇内样本数
+    fireEvent.click(word)
+    expect(await within(section).findByText('簇内 3 个样本')).toBeInTheDocument()
+    expect(within(section).getAllByText('相关理由').length).toBeGreaterThan(0)
   })
 
-  it('标签展开行：评审理由 / 原文摘录 / judge 参考（仅供参考标注）', async () => {
+  it('标签展开行：点击行展示完整评审理由 / 原文摘录 / judge 参考', async () => {
     render(<OpenEvalReport report={baseReport()} runId={RUN_ID} />)
     fireEvent.click(screen.getByRole('tab', { name: /逐片明细/ }))
     const section = await screen.findByRole('region', { name: '逐片明细' })
-    await within(section).findByText('悬疑')
-    const expandButtons = within(section).getAllByRole('button', { name: /展开行|Expand row/ })
-    fireEvent.click(expandButtons[0])
+    const row = (await within(section).findByText('悬疑')).closest('tr')!
+    fireEvent.click(row)
     expect(await within(section).findByText('有独立检索价值，建议保留')).toBeInTheDocument()
     expect(within(section).getByText('评审理由')).toBeInTheDocument()
     expect(within(section).getByText('生成来源场景')).toBeInTheDocument()
@@ -226,7 +230,7 @@ describe('OpenEvalReport 报告视图', () => {
     expect(within(section).getAllByText('原文摘录').length).toBeGreaterThan(0)
   })
 
-  it('标签价值保留两位小数并展示内容呈现/内容搜索/内容推荐明细分', async () => {
+  it('标签价值保留两位小数，折叠态只显示分值，展开行展示内容呈现/内容搜索/内容推荐明细与理由', async () => {
     const detailed = movie({
       hits: [{
         tag_id: 't1', tag_name: '硬科幻', desc: '基于严谨科学设定展开的科幻题材',
@@ -263,11 +267,17 @@ describe('OpenEvalReport 报告视图', () => {
     fireEvent.click(screen.getByRole('tab', { name: /逐片明细/ }))
     const section = await screen.findByRole('region', { name: '逐片明细' })
     expect(await within(section).findByText('2.85 / 4')).toBeInTheDocument()
+    expect(within(section).getByText('J 3.10 / 4')).toBeInTheDocument()
+    // 折叠态不显示分项明细和理由
+    expect(within(section).queryByText('呈现 3 · 搜索 4 · 推荐 1')).not.toBeInTheDocument()
+    expect(within(section).queryByText('呈现与搜索价值突出')).not.toBeInTheDocument()
+
+    // 点击行展开后展示标签释义、三方向分项及全部理由
+    fireEvent.click(within(section).getByText('硬科幻').closest('tr')!)
+    expect(await within(section).findByText('基于严谨科学设定展开的科幻题材')).toBeInTheDocument()
     expect(within(section).getByText('呈现 3 · 搜索 4 · 推荐 1')).toBeInTheDocument()
-    const expandButtons = within(section).getAllByRole('button', { name: /展开行|Expand row/ })
-    fireEvent.click(expandButtons[0])
-    expect(within(section).getByText('3.10 / 4')).toBeInTheDocument()
-    expect(within(section).getByText('呈现 3 · 搜索 4 · 推荐 2')).toBeInTheDocument()
+    expect(within(section).getByText('呈现与搜索价值突出')).toBeInTheDocument()
+    expect(within(section).getByText(/呈现 3 · 搜索 4 · 推荐 2/)).toBeInTheDocument()
     expect(within(section).getByText('评分判定')).toBeInTheDocument()
     expect(within(section).getByText('四项评分条件均达标')).toBeInTheDocument()
     expect(within(section).getByText('释义限定严谨科学设定')).toBeInTheDocument()

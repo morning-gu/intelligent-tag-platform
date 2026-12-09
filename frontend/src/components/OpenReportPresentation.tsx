@@ -71,7 +71,7 @@ export function OpenScoreDistribution({ rows }: { rows: ScoreDistributionRow[] }
   )
 }
 
-function formatValueBreakdown(dimensions: DimensionScore['dimensions']): string | null {
+export function formatValueBreakdown(dimensions: DimensionScore['dimensions']): string | null {
   if (!dimensions) return null
   const p = dimensions.presentation?.score
   const s = dimensions.search?.score
@@ -79,7 +79,7 @@ function formatValueBreakdown(dimensions: DimensionScore['dimensions']): string 
   return `呈现 ${formatOpenScore(p)} · 搜索 ${formatOpenScore(s)} · 推荐 ${formatOpenScore(r)}`
 }
 
-function formatJudgeValueBreakdown(scores: Record<string, number> | undefined): string {
+export function formatJudgeValueBreakdown(scores: Record<string, number> | undefined): string {
   if (!scores) return ''
   const p = scores.presentation
   const s = scores.search
@@ -88,58 +88,32 @@ function formatJudgeValueBreakdown(scores: Record<string, number> | undefined): 
   return `呈现 ${formatOpenScore(p)} · 搜索 ${formatOpenScore(s)} · 推荐 ${formatOpenScore(r)}`
 }
 
-/** 同一维的独立评审与生产 Judge 放在同一列。 */
+/** 折叠态单元格仅展示简洁数值分（独立评审分 + 可选 Judge 参考分），详细理由与分项移入展开详情。 */
 export function OpenScoreCell({
   rating,
   judgeScore,
-  judgeValueScores,
   showReview = true,
 }: {
   rating?: DimensionScore | null
   judgeScore?: number | null
-  judgeValueScores?: Record<string, number>
   showReview?: boolean
 }) {
-  const breakdown = formatValueBreakdown(rating?.dimensions)
-  const judgeBreakdown = formatJudgeValueBreakdown(judgeValueScores)
+  if (!showReview) {
+    return (
+      <Typography.Text strong className="ui-num ui-nowrap" style={{ fontSize: 13 }}>
+        {formatOpenScore(judgeScore, true)}
+      </Typography.Text>
+    )
+  }
   return (
-    <Space orientation="vertical" size={3}>
-      {showReview && (
-        <>
-          <Space size={6}>
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              评审
-            </Typography.Text>
-            <Typography.Text strong className="ui-num" style={{ fontSize: 13 }}>
-              {formatOpenScore(rating?.score, true)}
-            </Typography.Text>
-          </Space>
-          {breakdown && (
-            <Typography.Text type="secondary" style={{ fontSize: 11.5 }}>
-              {breakdown}
-            </Typography.Text>
-          )}
-          {rating?.reason && (
-            <Typography.Text type="secondary" style={{ fontSize: 12, lineHeight: 1.45 }}>
-              {rating.reason}
-            </Typography.Text>
-          )}
-        </>
-      )}
-      <Space size={6}>
-        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-          Judge
-        </Typography.Text>
-        <Typography.Text strong className="ui-num" style={{ fontSize: 13 }}>
-          {formatOpenScore(judgeScore, true)}
-        </Typography.Text>
-      </Space>
-      {judgeBreakdown && (
-        <Typography.Text type="secondary" style={{ fontSize: 11.5 }}>
-          {judgeBreakdown}
+    <span className="ui-num ui-nowrap" style={{ fontSize: 12.5 }}>
+      <Typography.Text strong>{formatOpenScore(rating?.score, true)}</Typography.Text>
+      {judgeScore !== undefined && judgeScore !== null && (
+        <Typography.Text type="secondary" style={{ fontSize: 11.5, marginLeft: 6 }}>
+          {`J ${formatOpenScore(judgeScore, true)}`}
         </Typography.Text>
       )}
-    </Space>
+    </span>
   )
 }
 

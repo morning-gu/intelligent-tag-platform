@@ -7,8 +7,10 @@ import { Alert, Button, Descriptions, Empty, Select, Space, Table, Tabs, Tag, Ty
 import type { TableProps } from 'antd'
 import { useState } from 'react'
 import { formatDuration, formatTime } from '../api/time'
-import { OPEN_SCORE_DIMENSIONS } from '../shared/openScoring'
+import { formatOpenScore, OPEN_SCORE_DIMENSIONS } from '../shared/openScoring'
 import {
+  formatJudgeValueBreakdown,
+  formatValueBreakdown,
   OpenJudgeSection,
   OpenLabelIdentity,
   OpenScoreCell,
@@ -104,17 +106,20 @@ const MOUNT_LEVELS = new Map([
   ['character', '角色级'],
 ])
 
+const NOWRAP_CELL = { className: 'ui-nowrap' }
+
 const labelColumns: TableProps<LabelRow>['columns'] = [
   {
     title: '标签',
     dataIndex: 'name',
-    render: (name: string, row) => (
-      <OpenLabelIdentity group={row.group} name={name} description={row.desc} />
-    ),
-    width: '24%',
+    width: '20%',
+    render: (name: string, row) => <OpenLabelIdentity group={row.group} name={name} />,
   },
   {
     title: '生成来源',
+    width: '12%',
+    onHeaderCell: () => NOWRAP_CELL,
+    onCell: () => NOWRAP_CELL,
     render: (_, row) => {
       const legacySources: CandidateSource[] =
         row.level === 'scene' || row.level === 'film'
@@ -124,48 +129,103 @@ const labelColumns: TableProps<LabelRow>['columns'] = [
             : []
       const sources = row.candidate_sources?.length ? row.candidate_sources : legacySources
       if (!sources.length) return '—'
-      return (
-        <Space orientation="vertical" size={2}>
-          <CandidateSourceTags sources={sources} />
-          {row.clusterSize !== undefined && (
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              簇内 {row.clusterSize} 个样本
-            </Typography.Text>
-          )}
-        </Space>
-      )
+      return <CandidateSourceTags sources={sources} />
     },
-    width: 112,
   },
-  { title: '挂载目录', dataIndex: 'directory', render: (directory) => directory ?? '—', width: 128 },
+  {
+    title: '挂载目录',
+    dataIndex: 'directory',
+    width: '16%',
+    ellipsis: true,
+    onHeaderCell: () => NOWRAP_CELL,
+    render: (directory) => directory ?? '—',
+  },
   {
     title: '挂载层级',
+    width: '9%',
+    onHeaderCell: () => NOWRAP_CELL,
+    onCell: () => NOWRAP_CELL,
     render: (_, row) => MOUNT_LEVELS.get(row.targetType ?? '') ?? '—',
-    width: 90,
   },
   ...OPEN_SCORE_DIMENSIONS.map(({ key, title }) => ({
     key,
     title,
+    width: '12%',
+    onHeaderCell: () => NOWRAP_CELL,
+    onCell: () => NOWRAP_CELL,
     render: (_: unknown, row: LabelRow) => (
       <OpenScoreCell
         rating={row.review?.[key]}
         judgeScore={row.judge_reference?.[key]}
-        judgeValueScores={key === 'value' ? row.judge_reference?.value_scores : undefined}
       />
     ),
   })),
-  { title: '评审', render: (_, row) => passTag(row) },
+  {
+    title: '评审',
+    width: '7%',
+    onHeaderCell: () => NOWRAP_CELL,
+    onCell: () => NOWRAP_CELL,
+    render: (_, row) => passTag(row),
+  },
 ]
 
 function labelDetail(row: LabelRow, decisionLabel: string) {
   const reference = row.judge_reference
   const valueReasons = formatJudgeValueReasons(reference?.value_reasons)
+  const judgeValueBreakdown = formatJudgeValueBreakdown(reference?.value_scores)
+  const reviewDimensions = OPEN_SCORE_DIMENSIONS.map(({ key, title }) => {
+    const dim = row.review?.[key]
+    if (!dim) return null
+    const breakdown = key === 'value' ? formatValueBreakdown(dim.dimensions) : null
+    return {
+      key,
+      title,
+      score: formatOpenScore(dim.score, true),
+      breakdown,
+      reason: dim.reason,
+    }
+  }).filter((item): item is NonNullable<typeof item> => item !== null)
+
   return (
     <div className="ui-subpanel">
       <Descriptions
         size="small"
         column={1}
         items={[
+          ...(row.desc ? [{ key: 'desc', label: '标签释义', children: row.desc }] : []),
+          ...(row.clusterSize !== undefined
+            ? [{ key: 'cluster', label: '聚类样本', children: `簇内 ${row.clusterSize} 个样本` }]
+            : []),
+          ...(reviewDimensions.length > 0
+            ? [
+                {
+                  key: 'review-dims',
+                  label: '独立评审明细',
+                  children: (
+                    <Space orientation="vertical" size={4} style={{ display: 'flex' }}>
+                      {reviewDimensions.map((dim) => (
+                        <div key={dim.key} style={{ fontSize: 12.5, lineHeight: 1.55 }}>
+                          <Typography.Text strong>{`${dim.title}：`}</Typography.Text>
+                          <Typography.Text strong className="ui-num">
+                            {dim.score}
+                          </Typography.Text>
+                          {dim.breakdown && (
+                            <Typography.Text type="secondary" style={{ marginLeft: 8 }}>
+                              {dim.breakdown}
+                            </Typography.Text>
+                          )}
+                          {dim.reason && (
+                            <Typography.Text type="secondary" style={{ marginLeft: 8 }}>
+                              {dim.reason}
+                            </Typography.Text>
+                          )}
+                        </div>
+                      ))}
+                    </Space>
+                  ),
+                },
+              ]
+            : []),
           { key: 'reason', label: decisionLabel, children: row.review?.reason || '—' },
           { key: 'source', label: '生成来源场景', children: row.sceneIds.join('、') || '—' },
           ...(row.web_memes?.length
@@ -184,6 +244,10 @@ function labelDetail(row: LabelRow, decisionLabel: string) {
             label: '生产 Judge 理由',
             children: reference ? (
               <Space orientation="vertical" size={2}>
+                <Typography.Text className="ui-num" style={{ fontSize: 12.5 }}>
+                  {`相关性 ${formatOpenScore(reference.relevance, true)} · 语义 ${formatOpenScore(reference.semantics, true)} · 价值 ${formatOpenScore(reference.value, true)}`}
+                  {judgeValueBreakdown ? `（${judgeValueBreakdown}）` : ''}
+                </Typography.Text>
                 {reference.reason && (
                   <Typography.Text type="secondary">{reference.reason}</Typography.Text>
                 )}
@@ -200,6 +264,12 @@ function labelDetail(row: LabelRow, decisionLabel: string) {
       />
     </div>
   )
+}
+
+function movieStatusLabel(movie: OpenMovieRow): string {
+  if (!movie.ok) return 'produce 失败'
+  if (movie.review_error) return '评审失败'
+  return '完成'
 }
 
 function movieStatusTag(movie: OpenMovieRow) {
@@ -359,31 +429,27 @@ export default function OpenEvalReport({
                   <div
                     className="ui-subpanel"
                     aria-label="评测影片列表"
-                    style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
+                    style={{ padding: '10px 14px' }}
                   >
-                    <div className="ui-toolbar" style={{ gap: 8 }}>
-                      <Space size={8} wrap>
+                    <div className="ui-toolbar" style={{ gap: 10 }}>
+                      <Space size={8} wrap align="center">
                         <Typography.Text strong style={{ fontSize: 13 }}>
                           切换影片
                         </Typography.Text>
                         <span className="ui-count-pill">{`${movies.length} 部`}</span>
-                      </Space>
-                      <Space size={8} wrap>
-                        {movies.length > 1 && (
-                          <Select
-                            aria-label="搜索切换影片"
-                            size="small"
-                            showSearch
-                            optionFilterProp="label"
-                            value={activeMovie?.tt}
-                            onChange={setSelectedTt}
-                            style={{ width: 260 }}
-                            options={movies.map((m) => ({
-                              value: m.tt,
-                              label: `${m.title || m.tt}（${m.tt} · ${m.n_hits + m.n_new_words} 条）`,
-                            }))}
-                          />
-                        )}
+                        <Select
+                          aria-label="搜索切换影片"
+                          size="small"
+                          showSearch
+                          optionFilterProp="label"
+                          value={activeMovie?.tt}
+                          onChange={setSelectedTt}
+                          style={{ width: 360, maxWidth: '100%' }}
+                          options={movies.map((m) => ({
+                            value: m.tt,
+                            label: `${m.title || m.tt}（${m.tt} · ${movieStatusLabel(m)} · ${m.n_hits + m.n_new_words} 条 · ${percent(m.pass_rate)}）`,
+                          }))}
+                        />
                         {movies.length > 1 && (
                           <Space size={4}>
                             <Button
@@ -403,46 +469,20 @@ export default function OpenEvalReport({
                           </Space>
                         )}
                       </Space>
-                    </div>
-                    <div className="ui-movie-strip">
-                      {movies.map((m) => {
-                        const active = m.tt === activeMovie?.tt
-                        return (
-                          <button
-                            key={m.tt}
-                            type="button"
-                            className={`ui-movie-chip${active ? ' ui-movie-chip--active' : ''}`}
-                            onClick={() => setSelectedTt(m.tt)}
-                          >
-                            <span>{m.title || m.tt}</span>
-                            {movieStatusTag(m)}
-                            <span className="ui-num" style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-                              {`${m.n_hits + m.n_new_words} 条 · ${percent(m.pass_rate)}`}
-                            </span>
-                          </button>
-                        )
-                      })}
+                      {activeMovie && (
+                        <Space wrap size={8} align="center">
+                          {movieStatusTag(activeMovie)}
+                          <Typography.Text type="secondary" className="ui-num" style={{ fontSize: 12.5 }}>
+                            {`${activeMovie.n_hits + activeMovie.n_new_words} 条标签 · 通过率 ${percent(activeMovie.pass_rate)} · 耗时 ${formatDuration(activeMovie.elapsed_ms)}`}
+                          </Typography.Text>
+                        </Space>
+                      )}
                     </div>
                   </div>
 
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 14, minWidth: 0 }}>
                     {activeMovie && (
                       <>
-                        <div className="ui-subpanel" style={{ padding: '12px 14px' }}>
-                          <Space wrap size={10}>
-                            <Typography.Text strong style={{ fontSize: 15 }}>
-                              {activeMovie.title || activeMovie.tt}
-                            </Typography.Text>
-                            <span className="ui-mono" style={{ color: 'var(--ink-muted)' }}>
-                              {activeMovie.tt}
-                            </span>
-                            {movieStatusTag(activeMovie)}
-                            <Typography.Text type="secondary" className="ui-num" style={{ fontSize: 12.5 }}>
-                              {`${activeMovie.n_hits + activeMovie.n_new_words} 条标签 · 通过率 ${percent(activeMovie.pass_rate)} · 耗时 ${formatDuration(activeMovie.elapsed_ms)}`}
-                            </Typography.Text>
-                          </Space>
-                        </div>
-
                         {activeMovie.error && (
                           <Alert type="error" showIcon title={activeMovie.error} />
                         )}
@@ -470,11 +510,15 @@ export default function OpenEvalReport({
                                   {activeMovieRows.length > 0 ? (
                                     <Table<LabelRow>
                                       size="small"
+                                      tableLayout="fixed"
                                       rowKey="key"
                                       columns={labelColumns}
                                       dataSource={activeMovieRows}
                                       pagination={false}
+                                      onRow={() => ({ style: { cursor: 'pointer' } })}
                                       expandable={{
+                                        showExpandColumn: false,
+                                        expandRowByClick: true,
                                         expandedRowRender: (row) =>
                                           labelDetail(row, decisionLabel),
                                       }}
