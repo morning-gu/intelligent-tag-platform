@@ -65,4 +65,20 @@ describe('EvidenceCard 证据卡', () => {
     expect(screen.getByText('web:2')).toBeInTheDocument()
     expect(screen.queryByRole('button')).not.toBeInTheDocument()
   })
+
+  it('collapsible 模式：每个场景默认单行省略，点击展开/收起完整文本', () => {
+    render(<EvidenceCard assetId="a1" evidence={EVIDENCE} collapsible />)
+
+    const row = screen.getByRole('button', { name: /s2/ })
+    expect(row).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getByText('主角争执推搡')).toHaveClass('ui-evidence-desc--clamped')
+
+    fireEvent.click(row)
+    expect(row).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('主角争执推搡')).toHaveClass('ui-evidence-desc--expanded')
+
+    fireEvent.click(row)
+    expect(row).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getByText('主角争执推搡')).toHaveClass('ui-evidence-desc--clamped')
+  })
 })

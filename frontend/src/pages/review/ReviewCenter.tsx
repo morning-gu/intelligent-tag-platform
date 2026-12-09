@@ -1,8 +1,7 @@
-// 审核中心（全宽单栏审核工作台）：
-// - 顶部双 Segmented 筛选栏：状态（全部状态优先，其次待审核/已通过/已拒绝）+ 模式（全部/闭环/开放/联网搜索），
-//   配合目录/置信度筛选与紧凑水平影片快选条，取消浪费空间的双栏布局；
-// - 闭环标签按相关度降序排列，开放标签将相关度换算为新颖度（非线性负相关曲线），
-//   两者均以带色条与档位标签的可视化指标徽章呈现。
+// 审核中心（高密度紧凑列表审核工作台）：
+// - 顶部紧凑筛选栏：状态/模式分段 + 影片/目录搜索下拉 + 置信度区间 + 批量操作；
+// - 统一扁平列表行（去卡片套卡片），仅展示置信度（不展示相关度/新颖度）；
+// - 右侧操作区提供「查看详情」向下展开场景证据，每条场景默认单行省略、点开展开。
 import {
   Alert,
   Button,
@@ -36,7 +35,6 @@ import {
 } from '../../api/review'
 import CandidateSourceTags, { WebMemeEvidence } from '../../components/CandidateSourceTags'
 import EvidenceCard from '../../components/EvidenceCard'
-import PageHeader from '../../components/ui/PageHeader'
 import {
   ORIGIN_COLORS,
   ORIGIN_FALLBACK,
@@ -46,7 +44,6 @@ import {
   REVIEW_STATUS_LABELS,
   TARGET_TYPE_LABELS,
 } from '../../shared/labels'
-import { computeOpenNovelty, getNoveltyMeta, getRelevanceMeta } from '../../shared/novelty'
 
 const GROUPED_PAGE_SIZE = 500
 const ALL_MOVIES_KEY = '__all__'
@@ -78,58 +75,6 @@ function sortReviewRows(rows: ReviewItem[], activeOrigin: string | undefined): R
   const closedSorted = rows.filter((r) => r.origin === 'closed').sort(byRelevanceDesc)
   let closedIdx = 0
   return rows.map((row) => (row.origin === 'closed' ? closedSorted[closedIdx++] : row))
-}
-
-/** 相关度（闭环等）/ 新颖度（开放）的可视化状态徽章，替代平庸纯文字。 */
-function RelevanceOrNoveltyMeter({ item }: { item: ReviewItem }) {
-  const isOpen = item.origin === 'open'
-  const label = isOpen ? '新颖度' : '相关度'
-  const value = isOpen ? computeOpenNovelty(item.relevance) : item.relevance
-
-  if (value === null) {
-    return (
-      <span className="ui-score-meter" style={{ color: 'var(--ink-muted)' }}>
-        <span>{label}</span>
-        <span>暂无</span>
-      </span>
-    )
-  }
-
-  const meta = isOpen ? getNoveltyMeta(value) : getRelevanceMeta(value)
-  const pct = Math.round(Math.min(1, Math.max(0, value)) * 100)
-
-  return (
-    <span
-      className="ui-score-meter"
-      style={{
-        color: meta.color,
-        background: meta.bg,
-        borderColor: meta.border,
-      }}
-    >
-      <span style={{ fontWeight: 500 }}>{label}</span>
-      <span className="ui-score-meter-track" aria-hidden="true">
-        <span
-          className="ui-score-meter-fill"
-          style={{ width: `${pct}%`, background: meta.color }}
-        />
-      </span>
-      <strong className="ui-num" style={{ fontSize: 12.5 }}>
-        {value.toFixed(2)}
-      </strong>
-      <span
-        style={{
-          fontSize: 11,
-          fontWeight: 600,
-          padding: '0 5px',
-          borderRadius: 999,
-          background: 'rgba(255, 255, 255, 0.72)',
-        }}
-      >
-        {meta.label}
-      </span>
-    </span>
-  )
 }
 
 export default function ReviewCenter() {
@@ -408,41 +353,57 @@ export default function ReviewCenter() {
     )
   }
 
-  return (
-    <div className="ui-page">
-      <PageHeader
-        title="审核中心"
-        extra={
-          <span className="ui-count-pill" style={{ height: 28, padding: '0 12px' }}>
-            {`共 ${total} 条 · 涉及 ${groups.length} 部影片`}
-            {total > GROUPED_PAGE_SIZE
-              ? `（仅展示前 ${GROUPED_PAGE_SIZE} 条，请用筛选收窄范围）`
-              : ''}
-          </span>
-        }
-      />
+  const movieOptions = [
+    { value: ALL_MOVIES_KEY, label: `全部影片（${items.length} 条）` },
+    ...groups.map((g) => {
+      const checkedCount = g.rows.filter((r) => selectedIds.includes(r.id)).length
+      return {
+        value: g.assetId,
+        label:
+          checkedCount > 0
+            ? `${g.title}（${g.rows.length} 条 · 已选 ${checkedCount}）`
+            : `${g.title}（${g.rows.length} 条）`,
+      }
+    }),
+  ]
 
+  return (
+    <div className="ui-page ui-page--dense">
       <section
         className="ui-surface ui-surface--compact"
-        style={{ display: 'flex', flexDirection: 'column', gap: 12 }}
+        style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '10px 14px' }}
       >
-        <div className="ui-toolbar">
-          <div className="ui-toolbar-group">
+        <div className="ui-toolbar" style={{ gap: 8 }}>
+          <div className="ui-toolbar-group" style={{ gap: 8 }}>
             <Segmented
+              size="small"
               aria-label="状态筛选"
               value={status ?? ALL_FILTER_KEY}
               onChange={(v) => setStatus(v === ALL_FILTER_KEY ? undefined : String(v))}
               options={statusSegmentOptions}
             />
             <Segmented
+              size="small"
               aria-label="模式筛选"
               value={origin ?? ALL_FILTER_KEY}
               onChange={(v) => setOrigin(v === ALL_FILTER_KEY ? undefined : String(v))}
               options={originSegmentOptions}
             />
           </div>
-          <div className="ui-toolbar-group">
+          <div className="ui-toolbar-group" style={{ gap: 8 }}>
             <Select
+              size="small"
+              aria-label="影片筛选"
+              value={effectiveAssetKey}
+              onChange={setSelectedAssetKey}
+              showSearch
+              optionFilterProp="label"
+              options={movieOptions}
+              placeholder="按影片筛选"
+              style={{ width: 210 }}
+            />
+            <Select
+              size="small"
               aria-label="目录筛选"
               value={dirId}
               onChange={(v) => setDirId(v)}
@@ -451,104 +412,39 @@ export default function ReviewCenter() {
               showSearch
               optionFilterProp="label"
               placeholder="按目录筛选"
-              style={{ width: 200 }}
+              style={{ width: 180 }}
             />
             <Space size={4}>
               <InputNumber
+                size="small"
                 placeholder="最低置信度"
                 min={0}
                 max={1}
                 step={0.1}
                 value={confidenceMin}
                 onChange={(v) => setConfidenceMin(v ?? undefined)}
-                style={{ width: 112 }}
+                style={{ width: 96 }}
               />
               <Typography.Text type="secondary">–</Typography.Text>
               <InputNumber
+                size="small"
                 placeholder="最高置信度"
                 min={0}
                 max={1}
                 step={0.1}
                 value={confidenceMax}
                 onChange={(v) => setConfidenceMax(v ?? undefined)}
-                style={{ width: 112 }}
+                style={{ width: 96 }}
               />
             </Space>
           </div>
         </div>
 
-        {groups.length > 0 && (
-          <div
-            style={{
-              paddingTop: 10,
-              borderTop: '1px solid var(--border-light)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 8,
-            }}
-            aria-label="影片筛选"
-          >
-            <div className="ui-toolbar" style={{ gap: 8 }}>
-              <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ink-secondary)' }}>
-                {`按影片筛选（${groups.length} 部）`}
-              </span>
-              {groups.length > 6 && (
-                <Select
-                  aria-label="影片下拉筛选"
-                  size="small"
-                  value={effectiveAssetKey}
-                  onChange={setSelectedAssetKey}
-                  showSearch
-                  optionFilterProp="label"
-                  style={{ width: 240 }}
-                  options={[
-                    { value: ALL_MOVIES_KEY, label: `全部影片（${items.length} 条）` },
-                    ...groups.map((g) => ({
-                      value: g.assetId,
-                      label: `${g.title}（${g.rows.length} 条）`,
-                    })),
-                  ]}
-                />
-              )}
-            </div>
-            <div className="ui-movie-strip">
-              <button
-                type="button"
-                className={`ui-movie-chip${effectiveAssetKey === ALL_MOVIES_KEY ? ' ui-movie-chip--active' : ''}`}
-                onClick={() => setSelectedAssetKey(ALL_MOVIES_KEY)}
-              >
-                <span>全部影片</span>
-                <span className="ui-count-pill">{`${items.length} 条`}</span>
-              </button>
-              {groups.map((group) => {
-                const active = effectiveAssetKey === group.assetId
-                const checkedCount = group.rows.filter((r) => selectedIds.includes(r.id)).length
-                return (
-                  <button
-                    key={group.assetId}
-                    type="button"
-                    className={`ui-movie-chip${active ? ' ui-movie-chip--active' : ''}`}
-                    onClick={() => setSelectedAssetKey(group.assetId)}
-                  >
-                    <span>{group.title}</span>
-                    <span className="ui-count-pill">{`${group.rows.length} 条`}</span>
-                    {checkedCount > 0 && (
-                      <span style={{ color: 'var(--accent)', fontWeight: 600, fontSize: 11.5 }}>
-                        {`已选 ${checkedCount}`}
-                      </span>
-                    )}
-                  </button>
-                )
-              })}
-            </div>
-          </div>
-        )}
-
         <div
           className="ui-toolbar"
-          style={{ paddingTop: 10, borderTop: '1px solid var(--border-light)' }}
+          style={{ paddingTop: 8, borderTop: '1px solid var(--border-light)', gap: 8 }}
         >
-          <div className="ui-toolbar-group">
+          <div className="ui-toolbar-group" style={{ gap: 8 }}>
             <Checkbox
               checked={allVisibleSelected}
               indeterminate={someVisibleSelected}
@@ -591,6 +487,12 @@ export default function ReviewCenter() {
               <span className="ui-count-pill">{`已选 ${selectedIds.length} 项`}</span>
             )}
           </div>
+          <span className="ui-count-pill">
+            {`共 ${total} 条 · 涉及 ${groups.length} 部影片`}
+            {total > GROUPED_PAGE_SIZE
+              ? `（仅展示前 ${GROUPED_PAGE_SIZE} 条，请用筛选收窄范围）`
+              : ''}
+          </span>
         </div>
       </section>
 
@@ -606,87 +508,100 @@ export default function ReviewCenter() {
           <Spin />
         </div>
       ) : visibleRows.length === 0 ? (
-        <div className="ui-surface" style={{ padding: '48px 20px' }}>
+        <div className="ui-surface" style={{ padding: '40px 20px' }}>
           <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前筛选下没有标签" />
         </div>
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 }}>
+        <section className="ui-surface ui-review-list" aria-label="审核标签列表">
           {visibleRows.map((item) => {
             const checked = selectedIds.includes(item.id)
             const evidenceOpen = expandedEvidenceIds.includes(item.id)
+            const hasDetails = item.evidence.length > 0 || (item.web_memes?.length ?? 0) > 0
             return (
               <article
                 key={item.id}
-                className={`ui-review-card${checked ? ' ui-review-card--selected' : ''}`}
+                className={`ui-review-row${checked ? ' ui-review-row--selected' : ''}`}
               >
-                <div className="ui-review-card-top">
-                  <div className="ui-review-card-identity">
+                <div className="ui-review-row-main">
+                  <div className="ui-review-row-left">
                     <Checkbox
                       aria-label={`选择标签 ${item.tag_name}`}
                       checked={checked}
                       onChange={(e) => toggleRowSelection(item.id, e.target.checked)}
-                      style={{ marginTop: 2 }}
                     />
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
-                      <Space wrap size={6} align="center">
-                        <Typography.Text strong style={{ fontSize: 15 }}>
-                          {item.tag_name}
-                        </Typography.Text>
-                        <Tag
-                          color={REVIEW_STATUS_COLORS[item.review_status] ?? 'default'}
-                          style={{ marginInlineEnd: 0 }}
-                        >
-                          {REVIEW_STATUS_LABELS[item.review_status] ?? item.review_status}
-                        </Tag>
-                        <Tag
-                          color={item.target_type === 'content' ? 'default' : 'cyan'}
-                          style={{ marginInlineEnd: 0 }}
-                        >
-                          {TARGET_TYPE_LABELS[item.target_type] ?? item.target_type}
-                        </Tag>
-                        {item.candidate_sources?.length ? (
-                          <CandidateSourceTags sources={item.candidate_sources} />
-                        ) : (
-                          <Tag
-                            color={ORIGIN_COLORS[item.origin] ?? 'default'}
-                            style={{ marginInlineEnd: 0 }}
-                          >
-                            {ORIGIN_LABELS[item.origin] ?? item.origin}
-                          </Tag>
-                        )}
-                      </Space>
-
-                      <div className="ui-review-card-metrics">
-                        {effectiveAssetKey === ALL_MOVIES_KEY && (
-                          <span>
-                            影片：<strong>{item.asset_title ?? item.asset_id}</strong>
-                          </span>
-                        )}
-                        <span>
-                          目录：
-                          <span style={{ color: 'var(--ink-primary)' }}>
-                            {item.dir_path ?? item.dir_name ?? '—'}
-                          </span>
-                        </span>
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                          <span>置信度</span>
-                          {item.confidence === null ? (
-                            <Typography.Text type="secondary">暂无</Typography.Text>
-                          ) : (
-                            <span style={{ width: 96, display: 'inline-block' }}>
-                              <Progress
-                                percent={Math.round(item.confidence * 100)}
-                                size="small"
-                              />
-                            </span>
-                          )}
-                        </span>
-                        <RelevanceOrNoveltyMeter item={item} />
-                      </div>
-                    </div>
+                    <Typography.Text strong className="ui-review-tag-name">
+                      {item.tag_name}
+                    </Typography.Text>
+                    <Tag
+                      color={REVIEW_STATUS_COLORS[item.review_status] ?? 'default'}
+                      style={{ marginInlineEnd: 0 }}
+                    >
+                      {REVIEW_STATUS_LABELS[item.review_status] ?? item.review_status}
+                    </Tag>
+                    <Tag
+                      color={item.target_type === 'content' ? 'default' : 'cyan'}
+                      style={{ marginInlineEnd: 0 }}
+                    >
+                      {TARGET_TYPE_LABELS[item.target_type] ?? item.target_type}
+                    </Tag>
+                    {item.candidate_sources?.length ? (
+                      <CandidateSourceTags sources={item.candidate_sources} />
+                    ) : (
+                      <Tag
+                        color={ORIGIN_COLORS[item.origin] ?? 'default'}
+                        style={{ marginInlineEnd: 0 }}
+                      >
+                        {ORIGIN_LABELS[item.origin] ?? item.origin}
+                      </Tag>
+                    )}
                   </div>
 
-                  <Space size={6} wrap>
+                  <div className="ui-review-row-meta">
+                    {effectiveAssetKey === ALL_MOVIES_KEY && (
+                      <span className="ui-review-meta-item" title={item.asset_title ?? item.asset_id}>
+                        <span className="ui-review-meta-label">影片</span>
+                        <span className="ui-review-meta-movie">
+                          {item.asset_title ?? item.asset_id}
+                        </span>
+                      </span>
+                    )}
+                    <span
+                      className="ui-review-meta-item"
+                      title={item.dir_path ?? item.dir_name ?? '—'}
+                    >
+                      <span className="ui-review-meta-label">目录</span>
+                      <span className="ui-review-meta-dir">
+                        {item.dir_path ?? item.dir_name ?? '—'}
+                      </span>
+                    </span>
+                    <span className="ui-review-meta-item ui-review-confidence">
+                      <span className="ui-review-meta-label">置信度</span>
+                      {item.confidence === null ? (
+                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                          暂无
+                        </Typography.Text>
+                      ) : (
+                        <span className="ui-review-confidence-bar">
+                          <Progress
+                            percent={Math.round(item.confidence * 100)}
+                            size="small"
+                          />
+                        </span>
+                      )}
+                    </span>
+                  </div>
+
+                  <div className="ui-review-row-actions">
+                    <Button
+                      size="small"
+                      type={evidenceOpen ? 'primary' : 'default'}
+                      ghost={evidenceOpen}
+                      disabled={!hasDetails}
+                      title={hasDetails ? undefined : '暂无场景证据'}
+                      onClick={() => toggleEvidence(item.id)}
+                    >
+                      {evidenceOpen ? '收起详情' : '查看详情'}
+                    </Button>
                     <Popconfirm
                       title="确认通过该标签？"
                       okText="确定"
@@ -715,42 +630,21 @@ export default function ReviewCenter() {
                     <Button size="small" onClick={() => openMerge(item)}>
                       合并
                     </Button>
-                  </Space>
+                  </div>
                 </div>
 
-                {(item.evidence.length > 0 || !!item.web_memes?.length) && (
-                  <div
-                    style={{
-                      paddingTop: 8,
-                      borderTop: '1px solid var(--border-light)',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 8,
-                    }}
-                  >
-                    <Space wrap size={10}>
-                      {item.evidence.length > 0 && (
-                        <Button
-                          type="link"
-                          size="small"
-                          style={{ padding: 0, height: 'auto', fontSize: 12.5 }}
-                          onClick={() => toggleEvidence(item.id)}
-                        >
-                          {evidenceOpen
-                            ? `收起场景证据（${item.evidence.length} 段）`
-                            : `展开场景证据（${item.evidence.length} 段）`}
-                        </Button>
-                      )}
-                      {!!item.web_memes?.length && (
-                        <details>
-                          <summary>网页证据</summary>
-                          <WebMemeEvidence memes={item.web_memes} />
-                        </details>
-                      )}
-                    </Space>
-                    {evidenceOpen && item.evidence.length > 0 && (
-                      <div className="ui-subpanel" style={{ padding: 10 }}>
-                        <EvidenceCard assetId={item.asset_id} evidence={item.evidence} />
+                {evidenceOpen && hasDetails && (
+                  <div className="ui-review-row-detail">
+                    {item.evidence.length > 0 && (
+                      <EvidenceCard
+                        assetId={item.asset_id}
+                        evidence={item.evidence}
+                        collapsible
+                      />
+                    )}
+                    {!!item.web_memes?.length && (
+                      <div className="ui-review-web-memes">
+                        <WebMemeEvidence memes={item.web_memes} />
                       </div>
                     )}
                   </div>
@@ -758,7 +652,7 @@ export default function ReviewCenter() {
               </article>
             )
           })}
-        </div>
+        </section>
       )}
 
       <Modal

@@ -1313,50 +1313,188 @@ details details {
   flex-shrink: 0;
 }
 
-/* 审核中心流式卡片 */
-.ui-review-card {
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  padding: 14px 16px;
-  display: flex;
-  flex-direction: column;
+.ui-page--dense {
   gap: 10px;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
-.ui-review-card:hover {
-  border-color: #d5dcf0;
+/* 审核中心高密度扁平列表（单容器细分隔线，去卡片套卡片） */
+.ui-review-list.ui-surface {
+  padding: 0;
+  overflow: hidden;
 }
 
-.ui-review-card--selected {
-  border-color: var(--accent-border);
-  background: #fafbff;
+.ui-review-row {
+  border-bottom: 1px solid var(--border-light);
+  transition: background 0.12s ease;
 }
 
-.ui-review-card-top {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 14px;
-  flex-wrap: wrap;
+.ui-review-row:last-child {
+  border-bottom: none;
 }
 
-.ui-review-card-identity {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  min-width: 0;
-  flex: 1;
+.ui-review-row:hover {
+  background: var(--bg-hover);
 }
 
-.ui-review-card-metrics {
+.ui-review-row--selected {
+  background: #f5f8ff;
+}
+
+.ui-review-row--selected:hover {
+  background: #eef3ff;
+}
+
+.ui-review-row-main {
   display: flex;
   align-items: center;
-  gap: 14px;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 14px;
+  min-width: 0;
   flex-wrap: wrap;
+}
+
+.ui-review-row-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.ui-review-tag-name {
+  font-size: 13.5px;
+  line-height: 1.35;
+}
+
+.ui-review-row-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1 1 280px;
   font-size: 12.5px;
   color: var(--ink-secondary);
+  flex-wrap: wrap;
+}
+
+.ui-review-meta-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.ui-review-meta-label {
+  color: var(--ink-muted);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.ui-review-meta-movie {
+  font-weight: 500;
+  color: var(--ink-primary);
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-review-meta-dir {
+  color: var(--ink-primary);
+  white-space: nowrap;
+}
+
+.ui-review-confidence {
+  flex-shrink: 0;
+}
+
+.ui-review-confidence-bar {
+  width: 76px;
+  display: inline-block;
+}
+
+.ui-review-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+}
+
+.ui-review-row-detail {
+  padding: 6px 14px 8px 36px;
+  border-top: 1px dashed var(--border-light);
+  background: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ui-review-web-memes {
+  padding-top: 4px;
+}
+
+/* 扁平单行可展开场景证据列表（无卡片套卡片） */
+.ui-evidence-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ui-evidence-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  text-align: left;
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ink-primary);
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.ui-evidence-row:hover {
+  background: rgba(15, 23, 42, 0.04);
+}
+
+.ui-evidence-row--link {
+  cursor: default;
+}
+
+.ui-evidence-row--expanded {
+  align-items: flex-start;
+  background: rgba(15, 23, 42, 0.025);
+}
+
+.ui-evidence-desc {
+  flex: 1;
+  min-width: 0;
+  color: var(--ink-primary);
+}
+
+.ui-evidence-desc--clamped {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-evidence-desc--expanded {
+  white-space: normal;
+  word-break: break-word;
+}
+
+.ui-evidence-toggle-hint {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  color: var(--accent);
 }
 
 /* 水平紧凑影片筛选条（审核中心 & 开放评测逐片，取代浪空间的左窄栏） */
@@ -1396,34 +1534,6 @@ details details {
   background: var(--accent-soft);
   color: var(--accent);
   font-weight: 600;
-}
-
-/* 可视化指标徽章（相关度 / 新颖度：色条 + 数值 + 状态档位） */
-.ui-score-meter {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 2px 9px;
-  border-radius: 999px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-subtle);
-  font-size: 12px;
-  line-height: 1.4;
-}
-
-.ui-score-meter-track {
-  width: 48px;
-  height: 5px;
-  border-radius: 999px;
-  background: rgba(15, 23, 42, 0.09);
-  overflow: hidden;
-  flex-shrink: 0;
-}
-
-.ui-score-meter-fill {
-  height: 100%;
-  border-radius: 999px;
-  transition: width 0.2s ease;
 }
 
 /* 数据源路径轻量头部胶囊 */
