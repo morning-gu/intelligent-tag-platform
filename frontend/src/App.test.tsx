@@ -219,18 +219,12 @@ describe('路由装配（Layout → AdminRoute → 页面）', () => {
     expect(mockedApiFetch).toHaveBeenCalledWith('/api/v1/eval/closed/runs')
   })
 
-  it('admin 访问旧书签 /imports：重定向到标签管理并激活导入 tab', async () => {
-    // 回归位：旧独立路由删除后书签直达必须落在合并页的正确 tab
+  it('admin 访问旧书签 /imports：重定向到标签管理页并渲染导入入口', async () => {
     mockAdminApis()
     renderAt('/imports')
-    expect(await screen.findByRole('tab', { name: '导入批次' })).toHaveAttribute(
-      'aria-selected',
-      'true',
-    )
-    // 导入页本体渲染（同步上传卡；挂载零请求——任务历史已随任务链退役）
-    expect(await screen.findByText('上传标签文件')).toBeInTheDocument()
-    expect(mockedApiFetch).not.toHaveBeenCalled()
-    // 旧独立菜单项不再存在
+    expect(await screen.findByRole('button', { name: '导入标签' })).toBeInTheDocument()
+    // 仅展示标签库，不再有双 tab
+    expect(screen.queryByRole('tab', { name: '导入批次' })).not.toBeInTheDocument()
     expect(screen.queryByRole('menuitem', { name: '导入任务' })).not.toBeInTheDocument()
   })
 

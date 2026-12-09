@@ -254,8 +254,6 @@ describe('ModelConfig 模型配置中心页（只读）', () => {
     // use_mock_embedder=false → 一枚「否」
     expect(screen.getAllByText('是')).toHaveLength(2)
     expect(screen.getAllByText('否')).toHaveLength(1)
-    // 只读语义说明文案
-    expect(screen.getByText(/修改运行配置：编辑环境变量后重启服务/)).toBeInTheDocument()
   })
 
   it('开放评测评审模型为空串：渲染「同生成模型（空值回落）」', async () => {

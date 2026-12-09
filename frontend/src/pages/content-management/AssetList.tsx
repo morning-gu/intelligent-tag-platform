@@ -15,6 +15,7 @@ import type { TableProps } from 'antd'
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate, useOutletContext } from 'react-router-dom'
 import { getDatasetRoot, listAssets, setDatasetRoot, type DatasetAsset } from '../../api/dataset'
+import { formatDuration } from '../../api/time'
 import { FolderIcon } from '../../components/ui/Icons'
 import PageHeader from '../../components/ui/PageHeader'
 import type { AuthedOutlet } from '../Layout'
@@ -101,15 +102,37 @@ export default function AssetList() {
 
   const columns: TableProps<DatasetAsset>['columns'] = [
     {
-      title: '资产',
+      title: '资产 ID',
       dataIndex: 'asset_id',
-      width: 220,
+      width: 180,
       render: (v: string) => <span className="ui-mono">{v}</span>,
     },
     {
       title: '标题',
       dataIndex: 'title',
       render: (v: string) => <Typography.Text strong>{v}</Typography.Text>,
+    },
+    {
+      title: '时长',
+      dataIndex: 'duration_ms',
+      width: 150,
+      render: (v: number | null | undefined) => (
+        <span className="ui-num">{v == null ? '未知' : formatDuration(v)}</span>
+      ),
+    },
+    {
+      title: '角色个数',
+      dataIndex: 'character_count',
+      width: 100,
+      align: 'right',
+      render: (v: number | undefined) => <span className="ui-num">{v ?? 0}</span>,
+    },
+    {
+      title: '场景个数',
+      dataIndex: 'scene_count',
+      width: 100,
+      align: 'right',
+      render: (v: number | undefined) => <span className="ui-num">{v ?? 0}</span>,
     },
     {
       title: '操作',
@@ -163,7 +186,6 @@ export default function AssetList() {
     <div className="ui-page">
       <PageHeader
         title="内容资产"
-        subtitle="浏览数据集内的影视档案、剧情摘要、角色与结构化分场时间轴"
         badge={<span className="ui-count-pill">{`${filtered.length} 部资产`}</span>}
         extra={
           <div className="ui-path-pill">
@@ -266,6 +288,20 @@ export default function AssetList() {
                   <div
                     style={{
                       display: 'flex',
+                      flexWrap: 'wrap',
+                      gap: '6px 12px',
+                      fontSize: 12,
+                      color: 'var(--ink-secondary)',
+                    }}
+                    className="ui-num"
+                  >
+                    <span>{`时长 ${asset.duration_ms == null ? '未知' : formatDuration(asset.duration_ms)}`}</span>
+                    <span>{`角色 ${asset.character_count ?? 0}`}</span>
+                    <span>{`场景 ${asset.scene_count ?? 0}`}</span>
+                  </div>
+                  <div
+                    style={{
+                      display: 'flex',
                       justifyContent: 'space-between',
                       alignItems: 'center',
                       paddingTop: 10,
@@ -275,7 +311,7 @@ export default function AssetList() {
                       fontWeight: 500,
                     }}
                   >
-                    <span style={{ color: 'var(--ink-muted)', fontWeight: 400 }}>ContentJSON</span>
+                    <span style={{ color: 'var(--ink-muted)', fontWeight: 400 }}>影视档案</span>
                     <span>查看档案 →</span>
                   </div>
                 </button>

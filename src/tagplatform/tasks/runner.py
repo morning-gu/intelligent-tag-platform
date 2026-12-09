@@ -169,6 +169,7 @@ class TaskExecutor:
         """
         meta = read_meta(run_dir) or {}
         run_id = str(meta.get("run_id") or run_dir.name)
+        run_started = time.perf_counter()
         rows: list[dict] = []
         failed = 0
         first_error: str | None = None
@@ -233,6 +234,8 @@ class TaskExecutor:
             "status": "failed" if first_error or meta.get("import_error") else "succeeded",
             "done": len(params.asset_ids) - failed,
             "failed": failed,
+            "produced": len(rows),
+            "elapsed_ms": round((time.perf_counter() - run_started) * 1000),
             "error": first_error,
             "finished_at": _now_iso(),
         })
@@ -257,11 +260,16 @@ class TaskExecutor:
                           asset_id=asset_id, run_id=f"{run_id}:{asset_id}")
         spec.prompt_samples = prompt_samples
         trace = ProduceTrace()
+        websearch_audit: dict = {}
         mode = context.producer.mode
         if mode == "open":
             tags = context.producer.produce(
                 spec, self._llm, self._embedder,
                 settings=self._settings, report_dir=run_dir / AUDIT_DIRNAME)
+        elif mode == "websearch":
+            tags = context.producer.produce(spec, self._llm, self._embedder,
+                                            trace=trace,
+                                            audit_out=websearch_audit)
         else:
             tags = context.producer.produce(spec, self._llm, self._embedder,
                                             trace=trace)
@@ -275,14 +283,130 @@ class TaskExecutor:
             None)
         # 置信度计算（closed-only）：Craw 覆写 + MD 报告落 run_dir/audit；
         # 环节内部全面降级（任何失败只 warning，不把 run 落 failed）
+        confidence_results = []
         if mode == "closed" and tags:
-            apply_confidence(tags, spec, content.asset.title or asset_id,
-                             None, self._llm,
-                             report_dir=run_dir / AUDIT_DIRNAME)
-        _write_llm_raw(run_dir, asset_id, trace.raw_rows())
+            confidence_results = apply_confidence(
+                tags, spec, content.asset.title or asset_id,
+                None, self._llm,
+                report_dir=run_dir / AUDIT_DIRNAME)
+        raw_rows = trace.raw_rows()
+        _write_llm_raw(run_dir, asset_id, raw_rows)
         asset_name = content.asset.title or asset_id
+        if mode == "closed":
+            _write_closed_audit(
+                run_dir, asset_id, asset_name,
+                trace=trace,
+                library=context.library,
+                confidence_results=confidence_results,
+                has_llm_raw=bool(raw_rows),
+            )
+        elif mode == "websearch" and websearch_audit:
+            _write_audit_json(run_dir, asset_id, websearch_audit)
         return [produced_tag_to_dict(tag, asset_id=asset_id,
                                      asset_name=asset_name) for tag in tags]
+
+
+def _write_audit_json(run_dir: Path, asset_id: str, payload: dict) -> None:
+    """将单资产结构化审计写盘至 `audit/<asset_id>.json`。"""
+    if not _ASSET_FILENAME_RE.fullmatch(asset_id):
+        return
+    target = run_dir / AUDIT_DIRNAME
+    target.mkdir(parents=True, exist_ok=True)
+    (target / f"{asset_id}.json").write_text(
+        json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def _summarize_closed_funnel(snapshot: dict) -> dict:
+    """从 ProduceTrace.snapshot() 聚合闭环漏斗计数（与闭环评测口径一致）。"""
+    candidates = snapshot.get("candidates") or []
+    batches = snapshot.get("batches") or []
+    fabricated = snapshot.get("fabricated") or []
+    counts = {
+        "n_recall": len(candidates),
+        "n_mentioned": 0,
+        "n_kept": 0,
+        "n_gate": 0,
+        "n_unmountable": 0,
+        "n_m_cap": 0,
+        "n_fabricated": len(fabricated),
+        "n_batches": len(batches),
+        "parse_retries": sum(1 for b in batches if b.get("parse_retried")),
+        "max_tags": int(snapshot.get("max_tags") or 0),
+    }
+    for row in candidates:
+        outcome = row.get("outcome")
+        if outcome != "unmentioned":
+            counts["n_mentioned"] += 1
+        if outcome == "kept":
+            counts["n_kept"] += 1
+        elif outcome == "gate":
+            counts["n_gate"] += 1
+        elif outcome == "unmountable":
+            counts["n_unmountable"] += 1
+        elif outcome == "m_cap":
+            counts["n_m_cap"] += 1
+    return counts
+
+
+def _write_closed_audit(
+    run_dir: Path,
+    asset_id: str,
+    asset_name: str,
+    *,
+    trace: ProduceTrace,
+    library,
+    confidence_results: list,
+    has_llm_raw: bool,
+) -> None:
+    """落盘闭环单资产结构化审计：漏斗、候选踪迹、目录路径与置信度三分量明细。"""
+    snapshot = trace.snapshot()
+    dir_ids = {c["dir_id"] for c in snapshot.get("candidates") or [] if c.get("dir_id")}
+    directory_paths: dict[str, str] = {}
+    if library is not None:
+        for dir_id in sorted(dir_ids):
+            path = library.path_of(dir_id)
+            if path:
+                directory_paths[dir_id] = "/".join(path)
+    confidence_rows = []
+    for item in confidence_results:
+        verify_map = {}
+        for modality, verdict in (item.verify_score or {}).items():
+            verify_map[modality] = {
+                "r": verdict.r,
+                "sufficiency": verdict.sufficiency,
+                "t": verdict.t,
+                "v": verdict.v,
+            }
+        confidence_rows.append({
+            "tag_id": item.tag_id,
+            "tag_name": item.tag_name,
+            "sevi_scores": list(item.sevi_scores),
+            "variance": item.variance,
+            "c_cons": item.c_cons,
+            "cons_partial": item.cons_partial,
+            "verify_score": verify_map,
+            "ver_weights": dict(item.ver_weights),
+            "c_ver": item.c_ver,
+            "ver_partial": item.ver_partial,
+            "modality_scores": dict(item.modality_scores),
+            "s_values": dict(item.s_values),
+            "pairwise_d": dict(item.pairwise_d),
+            "c_s": item.c_s,
+            "c_c": item.c_c,
+            "c_mod": item.c_mod,
+            "mod_partial": item.mod_partial,
+            "c_raw": item.c_raw,
+        })
+    _write_audit_json(run_dir, asset_id, {
+        "mode": "closed",
+        "asset_id": asset_id,
+        "asset_name": asset_name,
+        "funnel": _summarize_closed_funnel(snapshot),
+        "trace": snapshot,
+        "directory_paths": directory_paths,
+        "confidence": confidence_rows,
+        "has_llm_raw": has_llm_raw,
+    })
 
 
 def _write_llm_raw(run_dir: Path, asset_id: str, rows: list[dict]) -> None:

@@ -244,7 +244,7 @@ function FunnelBar({
   return (
     <div data-testid="detail-funnel" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
       <Typography.Title level={5} className="ui-section-heading">
-        管线漏斗（点击阶段筛选下方候选）
+        管线漏斗
       </Typography.Title>
       <FunnelBars counts={counts} onSelect={onSelect} />
       <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
@@ -275,8 +275,9 @@ function TraceSection({
     { title: '召回分', dataIndex: 'recall', render: na },
     {
       title: '目录',
-      dataIndex: 'dir_id',
-      render: (v: string) => <span className="ui-mono">{v}</span>,
+      key: 'dir',
+      render: (_, c) =>
+        c.dir_path ? <span>{c.dir_path}</span> : <span className="ui-mono">{c.dir_id}</span>,
     },
     { title: '批次', dataIndex: 'batch', render: na },
     { title: 'A', dataIndex: 'applicability', render: na },

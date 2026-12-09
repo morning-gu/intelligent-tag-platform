@@ -56,18 +56,15 @@ interface ConfigFieldItem {
 
 function ConfigGroupCard({
   title,
-  subtitle,
   items,
 }: {
   title: string
-  subtitle: string
   items: ConfigFieldItem[]
 }) {
   return (
     <section className="ui-surface" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       <div className="ui-surface-header" style={{ marginBottom: 0 }}>
         <h3 className="ui-surface-title">{title}</h3>
-        <span className="ui-surface-meta">{subtitle}</span>
       </div>
       <div
         style={{
@@ -287,7 +284,6 @@ export default function ModelConfig() {
           <>
             <ConfigGroupCard
               title="模型与向量配置"
-              subtitle="生成、评审与向量检索模型"
               items={[
                 {
                   key: 'llm_model',
@@ -334,7 +330,6 @@ export default function ModelConfig() {
 
             <ConfigGroupCard
               title="检索、阈值与并发"
-              subtitle="召回范围与开放发现去重参数"
               items={[
                 {
                   key: 'recall_top_k_per_type',
@@ -361,7 +356,6 @@ export default function ModelConfig() {
 
             <ConfigGroupCard
               title="运行环境与存储"
-              subtitle="调试开关与本地持久化路径"
               items={[
                 {
                   key: 'use_mock_llm',
@@ -381,10 +375,6 @@ export default function ModelConfig() {
                 },
               ]}
             />
-
-            <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
-              修改运行配置：编辑环境变量后重启服务（详见 deploy/deploy.md）。
-            </Typography.Text>
           </>
         )
       )}
@@ -428,7 +418,6 @@ export default function ModelConfig() {
         <Card
           size="small"
           title="置信度计算 · 提示词（closed）"
-          extra={<span className="ui-surface-meta">公式序三阶段</span>}
           styles={{ body: { display: 'flex', flexDirection: 'column', gap: 16 } }}
         >
           {confidenceAssetsNote !== undefined && (
@@ -597,11 +586,6 @@ export default function ModelConfig() {
           </div>
         )
       )}
-
-      <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
-        全部指令性文案（生成 / judge / 释义 / 复核 / 资产构建 / 开放评审）集中于
-        tagplatform/capabilities/prompts，与各解析端互为协议；修改随代码评审走 git。
-      </Typography.Text>
     </div>
   )
 
@@ -609,7 +593,6 @@ export default function ModelConfig() {
     <div className="ui-page">
       <PageHeader
         title="配置管理"
-        subtitle="只读查看当前服务运行参数、Prompt 模板契约及各流水线指令文案"
         extra={<Tag color="geekblue">只读快照</Tag>}
       />
 

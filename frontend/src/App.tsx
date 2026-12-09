@@ -79,10 +79,10 @@ export default function App() {
           <Route path="assets" element={<AssetList />} />
           <Route path="assets/:assetId" element={<AssetDetail />} />
           <Route path="tasks" element={<GenerationTasks />} />
-          {/* 标签管理合一（Task 2）：标签库+导入收编为 /tags 双 tab，
+          {/* 标签管理：仅展示标签库页（导入功能集成在工具栏），
               旧 /imports 独立路由重定向保书签 */}
           <Route path="tags" element={<TagManagement />} />
-          <Route path="imports" element={<Navigate to="/tags?tab=imports" replace />} />
+          <Route path="imports" element={<Navigate to="/tags" replace />} />
           {/* 旧 /quality 入口已并入工作台总览，重定向保书签 */}
           <Route path="quality" element={<Navigate to="/" replace />} />
           {/* 配置管理（用户管理页已下线）：/config 直达模型与 Prompt 配置；

@@ -2,10 +2,10 @@
 import {
   Alert,
   Button,
-  Drawer,
   Form,
   Input,
   InputNumber,
+  Modal,
   Popconfirm,
   Popover,
   Progress,
@@ -476,19 +476,11 @@ export default function OpenEval() {
     {
       title: '操作',
       key: 'actions',
-      width: 132,
+      width: 76,
       render: (_, r) => {
         const deletable = TERMINAL_STATUSES.has(r.status)
         return (
-          <Space size={6} onClick={(e) => e.stopPropagation()}>
-            <Button
-              type="link"
-              size="small"
-              style={{ paddingInline: 0 }}
-              onClick={() => void openReport(r.run_id)}
-            >
-              报告
-            </Button>
+          <span onClick={(e) => e.stopPropagation()}>
             <Popconfirm
               title="删除该 run 及其产物？"
               description="磁盘目录与历史记录一并移除，不可恢复"
@@ -501,7 +493,7 @@ export default function OpenEval() {
                 删除
               </Button>
             </Popconfirm>
-          </Space>
+          </span>
         )
       },
     },
@@ -536,7 +528,6 @@ export default function OpenEval() {
     <div className="ui-page">
       <PageHeader
         title="开放评测"
-        subtitle="零漂移干跑开放标签管线与独立三维评审，量化通过率、新词占比与生产漏斗"
         badge={<span className="ui-count-pill">{`${runs.length} 次记录`}</span>}
         extra={
           <>
@@ -597,7 +588,6 @@ export default function OpenEval() {
       <section className="ui-surface">
         <div className="ui-surface-header">
           <h2 className="ui-surface-title">评测历史</h2>
-          <span className="ui-surface-meta">点击任意历史行打开三维评审报告与逐片审计工作区</span>
         </div>
         {runsError !== null && (
           <Alert
@@ -637,11 +627,12 @@ export default function OpenEval() {
         </section>
       )}
 
-      <Drawer
+      <Modal
         title="新建开放评测"
         open={createOpen}
-        size={560}
-        onClose={() => setCreateOpen(false)}
+        width={600}
+        footer={null}
+        onCancel={() => setCreateOpen(false)}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           {datasetsError !== null && (
@@ -705,7 +696,6 @@ export default function OpenEval() {
               name="library_xlsx_path"
               label="标签库 xlsx 路径"
               rules={[{ required: true, whitespace: true, message: '请填写标签库 xlsx 文件路径' }]}
-              extra="评测链零 DB：标签库从这份 xlsx 装配，文件不存在或解析失败将被 422 拒绝"
             >
               <Input
                 aria-label="标签库 xlsx 路径"
@@ -789,7 +779,7 @@ export default function OpenEval() {
             </Space>
           </Form>
         </div>
-      </Drawer>
+      </Modal>
     </div>
   )
 }

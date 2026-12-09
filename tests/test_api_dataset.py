@@ -139,8 +139,20 @@ def test_list_assets_two_movies_skips_empty_and_bad(client, tmp_path):
     resp = client.get("/api/v1/dataset/assets")
     assert resp.status_code == 200
     assert resp.json() == [
-        {"asset_id": "tt0000001", "title": "A Movie"},
-        {"asset_id": "tt0000002", "title": "B Movie"},
+        {
+            "asset_id": "tt0000001",
+            "title": "A Movie",
+            "duration_ms": 60000,
+            "character_count": 1,
+            "scene_count": 1,
+        },
+        {
+            "asset_id": "tt0000002",
+            "title": "B Movie",
+            "duration_ms": 60000,
+            "character_count": 1,
+            "scene_count": 1,
+        },
     ]
 
 

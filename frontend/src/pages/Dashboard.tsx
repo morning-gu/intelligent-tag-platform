@@ -44,7 +44,7 @@ export default function Dashboard() {
   if (error !== null) {
     return (
       <div className="ui-page">
-        <PageHeader title="工作台" subtitle="标签生产、审核进度与质量指标总览" />
+        <PageHeader title="工作台" />
         <Alert type="error" showIcon title="指标加载失败" description={error} />
       </div>
     )
@@ -52,7 +52,7 @@ export default function Dashboard() {
   if (data === null) {
     return (
       <div className="ui-page">
-        <PageHeader title="工作台" subtitle="标签生产、审核进度与质量指标总览" />
+        <PageHeader title="工作台" />
         <div
           className="ui-surface"
           style={{ display: 'flex', justifyContent: 'center', padding: '56px 20px' }}
@@ -78,7 +78,6 @@ export default function Dashboard() {
     <div className="ui-page">
       <PageHeader
         title="工作台"
-        subtitle="标签生产、人工审核与质量分布实时总览"
         extra={
           <>
             <Button onClick={() => navigate('/tasks')}>创建任务</Button>
@@ -189,12 +188,7 @@ export default function Dashboard() {
       <div className="ui-bento-2">
         <section className="ui-surface">
           <div className="ui-surface-header">
-            <div>
-              <h2 className="ui-surface-title">目录覆盖</h2>
-              <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
-                各标签目录的候选总量与通过数量对比
-              </Typography.Text>
-            </div>
+            <h2 className="ui-surface-title">目录覆盖</h2>
             <span className="ui-count-pill">
               {coverage.length > 0 ? `${coverage.length} 个目录` : '0 个目录'}
             </span>
@@ -214,12 +208,7 @@ export default function Dashboard() {
 
         <section className="ui-surface">
           <div className="ui-surface-header">
-            <div>
-              <h2 className="ui-surface-title">置信度分布</h2>
-              <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
-                全量候选标签按 0.1 区间分桶统计
-              </Typography.Text>
-            </div>
+            <h2 className="ui-surface-title">置信度分布</h2>
             <span className="ui-count-pill">10 分桶</span>
           </div>
           <BarChart items={confidence.map((row) => ({ label: row.bucket, value: row.count }))} />

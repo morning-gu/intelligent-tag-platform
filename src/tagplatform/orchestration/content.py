@@ -67,10 +67,13 @@ class DatasetRootOut(BaseModel):
 
 
 class DatasetAssetOut(BaseModel):
-    """资产清单行：目录名（asset_id）+ content 标题（读不出回退目录名）。"""
+    """资产清单行：目录名（asset_id）、标题及基本统计（时长/角色数/场景数）。"""
 
     asset_id: str
     title: str
+    duration_ms: int | None = None
+    character_count: int = 0
+    scene_count: int = 0
 
 
 # ---------- 根状态（app 级单例） ----------
@@ -133,8 +136,16 @@ def list_assets(state: DatasetRootState) -> list[DatasetAssetOut]:
     asset_name 每资产解析两遍；现命中 mtime 指纹缓存时整份零解析）。
     """
     reader = DatasetReader(state.effective_root)
-    return [DatasetAssetOut(asset_id=summary.asset_id, title=summary.title)
-            for summary in reader.list_asset_summaries()]
+    return [
+        DatasetAssetOut(
+            asset_id=summary.asset_id,
+            title=summary.title,
+            duration_ms=summary.duration_ms,
+            character_count=summary.character_count,
+            scene_count=summary.scene_count,
+        )
+        for summary in reader.list_asset_summaries()
+    ]
 
 
 def get_asset(state: DatasetRootState, asset_id: str) -> ContentJSON:

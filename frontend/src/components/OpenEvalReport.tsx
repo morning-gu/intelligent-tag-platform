@@ -1,9 +1,9 @@
-// 开放评测报告视图（四标签页 + 逐片左列表右工作区分栏）：
+// 开放评测报告视图（四标签页 + 逐片全宽工作区）：
 // - 顶部 4 栏核心通过率/新词占比 KPI 卡片 + 样本核算/耗时元信息带；
-// - 四标签页分治：总览与漏斗 | 逐片明细（左片右详分栏 + 产出/审计子标签）| 异常清单 | 产物与口径。
+// - 四标签页分治：评分与生产漏斗 | 逐片明细（顶部紧凑影片快选条 + 全宽产出/审计工作区）| 异常清单 | 产物与口径。
 import type { CandidateProvenance, CandidateSource } from '../api/candidateProvenance'
 import CandidateSourceTags, { WebMemeEvidence } from './CandidateSourceTags'
-import { Alert, Descriptions, Empty, Space, Table, Tabs, Tag, Typography } from 'antd'
+import { Alert, Button, Descriptions, Empty, Select, Space, Table, Tabs, Tag, Typography } from 'antd'
 import type { TableProps } from 'antd'
 import { useState } from 'react'
 import { formatDuration, formatTime } from '../api/time'
@@ -67,7 +67,7 @@ function movieLabelRows(movie: OpenMovieRow): LabelRow[] {
       candidate_sources: hit.candidate_sources,
       web_memes: hit.web_memes,
       clusterSize: hit.cluster_size,
-      directory: hit.dir_name || hit.dir_id || null,
+      directory: hit.dir_path || hit.dir_name || hit.dir_id || null,
       targetType: hit.target_type ?? null,
       judge_reference: hit.judge_reference,
       review: hit.review,
@@ -83,7 +83,7 @@ function movieLabelRows(movie: OpenMovieRow): LabelRow[] {
       candidate_sources: word.candidate_sources,
       web_memes: word.web_memes,
       clusterSize: word.cluster_size,
-      directory: word.dir_name || word.dir_id || null,
+      directory: word.dir_path || word.dir_name || word.dir_id || null,
       targetType: word.target_type ?? null,
       judge_reference: word.judge_reference,
       review: word.review,
@@ -227,6 +227,9 @@ export default function OpenEvalReport({
   })
   const activeMovie =
     movies.find((m) => m.tt === selectedTt) ?? movies[0] ?? null
+  const activeMovieIndex = activeMovie
+    ? movies.findIndex((m) => m.tt === activeMovie.tt)
+    : -1
   const activeMovieRows = activeMovie ? movieLabelRows(activeMovie) : []
   const elapsed =
     report.started_at && report.finished_at
@@ -349,40 +352,78 @@ export default function OpenEvalReport({
               movies.length === 0 ? (
                 <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无逐片数据" />
               ) : (
-                <section aria-label="逐片明细" className="ui-split ui-split--narrow-rail">
-                  <aside className="ui-rail" aria-label="评测影片列表">
-                    <div className="ui-rail-header">
-                      <h3 className="ui-rail-title">影片列表</h3>
-                      <span className="ui-count-pill">{movies.length}</span>
+                <section
+                  aria-label="逐片明细"
+                  style={{ display: 'flex', flexDirection: 'column', gap: 16, minWidth: 0 }}
+                >
+                  <div
+                    className="ui-subpanel"
+                    aria-label="评测影片列表"
+                    style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
+                  >
+                    <div className="ui-toolbar" style={{ gap: 8 }}>
+                      <Space size={8} wrap>
+                        <Typography.Text strong style={{ fontSize: 13 }}>
+                          切换影片
+                        </Typography.Text>
+                        <span className="ui-count-pill">{`${movies.length} 部`}</span>
+                      </Space>
+                      <Space size={8} wrap>
+                        {movies.length > 1 && (
+                          <Select
+                            aria-label="搜索切换影片"
+                            size="small"
+                            showSearch
+                            optionFilterProp="label"
+                            value={activeMovie?.tt}
+                            onChange={setSelectedTt}
+                            style={{ width: 260 }}
+                            options={movies.map((m) => ({
+                              value: m.tt,
+                              label: `${m.title || m.tt}（${m.tt} · ${m.n_hits + m.n_new_words} 条）`,
+                            }))}
+                          />
+                        )}
+                        {movies.length > 1 && (
+                          <Space size={4}>
+                            <Button
+                              size="small"
+                              disabled={activeMovieIndex <= 0}
+                              onClick={() => setSelectedTt(movies[activeMovieIndex - 1].tt)}
+                            >
+                              上一部
+                            </Button>
+                            <Button
+                              size="small"
+                              disabled={activeMovieIndex < 0 || activeMovieIndex >= movies.length - 1}
+                              onClick={() => setSelectedTt(movies[activeMovieIndex + 1].tt)}
+                            >
+                              下一部
+                            </Button>
+                          </Space>
+                        )}
+                      </Space>
                     </div>
-                    <div className="ui-rail-body">
+                    <div className="ui-movie-strip">
                       {movies.map((m) => {
                         const active = m.tt === activeMovie?.tt
                         return (
                           <button
                             key={m.tt}
                             type="button"
-                            className={`ui-rail-item${active ? ' ui-rail-item--active' : ''}`}
+                            className={`ui-movie-chip${active ? ' ui-movie-chip--active' : ''}`}
                             onClick={() => setSelectedTt(m.tt)}
                           >
-                            <div className="ui-rail-item-top">
-                              <span className="ui-rail-item-title">{m.title || m.tt}</span>
-                              {movieStatusTag(m)}
-                            </div>
-                            <div className="ui-rail-item-meta ui-num">
-                              <span className="ui-mono" style={{ fontSize: 11.5 }}>
-                                {m.tt}
-                              </span>
-                              <span>·</span>
-                              <span>{`${m.n_hits + m.n_new_words} 条`}</span>
-                              <span>·</span>
-                              <span>{`通过 ${percent(m.pass_rate)}`}</span>
-                            </div>
+                            <span>{m.title || m.tt}</span>
+                            {movieStatusTag(m)}
+                            <span className="ui-num" style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
+                              {`${m.n_hits + m.n_new_words} 条 · ${percent(m.pass_rate)}`}
+                            </span>
                           </button>
                         )
                       })}
                     </div>
-                  </aside>
+                  </div>
 
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 14, minWidth: 0 }}>
                     {activeMovie && (

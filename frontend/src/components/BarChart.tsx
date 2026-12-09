@@ -61,7 +61,6 @@ export default function BarChart({
             onClick={clickable ? () => onRowClick(item.label) : undefined}
           >
             <span
-              title={item.label}
               style={{
                 width: 96,
                 flexShrink: 0,

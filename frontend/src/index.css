@@ -407,18 +407,26 @@ body {
 .ui-page-back {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--ink-muted);
+  gap: 6px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 6px 14px;
+  box-shadow: var(--shadow-surface);
   text-decoration: none;
-  margin-bottom: 4px;
+  margin-bottom: 8px;
   width: fit-content;
-  transition: color 0.15s ease;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
 }
 
 .ui-page-back:hover {
   color: var(--accent);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  box-shadow: 0 2px 6px rgba(59, 91, 219, 0.12);
 }
 
 .ui-page-title-row {
@@ -991,6 +999,15 @@ details details {
   background: var(--bg-hover);
 }
 
+.ui-evidence-item--static {
+  cursor: default;
+}
+
+.ui-evidence-item--static:hover {
+  border-color: var(--border-light);
+  background: var(--bg-surface);
+}
+
 .ui-evidence-time {
   font-family: var(--font-mono);
   font-size: 12px;
@@ -1340,6 +1357,73 @@ details details {
   flex-wrap: wrap;
   font-size: 12.5px;
   color: var(--ink-secondary);
+}
+
+/* 水平紧凑影片筛选条（审核中心 & 开放评测逐片，取代浪空间的左窄栏） */
+.ui-movie-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-height: 112px;
+  overflow-y: auto;
+  padding: 2px 0;
+}
+
+.ui-movie-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--ink-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+
+.ui-movie-chip:hover {
+  border-color: var(--accent-border);
+  background: var(--bg-hover);
+  color: var(--ink-primary);
+}
+
+.ui-movie-chip--active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* 可视化指标徽章（相关度 / 新颖度：色条 + 数值 + 状态档位） */
+.ui-score-meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.ui-score-meter-track {
+  width: 48px;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.09);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.ui-score-meter-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.2s ease;
 }
 
 /* 数据源路径轻量头部胶囊 */

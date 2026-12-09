@@ -142,7 +142,8 @@ class WebSearchProducer:
     # ------------------------------------------------------------- LLM 抽取
 
     def _ask(self, llm, prompt: str, spec: GenerationSpec,
-             targets: WebSearchTargets) -> WebSearchOutput:
+             targets: WebSearchTargets,
+             audit_out: dict | None = None) -> WebSearchOutput:
         """调用 LLM 并把输出解析为两类候选（解析失败重调一次）。"""
         source_by_id = {tag.tag_id: tag for tag in targets.source_tags}
         parse_error: Exception | None = None
@@ -154,8 +155,12 @@ class WebSearchProducer:
                 raise RuntimeError(
                     f"LLM 调用失败（联网搜索模式）: {resp.raw.get('error')}")
             try:
-                return parse_websearch_output(resp.content,
-                                              source_by_id=source_by_id)
+                output = parse_websearch_output(resp.content,
+                                                source_by_id=source_by_id)
+                if audit_out is not None:
+                    audit_out["llm_raw"] = resp.content or ""
+                    audit_out["parse_retried"] = attempt == 1
+                return output
             except LLMParseError as exc:
                 parse_error = exc
                 last_raw = resp.content or ""
@@ -168,26 +173,66 @@ class WebSearchProducer:
     # ------------------------------------------------------------- 主流程
 
     def produce(self, spec: GenerationSpec, llm, embedder,
-                trace=None) -> list[ProducedTag]:
+                trace=None,
+                audit_out: dict | None = None) -> list[ProducedTag]:
         """产出奖项新词 + 素材来源库内命中；trace 接受并忽略（漏斗追踪仅 closed 采集）。"""
         settings = self._settings or get_settings()
+        provider = spec.policy.search_provider
+        title = (spec.content.asset.title or "").strip()
+        if audit_out is not None:
+            audit_out.update({
+                "mode": "websearch",
+                "asset_id": spec.asset_id,
+                "title": title,
+                "provider": provider,
+                "queries": list(_queries(title)) if title else [],
+                "search_error": "",
+                "skipped_reason": "",
+                "hits": [],
+                "target_award_dir": None,
+                "target_source_dir": None,
+                "source_vocab_count": 0,
+                "awards_count": 0,
+                "sources_count": 0,
+                "parse_dropped": 0,
+                "parse_retried": False,
+                "llm_raw": "",
+            })
         library = spec.library
         if library is None:
             logger.warning("联网搜索：标签库不可用，本轮零产出")
+            if audit_out is not None:
+                audit_out["skipped_reason"] = "标签库不可用"
             return []
         targets = resolve_targets(library)
+        if audit_out is not None:
+            if targets.award_dir_id:
+                audit_out["target_award_dir"] = "/".join(library.path_of(targets.award_dir_id))
+            if targets.source_dir_id:
+                audit_out["target_source_dir"] = "/".join(library.path_of(targets.source_dir_id))
+            audit_out["source_vocab_count"] = len(targets.source_tags)
         if targets.empty:
             logger.warning(
                 "联网搜索：标签库里没有「属性类标签/获奖情况/荣誉」，也没有"
                 "「内容类标签/素材来源」的可用词，本轮零产出")
+            if audit_out is not None:
+                audit_out["skipped_reason"] = (
+                    "标签库缺少「属性类标签/获奖情况/荣誉」及「内容类标签/素材来源」可用词"
+                )
             return []
-        title = (spec.content.asset.title or "").strip()
         if not title:
             logger.warning("联网搜索：资产片名为空，无法检索，本轮零产出")
+            if audit_out is not None:
+                audit_out["skipped_reason"] = "资产片名为空，无法检索"
             return []
 
-        provider = spec.policy.search_provider
         hits, search_error = self._collect_hits(settings, provider, title, llm)
+        if audit_out is not None:
+            audit_out["search_error"] = search_error
+            audit_out["hits"] = [
+                {"title": hit.title, "url": hit.url or None, "text": hit.text}
+                for hit in hits
+            ]
         if not hits:
             # 证据口径：没有搜索 API 命中就没有产出——不采用 LLM 凭片名
             # 作答的结果（零网络跳过/检索失败/零结果同口径，均为告警 +
@@ -196,6 +241,13 @@ class WebSearchProducer:
             logger.warning(
                 "联网搜索：无检索命中（provider=%s%s），本轮零产出",
                 provider, detail)
+            if audit_out is not None:
+                if getattr(llm, "zero_network", False):
+                    audit_out["skipped_reason"] = "零网络客户端跳过检索"
+                elif search_error:
+                    audit_out["skipped_reason"] = f"检索失败：{search_error}"
+                else:
+                    audit_out["skipped_reason"] = "未检索到相关资料"
             return []
 
         prompt = build_websearch_prompt(
@@ -204,7 +256,7 @@ class WebSearchProducer:
             award_names=tuple(tag.tag_name for tag in targets.award_tags),
             source_tags=targets.source_tags,
         )
-        output = self._ask(llm, prompt, spec, targets)
+        output = self._ask(llm, prompt, spec, targets, audit_out=audit_out)
 
         evidence = _evidence(title, hits)
         confidence = _CONFIDENCE_WITH_HITS
@@ -243,6 +295,10 @@ class WebSearchProducer:
                                             spec.asset_id, confidence,
                                             evidence))
 
+        if audit_out is not None:
+            audit_out["awards_count"] = len(awards)
+            audit_out["sources_count"] = len(output.sources)
+            audit_out["parse_dropped"] = output.dropped
         logger.info(
             "联网搜索完成：片名《%s》provider=%s 检索 %d 条 → 奖项 %d 条、"
             "素材来源 %d 条；解析丢弃 %d 条",

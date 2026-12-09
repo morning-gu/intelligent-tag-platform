@@ -27,8 +27,14 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from tagplatform.api import get_executor, get_session, get_settings_dep
+from tagplatform.api import (
+    get_dataset_root_state,
+    get_executor,
+    get_session,
+    get_settings_dep,
+)
 from tagplatform.orchestration import generation_runs as runs_orch
+from tagplatform.orchestration.content import DatasetRootState
 from tagplatform.orchestration.generation_runs import (
     GenerationRunRequest,
     GenerationRunResultOut,
@@ -64,10 +70,14 @@ def create_generation_run(
     session: Session = Depends(get_session),
     executor: TaskExecutor = Depends(get_executor),
     settings: Settings = Depends(get_settings_dep),
+    dataset_root_state: DatasetRootState = Depends(get_dataset_root_state),
 ) -> RunCreatedOut:
     """创建生成 run 并提交执行（校验/建目录/提交在编排层）。"""
-    return runs_orch.start_generation_run(session, executor, body,
-                                          settings=settings)
+    return runs_orch.start_generation_run(
+        session, executor, body,
+        settings=settings,
+        default_dataset_root=dataset_root_state.effective_root,
+    )
 
 
 @router.get("/generation/runs")

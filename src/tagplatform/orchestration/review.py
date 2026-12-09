@@ -245,9 +245,20 @@ def list_review_queue(
             query = query.filter(PreAssetTag.candidate_dir_id == dir_id)
 
     total = query.count()
+    # 闭环标签按相关度降序排列（高相关度优先审阅）；其余维持置信度升序
+    if origin == "closed" or mode == "closed":
+        order_clauses = (
+            nullslast(PreAssetTag.relevance_score.desc()),
+            PreAssetTag.id.asc(),
+        )
+    else:
+        order_clauses = (
+            nullslast(PreAssetTag.confidence.asc()),
+            PreAssetTag.id.asc(),
+        )
     rows = (
         query
-        .order_by(nullslast(PreAssetTag.confidence.asc()), PreAssetTag.id.asc())
+        .order_by(*order_clauses)
         .offset((page - 1) * page_size)
         .limit(page_size)
         .all()

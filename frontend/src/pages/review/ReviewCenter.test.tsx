@@ -29,7 +29,7 @@ const mockedApiFetch = vi.mocked(apiFetch)
 const FILTERS: ReviewFilters = {
   tag_types: ['val_fixed'],
   statuses: ['pending', 'approved', 'rejected'],
-  modes: ['closed', 'open'],
+  modes: ['closed', 'open', 'websearch'],
   dirs: [
     {
       dir_id: 'dir-emotion', dir_name: '情感', path: '情感',
@@ -170,43 +170,73 @@ afterEach(() => {
 // ---------- 用例 ----------
 
 describe('ReviewCenter 审核中心', () => {
-  it('左侧影片队列 + 右侧审核卡片流：默认展示全部，点击影片筛选对应卡片', async () => {
-    mockApis()
+  it('默认全部状态优先、无左栏改为顶部影片筛选条，且开放标签显示新颖度、闭环显示相关度', async () => {
+    const openWithRel: ReviewItem = { ...ROW_CANDIDATE, relevance: 0.5 }
+    mockApis({ items: { items: [ROW_A, openWithRel], total: 60, page: 1 } })
     renderReviewCenter()
 
-    const queue = await screen.findByLabelText('影片审核队列')
-    expect(within(queue).getByText('星际穿越')).toBeInTheDocument()
-    expect(within(queue).getByText('盗梦空间')).toBeInTheDocument()
+    const movieFilter = await screen.findByLabelText('影片筛选')
+    expect(within(movieFilter).getByText('星际穿越')).toBeInTheDocument()
+    expect(within(movieFilter).getByText('盗梦空间')).toBeInTheDocument()
     expect(screen.getByText('共 60 条 · 涉及 2 部影片')).toBeInTheDocument()
-    expect(within(queue).getAllByText('1 条')).toHaveLength(2)
-    // 默认展示全部影片的卡片
-    expect(screen.getByText('犯罪')).toBeInTheDocument()
-    expect(screen.getByText('主角争执')).toBeInTheDocument()
-    // 一次取回 500 行，不分页
-    expect(itemsCallPaths()[0]).toContain('status=pending')
+    expect(screen.queryByLabelText('影片审核队列')).not.toBeInTheDocument()
+
+    // 状态分段顺序：全部状态（默认）-> 待审核 -> 已通过 -> 已拒绝
+    const statusSeg = screen.getByLabelText('状态筛选')
+    const statusLabels = Array.from(statusSeg.querySelectorAll('.ant-segmented-item-label')).map(
+      (el) => el.textContent,
+    )
+    expect(statusLabels).toEqual(['全部状态', '待审核', '已通过', '已拒绝'])
+    // 默认请求不带 status=（即全部状态）
+    expect(itemsCallPaths()[0]).not.toContain('status=')
     expect(itemsCallPaths()[0]).toContain('page_size=500')
 
-    // 点击左侧第一部影片：只出现该片卡片，展示完整目录路径与指标
-    fireEvent.click(within(queue).getByText('星际穿越'))
+    // 顶部模式分段：全部模式 / 闭环 / 开放 / 联网搜索
+    const modeSeg = screen.getByLabelText('模式筛选')
+    const modeLabels = Array.from(modeSeg.querySelectorAll('.ant-segmented-item-label')).map(
+      (el) => el.textContent,
+    )
+    expect(modeLabels).toEqual(['全部模式', '闭环', '开放', '联网搜索'])
+
+    // 闭环卡片展示相关度（带分级状态），开放卡片展示新颖度（由 0.5 换算为 0.94）
     const cardA = cardOf('犯罪')
-    expect(cardA).toHaveTextContent('内容特征标签/情感/父子关系')
-    expect(cardA).toHaveTextContent('闭环')
-    expect(cardA).toHaveTextContent('42%')
+    expect(cardA).toHaveTextContent('相关度')
     expect(cardA).toHaveTextContent('0.77')
+    expect(cardA).toHaveTextContent('中相关')
+
+    const cardC = cardOf('主角争执')
+    expect(cardC).toHaveTextContent('新颖度')
+    expect(cardC).toHaveTextContent('0.88')
+    expect(cardC).toHaveTextContent('高新颖')
+
+    // 点击顶部影片胶囊筛选第一部影片
+    fireEvent.click(within(movieFilter).getByRole('button', { name: /星际穿越/ }))
+    expect(cardOf('犯罪')).toHaveTextContent('内容特征标签/情感/父子关系')
     expect(screen.queryByText('主角争执')).not.toBeInTheDocument()
 
-    // 再点击左侧第二部影片：候选卡片出现，null 兜底"—"/"暂无"
-    fireEvent.click(within(queue).getByText('盗梦空间'))
-    const cardC = cardOf('主角争执')
-    expect(within(cardC).getByText('—')).toBeInTheDocument()
-    expect(cardC).toHaveTextContent('暂无')
-    expect(cardC).toHaveTextContent('开放')
+    // 切换第二部影片
+    fireEvent.click(within(movieFilter).getByRole('button', { name: /盗梦空间/ }))
+    expect(cardOf('主角争执')).toHaveTextContent('开放')
+  })
+
+  it('闭环任务标签按相关度从高到低排列', async () => {
+    const lowClosed: ReviewItem = { ...ROW_A, id: 10, tag_name: '低相关标签', relevance: 0.58 }
+    const highClosed: ReviewItem = { ...ROW_A, id: 11, tag_name: '高相关标签', relevance: 0.93 }
+    const midClosed: ReviewItem = { ...ROW_A, id: 12, tag_name: '中相关标签', relevance: 0.74 }
+    mockApis({ items: { items: [lowClosed, midClosed, highClosed], total: 3, page: 1 } })
+    renderReviewCenter()
+
+    await screen.findByText('高相关标签')
+    const cards = screen.getAllByRole('article')
+    expect(cards[0]).toHaveTextContent('高相关标签')
+    expect(cards[1]).toHaveTextContent('中相关标签')
+    expect(cards[2]).toHaveTextContent('低相关标签')
   })
 
   it('目录筛选：选择目录后携带 dir_id= 重新拉取', async () => {
     mockApis()
     renderReviewCenter()
-    await screen.findByLabelText('影片审核队列')
+    await screen.findByLabelText('影片筛选')
 
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '目录筛选' }))
     fireEvent.click(await screen.findByTitle('情感'))
@@ -215,13 +245,13 @@ describe('ReviewCenter 审核中心', () => {
     expect(itemsCallPaths()[1]).toContain('dir_id=dir-emotion')
   })
 
-  it('来源筛选：选择开放后携带 origin=open 重新拉取', async () => {
+  it('模式筛选：点击开放分段携带 origin=open 重新拉取', async () => {
     mockApis()
     renderReviewCenter()
-    await screen.findByLabelText('影片审核队列')
+    await screen.findByLabelText('影片筛选')
 
-    fireEvent.mouseDown(screen.getByRole('combobox', { name: '来源筛选' }))
-    fireEvent.click(await screen.findByTitle('开放'))
+    const modeSeg = screen.getByLabelText('模式筛选')
+    fireEvent.click(within(modeSeg).getByText('开放'))
 
     await waitFor(() => expect(itemsCallPaths()).toHaveLength(2))
     expect(itemsCallPaths()[1]).toContain('origin=open')
@@ -230,7 +260,7 @@ describe('ReviewCenter 审核中心', () => {
   it('修改置信度下限筛选：携带 confidence_min 重新拉取', async () => {
     mockApis()
     renderReviewCenter()
-    await screen.findByLabelText('影片审核队列')
+    await screen.findByLabelText('影片筛选')
 
     fireEvent.change(screen.getByPlaceholderText('最低置信度'), { target: { value: '0.2' } })
 
@@ -241,9 +271,10 @@ describe('ReviewCenter 审核中心', () => {
   it('切换状态分段为已通过：携带 status=approved 重新拉取', async () => {
     mockApis()
     renderReviewCenter()
-    await screen.findByLabelText('影片审核队列')
+    await screen.findByLabelText('影片筛选')
 
-    fireEvent.click(screen.getByText('已通过'))
+    const statusSeg = screen.getByLabelText('状态筛选')
+    fireEvent.click(within(statusSeg).getByText('已通过'))
 
     await waitFor(() => expect(itemsCallPaths()).toHaveLength(2))
     expect(itemsCallPaths()[1]).toContain('status=approved')

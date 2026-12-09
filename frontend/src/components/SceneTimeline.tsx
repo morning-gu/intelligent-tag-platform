@@ -36,7 +36,7 @@ export default function SceneTimeline({
     <div className="scene-timeline-wrap">
       <div className="scene-timeline-header">
         <Typography.Text type="secondary" style={{ fontSize: 12, fontWeight: 500 }}>
-          场景时间轴（点击分段定位）
+          场景时间轴
         </Typography.Text>
         <div className="scene-timeline-legend" aria-hidden="true">
           <span className="scene-timeline-legend-item">

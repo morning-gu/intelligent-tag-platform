@@ -1,7 +1,8 @@
-// 标签库页（类文件浏览器双栏结构）：
+// 标签库页（类文件浏览器双栏结构 + 工具栏内联导入）：
 // - 左侧目录导航树（懒加载 kind=dir）：始终清晰呈现分类体系，点击目录即切换右侧范围；
-// - 右侧内容工作区：顶部路径面包屑 + 搜索/导出/清空工具栏 + 扁平子项列表（点击目录钻入，
-//   点击标签或「详情」打开右侧抽屉，彻底告别杂糅展开行与伪返回行）；
+// - 右侧内容工作区：顶部路径面包屑 + 搜索/导入/导出/清空工具栏 + 扁平子项列表；
+// - 导入标签文件：提交后台导入并追踪当次进度，完成时弹窗展示当次成功/跳过/问题/失败数据
+//   并刷新标签库，不保存或展示历史导入记录；
 // - 右侧详情抽屉：完整路径跳转、别名徽章、启用/停用与删除（仅 kind=tag）。
 import {
   Alert,
@@ -13,9 +14,13 @@ import {
   Input,
   Modal,
   Space,
+  Statistic,
   Table,
+  Tabs,
   Tag,
   Typography,
+  Upload,
+  message,
 } from 'antd'
 import type { TableProps } from 'antd'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -31,10 +36,16 @@ import {
   type TagNodeDetail,
 } from '../../api/catalog'
 import { clearTagLibrary } from '../../api/clear'
-import { listImportTasks } from '../../api/imports'
+import {
+  getImportTask,
+  importTags,
+  type ImportSummary,
+  type ImportTask,
+  type ImportTaskDetail,
+} from '../../api/imports'
 import ClearConfirmModal from '../../components/ClearConfirmModal'
 import type { ClearOpConfig } from '../../components/ClearConfirmModal'
-import { ChevronRightIcon, DownloadIcon, FolderIcon } from '../../components/ui/Icons'
+import { ChevronRightIcon, DownloadIcon, FolderIcon, UploadIcon } from '../../components/ui/Icons'
 import type { AuthedOutlet } from '../Layout'
 
 const TAG_STATUS_LABELS: Record<string, string> = {
@@ -87,6 +98,135 @@ function findBreadcrumbPath(
   return null
 }
 
+function isImportActive(task: ImportTask) {
+  return task.status === 'queued' || task.status === 'running'
+}
+
+function importProgressText(task: ImportTask) {
+  if (task.step === 'parsing') return '正在解析文件…'
+  if (task.step === 'importing') return `已解析 ${task.parsed_rows ?? 0} 行，正在计算向量并入库…`
+  return '排队等待导入…'
+}
+
+function ImportResultContent({ result }: { result: ImportTaskDetail }) {
+  if (result.status !== 'succeeded' || !result.summary) {
+    return (
+      <Alert
+        type="error"
+        showIcon
+        title="标签导入失败"
+        description={result.error ?? '导入未完成，请核对文件格式后重试'}
+      />
+    )
+  }
+  const summary: ImportSummary = result.summary
+  const tabItems = [
+    ...(summary.issues.length > 0
+      ? [
+          {
+            key: 'issues',
+            label: `治理问题（${summary.issues.length}）`,
+            children: (
+              <Table<ImportSummary['issues'][number]>
+                rowKey={(r) => `${r.tag_name}-${r.code}-${r.detail}`}
+                size="small"
+                columns={[
+                  {
+                    title: '标签名',
+                    dataIndex: 'tag_name',
+                    render: (v: string) => <Typography.Text strong>{v}</Typography.Text>,
+                  },
+                  {
+                    title: '问题码',
+                    dataIndex: 'code',
+                    width: 140,
+                    render: (v: string) => <span className="ui-mono">{v}</span>,
+                  },
+                  { title: '明细', dataIndex: 'detail' },
+                ]}
+                dataSource={summary.issues}
+                pagination={summary.issues.length > 10 ? { pageSize: 10, showSizeChanger: false } : false}
+              />
+            ),
+          },
+        ]
+      : []),
+    ...(summary.parse_errors.length > 0
+      ? [
+          {
+            key: 'parse_errors',
+            label: `解析失败（${summary.parse_errors.length}）`,
+            children: (
+              <Table<ImportSummary['parse_errors'][number]>
+                rowKey={(r) => `${r.row_number}-${r.code}-${r.detail}`}
+                size="small"
+                columns={[
+                  { title: '行号', dataIndex: 'row_number', width: 76 },
+                  {
+                    title: '标签名',
+                    dataIndex: 'tag_name',
+                    render: (v: string | null) => v ?? '—',
+                  },
+                  {
+                    title: '问题码',
+                    dataIndex: 'code',
+                    width: 150,
+                    render: (v: string) => <span className="ui-mono">{v}</span>,
+                  },
+                  { title: '明细', dataIndex: 'detail' },
+                ]}
+                dataSource={summary.parse_errors}
+                pagination={
+                  summary.parse_errors.length > 10 ? { pageSize: 10, showSizeChanger: false } : false
+                }
+              />
+            ),
+          },
+        ]
+      : []),
+  ]
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <div className="ui-bento-3">
+        <div className="ui-subpanel">
+          <Statistic title="传入标签行数" value={summary.total} />
+        </div>
+        <div className="ui-subpanel">
+          <Statistic
+            title="新增入库"
+            value={summary.inserted}
+            styles={{ content: { color: 'var(--success-text)' } }}
+          />
+        </div>
+        <div className="ui-subpanel">
+          <Statistic
+            title="跳过"
+            value={summary.skipped}
+            styles={{ content: { color: 'var(--ink-secondary)' } }}
+          />
+        </div>
+      </div>
+
+      {tabItems.length === 0 ? (
+        <div
+          className="ui-subpanel"
+          style={{
+            background: 'var(--success-bg)',
+            borderColor: 'var(--success-border)',
+            color: 'var(--success-text)',
+            fontWeight: 500,
+          }}
+        >
+          本次导入无治理问题与解析失败
+        </div>
+      ) : (
+        <Tabs items={tabItems} />
+      )}
+    </div>
+  )
+}
+
 export default function TagCatalog() {
   // —— 左侧目录树（独立维护已加载的目录层级） ——
   const [dirTree, setDirTree] = useState<DirTreeNode[]>([])
@@ -98,12 +238,16 @@ export default function TagCatalog() {
   const [loadError, setLoadError] = useState<string | null>(null)
   const [exporting, setExporting] = useState(false)
 
+  // —— 当次导入状态与结果弹窗（不保留历史记录） ——
+  const [uploading, setUploading] = useState(false)
+  const [activeImport, setActiveImport] = useState<ImportTask | null>(null)
+  const [importResult, setImportResult] = useState<ImportTaskDetail | null>(null)
+
   // —— 当前目录范围与搜索 ——
   const [searchQ, setSearchQ] = useState('')
   const [inputQ, setInputQ] = useState('')
   const [scopeId, setScopeId] = useState<string | undefined>()
   const [scopeLabel, setScopeLabel] = useState<string | undefined>()
-  const latestImport = useRef<string | null>(null)
   const catalogRequest = useRef(0)
 
   // —— 详情 Drawer ——
@@ -199,34 +343,60 @@ export default function TagCatalog() {
     }
   }, [loadCatalog])
 
+  const activeImportRunId = activeImport?.run_id ?? null
+
   useEffect(() => {
+    if (activeImportRunId === null) return
     let stopped = false
-    let timer: ReturnType<typeof setTimeout>
-    async function checkImports() {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    async function pollCurrentImport(runId: string) {
       try {
-        if (!document.hidden) {
-          const tasks = await listImportTasks()
-          if (stopped) return
-          const revision = tasks
-            .filter((task) => task.status === 'succeeded' && task.finished_at)
-            .map((task) => `${task.finished_at}:${task.run_id}`)
-            .sort()
-            .at(-1)
-          if (revision && revision !== latestImport.current) {
-            if (await loadCatalog()) latestImport.current = revision
+        const detail = await getImportTask(runId)
+        if (stopped) return
+        if (isImportActive(detail)) {
+          setActiveImport(detail)
+          timer = setTimeout(() => void pollCurrentImport(runId), 1500)
+        } else {
+          setActiveImport(null)
+          setImportResult(detail)
+          if (detail.status === 'succeeded') {
+            void loadCatalog()
           }
         }
-      } catch {
-        // 刷新提示不可用不影响标签库常规操作
+      } catch (err) {
+        if (stopped) return
+        setActiveImport(null)
+        message.error(err instanceof Error ? err.message : '导入状态查询失败')
       }
-      if (!stopped) timer = setTimeout(() => void checkImports(), 2000)
     }
-    void checkImports()
+    timer = setTimeout(() => void pollCurrentImport(activeImportRunId), 1000)
     return () => {
       stopped = true
       clearTimeout(timer)
     }
-  }, [loadCatalog])
+  }, [activeImportRunId, loadCatalog])
+
+  async function handleImportUpload(file: File) {
+    if (uploading || activeImport !== null) return
+    setUploading(true)
+    try {
+      const task = await importTags(file)
+      if (isImportActive(task)) {
+        setActiveImport(task)
+        message.info(`文件「${task.file_name}」已上传，正在导入…`)
+      } else {
+        const detail = await getImportTask(task.run_id)
+        setImportResult(detail)
+        if (detail.status === 'succeeded') {
+          void loadCatalog()
+        }
+      }
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '标签文件上传失败')
+    } finally {
+      setUploading(false)
+    }
+  }
 
   function openTag(tagId: string) {
     setDetail(null)
@@ -542,8 +712,27 @@ export default function TagCatalog() {
               onSearch={(v) => setSearchQ(v)}
               style={{ width: 250 }}
             />
+            <Upload
+              accept=".xlsx,.xml"
+              maxCount={1}
+              showUploadList={false}
+              disabled={uploading || activeImport !== null}
+              beforeUpload={(file) => {
+                void handleImportUpload(file)
+                return false
+              }}
+            >
+              <Button
+                type="primary"
+                icon={<UploadIcon />}
+                aria-label="导入标签"
+                loading={uploading || activeImport !== null}
+                disabled={uploading || activeImport !== null}
+              >
+                导入标签
+              </Button>
+            </Upload>
             <Button
-              type="primary"
               icon={<DownloadIcon />}
               onClick={() => void exportCatalog()}
               loading={exporting}
@@ -557,6 +746,16 @@ export default function TagCatalog() {
             )}
           </div>
         </div>
+
+        {activeImport !== null && (
+          <div className="ui-subpanel ui-subpanel--accent">
+            <Space size={8}>
+              <span className="ui-live-dot" />
+              <Typography.Text strong>{activeImport.file_name}</Typography.Text>
+              <Typography.Text type="secondary">{importProgressText(activeImport)}</Typography.Text>
+            </Space>
+          </div>
+        )}
 
         {loadError !== null && (
           <Alert type="error" showIcon title="标签库加载失败" description={loadError} />
@@ -727,6 +926,21 @@ export default function TagCatalog() {
           </div>
         )}
       </Drawer>
+
+      <Modal
+        title={importResult ? `导入结果：${importResult.file_name}` : '导入结果'}
+        open={importResult !== null}
+        width={680}
+        footer={
+          <Button type="primary" onClick={() => setImportResult(null)}>
+            知道了
+          </Button>
+        }
+        onCancel={() => setImportResult(null)}
+        destroyOnHidden
+      >
+        {importResult !== null && <ImportResultContent result={importResult} />}
+      </Modal>
 
       <ClearConfirmModal
         open={clearOp !== null}

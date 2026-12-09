@@ -38,13 +38,13 @@ from pathlib import Path
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "content_movie.json"
 CONTENT_FIXTURE_DICT = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
 
-# results 端点行键集：produced_tag_to_dict 的正典键（审核字段一律不出现）
+# results 端点行键集：produced_tag_to_dict 的正典键 + 目录展示名/路径（审核字段一律不出现）
 RESULT_KEYS = {
     "asset_id", "asset_name", "origin", "tag_id", "tag_name",
     "candidate_type", "candidate_description", "relevance_score",
-    "confidence", "evidence", "level", "dir_id", "target_type", "target_id",
-    "alias_name", "generation_reason", "evidence_scores",
-    "candidate_sources", "web_memes",
+    "confidence", "evidence", "level", "dir_id", "dir_name", "dir_path",
+    "target_type", "target_id", "alias_name", "generation_reason",
+    "evidence_scores", "candidate_sources", "web_memes",
 }
 
 
@@ -623,3 +623,52 @@ def test_run_import_failure_records_import_error(client, tmp_path, monkeypatch):
     with client.app.state.session_factory() as session:
         from tagplatform.capabilities.storage.models import PreAssetTag
         assert session.query(PreAssetTag).count() == 0  # 导入失败零入库
+
+
+def test_run_uses_content_dataset_root_when_omitted_and_exposes_closed_audit(
+    client, tmp_path,
+):
+    """未传 dataset_root 时默认采用内容管理生效配置；closed 详情含结构化审计，结果含目录路径。"""
+    _seed_library()
+    dataset_root = _write_dataset(tmp_path / "dataset", assets=1)
+    set_resp = client.post("/api/v1/dataset/root", json={"root": dataset_root})
+    assert set_resp.status_code == 200
+
+    resp = client.post(
+        "/api/v1/generation/runs",
+        json={"assets": ["movie_001"], "mode": "closed", "policy": {"min_confidence": 0.5}},
+    )
+    assert resp.status_code == 200, resp.text
+    run_id = resp.json()["run_id"]
+
+    detail = client.get(f"/api/v1/generation/runs/{run_id}").json()
+    assert detail["dataset_root"] == dataset_root
+    assert detail["asset_id"] == "movie_001"
+    assert detail["asset_name"] == "示例电影"
+    closed_audit = detail["closed_audit"]["movie_001"]
+    assert closed_audit["mode"] == "closed"
+    assert closed_audit["funnel"]["n_recall"] > 0
+    assert closed_audit["trace"]["candidates"]
+    assert closed_audit["confidence"]
+
+    results = client.get(f"/api/v1/generation/runs/{run_id}/results").json()
+    assert results
+    assert all(row["dir_name"] in ("主类型", "情绪基调") for row in results)
+    assert all(row["dir_path"] in ("主类型", "情绪基调") for row in results)
+
+
+def test_run_websearch_exposes_structured_audit(client, tmp_path):
+    """websearch 任务落盘并内联返回检索审计数据。"""
+    _seed_library()
+    dataset_root = _write_dataset(tmp_path / "dataset", assets=1)
+    resp = _post_run(client, dataset_root, assets=["movie_001"], mode="websearch")
+    assert resp.status_code == 200, resp.text
+    run_id = resp.json()["run_id"]
+
+    detail = client.get(f"/api/v1/generation/runs/{run_id}").json()
+    ws_audit = detail["websearch_audit"]["movie_001"]
+    assert ws_audit["mode"] == "websearch"
+    assert ws_audit["asset_id"] == "movie_001"
+    assert ws_audit["title"] == "示例电影"
+    assert ws_audit["provider"] == "bocha"
+    assert ws_audit["skipped_reason"]
