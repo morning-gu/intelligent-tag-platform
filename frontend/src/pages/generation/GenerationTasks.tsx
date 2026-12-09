@@ -440,6 +440,8 @@ export default function GenerationTasks() {
     {
       title: 'Run ID',
       dataIndex: 'run_id',
+      width: 210,
+      ellipsis: true,
       onHeaderCell: () => NOWRAP_CELL,
       onCell: () => NOWRAP_CELL,
       render: (v: string) => (
@@ -457,7 +459,9 @@ export default function GenerationTasks() {
         const assetId = resolveRunAssetId(run)
         return (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-            <Typography.Text strong>{title}</Typography.Text>
+            <Typography.Text strong ellipsis={{ tooltip: title }}>
+              {title}
+            </Typography.Text>
             {assetId && assetId !== title && (
               <span className="ui-mono" style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
                 {assetId}
@@ -470,6 +474,7 @@ export default function GenerationTasks() {
     {
       title: '产出标签数',
       key: 'produced',
+      width: 96,
       align: 'right',
       onHeaderCell: () => NOWRAP_CELL,
       onCell: () => NOWRAP_CELL,
@@ -480,6 +485,7 @@ export default function GenerationTasks() {
     {
       title: '任务模式',
       dataIndex: 'mode',
+      width: 88,
       onHeaderCell: () => NOWRAP_CELL,
       onCell: () => NOWRAP_CELL,
       render: (v: string) => (
@@ -491,6 +497,7 @@ export default function GenerationTasks() {
     {
       title: '当前状态',
       dataIndex: 'status',
+      width: 136,
       onHeaderCell: () => NOWRAP_CELL,
       render: (v: string, run) => (
         <Space size={6} wrap>
@@ -501,8 +508,8 @@ export default function GenerationTasks() {
           {run.error && (
             <Typography.Text
               type="danger"
-              style={{ fontSize: 12, maxWidth: 220 }}
-              ellipsis
+              style={{ fontSize: 12, maxWidth: 120 }}
+              ellipsis={{ tooltip: run.error }}
             >
               {run.error}
             </Typography.Text>
@@ -513,6 +520,7 @@ export default function GenerationTasks() {
     {
       title: '开始时间',
       dataIndex: 'started_at',
+      width: 164,
       onHeaderCell: () => NOWRAP_CELL,
       onCell: () => NOWRAP_CELL,
       render: (v: string | null | undefined) => (
@@ -522,6 +530,7 @@ export default function GenerationTasks() {
     {
       title: '结束时间',
       dataIndex: 'finished_at',
+      width: 164,
       onHeaderCell: () => NOWRAP_CELL,
       onCell: () => NOWRAP_CELL,
       render: (v: string | null | undefined) => (
@@ -581,12 +590,13 @@ export default function GenerationTasks() {
         </div>
 
         <Table<GenerationRunMeta>
+          className="ui-task-table"
           rowKey="run_id"
           size="small"
+          tableLayout="fixed"
           columns={columns}
           dataSource={filteredRuns}
           loading={loading && runs.length === 0}
-          scroll={filteredRuns.length > 0 ? { x: 'max-content' } : undefined}
           rowClassName={(r) => (r.run_id === expandedRunId ? 'ui-row-active' : '')}
           pagination={
             filteredRuns.length > 10

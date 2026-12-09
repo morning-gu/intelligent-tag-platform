@@ -1555,7 +1555,20 @@ details details {
   white-space: nowrap;
 }
 
+.ui-task-table .ant-table-content > table {
+  min-width: 980px;
+}
+
+.ui-task-table .ant-table-expanded-row > td {
+  padding: 12px 14px !important;
+  background: var(--bg-subtle) !important;
+}
+
 .ui-expanded-detail {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
   padding: 12px 16px;
   background: var(--bg-surface);
   border: 1px solid var(--border-light);
