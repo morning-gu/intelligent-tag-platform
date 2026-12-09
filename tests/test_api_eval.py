@@ -49,6 +49,7 @@ sleep 赌机器快慢。
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import threading
 import time
@@ -288,6 +289,12 @@ def test_start_run_three_path_inputs(client):
     assert meta["dataset"]["gt_path"] == gt
     assert meta["dataset"]["id"] == "emotion"
     assert meta["library"]["n_tags"] == 4  # xlsx 库口径
+    # 库来源留痕：起跑 xlsx 路径 + 文件 md5（指纹随机跨 run 不可比对，
+    # 归因靠这对字段）
+    xlsx = _library_xlsx_path(client)
+    assert meta["library"]["xlsx_path"] == xlsx
+    assert meta["library"]["xlsx_md5"] == hashlib.md5(
+        Path(xlsx).read_bytes()).hexdigest()
 
 
 @pytest.mark.empty_library

@@ -441,6 +441,8 @@ def test_run_completes_and_writes_artifacts(svc, root):
     assert meta["prompt"] == {"mode": "closed", "version": 2}
     assert meta["library"]["n_dirs"] == 1 and meta["library"]["n_tags"] == 4
     assert meta["llm_model"] == "mock-1" and meta["embedding_model"] == "mock"
+    # v10：召回策略入 meta（A/B 两臂事后可辨，spec 裁决 12）
+    assert meta["closed_recall_mode"] == "per_dir"
     assert meta["movies"] == {"mode": "all", "ids": ["tt0000001", "tt0000002"]}
     assert (meta["status"], meta["done"], meta["total"],
             meta["failed"]) == ("succeeded", 2, 2, 0)
@@ -456,6 +458,27 @@ def test_run_completes_and_writes_artifacts(svc, root):
     assert mine["ndcg10_graded"] is not None
     # meta 档位快照：起跑自定义退役 → 固定三档（用户 spec「只设置三档」）
     assert meta["thetas"] == [0.2, 0.5, 0.8] and meta["ks"] == [10, 15, 20]
+
+
+def test_meta_records_library_xlsx_source(svc, root):
+    """库文件来源留痕：library_xlsx_path/md5 入 meta.library。
+
+    xlsx 库指纹随加载随机（dir_id 每次重新生成），跨 run 不可比对——
+    「这次 run 用的哪份库文件」事后只能靠这对字段归因。编排层起跑
+    总是传；直接调用方不传时键不出现（保持旧形态，非 None 占位）。"""
+    run_id = svc.start(
+        "emotion", {"mode": "all"}, library=_eval_library(),
+        library_xlsx_path="/mirror/library.xlsx",
+        library_xlsx_md5="d41d8cd98f00b204e9800998ecf8427e", wait=True)
+    meta = _read_meta(svc, run_id)
+    assert meta["library"]["xlsx_path"] == "/mirror/library.xlsx"
+    assert meta["library"]["xlsx_md5"] == "d41d8cd98f00b204e9800998ecf8427e"
+
+    run_id2 = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                        wait=True)
+    meta2 = _read_meta(svc, run_id2)
+    assert "xlsx_path" not in meta2["library"]
+    assert "xlsx_md5" not in meta2["library"]
 
 
 def test_run_uses_run_start_library_snapshot(eval_setup):

@@ -380,7 +380,7 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
 
     // 不再要求输入数据集根
     expect(screen.queryByLabelText('数据集根路径')).not.toBeInTheDocument()
-    expect(screen.queryByPlaceholderText('默认 30')).not.toBeInTheDocument()
+    expect(screen.queryByPlaceholderText('默认 10')).not.toBeInTheDocument()
 
     // 未选影片直接提交被拦截
     fireEvent.click(screen.getByRole('button', { name: /创\s*建$/ }))
@@ -390,10 +390,10 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '选择影片' }))
     fireEvent.click(await screen.findByTitle('教父（tt0068646）'))
     fireEvent.click(screen.getByRole('radio', { name: '闭环' }))
-    fireEvent.change(await screen.findByPlaceholderText('默认 30'), { target: { value: '20' } })
+    fireEvent.change(await screen.findByPlaceholderText('默认 10'), { target: { value: '20' } })
     if (mode === 'open') {
       fireEvent.click(screen.getByRole('radio', { name: '开放' }))
-      await waitFor(() => expect(screen.queryByPlaceholderText('默认 30')).not.toBeInTheDocument())
+      await waitFor(() => expect(screen.queryByPlaceholderText('默认 10')).not.toBeInTheDocument())
     }
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '标签目录' }))
     fireEvent.click(await screen.findByTitle('情绪基调'))

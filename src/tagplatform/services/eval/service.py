@@ -305,6 +305,8 @@ class ClosedEvalService:
               library: TagLibrary | None = None,
               gt_path: str | None = None,
               dataset_root: str | None = None,
+              library_xlsx_path: str | None = None,
+              library_xlsx_md5: str | None = None,
               wait: bool = False) -> str:
         """起一次评测 run（校验 → 注册 → 骨架 → daemon worker）→ run_id。
 
@@ -313,6 +315,10 @@ class ClosedEvalService:
         - `library`：起跑库快照（编排层 library_from_xlsx 读磁盘 xlsx 的
           桥接结果）——评测链零 DB 的库唯一来源，缺省 None → 「库未就绪」
           校验失败（不再回落 tag_catalog/tag_define）；
+        - `library_xlsx_path` / `library_xlsx_md5`：库文件来源留痕（编排
+          层起跑时顺带算好传入）——xlsx 库指纹随加载随机、跨 run 不可
+          比对，事后归因「用的哪份库文件」只能靠这对字段；直接调用方
+          缺省 None = meta.library 键不出现（保持旧形态）；
         - `gt_path`：显式 gt 文件路径（优先）；缺省按 root/gt/{dataset_id}
           .csv 推导（兼容口径：老调用只传 dataset id）；
         - `dataset_root`：起跑数据集根（请求级，优先于
@@ -411,16 +417,24 @@ class ClosedEvalService:
         # gt∩库相关集/misses 名称回填的口径源随最近一次成功起跑走）
         self.remember_library(library)
 
+        lib_meta = {"version": library.version,
+                    "n_dirs": len(library.dirs()),
+                    "n_tags": len(library.tags())}
+        if library_xlsx_path:
+            lib_meta["xlsx_path"] = library_xlsx_path
+        if library_xlsx_md5:
+            lib_meta["xlsx_md5"] = library_xlsx_md5
         meta = {
             "run_id": run_id,
             "dataset": {"id": dataset_id, "gt_path": gt_file,
                         "gt_sha8": gt_sha8, "n_rows": n_rows},
-            "library": {"version": library.version,
-                        "n_dirs": len(library.dirs()),
-                        "n_tags": len(library.tags())},
+            "library": lib_meta,
             "prompt": {"mode": "closed", "version": prompt_version},
             "llm_model": getattr(self._llm, "model", ""),
             "embedding_model": getattr(self._embedder, "name", ""),
+            # v10 召回策略留痕（spec 裁决 12：A/B 两臂事后可辨；其余
+            # 设置走 .env，git 即版本，不入 meta）
+            "closed_recall_mode": self.settings.closed_recall_mode,
             "movies": {"mode": (movies or {}).get("mode"),
                        "ids": list(selected)},
             # 档位全局固定（报告重设计 2026-12-01）：meta 只作展示留痕，

@@ -683,7 +683,7 @@ export default function GenerationTasks() {
               <div className="ui-form-grid">
                 {createMode === 'closed' && (
                   <Form.Item name="max_tags" label="最大标签数">
-                    <InputNumber min={1} placeholder="默认 30" style={{ width: '100%' }} />
+                    <InputNumber min={1} placeholder="默认 10" style={{ width: '100%' }} />
                   </Form.Item>
                 )}
                 <Form.Item name="min_confidence" label="最低置信度">

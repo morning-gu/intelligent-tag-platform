@@ -434,17 +434,21 @@ def test_producer_allow_new_tags_false_keeps_catalog_hits(content_fixture):
     assert out[0].tag_id == "tag_script"
 
 
-def test_producer_max_tags_caps_awards(content_fixture):
+def test_producer_award_cap_decoupled_from_max_tags(content_fixture):
+    """v10 奖项上限与 policy.max_tags 解耦（钉常量 30）：closed 的 K 语义
+    不再外溢到联网搜索——max_tags=1 也不截断奖项（原「max_tags 截断
+    奖项」用例随解耦退役）。"""
     _seed_library()
     out = _producing(content_fixture, [_award_page(
         "示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")],
         policy=GenerationPolicy(max_tags=1))
-    assert len([t for t in out if t.origin == "generated"]) == 1
+    assert len([t for t in out if t.origin == "generated"]) == 2
     assert len([t for t in out if t.origin == "catalog"]) == 1
 
 
 def test_producer_max_tags_zero_means_unlimited(content_fixture):
-    """字段被前端隐藏时传 0 不能被当成"零产出"。"""
+    """字段被前端隐藏时传 0 不能被当成"零产出"（v10 解耦后 0 与任何值
+    同口径：奖项只受常量 30 上限约束）。"""
     _seed_library()
     out = _producing(content_fixture, [_award_page(
         "示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")],
