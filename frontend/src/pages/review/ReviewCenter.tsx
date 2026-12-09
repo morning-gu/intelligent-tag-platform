@@ -1,7 +1,7 @@
 // 审核中心（高密度紧凑列表审核工作台）：
 // - 顶部紧凑筛选栏：状态/模式分段 + 影片/目录搜索下拉 + 置信度区间 + 批量操作；
 // - 统一扁平列表行（去卡片套卡片），仅展示置信度（不展示相关度/新颖度）；
-// - 右侧操作区提供「查看详情」向下展开场景证据，每条场景默认单行省略、点开展开。
+// - 点击标签行查看场景证据，超出一行时可展开完整文本。
 import {
   Alert,
   Button,
@@ -33,7 +33,7 @@ import {
   type ReviewFilters,
   type ReviewItem,
 } from '../../api/review'
-import CandidateSourceTags, { WebMemeEvidence } from '../../components/CandidateSourceTags'
+import { WebMemeEvidence } from '../../components/CandidateSourceTags'
 import EvidenceCard from '../../components/EvidenceCard'
 import {
   ORIGIN_COLORS,
@@ -540,6 +540,9 @@ export default function ReviewCenter() {
             <div className="ui-review-cell" role="columnheader">
               置信度
             </div>
+            <div className="ui-review-cell" role="columnheader">状态</div>
+            <div className="ui-review-cell" role="columnheader">粒度</div>
+            <div className="ui-review-cell" role="columnheader">任务类型</div>
             <div className="ui-review-cell ui-review-cell--actions" role="columnheader">
               操作
             </div>
@@ -571,32 +574,10 @@ export default function ReviewCenter() {
                     />
                   </div>
 
-                  <div className="ui-review-cell ui-review-row-left">
+                  <div className="ui-review-cell">
                     <Typography.Text strong className="ui-review-tag-name">
                       {item.tag_name}
                     </Typography.Text>
-                    <Tag
-                      color={REVIEW_STATUS_COLORS[item.review_status] ?? 'default'}
-                      style={{ marginInlineEnd: 0 }}
-                    >
-                      {REVIEW_STATUS_LABELS[item.review_status] ?? item.review_status}
-                    </Tag>
-                    <Tag
-                      color={item.target_type === 'content' ? 'default' : 'cyan'}
-                      style={{ marginInlineEnd: 0 }}
-                    >
-                      {TARGET_TYPE_LABELS[item.target_type] ?? item.target_type}
-                    </Tag>
-                    {item.candidate_sources?.length ? (
-                      <CandidateSourceTags sources={item.candidate_sources} />
-                    ) : (
-                      <Tag
-                        color={ORIGIN_COLORS[item.origin] ?? 'default'}
-                        style={{ marginInlineEnd: 0 }}
-                      >
-                        {ORIGIN_LABELS[item.origin] ?? item.origin}
-                      </Tag>
-                    )}
                   </div>
 
                   {effectiveAssetKey === ALL_MOVIES_KEY && (
@@ -628,6 +609,22 @@ export default function ReviewCenter() {
                         />
                       </span>
                     )}
+                  </div>
+
+                  <div className="ui-review-cell ui-review-classification">
+                    <Tag color={REVIEW_STATUS_COLORS[item.review_status] ?? 'default'}>
+                      {REVIEW_STATUS_LABELS[item.review_status] ?? item.review_status}
+                    </Tag>
+                  </div>
+                  <div className="ui-review-cell ui-review-classification">
+                    <Tag color={item.target_type === 'content' ? 'default' : 'cyan'}>
+                      {TARGET_TYPE_LABELS[item.target_type] ?? item.target_type}
+                    </Tag>
+                  </div>
+                  <div className="ui-review-cell ui-review-classification">
+                    <Tag color={ORIGIN_COLORS[item.origin] ?? 'default'}>
+                      {ORIGIN_LABELS[item.origin] ?? item.origin}
+                    </Tag>
                   </div>
 
                   <div

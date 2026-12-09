@@ -85,6 +85,7 @@ const ROW_CANDIDATE: ReviewItem = {
   tag_name: '主角争执',
   origin: 'open',
   mode: 'open',
+  candidate_sources: ['scene', 'film'],
   tag_type: null,
   confidence: null,
   relevance: null,
@@ -222,6 +223,10 @@ describe('ReviewCenter 审核中心', () => {
     fireEvent.mouseDown(movieSelect)
     fireEvent.click(await screen.findByTitle('盗梦空间（1 条）'))
     expect(cardOf('主角争执')).toHaveTextContent('开放')
+    expect(cardOf('主角争执')).not.toHaveTextContent(/一阶段|二阶段/)
+    expect(screen.getAllByRole('columnheader').map((column) => column.textContent)).toEqual(
+      expect.arrayContaining(['置信度', '状态', '粒度', '任务类型']),
+    )
   })
 
   it('闭环任务标签按相关度从高到低排列', async () => {
@@ -438,7 +443,7 @@ describe('ReviewCenter 审核中心', () => {
     expect(await screen.findByText('批量拒绝成功（2 条）')).toBeInTheDocument()
   })
 
-  it('点击标签行向下展开/折叠场景证据（无查看详情按钮），每个场景默认单行省略且可点击展开', async () => {
+  it('点击标签行展开和折叠场景证据，短证据无展开按钮', async () => {
     mockApis()
     renderReviewCenter()
     await screen.findByText('犯罪')
@@ -454,12 +459,7 @@ describe('ReviewCenter 审核中心', () => {
     expect(within(rowA).getByText('01:05 - 01:11')).toBeInTheDocument()
     expect(evidenceText).toHaveClass('ui-evidence-desc--clamped')
 
-    // 点击该场景行展开完整内容
-    const sceneBtn = within(rowA).getByRole('button', { name: /s2/ })
-    expect(sceneBtn).toHaveAttribute('aria-expanded', 'false')
-    fireEvent.click(sceneBtn)
-    expect(sceneBtn).toHaveAttribute('aria-expanded', 'true')
-    expect(evidenceText).toHaveClass('ui-evidence-desc--expanded')
+    expect(within(rowA).queryByRole('button', { name: /s2/ })).not.toBeInTheDocument()
 
     // 再次点击标签行折叠场景证据
     fireEvent.click(within(rowA).getByText('犯罪'))

@@ -1291,16 +1291,15 @@ details details {
 
 .ui-review-grid {
   display: grid;
-  grid-template-columns: 40px minmax(240px, 1.35fr) minmax(130px, 0.85fr) minmax(160px, 1fr) minmax(150px, 0.85fr) minmax(236px, 0.95fr);
+  grid-template-columns: 40px minmax(128px, 1.3fr) minmax(112px, 1fr) minmax(108px, 1fr) 116px 80px 70px 90px 220px;
   column-gap: 8px;
   align-items: center;
-  min-width: 960px;
+  min-width: 1028px;
 }
 
 .ui-review-grid--single-movie {
-  grid-template-columns: 40px minmax(240px, 1.45fr) minmax(180px, 1.15fr) minmax(150px, 0.85fr) minmax(236px, 0.95fr);
-  column-gap: 8px;
-  min-width: 840px;
+  grid-template-columns: 40px minmax(128px, 1.3fr) minmax(108px, 1fr) 116px 80px 70px 90px 220px;
+  min-width: 908px;
 }
 
 .ui-review-header {
@@ -1365,12 +1364,8 @@ details details {
   text-align: left;
 }
 
-.ui-review-row-left {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  flex-wrap: wrap;
+.ui-review-classification .ant-tag {
+  margin-inline-end: 0;
 }
 
 .ui-review-tag-name {
@@ -1399,7 +1394,7 @@ details details {
 }
 
 .ui-review-confidence-bar {
-  width: 108px;
+  width: 100%;
   display: inline-block;
 }
 
@@ -1446,16 +1441,7 @@ details details {
   font-size: 12.5px;
   line-height: 1.5;
   color: var(--ink-primary);
-  cursor: pointer;
   transition: background 0.12s ease;
-}
-
-.ui-evidence-row:hover {
-  background: rgba(15, 23, 42, 0.04);
-}
-
-.ui-evidence-row--link {
-  cursor: default;
 }
 
 .ui-evidence-row--expanded {
@@ -1480,10 +1466,46 @@ details details {
   word-break: break-word;
 }
 
-.ui-evidence-toggle-hint {
+.ui-evidence-scene-id.ant-tag {
+  margin-inline-end: 0;
   flex-shrink: 0;
+  font: 11px/18px var(--font-mono);
+}
+
+.ui-evidence-scene-text {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  flex: 1;
+  min-width: 0;
+  gap: 8px;
+}
+
+.ui-evidence-measure {
+  position: absolute;
+  inset-inline: 0;
+  visibility: hidden;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.ui-evidence-measure::before {
+  content: attr(data-description);
+}
+
+.ui-evidence-toggle {
+  flex-shrink: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font: inherit;
   font-size: 11.5px;
   color: var(--accent);
+  cursor: pointer;
+}
+
+.ui-evidence-toggle:hover {
+  text-decoration: underline;
 }
 
 /* 数据源路径轻量头部胶囊 */
