@@ -1597,7 +1597,7 @@ details details {
   min-width: 980px;
 }
 
-.ui-task-table .ui-task-expanded-row > td {
+.ui-task-table .ant-table-tbody > tr.ui-task-expanded-row > td {
   padding: 12px !important;
   background: var(--bg-surface) !important;
 }
@@ -1607,6 +1607,18 @@ details details {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.ui-expanded-detail .ant-table {
+  /* 覆盖 Ant Design 给展开行里的嵌套表格预留的图标缩进。 */
+  margin: 0 !important;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+}
+
+.ui-expanded-detail .ant-table .ant-table-thead > tr > th {
+  background: #e6edf7;
+  border-bottom: 1px solid var(--border-strong);
 }
 
 .ui-task-meta {

@@ -2,13 +2,6 @@
   min-width: 0;
 }
 
-.task-tag-results .ant-table {
-  /* Ant Design 给展开行内的表格预留了展开图标宽度。 */
-  margin: 0 !important;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
-}
-
 .task-tag-results .ant-tag {
   margin-inline-end: 0;
 }
@@ -24,9 +17,7 @@
   white-space: nowrap;
 }
 
-.task-tag-results .ant-table .ant-table-thead > tr > th {
-  background: #e6edf7;
-  border-bottom: 1px solid var(--border-strong);
+.task-tag-results .ant-table-thead > tr > th {
   white-space: normal !important;
 }
 
