@@ -261,7 +261,6 @@ export default function TaskTagResults({
       <Drawer
         title={selected ? `${selected.result.tag_name} · 详情` : '详情'}
         open={selected !== null}
-        mask={false}
         size="min(560px, 100vw)"
         onClose={() => setSelectedKey(null)}
         destroyOnHidden

@@ -806,6 +806,12 @@ details details {
   line-height: 22px;
 }
 
+.ui-compact-table .ant-table-thead > tr > th:not(.ant-table-expanded-row *),
+.ui-compact-table .ant-table-tbody > tr:not(.ant-table-expanded-row) > td:not(.ant-table-expanded-row *) {
+  padding-block: 4px !important;
+  line-height: 20px;
+}
+
 .ant-table-wrapper .ant-table-tbody > tr.ant-table-expanded-row > td {
   padding: 12px 14px !important;
   background: var(--bg-subtle) !important;

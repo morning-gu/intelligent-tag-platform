@@ -327,6 +327,7 @@ export default function AssetList() {
       ) : (
         <section className="ui-surface">
           <Table<DatasetAsset>
+            className="ui-compact-table"
             rowKey="asset_id"
             tableLayout="fixed"
             columns={columns}

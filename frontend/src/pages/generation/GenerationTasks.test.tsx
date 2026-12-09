@@ -306,7 +306,8 @@ describe('GenerationTasks 内容打标页（单影片任务列表与行内展开
     // 点击任务行向下展开详情
     fireEvent.click(row1)
     const detailSection = await screen.findByLabelText('任务详情')
-    expect(within(detailSection).getByText('2026-12-08 08:30:05')).toBeInTheDocument()
+    expect(await within(detailSection).findByText('生成模型')).toBeInTheDocument()
+    expect(within(detailSection).queryByText('2026-12-08 08:30:05')).not.toBeInTheDocument()
     expect(within(detailSection).queryByText(/完成\s*\d+\s*\//)).not.toBeInTheDocument()
     expect(listCallCount()).toBe(1)
   })
@@ -480,6 +481,7 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
 
     fireEvent.click((await screen.findByText('教父')).closest('tr')!)
     const detailSection = await screen.findByLabelText('任务详情')
+    expect(within(detailSection).queryByText(/教父|开始时间|结束时间|产出标签数|收起详情/)).not.toBeInTheDocument()
     // 双 Tab：标签展示 + 审计
     expect(await within(detailSection).findByRole('tab', { name: /标签展示/ })).toHaveAttribute(
       'aria-selected',
@@ -508,6 +510,13 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
     expect(within(drawer).getByText('主角争执推搡')).toBeInTheDocument()
     expect(within(drawer).getByText('01:05 - 01:11')).toBeInTheDocument()
     expect(within(drawer).queryByText('主角推门走进房间，两人因家族事务发生争执。')).not.toBeInTheDocument()
+    const mask = document.querySelector('.ant-drawer-mask')
+    expect(mask).not.toBeNull()
+    fireEvent.click(mask!)
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+
+    fireEvent.click(screen.getByText('教父').closest('tr')!)
+    expect(detailSection).not.toBeVisible()
   })
 
   it('闭环任务「审计」Tab 展示召回漏斗、候选踪迹与置信度三分量明细', async () => {
