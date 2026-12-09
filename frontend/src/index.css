@@ -1303,34 +1303,14 @@ details details {
 
 /* 审核中心高密度表格化列表（带表头 + 统一行高，去卡片套卡片） */
 .ui-review-list.ui-surface {
-  display: grid;
-  grid-template-columns: max-content minmax(96px, auto) minmax(96px, auto) minmax(96px, auto)
-    max-content max-content minmax(104px, max-content) max-content max-content;
-  column-gap: 4px;
   padding: 0;
   overflow-x: auto;
 }
 
-.ui-review-list.ui-review-list--single-movie {
-  grid-template-columns: max-content minmax(96px, auto) minmax(96px, auto)
-    max-content max-content minmax(104px, max-content) max-content max-content;
-}
-
-.ui-review-grid,
-.ui-review-row {
-  display: grid;
-  grid-column: 1 / -1;
-  grid-template-columns: subgrid;
-}
-
-.ui-review-grid {
-  align-items: center;
-  min-height: calc(var(--list-row-height) - 1px);
-}
-
-.ui-review-row-detail {
-  grid-column: 1 / -1;
-  min-width: 0;
+.ui-review-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: auto;
 }
 
 .ui-review-header {
@@ -1374,19 +1354,16 @@ details details {
 .ui-review-cell {
   padding: var(--list-cell-padding-block) 8px;
   line-height: var(--list-cell-line-height);
-  min-width: 0;
+  height: var(--list-row-height);
+  white-space: nowrap;
+  text-align: left;
   font-size: 13px;
 }
 
 .ui-review-cell--check {
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  width: 1%;
+  text-align: center;
   padding-inline: 10px;
-}
-
-.ui-review-cell--actions {
-  text-align: left;
 }
 
 .ui-review-classification .ant-tag {
@@ -1408,8 +1385,7 @@ details details {
 }
 
 .ui-review-confidence {
-  display: flex;
-  align-items: center;
+  min-width: 104px;
 }
 
 .ui-review-confidence-bar {
@@ -1433,10 +1409,15 @@ details details {
   font-size: 12px;
 }
 
-.ui-review-row-detail {
-  padding: 5px 8px 6px 36px;
+.ui-review-detail-cell {
+  padding: 0;
   border-top: 1px dashed var(--border-light);
   background: var(--bg-subtle);
+}
+
+.ui-review-row-detail {
+  contain: inline-size;
+  padding: 5px 8px 6px 36px;
   display: flex;
   flex-direction: column;
   gap: 4px;

@@ -157,7 +157,7 @@ function renderReviewCenter() {
 
 /** 获取指定标签对应的审核卡片容器。 */
 function cardOf(tagName: string): HTMLElement {
-  return screen.getByText(tagName).closest('article') as HTMLElement
+  return screen.getByText(tagName).closest('tbody') as HTMLElement
 }
 
 beforeEach(() => {
@@ -439,6 +439,7 @@ describe('ReviewCenter 审核中心', () => {
     fireEvent.click(within(rowA).getByText('犯罪'))
 
     const evidenceText = await within(rowA).findByText('主角争执推搡')
+    expect(evidenceText.closest('td')).toHaveAttribute('colspan', '9')
     expect(within(rowA).getByText('s2')).toBeInTheDocument()
     expect(within(rowA).getByText('01:05 - 01:11')).toBeInTheDocument()
     expect(evidenceText).toHaveClass('ui-evidence-desc--clamped')
@@ -448,6 +449,11 @@ describe('ReviewCenter 审核中心', () => {
     // 再次点击标签行折叠场景证据
     fireEvent.click(within(rowA).getByText('犯罪'))
     expect(within(rowA).queryByText('主角争执推搡')).not.toBeInTheDocument()
+
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: '影片筛选' }))
+    fireEvent.click(await screen.findByTitle('星际穿越（1 条）'))
+    fireEvent.click(screen.getByText('犯罪'))
+    expect(screen.getByText('主角争执推搡').closest('td')).toHaveAttribute('colspan', '8')
   })
 
   it('列表加载失败：渲染错误提示（透出错误文案）', async () => {
