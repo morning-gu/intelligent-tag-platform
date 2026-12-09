@@ -440,7 +440,8 @@ class OpenEvalService:
                         "n_dirs": len(library.dirs()),
                         "n_tags": len(library.tags())},
             "policy": {key: value for key, value in asdict(context.policy).items()
-                       if key not in {"generation_batch", "web_memes_enabled", "search_provider"}},
+                       if key not in {"generation_batch", "web_memes_enabled", "search_provider",
+                                      "max_tags"}},
             "prompt": {"mode": "open",
                        "version": context.producer.prompt_version},
             "review": {**review_calibre(self.settings, self._llm, self._review_client),

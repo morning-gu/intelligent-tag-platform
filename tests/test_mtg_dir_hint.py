@@ -297,7 +297,7 @@ def test_content_collision_keeps_first_candidate_and_respects_directory_cap(
                     row["value_scores"] = {"presentation": 4, "search": 4, "recommendation": 4}
             return _result(response)
 
-    policy = GenerationPolicy(max_tags=3, dir_ids=["dir_theme", *extra_dirs])
+    policy = GenerationPolicy(dir_ids=["dir_theme", *extra_dirs])
     spec = _spec(content, "collision", policy)
     out = OpenTagProducer().produce(spec, _GenerationScript(output), MOCK_EMBEDDER,
                                     judge_client=Judge())
@@ -334,10 +334,11 @@ def test_second_stage_uses_value_then_minimum_similarity(
 
     monkeypatch.setattr(pipeline, "align_candidates", lambda library, embedder, names, **kwargs: {
         name: Alignment(BAND_NEW, "测试相似度", cosine=cosines[name]) for name in names})
-    spec = _spec(content, "sort", GenerationPolicy(dir_ids=["dir_theme"], max_tags=2))
+    spec = _spec(content, "sort", GenerationPolicy(dir_ids=["dir_theme"]))
     out = OpenTagProducer().produce(spec, llm, MOCK_EMBEDDER, judge_client=Judge())
     assert [tag.tag_name for tag in out] == [names[1], names[0]]
-    assert _report(dir_settings, "sort")["library"]["truncated"][0]["tag"] == names[2]
+    dropped = _report(dir_settings, "sort")["dropped"]
+    assert any(row["tag"] == names[2] and "2 条产出上限" in row["why"] for row in dropped)
 
 
 def test_scene_quota_caps_at_ten(session, content_fixture, dir_settings):

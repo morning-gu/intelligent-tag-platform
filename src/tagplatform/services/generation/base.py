@@ -35,9 +35,8 @@ class GenerationPolicy:
       目录（含子目录）里召回，open 只在这些目录里对齐与产新词；
     - `allow_new_tags`：是否允许产出库外新词。False 时只出"命中库内"的行，
       适合只做补全、不想扩库的场景；
-    - `max_tags`：产出上限，语义随模式不同——closed 为**全局输出上限**（每组
-      Sf 最高分 1 条保底、保底间按分竞争截断，剩余按分补足，2026/11/19 起），
-      open 为一、二阶段生成标签合并后的上限，网络候选另计；
+    - `max_tags`：closed 的全局输出上限（每组 Sf 最高分 1 条保底，保底间按分
+      竞争截断，剩余按分补足），或 websearch 的奖项条数上限；
     - `max_tags_per_dir`：单目录产出上限（0 = 不限），防止一个目录刷满队列
       （仅 open 的一、二阶段使用）；
     - `search_provider`：联网搜索供应商（`bocha` | `baidu`，仅 websearch

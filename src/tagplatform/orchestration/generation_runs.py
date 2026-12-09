@@ -73,6 +73,7 @@ class GenerationRunRequest(BaseModel):
 
     assets 给空列表 → 422（显式子集不允许为空；全部资产走 None）；
     generation_batch / web_memes_enabled 仅 open 合法（编排层 422）。
+    max_tags 仅用于闭环生成和联网搜索，开放生成忽略旧客户端提交的该字段。
     """
 
     dataset_root: str | None = None
@@ -274,6 +275,9 @@ def start_generation_run(session, executor: TaskExecutor,
     asset_names = {aid: reader.asset_name(aid) for aid in assets}
 
     run_id, run_dir = create_run_dir(_run_root(settings))
+    policy_meta = json.loads(json.dumps(asdict(policy), default=str)) if policy is not None else None
+    if body.mode == "open" and policy_meta is not None:
+        policy_meta.pop("max_tags", None)
     meta_payload: dict = {
         "run_id": run_id,
         "status": "running",
@@ -281,8 +285,7 @@ def start_generation_run(session, executor: TaskExecutor,
         "dataset_root": dataset_root,
         "assets": assets,
         "asset_names": asset_names,
-        "policy": (json.loads(json.dumps(asdict(policy), default=str))
-                   if policy is not None else None),
+        "policy": policy_meta,
         "total": len(assets),
         "done": 0,
         "failed": 0,

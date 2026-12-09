@@ -104,7 +104,6 @@ class OpenRunPolicyRequest(BaseModel):
     """开放评测沿用生产任务表单支持的策略字段。"""
 
     dir_ids: list[str] | None = None
-    max_tags: int | None = None
     min_confidence: float | None = None
 
 

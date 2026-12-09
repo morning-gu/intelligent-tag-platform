@@ -1385,10 +1385,10 @@ def test_open_video_uses_production_frames_for_generation_judge_review_and_repla
 
 def test_open_run_applies_same_generation_policy_as_a_production_task(client):
     _seed_open_dataset_and_library(client)
-    policy = {"max_tags": 1, "dir_ids": ["dir_open_eval"]}
+    policy = {"dir_ids": ["dir_open_eval"]}
     response = _open_start_run(
         client, movies={"mode": "custom", "ids": ["tt0000001"]},
-        policy={**policy, "allow_new_tags": False, "max_tags_per_dir": 2})
+        policy={**policy, "max_tags": 0, "allow_new_tags": False, "max_tags_per_dir": 2})
     assert response.status_code == 200, response.text
     run_id = response.json()["run_id"]
     assert _await_terminal(client, run_id, base=_OPEN)["status"] == "succeeded"
@@ -1401,7 +1401,8 @@ def test_open_run_applies_same_generation_policy_as_a_production_task(client):
     }
     run_dir = Path(client.app.state.settings.open_eval_output_root) / run_id
     audit = json.loads((run_dir / "audit" / "tt0000001.json").read_text(encoding="utf-8"))
-    assert audit["params"]["max_total_tags"] == 1
+    assert audit["params"]["max_content_tags"] == 10
+    assert {"max_total_tags", "max_final_tags"}.isdisjoint(audit["params"])
     assert {tuple(dirs) for dirs in audit["directory_targets"].values()} == {("dir_open_eval",)}
 
 

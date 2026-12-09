@@ -261,7 +261,7 @@ def test_pipeline_ranks_library_and_generated_items_under_same_content_quota(
     _seed_json("tag_cat_1", "多线叙事")
     content = _two_scenes(content_fixture)
     spec = _build_spec(content, run_id="align2",
-                       policy=GenerationPolicy(max_tags=2, dir_ids=["dir_theme"]))
+                       policy=GenerationPolicy(dir_ids=["dir_theme"]))
 
     out = OpenTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
     assert [(tag.tag_name, tag.origin, tag.level) for tag in out] == [
@@ -273,7 +273,8 @@ def test_pipeline_ranks_library_and_generated_items_under_same_content_quota(
     assert out[0].candidate_sources == ["scene", "film"]
     report = json.loads(_audit(mtg_settings, f"{spec.asset_id}.json")
                         .read_text(encoding="utf-8"))
-    assert [row["tag"] for row in report["library"]["truncated"]] == ["视听风格"]
+    assert any(row["tag"] == "视听风格" and "2 条产出上限" in row["why"]
+               for row in report["dropped"])
 
 
 def test_library_index_backfills_missing_and_wrong_dimension_embeddings(session):
