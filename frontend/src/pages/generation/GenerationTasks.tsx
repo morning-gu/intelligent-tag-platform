@@ -440,7 +440,7 @@ export default function GenerationTasks() {
     {
       title: 'Run ID',
       dataIndex: 'run_id',
-      width: 210,
+      width: '20%',
       ellipsis: true,
       onHeaderCell: () => NOWRAP_CELL,
       onCell: () => NOWRAP_CELL,
@@ -453,6 +453,7 @@ export default function GenerationTasks() {
     {
       title: '影片名称',
       key: 'movie',
+      width: '18%',
       onHeaderCell: () => NOWRAP_CELL,
       render: (_, run) => {
         const title = resolveRunMovieTitle(run)
@@ -466,8 +467,7 @@ export default function GenerationTasks() {
     {
       title: '产出标签数',
       key: 'produced',
-      width: 96,
-      align: 'right',
+      width: '10%',
       onHeaderCell: () => NOWRAP_CELL,
       onCell: () => NOWRAP_CELL,
       render: (_, run) => (
@@ -477,7 +477,7 @@ export default function GenerationTasks() {
     {
       title: '任务模式',
       dataIndex: 'mode',
-      width: 88,
+      width: '10%',
       onHeaderCell: () => NOWRAP_CELL,
       onCell: () => NOWRAP_CELL,
       render: (v: string) => (
@@ -489,7 +489,7 @@ export default function GenerationTasks() {
     {
       title: '当前状态',
       dataIndex: 'status',
-      width: 108,
+      width: '10%',
       onHeaderCell: () => NOWRAP_CELL,
       onCell: () => NOWRAP_CELL,
       render: (v: string) => (
@@ -504,7 +504,7 @@ export default function GenerationTasks() {
     {
       title: '开始时间',
       dataIndex: 'started_at',
-      width: 164,
+      width: '16%',
       onHeaderCell: () => NOWRAP_CELL,
       onCell: () => NOWRAP_CELL,
       render: (v: string | null | undefined) => (
@@ -514,7 +514,7 @@ export default function GenerationTasks() {
     {
       title: '结束时间',
       dataIndex: 'finished_at',
-      width: 164,
+      width: '16%',
       onHeaderCell: () => NOWRAP_CELL,
       onCell: () => NOWRAP_CELL,
       render: (v: string | null | undefined) => (
@@ -592,6 +592,7 @@ export default function GenerationTasks() {
             style: { cursor: 'pointer' },
           })}
           expandable={{
+            showExpandColumn: false,
             expandedRowKeys,
             expandRowByClick: true,
             onExpand: (expanded, record) => {

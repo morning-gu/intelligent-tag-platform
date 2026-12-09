@@ -104,6 +104,7 @@ export default function AssetList() {
     {
       title: '资产 ID',
       dataIndex: 'asset_id',
+      width: '20%',
       onHeaderCell: () => NOWRAP_CELL,
       onCell: () => NOWRAP_CELL,
       render: (v: string) => <span className="ui-mono">{v}</span>,
@@ -111,11 +112,13 @@ export default function AssetList() {
     {
       title: '标题',
       dataIndex: 'title',
+      width: '28%',
       render: (v: string) => <Typography.Text strong>{v}</Typography.Text>,
     },
     {
       title: '时长',
       dataIndex: 'duration_ms',
+      width: '16%',
       onHeaderCell: () => NOWRAP_CELL,
       onCell: () => NOWRAP_CELL,
       render: (v: number | null | undefined) => (
@@ -125,21 +128,25 @@ export default function AssetList() {
     {
       title: '角色个数',
       dataIndex: 'character_count',
-      width: 100,
-      align: 'right',
+      width: '12%',
+      onHeaderCell: () => NOWRAP_CELL,
+      onCell: () => NOWRAP_CELL,
       render: (v: number | undefined) => <span className="ui-num">{v ?? 0}</span>,
     },
     {
       title: '场景个数',
       dataIndex: 'scene_count',
-      width: 100,
-      align: 'right',
+      width: '12%',
+      onHeaderCell: () => NOWRAP_CELL,
+      onCell: () => NOWRAP_CELL,
       render: (v: number | undefined) => <span className="ui-num">{v ?? 0}</span>,
     },
     {
       title: '操作',
       key: 'go',
-      width: 110,
+      width: '12%',
+      onHeaderCell: () => NOWRAP_CELL,
+      onCell: () => NOWRAP_CELL,
       render: (_, record) => (
         <Button
           type="link"
@@ -321,6 +328,7 @@ export default function AssetList() {
         <section className="ui-surface">
           <Table<DatasetAsset>
             rowKey="asset_id"
+            tableLayout="fixed"
             columns={columns}
             dataSource={filtered}
             loading={loading}
