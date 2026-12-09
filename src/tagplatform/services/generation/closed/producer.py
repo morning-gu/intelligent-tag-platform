@@ -214,6 +214,7 @@ class ClosedTagProducer:
                 count=settings.closed_generate_recall_count,
                 min_cos=settings.closed_generate_recall_min_cos,
                 trace=trace,
+                record_input=settings.closed_llm_raw_input,
             )
         # 1.5 向量召回全局 top-k，再按目录范围过滤（候选带目录与挂载粒度）。
         #     生成腿顺路产出的基调概括（tone）并入查询（阶段 2.7 B 扩展）：
@@ -334,9 +335,15 @@ class ClosedTagProducer:
                 if trace is not None:
                     # 采集点 3：批次落册（紧随解析成功 break——attempt 为
                     # 成功那次的下标，parse_retried = 首败重调过；raw 只存
-                    # 最终成功那份输出，首败原文仅存留于上方 warning 日志）
+                    # 最终成功那份输出，首败原文仅存留于上方 warning 日志）。
+                    # llm_raw 诊断开关（v11）开启时顺带 messages=成功那次
+                    # 的请求体（request 恰为成功 attempt 所建——break 前不
+                    # 重建；多模态帧 data URI 原样入库，不缩略）
                     trace.note_batch(dir_id, start // batch_size,
-                                     len(batch), attempt == 1, resp.content)
+                                     len(batch), attempt == 1, resp.content,
+                                     messages=request
+                                     if settings.closed_llm_raw_input
+                                     else None)
                 # 6. 终分与门控（a/b/c = 0.2/0.5/0.3）：Sapp 由 1–5 分线性
                 #    映射到 0–1（(A−1)/4），Semb 取召回候选自带的余弦分；
                 #    Sevi 为三模态融合分（v8）；G 为 Sapp≥0.75 的门控
