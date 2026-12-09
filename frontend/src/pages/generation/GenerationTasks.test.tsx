@@ -285,7 +285,7 @@ describe('GenerationTasks 内容打标页（单影片任务列表与行内展开
     ])
 
     expect(row1).toHaveTextContent('run-20261208-120000-aa01')
-    expect(row1).toHaveTextContent('tt0068646')
+    expect(row1).not.toHaveTextContent('tt0068646')
     expect(row1).toHaveTextContent('闭环')
     expect(row1).toHaveTextContent('已成功')
     expect(row1).toHaveTextContent('2 条')

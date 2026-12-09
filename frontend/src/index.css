@@ -799,6 +799,13 @@ details details {
   font-variant-numeric: tabular-nums;
 }
 
+/* 统一标签管理、内容管理、内容打标、审核中心四页列表行高 */
+.ant-table-wrapper .ant-table-small .ant-table-thead > tr > th,
+.ant-table-wrapper .ant-table-small .ant-table-tbody > tr > td {
+  padding: 8px 12px !important;
+  line-height: 22px;
+}
+
 .ant-statistic-content {
   font-variant-numeric: tabular-nums;
   font-weight: 650;
@@ -1271,10 +1278,37 @@ details details {
   gap: 10px;
 }
 
-/* 审核中心高密度扁平列表（单容器细分隔线，去卡片套卡片） */
+/* 审核中心高密度表格化列表（带表头 + 统一行高，去卡片套卡片） */
 .ui-review-list.ui-surface {
   padding: 0;
-  overflow: hidden;
+  overflow-x: auto;
+}
+
+.ui-review-grid {
+  display: grid;
+  grid-template-columns: 36px minmax(220px, 1.4fr) minmax(110px, 0.8fr) minmax(180px, 1.3fr) 108px 256px;
+  align-items: center;
+  min-width: 920px;
+}
+
+.ui-review-grid--single-movie {
+  grid-template-columns: 36px minmax(220px, 1.5fr) minmax(200px, 1.5fr) 108px 256px;
+  min-width: 820px;
+}
+
+.ui-review-header {
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border-light);
+  font-weight: 600;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  letter-spacing: 0.01em;
+}
+
+.ui-review-header .ui-review-cell {
+  padding: 8px 12px;
+  line-height: 22px;
+  white-space: nowrap;
 }
 
 .ui-review-row {
@@ -1299,82 +1333,72 @@ details details {
 }
 
 .ui-review-row-main {
+  min-height: 39px;
+}
+
+.ui-review-cell {
+  padding: 8px 12px;
+  line-height: 22px;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.ui-review-cell--check {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 7px 14px;
-  min-width: 0;
-  flex-wrap: wrap;
+  justify-content: center;
+  padding-inline: 8px;
+}
+
+.ui-review-cell--actions {
+  text-align: right;
 }
 
 .ui-review-row-left {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   min-width: 0;
   flex-wrap: wrap;
 }
 
 .ui-review-tag-name {
   font-size: 13.5px;
-  line-height: 1.35;
-}
-
-.ui-review-row-meta {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-  flex: 1 1 280px;
-  font-size: 12.5px;
-  color: var(--ink-secondary);
-  flex-wrap: wrap;
-}
-
-.ui-review-meta-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  white-space: nowrap;
-}
-
-.ui-review-meta-label {
-  color: var(--ink-muted);
-  font-size: 12px;
-  flex-shrink: 0;
+  line-height: 22px;
 }
 
 .ui-review-meta-movie {
   font-weight: 500;
   color: var(--ink-primary);
-  max-width: 180px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .ui-review-meta-dir {
-  color: var(--ink-primary);
+  color: var(--ink-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .ui-review-confidence {
-  flex-shrink: 0;
+  display: flex;
+  align-items: center;
 }
 
 .ui-review-confidence-bar {
-  width: 76px;
+  width: 84px;
   display: inline-block;
 }
 
 .ui-review-row-actions {
   display: inline-flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 5px;
-  flex-shrink: 0;
   flex-wrap: nowrap;
+  white-space: nowrap;
 }
 
 .ui-review-row-detail {

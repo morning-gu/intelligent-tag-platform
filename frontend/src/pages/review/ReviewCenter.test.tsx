@@ -196,13 +196,20 @@ describe('ReviewCenter 审核中心', () => {
     )
     expect(modeLabels).toEqual(['全部模式', '闭环', '开放', '联网搜索'])
 
-    // 审核中心不展示相关度/新颖度及其高/中/低档位，仅展示置信度
+    // 审核中心渲染表头（标签/影片/目录/置信度/操作），不展示相关度/新颖度及其高/中/低档位
+    const reviewList = screen.getByLabelText('审核标签列表')
+    expect(within(reviewList).getByRole('columnheader', { name: '标签' })).toBeInTheDocument()
+    expect(within(reviewList).getByRole('columnheader', { name: '影片' })).toBeInTheDocument()
+    expect(within(reviewList).getByRole('columnheader', { name: '目录' })).toBeInTheDocument()
+    expect(within(reviewList).getByRole('columnheader', { name: '置信度' })).toBeInTheDocument()
+    expect(within(reviewList).getByRole('columnheader', { name: '操作' })).toBeInTheDocument()
+
     const cardA = cardOf('犯罪')
-    expect(cardA).toHaveTextContent('置信度')
+    expect(cardA).toHaveTextContent('42%')
     expect(cardA).not.toHaveTextContent(/相关度|新颖度|高相关|中相关|低相关|高新颖|中新颖|低新颖/)
 
     const cardC = cardOf('主角争执')
-    expect(cardC).toHaveTextContent('置信度')
+    expect(cardC).toHaveTextContent('暂无')
     expect(cardC).not.toHaveTextContent(/相关度|新颖度|高相关|中相关|低相关|高新颖|中新颖|低新颖/)
 
     // 通过影片下拉框筛选第一部影片

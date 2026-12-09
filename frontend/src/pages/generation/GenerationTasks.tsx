@@ -456,18 +456,10 @@ export default function GenerationTasks() {
       onHeaderCell: () => NOWRAP_CELL,
       render: (_, run) => {
         const title = resolveRunMovieTitle(run)
-        const assetId = resolveRunAssetId(run)
         return (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-            <Typography.Text strong ellipsis={{ tooltip: title }}>
-              {title}
-            </Typography.Text>
-            {assetId && assetId !== title && (
-              <span className="ui-mono" style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-                {assetId}
-              </span>
-            )}
-          </div>
+          <Typography.Text strong ellipsis={{ tooltip: title }}>
+            {title}
+          </Typography.Text>
         )
       },
     },

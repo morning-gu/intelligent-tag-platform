@@ -513,6 +513,38 @@ export default function ReviewCenter() {
         </div>
       ) : (
         <section className="ui-surface ui-review-list" aria-label="审核标签列表">
+          <div
+            className={`ui-review-grid ui-review-header${effectiveAssetKey === ALL_MOVIES_KEY ? '' : ' ui-review-grid--single-movie'}`}
+            role="row"
+          >
+            <div className="ui-review-cell ui-review-cell--check" role="columnheader">
+              <Checkbox
+                aria-label="表头全选当前视图"
+                checked={allVisibleSelected}
+                indeterminate={someVisibleSelected}
+                disabled={visibleIds.length === 0}
+                onChange={(e) => toggleSelectAllVisible(e.target.checked)}
+              />
+            </div>
+            <div className="ui-review-cell" role="columnheader">
+              标签
+            </div>
+            {effectiveAssetKey === ALL_MOVIES_KEY && (
+              <div className="ui-review-cell" role="columnheader">
+                影片
+              </div>
+            )}
+            <div className="ui-review-cell" role="columnheader">
+              目录
+            </div>
+            <div className="ui-review-cell" role="columnheader">
+              置信度
+            </div>
+            <div className="ui-review-cell ui-review-cell--actions" role="columnheader">
+              操作
+            </div>
+          </div>
+
           {visibleRows.map((item) => {
             const checked = selectedIds.includes(item.id)
             const evidenceOpen = expandedEvidenceIds.includes(item.id)
@@ -522,13 +554,18 @@ export default function ReviewCenter() {
                 key={item.id}
                 className={`ui-review-row${checked ? ' ui-review-row--selected' : ''}`}
               >
-                <div className="ui-review-row-main">
-                  <div className="ui-review-row-left">
+                <div
+                  className={`ui-review-grid ui-review-row-main${effectiveAssetKey === ALL_MOVIES_KEY ? '' : ' ui-review-grid--single-movie'}`}
+                >
+                  <div className="ui-review-cell ui-review-cell--check">
                     <Checkbox
                       aria-label={`选择标签 ${item.tag_name}`}
                       checked={checked}
                       onChange={(e) => toggleRowSelection(item.id, e.target.checked)}
                     />
+                  </div>
+
+                  <div className="ui-review-cell ui-review-row-left">
                     <Typography.Text strong className="ui-review-tag-name">
                       {item.tag_name}
                     </Typography.Text>
@@ -556,42 +593,38 @@ export default function ReviewCenter() {
                     )}
                   </div>
 
-                  <div className="ui-review-row-meta">
-                    {effectiveAssetKey === ALL_MOVIES_KEY && (
-                      <span className="ui-review-meta-item" title={item.asset_title ?? item.asset_id}>
-                        <span className="ui-review-meta-label">影片</span>
-                        <span className="ui-review-meta-movie">
-                          {item.asset_title ?? item.asset_id}
-                        </span>
-                      </span>
-                    )}
-                    <span
-                      className="ui-review-meta-item"
-                      title={item.dir_path ?? item.dir_name ?? '—'}
+                  {effectiveAssetKey === ALL_MOVIES_KEY && (
+                    <div
+                      className="ui-review-cell ui-review-meta-movie"
+                      title={item.asset_title ?? item.asset_id}
                     >
-                      <span className="ui-review-meta-label">目录</span>
-                      <span className="ui-review-meta-dir">
-                        {item.dir_path ?? item.dir_name ?? '—'}
-                      </span>
-                    </span>
-                    <span className="ui-review-meta-item ui-review-confidence">
-                      <span className="ui-review-meta-label">置信度</span>
-                      {item.confidence === null ? (
-                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                          暂无
-                        </Typography.Text>
-                      ) : (
-                        <span className="ui-review-confidence-bar">
-                          <Progress
-                            percent={Math.round(item.confidence * 100)}
-                            size="small"
-                          />
-                        </span>
-                      )}
-                    </span>
+                      {item.asset_title ?? item.asset_id}
+                    </div>
+                  )}
+
+                  <div
+                    className="ui-review-cell ui-review-meta-dir"
+                    title={item.dir_path ?? item.dir_name ?? '—'}
+                  >
+                    {item.dir_path ?? item.dir_name ?? '—'}
                   </div>
 
-                  <div className="ui-review-row-actions">
+                  <div className="ui-review-cell ui-review-confidence">
+                    {item.confidence === null ? (
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                        暂无
+                      </Typography.Text>
+                    ) : (
+                      <span className="ui-review-confidence-bar">
+                        <Progress
+                          percent={Math.round(item.confidence * 100)}
+                          size="small"
+                        />
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="ui-review-cell ui-review-row-actions">
                     <Button
                       size="small"
                       type={evidenceOpen ? 'primary' : 'default'}
