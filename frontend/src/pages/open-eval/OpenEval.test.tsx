@@ -442,10 +442,11 @@ describe('OpenEval 开放评测页', () => {
     expect(within(cancelledRow).getAllByText('暂无')).toHaveLength(4)
 
     // interrupted 行（全 null 行以状态 Tag 文案定位）：
-    // 时间/数据集/影片数 + 四项指标 → 7 个「暂无」
+    // 时间/结束时间/数据集/影片数 + 四项指标 → 8 个「暂无」
     const interruptedRow = screen.getByText('已中断').closest('tr')!
     expect(interruptedRow).toHaveTextContent('已中断')
-    expect(within(interruptedRow).getAllByText('暂无')).toHaveLength(7)
+    expect(within(interruptedRow).getAllByText('暂无')).toHaveLength(8)
+    expect(okRow).toHaveTextContent('2026-11-20 11:30:00')
 
     // 页面顶栏入口与数据集根展示
     expect(screen.getByRole('button', { name: '新建评测' })).toBeInTheDocument()

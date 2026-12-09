@@ -94,6 +94,13 @@ const columns: NonNullable<TableProps<WebSearchRunSummary>['columns']> = [
     render: (v: string | null) => (v === null ? '暂无' : formatTime(v)),
   },
   {
+    title: '结束时间',
+    dataIndex: 'finished_at',
+    onHeaderCell: () => NOWRAP_CELL,
+    onCell: () => NOWRAP_CELL,
+    render: (v: string | null) => (v === null ? '暂无' : formatTime(v)),
+  },
+  {
     title: '数据集',
     dataIndex: 'dataset_id',
     render: (v: string | null) =>
