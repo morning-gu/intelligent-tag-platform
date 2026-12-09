@@ -190,7 +190,7 @@ describe('OpenEvalReport 报告视图', () => {
     expect(await within(section).findByText('悬疑')).toBeInTheDocument()
     expect(within(section).getByText('新词甲')).toBeInTheDocument()
     expect(within(section).getByText(/耗时 1 秒/)).toBeVisible()
-    expect(within(section).getAllByText('4 / 4').length).toBeGreaterThan(0)
+    expect(within(section).getAllByText('独立评审 4 / 4').length).toBeGreaterThan(0)
     // 折叠态不显示理由，只展示分数
     expect(within(section).queryByText('相关理由')).not.toBeInTheDocument()
     expect(within(section).getByText('通过')).toBeInTheDocument()
@@ -266,8 +266,8 @@ describe('OpenEvalReport 报告视图', () => {
     expect(screen.getByText(/通过口径 程序按分数判定/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('tab', { name: /逐片明细/ }))
     const section = await screen.findByRole('region', { name: '逐片明细' })
-    expect(await within(section).findByText('2.85 / 4')).toBeInTheDocument()
-    expect(within(section).getByText('J 3.10 / 4')).toBeInTheDocument()
+    expect(await within(section).findByText('独立评审 2.85 / 4')).toBeInTheDocument()
+    expect(within(section).getByText('生成时评分 3.10 / 4')).toBeInTheDocument()
     // 折叠态不显示分项明细和理由
     expect(within(section).queryByText('呈现 3 · 搜索 4 · 推荐 1')).not.toBeInTheDocument()
     expect(within(section).queryByText('呈现与搜索价值突出')).not.toBeInTheDocument()
