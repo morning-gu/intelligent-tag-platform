@@ -492,6 +492,8 @@ def assemble_open_report(results: list["OpenMovieResult"], meta: dict, *,
             "library_version": (meta.get("library") or {}).get("version"),
             "dataset_id": (meta.get("dataset") or {}).get("id"),
             "modalities": meta.get("modalities"),
+            "web_memes_enabled": meta.get("web_memes_enabled"),
+            "web_memes_provider": meta.get("web_memes_provider"),
         },
         "movies": movies,
         "failed_movies": [{"tt": r.tt, "error": r.error}
@@ -685,6 +687,10 @@ def render_open_report_md(report: dict) -> str:
     pass_mode_label = {"score": "程序按共享评分规则判定", "model": "模型直接给出保留结论"}
     if pass_mode in pass_mode_label:
         lines.insert(-1, f"- 通过口径：{pass_mode_label[pass_mode]}")
+    if cal.get("web_memes_enabled"):
+        provider_label = {"qianfan": "百度", "bocha": "博查"}.get(
+            cal.get("web_memes_provider") or "", _fmt_cal(cal.get("web_memes_provider")))
+        lines.insert(-1, f"- 网络热梗搜索：已启用（{provider_label}）")
     for warning in report.get("warnings") or []:
         lines.append(f"> ⚠ {warning}")
     return "\n".join(lines) + "\n"

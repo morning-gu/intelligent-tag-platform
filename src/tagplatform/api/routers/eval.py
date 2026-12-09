@@ -118,6 +118,7 @@ class StartOpenRunRequest(BaseModel):
     policy: OpenRunPolicyRequest | None = None
     generation_batch: OpenGenerationBatch | None = None
     web_memes_enabled: bool | None = None
+    web_memes_provider: Literal["qianfan", "bocha"] | None = None
     library_xlsx_path: str = Field(min_length=1)
     gt_path: str | None = None
     dataset_root: str | None = None
@@ -379,7 +380,11 @@ def open_start_run(
     校验失败 400 → busy 409（含跨服务互斥——closed 活跃时 detail 带对端
     run_id）。"""
     options = payload.policy.model_dump(exclude_none=True) if payload.policy is not None else {}
-    policy = GenerationPolicy(**options, web_memes_enabled=payload.web_memes_enabled)
+    policy = GenerationPolicy(
+        **options,
+        web_memes_enabled=payload.web_memes_enabled,
+        web_memes_provider=payload.web_memes_provider,
+    )
     return eval_orch.create_open_run(
         service, payload.dataset, payload.movies.model_dump(),
         payload.concurrency, policy=policy,

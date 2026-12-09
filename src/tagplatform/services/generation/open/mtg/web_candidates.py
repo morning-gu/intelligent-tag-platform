@@ -56,7 +56,8 @@ class WebSearch:
 
 
 def start_web_search(settings: Settings, contents: ContentJSON, directories: list[dict], llm,
-                     *, enabled: bool) -> WebSearch:
+                     *, enabled: bool,
+                     provider: movie_memes.SearchProvider | None = None) -> WebSearch:
     if not enabled:
         return WebSearch({"status": "disabled"})
     if settings.use_mock_llm or getattr(llm, "zero_network", False) or not settings.mtg_judge_enabled:
@@ -64,14 +65,16 @@ def start_web_search(settings: Settings, contents: ContentJSON, directories: lis
     if contents.asset.asset_type != "movie" or not contents.asset.title.strip():
         return WebSearch({"status": "no_movie_title"})
     keys = {"bocha": settings.bocha_search_api_key, "qianfan": settings.baidu_search_api_key}
-    provider = settings.mtg_web_memes_provider
-    if not keys[provider].strip():
-        return WebSearch({"status": "unconfigured"})
+    resolved_provider: movie_memes.SearchProvider = provider or settings.mtg_web_memes_provider
+    if resolved_provider not in keys:
+        raise ValueError(f"不支持的网络热梗搜索引擎：{resolved_provider}")
+    if not keys[resolved_provider].strip():
+        return WebSearch({"status": "unconfigured", "provider": resolved_provider})
     deadline = time.monotonic() + settings.mtg_web_memes_timeout
-    audit = {"status": "running", "provider": provider, "model": settings.mtg_web_memes_model,
+    audit = {"status": "running", "provider": resolved_provider, "model": settings.mtg_web_memes_model,
              "budget": settings.mtg_web_memes_search_budget}
     binding_calls: list[dict] = []
-    future = _pool.submit(_discover, settings, contents, directories, provider, deadline, binding_calls)
+    future = _pool.submit(_discover, settings, contents, directories, resolved_provider, deadline, binding_calls)
     return WebSearch(audit, deadline, future, binding_calls)
 
 

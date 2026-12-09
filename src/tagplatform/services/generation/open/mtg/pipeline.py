@@ -732,6 +732,10 @@ def _build_report(settings: Settings, spec: GenerationSpec, llm, contents,
             "min_content_cluster_size": _MIN_CONTENT_CLUSTER_SIZE,
             "max_film_tags": limits.film_limit,
             "web_memes_enabled": spec.policy.web_memes_enabled is True,
+            "web_memes_provider": (
+                settings.mtg_web_memes_provider
+                if spec.policy.web_memes_enabled is True else None
+            ),
             "web_exempt_from_non_content_output_caps": True,
             "max_content_tags": min(_MAX_CONTENT_TAGS, spec.policy.max_tags),
             "max_content_tags_per_dir": _MAX_CONTENT_TAGS_PER_DIR,
@@ -836,12 +840,17 @@ def run_open_generation(spec: GenerationSpec, llm, embedder,
 def _run_open_generation(spec: GenerationSpec, llm, embedder, judge_client,
                          settings: Settings,
                          report_dir: Path) -> list[ProducedTag]:
+    updates: dict = {}
     batch = spec.policy.generation_batch
     if batch is not None:
-        settings = settings.model_copy(update={
-            "mtg_scene_batch_size": batch.scenes,
-            "mtg_directory_batch_size": batch.directories,
-        })
+        updates.update(
+            mtg_scene_batch_size=batch.scenes,
+            mtg_directory_batch_size=batch.directories,
+        )
+    if spec.policy.web_memes_provider is not None:
+        updates["mtg_web_memes_provider"] = spec.policy.web_memes_provider
+    if updates:
+        settings = settings.model_copy(update=updates)
     started = time.monotonic()
     contents = spec.content
 

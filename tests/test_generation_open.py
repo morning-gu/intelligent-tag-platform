@@ -660,6 +660,53 @@ def test_open_web_search_defaults_to_qianfan_without_provider_fallback(
     else:
         assert scheduled == []
         assert search.audit["status"] == "unconfigured"
+        assert search.audit["provider"] == "qianfan"
+
+
+@pytest.mark.parametrize("bocha_key", ["bocha-test-key", ""])
+def test_open_web_search_provider_override_takes_precedence_over_settings(
+        content_fixture, monkeypatch, bocha_key):
+    settings = Settings(
+        _env_file=None, use_mock_llm=False, mtg_judge_enabled=True,
+        mtg_web_memes_provider="qianfan",
+        baidu_search_api_key="qianfan-test-key", bocha_search_api_key=bocha_key,
+    )
+    scheduled = []
+    pending = Future()
+
+    def submit(fn, *args):
+        scheduled.append(args[3])
+        return pending
+
+    monkeypatch.setattr(web_candidates._pool, "submit", submit)
+    search = web_candidates.start_web_search(
+        settings, content_fixture, [], object(), enabled=True, provider="bocha",
+    )
+
+    if bocha_key:
+        assert scheduled == ["bocha"]
+        assert search.audit["provider"] == "bocha"
+    else:
+        assert scheduled == []
+        assert search.audit["status"] == "unconfigured"
+        assert search.audit["provider"] == "bocha"
+
+
+def test_open_producer_passes_policy_web_memes_provider_to_web_search(
+        session, content_fixture, mtg_settings, monkeypatch):
+    seen_providers = []
+
+    def fake_start_web_search(settings, *args, enabled):
+        assert enabled is True
+        seen_providers.append(settings.mtg_web_memes_provider)
+        return WebSearch({"status": "skipped", "provider": settings.mtg_web_memes_provider})
+
+    monkeypatch.setattr(mtg_pipeline, "start_web_search", fake_start_web_search)
+    spec = _build_spec(session, content_fixture, "web-provider", GenerationPolicy(
+        dir_ids=["dir_theme"], web_memes_enabled=True, web_memes_provider="bocha",
+    ))
+    OpenTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
+    assert seen_providers == ["bocha"]
 
 
 def test_open_web_search_uses_complete_film_summary(content_fixture, monkeypatch):

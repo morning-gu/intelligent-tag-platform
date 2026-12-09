@@ -410,6 +410,9 @@ class OpenEvalService:
             library=library)
         if context.library is None:
             raise EvalValidationError("标签库未就绪，无法启动开放评测")
+        if context.policy.web_memes_provider not in (None, "qianfan", "bocha"):
+            raise EvalValidationError(
+                f"不支持的网络热梗搜索引擎：{context.policy.web_memes_provider}（可用: qianfan, bocha）")
         library = context.library
 
         # Busy 检查 + 注册（同一锁内原子完成：并发 start 只放行一个）。
@@ -440,7 +443,8 @@ class OpenEvalService:
                         "n_dirs": len(library.dirs()),
                         "n_tags": len(library.tags())},
             "policy": {key: value for key, value in asdict(context.policy).items()
-                       if key not in {"generation_batch", "web_memes_enabled", "search_provider"}},
+                       if key not in {"generation_batch", "web_memes_enabled",
+                                      "web_memes_provider", "search_provider"}},
             "prompt": {"mode": "open",
                        "version": context.producer.prompt_version},
             "review": {**review_calibre(self.settings, self._llm, self._review_client),
@@ -453,6 +457,10 @@ class OpenEvalService:
             "concurrency": concurrency,
             "detailed_audit": run_settings.open_eval_detailed_audit,
             "web_memes_enabled": context.policy.web_memes_enabled is True,
+            "web_memes_provider": (
+                (context.policy.web_memes_provider or run_settings.mtg_web_memes_provider)
+                if context.policy.web_memes_enabled is True else None
+            ),
             "generation_batch": {"scenes": run_settings.mtg_scene_batch_size,
                                  "directories": run_settings.mtg_directory_batch_size},
         }

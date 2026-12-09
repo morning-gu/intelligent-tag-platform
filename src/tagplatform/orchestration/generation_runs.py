@@ -26,6 +26,7 @@ import re
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Literal
 
 from fastapi import HTTPException
 from fastapi.responses import FileResponse
@@ -72,7 +73,7 @@ class GenerationRunRequest(BaseModel):
     """创建生成 run 请求：数据集根（缺省复用内容管理生效配置）+ 资产子集（None=全部）+ mode + 策略。
 
     assets 给空列表 → 422（显式子集不允许为空；全部资产走 None）；
-    generation_batch / web_memes_enabled 仅 open 合法（编排层 422）。
+    generation_batch / web_memes_enabled / web_memes_provider 仅 open 合法（编排层 422）。
     """
 
     dataset_root: str | None = None
@@ -81,6 +82,7 @@ class GenerationRunRequest(BaseModel):
     policy: GenerationPolicy | None = None
     generation_batch: OpenGenerationBatch | None = None
     web_memes_enabled: bool | None = None
+    web_memes_provider: Literal["qianfan", "bocha"] | None = None
 
 
 class RunCreatedOut(BaseModel):
@@ -216,28 +218,44 @@ def _resolve_assets(dataset_root: str, assets: list[str] | None) -> list[str]:
 
 def _merge_policy(body: GenerationRunRequest,
                   settings: Settings) -> GenerationPolicy | None:
-    """策略定形（沿旧任务链 create 口径）：open 并合批/热梗开关进 policy。
+    """策略定形（沿旧任务链 create 口径）：open 并合批/热梗配置进 policy。
 
-    合批配置/热梗开关只适用于 open（其余 422）；policy 缺省 None 时
+    合批配置/热梗选项只适用于 open（其余 422）；policy 缺省 None 时
     open 用默认策略 + settings 合批缺省；web_memes_enabled 三态归并
-    （请求 > policy 字段 > False）。
+    （请求 > policy 字段 > False）；web_memes_provider 启用热梗搜索时
+    归并（请求 > policy 字段 > settings.mtg_web_memes_provider），未启用
+    时置 None。
     """
     policy = body.policy
     generation_batch = body.generation_batch
     web_memes_enabled = body.web_memes_enabled
+    web_memes_provider = body.web_memes_provider
     if policy is not None:
         if generation_batch is None:
             generation_batch = policy.generation_batch
         if web_memes_enabled is None:
             web_memes_enabled = policy.web_memes_enabled
+        if web_memes_provider is None:
+            web_memes_provider = policy.web_memes_provider
+    if web_memes_provider is not None and web_memes_provider not in ("qianfan", "bocha"):
+        raise HTTPException(
+            status_code=422,
+            detail=f"不支持的网络热梗搜索引擎：{web_memes_provider}（可用: qianfan, bocha）",
+        )
     if body.mode == "open":
         batch = generation_batch or OpenGenerationBatch.from_settings(settings)
+        enabled = web_memes_enabled is True
+        resolved_provider = (web_memes_provider or settings.mtg_web_memes_provider) if enabled else None
         policy = replace(policy or GenerationPolicy(),
                          generation_batch=batch,
-                         web_memes_enabled=web_memes_enabled is True)
+                         web_memes_enabled=enabled,
+                         web_memes_provider=resolved_provider)
     elif web_memes_enabled is not None:
         raise HTTPException(status_code=422,
                             detail="网络热梗搜索开关只适用于开放生成")
+    elif web_memes_provider is not None:
+        raise HTTPException(status_code=422,
+                            detail="网络热梗搜索引擎只适用于开放生成")
     elif generation_batch is not None:
         raise HTTPException(status_code=422,
                             detail="合批配置仅适用于开放生成")
@@ -296,7 +314,8 @@ def start_generation_run(session, executor: TaskExecutor,
     executor.submit_run(run_dir, GenerationRunParams(
         dataset_root=dataset_root, asset_ids=assets, mode=body.mode,
         policy=policy, generation_batch=body.generation_batch,
-        web_memes_enabled=body.web_memes_enabled))
+        web_memes_enabled=body.web_memes_enabled,
+        web_memes_provider=body.web_memes_provider))
 
     # 同步模式（workers=0）：submit 返回即执行完——重读 meta 回真实状态；
     # 异步模式 meta 尚为 running（受理态），实际终态经 GET 轮询

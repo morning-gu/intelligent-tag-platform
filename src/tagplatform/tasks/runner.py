@@ -81,7 +81,7 @@ class GenerationRunParams:
     - `mode`：closed / open / websearch（已过注册表校验）；
     - `policy`：定形后的生成策略（open 的合批/热梗开关已在编排层并进
       策略；None = 全默认）；
-    - `generation_batch` / `web_memes_enabled`：请求原值留痕（随 meta
+    - `generation_batch` / `web_memes_enabled` / `web_memes_provider`：请求原值留痕（随 meta
       溯源；执行只读 policy）。
     """
 
@@ -91,6 +91,7 @@ class GenerationRunParams:
     policy: GenerationPolicy | None = None
     generation_batch: OpenGenerationBatch | None = None
     web_memes_enabled: bool | None = None
+    web_memes_provider: str | None = None
 
 
 class TaskExecutor:
