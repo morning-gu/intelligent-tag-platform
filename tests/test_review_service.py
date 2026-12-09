@@ -18,7 +18,7 @@
 import pytest
 
 from tagplatform.capabilities.storage.models import PreAssetTag
-from tagplatform.services.tags.library import DIR_ASSET
+from tagplatform.services.tags.library import DIR_ASSET, DIR_ONLINE
 from tagplatform.services.generation.review import ConflictError, apply_review
 from tests.library_fixture import add_dirs, add_tags
 
@@ -272,14 +272,16 @@ def test_approve_new_word_in_static_dir_raises(session):
 
 @pytest.mark.parametrize(("target_dir", "action"), [
     ("dir_kw_asset", "approve"),
+    ("dir_kw_online", "approve"),
     ("dir_theme", "modify"),
 ])
 def test_open_new_word_cannot_be_approved_into_ineligible_dirs(session, target_dir, action):
-    """审核通过时不能写入资产目录，改挂时不能选择动态父目录。"""
+    """审核通过时不能写入来源目录（asset/online），改挂时不能选动态父目录。"""
     from tagplatform.capabilities.storage.models import TagDefine
 
     add_dirs([
         {"dir_id": "dir_kw_asset", "level": 1, "dir_name": "搜索关键词", "dir_type": DIR_ASSET},
+        {"dir_id": "dir_kw_online", "level": 1, "dir_name": "获奖荣誉", "dir_type": DIR_ONLINE},
         {"dir_id": "dir_child", "parent_id": "dir_theme", "level": 3,
          "dir_name": "主题子目录", "dir_type": "dir_dynamic"},
     ])

@@ -216,9 +216,9 @@ flowchart TB
 1. 向量语义召回：摘要与各场景描述分别编码为查询向量，与标签向量做余弦
    检索，每个标签取跨查询的最高余弦分，按该分降序取全局 top-k。候选保留
    该余弦分，供闭环终分使用。
-2. 剔除 dir_asset 目录（元数据导入/联网搜索来源）的候选——该类目录的
-   标签不做内容语义打分（目录类型逐目录判定，不沿子目录继承）；范围内
-   仅剩 dir_asset 目录时按空候选处理。
+2. 剔除 dir_asset / dir_online 目录（元数据导入/联网搜索来源）的候选——
+   该类目录的标签不做内容语义打分（目录类型逐目录判定，不沿子目录
+   继承）；范围内仅剩此类来源目录时按空候选处理。
 3. 候选标签按目录分组（目录下有召回标签才建组），每组以 JSON 格式
    追加到渲染后的模板正文之后注入模型上下文（组含目录名称与描述，
    标签含 ID、名称和描述）。为防单组标签过多导致模型输出截断，组内
@@ -281,7 +281,8 @@ flowchart TB
 6. 产出全部为 `pending`，进人工审核队列，不自动通过、不直接写 `asset_tag`。
 
 约束：`origin` 记为 `websearch`（模式键同名），与 closed / open 并列。该值不走
-"开放生成目录"白名单校验——奖项目录是 `dir_asset`，若复用 `origin=open` 会在
+"开放生成目录"白名单校验——奖项目录当前落点是 `dir_asset`（后续可切
+`dir_online`），若复用 `origin=open` 会在
 审核入库时被 422 拒绝。重跑同一资产同一来源时，先清上一轮 `pending` 行再写新行；
 已终审（approved / rejected）的行保留不动。
 
@@ -466,8 +467,9 @@ v1 的 `media_context` 表已并入本表并删除。
 **tag_catalog / tag_define：标签目录与标签定义（v2 起）**
 
 标签库按 v2 拆成两张表：`tag_catalog` 是目录树（`dir_type`
-静态/动态/元数据——`dir_asset` 由元数据导入/联网搜索获取标签数据，
-扩充能力同动态；`applicable_scope` 声明该目录可挂的粒度
+静态/动态/元数据/联网搜索——`dir_asset` 由元数据导入获取标签数据、
+`dir_online` 为联网搜索来源目录，扩充能力均同动态；`applicable_scope`
+声明该目录可挂的粒度
 content/scene/character、`parent_id` 自引用），`tag_define` 是挂在目录下的标签本体（`tag_type`
 区分 val_fixed 固定值 / val_generalized 预留泛化值，`(dir_id, tag_name)`
 唯一）。v1 的目录+标签混合表（`tag_catalog_v1`）与 `import_batch_v1` 已随
