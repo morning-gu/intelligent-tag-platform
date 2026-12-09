@@ -36,10 +36,6 @@ os.environ.setdefault("TAGPLT_OPEN_EVAL_REVIEW_MODEL", "")
 # true（33 部对比 run 时的实验开关）会污染「默认关零漂移」类单测——
 # 显式开启的用例经 monkeypatch 的 Settings 覆盖，不受此影响。
 os.environ.setdefault("TAGPLT_CLOSED_GENERATE_RECALL", "false")
-# llm_raw 落盘默认不带 LLM 原始输入：同上理由，本地 .env 的诊断开关会
-# 毒化「批次行精确键集」类单测（llm_raw 行多出 messages 键）——显式
-# 开启的用例经 monkeypatch 的 Settings 覆盖，不受此影响。
-os.environ.setdefault("TAGPLT_CLOSED_LLM_RAW_INPUT", "false")
 # Gauss 三变量：无条件置空（.env 激活与运维 shell 残留一并压掉——pydantic 进程
 # env 强于 .env，setdefault 挡不住 shell 毒化）。不屏蔽则 app 级测试全走 psycopg2
 # creator（进程无 LD_LIBRARY_PATH 即 ImportError），且可能真连共享库。Gauss 彩排

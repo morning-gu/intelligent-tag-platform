@@ -458,7 +458,7 @@ function DetailGroups({ detail, runId }: { detail: MovieDetail; runId: string })
                       void downloadRaw()
                     }}
                   >
-                    下载 LLM 原始输入/输出
+                    下载 LLM 原始输出
                   </Button>
                 </div>
               </div>

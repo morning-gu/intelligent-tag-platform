@@ -103,19 +103,8 @@ def _run_dir(client, run_id: str) -> Path:
 # ---------------------------------------------------------------- POST 端到端
 
 
-def test_run_e2e_closed_full_artifacts(client, tmp_path, monkeypatch):
-    """closed run 端到端（同步模式）：POST 即终态 + 磁盘四件 + audit 齐备。
-
-    本用例顺带验证 llm_raw 诊断开关：monkeypatch 只翻 closed_llm_raw_input
-    （其余配置与全局单例逐值一致）——producer 读全局 get_settings()，与
-    client fixture 的 app settings 是两套，patch app state 不生效。
-    """
-    from tagplatform.services.generation.closed import producer as closed_producer
-    from tagplatform.settings import get_settings
-
-    monkeypatch.setattr(closed_producer, "get_settings",
-                        lambda: get_settings().model_copy(
-                            update={"closed_llm_raw_input": True}))
+def test_run_e2e_closed_full_artifacts(client, tmp_path):
+    """closed run 端到端（同步模式）：POST 即终态 + 磁盘四件 + audit 齐备。"""
     _seed_library()
     dataset_root = _write_dataset(tmp_path / "dataset")
 
@@ -147,14 +136,10 @@ def test_run_e2e_closed_full_artifacts(client, tmp_path, monkeypatch):
     assert {row["asset_id"] for row in progress} == {"movie_001", "movie_002"}
     assert all(row["ok"] and row["produced"] >= 1 for row in progress)
 
-    # llm_raw：按资产分文件（closed 漏斗原始输入/输出）
+    # llm_raw：按资产分文件（closed 漏斗原始输出）
     raw_1 = json.loads((run_dir / "llm_raw" / "movie_001.json")
                        .read_text(encoding="utf-8"))
     assert raw_1 and raw_1[0]["dir_id"] in {"dir_genre", "dir_mood"}
-    # 诊断开关开启：每行带 LLM 原始输入（messages 原样存请求体，
-    # MockLLM 纯文本形态；多模态帧的 data URI 原样保留不缩略）
-    assert all("messages" in row for row in raw_1)
-    assert all(row["messages"][0]["role"] == "user" for row in raw_1)
     assert (run_dir / "llm_raw" / "movie_002.json").is_file()
 
     # audit：closed 置信度 MD 报告落 run_dir/audit（T2 停靠项落地）

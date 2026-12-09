@@ -105,14 +105,6 @@ class Settings(BaseSettings):
     closed_generate_recall_count: int = 20
     # 生成词映射回库的余弦下限（低于此值视为映射失败、不收该词）
     closed_generate_recall_min_cos: float = 0.45
-    # closed 漏斗 llm_raw 落盘是否带 LLM 原始输入（messages）：诊断开关，
-    # 默认关（落盘行只有 content 输出，与旧行为逐字节一致）。开启后
-    # llm_raw/{tt}.json 每行多一个 messages 键（LLM 请求体原样，多模态
-    # 帧的 data URI 全文入库——文件显著变大，诊断时才开）。评测侧与
-    # 生产 task runner 两侧生效（TAGPLT_CLOSED_LLM_RAW_INPUT 覆盖）。
-    # messages 只进 llm_raw 落盘，不进 trace.snapshot（不进 raw_results
-    # 正典行、不进 API 载荷）
-    closed_llm_raw_input: bool = False
     # 封闭式生成的三模态证据权重（逗号分隔，顺序固定 content,scene,frame）：
     # 融合分 Sevi = Σ w_m×(S_m−1)/4。权重和会归一化处理，3:3:4 写成
     # "0.3,0.3,0.4" 或 "3,3,4" 均可（TAGPLT_CLOSED_EVI_WEIGHTS 可覆盖）

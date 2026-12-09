@@ -800,15 +800,13 @@ class ClosedEvalService:
                            elapsed_ms=int((time.perf_counter() - started) * 1000))
 
     def _write_llm_raw(self, job: _EvalJob, tt: str, rows: list[dict]) -> None:
-        """单片 LLM 原始输入/输出落盘（池线程调用，不持锁——每片独立文件）。
+        """单片 LLM 原始输出落盘（池线程调用，不持锁——每片独立文件）。
 
         `llm_raw/{tt}.json` = raw_rows() 的 JSON（content=成功份全文；
-        诊断开关 closed_llm_raw_input 开启时行内多 messages=原始请求体，
-        原样保留多模态帧 data URI；原始输入/输出都不进 snapshot——不进
-        raw_results 正典行、不进 API 载荷）。tt 不过 `_TT_FILENAME_RE`
-        白名单或 rows 为空 → 直接 return（非法 tt 不落文件，trace 照常
-        落行）；run_dir 由 eval_output_root / run_id 现算（目录骨架在
-        start 即建好），llm_raw 子目录按片懒建。
+        原始输出不进 snapshot——不进 raw_results 正典行、不进 API 载荷）。
+        tt 不过 `_TT_FILENAME_RE` 白名单或 rows 为空 → 直接 return（非法
+        tt 不落文件，trace 照常落行）；run_dir 由 eval_output_root / run_id
+        现算（目录骨架在 start 即建好），llm_raw 子目录按片懒建。
         """
         if not rows or not _TT_FILENAME_RE.fullmatch(tt):
             return

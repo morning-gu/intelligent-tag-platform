@@ -22,10 +22,9 @@ prompt 同时加情绪基调词配额与语义场锚例，治生成词跑偏题�
 收；对象取 tag/name/label/value 键；归一失败的元素跳过（单条坏数据
 不废整批）。
 
-count/min_cos/record_input（llm_raw 是否带 LLM 原始输入）由 producer
-从 settings 读出后传参进来——本模块自身不 import settings（单一
-monkeypatch 面：测试只 patch closed_module.get_settings 即可控制全部
-相关配置）。
+count/min_cos 由 producer 从 settings 读出后传参进来——本模块自身
+不 import settings（单一 monkeypatch 面：测试只 patch closed_module.
+get_settings 即可控制全部三配置）。
 
 prompt 自拼不走 render_prompt（无模板占位符，花括号红线不适用）；
 节头「## 影片基调标签自由生成」刻意不撞 MockLLM 的任何分流 marker
@@ -147,15 +146,12 @@ def _parse_gen_output(content: str) -> tuple[list, str]:
     return _parse_array(content), ""
 
 
-def _generate_terms(llm, spec: GenerationSpec,
-                    record_input: bool = False) -> tuple[list[str], str, bool, str, list]:
+def _generate_terms(llm, spec: GenerationSpec) -> tuple[list[str], str, bool, str]:
     """LLM 自由生成标签词 + 基调概括：一次调用 + 一次格式重试，失败降级。
 
-    返回 (terms, tone, parse_retried, last_content, last_messages)——tone
-    为整片基调的中文一句话概括（向量腿查询扩展用），parse_retried 供
-    trace.note_batch 留痕，last_content 为最后一次调用（无论成败）的原始
-    输出；last_messages 为最后一次成功调用对应的请求体（record_input=False
-    时恒为空列表），供 llm_raw 落盘记录 LLM 原始输入。传输失败
+    返回 (terms, tone, parse_retried, last_content)——tone 为整片基调的
+    中文一句话概括（向量腿查询扩展用），parse_retried 供 trace.note_batch
+    留痕，last_content 为最后一次调用（无论成败）的原始输出。传输失败
     （resp.ok=False）不重调（client 层已有退避重试），直接降级；解析
     失败（LLMParseError 或任何结构意外）追加纠正提示重调一次，仍失败
     降级空列表 + warning。两条降级路径都只损失生成腿本身，不影响向量
@@ -166,21 +162,19 @@ def _generate_terms(llm, spec: GenerationSpec,
     last_content = ""
     for attempt in range(2):
         text = prompt if attempt == 0 else prompt + _GEN_RETRY_HINT
-        messages = [{"role": "user", "content": text}]
-        resp = llm.complete(messages, spec.run_id)
+        resp = llm.complete([{"role": "user", "content": text}],
+                            spec.run_id)
         if not resp.ok:
             logger.warning(
                 "生成召回 LLM 调用失败（attempt=%d）：%s", attempt + 1,
                 resp.raw.get("error"))
-            return [], "", attempt == 1, "", []
+            return [], "", attempt == 1, ""
         last_content = resp.content or ""
         try:
             elements, tone = _parse_gen_output(resp.content)
             terms = _extract_terms(elements)
             if terms:
-                if record_input:
-                    return terms, tone, attempt == 1, last_content, messages
-                return terms, tone, attempt == 1, last_content, []
+                return terms, tone, attempt == 1, last_content
             # 空数组：模型一个词都没给，同样按格式问题重调一次，
             # 末次仍空属合法降级（不是解析失败）
             logger.warning(
@@ -190,7 +184,7 @@ def _generate_terms(llm, spec: GenerationSpec,
             logger.warning(
                 "生成召回第 %d 次输出解析失败：%s；原始输出前 200 字：%r",
                 attempt + 1, exc, last_content[:200])
-    return [], "", True, last_content, []
+    return [], "", True, last_content
 
 
 def generate_recall_candidates(
@@ -202,7 +196,6 @@ def generate_recall_candidates(
     count: int,
     min_cos: float,
     trace=None,
-    record_input: bool = False,
 ) -> tuple[list[RecallCandidate], str]:
     """ICXML 生成腿：LLM 自由生成词 + 基调概括 → 嵌入 → 库内 top-1 余弦映射。
 
@@ -210,8 +203,7 @@ def generate_recall_candidates(
       library_index（spec.policy.dir_ids 范围）对齐，每条库标签取跨
       生成词的最高余弦；
     - 余弦 < min_cos 的标签视为映射失败丢弃；标签按余弦降序截断到
-      count（count/min_cos/record_input 由 producer 从 settings 读出
-      传入）；
+      count（count/min_cos 由 producer 从 settings 读出传入）；
     - count ≤ 0 → 直接返回 ([], "")（不发 LLM 调用，与 recall.py 的
       top_k ≤ 0 guard 对称：腿被配置成零容量时整个短路）；
     - 返回 (candidates, tone)——tone 是生成调用顺路产出的整片基调中文
@@ -221,20 +213,15 @@ def generate_recall_candidates(
     - trace 非空时把本次生成调用记成一批（dir_id="__generate"、
       batch=0），原始输出经 raw_rows 进 llm_raw 落盘（snapshot.batches
       只留四键口径，n_batches 每片 +1 是已知且接受的轻微漏斗偏移）；
-      record_input=True 时该行顺带 messages=成功调用的原始请求体
-      （llm_raw 诊断开关，settings 由 producer 读——本模块仍不 import
-      settings）；
     - 全程失败降级空列表，不抛错（加法腿红线）。
     """
     if count <= 0:
         return [], ""
-    terms, tone, retried, last_content, gen_messages = _generate_terms(
-        llm, spec, record_input=record_input)
+    terms, tone, retried, last_content = _generate_terms(llm, spec)
     if not terms:
         return [], ""
     if trace is not None:
-        trace.note_batch(_TRACE_DIR, 0, len(terms), retried, last_content,
-                         messages=gen_messages if record_input else None)
+        trace.note_batch(_TRACE_DIR, 0, len(terms), retried, last_content)
     index = library_index(library, embedder, spec.policy.dir_ids)
     if not index:
         return [], ""

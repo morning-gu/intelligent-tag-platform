@@ -10,14 +10,13 @@ closed producer 在既有流程点上顺路上报（可选参数 `trace`，None 
   册，不入 trace）；`unmentioned` 无显式上报点，快照时对结局为 None 的
   候选归一补齐；
 - 批次：每批解析成功后记一次（目录/批序/候选数/是否重试），原始输出
-  只存最终成功那份（首败原文仅存留于 producer 的 warning 日志）；诊断
-  开关开启时可顺带存 LLM 原始输入（messages，原样请求体）；
+  只存最终成功那份（首败原文仅存留于 producer 的 warning 日志）；
 - 编造 id：按判定出现次序累积，不去重；
 - max_tags：全局输出上限 M（策略原值）。
 
 消费侧（后续任务）：`snapshot()` 供评测 run 目录落盘与 API/前端透出，
-`raw_rows()` 专供 llm_raw 文件落盘——原始输出与原始输入（messages）都不
-进 snapshot（即不进 raw_results 正典行、不进 API 载荷）。
+`raw_rows()` 专供 llm_raw 文件落盘——原始输出不进 snapshot（即不进
+raw_results 正典行、不进 API 载荷）。
 
 分层红线：本模块不得 import generation 包内任何模块（避免与
 base/closed/open 成环），也不得 import fastapi（设计文档 §9.4）。
@@ -79,25 +78,15 @@ class ProduceTrace:
             self._candidates[row.tag_id] = row
 
     def note_batch(self, dir_id: str, batch: int, n: int,
-                   parse_retried: bool, raw: str,
-                   messages: list | None = None) -> None:
-        """记录一个解析成功的批次；raw = 最终成功那次输出的全文。
-
-        messages = 最终成功那次调用的 LLM 请求体（原样，多模态帧的
-        data URI 不做缩略）——诊断开关开启时由调用方传入，None 时该键
-        不存（与旧行为一致的五键行）；与 content 一样只经 raw_rows 进
-        llm_raw 落盘，不进 snapshot。
-        """
-        row = {
+                   parse_retried: bool, raw: str) -> None:
+        """记录一个解析成功的批次；raw = 最终成功那次输出的全文。"""
+        self._batches.append({
             "dir_id": dir_id,
             "batch": batch,
             "n": n,
             "parse_retried": parse_retried,
             "content": raw,
-        }
-        if messages is not None:
-            row["messages"] = messages
-        self._batches.append(row)
+        })
 
     def note_fabricated(self, tag_id: str) -> None:
         """记录一个编造/越组 id（按判定出现次序累积，不去重）。"""
@@ -141,6 +130,5 @@ class ProduceTrace:
         }
 
     def raw_rows(self) -> list[dict]:
-        """LLM 原始输出行（含 content=成功份全文；诊断开关开启时带
-        messages=原始输入），专供 llm_raw 落盘。"""
+        """LLM 原始输出行（含 content=成功份全文），专供 llm_raw 落盘。"""
         return [dict(b) for b in self._batches]

@@ -411,12 +411,10 @@ def _write_closed_audit(
 
 
 def _write_llm_raw(run_dir: Path, asset_id: str, rows: list[dict]) -> None:
-    """漏斗原始输入/输出落盘：`llm_raw/<asset_id>.json`（closed 批次行）。
+    """漏斗原始输出落盘：`llm_raw/<asset_id>.json`（closed 批次行）。
 
     asset_id 过 `_ASSET_FILENAME_RE` 白名单或 rows 为空 → 直接 return
     （非法 id 不落文件，宁缺勿险）；目录按资产懒建（同评测侧口径）。
-    行内 content=成功份输出全文；诊断开关 closed_llm_raw_input 开启时
-    另带 messages=原始请求体（原样，多模态帧 data URI 不缩略）。
     """
     if not rows or not _ASSET_FILENAME_RE.fullmatch(asset_id):
         return
