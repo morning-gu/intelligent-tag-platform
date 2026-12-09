@@ -7,6 +7,7 @@ import { Alert, Button, Descriptions, Empty, Select, Space, Table, Tabs, Tag, Ty
 import type { TableProps } from 'antd'
 import { useState } from 'react'
 import { formatDuration, formatTime } from '../api/time'
+import { SEARCH_PROVIDER_LABELS } from '../shared/labels'
 import { formatOpenScore, OPEN_SCORE_DIMENSIONS } from '../shared/openScoring'
 import {
   formatJudgeValueBreakdown,
@@ -648,6 +649,16 @@ export default function OpenEvalReport({
                     {report.source_run_id && <> · 原运行 {report.source_run_id}</>} · 嵌入{' '}
                     {calibre.embedding_model || NA} · 库版本 {calibre.library_version ?? NA} · 配置模态{' '}
                     {(calibre.modalities ?? []).join(' + ') || NA}
+                    {calibre.web_memes_enabled && (
+                      <>
+                        {' '}
+                        · 网络热梗搜索{' '}
+                        {calibre.web_memes_provider
+                          ? (SEARCH_PROVIDER_LABELS[calibre.web_memes_provider] ??
+                              calibre.web_memes_provider)
+                          : '已启用'}
+                      </>
+                    )}
                   </Typography.Text>
                 </div>
               </div>

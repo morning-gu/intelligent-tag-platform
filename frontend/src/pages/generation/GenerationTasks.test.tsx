@@ -216,7 +216,9 @@ function mockApis(options: MockOptions = {}) {
       return options.detail ?? CLOSED_DETAIL
     }
     if (path === '/api/v1/generation/runs') return options.runs ?? RUNS
-    if (path === '/api/v1/generation/open-batch-defaults') return { scenes: 4, directories: 3 }
+    if (path === '/api/v1/generation/open-batch-defaults') {
+      return { scenes: 4, directories: 3, web_memes_enabled: false, web_memes_provider: 'qianfan' }
+    }
     if (path === '/api/v1/dataset/assets') return ASSETS
     if (path.startsWith('/api/v1/tags?')) {
       return { items: [{ id: 'dir_mood', name: '情绪基调', parent_id: null }], total: 1 }
@@ -418,6 +420,41 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
     expect(await screen.findByText('数据集不存在或不可读')).toBeInTheDocument()
     expect(screen.getByText('创建打标任务')).toBeInTheDocument()
   })
+
+  it('开放模式开启网络热梗搜索后可选择搜索引擎并提交 web_memes_provider', async () => {
+    mockApis({ runs: STABLE_RUNS })
+    renderGenerationTasks()
+    await screen.findByLabelText('生成任务列表')
+
+    fireEvent.click(screen.getByRole('button', { name: '创建任务' }))
+    await waitFor(() => {
+      expect(mockedApiFetch.mock.calls.some(([p]) => p === '/api/v1/dataset/assets')).toBe(true)
+    })
+
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: '选择影片' }))
+    fireEvent.click(await screen.findByTitle('教父（tt0068646）'))
+
+    const webSearch = screen.getByRole('switch', { name: '开启网络热梗搜索' })
+    const providerSelect = screen.getByRole('combobox', { name: '搜索引擎' })
+    expect(webSearch).not.toBeChecked()
+    expect(providerSelect).toBeDisabled()
+
+    fireEvent.click(webSearch)
+    expect(webSearch).toBeChecked()
+    expect(providerSelect).not.toBeDisabled()
+
+    fireEvent.mouseDown(providerSelect)
+    fireEvent.click(await screen.findByTitle('博查'))
+    fireEvent.click(screen.getByRole('button', { name: /创\s*建$/ }))
+
+    await waitFor(() => expect(postedBody()).toBeDefined())
+    expect(JSON.parse(postedBody()!)).toEqual({
+      assets: ['tt0068646'],
+      mode: 'open',
+      web_memes_enabled: true,
+      web_memes_provider: 'bocha',
+    })
+  })
 })
 
 describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化审计）', () => {
@@ -510,7 +547,12 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
             merged: [{ tag: '希望救赎', candidate_id: 'c1', stage: 2, generation_reason: '越狱与信念' }],
             verdicts: [{ tag: '希望救赎', candidate_id: 'c1', relevance: 4, semantics: 4, value: 4 }],
             accepted: [{ tag: '希望救赎', candidate_id: 'c1', dir_path: '内容/主题', dir_id: 'd1', target_type: 'content' }],
-            params: { modalities: ['剧情', '场景'], generation_batch: { scenes: 4, directories: 3 }, web_memes_enabled: false },
+            params: {
+              modalities: ['剧情', '场景'],
+              generation_batch: { scenes: 4, directories: 3 },
+              web_memes_enabled: true,
+              web_memes_provider: 'bocha',
+            },
           },
         },
       },
@@ -540,6 +582,7 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
     fireEvent.click(within(detailSection).getByRole('tab', { name: '审计' }))
     expect(await within(detailSection).findByLabelText('生成口径')).toBeInTheDocument()
     expect(within(detailSection).getByText('4 × 3')).toBeInTheDocument()
+    expect(within(detailSection).getByText('已启用（博查）')).toBeInTheDocument()
     expect(within(detailSection).getByText('希望救赎')).toBeInTheDocument()
   })
 

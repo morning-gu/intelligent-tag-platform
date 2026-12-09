@@ -115,6 +115,10 @@ function OpenTaskAudit({
   const entries = Object.entries(audits)
   const firstAudit = entries[0]?.[1]
   const params = firstAudit?.params
+  const webProvider = params?.web_memes_provider ?? firstAudit?.web_search?.provider
+  const webProviderLabel = webProvider
+    ? (SEARCH_PROVIDER_LABELS[webProvider] ?? webProvider)
+    : null
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
@@ -149,7 +153,9 @@ function OpenTaskAudit({
                     params.web_memes_enabled == null
                       ? NA
                       : params.web_memes_enabled
-                        ? '已启用'
+                        ? webProviderLabel
+                          ? `已启用（${webProviderLabel}）`
+                          : '已启用'
                         : '已关闭',
                 },
               ]}

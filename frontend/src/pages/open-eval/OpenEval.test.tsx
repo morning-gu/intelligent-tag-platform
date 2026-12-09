@@ -389,7 +389,7 @@ async function fillStartPaths(library = '/cache/library.xlsx') {
 
 beforeEach(() => {
   vi.mocked(fetchOpenGenerationBatchDefaults).mockReset().mockResolvedValue({
-    scenes: 4, directories: 3,
+    scenes: 4, directories: 3, web_memes_enabled: false, web_memes_provider: 'qianfan',
   })
   mockedListOpenDatasets.mockReset()
   mockedListOpenMovies.mockReset()
@@ -567,8 +567,13 @@ describe('OpenEval 开放评测页', () => {
     expect(sceneBatch).toHaveAttribute('placeholder', '默认 4')
     expect(directoryBatch).toHaveAttribute('placeholder', '默认 3')
     const webSearch = screen.getByRole('switch', { name: '开启网络热梗搜索' })
+    const providerSelect = screen.getByRole('combobox', { name: '搜索引擎' })
     expect(webSearch).not.toBeChecked()
+    expect(providerSelect).toBeDisabled()
     fireEvent.click(webSearch)
+    expect(providerSelect).not.toBeDisabled()
+    fireEvent.mouseDown(providerSelect)
+    fireEvent.click(await screen.findByTitle('博查'))
     fireEvent.change(sceneBatch, { target: { value: '2' } })
     fireEvent.change(directoryBatch, { target: { value: '5' } })
     await fillStartPaths()
@@ -577,6 +582,7 @@ describe('OpenEval 开放评测页', () => {
       policy: { max_tags: 8, dir_ids: ['dir_theme'] },
       generation_batch: { scenes: 2, directories: 5 },
       web_memes_enabled: true,
+      web_memes_provider: 'bocha',
       library_xlsx_path: '/cache/library.xlsx',
       dataset_root: '/cache/MovieTags',
     })))

@@ -19,6 +19,7 @@ import type {
 } from './eval'
 import type { OpenGenerationBatch } from './openGenerationBatch'
 import type { GenerationPolicyPayload } from './generationRuns'
+import type { WebMemesProvider } from '../shared/labels'
 
 // 共享形状（与闭环后端契约逐一相同）经本模块转出口，页面侧一处 import：
 export type { DatasetInfo, DatasetRootInfo, MovieRef, MovieSelection, RunStatus }
@@ -36,6 +37,7 @@ export interface StartOpenRunRequest {
   policy?: Pick<GenerationPolicyPayload, 'dir_ids' | 'max_tags' | 'min_confidence'>
   generation_batch?: OpenGenerationBatch
   web_memes_enabled?: boolean
+  web_memes_provider?: WebMemesProvider
   library_xlsx_path: string
   gt_path?: string
   dataset_root?: string
@@ -272,6 +274,8 @@ export interface OpenEvalReport {
     library_version: string | null
     dataset_id: string | null
     modalities: string[] | null
+    web_memes_enabled?: boolean | null
+    web_memes_provider?: string | null
   }
   movies: OpenMovieRow[]
   failed_movies: { tt: string; error: string }[]
@@ -331,6 +335,7 @@ export interface OpenMovieAudit {
     modalities?: string[]
     generation_batch?: { scenes: number; directories: number }
     web_memes_enabled?: boolean
+    web_memes_provider?: string | null
   }
   timing?: OpenAuditTiming
   generation_attempts?: { attempt: number; elapsed_ms: number; timing?: OpenAuditTiming | null; error?: string }[]

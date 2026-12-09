@@ -27,10 +27,12 @@ import { formatTime } from '../../api/time'
 import OpenEvalReportView from '../../components/OpenEvalReport'
 import OpenGenerationBatchFields, {
   openGenerationBatchOverride,
+  resolveWebMemesProvider,
   useOpenGenerationBatchDefaults,
   type OpenGenerationBatchDraft,
 } from '../../components/OpenGenerationBatchFields'
 import { FolderIcon } from '../../components/ui/Icons'
+import type { WebMemesProvider } from '../../shared/labels'
 import {
   cancelOpenRun,
   deleteOpenRun,
@@ -83,6 +85,7 @@ interface OpenEvalFormValues {
   policy?: StartOpenRunRequest['policy']
   generation_batch?: OpenGenerationBatchDraft
   web_memes_enabled?: boolean
+  web_memes_provider?: WebMemesProvider
   library_xlsx_path: string
 }
 
@@ -407,6 +410,13 @@ export default function OpenEval() {
     const batch = openGenerationBatchOverride(values.generation_batch, batchConfig.defaults)
     if (batch) req.generation_batch = batch
     if (values.web_memes_enabled != null) req.web_memes_enabled = values.web_memes_enabled
+    if (values.web_memes_enabled) {
+      const webMemesProvider = resolveWebMemesProvider(
+        values.web_memes_provider,
+        batchConfig.defaults,
+      )
+      if (webMemesProvider) req.web_memes_provider = webMemesProvider
+    }
     setSubmitting(true)
     setStartError(null)
     try {
