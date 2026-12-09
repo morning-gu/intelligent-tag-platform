@@ -452,7 +452,8 @@ def test_open_web_candidates_share_judge_and_content_directory_cap(
     content.content.scenes[0].description = "完整的影片证据" * 50
     scenes = [scene.scene_id for scene in content.content.scenes]
     spec = _build_spec(session, content, "web", GenerationPolicy(
-        max_tags_per_dir=1, dir_ids=["dir_theme"], web_memes_enabled=True,
+        max_tags_per_dir=1, dir_ids=["dir_theme"],
+        web_memes_enabled=True, web_memes_provider="qianfan",
     ))
 
     def web_candidate(index, term, level="highlight"):
@@ -469,7 +470,7 @@ def test_open_web_candidates_share_judge_and_content_directory_cap(
                 web_candidate(5, "观众流行简称"), web_candidate(6, "戏外复用热词")]
     future = Future()
     future.set_result((web_rows, {"status": "completed", "submitted": 6, "bound": 6}))
-    def mock_web_search(*args, enabled):
+    def mock_web_search(*args, enabled, provider):
         assert enabled
         return WebSearch({}, future=future)
 
@@ -528,7 +529,7 @@ def test_open_semantic_dedup_filters_all_sources_before_library_alignment(
     content = _scene_content(content_fixture, "tt0000061", 3)
     scene_ids = [scene.scene_id for scene in content.content.scenes]
     spec = _build_spec(session, content, "semantic-dedup", GenerationPolicy(
-        dir_ids=["dir_theme"], web_memes_enabled=True,
+        dir_ids=["dir_theme"], web_memes_enabled=True, web_memes_provider="qianfan",
     ))
     mtg_settings.open_library_verify_enabled = False
     meme = movie_memes.Candidate(
@@ -620,13 +621,14 @@ def test_open_semantic_dedup_filters_all_sources_before_library_alignment(
         assert dedup["groups"] == []
 
 
-@pytest.mark.parametrize("qianfan_key", ["qianfan-test-key", ""])
-def test_open_web_search_defaults_to_qianfan_without_provider_fallback(
-        content_fixture, monkeypatch, qianfan_key):
-    monkeypatch.delenv("TAGPLT_MTG_WEB_MEMES_PROVIDER", raising=False)
+@pytest.mark.parametrize("provider", ["qianfan", "bocha"])
+@pytest.mark.parametrize("selected_key", ["selected-test-key", ""])
+def test_open_web_search_uses_only_selected_provider(
+        content_fixture, monkeypatch, provider, selected_key):
     settings = Settings(
         _env_file=None, use_mock_llm=False, mtg_judge_enabled=True,
-        baidu_search_api_key=qianfan_key, bocha_search_api_key="bocha-test-key",
+        baidu_search_api_key=selected_key if provider == "qianfan" else "other-test-key",
+        bocha_search_api_key=selected_key if provider == "bocha" else "other-test-key",
     )
     scheduled = []
     pending = Future()
@@ -636,14 +638,33 @@ def test_open_web_search_defaults_to_qianfan_without_provider_fallback(
         return pending
 
     monkeypatch.setattr(web_candidates._pool, "submit", submit)
-    search = web_candidates.start_web_search(settings, content_fixture, [], object(), enabled=True)
+    search = web_candidates.start_web_search(
+        settings, content_fixture, [], object(), enabled=True, provider=provider,
+    )
 
-    if qianfan_key:
-        assert scheduled == ["qianfan"]
-        assert search.audit["provider"] == "qianfan"
+    assert search.audit["provider"] == provider
+    if selected_key:
+        assert scheduled == [provider]
     else:
         assert scheduled == []
         assert search.audit["status"] == "unconfigured"
+
+
+def test_open_producer_passes_policy_web_memes_provider_to_web_search(
+        session, content_fixture, mtg_settings, monkeypatch):
+    seen_providers = []
+
+    def fake_start_web_search(*args, enabled, provider):
+        assert enabled is True
+        seen_providers.append(provider)
+        return WebSearch({"status": "skipped", "provider": provider})
+
+    monkeypatch.setattr(mtg_pipeline, "start_web_search", fake_start_web_search)
+    spec = _build_spec(session, content_fixture, "web-provider", GenerationPolicy(
+        dir_ids=["dir_theme"], web_memes_enabled=True, web_memes_provider="bocha",
+    ))
+    OpenTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
+    assert seen_providers == ["bocha"]
 
 
 def test_open_web_search_uses_complete_film_summary(content_fixture, monkeypatch):
@@ -692,9 +713,10 @@ def test_web_binding_retry_and_raw_response_audit(content_fixture, monkeypatch, 
     client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
     monkeypatch.setattr(movie_memes, "model_client", lambda _: nullcontext(client))
     settings = Settings(_env_file=None, use_mock_llm=False, mtg_judge_enabled=True,
-                        mtg_web_memes_provider="qianfan", baidu_search_api_key="test")
+                        baidu_search_api_key="test")
     search = web_candidates.start_web_search(
-        settings, content_fixture, [{"dir_id": "dir_theme"}], object(), enabled=True)
+        settings, content_fixture, [{"dir_id": "dir_theme"}], object(),
+        enabled=True, provider="qianfan")
     tags = search.collect()
 
     assert search.audit["status"] == status

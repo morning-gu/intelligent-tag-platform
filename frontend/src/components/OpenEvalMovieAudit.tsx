@@ -1,6 +1,7 @@
 // 单片生产审计与逐次模型响应，展开报告面板时取数。
 import type { CandidateSource, WebMeme } from '../api/candidateProvenance'
 import CandidateSourceTags, { WebMemeEvidence } from './CandidateSourceTags'
+import { SEARCH_PROVIDER_LABELS } from '../shared/labels'
 import OpenDropReasons from './OpenDropReasons'
 import { TARGET_TYPE_LABELS } from '../shared/labels'
 import { formatOpenScore, OPEN_SCORE_DIMENSIONS } from '../shared/openScoring'
@@ -391,6 +392,9 @@ export function OpenGenerationAudit({
 }) {
   const [rawOpen, setRawOpen] = useState(false)
   const web = audit?.web_search
+  const webProviderLabel = web?.provider
+    ? (SEARCH_PROVIDER_LABELS[web.provider] ?? web.provider)
+    : null
   const rows = audit ? auditRows(audit) : []
   const showLegacyDirFit = (audit?.verdicts ?? []).some(
     (row) => (row.dir_fits && Object.keys(row.dir_fits).length > 0) || row.in_dir !== undefined,
@@ -451,18 +455,27 @@ export function OpenGenerationAudit({
             </Typography.Text>
           )}
           {web?.status === 'unconfigured' && (
-            <Alert type="warning" showIcon title="网络热梗搜索服务未配置" />
+            <Alert
+              type="warning"
+              showIcon
+              title={
+                webProviderLabel
+                  ? `网络热梗搜索服务未配置（${webProviderLabel}）`
+                  : '网络热梗搜索服务未配置'
+              }
+            />
           )}
           {web?.status === 'completed' && (
             <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
               网络候选 {web.submitted ?? 0} 条 · 完成归类 {web.bound ?? 0} 条
+              {webProviderLabel ? ` · 搜索引擎 ${webProviderLabel}` : ''}
             </Typography.Text>
           )}
           {(web?.status === 'timeout' || web?.status === 'failed') && (
             <Alert
               type="warning"
               showIcon
-              title={web.status === 'timeout' ? '网络搜索超时' : '网络搜索失败'}
+              title={`${web.status === 'timeout' ? '网络搜索超时' : '网络搜索失败'}${webProviderLabel ? `（${webProviderLabel}）` : ''}`}
             />
           )}
           <OpenDropReasons

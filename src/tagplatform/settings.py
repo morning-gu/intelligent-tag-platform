@@ -6,7 +6,7 @@
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -181,7 +181,6 @@ class Settings(BaseSettings):
     mtg_judge_enabled: bool = True
     mtg_judge_temperature: float = 0.0
     # 开放任务显式开启且已配置所选后端密钥时使用这些搜索配置。
-    mtg_web_memes_provider: Literal["qianfan", "bocha"] = "qianfan"
     mtg_web_memes_model: str = "deepseek-v4.1-flash"
     mtg_web_memes_search_budget: int = Field(default=DEFAULT_WEB_MEME_SEARCH_BUDGET, ge=1, le=20)
     mtg_web_memes_timeout: float = Field(default=180.0, gt=0)

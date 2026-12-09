@@ -1489,11 +1489,14 @@ def test_open_run_end_to_end(client):
             "three_high"} <= set(mine)
 
 
-@pytest.mark.parametrize("web_options, web_status", [
-    ({}, "disabled"),
-    ({"web_memes_enabled": True}, "skipped"),
+@pytest.mark.parametrize("web_options, web_status, expected_provider", [
+    ({}, "disabled", None),
+    ({"web_memes_enabled": True, "web_memes_provider": "qianfan"}, "skipped", "qianfan"),
+    ({"web_memes_enabled": True, "web_memes_provider": "bocha"}, "skipped", "bocha"),
 ])
-def test_open_eval_records_batch_and_web_options(client, web_options, web_status):
+def test_open_eval_records_batch_and_web_options(
+    client, web_options, web_status, expected_provider,
+):
     _seed_open_dataset_and_library(client)
     batch = {"scenes": 4, "directories": 3}
     start = _open_start_run(client, generation_batch=batch, **web_options)
@@ -1504,13 +1507,24 @@ def test_open_eval_records_batch_and_web_options(client, web_options, web_status
     meta = _await_file(client, run_id, "meta.json", base=_OPEN).json()
     assert meta["generation_batch"] == batch
     assert meta["web_memes_enabled"] is web_options.get("web_memes_enabled", False)
+    assert meta["web_memes_provider"] == expected_provider
+    report = client.get(f"{_OPEN}/runs/{run_id}/report").json()
+    assert report["calibre"]["web_memes_enabled"] is web_options.get("web_memes_enabled", False)
+    assert report["calibre"]["web_memes_provider"] == expected_provider
     audit_dir = Path(client.app.state.settings.open_eval_output_root) / run_id / "audit"
     audit_path = next(audit_dir.glob("*.json"))
     audit = json.loads(audit_path.read_text(encoding="utf-8"))
     assert audit["web_search"]["status"] == web_status
+    assert audit["params"]["web_memes_provider"] == expected_provider
     assert _open_start_run(client, generation_batch={
         "scenes": 4, "directories": 17,
     }).status_code == 422
+    assert _open_start_run(
+        client, web_memes_enabled=True, web_memes_provider="invalid",
+    ).status_code == 422
+    missing_provider = _open_start_run(client, web_memes_enabled=True)
+    assert missing_provider.status_code == 422
+    assert "请选择搜索引擎" in missing_provider.text
 
 
 def test_open_report_falls_back_to_live(client):

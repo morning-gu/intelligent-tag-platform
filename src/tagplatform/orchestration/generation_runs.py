@@ -73,13 +73,14 @@ class _GenerationRunInputs(BaseModel):
     """创建生成 run 请求：数据集根（缺省复用内容管理生效配置）+ 资产子集（None=全部）+ mode + 策略。
 
     assets 给空列表 → 422（显式子集不允许为空；全部资产走 None）；
-    generation_batch / web_memes_enabled 仅 open 合法（编排层 422）。
+    generation_batch / web_memes_enabled / web_memes_provider 仅 open 合法（编排层 422）。
     """
 
     dataset_root: str | None = None
     assets: list[str] | None = None
     generation_batch: OpenGenerationBatch | None = None
     web_memes_enabled: bool | None = None
+    web_memes_provider: Literal["qianfan", "bocha"] | None = None
 
 
 class _StandardGenerationRunRequest(_GenerationRunInputs):
@@ -94,6 +95,7 @@ class _OpenGenerationRunPolicy(BaseModel, extra="forbid"):
     max_tags_per_dir: int = 0
     generation_batch: OpenGenerationBatch | None = None
     web_memes_enabled: bool | None = None
+    web_memes_provider: Literal["qianfan", "bocha"] | None = None
 
 
 class _OpenGenerationRunRequest(_GenerationRunInputs):
@@ -246,22 +248,29 @@ def _resolve_assets(dataset_root: str, assets: list[str] | None) -> list[str]:
 
 def _merge_policy(body: GenerationRunRequest,
                   settings: Settings) -> GenerationPolicy | None:
-    """合成开放任务的策略，顶层合批和热梗开关优先于策略字段。"""
+    """合成开放任务的策略，顶层合批和热梗配置优先于策略字段。"""
     if isinstance(body, _OpenGenerationRunRequest):
         policy = body.policy or _OpenGenerationRunPolicy()
         web_memes_enabled = (body.web_memes_enabled if body.web_memes_enabled is not None
                              else policy.web_memes_enabled)
+        web_memes_provider = body.web_memes_provider or policy.web_memes_provider
+        if web_memes_enabled and web_memes_provider is None:
+            raise HTTPException(status_code=422, detail="开启网络热梗搜索时请选择搜索引擎")
         return GenerationPolicy(
-            **policy.model_dump(exclude={"generation_batch", "web_memes_enabled"}),
+            **policy.model_dump(exclude={"generation_batch", "web_memes_enabled", "web_memes_provider"}),
             generation_batch=(body.generation_batch or policy.generation_batch
                               or OpenGenerationBatch.from_settings(settings)),
             web_memes_enabled=web_memes_enabled is True,
+            web_memes_provider=web_memes_provider if web_memes_enabled else None,
         )
 
     policy = body.policy
     if body.web_memes_enabled is not None or (policy and policy.web_memes_enabled is not None):
         raise HTTPException(status_code=422,
                             detail="网络热梗搜索开关只适用于开放生成")
+    if body.web_memes_provider is not None or (policy and policy.web_memes_provider is not None):
+        raise HTTPException(status_code=422,
+                            detail="网络热梗搜索引擎只适用于开放生成")
     if body.generation_batch is not None or (policy and policy.generation_batch is not None):
         raise HTTPException(status_code=422,
                             detail="合批配置仅适用于开放生成")
@@ -324,7 +333,8 @@ def start_generation_run(session, executor: TaskExecutor,
     executor.submit_run(run_dir, GenerationRunParams(
         dataset_root=dataset_root, asset_ids=assets, mode=body.mode,
         policy=policy, generation_batch=body.generation_batch,
-        web_memes_enabled=body.web_memes_enabled))
+        web_memes_enabled=body.web_memes_enabled,
+        web_memes_provider=body.web_memes_provider))
 
     # 同步模式（workers=0）：submit 返回即执行完——重读 meta 回真实状态；
     # 异步模式 meta 尚为 running（受理态），实际终态经 GET 轮询

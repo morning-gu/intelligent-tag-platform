@@ -17,6 +17,7 @@ import type { FunnelCounts, TraceCandidate } from './eval'
 import type { OpenEvalReport, OpenMovieAudit } from './evalOpen'
 import type { OpenGenerationBatch } from './openGenerationBatch'
 import type { ReviewEvidence } from './review'
+import type { WebMemesProvider } from '../shared/labels'
 
 /** progress.jsonl 单行（每资产一行的增量进度：ok/产出数/错误/耗时）。 */
 export interface GenerationProgressRow {
@@ -184,6 +185,7 @@ export interface GenerationRunCreatePayload {
   policy?: GenerationPolicyPayload
   generation_batch?: OpenGenerationBatch
   web_memes_enabled?: boolean
+  web_memes_provider?: WebMemesProvider
 }
 
 /** 创建受理响应：run_id + 提交后状态（同步模式即真实终态）。 */

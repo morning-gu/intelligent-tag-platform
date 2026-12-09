@@ -47,11 +47,15 @@ export const REVIEW_STATUS_FALLBACK = ['pending', 'approved', 'rejected']
 /** 来源下拉兜底（origins 为契约固定枚举，filters 失败时仍可筛）。 */
 export const ORIGIN_FALLBACK = ['closed', 'open', 'websearch']
 
-/** 联网搜索 API 供应商展示（与后端 tools.search.SEARCH_PROVIDERS 一致）。 */
+/** 联网搜索 API 供应商展示（含开放热梗搜索的 qianfan 别名）。 */
 export const SEARCH_PROVIDER_LABELS: Record<string, string> = {
   baidu: '百度',
+  qianfan: '百度',
   bocha: '博查',
 }
 
-/** 供应商下拉兜底（后端策略字段默认 bocha）。 */
+/** 联网搜索供应商下拉兜底（后端策略字段默认 bocha）。 */
 export const SEARCH_PROVIDER_FALLBACK = ['baidu', 'bocha']
+
+/** 开放模式网络热梗搜索引擎。 */
+export type WebMemesProvider = 'qianfan' | 'bocha'

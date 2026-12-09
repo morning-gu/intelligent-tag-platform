@@ -1,6 +1,10 @@
-import { Col, Form, InputNumber, Row, Switch, Typography } from 'antd'
+import { Col, Form, InputNumber, Radio, Row, Switch, Typography } from 'antd'
 import { useEffect, useState } from 'react'
-import { fetchOpenGenerationBatchDefaults, type OpenGenerationBatch } from '../api/openGenerationBatch'
+import {
+  fetchOpenGenerationBatchDefaults,
+  type OpenGenerationBatch,
+  type OpenGenerationDefaults,
+} from '../api/openGenerationBatch'
 
 export interface OpenGenerationBatchDraft {
   scenes?: number | null
@@ -8,7 +12,7 @@ export interface OpenGenerationBatchDraft {
 }
 
 export function useOpenGenerationBatchDefaults(enabled = true) {
-  const [defaults, setDefaults] = useState<OpenGenerationBatch>()
+  const [defaults, setDefaults] = useState<OpenGenerationDefaults>()
   const [loadFailed, setLoadFailed] = useState(false)
 
   useEffect(() => {
@@ -55,14 +59,14 @@ export default function OpenGenerationBatchFields({
   defaults,
   loadFailed,
 }: {
-  defaults?: OpenGenerationBatch
+  defaults?: OpenGenerationDefaults
   loadFailed: boolean
 }) {
   return (
     <div className="ui-subpanel" style={{ marginBottom: 16 }}>
-      <Row gutter={16} align="bottom">
+      <Row gutter={[16, 12]} align="bottom">
         {BATCH_FIELDS.map(({ key, label }) => (
-          <Col xs={24} sm={8} key={key}>
+          <Col xs={24} sm={12} key={key}>
             <Form.Item
               name={['generation_batch', key]}
               label={label}
@@ -87,7 +91,7 @@ export default function OpenGenerationBatchFields({
             </Form.Item>
           </Col>
         ))}
-        <Col xs={24} sm={8}>
+        <Col xs={24} sm={12}>
           <Form.Item
             name="web_memes_enabled"
             label="开启网络热梗搜索"
@@ -96,6 +100,31 @@ export default function OpenGenerationBatchFields({
             getValueProps={(value: boolean | undefined) => ({ checked: value ?? false })}
           >
             <Switch aria-label="开启网络热梗搜索" />
+          </Form.Item>
+        </Col>
+        <Col xs={24} sm={12}>
+          <Form.Item
+            noStyle
+            shouldUpdate={(prev, cur) => prev.web_memes_enabled !== cur.web_memes_enabled}
+          >
+            {({ getFieldValue }) => (
+              <Form.Item
+                name="web_memes_provider"
+                label="搜索引擎"
+                initialValue="qianfan"
+                preserve={false}
+                style={{ marginBottom: 0 }}
+              >
+                <Radio.Group
+                  aria-label="搜索引擎"
+                  disabled={getFieldValue('web_memes_enabled') !== true}
+                  options={[
+                    { value: 'qianfan', label: '千帆' },
+                    { value: 'bocha', label: '博查' },
+                  ]}
+                />
+              </Form.Item>
+            )}
           </Form.Item>
         </Col>
       </Row>

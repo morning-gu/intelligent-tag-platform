@@ -42,6 +42,8 @@ class GenerationPolicy:
     - `search_provider`：联网搜索供应商（`bocha` | `baidu`，仅 websearch
       使用）——由前端在联网搜索模式下选择，落 policy_json 留痕，重试同一
       任务时沿用原供应商；
+    - `web_memes_provider`：开放模式开启网络热梗搜索时指定的供应商
+      （`qianfan` | `bocha`）；
     - 合批参数可随开放任务保存，旧任务留空时使用服务配置。
     """
 
@@ -53,6 +55,7 @@ class GenerationPolicy:
     search_provider: str = "bocha"
     generation_batch: OpenGenerationBatch | None = None
     web_memes_enabled: bool | None = None
+    web_memes_provider: str | None = None
 
 
 @dataclass

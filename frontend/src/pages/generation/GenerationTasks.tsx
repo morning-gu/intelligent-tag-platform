@@ -48,6 +48,7 @@ import {
   ORIGIN_LABELS,
   SEARCH_PROVIDER_FALLBACK,
   SEARCH_PROVIDER_LABELS,
+  type WebMemesProvider,
 } from '../../shared/labels'
 
 const NOWRAP_CELL = { className: 'ui-nowrap' }
@@ -77,6 +78,7 @@ interface CreateFormValues {
   search_provider?: string
   generation_batch?: OpenGenerationBatchDraft
   web_memes_enabled?: boolean
+  web_memes_provider: WebMemesProvider
 }
 
 const TITLE_ONLY_MODE = 'websearch'
@@ -401,6 +403,9 @@ export default function GenerationTasks() {
       ...(Object.keys(policy).length > 0 ? { policy } : {}),
       ...(batch ? { generation_batch: batch } : {}),
       ...(values.mode === 'open' ? { web_memes_enabled: values.web_memes_enabled } : {}),
+      ...(values.mode === 'open' && values.web_memes_enabled
+        ? { web_memes_provider: values.web_memes_provider }
+        : {}),
     }
     setCreating(true)
     try {

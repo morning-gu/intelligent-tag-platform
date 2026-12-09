@@ -299,7 +299,7 @@ def test_run_open_policy_recorded_in_meta_and_audit(client, tmp_path, monkeypatc
 
     resp = _post_run(client, dataset_root, mode="open",
                      generation_batch={"scenes": 1, "directories": 1},
-                     web_memes_enabled=True)
+                     web_memes_enabled=True, web_memes_provider="bocha")
     assert resp.status_code == 200, resp.text
     run_id = resp.json()["run_id"]
     run_dir = _run_dir(client, run_id)
@@ -308,20 +308,28 @@ def test_run_open_policy_recorded_in_meta_and_audit(client, tmp_path, monkeypatc
     assert meta["policy"]["web_memes_enabled"] is True
     assert "max_tags" not in meta["policy"]
     assert meta["produced"] > 0
+    assert meta["policy"]["web_memes_provider"] == "bocha"
     audit = json.loads((run_dir / "audit" / "movie_001.json")
                        .read_text(encoding="utf-8"))
     assert audit["params"]["generation_batch"] == {"scenes": 1, "directories": 1}
     assert audit["params"]["web_memes_enabled"] is True
     assert audit["params"]["max_content_tags"] == 10
     assert {"max_total_tags", "max_final_tags"}.isdisjoint(audit["params"])
+    assert audit["params"]["web_memes_provider"] == "bocha"
 
-    # 缺省合批：settings 值（4/3）随默认策略并进 policy
+    # 启用热梗时必须显式指定引擎
+    resp = _post_run(client, dataset_root, mode="open", web_memes_enabled=True)
+    assert resp.status_code == 422, resp.text
+    assert "请选择搜索引擎" in resp.json()["detail"]
+
+    # 缺省合批：settings 值（4/3）随默认策略并进 policy；热梗关闭时引擎留空
     resp = _post_run(client, dataset_root, mode="open")
     assert resp.status_code == 200, resp.text
     meta = json.loads((_run_dir(client, resp.json()["run_id"]) / "meta.json")
                       .read_text(encoding="utf-8"))
     assert meta["policy"]["generation_batch"] == {"scenes": 4, "directories": 3}
     assert meta["policy"]["web_memes_enabled"] is False
+    assert meta["policy"]["web_memes_provider"] is None
 
 
 def test_run_open_prompt_samples_captured_per_stage(client, tmp_path):
@@ -567,10 +575,16 @@ def test_post_run_batch_and_web_memes_only_for_open_422(client, tmp_path):
     resp = _post_run(client, dataset_root, mode="closed",
                      web_memes_enabled=False)
     assert resp.status_code == 422
+    resp = _post_run(client, dataset_root, mode="closed",
+                     web_memes_provider="bocha")
+    assert resp.status_code == 422
+    resp = _post_run(client, dataset_root, mode="open",
+                     web_memes_enabled=True, web_memes_provider="unknown")
+    assert resp.status_code == 422
 
 
 def test_post_run_open_batch_defaults_endpoint_kept(client):
-    """open-batch-defaults 端点保留（前端表单默认值）。"""
+    """open-batch-defaults 仍提供合批和热梗开关默认值。"""
     resp = client.get("/api/v1/generation/open-batch-defaults")
     assert resp.status_code == 200
     body = resp.json()

@@ -32,7 +32,7 @@ settings.websearch_eval_output_root。websearch 无 rereview/diagnostics
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from tagplatform.api import (
     get_closed_eval,
@@ -117,9 +117,16 @@ class StartOpenRunRequest(BaseModel):
     policy: OpenRunPolicyRequest | None = None
     generation_batch: OpenGenerationBatch | None = None
     web_memes_enabled: bool | None = None
+    web_memes_provider: Literal["qianfan", "bocha"] | None = None
     library_xlsx_path: str = Field(min_length=1)
     gt_path: str | None = None
     dataset_root: str | None = None
+
+    @model_validator(mode="after")
+    def validate_web_memes_provider(self) -> "StartOpenRunRequest":
+        if self.web_memes_enabled and self.web_memes_provider is None:
+            raise ValueError("开启网络热梗搜索时请选择搜索引擎")
+        return self
 
 
 class WebSearchRunPolicyRequest(BaseModel):
@@ -378,7 +385,11 @@ def open_start_run(
     校验失败 400 → busy 409（含跨服务互斥——closed 活跃时 detail 带对端
     run_id）。"""
     options = payload.policy.model_dump(exclude_none=True) if payload.policy is not None else {}
-    policy = GenerationPolicy(**options, web_memes_enabled=payload.web_memes_enabled)
+    policy = GenerationPolicy(
+        **options,
+        web_memes_enabled=payload.web_memes_enabled,
+        web_memes_provider=payload.web_memes_provider,
+    )
     return eval_orch.create_open_run(
         service, payload.dataset, payload.movies.model_dump(),
         payload.concurrency, policy=policy,

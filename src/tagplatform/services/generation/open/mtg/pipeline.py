@@ -728,6 +728,10 @@ def _build_report(settings: Settings, spec: GenerationSpec, llm, contents,
             "min_content_cluster_size": _MIN_CONTENT_CLUSTER_SIZE,
             "max_film_tags": limits.film_limit,
             "web_memes_enabled": spec.policy.web_memes_enabled is True,
+            "web_memes_provider": (
+                spec.policy.web_memes_provider
+                if spec.policy.web_memes_enabled is True else None
+            ),
             "web_exempt_from_non_content_output_caps": True,
             "max_content_tags": _MAX_CONTENT_TAGS,
             "max_content_tags_per_dir": _MAX_CONTENT_TAGS_PER_DIR,
@@ -884,7 +888,8 @@ def _run_open_generation(spec: GenerationSpec, llm, embedder, judge_client,
     film_client = _sample_client(
         spec, llm, "generation_film", partial(build_generation_template, "film"))
     web = start_web_search(settings, contents, dir_hint, llm,
-                           enabled=spec.policy.web_memes_enabled is True)
+                           enabled=spec.policy.web_memes_enabled is True,
+                           provider=spec.policy.web_memes_provider)
     try:
         runs, merged = timed_stage(
             "generation", generate_directory_candidates, scene_client, film_client, contents, frames, modalities, directories=dir_hint,

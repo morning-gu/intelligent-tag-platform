@@ -56,17 +56,18 @@ class WebSearch:
 
 
 def start_web_search(settings: Settings, contents: ContentJSON, directories: list[dict], llm,
-                     *, enabled: bool) -> WebSearch:
+                     *, enabled: bool, provider: str | None) -> WebSearch:
     if not enabled:
         return WebSearch({"status": "disabled"})
+    if provider not in ("qianfan", "bocha"):
+        raise ValueError(f"不支持的网络热梗搜索引擎：{provider}")
     if settings.use_mock_llm or getattr(llm, "zero_network", False) or not settings.mtg_judge_enabled:
         return WebSearch({"status": "skipped"})
     if contents.asset.asset_type != "movie" or not contents.asset.title.strip():
         return WebSearch({"status": "no_movie_title"})
     keys = {"bocha": settings.bocha_search_api_key, "qianfan": settings.baidu_search_api_key}
-    provider = settings.mtg_web_memes_provider
     if not keys[provider].strip():
-        return WebSearch({"status": "unconfigured"})
+        return WebSearch({"status": "unconfigured", "provider": provider})
     deadline = time.monotonic() + settings.mtg_web_memes_timeout
     audit = {"status": "running", "provider": provider, "model": settings.mtg_web_memes_model,
              "budget": settings.mtg_web_memes_search_budget}
