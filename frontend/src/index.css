@@ -1599,6 +1599,7 @@ details details {
 
 .ui-task-table .ui-task-expanded-row > td {
   padding: 12px !important;
+  background: var(--bg-surface) !important;
 }
 
 .ui-expanded-detail {
