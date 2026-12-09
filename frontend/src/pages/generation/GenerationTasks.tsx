@@ -38,7 +38,6 @@ import {
 import { formatDuration, formatTime } from '../../api/time'
 import OpenGenerationBatchFields, {
   openGenerationBatchOverride,
-  resolveWebMemesProvider,
   useOpenGenerationBatchDefaults,
   type OpenGenerationBatchDraft,
 } from '../../components/OpenGenerationBatchFields'
@@ -79,7 +78,7 @@ interface CreateFormValues {
   search_provider?: string
   generation_batch?: OpenGenerationBatchDraft
   web_memes_enabled?: boolean
-  web_memes_provider?: WebMemesProvider
+  web_memes_provider: WebMemesProvider
 }
 
 const TITLE_ONLY_MODE = 'websearch'
@@ -398,17 +397,15 @@ export default function GenerationTasks() {
       values.mode === 'open'
         ? openGenerationBatchOverride(values.generation_batch, batchConfig.defaults)
         : undefined
-    const webMemesProvider =
-      values.mode === 'open' && values.web_memes_enabled
-        ? resolveWebMemesProvider(values.web_memes_provider, batchConfig.defaults)
-        : undefined
     const payload: GenerationRunCreatePayload = {
       assets: [values.asset_id],
       mode: values.mode,
       ...(Object.keys(policy).length > 0 ? { policy } : {}),
       ...(batch ? { generation_batch: batch } : {}),
       ...(values.mode === 'open' ? { web_memes_enabled: values.web_memes_enabled } : {}),
-      ...(webMemesProvider ? { web_memes_provider: webMemesProvider } : {}),
+      ...(values.mode === 'open' && values.web_memes_enabled
+        ? { web_memes_provider: values.web_memes_provider }
+        : {}),
     }
     setCreating(true)
     try {

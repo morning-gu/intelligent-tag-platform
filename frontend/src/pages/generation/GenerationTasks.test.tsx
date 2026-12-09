@@ -217,7 +217,7 @@ function mockApis(options: MockOptions = {}) {
     }
     if (path === '/api/v1/generation/runs') return options.runs ?? RUNS
     if (path === '/api/v1/generation/open-batch-defaults') {
-      return { scenes: 4, directories: 3, web_memes_enabled: false, web_memes_provider: 'qianfan' }
+      return { scenes: 4, directories: 3, web_memes_enabled: false }
     }
     if (path === '/api/v1/dataset/assets') return ASSETS
     if (path.startsWith('/api/v1/tags?')) {
@@ -421,7 +421,7 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
     expect(screen.getByText('创建打标任务')).toBeInTheDocument()
   })
 
-  it('开放模式开启网络热梗搜索后可选择搜索引擎并提交 web_memes_provider', async () => {
+  it.each(['qianfan', 'bocha', undefined])('开放模式按热梗开关提交搜索引擎 %s', async (provider) => {
     mockApis({ runs: STABLE_RUNS })
     renderGenerationTasks()
     await screen.findByLabelText('生成任务列表')
@@ -435,24 +435,36 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
     fireEvent.click(await screen.findByTitle('教父（tt0068646）'))
 
     const webSearch = screen.getByRole('switch', { name: '开启网络热梗搜索' })
-    const providerSelect = screen.getByRole('combobox', { name: '搜索引擎' })
+    const qianfan = screen.getByRole('radio', { name: '千帆' })
+    const bocha = screen.getByRole('radio', { name: '博查' })
     expect(webSearch).not.toBeChecked()
-    expect(providerSelect).toBeDisabled()
+    expect(qianfan).toBeChecked()
+    expect(qianfan).toBeDisabled()
+    expect(bocha).toBeDisabled()
 
     fireEvent.click(webSearch)
     expect(webSearch).toBeChecked()
-    expect(providerSelect).not.toBeDisabled()
+    expect(qianfan).toBeEnabled()
+    expect(bocha).toBeEnabled()
 
-    fireEvent.mouseDown(providerSelect)
-    fireEvent.click(await screen.findByTitle('博查'))
+    if (provider !== 'qianfan') {
+      fireEvent.click(bocha)
+      expect(bocha).toBeChecked()
+      expect(qianfan).not.toBeChecked()
+    }
+    if (!provider) {
+      fireEvent.click(webSearch)
+      expect(qianfan).toBeDisabled()
+      expect(bocha).toBeDisabled()
+    }
     fireEvent.click(screen.getByRole('button', { name: /创\s*建$/ }))
 
     await waitFor(() => expect(postedBody()).toBeDefined())
     expect(JSON.parse(postedBody()!)).toEqual({
       assets: ['tt0068646'],
       mode: 'open',
-      web_memes_enabled: true,
-      web_memes_provider: 'bocha',
+      web_memes_enabled: provider !== undefined,
+      ...(provider ? { web_memes_provider: provider } : {}),
     })
   })
 })

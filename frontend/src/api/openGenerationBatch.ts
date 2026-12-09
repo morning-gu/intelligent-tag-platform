@@ -1,5 +1,4 @@
 import { apiFetch } from './client'
-import type { WebMemesProvider } from '../shared/labels'
 
 export interface OpenGenerationBatch {
   scenes: number
@@ -8,7 +7,6 @@ export interface OpenGenerationBatch {
 
 export interface OpenGenerationDefaults extends OpenGenerationBatch {
   web_memes_enabled?: boolean
-  web_memes_provider?: WebMemesProvider
 }
 
 export function fetchOpenGenerationBatchDefaults(): Promise<OpenGenerationDefaults> {

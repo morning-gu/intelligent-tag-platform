@@ -1,15 +1,10 @@
-import { Col, Form, InputNumber, Row, Select, Switch, Typography } from 'antd'
+import { Col, Form, InputNumber, Radio, Row, Switch, Typography } from 'antd'
 import { useEffect, useState } from 'react'
 import {
   fetchOpenGenerationBatchDefaults,
   type OpenGenerationBatch,
   type OpenGenerationDefaults,
 } from '../api/openGenerationBatch'
-import {
-  SEARCH_PROVIDER_LABELS,
-  WEB_MEMES_PROVIDERS,
-  type WebMemesProvider,
-} from '../shared/labels'
 
 export interface OpenGenerationBatchDraft {
   scenes?: number | null
@@ -53,13 +48,6 @@ export function openGenerationBatchOverride(
   }
 }
 
-export function resolveWebMemesProvider(
-  selected: WebMemesProvider | undefined,
-  defaults: OpenGenerationDefaults | undefined,
-): WebMemesProvider | undefined {
-  return selected ?? defaults?.web_memes_provider
-}
-
 const MIN_BATCH_SIZE = 1
 const MAX_BATCH_SIZE = 16
 const BATCH_FIELDS = [
@@ -74,8 +62,6 @@ export default function OpenGenerationBatchFields({
   defaults?: OpenGenerationDefaults
   loadFailed: boolean
 }) {
-  const defaultProvider: WebMemesProvider = defaults?.web_memes_provider ?? 'qianfan'
-
   return (
     <div className="ui-subpanel" style={{ marginBottom: 16 }}>
       <Row gutter={[16, 12]} align="bottom">
@@ -125,19 +111,17 @@ export default function OpenGenerationBatchFields({
               <Form.Item
                 name="web_memes_provider"
                 label="搜索引擎"
+                initialValue="qianfan"
                 preserve={false}
                 style={{ marginBottom: 0 }}
-                getValueProps={(value: WebMemesProvider | undefined) => ({
-                  value: value ?? defaultProvider,
-                })}
               >
-                <Select
+                <Radio.Group
                   aria-label="搜索引擎"
                   disabled={getFieldValue('web_memes_enabled') !== true}
-                  options={WEB_MEMES_PROVIDERS.map((value) => ({
-                    value,
-                    label: SEARCH_PROVIDER_LABELS[value] ?? value,
-                  }))}
+                  options={[
+                    { value: 'qianfan', label: '千帆' },
+                    { value: 'bocha', label: '博查' },
+                  ]}
                 />
               </Form.Item>
             )}

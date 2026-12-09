@@ -57,6 +57,5 @@ export const SEARCH_PROVIDER_LABELS: Record<string, string> = {
 /** 联网搜索供应商下拉兜底（后端策略字段默认 bocha）。 */
 export const SEARCH_PROVIDER_FALLBACK = ['baidu', 'bocha']
 
-/** 开放模式网络热梗搜索引擎枚举（与后端 mtg_web_memes_provider 一致）。 */
-export const WEB_MEMES_PROVIDERS = ['qianfan', 'bocha'] as const
-export type WebMemesProvider = (typeof WEB_MEMES_PROVIDERS)[number]
+/** 开放模式网络热梗搜索引擎。 */
+export type WebMemesProvider = 'qianfan' | 'bocha'

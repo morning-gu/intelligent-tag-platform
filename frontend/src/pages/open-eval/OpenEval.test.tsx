@@ -389,7 +389,7 @@ async function fillStartPaths(library = '/cache/library.xlsx') {
 
 beforeEach(() => {
   vi.mocked(fetchOpenGenerationBatchDefaults).mockReset().mockResolvedValue({
-    scenes: 4, directories: 3, web_memes_enabled: false, web_memes_provider: 'qianfan',
+    scenes: 4, directories: 3, web_memes_enabled: false,
   })
   mockedListOpenDatasets.mockReset()
   mockedListOpenMovies.mockReset()
@@ -567,13 +567,18 @@ describe('OpenEval 开放评测页', () => {
     expect(sceneBatch).toHaveAttribute('placeholder', '默认 4')
     expect(directoryBatch).toHaveAttribute('placeholder', '默认 3')
     const webSearch = screen.getByRole('switch', { name: '开启网络热梗搜索' })
-    const providerSelect = screen.getByRole('combobox', { name: '搜索引擎' })
+    const qianfan = screen.getByRole('radio', { name: '千帆' })
+    const bocha = screen.getByRole('radio', { name: '博查' })
     expect(webSearch).not.toBeChecked()
-    expect(providerSelect).toBeDisabled()
+    expect(qianfan).toBeChecked()
+    expect(qianfan).toBeDisabled()
+    expect(bocha).toBeDisabled()
     fireEvent.click(webSearch)
-    expect(providerSelect).not.toBeDisabled()
-    fireEvent.mouseDown(providerSelect)
-    fireEvent.click(await screen.findByTitle('博查'))
+    expect(qianfan).toBeEnabled()
+    expect(bocha).toBeEnabled()
+    fireEvent.click(bocha)
+    expect(bocha).toBeChecked()
+    expect(qianfan).not.toBeChecked()
     fireEvent.change(sceneBatch, { target: { value: '2' } })
     fireEvent.change(directoryBatch, { target: { value: '5' } })
     await fillStartPaths()
