@@ -512,7 +512,7 @@ export default function ReviewCenter() {
           <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前筛选下没有标签" />
         </div>
       ) : (
-        <section className="ui-surface ui-review-list" aria-label="审核标签列表">
+        <section className="ui-surface ui-review-list ui-compact-list" aria-label="审核标签列表">
           <div
             className={`ui-review-grid ui-review-header${effectiveAssetKey === ALL_MOVIES_KEY ? '' : ' ui-review-grid--single-movie'}`}
             role="row"

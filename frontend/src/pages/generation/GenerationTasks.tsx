@@ -207,15 +207,15 @@ function RunDetailWorkspace({ run }: { run: GenerationRunMeta }) {
   ]
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
-      <div className="ui-meta-strip">
+    <>
+      <dl className="ui-task-meta">
         {metaItems.map((item) => (
           <div key={item.label} className="ui-meta-pair">
-            <span className="ui-meta-key">{item.label}</span>
-            <span className="ui-meta-val ui-num">{item.value}</span>
+            <dt className="ui-meta-key">{item.label}</dt>
+            <dd className="ui-meta-val ui-num">{item.value}</dd>
           </div>
         ))}
-      </div>
+      </dl>
 
       {(detail.error || detail.import_error) && (
         <Alert
@@ -252,7 +252,7 @@ function RunDetailWorkspace({ run }: { run: GenerationRunMeta }) {
           },
         ]}
       />
-    </div>
+    </>
   )
 }
 
@@ -540,7 +540,7 @@ export default function GenerationTasks() {
         </div>
 
         <Table<GenerationRunMeta>
-          className="ui-task-table ui-compact-table"
+          className="ui-task-table ui-compact-list"
           rowKey="run_id"
           size="small"
           tableLayout="fixed"
@@ -559,6 +559,7 @@ export default function GenerationTasks() {
           })}
           expandable={{
             showExpandColumn: false,
+            expandedRowClassName: 'ui-task-expanded-row',
             expandedRowKeys,
             expandRowByClick: true,
             onExpand: (expanded, record) => {

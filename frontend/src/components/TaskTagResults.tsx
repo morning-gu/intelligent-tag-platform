@@ -12,7 +12,6 @@ import './TaskTagResults.css'
 
 const { Text, Paragraph } = Typography
 
-const NOWRAP_CELL = { className: 'task-tag-nowrap' }
 const SCENE_METADATA_PREFIX = /^(?:台词|氛围|人物情绪|地点|音乐)\s*[:：]/
 
 /**
@@ -122,8 +121,7 @@ export default function TaskTagResults({
     {
       title: '标签',
       key: 'tag',
-      onHeaderCell: () => NOWRAP_CELL,
-      onCell: () => NOWRAP_CELL,
+      width: '16%',
       render: (_, { result }) => (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
           <Text strong>{result.tag_name}</Text>
@@ -138,8 +136,7 @@ export default function TaskTagResults({
     {
       title: '目录',
       key: 'directory',
-      onHeaderCell: () => NOWRAP_CELL,
-      onCell: () => NOWRAP_CELL,
+      width: '16%',
       render: (_, row) =>
         row.directoryLabel === '未归属' ? (
           <Text type="secondary">未归属</Text>
@@ -150,8 +147,7 @@ export default function TaskTagResults({
     {
       title: '粒度',
       key: 'target',
-      onHeaderCell: () => NOWRAP_CELL,
-      onCell: () => NOWRAP_CELL,
+      width: '9%',
       render: (_, { result }) => (
         <Tag color={result.target_type === 'content' ? 'default' : 'cyan'} style={{ marginInlineEnd: 0 }}>
           {TARGET_TYPE_LABELS[result.target_type] ?? result.target_type}
@@ -161,6 +157,7 @@ export default function TaskTagResults({
     ...(isOpen ? [{
       title: '来源',
       key: 'source',
+      width: '13%',
       render: (_: unknown, row: ResultRow) => row.sources.length > 0
         ? <CandidateSourceTags sources={row.sources} />
         : <Text type="secondary">—</Text>,
@@ -168,9 +165,8 @@ export default function TaskTagResults({
     {
       title: isOpen ? '新颖度' : '相关度',
       key: 'relevance_score',
+      width: '8%',
       align: 'right',
-      onHeaderCell: () => NOWRAP_CELL,
-      onCell: () => NOWRAP_CELL,
       render: (_, { result }) => {
         const score = isOpen
           ? computeOpenNovelty(result.relevance_score)
@@ -184,9 +180,8 @@ export default function TaskTagResults({
     {
       title: '置信度',
       key: 'confidence',
+      width: '8%',
       align: 'right',
-      onHeaderCell: () => NOWRAP_CELL,
-      onCell: () => NOWRAP_CELL,
       render: (_, { result }) => (
         <span className="ui-num">
           {result.confidence != null ? result.confidence.toFixed(2) : '—'}
@@ -199,7 +194,7 @@ export default function TaskTagResults({
       render: (_, row) =>
         row.reasonText ? (
           <Tooltip title={row.reasonText} placement="topLeft">
-            <span className="task-tag-ellipsis task-tag-reason">{row.reasonText}</span>
+            <span className="task-tag-ellipsis">{row.reasonText}</span>
           </Tooltip>
         ) : (
           <Text type="secondary">—</Text>
@@ -208,9 +203,8 @@ export default function TaskTagResults({
     {
       title: '场景证据',
       key: 'evidence',
+      width: '12%',
       align: 'center',
-      onHeaderCell: () => NOWRAP_CELL,
-      onCell: () => NOWRAP_CELL,
       render: (_, row) => {
         const count = row.result.evidence.length
         const hasWebMemes = (row.result.web_memes?.length ?? 0) > 0
@@ -260,10 +254,9 @@ export default function TaskTagResults({
       <Table<ResultRow>
         rowKey="key"
         size="small"
-        tableLayout="auto"
+        tableLayout="fixed"
         columns={columns}
         dataSource={rows}
-        scroll={{ x: 'max-content' }}
         locale={{ emptyText: '暂无标签产出' }}
         pagination={rows.length > 20 ? { pageSize: 20, showSizeChanger: false } : false}
         rowClassName={(row) => (row.key === selected?.key ? 'task-tag-selected' : '')}

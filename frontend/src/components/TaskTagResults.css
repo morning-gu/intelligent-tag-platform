@@ -17,12 +17,17 @@
   white-space: nowrap;
 }
 
-.task-tag-reason {
-  max-width: 320px;
+.task-tag-results .ant-table-thead > tr > th {
+  white-space: normal !important;
 }
 
-.task-tag-nowrap {
-  white-space: nowrap;
+.task-tag-results .ant-table-tbody > tr > td {
+  overflow-wrap: anywhere;
+  padding-block: 6px !important;
+}
+
+.task-tag-results .ant-btn-link {
+  padding-inline: 4px;
 }
 
 .task-tag-drawer-section {

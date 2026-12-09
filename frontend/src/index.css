@@ -806,10 +806,22 @@ details details {
   line-height: 22px;
 }
 
-.ui-compact-table .ant-table-thead > tr > th,
-.ui-compact-table .ant-table-tbody > tr:not(.ant-table-expanded-row) > td {
-  padding-block: 4px !important;
-  line-height: 20px;
+.ui-compact-list {
+  --list-row-height: 36px;
+  --list-cell-padding-block: 4px;
+  --list-cell-line-height: 20px;
+}
+
+.ui-compact-list .ant-table-thead > tr > th:not(.ant-table-expanded-row *),
+.ui-compact-list .ant-table-tbody > tr:not(.ant-table-expanded-row, .ant-table-measure-row)
+  > td:not(.ant-table-expanded-row *) {
+  height: var(--list-row-height);
+  padding-block: var(--list-cell-padding-block) !important;
+  line-height: var(--list-cell-line-height);
+}
+
+.ui-compact-list .ant-table-tbody > tr > td:not(.ant-table-expanded-row *) .ant-btn-sm {
+  height: 24px;
 }
 
 .ant-table-wrapper .ant-table-tbody > tr.ant-table-expanded-row > td {
@@ -1300,6 +1312,7 @@ details details {
   grid-template-columns: 36px minmax(120px, 1.3fr) minmax(104px, 1fr) minmax(104px, 1fr) 64px 84px 110px 72px 200px;
   column-gap: 4px;
   align-items: center;
+  min-height: calc(var(--list-row-height) - 1px);
   min-width: 926px;
 }
 
@@ -1327,7 +1340,7 @@ details details {
 }
 
 .ui-review-row:last-child {
-  border-bottom: none;
+  border-bottom-color: transparent;
 }
 
 .ui-review-row:hover {
@@ -1347,8 +1360,8 @@ details details {
 }
 
 .ui-review-cell {
-  padding: 4px 8px;
-  line-height: 20px;
+  padding: var(--list-cell-padding-block) 8px;
+  line-height: var(--list-cell-line-height);
   min-width: 0;
   font-size: 13px;
 }
@@ -1415,7 +1428,7 @@ details details {
 }
 
 .ui-review-row-detail {
-  padding: 3px 8px 4px 36px;
+  padding: 5px 8px 6px 36px;
   border-top: 1px dashed var(--border-light);
   background: var(--bg-subtle);
   display: flex;
@@ -1439,7 +1452,7 @@ details details {
   align-items: baseline;
   gap: 8px;
   width: 100%;
-  padding: 2px 4px;
+  padding: 3px 4px;
   border: none;
   border-radius: 6px;
   background: transparent;
@@ -1580,36 +1593,45 @@ details details {
   white-space: nowrap;
 }
 
-.ui-task-table .ant-table-content > table {
+.ui-task-table .ant-table-content > table:not(.ant-table-expanded-row *) {
   min-width: 980px;
 }
 
-.ui-task-table .ant-table-expanded-row > td {
-  padding: 6px 8px !important;
+.ui-task-table .ui-task-expanded-row > td {
+  padding: 12px !important;
 }
 
 .ui-expanded-detail {
-  width: 100%;
-  max-width: 100%;
   min-width: 0;
-  overflow-x: auto;
-  padding: 6px 10px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-light);
-  border-radius: var(--radius-md);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
-.ui-expanded-detail .ui-meta-strip {
-  padding: 4px 8px;
-  gap: 4px 14px;
+.ui-task-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+  margin: 0;
+}
+
+.ui-task-meta .ui-meta-pair {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.ui-task-meta .ui-meta-val {
+  margin: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .ui-expanded-detail .ant-tabs-nav {
-  margin-bottom: 8px;
+  margin-bottom: 10px;
 }
 
 .ui-expanded-detail .ant-tabs-tab {
-  padding-block: 6px;
+  padding-block: 8px;
 }
 
 /* 响应断点扩展 */
