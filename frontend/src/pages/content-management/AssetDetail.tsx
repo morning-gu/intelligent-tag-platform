@@ -4,7 +4,7 @@
 import { Alert, Space, Spin, Table, Tabs, Tag, Typography } from 'antd'
 import type { TableProps } from 'antd'
 import { useCallback, useEffect, useState } from 'react'
-import { useParams, useSearchParams } from 'react-router-dom'
+import { Link, useParams, useSearchParams } from 'react-router-dom'
 import {
   getAsset,
   type DatasetCharacter,
@@ -14,7 +14,7 @@ import {
 import { formatTimestamp } from '../../api/review'
 import { formatDuration } from '../../api/time'
 import SceneTimeline from '../../components/SceneTimeline'
-import PageHeader from '../../components/ui/PageHeader'
+import { ArrowLeftIcon } from '../../components/ui/Icons'
 
 const ASSET_TYPE_LABELS: Record<string, string> = {
   movie: '电影',
@@ -69,7 +69,10 @@ export default function AssetDetail() {
   if (loadError !== null) {
     return (
       <div className="ui-page">
-        <PageHeader title="资产详情" backTo="/assets" backLabel="返回内容资产" />
+        <Link to="/assets" className="ui-page-back" style={{ marginBottom: 0 }}>
+          <ArrowLeftIcon />
+          <span>返回内容资产</span>
+        </Link>
         <Alert type="error" showIcon title="资产详情加载失败" description={loadError} />
       </div>
     )
@@ -212,13 +215,19 @@ export default function AssetDetail() {
 
   return (
     <div className="ui-page">
-      <PageHeader
-        title={content.asset.title}
-        backTo="/assets"
-        backLabel="返回内容资产"
-      />
-
       <section className="ui-surface" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <div className="ui-surface-header" style={{ marginBottom: 0 }}>
+          <Space wrap size={12} align="center">
+            <Link to="/assets" className="ui-page-back" style={{ marginBottom: 0 }}>
+              <ArrowLeftIcon />
+              <span>返回内容资产</span>
+            </Link>
+            <h2 className="ui-surface-title" style={{ fontSize: 16 }}>
+              {content.asset.title}
+            </h2>
+          </Space>
+        </div>
+
         <div className="ui-meta-strip">
           {metaItems.map((m) => (
             <div key={m.label} className="ui-meta-pair">

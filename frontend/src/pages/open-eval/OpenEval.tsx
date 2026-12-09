@@ -31,7 +31,6 @@ import OpenGenerationBatchFields, {
   type OpenGenerationBatchDraft,
 } from '../../components/OpenGenerationBatchFields'
 import { FolderIcon } from '../../components/ui/Icons'
-import PageHeader from '../../components/ui/PageHeader'
 import {
   cancelOpenRun,
   deleteOpenRun,
@@ -91,10 +90,21 @@ function metricText(v: number | null): string {
   return v === null ? '暂无' : String(v)
 }
 
+const NOWRAP_CELL = { className: 'ui-nowrap' }
+
 const columns: NonNullable<TableProps<OpenRunSummary>['columns']> = [
   {
     title: '时间',
     dataIndex: 'started_at',
+    onHeaderCell: () => NOWRAP_CELL,
+    onCell: () => NOWRAP_CELL,
+    render: (v: string | null) => (v === null ? '暂无' : formatTime(v)),
+  },
+  {
+    title: '结束时间',
+    dataIndex: 'finished_at',
+    onHeaderCell: () => NOWRAP_CELL,
+    onCell: () => NOWRAP_CELL,
     render: (v: string | null) => (v === null ? '暂无' : formatTime(v)),
   },
   {
@@ -526,35 +536,6 @@ export default function OpenEval() {
 
   return (
     <div className="ui-page">
-      <PageHeader
-        title="开放评测"
-        badge={<span className="ui-count-pill">{`${runs.length} 次记录`}</span>}
-        extra={
-          <>
-            <div className="ui-path-pill">
-              <FolderIcon />
-              <span className="ui-mono" style={{ fontSize: 12 }}>
-                {`当前生效：${effectiveRoot ?? '未知'}`}
-              </span>
-              <Popover
-                content={rootEditor}
-                trigger="click"
-                placement="bottomRight"
-                open={rootPopoverOpen}
-                onOpenChange={setRootPopoverOpen}
-              >
-                <Button type="link" size="small" style={{ padding: '0 2px', height: 'auto' }}>
-                  切换目录
-                </Button>
-              </Popover>
-            </div>
-            <Button type="primary" onClick={() => setCreateOpen(true)}>
-              新建评测
-            </Button>
-          </>
-        }
-      />
-
       {activeRun !== null && (
         <section className="ui-live-surface">
           <div className="ui-surface-header" style={{ marginBottom: 10 }}>
@@ -587,7 +568,32 @@ export default function OpenEval() {
 
       <section className="ui-surface">
         <div className="ui-surface-header">
-          <h2 className="ui-surface-title">评测历史</h2>
+          <Space size={8} align="center">
+            <h2 className="ui-surface-title">评测历史</h2>
+            <span className="ui-count-pill">{`${runs.length} 次记录`}</span>
+          </Space>
+          <Space wrap size={10}>
+            <div className="ui-path-pill">
+              <FolderIcon />
+              <span className="ui-mono" style={{ fontSize: 12 }}>
+                {`当前生效：${effectiveRoot ?? '未知'}`}
+              </span>
+              <Popover
+                content={rootEditor}
+                trigger="click"
+                placement="bottomRight"
+                open={rootPopoverOpen}
+                onOpenChange={setRootPopoverOpen}
+              >
+                <Button type="link" size="small" style={{ padding: '0 2px', height: 'auto' }}>
+                  切换目录
+                </Button>
+              </Popover>
+            </div>
+            <Button type="primary" onClick={() => setCreateOpen(true)}>
+              新建评测
+            </Button>
+          </Space>
         </div>
         {runsError !== null && (
           <Alert
@@ -604,6 +610,7 @@ export default function OpenEval() {
           columns={[...columns, ...actionColumns]}
           dataSource={runs}
           loading={runsLoading}
+          scroll={runs.length > 0 ? { x: 'max-content' } : undefined}
           rowClassName={(r) => (r.run_id === report?.runId ? 'ui-row-active' : '')}
           pagination={{ pageSize: 8, showTotal: (t) => `共 ${t} 条` }}
           onRow={(row) => ({

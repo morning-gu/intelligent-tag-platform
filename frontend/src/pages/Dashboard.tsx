@@ -4,7 +4,6 @@ import { Alert, Button, Empty, Progress, Spin } from 'antd'
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import BarChart from '../components/BarChart'
-import PageHeader from '../components/ui/PageHeader'
 import {
   fetchConfidenceDistribution,
   fetchMetricsSummary,
@@ -44,7 +43,6 @@ export default function Dashboard() {
   if (error !== null) {
     return (
       <div className="ui-page">
-        <PageHeader title="工作台" />
         <Alert type="error" showIcon title="指标加载失败" description={error} />
       </div>
     )
@@ -52,7 +50,6 @@ export default function Dashboard() {
   if (data === null) {
     return (
       <div className="ui-page">
-        <PageHeader title="工作台" />
         <div
           className="ui-surface"
           style={{ display: 'flex', justifyContent: 'center', padding: '56px 20px' }}
@@ -76,29 +73,16 @@ export default function Dashboard() {
 
   return (
     <div className="ui-page">
-      <PageHeader
-        title="工作台"
-        extra={
-          <>
-            <Button onClick={() => navigate('/tasks')}>创建任务</Button>
-            <Button type="primary" onClick={() => navigate('/review')}>
-              进入审核
-            </Button>
-          </>
-        }
-      />
-
       <div className="ui-stat-grid-4">
         <section className="ui-stat-card" aria-label="待审核标签">
           <div className="ui-stat-card-top">
             <span className="ui-stat-label">待审核标签</span>
             <Button
-              type="link"
+              type="primary"
               size="small"
-              style={{ padding: 0, height: 'auto', fontSize: 12 }}
               onClick={() => navigate('/review')}
             >
-              去处理 →
+              进入审核
             </Button>
           </div>
           <div className="ui-stat-value" style={{ color: 'var(--accent)' }}>
@@ -106,6 +90,12 @@ export default function Dashboard() {
           </div>
           <div className="ui-stat-foot">
             <span>当前待人工复核队列</span>
+            <Button
+              size="small"
+              onClick={() => navigate('/tasks')}
+            >
+              创建任务
+            </Button>
           </div>
         </section>
 

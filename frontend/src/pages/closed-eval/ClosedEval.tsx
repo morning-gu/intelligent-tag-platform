@@ -46,7 +46,6 @@ import { formatTime } from '../../api/time'
 import ClosedEvalReportView from '../../components/ClosedEvalReport'
 import ClosedEvalMovieTable from '../../components/ClosedEvalMovieTable'
 import { FolderIcon } from '../../components/ui/Icons'
-import PageHeader from '../../components/ui/PageHeader'
 
 const POLL_INTERVAL_MS = 2000
 const ROOT_LS_KEY = 'closed-eval-dataset-root'
@@ -112,15 +111,21 @@ function liveBannerText(
   )
 }
 
+const NOWRAP_CELL = { className: 'ui-nowrap' }
+
 const columns: NonNullable<TableProps<RunSummary>['columns']> = [
   {
     title: '时间',
     dataIndex: 'started_at',
+    onHeaderCell: () => NOWRAP_CELL,
+    onCell: () => NOWRAP_CELL,
     render: (v: string | null) => (v === null ? '暂无' : formatTime(v)),
   },
   {
     title: '结束时间',
     dataIndex: 'finished_at',
+    onHeaderCell: () => NOWRAP_CELL,
+    onCell: () => NOWRAP_CELL,
     render: (v: string | null) => (v === null ? '暂无' : formatTime(v)),
   },
   {
@@ -514,35 +519,6 @@ export default function ClosedEval() {
 
   return (
     <div className="ui-page">
-      <PageHeader
-        title="闭环评测"
-        badge={<span className="ui-count-pill">{`${runs.length} 次记录`}</span>}
-        extra={
-          <>
-            <div className="ui-path-pill">
-              <FolderIcon />
-              <span className="ui-mono" style={{ fontSize: 12 }}>
-                {`当前生效：${effectiveRoot ?? '未知'}`}
-              </span>
-              <Popover
-                content={rootEditor}
-                trigger="click"
-                placement="bottomRight"
-                open={rootPopoverOpen}
-                onOpenChange={setRootPopoverOpen}
-              >
-                <Button type="link" size="small" style={{ padding: '0 2px', height: 'auto' }}>
-                  切换目录
-                </Button>
-              </Popover>
-            </div>
-            <Button type="primary" onClick={() => setCreateOpen(true)}>
-              新建评测
-            </Button>
-          </>
-        }
-      />
-
       {activeRun !== null && (
         <section className="ui-live-surface">
           <div className="ui-surface-header" style={{ marginBottom: 10 }}>
@@ -575,7 +551,32 @@ export default function ClosedEval() {
 
       <section className="ui-surface">
         <div className="ui-surface-header">
-          <h2 className="ui-surface-title">评测历史</h2>
+          <Space size={8} align="center">
+            <h2 className="ui-surface-title">评测历史</h2>
+            <span className="ui-count-pill">{`${runs.length} 次记录`}</span>
+          </Space>
+          <Space wrap size={10}>
+            <div className="ui-path-pill">
+              <FolderIcon />
+              <span className="ui-mono" style={{ fontSize: 12 }}>
+                {`当前生效：${effectiveRoot ?? '未知'}`}
+              </span>
+              <Popover
+                content={rootEditor}
+                trigger="click"
+                placement="bottomRight"
+                open={rootPopoverOpen}
+                onOpenChange={setRootPopoverOpen}
+              >
+                <Button type="link" size="small" style={{ padding: '0 2px', height: 'auto' }}>
+                  切换目录
+                </Button>
+              </Popover>
+            </div>
+            <Button type="primary" onClick={() => setCreateOpen(true)}>
+              新建评测
+            </Button>
+          </Space>
         </div>
         {runsError !== null && (
           <Alert
@@ -592,6 +593,7 @@ export default function ClosedEval() {
           columns={[...columns, ...actionColumns]}
           dataSource={runs}
           loading={runsLoading}
+          scroll={runs.length > 0 ? { x: 'max-content' } : undefined}
           rowClassName={(r) => (r.run_id === activeOpenedRunId ? 'ui-row-active' : '')}
           pagination={{ pageSize: 8, showTotal: (t) => `共 ${t} 条` }}
           onRow={(row) => ({

@@ -170,15 +170,13 @@ afterEach(() => {
 // ---------- 用例 ----------
 
 describe('ReviewCenter 审核中心', () => {
-  it('默认全部状态优先、无左栏改为顶部影片筛选条，且开放标签显示新颖度、闭环显示相关度', async () => {
+  it('默认全部状态优先、顶部下拉筛选影片、不展示相关度/新颖度仅展示置信度', async () => {
     const openWithRel: ReviewItem = { ...ROW_CANDIDATE, relevance: 0.5 }
     mockApis({ items: { items: [ROW_A, openWithRel], total: 60, page: 1 } })
     renderReviewCenter()
 
-    const movieFilter = await screen.findByLabelText('影片筛选')
-    expect(within(movieFilter).getByText('星际穿越')).toBeInTheDocument()
-    expect(within(movieFilter).getByText('盗梦空间')).toBeInTheDocument()
-    expect(screen.getByText('共 60 条 · 涉及 2 部影片')).toBeInTheDocument()
+    const movieSelect = await screen.findByRole('combobox', { name: '影片筛选' })
+    expect(await screen.findByText('共 60 条 · 涉及 2 部影片')).toBeInTheDocument()
     expect(screen.queryByLabelText('影片审核队列')).not.toBeInTheDocument()
 
     // 状态分段顺序：全部状态（默认）-> 待审核 -> 已通过 -> 已拒绝
@@ -198,24 +196,31 @@ describe('ReviewCenter 审核中心', () => {
     )
     expect(modeLabels).toEqual(['全部模式', '闭环', '开放', '联网搜索'])
 
-    // 闭环卡片展示相关度（带分级状态），开放卡片展示新颖度（由 0.5 换算为 0.94）
+    // 审核中心渲染表头（标签/影片/目录/置信度/操作），不展示相关度/新颖度及其高/中/低档位
+    const reviewList = screen.getByLabelText('审核标签列表')
+    expect(within(reviewList).getByRole('columnheader', { name: '标签' })).toBeInTheDocument()
+    expect(within(reviewList).getByRole('columnheader', { name: '影片' })).toBeInTheDocument()
+    expect(within(reviewList).getByRole('columnheader', { name: '目录' })).toBeInTheDocument()
+    expect(within(reviewList).getByRole('columnheader', { name: '置信度' })).toBeInTheDocument()
+    expect(within(reviewList).getByRole('columnheader', { name: '操作' })).toBeInTheDocument()
+
     const cardA = cardOf('犯罪')
-    expect(cardA).toHaveTextContent('相关度')
-    expect(cardA).toHaveTextContent('0.77')
-    expect(cardA).toHaveTextContent('中相关')
+    expect(cardA).toHaveTextContent('42%')
+    expect(cardA).not.toHaveTextContent(/相关度|新颖度|高相关|中相关|低相关|高新颖|中新颖|低新颖/)
 
     const cardC = cardOf('主角争执')
-    expect(cardC).toHaveTextContent('新颖度')
-    expect(cardC).toHaveTextContent('0.88')
-    expect(cardC).toHaveTextContent('高新颖')
+    expect(cardC).toHaveTextContent('暂无')
+    expect(cardC).not.toHaveTextContent(/相关度|新颖度|高相关|中相关|低相关|高新颖|中新颖|低新颖/)
 
-    // 点击顶部影片胶囊筛选第一部影片
-    fireEvent.click(within(movieFilter).getByRole('button', { name: /星际穿越/ }))
+    // 通过影片下拉框筛选第一部影片
+    fireEvent.mouseDown(movieSelect)
+    fireEvent.click(await screen.findByTitle('星际穿越（1 条）'))
     expect(cardOf('犯罪')).toHaveTextContent('内容特征标签/情感/父子关系')
     expect(screen.queryByText('主角争执')).not.toBeInTheDocument()
 
     // 切换第二部影片
-    fireEvent.click(within(movieFilter).getByRole('button', { name: /盗梦空间/ }))
+    fireEvent.mouseDown(movieSelect)
+    fireEvent.click(await screen.findByTitle('盗梦空间（1 条）'))
     expect(cardOf('主角争执')).toHaveTextContent('开放')
   })
 
@@ -433,16 +438,32 @@ describe('ReviewCenter 审核中心', () => {
     expect(await screen.findByText('批量拒绝成功（2 条）')).toBeInTheDocument()
   })
 
-  it('内联展开证据卡：场景号/时间戳/描述', async () => {
+  it('点击标签行向下展开/折叠场景证据（无查看详情按钮），每个场景默认单行省略且可点击展开', async () => {
     mockApis()
     renderReviewCenter()
     await screen.findByText('犯罪')
 
-    fireEvent.click(within(cardOf('犯罪')).getByRole('button', { name: /场景证据/ }))
+    const rowA = cardOf('犯罪')
+    expect(within(rowA).queryByRole('button', { name: '查看详情' })).not.toBeInTheDocument()
 
-    expect(await screen.findByText('主角争执推搡')).toBeInTheDocument()
-    expect(screen.getByText('s2')).toBeInTheDocument()
-    expect(screen.getByText('01:05 - 01:11')).toBeInTheDocument()
+    // 点击标签行向下展开场景证据
+    fireEvent.click(within(rowA).getByText('犯罪'))
+
+    const evidenceText = await within(rowA).findByText('主角争执推搡')
+    expect(within(rowA).getByText('s2')).toBeInTheDocument()
+    expect(within(rowA).getByText('01:05 - 01:11')).toBeInTheDocument()
+    expect(evidenceText).toHaveClass('ui-evidence-desc--clamped')
+
+    // 点击该场景行展开完整内容
+    const sceneBtn = within(rowA).getByRole('button', { name: /s2/ })
+    expect(sceneBtn).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(sceneBtn)
+    expect(sceneBtn).toHaveAttribute('aria-expanded', 'true')
+    expect(evidenceText).toHaveClass('ui-evidence-desc--expanded')
+
+    // 再次点击标签行折叠场景证据
+    fireEvent.click(within(rowA).getByText('犯罪'))
+    expect(within(rowA).queryByText('主角争执推搡')).not.toBeInTheDocument()
   })
 
   it('列表加载失败：渲染错误提示（透出错误文案）', async () => {

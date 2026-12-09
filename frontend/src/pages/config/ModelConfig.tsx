@@ -13,7 +13,6 @@ import {
   type PromptRegistryGroup,
   type PromptRegistryItem,
 } from '../../api/prompts'
-import PageHeader from '../../components/ui/PageHeader'
 
 const MODE_TITLES: Record<string, string> = { closed: '封闭生成', open: '开放生成' }
 
@@ -591,14 +590,10 @@ export default function ModelConfig() {
 
   return (
     <div className="ui-page">
-      <PageHeader
-        title="配置管理"
-        extra={<Tag color="geekblue">只读快照</Tag>}
-      />
-
       <Tabs
         activeKey={activeTab}
         onChange={(k) => setActiveTab(k as 'runtime' | 'prompts' | 'registry')}
+        tabBarExtraContent={<Tag color="geekblue">只读快照</Tag>}
         items={[
           {
             key: 'runtime',

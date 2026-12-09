@@ -33,11 +33,11 @@ afterEach(() => {
 })
 
 describe('TagManagement 标签管理容器', () => {
-  it('直接展示标签库页，不渲染双 tab，且包含导入标签按钮', async () => {
+  it('直接展示标签库页，不渲染双 tab 与重复大标题，且包含导入标签按钮', async () => {
     renderAt('/tags')
 
-    expect(await screen.findByText('标签管理')).toBeInTheDocument()
-    expect(screen.getByLabelText('目录导航')).toBeInTheDocument()
+    expect(await screen.findByLabelText('目录导航')).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { level: 1, name: '标签管理' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '导入标签' })).toBeInTheDocument()
     expect(screen.queryByRole('tab', { name: '导入批次' })).not.toBeInTheDocument()
     expect(screen.queryByRole('tab', { name: '标签库' })).not.toBeInTheDocument()
