@@ -546,6 +546,7 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
         asset_id: 'tt0111161',
         asset_name: '肖申克的救赎',
         candidate_description: '面向绝境仍坚持希望的精神内核',
+        candidate_sources: ['scene', 'film'],
         evidence: [
           {
             scene_id: 's2',
@@ -596,9 +597,14 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
     expect(within(detailSection).queryByText('面向绝境仍坚持希望的精神内核')).not.toBeInTheDocument()
     expect(within(detailSection).getByText('贯穿全片的对抗主线')).toHaveClass('task-tag-ellipsis')
 
+    expect(within(detailSection).getByRole('columnheader', { name: '来源' })).toBeInTheDocument()
+    expect(within(detailSection).getByText('一阶段')).toBeInTheDocument()
+    expect(within(detailSection).getByText('二阶段')).toBeInTheDocument()
+
     // 侧边抽屉完整展示释义、生成原因与场景剧情概括，不展示台词原文
     fireEvent.click(within(detailSection).getByRole('button', { name: '查看主角争执的 1 段场景证据' }))
     const drawer = await screen.findByRole('dialog')
+    expect(within(drawer).getByText('二阶段')).toBeInTheDocument()
     expect(within(drawer).getByText('面向绝境仍坚持希望的精神内核')).toBeInTheDocument()
     expect(within(drawer).getByText('贯穿全片的对抗主线')).toBeInTheDocument()
     expect(within(drawer).getByText('安迪在狱中播响歌剧，众人抬头凝听。')).toBeInTheDocument()

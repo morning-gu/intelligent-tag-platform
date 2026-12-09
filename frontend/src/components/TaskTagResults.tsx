@@ -1,12 +1,13 @@
 import { Button, Descriptions, Drawer, Space, Table, Tag, Tooltip, Typography } from 'antd'
 import type { TableProps } from 'antd'
 import { useState } from 'react'
+import { sourceFromStage, type CandidateSource } from '../api/candidateProvenance'
 import type { OpenMovieAudit } from '../api/evalOpen'
 import type { GenerationRunResult } from '../api/generationRuns'
 import { formatTimestamp } from '../api/review'
 import { TARGET_TYPE_LABELS } from '../shared/labels'
 import { computeOpenNovelty } from '../shared/novelty'
-import { WebMemeEvidence } from './CandidateSourceTags'
+import CandidateSourceTags, { WebMemeEvidence } from './CandidateSourceTags'
 import './TaskTagResults.css'
 
 const { Text, Paragraph } = Typography
@@ -41,12 +42,13 @@ interface ResultRow {
   result: GenerationRunResult
   directoryLabel: string
   reasonText: string | null
+  sources: CandidateSource[]
 }
 
 function resolveOpenAuditExtras(
   result: GenerationRunResult,
   openAudit?: OpenMovieAudit,
-): { dirPath?: string | null; reason?: string | null } {
+): { dirPath?: string | null; reason?: string | null; source?: CandidateSource } {
   if (!openAudit) return {}
   const matches = (openAudit.accepted ?? []).filter(
     (item) =>
@@ -72,6 +74,7 @@ function resolveOpenAuditExtras(
       (result.dir_id ? openAudit.directory_paths?.[result.dir_id] : undefined) ??
       null,
     reason: source?.generation_reason ?? judge?.reason ?? null,
+    source: source?.candidate_source ?? sourceFromStage(source?.stage),
   }
 }
 
@@ -107,6 +110,7 @@ export default function TaskTagResults({
       result,
       directoryLabel,
       reasonText,
+      sources: result.candidate_sources?.length ? result.candidate_sources : extras.source ? [extras.source] : [],
     }
   })
 
@@ -154,6 +158,13 @@ export default function TaskTagResults({
         </Tag>
       ),
     },
+    ...(isOpen ? [{
+      title: '来源',
+      key: 'source',
+      render: (_: unknown, row: ResultRow) => row.sources.length > 0
+        ? <CandidateSourceTags sources={row.sources} />
+        : <Text type="secondary">—</Text>,
+    }] : []),
     {
       title: isOpen ? '新颖度' : '相关度',
       key: 'relevance_score',
@@ -227,7 +238,7 @@ export default function TaskTagResults({
             </Button>
           )
         }
-        if (isOpen && (row.result.candidate_description || row.reasonText)) {
+        if (isOpen && (row.result.candidate_description || row.reasonText || row.sources.length > 0)) {
           return (
             <Button
               size="small"
@@ -266,7 +277,7 @@ export default function TaskTagResults({
         destroyOnHidden
       >
         {selected && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <Descriptions
               size="small"
               column={1}
@@ -277,6 +288,9 @@ export default function TaskTagResults({
                   label: '粒度',
                   children: TARGET_TYPE_LABELS[selected.result.target_type] ?? selected.result.target_type,
                 },
+                ...(isOpen && selected.sources.length > 0
+                  ? [{ key: 'source', label: '来源', children: <CandidateSourceTags sources={selected.sources} /> }]
+                  : []),
                 ...(selected.result.candidate_description
                   ? [{ key: 'desc', label: '释义', children: selected.result.candidate_description }]
                   : []),
@@ -289,7 +303,7 @@ export default function TaskTagResults({
             {selectedEvidence.length > 0 && (
               <section className="task-tag-drawer-section" aria-label="场景证据">
                 <Text strong>{`场景证据（${selectedEvidence.length}）`}</Text>
-                <div className="ui-evidence-list" style={{ marginTop: 8 }}>
+                <div className="ui-evidence-list">
                   {selectedEvidence.map((ev, index) => {
                     const bodyText = ev.url
                       ? ev.description
@@ -300,7 +314,7 @@ export default function TaskTagResults({
                       <article
                         key={`${ev.scene_id}-${ev.start_ms}-${index}`}
                         className="ui-subpanel"
-                        style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 6 }}
+                        style={{ padding: '6px 8px', display: 'flex', flexDirection: 'column', gap: 4 }}
                       >
                         {ev.url ? (
                           <a
@@ -336,9 +350,7 @@ export default function TaskTagResults({
             {!!selected.result.web_memes?.length && (
               <section className="task-tag-drawer-section" aria-label="网页证据">
                 <Text strong>网页热梗证据</Text>
-                <div style={{ marginTop: 8 }}>
-                  <WebMemeEvidence memes={selected.result.web_memes} />
-                </div>
+                <WebMemeEvidence memes={selected.result.web_memes} />
               </section>
             )}
           </div>
