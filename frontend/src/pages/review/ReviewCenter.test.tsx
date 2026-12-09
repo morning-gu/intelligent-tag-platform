@@ -199,11 +199,9 @@ describe('ReviewCenter 审核中心', () => {
 
     // 审核中心渲染表头（标签/影片/目录/置信度/操作），不展示相关度/新颖度及其高/中/低档位
     const reviewList = screen.getByLabelText('审核标签列表')
-    expect(within(reviewList).getByRole('columnheader', { name: '标签' })).toBeInTheDocument()
-    expect(within(reviewList).getByRole('columnheader', { name: '影片' })).toBeInTheDocument()
-    expect(within(reviewList).getByRole('columnheader', { name: '目录' })).toBeInTheDocument()
-    expect(within(reviewList).getByRole('columnheader', { name: '置信度' })).toBeInTheDocument()
-    expect(within(reviewList).getByRole('columnheader', { name: '操作' })).toBeInTheDocument()
+    expect(within(reviewList).getAllByRole('columnheader').map((column) => column.textContent?.trim())).toEqual(
+      ['', '标签', '影片', '目录', '粒度', '任务类型', '置信度', '状态', '操作'],
+    )
 
     const cardA = cardOf('犯罪')
     expect(cardA).toHaveTextContent('42%')
@@ -224,8 +222,8 @@ describe('ReviewCenter 审核中心', () => {
     fireEvent.click(await screen.findByTitle('盗梦空间（1 条）'))
     expect(cardOf('主角争执')).toHaveTextContent('开放')
     expect(cardOf('主角争执')).not.toHaveTextContent(/一阶段|二阶段/)
-    expect(screen.getAllByRole('columnheader').map((column) => column.textContent)).toEqual(
-      expect.arrayContaining(['置信度', '状态', '粒度', '任务类型']),
+    expect(screen.getAllByRole('columnheader').map((column) => column.textContent?.trim())).toEqual(
+      ['', '标签', '目录', '粒度', '任务类型', '置信度', '状态', '操作'],
     )
   })
 

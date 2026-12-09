@@ -806,8 +806,8 @@ details details {
   line-height: 22px;
 }
 
-.ui-compact-table .ant-table-thead > tr > th:not(.ant-table-expanded-row *),
-.ui-compact-table .ant-table-tbody > tr:not(.ant-table-expanded-row) > td:not(.ant-table-expanded-row *) {
+.ui-compact-table .ant-table-thead > tr > th,
+.ui-compact-table .ant-table-tbody > tr:not(.ant-table-expanded-row) > td {
   padding-block: 4px !important;
   line-height: 20px;
 }
@@ -1297,15 +1297,15 @@ details details {
 
 .ui-review-grid {
   display: grid;
-  grid-template-columns: 40px minmax(128px, 1.3fr) minmax(112px, 1fr) minmax(108px, 1fr) 116px 80px 70px 90px 220px;
-  column-gap: 8px;
+  grid-template-columns: 36px minmax(120px, 1.3fr) minmax(104px, 1fr) minmax(104px, 1fr) 64px 84px 110px 72px 200px;
+  column-gap: 4px;
   align-items: center;
-  min-width: 1028px;
+  min-width: 926px;
 }
 
 .ui-review-grid--single-movie {
-  grid-template-columns: 40px minmax(128px, 1.3fr) minmax(108px, 1fr) 116px 80px 70px 90px 220px;
-  min-width: 908px;
+  grid-template-columns: 36px minmax(120px, 1.3fr) minmax(104px, 1fr) 64px 84px 110px 72px 200px;
+  min-width: 818px;
 }
 
 .ui-review-header {
@@ -1318,8 +1318,6 @@ details details {
 }
 
 .ui-review-header .ui-review-cell {
-  padding: 8px 12px;
-  line-height: 22px;
   white-space: nowrap;
 }
 
@@ -1344,17 +1342,13 @@ details details {
   background: #eef3ff;
 }
 
-.ui-review-row-main {
-  min-height: 39px;
-}
-
 .ui-review-row-main--expandable {
   cursor: pointer;
 }
 
 .ui-review-cell {
-  padding: 8px 12px;
-  line-height: 22px;
+  padding: 4px 8px;
+  line-height: 20px;
   min-width: 0;
   font-size: 13px;
 }
@@ -1376,7 +1370,7 @@ details details {
 
 .ui-review-tag-name {
   font-size: 13.5px;
-  line-height: 22px;
+  line-height: 20px;
 }
 
 .ui-review-meta-movie {
@@ -1408,13 +1402,20 @@ details details {
   display: inline-flex;
   align-items: center;
   justify-content: flex-start;
-  gap: 6px;
+  gap: 4px;
   flex-wrap: nowrap;
   white-space: nowrap;
 }
 
+.ui-review-row-actions .ant-btn {
+  flex: 0 0 42px;
+  height: 24px;
+  padding-inline: 4px;
+  font-size: 12px;
+}
+
 .ui-review-row-detail {
-  padding: 6px 14px 8px 36px;
+  padding: 3px 8px 4px 36px;
   border-top: 1px dashed var(--border-light);
   background: var(--bg-subtle);
   display: flex;
@@ -1423,14 +1424,14 @@ details details {
 }
 
 .ui-review-web-memes {
-  padding-top: 4px;
+  padding-top: 2px;
 }
 
 /* 扁平单行可展开场景证据列表（无卡片套卡片） */
 .ui-evidence-rows {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 0;
 }
 
 .ui-evidence-row {
@@ -1438,7 +1439,7 @@ details details {
   align-items: baseline;
   gap: 8px;
   width: 100%;
-  padding: 4px 6px;
+  padding: 2px 4px;
   border: none;
   border-radius: 6px;
   background: transparent;
@@ -1584,8 +1585,7 @@ details details {
 }
 
 .ui-task-table .ant-table-expanded-row > td {
-  padding: 12px 14px !important;
-  background: var(--bg-subtle) !important;
+  padding: 6px 8px !important;
 }
 
 .ui-expanded-detail {
@@ -1593,10 +1593,23 @@ details details {
   max-width: 100%;
   min-width: 0;
   overflow-x: auto;
-  padding: 12px 16px;
+  padding: 6px 10px;
   background: var(--bg-surface);
   border: 1px solid var(--border-light);
   border-radius: var(--radius-md);
+}
+
+.ui-expanded-detail .ui-meta-strip {
+  padding: 4px 8px;
+  gap: 4px 14px;
+}
+
+.ui-expanded-detail .ant-tabs-nav {
+  margin-bottom: 8px;
+}
+
+.ui-expanded-detail .ant-tabs-tab {
+  padding-block: 6px;
 }
 
 /* 响应断点扩展 */

@@ -207,7 +207,7 @@ function RunDetailWorkspace({ run }: { run: GenerationRunMeta }) {
   ]
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16, minWidth: 0 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
       <div className="ui-meta-strip">
         {metaItems.map((item) => (
           <div key={item.label} className="ui-meta-pair">

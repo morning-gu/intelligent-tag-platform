@@ -537,12 +537,10 @@ export default function ReviewCenter() {
             <div className="ui-review-cell" role="columnheader">
               目录
             </div>
-            <div className="ui-review-cell" role="columnheader">
-              置信度
-            </div>
-            <div className="ui-review-cell" role="columnheader">状态</div>
             <div className="ui-review-cell" role="columnheader">粒度</div>
             <div className="ui-review-cell" role="columnheader">任务类型</div>
+            <div className="ui-review-cell" role="columnheader">置信度</div>
+            <div className="ui-review-cell" role="columnheader">状态</div>
             <div className="ui-review-cell ui-review-cell--actions" role="columnheader">
               操作
             </div>
@@ -596,6 +594,17 @@ export default function ReviewCenter() {
                     {item.dir_path ?? item.dir_name ?? '—'}
                   </div>
 
+                  <div className="ui-review-cell ui-review-classification">
+                    <Tag color={item.target_type === 'content' ? 'default' : 'cyan'}>
+                      {TARGET_TYPE_LABELS[item.target_type] ?? item.target_type}
+                    </Tag>
+                  </div>
+                  <div className="ui-review-cell ui-review-classification">
+                    <Tag color={ORIGIN_COLORS[item.origin] ?? 'default'}>
+                      {ORIGIN_LABELS[item.origin] ?? item.origin}
+                    </Tag>
+                  </div>
+
                   <div className="ui-review-cell ui-review-confidence">
                     {item.confidence === null ? (
                       <Typography.Text type="secondary" style={{ fontSize: 12 }}>
@@ -614,16 +623,6 @@ export default function ReviewCenter() {
                   <div className="ui-review-cell ui-review-classification">
                     <Tag color={REVIEW_STATUS_COLORS[item.review_status] ?? 'default'}>
                       {REVIEW_STATUS_LABELS[item.review_status] ?? item.review_status}
-                    </Tag>
-                  </div>
-                  <div className="ui-review-cell ui-review-classification">
-                    <Tag color={item.target_type === 'content' ? 'default' : 'cyan'}>
-                      {TARGET_TYPE_LABELS[item.target_type] ?? item.target_type}
-                    </Tag>
-                  </div>
-                  <div className="ui-review-cell ui-review-classification">
-                    <Tag color={ORIGIN_COLORS[item.origin] ?? 'default'}>
-                      {ORIGIN_LABELS[item.origin] ?? item.origin}
                     </Tag>
                   </div>
 
