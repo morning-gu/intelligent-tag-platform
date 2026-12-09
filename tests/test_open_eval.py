@@ -554,8 +554,9 @@ def test_run_completes_writes_all_artifacts(open_setup):
     assert hx["review"]["semantics"]["score"] is None
     nw = row1["new_words"][0]
     assert set(nw) == {"name", "desc", "level", "scene_ids", "judge_reference", "review",
-                       "dir_id", "dir_name", "target_type"}
-    assert (nw["dir_id"], nw["dir_name"], nw["target_type"]) == ("dir_eval", "评测标签", "content")
+                       "dir_id", "dir_name", "dir_path", "target_type"}
+    assert (nw["dir_id"], nw["dir_name"], nw["dir_path"], nw["target_type"]) == (
+        "dir_eval", "评测标签", "评测标签", "content")
     assert nw["name"] == "新词甲" and nw["review"]["pass"] is True
 
     # 增量进度：每片一行，review="ok"
