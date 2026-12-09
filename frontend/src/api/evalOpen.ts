@@ -33,7 +33,7 @@ export interface StartOpenRunRequest {
   dataset: string
   movies: MovieSelection
   concurrency?: number
-  policy?: Pick<GenerationPolicyPayload, 'dir_ids' | 'max_tags' | 'min_confidence'>
+  policy?: Pick<GenerationPolicyPayload, 'dir_ids' | 'min_confidence'>
   generation_batch?: OpenGenerationBatch
   web_memes_enabled?: boolean
   library_xlsx_path: string

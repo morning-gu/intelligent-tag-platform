@@ -212,10 +212,10 @@ class _GenerationLimits:
     film_request_limit: int
 
 
-def _plan_generation_limits(spec: GenerationSpec, contents) -> _GenerationLimits | None:
-    """按策略上限计算逐场/全片两级配额；无可产出时返回 None。"""
+def _plan_generation_limits(contents) -> _GenerationLimits | None:
+    """按场景数计算逐场和全片阶段的配额。"""
     scenes = contents.content.scenes
-    if not scenes or spec.policy.max_tags <= 0:
+    if not scenes:
         return None
     scene_limit = min(10, len(scenes) * 2)
     film_limit = FILM_REQUEST_LIMIT if len(scenes) >= 2 else 0
@@ -468,8 +468,7 @@ def _assign_tag_dirs(spec: GenerationSpec, contents, library: list,
     tag_rows: list[dict] = []
     per_dir_count: dict[str, int] = {}
     content_per_dir: dict[str, int] = {}
-    content_count = task_count = 0
-    content_limit = min(_MAX_CONTENT_TAGS, spec.policy.max_tags)
+    content_count = 0
     replacements: list[dict] = []
     truncated = []
     occupied: dict[tuple, tuple[ProducedTag, dict]] = {}
@@ -479,16 +478,16 @@ def _assign_tag_dirs(spec: GenerationSpec, contents, library: list,
     has_web = any(candidate.source == "web" for candidate, _, _ in accepted)
 
     def at_capacity(candidate: MergedCandidate, scope: str) -> bool:
-        if scope == SCOPE_CONTENT and content_count >= content_limit:
-            return True
-        return candidate.source in stage_caps and (
-            task_count >= spec.policy.max_tags
-            or (scope != SCOPE_CONTENT and per_stage_count[candidate.source] >= stage_caps[candidate.source])
+        if scope == SCOPE_CONTENT:
+            return content_count >= _MAX_CONTENT_TAGS
+        return (
+            candidate.source in stage_caps
+            and per_stage_count[candidate.source] >= stage_caps[candidate.source]
         )
 
     def add_output(candidate: MergedCandidate, tag: ProducedTag, row: dict,
                    verdict: dict | None) -> bool:
-        nonlocal content_count, task_count
+        nonlocal content_count
         metadata = _candidate_metadata(candidate)
         cluster_size = cluster_sizes.get(candidate.candidate_id or "")
         if (candidate.source == "scene" and tag.target_type == SCOPE_CONTENT
@@ -549,10 +548,8 @@ def _assign_tag_dirs(spec: GenerationSpec, contents, library: list,
             content_count += 1
             if tag.dir_id:
                 content_per_dir[tag.dir_id] = content_per_dir.get(tag.dir_id, 0) + 1
-        if candidate.source in stage_caps:
-            task_count += 1
-            if tag.target_type != SCOPE_CONTENT:
-                per_stage_count[candidate.source] += 1
+        elif candidate.source in stage_caps:
+            per_stage_count[candidate.source] += 1
         tags.append(tag)
         tag_rows.append(result)
         return True
@@ -719,7 +716,6 @@ def _build_report(settings: Settings, spec: GenerationSpec, llm, contents,
                         else "mock"),
         "params": {
             "runs": len(runs),
-            "max_total_tags": spec.policy.max_tags,
             "max_scene_tags": scene_limit,
             "max_candidates_per_scene": scene_request_limit,
             "max_film_candidates": film_request_limit,
@@ -733,12 +729,11 @@ def _build_report(settings: Settings, spec: GenerationSpec, llm, contents,
             "max_film_tags": limits.film_limit,
             "web_memes_enabled": spec.policy.web_memes_enabled is True,
             "web_exempt_from_non_content_output_caps": True,
-            "max_content_tags": min(_MAX_CONTENT_TAGS, spec.policy.max_tags),
+            "max_content_tags": _MAX_CONTENT_TAGS,
             "max_content_tags_per_dir": _MAX_CONTENT_TAGS_PER_DIR,
             "judge_score_floors": {**OPEN_SCORE_FLOORS, "any_value_direction": VALUE_DIRECTION_FLOOR},
             "value_weights": {kind: [round(w, 4) for w in triple]
                               for kind, triple in settings.tag_value_weights.items()},
-            "max_final_tags": spec.policy.max_tags,
             "library_enabled": bool(settings.open_library_enabled),
             "library_hint_count": len(hints),
             "suspect_cosine": settings.open_library_suspect_cosine,
@@ -863,12 +858,12 @@ def _run_open_generation(spec: GenerationSpec, llm, embedder, judge_client,
 
     tag_library = spec.library
     expandable_dirs = tag_library.open_generation_dirs(spec.policy.dir_ids) if tag_library else []
-    limits = _plan_generation_limits(spec, contents)
+    limits = _plan_generation_limits(contents)
     skipped_reason = None
     if not expandable_dirs:
         skipped_reason = "所选范围内没有开放生成目录"
     elif limits is None:
-        skipped_reason = "没有可供生成的场景或产出配额为零"
+        skipped_reason = "没有可供生成的场景"
     if skipped_reason is not None:
         _write_report(report_dir, spec.asset_id, {
             "task_id": spec.task_id,

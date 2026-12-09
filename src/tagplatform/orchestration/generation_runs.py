@@ -23,13 +23,14 @@ from __future__ import annotations
 import json
 import os
 import re
-from dataclasses import asdict, replace
+from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Annotated, Literal
 
 from fastapi import HTTPException
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Discriminator, Field, Tag, ValidationError
 
 from tagplatform.schemas.generation import OpenGenerationBatch
 from tagplatform.services.content.dataset import DatasetReader
@@ -68,7 +69,7 @@ __all__ = [
 # ---------------------------------------------------------------- 请求/响应模型
 
 
-class GenerationRunRequest(BaseModel):
+class _GenerationRunInputs(BaseModel):
     """创建生成 run 请求：数据集根（缺省复用内容管理生效配置）+ 资产子集（None=全部）+ mode + 策略。
 
     assets 给空列表 → 422（显式子集不允许为空；全部资产走 None）；
@@ -77,10 +78,39 @@ class GenerationRunRequest(BaseModel):
 
     dataset_root: str | None = None
     assets: list[str] | None = None
-    mode: str
-    policy: GenerationPolicy | None = None
     generation_batch: OpenGenerationBatch | None = None
     web_memes_enabled: bool | None = None
+
+
+class _StandardGenerationRunRequest(_GenerationRunInputs):
+    mode: str = Field(json_schema_extra={"not": {"const": "open"}})
+    policy: GenerationPolicy | None = None
+
+
+class _OpenGenerationRunPolicy(BaseModel, extra="forbid"):
+    dir_ids: list[str] = Field(default_factory=list)
+    min_confidence: float = 0.7
+    allow_new_tags: bool = True
+    max_tags_per_dir: int = 0
+    generation_batch: OpenGenerationBatch | None = None
+    web_memes_enabled: bool | None = None
+
+
+class _OpenGenerationRunRequest(_GenerationRunInputs):
+    mode: Literal["open"]
+    policy: _OpenGenerationRunPolicy | None = None
+
+
+def _generation_request_kind(payload: dict | _GenerationRunInputs) -> str:
+    mode = payload.get("mode") if isinstance(payload, dict) else getattr(payload, "mode", None)
+    return "open" if mode == "open" else "standard"
+
+
+GenerationRunRequest = Annotated[
+    Annotated[_OpenGenerationRunRequest, Tag("open")]
+    | Annotated[_StandardGenerationRunRequest, Tag("standard")],
+    Discriminator(_generation_request_kind),
+]
 
 
 class RunCreatedOut(BaseModel):
@@ -216,29 +246,23 @@ def _resolve_assets(dataset_root: str, assets: list[str] | None) -> list[str]:
 
 def _merge_policy(body: GenerationRunRequest,
                   settings: Settings) -> GenerationPolicy | None:
-    """策略定形（沿旧任务链 create 口径）：open 并合批/热梗开关进 policy。
+    """合成开放任务的策略，顶层合批和热梗开关优先于策略字段。"""
+    if isinstance(body, _OpenGenerationRunRequest):
+        policy = body.policy or _OpenGenerationRunPolicy()
+        web_memes_enabled = (body.web_memes_enabled if body.web_memes_enabled is not None
+                             else policy.web_memes_enabled)
+        return GenerationPolicy(
+            **policy.model_dump(exclude={"generation_batch", "web_memes_enabled"}),
+            generation_batch=(body.generation_batch or policy.generation_batch
+                              or OpenGenerationBatch.from_settings(settings)),
+            web_memes_enabled=web_memes_enabled is True,
+        )
 
-    合批配置/热梗开关只适用于 open（其余 422）；policy 缺省 None 时
-    open 用默认策略 + settings 合批缺省；web_memes_enabled 三态归并
-    （请求 > policy 字段 > False）。
-    """
     policy = body.policy
-    generation_batch = body.generation_batch
-    web_memes_enabled = body.web_memes_enabled
-    if policy is not None:
-        if generation_batch is None:
-            generation_batch = policy.generation_batch
-        if web_memes_enabled is None:
-            web_memes_enabled = policy.web_memes_enabled
-    if body.mode == "open":
-        batch = generation_batch or OpenGenerationBatch.from_settings(settings)
-        policy = replace(policy or GenerationPolicy(),
-                         generation_batch=batch,
-                         web_memes_enabled=web_memes_enabled is True)
-    elif web_memes_enabled is not None:
+    if body.web_memes_enabled is not None or (policy and policy.web_memes_enabled is not None):
         raise HTTPException(status_code=422,
                             detail="网络热梗搜索开关只适用于开放生成")
-    elif generation_batch is not None:
+    if body.generation_batch is not None or (policy and policy.generation_batch is not None):
         raise HTTPException(status_code=422,
                             detail="合批配置仅适用于开放生成")
     return policy
@@ -274,6 +298,11 @@ def start_generation_run(session, executor: TaskExecutor,
     asset_names = {aid: reader.asset_name(aid) for aid in assets}
 
     run_id, run_dir = create_run_dir(_run_root(settings))
+    if isinstance(body, _OpenGenerationRunRequest):
+        policy_meta = _OpenGenerationRunPolicy.model_validate(
+            policy, from_attributes=True).model_dump(mode="json")
+    else:
+        policy_meta = json.loads(json.dumps(asdict(policy), default=str)) if policy is not None else None
     meta_payload: dict = {
         "run_id": run_id,
         "status": "running",
@@ -281,8 +310,7 @@ def start_generation_run(session, executor: TaskExecutor,
         "dataset_root": dataset_root,
         "assets": assets,
         "asset_names": asset_names,
-        "policy": (json.loads(json.dumps(asdict(policy), default=str))
-                   if policy is not None else None),
+        "policy": policy_meta,
         "total": len(assets),
         "done": 0,
         "failed": 0,

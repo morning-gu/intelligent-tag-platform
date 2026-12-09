@@ -100,11 +100,10 @@ class StartRunRequest(BaseModel):
     dataset_root: str | None = None
 
 
-class OpenRunPolicyRequest(BaseModel):
+class OpenRunPolicyRequest(BaseModel, extra="forbid"):
     """开放评测沿用生产任务表单支持的策略字段。"""
 
     dir_ids: list[str] | None = None
-    max_tags: int | None = None
     min_confidence: float | None = None
 
 
@@ -126,7 +125,7 @@ class StartOpenRunRequest(BaseModel):
 class WebSearchRunPolicyRequest(BaseModel):
     """联网搜索评测策略：联网搜索模态的产出结构固定（奖项新词 + 库内
     素材来源），目录/标签上限/置信度阈值沿用生产配置，表单只放开搜索
-    供应商。其余字段与开放请求同理忽略不报错。"""
+    供应商。"""
 
     search_provider: Literal["bocha", "baidu"] | None = None
 

@@ -366,7 +366,7 @@ describe('GenerationTasks 内容打标页（单影片任务列表与行内展开
 })
 
 describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理数据集）', () => {
-  it('不渲染数据集根输入框；单选影片必填；提交载荷不含 dataset_root', async () => {
+  it.each(['closed', 'open'])('单选影片必填，%s 模式仅提交相应的生成策略', async (mode) => {
     mockApis({ runs: STABLE_RUNS })
     renderGenerationTasks()
     await screen.findByLabelText('生成任务列表')
@@ -378,17 +378,21 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
 
     // 不再要求输入数据集根
     expect(screen.queryByLabelText('数据集根路径')).not.toBeInTheDocument()
+    expect(screen.queryByPlaceholderText('默认 30')).not.toBeInTheDocument()
 
     // 未选影片直接提交被拦截
     fireEvent.click(screen.getByRole('button', { name: /创\s*建$/ }))
     expect(await screen.findByText('请选择一部要打标的影片')).toBeInTheDocument()
     expect(postedBody()).toBeUndefined()
 
-    // 单选影片 + 闭环模式提交
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '选择影片' }))
     fireEvent.click(await screen.findByTitle('教父（tt0068646）'))
     fireEvent.click(screen.getByRole('radio', { name: '闭环' }))
-    fireEvent.change(screen.getByPlaceholderText('默认 30'), { target: { value: '20' } })
+    fireEvent.change(await screen.findByPlaceholderText('默认 30'), { target: { value: '20' } })
+    if (mode === 'open') {
+      fireEvent.click(screen.getByRole('radio', { name: '开放' }))
+      await waitFor(() => expect(screen.queryByPlaceholderText('默认 30')).not.toBeInTheDocument())
+    }
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '标签目录' }))
     fireEvent.click(await screen.findByTitle('情绪基调'))
     fireEvent.click(screen.getByRole('button', { name: /创\s*建$/ }))
@@ -396,8 +400,8 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
     await waitFor(() => expect(postedBody()).toBeDefined())
     expect(JSON.parse(postedBody()!)).toEqual({
       assets: ['tt0068646'],
-      mode: 'closed',
-      policy: { max_tags: 20, dir_ids: ['dir_mood'] },
+      mode,
+      policy: { dir_ids: ['dir_mood'], ...(mode === 'closed' ? { max_tags: 20 } : {}) },
     })
     expect(await screen.findByText(/已创建打标任务 run-new-1/)).toBeInTheDocument()
   })

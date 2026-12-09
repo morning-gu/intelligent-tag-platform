@@ -348,22 +348,6 @@ def test_open_catalog_match_sets_catalog_origin(session, content_fixture, mtg_se
     assert hits[0].candidate_type is None and hits[0].candidate_description is None
 
 
-def test_open_respects_max_final_tags(session, content_fixture, mtg_settings):
-    """任务显式填写的总上限真正截断多条产出（未设限时产出 >1 条）。"""
-    content = _scene_content(content_fixture, "tt0000007", 2)
-    full = OpenTagProducer().produce(
-        _build_spec(session, content, run_id="r7-full",
-                    policy=GenerationPolicy(max_tags=30)), MOCK_LLM, MOCK_EMBEDDER,
-    )
-    assert len(full) > 1
-
-    capped = OpenTagProducer().produce(
-        _build_spec(session, content, run_id="r7-cap",
-                    policy=GenerationPolicy(max_tags=1)), MOCK_LLM, MOCK_EMBEDDER,
-    )
-    assert len(capped) == 1
-
-
 # ---- 层级约束（内部把关 + 层级落库） ----
 
 
@@ -410,7 +394,7 @@ def test_open_two_rounds_use_isolated_scenes_and_share_content_directory_budget(
     frame.write_bytes(b"test frame")
     monkeypatch.setattr(keyframes_mod, "plan_scene_frames",
                         lambda *args, **kwargs: {scenes[0].scene_id: (frame,)})
-    spec = _build_spec(session, content, "two-rounds", GenerationPolicy(max_tags=3, dir_ids=["dir_theme"]))
+    spec = _build_spec(session, content, "two-rounds", GenerationPolicy(dir_ids=["dir_theme"]))
     calls = []
 
     class TwoRoundLLM:
@@ -468,7 +452,7 @@ def test_open_web_candidates_share_judge_and_content_directory_cap(
     content.content.scenes[0].description = "完整的影片证据" * 50
     scenes = [scene.scene_id for scene in content.content.scenes]
     spec = _build_spec(session, content, "web", GenerationPolicy(
-        max_tags=3, max_tags_per_dir=1, dir_ids=["dir_theme"], web_memes_enabled=True,
+        max_tags_per_dir=1, dir_ids=["dir_theme"], web_memes_enabled=True,
     ))
 
     def web_candidate(index, term, level="highlight"):
@@ -791,9 +775,8 @@ def test_open_value_orders_queue(session, content_fixture, mtg_settings):
     assert [tag.tag_name for tag in out] == ["核心标签", "次要标签"]
 
 
-@pytest.mark.parametrize("task_limit", [1, 30])
 def test_content_top_ten_and_final_directory_caps_in_mixed_scope_task(
-        session, content_fixture, mtg_settings, task_limit):
+        session, content_fixture, mtg_settings):
     content = _scene_content(content_fixture, "tt0000062", 4)
     scene = content.content.scenes[0]
     scene.character_ids = ["character-1"]
@@ -802,7 +785,7 @@ def test_content_top_ten_and_final_directory_caps_in_mixed_scope_task(
         {"dir_id": dir_id, "dir_name": dir_id, "dir_type": "dir_dynamic",
          "applicable_scope": "content", "level": 1} for dir_id in content_dirs[1:]
     )])
-    spec = _build_spec(session, content, "mixed-content-quota", GenerationPolicy(max_tags=task_limit))
+    spec = _build_spec(session, content, "mixed-content-quota")
     library = library_index(spec.library, MOCK_EMBEDDER)
     accepted, alignment, cluster_sizes = [], {}, {}
     evidence = [Evidence(scene.scene_id, 0, 1000, "测试证据")]
@@ -820,14 +803,14 @@ def test_content_top_ten_and_final_directory_caps_in_mixed_scope_task(
             alignment[name] = Alignment(BAND_NEW, "新词", cosine=similarity)
 
     add("二阶段低分", "dir_theme", "film", 3, 0.1)
-    add("二阶段高相似度", "dir_theme", "film", 3 if task_limit == 1 else 4, 0.9)
+    add("二阶段高相似度", "dir_theme", "film", 4, 0.9)
     add("一阶段高分", "dir_theme", "scene", 4, 0.25)
     # 库内命中移到 dir_theme，应与其中的新词共享两个名额。
     add("复仇", "dir_scene", "scene", 4, 0.1, matched_id="tag_revenge")
-    # 二阶段库词改挂场景，也按价值竞争任务总额。
+    # 二阶段库词改挂场景，使用二阶段的非全片级配额。
     add("剧情反转", "dir_theme", "film", 3.5, 0.2, matched_id="tag_twist")
     for index, directory in enumerate(content_dirs[1:]):
-        value = 3 if task_limit == 1 or index == 4 else 4
+        value = 3 if index == 4 else 4
         for position in range(2):
             add(f"全片候选{index}-{position}", directory, "film", value, 0.30 + position / 10)
     for directory in ("dir_scene", "dir_char"):
@@ -838,12 +821,9 @@ def test_content_top_ten_and_final_directory_caps_in_mixed_scope_task(
              for candidate, _, _ in accepted}
     tags, _, _, truncated = mtg_pipeline._assign_tag_dirs(
         spec, content, library, spec.library, accepted, plans, alignment, [],
-        stage_limits=mtg_pipeline._plan_generation_limits(spec, content),
+        stage_limits=mtg_pipeline._plan_generation_limits(content),
         cluster_sizes=cluster_sizes,
     )
-    if task_limit == 1:
-        assert [tag.tag_name for tag in tags] == ["复仇"]
-        return
     content_tags = [tag for tag in tags if tag.target_type == "content"]
     assert len(content_tags) == 10
     assert [(tag.tag_name, tag.origin) for tag in content_tags[:2]] == [
