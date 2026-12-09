@@ -41,6 +41,7 @@ interface ResultRow {
   result: GenerationRunResult
   directoryLabel: string
   reasonText: string | null
+  score: number | null
   sources: CandidateSource[]
 }
 
@@ -109,9 +110,10 @@ export default function TaskTagResults({
       result,
       directoryLabel,
       reasonText,
+      score: isOpen ? computeOpenNovelty(result.relevance_score) : result.relevance_score ?? null,
       sources: result.candidate_sources?.length ? result.candidate_sources : extras.source ? [extras.source] : [],
     }
-  })
+  }).sort((a, b) => (b.score ?? -Infinity) - (a.score ?? -Infinity))
 
   const selected = rows.find((row) => row.key === selectedKey) ?? null
   const selectedEvidence = selected?.result.evidence ?? []
@@ -167,15 +169,9 @@ export default function TaskTagResults({
       key: 'relevance_score',
       width: '8%',
       align: 'right',
-      render: (_, { result }) => {
-        const score = isOpen
-          ? computeOpenNovelty(result.relevance_score)
-          : result.relevance_score
-        if (score == null) {
-          return <Text type="secondary">—</Text>
-        }
-        return <span className="ui-num">{score.toFixed(2)}</span>
-      },
+      render: (_, { score }) => score === null
+        ? <Text type="secondary">—</Text>
+        : <span className="ui-num">{score.toFixed(2)}</span>,
     },
     {
       title: '置信度',

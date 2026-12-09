@@ -60,23 +60,6 @@ interface MergeFormValues {
   comment?: string
 }
 
-/** 排序规则：闭环标签按相关度从高到低排列（null 置后）；混合视图中闭环条目保持内部按相关度降序。 */
-function sortReviewRows(rows: ReviewItem[], activeOrigin: string | undefined): ReviewItem[] {
-  const byRelevanceDesc = (a: ReviewItem, b: ReviewItem) => {
-    if (a.relevance === null && b.relevance === null) return a.id - b.id
-    if (a.relevance === null) return 1
-    if (b.relevance === null) return -1
-    if (b.relevance !== a.relevance) return b.relevance - a.relevance
-    return a.id - b.id
-  }
-  if (activeOrigin === 'closed') {
-    return [...rows].sort(byRelevanceDesc)
-  }
-  const closedSorted = rows.filter((r) => r.origin === 'closed').sort(byRelevanceDesc)
-  let closedIdx = 0
-  return rows.map((row) => (row.origin === 'closed' ? closedSorted[closedIdx++] : row))
-}
-
 export default function ReviewCenter() {
   const [items, setItems] = useState<ReviewItem[]>([])
   const [total, setTotal] = useState(0)
@@ -144,12 +127,10 @@ export default function ReviewCenter() {
       : ALL_MOVIES_KEY
 
   const visibleRows = useMemo(() => {
-    const base =
-      effectiveAssetKey === ALL_MOVIES_KEY
+    return effectiveAssetKey === ALL_MOVIES_KEY
         ? items
         : (groups.find((g) => g.assetId === effectiveAssetKey)?.rows ?? [])
-    return sortReviewRows(base, origin)
-  }, [effectiveAssetKey, groups, items, origin])
+  }, [effectiveAssetKey, groups, items])
 
   useEffect(() => {
     let cancelled = false

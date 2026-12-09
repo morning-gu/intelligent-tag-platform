@@ -475,6 +475,31 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
 })
 
 describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化审计）', () => {
+  it.each([
+    ['open', ['低相关样例', '高相关样例', '暂无分数']],
+    ['closed', ['高相关样例', '低相关样例', '暂无分数']],
+    ['websearch', ['高相关样例', '低相关样例', '暂无分数']],
+  ])('%s 任务按展示分数降序排列，空值置后', async (mode, expected) => {
+    const detail = { ...CLOSED_DETAIL, mode }
+    mockApis({
+      runs: [{ ...RUNS[0], mode }],
+      detail,
+      results: [
+        { ...RESULTS[0], candidate_description: null, tag_name: '暂无分数', relevance_score: null },
+        { ...RESULTS[0], candidate_description: null, tag_name: '低相关样例', relevance_score: 0.2 },
+        { ...RESULTS[0], candidate_description: null, tag_name: '高相关样例', relevance_score: 0.8 },
+      ],
+    })
+    renderGenerationTasks()
+
+    fireEvent.click((await screen.findByText('教父')).closest('tr')!)
+    const section = await screen.findByLabelText('任务详情')
+    await within(section).findByText('暂无分数')
+    const names = within(section).getAllByRole('row').slice(1)
+      .map((row) => within(row).getAllByRole('cell')[0].textContent)
+    expect(names).toEqual(expected)
+  })
+
   it('闭环任务详情只展示相关度数值无档位标签，抽屉中场景只保留理由不展示场景原文', async () => {
     mockApis({ runs: STABLE_RUNS })
     renderGenerationTasks()

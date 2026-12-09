@@ -7,7 +7,7 @@
 
 - `submit_review`       单条审核四动作（apply_review 服务调用 + 行摘要装配）
 - `submit_review_batch` 批量审核逐条独立执行（失败不中断、per-item detail）
-- `list_review_queue`   审核中心列表（八筛选参数、confidence 升序、分页）
+- `list_review_queue`   审核中心列表（八筛选参数、confidence 降序、分页）
 - `get_review_filters`  筛选下拉（库内 tag_types/dirs + 契约固定枚举）
 
 错误映射随逻辑下沉本层原样保留：单条 404（行不存在）/409（ConflictError：
@@ -198,7 +198,7 @@ def list_review_queue(
     资产 join 退役——该列为空即显示空，无回退）；
     库内标签名与类型经 try_load_library 的库视图解析（`_tag_info`，非 SQL
     join）；mode 与 origin 同义（行的产出来源即任务模式）；默认
-    confidence 升序（低分先审，无置信度行置后）；page/page_size 分页，
+    confidence 降序（无置信度行置后）；page/page_size 分页，
     total 为过滤后总数；未知筛选值一律空列表（不报错）。
     """
     library = try_load_library()
@@ -245,20 +245,9 @@ def list_review_queue(
             query = query.filter(PreAssetTag.candidate_dir_id == dir_id)
 
     total = query.count()
-    # 闭环标签按相关度降序排列（高相关度优先审阅）；其余维持置信度升序
-    if origin == "closed" or mode == "closed":
-        order_clauses = (
-            nullslast(PreAssetTag.relevance_score.desc()),
-            PreAssetTag.id.asc(),
-        )
-    else:
-        order_clauses = (
-            nullslast(PreAssetTag.confidence.asc()),
-            PreAssetTag.id.asc(),
-        )
     rows = (
         query
-        .order_by(*order_clauses)
+        .order_by(nullslast(PreAssetTag.confidence.desc()), PreAssetTag.id.asc())
         .offset((page - 1) * page_size)
         .limit(page_size)
         .all()

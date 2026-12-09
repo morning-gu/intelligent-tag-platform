@@ -105,7 +105,7 @@ export interface ReviewItemQuery {
   page_size?: number
 }
 
-/** 审核列表：后端默认 confidence 升序（低分先审），page/page_size 分页。 */
+/** 审核列表：后端默认 confidence 降序（空值置后），page/page_size 分页。 */
 export function fetchReviewItems(query: ReviewItemQuery = {}): Promise<ReviewItemsResponse> {
   const search = buildSearchParams(query).toString()
   return apiFetch<ReviewItemsResponse>(`/api/v1/review/items${search ? `?${search}` : ''}`)

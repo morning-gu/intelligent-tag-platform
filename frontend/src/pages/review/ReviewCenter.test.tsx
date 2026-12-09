@@ -227,20 +227,6 @@ describe('ReviewCenter 审核中心', () => {
     )
   })
 
-  it('闭环任务标签按相关度从高到低排列', async () => {
-    const lowClosed: ReviewItem = { ...ROW_A, id: 10, tag_name: '低相关标签', relevance: 0.58 }
-    const highClosed: ReviewItem = { ...ROW_A, id: 11, tag_name: '高相关标签', relevance: 0.93 }
-    const midClosed: ReviewItem = { ...ROW_A, id: 12, tag_name: '中相关标签', relevance: 0.74 }
-    mockApis({ items: { items: [lowClosed, midClosed, highClosed], total: 3, page: 1 } })
-    renderReviewCenter()
-
-    await screen.findByText('高相关标签')
-    const cards = screen.getAllByRole('article')
-    expect(cards[0]).toHaveTextContent('高相关标签')
-    expect(cards[1]).toHaveTextContent('中相关标签')
-    expect(cards[2]).toHaveTextContent('低相关标签')
-  })
-
   it('目录筛选：选择目录后携带 dir_id= 重新拉取', async () => {
     mockApis()
     renderReviewCenter()
