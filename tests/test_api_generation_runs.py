@@ -311,13 +311,10 @@ def test_run_open_policy_recorded_in_meta_and_audit(client, tmp_path, monkeypatc
     assert audit["params"]["web_memes_enabled"] is True
     assert audit["params"]["web_memes_provider"] == "bocha"
 
-    # 启用热梗但未显式指定引擎：沿用服务默认配置
+    # 启用热梗时必须显式指定引擎
     resp = _post_run(client, dataset_root, mode="open", web_memes_enabled=True)
-    assert resp.status_code == 200, resp.text
-    meta = json.loads((_run_dir(client, resp.json()["run_id"]) / "meta.json")
-                      .read_text(encoding="utf-8"))
-    assert meta["policy"]["web_memes_enabled"] is True
-    assert meta["policy"]["web_memes_provider"] == client.app.state.settings.mtg_web_memes_provider
+    assert resp.status_code == 422, resp.text
+    assert "请选择搜索引擎" in resp.json()["detail"]
 
     # 缺省合批：settings 值（4/3）随默认策略并进 policy；热梗关闭时引擎留空
     resp = _post_run(client, dataset_root, mode="open")
@@ -580,14 +577,12 @@ def test_post_run_batch_and_web_memes_only_for_open_422(client, tmp_path):
     assert resp.status_code == 422
 
 
-def test_post_run_open_batch_defaults_endpoint_kept(client, monkeypatch):
-    """open-batch-defaults 端点保留（前端表单默认值，含热梗默认搜索引擎）。"""
-    monkeypatch.setattr(client.app.state.settings, "mtg_web_memes_provider", "bocha")
+def test_post_run_open_batch_defaults_endpoint_kept(client):
+    """open-batch-defaults 仍提供合批和热梗开关默认值。"""
     resp = client.get("/api/v1/generation/open-batch-defaults")
     assert resp.status_code == 200
     body = resp.json()
-    assert set(body.keys()) == {"scenes", "directories", "web_memes_enabled", "web_memes_provider"}
-    assert body["web_memes_provider"] == "bocha"
+    assert set(body.keys()) == {"scenes", "directories", "web_memes_enabled"}
 
 
 # ---------------------------------------------------------------- 失败路径

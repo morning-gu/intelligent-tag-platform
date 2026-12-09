@@ -23,8 +23,6 @@
 与 /asset-tags/*）消费。
 """
 
-from typing import Literal
-
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -54,7 +52,6 @@ class OpenGenerationDefaults(BaseModel):
     scenes: int
     directories: int
     web_memes_enabled: bool = False
-    web_memes_provider: Literal["qianfan", "bocha"] = "qianfan"
 
 
 @router.get("/generation/open-batch-defaults", response_model=OpenGenerationDefaults)
@@ -64,7 +61,6 @@ def get_open_batch_defaults(
     return OpenGenerationDefaults(
         scenes=settings.mtg_scene_batch_size,
         directories=settings.mtg_directory_batch_size,
-        web_memes_provider=settings.mtg_web_memes_provider,
     )
 
 

@@ -733,7 +733,7 @@ def _build_report(settings: Settings, spec: GenerationSpec, llm, contents,
             "max_film_tags": limits.film_limit,
             "web_memes_enabled": spec.policy.web_memes_enabled is True,
             "web_memes_provider": (
-                settings.mtg_web_memes_provider
+                spec.policy.web_memes_provider
                 if spec.policy.web_memes_enabled is True else None
             ),
             "web_exempt_from_non_content_output_caps": True,
@@ -840,17 +840,12 @@ def run_open_generation(spec: GenerationSpec, llm, embedder,
 def _run_open_generation(spec: GenerationSpec, llm, embedder, judge_client,
                          settings: Settings,
                          report_dir: Path) -> list[ProducedTag]:
-    updates: dict = {}
     batch = spec.policy.generation_batch
     if batch is not None:
-        updates.update(
-            mtg_scene_batch_size=batch.scenes,
-            mtg_directory_batch_size=batch.directories,
-        )
-    if spec.policy.web_memes_provider is not None:
-        updates["mtg_web_memes_provider"] = spec.policy.web_memes_provider
-    if updates:
-        settings = settings.model_copy(update=updates)
+        settings = settings.model_copy(update={
+            "mtg_scene_batch_size": batch.scenes,
+            "mtg_directory_batch_size": batch.directories,
+        })
     started = time.monotonic()
     contents = spec.content
 
@@ -898,7 +893,8 @@ def _run_open_generation(spec: GenerationSpec, llm, embedder, judge_client,
     film_client = _sample_client(
         spec, llm, "generation_film", partial(build_generation_template, "film"))
     web = start_web_search(settings, contents, dir_hint, llm,
-                           enabled=spec.policy.web_memes_enabled is True)
+                           enabled=spec.policy.web_memes_enabled is True,
+                           provider=spec.policy.web_memes_provider)
     try:
         runs, merged = timed_stage(
             "generation", generate_directory_candidates, scene_client, film_client, contents, frames, modalities, directories=dir_hint,

@@ -222,9 +222,8 @@ def _merge_policy(body: GenerationRunRequest,
 
     合批配置/热梗选项只适用于 open（其余 422）；policy 缺省 None 时
     open 用默认策略 + settings 合批缺省；web_memes_enabled 三态归并
-    （请求 > policy 字段 > False）；web_memes_provider 启用热梗搜索时
-    归并（请求 > policy 字段 > settings.mtg_web_memes_provider），未启用
-    时置 None。
+    （请求 > policy 字段 > False）；启用热梗搜索时必须指定引擎
+    （请求 > policy 字段），未启用时置 None。
     """
     policy = body.policy
     generation_batch = body.generation_batch
@@ -245,11 +244,12 @@ def _merge_policy(body: GenerationRunRequest,
     if body.mode == "open":
         batch = generation_batch or OpenGenerationBatch.from_settings(settings)
         enabled = web_memes_enabled is True
-        resolved_provider = (web_memes_provider or settings.mtg_web_memes_provider) if enabled else None
+        if enabled and web_memes_provider is None:
+            raise HTTPException(status_code=422, detail="开启网络热梗搜索时请选择搜索引擎")
         policy = replace(policy or GenerationPolicy(),
                          generation_batch=batch,
                          web_memes_enabled=enabled,
-                         web_memes_provider=resolved_provider)
+                         web_memes_provider=web_memes_provider if enabled else None)
     elif web_memes_enabled is not None:
         raise HTTPException(status_code=422,
                             detail="网络热梗搜索开关只适用于开放生成")

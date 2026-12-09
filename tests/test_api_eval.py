@@ -1487,7 +1487,7 @@ def test_open_run_end_to_end(client):
 
 @pytest.mark.parametrize("web_options, web_status, expected_provider", [
     ({}, "disabled", None),
-    ({"web_memes_enabled": True}, "skipped", "qianfan"),
+    ({"web_memes_enabled": True, "web_memes_provider": "qianfan"}, "skipped", "qianfan"),
     ({"web_memes_enabled": True, "web_memes_provider": "bocha"}, "skipped", "bocha"),
 ])
 def test_open_eval_records_batch_and_web_options(
@@ -1518,6 +1518,9 @@ def test_open_eval_records_batch_and_web_options(
     assert _open_start_run(
         client, web_memes_enabled=True, web_memes_provider="invalid",
     ).status_code == 422
+    missing_provider = _open_start_run(client, web_memes_enabled=True)
+    assert missing_provider.status_code == 422
+    assert "请选择搜索引擎" in missing_provider.text
 
 
 def test_open_report_falls_back_to_live(client):
