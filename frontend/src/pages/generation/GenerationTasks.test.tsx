@@ -261,18 +261,36 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-describe('GenerationTasks 内容打标页（单影片全宽任务列表）', () => {
-  it('按「任务即影片」展示任务列表（无完成 x/x 批量进度），默认下方展示首条任务详情', async () => {
+describe('GenerationTasks 内容打标页（单影片任务列表与行内展开详情）', () => {
+  it('按指定顺序展示任务列表列且默认折叠，点击行后向下展开任务详情', async () => {
     mockApis()
     renderGenerationTasks()
 
     const listSection = await screen.findByLabelText('生成任务列表')
     const row1 = (await within(listSection).findByText('教父')).closest('tr')!
+
+    // 表头列顺序：Run ID、影片名称、产出标签数、任务模式、当前状态、开始时间、结束时间
+    const headers = within(listSection)
+      .getAllByRole('columnheader')
+      .map((el) => el.textContent?.trim())
+      .filter((text) => Boolean(text))
+    expect(headers).toEqual([
+      'Run ID',
+      '影片名称',
+      '产出标签数',
+      '任务模式',
+      '当前状态',
+      '开始时间',
+      '结束时间',
+    ])
+
+    expect(row1).toHaveTextContent('run-20261208-120000-aa01')
     expect(row1).toHaveTextContent('tt0068646')
     expect(row1).toHaveTextContent('闭环')
     expect(row1).toHaveTextContent('已成功')
     expect(row1).toHaveTextContent('2 条')
     expect(row1).toHaveTextContent('2026-12-08 08:30:00')
+    expect(row1).toHaveTextContent('2026-12-08 08:30:05')
     expect(row1).not.toHaveTextContent(/完成\s*\d+\s*\//)
 
     const row2 = within(listSection).getByText('肖申克的救赎').closest('tr')!
@@ -280,7 +298,11 @@ describe('GenerationTasks 内容打标页（单影片全宽任务列表）', () 
     expect(row2).toHaveTextContent('已失败')
     expect(row2).toHaveTextContent('ValueError: 数据集读取失败')
 
-    // 详情区在下方全宽呈现
+    // 默认折叠：未点击任务前不渲染任务详情
+    expect(screen.queryByLabelText('任务详情')).not.toBeInTheDocument()
+
+    // 点击任务行向下展开详情
+    fireEvent.click(row1)
     const detailSection = await screen.findByLabelText('任务详情')
     expect(within(detailSection).getByText('2026-12-08 08:30:05')).toBeInTheDocument()
     expect(within(detailSection).queryByText(/完成\s*\d+\s*\//)).not.toBeInTheDocument()
@@ -399,10 +421,11 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
 })
 
 describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化审计）', () => {
-  it('统一展示标签/目录路径/粒度/相关度/置信度/生成原因/场景证据，无明细列、无多余跳转，点击场景证据弹右侧抽屉', async () => {
+  it('闭环任务详情只展示相关度数值无档位标签，抽屉中场景只保留理由不展示场景原文', async () => {
     mockApis({ runs: STABLE_RUNS })
     renderGenerationTasks()
 
+    fireEvent.click((await screen.findByText('教父')).closest('tr')!)
     const detailSection = await screen.findByLabelText('任务详情')
     // 双 Tab：标签展示 + 审计
     expect(await within(detailSection).findByRole('tab', { name: /标签展示/ })).toHaveAttribute(
@@ -412,12 +435,13 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
     expect(within(detailSection).getByRole('tab', { name: '审计' })).toBeInTheDocument()
     expect(within(detailSection).queryByText('明细')).not.toBeInTheDocument()
 
-    // 目录显示名称/路径而非裸 id
+    // 目录显示名称/路径而非裸 id，只展示数值不展示高/中/低相关标签
     const tagRow = (await within(detailSection).findByText('主角争执')).closest('tr')!
     expect(within(tagRow).getByText('内容特征标签/主题')).toBeInTheDocument()
     expect(within(tagRow).queryByText('dir_theme')).not.toBeInTheDocument()
     expect(within(tagRow).getByText('整片')).toBeInTheDocument()
     expect(within(tagRow).getByText('0.87')).toBeInTheDocument()
+    expect(within(tagRow).queryByText(/高相关|中相关|低相关/)).not.toBeInTheDocument()
     expect(within(tagRow).getByText('0.92')).toBeInTheDocument()
     expect(within(tagRow).getByText('贯穿全片的对抗主线')).toBeInTheDocument()
 
@@ -425,18 +449,19 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
     fireEvent.click(within(tagRow).getByText('主角争执'))
     expect(screen.queryByText('资产详情占位')).not.toBeInTheDocument()
 
-    // 点击场景证据打开右侧抽屉展示场景描述与全文
+    // 点击场景证据打开右侧抽屉：闭环只保留理由，不展示 scene_text 场景内容
     fireEvent.click(within(tagRow).getByRole('button', { name: '查看主角争执的 1 段场景证据' }))
     const drawer = await screen.findByRole('dialog')
     expect(within(drawer).getByText('主角争执推搡')).toBeInTheDocument()
     expect(within(drawer).getByText('01:05 - 01:11')).toBeInTheDocument()
-    expect(within(drawer).getByText('主角推门走进房间，两人因家族事务发生争执。')).toBeInTheDocument()
+    expect(within(drawer).queryByText('主角推门走进房间，两人因家族事务发生争执。')).not.toBeInTheDocument()
   })
 
   it('闭环任务「审计」Tab 展示召回漏斗、候选踪迹与置信度三分量明细', async () => {
     mockApis({ runs: [RUNS[0]], detail: CLOSED_DETAIL })
     renderGenerationTasks()
 
+    fireEvent.click((await screen.findByText('教父')).closest('tr')!)
     const detailSection = await screen.findByLabelText('任务详情')
     fireEvent.click(await within(detailSection).findByRole('tab', { name: '审计' }))
 
@@ -447,17 +472,39 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
     expect(within(detailSection).getByText('门控丢弃')).toBeInTheDocument()
   })
 
-  it('开放任务「审计」Tab 展示 Judge 漏斗与生产审计明细，且标签展示共用统一七列表', async () => {
+  it('开放任务表内不展示标签释义、只展示新颖度数值，抽屉展示完整释义/原因与剧情概括（不含台词原文）', async () => {
     const openRun: GenerationRunMeta = {
       ...RUNS[1],
       status: 'succeeded',
       error: null,
     }
+    const openResults: GenerationRunResult[] = [
+      {
+        ...RESULTS[0],
+        asset_id: 'tt0111161',
+        asset_name: '肖申克的救赎',
+        candidate_description: '面向绝境仍坚持希望的精神内核',
+        evidence: [
+          {
+            scene_id: 's2',
+            start_ms: 65_000,
+            end_ms: 71_000,
+            description: '安迪在狱中播响歌剧，众人抬头凝听。',
+          },
+        ],
+      },
+    ]
     mockApis({
       runs: [openRun],
+      results: openResults,
       detail: {
         ...openRun,
         progress: [{ asset_id: 'tt0111161', ok: true, produced: 1, error: null, elapsed_ms: 800 }],
+        scene_text: {
+          tt0111161: {
+            s2: '- s2 [65000-71000] 安迪在狱中播响歌剧，众人抬头凝听。\n  氛围：振奋\n  台词：瑞德：我至今不知道那两个意大利女人在唱什么。',
+          },
+        },
         audit: {
           tt0111161: {
             merged: [{ tag: '希望救赎', candidate_id: 'c1', stage: 2, generation_reason: '越狱与信念' }],
@@ -470,12 +517,26 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
     })
     renderGenerationTasks()
 
+    fireEvent.click((await screen.findByText('肖申克的救赎')).closest('tr')!)
     const detailSection = await screen.findByLabelText('任务详情')
     expect(await within(detailSection).findByRole('tab', { name: /标签展示/ })).toBeInTheDocument()
-    // 开放任务详情页将「相关度」替换为「新颖度」（0.87 -> 1 - 0.87^3 = 0.34）
+    // 开放任务详情页将「相关度」替换为「新颖度」（0.87 -> 1 - 0.87^3 = 0.34），不显示高/中/低档位
     expect(within(detailSection).getByRole('columnheader', { name: '新颖度' })).toBeInTheDocument()
     expect(within(detailSection).queryByRole('columnheader', { name: '相关度' })).not.toBeInTheDocument()
     expect(within(detailSection).getByText('0.34')).toBeInTheDocument()
+    expect(within(detailSection).queryByText(/高新颖|中新颖|低新颖/)).not.toBeInTheDocument()
+    // 开放任务列表内不展示标签释义，生成原因保持单行省略样式
+    expect(within(detailSection).queryByText('面向绝境仍坚持希望的精神内核')).not.toBeInTheDocument()
+    expect(within(detailSection).getByText('贯穿全片的对抗主线')).toHaveClass('task-tag-ellipsis')
+
+    // 侧边抽屉完整展示释义、生成原因与场景剧情概括，不展示台词原文
+    fireEvent.click(within(detailSection).getByRole('button', { name: '查看主角争执的 1 段场景证据' }))
+    const drawer = await screen.findByRole('dialog')
+    expect(within(drawer).getByText('面向绝境仍坚持希望的精神内核')).toBeInTheDocument()
+    expect(within(drawer).getByText('贯穿全片的对抗主线')).toBeInTheDocument()
+    expect(within(drawer).getByText('安迪在狱中播响歌剧，众人抬头凝听。')).toBeInTheDocument()
+    expect(within(drawer).queryByText(/台词：|意大利女人/)).not.toBeInTheDocument()
+
     fireEvent.click(within(detailSection).getByRole('tab', { name: '审计' }))
     expect(await within(detailSection).findByLabelText('生成口径')).toBeInTheDocument()
     expect(within(detailSection).getByText('4 × 3')).toBeInTheDocument()
@@ -520,6 +581,7 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
     })
     renderGenerationTasks()
 
+    fireEvent.click((await screen.findByText('教父')).closest('tr')!)
     const detailSection = await screen.findByLabelText('任务详情')
     fireEvent.click(await within(detailSection).findByRole('tab', { name: '审计' }))
     expect(await within(detailSection).findByText('博查')).toBeInTheDocument()

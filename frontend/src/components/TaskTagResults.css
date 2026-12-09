@@ -17,6 +17,14 @@
   white-space: nowrap;
 }
 
+.task-tag-reason {
+  max-width: 320px;
+}
+
+.task-tag-nowrap {
+  white-space: nowrap;
+}
+
 .task-tag-drawer-section {
   display: flex;
   flex-direction: column;

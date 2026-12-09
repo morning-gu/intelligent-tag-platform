@@ -1,15 +1,40 @@
-import { Button, Descriptions, Drawer, Space, Table, Tag, Typography } from 'antd'
+import { Button, Descriptions, Drawer, Space, Table, Tag, Tooltip, Typography } from 'antd'
 import type { TableProps } from 'antd'
 import { useState } from 'react'
 import type { OpenMovieAudit } from '../api/evalOpen'
 import type { GenerationRunResult } from '../api/generationRuns'
 import { formatTimestamp } from '../api/review'
 import { TARGET_TYPE_LABELS } from '../shared/labels'
-import { computeOpenNovelty, getNoveltyMeta, getRelevanceMeta } from '../shared/novelty'
+import { computeOpenNovelty } from '../shared/novelty'
 import { WebMemeEvidence } from './CandidateSourceTags'
 import './TaskTagResults.css'
 
 const { Text, Paragraph } = Typography
+
+const NOWRAP_CELL = { className: 'task-tag-nowrap' }
+const SCENE_METADATA_PREFIX = /^(?:台词|氛围|人物情绪|地点|音乐)\s*[:：]/
+
+/**
+ * 开放任务场景剧情概括提取：
+ * - 优先使用证据自带的 description（后端由 scene.description 写入），并过滤可能混入的台词/元数据行；
+ * - 若 description 为空且存在 scene_text，仅提取首行剧情概括并去掉 `- s1 [0-1000]` 头部，绝不展示台词原文。
+ */
+function extractOpenSceneSummary(description?: string | null, rawSceneText?: string): string {
+  const cleanedDescription = (description ?? '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line !== '' && !SCENE_METADATA_PREFIX.test(line))
+    .join(' ')
+    .trim()
+  if (cleanedDescription) return cleanedDescription
+  if (!rawSceneText) return ''
+  const firstLine = rawSceneText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line !== '' && !SCENE_METADATA_PREFIX.test(line))
+  if (!firstLine) return ''
+  return firstLine.replace(/^-\s*\S+\s*\[\d+-\d+\]\s*/, '').trim()
+}
 
 interface ResultRow {
   key: string
@@ -93,11 +118,12 @@ export default function TaskTagResults({
     {
       title: '标签',
       key: 'tag',
-      width: 170,
+      onHeaderCell: () => NOWRAP_CELL,
+      onCell: () => NOWRAP_CELL,
       render: (_, { result }) => (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
           <Text strong>{result.tag_name}</Text>
-          {result.candidate_description && (
+          {!isOpen && result.candidate_description && (
             <Text type="secondary" style={{ fontSize: 12 }}>
               {result.candidate_description}
             </Text>
@@ -108,7 +134,8 @@ export default function TaskTagResults({
     {
       title: '目录',
       key: 'directory',
-      width: 210,
+      onHeaderCell: () => NOWRAP_CELL,
+      onCell: () => NOWRAP_CELL,
       render: (_, row) =>
         row.directoryLabel === '未归属' ? (
           <Text type="secondary">未归属</Text>
@@ -119,7 +146,8 @@ export default function TaskTagResults({
     {
       title: '粒度',
       key: 'target',
-      width: 82,
+      onHeaderCell: () => NOWRAP_CELL,
+      onCell: () => NOWRAP_CELL,
       render: (_, { result }) => (
         <Tag color={result.target_type === 'content' ? 'default' : 'cyan'} style={{ marginInlineEnd: 0 }}>
           {TARGET_TYPE_LABELS[result.target_type] ?? result.target_type}
@@ -129,7 +157,9 @@ export default function TaskTagResults({
     {
       title: isOpen ? '新颖度' : '相关度',
       key: 'relevance_score',
-      width: 126,
+      align: 'right',
+      onHeaderCell: () => NOWRAP_CELL,
+      onCell: () => NOWRAP_CELL,
       render: (_, { result }) => {
         const score = isOpen
           ? computeOpenNovelty(result.relevance_score)
@@ -137,29 +167,15 @@ export default function TaskTagResults({
         if (score == null) {
           return <Text type="secondary">—</Text>
         }
-        const meta = isOpen ? getNoveltyMeta(score) : getRelevanceMeta(score)
-        return (
-          <span
-            className="ui-score-meter"
-            style={{
-              color: meta.color,
-              background: meta.bg,
-              borderColor: meta.border,
-            }}
-          >
-            <strong className="ui-num" style={{ fontSize: 12.5 }}>
-              {score.toFixed(2)}
-            </strong>
-            <span style={{ fontSize: 11, fontWeight: 600 }}>{meta.label}</span>
-          </span>
-        )
+        return <span className="ui-num">{score.toFixed(2)}</span>
       },
     },
     {
       title: '置信度',
       key: 'confidence',
-      width: 82,
       align: 'right',
+      onHeaderCell: () => NOWRAP_CELL,
+      onCell: () => NOWRAP_CELL,
       render: (_, { result }) => (
         <span className="ui-num">
           {result.confidence != null ? result.confidence.toFixed(2) : '—'}
@@ -171,7 +187,9 @@ export default function TaskTagResults({
       key: 'generation_reason',
       render: (_, row) =>
         row.reasonText ? (
-          <span>{row.reasonText}</span>
+          <Tooltip title={row.reasonText} placement="topLeft">
+            <span className="task-tag-ellipsis task-tag-reason">{row.reasonText}</span>
+          </Tooltip>
         ) : (
           <Text type="secondary">—</Text>
         ),
@@ -179,8 +197,9 @@ export default function TaskTagResults({
     {
       title: '场景证据',
       key: 'evidence',
-      width: 96,
       align: 'center',
+      onHeaderCell: () => NOWRAP_CELL,
+      onCell: () => NOWRAP_CELL,
       render: (_, row) => {
         const count = row.result.evidence.length
         const hasWebMemes = (row.result.web_memes?.length ?? 0) > 0
@@ -208,6 +227,18 @@ export default function TaskTagResults({
             </Button>
           )
         }
+        if (isOpen && (row.result.candidate_description || row.reasonText)) {
+          return (
+            <Button
+              size="small"
+              type="link"
+              aria-label={`查看${row.result.tag_name}的详情`}
+              onClick={() => setSelectedKey(row.key)}
+            >
+              详情
+            </Button>
+          )
+        }
         return <Text type="secondary">—</Text>
       },
     },
@@ -218,17 +249,17 @@ export default function TaskTagResults({
       <Table<ResultRow>
         rowKey="key"
         size="small"
-        tableLayout="fixed"
+        tableLayout="auto"
         columns={columns}
         dataSource={rows}
-        scroll={{ x: 860 }}
+        scroll={{ x: 'max-content' }}
         locale={{ emptyText: '暂无标签产出' }}
         pagination={rows.length > 20 ? { pageSize: 20, showSizeChanger: false } : false}
         rowClassName={(row) => (row.key === selected?.key ? 'task-tag-selected' : '')}
       />
 
       <Drawer
-        title={selected ? `${selected.result.tag_name} · 场景证据` : '场景证据'}
+        title={selected ? `${selected.result.tag_name} · 详情` : '详情'}
         open={selected !== null}
         mask={false}
         size="min(560px, 100vw)"
@@ -260,50 +291,45 @@ export default function TaskTagResults({
               <section className="task-tag-drawer-section" aria-label="场景证据">
                 <Text strong>{`场景证据（${selectedEvidence.length}）`}</Text>
                 <div className="ui-evidence-list" style={{ marginTop: 8 }}>
-                  {selectedEvidence.map((ev, index) => (
-                    <article
-                      key={`${ev.scene_id}-${ev.start_ms}-${index}`}
-                      className="ui-subpanel"
-                      style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 6 }}
-                    >
-                      {ev.url ? (
-                        <a
-                          href={ev.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          style={{ fontSize: 12.5, wordBreak: 'break-all' }}
-                        >
-                          {ev.url}
-                        </a>
-                      ) : (
-                        <Space wrap size={8}>
-                          <Tag color="geekblue" className="ui-mono" style={{ marginInlineEnd: 0 }}>
-                            {ev.scene_id}
-                          </Tag>
-                          <Text type="secondary" className="ui-mono" style={{ fontSize: 12 }}>
-                            {`${formatTimestamp(ev.start_ms)} - ${formatTimestamp(ev.end_ms)}`}
-                          </Text>
-                        </Space>
-                      )}
-                      <Paragraph style={{ marginBottom: 0, fontSize: 13 }}>
-                        {ev.description}
-                      </Paragraph>
-                      {!ev.url && selectedSceneMap?.[ev.scene_id] && (
-                        <Paragraph
-                          type="secondary"
-                          style={{
-                            marginBottom: 0,
-                            fontSize: 12.5,
-                            paddingTop: 6,
-                            borderTop: '1px solid var(--border-light)',
-                            whiteSpace: 'pre-wrap',
-                          }}
-                        >
-                          {selectedSceneMap[ev.scene_id]}
-                        </Paragraph>
-                      )}
-                    </article>
-                  ))}
+                  {selectedEvidence.map((ev, index) => {
+                    const bodyText = ev.url
+                      ? ev.description
+                      : isOpen
+                        ? extractOpenSceneSummary(ev.description, selectedSceneMap?.[ev.scene_id])
+                        : ev.description
+                    return (
+                      <article
+                        key={`${ev.scene_id}-${ev.start_ms}-${index}`}
+                        className="ui-subpanel"
+                        style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 6 }}
+                      >
+                        {ev.url ? (
+                          <a
+                            href={ev.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            style={{ fontSize: 12.5, wordBreak: 'break-all' }}
+                          >
+                            {ev.url}
+                          </a>
+                        ) : (
+                          <Space wrap size={8}>
+                            <Tag color="geekblue" className="ui-mono" style={{ marginInlineEnd: 0 }}>
+                              {ev.scene_id}
+                            </Tag>
+                            <Text type="secondary" className="ui-mono" style={{ fontSize: 12 }}>
+                              {`${formatTimestamp(ev.start_ms)} - ${formatTimestamp(ev.end_ms)}`}
+                            </Text>
+                          </Space>
+                        )}
+                        {bodyText && (
+                          <Paragraph style={{ marginBottom: 0, fontSize: 13 }}>
+                            {bodyText}
+                          </Paragraph>
+                        )}
+                      </article>
+                    )
+                  })}
                 </div>
               </section>
             )}

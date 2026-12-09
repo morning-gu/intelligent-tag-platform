@@ -1484,6 +1484,18 @@ details details {
 .ui-meta-val {
   color: var(--ink-primary);
   font-weight: 500;
+  white-space: nowrap;
+}
+
+.ui-nowrap {
+  white-space: nowrap;
+}
+
+.ui-expanded-detail {
+  padding: 12px 16px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
 }
 
 /* 响应断点扩展 */
