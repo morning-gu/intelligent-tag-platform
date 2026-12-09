@@ -1,6 +1,6 @@
 // 工作台总览：四栏独立 KPI 指标卡（含通过/驳回可视化比例条与一键跳转审核）
 // + 非对称双栏分析视图（目录覆盖主图 + 置信度分布图）。
-import { Alert, Button, Empty, Progress, Spin, Typography } from 'antd'
+import { Alert, Button, Empty, Progress, Spin } from 'antd'
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import BarChart from '../components/BarChart'
