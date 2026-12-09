@@ -157,10 +157,12 @@ def test_empty_leaf_directory_marked_is_dir_stays_directory(session):
 
 
 def test_dir_type_values_normalized_on_insert(session):
-    """dir_type 行值：合法枚举（含 dir_asset）按行落库，非法归一回默认。"""
+    """dir_type 行值：合法枚举（含 dir_asset/dir_online）按行落库，非法归一回默认。"""
     res = run_governance([
         TagRow(None, "搜索关键词", "val_fixed", "联网搜索来源", None, [],
                None, None, dir_type="dir_asset", is_dir=True),
+        TagRow(None, "获奖荣誉", "val_fixed", "联网搜索产出落点", None, [],
+               None, None, dir_type="dir_online", is_dir=True),
         TagRow(None, "手维护目录", "val_fixed", "", None, [],
                None, None, dir_type="dir_hybrid", is_dir=True),
         TagRow(None, "缺省目录", "val_fixed", "", None, [],
@@ -170,6 +172,7 @@ def test_dir_type_values_normalized_on_insert(session):
 
     dirs = {d.dir_name: d for d in session.query(TagCatalog).all()}
     assert dirs["搜索关键词"].dir_type == "dir_asset"
+    assert dirs["获奖荣誉"].dir_type == "dir_online"
     # 非法/缺省：归一回 dir_dynamic（导入路径缺省语义不变）
     assert dirs["手维护目录"].dir_type == "dir_dynamic"
     assert dirs["缺省目录"].dir_type == "dir_dynamic"

@@ -26,8 +26,8 @@ Spearman 与门参无关。
 （funnel_counts——落盘只存逐候选行，单一事实源），trace 缺失（老 run/
 失败片）→ funnel/trace/lost_at 全 None（「暂无」，None≠0）且键恒在；
 misses 的 lost_at 与 trace 交叉定位丢失环节（unrecalled=不在候选，含
-dir_asset 召回口径剔除——本就不入册；kept_below_k=产出但名次≥k，
-不依赖 trace）。
+dir_asset/dir_online 来源目录召回口径剔除——本就不入册；kept_below_k=
+产出但名次≥k，不依赖 trace）。
 
 分层红线：只用标准库 + 上述两个 eval 模块，不 import fastapi / numpy /
 scipy（与 closed_ranking.py 同款约束）。
@@ -140,8 +140,8 @@ def funnel_counts(trace: dict | None) -> dict | None:
     批次/编造表缺键按空表、max_tags 缺键按 0 处理，不炸。
 
     十键口径（候选行 = ProduceTrace.snapshot 形状）：
-    - n_recall：候选总数（召回在册，含各结局；dir_asset 目录剔除属召回
-      口径，本就不入册不计数）；
+    - n_recall：候选总数（召回在册，含各结局；dir_asset/dir_online
+      来源目录剔除属召回口径，本就不入册不计数）；
     - n_mentioned：applicability 非 None 的候选数（模型给了适用度的才算
       "提及"；unmentioned 候选 applicability/sf 双 None）；
     - n_kept/n_gate/n_unmountable/n_m_cap：outcome 五值里四类丢弃/保留
@@ -180,7 +180,7 @@ def _lost_at(tag_id: str, outcome_by_tag: dict[str, str | None] | None,
     - 未产出：outcome_by_tag=None（trace 缺失：老 run/失败片）→ None
       「暂无」，不得与 unrecalled 混淆（没数据 ≠ 没召回）；
     - 未产出且不在 trace 候选 → "unrecalled"（召回就没捞到，含
-      dir_asset 召回口径剔除——本就不入册）；
+      dir_asset/dir_online 召回口径剔除——本就不入册）；
     - 在候选 → outcome 原样透传（gate/unmountable/m_cap/unmentioned）；
     - outcome 为 "kept" 却未产出属数据不自洽（kept 必产出），防御性回
       None，不让脏数据伪装成合法环节。

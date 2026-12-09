@@ -126,7 +126,7 @@ CREATE INDEX idx_media_asset_type   ON media_asset(asset_type);
 CREATE TABLE tag_catalog (
     dir_id           TEXT PRIMARY KEY,
     dir_name         TEXT NOT NULL,
-    dir_type         TEXT NOT NULL CHECK (dir_type IN ('dir_static', 'dir_dynamic', 'dir_asset')),
+    dir_type         TEXT NOT NULL CHECK (dir_type IN ('dir_static', 'dir_dynamic', 'dir_asset', 'dir_online')),
     description      TEXT NOT NULL,
     parent_id        TEXT REFERENCES tag_catalog(dir_id),
     aliases          TEXT,      -- JSON 数组串
@@ -148,7 +148,8 @@ CREATE INDEX idx_tag_catalog_scope ON tag_catalog(applicable_scope);
 |---|---|---|
 | `dir_static` | 静态目录 — 子节点不可由开放生成动态扩充 | "类型"（喜剧、悬疑等固定枚举的父目录） |
 | `dir_dynamic` | 动态目录 — 子节点可由开放生成审核入库后动态扩充 | "整体情绪基调"（可扩展"浪漫甜蜜"等） |
-| `dir_asset` | 元数据目录 — 由元数据导入/联网搜索获取对应标签数据，子节点扩充能力同 `dir_dynamic`（审核后可新增） | "演员关键词"（联网搜索获取的标签来源目录） |
+| `dir_asset` | 元数据目录 — 由元数据导入获取对应标签数据，子节点扩充能力同 `dir_dynamic`（审核后可新增） | "演员关键词"（元数据导入的标签来源目录） |
+| `dir_online` | 联网搜索目录 — websearch 模式（模式 C）的标签落点，子节点扩充能力同 `dir_dynamic`（审核后可新增） | "获奖情况/荣誉"（联网搜索产出的标签来源目录） |
 
 **已知语义（沿 v1 0006 口径）：** SQLite/PG 的 UNIQUE 对 NULL 互不区分——根目录（parent_id NULL）同名在 SQL 层不拦，由服务层校验，与 v1 行为一致。
 
@@ -260,7 +261,7 @@ CREATE INDEX idx_pre_tag_review ON pre_asset_tag(review_status);
 | `candidate_dir_id` | 空 | 逐目录开放生成时即写入目标目录，人工审核 `modify` 时可调整 | 空（奖项行的落点写在 `dir_id` 侧，审核合入时补本列） |
 | `candidate_description` | 空 | 库外新词填写通用释义 | 奖项新词填写奖项说明（检索理由或默认句式） |
 | `candidate_alias` | 空 | 库内概念复核自动并入时保留的原候选词，审核通过后写入别名 | 空 |
-| `origin` | `closed` | `open`（不可变，记录产出来源） | `websearch`（不可变；不参与 open 的开放目录白名单校验，故奖项可落在 `dir_asset`） |
+| `origin` | `closed` | `open`（不可变，记录产出来源） | `websearch`（不可变；不参与 open 的开放目录白名单校验，故奖项可落在 `dir_asset`，后续可切 `dir_online`） |
 
 websearch 行的 `confidence` 只有两档（有检索资料 1 / 无 0），`relevance_score` 恒空，
 `evidence_json` 存检索片段（`scene_id` 用 `web:{序号}`，`start_ms`/`end_ms` 均为 0）。
@@ -507,7 +508,7 @@ open 生成时的库内对齐由 `catalog_align.py` 完成：精确重名直接�
 
 ### 6.4 candidate_dir_id 赋值时序
 
-当前开放生成采用逐目录两阶段流程，在生成阶段即针对目标目录产出候选并写入 `candidate_dir_id`；人工审核执行 `modify` 时可调整到其他合法的可扩充目录（`dir_dynamic` / `dir_asset`，且 `applicable_scope` 须与行挂载粒度一致）。目录归属的唯一规范来源是 `tag_catalog`。
+当前开放生成采用逐目录两阶段流程，在生成阶段即针对目标目录产出候选并写入 `candidate_dir_id`；人工审核执行 `modify` 时可调整到其他合法的可扩充目录（`dir_dynamic` / `dir_asset` / `dir_online`，且 `applicable_scope` 须与行挂载粒度一致）。目录归属的唯一规范来源是 `tag_catalog`。
 
 ### 6.5 生成结果过滤责任链（入库前）
 
