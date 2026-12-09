@@ -17,10 +17,10 @@ import { useNavigate, useOutletContext } from 'react-router-dom'
 import { getDatasetRoot, listAssets, setDatasetRoot, type DatasetAsset } from '../../api/dataset'
 import { formatDuration } from '../../api/time'
 import { FolderIcon } from '../../components/ui/Icons'
-import PageHeader from '../../components/ui/PageHeader'
 import type { AuthedOutlet } from '../Layout'
 
 const ROOT_LS_KEY = 'dataset-browse-root'
+const NOWRAP_CELL = { className: 'ui-nowrap' }
 
 export default function AssetList() {
   const navigate = useNavigate()
@@ -32,7 +32,7 @@ export default function AssetList() {
   const [loadError, setLoadError] = useState<string | null>(null)
   const [searchQ, setSearchQ] = useState('')
   const [inputQ, setInputQ] = useState('')
-  const [viewMode, setViewMode] = useState<'cards' | 'table'>('cards')
+  const [viewMode, setViewMode] = useState<'table' | 'cards'>('table')
 
   const [rootInput, setRootInput] = useState('')
   const [effectiveRoot, setEffectiveRoot] = useState<string | null>(null)
@@ -104,7 +104,8 @@ export default function AssetList() {
     {
       title: '资产 ID',
       dataIndex: 'asset_id',
-      width: 180,
+      onHeaderCell: () => NOWRAP_CELL,
+      onCell: () => NOWRAP_CELL,
       render: (v: string) => <span className="ui-mono">{v}</span>,
     },
     {
@@ -115,7 +116,8 @@ export default function AssetList() {
     {
       title: '时长',
       dataIndex: 'duration_ms',
-      width: 150,
+      onHeaderCell: () => NOWRAP_CELL,
+      onCell: () => NOWRAP_CELL,
       render: (v: number | null | undefined) => (
         <span className="ui-num">{v == null ? '未知' : formatDuration(v)}</span>
       ),
@@ -184,10 +186,21 @@ export default function AssetList() {
 
   return (
     <div className="ui-page">
-      <PageHeader
-        title="内容资产"
-        badge={<span className="ui-count-pill">{`${filtered.length} 部资产`}</span>}
-        extra={
+      <div className="ui-toolbar">
+        <div className="ui-toolbar-group">
+          <Input.Search
+            aria-label="标题搜索"
+            placeholder="搜索片名或资产 ID"
+            enterButton="搜索"
+            allowClear
+            value={inputQ}
+            onChange={(e) => setInputQ(e.target.value)}
+            onSearch={(v) => setSearchQ(v)}
+            style={{ width: 300 }}
+          />
+          <span className="ui-count-pill">{`${filtered.length} 部资产`}</span>
+        </div>
+        <Space size={10} wrap>
           <div className="ui-path-pill">
             <FolderIcon />
             <span className="ui-mono" style={{ fontSize: 12 }}>
@@ -207,27 +220,12 @@ export default function AssetList() {
               </Popover>
             )}
           </div>
-        }
-      />
-
-      <div className="ui-toolbar">
-        <Input.Search
-          aria-label="标题搜索"
-          placeholder="搜索片名或资产 ID"
-          enterButton="搜索"
-          allowClear
-          value={inputQ}
-          onChange={(e) => setInputQ(e.target.value)}
-          onSearch={(v) => setSearchQ(v)}
-          style={{ width: 320 }}
-        />
-        <Space size={10}>
           <Segmented
             value={viewMode}
-            onChange={(v) => setViewMode(v as 'cards' | 'table')}
+            onChange={(v) => setViewMode(v as 'table' | 'cards')}
             options={[
-              { value: 'cards', label: '卡片视图' },
               { value: 'table', label: '列表视图' },
+              { value: 'cards', label: '卡片视图' },
             ]}
           />
         </Space>

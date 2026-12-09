@@ -279,6 +279,8 @@ function ClosedAssetAuditBlock({ audit }: { audit: ClosedMovieAudit }) {
     {
       title: '目录',
       dataIndex: 'dir_id',
+      onHeaderCell: () => ({ className: 'ui-nowrap' }),
+      onCell: () => ({ className: 'ui-nowrap' }),
       render: (dirId: string, c) => c.dir_path ?? audit.directory_paths?.[dirId] ?? dirId,
     },
     {

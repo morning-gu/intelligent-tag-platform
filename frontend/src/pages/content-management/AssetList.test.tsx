@@ -84,24 +84,24 @@ afterEach(() => {
 // ---------- 用例 ----------
 
 describe('AssetList 数据集浏览', () => {
-  it('渲染资产卡片（asset_id/标题）与当前生效根', async () => {
+  it('默认列表视图展示资产表（asset_id/标题/时长/角色/场景）与当前生效根，可切换卡片视图', async () => {
     mockApis()
     renderAssetListAs()
 
     expect(await screen.findByText('tt0068646')).toBeInTheDocument()
     expect(screen.getByText('教父')).toBeInTheDocument()
-    expect(screen.getByText('角色 12')).toBeInTheDocument()
-    expect(screen.getByText('场景 45')).toBeInTheDocument()
-    expect(screen.getByText('tt0111161')).toBeInTheDocument()
-    expect(screen.getByText('低俗小说')).toBeInTheDocument()
-    // 切换列表视图同样展示资产 ID、标题、时长、角色个数、场景个数
-    fireEvent.click(screen.getByText('列表视图'))
-    expect(await screen.findByText('角色个数')).toBeInTheDocument()
+    expect(screen.getByText('角色个数')).toBeInTheDocument()
     expect(screen.getByText('场景个数')).toBeInTheDocument()
     expect(screen.getByText('时长')).toBeInTheDocument()
     expect(screen.getByText('45')).toBeInTheDocument()
-    // 切回卡片视图
+    expect(screen.getByText('tt0111161')).toBeInTheDocument()
+    expect(screen.getByText('低俗小说')).toBeInTheDocument()
+    // 切换卡片视图同样展示角色和场景数
     fireEvent.click(screen.getByText('卡片视图'))
+    expect(await screen.findByText('角色 12')).toBeInTheDocument()
+    expect(screen.getByText('场景 45')).toBeInTheDocument()
+    // 切回列表视图
+    fireEvent.click(screen.getByText('列表视图'))
     // 当前生效根展示服务端真相
     expect(screen.getByText(/当前生效：\/data\/MovieTags/)).toBeInTheDocument()
     // 点击切换目录气泡，根输入预填当前生效值
@@ -113,11 +113,11 @@ describe('AssetList 数据集浏览', () => {
     expect(screen.queryByRole('button', { name: /清空/ })).not.toBeInTheDocument()
   })
 
-  it('卡片点击进入详情路由 /assets/{asset_id}', async () => {
+  it('列表行点击进入详情路由 /assets/{asset_id}', async () => {
     mockApis()
     renderAssetListAs()
 
-    fireEvent.click((await screen.findByText('tt0111161')).closest('button')!)
+    fireEvent.click((await screen.findByText('tt0111161')).closest('tr')!)
 
     expect(await screen.findByText('详情页占位')).toBeInTheDocument()
   })

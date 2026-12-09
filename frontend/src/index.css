@@ -379,28 +379,13 @@ body {
 }
 
 /* ==========================================================================
-   通用页面与表面原语（PageHeader / Surface / Subpanel / Toolbar / KPI）
+   通用页面与表面原语（Page / Surface / Subpanel / Toolbar / KPI）
    ========================================================================== */
 
 .ui-page {
   display: flex;
   flex-direction: column;
-  gap: 18px;
-  min-width: 0;
-}
-
-.ui-page-header {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 16px;
-  flex-wrap: wrap;
-}
-
-.ui-page-header-main {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+  gap: 14px;
   min-width: 0;
 }
 
@@ -408,16 +393,15 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--ink-primary);
   background: var(--bg-surface);
   border: 1px solid var(--border-strong);
   border-radius: 8px;
-  padding: 6px 14px;
+  padding: 5px 12px;
   box-shadow: var(--shadow-surface);
   text-decoration: none;
-  margin-bottom: 8px;
   width: fit-content;
   transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
 }
@@ -427,36 +411,6 @@ body {
   border-color: var(--accent-border);
   background: var(--accent-soft);
   box-shadow: 0 2px 6px rgba(59, 91, 219, 0.12);
-}
-
-.ui-page-title-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.ui-page-title {
-  margin: 0;
-  font-size: 20px;
-  font-weight: 650;
-  line-height: 1.3;
-  color: var(--ink-primary);
-  letter-spacing: -0.02em;
-}
-
-.ui-page-subtitle {
-  margin: 0;
-  font-size: 13px;
-  color: var(--ink-muted);
-  line-height: 1.5;
-}
-
-.ui-page-extra {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
 }
 
 /* 一级白色表面 */

@@ -638,6 +638,8 @@ export default function ClosedEvalMovieTable({
       {
         title: '耗时(秒)',
         key: 'elapsed_seconds',
+        onHeaderCell: () => ({ className: 'ui-nowrap' }),
+        onCell: () => ({ className: 'ui-nowrap' }),
         render: (_, r) => String(Math.round(r.elapsed_ms / 1000)),
         sorter: byNumber('elapsed_ms'),
       },

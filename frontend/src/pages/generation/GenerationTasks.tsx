@@ -586,7 +586,7 @@ export default function GenerationTasks() {
           columns={columns}
           dataSource={filteredRuns}
           loading={loading && runs.length === 0}
-          scroll={{ x: 'max-content' }}
+          scroll={filteredRuns.length > 0 ? { x: 'max-content' } : undefined}
           rowClassName={(r) => (r.run_id === expandedRunId ? 'ui-row-active' : '')}
           pagination={
             filteredRuns.length > 10
