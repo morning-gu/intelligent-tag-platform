@@ -377,7 +377,7 @@ describe('ReviewCenter 审核中心', () => {
     expect(screen.queryByLabelText('新标签名')).not.toBeInTheDocument()
 
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '搜索标准标签' }))
-    fireEvent.click(await screen.findByTitle('犯罪'))
+    fireEvent.click(await screen.findByText('犯罪', { selector: '.ant-select-item-option-content' }))
 
     fireEvent.change(screen.getByLabelText('备注'), { target: { value: '并入既有目标' } })
     fireEvent.click(screen.getByRole('button', { name: /确\s*定/ }))

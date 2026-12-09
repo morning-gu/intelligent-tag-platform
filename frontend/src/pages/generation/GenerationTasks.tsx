@@ -406,12 +406,10 @@ export default function GenerationTasks() {
     {
       title: 'Run ID',
       dataIndex: 'run_id',
-      width: '20%',
-      ellipsis: true,
       onHeaderCell: () => NOWRAP_CELL,
       onCell: () => NOWRAP_CELL,
       render: (v: string) => (
-        <span className="ui-mono" style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
+        <span className="ui-table-text ui-mono" title={v} style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
           {v}
         </span>
       ),
@@ -419,12 +417,11 @@ export default function GenerationTasks() {
     {
       title: '影片名称',
       key: 'movie',
-      width: '18%',
       onHeaderCell: () => NOWRAP_CELL,
       render: (_, run) => {
         const title = resolveRunMovieTitle(run)
         return (
-          <Typography.Text strong ellipsis={{ tooltip: title }}>
+          <Typography.Text strong className="ui-table-text" title={title}>
             {title}
           </Typography.Text>
         )
@@ -433,7 +430,6 @@ export default function GenerationTasks() {
     {
       title: '产出标签数',
       key: 'produced',
-      width: '10%',
       onHeaderCell: () => NOWRAP_CELL,
       onCell: () => NOWRAP_CELL,
       render: (_, run) => (
@@ -443,7 +439,6 @@ export default function GenerationTasks() {
     {
       title: '任务模式',
       dataIndex: 'mode',
-      width: '10%',
       onHeaderCell: () => NOWRAP_CELL,
       onCell: () => NOWRAP_CELL,
       render: (v: string) => (
@@ -455,7 +450,6 @@ export default function GenerationTasks() {
     {
       title: '当前状态',
       dataIndex: 'status',
-      width: '10%',
       onHeaderCell: () => NOWRAP_CELL,
       onCell: () => NOWRAP_CELL,
       render: (v: string) => (
@@ -470,7 +464,6 @@ export default function GenerationTasks() {
     {
       title: '开始时间',
       dataIndex: 'started_at',
-      width: '16%',
       onHeaderCell: () => NOWRAP_CELL,
       onCell: () => NOWRAP_CELL,
       render: (v: string | null | undefined) => (
@@ -480,7 +473,6 @@ export default function GenerationTasks() {
     {
       title: '结束时间',
       dataIndex: 'finished_at',
-      width: '16%',
       onHeaderCell: () => NOWRAP_CELL,
       onCell: () => NOWRAP_CELL,
       render: (v: string | null | undefined) => (
@@ -543,7 +535,7 @@ export default function GenerationTasks() {
           className="ui-task-table ui-compact-list"
           rowKey="run_id"
           size="small"
-          tableLayout="fixed"
+          tableLayout="auto"
           columns={columns}
           dataSource={filteredRuns}
           loading={loading && runs.length === 0}

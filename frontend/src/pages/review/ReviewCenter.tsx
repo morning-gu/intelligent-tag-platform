@@ -493,9 +493,9 @@ export default function ReviewCenter() {
           <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前筛选下没有标签" />
         </div>
       ) : (
-        <section className="ui-surface ui-review-list ui-compact-list" aria-label="审核标签列表">
+        <section className={`ui-surface ui-review-list ui-compact-list${effectiveAssetKey === ALL_MOVIES_KEY ? '' : ' ui-review-list--single-movie'}`} aria-label="审核标签列表">
           <div
-            className={`ui-review-grid ui-review-header${effectiveAssetKey === ALL_MOVIES_KEY ? '' : ' ui-review-grid--single-movie'}`}
+            className="ui-review-grid ui-review-header"
             role="row"
           >
             <div className="ui-review-cell ui-review-cell--check" role="columnheader">
@@ -537,7 +537,7 @@ export default function ReviewCenter() {
                 className={`ui-review-row${checked ? ' ui-review-row--selected' : ''}`}
               >
                 <div
-                  className={`ui-review-grid ui-review-row-main${effectiveAssetKey === ALL_MOVIES_KEY ? '' : ' ui-review-grid--single-movie'}${hasDetails ? ' ui-review-row-main--expandable' : ''}`}
+                  className={`ui-review-grid ui-review-row-main${hasDetails ? ' ui-review-row-main--expandable' : ''}`}
                   onClick={() => {
                     if (hasDetails) toggleEvidence(item.id)
                   }}
@@ -553,8 +553,8 @@ export default function ReviewCenter() {
                     />
                   </div>
 
-                  <div className="ui-review-cell">
-                    <Typography.Text strong className="ui-review-tag-name">
+                  <div className="ui-review-cell" title={item.tag_name}>
+                    <Typography.Text strong className="ui-review-tag-name ui-table-text">
                       {item.tag_name}
                     </Typography.Text>
                   </div>
@@ -564,7 +564,7 @@ export default function ReviewCenter() {
                       className="ui-review-cell ui-review-meta-movie"
                       title={item.asset_title ?? item.asset_id}
                     >
-                      {item.asset_title ?? item.asset_id}
+                      <span className="ui-table-text">{item.asset_title ?? item.asset_id}</span>
                     </div>
                   )}
 
@@ -572,7 +572,7 @@ export default function ReviewCenter() {
                     className="ui-review-cell ui-review-meta-dir"
                     title={item.dir_path ?? item.dir_name ?? '—'}
                   >
-                    {item.dir_path ?? item.dir_name ?? '—'}
+                    <span className="ui-table-text">{item.dir_path ?? item.dir_name ?? '—'}</span>
                   </div>
 
                   <div className="ui-review-cell ui-review-classification">

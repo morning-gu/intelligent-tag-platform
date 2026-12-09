@@ -10,17 +10,6 @@
   background: var(--accent-soft, #eef2ff) !important;
 }
 
-.task-tag-ellipsis {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.task-tag-results .ant-table-thead > tr > th {
-  white-space: normal !important;
-}
-
 .task-tag-results .ant-table-tbody > tr > td {
   overflow-wrap: anywhere;
   padding-block: 6px !important;

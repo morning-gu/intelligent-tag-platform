@@ -1303,22 +1303,34 @@ details details {
 
 /* 审核中心高密度表格化列表（带表头 + 统一行高，去卡片套卡片） */
 .ui-review-list.ui-surface {
+  display: grid;
+  grid-template-columns: max-content minmax(96px, auto) minmax(96px, auto) minmax(96px, auto)
+    max-content max-content minmax(104px, max-content) max-content max-content;
+  column-gap: 4px;
   padding: 0;
   overflow-x: auto;
 }
 
-.ui-review-grid {
-  display: grid;
-  grid-template-columns: 36px minmax(120px, 1.3fr) minmax(104px, 1fr) minmax(104px, 1fr) 64px 84px 110px 72px 200px;
-  column-gap: 4px;
-  align-items: center;
-  min-height: calc(var(--list-row-height) - 1px);
-  min-width: 926px;
+.ui-review-list.ui-review-list--single-movie {
+  grid-template-columns: max-content minmax(96px, auto) minmax(96px, auto)
+    max-content max-content minmax(104px, max-content) max-content max-content;
 }
 
-.ui-review-grid--single-movie {
-  grid-template-columns: 36px minmax(120px, 1.3fr) minmax(104px, 1fr) 64px 84px 110px 72px 200px;
-  min-width: 818px;
+.ui-review-grid,
+.ui-review-row {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+}
+
+.ui-review-grid {
+  align-items: center;
+  min-height: calc(var(--list-row-height) - 1px);
+}
+
+.ui-review-row-detail {
+  grid-column: 1 / -1;
+  min-width: 0;
 }
 
 .ui-review-header {
@@ -1370,7 +1382,7 @@ details details {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding-inline: 8px;
+  padding-inline: 10px;
 }
 
 .ui-review-cell--actions {
@@ -1389,16 +1401,10 @@ details details {
 .ui-review-meta-movie {
   font-weight: 500;
   color: var(--ink-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .ui-review-meta-dir {
   color: var(--ink-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .ui-review-confidence {
@@ -1593,8 +1599,16 @@ details details {
   white-space: nowrap;
 }
 
-.ui-task-table .ant-table-content > table:not(.ant-table-expanded-row *) {
-  min-width: 980px;
+.ui-table-text {
+  display: block;
+  max-inline-size: min(22rem, 24vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-task-table .ant-table-cell.ui-nowrap {
+  white-space: nowrap;
 }
 
 .ui-task-table .ant-table-tbody > tr.ui-task-expanded-row > td {
@@ -1603,6 +1617,7 @@ details details {
 }
 
 .ui-expanded-detail {
+  contain: inline-size;
   min-width: 0;
   display: flex;
   flex-direction: column;

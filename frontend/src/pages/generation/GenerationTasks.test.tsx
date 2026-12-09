@@ -620,7 +620,7 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
     expect(within(detailSection).queryByText(/高新颖|中新颖|低新颖/)).not.toBeInTheDocument()
     // 开放任务列表内不展示标签释义，生成原因保持单行省略样式
     expect(within(detailSection).queryByText('面向绝境仍坚持希望的精神内核')).not.toBeInTheDocument()
-    expect(within(detailSection).getByText('贯穿全片的对抗主线')).toHaveClass('task-tag-ellipsis')
+    expect(within(detailSection).getByText('贯穿全片的对抗主线')).toHaveClass('ui-table-text')
 
     expect(within(detailSection).getByRole('columnheader', { name: '来源' })).toBeInTheDocument()
     expect(within(detailSection).getByText('一阶段')).toBeInTheDocument()

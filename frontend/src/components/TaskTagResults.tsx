@@ -123,12 +123,11 @@ export default function TaskTagResults({
     {
       title: '标签',
       key: 'tag',
-      width: '16%',
       render: (_, { result }) => (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-          <Text strong>{result.tag_name}</Text>
+          <Text strong className="ui-table-text" title={result.tag_name}>{result.tag_name}</Text>
           {!isOpen && result.candidate_description && (
-            <Text type="secondary" style={{ fontSize: 12 }}>
+            <Text type="secondary" className="ui-table-text" title={result.candidate_description} style={{ fontSize: 12 }}>
               {result.candidate_description}
             </Text>
           )}
@@ -138,18 +137,16 @@ export default function TaskTagResults({
     {
       title: '目录',
       key: 'directory',
-      width: '16%',
       render: (_, row) =>
         row.directoryLabel === '未归属' ? (
           <Text type="secondary">未归属</Text>
         ) : (
-          <span>{row.directoryLabel}</span>
+          <span className="ui-table-text" title={row.directoryLabel}>{row.directoryLabel}</span>
         ),
     },
     {
       title: '粒度',
       key: 'target',
-      width: '9%',
       render: (_, { result }) => (
         <Tag color={result.target_type === 'content' ? 'default' : 'cyan'} style={{ marginInlineEnd: 0 }}>
           {TARGET_TYPE_LABELS[result.target_type] ?? result.target_type}
@@ -159,7 +156,6 @@ export default function TaskTagResults({
     ...(isOpen ? [{
       title: '来源',
       key: 'source',
-      width: '13%',
       render: (_: unknown, row: ResultRow) => row.sources.length > 0
         ? <CandidateSourceTags sources={row.sources} />
         : <Text type="secondary">—</Text>,
@@ -167,7 +163,6 @@ export default function TaskTagResults({
     {
       title: isOpen ? '新颖度' : '相关度',
       key: 'relevance_score',
-      width: '8%',
       align: 'right',
       render: (_, { score }) => score === null
         ? <Text type="secondary">—</Text>
@@ -176,7 +171,6 @@ export default function TaskTagResults({
     {
       title: '置信度',
       key: 'confidence',
-      width: '8%',
       align: 'right',
       render: (_, { result }) => (
         <span className="ui-num">
@@ -190,7 +184,7 @@ export default function TaskTagResults({
       render: (_, row) =>
         row.reasonText ? (
           <Tooltip title={row.reasonText} placement="topLeft">
-            <span className="task-tag-ellipsis">{row.reasonText}</span>
+            <span className="ui-table-text">{row.reasonText}</span>
           </Tooltip>
         ) : (
           <Text type="secondary">—</Text>
@@ -199,7 +193,6 @@ export default function TaskTagResults({
     {
       title: '场景证据',
       key: 'evidence',
-      width: '12%',
       align: 'center',
       render: (_, row) => {
         const count = row.result.evidence.length
@@ -250,7 +243,7 @@ export default function TaskTagResults({
       <Table<ResultRow>
         rowKey="key"
         size="small"
-        tableLayout="fixed"
+        tableLayout="auto"
         columns={columns}
         dataSource={rows}
         locale={{ emptyText: '暂无标签产出' }}
