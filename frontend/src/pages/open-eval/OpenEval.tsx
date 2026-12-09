@@ -399,11 +399,8 @@ export default function OpenEval() {
     if (values.concurrency !== undefined && values.concurrency !== null) {
       req.concurrency = values.concurrency
     }
-    const { max_tags, dir_ids } = values.policy ?? {}
-    const policy: NonNullable<StartOpenRunRequest['policy']> = {}
-    if (max_tags != null) policy.max_tags = max_tags
-    if (dir_ids?.length) policy.dir_ids = dir_ids
-    if (Object.keys(policy).length) req.policy = policy
+    const dirIds = values.policy?.dir_ids
+    if (dirIds?.length) req.policy = { dir_ids: dirIds }
     const batch = openGenerationBatchOverride(values.generation_batch, batchConfig.defaults)
     if (batch) req.generation_batch = batch
     if (values.web_memes_enabled != null) req.web_memes_enabled = values.web_memes_enabled
@@ -757,15 +754,6 @@ export default function OpenEval() {
               />
             </Form.Item>
             <div className="ui-form-grid">
-              <Form.Item name={['policy', 'max_tags']} label="最大标签数">
-                <InputNumber
-                  aria-label="最大标签数"
-                  min={1}
-                  precision={0}
-                  placeholder="默认 30"
-                  style={{ width: '100%' }}
-                />
-              </Form.Item>
               <Form.Item name="concurrency" label="并发度" initialValue={4}>
                 <InputNumber aria-label="并发度" min={1} style={{ width: '100%' }} />
               </Form.Item>

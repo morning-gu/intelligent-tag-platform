@@ -561,7 +561,7 @@ describe('OpenEval 开放评测页', () => {
     await selectDataset('genome-scores')
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '标签目录' }))
     fireEvent.click(await screen.findByTitle('内容 / 主题'))
-    fireEvent.change(screen.getByRole('spinbutton', { name: '最大标签数' }), { target: { value: '8' } })
+    expect(screen.queryByRole('spinbutton', { name: '最大标签数' })).not.toBeInTheDocument()
     const sceneBatch = await screen.findByRole('spinbutton', { name: '每批场景数（j）' })
     const directoryBatch = screen.getByRole('spinbutton', { name: '每批目录数（k）' })
     expect(sceneBatch).toHaveAttribute('placeholder', '默认 4')
@@ -574,7 +574,7 @@ describe('OpenEval 开放评测页', () => {
     await fillStartPaths()
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
     await waitFor(() => expect(mockedStartOpenRun).toHaveBeenCalledWith(expect.objectContaining({
-      policy: { max_tags: 8, dir_ids: ['dir_theme'] },
+      policy: { dir_ids: ['dir_theme'] },
       generation_batch: { scenes: 2, directories: 5 },
       web_memes_enabled: true,
       library_xlsx_path: '/cache/library.xlsx',

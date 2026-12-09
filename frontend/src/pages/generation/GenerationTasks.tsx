@@ -387,7 +387,7 @@ export default function GenerationTasks() {
     if (values.mode === TITLE_ONLY_MODE) {
       policy.search_provider = values.search_provider ?? 'bocha'
     } else {
-      if (values.max_tags !== undefined) policy.max_tags = values.max_tags
+      if (values.mode === 'closed' && values.max_tags !== undefined) policy.max_tags = values.max_tags
       if (values.min_confidence !== undefined) policy.min_confidence = values.min_confidence
       if (values.dir_ids?.length) policy.dir_ids = values.dir_ids
     }
@@ -676,12 +676,11 @@ export default function GenerationTasks() {
               </Form.Item>
               {createMode === 'open' && <OpenGenerationBatchFields {...batchConfig} />}
               <div className="ui-form-grid">
-                <Form.Item
-                  name="max_tags"
-                  label={createMode === 'open' ? '一、二阶段标签上限' : '最大标签数'}
-                >
-                  <InputNumber min={1} placeholder="默认 30" style={{ width: '100%' }} />
-                </Form.Item>
+                {createMode === 'closed' && (
+                  <Form.Item name="max_tags" label="最大标签数">
+                    <InputNumber min={1} placeholder="默认 30" style={{ width: '100%' }} />
+                  </Form.Item>
+                )}
                 <Form.Item name="min_confidence" label="最低置信度">
                   <InputNumber
                     min={0}
