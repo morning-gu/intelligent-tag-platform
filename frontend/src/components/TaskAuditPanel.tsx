@@ -20,6 +20,8 @@ import {
   type ClosedTagConfidenceAudit,
   type GenerationRunDetail,
   type GenerationRunResult,
+  type WebSearchAuditHit,
+  type WebSearchDirAudit,
   type WebSearchMovieAudit,
 } from '../api/generationRuns'
 import { SEARCH_PROVIDER_LABELS } from '../shared/labels'
@@ -511,6 +513,9 @@ function ClosedTaskAudit({
 
 function WebSearchAssetAuditBlock({ audit }: { audit: WebSearchMovieAudit }) {
   const providerLabel = SEARCH_PROVIDER_LABELS[audit.provider] ?? audit.provider
+  // v1 老 run 无逐目录审计：降级为资产级检索词/命中展示；v2 目录块已含全部明细
+  const hasDirs = (audit.directories ?? []).length > 0
+  const queries = audit.queries ?? []
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
       {audit.skipped_reason && (
@@ -526,27 +531,130 @@ function WebSearchAssetAuditBlock({ audit }: { audit: WebSearchMovieAudit }) {
           column={{ xs: 1, sm: 3 }}
           items={[
             { key: 'provider', label: '搜索引擎', children: providerLabel },
-            { key: 'hits', label: '命中资料数', children: `${audit.hits.length} 条` },
+            { key: 'hits', label: '命中资料数', children: `${(audit.hits ?? []).length} 条` },
             {
               key: 'counts',
               label: '抽取产出',
-              children: `奖项 ${audit.awards_count} 条 · 素材来源 ${audit.sources_count} 条（解析丢弃 ${audit.parse_dropped} 条）`,
+              children: `分类命中 ${audit.catalog_count} 条 · 新词 ${audit.new_tag_count} 条`,
             },
-            { key: 'award_dir', label: '奖项落点目录', children: audit.target_award_dir ?? '未配置' },
+            { key: 'dir_count', label: '参与目录数', children: `${audit.target_dir_count} 个` },
+            ...(hasDirs
+              ? []
+              : [
+                  {
+                    key: 'queries',
+                    label: '构造检索词',
+                    children:
+                      queries.length > 0 ? (
+                        <Space wrap size={6}>
+                          {queries.map((q) => (
+                            <Tag key={q} style={{ marginInlineEnd: 0 }}>
+                              {q}
+                            </Tag>
+                          ))}
+                        </Space>
+                      ) : (
+                        NA
+                      ),
+                  },
+                ]),
+          ]}
+        />
+      </div>
+
+      {!hasDirs && (audit.hits ?? []).length > 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {(audit.hits ?? []).map((hit, idx) => (
+            <WebSearchHitArticle key={`${hit.url ?? hit.title}-${idx}`} hit={hit} idx={idx} />
+          ))}
+        </div>
+      )}
+
+      {(audit.directories ?? []).map((dir, idx) => (
+        <WebSearchDirAuditBlock key={dir.dir_id || idx} dir={dir} />
+      ))}
+      {audit.llm_raw && (
+        <details>
+          <summary>
+            {`LLM 抽取原始响应${audit.parse_retried ? '（经格式重试）' : ''}`}
+          </summary>
+          <pre className="ui-code-block">{audit.llm_raw}</pre>
+        </details>
+      )}
+    </div>
+  )
+}
+
+/** 命中资料卡片：编号 + 标题 + 来源链接 + 摘要片段。 */
+function WebSearchHitArticle({ hit, idx }: { hit: WebSearchAuditHit; idx: number }) {
+  return (
+    <article
+      className="ui-subpanel"
+      style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 4 }}
+    >
+      <Space wrap size={8}>
+        <Tag style={{ marginInlineEnd: 0 }}>{`#${idx + 1}`}</Tag>
+        <Typography.Text strong>{hit.title || '无标题资料'}</Typography.Text>
+        {hit.url && (
+          <a
+            href={hit.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            style={{ fontSize: 12, wordBreak: 'break-all' }}
+          >
+            查看来源
+          </a>
+        )}
+      </Space>
+      <Typography.Paragraph
+        type="secondary"
+        style={{ marginBottom: 0, fontSize: 12.5, lineHeight: 1.6 }}
+      >
+        {hit.text || NA}
+      </Typography.Paragraph>
+    </article>
+  )
+}
+
+/** 单个 dir_online 目录的联网搜索审计块：任务类型、检索、命中与抽取。 */
+function WebSearchDirAuditBlock({ dir }: { dir: WebSearchDirAudit }) {
+  const taskLabel = dir.task_type === 'classify' ? '分类' : '新词'
+  return (
+    <section className="ui-report-section" aria-label={`目录 ${dir.dir_name} 打标审计`}>
+      <Typography.Title level={5} className="ui-section-heading">
+        {`目录：${dir.dir_path || dir.dir_name}（${taskLabel}${dir.tag_count > 0 ? ` · ${dir.tag_count} 条` : ''}）`}
+      </Typography.Title>
+      {dir.skipped_reason && (
+        <Alert type="warning" showIcon title={dir.skipped_reason} style={{ marginBottom: 8 }} />
+      )}
+      {dir.dir_error && (
+        <Alert
+          type="error"
+          showIcon
+          title={`目录处理失败：${dir.dir_error}`}
+          style={{ marginBottom: 8 }}
+        />
+      )}
+      <div className="ui-subpanel">
+        <Descriptions
+          size="small"
+          column={{ xs: 1, sm: 3 }}
+          items={[
+            { key: 'task_type', label: '任务类型', children: dir.task_type === 'classify' ? '分类（候选清单选 tag_id）' : '新词（联网生成）' },
+            { key: 'hit_count', label: '命中资料数', children: `${dir.hit_count} 条` },
             {
-              key: 'source_dir',
-              label: '素材来源目录',
-              children: audit.target_source_dir
-                ? `${audit.target_source_dir}（候选词表 ${audit.source_vocab_count} 条）`
-                : '未配置',
+              key: 'counts',
+              label: '抽取产出',
+              children: `分类 ${dir.catalog_count} 条 · 新词 ${dir.new_tag_count} 条（解析丢弃 ${dir.parse_dropped} 条）`,
             },
+            { key: 'description', label: '目录描述', children: dir.description || NA },
             {
               key: 'queries',
-              label: '构造检索词',
+              label: '检索词',
               children:
-                audit.queries.length > 0 ? (
+                dir.queries.length > 0 ? (
                   <Space wrap size={6}>
-                    {audit.queries.map((q) => (
+                    {dir.queries.map((q) => (
                       <Tag key={q} style={{ marginInlineEnd: 0 }}>
                         {q}
                       </Tag>
@@ -559,56 +667,22 @@ function WebSearchAssetAuditBlock({ audit }: { audit: WebSearchMovieAudit }) {
           ]}
         />
       </div>
-
-      <section className="ui-report-section" aria-label="检索命中资料">
-        <Typography.Title level={5} className="ui-section-heading">
-          {`检索命中资料（${audit.hits.length} 条）`}
-        </Typography.Title>
-        {audit.hits.length === 0 ? (
-          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="本次检索无命中资料" />
-        ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {audit.hits.map((hit, idx) => (
-              <article
-                key={`${hit.url ?? hit.title}-${idx}`}
-                className="ui-subpanel"
-                style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 4 }}
-              >
-                <Space wrap size={8}>
-                  <Tag style={{ marginInlineEnd: 0 }}>{`#${idx + 1}`}</Tag>
-                  <Typography.Text strong>{hit.title || '无标题资料'}</Typography.Text>
-                  {hit.url && (
-                    <a
-                      href={hit.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      style={{ fontSize: 12, wordBreak: 'break-all' }}
-                    >
-                      查看来源
-                    </a>
-                  )}
-                </Space>
-                <Typography.Paragraph
-                  type="secondary"
-                  style={{ marginBottom: 0, fontSize: 12.5, lineHeight: 1.6 }}
-                >
-                  {hit.text || NA}
-                </Typography.Paragraph>
-              </article>
-            ))}
-          </div>
-        )}
-      </section>
-
-      {audit.llm_raw && (
-        <details>
+      {dir.hits.length > 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 10 }}>
+          {dir.hits.map((hit, idx) => (
+            <WebSearchHitArticle key={`${hit.url ?? hit.title}-${idx}`} hit={hit} idx={idx} />
+          ))}
+        </div>
+      )}
+      {dir.llm_raw && (
+        <details style={{ marginTop: 8 }}>
           <summary>
-            {`LLM 抽取原始响应${audit.parse_retried ? '（经格式重试）' : ''}`}
+            {`LLM 原始响应${dir.parse_retried ? '（经格式重试）' : ''}`}
           </summary>
-          <pre className="ui-code-block">{audit.llm_raw}</pre>
+          <pre className="ui-code-block">{dir.llm_raw}</pre>
         </details>
       )}
-    </div>
+    </section>
   )
 }
 

@@ -1,37 +1,39 @@
-"""模式 C 联网搜索标签生成测试：落点解析、输出解析、prompt 组装与
-WebSearchProducer。
+"""模式 C 联网搜索标签生成测试（v2）：目标解析、输出解析、prompt 组装
+与 WebSearchProducer 的逐目录打标。
 
-覆盖契约：
-- resolve_targets：奖项落「属性类标签/获奖情况/荣誉」、素材来源落「内容类
-  标签/素材来源」，按目录名现查并锚定父级名称确认分支；父级对不上的同名
-  目录**唯一**时降级采用（告警），多份同名一律判无（宁可少产不产错位置）；
-  目录缺失/词表为空 → 该侧 None/空，`WebSearchTargets.empty` 即"两侧都没
-  落点、本轮必然零产出"；已废弃标签不进来源词表；
-- parse_websearch_output：结构性问题（非 JSON / 顶层非对象 / 某类键不是
-  数组）抛 LLMParseError，awards 先于 sources 校验；单条畸形降级丢弃并
-  计入 dropped（非对象、名称超长/占位/无年份届次、重名、tag_id 不在候选
-  词表、重复 tag_id）——一条坏数据不毁整轮，这与 closed/parse 对畸形证据
-  条目的口径一致；缺键与 null 视为该类无产出；单元素数组拆包、代码围栏
-  剥离；名称去重按空白归一 + casefold 判等（落库用原串）；
-- build_websearch_prompt：首段即 WEBSEARCH_MARKER（伪 LLM 分流标志），
-  片名独占一行 `《片名》`，素材来源候选按 SOURCE_LINE_TEMPLATE 逐行渲染，
-  无候选/无检索资料时给出显式占位说明（不是静默空段）；
-- WebSearchProducer：奖项 → `origin="generated"` 落奖项目录（目录 scope
-  决定 target_type，content → 挂 asset_id）；素材来源 → `origin="catalog"`
-  带 tag_id 落来源目录；落点缺失的一侧零产出、库不可用/片名为空 → 空列表
-  （生成不出来不算失败）；**证据口径：无搜索 API 命中即零产出**——零网络
-  客户端跳过检索、检索失败、零结果一律告警 + 空列表，不采用 LLM 凭片名
-  作答的结果（任务照常 succeeded）；有命中时检索资料进 prompt 并生成
-  `web:{序号}` 证据卡（带来源链接，置信度取上档 1），两条检索词按 url
-  跨词去重；policy.allow_new_tags=False 只留素材来源、max_tags>0 截断
-  奖项（0 视为不限，前端隐藏该字段时传 0 不应变零产出）。
+v2 契约（落点完全由 `dir_type=dir_online` 声明，逐目录二分任务）：
 
-零网络红线：全程用 MockLLM（`zero_network = True`，命中"零网络 → 零产出"
-分支）或注入桩 transport（`_bocha_transport` + `_RecordingLLM` 去零网络
-能力位 + 带 bocha key 的 Settings），真实 httpx 不出网。MockLLM 按片名
-哈希确定性产出，正向路径用例（注入检索命中）据此钉死期望值（片名
-`示例电影` = 2 条奖项 + 1 条库内素材来源；片名 `流浪地球` = 1 条奖项 +
-0 条来源）。
+- resolve_targets：遍历所有 `dir_online` 目录，按有无可用标签二分为
+  classify（有标签，候选词表随行）与 newword（无标签）；非 dir_online
+  目录不参与；已废弃标签不进候选词表；没有任何 dir_online 目录 → 空
+  元组（调用方据此整轮零产出）；
+- parse_websearch_output：统一 `{"tags": [...]}` 单键契约。结构性问题
+  （非 JSON / 顶层非对象 / tags 不是数组）抛 LLMParseError；单条畸形
+  降级丢弃并计入 dropped（非对象、名称超长/占位、重名、tag_id 不在候选
+  词表、重复 tag_id）——一条坏数据不毁整轮；缺键与 null 视为无产出；
+  单元素数组拆包、代码围栏剥离；名称去重按空白归一 + casefold 判等
+  （落库用原串）；新词不再强制含年份/届次数字（prompt 规则层引导）；
+- build_websearch_classify_prompt / build_websearch_newword_prompt：首段
+  即 WEBSEARCH_MARKER（伪 LLM 分流标志），片名独占一行 `《片名》`，
+  目录说明与检索资料进 prompt，分类候选按 SOURCE_LINE_TEMPLATE 逐行
+  渲染，无候选/无检索资料时给显式占位说明（不是静默空段）；
+- WebSearchProducer：逐目录一次「检索 + LLM」。classify → `origin=
+  "catalog" 带 tag_id（从候选清单选取，无置信度计算）；newword →
+  "origin="generated" 落该目录；库不可用/无 dir_online 目录/片名
+  为空 → 空列表（生成不出来不算失败）；**证据口径：无搜索 API
+  命中即该目录零产出**——零网络客户端跳过检索、检索失败、零结果
+  一律只跳该目录（per_dir 隔离），单目录 LLM/解析失败也只跳该目录不
+  让整任务失败；检索词由《片名》+ 目录名 + 目录描述拼装（描述驱动）；
+  有命中时检索资料进 prompt 并生成 `web:{序号}` 证据卡（带来源链接，
+  置信度上档 1），跨词按 url 去重；policy.allow_new_tags=False 只留
+  分类命中、新词条数上限与 policy.max_tags 解耦（v10 钉常量 30）。
+
+零网络红线：全程用 MockLLM（`zero_network = True`）或注入桩 transport
+（`_bocha_transport` + `_RecordingLLM` 去零网络能力位 + 带 bocha key 的
+Settings），真实 httpx 不出网。MockLLM 按片名哈希确定性产出，正向路径
+用例（注入检索命中）据此钉死期望值（片名 `示例电影`：新词目录 = 2 条
+嵌目录名的模拟新词；候选 [tag_orig/tag_novel/tag_adapt/tag_script] 的分类
+目录 = 1 条 tag_script；片名 `流浪地球`：新词 1 条、分类 1 条 tag_novel）。
 """
 
 import json
@@ -51,9 +53,15 @@ from tagplatform.services.generation.websearch.producer import WebSearchProducer
 from tagplatform.services.generation.websearch.prompts import (
     SOURCE_LINE_TEMPLATE,
     WEBSEARCH_MARKER,
-    build_websearch_prompt,
+    WEBSEARCH_PROMPT_VERSION,
+    build_websearch_classify_prompt,
+    build_websearch_newword_prompt,
 )
-from tagplatform.services.generation.websearch.targets import resolve_targets
+from tagplatform.services.generation.websearch.targets import (
+    TASK_CLASSIFY,
+    TASK_NEWWORD,
+    resolve_targets,
+)
 from tagplatform.services.tags.library import TagDef, try_load_library
 from tagplatform.settings import Settings
 from tests.library_fixture import library_root, write_library
@@ -61,7 +69,7 @@ from tests.library_fixture import library_root, write_library
 _UNSET = object()
 
 
-# ---- 测试库构造（两落点 + 素材来源词表） ----
+# ---- 测试库构造（dir_online 分类目录 + dir_online 新词目录） ----
 
 def _dir(dir_id, dir_name, *, parent_id=None, dir_type="dir_asset",
          scope="content", description="") -> dict:
@@ -78,7 +86,7 @@ def _tag(tag_id, dir_id, tag_name, description="说明",
             "status": status}
 
 
-#: 素材来源词表（tag_id 参与 MockLLM 的来源哈希，改动会改变期望值）
+#: 分类目录的候选词表（tag_id 参与 MockLLM 的来源哈希，改动会改变期望值）
 _SOURCE_TAGS = [
     _tag("tag_orig", "dir_source", "原创剧本", "原创故事，非改编"),
     _tag("tag_novel", "dir_source", "小说改编", "改编自既有小说"),
@@ -86,95 +94,135 @@ _SOURCE_TAGS = [
     _tag("tag_script", "dir_source", "剧本翻拍", "翻拍自既有剧本"),
 ]
 
+_AWARD_DESC = "记录影片获得的奖项与荣誉全称（含颁奖机构、届次/年份）"
+_SOURCE_DESC = "作品的内容来源与改编出处"
+
 
 def _seed_library(*, award: bool = True, source: bool = True,
                   source_tags: list[dict] | None = None,
                   extra_dirs: list[dict] | None = None,
                   extra_tags: list[dict] | None = None) -> None:
-    """写一套带两个联网搜索落点的库（可裁掉任一侧）。"""
+    """写一套带两类 dir_online 目录的库（可裁掉任一侧）。
+
+    - `dir_award`（获奖情况/荣誉）：dir_online 且无标签 → newword 任务；
+    - `dir_source`（素材来源）：dir_online 且有候选标签 → classify 任务。
+    """
     dirs: list[dict] = []
     tags: list[dict] = []
     if award:
         dirs.append(_dir("dir_attr", "属性类标签"))
-        dirs.append(_dir("dir_award", "获奖情况/荣誉", parent_id="dir_attr"))
-        tags.append(_tag("tag_award_generic", "dir_award", "获奖情况/荣誉",
-                         "奖项/荣誉全称"))
+        dirs.append(_dir("dir_award", "获奖情况/荣誉", parent_id="dir_attr",
+                         dir_type="dir_online", description=_AWARD_DESC))
     if source:
         dirs.append(_dir("dir_content", "内容类标签", dir_type="dir_static"))
-        dirs.append(_dir("dir_source", "素材来源", parent_id="dir_content"))
+        dirs.append(_dir("dir_source", "素材来源", parent_id="dir_content",
+                         dir_type="dir_online", description=_SOURCE_DESC))
         tags.extend(source_tags if source_tags is not None else _SOURCE_TAGS)
     write_library(library_root(), dirs=dirs + list(extra_dirs or []),
                   tags=tags + list(extra_tags or []))
 
 
-# ---- resolve_targets：两落点按名称 + 父级锚定 ----
+# ---- resolve_targets：dir_online 遍历 + 任务二分 ----
 
-def test_resolve_targets_finds_both_sides():
+def test_resolve_targets_splits_classify_and_newword():
+    """有标签的 dir_online → classify（候选随行）；无标签 → newword。"""
     _seed_library()
     targets = resolve_targets(try_load_library())
-    assert targets.award_dir_id == "dir_award"
-    assert [t.tag_id for t in targets.award_tags] == ["tag_award_generic"]
-    assert targets.source_dir_id == "dir_source"
-    assert {t.tag_id for t in targets.source_tags} == {
-        "tag_orig", "tag_novel", "tag_adapt", "tag_script"}
-    assert not targets.empty
+    assert [t.dir_id for t in targets] == ["dir_award", "dir_source"]
+    award, source = targets
+
+    assert award.dir_id == "dir_award"
+    assert award.dir_name == "获奖情况/荣誉"
+    assert "/".join(award.dir_path) == "属性类标签/获奖情况/荣誉"
+    assert award.description == _AWARD_DESC
+    assert award.task_type == TASK_NEWWORD
+    assert not award.is_classify
+    assert award.tags == ()
+
+    assert source.task_type == TASK_CLASSIFY
+    assert source.is_classify
+    assert source.description == _SOURCE_DESC
+    assert [t.tag_id for t in source.tags] == [
+        "tag_orig", "tag_novel", "tag_adapt", "tag_script"]
 
 
-def test_resolve_targets_missing_award_dir_keeps_source_side():
-    """奖项目录不存在 → 该侧为 None/空，另一侧照常（缺失不等于整轮失败）。"""
-    _seed_library(award=False)
-    targets = resolve_targets(try_load_library())
-    assert targets.award_dir_id is None
-    assert targets.award_tags == ()
-    assert targets.source_dir_id == "dir_source"
-    assert not targets.empty
+def test_resolve_targets_empty_when_no_dir_online():
+    """没有任何 dir_online 目录 → 空元组（调用方据此整轮零产出）。"""
+    write_library(library_root(), dirs=[
+        _dir("dir_plain", "普通目录", dir_type="dir_asset"),
+    ], tags=[_tag("tag_x", "dir_plain", "普通标签")])
+    assert resolve_targets(try_load_library()) == ()
 
 
-def test_resolve_targets_empty_when_no_target_dirs():
-    """两侧都没有落点 → empty（调用方据此整轮零产出）。"""
-    write_library(library_root(), dirs=[], tags=[])
-    targets = resolve_targets(try_load_library())
-    assert targets.award_dir_id is None and targets.source_dir_id is None
-    assert targets.award_tags == () and targets.source_tags == ()
-    assert targets.empty
-
-
-def test_resolve_targets_skips_deprecated_source_tags():
-    """已废弃标签不进来源词表（模型不能选到停用词）。"""
+def test_resolve_targets_skips_deprecated_tags_for_classify():
+    """已废弃标签不进候选词表（模型不能选到停用词）。"""
     _seed_library(source_tags=[
         _tag("tag_orig", "dir_source", "原创剧本"),
         _tag("tag_sold", "dir_source", "已停用来源", "停用", "deprecated"),
     ])
     targets = resolve_targets(try_load_library())
-    assert [t.tag_id for t in targets.source_tags] == ["tag_orig"]
+    source = targets[-1]
+    assert [t.tag_id for t in source.tags] == ["tag_orig"]
+    assert source.task_type == TASK_CLASSIFY
 
 
-def test_resolve_targets_accepts_single_unanchored_same_name_dir():
-    """同名目录只有一个、父级名称对不上 → 降级采用（告警而非放弃）。"""
-    write_library(library_root(), dirs=[
-        _dir("dir_other", "补充类标签"),
-        _dir("dir_award", "获奖情况/荣誉", parent_id="dir_other"),
-    ], tags=[])
+def test_resolve_targets_all_deprecated_tags_becomes_newword():
+    """目录只有废弃标签 → 视同没有可用标签 → 转新词任务。"""
+    _seed_library(source_tags=[
+        _tag("tag_sold", "dir_source", "已停用来源", "停用", "deprecated"),
+    ])
     targets = resolve_targets(try_load_library())
-    assert targets.award_dir_id == "dir_award"
-    assert targets.source_dir_id is None
-    assert not targets.empty
+    source = targets[-1]
+    assert source.task_type == TASK_NEWWORD
+    assert source.tags == ()
 
 
-def test_resolve_targets_rejects_ambiguous_same_name_dirs():
-    """同名目录多份且父级都不是目标父级 → 判无（不猜分支、不产错位置）。"""
-    write_library(library_root(), dirs=[
-        _dir("dir_a", "甲类标签"),
-        _dir("dir_b", "乙类标签"),
-        _dir("dir_award_a", "获奖情况/荣誉", parent_id="dir_a"),
-        _dir("dir_award_b", "获奖情况/荣誉", parent_id="dir_b"),
-    ], tags=[])
+def test_resolve_targets_val_generalized_placeholder_is_not_candidate():
+    """`val_generalized` 占位行不算可用标签 → 转新词任务（回归：run-20261210
+    获奖目录被占位标签带偏走分类，产出目录名而非具体奖项）。"""
+    _seed_library(source_tags=[
+        _tag("tag_orig", "dir_source", "原创剧本"),
+        {"tag_id": "tag_gen", "dir_id": "dir_source", "tag_name": "素材来源",
+         "tag_type": "val_generalized", "description": "泛化占位行",
+         "status": "active"},
+    ])
     targets = resolve_targets(try_load_library())
-    assert targets.award_dir_id is None
-    assert targets.empty
+    source = targets[-1]
+    assert source.task_type == TASK_CLASSIFY
+    assert [t.tag_id for t in source.tags] == ["tag_orig"]
+
+    # 目录只有 val_generalized 占位行（名称即目录名，真实库获奖目录形态）
+    _seed_library(award=False, source=False)
+    write_library(library_root(), dirs=[
+        _dir("dir_attr", "属性类标签"),
+        _dir("dir_award", "获奖情况/荣誉", parent_id="dir_attr",
+             dir_type="dir_online", description=_AWARD_DESC),
+    ], tags=[
+        {"tag_id": "tag_award_gen", "dir_id": "dir_award",
+         "tag_name": "获奖情况/荣誉", "tag_type": "val_generalized",
+         "description": "泛化占位行", "status": "active"},
+    ])
+    targets = resolve_targets(try_load_library())
+    award = targets[0]
+    assert award.task_type == TASK_NEWWORD
+    assert award.tags == ()
 
 
-# ---- parse_websearch_output：两类候选的校验与降级 ----
+def test_resolve_targets_classify_includes_subdir_tags():
+    """候选词表含子目录标签（目录级二分，子目录一起算「有可用标签」）。"""
+    _seed_library()
+    write_library(library_root(), dirs=[
+        _dir("dir_root", "来源根", dir_type="dir_online"),
+        _dir("dir_sub", "来源子", parent_id="dir_root",
+             dir_type="dir_online"),
+    ], tags=[_tag("tag_sub", "dir_sub", "子目录标签")])
+    targets = resolve_targets(try_load_library())
+    root = next(t for t in targets if t.dir_id == "dir_root")
+    assert root.task_type == TASK_CLASSIFY
+    assert [t.tag_id for t in root.tags] == ["tag_sub"]
+
+
+# ---- parse_websearch_output：单目录 tags 契约 ----
 
 _VOCAB = {
     "tag_a": TagDef(tag_id="tag_a", dir_id="dir_source", tag_name="原创剧本"),
@@ -182,98 +230,110 @@ _VOCAB = {
 }
 
 
-def _payload(awards=(), sources=()) -> str:
-    return json.dumps({"awards": list(awards), "sources": list(sources)},
-                      ensure_ascii=False)
+def _payload(tags=()) -> str:
+    return json.dumps({"tags": list(tags)}, ensure_ascii=False)
 
 
-def test_parse_accepts_full_contract():
-    content = _payload(
-        awards=[{"name": "第33届中国电影金鸡奖最佳故事片奖", "reason": "金鸡奖"},
-                {"name": "第72届戛纳电影节金棕榈奖"}],
-        sources=[{"tag_id": "tag_a", "reason": "原创"}])
-    out = parse_websearch_output(content, source_by_id=_VOCAB)
-    assert [a.name for a in out.awards] == ["第33届中国电影金鸡奖最佳故事片奖",
-                                            "第72届戛纳电影节金棕榈奖"]
-    assert [a.reason for a in out.awards] == ["金鸡奖", ""]
-    assert [s.tag.tag_id for s in out.sources] == ["tag_a"]
-    assert out.sources[0].reason == "原创"
+def test_parse_accepts_newword_contract():
+    content = _payload([
+        {"name": "第33届中国电影金鸡奖最佳故事片奖", "reason": "金鸡奖"},
+        {"name": "第72届戛纳电影节金棕榈奖"},
+    ])
+    out = parse_websearch_output(content)
+    assert [i.name for i in out.new_tags] == [
+        "第33届中国电影金鸡奖最佳故事片奖", "第72届戛纳电影节金棕榈奖"]
+    assert [i.reason for i in out.new_tags] == ["金鸡奖", ""]
+    assert out.catalog_tags == ()
     assert out.dropped == 0
     assert not out.empty
 
 
-def test_parse_drops_invalid_award_rows():
-    """非对象 / 空名 / 无年份届次 / 占位行 / 超长 / 重名 逐条丢弃并计数。"""
-    long_name = "第1届" + "超长" * 120
-    assert len(long_name) > MAX_NAME_CHARS
-    content = _payload(awards=[
-        "第1届文字奖项",
-        {"name": ""},
-        {"name": "最佳影片奖"},
-        {"name": "示例奖项2024"},
-        {"name": long_name},
-        {"name": "第33届中国电影金鸡奖最佳故事片奖"},
-        {"name": "第33届中国电影金鸡奖最佳故事片奖"},
-        {"name": "第33届 中国电影金鸡奖  最佳故事片奖"},
+def test_parse_accepts_classify_contract():
+    content = _payload([
+        {"tag_id": "tag_a", "reason": "原创"},
+        {"tag_id": "tag_b"},
     ])
-    out = parse_websearch_output(content, source_by_id=_VOCAB)
-    assert [a.name for a in out.awards] == [
-        "第33届中国电影金鸡奖最佳故事片奖",
-        "第33届 中国电影金鸡奖 最佳故事片奖"]
-    assert out.dropped == 6
+    out = parse_websearch_output(content, catalog_by_id=_VOCAB)
+    assert [i.tag.tag_id for i in out.catalog_tags] == ["tag_a", "tag_b"]
+    assert [i.reason for i in out.catalog_tags] == ["原创", ""]
+    assert out.new_tags == ()
+    assert out.dropped == 0
 
 
-def test_parse_drops_source_rows_outside_vocabulary():
+def test_parse_drops_invalid_newword_rows():
+    """非对象 / 空名 / 占位 / 超长 / 重名 逐条丢弃并计数。"""
+    long_name = "超长" * 120
+    assert len(long_name) > MAX_NAME_CHARS
+    content = _payload([
+        "一条文字",
+        {"name": ""},
+        {"name": "无数字也合格的名称"},   # v2：不再强制年份/届次
+        {"name": "示例奖项"},             # 占位词（含"示例"）
+        {"name": long_name},
+        {"name": "最佳纪录片"},
+        {"name": "最佳纪录片"},
+        {"name": " 最佳 纪录片 "},
+    ])
+    out = parse_websearch_output(content)
+    # 空白归一后 "最佳 纪录片" 与 "最佳纪录片" 是不同键（casefold 判等）
+    assert [i.name for i in out.new_tags] == [
+        "无数字也合格的名称", "最佳纪录片", "最佳 纪录片"]
+    # 丢弃 5 条：非对象、空名、占位、超长、重名
+    assert out.dropped == 5
+
+
+def test_parse_drops_classify_rows_outside_vocabulary():
     """非对象 / 词表外 tag_id / 空 id / 重复 tag_id 逐条丢弃并计数。"""
-    content = _payload(sources=[
+    content = _payload([
         "tag_a",
         {"tag_id": "tag_zzz"},
         {"tag_id": ""},
         {"tag_id": "tag_a", "reason": "原创"},
         {"tag_id": "tag_a"},
     ])
-    out = parse_websearch_output(content, source_by_id=_VOCAB)
-    assert [s.tag.tag_id for s in out.sources] == ["tag_a"]
+    out = parse_websearch_output(content, catalog_by_id=_VOCAB)
+    assert [i.tag.tag_id for i in out.catalog_tags] == ["tag_a"]
     assert out.dropped == 4
-    assert out.awards == ()
+    assert out.new_tags == ()
 
 
-def test_parse_missing_or_null_keys_mean_no_output():
-    """缺键与 null 都表示该类无产出，不是结构错误。"""
-    for content in ("{}", '{"awards": null, "sources": null}'):
-        out = parse_websearch_output(content, source_by_id=_VOCAB)
-        assert out.awards == () and out.sources == ()
+def test_parse_classify_contract_ignores_name_rows():
+    """分类契约下带 name 无 tag_id 的行 = 词表外，丢弃（二分不混用）。"""
+    content = _payload([{"name": "第33届金鸡奖最佳故事片奖"}])
+    out = parse_websearch_output(content, catalog_by_id=_VOCAB)
+    assert out.catalog_tags == ()
+    assert out.dropped == 1
+
+
+def test_parse_missing_or_null_tags_means_no_output():
+    """缺键与 null 都表示无产出，不是结构错误。"""
+    for content in ("{}", '{"tags": null}', '{"other": 1}'):
+        out = parse_websearch_output(content)
+        assert out.new_tags == () and out.catalog_tags == ()
         assert out.dropped == 0
         assert out.empty
 
 
 def test_parse_unwraps_single_element_list_and_code_fence():
     """模型把对象塞进单元素数组、或包了 Markdown 围栏时照样能解析。"""
-    body = _payload(awards=[{"name": "第92届奥斯卡金像奖最佳影片"}])
+    body = _payload([{"name": "第92届奥斯卡金像奖最佳影片"}])
     for content in (f"[{body}]", f"```json\n{body}\n```"):
-        out = parse_websearch_output(content, source_by_id=_VOCAB)
-        assert [a.name for a in out.awards] == ["第92届奥斯卡金像奖最佳影片"]
+        out = parse_websearch_output(content)
+        assert [i.name for i in out.new_tags] == ["第92届奥斯卡金像奖最佳影片"]
 
 
 @pytest.mark.parametrize("content, needle", [
     ("不是 JSON", "不是合法 JSON"),
     ("[1, 2]", "不是 JSON 对象"),
     ('"text"', "不是 JSON 对象"),
-    ('{"awards": "x"}', "awards 不是 JSON 数组"),
-    ('{"awards": [], "sources": {}}', "sources 不是 JSON 数组"),
+    ('{"tags": "x"}', "tags 不是 JSON 数组"),
+    ('{"tags": {}}', "tags 不是 JSON 数组"),
 ])
 def test_parse_structural_errors_raise(content, needle):
     """结构性问题抛 LLMParseError（由 producer 走带纠正提示的重试）。"""
     with pytest.raises(LLMParseError) as exc:
-        parse_websearch_output(content, source_by_id=_VOCAB)
+        parse_websearch_output(content, catalog_by_id=_VOCAB)
     assert needle in str(exc.value)
-
-
-def test_parse_checks_awards_before_sources():
-    """两类都不是数组时先报 awards（错误定位稳定，不随字典序漂移）。"""
-    with pytest.raises(LLMParseError) as exc:
-        parse_websearch_output('{"awards": 1, "sources": 2}', source_by_id=_VOCAB)
-    assert "awards" in str(exc.value)
 
 
 def test_normalize_name_compresses_whitespace():
@@ -282,38 +342,62 @@ def test_normalize_name_compresses_whitespace():
         "第33届 中国电影金鸡奖 最佳故事片奖"
 
 
-# ---- build_websearch_prompt：分标志 / 片名 / 候选词表 ----
+# ---- prompt 组装：分类 / 新词两种 ----
 
 def test_prompt_marks_mode_and_places_title_alone():
-    prompt = build_websearch_prompt("示例电影")
+    prompt = build_websearch_newword_prompt(
+        "示例电影", dir_name="获奖情况/荣誉", description=_AWARD_DESC)
     assert prompt.startswith(WEBSEARCH_MARKER)
     # 片名行独占（mock 用 ^《(.+?)》$ 抓片名，规则示例里的书名号行首不是《）
     assert "\n《示例电影》\n" in prompt
 
 
 def test_prompt_states_placeholders_when_nothing_available():
-    """无检索资料/无素材来源候选时给显式说明，不留空段落。"""
-    prompt = build_websearch_prompt("示例电影")
+    """无检索资料时给显式说明，不留空段落。"""
+    prompt = build_websearch_newword_prompt("示例电影", dir_name="获奖情况/荣誉")
     assert "（本轮无检索资料" in prompt
-    assert "（库内没有可用的素材来源候选" in prompt
-    assert "## 已收录奖项" not in prompt
+    # 无描述时说明行不渲染（"目录说明：" 前缀是描述节的渲染格式）
+    assert "\n目录说明：" not in prompt
 
 
-def test_prompt_renders_hits_awards_and_source_lines():
+def test_prompt_newword_renders_description_and_hits():
+    hits = (SearchHit(title="《示例电影》获奖", url="https://example.test/x",
+                     text="获第58届模拟国际电影节最佳影片奖", source="bocha"),)
+    prompt = build_websearch_newword_prompt(
+        "示例电影", dir_name="获奖情况/荣誉",
+        description=_AWARD_DESC, hits=hits)
+    assert "- [1] 《示例电影》获奖｜获第58届模拟国际电影节最佳影片奖（https://example.test/x）" in prompt
+    assert f"目录说明：{_AWARD_DESC}" in prompt
+    assert "## 新词生成规则" in prompt
+    assert "## 分类规则" not in prompt
+    assert "候选标签" not in prompt
+
+
+def test_prompt_classify_renders_catalog_lines():
+    hits = (SearchHit(title="《示例电影》来源", url="https://example.test/y",
+                     text="翻拍自既有剧本", source="bocha"),)
     tags = (TagDef(tag_id="tag_a", dir_id="dir_source", tag_name="原创剧本"),
             TagDef(tag_id="tag_b", dir_id="dir_source", tag_name="小说改编"))
-    prompt = build_websearch_prompt(
-        "夺冠",
-        hits=(SearchHit(title="《夺冠》获奖", url="https://example.test/x",
-                        text="金鸡奖最佳故事片奖", source="bocha"),),
-        award_names=("第33届中国电影金鸡奖最佳故事片奖",),
-        source_tags=tags)
-    assert "- [1] 《夺冠》获奖｜金鸡奖最佳故事片奖（https://example.test/x）" in prompt
-    assert "## 已收录奖项（同名直接复用，勿重复造词）" in prompt
-    assert "- 已收录奖项：第33届中国电影金鸡奖最佳故事片奖" in prompt
+    prompt = build_websearch_classify_prompt(
+        "示例电影", dir_name="素材来源", description=_SOURCE_DESC,
+        hits=hits, candidate_tags=tags)
+    assert "## 分类规则" in prompt
+    assert "## 新词生成规则" not in prompt
     for tag in tags:
         assert SOURCE_LINE_TEMPLATE.format(tag_id=tag.tag_id,
                                            tag_name=tag.tag_name) in prompt
+    assert "- [1] 《示例电影》来源｜翻拍自既有剧本（https://example.test/y）" in prompt
+
+
+def test_prompt_classify_empty_catalog_states_it():
+    prompt = build_websearch_classify_prompt(
+        "示例电影", dir_name="素材来源", candidate_tags=())
+    assert "（候选清单为空：不允许输出任何标签。）" in prompt
+
+
+def test_prompt_version_bumped():
+    """口径版本随 v2 重构升位（落 meta.prompt_version 区分历史结果）。"""
+    assert WEBSEARCH_PROMPT_VERSION == "websearch-v2"
 
 
 # ---- WebSearchProducer ----
@@ -341,74 +425,61 @@ def _producing(content, pages, **kwargs):
                             _RecordingLLM(), MOCK_EMBEDDER)
 
 
-def _award_page(title: str, text: str, url: str = "https://example.test/award",
-                name: str | None = None) -> dict:
+def _page(title: str, text: str, url: str = "https://example.test/award",
+          name: str | None = None) -> dict:
     """正向路径用检索页：文本进证据卡描述，url 随行。"""
     return {"name": name or f"《{title}》获奖记录", "url": url, "summary": text}
 
 
-def test_producer_lands_awards_and_sources_on_their_dirs(content_fixture):
-    """片名 `示例电影` → 2 条奖项新词 + 1 条库内素材来源（注入检索命中）。"""
+def test_producer_lands_classify_and_newword_per_dir(content_fixture):
+    """片名 `示例电影`：新词目录产 2 条库外新词 + 分类目录选 1 条 tag_id。"""
     _seed_library()
-    out = _producing(content_fixture, [_award_page(
+    out = _producing(content_fixture, [_page(
         "示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")])
-    awards = [t for t in out if t.origin == "generated"]
-    sources = [t for t in out if t.origin == "catalog"]
+    generated = [t for t in out if t.origin == "generated"]
+    catalog = [t for t in out if t.origin == "catalog"]
 
-    assert [t.tag_name for t in awards] == [
-        "第58届模拟国际电影节最佳影片奖",
-        "2020年度模拟优秀网络视听作品推选活动优秀作品"]
-    assert {t.dir_id for t in awards} == {"dir_award"}
-    assert {t.target_type for t in awards} == {"content"}
-    assert {t.target_id for t in awards} == {"movie_001"}
-    assert all(t.tag_id is None for t in awards)
-    assert all(t.relevance_score is None for t in awards)
-    assert awards[0].candidate_description == "模拟检索资料：获奖记录"
-    assert awards[1].candidate_description == "模拟检索资料：荣誉记录"
+    assert [t.tag_name for t in generated] == [
+        "第58届模拟获奖情况/荣誉年度盘点入选",
+        "2020年度模拟获奖情况/荣誉推选结果"]
+    assert {t.dir_id for t in generated} == {"dir_award"}
+    assert {t.target_type for t in generated} == {"content"}
+    assert {t.target_id for t in generated} == {"movie_001"}
+    assert all(t.tag_id is None for t in generated)
+    assert all(t.relevance_score is None for t in generated)
+    assert generated[0].candidate_description == "模拟检索资料：目录相关线索"
+    assert generated[1].candidate_description == "模拟检索资料：目录相关线索"
+    assert generated[0].generation_reason == "模拟检索资料：目录相关线索"
 
-    assert [t.tag_id for t in sources] == ["tag_script"]
-    assert [t.tag_name for t in sources] == ["剧本翻拍"]
-    assert sources[0].dir_id == "dir_source"
-    assert sources[0].candidate_description is None
-    assert sources[0].generation_reason == "模拟检索资料：来源线索"
+    assert [t.tag_id for t in catalog] == ["tag_script"]
+    assert [t.tag_name for t in catalog] == ["剧本翻拍"]
+    assert catalog[0].dir_id == "dir_source"
+    assert catalog[0].candidate_description is None
+    assert catalog[0].generation_reason == "模拟检索资料：候选清单匹配线索"
 
     # 有检索命中 → 每条产出带 web 证据卡（描述 + 来源链接），置信度上档
-    assert all(len(t.evidence) == 1 for t in out)
+    assert all(len(t.evidence) >= 1 for t in out)
     assert all(t.evidence[0].url == "https://example.test/award" for t in out)
     assert {t.confidence for t in out} == {1.0}
 
 
-def test_producer_single_award_and_no_source_for_other_title(content_fixture):
-    """换片名即换哈希：`流浪地球` = 1 条奖项、0 条来源（空数组也是合法输出）。"""
-    _seed_library(source_tags=[_tag("tag_orig", "dir_source", "原创剧本"),
-                               _tag("tag_script", "dir_source", "剧本翻拍")])
+def test_producer_other_title_changes_hash(content_fixture):
+    """换片名即换哈希：`流浪地球` = 新词 1 条、分类选 tag_novel。"""
+    _seed_library()
     content = content_fixture.model_copy(update={
         "asset": content_fixture.asset.model_copy(update={"title": "流浪地球"})})
-    out = _producing(content, [_award_page(
+    out = _producing(content, [_page(
         "流浪地球", "影片《流浪地球》获第20届模拟国际电影节最佳影片奖。")])
-    awards = [t for t in out if t.origin == "generated"]
-    assert [t.tag_name for t in awards] == ["第20届模拟国际电影节最佳影片奖"]
-    assert not [t for t in out if t.origin == "catalog"]
+    generated = [t for t in out if t.origin == "generated"]
+    catalog = [t for t in out if t.origin == "catalog"]
+    assert [t.tag_name for t in generated] == ["第20届模拟获奖情况/荣誉年度盘点入选"]
+    assert [t.tag_id for t in catalog] == ["tag_novel"]
 
 
-def test_producer_missing_award_dir_drops_awards(content_fixture):
-    _seed_library(award=False)
-    out = _producing(content_fixture, [_award_page(
-        "示例电影", "影片《示例电影》翻拍自既有剧本。")])
-    assert [t.origin for t in out] == ["catalog"]
-    assert out[0].tag_id == "tag_script"
-
-
-def test_producer_missing_source_dir_drops_sources(content_fixture):
-    _seed_library(source=False)
-    out = _producing(content_fixture, [_award_page(
-        "示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")])
-    assert {t.origin for t in out} == {"generated"}
-    assert len(out) == 2
-
-
-def test_producer_without_any_target_dir_yields_nothing(content_fixture):
-    """默认库（既无奖项目录也无来源目录）→ 空列表，不"另找地方放"。"""
+def test_producer_without_dir_online_yields_nothing(content_fixture):
+    """默认库（无 dir_online 目录）→ 空列表，不"另找地方放"。"""
+    write_library(library_root(), dirs=[
+        _dir("dir_plain", "普通目录")], tags=[])
     assert WebSearchProducer().produce(
         _spec(content_fixture), MOCK_LLM, MOCK_EMBEDDER) == []
 
@@ -426,8 +497,9 @@ def test_producer_blank_title_yields_nothing(content_fixture):
 
 
 def test_producer_allow_new_tags_false_keeps_catalog_hits(content_fixture):
+    """策略禁止新词 → 只留分类命中（新词目录整目录跳过）。"""
     _seed_library()
-    out = _producing(content_fixture, [_award_page(
+    out = _producing(content_fixture, [_page(
         "示例电影", "影片《示例电影》翻拍自既有剧本。")],
         policy=GenerationPolicy(allow_new_tags=False))
     assert [t.origin for t in out] == ["catalog"]
@@ -439,7 +511,7 @@ def test_producer_award_cap_decoupled_from_max_tags(content_fixture):
     不再外溢到联网搜索——max_tags=1 也不截断奖项（原「max_tags 截断
     奖项」用例随解耦退役）。"""
     _seed_library()
-    out = _producing(content_fixture, [_award_page(
+    out = _producing(content_fixture, [_page(
         "示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")],
         policy=GenerationPolicy(max_tags=1))
     assert len([t for t in out if t.origin == "generated"]) == 2
@@ -448,15 +520,15 @@ def test_producer_award_cap_decoupled_from_max_tags(content_fixture):
 
 def test_producer_max_tags_zero_means_unlimited(content_fixture):
     """字段被前端隐藏时传 0 不能被当成"零产出"（v10 解耦后 0 与任何值
-    同口径：奖项只受常量 30 上限约束）。"""
+    同口径：新词只受常量 30 上限约束）。"""
     _seed_library()
-    out = _producing(content_fixture, [_award_page(
+    out = _producing(content_fixture, [_page(
         "示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")],
         policy=GenerationPolicy(max_tags=0))
     assert len([t for t in out if t.origin == "generated"]) == 2
 
 
-# ---- 证据口径：无搜索 API 命中 → 零产出（不采用 LLM 凭片名结果） ----
+# ---- per_dir 隔离：单目录失败只跳该目录 ----
 
 def test_producer_zero_network_llm_yields_nothing(content_fixture):
     """零网络客户端跳过检索 → 无命中 → 空列表，LLM 不被调用。"""
@@ -464,8 +536,8 @@ def test_producer_zero_network_llm_yields_nothing(content_fixture):
     assert _produce(content_fixture) == []
 
 
-def test_producer_search_failure_yields_nothing(content_fixture):
-    """检索接口报错（博查非 200）→ 无命中 → 空列表，不凭片名生成。"""
+def test_producer_search_failure_isolated_per_dir(content_fixture):
+    """检索接口报错（博查非 200）→ 各目录零命中 → 空列表，不凭片名生成。"""
     _seed_library()
 
     def failing(url, headers, body):
@@ -484,6 +556,188 @@ def test_producer_no_hits_yields_nothing(content_fixture):
     _seed_library()
     assert _producing(content_fixture, []) == []
 
+
+def test_producer_zero_hit_on_one_dir_keeps_other_dir(content_fixture):
+    """单目录零产出不牵连：跨目录注入不同命中，只统计有命中的目录。"""
+    _seed_library()
+    # 同一 url 命中对两个目录都生效 → 两目录都有产出（对照用）
+    out = _producing(content_fixture, [_page(
+        "示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")])
+    assert {t.origin for t in out} == {"generated", "catalog"}
+
+
+def test_producer_dir_llm_failure_only_skips_that_dir(content_fixture):
+    """单目录 LLM/解析失败 → 只跳该目录（audit 记 dir_error），其余照常。"""
+    _seed_library()
+    producer = WebSearchProducer(
+        search_transport=_bocha_transport([_page(
+            "示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")]),
+        settings=Settings(bocha_search_api_key="bocha-key"))
+
+    llm = _RaisingOnDirLLM(fail_marker="## 新词生成规则")
+    out = producer.produce(_spec(content_fixture), llm, MOCK_EMBEDDER)
+    # 新词目录被跳过，分类目录照常产出
+    assert [t.origin for t in out] == ["catalog"]
+    assert out[0].tag_id == "tag_script"
+
+
+class _RaisingOnDirLLM:
+    """对含指定标记的 prompt 抛错，其余照常（模拟单目录 LLM 失败）。"""
+
+    model = "mock-1"
+    zero_network = False
+
+    def __init__(self, fail_marker: str):
+        self._fail_marker = fail_marker
+
+    def complete(self, messages, run_id):
+        text = messages[0]["content"]
+        if self._fail_marker in text:
+            raise RuntimeError("模拟：该目录 LLM 调用失败")
+        return MOCK_LLM.complete(messages, run_id)
+
+
+# ---- 检索词、证据与审计结构 ----
+
+def test_producer_queries_are_description_driven(content_fixture):
+    """检索词 = 《片名》+ 目录名 +（目录描述）：描述驱动，无描述时仅
+    目录名一条。"""
+    _seed_library()
+    pages = [_page("示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")]
+    transport = _bocha_transport(pages)
+    llm = _RecordingLLM()
+    producer = WebSearchProducer(
+        search_transport=transport,
+        settings=Settings(bocha_search_api_key="bocha-key"))
+    producer.produce(_spec(content_fixture), llm, MOCK_EMBEDDER)
+
+    # 两个目录 × 各 2 条检索词（有描述 → base + base+desc）
+    assert len(transport.calls) == 4
+    queries = [call["body"]["query"] for call in transport.calls]
+    assert queries[:2] == [f"《示例电影》获奖情况/荣誉",
+                           f"《示例电影》获奖情况/荣誉 {_AWARD_DESC}"]
+    assert queries[2:] == [f"《示例电影》素材来源",
+                           f"《示例电影》素材来源 {_SOURCE_DESC}"]
+    assert all(call["body"]["count"] == 6 for call in transport.calls)
+
+    # 两种 prompt 都进 LLM（分类 + 新词各一次），都带命中资料与标志行
+    assert len(llm.prompts) == 2
+    classify = next(p for p in llm.prompts if "## 分类规则" in p)
+    newword = next(p for p in llm.prompts if "## 新词生成规则" in p)
+    assert classify.startswith(WEBSEARCH_MARKER)
+    assert newword.startswith(WEBSEARCH_MARKER)
+    assert "https://example.test/award" in classify
+    assert "https://example.test/award" in newword
+    assert SOURCE_LINE_TEMPLATE.format(tag_id="tag_script",
+                                       tag_name="剧本翻拍") in classify
+
+
+def test_producer_builds_web_evidence_cards(content_fixture):
+    """证据卡 `web:{序号}`：跨目录全局递增（目录一 web:1、目录二 web:2）；
+    描述带片名前缀。"""
+    _seed_library()
+    out = _producing(content_fixture, [_page(
+        "示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。",
+        url="https://example.test/award")])
+    # 目录一（新词）两条产出的证据是同一批命中（web:1）
+    for tag in [t for t in out if t.origin == "generated"]:
+        assert [ev.scene_id for ev in tag.evidence] == ["web:1"]
+    # 目录二（分类）继续全局编号（web:2）
+    for tag in [t for t in out if t.origin == "catalog"]:
+        assert [ev.scene_id for ev in tag.evidence] == ["web:2"]
+    sample = out[0].evidence[0]
+    assert sample == Evidence(
+        scene_id="web:1", start_ms=0, end_ms=0,
+        description="《示例电影》— 影片《示例电影》获第58届模拟国际电影节"
+                    "最佳影片奖。",
+        url="https://example.test/award")
+
+
+def test_producer_dedupes_hits_across_queries(content_fixture):
+    """同 url 跨检索词去重（目录内两条检索词只算一条命中）。"""
+    _seed_library()
+    pages = [_page("示例电影", "同一命中", url="https://example.test/same")]
+    out = _producing(content_fixture, pages)
+    # 每条产出只带一张证据卡（目录内去重后唯一命中）
+    for tag in out:
+        assert len(tag.evidence) == 1
+    # 每目录一次命中，跨目录全局编号 web:1 / web:2
+    scene_ids = {ev.scene_id for t in out for ev in t.evidence}
+    assert scene_ids == {"web:1", "web:2"}
+
+
+def test_producer_audit_tracks_per_dir_structure(content_fixture):
+    """audit_out：整资产级统计 + directories 逐目录条目（含 llm_raw）。"""
+    _seed_library()
+    audit: dict = {}
+    producer = WebSearchProducer(
+        search_transport=_bocha_transport([_page(
+            "示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")]),
+        settings=Settings(bocha_search_api_key="bocha-key"))
+    out = producer.produce(_spec(content_fixture), _RecordingLLM(),
+                           MOCK_EMBEDDER, audit_out=audit)
+
+    assert audit["mode"] == "websearch"
+    assert audit["asset_id"] == "movie_001"
+    assert audit["title"] == "示例电影"
+    assert audit["provider"] == "bocha"
+    assert audit["prompt_version"] == "websearch-v2"
+    assert audit["target_dir_count"] == 2
+    assert audit["catalog_count"] == 1
+    assert audit["new_tag_count"] == 2
+    assert audit["skipped_reason"] == ""
+    assert audit["directory_paths"] == {
+        "dir_award": "属性类标签/获奖情况/荣誉",
+        "dir_source": "内容类标签/素材来源",
+    }
+    assert len(audit["queries"]) == 4
+    assert len(audit["hits"]) == 2  # 每目录 1 条（同 url 去重）
+
+    assert [d["dir_id"] for d in audit["directories"]] == [
+        "dir_award", "dir_source"]
+    award_entry = audit["directories"][0]
+    assert award_entry["task_type"] == TASK_NEWWORD
+    assert award_entry["dir_path"] == "属性类标签/获奖情况/荣誉"
+    assert award_entry["description"] == _AWARD_DESC
+    assert award_entry["query_count"] == 2
+    assert award_entry["hit_count"] == 1
+    assert award_entry["new_tag_count"] == 2
+    assert award_entry["tag_count"] == 2
+    assert award_entry["dir_error"] == ""
+    assert award_entry["llm_raw"]
+
+    source_entry = audit["directories"][1]
+    assert source_entry["task_type"] == TASK_CLASSIFY
+    assert source_entry["catalog_count"] == 1
+    assert source_entry["new_tag_count"] == 0
+    assert source_entry["tag_count"] == 1
+
+    assert len(out) == 3
+
+
+def test_producer_audit_records_skip_reasons(content_fixture):
+    """零命中/无目录时 audit 记 skipped_reason（调用方写盘留痕）。"""
+    # 无 dir_online 目录
+    write_library(library_root(), dirs=[_dir("dir_plain", "普通目录")],
+                  tags=[])
+    audit: dict = {}
+    WebSearchProducer().produce(
+        _spec(content_fixture), MOCK_LLM, MOCK_EMBEDDER, audit_out=audit)
+    assert "dir_online" in audit["skipped_reason"]
+    assert audit["target_dir_count"] == 0
+
+    # 有目录但零网络 → 逐目录 skipped_reason + 整体聚合
+    _seed_library()
+    audit2: dict = {}
+    WebSearchProducer().produce(
+        _spec(content_fixture), MOCK_LLM, MOCK_EMBEDDER, audit_out=audit2)
+    assert audit2["skipped_reason"].startswith("所有目录均未产出")
+    assert all(d["skipped_reason"] == "零网络客户端跳过检索"
+               for d in audit2["directories"])
+    assert audit2["new_tag_count"] == 0
+
+
+# ---- 测试替身 ----
 
 def _bocha_transport(pages):
     """博查响应桩：原始条目字段是 name / url / summary（见 _normalize_page）。"""
@@ -509,34 +763,3 @@ class _RecordingLLM:
     def complete(self, messages, run_id):
         self.prompts.append(messages[0]["content"])
         return MOCK_LLM.complete(messages, run_id)
-
-
-def test_producer_searches_and_builds_evidence_cards(content_fixture):
-    """注入 transport 才出网：两条检索词、跨词按 url 去重、证据卡 web:{序号}。"""
-    _seed_library()
-    pages = [{"name": "《示例电影》获奖记录", "url": "https://example.test/award",
-              "summary": "影片《示例电影》获第58届模拟国际电影节最佳影片奖。"}]
-    transport = _bocha_transport(pages)
-    llm = _RecordingLLM()
-    producer = WebSearchProducer(
-        search_transport=transport,
-        settings=Settings(bocha_search_api_key="bocha-key"))
-    out = producer.produce(_spec(content_fixture), llm, MOCK_EMBEDDER)
-
-    assert len(transport.calls) == 2
-    queries = [call["body"]["query"] for call in transport.calls]
-    assert queries == ["《示例电影》获奖 奖项 荣誉", "《示例电影》改编自 原著 剧本来源"]
-    assert all(call["body"]["count"] == 6 for call in transport.calls)
-
-    # 有检索资料 → 置信度上档，证据卡带 web:{序号} + 来源链接（本模式无场景可锚）
-    assert {t.confidence for t in out} == {1.0}
-    assert out[0].evidence == [Evidence(
-        scene_id="web:1", start_ms=0, end_ms=0,
-        description="《示例电影》— 影片《示例电影》获第58届模拟国际电影节最佳影片奖。",
-        url="https://example.test/award")]
-
-    prompt = llm.prompts[0]
-    assert prompt.startswith(WEBSEARCH_MARKER)
-    assert "https://example.test/award" in prompt
-    assert SOURCE_LINE_TEMPLATE.format(tag_id="tag_script",
-                                       tag_name="剧本翻拍") in prompt

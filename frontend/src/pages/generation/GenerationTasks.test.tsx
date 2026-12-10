@@ -664,15 +664,33 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
             asset_id: 'tt0068646',
             title: '教父',
             provider: 'bocha',
-            queries: ['《教父》获奖 奖项 荣誉', '《教父》改编自 原著 剧本来源'],
+            queries: ['《教父》获奖情况/荣誉', '《教父》获奖情况/荣誉 历届奖项记录'],
             search_error: '',
             skipped_reason: '',
             hits: [{ title: '奥斯卡最佳影片', url: 'https://example.com/oscar', text: '获第45届奥斯卡最佳影片奖' }],
-            target_award_dir: '属性类标签/获奖情况/荣誉',
-            target_source_dir: '内容类标签/素材来源',
-            source_vocab_count: 10,
-            awards_count: 1,
-            sources_count: 0,
+            target_dir_count: 1,
+            catalog_count: 0,
+            new_tag_count: 1,
+            directories: [
+              {
+                dir_id: 'dir_award',
+                dir_name: '获奖情况/荣誉',
+                dir_path: '属性类标签/获奖情况/荣誉',
+                task_type: 'newword',
+                description: '记录影片获得的奖项与荣誉名称',
+                queries: ['《教父》获奖情况/荣誉', '《教父》获奖情况/荣誉 历届奖项记录'],
+                query_count: 2,
+                search_error: '',
+                hit_count: 1,
+                hits: [{ title: '奥斯卡最佳影片', url: 'https://example.com/oscar', text: '获第45届奥斯卡最佳影片奖' }],
+                catalog_count: 0,
+                new_tag_count: 1,
+                tag_count: 1,
+                skipped_reason: '',
+                dir_error: '',
+                parse_dropped: 0,
+              },
+            ],
             parse_dropped: 0,
           },
         },
@@ -684,7 +702,7 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
     const detailSection = await screen.findByLabelText('任务详情')
     fireEvent.click(await within(detailSection).findByRole('tab', { name: '审计' }))
     expect(await within(detailSection).findByText('博查')).toBeInTheDocument()
-    expect(within(detailSection).getByText('《教父》获奖 奖项 荣誉')).toBeInTheDocument()
+    expect(within(detailSection).getByText('《教父》获奖情况/荣誉')).toBeInTheDocument()
     expect(within(detailSection).getByText('获第45届奥斯卡最佳影片奖')).toBeInTheDocument()
   })
 })

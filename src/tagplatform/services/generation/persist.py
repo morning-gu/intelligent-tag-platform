@@ -13,9 +13,9 @@
   "generated"`）落 `pending`，带候选目录（`candidate_dir_id`）与挂载点，
   等人工审核；
 - **websearch 任务**（`origin == "websearch"`）：两类产出**全部落 `pending`**
-  进人工审核——奖项是库外新词（需人核对届次/机构是否写全），素材来源虽是
-  库内既有标签，但"这部片子是不是改编"这个判断本身要人确认（用户口径：
-  命中才建标签进审核，不命中就不建）。因此本模式不进自动通过名单。
+  进人工审核——新词是库外候选（需人核对名称是否写全属实），分类命中虽是
+  库内既有标签，但"这部片子是否符合该目录口径"这个判断本身要人确认（用户
+  口径：命中才建标签进审核，不命中就不建）。因此本模式不进自动通过名单。
 - 已定稿行（approved / rejected）不动——重跑不得复活人工已定或已驳回的标签；
 - 去重边界是两个部分唯一索引：`ux_pre_tag_catalog`（asset×target×tag_id）
   与 `ux_pre_tag_candidate`（asset×target×candidate_name）。
@@ -44,8 +44,8 @@ SYSTEM_REVIEWER = "system"
 # 入库后不可变）
 LEGAL_ORIGINS = ("closed", "open", "websearch")
 # 库内命中即自动通过的来源：只有 open 走这条"重复不入审"口径。
-# websearch 的素材来源虽然是库内标签，但"该片是否改编自它"要人确认，
-# 因此明确不在名单内（原写法 `if origin == "closed"` 是二选一的白名单
+# websearch 的分类命中虽然是库内标签，但"这部片子是否符合该目录口径"
+# 要人确认，因此明确不在名单内（原写法 `if origin == "closed"` 是二选一的白名单
 # 反面，加第三种模式时会静默把 websearch 归到自动通过一侧）。
 AUTO_APPROVE_ORIGINS = ("open",)
 
