@@ -44,7 +44,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from tagplatform.schemas import ContentJSON
-from tagplatform.services.content.dataset import load_dataset_content
+from tagplatform.services.content.dataset import DatasetReader
 
 __all__ = [
     "PRESET_SEED",
@@ -219,7 +219,7 @@ def load_movie_content(root: str, tt: str) -> ContentJSON:
     `content_io.load_content` 上游形态自动识别转换都在共享函数里；文件
     缺失由 open 抛 FileNotFoundError（调用方按"该片不可评"处理）。
     """
-    return load_dataset_content(Path(root) / "data" / tt / "content.json")
+    return DatasetReader(root).load(tt)
 
 
 def _read_title(path: str) -> str:

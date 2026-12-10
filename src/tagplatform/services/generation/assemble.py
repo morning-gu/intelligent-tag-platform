@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from pathlib import Path
 
 from tagplatform.capabilities.prompts import get_prompt, render_prompt
 from tagplatform.services.tags.library import TagLibrary, try_load_library
@@ -191,7 +192,8 @@ def load_assembly_context(mode: str, policy_json: str = "",
 
 
 def build_spec(context: AssemblyContext, *, content: ContentJSON,
-               task_id: str, asset_id: str, run_id: str) -> GenerationSpec:
+               task_id: str, asset_id: str, run_id: str,
+               asset_dir: Path | None = None) -> GenerationSpec:
     """装配第二级：context + 单片内容 → GenerationSpec（纯内存，零 DB）。
 
     prompt_text 进 spec 规则沿用现状：builds_prompt=True 的生产器传空串
@@ -206,5 +208,5 @@ def build_spec(context: AssemblyContext, *, content: ContentJSON,
     return GenerationSpec(
         task_id=task_id, asset_id=asset_id, content=content,
         policy=context.policy, prompt_text=prompt_text, run_id=run_id,
-        library=context.library,
+        library=context.library, asset_dir=asset_dir,
     )

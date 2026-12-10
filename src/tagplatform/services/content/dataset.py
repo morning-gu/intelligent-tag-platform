@@ -183,13 +183,16 @@ class DatasetReader:
             ))
         return summaries
 
+    def asset_dir(self, asset_id: str) -> Path:
+        """本数据集中存放该影片 content.json 和 frames/ 的目录。"""
+        return self._root / "data" / asset_id
+
     def load(self, asset_id: str) -> ContentJSON:
         """`data/<asset_id>/content.json` → 平台内部 ContentJSON。
 
         缺失 → FileNotFoundError（调用方按"该资产不可用"处理）。
         """
-        return load_dataset_content(self._root / "data" / asset_id
-                                    / "content.json")
+        return load_dataset_content(self.asset_dir(asset_id) / "content.json")
 
     def asset_name(self, asset_id: str) -> str:
         """显示名：content 标题字段；读不出（缺失/坏 JSON）回退目录名。"""

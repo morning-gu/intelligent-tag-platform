@@ -83,9 +83,9 @@ from pathlib import Path
 from tagplatform.schemas import ContentJSON
 from tagplatform.capabilities.llm.timing import elapsed_ms, timed_stage, timing_audit
 from tagplatform.capabilities.prompts.open_review import REVIEW_PROMPT_VERSION
+from tagplatform.services.content.dataset import DatasetReader
 from tagplatform.services.eval.dataset import (
     _gt_path,
-    load_movie_content,
     scan_datasets,
     select_movies,
     usable_movies_from_gt,
@@ -786,15 +786,16 @@ class OpenEvalService:
         frame_parts: list[dict] = []
         generation_attempts = []
         audit_path = job.audit_dir / f"{tt}.json"
+        reader = DatasetReader(job.dataset_root)
         for attempt in range(1 + RETRY_PER_MOVIE):
             attempt_started = time.perf_counter()
             produce_started = False
             try:
-                content = load_movie_content(job.dataset_root, tt)
+                content = reader.load(tt)
                 title = content.asset.title
                 spec = build_spec(job.context, content=content,
                                   task_id=tt, asset_id=tt,
-                                  run_id=f"{job.run_id}:{tt}")
+                                  run_id=f"{job.run_id}:{tt}", asset_dir=reader.asset_dir(tt))
                 produce_started = True
                 produced = job.context.producer.produce(
                     spec, self._llm, self._embedder,

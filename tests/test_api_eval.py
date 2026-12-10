@@ -1329,32 +1329,31 @@ def test_open_start_validation_order(client):
     assert r.status_code == 400
 
 
-@pytest.mark.parametrize("has_production_frames", [False, True])
-def test_open_video_uses_production_frames_for_generation_judge_review_and_replay(
-    client, tmp_path, monkeypatch, has_production_frames,
+@pytest.mark.parametrize("has_selected_frame", [False, True])
+def test_open_video_uses_selected_dataset_frames_for_generation_judge_review_and_replay(
+    client, tmp_path, monkeypatch, has_selected_frame,
 ):
-    _seed_open_dataset_and_library(client)
+    default_root = _seed_open_dataset_and_library(client).parent
     service = client.app.state.open_eval
     monkeypatch.setattr(service.settings, "mtg_modalities", "script,dialogue,video")
-    production_assets = tmp_path / "production" / "assets"
-    production_assets.mkdir(parents=True)
-    monkeypatch.setattr(service.settings, "movie_asset_root", str(production_assets))
-    monkeypatch.setattr(service.settings, "movie_asset_extra_roots", "")
-    monkeypatch.setattr(service.settings, "dataset_root", str(tmp_path / "movienet"))
-
-    relative_frame = Path("tt0000001/frames/scene_001_frame_001.png")
-    eval_frame = Path(service.settings.eval_dataset_root) / "data" / relative_frame
-    eval_frame.parent.mkdir()
-    eval_frame.write_bytes(b"frame found only by the evaluation-specific lookup")
-    production_frame = production_assets / relative_frame
+    selected = tmp_path / "selected"
+    _write_dataset(selected)
+    content_path = selected / "data" / "tt0000001" / "content.json"
+    movie = json.loads(content_path.read_text(encoding="utf-8"))
+    movie["asset"]["asset_id"] = "movie_tt0000001"
+    movie["content"]["scenes"][0]["description"] = "所选目录的开场对话。"
+    content_path.write_text(json.dumps(movie, ensure_ascii=False), encoding="utf-8")
+    relative_frame = Path("data/tt0000001/frames/scene_001_frame_001.png")
+    default_frame = default_root / relative_frame
+    default_frame.parent.mkdir()
+    default_frame.write_bytes(b"frame from the default dataset")
+    selected_frame = selected / relative_frame
     expected_urls = []
-    if has_production_frames:
-        production_frame.parent.mkdir(parents=True)
-        production_content = production_frame.parent.parent / "content.json"
-        production_content.write_bytes((eval_frame.parent.parent / "content.json").read_bytes())
-        production_frame.write_bytes(b"frame resolved by production")
+    if has_selected_frame:
+        selected_frame.parent.mkdir()
+        selected_frame.write_bytes(b"frame from the selected dataset")
         expected_urls = ["data:image/png;base64," +
-                         base64.b64encode(production_frame.read_bytes()).decode("ascii")]
+                         base64.b64encode(selected_frame.read_bytes()).decode("ascii")]
     sent = {}
 
     class RecordingModel(MockLLMClient):
@@ -1368,7 +1367,7 @@ def test_open_video_uses_production_frames_for_generation_judge_review_and_repla
 
     service._llm = service._review_client = RecordingModel()
     response = _open_start_run(client, movies={"mode": "custom", "ids": ["tt0000001"]},
-                               modalities=["video"])
+                               modalities=["video"], dataset_root=str(selected))
     assert response.status_code == 200, response.text
     run_id = response.json()["run_id"]
     assert _await_terminal(client, run_id, base=_OPEN)["status"] == "succeeded"
@@ -1380,9 +1379,9 @@ def test_open_video_uses_production_frames_for_generation_judge_review_and_repla
         assert requests, phase
         for urls, text in requests:
             assert urls == expected_urls, phase
-            assert "开场对话。" in text and "你好。" in text, phase
+            assert "所选目录的开场对话。" in text and "你好。" in text, phase
 
-    production_frame.unlink(missing_ok=True)
+    selected_frame.unlink(missing_ok=True)
     monkeypatch.setattr(service.settings, "mtg_modalities", "script")
     sent.clear()
     replay = service.rereview(run_id)

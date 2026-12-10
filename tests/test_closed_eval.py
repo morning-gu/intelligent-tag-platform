@@ -25,6 +25,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import threading
 import time
@@ -1249,36 +1250,35 @@ class _RecordingGateLLM(MockLLMClient):
         return super().complete(messages, run_id)
 
 
-def _mark_scenes(root: Path, marker: str) -> None:
-    """把根内所有 content.json 的场景描述打上标记（断言懒加载来源）。"""
+def _mark_scenes(root: Path, marker: str) -> str:
+    """给场景文本和帧写入数据集标记，返回对应的图像 URL。"""
     for movie_dir in sorted((root / "data").iterdir()):
         path = movie_dir / "content.json"
         text_ = path.read_text(encoding="utf-8")
         path.write_text(text_.replace("开场对话。", f"开场对话。{marker}"),
                         encoding="utf-8")
+        frames = movie_dir / "frames"
+        frames.mkdir()
+        (frames / "scene_001_frame_1.png").write_bytes(marker.encode())
+    return "data:image/png;base64," + base64.b64encode(marker.encode()).decode()
 
 
 def test_run_with_override_uses_override_root(tmp_path, eval_setup):
-    """带 override 起跑：worker 懒加载必须来自 override 根（起跑快照）。
-
-    现行缺陷（Task 2 要修）：start 用 effective_root 选片/校验，
-    _run_movie 却从 settings.eval_dataset_root 加载 content——两根不一致
-    时选片与产出张冠李戴。
-    """
+    """带 override 起跑时，worker 从该根加载场景文本和帧。"""
     root_a, root_b = tmp_path / "ds-a", tmp_path / "ds-b"
     root_a.mkdir()
     root_b.mkdir()
     _write_dataset(root_a)
     _write_dataset(root_b)
-    _mark_scenes(root_a, "MARKER_A")
-    _mark_scenes(root_b, "MARKER_B")
+    frame_a = _mark_scenes(root_a, "MARKER_A")
+    frame_b = _mark_scenes(root_b, "MARKER_B")
     llm = _RecordingGateLLM()
     svc = eval_setup(llm=llm, dataset_root=str(root_a))
     svc.dataset_root_override = str(root_b)
     svc.start("emotion", {"mode": "all"}, library=_eval_library(), wait=True)
     blob = "".join(llm.prompts)
-    assert "MARKER_B" in blob
-    assert "MARKER_A" not in blob
+    assert "MARKER_B" in blob and frame_b in blob
+    assert "MARKER_A" not in blob and frame_a not in blob
 
 
 def test_root_switch_mid_run_uses_snapshot(tmp_path, eval_setup):
@@ -1292,8 +1292,8 @@ def test_root_switch_mid_run_uses_snapshot(tmp_path, eval_setup):
     root_b.mkdir()
     _write_dataset(root_a, six=True)
     _write_dataset(root_b, six=True)
-    _mark_scenes(root_a, "MARKER_A")
-    _mark_scenes(root_b, "MARKER_B")
+    frame_a = _mark_scenes(root_a, "MARKER_A")
+    frame_b = _mark_scenes(root_b, "MARKER_B")
     llm = _RecordingGateLLM()
     svc = eval_setup(llm=llm, dataset_root=str(root_a))
     llm.hold()
@@ -1303,8 +1303,8 @@ def test_root_switch_mid_run_uses_snapshot(tmp_path, eval_setup):
     llm.release()
     _drain_active(svc)
     blob = "".join(llm.prompts)
-    assert "MARKER_A" in blob
-    assert "MARKER_B" not in blob
+    assert "MARKER_A" in blob and frame_a in blob
+    assert "MARKER_B" not in blob and frame_b not in blob
 
 
 # ---------------------------------------------------------------- 管线追踪落盘（管线追踪 Task 2）

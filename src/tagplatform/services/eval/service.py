@@ -78,10 +78,10 @@ from tagplatform.services.eval.closed_ranking import (
     DEFAULT_THETA_R,
     DEFAULT_THETAS,
 )
+from tagplatform.services.content.dataset import DatasetReader
 from tagplatform.services.eval.dataset import (
     _gt_path,
     load_gt_file,
-    load_movie_content,
     scan_datasets,
     select_movies,
     usable_movies,
@@ -790,14 +790,15 @@ class ClosedEvalService:
         error: str | None = None
         produced: list[dict] = []
         trace: dict | None = None
+        reader = DatasetReader(job.dataset_root)
         for _attempt in range(1 + RETRY_PER_MOVIE):
             sink = ProduceTrace()  # 每 attempt 独立采集器：失败尝试随之丢弃
             try:
-                content = load_movie_content(job.dataset_root, tt)
+                content = reader.load(tt)
                 title = content.asset.title
                 spec = build_spec(job.context, content=content,
                                   task_id=f"eval-{job.run_id}", asset_id=tt,
-                                  run_id=f"{job.run_id}:{tt}")
+                                  run_id=f"{job.run_id}:{tt}", asset_dir=reader.asset_dir(tt))
                 tags = job.context.producer.produce(
                     spec, self._llm, self._embedder, trace=sink)
                 produced = _produced_rows(tags)
