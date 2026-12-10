@@ -421,6 +421,9 @@ class ClosedEvalService:
             "prompt": {"mode": "closed", "version": prompt_version},
             "llm_model": getattr(self._llm, "model", ""),
             "embedding_model": getattr(self._embedder, "name", ""),
+            # v10 召回策略留痕（spec 裁决 12：A/B 两臂事后可辨；其余
+            # 设置走 .env，git 即版本，不入 meta）
+            "closed_recall_mode": self.settings.closed_recall_mode,
             "movies": {"mode": (movies or {}).get("mode"),
                        "ids": list(selected)},
             # 档位全局固定（报告重设计 2026-12-01）：meta 只作展示留痕，

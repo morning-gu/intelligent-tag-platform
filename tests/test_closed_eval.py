@@ -441,6 +441,8 @@ def test_run_completes_and_writes_artifacts(svc, root):
     assert meta["prompt"] == {"mode": "closed", "version": 2}
     assert meta["library"]["n_dirs"] == 1 and meta["library"]["n_tags"] == 4
     assert meta["llm_model"] == "mock-1" and meta["embedding_model"] == "mock"
+    # v10：召回策略入 meta（A/B 两臂事后可辨，spec 裁决 12）
+    assert meta["closed_recall_mode"] == "per_dir"
     assert meta["movies"] == {"mode": "all", "ids": ["tt0000001", "tt0000002"]}
     assert (meta["status"], meta["done"], meta["total"],
             meta["failed"]) == ("succeeded", 2, 2, 0)
