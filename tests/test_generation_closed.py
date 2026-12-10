@@ -142,6 +142,7 @@ _DIR_NAME_IDS = {
     "演员关键词": "dir_actor",
     "甲目录": "dir_a",
     "乙目录": "dir_b",
+    "丁目录": "dir_d",
 }
 
 
@@ -269,7 +270,9 @@ def test_closed_recall_respects_dir_scope():
 
 # ---- recall_candidates_per_dir：分目录预算召回（v10） ----
 
-# 预算用大目录：dir_a 31 条（static）/ dir_b 30 条（dynamic）/ dir_c 空
+# 预算用大目录：dir_a 31 条（static）/ dir_b 30 条（dynamic）/ dir_d 29 条
+# （λ 边界档：floor(29/30)=0 vs floor(31/30)=1——错一位的公式只在这档露馅）
+# / dir_c 空
 _BIG_DIR_A = {"dir_id": "dir_a", "parent_id": None, "level": 1,
               "dir_name": "甲目录", "dir_type": "dir_static",
               "applicable_scope": "content", "description": "预算大目录A",
@@ -278,6 +281,10 @@ _BIG_DIR_B = {"dir_id": "dir_b", "parent_id": None, "level": 1,
               "dir_name": "乙目录", "dir_type": "dir_dynamic",
               "applicable_scope": "content", "description": "预算大目录B",
               "aliases": []}
+_BIG_DIR_D = {"dir_id": "dir_d", "parent_id": None, "level": 1,
+              "dir_name": "丁目录", "dir_type": "dir_static",
+              "applicable_scope": "content", "description": "预算边界目录",
+              "aliases": []}
 _EMPTY_DIR_C = {"dir_id": "dir_c", "parent_id": None, "level": 1,
                 "dir_name": "丙目录", "dir_type": "dir_static",
                 "applicable_scope": "content", "description": "空目录",
@@ -285,22 +292,26 @@ _EMPTY_DIR_C = {"dir_id": "dir_c", "parent_id": None, "level": 1,
 _BIG_TAGS = ([(f"tag_a{i:02d}", f"甲{i}", "dir_a", "描述甲")
               for i in range(31)]
              + [(f"tag_b{i:02d}", f"乙{i}", "dir_b", "描述乙")
-                for i in range(30)])
+                for i in range(30)]
+             + [(f"tag_d{i:02d}", f"丁{i}", "dir_d", "描述丁")
+                for i in range(29)])
+_BIG_DIRS = [_BIG_DIR_A, _BIG_DIR_B, _BIG_DIR_D, _EMPTY_DIR_C]
 
 
 def test_recall_per_dir_budget_and_order(session, content_fixture):
     """预算公式 + 目录内 top-C + P 过滤 + 库序输出。
 
     库：默认两目录（dir_genre/dir_mood 各 3 条）+ dir_a 31 + dir_b 30
-    + dir_c（空，static/content）+ dir_actor（asset，2 条）。
-    k=1, R=5, G=5, λ=6, T_D=50 → T=5，D=4，N_R=ceil(5/4)=2，B_0=1：
-    dir_a B=1+31//30=2 → C=10；dir_b B=1+30//30=2 → C=10（λ 边界：
-    30 恰整除 30 → floor=1，实现若截断错位会被逮住）；dir_genre/dir_mood
-    B=1 → C=3；空目录与 asset 目录不进 P、零候选。
+    + dir_d 29 + dir_c（空，static/content）+ dir_actor（asset，2 条）。
+    k=1, R=5, G=5, λ=6, T_D=50 → T=5，D=5，N_R=1，B_0=1：
+    dir_a B=1+31//30=2 → C=10；dir_b B=1+30//30=2 → C=10；dir_d
+    B=1+29//30=1 → C=5（**λ 边界档**：29/30 商 0——错一位的公式
+    （如 (N_i+1)//(λG)）只在这档露馅，30/31 档两式同值逮不住）；
+    dir_genre/dir_mood B=1 → C=3；空目录与 asset 目录不进 P、零候选。
     期望集镜像现算：全局召回（同 embedder 同 tie-break）逐目录截断到
     C_i；库序 = fixture 目录行序（rowid 插入序）。
     """
-    _seed_library(dirs=_DEFAULT_DIRS + [_BIG_DIR_A, _BIG_DIR_B, _EMPTY_DIR_C],
+    _seed_library(dirs=_DEFAULT_DIRS + _BIG_DIRS,
                   extra_dirs=[dict(_ASSET_DIR)], extra=list(_ASSET_TAGS),
                   extra_tags=_BIG_TAGS)
     library = try_load_library()
@@ -311,18 +322,20 @@ def test_recall_per_dir_budget_and_order(session, content_fixture):
 
     # 镜像：全局召回 top_k=99 全量，逐目录取前 C_i（全局序与目录内序共用
     # 同一 (-best, pos) tie-break，子序列即目录内降序前 C_i）
-    budgets = {"dir_genre": 3, "dir_mood": 3, "dir_a": 10, "dir_b": 10}
-    totals = {"dir_genre": 3, "dir_mood": 3, "dir_a": 31, "dir_b": 30}
+    budgets = {"dir_genre": 3, "dir_mood": 3, "dir_a": 10, "dir_b": 10,
+               "dir_d": 5}
+    totals = {"dir_genre": 3, "dir_mood": 3, "dir_a": 31, "dir_b": 30,
+              "dir_d": 29}
     global_recall = recall_candidates(library, MOCK_EMBEDDER, queries,
                                       top_k=99)
     expected: list[str] = []
-    for dir_id in ("dir_genre", "dir_mood", "dir_a", "dir_b"):  # 库序
+    for dir_id in ("dir_genre", "dir_mood", "dir_a", "dir_b", "dir_d"):  # 库序
         members = [c for c in global_recall if c.dir_id == dir_id]
         assert len(members) == totals[dir_id]
         expected.extend(c.tag_id for c in members[:budgets[dir_id]])
 
     assert [c.tag_id for c in out] == expected
-    assert len(out) == 26  # 3 + 3 + 10 + 10
+    assert len(out) == 31  # 3 + 3 + 10 + 10 + 5
     # 组内余弦降序（候选 score 即该余弦，Semb 语义不变）
     by_dir: dict[str, list] = {}
     for candidate in out:
@@ -336,7 +349,7 @@ def test_recall_per_dir_budget_and_order(session, content_fixture):
 
 def test_recall_per_dir_cap_and_zero_cap(session, content_fixture):
     """T_D 截断与字面 0 语义：cap=7 → C_i=min(10,7,N_i)；cap=0 → []。"""
-    _seed_library(dirs=_DEFAULT_DIRS + [_BIG_DIR_A, _BIG_DIR_B, _EMPTY_DIR_C],
+    _seed_library(dirs=_DEFAULT_DIRS + _BIG_DIRS,
                   extra_dirs=[dict(_ASSET_DIR)], extra=list(_ASSET_TAGS),
                   extra_tags=_BIG_TAGS)
     library = try_load_library()
@@ -347,12 +360,20 @@ def test_recall_per_dir_cap_and_zero_cap(session, content_fixture):
     counts: dict[str, int] = {}
     for candidate in out:
         counts[candidate.dir_id] = counts.get(candidate.dir_id, 0) + 1
-    assert counts == {"dir_genre": 3, "dir_mood": 3, "dir_a": 7, "dir_b": 7}
+    assert counts == {"dir_genre": 3, "dir_mood": 3, "dir_a": 7, "dir_b": 7,
+                      "dir_d": 5}
 
     empty = recall_candidates_per_dir(
         library, MOCK_EMBEDDER, queries,
         k=1, multiplier=5, batch=5, lambda_=6, per_dir_cap=0)
     assert empty == []
+    # T_D < 0 同口径（spec：T_D ≤ 0 按字面 min 语义 → C_i=0 → 空列表；
+    # 负值曾是 env 拼写错误入口——负停止切片 ranked[:-5] 会静默给出
+    # N_i−5 条近全量召回）
+    negative = recall_candidates_per_dir(
+        library, MOCK_EMBEDDER, queries,
+        k=1, multiplier=5, batch=5, lambda_=6, per_dir_cap=-5)
+    assert negative == []
 
 
 def test_recall_per_dir_empty_queries(session, content_fixture):
@@ -373,6 +394,8 @@ def test_closed_recall_settings_defaults_and_validation():
         Settings(closed_recall_mode="bogus")
     with pytest.raises(ValidationError):
         Settings(closed_recall_lambda=0)
+    with pytest.raises(ValidationError):
+        Settings(closed_recall_per_dir_cap=-1)
 
 
 def test_closed_produce_balanced_batches(session, content_fixture, monkeypatch):
@@ -468,12 +491,13 @@ def test_closed_produce_per_dir_budget_trims_candidates(session, content_fixture
                                                          monkeypatch):
     """per_dir 分派：预算裁剪可观察——dir_a 31 条只送余弦前 10 进 prompt。
 
-    k=1（policy max_tags=1），R=5，G=5，λ=6，T_D=50 → T=5，D=4（含默认
-    两目录），N_R=2，B_0=1；dir_a/dir_b B=1+30//30=2 → C=10（λ 边界），
-    dir_genre/dir_mood B=1 → C=3。global 路径会送 31 条全量——可分辨。
-    批大小 5：dir_a/dir_b 各 2 批，prompt 并集 = 该目录预算条目。
+    k=1（policy max_tags=1），R=5，G=5，λ=6，T_D=50 → T=5，D=5（含默认
+    两目录与 29 条边界目录），N_R=1，B_0=1；dir_a/dir_b B=1+30//30=2 →
+    C=10，dir_d B=1+29//30=1 → C=5（λ 边界档），dir_genre/dir_mood B=1 →
+    C=3。global 路径会送 31 条全量——可分辨。批大小 5：dir_a/dir_b 各 2
+    批，prompt 并集 = 该目录预算条目。
     """
-    _seed_library(dirs=_DEFAULT_DIRS + [_BIG_DIR_A, _BIG_DIR_B, _EMPTY_DIR_C],
+    _seed_library(dirs=_DEFAULT_DIRS + _BIG_DIRS,
                   extra_dirs=[dict(_ASSET_DIR)], extra=list(_ASSET_TAGS),
                   extra_tags=_BIG_TAGS)
     monkeypatch.setattr(closed_module, "get_settings",
@@ -490,7 +514,8 @@ def test_closed_produce_per_dir_budget_trims_candidates(session, content_fixture
 
     ClosedTagProducer().produce(spec, _SpyLLM(), MOCK_EMBEDDER)
 
-    budgets = {"dir_genre": 3, "dir_mood": 3, "dir_a": 10, "dir_b": 10}
+    budgets = {"dir_genre": 3, "dir_mood": 3, "dir_a": 10, "dir_b": 10,
+               "dir_d": 5}
     global_recall = recall_candidates(
         try_load_library(), MOCK_EMBEDDER,
         embed_content_texts(content_fixture), top_k=99)

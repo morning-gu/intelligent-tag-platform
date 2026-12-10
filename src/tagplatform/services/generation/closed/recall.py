@@ -14,7 +14,7 @@ v10 分目录预算召回（recall_candidates_per_dir）：召回名额按目录
 
 目录内仍按跨查询最高余弦取 top C_i（tie-break 与全局召回同款）；
 输出序 = 参与目录按库序、组内余弦降序。K=0 不短路召回（B_0 ≥ 1 保底，
-选择阶段输出空）；T_D=0 按字面 min 语义 → C_i=0 → 返回空列表。
+选择阶段输出空）；T_D ≤ 0 按字面 min 语义钳为 C_i=0 → 返回空列表。
 允许 ΣC_i 超过预期 T（spec 裁决 7：T 只是保底推导输入，非全局上限）。
 
 索引通过 TagLibrary 只读视图取得，不在本模块直接查询数据库。
@@ -148,7 +148,8 @@ def recall_candidates_per_dir(
 
     - 范围与查询口径同 recall_candidates（dir_ids 含子目录；库为空 /
       查询全空 → []）；k 钳非负后参与公式——k=0 不短路召回（B_0 ≥ 1
-      保底，选择阶段输出空），T_D=0 按字面 min 语义返回空列表；
+      保底，选择阶段输出空），T_D ≤ 0 按字面 min 语义钳为 C_i=0 返回
+      空列表；
     - 预算公式与 P 口径见模块 docstring；batch（G）与 lambda_ 由调用方
       保证 ≥ 1（producer 侧钳制 / settings 校验）；
     - 候选 score 即跨查询最高余弦（Semb 语义不变）；返回序 = 参与目录
@@ -188,7 +189,9 @@ def recall_candidates_per_dir(
             continue
         n_i = len(positions)
         b_i = b_0 + n_i // (lambda_ * batch)
-        c_i = min(batch * b_i, per_dir_cap, n_i)
+        # max(0, …)：T_D ≤ 0 的字面语义收敛为 C_i=0——负 cap 若不钳，
+        # ranked[:负数] 是负停止切片，静默给出 N_i−|T_D| 条近全量召回
+        c_i = max(0, min(batch * b_i, per_dir_cap, n_i))
         ranked = sorted(positions,
                         key=lambda pos: (-float(best[pos]), pos))
         for pos in ranked[:c_i]:

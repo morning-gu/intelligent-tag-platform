@@ -129,6 +129,16 @@ class Settings(BaseSettings):
                 f"closed_recall_lambda 需 ≥ 1（预算公式 λ·G 作分母，0 会除零），"
                 f"当前: {value}")
         return value
+
+    @field_validator("closed_recall_per_dir_cap")
+    @classmethod
+    def _check_closed_recall_per_dir_cap(cls, value: int) -> int:
+        if value < 0:
+            raise ValueError(
+                f"closed_recall_per_dir_cap 需 ≥ 0（负值曾是 env 拼写错误"
+                f"入口——召回层已钳为 C_i=0，此处启动即错防误配），"
+                f"当前: {value}")
+        return value
     # ---------- 阶段 2.6：ICXML 式生成召回（2026-12，实验开关） ----------
     # LLM 自由生成标签词再语义映射回标签库（ICXML generate+rerank 的移植）：
     # 在向量召回之外多开一条「生成腿」，两路候选按 tag_id 去重合并（取较高
