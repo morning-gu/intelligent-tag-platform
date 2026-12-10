@@ -27,7 +27,8 @@ from tagplatform.services.generation.closed import producer as closed_module
 from tagplatform.services.generation.closed.producer import ClosedTagProducer
 from tagplatform.services.generation.trace import ProduceTrace, TraceCandidate
 from tagplatform.services.generation.closed.recall import (
-    RecallCandidate, embed_content_texts, recall_candidates)
+    RecallCandidate, embed_content_texts, recall_candidates,
+    recall_candidates_per_dir)
 from tagplatform.services.generation.closed.generate_recall import (
     _GEN_RETRY_HINT, _extract_terms, _parse_gen_output,
     generate_recall_candidates)
@@ -260,6 +261,102 @@ def test_closed_recall_respects_dir_scope():
                              dir_ids=["dir_mood"], top_k=50)
     assert cats and {c.dir_id for c in cats} == {"dir_mood"}
     assert all(c.scope == "content" for c in cats)
+
+
+# ---- recall_candidates_per_dir：分目录预算召回（v10） ----
+
+# 预算用大目录：dir_a 31 条（static）/ dir_b 30 条（dynamic）/ dir_c 空
+_BIG_DIR_A = {"dir_id": "dir_a", "parent_id": None, "level": 1,
+              "dir_name": "甲目录", "dir_type": "dir_static",
+              "applicable_scope": "content", "description": "预算大目录A",
+              "aliases": []}
+_BIG_DIR_B = {"dir_id": "dir_b", "parent_id": None, "level": 1,
+              "dir_name": "乙目录", "dir_type": "dir_dynamic",
+              "applicable_scope": "content", "description": "预算大目录B",
+              "aliases": []}
+_EMPTY_DIR_C = {"dir_id": "dir_c", "parent_id": None, "level": 1,
+                "dir_name": "丙目录", "dir_type": "dir_static",
+                "applicable_scope": "content", "description": "空目录",
+                "aliases": []}
+_BIG_TAGS = ([(f"tag_a{i:02d}", f"甲{i}", "dir_a", "描述甲")
+              for i in range(31)]
+             + [(f"tag_b{i:02d}", f"乙{i}", "dir_b", "描述乙")
+                for i in range(30)])
+
+
+def test_recall_per_dir_budget_and_order(session, content_fixture):
+    """预算公式 + 目录内 top-C + P 过滤 + 库序输出。
+
+    库：默认两目录（dir_genre/dir_mood 各 3 条）+ dir_a 31 + dir_b 30
+    + dir_c（空，static/content）+ dir_actor（asset，2 条）。
+    k=1, R=5, G=5, λ=6, T_D=50 → T=5，D=4，N_R=ceil(5/4)=2，B_0=1：
+    dir_a B=1+31//30=2 → C=10；dir_b B=1+30//30=2 → C=10（λ 边界：
+    30 恰整除 30 → floor=1，实现若截断错位会被逮住）；dir_genre/dir_mood
+    B=1 → C=3；空目录与 asset 目录不进 P、零候选。
+    期望集镜像现算：全局召回（同 embedder 同 tie-break）逐目录截断到
+    C_i；库序 = fixture 目录行序（rowid 插入序）。
+    """
+    _seed_library(dirs=_DEFAULT_DIRS + [_BIG_DIR_A, _BIG_DIR_B, _EMPTY_DIR_C],
+                  extra_dirs=[dict(_ASSET_DIR)], extra=list(_ASSET_TAGS),
+                  extra_tags=_BIG_TAGS)
+    library = try_load_library()
+    queries = embed_content_texts(content_fixture)
+    out = recall_candidates_per_dir(
+        library, MOCK_EMBEDDER, queries,
+        k=1, multiplier=5, batch=5, lambda_=6, per_dir_cap=50)
+
+    # 镜像：全局召回 top_k=99 全量，逐目录取前 C_i（全局序与目录内序共用
+    # 同一 (-best, pos) tie-break，子序列即目录内降序前 C_i）
+    budgets = {"dir_genre": 3, "dir_mood": 3, "dir_a": 10, "dir_b": 10}
+    totals = {"dir_genre": 3, "dir_mood": 3, "dir_a": 31, "dir_b": 30}
+    global_recall = recall_candidates(library, MOCK_EMBEDDER, queries,
+                                      top_k=99)
+    expected: list[str] = []
+    for dir_id in ("dir_genre", "dir_mood", "dir_a", "dir_b"):  # 库序
+        members = [c for c in global_recall if c.dir_id == dir_id]
+        assert len(members) == totals[dir_id]
+        expected.extend(c.tag_id for c in members[:budgets[dir_id]])
+
+    assert [c.tag_id for c in out] == expected
+    assert len(out) == 26  # 3 + 3 + 10 + 10
+    # 组内余弦降序（候选 score 即该余弦，Semb 语义不变）
+    by_dir: dict[str, list] = {}
+    for candidate in out:
+        by_dir.setdefault(candidate.dir_id, []).append(candidate)
+    for members in by_dir.values():
+        scores = [c.score for c in members]
+        assert scores == sorted(scores, reverse=True)
+    # 空目录与 asset 目录零候选
+    assert not any(c.dir_id in ("dir_actor", "dir_c") for c in out)
+
+
+def test_recall_per_dir_cap_and_zero_cap(session, content_fixture):
+    """T_D 截断与字面 0 语义：cap=7 → C_i=min(10,7,N_i)；cap=0 → []。"""
+    _seed_library(dirs=_DEFAULT_DIRS + [_BIG_DIR_A, _BIG_DIR_B, _EMPTY_DIR_C],
+                  extra_dirs=[dict(_ASSET_DIR)], extra=list(_ASSET_TAGS),
+                  extra_tags=_BIG_TAGS)
+    library = try_load_library()
+    queries = embed_content_texts(content_fixture)
+    out = recall_candidates_per_dir(
+        library, MOCK_EMBEDDER, queries,
+        k=1, multiplier=5, batch=5, lambda_=6, per_dir_cap=7)
+    counts: dict[str, int] = {}
+    for candidate in out:
+        counts[candidate.dir_id] = counts.get(candidate.dir_id, 0) + 1
+    assert counts == {"dir_genre": 3, "dir_mood": 3, "dir_a": 7, "dir_b": 7}
+
+    empty = recall_candidates_per_dir(
+        library, MOCK_EMBEDDER, queries,
+        k=1, multiplier=5, batch=5, lambda_=6, per_dir_cap=0)
+    assert empty == []
+
+
+def test_recall_per_dir_empty_queries(session, content_fixture):
+    """查询全空 → []（不触发嵌入，与 recall_candidates guard 对称）。"""
+    _seed_library()
+    assert recall_candidates_per_dir(
+        try_load_library(), MOCK_EMBEDDER, ["", "  "],
+        k=10, multiplier=5, batch=5, lambda_=6, per_dir_cap=50) == []
 
 
 # ---- ClosedTagProducer：produce 七步流程（召回 → asset 过滤 → 判空 → 分组 → 逐组 LLM → 终分 → 映射） ----
