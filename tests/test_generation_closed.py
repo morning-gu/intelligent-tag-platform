@@ -139,6 +139,8 @@ _DIR_NAME_IDS = {
     "角色标签": "dir_char",
     "名场面": "dir_scene",
     "演员关键词": "dir_actor",
+    "甲目录": "dir_a",
+    "乙目录": "dir_b",
 }
 
 
@@ -370,6 +372,149 @@ def test_closed_recall_settings_defaults_and_validation():
         Settings(closed_recall_mode="bogus")
     with pytest.raises(ValidationError):
         Settings(closed_recall_lambda=0)
+
+
+def test_closed_produce_per_dir_budget_trims_candidates(session, content_fixture,
+                                                         monkeypatch):
+    """per_dir 分派：预算裁剪可观察——dir_a 31 条只送余弦前 10 进 prompt。
+
+    k=1（policy max_tags=1），R=5，G=5，λ=6，T_D=50 → T=5，D=4（含默认
+    两目录），N_R=2，B_0=1；dir_a/dir_b B=1+30//30=2 → C=10（λ 边界），
+    dir_genre/dir_mood B=1 → C=3。global 路径会送 31 条全量——可分辨。
+    批大小 5：dir_a/dir_b 各 2 批，prompt 并集 = 该目录预算条目。
+    """
+    _seed_library(dirs=_DEFAULT_DIRS + [_BIG_DIR_A, _BIG_DIR_B, _EMPTY_DIR_C],
+                  extra_dirs=[dict(_ASSET_DIR)], extra=list(_ASSET_TAGS),
+                  extra_tags=_BIG_TAGS)
+    monkeypatch.setattr(closed_module, "get_settings",
+                        lambda: Settings(closed_recall_mode="per_dir",
+                                         closed_batch_size=5))
+    spec = _build_spec(session, content_fixture, run_id="r40",
+                       policy=GenerationPolicy(max_tags=1))
+    calls: list[str] = []
+
+    class _SpyLLM(MOCK_LLM.__class__):
+        def complete(self, messages, run_id):
+            calls.append(messages[0]["content"])
+            return super().complete(messages, run_id)
+
+    ClosedTagProducer().produce(spec, _SpyLLM(), MOCK_EMBEDDER)
+
+    budgets = {"dir_genre": 3, "dir_mood": 3, "dir_a": 10, "dir_b": 10}
+    global_recall = recall_candidates(
+        try_load_library(), MOCK_EMBEDDER,
+        embed_content_texts(content_fixture), top_k=99)
+    prompts_by_dir: dict[str, set[str]] = {}
+    for prompt in calls:
+        dir_name, member_ids = _parse_candidate_block(prompt)
+        dir_id = _DIR_NAME_IDS[dir_name]
+        prompts_by_dir.setdefault(dir_id, set()).update(member_ids)
+    # 只有 P 内目录建组（asset 与空目录出局）
+    assert set(prompts_by_dir) == set(budgets)
+    for dir_id, cap in budgets.items():
+        members = [c for c in global_recall if c.dir_id == dir_id]
+        assert prompts_by_dir[dir_id] == {c.tag_id for c in members[:cap]}
+
+
+def test_closed_produce_per_dir_zero_cap_raises(session, content_fixture,
+                                                monkeypatch):
+    """T_D=0 → 全部 C_i=0 → 候选空 → 沿用「候选标签为空」显式失败。"""
+    _seed_library()
+    monkeypatch.setattr(closed_module, "get_settings",
+                        lambda: Settings(closed_recall_mode="per_dir",
+                                         closed_recall_per_dir_cap=0))
+    spec = _build_spec(session, content_fixture, run_id="r41")
+    with pytest.raises(ValueError, match="候选标签为空"):
+        ClosedTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
+
+
+class _GenLegAssetEmbedder:
+    """生成腿 P 外映射桩：生成词「主演名单」与 asset 标签张三/李四
+    余弦 1.0（映射必成），库内其余标签 [0,1]、内容查询 [0.6,0.8]。
+
+    name 独立取值避开其余替身的向量缓存键。"""
+    name = "gen-asset"
+    dim = 2
+
+    def __init__(self):
+        self.passages = {
+            **{f"{_name}。{_desc}": [0.0, 1.0]
+               for _tid, _name, _dir, _desc in _LIB_TAGS},
+            "张三。主演": [1.0, 0.0],
+            "李四。配角": [1.0, 0.0],
+        }
+        self.queries = {
+            "影片整体剧情摘要": [0.6, 0.8],
+            "两名人物在仓库中发生激烈争执": [0.6, 0.8],
+            "主演名单": [1.0, 0.0],
+        }
+
+    def embed(self, texts: list[str], *, role: str) -> np.ndarray:
+        if role == "passage":
+            vectors = [self.passages[text] for text in texts]
+        else:
+            vectors = [self.queries.get(text, [0.6, 0.8])
+                       for text in texts]
+        return np.asarray(vectors, dtype=np.float32)
+
+
+class _JudgmentSpy:
+    """包一层生成桩，补记判定 prompt（基类只记 gen_calls）——P 滤网
+    断言用。组合而非继承：_GenScriptedLLM 定义在本文件后部，继承会在
+    模块加载期解析基类名。"""
+
+    def __init__(self, inner):
+        self._inner = inner
+        self.judge_calls: list[str] = []
+
+    def complete(self, messages, run_id):
+        prompt = messages[0]["content"]
+        if not prompt.startswith("## 影片基调标签自由生成"):
+            self.judge_calls.append(prompt)
+        return self._inner.complete(messages, run_id)
+
+
+def test_closed_produce_per_dir_genleg_outside_p_dropped(
+        session, content_fixture, monkeypatch):
+    """per_dir P 滤网：生成腿映射到 asset 目录的候选在合并后被剔除——
+    不建组、不出现在任何 prompt、不进 trace 候选册。"""
+    _seed_library_with_asset()
+    monkeypatch.setattr(closed_module, "get_settings",
+                        lambda: Settings(closed_recall_mode="per_dir",
+                                         closed_batch_size=50,
+                                         closed_generate_recall=True,
+                                         closed_generate_recall_count=5,
+                                         closed_generate_recall_min_cos=0.45))
+    spec = _build_spec(session, content_fixture, run_id="r42")
+    embedder = _GenLegAssetEmbedder()
+    responses = {
+        "dir_genre": [{"tag_id": "tag_001", "applicability": 5,
+                       "evidence": _evi(5, 5, 5)}],
+        "dir_mood": [{"tag_id": "tag_004", "applicability": 5,
+                      "evidence": _evi(5, 5, 5)}],
+    }
+    llm = _JudgmentSpy(_GenScriptedLLM(responses, gen_terms=["主演名单"],
+                                       gen_tone=""))
+    trace = ProduceTrace()
+    out = ClosedTagProducer().produce(spec, llm, embedder, trace=trace)
+    # 生成词确实映射到 asset 标签（前置证明：直调生成腿映射）
+    gen_leg, _tone = generate_recall_candidates(
+        try_load_library(), embedder, spec,
+        _GenScriptedLLM(responses, gen_terms=["主演名单"], gen_tone=""),
+        count=5, min_cos=0.45)
+    assert {c.tag_id for c in gen_leg} == {"tag_101", "tag_102"}
+    # 但 per_dir 模式下 P 滤网把它们剔除：判定 prompt/trace/产出三处全无
+    assert llm.judge_calls, "至少一组判定调用应发生"
+    for prompt in llm.judge_calls:
+        assert "张三" not in prompt and "李四" not in prompt
+        assert "演员关键词" not in prompt
+    snap = trace.snapshot()
+    assert all(c["dir_id"] != "dir_actor"
+               for c in snap["candidates"])
+    assert all("张三" not in (c.get("tag_name") or "")
+               for c in snap["candidates"])
+    assert {t.tag_id for t in out} <= {tid for tid, *_ in _LIB_TAGS}
+    assert all(t.dir_id != "dir_actor" for t in out)
 
 
 # ---- ClosedTagProducer：produce 七步流程（召回 → asset 过滤 → 判空 → 分组 → 逐组 LLM → 终分 → 映射） ----
@@ -895,7 +1040,7 @@ def _seed_scoped_library() -> None:
 
 
 def test_closed_produce_unmountable_dropped_before_selection(
-        session, content_fixture, caplog):
+        session, content_fixture, caplog, monkeypatch):
     """v6 前置修复：挂载失败的判定在全局选择**前**淘汰，不占 M 名额。
 
     复现线上"选满 30 只出 28"：角色目录标签在多角色内容上解析不出唯一
@@ -903,10 +1048,15 @@ def test_closed_produce_unmountable_dropped_before_selection(
     一个名额再被丢弃，输出只剩 1 条；前置后由可挂载的组头顶替，输出 2 条。
     分值设计让胜负与 mock Semb 无关：A5/E5 组 Sf ∈ [0.6, 1.0]、A4/E1 组
     ∈ [0.175, 0.575]，区间不重叠，结果确定。
+
+    v10 钉 global：本测前提是 scene/character scope 目录**被召回并打分**
+    （per_dir 模式 P 只含 content 目录，挂载分支无从触发）。
     """
     import logging
 
     _seed_scoped_library()
+    monkeypatch.setattr(closed_module, "get_settings",
+                        lambda: Settings(closed_recall_mode="global"))
     # 多角色场景：character scope 定位不到唯一角色（挂载必败）
     for scene in content_fixture.content.scenes:
         scene.character_ids = ["char_a", "char_b"]
@@ -938,9 +1088,15 @@ def test_closed_produce_unmountable_dropped_before_selection(
 
 
 def test_closed_produce_unmountable_scene_unknown_evidence_backfills(
-        session, content_fixture):
+        session, content_fixture, monkeypatch):
     """v6 前置修复（scene 维度）：证据引用未知场景 → 挂载失败前置淘汰，
-    M=1 名额回填给次高的可挂载组头（老流程会选它占位后再丢，输出 0 条）。"""
+    M=1 名额回填给次高的可挂载组头（老流程会选它占位后再丢，输出 0 条）。
+
+    v10 钉 global：前提是 scene scope 目录被召回打分（per_dir 的 P 只含
+    content 目录，本测在 per_dir 下会因前提消失而"空转通过"——断言仍
+    成立但已不再检验挂载路径）。"""
+    monkeypatch.setattr(closed_module, "get_settings",
+                        lambda: Settings(closed_recall_mode="global"))
     _seed_library(extra_dirs=[{
         "dir_id": "dir_scene", "parent_id": None, "level": 1,
         "dir_name": "名场面", "dir_type": "dir_dynamic",
@@ -1408,14 +1564,19 @@ def test_produce_trace_full_funnel(session, content_fixture, monkeypatch):
     assert len(out) == 1                              # 行为不变：只出 1 条
 
 
-def test_produce_trace_unmountable_outcome(session, content_fixture):
+def test_produce_trace_unmountable_outcome(session, content_fixture,
+                                           monkeypatch):
     """角色 scope 标签挂载失败 → outcome == "unmountable"（采集点 6）。
 
     复用 test_closed_produce_unmountable_dropped_before_selection 的库/scope
     夹具：多角色内容上 character scope 定位不到唯一角色，挂载解析必败；
     选择行为不变（两组可挂载头占满 M=2），trace 如实记录淘汰结局与 Sf
     （淘汰发生在打分之后，sf 必有值）。
+
+    v10 钉 global：同款前提（character scope 目录须被召回打分）。
     """
+    monkeypatch.setattr(closed_module, "get_settings",
+                        lambda: Settings(closed_recall_mode="global"))
     _seed_scoped_library()
     for scene in content_fixture.content.scenes:
         scene.character_ids = ["char_a", "char_b"]
@@ -1645,11 +1806,16 @@ class _GenScriptedLLM:
 
 
 def _gen_leg_settings(**overrides) -> Settings:
-    """生成腿用例的公共 Settings：开关开 + 批大小放大。"""
+    """生成腿用例的公共 Settings：开关开 + 批大小放大。
+
+    v10 钉 global：生成腿用例的前提普遍是「向量腿 top_k=2 落榜、候选
+    只能由生成腿救回」——per_dir 预算召回不受 top_k 控制（G=50 下小库
+    全量召回），前提失效。钉回 global 保住用例语义。"""
     values = dict(closed_batch_size=50, closed_generate_recall=True,
                   recall_top_k_per_type=2,
                   closed_generate_recall_count=5,
-                  closed_generate_recall_min_cos=0.45)
+                  closed_generate_recall_min_cos=0.45,
+                  closed_recall_mode="global")
     values.update(overrides)
     return Settings(**values)
 
@@ -1779,7 +1945,8 @@ def test_generate_leg_off_by_default(monkeypatch, session,
                                           MOCK_EMBEDDER)
     monkeypatch.setattr(closed_module, "get_settings",
                         lambda: Settings(closed_batch_size=50,
-                                         recall_top_k_per_type=2))
+                                         recall_top_k_per_type=2,
+                                         closed_recall_mode="global"))
     spec2 = _build_spec(session, content_fixture, run_id="r42")
     out_off = ClosedTagProducer().produce(spec2, MOCK_LLM,
                                            MOCK_EMBEDDER)

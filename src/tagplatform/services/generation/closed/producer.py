@@ -68,6 +68,18 @@ v9 增量（prompt v2）：候选清单从「正文末尾追加组 JSON」改为
 输出前自查），prompt_version "1"→"2"。渲染与拼接统一走 closed/tag_block
 （与 confidence 的 Ccons 重评同构）。
 
+v10 增量（2026-12 分目录召回预算，spec
+docs/superpowers/specs/2026-12-10-closed-per-dir-recall-design.md）：
+召回按目录预算分配——`closed_recall_mode=per_dir`（默认）走
+recall.py 的 recall_candidates_per_dir：参与目录 P = 范围 ∩
+dir_static/dir_dynamic ∩ content 粒度 ∩ N_i>0，每目录召回
+C_i=min(G·B_i, T_D, N_i) 条（B_i = B_0 + N_i//(λ·G)，T=K·R 推保底），
+治全局 top-k 的大目录垄断/小目录饥饿。`global` 保留旧全局 top-k 路径
+（A/B 单变量对照）。开关**只切召回**：分批（G 均衡）、选择（Z 有效
+目录保底）、K 对两模式无条件生效。P 滤网在生成腿合并之后执行——
+生成腿映射到 P 外的候选（asset / 非 content 目录）剔除，不建组。
+预算 K 取 policy.max_tags 钳非负（k=0 不短路召回，选择输出空）。
+
 导入即注册：`register_producer(ClosedTagProducer())` 在模块顶层执行。
 分层红线：本模块不得 import fastapi（设计文档 §9.4）。
 """
@@ -86,7 +98,9 @@ from tagplatform.services.generation.base import (
 from tagplatform.services.generation.trace import ProduceTrace, TraceCandidate
 from tagplatform.services.generation.open.mtg.keyframes import _local_roots
 from tagplatform.services.generation.open.mtg.prompts import encode_image, keyframe_parts
-from tagplatform.services.generation.closed.recall import embed_content_texts, recall_candidates
+from tagplatform.services.generation.closed.recall import (
+    embed_content_texts, is_scoring_dir, recall_candidates,
+    recall_candidates_per_dir)
 from tagplatform.services.generation.closed.generate_recall import generate_recall_candidates
 from tagplatform.services.generation.closed.tag_block import (
     render_candidate_block,
@@ -215,28 +229,56 @@ class ClosedTagProducer:
                 min_cos=settings.closed_generate_recall_min_cos,
                 trace=trace,
             )
-        # 1.5 向量召回全局 top-k，再按目录范围过滤（候选带目录与挂载粒度）。
+        # 1.5 召回分派（v10）：closed_recall_mode 只切召回策略——分批、
+        #     选择、Z、K 对两模式无条件生效（A/B 单变量语义）。per_dir 按
+        #     目录预算召回（每目录 top C_i，P 集合在召回内已过滤；预算 K
+        #     取 policy.max_tags 钳非负）；global 维持全局 top-k 原路径。
         #     生成腿顺路产出的基调概括（tone）并入查询（阶段 2.7 B 扩展）：
         #     治「英文内容查询 vs 中文标签索引」的跨语言余弦惩罚（实测
         #     中文查询对中文索引 0.73-0.82、英文仅 0.50-0.58）。tone 为空
         #     串时查询列表与旧路径逐字节一致。
+        #     G（closed_batch_size）是预算步长与打分批上限两用旋钮，上提
+        #     到召回之前（per_dir 预算公式需要）；<=0 钳 1 与旧口径一致。
+        batch_size = max(1, settings.closed_batch_size)
+        per_dir_recall = settings.closed_recall_mode == "per_dir"
         queries = embed_content_texts(spec.content)
         if tone:
             queries = queries + [tone]
-        candidates = recall_candidates(
-            library,
-            embedder,
-            queries,
-            dir_ids=spec.policy.dir_ids,
-            top_k=settings.recall_top_k_per_type,
-        )
+        if per_dir_recall:
+            candidates = recall_candidates_per_dir(
+                library,
+                embedder,
+                queries,
+                dir_ids=spec.policy.dir_ids,
+                k=max(spec.policy.max_tags, 0),
+                multiplier=settings.closed_recall_multiplier,
+                batch=batch_size,
+                lambda_=settings.closed_recall_lambda,
+                per_dir_cap=settings.closed_recall_per_dir_cap,
+            )
+        else:
+            candidates = recall_candidates(
+                library,
+                embedder,
+                queries,
+                dir_ids=spec.policy.dir_ids,
+                top_k=settings.recall_top_k_per_type,
+            )
         if settings.closed_generate_recall:
             candidates = _merge_candidates(candidates, gen_candidates)
-        # 2. dir_asset 目录（元数据/联网搜索来源）不做内容语义打分：剔除其
-        #    候选后再判空（dir_type 逐目录判定，不沿子目录继承）
-        asset_dir_ids = {d.dir_id for d in library.dirs()
-                         if d.dir_type == DIR_ASSET}
-        candidates = [c for c in candidates if c.dir_id not in asset_dir_ids]
+        # 2. 候选池滤网（合并之后，v10）：per_dir 统一过 P 滤网
+        #    （is_scoring_dir：dir_static/dir_dynamic + content 粒度）——
+        #    生成腿映射到 P 外的候选（asset 目录 / 非 content scope 目录）
+        #    在此剔除，天然覆盖 asset 语义；global 维持 dir_asset 事后
+        #    过滤原路径（dir_type 逐目录判定，不沿子目录继承）
+        if per_dir_recall:
+            candidates = [c for c in candidates
+                          if is_scoring_dir(library, c.dir_id)]
+        else:
+            asset_dir_ids = {d.dir_id for d in library.dirs()
+                             if d.dir_type == DIR_ASSET}
+            candidates = [c for c in candidates
+                          if c.dir_id not in asset_dir_ids]
         # 3. 空候选属配置错误：目录库未导入，显式失败优于静默空结果
         if not candidates:
             raise ValueError("候选标签为空，请先导入标签库")
@@ -266,7 +308,6 @@ class ClosedTagProducer:
         items: list[tuple[float, dict]] = []
         dropped_gate = 0
         dropped_fabricated = 0
-        batch_size = max(1, get_settings().closed_batch_size)
         # 三模态权重（v8）：Sevi = Σ w_m×(S_m−1)/4，本地计算融合分
         w_content, w_scene, w_frame = get_settings().closed_evi_weight_values
         for dir_id, members in groups.items():
