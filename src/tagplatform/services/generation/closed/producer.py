@@ -499,20 +499,25 @@ class ClosedTagProducer:
                 continue
             mounted.append((sf, it, evidence, mount))
         items = mounted
-        # 5.5 全局选择（max_tags = 全局输出上限 M）：每组 Sf 最高 1 条作组
-        #     保底；组数超 M 时保底间按 Sf 竞争截断，严格不超 M；剩余判定
-        #     按 Sf 降序取前 M−len(保底) 补足。选择发生在挂载解析**之后**
-        #     （v6），不可挂载的判定已被淘汰，选出的每一条都能落库。M 钳
-        #     到 ≥0：直接调 API 传负数时避免负切片产生截尾怪相（前端
-        #     InputNumber 已 min=1）
+        # 5.5 全局选择（max_tags = 全局输出上限 M，v10 有效目录保底）：
+        #     每组 Sf 最高 1 条，组内最高 Sf 严格 > Z（closed_selection_
+        #     threshold）的目录才有保底资格——无资格目录的条目全部并入
+        #     补足池靠全局 Sf 竞争；有效目录数超 M 时保底间按 Sf 竞争
+        #     截断，严格不超 M；剩余判定按 Sf 降序取前 M−len(保底) 补足。
+        #     选择发生在挂载解析**之后**（v6），不可挂载的判定已被淘汰，
+        #     选出的每一条都能落库。M 钳到 ≥0：直接调 API 传负数时避免
+        #     负切片产生截尾怪相（前端 InputNumber 已 min=1）
         max_tags = max(spec.policy.max_tags, 0)
+        threshold = settings.closed_selection_threshold
         best_per_dir: dict[str, tuple] = {}
         for entry in items:
             dir_id = by_id[entry[1]["tag_id"]].dir_id
             kept = best_per_dir.get(dir_id)
             if kept is None or entry[0] > kept[0]:
                 best_per_dir[dir_id] = entry
-        tops = sorted(best_per_dir.values(),
+        valid_entries = [entry for entry in best_per_dir.values()
+                         if entry[0] > threshold]
+        tops = sorted(valid_entries,
                       key=lambda entry: -entry[0])[:max_tags]
         top_ids = {entry[1]["tag_id"] for entry in tops}
         rest = sorted((entry for entry in items
@@ -535,13 +540,15 @@ class ClosedTagProducer:
                     trace.resolve(it["tag_id"], "m_cap",
                                   applicability=it["applicability"], sf=sf)
         # 5.6 选择汇总：一条日志回答"为什么只出了 N 条"——进入选择的判定
-        #     数、组保底数、补足数、最终输出数，以及三类丢弃计数
+        #     数、有效目录数、保底数、补足数、最终输出数，以及三类丢弃计数
         logger.info(
-            "闭环全局选择完成：进入选择 %d 条 → 组保底 %d + 补足 %d = 输出 "
-            "%d 条（上限 M=%d）；丢弃：门控不过 %d、挂载失败 %d、"
-            "编造/越组 id %d",
-            len(items), len(tops), len(selected) - len(tops), len(selected),
-            max_tags, dropped_gate, dropped_unmountable, dropped_fabricated)
+            "闭环全局选择完成：进入选择 %d 条 → 有效目录 %d 个、有效目录"
+            "保底 %d + 补足 %d = 输出 %d 条（上限 M=%d，Z=%.2f）；丢弃："
+            "门控不过 %d、挂载失败 %d、编造/越组 id %d",
+            len(items), len(valid_entries), len(tops),
+            len(selected) - len(tops), len(selected),
+            max_tags, threshold, dropped_gate, dropped_unmountable,
+            dropped_fabricated)
         # 6. 映射为审核前中间态：Sf 成对绑定到标签（relevance_score）；
         #    catalog 来源 tag_id 必有，候选目录直接取库。v8：confidence
         #    改为三模态融合 Sevi（与 Sf 里的 Sevi 项同口径）

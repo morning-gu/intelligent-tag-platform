@@ -413,6 +413,57 @@ def test_closed_produce_balanced_batches(session, content_fixture, monkeypatch):
     assert _genre_batches("global") == ([5, 5, 2], {0: 5, 1: 5, 2: 2})
 
 
+def test_closed_selection_invalid_dir_loses_guarantee(session, content_fixture,
+                                                       monkeypatch):
+    """v10 有效目录保底：组内最高 Sf ≤ Z 的目录失去保底资格，席位让给
+    全局补足的高分条目。
+
+    Z=0.7（测试用值拉开档位）：dir_genre 两条 A=5/E=5（Sf∈[0.8,1.0]）、
+    dir_mood 一条 A=4/E=1（Sf=0.2·Semb+0.375≤0.575<0.7）。M=2：旧语义
+    mood 保底占席 → {genre 最高, tag_004}；新语义 mood 无资格、genre
+    次高经补足进榜 → genre 组内 Sf 前二。
+    """
+    _seed_library()
+    monkeypatch.setattr(closed_module, "get_settings",
+                        lambda: Settings(closed_selection_threshold=0.7))
+    spec = _build_spec(session, content_fixture, run_id="r60",
+                       policy=GenerationPolicy(max_tags=2))
+    responses = {
+        "dir_genre": [
+            {"tag_id": "tag_001", "applicability": 5,
+             "evidence": _evi(5, 5, 5)},
+            {"tag_id": "tag_002", "applicability": 5,
+             "evidence": _evi(5, 5, 5)},
+        ],
+        "dir_mood": [
+            {"tag_id": "tag_004", "applicability": 4,
+             "evidence": _evi(1, 1, 1)},
+        ],
+    }
+    out = ClosedTagProducer().produce(spec, _ScriptedLLM(responses),
+                                      MOCK_EMBEDDER)
+    # 前提（镜像现算）：mood 唯一条目 Sf < 0.7
+    candidates = recall_candidates(
+        try_load_library(), MOCK_EMBEDDER,
+        embed_content_texts(content_fixture), top_k=50)
+    semb = {c.tag_id: c.score for c in candidates}
+
+    def _sf(item: dict) -> float:
+        sev = (0.3 * (item["evidence"]["content"]["evidence_strength"] - 1) / 4
+               + 0.3 * (item["evidence"]["scene"]["evidence_strength"] - 1) / 4
+               + 0.4 * (item["evidence"]["frame"]["evidence_strength"] - 1) / 4)
+        return (0.2 * semb[item["tag_id"]]
+                + 0.5 * (item["applicability"] - 1) / 4 + 0.3 * sev)
+
+    assert _sf(responses["dir_mood"][0]) < 0.7
+    genre_ranked = sorted(responses["dir_genre"], key=_sf, reverse=True)
+    # mood 失去保底资格 → 席位由 genre 次高（全局补足）顶替
+    assert {t.tag_id for t in out} == {genre_ranked[0]["tag_id"],
+                                       genre_ranked[1]["tag_id"]}
+    scores = [t.relevance_score for t in out]
+    assert scores == sorted(scores, reverse=True)
+
+
 def test_closed_produce_per_dir_budget_trims_candidates(session, content_fixture,
                                                          monkeypatch):
     """per_dir 分派：预算裁剪可观察——dir_a 31 条只送余弦前 10 进 prompt。
