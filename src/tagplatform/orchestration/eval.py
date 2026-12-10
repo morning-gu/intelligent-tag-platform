@@ -454,6 +454,10 @@ def _resolve_start_inputs(service, dataset: str | None, gt_path: str | None,
         root = dataset_root
     else:
         root = service.effective_root
+    if not root:
+        raise HTTPException(
+            status_code=422,
+            detail="未配置数据集根目录，请先在评测页选择目录")
     if gt_path:
         gt_file = Path(gt_path)
         if not gt_file.is_file():

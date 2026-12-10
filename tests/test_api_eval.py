@@ -61,6 +61,7 @@ from fastapi.testclient import TestClient
 from tests.users_fixture import become_reviewer
 
 from tagplatform.capabilities.llm import MockLLMClient
+from tagplatform.orchestration.content import DatasetRootState
 from tagplatform.services.tags.library_xlsx import library_from_xlsx
 from test_closed_eval import _EVAL_DIRS, _EVAL_TAGS, _eval_xlsx_bytes, _write_dataset
 
@@ -576,6 +577,39 @@ def test_get_run_disk_only_fallback(client):
 
 
 # ---------------------------------------------------------------- 数据集根路径
+
+
+def test_empty_startup_root_cannot_read_working_directory(client, tmp_path, monkeypatch):
+    _write_dataset(tmp_path)
+    library = tmp_path / "library.xlsx"
+    library.write_bytes(_eval_xlsx_bytes())
+    monkeypatch.chdir(tmp_path)
+    client.app.state.dataset_root_state = DatasetRootState("")
+    monkeypatch.setattr(client.app.state.settings, "dataset_root", "")
+
+    content_url = "/api/v1/dataset"
+    assert client.get(f"{content_url}/root").json() == {"root": "", "is_default": True}
+    assert client.get(f"{content_url}/assets").json() == []
+    assert client.get(f"{content_url}/assets/tt0000001").status_code == 404
+    generation = client.post("/api/v1/generation/runs", json={"mode": "closed"})
+    assert generation.status_code == 422
+    assert "未配置数据集根目录" in generation.json()["detail"]
+
+    for mode in ("closed", "open", "websearch"):
+        url = f"/api/v1/eval/{mode}"
+        assert client.get(f"{url}/dataset-root").json() == {"root": "", "is_default": True}
+        assert client.get(f"{url}/datasets").json() == []
+        response = client.post(f"{url}/runs", json={
+            "dataset": "emotion", "movies": {"mode": "all"},
+            "library_xlsx_path": str(library),
+        })
+        assert response.status_code == 422
+        assert "未配置数据集根目录" in response.json()["detail"]
+
+    assert client.post(f"{content_url}/root", json={"root": str(tmp_path)}).status_code == 200
+    assert client.get(f"{content_url}/assets/tt0000001").status_code == 200
+    assert client.post(f"{_BASE}/dataset-root", json={"root": str(tmp_path)}).status_code == 200
+    assert [row["id"] for row in client.get(f"{_BASE}/datasets").json()] == ["emotion"]
 
 
 def test_dataset_root_default_and_switch(client, tmp_path):

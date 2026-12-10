@@ -79,7 +79,7 @@ npm run dev
 
 ### 闭环评测（admin）
 
-「闭环评测」页（仅 admin）以 `/cache/MovieTags` 银标准基准做干跑排序评测：
+「闭环评测」页（仅 admin）使用所选数据集做干跑排序评测：
 选数据集与影片（preset30 固定抽样 / all / custom）起跑 → 进度轮询与取消 →
 θ×K 网格报告（P/R/nDCG ± 自举 CI，附先验基线、覆盖率与样本核算），产物
 （report.md / metrics.csv / raw_results.json 等）可下载。单进程同时只允许
@@ -122,7 +122,7 @@ unit、nginx 站点配置与 `requirements.lock` 均在 `deploy/` 下）。
 | `TAGPLT_CLOSED_BATCH_SIZE`             | `1`                   | 模式 A 目录组内分批上限：每批一次 LLM 调用（防输出截断），组内批次全部完成后合并再门控截断                                          |
 | `TAGPLT_OPEN_LIBRARY_SUSPECT_COSINE`   | `0.75`                | 模式 B 库内对齐疑似余弦阈值：与库内最近标签相似度 ≥ 该值时送 LLM 概念复核                                                          |
 | `TAGPLT_OPEN_LIBRARY_NAME_OVERLAP`     | `0.40`                | 模式 B 库内对齐疑似字面重合阈值：字符 Jaccard ≥ 该值时送 LLM 概念复核                                                              |
-| `TAGPLT_DATASET_ROOT`                  | `/cache/MovieTags`    | 内容管理和评测启动时共用的默认数据集目录。普通生成跟随内容管理所选目录，评测使用评测页所选目录。 |
+| `TAGPLT_DATASET_ROOT`                  | 空                    | 内容管理和评测启动时共用的默认数据集目录。留空时在页面选择目录后即可使用。普通生成跟随内容管理所选目录，评测使用评测页所选目录。 |
 | `TAGPLT_OUTPUT_ROOT`                   | `data/outputs`        | 任务产物统一落盘根（数据层重构 2026-12）：`eval/closed`/`eval/open`/`eval/websearch` 为评测产物根（评测代码唯一的写盘位置），`generation` 下含 mtg 审计与置信度报告兜底目录；取代原 `TAGPLT_EVAL_OUTPUT_ROOT`/`TAGPLT_OPEN_EVAL_OUTPUT_ROOT`/`TAGPLT_WEBSEARCH_EVAL_OUTPUT_ROOT`/`TAGPLT_MTG_REPORT_DIR`/`TAGPLT_CLOSED_CONFIDENCE_REPORT_DIR` 五变量 |
 | `TAGPLT_OPEN_EVAL_REVIEW_MODEL`        | 空                      | 开放评测独立评审模型名；留空时回落 `TAGPLT_LLM_MODEL`                                                                             |
 | `TAGPLT_BAIDU_SEARCH_API_KEY`          | 空                      | 百度千帆联网搜索 API Key（`bce-v3/AK/SK`，作 Bearer token）；空 = 该供应商不可用                                                  |

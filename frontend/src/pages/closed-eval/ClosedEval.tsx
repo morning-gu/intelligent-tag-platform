@@ -498,7 +498,7 @@ export default function ClosedEval() {
         aria-label="数据集根路径"
         value={rootInput}
         onChange={(e) => setRootInput(e.target.value)}
-        placeholder="服务器上的数据集根目录，如 /cache/MovieTags"
+        placeholder="输入服务器上的数据集根目录"
       />
       <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
         <Button
@@ -556,7 +556,7 @@ export default function ClosedEval() {
             <div className="ui-path-pill">
               <FolderIcon />
               <span className="ui-mono" style={{ fontSize: 12 }}>
-                {`当前生效：${effectiveRoot ?? '未知'}`}
+                {`当前生效：${effectiveRoot === '' ? '未设置' : effectiveRoot ?? '未知'}`}
               </span>
               <Popover
                 content={rootEditor}
@@ -675,7 +675,7 @@ export default function ClosedEval() {
                 aria-label="数据集根路径"
                 value={rootInput}
                 onChange={(e) => setRootInput(e.target.value)}
-                placeholder="服务器上的数据集根目录，如 /cache/MovieTags"
+                placeholder="输入服务器上的数据集根目录"
               />
               <Button
                 onClick={() => void applyRoot()}
@@ -686,7 +686,7 @@ export default function ClosedEval() {
               </Button>
             </div>
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              {`当前生效：${effectiveRoot ?? '未知'}`}
+              {`当前生效：${effectiveRoot === '' ? '未设置' : effectiveRoot ?? '未知'}`}
             </Typography.Text>
           </div>
 

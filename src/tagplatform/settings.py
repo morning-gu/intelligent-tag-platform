@@ -26,8 +26,8 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="TAGPLT_", env_file=".env",
                                      extra="ignore")
 
-    # 内容管理和评测启动时共用的默认数据集。前端切换后，内容和帧随所选目录读取。
-    dataset_root: str = "/cache/MovieTags"
+    # 内容管理和评测启动时共用的默认数据集。留空时由前端选择。
+    dataset_root: str = ""
     # SQLite 数据库文件路径
     database_path: str = "data/tagplatform.db"
     # 数据库 URL（数据层重构 Task 1）：如 sqlite:///data/tagplatform.db
