@@ -92,28 +92,21 @@ export function formatJudgeValueBreakdown(scores: Record<string, number> | undef
 export function OpenScoreCell({
   rating,
   judgeScore,
-  showReview = true,
 }: {
   rating?: DimensionScore | null
   judgeScore?: number | null
-  showReview?: boolean
 }) {
-  if (!showReview) {
-    return (
-      <Typography.Text strong className="ui-num ui-nowrap" style={{ fontSize: 13 }}>
-        {formatOpenScore(judgeScore, true)}
-      </Typography.Text>
-    )
-  }
   return (
-    <span className="ui-num ui-nowrap" style={{ fontSize: 12.5 }}>
-      <Typography.Text strong>{formatOpenScore(rating?.score, true)}</Typography.Text>
+    <div className="ui-num" style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+      <Typography.Text strong style={{ fontSize: 12.5 }}>
+        {`独立评审 ${formatOpenScore(rating?.score, true)}`}
+      </Typography.Text>
       {judgeScore !== undefined && judgeScore !== null && (
-        <Typography.Text type="secondary" style={{ fontSize: 11.5, marginLeft: 6 }}>
-          {`J ${formatOpenScore(judgeScore, true)}`}
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+          {`生成时评分 ${formatOpenScore(judgeScore, true)}`}
         </Typography.Text>
       )}
-    </span>
+    </div>
   )
 }
 

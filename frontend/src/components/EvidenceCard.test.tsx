@@ -66,19 +66,29 @@ describe('EvidenceCard 证据卡', () => {
     expect(screen.queryByRole('button')).not.toBeInTheDocument()
   })
 
-  it('collapsible 模式：每个场景默认单行省略，点击展开/收起完整文本', () => {
-    render(<EvidenceCard assetId="a1" evidence={EVIDENCE} collapsible />)
+  it('仅为超出一行的场景证据显示展开和收起', () => {
+    const scrollWidth = vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        return this.dataset.description === EVIDENCE[0].description ? 200 : 0
+      })
+    try {
+      render(<EvidenceCard assetId="a1" evidence={EVIDENCE} collapsible />)
 
-    const row = screen.getByRole('button', { name: /s2/ })
-    expect(row).toHaveAttribute('aria-expanded', 'false')
-    expect(screen.getByText('主角争执推搡')).toHaveClass('ui-evidence-desc--clamped')
+      const button = screen.getByRole('button', { name: '展开场景 s2 证据' })
+      const description = screen.getByText(EVIDENCE[0].description)
+      expect(button).toHaveAttribute('aria-expanded', 'false')
+      expect(description).toHaveClass('ui-evidence-desc--clamped')
+      expect(screen.queryByRole('button', { name: /s5/ })).not.toBeInTheDocument()
 
-    fireEvent.click(row)
-    expect(row).toHaveAttribute('aria-expanded', 'true')
-    expect(screen.getByText('主角争执推搡')).toHaveClass('ui-evidence-desc--expanded')
+      fireEvent.click(button)
+      expect(button).toHaveAttribute('aria-expanded', 'true')
+      expect(description).toHaveClass('ui-evidence-desc--expanded')
 
-    fireEvent.click(row)
-    expect(row).toHaveAttribute('aria-expanded', 'false')
-    expect(screen.getByText('主角争执推搡')).toHaveClass('ui-evidence-desc--clamped')
+      fireEvent.click(button)
+      expect(button).toHaveAttribute('aria-expanded', 'false')
+      expect(description).toHaveClass('ui-evidence-desc--clamped')
+    } finally {
+      scrollWidth.mockRestore()
+    }
   })
 })

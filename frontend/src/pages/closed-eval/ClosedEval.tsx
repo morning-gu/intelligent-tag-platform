@@ -179,6 +179,7 @@ export default function ClosedEval() {
   const [movies, setMovies] = useState<MovieRef[]>([])
   const [moviesLoading, setMoviesLoading] = useState(false)
 
+  const reportRequest = useRef(0)
   const [report, setReport] = useState<{ runId: string; data: ClosedEvalReport } | null>(null)
   const [liveRun, setLiveRun] = useState<{ runId: string } | null>(null)
   const liveRunRef = useRef<{ runId: string } | null>(null)
@@ -217,6 +218,7 @@ export default function ClosedEval() {
   }, [])
 
   const openLive = useCallback((runId: string) => {
+    reportRequest.current += 1
     liveRunRef.current = { runId }
     setLiveRun({ runId })
     setReport(null)
@@ -229,11 +231,14 @@ export default function ClosedEval() {
 
   const openReport = useCallback(
     async (runId: string) => {
+      const request = ++reportRequest.current
       try {
         const data = await getReport(runId)
+        if (request !== reportRequest.current) return
         closeLive()
         setReport({ runId, data })
       } catch (err) {
+        if (request !== reportRequest.current) return
         if (err instanceof ApiError && err.status === 404) {
           message.warning('报告生成中，稍后重试')
         } else {
@@ -492,6 +497,19 @@ export default function ClosedEval() {
 
   const activeOpenedRunId = report?.runId ?? liveRun?.runId ?? null
 
+  function toggleRun(runId: string, showLive: boolean) {
+    const displayedRunId = showLive ? liveRun?.runId : report?.runId
+    if (displayedRunId === runId) {
+      reportRequest.current += 1
+      closeLive()
+      setReport(null)
+    } else if (showLive) {
+      openLive(runId)
+    } else {
+      void openReport(runId)
+    }
+  }
+
   const rootEditor = (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10, width: 380 }}>
       <Typography.Text strong style={{ fontSize: 13 }}>
@@ -527,7 +545,7 @@ export default function ClosedEval() {
               <h2 className="ui-surface-title">{`进行中：${activeRun.run_id}`}</h2>
             </Space>
             <Space size={8}>
-              <Button size="small" onClick={() => openLive(activeRun.run_id)}>
+              <Button size="small" onClick={() => toggleRun(activeRun.run_id, true)}>
                 查看进度明细
               </Button>
               <Button danger size="small" onClick={() => void handleCancel()}>
@@ -597,13 +615,7 @@ export default function ClosedEval() {
           rowClassName={(r) => (r.run_id === activeOpenedRunId ? 'ui-row-active' : '')}
           pagination={{ pageSize: 8, showTotal: (t) => `共 ${t} 条` }}
           onRow={(row) => ({
-            onClick: () => {
-              if (row.status === 'running' || row.status === 'interrupted') {
-                openLive(row.run_id)
-              } else {
-                void openReport(row.run_id)
-              }
-            },
+            onClick: () => toggleRun(row.run_id, row.status === 'running' || row.status === 'interrupted'),
             style: { cursor: 'pointer' },
           })}
         />
@@ -613,9 +625,6 @@ export default function ClosedEval() {
         <section className="ui-surface">
           <div className="ui-surface-header">
             <h2 className="ui-surface-title">{`评测报告：${report.runId}`}</h2>
-            <Button size="small" type="text" onClick={() => setReport(null)}>
-              收起报告
-            </Button>
           </div>
           <ClosedEvalReportView report={report.data} runId={report.runId} />
         </section>
@@ -625,9 +634,6 @@ export default function ClosedEval() {
         <section className="ui-surface" data-testid="live-detail">
           <div className="ui-surface-header">
             <h2 className="ui-surface-title">{`进度明细：${liveRun.runId}`}</h2>
-            <Button size="small" type="text" onClick={closeLive}>
-              收起明细
-            </Button>
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             {liveBanner !== null && (

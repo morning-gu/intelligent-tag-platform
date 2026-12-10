@@ -107,7 +107,7 @@ export default function Layout() {
     <AntLayout className="app-shell">
       <Sider
         className="app-sider"
-        theme="light"
+        theme="dark"
         width={232}
         collapsedWidth={68}
         collapsible
@@ -130,7 +130,7 @@ export default function Layout() {
         </div>
         <div className="app-sider-menu-wrap">
           <Menu
-            theme="light"
+            theme="dark"
             mode="inline"
             inlineCollapsed={collapsed}
             items={items}

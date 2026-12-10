@@ -153,6 +153,7 @@ export default function OpenEval() {
   const [movies, setMovies] = useState<MovieRef[]>([])
   const [moviesLoading, setMoviesLoading] = useState(false)
 
+  const reportRequest = useRef(0)
   const [report, setReport] = useState<{ runId: string; data: OpenEvalReport } | null>(null)
   const reportRunId = report?.runId
   const reportStatus = report?.data.status
@@ -461,15 +462,27 @@ export default function OpenEval() {
   }
 
   async function openReport(runId: string) {
+    const request = ++reportRequest.current
     try {
       const data = await getOpenReport(runId)
+      if (request !== reportRequest.current) return
       setReport({ runId, data })
     } catch (err) {
+      if (request !== reportRequest.current) return
       if (err instanceof ApiError && err.status === 404) {
         message.warning('报告生成中，稍后重试')
       } else {
         message.error(err instanceof Error ? err.message : '报告加载失败')
       }
+    }
+  }
+
+  function toggleReport(runId: string) {
+    if (report?.runId === runId) {
+      reportRequest.current += 1
+      setReport(null)
+    } else {
+      void openReport(runId)
     }
   }
 
@@ -544,7 +557,7 @@ export default function OpenEval() {
               <h2 className="ui-surface-title">{`进行中：${activeRun.run_id}`}</h2>
             </Space>
             <Space size={8}>
-              <Button size="small" onClick={() => void openReport(activeRun.run_id)}>
+              <Button size="small" onClick={() => toggleReport(activeRun.run_id)}>
                 实时报告
               </Button>
               <Button danger size="small" onClick={() => void handleCancel()}>
@@ -614,7 +627,7 @@ export default function OpenEval() {
           rowClassName={(r) => (r.run_id === report?.runId ? 'ui-row-active' : '')}
           pagination={{ pageSize: 8, showTotal: (t) => `共 ${t} 条` }}
           onRow={(row) => ({
-            onClick: () => void openReport(row.run_id),
+            onClick: () => toggleReport(row.run_id),
             style: { cursor: 'pointer' },
           })}
         />
@@ -626,9 +639,6 @@ export default function OpenEval() {
             <h2 className="ui-surface-title">
               {`评测报告：${report.runId}${reportIsLive ? '（评审进行中…）' : ''}`}
             </h2>
-            <Button size="small" type="text" onClick={() => setReport(null)}>
-              收起报告
-            </Button>
           </div>
           <OpenEvalReportView report={report.data} runId={report.runId} />
         </section>

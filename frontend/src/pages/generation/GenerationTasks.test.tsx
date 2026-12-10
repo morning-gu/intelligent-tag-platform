@@ -306,7 +306,8 @@ describe('GenerationTasks 内容打标页（单影片任务列表与行内展开
     // 点击任务行向下展开详情
     fireEvent.click(row1)
     const detailSection = await screen.findByLabelText('任务详情')
-    expect(within(detailSection).getByText('2026-12-08 08:30:05')).toBeInTheDocument()
+    expect(await within(detailSection).findByText('生成模型')).toBeInTheDocument()
+    expect(within(detailSection).queryByText('2026-12-08 08:30:05')).not.toBeInTheDocument()
     expect(within(detailSection).queryByText(/完成\s*\d+\s*\//)).not.toBeInTheDocument()
     expect(listCallCount()).toBe(1)
   })
@@ -474,12 +475,38 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
 })
 
 describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化审计）', () => {
+  it.each([
+    ['open', ['低相关样例', '高相关样例', '暂无分数']],
+    ['closed', ['高相关样例', '低相关样例', '暂无分数']],
+    ['websearch', ['高相关样例', '低相关样例', '暂无分数']],
+  ])('%s 任务按展示分数降序排列，空值置后', async (mode, expected) => {
+    const detail = { ...CLOSED_DETAIL, mode }
+    mockApis({
+      runs: [{ ...RUNS[0], mode }],
+      detail,
+      results: [
+        { ...RESULTS[0], candidate_description: null, tag_name: '暂无分数', relevance_score: null },
+        { ...RESULTS[0], candidate_description: null, tag_name: '低相关样例', relevance_score: 0.2 },
+        { ...RESULTS[0], candidate_description: null, tag_name: '高相关样例', relevance_score: 0.8 },
+      ],
+    })
+    renderGenerationTasks()
+
+    fireEvent.click((await screen.findByText('教父')).closest('tr')!)
+    const section = await screen.findByLabelText('任务详情')
+    await within(section).findByText('暂无分数')
+    const names = within(section).getAllByRole('row').slice(1)
+      .map((row) => within(row).getAllByRole('cell')[0].textContent)
+    expect(names).toEqual(expected)
+  })
+
   it('闭环任务详情只展示相关度数值无档位标签，抽屉中场景只保留理由不展示场景原文', async () => {
     mockApis({ runs: STABLE_RUNS })
     renderGenerationTasks()
 
     fireEvent.click((await screen.findByText('教父')).closest('tr')!)
     const detailSection = await screen.findByLabelText('任务详情')
+    expect(within(detailSection).queryByText(/教父|开始时间|结束时间|产出标签数|收起详情/)).not.toBeInTheDocument()
     // 双 Tab：标签展示 + 审计
     expect(await within(detailSection).findByRole('tab', { name: /标签展示/ })).toHaveAttribute(
       'aria-selected',
@@ -508,6 +535,13 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
     expect(within(drawer).getByText('主角争执推搡')).toBeInTheDocument()
     expect(within(drawer).getByText('01:05 - 01:11')).toBeInTheDocument()
     expect(within(drawer).queryByText('主角推门走进房间，两人因家族事务发生争执。')).not.toBeInTheDocument()
+    const mask = document.querySelector('.ant-drawer-mask')
+    expect(mask).not.toBeNull()
+    fireEvent.click(mask!)
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+
+    fireEvent.click(screen.getByText('教父').closest('tr')!)
+    expect(detailSection).not.toBeVisible()
   })
 
   it('闭环任务「审计」Tab 展示召回漏斗、候选踪迹与置信度三分量明细', async () => {
@@ -537,6 +571,7 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
         asset_id: 'tt0111161',
         asset_name: '肖申克的救赎',
         candidate_description: '面向绝境仍坚持希望的精神内核',
+        candidate_sources: ['scene', 'film'],
         evidence: [
           {
             scene_id: 's2',
@@ -585,11 +620,16 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
     expect(within(detailSection).queryByText(/高新颖|中新颖|低新颖/)).not.toBeInTheDocument()
     // 开放任务列表内不展示标签释义，生成原因保持单行省略样式
     expect(within(detailSection).queryByText('面向绝境仍坚持希望的精神内核')).not.toBeInTheDocument()
-    expect(within(detailSection).getByText('贯穿全片的对抗主线')).toHaveClass('task-tag-ellipsis')
+    expect(within(detailSection).getByText('贯穿全片的对抗主线')).toHaveClass('ui-table-text')
+
+    expect(within(detailSection).getByRole('columnheader', { name: '来源' })).toBeInTheDocument()
+    expect(within(detailSection).getByText('一阶段')).toBeInTheDocument()
+    expect(within(detailSection).getByText('二阶段')).toBeInTheDocument()
 
     // 侧边抽屉完整展示释义、生成原因与场景剧情概括，不展示台词原文
     fireEvent.click(within(detailSection).getByRole('button', { name: '查看主角争执的 1 段场景证据' }))
     const drawer = await screen.findByRole('dialog')
+    expect(within(drawer).getByText('二阶段')).toBeInTheDocument()
     expect(within(drawer).getByText('面向绝境仍坚持希望的精神内核')).toBeInTheDocument()
     expect(within(drawer).getByText('贯穿全片的对抗主线')).toBeInTheDocument()
     expect(within(drawer).getByText('安迪在狱中播响歌剧，众人抬头凝听。')).toBeInTheDocument()

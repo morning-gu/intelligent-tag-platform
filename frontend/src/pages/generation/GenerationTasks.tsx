@@ -93,12 +93,10 @@ function resolveRunAssetId(run: GenerationRunMeta): string | null {
   return null
 }
 
-function resolveRunMovieTitle(run: GenerationRunMeta, results?: GenerationRunResult[]): string {
+function resolveRunMovieTitle(run: GenerationRunMeta): string {
   const assetId = resolveRunAssetId(run)
   if (run.asset_name) return run.asset_name
   if (assetId && run.asset_names?.[assetId]) return run.asset_names[assetId]
-  const fromResults = results?.[0]?.asset_name
-  if (fromResults) return fromResults
   return assetId ?? run.run_id
 }
 
@@ -119,13 +117,7 @@ function resolveRunElapsedMs(run: GenerationRunMeta, detail?: GenerationRunDetai
 }
 
 /** 下方全宽任务详情工作区：统一两个 Tab（标签展示 | 审计），运行中 2s 自动轮询。 */
-function RunDetailWorkspace({
-  run,
-  onClose,
-}: {
-  run: GenerationRunMeta
-  onClose: () => void
-}) {
+function RunDetailWorkspace({ run }: { run: GenerationRunMeta }) {
   const runId = run.run_id
   const [detail, setDetail] = useState<GenerationRunDetail | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -189,8 +181,6 @@ function RunDetailWorkspace({
     )
   }
 
-  const assetId = resolveRunAssetId(detail)
-  const movieTitle = resolveRunMovieTitle(detail, results)
   const elapsedMs = resolveRunElapsedMs(run, detail)
 
   const closedDirectoryPaths: Record<string, string> = {}
@@ -205,10 +195,7 @@ function RunDetailWorkspace({
   const metaItems = [
     { label: '生成模型', value: detail.model_version ?? '暂无' },
     { label: '生成提示词', value: detail.prompt_version ?? '暂无' },
-    { label: '产出标签', value: `${results.length} 条` },
     { label: '耗时', value: formatDuration(elapsedMs) },
-    { label: '开始时间', value: formatTime(detail.started_at ?? null) },
-    { label: '结束时间', value: formatTime(detail.finished_at ?? null) },
     ...(detail.audit
       ? [
           {
@@ -220,41 +207,15 @@ function RunDetailWorkspace({
   ]
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16, minWidth: 0 }}>
-      <div className="ui-surface-header" style={{ marginBottom: 0 }}>
-        <Space wrap size={8} align="center">
-          {detail.status === 'running' && <span className="ui-live-dot" />}
-          <h2 className="ui-surface-title" style={{ fontSize: 16 }}>
-            {movieTitle}
-          </h2>
-          {assetId && assetId !== movieTitle && (
-            <span className="ui-mono" style={{ color: 'var(--ink-muted)', fontSize: 12.5 }}>
-              {assetId}
-            </span>
-          )}
-          <Tag color={ORIGIN_COLORS[detail.mode] ?? 'default'}>
-            {ORIGIN_LABELS[detail.mode] ?? detail.mode}
-          </Tag>
-          <Tag color={RUN_STATUS_COLORS[detail.status] ?? 'default'}>
-            {RUN_STATUS_LABELS[detail.status] ?? detail.status}
-          </Tag>
-          <span className="ui-mono" style={{ color: 'var(--ink-subtle)', fontSize: 12 }}>
-            {detail.run_id}
-          </span>
-        </Space>
-        <Button size="small" type="text" onClick={onClose}>
-          收起详情
-        </Button>
-      </div>
-
-      <div className="ui-meta-strip">
+    <>
+      <dl className="ui-task-meta">
         {metaItems.map((item) => (
           <div key={item.label} className="ui-meta-pair">
-            <span className="ui-meta-key">{item.label}</span>
-            <span className="ui-meta-val ui-num">{item.value}</span>
+            <dt className="ui-meta-key">{item.label}</dt>
+            <dd className="ui-meta-val ui-num">{item.value}</dd>
           </div>
         ))}
-      </div>
+      </dl>
 
       {(detail.error || detail.import_error) && (
         <Alert
@@ -273,7 +234,7 @@ function RunDetailWorkspace({
         items={[
           {
             key: 'tags',
-            label: `标签展示（${results.length}）`,
+            label: '标签展示',
             children: (
               <TaskTagResults
                 mode={detail.mode}
@@ -291,7 +252,7 @@ function RunDetailWorkspace({
           },
         ]}
       />
-    </div>
+    </>
   )
 }
 
@@ -445,12 +406,10 @@ export default function GenerationTasks() {
     {
       title: 'Run ID',
       dataIndex: 'run_id',
-      width: '20%',
-      ellipsis: true,
       onHeaderCell: () => NOWRAP_CELL,
       onCell: () => NOWRAP_CELL,
       render: (v: string) => (
-        <span className="ui-mono" style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
+        <span className="ui-table-text ui-mono" title={v} style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
           {v}
         </span>
       ),
@@ -458,12 +417,11 @@ export default function GenerationTasks() {
     {
       title: '影片名称',
       key: 'movie',
-      width: '18%',
       onHeaderCell: () => NOWRAP_CELL,
       render: (_, run) => {
         const title = resolveRunMovieTitle(run)
         return (
-          <Typography.Text strong ellipsis={{ tooltip: title }}>
+          <Typography.Text strong className="ui-table-text" title={title}>
             {title}
           </Typography.Text>
         )
@@ -472,7 +430,6 @@ export default function GenerationTasks() {
     {
       title: '产出标签数',
       key: 'produced',
-      width: '10%',
       onHeaderCell: () => NOWRAP_CELL,
       onCell: () => NOWRAP_CELL,
       render: (_, run) => (
@@ -482,7 +439,6 @@ export default function GenerationTasks() {
     {
       title: '任务模式',
       dataIndex: 'mode',
-      width: '10%',
       onHeaderCell: () => NOWRAP_CELL,
       onCell: () => NOWRAP_CELL,
       render: (v: string) => (
@@ -494,7 +450,6 @@ export default function GenerationTasks() {
     {
       title: '当前状态',
       dataIndex: 'status',
-      width: '10%',
       onHeaderCell: () => NOWRAP_CELL,
       onCell: () => NOWRAP_CELL,
       render: (v: string) => (
@@ -509,7 +464,6 @@ export default function GenerationTasks() {
     {
       title: '开始时间',
       dataIndex: 'started_at',
-      width: '16%',
       onHeaderCell: () => NOWRAP_CELL,
       onCell: () => NOWRAP_CELL,
       render: (v: string | null | undefined) => (
@@ -519,7 +473,6 @@ export default function GenerationTasks() {
     {
       title: '结束时间',
       dataIndex: 'finished_at',
-      width: '16%',
       onHeaderCell: () => NOWRAP_CELL,
       onCell: () => NOWRAP_CELL,
       render: (v: string | null | undefined) => (
@@ -579,10 +532,10 @@ export default function GenerationTasks() {
         </div>
 
         <Table<GenerationRunMeta>
-          className="ui-task-table"
+          className="ui-task-table ui-compact-list"
           rowKey="run_id"
           size="small"
-          tableLayout="fixed"
+          tableLayout="auto"
           columns={columns}
           dataSource={filteredRuns}
           loading={loading && runs.length === 0}
@@ -598,6 +551,7 @@ export default function GenerationTasks() {
           })}
           expandable={{
             showExpandColumn: false,
+            expandedRowClassName: 'ui-task-expanded-row',
             expandedRowKeys,
             expandRowByClick: true,
             onExpand: (expanded, record) => {
@@ -605,11 +559,7 @@ export default function GenerationTasks() {
             },
             expandedRowRender: (record) => (
               <section className="ui-expanded-detail" aria-label="任务详情">
-                <RunDetailWorkspace
-                  key={record.run_id}
-                  run={record}
-                  onClose={() => setExpandedRunId(null)}
-                />
+                <RunDetailWorkspace key={record.run_id} run={record} />
               </section>
             ),
           }}

@@ -105,6 +105,7 @@ export default function AssetList() {
       title: '资产 ID',
       dataIndex: 'asset_id',
       width: '20%',
+      ellipsis: true,
       onHeaderCell: () => NOWRAP_CELL,
       onCell: () => NOWRAP_CELL,
       render: (v: string) => <span className="ui-mono">{v}</span>,
@@ -113,6 +114,7 @@ export default function AssetList() {
       title: '标题',
       dataIndex: 'title',
       width: '28%',
+      ellipsis: true,
       render: (v: string) => <Typography.Text strong>{v}</Typography.Text>,
     },
     {
@@ -327,6 +329,7 @@ export default function AssetList() {
       ) : (
         <section className="ui-surface">
           <Table<DatasetAsset>
+            className="ui-compact-list"
             rowKey="asset_id"
             tableLayout="fixed"
             columns={columns}
