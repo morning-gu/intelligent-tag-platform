@@ -92,9 +92,10 @@ class Settings(BaseSettings):
     use_mock_llm: bool = False
     # 模式 A 向量召回全局 top-k；配置名为兼容旧环境变量/API 保留
     recall_top_k_per_type: int = 50
-    # 模式 A 判定：目录组内候选标签分批上限（每批一次 LLM 调用，防输出
-    # 截断）；组内全部批次完成后才合并门控截断。<=0 视为 1
-    closed_batch_size: int = 1
+    # 模式 A 判定：G——单批最大打分数量（每批一次 LLM 调用，防输出截断）
+    # 兼 per_dir 预算步长（B_i = B_0 + N_i//(λ·G) 的分母），两模式共享；
+    # 组内全部批次完成后才合并门控截断。<=0 视为 1
+    closed_batch_size: int = 5
     # ---------- producer v10：分目录召回预算与选择门槛（2026-12，spec
     # docs/superpowers/specs/2026-12-10-closed-per-dir-recall-design.md） ----------
     # 闭环召回策略：per_dir（分目录预算，v10 默认）/ global（旧全局

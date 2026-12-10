@@ -66,6 +66,10 @@ _MAX_EVIDENCE_CHARS = 300
 #: 置信度：有检索命中才有产出（证据口径），产出即有据
 _CONFIDENCE_WITH_HITS = 1.0
 
+#: 奖项条数上限（v10 起与 policy.max_tags 解耦：closed 的 K 语义不再
+#: 外溢到本模式；30 维持既有默认上限不变）
+_AWARD_CAP = 30
+
 __all__ = ["WebSearchProducer"]
 
 
@@ -268,10 +272,11 @@ class WebSearchProducer:
         elif not spec.policy.allow_new_tags:
             logger.info("联网搜索：策略禁止新词，跳过 %d 条奖项", len(awards))
             awards = ()
-        # max_tags 在本模式是"奖项条数上限"（前端不暴露该字段，默认 30 够用）；
-        # ≤0 视为不限——字段被隐藏时传 0 不应变成零产出
-        if awards and spec.policy.max_tags > 0:
-            awards = awards[: spec.policy.max_tags]
+        # 奖项条数上限（v10 起与 policy.max_tags 解耦钉死：max_tags 回归
+        # closed 的 K 专属语义不再外溢；字段前端本就不暴露，30 维持既有
+        # 默认上限不变）
+        if awards:
+            awards = awards[:_AWARD_CAP]
         award_scope = library.scope_of(targets.award_dir_id)
         for award in awards:
             produced.append(ProducedTag(

@@ -162,7 +162,7 @@ def test_closed_build_spec_renders_template(content_fixture):
 
 
 def test_policy_json_override(content_fixture):
-    """非空 policy_json 在 load 级解析（默认 30 → 5），随 context 进 spec。"""
+    """非空 policy_json 在 load 级解析（默认 10 → 5），随 context 进 spec。"""
     context = load_assembly_context("closed", policy_json='{"max_tags": 5}')
     assert context.policy.max_tags == 5
     spec = build_spec(context, content=content_fixture, task_id="t1",

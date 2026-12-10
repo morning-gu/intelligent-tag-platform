@@ -165,7 +165,7 @@ export interface GenerationRunResult {
   web_memes: WebMeme[]
 }
 
-/** 创建请求的生成策略：未填字段交由后端默认值（max_tags=30 /
+/** 创建请求的生成策略：未填字段交由后端默认值（max_tags=10 /
  * min_confidence=0.7）；search_provider 仅 websearch 模式使用。 */
 export interface GenerationPolicyPayload {
   max_tags?: number

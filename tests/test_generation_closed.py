@@ -379,8 +379,8 @@ def test_closed_produce_balanced_batches(session, content_fixture, monkeypatch):
     """per_dir 均衡分批（v10）：dir_genre 12 条、G=5 → 3 批 4/4/4
     （顺序切片 5/5/2 可分辨）；global 同库 5/5/2（旧行为钉住）。
 
-    policy 默认 max_tags=30 → T=150、D=2、N_R=75、B_0=15 → C_genre=12
-    全召回。trace 批序 = 组内批序 0..S-1，与批构成同口径。
+    policy 默认 max_tags=10（v10 口径）→ T=50、D=2、N_R=25、B_0=5 →
+    C_genre=12 全召回。trace 批序 = 组内批序 0..S-1，与批构成同口径。
     """
     _seed_library(extra_tags=[(f"tag_g{i:02d}", f"丙{i}", "dir_genre",
                                "描述丙") for i in range(9)])
@@ -653,7 +653,7 @@ def test_closed_produce_end_to_end(session, content_fixture):
     spec = _build_spec(session, content_fixture, run_id="r2")
     out = ClosedTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
     assert out and all(t.origin == "catalog" and t.tag_id for t in out)
-    assert all(t.confidence >= 0.7 for t in out) and len(out) <= 30
+    assert all(t.confidence >= 0.7 for t in out) and len(out) <= 10
     assert any(t.tag_id == "tag_001" for t in out)  # 必选中 run_id（r2）
     # catalog 来源：candidate_* 恒为 None；目录与挂载点来自库
     assert all(t.candidate_type is None and t.candidate_description is None
