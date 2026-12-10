@@ -90,6 +90,7 @@ export default function TaskTagResults({
 }) {
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
   const isOpen = mode === 'open'
+  const isWebsearch = mode === 'websearch'
 
   const rows: ResultRow[] = results.map((result, index) => {
     const openAudit = openAudits?.[result.asset_id]
@@ -113,6 +114,51 @@ export default function TaskTagResults({
   const selected = rows.find((row) => row.key === selectedKey) ?? null
   const selectedEvidence = selected?.result.evidence ?? []
   const selectedSceneMap = selected ? sceneText?.[selected.result.asset_id] : undefined
+
+  // 联网搜索无置信度计算与相似度对齐（相关度），粒度对审核无参考价值 → 三列不展示
+  const websearchHiddenColumns: NonNullable<TableProps<ResultRow>['columns']> = isWebsearch
+    ? []
+    : [
+        {
+          title: '粒度',
+          key: 'target',
+          onHeaderCell: () => NOWRAP_CELL,
+          onCell: () => NOWRAP_CELL,
+          render: (_, { result }) => (
+            <Tag color={result.target_type === 'content' ? 'default' : 'cyan'} style={{ marginInlineEnd: 0 }}>
+              {TARGET_TYPE_LABELS[result.target_type] ?? result.target_type}
+            </Tag>
+          ),
+        },
+        {
+          title: isOpen ? '新颖度' : '相关度',
+          key: 'relevance_score',
+          align: 'right',
+          onHeaderCell: () => NOWRAP_CELL,
+          onCell: () => NOWRAP_CELL,
+          render: (_, { result }) => {
+            const score = isOpen
+              ? computeOpenNovelty(result.relevance_score)
+              : result.relevance_score
+            if (score == null) {
+              return <Text type="secondary">—</Text>
+            }
+            return <span className="ui-num">{score.toFixed(2)}</span>
+          },
+        },
+        {
+          title: '置信度',
+          key: 'confidence',
+          align: 'right',
+          onHeaderCell: () => NOWRAP_CELL,
+          onCell: () => NOWRAP_CELL,
+          render: (_, { result }) => (
+            <span className="ui-num">
+              {result.confidence != null ? result.confidence.toFixed(2) : '—'}
+            </span>
+          ),
+        },
+      ]
 
   const columns: NonNullable<TableProps<ResultRow>['columns']> = [
     {
@@ -143,45 +189,7 @@ export default function TaskTagResults({
           <span>{row.directoryLabel}</span>
         ),
     },
-    {
-      title: '粒度',
-      key: 'target',
-      onHeaderCell: () => NOWRAP_CELL,
-      onCell: () => NOWRAP_CELL,
-      render: (_, { result }) => (
-        <Tag color={result.target_type === 'content' ? 'default' : 'cyan'} style={{ marginInlineEnd: 0 }}>
-          {TARGET_TYPE_LABELS[result.target_type] ?? result.target_type}
-        </Tag>
-      ),
-    },
-    {
-      title: isOpen ? '新颖度' : '相关度',
-      key: 'relevance_score',
-      align: 'right',
-      onHeaderCell: () => NOWRAP_CELL,
-      onCell: () => NOWRAP_CELL,
-      render: (_, { result }) => {
-        const score = isOpen
-          ? computeOpenNovelty(result.relevance_score)
-          : result.relevance_score
-        if (score == null) {
-          return <Text type="secondary">—</Text>
-        }
-        return <span className="ui-num">{score.toFixed(2)}</span>
-      },
-    },
-    {
-      title: '置信度',
-      key: 'confidence',
-      align: 'right',
-      onHeaderCell: () => NOWRAP_CELL,
-      onCell: () => NOWRAP_CELL,
-      render: (_, { result }) => (
-        <span className="ui-num">
-          {result.confidence != null ? result.confidence.toFixed(2) : '—'}
-        </span>
-      ),
-    },
+    ...websearchHiddenColumns,
     {
       title: '生成原因',
       key: 'generation_reason',
@@ -273,11 +281,16 @@ export default function TaskTagResults({
               column={1}
               items={[
                 { key: 'directory', label: '目录', children: selected.directoryLabel },
-                {
-                  key: 'target',
-                  label: '粒度',
-                  children: TARGET_TYPE_LABELS[selected.result.target_type] ?? selected.result.target_type,
-                },
+                ...(isWebsearch
+                  ? []
+                  : [
+                      {
+                        key: 'target',
+                        label: '粒度',
+                        children:
+                          TARGET_TYPE_LABELS[selected.result.target_type] ?? selected.result.target_type,
+                      },
+                    ]),
                 ...(selected.result.candidate_description
                   ? [{ key: 'desc', label: '释义', children: selected.result.candidate_description }]
                   : []),
