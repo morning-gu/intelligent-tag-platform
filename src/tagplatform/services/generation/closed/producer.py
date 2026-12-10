@@ -87,6 +87,7 @@ C_i=min(G·B_i, T_D, N_i) 条（B_i = B_0 + N_i//(λ·G)，T=K·R 推保底）�
 from __future__ import annotations
 
 import logging
+import math
 
 from tagplatform.capabilities.prompts.templates import CLOSED_RETRY_HINT
 from tagplatform.services.generation.base import (
@@ -298,13 +299,15 @@ class ClosedTagProducer:
         # 5. 逐组调用 LLM：每组候选渲染成「## 候选标签」文本块插入渲染后
         #    prompt 的「## 影视内容」节之前；单组标签过多易截断模型输出，
         #    组内再按 closed_batch_size 分批，每批送同构块（目录信息相同、
-        #    标签为该批子集，批次按召回序连续切片）。每批解析失败追加格式
-        #    纠正提示重调本批一次（v7），仍失败抛错落任务失败；传输失败不
-        #    重试（client 层已有退避）。判定按 tag_id 去重保留 Sf 最高分
-        #    （天然涵盖跨批重复——真实模型可能跨批重复判定同一标签）；
-        #    组内不截断，全局选择统一在 5.5 步进行。run_id 沿用任务级 id
-        #    （Mock 哈希采样键不变）。丢弃计数贯穿全流程：门控（A≤3）/
-        #    编造 id/挂载失败三类
+        #    标签为该批子集）。批构成（v10）：per_dir 均衡分配——S=ceil(n/G)、
+        #    前 r 批 q+1 条（互差 ≤1 且 ≤G，批次覆盖无空洞）；global 维持
+        #    召回序连续切片。batch=1 时两者逐批恒等（S=n、q=1、r=0）。
+        #    每批解析失败追加格式纠正提示重调本批一次（v7），仍失败抛错落
+        #    任务失败；传输失败不重试（client 层已有退避）。判定按 tag_id
+        #    去重保留 Sf 最高分（天然涵盖跨批重复——真实模型可能跨批重复
+        #    判定同一标签）；组内不截断，全局选择统一在 5.5 步进行。run_id
+        #    沿用任务级 id（Mock 哈希采样键不变）。丢弃计数贯穿全流程：
+        #    门控（A≤3）/编造 id/挂载失败三类
         items: list[tuple[float, dict]] = []
         dropped_gate = 0
         dropped_fabricated = 0
@@ -314,15 +317,30 @@ class ClosedTagProducer:
             directory = library.directory(dir_id)
             member_ids = {c.tag_id for c in members}
             scored_by_tag: dict[str, tuple[float, dict]] = {}
-            for start in range(0, len(members), batch_size):
-                batch = members[start:start + batch_size]
+            if per_dir_recall:
+                n_members = len(members)
+                n_batches = math.ceil(n_members / batch_size)
+                base, extra = divmod(n_members, n_batches)
+                batches = [
+                    members[j * base + min(j, extra):
+                            j * base + min(j, extra)
+                            + base + (1 if j < extra else 0)]
+                    for j in range(n_batches)
+                ]
+            else:
+                batches = [
+                    members[start:start + batch_size]
+                    for start in range(0, len(members), batch_size)
+                ]
+            for batch_no, batch in enumerate(batches):
                 if trace is not None:
-                    # 采集点 2：本批候选入册（batch 序 = 切片起点 ÷ 批大小，
+                    # 采集点 2：本批候选入册（batch 序 = 组内批序 0..S-1，
+                    # 两模式统一；global 的切片起点÷批大小与该值恒等；
                     # recall = 召回余弦 Semb；结局留待各丢弃点 resolve 回填）
                     trace.add_candidates([
                         TraceCandidate(tag_id=c.tag_id, tag_name=c.tag_name,
                                        dir_id=c.dir_id, recall=c.score,
-                                       batch=start // batch_size)
+                                       batch=batch_no)
                         for c in batch
                     ])
                 block = render_candidate_block(
@@ -376,7 +394,7 @@ class ClosedTagProducer:
                     # 采集点 3：批次落册（紧随解析成功 break——attempt 为
                     # 成功那次的下标，parse_retried = 首败重调过；raw 只存
                     # 最终成功那份输出，首败原文仅存留于上方 warning 日志）
-                    trace.note_batch(dir_id, start // batch_size,
+                    trace.note_batch(dir_id, batch_no,
                                      len(batch), attempt == 1, resp.content)
                 # 6. 终分与门控（a/b/c = 0.2/0.5/0.3）：Sapp 由 1–5 分线性
                 #    映射到 0–1（(A−1)/4），Semb 取召回候选自带的余弦分；

@@ -16,6 +16,7 @@
 
 import json
 import re
+from collections import Counter
 
 import numpy as np
 import pytest
@@ -372,6 +373,44 @@ def test_closed_recall_settings_defaults_and_validation():
         Settings(closed_recall_mode="bogus")
     with pytest.raises(ValidationError):
         Settings(closed_recall_lambda=0)
+
+
+def test_closed_produce_balanced_batches(session, content_fixture, monkeypatch):
+    """per_dir 均衡分批（v10）：dir_genre 12 条、G=5 → 3 批 4/4/4
+    （顺序切片 5/5/2 可分辨）；global 同库 5/5/2（旧行为钉住）。
+
+    policy 默认 max_tags=30 → T=150、D=2、N_R=75、B_0=15 → C_genre=12
+    全召回。trace 批序 = 组内批序 0..S-1，与批构成同口径。
+    """
+    _seed_library(extra_tags=[(f"tag_g{i:02d}", f"丙{i}", "dir_genre",
+                               "描述丙") for i in range(9)])
+
+    def _genre_batches(mode: str) -> tuple[list[int], dict[int, int]]:
+        monkeypatch.setattr(closed_module, "get_settings",
+                            lambda: Settings(closed_recall_mode=mode,
+                                             closed_batch_size=5))
+        spec = _build_spec(session, content_fixture, run_id="r50")
+        calls: list[str] = []
+
+        class _SpyLLM(MOCK_LLM.__class__):
+            def complete(self, messages, run_id):
+                calls.append(messages[0]["content"])
+                return super().complete(messages, run_id)
+
+        trace = ProduceTrace()
+        ClosedTagProducer().produce(spec, _SpyLLM(), MOCK_EMBEDDER,
+                                    trace=trace)
+        sizes = [len(_parse_candidate_block(prompt)[1])
+                 for prompt in calls
+                 if _DIR_NAME_IDS[_parse_candidate_block(prompt)[0]]
+                 == "dir_genre"]
+        rows = trace.snapshot()["candidates"]
+        counter = Counter(row["batch"] for row in rows
+                          if row["dir_id"] == "dir_genre")
+        return sizes, dict(counter)
+
+    assert _genre_batches("per_dir") == ([4, 4, 4], {0: 4, 1: 4, 2: 4})
+    assert _genre_batches("global") == ([5, 5, 2], {0: 5, 1: 5, 2: 2})
 
 
 def test_closed_produce_per_dir_budget_trims_candidates(session, content_fixture,
