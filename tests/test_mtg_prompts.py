@@ -9,6 +9,7 @@ from tagplatform.services.generation.open.mtg.prompts import (
     build_open_scoring_messages,
     build_scene_generation_messages,
     render_content,
+    target_generation_batch,
     target_generation_directory,
 )
 from tagplatform.schemas import parse_content
@@ -47,6 +48,21 @@ def test_scene_prompt_uses_target_directory_and_excerpt_goal():
     body, tail = [part["text"] for part in messages[0]["content"]]
     assert "第1句台词" in body
     assert "## 目标目录\n路径：情节事件" in tail
+
+
+def test_film_generation_requires_representativeness_in_both_directory_prompts():
+    base = build_generation_messages(_content_with_dialogues(2), {})
+    directories = [
+        {"dir_id": "dir_mood", "path": "情感氛围", "scope": "content"},
+        {"dir_id": "dir_theme", "path": "社会议题", "scope": "content"},
+    ]
+    single = target_generation_directory(base, directories[0], scope="film", max_tags=5)
+    batch = target_generation_batch(base, directories, scope="film", max_tags=5)
+
+    for messages in (single, batch):
+        tail = messages[0]["content"][-1]["text"]
+        assert "两个不同场景只是最低取证要求" in tail
+        assert "不足以代表这部影片的重要特征" in tail
 
 
 def test_generation_adds_relevant_cast_only_to_the_current_scene():

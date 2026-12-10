@@ -148,6 +148,8 @@ def test_judge_template_shares_review_prompt_and_retry_hint():
     assert template["messages"][0] == {"role": "system", "content": REVIEW_PROMPT}
     assert template["messages"][0]["content"] == JUDGE_TEMPLATE
     assert template["retry_suffix"] == JUDGE_RETRY_HINT == REVIEW_RETRY_HINT
+    assert "level 为 film 或 target_type 为 content" in REVIEW_PROMPT
+    assert "相关性至多 2 分" in REVIEW_PROMPT
 
 
 def test_normal_pass_and_fail():
