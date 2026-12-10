@@ -65,6 +65,7 @@ datasets/{id}/movies 与联网搜索同款三别名）与闭环共用上述 data
 Depends(get_closed_eval) 直读，一处写入多端可见。
 """
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -479,6 +480,13 @@ def _resolve_start_inputs(service, dataset: str | None, gt_path: str | None,
     return root, dataset_id, library, gt_explicit
 
 
+def _file_md5(path: str) -> str:
+    """库文件 md5（meta 留痕用）：xlsx 库指纹随加载随机、跨 run 不可比对，
+    「用的哪份文件」归因靠路径 + 内容哈希这对字段。调用前文件刚经
+    _resolve_start_inputs 按存在性与可解析性校验过。"""
+    return hashlib.md5(Path(path).read_bytes()).hexdigest()
+
+
 def _dataset_or_404(root: str, dataset_id: str):
     """dataset_id 先对 scan_datasets 结果校验再透传；未知 → 404。
 
@@ -682,7 +690,9 @@ def create_eval_run(
             dataset_id, movies,
             concurrency=(concurrency if concurrency is not None
                          else DEFAULT_CONCURRENCY),
-            library=library, gt_path=gt_path, dataset_root=root)
+            library=library, gt_path=gt_path, dataset_root=root,
+            library_xlsx_path=library_xlsx_path,
+            library_xlsx_md5=_file_md5(library_xlsx_path))
     except EvalValidationError as exc:  # 选片越权/库未就绪/零交集/并发非法
         raise HTTPException(status_code=400, detail=str(exc))
     except RunBusyError as exc:  # 单进程同时只允许一个 run

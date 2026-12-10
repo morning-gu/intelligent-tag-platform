@@ -460,6 +460,27 @@ def test_run_completes_and_writes_artifacts(svc, root):
     assert meta["thetas"] == [0.2, 0.5, 0.8] and meta["ks"] == [10, 15, 20]
 
 
+def test_meta_records_library_xlsx_source(svc, root):
+    """库文件来源留痕：library_xlsx_path/md5 入 meta.library。
+
+    xlsx 库指纹随加载随机（dir_id 每次重新生成），跨 run 不可比对——
+    「这次 run 用的哪份库文件」事后只能靠这对字段归因。编排层起跑
+    总是传；直接调用方不传时键不出现（保持旧形态，非 None 占位）。"""
+    run_id = svc.start(
+        "emotion", {"mode": "all"}, library=_eval_library(),
+        library_xlsx_path="/mirror/library.xlsx",
+        library_xlsx_md5="d41d8cd98f00b204e9800998ecf8427e", wait=True)
+    meta = _read_meta(svc, run_id)
+    assert meta["library"]["xlsx_path"] == "/mirror/library.xlsx"
+    assert meta["library"]["xlsx_md5"] == "d41d8cd98f00b204e9800998ecf8427e"
+
+    run_id2 = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                        wait=True)
+    meta2 = _read_meta(svc, run_id2)
+    assert "xlsx_path" not in meta2["library"]
+    assert "xlsx_md5" not in meta2["library"]
+
+
 def test_run_uses_run_start_library_snapshot(eval_setup):
     """快照语义验收（Review Focus #4）：run 启动装配一次后变更库行，
     干跑产出不变。
