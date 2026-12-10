@@ -42,7 +42,6 @@ import {
 } from '../../api/evalWebsearch'
 
 const POLL_INTERVAL_MS = 2000
-const ROOT_LS_KEY = 'websearch-eval-dataset-root'
 
 const TERMINAL_STATUSES = new Set([
   'succeeded',
@@ -271,8 +270,7 @@ export default function WebSearchEval() {
         const info = await getWebSearchDatasetRoot()
         if (cancelled) return
         setEffectiveRoot(info.root)
-        const stored = localStorage.getItem(ROOT_LS_KEY)
-        setRootInput(stored !== null && info.is_default ? stored : info.root)
+        setRootInput(info.root)
       } catch {
         if (!cancelled) setEffectiveRoot(null)
       }
@@ -290,7 +288,6 @@ export default function WebSearchEval() {
       const info = await setWebSearchDatasetRoot(value)
       message.success('数据集根已应用')
       setEffectiveRoot(info.root)
-      localStorage.setItem(ROOT_LS_KEY, value)
       setRootPopoverOpen(false)
       try {
         const rows = await listWebSearchDatasets()

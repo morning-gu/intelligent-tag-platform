@@ -85,6 +85,7 @@ afterEach(() => {
 
 describe('AssetList 数据集浏览', () => {
   it('默认列表视图展示资产表（asset_id/标题/时长/角色/场景）与当前生效根，可切换卡片视图', async () => {
+    localStorage.setItem('dataset-browse-root', '/old/dataset')
     mockApis()
     renderAssetListAs()
 
@@ -164,8 +165,6 @@ describe('AssetList 数据集浏览', () => {
     expect(await screen.findByText(/当前生效：\/cache\/MovieTags/)).toBeInTheDocument()
     // 成功后重拉资产清单（新根的资产）
     await waitFor(() => expect(assetsCallCount()).toBe(2))
-    // 上次输入存 localStorage（下次挂载预填）
-    expect(localStorage.getItem('dataset-browse-root')).toBe('/cache/MovieTags')
   })
 
   it('应用失败（坏根 422）：透出后端 detail，生效值与资产清单不变', async () => {

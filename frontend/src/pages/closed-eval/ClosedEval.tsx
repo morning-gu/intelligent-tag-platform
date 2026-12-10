@@ -48,7 +48,6 @@ import ClosedEvalMovieTable from '../../components/ClosedEvalMovieTable'
 import { FolderIcon } from '../../components/ui/Icons'
 
 const POLL_INTERVAL_MS = 2000
-const ROOT_LS_KEY = 'closed-eval-dataset-root'
 
 const TERMINAL_STATUSES = new Set([
   'succeeded',
@@ -286,8 +285,7 @@ export default function ClosedEval() {
         const info = await getDatasetRoot()
         if (cancelled) return
         setEffectiveRoot(info.root)
-        const stored = localStorage.getItem(ROOT_LS_KEY)
-        setRootInput(stored !== null && info.is_default ? stored : info.root)
+        setRootInput(info.root)
       } catch {
         if (!cancelled) setEffectiveRoot(null)
       }
@@ -305,7 +303,6 @@ export default function ClosedEval() {
       const info = await setDatasetRoot(value)
       message.success('数据集根已应用')
       setEffectiveRoot(info.root)
-      localStorage.setItem(ROOT_LS_KEY, value)
       setRootPopoverOpen(false)
       try {
         const rows = await listDatasets()

@@ -831,19 +831,18 @@ describe('ClosedEval 闭环评测页', () => {
     expect(screen.getByText('后端不可用')).toBeInTheDocument()
   })
 
-  it('数据集根：挂载显示当前生效根；localStorage 存值（is_default 时）预填输入', async () => {
+  it('服务重启后使用服务端返回的默认数据集目录', async () => {
     localStorage.setItem('closed-eval-dataset-root', '/cache/MovieTagsV2')
     mockIdleApis()
+    mockedGetDatasetRoot.mockResolvedValue({ root: '/srv/current', is_default: true })
     render(<ClosedEval />)
 
-    // 当前生效 = GET 返回的服务端真相
-    expect(await screen.findByText(/当前生效：\/cache\/MovieTags/)).toBeInTheDocument()
-    // 打开切换目录气泡：输入框预填上次选择
+    expect(await screen.findByText('当前生效：/srv/current')).toBeInTheDocument()
     openRootPopover()
-    expect(await screen.findByRole('textbox', { name: '数据集根路径' })).toHaveValue('/cache/MovieTagsV2')
+    expect(await screen.findByRole('textbox', { name: '数据集根路径' })).toHaveValue('/srv/current')
   })
 
-  it('应用数据集根：调 setDatasetRoot → 刷新数据集列表与生效根、存 localStorage', async () => {
+  it('应用新目录后刷新数据集列表与生效根', async () => {
     mockIdleApis()
     mockedSetDatasetRoot.mockResolvedValue({ root: '/cache/MovieTagsV2', is_default: false })
     render(<ClosedEval />)
@@ -858,7 +857,6 @@ describe('ClosedEval 闭环评测页', () => {
     await waitFor(() => expect(mockedSetDatasetRoot).toHaveBeenCalledWith('/cache/MovieTagsV2'))
     await waitFor(() => expect(mockedListDatasets).toHaveBeenCalledTimes(2))
     expect(await screen.findByText(/当前生效：\/cache\/MovieTagsV2/)).toBeInTheDocument()
-    expect(localStorage.getItem('closed-eval-dataset-root')).toBe('/cache/MovieTagsV2')
   })
 
   it('应用数据集根失败：400 detail 经错误提示透出，不崩页面', async () => {
@@ -875,7 +873,7 @@ describe('ClosedEval 闭环评测页', () => {
     fireEvent.click(screen.getByRole('button', { name: /应\s*用/ }))
 
     expect(await screen.findByText(/不存在或不是目录：\/nope/)).toBeInTheDocument()
-    expect(localStorage.getItem('closed-eval-dataset-root')).toBeNull()
+    expect(screen.getByText('当前生效：/cache/MovieTags')).toBeInTheDocument()
   })
 
   // ---------- 进度明细视图（增补 2026-11-27） ----------
