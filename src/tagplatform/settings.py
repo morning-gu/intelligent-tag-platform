@@ -95,6 +95,39 @@ class Settings(BaseSettings):
     # 模式 A 判定：目录组内候选标签分批上限（每批一次 LLM 调用，防输出
     # 截断）；组内全部批次完成后才合并门控截断。<=0 视为 1
     closed_batch_size: int = 1
+    # ---------- producer v10：分目录召回预算与选择门槛（2026-12，spec
+    # docs/superpowers/specs/2026-12-10-closed-per-dir-recall-design.md） ----------
+    # 闭环召回策略：per_dir（分目录预算，v10 默认）/ global（旧全局
+    # top-k 路径，保留供 A/B 单变量对照）。非法值启动即错
+    closed_recall_mode: str = "per_dir"
+    # 召回倍数 R：预期召回总数 T = K×R（T 仅作保底推导输入，允许 ΣC_i 超出）
+    closed_recall_multiplier: int = 5
+    # 召回批次递增系数 λ：B_i = B_0 + N_i//(λ·G)，越大目录预算增长越慢
+    #（≥1 校验：λ=0 会让公式除零）
+    closed_recall_lambda: int = 6
+    # 单目录召回上限 T_D：C_i = min(G·B_i, T_D, N_i)；0 按字面语义（全部
+    # C_i=0 → 空候选显式失败）
+    closed_recall_per_dir_cap: int = 50
+    # 选择门槛 Z：组内最高 Sf 严格大于该值的目录才有每目录保底资格
+    #（v10「有效目录」口径）
+    closed_selection_threshold: float = 0.5
+
+    @field_validator("closed_recall_mode")
+    @classmethod
+    def _check_closed_recall_mode(cls, value: str) -> str:
+        if value not in ("global", "per_dir"):
+            raise ValueError(
+                f"closed_recall_mode 需为 global 或 per_dir，当前: {value!r}")
+        return value
+
+    @field_validator("closed_recall_lambda")
+    @classmethod
+    def _check_closed_recall_lambda(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError(
+                f"closed_recall_lambda 需 ≥ 1（预算公式 λ·G 作分母，0 会除零），"
+                f"当前: {value}")
+        return value
     # ---------- 阶段 2.6：ICXML 式生成召回（2026-12，实验开关） ----------
     # LLM 自由生成标签词再语义映射回标签库（ICXML generate+rerank 的移植）：
     # 在向量召回之外多开一条「生成腿」，两路候选按 tag_id 去重合并（取较高

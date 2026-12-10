@@ -19,6 +19,7 @@ import re
 
 import numpy as np
 import pytest
+from pydantic import ValidationError
 from conftest import MOCK_EMBEDDER, MOCK_LLM
 from sqlalchemy.orm import Session
 
@@ -357,6 +358,18 @@ def test_recall_per_dir_empty_queries(session, content_fixture):
     assert recall_candidates_per_dir(
         try_load_library(), MOCK_EMBEDDER, ["", "  "],
         k=10, multiplier=5, batch=5, lambda_=6, per_dir_cap=50) == []
+
+
+def test_closed_recall_settings_defaults_and_validation():
+    """v10 配置默认值与校验：mode 限 {global, per_dir}，λ ≥ 1 防除零。"""
+    settings = Settings()
+    assert (settings.closed_recall_mode, settings.closed_recall_multiplier,
+            settings.closed_recall_lambda, settings.closed_recall_per_dir_cap,
+            settings.closed_selection_threshold) == ("per_dir", 5, 6, 50, 0.5)
+    with pytest.raises(ValidationError):
+        Settings(closed_recall_mode="bogus")
+    with pytest.raises(ValidationError):
+        Settings(closed_recall_lambda=0)
 
 
 # ---- ClosedTagProducer：produce 七步流程（召回 → asset 过滤 → 判空 → 分组 → 逐组 LLM → 终分 → 映射） ----
