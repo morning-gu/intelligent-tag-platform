@@ -10,6 +10,8 @@
 
 确定阈值后才启动生成。用实际阈值替换 `<相似度阈值>`。`--run-config` 可直接读取基线使用的开放评测启动请求 JSON（与 `POST /api/v1/eval/open/runs` 同格式）。实验固定使用相似度文件中的数据集和留出影片、该数据集的 QR1 词典；其余设置沿用请求中的目录 ID、置信度、模态、合批参数、热梗搜索开关与供应商、并发数。省略配置时使用普通开放评测的默认值，其中空目录范围表示全库。显式传入 `--concurrency` 可覆盖并发数。
 
+基线需要限定目录时，在开放评测页先填写同一份 QR1 工作簿路径，再选择目录。工作簿中 ID 留空的目录在每次加载时会得到相同的 ID。旧请求如果保存了随机目录 ID，需要在该工作簿中重新选择并更新请求；评测启动时会列出失效的 ID。
+
 ```powershell
 & .venv/Scripts/python.exe scripts/eval_open_film_references.py run --similarities data/open-film-references/similarity.json --min-similarity <相似度阈值> --top-k 5 --run-config "<基线启动请求.json>"
 ```

@@ -368,6 +368,11 @@ def open_list_movies(
     return eval_orch.list_open_movies(service, dataset_root)
 
 
+@open_router.get("/directories")
+def open_list_directories(library_xlsx_path: str, _admin: AuthUser = Depends(require_admin)) -> list[dict[str, str]]:
+    return eval_orch.open_directory_options(library_xlsx_path)
+
+
 @open_router.post("/runs", response_model=RunCreatedOut)
 def open_start_run(
     payload: StartOpenRunRequest,

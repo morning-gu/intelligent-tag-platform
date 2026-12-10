@@ -442,6 +442,12 @@ def _load_eval_library(library_xlsx_path: str) -> TagLibrary:
         raise HTTPException(status_code=422, detail=str(exc)) from None
 
 
+def open_directory_options(library_xlsx_path: str) -> list[dict[str, str]]:
+    library = _load_eval_library(library_xlsx_path)
+    return [{"value": directory.dir_id, "label": " / ".join(library.path_of(directory.dir_id))}
+            for directory in library.dirs()]
+
+
 def _resolve_start_inputs(service, dataset: str | None, gt_path: str | None,
                           dataset_root: str | None,
                           library_xlsx_path: str) -> tuple[str, str,
