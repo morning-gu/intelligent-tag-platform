@@ -8,6 +8,8 @@
 - `revision = "v4_0001"`、`down_revision = None`：链上唯一起点，
   空 `upgrade head` 一步建全 4 张核心表（tag_catalog / tag_define /
   pre_asset_tag / asset_tag），与 `models.Base.metadata` 逐列对齐；
+  `ck_tag_catalog_dir_type` 含 `dir_online`（联网搜索来源目录，
+  2026-12-09 并入基线——改历史=显式删库，与链清零纪律同口径）；
 - 既有 `alembic_version=0024` 的旧库与本链不兼容（版本号对不上即
   拒绝），按删库重建口径处理——不做 stamp 假装等价（历史链的表
   结构虽有 DDL 差异小到可 stamp，但保留"改历史=显式删库"的纪律）。
@@ -53,7 +55,7 @@ def upgrade() -> None:
         sa.Column("created_at", sa.DateTime(), nullable=True),
         sa.Column("updated_at", sa.DateTime(), nullable=True),
         sa.CheckConstraint(
-            "dir_type IN ('dir_static', 'dir_dynamic', 'dir_asset')",
+            "dir_type IN ('dir_static', 'dir_dynamic', 'dir_asset', 'dir_online')",
             name="ck_tag_catalog_dir_type"),
         sa.CheckConstraint(
             "applicable_scope IN ('content', 'scene', 'character')",

@@ -133,12 +133,16 @@ def test_pre_asset_tag_has_no_task_id_column(session):
 
 
 def test_tag_catalog_dir_type_enum(session):
-    """ck_tag_catalog_dir_type：dir_asset 放行，非法值仍被 CHECK 拦截。"""
+    """ck_tag_catalog_dir_type：dir_asset/dir_online 放行，非法值仍被 CHECK 拦截。"""
     session.add(TagCatalog(dir_id="dir_asset_1", dir_name="演员标签",
                            dir_type="dir_asset", description="d",
                            applicable_scope="character"))
+    session.add(TagCatalog(dir_id="dir_online_1", dir_name="获奖荣誉",
+                           dir_type="dir_online", description="d",
+                           applicable_scope="content"))
     session.commit()
     assert session.get(TagCatalog, "dir_asset_1").dir_type == "dir_asset"
+    assert session.get(TagCatalog, "dir_online_1").dir_type == "dir_online"
     session.add(TagCatalog(dir_id="dir_bad", dir_name="坏目录",
                            dir_type="dir_hybrid", description="d"))
     with pytest.raises(IntegrityError):

@@ -6,9 +6,9 @@
   返回全局 top_k；排除 deprecate / 占位行，范围 dir_ids 生效，空库返回
   []；候选 score 即余弦，供闭环终分使用；
 - parse_closed_output：键集与分值域校验、坏结构抛 LLMParseError；
-- ClosedTagProducer：库缺失/空候选 → ValueError；dir_asset 目录的候选
-  召回后剔除（不建组、不调 LLM、不产出，范围内全是 asset 目录按空
-  候选显式失败）；终分 Sf = G·(0.2·Semb + 0.5·Sapp + 0.3·Sevi)（门控
+- ClosedTagProducer：库缺失/空候选 → ValueError；dir_asset/dir_online
+  目录的候选召回后剔除（不建组、不调 LLM、不产出，范围内全是来源目录
+  按空候选显式失败）；终分 Sf = G·(0.2·Semb + 0.5·Sapp + 0.3·Sevi)（门控
   Sapp≥0.75，全局选择 max_tags=全局上限 M），Sf 与标签成对绑定
   （relevance_score）；结果是 catalog 行，带目录与挂载点（目录
   applicable_scope → content/scene/character）。
@@ -36,6 +36,7 @@ from tagplatform.services.generation.closed.generate_recall import (
     generate_recall_candidates)
 from tagplatform.services.tags.library import (
     DIR_ASSET,
+    DIR_ONLINE,
     Directory,
     TagDef,
     TagLibrary,
@@ -120,11 +121,29 @@ _ASSET_TAGS = [
      "tag_type": "val_fixed", "description": "配角", "status": "active"},
 ]
 
+# dir_online 目录 + 其下两条标签（联网搜索来源，closed 不打分）
+_ONLINE_DIR = {"dir_id": "dir_award", "parent_id": None, "level": 1,
+               "dir_name": "获奖情况", "dir_type": DIR_ONLINE,
+               "applicable_scope": "content",
+               "description": "联网搜索产出的奖项标签", "aliases": []}
+_ONLINE_TAGS = [
+    {"tag_id": "tag_201", "dir_id": "dir_award", "tag_name": "金鸡奖最佳影片",
+     "tag_type": "val_fixed", "description": "奖项", "status": "active"},
+    {"tag_id": "tag_202", "dir_id": "dir_award", "tag_name": "百花奖最佳导演",
+     "tag_type": "val_fixed", "description": "奖项", "status": "active"},
+]
+
 
 def _seed_library_with_asset() -> None:
     """两目录默认库 + 一个 dir_asset 目录（挂两条会被召回的标签）。"""
     _seed_library(dirs=_DEFAULT_DIRS + [dict(_ASSET_DIR)],
                   extra=list(_ASSET_TAGS))
+
+
+def _seed_library_with_online() -> None:
+    """两目录默认库 + 一个 dir_online 目录（挂两条会被召回的标签）。"""
+    _seed_library(dirs=_DEFAULT_DIRS + [dict(_ONLINE_DIR)],
+                  extra=list(_ONLINE_TAGS))
 
 
 # ---- 候选标签块解析（v2：tag_block 文本块，非 JSON） ----
@@ -1371,6 +1390,60 @@ def test_closed_all_dir_asset_raises(session, content_fixture):
                   tags=list(_ASSET_TAGS))
     spec = _build_spec(session, content_fixture, run_id="r2",
                        policy=GenerationPolicy(dir_ids=["dir_actor"]))
+    with pytest.raises(ValueError, match="候选标签为空"):
+        ClosedTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
+
+
+def test_closed_produce_skips_dir_online(session, content_fixture, monkeypatch):
+    """dir_online 目录的候选召回后剔除：不建组、不调 LLM、不出现在产出。
+
+    与 dir_asset 同口径（v6 增量 2026-12-09 扩入）：库里三个目录（静态 +
+    动态 + online），online 目录挂两条会被召回的标签，produce 后断言：
+    LLM 调用次数 = 非 online 目录组数、没有任何 prompt 提到 online 目录
+    或其标签、产出里没有 online 标签。
+    """
+    _seed_library_with_online()
+    monkeypatch.setattr(closed_module, "get_settings",
+                        lambda: Settings(closed_batch_size=50))
+    spec = _build_spec(session, content_fixture, run_id="r2")
+    library = try_load_library()
+
+    # 前置：online 目录的两条标签确实在召回范围内（过滤发生在 produce 内）
+    recalled = recall_candidates(
+        library, MOCK_EMBEDDER, embed_content_texts(content_fixture), top_k=50)
+    assert {c.tag_id for c in recalled} >= {"tag_201", "tag_202"}
+    online_ids = {c.tag_id for c in recalled if c.dir_id == "dir_award"}
+    assert online_ids == {"tag_201", "tag_202"}
+
+    calls: list[str] = []
+
+    class _SpyLLM(MOCK_LLM.__class__):
+        def complete(self, messages, run_id):
+            calls.append(messages[0]["content"])
+            return super().complete(messages, run_id)
+
+    out = ClosedTagProducer().produce(spec, _SpyLLM(), MOCK_EMBEDDER)
+
+    # 只为非 online 目录建组调 LLM（静态 + 动态 = 2 组）
+    assert len(calls) == 2
+    group_dirs = {_DIR_NAME_IDS[_parse_candidate_block(p)[0]] for p in calls}
+    assert group_dirs == {"dir_genre", "dir_mood"}
+    # 任何 prompt 都不提 online 目录与其标签
+    for prompt in calls:
+        assert "dir_award" not in prompt
+        assert "金鸡奖最佳影片" not in prompt and "百花奖最佳导演" not in prompt
+    # 产出不含 online 标签
+    assert {t.tag_id for t in out} <= {tid for tid, *_ in _LIB_TAGS}
+    assert all(t.dir_id != "dir_award" for t in out)
+
+
+def test_closed_all_dir_online_raises(session, content_fixture):
+    """范围内全是 dir_online 目录：过滤后候选为空 → 复用空候选显式失败。"""
+    write_library(library_root(),
+                  dirs=[dict(_ONLINE_DIR)],
+                  tags=list(_ONLINE_TAGS))
+    spec = _build_spec(session, content_fixture, run_id="r2",
+                       policy=GenerationPolicy(dir_ids=["dir_award"]))
     with pytest.raises(ValueError, match="候选标签为空"):
         ClosedTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
 

@@ -35,7 +35,7 @@ class TagCatalog(Base):
     """标签目录（v2）：目录树节点，标签定义见 `TagDefine`。
 
     与 main 分支的 v2 schema 逐字对齐（v2 重建时从 v1 混合表切换过来）：
-    `dir_type` 区分静态/动态目录，`applicable_scope` 声明该目录的挂载粒度
+    `dir_type` 区分静态/动态目录（含元数据与联网搜索来源），`applicable_scope` 声明该目录的挂载粒度
     （content / scene / character），`parent_id` 自引用构成目录树。
     标签本体在 `tag_define`，`pre_asset_tag.candidate_dir_id` 指这里的 dir_id。
     """
@@ -44,7 +44,7 @@ class TagCatalog(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "dir_type IN ('dir_static', 'dir_dynamic', 'dir_asset')",
+            "dir_type IN ('dir_static', 'dir_dynamic', 'dir_asset', 'dir_online')",
             name="ck_tag_catalog_dir_type",
         ),
         CheckConstraint(
@@ -58,8 +58,8 @@ class TagCatalog(Base):
 
     dir_id: Mapped[str] = mapped_column(Text, primary_key=True)
     dir_name: Mapped[str] = mapped_column(Text, nullable=False)
-    # 取值 dir_static|dir_dynamic|dir_asset（元数据/联网搜索来源目录，
-    # 扩充语义同 dir_dynamic）
+    # 取值 dir_static|dir_dynamic|dir_asset|dir_online（元数据/联网搜索
+    # 来源目录，扩充语义同 dir_dynamic）
     dir_type: Mapped[str] = mapped_column(Text, nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
     parent_id: Mapped[str | None] = mapped_column(

@@ -344,7 +344,7 @@ llm-raw 三端点原只认终态的 raw_results.json，运行中一律 404；liv
 （`funnel_counts`——落盘只存逐候选行，单一事实源），经逐片摘要的
 `funnel` 键、单片明细的 `trace` 包层与 misses 的 `lost_at` 列透出。
 
-**outcome 五值；dir_asset 剔除不设独立 outcome（已拍板）**。候选结局
+**outcome 五值；dir_asset/dir_online 剔除不设独立 outcome（已拍板）**。候选结局
 枚举 `kept | unmentioned | gate | unmountable | m_cap`：
 
 | outcome | 语义 |
@@ -355,10 +355,11 @@ llm-raw 三端点原只认终态的 raw_results.json，运行中一律 404；liv
 | `unmountable` | 挂载解析失败（选择前淘汰，不占 M 名额；sf 已算出随结局留痕） |
 | `m_cap` | 可挂载但被全局上限 M 截下 |
 
-dir_asset 目录（元数据/联网搜索来源）的候选在**召回阶段**就剔除——发生在
+dir_asset / dir_online 目录（元数据导入/联网搜索来源）的候选在**召回阶段**
+就剔除——发生在
 入册之前，根本进不了 trace，因此 outcome 不设独立值，`n_recall` 计的是
 **过滤后在册数**；该过滤后续上移召回侧。漏检交叉的「未召回」
-（`lost_at = "unrecalled"`）语义随之覆盖 dir_asset 剔除：不在 trace 候选
+（`lost_at = "unrecalled"`）语义随之覆盖来源目录剔除：不在 trace 候选
 = 召回就没捞到（含目录剔除），不再细分。`lost_at` 口径：产出但名次 ≥ K →
 `kept_below_k`（管线无罪、排序不力——报告重设计新增档，不依赖 trace，名次
 自计分清单可算）；未产出且在候选 → outcome 原样透传（`gate`/

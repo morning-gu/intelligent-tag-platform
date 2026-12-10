@@ -44,6 +44,7 @@ from tagplatform.services.tags.governance.models import RowError, TagRow
 from tagplatform.services.tags.library import (
     DIR_ASSET,
     DIR_DYNAMIC,
+    DIR_ONLINE,
     DIR_STATIC,
     TagLibrary,
 )
@@ -56,7 +57,7 @@ SOURCE_XLSX = "xlsx"
 # （名称沿 governance.pipeline 的扁平行落点约定）
 _UNCATEGORIZED_DIR_NAME = "未分类"
 
-_DIR_TYPES = (DIR_STATIC, DIR_DYNAMIC, DIR_ASSET)
+_DIR_TYPES = (DIR_STATIC, DIR_DYNAMIC, DIR_ASSET, DIR_ONLINE)
 
 __all__ = ["SOURCE_XLSX", "library_from_xlsx"]
 

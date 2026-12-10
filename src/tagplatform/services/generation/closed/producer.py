@@ -1,7 +1,7 @@
 """模式 A 生成器：封闭式标签提取（Task 5）。
 
-流程（设计文档 §4.2）：按目录范围召回候选 → 剔除 dir_asset 目录的候选
-（该类目录标签由元数据导入/联网搜索获取，不做内容语义打分）→ 空候选
+流程（设计文档 §4.2）：按目录范围召回候选 → 剔除 dir_asset/dir_online
+目录的候选（元数据导入/联网搜索来源目录，不做内容语义打分）→ 空候选
 显式失败（提示先导入标签库）→ 候选**按目录分组**、每组的「## 候选标签」
 文本块插入渲染后 prompt 正文的「## 影视内容」节之前（块含目录名称/
 描述，标签含 tag_id/名称/描述/别名，非 JSON）→
@@ -37,9 +37,10 @@ A=3 起整条丢弃）；max_tags 语义从单目录上限改为**全局输出�
 降序补足；编造 tag_id 的过滤前置到打分前（不再占走组内保底名额后才被
 剔除）；重复判定按 tag_id 去重保留 Sf 最高分（天然涵盖跨批重复）。
 
-v6 增量（2026-12）：dir_asset 目录（元数据导入/联网搜索来源）的标签跳过
+v6 增量（2026-12）：dir_asset 目录（元数据导入来源）的标签跳过
 内容语义打分——召回后按目录逐个过滤（dir_type 不沿子目录继承，与
-allows_new_tags 同口径）；范围内仅剩 dir_asset 目录时按空候选显式失败。
+allows_new_tags 同口径）；dir_online 目录（联网搜索来源）同口径剔除；
+范围内仅剩 dir_asset/dir_online 目录时按空候选显式失败。
 挂载解析前置到全局选择**之前**——解析不出挂载点的判定在选择阶段即淘汰、
 不占 M 名额（修复"选满 30 只出 28"：角色目录标签在多角色内容上挂载必败，
 原先在第 6 步后置丢弃且不回填，缺额不补）；门控丢弃、挂载丢弃、编造 id
@@ -107,7 +108,7 @@ from tagplatform.services.generation.closed.tag_block import (
     render_candidate_block,
     splice_candidate_block,
 )
-from tagplatform.services.tags.library import DIR_ASSET
+from tagplatform.services.tags.library import DIR_ASSET, DIR_ONLINE
 from tagplatform.services.generation.closed.parse import LLMParseError, parse_closed_output
 from tagplatform.services.tags.mounting import Mount, resolve_mount
 from tagplatform.services.content.frames import resolve_scene_frames
@@ -269,15 +270,17 @@ class ClosedTagProducer:
             candidates = _merge_candidates(candidates, gen_candidates)
         # 2. 候选池滤网（合并之后，v10）：per_dir 统一过 P 滤网
         #    （is_scoring_dir：dir_static/dir_dynamic + content 粒度）——
-        #    生成腿映射到 P 外的候选（asset 目录 / 非 content scope 目录）
-        #    在此剔除，天然覆盖 asset 语义；global 维持 dir_asset 事后
-        #    过滤原路径（dir_type 逐目录判定，不沿子目录继承）
+        #    生成腿映射到 P 外的候选（来源目录 / 非 content scope 目录）
+        #    在此剔除，天然覆盖 asset/online 语义（PR #70：dir_online
+        #    与 dir_asset 同为来源目录，不做内容语义打分）；global 维持
+        #    来源目录事后过滤原路径（dir_asset/dir_online 逐目录判定，
+        #    不沿子目录继承）
         if per_dir_recall:
             candidates = [c for c in candidates
                           if is_scoring_dir(library, c.dir_id)]
         else:
             asset_dir_ids = {d.dir_id for d in library.dirs()
-                             if d.dir_type == DIR_ASSET}
+                             if d.dir_type in (DIR_ASSET, DIR_ONLINE)}
             candidates = [c for c in candidates
                           if c.dir_id not in asset_dir_ids]
         # 3. 空候选属配置错误：目录库未导入，显式失败优于静默空结果

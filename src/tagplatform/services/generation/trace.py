@@ -6,9 +6,9 @@ closed producer 在既有流程点上顺路上报（可选参数 `trace`，None 
 
 - 候选：recall 后按批入册（身份/目录/召回分/批次序），结局由 `resolve`
   在各丢弃点回填。outcome 五值枚举 `kept | unmentioned | gate |
-  unmountable | m_cap`（dir_asset 目录剔除属召回口径——候选根本入不了
-  册，不入 trace）；`unmentioned` 无显式上报点，快照时对结局为 None 的
-  候选归一补齐；
+  unmountable | m_cap`（dir_asset/dir_online 来源目录剔除属召回口径——
+  候选根本入不了册，不入 trace）；`unmentioned` 无显式上报点，快照时对
+  结局为 None 的候选归一补齐；
 - 批次：每批解析成功后记一次（目录/批序/候选数/是否重试），原始输出
   只存最终成功那份（首败原文仅存留于 producer 的 warning 日志）；
 - 编造 id：按判定出现次序累积，不去重；
