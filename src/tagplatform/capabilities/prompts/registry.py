@@ -13,9 +13,12 @@ from tagplatform.capabilities.prompts.assets import (
     SUMMARY_OUTPUT_TEXT, SUMMARY_REQUIREMENTS_TEXT, SUMMARY_TASK_TEXT,
 )
 from tagplatform.capabilities.prompts.mtg import (
+    BATCH_FILM_GENERATION_RULES, BATCH_GENERATION_OUTPUT,
+    BATCH_SCENE_GENERATION_RULES,
     DESCRIPTION_RETRY_HINT, DESCRIPTION_TEMPLATE,
     FILM_GENERATION_TEMPLATE, JUDGE_RETRY_HINT, JUDGE_TEMPLATE,
-    SCENE_GENERATION_TEMPLATE, VERIFY_RETRY_HINT, VERIFY_TEMPLATE,
+    SCENE_GENERATION_TEMPLATE, SEMANTIC_DEDUP_PROMPT,
+    VERIFY_RETRY_HINT, VERIFY_TEMPLATE,
 )
 from tagplatform.capabilities.prompts.open_review import (
     REVIEW_PROMPT, REVIEW_PROMPT_VERSION, REVIEW_RETRY_HINT,
@@ -59,8 +62,12 @@ def list_prompt_registry() -> list[dict]:
             "items": [
                 {"name": "SCENE_GENERATION_TEMPLATE",
                  "text": SCENE_GENERATION_TEMPLATE},
+                {"name": "BATCH_SCENE_GENERATION_RULES",
+                 "text": BATCH_SCENE_GENERATION_RULES},
                 {"name": "FILM_GENERATION_TEMPLATE",
                  "text": FILM_GENERATION_TEMPLATE},
+                {"name": "BATCH_FILM_GENERATION_RULES",
+                 "text": BATCH_FILM_GENERATION_RULES},
                 {"name": "JUDGE_TEMPLATE", "text": JUDGE_TEMPLATE},
                 {"name": "JUDGE_RETRY_HINT", "text": JUDGE_RETRY_HINT},
                 {"name": "DESCRIPTION_TEMPLATE", "text": DESCRIPTION_TEMPLATE},
@@ -68,6 +75,10 @@ def list_prompt_registry() -> list[dict]:
                  "text": DESCRIPTION_RETRY_HINT},
                 {"name": "VERIFY_TEMPLATE", "text": VERIFY_TEMPLATE},
                 {"name": "VERIFY_RETRY_HINT", "text": VERIFY_RETRY_HINT},
+                {"name": "BATCH_GENERATION_OUTPUT",
+                 "text": BATCH_GENERATION_OUTPUT},
+                {"name": "SEMANTIC_DEDUP_PROMPT",
+                 "text": SEMANTIC_DEDUP_PROMPT},
             ],
         },
         {
