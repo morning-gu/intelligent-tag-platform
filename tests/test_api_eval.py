@@ -1433,10 +1433,6 @@ def test_open_generation_judge_review_and_replay_use_selected_materials(
     meta = _await_file(client, run_id, "meta.json", base=_OPEN).json()
     assert meta["modalities"] == (modalities or ["dialogue", "script", "video"])
     assert service.settings.mtg_modalities == "script,dialogue,video"
-    if modalities == ["dialogue"]:
-        audit_dir = Path(service.settings.open_eval_output_root) / run_id / "audit"
-        audit = json.loads((audit_dir / "tt0000001.json").read_text(encoding="utf-8"))
-        assert audit["params"]["library_hint_count"] == 0
     for phase in (":scene-001-dir-", ":judge", ":t0-"):
         requests = [request for key, request in sent.items() if phase in key]
         assert requests, phase

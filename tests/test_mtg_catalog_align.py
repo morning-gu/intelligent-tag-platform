@@ -32,7 +32,6 @@ from tagplatform.services.generation.open.mtg.catalog_align import (
     BAND_SUSPECT,
     LibraryTag,
     align_candidates,
-    recall_library_hints,
     summarize_bands,
 )
 from tagplatform.services.generation.open.producer import OpenTagProducer
@@ -177,26 +176,6 @@ def test_align_empty_library_returns_empty():
                             suspect_cosine=0.87, name_overlap=0.4) == {}
 
 
-# ---------- 提示召回 ----------
-
-def test_recall_library_hints_returns_top_n_in_order():
-    """内容嵌入 → 按相关度降序取 top_n 个名字。"""
-    lib = [_tag("t1", "悬疑", [1.0, 0.0]), _tag("t2", "复仇", [0.0, 1.0]),
-           _tag("t3", "家庭", [0.7, 0.7])]
-    embedder = _FixedEmbedder({"摘要": [1.0, 0.0], "场景描述": [1.0, 0.0]})
-
-    scene = type("Scene", (), {"description": "场景描述"})()
-    body = type("Body", (), {"summary": "摘要", "scenes": [scene]})()
-    content = type("Content", (), {"content": body})()
-
-    hints = recall_library_hints(lib, embedder, content, top_n=2)
-    assert hints == ["悬疑", "家庭"]
-
-
-def test_recall_library_hints_empty_index():
-    assert recall_library_hints([], _FixedEmbedder({}), object(), top_n=5) == []
-
-
 # ---------- 流水线接入 ----------
 
 def _build_spec(content_fixture, run_id: str, policy=None) -> GenerationSpec:
@@ -252,7 +231,6 @@ def test_pipeline_marks_duplicate_and_keeps_generated(
                         .read_text(encoding="utf-8"))
     assert report["library"]["bands"][BAND_DUPLICATE] == 1
     assert report["library"]["size"] == 3
-    assert report["library"]["hints"]
 
 
 def test_pipeline_ranks_library_and_generated_items_under_same_content_quota(
@@ -384,7 +362,7 @@ def test_pipeline_replace_switch_off_keeps_generated(
 
 def test_pipeline_switch_off_disables_library(
         session, content_fixture, mtg_settings, monkeypatch):
-    """总开关关掉 → 不注入提示、不分档，全部按旧行为走 generated。"""
+    """关闭库内对齐后，候选都以生成标签输出。"""
     _seed_json("tag_cat_1", "多线叙事")
     monkeypatch.setattr(mtg_settings, "open_library_enabled", False)
 
@@ -396,7 +374,7 @@ def test_pipeline_switch_off_disables_library(
     report = json.loads(_audit(mtg_settings, f"{spec.asset_id}.json")
                         .read_text(encoding="utf-8"))
     assert report["library"]["enabled"] is False
-    assert report["library"]["hints"] == []
+    assert report["library"]["size"] == 0
 
 def test_duplicate_library_names_pick_deterministically():
     """库里同名多条（"其他" 出现 30 次）→ 稳定取 tag_id 最小的一条。"""

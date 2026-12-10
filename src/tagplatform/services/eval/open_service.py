@@ -381,9 +381,6 @@ class OpenEvalService:
         else:
             active_modalities = sorted(self._validate_modalities(modalities))
         overrides["mtg_modalities"] = ",".join(active_modalities)
-        # 库内标签提示以剧情摘要和场景描述做召回，也要遵守剧本模态选择。
-        if "script" not in active_modalities:
-            overrides["open_library_hint_enabled"] = False
         run_settings = self.settings.model_copy(update=overrides)
         # 装配一次（快照语义）：库/策略/生产器在起跑时定格——干跑循环
         # 只走 build_spec（纯内存），run 中途改库行不影响本 run 产出

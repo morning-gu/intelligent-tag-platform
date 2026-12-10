@@ -1,4 +1,4 @@
-"""库内标签对齐：生成前给"已有标签"提示，生成后给候选分档。
+"""库内标签对齐：对生成后的候选分档。
 
 分档本身只标记、不删行；真正改动产出的只有一条规则——"可以替换"：
 同名直接换成库内标签（名字本来就一样）；疑似必须经 LLM 复核（`verify.py`）
@@ -36,7 +36,6 @@ import numpy as np
 
 from tagplatform.services.tags.library import LibraryTag  # 定义在 library，避免循环导入
 from tagplatform.services.generation.open.mtg.normalization import normalize_key
-from tagplatform.schemas import ContentJSON
 
 # 标签名参与"包含关系"判断的最短长度：单字标签（如"爱"）会把半张表都算成疑似
 _MIN_CONTAIN_LEN = 2
@@ -63,27 +62,6 @@ class Alignment:
     matched_tag_id: str | None = None
     cosine: float | None = None
     same_concept: bool | None = None
-
-
-def _content_texts(content: ContentJSON) -> list[str]:
-    """内容 → 查询文本（剧情摘要 + 各场景描述），与闭环召回同口径。"""
-    return [content.content.summary,
-            *(scene.description for scene in content.content.scenes)]
-
-
-def recall_library_hints(index: list[LibraryTag], embedder, content: ContentJSON,
-                         top_n: int) -> list[str]:
-    """内容 → 库里最相关的 top_n 个标签名（只给名字，按相关度降序）。"""
-    if not index or top_n <= 0:
-        return []
-    texts = [text for text in _content_texts(content) if text]
-    if not texts:
-        return []
-    queries = embedder.embed(texts, role="query")
-    matrix = np.stack([tag.vector for tag in index])
-    best = (matrix @ np.asarray(queries, dtype=np.float32).T).max(axis=1)
-    order = np.argsort(-best, kind="stable")[:top_n]
-    return [index[int(i)].name for i in order]
 
 
 def _char_overlap(left: str, right: str) -> float:

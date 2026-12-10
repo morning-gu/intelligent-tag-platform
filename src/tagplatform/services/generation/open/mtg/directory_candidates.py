@@ -125,14 +125,14 @@ def _generate_scene_candidates(client, contents, frames, modalities, *,
 
 
 def _generate_film_candidates(client, contents, frames, modalities, *, per_scene,
-                              directories, hints, run_id, usage, directory_batch_size):
+                              directories, run_id, usage, directory_batch_size):
     before = usage.copy()
     started = time.monotonic()
     requests = []
     film_items = []
     base = build_generation_messages(
         contents, frames, max_tags=FILM_REQUEST_LIMIT, scene_tags=per_scene,
-        library_hint=hints, modalities=modalities)
+        modalities=modalities)
     for index, dir_batch in enumerate(_batches(directories, directory_batch_size), 1):
         dir_ids = [directory["dir_id"] for directory in dir_batch]
         grouped = len(dir_batch) > 1
@@ -169,7 +169,7 @@ def _generate_film_candidates(client, contents, frames, modalities, *, per_scene
 
 
 def generate_directory_candidates(scene_client, film_client, contents, frames, modalities, *,
-                                  directories, hints, run_id, usage, scene_batch_size=1,
+                                  directories, run_id, usage, scene_batch_size=1,
                                   directory_batch_size=1) -> tuple[list[dict], list[MergedCandidate]]:
     """一阶段按目录和原文去重，二阶段保留每次出现时的证据线索。"""
     per_scene, scene_audit = _generate_scene_candidates(
@@ -198,7 +198,7 @@ def generate_directory_candidates(scene_client, film_client, contents, frames, m
     if len(per_scene) >= 2 and film_dirs:
         film_items, film_audit = _generate_film_candidates(
             film_client, contents, frames, modalities, per_scene=per_scene, directories=film_dirs,
-            hints=hints, run_id=run_id, usage=usage, directory_batch_size=directory_batch_size)
+            run_id=run_id, usage=usage, directory_batch_size=directory_batch_size)
         runs.append(film_audit)
 
     if not any(request["parsed"] for run in runs for request in run["requests"]):

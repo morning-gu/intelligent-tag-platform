@@ -172,6 +172,7 @@ def test_generation_batches_keep_independent_slots_and_film_scope(content_fixtur
     def output(key, messages):
         prompt = _text(messages)
         if key.startswith("film-"):
+            assert "## 库里已有的标签" not in prompt
             assert "ID：d1" in prompt and "ID：d2" in prompt and "ID：d3" not in prompt
             assert "每个目录最多 5 条" in prompt
             return [{"tag": "全片词", "dir": d, "scenes": ids[:2]} for d in ("d1", "d2", "d3")]
@@ -191,7 +192,7 @@ def test_generation_batches_keep_independent_slots_and_film_scope(content_fixtur
     client = _GenerationScript(output)
     usage = {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0}
     runs, candidates = generate_directory_candidates(
-        client, client, content, {}, {"script"}, directories=directories, hints=[],
+        client, client, content, {}, {"script"}, directories=directories,
         run_id="batch", usage=usage, scene_batch_size=2, directory_batch_size=2)
 
     assert [(run["calls"], run["items"]) for run in runs] == [(4, 25), (1, 2)]

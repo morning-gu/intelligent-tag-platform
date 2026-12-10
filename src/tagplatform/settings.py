@@ -317,12 +317,8 @@ class Settings(BaseSettings):
                 self.tag_value_weights_character, "tag_value_weights_character"),
         }
 
-    # ---------- 阶段 7：用标签库提升开放生成质量（2026-11） ----------
-    # 总开关：关掉 = 回到"不看库"的旧行为（提示不注入、分档不做、排序不含分档）
+    # ---------- 开放生成候选与库内标签对齐 ----------
     open_library_enabled: bool = True
-    # 生成前注入的库内标签个数（只给名字）
-    open_library_hint_enabled: bool = True
-    open_library_hint_count: int = 30
     # 候选与库内最近标签的余弦达到阈值时交给 LLM 复核是否为同一概念。
     open_library_suspect_cosine: float = 0.75
     # 名字字符重合度（Jaccard）≥ 该值判"疑似重复"
