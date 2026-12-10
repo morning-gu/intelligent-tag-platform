@@ -2,7 +2,7 @@
 
 动作语义（v2 设计文档 §6.2 + 本期目录归属口径）：
 - approve：`review_status → approved`；若该行是库外新词，按候选目录经
-  `TagLibraryRepository.merge_new_tag`（Task 6 起，语义迁自
+  `SqlTagLibraryRepository.merge_new_tag`（Task 6 起，语义迁自
   `content.ingest.record_tag_definition`）写一行 `tag_define`；
 - reject：`review_status → rejected`；
 - modify：payload 字段写回行内（名称/描述/目录），随后**直接按通过处理**
@@ -90,7 +90,7 @@ def _ingest_new_tag(session: Session, row: PreAssetTag,
                     embedder=None) -> str | None:
     """把一条已通过的新词写进 `tag_define`（无新词语义时返回 None）。
 
-    Task 6 起改调 `TagLibraryRepository.merge_new_tag`（语义自
+    Task 6 起改调 `SqlTagLibraryRepository.merge_new_tag`（语义自
     `ingest.record_tag_definition` 迁入仓储实现）：传入现成 Session 构造，
     仓储只 flush 不 commit——与审核动作同事务落库（调用方统一提交）。
     返回新标签的 tag_id。

@@ -12,7 +12,6 @@ import math
 import pytest
 
 from tagplatform.services.eval import (
-    consistent_share,
     consistency_std,
     icc_2_1,
     jaccard,
@@ -149,17 +148,3 @@ def test_stable_share_is_intersection_over_union():
 def test_stable_share_none_cases():
     assert stable_share([["a"]]) is None            # 轮数不足
     assert stable_share([[], []]) is None           # 并集为空
-
-
-def test_consistent_share_counts_rows_within_threshold():
-    """两行：第一行 std=0 稳定，第二行 std=0.471 不稳定 → 1/2。"""
-    scores = [[1.0, 1.0, 1.0], [0.0, 1.0, 1.0]]
-
-    assert consistent_share(scores) == pytest.approx(0.5)
-    assert consistent_share(scores, std_threshold=0.5) == pytest.approx(1.0)
-    assert consistent_share(scores, std_threshold=0.1) == pytest.approx(0.5)
-
-
-def test_consistent_share_empty_is_none_not_zero():
-    """"没有样本"不能用 0 表示——那会被读成"全都不可复现"。"""
-    assert consistent_share([]) is None

@@ -24,7 +24,6 @@ from tagplatform.services.eval.ablation import (
     variant_by_name,
 )
 from tagplatform.services.eval.consistency import (
-    consistent_share,
     consistency_std,
     icc_2_1,
     jaccard,
@@ -64,7 +63,6 @@ __all__ = [
     "VariantResult",
     "bootstrap_ci",
     "compare",
-    "consistent_share",
     "consistency_std",
     "evaluate_samples",
     "hit_rate_at_k",

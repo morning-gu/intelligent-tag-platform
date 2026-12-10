@@ -1,4 +1,4 @@
-"""工具调用能力包出口，包含工具协议、注册表和联网搜索工具。"""
+"""工具调用能力包出口，包含工具协议和联网搜索工具。"""
 
 from tagplatform.capabilities.tools._http import HttpTransport
 from tagplatform.capabilities.tools.baidu_search import (
@@ -10,9 +10,6 @@ from tagplatform.capabilities.tools.baidu_search import (
 from tagplatform.capabilities.tools.base import (
     Tool,
     ToolResult,
-    get_tool,
-    list_tools,
-    register_tool,
 )
 from tagplatform.capabilities.tools.bocha_search import (
     BOCHA_AI_SEARCH_URL,
@@ -44,10 +41,7 @@ __all__ = [
     "build_baidu_search_tool",
     "build_bocha_search_tool",
     "build_web_search_tool",
-    "get_tool",
-    "list_tools",
     "make_baidu_search_tool",
     "make_bocha_search_tool",
-    "register_tool",
     "web_search",
 ]

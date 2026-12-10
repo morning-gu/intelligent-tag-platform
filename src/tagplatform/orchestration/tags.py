@@ -146,9 +146,10 @@ def import_tag_file(
     解析失败（TagImportFileError）→ 422；治理流水线（embed + DB）为阻塞
     操作，接入层以同步 def 走线程池不占事件循环。
 
-    Task 9 去任务表：治理经 TagLibraryRepository.import_from_rows 直调
-    （共享用例体 `_shared.run_sync_import`——/api/v1/imports 同源），
-    不落任务行；task_id 为纯生成批次号（诊断关联，无任务行）。
+    Task 9 去任务表：治理经 SqlTagLibraryRepository.import_from_rows 直调
+    （共享用例体 `_shared.run_sync_import`，tags 域唯一消费；同步导入
+    唯一 HTTP 端点即本函数支撑的 POST /api/v1/tags/import），不落任务行；
+    task_id 为纯生成批次号（诊断关联，无任务行）。
     """
     result = run_sync_import(session, embedder, data, file_name)
     return ImportResponse(

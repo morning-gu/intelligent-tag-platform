@@ -3,7 +3,6 @@ from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-import openai
 import pydantic
 import pytest
 
@@ -50,6 +49,7 @@ def test_both_arms_receive_identical_prompts_results_and_budget(tmp_path, monkey
 
     completions.create.side_effect = respond
     client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+    import openai
     monkeypatch.setattr(openai, "OpenAI", lambda **_: nullcontext(client))
     monkeypatch.setenv("OPENAI_BASE_URL", "https://example.invalid")
     monkeypatch.setenv("OPENAI_API_KEY", "test")

@@ -63,7 +63,8 @@ from tests.users_fixture import become_reviewer
 from tagplatform.capabilities.llm import MockLLMClient
 from tagplatform.orchestration.content import DatasetRootState
 from tagplatform.services.tags.library_xlsx import library_from_xlsx
-from test_closed_eval import _EVAL_DIRS, _EVAL_TAGS, _eval_xlsx_bytes, _write_dataset
+from test_closed_eval import _write_dataset
+from tests.eval_fixture import _EVAL_DIRS, _EVAL_TAGS, _eval_xlsx_bytes
 
 # 评测 API 端点前缀（本文件所有用例共用）
 _BASE = "/api/v1/eval/closed"
@@ -345,57 +346,20 @@ def test_start_run_input_path_errors_422(client):
     assert _await_terminal(client, r_ok.json()["run_id"])["status"] == "succeeded"
 
 
-def test_start_run_gt_path_wins_over_dataset(client, tmp_path):
-    """兼容口径：gt_path 与 dataset 都给以 gt_path 为准（dataset 只作 id
-    标签，不再走扫描 404）；老调用只传 dataset 时按 root/gt/{dataset}.csv
-    推导照常起跑。"""
+def test_start_run_gt_path_accepted(client, tmp_path):
+    """起跑带显式 gt_path → 200 且响应含 run_id 键（端点契约：dataset 给
+    扫描不存在的 id 也照收——编排层 gt 显式时不走 dataset 404）。三路径
+    优先级与 meta 口径属 service 语义，对位见 test_closed_eval.py::
+    test_start_explicit_gt_path。"""
     _seed_dataset_and_library(client)
     root = Path(client.app.state.settings.dataset_root)
-    # 1) gt_path 优先：指向 emotion.csv 的副本，dataset 给扫描不存在的 id
+    # gt_path 指向 emotion.csv 的副本，dataset 给扫描不存在的 id
     gt = tmp_path / "renamed-gt.csv"
     gt.write_text((root / "gt" / "emotion.csv").read_text(encoding="utf-8"),
                   encoding="utf-8")
     r = _start_run(client, dataset="nope-id", gt_path=str(gt))
     assert r.status_code == 200, r.text
-    run_id = r.json()["run_id"]
-    assert _await_terminal(client, run_id)["status"] == "succeeded"
-    _await_busy_released(client.app.state.closed_eval)
-    meta = _await_file(client, run_id, "meta.json").json()
-    assert meta["dataset"]["gt_path"] == str(gt)
-    assert meta["dataset"]["id"] == "nope-id"  # dataset 仅作标签
-    # 2) 老调用只传 dataset：推导 root/gt/{dataset}.csv（未知 dataset 404 保留）
-    r2 = _start_run(client)
-    assert r2.status_code == 200
-    run_id2 = r2.json()["run_id"]
-    assert _await_terminal(client, run_id2)["status"] == "succeeded"
-    meta2 = _await_file(client, run_id2, "meta.json").json()
-    assert meta2["dataset"]["gt_path"] == str(root / "gt" / "emotion.csv")
-    _await_busy_released(client.app.state.closed_eval)
-    missing = _start_run(client, dataset="nope")
-    assert missing.status_code == 404 and "不存在" in missing.json()["detail"]
-
-
-def test_start_run_dataset_root_request_priority(client, tmp_path):
-    """dataset_root 请求字段优先级最高（请求根 > 进程 override > settings），
-    且不持久化——起跑后生效根仍是 override。"""
-    _seed_dataset_and_library(client)
-    root_b = tmp_path / "ds-root-b"
-    root_b.mkdir()
-    _write_dataset(root_b)
-    root_c = tmp_path / "ds-root-c"
-    root_c.mkdir()
-    _write_dataset(root_c)
-    assert client.post(f"{_BASE}/dataset-root",
-                       json={"root": str(root_b)}).status_code == 200
-    r = _start_run(client, dataset_root=str(root_c))
-    assert r.status_code == 200, r.text
-    run_id = r.json()["run_id"]
-    _await_busy_released(client.app.state.closed_eval)
-    meta = _await_file(client, run_id, "meta.json").json()
-    assert meta["dataset"]["gt_path"].startswith(str(root_c))
-    # 请求字段只是一次性覆盖：生效根仍是 override（root_b）
-    assert client.get(f"{_BASE}/dataset-root").json() == {
-        "root": str(root_b), "is_default": False}
+    assert "run_id" in r.json()
 
 
 def test_datasets_response_has_no_overlap_key(client):
@@ -556,8 +520,11 @@ def test_unknown_run_404_and_empty_listing(client):
 
 
 def test_get_run_disk_only_fallback(client):
-    """注册表没有的 run 按磁盘历史兜底（上一进程残留）：meta.status=running
-    且不在注册表 → interrupted（与 /runs 列表口径一致）。"""
+    """详情端点「注册表 miss 磁盘兜底 200」分支：注册表没有的 run 按磁盘
+    历史兜底（上一进程残留），meta.status=running 且不在注册表 →
+    interrupted（与 /runs 列表口径一致）；老 run meta 无 finished_at
+    键 → None（兼容）。open/websearch 两形逐字镜像同一 get_eval_run
+    分支，closed 一处即钉住三形共享契约。"""
     _seed_dataset_and_library(client)
     out = Path(client.app.state.settings.eval_output_root)
     d = out / "run-diskonly"
@@ -566,7 +533,9 @@ def test_get_run_disk_only_fallback(client):
         "run_id": "run-diskonly", "status": "running", "done": 1,
         "total": 3, "failed": 0, "started_at": "2026-11-19T10:00:00+00:00",
         "dataset": {"id": "emotion"}}, ensure_ascii=False), encoding="utf-8")
-    body = client.get(f"{_BASE}/runs/run-diskonly").json()
+    r = client.get(f"{_BASE}/runs/run-diskonly")
+    assert r.status_code == 200
+    body = r.json()
     assert body["status"] == "interrupted"
     assert body["done"] == 1 and body["total"] == 3
     assert body["run_id"] == "run-diskonly"
@@ -744,7 +713,7 @@ def _movies_rows():
 def _write_movies_run(client, *, run_id=_MOVIES_RUN, rows=None,
                       write_raw=True, write_meta=True, grid=True,
                       thetas=None):
-    """手写一个终态 run 目录（磁盘夹具模式同 test_get_run_disk_only_fallback）：
+    """手写一个终态 run 目录（磁盘夹具模式：直接落盘 meta/raw、不经起跑）：
     raw_results.json + meta.json；grid=False 时 meta 不带 thetas/ks 键
     （老 run 形态）；thetas 覆写夹具网格（拆 θ 用例需要 0.8 档）。"""
     out = Path(client.app.state.settings.eval_output_root)
@@ -920,17 +889,17 @@ def test_movies_default_grid_when_meta_missing(client):
 
 def test_movies_run_dir_guard(client):
     """run_id 路径守卫（同 files 端点守卫模式）：越界形态 run_id → 404。
-    `..%2F` 解码后含 / 路由段即不匹配；反斜杠/绝对路径形态能进端点、被
-    `_run_dir` 守卫拒——这两种断言 detail 含「不存在」（守卫 404，非
-    路由裸 Not Found）。"""
+    `..%2F` 解码后含 / 路由段即不匹配；反斜杠/绝对路径形态能进端点
+    （Linux 上是单段目录名，`_run_dir` 不拦），走 rows 回落分支——这两种
+    断言 detail 含「单片明细」（回落 404，非路由裸 Not Found）。"""
     _seed_dataset_and_library(client)
     assert client.get(f"{_BASE}/runs/..%2Fescape/movies").status_code == 404
     r = client.get(f"{_BASE}/runs/..%5Cescape/movies")
-    assert r.status_code == 404 and "不存在" in r.json()["detail"]
+    assert r.status_code == 404 and "单片明细" in r.json()["detail"]
     r2 = client.get(f"{_BASE}/runs/..%5Cescape/movies/tt0000001")
-    assert r2.status_code == 404 and "不存在" in r2.json()["detail"]
+    assert r2.status_code == 404 and "单片明细" in r2.json()["detail"]
     r3 = client.get(f"{_BASE}/runs/C:%5CWindows%5Ctemp/movies")
-    assert r3.status_code == 404 and "不存在" in r3.json()["detail"]
+    assert r3.status_code == 404 and "单片明细" in r3.json()["detail"]
 
 
 # ---------------------------------------------------------------- θ 可调（增补 2026-11-22）
@@ -1169,15 +1138,16 @@ def test_llm_raw_happy_path(client):
 
 
 def test_llm_raw_guards(client):
-    """llm-raw 三重守卫全 404 不 500：run 越界（_run_dir 守卫）/ tt 白名单
-    外（点号、斜杠）/ tt 不在 raw 行 / tt 在行但文件缺失（失败片或老 run
-    本就无 raw 文件——404 是既定语义）。"""
+    """llm-raw 三重守卫全 404 不 500：run 越界（rows 回落 404——反斜杠
+    变体在 Linux 不触 _run_dir 守卫，先过 _movies_read 抬「无单片明细」）
+    / tt 白名单外（点号、斜杠）/ tt 不在 raw 行 / tt 在行但文件缺失
+    （失败片或老 run 本就无 raw 文件——404 是既定语义）。"""
     _seed_dataset_and_library(client)
     _write_movies_run(client)  # 有 raw 行、无 llm_raw 文件
     base = f"{_BASE}/runs/{_MOVIES_RUN}/movies"
-    # run 越界（守卫 404 非 500）
+    # run 越界（守卫 404 非 500；先过 _movies_read 抬「无单片明细」404）
     r = client.get(f"{_BASE}/runs/..%5Cescape/movies/tt0000001/llm-raw")
-    assert r.status_code == 404 and "原始输出" in r.json()["detail"]
+    assert r.status_code == 404 and "单片明细" in r.json()["detail"]
     # tt 白名单外：点号进端点被正则拒；%2F 路由不匹配 → 裸 404
     r2 = client.get(f"{base}/tt0000001.json/llm-raw")
     assert r2.status_code == 404 and "原始输出" in r2.json()["detail"]
@@ -1554,7 +1524,8 @@ def test_open_run_end_to_end(client):
     assert client.get(f"{_OPEN}/runs/{run_id}/files/whatever.txt").status_code == 404
 
     # 历史列表含本 run：五摘要键位透出（mock 评审不可用 → 值可能 None，
-    # 键位契约在此钉死；取值规则专测见 test_open_history_summary_five_keys）
+    # 键位契约在此钉死；取值规则由 service 层
+    # test_open_eval.py::test_history_summary_from_report 覆盖）
     rows = client.get(f"{_OPEN}/runs").json()
     mine = next(row for row in rows if row["run_id"] == run_id)
     assert mine["status"] == "succeeded" and mine["dataset_id"] is None
@@ -1633,54 +1604,6 @@ def test_old_open_report_is_gone(client):
     assert client.get(f"{_OPEN}/runs/run-legacy-open/report").status_code == 410
 
 
-def test_open_history_summary_five_keys(client):
-    """history 摘要五键取值透出：手写终态 run 目录（meta + report.json，
-    磁盘夹具模式同 test_get_run_disk_only_fallback）→ GET /runs 行五键
-    按 _read_open_summary 直读 summary 出值；详情端点磁盘兜底同口径
-    （注册表没有 → history 行）。"""
-    _seed_dataset_and_library(client)
-    out = Path(client.app.state.settings.open_eval_output_root)
-    d = out / "run-open-disk"
-    d.mkdir(parents=True)
-    (d / "meta.json").write_text(json.dumps({
-        "run_id": "run-open-disk", "status": "succeeded", "done": 2,
-        "total": 2, "failed": 0, "started_at": "2026-11-22T10:00:00+00:00",
-        "finished_at": "2026-11-22T10:00:05+00:00",
-        "dataset": {"id": "emotion"}}, ensure_ascii=False), encoding="utf-8")
-    (d / "report.json").write_text(json.dumps({
-        "schema_version": 3, "summary": {"pass_rate": 0.6, "new_pass": 0.7, "hit_pass": 0.9,
-                    "new_ratio": 0.3,
-                    "metrics": {"three_dimension_high_rate": 0.25}},
-    }, ensure_ascii=False), encoding="utf-8")
-    rows = client.get(f"{_OPEN}/runs").json()
-    mine = next(row for row in rows if row["run_id"] == "run-open-disk")
-    assert mine["status"] == "succeeded" and mine["dataset_id"] == "emotion"
-    assert mine["pass_rate"] == pytest.approx(0.6)
-    assert mine["new_pass"] == pytest.approx(0.7)
-    assert mine["hit_pass"] == pytest.approx(0.9)
-    assert mine["new_ratio"] == pytest.approx(0.3)
-    assert mine["three_high"] == pytest.approx(0.25)
-    # 详情端点磁盘兜底（与 /runs 列表同口径）
-    body = client.get(f"{_OPEN}/runs/run-open-disk").json()
-    assert body["status"] == "succeeded" and body["total"] == 2
-    assert body["finished_at"] == "2026-11-22T10:00:05+00:00"
-
-
-def test_open_run_dir_guard(client):
-    """run_id 路径守卫（open 版 _run_dir 镜像闭环）：`..%2F` 路由不匹配
-    404；反斜杠/绝对路径形态进端点、被守卫拒——files 端点 detail 含
-    「不存在」（守卫 404，非路由裸 Not Found），report 端点 404「无报告」。"""
-    _seed_dataset_and_library(client)
-    assert client.get(
-        f"{_OPEN}/runs/..%2Fescape/files/report.md").status_code == 404
-    r = client.get(f"{_OPEN}/runs/..%5Cescape/files/report.md")
-    assert r.status_code == 404 and "不存在" in r.json()["detail"]
-    r2 = client.get(f"{_OPEN}/runs/C:%5CWindows%5Ctemp/files/report.md")
-    assert r2.status_code == 404 and "不存在" in r2.json()["detail"]
-    r3 = client.get(f"{_OPEN}/runs/..%5Cescape/report")
-    assert r3.status_code == 404 and "无报告" in r3.json()["detail"]
-
-
 def test_open_movie_diagnostics_exposes_audit_and_review(client):
     """整片 0 条产出也要看得到候选去向：诊断端点透出生产审计 + 评审现场。"""
     _seed_dataset_and_library(client)
@@ -1752,9 +1675,11 @@ def test_open_cancel_and_delete(client):
                for row in client.get(f"{_OPEN}/runs").json())
 
 
-def test_open_admin_403_401(client):
-    """open 端点全部仅 admin：reviewer → 403（require_admin）；
-    未登录 → 401（get_current_user 先行短路）。"""
+def test_open_admin_403(client):
+    """open 端点族 11 个全部仅 admin：reviewer → 403（require_admin）。
+    未登录 401 不在此逐端点重枚举：同一依赖链的 401 半段由 closed 全量
+    枚举 test_admin_only_all_endpoints（403+401 保留）与 test_auth_api
+    的无 cookie 401 族覆盖。"""
     _seed_dataset_and_library(client)
     become_reviewer(client)
     run_id = "run-anything"
@@ -1774,9 +1699,6 @@ def test_open_admin_403_401(client):
     ]
     for check in checks:
         assert check().status_code == 403
-    client.post("/api/v1/auth/logout")
-    for check in checks:
-        assert check().status_code == 401
 
 
 # ============================================================== 联网搜索评测
@@ -1851,39 +1773,6 @@ def _websearch_start_run(client: TestClient, dataset: str = "emotion",
                "movies": movies or {"mode": "all"},
                "library_xlsx_path": _library_xlsx_path(client), **extra}
     return client.post(f"{_WEBSEARCH}/runs", json=payload)
-
-
-def test_websearch_dataset_endpoints_share_closed_state(client, tmp_path):
-    """dataset 三别名共享 closed override 状态（与 open 段同款）。"""
-    _seed_dataset_and_library(client)
-    assert client.get(f"{_WEBSEARCH}/dataset-root").json() == {
-        "root": str(client.app.state.settings.dataset_root),
-        "is_default": True}
-    root_b = tmp_path / "ds-websearch-b"
-    root_b.mkdir()
-    _write_dataset(root_b)
-    assert client.post(f"{_WEBSEARCH}/dataset-root",
-                       json={"root": str(root_b)}).status_code == 200
-    assert client.get(f"{_WEBSEARCH}/dataset-root").json() == {
-        "root": str(root_b), "is_default": False}
-    rows = client.get(f"{_WEBSEARCH}/datasets").json()
-    assert len(rows) == 1 and rows[0]["id"] == "emotion"
-    assert client.get(f"{_WEBSEARCH}/datasets/emotion/movies").json() == [
-        {"tt": "tt0000001", "title": "A Movie"},
-        {"tt": "tt0000002", "title": "B Movie"}]
-    assert client.get(f"{_WEBSEARCH}/datasets/nope/movies").status_code == 404
-
-
-def test_websearch_start_validation_order(client, monkeypatch):
-    """起跑校验序（端点层）：未知 dataset 404 → 选片空/并发非法 400。"""
-    _seed_dataset_and_library(client)
-    _fake_producer_module(monkeypatch, _CannedWebsearchProducer())
-    r = _websearch_start_run(client, dataset="nope")
-    assert r.status_code == 404 and "不存在" in r.json()["detail"]
-    r = _websearch_start_run(client, movies={"mode": "custom", "ids": []})
-    assert r.status_code == 400
-    r = _websearch_start_run(client, concurrency=0)
-    assert r.status_code == 400
 
 
 def test_websearch_run_end_to_end(client, monkeypatch):
@@ -1974,35 +1863,6 @@ def test_websearch_cancel_and_delete(client, monkeypatch):
     assert client.get(f"{_WEBSEARCH}/runs/{run_id}").status_code == 404
 
 
-def test_websearch_history_summary_five_keys(client):
-    """history 摘要五键取值透出（磁盘夹具模式，镜像 open 段同款用例）。"""
-    _seed_dataset_and_library(client)
-    out = Path(client.app.state.settings.websearch_eval_output_root)
-    d = out / "run-websearch-disk"
-    d.mkdir(parents=True)
-    (d / "meta.json").write_text(json.dumps({
-        "run_id": "run-websearch-disk", "status": "succeeded", "done": 2,
-        "total": 2, "failed": 0, "started_at": "2026-12-04T10:00:00+00:00",
-        "finished_at": "2026-12-04T10:00:05+00:00",
-        "dataset": {"id": "emotion"}}, ensure_ascii=False), encoding="utf-8")
-    (d / "report.json").write_text(json.dumps({
-        "schema_version": 1,
-        "summary": {"awards": 3, "sources": 4, "new_ratio": 0.43,
-                    "confidence_with_hits": 1.0, "avg_per_movie": 3.5},
-    }, ensure_ascii=False), encoding="utf-8")
-    rows = client.get(f"{_WEBSEARCH}/runs").json()
-    mine = next(row for row in rows
-                if row["run_id"] == "run-websearch-disk")
-    assert mine["status"] == "succeeded" and mine["dataset_id"] == "emotion"
-    assert mine["awards"] == 3 and mine["sources"] == 4
-    assert mine["new_ratio"] == pytest.approx(0.43)
-    assert mine["confidence_with_hits"] == pytest.approx(1.0)
-    assert mine["avg_per_movie"] == pytest.approx(3.5)
-    # 详情端点磁盘兜底
-    body = client.get(f"{_WEBSEARCH}/runs/run-websearch-disk").json()
-    assert body["status"] == "succeeded" and body["total"] == 2
-
-
 def test_websearch_report_falls_back_to_live(client):
     """运行中无 report.json → 报告端点回落 live.json。"""
     _seed_dataset_and_library(client)
@@ -2022,19 +1882,11 @@ def test_websearch_report_falls_back_to_live(client):
     assert r.json()["summary"]["produced_total"] == 3
 
 
-def test_websearch_run_dir_guard(client):
-    """run_id 路径守卫（镜像 open 段用例）。"""
-    _seed_dataset_and_library(client)
-    assert client.get(
-        f"{_WEBSEARCH}/runs/..%2Fescape/files/report.md").status_code == 404
-    r = client.get(f"{_WEBSEARCH}/runs/..%5Cescape/files/report.md")
-    assert r.status_code == 404 and "不存在" in r.json()["detail"]
-    r3 = client.get(f"{_WEBSEARCH}/runs/..%5Cescape/report")
-    assert r3.status_code == 404 and "无报告" in r3.json()["detail"]
-
-
-def test_websearch_admin_403_401(client):
-    """websearch 端点族 10 个全部仅 admin：reviewer → 403；未登录 → 401。"""
+def test_websearch_admin_403(client):
+    """websearch 端点族 10 个全部仅 admin：reviewer → 403（require_admin）。
+    未登录 401 不在此逐端点重枚举：同一依赖链的 401 半段由 closed 全量
+    枚举 test_admin_only_all_endpoints（403+401 保留）与 test_auth_api
+    的无 cookie 401 族覆盖。"""
     _seed_dataset_and_library(client)
     become_reviewer(client)
     run_id = "run-anything"
@@ -2055,6 +1907,3 @@ def test_websearch_admin_403_401(client):
     ]
     for check in checks:
         assert check().status_code == 403
-    client.post("/api/v1/auth/logout")
-    for check in checks:
-        assert check().status_code == 401

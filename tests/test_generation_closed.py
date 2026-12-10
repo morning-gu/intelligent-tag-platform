@@ -140,12 +140,6 @@ def _seed_library_with_asset() -> None:
                   extra=list(_ASSET_TAGS))
 
 
-def _seed_library_with_online() -> None:
-    """两目录默认库 + 一个 dir_online 目录（挂两条会被召回的标签）。"""
-    _seed_library(dirs=_DEFAULT_DIRS + [dict(_ONLINE_DIR)],
-                  extra=list(_ONLINE_TAGS))
-
-
 # ---- 候选标签块解析（v2：tag_block 文本块，非 JSON） ----
 
 # 块内目录行 / 标签行（与 tag_block.render_candidate_block 逐字对齐）
@@ -1061,6 +1055,11 @@ def test_closed_produce_parse_retry_recovers(
     """v7 组级解析重试：某组首次返回缺键元素 → 记 warning 后带提示重调
     本组一次，重试返回合法 → 任务不失败，该组正常贡献，其他组零重调。
 
+    同一场景顺带钉 llm_raw 行语义：解析重试批的原始输出只存成功份
+    （parse_retried=True 且 content == 重试成功那份全文，首败原文仅存留于
+    warning 日志，不进任何 trace 载荷）；快照批次行不带 content（llm_raw
+    只经 raw_rows 落盘，不进 raw_results、不进 API 载荷）。
+
     批大小 50（整组一批）：断言的是"组级"重试次数；默认批大小 1 下每
     标签一批，调用计数会变成批数×重试，无法验证组级语义。"""
     import logging
@@ -1078,6 +1077,7 @@ def test_closed_produce_parse_retry_recovers(
             {"tag_id": "tag_004", "applicability": 4,
              "evidence": _evi(4, 4, 4)}],
     }
+    good_text = json.dumps(good["dir_genre"], ensure_ascii=False)
 
     class _FlakyLLM(_ScriptedLLM):
         """dir_genre 首次返回缺 applicability 的坏元素，重调返回合法；
@@ -1106,10 +1106,11 @@ def test_closed_produce_parse_retry_recovers(
             return super().complete(messages, run_id)
 
     llm = _FlakyLLM()
+    trace = ProduceTrace()
     with caplog.at_level(logging.WARNING,
                          logger="tagplatform.services.generation.closed.producer"):
         out = ClosedTagProducer().produce(spec,
-                                          llm, MOCK_EMBEDDER)
+                                          llm, MOCK_EMBEDDER, trace=trace)
     # 重试后该组正常贡献：两组标签都在，任务未失败
     assert {t.tag_id for t in out} == {"tag_001", "tag_004"}
     # 坏组恰好调了 2 次（1 次失败 + 1 次重试），好组 1 次（零重调）
@@ -1121,6 +1122,19 @@ def test_closed_produce_parse_retry_recovers(
     assert llm.retry_prompt is not None
     dir_name, _tag_ids = _parse_candidate_block(llm.retry_prompt)
     assert _DIR_NAME_IDS[dir_name] == "dir_genre"
+    # llm_raw 只存成功份：重试组 parse_retried=True 且 content 为重试成功
+    # 那份全文（非首败原文），行键集固定；好组零重试
+    rows = trace.raw_rows()
+    genre = [r for r in rows if r["dir_id"] == "dir_genre"]
+    assert len(genre) == 1 and genre[0]["parse_retried"] is True
+    assert genre[0]["content"] == good_text
+    assert genre[0]["n"] == 3
+    assert set(genre[0]) == {"dir_id", "batch", "n", "parse_retried",
+                             "content"}
+    mood = [r for r in rows if r["dir_id"] == "dir_mood"]
+    assert mood[0]["parse_retried"] is False  # 好组零重试
+    # 快照批次行不带原始输出
+    assert all("content" not in b for b in trace.snapshot()["batches"])
 
 
 def test_closed_produce_parse_retry_exhaustion_raises(
@@ -1185,6 +1199,10 @@ def test_closed_produce_unmountable_dropped_before_selection(
 
     v10 钉 global：本测前提是 scene/character scope 目录**被召回并打分**
     （per_dir 模式 P 只含 content 目录，挂载分支无从触发）。
+
+    同一场景顺带钉 trace 采集点 6：淘汰结局如实入册——tag_101 记
+    "unmountable" 且 sf 有值（淘汰发生在打分之后），两个入选组头记
+    "kept"。
     """
     import logging
 
@@ -1209,9 +1227,11 @@ def test_closed_produce_unmountable_dropped_before_selection(
             {"tag_id": "tag_004", "applicability": 4,
              "evidence": _evi(1, 1, 1)}],
     }
+    trace = ProduceTrace()
     with caplog.at_level(logging.INFO, logger="tagplatform.services.generation.closed.producer"):
         out = ClosedTagProducer().produce(spec,
-                                          _ScriptedLLM(responses), MOCK_EMBEDDER)
+                                          _ScriptedLLM(responses),
+                                          MOCK_EMBEDDER, trace=trace)
     # tag_101 挂载失败在前置阶段淘汰：M=2 名额由两个可挂载组头占满
     assert len(out) == 2
     assert {t.tag_id for t in out} == {"tag_001", "tag_004"}
@@ -1219,6 +1239,12 @@ def test_closed_produce_unmountable_dropped_before_selection(
     # 淘汰有 warning、选择完成有 INFO 汇总（两类丢弃各可追溯一条日志）
     assert any("解析不出挂载点" in r.message for r in caplog.records)
     assert any("闭环全局选择完成" in r.message for r in caplog.records)
+    # trace 如实记录淘汰结局与 Sf（淘汰发生在打分之后，sf 必有值）
+    by_id = {c["tag_id"]: c for c in trace.snapshot()["candidates"]}
+    assert by_id["tag_101"]["outcome"] == "unmountable"
+    assert by_id["tag_101"]["sf"] is not None
+    assert by_id["tag_001"]["outcome"] == "kept"
+    assert by_id["tag_004"]["outcome"] == "kept"
 
 
 def test_closed_produce_unmountable_scene_unknown_evidence_backfills(
@@ -1338,28 +1364,46 @@ def test_closed_no_candidates_raises(session, content_fixture):
         ClosedTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
 
 
-def test_closed_produce_skips_dir_asset(session, content_fixture, monkeypatch):
-    """dir_asset 目录的候选召回后剔除：不建组、不调 LLM、不出现在产出。
+# 来源目录用例表（dir_asset / dir_online 生产同路径：per_dir 模式 P 滤网
+# is_scoring_dir 把非 static/dynamic 目录一并出局，global 模式
+# dir_type in (DIR_ASSET, DIR_ONLINE) 单一集合判定，PR #70 同口径——
+# v6 增量 2026-12-09 把 online 扩入）：dir_type → (目录字典, 该目录
+# 标签列表, 目录 id, 标签名对)
+_SOURCE_DIR_CASES = {
+    DIR_ASSET: (_ASSET_DIR, _ASSET_TAGS, "dir_actor", ("张三", "李四")),
+    DIR_ONLINE: (_ONLINE_DIR, _ONLINE_TAGS, "dir_award",
+                 ("金鸡奖最佳影片", "百花奖最佳导演")),
+}
 
-    库里三个目录（静态 + 动态 + asset），asset 目录挂两条会被召回的标签
-    （镜像召回先证明确实召回了它们），produce 后断言：LLM 调用次数 =
-    非 asset 目录组数、没有任何 prompt 提到 asset 目录或其标签、产出里
-    没有 asset 标签（即便 ScriptedLLM 想返回它也不行——组都不存在）。
+
+@pytest.mark.parametrize("dir_type", [DIR_ASSET, DIR_ONLINE])
+def test_closed_produce_skips_source_dir(dir_type, session, content_fixture,
+                                         monkeypatch):
+    """来源目录的候选召回后剔除：不建组、不调 LLM、不出现在产出。
+
+    库里三个目录（静态 + 动态 + 来源目录），来源目录挂两条会被召回的
+    标签（镜像召回先证明确实召回了它们），produce 后断言：LLM 调用次数
+    = 非来源目录组数、没有任何 prompt 提到来源目录或其标签、产出里没有
+    来源目录标签（即便 ScriptedLLM 想返回它也不行——组都不存在）。
+
+    批大小放大（50 > 组成员数）每组只发一批：本测聚焦来源目录过滤语义，
+    调用数 = 组数；分批切分由 test_closed_produce_batches_within_group 专测
     """
-    _seed_library_with_asset()
-    # 批大小放大（50 > 组成员数）每组只发一批：本测聚焦 asset 过滤语义，
-    # 调用数 = 组数；分批切分由 test_closed_produce_batches_within_group 专测
+    dir_def, dir_tags, dir_id, (name_a, name_b) = _SOURCE_DIR_CASES[dir_type]
+    _seed_library(dirs=_DEFAULT_DIRS + [dict(dir_def)],
+                  extra=list(dir_tags))
     monkeypatch.setattr(closed_module, "get_settings",
                         lambda: Settings(closed_batch_size=50))
     spec = _build_spec(session, content_fixture, run_id="r2")
     library = try_load_library()
+    tag_ids = {t["tag_id"] for t in dir_tags}
 
-    # 前置：asset 目录的两条标签确实在召回范围内（过滤发生在 produce 内）
+    # 前置：来源目录的两条标签确实在召回范围内（过滤发生在 produce 内）
     recalled = recall_candidates(
         library, MOCK_EMBEDDER, embed_content_texts(content_fixture), top_k=50)
-    assert {c.tag_id for c in recalled} >= {"tag_101", "tag_102"}
-    asset_ids = {c.tag_id for c in recalled if c.dir_id == "dir_actor"}
-    assert asset_ids == {"tag_101", "tag_102"}
+    assert {c.tag_id for c in recalled} >= tag_ids
+    source_ids = {c.tag_id for c in recalled if c.dir_id == dir_id}
+    assert source_ids == tag_ids
 
     calls: list[str] = []
 
@@ -1370,80 +1414,27 @@ def test_closed_produce_skips_dir_asset(session, content_fixture, monkeypatch):
 
     out = ClosedTagProducer().produce(spec, _SpyLLM(), MOCK_EMBEDDER)
 
-    # 只为非 asset 目录建组调 LLM（静态 + 动态 = 2 组）
+    # 只为非来源目录建组调 LLM（静态 + 动态 = 2 组）
     assert len(calls) == 2
     group_dirs = {_DIR_NAME_IDS[_parse_candidate_block(p)[0]] for p in calls}
     assert group_dirs == {"dir_genre", "dir_mood"}
-    # 任何 prompt 都不提 asset 目录与其标签
+    # 任何 prompt 都不提来源目录与其标签
     for prompt in calls:
-        assert "dir_actor" not in prompt
-        assert "张三" not in prompt and "李四" not in prompt
-    # 产出不含 asset 标签
+        assert dir_id not in prompt
+        assert name_a not in prompt and name_b not in prompt
+    # 产出不含来源目录标签
     assert {t.tag_id for t in out} <= {tid for tid, *_ in _LIB_TAGS}
-    assert all(t.dir_id != "dir_actor" for t in out)
+    assert all(t.dir_id != dir_id for t in out)
 
 
-def test_closed_all_dir_asset_raises(session, content_fixture):
-    """范围内全是 dir_asset 目录：过滤后候选为空 → 复用空候选显式失败。"""
-    write_library(library_root(),
-                  dirs=[dict(_ASSET_DIR)],
-                  tags=list(_ASSET_TAGS))
+@pytest.mark.parametrize("dir_type", [DIR_ASSET, DIR_ONLINE])
+def test_closed_all_source_dir_raises(dir_type, session, content_fixture):
+    """范围内全是来源目录：过滤后候选为空 → 复用空候选显式失败。"""
+    dir_def, dir_tags, dir_id, _names = _SOURCE_DIR_CASES[dir_type]
+    write_library(library_root(), dirs=[dict(dir_def)],
+                  tags=list(dir_tags))
     spec = _build_spec(session, content_fixture, run_id="r2",
-                       policy=GenerationPolicy(dir_ids=["dir_actor"]))
-    with pytest.raises(ValueError, match="候选标签为空"):
-        ClosedTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
-
-
-def test_closed_produce_skips_dir_online(session, content_fixture, monkeypatch):
-    """dir_online 目录的候选召回后剔除：不建组、不调 LLM、不出现在产出。
-
-    与 dir_asset 同口径（v6 增量 2026-12-09 扩入）：库里三个目录（静态 +
-    动态 + online），online 目录挂两条会被召回的标签，produce 后断言：
-    LLM 调用次数 = 非 online 目录组数、没有任何 prompt 提到 online 目录
-    或其标签、产出里没有 online 标签。
-    """
-    _seed_library_with_online()
-    monkeypatch.setattr(closed_module, "get_settings",
-                        lambda: Settings(closed_batch_size=50))
-    spec = _build_spec(session, content_fixture, run_id="r2")
-    library = try_load_library()
-
-    # 前置：online 目录的两条标签确实在召回范围内（过滤发生在 produce 内）
-    recalled = recall_candidates(
-        library, MOCK_EMBEDDER, embed_content_texts(content_fixture), top_k=50)
-    assert {c.tag_id for c in recalled} >= {"tag_201", "tag_202"}
-    online_ids = {c.tag_id for c in recalled if c.dir_id == "dir_award"}
-    assert online_ids == {"tag_201", "tag_202"}
-
-    calls: list[str] = []
-
-    class _SpyLLM(MOCK_LLM.__class__):
-        def complete(self, messages, run_id):
-            calls.append(messages[0]["content"])
-            return super().complete(messages, run_id)
-
-    out = ClosedTagProducer().produce(spec, _SpyLLM(), MOCK_EMBEDDER)
-
-    # 只为非 online 目录建组调 LLM（静态 + 动态 = 2 组）
-    assert len(calls) == 2
-    group_dirs = {_DIR_NAME_IDS[_parse_candidate_block(p)[0]] for p in calls}
-    assert group_dirs == {"dir_genre", "dir_mood"}
-    # 任何 prompt 都不提 online 目录与其标签
-    for prompt in calls:
-        assert "dir_award" not in prompt
-        assert "金鸡奖最佳影片" not in prompt and "百花奖最佳导演" not in prompt
-    # 产出不含 online 标签
-    assert {t.tag_id for t in out} <= {tid for tid, *_ in _LIB_TAGS}
-    assert all(t.dir_id != "dir_award" for t in out)
-
-
-def test_closed_all_dir_online_raises(session, content_fixture):
-    """范围内全是 dir_online 目录：过滤后候选为空 → 复用空候选显式失败。"""
-    write_library(library_root(),
-                  dirs=[dict(_ONLINE_DIR)],
-                  tags=list(_ONLINE_TAGS))
-    spec = _build_spec(session, content_fixture, run_id="r2",
-                       policy=GenerationPolicy(dir_ids=["dir_award"]))
+                       policy=GenerationPolicy(dir_ids=[dir_id]))
     with pytest.raises(ValueError, match="候选标签为空"):
         ClosedTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
 
@@ -1752,45 +1743,6 @@ def test_produce_trace_full_funnel(session, content_fixture, monkeypatch):
     assert len(out) == 1                              # 行为不变：只出 1 条
 
 
-def test_produce_trace_unmountable_outcome(session, content_fixture,
-                                           monkeypatch):
-    """角色 scope 标签挂载失败 → outcome == "unmountable"（采集点 6）。
-
-    复用 test_closed_produce_unmountable_dropped_before_selection 的库/scope
-    夹具：多角色内容上 character scope 定位不到唯一角色，挂载解析必败；
-    选择行为不变（两组可挂载头占满 M=2），trace 如实记录淘汰结局与 Sf
-    （淘汰发生在打分之后，sf 必有值）。
-
-    v10 钉 global：同款前提（character scope 目录须被召回打分）。
-    """
-    monkeypatch.setattr(closed_module, "get_settings",
-                        lambda: Settings(closed_recall_mode="global"))
-    _seed_scoped_library()
-    for scene in content_fixture.content.scenes:
-        scene.character_ids = ["char_a", "char_b"]
-    spec = _build_spec(session, content_fixture, run_id="r21",
-                       policy=GenerationPolicy(max_tags=2))
-    responses = {
-        "dir_char": [{"tag_id": "tag_101", "applicability": 5,
-                      "evidence": _evi(5, 5, 5, [{"scene_id": "scene_001",
-                                                  "evidence": "主角孤胆"}])}],
-        "dir_genre": [{"tag_id": "tag_001", "applicability": 5,
-                       "evidence": _evi(5, 5, 5)}],
-        "dir_mood": [{"tag_id": "tag_004", "applicability": 4,
-                      "evidence": _evi(1, 1, 1)}],
-    }
-    trace = ProduceTrace()
-    out = ClosedTagProducer().produce(spec,
-                                      _ScriptedLLM(responses), MOCK_EMBEDDER,
-                                      trace=trace)
-    by_id = {c["tag_id"]: c for c in trace.snapshot()["candidates"]}
-    assert by_id["tag_101"]["outcome"] == "unmountable"
-    assert by_id["tag_101"]["sf"] is not None
-    assert by_id["tag_001"]["outcome"] == "kept"
-    assert by_id["tag_004"]["outcome"] == "kept"
-    assert len(out) == 2  # 行为不变：tag_101 不占名额，两组头入选
-
-
 def test_produce_trace_none_matches_no_trace(session, content_fixture,
                                              monkeypatch):
     """生产路径零漂移（全局红线）：传 trace 与不传的两次 produce 输出全等。
@@ -1844,60 +1796,6 @@ def test_produce_trace_snapshot_rules():
     assert snap["candidates"][0]["applicability"] == 5  # 末次为准覆盖全部字段
     assert snap["candidates"][1]["outcome"] == "unmentioned"  # 未 resolve 归一
     assert snap["fabricated"] == ["x", "x"]
-
-
-def test_produce_trace_raw_rows_success_only(session, content_fixture,
-                                             monkeypatch):
-    """解析重试批的原始输出只存成功份：parse_retried=True 且
-    content == 重试成功那份全文（首败原文仅存留于 warning 日志，
-    不进任何 trace 载荷）；快照批次行不带 content（llm_raw 只经
-    raw_rows 落盘，不进 raw_results、不进 API 载荷）。"""
-    _seed_library()
-    monkeypatch.setattr(closed_module, "get_settings",
-                        lambda: Settings(closed_batch_size=50))
-    spec = _build_spec(session, content_fixture, run_id="r23",
-                       policy=GenerationPolicy(max_tags=10))
-    good_text = json.dumps(
-        [{"tag_id": "tag_001", "applicability": 4, "evidence": _evi(4, 4, 4)}],
-        ensure_ascii=False)
-
-    class _RetryRawLLM:
-        """dir_genre 首次返回不可解析文本、重调返回合法 JSON 的桩。"""
-
-        def __init__(self):
-            self.calls: dict[str, int] = {}
-
-        def complete(self, messages, run_id):
-            dir_name, _tag_ids = _parse_candidate_block(
-                messages[0]["content"])
-            dir_id = _DIR_NAME_IDS[dir_name]
-            self.calls[dir_id] = self.calls.get(dir_id, 0) + 1
-            if dir_id == "dir_genre" and self.calls[dir_id] == 1:
-                return LLMResponse(content="抱歉，我无法按该格式输出",
-                                   usage={}, raw={}, ok=True)
-            if dir_id == "dir_genre":
-                return LLMResponse(content=good_text, usage={}, raw={},
-                                   ok=True)
-            return LLMResponse(content=json.dumps(
-                [{"tag_id": "tag_004", "applicability": 4,
-                  "evidence": _evi(4, 4, 4)}], ensure_ascii=False),
-                usage={}, raw={}, ok=True)
-
-    trace = ProduceTrace()
-    out = ClosedTagProducer().produce(spec, _RetryRawLLM(),
-                                      MOCK_EMBEDDER, trace=trace)
-    assert {t.tag_id for t in out} == {"tag_001", "tag_004"}  # 重试后正常产出
-    rows = trace.raw_rows()
-    genre = [r for r in rows if r["dir_id"] == "dir_genre"]
-    assert len(genre) == 1 and genre[0]["parse_retried"] is True
-    assert genre[0]["content"] == good_text  # 成功份全文，非首败原文
-    assert genre[0]["n"] == 3
-    assert set(genre[0]) == {"dir_id", "batch", "n", "parse_retried",
-                             "content"}
-    mood = [r for r in rows if r["dir_id"] == "dir_mood"]
-    assert mood[0]["parse_retried"] is False  # 好组零重试
-    # 快照批次行不带原始输出
-    assert all("content" not in b for b in trace.snapshot()["batches"])
 
 
 # ---- ICXML 生成召回（generate_recall 加法腿，阶段 2.6 + 2.7 扩展） ----

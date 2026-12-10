@@ -44,7 +44,6 @@ import pytest
 from sqlalchemy import text
 
 from conftest import MOCK_EMBEDDER, MOCK_LLM
-from tagplatform.capabilities.llm import MockLLMClient
 from tagplatform.capabilities.prompts.open_review import REVIEW_PROMPT_VERSION
 from tagplatform.services.eval import open_service
 from tagplatform.services.eval.open_service import (
@@ -62,7 +61,13 @@ from tagplatform.services.eval.service import (
 )
 from tagplatform.services.generation.base import Evidence, ProducedTag
 from tagplatform.settings import Settings
-from test_closed_eval import _eval_library
+from tests.eval_fixture import (
+    _DISJOINT_TAGS,
+    _EVAL_TAGS,
+    _GateLLM,
+    _eval_library,
+    _write_dataset,
+)
 from tests.library_fixture import (
     bind_engine,
     library_root,
@@ -72,42 +77,6 @@ from tests.library_fixture import (
 
 
 # ---------------------------------------------------------------- 夹具
-
-_UPSTREAM_TEMPLATE = """{{
-  "schema_version": "1.0",
-  "asset": {{"asset_id": "{tt}", "asset_type": "movie", "title": "{title}"}},
-  "content": {{
-    "description": "一部测试影片的整体剧情描述。",
-    "characters": [{{"character_id": "character_001", "name": "主角"}}],
-    "scenes": [
-      {{
-        "scene_id": "scene_001", "start_ms": 0, "end_ms": 60000,
-        "description": "两名人物在开场场景中发生激烈争执。",
-        "dialogues": [
-          {{"dialogue_id": "d1", "speak_id": "character_001", "text": "你好。",
-             "start_ms": 1000, "end_ms": 2000}}
-        ]
-      }},
-      {{"scene_id": "scene_002", "start_ms": 60000, "end_ms": 90000,
-        "description": "两人再次相遇并解释冲突起因。"}}
-    ]
-  }}
-}}
-"""
-
-def _write_dataset(root: Path, *, six: bool = False) -> None:
-    """写入迷你 MovieTags 影片目录。"""
-    entries = [("tt0000001", "A Movie"), ("tt0000002", "B Movie")]
-    if six:
-        entries += [("tt0000003", "C Movie"), ("tt0000004", "D Movie"),
-                    ("tt0000005", "E Movie"), ("tt0000006", "F Movie")]
-    data = root / "data"
-    for tt, title in entries:
-        movie_dir = data / tt
-        movie_dir.mkdir(parents=True)
-        (movie_dir / "content.json").write_text(
-            _UPSTREAM_TEMPLATE.format(tt=tt, title=title), encoding="utf-8")
-
 
 @pytest.fixture
 def root(tmp_path):
@@ -136,24 +105,12 @@ def engine(tmp_path):
 
 
 # 评测迷你标签库：gt 标签 t1/t2/t7/t9 全部入库（交集非空），挂 content
-# 级目录（与 test_closed_eval.py 同款）
+# 级目录（closed 款已收编 tests.eval_fixture；本地这份仅 description
+# 文案不同，为开放评测变体）
 _EVAL_DIRS = [
     {"dir_id": "dir_eval", "parent_id": None, "level": 1, "dir_name": "评测标签",
      "dir_type": "dir_static", "applicable_scope": "content",
      "description": "开放评测单测用迷你目录", "aliases": []},
-]
-_EVAL_TAGS = [
-    {"tag_id": tag_id, "dir_id": "dir_eval", "tag_name": name,
-     "tag_type": "val_fixed", "description": "评测夹具标签", "status": "active"}
-    for tag_id, name in (("t1", "悬疑"), ("t2", "动作"),
-                         ("t7", "喜剧"), ("t9", "爱情"))
-]
-# 零交集库夹具：标签 id 全在 gt 之外（open 不拒绝，closed 同场景显式报错）
-_DISJOINT_TAGS = [
-    {"tag_id": "x1", "dir_id": "dir_eval", "tag_name": "零交集甲",
-     "tag_type": "val_fixed", "description": "评测夹具标签", "status": "active"},
-    {"tag_id": "x2", "dir_id": "dir_eval", "tag_name": "零交集乙",
-     "tag_type": "val_fixed", "description": "评测夹具标签", "status": "active"},
 ]
 
 
@@ -282,19 +239,6 @@ class _ReviewFailStub:
     def complete(self, messages, run_id) -> str:
         self.calls.append(run_id)
         raise RuntimeError("评审端点宕机")
-
-
-class _GateLLM(MockLLMClient):
-    """闸门 LLM（互斥用例的 closed 侧）：hold 后阻塞调用，保持 run 活跃；
-    10s 未放行自恢复防挂死，放行后走 mock 正常完成。"""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.gate = threading.Event()
-
-    def complete(self, messages, run_id):
-        self.gate.wait(10)
-        return super().complete(messages, run_id)
 
 
 # ---------------------------------------------------------------- 服务夹具
@@ -666,7 +610,7 @@ def test_cross_service_mutex_both_directions(open_setup, root, tmp_path):  # Rev
     active_run_id_lockless（无锁读，防锁序死锁）。"""
     # 闭环服务在这个互斥测试中仍使用自己的 GT 真值。
     gt = Path(root) / "gt"
-    gt.mkdir()
+    gt.mkdir(exist_ok=True)
     (gt / "emotion.csv").write_text(
         "movieId,tagId,relevance\ntt0000001,t1,0.9\ntt0000002,t2,0.9\n",
         encoding="utf-8")

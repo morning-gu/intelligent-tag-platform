@@ -67,9 +67,7 @@ from pydantic import BaseModel
 
 from tagplatform.services.content.dataset import DatasetReader
 from tagplatform.services.eval.closed_ranking import (
-    DEFAULT_K_P,
     DEFAULT_KS,
-    DEFAULT_N,
     DEFAULT_NS,
     DEFAULT_THETA_P,
     DEFAULT_THETA_R,

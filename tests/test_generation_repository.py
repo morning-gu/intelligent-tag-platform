@@ -1,4 +1,4 @@
-"""生成入库仓储测试：GenerationImportRepository.import_run（Task 6）。
+"""生成入库仓储测试：SqlGenerationImportRepository.import_run（Task 6）。
 
 覆盖契约（与旧 persist_tags 语义逐条对齐 + run 正典增量）：
 - pending 行带 `asset_name` / `run_id`（run_id 取 meta.json；行不写任务
@@ -13,7 +13,7 @@
 - closed 全量 pending（含库内命中），不自动通过、不写挂载；
 - 一个 run 多资产：按 asset 分组逐组入库（asset_name 各随各行）；
 - 坏 run 目录（无 meta / 无 results）→ 空导入不抛（T2 协议读侧容错）；
-- TagLibraryRepository（同包实现）：merge_new_tag 承接
+- 标签库仓储（SqlTagLibraryRepository）：merge_new_tag 承接
   record_tag_definition 语义（建行+幂等+来源留痕）、load_snapshot 读库、
   import_from_rows 包治理流水线（T9 去任务表：flush-only 事务契约、
   摘要直接返回、零任务/审计行）；append_tag_alias 自 ingest.record_alias
@@ -35,10 +35,8 @@ from tagplatform.capabilities.storage.repositories import (
 )
 from tagplatform.services.generation.base import Evidence, ProducedTag
 from tagplatform.services.generation.persist import PersistSummary
-from tagplatform.services.generation.repository import GenerationImportRepository
 from tagplatform.services.generation.results import produced_tag_to_dict
 from tagplatform.services.runs import protocol
-from tagplatform.services.tags.repository import TagLibraryRepository
 
 from conftest import MOCK_EMBEDDER
 
@@ -212,16 +210,7 @@ def test_import_unknown_origin_raises(repo, tmp_path):
         repo.import_run(run_dir, origin="alien")
 
 
-def test_generation_repo_conforms_to_protocol(repo):
-    assert isinstance(repo, GenerationImportRepository)
-
-
-# ---------- TagLibraryRepository（同包实现的轻量验收） ----------
-
-
-def test_tag_library_repo_conforms_to_protocol(session):
-    repo = SqlTagLibraryRepository(session)
-    assert isinstance(repo, TagLibraryRepository)
+# ---------- 标签库仓储（SqlTagLibraryRepository 轻量验收） ----------
 
 
 def test_tag_library_load_snapshot_reads_tables(session):
