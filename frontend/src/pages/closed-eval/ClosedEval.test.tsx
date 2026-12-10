@@ -406,6 +406,21 @@ describe('ClosedEval 闭环评测页', () => {
     expect(interruptedRow.textContent).not.toMatch(/2026-/)
   })
 
+  it('再次点击同一评测行收起报告，无需重新请求', async () => {
+    mockIdleApis()
+    mockedGetReport.mockResolvedValue(REPORT)
+    render(<ClosedEval />)
+
+    const row = (await screen.findByText('2026-11-19 10:00:00')).closest('tr')!
+    fireEvent.click(row)
+    const report = await screen.findByText(/评测报告：run-20261119-100000-ab12/)
+    expect(screen.queryByRole('button', { name: /收起报告/ })).not.toBeInTheDocument()
+
+    fireEvent.click(row)
+    expect(report).not.toBeInTheDocument()
+    expect(mockedGetReport).toHaveBeenCalledTimes(1)
+  })
+
   it('删除终态 run：Popconfirm 确认 → deleteRun + 刷新历史 + 报告卡片收起', async () => {
     mockIdleApis()
     mockedGetReport.mockResolvedValue(REPORT)

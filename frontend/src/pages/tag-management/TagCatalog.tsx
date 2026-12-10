@@ -1,8 +1,7 @@
 // 标签库页（类文件浏览器双栏结构 + 工具栏内联导入）：
 // - 左侧目录导航树（懒加载 kind=dir）：始终清晰呈现分类体系，点击目录即切换右侧范围；
 // - 右侧内容工作区：顶部路径面包屑 + 搜索/导入/导出/清空工具栏 + 扁平子项列表；
-// - 导入标签文件：提交后台导入并追踪当次进度，完成时弹窗展示当次成功/跳过/问题/失败数据
-//   并刷新标签库，不保存或展示历史导入记录；
+// - 导入标签文件：恢复最近一次后台导入的进度或结果，入库后刷新标签库；
 // - 右侧详情抽屉：完整路径跳转、别名徽章、启用/停用与删除（仅 kind=tag）。
 import {
   Alert,
@@ -36,9 +35,11 @@ import {
   type TagNodeDetail,
 } from '../../api/catalog'
 import { clearTagLibrary } from '../../api/clear'
+import { ApiError } from '../../api/client'
 import {
   getImportTask,
   importTags,
+  listImportTasks,
   type ImportSummary,
   type ImportTask,
   type ImportTaskDetail,
@@ -238,10 +239,13 @@ export default function TagCatalog() {
   const [loadError, setLoadError] = useState<string | null>(null)
   const [exporting, setExporting] = useState(false)
 
-  // —— 当次导入状态与结果弹窗（不保留历史记录） ——
+  // —— 最近一次导入的进度和结果 ——
   const [uploading, setUploading] = useState(false)
-  const [activeImport, setActiveImport] = useState<ImportTask | null>(null)
+  const [restoringImport, setRestoringImport] = useState(true)
+  const [pendingImport, setPendingImport] = useState<ImportTask | null>(null)
   const [importResult, setImportResult] = useState<ImportTaskDetail | null>(null)
+  const [importDetailsOpen, setImportDetailsOpen] = useState(false)
+  const [importStatusError, setImportStatusError] = useState<string | null>(null)
 
   // —— 当前目录范围与搜索 ——
   const [searchQ, setSearchQ] = useState('')
@@ -343,53 +347,76 @@ export default function TagCatalog() {
     }
   }, [loadCatalog])
 
-  const activeImportRunId = activeImport?.run_id ?? null
+  useEffect(() => {
+    let stopped = false
+    void listImportTasks().then(
+      (tasks) => {
+        if (stopped) return
+        setPendingImport(tasks[0] ?? null)
+        setRestoringImport(false)
+      },
+      (err: unknown) => {
+        if (stopped) return
+        setImportStatusError(err instanceof Error ? err.message : '最近一次导入查询失败')
+        setRestoringImport(false)
+      },
+    )
+    return () => {
+      stopped = true
+    }
+  }, [])
+
+  const pendingImportRunId = pendingImport?.run_id
+  const watchingImport = pendingImport !== null && isImportActive(pendingImport)
+  const importBusy = restoringImport || uploading || pendingImport !== null
 
   useEffect(() => {
-    if (activeImportRunId === null) return
+    if (pendingImportRunId === undefined) return
     let stopped = false
     let timer: ReturnType<typeof setTimeout> | undefined
     async function pollCurrentImport(runId: string) {
       try {
         const detail = await getImportTask(runId)
         if (stopped) return
-        if (isImportActive(detail)) {
-          setActiveImport(detail)
-          timer = setTimeout(() => void pollCurrentImport(runId), 1500)
-        } else {
-          setActiveImport(null)
+        setImportStatusError(null)
+        if (!isImportActive(detail)) {
+          setPendingImport(null)
           setImportResult(detail)
+          setImportDetailsOpen(watchingImport)
           if (detail.status === 'succeeded') {
             void loadCatalog()
           }
+          return
         }
+        setPendingImport(detail)
       } catch (err) {
         if (stopped) return
-        setActiveImport(null)
-        message.error(err instanceof Error ? err.message : '导入状态查询失败')
+        setImportStatusError(err instanceof Error ? err.message : '导入状态查询失败')
+        if (err instanceof ApiError && err.status === 404) {
+          setPendingImport(null)
+          return
+        }
       }
+      timer = setTimeout(() => void pollCurrentImport(runId), 1500)
     }
-    timer = setTimeout(() => void pollCurrentImport(activeImportRunId), 1000)
+    timer = setTimeout(() => void pollCurrentImport(pendingImportRunId), watchingImport ? 1000 : 0)
     return () => {
       stopped = true
       clearTimeout(timer)
     }
-  }, [activeImportRunId, loadCatalog])
+  }, [pendingImportRunId, watchingImport, loadCatalog])
 
   async function handleImportUpload(file: File) {
-    if (uploading || activeImport !== null) return
+    if (importBusy) return
     setUploading(true)
     try {
       const task = await importTags(file)
+      setImportStatusError(null)
+      setImportResult(null)
+      setImportDetailsOpen(false)
+      setPendingImport(task)
       if (isImportActive(task)) {
-        setActiveImport(task)
         message.info(`文件「${task.file_name}」已上传，正在导入…`)
-      } else {
-        const detail = await getImportTask(task.run_id)
-        setImportResult(detail)
-        if (detail.status === 'succeeded') {
-          void loadCatalog()
-        }
       }
     } catch (err) {
       message.error(err instanceof Error ? err.message : '标签文件上传失败')
@@ -716,7 +743,7 @@ export default function TagCatalog() {
               accept=".xlsx,.xml"
               maxCount={1}
               showUploadList={false}
-              disabled={uploading || activeImport !== null}
+              disabled={importBusy}
               beforeUpload={(file) => {
                 void handleImportUpload(file)
                 return false
@@ -726,8 +753,8 @@ export default function TagCatalog() {
                 type="primary"
                 icon={<UploadIcon />}
                 aria-label="导入标签"
-                loading={uploading || activeImport !== null}
-                disabled={uploading || activeImport !== null}
+                loading={uploading || watchingImport}
+                disabled={importBusy}
               >
                 导入标签
               </Button>
@@ -747,14 +774,49 @@ export default function TagCatalog() {
           </div>
         </div>
 
-        {activeImport !== null && (
-          <div className="ui-subpanel ui-subpanel--accent">
-            <Space size={8}>
-              <span className="ui-live-dot" />
-              <Typography.Text strong>{activeImport.file_name}</Typography.Text>
-              <Typography.Text type="secondary">{importProgressText(activeImport)}</Typography.Text>
+        {pendingImport !== null && (
+          <div className="ui-subpanel ui-subpanel--accent" role="status">
+            <Space size={8} wrap>
+              {watchingImport && <span className="ui-live-dot" />}
+              <Typography.Text strong>{pendingImport.file_name}</Typography.Text>
+              <Typography.Text type="secondary">
+                {watchingImport ? importProgressText(pendingImport) : '正在读取导入结果…'}
+              </Typography.Text>
+              {importStatusError && (
+                <Typography.Text type="warning">查询状态失败，正在重试（{importStatusError}）</Typography.Text>
+              )}
             </Space>
           </div>
+        )}
+
+        {importResult !== null && (
+          <div className="ui-subpanel ui-subpanel--accent">
+            <Space size={8} wrap>
+              <Space size={8} wrap role="status">
+                <Typography.Text strong>{importResult.file_name}</Typography.Text>
+                {importResult.status === 'succeeded' && importResult.summary ? (
+                  <>
+                    <Tag color="success">导入完成</Tag>
+                    <Typography.Text>新增入库 {importResult.summary.inserted} 条</Typography.Text>
+                    <Typography.Text>跳过 {importResult.summary.skipped} 条</Typography.Text>
+                    <Typography.Text>解析失败 {importResult.summary.parse_errors.length} 行</Typography.Text>
+                  </>
+                ) : (
+                  <>
+                    <Tag color="error">{importResult.status === 'interrupted' ? '导入中断' : '导入失败'}</Tag>
+                    <Typography.Text>{importResult.error ?? '导入未完成'}</Typography.Text>
+                  </>
+                )}
+              </Space>
+              <Button type="link" size="small" onClick={() => setImportDetailsOpen(true)}>
+                查看导入详情
+              </Button>
+            </Space>
+          </div>
+        )}
+
+        {pendingImport === null && importStatusError !== null && (
+          <Alert type="warning" showIcon title="导入状态查询失败" description={importStatusError} />
         )}
 
         {loadError !== null && (
@@ -929,14 +991,14 @@ export default function TagCatalog() {
 
       <Modal
         title={importResult ? `导入结果：${importResult.file_name}` : '导入结果'}
-        open={importResult !== null}
+        open={importDetailsOpen}
         width={680}
         footer={
-          <Button type="primary" onClick={() => setImportResult(null)}>
+          <Button type="primary" onClick={() => setImportDetailsOpen(false)}>
             知道了
           </Button>
         }
-        onCancel={() => setImportResult(null)}
+        onCancel={() => setImportDetailsOpen(false)}
         destroyOnHidden
       >
         {importResult !== null && <ImportResultContent result={importResult} />}

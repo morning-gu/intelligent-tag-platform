@@ -728,7 +728,7 @@ function WebSearchTaskAudit({
           <div className="ui-subpanel">
             <Descriptions
               size="small"
-              column={2}
+              column={1}
               items={[
                 {
                   key: 'provider',
@@ -737,7 +737,6 @@ function WebSearchTaskAudit({
                     ? (SEARCH_PROVIDER_LABELS[policyProvider] ?? policyProvider)
                     : NA,
                 },
-                { key: 'produced', label: '产出标签数', children: `${results.length} 条` },
               ]}
             />
           </div>

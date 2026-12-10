@@ -12,7 +12,7 @@ import type { UserBrief } from '../../api/client'
 import { clearTagLibrary, fetchClearPreview } from '../../api/clear'
 import type { ClearPreview, ClearResult } from '../../api/clear'
 import type { TagNode, TagNodeDetail } from '../../api/catalog'
-import type { ImportSummary, ImportTask, ImportTaskDetail } from '../../api/imports'
+import type { ImportTask, ImportTaskDetail } from '../../api/imports'
 
 vi.mock('../../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../api/client')>()
@@ -131,9 +131,36 @@ const TAG_DETAIL: TagNodeDetail = {
   path_ids: ['dir-root', 'tag-3'],
 }
 
+const RUNNING_IMPORT: ImportTask = {
+  run_id: 'run-new',
+  file_name: 'tags.xlsx',
+  status: 'running',
+  step: 'importing',
+  created_at: '2026-12-08T03:00:00Z',
+  finished_at: null,
+  parsed_rows: 3,
+  parse_error_count: 1,
+}
+
+const COMPLETED_IMPORT: ImportTaskDetail = {
+  ...RUNNING_IMPORT,
+  status: 'succeeded',
+  step: 'finished',
+  finished_at: '2026-12-08T03:01:00Z',
+  summary: {
+    total: 3,
+    inserted: 2,
+    skipped: 1,
+    issues: [{ tag_name: '悬疑', code: 'duplicate_name', detail: '已存在同名标签' }],
+    parse_errors: [{ row_number: 5, tag_name: null, code: 'missing_field', detail: '缺少标签名' }],
+  },
+  error: null,
+}
+
 // ---------- mock 装配与查询辅助 ----------
 
 interface MockOptions {
+  importTasks?: ImportTask[]
   importSubmit?: ImportTask
   importDetail?: ImportTaskDetail
   root?: TagNode[]
@@ -148,8 +175,9 @@ interface MockOptions {
 function mockApis(options: MockOptions = {}) {
   mockedApiFetch.mockImplementation(async (path: string, init?: RequestInit) => {
     const method = init?.method ?? 'GET'
-    if (method === 'POST' && path === '/api/v1/imports/tasks') {
-      if (options.importSubmit) return options.importSubmit
+    if (path === '/api/v1/imports/tasks') {
+      if (method === 'GET') return options.importTasks ?? []
+      if (method === 'POST' && options.importSubmit) return options.importSubmit
     }
     if (method === 'GET' && path.startsWith('/api/v1/imports/tasks/')) {
       if (options.importDetail) return options.importDetail
@@ -194,6 +222,13 @@ function renderTagCatalog() {
   return render(<TagCatalog />)
 }
 
+async function uploadTags() {
+  await waitFor(() => expect(screen.getByRole('button', { name: '导入标签' })).toBeEnabled())
+  const input = document.querySelector('input[type="file"]') as HTMLInputElement
+  const file = new File(['dummy'], RUNNING_IMPORT.file_name, { type: 'application/vnd.ms-excel' })
+  fireEvent.change(input, { target: { files: [file] } })
+}
+
 /** 以 Drawer 容器（.ant-drawer）收窄查询，避开背后 Table 的同名列头。 */
 function drawerOf(titleEl: HTMLElement): HTMLElement {
   return titleEl.closest('.ant-drawer') as HTMLElement
@@ -217,37 +252,12 @@ afterEach(() => {
 // ---------- 用例 ----------
 
 describe('TagCatalog 标签库页（v2 混合树）', () => {
-  it('导入标签文件：完成后弹窗展示当次成功/跳过/问题数据并刷新标签库，不拉取历史记录', async () => {
-    const summary: ImportSummary = {
-      total: 3,
-      inserted: 2,
-      skipped: 1,
-      issues: [{ tag_name: '悬疑', code: 'DUP', detail: '已存在同名标签' }],
-      parse_errors: [],
-    }
-    const task: ImportTask = {
-      run_id: 'run-new',
-      file_name: 'tags.xlsx',
-      status: 'running',
-      step: 'importing',
-      created_at: '2026-12-08T03:00:00Z',
-      finished_at: null,
-      parsed_rows: 3,
-      parse_error_count: 0,
-    }
-    const doneDetail: ImportTaskDetail = {
-      ...task,
-      status: 'succeeded',
-      step: 'finished',
-      finished_at: '2026-12-08T03:01:00Z',
-      summary,
-      error: null,
-    }
+  it('导入成功后弹出详情、自动刷新当前目录，关闭弹窗后仍显示摘要', async () => {
     const options: MockOptions = {
       root: [ROOT_DIR],
       children: { 'dir-root': [CHILD_TAG] },
-      importSubmit: task,
-      importDetail: doneDetail,
+      importSubmit: RUNNING_IMPORT,
+      importDetail: COMPLETED_IMPORT,
     }
     mockApis(options)
     render(<TagCatalog />)
@@ -255,19 +265,67 @@ describe('TagCatalog 标签库页（v2 混合树）', () => {
     fireEvent.click(await within(dirRail).findByText('剧情'))
     expect(await screen.findByText(CHILD_TAG.name)).toBeInTheDocument()
 
-    // 未主动请求历史记录列表
-    expect(mockedApiFetch.mock.calls.some(([p]) => p === '/api/v1/imports/tasks')).toBe(false)
-
-    // 上传文件触发当次导入
+    await uploadTags()
     options.children!['dir-root'].push({ ...CHILD_TAG, id: 'tag-new', name: '新导入标签' })
-    const input = document.querySelector('input[type="file"]') as HTMLInputElement
-    const file = new File(['dummy'], 'tags.xlsx', { type: 'application/vnd.ms-excel' })
-    fireEvent.change(input, { target: { files: [file] } })
 
-    // 完成后展示结果弹窗并刷新目录
     expect(await screen.findByText('导入结果：tags.xlsx', {}, { timeout: 4000 })).toBeInTheDocument()
     expect(screen.getByText('治理问题（1）')).toBeInTheDocument()
     expect(await screen.findByText('新导入标签', {}, { timeout: 4000 })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /知道了/ }))
+    expect(screen.getByText('新增入库 2 条')).toBeInTheDocument()
+    expect(screen.getByText('跳过 1 条')).toBeInTheDocument()
+    expect(screen.getByText('解析失败 1 行')).toBeInTheDocument()
+  })
+
+  it('离开标签页后返回时恢复正在进行的导入，并在完成时自动刷新', async () => {
+    const options: MockOptions = { importSubmit: RUNNING_IMPORT }
+    mockApis(options)
+    const first = renderTagCatalog()
+    await uploadTags()
+    expect(await screen.findByText('已解析 3 行，正在计算向量并入库…')).toBeInTheDocument()
+    first.unmount()
+
+    options.importTasks = [RUNNING_IMPORT, { ...COMPLETED_IMPORT, run_id: 'run-older' }]
+    renderTagCatalog()
+    expect(await screen.findByText('已解析 3 行，正在计算向量并入库…')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '导入标签' })).toBeDisabled()
+    expect(screen.getByText('当前目录下暂无内容')).toBeInTheDocument()
+
+    options.root = [ROOT_TAG_ACTIVE]
+    options.importDetail = COMPLETED_IMPORT
+    expect(await screen.findByText('新增入库 2 条', {}, { timeout: 4000 })).toBeInTheDocument()
+    expect(await screen.findByText(ROOT_TAG_ACTIVE.name)).toBeInTheDocument()
+    expect(mockedApiFetch).toHaveBeenCalledWith('/api/v1/imports/tasks/run-new')
+    expect(mockedApiFetch).not.toHaveBeenCalledWith('/api/v1/imports/tasks/run-older')
+  })
+
+  it.each([
+    { status: 'succeeded', summaryText: '新增入库 2 条', error: null },
+    { status: 'failed', summaryText: '导入失败', error: '无法读取标签文件' },
+  ] as const)('离页期间完成（$status），返回时保留结果并可打开详情', async ({ status, summaryText, error }) => {
+    const options: MockOptions = { importSubmit: RUNNING_IMPORT }
+    mockApis(options)
+    const first = renderTagCatalog()
+    await uploadTags()
+    await screen.findByText('已解析 3 行，正在计算向量并入库…')
+    first.unmount()
+
+    const terminal: ImportTask = { ...RUNNING_IMPORT, status, step: 'finished' }
+    options.importTasks = [terminal]
+    options.importDetail = { ...terminal, summary: error ? null : COMPLETED_IMPORT.summary, error }
+    options.root = error ? [] : [ROOT_TAG_ACTIVE]
+    mockedApiFetch.mockClear()
+    renderTagCatalog()
+    expect(await screen.findByText(summaryText)).toBeInTheDocument()
+    if (error) {
+      expect(screen.getByText(error)).toBeInTheDocument()
+    } else {
+      expect(await screen.findByText(ROOT_TAG_ACTIVE.name)).toBeInTheDocument()
+      expect(catalogCallPaths()).toEqual(['/api/v1/tags?root=true', '/api/v1/tags?root=true'])
+    }
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /查看导入详情/ }))
+    expect(await screen.findByText('导入结果：tags.xlsx')).toBeInTheDocument()
   })
 
   it('根视图混合树渲染：kind 徽标（目录/标签）、目录状态为 "—"、deprecated 标签显示停用', async () => {
@@ -468,7 +526,8 @@ describe('TagCatalog 标签库页（v2 混合树）', () => {
   })
 
   it('目录加载失败：渲染错误提示（透出错误文案）', async () => {
-    mockedApiFetch.mockImplementation(async () => {
+    mockedApiFetch.mockImplementation(async (path: string) => {
+      if (path === '/api/v1/imports/tasks') return []
       throw new Error('后端不可用')
     })
     renderTagCatalog()

@@ -3,7 +3,7 @@
 // - 显式传入 onEvidenceClick 时支持原位点击回调；
 // - 显式传入 collapsible 时每条场景默认单行省略，点击后展开/收起完整内容（用于高密度审核列表）。
 import { Tag, Typography } from 'antd'
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { formatTimestamp, type ReviewEvidence } from '../api/review'
 
 interface EvidenceCardProps {
@@ -13,8 +13,62 @@ interface EvidenceCardProps {
   evidence: ReviewEvidence[]
   /** 提供时点击场景证据原位回调给宿主页面。 */
   onEvidenceClick?: (ev: ReviewEvidence) => void
-  /** 为 true 时每条场景单行省略，点击该行可展开/收起完整文本。 */
+  /** 为 true 时超出一行的场景证据可展开和收起。 */
   collapsible?: boolean
+}
+
+function CollapsibleSceneEvidence({ evidence }: { evidence: ReviewEvidence }) {
+  const [expanded, setExpanded] = useState(false)
+  const [overflows, setOverflows] = useState(false)
+  const measureRef = useRef<HTMLSpanElement>(null)
+
+  useLayoutEffect(() => {
+    const measure = measureRef.current
+    if (!measure) return
+
+    function updateOverflow() {
+      if (!measure) return
+      const hasOverflow = measure.scrollWidth > measure.clientWidth
+      setOverflows(hasOverflow)
+      if (!hasOverflow) setExpanded(false)
+    }
+
+    updateOverflow()
+    const observer = new ResizeObserver(updateOverflow)
+    observer.observe(measure)
+    return () => observer.disconnect()
+  }, [evidence.description])
+
+  return (
+    <div className={`ui-evidence-row${expanded ? ' ui-evidence-row--expanded' : ''}`}>
+      <Tag color="geekblue" className="ui-evidence-scene-id">{evidence.scene_id}</Tag>
+      <span className="ui-evidence-time">
+        {`${formatTimestamp(evidence.start_ms)} - ${formatTimestamp(evidence.end_ms)}`}
+      </span>
+      <div className="ui-evidence-scene-text">
+        <span
+          ref={measureRef}
+          aria-hidden="true"
+          className="ui-evidence-measure"
+          data-description={evidence.description}
+        />
+        <span className={`ui-evidence-desc ui-evidence-desc--${expanded ? 'expanded' : 'clamped'}`}>
+          {evidence.description}
+        </span>
+        {overflows && (
+          <button
+            type="button"
+            className="ui-evidence-toggle"
+            aria-expanded={expanded}
+            aria-label={`${expanded ? '收起' : '展开'}场景 ${evidence.scene_id} 证据`}
+            onClick={() => setExpanded((current) => !current)}
+          >
+            {expanded ? '收起' : '展开'}
+          </button>
+        )}
+      </div>
+    </div>
+  )
 }
 
 export default function EvidenceCard({
@@ -22,16 +76,8 @@ export default function EvidenceCard({
   onEvidenceClick,
   collapsible = false,
 }: EvidenceCardProps) {
-  const [expandedKeys, setExpandedKeys] = useState<string[]>([])
-
   if (evidence.length === 0) {
     return <Typography.Text type="secondary">暂无证据</Typography.Text>
-  }
-
-  function toggleRow(key: string) {
-    setExpandedKeys((prev) =>
-      prev.includes(key) ? prev.filter((item) => item !== key) : [...prev, key],
-    )
   }
 
   if (collapsible) {
@@ -53,42 +99,7 @@ export default function EvidenceCard({
               </div>
             )
           }
-          const expanded = expandedKeys.includes(rowKey)
-          return (
-            <button
-              key={rowKey}
-              type="button"
-              className={`ui-evidence-row${expanded ? ' ui-evidence-row--expanded' : ''}`}
-              aria-expanded={expanded}
-              onClick={() => toggleRow(rowKey)}
-            >
-              <Tag
-                color="geekblue"
-                style={{
-                  marginInlineEnd: 0,
-                  flexShrink: 0,
-                  fontFamily: 'var(--font-mono)',
-                  fontSize: 11,
-                  lineHeight: '18px',
-                }}
-              >
-                {ev.scene_id}
-              </Tag>
-              <span className="ui-evidence-time">
-                {`${formatTimestamp(ev.start_ms)} - ${formatTimestamp(ev.end_ms)}`}
-              </span>
-              <span
-                className={
-                  expanded
-                    ? 'ui-evidence-desc ui-evidence-desc--expanded'
-                    : 'ui-evidence-desc ui-evidence-desc--clamped'
-                }
-              >
-                {ev.description}
-              </span>
-              <span className="ui-evidence-toggle-hint">{expanded ? '收起' : '展开'}</span>
-            </button>
-          )
+          return <CollapsibleSceneEvidence key={rowKey} evidence={ev} />
         })}
       </div>
     )
