@@ -58,7 +58,7 @@ v8 增量（2026-12 多模态融合评分）：Sevi 从单一 evidence_strength 
 帧）各按 1–5 打分，融合分 Sevi = Σ w_m×(S_m−1)/4（权重
 `closed_evi_weights`，默认 0.3/0.3/0.4，本地计算不依赖模型算术）。LLM
 输出契约为嵌套 evidence 对象（三模态节各含 evidence_strength + evidences
-数组）。有帧可用时（`movie_asset_root` 下按 asset_id 反查）每场景取头/
+数组）。影片目录的 frames/ 有帧可用时，每场景取头/
 中/尾三帧，消息改多模态 parts（文本 + image_url），帧跨批复用；无帧
 （老资产/测试环境）自动退化为纯文本消息。三模态 evidences 条目展平成
 统一 Evidence 列表（scene_id 校验保留），confidence 改为融合 Sevi。
@@ -98,7 +98,6 @@ from tagplatform.services.generation.base import (
     register_producer,
 )
 from tagplatform.services.generation.trace import ProduceTrace, TraceCandidate
-from tagplatform.services.generation.open.mtg.keyframes import _local_roots
 from tagplatform.services.generation.open.mtg.prompts import encode_image, keyframe_parts
 from tagplatform.services.generation.closed.recall import (
     embed_content_texts, is_scoring_dir, recall_candidates,
@@ -111,7 +110,7 @@ from tagplatform.services.generation.closed.tag_block import (
 from tagplatform.services.tags.library import DIR_ASSET, DIR_ONLINE
 from tagplatform.services.generation.closed.parse import LLMParseError, parse_closed_output
 from tagplatform.services.tags.mounting import Mount, resolve_mount
-from tagplatform.services.content.frames import resolve_scene_frames
+from tagplatform.services.content.frames import read_scene_frames
 from tagplatform.settings import get_settings
 
 logger = logging.getLogger(__name__)
@@ -133,24 +132,17 @@ def _pick_head_mid_tail(frames: tuple) -> list:
 
 
 def _resolve_frame_parts(spec: GenerationSpec) -> list[dict]:
-    """按 asset_id 反查帧目录，为每个场景构建头/中/尾关键帧消息 parts。
+    """从本次读取内容的影片目录，为每个场景构建头/中/尾关键帧消息 parts。
 
     帧定位失败（根目录不存在/资产不在根下）不是错误：返回空列表，
     消息组装退化为纯文本。每帧 parts 复用 mtg 的 keyframe_parts 格式
     （〔关键帧〕场景 ID 第 N/M 张 + base64 image_url）。
     """
-    settings = get_settings()
-    roots = _local_roots(settings.movie_asset_root,
-                         settings.movie_asset_extra_roots)
+    by_scene = read_scene_frames(spec.asset_dir)
     parts: list[dict] = []
     found_scenes = 0
     for scene in spec.content.content.scenes:
-        try:
-            frames = resolve_scene_frames(
-                roots, scene.scene_id, asset_id=spec.asset_id)
-        except OSError as exc:
-            logger.warning("场景 %s 帧定位失败：%s", scene.scene_id, exc)
-            continue
+        frames = by_scene.get(scene.scene_id)
         if not frames:
             continue
         found_scenes += 1
@@ -297,7 +289,7 @@ class ClosedTagProducer:
             groups.setdefault(c.dir_id, []).append(c)
         # 4.5 关键帧装配（v8）：produce 开头一次性解析全部场景帧并编码成
         #     消息 parts，跨目录组/批次复用（每批全量重发）。无帧（老资产
-        #     或帧根未配置）退化为纯文本消息——与既有行为兼容。
+        #     或场景缺图）退化为纯文本消息。
         frame_parts = _resolve_frame_parts(spec)
         # 5. 逐组调用 LLM：每组候选渲染成「## 候选标签」文本块插入渲染后
         #    prompt 的「## 影视内容」节之前；单组标签过多易截断模型输出，

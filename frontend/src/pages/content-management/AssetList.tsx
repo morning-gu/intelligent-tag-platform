@@ -19,7 +19,6 @@ import { formatDuration } from '../../api/time'
 import { FolderIcon } from '../../components/ui/Icons'
 import type { AuthedOutlet } from '../Layout'
 
-const ROOT_LS_KEY = 'dataset-browse-root'
 const NOWRAP_CELL = { className: 'ui-nowrap' }
 
 export default function AssetList() {
@@ -62,8 +61,7 @@ export default function AssetList() {
         const info = await getDatasetRoot()
         if (cancelled) return
         setEffectiveRoot(info.root)
-        const stored = localStorage.getItem(ROOT_LS_KEY)
-        setRootInput(stored !== null && info.is_default ? stored : info.root)
+        setRootInput(info.root)
       } catch {
         if (!cancelled) setEffectiveRoot(null)
       }
@@ -81,7 +79,6 @@ export default function AssetList() {
       const info = await setDatasetRoot(value)
       message.success('数据集根已应用')
       setEffectiveRoot(info.root)
-      localStorage.setItem(ROOT_LS_KEY, value)
       setRootPopoverOpen(false)
       await loadAssets()
     } catch (err) {
@@ -174,7 +171,7 @@ export default function AssetList() {
         aria-label="数据集根路径"
         value={rootInput}
         onChange={(e) => setRootInput(e.target.value)}
-        placeholder="服务器上的数据集根目录，如 /cache/MovieTags"
+        placeholder="输入服务器上的数据集根目录"
       />
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
@@ -213,7 +210,7 @@ export default function AssetList() {
           <div className="ui-path-pill">
             <FolderIcon />
             <span className="ui-mono" style={{ fontSize: 12 }}>
-              {`当前生效：${effectiveRoot ?? '未知'}`}
+              {`当前生效：${effectiveRoot === '' ? '未设置' : effectiveRoot ?? '未知'}`}
             </span>
             {isAdmin && (
               <Popover

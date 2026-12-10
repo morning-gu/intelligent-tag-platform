@@ -44,7 +44,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from tagplatform.schemas import ContentJSON
-from tagplatform.services.content.dataset import load_dataset_content
+from tagplatform.services.content.dataset import DatasetReader
 
 __all__ = [
     "PRESET_SEED",
@@ -137,6 +137,8 @@ def scan_datasets(root: str) -> list[DatasetInfo]:
     数据集发现零库依赖（交集口径退役：gt 目录下的 csv 文件就是数据集，
     是否可评与标签库无关——换库后哪个 gt 还能用不再由列表预判）。
     """
+    if not root:
+        return []
     gt_dir = os.path.join(root, "gt")
     try:
         names = sorted(os.listdir(gt_dir))
@@ -171,6 +173,8 @@ def _gt_path(root: str, dataset_id: str) -> str:
 def usable_movies(root: str, table: dict[str, dict[str, float]]) -> list[str]:
     """gt 表 → usable 片清单（gt 有分 ∩ `data/<tt>/content.json` 存在，按
     movieId 排序）——scan_datasets 与三路径起跑（显式 gt 文件）共一口径。"""
+    if not root:
+        return []
     return [movie_id for movie_id in sorted(table)
             if os.path.isfile(os.path.join(root, "data", movie_id,
                                            "content.json"))]
@@ -203,6 +207,8 @@ def load_gt(root: str, dataset_id: str) -> dict[str, dict[str, float]]:
 
     返回缓存表的逐层浅拷贝：调用方改返回值不影响缓存。
     """
+    if not root:
+        raise ValueError("未配置数据集根目录")
     path = _gt_path(root, dataset_id)
     table = _read_gt_table(path)
     if table is None:
@@ -219,7 +225,7 @@ def load_movie_content(root: str, tt: str) -> ContentJSON:
     `content_io.load_content` 上游形态自动识别转换都在共享函数里；文件
     缺失由 open 抛 FileNotFoundError（调用方按"该片不可评"处理）。
     """
-    return load_dataset_content(Path(root) / "data" / tt / "content.json")
+    return DatasetReader(root).load(tt)
 
 
 def _read_title(path: str) -> str:

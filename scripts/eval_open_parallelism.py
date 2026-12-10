@@ -17,7 +17,8 @@ from dotenv import dotenv_values
 
 from tagplatform.capabilities.embed import build_embedder
 from tagplatform.capabilities.llm.client import make_llm_client
-from tagplatform.services.eval.dataset import load_movie_content, usable_movies_from_gt
+from tagplatform.services.content.dataset import DatasetReader
+from tagplatform.services.eval.dataset import usable_movies_from_gt
 from tagplatform.services.eval.open_service import OpenEvalService
 from tagplatform.services.generation.base import GenerationPolicy
 from tagplatform.services.generation.open.mtg.keyframes import plan_scene_frames
@@ -244,8 +245,7 @@ def main():
         os.environ["OPENAI_API_KEY"] = gateway.get("OPENAI_API_KEY") or "not-required"
         settings = Settings(
             _env_file=None,
-            dataset_root=str(dataset), eval_dataset_root=str(dataset),
-            movie_asset_root=str(dataset / "data"), movie_asset_extra_roots="",
+            dataset_root=str(dataset),
             output_root=str(root),
             llm_base_url_env="OPENAI_BASE_URL", llm_api_key_env="OPENAI_API_KEY",
             llm_model=MODEL, mtg_judge_model=MODEL, mtg_judge_enabled=True,
@@ -256,11 +256,12 @@ def main():
             mtg_modalities="video,script,dialogue", open_eval_detailed_audit=True,
         )
         movies = []
+        reader = DatasetReader(dataset)
         for tt in MOVIES:
-            content = load_movie_content(str(dataset), tt)
+            content = reader.load(tt)
             frames = plan_scene_frames(
-                content, settings.dataset_root, per_scene=settings.mtg_frames_per_scene,
-                max_frames=settings.mtg_max_frames, movie_asset_root=settings.movie_asset_root,
+                content, reader.asset_dir(tt), per_scene=settings.mtg_frames_per_scene,
+                max_frames=settings.mtg_max_frames,
             )
             if not frames:
                 raise ValueError(f"{tt} 缺少可发送的关键帧")

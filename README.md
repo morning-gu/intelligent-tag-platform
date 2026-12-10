@@ -79,11 +79,11 @@ npm run dev
 
 ### 闭环评测（admin）
 
-「闭环评测」页（仅 admin）以 `/cache/MovieTags` 银标准基准做干跑排序评测：
+「闭环评测」页（仅 admin）使用所选数据集做干跑排序评测：
 选数据集与影片（preset30 固定抽样 / all / custom）起跑 → 进度轮询与取消 →
 θ×K 网格报告（P/R/nDCG ± 自举 CI，附先验基线、覆盖率与样本核算），产物
 （report.md / metrics.csv / raw_results.json 等）可下载。单进程同时只允许
-一个 run（重复起跑 409）。数据集根由 `TAGPLT_EVAL_DATASET_ROOT` 配置、
+一个 run（重复起跑 409）。评测页默认读取 `TAGPLT_DATASET_ROOT`，可在页面切换目录。
 产物落 `TAGPLT_OUTPUT_ROOT` 下的 `eval/closed/`；评测全程对业务库只读
 （DB 零写入），产物只落该输出根。
 
@@ -122,7 +122,7 @@ unit、nginx 站点配置与 `requirements.lock` 均在 `deploy/` 下）。
 | `TAGPLT_CLOSED_BATCH_SIZE`             | `1`                   | 模式 A 目录组内分批上限：每批一次 LLM 调用（防输出截断），组内批次全部完成后合并再门控截断                                          |
 | `TAGPLT_OPEN_LIBRARY_SUSPECT_COSINE`   | `0.75`                | 模式 B 库内对齐疑似余弦阈值：与库内最近标签相似度 ≥ 该值时送 LLM 概念复核                                                          |
 | `TAGPLT_OPEN_LIBRARY_NAME_OVERLAP`     | `0.40`                | 模式 B 库内对齐疑似字面重合阈值：字符 Jaccard ≥ 该值时送 LLM 概念复核                                                              |
-| `TAGPLT_EVAL_DATASET_ROOT`             | `/cache/MovieTags`    | 闭环/开放评测基准数据集根（`gt/*.csv` 三列 gt + `data/<ttID>/content.json`，全程只读；换数据集 = 改本变量，不接受前端提交路径） |
+| `TAGPLT_DATASET_ROOT`                  | 空                    | 内容管理和评测启动时共用的默认数据集目录。留空时在页面选择目录后即可使用。普通生成跟随内容管理所选目录，评测使用评测页所选目录。 |
 | `TAGPLT_OUTPUT_ROOT`                   | `data/outputs`        | 任务产物统一落盘根（数据层重构 2026-12）：`eval/closed`/`eval/open`/`eval/websearch` 为评测产物根（评测代码唯一的写盘位置），`generation` 下含 mtg 审计与置信度报告兜底目录；取代原 `TAGPLT_EVAL_OUTPUT_ROOT`/`TAGPLT_OPEN_EVAL_OUTPUT_ROOT`/`TAGPLT_WEBSEARCH_EVAL_OUTPUT_ROOT`/`TAGPLT_MTG_REPORT_DIR`/`TAGPLT_CLOSED_CONFIDENCE_REPORT_DIR` 五变量 |
 | `TAGPLT_OPEN_EVAL_REVIEW_MODEL`        | 空                      | 开放评测独立评审模型名；留空时回落 `TAGPLT_LLM_MODEL`                                                                             |
 | `TAGPLT_BAIDU_SEARCH_API_KEY`          | 空                      | 百度千帆联网搜索 API Key（`bce-v3/AK/SK`，作 Bearer token）；空 = 该供应商不可用                                                  |
@@ -133,6 +133,14 @@ unit、nginx 站点配置与 `requirements.lock` 均在 `deploy/` 下）。
 | `TAGPLT_LOG_LEVEL`                     | `INFO`                | 根日志级别；生成流水线与过滤责任链的逐步日志走 INFO，设 `DEBUG` 可看到每环节传入/传出的标签名                                     |
 
 其余 `TAGPLT_*` 配置项（温度、限速间隔、白名单等）见 `src/tagplatform/settings.py`。
+
+每部影片的内容放在 `data/<影片ID>/content.json`。场景帧放在同一影片的
+`frames/` 下，例如 `data/tt0000001/frames/scene_001_frame_1.jpg`。
+评测真值放在数据集的 `gt/` 下。生成和评测在任务开始时确定目录，前端切换对后续任务生效。
+
+升级已有 `.env` 时，把原 `TAGPLT_EVAL_DATASET_ROOT` 的值填入
+`TAGPLT_DATASET_ROOT`，覆盖旧的 MovieNet 补帧路径，然后删除
+`TAGPLT_EVAL_DATASET_ROOT`、`TAGPLT_MOVIE_ASSET_ROOT` 和 `TAGPLT_MOVIE_ASSET_EXTRA_ROOTS`。
 
 ## 网页搜索与影片热梗实验
 

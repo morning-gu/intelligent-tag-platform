@@ -51,14 +51,13 @@ def _build_spec(session, content_fixture, run_id: str, policy=None) -> Generatio
 
 @pytest.fixture
 def mtg_settings(tmp_path, monkeypatch):
-    """隔离 settings：mock 判定、输出根落临时目录、数据集指向空目录。
+    """隔离 settings：mock 判定、输出根落临时目录。
 
     审计落盘目录 = output_root/generation/audit（无 run 目录时的兜底，
     数据层重构 Task 2），读侧经 `_audit_dir(tmp_path)` 取同一路径。
     """
     settings = Settings(
         use_mock_llm=True,
-        dataset_root=str(tmp_path / "movienet"),
         output_root=str(tmp_path / "outputs"),
     )
     monkeypatch.setattr(mtg_pipeline, "get_settings", lambda: settings)
@@ -885,19 +884,6 @@ def test_open_judge_parse_failure_raises(session, content_fixture, mtg_settings,
 # ---- 关键帧装配 ----
 
 
-def _write_dataset(tmp_path, movie_id="tt0000001", story=None, frames=None):
-    root = tmp_path / "movienet"
-    ann = root / "annotation_data" / "annotation"
-    ann.mkdir(parents=True)
-    (ann / f"{movie_id}.json").write_text(
-        json.dumps({"story": story or []}), encoding="utf-8")
-    frames_dir = root / "frames" / "frames" / movie_id
-    frames_dir.mkdir(parents=True)
-    for name in frames or []:
-        (frames_dir / name).write_bytes(b"jpg")
-    return root
-
-
 def _scene_content(content_fixture, movie_id: str, count: int):
     """复制 fixture 的首场景成 count 个场景，场景 id 用 movie_id 前缀。"""
     content = content_fixture.model_copy(deep=True)
@@ -914,40 +900,22 @@ def _scene_content(content_fixture, movie_id: str, count: int):
     return content
 
 
-def test_plan_scene_frames_by_scene_id(tmp_path, content_fixture):
-    story = [
-        {"duration": [0, 60], "shot": [0, 2]},
-        {"duration": [120, 180], "shot": [3, 5]},
-    ]
-    frames = [f"shot_{i:04d}_img_0.jpg" for i in range(6)]
-    root = _write_dataset(tmp_path, "tt0000001", story, frames)
-    content = _scene_content(content_fixture, "tt0000001", 2)
-
-    plan = keyframes_mod.plan_scene_frames(content, str(root), per_scene=2,
-                                           max_frames=24)
-    assert len(plan["tt0000001_story_000"]) == 2
-    assert len(plan["tt0000001_story_001"]) == 2
-    assert all(p.exists() for paths in plan.values() for p in paths)
-
-
-def test_plan_scene_frames_caps_total(tmp_path, content_fixture):
-    story = [{"duration": [i * 60, i * 60 + 60], "shot": [i, i]}
-             for i in range(10)]
-    frames = [f"shot_{i:04d}_img_0.jpg" for i in range(10)]
-    root = _write_dataset(tmp_path, "tt0000002", story, frames)
-    content = _scene_content(content_fixture, "tt0000002", 10)
-
-    plan = keyframes_mod.plan_scene_frames(content, str(root), per_scene=2,
-                                           max_frames=6)
-    assert sum(len(v) for v in plan.values()) == 6
-    # 覆盖优先：每个场景先拿到 1 张
-    assert sum(1 for v in plan.values() if v) == 6
-
-
-def test_plan_scene_frames_missing_annotation_is_empty(tmp_path, content_fixture):
-    root = tmp_path / "empty"
-    root.mkdir()
-    assert keyframes_mod.plan_scene_frames(content_fixture, str(root)) == {}
+def test_plan_scene_frames_caps_per_scene_then_shares_total(tmp_path, content_fixture):
+    content = _scene_content(content_fixture, "tt0000001", 3)
+    first, second, missing = [scene.scene_id for scene in content.content.scenes]
+    frames = tmp_path / "frames"
+    frames.mkdir()
+    for scene_id in (first, second, "unused_scene"):
+        for i in (1, 2, 3):
+            (frames / f"{scene_id}_frame_{i}.jpg").touch()
+    available = keyframes_mod.plan_scene_frames(content, tmp_path, per_scene=2)
+    assert available == {
+        first: (frames / f"{first}_frame_1.jpg", frames / f"{first}_frame_2.jpg"),
+        second: (frames / f"{second}_frame_1.jpg", frames / f"{second}_frame_2.jpg"),
+        missing: (),
+    }
+    limited = keyframes_mod.plan_scene_frames(content, tmp_path, per_scene=2, max_frames=3)
+    assert limited == {first: available[first], second: available[second][:1], missing: ()}
 
 
 # ---- settings 透传（开放评测 per-run 副本的传递通路） ----

@@ -848,11 +848,9 @@ def _run_open_generation(spec: GenerationSpec, llm, embedder, judge_client,
     # 见 `eval/ablation.py` 的纪律说明。
     modalities = settings.mtg_modality_set
     frames = (timed_stage(
-        "frames", keyframes_mod.plan_scene_frames, contents, settings.dataset_root,
+        "frames", keyframes_mod.plan_scene_frames, contents, spec.asset_dir,
         per_scene=settings.mtg_frames_per_scene,
         max_frames=settings.mtg_max_frames,
-        movie_asset_root=settings.movie_asset_root,
-        extra_roots=settings.movie_asset_extra_roots,
     ) if "video" in modalities else {})
     spec.frames_by_scene = frames
     if modalities == {"video"} and not frames:
