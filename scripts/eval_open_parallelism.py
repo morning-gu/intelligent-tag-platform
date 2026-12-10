@@ -245,7 +245,7 @@ def main():
         os.environ["OPENAI_API_KEY"] = gateway.get("OPENAI_API_KEY") or "not-required"
         settings = Settings(
             _env_file=None,
-            dataset_root=str(dataset), eval_dataset_root=str(dataset),
+            dataset_root=str(dataset),
             output_root=str(root),
             llm_base_url_env="OPENAI_BASE_URL", llm_api_key_env="OPENAI_API_KEY",
             llm_model=MODEL, mtg_judge_model=MODEL, mtg_judge_enabled=True,

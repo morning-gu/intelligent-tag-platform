@@ -13,7 +13,7 @@
 - `get_open_eval`：app 级开放评测服务单例（同上，产物只写
   settings.open_eval_output_root，open-eval Task 6）；
 - `get_dataset_root_state`：数据集浏览根状态单例（Task 8：进程内 override、
-  重启回落 settings.eval_dataset_root；与评测侧闭环服务的 override 各持
+  重启回落 settings.dataset_root；与评测侧闭环服务的 override 各持
   一份互不串扰）；
 - `get_current_user` / `require_admin`（api/depends.py）：会话认证两级
   门槛（阶段 3 B2）。
@@ -221,10 +221,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.websearch_eval = WebSearchEvalService(
         app.state.llm, app.state.embedder, settings,
         dataset_root_owner=app.state.closed_eval)
-    # 数据集浏览根状态（Task 8）：app 级单例——进程内 override、重启回落
-    # settings.eval_dataset_root（数据集布局 data/<asset_id>/content.json 与
-    # MovieTags 同构）；与评测闭环服务的 override 互不串扰（各持一份）
-    app.state.dataset_root_state = DatasetRootState(settings.eval_dataset_root)
+    # 内容管理与评测共用启动默认值，各自保存前端选择的目录。
+    app.state.dataset_root_state = DatasetRootState(settings.dataset_root)
     app.state.closed_eval.busy_probe = (
         lambda: (app.state.open_eval.active_run_id_lockless()
                  or app.state.websearch_eval.active_run_id_lockless()))

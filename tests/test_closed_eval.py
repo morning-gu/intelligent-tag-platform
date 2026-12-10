@@ -365,7 +365,7 @@ def eval_setup(tmp_path, root, engine):
         # （服务体内零 DB，该参数零消费者）
         service = ClosedEvalService(
             llm, MOCK_EMBEDDER,
-            Settings(eval_dataset_root=dataset_root or root,
+            Settings(dataset_root=dataset_root or root,
                      output_root=str(tmp_path / "outputs")))
         made.append(service)
         return service

@@ -283,10 +283,10 @@ class ClosedEvalService:
 
     @property
     def effective_root(self) -> str:
-        """当前生效的数据集根：override 优先，回落 settings.eval_dataset_root。"""
+        """当前生效的数据集根：override 优先，回落 settings.dataset_root。"""
         return (self.dataset_root_override
                 if self.dataset_root_override is not None
-                else self.settings.eval_dataset_root)
+                else self.settings.dataset_root)
 
     def remember_library(self, library: TagLibrary) -> None:
         """记录「当前标签库」（进程内）：起跑传入的库快照。

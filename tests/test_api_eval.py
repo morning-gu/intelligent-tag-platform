@@ -33,7 +33,7 @@ llm-raw）：14 端点 + 错误映射 + app 装配；open-eval Task 6 追加开�
   misses lost_at 三键恒在，trace 缺失 → null（None≠0）。
 
 夹具：`_write_dataset`（来自 test_closed_eval.py）往
-client.app.state.settings.eval_dataset_root 写迷你 MovieTags（绝不扫
+client.app.state.settings.dataset_root 写迷你 MovieTags（绝不扫
 /cache/*）；激活 closed 模板由 Base.metadata.create_all 的 after_create
 钩子自动播种（Task 3 发现，无需手插）；评测库 = eval 根下 library.xlsx
 （`_eval_xlsx_bytes` 双表模板形制，与 gt 标签全集同 id 同名）——Task 10
@@ -106,7 +106,7 @@ def _seed_dataset_and_library(client: TestClient) -> Path:
       就调读侧端点的用例；
     - 激活 closed 模板由建表钩子自动播种（见模块 docstring），无需手插。
     """
-    root = Path(client.app.state.settings.eval_dataset_root)
+    root = Path(client.app.state.settings.dataset_root)
     _write_dataset(root)
     path = root / "library.xlsx"
     path.write_bytes(_eval_xlsx_bytes())
@@ -117,7 +117,7 @@ def _seed_dataset_and_library(client: TestClient) -> Path:
 
 def _library_xlsx_path(client: TestClient) -> str:
     """三路径输入用例的库文件路径（_seed_* 夹具写入 eval 根的 library.xlsx）。"""
-    return str(Path(client.app.state.settings.eval_dataset_root) / "library.xlsx")
+    return str(Path(client.app.state.settings.dataset_root) / "library.xlsx")
 
 
 def _start_run(client: TestClient, dataset: str = "emotion",
@@ -279,7 +279,7 @@ def test_start_run_three_path_inputs(client):
     """三路径给全：library_xlsx_path + gt_path + dataset_root → 起跑成功，
     meta 的 gt_path/dataset 口径如实记录。"""
     _seed_dataset_and_library(client)
-    root = client.app.state.settings.eval_dataset_root
+    root = client.app.state.settings.dataset_root
     gt = str(Path(root) / "gt" / "emotion.csv")
     r = _start_run(client, gt_path=gt, dataset_root=root)
     assert r.status_code == 200, r.text
@@ -326,7 +326,7 @@ def test_start_run_input_path_errors_422(client):
     _seed_dataset_and_library(client)
     r = _start_run(client, library_xlsx_path="/no/such/library.xlsx")
     assert r.status_code == 422 and "/no/such/library.xlsx" in r.json()["detail"]
-    bad = Path(client.app.state.settings.eval_dataset_root) / "bad-library.xlsx"
+    bad = Path(client.app.state.settings.dataset_root) / "bad-library.xlsx"
     bad.write_bytes(b"not-an-xlsx")
     r = _start_run(client, library_xlsx_path=str(bad))
     assert r.status_code == 422 and "header" in r.json()["detail"]
@@ -349,7 +349,7 @@ def test_start_run_gt_path_wins_over_dataset(client, tmp_path):
     标签，不再走扫描 404）；老调用只传 dataset 时按 root/gt/{dataset}.csv
     推导照常起跑。"""
     _seed_dataset_and_library(client)
-    root = Path(client.app.state.settings.eval_dataset_root)
+    root = Path(client.app.state.settings.dataset_root)
     # 1) gt_path 优先：指向 emotion.csv 的副本，dataset 给扫描不存在的 id
     gt = tmp_path / "renamed-gt.csv"
     gt.write_text((root / "gt" / "emotion.csv").read_text(encoding="utf-8"),
@@ -389,6 +389,7 @@ def test_start_run_dataset_root_request_priority(client, tmp_path):
     r = _start_run(client, dataset_root=str(root_c))
     assert r.status_code == 200, r.text
     run_id = r.json()["run_id"]
+    _await_busy_released(client.app.state.closed_eval)
     meta = _await_file(client, run_id, "meta.json").json()
     assert meta["dataset"]["gt_path"].startswith(str(root_c))
     # 请求字段只是一次性覆盖：生效根仍是 override（root_b）
@@ -400,7 +401,7 @@ def test_datasets_response_has_no_overlap_key(client):
     """交集口径退役（数据集列表优化 Task 2）：datasets 响应零库依赖——
     起跑（xlsx 库进入进程）前后都不含 library_overlap 键，列表与
     remember 的「当前标签库」状态无关。"""
-    root = Path(client.app.state.settings.eval_dataset_root)
+    root = Path(client.app.state.settings.dataset_root)
     _write_dataset(root)
     # 库文件就位但未起跑：库未进入进程
     (root / "library.xlsx").write_bytes(_eval_xlsx_bytes())
@@ -589,7 +590,7 @@ def test_dataset_root_default_and_switch(client, tmp_path):
     r = client.get(f"{_BASE}/dataset-root")
     assert r.status_code == 200
     body = r.json()
-    assert body["root"] == str(client.app.state.settings.eval_dataset_root)
+    assert body["root"] == str(client.app.state.settings.dataset_root)
     assert body["is_default"] is True
 
     # 第二个有效根（同构迷你数据集）→ 200；GET 反映且 is_default=False；
@@ -1261,7 +1262,7 @@ def _seed_open_dataset_and_library(client: TestClient) -> Path:
     """迷你 MovieTags + 含可扩展目录的评测库 xlsx（兼顾 closed 跨服务互斥
     与 open 生成）。库写 eval 根 library.xlsx（Task 10 三路径输入口径，
     DB 不灌评测库）。"""
-    root = Path(client.app.state.settings.eval_dataset_root)
+    root = Path(client.app.state.settings.dataset_root)
     _write_dataset(root)
     path = root / "library.xlsx"
     path.write_bytes(_eval_xlsx_bytes(
@@ -1292,7 +1293,7 @@ def test_open_dataset_endpoints_share_closed_state(client, tmp_path):
     # 默认态：open 与 closed 同读一个根、同 is_default
     r = client.get(f"{_OPEN}/dataset-root")
     assert r.status_code == 200
-    assert r.json() == {"root": str(client.app.state.settings.eval_dataset_root),
+    assert r.json() == {"root": str(client.app.state.settings.dataset_root),
                         "is_default": True}
     assert client.get(f"{_BASE}/dataset-root").json() == r.json()
     # closed 页设置 override → open 三别名全部跟随（共享状态）
@@ -1792,7 +1793,7 @@ def test_websearch_dataset_endpoints_share_closed_state(client, tmp_path):
     """dataset 三别名共享 closed override 状态（与 open 段同款）。"""
     _seed_dataset_and_library(client)
     assert client.get(f"{_WEBSEARCH}/dataset-root").json() == {
-        "root": str(client.app.state.settings.eval_dataset_root),
+        "root": str(client.app.state.settings.dataset_root),
         "is_default": True}
     root_b = tmp_path / "ds-websearch-b"
     root_b.mkdir()

@@ -343,7 +343,7 @@ def open_setup(tmp_path, root, engine, monkeypatch):
 
         monkeypatch.setattr(open_service, "load_assembly_context", _fake_load)
         settings = Settings(
-            eval_dataset_root=dataset_root or root,
+            dataset_root=dataset_root or root,
             output_root=str(tmp_path / "outputs"),
             **(settings_kwargs or {}))
         svc = OpenEvalService(llm, MOCK_EMBEDDER, settings,
@@ -361,7 +361,7 @@ def _closed_service(root: str, output_root: str,
                     llm=MOCK_LLM) -> ClosedEvalService:
     """闭环服务（互斥/owner 用例）：同根、临时输出根、可注入慢速 LLM。"""
     return ClosedEvalService(llm, MOCK_EMBEDDER,
-                             Settings(eval_dataset_root=root,
+                             Settings(dataset_root=root,
                                       output_root=output_root))
 
 
@@ -762,7 +762,7 @@ def test_effective_root_uses_owner_override(open_setup, root):
     svc, _ = open_setup(dataset_root_owner=closed_svc)
     assert svc.effective_root == "/cache/Other"
     svc2, _ = open_setup()
-    assert svc2.effective_root == root  # 无 owner → settings.eval_dataset_root
+    assert svc2.effective_root == root  # 无 owner → settings.dataset_root
 
 
 # ---------------------------------------------------------------- 零交集 / calibre
@@ -853,7 +853,7 @@ def test_rereview_reuses_snapshot_without_produce(open_setup):
     # 换评审替身为失败 → rereview 后评审失败但产出保留，produce 不重跑
     before = (d / "report.json").read_bytes()
     # 重评读取原材料快照。当前根目录切换也不影响。
-    svc.settings.eval_dataset_root = str(d / "missing-dataset")
+    svc.settings.dataset_root = str(d / "missing-dataset")
     svc._review_client = _ReviewFailStub()
     svc._review_client.model = "new-review-model"
     out = svc.rereview(run_id)

@@ -51,14 +51,13 @@ def _build_spec(session, content_fixture, run_id: str, policy=None) -> Generatio
 
 @pytest.fixture
 def mtg_settings(tmp_path, monkeypatch):
-    """隔离 settings：mock 判定、输出根落临时目录、数据集指向空目录。
+    """隔离 settings：mock 判定、输出根落临时目录。
 
     审计落盘目录 = output_root/generation/audit（无 run 目录时的兜底，
     数据层重构 Task 2），读侧经 `_audit_dir(tmp_path)` 取同一路径。
     """
     settings = Settings(
         use_mock_llm=True,
-        dataset_root=str(tmp_path / "movienet"),
         output_root=str(tmp_path / "outputs"),
     )
     monkeypatch.setattr(mtg_pipeline, "get_settings", lambda: settings)
