@@ -883,17 +883,17 @@ def test_movies_default_grid_when_meta_missing(client):
 
 def test_movies_run_dir_guard(client):
     """run_id 路径守卫（同 files 端点守卫模式）：越界形态 run_id → 404。
-    `..%2F` 解码后含 / 路由段即不匹配；反斜杠/绝对路径形态能进端点、被
-    `_run_dir` 守卫拒——这两种断言 detail 含「不存在」（守卫 404，非
-    路由裸 Not Found）。"""
+    `..%2F` 解码后含 / 路由段即不匹配；反斜杠/绝对路径形态能进端点
+    （Linux 上是单段目录名，`_run_dir` 不拦），走 rows 回落分支——这两种
+    断言 detail 含「单片明细」（回落 404，非路由裸 Not Found）。"""
     _seed_dataset_and_library(client)
     assert client.get(f"{_BASE}/runs/..%2Fescape/movies").status_code == 404
     r = client.get(f"{_BASE}/runs/..%5Cescape/movies")
-    assert r.status_code == 404 and "不存在" in r.json()["detail"]
+    assert r.status_code == 404 and "单片明细" in r.json()["detail"]
     r2 = client.get(f"{_BASE}/runs/..%5Cescape/movies/tt0000001")
-    assert r2.status_code == 404 and "不存在" in r2.json()["detail"]
+    assert r2.status_code == 404 and "单片明细" in r2.json()["detail"]
     r3 = client.get(f"{_BASE}/runs/C:%5CWindows%5Ctemp/movies")
-    assert r3.status_code == 404 and "不存在" in r3.json()["detail"]
+    assert r3.status_code == 404 and "单片明细" in r3.json()["detail"]
 
 
 # ---------------------------------------------------------------- θ 可调（增补 2026-11-22）
@@ -1138,9 +1138,9 @@ def test_llm_raw_guards(client):
     _seed_dataset_and_library(client)
     _write_movies_run(client)  # 有 raw 行、无 llm_raw 文件
     base = f"{_BASE}/runs/{_MOVIES_RUN}/movies"
-    # run 越界（守卫 404 非 500）
+    # run 越界（守卫 404 非 500；先过 _movies_read 抬「无单片明细」404）
     r = client.get(f"{_BASE}/runs/..%5Cescape/movies/tt0000001/llm-raw")
-    assert r.status_code == 404 and "原始输出" in r.json()["detail"]
+    assert r.status_code == 404 and "单片明细" in r.json()["detail"]
     # tt 白名单外：点号进端点被正则拒；%2F 路由不匹配 → 裸 404
     r2 = client.get(f"{base}/tt0000001.json/llm-raw")
     assert r2.status_code == 404 and "原始输出" in r2.json()["detail"]
