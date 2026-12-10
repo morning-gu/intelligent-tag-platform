@@ -117,7 +117,7 @@ def test_open_eval_only_passes_reference_tags_to_the_matching_film_request(tmp_p
 def test_reference_cli_preserves_task_scope_and_options(tmp_path, monkeypatch, use_config):
     from scripts import eval_open_film_references as cli
     from tagplatform.services.eval.open_service import DEFAULT_CONCURRENCY
-    from tagplatform.services.tags.library import DIR_DYNAMIC, Directory
+    from tagplatform.services.tags.library_xlsx import library_from_xlsx
     from tagplatform.settings import Settings
 
     similarities = tmp_path / "similarity.json"
@@ -125,17 +125,19 @@ def test_reference_cli_preserves_task_scope_and_options(tmp_path, monkeypatch, u
         "dataset_root": str(tmp_path), "holdout_ids": ["target"], "reference_ids": ["source"],
         "rankings": {"target": [["source", 0.95]]},
     }), encoding="utf-8")
-    (tmp_path / "movietags-qr1.xlsx").touch()
+    workbook = Path("docs/movietags-qr1.xlsx").read_bytes()
+    (tmp_path / "movietags-qr1.xlsx").write_bytes(workbook)
+    baseline = library_from_xlsx(workbook)
+    theme, mood = baseline.open_generation_dirs(None)[:2]
+    catalog = next(d for d in baseline.dirs() if d.dir_type == "dir_static")
+    first_tag = baseline.tags_in_dirs([theme.dir_id])[0]
+    second_tag = baseline.tags_in_dirs([mood.dir_id])[0]
     (tmp_path / "gt").mkdir()
     (tmp_path / "gt" / "qr1-scores.csv").write_text(
-        "movieId,tagId,relevance\nsource,1,1\nsource,2,1\n", encoding="utf-8")
-    library = TagLibrary(
-        [Directory("theme", "题材", DIR_DYNAMIC), Directory("mood", "氛围", DIR_DYNAMIC),
-         Directory("catalog", "固定库")],
-        [TagDef("1", "theme", "冒险"), TagDef("2", "mood", "紧张")])
+        f"movieId,tagId,relevance\nsource,{first_tag.tag_id},1\nsource,{second_tag.tag_id},1\n",
+        encoding="utf-8")
     settings = Settings(output_root=str(tmp_path), use_mock_llm=True, use_mock_embedder=True)
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
-    monkeypatch.setattr(cli, "library_from_xlsx", lambda _: library)
     service = Mock()
     service.start.return_value = "test-run"
     monkeypatch.setattr(cli, "OpenEvalService", lambda *_: service)
@@ -143,11 +145,12 @@ def test_reference_cli_preserves_task_scope_and_options(tmp_path, monkeypatch, u
     run_dir.mkdir(parents=True)
     (run_dir / "meta.json").write_text('{"status":"succeeded"}', encoding="utf-8")
     argv = ["eval_open_film_references.py", "run", "--similarities", str(similarities),
-            "--min-similarity", "0.7", "--directory", "题材"]
+            "--min-similarity", "0.7", "--directory", theme.dir_name]
     if use_config:
         config = tmp_path / "baseline.json"
         config.write_text(json.dumps({
-            "movies": {"mode": "all"}, "policy": {"dir_ids": ["theme", "catalog"], "min_confidence": 0.85},
+            "movies": {"mode": "all"},
+            "policy": {"dir_ids": [theme.dir_id, catalog.dir_id], "min_confidence": 0.85},
             "modalities": ["dialogue"], "generation_batch": {"scenes": 2, "directories": 3},
             "concurrency": 2, "web_memes_enabled": True, "web_memes_provider": "bocha",
         }), encoding="utf-8")
@@ -156,9 +159,9 @@ def test_reference_cli_preserves_task_scope_and_options(tmp_path, monkeypatch, u
     assert cli.main() == 0
     args, kwargs = service.start.call_args
     assert args == ({"mode": "custom", "ids": ["target"]},)
-    assert kwargs["film_reference_tags"] == {"target": {"theme": ("冒险",)}}
+    assert kwargs["film_reference_tags"] == {"target": {theme.dir_id: (first_tag.tag_name,)}}
     policy = kwargs["policy"]
-    assert policy.dir_ids == (["theme", "catalog"] if use_config else [])
+    assert policy.dir_ids == ([theme.dir_id, catalog.dir_id] if use_config else [])
     assert policy.min_confidence == (0.85 if use_config else 0.7)
     assert policy.web_memes_enabled is (True if use_config else None)
     assert policy.web_memes_provider == ("bocha" if use_config else None)

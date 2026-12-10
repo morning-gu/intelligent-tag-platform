@@ -391,6 +391,10 @@ class OpenEvalService:
             library=library)
         if context.library is None:
             raise EvalValidationError("标签库未就绪，无法启动开放评测")
+        missing_dirs = [dir_id for dir_id in context.policy.dir_ids
+                        if context.library.directory(dir_id) is None]
+        if missing_dirs:
+            raise EvalValidationError(f"当前工作簿找不到目录 ID：{', '.join(missing_dirs)}。请重新选择目录")
         web_memes_enabled = context.policy.web_memes_enabled is True
         web_memes_provider = context.policy.web_memes_provider
         if web_memes_enabled and web_memes_provider is None:

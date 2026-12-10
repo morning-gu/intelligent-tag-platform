@@ -1457,6 +1457,9 @@ def test_open_run_applies_same_generation_policy_as_a_production_task(client):
     policy = {"dir_ids": ["dir_open_eval"]}
     rejected = _open_start_run(client, policy={"max_tags": 10})
     assert rejected.status_code == 422, rejected.text
+    stale = _open_start_run(client, policy={"dir_ids": ["dir_open_eval", "dir_old_random"]})
+    assert stale.status_code == 400
+    assert "dir_old_random" in stale.json()["detail"]
 
     response = _open_start_run(
         client, movies={"mode": "custom", "ids": ["tt0000001"]},
