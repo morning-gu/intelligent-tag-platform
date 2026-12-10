@@ -55,6 +55,25 @@ Expected: 全部 PASS（0 failed）
 
 `git add tests/test_api_eval.py && git commit -m "test(eval): 修复 movies/llm-raw 守卫用例的过期文案断言"`
 
+### Task 1b: registry mtg 组补齐 4 常量（计划修订，Ruling 1）
+
+**Files:**
+- Modify: `src/tagplatform/capabilities/prompts/registry.py:15-19,56-72`
+
+**Interfaces:**
+- Consumes: `tagplatform.capabilities.prompts.mtg` 中已存在但 registry 未收录的 4 个公开常量：`BATCH_FILM_GENERATION_RULES`、`BATCH_GENERATION_OUTPUT`、`BATCH_SCENE_GENERATION_RULES`、`SEMANTIC_DEDUP_PROMPT`
+- Produces: `list_prompt_registry()` 的 mtg 组收录全部 mtg 公开常量（test_registry_covers_all_central_constants 由红转绿）
+
+- [ ] **Step 1: 补 import 与条目**
+
+registry.py 的 mtg import 块加 4 个常量；mtg 组 items 各加一条 `{"name": ..., "text": ...}`（BATCH_SCENE_GENERATION_RULES 放 SCENE_GENERATION_TEMPLATE 之后、BATCH_FILM_GENERATION_RULES 放 FILM_GENERATION_TEMPLATE 之后、BATCH_GENERATION_OUTPUT 与 SEMANTIC_DEDUP_PROMPT 放组尾；测试按集合比较，顺序不严格）。
+
+- [ ] **Step 2: 验证 + Commit**
+
+Run: `PYTHONPATH=src .venv/bin/python -m pytest tests/test_prompts.py -q`
+Expected: PASS（原红用例转绿）
+Commit: `fix(prompts): registry 补齐 mtg 批量生成与语义去重四常量`
+
 ### Task 2: settings 死配置 + api/schemas.py + vectors.search_similar
 
 **Files:**
@@ -276,7 +295,7 @@ Commit: `chore: 清理 runtime 残留目录并下架已完成的一次性迁移�
 - [ ] **Step 1: 全量测试**
 
 Run: `PYTHONPATH=src .venv/bin/python -m pytest tests/ -q`
-Expected: 全绿（约 4 分钟；对照 Task 1 基线，用例数减约 20 —— 死测试 8 + 同步导入 6 + 注册表 6 处上下）
+Expected: 除 1 个豁免项外全绿（豁免：test_llm_client.py::test_openai_lazy_import_red_line——全套跑时的跨文件 sys.modules 顺序污染，main 预存瑕疵、非本计划引入，见台账 Ruling 2；基线为 4 failed → 目标 1 failed 且仅此豁免项；用例数对照 Task 1 基线减约 20）
 
 - [ ] **Step 2: 跑一次被删模块的引用终检**
 
