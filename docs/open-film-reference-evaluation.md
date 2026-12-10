@@ -8,10 +8,10 @@
 & .venv/Scripts/python.exe scripts/eval_open_film_references.py probe --dataset-root "<MovieTagsV2_new>" --embedding-model "<bge-m3>" --output data/open-film-references/similarity.json
 ```
 
-确定阈值后才启动生成。用实际阈值替换 `<相似度阈值>`。可重复传 `--directory` 选择二阶段目录，缺省时选 QR1 全部可用于二阶段的目录。
+确定阈值后才启动生成。用实际阈值替换 `<相似度阈值>`。`--run-config` 可直接读取基线使用的开放评测启动请求 JSON（与 `POST /api/v1/eval/open/runs` 同格式）。实验固定使用相似度文件中的数据集和留出影片、该数据集的 QR1 词典；其余设置沿用请求中的目录 ID、置信度、模态、合批参数、热梗搜索开关与供应商、并发数。省略配置时使用普通开放评测的默认值，其中空目录范围表示全库。显式传入 `--concurrency` 可覆盖并发数。
 
 ```powershell
-& .venv/Scripts/python.exe scripts/eval_open_film_references.py run --similarities data/open-film-references/similarity.json --min-similarity <相似度阈值> --top-k 5
+& .venv/Scripts/python.exe scripts/eval_open_film_references.py run --similarities data/open-film-references/similarity.json --min-similarity <相似度阈值> --top-k 5 --run-config "<基线启动请求.json>"
 ```
 
-相似度严格大于阈值且排在前 K 的影片进入参考。脚本从 `gt/qr1-scores.csv` 取严格大于 0.8 的标签，以原标签 ID 去重后按 `movietags-qr1.xlsx` 的目录归组。二阶段每次请求只获得当前目录的标签。评测沿用原开放生成、Judge 和开放复评。每次请求实际看到的参考标签记录在影片审计的 `runs[].requests[].reference_tags` 中。运行目录里的 `film_references.json` 保存近邻与筛选参数。
+相似度严格大于阈值且排在前 K 的影片进入参考。脚本从 `gt/qr1-scores.csv` 取严格大于 0.8 的标签，以原标签 ID 去重后按 `movietags-qr1.xlsx` 的目录归组。二阶段每次请求只获得本次生成目录的参考标签。若只想给部分目录提供参考，可重复传 `--directory <目录名称>`；生成和库内对齐的范围始终由基线的 `policy.dir_ids` 决定。评测沿用原开放生成、Judge 和开放复评。每次请求实际看到的参考标签记录在影片审计的 `runs[].requests[].reference_tags` 中。运行目录里的 `film_references.json` 保存近邻与筛选参数。

@@ -1,4 +1,9 @@
 """相似影片筛选和历史标签作为参考的实验契约。"""
+import json
+import sys
+from pathlib import Path
+from unittest.mock import Mock
+
 import numpy as np
 import pytest
 
@@ -63,8 +68,6 @@ def test_collect_gt_uses_strict_threshold_and_only_deduplicates_ids(tmp_path):
 
 
 def test_open_eval_only_passes_reference_tags_to_the_matching_film_request(tmp_path, content_fixture):
-    import json
-
     from tagplatform.capabilities.embed.embedding import MockEmbedder
     from tagplatform.capabilities.llm.mock import MockLLMClient
     from tagplatform.services.eval.open_service import OpenEvalService
@@ -108,3 +111,57 @@ def test_open_eval_only_passes_reference_tags_to_the_matching_film_request(tmp_p
     assert [call for call, text in model.requests.items() if "相似片标签" in text] == [
         f"{run_id}:first:film-dir-001",
     ]
+
+
+@pytest.mark.parametrize("use_config", [False, True])
+def test_reference_cli_preserves_task_scope_and_options(tmp_path, monkeypatch, use_config):
+    from scripts import eval_open_film_references as cli
+    from tagplatform.services.eval.open_service import DEFAULT_CONCURRENCY
+    from tagplatform.services.tags.library import DIR_DYNAMIC, Directory
+    from tagplatform.settings import Settings
+
+    similarities = tmp_path / "similarity.json"
+    similarities.write_text(json.dumps({
+        "dataset_root": str(tmp_path), "holdout_ids": ["target"], "reference_ids": ["source"],
+        "rankings": {"target": [["source", 0.95]]},
+    }), encoding="utf-8")
+    (tmp_path / "movietags-qr1.xlsx").touch()
+    (tmp_path / "gt").mkdir()
+    (tmp_path / "gt" / "qr1-scores.csv").write_text(
+        "movieId,tagId,relevance\nsource,1,1\nsource,2,1\n", encoding="utf-8")
+    library = TagLibrary(
+        [Directory("theme", "题材", DIR_DYNAMIC), Directory("mood", "氛围", DIR_DYNAMIC),
+         Directory("catalog", "固定库")],
+        [TagDef("1", "theme", "冒险"), TagDef("2", "mood", "紧张")])
+    settings = Settings(output_root=str(tmp_path), use_mock_llm=True, use_mock_embedder=True)
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(cli, "library_from_xlsx", lambda _: library)
+    service = Mock()
+    service.start.return_value = "test-run"
+    monkeypatch.setattr(cli, "OpenEvalService", lambda *_: service)
+    run_dir = Path(settings.open_eval_output_root) / "test-run"
+    run_dir.mkdir(parents=True)
+    (run_dir / "meta.json").write_text('{"status":"succeeded"}', encoding="utf-8")
+    argv = ["eval_open_film_references.py", "run", "--similarities", str(similarities),
+            "--min-similarity", "0.7", "--directory", "题材"]
+    if use_config:
+        config = tmp_path / "baseline.json"
+        config.write_text(json.dumps({
+            "movies": {"mode": "all"}, "policy": {"dir_ids": ["theme", "catalog"], "min_confidence": 0.85},
+            "modalities": ["dialogue"], "generation_batch": {"scenes": 2, "directories": 3},
+            "concurrency": 2, "web_memes_enabled": True, "web_memes_provider": "bocha",
+        }), encoding="utf-8")
+        argv.extend(["--run-config", str(config)])
+    monkeypatch.setattr(sys, "argv", argv)
+    assert cli.main() == 0
+    args, kwargs = service.start.call_args
+    assert args == ({"mode": "custom", "ids": ["target"]},)
+    assert kwargs["film_reference_tags"] == {"target": {"theme": ("冒险",)}}
+    policy = kwargs["policy"]
+    assert policy.dir_ids == (["theme", "catalog"] if use_config else [])
+    assert policy.min_confidence == (0.85 if use_config else 0.7)
+    assert policy.web_memes_enabled is (True if use_config else None)
+    assert policy.web_memes_provider == ("bocha" if use_config else None)
+    assert kwargs["modalities"] == (["dialogue"] if use_config else None)
+    assert kwargs["generation_batch"] == ((2, 3) if use_config else None)
+    assert kwargs["concurrency"] == (2 if use_config else DEFAULT_CONCURRENCY)

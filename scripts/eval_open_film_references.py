@@ -9,6 +9,7 @@ import json
 import math
 from pathlib import Path
 
+from tagplatform.api.routers.eval import StartOpenRunRequest
 from tagplatform.capabilities.embed.embedding import LocalEmbedder, build_embedder
 from tagplatform.capabilities.llm.client import make_llm_client
 from tagplatform.services.content.dataset import DatasetReader
@@ -17,7 +18,6 @@ from tagplatform.services.eval.film_references import (
     split_reference_movies,
 )
 from tagplatform.services.eval.open_service import OpenEvalService
-from tagplatform.services.generation.base import GenerationPolicy
 from tagplatform.services.tags.library import SCOPE_CONTENT
 from tagplatform.services.tags.library_xlsx import library_from_xlsx
 from tagplatform.settings import get_settings
@@ -67,9 +67,15 @@ def run(args: argparse.Namespace) -> int:
         rankings, min_similarity=args.min_similarity, top_k=args.top_k)
     xlsx = root / "movietags-qr1.xlsx"
     gt_path = root / "gt" / "qr1-scores.csv"
+    config = json.loads(args.run_config.read_text(encoding="utf-8-sig")) if args.run_config else {}
+    config.update(movies={"mode": "custom", "ids": holdout}, dataset_root=str(root),
+                  library_xlsx_path=str(xlsx))
+    if args.concurrency is not None:
+        config["concurrency"] = args.concurrency
+    request = StartOpenRunRequest.model_validate(config)
+    options = request.start_options()
     library = library_from_xlsx(xlsx.read_bytes())
-    references = collect_film_reference_tags(neighbors, gt_path, library)
-    directories = [directory for directory in library.open_generation_dirs(None)
+    directories = [directory for directory in library.open_generation_dirs(options["policy"].dir_ids)
                    if library.scope_of(directory.dir_id) == SCOPE_CONTENT]
     if args.directory is not None:
         requested = set(args.directory)
@@ -77,14 +83,15 @@ def run(args: argparse.Namespace) -> int:
         missing = requested - {directory.dir_name for directory in directories}
         if missing:
             raise ValueError(f"找不到可用于二阶段的目录：{', '.join(sorted(missing))}")
-    if not directories:
-        raise ValueError("标签词典没有二阶段可用目录")
-    dir_ids = [directory.dir_id for directory in directories]
+    dir_ids = {directory.dir_id for directory in directories}
+    references = {
+        asset_id: {key: tags for key, tags in by_dir.items() if key in dir_ids}
+        for asset_id, by_dir in collect_film_reference_tags(neighbors, gt_path, library).items()
+    }
     settings = get_settings()
     service = OpenEvalService(make_llm_client(settings), build_embedder(settings), settings)
     run_id = service.start(
-        {"mode": "custom", "ids": holdout}, dataset_root=str(root),
-        concurrency=args.concurrency, library=library, policy=GenerationPolicy(dir_ids=dir_ids),
+        request.movies.model_dump(), dataset_root=str(root), library=library, **options,
         film_reference_tags=references, wait=True,
     )
     run_dir = Path(settings.open_eval_output_root) / run_id
@@ -94,10 +101,7 @@ def run(args: argparse.Namespace) -> int:
         "min_similarity": args.min_similarity, "top_k": args.top_k, "min_relevance": 0.8,
         "holdout_ids": holdout, "reference_ids": data["reference_ids"], "matches": neighbors,
         "directories": {directory.dir_id: library.path_of(directory.dir_id) for directory in directories},
-        "reference_tags": {
-            asset_id: {key: by_dir[key] for key in dir_ids if key in by_dir}
-            for asset_id, by_dir in references.items()
-        },
+        "reference_tags": references,
     })
     status = json.loads((run_dir / "meta.json").read_text(encoding="utf-8"))["status"]
     print(f"开放评测 {status}，产物目录 {run_dir.resolve()}")
@@ -116,8 +120,9 @@ def main() -> int:
     run_parser.add_argument("--similarities", type=Path, required=True)
     run_parser.add_argument("--min-similarity", type=float, required=True)
     run_parser.add_argument("--top-k", type=int, default=5)
-    run_parser.add_argument("--directory", action="append", help="可重复传入的二阶段目录名称")
-    run_parser.add_argument("--concurrency", type=int, default=1)
+    run_parser.add_argument("--run-config", type=Path, help="开放评测启动请求 JSON，沿用其中的任务配置")
+    run_parser.add_argument("--directory", action="append", help="仅向指定二阶段目录提供参考，可重复")
+    run_parser.add_argument("--concurrency", type=int, help="覆盖本次评测的并发数")
     args = parser.parse_args()
     if args.command == "probe":
         probe(args)
