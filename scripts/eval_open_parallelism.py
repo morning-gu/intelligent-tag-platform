@@ -18,7 +18,6 @@ from dotenv import dotenv_values
 from tagplatform.capabilities.embed import build_embedder
 from tagplatform.capabilities.llm.client import make_llm_client
 from tagplatform.services.content.dataset import DatasetReader
-from tagplatform.services.eval.dataset import usable_movies_from_gt
 from tagplatform.services.eval.open_service import OpenEvalService
 from tagplatform.services.generation.base import GenerationPolicy
 from tagplatform.services.generation.open.mtg.keyframes import plan_scene_frames
@@ -29,7 +28,6 @@ from tagplatform.settings import Settings
 
 MODEL = "Qwen3.8-27B"
 EMBEDDING = "bge-m3"
-DATASET = "genome-scores"
 MOVIES = (
     "tt0120890", "tt1454468", "tt0086879", "tt0109686", "tt1186367", "tt0120660",
     "tt0120902", "tt0117060", "tt0126886", "tt0117500", "tt1907668", "tt0163025",
@@ -131,9 +129,9 @@ def gateway_problem(run_dir, rows):
     return None
 
 
-def execute(service, entry, policy, library, gt_path, update):
-    run_id = service.start(DATASET, {"mode": "custom", "ids": list(MOVIES)},
-                           library=library, gt_path=str(gt_path),
+def execute(service, entry, policy, library, update):
+    run_id = service.start({"mode": "custom", "ids": list(MOVIES)},
+                           library=library,
                            concurrency=entry["concurrency"], policy=policy,
                            generation_batch=(entry["j"], entry["k"]))
     entry["run_id"] = run_id
@@ -235,10 +233,6 @@ def main():
         update("preparing")
         workbook = args.workbook.resolve(strict=True)
         dataset = args.dataset_root.resolve(strict=True)
-        gt_path = dataset / "gt" / f"{DATASET}.csv"
-        available = usable_movies_from_gt(str(dataset), str(gt_path))
-        if set(MOVIES) - set(available):
-            raise ValueError("固定片单与数据集的可评影片不一致")
 
         gateway = dotenv_values(".env")
         os.environ["OPENAI_BASE_URL"] = gateway["OPENAI_BASE_URL"]
@@ -275,8 +269,7 @@ def main():
         manifest = {
             "source_commit": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
             "workbook": str(workbook), "workbook_sha256": digest(workbook),
-            "dataset_root": str(dataset), "dataset_selector": DATASET,
-            "dataset_selector_sha256": digest(gt_path),
+            "dataset_root": str(dataset),
             "movies": movies,
             "web_memes_enabled": False, "tasks": entries,
             "settings": {key: value for key, value in settings.model_dump().items()
@@ -286,7 +279,7 @@ def main():
         }
         if library_archive is not None:
             previous = read_json(root / "manifest.json")
-            for key in ("workbook_sha256", "dataset_selector_sha256", "movies", "settings"):
+            for key in ("workbook_sha256", "movies", "settings"):
                 if previous[key] != manifest[key]:
                     raise RuntimeError(f"接续实验时原配置已变化：{key}")
             if library_archive["sha256"] != manifest["workbook_sha256"]:
@@ -305,7 +298,7 @@ def main():
             )
             for entry in entries:
                 if entry["concurrency"] == count and entry["status"] == "pending":
-                    execute(service, entry, policy, library, gt_path, update)
+                    execute(service, entry, policy, library, update)
         update("succeeded")
     except Exception as exc:
         update("paused", error=str(exc))

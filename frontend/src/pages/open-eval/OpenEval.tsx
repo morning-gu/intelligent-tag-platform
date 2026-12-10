@@ -22,7 +22,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError } from '../../api/client'
 import { fetchTagDirectoryOptions } from '../../api/directoryOptions'
 import { listRuns } from '../../api/eval'
-import type { DatasetInfo, MovieRef, MovieSelection, RunStatus } from '../../api/eval'
+import type { MovieRef, MovieSelection, RunStatus } from '../../api/eval'
 import { formatTime } from '../../api/time'
 import OpenEvalReportView from '../../components/OpenEvalReport'
 import OpenGenerationBatchFields, {
@@ -37,7 +37,6 @@ import {
   deleteOpenRun,
   getOpenDatasetRoot,
   getOpenReport,
-  listOpenDatasets,
   listOpenMovies,
   listOpenRuns,
   setOpenDatasetRoot,
@@ -76,7 +75,6 @@ const STATUS_COLORS: Record<string, string> = {
 }
 
 interface OpenEvalFormValues {
-  dataset: string
   movieMode: MovieSelection['mode']
   ids?: string[]
   concurrency?: number
@@ -133,8 +131,6 @@ const columns: NonNullable<TableProps<OpenRunSummary>['columns']> = [
 ]
 
 export default function OpenEval() {
-  const [datasets, setDatasets] = useState<DatasetInfo[]>([])
-  const [datasetsError, setDatasetsError] = useState<string | null>(null)
   const [runs, setRuns] = useState<OpenRunSummary[]>([])
   const [runsLoading, setRunsLoading] = useState(false)
   const [runsError, setRunsError] = useState<string | null>(null)
@@ -196,7 +192,6 @@ export default function OpenEval() {
   const [directoryOptions, setDirectoryOptions] = useState<{ value: string; label: string }[]>([])
   const [directoriesLoading, setDirectoriesLoading] = useState(false)
   const movieMode = Form.useWatch('movieMode', createForm)
-  const datasetId = Form.useWatch('dataset', createForm)
 
   const stopPolling = useCallback(() => {
     if (pollTimerRef.current !== null) {
@@ -294,12 +289,10 @@ export default function OpenEval() {
       message.success('数据集根已应用')
       setEffectiveRoot(info.root)
       setRootPopoverOpen(false)
-      try {
-        const rows = await listOpenDatasets()
-        setDatasets(rows)
-        setDatasetsError(null)
-      } catch (err) {
-        setDatasetsError(err instanceof Error ? err.message : '数据集列表加载失败')
+      setRootInput(info.root)
+      if (info.root !== effectiveRoot) {
+        setMovies([])
+        createForm.setFieldValue('ids', undefined)
       }
     } catch (err) {
       message.error(err instanceof Error ? err.message : '数据集根应用失败')
@@ -310,19 +303,6 @@ export default function OpenEval() {
 
   useEffect(() => {
     let cancelled = false
-    async function loadDatasets() {
-      try {
-        const rows = await listOpenDatasets()
-        if (!cancelled) {
-          setDatasets(rows)
-          setDatasetsError(null)
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setDatasetsError(err instanceof Error ? err.message : '数据集列表加载失败')
-        }
-      }
-    }
     async function loadRunsAndAdopt() {
       const rows = await refreshRuns()
       if (cancelled) return
@@ -341,7 +321,6 @@ export default function OpenEval() {
         beginPolling(running.run_id)
       }
     }
-    void loadDatasets()
     void loadRunsAndAdopt()
     return () => {
       cancelled = true
@@ -350,14 +329,14 @@ export default function OpenEval() {
   }, [beginPolling, refreshRuns, stopPolling])
 
   useEffect(() => {
-    if (movieMode !== 'custom' || datasetId === undefined) return
+    if (!createOpen || movieMode !== 'custom' || !effectiveRoot) return
     let cancelled = false
     queueMicrotask(() => {
       if (cancelled) return
       void (async () => {
         setMoviesLoading(true)
         try {
-          const rows = await listOpenMovies(datasetId)
+          const rows = await listOpenMovies(effectiveRoot)
           if (!cancelled) setMovies(rows)
         } catch (err) {
           if (!cancelled) message.error(err instanceof Error ? err.message : '影片清单加载失败')
@@ -369,7 +348,7 @@ export default function OpenEval() {
     return () => {
       cancelled = true
     }
-  }, [datasetId, movieMode])
+  }, [createOpen, effectiveRoot, movieMode])
 
   async function loadDirectories() {
     if (directoryOptions.length || directoriesLoading) return
@@ -383,19 +362,20 @@ export default function OpenEval() {
     }
   }
 
+  const canStart = !!effectiveRoot && rootInput.trim() === effectiveRoot &&
+    activeRun === null && closedBusyRunId === null
+
   async function handleStart(values: OpenEvalFormValues) {
-    if (activeRun !== null || closedBusyRunId !== null) return
+    if (!canStart || !effectiveRoot) return
     const selection: MovieSelection =
       values.movieMode === 'custom'
         ? { mode: 'custom', ids: values.ids ?? [] }
         : { mode: values.movieMode }
     const req: StartOpenRunRequest = {
-      dataset: values.dataset,
       movies: selection,
       library_xlsx_path: values.library_xlsx_path.trim(),
+      dataset_root: effectiveRoot,
     }
-    const root = rootInput.trim()
-    if (root) req.dataset_root = root
     if (values.concurrency !== undefined && values.concurrency !== null) {
       req.concurrency = values.concurrency
     }
@@ -482,8 +462,6 @@ export default function OpenEval() {
       void openReport(runId)
     }
   }
-
-  const datasetOptions = datasets.map((d) => ({ value: d.id, label: d.id }))
 
   const busyHint =
     activeRun !== null
@@ -649,14 +627,6 @@ export default function OpenEval() {
         onCancel={() => setCreateOpen(false)}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          {datasetsError !== null && (
-            <Alert
-              type="error"
-              showIcon
-              title="数据集列表加载失败"
-              description={datasetsError}
-            />
-          )}
           {startError !== null && (
             <Alert
               type="error"
@@ -694,18 +664,6 @@ export default function OpenEval() {
             layout="vertical"
             onFinish={(values) => void handleStart(values)}
           >
-            <Form.Item
-              name="dataset"
-              label="数据集"
-              rules={[{ required: true, message: '请选择评测数据集' }]}
-            >
-              <Select
-                aria-label="数据集"
-                options={datasetOptions}
-                placeholder="选择评测数据集"
-                onChange={() => createForm.setFieldValue('ids', undefined)}
-              />
-            </Form.Item>
             <Form.Item
               name="library_xlsx_path"
               label="标签库 xlsx 路径"
@@ -774,7 +732,7 @@ export default function OpenEval() {
                 type="primary"
                 htmlType="submit"
                 loading={submitting}
-                disabled={activeRun !== null || closedBusyRunId !== null}
+                disabled={!canStart}
               >
                 起跑
               </Button>

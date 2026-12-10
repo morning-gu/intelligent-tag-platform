@@ -194,7 +194,7 @@ def load_gt_file(gt_path: str) -> dict[str, dict[str, float]]:
 
 
 def usable_movies_from_gt(root: str, gt_path: str) -> list[str]:
-    """gt 文件 → usable 片清单（open/websearch 起跑的显式 gt 口径：无 gt
+    """gt 文件 → usable 片清单（联网搜索显式 gt 口径：无 gt
     分值语义，只取影片清单）；文件不存在/畸形 → ValueError 带路径。"""
     table = _read_gt_table(gt_path)
     if table is None:

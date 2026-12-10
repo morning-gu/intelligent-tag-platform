@@ -1,11 +1,11 @@
 """评测 admin API 薄路由：闭环 `/api/v1/eval/closed`（14 端点）+ 开放
-`/api/v1/eval/open`（11 端点，open-eval Task 6）+ 联网搜索
+`/api/v1/eval/open`+ 联网搜索
 `/api/v1/eval/websearch`（10 端点，produce 统计型），全部仅 admin。
 
 接入层只做协议转换：请求模型声明校验（mode 词表外 / 类型不符 → 422 自动）
 → Depends 注入（admin 门槛 require_admin、ClosedEvalService /
 OpenEvalService / WebSearchEvalService 单例、Settings）→ 调编排 → 返回。
-起跑输入是三路径（数据层重构 Task 10：library_xlsx_path 必填、gt_path
+闭环与联网搜索评测起跑使用三路径（数据层重构 Task 10：library_xlsx_path 必填、gt_path
 显式优先（dataset 推导兜底——至少其一）、dataset_root 可空回落进程
 override/settings；评测链零 DB，库来自磁盘 xlsx）。起跑校验序（三路径
 422）、run 目录守卫（路径越界防拼接）、读侧容错（非原子写序窗口
@@ -20,19 +20,16 @@ RunBusyError → 409（detail
 含活跃 run_id——open/websearch 起跑的 busy 含跨服务互斥，任一对端活跃
 同样 409）、θ 非法档 → 400 带合法值清单。
 
-open 与 websearch 端点族（同一文件各一 router）：dataset 三别名
-（GET/POST dataset-root、GET datasets、GET datasets/{id}/movies）与
-闭环共享 override 状态——Depends(get_closed_eval) 直调闭环编排函数零
-新逻辑；runs 族分别 Depends(get_open_eval) / Depends(get_websearch_eval)，
+开放评测从生效根目录扫描影片，单独切换目录时只更新开放评测。
+联网搜索的 dataset 三别名继续与闭环共享 override 状态。
 产物读侧分别走 settings.open_eval_output_root /
-settings.websearch_eval_output_root。websearch 无 rereview/diagnostics
-端点——produce 统计型无评审段。
+settings.websearch_eval_output_root。
 """
 
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from tagplatform.api import (
     get_closed_eval,
@@ -108,10 +105,10 @@ class OpenRunPolicyRequest(BaseModel, extra="forbid"):
 
 
 class StartOpenRunRequest(BaseModel):
-    """开放评测起跑请求（三路径输入同闭环，Task 10）。影片模态沿用生产
-    配置，并发度缺省时由服务端补齐。"""
+    """从数据集根目录选片，沿用生产模态配置。"""
 
-    dataset: str | None = None
+    model_config = ConfigDict(extra="forbid")
+
     movies: MovieSelection
     concurrency: int | None = None
     policy: OpenRunPolicyRequest | None = None
@@ -119,7 +116,6 @@ class StartOpenRunRequest(BaseModel):
     web_memes_enabled: bool | None = None
     web_memes_provider: Literal["qianfan", "bocha"] | None = None
     library_xlsx_path: str = Field(min_length=1)
-    gt_path: str | None = None
     dataset_root: str | None = None
 
     @model_validator(mode="after")
@@ -331,48 +327,30 @@ def get_run_movie_raw_file(
 
 # ---------------------------------------------------------------- 开放评测端点（open-eval Task 6）
 #
-# dataset 三别名 Depends(get_closed_eval)：override 状态挂闭环服务，open
-# 页与闭环页共享（一处写入两端可见）；runs 族 Depends(get_open_eval)。
-# 端点函数名加 open_ 前缀防与闭环同名端点在模块作用域撞名。
-
-
 @open_router.get("/dataset-root", response_model=DatasetRootOut)
 def open_get_dataset_root(
     _admin: AuthUser = Depends(require_admin),
-    service=Depends(get_closed_eval),
+    service=Depends(get_open_eval),
 ) -> DatasetRootOut:
-    """当前生效的数据集根（开放评测与闭环共享同一 override 状态）。"""
-    return eval_orch.get_dataset_root(service)
+    return eval_orch.get_open_dataset_root(service)
 
 
 @open_router.post("/dataset-root", response_model=DatasetRootOut)
 def open_set_dataset_root(
     payload: SetDatasetRootRequest,
     _admin: AuthUser = Depends(require_admin),
-    service=Depends(get_closed_eval),
+    service=Depends(get_open_eval),
 ) -> DatasetRootOut:
-    """设置数据集根（写的是闭环服务的同一 override，重启回落 .env 默认）。"""
-    return eval_orch.set_dataset_root(service, payload.root)
+    return eval_orch.set_open_dataset_root(service, payload.root)
 
 
-@open_router.get("/datasets", response_model=list[DatasetInfoOut])
-def open_list_datasets(
+@open_router.get("/movies", response_model=list[MovieRefOut])
+def open_list_movies(
+    dataset_root: str | None = None,
     _admin: AuthUser = Depends(require_admin),
-    service=Depends(get_closed_eval),
-) -> list[DatasetInfoOut]:
-    """可评数据集列表（与闭环同状态：读路径走共享 effective_root）。"""
-    return eval_orch.list_datasets(service)
-
-
-@open_router.get("/datasets/{dataset_id}/movies",
-                 response_model=list[MovieRefOut])
-def open_list_dataset_movies(
-    dataset_id: str,
-    _admin: AuthUser = Depends(require_admin),
-    service=Depends(get_closed_eval),
+    service=Depends(get_open_eval),
 ) -> list[MovieRefOut]:
-    """数据集的 usable 影片清单（选片列表用）；未知 dataset → 404。"""
-    return eval_orch.list_dataset_movies(service, dataset_id)
+    return eval_orch.list_open_movies(service, dataset_root)
 
 
 @open_router.post("/runs", response_model=RunCreatedOut)
@@ -381,9 +359,7 @@ def open_start_run(
     _admin: AuthUser = Depends(require_admin),
     service=Depends(get_open_eval),
 ) -> RunCreatedOut:
-    """开放评测起跑：输入路径 422（三路径校验）→ 未知 dataset 404 →
-    校验失败 400 → busy 409（含跨服务互斥——closed 活跃时 detail 带对端
-    run_id）。"""
+    """开放评测起跑。路径校验失败返回 422，选片校验失败返回 400。"""
     options = payload.policy.model_dump(exclude_none=True) if payload.policy is not None else {}
     policy = GenerationPolicy(
         **options,
@@ -391,12 +367,12 @@ def open_start_run(
         web_memes_provider=payload.web_memes_provider,
     )
     return eval_orch.create_open_run(
-        service, payload.dataset, payload.movies.model_dump(),
+        service, payload.movies.model_dump(),
         payload.concurrency, policy=policy,
         generation_batch=(payload.generation_batch.scenes, payload.generation_batch.directories)
         if payload.generation_batch is not None else None,
         library_xlsx_path=payload.library_xlsx_path,
-        gt_path=payload.gt_path, dataset_root=payload.dataset_root)
+        dataset_root=payload.dataset_root)
 
 
 @open_router.get("/runs", response_model=list[OpenRunSummaryOut])

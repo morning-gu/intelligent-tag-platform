@@ -598,11 +598,13 @@ def test_empty_startup_root_cannot_read_working_directory(client, tmp_path, monk
     for mode in ("closed", "open", "websearch"):
         url = f"/api/v1/eval/{mode}"
         assert client.get(f"{url}/dataset-root").json() == {"root": "", "is_default": True}
-        assert client.get(f"{url}/datasets").json() == []
-        response = client.post(f"{url}/runs", json={
-            "dataset": "emotion", "movies": {"mode": "all"},
-            "library_xlsx_path": str(library),
-        })
+        payload = {"movies": {"mode": "all"}, "library_xlsx_path": str(library)}
+        if mode == "open":
+            assert client.get(f"{url}/movies").status_code == 422
+        else:
+            assert client.get(f"{url}/datasets").json() == []
+            payload["dataset"] = "emotion"
+        response = client.post(f"{url}/runs", json=payload)
         assert response.status_code == 422
         assert "未配置数据集根目录" in response.json()["detail"]
 
@@ -1307,59 +1309,70 @@ def _seed_open_dataset_and_library(client: TestClient) -> Path:
     return path
 
 
-def _open_start_run(client: TestClient, dataset: str = "emotion",
-                    movies: dict | None = None, **extra) -> dict:
-    """open 起跑（默认 all 模式）→ 响应 body（断言 200 由调用方按需做）。
+def _open_start_run(client: TestClient,
+                    movies: dict | None = None, **extra):
+    """open 起跑（默认 all 模式）→ HTTP 响应（断言 200 由调用方按需做）。
 
     library_xlsx_path 缺省指向种子库文件（Task 10 起必填）。"""
-    payload = {"dataset": dataset,
-               "movies": movies or {"mode": "all"},
+    payload = {"movies": movies or {"mode": "all"},
                "library_xlsx_path": _library_xlsx_path(client), **extra}
     return client.post(f"{_OPEN}/runs", json=payload)
 
 
-def test_open_dataset_endpoints_share_closed_state(client, tmp_path):
-    """dataset 三别名 Depends(get_closed_eval)（共享 override 状态、零新逻辑）：
-    closed 页设置的 dataset-root 对 open 端点立即可见，反向（POST /open/
-    dataset-root 写同一 override）closed 同步可见；datasets / movies 与
-    闭环同状态（读路径走 effective_root）。"""
-    _seed_dataset_and_library(client)
-    # 默认态：open 与 closed 同读一个根、同 is_default
-    r = client.get(f"{_OPEN}/dataset-root")
-    assert r.status_code == 200
-    assert r.json() == {"root": str(client.app.state.settings.dataset_root),
-                        "is_default": True}
-    assert client.get(f"{_BASE}/dataset-root").json() == r.json()
-    # closed 页设置 override → open 三别名全部跟随（共享状态）
-    root_b = tmp_path / "ds-b"
-    root_b.mkdir()
-    _write_dataset(root_b)
-    assert client.post(f"{_BASE}/dataset-root",
-                       json={"root": str(root_b)}).status_code == 200
-    assert client.get(f"{_OPEN}/dataset-root").json() == {
-        "root": str(root_b), "is_default": False}
-    rows = client.get(f"{_OPEN}/datasets").json()
-    assert len(rows) == 1 and rows[0]["id"] == "emotion"
-    assert rows[0]["gt_path"].startswith(str(root_b))
-    assert client.get(f"{_OPEN}/datasets/emotion/movies").json() == [
+def test_open_selects_movies_from_root_without_gt(client, tmp_path):
+    library = _seed_open_dataset_and_library(client)
+    closed_root = client.get(f"{_BASE}/dataset-root").json()
+    assert client.get(f"{_OPEN}/dataset-root").json() == closed_root
+
+    response = client.post(f"{_BASE}/dataset-root", json={"root": str(library.parent)})
+    assert response.status_code == 200
+    closed_root = response.json()
+    assert client.get(f"{_OPEN}/dataset-root").json() == closed_root
+
+    root = tmp_path / "open-content-only"
+    for tt, source in (("tt0000001", "tt0000001"),
+                       ("tt0000002", "tt0000002"),
+                       ("tt0000003", "tt0000002")):
+        folder = root / "data" / tt
+        folder.mkdir(parents=True)
+        content = (library.parent / "data" / source / "content.json").read_text(
+            encoding="utf-8").replace(source, tt)
+        (folder / "content.json").write_text(content, encoding="utf-8")
+    invalid = root / "data" / "bad"
+    invalid.mkdir()
+    (invalid / "content.json").write_text("[]", encoding="utf-8")
+    assert not (root / "gt").exists()
+
+    applied = client.post(f"{_OPEN}/dataset-root", json={"root": str(root)})
+    assert applied.json() == {"root": str(root), "is_default": False}
+    assert client.get(f"{_BASE}/dataset-root").json() == closed_root
+    assert client.get(f"{_OPEN}/movies").json() == [
         {"tt": "tt0000001", "title": "A Movie"},
-        {"tt": "tt0000002", "title": "B Movie"}]
-    assert client.get(f"{_OPEN}/datasets/nope/movies").status_code == 404
-    # 反向：POST /open/dataset-root 写的是同一个 override → closed 可见
-    root_c = tmp_path / "ds-c"
-    root_c.mkdir()
-    _write_dataset(root_c)
-    assert client.post(f"{_OPEN}/dataset-root",
-                       json={"root": str(root_c)}).status_code == 200
-    assert client.get(f"{_BASE}/dataset-root").json() == {
-        "root": str(root_c), "is_default": False}
+        {"tt": "tt0000002", "title": "B Movie"},
+        {"tt": "tt0000003", "title": "B Movie"},
+    ]
+    explicit = client.get(f"{_OPEN}/movies", params={"dataset_root": closed_root["root"]})
+    assert [row["tt"] for row in explicit.json()] == ["tt0000001", "tt0000002"]
+
+    for extra in ({"dataset": "emotion"}, {"gt_path": "unused.csv"}):
+        assert _open_start_run(client, **extra).status_code == 422
+    rejected = _open_start_run(client, movies={"mode": "custom", "ids": ["bad"]})
+    assert rejected.status_code == 400
+    result = _open_start_run(client)
+    assert result.status_code == 200, result.text
+    run_id = result.json()["run_id"]
+    assert _await_terminal(client, run_id, base=_OPEN)["status"] == "succeeded"
+    _await_busy_released(client.app.state.open_eval)
+    meta = _await_file(client, run_id, "meta.json", base=_OPEN).json()
+    assert meta["dataset_root"] == str(root)
+    assert meta["movies"]["ids"] == ["tt0000001", "tt0000002", "tt0000003"]
 
 
 def test_open_start_validation_order(client):
-    """open 起跑校验序与闭环的状态码映射一致。"""
+    """无效目录在服务层校验之前返回 422。"""
     _seed_dataset_and_library(client)
-    r = _open_start_run(client, dataset="nope")
-    assert r.status_code == 404 and "不存在" in r.json()["detail"]
+    r = _open_start_run(client, dataset_root="/no/such/root", concurrency=0)
+    assert r.status_code == 422 and "不存在" in r.json()["detail"]
     r = _open_start_run(client, concurrency=0)
     assert r.status_code == 400
 
@@ -1402,7 +1415,7 @@ def test_open_video_uses_selected_dataset_frames_for_generation_judge_review_and
 
     service._llm = service._review_client = RecordingModel()
     response = _open_start_run(client, movies={"mode": "custom", "ids": ["tt0000001"]},
-                               modalities=["video"], dataset_root=str(selected))
+                               dataset_root=str(selected))
     assert response.status_code == 200, response.text
     run_id = response.json()["run_id"]
     assert _await_terminal(client, run_id, base=_OPEN)["status"] == "succeeded"
@@ -1525,7 +1538,7 @@ def test_open_run_end_to_end(client):
     # 键位契约在此钉死；取值规则专测见 test_open_history_summary_five_keys）
     rows = client.get(f"{_OPEN}/runs").json()
     mine = next(row for row in rows if row["run_id"] == run_id)
-    assert mine["status"] == "succeeded" and mine["dataset_id"] == "emotion"
+    assert mine["status"] == "succeeded" and mine["dataset_id"] is None
     assert {"pass_rate", "new_pass", "hit_pass", "new_ratio",
             "three_high"} <= set(mine)
 
@@ -1721,7 +1734,7 @@ def test_open_cancel_and_delete(client):
 
 
 def test_open_admin_403_401(client):
-    """open 端点族 11 个全部仅 admin：reviewer → 403（require_admin）；
+    """open 端点全部仅 admin：reviewer → 403（require_admin）；
     未登录 → 401（get_current_user 先行短路）。"""
     _seed_dataset_and_library(client)
     become_reviewer(client)
@@ -1730,11 +1743,9 @@ def test_open_admin_403_401(client):
         lambda: client.get(f"{_OPEN}/dataset-root"),
         lambda: client.post(f"{_OPEN}/dataset-root",
                             json={"root": "/cache/MovieTags"}),
-        lambda: client.get(f"{_OPEN}/datasets"),
-        lambda: client.get(f"{_OPEN}/datasets/emotion/movies"),
+        lambda: client.get(f"{_OPEN}/movies"),
         lambda: client.post(f"{_OPEN}/runs",
-                            json={"dataset": "emotion",
-                                  "movies": {"mode": "all"}}),
+                            json={"movies": {"mode": "all"}}),
         lambda: client.get(f"{_OPEN}/runs"),
         lambda: client.get(f"{_OPEN}/runs/{run_id}"),
         lambda: client.post(f"{_OPEN}/runs/{run_id}/cancel"),

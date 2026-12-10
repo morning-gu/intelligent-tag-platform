@@ -79,6 +79,8 @@ def load_dataset_content(path: Path) -> ContentJSON:
     """
     with open(path, encoding="utf-8") as f:
         data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError(f"影片内容必须是 JSON 对象：{path}")
     _rename_speak_id(data)
     return load_content(json.dumps(data, ensure_ascii=False))
 

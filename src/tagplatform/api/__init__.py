@@ -205,8 +205,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.closed_eval = ClosedEvalService(
         app.state.llm, app.state.embedder, settings)
     # 开放评测服务（open-eval Task 6）：app 级单例，红线同闭环——
-    # dataset_root_owner 挂闭环服务（数据集根共享其 override 状态：open
-    # 的数据集三端点 Depends(get_closed_eval)，override 只写闭环服务）；
+    # 开放评测未单独应用目录时，沿用闭环的生效根。
     # busy_probe 互挂对端 active_run_id_lockless（跨服务互斥：同一时刻
     # 全进程只允许一个评测 run）。probe 必须无锁读——探测发生在本服务
     # start 持有自身锁的窗口内，再取对端锁即锁序倒置死锁（见 open_service
@@ -214,7 +213,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.open_eval = OpenEvalService(
         app.state.llm, app.state.embedder, settings,
         dataset_root_owner=app.state.closed_eval)
-    # 联网搜索评测服务：app 级单例，红线与数据集根共享同开放。三方互斥
+    # 联网搜索评测服务：app 级单例，数据集根与闭环共享。三方互斥
     # （closed/open/websearch）：每服务 probe 组合两对端 active_run_id_
     # lockless 之和（任一对端活跃 → 本服务 start 409；probe 无锁读纪律
     # 不变——三方锁序同开放双服务的协定）

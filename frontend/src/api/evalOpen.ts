@@ -3,15 +3,12 @@
 // 曾随端点增加而过时。类型形状与后端 tagplatform/api/routers/eval.py 的
 // Pydantic 模型、open_service 组装的 run 行、open_report.assemble_open_report
 // 组装的 report.json 结构一致：后端 None（无报告/评审失败/算不出）一律以 null 透传，前端按「暂无」口径呈现（None≠0 纪律）；起跑
-// 可选项缺省即不携带，由服务端补齐默认并发和策略。dataset 三端点与
-// 闭环共享 override 状态（写的是同一个 override），本模块仍提供独立封装——
-// 路径语义清晰、两页互不 import。产物文件下载走 <a href> 原生下载，
+// 可选项缺省即不携带，由服务端补齐默认并发和策略。产物下载走原生链接。
 // openFileUrl 只拼路径不请求——同源导航自带会话 cookie，且文件是二进制/
 // 文本流而非 JSON，apiFetch 的 response.json() 不适用。
 import type { CandidateProvenance, CandidateSource, WebMeme } from './candidateProvenance'
 import { apiFetch } from './client'
 import type {
-  DatasetInfo,
   DatasetRootInfo,
   MovieRef,
   MovieSelection,
@@ -22,16 +19,10 @@ import type { GenerationPolicyPayload } from './generationRuns'
 import type { WebMemesProvider } from '../shared/labels'
 
 // 共享形状（与闭环后端契约逐一相同）经本模块转出口，页面侧一处 import：
-export type { DatasetInfo, DatasetRootInfo, MovieRef, MovieSelection, RunStatus }
+export type { DatasetRootInfo, MovieRef, MovieSelection, RunStatus }
 
-/** 起跑请求体（与后端 StartOpenRunRequest 一致）。影片模态沿用生产配置。
- * 输入（数据层重构 Task 10/13）同闭环：library_xlsx_path 必填（类型
- * 层钉死——评测链零 DB，库装配唯一来源就是这份 xlsx）、gt_path 兼容可选
- * （UI 不再填——选数据集即选真值，服务端按 root/gt/{dataset}.csv 推导；
- * 显式给出时以该文件为准）、dataset_root 留空回落进程
- * override/settings（一次性最高优先覆盖）。 */
+/** 从数据集根目录选片，模态沿用生产配置。 */
 export interface StartOpenRunRequest {
-  dataset: string
   movies: MovieSelection
   concurrency?: number
   policy?: Pick<GenerationPolicyPayload, 'dir_ids' | 'min_confidence'>
@@ -39,7 +30,6 @@ export interface StartOpenRunRequest {
   web_memes_enabled?: boolean
   web_memes_provider?: WebMemesProvider
   library_xlsx_path: string
-  gt_path?: string
   dataset_root?: string
 }
 
@@ -413,26 +403,17 @@ export type OpenFileName =
   | 'meta.json'
   | 'progress.jsonl'
 
-/** 可评数据集列表（与闭环同状态：读路径走共享 effective_root；数据集=gt
- * 文件，零库依赖）。 */
-export function listOpenDatasets(): Promise<DatasetInfo[]> {
-  return apiFetch<DatasetInfo[]>('/api/v1/eval/open/datasets')
+export function listOpenMovies(datasetRoot: string): Promise<MovieRef[]> {
+  const query = new URLSearchParams({ dataset_root: datasetRoot })
+  return apiFetch<MovieRef[]>(`/api/v1/eval/open/movies?${query}`)
 }
 
-/** 数据集的 usable 影片清单（选片列表用）；未知 dataset → 404。 */
-export function listOpenMovies(datasetId: string): Promise<MovieRef[]> {
-  return apiFetch<MovieRef[]>(`/api/v1/eval/open/datasets/${datasetId}/movies`)
-}
-
-/** 当前生效的数据集根（开放评测与闭环共享同一 override 状态：页面「当前
- * 生效」展示的服务端真相）。 */
+/** 当前生效的开放评测数据集根。 */
 export function getOpenDatasetRoot(): Promise<DatasetRootInfo> {
   return apiFetch<DatasetRootInfo>('/api/v1/eval/open/dataset-root')
 }
 
-/** 设置数据集根（写的是闭环服务的同一 override，重启回落 .env 默认）。校验
- * 失败 → 400（目录不存在/非目录/扫描零有效数据集，detail 经
- * ApiError.message 透出）；返回应用后的生效值与 is_default。 */
+/** 设置开放评测使用的根目录。 */
 export function setOpenDatasetRoot(root: string): Promise<DatasetRootInfo> {
   return apiFetch<DatasetRootInfo>('/api/v1/eval/open/dataset-root', {
     method: 'POST',
@@ -440,12 +421,7 @@ export function setOpenDatasetRoot(root: string): Promise<DatasetRootInfo> {
   })
 }
 
-/** 起跑：返回受理 run_id（进度经 listOpenRuns 轮询）。错误映射：三路径
- * 输入 422（库文件不存在/解析失败、gt 缺失或文件不存在、数据集根非目录
- * ——detail 带路径/明细，表单区透出）、未知 dataset → 404、校验失败
- * （选片越权/生产模态配置非法/并发非法/库未就绪）→ 400、已有活跃
- * run → 409（含跨服务互斥——closed 活跃时 detail 带对端 run_id，
- * 均经 ApiError.message 透出后端 detail）。 */
+/** 起跑并返回 run_id，进度经 listOpenRuns 轮询。 */
 export function startOpenRun(req: StartOpenRunRequest): Promise<{ run_id: string }> {
   return apiFetch<{ run_id: string }>('/api/v1/eval/open/runs', {
     method: 'POST',

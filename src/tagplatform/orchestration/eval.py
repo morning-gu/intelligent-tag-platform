@@ -1,16 +1,7 @@
-"""评测域编排（闭环 14 个 + 开放 7 个 + 联网搜索 7 个 admin 用例）——orchestration/eval 域。
+"""闭环、开放与联网搜索评测的 admin 用例。
 
-用例清单（原 api/routers/eval.py 的装配与读侧容错，Task 11 原样下沉；
-开放评测 7 用例随 open-eval Task 6 追加、联网搜索评测 7 用例随后追加
-——错误映射与 `_run_dir` 守卫逐条镜像闭环同名函数，数据集族直接复用
-闭环函数零新逻辑）。闭环服务层是 tagplatform.services.eval.service.
-ClosedEvalService，开放服务层是 tagplatform.services.eval.open_service.
-OpenEvalService，联网搜索服务层是 tagplatform.services.eval.
-websearch_service.WebSearchEvalService（数据集扫描/干跑运行器/报告与
-历史，DB 零写入；数据层重构 Task 10 起评测链**零 DB**：起跑输入 =
-三路径（标签库 xlsx 必填、gt 文件路径显式优先、dataset_root 可空回落
-进程 override/settings），库经 library_from_xlsx 桥接进内存 TagLibrary
-——本编排层与三个服务不再读写任何库表）：
+评测从显式 xlsx 文件加载标签库，结果落盘。闭环与联网搜索读取 GT，
+开放评测直接从数据集根目录选片。
 
 - `get_dataset_root`     当前生效数据集根（override ?? .env 默认）
 - `set_dataset_root`     设置数据集根（目录存在 + 扫描出数据集才生效）
@@ -32,7 +23,9 @@ websearch_service.WebSearchEvalService（数据集扫描/干跑运行器/报告�
 
 开放评测（open-eval Task 6，读侧走 settings.open_eval_output_root）：
 
-- `create_open_run`      开放评测起跑（404 → 400 → busy 409，busy 含
+- `set_open_dataset_root` 设置开放评测的目录覆盖
+- `list_open_movies`     扫描生效根或指定根中的影片
+- `create_open_run`      开放评测起跑（422 → 400 → busy 409，busy 含
                          跨服务互斥——detail 带对端活跃 run_id）
 - `list_open_runs`       开放评测历史行（磁盘扫描 + 摘要五键，None 安全）
 - `get_open_run`         开放评测 run 进度详情（注册表优先、磁盘兜底）
@@ -59,10 +52,7 @@ settings.websearch_eval_output_root）：
 
 run_id 守卫（`_run_dir` / `_open_run_dir` / `_websearch_run_dir` 路径
 越界防拼接）、读侧容错（非原子写序窗口不 500）随逻辑下沉本层原样
-保留；数据集三别名（/open/dataset-root、/open/datasets、/open/
-datasets/{id}/movies 与联网搜索同款三别名）与闭环共用上述 dataset
-用例——override 状态挂在闭环服务上，open/websearch 路由
-Depends(get_closed_eval) 直读，一处写入多端可见。
+保留。联网搜索复用闭环的目录及 GT 数据集管理。
 """
 
 import hashlib
@@ -75,6 +65,7 @@ from fastapi import HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
+from tagplatform.services.content.dataset import DatasetReader
 from tagplatform.services.eval.closed_ranking import (
     DEFAULT_K_P,
     DEFAULT_KS,
@@ -424,11 +415,38 @@ def _library_tag_map(service) -> dict[str, str]:
             if library else {})
 
 
+def _resolve_dataset_root(service, dataset_root: str | None) -> str:
+    if dataset_root:
+        if not Path(dataset_root).is_dir():
+            raise HTTPException(
+                status_code=422,
+                detail=f"数据集根目录不存在或不是目录：{dataset_root}")
+        root = dataset_root
+    else:
+        root = service.effective_root
+    if not root:
+        raise HTTPException(
+            status_code=422,
+            detail="未配置数据集根目录，请先在评测页选择目录")
+    return root
+
+
+def _load_eval_library(library_xlsx_path: str) -> TagLibrary:
+    library_path = Path(library_xlsx_path)
+    if not library_path.is_file():
+        raise HTTPException(
+            status_code=422, detail=f"标签库文件不存在：{library_xlsx_path}")
+    try:
+        return library_from_xlsx(library_path.read_bytes())
+    except ValueError as exc:  # header 级/行级错误，明细随 422 透出
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+
+
 def _resolve_start_inputs(service, dataset: str | None, gt_path: str | None,
                           dataset_root: str | None,
                           library_xlsx_path: str) -> tuple[str, str,
                                                             TagLibrary, bool]:
-    """评测三模式起跑的三路径输入解析与校验（数据层重构 Task 10）。
+    """闭环与联网搜索评测的三路径输入解析与校验。
 
     输入契约（违规 → 422，先于 404/400/409 的业务校验）：
 
@@ -446,18 +464,7 @@ def _resolve_start_inputs(service, dataset: str | None, gt_path: str | None,
     调用方跳过 dataset 扫描 404 校验（gt 已按显式文件校验，dataset 只是
     标签；推导口径的未知 dataset 404 语义保留在调用方）。
     """
-    if dataset_root:
-        if not Path(dataset_root).is_dir():
-            raise HTTPException(
-                status_code=422,
-                detail=f"数据集根目录不存在或不是目录：{dataset_root}")
-        root = dataset_root
-    else:
-        root = service.effective_root
-    if not root:
-        raise HTTPException(
-            status_code=422,
-            detail="未配置数据集根目录，请先在评测页选择目录")
+    root = _resolve_dataset_root(service, dataset_root)
     if gt_path:
         gt_file = Path(gt_path)
         if not gt_file.is_file():
@@ -473,15 +480,7 @@ def _resolve_start_inputs(service, dataset: str | None, gt_path: str | None,
             status_code=422,
             detail="起跑需要 gt_path 或 dataset 之一（gt 文件路径或数据集"
                    " id——老调用只传 dataset 时按 root/gt/{dataset}.csv 推导）")
-    library_path = Path(library_xlsx_path)
-    if not library_path.is_file():
-        raise HTTPException(
-            status_code=422, detail=f"标签库文件不存在：{library_xlsx_path}")
-    try:
-        library = library_from_xlsx(library_path.read_bytes())
-    except ValueError as exc:  # header 级/行级错误，明细随 422 透出
-        raise HTTPException(status_code=422, detail=str(exc)) from None
-    return root, dataset_id, library, gt_explicit
+    return root, dataset_id, _load_eval_library(library_xlsx_path), gt_explicit
 
 
 def _file_md5(path: str) -> str:
@@ -869,41 +868,49 @@ def get_run_movie_raw_file(settings: Settings, run_id: str,
 # ---------------------------------------------------------------- 开放评测用例（open-eval Task 6）
 #
 # 与闭环同名函数逐条镜像：错误映射、`_run_dir` 守卫、读侧容错、白名单
-# 全部同款，差异只有两处——服务层换成 OpenEvalService（busy 409 含跨
-# 服务互斥：detail 带对端活跃 run_id，probe 语义见 open_service 模块
-# docstring「跨服务互斥」）、读侧输出根换成 settings.open_eval_output_root。
-# 数据集三别名不设新用例：open 路由 Depends(get_closed_eval) 直接调上面
-# 的 get_dataset_root / set_dataset_root / list_datasets / list_dataset_movies
-# （override 状态挂闭环服务，一处写入两端可见）。
+def get_open_dataset_root(service) -> DatasetRootOut:
+    if service.dataset_root_override is None and service.dataset_root_owner is not None:
+        return get_dataset_root(service.dataset_root_owner)
+    return get_dataset_root(service)
+
+
+def set_open_dataset_root(service, root: str) -> DatasetRootOut:
+    if not root or not Path(root).is_dir():
+        raise HTTPException(
+            status_code=400,
+            detail=f"数据集根目录不存在或不是目录：{root}")
+    if not (Path(root) / "data").is_dir():
+        raise HTTPException(
+            status_code=400,
+            detail=f"数据集根目录下缺少 data 子目录：{root}")
+    service.dataset_root_override = root
+    return get_dataset_root(service)
+
+
+def list_open_movies(service, dataset_root: str | None) -> list[MovieRefOut]:
+    root = _resolve_dataset_root(service, dataset_root)
+    return [MovieRefOut(tt=asset.asset_id, title=asset.title)
+            for asset in DatasetReader(root).list_asset_summaries()]
 
 
 def create_open_run(
     service,
-    dataset: str | None,
     movies: dict,
     concurrency: int | None,
     *, policy: GenerationPolicy | None = None,
     generation_batch: tuple[int, int] | None = None,
     library_xlsx_path: str,
-    gt_path: str | None = None,
     dataset_root: str | None = None,
 ) -> RunCreatedOut:
-    """开放评测起跑（错误映射集中处，镜像 create_eval_run）：输入路径 422
-    （三路径校验，Task 10）→ 未知 dataset 404（推导口径）→ 服务层校验
-    失败 400（选片越权/为空/生产模态配置非法/库未就绪/并发非法）→ busy
-    409（自有活跃或对端活跃——detail 含活跃 run_id）。库来自
-    library_xlsx_path 的 xlsx 桥接（评测链零 DB）。
-    并发度缺省时使用 OPEN_DEFAULT_CONCURRENCY。"""
-    root, dataset_id, library, gt_explicit = _resolve_start_inputs(
-        service, dataset, gt_path, dataset_root, library_xlsx_path)
-    if not gt_explicit:
-        _dataset_or_404(root, dataset_id)
+    """开放评测起跑：从请求根目录或生效根目录扫描影片。"""
+    root = _resolve_dataset_root(service, dataset_root)
+    library = _load_eval_library(library_xlsx_path)
     try:
         run_id = service.start(
-            dataset_id, movies,
+            movies,
             concurrency=(concurrency if concurrency is not None
                          else OPEN_DEFAULT_CONCURRENCY),
-            library=library, gt_path=gt_path, dataset_root=root,
+            library=library, dataset_root=root,
             policy=policy, generation_batch=generation_batch)
     except OpenEvalValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -1072,7 +1079,7 @@ def create_websearch_run(
     gt_path: str | None = None,
     dataset_root: str | None = None,
 ) -> RunCreatedOut:
-    """联网搜索评测起跑（错误映射集中处，镜像 create_open_run）：输入
+    """联网搜索评测起跑（错误映射集中处）：输入
     路径 422（三路径校验，Task 10）→ 未知 dataset 404（推导口径）→
     服务层校验失败 400（选片越权/为空/并发非法/库未就绪）→ busy 409
     （自有活跃或任一对端活跃——detail 含活跃 run_id）。库来自
