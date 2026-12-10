@@ -14,7 +14,7 @@ from tagplatform.capabilities.prompts.assets import (
 )
 from tagplatform.capabilities.prompts.mtg import (
     DESCRIPTION_RETRY_HINT, DESCRIPTION_TEMPLATE,
-    FILM_GENERATION_TEMPLATE, JUDGE_RETRY_HINT, JUDGE_TEMPLATE,
+    FILM_GENERATION_TEMPLATE, FILM_MOUNT_REVIEW_PROMPT, JUDGE_RETRY_HINT, JUDGE_TEMPLATE,
     SCENE_GENERATION_TEMPLATE, VERIFY_RETRY_HINT, VERIFY_TEMPLATE,
 )
 from tagplatform.capabilities.prompts.open_review import (
@@ -63,6 +63,7 @@ def list_prompt_registry() -> list[dict]:
                  "text": FILM_GENERATION_TEMPLATE},
                 {"name": "JUDGE_TEMPLATE", "text": JUDGE_TEMPLATE},
                 {"name": "JUDGE_RETRY_HINT", "text": JUDGE_RETRY_HINT},
+                {"name": "FILM_MOUNT_REVIEW_PROMPT", "text": FILM_MOUNT_REVIEW_PROMPT},
                 {"name": "DESCRIPTION_TEMPLATE", "text": DESCRIPTION_TEMPLATE},
                 {"name": "DESCRIPTION_RETRY_HINT",
                  "text": DESCRIPTION_RETRY_HINT},

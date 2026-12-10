@@ -41,10 +41,11 @@ from tagplatform.services.generation.open.mtg.directory_candidates import (
 )
 from tagplatform.services.generation.open.mtg.judge import build_judge_template, judge_candidates
 from tagplatform.services.generation.open.mtg.merge import MergedCandidate
+from tagplatform.services.generation.open.mtg.mount_review import review_film_mounts
 from tagplatform.services.generation.open.mtg.normalization import normalize_key
 from tagplatform.services.generation.open.mtg.prompt_samples import SampledPromptClient
 from tagplatform.services.generation.open.mtg.prompts import (
-    build_generation_template, film_frame_parts, scoring_scene_ids,
+    build_generation_template, film_frame_parts, render_content, scoring_scene_ids,
 )
 from tagplatform.services.generation.open.mtg.semantic_dedup import (
     build_semantic_dedup_template, select_duplicate_winners,
@@ -83,13 +84,14 @@ logger = logging.getLogger(__name__)
 # v13 = Judge 与开放评测对齐统一三维评分标准：目录匹配融合进 semantics，
 #       标签价值改为内容呈现/内容搜索/内容推荐三方向打分并按标签种类加权聚合。
 # v14 = 明确场景证据归属和各维评分边界。
-MTG_VERSION = "mtg-v31-film-representativeness"
+MTG_VERSION = "mtg-v32-film-mount-review"
 
 # 单条证据保留的场景数（审核卡展示用，多了没意义）
 _MAX_EVIDENCE = 3
 _MIN_CONTENT_CLUSTER_SIZE = 3
 _MAX_CONTENT_TAGS = 10
 _MAX_CONTENT_TAGS_PER_DIR = 2
+_MOUNT_REVIEW_BATCH_SIZE = 16
 
 # 小节 4 过滤段（judge 判决 + 证据把关）的淘汰原因常量：审计读侧
 # （open_report 的数量漏斗）据 is_filter_stage_drop 把"过滤段淘汰"与
@@ -462,6 +464,7 @@ def _assign_tag_dirs(spec: GenerationSpec, contents, library: list,
                      tag_library, accepted: list, plans: dict, alignment: dict[str, Alignment],
                      dropped: list[dict],
                      *, stage_limits: _GenerationLimits, cluster_sizes: dict[str, int],
+                     mount_reviewer=None, mount_review_audit: dict | None = None,
                      ) -> tuple[list[ProducedTag], list[dict], list[dict], list]:
     """解析挂载。逐目录生成仅对成功挂载且唯一的结果消耗阶段配额。"""
     tags: list[ProducedTag] = []
@@ -476,6 +479,7 @@ def _assign_tag_dirs(spec: GenerationSpec, contents, library: list,
     stage_caps = {"scene": stage_limits.scene_limit, "film": stage_limits.film_limit}
     per_stage_count = dict.fromkeys(stage_caps, 0)
     has_web = any(candidate.source == "web" for candidate, _, _ in accepted)
+    pending = []
 
     def at_capacity(candidate: MergedCandidate, scope: str) -> bool:
         if scope == SCOPE_CONTENT:
@@ -486,7 +490,7 @@ def _assign_tag_dirs(spec: GenerationSpec, contents, library: list,
         )
 
     def add_output(candidate: MergedCandidate, tag: ProducedTag, row: dict,
-                   verdict: dict | None) -> bool:
+                   verdict: dict | None, mount_review: dict | None) -> None:
         nonlocal content_count
         metadata = _candidate_metadata(candidate)
         cluster_size = cluster_sizes.get(candidate.candidate_id or "")
@@ -497,7 +501,7 @@ def _assign_tag_dirs(spec: GenerationSpec, contents, library: list,
                 "cluster_size": cluster_size,
                 "why": f"一阶段全片级挂载要求簇内至少 {_MIN_CONTENT_CLUSTER_SIZE} 个样本",
             })
-            return False
+            return
         mount = (tag.target_type, tag.target_id)
         key = (*mount, tag.origin, tag.tag_id or tag.tag_name)
         names = {normalize_key(candidate.tag), normalize_key(tag.tag_name)} - {""}
@@ -521,10 +525,10 @@ def _assign_tag_dirs(spec: GenerationSpec, contents, library: list,
                     names_at_mount[(*mount, name)] = existing
             dropped.append({"tag": candidate.tag, **metadata,
                             "why": "同一挂载点已有本次产出的相同标签"})
-            return False
+            return
         if at_capacity(candidate, tag.target_type):
             truncated.append((candidate, verdict, tag.evidence))
-            return False
+            return
         if (tag.target_type == SCOPE_CONTENT and tag.dir_id
                 and content_per_dir.get(tag.dir_id, 0) >= _MAX_CONTENT_TAGS_PER_DIR):
             directory = tag_library.directory(tag.dir_id) if tag_library else None
@@ -532,12 +536,20 @@ def _assign_tag_dirs(spec: GenerationSpec, contents, library: list,
                             "dir_id": tag.dir_id, "target_type": tag.target_type,
                             "why": f"全片级目录「{directory.dir_name if directory else tag.dir_id}」"
                                    f"已达 {_MAX_CONTENT_TAGS_PER_DIR} 条产出上限"})
-            return False
+            return
         if (candidate.source != "web" and tag.origin == "generated" and spec.policy.max_tags_per_dir
                 and per_dir_count.get(tag.dir_id, 0) >= spec.policy.max_tags_per_dir):
             dropped.append({"tag": candidate.tag, **metadata,
                             "why": f"目录「{row['dir_name']}」已达产出上限"})
-            return False
+            return
+        if mount_reviewer is not None and tag.target_type == SCOPE_CONTENT:
+            if mount_review is None or not mount_review["keep"]:
+                dropped.append({"tag": candidate.tag, **metadata,
+                                "dir_id": tag.dir_id, "target_type": tag.target_type,
+                                "why": ("全片级挂载复核未通过" if mount_review is not None
+                                        else "全片级挂载复核未取得判定"),
+                                "mount_review_reason": (mount_review or {}).get("reason")})
+                return
         result = {**row, **metadata, "name": tag.tag_name, "target_id": tag.target_id,
                   "candidate_sources": tag.candidate_sources, "web_memes": tag.web_memes}
         occupied[key] = (tag, result)
@@ -552,7 +564,51 @@ def _assign_tag_dirs(spec: GenerationSpec, contents, library: list,
             per_stage_count[candidate.source] += 1
         tags.append(tag)
         tag_rows.append(result)
-        return True
+        if tag.origin == "generated" and candidate.source != "web":
+            per_dir_count[tag.dir_id] = per_dir_count.get(tag.dir_id, 0) + 1
+        if tag.origin == "catalog" and row["band"] == BAND_SUSPECT:
+            item, _ = plans[candidate.tag]
+            replacements.append({
+                "tag": candidate.tag, **metadata, "generated": candidate.tag,
+                "library": item.matched_name, "tag_id": item.matched_tag_id,
+                "cosine": None if item.cosine is None else round(item.cosine, 3),
+                "reason": item.reason,
+            })
+
+    def flush_pending():
+        labels = []
+        if mount_reviewer is not None:
+            for index, (candidate, tag, _, _) in enumerate(pending):
+                if tag.target_type != SCOPE_CONTENT or at_capacity(candidate, tag.target_type):
+                    continue
+                definition = tag_library.tag(tag.tag_id) if tag.tag_id else None
+                directory = tag_library.directory(tag.dir_id)
+                labels.append({
+                    "id": index, "candidate_id": candidate.candidate_id,
+                    "name": tag.tag_name, "description": (definition.description if definition
+                                                          else tag.candidate_description),
+                    "target_type": tag.target_type, "dir_id": tag.dir_id,
+                    "dir_path": "/".join(tag_library.path_of(tag.dir_id)),
+                    "dir_description": directory.description if directory else None,
+                    "scene_ids": [item.scene_id for item in tag.evidence],
+                    "source_reason": candidate.reason,
+                })
+        decisions = {}
+        if labels:
+            run_id = f"{spec.run_id}:mount-review-{len(mount_review_audit['calls']) + 1:03d}"
+            decisions = mount_reviewer(labels=labels, run_id=run_id, audit=mount_review_audit)
+            mount_review_audit["decisions"].extend(
+                {**label, **decisions.get(label["id"], {"keep": None, "reason": None}),
+                 "run_id": run_id}
+                for label in labels)
+        for index, (candidate, tag, row, verdict) in enumerate(pending):
+            add_output(candidate, tag, row, verdict, decisions.get(index))
+        pending.clear()
+
+    def queue_output(candidate, tag, row, verdict):
+        pending.append((candidate, tag, row, verdict))
+        if mount_reviewer is None or len(pending) >= _MOUNT_REVIEW_BATCH_SIZE:
+            flush_pending()
 
     for (candidate, verdict, evidence), scope, matched in _mount_queue(
             accepted, plans, alignment, library, tag_library):
@@ -587,19 +643,12 @@ def _assign_tag_dirs(spec: GenerationSpec, contents, library: list,
                             if item.band == BAND_SUSPECT
                             and candidate.tag != (item.matched_name or "") else None),
             )
-            added = add_output(candidate, tag, {
+            queue_output(candidate, tag, {
                 "tag": candidate.tag, "origin": "catalog", "band": item.band,
                 "dimension": None, "dir_id": tag.dir_id, "dir_source": "library",
                 "target_type": mount.target_type, "confidence": confidence,
                 "evidence": [e.scene_id for e in evidence],
             }, verdict)
-            if added and item.band == BAND_SUSPECT:
-                replacements.append({
-                    **audit, "generated": candidate.tag, "library": item.matched_name,
-                    "tag_id": item.matched_tag_id,
-                    "cosine": None if item.cosine is None else round(item.cosine, 3),
-                    "reason": item.reason,
-                })
             continue
 
         if tag_library is None:
@@ -630,7 +679,7 @@ def _assign_tag_dirs(spec: GenerationSpec, contents, library: list,
             target_type=mount.target_type, target_id=mount.target_id,
             **provenance,
         )
-        added = add_output(candidate, tag, {
+        queue_output(candidate, tag, {
             "tag": candidate.tag, "origin": "generated",
             "band": item.band if item is not None else None,
             "dimension": candidate.dimension,
@@ -641,8 +690,7 @@ def _assign_tag_dirs(spec: GenerationSpec, contents, library: list,
             "confidence": confidence,
             "evidence": [e.scene_id for e in evidence],
         }, verdict)
-        if added and candidate.source != "web":
-            per_dir_count[dir_id] = per_dir_count.get(dir_id, 0) + 1
+    flush_pending()
     return tags, tag_rows, replacements, truncated
 
 
@@ -700,7 +748,8 @@ def _build_report(settings: Settings, spec: GenerationSpec, llm, contents,
                   semantic_dedup: dict,
                   judge_trace: dict | None = None,
                   directory_targets: dict | None = None,
-                  clustering: dict | None = None, web_search: dict | None = None) -> dict:
+                  clustering: dict | None = None, web_search: dict | None = None,
+                  mount_review: dict | None = None) -> dict:
     """小节 6：组装审计报告（落盘由 _write_report 负责）。"""
     verdict_rows = list(verdicts.values())
     scene_limit = limits.scene_limit
@@ -756,6 +805,7 @@ def _build_report(settings: Settings, spec: GenerationSpec, llm, contents,
         "merged": _merged_audit_rows(merged),
         **({"clustering": clustering} if clustering is not None else {}),
         "semantic_dedup": semantic_dedup,
+        "mount_review": mount_review or {},
         "verdicts": verdict_rows,
         "directory_targets": directory_targets or {},
         "directory_paths": {row["dir_id"]: row["path"] for row in dir_hint},
@@ -932,10 +982,21 @@ def _run_open_generation(spec: GenerationSpec, llm, embedder, judge_client,
         "library_alignment", _align_and_verify_candidates, settings, spec, llm, embedder, library, accepted, candidate_vectors=candidate_vectors)
     plans = {candidate.tag: _plan(alignment, settings, candidate)
              for candidate, _, _ in accepted}
+    mount_review_audit = {"calls": [], "decisions": [],
+                          "usage": {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0}}
+    if settings.use_mock_llm:
+        from tagplatform.capabilities.llm import make_llm_client
+        # 测试可以单独替换生成或 Judge 客户端，挂载复核仍使用自己的 Mock 协议。
+        mount_client = make_llm_client(settings)
+    else:
+        mount_client = _make_stage_client(settings, llm, temperature=0.0)
+    mount_reviewer = partial(review_film_mounts, mount_client,
+                             render_content(contents, modalities=modalities), frame_parts)
     tags, tag_rows, replacements, truncated = timed_stage(
         "mount", _assign_tag_dirs, spec, contents, library, tag_library, accepted, plans,
         alignment, dropped,
-        stage_limits=limits, cluster_sizes=cluster_sizes,
+        stage_limits=limits, cluster_sizes=cluster_sizes, mount_reviewer=mount_reviewer,
+        mount_review_audit=mount_review_audit,
     )
     if detailed_audit_enabled():
         audit_stage("mount", count=len(tag_rows), tags=[dict(row) for row in tag_rows])
@@ -961,7 +1022,8 @@ def _run_open_generation(spec: GenerationSpec, llm, embedder, judge_client,
                            alignment, replacements, verify_trace, verify_usage,
                            truncated, descriptions_summary, dropped, semantic_dedup,
                            judge_trace=judge_trace, directory_targets=directory_targets,
-                           clustering=clustering, web_search=web.audit)
+                           clustering=clustering, web_search=web.audit,
+                           mount_review=mount_review_audit)
     _write_report(report_dir, spec.asset_id, report)
     logger.info("mtg 完成：%d 轮 / %d 帧 / 合并 %d / 接受 %d / %.1fs",
                 len(runs), frame_count, len(merged), len(tags), elapsed)

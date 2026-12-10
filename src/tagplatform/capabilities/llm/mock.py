@@ -353,6 +353,10 @@ class MockLLMClient:
             out = _quality_output(text)
         elif first_message.startswith("## 候选语义判重"):
             out = {"groups": []}
+        elif first_message.startswith("## 全片级标签挂载复核"):
+            rows = json.loads(_extract_text(messages[1:]).rsplit("## 待复核挂载\n", 1)[1])
+            out = {"reviews": [{"id": row["id"], "keep": True, "reason": "模拟通过"}
+                               for row in rows]}
         elif _MTG_VERIFY_MARKER in text:
             out = _verify_output(text)
         elif _MTG_DESC_MARKER in text:

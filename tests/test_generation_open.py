@@ -16,6 +16,7 @@ Mock 说明：`MOCK_LLM` 对生成 prompt 固定返回三个候选（多线叙�
 import json
 from concurrent.futures import Future
 from contextlib import nullcontext
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -31,6 +32,7 @@ from tagplatform.services.generation.open.mtg import pipeline as mtg_pipeline
 from tagplatform.services.generation.open.mtg import web_candidates
 from tagplatform.services.generation.open.mtg.catalog_align import Alignment, BAND_DUPLICATE, BAND_NEW
 from tagplatform.services.generation.open.mtg.merge import MergedCandidate
+from tagplatform.services.generation.open.mtg.mount_review import review_film_mounts
 from tagplatform.services.generation.open.mtg.web_candidates import WebSearch
 from tagplatform.services.generation.open.producer import OpenTagProducer
 from tagplatform.services.runs.protocol import generation_audit_root
@@ -856,6 +858,67 @@ def test_content_top_ten_and_final_directory_caps_in_mixed_scope_task(
     other_scopes = [(tag.dir_id, tag.target_type) for tag in tags if tag.target_type != "content"]
     assert other_scopes == [("dir_scene", "scene")] * 3 + [("dir_char", "character")] * 3
     assert {candidate.tag for candidate, _, _ in truncated} >= {"全片候选4-0", "全片候选4-1"}
+
+
+def test_film_mount_review_uses_final_tags_and_leaves_quota_for_backfill(
+        session, content_fixture, mtg_settings):
+    content = _scene_content(content_fixture, "tt0000063", 2)
+    spec = _build_spec(session, content, "mount-review")
+    scenes = tuple(scene.scene_id for scene in content.content.scenes)
+    evidence = [Evidence(scenes[0], 0, 1, "局部依据")]
+    rows = [
+        ("标准标签的别名", "dir_scene", "film", 4.0),
+        ("未返回判定", "dir_theme", "film", 3.9),
+        ("全片候选甲", "dir_theme", "film", 3.8),
+        ("全片候选乙", "dir_theme", "film", 3.7),
+        ("局部事件", "dir_scene", "scene", 3.6),
+    ]
+    accepted = [
+        (MergedCandidate(name, None, scenes, 1, (), "生成理由", scope=stage,
+                         dir_raw=directory, candidate_id=f"{stage}-{index}"),
+         {"confidence": 0.9, "value": value}, evidence)
+        for index, (name, directory, stage, value) in enumerate(rows)
+    ]
+    alignment = {"标准标签的别名": Alignment(BAND_DUPLICATE, "库内词", "复仇", "tag_revenge", 1.0)}
+    plans = {candidate.tag: mtg_pipeline._plan(alignment, mtg_settings, candidate)
+             for candidate, _, _ in accepted}
+    calls = []
+
+    class MountClient:
+        def complete(self, messages, run_id):
+            assert messages[0]["content"].startswith("## 全片级标签挂载复核")
+            body, labels = messages[1]["content"].split("## 待复核挂载\n")
+            assert "整片内容" in body
+            labeled = json.loads(labels)
+            calls.append(labeled)
+            reviews = [{"id": row["id"], "keep": row["name"] != "复仇", "reason": "复核理由"}
+                       for row in labeled if row["name"] != "未返回判定"]
+            return LLMResponse(json.dumps({"reviews": reviews}), usage={}, raw={}, ok=True)
+
+    audit = {"calls": [], "decisions": [], "usage": {}}
+    dropped = []
+    tags, _, replacements, _ = mtg_pipeline._assign_tag_dirs(
+        spec, content, library_index(spec.library, MOCK_EMBEDDER), spec.library,
+        accepted, plans, alignment, dropped,
+        stage_limits=mtg_pipeline._plan_generation_limits(content), cluster_sizes={},
+        mount_reviewer=partial(review_film_mounts, MountClient(), "整片内容", []),
+        mount_review_audit=audit,
+    )
+
+    assert [(row["name"], row["dir_id"], row["target_type"]) for row in calls[0]] == [
+        ("复仇", "dir_theme", "content"), ("未返回判定", "dir_theme", "content"),
+        ("全片候选甲", "dir_theme", "content"), ("全片候选乙", "dir_theme", "content"),
+    ]
+    assert [row["name"] for row in calls[1]] == ["未返回判定"]
+    assert [(tag.tag_name, tag.target_type) for tag in tags] == [
+        ("全片候选甲", "content"), ("全片候选乙", "content"), ("局部事件", "scene"),
+    ]
+    assert replacements == []
+    assert [row["why"] for row in dropped] == [
+        "全片级挂载复核未通过", "全片级挂载复核未取得判定",
+    ]
+    assert [row["keep"] for row in audit["decisions"]] == [False, None, True, True]
+    assert audit["usage"]["calls"] == 2
 
 
 # ---- 失败语义 ----
