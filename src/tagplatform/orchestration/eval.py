@@ -898,6 +898,7 @@ def create_open_run(
     movies: dict,
     concurrency: int | None,
     *, policy: GenerationPolicy | None = None,
+    modalities: Sequence[str] | None = None,
     generation_batch: tuple[int, int] | None = None,
     library_xlsx_path: str,
     dataset_root: str | None = None,
@@ -910,7 +911,7 @@ def create_open_run(
             movies,
             concurrency=(concurrency if concurrency is not None
                          else OPEN_DEFAULT_CONCURRENCY),
-            library=library, dataset_root=root,
+            library=library, dataset_root=root, modalities=modalities,
             policy=policy, generation_batch=generation_batch)
     except OpenEvalValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

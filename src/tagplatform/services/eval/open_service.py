@@ -338,15 +338,16 @@ class OpenEvalService:
               concurrency: int = DEFAULT_CONCURRENCY,
               library: TagLibrary | None = None,
               dataset_root: str | None = None,
+              modalities: Sequence[str] | None = None,
               policy: GenerationPolicy | None = None,
               generation_batch: tuple[int, int] | None = None,
               wait: bool = False) -> str:
         """起一次开放评测 run（校验 → 注册 → 骨架 → daemon worker）→ run_id。
 
         从生效根的可加载影片中选片。`dataset_root` 可为本次运行覆盖生效根，
-        `library` 由编排层从显式提供的 xlsx 文件加载。
+        `library` 由编排层从显式提供的 xlsx 文件加载。模态缺省沿用生产配置。
 
-        校验序：库就绪 → 选片非空 → concurrency ≥ 1 → 生产模态配置
+        校验序：库就绪 → 选片非空 → concurrency ≥ 1 → 模态配置
         → busy（自有 + 对端
         probe）。校验失败抛 `EvalValidationError`（不占 busy 位）；
         已有 run 在跑抛 `RunBusyError`。`wait=True` 供测试同步等完
@@ -372,11 +373,18 @@ class OpenEvalService:
         if generation_batch is not None:
             overrides = dict(zip(("mtg_scene_batch_size", "mtg_directory_batch_size"),
                                  generation_batch, strict=True))
+        if modalities is None:
+            try:
+                active_modalities = sorted(self.settings.mtg_modality_set)
+            except ValueError as exc:
+                raise EvalValidationError(str(exc)) from exc
+        else:
+            active_modalities = sorted(self._validate_modalities(modalities))
+        overrides["mtg_modalities"] = ",".join(active_modalities)
+        # 库内标签提示以剧情摘要和场景描述做召回，也要遵守剧本模态选择。
+        if "script" not in active_modalities:
+            overrides["open_library_hint_enabled"] = False
         run_settings = self.settings.model_copy(update=overrides)
-        try:
-            modalities = sorted(run_settings.mtg_modality_set)
-        except ValueError as exc:
-            raise EvalValidationError(str(exc)) from exc
         # 装配一次（快照语义）：库/策略/生产器在起跑时定格——干跑循环
         # 只走 build_spec（纯内存），run 中途改库行不影响本 run 产出
         context = load_assembly_context(
@@ -429,7 +437,7 @@ class OpenEvalService:
             "embedding_model": getattr(self._embedder, "name", ""),
             "movies": {"mode": (movies or {}).get("mode"),
                        "ids": list(selected)},
-            "modalities": modalities,
+            "modalities": active_modalities,
             "concurrency": concurrency,
             "detailed_audit": run_settings.open_eval_detailed_audit,
             "web_memes_enabled": web_memes_enabled,
@@ -471,7 +479,7 @@ class OpenEvalService:
 
     @staticmethod
     def _validate_modalities(modalities: Sequence[str]) -> tuple[str, ...]:
-        """校验历史重评快照中记录的模态。"""
+        """校验起跑或重评时使用的模态。"""
         mods = tuple(dict.fromkeys(modalities or ()))
         unknown = [m for m in mods if m not in ALL_MODALITIES]
         if unknown:
@@ -479,7 +487,7 @@ class OpenEvalService:
                 f"modalities 含未知模态：{sorted(unknown)}"
                 f"（只支持 {sorted(ALL_MODALITIES)}）")
         if not mods:
-            raise EvalValidationError("原评测记录的 modalities 为空")
+            raise EvalValidationError("请至少选择一种影片模态")
         return mods
 
     def get(self, run_id: str) -> RunState | None:

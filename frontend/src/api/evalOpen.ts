@@ -14,16 +14,17 @@ import type {
   MovieSelection,
   RunStatus,
 } from './eval'
-import type { OpenGenerationBatch } from './openGenerationBatch'
+import type { OpenGenerationBatch, OpenGenerationModality } from './openGenerationBatch'
 import type { GenerationPolicyPayload } from './generationRuns'
 import type { WebMemesProvider } from '../shared/labels'
 
 // 共享形状（与闭环后端契约逐一相同）经本模块转出口，页面侧一处 import：
 export type { DatasetRootInfo, MovieRef, MovieSelection, RunStatus }
 
-/** 从数据集根目录选片，模态沿用生产配置。 */
+/** 从数据集根目录选片，未指定模态时沿用生产配置。 */
 export interface StartOpenRunRequest {
   movies: MovieSelection
+  modalities?: OpenGenerationModality[]
   concurrency?: number
   policy?: Pick<GenerationPolicyPayload, 'dir_ids' | 'min_confidence'>
   generation_batch?: OpenGenerationBatch

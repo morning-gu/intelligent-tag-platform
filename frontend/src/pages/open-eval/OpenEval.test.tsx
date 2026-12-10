@@ -335,7 +335,7 @@ async function fillStartPaths(library = '/cache/library.xlsx') {
 
 beforeEach(() => {
   vi.mocked(fetchOpenGenerationBatchDefaults).mockReset().mockResolvedValue({
-    scenes: 4, directories: 3, web_memes_enabled: false,
+    scenes: 4, directories: 3, web_memes_enabled: false, modalities: ['dialogue', 'script'],
   })
   mockedListOpenMovies.mockReset()
   mockedGetOpenDatasetRoot.mockReset()
@@ -405,15 +405,28 @@ describe('OpenEval 开放评测页', () => {
     expect(screen.queryByRole('textbox', { name: 'θ 网格' })).not.toBeInTheDocument()
   })
 
-  it('起跑提交根目录和标签库，表单无需选择数据集或模态', async () => {
+  it('按生产配置默认勾选影片模态，提交本次选择', async () => {
     mockIdleApis()
     mockedStartOpenRun.mockResolvedValue({ run_id: 'run-20261121-120000-xy90' })
     render(<OpenEval />)
     await screen.findByText('2026-11-20 10:00:00')
     openNewEvalDrawer()
     expect(screen.queryByRole('combobox', { name: '数据集' })).not.toBeInTheDocument()
-    expect(screen.queryByText('影片模态')).not.toBeInTheDocument()
-    expect(screen.queryByRole('checkbox', { name: /^(script|dialogue|video)$/ })).not.toBeInTheDocument()
+    const script = screen.getByRole('checkbox', { name: '剧本' })
+    const dialogue = screen.getByRole('checkbox', { name: '台词' })
+    const video = screen.getByRole('checkbox', { name: '关键帧' })
+    await waitFor(() => expect(script).toBeChecked())
+    expect(dialogue).toBeChecked()
+    expect(video).not.toBeChecked()
+
+    fireEvent.click(script)
+    fireEvent.click(dialogue)
+    await fillStartPaths()
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+    expect(await screen.findByText('请至少选择一种影片模态')).toBeInTheDocument()
+    expect(mockedStartOpenRun).not.toHaveBeenCalled()
+
+    fireEvent.click(video)
 
     await fillStartPaths()
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
@@ -421,6 +434,7 @@ describe('OpenEval 开放评测页', () => {
     await waitFor(() => expect(mockedStartOpenRun).toHaveBeenCalledTimes(1))
     expect(mockedStartOpenRun).toHaveBeenCalledWith({
       movies: { mode: 'preset30' },
+      modalities: ['video'],
       concurrency: 4,
       library_xlsx_path: '/cache/library.xlsx',
       dataset_root: '/cache/MovieTags',
@@ -521,6 +535,7 @@ describe('OpenEval 开放评测页', () => {
     await waitFor(() => expect(mockedStartOpenRun).toHaveBeenCalledTimes(1))
     expect(mockedStartOpenRun).toHaveBeenCalledWith({
       movies: { mode: 'custom', ids: ['tt0000001', 'tt0000002'] },
+      modalities: ['dialogue', 'script'],
       concurrency: 4,
       library_xlsx_path: '/cache/library.xlsx',
       dataset_root: '/cache/MovieTags',

@@ -1373,13 +1373,21 @@ def test_open_start_validation_order(client):
     _seed_dataset_and_library(client)
     r = _open_start_run(client, dataset_root="/no/such/root", concurrency=0)
     assert r.status_code == 422 and "不存在" in r.json()["detail"]
+    for modalities in ([], ["audio"]):
+        response = _open_start_run(client, modalities=modalities)
+        assert response.status_code == 422
+        assert response.json()["detail"][0]["loc"][:2] == ["body", "modalities"]
     r = _open_start_run(client, concurrency=0)
     assert r.status_code == 400
 
 
-@pytest.mark.parametrize("has_selected_frame", [False, True])
-def test_open_video_uses_selected_dataset_frames_for_generation_judge_review_and_replay(
-    client, tmp_path, monkeypatch, has_selected_frame,
+@pytest.mark.parametrize(("has_selected_frame", "modalities"), [
+    (False, None),
+    (True, None),
+    (True, ["dialogue"]),
+])
+def test_open_generation_judge_review_and_replay_use_selected_materials(
+    client, tmp_path, monkeypatch, has_selected_frame, modalities,
 ):
     default_root = _seed_open_dataset_and_library(client).parent
     service = client.app.state.open_eval
@@ -1402,6 +1410,8 @@ def test_open_video_uses_selected_dataset_frames_for_generation_judge_review_and
         selected_frame.write_bytes(b"frame from the selected dataset")
         expected_urls = ["data:image/png;base64," +
                          base64.b64encode(selected_frame.read_bytes()).decode("ascii")]
+    if modalities == ["dialogue"]:
+        expected_urls = []
     sent = {}
 
     class RecordingModel(MockLLMClient):
@@ -1415,19 +1425,25 @@ def test_open_video_uses_selected_dataset_frames_for_generation_judge_review_and
 
     service._llm = service._review_client = RecordingModel()
     response = _open_start_run(client, movies={"mode": "custom", "ids": ["tt0000001"]},
-                               dataset_root=str(selected))
+                               dataset_root=str(selected), modalities=modalities)
     assert response.status_code == 200, response.text
     run_id = response.json()["run_id"]
     assert _await_terminal(client, run_id, base=_OPEN)["status"] == "succeeded"
     _await_busy_released(service)
     meta = _await_file(client, run_id, "meta.json", base=_OPEN).json()
-    assert meta["modalities"] == ["dialogue", "script", "video"]
+    assert meta["modalities"] == (modalities or ["dialogue", "script", "video"])
+    assert service.settings.mtg_modalities == "script,dialogue,video"
+    if modalities == ["dialogue"]:
+        audit_dir = Path(service.settings.open_eval_output_root) / run_id / "audit"
+        audit = json.loads((audit_dir / "tt0000001.json").read_text(encoding="utf-8"))
+        assert audit["params"]["library_hint_count"] == 0
     for phase in (":scene-001-dir-", ":judge", ":t0-"):
         requests = [request for key, request in sent.items() if phase in key]
         assert requests, phase
         for urls, text in requests:
             assert urls == expected_urls, phase
-            assert "所选目录的开场对话。" in text and "你好。" in text, phase
+            assert ("所选目录的开场对话。" in text) is (modalities is None), phase
+            assert "你好。" in text, phase
 
     selected_frame.unlink(missing_ok=True)
     monkeypatch.setattr(service.settings, "mtg_modalities", "script")
@@ -1435,6 +1451,9 @@ def test_open_video_uses_selected_dataset_frames_for_generation_judge_review_and
     replay = service.rereview(run_id)
     assert replay["review_failed"] == 0
     assert [urls for urls, _ in sent.values()] == [expected_urls]
+    for _, text in sent.values():
+        assert ("所选目录的开场对话。" in text) is (modalities is None)
+        assert "你好。" in text
 
 
 def test_open_run_applies_same_generation_policy_as_a_production_task(client):

@@ -2,6 +2,7 @@
 import {
   Alert,
   Button,
+  Checkbox,
   Form,
   Input,
   InputNumber,
@@ -23,6 +24,7 @@ import { ApiError } from '../../api/client'
 import { fetchTagDirectoryOptions } from '../../api/directoryOptions'
 import { listRuns } from '../../api/eval'
 import type { MovieRef, MovieSelection, RunStatus } from '../../api/eval'
+import type { OpenGenerationModality } from '../../api/openGenerationBatch'
 import { formatTime } from '../../api/time'
 import OpenEvalReportView from '../../components/OpenEvalReport'
 import OpenGenerationBatchFields, {
@@ -47,6 +49,11 @@ import {
 } from '../../api/evalOpen'
 
 const POLL_INTERVAL_MS = 2000
+const MODALITY_OPTIONS: { label: string; value: OpenGenerationModality }[] = [
+  { label: '关键帧', value: 'video' },
+  { label: '剧本', value: 'script' },
+  { label: '台词', value: 'dialogue' },
+]
 
 const TERMINAL_STATUSES = new Set([
   'succeeded',
@@ -76,6 +83,7 @@ const STATUS_COLORS: Record<string, string> = {
 
 interface OpenEvalFormValues {
   movieMode: MovieSelection['mode']
+  modalities: OpenGenerationModality[]
   ids?: string[]
   concurrency?: number
   policy?: StartOpenRunRequest['policy']
@@ -192,6 +200,13 @@ export default function OpenEval() {
   const [directoryOptions, setDirectoryOptions] = useState<{ value: string; label: string }[]>([])
   const [directoriesLoading, setDirectoriesLoading] = useState(false)
   const movieMode = Form.useWatch('movieMode', createForm)
+
+  const defaultModalities = batchConfig.defaults?.modalities
+  useEffect(() => {
+    if (createOpen && defaultModalities && createForm.getFieldValue('modalities') === undefined) {
+      createForm.setFieldValue('modalities', defaultModalities)
+    }
+  }, [createForm, createOpen, defaultModalities])
 
   const stopPolling = useCallback(() => {
     if (pollTimerRef.current !== null) {
@@ -373,6 +388,7 @@ export default function OpenEval() {
         : { mode: values.movieMode }
     const req: StartOpenRunRequest = {
       movies: selection,
+      modalities: values.modalities,
       library_xlsx_path: values.library_xlsx_path.trim(),
       dataset_root: effectiveRoot,
     }
@@ -707,6 +723,13 @@ export default function OpenEval() {
                 />
               </Form.Item>
             )}
+            <Form.Item
+              name="modalities"
+              label="影片模态"
+              rules={[{ type: 'array', required: true, min: 1, message: '请至少选择一种影片模态' }]}
+            >
+              <Checkbox.Group options={MODALITY_OPTIONS} />
+            </Form.Item>
             <Form.Item name={['policy', 'dir_ids']} label="标签目录">
               <Select
                 aria-label="标签目录"

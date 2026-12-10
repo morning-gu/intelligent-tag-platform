@@ -105,11 +105,13 @@ class OpenRunPolicyRequest(BaseModel, extra="forbid"):
 
 
 class StartOpenRunRequest(BaseModel):
-    """从数据集根目录选片，沿用生产模态配置。"""
+    """从数据集根目录选片，支持为本次评测指定影片模态。"""
 
     model_config = ConfigDict(extra="forbid")
 
     movies: MovieSelection
+    modalities: list[Literal["video", "script", "dialogue"]] | None = Field(
+        default=None, min_length=1)
     concurrency: int | None = None
     policy: OpenRunPolicyRequest | None = None
     generation_batch: OpenGenerationBatch | None = None
@@ -368,7 +370,7 @@ def open_start_run(
     )
     return eval_orch.create_open_run(
         service, payload.movies.model_dump(),
-        payload.concurrency, policy=policy,
+        payload.concurrency, policy=policy, modalities=payload.modalities,
         generation_batch=(payload.generation_batch.scenes, payload.generation_batch.directories)
         if payload.generation_batch is not None else None,
         library_xlsx_path=payload.library_xlsx_path,

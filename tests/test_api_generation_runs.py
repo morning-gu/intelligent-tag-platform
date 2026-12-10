@@ -36,6 +36,8 @@ import json
 from copy import deepcopy
 from pathlib import Path
 
+import pytest
+
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "content_movie.json"
 CONTENT_FIXTURE_DICT = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
 
@@ -592,12 +594,17 @@ def test_post_run_batch_and_web_memes_only_for_open_422(client, tmp_path):
     assert resp.status_code == 422
 
 
-def test_post_run_open_batch_defaults_endpoint_kept(client):
-    """open-batch-defaults 仍提供合批和热梗开关默认值。"""
+@pytest.mark.parametrize(("configured", "expected"), [
+    ("dialogue,video", ["dialogue", "video"]),
+    ("invalid", None),
+])
+def test_open_batch_defaults_include_configured_modalities(client, monkeypatch, configured, expected):
+    monkeypatch.setattr(client.app.state.settings, "mtg_modalities", configured)
     resp = client.get("/api/v1/generation/open-batch-defaults")
     assert resp.status_code == 200
     body = resp.json()
-    assert set(body.keys()) == {"scenes", "directories", "web_memes_enabled"}
+    assert set(body) == {"scenes", "directories", "web_memes_enabled", "modalities"}
+    assert body["modalities"] == expected
 
 
 # ---------------------------------------------------------------- 失败路径
