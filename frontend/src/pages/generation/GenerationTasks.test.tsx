@@ -653,8 +653,25 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
       produced: 1,
       started_at: '2026-12-08T10:00:00',
     }
+    const wsResults: GenerationRunResult[] = [
+      {
+        ...RESULTS[0],
+        origin: 'generated',
+        tag_id: null,
+        tag_name: '第45届奥斯卡最佳影片奖',
+        candidate_description: null,
+        relevance_score: null,
+        confidence: 1,
+        evidence: [],
+        dir_id: 'dir_award',
+        dir_name: '获奖情况/荣誉',
+        dir_path: '属性类标签/获奖情况/荣誉',
+        generation_reason: '《教父》获奖情况/荣誉，联网检索核实',
+      },
+    ]
     mockApis({
       runs: [wsRun],
+      results: wsResults,
       detail: {
         ...wsRun,
         progress: [{ asset_id: 'tt0068646', ok: true, produced: 1, error: null, elapsed_ms: 400 }],
@@ -700,6 +717,14 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
 
     fireEvent.click((await screen.findByText('教父')).closest('tr')!)
     const detailSection = await screen.findByLabelText('任务详情')
+    // 标签展示：联网搜索不展示粒度/相关度/置信度三列（无置信度计算与相似度对齐口径）
+    const tagsTab = await within(detailSection).findByRole('tab', { name: /标签展示/ })
+    expect(within(detailSection).getByText('第45届奥斯卡最佳影片奖')).toBeInTheDocument()
+    expect(within(detailSection).queryByRole('columnheader', { name: '粒度' })).not.toBeInTheDocument()
+    expect(within(detailSection).queryByRole('columnheader', { name: '相关度' })).not.toBeInTheDocument()
+    expect(within(detailSection).queryByRole('columnheader', { name: '置信度' })).not.toBeInTheDocument()
+    expect(within(detailSection).queryByText('1.00')).not.toBeInTheDocument()
+
     fireEvent.click(await within(detailSection).findByRole('tab', { name: '审计' }))
     expect(await within(detailSection).findByText('博查')).toBeInTheDocument()
     expect(within(detailSection).getByText('《教父》获奖情况/荣誉')).toBeInTheDocument()
