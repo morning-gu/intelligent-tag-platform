@@ -106,20 +106,44 @@ export interface WebSearchAuditHit {
   text: string
 }
 
+/** 单个 dir_online 目录的联网搜索打标审计（v2 起逐目录一次检索 + 一次 LLM）。 */
+export interface WebSearchDirAudit {
+  dir_id: string
+  dir_name: string
+  dir_path: string
+  /** classify = 从候选清单选 tag_id；newword = 生成库外新词 */
+  task_type: 'classify' | 'newword'
+  description: string
+  queries: string[]
+  query_count: number
+  search_error: string
+  hit_count: number
+  hits: WebSearchAuditHit[]
+  catalog_count: number
+  new_tag_count: number
+  tag_count: number
+  skipped_reason: string
+  dir_error: string
+  llm_raw?: string
+  parse_dropped: number
+  parse_retried?: boolean
+}
+
 export interface WebSearchMovieAudit {
   mode: 'websearch'
   asset_id: string
   title: string
   provider: string
+  prompt_version?: string
   queries: string[]
   search_error: string
   skipped_reason: string
   hits: WebSearchAuditHit[]
-  target_award_dir: string | null
-  target_source_dir: string | null
-  source_vocab_count: number
-  awards_count: number
-  sources_count: number
+  target_dir_count: number
+  catalog_count: number
+  new_tag_count: number
+  directories: WebSearchDirAudit[]
+  directory_paths?: Record<string, string>
   parse_dropped: number
   parse_retried?: boolean
   llm_raw?: string

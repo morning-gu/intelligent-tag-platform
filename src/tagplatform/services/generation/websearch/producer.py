@@ -1,24 +1,35 @@
-"""联网搜索模式（websearch）：只凭片名，联网检索后产出两类标签。
+"""联网搜索模式 producer：逐 `dir_online` 目录一次检索 + 一次 LLM。
 
-调用方视角：任务 `mode="websearch"` 时执行器经 `get_producer("websearch")`
-分发到本类。与 closed/open 的差别：
+用户口径（v2 重构）：
 
-- **不需要识别内容**：输入只有 `MediaAsset.title`（`spec.content` 由执行器
-  合成为仅有片名的空内容），因此没有任何场景证据可摘；
-- **不选目录、不设上限门槛**：标签落点由标签库结构决定——奖项进
-  `属性类标签 / 获奖情况/荣誉`（库外新词，`origin="generated"`），素材来源
-  只在 `内容类标签 / 素材来源` 的既有词表里选（`origin="catalog"`）。两个
-  目录缺失就对应零产出，绝不"另找地方放"（`targets.resolve_targets`）；
-- **外部依赖是搜索 API**：供应商由 `policy.search_provider` 决定
-  （`bocha` | `baidu`），出厂经 `tools.search.build_web_search_tool` 统一
-  分发。零网络 LLM 替身（`llm.zero_network`）跳过检索，与检索失败、零
-  结果同口径处理。
+- **落点**：遍历标签库里所有 `dir_type=dir_online` 的目录（不再按
+  「获奖情况/荣誉」「素材来源」名称硬编码）；库里的旧硬编码目录需要用户
+  在标签库管理里手动改成 `dir_online` 类型后才会参与本模式；
+- **每目录独立一次「检索 + LLM 调用」**（per_dir 粒度）：单目录失败
+  （零命中、LLM 异常、解析失败）只跳该目录，不牵连其他目录；
+- **任务二分**（见 `targets.py`）：目录有可用标签 → 分类任务，输出
+  `tag_id`，产出行 `origin="catalog"`（从候选清单选既有标签，无置信度
+  计算）；目录无可用标签 → 新词任务，凭检索资料产库外新词，产出行
+  `origin="generated"`；
+- **搜索依据为目录描述**：检索词由《片名》+ 目录名 + 目录描述拼装；
+- **新词校验放宽**：长度 ≤ 200、非占位词、去重（不再强制含年份/届次
+  数字——写清届次/年份已在 prompt 规则层引导，落库前不再拦截）。
 
-失败语义：库不可用/落点缺失/片名为空/检索无命中（零网络跳过、检索失败、
-零结果）→ 告警 + 空列表（"生成不出来不算失败"），不写半截结果——**证据
-只来自搜索 API 命中，不采用 LLM 凭片名作答**；LLM 调用失败抛 RuntimeError、
-两次解析失败抛 LLMParseError，由执行器落任务失败（与 closed 同口径，问题
-要在界面上看得见）。
+审计（`audit_out`）：`directories` per-dir 数组（每目录的检索词/命中/
+llm_raw/parse_dropped 等）+ 整资产级 `directory_paths`（目录 id → 路径串，
+与 closed 模式 `_write_closed_audit` 同构，get_run_results 兜底兼容）。
+
+失败语义：库不可用 / 无 dir_online 目录 / 片名为空 → 整资产告警 +
+空列表（"生成不出来不算失败"）；单目录的零命中（零网络跳过、检索失败、
+零结果）只跳该目录；单目录 LLM 调用失败抛 RuntimeError、两次解析失败抛
+LLMParseError——由本 produce 的 per_dir 兜底捕获降级为该目录零产出
+（告警留痕 audit），**不再让整个任务失败**（v1 是整任务失败，v2 按目录
+隔离）。
+
+不复用 closed/open 的引擎流水线：open 产出新词是「库内既有目录里挑
+描述嵌入近邻」，而本模式的核心恰是**把库外信息搬进库**（联网检索证据 +
+生成新词），两段的输入输出语义不同。落地三件套仍走同一套正典
+（Spec/Library/ProducedTag/score 落库）。
 
 分层红线：本模块不得 import fastapi（设计文档 §9.4）。
 """
@@ -40,42 +51,50 @@ from tagplatform.services.generation.base import (
 )
 from tagplatform.services.generation.closed.parse import LLMParseError
 from tagplatform.services.generation.websearch.parse import (
-    SourceItem,
-    WebSearchOutput,
+    WebSearchDirOutput,
     parse_websearch_output,
 )
 from tagplatform.services.generation.websearch.prompts import (
     WEBSEARCH_PROMPT_VERSION,
     WEBSEARCH_RETRY_HINT,
-    build_websearch_prompt,
+    build_websearch_classify_prompt,
+    build_websearch_newword_prompt,
 )
 from tagplatform.services.generation.websearch.targets import (
-    WebSearchTargets,
+    WebSearchDirTarget,
     resolve_targets,
 )
 from tagplatform.settings import Settings, get_settings
 
 logger = logging.getLogger(__name__)
 
-#: 每类检索词的单次返回条数（两条检索词，合计最多 2×N 条进 prompt）
+#: 每条检索词的单次返回条数
 _MAX_RESULTS_PER_QUERY = 6
-#: 进 prompt 的检索资料上限（再多的片段只会淹没片名与规则）
-_MAX_HITS = 8
+#: 单目录进 prompt 的检索资料上限（再多的片段只会淹没片名与规则）
+_MAX_HITS_PER_DIR = 8
 #: 证据卡描述长度上限（审核抽屉里一行内可读）
 _MAX_EVIDENCE_CHARS = 300
-#: 置信度：有检索命中才有产出（证据口径），产出即有据
+#: 置信度：本模式无置信度计算（分类从候选清单选取、新词凭检索资料
+#: 置信度：本模式无置信度计算（分类从候选清单选取、新词凭检索资料
+#: 生成），命中检索资料即依据充分，统一给上档 1.0，避免下游 confidence
+#: 门槛误杀。
 _CONFIDENCE_WITH_HITS = 1.0
 
-#: 奖项条数上限（v10 起与 policy.max_tags 解耦：closed 的 K 语义不再
-#: 外溢到本模式；30 维持既有默认上限不变）
-_AWARD_CAP = 30
+#: 新词条数上限（v10 起与 policy.max_tags 解耦钉常量 30：closed 的 K
+#: 语义回归 closed 不再外溢到本模式；字段前端本就不暴露，30 维持既有
+#: 默认上限不变）
+_NEW_TAG_CAP = 30
 
 __all__ = ["WebSearchProducer"]
 
 
-def _queries(title: str) -> tuple[str, ...]:
-    """两条检索词：奖项一侧与来源一侧分开搜，召回率比单条混合词高。"""
-    return (f"《{title}》获奖 奖项 荣誉", f"《{title}》改编自 原著 剧本来源")
+def _queries(title: str, target: WebSearchDirTarget) -> tuple[str, ...]:
+    """单目录检索词：目录名 + 目录描述（描述驱动；描述为空时仅目录名一条）。"""
+    base = f"《{title}》{target.dir_name}"
+    desc = target.description.strip()
+    if desc:
+        return (base, f"{base} {desc}")
+    return (base,)
 
 
 def _dedupe(hits: list[SearchHit]) -> list[SearchHit]:
@@ -91,12 +110,12 @@ def _dedupe(hits: list[SearchHit]) -> list[SearchHit]:
     return kept
 
 
-def _evidence(title: str, hits: list[SearchHit]) -> list[Evidence]:
-    """检索资料 → 证据卡（`scene_id` 用 `web:{序号}` 前缀，与本模式无场景对应；
-    `url` 随行携带来源链接——审核抽屉/评测报告据此渲染可点的证据出处）。"""
+def _evidence(title: str, hits: list[SearchHit], start_index: int) -> list[Evidence]:
+    """检索资料 → 证据卡（`web:{序号}` 前缀按资产内全局递增；`url` 随行
+    携带来源链接——审核抽屉/评测报告据此渲染可点的证据出处）。"""
     return [
         Evidence(
-            scene_id=f"web:{index}",
+            scene_id=f"web:{start_index + index}",
             start_ms=0,
             end_ms=0,
             description=f"《{title}》— {hit.text}"[:_MAX_EVIDENCE_CHARS],
@@ -107,7 +126,7 @@ def _evidence(title: str, hits: list[SearchHit]) -> list[Evidence]:
 
 
 class WebSearchProducer:
-    """联网搜索生成：片名 → 检索 → LLM 抽取 → 两类 ProducedTag。"""
+    """联网搜索生成：片名 → 逐目录检索 → LLM 抽取 → ProducedTag。"""
 
     mode = "websearch"
     builds_prompt = True
@@ -123,33 +142,41 @@ class WebSearchProducer:
     # ------------------------------------------------------------- 外部依赖
 
     def _collect_hits(self, settings: Settings, provider: str, title: str,
-                      llm) -> tuple[list[SearchHit], str]:
-        """跑两条检索词并归一去重，返回 (hits, 失败原因)。"""
+                      target: WebSearchDirTarget, llm) -> tuple[list[SearchHit], str]:
+        """跑单目录的两条检索词并归一去重，返回 (hits, 失败原因)。"""
         if getattr(llm, "zero_network", False):
-            logger.info("联网搜索：零网络客户端，跳过检索")
+            logger.info("联网搜索：零网络客户端，跳过检索（目录 %s）",
+                        target.dir_name)
             return [], ""
         try:
             tool = build_web_search_tool(settings, provider,
-                                        transport=self._search_transport)
+                                         transport=self._search_transport)
         except ValueError as exc:
             raise ValueError(f"联网搜索供应商配置有误: {exc}") from None
         collected: list[SearchHit] = []
         errors: list[str] = []
-        for query in _queries(title):
+        for query in _queries(title, target):
             found, error = web_search(tool, query,
                                       max_results=_MAX_RESULTS_PER_QUERY)
             collected.extend(found)
             if error:
                 errors.append(error)
-        return _dedupe(collected)[:_MAX_HITS], "；".join(errors)
+        return _dedupe(collected)[:_MAX_HITS_PER_DIR], "；".join(errors)
 
     # ------------------------------------------------------------- LLM 抽取
 
     def _ask(self, llm, prompt: str, spec: GenerationSpec,
-             targets: WebSearchTargets,
-             audit_out: dict | None = None) -> WebSearchOutput:
-        """调用 LLM 并把输出解析为两类候选（解析失败重调一次）。"""
-        source_by_id = {tag.tag_id: tag for tag in targets.source_tags}
+             target: WebSearchDirTarget,
+             audit_entry: dict) -> WebSearchDirOutput:
+        """单目录一次调用 + 一次带纠正提示的重试。
+
+        返回解析结果；LLM 调用失败抛 RuntimeError、两次解析失败抛
+        LLMParseError（由 produce 的 per_dir 兜底捕获降级为该目录零产出）。
+        """
+        catalog_by_id = (
+            {tag.tag_id: tag for tag in target.tags}
+            if target.is_classify else None
+        )
         parse_error: Exception | None = None
         last_raw = ""
         for attempt in range(2):
@@ -157,180 +184,275 @@ class WebSearchProducer:
             resp = llm.complete([{"role": "user", "content": text}], spec.run_id)
             if not resp.ok:
                 raise RuntimeError(
-                    f"LLM 调用失败（联网搜索模式）: {resp.raw.get('error')}")
+                    f"LLM 调用失败（联网搜索模式，目录 {target.dir_name}）: "
+                    f"{resp.raw.get('error')}")
             try:
-                output = parse_websearch_output(resp.content,
-                                                source_by_id=source_by_id)
-                if audit_out is not None:
-                    audit_out["llm_raw"] = resp.content or ""
-                    audit_out["parse_retried"] = attempt == 1
+                output = parse_websearch_output(
+                    resp.content, catalog_by_id=catalog_by_id)
+                audit_entry["llm_raw"] = resp.content or ""
+                audit_entry["parse_retried"] = attempt == 1
                 return output
             except LLMParseError as exc:
                 parse_error = exc
                 last_raw = resp.content or ""
-                logger.warning("联网搜索第 %d 次输出解析失败：%s；原始输出前 "
-                               "400 字：%r", attempt + 1, exc, last_raw[:400])
+                logger.warning(
+                    "联网搜索（目录 %s）第 %d 次输出解析失败：%s；原始输出前 "
+                    "400 字：%r", target.dir_name, attempt + 1, exc, last_raw[:400])
         raise LLMParseError(
-            f"联网搜索模式重试后仍解析失败: {parse_error}；"
-            f"最后一次原始输出前 400 字：{last_raw[:400]!r}")
+            f"联网搜索模式重试后仍解析失败（目录 {target.dir_name}）: "
+            f"{parse_error}；最后一次原始输出前 400 字：{last_raw[:400]!r}")
 
     # ------------------------------------------------------------- 主流程
 
     def produce(self, spec: GenerationSpec, llm, embedder,
                 trace=None,
                 audit_out: dict | None = None) -> list[ProducedTag]:
-        """产出奖项新词 + 素材来源库内命中；trace 接受并忽略（漏斗追踪仅 closed 采集）。"""
+        """逐目录产出分类命中 + 新词；trace 接受并忽略（漏斗追踪仅 closed 采集）。"""
         settings = self._settings or get_settings()
         provider = spec.policy.search_provider
         title = (spec.content.asset.title or "").strip()
         if audit_out is not None:
-            audit_out.update({
-                "mode": "websearch",
-                "asset_id": spec.asset_id,
-                "title": title,
-                "provider": provider,
-                "queries": list(_queries(title)) if title else [],
-                "search_error": "",
-                "skipped_reason": "",
-                "hits": [],
-                "target_award_dir": None,
-                "target_source_dir": None,
-                "source_vocab_count": 0,
-                "awards_count": 0,
-                "sources_count": 0,
-                "parse_dropped": 0,
-                "parse_retried": False,
-                "llm_raw": "",
-            })
+            self._init_audit(audit_out, spec, provider, title)
         library = spec.library
         if library is None:
             logger.warning("联网搜索：标签库不可用，本轮零产出")
             if audit_out is not None:
                 audit_out["skipped_reason"] = "标签库不可用"
             return []
+
         targets = resolve_targets(library)
-        if audit_out is not None:
-            if targets.award_dir_id:
-                audit_out["target_award_dir"] = "/".join(library.path_of(targets.award_dir_id))
-            if targets.source_dir_id:
-                audit_out["target_source_dir"] = "/".join(library.path_of(targets.source_dir_id))
-            audit_out["source_vocab_count"] = len(targets.source_tags)
-        if targets.empty:
+        if not targets:
             logger.warning(
-                "联网搜索：标签库里没有「属性类标签/获奖情况/荣誉」，也没有"
-                "「内容类标签/素材来源」的可用词，本轮零产出")
+                "联网搜索：标签库里没有任何 dir_online 目录，本轮零产出")
             if audit_out is not None:
                 audit_out["skipped_reason"] = (
-                    "标签库缺少「属性类标签/获奖情况/荣誉」及「内容类标签/素材来源」可用词"
-                )
+                    "标签库里没有 dir_online 类型的目录，本轮零产出"
+                    "（请将参与联网搜索的目录设为 dir_online 类型）")
             return []
+        if audit_out is not None:
+            audit_out["target_dir_count"] = len(targets)
+            audit_out["directory_paths"] = {
+                target.dir_id: "/".join(target.dir_path)
+                for target in targets
+            }
+
         if not title:
             logger.warning("联网搜索：资产片名为空，无法检索，本轮零产出")
             if audit_out is not None:
                 audit_out["skipped_reason"] = "资产片名为空，无法检索"
             return []
 
-        hits, search_error = self._collect_hits(settings, provider, title, llm)
-        if audit_out is not None:
-            audit_out["search_error"] = search_error
-            audit_out["hits"] = [
-                {"title": hit.title, "url": hit.url or None, "text": hit.text}
-                for hit in hits
-            ]
-        if not hits:
-            # 证据口径：没有搜索 API 命中就没有产出——不采用 LLM 凭片名
-            # 作答的结果（零网络跳过/检索失败/零结果同口径，均为告警 +
-            # 空列表，任务照常 succeeded）
-            detail = f"，检索失败：{search_error}" if search_error else ""
-            logger.warning(
-                "联网搜索：无检索命中（provider=%s%s），本轮零产出",
-                provider, detail)
-            if audit_out is not None:
-                if getattr(llm, "zero_network", False):
-                    audit_out["skipped_reason"] = "零网络客户端跳过检索"
-                elif search_error:
-                    audit_out["skipped_reason"] = f"检索失败：{search_error}"
-                else:
-                    audit_out["skipped_reason"] = "未检索到相关资料"
-            return []
-
-        prompt = build_websearch_prompt(
-            title,
-            hits=tuple(hits),
-            award_names=tuple(tag.tag_name for tag in targets.award_tags),
-            source_tags=targets.source_tags,
-        )
-        output = self._ask(llm, prompt, spec, targets, audit_out=audit_out)
-
-        evidence = _evidence(title, hits)
-        confidence = _CONFIDENCE_WITH_HITS
         produced: list[ProducedTag] = []
+        hit_counter = 0
+        for target in targets:
+            entry = self._dir_entry(target)
+            if audit_out is not None:
+                audit_out["directories"].append(entry)
+            try:
+                dir_produced, hits = self._process_directory(
+                    spec, llm, settings, provider, target, title,
+                    hit_counter, audit_entry=entry)
+            except Exception as exc:  # noqa: BLE001 - per_dir 粒度：单目录失败不牵连
+                logger.warning(
+                    "联网搜索：目录 %s（%s）处理失败，跳过该目录：%s",
+                    target.dir_name, "/".join(target.dir_path), exc)
+                entry["dir_error"] = str(exc)
+                dir_produced, hits = [], []
+            hit_counter += len(hits)
+            produced.extend(dir_produced)
+            if audit_out is not None:
+                audit_out["queries"].extend(entry.get("queries", []))
+                audit_out["hits"].extend(entry.get("hits", []))
+                audit_out["catalog_count"] += entry["catalog_count"]
+                audit_out["new_tag_count"] += entry["new_tag_count"]
 
-        awards = output.awards
-        if targets.award_dir_id is None:
-            awards = ()
-        elif not spec.policy.allow_new_tags:
-            logger.info("联网搜索：策略禁止新词，跳过 %d 条奖项", len(awards))
-            awards = ()
-        # 奖项条数上限（v10 起与 policy.max_tags 解耦钉死：max_tags 回归
-        # closed 的 K 专属语义不再外溢；字段前端本就不暴露，30 维持既有
-        # 默认上限不变）
-        if awards:
-            awards = awards[:_AWARD_CAP]
-        award_scope = library.scope_of(targets.award_dir_id)
-        for award in awards:
+        if audit_out is not None and not produced:
+            reasons = [
+                f"{entry['dir_name']}: "
+                f"{entry.get('dir_error') or entry.get('skipped_reason')}"
+                for entry in audit_out["directories"]
+                if entry.get("dir_error") or entry.get("skipped_reason")
+            ]
+            detail = "；".join(reasons) if reasons else "所有目录均未产出标签"
+            audit_out["skipped_reason"] = f"所有目录均未产出：{detail}"
+        logger.info(
+            "联网搜索完成：片名《%s》provider=%s 目录 %d 个 → 分类命中 %d 条、"
+            "新词 %d 条", title, provider, len(targets),
+            sum(1 for t in produced if t.origin == "catalog"),
+            sum(1 for t in produced if t.origin == "generated"))
+        return produced
+
+    # ------------------------------------------------------------- 单目录子流程
+
+    def _dir_entry(self, target: WebSearchDirTarget) -> dict:
+        """单目录审计条目骨架（先落库，后续字段随流程补写）。"""
+        return {
+            "dir_id": target.dir_id,
+            "dir_name": target.dir_name,
+            "dir_path": "/".join(target.dir_path),
+            "task_type": target.task_type,
+            "description": target.description,
+            "queries": [],
+            "query_count": 0,
+            "search_error": "",
+            "hit_count": 0,
+            "hits": [],
+            "catalog_count": 0,
+            "new_tag_count": 0,
+            "tag_count": 0,
+            "skipped_reason": "",
+            "dir_error": "",
+            "llm_raw": "",
+            "parse_dropped": 0,
+            "parse_retried": False,
+        }
+
+    def _process_directory(
+        self, spec: GenerationSpec, llm, settings: Settings, provider: str,
+        target: WebSearchDirTarget, title: str, hit_counter: int,
+        *, audit_entry: dict,
+    ) -> tuple[list[ProducedTag], list[SearchHit]]:
+        """处理单个目录：检索 → 拼 prompt → LLM → 解析 → 产出行。
+
+        返回 (produced, hits)。
+        """
+        queries = _queries(title, target)
+        audit_entry["queries"] = list(queries)
+        audit_entry["query_count"] = len(queries)
+        hits, search_error = self._collect_hits(
+            settings, provider, title, target, llm)
+        audit_entry["search_error"] = search_error
+        audit_entry["hit_count"] = len(hits)
+        audit_entry["hits"] = [
+            {"title": hit.title, "url": hit.url or None, "text": hit.text}
+            for hit in hits
+        ]
+        if not hits:
+            # 证据口径：没有搜索 API 命中该目录就不产出——不采用 LLM 凭
+            # 片名作答的结果（零网络跳过/检索失败/零结果同口径）
+            if getattr(llm, "zero_network", False):
+                audit_entry["skipped_reason"] = "零网络客户端跳过检索"
+            elif search_error:
+                audit_entry["skipped_reason"] = f"检索失败：{search_error}"
+            else:
+                audit_entry["skipped_reason"] = "未检索到相关资料"
+            logger.warning(
+                "联网搜索：目录 %s 无检索命中（provider=%s，%d 条检索词），"
+                "该目录零产出", target.dir_name, provider, len(queries))
+            return [], hits
+
+        if target.is_classify:
+            prompt = build_websearch_classify_prompt(
+                title, dir_name=target.dir_name,
+                description=target.description,
+                hits=tuple(hits), candidate_tags=target.tags)
+        else:
+            prompt = build_websearch_newword_prompt(
+                title, dir_name=target.dir_name,
+                description=target.description, hits=tuple(hits))
+        output = self._ask(llm, prompt, spec, target, audit_entry)
+        audit_entry["parse_dropped"] = output.dropped
+
+        evidence = _evidence(title, hits, hit_counter)
+        if target.is_classify:
+            dir_produced = self._classify_tags(
+                spec, target, output, evidence)
+        else:
+            new_tags = output.new_tags
+            if not spec.policy.allow_new_tags:
+                logger.info(
+                    "联网搜索：策略禁止新词，目录 %s 跳过 %d 条新词",
+                    target.dir_name, len(new_tags))
+                new_tags = ()
+            # 新词条数上限（v10 起与 policy.max_tags 解耦钉常量 30）：
+            # max_tags 回归 closed 的 K 专属语义不再外溢；前端本就不暴露
+            # 该字段，常量截断即既有默认口径
+            if new_tags:
+                new_tags = new_tags[:_NEW_TAG_CAP]
+            dir_produced = self._new_word_tags(
+                spec, target, new_tags, evidence)
+        audit_entry["catalog_count"] = sum(
+            1 for t in dir_produced if t.origin == "catalog")
+        audit_entry["new_tag_count"] = sum(
+            1 for t in dir_produced if t.origin == "generated")
+        audit_entry["tag_count"] = len(dir_produced)
+        return dir_produced, hits
+
+    # ------------------------------------------------------------- 产出行
+
+    def _classify_tags(
+        self, spec: GenerationSpec, target: WebSearchDirTarget,
+        output: WebSearchDirOutput, evidence: list[Evidence],
+    ) -> list[ProducedTag]:
+        """分类命中（库内既有标签，tag_id 必填）。"""
+        library = spec.library
+        produced = []
+        for item in output.catalog_tags:
+            tag = item.tag
+            produced.append(ProducedTag(
+                origin="catalog",
+                tag_id=tag.tag_id,
+                tag_name=tag.tag_name,
+                candidate_type=None,
+                candidate_description=None,
+                relevance_score=None,
+                confidence=_CONFIDENCE_WITH_HITS,
+                evidence=list(evidence),
+                dir_id=tag.dir_id,
+                target_type=library.scope_of_tag(tag.tag_id),
+                target_id=spec.asset_id,
+                generation_reason=item.reason or None,
+            ))
+        return produced
+
+    def _new_word_tags(
+        self, spec: GenerationSpec, target: WebSearchDirTarget,
+        new_tags, evidence: list[Evidence],
+    ) -> list[ProducedTag]:
+        """新词产出（库外，origin="generated"）。"""
+        library = spec.library
+        title = (spec.content.asset.title or "").strip()
+        produced = []
+        for item in new_tags:
+            reason = item.reason or (
+                f"《{title}》{target.dir_name}，联网检索核实")
             produced.append(ProducedTag(
                 origin="generated",
                 tag_id=None,
-                tag_name=award.name,
+                tag_name=item.name,
                 candidate_type=None,
-                candidate_description=(
-                    award.reason or f"《{title}》所获奖项/荣誉，联网检索核实"),
+                candidate_description=reason,
                 relevance_score=None,
-                confidence=confidence,
+                confidence=_CONFIDENCE_WITH_HITS,
                 evidence=list(evidence),
-                dir_id=targets.award_dir_id,
-                target_type=award_scope,
+                dir_id=target.dir_id,
+                target_type=library.scope_of(target.dir_id),
                 target_id=spec.asset_id,
-                generation_reason=award.reason or None,
+                generation_reason=reason,
             ))
-
-        for item in output.sources:
-            produced.append(self._source_tag(item, title, library,
-                                            spec.asset_id, confidence,
-                                            evidence))
-
-        if audit_out is not None:
-            audit_out["awards_count"] = len(awards)
-            audit_out["sources_count"] = len(output.sources)
-            audit_out["parse_dropped"] = output.dropped
-        logger.info(
-            "联网搜索完成：片名《%s》provider=%s 检索 %d 条 → 奖项 %d 条、"
-            "素材来源 %d 条；解析丢弃 %d 条",
-            title, provider, len(hits), len(awards), len(output.sources),
-            output.dropped)
         return produced
 
+    # ------------------------------------------------------------- 审计
+
     @staticmethod
-    def _source_tag(item: SourceItem, title: str, library,
-                    asset_id: str, confidence: float,
-                    evidence: list[Evidence]) -> ProducedTag:
-        """素材来源命中（库内既有标签，tag_id 必填）。"""
-        tag = item.tag
-        return ProducedTag(
-            origin="catalog",
-            tag_id=tag.tag_id,
-            tag_name=tag.tag_name,
-            candidate_type=None,
-            candidate_description=None,
-            relevance_score=None,
-            confidence=confidence,
-            evidence=list(evidence),
-            dir_id=tag.dir_id,
-            target_type=library.scope_of_tag(tag.tag_id),
-            target_id=asset_id,
-            generation_reason=item.reason or None,
-        )
+    def _init_audit(audit_out: dict, spec: GenerationSpec, provider: str,
+                    title: str) -> None:
+        audit_out.update({
+            "mode": "websearch",
+            "asset_id": spec.asset_id,
+            "title": title,
+            "provider": provider,
+            "prompt_version": WEBSEARCH_PROMPT_VERSION,
+            "skipped_reason": "",
+            "target_dir_count": 0,
+            "catalog_count": 0,
+            "new_tag_count": 0,
+            "queries": [],
+            "search_error": "",
+            "hits": [],
+            "directories": [],
+            "directory_paths": {},
+        })
 
 
 register_producer(WebSearchProducer())

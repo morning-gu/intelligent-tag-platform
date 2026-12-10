@@ -9,8 +9,11 @@ sha256 哈希驱动。按 prompt 内容识别三种模式（与任务 8 runner �
   frame 三模态嵌套节）；
 - 模式 B（开放生成）：固定返回 3 个候选（多线叙事/情感张力/视听风格），
   不含 tag_id（模式 B 的 tag_id 由匹配层赋，LLM 不产出）；
-- 模式 C（联网搜索）：prompt 首行即 `## 联网搜索标签生成` 标志节，按片名
-  哈希确定性产出带届次/年份的奖项名与库内素材来源 tag_id。
+- 模式 C（联网搜索）：prompt 首行即 `## 联网搜索标签生成` 标志节；v2 起
+  逐目录二分——分类目录（含 `## 分类规则` 节）按候选行 tag_id + 片名哈希
+  确定性选中，新词目录（含 `## 新词生成规则` 节）按片名哈希确定性产出
+  含届次/年份数字的目录主题模拟名称（目录名取自 prompt 的目标目录节，
+  不与任何特定目录主题绑定）。
 
 场景证据（Task 6）：两模式均解析 prompt 中的场景行（装配层
 assemble._render_content_text 组装的 `- {scene_id} [{start_ms}-{end_ms}] {description}`），
@@ -53,10 +56,16 @@ _MTG_DESC_MARKER = "## 通用释义"
 _CLOSED_VERIFY_MARKER = "## 证据核验"
 _VERIFY_LINE_RE = re.compile(r"^- (.+?)｜(.+?)｜(.*)$", re.MULTILINE)
 # 联网搜索请求的标志节（services/generation/websearch/prompts.WEBSEARCH_MARKER
-# 逐字对齐；capabilities 不得反向依赖 services，故常量就地复制）与候选行
-# `- 素材来源：{tag_id}｜{name}`（同模块 SOURCE_LINE_TEMPLATE 渲染）
+# 逐字对齐；capabilities 不得反向依赖 services，故常量就地复制）。v2 起逐
+# 目录两种任务：分类任务（prompt 含「## 分类规则」节 + 候选行
+# `- 候选标签：{tag_id}｜{name}`，同模块 SOURCE_LINE_TEMPLATE 渲染）输出
+# tag_id；新词任务（prompt 含「## 新词生成规则」节）输出库外新词名称。
 _WEBSEARCH_MARKER = "## 联网搜索标签生成"
-_WEBSEARCH_SOURCE_RE = re.compile(r"^- 素材来源：(\S+)｜(.+)$", re.MULTILINE)
+_WEBSEARCH_CLASSIFY_MARKER = "## 分类规则"
+_WEBSEARCH_SOURCE_RE = re.compile(r"^- 候选标签：(\S+)｜(.+)$", re.MULTILINE)
+# 目标目录节（prompts._base_lines 组装，目录名独占一行）：新词名称嵌目录名
+# 做目录通用产出，不与任何特定目录主题（奖项、素材来源等）写死
+_WEBSEARCH_DIR_RE = re.compile(r"^## 目标目录\n(.+)$", re.MULTILINE)
 # 选中概率阈值（~40%）
 _SELECT_PROB = 0.4
 
@@ -276,41 +285,49 @@ def _quality_output(text: str) -> dict:
     return {"tags": rows}
 
 
-# 片名行（prompts.build_websearch_prompt 的「## 影片」节，独占一行；
-# 规则示例里的《夺冠》等行首不是书名号，天然不误配）
+# 片名行（prompts 的「## 影片」节，独占一行；规则示例里的《夺冠》等行首
+# 不是书名号，天然不误配）
 _WEBSEARCH_TITLE_RE = re.compile(r"^《(.+?)》$", re.MULTILINE)
 
 
 def _websearch_output(text: str) -> dict:
-    """联网搜索：按片名哈希确定性产出 1–2 条奖项 + 0–2 条库内素材来源。
+    """联网搜索 v2：按目录任务二分，片名哈希确定性产出。
 
-    奖项名称一律带届次或年份——parse 侧硬性要求"写清年份或届次"，无数字
-    的名称会被丢弃，mock 若不带数字就永远零产出、测不出主路径。素材来源
-    只从 prompt 候选清单里取 tag_id（与真实模型口径一致：库外名称不新造），
-    候选清单为空时 sources 自然为空数组。
+    - 分类任务（prompt 含 `## 分类规则` 节）：只从 prompt 候选清单里取
+      tag_id（与真实模型口径一致：库外名称不新造），输出 `{"tags": [...]}`；
+    - 新词任务（prompt 含 `## 新词生成规则` 节）：按片名哈希产出 1–2 条
+      含届次/年份数字的模拟名称——名称嵌 prompt 目标目录的目录名，本
+      模式面向任意 dir_online 目录，不与特定目录主题绑定（v2 parse 已
+      放宽为非硬性，但保持带数字风格与 prompt 规则相称）。
+
+    哈希键只掺片名不掺目录名：换目录不改数值口径，测试期望值稳定。
+    候选清单为空时 tags 自然为空数组。
     """
     match = _WEBSEARCH_TITLE_RE.search(text)
     title = match.group(1) if match else ""
-    awards = [{
+    dir_match = _WEBSEARCH_DIR_RE.search(text)
+    dir_name = dir_match.group(1) if dir_match else ""
+    if _WEBSEARCH_CLASSIFY_MARKER in text:
+        picked: list[str] = []
+        for tag_id, _name in _WEBSEARCH_SOURCE_RE.findall(text):
+            if _hash_unit("websearch|source|" + title + tag_id) < 0.3:
+                picked.append(tag_id)
+        return {"tags": [
+            {"tag_id": tag_id, "reason": "模拟检索资料：候选清单匹配线索"}
+            for tag_id in picked[:2]
+        ]}
+    names = [{
         "name": (f"第{20 + int(_hash_unit('websearch|edition|' + title) * 40)}届"
-                 "模拟国际电影节最佳影片奖"),
-        "reason": "模拟检索资料：获奖记录",
+                 f"模拟{dir_name}年度盘点入选"),
+        "reason": "模拟检索资料：目录相关线索",
     }]
     if _hash_unit("websearch|second|" + title) < 0.4:
-        awards.append({
+        names.append({
             "name": (f"{2018 + int(_hash_unit('websearch|year|' + title) * 7)}年度"
-                     "模拟优秀网络视听作品推选活动优秀作品"),
-            "reason": "模拟检索资料：荣誉记录",
+                     f"模拟{dir_name}推选结果"),
+            "reason": "模拟检索资料：目录相关线索",
         })
-    picked: list[str] = []
-    for tag_id, _name in _WEBSEARCH_SOURCE_RE.findall(text):
-        if _hash_unit("websearch|source|" + title + tag_id) < 0.3:
-            picked.append(tag_id)
-    return {
-        "awards": awards,
-        "sources": [{"tag_id": tag_id, "reason": "模拟检索资料：来源线索"}
-                    for tag_id in picked[:2]],
-    }
+    return {"tags": names}
 
 
 class MockLLMClient:
