@@ -22,6 +22,7 @@ from tagplatform.capabilities.prompts.mtg import (
     BATCH_GENERATION_OUTPUT,
     BATCH_SCENE_GENERATION_RULES,
     FILM_GENERATION_TEMPLATE,
+    FILM_REFERENCE_TAGS_INSTRUCTIONS,
     SCENE_GENERATION_TEMPLATE,
 )
 from tagplatform.capabilities.prompts.open_review import REVIEW_PROMPT, REVIEW_RETRY_HINT
@@ -269,6 +270,22 @@ def _generation_messages(body: str, frame_parts: list[dict], *,
     }, *frame_parts]
     parts.append({"type": "text", "text": _generation_tail(scope, max_tags)})
     return [{"role": "user", "content": parts}]
+
+
+def add_film_reference_tags(messages: list[dict], directories: list[dict],
+                            tags_by_dir: dict[str, tuple[str, ...]]) -> list[dict]:
+    """将当前批次各目录的参考词附在生成要求之前。"""
+    references = [
+        {"目录": directory["path"], "参考标签": tags_by_dir[directory["dir_id"]]}
+        for directory in directories if tags_by_dir.get(directory["dir_id"])
+    ]
+    if not references:
+        return messages
+    section = FILM_REFERENCE_TAGS_INSTRUCTIONS + json.dumps(references, ensure_ascii=False)
+    message = messages[0]
+    return [{**message, "content": [
+        *message["content"][:-1], {"type": "text", "text": section}, message["content"][-1],
+    ]}]
 
 
 def target_generation_directory(messages: list[dict], directory: dict, *,

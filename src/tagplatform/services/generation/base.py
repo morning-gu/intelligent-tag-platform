@@ -134,6 +134,8 @@ class GenerationSpec:
     frames_by_scene: dict[str, tuple[Path, ...]] = field(default_factory=dict)
     # 读取本片 content.json 的目录。纯内存内容没有对应的帧目录。
     asset_dir: Path | None = None
+    # 开放评测可按目录提供相似影片标签，只用于全片生成。
+    film_reference_tags: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 class TagProducer(Protocol):

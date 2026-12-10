@@ -226,6 +226,7 @@ class _OpenJob:
     # 本 run 的审计目录（run_dir/audit）：produce 的 report_dir 传参目标，
     # mtg 管线落 audit/<tt>.json、重试耗时回写也走这里
     audit_dir: Path
+    film_reference_tags: dict[str, dict[str, tuple[str, ...]]] = field(default_factory=dict)
     # 实时报告状态：tt → OpenMovieResult（整片评审完成后回填，_publish_live 增量
     # 落 live.json）。受 service._lock 保护；仅运行期使用，终态以 report.json 为准。
     live: dict = field(default_factory=dict)
@@ -341,7 +342,8 @@ class OpenEvalService:
               modalities: Sequence[str] | None = None,
               policy: GenerationPolicy | None = None,
               generation_batch: tuple[int, int] | None = None,
-              wait: bool = False) -> str:
+              wait: bool = False,
+              film_reference_tags: dict[str, dict[str, tuple[str, ...]]] | None = None) -> str:
         """起一次开放评测 run（校验 → 注册 → 骨架 → daemon worker）→ run_id。
 
         从生效根的可加载影片中选片。`dataset_root` 可为本次运行覆盖生效根，
@@ -447,7 +449,12 @@ class OpenEvalService:
         job = _OpenJob(run_id=run_id, movies=list(selected),
                        concurrency=concurrency, started_at=started_at,
                        meta=meta, dataset_root=root, context=context,
-                       run_settings=run_settings, audit_dir=audit_dir)
+                       run_settings=run_settings, audit_dir=audit_dir,
+                       film_reference_tags={
+                           asset_id: {dir_id: tuple(tags) for dir_id, tags in by_dir.items()}
+                           for asset_id, by_dir in (film_reference_tags or {}).items()
+                           if asset_id in selected
+                       })
 
         # run 目录骨架：meta 先行落盘 status=running（进程中断后可被历史
         # 扫描识别为 interrupted，不留无名目录）
@@ -770,6 +777,7 @@ class OpenEvalService:
                 spec = build_spec(job.context, content=content,
                                   task_id=tt, asset_id=tt,
                                   run_id=f"{job.run_id}:{tt}", asset_dir=reader.asset_dir(tt))
+                spec.film_reference_tags = job.film_reference_tags.get(tt, {})
                 produce_started = True
                 produced = job.context.producer.produce(
                     spec, self._llm, self._embedder,

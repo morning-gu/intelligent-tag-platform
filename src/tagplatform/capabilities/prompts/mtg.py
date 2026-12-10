@@ -44,6 +44,12 @@ SCENE_GENERATION_TEMPLATE = (
 )
 
 # ---- 二阶段：全片逐目录生成 ----
+FILM_REFERENCE_TAGS_INSTRUCTIONS = (
+    "## 相似影片的参考标签\n"
+    "以下标签可作为观察本片的线索。请结合本片材料，提炼符合当前目标目录且值得展示的特征。"
+    "可以采用其它角度。每条标签的证据须来自本片。\n"
+)
+
 FILM_GENERATION_TEMPLATE = (
     "## 标签生成任务\n"
     "你是影视内容分析专家，任务是从影片内容中提炼语义标签。\n\n"

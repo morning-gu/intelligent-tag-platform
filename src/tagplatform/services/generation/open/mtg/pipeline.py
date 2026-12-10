@@ -884,7 +884,8 @@ def _run_open_generation(spec: GenerationSpec, llm, embedder, judge_client,
             "generation", generate_directory_candidates, scene_client, film_client, contents, frames, modalities, directories=dir_hint,
             run_id=spec.run_id, usage=usage,
             scene_batch_size=settings.mtg_scene_batch_size,
-            directory_batch_size=settings.mtg_directory_batch_size)
+            directory_batch_size=settings.mtg_directory_batch_size,
+            film_reference_tags=spec.film_reference_tags)
     except BaseException:
         if web.future is not None:
             web.future.cancel()
