@@ -34,6 +34,28 @@ def kmeans(vectors: np.ndarray, n_clusters: int) -> list[Cluster]:
     return clusters
 
 
+def agglomerative_cosine_average(vectors: np.ndarray, n_clusters: int) -> list[Cluster]:
+    """用平均链接聚合簇，并以簇内平均余弦距离最小的成员作代表。"""
+    from sklearn.cluster import AgglomerativeClustering
+    from sklearn.metrics.pairwise import cosine_distances
+
+    if len(vectors) == 1:
+        return [Cluster(np.array([0]), 0)]
+
+    # 复用同一距离矩阵聚类和选代表。零向量与其他样本的距离为 1。
+    distances = cosine_distances(vectors.astype(np.float64, copy=False))
+    labels = AgglomerativeClustering(
+        n_clusters=n_clusters, metric="precomputed", linkage="average",
+    ).fit_predict(distances)
+    clusters = []
+    for label in range(n_clusters):
+        members = np.flatnonzero(labels == label)
+        mean_distances = distances[np.ix_(members, members)].mean(axis=1)
+        nearest = np.argmin(mean_distances)
+        clusters.append(Cluster(members, int(members[nearest])))
+    return clusters
+
+
 def cluster_scene_candidates(
     accepted: list, embedder, *, scene_count: int, directory_count: int,
     clusterer: Clusterer = kmeans,

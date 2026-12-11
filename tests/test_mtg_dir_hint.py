@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 
+import numpy as np
 import pytest
 from conftest import MOCK_EMBEDDER, MOCK_LLM
 
@@ -9,6 +10,9 @@ from tagplatform.capabilities.llm.client import LLMResponse
 from tagplatform.services.generation import GenerationPolicy, GenerationSpec
 from tagplatform.services.generation.open.mtg import pipeline
 from tagplatform.services.generation.open.mtg.catalog_align import Alignment, BAND_NEW
+from tagplatform.services.generation.open.mtg.clustering import (
+    agglomerative_cosine_average, cluster_scene_candidates, kmeans,
+)
 from tagplatform.services.generation.open.producer import OpenTagProducer
 from tagplatform.services.runs.protocol import generation_audit_root
 from tagplatform.services.tags.library import try_load_library
@@ -92,8 +96,10 @@ def dir_settings(tmp_path, monkeypatch):
     return settings
 
 
+@pytest.mark.parametrize("clusterer", [None, agglomerative_cosine_average],
+                         ids=["default-kmeans", "agglomerative"])
 def test_directory_requests_and_film_context_before_clustering(
-        session, content_fixture, dir_settings):
+        session, content_fixture, dir_settings, clusterer):
     add_dirs([
         {"dir_id": "dir_parent", "level": 1, "dir_name": "动态父目录", "dir_type": "dir_dynamic"},
         {"dir_id": "dir_combined", "parent_id": "dir_parent", "level": 2,
@@ -131,7 +137,11 @@ def test_directory_requests_and_film_context_before_clustering(
         return _items([f"{group}全片词{i}" for i in range(6)], scenes=ids)
 
     llm = _GenerationScript(output)
-    out = OpenTagProducer().produce(_spec(content, "directory"), llm, MOCK_EMBEDDER)
+    spec = _spec(content, "directory")
+    if clusterer is None:
+        out = OpenTagProducer().produce(spec, llm, MOCK_EMBEDDER)
+    else:
+        out = pipeline.run_open_generation(spec, llm, MOCK_EMBEDDER, clusterer=clusterer)
     report = _report(dir_settings, "directory")
     scene_run, film_run = report["runs"]
     assert [(r["calls"], r["items"]) for r in report["runs"]] == [(12, 36), (2, 10)]
@@ -147,7 +157,7 @@ def test_directory_requests_and_film_context_before_clustering(
     assert len({row["candidate_id"] for row in report["merged"]}) == 22
     assert len(report["verdicts"]) == 22 and report["judge_usage"]["calls"] == 2
     clustering = report["clustering"]
-    assert clustering["algorithm"] == "kmeans"
+    assert clustering["algorithm"] == (clusterer or kmeans).__name__
     assert clustering["target"] == 4 and clustering["input"] == 12
     # mock 对 AI 和 ai 编出相同向量，同名标签也跨目录进入同一个簇。
     assert sorted(len(row["members"]) for row in clustering["clusters"]) == [4, 8]
@@ -446,10 +456,8 @@ def test_static_scope_skips_open_generation(
     assert messages_by_run == {}
 
 
-def test_cluster_representative_is_nearest_to_center():
-    import numpy as np
-
-    from tagplatform.services.generation.open.mtg.clustering import cluster_scene_candidates
+@pytest.mark.parametrize("clusterer", [kmeans, agglomerative_cosine_average])
+def test_cluster_representative_is_central_member(clusterer):
     from tagplatform.services.generation.open.mtg.merge import MergedCandidate
 
     class Embedder:
@@ -465,9 +473,32 @@ def test_cluster_representative_is_nearest_to_center():
                          candidate_id=str(i)), {"value": 2 if i == 1 else 4}, [])
         for i, name in enumerate(names)
     ]
-    kept, audit, _ = cluster_scene_candidates(rows, Embedder(), scene_count=2, directory_count=2)
+    kept, audit, _ = cluster_scene_candidates(rows, Embedder(), scene_count=2, directory_count=2,
+                                              clusterer=clusterer)
     assert [row[0].tag for row in kept] == ["最居中", "全片词"]
     assert audit["clusters"] == [{"representative": "1", "members": ["0", "1", "2"]}]
+
+
+@pytest.mark.parametrize(("angles", "expected"), [
+    # Complete linkage 在第二步会把第 3、4 个点合为一簇。
+    ([0, 15, 37, 70], [(0, 1, 2), (3,)]),
+    # 欧氏距离的 average linkage 在第二步会把第 3 个点并入前两个点的簇。
+    ([0, 40, 82, 144], [(0, 1), (2, 3)]),
+])
+def test_agglomerative_uses_cosine_average_linkage(angles, expected):
+    radians = np.radians(angles)
+    vectors = np.column_stack((np.cos(radians), np.sin(radians)))
+    clusters = agglomerative_cosine_average(vectors, 2)
+    assert sorted(tuple(cluster.members) for cluster in clusters) == expected
+
+
+@pytest.mark.parametrize(("vectors", "n_clusters", "expected"), [
+    ([[0., 0.]], 1, [(0,)]),
+    ([[0., 0.], [1., 0.], [1., 0.]], 2, [(0,), (1, 2)]),
+])
+def test_agglomerative_accepts_single_rows_and_zero_vectors(vectors, n_clusters, expected):
+    clusters = agglomerative_cosine_average(np.array(vectors), n_clusters)
+    assert sorted(tuple(cluster.members) for cluster in clusters) == expected
 
 
 def test_same_name_in_two_mounted_directories_gets_its_own_definition(
