@@ -69,16 +69,13 @@ import hashlib
 import json
 import re
 from pathlib import Path
-from typing import Sequence
 
 from fastapi import HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from tagplatform.services.eval.closed_ranking import (
-    DEFAULT_K_P,
     DEFAULT_KS,
-    DEFAULT_N,
     DEFAULT_NS,
     DEFAULT_THETA_P,
     DEFAULT_THETA_R,
