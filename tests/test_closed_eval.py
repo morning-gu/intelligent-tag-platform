@@ -362,11 +362,13 @@ def test_run_completes_and_writes_artifacts(svc, root):
     assert meta["dataset"]["id"] == "emotion"
     assert meta["dataset"]["n_rows"] == 12  # 3 片 × 4 标签（gt 全表，含无内容片）
     assert len(meta["dataset"]["gt_sha8"]) == 8
-    assert meta["prompt"] == {"mode": "closed", "version": 2}
+    assert meta["prompt"] == {"mode": "closed", "version": 3}
     assert meta["library"]["n_dirs"] == 1 and meta["library"]["n_tags"] == 4
     assert meta["llm_model"] == "mock-1" and meta["embedding_model"] == "mock"
     # v10：召回策略入 meta（A/B 两臂事后可辨，spec 裁决 12）
     assert meta["closed_recall_mode"] == "per_dir"
+    # v11：帧预算入 meta（改 run 输入的旋钮，跨 run 可比性需可辨）
+    assert meta["closed_frame_budget"] == 10
     assert meta["movies"] == {"mode": "all", "ids": ["tt0000001", "tt0000002"]}
     assert (meta["status"], meta["done"], meta["total"],
             meta["failed"]) == ("succeeded", 2, 2, 0)

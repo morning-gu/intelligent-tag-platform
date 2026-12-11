@@ -284,13 +284,19 @@ class TaskExecutor:
                           mode=mode, content=content),
             None)
         # 置信度计算（closed-only）：Craw 覆写 + MD 报告落 run_dir/audit；
-        # 环节内部全面降级（任何失败只 warning，不把 run 落 failed）
+        # 环节内部全面降级（任何失败只 warning，不把 run 落 failed）。
+        # 开关关闭时跳过计算，confidence 置 None、MD 不产出（区别于降级
+        # 失败保留 producer 原值——None = 未计算）
         confidence_results = []
         if mode == "closed" and tags:
-            confidence_results = apply_confidence(
-                tags, spec, content.asset.title or asset_id,
-                None, self._llm,
-                report_dir=run_dir / AUDIT_DIRNAME)
+            if self._settings.closed_confidence_enabled:
+                confidence_results = apply_confidence(
+                    tags, spec, content.asset.title or asset_id,
+                    None, self._llm,
+                    report_dir=run_dir / AUDIT_DIRNAME)
+            else:
+                for tag in tags:
+                    tag.confidence = None
         raw_rows = trace.raw_rows()
         _write_llm_raw(run_dir, asset_id, raw_rows)
         asset_name = content.asset.title or asset_id

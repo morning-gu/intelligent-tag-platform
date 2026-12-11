@@ -102,3 +102,21 @@ def test_from_dict_tolerates_missing_optional_keys():
     assert tag.evidence == [] and tag.level == "film"
     assert tag.target_type == "content" and tag.target_id is None
     assert tag.candidate_sources == [] and tag.web_memes == []
+
+
+def test_confidence_null_round_trips():
+    """confidence 为 None（未计算置信度）的行往返保 None，不折 0.0。"""
+    row = {
+        "asset_id": "tt003", "origin": "catalog", "tag_id": "tag_action",
+        "tag_name": "动作", "confidence": None,
+    }
+    _, _, tag = produced_tag_from_dict(row)
+    assert tag.confidence is None
+    out = produced_tag_to_dict(tag, asset_id="tt003", asset_name="")
+    assert out["confidence"] is None
+    # 缺键（老行容错）同样回落 None；有值行不受影响
+    _, _, missing = produced_tag_from_dict({k: v for k, v in row.items()
+                                            if k != "confidence"})
+    assert missing.confidence is None
+    _, _, valued = produced_tag_from_dict({**row, "confidence": 0.9})
+    assert valued.confidence == 0.9

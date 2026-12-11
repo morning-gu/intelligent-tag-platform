@@ -273,7 +273,8 @@ class _ScriptedConfLLM:
                 "evidence": output["evidence"],
             }
             self.re_calls += 1
-            return LLMResponse(content=json.dumps([item], ensure_ascii=False),
+            return LLMResponse(content=json.dumps({"tags": [item]},
+                                                  ensure_ascii=False),
                                usage={}, raw={}, ok=True)
         if "## 证据核验" in text:
             self.verify_calls += 1
@@ -643,9 +644,9 @@ def test_reconsistency_scores_with_frames_multimodal(session):
         model = "cap"
         def complete(self, messages, run_id):
             captured.append(messages[0]["content"])
-            return LLMResponse(content=json.dumps([{
+            return LLMResponse(content=json.dumps({"tags": [{
                 "tag_id": "tag_g_00", "applicability": 5,
-                "evidence": _evi(4, 4, 4)}], ensure_ascii=False),
+                "evidence": _evi(4, 4, 4)}]}, ensure_ascii=False),
                 usage={}, raw={}, ok=True)
 
     tag = ProducedTag(

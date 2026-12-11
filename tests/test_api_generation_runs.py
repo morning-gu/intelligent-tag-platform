@@ -128,7 +128,7 @@ def test_run_e2e_closed_full_artifacts(client, tmp_path):
     assert meta["status"] == "succeeded" and meta["mode"] == "closed"
     assert meta["total"] == 2 and meta["done"] == 2 and meta["failed"] == 0
     assert meta["model_version"] == "mock-1"
-    assert meta["prompt_version"] == "2"
+    assert meta["prompt_version"] == "3"
     assert meta["started_at"] and meta["finished_at"]
     assert meta["dataset_root"] == dataset_root
 
@@ -199,6 +199,29 @@ def test_run_results_endpoint_has_no_review_fields(client, tmp_path):
         assert row["origin"] in ("catalog", "generated")
         assert row["confidence"] >= 0.5
         assert row["evidence"]
+
+
+def test_run_results_endpoint_null_confidence_row(client, tmp_path):
+    """results.json 行 confidence 为 null：端点 200 透传 null（不 500）。"""
+    _seed_library()
+    dataset_root = _write_dataset(tmp_path / "dataset")
+    run_id = _post_run(client, dataset_root, mode="closed",
+                       policy={"min_confidence": 0.5}).json()["run_id"]
+    # 人为把正典行的 confidence 改写为 null（模拟开关关闭产出的行形态）
+    results_path = _run_dir(client, run_id) / "results.json"
+    rows = json.loads(results_path.read_text(encoding="utf-8"))
+    assert rows and all(row["confidence"] is not None for row in rows)
+    for row in rows:
+        row["confidence"] = None
+    results_path.write_text(json.dumps(rows, ensure_ascii=False),
+                            encoding="utf-8")
+
+    resp = client.get(f"/api/v1/generation/runs/{run_id}/results")
+    assert resp.status_code == 200
+    out = resp.json()
+    assert out and all(row["confidence"] is None for row in out)
+    for row in out:
+        assert set(row.keys()) == RESULT_KEYS
 
 
 def test_run_imports_pending_rows_with_asset_name_and_run_id(client, tmp_path):
@@ -695,7 +718,7 @@ def test_run_uses_content_dataset_root_when_omitted_and_exposes_closed_audit(
     )
     assert resp.status_code == 200, resp.text
     run_id = resp.json()["run_id"]
-    assert seen_frames == {b"selected-1", b"selected-3", b"selected-5"}
+    assert seen_frames == {b"selected-3"}  # v11 帧预算默认 10：单场景取中帧
 
     detail = client.get(f"/api/v1/generation/runs/{run_id}").json()
     assert detail["dataset_root"] == dataset_root

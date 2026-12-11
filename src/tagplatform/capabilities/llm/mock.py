@@ -157,7 +157,7 @@ def _closed_verify_output(text: str, messages: list[dict]) -> dict:
     return {"modalities": modalities}
 
 
-def _closed_output(text: str, run_id: str) -> list[dict]:
+def _closed_output(text: str, run_id: str) -> dict:
     """模式 A：解析候选标签块，哈希采样选中项（确定性伪判定），逐标签附三模态证据。
 
     ClosedTagProducer 按目录分组、组内再分批，以 `## 候选标签` 节插入
@@ -194,7 +194,9 @@ def _closed_output(text: str, run_id: str) -> list[dict]:
                 f"applicability|{run_id}|{tag_id}"),
             "evidence": evidence,
         })
-    return items
+    # v3 键控契约对齐：与真实模型口径一致输出 {"tags": [...]}（空数组 =
+    # 本批均不适用）
+    return {"tags": items}
 
 
 def _open_output(text: str, run_id: str) -> list[dict]:

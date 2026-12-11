@@ -114,6 +114,13 @@ class Settings(BaseSettings):
     # 选择门槛 Z：组内最高 Sf 严格大于该值的目录才有每目录保底资格
     #（v10「有效目录」口径）
     closed_selection_threshold: float = 0.5
+    # ---------- producer v11：帧预算（2026-12，spec
+    # docs/superpowers/specs/2026-12-12-closed-empty-retry-frame-budget-design.md） ----------
+    # 多模态请求帧预算：>0 = 有帧场景按时长降序取前 N、每场景 1 张中帧
+    #（单请求 ≤N 帧——治「每批全量重发 15-159 帧」的端点退化触发面与
+    # 十倍冗余）；0 = 纯文本不发帧；负 = 旧 v8 头/中/尾三帧全量（A/B
+    # 对照臂）。生产/评测共享生效
+    closed_frame_budget: int = 10
 
     @field_validator("closed_recall_mode")
     @classmethod
@@ -164,6 +171,11 @@ class Settings(BaseSettings):
     closed_confidence_variance_tolerance: float = 0.2
     # Cmod 的融合系数 j：Cmod = j·Cs + (1−j)·(1−Cc)
     closed_confidence_fusion_j: float = 0.5
+    # closed 置信度计算总开关（TAGPLT_CLOSED_CONFIDENCE_ENABLED）：False =
+    # 跳过 Craw 计算与 MD 报告（省每标签 3 次 LLM 调用），标签 confidence
+    # 落 NULL（审核中心显示"暂无"）。开关开启时内部降级语义不变（计算失败
+    # 保留 producer 原值）。
+    closed_confidence_enabled: bool = True
     # 生成任务线程池大小；0 = 同步执行（测试与单步调试）
     generation_workers: int = 2
 
