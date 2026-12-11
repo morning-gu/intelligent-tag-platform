@@ -147,6 +147,7 @@ def test_directory_requests_and_film_context_before_clustering(
     assert len({row["candidate_id"] for row in report["merged"]}) == 22
     assert len(report["verdicts"]) == 22 and report["judge_usage"]["calls"] == 2
     clustering = report["clustering"]
+    assert clustering["algorithm"] == "kmeans"
     assert clustering["target"] == 4 and clustering["input"] == 12
     # mock 对 AI 和 ai 编出相同向量，同名标签也跨目录进入同一个簇。
     assert sorted(len(row["members"]) for row in clustering["clusters"]) == [4, 8]
@@ -448,7 +449,7 @@ def test_static_scope_skips_open_generation(
 def test_cluster_representative_is_nearest_to_center():
     import numpy as np
 
-    from tagplatform.services.generation.open.mtg.directory_candidates import cluster_scene_candidates
+    from tagplatform.services.generation.open.mtg.clustering import cluster_scene_candidates
     from tagplatform.services.generation.open.mtg.merge import MergedCandidate
 
     class Embedder:

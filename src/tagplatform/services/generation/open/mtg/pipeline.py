@@ -27,6 +27,9 @@ from tagplatform.services.generation.open.mtg.catalog_align import (
     recall_library_hints,
     summarize_bands,
 )
+from tagplatform.services.generation.open.mtg.clustering import (
+    Clusterer, cluster_scene_candidates, kmeans,
+)
 from tagplatform.services.generation.open.mtg.descriptions import (
     build_description_template,
     content_names,
@@ -36,7 +39,6 @@ from tagplatform.services.generation.open.mtg.descriptions import (
 from tagplatform.services.generation.open.mtg.directory_candidates import (
     FILM_REQUEST_LIMIT,
     SCENE_REQUEST_LIMIT,
-    cluster_scene_candidates,
     generate_directory_candidates,
 )
 from tagplatform.services.generation.open.mtg.judge import build_judge_template, judge_candidates
@@ -822,13 +824,16 @@ def _build_report(settings: Settings, spec: GenerationSpec, llm, contents,
 def run_open_generation(spec: GenerationSpec, llm, embedder,
                         judge_client=None,
                         settings: Settings | None = None,
-                        report_dir: Path | None = None) -> list[ProducedTag]:
+                        report_dir: Path | None = None, *,
+                        clusterer: Clusterer = kmeans) -> list[ProducedTag]:
     """跑一次开放生成，返回落库前的标签，并记录阶段和模型耗时。
 
     `report_dir`：审计报告目录（调用方传参，Task 2 参数化）——None 时
     兜底 `settings.output_root/generation/audit`（DB 任务执行路径暂无
     run 目录）；run 内调用方（评测 open / Task 6 生成 run）传
     `run_dir/audit`。
+
+    `clusterer`：逐场候选的聚类算法，默认为 K-means。
     """
     settings = settings or get_settings()
     audit_dir = (report_dir if report_dir is not None
@@ -836,7 +841,7 @@ def run_open_generation(spec: GenerationSpec, llm, embedder,
     with timing_audit(detailed=settings.open_eval_detailed_audit) as timing:
         try:
             return _run_open_generation(spec, llm, embedder, judge_client,
-                                        settings, audit_dir)
+                                        settings, audit_dir, clusterer=clusterer)
         except Exception as exc:
             if not timing.get("report_written"):
                 _write_report(audit_dir, spec.asset_id, {
@@ -848,7 +853,7 @@ def run_open_generation(spec: GenerationSpec, llm, embedder,
 
 def _run_open_generation(spec: GenerationSpec, llm, embedder, judge_client,
                          settings: Settings,
-                         report_dir: Path) -> list[ProducedTag]:
+                         report_dir: Path, *, clusterer: Clusterer) -> list[ProducedTag]:
     batch = spec.policy.generation_batch
     if batch is not None:
         settings = settings.model_copy(update={
@@ -935,7 +940,7 @@ def _run_open_generation(spec: GenerationSpec, llm, embedder, judge_client,
 
     accepted, clustering, candidate_vectors = timed_stage(
         "clustering", cluster_scene_candidates, accepted, embedder, scene_count=len(contents.content.scenes),
-        directory_count=len(directories))
+        directory_count=len(directories), clusterer=clusterer)
     _audit_accepted("clustering", accepted)
     cluster_sizes = {cluster["representative"]: len(cluster["members"])
                      for cluster in clustering["clusters"]}
