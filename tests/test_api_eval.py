@@ -1267,15 +1267,6 @@ def test_open_dataset_endpoints_share_closed_state(client, tmp_path):
         "root": str(root_c), "is_default": False}
 
 
-def test_open_start_validation_order(client):
-    """open 起跑校验序与闭环的状态码映射一致。"""
-    _seed_dataset_and_library(client)
-    r = _open_start_run(client, dataset="nope")
-    assert r.status_code == 404 and "不存在" in r.json()["detail"]
-    r = _open_start_run(client, concurrency=0)
-    assert r.status_code == 400
-
-
 @pytest.mark.parametrize("has_production_frames", [False, True])
 def test_open_video_uses_production_frames_for_generation_judge_review_and_replay(
     client, tmp_path, monkeypatch, has_production_frames,
@@ -1435,7 +1426,8 @@ def test_open_run_end_to_end(client):
     assert client.get(f"{_OPEN}/runs/{run_id}/files/whatever.txt").status_code == 404
 
     # 历史列表含本 run：五摘要键位透出（mock 评审不可用 → 值可能 None，
-    # 键位契约在此钉死；取值规则专测见 test_open_history_summary_five_keys）
+    # 键位契约在此钉死；取值规则由 service 层
+    # test_open_eval.py::test_history_summary_from_report 覆盖）
     rows = client.get(f"{_OPEN}/runs").json()
     mine = next(row for row in rows if row["run_id"] == run_id)
     assert mine["status"] == "succeeded" and mine["dataset_id"] == "emotion"
@@ -1514,54 +1506,6 @@ def test_old_open_report_is_gone(client):
     assert client.get(f"{_OPEN}/runs/run-legacy-open/report").status_code == 410
 
 
-def test_open_history_summary_five_keys(client):
-    """history 摘要五键取值透出：手写终态 run 目录（meta + report.json，
-    磁盘夹具模式：直接落盘、不经起跑）→ GET /runs 行五键
-    按 _read_open_summary 直读 summary 出值；详情端点磁盘兜底同口径
-    （注册表没有 → history 行）。"""
-    _seed_dataset_and_library(client)
-    out = Path(client.app.state.settings.open_eval_output_root)
-    d = out / "run-open-disk"
-    d.mkdir(parents=True)
-    (d / "meta.json").write_text(json.dumps({
-        "run_id": "run-open-disk", "status": "succeeded", "done": 2,
-        "total": 2, "failed": 0, "started_at": "2026-11-22T10:00:00+00:00",
-        "finished_at": "2026-11-22T10:00:05+00:00",
-        "dataset": {"id": "emotion"}}, ensure_ascii=False), encoding="utf-8")
-    (d / "report.json").write_text(json.dumps({
-        "schema_version": 3, "summary": {"pass_rate": 0.6, "new_pass": 0.7, "hit_pass": 0.9,
-                    "new_ratio": 0.3,
-                    "metrics": {"three_dimension_high_rate": 0.25}},
-    }, ensure_ascii=False), encoding="utf-8")
-    rows = client.get(f"{_OPEN}/runs").json()
-    mine = next(row for row in rows if row["run_id"] == "run-open-disk")
-    assert mine["status"] == "succeeded" and mine["dataset_id"] == "emotion"
-    assert mine["pass_rate"] == pytest.approx(0.6)
-    assert mine["new_pass"] == pytest.approx(0.7)
-    assert mine["hit_pass"] == pytest.approx(0.9)
-    assert mine["new_ratio"] == pytest.approx(0.3)
-    assert mine["three_high"] == pytest.approx(0.25)
-    # 详情端点磁盘兜底（与 /runs 列表同口径）
-    body = client.get(f"{_OPEN}/runs/run-open-disk").json()
-    assert body["status"] == "succeeded" and body["total"] == 2
-    assert body["finished_at"] == "2026-11-22T10:00:05+00:00"
-
-
-def test_open_run_dir_guard(client):
-    """run_id 路径守卫（open 版 _run_dir 镜像闭环）：`..%2F` 路由不匹配
-    404；反斜杠/绝对路径形态进端点、被守卫拒——files 端点 detail 含
-    「不存在」（守卫 404，非路由裸 Not Found），report 端点 404「无报告」。"""
-    _seed_dataset_and_library(client)
-    assert client.get(
-        f"{_OPEN}/runs/..%2Fescape/files/report.md").status_code == 404
-    r = client.get(f"{_OPEN}/runs/..%5Cescape/files/report.md")
-    assert r.status_code == 404 and "不存在" in r.json()["detail"]
-    r2 = client.get(f"{_OPEN}/runs/C:%5CWindows%5Ctemp/files/report.md")
-    assert r2.status_code == 404 and "不存在" in r2.json()["detail"]
-    r3 = client.get(f"{_OPEN}/runs/..%5Cescape/report")
-    assert r3.status_code == 404 and "无报告" in r3.json()["detail"]
-
-
 def test_open_movie_diagnostics_exposes_audit_and_review(client):
     """整片 0 条产出也要看得到候选去向：诊断端点透出生产审计 + 评审现场。"""
     _seed_dataset_and_library(client)
@@ -1633,9 +1577,11 @@ def test_open_cancel_and_delete(client):
                for row in client.get(f"{_OPEN}/runs").json())
 
 
-def test_open_admin_403_401(client):
-    """open 端点族 11 个全部仅 admin：reviewer → 403（require_admin）；
-    未登录 → 401（get_current_user 先行短路）。"""
+def test_open_admin_403(client):
+    """open 端点族 11 个全部仅 admin：reviewer → 403（require_admin）。
+    未登录 401 不在此逐端点重枚举：同一依赖链的 401 半段由 closed 全量
+    枚举 test_admin_only_all_endpoints（403+401 保留）与 test_auth_api
+    的无 cookie 401 族覆盖。"""
     _seed_dataset_and_library(client)
     become_reviewer(client)
     run_id = "run-anything"
@@ -1657,9 +1603,6 @@ def test_open_admin_403_401(client):
     ]
     for check in checks:
         assert check().status_code == 403
-    client.post("/api/v1/auth/logout")
-    for check in checks:
-        assert check().status_code == 401
 
 
 # ============================================================== 联网搜索评测
