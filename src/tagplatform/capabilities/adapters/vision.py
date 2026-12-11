@@ -1,4 +1,4 @@
-"""上游（视频理解部门）格式适配器：kind="vision"。
+"""上游（视频理解部门）格式转换。
 
 把 `schemas/upstream.py` 的上游长视频理解 JSON 归一为平台统一
 `ContentJSON`。字段映射与取舍见 `schemas/upstream.py` 的模块 docstring。
@@ -11,7 +11,7 @@
   角色表；角色表里查不到时以 id 自身作名字，保证证据可读）；
 - `dialogues[].speaker_name/id` → `speaker`（姓名优先）；
 - 缺时间戳的台词 / 音频事件补 0（它们不参与证据时间轴）；
-- `metadata` 由本适配器补：source="video_understanding"、
+- `metadata` 由本模块补：source="video_understanding"、
   recognition_status="completed"（上游未定义该节，平台内部模型需要）。
 
 不做的校验：场景描述/角色/台词全部可缺（“只要有标签需要的字段”）；重复
@@ -39,7 +39,6 @@ from tagplatform.schemas.content import (
 from tagplatform.schemas.upstream import (
     UpstreamDialogue,
     UpstreamPayload,
-    parse_upstream,
 )
 
 # 上游未定义 metadata：按“已完成识别”的语义补齐，前端据此显示上下文来源
@@ -56,19 +55,6 @@ def _merge_unique(items: list[str]) -> list[str]:
             seen.add(item)
             out.append(item)
     return out
-
-
-class VisionAdapter:
-    """上游长视频理解格式适配器（kind="vision"）。"""
-
-    kind: str
-
-    def __init__(self, kind: str = "vision") -> None:
-        self.kind = kind
-
-    def adapt(self, raw: dict) -> ContentJSON:
-        """校验上游 raw dict 并转换为统一 ContentJSON（失败抛 ValidationError）。"""
-        return to_content_json(parse_upstream(raw))
 
 
 def _unique_scene_ids(up: UpstreamPayload) -> list[str]:
