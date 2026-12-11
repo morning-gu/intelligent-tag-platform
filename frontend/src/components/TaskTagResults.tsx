@@ -154,7 +154,9 @@ export default function TaskTagResults({
           align: 'right',
           render: (_, { result }) => (
             <span className="ui-num">
-              {result.confidence != null ? result.confidence.toFixed(2) : '—'}
+              {result.confidence != null
+                ? result.confidence.toFixed(2)
+                : <Text type="secondary">暂无</Text>}
             </span>
           ),
         },
