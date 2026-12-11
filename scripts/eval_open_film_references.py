@@ -77,12 +77,6 @@ def run(args: argparse.Namespace) -> int:
     library = library_from_xlsx(xlsx.read_bytes())
     directories = [directory for directory in library.open_generation_dirs(options["policy"].dir_ids)
                    if library.scope_of(directory.dir_id) == SCOPE_CONTENT]
-    if args.directory is not None:
-        requested = set(args.directory)
-        directories = [directory for directory in directories if directory.dir_name in requested]
-        missing = requested - {directory.dir_name for directory in directories}
-        if missing:
-            raise ValueError(f"找不到可用于二阶段的目录：{', '.join(sorted(missing))}")
     dir_ids = {directory.dir_id for directory in directories}
     references = {
         asset_id: {key: tags for key, tags in by_dir.items() if key in dir_ids}
@@ -121,7 +115,6 @@ def main() -> int:
     run_parser.add_argument("--min-similarity", type=float, required=True)
     run_parser.add_argument("--top-k", type=int, default=5)
     run_parser.add_argument("--run-config", type=Path, help="开放评测启动请求 JSON，沿用其中的任务配置")
-    run_parser.add_argument("--directory", action="append", help="仅向指定二阶段目录提供参考，可重复")
     run_parser.add_argument("--concurrency", type=int, help="覆盖本次评测的并发数")
     args = parser.parse_args()
     if args.command == "probe":

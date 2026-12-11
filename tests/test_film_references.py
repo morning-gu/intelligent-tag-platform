@@ -129,7 +129,6 @@ def test_reference_cli_preserves_task_scope_and_options(tmp_path, monkeypatch, u
     (tmp_path / "movietags-qr1.xlsx").write_bytes(workbook)
     baseline = library_from_xlsx(workbook)
     theme, mood = baseline.open_generation_dirs(None)[:2]
-    catalog = next(d for d in baseline.dirs() if d.dir_type == "dir_static")
     first_tag = baseline.tags_in_dirs([theme.dir_id])[0]
     second_tag = baseline.tags_in_dirs([mood.dir_id])[0]
     (tmp_path / "gt").mkdir()
@@ -145,12 +144,12 @@ def test_reference_cli_preserves_task_scope_and_options(tmp_path, monkeypatch, u
     run_dir.mkdir(parents=True)
     (run_dir / "meta.json").write_text('{"status":"succeeded"}', encoding="utf-8")
     argv = ["eval_open_film_references.py", "run", "--similarities", str(similarities),
-            "--min-similarity", "0.7", "--directory", theme.dir_name]
+            "--min-similarity", "0.7"]
     if use_config:
         config = tmp_path / "baseline.json"
         config.write_text(json.dumps({
             "movies": {"mode": "all"},
-            "policy": {"dir_ids": [theme.dir_id, catalog.dir_id], "min_confidence": 0.85},
+            "policy": {"dir_ids": [theme.dir_id], "min_confidence": 0.85},
             "modalities": ["dialogue"], "generation_batch": {"scenes": 2, "directories": 3},
             "concurrency": 2, "web_memes_enabled": True, "web_memes_provider": "bocha",
         }), encoding="utf-8")
@@ -159,9 +158,12 @@ def test_reference_cli_preserves_task_scope_and_options(tmp_path, monkeypatch, u
     assert cli.main() == 0
     args, kwargs = service.start.call_args
     assert args == ({"mode": "custom", "ids": ["target"]},)
-    assert kwargs["film_reference_tags"] == {"target": {theme.dir_id: (first_tag.tag_name,)}}
+    expected_references = {theme.dir_id: (first_tag.tag_name,)}
+    if not use_config:
+        expected_references[mood.dir_id] = (second_tag.tag_name,)
+    assert kwargs["film_reference_tags"] == {"target": expected_references}
     policy = kwargs["policy"]
-    assert policy.dir_ids == ([theme.dir_id, catalog.dir_id] if use_config else [])
+    assert policy.dir_ids == ([theme.dir_id] if use_config else [])
     assert policy.min_confidence == (0.85 if use_config else 0.7)
     assert policy.web_memes_enabled is (True if use_config else None)
     assert policy.web_memes_provider == ("bocha" if use_config else None)
