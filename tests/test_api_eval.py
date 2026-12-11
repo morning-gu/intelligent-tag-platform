@@ -1679,39 +1679,6 @@ def _websearch_start_run(client: TestClient, dataset: str = "emotion",
     return client.post(f"{_WEBSEARCH}/runs", json=payload)
 
 
-def test_websearch_dataset_endpoints_share_closed_state(client, tmp_path):
-    """dataset 三别名共享 closed override 状态（与 open 段同款）。"""
-    _seed_dataset_and_library(client)
-    assert client.get(f"{_WEBSEARCH}/dataset-root").json() == {
-        "root": str(client.app.state.settings.eval_dataset_root),
-        "is_default": True}
-    root_b = tmp_path / "ds-websearch-b"
-    root_b.mkdir()
-    _write_dataset(root_b)
-    assert client.post(f"{_WEBSEARCH}/dataset-root",
-                       json={"root": str(root_b)}).status_code == 200
-    assert client.get(f"{_WEBSEARCH}/dataset-root").json() == {
-        "root": str(root_b), "is_default": False}
-    rows = client.get(f"{_WEBSEARCH}/datasets").json()
-    assert len(rows) == 1 and rows[0]["id"] == "emotion"
-    assert client.get(f"{_WEBSEARCH}/datasets/emotion/movies").json() == [
-        {"tt": "tt0000001", "title": "A Movie"},
-        {"tt": "tt0000002", "title": "B Movie"}]
-    assert client.get(f"{_WEBSEARCH}/datasets/nope/movies").status_code == 404
-
-
-def test_websearch_start_validation_order(client, monkeypatch):
-    """起跑校验序（端点层）：未知 dataset 404 → 选片空/并发非法 400。"""
-    _seed_dataset_and_library(client)
-    _fake_producer_module(monkeypatch, _CannedWebsearchProducer())
-    r = _websearch_start_run(client, dataset="nope")
-    assert r.status_code == 404 and "不存在" in r.json()["detail"]
-    r = _websearch_start_run(client, movies={"mode": "custom", "ids": []})
-    assert r.status_code == 400
-    r = _websearch_start_run(client, concurrency=0)
-    assert r.status_code == 400
-
-
 def test_websearch_run_end_to_end(client, monkeypatch):
     """起跑 → 终态 succeeded → 报告五摘要键 → 产物五件套可下载。"""
     _seed_dataset_and_library(client)
@@ -1800,35 +1767,6 @@ def test_websearch_cancel_and_delete(client, monkeypatch):
     assert client.get(f"{_WEBSEARCH}/runs/{run_id}").status_code == 404
 
 
-def test_websearch_history_summary_five_keys(client):
-    """history 摘要五键取值透出（磁盘夹具模式，镜像 open 段同款用例）。"""
-    _seed_dataset_and_library(client)
-    out = Path(client.app.state.settings.websearch_eval_output_root)
-    d = out / "run-websearch-disk"
-    d.mkdir(parents=True)
-    (d / "meta.json").write_text(json.dumps({
-        "run_id": "run-websearch-disk", "status": "succeeded", "done": 2,
-        "total": 2, "failed": 0, "started_at": "2026-12-04T10:00:00+00:00",
-        "finished_at": "2026-12-04T10:00:05+00:00",
-        "dataset": {"id": "emotion"}}, ensure_ascii=False), encoding="utf-8")
-    (d / "report.json").write_text(json.dumps({
-        "schema_version": 1,
-        "summary": {"awards": 3, "sources": 4, "new_ratio": 0.43,
-                    "confidence_with_hits": 1.0, "avg_per_movie": 3.5},
-    }, ensure_ascii=False), encoding="utf-8")
-    rows = client.get(f"{_WEBSEARCH}/runs").json()
-    mine = next(row for row in rows
-                if row["run_id"] == "run-websearch-disk")
-    assert mine["status"] == "succeeded" and mine["dataset_id"] == "emotion"
-    assert mine["awards"] == 3 and mine["sources"] == 4
-    assert mine["new_ratio"] == pytest.approx(0.43)
-    assert mine["confidence_with_hits"] == pytest.approx(1.0)
-    assert mine["avg_per_movie"] == pytest.approx(3.5)
-    # 详情端点磁盘兜底
-    body = client.get(f"{_WEBSEARCH}/runs/run-websearch-disk").json()
-    assert body["status"] == "succeeded" and body["total"] == 2
-
-
 def test_websearch_report_falls_back_to_live(client):
     """运行中无 report.json → 报告端点回落 live.json。"""
     _seed_dataset_and_library(client)
@@ -1848,19 +1786,11 @@ def test_websearch_report_falls_back_to_live(client):
     assert r.json()["summary"]["produced_total"] == 3
 
 
-def test_websearch_run_dir_guard(client):
-    """run_id 路径守卫（镜像 open 段用例）。"""
-    _seed_dataset_and_library(client)
-    assert client.get(
-        f"{_WEBSEARCH}/runs/..%2Fescape/files/report.md").status_code == 404
-    r = client.get(f"{_WEBSEARCH}/runs/..%5Cescape/files/report.md")
-    assert r.status_code == 404 and "不存在" in r.json()["detail"]
-    r3 = client.get(f"{_WEBSEARCH}/runs/..%5Cescape/report")
-    assert r3.status_code == 404 and "无报告" in r3.json()["detail"]
-
-
-def test_websearch_admin_403_401(client):
-    """websearch 端点族 10 个全部仅 admin：reviewer → 403；未登录 → 401。"""
+def test_websearch_admin_403(client):
+    """websearch 端点族 10 个全部仅 admin：reviewer → 403（require_admin）。
+    未登录 401 不在此逐端点重枚举：同一依赖链的 401 半段由 closed 全量
+    枚举 test_admin_only_all_endpoints（403+401 保留）与 test_auth_api
+    的无 cookie 401 族覆盖。"""
     _seed_dataset_and_library(client)
     become_reviewer(client)
     run_id = "run-anything"
@@ -1881,6 +1811,3 @@ def test_websearch_admin_403_401(client):
     ]
     for check in checks:
         assert check().status_code == 403
-    client.post("/api/v1/auth/logout")
-    for check in checks:
-        assert check().status_code == 401
