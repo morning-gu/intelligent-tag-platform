@@ -139,7 +139,7 @@ class GenerationRunResultOut(BaseModel):
     candidate_type: str | None = None
     candidate_description: str | None = None
     relevance_score: float | None = None
-    confidence: float = 0.0
+    confidence: float | None = None
     evidence: list[dict] = []
     level: str = "film"
     dir_id: str | None = None

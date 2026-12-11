@@ -56,7 +56,7 @@ def produced_tag_from_dict(row: dict) -> tuple[str, str, ProducedTag]:
     """results.json 单行 → `(asset_id, asset_name, ProducedTag)`。
 
     缺 asset_name / 可选键时回落空串 / dataclass 默认值（行容错）；confidence
-    缺失回落 0.0（契约必填，坏行不抛、留给入库校验拦）。
+    null/缺失回落 None（未计算置信度，审核中心显示"暂无"，坏行不抛）。
     """
     evidence = [Evidence(**item) for item in (row.get("evidence") or [])]
     tag = ProducedTag(
@@ -66,7 +66,8 @@ def produced_tag_from_dict(row: dict) -> tuple[str, str, ProducedTag]:
         candidate_type=row.get("candidate_type"),
         candidate_description=row.get("candidate_description"),
         relevance_score=row.get("relevance_score"),
-        confidence=float(row.get("confidence") or 0.0),
+        confidence=(None if row.get("confidence") is None
+                    else float(row["confidence"])),
         evidence=evidence,
         level=str(row.get("level") or "film"),
         dir_id=row.get("dir_id"),

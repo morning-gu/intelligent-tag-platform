@@ -201,6 +201,29 @@ def test_run_results_endpoint_has_no_review_fields(client, tmp_path):
         assert row["evidence"]
 
 
+def test_run_results_endpoint_null_confidence_row(client, tmp_path):
+    """results.json 行 confidence 为 null：端点 200 透传 null（不 500）。"""
+    _seed_library()
+    dataset_root = _write_dataset(tmp_path / "dataset")
+    run_id = _post_run(client, dataset_root, mode="closed",
+                       policy={"min_confidence": 0.5}).json()["run_id"]
+    # 人为把正典行的 confidence 改写为 null（模拟开关关闭产出的行形态）
+    results_path = _run_dir(client, run_id) / "results.json"
+    rows = json.loads(results_path.read_text(encoding="utf-8"))
+    assert rows and all(row["confidence"] is not None for row in rows)
+    for row in rows:
+        row["confidence"] = None
+    results_path.write_text(json.dumps(rows, ensure_ascii=False),
+                            encoding="utf-8")
+
+    resp = client.get(f"/api/v1/generation/runs/{run_id}/results")
+    assert resp.status_code == 200
+    out = resp.json()
+    assert out and all(row["confidence"] is None for row in out)
+    for row in out:
+        assert set(row.keys()) == RESULT_KEYS
+
+
 def test_run_imports_pending_rows_with_asset_name_and_run_id(client, tmp_path):
     """自动入库：pre 行 pending、asset_name/run_id 快照齐（行自描述）。"""
     from tagplatform.capabilities.storage.models import PreAssetTag
