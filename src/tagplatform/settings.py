@@ -189,18 +189,6 @@ class Settings(BaseSettings):
     # 逐环节日志走 INFO；排查"标签怎么被丢的"时设 DEBUG 可看到传入明细
     log_level: str = "INFO"
 
-    # ---------- 阶段 5：上传即生成资产（2026-11） ----------
-
-    # 每场景抽几张关键帧喂多模态模型
-    asset_frames: int = 3
-    # 场景级并发（生成资产的模型调用）
-    asset_workers: int = 4
-    # 默认保留场景内全部字幕；显式配置时可为资产构建指定每场条数。
-    asset_dialogue_limit: int | None = None
-    # 是否让模型推断数据集没有的字段（中文描述/氛围/事件/说话人/剧情时间地点）。
-    # False = 只填数据集事实，一次模型调用都不发。
-    asset_infer: bool = True
-
     # ---------- 阶段 6：MovieTagGen 移植的开放式生成（2026-11） ----------
     # 喂给模型的输入模态（逗号分隔）：video=关键帧 / script=场景文本 /
     # dialogue=台词。默认三种全开（full）；关掉某项即对应消融变体，其余

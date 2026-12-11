@@ -104,9 +104,17 @@ def test_make_llm_client_passes_extra_body():
 
 
 def test_openai_lazy_import_red_line():
-    """懒导入红线：mock 路径与注入 transport 路径全程不 import openai。"""
-    MockLLMClient().complete([{"role": "user", "content": "x"}], "r")
-    OpenAIClient("m", transport=lambda m, ms, t, rf, eb: {"choices": [], "usage": {}},
-                 request_interval=0).complete([{"role": "user", "content": "x"}], "r")
-    make_llm_client(Settings(use_mock_llm=True))
-    assert "openai" not in sys.modules
+    """懒导入红线：mock 路径与注入 transport 路径全程不 import openai。
+
+    先摘除再断言：若此前用例已真实触发过生产懒导入（如 web binding 重试路径），不误伤本红线。
+    """
+    saved = sys.modules.pop("openai", None)
+    try:
+        MockLLMClient().complete([{"role": "user", "content": "x"}], "r")
+        OpenAIClient("m", transport=lambda m, ms, t, rf, eb: {"choices": [], "usage": {}},
+                     request_interval=0).complete([{"role": "user", "content": "x"}], "r")
+        make_llm_client(Settings(use_mock_llm=True))
+        assert "openai" not in sys.modules
+    finally:
+        if saved is not None:
+            sys.modules["openai"] = saved

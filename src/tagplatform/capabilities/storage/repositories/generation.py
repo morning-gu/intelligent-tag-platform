@@ -1,13 +1,12 @@
-"""GenerationImportRepository 的 SQLAlchemy 实现（数据层重构 Task 6）。
+"""生成 run 结果入库仓储的 SQLAlchemy 实现（数据层重构 Task 6）。
 
-事务边界：实现持 `session_factory`，`import_run` 内 `with factory() as s:`
-一事务——删旧插新、自动通过挂载、别名回写、commit 全部原子落库（调用方
-只有执行器线程，见接口 docstring 的语义裁定）。
+原服务层接口模块（`services/generation/repository.py` 的 Protocol）已随
+单实现清理删除：`SqlGenerationImportRepository` 即唯一契约源，事务边界
+与实现语义见类 docstring。
 
-分层：本模块属 capabilities.storage.repositories——控制者裁定的
-"接口在 services 层、SQLAlchemy 实现归本包"落地处，因此 import
-`tagplatform.services.*`（persist_tags / T2 协议）是本包
-的显式豁免（见包 `__init__` docstring）；业务语义仍以服务层为唯一事实。
+分层：本模块属 capabilities.storage.repositories——import
+`tagplatform.services.*`（persist_tags / T2 协议）是控制者裁定下本包的
+显式豁免（见包 `__init__` docstring）；业务语义仍以服务层为唯一事实。
 别名回写（append_tag_alias，Task 9 前住 services.content.ingest）已随
 ingest 的 DB 写函数清理迁入本包（repositories.library）。
 """
@@ -30,10 +29,24 @@ logger = logging.getLogger(__name__)
 
 
 class SqlGenerationImportRepository:
-    """生成 run 结果入库仓储（SQLAlchemy 实现）。
+    """生成 run 结果入库仓储（SQLAlchemy 实现；原服务层 Protocol 删除后
+    即唯一契约源）：run 目录正典 → `pre_asset_tag`。执行器线程（T7）跑完
+    run 落盘后调 `import_run` 把 results.json 的正典结果写进 pre_asset_tag。
 
-    `session_factory`：`sessionmaker`（或任何返回 Session 的可调用对象）；
-    import_run 每次调用开一个短会话、一事务内提交后关闭。
+    事务边界：实现持 `session_factory`（`sessionmaker` 或任何返回
+    Session 的可调用对象），`import_run` 每次调用开一个短会话、一事务内
+    提交后关闭——删旧插新、自动通过挂载、别名回写、commit 全部原子
+    落库。调用方只有执行器线程；原「不 commit、调用方统一提交」的任务级
+    事务语义已随任务表一并退役（一事务内 commit）。
+
+    实现语义（与旧 persist_tags 链路逐条对齐）：
+    - 读 `run_dir/results.json`（T2 协议：缺/坏 → []），行经
+      `produced_tag_from_dict` 还原，按 asset 分组逐组入库；
+    - `run_id` 取 `meta.json` 的 run_id（缺 meta → 行 run_id 落空）；
+    - 沿用 `persist_tags` 的删旧插新 / dedup / open 自动通过 / 挂载语义
+      （closed 全量入审、websearch 全量入审、finalized 不动）；
+    - 相似并入的别名回写 `tag_define.aliases`（原 execute.py 的
+      record_alias 循环迁入；失败不阻断导入主流程——见 `_record_aliases`）。
     """
 
     def __init__(self, session_factory: Callable[[], Session]) -> None:

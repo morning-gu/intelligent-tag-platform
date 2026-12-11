@@ -18,7 +18,6 @@ from tests.users_fixture import become_reviewer
 from tagplatform.capabilities.prompts import (
     ALLOWED_FIELDS,
     REQUIRED_PLACEHOLDERS,
-    assets as assets_prompts,
     get_prompt,
     mtg as mtg_prompts,
     open_review as open_review_prompts,
@@ -59,7 +58,6 @@ def test_registry_covers_all_central_constants():
     expected = {
         "closed": _public_str_constants(templates_prompts),
         "mtg": _public_str_constants(mtg_prompts),
-        "assets": _public_str_constants(assets_prompts),
         "open_review": _public_str_constants(open_review_prompts),
     }
     actual = {
@@ -79,7 +77,7 @@ def test_registry_endpoint_contract(client):
     resp = client.get("/api/v1/prompts/registry")
     assert resp.status_code == 200
     groups = resp.json()
-    assert {g["module"] for g in groups} == {"closed", "mtg", "assets", "open_review"}
+    assert {g["module"] for g in groups} == {"closed", "mtg", "open_review"}
     for group in groups:
         assert group["title"]
         assert group["items"]

@@ -1,4 +1,5 @@
-﻿"""上游（视频理解部门）格式适配器测试。
+﻿"""上游（视频理解部门）格式转换纯函数测试（parse_upstream →
+to_content_json，无 IO）。
 
 覆盖契约：
 - 约定示例（见仓库根 `图谱&标签与长视频理解数据对齐.txt`）可完整转换：
@@ -6,8 +7,7 @@
   character_ids → entities、dialogue 姓名优先、metadata 由适配器补齐；
 - 最小样本（只有 asset + 一个无描述的 scene）可转换，summary 回退；
 - 宽松解析：上游新增未知字段不报错；缺 character_id 时自动编号；
-- 硬约束：end_ms < start_ms、非法 asset_type 抛 ValidationError；
-- 注册表：包导入后 list_adapters 含 "vision"，重复注册抛 ValueError。
+- 硬约束：end_ms < start_ms、非法 asset_type 抛 ValidationError。
 """
 
 import json
@@ -15,7 +15,8 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from tagplatform.capabilities.adapters import get_adapter
+from tagplatform.capabilities.adapters.vision import to_content_json
+from tagplatform.schemas.upstream import parse_upstream
 
 # 与《图谱&标签与长视频理解数据对齐.txt》示例逐字对齐（含注释时请先去除）
 SAMPLE = {
@@ -74,7 +75,7 @@ SAMPLE = {
 
 
 def test_vision_adapter_full_sample_mapping():
-    c = get_adapter("vision").adapt(SAMPLE)
+    c = to_content_json(parse_upstream(SAMPLE))
     assert c.asset.asset_id == "movie_001" and c.asset.language == "zh-CN"
     assert c.content.summary.startswith("影片整体剧情描述")
     assert [ch.name for ch in c.content.characters] == ["张三", "李四"]
@@ -118,7 +119,7 @@ def test_vision_adapter_minimal_payload():
         "asset": {"asset_id": "m2", "title": "最小样本"},
         "content": {"scenes": [{"scene_id": "s1", "start_ms": 0, "end_ms": 1000}]},
     }
-    c = get_adapter("vision").adapt(raw)
+    c = to_content_json(parse_upstream(raw))
     assert c.asset.asset_type == "movie"  # 缺省值
     assert c.content.summary == "" and c.content.scenes[0].description == ""
     assert c.content.scenes[0].time_range.end_ms == 1000
@@ -132,7 +133,7 @@ def test_vision_adapter_summary_falls_back_to_first_scene():
             {"scene_id": "s2", "start_ms": 10, "end_ms": 20, "description": "第二段"},
         ]},
     }
-    assert get_adapter("vision").adapt(raw).content.summary == "第一段"
+    assert to_content_json(parse_upstream(raw)).content.summary == "第一段"
 
 
 def test_vision_adapter_generates_missing_character_ids():
@@ -143,7 +144,7 @@ def test_vision_adapter_generates_missing_character_ids():
             "scenes": [{"scene_id": "s1", "start_ms": 0, "end_ms": 1}],
         },
     }
-    c = get_adapter("vision").adapt(raw)
+    c = to_content_json(parse_upstream(raw))
     assert c.content.characters[0].character_id == "character_001"
 
 
@@ -155,7 +156,7 @@ def test_vision_adapter_duplicate_scene_ids_get_suffix():
             {"scene_id": "s1", "start_ms": 1, "end_ms": 2},
         ]},
     }
-    c = get_adapter("vision").adapt(raw)
+    c = to_content_json(parse_upstream(raw))
     assert [s.scene_id for s in c.content.scenes] == ["s1", "s1_2"]
 
 
@@ -183,7 +184,7 @@ def test_vision_adapter_speaker_id_resolved_from_character_table():
             }],
         },
     }
-    d = get_adapter("vision").adapt(raw).content.scenes[0].dialogues[0]
+    d = to_content_json(parse_upstream(raw)).content.scenes[0].dialogues[0]
     assert d.speaker == "Jack Harmon"
     assert d.speaker_name == "Jack Harmon"
     assert d.speaker_id == "character_048"
@@ -201,7 +202,7 @@ def test_vision_adapter_speaker_id_not_in_table_falls_back_to_id():
             }],
         },
     }
-    d = get_adapter("vision").adapt(raw).content.scenes[0].dialogues[0]
+    d = to_content_json(parse_upstream(raw)).content.scenes[0].dialogues[0]
     assert d.speaker == "character_404" and d.speaker_name is None
 
 
@@ -209,7 +210,7 @@ def test_vision_adapter_ignores_unknown_fields():
     raw = json.loads(json.dumps(SAMPLE))
     raw["future_section"] = {"x": 1}
     raw["content"]["scenes"][0]["shot_ids"] = [1, 2, 3]
-    assert get_adapter("vision").adapt(raw).asset.asset_id == "movie_001"
+    assert to_content_json(parse_upstream(raw)).asset.asset_id == "movie_001"
 
 
 @pytest.mark.parametrize("mutate", [
@@ -224,7 +225,7 @@ def test_vision_adapter_invalid_rejected(mutate):
         node = node[key]
     node[mutate["path"][-1]] = mutate["value"]
     with pytest.raises(ValidationError):
-        get_adapter("vision").adapt(raw)
+        to_content_json(parse_upstream(raw))
 
 
 def test_vision_adapter_slim_asset_fields():
@@ -242,7 +243,7 @@ def test_vision_adapter_slim_asset_fields():
             }],
         },
     }
-    c = get_adapter("vision").adapt(raw)
+    c = to_content_json(parse_upstream(raw))
     scene = c.content.scenes[0]
     assert scene.emotions == ["紧张", "压抑"]
     assert [(e.character, e.emotion) for e in scene.character_emotions] == [
@@ -261,5 +262,5 @@ def test_vision_adapter_merges_emotion_and_atmosphere():
             "emotion": [{"name": "紧张"}], "atmosphere": ["紧张", "温情"],
         }]},
     }
-    assert get_adapter("vision").adapt(raw).content.scenes[0].emotions == [
+    assert to_content_json(parse_upstream(raw)).content.scenes[0].emotions == [
         "紧张", "温情"]

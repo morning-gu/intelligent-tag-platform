@@ -41,7 +41,6 @@ import math
 from collections.abc import Iterable, Sequence
 
 __all__ = [
-    "consistent_share",
     "consistency_std",
     "icc_2_1",
     "jaccard",
@@ -198,17 +197,3 @@ def stable_share(run_tag_sets: Sequence[Iterable[str]]) -> float | None:
     for tags in sets[1:]:
         common &= set(tags)
     return len(common) / len(union)
-
-
-def consistent_share(scores: Iterable[Iterable[float]],
-                     *, std_threshold: float = 0.0) -> float | None:
-    """跨轮标准差 ≤ `std_threshold` 的项占比（逐条标签的"稳定率"）。
-
-    默认阈值为 0：只统计"各轮完全同值"的项。对 0/1 矩阵即"要么每轮都有、
-    要么每轮都没有"，与 `stable_share` 口径相通但维度不同（前者按行、后者
-    按集合），两者一起看能区分"标签整体抖动"与"个别标签抖动"。
-    """
-    stds = consistency_std(scores)
-    if not stds:
-        return None
-    return sum(1 for value in stds if value <= std_threshold) / len(stds)

@@ -168,7 +168,7 @@ def load_assembly_context(mode: str, policy_json: str = "",
     装配层唯一 DB 交互点：`library` 形参（Task 7 控制者裁决 R1）缺省 None
     时经全局绑定引擎 `try_load_library`（活库语义——Task 4 起无 session
     形参，库在任务开始时按内容指纹加载，命中缓存即复用旧视图）；生成
-    run 执行器显式传 `TagLibraryRepository.load_snapshot()` 的快照——
+    run 执行器显式传 `SqlTagLibraryRepository.load_snapshot()` 的快照——
     装配前一次库读取，run 执行序列的核心循环因此零 DB。prompt 走
     get_prompt 本地常量（无 DB）。异常语义不变：坏 policy JSON、未注册
     mode 原样外抛。

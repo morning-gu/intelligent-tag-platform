@@ -10,10 +10,10 @@
    = 首行三列 `movieId,tagId,relevance` 且数据行可解析。畸形文件**跳过
    该文件**而不是让整个扫描崩掉（宁缺勿崩）——三份 gt 有一份手滑改坏
    列名，其余两份照常可评，坏的那份从列表里消失即可见；
-2. **每部片怎么读**：`load_gt` 取 {movieId: {tagId: relevance}} 真值表
-   （数据集 id 推导口径）；数据层重构 Task 10 增 `load_gt_file` /
-   `usable_movies_from_gt`（显式 gt 文件路径口径——起跑三路径输入的
-   gt_path 直读，可位于 root/gt 之外）；
+2. **每部片怎么读**：`load_gt_file` 取 {movieId: {tagId: relevance}}
+   真值表（数据层重构 Task 10 的显式 gt 文件路径口径——起跑三路径输入
+   的 gt_path 直读，可位于 root/gt 之外）；`usable_movies_from_gt`
+   取同口径的 usable 片清单；
    `load_movie_content` 委托 content 域共享读入口
    `content.dataset.load_dataset_content`（数据层重构 Task 5 收编：
    远端 content.json 台词字段是 `speak_id`（历史上游笔误）、平台契约是
@@ -50,7 +50,6 @@ __all__ = [
     "PRESET_SEED",
     "PRESET_SIZE",
     "DatasetInfo",
-    "load_gt",
     "load_gt_file",
     "load_movie_content",
     "movie_entries",
@@ -184,8 +183,8 @@ def load_gt_file(gt_path: str) -> dict[str, dict[str, float]]:
     """显式 gt 文件路径 → {movieId: {tagId: relevance}}（数据层重构 Task 10
     三路径输入：gt_path 显式给出时的读入口）。
 
-    文件不存在/畸形 → ValueError 带路径（与 load_gt 的 dataset 口径互补，
-    缓存同样走 _read_gt_table 的 (path, mtime+size) 表）。
+    文件不存在/畸形 → ValueError 带路径（缓存走 _read_gt_table 的
+    (path, mtime+size) 表）。
     """
     table = _read_gt_table(gt_path)
     if table is None:
@@ -200,21 +199,6 @@ def usable_movies_from_gt(root: str, gt_path: str) -> list[str]:
     if table is None:
         raise ValueError(f"gt 数据不存在或无法解析：{gt_path}")
     return usable_movies(root, table)
-
-
-def load_gt(root: str, dataset_id: str) -> dict[str, dict[str, float]]:
-    """一份 gt → {movieId: {tagId: relevance}}；数据集不存在/畸形 → ValueError。
-
-    返回缓存表的逐层浅拷贝：调用方改返回值不影响缓存。
-    """
-    if not root:
-        raise ValueError("未配置数据集根目录")
-    path = _gt_path(root, dataset_id)
-    table = _read_gt_table(path)
-    if table is None:
-        raise ValueError(f"gt 数据不存在或无法解析：dataset_id={dataset_id!r}"
-                         f"（{path}）")
-    return {movie_id: dict(tags) for movie_id, tags in table.items()}
 
 
 def load_movie_content(root: str, tt: str) -> ContentJSON:
@@ -246,7 +230,7 @@ def movie_entries(root: str, dataset_id: str) -> list[dict[str, str]]:
     """数据集的 usable 影片 → [{tt, title}]，按 tt 排序（前端选片列表）。
 
     标题读 content.json 的 asset.title（进程内缓存）；数据集不存在/畸形
-    → ValueError（与 load_gt 同口径）。
+    → ValueError（与 load_gt_file 同口径）。
     """
     info = next((i for i in scan_datasets(root) if i.id == dataset_id),
                 None)

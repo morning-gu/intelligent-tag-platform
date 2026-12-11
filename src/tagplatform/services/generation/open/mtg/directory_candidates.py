@@ -1,12 +1,10 @@
-"""按目标目录生成候选，保留逐场出处，并在过滤后选出聚类代表。"""
+"""按目标目录生成候选并保留逐场出处。"""
 from __future__ import annotations
 
 import logging
 import time
 from collections import defaultdict
 from dataclasses import replace
-
-import numpy as np
 
 from tagplatform.capabilities.llm.timing import detailed_audit_enabled, timed_complete
 from tagplatform.capabilities.llm.usage import accumulate_usage
@@ -215,40 +213,3 @@ def generate_directory_candidates(scene_client, film_client, contents, frames, m
     return runs, [*deduplicated.values(), *(
         _candidate(item, scope="film", index=i) for i, item in enumerate(film_items, 1)
     )]
-
-
-def cluster_scene_candidates(accepted: list, embedder, *, scene_count: int,
-                             directory_count: int) -> tuple[list, dict, dict[str, np.ndarray]]:
-    """只聚类通过过滤的逐场候选，每簇选择距离中心最近的原始候选。"""
-    scene_rows = [row for row in accepted if row[0].scope == "scene"]
-    target = min(len(scene_rows), max(1, scene_count * directory_count // 3))
-    audit = {"target": target, "input": len(scene_rows), "clusters": []}
-    if not scene_rows:
-        return accepted, audit, {}
-
-    from sklearn.cluster import KMeans
-
-    names = list(dict.fromkeys(row[0].tag for row in scene_rows))
-    by_name = dict(zip(names, embedder.embed(names, role="query"), strict=True))
-    vectors = np.asarray([by_name[row[0].tag] for row in scene_rows], dtype=np.float32)
-    norms = np.linalg.norm(vectors, axis=1, keepdims=True)
-    vectors /= np.where(norms > 0.0, norms, 1.0)
-    n_clusters = min(target, len(np.unique(vectors, axis=0)))
-    model = KMeans(n_clusters=n_clusters, random_state=0, n_init=10).fit(vectors)
-
-    representatives = set()
-    for cluster in range(n_clusters):
-        members = np.flatnonzero(model.labels_ == cluster)
-        if not len(members):
-            continue
-        offsets = vectors[members] - model.cluster_centers_[cluster]
-        representative = members[int(np.argmin(np.sum(offsets * offsets, axis=1)))]
-        candidate_id = scene_rows[int(representative)][0].candidate_id
-        representatives.add(candidate_id)
-        audit["clusters"].append({
-            "representative": candidate_id,
-            "members": [scene_rows[int(i)][0].candidate_id for i in members],
-        })
-    kept = [row for row in accepted if row[0].scope != "scene"
-            or row[0].candidate_id in representatives]
-    return kept, audit, by_name

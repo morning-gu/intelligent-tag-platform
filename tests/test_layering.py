@@ -9,9 +9,10 @@
 
 - `services/generation/**`、`services/eval/**`、`services/runs/**`、
   `services/content/dataset.py`、`services/tags/library_xlsx.py`；
-- 排除（控制者裁决 R2 + T10）：`services/generation/repository.py`、
-  `services/tags/repository.py`（仓储接口定义处，允许引用 sqlalchemy
-  类型）与 `services/eval/metrics.py`（审核运营指标域，非评测 run 链）；
+- 排除（控制者裁决 R2 + T10）：`services/eval/metrics.py`（审核运营
+  指标域，非评测 run 链）——原 `services/generation/repository.py` 与
+  `services/tags/repository.py` 两个仓储接口模块已随单实现 Protocol
+  清理删除（其 sqlalchemy 引用豁免随之失效）；
 - 另排除（实现裁定，报告披露）：`services/generation/persist.py` 与
   `services/generation/review/service.py`——计划 Task 6 文件清单显式
   落位的入库/审核 DB 语义载体（仓储实现包 import 它们），与 metrics.py
@@ -41,10 +42,9 @@ _CHECKED_GLOBS = (
     "tags/library_xlsx.py",
 )
 
-# 排除清单（相对 services/ 的 posix 路径；见模块 docstring 的裁决记录）
+# 排除清单（相对 services/ 的 posix 路径；见模块 docstring 的裁决记录。
+# 原 generation/repository.py 与 tags/repository.py 已随 Protocol 删除）
 _EXCLUDED = {
-    "generation/repository.py",
-    "tags/repository.py",
     "eval/metrics.py",
     "generation/persist.py",
     "generation/review/service.py",

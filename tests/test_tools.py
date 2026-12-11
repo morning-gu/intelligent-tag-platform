@@ -1,4 +1,4 @@
-"""工具调用能力层测试：Tool 协议、注册表、百度搜索工具（transport 注入）。
+"""工具调用能力层测试：百度搜索工具（transport 注入）与工厂。
 
 零网络红线：全程不触发真实请求，httpx 包不得进入 sys.modules（懒导入）。
 """
@@ -7,62 +7,10 @@ import sys
 
 from tagplatform.capabilities.tools import (
     BaiduSearchTool,
-    Tool,
-    ToolResult,
     build_baidu_search_tool,
-    get_tool,
-    list_tools,
     make_baidu_search_tool,
-    register_tool,
 )
 from tagplatform.settings import Settings
-
-
-# ---------- 注册表 ----------
-
-def test_register_and_get_tool():
-    """注册表基本契约：register -> get -> list，重复注册抛 ValueError。"""
-
-    class EchoTool:
-        name = "echo_test"
-        description = "test echo"
-
-        def execute(self, params: dict) -> ToolResult:
-            return ToolResult(tool=self.name, ok=True, items=[params])
-
-    register_tool(EchoTool())
-    assert "echo_test" in list_tools()
-    tool = get_tool("echo_test")
-    assert tool.name == "echo_test"
-    result = tool.execute({"msg": "hi"})
-    assert result.ok and result.items == [{"msg": "hi"}]
-
-
-def test_register_duplicate_raises():
-    """重复注册同一 name 抛 ValueError。"""
-
-    class DupTool:
-        name = "dup_test"
-        description = "dup"
-
-        def execute(self, params: dict) -> ToolResult:
-            return ToolResult(tool=self.name, ok=True)
-
-    register_tool(DupTool())
-    try:
-        register_tool(DupTool())
-        assert False, "应抛 ValueError"
-    except ValueError:
-        pass
-
-
-def test_get_unregistered_raises():
-    """未注册工具抛 KeyError 且信息列出可用 name。"""
-    try:
-        get_tool("nonexistent_tool_xyz")
-        assert False, "应抛 KeyError"
-    except KeyError as e:
-        assert "nonexistent_tool_xyz" in str(e)
 
 
 # ---------- BaiduSearchTool：transport 注入路径（零网络） ----------

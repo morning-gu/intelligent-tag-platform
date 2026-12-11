@@ -95,7 +95,7 @@ from tagplatform.services.tags.library import (
 )
 from tagplatform.settings import get_settings
 
-# 与 `rank_dir_assignments` 的 top_n 对齐：候选列表就这么多条
+# 候选列表就取这么多条（评测的 k 不应超过它：k 超过候选数没有新信息）
 TOP_N = 5
 
 

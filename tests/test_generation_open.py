@@ -523,7 +523,7 @@ def test_open_web_candidates_share_judge_and_content_directory_cap(
 
 
 @pytest.mark.parametrize("response_kind", ["valid", "unknown_id", "truncated"])
-def test_open_semantic_dedup_filters_all_sources_before_library_alignment(
+def test_open_semantic_dedup_filters_all_sources_before_mount(
         session, content_fixture, mtg_settings, tmp_path, monkeypatch, response_kind):
     content = _scene_content(content_fixture, "tt0000061", 3)
     scene_ids = [scene.scene_id for scene in content.content.scenes]
@@ -544,7 +544,7 @@ def test_open_semantic_dedup_filters_all_sources_before_library_alignment(
     monkeypatch.setattr(mtg_pipeline, "start_web_search",
                         lambda *args, **kwargs: WebSearch({}, future=future))
 
-    scene_names = {"踏上复仇路", "替父寻仇"}
+    scene_names = {"踏上复仇路", "替父寻仇", "执意雪恨"}
     gen = _FixedGenLLM(lambda run_id: [
         {"tag": "复仇失败", "scope": "film", "scenes": scene_ids},
         {"tag": "未过审词", "scope": "film", "scenes": scene_ids},
@@ -554,8 +554,6 @@ def test_open_semantic_dedup_filters_all_sources_before_library_alignment(
     judge_complete = judge.complete
     gen_complete = gen.complete
     dedup_inputs = []
-    alignment_inputs = []
-    align = mtg_pipeline._align_and_verify_candidates
 
     def score(messages, run_id):
         result = judge_complete(messages, run_id)
@@ -579,14 +577,8 @@ def test_open_semantic_dedup_filters_all_sources_before_library_alignment(
         raw = {"choices": [{"finish_reason": "length"}]} if response_kind == "truncated" else {}
         return LLMResponse(content=json.dumps({"groups": groups}), usage={}, raw=raw, ok=True)
 
-    def record_alignment(settings, spec, llm, embedder, library, accepted, **kwargs):
-        alignment_inputs.append([(candidate.tag, candidate.source, candidate.dir_raw)
-                                 for candidate, _, _ in accepted])
-        return align(settings, spec, llm, embedder, library, accepted, **kwargs)
-
     judge.complete = score
     gen.complete = group
-    monkeypatch.setattr(mtg_pipeline, "_align_and_verify_candidates", record_alignment)
     out = OpenTagProducer().produce(spec, gen, MOCK_EMBEDDER, judge_client=judge)
 
     (request,) = dedup_inputs
@@ -595,13 +587,13 @@ def test_open_semantic_dedup_filters_all_sources_before_library_alignment(
     assert scene_rep in scene_names
     assert (film_name, web_name) == ("复仇失败", meme.term)
     report = json.loads((_audit_dir(tmp_path) / f"{spec.asset_id}.json").read_text(encoding="utf-8"))
-    assert report["clustering"]["input"] == 2
+    assert report["clustering"]["input"] == 3
     dedup = report["semantic_dedup"]
     assert dedup["usage"]["calls"] == 1
     (call,) = [call for call in report["timing"]["model_calls"] if call["stage"] == "semantic_dedup"]
     assert call["elapsed_ms"] >= 0 and call["attempt"] == 0
     if response_kind == "valid":
-        assert alignment_inputs == [[(meme.term, "web", "dir_theme")]]
+        assert [row["tag"] for row in report["library"]["align"]] == [web_name]
         assert [(tag.tag_name, tag.candidate_sources, tag.dir_id) for tag in out] == [
             (meme.term, ["web"], "dir_theme"),
         ]
@@ -615,7 +607,7 @@ def test_open_semantic_dedup_filters_all_sources_before_library_alignment(
             scene_rep, "复仇失败",
         }
     else:
-        assert [row[0] for row in alignment_inputs[0]] == [scene_rep, film_name, web_name]
+        assert [row["tag"] for row in report["library"]["align"]] == [scene_rep, film_name, web_name]
         assert dedup["status"] == "failed" and dedup["kept"] == 3
         assert dedup["groups"] == []
 
@@ -808,7 +800,7 @@ def test_content_top_ten_and_final_directory_caps_in_mixed_scope_task(
     )])
     spec = _build_spec(session, content, "mixed-content-quota")
     library = library_index(spec.library, MOCK_EMBEDDER)
-    accepted, alignment, cluster_sizes = [], {}, {}
+    accepted, alignment = [], {}
     evidence = [Evidence(scene.scene_id, 0, 1000, "测试证据")]
 
     def add(name, directory, stage, value, similarity, *, matched_id=None):
@@ -817,7 +809,6 @@ def test_content_top_ten_and_final_directory_caps_in_mixed_scope_task(
             name, None, (scene.scene_id,), 1, (), "证据", scope=stage,
             dir_raw=directory, candidate_id=candidate_id,
         ), {"confidence": 0.9, "value": value}, evidence))
-        cluster_sizes[candidate_id] = 3
         if matched_id:
             alignment[name] = Alignment(BAND_DUPLICATE, "同名", name, matched_id, similarity)
         else:
@@ -841,9 +832,8 @@ def test_content_top_ten_and_final_directory_caps_in_mixed_scope_task(
     plans = {candidate.tag: mtg_pipeline._plan(alignment, mtg_settings, candidate)
              for candidate, _, _ in accepted}
     tags, _, _, truncated = mtg_pipeline._assign_tag_dirs(
-        spec, content, library, spec.library, accepted, plans, alignment, [],
+        spec, content, {tag.tag_id: tag for tag in library}, spec.library, accepted, plans, alignment, [],
         stage_limits=mtg_pipeline._plan_generation_limits(content),
-        cluster_sizes=cluster_sizes,
     )
     content_tags = [tag for tag in tags if tag.target_type == "content"]
     assert len(content_tags) == 10

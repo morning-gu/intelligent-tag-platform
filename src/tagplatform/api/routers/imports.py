@@ -1,13 +1,11 @@
-"""Excel/XML 标签导入 API，保留同步入口与后台任务入口。"""
+"""Excel/XML 标签导入后台任务 API（同步导入统一走 POST /api/v1/tags/import）。"""
 
 from typing import Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from pydantic import BaseModel
-from sqlalchemy.orm import Session
 
-from tagplatform.api import get_embedder, get_session
-from tagplatform.orchestration._shared import ImportSummary, run_sync_import
+from tagplatform.orchestration._shared import ImportSummary
 from tagplatform.tasks.tag_import import TagImportExecutor
 
 router = APIRouter(prefix="/api/v1/imports")
@@ -54,20 +52,3 @@ def get_import(
     if task is None:
         raise HTTPException(status_code=404, detail="标签导入任务不存在")
     return ImportTaskDetail.model_validate(task)
-
-
-@router.post("", response_model=ImportSummary)
-def import_tags(
-    file: UploadFile = File(...),
-    session: Session = Depends(get_session),
-    embedder=Depends(get_embedder),
-) -> ImportSummary:
-    """同步上传标签 Excel/XML：解析 → 治理双表直写 → 结果摘要一次性返回。
-
-    同步 def：治理流水线（embed + DB）为阻塞操作，走线程池不占事件循环。
-    """
-    return ImportSummary.model_validate(
-        run_sync_import(
-            session, embedder, file.file.read(), file.filename or "upload"
-        ).summary
-    )
