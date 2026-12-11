@@ -1,8 +1,9 @@
 """标签导入后台任务 API 测试（/api/v1/imports/tasks 异步链）。
 
-同步导入契约（解析 → 治理直写、422 解析错误、坏行明细、幂等复用）
-由 test_api_tags.py 的 POST /api/v1/tags/import 用例覆盖——唯一保留
-的同步导入端点。本模块覆盖：
+同步导入契约（解析 → 治理直写、422 解析错误、坏行明细）由
+test_api_tags.py 的 POST /api/v1/tags/import 用例覆盖——唯一保留
+的同步导入端点；重复导入（幂等复用/skipped）无 API 级用例，行为在
+治理层覆盖（见 test_governance.py）。本模块覆盖：
 - POST /api/v1/imports/tasks：202 立即返回 run_id（治理在后台执行，
   请求返回时 DB 尚无治理行，删除全库仍被导入中锁门拦截 → 409）；
 - GET /api/v1/imports/tasks/{run_id}：完成态携带 summary 落历史、

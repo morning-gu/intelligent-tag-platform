@@ -34,7 +34,7 @@ class Tool(Protocol):
     """通用工具协议：外部能力调用的统一契约。
 
     约定：
-    - name 唯一标识工具（如 "baidu_search"），同一 name 不可重复注册；
+    - name 唯一标识工具（如 "baidu_search"）；
     - description 供调用方理解工具用途；
     - execute(params) 接收参数字典，返回 ToolResult。
     """

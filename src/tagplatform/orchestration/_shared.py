@@ -15,8 +15,9 @@ imports.py:27 的寄生 import）在此归位——编排层同层互不 import�
   返回行、资产正式挂载视图共用同一套行装配）；
 - 标签导入结果摘要三模型 + 导出归档构建器（/tags/export 用；导入批次
   导出已随任务端点在 Task 9 下线）；
-- Excel 同步导入共享用例体 `run_sync_import`（Task 9：tags / imports
-  两域共用——parse 分发 + 仓储直调 + 提交，两域只差响应形状）。
+- Excel 同步导入共享用例体 `run_sync_import`（Task 9 起 tags 域唯一
+  消费——parse 分发 + 仓储直调 + 提交；imports 域异步任务链直接用仓储，
+  同步导入唯一 HTTP 端点为 POST /api/v1/tags/import）。
 """
 
 import io
@@ -272,14 +273,16 @@ class ImportSummary(BaseModel):
 
 def run_sync_import(session: Session, embedder, data: bytes,
                     file_name: str) -> GovernanceResult:
-    """Excel/XML 同步导入共享用例体（Task 9，tags / imports 两域消费）。
+    """Excel/XML 同步导入共享用例体（Task 9；tags 域唯一消费，同步导入
+    唯一 HTTP 端点为 `POST /api/v1/tags/import`——imports 域异步任务链
+    直接用仓储不经此函数）。
 
     parse_upload（xml/xlsx 格式分发；`TagImportFileError` → 422）→
     `SqlTagLibraryRepository.import_from_rows` 治理直写 → 请求会话统一提交。
     行级解析错误不拦截：有效行照常入库，坏行明细随结果摘要的
     parse_errors 返回（与坏表头/坏字节的 422 分档）。返回治理结果
     （批次号 + 摘要 dict），响应形状（ImportResponse / ImportSummary）
-    由各域编排与接入层自行转译。
+    由 tags 域编排与接入层转译。
     """
     try:
         parsed = parse_upload(data, file_name)

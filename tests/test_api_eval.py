@@ -1132,9 +1132,10 @@ def test_llm_raw_happy_path(client):
 
 
 def test_llm_raw_guards(client):
-    """llm-raw 三重守卫全 404 不 500：run 越界（_run_dir 守卫）/ tt 白名单
-    外（点号、斜杠）/ tt 不在 raw 行 / tt 在行但文件缺失（失败片或老 run
-    本就无 raw 文件——404 是既定语义）。"""
+    """llm-raw 三重守卫全 404 不 500：run 越界（rows 回落 404——反斜杠
+    变体在 Linux 不触 _run_dir 守卫，先过 _movies_read 抬「无单片明细」）
+    / tt 白名单外（点号、斜杠）/ tt 不在 raw 行 / tt 在行但文件缺失
+    （失败片或老 run 本就无 raw 文件——404 是既定语义）。"""
     _seed_dataset_and_library(client)
     _write_movies_run(client)  # 有 raw 行、无 llm_raw 文件
     base = f"{_BASE}/runs/{_MOVIES_RUN}/movies"

@@ -585,14 +585,3 @@ PLACEHOLDER_MARKS = ("YYYY-MM-DD", "yyyy-mm-dd", "填写", "示例", "TODO")
 def is_placeholder(name: str) -> bool:
     """模板占位行识别：命中明显是"填表说明"而非标签的写法。"""
     return any(mark in name for mark in PLACEHOLDER_MARKS)
-
-
-@dataclass
-class DirAssignment:
-    """一条新词候选的目录归属结论。"""
-
-    dir_id: str | None
-    dir_name: str | None
-    scope: str
-    score: float = 0.0
-    reason: str = ""

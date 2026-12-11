@@ -44,7 +44,7 @@ content 33、scene 2、character 2；标签 514（`val_fixed` 492 / `val_general
   → 载入 JSON 库（TagLibrary）
   → library_index：范围内有效标签 + 向量（passage）
   → closed：按目录召回候选 → LLM 判定 → 每条候选按目录 scope 解析挂载点
-  → open：多轮生成 → 对齐库内（同名/相似/新词）→ 新词 assign_dir 归属目录
+  → open：多轮生成 → 对齐库内（同名/相似/新词）→ 新词带候选目录入审
   → persist_tags：
        命中库内 → approved（reviewer=system，不进人工队列）
        库外新词 → pending（必须带 dir_id + target_type/target_id）
@@ -55,9 +55,10 @@ content 33、scene 2、character 2；标签 514（`val_fixed` 492 / `val_general
   审核中心同样不显示（已终态），原名进别名预览；
 - **新词**：`pending`，必须落在可扩展目录；审核通过后进入"入库预览"。
 
-目录归属（`assign_dir` / `rank_dir_assignments`）：在范围内 `dir_dynamic`
-目录中按描述相似度排序；最佳目录解析不出挂载点（例如 character 目录但证据里
-没有唯一角色）时退到次优目录，避免整条丢弃。
+目录归属：新词候选由生成侧给出候选目录（逐目录生成绑定请求目录、联网
+候选按模型归类，解析不出目录则整条丢弃），随 `pre_asset_tag.candidate_dir_id`
+落 pending 入审；审核侧校验目录可扩充且挂载粒度一致，approve/modify 通过后
+经审核入库流程写入 `tag_define`，审核中可 modify 改派目录。
 
 ## 4. 挂载粒度
 
