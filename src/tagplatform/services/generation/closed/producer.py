@@ -101,7 +101,10 @@ from __future__ import annotations
 import logging
 import math
 
-from tagplatform.capabilities.prompts.templates import CLOSED_RETRY_HINT
+from tagplatform.capabilities.prompts.templates import (
+    CLOSED_RETRY_HINT,
+    CLOSED_RETRY_HINT_NO_FRAME,
+)
 from tagplatform.services.generation.base import (
     Evidence,
     GenerationSpec,
@@ -119,7 +122,12 @@ from tagplatform.services.generation.closed.tag_block import (
     splice_candidate_block,
 )
 from tagplatform.services.tags.library import DIR_ASSET, DIR_ONLINE
-from tagplatform.services.generation.closed.parse import LLMParseError, parse_closed_output
+from tagplatform.services.generation.closed.parse import (
+    LLMParseError,
+    _CLOSED_MODALITIES,
+    _CLOSED_MODALITIES_NO_FRAME,
+    parse_closed_output,
+)
 from tagplatform.services.tags.mounting import Mount, resolve_mount
 from tagplatform.services.content.frames import read_scene_frames
 from tagplatform.settings import get_settings
@@ -153,7 +161,16 @@ def _resolve_frame_parts(spec: GenerationSpec) -> list[dict]:
     帧定位失败（根目录不存在/资产不在根下）不是错误：返回空列表，
     消息组装退化为纯文本。每帧 parts 复用 mtg 的 keyframe_parts 格式
     （〔关键帧〕场景 ID 第 N/M 张 + base64 image_url）。
+
+    消融无帧档（2027-01，spec.input_modalities 不含 "frame"）：直接
+    返回空列表——消息恒纯文本，与「帧定位失败」退化路径同形；不读
+    磁盘、不编码，帧模态整体缺席是该档位的定义。
     """
+    # 消融无帧档门控在前（见 docstring）；其后 v11 帧预算 budget=0
+    # 的纯文本档照常生效。
+    modalities = spec.input_modalities
+    if modalities is not None and "frame" not in modalities:
+        return []
     budget = get_settings().closed_frame_budget
     if budget == 0:
         return []
@@ -331,8 +348,27 @@ class ClosedTagProducer:
         items: list[tuple[float, dict]] = []
         dropped_gate = 0
         dropped_fabricated = 0
-        # 三模态权重（v8）：Sevi = Σ w_m×(S_m−1)/4，本地计算融合分
+        # 消融档位（2027-01）：None = 全量（三模态、三栏权重、三节
+        # 契约解析——与旧行为逐字节一致）；无帧档（"frame" not in）切
+        # 两栏契约（parse 不要求 frame 节）、Sevi 权重取 content/scene
+        # 归一 0.5/0.5（settings 三栏权重删 frame 后归一）、重试提示用
+        # 两栏版文案；帧 parts 已在 _resolve_frame_parts 按档位门控。
+        modalities = spec.input_modalities
+        no_frame = modalities is not None and "frame" not in modalities
+        parse_modalities = (_CLOSED_MODALITIES_NO_FRAME if no_frame
+                            else _CLOSED_MODALITIES)
+        retry_hint = CLOSED_RETRY_HINT_NO_FRAME if no_frame else CLOSED_RETRY_HINT
+        # 三模态权重（v8）：Sevi = Σ w_m×(S_m−1)/4，本地计算融合分；
+        # 无帧档从 settings 三栏权重删 frame 后按 content/scene 归一
+        # （0.3,0.3 → 0.5/0.5；0.4,0.4 同理），配置值与档位解耦。
         w_content, w_scene, w_frame = get_settings().closed_evi_weight_values
+        if no_frame:
+            w_pair = w_content + w_scene
+            if w_pair > 0:
+                w_content, w_scene = w_content / w_pair, w_scene / w_pair
+            w_frame = 0.0
+            # 两栏档 frame 分恒缺席：s_frame 取 0，w_frame 已归零，
+            # 乘积项不进 Sevi（下方取值用条件式兜住，不硬取键）。
         for dir_id, members in groups.items():
             directory = library.directory(dir_id)
             member_ids = {c.tag_id for c in members}
@@ -382,7 +418,7 @@ class ClosedTagProducer:
                 parse_error: Exception | None = None
                 last_raw = ""
                 for attempt in range(2):
-                    text = prompt if attempt == 0 else prompt + CLOSED_RETRY_HINT
+                    text = prompt if attempt == 0 else prompt + retry_hint
                     request = ([{"role": "user", "content": text}]
                                if not frame_parts else
                                [{"role": "user", "content": [
@@ -397,7 +433,8 @@ class ClosedTagProducer:
                             f"LLM 调用失败（目录组 {dir_id}）: "
                             f"{resp.raw.get('error')}")
                     try:
-                        parsed = parse_closed_output(resp.content)
+                        parsed = parse_closed_output(
+                            resp.content, modalities=parse_modalities)
                         break
                     except LLMParseError as exc:
                         parse_error = exc
@@ -455,7 +492,11 @@ class ClosedTagProducer:
                     sections = it["evidence"]
                     s_content = (sections["content"]["evidence_strength"] - 1) / 4
                     s_scene = (sections["scene"]["evidence_strength"] - 1) / 4
-                    s_frame = (sections["frame"]["evidence_strength"] - 1) / 4
+                    # 无帧档模型可能惯性输出 frame 节（parse 容忍多余节）：
+                    # 两栏契约下不取该分——档位语义是「没看过帧」，惯性分
+                    # 不是证据；全量档照常三栏。
+                    s_frame = (sections["frame"]["evidence_strength"] - 1) / 4 \
+                        if not no_frame else 0.0
                     s_evi = (w_content * s_content + w_scene * s_scene
                              + w_frame * s_frame)
                     sf = (0.2 * candidate.score + 0.5 * s_app
@@ -480,15 +521,19 @@ class ClosedTagProducer:
         #     步后置丢弃且不回填导致的"选满 30 只出 28"缺额；宁可丢，不
         #     挂错。v8：三模态 evidences 条目展平成统一 Evidence 列表
         #     （顺序 content → scene → frame，条目 scene_id 校验保留）。
+        #     无帧档（2027-01）只展平 content/scene 两模态——模型惯性
+        #     输出的 frame 节证据不进 Evidence 列表（与打分段不取 frame
+        #     分同口径：档位语义是「没看过帧」）。
         #     item 结构从 (sf, it) 扩成 (sf, it, evidence, mount)
         scenes_by_id = {scene.scene_id: scene
                         for scene in spec.content.content.scenes}
+        flatten_modalities = parse_modalities
         mounted: list[tuple[float, dict, list[Evidence], Mount]] = []
         dropped_unmountable = 0
         for sf, it in items:
             candidate = by_id[it["tag_id"]]  # 编造 id 已在打分前过滤
             evidence = []
-            for modality in ("content", "scene", "frame"):
+            for modality in flatten_modalities:
                 for item in it["evidence"][modality]["evidences"]:
                     scene = scenes_by_id.get(item["scene_id"])
                     if scene is None:
@@ -571,14 +616,24 @@ class ClosedTagProducer:
             dropped_fabricated)
         # 6. 映射为审核前中间态：Sf 成对绑定到标签（relevance_score）；
         #    catalog 来源 tag_id 必有，候选目录直接取库。v8：confidence
-        #    改为三模态融合 Sevi（与 Sf 里的 Sevi 项同口径）
+        #    改为三模态融合 Sevi（与 Sf 里的 Sevi 项同口径）。无帧档
+        #    （2027-01）：Sevi 两栏（frame 项缺席，与打分段同权重）；evidence_scores
+        #    只落 content/scene 两键——行键数是档位可观察差异，测试据此
+        #    断言（三键=全量、两键=无帧）。
         produced: list[ProducedTag] = []
         for sf, it, evidence, mount in selected:
             candidate = by_id[it["tag_id"]]  # 编造 id 已在打分前过滤
             sections = it["evidence"]
             s_evi = (w_content * (sections["content"]["evidence_strength"] - 1) / 4
                      + w_scene * (sections["scene"]["evidence_strength"] - 1) / 4
-                     + w_frame * (sections["frame"]["evidence_strength"] - 1) / 4)
+                     + (w_frame * (sections["frame"]["evidence_strength"] - 1) / 4
+                        if not no_frame else 0.0))
+            evidence_scores = {
+                "content": sections["content"]["evidence_strength"],
+                "scene": sections["scene"]["evidence_strength"],
+            }
+            if not no_frame:
+                evidence_scores["frame"] = sections["frame"]["evidence_strength"]
             produced.append(ProducedTag(
                 origin="catalog",
                 tag_id=candidate.tag_id,
@@ -591,11 +646,7 @@ class ClosedTagProducer:
                 dir_id=candidate.dir_id,
                 target_type=mount.target_type,
                 target_id=mount.target_id,
-                evidence_scores={
-                    "content": sections["content"]["evidence_strength"],
-                    "scene": sections["scene"]["evidence_strength"],
-                    "frame": sections["frame"]["evidence_strength"],
-                },
+                evidence_scores=evidence_scores,
             ))
         return produced
 

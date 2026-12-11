@@ -245,6 +245,7 @@ def assemble_report(results: list[MovieResult],
             "llm_model": meta.get("llm_model", ""),
             "embedding_model": meta.get("embedding_model", ""),
             "prompt_version": (meta.get("prompt") or {}).get("version"),
+            "input_modality": meta.get("input_modality"),
             "library_version": (meta.get("library") or {}).get("version"),
             "dataset_id": (meta.get("dataset") or {}).get("id"),
             "gt_sha8": (meta.get("dataset") or {}).get("gt_sha8"),
@@ -266,6 +267,19 @@ def _fmt_ci(ci) -> str:
 def _fmt_cal(value) -> str:
     """md 口径格：None / 空串 → 暂无，其余原样。"""
     return "暂无" if value is None or value == "" else str(value)
+
+
+# 消融档位（2027-01）的中文展示名；老 run / null → None（_fmt_cal → 暂无）
+_MODALITY_LABEL = {
+    "plot": "剧情",
+    "plot_dialogue": "剧情+台词",
+    "plot_dialogue_frame": "剧情+台词+关键帧",
+}
+
+
+def _modality_label(value) -> str | None:
+    """档位值 → 中文标签（未知值原样透传，老 run None → None）。"""
+    return _MODALITY_LABEL.get(value, value)
 
 
 def render_report_md(report: dict) -> str:
@@ -400,7 +414,8 @@ def render_report_md(report: dict) -> str:
         "",
         (f"- LLM `{_fmt_cal(cal['llm_model'])}`；嵌入"
          f" `{_fmt_cal(cal['embedding_model'])}`；prompt"
-         f" v{_fmt_cal(cal['prompt_version'])}；标签库"
+         f" v{_fmt_cal(cal['prompt_version'])}；输入档位"
+         f" {_fmt_cal(_modality_label(cal['input_modality']))}；标签库"
          f" v{_fmt_cal(cal['library_version'])}"),
         (f"- 数据集 `{_fmt_cal(cal['dataset_id'])}`（gt sha8"
          f" `{_fmt_cal(cal['gt_sha8'])}`）"),

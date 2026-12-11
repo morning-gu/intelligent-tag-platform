@@ -123,6 +123,7 @@ const RUNS_HISTORY: RunSummary[] = [
     started_at: '2026-11-19T10:00:00',
     finished_at: '2026-11-19T11:30:00',
     error: null,
+    input_modality: 'plot_dialogue_frame',
     p10: 0.52,
     r10: 0.31270967,  // 长浮点：4 位小数截尾显示 0.3127（显示优化 2026-12-02）
     r10_n_valid: 86,
@@ -140,6 +141,7 @@ const RUNS_HISTORY: RunSummary[] = [
     started_at: '2026-11-18T09:00:00',
     finished_at: '2026-11-18T10:05:00',
     error: null,
+    input_modality: 'plot',
     p10: null,
     r10: null,
     r10_n_valid: null,
@@ -157,6 +159,7 @@ const RUNS_HISTORY: RunSummary[] = [
     started_at: null,
     finished_at: null,
     error: null,
+    input_modality: null,  // 老 run → 暂无
     p10: null,
     r10: null,
     r10_n_valid: null,
@@ -177,6 +180,7 @@ const RUNNING_SUMMARY: RunSummary = {
   started_at: '2026-11-20T12:00:00',
   finished_at: null,
   error: null,
+  input_modality: 'plot_dialogue',
   p10: null,
   r10: null,
   r10_n_valid: null,
@@ -386,10 +390,10 @@ describe('ClosedEval 闭环评测页', () => {
     expect(within(cancelledRow).getAllByText('暂无')).toHaveLength(4)
 
     // interrupted 行（历史表无 run_id 列，全 null 行以状态 Tag 文案定位）：
-    // 进度/四指标/开始/结束时间/数据集全 null → 9 个「暂无」
+    // 进度/四指标/开始/结束时间/数据集/输入档位全 null → 10 个「暂无」
     const interruptedRow = screen.getByText('已中断').closest('tr')!
     expect(interruptedRow).toHaveTextContent('已中断')
-    expect(within(interruptedRow).getAllByText('暂无')).toHaveLength(9)
+    expect(within(interruptedRow).getAllByText('暂无')).toHaveLength(10)
   })
 
   it('历史表渲染结束时间列：有值显示格式化时间，null → 暂无', async () => {
@@ -501,6 +505,7 @@ describe('ClosedEval 闭环评测页', () => {
       concurrency: 4,
       library_xlsx_path: '/cache/library.xlsx',
       dataset_root: '/cache/MovieTags',
+      input_modality: 'plot_dialogue_frame',
     })
   })
 
@@ -523,6 +528,7 @@ describe('ClosedEval 闭环评测页', () => {
       concurrency: 4,
       library_xlsx_path: '/cache/library.xlsx',
       dataset_root: '/cache/MovieTags',
+      input_modality: 'plot_dialogue_frame',
     })
   })
 
@@ -548,6 +554,7 @@ describe('ClosedEval 闭环评测页', () => {
       concurrency: 4,
       library_xlsx_path: '/cache/library.xlsx',
       dataset_root: '/cache/MovieTags',
+      input_modality: 'plot_dialogue_frame',
     })
   })
 
@@ -609,6 +616,7 @@ describe('ClosedEval 闭环评测页', () => {
       concurrency: 4,
       library_xlsx_path: '/cache/library.xlsx',
       dataset_root: '/cache/MovieTags',
+      input_modality: 'plot_dialogue_frame',
     })
   })
 

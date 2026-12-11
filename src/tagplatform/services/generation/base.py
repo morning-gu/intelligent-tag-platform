@@ -136,6 +136,14 @@ class GenerationSpec:
     frames_by_scene: dict[str, tuple[Path, ...]] = field(default_factory=dict)
     # 读取本片 content.json 的目录。纯内存内容没有对应的帧目录。
     asset_dir: Path | None = None
+    # ---- 消融实验（2027-01）：本片生成携带的输入档位 ----
+    # None = 全量档（剧情+台词+关键帧，现行为，三栏打分契约）；frozenset
+    # 的元素为 {"plot", "dialogue", "frame"} 的子集，语义：
+    #   "dialogue" 缺席 → content 文本滤除台词行、关台词情绪回推；
+    #   "frame" 缺席 → 关键帧不随请求发送、打分契约去 frame 栏改两栏。
+    # 元素集合与合法档位由 assemble.build_spec 归一与校验（不合法值
+    # ValueError），此处仅携带。
+    input_modalities: frozenset[str] | None = None
 
 
 class TagProducer(Protocol):

@@ -50,6 +50,10 @@ class LLMParseError(Exception):
 _CLOSED_REQUIRED = ("tag_id", "applicability", "evidence")
 # 三个模态节的固定顺序（与 settings.closed_evi_weights 权重顺序一致）
 _CLOSED_MODALITIES = ("content", "scene", "frame")
+# 两栏契约（消融无帧档，2027-01）：content/scene 两节，frame 节既不
+# 要求也不拒绝（模型惯性输出 frame 节时容忍多余节，不因档位差异
+# 白白触发一次重试）。
+_CLOSED_MODALITIES_NO_FRAME = ("content", "scene")
 
 
 def _bad_element(index: int, reason: str) -> LLMParseError:
@@ -96,13 +100,20 @@ def _check_five_point_score(item: dict, key: str, index: int) -> None:
         raise _bad_element(index, f"{key} 越界 [1,5]: {value}")
 
 
-def _validate_closed_items(data: list) -> list[dict]:
-    """逐元素校验新闭环契约及三模态嵌套证据。
+def _validate_closed_items(data: list,
+                          modalities: tuple[str, ...] = _CLOSED_MODALITIES,
+                          ) -> list[dict]:
+    """逐元素校验新闭环契约及嵌套证据模态节。
 
     顶层结构：{tag_id, applicability, evidence:{content,scene,frame}}，
     每个模态节 {evidence_strength: 1–5, evidences: [{scene_id, evidence}]}。
     缺任一模态节视为结构不符（触发上层重试），畸形证据条目降级丢弃
     （单条坏数据不应让整任务失败）。
+
+    modalities（消融档位联动，2027-01）：默认三节=现行为（全量档）；
+    两栏档传 ("content","scene")——缺 frame 节不再报错，额外出现的
+    frame 节按「容忍多余节」处理（多余节不校验、后续生产器展平时按
+    档位过滤，不会进证据汇总）。
     """
     for index, item in enumerate(data):
         if not isinstance(item, dict):
@@ -130,7 +141,7 @@ def _validate_closed_items(data: list) -> list[dict]:
         evidence = item["evidence"]
         if not isinstance(evidence, dict):
             raise _bad_element(index, "evidence 不是对象")
-        for modality in _CLOSED_MODALITIES:
+        for modality in modalities:
             if modality not in evidence:
                 raise _bad_element(index, f"evidence 缺少模态节: {modality}")
             section = evidence[modality]
@@ -184,6 +195,14 @@ def _validate_closed_items(data: list) -> list[dict]:
     return data
 
 
-def parse_closed_output(content: str) -> list[dict]:
-    """模式 A 解析：键控契约（恰含 "tags" 键）+ 元素级评分/证据契约校验。"""
-    return _validate_closed_items(_parse_keyed_tags(content))
+def parse_closed_output(content: str,
+                       modalities: tuple[str, ...] = _CLOSED_MODALITIES,
+                       ) -> list[dict]:
+    """模式 A 解析：键控契约（恰含 "tags" 键）+ 元素级评分/证据契约校验。
+
+    modalities（消融档位联动，2027-01）：默认三节=现行为；两栏档
+    （"frame" not in spec.input_modalities）由生产器传
+    _CLOSED_MODALITIES_NO_FRAME——缺 frame 节合法、多余 frame 节容忍。
+    """
+    return _validate_closed_items(_parse_keyed_tags(content),
+                                  modalities=modalities)
