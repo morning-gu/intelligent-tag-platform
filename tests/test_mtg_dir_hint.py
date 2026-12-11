@@ -1,5 +1,6 @@
 """逐目录开放生成的请求、滤除、聚类和挂载契约。"""
 import json
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -158,7 +159,11 @@ def test_directory_requests_and_film_context_before_clustering(
     assert len(report["verdicts"]) == 22 and report["judge_usage"]["calls"] == 2
     clustering = report["clustering"]
     assert clustering["algorithm"] == (clusterer or kmeans).__name__
-    assert clustering["target"] == 4 and clustering["input"] == 12
+    assert clustering["input"] == 12
+    if clusterer is None:
+        assert clustering["target"] == report["params"]["cluster_target"] == 4
+    else:
+        assert "target" not in clustering and "cluster_target" not in report["params"]
     # mock 对 AI 和 ai 编出相同向量，同名标签也跨目录进入同一个簇。
     assert sorted(len(row["members"]) for row in clustering["clusters"]) == [4, 8]
     assert all(tag.level == "film" and tag.target_type == "content" for tag in out)
@@ -469,7 +474,7 @@ def test_cluster_representative_is_central_member(clusterer):
         def embed(self, names, *, role):
             assert names == ["第一个", "最居中", "第三个"]
             assert role == "query"
-            angles = np.radians([0, 15, 65])
+            angles = np.radians([0, 15, 37])
             return np.column_stack((np.cos(angles), np.sin(angles)))
 
     names = ["第一个", "最居中", "第三个", "全片词"]
@@ -484,26 +489,50 @@ def test_cluster_representative_is_central_member(clusterer):
     assert audit["clusters"] == [{"representative": "1", "members": ["0", "1", "2"]}]
 
 
-@pytest.mark.parametrize(("angles", "expected"), [
+@pytest.mark.parametrize(("angles", "threshold", "expected"), [
     # Complete linkage 在第二步会把第 3、4 个点合为一簇。
-    ([0, 15, 37, 70], [(0, 1, 2), (3,)]),
+    ([0, 15, 37, 70], 0.15, [(0, 1, 2), (3,)]),
     # 欧氏距离的 average linkage 在第二步会把第 3 个点并入前两个点的簇。
-    ([0, 40, 82, 144], [(0, 1), (2, 3)]),
+    ([0, 40, 82, 144], 0.54, [(0, 1), (2, 3)]),
 ])
-def test_agglomerative_uses_cosine_average_linkage(angles, expected):
+def test_agglomerative_uses_cosine_average_linkage(angles, threshold, expected):
     radians = np.radians(angles)
     vectors = np.column_stack((np.cos(radians), np.sin(radians)))
-    clusters = agglomerative_cosine_average(vectors, 2)
-    assert sorted(tuple(cluster.members) for cluster in clusters) == expected
+    result = agglomerative_cosine_average(vectors, distance_threshold=threshold)
+    assert sorted(tuple(cluster.members) for cluster in result.clusters) == expected
 
 
-@pytest.mark.parametrize(("vectors", "n_clusters", "expected"), [
-    ([[0., 0.]], 1, [(0,)]),
-    ([[0., 0.], [1., 0.], [1., 0.]], 2, [(0,), (1, 2)]),
+@pytest.mark.parametrize(("vectors", "expected"), [
+    ([[0., 0.]], [(0,)]),
+    ([[0., 0.], [1., 0.], [1., 0.]], [(0,), (1, 2)]),
 ])
-def test_agglomerative_accepts_single_rows_and_zero_vectors(vectors, n_clusters, expected):
-    clusters = agglomerative_cosine_average(np.array(vectors), n_clusters)
-    assert sorted(tuple(cluster.members) for cluster in clusters) == expected
+def test_agglomerative_accepts_single_rows_and_zero_vectors(vectors, expected):
+    result = agglomerative_cosine_average(np.array(vectors))
+    assert sorted(tuple(cluster.members) for cluster in result.clusters) == expected
+
+
+@pytest.mark.parametrize(("threshold", "cluster_sizes"), [(0.001, [1, 1, 1, 1]), (0.25, [2, 2])])
+def test_agglomerative_cut_uses_threshold_instead_of_scene_count(threshold, cluster_sizes):
+    from tagplatform.services.generation.open.mtg.merge import MergedCandidate
+
+    rows = [(MergedCandidate(str(i), None, (), 1, (), "", scope="scene", candidate_id=str(i)),
+             {}, []) for i in range(4)]
+
+    class Embedder:
+        def embed(self, names, *, role):
+            radians = np.radians([0, 5, 100, 105])
+            return np.column_stack((np.cos(radians), np.sin(radians)))
+
+    clusterer = partial(agglomerative_cosine_average, distance_threshold=threshold)
+    kept, audit, _ = cluster_scene_candidates(
+        rows, Embedder(), scene_count=1, directory_count=1, clusterer=clusterer,
+    )
+
+    assert audit["algorithm"] == "agglomerative_cosine_average"
+    assert audit["distance_threshold"] == threshold
+    assert "target" not in audit
+    assert sorted(len(row["members"]) for row in audit["clusters"]) == cluster_sizes
+    assert len(kept) == len(cluster_sizes)
 
 
 def test_hdbscan_finds_dense_clusters_and_keeps_noise_separate():
@@ -511,7 +540,7 @@ def test_hdbscan_finds_dense_clusters_and_keeps_noise_separate():
     directions = np.column_stack((np.cos(radians), np.sin(radians)))
     vectors = np.vstack((directions, [[0., 0.]]))
 
-    clusters = hdbscan_cosine(vectors, 1)
+    clusters = hdbscan_cosine(vectors).clusters
 
     assert sorted((tuple(cluster.members), cluster.representative) for cluster in clusters
                   if not cluster.is_noise) == [((0, 1, 2), 1), ((3, 4, 5), 4)]
@@ -520,7 +549,7 @@ def test_hdbscan_finds_dense_clusters_and_keeps_noise_separate():
 
 
 def test_hdbscan_keeps_two_candidates_as_separate_noise_points():
-    clusters = hdbscan_cosine(np.eye(2), 1)
+    clusters = hdbscan_cosine(np.eye(2)).clusters
 
     assert [(cluster.representative, cluster.is_noise) for cluster in clusters] == [(0, True), (1, True)]
 

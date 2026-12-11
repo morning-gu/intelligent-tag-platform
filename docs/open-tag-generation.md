@@ -77,9 +77,9 @@ Judge 不再单独返回 `dir_fits` 目录契合布尔值，而是将标签与�
 
 通过条件为内容相关性（`relevance`）至少 3 分、语义准确性（`semantics`）至少 3 分、加权标签价值（`value`）至少 2.0 分。相关性依据影片材料和可定位的场景判定。一阶段在来源场景内核验。证据采用有效的 Judge 场景，缺失时采用有效的生成场景，最多保存 3 个。二阶段至少需要 2 个有效场景。
 
-两阶段都完成评判和过滤后，向量化通过的一阶段标签名称，归一化后跨目录聚类。目标为 `floor(场景数 × 目录数 / 3)` 簇，有候选时至少 1 簇，实际簇数受候选数和不同向量数限制。每簇保留一个原词及其目录与证据。默认 K-means 取距拟合中心最近的原词。
+两阶段都完成评判和过滤后，向量化通过的一阶段标签名称，归一化后跨目录聚类。每簇保留一个原词及其目录与证据。默认 K-means 取距拟合中心最近的原词，目标为 `floor(场景数 × 目录数 / 3)` 簇。有候选时至少 1 簇，实际簇数受候选数和不同向量数限制。
 
-聚类实验可调用 `run_open_generation(..., clusterer=agglomerative_cosine_average)`。该实现用余弦距离和平均链接做凝聚层次聚类，取簇内平均余弦距离最小的原词为代表。审计的 `clustering.algorithm` 记录所用算法，`clustering.clusters` 记录代表和成员。 [聚类实现](../src/tagplatform/services/generation/open/mtg/clustering.py)
+聚类实验可调用 `run_open_generation(..., clusterer=agglomerative_cosine_average)`。该实现用余弦距离和平均链接做凝聚层次聚类，以簇间平均距离阈值切树，默认阈值为 0.25。每簇取簇内平均余弦距离最小的原词为代表。实验可传入 `clusterer=partial(agglomerative_cosine_average, distance_threshold=0.20)` 覆盖阈值。审计的 `clustering` 记录所用算法、该算法的参数、代表和簇成员。 [聚类实现](../src/tagplatform/services/generation/open/mtg/clustering.py)
 
 传入 `clusterer=hdbscan_cosine` 可使用基于余弦距离的 HDBSCAN。最小簇大小和 `min_samples` 均为 3，允许只形成一个密度簇，簇数由样本密度决定。每个密度簇取簇内平均余弦距离最小的原词为代表。噪声候选各按一个样本参与后续流程，审计标为 `noise: true`，照常经过最终挂载的簇大小检查。
 

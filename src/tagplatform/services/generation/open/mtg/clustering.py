@@ -1,7 +1,7 @@
 """对通过过滤的逐场标签聚类，保留每簇的一个原始候选。"""
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 import numpy as np
@@ -16,14 +16,32 @@ class Cluster:
     is_noise: bool = False
 
 
-# 接收归一化后的向量和目标簇数。算法可按密度自行决定簇数。
-Clusterer = Callable[[np.ndarray, int], list[Cluster]]
+@dataclass(frozen=True)
+class ClusteringContext:
+    scene_count: int
+    directory_count: int
 
 
-def kmeans(vectors: np.ndarray, n_clusters: int) -> list[Cluster]:
+@dataclass(frozen=True)
+class ClusteringResult:
+    algorithm: str
+    clusters: list[Cluster]
+    parameters: Mapping[str, int | float]
+
+
+Clusterer = Callable[[np.ndarray, ClusteringContext], ClusteringResult]
+
+
+def kmeans(vectors: np.ndarray, context: ClusteringContext) -> ClusteringResult:
     """每簇选择欧氏距离最接近拟合中心的原始向量。"""
+    target = min(len(vectors), max(1, context.scene_count * context.directory_count // 3))
+    parameters = {"target": target}
+    if not target:
+        return ClusteringResult("kmeans", [], parameters)
+
     from sklearn.cluster import KMeans
 
+    n_clusters = min(target, len(np.unique(vectors, axis=0)))
     model = KMeans(n_clusters=n_clusters, random_state=0, n_init=10).fit(vectors)
     clusters = []
     for label in range(n_clusters):
@@ -32,7 +50,7 @@ def kmeans(vectors: np.ndarray, n_clusters: int) -> list[Cluster]:
             offsets = vectors[members] - model.cluster_centers_[label]
             nearest = np.argmin(np.sum(offsets * offsets, axis=1))
             clusters.append(Cluster(members, int(members[nearest])))
-    return clusters
+    return ClusteringResult("kmeans", clusters, parameters)
 
 
 def _cosine_distance_matrix(vectors: np.ndarray) -> np.ndarray:
@@ -52,39 +70,52 @@ def _clusters_with_medoids(labels: np.ndarray, distances: np.ndarray) -> list[Cl
     return clusters
 
 
-def agglomerative_cosine_average(vectors: np.ndarray, n_clusters: int) -> list[Cluster]:
-    """用平均链接聚合簇，并以簇内平均余弦距离最小的成员作代表。"""
-    from sklearn.cluster import AgglomerativeClustering
+def agglomerative_cosine_average(
+    vectors: np.ndarray, _context: ClusteringContext | None = None, *,
+    distance_threshold: float = 0.25,
+) -> ClusteringResult:
+    """以簇间平均余弦距离阈值切树，选择簇内平均余弦距离最小的成员。"""
+    parameters = {"distance_threshold": distance_threshold}
+    if len(vectors) < 2:
+        clusters = [Cluster(np.array([0]), 0)] if len(vectors) else []
+        return ClusteringResult("agglomerative_cosine_average", clusters, parameters)
 
-    if len(vectors) == 1:
-        return [Cluster(np.array([0]), 0)]
+    from sklearn.cluster import AgglomerativeClustering
 
     distances = _cosine_distance_matrix(vectors)
     labels = AgglomerativeClustering(
-        n_clusters=n_clusters, metric="precomputed", linkage="average",
+        n_clusters=None, distance_threshold=distance_threshold, compute_full_tree=True,
+        metric="precomputed", linkage="average",
     ).fit_predict(distances)
-    return _clusters_with_medoids(labels, distances)
+    return ClusteringResult(
+        "agglomerative_cosine_average", _clusters_with_medoids(labels, distances), parameters,
+    )
 
 
-def hdbscan_cosine(vectors: np.ndarray, _n_clusters: int) -> list[Cluster]:
+def hdbscan_cosine(
+    vectors: np.ndarray, _context: ClusteringContext | None = None,
+) -> ClusteringResult:
     """按余弦距离做密度聚类，噪声点各自作为单样本组保留。"""
-    from sklearn.cluster import HDBSCAN
-
     min_cluster_size = 3
+    min_samples = 3
     if len(vectors) < min_cluster_size:
         clusters = []
         noise = np.arange(len(vectors))
     else:
+        from sklearn.cluster import HDBSCAN
+
         distances = _cosine_distance_matrix(vectors)
         # 保留原距离矩阵用于选代表，避免被 HDBSCAN 就地修改。
         labels = HDBSCAN(
-            min_cluster_size=min_cluster_size, min_samples=3,
+            min_cluster_size=min_cluster_size, min_samples=min_samples,
             metric="precomputed", allow_single_cluster=True, copy=True,
         ).fit_predict(distances)
         clusters = _clusters_with_medoids(labels, distances)
         noise = np.flatnonzero(labels == -1)
     clusters.extend(Cluster(np.array([index]), int(index), is_noise=True) for index in noise)
-    return clusters
+    return ClusteringResult("hdbscan_cosine", clusters, {
+        "min_cluster_size": min_cluster_size, "min_samples": min_samples,
+    })
 
 
 def cluster_scene_candidates(
@@ -93,25 +124,28 @@ def cluster_scene_candidates(
 ) -> tuple[list, dict, dict[str, np.ndarray]]:
     """准备逐场候选向量，调用聚类算法并将结果映射回候选。"""
     scene_rows = [row for row in accepted if row[0].scope == "scene"]
-    target = min(len(scene_rows), max(1, scene_count * directory_count // 3))
+    if scene_rows:
+        names = list(dict.fromkeys(row[0].tag for row in scene_rows))
+        by_name = dict(zip(names, embedder.embed(names, role="query"), strict=True))
+        vectors = np.asarray([by_name[row[0].tag] for row in scene_rows], dtype=np.float32)
+        norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+        vectors /= np.where(norms > 0.0, norms, 1.0)
+    else:
+        vectors = np.empty((0, 0), dtype=np.float32)
+        by_name = {}
+
+    result = clusterer(vectors, ClusteringContext(scene_count, directory_count))
     audit = {
-        "algorithm": getattr(clusterer, "__name__", type(clusterer).__name__),
-        "target": target,
+        "algorithm": result.algorithm,
+        **result.parameters,
         "input": len(scene_rows),
         "clusters": [],
     }
     if not scene_rows:
-        return accepted, audit, {}
-
-    names = list(dict.fromkeys(row[0].tag for row in scene_rows))
-    by_name = dict(zip(names, embedder.embed(names, role="query"), strict=True))
-    vectors = np.asarray([by_name[row[0].tag] for row in scene_rows], dtype=np.float32)
-    norms = np.linalg.norm(vectors, axis=1, keepdims=True)
-    vectors /= np.where(norms > 0.0, norms, 1.0)
-    n_clusters = min(target, len(np.unique(vectors, axis=0)))
+        return accepted, audit, by_name
 
     representatives = set()
-    for cluster in clusterer(vectors, n_clusters):
+    for cluster in result.clusters:
         candidate_id = scene_rows[cluster.representative][0].candidate_id
         representatives.add(candidate_id)
         audit["clusters"].append({
