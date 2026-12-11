@@ -1,17 +1,17 @@
 import { Button, Descriptions, Drawer, Space, Table, Tag, Tooltip, Typography } from 'antd'
 import type { TableProps } from 'antd'
 import { useState } from 'react'
+import { sourceFromStage, type CandidateSource } from '../api/candidateProvenance'
 import type { OpenMovieAudit } from '../api/evalOpen'
 import type { GenerationRunResult } from '../api/generationRuns'
 import { formatTimestamp } from '../api/review'
 import { TARGET_TYPE_LABELS } from '../shared/labels'
 import { computeOpenNovelty } from '../shared/novelty'
-import { WebMemeEvidence } from './CandidateSourceTags'
+import CandidateSourceTags, { WebMemeEvidence } from './CandidateSourceTags'
 import './TaskTagResults.css'
 
 const { Text, Paragraph } = Typography
 
-const NOWRAP_CELL = { className: 'task-tag-nowrap' }
 const SCENE_METADATA_PREFIX = /^(?:台词|氛围|人物情绪|地点|音乐)\s*[:：]/
 
 /**
@@ -41,12 +41,14 @@ interface ResultRow {
   result: GenerationRunResult
   directoryLabel: string
   reasonText: string | null
+  score: number | null
+  sources: CandidateSource[]
 }
 
 function resolveOpenAuditExtras(
   result: GenerationRunResult,
   openAudit?: OpenMovieAudit,
-): { dirPath?: string | null; reason?: string | null } {
+): { dirPath?: string | null; reason?: string | null; source?: CandidateSource } {
   if (!openAudit) return {}
   const matches = (openAudit.accepted ?? []).filter(
     (item) =>
@@ -72,6 +74,7 @@ function resolveOpenAuditExtras(
       (result.dir_id ? openAudit.directory_paths?.[result.dir_id] : undefined) ??
       null,
     reason: source?.generation_reason ?? judge?.reason ?? null,
+    source: source?.candidate_source ?? sourceFromStage(source?.stage),
   }
 }
 
@@ -90,6 +93,7 @@ export default function TaskTagResults({
 }) {
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
   const isOpen = mode === 'open'
+  const isWebsearch = mode === 'websearch'
 
   const rows: ResultRow[] = results.map((result, index) => {
     const openAudit = openAudits?.[result.asset_id]
@@ -107,24 +111,64 @@ export default function TaskTagResults({
       result,
       directoryLabel,
       reasonText,
+      score: isOpen ? computeOpenNovelty(result.relevance_score) : result.relevance_score ?? null,
+      sources: result.candidate_sources?.length ? result.candidate_sources : extras.source ? [extras.source] : [],
     }
-  })
+  }).sort((a, b) => (b.score ?? -Infinity) - (a.score ?? -Infinity))
 
   const selected = rows.find((row) => row.key === selectedKey) ?? null
   const selectedEvidence = selected?.result.evidence ?? []
   const selectedSceneMap = selected ? sceneText?.[selected.result.asset_id] : undefined
 
+  // 联网搜索无置信度计算与相似度对齐（相关度），粒度对审核无参考价值 → 这些列不展示
+  const websearchHiddenColumns: NonNullable<TableProps<ResultRow>['columns']> = isWebsearch
+    ? []
+    : [
+        {
+          title: '粒度',
+          key: 'target',
+          render: (_, { result }) => (
+            <Tag color={result.target_type === 'content' ? 'default' : 'cyan'} style={{ marginInlineEnd: 0 }}>
+              {TARGET_TYPE_LABELS[result.target_type] ?? result.target_type}
+            </Tag>
+          ),
+        },
+        ...(isOpen ? [{
+          title: '来源',
+          key: 'source',
+          render: (_: unknown, row: ResultRow) => row.sources.length > 0
+            ? <CandidateSourceTags sources={row.sources} />
+            : <Text type="secondary">—</Text>,
+        }] : []),
+        {
+          title: isOpen ? '新颖度' : '相关度',
+          key: 'relevance_score',
+          align: 'right',
+          render: (_, { score }) => score === null
+            ? <Text type="secondary">—</Text>
+            : <span className="ui-num">{score.toFixed(2)}</span>,
+        },
+        {
+          title: '置信度',
+          key: 'confidence',
+          align: 'right',
+          render: (_, { result }) => (
+            <span className="ui-num">
+              {result.confidence != null ? result.confidence.toFixed(2) : '—'}
+            </span>
+          ),
+        },
+      ]
+
   const columns: NonNullable<TableProps<ResultRow>['columns']> = [
     {
       title: '标签',
       key: 'tag',
-      onHeaderCell: () => NOWRAP_CELL,
-      onCell: () => NOWRAP_CELL,
       render: (_, { result }) => (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-          <Text strong>{result.tag_name}</Text>
+          <Text strong className="ui-table-text" title={result.tag_name}>{result.tag_name}</Text>
           {!isOpen && result.candidate_description && (
-            <Text type="secondary" style={{ fontSize: 12 }}>
+            <Text type="secondary" className="ui-table-text" title={result.candidate_description} style={{ fontSize: 12 }}>
               {result.candidate_description}
             </Text>
           )}
@@ -134,61 +178,21 @@ export default function TaskTagResults({
     {
       title: '目录',
       key: 'directory',
-      onHeaderCell: () => NOWRAP_CELL,
-      onCell: () => NOWRAP_CELL,
       render: (_, row) =>
         row.directoryLabel === '未归属' ? (
           <Text type="secondary">未归属</Text>
         ) : (
-          <span>{row.directoryLabel}</span>
+          <span className="ui-table-text" title={row.directoryLabel}>{row.directoryLabel}</span>
         ),
     },
-    {
-      title: '粒度',
-      key: 'target',
-      onHeaderCell: () => NOWRAP_CELL,
-      onCell: () => NOWRAP_CELL,
-      render: (_, { result }) => (
-        <Tag color={result.target_type === 'content' ? 'default' : 'cyan'} style={{ marginInlineEnd: 0 }}>
-          {TARGET_TYPE_LABELS[result.target_type] ?? result.target_type}
-        </Tag>
-      ),
-    },
-    {
-      title: isOpen ? '新颖度' : '相关度',
-      key: 'relevance_score',
-      align: 'right',
-      onHeaderCell: () => NOWRAP_CELL,
-      onCell: () => NOWRAP_CELL,
-      render: (_, { result }) => {
-        const score = isOpen
-          ? computeOpenNovelty(result.relevance_score)
-          : result.relevance_score
-        if (score == null) {
-          return <Text type="secondary">—</Text>
-        }
-        return <span className="ui-num">{score.toFixed(2)}</span>
-      },
-    },
-    {
-      title: '置信度',
-      key: 'confidence',
-      align: 'right',
-      onHeaderCell: () => NOWRAP_CELL,
-      onCell: () => NOWRAP_CELL,
-      render: (_, { result }) => (
-        <span className="ui-num">
-          {result.confidence != null ? result.confidence.toFixed(2) : '—'}
-        </span>
-      ),
-    },
+    ...websearchHiddenColumns,
     {
       title: '生成原因',
       key: 'generation_reason',
       render: (_, row) =>
         row.reasonText ? (
           <Tooltip title={row.reasonText} placement="topLeft">
-            <span className="task-tag-ellipsis task-tag-reason">{row.reasonText}</span>
+            <span className="ui-table-text">{row.reasonText}</span>
           </Tooltip>
         ) : (
           <Text type="secondary">—</Text>
@@ -198,8 +202,6 @@ export default function TaskTagResults({
       title: '场景证据',
       key: 'evidence',
       align: 'center',
-      onHeaderCell: () => NOWRAP_CELL,
-      onCell: () => NOWRAP_CELL,
       render: (_, row) => {
         const count = row.result.evidence.length
         const hasWebMemes = (row.result.web_memes?.length ?? 0) > 0
@@ -227,7 +229,7 @@ export default function TaskTagResults({
             </Button>
           )
         }
-        if (isOpen && (row.result.candidate_description || row.reasonText)) {
+        if (isOpen && (row.result.candidate_description || row.reasonText || row.sources.length > 0)) {
           return (
             <Button
               size="small"
@@ -252,7 +254,6 @@ export default function TaskTagResults({
         tableLayout="auto"
         columns={columns}
         dataSource={rows}
-        scroll={{ x: 'max-content' }}
         locale={{ emptyText: '暂无标签产出' }}
         pagination={rows.length > 20 ? { pageSize: 20, showSizeChanger: false } : false}
         rowClassName={(row) => (row.key === selected?.key ? 'task-tag-selected' : '')}
@@ -261,23 +262,36 @@ export default function TaskTagResults({
       <Drawer
         title={selected ? `${selected.result.tag_name} · 详情` : '详情'}
         open={selected !== null}
-        mask={false}
         size="min(560px, 100vw)"
         onClose={() => setSelectedKey(null)}
         destroyOnHidden
       >
         {selected && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <Descriptions
               size="small"
               column={1}
               items={[
                 { key: 'directory', label: '目录', children: selected.directoryLabel },
-                {
-                  key: 'target',
-                  label: '粒度',
-                  children: TARGET_TYPE_LABELS[selected.result.target_type] ?? selected.result.target_type,
-                },
+                ...(isWebsearch
+                  ? []
+                  : [
+                      {
+                        key: 'target',
+                        label: '粒度',
+                        children:
+                          TARGET_TYPE_LABELS[selected.result.target_type] ?? selected.result.target_type,
+                      },
+                      ...(isOpen && selected.sources.length > 0
+                        ? [
+                            {
+                              key: 'source',
+                              label: '来源',
+                              children: <CandidateSourceTags sources={selected.sources} />,
+                            },
+                          ]
+                        : []),
+                    ]),
                 ...(selected.result.candidate_description
                   ? [{ key: 'desc', label: '释义', children: selected.result.candidate_description }]
                   : []),
@@ -290,7 +304,7 @@ export default function TaskTagResults({
             {selectedEvidence.length > 0 && (
               <section className="task-tag-drawer-section" aria-label="场景证据">
                 <Text strong>{`场景证据（${selectedEvidence.length}）`}</Text>
-                <div className="ui-evidence-list" style={{ marginTop: 8 }}>
+                <div className="ui-evidence-list">
                   {selectedEvidence.map((ev, index) => {
                     const bodyText = ev.url
                       ? ev.description
@@ -301,7 +315,7 @@ export default function TaskTagResults({
                       <article
                         key={`${ev.scene_id}-${ev.start_ms}-${index}`}
                         className="ui-subpanel"
-                        style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 6 }}
+                        style={{ padding: '6px 8px', display: 'flex', flexDirection: 'column', gap: 4 }}
                       >
                         {ev.url ? (
                           <a
@@ -337,9 +351,7 @@ export default function TaskTagResults({
             {!!selected.result.web_memes?.length && (
               <section className="task-tag-drawer-section" aria-label="网页证据">
                 <Text strong>网页热梗证据</Text>
-                <div style={{ marginTop: 8 }}>
-                  <WebMemeEvidence memes={selected.result.web_memes} />
-                </div>
+                <WebMemeEvidence memes={selected.result.web_memes} />
               </section>
             )}
           </div>

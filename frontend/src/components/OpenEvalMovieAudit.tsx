@@ -1,5 +1,5 @@
 // 单片生产审计与逐次模型响应，展开报告面板时取数。
-import type { CandidateSource, WebMeme } from '../api/candidateProvenance'
+import { sourceFromStage, type CandidateSource, type WebMeme } from '../api/candidateProvenance'
 import CandidateSourceTags, { WebMemeEvidence } from './CandidateSourceTags'
 import { SEARCH_PROVIDER_LABELS } from '../shared/labels'
 import OpenDropReasons from './OpenDropReasons'
@@ -137,15 +137,7 @@ function auditRows(audit: OpenMovieAudit): AuditRow[] {
         : displayedFit == null && Object.keys(fits).length
           ? '见目录判决'
           : directoryFit(displayedFit)
-    const stageSource: CandidateSource | undefined =
-      candidate.stage === 1
-        ? 'scene'
-        : candidate.stage === 2
-          ? 'film'
-          : candidate.stage === 3
-            ? 'web'
-            : undefined
-    const source = candidate.candidate_source ?? stageSource
+    const source = candidate.candidate_source ?? sourceFromStage(candidate.stage)
     return {
       key: candidate.candidate_id ?? `${candidate.tag}-${index}`,
       tag: candidate.tag,

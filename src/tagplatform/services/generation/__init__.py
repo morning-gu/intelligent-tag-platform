@@ -10,8 +10,9 @@ list_producers() == ["closed", "open", "websearch"] 是预期初始态。
 - `closed/`：模式 A——producer（封闭提取）/ recall（向量召回）/
   parse（LLM 输出契约解析）；
 - `open/`：模式 B——producer（注册入口）+ mtg/（MovieTagGen 移植管线）；
-- `websearch/`：模式 C——producer（联网检索 + 抽取）/ targets（两个落点
-  解析）/ prompts / parse（奖项 + 素材来源两类输出契约）；
+- `websearch/`：模式 C——producer（联网检索 + 抽取）/ targets（遍历
+  dir_online 目录按有无标签二分任务）/ prompts / parse（分类 + 新词
+  两类输出契约）；
 - `review/`：人工审核服务（pre_asset_tag 四动作行操作）；
 - `persist`：ProducedTag → pre_asset_tag 删旧插新（不 commit，调用方
   统一提交）；`assemble`：装配两级化（load_assembly_context + build_spec）；

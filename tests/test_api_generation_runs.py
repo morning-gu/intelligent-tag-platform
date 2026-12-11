@@ -382,8 +382,9 @@ def test_run_open_prompt_samples_captured_per_stage(client, tmp_path):
 
 
 def test_run_websearch_succeeds_with_zero_output(client, tmp_path):
-    """websearch run：零网络（MockLLM）→ 无检索命中 → 零产出，run 照常
-    succeeded（证据口径：不采用 LLM 凭片名作答的结果）。"""
+    """websearch run：库里有 dir_online 目录但零网络（MockLLM）→ 无检索
+    命中 → 零产出，run 照常 succeeded（证据口径：不采用 LLM 凭片名作答
+    的结果）。"""
     from tests.library_fixture import library_root, write_library
 
     dirs = [
@@ -391,14 +392,16 @@ def test_run_websearch_succeeds_with_zero_output(client, tmp_path):
          "dir_name": "属性类标签", "dir_type": "dir_asset",
          "applicable_scope": "content", "description": "", "aliases": []},
         {"dir_id": "dir_award", "parent_id": "dir_attr", "level": 2,
-         "dir_name": "获奖情况/荣誉", "dir_type": "dir_asset",
-         "applicable_scope": "content", "description": "", "aliases": []},
+         "dir_name": "获奖情况/荣誉", "dir_type": "dir_online",
+         "applicable_scope": "content",
+         "description": "影片获得的奖项与荣誉全称", "aliases": []},
         {"dir_id": "dir_content", "parent_id": None, "level": 1,
          "dir_name": "内容类标签", "dir_type": "dir_static",
          "applicable_scope": "content", "description": "", "aliases": []},
         {"dir_id": "dir_source", "parent_id": "dir_content", "level": 2,
-         "dir_name": "素材来源", "dir_type": "dir_asset",
-         "applicable_scope": "content", "description": "", "aliases": []},
+         "dir_name": "素材来源", "dir_type": "dir_online",
+         "applicable_scope": "content",
+         "description": "作品的内容来源与改编出处", "aliases": []},
     ]
     tags = [
         {"tag_id": "tag_script", "dir_id": "dir_source", "tag_name": "剧本翻拍",
@@ -415,7 +418,7 @@ def test_run_websearch_succeeds_with_zero_output(client, tmp_path):
 
     detail = client.get(f"/api/v1/generation/runs/{run_id}").json()
     assert detail["status"] == "succeeded"
-    assert detail["prompt_version"] == "websearch-v1"
+    assert detail["prompt_version"] == "websearch-v2"
     assert detail["model_version"] == "mock-1"
     assert client.get(f"/api/v1/generation/runs/{run_id}/results").json() == []
 
@@ -678,7 +681,10 @@ def test_run_uses_content_dataset_root_when_omitted_and_exposes_closed_audit(
 
 
 def test_run_websearch_exposes_structured_audit(client, tmp_path):
-    """websearch 任务落盘并内联返回检索审计数据。"""
+    """websearch 任务落盘并内联返回检索审计数据。
+
+    v2：默认库没有 dir_online 目录 → 整轮跳过（skipped_reason 提示把
+    参与目录改成 dir_online），审计结构含 target_dir_count/directories。"""
     _seed_library()
     dataset_root = _write_dataset(tmp_path / "dataset", assets=1)
     resp = _post_run(client, dataset_root, assets=["movie_001"], mode="websearch")
@@ -691,4 +697,7 @@ def test_run_websearch_exposes_structured_audit(client, tmp_path):
     assert ws_audit["asset_id"] == "movie_001"
     assert ws_audit["title"] == "示例电影"
     assert ws_audit["provider"] == "bocha"
+    assert ws_audit["prompt_version"] == "websearch-v2"
+    assert ws_audit["target_dir_count"] == 0
+    assert ws_audit["directories"] == []
     assert ws_audit["skipped_reason"]

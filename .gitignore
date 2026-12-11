@@ -26,3 +26,8 @@ node_modules/
 uv.lock
 .worktrees/
 .claude/
+
+# 本地运行日志与探针输出，不入库
+uvicorn_*.log
+vite_out.log
+.probe*_out.txt

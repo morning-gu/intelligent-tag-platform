@@ -12,7 +12,7 @@ tests/test_review_service.py 覆盖，本文件只钉 API 协议契约）：
 
 审核列表：
 - 八筛选参数（status/confidence_min/confidence_max/tag_type/mode/asset_id/
-  origin/dir_id），默认 confidence 升序；
+  origin/dir_id），默认 confidence 降序；
 - tag_type 只来自库内标签（库外新词无类型），mode 与 origin 同义；
 - 行形状含 target_type（本期恒 content）与 reviewer_id / review_comment。
 """
@@ -261,7 +261,7 @@ def test_review_items_default_ordering_and_row_shape(client):
     body = resp.json()
     assert body["page"] == 1 and body["total"] == 5
     assert [it["id"] for it in body["items"]] == [
-        ids["r1"], ids["r3"], ids["r5"], ids["r2"], ids["r4"]]
+        ids["r4"], ids["r2"], ids["r5"], ids["r3"], ids["r1"]]
 
     by_id = {it["id"]: it for it in body["items"]}
     r1 = by_id[ids["r1"]]
@@ -309,7 +309,7 @@ def test_review_items_filter_confidence_bounds(client):
         "confidence_min": 0.5, "confidence_max": 0.7})
     assert resp.json()["total"] == 3
     assert [it["id"] for it in resp.json()["items"]] == [
-        ids["r3"], ids["r5"], ids["r2"]]
+        ids["r2"], ids["r5"], ids["r3"]]
     assert client.get("/api/v1/review/items",
                       params={"confidence_min": 0.8}).json()["total"] == 1
     assert client.get("/api/v1/review/items",
@@ -369,10 +369,10 @@ def test_review_items_pagination(client):
     resp = client.get("/api/v1/review/items", params={"page": 2, "page_size": 2})
     body = resp.json()
     assert body["page"] == 2 and body["total"] == 5
-    assert [it["id"] for it in body["items"]] == [ids["r5"], ids["r2"]]
+    assert [it["id"] for it in body["items"]] == [ids["r5"], ids["r3"]]
 
     resp = client.get("/api/v1/review/items", params={"page": 3, "page_size": 2})
-    assert [it["id"] for it in resp.json()["items"]] == [ids["r4"]]
+    assert [it["id"] for it in resp.json()["items"]] == [ids["r1"]]
     assert resp.json()["total"] == 5
 
     resp = client.get("/api/v1/review/items", params={"page": 4, "page_size": 2})
@@ -492,8 +492,8 @@ def test_review_items_hides_system_auto_rows(client):
     assert client.get("/api/v1/review/items?page_size=50").json()["total"] == 5
 
 
-def test_review_items_closed_ordered_by_relevance_desc(client):
-    """闭环筛选时按相关度从高到低排列（null 置后）。"""
+def test_review_items_closed_ordered_by_confidence_desc(client):
+    """闭环筛选时按置信度从高到低排列（null 置后）。"""
     _seed_list_scene(client)
     factory = client.app.state.session_factory
     with factory() as s:
@@ -503,8 +503,14 @@ def test_review_items_closed_ordered_by_relevance_desc(client):
             origin="closed", relevance_score=0.61, confidence=0.95,
             evidence_json="[]", review_status="pending",
             created_at=_NOW, updated_at=_NOW))
+        s.add(PreAssetTag(
+            asset_id="a1", target_type="content", target_id="a1",
+            tag_id=None, candidate_name="暂无评分", candidate_dir_id="dir_genre",
+            origin="closed", relevance_score=1.0, confidence=None,
+            evidence_json="[]", review_status="pending",
+            created_at=_NOW, updated_at=_NOW))
         s.commit()
 
     body = client.get("/api/v1/review/items", params={"origin": "closed"}).json()
-    relevances = [item["relevance"] for item in body["items"]]
-    assert relevances == [0.9, 0.61, None]
+    confidences = [item["confidence"] for item in body["items"]]
+    assert confidences == [0.95, 0.7, 0.3, None]

@@ -90,7 +90,7 @@ def list_review_items(
     page_size: int = Query(50, ge=1),
     session: Session = Depends(get_session),
 ) -> ReviewItemsResponse:
-    """审核列表：待审核/已审行，八筛选参数自由组合（低分先审）。"""
+    """审核列表：待审核/已审行，八筛选参数自由组合（按置信度降序）。"""
     return review_orch.list_review_queue(
         session, status, confidence_min, confidence_max, tag_type, mode,
         asset_id, origin, dir_id, page, page_size)

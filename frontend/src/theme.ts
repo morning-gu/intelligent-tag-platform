@@ -2,7 +2,7 @@ import type { ThemeConfig } from 'antd'
 
 /**
  * 全局 Ant Design v6 主题配置：现代轻盈 Studio 风格（低饱和靛蓝主色 + 柔和中性灰层次）。
- * 统一圆角、阴影、表格表头、折叠面板、轻浅侧栏菜单与语义色，消除原默认样式的厚重与割裂感。
+ * 统一圆角、阴影、表格表头、折叠面板、深色侧栏菜单与语义色，消除原默认样式的厚重与割裂感。
  */
 export const appTheme: ThemeConfig = {
   token: {
@@ -12,7 +12,7 @@ export const appTheme: ThemeConfig = {
     colorWarning: '#D97706',
     colorError: '#DC2626',
 
-    colorBgLayout: '#F7F8FA',
+    colorBgLayout: '#EDF2F8',
     colorBgContainer: '#FFFFFF',
     colorBgElevated: '#FFFFFF',
     colorBorder: '#E5E7EB',
@@ -45,25 +45,26 @@ export const appTheme: ThemeConfig = {
   },
   components: {
     Layout: {
-      bodyBg: '#F7F8FA',
-      headerBg: 'rgba(255, 255, 255, 0.88)',
+      bodyBg: '#EDF2F8',
+      headerBg: 'rgba(248, 250, 253, 0.94)',
       headerHeight: 56,
       headerPadding: '0 24px',
-      siderBg: '#FFFFFF',
+      siderBg: '#17243A',
     },
     Menu: {
-      itemBg: 'transparent',
-      subMenuItemBg: 'transparent',
-      itemColor: '#374151',
-      itemHoverColor: '#111827',
-      itemHoverBg: '#F3F4F6',
-      itemSelectedColor: '#3B5BDB',
-      itemSelectedBg: '#EEF2FF',
+      darkItemBg: 'transparent',
+      darkSubMenuItemBg: '#17243A',
+      darkPopupBg: '#20314D',
+      darkItemColor: '#CED9EA',
+      darkItemHoverColor: '#FFFFFF',
+      darkItemHoverBg: '#223653',
+      darkItemSelectedColor: '#FFFFFF',
+      darkItemSelectedBg: '#304A78',
+      darkGroupTitleColor: '#A0B2CB',
       itemBorderRadius: 8,
       itemHeight: 38,
       itemMarginInline: 10,
       itemMarginBlock: 2,
-      groupTitleColor: '#9CA3AF',
       groupTitleFontSize: 11,
       activeBarBorderWidth: 0,
     },
@@ -76,7 +77,7 @@ export const appTheme: ThemeConfig = {
       colorBorderSecondary: '#EEF0F4',
     },
     Table: {
-      headerBg: '#F9FAFB',
+      headerBg: '#F1F5FA',
       headerColor: '#4B5563',
       headerSplitColor: 'transparent',
       headerBorderRadius: 8,
