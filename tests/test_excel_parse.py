@@ -12,26 +12,12 @@
 xlsx 字节流由 build_xlsx 用 openpyxl 现场构造，不依赖外部文件。
 """
 
-import io
-
-import openpyxl
-
 from tagplatform.services.tags.governance import parse_tag_excel
+from tests.eval_fixture import build_xlsx
 
 # 模板常用 6 列（tag_id/applicable_scope 两列可选，见 test_full_eight_column_template）；
 # 外层再包一行，使 build_xlsx(HEADERS + [...]) 拼出的都是"行"的列表
 HEADERS = [["tag_name", "tag_type", "description", "parent_tag", "aliases", "status"]]
-
-
-def build_xlsx(rows: list[list]) -> bytes:
-    """用 openpyxl 现场构造 xlsx 字节流（首行为表头）。"""
-    workbook = openpyxl.Workbook()
-    worksheet = workbook.active
-    for row in rows:
-        worksheet.append(row)
-    buffer = io.BytesIO()
-    workbook.save(buffer)
-    return buffer.getvalue()
 
 
 def test_valid_template():

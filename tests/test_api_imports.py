@@ -13,30 +13,18 @@ test_api_tags.py 的 POST /api/v1/tags/import 用例覆盖——唯一保留
 xlsx 字节流由 build_xlsx 用 openpyxl 现场构造，不依赖外部文件。
 """
 
-import io
 from threading import Event
 from time import monotonic, sleep
 
-import openpyxl
 import pytest
 
 from tagplatform.capabilities.storage.models import (
     TagDefine,
 )
+from tests.eval_fixture import build_xlsx
 
 # 本模块断言导入后的**精确行数**：测试夹具不得预置标签库默认行
 pytestmark = pytest.mark.empty_library
-
-
-def build_xlsx(rows: list[list]) -> bytes:
-    """用 openpyxl 现场构造 xlsx 字节流（首行为表头）。"""
-    workbook = openpyxl.Workbook()
-    worksheet = workbook.active
-    for row in rows:
-        worksheet.append(row)
-    buffer = io.BytesIO()
-    workbook.save(buffer)
-    return buffer.getvalue()
 
 
 # 层级模板：一级/二级目录 + 标签（2 目录 + 1 标签）

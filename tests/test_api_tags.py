@@ -44,22 +44,12 @@ from tagplatform.capabilities.storage.models import (
     TagCatalog,
     TagDefine,
 )
+from tests.eval_fixture import build_xlsx
 
 # 本模块断言标签库端点的**精确命中行数**：测试夹具不得预置标签库默认行
 pytestmark = pytest.mark.empty_library
 
 _NOW = datetime(2026, 11, 1, 12, 0, 0, tzinfo=timezone.utc)
-
-
-def build_xlsx(rows: list[list]) -> bytes:
-    """用 openpyxl 现场构造 xlsx 字节流（首行为表头）。"""
-    workbook = openpyxl.Workbook()
-    worksheet = workbook.active
-    for row in rows:
-        worksheet.append(row)
-    buffer = io.BytesIO()
-    workbook.save(buffer)
-    return buffer.getvalue()
 
 
 # 扁平模板：1 行标签（v2 落「未分类」目录），带别名供 q 命中断言

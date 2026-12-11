@@ -62,7 +62,8 @@ from tests.users_fixture import become_reviewer
 
 from tagplatform.capabilities.llm import MockLLMClient
 from tagplatform.services.tags.library_xlsx import library_from_xlsx
-from test_closed_eval import _EVAL_DIRS, _EVAL_TAGS, _eval_xlsx_bytes, _write_dataset
+from test_closed_eval import _write_dataset
+from tests.eval_fixture import _EVAL_DIRS, _EVAL_TAGS, _eval_xlsx_bytes
 
 # 评测 API 端点前缀（本文件所有用例共用）
 _BASE = "/api/v1/eval/closed"
