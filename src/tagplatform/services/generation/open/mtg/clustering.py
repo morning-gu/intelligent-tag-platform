@@ -13,9 +13,10 @@ class Cluster:
 
     members: np.ndarray
     representative: int
+    is_noise: bool = False
 
 
-# 接收归一化后的向量和目标簇数，返回各簇成员及代表。
+# 接收归一化后的向量和目标簇数。算法可按密度自行决定簇数。
 Clusterer = Callable[[np.ndarray, int], list[Cluster]]
 
 
@@ -34,25 +35,55 @@ def kmeans(vectors: np.ndarray, n_clusters: int) -> list[Cluster]:
     return clusters
 
 
-def agglomerative_cosine_average(vectors: np.ndarray, n_clusters: int) -> list[Cluster]:
-    """用平均链接聚合簇，并以簇内平均余弦距离最小的成员作代表。"""
-    from sklearn.cluster import AgglomerativeClustering
+def _cosine_distance_matrix(vectors: np.ndarray) -> np.ndarray:
     from sklearn.metrics.pairwise import cosine_distances
 
-    if len(vectors) == 1:
-        return [Cluster(np.array([0]), 0)]
+    # 零向量与其他样本的距离为 1。
+    return cosine_distances(vectors.astype(np.float64, copy=False))
 
-    # 复用同一距离矩阵聚类和选代表。零向量与其他样本的距离为 1。
-    distances = cosine_distances(vectors.astype(np.float64, copy=False))
-    labels = AgglomerativeClustering(
-        n_clusters=n_clusters, metric="precomputed", linkage="average",
-    ).fit_predict(distances)
+
+def _clusters_with_medoids(labels: np.ndarray, distances: np.ndarray) -> list[Cluster]:
     clusters = []
-    for label in range(n_clusters):
+    for label in np.unique(labels[labels >= 0]):
         members = np.flatnonzero(labels == label)
         mean_distances = distances[np.ix_(members, members)].mean(axis=1)
         nearest = np.argmin(mean_distances)
         clusters.append(Cluster(members, int(members[nearest])))
+    return clusters
+
+
+def agglomerative_cosine_average(vectors: np.ndarray, n_clusters: int) -> list[Cluster]:
+    """用平均链接聚合簇，并以簇内平均余弦距离最小的成员作代表。"""
+    from sklearn.cluster import AgglomerativeClustering
+
+    if len(vectors) == 1:
+        return [Cluster(np.array([0]), 0)]
+
+    distances = _cosine_distance_matrix(vectors)
+    labels = AgglomerativeClustering(
+        n_clusters=n_clusters, metric="precomputed", linkage="average",
+    ).fit_predict(distances)
+    return _clusters_with_medoids(labels, distances)
+
+
+def hdbscan_cosine(vectors: np.ndarray, _n_clusters: int) -> list[Cluster]:
+    """按余弦距离做密度聚类，噪声点各自作为单样本组保留。"""
+    from sklearn.cluster import HDBSCAN
+
+    min_cluster_size = 3
+    if len(vectors) < min_cluster_size:
+        clusters = []
+        noise = np.arange(len(vectors))
+    else:
+        distances = _cosine_distance_matrix(vectors)
+        # 保留原距离矩阵用于选代表，避免被 HDBSCAN 就地修改。
+        labels = HDBSCAN(
+            min_cluster_size=min_cluster_size, min_samples=3,
+            metric="precomputed", allow_single_cluster=True, copy=True,
+        ).fit_predict(distances)
+        clusters = _clusters_with_medoids(labels, distances)
+        noise = np.flatnonzero(labels == -1)
+    clusters.extend(Cluster(np.array([index]), int(index), is_noise=True) for index in noise)
     return clusters
 
 
@@ -86,6 +117,7 @@ def cluster_scene_candidates(
         audit["clusters"].append({
             "representative": candidate_id,
             "members": [scene_rows[i][0].candidate_id for i in cluster.members],
+            **({"noise": True} if cluster.is_noise else {}),
         })
     kept = [row for row in accepted if row[0].scope != "scene"
             or row[0].candidate_id in representatives]

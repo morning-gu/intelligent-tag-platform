@@ -11,7 +11,7 @@ from tagplatform.services.generation import GenerationPolicy, GenerationSpec
 from tagplatform.services.generation.open.mtg import pipeline
 from tagplatform.services.generation.open.mtg.catalog_align import Alignment, BAND_NEW
 from tagplatform.services.generation.open.mtg.clustering import (
-    agglomerative_cosine_average, cluster_scene_candidates, kmeans,
+    agglomerative_cosine_average, cluster_scene_candidates, hdbscan_cosine, kmeans,
 )
 from tagplatform.services.generation.open.producer import OpenTagProducer
 from tagplatform.services.runs.protocol import generation_audit_root
@@ -96,8 +96,8 @@ def dir_settings(tmp_path, monkeypatch):
     return settings
 
 
-@pytest.mark.parametrize("clusterer", [None, agglomerative_cosine_average],
-                         ids=["default-kmeans", "agglomerative"])
+@pytest.mark.parametrize("clusterer", [None, agglomerative_cosine_average, hdbscan_cosine],
+                         ids=["default-kmeans", "agglomerative", "hdbscan"])
 def test_directory_requests_and_film_context_before_clustering(
         session, content_fixture, dir_settings, clusterer):
     add_dirs([
@@ -264,15 +264,20 @@ def test_stage_one_generated_content_requires_three_cluster_members(
     ("细分题材", "剧情反转", "scene"),
     ("细分题材", "英雄", "character"),
 ])
+@pytest.mark.parametrize("clusterer", [kmeans, hdbscan_cosine])
 def test_stage_one_cluster_gate_uses_catalog_tags_final_mount(
-        session, content_fixture, dir_settings, requested_dir, name, expected_mount):
+        session, content_fixture, dir_settings, requested_dir, name, expected_mount, clusterer):
     content_fixture.content.scenes[0].character_ids = ["char_1"]
     spec = _spec(content_fixture, "catalog-cluster")
     llm = _GenerationScript(lambda key, messages: _items((name,))
                             if requested_dir in _text(messages) else [])
-    out = OpenTagProducer().produce(spec, llm, MOCK_EMBEDDER)
+    out = pipeline.run_open_generation(spec, llm, MOCK_EMBEDDER, clusterer=clusterer)
     report = _report(dir_settings, "catalog-cluster")
     assert report["clustering"]["input"] == 1
+    assert report["clustering"]["algorithm"] == clusterer.__name__
+    if clusterer is hdbscan_cosine:
+        cluster, = report["clustering"]["clusters"]
+        assert cluster["noise"] is True and cluster["members"] == [cluster["representative"]]
     if expected_mount is None:
         assert out == []
         dropped, = report["dropped"]
@@ -499,6 +504,25 @@ def test_agglomerative_uses_cosine_average_linkage(angles, expected):
 def test_agglomerative_accepts_single_rows_and_zero_vectors(vectors, n_clusters, expected):
     clusters = agglomerative_cosine_average(np.array(vectors), n_clusters)
     assert sorted(tuple(cluster.members) for cluster in clusters) == expected
+
+
+def test_hdbscan_finds_dense_clusters_and_keeps_noise_separate():
+    radians = np.radians([0, 2, 8, 89, 90, 95, 230])
+    directions = np.column_stack((np.cos(radians), np.sin(radians)))
+    vectors = np.vstack((directions, [[0., 0.]]))
+
+    clusters = hdbscan_cosine(vectors, 1)
+
+    assert sorted((tuple(cluster.members), cluster.representative) for cluster in clusters
+                  if not cluster.is_noise) == [((0, 1, 2), 1), ((3, 4, 5), 4)]
+    assert sorted((tuple(cluster.members), cluster.representative) for cluster in clusters
+                  if cluster.is_noise) == [((6,), 6), ((7,), 7)]
+
+
+def test_hdbscan_keeps_two_candidates_as_separate_noise_points():
+    clusters = hdbscan_cosine(np.eye(2), 1)
+
+    assert [(cluster.representative, cluster.is_noise) for cluster in clusters] == [(0, True), (1, True)]
 
 
 def test_same_name_in_two_mounted_directories_gets_its_own_definition(

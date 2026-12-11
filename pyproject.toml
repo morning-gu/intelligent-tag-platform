@@ -14,7 +14,7 @@ dependencies = [
     "alembic",
     "numpy",
     "sentence-transformers",
-    "scikit-learn",
+    "scikit-learn>=1.3",
     "openpyxl",
     # 用户账号配置文件（users yaml，认证配置化 Task 11）解析
     "pyyaml",

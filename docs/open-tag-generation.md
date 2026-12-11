@@ -81,6 +81,8 @@ Judge 不再单独返回 `dir_fits` 目录契合布尔值，而是将标签与�
 
 聚类实验可调用 `run_open_generation(..., clusterer=agglomerative_cosine_average)`。该实现用余弦距离和平均链接做凝聚层次聚类，取簇内平均余弦距离最小的原词为代表。审计的 `clustering.algorithm` 记录所用算法，`clustering.clusters` 记录代表和成员。 [聚类实现](../src/tagplatform/services/generation/open/mtg/clustering.py)
 
+传入 `clusterer=hdbscan_cosine` 可使用基于余弦距离的 HDBSCAN。最小簇大小和 `min_samples` 均为 3，允许只形成一个密度簇，簇数由样本密度决定。每个密度簇取簇内平均余弦距离最小的原词为代表。噪声候选各按一个样本参与后续流程，审计标为 `noise: true`，照常经过最终挂载的簇大小检查。
+
 库内对齐先计算与最近库词的余弦相似度，再按以下顺序判定。
 
 1. 归一名称相同，直接复用库内词。同名词超过一个时，取字典序最小的 `tag_id`。
