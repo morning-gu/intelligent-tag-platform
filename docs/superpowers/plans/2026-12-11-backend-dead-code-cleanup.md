@@ -120,6 +120,24 @@ Run: `PYTHONPATH=src .venv/bin/python -m pytest tests/test_search_movie_memes.py
 Expected: 两文件 PASS；全套 0 failed
 Commit: `test(movie_memes): 顶层 openai import 下沉为函数内懒导入，修复全套收集期污染`
 
+### Task 2c: 红线用例与运行顺序解耦（计划修订，Ruling 4）
+
+**Files:**
+- Modify: `tests/test_llm_client.py:106-112`
+
+**Interfaces:**
+- Produces: test_openai_lazy_import_red_line 断言口径 = 「本用例内代码路径不触发 openai 导入」，与用例运行顺序解耦；全套 0 failed 达成
+
+- [ ] **Step 1: 改断言口径**
+
+用例开头 `saved = sys.modules.pop("openai", None)`，将既有三行调用与 `assert "openai" not in sys.modules` 包进 `try:`，`finally:` 里 `if saved is not None: sys.modules["openai"] = saved` 恢复。docstring 补一句「先摘除再断言：若此前用例已真实触发过生产懒导入（如 web binding 重试路径），不误伤本红线」。
+
+- [ ] **Step 2: 验证 + Commit**
+
+Run: `PYTHONPATH=src .venv/bin/python -m pytest "tests/test_generation_open.py::test_web_binding_retry_and_raw_response_audit" tests/test_llm_client.py -q && PYTHONPATH=src .venv/bin/python -m pytest tests/ -q 2>&1 | tail -2`
+Expected: 最小复现 12 passed（原 1 failed 转绿）；全套 0 failed
+Commit: `test(llm): 红线用例先摘除 openai 再断言，与用例运行顺序解耦`
+
 ### Task 3: prompts/assets.py 常量孤儿下线
 
 **Files:**
