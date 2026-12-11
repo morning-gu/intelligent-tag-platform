@@ -1,17 +1,11 @@
-"""TagLibraryRepository 的 SQLAlchemy 实现（数据层重构 Task 6）。
+"""标签库读写仓储的 SQLAlchemy 实现（数据层重构 Task 6）。
 
-会话持有两种形态（构造入参二选一）：
-
-- `sessionmaker`（或任何返回 Session 的可调用）：**自管事务**——每次调用
-  开短会话、一事务内提交（merge_new_tag / import_from_rows 的批量调用方
-  语义）；
-- 现成 `Session`：**调用方事务**——只 flush 不 commit 不关闭，由调用方
-  统一提交（审核动作 apply_review 的"审核结果与新词入库同事务"旧语义，
-  承接原 `ingest.record_tag_definition` 的"调用方负责 commit"）。
-
-T9 治理去任务表后，`import_from_rows` 包的 `run_governance` 不再内部
-commit（原"导入任务摘要落库并提交"段已删），两种方法的事务契约收敛为
-上表同一口径：Session 形态 flush-only、sessionmaker 形态仓储自持提交。
+原服务层接口模块（`services/tags/repository.py` 的 Protocol）已随单实现
+清理删除：`SqlTagLibraryRepository` 即唯一契约源，会话形态与事务契约见
+类 docstring。T9 治理去任务表后，`import_from_rows` 包的 `run_governance`
+不再内部 commit（原"导入任务摘要落库并提交"段已删），两个写方法的事务
+契约收敛为同一口径：Session 形态 flush-only、sessionmaker 形态仓储自持
+提交。
 
 `merge_new_tag` 的函数体自 record_tag_definition 迁移（幂等建行、
 _next_tag_id 稳定 id、embedding 统一口径）；`append_tag_alias` 自
@@ -48,7 +42,28 @@ from tagplatform.services.tags.library import (
 
 
 class SqlTagLibraryRepository:
-    """标签库读写仓储（SQLAlchemy 实现）。"""
+    """标签库读写仓储（SQLAlchemy 实现；原服务层 Protocol 删除后即唯一
+    契约源）。
+
+    标签库（tag_catalog / tag_define 两表）的读快照与写入口——生成装配
+    取活库（load_snapshot）、治理导入落库（import_from_rows）、审核通过
+    的新词入库（merge_new_tag）。
+
+    会话持有两种形态（构造入参二选一）：
+
+    - `sessionmaker`（或任何返回 Session 的可调用）：**自管事务**——每次
+      调用开短会话、一事务内提交（merge_new_tag / import_from_rows 的
+      批量调用方语义）；
+    - 现成 `Session`：**调用方事务**——只 flush 不 commit 不关闭，由调用
+      方统一提交（审核动作 apply_review 的"审核结果与新词入库同事务"旧
+      语义，承接原 `ingest.record_tag_definition` 的"调用方负责
+      commit"）。
+
+    T9 治理去任务表后两个写方法收敛为同一口径：Session 形态 flush-only、
+    sessionmaker 形态仓储自持提交。`merge_new_tag` 同目录同名幂等（返回
+    既有行的 tag_id，不重复建行）；`source` 为调用方语义锚点（变更日志表
+    删除后不再落库，形参保留兼容既有调用方）。
+    """
 
     def __init__(self, session_or_factory: Callable[[], Session] | Session,
                  *, embedder=None) -> None:
@@ -72,7 +87,8 @@ class SqlTagLibraryRepository:
     # ---------- 读 ----------
 
     def load_snapshot(self) -> TagLibrary:
-        """读当前库快照（两表全量 → TagLibrary，指纹命中进程内缓存）。"""
+        """读当前库快照（tag_catalog + tag_define → TagLibrary 视图；
+        两表全量，指纹命中进程内缓存）。"""
         with self._session_scope() as session:
             return load_library(session)
 
@@ -82,12 +98,13 @@ class SqlTagLibraryRepository:
         self, rows: list[TagRow], *,
         parse_errors: list[RowError] | None = None,
     ) -> GovernanceResult:
-        """治理一批导入行落库（包 run_governance）。
+        """治理一批导入行落库（包 run_governance；T9 去任务表后的契约）。
 
         事务语义（T9 治理去任务表后收敛，与 merge_new_tag 同契约）：
         Session 形态只 flush、提交归调用方；sessionmaker 形态仓储自持
-        一事务内提交（短会话退出即关）。`parse_errors` 透传给治理流水
-        线进结果摘要（行级解析错误明细随 GovernanceResult.summary 返回）。
+        一事务内提交（短会话退出即关）。治理零任务表/审计表写入，批次号
+        与结果摘要随 GovernanceResult 直接返回；`parse_errors` 传入时进
+        摘要（行级解析错误明细随 GovernanceResult.summary 返回）。
         """
         with self._session_scope() as session:
             result = run_governance(rows, session, self._embedder,
@@ -108,6 +125,16 @@ class SqlTagLibraryRepository:
         aliases: list[str] | None = None,
         source: dict | None = None,
     ) -> str:
+        """新词入库：写一行 `tag_define`，返回 tag_id（承接原
+        `ingest.record_tag_definition` 语义；实现细则见 `_merge_new_tag`）。
+
+        - 同目录同名幂等：返回既有行的 tag_id，不重复建行；
+        - `source`：调用方语义锚点（变更日志表删除后不再落库，Task 14；
+          形参保留兼容既有调用方）；
+        - 会话形态（实现构造入参）：session_factory 时一事务内提交；传入
+          现成 Session 时只 flush、由调用方统一提交（审核事务同提交的
+          旧语义）。
+        """
         with self._session_scope() as session:
             tag_id = _merge_new_tag(
                 session, dir_id=dir_id, tag_name=tag_name,

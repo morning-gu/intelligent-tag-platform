@@ -141,7 +141,7 @@ def persist_tags(
 
     `asset_name` / `run_id`（Task 6 增参）：入库行携带资产名快照与 run
     回指——行自描述资产（asset_id 无资产行外键）；run 链路
-    （`GenerationImportRepository.import_run`）传 meta 的 run_id。旧
+    （`SqlGenerationImportRepository.import_run`）传 meta 的 run_id。旧
     任务链的 `task_id` 形参与列已删除，v4_0001 基线不含（Task 14）。
     """
     if origin not in LEGAL_ORIGINS:

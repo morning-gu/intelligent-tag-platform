@@ -9,8 +9,8 @@ meta.json（T2 协议），提交即传 run_dir + GenerationRunParams。
 
 TaskExecutor 为线程池封装：workers=0 时不建池、submit_run 即同步执行
 （Settings.generation_workers=0 的钉死语义，测试与单步调试用）；DB 只
-出现在装配快照（TagLibraryRepository.load_snapshot）与终态入库
-（GenerationImportRepository.import_run，实现自持 session_factory 开短
+出现在装配快照（SqlTagLibraryRepository.load_snapshot）与终态入库
+（SqlGenerationImportRepository.import_run，实现自持 session_factory 开短
 事务）两处——核心循环（逐资产 produce）零 session。llm/embedder 由
 应用装配（create_app 构建后注入，沿用既有构造方式）。shutdown 供应用
 退出时关池。reset_orphan_runs 供 create_app 启动时复位进程重启留下的
@@ -152,7 +152,7 @@ class TaskExecutor:
     def _execute_run(self, run_dir: Path, params: GenerationRunParams) -> None:
         """执行一个生成 run：装配 → 核心 → 落盘 → 入库（计划钉死四步）。
 
-        1. **装配**（DB 之一）：`TagLibraryRepository.load_snapshot` 取库
+        1. **装配**（DB 之一）：`SqlTagLibraryRepository.load_snapshot` 取库
            快照 + `DatasetReader` 数据集读器 + `load_assembly_context`
            （`library=快照`，R1）——库读取一次性发生在 run 起点；
         2. **核心**（零 DB）：逐资产 `build_spec`（`GenerationSpec.task_id`
@@ -163,7 +163,7 @@ class TaskExecutor:
         3. **落盘**：`write_results`（正典一次性原子写）。资产级
            失败逐资产记录（progress 行 + meta 计数）不中断收敛，任一资产
            失败即 run failed（error 透出首个失败原因，产出照常落盘）；
-        4. **入库**（DB 之二）：`GenerationImportRepository.import_run`
+        4. **入库**（DB 之二）：`SqlGenerationImportRepository.import_run`
            把 results.json 写进 pre_asset_tag（删旧插新/审核分流/别名
            回写，一事务内提交）。入库期间 meta 保持 running，入库
            结束后写终态；生成或入库失败都置 failed，保留磁盘结果。

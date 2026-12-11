@@ -275,7 +275,7 @@ def run_sync_import(session: Session, embedder, data: bytes,
     """Excel/XML 同步导入共享用例体（Task 9，tags / imports 两域消费）。
 
     parse_upload（xml/xlsx 格式分发；`TagImportFileError` → 422）→
-    `TagLibraryRepository.import_from_rows` 治理直写 → 请求会话统一提交。
+    `SqlTagLibraryRepository.import_from_rows` 治理直写 → 请求会话统一提交。
     行级解析错误不拦截：有效行照常入库，坏行明细随结果摘要的
     parse_errors 返回（与坏表头/坏字节的 422 分档）。返回治理结果
     （批次号 + 摘要 dict），响应形状（ImportResponse / ImportSummary）
