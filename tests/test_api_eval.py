@@ -518,6 +518,29 @@ def test_unknown_run_404_and_empty_listing(client):
     assert client.get(f"{_BASE}/runs").json() == []
 
 
+def test_get_run_disk_only_fallback(client):
+    """详情端点「注册表 miss 磁盘兜底 200」分支：注册表没有的 run 按磁盘
+    历史兜底（上一进程残留），meta.status=running 且不在注册表 →
+    interrupted（与 /runs 列表口径一致）；老 run meta 无 finished_at
+    键 → None（兼容）。open/websearch 两形逐字镜像同一 get_eval_run
+    分支，closed 一处即钉住三形共享契约。"""
+    _seed_dataset_and_library(client)
+    out = Path(client.app.state.settings.eval_output_root)
+    d = out / "run-diskonly"
+    d.mkdir(parents=True)
+    (d / "meta.json").write_text(json.dumps({
+        "run_id": "run-diskonly", "status": "running", "done": 1,
+        "total": 3, "failed": 0, "started_at": "2026-11-19T10:00:00+00:00",
+        "dataset": {"id": "emotion"}}, ensure_ascii=False), encoding="utf-8")
+    r = client.get(f"{_BASE}/runs/run-diskonly")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["status"] == "interrupted"
+    assert body["done"] == 1 and body["total"] == 3
+    assert body["run_id"] == "run-diskonly"
+    assert body["finished_at"] is None  # 老 run meta 无该键 → None（兼容）
+
+
 # ---------------------------------------------------------------- admin 门槛
 
 

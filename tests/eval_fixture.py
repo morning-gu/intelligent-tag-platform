@@ -80,9 +80,6 @@ def _eval_xlsx_bytes(dirs=None, tags=None) -> bytes:
     对齐，库装配走 library_from_xlsx 与生产同源。API 层用例把字节写盘作
     library_xlsx_path；服务层用例直接桥接成 TagLibrary 传入。
     """
-    import io
-
-    import openpyxl
     from tagplatform.services.tags.governance.excel import (
         DUAL_DIR_COLUMNS,
         DUAL_DIR_SHEET,

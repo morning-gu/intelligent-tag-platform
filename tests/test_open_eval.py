@@ -105,7 +105,8 @@ def engine(tmp_path):
 
 
 # 评测迷你标签库：gt 标签 t1/t2/t7/t9 全部入库（交集非空），挂 content
-# 级目录（与 test_closed_eval.py 同款）
+# 级目录（closed 款已收编 tests.eval_fixture；本地这份仅 description
+# 文案不同，为开放评测变体）
 _EVAL_DIRS = [
     {"dir_id": "dir_eval", "parent_id": None, "level": 1, "dir_name": "评测标签",
      "dir_type": "dir_static", "applicable_scope": "content",

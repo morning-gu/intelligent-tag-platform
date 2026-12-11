@@ -485,8 +485,9 @@ def test_start_explicit_gt_path_missing_file(svc, root, tmp_path):
 
 
 def test_start_dataset_root_request_field(svc, root, root6):
-    """dataset_root 起跑参数（第三覆盖入口）：请求根优先于服务生效根，
-    快照进 job——worker 按请求根选片与加载内容。"""
+    """dataset_root 起跑参数（第三覆盖入口）：请求根优先于 settings 默认
+    与进程 override，快照进 job——worker 按请求根选片与加载内容；请求
+    字段不持久化——起跑后服务生效根仍是 override。"""
     run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
                        dataset_root=root6, wait=True)
     state = svc.get(run_id)
@@ -494,6 +495,17 @@ def test_start_dataset_root_request_field(svc, root, root6):
     assert state.status == "succeeded" and state.total == 6
     meta = _read_meta(svc, run_id)
     assert meta["dataset"]["gt_path"].startswith(str(root6))
+
+    # 请求根 > 进程 override：override 指 root6（6 部），请求指 root
+    # （2 部 usable）——总数 2 证明起跑用的是请求根而非 override
+    svc.dataset_root_override = str(root6)
+    run_id2 = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                        dataset_root=root, wait=True)
+    state2 = svc.get(run_id2)
+    assert state2.status == "succeeded" and state2.total == 2
+    # 请求字段不持久化：起跑后 override 与生效根仍是 root6
+    assert svc.dataset_root_override == str(root6)
+    assert svc.effective_root == str(root6)
 
 
 def test_delete_terminal_run_removes_disk_and_registry(svc):
