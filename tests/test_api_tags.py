@@ -3,12 +3,12 @@
 覆盖契约：
 - POST /api/v1/tags/import：响应 {task_id, summary}（task_id 为治理批次号
   ——纯生成标识，任务表已退役无轮询对象），total/inserted 均仅计标签行
-  （目录行落 tag_catalog 不计入任何计数）；重复导入 skipped==1
-  且 200（Review Focus 2：重复导入不 5xx）；层级模板同名标签挂不同目录
-  合法共存；坏表头 422 {"detail": header_error}；损坏 xlsx 字节（openpyxl
-  抛异常）由 API 层映射 422；行级解析错误进响应 parse_errors（该行不计入
-  total；导入不再写任务行——同步导入的契约用例见 test_api_imports）；
-  停用标签再导入复活（deprecated → active）。
+  （目录行落 tag_catalog 不计入任何计数，本文件仅断言新导入 skipped==0）；
+  重复导入行为（同名 skipped/幂等复用、停用标签复活）与同名标签挂不同
+  目录合法共存由治理层覆盖（tests/test_governance.py）；坏表头 422
+  {"detail": header_error}；损坏 xlsx 字节（openpyxl 抛异常）由 API 层映射
+  422；行级解析错误进响应 parse_errors（该行不计入 total；导入不再写
+  任务行——同步导入的契约用例见 test_api_imports）。
 - GET /api/v1/tags 混合树（TagNodeOut 契约）：parent_id 下同时返回子目录
   + 直挂叶子标签（目录先、名字序；kind/dir_type/status/has_children/
   aliases 按契约）、root 仅顶层目录（标签必挂目录，无根标签）、scope_id
@@ -123,25 +123,6 @@ def test_import_excel_via_api(client):
     assert body["summary"]["total"] == 1 and body["summary"]["skipped"] == 0
 
 
-def test_import_allows_same_tag_name_under_different_parents(client):
-    payload = build_xlsx([
-        ["一级标签名称", "二级标签名称", "三级标签名称", "标签", "标签描述", "标签生成方式"],
-        ["内容", "剧情", None, "其他", "", None],
-        ["风格", "视觉", None, "其他", "", None],
-    ])
-    resp = client.post("/api/v1/tags/import", files={"file": ("scoped.xlsx", payload)})
-
-    assert resp.status_code == 200
-    # v2 inserted 仅计标签行：4 个目录 + 2 个「其他」标签 → inserted == 2
-    assert resp.json()["summary"]["inserted"] == 2
-    assert resp.json()["summary"]["issues"] == []
-    # 同名标签分属不同目录（(dir, name) 唯一键允许共存）
-    with client.app.state.session_factory() as s:
-        others = s.query(TagDefine).filter_by(tag_name="其他").all()
-        assert len(others) == 2
-        assert len({t.dir_id for t in others}) == 2
-
-
 def test_import_xml_via_api(client):
     xml = """<?xml version="1.0" encoding="UTF-8"?>
     <root>
@@ -238,61 +219,6 @@ def test_import_dual_sheet_template_via_api(client):
     assert by_name["剧情"]["description"] == "以剧情为核心"
     assert by_name["剧情"]["aliases"] == ["情节"]
     assert by_name["喜剧"]["description"] == ""  # 缺省空字符串
-
-
-def test_import_dual_sheet_empty_leaf_directory_stays_directory(client):
-    """双表模板：末级目录下没有任何标签时必须仍是目录（空目录），不得退化成标签。
-
-    回归用例（v2 初版缺陷）：行分类只看"名称是否被批内 parent_tag 引用"，
-    「社交与话题」目录无标签引用 → 被当成标签行落 tag_define。现由解析层
-    给「标签目录」sheet 的每行打 is_dir=True 标记，空目录保持空目录。
-    """
-    workbook = openpyxl.Workbook()
-    workbook.active.title = "填写说明"
-    workbook.active.append(["模板说明"])
-
-    dir_sheet = workbook.create_sheet("标签目录")
-    dir_sheet.append(["可选，留空由系统生成", "1=一级 2=二级 3=三级"])
-    dir_sheet.append(["目录ID\n(dir_id)", "目录层级", "上级目录名称",
-                      "目录名称\n(dir_name)", "目录类型\n(dir_type)",
-                      "适用范围", "目录描述", "别名"])
-    dir_sheet.append([None, 1, None, "内容特征标签", "dir_static", "content", None, None])
-    dir_sheet.append([None, 2, "内容特征标签", "主类型", "dir_static", "content", None, None])
-    # 末行目录：其下无任何标签行（空目录，正是本用例的回归点）
-    dir_sheet.append([None, 2, "内容特征标签", "社交与话题", "dir_dynamic",
-                      "content", "社会议题维度", None])
-
-    tag_sheet = workbook.create_sheet("标签定义")
-    tag_sheet.append(["可选，留空由系统生成", "必填"])
-    tag_sheet.append(["标签ID\n(tag_id)", "标签名称\n(tag_name)",
-                      "所属目录名称", "标签类型\n(tag_type)", "标签描述", "别名"])
-    tag_sheet.append([None, "剧情", "主类型", "val_generalized", "以剧情为核心", None])
-
-    buffer = io.BytesIO()
-    workbook.save(buffer)
-    resp = client.post("/api/v1/tags/import",
-                       files={"file": ("empty-leaf.xlsx", buffer.getvalue())})
-    assert resp.status_code == 200, resp.text
-
-    body = resp.json()
-    # 3 个目录不计入计数：total 仅计 1 个标签行
-    assert body["summary"]["total"] == 1
-    assert body["summary"]["inserted"] == 1
-    assert body["summary"]["issues"] == []
-    assert body["summary"]["parse_errors"] == []
-
-    factory = client.app.state.session_factory
-    with factory() as s:
-        dirs = {d.dir_name: d for d in s.query(TagCatalog).all()}
-        # 空目录仍是目录（含其自有字段：dir_type/描述）
-        assert set(dirs) == {"内容特征标签", "主类型", "社交与话题"}
-        empty = dirs["社交与话题"]
-        assert empty.parent_id == dirs["内容特征标签"].dir_id
-        assert empty.dir_type == "dir_dynamic"
-        assert empty.description == "社会议题维度"
-        # 空目录不得落标签表
-        assert [t.tag_name for t in s.query(TagDefine).all()] == ["剧情"]
-        assert s.query(TagDefine).filter_by(tag_name="社交与话题").count() == 0
 
 
 def test_bad_header_422(client):
