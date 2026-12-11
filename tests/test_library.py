@@ -4,7 +4,6 @@
 - 目录树：父子关系、path_of 全路径、applicable_scope 沿父链继承、
   dir_dynamic 才允许扩充；
 - 标签：tags_in_dirs 含子目录、空 dir_ids = 全库；
-- assign_dir：只在可扩展目录里挑，按描述相似度排序，返回多条候选；
 - resolve_mount：content → asset_id；scene → 首个真实 scene_id；
   character → 恰好一个 character_id 才挂（0/2 个都返回 None）；
 - 别名解析器统一语义（parse_aliases：JSON 优先、坏 JSON 逗号回落）；
@@ -33,9 +32,7 @@ from tagplatform.services.tags.library import (
     SCOPE_SCENE,
     Directory,
     TagLibrary,
-    assign_dir,
     load_library,
-    rank_dir_assignments,
     try_load_library,
 )
 from tagplatform.services.tags.mounting import Mount, resolve_mount
@@ -140,34 +137,6 @@ def test_descendants_ignores_cycles():
 
 
 # ---------------------------------------------------------------- 目录归属
-
-
-def test_assign_dir_only_considers_dynamic_dirs():
-    library = try_load_library()
-    vec = np.asarray(MOCK_EMBEDDER.embed(["复仇"], role="query")[0],
-                     dtype=np.float32)
-    assignment = assign_dir(library, MOCK_EMBEDDER, vec)
-    assert assignment.dir_id in {"dir_theme", "dir_scene", "dir_char"}
-    assert assignment.dir_name and assignment.reason
-
-
-def test_assign_dir_respects_dir_scope_and_returns_ranked():
-    library = try_load_library()
-    vec = np.asarray(MOCK_EMBEDDER.embed(["英雄"], role="query")[0],
-                     dtype=np.float32)
-    ranked = rank_dir_assignments(library, MOCK_EMBEDDER, vec,
-                                  dir_ids=["dir_scene", "dir_char"], top_n=3)
-    assert {a.dir_id for a in ranked} <= {"dir_scene", "dir_char"}
-    scores = [a.score for a in ranked]
-    assert scores == sorted(scores, reverse=True)
-
-
-def test_assign_dir_without_dynamic_dirs_returns_none():
-    library = try_load_library()
-    vec = np.asarray(MOCK_EMBEDDER.embed(["复仇"], role="query")[0],
-                     dtype=np.float32)
-    assignment = assign_dir(library, MOCK_EMBEDDER, vec, dir_ids=["dir_genre"])
-    assert assignment.dir_id is None and "没有可扩展目录" in assignment.reason
 
 
 def test_dir_vectors_include_existing_tag_names():

@@ -596,38 +596,3 @@ class DirAssignment:
     scope: str
     score: float = 0.0
     reason: str = ""
-
-
-def rank_dir_assignments(library: TagLibrary, embedder, vector: np.ndarray,
-                         dir_ids: list[str] | None = None,
-                         top_n: int = 5) -> list[DirAssignment]:
-    """新词 → 目录候选（按描述相似度降序）。
-
-    返回多条而不是一条：目录的 applicable_scope 决定挂载粒度，最佳目录若
-    解析不出挂载点（如 character 目录但证据里没有唯一角色），调用方可以退
-    到次优目录，而不是把这个标签丢掉。
-    """
-    ids, matrix = dir_vectors(library, embedder, dir_ids)
-    if not ids or matrix.size == 0 or vector.size != matrix.shape[1]:
-        return [DirAssignment(dir_id=None, dir_name=None, scope=SCOPE_CONTENT,
-                              reason="范围内没有可扩展目录")]
-    scores = matrix @ np.asarray(vector, dtype=np.float32)
-    order = list(np.argsort(-scores))[:max(1, top_n)]
-    results = []
-    for index in order:
-        directory = library.directory(ids[index])
-        name = directory.dir_name if directory else ids[index]
-        results.append(DirAssignment(
-            dir_id=ids[index],
-            dir_name=directory.dir_name if directory else None,
-            scope=library.scope_of(ids[index]),
-            score=float(scores[index]),
-            reason=f"与目录「{name}」描述相似度 {float(scores[index]):.2f}",
-        ))
-    return results
-
-
-def assign_dir(library: TagLibrary, embedder, vector: np.ndarray,
-               dir_ids: list[str] | None = None) -> DirAssignment:
-    """新词 → 目录：取描述相似度最高的可扩展目录（无候选时 dir_id=None）。"""
-    return rank_dir_assignments(library, embedder, vector, dir_ids, top_n=1)[0]

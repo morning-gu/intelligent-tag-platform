@@ -17,10 +17,7 @@ from tagplatform.capabilities.storage.models import (
     TagCatalog,
     TagDefine,
 )
-from tagplatform.services.tags.reset import (
-    clear_library,
-    clear_tag_data,
-)
+from tagplatform.services.tags.reset import clear_library
 
 
 def _seed(s):
@@ -42,44 +39,6 @@ def _seed(s):
                  tag_id="tag_action", tag_name="动作"),
     ])
     s.commit()
-
-
-def test_clear_tag_data_all_wipes_two_tables_keeps_library(session):
-    _seed(session)
-    result = clear_tag_data(session)
-    assert result == {
-        "pre_asset_tag": 2, "asset_tag": 1,
-        "tag_define": 0, "tag_catalog": 0,
-    }
-    for model in (PreAssetTag, AssetTag):
-        assert session.query(model).count() == 0
-    assert session.query(TagDefine).count() == 7
-    assert session.query(TagCatalog).count() == 5
-
-
-def test_clear_tag_data_scoped_to_asset_ids(session):
-    _seed(session)
-    # m2 另挂一条 pre 行：验证作用域只吃 m1、m2 幸存
-    session.add(PreAssetTag(asset_id="m2", target_type="content",
-                            target_id="m2", tag_id="tag_epic", origin="open",
-                            review_status="pending"))
-    session.commit()
-    result = clear_tag_data(session, ["m1"])
-    assert result["pre_asset_tag"] == 2
-    assert [r.asset_id for r in session.query(PreAssetTag).all()] == ["m2"]
-    assert session.query(AssetTag).count() == 0
-    assert session.query(TagDefine).count() == 7
-
-
-def test_clear_tag_data_dry_run_counts_without_deleting(session):
-    _seed(session)
-    dry = clear_tag_data(session, ["m1"], dry_run=True)
-    assert dry["pre_asset_tag"] == 2
-    assert dry["asset_tag"] == 1
-    assert session.query(PreAssetTag).count() == 2  # 只数不删
-    wet = clear_tag_data(session, ["m1"])
-    assert wet == dry  # dry_run 与实删同一计数实现，逐键相等
-    assert session.query(PreAssetTag).count() == 0
 
 
 def test_clear_library_wipes_all_leaves_nothing(session):
