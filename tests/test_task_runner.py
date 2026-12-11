@@ -78,9 +78,14 @@ def _write_dataset(root: Path) -> str:
     return str(root)
 
 
-def _make_executor(factory, workers: int, *, output_root: Path) -> TaskExecutor:
-    """构建执行器（workers=0 同步 / >0 线程池），输出根指向 tmp。"""
-    settings = Settings(output_root=str(output_root))
+def _make_executor(factory, workers: int, *, output_root: Path,
+                   **settings_overrides) -> TaskExecutor:
+    """构建执行器（workers=0 同步 / >0 线程池），输出根指向 tmp。
+
+    settings_overrides：透传给 Settings 的字段覆盖（如
+    closed_confidence_enabled=False 驱动开关关闭用例）。
+    """
+    settings = Settings(output_root=str(output_root), **settings_overrides)
     return TaskExecutor(factory, MOCK_LLM, MOCK_EMBEDDER, workers,
                         settings=settings)
 
@@ -277,6 +282,44 @@ def test_submit_run_import_failure_marks_run_failed(tmp_path, monkeypatch):
         assert json.loads((run_dir / "results.json").read_text(encoding="utf-8"))
         with factory() as s:
             assert s.query(PreAssetTag).count() == 0
+    finally:
+        unbind_engine(engine)
+        executor.shutdown()
+    engine.dispose()
+
+
+def test_submit_run_confidence_switch_off_persists_null(tmp_path):
+    """closed_confidence_enabled=False：跳过 Craw 计算，confidence 落 NULL。"""
+    from tests.library_fixture import bind_engine, unbind_engine
+
+    engine = create_engine_for(str(tmp_path / "runner_conf_off.db"))
+    Base.metadata.create_all(engine)
+    bind_engine(engine)
+    factory = make_session_factory(engine)
+    with factory() as s:
+        _seed_catalog(s)
+    output_root = tmp_path / "outputs"
+    dataset_root = _write_dataset(tmp_path / "dataset")
+
+    executor = _make_executor(factory, 0, output_root=output_root,
+                               closed_confidence_enabled=False)
+    try:
+        run_dir = _new_run_dir(output_root)
+        executor.submit_run(run_dir, GenerationRunParams(
+            dataset_root=dataset_root, asset_ids=["movie_001"],
+            mode="closed", policy=None))
+        meta = read_meta(run_dir)
+        assert meta["status"] == "succeeded" and meta["error"] is None
+        assert meta["done"] == 1 and meta["failed"] == 0
+        results = json.loads((run_dir / "results.json").read_text())
+        assert results and all(row["confidence"] is None for row in results)
+        # 置信度 MD 报告不产出（audit 目录允许有 funnel 的 movie_001.json，
+        # 但不允许有任何 .md）
+        audit_dir = run_dir / "audit"
+        assert not list(audit_dir.glob("*.md"))
+        with factory() as s:
+            rows = s.query(PreAssetTag).all()
+            assert rows and all(r.confidence is None for r in rows)
     finally:
         unbind_engine(engine)
         executor.shutdown()

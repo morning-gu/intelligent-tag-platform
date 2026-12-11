@@ -164,6 +164,11 @@ class Settings(BaseSettings):
     closed_confidence_variance_tolerance: float = 0.2
     # Cmod 的融合系数 j：Cmod = j·Cs + (1−j)·(1−Cc)
     closed_confidence_fusion_j: float = 0.5
+    # closed 置信度计算总开关（TAGPLT_CLOSED_CONFIDENCE_ENABLED）：False =
+    # 跳过 Craw 计算与 MD 报告（省每标签 3 次 LLM 调用），标签 confidence
+    # 落 NULL（审核中心显示"暂无"）。开关开启时内部降级语义不变（计算失败
+    # 保留 producer 原值）。
+    closed_confidence_enabled: bool = True
     # 生成任务线程池大小；0 = 同步执行（测试与单步调试）
     generation_workers: int = 2
 
