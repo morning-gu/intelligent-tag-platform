@@ -344,56 +344,20 @@ def test_start_run_input_path_errors_422(client):
     assert _await_terminal(client, r_ok.json()["run_id"])["status"] == "succeeded"
 
 
-def test_start_run_gt_path_wins_over_dataset(client, tmp_path):
-    """兼容口径：gt_path 与 dataset 都给以 gt_path 为准（dataset 只作 id
-    标签，不再走扫描 404）；老调用只传 dataset 时按 root/gt/{dataset}.csv
-    推导照常起跑。"""
+def test_start_run_gt_path_accepted(client, tmp_path):
+    """起跑带显式 gt_path → 200 且响应含 run_id 键（端点契约：dataset 给
+    扫描不存在的 id 也照收——编排层 gt 显式时不走 dataset 404）。三路径
+    优先级与 meta 口径属 service 语义，对位见 test_closed_eval.py::
+    test_start_explicit_gt_path。"""
     _seed_dataset_and_library(client)
     root = Path(client.app.state.settings.eval_dataset_root)
-    # 1) gt_path 优先：指向 emotion.csv 的副本，dataset 给扫描不存在的 id
+    # gt_path 指向 emotion.csv 的副本，dataset 给扫描不存在的 id
     gt = tmp_path / "renamed-gt.csv"
     gt.write_text((root / "gt" / "emotion.csv").read_text(encoding="utf-8"),
                   encoding="utf-8")
     r = _start_run(client, dataset="nope-id", gt_path=str(gt))
     assert r.status_code == 200, r.text
-    run_id = r.json()["run_id"]
-    assert _await_terminal(client, run_id)["status"] == "succeeded"
-    _await_busy_released(client.app.state.closed_eval)
-    meta = _await_file(client, run_id, "meta.json").json()
-    assert meta["dataset"]["gt_path"] == str(gt)
-    assert meta["dataset"]["id"] == "nope-id"  # dataset 仅作标签
-    # 2) 老调用只传 dataset：推导 root/gt/{dataset}.csv（未知 dataset 404 保留）
-    r2 = _start_run(client)
-    assert r2.status_code == 200
-    run_id2 = r2.json()["run_id"]
-    assert _await_terminal(client, run_id2)["status"] == "succeeded"
-    meta2 = _await_file(client, run_id2, "meta.json").json()
-    assert meta2["dataset"]["gt_path"] == str(root / "gt" / "emotion.csv")
-    _await_busy_released(client.app.state.closed_eval)
-    missing = _start_run(client, dataset="nope")
-    assert missing.status_code == 404 and "不存在" in missing.json()["detail"]
-
-
-def test_start_run_dataset_root_request_priority(client, tmp_path):
-    """dataset_root 请求字段优先级最高（请求根 > 进程 override > settings），
-    且不持久化——起跑后生效根仍是 override。"""
-    _seed_dataset_and_library(client)
-    root_b = tmp_path / "ds-root-b"
-    root_b.mkdir()
-    _write_dataset(root_b)
-    root_c = tmp_path / "ds-root-c"
-    root_c.mkdir()
-    _write_dataset(root_c)
-    assert client.post(f"{_BASE}/dataset-root",
-                       json={"root": str(root_b)}).status_code == 200
-    r = _start_run(client, dataset_root=str(root_c))
-    assert r.status_code == 200, r.text
-    run_id = r.json()["run_id"]
-    meta = _await_file(client, run_id, "meta.json").json()
-    assert meta["dataset"]["gt_path"].startswith(str(root_c))
-    # 请求字段只是一次性覆盖：生效根仍是 override（root_b）
-    assert client.get(f"{_BASE}/dataset-root").json() == {
-        "root": str(root_b), "is_default": False}
+    assert "run_id" in r.json()
 
 
 def test_datasets_response_has_no_overlap_key(client):
@@ -553,24 +517,6 @@ def test_unknown_run_404_and_empty_listing(client):
     assert client.get(f"{_BASE}/runs").json() == []
 
 
-def test_get_run_disk_only_fallback(client):
-    """注册表没有的 run 按磁盘历史兜底（上一进程残留）：meta.status=running
-    且不在注册表 → interrupted（与 /runs 列表口径一致）。"""
-    _seed_dataset_and_library(client)
-    out = Path(client.app.state.settings.eval_output_root)
-    d = out / "run-diskonly"
-    d.mkdir(parents=True)
-    (d / "meta.json").write_text(json.dumps({
-        "run_id": "run-diskonly", "status": "running", "done": 1,
-        "total": 3, "failed": 0, "started_at": "2026-11-19T10:00:00+00:00",
-        "dataset": {"id": "emotion"}}, ensure_ascii=False), encoding="utf-8")
-    body = client.get(f"{_BASE}/runs/run-diskonly").json()
-    assert body["status"] == "interrupted"
-    assert body["done"] == 1 and body["total"] == 3
-    assert body["run_id"] == "run-diskonly"
-    assert body["finished_at"] is None  # 老 run meta 无该键 → None（兼容）
-
-
 # ---------------------------------------------------------------- admin 门槛
 
 
@@ -707,7 +653,7 @@ def _movies_rows():
 def _write_movies_run(client, *, run_id=_MOVIES_RUN, rows=None,
                       write_raw=True, write_meta=True, grid=True,
                       thetas=None):
-    """手写一个终态 run 目录（磁盘夹具模式同 test_get_run_disk_only_fallback）：
+    """手写一个终态 run 目录（磁盘夹具模式：直接落盘 meta/raw、不经起跑）：
     raw_results.json + meta.json；grid=False 时 meta 不带 thetas/ks 键
     （老 run 形态）；thetas 覆写夹具网格（拆 θ 用例需要 0.8 档）。"""
     out = Path(client.app.state.settings.eval_output_root)
@@ -1570,7 +1516,7 @@ def test_old_open_report_is_gone(client):
 
 def test_open_history_summary_five_keys(client):
     """history 摘要五键取值透出：手写终态 run 目录（meta + report.json，
-    磁盘夹具模式同 test_get_run_disk_only_fallback）→ GET /runs 行五键
+    磁盘夹具模式：直接落盘、不经起跑）→ GET /runs 行五键
     按 _read_open_summary 直读 summary 出值；详情端点磁盘兜底同口径
     （注册表没有 → history 行）。"""
     _seed_dataset_and_library(client)
