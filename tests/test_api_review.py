@@ -1,14 +1,14 @@
 """审核操作 API 与审核列表/筛选 API 测试（v2：pre_asset_tag 单一数据源）。
 
-审核操作：
-- approve / reject 落终态，reviewer_id / review_comment 写在行内（不再有
-  审核流水表）；重复审核 409、未知行 404、非法 action 422；
-- modify 改完直接 approved（v2 语义），空值/空串/超长 422，strip 落库；
-- merge 并入库内既有标签 → tag_id 赋值、候选清空、approved；缺/坏目标
-  422；撞同资产已挂标签 409；
+审核操作（四动作业务语义——approve/reject 落终态、modify 改完直接
+approved（v2 语义）、merge 并入库内既有标签与撞已挂标签 409——由
+tests/test_review_service.py 覆盖，本文件只钉 API 协议契约）：
+- approve 冒烟：行摘要形状固定（ASSET_TAG_KEYS）、状态落库、
+  reviewer_id 取会话用户名（client fixture 已 admin 登录）；
+- 重复审核 409、未知行 404、非法 action 422；
+- modify：库内标签行 422 与新词候选行 200（审核列表/正式挂载同步）；
 - 批量逐条独立：未知 id / 冲突 / 撞索引均 per-item ok=false，action 级
-  422 整请求拒绝且零副作用；
-- reviewer 取会话用户名（client fixture 已 admin 登录）。
+  422 整请求拒绝且零副作用。
 
 审核列表：
 - 八筛选参数（status/confidence_min/confidence_max/tag_type/mode/asset_id/
@@ -120,66 +120,7 @@ def test_review_invalid_action_422(client):
         assert s.get(PreAssetTag, row_id).review_status == "pending"
 
 
-def test_review_modify_updates_and_approves(client):
-    """modify：字段更新后直接 approved（v2），备注与审核人落行内。"""
-    (row_id,) = _seed_rows(client)
-    resp = client.post(f"/api/v1/asset-tags/{row_id}/review", json={
-        "action": "modify",
-        "payload": {"candidate_name": "多线叙事改", "comment": "措辞修正"}})
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["review_status"] == "approved"
-    assert body["candidate_name"] == "多线叙事改"
-
-    with client.app.state.session_factory() as s:
-        row = s.get(PreAssetTag, row_id)
-        assert row.review_status == "approved"
-        assert row.review_comment == "措辞修正"
-        assert row.reviewer_id == "admin"
-
-
-def test_review_modify_empty_422(client):
-    (row_id,) = _seed_rows(client)
-    for payload in [None, {}, {"comment": "仅备注"}]:
-        resp = client.post(f"/api/v1/asset-tags/{row_id}/review",
-                           json={"action": "modify", "payload": payload})
-        assert resp.status_code == 422
-    with client.app.state.session_factory() as s:
-        assert s.get(PreAssetTag, row_id).review_status == "pending"
-
-
-def test_review_merge_moves_to_catalog_tag(client):
-    """merge 成功：tag_id=merge_to、候选清空、终态 approved。"""
-    (row_id,) = _seed_rows(client)
-    resp = client.post(f"/api/v1/asset-tags/{row_id}/review", json={
-        "action": "merge", "payload": {"merge_to_tag_id": "tag_action"}})
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["review_status"] == "approved"
-    assert body["tag_id"] == "tag_action"
-    assert body["tag_name"] == "动作" and body["dir_id"] == "dir_genre"
-    assert body["candidate_name"] is None
-
-
 # ---------- 落库撞部分唯一索引 ----------
-
-
-def test_review_merge_onto_mounted_tag_409(client):
-    """第二行 merge 到同资产已挂标签 → 409，行状态不变。"""
-    ids = _seed_rows(client, count=2)
-    first = client.post(f"/api/v1/asset-tags/{ids[0]}/review",
-                        json={"action": "merge",
-                              "payload": {"merge_to_tag_id": "tag_action"}})
-    assert first.status_code == 200
-    second = client.post(f"/api/v1/asset-tags/{ids[1]}/review",
-                         json={"action": "merge",
-                               "payload": {"merge_to_tag_id": "tag_action"}})
-    assert second.status_code == 409
-    assert second.json()["detail"] == "该资产已挂此标签"
-    with client.app.state.session_factory() as s:
-        row = s.get(PreAssetTag, ids[1])
-        assert row.review_status == "pending" and row.tag_id is None
-        assert row.candidate_name == "候选1"
 
 
 def test_batch_review_index_conflict_per_item(client):
