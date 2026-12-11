@@ -102,6 +102,24 @@ Run: `PYTHONPATH=src .venv/bin/python -m pytest tests/test_vectors.py tests/test
 Expected: PASS
 Commit: `refactor: 删除阶段5残留死配置、api/schemas 死re-export 与 search_similar 死函数`
 
+### Task 2b: test_search_movie_memes 懒导入 openai（计划修订，Ruling 3）
+
+**Files:**
+- Modify: `tests/test_search_movie_memes.py:6,53`
+
+**Interfaces:**
+- Produces: 全套 pytest 在收集期不再污染 sys.modules——test_llm_client.py::test_openai_lazy_import_red_line 全套运行下也通过（基线最后一红转绿）
+
+- [ ] **Step 1: 顶层 import 下沉到函数内**
+
+删 :6 的顶层 `import openai`；在 :53 所在测试函数体内（monkeypatch.setattr(openai, "OpenAI", ...) 之前）加局部 `import openai`。
+
+- [ ] **Step 2: 验证 + Commit**
+
+Run: `PYTHONPATH=src .venv/bin/python -m pytest tests/test_search_movie_memes.py tests/test_llm_client.py -q && PYTHONPATH=src .venv/bin/python -m pytest tests/ -q | tail -3`
+Expected: 两文件 PASS；全套 0 failed
+Commit: `test(movie_memes): 顶层 openai import 下沉为函数内懒导入，修复全套收集期污染`
+
 ### Task 3: prompts/assets.py 常量孤儿下线
 
 **Files:**
@@ -295,7 +313,7 @@ Commit: `chore: 清理 runtime 残留目录并下架已完成的一次性迁移�
 - [ ] **Step 1: 全量测试**
 
 Run: `PYTHONPATH=src .venv/bin/python -m pytest tests/ -q`
-Expected: 除 1 个豁免项外全绿（豁免：test_llm_client.py::test_openai_lazy_import_red_line——全套跑时的跨文件 sys.modules 顺序污染，main 预存瑕疵、非本计划引入，见台账 Ruling 2；基线为 4 failed → 目标 1 failed 且仅此豁免项；用例数对照 Task 1 基线减约 20）
+Expected: 全绿 0 failed（Task 2b 已修复原 lazy_import 收集期污染；基线 4 failed → 0；用例数对照 Task 1 基线减约 20）
 
 - [ ] **Step 2: 跑一次被删模块的引用终检**
 
