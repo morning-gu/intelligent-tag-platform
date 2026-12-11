@@ -213,7 +213,7 @@ def websearch_setup(tmp_path, root, engine, monkeypatch):
         monkeypatch.setattr(websearch_service, "WebSearchProducer",
                             _fake_producer_ctor)
         settings = Settings(
-            eval_dataset_root=dataset_root or root,
+            dataset_root=dataset_root or root,
             output_root=str(tmp_path / "outputs"),
             **(settings_kwargs or {}))
         svc = WebSearchEvalService(llm, MOCK_EMBEDDER, settings,
@@ -231,7 +231,7 @@ def _closed_service(root: str, output_root: str,
                     llm=MOCK_LLM) -> ClosedEvalService:
     """闭环服务（互斥/owner 用例）：同根、临时输出根、可注入慢速 LLM。"""
     return ClosedEvalService(llm, MOCK_EMBEDDER,
-                             Settings(eval_dataset_root=root,
+                             Settings(dataset_root=root,
                                       output_root=output_root))
 
 
@@ -587,7 +587,7 @@ def test_effective_root_uses_owner_override(websearch_setup, root):
     svc, _ = websearch_setup(dataset_root_owner=closed_svc)
     assert svc.effective_root == "/cache/Other"
     svc2, _ = websearch_setup()
-    assert svc2.effective_root == root  # 无 owner → settings.eval_dataset_root
+    assert svc2.effective_root == root  # 无 owner → settings.dataset_root
 
 
 # ---------------------------------------------------------------- 生命周期

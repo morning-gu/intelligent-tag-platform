@@ -77,11 +77,11 @@ def _set_root(client, root: Path):
 
 def test_root_default_then_switch(client, tmp_path):
     """默认态 = settings 根 + is_default；POST 切根 → 读路径跟随；幂等。"""
-    # client fixture：eval_dataset_root 指向 tmp 下不存在的空目录（隔离）
+    # client fixture：dataset_root 指向 tmp 下不存在的空目录（隔离）
     resp = client.get("/api/v1/dataset/root")
     assert resp.status_code == 200
     assert resp.json() == {
-        "root": str(client.app.state.settings.eval_dataset_root),
+        "root": str(client.app.state.settings.dataset_root),
         "is_default": True,
     }
 

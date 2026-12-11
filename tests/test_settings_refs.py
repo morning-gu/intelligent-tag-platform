@@ -80,6 +80,20 @@ def test_settings_references_exist():
     )
 
 
+def test_dataset_root_from_dotenv(tmp_path, monkeypatch):
+    monkeypatch.delenv("TAGPLT_DATASET_ROOT", raising=False)
+    env_file = tmp_path / ".env"
+    old = "TAGPLT_EVAL_DATASET_ROOT=/old-eval\nTAGPLT_MOVIE_ASSET_ROOT=/old-frames\n"
+    env_file.write_text(old, encoding="utf-8")
+    assert Settings(_env_file=env_file).dataset_root == ""
+
+    env_file.write_text(old + "TAGPLT_DATASET_ROOT=\n", encoding="utf-8")
+    assert Settings(_env_file=env_file).dataset_root == ""
+
+    env_file.write_text(old + "TAGPLT_DATASET_ROOT=/selected\n", encoding="utf-8")
+    assert Settings(_env_file=env_file).dataset_root == "/selected"
+
+
 def test_verify_client_carries_max_tokens(monkeypatch):
     """构造复核客户端时确实把上限传下去了（mock 模式下不走这里，故用假客户端）。"""
     recorded: dict[str, object] = {}

@@ -5,8 +5,11 @@ export interface OpenGenerationBatch {
   directories: number
 }
 
+export type OpenGenerationModality = 'video' | 'script' | 'dialogue'
+
 export interface OpenGenerationDefaults extends OpenGenerationBatch {
   web_memes_enabled?: boolean
+  modalities?: OpenGenerationModality[] | null
 }
 
 export function fetchOpenGenerationBatchDefaults(): Promise<OpenGenerationDefaults> {

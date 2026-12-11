@@ -79,6 +79,8 @@ def load_dataset_content(path: Path) -> ContentJSON:
     """
     with open(path, encoding="utf-8") as f:
         data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError(f"影片内容必须是 JSON 对象：{path}")
     _rename_speak_id(data)
     return load_content(json.dumps(data, ensure_ascii=False))
 
@@ -107,7 +109,7 @@ class DatasetReader:
     """
 
     def __init__(self, root: str | Path):
-        self._root = Path(root)
+        self._root = Path(root) if root else None
 
     def list_asset_summaries(self) -> list[AssetSummary]:
         """扫 `root/data/*/content.json` → 资产摘要清单（按 asset_id 排序）。
@@ -124,12 +126,15 @@ class DatasetReader:
         解析后写入（新 reader 实例共享同键缓存）。返回值为缓存共享
         清单，调用方只读、不得就地修改。
         """
+        if self._root is None:
+            return []
         cache_key = str(self._root.resolve())
-        fingerprint = self._listing_fingerprint()
+        data_dir = self._root / "data"
+        fingerprint = self._listing_fingerprint(data_dir)
         cached = _LISTING_CACHE.get(cache_key)
         if cached is not None and cached[0] == fingerprint:
             return cached[1]
-        summaries = self._scan_summaries()
+        summaries = self._scan_summaries(data_dir)
         # 单键赋值原子：并发写后到者胜，两份结果一致（同指纹同目录树）
         _LISTING_CACHE[cache_key] = (fingerprint, summaries)
         return summaries
@@ -145,14 +150,14 @@ class DatasetReader:
         """
         return [summary.asset_id for summary in self.list_asset_summaries()]
 
-    def _listing_fingerprint(self) -> _ListingFingerprint:
+    def _listing_fingerprint(self, data_dir: Path) -> _ListingFingerprint:
         """清单指纹：每份 content.json 的 (目录名, mtime_ns, size) 排序元组。
 
         只 stat 不解析（毫秒级）；stat 失败（并发删除等）的文件不进
         指纹——真删了下一轮指纹即变，缓存自愈。
         """
         entries: list[tuple[str, int, int]] = []
-        for path in (self._root / "data").glob("*/content.json"):
+        for path in data_dir.glob("*/content.json"):
             try:
                 st = path.stat()
             except OSError:
@@ -160,10 +165,10 @@ class DatasetReader:
             entries.append((path.parent.name, st.st_mtime_ns, st.st_size))
         return tuple(sorted(entries))
 
-    def _scan_summaries(self) -> list[AssetSummary]:
+    def _scan_summaries(self, data_dir: Path) -> list[AssetSummary]:
         """单遍解析（不碰缓存）：扫 → 逐份解析 → 过滤与摘要一次拿全。"""
         summaries: list[AssetSummary] = []
-        for path in sorted((self._root / "data").glob("*/content.json")):
+        for path in sorted(data_dir.glob("*/content.json")):
             try:
                 content = load_dataset_content(path)
             except (OSError, ValueError):
@@ -183,13 +188,18 @@ class DatasetReader:
             ))
         return summaries
 
+    def asset_dir(self, asset_id: str) -> Path:
+        """本数据集中存放该影片 content.json 和 frames/ 的目录。"""
+        if self._root is None:
+            raise FileNotFoundError("未配置数据集根目录")
+        return self._root / "data" / asset_id
+
     def load(self, asset_id: str) -> ContentJSON:
         """`data/<asset_id>/content.json` → 平台内部 ContentJSON。
 
         缺失 → FileNotFoundError（调用方按"该资产不可用"处理）。
         """
-        return load_dataset_content(self._root / "data" / asset_id
-                                    / "content.json")
+        return load_dataset_content(self.asset_dir(asset_id) / "content.json")
 
     def asset_name(self, asset_id: str) -> str:
         """显示名：content 标题字段；读不出（缺失/坏 JSON）回退目录名。"""

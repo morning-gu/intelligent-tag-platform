@@ -26,6 +26,8 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="TAGPLT_", env_file=".env",
                                      extra="ignore")
 
+    # 内容管理和评测启动时共用的默认数据集。留空时由前端选择。
+    dataset_root: str = ""
     # SQLite 数据库文件路径
     database_path: str = "data/tagplatform.db"
     # 数据库 URL（数据层重构 Task 1）：如 sqlite:///data/tagplatform.db
@@ -187,19 +189,6 @@ class Settings(BaseSettings):
     # 逐环节日志走 INFO；排查"标签怎么被丢的"时设 DEBUG 可看到传入明细
     log_level: str = "INFO"
 
-    # ---------- 阶段 5：上传即生成资产（2026-11） ----------
-
-    # 数据集根目录（MovieNet）；上传文件名命中后从这里取标注与关键帧
-    dataset_root: str = "/cache/MovieNet"
-    # 已备好的"影片资产目录"根：每部片一个子目录，内含 content.json 与
-    # frames/（scene_XXX_frame_N.jpg）。这是"直接注册资产"入口的来源，
-    # 与上传视频那条路并行存在（TAGPLT_MOVIE_ASSET_ROOT 可覆盖）。
-    # 说明：目录布局按 2026-11 的现有布局写死，改布局只需改这里。
-    movie_asset_root: str = "/cache/h50065879/movie_asset/movie_asset"
-    # 目录导入的额外帧根（逗号分隔）：配置根与它的父目录之外，再补几个位置。
-    # 生成任务找关键帧时会按 asset_id 在这些根下面自动反查目录。
-    movie_asset_extra_roots: str = ""
-
     # ---------- 阶段 6：MovieTagGen 移植的开放式生成（2026-11） ----------
     # 喂给模型的输入模态（逗号分隔）：video=关键帧 / script=场景文本 /
     # dialogue=台词。默认三种全开（full）；关掉某项即对应消融变体，其余
@@ -334,12 +323,6 @@ class Settings(BaseSettings):
     open_library_verify_max_tokens: int = 8192
     # 替换总开关：关掉则只标记不替换（回到"只标记"口径）
     open_library_replace_enabled: bool = True
-
-    # ---------- 阶段 8：闭环评测（2026-11） ----------
-    # MovieTags 基准数据集根（gt/*.csv 三列 movieId,tagId,relevance +
-    # data/<ttID>/content.json），全程只读。不支持前端提交任意路径
-    # （防误指）——换数据集根 = 改 .env（TAGPLT_EVAL_DATASET_ROOT）。
-    eval_dataset_root: str = "/cache/MovieTags"
 
     # ---------- 阶段 9：开放评测（2026-11） ----------
     # 评审模型三件套（spec §6）：独立评审端点。回落链：三键全空 = 回落主

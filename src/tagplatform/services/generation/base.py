@@ -132,6 +132,8 @@ class GenerationSpec:
     library: object | None = None
     prompt_samples: PromptSampleBatch | None = None
     frames_by_scene: dict[str, tuple[Path, ...]] = field(default_factory=dict)
+    # 读取本片 content.json 的目录。纯内存内容没有对应的帧目录。
+    asset_dir: Path | None = None
 
 
 class TagProducer(Protocol):

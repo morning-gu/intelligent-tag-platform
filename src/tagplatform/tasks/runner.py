@@ -258,7 +258,8 @@ class TaskExecutor:
         """
         content = reader.load(asset_id)
         spec = build_spec(context, content=content, task_id=run_id,
-                          asset_id=asset_id, run_id=f"{run_id}:{asset_id}")
+                          asset_id=asset_id, run_id=f"{run_id}:{asset_id}",
+                          asset_dir=reader.asset_dir(asset_id))
         spec.prompt_samples = prompt_samples
         trace = ProduceTrace()
         websearch_audit: dict = {}

@@ -31,6 +31,7 @@ const ROOT_INFO = { root: '/data/MovieTags', is_default: true }
 
 interface MockOptions {
   assets?: DatasetAsset[]
+  root?: string
   /** 设定根端点的拒绝行为（坏根 422 等分支）。 */
   rootError?: Error
 }
@@ -42,7 +43,7 @@ function mockApis(options: MockOptions = {}) {
       if (options.rootError) throw options.rootError
       return { root: '/cache/MovieTags', is_default: false }
     }
-    if (path === '/api/v1/dataset/root') return ROOT_INFO
+    if (path === '/api/v1/dataset/root') return { ...ROOT_INFO, root: options.root ?? ROOT_INFO.root }
     if (path === '/api/v1/dataset/assets') return options.assets ?? ASSETS
     throw new Error(`未预期的请求：${method} ${path}`)
   })
@@ -84,7 +85,17 @@ afterEach(() => {
 // ---------- 用例 ----------
 
 describe('AssetList 数据集浏览', () => {
+  it('启动目录为空时显示未设置，目录输入框留空', async () => {
+    mockApis({ root: '', assets: [] })
+    renderAssetListAs()
+
+    expect(await screen.findByText('当前生效：未设置')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '切换目录' }))
+    expect(await screen.findByLabelText('数据集根路径')).toHaveValue('')
+  })
+
   it('默认列表视图展示资产表（asset_id/标题/时长/角色/场景）与当前生效根，可切换卡片视图', async () => {
+    localStorage.setItem('dataset-browse-root', '/old/dataset')
     mockApis()
     renderAssetListAs()
 
@@ -164,8 +175,6 @@ describe('AssetList 数据集浏览', () => {
     expect(await screen.findByText(/当前生效：\/cache\/MovieTags/)).toBeInTheDocument()
     // 成功后重拉资产清单（新根的资产）
     await waitFor(() => expect(assetsCallCount()).toBe(2))
-    // 上次输入存 localStorage（下次挂载预填）
-    expect(localStorage.getItem('dataset-browse-root')).toBe('/cache/MovieTags')
   })
 
   it('应用失败（坏根 422）：透出后端 detail，生效值与资产清单不变', async () => {

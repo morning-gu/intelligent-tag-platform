@@ -31,9 +31,12 @@ policy.min_confidence=0.5（MockLLM confidence 值域 [0.5,1) 恒过线）+
 30 枚候选（零选中概率 0.6^30 ≈ 2e-7）。
 """
 
+import base64
 import json
 from copy import deepcopy
 from pathlib import Path
+
+import pytest
 
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "content_movie.json"
 CONTENT_FIXTURE_DICT = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
@@ -240,11 +243,15 @@ def test_run_assets_subset_runs_only_requested_assets(client, tmp_path):
 # ---------------------------------------------------------------- open run
 
 
-def test_run_open_audit_lands_in_run_dir(client, tmp_path):
+def test_run_open_audit_lands_in_run_dir(client, tmp_path, monkeypatch):
     """open run：mtg 审计按资产分文件落 run_dir/audit/（多资产 N 份独立
     文件，不互相覆盖），详情端点聚合内联返回。"""
     _seed_library()
     dataset_root = _write_dataset(tmp_path / "dataset")
+    monkeypatch.setattr(client.app.state.settings, "mtg_modalities", "script,video")
+    frames = Path(dataset_root) / "data" / "movie_001" / "frames"
+    frames.mkdir()
+    (frames / "scene_001_frame_1.png").write_bytes(b"selected scene")
     resp = _post_run(client, dataset_root, mode="open",
                      policy={"min_confidence": 0.5})
     assert resp.status_code == 200, resp.text
@@ -258,6 +265,7 @@ def test_run_open_audit_lands_in_run_dir(client, tmp_path):
         "movie_001.json", "movie_002.json"]
     audit = json.loads((audit_dir / "movie_001.json").read_text(encoding="utf-8"))
     assert audit["asset_id"] == "movie_001"
+    assert audit["frames"] == 1
     assert audit["task_id"] == run_id  # spec.task_id = run_id（控制者钉死）
 
     detail = client.get(f"/api/v1/generation/runs/{run_id}").json()
@@ -586,12 +594,17 @@ def test_post_run_batch_and_web_memes_only_for_open_422(client, tmp_path):
     assert resp.status_code == 422
 
 
-def test_post_run_open_batch_defaults_endpoint_kept(client):
-    """open-batch-defaults 仍提供合批和热梗开关默认值。"""
+@pytest.mark.parametrize(("configured", "expected"), [
+    ("dialogue,video", ["dialogue", "video"]),
+    ("invalid", None),
+])
+def test_open_batch_defaults_include_configured_modalities(client, monkeypatch, configured, expected):
+    monkeypatch.setattr(client.app.state.settings, "mtg_modalities", configured)
     resp = client.get("/api/v1/generation/open-batch-defaults")
     assert resp.status_code == 200
     body = resp.json()
-    assert set(body.keys()) == {"scenes", "directories", "web_memes_enabled"}
+    assert set(body) == {"scenes", "directories", "web_memes_enabled", "modalities"}
+    assert body["modalities"] == expected
 
 
 # ---------------------------------------------------------------- 失败路径
@@ -649,11 +662,30 @@ def test_run_import_failure_records_import_error(client, tmp_path, monkeypatch):
 
 
 def test_run_uses_content_dataset_root_when_omitted_and_exposes_closed_audit(
-    client, tmp_path,
+    client, tmp_path, monkeypatch,
 ):
     """未传 dataset_root 时默认采用内容管理生效配置；closed 详情含结构化审计，结果含目录路径。"""
     _seed_library()
     dataset_root = _write_dataset(tmp_path / "dataset", assets=1)
+    default_root = Path(client.get("/api/v1/dataset/root").json()["root"])
+    _write_dataset(default_root, assets=1)
+    for root, label in ((default_root, "default"), (Path(dataset_root), "selected")):
+        frames = root / "data" / "movie_001" / "frames"
+        frames.mkdir()
+        for i in range(1, 6):
+            (frames / f"scene_001_frame_{i}.png").write_bytes(f"{label}-{i}".encode())
+    seen_frames = set()
+    complete = client.app.state.llm.complete
+
+    def record_frames(messages, run_id):
+        for message in messages:
+            if isinstance(message["content"], list):
+                for part in message["content"]:
+                    if part["type"] == "image_url":
+                        seen_frames.add(base64.b64decode(part["image_url"]["url"].split(",")[1]))
+        return complete(messages, run_id)
+
+    monkeypatch.setattr(client.app.state.llm, "complete", record_frames)
     set_resp = client.post("/api/v1/dataset/root", json={"root": dataset_root})
     assert set_resp.status_code == 200
 
@@ -663,6 +695,7 @@ def test_run_uses_content_dataset_root_when_omitted_and_exposes_closed_audit(
     )
     assert resp.status_code == 200, resp.text
     run_id = resp.json()["run_id"]
+    assert seen_frames == {b"selected-1", b"selected-3", b"selected-5"}
 
     detail = client.get(f"/api/v1/generation/runs/{run_id}").json()
     assert detail["dataset_root"] == dataset_root

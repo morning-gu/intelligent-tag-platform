@@ -270,7 +270,7 @@ def open_setup(tmp_path, root, engine, monkeypatch):
 
         monkeypatch.setattr(open_service, "load_assembly_context", _fake_load)
         settings = Settings(
-            eval_dataset_root=dataset_root or root,
+            dataset_root=dataset_root or root,
             output_root=str(tmp_path / "outputs"),
             **(settings_kwargs or {}))
         svc = OpenEvalService(llm, MOCK_EMBEDDER, settings,
@@ -288,7 +288,7 @@ def _closed_service(root: str, output_root: str,
                     llm=MOCK_LLM) -> ClosedEvalService:
     """闭环服务（互斥/owner 用例）：同根、临时输出根、可注入慢速 LLM。"""
     return ClosedEvalService(llm, MOCK_EMBEDDER,
-                             Settings(eval_dataset_root=root,
+                             Settings(dataset_root=root,
                                       output_root=output_root))
 
 
@@ -335,15 +335,13 @@ def _drain_active(service, timeout=15.0):
 # ---------------------------------------------------------------- 起跑校验
 
 def test_start_validation_order(open_setup):
-    """校验序前段：数据集存在 → 选片非空 → concurrency（失败不占 busy 位）。"""
+    """校验序前段：选片非空 → concurrency（失败不占 busy 位）。"""
     svc, _ = open_setup()
-    with pytest.raises(EvalValidationError, match="数据集不存在"):
-        svc.start("nope", {"mode": "all"}, library=_eval_library())
     with pytest.raises(EvalValidationError, match="选片"):
-        svc.start("emotion", {"mode": "custom", "ids": []},
+        svc.start({"mode": "custom", "ids": []},
                   library=_eval_library())
     with pytest.raises(EvalValidationError, match="concurrency"):
-        svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+        svc.start({"mode": "all"}, library=_eval_library(),
                   concurrency=0)
     assert svc.active_run_id() is None
 
@@ -351,7 +349,7 @@ def test_start_validation_order(open_setup):
 def test_start_rejects_invalid_production_modalities(open_setup):
     svc, _ = open_setup(settings_kwargs={"mtg_modalities": "script,foo"})
     with pytest.raises(EvalValidationError, match="未知模态"):
-        svc.start("emotion", {"mode": "all"}, library=_eval_library())
+        svc.start({"mode": "all"}, library=_eval_library())
     assert svc.active_run_id() is None
 
 
@@ -362,7 +360,7 @@ def test_start_requires_explicit_library(open_setup):
     """评测链零 DB：起跑库必须显式传入，缺省不再回落 DB（零 DB 红线）。"""
     svc, _ = open_setup()
     with pytest.raises(EvalValidationError, match="标签库未就绪"):
-        svc.start("emotion", {"mode": "all"})
+        svc.start({"mode": "all"})
     assert svc.active_run_id() is None
 
 
@@ -372,40 +370,18 @@ def test_start_uses_passed_library_not_db(open_setup):
     write_library(library_root(), dirs=_EVAL_DIRS, tags=_DISJOINT_TAGS)
     svc, _ = open_setup()
     svc._review_client = _ReviewOkStub()
-    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+    run_id = svc.start({"mode": "all"}, library=_eval_library(),
                        wait=True)
     assert svc.get(run_id).status == "succeeded"
     meta = _read_meta(svc, run_id)
     assert meta["library"]["n_tags"] == 4  # 传入库口径（xlsx 四标签）
 
 
-def test_start_explicit_gt_path(open_setup, tmp_path):
-    """显式 gt 文件路径：影片清单按该文件算（root 之外的 gt 照跑）。"""
-    svc, _ = open_setup()
-    svc._review_client = _ReviewOkStub()
-    gt = tmp_path / "open-gt.csv"
-    gt.write_text("movieId,tagId,relevance\ntt0000001,t1,0.9\n",
-                  encoding="utf-8")
-    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
-                       gt_path=str(gt), wait=True)
-    state = svc.get(run_id)
-    assert state.status == "succeeded" and state.total == 1
-
-
-def test_start_explicit_gt_path_missing_file(open_setup, tmp_path):
-    """显式 gt 路径文件不存在 → EvalValidationError（带路径）。"""
-    svc, _ = open_setup()
-    with pytest.raises(EvalValidationError, match="gt 数据不存在"):
-        svc.start("emotion", {"mode": "all"}, library=_eval_library(),
-                  gt_path=str(tmp_path / "nope.csv"))
-    assert svc.active_run_id() is None
-
-
 def test_start_dataset_root_request_field(open_setup, root, root6):
     """dataset_root 起跑参数（第三覆盖入口）：请求根优先于服务生效根。"""
     svc, _ = open_setup()
     svc._review_client = _ReviewOkStub()
-    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+    run_id = svc.start({"mode": "all"}, library=_eval_library(),
                        dataset_root=root6, wait=True)
     state = svc.get(run_id)
     # root 只有 2 部 usable；root6 有 6 部——总数证明用的是请求根
@@ -420,7 +396,7 @@ def test_run_completes_writes_all_artifacts(open_setup):
     svc, fake = open_setup()
     stub = _ReviewOkStub()
     svc._review_client = stub
-    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(), wait=True)
+    run_id = svc.start({"mode": "all"}, library=_eval_library(), wait=True)
     assert svc.get(run_id).status == "succeeded"
     d = _run_dir(svc, run_id)
     assert (d / "meta.json").exists()
@@ -504,7 +480,7 @@ def test_run_completes_writes_all_artifacts(open_setup):
 
     # meta 口径快照
     meta = _read_meta(svc, run_id)
-    assert meta["dataset"]["id"] == "emotion"
+    assert meta["dataset_root"] == svc.effective_root
     assert meta["prompt"] == {"mode": "open", "version": "mtg-fake-v1"}
     assert meta["llm_model"] == "mock-1" and meta["embedding_model"] == "mock"
     assert meta["movies"] == {"mode": "all", "ids": ["tt0000001", "tt0000002"]}
@@ -523,7 +499,7 @@ def test_producer_receives_run_settings_copy(open_setup):
     svc, fake = open_setup(settings_kwargs={"mtg_modalities": "script"})
     svc._review_client = _ReviewOkStub()
     modalities_before = svc.settings.mtg_modalities
-    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(), wait=True)
+    run_id = svc.start({"mode": "all"}, library=_eval_library(), wait=True)
     assert {c["asset_id"] for c in fake.calls} == {"tt0000001", "tt0000002"}
     call = next(c for c in fake.calls if c["asset_id"] == "tt0000001")
     assert call["settings"] is not svc.settings  # run 级副本而非原对象
@@ -545,7 +521,7 @@ def test_review_failure_preserves_output(open_setup):
     svc, fake = open_setup()
     stub = _ReviewFailStub()
     svc._review_client = stub
-    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(), wait=True)
+    run_id = svc.start({"mode": "all"}, library=_eval_library(), wait=True)
     state = svc.get(run_id)
     assert state.status == "succeeded" and state.failed == 0
     rows = _raw_rows(svc, run_id)
@@ -589,7 +565,7 @@ def test_produce_fuse_aborts(open_setup, root6):
     """produce 熔断：完成序连续 5 片失败 → aborted，余量片从未进池（并发 1）。"""
     svc, fake = open_setup(producer=FakeOpenProducer(fail_all=True),
                            dataset_root=root6)
-    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+    run_id = svc.start({"mode": "all"}, library=_eval_library(),
                         concurrency=1, wait=True)
     state = svc.get(run_id)
     assert state.status == "aborted"
@@ -610,7 +586,7 @@ def test_review_fuse_aborts(open_setup, root6):
     failed=0（评审失败不算 produce 失败）、meta.error 注明评审端点熔断。"""
     svc, fake = open_setup(dataset_root=root6)
     svc._review_client = _ReviewFailStub()
-    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+    run_id = svc.start({"mode": "all"}, library=_eval_library(),
                         concurrency=1, wait=True)
     state = svc.get(run_id)
     assert state.status == "aborted"
@@ -632,6 +608,12 @@ def test_cross_service_mutex_both_directions(open_setup, root, tmp_path):  # Rev
 
     互挂探针 = Task 6 app 装配同款：双方各挂对端的
     active_run_id_lockless（无锁读，防锁序死锁）。"""
+    # 闭环服务在这个互斥测试中仍使用自己的 GT 真值。
+    gt = Path(root) / "gt"
+    gt.mkdir(exist_ok=True)
+    (gt / "emotion.csv").write_text(
+        "movieId,tagId,relevance\ntt0000001,t1,0.9\ntt0000002,t2,0.9\n",
+        encoding="utf-8")
     closed_llm = _GateLLM()
     closed_svc = _closed_service(root, str(tmp_path / "closed-out"),
                                  llm=closed_llm)
@@ -644,7 +626,7 @@ def test_cross_service_mutex_both_directions(open_setup, root, tmp_path):  # Rev
     closed_run = closed_svc.start("emotion", {"mode": "all"}, library=_eval_library())
     try:
         with pytest.raises(RunBusyError, match="另一评测进行中"):
-            svc.start("emotion", {"mode": "all"}, library=_eval_library())
+            svc.start({"mode": "all"}, library=_eval_library())
         assert svc.active_run_id() is None  # 校验失败不占 busy 位
     finally:
         closed_llm.gate.set()
@@ -656,7 +638,7 @@ def test_cross_service_mutex_both_directions(open_setup, root, tmp_path):  # Rev
     svc2, _ = open_setup(producer=FakeOpenProducer(gate=open_gate))
     svc2.busy_probe = closed_svc.active_run_id_lockless
     closed_svc.busy_probe = svc2.active_run_id_lockless
-    open_run = svc2.start("emotion", {"mode": "all"}, library=_eval_library())
+    open_run = svc2.start({"mode": "all"}, library=_eval_library())
     try:
         with pytest.raises(ClosedRunBusyError, match="另一评测进行中"):
             closed_svc.start("emotion", {"mode": "all"}, library=_eval_library())
@@ -671,11 +653,11 @@ def test_own_busy_rejects(open_setup):
     """open 自有 busy 位：同服务重复起跑拒绝（与对端探针无关）。"""
     gate = threading.Event()
     svc, _ = open_setup(producer=FakeOpenProducer(gate=gate))
-    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library())
+    run_id = svc.start({"mode": "all"}, library=_eval_library())
     try:
         assert svc.active_run_id() == run_id
         with pytest.raises(RunBusyError, match="已有评测 run 进行中"):
-            svc.start("emotion", {"mode": "all"}, library=_eval_library())
+            svc.start({"mode": "all"}, library=_eval_library())
     finally:
         gate.set()
     _await_terminal(svc, run_id)
@@ -689,7 +671,7 @@ def test_effective_root_uses_owner_override(open_setup, root):
     svc, _ = open_setup(dataset_root_owner=closed_svc)
     assert svc.effective_root == "/cache/Other"
     svc2, _ = open_setup()
-    assert svc2.effective_root == root  # 无 owner → settings.eval_dataset_root
+    assert svc2.effective_root == root  # 无 owner → settings.dataset_root
 
 
 # ---------------------------------------------------------------- 零交集 / calibre
@@ -699,7 +681,7 @@ def test_library_without_gt_overlap_proceeds(open_setup):
     svc, fake = open_setup()
     write_library(library_root(), dirs=_EVAL_DIRS, tags=_DISJOINT_TAGS)
     svc._review_client = _ReviewOkStub()
-    run_id = svc.start("emotion", {"mode": "all"},
+    run_id = svc.start({"mode": "all"},
                        library=_eval_library(tags=_DISJOINT_TAGS), wait=True)
     state = svc.get(run_id)
     assert state.status == "succeeded"
@@ -718,7 +700,7 @@ def test_delete_path_guards(open_setup):
     """delete 路径守卫：`.`/嵌套段/越界按不存在，绝不 rmtree 输出根。"""
     svc, _ = open_setup()
     svc._review_client = _ReviewOkStub()
-    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(), wait=True)
+    run_id = svc.start({"mode": "all"}, library=_eval_library(), wait=True)
     _drain_active(svc)
     assert svc.delete(".") is False
     assert svc.delete("a/b") is False
@@ -742,7 +724,7 @@ def test_cancel_keeps_completed_results(open_setup, root6):
     """取消：在途片跑完、结果保留、status=cancelled、done<total。"""
     svc, fake = open_setup(dataset_root=root6)
     svc._review_client = _ReviewOkStub(delay=0.1)  # 每片评审 0.1s，拉开完成间隔
-    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+    run_id = svc.start({"mode": "all"}, library=_eval_library(),
                         concurrency=1)
     deadline = time.monotonic() + 15.0
     while time.monotonic() < deadline and svc.get(run_id).done < 1:
@@ -770,7 +752,7 @@ def test_rereview_reuses_snapshot_without_produce(open_setup):
     """rereview 复用产出快照重评审：不重跑生成，换评审替身后报告更新。"""
     svc, fake = open_setup()
     svc._review_client = _ReviewOkStub()
-    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(), wait=True)
+    run_id = svc.start({"mode": "all"}, library=_eval_library(), wait=True)
     _drain_active(svc)
     d = _run_dir(svc, run_id)
     snapshot = json.loads((d / "produced" / "tt0000001.json").read_text(encoding="utf-8"))
@@ -780,7 +762,7 @@ def test_rereview_reuses_snapshot_without_produce(open_setup):
     # 换评审替身为失败 → rereview 后评审失败但产出保留，produce 不重跑
     before = (d / "report.json").read_bytes()
     # 重评读取原材料快照。当前根目录切换也不影响。
-    svc.settings.eval_dataset_root = str(d / "missing-dataset")
+    svc.settings.dataset_root = str(d / "missing-dataset")
     svc._review_client = _ReviewFailStub()
     svc._review_client.model = "new-review-model"
     out = svc.rereview(run_id)
@@ -799,7 +781,7 @@ def test_rereview_reuses_snapshot_without_produce(open_setup):
 
 def test_rereview_preserves_zero_output_and_original_produce_failure(open_setup):
     svc, _ = open_setup(producer=FakeOpenProducer(canned={}, fail_tts={"tt0000002"}))
-    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(), wait=True)
+    run_id = svc.start({"mode": "all"}, library=_eval_library(), wait=True)
     out = svc.rereview(run_id)
     assert out["reviewed"] == 0
     assert _raw_rows(svc, out["run_id"]) == _raw_rows(svc, run_id)
@@ -813,7 +795,7 @@ def test_rereview_rejects_active_run(open_setup):
     gate = threading.Event()
     svc, _ = open_setup(producer=FakeOpenProducer(gate=gate))
     svc._review_client = _ReviewOkStub()
-    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library())
+    run_id = svc.start({"mode": "all"}, library=_eval_library())
     try:
         with pytest.raises(RunActiveError):
             svc.rereview(run_id)
@@ -832,7 +814,7 @@ def test_history_running_progress_uses_registry(open_setup, root6):
     """
     svc, _ = open_setup(dataset_root=root6)
     svc._review_client = _ReviewOkStub(delay=0.3)  # 拉开片完成间隔，稳住运行中窗口
-    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+    run_id = svc.start({"mode": "all"}, library=_eval_library(),
                         concurrency=1)
     deadline = time.monotonic() + 15.0
     while time.monotonic() < deadline and svc.get(run_id).done < 1:
@@ -858,7 +840,7 @@ def test_history_summary_from_report(open_setup):
     磁盘 running 残留不在注册表 → interrupted、无报告 → 五键 None。"""
     svc, _ = open_setup()
     svc._review_client = _ReviewOkStub()
-    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(), wait=True)
+    run_id = svc.start({"mode": "all"}, library=_eval_library(), wait=True)
     _drain_active(svc)
     out = Path(svc.settings.open_eval_output_root)
     # run-ghost：meta 残留 running 且不在进程内注册表 → interrupted
@@ -874,7 +856,8 @@ def test_history_summary_from_report(open_setup):
     mine = by_id[run_id]
     assert mine["status"] == "succeeded"
     assert mine["finished_at"] is not None
-    assert mine["dataset_id"] == "emotion"
+    assert mine["dataset_id"] is None
+    assert by_id["run-ghost"]["dataset_id"] == "emotion"
     # 夹具全 pass：通过率均 1.0；新词占比微口径 2/5；三维 4/3/3 非全满分
     assert mine["pass_rate"] == pytest.approx(1.0)
     assert mine["new_pass"] == pytest.approx(1.0)

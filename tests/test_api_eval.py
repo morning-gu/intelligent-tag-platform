@@ -33,7 +33,7 @@ llm-raw）：14 端点 + 错误映射 + app 装配；open-eval Task 6 追加开�
   misses lost_at 三键恒在，trace 缺失 → null（None≠0）。
 
 夹具：`_write_dataset`（来自 test_closed_eval.py）往
-client.app.state.settings.eval_dataset_root 写迷你 MovieTags（绝不扫
+client.app.state.settings.dataset_root 写迷你 MovieTags（绝不扫
 /cache/*）；激活 closed 模板由 Base.metadata.create_all 的 after_create
 钩子自动播种（Task 3 发现，无需手插）；评测库 = eval 根下 library.xlsx
 （`_eval_xlsx_bytes` 双表模板形制，与 gt 标签全集同 id 同名）——Task 10
@@ -61,6 +61,7 @@ from fastapi.testclient import TestClient
 from tests.users_fixture import become_reviewer
 
 from tagplatform.capabilities.llm import MockLLMClient
+from tagplatform.orchestration.content import DatasetRootState
 from tagplatform.services.tags.library_xlsx import library_from_xlsx
 from test_closed_eval import _write_dataset
 from tests.eval_fixture import _EVAL_DIRS, _EVAL_TAGS, _eval_xlsx_bytes
@@ -107,7 +108,7 @@ def _seed_dataset_and_library(client: TestClient) -> Path:
       就调读侧端点的用例；
     - 激活 closed 模板由建表钩子自动播种（见模块 docstring），无需手插。
     """
-    root = Path(client.app.state.settings.eval_dataset_root)
+    root = Path(client.app.state.settings.dataset_root)
     _write_dataset(root)
     path = root / "library.xlsx"
     path.write_bytes(_eval_xlsx_bytes())
@@ -118,7 +119,7 @@ def _seed_dataset_and_library(client: TestClient) -> Path:
 
 def _library_xlsx_path(client: TestClient) -> str:
     """三路径输入用例的库文件路径（_seed_* 夹具写入 eval 根的 library.xlsx）。"""
-    return str(Path(client.app.state.settings.eval_dataset_root) / "library.xlsx")
+    return str(Path(client.app.state.settings.dataset_root) / "library.xlsx")
 
 
 def _start_run(client: TestClient, dataset: str = "emotion",
@@ -280,7 +281,7 @@ def test_start_run_three_path_inputs(client):
     """三路径给全：library_xlsx_path + gt_path + dataset_root → 起跑成功，
     meta 的 gt_path/dataset 口径如实记录。"""
     _seed_dataset_and_library(client)
-    root = client.app.state.settings.eval_dataset_root
+    root = client.app.state.settings.dataset_root
     gt = str(Path(root) / "gt" / "emotion.csv")
     r = _start_run(client, gt_path=gt, dataset_root=root)
     assert r.status_code == 200, r.text
@@ -327,7 +328,7 @@ def test_start_run_input_path_errors_422(client):
     _seed_dataset_and_library(client)
     r = _start_run(client, library_xlsx_path="/no/such/library.xlsx")
     assert r.status_code == 422 and "/no/such/library.xlsx" in r.json()["detail"]
-    bad = Path(client.app.state.settings.eval_dataset_root) / "bad-library.xlsx"
+    bad = Path(client.app.state.settings.dataset_root) / "bad-library.xlsx"
     bad.write_bytes(b"not-an-xlsx")
     r = _start_run(client, library_xlsx_path=str(bad))
     assert r.status_code == 422 and "header" in r.json()["detail"]
@@ -351,7 +352,7 @@ def test_start_run_gt_path_accepted(client, tmp_path):
     优先级与 meta 口径属 service 语义，对位见 test_closed_eval.py::
     test_start_explicit_gt_path。"""
     _seed_dataset_and_library(client)
-    root = Path(client.app.state.settings.eval_dataset_root)
+    root = Path(client.app.state.settings.dataset_root)
     # gt_path 指向 emotion.csv 的副本，dataset 给扫描不存在的 id
     gt = tmp_path / "renamed-gt.csv"
     gt.write_text((root / "gt" / "emotion.csv").read_text(encoding="utf-8"),
@@ -365,7 +366,7 @@ def test_datasets_response_has_no_overlap_key(client):
     """交集口径退役（数据集列表优化 Task 2）：datasets 响应零库依赖——
     起跑（xlsx 库进入进程）前后都不含 library_overlap 键，列表与
     remember 的「当前标签库」状态无关。"""
-    root = Path(client.app.state.settings.eval_dataset_root)
+    root = Path(client.app.state.settings.dataset_root)
     _write_dataset(root)
     # 库文件就位但未起跑：库未进入进程
     (root / "library.xlsx").write_bytes(_eval_xlsx_bytes())
@@ -547,6 +548,41 @@ def test_get_run_disk_only_fallback(client):
 # ---------------------------------------------------------------- 数据集根路径
 
 
+def test_empty_startup_root_cannot_read_working_directory(client, tmp_path, monkeypatch):
+    _write_dataset(tmp_path)
+    library = tmp_path / "library.xlsx"
+    library.write_bytes(_eval_xlsx_bytes())
+    monkeypatch.chdir(tmp_path)
+    client.app.state.dataset_root_state = DatasetRootState("")
+    monkeypatch.setattr(client.app.state.settings, "dataset_root", "")
+
+    content_url = "/api/v1/dataset"
+    assert client.get(f"{content_url}/root").json() == {"root": "", "is_default": True}
+    assert client.get(f"{content_url}/assets").json() == []
+    assert client.get(f"{content_url}/assets/tt0000001").status_code == 404
+    generation = client.post("/api/v1/generation/runs", json={"mode": "closed"})
+    assert generation.status_code == 422
+    assert "未配置数据集根目录" in generation.json()["detail"]
+
+    for mode in ("closed", "open", "websearch"):
+        url = f"/api/v1/eval/{mode}"
+        assert client.get(f"{url}/dataset-root").json() == {"root": "", "is_default": True}
+        payload = {"movies": {"mode": "all"}, "library_xlsx_path": str(library)}
+        if mode == "open":
+            assert client.get(f"{url}/movies").status_code == 422
+        else:
+            assert client.get(f"{url}/datasets").json() == []
+            payload["dataset"] = "emotion"
+        response = client.post(f"{url}/runs", json=payload)
+        assert response.status_code == 422
+        assert "未配置数据集根目录" in response.json()["detail"]
+
+    assert client.post(f"{content_url}/root", json={"root": str(tmp_path)}).status_code == 200
+    assert client.get(f"{content_url}/assets/tt0000001").status_code == 200
+    assert client.post(f"{_BASE}/dataset-root", json={"root": str(tmp_path)}).status_code == 200
+    assert [row["id"] for row in client.get(f"{_BASE}/datasets").json()] == ["emotion"]
+
+
 def test_dataset_root_default_and_switch(client, tmp_path):
     """GET 默认态 → POST 切有效根（读路径跟随）→ 无效根 400/422，失败不变更。
 
@@ -559,7 +595,7 @@ def test_dataset_root_default_and_switch(client, tmp_path):
     r = client.get(f"{_BASE}/dataset-root")
     assert r.status_code == 200
     body = r.json()
-    assert body["root"] == str(client.app.state.settings.eval_dataset_root)
+    assert body["root"] == str(client.app.state.settings.dataset_root)
     assert body["is_default"] is True
 
     # 第二个有效根（同构迷你数据集）→ 200；GET 反映且 is_default=False；
@@ -1232,7 +1268,7 @@ def _seed_open_dataset_and_library(client: TestClient) -> Path:
     """迷你 MovieTags + 含可扩展目录的评测库 xlsx（兼顾 closed 跨服务互斥
     与 open 生成）。库写 eval 根 library.xlsx（Task 10 三路径输入口径，
     DB 不灌评测库）。"""
-    root = Path(client.app.state.settings.eval_dataset_root)
+    root = Path(client.app.state.settings.dataset_root)
     _write_dataset(root)
     path = root / "library.xlsx"
     path.write_bytes(_eval_xlsx_bytes(
@@ -1243,80 +1279,109 @@ def _seed_open_dataset_and_library(client: TestClient) -> Path:
     return path
 
 
-def _open_start_run(client: TestClient, dataset: str = "emotion",
-                    movies: dict | None = None, **extra) -> dict:
-    """open 起跑（默认 all 模式）→ 响应 body（断言 200 由调用方按需做）。
+def _open_start_run(client: TestClient,
+                    movies: dict | None = None, **extra):
+    """open 起跑（默认 all 模式）→ HTTP 响应（断言 200 由调用方按需做）。
 
     library_xlsx_path 缺省指向种子库文件（Task 10 起必填）。"""
-    payload = {"dataset": dataset,
-               "movies": movies or {"mode": "all"},
+    payload = {"movies": movies or {"mode": "all"},
                "library_xlsx_path": _library_xlsx_path(client), **extra}
     return client.post(f"{_OPEN}/runs", json=payload)
 
 
-def test_open_dataset_endpoints_share_closed_state(client, tmp_path):
-    """dataset 三别名 Depends(get_closed_eval)（共享 override 状态、零新逻辑）：
-    closed 页设置的 dataset-root 对 open 端点立即可见，反向（POST /open/
-    dataset-root 写同一 override）closed 同步可见；datasets / movies 与
-    闭环同状态（读路径走 effective_root）。"""
-    _seed_dataset_and_library(client)
-    # 默认态：open 与 closed 同读一个根、同 is_default
-    r = client.get(f"{_OPEN}/dataset-root")
-    assert r.status_code == 200
-    assert r.json() == {"root": str(client.app.state.settings.eval_dataset_root),
-                        "is_default": True}
-    assert client.get(f"{_BASE}/dataset-root").json() == r.json()
-    # closed 页设置 override → open 三别名全部跟随（共享状态）
-    root_b = tmp_path / "ds-b"
-    root_b.mkdir()
-    _write_dataset(root_b)
-    assert client.post(f"{_BASE}/dataset-root",
-                       json={"root": str(root_b)}).status_code == 200
-    assert client.get(f"{_OPEN}/dataset-root").json() == {
-        "root": str(root_b), "is_default": False}
-    rows = client.get(f"{_OPEN}/datasets").json()
-    assert len(rows) == 1 and rows[0]["id"] == "emotion"
-    assert rows[0]["gt_path"].startswith(str(root_b))
-    assert client.get(f"{_OPEN}/datasets/emotion/movies").json() == [
+def test_open_selects_movies_from_root_without_gt(client, tmp_path):
+    library = _seed_open_dataset_and_library(client)
+    closed_root = client.get(f"{_BASE}/dataset-root").json()
+    assert client.get(f"{_OPEN}/dataset-root").json() == closed_root
+
+    response = client.post(f"{_BASE}/dataset-root", json={"root": str(library.parent)})
+    assert response.status_code == 200
+    closed_root = response.json()
+    assert client.get(f"{_OPEN}/dataset-root").json() == closed_root
+
+    root = tmp_path / "open-content-only"
+    for tt, source in (("tt0000001", "tt0000001"),
+                       ("tt0000002", "tt0000002"),
+                       ("tt0000003", "tt0000002")):
+        folder = root / "data" / tt
+        folder.mkdir(parents=True)
+        content = (library.parent / "data" / source / "content.json").read_text(
+            encoding="utf-8").replace(source, tt)
+        (folder / "content.json").write_text(content, encoding="utf-8")
+    invalid = root / "data" / "bad"
+    invalid.mkdir()
+    (invalid / "content.json").write_text("[]", encoding="utf-8")
+    assert not (root / "gt").exists()
+
+    applied = client.post(f"{_OPEN}/dataset-root", json={"root": str(root)})
+    assert applied.json() == {"root": str(root), "is_default": False}
+    assert client.get(f"{_BASE}/dataset-root").json() == closed_root
+    assert client.get(f"{_OPEN}/movies").json() == [
         {"tt": "tt0000001", "title": "A Movie"},
-        {"tt": "tt0000002", "title": "B Movie"}]
-    assert client.get(f"{_OPEN}/datasets/nope/movies").status_code == 404
-    # 反向：POST /open/dataset-root 写的是同一个 override → closed 可见
-    root_c = tmp_path / "ds-c"
-    root_c.mkdir()
-    _write_dataset(root_c)
-    assert client.post(f"{_OPEN}/dataset-root",
-                       json={"root": str(root_c)}).status_code == 200
-    assert client.get(f"{_BASE}/dataset-root").json() == {
-        "root": str(root_c), "is_default": False}
+        {"tt": "tt0000002", "title": "B Movie"},
+        {"tt": "tt0000003", "title": "B Movie"},
+    ]
+    explicit = client.get(f"{_OPEN}/movies", params={"dataset_root": closed_root["root"]})
+    assert [row["tt"] for row in explicit.json()] == ["tt0000001", "tt0000002"]
+
+    for extra in ({"dataset": "emotion"}, {"gt_path": "unused.csv"}):
+        assert _open_start_run(client, **extra).status_code == 422
+    rejected = _open_start_run(client, movies={"mode": "custom", "ids": ["bad"]})
+    assert rejected.status_code == 400
+    result = _open_start_run(client)
+    assert result.status_code == 200, result.text
+    run_id = result.json()["run_id"]
+    assert _await_terminal(client, run_id, base=_OPEN)["status"] == "succeeded"
+    _await_busy_released(client.app.state.open_eval)
+    meta = _await_file(client, run_id, "meta.json", base=_OPEN).json()
+    assert meta["dataset_root"] == str(root)
+    assert meta["movies"]["ids"] == ["tt0000001", "tt0000002", "tt0000003"]
 
 
-@pytest.mark.parametrize("has_production_frames", [False, True])
-def test_open_video_uses_production_frames_for_generation_judge_review_and_replay(
-    client, tmp_path, monkeypatch, has_production_frames,
+def test_open_start_validation_order(client):
+    """无效目录在服务层校验之前返回 422。"""
+    _seed_dataset_and_library(client)
+    r = _open_start_run(client, dataset_root="/no/such/root", concurrency=0)
+    assert r.status_code == 422 and "不存在" in r.json()["detail"]
+    for modalities in ([], ["audio"]):
+        response = _open_start_run(client, modalities=modalities)
+        assert response.status_code == 422
+        assert response.json()["detail"][0]["loc"][:2] == ["body", "modalities"]
+    r = _open_start_run(client, concurrency=0)
+    assert r.status_code == 400
+
+
+@pytest.mark.parametrize(("has_selected_frame", "modalities"), [
+    (False, None),
+    (True, None),
+    (True, ["dialogue"]),
+])
+def test_open_generation_judge_review_and_replay_use_selected_materials(
+    client, tmp_path, monkeypatch, has_selected_frame, modalities,
 ):
-    _seed_open_dataset_and_library(client)
+    default_root = _seed_open_dataset_and_library(client).parent
     service = client.app.state.open_eval
     monkeypatch.setattr(service.settings, "mtg_modalities", "script,dialogue,video")
-    production_assets = tmp_path / "production" / "assets"
-    production_assets.mkdir(parents=True)
-    monkeypatch.setattr(service.settings, "movie_asset_root", str(production_assets))
-    monkeypatch.setattr(service.settings, "movie_asset_extra_roots", "")
-    monkeypatch.setattr(service.settings, "dataset_root", str(tmp_path / "movienet"))
-
-    relative_frame = Path("tt0000001/frames/scene_001_frame_001.png")
-    eval_frame = Path(service.settings.eval_dataset_root) / "data" / relative_frame
-    eval_frame.parent.mkdir()
-    eval_frame.write_bytes(b"frame found only by the evaluation-specific lookup")
-    production_frame = production_assets / relative_frame
+    selected = tmp_path / "selected"
+    _write_dataset(selected)
+    content_path = selected / "data" / "tt0000001" / "content.json"
+    movie = json.loads(content_path.read_text(encoding="utf-8"))
+    movie["asset"]["asset_id"] = "movie_tt0000001"
+    movie["content"]["scenes"][0]["description"] = "所选目录的开场对话。"
+    content_path.write_text(json.dumps(movie, ensure_ascii=False), encoding="utf-8")
+    relative_frame = Path("data/tt0000001/frames/scene_001_frame_001.png")
+    default_frame = default_root / relative_frame
+    default_frame.parent.mkdir()
+    default_frame.write_bytes(b"frame from the default dataset")
+    selected_frame = selected / relative_frame
     expected_urls = []
-    if has_production_frames:
-        production_frame.parent.mkdir(parents=True)
-        production_content = production_frame.parent.parent / "content.json"
-        production_content.write_bytes((eval_frame.parent.parent / "content.json").read_bytes())
-        production_frame.write_bytes(b"frame resolved by production")
+    if has_selected_frame:
+        selected_frame.parent.mkdir()
+        selected_frame.write_bytes(b"frame from the selected dataset")
         expected_urls = ["data:image/png;base64," +
-                         base64.b64encode(production_frame.read_bytes()).decode("ascii")]
+                         base64.b64encode(selected_frame.read_bytes()).decode("ascii")]
+    if modalities == ["dialogue"]:
+        expected_urls = []
     sent = {}
 
     class RecordingModel(MockLLMClient):
@@ -1330,26 +1395,35 @@ def test_open_video_uses_production_frames_for_generation_judge_review_and_repla
 
     service._llm = service._review_client = RecordingModel()
     response = _open_start_run(client, movies={"mode": "custom", "ids": ["tt0000001"]},
-                               modalities=["video"])
+                               dataset_root=str(selected), modalities=modalities)
     assert response.status_code == 200, response.text
     run_id = response.json()["run_id"]
     assert _await_terminal(client, run_id, base=_OPEN)["status"] == "succeeded"
     _await_busy_released(service)
     meta = _await_file(client, run_id, "meta.json", base=_OPEN).json()
-    assert meta["modalities"] == ["dialogue", "script", "video"]
+    assert meta["modalities"] == (modalities or ["dialogue", "script", "video"])
+    assert service.settings.mtg_modalities == "script,dialogue,video"
+    if modalities == ["dialogue"]:
+        audit_dir = Path(service.settings.open_eval_output_root) / run_id / "audit"
+        audit = json.loads((audit_dir / "tt0000001.json").read_text(encoding="utf-8"))
+        assert audit["params"]["library_hint_count"] == 0
     for phase in (":scene-001-dir-", ":judge", ":t0-"):
         requests = [request for key, request in sent.items() if phase in key]
         assert requests, phase
         for urls, text in requests:
             assert urls == expected_urls, phase
-            assert "开场对话。" in text and "你好。" in text, phase
+            assert ("所选目录的开场对话。" in text) is (modalities is None), phase
+            assert "你好。" in text, phase
 
-    production_frame.unlink(missing_ok=True)
+    selected_frame.unlink(missing_ok=True)
     monkeypatch.setattr(service.settings, "mtg_modalities", "script")
     sent.clear()
     replay = service.rereview(run_id)
     assert replay["review_failed"] == 0
     assert [urls for urls, _ in sent.values()] == [expected_urls]
+    for _, text in sent.values():
+        assert ("所选目录的开场对话。" in text) is (modalities is None)
+        assert "你好。" in text
 
 
 def test_open_run_applies_same_generation_policy_as_a_production_task(client):
@@ -1454,7 +1528,7 @@ def test_open_run_end_to_end(client):
     # test_open_eval.py::test_history_summary_from_report 覆盖）
     rows = client.get(f"{_OPEN}/runs").json()
     mine = next(row for row in rows if row["run_id"] == run_id)
-    assert mine["status"] == "succeeded" and mine["dataset_id"] == "emotion"
+    assert mine["status"] == "succeeded" and mine["dataset_id"] is None
     assert {"pass_rate", "new_pass", "hit_pass", "new_ratio",
             "three_high"} <= set(mine)
 
@@ -1613,11 +1687,9 @@ def test_open_admin_403(client):
         lambda: client.get(f"{_OPEN}/dataset-root"),
         lambda: client.post(f"{_OPEN}/dataset-root",
                             json={"root": "/cache/MovieTags"}),
-        lambda: client.get(f"{_OPEN}/datasets"),
-        lambda: client.get(f"{_OPEN}/datasets/emotion/movies"),
+        lambda: client.get(f"{_OPEN}/movies"),
         lambda: client.post(f"{_OPEN}/runs",
-                            json={"dataset": "emotion",
-                                  "movies": {"mode": "all"}}),
+                            json={"movies": {"mode": "all"}}),
         lambda: client.get(f"{_OPEN}/runs"),
         lambda: client.get(f"{_OPEN}/runs/{run_id}"),
         lambda: client.post(f"{_OPEN}/runs/{run_id}/cancel"),
