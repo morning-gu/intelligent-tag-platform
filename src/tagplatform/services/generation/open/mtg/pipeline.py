@@ -1,4 +1,4 @@
-"""开放生成流水线：逐场逐目录 → 全片逐目录 → Judge 过滤 → 聚类、判重、对齐与取额。
+"""开放生成流水线：逐场逐目录 → 全片逐目录 → Judge 过滤 → 聚类、对齐、判重与取额。
 
 生成阶段来源和目录适用范围分别控制候选配额与最终挂载。每任务写一份审计 JSON，
 记录请求、候选、Judge 判决、聚类、语义判重、库内对齐和淘汰原因。生产执行器负责实际入库。
@@ -53,7 +53,9 @@ from tagplatform.services.generation.open.mtg.verify import build_verify_templat
 from tagplatform.services.generation.open.mtg.web_candidates import start_web_search
 from tagplatform.services.runs.protocol import generation_audit_root
 from tagplatform.services.tags.library import (
+    LibraryTag,
     SCOPE_CONTENT,
+    TagLibrary,
     library_index,
 )
 from tagplatform.services.tags.mounting import resolve_mount
@@ -83,7 +85,7 @@ logger = logging.getLogger(__name__)
 # v13 = Judge 与开放评测对齐统一三维评分标准：目录匹配融合进 semantics，
 #       标签价值改为内容呈现/内容搜索/内容推荐三方向打分并按标签种类加权聚合。
 # v14 = 明确场景证据归属和各维评分边界。
-MTG_VERSION = "mtg-v30-content-quota"
+MTG_VERSION = "mtg-v31-cluster-gate-before-dedup"
 
 # 单条证据保留的场景数（审核卡展示用，多了没意义）
 _MAX_EVIDENCE = 3
@@ -367,7 +369,7 @@ def _deduplicate_candidates(settings: Settings, spec: GenerationSpec, llm,
 def _align_and_verify_candidates(settings: Settings, spec: GenerationSpec, llm,
                                  embedder, library: list, accepted: list, *,
                                  candidate_vectors=None) -> tuple[dict[str, Alignment], dict, dict]:
-    """小节 5 前段：库内对齐分档 + 疑似对子 LLM 复核（结论只进排序与审计）。"""
+    """库内对齐分档 + 疑似对子 LLM 复核，确定可复用的库词。"""
     alignment: dict[str, Alignment] = {}
     verify_usage: dict = {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0}
     verify_trace: dict = {}
@@ -437,31 +439,52 @@ def _plan(alignment: dict[str, Alignment], settings: Settings,
     return item, same_name or replace_suspect
 
 
-def _mount_queue(accepted: list, plans: dict, alignment: dict[str, Alignment],
-                 library: list, tag_library):
-    """按最终挂载范围选取相似度口径，并按标签价值和相似度排序。"""
-    by_tag_id = {tag.tag_id: tag for tag in library}
-    entries = []
+def _mount_scope(candidate: MergedCandidate, plan: tuple[Alignment | None, bool],
+                 by_tag_id: dict[str, LibraryTag],
+                 tag_library: TagLibrary | None) -> tuple[str, LibraryTag | None]:
+    item, is_replace = plan
+    if is_replace and item is not None:
+        matched = by_tag_id.get(item.matched_tag_id)
+        return (matched.scope if matched is not None else SCOPE_CONTENT), matched
+    scope = tag_library.scope_of(candidate.dir_raw) if tag_library is not None else SCOPE_CONTENT
+    return scope, None
+
+
+def _filter_small_content_clusters(accepted: list, plans: dict, by_tag_id: dict,
+                                   tag_library, cluster_sizes: dict[str, int], dropped: list[dict]) -> list:
+    """按复用库词或新词所属目录的实际挂载范围检查簇大小。"""
+    kept = []
     for row in accepted:
         candidate = row[0]
-        item, is_replace = plans.get(candidate.tag, (None, False))
-        matched = by_tag_id.get(item.matched_tag_id) if is_replace and item else None
-        if matched is not None:
-            scope = matched.scope
-        elif is_replace or tag_library is None:
-            scope = SCOPE_CONTENT
-        else:
-            scope = tag_library.scope_of(candidate.dir_raw)
-        entries.append((row, scope, matched))
+        cluster_size = cluster_sizes.get(candidate.candidate_id)
+        if (candidate.source == "scene" and cluster_size is not None
+                and cluster_size < _MIN_CONTENT_CLUSTER_SIZE):
+            scope, _ = _mount_scope(candidate, plans[candidate.tag], by_tag_id, tag_library)
+            if scope == SCOPE_CONTENT:
+                dropped.append({
+                    "tag": candidate.tag, **_candidate_metadata(candidate), "target_type": scope,
+                    "cluster_size": cluster_size,
+                    "why": f"一阶段全片级挂载要求簇内至少 {_MIN_CONTENT_CLUSTER_SIZE} 个样本",
+                })
+                continue
+        kept.append(row)
+    return kept
+
+
+def _mount_queue(accepted: list, plans: dict, alignment: dict[str, Alignment],
+                 by_tag_id: dict, tag_library):
+    """按最终挂载范围选取相似度口径，并按标签价值和相似度排序。"""
+    entries = [(row, *_mount_scope(row[0], plans[row[0].tag], by_tag_id, tag_library))
+               for row in accepted]
     return sorted(entries, key=lambda entry: _rank_by_value_and_similarity(
         alignment, entry[0], exact_as_one=entry[1] != SCOPE_CONTENT,
     ))
 
 
-def _assign_tag_dirs(spec: GenerationSpec, contents, library: list,
+def _assign_tag_dirs(spec: GenerationSpec, contents, by_tag_id: dict,
                      tag_library, accepted: list, plans: dict, alignment: dict[str, Alignment],
                      dropped: list[dict],
-                     *, stage_limits: _GenerationLimits, cluster_sizes: dict[str, int],
+                     *, stage_limits: _GenerationLimits,
                      ) -> tuple[list[ProducedTag], list[dict], list[dict], list]:
     """解析挂载。逐目录生成仅对成功挂载且唯一的结果消耗阶段配额。"""
     tags: list[ProducedTag] = []
@@ -489,15 +512,6 @@ def _assign_tag_dirs(spec: GenerationSpec, contents, library: list,
                    verdict: dict | None) -> bool:
         nonlocal content_count
         metadata = _candidate_metadata(candidate)
-        cluster_size = cluster_sizes.get(candidate.candidate_id or "")
-        if (candidate.source == "scene" and tag.target_type == SCOPE_CONTENT
-                and cluster_size is not None and cluster_size < _MIN_CONTENT_CLUSTER_SIZE):
-            dropped.append({
-                "tag": candidate.tag, **metadata, "target_type": tag.target_type,
-                "cluster_size": cluster_size,
-                "why": f"一阶段全片级挂载要求簇内至少 {_MIN_CONTENT_CLUSTER_SIZE} 个样本",
-            })
-            return False
         mount = (tag.target_type, tag.target_id)
         key = (*mount, tag.origin, tag.tag_id or tag.tag_name)
         names = {normalize_key(candidate.tag), normalize_key(tag.tag_name)} - {""}
@@ -555,7 +569,7 @@ def _assign_tag_dirs(spec: GenerationSpec, contents, library: list,
         return True
 
     for (candidate, verdict, evidence), scope, matched in _mount_queue(
-            accepted, plans, alignment, library, tag_library):
+            accepted, plans, alignment, by_tag_id, tag_library):
         audit = {"tag": candidate.tag, **_candidate_metadata(candidate)}
         if not has_web and at_capacity(candidate, scope):
             truncated.append((candidate, verdict, evidence))
@@ -566,7 +580,7 @@ def _assign_tag_dirs(spec: GenerationSpec, contents, library: list,
         level = candidate.scope or "film"
         provenance = {"candidate_sources": [candidate.source],
                       "web_memes": [candidate.web_meme.model_dump()] if candidate.web_meme else []}
-        item, is_replace = plans.get(candidate.tag, (None, False))
+        item, is_replace = plans[candidate.tag]
         if is_replace and item is not None:
             mount = resolve_mount(scope, spec.asset_id, contents, evidence)
             if mount is None:
@@ -925,17 +939,23 @@ def _run_open_generation(spec: GenerationSpec, llm, embedder, judge_client,
     _audit_accepted("clustering", accepted)
     cluster_sizes = {cluster["representative"]: len(cluster["members"])
                      for cluster in clustering["clusters"]}
-    accepted, semantic_dedup = timed_stage(
-        "semantic_dedup", _deduplicate_candidates, settings, spec, llm, accepted, dropped)
-    _audit_accepted("semantic_dedup", accepted)
     alignment, verify_usage, verify_trace = timed_stage(
         "library_alignment", _align_and_verify_candidates, settings, spec, llm, embedder, library, accepted, candidate_vectors=candidate_vectors)
     plans = {candidate.tag: _plan(alignment, settings, candidate)
              for candidate, _, _ in accepted}
+    by_tag_id = {tag.tag_id: tag for tag in library}
+    accepted = _filter_small_content_clusters(
+        accepted, plans, by_tag_id, tag_library, cluster_sizes, dropped)
+    accepted, semantic_dedup = timed_stage(
+        "semantic_dedup", _deduplicate_candidates, settings, spec, llm, accepted, dropped)
+    _audit_accepted("semantic_dedup", accepted)
+    # 对齐分档仍按判重后参与挂载的候选计数。
+    surviving_names = {candidate.tag for candidate, _, _ in accepted}
+    alignment = {name: item for name, item in alignment.items() if name in surviving_names}
     tags, tag_rows, replacements, truncated = timed_stage(
-        "mount", _assign_tag_dirs, spec, contents, library, tag_library, accepted, plans,
+        "mount", _assign_tag_dirs, spec, contents, by_tag_id, tag_library, accepted, plans,
         alignment, dropped,
-        stage_limits=limits, cluster_sizes=cluster_sizes,
+        stage_limits=limits,
     )
     if detailed_audit_enabled():
         audit_stage("mount", count=len(tag_rows), tags=[dict(row) for row in tag_rows])

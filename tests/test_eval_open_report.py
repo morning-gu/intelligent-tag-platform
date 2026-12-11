@@ -393,8 +393,8 @@ def test_judge_funnel_separates_filter_and_dir_drops(tmp_path):
     assert funnel["final_keep_rate"] == 0.0
 
 
-@pytest.mark.parametrize("dedup_kept", [None, 3])
-def test_judge_funnel_counts_clustering_and_semantic_dedup_before_quota(tmp_path, dedup_kept):
+@pytest.mark.parametrize("dedup_input", [None, 4, 3])
+def test_judge_funnel_counts_clustering_and_semantic_dedup_before_quota(tmp_path, dedup_input):
     audit_dir = tmp_path / "audit"
     audit = {
         "runs": [{"items": 8}],
@@ -404,23 +404,25 @@ def test_judge_funnel_counts_clustering_and_semantic_dedup_before_quota(tmp_path
         "library": {"truncated": [{"tag": "3"}]},
         "accepted": [{"tag": "0"}, {"tag": "1"}, {"tag": "2"}],
     }
-    if dedup_kept is not None:
-        audit.update(semantic_dedup={"input": 4, "kept": dedup_kept, "status": "completed"},
-                     dropped=[{"tag": "6", "why": "语义判重淘汰"}],
+    if dedup_input is not None:
+        audit.update(semantic_dedup={"input": dedup_input, "kept": 3, "status": "completed"},
                      accepted=audit["accepted"][:2])
     _dump(audit_dir / "ttA.json", audit)
     report = assemble_open_report([_result("ttA")], _meta(done=1, total=1), audit_dir=audit_dir)
     funnel = report["judge"]["funnel"]
     assert funnel["judge_passed"] == 8
-    assert funnel["cluster_kept"] == 4 and funnel["cluster_keep_rate"] == 0.5
-    if dedup_kept is None:
+    cluster_kept = dedup_input if dedup_input is not None else 4
+    assert funnel["cluster_kept"] == cluster_kept
+    assert funnel["cluster_keep_rate"] == cluster_kept / 8
+    if dedup_input is None:
         assert "semantic_dedup_kept" not in funnel
         assert funnel["rank_kept"] == 3 and funnel["rank_keep_rate"] == 0.75
     else:
-        assert funnel["semantic_dedup_kept"] == 3 and funnel["semantic_dedup_keep_rate"] == 0.75
+        assert funnel["semantic_dedup_kept"] == 3
+        assert funnel["semantic_dedup_keep_rate"] == 3 / dedup_input
         assert funnel["rank_kept"] == 2 and funnel["rank_keep_rate"] == pytest.approx(2 / 3)
-        assert "- 聚类后保留率：4/8" in render_open_report_md(report)
-        assert "- 语义判重后保留率：3/4" in render_open_report_md(report)
+        assert f"- 聚类后保留率：{dedup_input}/8" in render_open_report_md(report)
+        assert f"- 语义判重后保留率：3/{dedup_input}" in render_open_report_md(report)
         assert "- 排序配额保留率：2/3" in render_open_report_md(report)
 
 

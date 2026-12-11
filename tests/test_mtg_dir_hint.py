@@ -271,6 +271,57 @@ def test_stage_one_cluster_gate_uses_catalog_tags_final_mount(
             (name, expected_mount, "catalog")]
 
 
+@pytest.mark.parametrize(("requested_dir", "stage_one"), [
+    ("细分题材", "替父寻仇"),
+    ("微观语义标签", "替父复仇"),
+])
+def test_small_content_cluster_cannot_displace_stage_two_in_semantic_dedup(
+        session, content_fixture, dir_settings, requested_dir, stage_one):
+    content = _scenes(content_fixture, 2)
+    scene_ids = [scene.scene_id for scene in content.content.scenes]
+    stage_two = "寻仇之路"
+    unrelated = "异域冒险"
+    dir_settings.open_library_verify_enabled = True
+    dir_settings.open_library_replace_enabled = True
+
+    def output(key, messages):
+        if key.startswith("film-"):
+            return _items((stage_two, unrelated), scenes=scene_ids)
+        return _items((stage_one,)) if requested_dir in _text(messages) else []
+
+    class Generator(_GenerationScript):
+        def complete(self, messages, run_id):
+            if run_id.endswith(":verify"):
+                assert f"{stage_one}｜复仇｜" in messages[0]["content"]
+                return _result({"results": [{"candidate": stage_one, "same": True}]})
+            if run_id.endswith(":semantic-dedup"):
+                candidates = {row["name"]: row["id"] for row in json.loads(messages[1]["content"])}
+                group = [candidates[stage_one], candidates[stage_two]] if stage_one in candidates else []
+                return _result({"groups": [group] if group else []})
+            return super().complete(messages, run_id)
+
+    class Judge:
+        def complete(self, messages, run_id):
+            response, names = _scored_labels(messages, run_id)
+            for row in response["reviews"]:
+                if names[row["id"]] == stage_one:
+                    row["value_scores"] = dict.fromkeys(("presentation", "search", "recommendation"), 4)
+            return _result(response)
+
+    policy = GenerationPolicy(dir_ids=["dir_theme", "dir_scene"])
+    spec = _spec(content, "cluster-before-dedup", policy)
+    out = OpenTagProducer().produce(spec, Generator(output), MOCK_EMBEDDER, judge_client=Judge())
+    assert {(tag.tag_name, tag.level, tag.target_type) for tag in out} == {
+        (stage_two, "film", "content"), (unrelated, "film", "content"),
+    }
+    report = _report(dir_settings, spec.run_id)
+    dedup = report["semantic_dedup"]
+    assert dedup["status"] == "completed" and dedup["input"] == dedup["kept"] == 2
+    dropped, = report["dropped"]
+    assert dropped["tag"] == stage_one and dropped["cluster_size"] == 1
+    assert dropped["target_type"] == "content"
+
+
 def test_content_collision_keeps_first_candidate_and_respects_directory_cap(
         session, content_fixture, dir_settings):
     extra_dirs = ["dir_extra_1", "dir_extra_2"]
