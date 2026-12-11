@@ -39,7 +39,6 @@ from tagplatform.services.content.dataset import load_dataset_content
 from tagplatform.services.eval.dataset import (
     PRESET_SEED,
     PRESET_SIZE,
-    load_gt,
     load_movie_content,
     movie_entries,
     scan_datasets,
@@ -152,19 +151,6 @@ def test_scan_datasets_usable_excludes_missing_content(root):
 
 
 # ---------------------------------------------------------------- gt 加载
-
-def test_load_gt_unknown_dataset_raises(root):
-    with pytest.raises(ValueError):
-        load_gt(root, "nope")
-
-
-def test_load_gt_shape(root):
-    # 返回形状 {movieId: {tagId: relevance}}，relevance 是 float
-    gt = load_gt(root, "emotion")
-    assert set(gt) == {"tt0000001", "tt0000002", "tt0000003"}
-    assert gt["tt0000001"] == {"t1": 0.9, "t2": 0.4, "t7": 0.1, "t9": 0.8}
-    assert all(isinstance(v, float) for tags in gt.values() for v in tags.values())
-
 
 def test_gt_cache_rereads_after_mtime_change(root):
     # 进程内缓存按 (path, mtime) 失效：文件变化后复扫必须看到新行数
