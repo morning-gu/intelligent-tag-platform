@@ -1,10 +1,15 @@
 // 闭环评测工作台（历史与报告优先 + 滑出抽屉新建评测）：
 // - 主画布直达「进行中状态条（活跃时）+ 评测历史 + 四标签页报告 / 实时进度明细」；
 // - 「新建评测」收进顶部按钮触发的滑出抽屉，不再占满首屏；
-// - 顶部路径胶囊支持随时切换数据集根。
+// - 顶部路径胶囊支持随时切换数据集根；
+// - 新建表单的 per-run 起跑配置（closed-run-config 2026-12）收进三折叠
+//   面板（召回/排序/置信度计算，默认收起），每项 extra 标注服务端缺省值
+//   （config-defaults 端点，失败降级占位不阻塞）；提交载荷剔除未填项
+//   （0/false 显式值保留），空组不进载荷。
 import {
   Alert,
   Button,
+  Collapse,
   Form,
   Input,
   InputNumber,
@@ -15,6 +20,7 @@ import {
   Radio,
   Select,
   Space,
+  Switch,
   Table,
   Tag,
   Typography,
@@ -27,6 +33,7 @@ import {
   cancelRun,
   deleteRun,
   getDatasetRoot,
+  getConfigDefaults,
   getReport,
   getRun,
   listDatasets,
@@ -34,7 +41,11 @@ import {
   listRuns,
   setDatasetRoot,
   startRun,
+  type ClosedConfigDefaults,
+  type ClosedConfidenceConfig,
   type ClosedEvalReport,
+  type ClosedRankingConfig,
+  type ClosedRecallConfig,
   type DatasetInfo,
   type MovieRef,
   type MovieSelection,
@@ -81,6 +92,140 @@ interface EvalFormValues {
   ids?: string[]
   concurrency?: number
   library_xlsx_path: string
+  // —— per-run 起跑配置（closed-run-config 2026-12）：平铺表单名沿
+  // movieMode/library_xlsx_path 先例，提交时映射成三分组请求对象 ——
+  // 召回组
+  recallMode?: 'per_dir' | 'global'
+  recallMultiplier?: number
+  recallPerDirCap?: number
+  batchSize?: number
+  frameBudget?: number
+  generateRecall?: boolean
+  // 排序组（三组权重各拆三个数值输入，提交拼 "a,b,c" 串）
+  maxTags?: number
+  selectionThreshold?: number
+  sfA?: number
+  sfB?: number
+  sfC?: number
+  gateThreshold?: number
+  eviA?: number
+  eviB?: number
+  eviC?: number
+  // 置信度组
+  confEnabled?: boolean
+  confA?: number
+  confB?: number
+  confC?: number
+  varianceTolerance?: number
+  fusionJ?: number
+}
+
+/** 帧预算三态语义（closed-run-config 2026-12）：>0 按时长取前 N 中帧、
+ * 0 纯文本臂、负 头/中/尾全量对照臂——三态都要能显式表达（不加 min）。 */
+const FRAME_BUDGET_HINT = '>0 按时长取前 N 中帧；0 纯文本；负 头/中/尾全量'
+
+/** 缺省角标降级文案：config-defaults 拉取失败时占位（不阻塞表单）。 */
+const DEFAULTS_FALLBACK_TEXT = '默认值以服务端为准'
+
+/** 递归剔除 undefined / null（per-run 配置载荷组装，Review Focus 3）：
+ * **0 与 false 是合法显式值必须保留**（frame_budget=0 纯文本臂、
+ * enabled=false 显式关——不得按 falsy 过滤）；空对象视作整组未填 →
+ * undefined（空组不进载荷，服务端全回落）。 */
+function pruneEmpty<T>(value: T): T | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value === 'object' && !Array.isArray(value)) {
+    const out: Record<string, unknown> = {}
+    for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+      const kept = pruneEmpty(child)
+      if (kept !== undefined) out[key] = kept
+    }
+    return Object.keys(out).length > 0 ? (out as T) : undefined
+  }
+  return value
+}
+
+/** 权重三元组 → 逗号串（"0.1,0.6,0.3" 款式，服务端 parse_weight_triple
+ * 按和归一）：任一缺失即整体视为未填（残填已被表单「全填或全空」校验
+ * 拦下，此处防御兜底——宁可不发也不发残串）。 */
+function joinWeightTriple(
+  a: number | null | undefined,
+  b: number | null | undefined,
+  c: number | null | undefined,
+): string | undefined {
+  if (a == null || b == null || c == null) return undefined
+  return `${a},${b},${c}`
+}
+
+/** 单键缺省角标：`默认 {值}（服务端）`；defaults 未就绪/加载失败 →
+ * 降级占位（表单照常可用）。 */
+function defaultBadge(
+  defaults: ClosedConfigDefaults | null,
+  key: keyof ClosedConfigDefaults,
+): string {
+  if (defaults === null) return DEFAULTS_FALLBACK_TEXT
+  return `默认 ${String(defaults[key])}（服务端）`
+}
+
+/** 权重三键缺省角标：`默认 {a} / {b} / {c}（服务端）`（端点逗号串拆开展示）。 */
+function weightsBadge(
+  defaults: ClosedConfigDefaults | null,
+  key: 'sf_weights' | 'evi_weights' | 'weights',
+): string {
+  if (defaults === null) return DEFAULTS_FALLBACK_TEXT
+  return `默认 ${defaults[key].split(',').map((s) => s.trim()).join(' / ')}（服务端）`
+}
+
+/** 权重三元组行（closed-run-config 2026-12）：三个 InputNumber 平铺表单名
+ * （sfA/sfB/sfC 等），提交拼 "a,b,c" 串；「全填或全空」校验挂首字段
+ * （dependencies 挂 peers 联动重校），残填错误经 noStyle 冒泡到外层
+ * Form.Item 单条显示并拦下提交（不发请求）。 */
+function WeightTripleItem({
+  label,
+  ariaPrefix,
+  extra,
+  names,
+}: {
+  label: string
+  ariaPrefix: string
+  extra: string
+  names: readonly [string, string, string]
+}) {
+  const [first, second, third] = names
+  const form = Form.useFormInstance<EvalFormValues>()
+  return (
+    <Form.Item label={`${label}（a / b / c）`} extra={extra}>
+      <div style={{ display: 'flex', gap: 8 }}>
+        <Form.Item
+          name={first}
+          noStyle
+          dependencies={[second, third]}
+          rules={[
+            {
+              validator: (_: unknown, value: number | null | undefined) => {
+                const filled = [
+                  value,
+                  form.getFieldValue(second),
+                  form.getFieldValue(third),
+                ].filter((v) => v !== undefined && v !== null).length
+                if (filled > 0 && filled < 3) {
+                  return Promise.reject(new Error('权重需三项全填或全空'))
+                }
+                return Promise.resolve()
+              },
+            },
+          ]}
+        >
+          <InputNumber aria-label={`${ariaPrefix} a`} min={0} step={0.05} style={{ width: '100%' }} />
+        </Form.Item>
+        <Form.Item name={second} noStyle>
+          <InputNumber aria-label={`${ariaPrefix} b`} min={0} step={0.05} style={{ width: '100%' }} />
+        </Form.Item>
+        <Form.Item name={third} noStyle>
+          <InputNumber aria-label={`${ariaPrefix} c`} min={0} step={0.05} style={{ width: '100%' }} />
+        </Form.Item>
+      </div>
+    </Form.Item>
+  )
 }
 
 function fmtMetric(v: number): string {
@@ -168,6 +313,8 @@ export default function ClosedEval() {
 
   const [createOpen, setCreateOpen] = useState(false)
   const [rootPopoverOpen, setRootPopoverOpen] = useState(false)
+  // per-run 配置缺省值（新建表单角标数据源；拉取失败 → null 降级占位）
+  const [configDefaults, setConfigDefaults] = useState<ClosedConfigDefaults | null>(null)
 
   const [activeRun, setActiveRun] = useState<RunStatus | null>(null)
   const [submitting, setSubmitting] = useState(false)
@@ -386,6 +533,24 @@ export default function ClosedEval() {
     }
   }, [datasetId, movieMode])
 
+  // 新建 Modal 打开时拉取配置缺省值（角标数据源；失败静默降级占位文案，
+  // 不阻塞表单——缺省值以服务端为准）
+  useEffect(() => {
+    if (!createOpen) return
+    let cancelled = false
+    void (async () => {
+      try {
+        const defaults = await getConfigDefaults()
+        if (!cancelled) setConfigDefaults(defaults ?? null)
+      } catch {
+        if (!cancelled) setConfigDefaults(null)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [createOpen])
+
   async function handleStart(values: EvalFormValues) {
     if (activeRun !== null) return
     const selection: MovieSelection =
@@ -402,6 +567,35 @@ export default function ClosedEval() {
     if (values.concurrency !== undefined && values.concurrency !== null) {
       req.concurrency = values.concurrency
     }
+    // per-run 三分组（closed-run-config 2026-12）：平铺表单值映射成分组
+    // 对象，undefined/null 剔除——**0 与 false 是合法显式值必须保留**
+    // （帧预算 0=纯文本臂、enabled=false 显式关，Review Focus 3）；权重
+    // 三项拼 "a,b,c" 串；空组整组不进载荷（服务端全回落）。Collapse 收起
+    // 不影响提交（面板展开过即字段常驻注册，值随提交）。
+    const recall = pruneEmpty<ClosedRecallConfig>({
+      recall_mode: values.recallMode,
+      recall_multiplier: values.recallMultiplier,
+      recall_per_dir_cap: values.recallPerDirCap,
+      batch_size: values.batchSize,
+      frame_budget: values.frameBudget,
+      generate_recall: values.generateRecall,
+    })
+    if (recall !== undefined) req.recall = recall
+    const ranking = pruneEmpty<ClosedRankingConfig>({
+      max_tags: values.maxTags,
+      selection_threshold: values.selectionThreshold,
+      sf_weights: joinWeightTriple(values.sfA, values.sfB, values.sfC),
+      gate_threshold: values.gateThreshold,
+      evi_weights: joinWeightTriple(values.eviA, values.eviB, values.eviC),
+    })
+    if (ranking !== undefined) req.ranking = ranking
+    const confidence = pruneEmpty<ClosedConfidenceConfig>({
+      enabled: values.confEnabled,
+      weights: joinWeightTriple(values.confA, values.confB, values.confC),
+      variance_tolerance: values.varianceTolerance,
+      fusion_j: values.fusionJ,
+    })
+    if (confidence !== undefined) req.confidence = confidence
     setSubmitting(true)
     setStartError(null)
     try {
@@ -651,7 +845,7 @@ export default function ClosedEval() {
       <Modal
         title="新建闭环评测"
         open={createOpen}
-        width={600}
+        width={720}
         footer={null}
         onCancel={() => setCreateOpen(false)}
       >
@@ -759,6 +953,192 @@ export default function ClosedEval() {
             <Form.Item name="concurrency" label="并发度" initialValue={4}>
               <InputNumber aria-label="并发度" min={1} style={{ width: '100%' }} />
             </Form.Item>
+            <Collapse
+              size="small"
+              items={[
+                {
+                  key: 'recall',
+                  label: '召回配置',
+                  children: (
+                    <>
+                      <Form.Item
+                        name="recallMode"
+                        label="召回模式"
+                        extra={defaultBadge(configDefaults, 'recall_mode')}
+                      >
+                        <Radio.Group
+                          aria-label="召回模式"
+                          options={[
+                            { value: 'per_dir', label: '分目录' },
+                            { value: 'global', label: '全局' },
+                          ]}
+                        />
+                      </Form.Item>
+                      <Form.Item
+                        name="recallMultiplier"
+                        label="召回倍率"
+                        extra={defaultBadge(configDefaults, 'recall_multiplier')}
+                      >
+                        <InputNumber
+                          aria-label="召回倍率"
+                          min={1}
+                          precision={0}
+                          style={{ width: '100%' }}
+                        />
+                      </Form.Item>
+                      <Form.Item
+                        name="recallPerDirCap"
+                        label="单目录召回上限"
+                        extra={defaultBadge(configDefaults, 'recall_per_dir_cap')}
+                      >
+                        <InputNumber
+                          aria-label="单目录召回上限"
+                          min={0}
+                          precision={0}
+                          style={{ width: '100%' }}
+                        />
+                      </Form.Item>
+                      <Form.Item
+                        name="batchSize"
+                        label="批次大小"
+                        extra={defaultBadge(configDefaults, 'batch_size')}
+                      >
+                        <InputNumber
+                          aria-label="批次大小"
+                          min={1}
+                          precision={0}
+                          style={{ width: '100%' }}
+                        />
+                      </Form.Item>
+                      <Form.Item
+                        name="frameBudget"
+                        label="帧预算"
+                        extra={`${FRAME_BUDGET_HINT} · ${defaultBadge(configDefaults, 'frame_budget')}`}
+                      >
+                        <InputNumber
+                          aria-label="帧预算"
+                          precision={0}
+                          style={{ width: '100%' }}
+                        />
+                      </Form.Item>
+                      <Form.Item
+                        name="generateRecall"
+                        label="生成式召回"
+                        extra={defaultBadge(configDefaults, 'generate_recall')}
+                        getValueProps={(value: boolean | undefined) => ({ checked: value ?? false })}
+                      >
+                        <Switch aria-label="生成式召回" />
+                      </Form.Item>
+                    </>
+                  ),
+                },
+                {
+                  key: 'ranking',
+                  label: '排序配置',
+                  children: (
+                    <>
+                      <Form.Item
+                        name="maxTags"
+                        label="全局输出上限"
+                        extra={defaultBadge(configDefaults, 'max_tags')}
+                      >
+                        <InputNumber
+                          aria-label="全局输出上限"
+                          min={0}
+                          precision={0}
+                          style={{ width: '100%' }}
+                        />
+                      </Form.Item>
+                      <Form.Item
+                        name="selectionThreshold"
+                        label="筛选阈值"
+                        extra={defaultBadge(configDefaults, 'selection_threshold')}
+                      >
+                        <InputNumber
+                          aria-label="筛选阈值"
+                          min={0}
+                          max={1}
+                          step={0.05}
+                          style={{ width: '100%' }}
+                        />
+                      </Form.Item>
+                      <WeightTripleItem
+                        label="Sf 权重"
+                        ariaPrefix="Sf 权重"
+                        extra={weightsBadge(configDefaults, 'sf_weights')}
+                        names={['sfA', 'sfB', 'sfC']}
+                      />
+                      <Form.Item
+                        name="gateThreshold"
+                        label="门控阈值"
+                        extra={defaultBadge(configDefaults, 'gate_threshold')}
+                      >
+                        <InputNumber
+                          aria-label="门控阈值"
+                          min={0}
+                          max={1}
+                          step={0.05}
+                          style={{ width: '100%' }}
+                        />
+                      </Form.Item>
+                      <WeightTripleItem
+                        label="证据权重"
+                        ariaPrefix="证据权重"
+                        extra={weightsBadge(configDefaults, 'evi_weights')}
+                        names={['eviA', 'eviB', 'eviC']}
+                      />
+                    </>
+                  ),
+                },
+                {
+                  key: 'confidence',
+                  label: '置信度计算配置',
+                  children: (
+                    <>
+                      <Form.Item
+                        name="confEnabled"
+                        label="启用置信度计算"
+                        extra={defaultBadge(configDefaults, 'enabled')}
+                        getValueProps={(value: boolean | undefined) => ({ checked: value ?? false })}
+                      >
+                        <Switch aria-label="启用置信度计算" />
+                      </Form.Item>
+                      <WeightTripleItem
+                        label="置信度权重"
+                        ariaPrefix="置信度权重"
+                        extra={weightsBadge(configDefaults, 'weights')}
+                        names={['confA', 'confB', 'confC']}
+                      />
+                      <Form.Item
+                        name="varianceTolerance"
+                        label="方差容忍度"
+                        extra={defaultBadge(configDefaults, 'variance_tolerance')}
+                      >
+                        <InputNumber
+                          aria-label="方差容忍度"
+                          min={0.01}
+                          step={0.05}
+                          style={{ width: '100%' }}
+                        />
+                      </Form.Item>
+                      <Form.Item
+                        name="fusionJ"
+                        label="融合系数（J）"
+                        extra={defaultBadge(configDefaults, 'fusion_j')}
+                      >
+                        <InputNumber
+                          aria-label="融合系数（J）"
+                          min={0}
+                          max={1}
+                          step={0.05}
+                          style={{ width: '100%' }}
+                        />
+                      </Form.Item>
+                    </>
+                  ),
+                },
+              ]}
+            />
             <Space wrap>
               <Button
                 type="primary"

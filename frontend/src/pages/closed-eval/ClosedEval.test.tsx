@@ -15,6 +15,11 @@
 // 进度明细视图（增补 2026-11-27）：running/interrupted 历史行点击与活跃卡
 // 按钮进入——横幅/轮询 refreshTick/终态末次拍入表后报告就绪切报告/404 写序
 // 窗口明细保留/双向互斥；明细表 stub 顶替。
+// per-run 起跑配置（closed-run-config 2026-12）：三折叠面板默认收起（内容
+// 懒渲染——未展开即未注册）；defaults 端点 Modal 打开时拉取作角标数据源、
+// 失败降级「默认值以服务端为准」不阻塞；帧预算 0 随载荷显式发出（0 与
+// false 是合法显式值，不得按 falsy 过滤——Review Focus 3）；未填分组不进
+// 载荷；Sf 权重三项拼串 "0.1,0.6,0.3"；权重残填被「全填或全空」校验拦下。
 // 注意：antd 对两个汉字的按钮自动插入空隙（"起跑"渲染为"起 跑"），按钮
 // 可访问名查询一律用宽容正则（与 ModelConfig 测试同理）。
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -26,6 +31,7 @@ import {
   cancelRun,
   deleteRun,
   getDatasetRoot,
+  getConfigDefaults,
   getReport,
   getRun,
   listDatasets,
@@ -33,6 +39,7 @@ import {
   listRuns,
   setDatasetRoot,
   startRun,
+  type ClosedConfigDefaults,
   type ClosedEvalReport,
   type DatasetInfo,
   type MovieRef,
@@ -54,6 +61,7 @@ vi.mock('../../api/eval', async (importOriginal) => {
     getReport: vi.fn(),
     getDatasetRoot: vi.fn(),
     setDatasetRoot: vi.fn(),
+    getConfigDefaults: vi.fn(),
   }
 })
 
@@ -81,6 +89,7 @@ const mockedDeleteRun = vi.mocked(deleteRun)
 const mockedGetReport = vi.mocked(getReport)
 const mockedGetDatasetRoot = vi.mocked(getDatasetRoot)
 const mockedSetDatasetRoot = vi.mocked(setDatasetRoot)
+const mockedGetConfigDefaults = vi.mocked(getConfigDefaults)
 const mockedMovieTable = vi.mocked(ClosedEvalMovieTable)
 
 // ---------- 夹具（与后端 DatasetInfoOut / MovieRefOut / RunSummaryOut / RunStateOut 契约同形） ----------
@@ -281,6 +290,27 @@ const REPORT = {
   note: 'genome relevance 是模型输出非人工标注',
 } as unknown as ClosedEvalReport
 
+/** per-run 起跑配置缺省值夹具（与后端 resolve_eval_config 的评测缺省形态
+ * 一致：enabled=false 是 D1 裁决、sf/gate/max_tags 取常量；三组权重为
+ * 归一最短十进制逗号串）。 */
+const CONFIG_DEFAULTS: ClosedConfigDefaults = {
+  recall_mode: 'per_dir',
+  recall_multiplier: 5,
+  recall_per_dir_cap: 50,
+  batch_size: 5,
+  frame_budget: 10,
+  generate_recall: false,
+  max_tags: 10,
+  selection_threshold: 0.5,
+  sf_weights: '0.2,0.5,0.3',
+  gate_threshold: 0.75,
+  evi_weights: '0.3,0.3,0.4',
+  enabled: false,
+  weights: '0.45,0.3,0.25',
+  variance_tolerance: 0.2,
+  fusion_j: 0.5,
+}
+
 // ---------- mock 装配与查询辅助 ----------
 
 /** 无活跃 run 的常规桩：数据集与历史齐备。 */
@@ -314,6 +344,11 @@ function openRootPopover() {
   fireEvent.click(screen.getByRole('button', { name: '切换目录' }))
 }
 
+/** 展开 per-run 配置折叠面板（Collapse 头部为 role=button 的折叠头）。 */
+function expandConfigPanel(title: string) {
+  fireEvent.click(screen.getByRole('button', { name: title }))
+}
+
 /** 选中数据集下拉第一项（打开下拉 → 按 title 定位点击，与 GenerationTasks
  * 测试的 antd v6 下拉交互方式一致）。 */
 async function selectDataset(title: string) {
@@ -344,6 +379,7 @@ beforeEach(() => {
   mockedGetReport.mockReset()
   mockedGetDatasetRoot.mockReset()
   mockedSetDatasetRoot.mockReset()
+  mockedGetConfigDefaults.mockReset()
   localStorage.clear()
 })
 
@@ -653,6 +689,202 @@ describe('ClosedEval 闭环评测页', () => {
     })
     expect(screen.queryByTitle('铁道游击队')).not.toBeInTheDocument()
     expect(screen.queryByTitle('芙蓉镇')).not.toBeInTheDocument()
+  })
+
+  // ---------- per-run 起跑配置（closed-run-config 2026-12） ----------
+
+  it('创建表单：三折叠面板默认收起，展开召回面板见 6 控件与默认值角标', async () => {
+    mockIdleApis()
+    mockedGetConfigDefaults.mockResolvedValue(CONFIG_DEFAULTS)
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+    openNewEvalDrawer()
+
+    // 三面板头就位、默认收起（内容懒渲染——未展开即未挂载，字段未注册）
+    const recallHeader = await screen.findByRole('button', { name: '召回配置' })
+    const rankingHeader = screen.getByRole('button', { name: '排序配置' })
+    const confidenceHeader = screen.getByRole('button', { name: '置信度计算配置' })
+    expect(recallHeader).toHaveAttribute('aria-expanded', 'false')
+    expect(rankingHeader).toHaveAttribute('aria-expanded', 'false')
+    expect(confidenceHeader).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('radio', { name: '分目录' })).not.toBeInTheDocument()
+    // Modal 打开时拉取缺省值端点（角标数据源）
+    await waitFor(() => expect(mockedGetConfigDefaults).toHaveBeenCalledTimes(1))
+
+    // 展开召回面板：6 控件就位（模式 Radio + 4 数值 + 生成腿开关）
+    fireEvent.click(recallHeader)
+    expect(await screen.findByRole('radio', { name: '分目录' })).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: '全局' })).toBeInTheDocument()
+    expect(screen.getByRole('spinbutton', { name: '召回倍率' })).toBeInTheDocument()
+    expect(screen.getByRole('spinbutton', { name: '单目录召回上限' })).toBeInTheDocument()
+    expect(screen.getByRole('spinbutton', { name: '批次大小' })).toBeInTheDocument()
+    expect(screen.getByRole('spinbutton', { name: '帧预算' })).toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: '生成式召回' })).toBeInTheDocument()
+
+    // 默认值角标（config-defaults 端点数据；召回倍率与批次大小同为 5 → 两条）
+    expect(await screen.findByText('默认 per_dir（服务端）')).toBeInTheDocument()
+    expect(screen.getAllByText('默认 5（服务端）')).toHaveLength(2)
+    expect(screen.getByText('默认 50（服务端）')).toBeInTheDocument()
+    expect(screen.getByText(/默认 10（服务端）/)).toBeInTheDocument()  // 帧预算（与三态提示同排）
+    expect(screen.getByText('默认 false（服务端）')).toBeInTheDocument()  // 生成式召回
+    // 帧预算三态语义提示（>0 前N中帧 / 0 纯文本 / 负 头中尾全量）
+    expect(screen.getByText(/按时长取前 N 中帧/)).toBeInTheDocument()
+  })
+
+  it('起跑：帧预算填 0 随载荷发出（0 是合法显式值，不得按 falsy 过滤）', async () => {
+    mockIdleApis()
+    mockedStartRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
+    // 本用例只断言载荷：受理后的立即首拉给终态，轮询即止
+    mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+
+    await selectDataset('genome-scores')
+    await fillStartPaths()
+    // 展开召回面板，帧预算显式填 0（纯文本臂）——Review Focus 3
+    expandConfigPanel('召回配置')
+    fireEvent.change(await screen.findByRole('spinbutton', { name: '帧预算' }), {
+      target: { value: '0' },
+    })
+    // 再收起面板——Collapse 折叠态不影响提交（展开过即字段常驻注册，值随提交）
+    expandConfigPanel('召回配置')
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: '召回配置' })).toHaveAttribute(
+        'aria-expanded',
+        'false',
+      ))
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+
+    await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
+    // 严格深比较：recall 组只含 frame_budget: 0，无 ranking/confidence 键
+    expect(mockedStartRun).toHaveBeenCalledWith({
+      dataset: 'genome-scores',
+      movies: { mode: 'preset30' },
+      concurrency: 4,
+      library_xlsx_path: '/cache/library.xlsx',
+      dataset_root: '/cache/MovieTags',
+      recall: { frame_budget: 0 },
+    })
+  })
+
+  it('起跑：未填分组不进载荷（三面板展开但不填 → 无 recall/ranking/confidence 键）', async () => {
+    mockIdleApis()
+    mockedStartRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
+    mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+
+    await selectDataset('genome-scores')
+    await fillStartPaths()
+    // 三面板全部展开（字段注册但全部留空）——空组不进载荷，服务端全回落
+    expandConfigPanel('召回配置')
+    expandConfigPanel('排序配置')
+    expandConfigPanel('置信度计算配置')
+    await screen.findByRole('spinbutton', { name: '帧预算' })
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+
+    await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
+    expect(mockedStartRun).toHaveBeenCalledWith({
+      dataset: 'genome-scores',
+      movies: { mode: 'preset30' },
+      concurrency: 4,
+      library_xlsx_path: '/cache/library.xlsx',
+      dataset_root: '/cache/MovieTags',
+    })
+  })
+
+  it('起跑：置信度开关打开 → 载荷 confidence.enabled 为 true', async () => {
+    mockIdleApis()
+    mockedStartRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
+    mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+
+    await selectDataset('genome-scores')
+    await fillStartPaths()
+    expandConfigPanel('置信度计算配置')
+    fireEvent.click(await screen.findByRole('switch', { name: '启用置信度计算' }))
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+
+    await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
+    expect(mockedStartRun).toHaveBeenCalledWith({
+      dataset: 'genome-scores',
+      movies: { mode: 'preset30' },
+      concurrency: 4,
+      library_xlsx_path: '/cache/library.xlsx',
+      dataset_root: '/cache/MovieTags',
+      confidence: { enabled: true },
+    })
+  })
+
+  it('起跑：Sf 权重三项拼串进载荷（0.1 / 0.6 / 0.3 → "0.1,0.6,0.3"）', async () => {
+    mockIdleApis()
+    mockedStartRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
+    mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+
+    await selectDataset('genome-scores')
+    await fillStartPaths()
+    expandConfigPanel('排序配置')
+    fireEvent.change(await screen.findByRole('spinbutton', { name: 'Sf 权重 a' }), {
+      target: { value: '0.1' },
+    })
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Sf 权重 b' }), {
+      target: { value: '0.6' },
+    })
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Sf 权重 c' }), {
+      target: { value: '0.3' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+
+    await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
+    expect(mockedStartRun).toHaveBeenCalledWith({
+      dataset: 'genome-scores',
+      movies: { mode: 'preset30' },
+      concurrency: 4,
+      library_xlsx_path: '/cache/library.xlsx',
+      dataset_root: '/cache/MovieTags',
+      ranking: { sf_weights: '0.1,0.6,0.3' },
+    })
+  })
+
+  it('权重残填被拦：只填 a 不填 b/c → 表单校验错误、不发请求', async () => {
+    mockIdleApis()
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+
+    await selectDataset('genome-scores')
+    await fillStartPaths()
+    expandConfigPanel('排序配置')
+    fireEvent.change(await screen.findByRole('spinbutton', { name: 'Sf 权重 a' }), {
+      target: { value: '0.1' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+
+    // 「全填或全空」校验拦下：错误文案在权重行显示，startRun 未被调用
+    expect(await screen.findByText('权重需三项全填或全空')).toBeInTheDocument()
+    expect(mockedStartRun).not.toHaveBeenCalled()
+  })
+
+  it('defaults 拉取失败：角标降级「默认值以服务端为准」，表单不阻塞可起跑', async () => {
+    mockIdleApis()
+    mockedGetConfigDefaults.mockRejectedValue(new ApiError(500, '后端不可用'))
+    mockedStartRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
+    mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+    openNewEvalDrawer()
+
+    expandConfigPanel('召回配置')
+    // 角标降级为占位文案（不抛错、不阻塞表单）
+    expect((await screen.findAllByText('默认值以服务端为准')).length).toBeGreaterThan(0)
+
+    // 表单照常可用：选片 + 起跑成功
+    await selectDataset('genome-scores')
+    await fillStartPaths()
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+    await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
   })
 
   it('活跃 run 时起跑禁用+提示（挂载从历史发现 → getRun 接管轮询）', async () => {

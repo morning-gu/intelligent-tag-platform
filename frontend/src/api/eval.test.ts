@@ -6,17 +6,22 @@
 // tagplatform/api/routers/eval.py 的 Pydantic 模型、closed_eval 的
 // report.json 结构对齐（None → null 口径；DatasetInfo 不含交集键——
 // 数据集=gt 文件，列表零库依赖）。
+// per-run 起跑配置（closed-run-config 2026-12）：config-defaults 15 键
+// flat 端点（权重为归一逗号串）与三分组请求载荷序列化（0/false 显式值
+// 保留——不得按 falsy 过滤）。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiFetch } from './client'
 import {
   cancelRun,
   fileUrl,
+  getConfigDefaults,
   getReport,
   getRun,
   listDatasets,
   listMovies,
   listRuns,
   startRun,
+  type ClosedConfigDefaults,
   type ClosedEvalReport,
   type DatasetInfo,
   type StartRunRequest,
@@ -179,6 +184,59 @@ describe('起跑/取消端点契约', () => {
       { method: 'POST' },
     )
     expect(result).toEqual({ ok: true })
+  })
+})
+
+describe('per-run 起跑配置契约（closed-run-config 2026-12）', () => {
+  it('getConfigDefaults：GET /api/v1/eval/closed/config-defaults（15 键 flat，权重为归一逗号串）', async () => {
+    // 夹具按 ClosedConfigDefaults 类型直接钉形（15 键键名与起跑请求三分组
+    // 字段一致；enabled 映射 confidence 缺省 false——D1 裁决；三组权重为
+    // 归一最短十进制串 "0.2,0.5,0.3" 款式。增删键/改名会让此处编译失败
+    // ——契约即文档，同 listDatasets 夹具模式）
+    const defaults: ClosedConfigDefaults = {
+      recall_mode: 'per_dir',
+      recall_multiplier: 5,
+      recall_per_dir_cap: 50,
+      batch_size: 5,
+      frame_budget: 10,
+      generate_recall: false,
+      max_tags: 10,
+      selection_threshold: 0.5,
+      sf_weights: '0.2,0.5,0.3',
+      gate_threshold: 0.75,
+      evi_weights: '0.3,0.3,0.4',
+      enabled: false,
+      weights: '0.45,0.3,0.25',
+      variance_tolerance: 0.2,
+      fusion_j: 0.5,
+    }
+    mockedApiFetch.mockResolvedValue(defaults as never)
+
+    const got = await getConfigDefaults()
+
+    expect(mockedApiFetch).toHaveBeenCalledWith('/api/v1/eval/closed/config-defaults')
+    expect(got).toEqual(defaults)
+  })
+
+  it('startRun：三分组 per-run 配置随载荷 JSON 序列化（0/false 显式值保留）', async () => {
+    mockedApiFetch.mockResolvedValue({ run_id: 'run-1' } as never)
+    // recall.frame_budget=0（纯文本臂）与 confidence.enabled=false（显式关）
+    // 是合法显式值——载荷原样序列化，不得按 falsy 过滤（Review Focus 3）
+    const req: StartRunRequest = {
+      dataset: 'movie-tags-silver',
+      movies: { mode: 'preset30' },
+      library_xlsx_path: '/cache/library.xlsx',
+      recall: { recall_mode: 'global', frame_budget: 0 },
+      ranking: { sf_weights: '0.1,0.6,0.3', gate_threshold: 0.5 },
+      confidence: { enabled: false },
+    }
+
+    await startRun(req)
+
+    expect(mockedApiFetch).toHaveBeenCalledWith('/api/v1/eval/closed/runs', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    })
   })
 })
 
