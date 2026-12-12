@@ -282,6 +282,7 @@ describe('getReport 报告契约（report.json 形状，schema v2）', () => {
         llm_model: 'qwen3.8-27b',
         embedding_model: 'bge-m3',
         prompt_version: 'v3',
+        input_modality: 'plot_dialogue_frame',
         library_version: '2026-11-20',
         dataset_id: 'movie-tags-silver',
         gt_sha8: '1a2b3c4d',

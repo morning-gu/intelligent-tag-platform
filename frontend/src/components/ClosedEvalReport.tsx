@@ -41,6 +41,13 @@ interface ReportParams {
 
 const DOWNLOADS: EvalFileName[] = ['report.md', 'metrics.csv', 'raw_results.json']
 
+// 消融档位（2027-01）的中文展示名；null / 未知值 → 原样或暂无
+const MODALITY_LABELS: Record<string, string> = {
+  plot: '剧情',
+  plot_dialogue: '剧情+台词',
+  plot_dialogue_frame: '剧情+台词+关键帧',
+}
+
 const COVERAGE_BUCKETS = [
   { label: '[0,0.2)', lo: 0, hi: 0.2 },
   { label: '[0.2,0.4)', lo: 0.2, hi: 0.4 },
@@ -539,7 +546,7 @@ export default function ClosedEvalReport({
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                       <span>{report.note}</span>
                       <Typography.Text type="secondary" style={{ fontSize: 12 }} data-testid="calibre">
-                        {`模型 ${calibre.llm_model} · 向量 ${calibre.embedding_model} · prompt ${naText(calibre.prompt_version)} · 词库 ${naText(calibre.library_version)} · 数据集 ${naText(calibre.dataset_id)} · GT ${naText(calibre.gt_sha8)}`}
+                        {`模型 ${calibre.llm_model} · 向量 ${calibre.embedding_model} · prompt ${naText(calibre.prompt_version)} · 输入档位 ${calibre.input_modality == null ? '暂无' : MODALITY_LABELS[calibre.input_modality] ?? calibre.input_modality} · 词库 ${naText(calibre.library_version)} · 数据集 ${naText(calibre.dataset_id)} · GT ${naText(calibre.gt_sha8)}`}
                       </Typography.Text>
                     </div>
                   }

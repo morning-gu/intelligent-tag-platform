@@ -23,7 +23,9 @@ from tagplatform.capabilities.prompts.templates import (
     CLOSED_ASSEMBLY_NOTE, CLOSED_CONFIDENCE_ASSETS_NOTE,
     CLOSED_CONFIDENCE_CCONS_NOTE,
     CLOSED_CONFIDENCE_CMOD_NOTE, CLOSED_CONFIDENCE_CVER_NOTE,
-    CLOSED_RETRY_HINT, CLOSED_TEMPLATE_TEXT, CLOSED_VERIFICATION_PROMPT,
+    CLOSED_RETRY_HINT, CLOSED_RETRY_HINT_NO_FRAME,
+    CLOSED_TEMPLATE_NO_FRAME_TEXT, CLOSED_TEMPLATE_TEXT,
+    CLOSED_VERIFICATION_PROMPT,
 )
 
 
@@ -38,7 +40,11 @@ def list_prompt_registry() -> list[dict]:
             "title": "闭环生成",
             "items": [
                 {"name": "CLOSED_TEMPLATE_TEXT", "text": CLOSED_TEMPLATE_TEXT},
+                {"name": "CLOSED_TEMPLATE_NO_FRAME_TEXT",
+                 "text": CLOSED_TEMPLATE_NO_FRAME_TEXT},
                 {"name": "CLOSED_RETRY_HINT", "text": CLOSED_RETRY_HINT},
+                {"name": "CLOSED_RETRY_HINT_NO_FRAME",
+                 "text": CLOSED_RETRY_HINT_NO_FRAME},
                 {"name": "CLOSED_VERIFICATION_PROMPT",
                  "text": CLOSED_VERIFICATION_PROMPT},
                 {"name": "CLOSED_ASSEMBLY_NOTE", "text": CLOSED_ASSEMBLY_NOTE},

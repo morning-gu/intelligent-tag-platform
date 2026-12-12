@@ -37,6 +37,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from tagplatform.capabilities.prompts import get_prompt, render_prompt
+from tagplatform.capabilities.prompts.templates import CLOSED_TEMPLATE_NO_FRAME_TEXT
 from tagplatform.services.tags.library import TagLibrary, try_load_library
 from tagplatform.schemas import ContentJSON
 from tagplatform.schemas.generation import OpenGenerationBatch
@@ -60,6 +61,45 @@ _MAX_DIALOGUE_LINES = 3
 _MAX_AUDIO_EVENTS = 2
 _MAX_CHARACTER_EMOTIONS = 6
 
+# 消融实验（2027-01）的合法输入档位：None = 全量档（现行为，无
+# input_modalities 参数语义）；集合仅允许这三元素。
+_INPUT_MODALITY_ELEMENTS = frozenset({"plot", "dialogue", "frame"})
+_INPUT_MODALITY_TIERS: tuple[frozenset[str], ...] = (
+    frozenset({"plot"}),                        # 剧情
+    frozenset({"plot", "dialogue"}),            # 剧情+台词
+    frozenset({"plot", "dialogue", "frame"}),    # 全量
+)
+
+
+def _normalize_modalities(input_modalities) -> frozenset[str] | None:
+    """输入档位归一与校验（None = 全量现行为；集合 → 三个合法档之一）。
+
+    未知元素 / 空集 / 不在三个合法档里的组合（如 {"frame"} 缺剧情）按
+    ValueError 显式失败——消融口径只有三档，不静默收编。返回 None 表示
+    全量档，其余返回原集合（set/frozenset/list 均可传入）。
+    """
+    if input_modalities is None:
+        return None
+    modalities = frozenset(input_modalities)
+    unknown = modalities - _INPUT_MODALITY_ELEMENTS
+    if unknown:
+        raise ValueError(
+            f"input_modalities 含未知元素：{sorted(unknown)}"
+            f"（合法元素：{sorted(_INPUT_MODALITY_ELEMENTS)}）")
+    if modalities not in _INPUT_MODALITY_TIERS:
+        raise ValueError(
+            f"input_modalities 必须是三个消融档位之一："
+            f"{[sorted(t) for t in _INPUT_MODALITY_TIERS]}（收到 "
+            f"{sorted(modalities)}）")
+    return modalities
+
+
+def _modalities_or_full(
+    spec_modalities: frozenset[str] | None,
+) -> frozenset[str]:
+    """spec 上的档位（None = 全量）→ 全量集合（判 'dialogue'/'frame' 用）。"""
+    return spec_modalities or frozenset({"plot", "dialogue", "frame"})
+
 
 def _render_cast_line(content: ContentJSON) -> str | None:
     """角色表 → 单行 "人物：..."（无角色返回 None，保证老数据渲染逐字不变）。"""
@@ -73,18 +113,24 @@ def _render_cast_line(content: ContentJSON) -> str | None:
     return "人物：" + "、".join(names)
 
 
-def _render_scene_details(scene) -> list[str]:
+def _render_scene_details(scene, *,
+                          include_dialogue: bool = True) -> list[str]:
     """单场景的上游扩展明细（氛围 / 地点 / 声音 / 台词）。
 
     缩进行、不以 "- " 开头：与场景行 `- {scene_id} [start-end] desc` 的
     解析契约（llm/mock.py _SCENE_LINE_RE）天然互斥，不会污染证据解析。
+
+    include_dialogue=False（消融剧情档）：滤除台词行，且台词情绪回推
+    一并关闭——台词是回推的**唯一来源**，档位语义下不该再让台词内容
+    （文字或情绪）渗进剧情文本；氛围/人物情绪/地点/音乐/声音与场景行
+    照常保留（它们来自场景本身的感知描述，不是台词）。
     """
     lines: list[str] = []
     if scene.emotions:
         lines.append("  氛围：" + "、".join(scene.emotions))
     emotions = [f"{ce.character}（{ce.emotion}）"
                 for ce in scene.character_emotions[:_MAX_CHARACTER_EMOTIONS]]
-    if not emotions:
+    if not emotions and include_dialogue:
         # 严格贴模板的内容里没有场景级人物情绪：从台词情绪回推，别让标签丢掉
         # 这条证据（沉默角色仍拿不到，这是模板的建模边界）
         seen: set[str] = set()
@@ -104,15 +150,17 @@ def _render_scene_details(scene) -> list[str]:
         lines.append(f"  音乐：{scene.background_music}")
     for event in scene.audio_events[:_MAX_AUDIO_EVENTS]:
         lines.append(f"  声音：{event.description}")
-    for dialogue in scene.dialogues[:_MAX_DIALOGUE_LINES]:
-        tone = ""
-        if dialogue.emotion and dialogue.emotion.text_emotion:
-            tone = f"（{dialogue.emotion.text_emotion}）"
-        lines.append(f"  台词：{dialogue.speaker}{tone}：{dialogue.text}")
+    if include_dialogue:
+        for dialogue in scene.dialogues[:_MAX_DIALOGUE_LINES]:
+            tone = ""
+            if dialogue.emotion and dialogue.emotion.text_emotion:
+                tone = f"（{dialogue.emotion.text_emotion}）"
+            lines.append(f"  台词：{dialogue.speaker}{tone}：{dialogue.text}")
     return lines
 
 
-def _render_content_text(content: ContentJSON) -> str:
+def _render_content_text(content: ContentJSON, *,
+                         include_dialogue: bool = True) -> str:
     """内容 JSON → prompt 的 content 文本（两模式共用，格式计划钉死）。
 
     首行《标题》与摘要行，其后每场景一行：
@@ -125,6 +173,10 @@ def _render_content_text(content: ContentJSON) -> str:
     缩进的明细行（氛围/地点/声音/台词）。老数据（无角色/情绪/音频/台词）
     渲染结果与扩展前逐字一致——场景行格式是 MockLLM 证据解析的契约，
     不能改。
+
+    include_dialogue=False（消融剧情档）：明细行滤除台词行、关台词情绪
+    回推（_render_scene_details 同名参数语义）；include_dialogue=True 时
+    输出与旧签名调用逐字一致（默认值即旧行为）。
     """
     parts: list[str] = [f"《{content.asset.title}》",
                         f"摘要：{content.content.summary}"]
@@ -136,7 +188,8 @@ def _render_content_text(content: ContentJSON) -> str:
             f"- {scene.scene_id}"
             f" [{scene.time_range.start_ms}-{scene.time_range.end_ms}]"
             f" {scene.description}")
-        parts.extend(_render_scene_details(scene))
+        parts.extend(_render_scene_details(
+            scene, include_dialogue=include_dialogue))
     return "\n".join(parts)
 
 
@@ -193,20 +246,38 @@ def load_assembly_context(mode: str, policy_json: str = "",
 
 def build_spec(context: AssemblyContext, *, content: ContentJSON,
                task_id: str, asset_id: str, run_id: str,
-               asset_dir: Path | None = None) -> GenerationSpec:
+               asset_dir: Path | None = None,
+               input_modalities=None) -> GenerationSpec:
     """装配第二级：context + 单片内容 → GenerationSpec（纯内存，零 DB）。
 
     prompt_text 进 spec 规则沿用现状：builds_prompt=True 的生产器传空串
     （自拼 prompt），其余用 context.prompt_text（模板原文）渲染 content
     文本。评测干跑循环只进本函数——起跑装配后变更 DB 库行不影响产出
     （快照语义，Review Focus #4 的结构保证）。
+
+    input_modalities（消融档位，2027-01）：None = 全量（现行为，三模态
+    全渲染 + registry 模板）。frozenset（或任意可 frozenset() 的集合）须
+    为三个合法档之一：{"plot"}（剧情——滤台词行、关台词情绪回推）、
+    {"plot","dialogue"}（剧情+台词——同全量文本，但无帧两栏契约）、
+    {"plot","dialogue","frame"}（全量）。归一与校验在**本函数**，
+    GenerationSpec 只携带（None 透传）；"frame" not in 时改用两栏模板
+        常量 CLOSED_TEMPLATE_NO_FRAME_TEXT 渲染（不经 get_prompt——registry
+    按 mode 取单模板，消融档不是新 mode）。
     """
+    modalities = _normalize_modalities(input_modalities)
     prompt_text = ""
     if not context.producer.builds_prompt:
+        include_dialogue = "dialogue" in _modalities_or_full(modalities)
+        no_frame = (modalities is not None
+                    and "frame" not in modalities)
+        template = (CLOSED_TEMPLATE_NO_FRAME_TEXT if no_frame
+                    else context.prompt_text)
         prompt_text = render_prompt(
-            context.prompt_text, content=_render_content_text(content))
+            template, content=_render_content_text(
+                content, include_dialogue=include_dialogue))
     return GenerationSpec(
         task_id=task_id, asset_id=asset_id, content=content,
         policy=context.policy, prompt_text=prompt_text, run_id=run_id,
         library=context.library, asset_dir=asset_dir,
+        input_modalities=modalities,
     )

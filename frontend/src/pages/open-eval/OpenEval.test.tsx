@@ -170,6 +170,7 @@ const CLOSED_RUNNING_SUMMARY: RunSummary = {
   started_at: '2026-11-21T09:00:00',
   finished_at: null,
   error: null,
+  input_modality: 'plot_dialogue_frame',
   // 记录行五指标（schema v2）：运行中无报告 → 全 null（None≠0「暂无」）
   p10: null,
   r10: null,
