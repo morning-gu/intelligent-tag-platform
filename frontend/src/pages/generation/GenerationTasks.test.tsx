@@ -718,7 +718,7 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
     fireEvent.click((await screen.findByText('教父')).closest('tr')!)
     const detailSection = await screen.findByLabelText('任务详情')
     // 标签展示：联网搜索不展示粒度/相关度/置信度三列（无置信度计算与相似度对齐口径）
-    const tagsTab = await within(detailSection).findByRole('tab', { name: /标签展示/ })
+    await within(detailSection).findByRole('tab', { name: /标签展示/ })
     expect(within(detailSection).getByText('第45届奥斯卡最佳影片奖')).toBeInTheDocument()
     expect(within(detailSection).queryByRole('columnheader', { name: '粒度' })).not.toBeInTheDocument()
     expect(within(detailSection).queryByRole('columnheader', { name: '相关度' })).not.toBeInTheDocument()

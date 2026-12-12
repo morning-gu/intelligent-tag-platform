@@ -45,9 +45,11 @@ settings=None)` 全 keyword-only；produce 无 settings kwarg——settings
 
 历史扫描：`history()` 扫 `websearch_eval_output_root/*/meta.json` 出
 历史行：meta.status=running 且不在进程内注册表 → interrupted（进程死亡
-在磁盘上可辨认）；五摘要键（awards / sources / new_ratio /
-confidence_with_hits / avg_per_movie）由 websearch_report.
-_read_websearch_summary 读该 run 的 report.json（缺失全 None，宁缺勿假）。
+在磁盘上可辨认）；摘要键（awards / sources / new_ratio /
+confidence_with_hits / avg_per_movie + GT 三键 gt_precision / gt_recall /
+gt_f1）由 websearch_report._read_websearch_summary 读该 run 的
+report.json（缺失全 None，宁缺勿假；v1 旧报告经 orchestration 读侧
+upgrade_websearch_report 惰性升级补全）。
 
 分层红线：本模块不 import fastapi（设计文档 §9.4），不 import/call
 persist_tags（评测只读）；评测产物只写
@@ -71,6 +73,8 @@ from pathlib import Path
 
 from tagplatform.services.eval.dataset import (
     _gt_path,
+    load_gt_file,
+    load_gt_tag_categories,
     load_movie_content,
     scan_datasets,
     select_movies,
@@ -198,8 +202,56 @@ class _WebSearchJob:
     dataset_root: str
     context: AssemblyContext
     run_settings: Settings
+    # GT 对比快照（起跑 _snapshot_gt 的独立引用；None = 无 GT 对比段）
+    gt: dict | None = None
     live: dict = field(default_factory=dict)
     live_lock: threading.Lock = field(default_factory=threading.Lock)
+
+
+def _snapshot_gt(gt_rows: dict[str, dict[str, float]],
+                 root: str, gt_file: str) -> dict | None:
+    """GT 行集 + 名称映射 → meta["gt"] 快照（JSON 可序列化，惰性升级源）。
+
+    - `movies`：{movieId: {tagId: relevance}}——行集原样（集合真值，
+      relevance 全 1.0 但保留字段：比对按 tagId 集合，升级重建无需假设）；
+    - `names`：{tagId: {name, category}}——只留行集引用到的 id（对比
+      只需要被引用的子集，names 全表 1295 行只取引用部分）。
+
+    名称映射目录优先从 gt 文件自身目录推导（显式 gt_path 可能不在
+    root/gt/ 下），回退 root/gt/。tag-categories 缺失/畸形（→ None）时
+    整体返回 None（gt 段缺席，评测照常跑）。
+    """
+    gt_dir = os.path.dirname(gt_file)
+    names = (load_gt_tag_categories(gt_dir)
+             if gt_dir and os.path.isdir(gt_dir) else None)
+    if names is None:
+        names = load_gt_tag_categories(root)
+    if not names:
+        return None
+    referenced = {tag_id for tags in gt_rows.values() for tag_id in tags}
+    snapshot_names = {tag_id: {"name": name, "category": category}
+                      for tag_id, (name, category) in names.items()
+                      if tag_id in referenced}
+    if not snapshot_names:
+        return None
+    return {"movies": gt_rows, "names": snapshot_names}
+
+
+def _gt_movies(gt: dict | None) -> dict[str, dict[str, float]] | None:
+    """meta["gt"] 快照 → 行集（assemble 的 gt 形参形态）。"""
+    return gt.get("movies") if isinstance(gt, dict) else None
+
+
+def _gt_names(gt: dict | None) -> dict[str, tuple[str, str]] | None:
+    """meta["gt"] 快照 → 名称映射（assemble 的 gt_names 形参形态）。"""
+    if not isinstance(gt, dict):
+        return None
+    names = gt.get("names")
+    if not isinstance(names, dict):
+        return None
+    return {str(tag_id): (item.get("name"), item.get("category"))
+            for tag_id, item in names.items()
+            if isinstance(item, dict) and item.get("name")}
 
 
 def _now_iso() -> str:
@@ -298,6 +350,17 @@ class WebSearchEvalService:
             gt_file = _gt_path(root, dataset_id)
         else:
             gt_file = gt_path
+        # GT 对比快照（v2）：行集（集合真值）+ 名称映射。gt 表本身不可读
+        # 照旧阻断起跑（select 片清单依赖它）；tag-categories 缺失/畸形
+        # （load_gt_tag_categories → None）才走容错——gt 段整段缺席
+        # （对比是增强项，不阻断评测）。注意 root 与 gt_file 的目录可能
+        # 不同（显式 gt_path 优先），名称映射优先从 gt 文件自身目录取，
+        # 回退 root/gt/。
+        try:
+            gt_rows = load_gt_file(gt_file)
+        except ValueError as exc:
+            raise EvalValidationError(str(exc)) from None
+        gt_snapshot = _snapshot_gt(gt_rows, root, gt_file)
         try:
             usable = usable_movies_from_gt(root, gt_file)
         except ValueError as exc:
@@ -364,11 +427,17 @@ class WebSearchEvalService:
                        "ids": list(selected)},
             "concurrency": concurrency,
         }
+        if gt_snapshot is not None:
+            # GT 对比快照进 meta：报告组装与惰性升级共用（见 _snapshot_gt）
+            meta["gt"] = gt_snapshot
         run_dir = Path(self.settings.websearch_eval_output_root) / run_id
+        # job 级副本：meta dict 起跑后仍会被 skeleton/worker 逐步补键，
+        # gt 快照单独引用避免共享可变 dict（报告组装只读）
         job = _WebSearchJob(run_id=run_id, movies=list(selected),
                             concurrency=concurrency, started_at=started_at,
                             meta=meta, dataset_root=root, context=context,
-                            run_settings=run_settings)
+                            run_settings=run_settings,
+                            gt=copy.deepcopy(gt_snapshot))
 
         # run 目录骨架：meta 先行落盘 status=running（进程中断后可被历史
         # 扫描识别为 interrupted，不留无名目录）
@@ -470,9 +539,10 @@ class WebSearchEvalService:
         status/done/total/failed 取注册表活值（meta.json 只在起跑/终态写
         盘，运行中逐片进度不落 meta）；不在注册表 → 进程已死，标
         `interrupted`。读侧容错（宁缺勿崩）：meta 缺失/损坏的 run 跳过。
-        五摘要键（awards / sources / new_ratio / confidence_with_hits /
-        avg_per_movie）由 `_read_websearch_summary` 读该 run 的
-        report.json；报告缺失/截断 → 五键 None（宁缺勿假）。
+        摘要键（awards / sources / new_ratio / confidence_with_hits /
+        avg_per_movie + GT 三键 gt_precision / gt_recall / gt_f1）由
+        `_read_websearch_summary` 读该 run 的 report.json；报告缺失/截断
+        → 各键 None（宁缺勿假；v1 旧报告无 GT 键 → None）。
         """
         root = Path(self.settings.websearch_eval_output_root)
         try:
@@ -514,13 +584,16 @@ class WebSearchEvalService:
                 "started_at": meta.get("started_at"),
                 "finished_at": meta.get("finished_at"),
                 "error": meta.get("error"),
-                # 历史摘要五键：_read_websearch_summary 读 report.json，
-                # 缺失全 None
+                # 历史摘要键：_read_websearch_summary 读 report.json，
+                # 缺失全 None；GT 三键 v1 旧报告无 → None
                 "awards": summary["awards"],
                 "sources": summary["sources"],
                 "new_ratio": summary["new_ratio"],
                 "confidence_with_hits": summary["confidence_with_hits"],
                 "avg_per_movie": summary["avg_per_movie"],
+                "gt_precision": summary["gt_precision"],
+                "gt_recall": summary["gt_recall"],
+                "gt_f1": summary["gt_f1"],
             })
         rows.sort(key=lambda row: row.get("started_at") or "", reverse=True)
         return rows
@@ -698,7 +771,9 @@ class WebSearchEvalService:
                     meta = {**job.meta, "status": "running",
                             "done": state.done, "total": state.total,
                             "failed": state.failed}
-                report = assemble_websearch_report(results, meta)
+                report = assemble_websearch_report(
+                    results, meta, gt=_gt_movies(job.gt),
+                    gt_names=_gt_names(job.gt))
                 temporary = run_dir / "live.json.tmp"
                 _dump_json(temporary, report)
                 temporary.replace(run_dir / "live.json")
@@ -751,8 +826,10 @@ class WebSearchEvalService:
         _dump_json(run_dir / "meta.json", meta)
         _dump_json(run_dir / "raw_results.json",
                    [asdict(result) for result in results])
-        # 报告三件套（report.json / report.md / metrics.csv）
-        report = assemble_websearch_report(results, meta)
+        # 报告三件套（report.json / report.md / metrics.csv）：GT 快照
+        # 来自 job.gt（与 meta["gt"] 同源的独立引用）
+        report = assemble_websearch_report(
+            results, meta, gt=_gt_movies(job.gt), gt_names=_gt_names(job.gt))
         write_websearch_report(run_dir, report)
 
     def _progress_path(self, run_id: str) -> str:
