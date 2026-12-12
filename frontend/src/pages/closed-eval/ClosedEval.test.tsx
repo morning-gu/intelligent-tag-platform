@@ -20,6 +20,10 @@
 // 失败降级「默认值以服务端为准」不阻塞；帧预算 0 随载荷显式发出（0 与
 // false 是合法显式值，不得按 falsy 过滤——Review Focus 3）；未填分组不进
 // 载荷；Sf 权重三项拼串 "0.1,0.6,0.3"；权重残填被「全填或全空」校验拦下。
+// 布尔开关显示态（终审 Fix 1）：未触碰显示=服务端有效缺省（默认 true →
+// 显示开）但载荷仍不携带（untouched = 不发送，显示层修复不改语义）；
+// 默认 true 触碰关掉 → 显式 recall.generate_recall=false 进载荷（页面层
+// 显式 false）。
 // run 配置摘要（closed-run-config 2026-12 Task 7）：报告卡片（行点击展开）
 // 与进行中卡片（activeRun 挂载即拉取——起跑即写盘，无终态门控）各挂一节
 // RunConfigSummary；getRunConfig 缺省桩 null（旧 run 未留痕），显式用例覆盖。
@@ -856,6 +860,75 @@ describe('ClosedEval 闭环评测页', () => {
       library_xlsx_path: '/cache/library.xlsx',
       dataset_root: '/cache/MovieTags',
       confidence: { enabled: true },
+    })
+  })
+
+  it('起跑：生成式召回开关显示态对齐服务端缺省（默认 true → 未触碰显示开，载荷仍不携带）', async () => {
+    mockIdleApis()
+    // 缺省 generate_recall=true（.env TAGPLT_CLOSED_GENERATE_RECALL=true 同款
+    // 形态）：未触碰开关此前恒显示 off，与「默认 true（服务端）」角标矛盾
+    mockedGetConfigDefaults.mockResolvedValue({ ...CONFIG_DEFAULTS, generate_recall: true })
+    mockedStartRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
+    mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+
+    await selectDataset('genome-scores')
+    expandConfigPanel('召回配置')
+    const genRecallSwitch = await screen.findByRole('switch', { name: '生成式召回' })
+    // 等 defaults 落地（角标翻「默认 true」即同拍渲染），显示态必须是开
+    await screen.findByText('默认 true（服务端）')
+    expect(genRecallSwitch).toHaveAttribute('aria-checked', 'true')
+
+    await fillStartPaths()
+    // 不触碰开关直接起跑
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+
+    await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
+    // 显示层修复不改载荷语义：untouched = 不携带（服务端回落同值），
+    // recall.generate_recall 不得进载荷
+    const payload = mockedStartRun.mock.calls[0][0]
+    expect(payload.recall).toBeUndefined()
+    expect(mockedStartRun).toHaveBeenCalledWith({
+      dataset: 'genome-scores',
+      movies: { mode: 'preset30' },
+      concurrency: 4,
+      library_xlsx_path: '/cache/library.xlsx',
+      dataset_root: '/cache/MovieTags',
+    })
+  })
+
+  it('起跑：生成式召回默认 true 时触碰关掉 → 载荷显式 recall.generate_recall=false（页面层显式 false）', async () => {
+    mockIdleApis()
+    mockedGetConfigDefaults.mockResolvedValue({ ...CONFIG_DEFAULTS, generate_recall: true })
+    mockedStartRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
+    mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+
+    await selectDataset('genome-scores')
+    expandConfigPanel('召回配置')
+    await screen.findByRole('switch', { name: '生成式召回' })
+    // 等 defaults 落地显示开，再点击关掉（触碰即用户显式值）
+    await screen.findByText('默认 true（服务端）')
+    fireEvent.click(screen.getByRole('switch', { name: '生成式召回' }))
+    expect(screen.getByRole('switch', { name: '生成式召回' })).toHaveAttribute(
+      'aria-checked',
+      'false',
+    )
+
+    await fillStartPaths()
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+
+    await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
+    // 触碰后的显式 false 必须随载荷原样发出（0/false 是合法显式值）
+    expect(mockedStartRun).toHaveBeenCalledWith({
+      dataset: 'genome-scores',
+      movies: { mode: 'preset30' },
+      concurrency: 4,
+      library_xlsx_path: '/cache/library.xlsx',
+      dataset_root: '/cache/MovieTags',
+      recall: { generate_recall: false },
     })
   })
 

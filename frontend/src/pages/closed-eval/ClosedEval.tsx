@@ -4,8 +4,9 @@
 // - 顶部路径胶囊支持随时切换数据集根；
 // - 新建表单的 per-run 起跑配置（closed-run-config 2026-12）收进三折叠
 //   面板（召回/排序/置信度计算，默认收起），每项 extra 标注服务端缺省值
-//   （config-defaults 端点，失败降级占位不阻塞）；提交载荷剔除未填项
-//   （0/false 显式值保留），空组不进载荷。
+//   （config-defaults 端点，失败降级占位不阻塞）；布尔开关的显示态对齐
+//   该缺省（未触碰显示=有效缺省，纯显示层——载荷语义不变）；提交载荷
+//   剔除未填项（0/false 显式值保留），空组不进载荷。
 // - 进行中卡片与报告卡片各挂一节 run 起跑生效配置摘要（RunConfigSummary
 //   自取数，meta 起跑即写盘；旧 run 未留痕/失败 → 「暂无」静默降级）。
 import {
@@ -176,6 +177,24 @@ function weightsBadge(
 ): string {
   if (defaults === null) return DEFAULTS_FALLBACK_TEXT
   return `默认 ${defaults[key].split(',').map((s) => s.trim()).join(' / ')}（服务端）`
+}
+
+/** 布尔开关显示态（终审 Fix 1）：表单值优先（用户触碰后的显式值——含
+ * 显式 false 原样显示），未填回落服务端有效缺省（未就绪/拉取失败 → off
+ * 与旧行为一致）。此前未触碰开关恒显示 off，而服务端缺省可能为 true
+ * （.env TAGPLT_CLOSED_GENERATE_RECALL=true）——显示与「默认 true（服务
+ * 端）」角标相反，用户「关掉」反而发出显式 false 得到反转 run。**纯显示
+ * 层修复，载荷语义不变**：未触碰的表单值仍是 undefined，提交照旧被
+ * pruneEmpty 剔除（untouched = 不携带，服务端回落同值）；触碰后值即
+ * 用户显式值（含 false）随载荷发出。不用 form.setFieldsValue 预填：rc
+ * 表单会把预填字段标 touched 且预填值随 onFinish 流进载荷，需要另加
+ * 提交侧补偿过滤才能保住「未填不携带」——getValueProps 显示回落天然
+ * 满足。 */
+function switchChecked(
+  value: boolean | undefined,
+  fallback: boolean | undefined,
+): boolean {
+  return value ?? fallback ?? false
 }
 
 /** 权重三元组行（closed-run-config 2026-12）：三个 InputNumber 平铺表单名
@@ -1034,7 +1053,9 @@ export default function ClosedEval() {
                         name="generateRecall"
                         label="生成式召回"
                         extra={defaultBadge(configDefaults, 'generate_recall')}
-                        getValueProps={(value: boolean | undefined) => ({ checked: value ?? false })}
+                        getValueProps={(value: boolean | undefined) => ({
+                          checked: switchChecked(value, configDefaults?.generate_recall),
+                        })}
                       >
                         <Switch aria-label="生成式召回" />
                       </Form.Item>
@@ -1108,7 +1129,11 @@ export default function ClosedEval() {
                         name="confEnabled"
                         label="启用置信度计算"
                         extra={defaultBadge(configDefaults, 'enabled')}
-                        getValueProps={(value: boolean | undefined) => ({ checked: value ?? false })}
+                        getValueProps={(value: boolean | undefined) => ({
+                          // 同生成腿开关的显示回落（评测缺省 enabled 结构性
+                          // false——D1，显示与载荷语义与旧行为一致）
+                          checked: switchChecked(value, configDefaults?.enabled),
+                        })}
                       >
                         <Switch aria-label="启用置信度计算" />
                       </Form.Item>

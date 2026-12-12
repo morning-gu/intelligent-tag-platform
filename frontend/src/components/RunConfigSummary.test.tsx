@@ -5,8 +5,10 @@
 // 启用/停用、0 是合法显式值照抄、三组权重为最短十进制逗号串）；config
 // null（旧 run 未留痕）与请求失败 → 同一「暂无（旧 run 未留痕）」文案
 // 不崩（辅助节静默降级，不出错误横幅——None≠0 纪律）；未知键回退原键名
-// （键集演进不破前端的泛型渲染兜底）；runId 变化重拉 + 在途旧响应作废
-// （stale 守卫）。
+// （键集演进不破前端的泛型渲染兜底）；部分 config 组键缺失（合法 meta
+// JSON 只带一组）→ 在场组照常渲染、缺组空组兜底不崩（终审 Fix 3 的
+// ?? {} 防御——无 error boundary，抛错即整页卸载）；runId 变化重拉 +
+// 在途旧响应作废（stale 守卫）。
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import RunConfigSummary from './RunConfigSummary'
@@ -137,6 +139,23 @@ describe('RunConfigSummary run 配置摘要', () => {
     expect(await screen.findByText('召回配置')).toBeInTheDocument()
     // 未知键不丢行：回退渲染原键名，值照常透出
     expect(within(rowOf('new_knob')).getByText('7')).toBeInTheDocument()
+  })
+
+  it('部分 config（组键缺失）：已有组照常渲染，缺组不崩（无 error boundary 的防御兜底）', async () => {
+    // 合法 meta JSON 但 config 只带一个组键（如 {"recall": {...}}）：
+    // 缺组时 groupItems(undefined) 会抛 TypeError，页面无 error boundary
+    // 整节连带宿主页卸载——?? {} 空组兜底
+    mockedGetRunConfig.mockResolvedValue({
+      config: { recall: CONFIG.recall } as unknown as RunConfigGroups,
+    })
+    render(<RunConfigSummary runId={RUN_ID} />)
+
+    // 在场组逐键行照常渲染
+    expect(await screen.findByText('召回配置')).toBeInTheDocument()
+    expect(within(rowOf('召回模式')).getByText('global')).toBeInTheDocument()
+    expect(within(rowOf('帧预算')).getByText('0')).toBeInTheDocument()
+    // 缺组不崩：组件存活仍在文档中
+    expect(screen.getByTestId('run-config-summary')).toBeInTheDocument()
   })
 
   it('runId 变化重拉：新 run 取数渲染（useEffect keyed on runId）', async () => {

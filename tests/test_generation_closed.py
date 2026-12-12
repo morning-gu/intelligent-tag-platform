@@ -2465,11 +2465,15 @@ def test_producer_none_config_matches_defaults(session, content_fixture,
                     closed_config=from_settings(settings)),
         llm, MOCK_EMBEDDER)
     # 整行逐字段一致（含 relevance_score/confidence/evidence_scores/
-    # target_*）；非空防「双方恒空」假绿
+    # target_*）；非空防「双方恒空」假绿。evi 权重回落源（settings 现值
+    # 0.5/0.25/0.25 vs 数据类缺省 0.3/0.3/0.4）的分辨力就在这条整行相等：
+    # tag_001/tag_002 模态评分不对称（5/3/1 与 2/4/3）→ Sevi 随权重分布
+    # 漂移，None 误取数据类缺省即破相等
     assert out_none == out_explicit and out_none
-    # 镜像现算一份非默认 evi 权重下的 Sevi/sf：证明 None 回落真取了
-    # settings 现值（0.5/0.25/0.25，而非数据类缺省 0.3/0.3/0.4——后者会
-    # 让 Sevi=0.75 同值但 sf 漂移，relevance 断言可分辨）
+    # 镜像现算一份 settings 现值（非默认 evi 权重）下的 Sevi/sf 数值锚：
+    # 钉住「settings 权重下产出长这样」。注意 tag_004 三模态评分全 4
+    # （对称）→ 任意和为 1 的权重分布下 Sevi/sf 同值——这两条断言不
+    # 分辨 evi 权重回落源，分辨力全在上面的整行相等
     semb = {c.tag_id: c.score for c in recall_candidates(
         try_load_library(), MOCK_EMBEDDER,
         embed_content_texts(content_fixture), top_k=50)}

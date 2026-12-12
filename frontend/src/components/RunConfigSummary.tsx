@@ -121,7 +121,10 @@ export default function RunConfigSummary({ runId }: { runId: string }): JSX.Elem
             <Descriptions
               size="small"
               column={{ xs: 1, md: 2, xl: 3 }}
-              items={groupItems(config[group.key], group.labels)}
+              // 组键缺失（合法 meta JSON 但 config 只带部分组）→ 空组兜底
+              // 不抛（Object.entries(undefined) TypeError 会连带无 error
+              // boundary 的宿主页整页卸载）
+              items={groupItems(config[group.key] ?? {}, group.labels)}
             />
           </div>
         ))
