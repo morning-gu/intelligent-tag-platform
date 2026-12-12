@@ -210,7 +210,11 @@ function WeightTripleItem({
   label: string
   ariaPrefix: string
   extra: string
-  names: readonly [string, string, string]
+  names: readonly [
+    keyof EvalFormValues,
+    keyof EvalFormValues,
+    keyof EvalFormValues,
+  ]
 }) {
   const [first, second, third] = names
   const form = Form.useFormInstance<EvalFormValues>()
