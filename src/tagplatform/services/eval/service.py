@@ -435,6 +435,10 @@ class ClosedEvalService:
             # v10 召回策略留痕（spec 裁决 12：A/B 两臂事后可辨；其余
             # 设置走 .env，git 即版本，不入 meta）
             "closed_recall_mode": self.settings.closed_recall_mode,
+            # v11 帧预算留痕（同 recall_mode 口径：改 run 输入的旋钮，
+            # 跨 run 可比性需可辨——spec
+            # docs/superpowers/specs/2026-12-12-closed-empty-retry-frame-budget-design.md）
+            "closed_frame_budget": self.settings.closed_frame_budget,
             "movies": {"mode": (movies or {}).get("mode"),
                        "ids": list(selected)},
             # 档位全局固定（报告重设计 2026-12-01）：meta 只作展示留痕，
