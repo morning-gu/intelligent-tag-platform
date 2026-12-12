@@ -96,6 +96,12 @@ from tagplatform.services.generation.assemble import (
     build_spec,
     load_assembly_context,
 )
+from tagplatform.services.generation.closed.confidence import apply_confidence
+from tagplatform.services.generation.closed.run_config import (
+    ClosedRunConfig,
+    meta_config,
+    resolve_eval_config,
+)
 from tagplatform.services.generation.trace import ProduceTrace
 from tagplatform.services.tags.library import TagLibrary
 from tagplatform.settings import Settings
@@ -147,7 +153,9 @@ class MovieResult:
 
     - `produced` 行按 (-sf, tag_id) 排序：`{tag_id, tag_name, sf,
       confidence, evidence_count}`——sf 是终分（relevance_score），
-      confidence 是证据维独立读数（(E−1)/4），语义不同，都随行保留；
+      confidence 是置信度环节的 Craw（起跑 confidence_enabled 时），
+      未开启/算不出 → None（二值语义：要么 Craw 要么没有，不回落
+      producer 的 Sevi 证据维读数——closed-run-config 2026-12）；
     - `ok=False` 时 `error` 记最后一次异常（含异常类型名），`produced`
       清空（半截产出不可信）；
     - `elapsed_ms` 覆盖该片的全部尝试（含重试）；
@@ -209,6 +217,10 @@ class _EvalJob:
     # 装配快照（Task 5）：库/模板/策略/生产器起跑时定格，干跑循环
     # 只经它 build_spec，全程零 DB 装配
     context: AssemblyContext
+    # per-run 起跑配置快照（closed-run-config 2026-12）：起跑一次解析的
+    # resolved ClosedRunConfig——worker 的置信度二值分支读
+    # config.confidence_enabled；meta.config 留痕同源（run 内恒定）
+    config: ClosedRunConfig
 
 
 def _now_iso() -> str:
@@ -217,11 +229,18 @@ def _now_iso() -> str:
 
 
 def _produced_rows(tags: list) -> list[dict]:
-    """ProducedTag 列表 → produced 行（五键，按 (-sf, tag_id) 排序）。"""
+    """ProducedTag 列表 → produced 行（五键，按 (-sf, tag_id) 排序）。
+
+    confidence 键 None 透传（置信度二值语义，closed-run-config 2026-12）：
+    起跑 confidence_enabled=False（或算不出 Craw）时 worker 已把
+    tag.confidence 置 None——评测行的置信度要么是 Craw 要么没有，绝不
+    拿 producer 的 Sevi 证据维读数（float(...) or 0.0 的旧填法）凑数。
+    sf 键保持 float(...) or 0.0：终分 None 视作 0 是排序口径，语义不同。
+    """
     rows = [
         {"tag_id": tag.tag_id or "", "tag_name": tag.tag_name,
          "sf": float(tag.relevance_score or 0.0),
-         "confidence": float(tag.confidence or 0.0),
+         "confidence": tag.confidence,
          "evidence_count": len(tag.evidence or [])}
         for tag in tags
     ]
@@ -307,6 +326,7 @@ class ClosedEvalService:
               dataset_root: str | None = None,
               library_xlsx_path: str | None = None,
               library_xlsx_md5: str | None = None,
+              config: ClosedRunConfig | None = None,
               wait: bool = False) -> str:
         """起一次评测 run（校验 → 注册 → 骨架 → daemon worker）→ run_id。
 
@@ -327,6 +347,16 @@ class ClosedEvalService:
         自定义 θ/K 档位退役（报告重设计 2026-12-01）：档位全局固定
         （closed_ranking 常量三档），meta 落固定值供展示、worker 装配
         报告走常量——用户 spec「启动阈值：档位只设置三档」。
+
+        per-run 起跑配置（closed-run-config 2026-12）：`config` 为起跑
+        一次解析的 resolved `ClosedRunConfig` 快照（编排层经
+        `resolve_eval_config` 从请求 partial 解析；键集契约见
+        run_config 模块 docstring）。缺省 None → `resolve_eval_config(
+        self.settings, None)`（全回落 + confidence_enabled=False——D1
+        评测置信度默认关）。config.max_tags 经 policy_json 注入装配
+        （policy.max_tags 是 producer 的消费点），resolved 快照经
+        `context.closed_config` 随 build_spec 进 spec（producer/confidence
+        统一收口读点），meta.config 全量留痕生效值。
 
         校验序（spec 钉死）：数据集/gt 可读 → 影片集（select_movies，
         custom 越权/未知模式在此报错）→ 并发 ≥1 → 库就绪 → 库∩gt 非空 →
@@ -367,8 +397,16 @@ class ClosedEvalService:
             raise EvalValidationError(f"concurrency 必须 ≥ 1（收到 {concurrency}）")
         # 装配一次（Task 5 快照语义 + Task 10 零 DB）：库/策略/生产器/模板
         # 常量在起跑时定格——干跑循环只走 build_spec（纯内存），run 中途
-        # 改库行/换模板不影响本 run 产出（Review Focus #4 的结构保证）
-        context = load_assembly_context("closed", library=library)
+        # 改库行/换模板不影响本 run 产出（Review Focus #4 的结构保证）。
+        # per-run 配置（closed-run-config 2026-12）：起跑一次解析定格，
+        # max_tags 经 policy_json 注入（producer 消费 policy.max_tags）、
+        # resolved 快照挂 context.closed_config 随 build_spec 透传进 spec
+        if config is None:
+            config = resolve_eval_config(self.settings, None)
+        context = load_assembly_context(
+            "closed", library=library,
+            policy_json=json.dumps({"max_tags": config.max_tags}))
+        context.closed_config = config
         if context.library is None:
             raise EvalValidationError("标签库未就绪，无法启动闭环评测")
         library = context.library
@@ -433,12 +471,19 @@ class ClosedEvalService:
             "llm_model": getattr(self._llm, "model", ""),
             "embedding_model": getattr(self._embedder, "name", ""),
             # v10 召回策略留痕（spec 裁决 12：A/B 两臂事后可辨；其余
-            # 设置走 .env，git 即版本，不入 meta）
-            "closed_recall_mode": self.settings.closed_recall_mode,
+            # 设置走 .env，git 即版本，不入 meta）。closed-run-config
+            # 2026-12 起换源 config.recall_mode（per-run 可配；缺省起跑
+            # = settings 现值，双写键保留旧读侧兼容）
+            "closed_recall_mode": config.recall_mode,
             # v11 帧预算留痕（同 recall_mode 口径：改 run 输入的旋钮，
             # 跨 run 可比性需可辨——spec
-            # docs/superpowers/specs/2026-12-12-closed-empty-retry-frame-budget-design.md）
-            "closed_frame_budget": self.settings.closed_frame_budget,
+            # docs/superpowers/specs/2026-12-12-closed-empty-retry-frame-budget-design.md
+            # ；换源 config.frame_budget，双写键保留）
+            "closed_frame_budget": config.frame_budget,
+            # per-run 配置生效值全集（D4）：三分组（recall/ranking/
+            # confidence）含不可配项的生效值——请求覆盖 + 回落值都在，
+            # 事后归因不翻部署记录
+            "config": meta_config(config),
             "movies": {"mode": (movies or {}).get("mode"),
                        "ids": list(selected)},
             # 档位全局固定（报告重设计 2026-12-01）：meta 只作展示留痕，
@@ -450,7 +495,8 @@ class ClosedEvalService:
         job = _EvalJob(run_id=run_id, movies=list(selected), gt=gt,
                        tag_universe=sorted(library_ids & gt_tags),
                        concurrency=concurrency, started_at=started_at,
-                       meta=meta, dataset_root=root, context=context)
+                       meta=meta, dataset_root=root, context=context,
+                       config=config)
 
         # run 目录骨架：meta 先行落盘 status=running（进程中断后可被历史
         # 扫描识别为 interrupted，不留无名目录）；live.json 起跑写空集——
@@ -788,6 +834,13 @@ class ClosedEvalService:
         前，不持锁——每片独立文件，mkdir(exist_ok=True) 天然并发安全）；
         失败 attempt 的 sink 整体丢弃（半截追踪不落，None≠0「暂无」纪律
         ），重试成功只留末次成功 attempt 的 trace。
+
+        置信度二值分支（closed-run-config 2026-12）：produce 成功后按
+        `job.config.confidence_enabled`（起跑快照）分流——开启则
+        `apply_confidence` 算 Craw 覆写（永不抛错；整体失败返回空列表 →
+        全部置 None，绝不回落 producer 的 Sevi）；未开启直接全部置 None。
+        报告目录 per-run 传 `run_dir/audit`（镜像 _write_llm_raw 的
+        run_dir 取法）。
         """
         started = time.perf_counter()
         title = ""
@@ -805,6 +858,21 @@ class ClosedEvalService:
                                   run_id=f"{job.run_id}:{tt}", asset_dir=reader.asset_dir(tt))
                 tags = job.context.producer.produce(
                     spec, self._llm, self._embedder, trace=sink)
+                if job.config.confidence_enabled:
+                    run_dir = Path(self.settings.eval_output_root) / job.run_id
+                    results = apply_confidence(tags, spec, title, None,
+                                               self._llm,
+                                               report_dir=run_dir / "audit")
+                    if not results:
+                        for tag in tags:
+                            tag.confidence = None
+                    else:
+                        for tag, result in zip(tags, results):
+                            if result.c_raw is None:
+                                tag.confidence = None
+                else:
+                    for tag in tags:
+                        tag.confidence = None
                 produced = _produced_rows(tags)
                 trace = sink.snapshot()
                 self._write_llm_raw(job, tt, sink.raw_rows())
