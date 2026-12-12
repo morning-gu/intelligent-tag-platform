@@ -1,6 +1,7 @@
 """closed 产出标签的置信度计算（阶段 2.5，2026-12）。
 
-公式（用户口径，权重/参数走 Settings）：
+公式（用户口径，权重/参数读 `_config_for_spec(spec)`：spec.closed_config
+起跑定格快照 ?? Settings 现值——评测 per-run 配置注入通道，2026-12 收口）：
 - Craw = w1·Ccons + w2·Cver + w3·Cmod（默认 0.45/0.30/0.25，和归一化）
 - Ccons（评分一致性）：对每个最终标签**再评 2 次**（与原判定共 3 次），
   分数口径 = Sevi 融合分（0–1，三模态 evidence_strength 加权归一化）；
@@ -70,6 +71,10 @@ from tagplatform.services.generation.base import Evidence, GenerationSpec, Produ
 from tagplatform.services.generation.closed.parse import (
     LLMParseError,
     parse_closed_output,
+)
+from tagplatform.services.generation.closed.run_config import (
+    ClosedRunConfig,
+    from_settings,
 )
 from tagplatform.services.generation.closed.tag_block import (
     _one_line,
@@ -600,6 +605,21 @@ def _write_report(asset_title: str, report_dir: Path, content: str) -> Path:
     return path
 
 
+def _config_for_spec(spec: GenerationSpec) -> ClosedRunConfig:
+    """spec 的闭环配置（收口读点）：closed_config 快照 ?? settings 现值。
+
+    与 run_config.config_for_spec 同语义，唯 settings 回落经**本模块**名空间
+    的 get_settings——它是既有测试 monkeypatch 的锚点（confidence.
+    get_settings 注入非默认 Settings / 整体炸降级用例）；run_config 内的
+    延迟 import 直取 tagplatform.settings.get_settings 会绕开该锚点。生产
+    链两者同指进程级单例（get_settings lru_cache），行为零漂移。
+    """
+    closed_config = spec.closed_config
+    if closed_config is not None:
+        return closed_config
+    return from_settings(get_settings())
+
+
 def apply_confidence(
     tags: list[ProducedTag],
     spec: GenerationSpec,
@@ -618,15 +638,19 @@ def apply_confidence(
     `report_dir`：报告目录经调用方传参（数据层重构 Task 2，run 内 =
     run_dir/audit）；None 时兜底 `output_root/generation/audit`（execute
     路径暂无 run 目录，Task 6 换成 per-run 传参）。
+
+    权重/参数（w/b/j/evi_weights）读 `_config_for_spec(spec)`：spec.
+    closed_config 起跑定格快照优先，None 回落 settings 现值（生产链
+    行为不变；评测链 per-run 可配）。
     """
     if not tags:
         return []
     try:
-        settings = get_settings()
-        weights = settings.closed_confidence_weight_values
-        b = settings.closed_confidence_variance_tolerance
-        j = settings.closed_confidence_fusion_j
-        evi_weights = settings.closed_evi_weight_values
+        cfg = _config_for_spec(spec)
+        weights = cfg.confidence_weights
+        b = cfg.confidence_variance_tolerance
+        j = cfg.confidence_fusion_j
+        evi_weights = cfg.evi_weights
         # Cver 核验消息复用生成时的帧 parts（多模态对照，与 producer 口径
         # 一致；_resolve_frame_parts 幂等，磁盘 IO 已有缓存则秒回）
         from tagplatform.services.generation.closed.producer import (
@@ -646,7 +670,7 @@ def apply_confidence(
             report_path = _write_report(
                 asset_title,
                 report_dir if report_dir is not None
-                else generation_audit_root(settings.output_root),
+                else generation_audit_root(get_settings().output_root),
                 _render_report(asset_title, spec.task_id, spec.run_id,
                                weights, b, j, results))
             logger.info("置信度报告已写入：%s（标签 %d 条）",
@@ -719,7 +743,8 @@ def _compute_for_tag(
 
 def _finalize(results: list[TagConfidence],
               weights: tuple[float, float, float]) -> None:
-    """Craw 加权收口（三权重已在 Settings 层归一化）。"""
+    """Craw 加权收口（三权重构造时已归一：ClosedRunConfig 快照或 Settings
+    层的 parse_weight_triple 同口径）。"""
     w_cons, w_ver, w_mod = weights
     for r in results:
         if r.c_cons is not None and r.c_ver is not None and r.c_mod is not None:
