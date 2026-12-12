@@ -6,6 +6,8 @@
 //   面板（召回/排序/置信度计算，默认收起），每项 extra 标注服务端缺省值
 //   （config-defaults 端点，失败降级占位不阻塞）；提交载荷剔除未填项
 //   （0/false 显式值保留），空组不进载荷。
+// - 进行中卡片与报告卡片各挂一节 run 起跑生效配置摘要（RunConfigSummary
+//   自取数，meta 起跑即写盘；旧 run 未留痕/失败 → 「暂无」静默降级）。
 import {
   Alert,
   Button,
@@ -56,6 +58,7 @@ import {
 import { formatTime } from '../../api/time'
 import ClosedEvalReportView from '../../components/ClosedEvalReport'
 import ClosedEvalMovieTable from '../../components/ClosedEvalMovieTable'
+import RunConfigSummary from '../../components/RunConfigSummary'
 import { FolderIcon } from '../../components/ui/Icons'
 
 const POLL_INTERVAL_MS = 2000
@@ -744,6 +747,9 @@ export default function ClosedEval() {
               </Button>
             </Space>
           </div>
+          {/* 起跑生效配置摘要（closed-run-config 2026-12）：meta 起跑即写盘，
+              进行中即可展示（无终态门控）；旧 run/拉取失败 → 暂无文案 */}
+          <RunConfigSummary runId={activeRun.run_id} />
           <Progress
             status="active"
             percent={
@@ -817,6 +823,9 @@ export default function ClosedEval() {
           <div className="ui-surface-header">
             <h2 className="ui-surface-title">{`评测报告：${report.runId}`}</h2>
           </div>
+          {/* 起跑生效配置摘要（closed-run-config 2026-12）：报告视图前的
+              run 留痕回读；旧 run → 暂无文案不阻塞报告 */}
+          <RunConfigSummary runId={report.runId} />
           <ClosedEvalReportView report={report.data} runId={report.runId} />
         </section>
       )}

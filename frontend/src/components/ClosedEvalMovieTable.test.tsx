@@ -23,6 +23,8 @@
 // 轮询驱动 refreshTick（增补 2026-11-27）：tick 变化即带当前 θ 静默重拉——
 // 不清 θ/展开/明细缓存（行只增不改）、在途窗口旧表不闪、失败静默下一 tick
 // 重试；undefined（终态/不轮询直开）时不重拉，行为与旧版相同。
+// conf 列 null（增补 closed-run-config 2026-12）：置信度计算关闭的 run 明细
+// 行 confidence 全 null → 「暂无」而非 0（设计 B 前端列渲染核对，None≠0）。
 // 注意：antd Table 展开图标按钮无可访问名，查询一律走
 // .ant-table-row-expand-icon（与 GenerationTasks 测试同口径）。
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -660,6 +662,23 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     await waitFor(() =>
       expect(screen.queryByTestId('params-refetch-error')).not.toBeInTheDocument())
     expect(screen.getByText('tt0000001')).toBeInTheDocument()
+  })
+
+  it('conf 列 null → 「暂无」而非 0（置信度计算关闭的 run，明细行 confidence 全 null）', async () => {
+    // closed-run-config 2026-12 设计 B 的前端列渲染核对：老 run（置信度计算
+    // 未开启）的 produced 行 confidence 为 null——conf 单元格必须走「暂无」
+    // 而不是把 null 当 0 渲染（None≠0 纪律）
+    mockedGetRunMovieDetail.mockResolvedValue({
+      ...DETAIL,
+      produced: [{ ...DETAIL.produced[0], confidence: null }],
+    })
+    render(<ClosedEvalMovieTable runId={RUN_ID} />)
+    await screen.findByText('tt0000001')
+
+    openDrawerFor('tt0000001')
+    const hitRow = (await screen.findByText('动作')).closest('tr')!
+    expect(within(hitRow).getByText('暂无')).toBeInTheDocument()
+    expect(within(hitRow).queryByText('0')).not.toBeInTheDocument()
   })
 
   it('漏斗条点击下钻：点「产出」条 → 踪迹表筛到 kept 行', async () => {

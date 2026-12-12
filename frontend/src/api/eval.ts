@@ -6,7 +6,8 @@
 // null 透传，前端按「暂无」口径呈现（None≠0 纪律）；起跑可选项缺省即不
 // 携带，由服务端回退默认网格/并发——per-run 三分组配置（closed-run-config
 // 2026-12）同口径（未填字段/空组不携带，**0 与 false 显式值保留**），表单
-// 缺省值角标数据源走 getConfigDefaults。产物文件下载走 <a href> 原生下载，
+// 缺省值角标数据源走 getConfigDefaults，run 起跑生效配置留痕回读走
+// getRunConfig（进行中卡片/报告卡片的配置摘要）。产物文件下载走 <a href> 原生下载，
 // fileUrl 只拼路径不请求——同源导航自带会话 cookie，且文件是二进制/文本
 // 流而非 JSON，apiFetch 的 response.json() 不适用。
 import { apiFetch } from './client'
@@ -310,6 +311,33 @@ export function getConfigDefaults(): Promise<ClosedConfigDefaults> {
   return apiFetch<ClosedConfigDefaults>('/api/v1/eval/closed/config-defaults')
 }
 
+/** run 起跑生效配置三分组（GET /runs/{id}/config 的 config 键形状，
+ * closed-run-config 2026-12）：与后端 meta_config 留痕键名一致——recall
+ * 10 键（mode/multiplier/per_dir_cap/batch_size/frame_budget/generate_recall
+ * /generate_recall_count/generate_recall_min_cos/recall_lambda/
+ * recall_top_k_per_type，含不可配但留痕的 λ/生成腿/global 臂）、ranking 5 键
+ * （max_tags/selection_threshold/sf_weights/gate_threshold/evi_weights）、
+ * confidence 4 键（enabled/weights/variance_tolerance/fusion_j）；三组权重为
+ * 归一最短十进制逗号串（"0.45,0.3,0.25" 款式，无尾随零）。组内以
+ * Record<string, unknown> 泛型消费（摘要组件逐键泛渲染，键集演进不破
+ * 前端——未知键回退原键名）。 */
+export interface RunConfigGroups {
+  recall: Record<string, unknown>
+  ranking: Record<string, unknown>
+  confidence: Record<string, unknown>
+}
+
+/** run 起跑生效配置回读（meta.json 的 config 键原样透出，起跑一次定格的
+ * 生效值全集）：老 run / meta 缺失 / 截断 / config 非 dict → {config: null}
+ * （读侧容错不 500）；未知 run → 404。前端 null 整节「暂无（旧 run 未
+ * 留痕）」。 */
+export function getRunConfig(
+  runId: string,
+): Promise<{ config: RunConfigGroups | null }> {
+  return apiFetch<{ config: RunConfigGroups | null }>(
+    `/api/v1/eval/closed/runs/${runId}/config`)
+}
+
 /** 起跑：返回受理 run_id（进度经 getRun 轮询）。错误映射：三路径输入 422
  * （库文件不存在/解析失败、gt 缺失或文件不存在、数据集根非目录——detail
  * 带路径/明细，表单区透出）、未知 dataset（推导口径）→ 404、校验失败
@@ -434,12 +462,13 @@ export interface MetricParams {
 /** 计分清单条目（与后端 ProducedTagOut 一致，GT 空间内按 -sf 序）：双
  * hit 门——hit_theta1 = gt_score 非 null 且 ≥ theta1（P@K(θ1) 命中）、
  * hit_n = ∈名次窗 top-n·k（P@K(N) 命中）；tag_name 沿用产出原文
- * （null → 前端回退 tag_id）。 */
+ * （null → 前端回退 tag_id）；confidence 允许 null（置信度计算关闭的 run
+ * 不产出该值——closed-run-config 2026-12 前端核对，null → 「暂无」，None≠0）。 */
 export interface ProducedTag {
   tag_id: string
   tag_name: string | null
   sf: number
-  confidence: number
+  confidence: number | null
   evidence_count: number
   gt_score: number | null
   hit_theta1: boolean

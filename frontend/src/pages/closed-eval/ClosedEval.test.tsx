@@ -20,6 +20,9 @@
 // 失败降级「默认值以服务端为准」不阻塞；帧预算 0 随载荷显式发出（0 与
 // false 是合法显式值，不得按 falsy 过滤——Review Focus 3）；未填分组不进
 // 载荷；Sf 权重三项拼串 "0.1,0.6,0.3"；权重残填被「全填或全空」校验拦下。
+// run 配置摘要（closed-run-config 2026-12 Task 7）：报告卡片（行点击展开）
+// 与进行中卡片（activeRun 挂载即拉取——起跑即写盘，无终态门控）各挂一节
+// RunConfigSummary；getRunConfig 缺省桩 null（旧 run 未留痕），显式用例覆盖。
 // 注意：antd 对两个汉字的按钮自动插入空隙（"起跑"渲染为"起 跑"），按钮
 // 可访问名查询一律用宽容正则（与 ModelConfig 测试同理）。
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -34,6 +37,7 @@ import {
   getConfigDefaults,
   getReport,
   getRun,
+  getRunConfig,
   listDatasets,
   listMovies,
   listRuns,
@@ -43,6 +47,7 @@ import {
   type ClosedEvalReport,
   type DatasetInfo,
   type MovieRef,
+  type RunConfigGroups,
   type RunStatus,
   type RunSummary,
 } from '../../api/eval'
@@ -62,6 +67,7 @@ vi.mock('../../api/eval', async (importOriginal) => {
     getDatasetRoot: vi.fn(),
     setDatasetRoot: vi.fn(),
     getConfigDefaults: vi.fn(),
+    getRunConfig: vi.fn(),
   }
 })
 
@@ -90,6 +96,7 @@ const mockedGetReport = vi.mocked(getReport)
 const mockedGetDatasetRoot = vi.mocked(getDatasetRoot)
 const mockedSetDatasetRoot = vi.mocked(setDatasetRoot)
 const mockedGetConfigDefaults = vi.mocked(getConfigDefaults)
+const mockedGetRunConfig = vi.mocked(getRunConfig)
 const mockedMovieTable = vi.mocked(ClosedEvalMovieTable)
 
 // ---------- 夹具（与后端 DatasetInfoOut / MovieRefOut / RunSummaryOut / RunStateOut 契约同形） ----------
@@ -311,6 +318,37 @@ const CONFIG_DEFAULTS: ClosedConfigDefaults = {
   fusion_j: 0.5,
 }
 
+/** run 起跑生效配置夹具（closed-run-config Task 7，与后端 meta_config 键名
+ * 契约同形）：recall 10 键/ranking 5 键/confidence 4 键，三组权重为归一最短
+ * 十进制逗号串；frame_budget=0 与 generate_recall=false 是合法显式值。 */
+const RUN_CONFIG: RunConfigGroups = {
+  recall: {
+    mode: 'global',
+    multiplier: 8,
+    per_dir_cap: 40,
+    batch_size: 6,
+    frame_budget: 0,
+    generate_recall: false,
+    generate_recall_count: 20,
+    generate_recall_min_cos: 0.45,
+    recall_lambda: 6,
+    recall_top_k_per_type: 60,
+  },
+  ranking: {
+    max_tags: 12,
+    selection_threshold: 0.5,
+    sf_weights: '0.1,0.6,0.3',
+    gate_threshold: 0.75,
+    evi_weights: '0.3,0.3,0.4',
+  },
+  confidence: {
+    enabled: true,
+    weights: '0.45,0.3,0.25',
+    variance_tolerance: 0.2,
+    fusion_j: 0.5,
+  },
+}
+
 // ---------- mock 装配与查询辅助 ----------
 
 /** 无活跃 run 的常规桩：数据集与历史齐备。 */
@@ -380,6 +418,10 @@ beforeEach(() => {
   mockedGetDatasetRoot.mockReset()
   mockedSetDatasetRoot.mockReset()
   mockedGetConfigDefaults.mockReset()
+  mockedGetRunConfig.mockReset()
+  // run 配置摘要缺省桩（辅助节）：null = 旧 run 未留痕——多数用例不关心
+  // 该节，显式断言的用例自行 mockResolvedValue 覆盖
+  mockedGetRunConfig.mockResolvedValue({ config: null })
   localStorage.clear()
 })
 
@@ -1299,6 +1341,49 @@ describe('ClosedEval 闭环评测页', () => {
     await waitFor(() => expect(screen.queryByTestId('live-detail')).not.toBeInTheDocument())
     expect(screen.getByText(/评测报告：run-20261119-100000-ab12/)).toBeInTheDocument()
     expect(mockedGetReport).toHaveBeenCalledWith('run-20261119-100000-ab12')
+  })
+
+  // ---------- run 配置摘要（closed-run-config 2026-12 Task 7） ----------
+
+  it('行点击展开报告：getRunConfig 被调用，报告卡片内出现「召回模式」行（值原样、权重串原样）', async () => {
+    mockIdleApis()
+    mockedGetReport.mockResolvedValue(REPORT)
+    mockedGetRunConfig.mockResolvedValue({ config: RUN_CONFIG })
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+
+    fireEvent.click(
+      within(screen.getByText('2026-11-19 10:00:00').closest('tr')!).getByText('已成功'))
+    expect(
+      await screen.findByText(/评测报告：run-20261119-100000-ab12/)).toBeInTheDocument()
+
+    // 报告卡片内挂配置摘要：按报告 run_id 取数
+    await waitFor(() =>
+      expect(mockedGetRunConfig).toHaveBeenCalledWith('run-20261119-100000-ab12'))
+    expect(await screen.findByText('召回模式')).toBeInTheDocument()
+    // 值原样不翻译（枚举 global 照抄）+ 最短十进制权重串
+    expect(screen.getByText('global')).toBeInTheDocument()
+    expect(screen.getByText('0.45,0.3,0.25')).toBeInTheDocument()
+    // 三分组小标题就位
+    expect(screen.getByText('召回配置')).toBeInTheDocument()
+    expect(screen.getByText('排序配置')).toBeInTheDocument()
+    expect(screen.getByText('置信度计算配置')).toBeInTheDocument()
+  })
+
+  it('进行中卡片渲染 run 配置摘要：activeRun 挂载即拉取（起跑即写盘，无终态门控）', async () => {
+    mockActiveRunApis()
+    mockedGetRunConfig.mockResolvedValue({ config: RUN_CONFIG })
+    render(<ClosedEval />)
+    await screen.findByText(/已完成\s*8\s*\/\s*30/)
+
+    // 进行中卡片标题下方即挂摘要（不等终态——meta 起跑即写盘）
+    await waitFor(() =>
+      expect(mockedGetRunConfig).toHaveBeenCalledWith('run-20261120-120000-xy90'))
+    expect(await screen.findByText('召回配置')).toBeInTheDocument()
+    expect(screen.getByText('召回模式')).toBeInTheDocument()
+    // 布尔值启用/停用（enabled=true / generate_recall=false）
+    expect(screen.getByText('启用')).toBeInTheDocument()
+    expect(screen.getByText('停用')).toBeInTheDocument()
   })
 
   it('报告 → 进度明细反向互斥：报告开着点「查看进度明细」→ 报告收起、明细顶上', async () => {
