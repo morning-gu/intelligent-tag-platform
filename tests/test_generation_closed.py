@@ -682,7 +682,8 @@ class _ScriptedLLM:
             messages[0]["content"])
         dir_id = _DIR_NAME_IDS[dir_name]
         return LLMResponse(
-            content=json.dumps(self._responses[dir_id], ensure_ascii=False),
+            content=json.dumps({"tags": self._responses[dir_id]},
+                               ensure_ascii=False),
             usage={}, raw={}, ok=True)
 
 
@@ -817,7 +818,8 @@ def test_closed_produce_batches_within_group(session, content_fixture,
             _dir_name, tag_ids = _parse_candidate_block(prompt)
             items = [dict(row) for tag_id in tag_ids
                      for row in responses[tag_id]]
-            return LLMResponse(content=json.dumps(items, ensure_ascii=False),
+            return LLMResponse(content=json.dumps({"tags": items},
+                                                  ensure_ascii=False),
                                usage={}, raw={}, ok=True)
 
     llm = _BatchScriptedLLM()
@@ -1077,7 +1079,7 @@ def test_closed_produce_parse_retry_recovers(
             {"tag_id": "tag_004", "applicability": 4,
              "evidence": _evi(4, 4, 4)}],
     }
-    good_text = json.dumps(good["dir_genre"], ensure_ascii=False)
+    good_text = json.dumps({"tags": good["dir_genre"]}, ensure_ascii=False)
 
     class _FlakyLLM(_ScriptedLLM):
         """dir_genre 首次返回缺 applicability 的坏元素，重调返回合法；
@@ -1094,11 +1096,12 @@ def test_closed_produce_parse_retry_recovers(
             dir_id = _DIR_NAME_IDS[dir_name]
             self.calls[dir_id] = self.calls.get(dir_id, 0) + 1
             if dir_id == "dir_genre" and self.calls[dir_id] == 1:
-                # 复现线上失败形态：缺 applicability 键（合法 JSON 非截断）
+                # 复现线上失败形态：缺 applicability 键（合法 JSON 非截断，
+                # 键控形态合规——失败点在元素缺键而非顶层形态）
                 return LLMResponse(
                     content=json.dumps(
-                        [{"tag_id": "tag_001",
-                          "evidence": _evi(5, 5, 5)}],
+                        {"tags": [{"tag_id": "tag_001",
+                                   "evidence": _evi(5, 5, 5)}]},
                         ensure_ascii=False),
                     usage={}, raw={}, ok=True)
             if "无法解析" in messages[0]["content"]:
@@ -1149,7 +1152,7 @@ def test_closed_produce_parse_retry_exhaustion_raises(
                         lambda: Settings(closed_batch_size=50))
     spec = _build_spec(session, content_fixture, run_id="r12",
                        policy=GenerationPolicy(max_tags=10))
-    bad = [{"tag_id": "tag_001", "evidence": _evi(5, 5, 5)}]
+    bad = {"tags": [{"tag_id": "tag_001", "evidence": _evi(5, 5, 5)}]}
 
     class _AlwaysBadLLM(_ScriptedLLM):
         def __init__(self):
@@ -1461,49 +1464,92 @@ def _ev_dict(ec: int, es: int, ef: int,
     }
 
 
+def test_parse_closed_keyed_contract():
+    """v3 键控契约：合法 = 顶层恰含 "tags" 键的对象、值为数组。
+
+    2026-12-11 评测实锤（run-20261211-120540-0ce3）：json_object 模式下
+    端点退化返回裸 {}（123/980），旧解析把「无键空对象」容忍为「未选中
+    任何标签」，静默吞掉 34% 批次判定（3 部电影 0 标签）。契约收紧后
+    裸 {} 与历史键名漂移（selected_tags/result 等共 268 次）全部落
+    LLMParseError → v7 重试 → 持续失败任务响亮失败。
+    """
+    good = json.dumps({"tags": [
+        {"tag_id": "tag_001", "applicability": 5,
+         "evidence": _ev_dict(4, 4, 4)}]}, ensure_ascii=False)
+    items = parse_closed_output(good)
+    assert items[0]["tag_id"] == "tag_001"
+    # 空选择 = 合法零判定（本批所有候选均不适用）
+    assert parse_closed_output('{"tags": []}') == []
+    # 围栏包裹照剥（生产实测 Qwen 行为）
+    assert parse_closed_output(f"```json\n{good}\n```")[0]["tag_id"] == "tag_001"
+    # 裸 {}（端点退化形态）→ 拒绝
+    with pytest.raises(LLMParseError):
+        parse_closed_output("{}")
+    # 历史键名漂移形态 → 拒绝
+    with pytest.raises(LLMParseError):
+        parse_closed_output('{"selected_tags": []}')
+    with pytest.raises(LLMParseError):
+        parse_closed_output('{"result": []}')
+    # 裸数组（旧契约形态）→ 拒绝
+    with pytest.raises(LLMParseError):
+        parse_closed_output("[]")
+    # 多键 → 拒绝
+    with pytest.raises(LLMParseError):
+        parse_closed_output('{"tags": [], "reasoning": "空"}')
+    # tags 值非列表 → 拒绝
+    with pytest.raises(LLMParseError):
+        parse_closed_output('{"tags": "x"}')
+    # 单判定对象直返（历史 79/980）→ 拒绝
+    with pytest.raises(LLMParseError):
+        parse_closed_output(json.dumps(
+            {"tag_id": "x", "applicability": 4, "evidence": _ev_dict(4, 4, 4)}))
+
+
 def test_parse_closed_bad_structure():
     with pytest.raises(LLMParseError):
-        parse_closed_output('{"not": "a list"}')
+        parse_closed_output('{"not": "a list"}')  # 非 tags 键
     with pytest.raises(LLMParseError):
-        parse_closed_output('[{"tag_id": "x"}]')  # 缺键
+        parse_closed_output(json.dumps({"tags": [
+            {"tag_id": "x"}]}))  # 缺键
     with pytest.raises(LLMParseError):
-        parse_closed_output(json.dumps([
+        parse_closed_output(json.dumps({"tags": [
             {"tag_id": "x", "applicability": 6,
-             "evidence": _ev_dict(4, 4, 4)}]))  # applicability 越界
+             "evidence": _ev_dict(4, 4, 4)}]}))  # applicability 越界
     with pytest.raises(LLMParseError):
-        parse_closed_output(json.dumps([
+        parse_closed_output(json.dumps({"tags": [
             {"tag_id": "x", "applicability": 4.5,
-             "evidence": _ev_dict(4, 4, 4)}]))  # 非整数
+             "evidence": _ev_dict(4, 4, 4)}]}))  # 非整数
     with pytest.raises(LLMParseError):
-        parse_closed_output(json.dumps([
+        parse_closed_output(json.dumps({"tags": [
             {"tag_id": "x", "applicability": 4,
-             "evidence": _ev_dict(4, 6, 4)}]))  # 模态分越界
+             "evidence": _ev_dict(4, 6, 4)}]}))  # 模态分越界
     with pytest.raises(LLMParseError):
-        parse_closed_output(json.dumps([
+        parse_closed_output(json.dumps({"tags": [
             {"tag_id": "x", "applicability": 4,
              "evidence": {"content": {"evidence_strength": 4,
                                       "evidences": []},
                           # 缺 frame 模态节
                           "scene": {"evidence_strength": 4,
-                                    "evidences": []}}}]))
+                                    "evidences": []}}}]}))
     with pytest.raises(LLMParseError):
-        parse_closed_output(json.dumps([
+        parse_closed_output(json.dumps({"tags": [
             {"tag_id": "x", "applicability": 4,
              "evidence": _ev_dict(4, 4, 4, [
-                 {"scene_id": "s1"}])}]))  # 证据条目缺 evidence 键
+                 {"scene_id": "s1"}])},
+        ]}, ensure_ascii=False))  # 证据条目缺 evidence 键
     with pytest.raises(LLMParseError):
         parse_closed_output("not json at all")  # 非 JSON 文本
 
 
 def test_parse_closed_happy_path():
-    items = parse_closed_output(json.dumps([
+    items = parse_closed_output(json.dumps({"tags": [
         {"tag_id": "tag_001", "applicability": 5,
          "evidence": _ev_dict(4, 4, 4, [{"scene_id": "s1",
                                          "evidence": "开场悬念"}])},
         # 边界值 [1,5] 双侧含端点
         {"tag_id": "tag_002", "applicability": 1,
          "evidence": _ev_dict(1, 1, 1)},
-    ], ensure_ascii=False))
+    ]}, ensure_ascii=False))
     assert items[0]["tag_id"] == "tag_001"
     assert (items[0]["evidence"]["content"]["evidences"][0]["scene_id"]
             == "s1")
@@ -1516,11 +1562,11 @@ def test_parse_closed_strips_markdown_code_fence():
     # 包进 ```json 围栏，裸 json.loads 在首字符反引号上抛
     # "Expecting value: line 1 column 1 (char 0)" → 任务失败。
     # 围栏出现与否随采样波动（同 payload 上一次裸 JSON、这一次带围栏）。
-    body = json.dumps([
+    body = json.dumps({"tags": [
         {"tag_id": "tag_001", "applicability": 5,
          "evidence": _ev_dict(4, 4, 4, [{"scene_id": "s1",
                                          "evidence": "开场悬念"}])},
-    ], ensure_ascii=False)
+    ]}, ensure_ascii=False)
     fenced = f"```json\n{body}\n```"
     assert parse_closed_output(fenced)[0]["tag_id"] == "tag_001"
     # 无语言标注的裸围栏同样要剥
@@ -1537,14 +1583,14 @@ def test_parse_closed_drops_bare_string_evidence_entries():
     # （紧跟一条已描述过同场景的对象，重复引用的畸形产物）。旧契约整条
     # 抛错 → 21 分钟的 728 调用任务全军覆没。非对象证据项降级为丢弃，
     # 与 runner 对未知 scene_id 证据的忽略语义一致。
-    items = parse_closed_output(json.dumps([
+    items = parse_closed_output(json.dumps({"tags": [
         {"tag_id": "452", "applicability": 5,
          "evidence": _ev_dict(5, 5, 5, [
              {"scene_id": "scene_001", "evidence": "黑白转彩色"},
              "scene_002",
              {"scene_id": "scene_002", "evidence": "魔幻国度"},
          ])},
-    ], ensure_ascii=False))
+    ]}, ensure_ascii=False))
     assert items[0]["tag_id"] == "452"
     # 畸形裸字符串在三个模态节里各丢一条，每节留 2 条
     for modality in ("content", "scene", "frame"):
@@ -1552,10 +1598,10 @@ def test_parse_closed_drops_bare_string_evidence_entries():
         assert (items[0]["evidence"][modality]["evidences"][1]["scene_id"]
                 == "scene_002")
     # 全部证据都被丢弃时项仍合法（evidences 空数组本就是合法契约）
-    items2 = parse_closed_output(json.dumps([
+    items2 = parse_closed_output(json.dumps({"tags": [
         {"tag_id": "709", "applicability": 1,
-         "evidence": _ev_dict(5, 5, 5, ["scene_001", "scene_002"])},
-    ], ensure_ascii=False))
+         "evidence": _ev_dict(5, 5, 5, ["scene_001", "scene_002"])}]},
+        ensure_ascii=False))
     assert all(items2[0]["evidence"][m]["evidences"] == []
                for m in ("content", "scene", "frame"))
 
@@ -1565,7 +1611,7 @@ def test_parse_closed_evidence_key_singular_alias():
     # 偶发把模态节的证据数组键写成单数 evidence（与内层证据条目键
     # evidence 同名，一字之差），报「缺少键: ['evidences']」。值为列表
     # 时按别名归一为 evidences（v8：顶层单数 evidence 是嵌套对象本身）。
-    items = parse_closed_output(json.dumps([
+    items = parse_closed_output(json.dumps({"tags": [
         {"tag_id": "619", "applicability": 2,
          "evidence": {
              "content": {"evidence_strength": 4,
@@ -1578,23 +1624,14 @@ def test_parse_closed_evidence_key_singular_alias():
                        "evidence": [{"scene_id": "scene_054",
                                      "evidence": "关键帧佐证"}]},
          }},
-    ], ensure_ascii=False))
+    ]}, ensure_ascii=False))
     assert items[0]["tag_id"] == "619"
     for modality, sid in (("content", "scene_054"), ("scene", "scene_148"),
                           ("frame", "scene_054")):
         assert (items[0]["evidence"][modality]["evidences"][0]["scene_id"]
                 == sid)
-    # 顶层单对象（server.log 实锤的完整生产形态）：单元素直返兜底
-    single = parse_closed_output(json.dumps(
-        {"tag_id": "553", "applicability": 4,
-         "evidence": _ev_dict(3, 3, 3, [{"scene_id": "scene_010",
-                                         "evidence": "压迫感"}])},
-        ensure_ascii=False))
-    assert single[0]["tag_id"] == "553"
-    assert (single[0]["evidence"]["content"]["evidences"][0]["scene_id"]
-            == "scene_010")
     # 模态节内两键并存时 evidences 优先，别名值不覆盖
-    both = parse_closed_output(json.dumps([
+    both = parse_closed_output(json.dumps({"tags": [
         {"tag_id": "9", "applicability": 3,
          "evidence": {
              "content": {"evidence_strength": 3,
@@ -1605,7 +1642,7 @@ def test_parse_closed_evidence_key_singular_alias():
              "scene": {"evidence_strength": 3, "evidences": []},
              "frame": {"evidence_strength": 3, "evidences": []},
          }},
-    ], ensure_ascii=False))
+    ]}, ensure_ascii=False))
     assert (both[0]["evidence"]["content"]["evidences"][0]["scene_id"]
             == "scene_001")
 
@@ -1614,7 +1651,7 @@ def test_parse_closed_evidence_alias_stays_strict_for_non_list():
     # 别名仅容忍「值为列表」的键名漂移；模态节内单数键值是字符串等非
     # 列表形态仍按缺 evidences 键严格拒绝，不给畸形数据开口子。
     with pytest.raises(LLMParseError, match="缺少键"):
-        parse_closed_output(json.dumps([
+        parse_closed_output(json.dumps({"tags": [
             {"tag_id": "x", "applicability": 4,
              "evidence": {
                  "content": {"evidence_strength": 4,
@@ -1622,9 +1659,9 @@ def test_parse_closed_evidence_alias_stays_strict_for_non_list():
                  "scene": {"evidence_strength": 4, "evidences": []},
                  "frame": {"evidence_strength": 4, "evidences": []},
              }},
-        ], ensure_ascii=False))
+        ]}, ensure_ascii=False))
     # 别名路径下证据条目里的裸字符串沿用 PR#25 丢弃语义
-    items = parse_closed_output(json.dumps([
+    items = parse_closed_output(json.dumps({"tags": [
         {"tag_id": "7", "applicability": 3,
          "evidence": {
              "content": {"evidence_strength": 3, "evidences": [
@@ -1634,33 +1671,40 @@ def test_parse_closed_evidence_alias_stays_strict_for_non_list():
                  {"scene_id": "scene_002", "evidence": "实锤"}]},
              "frame": {"evidence_strength": 3, "evidences": []},
          }},
-    ], ensure_ascii=False))
+    ]}, ensure_ascii=False))
     assert (items[0]["evidence"]["scene"]["evidences"][0]["scene_id"]
             == "scene_002")
 
 
-def test_parse_closed_accepts_wrapped_array():
-    """模型把数组包进单键对象（{"tags": [...]}）时按该数组解析。
+def test_parse_closed_rejects_non_tags_wrapper_keys():
+    """v3 键控契约：单键包装仅认 "tags"——其他键名一律拒绝。
 
-    2026-11 线上实测：deepseek 在 JSON 模式下偶发返回包装对象，直接判
-    "不是数组"会让整个任务失败；对象里恰好一个列表值即可安全解包。
+    2026-12-11 前的线上实测键名漂移五态：tags 543 / selected_tags 220 /
+    results 10 / result 3 / selected 1（980 批）；契约显式写明键名后收敛
+    为 tags 唯一，漂移形态落 LLMParseError → v7 重试（提示含键名纠正）。
     """
     item = {"tag_id": "tag_001", "applicability": 4,
             "evidence": _ev_dict(4, 4, 4)}
     items = parse_closed_output(json.dumps({"tags": [item]}, ensure_ascii=False))
     assert items == [item]
-    # 多个列表值无法判断哪个是结果 → 仍然报错（不猜）
-    with pytest.raises(LLMParseError, match="列表值数量为 2"):
-        parse_closed_output(json.dumps({"tags": [item], "warnings": []}))
+    with pytest.raises(LLMParseError):
+        parse_closed_output(json.dumps({"selected_tags": [item]},
+                                       ensure_ascii=False))
+    with pytest.raises(LLMParseError):
+        parse_closed_output(json.dumps({"result": [item]},
+                                       ensure_ascii=False))
+    with pytest.raises(LLMParseError):
+        parse_closed_output(json.dumps({"tags": [item], "warnings": []},
+                                       ensure_ascii=False))  # 多键
 
 
 def test_parse_closed_evidences_key_alias_dict_value():
     """旧顶层键名 evidences 挂新嵌套结构（值为 dict）→ 归一为 evidence。"""
-    items = parse_closed_output(json.dumps([
+    items = parse_closed_output(json.dumps({"tags": [
         {"tag_id": "8", "applicability": 4,
          "evidences": _ev_dict(4, 4, 4, [{"scene_id": "scene_001",
                                           "evidence": "旧键名"}])},
-    ], ensure_ascii=False))
+    ]}, ensure_ascii=False))
     assert items[0]["tag_id"] == "8"
     assert (items[0]["evidence"]["frame"]["evidences"][0]["evidence"]
             == "旧键名")
@@ -1671,10 +1715,10 @@ def test_parse_closed_flat_format_rejected():
     报错触发重试：新契约下顶层必须有嵌套 evidence 对象；打分口径已变，
     静默放行旧格式会按缺键崩溃或算错融合 Sevi。"""
     with pytest.raises(LLMParseError, match="缺少键"):
-        parse_closed_output(json.dumps([
+        parse_closed_output(json.dumps({"tags": [
             {"tag_id": "x", "applicability": 4,
              "evidence_strength": 4, "evidences": []},
-        ], ensure_ascii=False))
+        ]}, ensure_ascii=False))
 
 
 # ---------------------------------------------------------------- 管线追踪（funnel trace）
@@ -1886,7 +1930,7 @@ class _GenScriptedLLM:
         dir_name, _tag_ids = _parse_candidate_block(prompt)
         dir_id = _DIR_NAME_IDS[dir_name]
         return LLMResponse(
-            content=json.dumps(self._responses[dir_id],
+            content=json.dumps({"tags": self._responses[dir_id]},
                                ensure_ascii=False),
             usage={}, raw={}, ok=True)
 

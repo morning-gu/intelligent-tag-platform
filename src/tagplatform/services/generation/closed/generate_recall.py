@@ -18,7 +18,7 @@ prompt 同时加情绪基调词配额与语义场锚例，治生成词跑偏题�
 失败**——加法腿哑火时向量召回照常工作，闭环评测不为它多付一次重试。
 解析双形态：新契约 {"terms": [...], "tone": "..."} 直接 json.loads 取两
 键（tone 供向量腿查询扩展）；旧形态纯数组（MockLLM 兜底、模型偶发回
-退）经 parse.py 的 _parse_array 兼容路径，元素层自做归一：字符串直接
+退）经本模块 _parse_legacy_array 兼容路径，元素层自做归一：字符串直接
 收；对象取 tag/name/label/value 键；归一失败的元素跳过（单条坏数据
 不废整批）。
 
@@ -45,7 +45,29 @@ import numpy as np
 from tagplatform.services.generation.assemble import _render_content_text
 from tagplatform.services.generation.base import GenerationSpec
 from tagplatform.services.generation.closed.parse import (
-    LLMParseError, _parse_array, _strip_code_fence)
+    LLMParseError, _strip_code_fence)
+
+
+def _parse_legacy_array(content: str) -> list:
+    """旧形态兜底解析（json.loads 后）：裸数组、单键单列表对象、空对象。
+
+    生成腿自有契约（{"terms": [...], "tone": ...} 之外的旧形态）的兼容
+    路径——与 closed 判定批的 v3 键控契约分属两个契约面（生成腿失败
+    降级、不抛错，判定批严格重试）。原为 parse._parse_array 的无参
+    分支，v3 收紧后私有搬入本模块。
+    """
+    data = json.loads(_strip_code_fence(content))
+    if isinstance(data, dict):
+        if not data:
+            return []
+        lists = [value for value in data.values() if isinstance(value, list)]
+        if len(lists) == 1:
+            return lists[0]
+        raise LLMParseError(
+            f"LLM 输出是对象但列表值数量为 {len(lists)}（键: {list(data)}）")
+    if not isinstance(data, list):
+        raise LLMParseError(f"LLM 输出不是 JSON 数组（{type(data).__name__}）")
+    return data
 from tagplatform.services.generation.closed.recall import RecallCandidate
 from tagplatform.services.tags.library import TagLibrary, library_index
 
@@ -143,7 +165,7 @@ def _parse_gen_output(content: str) -> tuple[list, str]:
         tone = data.get("tone")
         tone = tone.strip() if isinstance(tone, str) else ""
         return data["terms"], tone
-    return _parse_array(content), ""
+    return _parse_legacy_array(content), ""
 
 
 def _generate_terms(llm, spec: GenerationSpec) -> tuple[list[str], str, bool, str]:
