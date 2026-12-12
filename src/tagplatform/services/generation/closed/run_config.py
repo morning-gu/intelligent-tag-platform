@@ -1,0 +1,243 @@
+"""闭环 run 级配置：ClosedRunConfig 快照与权重串解析收口（2026-12）。
+
+「闭环评测 per-run 起跑配置」的地基（设计稿
+docs/superpowers/specs/2026-12-12-closed-run-config-design.md）：请求级
+partial 在起跑时一次解析成 resolved `ClosedRunConfig` 快照，经
+`GenerationSpec.closed_config` 注入管线（producer/confidence 统一经
+`config_for_spec(spec)` 取值）；生产链不传 → None → settings 现值回落，
+行为不变。
+
+partial 键名契约（`resolve_eval_config` 的第二参，键集固定 15 个请求
+JSON 字段名；未知键忽略，键集合法性由 API 层 pydantic extra="forbid"
+把关）：recall_mode / recall_multiplier / recall_per_dir_cap / batch_size
+/ frame_budget / generate_recall / max_tags / selection_threshold /
+sf_weights / gate_threshold / evi_weights / enabled / weights /
+variance_tolerance / fusion_j。映射：enabled → confidence_enabled、
+weights → confidence_weights、max_tags 直取；各键覆盖 ?? settings 回落，
+唯二例外：
+- confidence_enabled 评测缺省 False（不回落 settings.closed_confidence_
+  enabled——评测置信度默认关，D1 裁决）；
+- sf_weights / gate_threshold / max_tags 缺省取常量（无 settings 字段，
+  生产链硬编码不动，D2 裁决）。
+三个权重串键（sf_weights / evi_weights / weights）经 `parse_weight_triple`
+解析；非法输入 ValueError 外抛（消息带参数名），编排层 catch → 400。
+
+零 tagplatform import（`config_for_spec` 内 settings 延迟 import 除外，
+镜像 settings.py `tag_value_weights` 先例——settings 反向引用本模块的
+权重解析，顶层 import 会成环）。
+"""
+
+from dataclasses import dataclass
+
+# 常量缺省（无 settings 字段）：Sf 三权重 (a,b,c)、门控阈值、全局输出
+# 上限 M。生产链硬编码同款值（D2：排序硬编码开放为评测 per-run 可配，
+# 生产链不动）。
+_SF_WEIGHTS: tuple[float, float, float] = (0.2, 0.5, 0.3)
+_GATE_THRESHOLD: float = 0.75
+_MAX_TAGS: int = 10
+
+
+def parse_weight_triple(raw: str, name: str) -> tuple[float, float, float]:
+    """逗号串 → 归一化三权重（三非负数、和>0、按和归一化）。
+
+    settings（closed_evi_weights / closed_confidence_weights）与评测
+    起跑 partial 的权重串共用此口径（单一解析源，"3,3,4" 与
+    "0.3,0.3,0.4" 等价）。非法输入（非三数/负数/和零/非数字）抛
+    ValueError，消息含 `name`（字段名）与原文，调用方据此报带字段名
+    的配置错误。
+    """
+    try:
+        values = [float(part) for part in raw.split(",") if part.strip()]
+    except ValueError as exc:
+        raise ValueError(f"{name} 无法解析为数字: {raw!r}") from exc
+    if len(values) != 3 or any(v < 0 for v in values) or sum(values) <= 0:
+        raise ValueError(
+            f"{name} 需为三个非负数（逗号分隔、和>0），当前: {raw!r}")
+    total = sum(values)
+    return (values[0] / total, values[1] / total, values[2] / total)
+
+
+@dataclass(frozen=True)
+class ClosedRunConfig:
+    """闭环 run 级配置快照（起跑一次解析，run 内恒定）。
+
+    字段缺省 = 评测链缺省形态（confidence_enabled=False 是 D1 裁决的
+    评测缺省，非 settings 开关现值）；生产链回落形态见 `from_settings`。
+    权重字段为归一化三元组（和=1，`parse_weight_triple` 产出）。
+    """
+
+    recall_mode: str = "per_dir"
+    recall_multiplier: int = 5
+    recall_per_dir_cap: int = 50
+    batch_size: int = 5
+    frame_budget: int = 10
+    generate_recall: bool = False
+    generate_recall_count: int = 20
+    generate_recall_min_cos: float = 0.45
+    recall_lambda: int = 6
+    recall_top_k: int = 50
+    max_tags: int = _MAX_TAGS
+    selection_threshold: float = 0.5
+    sf_weights: tuple[float, float, float] = _SF_WEIGHTS
+    gate_threshold: float = _GATE_THRESHOLD
+    evi_weights: tuple[float, float, float] = (0.3, 0.3, 0.4)
+    confidence_enabled: bool = False
+    confidence_weights: tuple[float, float, float] = (0.45, 0.30, 0.25)
+    confidence_variance_tolerance: float = 0.2
+    confidence_fusion_j: float = 0.5
+
+
+def from_settings(settings) -> ClosedRunConfig:
+    """生产链回落形态：按 settings 现值构造 resolved 快照。
+
+    - settings 回落字段直取现值；两个权重串经 `parse_weight_triple`
+      归一（与 settings 的 closed_*_weight_values property 同源同错）；
+    - sf_weights / gate_threshold / max_tags 恒常量（生产链硬编码
+      不动，无 settings 字段）；
+    - confidence_enabled 跟 settings.closed_confidence_enabled（区别
+      于评测缺省 False）。
+    """
+    return ClosedRunConfig(
+        recall_mode=settings.closed_recall_mode,
+        recall_multiplier=settings.closed_recall_multiplier,
+        recall_per_dir_cap=settings.closed_recall_per_dir_cap,
+        batch_size=settings.closed_batch_size,
+        frame_budget=settings.closed_frame_budget,
+        generate_recall=settings.closed_generate_recall,
+        generate_recall_count=settings.closed_generate_recall_count,
+        generate_recall_min_cos=settings.closed_generate_recall_min_cos,
+        recall_lambda=settings.closed_recall_lambda,
+        recall_top_k=settings.recall_top_k_per_type,
+        max_tags=_MAX_TAGS,
+        selection_threshold=settings.closed_selection_threshold,
+        sf_weights=_SF_WEIGHTS,
+        gate_threshold=_GATE_THRESHOLD,
+        evi_weights=parse_weight_triple(
+            settings.closed_evi_weights, "closed_evi_weights"),
+        confidence_enabled=settings.closed_confidence_enabled,
+        confidence_weights=parse_weight_triple(
+            settings.closed_confidence_weights, "closed_confidence_weights"),
+        confidence_variance_tolerance=(
+            settings.closed_confidence_variance_tolerance),
+        confidence_fusion_j=settings.closed_confidence_fusion_j,
+    )
+
+
+def config_for_spec(spec) -> ClosedRunConfig:
+    """spec 的闭环配置：`spec.closed_config` 非 None 原样返回（起跑定格
+    快照语义），否则 `from_settings(get_settings())`（生产链回落）。
+
+    settings 延迟 import（函数内）——settings 的权重 property 反向引用
+    本模块的 `parse_weight_triple`，顶层 import 会成环（同 settings.py
+    `tag_value_weights` 先例）。
+    """
+    closed_config = getattr(spec, "closed_config", None)
+    if closed_config is not None:
+        return closed_config
+    from tagplatform.settings import get_settings
+
+    return from_settings(get_settings())
+
+
+def resolve_eval_config(settings, partial: dict | None) -> ClosedRunConfig:
+    """评测起跑解析：partial（15 键请求字段名，契约见模块 docstring）
+    覆盖 ?? settings 回落，一次定格成 resolved 快照。
+
+    partial 取 None 视作未覆盖（0/false 是合法显式值）；partial 为
+    None/空 → 全回落。例外（confidence_enabled ?? False、sf/gate/
+    max_tags ?? 常量）与权重串解析见模块 docstring；非法权重串
+    ValueError 外抛（编排层 catch → 400 带参数名）。
+    """
+    overrides = partial or {}
+
+    def pick(key: str, fallback):
+        """partial 覆盖取值：None = 未覆盖 → fallback（0/false 有效）。"""
+        value = overrides.get(key)
+        return fallback if value is None else value
+
+    sf_raw = overrides.get("sf_weights")
+    evi_raw = overrides.get("evi_weights")
+    confidence_raw = overrides.get("weights")
+    return ClosedRunConfig(
+        recall_mode=pick("recall_mode", settings.closed_recall_mode),
+        recall_multiplier=pick(
+            "recall_multiplier", settings.closed_recall_multiplier),
+        recall_per_dir_cap=pick(
+            "recall_per_dir_cap", settings.closed_recall_per_dir_cap),
+        batch_size=pick("batch_size", settings.closed_batch_size),
+        frame_budget=pick("frame_budget", settings.closed_frame_budget),
+        generate_recall=pick(
+            "generate_recall", settings.closed_generate_recall),
+        # 不可配但留痕（D3）：λ、生成腿 count/min_cos、global 臂 top_k
+        # 恒取 settings 现值，不进 partial 键集
+        generate_recall_count=settings.closed_generate_recall_count,
+        generate_recall_min_cos=settings.closed_generate_recall_min_cos,
+        recall_lambda=settings.closed_recall_lambda,
+        recall_top_k=settings.recall_top_k_per_type,
+        max_tags=pick("max_tags", _MAX_TAGS),
+        selection_threshold=pick(
+            "selection_threshold", settings.closed_selection_threshold),
+        sf_weights=(parse_weight_triple(sf_raw, "sf_weights")
+                    if sf_raw is not None else _SF_WEIGHTS),
+        gate_threshold=pick("gate_threshold", _GATE_THRESHOLD),
+        evi_weights=(parse_weight_triple(evi_raw, "evi_weights")
+                     if evi_raw is not None
+                     else parse_weight_triple(
+                         settings.closed_evi_weights, "closed_evi_weights")),
+        # 例外一（D1）：confidence_enabled 评测缺省 False，不回落 settings
+        confidence_enabled=pick("enabled", False),
+        confidence_weights=(parse_weight_triple(confidence_raw, "weights")
+                            if confidence_raw is not None
+                            else parse_weight_triple(
+                                settings.closed_confidence_weights,
+                                "closed_confidence_weights")),
+        confidence_variance_tolerance=pick(
+            "variance_tolerance",
+            settings.closed_confidence_variance_tolerance),
+        confidence_fusion_j=pick(
+            "fusion_j", settings.closed_confidence_fusion_j),
+    )
+
+
+def _weights_str(weights: tuple[float, float, float]) -> str:
+    """归一化三元组 → 逗号串（最短十进制表示，"0.2,0.5,0.3" 款式）。"""
+    return ",".join(str(w) for w in weights)
+
+
+def meta_config(config: ClosedRunConfig) -> dict:
+    """D4 生效值全集：三分组 dict（含不可配项的生效值），落 meta 的
+    `config` 键（请求覆盖 + 回落值，事后归因不翻部署记录）。
+
+    recall 组 10 键含不可配但留痕的 λ/生成腿 count/min_cos/global 臂
+    top_k；键名沿设计稿 D 组（mode/multiplier/per_dir_cap 组内省前缀，
+    recall_lambda / recall_top_k_per_type 沿 settings 款式）；三组权重
+    以归一化逗号串落（如 "0.2,0.5,0.3"，与 settings 款式一致；0.30 落
+    "0.3" 最短表示）。
+    """
+    return {
+        "recall": {
+            "mode": config.recall_mode,
+            "multiplier": config.recall_multiplier,
+            "per_dir_cap": config.recall_per_dir_cap,
+            "batch_size": config.batch_size,
+            "frame_budget": config.frame_budget,
+            "generate_recall": config.generate_recall,
+            "generate_recall_count": config.generate_recall_count,
+            "generate_recall_min_cos": config.generate_recall_min_cos,
+            "recall_lambda": config.recall_lambda,
+            "recall_top_k_per_type": config.recall_top_k,
+        },
+        "ranking": {
+            "max_tags": config.max_tags,
+            "selection_threshold": config.selection_threshold,
+            "sf_weights": _weights_str(config.sf_weights),
+            "gate_threshold": config.gate_threshold,
+            "evi_weights": _weights_str(config.evi_weights),
+        },
+        "confidence": {
+            "enabled": config.confidence_enabled,
+            "weights": _weights_str(config.confidence_weights),
+            "variance_tolerance": config.confidence_variance_tolerance,
+            "fusion_j": config.confidence_fusion_j,
+        },
+    }
