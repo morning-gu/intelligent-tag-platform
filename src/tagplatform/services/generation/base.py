@@ -136,6 +136,12 @@ class GenerationSpec:
     frames_by_scene: dict[str, tuple[Path, ...]] = field(default_factory=dict)
     # 读取本片 content.json 的目录。纯内存内容没有对应的帧目录。
     asset_dir: Path | None = None
+    # 闭环 run 级配置快照（closed.run_config.ClosedRunConfig，2026-12）：
+    # 非 None 时 closed producer/confidence 读它而非 settings（评测 per-run
+    # 配置注入通道，起跑一次定格、run 内恒定）；None = 生产链回落 settings
+    # 现值。类型取 object 与 library 同款——producer/confidence 鸭子类型直读
+    # 属性，避免 base → closed 顶层 import（closed 注册时反向 import base）。
+    closed_config: object | None = None
 
 
 class TagProducer(Protocol):

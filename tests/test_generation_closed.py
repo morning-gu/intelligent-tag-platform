@@ -27,6 +27,8 @@ from sqlalchemy.orm import Session
 from tagplatform.services.generation import Evidence, GenerationPolicy, GenerationSpec
 from tagplatform.services.generation.closed import producer as closed_module
 from tagplatform.services.generation.closed.producer import ClosedTagProducer
+from tagplatform.services.generation.closed.run_config import (
+    ClosedRunConfig, from_settings)
 from tagplatform.services.generation.trace import ProduceTrace, TraceCandidate
 from tagplatform.services.generation.closed.recall import (
     RecallCandidate, embed_content_texts, recall_candidates,
@@ -649,10 +651,13 @@ def test_closed_produce_per_dir_genleg_outside_p_dropped(
 
 
 def _build_spec(session: Session, content_fixture, run_id: str,
-                policy=None) -> GenerationSpec:
+                policy=None, closed_config: object | None = None
+                ) -> GenerationSpec:
     """按 runner 职责模拟组装：渲染 closed prompt（候选分组由 produce 注入）。
 
     四层重构 Task 3 起模板为本地常量（get_prompt），session 仅随签名保留。
+    closed_config（run_config 注入用例，2026-12）：None = 生产链回落形态，
+    非 None 透传 spec（评测链起跑定格快照的等价注入形态）。
     """
     library = try_load_library()
     policy = policy or GenerationPolicy()
@@ -664,6 +669,7 @@ def _build_spec(session: Session, content_fixture, run_id: str,
         task_id="t1", asset_id=content_fixture.asset.asset_id,
         content=content_fixture, policy=policy,
         prompt_text=prompt_text, run_id=run_id, library=library,
+        closed_config=closed_config,
     )
 
 
@@ -1722,8 +1728,13 @@ def test_parse_closed_flat_format_rejected():
 
 
 def _budget_spec(tmp_path, content_fixture, durations_ms=(60_000, 50_000,
-                                                          40_000, 30_000)):
-    """构造帧预算测试 spec：n 场景（时长各异）+ frames/ 下每场景 5 帧。"""
+                                                          40_000, 30_000),
+                closed_config: object | None = None):
+    """构造帧预算测试 spec：n 场景（时长各异）+ frames/ 下每场景 5 帧。
+
+    closed_config（run_config 注入用例，2026-12）：None = 生产链回落，
+    非 None 透传 spec。
+    """
     from tagplatform.schemas.content import Scene, TimeRange
     content = content_fixture.model_copy(deep=True)
     content.content.scenes = [
@@ -1739,7 +1750,8 @@ def _budget_spec(tmp_path, content_fixture, durations_ms=(60_000, 50_000,
                 f"s{i}f{n}".encode())
     return GenerationSpec(task_id="t", asset_id="a", content=content,
                           policy=GenerationPolicy(), prompt_text="",
-                          run_id="r", library=None, asset_dir=tmp_path)
+                          run_id="r", library=None, asset_dir=tmp_path,
+                          closed_config=closed_config)
 
 
 def test_resolve_frame_parts_budget(tmp_path, content_fixture, monkeypatch):
@@ -2411,3 +2423,173 @@ def test_parse_gen_output_dual_forms():
         _parse_gen_output('"单个字符串"')
     with pytest.raises(LLMParseError):
         _parse_gen_output('{"a": 1, "b": 2}')  # dict 无列表值
+
+
+# ---- run_config 注入（2026-12-12 closed-run-config）：spec.closed_config ?? settings 回落 ----
+
+
+def test_producer_none_config_matches_defaults(session, content_fixture,
+                                                monkeypatch):
+    """回归锚（生产链红线）：closed_config=None 回落 settings 现值——与显式
+    from_settings(settings) 注入的产出整行一致（sf/confidence/evidence_scores/
+    tag_id/target 全字段，dataclass eq）。
+
+    settings 刻意取非默认值（global 召回 + 批 50 + 非默认 evi 权重 + Z=0.6）：
+    ClosedRunConfig 数据类缺省与 Settings 缺省在 producer 读点上几乎同值，
+    只有非默认 settings 能分辨「回落源是 settings」而非「误用数据类缺省」。
+    """
+    _seed_library()
+    settings = Settings(closed_recall_mode="global", closed_batch_size=50,
+                        closed_evi_weights="0.5,0.25,0.25",
+                        closed_selection_threshold=0.6)
+    monkeypatch.setattr(closed_module, "get_settings", lambda: settings)
+    responses = {
+        "dir_genre": [
+            {"tag_id": "tag_001", "applicability": 5,
+             "evidence": _evi(5, 3, 1)},
+            {"tag_id": "tag_002", "applicability": 4,
+             "evidence": _evi(2, 4, 3)},
+        ],
+        "dir_mood": [
+            {"tag_id": "tag_004", "applicability": 5,
+             "evidence": _evi(4, 4, 4)},
+        ],
+    }
+    llm = _ScriptedLLM(responses)
+    out_none = ClosedTagProducer().produce(
+        _build_spec(session, content_fixture, run_id="r70",
+                    closed_config=None),
+        llm, MOCK_EMBEDDER)
+    out_explicit = ClosedTagProducer().produce(
+        _build_spec(session, content_fixture, run_id="r70",
+                    closed_config=from_settings(settings)),
+        llm, MOCK_EMBEDDER)
+    # 整行逐字段一致（含 relevance_score/confidence/evidence_scores/
+    # target_*）；非空防「双方恒空」假绿
+    assert out_none == out_explicit and out_none
+    # 镜像现算一份非默认 evi 权重下的 Sevi/sf：证明 None 回落真取了
+    # settings 现值（0.5/0.25/0.25，而非数据类缺省 0.3/0.3/0.4——后者会
+    # 让 Sevi=0.75 同值但 sf 漂移，relevance 断言可分辨）
+    semb = {c.tag_id: c.score for c in recall_candidates(
+        try_load_library(), MOCK_EMBEDDER,
+        embed_content_texts(content_fixture), top_k=50)}
+    row = next(t for t in out_none if t.tag_id == "tag_004")
+    # 三模态全 4（s_m=0.75）→ Sevi = (0.5+0.25+0.25)·0.75 = 0.75；
+    # A=5 → sf = 0.2·Semb + 0.5 + 0.3·0.75
+    assert row.confidence == pytest.approx(0.75)
+    assert row.relevance_score == pytest.approx(
+        0.2 * semb["tag_004"] + 0.5 * 1.0 + 0.3 * 0.75)
+
+
+def test_gate_threshold_changes_drop(session, content_fixture, monkeypatch):
+    """门控阈值 per-run 可配：gate_threshold=0.25 时 A=2（Sapp=(2−1)/4=0.25
+    不小于阈值，边界含端点）的判定进入输出；默认 0.75（等价 A<4）下同一
+    判定被门控丢弃。
+
+    两臂其余配置同值（ClosedRunConfig 数据类缺省 = Settings 缺省），差异
+    只能来自 gate_threshold。
+    """
+    _seed_library()
+    monkeypatch.setattr(closed_module, "get_settings", lambda: Settings())
+    responses = {
+        "dir_genre": [
+            {"tag_id": "tag_001", "applicability": 2,
+             "evidence": _evi(5, 5, 5)},
+            {"tag_id": "tag_002", "applicability": 5,
+             "evidence": _evi(4, 4, 4)},
+        ],
+        "dir_mood": [],
+    }
+    llm = _ScriptedLLM(responses)
+    # 对照臂：默认门控 0.75 → A=2 整条丢弃（只出 A=5 的 tag_002）
+    out_default = ClosedTagProducer().produce(
+        _build_spec(session, content_fixture, run_id="r71"), llm,
+        MOCK_EMBEDDER)
+    assert {t.tag_id for t in out_default} == {"tag_002"}
+    # 低阈值臂：Sapp=0.25 不小于 0.25 → tag_001 放行（M=10 富余，rest
+    # 补足必入选）
+    out_low = ClosedTagProducer().produce(
+        _build_spec(session, content_fixture, run_id="r71",
+                    closed_config=ClosedRunConfig(gate_threshold=0.25)),
+        llm, MOCK_EMBEDDER)
+    assert {t.tag_id for t in out_low} == {"tag_001", "tag_002"}
+
+
+class _SembPinnedEmbedder:
+    """钉死 Semb 的 2 维替身：passage 向量按文本查表（tag_001→1.0、
+    tag_002→0.3、其余→0），query 恒 [1,0]——sf 权重用例的分值可控前提。
+
+    name 独立取值避开其余替身的向量缓存键。"""
+
+    name = "semb-pinned"
+    dim = 2
+
+    _PASSAGES = {
+        "悬疑。推理": [1.0, 0.0],
+        "剧情。人物关系驱动": [0.3, 0.9539392014169457],
+    }
+
+    def embed(self, texts: list[str], *, role: str) -> np.ndarray:
+        if role == "passage":
+            vectors = [self._PASSAGES.get(text, [0.0, 1.0])
+                       for text in texts]
+        else:
+            vectors = [[1.0, 0.0] for _ in texts]
+        return np.asarray(vectors, dtype=np.float32)
+
+
+def test_sf_weights_change_ranking(session, content_fixture, monkeypatch):
+    """Sf 三权重 per-run 可配：极端 (0.9, 0.05, 0.05) 翻转输出 sf 序。
+
+    Semb 钉死（_SembPinnedEmbedder）：tag_001=1.0、tag_002=0.3；判定
+    A/E 互补设计——默认 (0.2,0.5,0.3) 下 A/E 满分的 tag_002（sf=0.86 对
+    0.575）居首；极端权重下 Semb 满分的 tag_001（sf=0.9375 对 0.37）
+    反超。两臂其余配置同值，胜负差异只能来自权重。
+    """
+    _seed_library()
+    monkeypatch.setattr(closed_module, "get_settings", lambda: Settings())
+    embedder = _SembPinnedEmbedder()
+    responses = {
+        # tag_001：A=4/E 全 1 → s_app=0.75、Sevi=0（默认 sf=0.2+0.375=0.575；
+        # 极端 sf=0.9+0.0375=0.9375）
+        "dir_genre": [
+            {"tag_id": "tag_001", "applicability": 4,
+             "evidence": _evi(1, 1, 1)},
+            # tag_002：A=5/E 全 5 → s_app=1.0、Sevi=1.0（默认
+            # sf=0.06+0.5+0.3=0.86；极端 sf=0.27+0.05+0.05=0.37）
+            {"tag_id": "tag_002", "applicability": 5,
+             "evidence": _evi(5, 5, 5)},
+        ],
+        "dir_mood": [],
+    }
+    llm = _ScriptedLLM(responses)
+    out_default = ClosedTagProducer().produce(
+        _build_spec(session, content_fixture, run_id="r72"), llm,
+        embedder)
+    out_extreme = ClosedTagProducer().produce(
+        _build_spec(session, content_fixture, run_id="r72",
+                    closed_config=ClosedRunConfig(
+                        sf_weights=(0.9, 0.05, 0.05))),
+        llm, embedder)
+    assert [t.tag_id for t in out_default] == ["tag_002", "tag_001"]
+    assert [t.tag_id for t in out_extreme] == ["tag_001", "tag_002"]
+    # 极端权重 sf 数值镜像现算（证明权重真入了终分公式，非序的偶得）
+    by_tag = {t.tag_id: t for t in out_extreme}
+    assert by_tag["tag_001"].relevance_score == pytest.approx(
+        0.9 * 1.0 + 0.05 * 0.75)
+    assert by_tag["tag_002"].relevance_score == pytest.approx(
+        0.9 * 0.3 + 0.05 * 1.0 + 0.05 * 1.0)
+
+
+def test_frame_budget_from_config(tmp_path, content_fixture, monkeypatch):
+    """帧预算读 spec.closed_config：frame_budget=0 → 纯文本臂（空 parts）。
+
+    settings 同拍钉 10（帧目录 4 场景×5 帧全量可发）：若仍读 settings 会
+    返回非空 parts——配置快照对 settings 的优先级（起跑定格语义）由此
+    可分辨。
+    """
+    monkeypatch.setattr(closed_module, "get_settings",
+                        lambda: Settings(closed_frame_budget=10))
+    spec = _budget_spec(tmp_path, content_fixture,
+                        closed_config=ClosedRunConfig(frame_budget=0))
+    assert closed_module._resolve_frame_parts(spec) == []

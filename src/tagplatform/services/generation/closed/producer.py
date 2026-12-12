@@ -92,6 +92,18 @@ LLMParseError → v7 重试 → 持续失败任务响亮失败；mock/生成腿�
 每场景 1 张中帧（每批请求 ≤N 帧防端点退化、砍十倍冗余）；0 = 纯文本；
 负 = 旧 v8 头/中/尾三帧全量（A/B 对照臂）。
 
+v12 增量（2026-12 run 级配置收口，spec
+docs/superpowers/specs/2026-12-12-closed-run-config-design.md）：全部
+settings 直读点（generate_recall 腿/count/min_cos、batch_size、
+recall_mode/multiplier/λ/per_dir_cap、global 臂 top_k、frame_budget、
+三模态 evi 权重、selection_threshold）收口到一处回落
+`_config_for_spec(spec)`：`spec.closed_config`（run_config.ClosedRunConfig
+起跑定格快照）?? `from_settings(get_settings())`。Sf 三权重 (a,b,c) 与
+门控阈值随之开放 per-run 可配（两者无 settings 字段，生产链恒常量缺省
+0.2/0.5/0.3 与 0.75）；门控判定改 Sapp 尺度 `(A−1)/4 < cfg.gate_threshold`
+（0.75 时与 `A < 4` 二进制精确等价）。生产链 spec 不带 closed_config →
+None → settings 现值回落，行为逐字节不变（既有套件为回归门）。
+
 导入即注册：`register_producer(ClosedTagProducer())` 在模块顶层执行。
 分层红线：本模块不得 import fastapi（设计文档 §9.4）。
 """
@@ -113,6 +125,8 @@ from tagplatform.services.generation.open.mtg.prompts import encode_image, keyfr
 from tagplatform.services.generation.closed.recall import (
     embed_content_texts, is_scoring_dir, recall_candidates,
     recall_candidates_per_dir)
+from tagplatform.services.generation.closed.run_config import (
+    ClosedRunConfig, from_settings)
 from tagplatform.services.generation.closed.generate_recall import generate_recall_candidates
 from tagplatform.services.generation.closed.tag_block import (
     render_candidate_block,
@@ -142,6 +156,21 @@ def _pick_head_mid_tail(frames: tuple) -> list:
     return seen
 
 
+def _config_for_spec(spec: GenerationSpec) -> ClosedRunConfig:
+    """spec 的闭环配置（v12 收口读点）：closed_config 快照 ?? settings 现值。
+
+    与 run_config.config_for_spec 同语义，唯 settings 回落经**本模块**名空间
+    的 get_settings——它自 Task 5 起就是既有测试 monkeypatch 的锚点
+    （closed_module.get_settings 注入非默认 Settings）；run_config 内的
+    延迟 import 直取 tagplatform.settings.get_settings 会绕开该锚点。生产
+    链两者同指进程级单例（get_settings lru_cache），行为零漂移。
+    """
+    closed_config = spec.closed_config
+    if closed_config is not None:
+        return closed_config
+    return from_settings(get_settings())
+
+
 def _resolve_frame_parts(spec: GenerationSpec) -> list[dict]:
     """按帧预算从影片目录构建关键帧消息 parts（v11）。
 
@@ -152,9 +181,10 @@ def _resolve_frame_parts(spec: GenerationSpec) -> list[dict]:
 
     帧定位失败（根目录不存在/资产不在根下）不是错误：返回空列表，
     消息组装退化为纯文本。每帧 parts 复用 mtg 的 keyframe_parts 格式
-    （〔关键帧〕场景 ID 第 N/M 张 + base64 image_url）。
+    （〔关键帧〕场景 ID 第 N/M 张 + base64 image_url）。预算读
+    `_config_for_spec`（v12：closed_config 快照优先，None 回落 settings）。
     """
-    budget = get_settings().closed_frame_budget
+    budget = _config_for_spec(spec).frame_budget
     if budget == 0:
         return []
     by_scene = read_scene_frames(spec.asset_dir)
@@ -230,7 +260,7 @@ class ClosedTagProducer:
         library = spec.library
         if library is None:
             raise ValueError("标签库未就绪，无法执行封闭式生成")
-        settings = get_settings()
+        cfg = _config_for_spec(spec)
         # 1. ICXML 生成召回加法腿（阶段 2.6，默认关）：LLM 凭世界知识
         #     自由生成基调词 + 整片基调中文概括 → 语义映射回库内 tag_id，
         #     补向量召回的口语化/情绪化表述盲区。失败降级空列表不抛错
@@ -238,14 +268,14 @@ class ClosedTagProducer:
         #     腿查询与旧路径逐字节一致（(f) 用例口径）。
         gen_candidates: list = []
         tone = ""
-        if settings.closed_generate_recall:
+        if cfg.generate_recall:
             gen_candidates, tone = generate_recall_candidates(
                 library,
                 embedder,
                 spec,
                 llm,
-                count=settings.closed_generate_recall_count,
-                min_cos=settings.closed_generate_recall_min_cos,
+                count=cfg.generate_recall_count,
+                min_cos=cfg.generate_recall_min_cos,
                 trace=trace,
             )
         # 1.5 召回分派（v10）：closed_recall_mode 只切召回策略——分批、
@@ -258,8 +288,8 @@ class ClosedTagProducer:
         #     串时查询列表与旧路径逐字节一致。
         #     G（closed_batch_size）是预算步长与打分批上限两用旋钮，上提
         #     到召回之前（per_dir 预算公式需要）；<=0 钳 1 与旧口径一致。
-        batch_size = max(1, settings.closed_batch_size)
-        per_dir_recall = settings.closed_recall_mode == "per_dir"
+        batch_size = max(1, cfg.batch_size)
+        per_dir_recall = cfg.recall_mode == "per_dir"
         queries = embed_content_texts(spec.content)
         if tone:
             queries = queries + [tone]
@@ -270,10 +300,10 @@ class ClosedTagProducer:
                 queries,
                 dir_ids=spec.policy.dir_ids,
                 k=max(spec.policy.max_tags, 0),
-                multiplier=settings.closed_recall_multiplier,
+                multiplier=cfg.recall_multiplier,
                 batch=batch_size,
-                lambda_=settings.closed_recall_lambda,
-                per_dir_cap=settings.closed_recall_per_dir_cap,
+                lambda_=cfg.recall_lambda,
+                per_dir_cap=cfg.recall_per_dir_cap,
             )
         else:
             candidates = recall_candidates(
@@ -281,9 +311,9 @@ class ClosedTagProducer:
                 embedder,
                 queries,
                 dir_ids=spec.policy.dir_ids,
-                top_k=settings.recall_top_k_per_type,
+                top_k=cfg.recall_top_k,
             )
-        if settings.closed_generate_recall:
+        if cfg.generate_recall:
             candidates = _merge_candidates(candidates, gen_candidates)
         # 2. 候选池滤网（合并之后，v10）：per_dir 统一过 P 滤网
         #    （is_scoring_dir：dir_static/dir_dynamic + content 粒度）——
@@ -331,8 +361,9 @@ class ClosedTagProducer:
         items: list[tuple[float, dict]] = []
         dropped_gate = 0
         dropped_fabricated = 0
-        # 三模态权重（v8）：Sevi = Σ w_m×(S_m−1)/4，本地计算融合分
-        w_content, w_scene, w_frame = get_settings().closed_evi_weight_values
+        # 三模态权重（v8，v12 收口读 cfg）：Sevi = Σ w_m×(S_m−1)/4，本地
+        # 计算融合分（与 confidence 环节 Ccons 重评同口径同源）
+        w_content, w_scene, w_frame = cfg.evi_weights
         for dir_id, members in groups.items():
             directory = library.directory(dir_id)
             member_ids = {c.tag_id for c in members}
@@ -416,26 +447,29 @@ class ClosedTagProducer:
                     # 最终成功那份输出，首败原文仅存留于上方 warning 日志）
                     trace.note_batch(dir_id, batch_no,
                                      len(batch), attempt == 1, resp.content)
-                # 6. 终分与门控（a/b/c = 0.2/0.5/0.3）：Sapp 由 1–5 分线性
-                #    映射到 0–1（(A−1)/4），Semb 取召回候选自带的余弦分；
-                #    Sevi 为三模态融合分（v8）；G 为 Sapp≥0.75 的门控
-                #    （A≥4 放行，A≤3 → Sf=0 整条丢弃）。Sf 与标签成对
-                #    保留。编造 tag_id 在打分前剔除（否则会先占走组内保底
-                #    名额再被丢，导致该组一条都不出）
+                # 6. 终分与门控（v12：a/b/c 与门控阈值读 cfg，per-run 可配）：
+                #    Sapp 由 1–5 分线性映射到 0–1（(A−1)/4），Semb 取召回
+                #    候选自带的余弦分；Sevi 为三模态融合分（v8）；门控为
+                #    Sapp 尺度比较 `(A−1)/4 < cfg.gate_threshold`（缺省 0.75
+                #    与 A<4 二进制精确等价——不过门 → Sf=0 丢弃）。Sf 与
+                #    标签成对保留。编造 tag_id 在打分前剔除（否则会先占走
+                #    组内保底名额再被丢，导致该组一条都不出）
                 logger.debug("闭环目录 %s 本批解析出 %d 条判定", dir_id,
                              len(parsed))
                 for it in parsed:
-                    if it["applicability"] < 4:
-                        # Sapp=(A−1)/4 < 0.75：门控关闭，G=0 → Sf=0 丢弃
+                    if (it["applicability"] - 1) / 4 < cfg.gate_threshold:
+                        # Sapp=(A−1)/4 < 阈值：门控关闭，G=0 → Sf=0 丢弃
                         dropped_gate += 1
                         if trace is not None:
-                            # 采集点 4：门控丢弃（A≤3 → Sapp<0.75）
+                            # 采集点 4：门控丢弃（Sapp 尺度阈值比较）
                             trace.resolve(it["tag_id"], "gate",
                                           applicability=it["applicability"])
                         logger.warning(
                             "闭环目录 %s 标签 %s 门控不过"
-                            "（applicability=%d < 4），已丢弃", dir_id,
-                            it.get("tag_id"), it["applicability"])
+                            "（applicability=%d，Sapp=%.2f < 阈值 %.2f），"
+                            "已丢弃", dir_id, it.get("tag_id"),
+                            it["applicability"],
+                            (it["applicability"] - 1) / 4, cfg.gate_threshold)
                         continue
                     if it["tag_id"] not in member_ids:
                         # 编造或越组引用（本组 prompt 只提供本组标签）：在
@@ -458,8 +492,8 @@ class ClosedTagProducer:
                     s_frame = (sections["frame"]["evidence_strength"] - 1) / 4
                     s_evi = (w_content * s_content + w_scene * s_scene
                              + w_frame * s_frame)
-                    sf = (0.2 * candidate.score + 0.5 * s_app
-                          + 0.3 * s_evi)
+                    a, b, c = cfg.sf_weights
+                    sf = (a * candidate.score + b * s_app + c * s_evi)
                     prev = scored_by_tag.get(it["tag_id"])
                     if prev is not None:
                         # tag_id 去重：契约不拒绝重复输出，persist 也不
@@ -528,7 +562,7 @@ class ClosedTagProducer:
         #     选出的每一条都能落库。M 钳到 ≥0：直接调 API 传负数时避免
         #     负切片产生截尾怪相（前端 InputNumber 已 min=1）
         max_tags = max(spec.policy.max_tags, 0)
-        threshold = settings.closed_selection_threshold
+        threshold = cfg.selection_threshold
         best_per_dir: dict[str, tuple] = {}
         for entry in items:
             dir_id = by_id[entry[1]["tag_id"]].dir_id
