@@ -27,6 +27,7 @@ weights → confidence_weights、max_tags 直取；各键覆盖 ?? settings 回�
 权重解析，顶层 import 会成环）。
 """
 
+import math
 from dataclasses import dataclass
 
 # 常量缺省（无 settings 字段）：Sf 三权重 (a,b,c)、门控阈值、全局输出
@@ -42,15 +43,19 @@ def parse_weight_triple(raw: str, name: str) -> tuple[float, float, float]:
 
     settings（closed_evi_weights / closed_confidence_weights）与评测
     起跑 partial 的权重串共用此口径（单一解析源，"3,3,4" 与
-    "0.3,0.3,0.4" 等价）。非法输入（非三数/负数/和零/非数字）抛
-    ValueError，消息含 `name`（字段名）与原文，调用方据此报带字段名
-    的配置错误。
+    "0.3,0.3,0.4" 等价）。非法输入（非三数/负数/和零/非数字/NaN-Inf
+    分量）抛 ValueError，消息含 `name`（字段名）与原文，调用方据此报
+    带字段名的配置错误。NaN 的比较恒 False 会绕过负数/和零检查、Inf
+    归一化产出 0/NaN 权重——isfinite 守卫是该入口对非受信请求的加固
+    （closed-run-config Task 5）。
     """
     try:
         values = [float(part) for part in raw.split(",") if part.strip()]
     except ValueError as exc:
         raise ValueError(f"{name} 无法解析为数字: {raw!r}") from exc
-    if len(values) != 3 or any(v < 0 for v in values) or sum(values) <= 0:
+    if (len(values) != 3 or any(v < 0 for v in values)
+            or sum(values) <= 0
+            or any(not math.isfinite(v) for v in values)):
         raise ValueError(
             f"{name} 需为三个非负数（逗号分隔、和>0），当前: {raw!r}")
     total = sum(values)

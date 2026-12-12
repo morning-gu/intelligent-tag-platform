@@ -2,8 +2,8 @@
 
 覆盖契约（docs/superpowers/plans/2026-12-12-closed-run-config.md Task 1）：
 - parse_weight_triple：合法串原样（已归一）／比例归一化（"3,3,4" →
-  0.3/0.3/0.4，容差 1e-9）；非三数／负数／和零／非数字各抛
-  ValueError，消息含参数名与原文；
+  0.3/0.3/0.4，容差 1e-9）；非三数／负数／和零／非数字／NaN-Inf 分量
+  各抛 ValueError，消息含参数名与原文；
 - resolve_eval_config：空 partial（None 与 {} 同义）全缺省（settings
   回落 + 例外：confidence_enabled=False 不回落 settings、sf/gate/
   max_tags 取常量）；单键覆盖（frame_budget=0 生效——0 是合法显式值，
@@ -89,6 +89,18 @@ def test_parse_weight_triple_valid(raw, expected):
 ])
 def test_parse_weight_triple_invalid_raises_with_name_and_raw(raw):
     """非法串抛 ValueError，消息含参数名（字段名）与原文。"""
+    with pytest.raises(ValueError) as excinfo:
+        parse_weight_triple(raw, "my_weights")
+    message = str(excinfo.value)
+    assert "my_weights" in message
+    assert raw in message
+
+
+@pytest.mark.parametrize("raw", ["nan,nan,nan", "1,2,inf"])
+def test_parse_weight_triple_rejects_nonfinite_components(raw):
+    """NaN/Inf 分量拒绝（控制器加验，closed-run-config Task 5）：NaN 的
+    比较恒 False 会绕过负数/和零检查、Inf 归一化产出 0/NaN 权重——本
+    任务把该解析口开给非受信起跑请求，入口加固。"""
     with pytest.raises(ValueError) as excinfo:
         parse_weight_triple(raw, "my_weights")
     message = str(excinfo.value)
