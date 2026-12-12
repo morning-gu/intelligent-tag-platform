@@ -17,6 +17,11 @@
 - Mock 端到端（execute 路径）：同 run_id 哈希 → 三次分数相同 →
   Ccons=1.0；核验分支给确定性三模态判定（content 充分 / scene 支持 /
   frame 辅助，分值哈希采样）；落库 confidence=Craw ∈ [0.5, 1.0]。
+- run_config 注入（2026-12-12 closed-run-config）：权重/参数读
+  spec.closed_config 快照（起跑定格语义，settings 同拍钉非默认可分辨）；
+  closed_config=None 回落 settings 现值（回归锚：两形态输出一致）；
+  producer/confidence 模块本地与 run_config 延迟 import 三处回落实现
+  一致性（漂移哨兵）。
 
 Mock 技巧：_ScriptedConfLLM 按调用序分流（重评 / 核验），桩契约
 与 test_generation_closed 的候选块行解析同口径。
@@ -48,7 +53,11 @@ from tagplatform.services.generation.closed.confidence import (
     apply_confidence,
 )
 from tagplatform.services.generation.closed.parse import LLMParseError
-from tagplatform.settings import get_settings
+from tagplatform.services.generation.closed.run_config import (
+    ClosedRunConfig,
+    from_settings,
+)
+from tagplatform.settings import Settings, get_settings
 from tests.library_fixture import write_library
 
 from tests.test_task_runner import _CONTENT_DATA, _seed_catalog
@@ -269,8 +278,9 @@ class _ScriptedConfLLM:
             output = self._reoutputs[self.re_calls % len(self._reoutputs)]
             item = {
                 "tag_id": tag_id,
-                "applicability": output["applicability"],
-                "evidence": output["evidence"],
+                "applicability": {"score": output["applicability"],
+                                  "reason": "重评判定理由"},
+                "strengths": output["strengths"],
             }
             self.re_calls += 1
             return LLMResponse(content=json.dumps({"tags": [item]},
@@ -396,8 +406,93 @@ def test_verify_evidence_prompt_no_evidence_placeholder(session):
 
 
 def _evi(ec: int, es: int, ef: int) -> dict:
-    return {m: {"evidence_strength": s, "evidences": []}
+    """v4 strengths 对象（三模态节各含 score 与空 evidences map）。"""
+    return {m: {"score": s, "evidences": {}}
             for m, s in (("content", ec), ("scene", es), ("frame", ef))}
+
+
+def test_apply_confidence_threads_applicability_reason(session, tmp_path):
+    """v4 D8 贯通：applicability.reason → ProducedTag.applicability_reason →
+    Cver 核验材料「打分理由：」行。
+
+    产出构造走真实 producer + mock（mock 的 reason 字面量
+    「mock 判定理由：{tag_id}」经第 6 步映射落进 ProducedTag，parse 层
+    已拒空值）；核验 prompt 捕获沿用文件内既有 spy 模式（双分流桩 +
+    verify_prompts 记录）。兼容臂：直接构造的标签不传 reason（默认
+    None，旧构造路径/兼容形态）→ 核验 prompt 省行。
+    """
+    from tagplatform.services.content.content_io import load_content
+    from tagplatform.services.generation.assemble import (
+        build_spec,
+        load_assembly_context,
+    )
+    from tagplatform.services.generation.closed.producer import ClosedTagProducer
+
+    _seed_catalog(session)
+    content = load_content(json.dumps(_CONTENT_DATA, ensure_ascii=False))
+    context = load_assembly_context("closed", "{}")
+    spec = build_spec(context, content=content, task_id="conf_reason",
+                      asset_id="asset_x", run_id="conf_reason:run1")
+    produced = ClosedTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
+    assert produced, "mock 召回 + 30 候选应产出非空标签集"
+    # producer 第 6 步映射把 v4 契约的 applicability.reason 带进行
+    for tag in produced:
+        assert tag.applicability_reason == f"mock 判定理由：{tag.tag_id}"
+
+    # 兼容臂：不传新字段的构造路径 → 默认 None（向后兼容）
+    tag_without = ProducedTag(
+        origin="catalog", tag_id="tag_g_00", tag_name="类型标签0",
+        candidate_type=None, candidate_description=None,
+        relevance_score=0.9, confidence=0.75,
+        evidence=[Evidence(scene_id="scene_001", start_ms=120000,
+                           end_ms=180000, description="证据A")],
+        dir_id="dir_genre", evidence_scores={"content": 4, "scene": 5,
+                                             "frame": 4},
+    )
+
+    class _ReasonCaptureLLM:
+        """_ScriptedConfLLM 的捕获变体：重评/核验双分流应答，另记录
+        核验消息文本（消息取文本走 _extract_text 口径）。"""
+
+        model = "stub-reason"
+
+        def __init__(self):
+            self.verify_prompts: list[str] = []
+
+        def complete(self, messages, run_id):
+            text = _extract_text(messages)
+            if "## 候选标签" in text:
+                section = text.split("## 候选标签\n", 1)[1].split(
+                    "\n\n## 影视内容", 1)[0]
+                match = re.search(r"^- tag_id：(\S+) 标签名称：", section,
+                                  re.MULTILINE)
+                item = {"tag_id": match.group(1),
+                        "applicability": {"score": 5, "reason": "重评判定理由"},
+                        "strengths": _evi(4, 4, 4)}
+                return LLMResponse(content=json.dumps({"tags": [item]},
+                                                      ensure_ascii=False),
+                                   usage={}, raw={}, ok=True)
+            if "## 证据核验" in text:
+                self.verify_prompts.append(text)
+                return LLMResponse(content=json.dumps({"modalities": {
+                    "content": {"r": 1, "sufficiency": "充分", "t": 4, "v": 4},
+                }}, ensure_ascii=False), usage={}, raw={}, ok=True)
+            raise AssertionError(f"置信度环节收到意外请求：{text[:200]!r}")
+
+    llm = _ReasonCaptureLLM()
+    apply_confidence([*produced, tag_without], spec, "理由贯通", session, llm,
+                     report_dir=tmp_path / "reason-out")
+    # 逐标签一次核验调用，序 = 入参序（produced 在前、None 臂殿后）
+    assert len(llm.verify_prompts) == len(produced) + 1
+    for tag, text in zip(produced, llm.verify_prompts):
+        assert f"打分理由：mock 判定理由：{tag.tag_id}" in text
+        # 行位置：标签描述/别名行之后、证据条目之前
+        assert text.index("标签描述：") < text.index("打分理由：")
+        if tag.evidence:
+            assert text.index("打分理由：") < text.index("证据条目：")
+    # None 臂：核验材料无「打分理由：」行（核验常量 prose 亦提及打分
+    # 理由，行存在性按行首全角冒号锚定）
+    assert "打分理由：" not in llm.verify_prompts[-1]
 
 
 def test_apply_confidence_full_flow(session, tmp_path, monkeypatch):
@@ -416,11 +511,11 @@ def test_apply_confidence_full_flow(session, tmp_path, monkeypatch):
     llm = _ScriptedConfLLM(
         reconsistency_outputs=[
             # tag A 第 2、3 次
-            {"applicability": 5, "evidence": _evi(4, 5, 4)},
-            {"applicability": 5, "evidence": _evi(4, 5, 4)},
+            {"applicability": 5, "strengths": _evi(4, 5, 4)},
+            {"applicability": 5, "strengths": _evi(4, 5, 4)},
             # tag B 第 2、3 次
-            {"applicability": 5, "evidence": _evi(5, 5, 5)},
-            {"applicability": 5, "evidence": _evi(1, 1, 1)},
+            {"applicability": 5, "strengths": _evi(5, 5, 5)},
+            {"applicability": 5, "strengths": _evi(1, 1, 1)},
         ],
         verify_output={"modalities": {
             "content": {"r": 1, "sufficiency": "充分", "t": 4, "v": 4}}},
@@ -558,7 +653,7 @@ def test_apply_confidence_missing_evidence_scores_degrades(session,
     spec = build_spec(context, content=content, task_id="conf_t3",
                       asset_id="asset_x", run_id="conf_t3:run1")
     llm = _ScriptedConfLLM(
-        reconsistency_outputs=[{"applicability": 5, "evidence": _evi(5, 5, 5)}],
+        reconsistency_outputs=[{"applicability": 5, "strengths": _evi(5, 5, 5)}],
         verify_output={"modalities": {
             "content": {"r": 1, "sufficiency": "充分", "t": 5, "v": 5}}},
     )
@@ -645,8 +740,9 @@ def test_reconsistency_scores_with_frames_multimodal(session):
         def complete(self, messages, run_id):
             captured.append(messages[0]["content"])
             return LLMResponse(content=json.dumps({"tags": [{
-                "tag_id": "tag_g_00", "applicability": 5,
-                "evidence": _evi(4, 4, 4)}]}, ensure_ascii=False),
+                "tag_id": "tag_g_00",
+                "applicability": {"score": 5, "reason": "重评判定理由"},
+                "strengths": _evi(4, 4, 4)}]}, ensure_ascii=False),
                 usage={}, raw={}, ok=True)
 
     tag = ProducedTag(
@@ -681,3 +777,196 @@ def test_reconsistency_scores_with_frames_multimodal(session):
         assert match and match.group(1) == "tag_g_00"
         rest = msg_content[1:]
         assert rest == frame_parts
+
+
+# ---- run_config 注入（2026-12-12 closed-run-config）：权重/参数读 spec.closed_config ----
+
+
+def _conf_tag(confidence: float = 0.75) -> ProducedTag:
+    """配置注入用例的标准标签（(4,5,4) 强度 + 原分 confidence）。"""
+    return ProducedTag(
+        origin="catalog", tag_id="tag_g_00", tag_name="类型标签0",
+        candidate_type=None, candidate_description=None,
+        relevance_score=0.9, confidence=confidence,
+        evidence=[], dir_id="dir_genre",
+        evidence_scores={"content": 4, "scene": 5, "frame": 4},
+    )
+
+
+def test_confidence_uses_spec_config(session, tmp_path, monkeypatch):
+    """spec.closed_config 快照优先（起跑定格语义）：非默认
+    ClosedRunConfig（weights=(1,0,0)、b、j、evi_weights 各异）驱动全部
+    置信度参数；settings 同拍钉非默认（若仍读 settings 会全线漂移可分辨）。
+
+    断言：Craw = 1.0·Ccons + 0·Cver + 0·Cmod；b/j/evi_weights 按配置
+    现算镜像；报告头部公式行展示配置权重（1.00, 0.00, 0.00）。
+    """
+    from tagplatform.services.content.content_io import load_content
+    from tagplatform.services.generation.assemble import build_spec, load_assembly_context
+
+    _seed_catalog(session)
+    content = load_content(json.dumps(_CONTENT_DATA, ensure_ascii=False))
+    context = load_assembly_context("closed", "{}")
+    spec = build_spec(context, content=content, task_id="conf_cfg1",
+                      asset_id="asset_x", run_id="conf_cfg1:run1")
+    spec.closed_config = ClosedRunConfig(
+        confidence_weights=(1.0, 0.0, 0.0),
+        confidence_variance_tolerance=0.5,
+        confidence_fusion_j=0.8,
+        evi_weights=(0.6, 0.3, 0.1),
+    )
+    # settings 同拍钉非默认（全偏数据类缺省）：误读 settings 即红
+    monkeypatch.setattr(
+        "tagplatform.services.generation.closed.confidence.get_settings",
+        lambda: Settings(closed_confidence_weights="0.1,0.2,0.7",
+                         closed_confidence_variance_tolerance=0.9,
+                         closed_confidence_fusion_j=0.25,
+                         closed_evi_weights="0.25,0.25,0.5"))
+    # 重评 (5,1,4)：evi 权重 (0.6,0.3,0.1) → Sevi=0.675（默认 0.3/0.3/0.4
+    # → 0.6、settings 臂 0.25/0.25/0.5 → 0.625——三种取值互异可分辨）
+    llm = _ScriptedConfLLM(
+        reconsistency_outputs=[
+            {"applicability": 5, "strengths": _evi(5, 1, 4)},
+            {"applicability": 5, "strengths": _evi(5, 1, 4)},
+        ],
+        verify_output={"modalities": {
+            "content": {"r": 1, "sufficiency": "充分", "t": 4, "v": 4}}},
+    )
+    tag = _conf_tag()
+    report_dir = tmp_path / "cfg-out"
+    results = apply_confidence([tag], spec, "配置臂", session, llm,
+                               report_dir=report_dir)
+    assert len(results) == 1
+    r = results[0]
+    # Ccons：三次 [0.75, 0.675, 0.675]，b=0.5 现算镜像
+    sevi = _sevi_from_scores({"content": 5, "scene": 1, "frame": 4},
+                             (0.6, 0.3, 0.1))
+    assert r.sevi_scores == pytest.approx([0.75, sevi, sevi])
+    mean = (0.75 + 2 * sevi) / 3
+    var = ((0.75 - mean) ** 2 + 2 * (sevi - mean) ** 2) / 3
+    assert r.variance == pytest.approx(var)
+    assert r.c_cons == pytest.approx(math.exp(-var / 0.5))
+    # Cver（与配置无关的本地权重菜单）：单模态 content(充分 T4 V4) → 0.75
+    assert r.c_ver == pytest.approx(0.75)
+    # Cmod：(4,5,4) → Cs=1−0.5/3、Cc=0.25，j=0.8 现算镜像
+    assert r.c_mod == pytest.approx(0.8 * (1 - 0.5 / 3) + 0.2 * 0.75)
+    # Craw = 1.0·Ccons + 0·Cver + 0·Cmod
+    assert r.c_raw == pytest.approx(r.c_cons)
+    assert tag.confidence == pytest.approx(r.c_cons)
+    # 报告头部公式行展示配置权重与 b/j（非 settings 臂值）
+    text = next(report_dir.glob("*.md")).read_text(encoding="utf-8")
+    formula = next(line for line in text.splitlines()
+                   if line.startswith("- 公式："))
+    assert "Craw = 1.00·Ccons + 0.00·Cver + 0.00·Cmod" in formula
+    assert "exp(−As/0.5)" in formula
+    assert "0.80·Cs + 0.20·(1−Cc)" in formula
+
+
+def test_confidence_none_config_matches_settings(session, tmp_path,
+                                                  monkeypatch):
+    """回归锚（生产链红线）：closed_config=None 回落 settings 现值——与显式
+    from_settings(settings) 注入的输出一致（results 整行 + confidence 覆写）。
+
+    settings 刻意取非默认（权重/b/j/evi 全偏数据类缺省）：分辨「回落源是
+    settings」而非「误用 ClosedRunConfig 数据类缺省」。
+    """
+    from tagplatform.services.content.content_io import load_content
+    from tagplatform.services.generation.assemble import build_spec, load_assembly_context
+    from tagplatform.services.generation.closed import producer as producer_module
+
+    _seed_catalog(session)
+    content = load_content(json.dumps(_CONTENT_DATA, ensure_ascii=False))
+    context = load_assembly_context("closed", "{}")
+    settings = Settings(closed_confidence_weights="0.7,0.2,0.1",
+                        closed_confidence_variance_tolerance=0.35,
+                        closed_confidence_fusion_j=0.65,
+                        closed_evi_weights="0.5,0.3,0.2")
+    monkeypatch.setattr(
+        "tagplatform.services.generation.closed.confidence.get_settings",
+        lambda: settings)
+    # producer._resolve_frame_parts 的 settings 回落同拍（帧目录缺 → 空
+    # parts，两臂同值；钉同源避免读点噪声）
+    monkeypatch.setattr(producer_module, "get_settings", lambda: settings)
+    llm = _ScriptedConfLLM(
+        reconsistency_outputs=[
+            {"applicability": 5, "strengths": _evi(4, 5, 4)},
+            {"applicability": 5, "strengths": _evi(4, 5, 4)},
+        ],
+        verify_output={"modalities": {
+            "content": {"r": 1, "sufficiency": "充分", "t": 4, "v": 4}}},
+    )
+
+    def run(closed_config) -> tuple[list, float]:
+        spec = build_spec(context, content=content, task_id="conf_cfg2",
+                          asset_id="asset_x", run_id="conf_cfg2:run1")
+        spec.closed_config = closed_config
+        tag = _conf_tag()
+        out_dir = tmp_path / f"arm-{closed_config is not None}"
+        results = apply_confidence([tag], spec, "回落锚", session, llm,
+                                   report_dir=out_dir)
+        return results, tag.confidence
+
+    results_none, conf_none = run(None)
+    results_explicit, conf_explicit = run(from_settings(settings))
+    # 整行一致（TagConfidence dataclass eq）+ confidence 覆写一致
+    assert results_none and results_none == results_explicit
+    assert conf_none == pytest.approx(conf_explicit)
+    # 镜像现算：settings 现值真进了公式（非数据类缺省）
+    r = results_none[0]
+    w = settings.closed_confidence_weight_values
+    b = settings.closed_confidence_variance_tolerance
+    j = settings.closed_confidence_fusion_j
+    sevi = _sevi_from_scores({"content": 4, "scene": 5, "frame": 4},
+                             settings.closed_evi_weight_values)
+    mean = (0.75 + 2 * sevi) / 3
+    var = ((0.75 - mean) ** 2 + 2 * (sevi - mean) ** 2) / 3
+    c_cons = math.exp(-var / b)
+    c_mod = j * (1 - 0.5 / 3) + (1 - j) * 0.75
+    assert r.c_cons == pytest.approx(c_cons)
+    assert r.c_mod == pytest.approx(c_mod)
+    assert r.c_raw == pytest.approx(
+        w[0] * c_cons + w[1] * 0.75 + w[2] * c_mod)
+    assert conf_none == pytest.approx(
+        w[0] * c_cons + w[1] * 0.75 + w[2] * c_mod)
+
+
+def test_config_for_spec_helpers_consistent(monkeypatch):
+    """三处回落实现一致性锚（Task 2 评审遗留）：producer/confidence 的模块
+    本地 `_config_for_spec` 与 run_config.config_for_spec（延迟 import 取
+    tagplatform.settings.get_settings）在 closed_config None / 非 None 两形
+    态下返回同值——三实现各自演化时的漂移哨兵。
+
+    三锚同拍钉同一 settings（producer/confidence 的模块级 get_settings 名
+    字 + tagplatform.settings.get_settings 供延迟 import）；settings 取非
+    默认使回落相等有实义（缺省形态下与数据类缺省不可分辨）。
+    """
+    from types import SimpleNamespace
+
+    from tagplatform.services.generation.closed import confidence as confidence_module
+    from tagplatform.services.generation.closed import producer as producer_module
+    from tagplatform.services.generation.closed.run_config import config_for_spec
+
+    settings = Settings(closed_recall_mode="global",
+                        closed_confidence_weights="0.6,0.3,0.1",
+                        closed_evi_weights="0.2,0.2,0.6",
+                        closed_confidence_variance_tolerance=0.4,
+                        closed_confidence_fusion_j=0.7)
+    monkeypatch.setattr(producer_module, "get_settings", lambda: settings)
+    monkeypatch.setattr(confidence_module, "get_settings",
+                        lambda: settings)
+    monkeypatch.setattr("tagplatform.settings.get_settings",
+                        lambda: settings)
+
+    # None 形态：三实现回落同值（== from_settings(settings)）
+    spec_none = SimpleNamespace(closed_config=None)
+    fallback = from_settings(settings)
+    assert producer_module._config_for_spec(spec_none) == fallback
+    assert confidence_module._config_for_spec(spec_none) == fallback
+    assert config_for_spec(spec_none) == fallback
+
+    # 非 None 形态：三实现原样透传同一快照（起跑定格语义）
+    cfg = ClosedRunConfig(frame_budget=0, gate_threshold=0.3)
+    spec_cfg = SimpleNamespace(closed_config=cfg)
+    assert producer_module._config_for_spec(spec_cfg) is cfg
+    assert confidence_module._config_for_spec(spec_cfg) is cfg
+    assert config_for_spec(spec_cfg) is cfg

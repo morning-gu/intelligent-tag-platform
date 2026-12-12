@@ -1,6 +1,8 @@
 """闭环评测 admin API 路由契约（Task 6 基础 + Task 2 单片明细 + Task 4
 llm-raw）：14 端点 + 错误映射 + app 装配；open-eval Task 6 追加开放评测
-端点族（/api/v1/eval/open 11 端点，文件末节）。
+端点族（/api/v1/eval/open 11 端点，文件末节）；closed-run-config
+2026-12 Task 5 追加 per-run 起跑配置（POST /runs 三分组覆盖 + GET
+config-defaults + GET runs/{id}/config，16 端点，文件末节）。
 
 路由契约钉死（plan Task 6，全部端点 require_admin）：
 - GET /datasets → DatasetInfoOut（usable_movies 输出为**数量**；畸形 gt
@@ -641,7 +643,7 @@ def test_dataset_root_default_and_switch(client, tmp_path):
 
 
 def test_admin_only_all_endpoints(client):
-    """全部 13 端点仅 admin：建 reviewer → 换登录态 → 逐一 403。"""
+    """全部 15 端点仅 admin：建 reviewer → 换登录态 → 逐一 403。"""
     _seed_dataset_and_library(client)
     become_reviewer(client)
 
@@ -663,6 +665,9 @@ def test_admin_only_all_endpoints(client):
         lambda: client.get(f"{_BASE}/dataset-root"),
         lambda: client.post(f"{_BASE}/dataset-root",
                             json={"root": "/cache/MovieTags"}),
+        # per-run 配置两读端点（closed-run-config Task 5）同门槛
+        lambda: client.get(f"{_BASE}/config-defaults"),
+        lambda: client.get(f"{_BASE}/runs/{run_id}/config"),
     ]
     for check in checks:
         assert check().status_code == 403
@@ -1910,3 +1915,125 @@ def test_websearch_admin_403(client):
     ]
     for check in checks:
         assert check().status_code == 403
+
+
+# ---------------------------------------------------------------- per-run 起跑配置（closed-run-config Task 5）
+#
+# POST /runs 三分组覆盖（recall/ranking/confidence，键集 = run_config 的
+# partial 契约 15 键，组内 extra=forbid）+ GET config-defaults（评测缺省
+# 值 15 键 flat）+ GET runs/{id}/config（meta.config 生效值留痕回读，
+# 读侧容错同 report 口径）。
+
+
+def test_start_run_with_config_groups(client):
+    """POST /runs 带三分组覆盖（frame_budget=0 / sf_weights / enabled）→
+    200；GET runs/{id}/config 回三组生效值——覆盖值生效（0 是合法显式值，
+    纯文本帧臂）+ 回落值全量留痕（D4：事后归因不翻部署记录）。"""
+    _seed_dataset_and_library(client)
+    r = _start_run(client, recall={"frame_budget": 0},
+                   ranking={"sf_weights": "0.1,0.6,0.3"},
+                   confidence={"enabled": True})
+    assert r.status_code == 200, r.text
+    run_id = r.json()["run_id"]
+    assert _await_terminal(client, run_id)["status"] == "succeeded"
+    _await_file(client, run_id, "meta.json")
+    config = client.get(f"{_BASE}/runs/{run_id}/config").json()["config"]
+    assert set(config) == {"recall", "ranking", "confidence"}
+    assert config["recall"]["frame_budget"] == 0
+    assert config["ranking"]["sf_weights"] == "0.1,0.6,0.3"
+    assert config["confidence"]["enabled"] is True
+    # 回落值同样留痕（权重最短十进制表示："0.45,0.3,0.25" 款式）
+    assert config["ranking"]["gate_threshold"] == 0.75
+    assert config["confidence"]["weights"] == "0.45,0.3,0.25"
+
+
+@pytest.mark.parametrize("sf_weights", [
+    "a,b,c",        # 非数字
+    "-1,0.5,0.5",   # 负数权重
+    "0.2,0.5",      # 两数串（非三数）
+])
+def test_start_run_invalid_weight_string_400(client, sf_weights):
+    """非法权重串 → 400 detail 含 sf_weights（编排层 catch
+    resolve_eval_config 的 ValueError，Review Focus 2：非数字/负数/两数
+    串同测）；语义校验失败不占 busy 位——紧随的合法起跑照常受理。"""
+    _seed_dataset_and_library(client)
+    r = _start_run(client, ranking={"sf_weights": sf_weights})
+    assert r.status_code == 400, r.text
+    assert "sf_weights" in r.json()["detail"]
+    r_ok = _start_run(client)
+    assert r_ok.status_code == 200
+    assert _await_terminal(client, r_ok.json()["run_id"])["status"] == "succeeded"
+
+
+def test_start_run_rejects_unknown_config_field(client):
+    """三分组 extra=forbid：recall 塞未知键 → 422（形状校验先于 400 语义
+    校验）。"""
+    _seed_dataset_and_library(client)
+    r = _start_run(client, recall={"frame_budget": 0, "nope": 1})
+    assert r.status_code == 422
+    assert "nope" in r.text
+
+
+def test_config_defaults_endpoint(client):
+    """GET config-defaults → 15 键 flat（键名同请求字段）；enabled=False
+    （D1 评测缺省，不回落 settings 开关）；三组权重为归一化最短十进制串
+    （sf 常量缺省 "0.2,0.5,0.3" 款式；evi、confidence 回落 settings
+    缺省）。"""
+    _seed_dataset_and_library(client)
+    r = client.get(f"{_BASE}/config-defaults")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert set(body) == {
+        "recall_mode", "recall_multiplier", "recall_per_dir_cap",
+        "batch_size", "frame_budget", "generate_recall", "max_tags",
+        "selection_threshold", "sf_weights", "gate_threshold",
+        "evi_weights", "enabled", "weights", "variance_tolerance",
+        "fusion_j"}
+    assert body["enabled"] is False
+    assert body["sf_weights"] == "0.2,0.5,0.3"
+    assert body["evi_weights"] == "0.3,0.3,0.4"
+    assert body["weights"] == "0.45,0.3,0.25"
+    assert body["max_tags"] == 10
+    assert body["gate_threshold"] == 0.75
+
+
+def test_run_config_old_run_returns_null(client):
+    """GET runs/{id}/config 读侧容错（Review Focus 5）：老 run meta 无
+    config 键 / meta 整份缺失 / 截断（非原子写序窗口）/ config 值非 dict
+    → {"config": null}，一律不 500。"""
+    _seed_dataset_and_library(client)
+    out = Path(client.app.state.settings.eval_output_root)
+    old = out / "run-old-no-config"
+    old.mkdir(parents=True)
+    (old / "meta.json").write_text(json.dumps({
+        "run_id": "run-old-no-config", "status": "succeeded", "done": 2,
+        "total": 2, "dataset": {"id": "emotion"}}), encoding="utf-8")
+    r = client.get(f"{_BASE}/runs/run-old-no-config/config")
+    assert r.status_code == 200
+    assert r.json() == {"config": None}
+    # meta.json 整份缺失（空壳目录）→ null
+    (out / "run-empty").mkdir(parents=True)
+    assert client.get(
+        f"{_BASE}/runs/run-empty/config").json() == {"config": None}
+    # 截断 JSON → null（_read_json_object 同款容错）
+    trunc = out / "run-trunc"
+    trunc.mkdir(parents=True)
+    (trunc / "meta.json").write_text('{"run_id": "run-trunc", "con',
+                                     encoding="utf-8")
+    assert client.get(
+        f"{_BASE}/runs/run-trunc/config").json() == {"config": None}
+    # config 键存在但非 dict → null
+    weird = out / "run-weird"
+    weird.mkdir(parents=True)
+    (weird / "meta.json").write_text(json.dumps(
+        {"run_id": "run-weird", "config": ["not", "a", "dict"]}),
+        encoding="utf-8")
+    assert client.get(
+        f"{_BASE}/runs/run-weird/config").json() == {"config": None}
+
+
+def test_run_config_path_traversal_404(client):
+    """run_id 路径越界守卫（`_run_dir` 既有口径）：`../x` 形态 → 404。"""
+    _seed_dataset_and_library(client)
+    r = client.get(f"{_BASE}/runs/..%2Fx/config")
+    assert r.status_code == 404

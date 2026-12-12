@@ -1,0 +1,204 @@
+// run 起跑配置摘要组件测试（closed-run-config 2026-12 Task 7）：mock
+// ../api/eval 的 getRunConfig（mock 到模块边界即隔离网络，模式同
+// ClosedEvalMovieTable.test.tsx）。覆盖：非空 config 渲染三分组小标题 +
+// 逐键行（label 中文、值原样不翻译——per_dir/global 等枚举照抄、布尔
+// 启用/停用、0 是合法显式值照抄、三组权重为最短十进制逗号串）；config
+// null（旧 run 未留痕）与请求失败 → 同一「暂无（旧 run 未留痕）」文案
+// 不崩（辅助节静默降级，不出错误横幅——None≠0 纪律）；未知键回退原键名
+// （键集演进不破前端的泛型渲染兜底）；部分 config 组键缺失（合法 meta
+// JSON 只带一组）→ 在场组照常渲染、缺组空组兜底不崩（终审 Fix 3 的
+// ?? {} 防御——无 error boundary，抛错即整页卸载）；runId 变化重拉 +
+// 在途旧响应作废（stale 守卫）。
+import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import RunConfigSummary from './RunConfigSummary'
+import { getRunConfig, type RunConfigGroups } from '../api/eval'
+
+vi.mock('../api/eval', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../api/eval')>()
+  return { ...actual, getRunConfig: vi.fn() }
+})
+
+const mockedGetRunConfig = vi.mocked(getRunConfig)
+
+const RUN_ID = 'run-20261212-000000-cfg1'
+const OTHER_RUN_ID = 'run-20261212-000000-cfg2'
+
+// ---------- 夹具（与后端 meta_config 键名契约同形） ----------
+
+/** 非空 config 夹具：recall 10 键 / ranking 5 键 / confidence 4 键
+ * （键名 = 后端 meta_config 留痕键——mode/multiplier/per_dir_cap 等组内
+ * 省前缀拼写）；三组权重为归一最短十进制逗号串（"0.45,0.3,0.25" 款式，
+ * 无尾随零）；frame_budget=0 与 generate_recall=false 是合法显式值。 */
+const CONFIG: RunConfigGroups = {
+  recall: {
+    mode: 'global',
+    multiplier: 8,
+    per_dir_cap: 40,
+    batch_size: 6,
+    frame_budget: 0,
+    generate_recall: false,
+    generate_recall_count: 20,
+    generate_recall_min_cos: 0.45,
+    recall_lambda: 6,
+    recall_top_k_per_type: 60,
+  },
+  ranking: {
+    max_tags: 12,
+    selection_threshold: 0.5,
+    sf_weights: '0.1,0.6,0.3',
+    gate_threshold: 0.75,
+    evi_weights: '0.3,0.3,0.4',
+  },
+  confidence: {
+    enabled: true,
+    weights: '0.45,0.3,0.25',
+    variance_tolerance: 0.2,
+    fusion_j: 0.5,
+  },
+}
+
+// ---------- 查询辅助 ----------
+
+/** label 所在的 Descriptions 行（th label + td 值同 tr）。 */
+function rowOf(label: string): HTMLElement {
+  return screen.getByText(label).closest('tr')!
+}
+
+beforeEach(() => {
+  mockedGetRunConfig.mockReset()
+})
+
+describe('RunConfigSummary run 配置摘要', () => {
+  it('非空 config：三分组小标题 + 逐键行（中文 label、值原样不翻译、布尔启用/停用、权重逗号串）', async () => {
+    mockedGetRunConfig.mockResolvedValue({ config: CONFIG })
+    render(<RunConfigSummary runId={RUN_ID} />)
+
+    expect(mockedGetRunConfig).toHaveBeenCalledWith(RUN_ID)
+    // 三分组小标题
+    expect(await screen.findByText('召回配置')).toBeInTheDocument()
+    expect(screen.getByText('排序配置')).toBeInTheDocument()
+    expect(screen.getByText('置信度计算配置')).toBeInTheDocument()
+
+    // 逐键行：label 中文 + 值原样（枚举值 global 不翻译）
+    expect(within(rowOf('召回模式')).getByText('global')).toBeInTheDocument()
+    expect(within(rowOf('召回倍数 R')).getByText('8')).toBeInTheDocument()
+    expect(within(rowOf('单目录上限 T_D')).getByText('40')).toBeInTheDocument()
+    expect(within(rowOf('分批大小 G')).getByText('6')).toBeInTheDocument()
+    // 0 是合法显式值（纯文本帧臂）——照抄渲染，不得按 falsy 吞掉
+    expect(within(rowOf('帧预算')).getByText('0')).toBeInTheDocument()
+    // 布尔 → 启用/停用
+    expect(within(rowOf('生成腿开关')).getByText('停用')).toBeInTheDocument()
+    expect(within(rowOf('生成词数')).getByText('20')).toBeInTheDocument()
+    expect(within(rowOf('映射余弦下限')).getByText('0.45')).toBeInTheDocument()
+    expect(within(rowOf('召回批次系数 λ')).getByText('6')).toBeInTheDocument()
+    expect(within(rowOf('全局 top-k')).getByText('60')).toBeInTheDocument()
+
+    expect(within(rowOf('M 上限')).getByText('12')).toBeInTheDocument()
+    expect(within(rowOf('选择门槛 Z')).getByText('0.5')).toBeInTheDocument()
+    expect(within(rowOf('Sf 权重')).getByText('0.1,0.6,0.3')).toBeInTheDocument()
+    expect(within(rowOf('门控阈值')).getByText('0.75')).toBeInTheDocument()
+    expect(within(rowOf('证据权重')).getByText('0.3,0.3,0.4')).toBeInTheDocument()
+
+    expect(within(rowOf('置信度计算')).getByText('启用')).toBeInTheDocument()
+    expect(within(rowOf('置信度权重')).getByText('0.45,0.3,0.25')).toBeInTheDocument()
+    expect(within(rowOf('波动容忍 b')).getByText('0.2')).toBeInTheDocument()
+    expect(within(rowOf('融合系数 j')).getByText('0.5')).toBeInTheDocument()
+  })
+
+  it('config null（旧 run 未留痕）：整节「暂无（旧 run 未留痕）」，不渲染分组行', async () => {
+    mockedGetRunConfig.mockResolvedValue({ config: null })
+    render(<RunConfigSummary runId={RUN_ID} />)
+
+    expect(await screen.findByText('暂无（旧 run 未留痕）')).toBeInTheDocument()
+    expect(screen.queryByText('召回配置')).not.toBeInTheDocument()
+    expect(screen.queryByText('排序配置')).not.toBeInTheDocument()
+    expect(screen.queryByText('置信度计算配置')).not.toBeInTheDocument()
+    expect(screen.queryByText('召回模式')).not.toBeInTheDocument()
+  })
+
+  it('请求失败：同一暂无文案、不崩（静默降级，不出错误横幅）', async () => {
+    mockedGetRunConfig.mockRejectedValue(new Error('后端不可用'))
+    render(<RunConfigSummary runId={RUN_ID} />)
+
+    expect(await screen.findByText('暂无（旧 run 未留痕）')).toBeInTheDocument()
+    expect(screen.queryByText('召回模式')).not.toBeInTheDocument()
+    // 辅助节失败不升格为错误横幅（同 null 口径静默）
+    expect(document.querySelector('.ant-alert-error')).toBeNull()
+  })
+
+  it('未知键回退原键名（键集演进兜底：后端新增留痕键不破前端渲染）', async () => {
+    mockedGetRunConfig.mockResolvedValue({
+      config: {
+        ...CONFIG,
+        ranking: { ...CONFIG.ranking, new_knob: 7 },
+      },
+    })
+    render(<RunConfigSummary runId={RUN_ID} />)
+
+    expect(await screen.findByText('召回配置')).toBeInTheDocument()
+    // 未知键不丢行：回退渲染原键名，值照常透出
+    expect(within(rowOf('new_knob')).getByText('7')).toBeInTheDocument()
+  })
+
+  it('部分 config（组键缺失）：已有组照常渲染，缺组不崩（无 error boundary 的防御兜底）', async () => {
+    // 合法 meta JSON 但 config 只带一个组键（如 {"recall": {...}}）：
+    // 缺组时 groupItems(undefined) 会抛 TypeError，页面无 error boundary
+    // 整节连带宿主页卸载——?? {} 空组兜底
+    mockedGetRunConfig.mockResolvedValue({
+      config: { recall: CONFIG.recall } as unknown as RunConfigGroups,
+    })
+    render(<RunConfigSummary runId={RUN_ID} />)
+
+    // 在场组逐键行照常渲染
+    expect(await screen.findByText('召回配置')).toBeInTheDocument()
+    expect(within(rowOf('召回模式')).getByText('global')).toBeInTheDocument()
+    expect(within(rowOf('帧预算')).getByText('0')).toBeInTheDocument()
+    // 缺组不崩：组件存活仍在文档中
+    expect(screen.getByTestId('run-config-summary')).toBeInTheDocument()
+  })
+
+  it('runId 变化重拉：新 run 取数渲染（useEffect keyed on runId）', async () => {
+    mockedGetRunConfig.mockResolvedValue({ config: CONFIG })
+    const { rerender } = render(<RunConfigSummary runId={RUN_ID} />)
+    expect(await screen.findByText('召回配置')).toBeInTheDocument()
+
+    mockedGetRunConfig.mockResolvedValueOnce({
+      config: {
+        ...CONFIG,
+        ranking: { ...CONFIG.ranking, max_tags: 20 },
+      },
+    })
+    rerender(<RunConfigSummary runId={OTHER_RUN_ID} />)
+    await waitFor(() => expect(mockedGetRunConfig).toHaveBeenCalledWith(OTHER_RUN_ID))
+    // 新 run 数据落地：M 上限翻到 20（waitFor 兜在途窗口——重置态先 Spin）
+    await waitFor(() =>
+      expect(within(rowOf('M 上限')).getByText('20')).toBeInTheDocument())
+  })
+
+  it('runId 切换在途守卫：旧 run 的迟到响应不写入（stale 响应作废）', async () => {
+    const staleConfig: RunConfigGroups = {
+      ...CONFIG,
+      recall: { ...CONFIG.recall, mode: 'per_dir' },
+    }
+    let resolveOld!: (value: { config: RunConfigGroups | null }) => void
+    mockedGetRunConfig.mockImplementationOnce(
+      () => new Promise((res) => { resolveOld = res }))
+    mockedGetRunConfig.mockResolvedValueOnce({
+      config: { ...CONFIG, ranking: { ...CONFIG.ranking, max_tags: 20 } },
+    })
+    const { rerender } = render(<RunConfigSummary runId={RUN_ID} />)
+
+    rerender(<RunConfigSummary runId={OTHER_RUN_ID} />)
+    // 新 run 数据落地（旧请求仍在途；max_tags=20 是新 run 专属标记）
+    await waitFor(() =>
+      expect(within(rowOf('M 上限')).getByText('20')).toBeInTheDocument())
+
+    // 旧 run 的迟到响应到达：被 stale 守卫拦下，不覆盖新 run 的视图
+    await act(async () => {
+      resolveOld({ config: staleConfig })
+    })
+    expect(within(rowOf('M 上限')).getByText('20')).toBeInTheDocument()
+    expect(screen.queryByText('per_dir')).not.toBeInTheDocument()
+  })
+})

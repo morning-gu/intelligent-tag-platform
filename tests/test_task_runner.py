@@ -124,7 +124,7 @@ def test_submit_run_sync_writes_artifacts_and_imports(tmp_path):
         meta = read_meta(run_dir)
         assert meta["status"] == "succeeded" and meta["error"] is None
         assert meta["total"] == 1 and meta["done"] == 1 and meta["failed"] == 0
-        assert meta["model_version"] == "mock-1" and meta["prompt_version"] == "2"
+        assert meta["model_version"] == "mock-1" and meta["prompt_version"] == "4"
         assert meta.get("import_error") is None
         progress = read_progress(run_dir)
         assert len(progress) == 1 and progress[0]["ok"]

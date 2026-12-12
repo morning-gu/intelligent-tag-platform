@@ -4,7 +4,10 @@
 // Pydantic 模型、closed_eval 组装的
 // report.json 结构一致：后端 None（无报告/该档无有效影片/算不出）一律以
 // null 透传，前端按「暂无」口径呈现（None≠0 纪律）；起跑可选项缺省即不
-// 携带，由服务端回退默认网格/并发。产物文件下载走 <a href> 原生下载，
+// 携带，由服务端回退默认网格/并发——per-run 三分组配置（closed-run-config
+// 2026-12）同口径（未填字段/空组不携带，**0 与 false 显式值保留**），表单
+// 缺省值角标数据源走 getConfigDefaults，run 起跑生效配置留痕回读走
+// getRunConfig（进行中卡片/报告卡片的配置摘要）。产物文件下载走 <a href> 原生下载，
 // fileUrl 只拼路径不请求——同源导航自带会话 cookie，且文件是二进制/文本
 // 流而非 JSON，apiFetch 的 response.json() 不适用。
 import { apiFetch } from './client'
@@ -33,6 +36,43 @@ export interface MovieSelection {
   ids?: string[]
 }
 
+/** 召回段 per-run 覆盖（closed-run-config 2026-12，与后端
+ * ClosedRecallConfigRequest 键名一致）：全字段可选——未填（undefined/null）
+ * 即不携带，由服务端回落 settings 现值；**0 与 false 是合法显式值**（
+ * frame_budget=0 纯文本臂、负值=头/中/尾全量对照臂、generate_recall=false
+ * 显式关）必须随载荷原样发出，前端不得按 falsy 过滤（Review Focus 3）。
+ * recall_mode 两臂：per_dir 分目录 / global 全局。 */
+export interface ClosedRecallConfig {
+  recall_mode?: 'per_dir' | 'global'
+  recall_multiplier?: number
+  recall_per_dir_cap?: number
+  batch_size?: number
+  frame_budget?: number
+  generate_recall?: boolean
+}
+
+/** 排序段 per-run 覆盖（与后端 ClosedRankingConfigRequest 键名一致）：权重
+ * 为逗号串 "a,b,c"（三个非负数、和>0，服务端 parse_weight_triple 按和归一
+ * ——"0.1,0.6,0.3" 与归一化串等价）；未填即不携带，服务端回落（sf_weights
+ * /gate_threshold/max_tags 缺省取常量，D2）。 */
+export interface ClosedRankingConfig {
+  max_tags?: number
+  selection_threshold?: number
+  sf_weights?: string
+  gate_threshold?: number
+  evi_weights?: string
+}
+
+/** 置信度段 per-run 覆盖（与后端 ClosedConfidenceConfigRequest 键名一致）：
+ * enabled 映射 confidence_enabled——评测缺省 false（不回落 settings 开关，
+ * D1 裁决），显式 false 是合法值必须保留；weights 串同 sf/evi 口径。 */
+export interface ClosedConfidenceConfig {
+  enabled?: boolean
+  weights?: string
+  variance_tolerance?: number
+  fusion_j?: number
+}
+
 /** 起跑请求体（三路径输入，数据层重构 Task 10/13）：concurrency 缺省 →
  * 服务端默认并发。自定义 θ/K 档位已退役（报告重设计 2026-12-01：档位
  * 全局固定——用户 spec「启动阈值：档位只设置三档」；携带 thetas/ks 的旧
@@ -42,7 +82,9 @@ export interface MovieSelection {
  * - `gt_path`：gt 文件路径（兼容可选——UI 不再填，选数据集即选真值，
  *   服务端按 `root/gt/{dataset}.csv` 推导；显式给出时以该文件为准）；
  * - `dataset_root`：数据集根（留空回落进程 override / settings；请求字段
- *   是优先级最高的第三个覆盖入口，一次性不持久化）。
+ *   是优先级最高的第三个覆盖入口，一次性不持久化）；
+ * - `recall`/`ranking`/`confidence`：per-run 配置三分组（closed-run-config
+ *   2026-12），组内未填字段不携带 → 服务端回落；空组整组不携带。
  * gt_path/dataset_root 留空即不携带（服务端 None 语义同效）。 */
 export interface StartRunRequest {
   dataset: string
@@ -51,6 +93,9 @@ export interface StartRunRequest {
   library_xlsx_path: string
   gt_path?: string
   dataset_root?: string
+  recall?: ClosedRecallConfig
+  ranking?: ClosedRankingConfig
+  confidence?: ClosedConfidenceConfig
   /** 消融档位（2027-01）：plot（剧情）/ plot_dialogue（剧情+台词）/
    * plot_dialogue_frame（全量=缺省，现行为）。 */
   input_modality?: 'plot' | 'plot_dialogue' | 'plot_dialogue_frame'
@@ -241,10 +286,69 @@ export function getDatasetRoot(): Promise<DatasetRootInfo> {
   return apiFetch<DatasetRootInfo>('/api/v1/eval/closed/dataset-root')
 }
 
+/** 起跑配置缺省值（GET /config-defaults，closed-run-config 2026-12）：15 键
+ * flat，键名与起跑请求三分组字段一致（enabled 映射 confidence 的开关）；
+ * 值为服务端 `resolve_eval_config(settings, None)` 的评测缺省形态——
+ * enabled=false（D1：不回落 settings 开关）、sf_weights/gate_threshold/
+ * max_tags 取常量（D2）；三组权重为归一最短十进制逗号串（"0.2,0.5,0.3"
+ * 款式）。起跑表单「默认值」角标的单一数据源——与实际起跑解析同函数，
+ * 展示值与生效值不漂移。 */
+export interface ClosedConfigDefaults {
+  recall_mode: string
+  recall_multiplier: number
+  recall_per_dir_cap: number
+  batch_size: number
+  frame_budget: number
+  generate_recall: boolean
+  max_tags: number
+  selection_threshold: number
+  sf_weights: string
+  gate_threshold: number
+  evi_weights: string
+  enabled: boolean
+  weights: string
+  variance_tolerance: number
+  fusion_j: number
+}
+
+/** 起跑配置缺省值端点（新建表单角标数据源）；拉取失败由调用方降级占位
+ * 文案，不阻塞表单。 */
+export function getConfigDefaults(): Promise<ClosedConfigDefaults> {
+  return apiFetch<ClosedConfigDefaults>('/api/v1/eval/closed/config-defaults')
+}
+
+/** run 起跑生效配置三分组（GET /runs/{id}/config 的 config 键形状，
+ * closed-run-config 2026-12）：与后端 meta_config 留痕键名一致——recall
+ * 10 键（mode/multiplier/per_dir_cap/batch_size/frame_budget/generate_recall
+ * /generate_recall_count/generate_recall_min_cos/recall_lambda/
+ * recall_top_k_per_type，含不可配但留痕的 λ/生成腿/global 臂）、ranking 5 键
+ * （max_tags/selection_threshold/sf_weights/gate_threshold/evi_weights）、
+ * confidence 4 键（enabled/weights/variance_tolerance/fusion_j）；三组权重为
+ * 归一最短十进制逗号串（"0.45,0.3,0.25" 款式，无尾随零）。组内以
+ * Record<string, unknown> 泛型消费（摘要组件逐键泛渲染，键集演进不破
+ * 前端——未知键回退原键名）。 */
+export interface RunConfigGroups {
+  recall: Record<string, unknown>
+  ranking: Record<string, unknown>
+  confidence: Record<string, unknown>
+}
+
+/** run 起跑生效配置回读（meta.json 的 config 键原样透出，起跑一次定格的
+ * 生效值全集）：老 run / meta 缺失 / 截断 / config 非 dict → {config: null}
+ * （读侧容错不 500）；未知 run → 404。前端 null 整节「暂无（旧 run 未
+ * 留痕）」。 */
+export function getRunConfig(
+  runId: string,
+): Promise<{ config: RunConfigGroups | null }> {
+  return apiFetch<{ config: RunConfigGroups | null }>(
+    `/api/v1/eval/closed/runs/${runId}/config`)
+}
+
 /** 起跑：返回受理 run_id（进度经 getRun 轮询）。错误映射：三路径输入 422
  * （库文件不存在/解析失败、gt 缺失或文件不存在、数据集根非目录——detail
  * 带路径/明细，表单区透出）、未知 dataset（推导口径）→ 404、校验失败
- * （选片越权/库未就绪/零交集/并发非法）→ 400、已有活跃 run → 409
+ * （选片越权/库未就绪/零交集/并发非法，含 per-run 配置——权重串等在
+ * 编排层经 resolve_eval_config 把关）→ 400、已有活跃 run → 409
  * （detail 含占用的 run_id，均经 ApiError.message 透出后端 detail）。 */
 export function startRun(req: StartRunRequest): Promise<{ run_id: string }> {
   return apiFetch<{ run_id: string }>('/api/v1/eval/closed/runs', {
@@ -364,12 +468,13 @@ export interface MetricParams {
 /** 计分清单条目（与后端 ProducedTagOut 一致，GT 空间内按 -sf 序）：双
  * hit 门——hit_theta1 = gt_score 非 null 且 ≥ theta1（P@K(θ1) 命中）、
  * hit_n = ∈名次窗 top-n·k（P@K(N) 命中）；tag_name 沿用产出原文
- * （null → 前端回退 tag_id）。 */
+ * （null → 前端回退 tag_id）；confidence 允许 null（置信度计算关闭的 run
+ * 不产出该值——closed-run-config 2026-12 前端核对，null → 「暂无」，None≠0）。 */
 export interface ProducedTag {
   tag_id: string
   tag_name: string | null
   sf: number
-  confidence: number
+  confidence: number | null
   evidence_count: number
   gt_score: number | null
   hit_theta1: boolean

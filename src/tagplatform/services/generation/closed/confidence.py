@@ -1,24 +1,26 @@
 """closed 产出标签的置信度计算（阶段 2.5，2026-12）。
 
-公式（用户口径，权重/参数走 Settings）：
+公式（用户口径，权重/参数读 `_config_for_spec(spec)`：spec.closed_config
+起跑定格快照 ?? Settings 现值——评测 per-run 配置注入通道，2026-12 收口）：
 - Craw = w1·Ccons + w2·Cver + w3·Cmod（默认 0.45/0.30/0.25，和归一化）
 - Ccons（评分一致性）：对每个最终标签**再评 2 次**（与原判定共 3 次），
-  分数口径 = Sevi 融合分（0–1，三模态 evidence_strength 加权归一化）；
+  分数口径 = Sevi 融合分（0–1，三模态 strengths.score 加权归一化，v4）；
   As = 三次分数的总体方差（÷3，ddof=0）；Ccons = exp(−As/b)，b 默认 0.2。
 - Cver（证据核验，v2 模态两维）：LLM 按 content/scene/frame 三模态各判
   Rn（0/1 评价资格）+ 充分度三档 + T 真实性（1–5）+ V 可核验性（1–5），
   数值计算本地做：T/V 各按 (x−1)/4 归一，模态分 Cver,n = 0.6T + 0.4V，
   权重 Qn 由充分度组合查固定菜单（同级并列时 V 高者拿大权重，再平 T，
   再平按 content→scene→frame 顺序），Cver = Σ Rn·Qn·Cver,n（0–1）。
-- Cmod（跨模态一致性）：s_m = (evidence_strength_m − 1)/4（归一化标尺），
+- Cmod（跨模态一致性）：s_m = (score_m − 1)/4（归一化标尺，读
+  ProducedTag.evidence_scores 的三模态原始强度），
   dij = |si − sj|，Cs = 1 − (d12 + d13 + d23)/3，Cc = max(dij)，
   Cmod = j·Cs + (1−j)·(1−Cc)，j 默认 0.5。本地计算。
 
 三个分量的取材（与 producer 判定口径一一对应）：
-- Ccons 重评：复用 closed 生成契约——单标签「## 候选标签」块插入
+- Ccons 重评：复用 closed 生成契约（v4 形状）——单标签「## 候选标签」块插入
   spec.prompt_text 的「## 影视内容」节之前（tag_block 拼法，与生成时
   同构），同 run_id 调 2 次，输出经
-  parse_closed_output 解析，每次按 evidence_scores 算 Sevi。消息与
+  parse_closed_output 解析，每次按三模态 strengths.score 算 Sevi。消息与
   生成时同构：有帧带多模态 parts（与 Cver 核验同一组帧，用户口径
   2026-11：三次判定同条件测量）。Mock 端哈希键含 run_id，同 run_id
   重调 = 相同输出 → As = 0 → Ccons = 1.0。
@@ -27,7 +29,9 @@
   CLOSED_VERIFICATION_PROMPT（角色定位 + Rn/充分度/T/V 判定表）→
   「## 影视内容」节（_render_content_text(spec.content) 渲染的原始资产
   文本）→「### 待核验标签」（含标签描述与别名，经 spec.library 反查，
-  缺则省行）→ 证据条目（带时间区间）→ 输出行（模态 JSON 契约，置尾）；
+  缺则省行；v4 起判定理由随行——applicability_reason 非 None 时拼
+  「打分理由：」行，spec D8）→ 证据条目（带时间区间）→ 输出行（模态
+  JSON 契约，置尾）；
   Cver 分支要求模型输出按模态小 JSON（Rn/充分度/T/V）；有帧时核验消息
   带与生成时相同的帧 parts（多模态对照，帧即 frame 模态的核验材料）。
 - Cmod：读 ProducedTag.evidence_scores（producer v8 带出的三模态原始
@@ -70,6 +74,10 @@ from tagplatform.services.generation.base import Evidence, GenerationSpec, Produ
 from tagplatform.services.generation.closed.parse import (
     LLMParseError,
     parse_closed_output,
+)
+from tagplatform.services.generation.closed.run_config import (
+    ClosedRunConfig,
+    from_settings,
 )
 from tagplatform.services.generation.closed.tag_block import (
     _one_line,
@@ -366,9 +374,10 @@ def _reconsistency_scores(
 ) -> list[float]:
     """Ccons 重评：同 run_id 再调 2 次单标签组判定，取每次的 Sevi。
 
-    复用 closed 生成契约（候选块拼法 + parse_closed_output），失败抛错
-    由上层降级（原分补位）。返回 [Sevi_2, Sevi_3]（第 1 次为原判定，不
-    在此重调——原判定分数直接用 tag.confidence）。消息与生成/Cver 同构：
+    复用 closed 生成契约（候选块拼法 + parse_closed_output，v4 形状），
+    失败抛错由上层降级（原分补位）。返回 [Sevi_2, Sevi_3]（第 1 次为
+    原判定，不在此重调——原判定分数直接用 tag.confidence）。分值读
+    strengths 各模态节的 score（v4 起键名）。消息与生成/Cver 同构：
     有帧带多模态 parts（三次判定同条件，帧评分口径才可比）。
     """
     prompt = splice_candidate_block(
@@ -392,9 +401,9 @@ def _reconsistency_scores(
             raise LLMParseError(
                 f"重评第 {round_index} 次输出未包含标签 {tag.tag_id}")
         scores.append(_sevi_from_scores({
-            "content": matched["evidence"]["content"]["evidence_strength"],
-            "scene": matched["evidence"]["scene"]["evidence_strength"],
-            "frame": matched["evidence"]["frame"]["evidence_strength"],
+            "content": matched["strengths"]["content"]["score"],
+            "scene": matched["strengths"]["scene"]["score"],
+            "frame": matched["strengths"]["frame"]["score"],
         }, evi_weights))
     return scores
 
@@ -418,12 +427,13 @@ def _verify_evidence(
     自拼材料（不复用 spec.prompt_text——生成契约正文含候选清单与输出
     指令残留）：核验常量（角色定位 + 判定表）→「## 影视内容」节
     （_render_content_text 渲染的原始资产文本）→ 待核验标签（含描述/
-    别名，经 spec.library 反查，缺则省行）→ 证据条目（带时间区间）→
-    输出行置尾。三模态的核验材料即三个输入通道：content=资产文本整体、
-    scene=其中的逐场景行、frame=随消息附带的关键帧图片（与生成时同一
-    组）。证据条目按场景锚定平铺（Evidence 无模态归属，同一条证据可
-    在多个通道中定位）。数值计算在 _compute_c_ver 本地做。失败抛错由
-    上层降级（0.5 占位）。
+    别名，经 spec.library 反查，缺则省行；v4 起另有判定理由行——
+    applicability_reason 非 None 时拼「打分理由：」，spec D8）→
+    证据条目（带时间区间）→ 输出行置尾。三模态的核验材料即三个输入
+    通道：content=资产文本整体、scene=其中的逐场景行、frame=随消息附带
+    的关键帧图片（与生成时同一组）。证据条目按场景锚定平铺（Evidence
+    无模态归属，同一条证据可在多个通道中定位）。数值计算在
+    _compute_c_ver 本地做。失败抛错由上层降级（0.5 占位）。
     """
     definition = _tag_definition(spec, tag)
     description = (definition.description if definition
@@ -438,6 +448,11 @@ def _verify_evidence(
     aliases = tuple(_one_line(alias) for alias in aliases if _one_line(alias))
     if aliases:
         lines.append(f"标签别名：{'、'.join(aliases)}")
+    # v4（spec D8）：生成腿的适用性判定理由随行进入核验材料——
+    # Cver 据此对照证据是否支撑打分依据。别名行之后、证据条目之前；
+    # None（旧构造路径/兼容形态）省行
+    if tag.applicability_reason is not None:
+        lines.append(f"打分理由：{_one_line(tag.applicability_reason)}")
     if tag.evidence:
         lines.append("证据条目：")
         for ev in tag.evidence:
@@ -600,6 +615,21 @@ def _write_report(asset_title: str, report_dir: Path, content: str) -> Path:
     return path
 
 
+def _config_for_spec(spec: GenerationSpec) -> ClosedRunConfig:
+    """spec 的闭环配置（收口读点）：closed_config 快照 ?? settings 现值。
+
+    与 run_config.config_for_spec 同语义，唯 settings 回落经**本模块**名空间
+    的 get_settings——它是既有测试 monkeypatch 的锚点（confidence.
+    get_settings 注入非默认 Settings / 整体炸降级用例）；run_config 内的
+    延迟 import 直取 tagplatform.settings.get_settings 会绕开该锚点。生产
+    链两者同指进程级单例（get_settings lru_cache），行为零漂移。
+    """
+    closed_config = spec.closed_config
+    if closed_config is not None:
+        return closed_config
+    return from_settings(get_settings())
+
+
 def apply_confidence(
     tags: list[ProducedTag],
     spec: GenerationSpec,
@@ -618,15 +648,19 @@ def apply_confidence(
     `report_dir`：报告目录经调用方传参（数据层重构 Task 2，run 内 =
     run_dir/audit）；None 时兜底 `output_root/generation/audit`（execute
     路径暂无 run 目录，Task 6 换成 per-run 传参）。
+
+    权重/参数（w/b/j/evi_weights）读 `_config_for_spec(spec)`：spec.
+    closed_config 起跑定格快照优先，None 回落 settings 现值（生产链
+    行为不变；评测链 per-run 可配）。
     """
     if not tags:
         return []
     try:
-        settings = get_settings()
-        weights = settings.closed_confidence_weight_values
-        b = settings.closed_confidence_variance_tolerance
-        j = settings.closed_confidence_fusion_j
-        evi_weights = settings.closed_evi_weight_values
+        cfg = _config_for_spec(spec)
+        weights = cfg.confidence_weights
+        b = cfg.confidence_variance_tolerance
+        j = cfg.confidence_fusion_j
+        evi_weights = cfg.evi_weights
         # Cver 核验消息复用生成时的帧 parts（多模态对照，与 producer 口径
         # 一致；_resolve_frame_parts 幂等，磁盘 IO 已有缓存则秒回）
         from tagplatform.services.generation.closed.producer import (
@@ -646,7 +680,7 @@ def apply_confidence(
             report_path = _write_report(
                 asset_title,
                 report_dir if report_dir is not None
-                else generation_audit_root(settings.output_root),
+                else generation_audit_root(get_settings().output_root),
                 _render_report(asset_title, spec.task_id, spec.run_id,
                                weights, b, j, results))
             logger.info("置信度报告已写入：%s（标签 %d 条）",
@@ -719,7 +753,8 @@ def _compute_for_tag(
 
 def _finalize(results: list[TagConfidence],
               weights: tuple[float, float, float]) -> None:
-    """Craw 加权收口（三权重已在 Settings 层归一化）。"""
+    """Craw 加权收口（三权重构造时已归一：ClosedRunConfig 快照或 Settings
+    层的 parse_weight_triple 同口径）。"""
     w_cons, w_ver, w_mod = weights
     for r in results:
         if r.c_cons is not None and r.c_ver is not None and r.c_mod is not None:

@@ -147,16 +147,18 @@ def test_build_spec_normalizes_and_validates(content_fixture):
 
 
 def _closed_payload(modalities=("content", "scene", "frame")) -> str:
-    evidence = {}
+    strengths = {}
     for m in modalities:
-        evidence[m] = {
-            "evidence_strength": 3,
-            "evidences": [{"scene_id": "scene_001", "evidence": "证据"}],
+        strengths[m] = {
+            "score": 3,
+            "evidences": {"scene_001": "证据"},
         }
-    # 键控契约（main v3）：payload 是 {"tags": [...]}，消融测试同口径
-    return json.dumps({"tags": [{"tag_id": "t1", "applicability": 4,
-                                 "evidence": evidence}]},
-                      ensure_ascii=False)
+    # 键控契约（v4 strengths 拍平，消融测试同口径）：applicability 带
+    # reason（D2 必填）、evidences 为场景 map
+    return json.dumps({"tags": [
+        {"tag_id": "t1",
+         "applicability": {"score": 4, "reason": "高度符合"},
+         "strengths": strengths}]}, ensure_ascii=False)
 
 
 def test_parse_two_column_contract():
@@ -165,13 +167,13 @@ def test_parse_two_column_contract():
     no_frame = _closed_payload(("content", "scene"))
     items = parse_closed_output(no_frame,
                                 modalities=_CLOSED_MODALITIES_NO_FRAME)
-    assert list(items[0]["evidence"]) == ["content", "scene"]
+    assert list(items[0]["strengths"]) == ["content", "scene"]
 
     # 惯性 frame 节：容忍（多余节不校验）
     inertial = _closed_payload(("content", "scene", "frame"))
     items = parse_closed_output(inertial,
                                 modalities=_CLOSED_MODALITIES_NO_FRAME)
-    assert "frame" in items[0]["evidence"]  # 容忍保留，不剥除
+    assert "frame" in items[0]["strengths"]  # 容忍保留，不剥除
 
     # 缺必选 scene 节：报错
     import pytest

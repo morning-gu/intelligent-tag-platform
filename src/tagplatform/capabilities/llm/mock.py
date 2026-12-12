@@ -5,8 +5,9 @@ sha256 哈希驱动。按 prompt 内容识别三种模式（与任务 8 runner �
 - 模式 A（封闭提取）：prompt 含 `## 候选标签` 节（ClosedTagProducer
   逐组再分批插入的候选标签块）→ 解析块内标签行（tag_id 从
   `- tag_id：... 标签名称：...` 行提取），按 sha256(run_id + tag_id) 以 ~40% 概率选中，输出 LLM 契约的
-  三键（tag_id/applicability/evidence，v8 起 evidence 为 content/scene/
-  frame 三模态嵌套节）；
+  v4 三键（tag_id/applicability:{score,reason}/strengths，strengths 为
+  content/scene/frame 三模态节各含 score 与 evidences 场景 map；分数
+  哈希键沿用 v3 字面量保跨版本分数连续）；
 - 模式 B（开放生成）：固定返回 3 个候选（多线叙事/情感张力/视听风格），
   不含 tag_id（模式 B 的 tag_id 由匹配层赋，LLM 不产出）；
 - 模式 C（联网搜索）：prompt 首行即 `## 联网搜索标签生成` 标志节；v2 起
@@ -20,7 +21,7 @@ assemble._render_content_text 组装的 `- {scene_id} [{start_ms}-{end_ms}] {des
 每个输出标签按 sha256(evidence|{run_id}|{tag_id 或 tag_name}) 确定性选一条
 场景行并将其描述作为 evidence 摘要——时间区间由 producer 从内容中补齐；
 演示/冒烟模式下证据链完整、evidence_coverage 非零；prompt 无场景行
-（如 title-only 空内容测试）时兜底为空列表。
+（如 title-only 空内容测试）时兜底为空 map（v4 合法形态）。
 
 哈希风格与 MockEmbedder 一致（前 8 hex / 0x100000000）；选中、打分与证据
 选取用不同哈希键。
@@ -171,9 +172,13 @@ def _closed_output(text: str, run_id: str) -> dict:
     ClosedTagProducer 按目录分组、组内再分批，以 `## 候选标签` 节插入
     渲染后正文之前（tag_block 文本块，非 JSON）；一批一次调用，本函数
     单次只解析一个块——块内标签行即该批候选。场景行在
-    content 节（候选块之后），对全文解析即可。v8 多模态融合：输出嵌套
-    evidence 对象，content/scene/frame 三模态节各含 evidence_strength 与
-    evidences（哈希键带模态维度，三模态打分/取证据互不耦合）。
+    content 节（候选块之后），对全文解析即可。v4 输出契约：元素为
+    {tag_id, applicability:{score,reason}, strengths}——content/scene/
+    frame 三模态节各含 score 与 evidences 场景 map（sid → 场景描述；
+    哈希键带模态维度，三模态打分/取证据互不耦合）。**分数哈希键沿用
+    v3 字面量**（applicability|…、evidence_strength|modality|…）——保
+    分数连续性与同 run_id 重调确定性（Ccons=1.0 语义），仅输出形状换轨；
+    无场景行（title-only）时 map 自然为空（v4 D3 合法形态）。
 
     v4 消融（2027-01）：按模板文案的模态节数识别档位——两栏模板
     （plot / plot_dialogue 档）只产 content/scene 两模态节；全量模板
@@ -191,26 +196,28 @@ def _closed_output(text: str, run_id: str) -> dict:
     for tag_id, _tag_name in _CLOSED_TAG_RE.findall(section):
         if _hash_unit(run_id + tag_id) >= _SELECT_PROB:
             continue
-        evidence: dict[str, dict] = {}
+        strengths: dict[str, dict] = {}
         for modality in modalities:
             picked = _pick_evidence(
                 scenes, f"evidence|{modality}|{run_id}|{tag_id}")
-            evidence[modality] = {
-                "evidence_strength": _score_five_point(
+            strengths[modality] = {
+                # 哈希键沿用 v3 键名（evidence_strength|…）：跨版本分数连续
+                "score": _score_five_point(
                     f"evidence_strength|{modality}|{run_id}|{tag_id}"),
-                "evidences": [
-                    {"scene_id": item["scene_id"],
-                     "evidence": item["description"]}
-                    for item in picked
-                ],
+                "evidences": {item["scene_id"]: item["description"]
+                              for item in picked},
             }
         items.append({
             "tag_id": tag_id,
-            "applicability": _score_five_point(
-                f"applicability|{run_id}|{tag_id}"),
-            "evidence": evidence,
+            # 哈希键沿用 v3 键名（applicability|…）：同上，分数连续
+            "applicability": {
+                "score": _score_five_point(
+                    f"applicability|{run_id}|{tag_id}"),
+                "reason": f"mock 判定理由：{tag_id}",
+            },
+            "strengths": strengths,
         })
-    # v3 键控契约对齐：与真实模型口径一致输出 {"tags": [...]}（空数组 =
+    # 键控契约对齐：与真实模型口径一致输出 {"tags": [...]}（空数组 =
     # 本批均不适用）
     return {"tags": items}
 

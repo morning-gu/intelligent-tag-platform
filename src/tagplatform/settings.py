@@ -265,43 +265,30 @@ class Settings(BaseSettings):
     def closed_evi_weight_values(self) -> tuple[float, float, float]:
         """`closed_evi_weights` → 归一化三模态权重 (content, scene, frame)。
 
-        权重和为 0 视为配置错误（无从归一化）；解析失败在启动/首次取值时
-        就报错，不让任务跑到一半才发现写错了。
+        解析收口到 `run_config.parse_weight_triple`（与评测 per-run 起跑
+        配置同源，口径单一）；权重和为 0 视为配置错误（无从归一化），
+        解析失败在启动/首次取值时就报错，不让任务跑到一半才发现写错了。
         """
-        try:
-            raw = [float(part) for part in self.closed_evi_weights.split(",")
-                   if part.strip()]
-        except ValueError as exc:
-            raise ValueError(
-                f"closed_evi_weights 无法解析: {self.closed_evi_weights!r}") from exc
-        if len(raw) != 3 or any(w < 0 for w in raw) or sum(raw) <= 0:
-            raise ValueError(
-                "closed_evi_weights 需为三个非负数（content,scene,frame），"
-                f"当前: {self.closed_evi_weights!r}")
-        total = sum(raw)
-        return (raw[0] / total, raw[1] / total, raw[2] / total)
+        from tagplatform.services.generation.closed.run_config import (
+            parse_weight_triple)
+
+        return parse_weight_triple(
+            self.closed_evi_weights, "closed_evi_weights")
 
     @property
     def closed_confidence_weight_values(self) -> tuple[float, float, float]:
         """`closed_confidence_weights` → 归一化三权重 (Ccons, Cver, Cmod)。
 
-        与 `closed_evi_weight_values` 同款式：权重和为 0 视为配置错误，
-        解析失败在首次取值时报错，不让任务跑到一半才发现写错了。
+        与 `closed_evi_weight_values` 同款式：收口到 `parse_weight_triple`
+        （延迟 import 镜像同文件 `tag_value_weights` 先例，避免 settings →
+        closed → settings 顶层环），权重和为 0 视为配置错误，解析失败在
+        首次取值时报错。
         """
-        try:
-            raw = [float(part)
-                   for part in self.closed_confidence_weights.split(",")
-                   if part.strip()]
-        except ValueError as exc:
-            raise ValueError(
-                "closed_confidence_weights 无法解析: "
-                f"{self.closed_confidence_weights!r}") from exc
-        if len(raw) != 3 or any(w < 0 for w in raw) or sum(raw) <= 0:
-            raise ValueError(
-                "closed_confidence_weights 需为三个非负数"
-                f"（Ccons,Cver,Cmod），当前: {self.closed_confidence_weights!r}")
-        total = sum(raw)
-        return (raw[0] / total, raw[1] / total, raw[2] / total)
+        from tagplatform.services.generation.closed.run_config import (
+            parse_weight_triple)
+
+        return parse_weight_triple(
+            self.closed_confidence_weights, "closed_confidence_weights")
 
     @property
     def tag_value_weights(self) -> dict[str, tuple[float, float, float]]:

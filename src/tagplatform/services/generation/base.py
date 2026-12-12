@@ -113,6 +113,11 @@ class ProducedTag:
     # 形态；Cmod（跨模态一致性）在置信度环节读它取差。open 产出不填
     #（置信度只对 closed 计算）。向后兼容：默认 None。
     evidence_scores: dict[str, int] | None = None
+    # ---- v4 增量（spec 2026-12-13-closed-v4-contract D8）：适用性判定理由 ----
+    # closed producer 从 v4 契约的 applicability.reason 带出（parse 层已
+    # 拒绝空值），Cver 核验材料拼「打分理由：」行（None 时省行）。
+    # open 产出不填（置信度只对 closed 计算）。向后兼容：默认 None。
+    applicability_reason: str | None = None
     candidate_sources: list[str] = field(default_factory=list)
     web_memes: list[dict] = field(default_factory=list)
 
@@ -136,6 +141,12 @@ class GenerationSpec:
     frames_by_scene: dict[str, tuple[Path, ...]] = field(default_factory=dict)
     # 读取本片 content.json 的目录。纯内存内容没有对应的帧目录。
     asset_dir: Path | None = None
+    # 闭环 run 级配置快照（closed.run_config.ClosedRunConfig，2026-12）：
+    # 非 None 时 closed producer/confidence 读它而非 settings（评测 per-run
+    # 配置注入通道，起跑一次定格、run 内恒定）；None = 生产链回落 settings
+    # 现值。类型取 object 与 library 同款——producer/confidence 鸭子类型直读
+    # 属性，避免 base → closed 顶层 import（closed 注册时反向 import base）。
+    closed_config: object | None = None
     # ---- 消融实验（2027-01）：本片生成携带的输入档位 ----
     # None = 全量档（剧情+台词+关键帧，现行为，三栏打分契约）；frozenset
     # 的元素为 {"plot", "dialogue", "frame"} 的子集，语义：

@@ -1,4 +1,4 @@
-"""评测 admin API 薄路由：闭环 `/api/v1/eval/closed`（14 端点）+ 开放
+"""评测 admin API 薄路由：闭环 `/api/v1/eval/closed`（16 端点）+ 开放
 `/api/v1/eval/open`+ 联网搜索
 `/api/v1/eval/websearch`（10 端点，produce 统计型），全部仅 admin。
 
@@ -41,12 +41,14 @@ from tagplatform.api.depends import require_admin
 from tagplatform.services.auth.users import AuthUser
 from tagplatform.orchestration import eval as eval_orch
 from tagplatform.orchestration.eval import (
+    ClosedConfigDefaultsOut,
     DatasetInfoOut,
     DatasetRootOut,
     MovieDetailOut,
     MovieRefOut,
     MovieSummaryOut,
     OpenRunSummaryOut,
+    RunConfigOut,
     RunCreatedOut,
     RunStateOut,
     RunSummaryOut,
@@ -73,6 +75,43 @@ class MovieSelection(BaseModel):
     ids: list[str] | None = None
 
 
+class ClosedRecallConfigRequest(BaseModel, extra="forbid"):
+    """召回段 per-run 覆盖（closed-run-config 2026-12）：全字段
+    None=未覆盖（回落 settings 现值；0/false 是合法显式值）。
+    `frame_budget` 无界——0=纯文本不发帧、负值=旧 v8 头/中/尾三帧
+    对照臂，三种态都要能显式表达，故不加 ge。"""
+
+    recall_mode: Literal["per_dir", "global"] | None = None
+    recall_multiplier: int | None = Field(default=None, ge=1)
+    recall_per_dir_cap: int | None = Field(default=None, ge=0)
+    batch_size: int | None = Field(default=None, ge=1)
+    frame_budget: int | None = None
+    generate_recall: bool | None = None
+
+
+class ClosedRankingConfigRequest(BaseModel, extra="forbid"):
+    """排序段 per-run 覆盖：max_tags/selection_threshold/gate_threshold
+    数值域在此把关；两个权重串的「三非负数、和>0、NaN/Inf 拒收」在
+    编排层经 resolve_eval_config 校验（400 带字段名）。"""
+
+    max_tags: int | None = Field(default=None, ge=0)
+    selection_threshold: float | None = Field(default=None, ge=0, le=1)
+    sf_weights: str | None = None
+    gate_threshold: float | None = Field(default=None, ge=0, le=1)
+    evi_weights: str | None = None
+
+
+class ClosedConfidenceConfigRequest(BaseModel, extra="forbid"):
+    """置信度段 per-run 覆盖：enabled 映射 confidence_enabled（评测缺省
+    False，不回落 settings 开关——D1）；weights 串同 sf/evi 在编排层
+    校验（400 带字段名）。"""
+
+    enabled: bool | None = None
+    weights: str | None = None
+    variance_tolerance: float | None = Field(default=None, gt=0)
+    fusion_j: float | None = Field(default=None, ge=0, le=1)
+
+
 class StartRunRequest(BaseModel):
     """起跑请求（三路径输入，数据层重构 Task 10）：
 
@@ -91,7 +130,8 @@ class StartRunRequest(BaseModel):
     concurrency 缺省 None → 服务端默认（DEFAULT_CONCURRENCY）。自定义
     θ/K 档位已退役（报告重设计 2026-12-01——用户 spec「启动阈值：档位
     只设置三档」，档位全局固定；携带 thetas/ks 的旧客户端负载被忽略
-    不报错）。"""
+    不报错）。per-run 起跑配置（closed-run-config 2026-12）：三分组
+    可选覆盖（组内 extra=forbid，全字段 None=未覆盖）。"""
 
     dataset: str | None = None
     movies: MovieSelection
@@ -99,6 +139,9 @@ class StartRunRequest(BaseModel):
     library_xlsx_path: str = Field(min_length=1)
     gt_path: str | None = None
     dataset_root: str | None = None
+    recall: ClosedRecallConfigRequest | None = None
+    ranking: ClosedRankingConfigRequest | None = None
+    confidence: ClosedConfidenceConfigRequest | None = None
     input_modality: Literal["plot", "plot_dialogue",
                             "plot_dialogue_frame"] = "plot_dialogue_frame"
 
@@ -222,13 +265,28 @@ def start_run(
     service=Depends(get_closed_eval),
 ) -> RunCreatedOut:
     """起跑（错误映射集中处）：输入路径 422（三路径校验）→ 未知 dataset
-    404 → 校验失败 400 → busy 409。"""
+    404 → 校验失败 400（含 per-run 配置语义——权重串等在编排层经
+    resolve_eval_config 把关）→ busy 409。三分组配置模型原样透传编排
+    （closed-run-config 2026-12）。"""
     return eval_orch.create_eval_run(
         service, payload.dataset, payload.movies.model_dump(),
         payload.concurrency,
         library_xlsx_path=payload.library_xlsx_path,
         gt_path=payload.gt_path, dataset_root=payload.dataset_root,
+        recall=payload.recall, ranking=payload.ranking,
+        confidence=payload.confidence,
         input_modality=payload.input_modality)
+
+
+@router.get("/config-defaults", response_model=ClosedConfigDefaultsOut)
+def get_closed_config_defaults(
+    _admin: AuthUser = Depends(require_admin),
+    service=Depends(get_closed_eval),
+) -> ClosedConfigDefaultsOut:
+    """评测起跑配置缺省值（closed-run-config 2026-12）：15 键 flat（键名
+    同起跑请求字段），与实际起跑解析同源（resolve_eval_config），展示值
+    与生效值不漂移。"""
+    return eval_orch.get_closed_config_defaults(service)
 
 
 @router.get("/runs", response_model=list[RunSummaryOut])
@@ -344,6 +402,19 @@ def get_run_movie_raw_file(
     """单片 LLM 原始输出下载（llm_raw/{tt}.json；三重守卫 404，FileResponse
     直下——不进 raw_results、不进 API 载荷）。"""
     return eval_orch.get_run_movie_raw_file(settings, run_id, tt)
+
+
+@router.get("/runs/{run_id}/config", response_model=RunConfigOut)
+def get_run_config(
+    run_id: str,
+    _admin: AuthUser = Depends(require_admin),
+    settings: Settings = Depends(get_settings_dep),
+) -> RunConfigOut:
+    """run 起跑生效配置回读（closed-run-config 2026-12）：meta.json 的
+    config 键原样（起跑一次定格的三分组生效值全集）；老 run / 缺失 /
+    截断 / 非 dict → config null（读侧容错，不 500）。结构化读走本
+    JSON 端点，文件端点（/files/meta.json）只供下载。"""
+    return eval_orch.get_run_config(settings, run_id)
 
 
 # ---------------------------------------------------------------- 开放评测端点（open-eval Task 6）

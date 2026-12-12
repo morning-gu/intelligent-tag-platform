@@ -20,6 +20,11 @@
 - `get_run_movie_detail` 单片明细（摘要行展开懒加载三表）
 - `get_run_movie_raw_file` 单片 LLM 原始输出下载（llm_raw/{tt}.json，
                          三重守卫 404；不进 raw_results、不进 API 载荷）
+- `get_closed_config_defaults` 起跑配置缺省值（15 键 flat，与起跑解析
+                         同源 resolve_eval_config，closed-run-config
+                         Task 5）
+- `get_run_config`       run 起跑生效配置回读（meta.config 原样；老 run/
+                         缺失/截断/非 dict → null 不 500，Task 5）
 
 开放评测（open-eval Task 6，读侧走 settings.open_eval_output_root）：
 
@@ -104,6 +109,10 @@ from tagplatform.services.eval.service import (
     RunBusyError,
 )
 from tagplatform.services.generation.base import GenerationPolicy
+from tagplatform.services.generation.closed.run_config import (
+    _weights_str,  # 权重三元组 → 归一化最短十进制串（defaults 端点同款格式）
+    resolve_eval_config,
+)
 from tagplatform.services.tags.library import TagLibrary
 from tagplatform.services.tags.library_xlsx import library_from_xlsx
 from tagplatform.settings import Settings
@@ -147,6 +156,39 @@ class RunCreatedOut(BaseModel):
     """起跑受理：仅 run_id（进度经 GET /runs/{run_id} 轮询）。"""
 
     run_id: str
+
+
+class ClosedConfigDefaultsOut(BaseModel):
+    """评测起跑配置缺省值（closed-run-config 2026-12，per-run 配置 Task 5）：
+    15 键 flat，键名与起跑请求的三分组字段一致（recall_mode 等见
+    run_config 模块 docstring 的 partial 键契约）；值为
+    `resolve_eval_config(settings, None)` 的评测缺省形态——enabled=False
+    （D1：不回落 settings 开关）、sf/gate/max_tags 取常量；三组权重为
+    归一化最短十进制串（"0.2,0.5,0.3" 款式）。"""
+
+    recall_mode: str
+    recall_multiplier: int
+    recall_per_dir_cap: int
+    batch_size: int
+    frame_budget: int
+    generate_recall: bool
+    max_tags: int
+    selection_threshold: float
+    sf_weights: str
+    gate_threshold: float
+    evi_weights: str
+    enabled: bool
+    weights: str
+    variance_tolerance: float
+    fusion_j: float
+
+
+class RunConfigOut(BaseModel):
+    """run 起跑生效配置回读（meta.config 原样）：起跑一次定格的三分组
+    生效值全集（覆盖 + 回落）；老 run / meta 缺失 / 截断 / config 非 dict
+    → None（读侧容错，不 500）。"""
+
+    config: dict | None
 
 
 class RunStateOut(BaseModel):
@@ -691,19 +733,41 @@ def create_eval_run(
     library_xlsx_path: str,
     gt_path: str | None = None,
     dataset_root: str | None = None,
+    recall: BaseModel | None = None,
+    ranking: BaseModel | None = None,
+    confidence: BaseModel | None = None,
     input_modality: str = "plot_dialogue_frame",
 ) -> RunCreatedOut:
     """起跑（错误映射集中处）：输入路径 422（三路径校验，Task 10）→
     未知 dataset 404（推导口径才扫描——显式 gt_path 已按文件校验）→
+    配置语义 400（per-run 权重串等，closed-run-config 2026-12）→
     校验失败 400 → busy 409。
     自定义 θ/K 档位退役（报告重设计 2026-12-01：档位全局固定，用户 spec
     「启动阈值：档位只设置三档」——service.start 落固定档进 meta）。
+
+    per-run 起跑配置（closed-run-config Task 5）：`recall` / `ranking` /
+    `confidence` 为请求侧三分组模型（router 透传，组内 extra=forbid 已
+    把关未知键），各自 `model_dump(exclude_none=True)` 按 recall→ranking
+    →confidence 序合并成 flat partial（键集 = run_config 的 partial 契约
+    15 键）→ `resolve_eval_config` 一次定格 resolved 快照传
+    `service.start(config=...)`；非法权重串 ValueError 在此 catch → 400
+    （detail 原文带参数名），校验序在路径 422/dataset 404 之后、
+    service.start 之前（语义校验失败不占 busy 位）。
+
     input_modality（消融档位，2027-01）：router 层 Literal 三值校验后
     透传 service.start——非法值在 service 起跑校验（400）。"""
     root, dataset_id, library, gt_explicit = _resolve_start_inputs(
         service, dataset, gt_path, dataset_root, library_xlsx_path)
     if not gt_explicit:
         _dataset_or_404(root, dataset_id)
+    partial: dict = {}
+    for group in (recall, ranking, confidence):
+        if group is not None:
+            partial.update(group.model_dump(exclude_none=True))
+    try:
+        config = resolve_eval_config(service.settings, partial)
+    except ValueError as exc:  # 权重串非法等：带参数名的语义校验错
+        raise HTTPException(status_code=400, detail=str(exc))
     try:
         run_id = service.start(
             dataset_id, movies,
@@ -712,7 +776,7 @@ def create_eval_run(
             library=library, gt_path=gt_path, dataset_root=root,
             library_xlsx_path=library_xlsx_path,
             library_xlsx_md5=_file_md5(library_xlsx_path),
-            input_modality=input_modality)
+            config=config, input_modality=input_modality)
     except EvalValidationError as exc:  # 选片越权/库未就绪/零交集/并发非法
         raise HTTPException(status_code=400, detail=str(exc))
     except RunBusyError as exc:  # 单进程同时只允许一个 run
@@ -880,6 +944,48 @@ def get_run_movie_raw_file(settings: Settings, run_id: str,
         raise HTTPException(status_code=404,
                             detail=f"该 run 无此影片的原始输出：{tt!r}")
     return FileResponse(path, filename=f"{tt}.json")
+
+
+def get_closed_config_defaults(service) -> ClosedConfigDefaultsOut:
+    """评测起跑配置缺省值（closed-run-config Task 5）：`resolve_eval_config(
+    service.settings, None)` 的评测缺省形态逐字段转 15 键 flat（键名同请求
+    字段，enabled 映射自 confidence_enabled）；三组权重经 `_weights_str`
+    落归一化最短十进制串。起跑表单的缺省值单一来源——与实际起跑解析同
+    函数，展示值与生效值不可能漂移。"""
+    config = resolve_eval_config(service.settings, None)
+    return ClosedConfigDefaultsOut(
+        recall_mode=config.recall_mode,
+        recall_multiplier=config.recall_multiplier,
+        recall_per_dir_cap=config.recall_per_dir_cap,
+        batch_size=config.batch_size,
+        frame_budget=config.frame_budget,
+        generate_recall=config.generate_recall,
+        max_tags=config.max_tags,
+        selection_threshold=config.selection_threshold,
+        sf_weights=_weights_str(config.sf_weights),
+        gate_threshold=config.gate_threshold,
+        evi_weights=_weights_str(config.evi_weights),
+        enabled=config.confidence_enabled,
+        weights=_weights_str(config.confidence_weights),
+        variance_tolerance=config.confidence_variance_tolerance,
+        fusion_j=config.confidence_fusion_j,
+    )
+
+
+def get_run_config(settings: Settings, run_id: str) -> RunConfigOut:
+    """run 起跑生效配置回读（closed-run-config Task 5）：meta.json 的
+    `config` 键原样透出（起跑一次定格的三分组生效值全集）。
+
+    读侧容错（同 report/movies 口径，不 500）：`_run_dir` 守卫（路径
+    越界 → 404）→ `_read_json_object`（meta 缺失/截断/非 dict → None）→
+    `config` 键为 dict 才透出，否则 None（老 run 无此键是常态而非异常）。"""
+    run_dir = _run_dir(settings, run_id)
+    if run_dir is None:
+        raise HTTPException(status_code=404,
+                            detail=f"评测 run 不存在：{run_id!r}")
+    meta = _read_json_object(run_dir / "meta.json")
+    config = meta.get("config") if meta is not None else None
+    return RunConfigOut(config=config if isinstance(config, dict) else None)
 
 
 # ---------------------------------------------------------------- 开放评测用例（open-eval Task 6）

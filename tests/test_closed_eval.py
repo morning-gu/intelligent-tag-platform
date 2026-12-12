@@ -62,6 +62,11 @@ from tagplatform.services.eval.service import (
 )
 from tagplatform.services.eval.closed_ranking import ClosedSample, evaluate_closed
 from tagplatform.capabilities.llm import MockLLMClient
+from tagplatform.services.generation.closed.run_config import (
+    ClosedRunConfig,
+    meta_config,
+    resolve_eval_config,
+)
 
 from tests.eval_fixture import (
     _DISJOINT_TAGS,
@@ -362,7 +367,7 @@ def test_run_completes_and_writes_artifacts(svc, root):
     assert meta["dataset"]["id"] == "emotion"
     assert meta["dataset"]["n_rows"] == 12  # 3 片 × 4 标签（gt 全表，含无内容片）
     assert len(meta["dataset"]["gt_sha8"]) == 8
-    assert meta["prompt"] == {"mode": "closed", "version": 3}
+    assert meta["prompt"] == {"mode": "closed", "version": 4}
     # 2027-01 三档消融：默认档（plot_dialogue_frame）留痕 = 全量口径
     assert meta["input_modality"] == "plot_dialogue_frame"
     assert meta["library"]["n_dirs"] == 1 and meta["library"]["n_tags"] == 4
@@ -465,8 +470,9 @@ def test_start_uses_passed_library_not_db(eval_setup):
 
 def test_start_input_modality_transmits_and_records(svc):
     """三档消融起跑透传：plot 档 → meta.input_modality 留痕、
-    prompt.version=4（无帧两栏契约）、produced 行 evidence_count ≤ 2；
-    默认档 version=3（现行为红线，另见 test_run_completes）。"""
+    prompt.version=5（无帧两栏契约，合并裁定：v4 已被全量拍平契约占用，
+    两栏版顺延 5）、produced 行 evidence_count ≤ 2；
+    默认档 version=4（现行为红线，另见 test_run_completes）。"""
     with pytest.raises(EvalValidationError, match="input_modality"):
         svc.start("emotion", {"mode": "all"}, library=_eval_library(),
                   input_modality="bogus")
@@ -476,26 +482,26 @@ def test_start_input_modality_transmits_and_records(svc):
     assert svc.get(run_id).status == "succeeded"
     meta = _read_meta(svc, run_id)
     assert meta["input_modality"] == "plot"
-    assert meta["prompt"] == {"mode": "closed", "version": 4}
+    assert meta["prompt"] == {"mode": "closed", "version": 5}
     for r in _raw_rows(svc, run_id):
         for p in r["produced"]:
             assert p["evidence_count"] <= 2  # 两栏契约无 frame 证据
 
 
 def test_start_input_modality_default_and_dialogue(svc):
-    """plot_dialogue 档：无帧两栏（version=4）但台词保留；默认档留痕
-    plot_dialogue_frame + version=3；history 行带 input_modality。"""
+    """plot_dialogue 档：无帧两栏（version=5）但台词保留；默认档留痕
+    plot_dialogue_frame + version=4；history 行带 input_modality。"""
     run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
                        input_modality="plot_dialogue", wait=True)
     meta = _read_meta(svc, run_id)
     assert meta["input_modality"] == "plot_dialogue"
-    assert meta["prompt"] == {"mode": "closed", "version": 4}
+    assert meta["prompt"] == {"mode": "closed", "version": 5}
 
     run_id2 = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
                         wait=True)
     meta2 = _read_meta(svc, run_id2)
     assert meta2["input_modality"] == "plot_dialogue_frame"
-    assert meta2["prompt"] == {"mode": "closed", "version": 3}
+    assert meta2["prompt"] == {"mode": "closed", "version": 4}
 
     rows = svc.history()
     by_id = {row["run_id"]: row for row in rows}
@@ -1479,3 +1485,110 @@ def test_live_publish_failure_tolerated(eval_setup, monkeypatch):
     d = _run_dir(svc, run_id)
     assert (d / "raw_results.json").exists()
     assert len(_raw_rows(svc, run_id)) == 2
+
+
+# ---------------------------------------------------------------- per-run 起跑配置（closed-run-config Task 4）
+
+
+class _StableHashLLM(MockLLMClient):
+    """固定哈希键 LLM：complete 一律以固定 run_id 委托。
+
+    mock 的候选选择按 `_hash_unit(run_id + tag_id)` 采样，而评测 run_id
+    含随机 token——产出随 run 漂移，置信度语义断言的「有产出」正控会
+    与选择抽签耦合（偶发空产出 → 断言闪失）。钉死哈希键让产出确定性：
+    键 "stable" 下 t1/t7/t9 稳定入选（t2 稳定落选），confidence 的
+    Ccons 重评同键重调 → As=0 → Ccons=1.0 亦可预期。"""
+
+    def complete(self, messages, run_id):
+        return super().complete(messages, "stable")
+
+
+def test_start_default_config_confidence_off(eval_setup):
+    """缺省起跑（config=None → resolve_eval_config(settings, None)）：
+    meta.config 全量留痕生效值（各键=缺省回落值、confidence.enabled=False
+    ——D1 评测置信度默认关）、raw 行 confidence 全 None（二值语义：未开启
+    即无置信度，绝不回落 producer 的 Sevi 占位）。"""
+    svc = eval_setup(llm=_StableHashLLM())
+    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(), wait=True)
+    assert svc.get(run_id).status == "succeeded"
+    meta = _read_meta(svc, run_id)
+    assert meta["config"] == meta_config(resolve_eval_config(svc.settings, None))
+    assert meta["config"]["confidence"]["enabled"] is False
+    assert meta["config"]["ranking"]["max_tags"] == 10
+    assert meta["config"]["recall"]["mode"] == "per_dir"
+    produced_rows = [p for r in _raw_rows(svc, run_id) for p in r["produced"]]
+    assert produced_rows  # 正控：有产出，None 才不是「空产出」的假绿
+    for p in produced_rows:
+        assert p["confidence"] is None
+
+
+def test_start_config_overrides_flow_to_meta(svc):
+    """config 覆盖（recall_mode=global、frame_budget=0）→ meta.config 全量
+    留痕生效值 + 顶层双写键同值（closed_recall_mode / closed_frame_budget
+    换源 config.recall_mode / config.frame_budget；缺省起跑时与 settings
+    现值同值——见 test_start_default_config_confidence_off 的对照断言）。"""
+    config = ClosedRunConfig(recall_mode="global", frame_budget=0)
+    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                       config=config, wait=True)
+    assert svc.get(run_id).status == "succeeded"
+    meta = _read_meta(svc, run_id)
+    assert meta["config"] == meta_config(config)
+    assert meta["config"]["recall"]["mode"] == "global"
+    assert meta["config"]["recall"]["frame_budget"] == 0
+    assert meta["closed_recall_mode"] == "global"
+    assert meta["closed_frame_budget"] == 0
+
+
+def test_confidence_enabled_runs_craw(eval_setup):
+    """enabled=True 起跑 → 置信度分支真算 Craw：raw 行 confidence 非 None
+    非 0（_StableHashLLM 同键重调 = 相同输出 → As=0 → Ccons=1.0 可预期）、
+    run_dir/audit/ 出现 MD 报告（per-run 传参，不再兜底 generation/audit）。"""
+    svc = eval_setup(llm=_StableHashLLM())
+    config = ClosedRunConfig(confidence_enabled=True)
+    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                       config=config, wait=True)
+    assert svc.get(run_id).status == "succeeded"
+    produced_rows = [p for r in _raw_rows(svc, run_id) for p in r["produced"]]
+    assert produced_rows  # 正控：有产出，置信度断言才有意义
+    for p in produced_rows:
+        assert p["confidence"] is not None and p["confidence"] != 0
+    assert list((_run_dir(svc, run_id) / "audit").glob("*.md"))
+    meta = _read_meta(svc, run_id)
+    assert meta["config"]["confidence"]["enabled"] is True
+
+
+def test_confidence_degraded_all_null(eval_setup, monkeypatch):
+    """enabled=True + apply_confidence 整体失败（内部兜底返回空列表）→
+    raw 行全 confidence None（Review Focus 4：不回落 producer 的 Sevi——
+    二值语义下「算不出」就是无置信度，不是拿证据维读数凑数）。"""
+    import tagplatform.services.generation.closed.confidence as confidence_mod
+
+    def _boom(spec):
+        raise RuntimeError("注入：配置读取整体失败")
+
+    monkeypatch.setattr(confidence_mod, "_config_for_spec", _boom)
+    svc = eval_setup(llm=_StableHashLLM())
+    config = ClosedRunConfig(confidence_enabled=True)
+    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                       config=config, wait=True)
+    # 降级红线：置信度环节绝不把 run 落 failed
+    assert svc.get(run_id).status == "succeeded"
+    produced_rows = [p for r in _raw_rows(svc, run_id) for p in r["produced"]]
+    assert produced_rows  # 正控：有产出，None 才不是「空产出」的假绿
+    for p in produced_rows:
+        assert p["confidence"] is None
+
+
+def test_max_tags_via_policy(svc):
+    """config.max_tags=5 → 经 policy_json 注入装配（policy.max_tags 才是
+    producer 的消费点）→ 产出 ≤5 且 meta.config.ranking.max_tags=5 留痕；
+    trace.max_tags=5 证明策略真到了 producer（漏斗钉 max_tags 口径）。"""
+    config = ClosedRunConfig(max_tags=5)
+    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                       config=config, wait=True)
+    assert svc.get(run_id).status == "succeeded"
+    meta = _read_meta(svc, run_id)
+    assert meta["config"]["ranking"]["max_tags"] == 5
+    for r in _raw_rows(svc, run_id):
+        assert len(r["produced"]) <= 5
+        assert r["trace"]["max_tags"] == 5

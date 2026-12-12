@@ -1,0 +1,311 @@
+"""闭环 run 级配置（run_config）单测（2026-12，per-run 配置 Task 1）。
+
+覆盖契约（docs/superpowers/plans/2026-12-12-closed-run-config.md Task 1）：
+- parse_weight_triple：合法串原样（已归一）／比例归一化（"3,3,4" →
+  0.3/0.3/0.4，容差 1e-9）；非三数／负数／和零／非数字／NaN-Inf 分量
+  各抛 ValueError，消息含参数名与原文；
+- resolve_eval_config：空 partial（None 与 {} 同义）全缺省（settings
+  回落 + 例外：confidence_enabled=False 不回落 settings、sf/gate/
+  max_tags 取常量）；单键覆盖（frame_budget=0 生效——0 是合法显式值，
+  None 才是未覆盖）；enabled=True 覆盖；三个权重串键解析覆盖；非法
+  权重串 ValueError 外抛（编排层 catch → 400 带参数名）；
+- from_settings：settings 现值 + sf/gate 恒常量 + confidence_enabled
+  跟 settings.closed_confidence_enabled（与评测缺省 False 成对照）；
+- meta_config：三分组键集（recall 10 键／ranking 5 键／confidence
+  4 键）与权重归一化逗号串格式（"0.2,0.5,0.3" 款式）；
+- config_for_spec：spec.closed_config 非 None 原样透传，None 回落
+  get_settings()（函数内延迟 import 路径）；
+- settings 两个权重 property 委托 parse_weight_triple（收口后同源
+  同错：合法解析 + 非法带字段名报错）。
+
+夹具口径：_nondefault_settings 显式传参构造非缺省 Settings（压掉
+env/.env，且所有被测字段偏离缺省——回落读错字段／漏回落即红）。
+"""
+
+from types import SimpleNamespace
+
+import pytest
+
+from tagplatform.services.generation.closed.run_config import (
+    ClosedRunConfig,
+    config_for_spec,
+    from_settings,
+    meta_config,
+    parse_weight_triple,
+    resolve_eval_config,
+)
+from tagplatform.settings import Settings
+
+
+def _nondefault_settings() -> Settings:
+    """闭环字段全偏离缺省的 Settings（显式传参钉死可断言值）。
+
+    值须过 settings 的 field_validator（recall_mode 词表 / λ≥1 /
+    per_dir_cap≥0），这里取 global/2/33 等合法非缺省值。
+    """
+    return Settings(
+        closed_recall_mode="global",
+        closed_recall_multiplier=7,
+        closed_recall_per_dir_cap=33,
+        closed_batch_size=3,
+        closed_frame_budget=4,
+        closed_generate_recall=True,
+        closed_generate_recall_count=9,
+        closed_generate_recall_min_cos=0.31,
+        closed_recall_lambda=2,
+        recall_top_k_per_type=17,
+        closed_selection_threshold=0.42,
+        closed_evi_weights="1,1,2",
+        closed_confidence_enabled=True,
+        closed_confidence_weights="1,2,2",
+        closed_confidence_variance_tolerance=0.13,
+        closed_confidence_fusion_j=0.21,
+    )
+
+
+# ---- parse_weight_triple ----
+
+@pytest.mark.parametrize("raw,expected", [
+    ("0.2,0.5,0.3", (0.2, 0.5, 0.3)),
+    ("0.3,0.3,0.4", (0.3, 0.3, 0.4)),
+    ("0.45,0.30,0.25", (0.45, 0.30, 0.25)),
+    ("3,3,4", (0.3, 0.3, 0.4)),
+    ("45,30,25", (0.45, 0.30, 0.25)),
+    ("1,1,2", (0.25, 0.25, 0.5)),
+])
+def test_parse_weight_triple_valid(raw, expected):
+    """合法串：已归一串原样返回，比例串按和归一化（"3,3,4" → 0.3/0.3/0.4）。"""
+    assert parse_weight_triple(raw, "w") == pytest.approx(expected, abs=1e-9)
+
+
+@pytest.mark.parametrize("raw", [
+    "0.2,0.5",       # 两数
+    "1,2,3,4",       # 四数
+    "0.2,-0.5,0.3",  # 负数
+    "0,0,0",         # 和零（无从归一化）
+    "a,b,c",         # 非数字
+    "",              # 空串（过滤空段后非三数）
+    "1,,2",          # 空段（过滤后两数）
+])
+def test_parse_weight_triple_invalid_raises_with_name_and_raw(raw):
+    """非法串抛 ValueError，消息含参数名（字段名）与原文。"""
+    with pytest.raises(ValueError) as excinfo:
+        parse_weight_triple(raw, "my_weights")
+    message = str(excinfo.value)
+    assert "my_weights" in message
+    assert raw in message
+
+
+@pytest.mark.parametrize("raw", ["nan,nan,nan", "1,2,inf"])
+def test_parse_weight_triple_rejects_nonfinite_components(raw):
+    """NaN/Inf 分量拒绝（控制器加验，closed-run-config Task 5）：NaN 的
+    比较恒 False 会绕过负数/和零检查、Inf 归一化产出 0/NaN 权重——本
+    任务把该解析口开给非受信起跑请求，入口加固。"""
+    with pytest.raises(ValueError) as excinfo:
+        parse_weight_triple(raw, "my_weights")
+    message = str(excinfo.value)
+    assert "my_weights" in message
+    assert raw in message
+
+
+# ---- resolve_eval_config ----
+
+def test_resolve_eval_config_empty_partial_all_fallbacks():
+    """空 partial（None）→ 全回落：settings 现值 + 两例外。
+
+    非缺省 settings 下逐字段断言——证明回落读的是 settings 而非
+    dataclass 缺省；confidence_enabled 例外取 False（settings 现值
+    True 也不回落）；sf/gate/max_tags 例外取常量（无 settings 字段）。
+    """
+    settings = _nondefault_settings()
+    cfg = resolve_eval_config(settings, None)
+    assert cfg.recall_mode == "global"
+    assert cfg.recall_multiplier == 7
+    assert cfg.recall_per_dir_cap == 33
+    assert cfg.batch_size == 3
+    assert cfg.frame_budget == 4
+    assert cfg.generate_recall is True
+    # 不可配但留痕的字段仍取 settings 现值
+    assert cfg.generate_recall_count == 9
+    assert cfg.generate_recall_min_cos == 0.31
+    assert cfg.recall_lambda == 2
+    assert cfg.recall_top_k == 17
+    assert cfg.selection_threshold == 0.42
+    # 例外：常量缺省（sf/gate/max_tags）
+    assert cfg.max_tags == 10
+    assert cfg.sf_weights == (0.2, 0.5, 0.3)
+    assert cfg.gate_threshold == 0.75
+    # 权重经 settings 串解析归一
+    assert cfg.evi_weights == pytest.approx((0.25, 0.25, 0.5), abs=1e-9)
+    assert cfg.confidence_weights == pytest.approx((0.2, 0.4, 0.4), abs=1e-9)
+    # 例外：confidence_enabled 评测缺省 False（settings 现值 True 不回落）
+    assert cfg.confidence_enabled is False
+    assert cfg.confidence_variance_tolerance == 0.13
+    assert cfg.confidence_fusion_j == 0.21
+    # 空 dict 与 None 同义（全回落）
+    assert resolve_eval_config(settings, {}) == cfg
+
+
+def test_resolve_eval_config_single_key_override():
+    """单键覆盖：frame_budget=0 生效（0 是合法显式值），其余仍回落。"""
+    cfg = resolve_eval_config(_nondefault_settings(), {"frame_budget": 0})
+    assert cfg.frame_budget == 0
+    assert cfg.recall_mode == "global"
+    assert cfg.confidence_enabled is False
+
+
+def test_resolve_eval_config_falsy_override_beats_settings():
+    """0/false 是合法显式覆盖值（None 才是未覆盖）——载荷语义红线条。"""
+    cfg = resolve_eval_config(
+        _nondefault_settings(), {"generate_recall": False})
+    assert cfg.generate_recall is False
+
+
+def test_resolve_eval_config_enabled_override():
+    """enabled=True 覆盖评测缺省 False（enabled → confidence_enabled）。"""
+    settings = _nondefault_settings()
+    assert resolve_eval_config(
+        settings, {"enabled": True}).confidence_enabled is True
+    # 显式 False 与缺省同值（合法显式值，非未覆盖）
+    assert resolve_eval_config(
+        settings, {"enabled": False}).confidence_enabled is False
+
+
+def test_resolve_eval_config_weight_string_overrides():
+    """三个权重串键（sf/evi/weights）覆盖并经 parse_weight_triple 归一。"""
+    cfg = resolve_eval_config(_nondefault_settings(), {
+        "sf_weights": "0.1,0.6,0.3",
+        "evi_weights": "2,2,6",
+        "weights": "3,3,4",
+    })
+    assert cfg.sf_weights == pytest.approx((0.1, 0.6, 0.3), abs=1e-9)
+    assert cfg.evi_weights == pytest.approx((0.2, 0.2, 0.6), abs=1e-9)
+    assert cfg.confidence_weights == pytest.approx((0.3, 0.3, 0.4), abs=1e-9)
+
+
+@pytest.mark.parametrize("key,bad", [
+    ("sf_weights", "a,b,c"),      # 非数字
+    ("evi_weights", "0.2,0.5"),   # 非三数
+    ("weights", "0,0,0"),         # 和零
+    ("sf_weights", "-1,0.5,0.5"),  # 负数
+])
+def test_resolve_eval_config_invalid_weight_string_raises(key, bad):
+    """非法权重串 ValueError 外抛（消息带请求键名，编排层 catch → 400）。"""
+    with pytest.raises(ValueError) as excinfo:
+        resolve_eval_config(_nondefault_settings(), {key: bad})
+    assert key in str(excinfo.value)
+
+
+# ---- from_settings ----
+
+def test_from_settings_reads_settings_and_constants():
+    """生产链回落形态：settings 现值 + sf/gate/max_tags 恒常量 +
+    confidence_enabled 跟 settings（与评测缺省 False 成对照）。"""
+    cfg = from_settings(_nondefault_settings())
+    assert cfg.recall_mode == "global"
+    assert cfg.frame_budget == 4
+    assert cfg.selection_threshold == 0.42
+    assert cfg.recall_top_k == 17
+    assert cfg.evi_weights == pytest.approx((0.25, 0.25, 0.5), abs=1e-9)
+    assert cfg.confidence_weights == pytest.approx((0.2, 0.4, 0.4), abs=1e-9)
+    # 恒常量（生产链硬编码不动，无 settings 字段）
+    assert cfg.sf_weights == (0.2, 0.5, 0.3)
+    assert cfg.gate_threshold == 0.75
+    assert cfg.max_tags == 10
+    # confidence_enabled 跟 settings.closed_confidence_enabled
+    assert cfg.confidence_enabled is True
+    assert cfg.confidence_variance_tolerance == 0.13
+    assert cfg.confidence_fusion_j == 0.21
+
+
+# ---- meta_config ----
+
+def test_meta_config_group_keys():
+    """三分组键集：recall 10 键／ranking 5 键／confidence 4 键。"""
+    meta = meta_config(ClosedRunConfig())
+    assert set(meta) == {"recall", "ranking", "confidence"}
+    assert set(meta["recall"]) == {
+        "mode", "multiplier", "per_dir_cap", "batch_size", "frame_budget",
+        "generate_recall", "generate_recall_count",
+        "generate_recall_min_cos", "recall_lambda", "recall_top_k_per_type",
+    }
+    assert set(meta["ranking"]) == {
+        "max_tags", "selection_threshold", "sf_weights", "gate_threshold",
+        "evi_weights",
+    }
+    assert set(meta["confidence"]) == {
+        "enabled", "weights", "variance_tolerance", "fusion_j",
+    }
+
+
+def test_meta_config_values_and_weight_strings():
+    """生效值直落 + 三组权重以归一化逗号串落（settings 款式）。"""
+    cfg = ClosedRunConfig(
+        recall_mode="global",
+        frame_budget=0,
+        sf_weights=parse_weight_triple("0.1,0.6,0.3", "sf_weights"),
+        evi_weights=parse_weight_triple("2,2,6", "evi_weights"),
+        confidence_weights=parse_weight_triple("3,3,4", "weights"),
+        confidence_enabled=True,
+    )
+    meta = meta_config(cfg)
+    assert meta["recall"]["mode"] == "global"
+    assert meta["recall"]["frame_budget"] == 0
+    assert meta["ranking"]["sf_weights"] == "0.1,0.6,0.3"
+    assert meta["ranking"]["evi_weights"] == "0.2,0.2,0.6"
+    assert meta["confidence"]["weights"] == "0.3,0.3,0.4"
+    assert meta["confidence"]["enabled"] is True
+    # 缺省快照：三组权重串与基础生效值
+    defaults = meta_config(ClosedRunConfig())
+    assert defaults["recall"]["mode"] == "per_dir"
+    assert defaults["recall"]["frame_budget"] == 10
+    assert defaults["ranking"]["sf_weights"] == "0.2,0.5,0.3"
+    assert defaults["ranking"]["evi_weights"] == "0.3,0.3,0.4"
+    assert defaults["ranking"]["gate_threshold"] == 0.75
+    assert defaults["ranking"]["max_tags"] == 10
+    # (0.45, 0.30, 0.25) → "0.45,0.3,0.25"（最短十进制表示）
+    assert defaults["confidence"]["weights"] == "0.45,0.3,0.25"
+    assert defaults["confidence"]["enabled"] is False
+
+
+# ---- config_for_spec ----
+
+def test_config_for_spec_passthrough():
+    """spec.closed_config 非 None 原样返回（起跑定格快照语义）。"""
+    cfg = ClosedRunConfig(frame_budget=0)
+    spec = SimpleNamespace(closed_config=cfg)
+    assert config_for_spec(spec) is cfg
+
+
+def test_config_for_spec_none_falls_back_to_settings(monkeypatch):
+    """closed_config=None → from_settings(get_settings())（生产链回落，
+    延迟 import 取 monkeypatch 后的 get_settings）。"""
+    settings = _nondefault_settings()
+    monkeypatch.setattr("tagplatform.settings.get_settings",
+                        lambda: settings)
+    cfg = config_for_spec(SimpleNamespace(closed_config=None))
+    assert cfg == from_settings(settings)
+    assert cfg.recall_mode == "global"
+    assert cfg.confidence_enabled is True
+
+
+# ---- settings 两个权重 property 委托（Step 4 收口锚点） ----
+
+def test_settings_weight_properties_delegate_valid_parse():
+    """收口后合法解析同旧口径：比例串归一、两 property 同源。"""
+    settings = Settings(closed_evi_weights="1,1,2",
+                        closed_confidence_weights="45,30,25")
+    assert settings.closed_evi_weight_values == (0.25, 0.25, 0.5)
+    assert settings.closed_confidence_weight_values == (0.45, 0.30, 0.25)
+
+
+@pytest.mark.parametrize("field,prop,raw", [
+    ("closed_evi_weights", "closed_evi_weight_values", "a,b,c"),
+    ("closed_confidence_weights", "closed_confidence_weight_values",
+     "0.2,0.5"),
+])
+def test_settings_weight_properties_invalid_raise_with_field_name(
+        field, prop, raw):
+    """非法串抛 ValueError，消息含字段名（收口后错误口径不丢字段名）。"""
+    with pytest.raises(ValueError, match=field):
+        getattr(Settings(**{field: raw}), prop)

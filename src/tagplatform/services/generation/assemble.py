@@ -202,7 +202,13 @@ class AssemblyContext:
     - `prompt_text`：builds_prompt=True 的生产器为空串；否则为模板常量
       **原文**（未渲染——content 文本随片而异，渲染留给 build_spec，
       评测路径才能一次装配、逐片渲染）；
-    - `policy` / `producer`：解析后的生成策略与注册表分发的生产器。
+    - `policy` / `producer`：解析后的生成策略与注册表分发的生产器；
+    - `closed_config`：闭环 run 级配置快照（closed.run_config.
+      ClosedRunConfig，2026-12 评测 per-run 配置）：评测起跑装配后注入，
+      build_spec 透传进 `GenerationSpec.closed_config`——producer/
+      confidence 读它而非 settings；生成路径恒 None（生产链回落 settings
+      现值，行为不变）。类型 object 与 GenerationSpec.closed_config 同款
+      （鸭子类型直读属性，避免 base → closed 顶层 import 成环）。
 
     生命周期语义由调用方决定：runner 每任务新建（活库）；评测 run 起
     跑新建一次、随 _EvalJob 供全部片共享（快照）。
@@ -212,6 +218,7 @@ class AssemblyContext:
     prompt_text: str
     policy: GenerationPolicy
     producer: TagProducer
+    closed_config: object | None = None
 
 
 def load_assembly_context(mode: str, policy_json: str = "",
@@ -253,7 +260,9 @@ def build_spec(context: AssemblyContext, *, content: ContentJSON,
     prompt_text 进 spec 规则沿用现状：builds_prompt=True 的生产器传空串
     （自拼 prompt），其余用 context.prompt_text（模板原文）渲染 content
     文本。评测干跑循环只进本函数——起跑装配后变更 DB 库行不影响产出
-    （快照语义，Review Focus #4 的结构保证）。
+    （快照语义，Review Focus #4 的结构保证）。`context.closed_config`
+    原样透传进 `spec.closed_config`（评测 per-run 配置快照；生成路径
+    恒 None → producer/confidence 回落 settings 现值）。
 
     input_modalities（消融档位，2027-01）：None = 全量（现行为，三模态
     全渲染 + registry 模板）。frozenset（或任意可 frozenset() 的集合）须
@@ -279,5 +288,6 @@ def build_spec(context: AssemblyContext, *, content: ContentJSON,
         task_id=task_id, asset_id=asset_id, content=content,
         policy=context.policy, prompt_text=prompt_text, run_id=run_id,
         library=context.library, asset_dir=asset_dir,
+        closed_config=context.closed_config,
         input_modalities=modalities,
     )
