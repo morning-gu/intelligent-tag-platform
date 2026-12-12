@@ -144,6 +144,8 @@ class GenerationSpec:
     # 元素集合与合法档位由 assemble.build_spec 归一与校验（不合法值
     # ValueError），此处仅携带。
     input_modalities: frozenset[str] | None = None
+    # 开放评测可按目录提供相似影片标签，只用于全片生成。
+    film_reference_tags: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 class TagProducer(Protocol):

@@ -121,6 +121,7 @@ def test_directory_requests_and_film_context_before_clustering(
         assert prompt.count("## 目标目录") == 1
         assert "主类型" not in prompt
         if key.startswith("scene-"):
+            assert "## 相似影片的参考标签" not in prompt
             assert "最多 3 条" in prompt
             assert "适用范围" not in prompt and '"scope"' not in prompt
             assert "场景搜索" not in prompt and "全片级" not in prompt and "挂载粒度" not in prompt
@@ -135,10 +136,13 @@ def test_directory_requests_and_film_context_before_clustering(
             assert len(row["tags"]) == 12
         assert all(scene.description in part for scene in content.content.scenes)
         group = "甲组" if "全片扩展目录" in prompt else "乙组"
+        assert ("## 相似影片的参考标签" in prompt) == (group == "甲组")
+        assert ("他片参考词" in prompt) == (group == "甲组")
         return _items([f"{group}全片词{i}" for i in range(6)], scenes=ids)
 
     llm = _GenerationScript(output)
     spec = _spec(content, "directory")
+    spec.film_reference_tags = {"dir_combined": ("他片参考词",)}
     if clusterer is None:
         out = OpenTagProducer().produce(spec, llm, MOCK_EMBEDDER)
     else:
@@ -188,9 +192,15 @@ def test_generation_batches_keep_independent_slots_and_film_scope(content_fixtur
     def output(key, messages):
         prompt = _text(messages)
         if key.startswith("film-"):
+            assert "## 库里已有的标签" not in prompt
+            assert "## 相似影片的参考标签" in prompt
+            assert '{"目录": "甲", "参考标签": ["甲参考"]}' in prompt
+            assert '{"目录": "乙", "参考标签": ["乙参考"]}' in prompt
+            assert "批次外参考" not in prompt
             assert "ID：d1" in prompt and "ID：d2" in prompt and "ID：d3" not in prompt
             assert "每个目录最多 5 条" in prompt
             return [{"tag": "全片词", "dir": d, "scenes": ids[:2]} for d in ("d1", "d2", "d3")]
+        assert "## 相似影片的参考标签" not in prompt
         scene_num, dir_num = (int(part) for part in key.split("-")[1::2])
         if (scene_num, dir_num) == (2, 2):
             assert "路径：丙" in prompt and "当前场景" in prompt
@@ -207,8 +217,9 @@ def test_generation_batches_keep_independent_slots_and_film_scope(content_fixtur
     client = _GenerationScript(output)
     usage = {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0}
     runs, candidates = generate_directory_candidates(
-        client, client, content, {}, {"script"}, directories=directories, hints=[],
-        run_id="batch", usage=usage, scene_batch_size=2, directory_batch_size=2)
+        client, client, content, {}, {"script"}, directories=directories,
+        run_id="batch", usage=usage, scene_batch_size=2, directory_batch_size=2,
+        film_reference_tags={"d1": ("甲参考",), "d2": ("乙参考",), "d3": ("批次外参考",)})
 
     assert [(run["calls"], run["items"]) for run in runs] == [(4, 25), (1, 2)]
     assert runs[0]["requests"][0]["covered_slots"] == 4

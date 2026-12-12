@@ -24,7 +24,6 @@ from tagplatform.services.generation.open.mtg.catalog_align import (
     BAND_SUSPECT,
     Alignment,
     align_candidates,
-    recall_library_hints,
     summarize_bands,
 )
 from tagplatform.services.generation.open.mtg.clustering import (
@@ -87,7 +86,7 @@ logger = logging.getLogger(__name__)
 # v13 = Judge 与开放评测对齐统一三维评分标准：目录匹配融合进 semantics，
 #       标签价值改为内容呈现/内容搜索/内容推荐三方向打分并按标签种类加权聚合。
 # v14 = 明确场景证据归属和各维评分边界。
-MTG_VERSION = "mtg-v31-cluster-gate-before-dedup"
+MTG_VERSION = "mtg-v32-film-references-cluster-gate"
 
 # 单条证据保留的场景数（审核卡展示用，多了没意义）
 _MAX_EVIDENCE = 3
@@ -195,16 +194,11 @@ def _sample_client(spec: GenerationSpec, client, stage, template):
     return SampledPromptClient(client, spec.prompt_samples, stage, template)
 
 
-def _load_library_context(settings: Settings, spec: GenerationSpec, embedder,
-                          contents) -> tuple[list, list[str]]:
-    """读取任务范围内的已有标签索引和生成提示。"""
-    tag_library = spec.library
-    if not settings.open_library_enabled or tag_library is None:
-        return [], []
-    library = library_index(tag_library, embedder, spec.policy.dir_ids)
-    hints = (recall_library_hints(library, embedder, contents, settings.open_library_hint_count)
-             if library and settings.open_library_hint_enabled else [])
-    return library, hints
+def _load_library_index(settings: Settings, spec: GenerationSpec, embedder) -> list:
+    """读取任务范围内用于候选对齐的标签索引。"""
+    if not settings.open_library_enabled or spec.library is None:
+        return []
+    return library_index(spec.library, embedder, spec.policy.dir_ids)
 
 
 @dataclass
@@ -707,7 +701,7 @@ def _generalize_descriptions(spec: GenerationSpec, llm, contents, tags,
 def _build_report(settings: Settings, spec: GenerationSpec, llm, contents,
                   elapsed: float, modalities, frame_count: int,
                   runs: list[dict], limits: _GenerationLimits, library: list,
-                  hints: list[str], dir_hint: list[dict], usage: dict,
+                  dir_hint: list[dict], usage: dict,
                   judge_usage: dict, merged, verdicts: dict[str, dict],
                   tag_rows: list[dict], alignment: dict[str, Alignment],
                   replacements: list[dict], verify_trace: dict,
@@ -755,7 +749,6 @@ def _build_report(settings: Settings, spec: GenerationSpec, llm, contents,
             "value_weights": {kind: [round(w, 4) for w in triple]
                               for kind, triple in settings.tag_value_weights.items()},
             "library_enabled": bool(settings.open_library_enabled),
-            "library_hint_count": len(hints),
             "suspect_cosine": settings.open_library_suspect_cosine,
             "name_overlap": settings.open_library_name_overlap,
             "verify_enabled": bool(settings.open_library_verify_enabled),
@@ -794,7 +787,6 @@ def _build_report(settings: Settings, spec: GenerationSpec, llm, contents,
         "library": {
             "enabled": bool(library),
             "size": len(library),
-            "hints": hints,
             "bands": summarize_bands(alignment),
             "align": [
                 {"tag": name, "band": item.band, "reason": item.reason,
@@ -895,9 +887,8 @@ def _run_open_generation(spec: GenerationSpec, llm, embedder, judge_client,
         })
         return []
 
-    # ---- 0. 标签库：给模型看的"已有标签"清单（只读，绝不写库）----
-    library, hints = timed_stage("library_context", _load_library_context,
-                                 settings, spec, embedder, contents)
+    # ---- 0. 加载候选对齐所需的标签索引 ----
+    library = timed_stage("library_context", _load_library_index, settings, spec, embedder)
     directories = _directory_entries(tag_library, expandable_dirs)
     dir_hint = sorted(directories, key=lambda item: (item["path"], item["dir_id"]))
     scene_client = _sample_client(
@@ -910,9 +901,10 @@ def _run_open_generation(spec: GenerationSpec, llm, embedder, judge_client,
     try:
         runs, merged = timed_stage(
             "generation", generate_directory_candidates, scene_client, film_client, contents, frames, modalities, directories=dir_hint,
-            hints=hints, run_id=spec.run_id, usage=usage,
+            run_id=spec.run_id, usage=usage,
             scene_batch_size=settings.mtg_scene_batch_size,
-            directory_batch_size=settings.mtg_directory_batch_size)
+            directory_batch_size=settings.mtg_directory_batch_size,
+            film_reference_tags=spec.film_reference_tags)
     except BaseException:
         if web.future is not None:
             web.future.cancel()
@@ -981,7 +973,7 @@ def _run_open_generation(spec: GenerationSpec, llm, embedder, judge_client,
     # ---- 6. 审计落盘 ----
     elapsed = time.monotonic() - started
     report = _build_report(settings, spec, llm, contents, elapsed, modalities,
-                           frame_count, runs, limits, library, hints, dir_hint,
+                           frame_count, runs, limits, library, dir_hint,
                            usage, judge_usage, merged, verdicts, tag_rows,
                            alignment, replacements, verify_trace, verify_usage,
                            truncated, descriptions_summary, dropped, semantic_dedup,

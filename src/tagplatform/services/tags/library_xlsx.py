@@ -16,7 +16,7 @@
   入库的扁平行落点约定，批内同名目录优先复用）——标签因此仍在目录
   范围索引内（tags_in_dirs 的 allowed 含全部目录 id），不会被静默丢出
   对齐目标；
-- 行自带 ID 缺失时生成（与治理入库同式 `dir_/tag_ + uuid`）；
+- 缺失的目录 ID 根据父名、目录名和同名出现次序稳定生成，缺失的标签 ID 随机生成；
 - dir_type 缺省/非法归一 dir_dynamic（governance.pipeline._normalize_
   dir_type 同口径），status/tag_type 缺省交 from_rows 归一
   active/val_fixed。
@@ -37,6 +37,7 @@ capabilities.storage.models；也不绕过 from_rows 手搓 TagLibrary。
 from __future__ import annotations
 
 import uuid
+from collections import Counter
 from dataclasses import dataclass
 
 from tagplatform.services.tags.governance.excel import parse_tag_excel
@@ -117,13 +118,18 @@ def _row_error_detail(errors: list[RowError]) -> str:
     return f"行级解析错误 {len(errors)} 处：{'；'.join(parts)}"
 
 
+def _xlsx_dir_id(parent: str | None, name: str, occurrence: int = 1) -> str:
+    key = f"tagplatform:xlsx-dir\0{parent or ''}\0{name}\0{occurrence}"
+    return f"dir_{uuid.uuid5(uuid.NAMESPACE_URL, key).hex}"
+
+
 def _ensure_uncategorized(dir_id_by_name: dict[str, str],
                           dir_rows: list[_DirRow]) -> str:
     """取/建「未分类」根目录：批内同名目录优先复用，不重复建第二个。"""
     existing = dir_id_by_name.get(_UNCATEGORIZED_DIR_NAME)
     if existing is not None:
         return existing
-    dir_id = f"dir_{uuid.uuid4().hex[:8]}"
+    dir_id = _xlsx_dir_id(None, _UNCATEGORIZED_DIR_NAME)
     dir_id_by_name[_UNCATEGORIZED_DIR_NAME] = dir_id
     dir_rows.append(_DirRow(
         dir_id=dir_id,
@@ -161,10 +167,13 @@ def library_from_xlsx(data: bytes) -> TagLibrary:
     # parent 解析须待映射完整）
     dir_id_by_name: dict[str, str] = {}
     dir_specs: list[tuple[TagRow, str]] = []
+    occurrences: Counter[tuple[str | None, str]] = Counter()
     for row, is_dir in classified:
         if not is_dir:
             continue
-        dir_id = row.tag_id or f"dir_{uuid.uuid4().hex[:8]}"
+        key = (row.parent_tag, row.tag_name)
+        occurrences[key] += 1
+        dir_id = row.tag_id or _xlsx_dir_id(row.parent_tag, row.tag_name, occurrences[key])
         dir_id_by_name.setdefault(row.tag_name, dir_id)
         dir_specs.append((row, dir_id))
 

@@ -226,6 +226,7 @@ class _OpenJob:
     # 本 run 的审计目录（run_dir/audit）：produce 的 report_dir 传参目标，
     # mtg 管线落 audit/<tt>.json、重试耗时回写也走这里
     audit_dir: Path
+    film_reference_tags: dict[str, dict[str, tuple[str, ...]]] = field(default_factory=dict)
     # 实时报告状态：tt → OpenMovieResult（整片评审完成后回填，_publish_live 增量
     # 落 live.json）。受 service._lock 保护；仅运行期使用，终态以 report.json 为准。
     live: dict = field(default_factory=dict)
@@ -341,7 +342,8 @@ class OpenEvalService:
               modalities: Sequence[str] | None = None,
               policy: GenerationPolicy | None = None,
               generation_batch: tuple[int, int] | None = None,
-              wait: bool = False) -> str:
+              wait: bool = False,
+              film_reference_tags: dict[str, dict[str, tuple[str, ...]]] | None = None) -> str:
         """起一次开放评测 run（校验 → 注册 → 骨架 → daemon worker）→ run_id。
 
         从生效根的可加载影片中选片。`dataset_root` 可为本次运行覆盖生效根，
@@ -381,9 +383,6 @@ class OpenEvalService:
         else:
             active_modalities = sorted(self._validate_modalities(modalities))
         overrides["mtg_modalities"] = ",".join(active_modalities)
-        # 库内标签提示以剧情摘要和场景描述做召回，也要遵守剧本模态选择。
-        if "script" not in active_modalities:
-            overrides["open_library_hint_enabled"] = False
         run_settings = self.settings.model_copy(update=overrides)
         # 装配一次（快照语义）：库/策略/生产器在起跑时定格——干跑循环
         # 只走 build_spec（纯内存），run 中途改库行不影响本 run 产出
@@ -392,6 +391,10 @@ class OpenEvalService:
             library=library)
         if context.library is None:
             raise EvalValidationError("标签库未就绪，无法启动开放评测")
+        missing_dirs = [dir_id for dir_id in context.policy.dir_ids
+                        if context.library.directory(dir_id) is None]
+        if missing_dirs:
+            raise EvalValidationError(f"当前工作簿找不到目录 ID：{', '.join(missing_dirs)}。请重新选择目录")
         web_memes_enabled = context.policy.web_memes_enabled is True
         web_memes_provider = context.policy.web_memes_provider
         if web_memes_enabled and web_memes_provider is None:
@@ -450,7 +453,12 @@ class OpenEvalService:
         job = _OpenJob(run_id=run_id, movies=list(selected),
                        concurrency=concurrency, started_at=started_at,
                        meta=meta, dataset_root=root, context=context,
-                       run_settings=run_settings, audit_dir=audit_dir)
+                       run_settings=run_settings, audit_dir=audit_dir,
+                       film_reference_tags={
+                           asset_id: {dir_id: tuple(tags) for dir_id, tags in by_dir.items()}
+                           for asset_id, by_dir in (film_reference_tags or {}).items()
+                           if asset_id in selected
+                       })
 
         # run 目录骨架：meta 先行落盘 status=running（进程中断后可被历史
         # 扫描识别为 interrupted，不留无名目录）
@@ -773,6 +781,7 @@ class OpenEvalService:
                 spec = build_spec(job.context, content=content,
                                   task_id=tt, asset_id=tt,
                                   run_id=f"{job.run_id}:{tt}", asset_dir=reader.asset_dir(tt))
+                spec.film_reference_tags = job.film_reference_tags.get(tt, {})
                 produce_started = True
                 produced = job.context.producer.produce(
                     spec, self._llm, self._embedder,

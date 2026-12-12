@@ -22,6 +22,7 @@ from tagplatform.capabilities.prompts.mtg import (
     BATCH_GENERATION_OUTPUT,
     BATCH_SCENE_GENERATION_RULES,
     FILM_GENERATION_TEMPLATE,
+    FILM_REFERENCE_TAGS_INSTRUCTIONS,
     SCENE_GENERATION_TEMPLATE,
 )
 from tagplatform.capabilities.prompts.open_review import REVIEW_PROMPT, REVIEW_RETRY_HINT
@@ -156,21 +157,10 @@ def _strip_section(text: str, start_marker: str, end_marker: str) -> str:
     return text[:start] + text[end:]
 
 
-def _library_hint_section(names: list[str]) -> str:
-    """从 FILM_GENERATION_TEMPLATE 提取并填充库内已有标签提示块。"""
-    _, tail = _split_generation_template("film")
-    end = tail.index("\n\n## 目标目录\n")
-    section = tail[:end]
-    listing = "\n".join(f"- {name}" for name in names)
-    return section.replace("{library_hint}", listing)
-
-
 def _generation_tail(scope: str, max_tags: int | str,
                      target_directory: str | None = None) -> str:
-    """从完整生成模板渲染目标目录与要求段（不含库内提示，库内提示独立前置）。"""
+    """从完整生成模板渲染目标目录与要求段。"""
     _, tail = _split_generation_template(scope)
-    if scope != "scene":
-        tail = _strip_section(tail, "## 库里已有的标签\n", "## 目标目录\n")
     if target_directory is None:
         tail = _strip_section(tail, "## 目标目录\n", "## 要求\n")
     else:
@@ -190,7 +180,7 @@ def build_scene_generation_messages(scene: Scene, frames: tuple[Path, ...], *,
     return _generation_messages(
         body,
         _scene_frame_parts(scene, frames) if "video" in active else [],
-        None, scope="scene", max_tags=max_tags,
+        scope="scene", max_tags=max_tags,
     )
 
 
@@ -207,14 +197,13 @@ def build_scene_batch_messages(scenes, frames_by_scene, *, content: ContentJSON,
         parts.append({"type": "text", "text": "### 场景材料\n" + render_scene(scene, active)})
         if "video" in active:
             parts.extend(_scene_frame_parts(scene, frames_by_scene.get(scene.scene_id, ())))
-    return _generation_messages(body, parts, None, scope="scene", max_tags=max_tags)
+    return _generation_messages(body, parts, scope="scene", max_tags=max_tags)
 
 
 def build_generation_messages(content: ContentJSON,
                               frames_by_scene: dict[str, tuple[Path, ...]], *,
                               max_tags: int = 15,
                               scene_tags: dict[str, list[dict]] | None = None,
-                              library_hint: list[str] | None = None,
                               modalities=None) -> list[dict]:
     """影片级生成请求，给出按片序排列的每场候选（包括无候选的场景）。"""
     active = _active(modalities)
@@ -231,8 +220,7 @@ def build_generation_messages(content: ContentJSON,
     frame_parts = film_frame_parts(content, frames_by_scene) if "video" in active else []
     body = render_content(content, active)
     body += "\n\n## 第一轮逐场候选\n" + json.dumps(per_scene, ensure_ascii=False, indent=2)
-    return _generation_messages(body, frame_parts, library_hint,
-                                scope="film", max_tags=max_tags)
+    return _generation_messages(body, frame_parts, scope="film", max_tags=max_tags)
 
 
 def _scene_frame_parts(scene: Scene, frames: tuple[Path, ...]) -> list[dict]:
@@ -273,23 +261,36 @@ def scoring_scene_ids(content: ContentJSON, modalities, frame_parts: list[dict] 
     }
 
 
-def _generation_messages(body: str, frame_parts: list[dict],
-                         library_hint: list[str] | None, *, scope: str,
-                         max_tags: int | str) -> list[dict]:
+def _generation_messages(body: str, frame_parts: list[dict], *,
+                         scope: str, max_tags: int | str) -> list[dict]:
     head_tpl, _ = _split_generation_template(scope)
     parts: list[dict] = [{
         "type": "text",
         "text": head_tpl.replace("{content}", body),
     }, *frame_parts]
-    if library_hint:
-        parts.append({"type": "text", "text": _library_hint_section(library_hint)})
     parts.append({"type": "text", "text": _generation_tail(scope, max_tags)})
     return [{"role": "user", "content": parts}]
 
 
+def add_film_reference_tags(messages: list[dict], directories: list[dict],
+                            tags_by_dir: dict[str, tuple[str, ...]]) -> list[dict]:
+    """将当前批次各目录的参考词附在生成要求之前。"""
+    references = [
+        {"目录": directory["path"], "参考标签": tags_by_dir[directory["dir_id"]]}
+        for directory in directories if tags_by_dir.get(directory["dir_id"])
+    ]
+    if not references:
+        return messages
+    section = FILM_REFERENCE_TAGS_INSTRUCTIONS + json.dumps(references, ensure_ascii=False)
+    message = messages[0]
+    return [{**message, "content": [
+        *message["content"][:-1], {"type": "text", "text": section}, message["content"][-1],
+    ]}]
+
+
 def target_generation_directory(messages: list[dict], directory: dict, *,
                                 scope: str, max_tags: int | str) -> list[dict]:
-    """绑定单目录，复用已经渲染好的影片材料、关键帧和库内提示。"""
+    """绑定单目录，复用已经渲染好的影片材料和关键帧。"""
     lines = [f"路径：{directory['path']}"]
     if scope == "film" and directory.get("scope"):
         lines.append(f"适用范围：{_scope_label(directory['scope'])}")
@@ -330,18 +331,16 @@ def build_generation_template(scope: str) -> dict:
                 "{{影片标题、摘要及当前场景相关人物介绍}}\n\n"
                 "### 当前场景（标签证据）\n"
                 "{{当前场景 ID、时间、描述、氛围、人物情绪、地点、音乐及台词}}")
-        hints = None
     else:
         body = ("{{影片标题、摘要、完整人物表和按片序排列的场景文本及台词}}\n\n"
                 "## 第一轮逐场候选\n"
                 "{{每场的 scene_id 和 tags，候选含 tag、dir、reason、desc}}")
-        hints = ["{{召回的库内标签名，每个词一行}}"]
     frames = keyframe_parts("{{场景 ID}}", "{{帧序号}}", "{{该场景帧数}}",
                           "{{关键帧的完整 data URL}}")
     directory = {"dir_id": "{{目录 ID}}", "path": "{{目录全路径}}",
                  "scope": "{{目录适用粒度}}", "description": "{{目录定义}}"}
     budget = "{{本次请求候选上限}}"
-    messages = _generation_messages(body, frames, hints, scope=scope, max_tags=budget)
+    messages = _generation_messages(body, frames, scope=scope, max_tags=budget)
     return {"messages": target_generation_directory(
         messages, directory, scope=scope, max_tags=budget)}
 

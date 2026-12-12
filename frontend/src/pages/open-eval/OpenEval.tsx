@@ -21,7 +21,6 @@ import {
 import type { TableProps } from 'antd'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError } from '../../api/client'
-import { fetchTagDirectoryOptions } from '../../api/directoryOptions'
 import { listRuns } from '../../api/eval'
 import type { MovieRef, MovieSelection, RunStatus } from '../../api/eval'
 import type { OpenGenerationModality } from '../../api/openGenerationBatch'
@@ -39,6 +38,7 @@ import {
   deleteOpenRun,
   getOpenDatasetRoot,
   getOpenReport,
+  listOpenDirectories,
   listOpenMovies,
   listOpenRuns,
   setOpenDatasetRoot,
@@ -199,6 +199,8 @@ export default function OpenEval() {
   const batchConfig = useOpenGenerationBatchDefaults()
   const [directoryOptions, setDirectoryOptions] = useState<{ value: string; label: string }[]>([])
   const [directoriesLoading, setDirectoriesLoading] = useState(false)
+  const [directoryPickerOpen, setDirectoryPickerOpen] = useState(false)
+  const libraryPath = Form.useWatch('library_xlsx_path', createForm)?.trim()
   const movieMode = Form.useWatch('movieMode', createForm)
 
   const defaultModalities = batchConfig.defaults?.modalities
@@ -365,17 +367,22 @@ export default function OpenEval() {
     }
   }, [createOpen, effectiveRoot, movieMode])
 
-  async function loadDirectories() {
-    if (directoryOptions.length || directoriesLoading) return
-    setDirectoriesLoading(true)
-    try {
-      setDirectoryOptions(await fetchTagDirectoryOptions())
-    } catch (err) {
-      message.error(err instanceof Error ? err.message : '标签目录加载失败')
-    } finally {
+  useEffect(() => {
+    if (!createOpen || !directoryPickerOpen || !libraryPath) {
       setDirectoriesLoading(false)
+      return
     }
-  }
+    let active = true
+    setDirectoriesLoading(true)
+    listOpenDirectories(libraryPath).then(options => {
+      if (active) setDirectoryOptions(options)
+    }).catch(err => {
+      if (active) message.error(err instanceof Error ? err.message : '标签目录加载失败')
+    }).finally(() => {
+      if (active) setDirectoriesLoading(false)
+    })
+    return () => { active = false }
+  }, [createOpen, directoryPickerOpen, libraryPath])
 
   const canStart = !!effectiveRoot && rootInput.trim() === effectiveRoot &&
     activeRun === null && closedBusyRunId === null
@@ -678,6 +685,13 @@ export default function OpenEval() {
           <Form
             form={createForm}
             layout="vertical"
+            onValuesChange={(changed) => {
+              if ('library_xlsx_path' in changed) {
+                createForm.setFieldValue(['policy', 'dir_ids'], [])
+                setDirectoryOptions([])
+                setDirectoriesLoading(false)
+              }
+            }}
             onFinish={(values) => void handleStart(values)}
           >
             <Form.Item
@@ -734,13 +748,12 @@ export default function OpenEval() {
               <Select
                 aria-label="标签目录"
                 mode="multiple"
+                disabled={!libraryPath}
                 allowClear
                 loading={directoriesLoading}
                 showSearch={{ optionFilterProp: 'label' }}
                 options={directoryOptions}
-                onOpenChange={(open) => {
-                  if (open) void loadDirectories()
-                }}
+                onOpenChange={setDirectoryPickerOpen}
                 placeholder="默认全库，选择目录时包含其子目录"
               />
             </Form.Item>
