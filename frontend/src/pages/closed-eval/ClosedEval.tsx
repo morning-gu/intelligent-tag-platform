@@ -48,7 +48,6 @@ import ClosedEvalMovieTable from '../../components/ClosedEvalMovieTable'
 import { FolderIcon } from '../../components/ui/Icons'
 
 const POLL_INTERVAL_MS = 2000
-const ROOT_LS_KEY = 'closed-eval-dataset-root'
 
 const TERMINAL_STATUSES = new Set([
   'succeeded',
@@ -291,8 +290,7 @@ export default function ClosedEval() {
         const info = await getDatasetRoot()
         if (cancelled) return
         setEffectiveRoot(info.root)
-        const stored = localStorage.getItem(ROOT_LS_KEY)
-        setRootInput(stored !== null && info.is_default ? stored : info.root)
+        setRootInput(info.root)
       } catch {
         if (!cancelled) setEffectiveRoot(null)
       }
@@ -310,7 +308,6 @@ export default function ClosedEval() {
       const info = await setDatasetRoot(value)
       message.success('数据集根已应用')
       setEffectiveRoot(info.root)
-      localStorage.setItem(ROOT_LS_KEY, value)
       setRootPopoverOpen(false)
       try {
         const rows = await listDatasets()
@@ -519,7 +516,7 @@ export default function ClosedEval() {
         aria-label="数据集根路径"
         value={rootInput}
         onChange={(e) => setRootInput(e.target.value)}
-        placeholder="服务器上的数据集根目录，如 /cache/MovieTags"
+        placeholder="输入服务器上的数据集根目录"
       />
       <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
         <Button
@@ -577,7 +574,7 @@ export default function ClosedEval() {
             <div className="ui-path-pill">
               <FolderIcon />
               <span className="ui-mono" style={{ fontSize: 12 }}>
-                {`当前生效：${effectiveRoot ?? '未知'}`}
+                {`当前生效：${effectiveRoot === '' ? '未设置' : effectiveRoot ?? '未知'}`}
               </span>
               <Popover
                 content={rootEditor}
@@ -684,7 +681,7 @@ export default function ClosedEval() {
                 aria-label="数据集根路径"
                 value={rootInput}
                 onChange={(e) => setRootInput(e.target.value)}
-                placeholder="服务器上的数据集根目录，如 /cache/MovieTags"
+                placeholder="输入服务器上的数据集根目录"
               />
               <Button
                 onClick={() => void applyRoot()}
@@ -695,7 +692,7 @@ export default function ClosedEval() {
               </Button>
             </div>
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              {`当前生效：${effectiveRoot ?? '未知'}`}
+              {`当前生效：${effectiveRoot === '' ? '未设置' : effectiveRoot ?? '未知'}`}
             </Typography.Text>
           </div>
 

@@ -26,6 +26,8 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="TAGPLT_", env_file=".env",
                                      extra="ignore")
 
+    # 内容管理和评测启动时共用的默认数据集。留空时由前端选择。
+    dataset_root: str = ""
     # SQLite 数据库文件路径
     database_path: str = "data/tagplatform.db"
     # 数据库 URL（数据层重构 Task 1）：如 sqlite:///data/tagplatform.db
@@ -112,6 +114,13 @@ class Settings(BaseSettings):
     # 选择门槛 Z：组内最高 Sf 严格大于该值的目录才有每目录保底资格
     #（v10「有效目录」口径）
     closed_selection_threshold: float = 0.5
+    # ---------- producer v11：帧预算（2026-12，spec
+    # docs/superpowers/specs/2026-12-12-closed-empty-retry-frame-budget-design.md） ----------
+    # 多模态请求帧预算：>0 = 有帧场景按时长降序取前 N、每场景 1 张中帧
+    #（单请求 ≤N 帧——治「每批全量重发 15-159 帧」的端点退化触发面与
+    # 十倍冗余）；0 = 纯文本不发帧；负 = 旧 v8 头/中/尾三帧全量（A/B
+    # 对照臂）。生产/评测共享生效
+    closed_frame_budget: int = 10
 
     @field_validator("closed_recall_mode")
     @classmethod
@@ -162,6 +171,11 @@ class Settings(BaseSettings):
     closed_confidence_variance_tolerance: float = 0.2
     # Cmod 的融合系数 j：Cmod = j·Cs + (1−j)·(1−Cc)
     closed_confidence_fusion_j: float = 0.5
+    # closed 置信度计算总开关（TAGPLT_CLOSED_CONFIDENCE_ENABLED）：False =
+    # 跳过 Craw 计算与 MD 报告（省每标签 3 次 LLM 调用），标签 confidence
+    # 落 NULL（审核中心显示"暂无"）。开关开启时内部降级语义不变（计算失败
+    # 保留 producer 原值）。
+    closed_confidence_enabled: bool = True
     # 生成任务线程池大小；0 = 同步执行（测试与单步调试）
     generation_workers: int = 2
 
@@ -186,28 +200,6 @@ class Settings(BaseSettings):
     # 根日志级别（TAGPLT_LOG_LEVEL 可覆盖）。生成流水线与过滤责任链的
     # 逐环节日志走 INFO；排查"标签怎么被丢的"时设 DEBUG 可看到传入明细
     log_level: str = "INFO"
-
-    # ---------- 阶段 5：上传即生成资产（2026-11） ----------
-
-    # 数据集根目录（MovieNet）；上传文件名命中后从这里取标注与关键帧
-    dataset_root: str = "/cache/MovieNet"
-    # 已备好的"影片资产目录"根：每部片一个子目录，内含 content.json 与
-    # frames/（scene_XXX_frame_N.jpg）。这是"直接注册资产"入口的来源，
-    # 与上传视频那条路并行存在（TAGPLT_MOVIE_ASSET_ROOT 可覆盖）。
-    # 说明：目录布局按 2026-11 的现有布局写死，改布局只需改这里。
-    movie_asset_root: str = "/cache/h50065879/movie_asset/movie_asset"
-    # 目录导入的额外帧根（逗号分隔）：配置根与它的父目录之外，再补几个位置。
-    # 生成任务找关键帧时会按 asset_id 在这些根下面自动反查目录。
-    movie_asset_extra_roots: str = ""
-    # 每场景抽几张关键帧喂多模态模型
-    asset_frames: int = 3
-    # 场景级并发（生成资产的模型调用）
-    asset_workers: int = 4
-    # 默认保留场景内全部字幕；显式配置时可为资产构建指定每场条数。
-    asset_dialogue_limit: int | None = None
-    # 是否让模型推断数据集没有的字段（中文描述/氛围/事件/说话人/剧情时间地点）。
-    # False = 只填数据集事实，一次模型调用都不发。
-    asset_infer: bool = True
 
     # ---------- 阶段 6：MovieTagGen 移植的开放式生成（2026-11） ----------
     # 喂给模型的输入模态（逗号分隔）：video=关键帧 / script=场景文本 /
@@ -343,12 +335,6 @@ class Settings(BaseSettings):
     open_library_verify_max_tokens: int = 8192
     # 替换总开关：关掉则只标记不替换（回到"只标记"口径）
     open_library_replace_enabled: bool = True
-
-    # ---------- 阶段 8：闭环评测（2026-11） ----------
-    # MovieTags 基准数据集根（gt/*.csv 三列 movieId,tagId,relevance +
-    # data/<ttID>/content.json），全程只读。不支持前端提交任意路径
-    # （防误指）——换数据集根 = 改 .env（TAGPLT_EVAL_DATASET_ROOT）。
-    eval_dataset_root: str = "/cache/MovieTags"
 
     # ---------- 阶段 9：开放评测（2026-11） ----------
     # 评审模型三件套（spec §6）：独立评审端点。回落链：三键全空 = 回落主

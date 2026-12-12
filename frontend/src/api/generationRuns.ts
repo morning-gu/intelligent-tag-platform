@@ -164,7 +164,8 @@ export interface GenerationRunDetail extends GenerationRunMeta {
 /** run 正典结果单行（与后端 GenerationRunResultOut 一致，produced_tag_to_dict
  * 行形态）。**无任何审核字段**——origin 是库内命中判定（catalog=命中库内
  * 标签、generated=模型新造），不是生成模式（模式在 meta.mode）；evidence
- * 与审核列表证据同形；confidence 契约必填（默认 0.0）。 */
+ * 与审核列表证据同形；confidence：null = 未计算（closed_confidence_enabled
+ * 关闭），审核中心与结果表显示"暂无"。 */
 export interface GenerationRunResult {
   asset_id: string
   asset_name: string
@@ -174,7 +175,7 @@ export interface GenerationRunResult {
   candidate_type: string | null
   candidate_description: string | null
   relevance_score: number | null
-  confidence: number
+  confidence: number | null
   evidence: ReviewEvidence[]
   level: string
   dir_id: string | null

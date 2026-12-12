@@ -78,10 +78,10 @@ from tagplatform.services.eval.closed_ranking import (
     DEFAULT_THETA_R,
     DEFAULT_THETAS,
 )
+from tagplatform.services.content.dataset import DatasetReader
 from tagplatform.services.eval.dataset import (
     _gt_path,
     load_gt_file,
-    load_movie_content,
     scan_datasets,
     select_movies,
     usable_movies,
@@ -283,10 +283,10 @@ class ClosedEvalService:
 
     @property
     def effective_root(self) -> str:
-        """当前生效的数据集根：override 优先，回落 settings.eval_dataset_root。"""
+        """当前生效的数据集根：override 优先，回落 settings.dataset_root。"""
         return (self.dataset_root_override
                 if self.dataset_root_override is not None
-                else self.settings.eval_dataset_root)
+                else self.settings.dataset_root)
 
     def remember_library(self, library: TagLibrary) -> None:
         """记录「当前标签库」（进程内）：起跑传入的库快照。
@@ -435,6 +435,10 @@ class ClosedEvalService:
             # v10 召回策略留痕（spec 裁决 12：A/B 两臂事后可辨；其余
             # 设置走 .env，git 即版本，不入 meta）
             "closed_recall_mode": self.settings.closed_recall_mode,
+            # v11 帧预算留痕（同 recall_mode 口径：改 run 输入的旋钮，
+            # 跨 run 可比性需可辨——spec
+            # docs/superpowers/specs/2026-12-12-closed-empty-retry-frame-budget-design.md）
+            "closed_frame_budget": self.settings.closed_frame_budget,
             "movies": {"mode": (movies or {}).get("mode"),
                        "ids": list(selected)},
             # 档位全局固定（报告重设计 2026-12-01）：meta 只作展示留痕，
@@ -790,14 +794,15 @@ class ClosedEvalService:
         error: str | None = None
         produced: list[dict] = []
         trace: dict | None = None
+        reader = DatasetReader(job.dataset_root)
         for _attempt in range(1 + RETRY_PER_MOVIE):
             sink = ProduceTrace()  # 每 attempt 独立采集器：失败尝试随之丢弃
             try:
-                content = load_movie_content(job.dataset_root, tt)
+                content = reader.load(tt)
                 title = content.asset.title
                 spec = build_spec(job.context, content=content,
                                   task_id=f"eval-{job.run_id}", asset_id=tt,
-                                  run_id=f"{job.run_id}:{tt}")
+                                  run_id=f"{job.run_id}:{tt}", asset_dir=reader.asset_dir(tt))
                 tags = job.context.producer.produce(
                     spec, self._llm, self._embedder, trace=sink)
                 produced = _produced_rows(tags)

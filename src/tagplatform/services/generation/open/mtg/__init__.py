@@ -1,7 +1,7 @@
 """MovieTagGen 移植的开放式生成包（2026-11 起 open 模式的实现）。
 
 模块划分：
-- `keyframes`：资产场景 → MovieNet 关键帧（2 帧/场景，全片上限 24）；
+- `keyframes`：读取影片目录中的场景帧（默认 2 帧/场景，全片上限 24）；
 - `prompts`：内容渲染 + 多轮生成请求 + judge 请求；
 - `parse`：模型输出的容错解析与清洗；
 - `merge`：跨轮归一去重 + e5 complete-link 语义聚类；

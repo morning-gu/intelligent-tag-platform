@@ -259,7 +259,7 @@ def summarize_open_judge(audits: Iterable[dict]) -> dict:
       raw（原始生成 Σruns.items）→ merged（两级合并保留）→ verdicts
       （judge 返回判决）→ judge_passed（过小节 4 过滤：merged − 过滤段
       淘汰，按 is_filter_stage_drop 区分过滤段与目录归属段）→ cluster_kept
-      （一阶段聚类代表及其他通过项）→ semantic_dedup_kept（语义判重后保留）
+      （聚类及簇大小门槛后的判重输入）→ semantic_dedup_kept（语义判重后保留）
       → rank_kept（配额保留）→ final（目录归属成功 Σaccepted）。
       比率包括合并保留率 / judge 返回覆盖率 /
       judge 通过率（按合并候选与按已评分候选两个分母）/ 排序配额保留率 /
@@ -315,6 +315,9 @@ def summarize_open_judge(audits: Iterable[dict]) -> dict:
         semantic_dedup_kept = cluster_kept
         if type(kept_count) is int and 0 <= kept_count <= cluster_kept:
             has_semantic_dedup = True
+            dedup_input = semantic_dedup.get("input")
+            if type(dedup_input) is int and kept_count <= dedup_input <= cluster_kept:
+                cluster_kept = dedup_input
             semantic_dedup_kept = kept_count
         library = audit.get("library")
         align = library.get("align") if isinstance(library, dict) else None

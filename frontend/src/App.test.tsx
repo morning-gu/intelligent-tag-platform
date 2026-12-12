@@ -145,7 +145,6 @@ function mockAdminApis() {
     if (path === '/api/v1/eval/closed/datasets') return []
     if (path === '/api/v1/eval/closed/runs') return []
     // 开放评测页挂载：open 数据集/历史 + closed 活跃探测（跨服务互斥）
-    if (path === '/api/v1/eval/open/datasets') return []
     if (path === '/api/v1/eval/open/runs') return []
     if (path === '/api/v1/generation/open-batch-defaults') return { scenes: 1, directories: 1 }
     if (path === '/api/v1/eval/open/dataset-root') {
@@ -214,7 +213,7 @@ describe('路由装配（Layout → AdminRoute → 页面）', () => {
     expect(await screen.findByText('新建评测')).toBeInTheDocument()
     expect(screen.getByText('评测历史')).toBeInTheDocument()
     // 挂载拉取 open 数据集/历史端点 + closed 活跃探测（跨服务互斥）
-    expect(mockedApiFetch).toHaveBeenCalledWith('/api/v1/eval/open/datasets')
+    expect(mockedApiFetch).toHaveBeenCalledWith('/api/v1/eval/open/dataset-root')
     expect(mockedApiFetch).toHaveBeenCalledWith('/api/v1/eval/open/runs')
     expect(mockedApiFetch).toHaveBeenCalledWith('/api/v1/eval/closed/runs')
   })

@@ -227,6 +227,7 @@ afterEach(() => {
 
 describe('WebSearchEval 联网搜索评测页（起跑三路径输入，Task 13 聚焦）', () => {
   it('起跑载荷含三路径：library_xlsx_path 必填输入、dataset_root 取根输入预填值、gt 留空不携带', async () => {
+    localStorage.setItem('websearch-eval-dataset-root', '/old/dataset')
     mockIdleApis()
     mockedStartWebSearchRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
     render(<WebSearchEval />)

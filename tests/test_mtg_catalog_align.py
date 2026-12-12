@@ -218,7 +218,6 @@ def _seed_json(tag_id: str, name: str, *, dir_id: str = "dir_theme") -> None:
 def mtg_settings(tmp_path, monkeypatch):
     settings = Settings(
         use_mock_llm=True,
-        dataset_root=str(tmp_path / "movienet"),
         output_root=str(tmp_path / "outputs"),
     )
     monkeypatch.setattr(mtg_pipeline, "get_settings", lambda: settings)

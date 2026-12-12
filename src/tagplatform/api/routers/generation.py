@@ -15,8 +15,7 @@
 - `GET /api/v1/generation/runs/{run_id}/files/{name}`：产物下载
   （resolve_run_file 白名单守卫：三件套 + 报告 + llm_raw/<资产>.json +
   audit/ 报告）；
-- `GET /api/v1/generation/open-batch-defaults`：开放生成合批缺省（沿旧
-  端点原样保留）。
+- `GET /api/v1/generation/open-batch-defaults`：开放生成的合批、热梗及模态默认值。
 
 旧任务链端点（/generation/tasks* 与 /assets/{asset_id}/tags）已随任务表
 退役删除：生成的正典状态在 run 磁盘目录，结果经审核中心（/review/items
@@ -52,15 +51,22 @@ class OpenGenerationDefaults(BaseModel):
     scenes: int
     directories: int
     web_memes_enabled: bool = False
+    modalities: list[str] | None = None
 
 
 @router.get("/generation/open-batch-defaults", response_model=OpenGenerationDefaults)
 def get_open_batch_defaults(
     settings: Settings = Depends(get_settings_dep),
 ) -> OpenGenerationDefaults:
+    try:
+        modalities = sorted(settings.mtg_modality_set)
+    except ValueError:
+        # 模态配置无效时仍可显示其他默认值，并允许开放评测手工选模态。
+        modalities = None
     return OpenGenerationDefaults(
         scenes=settings.mtg_scene_batch_size,
         directories=settings.mtg_directory_batch_size,
+        modalities=modalities,
     )
 
 

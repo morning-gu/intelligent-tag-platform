@@ -93,7 +93,7 @@ def smoke_client(tmp_path):
     db_path = tmp_path / "smoke.db"
     settings = Settings(database_path=str(db_path), use_mock_embedder=True,
                         use_mock_llm=True, generation_workers=0,
-                        dataset_root=str(tmp_path / "movienet"))
+                        dataset_root=str(tmp_path / "dataset"))
     engine = create_engine_for(str(db_path))
     Base.metadata.create_all(engine)
     engine.dispose()  # 建表引擎即弃，app 内部自建引擎

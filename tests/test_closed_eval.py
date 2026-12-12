@@ -25,6 +25,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import threading
 import time
@@ -39,7 +40,6 @@ from tagplatform.services.content.dataset import load_dataset_content
 from tagplatform.services.eval.dataset import (
     PRESET_SEED,
     PRESET_SIZE,
-    load_gt,
     load_movie_content,
     movie_entries,
     scan_datasets,
@@ -62,6 +62,13 @@ from tagplatform.services.eval.service import (
 )
 from tagplatform.services.eval.closed_ranking import ClosedSample, evaluate_closed
 from tagplatform.capabilities.llm import MockLLMClient
+
+from tests.eval_fixture import (
+    _DISJOINT_TAGS,
+    _EVAL_DIRS,
+    _EVAL_TAGS,
+    _eval_library,
+)
 
 
 # ---------------------------------------------------------------- 夹具
@@ -153,19 +160,6 @@ def test_scan_datasets_usable_excludes_missing_content(root):
 
 # ---------------------------------------------------------------- gt 加载
 
-def test_load_gt_unknown_dataset_raises(root):
-    with pytest.raises(ValueError):
-        load_gt(root, "nope")
-
-
-def test_load_gt_shape(root):
-    # 返回形状 {movieId: {tagId: relevance}}，relevance 是 float
-    gt = load_gt(root, "emotion")
-    assert set(gt) == {"tt0000001", "tt0000002", "tt0000003"}
-    assert gt["tt0000001"] == {"t1": 0.9, "t2": 0.4, "t7": 0.1, "t9": 0.8}
-    assert all(isinstance(v, float) for tags in gt.values() for v in tags.values())
-
-
 def test_gt_cache_rereads_after_mtime_change(root):
     # 进程内缓存按 (path, mtime) 失效：文件变化后复扫必须看到新行数
     assert scan_datasets(root)[0].n_movies == 3
@@ -210,80 +204,10 @@ def test_select_movies_preset_deterministic(root):
 
 # ---------------------------------------------------------------- 干跑运行器（Task 4 服务层）
 
-# 评测迷你标签库：gt 标签 t1/t2/t7/t9 全部入库（交集非空），挂 content
-# 级目录（挂载点恒解析为影片级，resolve_mount 不丢行）
-_EVAL_DIRS = [
-    {"dir_id": "dir_eval", "parent_id": None, "level": 1, "dir_name": "评测标签",
-     "dir_type": "dir_static", "applicable_scope": "content",
-     "description": "闭环评测单测用迷你目录", "aliases": []},
-]
-_EVAL_TAGS = [
-    {"tag_id": tag_id, "dir_id": "dir_eval", "tag_name": name,
-     "tag_type": "val_fixed", "description": "评测夹具标签", "status": "active"}
-    for tag_id, name in (("t1", "悬疑"), ("t2", "动作"),
-                         ("t7", "喜剧"), ("t9", "爱情"))
-]
-# 零交集库（Review Focus 2 夹具）：标签 id 全在 gt 之外
-_DISJOINT_TAGS = [
-    {"tag_id": "x1", "dir_id": "dir_eval", "tag_name": "零交集甲",
-     "tag_type": "val_fixed", "description": "评测夹具标签", "status": "active"},
-    {"tag_id": "x2", "dir_id": "dir_eval", "tag_name": "零交集乙",
-     "tag_type": "val_fixed", "description": "评测夹具标签", "status": "active"},
-]
-
-
-# ---------------------------------------------------------------- 三路径输入（数据层重构 Task 10）
-#
-# 起跑输入 = 标签库 xlsx（必填）+ gt 文件路径（显式优先，dataset 推导兜底）
-# + 数据集根（可空回落 override/settings）；评测链自 Task 10 起零 DB——
-# 库快照来自 library_from_xlsx 桥接，不再回落 tag_catalog/tag_define。
-
-
-def _eval_xlsx_bytes(dirs=None, tags=None) -> bytes:
-    """迷你评测标签库 xlsx 字节流（双表模板形制，三路径输入的库文件）。
-
-    行内容与 _EVAL_DIRS/_EVAL_TAGS（或传入覆盖）同构：tag_id / 目录名逐字
-    对齐，库装配走 library_from_xlsx 与生产同源。API 层用例把字节写盘作
-    library_xlsx_path；服务层用例直接桥接成 TagLibrary 传入。
-    """
-    import io
-
-    import openpyxl
-    from tagplatform.services.tags.governance.excel import (
-        DUAL_DIR_COLUMNS,
-        DUAL_DIR_SHEET,
-        DUAL_TAG_COLUMNS,
-        DUAL_TAG_SHEET,
-    )
-
-    dir_list = _EVAL_DIRS if dirs is None else dirs
-    tag_list = _EVAL_TAGS if tags is None else tags
-    dir_name_by_id = {d["dir_id"]: d["dir_name"] for d in dir_list}
-    workbook = openpyxl.Workbook()
-    workbook.active.title = "填写说明"
-    workbook.active.append(["模板说明：评测迷你库"])
-    sheet = workbook.create_sheet(DUAL_DIR_SHEET)
-    sheet.append(list(DUAL_DIR_COLUMNS))
-    for d in dir_list:
-        sheet.append([d["dir_id"], d.get("level"), None, d["dir_name"],
-                      d.get("dir_type"), d.get("applicable_scope"),
-                      d.get("description") or "", None])
-    sheet = workbook.create_sheet(DUAL_TAG_SHEET)
-    sheet.append(list(DUAL_TAG_COLUMNS))
-    for t in tag_list:
-        sheet.append([t["tag_id"], t["tag_name"],
-                      dir_name_by_id.get(t["dir_id"]), t.get("tag_type"),
-                      t.get("description") or "", None])
-    buffer = io.BytesIO()
-    workbook.save(buffer)
-    return buffer.getvalue()
-
-
-def _eval_library(dirs=None, tags=None):
-    """迷你评测库（xlsx 桥接同源）→ 内存 TagLibrary（服务层 start 的 library 形参）。"""
-    from tagplatform.services.tags.library_xlsx import library_from_xlsx
-
-    return library_from_xlsx(_eval_xlsx_bytes(dirs=dirs, tags=tags))
+# 迷你评测标签库（_EVAL_DIRS/_EVAL_TAGS/_DISJOINT_TAGS/_eval_xlsx_bytes/
+# _eval_library）与 open/websearch 款 _write_dataset/_GateLLM 已收编
+# tests/eval_fixture.py（Task 7）；本文件保留 closed 专属的单场景模板
+# _write_dataset（与 open/websearch 两场景模板真实不同）与按片门控 _GateLLM。
 
 
 class _FailMovieLLM(MockLLMClient):
@@ -364,7 +288,7 @@ def eval_setup(tmp_path, root, engine):
         # （服务体内零 DB，该参数零消费者）
         service = ClosedEvalService(
             llm, MOCK_EMBEDDER,
-            Settings(eval_dataset_root=dataset_root or root,
+            Settings(dataset_root=dataset_root or root,
                      output_root=str(tmp_path / "outputs")))
         made.append(service)
         return service
@@ -438,11 +362,13 @@ def test_run_completes_and_writes_artifacts(svc, root):
     assert meta["dataset"]["id"] == "emotion"
     assert meta["dataset"]["n_rows"] == 12  # 3 片 × 4 标签（gt 全表，含无内容片）
     assert len(meta["dataset"]["gt_sha8"]) == 8
-    assert meta["prompt"] == {"mode": "closed", "version": 2}
+    assert meta["prompt"] == {"mode": "closed", "version": 3}
     assert meta["library"]["n_dirs"] == 1 and meta["library"]["n_tags"] == 4
     assert meta["llm_model"] == "mock-1" and meta["embedding_model"] == "mock"
     # v10：召回策略入 meta（A/B 两臂事后可辨，spec 裁决 12）
     assert meta["closed_recall_mode"] == "per_dir"
+    # v11：帧预算入 meta（改 run 输入的旋钮，跨 run 可比性需可辨）
+    assert meta["closed_frame_budget"] == 10
     assert meta["movies"] == {"mode": "all", "ids": ["tt0000001", "tt0000002"]}
     assert (meta["status"], meta["done"], meta["total"],
             meta["failed"]) == ("succeeded", 2, 2, 0)
@@ -562,8 +488,9 @@ def test_start_explicit_gt_path_missing_file(svc, root, tmp_path):
 
 
 def test_start_dataset_root_request_field(svc, root, root6):
-    """dataset_root 起跑参数（第三覆盖入口）：请求根优先于服务生效根，
-    快照进 job——worker 按请求根选片与加载内容。"""
+    """dataset_root 起跑参数（第三覆盖入口）：请求根优先于 settings 默认
+    与进程 override，快照进 job——worker 按请求根选片与加载内容；请求
+    字段不持久化——起跑后服务生效根仍是 override。"""
     run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
                        dataset_root=root6, wait=True)
     state = svc.get(run_id)
@@ -571,6 +498,17 @@ def test_start_dataset_root_request_field(svc, root, root6):
     assert state.status == "succeeded" and state.total == 6
     meta = _read_meta(svc, run_id)
     assert meta["dataset"]["gt_path"].startswith(str(root6))
+
+    # 请求根 > 进程 override：override 指 root6（6 部），请求指 root
+    # （2 部 usable）——总数 2 证明起跑用的是请求根而非 override
+    svc.dataset_root_override = str(root6)
+    run_id2 = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                        dataset_root=root, wait=True)
+    state2 = svc.get(run_id2)
+    assert state2.status == "succeeded" and state2.total == 2
+    # 请求字段不持久化：起跑后 override 与生效根仍是 root6
+    assert svc.dataset_root_override == str(root6)
+    assert svc.effective_root == str(root6)
 
 
 def test_delete_terminal_run_removes_disk_and_registry(svc):
@@ -1249,36 +1187,35 @@ class _RecordingGateLLM(MockLLMClient):
         return super().complete(messages, run_id)
 
 
-def _mark_scenes(root: Path, marker: str) -> None:
-    """把根内所有 content.json 的场景描述打上标记（断言懒加载来源）。"""
+def _mark_scenes(root: Path, marker: str) -> str:
+    """给场景文本和帧写入数据集标记，返回对应的图像 URL。"""
     for movie_dir in sorted((root / "data").iterdir()):
         path = movie_dir / "content.json"
         text_ = path.read_text(encoding="utf-8")
         path.write_text(text_.replace("开场对话。", f"开场对话。{marker}"),
                         encoding="utf-8")
+        frames = movie_dir / "frames"
+        frames.mkdir()
+        (frames / "scene_001_frame_1.png").write_bytes(marker.encode())
+    return "data:image/png;base64," + base64.b64encode(marker.encode()).decode()
 
 
 def test_run_with_override_uses_override_root(tmp_path, eval_setup):
-    """带 override 起跑：worker 懒加载必须来自 override 根（起跑快照）。
-
-    现行缺陷（Task 2 要修）：start 用 effective_root 选片/校验，
-    _run_movie 却从 settings.eval_dataset_root 加载 content——两根不一致
-    时选片与产出张冠李戴。
-    """
+    """带 override 起跑时，worker 从该根加载场景文本和帧。"""
     root_a, root_b = tmp_path / "ds-a", tmp_path / "ds-b"
     root_a.mkdir()
     root_b.mkdir()
     _write_dataset(root_a)
     _write_dataset(root_b)
-    _mark_scenes(root_a, "MARKER_A")
-    _mark_scenes(root_b, "MARKER_B")
+    frame_a = _mark_scenes(root_a, "MARKER_A")
+    frame_b = _mark_scenes(root_b, "MARKER_B")
     llm = _RecordingGateLLM()
     svc = eval_setup(llm=llm, dataset_root=str(root_a))
     svc.dataset_root_override = str(root_b)
     svc.start("emotion", {"mode": "all"}, library=_eval_library(), wait=True)
     blob = "".join(llm.prompts)
-    assert "MARKER_B" in blob
-    assert "MARKER_A" not in blob
+    assert "MARKER_B" in blob and frame_b in blob
+    assert "MARKER_A" not in blob and frame_a not in blob
 
 
 def test_root_switch_mid_run_uses_snapshot(tmp_path, eval_setup):
@@ -1292,8 +1229,8 @@ def test_root_switch_mid_run_uses_snapshot(tmp_path, eval_setup):
     root_b.mkdir()
     _write_dataset(root_a, six=True)
     _write_dataset(root_b, six=True)
-    _mark_scenes(root_a, "MARKER_A")
-    _mark_scenes(root_b, "MARKER_B")
+    frame_a = _mark_scenes(root_a, "MARKER_A")
+    frame_b = _mark_scenes(root_b, "MARKER_B")
     llm = _RecordingGateLLM()
     svc = eval_setup(llm=llm, dataset_root=str(root_a))
     llm.hold()
@@ -1303,8 +1240,8 @@ def test_root_switch_mid_run_uses_snapshot(tmp_path, eval_setup):
     llm.release()
     _drain_active(svc)
     blob = "".join(llm.prompts)
-    assert "MARKER_A" in blob
-    assert "MARKER_B" not in blob
+    assert "MARKER_A" in blob and frame_a in blob
+    assert "MARKER_B" not in blob and frame_b not in blob
 
 
 # ---------------------------------------------------------------- 管线追踪落盘（管线追踪 Task 2）

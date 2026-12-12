@@ -1,7 +1,9 @@
 """逐目录开放生成的请求、滤除、聚类和挂载契约。"""
 import json
+from functools import partial
 from pathlib import Path
 
+import numpy as np
 import pytest
 from conftest import MOCK_EMBEDDER, MOCK_LLM
 
@@ -9,6 +11,9 @@ from tagplatform.capabilities.llm.client import LLMResponse
 from tagplatform.services.generation import GenerationPolicy, GenerationSpec
 from tagplatform.services.generation.open.mtg import pipeline
 from tagplatform.services.generation.open.mtg.catalog_align import Alignment, BAND_NEW
+from tagplatform.services.generation.open.mtg.clustering import (
+    agglomerative_cosine_average, cluster_scene_candidates, hdbscan_cosine, kmeans,
+)
 from tagplatform.services.generation.open.producer import OpenTagProducer
 from tagplatform.services.runs.protocol import generation_audit_root
 from tagplatform.services.tags.library import try_load_library
@@ -92,8 +97,10 @@ def dir_settings(tmp_path, monkeypatch):
     return settings
 
 
+@pytest.mark.parametrize("clusterer", [None, agglomerative_cosine_average, hdbscan_cosine],
+                         ids=["default-kmeans", "agglomerative", "hdbscan"])
 def test_directory_requests_and_film_context_before_clustering(
-        session, content_fixture, dir_settings):
+        session, content_fixture, dir_settings, clusterer):
     add_dirs([
         {"dir_id": "dir_parent", "level": 1, "dir_name": "动态父目录", "dir_type": "dir_dynamic"},
         {"dir_id": "dir_combined", "parent_id": "dir_parent", "level": 2,
@@ -131,7 +138,11 @@ def test_directory_requests_and_film_context_before_clustering(
         return _items([f"{group}全片词{i}" for i in range(6)], scenes=ids)
 
     llm = _GenerationScript(output)
-    out = OpenTagProducer().produce(_spec(content, "directory"), llm, MOCK_EMBEDDER)
+    spec = _spec(content, "directory")
+    if clusterer is None:
+        out = OpenTagProducer().produce(spec, llm, MOCK_EMBEDDER)
+    else:
+        out = pipeline.run_open_generation(spec, llm, MOCK_EMBEDDER, clusterer=clusterer)
     report = _report(dir_settings, "directory")
     scene_run, film_run = report["runs"]
     assert [(r["calls"], r["items"]) for r in report["runs"]] == [(12, 36), (2, 10)]
@@ -147,7 +158,12 @@ def test_directory_requests_and_film_context_before_clustering(
     assert len({row["candidate_id"] for row in report["merged"]}) == 22
     assert len(report["verdicts"]) == 22 and report["judge_usage"]["calls"] == 2
     clustering = report["clustering"]
-    assert clustering["target"] == 4 and clustering["input"] == 12
+    assert clustering["algorithm"] == (clusterer or kmeans).__name__
+    assert clustering["input"] == 12
+    if clusterer is None:
+        assert clustering["target"] == report["params"]["cluster_target"] == 4
+    else:
+        assert "target" not in clustering and "cluster_target" not in report["params"]
     # mock 对 AI 和 ai 编出相同向量，同名标签也跨目录进入同一个簇。
     assert sorted(len(row["members"]) for row in clustering["clusters"]) == [4, 8]
     assert all(tag.level == "film" and tag.target_type == "content" for tag in out)
@@ -253,15 +269,20 @@ def test_stage_one_generated_content_requires_three_cluster_members(
     ("细分题材", "剧情反转", "scene"),
     ("细分题材", "英雄", "character"),
 ])
+@pytest.mark.parametrize("clusterer", [kmeans, hdbscan_cosine])
 def test_stage_one_cluster_gate_uses_catalog_tags_final_mount(
-        session, content_fixture, dir_settings, requested_dir, name, expected_mount):
+        session, content_fixture, dir_settings, requested_dir, name, expected_mount, clusterer):
     content_fixture.content.scenes[0].character_ids = ["char_1"]
     spec = _spec(content_fixture, "catalog-cluster")
     llm = _GenerationScript(lambda key, messages: _items((name,))
                             if requested_dir in _text(messages) else [])
-    out = OpenTagProducer().produce(spec, llm, MOCK_EMBEDDER)
+    out = pipeline.run_open_generation(spec, llm, MOCK_EMBEDDER, clusterer=clusterer)
     report = _report(dir_settings, "catalog-cluster")
     assert report["clustering"]["input"] == 1
+    assert report["clustering"]["algorithm"] == clusterer.__name__
+    if clusterer is hdbscan_cosine:
+        cluster, = report["clustering"]["clusters"]
+        assert cluster["noise"] is True and cluster["members"] == [cluster["representative"]]
     if expected_mount is None:
         assert out == []
         dropped, = report["dropped"]
@@ -269,6 +290,57 @@ def test_stage_one_cluster_gate_uses_catalog_tags_final_mount(
     else:
         assert [(tag.tag_name, tag.target_type, tag.origin) for tag in out] == [
             (name, expected_mount, "catalog")]
+
+
+@pytest.mark.parametrize(("requested_dir", "stage_one"), [
+    ("细分题材", "替父寻仇"),
+    ("微观语义标签", "替父复仇"),
+])
+def test_small_content_cluster_cannot_displace_stage_two_in_semantic_dedup(
+        session, content_fixture, dir_settings, requested_dir, stage_one):
+    content = _scenes(content_fixture, 2)
+    scene_ids = [scene.scene_id for scene in content.content.scenes]
+    stage_two = "寻仇之路"
+    unrelated = "异域冒险"
+    dir_settings.open_library_verify_enabled = True
+    dir_settings.open_library_replace_enabled = True
+
+    def output(key, messages):
+        if key.startswith("film-"):
+            return _items((stage_two, unrelated), scenes=scene_ids)
+        return _items((stage_one,)) if requested_dir in _text(messages) else []
+
+    class Generator(_GenerationScript):
+        def complete(self, messages, run_id):
+            if run_id.endswith(":verify"):
+                assert f"{stage_one}｜复仇｜" in messages[0]["content"]
+                return _result({"results": [{"candidate": stage_one, "same": True}]})
+            if run_id.endswith(":semantic-dedup"):
+                candidates = {row["name"]: row["id"] for row in json.loads(messages[1]["content"])}
+                group = [candidates[stage_one], candidates[stage_two]] if stage_one in candidates else []
+                return _result({"groups": [group] if group else []})
+            return super().complete(messages, run_id)
+
+    class Judge:
+        def complete(self, messages, run_id):
+            response, names = _scored_labels(messages, run_id)
+            for row in response["reviews"]:
+                if names[row["id"]] == stage_one:
+                    row["value_scores"] = dict.fromkeys(("presentation", "search", "recommendation"), 4)
+            return _result(response)
+
+    policy = GenerationPolicy(dir_ids=["dir_theme", "dir_scene"])
+    spec = _spec(content, "cluster-before-dedup", policy)
+    out = OpenTagProducer().produce(spec, Generator(output), MOCK_EMBEDDER, judge_client=Judge())
+    assert {(tag.tag_name, tag.level, tag.target_type) for tag in out} == {
+        (stage_two, "film", "content"), (unrelated, "film", "content"),
+    }
+    report = _report(dir_settings, spec.run_id)
+    dedup = report["semantic_dedup"]
+    assert dedup["status"] == "completed" and dedup["input"] == dedup["kept"] == 2
+    dropped, = report["dropped"]
+    assert dropped["tag"] == stage_one and dropped["cluster_size"] == 1
+    assert dropped["target_type"] == "content"
 
 
 def test_content_collision_keeps_first_candidate_and_respects_directory_cap(
@@ -394,17 +466,15 @@ def test_static_scope_skips_open_generation(
     assert messages_by_run == {}
 
 
-def test_cluster_representative_is_nearest_to_center():
-    import numpy as np
-
-    from tagplatform.services.generation.open.mtg.directory_candidates import cluster_scene_candidates
+@pytest.mark.parametrize("clusterer", [kmeans, agglomerative_cosine_average])
+def test_cluster_representative_is_central_member(clusterer):
     from tagplatform.services.generation.open.mtg.merge import MergedCandidate
 
     class Embedder:
         def embed(self, names, *, role):
             assert names == ["第一个", "最居中", "第三个"]
             assert role == "query"
-            angles = np.radians([0, 15, 65])
+            angles = np.radians([0, 15, 37])
             return np.column_stack((np.cos(angles), np.sin(angles)))
 
     names = ["第一个", "最居中", "第三个", "全片词"]
@@ -413,9 +483,75 @@ def test_cluster_representative_is_nearest_to_center():
                          candidate_id=str(i)), {"value": 2 if i == 1 else 4}, [])
         for i, name in enumerate(names)
     ]
-    kept, audit, _ = cluster_scene_candidates(rows, Embedder(), scene_count=2, directory_count=2)
+    kept, audit, _ = cluster_scene_candidates(rows, Embedder(), scene_count=2, directory_count=2,
+                                              clusterer=clusterer)
     assert [row[0].tag for row in kept] == ["最居中", "全片词"]
     assert audit["clusters"] == [{"representative": "1", "members": ["0", "1", "2"]}]
+
+
+@pytest.mark.parametrize(("angles", "threshold", "expected"), [
+    # Complete linkage 在第二步会把第 3、4 个点合为一簇。
+    ([0, 15, 37, 70], 0.15, [(0, 1, 2), (3,)]),
+    # 欧氏距离的 average linkage 在第二步会把第 3 个点并入前两个点的簇。
+    ([0, 40, 82, 144], 0.54, [(0, 1), (2, 3)]),
+])
+def test_agglomerative_uses_cosine_average_linkage(angles, threshold, expected):
+    radians = np.radians(angles)
+    vectors = np.column_stack((np.cos(radians), np.sin(radians)))
+    result = agglomerative_cosine_average(vectors, distance_threshold=threshold)
+    assert sorted(tuple(cluster.members) for cluster in result.clusters) == expected
+
+
+@pytest.mark.parametrize(("vectors", "expected"), [
+    ([[0., 0.]], [(0,)]),
+    ([[0., 0.], [1., 0.], [1., 0.]], [(0,), (1, 2)]),
+])
+def test_agglomerative_accepts_single_rows_and_zero_vectors(vectors, expected):
+    result = agglomerative_cosine_average(np.array(vectors))
+    assert sorted(tuple(cluster.members) for cluster in result.clusters) == expected
+
+
+@pytest.mark.parametrize(("threshold", "cluster_sizes"), [(0.001, [1, 1, 1, 1]), (0.25, [2, 2])])
+def test_agglomerative_cut_uses_threshold_instead_of_scene_count(threshold, cluster_sizes):
+    from tagplatform.services.generation.open.mtg.merge import MergedCandidate
+
+    rows = [(MergedCandidate(str(i), None, (), 1, (), "", scope="scene", candidate_id=str(i)),
+             {}, []) for i in range(4)]
+
+    class Embedder:
+        def embed(self, names, *, role):
+            radians = np.radians([0, 5, 100, 105])
+            return np.column_stack((np.cos(radians), np.sin(radians)))
+
+    clusterer = partial(agglomerative_cosine_average, distance_threshold=threshold)
+    kept, audit, _ = cluster_scene_candidates(
+        rows, Embedder(), scene_count=1, directory_count=1, clusterer=clusterer,
+    )
+
+    assert audit["algorithm"] == "agglomerative_cosine_average"
+    assert audit["distance_threshold"] == threshold
+    assert "target" not in audit
+    assert sorted(len(row["members"]) for row in audit["clusters"]) == cluster_sizes
+    assert len(kept) == len(cluster_sizes)
+
+
+def test_hdbscan_finds_dense_clusters_and_keeps_noise_separate():
+    radians = np.radians([0, 2, 8, 89, 90, 95, 230])
+    directions = np.column_stack((np.cos(radians), np.sin(radians)))
+    vectors = np.vstack((directions, [[0., 0.]]))
+
+    clusters = hdbscan_cosine(vectors).clusters
+
+    assert sorted((tuple(cluster.members), cluster.representative) for cluster in clusters
+                  if not cluster.is_noise) == [((0, 1, 2), 1), ((3, 4, 5), 4)]
+    assert sorted((tuple(cluster.members), cluster.representative) for cluster in clusters
+                  if cluster.is_noise) == [((6,), 6), ((7,), 7)]
+
+
+def test_hdbscan_keeps_two_candidates_as_separate_noise_points():
+    clusters = hdbscan_cosine(np.eye(2)).clusters
+
+    assert [(cluster.representative, cluster.is_noise) for cluster in clusters] == [(0, True), (1, True)]
 
 
 def test_same_name_in_two_mounted_directories_gets_its_own_definition(

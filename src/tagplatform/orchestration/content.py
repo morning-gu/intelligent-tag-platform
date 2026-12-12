@@ -11,13 +11,9 @@ DB 侧残余表与行由后续任务治理）。本模块现只服务
 - `list_assets`        可浏览资产清单（`data/<asset_id>/content.json` 扫描）
 - `get_asset`          单资产 ContentJSON（缺失/坏 JSON/穿越 → 404）
 
-根状态（`DatasetRootState`）：create_app 构建的 app 级单例（挂
-`app.state.dataset_root_state`），机制同评测侧闭环服务的
-dataset_root_override——进程内 override、重启回落、运行中的读请求即时
-跟随——但**独立成份**（评测三端点族共享闭环服务 override，浏览域自持
-一份，互不串扰）。默认根取 `settings.eval_dataset_root`：浏览的数据集
-布局（`data/<asset_id>/content.json`）与 MovieTags 基准同构，正是该配置
-指向的目录。
+内容管理和评测启动时共用 `settings.dataset_root`。内容管理把前端切换的
+目录保存在 `app.state.dataset_root_state`，浏览和普通生成从中选取数据集。
+各评测页共享评测服务自己的目录选择。服务重启后，两处都重新读取配置。
 
 错误映射（集中在本层）：
 - 坏根（不存在/非目录/零可加载资产）→ 422 带原因（评测侧为 400——本域
@@ -93,7 +89,7 @@ class DatasetRootState:
 
     @property
     def effective_root(self) -> str:
-        """当前生效根：override ?? 默认（settings.eval_dataset_root）。"""
+        """当前生效根：override ?? 默认（settings.dataset_root）。"""
         return (self.override
                 if self.override is not None
                 else self._default_root)

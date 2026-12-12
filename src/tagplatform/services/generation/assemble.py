@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from pathlib import Path
 
 from tagplatform.capabilities.prompts import get_prompt, render_prompt
 from tagplatform.services.tags.library import TagLibrary, try_load_library
@@ -167,7 +168,7 @@ def load_assembly_context(mode: str, policy_json: str = "",
     装配层唯一 DB 交互点：`library` 形参（Task 7 控制者裁决 R1）缺省 None
     时经全局绑定引擎 `try_load_library`（活库语义——Task 4 起无 session
     形参，库在任务开始时按内容指纹加载，命中缓存即复用旧视图）；生成
-    run 执行器显式传 `TagLibraryRepository.load_snapshot()` 的快照——
+    run 执行器显式传 `SqlTagLibraryRepository.load_snapshot()` 的快照——
     装配前一次库读取，run 执行序列的核心循环因此零 DB。prompt 走
     get_prompt 本地常量（无 DB）。异常语义不变：坏 policy JSON、未注册
     mode 原样外抛。
@@ -191,7 +192,8 @@ def load_assembly_context(mode: str, policy_json: str = "",
 
 
 def build_spec(context: AssemblyContext, *, content: ContentJSON,
-               task_id: str, asset_id: str, run_id: str) -> GenerationSpec:
+               task_id: str, asset_id: str, run_id: str,
+               asset_dir: Path | None = None) -> GenerationSpec:
     """装配第二级：context + 单片内容 → GenerationSpec（纯内存，零 DB）。
 
     prompt_text 进 spec 规则沿用现状：builds_prompt=True 的生产器传空串
@@ -206,5 +208,5 @@ def build_spec(context: AssemblyContext, *, content: ContentJSON,
     return GenerationSpec(
         task_id=task_id, asset_id=asset_id, content=content,
         policy=context.policy, prompt_text=prompt_text, run_id=run_id,
-        library=context.library,
+        library=context.library, asset_dir=asset_dir,
     )

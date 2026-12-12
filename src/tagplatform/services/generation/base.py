@@ -96,7 +96,9 @@ class ProducedTag:
     candidate_type: str | None
     candidate_description: str | None
     relevance_score: float | None
-    confidence: float
+    # None = 未计算置信度（closed_confidence_enabled 关闭；区别于置信度
+    # 环节降级失败时保留的 producer 原值）
+    confidence: float | None
     evidence: list[Evidence]
     # 取证层级：film（全片）、scene（指定场景）、highlight（可从全片定位单个事件）。
     level: str = "film"
@@ -132,6 +134,8 @@ class GenerationSpec:
     library: object | None = None
     prompt_samples: PromptSampleBatch | None = None
     frames_by_scene: dict[str, tuple[Path, ...]] = field(default_factory=dict)
+    # 读取本片 content.json 的目录。纯内存内容没有对应的帧目录。
+    asset_dir: Path | None = None
 
 
 class TagProducer(Protocol):

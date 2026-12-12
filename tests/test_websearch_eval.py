@@ -37,7 +37,6 @@ from pathlib import Path
 import pytest
 
 from conftest import MOCK_EMBEDDER, MOCK_LLM
-from tagplatform.capabilities.llm import MockLLMClient
 from tagplatform.services.eval import websearch_service
 from tagplatform.services.eval.service import ClosedEvalService
 from tagplatform.services.eval.websearch_report import (
@@ -54,7 +53,13 @@ from tagplatform.services.eval.websearch_service import (
 )
 from tagplatform.services.generation.base import Evidence, ProducedTag
 from tagplatform.settings import Settings
-from test_closed_eval import _DISJOINT_TAGS, _eval_library
+from tests.eval_fixture import (
+    _DISJOINT_TAGS,
+    _EVAL_TAGS,
+    _GateLLM,
+    _eval_library,
+    _write_dataset,
+)
 from tests.library_fixture import (
     bind_engine,
     library_root,
@@ -64,74 +69,6 @@ from tests.library_fixture import (
 
 
 # ---------------------------------------------------------------- 夹具
-
-_UPSTREAM_TEMPLATE = """{{
-  "schema_version": "1.0",
-  "asset": {{"asset_id": "{tt}", "asset_type": "movie", "title": "{title}"}},
-  "content": {{
-    "description": "一部测试影片的整体剧情描述。",
-    "characters": [{{"character_id": "character_001", "name": "主角"}}],
-    "scenes": [
-      {{
-        "scene_id": "scene_001", "start_ms": 0, "end_ms": 60000,
-        "description": "两名人物在开场场景中发生激烈争执。",
-        "dialogues": [
-          {{"dialogue_id": "d1", "speak_id": "character_001", "text": "你好。",
-             "start_ms": 1000, "end_ms": 2000}}
-        ]
-      }},
-      {{"scene_id": "scene_002", "start_ms": 60000, "end_ms": 90000,
-        "description": "两人再次相遇并解释冲突起因。"}}
-    ]
-  }}
-}}
-"""
-
-
-def _write_dataset(root: Path, *, six: bool = False,
-                   with_categories: bool = True) -> None:
-    """内置夹具：迷你 MovieTags 数据集（gt 两份 + 影片内容 JSON）。
-
-    形制与 tests/test_open_eval.py 同款（gt/emotion.csv 三片 × 4 标签 +
-    畸形 bad.csv + data/<tt>/content.json；six=True 扩到 6 片）。
-    with_categories=True 加写 gt/tag-categories.csv（GT 对比用 id→名称
-    映射：t1/t2/t7 情感类不参与对比、t9 source_material、t11/t12 award
-    ——GT 对比夹具专用 id）。
-    """
-    gt = root / "gt"
-    gt.mkdir(parents=True)
-    gt_ids = ["tt0000001", "tt0000002", "tt0000003"]
-    if six:
-        gt_ids += ["tt0000004", "tt0000005", "tt0000006"]
-    rows = ["movieId,tagId,relevance"]
-    for tt in gt_ids:
-        for tag, rel in (("t1", "0.9"), ("t2", "0.4"), ("t7", "0.1"),
-                         ("t9", "0.8")):
-            rows.append(f"{tt},{tag},{rel}")
-    (gt / "emotion.csv").write_text("\n".join(rows) + "\n", encoding="utf-8")
-    (gt / "bad.csv").write_text("movieId,tagId\ntt0000001,t1\n",
-                                encoding="utf-8")
-    if with_categories:
-        (gt / "tag-categories.csv").write_text(
-            "tagId,tag,category,movies_rel_gt_0.4\n"
-            "t1,悬疑,emotion,131\n"
-            "t2,动作,emotion,121\n"
-            "t7,喜剧,emotion,111\n"
-            "t9,爱情,source_material,11\n"
-            "t11,金棕榈奖,award,3\n"
-            "t12,奥斯卡最佳影片,award,2\n",
-            encoding="utf-8")
-    entries = [("tt0000001", "A Movie"), ("tt0000002", "B Movie")]
-    if six:
-        entries += [("tt0000003", "C Movie"), ("tt0000004", "D Movie"),
-                    ("tt0000005", "E Movie"), ("tt0000006", "F Movie")]
-    data = root / "data"
-    for tt, title in entries:
-        movie_dir = data / tt
-        movie_dir.mkdir(parents=True)
-        (movie_dir / "content.json").write_text(
-            _UPSTREAM_TEMPLATE.format(tt=tt, title=title), encoding="utf-8")
-
 
 @pytest.fixture
 def root(tmp_path):
@@ -160,17 +97,12 @@ def engine(tmp_path):
 
 
 # 评测迷你标签库：gt 标签 t1/t2/t7/t9 全部入库（交集非空），挂 content
-# 级目录（与 test_open_eval.py 同款）
+# 级目录（closed 款已收编 tests.eval_fixture；本地这份仅 description
+# 文案不同，为联网搜索评测变体）
 _EVAL_DIRS = [
     {"dir_id": "dir_eval", "parent_id": None, "level": 1, "dir_name": "评测标签",
      "dir_type": "dir_static", "applicable_scope": "content",
      "description": "联网搜索评测单测用迷你目录", "aliases": []},
-]
-_EVAL_TAGS = [
-    {"tag_id": tag_id, "dir_id": "dir_eval", "tag_name": name,
-     "tag_type": "val_fixed", "description": "评测夹具标签", "status": "active"}
-    for tag_id, name in (("t1", "悬疑"), ("t2", "动作"),
-                         ("t7", "喜剧"), ("t9", "爱情"))
 ]
 
 
@@ -203,19 +135,6 @@ def _award(name: str, desc: str = "测试奖项通用释义", *,
         relevance_score=0.7, confidence=1.0,
         evidence=[_web_evidence(1), _web_evidence(2)], level="film",
         dir_id="dir_eval", generation_reason=reason)
-
-
-class _GateLLM(MockLLMClient):
-    """闸门 LLM（互斥用例的 closed 侧）：hold 后阻塞调用，保持 run 活跃；
-    10s 未放行自恢复防挂死，放行后走 mock 正常完成。"""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.gate = threading.Event()
-
-    def complete(self, messages, run_id):
-        self.gate.wait(10)
-        return super().complete(messages, run_id)
 
 
 class FakeWebSearchProducer:
@@ -298,7 +217,7 @@ def websearch_setup(tmp_path, root, engine, monkeypatch):
         monkeypatch.setattr(websearch_service, "WebSearchProducer",
                             _fake_producer_ctor)
         settings = Settings(
-            eval_dataset_root=dataset_root or root,
+            dataset_root=dataset_root or root,
             output_root=str(tmp_path / "outputs"),
             **(settings_kwargs or {}))
         svc = WebSearchEvalService(llm, MOCK_EMBEDDER, settings,
@@ -316,7 +235,7 @@ def _closed_service(root: str, output_root: str,
                     llm=MOCK_LLM) -> ClosedEvalService:
     """闭环服务（互斥/owner 用例）：同根、临时输出根、可注入慢速 LLM。"""
     return ClosedEvalService(llm, MOCK_EMBEDDER,
-                             Settings(eval_dataset_root=root,
+                             Settings(dataset_root=root,
                                       output_root=output_root))
 
 
@@ -672,7 +591,7 @@ def test_effective_root_uses_owner_override(websearch_setup, root):
     svc, _ = websearch_setup(dataset_root_owner=closed_svc)
     assert svc.effective_root == "/cache/Other"
     svc2, _ = websearch_setup()
-    assert svc2.effective_root == root  # 无 owner → settings.eval_dataset_root
+    assert svc2.effective_root == root  # 无 owner → settings.dataset_root
 
 
 # ---------------------------------------------------------------- 生命周期

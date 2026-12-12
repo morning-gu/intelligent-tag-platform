@@ -306,10 +306,10 @@ class WebSearchEvalService:
     @property
     def effective_root(self) -> str:
         """当前生效的数据集根：owner（ClosedEvalService）优先——共享闭环
-        页的 override 状态；无 owner 时回落 settings.eval_dataset_root。"""
+        页的 override 状态；无 owner 时回落 settings.dataset_root。"""
         if self.dataset_root_owner is not None:
             return self.dataset_root_owner.effective_root
-        return self.settings.eval_dataset_root
+        return self.settings.dataset_root
 
     # ---------------------------------------------------------------- 对外接口
 

@@ -52,7 +52,6 @@ from tagplatform.services.eval.ranking import (
 __all__ = [
     "DEFAULT_KS",
     "DEFAULT_K_P",
-    "DEFAULT_K_R",
     "DEFAULT_N",
     "DEFAULT_NS",
     "DEFAULT_PAIRS",
@@ -81,7 +80,6 @@ __all__ = [
 DEFAULT_THETA_P: float = 0.2
 DEFAULT_THETA_R: float = 0.8
 DEFAULT_K_P: int = 10
-DEFAULT_K_R: int = 20
 
 # 相关门槛网格（报告重设计 2026-12-01 收敛三档：0.5 为 genome 校准锚
 # 「标签适用于影片」，0.4/0.6 无判别信息退役）：gt 分 ≥θ 才算相关，

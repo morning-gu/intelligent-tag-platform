@@ -1,11 +1,22 @@
-"""LLM 输出解析：模式 A（封闭提取）的 JSON 数组契约校验（Task 5）。
+"""LLM 输出解析：模式 A（封闭提取）的 JSON 契约校验（Task 5）。
 
 client 层只管传输不做解析（client.py 的分工承诺），本模块把 LLM 文本
 解析为受校验的元素列表：
-- parse_closed_output（模式 A）：元素须含 tag_id、1–5 分的 applicability，
-  以及嵌套 evidence 对象——content/scene/frame 三个模态节各含 1–5 分的
-  evidence_strength 与 [{scene_id, evidence}] 的 evidences 数组
-  （2026-12 多模态融合评分）。
+- parse_closed_output（模式 A）：顶层必须恰为 {"tags": [...]}（v3 键控
+  契约，2026-12-12）——"tags" 为选中标签数组、可为空（本批均不适用）；
+  元素须含 tag_id、1–5 分的 applicability，以及嵌套 evidence 对象——
+  content/scene/frame 三个模态节各含 1–5 分的 evidence_strength 与
+  [{scene_id, evidence}] 的 evidences 数组（2026-12 多模态融合评分）。
+
+v3 键控收紧的缘由（2026-12-11 评测实锤，run-20261211-120540-0ce3）：
+客户端 response_format=json_object 强制对象输出，与旧模板「只输出 JSON
+数组」矛盾——980 个历史成功批次裸数组 0 次、单键包装 777 次（键名漂移
+五种：tags 543/selected_tags 220/results 10/result 3/selected 1）、
+单判定直返 79 次；端点退化时返回裸 {}（123 次）被旧「空 dict 容忍」
+静默采信为「未选中任何标签」，吞掉 34% 批次判定。契约改到 json_object
+可产出的唯一形态（恰含 tags 键）后，裸 {}、键名漂移、单判定直返全部
+落 LLMParseError → v7 重试 → 持续失败任务响亮失败；旧「空 dict 容忍/
+单列表值容忍/单元素直返兜底」三补丁分支随之删除。
 
 模式 B（开放生成）自 2026-11 起改由 `generation/mtg/parse.py` 解析
 （多轮 + 合并 + judge 的契约与本文件不同），旧 `parse_open_output` 已随
@@ -52,37 +63,28 @@ def _strip_code_fence(content: str) -> str:
     return m.group(1).strip() if m else content
 
 
-def _parse_array(content: str, required: tuple[str, ...] = ()) -> list:
-    """json.loads → 顶层数组；容忍模型把数组包在单键对象里（{"tags": [...]}）。
+def _parse_keyed_tags(content: str) -> list:
+    """json.loads → 顶层必须恰为 {"tags": [...]}（v3 键控契约）。
 
-    Qwen/DeepSeek 在 JSON 模式下常把结果包成对象；只要对象里恰好有一个
-    列表值就按该列表解析，多个列表/无列表才判为结构不符。输入先剥掉模型
-    随机加的 markdown 围栏再进 json.loads。
-
-    单元素直返兜底：json_object 模式下模型若只选一个标签，可能直接返回
-    该标签对象（而非 [{...}]）。此时对象内唯一的列表值可能是某模态节的
-    evidences，旧逻辑会误把 evidences 列表当结果数组，导致校验看到证据卡
-    缺全部键。若 dict 本身含任意 required 键 → 判定为单元素直返，包成
-    [data] 返回。空 dict {} 视为"模型未选中任何标签"，返回空列表。
+    剥围栏后解析：非 dict、键集非 {"tags"}、"tags" 值非数组均抛
+    LLMParseError（消息含实际形态——键名列表或类型名，重试提示据此
+    纠正）；合法时返回 tags 数组（空数组合法 = 本批均不适用）。
     """
     try:
         data = json.loads(_strip_code_fence(content))
     except json.JSONDecodeError as e:
         raise LLMParseError(f"LLM 输出不是合法 JSON: {e}") from None
-    if isinstance(data, dict):
-        if required and any(key in data for key in required):
-            return [data]
-        if not data:
-            return []
-        lists = [value for value in data.values() if isinstance(value, list)]
-        if len(lists) == 1:
-            return lists[0]
-        keys = list(data)
+    if not isinstance(data, dict) or set(data) != {"tags"}:
+        shape = (f"对象，键 {sorted(data)}" if isinstance(data, dict)
+                 else type(data).__name__)
         raise LLMParseError(
-            f"LLM 输出是对象但列表值数量为 {len(lists)}（键: {keys}）")
-    if not isinstance(data, list):
-        raise LLMParseError(f"LLM 输出不是 JSON 数组（{type(data).__name__}）")
-    return data
+            'LLM 输出顶层必须是恰含 "tags" 键的 JSON 对象 '
+            f'{{"tags": [...]}}（当前: {shape}）')
+    items = data["tags"]
+    if not isinstance(items, list):
+        raise LLMParseError(
+            f'"tags" 值必须是数组（当前 {type(items).__name__}）')
+    return items
 
 
 def _check_five_point_score(item: dict, key: str, index: int) -> None:
@@ -183,5 +185,5 @@ def _validate_closed_items(data: list) -> list[dict]:
 
 
 def parse_closed_output(content: str) -> list[dict]:
-    """模式 A 解析：返回通过新评分和证据摘要契约校验的元素。"""
-    return _validate_closed_items(_parse_array(content, _CLOSED_REQUIRED))
+    """模式 A 解析：键控契约（恰含 "tags" 键）+ 元素级评分/证据契约校验。"""
+    return _validate_closed_items(_parse_keyed_tags(content))

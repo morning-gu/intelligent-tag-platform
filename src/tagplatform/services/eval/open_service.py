@@ -83,13 +83,8 @@ from pathlib import Path
 from tagplatform.schemas import ContentJSON
 from tagplatform.capabilities.llm.timing import elapsed_ms, timed_stage, timing_audit
 from tagplatform.capabilities.prompts.open_review import REVIEW_PROMPT_VERSION
-from tagplatform.services.eval.dataset import (
-    _gt_path,
-    load_movie_content,
-    scan_datasets,
-    select_movies,
-    usable_movies_from_gt,
-)
+from tagplatform.services.content.dataset import DatasetReader
+from tagplatform.services.eval.dataset import select_movies
 from tagplatform.services.eval.open_report import (
     OPEN_MOUNT_FIELDS,
     _read_open_summary,
@@ -305,11 +300,7 @@ class OpenEvalService:
 
     def __init__(self, llm, embedder, settings: Settings, *,
                  dataset_root_owner=None, busy_probe: Callable[[], str | None] | None = None) -> None:
-        """`dataset_root_owner`：ClosedEvalService 实例——共享数据集状态
-        挂闭环服务（数据集根 override：open 的数据集三端点
-        Depends(get_closed_eval)，override 只写闭环服务，本服务的
-        effective_root 直读 owner；owner 的「当前标签库」回写已随
-        datasets 交集口径退役删除，本服务不再写 owner 的库状态）；
+        """`dataset_root_owner`：开放评测未单独切换目录时，沿用闭环的生效根。
         `busy_probe`：对端评测服务的活跃 run 无锁读
         （active_run_id_lockless）——跨服务互斥用，见模块 docstring。
         评审客户端在构造时按 settings 建立一次（make_review_client：
@@ -328,38 +319,36 @@ class OpenEvalService:
         self._review_slots = threading.BoundedSemaphore(settings.open_eval_review_concurrency)
         self._rereview_source: str | None = None
         self.dataset_root_owner = dataset_root_owner
+        self.dataset_root_override: str | None = None
         # 对端活跃 run 无锁探针（app 装配层互挂；默认 None = 单服务部署）
         self.busy_probe = busy_probe
 
     @property
     def effective_root(self) -> str:
-        """当前生效的数据集根：owner（ClosedEvalService）优先——共享闭环
-        页的 override 状态；无 owner 时回落 settings.eval_dataset_root。"""
+        """开放评测的生效根，优先使用开放评测页应用的目录。"""
+        if self.dataset_root_override is not None:
+            return self.dataset_root_override
         if self.dataset_root_owner is not None:
             return self.dataset_root_owner.effective_root
-        return self.settings.eval_dataset_root
+        return self.settings.dataset_root
 
     # ---------------------------------------------------------------- 对外接口
 
-    def start(self, dataset_id: str, movies: dict, *,
+    def start(self, movies: dict, *,
               concurrency: int = DEFAULT_CONCURRENCY,
               library: TagLibrary | None = None,
-              gt_path: str | None = None,
               dataset_root: str | None = None,
+              modalities: Sequence[str] | None = None,
               policy: GenerationPolicy | None = None,
               generation_batch: tuple[int, int] | None = None,
               wait: bool = False) -> str:
         """起一次开放评测 run（校验 → 注册 → 骨架 → daemon worker）→ run_id。
 
-        三路径输入（数据层重构 Task 10，编排层已完成输入校验后调用）：
-        `library`（起跑库快照——编排层 library_from_xlsx 桥接，评测链零 DB
-        的库唯一来源，缺省 → 「库未就绪」校验失败）、`gt_path`（显式 gt
-        文件路径，影片清单按该文件算；缺省按 root/gt/{dataset_id}.csv 推导
-        ——兼容口径）、`dataset_root`（请求级数据集根，优先于
-        effective_root 的进程 override/settings，起跑快照进 job）。
+        从生效根的可加载影片中选片。`dataset_root` 可为本次运行覆盖生效根，
+        `library` 由编排层从显式提供的 xlsx 文件加载。模态缺省沿用生产配置。
 
-        校验序：数据集/gt 可读 → 选片非空 → concurrency ≥ 1 → 生产模态配置
-        → 库就绪 → busy（自有 + 对端
+        校验序：库就绪 → 选片非空 → concurrency ≥ 1 → 模态配置
+        → busy（自有 + 对端
         probe）。校验失败抛 `EvalValidationError`（不占 busy 位）；
         已有 run 在跑抛 `RunBusyError`。`wait=True` 供测试同步等完
         （join worker 线程后返回）。
@@ -369,21 +358,7 @@ class OpenEvalService:
             # 评测链零 DB（Task 10）：库必须显式传入（编排层总是传
             # library_from_xlsx 的桥接结果），漏传按库未就绪报错
             raise EvalValidationError("标签库未就绪，无法启动开放评测")
-        # gt：显式路径优先；缺省按 dataset id 走扫描校验（兼容口径——
-        # 未知/畸形 dataset 的报错文案与既往一致）
-        if gt_path is None:
-            info = next((i for i in scan_datasets(root)
-                         if i.id == dataset_id), None)
-            if info is None:
-                raise EvalValidationError(
-                    f"评测数据集不存在或不可解析：{dataset_id!r}（{root}）")
-            gt_file = _gt_path(root, dataset_id)
-        else:
-            gt_file = gt_path
-        try:
-            usable = usable_movies_from_gt(root, gt_file)
-        except ValueError as exc:
-            raise EvalValidationError(str(exc)) from None
+        usable = DatasetReader(root).list_assets()
         try:
             selected = select_movies(usable,
                                      (movies or {}).get("mode"),
@@ -398,11 +373,18 @@ class OpenEvalService:
         if generation_batch is not None:
             overrides = dict(zip(("mtg_scene_batch_size", "mtg_directory_batch_size"),
                                  generation_batch, strict=True))
+        if modalities is None:
+            try:
+                active_modalities = sorted(self.settings.mtg_modality_set)
+            except ValueError as exc:
+                raise EvalValidationError(str(exc)) from exc
+        else:
+            active_modalities = sorted(self._validate_modalities(modalities))
+        overrides["mtg_modalities"] = ",".join(active_modalities)
+        # 库内标签提示以剧情摘要和场景描述做召回，也要遵守剧本模态选择。
+        if "script" not in active_modalities:
+            overrides["open_library_hint_enabled"] = False
         run_settings = self.settings.model_copy(update=overrides)
-        try:
-            modalities = sorted(run_settings.mtg_modality_set)
-        except ValueError as exc:
-            raise EvalValidationError(str(exc)) from exc
         # 装配一次（快照语义）：库/策略/生产器在起跑时定格——干跑循环
         # 只走 build_spec（纯内存），run 中途改库行不影响本 run 产出
         context = load_assembly_context(
@@ -435,14 +417,9 @@ class OpenEvalService:
                 failed=0, started_at=started_at)
             self._cancel_events[run_id] = threading.Event()
             self._active_run_id = run_id
-        # （原「起跑后向 owner 回写当前标签库」已随 datasets 交集口径退役
-        # 删除——该共享库的唯一剩余消费者是 closed movies 端点的名称回填，
-        # open 起跑的库与 closed run 的 badcase 口径无关；库快照只随本 run
-        # 的 job.context 存在）
-
         meta = {
             "run_id": run_id,
-            "dataset": {"id": dataset_id},
+            "dataset_root": root,
             "library": {"version": library.version,
                         "n_dirs": len(library.dirs()),
                         "n_tags": len(library.tags())},
@@ -460,7 +437,7 @@ class OpenEvalService:
             "embedding_model": getattr(self._embedder, "name", ""),
             "movies": {"mode": (movies or {}).get("mode"),
                        "ids": list(selected)},
-            "modalities": modalities,
+            "modalities": active_modalities,
             "concurrency": concurrency,
             "detailed_audit": run_settings.open_eval_detailed_audit,
             "web_memes_enabled": web_memes_enabled,
@@ -502,7 +479,7 @@ class OpenEvalService:
 
     @staticmethod
     def _validate_modalities(modalities: Sequence[str]) -> tuple[str, ...]:
-        """校验历史重评快照中记录的模态。"""
+        """校验起跑或重评时使用的模态。"""
         mods = tuple(dict.fromkeys(modalities or ()))
         unknown = [m for m in mods if m not in ALL_MODALITIES]
         if unknown:
@@ -510,7 +487,7 @@ class OpenEvalService:
                 f"modalities 含未知模态：{sorted(unknown)}"
                 f"（只支持 {sorted(ALL_MODALITIES)}）")
         if not mods:
-            raise EvalValidationError("原评测记录的 modalities 为空")
+            raise EvalValidationError("请至少选择一种影片模态")
         return mods
 
     def get(self, run_id: str) -> RunState | None:
@@ -786,15 +763,16 @@ class OpenEvalService:
         frame_parts: list[dict] = []
         generation_attempts = []
         audit_path = job.audit_dir / f"{tt}.json"
+        reader = DatasetReader(job.dataset_root)
         for attempt in range(1 + RETRY_PER_MOVIE):
             attempt_started = time.perf_counter()
             produce_started = False
             try:
-                content = load_movie_content(job.dataset_root, tt)
+                content = reader.load(tt)
                 title = content.asset.title
                 spec = build_spec(job.context, content=content,
                                   task_id=tt, asset_id=tt,
-                                  run_id=f"{job.run_id}:{tt}")
+                                  run_id=f"{job.run_id}:{tt}", asset_dir=reader.asset_dir(tt))
                 produce_started = True
                 produced = job.context.producer.produce(
                     spec, self._llm, self._embedder,

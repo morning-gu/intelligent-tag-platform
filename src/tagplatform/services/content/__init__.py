@@ -16,9 +16,7 @@ Task 14 收口后本包只剩跨域共享的纯读助手（ingest 模块随变�
   `data/<asset_id>/content.json` 布局的资产）——同样跨域共享（数据层
   重构 Task 5 从 eval 收编，eval/generation 只此一份读入口；Task 8 起
   API 层数据集浏览也走这里）；
-- `frames`：帧文件纯助手（`resolve_scene_frames` 多根目录自动定位场景帧、
-  `pick_keyframes` shot 区间等距取关键帧——Task 8 自 movie_import /
-  assets.builder 迁入，闭环 producer 与开放 mtg keyframes 共用）。
+- `frames`：闭环与开放生成共用的场景帧读入口，读取影片目录的 `frames/`。
 
 公共名字都在子模块（`tagplatform.services.content.dataset` 等），
 本包不做重导出——消费方统一从子模块 import 保持 import 图可读。
