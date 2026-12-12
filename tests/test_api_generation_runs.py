@@ -718,7 +718,7 @@ def test_run_uses_content_dataset_root_when_omitted_and_exposes_closed_audit(
     )
     assert resp.status_code == 200, resp.text
     run_id = resp.json()["run_id"]
-    assert seen_frames == {b"selected-1", b"selected-3", b"selected-5"}
+    assert seen_frames == {b"selected-3"}  # v11 帧预算默认 10：单场景取中帧
 
     detail = client.get(f"/api/v1/generation/runs/{run_id}").json()
     assert detail["dataset_root"] == dataset_root

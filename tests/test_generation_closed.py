@@ -1721,6 +1721,87 @@ def test_parse_closed_flat_format_rejected():
         ]}, ensure_ascii=False))
 
 
+def _budget_spec(tmp_path, content_fixture, durations_ms=(60_000, 50_000,
+                                                          40_000, 30_000)):
+    """构造帧预算测试 spec：n 场景（时长各异）+ frames/ 下每场景 5 帧。"""
+    from tagplatform.schemas.content import Scene, TimeRange
+    content = content_fixture.model_copy(deep=True)
+    content.content.scenes = [
+        Scene(scene_id=f"scene_{i:03d}",
+              time_range=TimeRange(start_ms=0, end_ms=duration))
+        for i, duration in enumerate(durations_ms, start=1)
+    ]
+    frames_dir = tmp_path / "frames"
+    frames_dir.mkdir()
+    for i in range(1, len(durations_ms) + 1):
+        for n in range(1, 6):
+            (frames_dir / f"scene_{i:03d}_frame_{n}.png").write_bytes(
+                f"s{i}f{n}".encode())
+    return GenerationSpec(task_id="t", asset_id="a", content=content,
+                          policy=GenerationPolicy(), prompt_text="",
+                          run_id="r", library=None, asset_dir=tmp_path)
+
+
+def test_resolve_frame_parts_budget(tmp_path, content_fixture, monkeypatch):
+    """v11 帧预算：>0 = 有帧场景按时长降序取前 N、每场景 1 张中帧。
+
+    2026-12-11 实测：每批全量重发场景帧（15-159 张）与端点退化触发率
+    正相关（r≈0.71）；预算把单请求帧数压到 N，砍掉十倍冗余。
+    """
+    import base64
+    spec = _budget_spec(tmp_path, content_fixture)
+    monkeypatch.setattr(closed_module, "get_settings",
+                        lambda: Settings(closed_frame_budget=2))
+    parts = closed_module._resolve_frame_parts(spec)
+    imgs = [p for p in parts if p["type"] == "image_url"]
+    labels = [p["text"] for p in parts if p["type"] == "text"]
+    assert len(imgs) == 2  # 预算生效
+    assert all("第 1/1 张" in t for t in labels)  # 每场景一帧
+    # 时长降序前 2 = scene_001(60s)/scene_002(50s)；5 帧取中帧 frame_3
+    got = {base64.b64decode(p["image_url"]["url"].split(",", 1)[1])
+           for p in imgs}
+    assert got == {b"s1f3", b"s2f3"}
+
+
+def test_resolve_frame_parts_budget_zero_and_legacy(
+        tmp_path, content_fixture, monkeypatch):
+    """帧预算边界：0 = 纯文本不发帧；负 = 旧 v8 头/中/尾三帧全量。"""
+    import base64
+    spec = _budget_spec(tmp_path, content_fixture)
+    monkeypatch.setattr(closed_module, "get_settings",
+                        lambda: Settings(closed_frame_budget=0))
+    assert closed_module._resolve_frame_parts(spec) == []
+    monkeypatch.setattr(closed_module, "get_settings",
+                        lambda: Settings(closed_frame_budget=-1))
+    parts = closed_module._resolve_frame_parts(spec)
+    imgs = [p for p in parts if p["type"] == "image_url"]
+    labels = [p["text"] for p in parts if p["type"] == "text"]
+    assert len(imgs) == 12  # 4 场景 × 头/中/尾
+    assert any("第 1/3 张" in t for t in labels)
+    got = {base64.b64decode(p["image_url"]["url"].split(",", 1)[1])
+           for p in imgs}
+    assert got == {b"s1f1", b"s1f3", b"s1f5", b"s2f1", b"s2f3", b"s2f5",
+                   b"s3f1", b"s3f3", b"s3f5", b"s4f1", b"s4f3", b"s4f5"}
+
+
+def test_resolve_frame_parts_budget_tie_and_frameless(
+        tmp_path, content_fixture, monkeypatch):
+    """平局稳定排序（同时长取场景序靠前者）+ 无帧目录场景跳过。"""
+    import base64
+    # scene_001/002 同时长 60s；scene_003 无帧（时长最长 90s 也跳过）
+    spec = _budget_spec(tmp_path, content_fixture,
+                        durations_ms=(60_000, 60_000, 90_000))
+    for n in range(1, 6):
+        (tmp_path / "frames" / f"scene_003_frame_{n}.png").unlink()
+    monkeypatch.setattr(closed_module, "get_settings",
+                        lambda: Settings(closed_frame_budget=1))
+    parts = closed_module._resolve_frame_parts(spec)
+    imgs = [p for p in parts if p["type"] == "image_url"]
+    assert len(imgs) == 1
+    got = base64.b64decode(imgs[0]["image_url"]["url"].split(",", 1)[1])
+    assert got == b"s1f3"  # 平局 → 场景序靠前的 scene_001
+
+
 def test_closed_template_tags_contract():
     """模板 v3 输出契约文案钉住：prompt/hint/parse 三方同口径键控。
 

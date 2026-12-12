@@ -143,21 +143,33 @@ def _pick_head_mid_tail(frames: tuple) -> list:
 
 
 def _resolve_frame_parts(spec: GenerationSpec) -> list[dict]:
-    """从本次读取内容的影片目录，为每个场景构建头/中/尾关键帧消息 parts。
+    """按帧预算从影片目录构建关键帧消息 parts（v11）。
+
+    budget > 0：有帧场景按 end−start 时长降序（稳定排序，平局按场景
+    序）取前 N，每场景 1 张中帧——单请求帧数 ≤N，治 2026-12-11 实锤的
+    「每批全量重发 15-159 帧」退化触发面与十倍冗余；budget == 0：纯
+    文本；budget < 0：旧 v8 头/中/尾三帧全量（A/B 对照臂）。
 
     帧定位失败（根目录不存在/资产不在根下）不是错误：返回空列表，
     消息组装退化为纯文本。每帧 parts 复用 mtg 的 keyframe_parts 格式
     （〔关键帧〕场景 ID 第 N/M 张 + base64 image_url）。
     """
+    budget = get_settings().closed_frame_budget
+    if budget == 0:
+        return []
     by_scene = read_scene_frames(spec.asset_dir)
+    framed = [(scene, frames) for scene in spec.content.content.scenes
+              if (frames := by_scene.get(scene.scene_id))]
+    if budget > 0:
+        framed.sort(key=lambda pair: -(pair[0].time_range.end_ms
+                                       - pair[0].time_range.start_ms))
+        framed = framed[:budget]
     parts: list[dict] = []
     found_scenes = 0
-    for scene in spec.content.content.scenes:
-        frames = by_scene.get(scene.scene_id)
-        if not frames:
-            continue
+    for scene, frames in framed:
         found_scenes += 1
-        picked = _pick_head_mid_tail(frames)
+        picked = (_pick_head_mid_tail(frames) if budget < 0
+                  else [frames[len(frames) // 2]])  # 中帧
         for order, frame in enumerate(picked, start=1):
             try:
                 encoded = encode_image(frame)
@@ -170,7 +182,8 @@ def _resolve_frame_parts(spec: GenerationSpec) -> list[dict]:
     if parts:
         logger.info(
             "闭环多模态输入就绪：%d 个场景命中关键帧，共 %d 张"
-            "（头/中/尾）", found_scenes, len(parts) // 2)
+            "（帧预算 %d，%s）", found_scenes, len(parts) // 2, budget,
+            "头/中/尾" if budget < 0 else "每场景中帧")
     return parts
 
 
