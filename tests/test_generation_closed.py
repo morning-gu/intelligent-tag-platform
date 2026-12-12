@@ -1802,6 +1802,54 @@ def test_resolve_frame_parts_budget_tie_and_frameless(
     assert got == b"s1f3"  # 平局 → 场景序靠前的 scene_001
 
 
+def test_parse_closed_int_tag_id_normalized():
+    """嵌套容忍钉住：数字型 tag_id（LLM 常把 571 返回为 int）自动转 str。
+
+    spec 裁决：顶层形态严格化的同时，嵌套层既有容忍（int tag_id 转换、
+    evidences 键名别名）显式保留——本钉防止未来重构静默删除该转换。
+    """
+    items = parse_closed_output(json.dumps({"tags": [
+        {"tag_id": 571, "applicability": 4,
+         "evidence": _ev_dict(4, 4, 4)}]}))
+    assert items[0]["tag_id"] == "571" and isinstance(items[0]["tag_id"], str)
+
+
+def test_closed_produce_empty_selection_no_retry(
+        session, content_fixture, monkeypatch):
+    """`{"tags": []}` = 合法零判定（本批均不适用）：不触发 v7 重试。
+
+    批级调用恰一次（解析成功即 break）；全空选择产出 0 条、任务不失败
+    ——与「裸 {} 落重试」的退化路径分界。
+    """
+    _seed_library()
+    monkeypatch.setattr(closed_module, "get_settings",
+                        lambda: Settings(closed_batch_size=50))
+    spec = _build_spec(session, content_fixture, run_id="r13",
+                       policy=GenerationPolicy(max_tags=10))
+    calls: list[str] = []
+
+    class _EmptySelectionLLM(_ScriptedLLM):
+        def __init__(self):
+            super().__init__({})  # 路由经父类，本类只包空选择
+            self.by_dir: dict[str, int] = {}
+
+        def complete(self, messages, run_id):
+            dir_name, _tag_ids = _parse_candidate_block(
+                messages[0]["content"])
+            dir_id = _DIR_NAME_IDS[dir_name]
+            self.by_dir[dir_id] = self.by_dir.get(dir_id, 0) + 1
+            calls.append(messages[0]["content"])
+            return LLMResponse(content='{"tags": []}', usage={}, raw={},
+                               ok=True)
+
+    llm = _EmptySelectionLLM()
+    out = ClosedTagProducer().produce(spec, llm, MOCK_EMBEDDER)
+    assert out == []
+    # 每组恰一次调用（空选择合法，零重试）；重试特征串从未出现
+    assert all(count == 1 for count in llm.by_dir.values()) and llm.by_dir
+    assert not any("不符合契约" in prompt for prompt in calls)
+
+
 def test_closed_template_tags_contract():
     """模板 v3 输出契约文案钉住：prompt/hint/parse 三方同口径键控。
 

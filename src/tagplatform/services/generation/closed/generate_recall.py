@@ -46,6 +46,10 @@ from tagplatform.services.generation.assemble import _render_content_text
 from tagplatform.services.generation.base import GenerationSpec
 from tagplatform.services.generation.closed.parse import (
     LLMParseError, _strip_code_fence)
+from tagplatform.services.generation.closed.recall import RecallCandidate
+from tagplatform.services.tags.library import TagLibrary, library_index
+
+logger = logging.getLogger(__name__)
 
 
 def _parse_legacy_array(content: str) -> list:
@@ -68,10 +72,6 @@ def _parse_legacy_array(content: str) -> list:
     if not isinstance(data, list):
         raise LLMParseError(f"LLM 输出不是 JSON 数组（{type(data).__name__}）")
     return data
-from tagplatform.services.generation.closed.recall import RecallCandidate
-from tagplatform.services.tags.library import TagLibrary, library_index
-
-logger = logging.getLogger(__name__)
 
 _GEN_HEADER = "## 影片基调标签自由生成"
 
@@ -153,7 +153,7 @@ def _parse_gen_output(content: str) -> tuple[list, str]:
 
     新契约输出 {"terms": [...], "tone": "..."}：直接 json.loads 取两键
     （tone 缺失/非字符串 → 空串）。旧形态纯数组（含 MockLLM 兜底与
-    模型偶发回退）走 _parse_array 兼容路径，tone 为空——生成腿候选
+    模型偶发回退）走 _parse_legacy_array 兼容路径，tone 为空——生成腿候选
     映射照常工作，只有向量腿的 tone 扩展缺席。
     """
     try:
