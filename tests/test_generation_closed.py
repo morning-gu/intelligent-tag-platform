@@ -1104,7 +1104,7 @@ def test_closed_produce_parse_retry_recovers(
                                    "evidence": _evi(5, 5, 5)}]},
                         ensure_ascii=False),
                     usage={}, raw={}, ok=True)
-            if "无法解析" in messages[0]["content"]:
+            if "不符合契约" in messages[0]["content"]:
                 self.retry_prompt = messages[0]["content"]
             return super().complete(messages, run_id)
 
@@ -1719,6 +1719,25 @@ def test_parse_closed_flat_format_rejected():
             {"tag_id": "x", "applicability": 4,
              "evidence_strength": 4, "evidences": []},
         ]}, ensure_ascii=False))
+
+
+def test_closed_template_tags_contract():
+    """模板 v3 输出契约文案钉住：prompt/hint/parse 三方同口径键控。
+
+    模板声明恰含 "tags" 键的对象形态与空选择语义（字面花括号按白名单
+    纪律 {{ }} 双写转义，断言钉**渲染后**文本——模型实际看到的那份）；
+    重试提示描述同一契约（templates.py 既有注释：解析端与重试描述两侧
+    必须同改）。
+    """
+    from tagplatform.capabilities.prompts import render_prompt
+    from tagplatform.capabilities.prompts.templates import (
+        CLOSED_RETRY_HINT, CLOSED_TEMPLATE_TEXT)
+    rendered = render_prompt(CLOSED_TEMPLATE_TEXT, content="正文")
+    assert '只输出 JSON 对象 {"tags": [...]}' in rendered
+    assert '{"tags": []}' in rendered  # 空选择语义
+    assert '"tags"' in CLOSED_RETRY_HINT
+    assert '恰含 "tags" 键' in CLOSED_RETRY_HINT
+    assert int(ClosedTagProducer.prompt_version) == 3
 
 
 # ---------------------------------------------------------------- 管线追踪（funnel trace）

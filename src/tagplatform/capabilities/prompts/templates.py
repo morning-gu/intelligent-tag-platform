@@ -57,22 +57,29 @@ CLOSED_TEMPLATE_TEXT = "\n".join([
     "    scene_id 必须来自正文已有场景，evidence 用简洁文字总结该场景中",
     "    该模态下的实际证据（含别名命中时同样照此举证），不得编造或仅凭推测。",
     "",
-    "输出前自查：每个 tag_id 是否原样来自候选标签清单；每条 scene_id",
-    "是否来自正文已有场景。",
-    "只输出 JSON 数组，不要输出其他文字。未选中的标签不要输出。",
+    "输出前自查：是否以恰含 \"tags\" 键的 JSON 对象 {{\"tags\": [...]}} 输出；",
+    "每个 tag_id 是否原样来自候选标签清单；每条 scene_id 是否来自正文",
+    "已有场景。",
+    "只输出 JSON 对象 {{\"tags\": [...]}}：tags 为选中标签的数组（元素只含",
+    "上述字段）；本批所有候选均不适用时输出 {{\"tags\": []}}。不要输出",
+    "tags 以外的任何键名、裸数组、解释文字或 Markdown 代码块。未选中的",
+    "标签不要输出。",
 ])
 
 # closed 模式解析重试的格式纠正提示（2026-11-22 文案集中：逐字搬自
 # closed/producer.py 的 _RETRY_HINT，重调本组一次）。解析端是
 # closed/parse.parse_closed_output——重试描述的输出形状与解析契约
-# 两侧必须同改。
+# 两侧必须同改。v3（2026-12-12）：契约键控化——恰含 "tags" 键的对象
+# 形态（与 response_format=json_object 的强制对象输出对齐）。
 CLOSED_RETRY_HINT = (
-    "\n\n上一次输出无法解析：顶层必须是 JSON 数组（以 [ 开头、以 ] 结尾），"
-    '每个元素必须同时包含 "tag_id"（字符串）、"applicability"（1–5 整数）'
-    '与 "evidence"（对象）。evidence 内必须含 "content"、"scene"、"frame"'
-    ' 三个模态节，每节含 "evidence_strength"（1–5 整数）与 "evidences"'
-    '（数组，元素含 "scene_id" 与 "evidence" 字符串）。不要用对象包装、'
-    "不要任何解释文字或 Markdown 代码块。"
+    "\n\n上一次输出不符合契约：顶层必须输出恰含 \"tags\" 键的 JSON 对象"
+    ' {"tags": [...]}——tags 为选中标签数组（每个元素含 "tag_id"（字符串）、'
+    '"applicability"（1–5 整数）与 "evidence"（对象））；若本批所有候选'
+    '均不适用，输出 {"tags": []}。evidence 内必须含 "content"、"scene"、'
+    '"frame" 三个模态节，每节含 "evidence_strength"（1–5 整数）与'
+    ' "evidences"（数组，元素含 "scene_id" 与 "evidence" 字符串）。'
+    "不要用其他键名包装、不要裸数组或空对象、不要任何解释文字或 Markdown"
+    " 代码块。"
 )
 
 # 证据核验（closed 置信度 Cver，v3 重做）：角色定位 + 原始资产材料

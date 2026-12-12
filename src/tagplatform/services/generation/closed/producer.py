@@ -81,6 +81,17 @@ C_i=min(G·B_i, T_D, N_i) 条（B_i = B_0 + N_i//(λ·G)，T=K·R 推保底）�
 生成腿映射到 P 外的候选（asset / 非 content 目录）剔除，不建组。
 预算 K 取 policy.max_tags 钳非负（k=0 不短路召回，选择输出空）。
 
+v11 增量（2026-12 输出契约严格化 + 帧预算，spec
+docs/superpowers/specs/2026-12-12-closed-empty-retry-frame-budget-design.md）：
+输出契约键控化——模板 v3 与 parse.py v3 同步改恰含 "tags" 键的对象形态
+（json_object 强制对象输出的唯一可产出形态；历史 980 批裸数组 0 次、
+键名漂移五态），裸 {}（2026-12-11 端点退化实锤，123 次）与键名漂移落
+LLMParseError → v7 重试 → 持续失败任务响亮失败；mock/生成腿各自对齐
+（生成腿旧形态兜底搬至 generate_recall._parse_legacy_array）。
+帧预算 closed_frame_budget（默认 10）：>0 = 有帧场景按时长降序取前 N、
+每场景 1 张中帧（每批请求 ≤N 帧防端点退化、砍十倍冗余）；0 = 纯文本；
+负 = 旧 v8 头/中/尾三帧全量（A/B 对照臂）。
+
 导入即注册：`register_producer(ClosedTagProducer())` 在模块顶层执行。
 分层红线：本模块不得 import fastapi（设计文档 §9.4）。
 """
@@ -192,8 +203,9 @@ class ClosedTagProducer:
     # 模板常量（capabilities/prompts/templates.py CLOSED_TEMPLATE_TEXT）
     builds_prompt = False
     # 任务口径留痕（generation_task.prompt_version，TEXT 列字符串）：模板
-    # 升 v2（候选块前置 + 评估流程/自查）——git 即版本
-    prompt_version = "2"
+    # 升 v3（输出契约键控化 {"tags": [...]}——与 json_object 强制的对象
+    # 输出对齐，裸 {} 退化形态落 v7 重试）——git 即版本
+    prompt_version = "3"
 
     def produce(self, spec: GenerationSpec, llm, embedder,
                 trace: ProduceTrace | None = None) -> list[ProducedTag]:
