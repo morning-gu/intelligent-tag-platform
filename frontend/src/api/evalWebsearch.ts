@@ -35,9 +35,10 @@ export interface StartWebSearchRunRequest {
 }
 
 /** 历史摘要行（与后端 WebSearchRunSummaryOut 一致）：基础行字段与闭环
- * 同形（done/total/failed 等允许 null——磁盘兜底行宁缺勿崩）；摘要五键
+ * 同形（done/total/failed 等允许 null——磁盘兜底行宁缺勿崩）；摘要键
  * 由 _read_websearch_summary 直读 report.json 的 summary 出（报告缺失/
- * 截断 → 对应键 null，宁缺勿假）。 */
+ * 截断/旧 v1 无 GT 段 → 对应键 null，宁缺勿假）；GT 三键为 combined
+ * 口径宏平均（无 GT 对比的 run → null「暂无」）。 */
 export interface WebSearchRunSummary {
   run_id: string
   dataset_id: string | null
@@ -53,6 +54,9 @@ export interface WebSearchRunSummary {
   new_ratio: number | null
   confidence_with_hits: number | null
   avg_per_movie: number | null
+  gt_precision: number | null
+  gt_recall: number | null
+  gt_f1: number | null
 }
 
 /** 奖项新词行（report.json movies[].awards 行）：origin=generated、
@@ -91,10 +95,44 @@ export interface WebSearchMovieRow {
   confidence: number | null
 }
 
+/** GT 对比单维度宏平均（report.json gt.dimensions.* 行）：n = 参与
+ * 该维度评分的影片数（该维度 GT 为空的片不进分母，None≠0）。 */
+export interface WebSearchGtDimension {
+  precision: number | null
+  recall: number | null
+  f1: number | null
+  n: number
+}
+
+/** GT 对比逐片行（report.json gt.per_movie 行）：hits/missed/
+ * false_positives 为归一化名称（combined 口径——awards+sources 合并）。 */
+export interface WebSearchGtMovieRow {
+  tt: string
+  hits: string[]
+  missed: string[]
+  false_positives: string[]
+}
+
+/** GT 对比段（report.json gt 键）：与闭环评测同款「对照真值」——
+ * websearch-scores 集合真值按片分维度 P/R/F1 宏平均 + coverage。
+ * 无 GT 快照的 run（旧 v1/tag-categories 缺失）→ null「暂无」。 */
+export interface WebSearchGtSection {
+  dimensions: {
+    awards: WebSearchGtDimension | null
+    sources: WebSearchGtDimension | null
+    combined: WebSearchGtDimension | null
+  }
+  coverage: number | null
+  gt_movies: number
+  produced_movies: number
+  per_movie: WebSearchGtMovieRow[]
+}
+
 /** 联网搜索评测报告（GET /runs/{id}/report，report.json 原样透出，与
  * assemble_websearch_report 结构一致，键名逐一镜像 websearch_report.py，
  * 改动前先读该模块的组装代码）：banner 为 **list[str]**（部分运行/小样本，
- * 全量干净 run → 空数组）；summary 摘要五键见 WebSearchRunSummary。 */
+ * 全量干净 run → 空数组）；summary 摘要键见 WebSearchRunSummary；gt
+ * 为 GT 对比段（null = 该 run 无 GT 对比）。 */
 export interface WebSearchEvalReport {
   schema_version: number
   status: string
@@ -111,12 +149,16 @@ export interface WebSearchEvalReport {
     new_ratio: number | null
     confidence_with_hits: number | null
     avg_per_movie: number | null
+    gt_precision: number | null
+    gt_recall: number | null
+    gt_f1: number | null
   }
   produced_stats: {
     min: number | null
     median: number | null
     max: number | null
   }
+  gt: WebSearchGtSection | null
   calibre: {
     llm_model: string
     embedding_model: string

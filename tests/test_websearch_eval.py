@@ -19,10 +19,10 @@ test_generation_websearch.py 覆盖。本测试无评审替身——联网搜索
 5. 起跑校验序（数据集 → 选片 → 并发 → 库就绪 → busy）；
 6. delete 路径守卫（`.`/嵌套段/越界按不存在，绝不 rmtree 输出根）；
 7. cancel 契约：在途片跑完、结果保留、status=cancelled；
-8. history 五摘要键（awards / sources / new_ratio /
-   confidence_with_hits / avg_per_movie）由 websearch_report.
-   _read_websearch_summary 读 report.json；报告组装的专断言在
-   test_websearch_report.py；
+8. history 摘要键（awards / sources / new_ratio /
+   confidence_with_hits / avg_per_movie + gt_precision / gt_recall /
+   gt_f1）由 websearch_report._read_websearch_summary 读 report.json；
+   报告组装的专断言在 test_websearch_report.py；
 9. producer 注入：run 级 settings 副本构造（服务模块的
    WebSearchProducer 名字被 monkeypatch，起跑内构造）。
 """
@@ -39,6 +39,10 @@ import pytest
 from conftest import MOCK_EMBEDDER, MOCK_LLM
 from tagplatform.services.eval import websearch_service
 from tagplatform.services.eval.service import ClosedEvalService
+from tagplatform.services.eval.websearch_report import (
+    assemble_websearch_report,
+    upgrade_websearch_report,
+)
 from tagplatform.services.eval.websearch_service import (
     ABORT_CONSECUTIVE,
     DEFAULT_CONCURRENCY,
@@ -720,5 +724,372 @@ def test_policy_search_provider_flows_to_meta(websearch_setup):
     meta = _read_meta(svc, run_id)
     assert meta["policy"]["search_provider"] == "baidu"
     report = json.loads((_run_dir(svc, run_id) / "report.json")
-                        .read_text(encoding="utf-8"))
+                       .read_text(encoding="utf-8"))
     assert report["calibre"]["search_provider"] == "baidu"
+
+
+# ---------------------------------------------------------------- GT 对比（v2）
+
+def _write_gt_scores(root, rows_by_movie: dict[str, list[tuple[str, str]]]) -> None:
+    """写 gt/websearch-scores.csv（GT 对比专用真值：片 → [(tagId, rel)]）。"""
+    lines = ["movieId,tagId,relevance"]
+    for tt, pairs in rows_by_movie.items():
+        for tag_id, rel in pairs:
+            lines.append(f"{tt},{tag_id},{rel}")
+    (Path(root) / "gt" / "websearch-scores.csv").write_text(
+        "\n".join(lines) + "\n", encoding="utf-8")
+
+
+def test_gt_compare_metrics_and_artifacts(websearch_setup, root):
+    """GT 对比核心口径：分维度 P/R/F1 宏平均 + coverage + 逐片命中/
+    漏检/假阳性 + summary/history 三键 + metrics.csv 三行。
+
+    夹具（tag-categories：t9=爱情 source_material、t11=金棕榈奖 award、
+    t12=奥斯卡最佳影片 award、t1/t2/t7=emotion 不参与）：
+    - tt0000001 GT {t9 爱情, t11 金棕榈奖}，产出 sources{悬疑,交集外词}
+      + awards{金棕榈奖} → awards 满命中；sources 漏检爱情 + 两假阳性；
+    - tt0000002 GT {t9 爱情, t12 奥斯卡最佳影片}，产出 sources{爱情}
+      + awards{奥斯卡最佳影片} → 全命中。
+    """
+    _write_gt_scores(root, {
+        "tt0000001": [("t9", "1.0"), ("t11", "1.0")],
+        "tt0000002": [("t9", "1.0"), ("t12", "1.0")],
+    })
+    svc, _ = websearch_setup()
+    run_id = svc.start("websearch-scores", {"mode": "all"},
+                       library=_eval_library(), wait=True)
+    assert svc.get(run_id).status == "succeeded"
+    d = _run_dir(svc, run_id)
+
+    # meta 带 GT 快照（行集 + 引用到的名称子集）
+    meta = _read_meta(svc, run_id)
+    assert meta["gt"]["movies"] == {
+        "tt0000001": {"t9": 1.0, "t11": 1.0},
+        "tt0000002": {"t9": 1.0, "t12": 1.0}}
+    assert meta["gt"]["names"] == {
+        "t9": {"name": "爱情", "category": "source_material"},
+        "t11": {"name": "金棕榈奖", "category": "award"},
+        "t12": {"name": "奥斯卡最佳影片", "category": "award"}}
+
+    report = json.loads((d / "report.json").read_text(encoding="utf-8"))
+    assert report["schema_version"] == 2
+    gt = report["gt"]
+    assert gt is not None
+    assert gt["gt_movies"] == 2 and gt["produced_movies"] == 2
+    assert gt["coverage"] == pytest.approx(1.0)  # 3 GT 标签全覆盖
+    dims = gt["dimensions"]
+    # awards：两片均满命中 → 宏 P=R=F1=1
+    assert dims["awards"] == {"precision": 1.0, "recall": 1.0, "f1": 1.0,
+                              "n": 2}
+    # sources：片1 P=0/R=0（漏检爱情+两假阳性）、片2 满命中 → 宏 0.5
+    assert dims["sources"]["precision"] == pytest.approx(0.5)
+    assert dims["sources"]["recall"] == pytest.approx(0.5)
+    assert dims["sources"]["f1"] == pytest.approx(0.5)
+    assert dims["sources"]["n"] == 2
+    # combined：片1 P=1/3 R=1/2 F1=0.4、片2 全命中 → 宏 P=2/3 R=3/4 F1=0.7
+    assert dims["combined"]["precision"] == pytest.approx(2 / 3)
+    assert dims["combined"]["recall"] == pytest.approx(0.75)
+    assert dims["combined"]["f1"] == pytest.approx(0.7)
+    assert dims["combined"]["n"] == 2
+
+    # 逐片 combined 口径清单（归一化名称，排序稳定）
+    by_tt = {row["tt"]: row for row in gt["per_movie"]}
+    assert set(by_tt) == {"tt0000001", "tt0000002"}
+    assert set(by_tt["tt0000001"]) == {"tt", "hits", "missed",
+                                       "false_positives"}
+    assert by_tt["tt0000001"]["hits"] == ["金棕榈"]  # 归一化剥尾「奖」
+    assert by_tt["tt0000001"]["missed"] == ["爱情"]
+    assert by_tt["tt0000001"]["false_positives"] == ["交集外词", "悬疑"]
+    assert by_tt["tt0000002"]["hits"] == ["奥斯卡最佳影片", "爱情"]
+    assert by_tt["tt0000002"]["missed"] == []
+    assert by_tt["tt0000002"]["false_positives"] == []
+
+    # summary 三键 = combined 宏平均
+    assert report["summary"]["gt_precision"] == pytest.approx(2 / 3)
+    assert report["summary"]["gt_recall"] == pytest.approx(0.75)
+    assert report["summary"]["gt_f1"] == pytest.approx(0.7)
+
+    # history 三键透传
+    row = next(r for r in svc.history() if r["run_id"] == run_id)
+    assert row["gt_precision"] == pytest.approx(2 / 3)
+    assert row["gt_recall"] == pytest.approx(0.75)
+    assert row["gt_f1"] == pytest.approx(0.7)
+
+    # metrics.csv 三行（n = combined 参与片数）
+    lines = (d / "metrics.csv").read_text(encoding="utf-8").splitlines()
+    metrics = {line.split(",")[0]: line.split(",", 1)[1]
+               for line in lines[1:]}
+    assert metrics["gt_precision"] == f"{2 / 3},2"
+    assert metrics["gt_recall"] == "0.75,2"
+    assert metrics["gt_f1"] == "0.7,2"
+
+    # report.md 渲染 GT 段
+    md = (d / "report.md").read_text(encoding="utf-8")
+    assert "## GT 对比" in md
+    assert "| combined |" in md
+    assert "漏检（GT 有 / 产出无）" in md
+    assert "交集外词" in md  # 假阳性入 md 明细表
+
+
+def test_gt_compare_normalization_matches_award_suffix(websearch_setup, root):
+    """名称归一化：尾缀「奖」差异 + 全角/空白差异后仍命中。
+
+    GT 名称「金棕榈」（无奖）vs 产出「金棕榈奖」→ 归一化后相等；
+    GT「爱情　故事」（全角空格）vs 产出「爱情故事」→ 相等。
+    """
+    gt_dir = Path(root) / "gt"
+    (gt_dir / "tag-categories.csv").write_text(
+        "tagId,tag,category,movies_rel_gt_0.4\n"
+        "t11,金棕榈,award,1\n"
+        "t13,爱情　故事,source_material,1\n",
+        encoding="utf-8")
+    _write_gt_scores(root, {"tt0000001": [("t11", "1.0"), ("t13", "1.0")]})
+    # 产出侧带噪声：全角/半角空白 + 尾缀「奖」，均需归一化后命中
+    svc, _ = websearch_setup(producer=FakeWebSearchProducer(canned={
+        "tt0000001": [_hit("tX", "爱 情 故 事"),
+                      _award("金棕榈奖")]}))
+    run_id = svc.start("websearch-scores", {"mode": "all"},
+                       library=_eval_library(), wait=True)
+    report = json.loads((_run_dir(svc, run_id) / "report.json")
+                        .read_text(encoding="utf-8"))
+    row = report["gt"]["per_movie"][0]
+    # 金棕榈奖 / 爱情故事 均经归一化命中（存放侧用产出归一化形态）
+    assert row["hits"] == ["爱情故事", "金棕榈"]
+    assert row["missed"] == [] and row["false_positives"] == []
+    dims = report["gt"]["dimensions"]
+    assert dims["awards"]["f1"] == pytest.approx(1.0)
+    assert dims["sources"]["f1"] == pytest.approx(1.0)
+    assert dims["combined"]["f1"] == pytest.approx(1.0)
+
+
+def test_gt_compare_dimension_empty_gt_is_none(websearch_setup, root):
+    """None≠0 纪律：某维度 GT 全空 → 该维度宏平均 None（不占位不为 0）。
+
+    GT 只给 source（t9），无任何 award 标签 → awards 维度 None；
+    combined 仍有值（sources 参与）；该片 awards GT 空 → 不进 awards
+    分母。"""
+    _write_gt_scores(root, {"tt0000001": [("t9", "1.0")]})
+    svc, _ = websearch_setup()
+    run_id = svc.start("websearch-scores", {"mode": "all"},
+                       library=_eval_library(), wait=True)
+    report = json.loads((_run_dir(svc, run_id) / "report.json")
+                        .read_text(encoding="utf-8"))
+    dims = report["gt"]["dimensions"]
+    assert dims["awards"] is None
+    # 默认 canned：悬疑/交集外词/金棕榈奖 均非 GT → P=0（有产出）、
+    # R=0（真零分）、F1=0（P+R=0 分支）
+    assert dims["sources"] == {"precision": 0.0, "recall": 0.0,
+                               "f1": 0.0, "n": 1}
+    assert dims["combined"] == dims["sources"]
+    row = report["gt"]["per_movie"][0]
+    assert row["hits"] == []
+    assert row["missed"] == ["爱情"]
+    assert row["false_positives"] == ["交集外词", "悬疑", "金棕榈"]
+    assert report["summary"]["gt_precision"] == 0.0
+    assert report["summary"]["gt_recall"] == 0.0
+    assert report["summary"]["gt_f1"] == 0.0
+
+
+def test_gt_compare_zero_production(websearch_setup, root):
+    """GT 非空产出空 → precision None（分母 0）+ recall 0.0（真零分）。"""
+    _write_gt_scores(root, {"tt0000001": [("t11", "1.0")]})
+    no_produce = {"tt0000001": []}
+    svc, _ = websearch_setup(producer=FakeWebSearchProducer(
+        canned=no_produce))
+    run_id = svc.start("websearch-scores", {"mode": "all"},
+                       library=_eval_library(), wait=True)
+    report = json.loads((_run_dir(svc, run_id) / "report.json")
+                        .read_text(encoding="utf-8"))
+    dims = report["gt"]["dimensions"]
+    assert dims["awards"] == {"precision": None, "recall": 0.0, "f1": None,
+                              "n": 1}
+    assert dims["sources"] is None
+    assert dims["combined"] == {"precision": None, "recall": 0.0, "f1": None,
+                                "n": 1}
+    assert report["summary"]["gt_precision"] is None
+    assert report["summary"]["gt_recall"] == 0.0
+    assert report["summary"]["gt_f1"] is None
+    # metrics.csv：None → 空串（不造 0）
+    lines = (_run_dir(svc, run_id) / "metrics.csv").read_text(
+        encoding="utf-8").splitlines()
+    metrics = {line.split(",")[0]: line.split(",", 1)[1]
+               for line in lines[1:]}
+    assert metrics["gt_precision"] == ",1"
+    assert metrics["gt_recall"] == "0.0,1"
+    assert metrics["gt_f1"] == ",1"
+
+
+def test_gt_compare_movie_not_in_gt_excluded(websearch_setup, root):
+    """片不在 GT（GT 表只有另一片）→ 该片不进对比（不进分母）。"""
+    _write_gt_scores(root, {"tt0000002": [("t9", "1.0")]})
+    svc, _ = websearch_setup()
+    run_id = svc.start("websearch-scores", {"mode": "all"},
+                       library=_eval_library(), wait=True)
+    report = json.loads((_run_dir(svc, run_id) / "report.json")
+                        .read_text(encoding="utf-8"))
+    gt = report["gt"]
+    assert gt["gt_movies"] == 1 and gt["produced_movies"] == 1
+    assert [row["tt"] for row in gt["per_movie"]] == ["tt0000002"]
+
+
+def test_gt_missing_categories_file_degrades(websearch_setup, root):
+    """tag-categories 缺失 → GT 段整段 None，评测照常成功（增强项）。"""
+    (Path(root) / "gt" / "tag-categories.csv").unlink()
+    _write_gt_scores(root, {"tt0000001": [("t9", "1.0")]})
+    svc, _ = websearch_setup()
+    run_id = svc.start("websearch-scores", {"mode": "all"},
+                       library=_eval_library(), wait=True)
+    assert svc.get(run_id).status == "succeeded"
+    report = json.loads((_run_dir(svc, run_id) / "report.json")
+                        .read_text(encoding="utf-8"))
+    assert report["gt"] is None
+    assert report["summary"]["gt_precision"] is None
+    assert report["summary"]["gt_recall"] is None
+    assert report["summary"]["gt_f1"] is None
+    assert "gt" not in _read_meta(svc, run_id)  # 快照也缺席
+    # report.md 无 GT 段
+    md = (_run_dir(svc, run_id) / "report.md").read_text(encoding="utf-8")
+    assert "GT 对比" not in md
+    row = next(r for r in svc.history() if r["run_id"] == run_id)
+    assert row["gt_f1"] is None
+
+
+def test_gt_only_emotion_categories_section_none(websearch_setup, root):
+    """GT 标签全在非参与 category（emotion）→ gt 段 None（无可比真值）。
+
+    与缺 tag-categories 的区别：快照存在（names 有映射）但全部被
+    category 过滤 → 无任何维度指标 → 整段 None。"""
+    _write_gt_scores(root, {"tt0000001": [("t1", "0.9"), ("t2", "0.4")]})
+    svc, _ = websearch_setup()
+    run_id = svc.start("websearch-scores", {"mode": "all"},
+                       library=_eval_library(), wait=True)
+    meta = _read_meta(svc, run_id)
+    assert meta["gt"]["names"] == {
+        "t1": {"name": "悬疑", "category": "emotion"},
+        "t2": {"name": "动作", "category": "emotion"}}
+    report = json.loads((_run_dir(svc, run_id) / "report.json")
+                        .read_text(encoding="utf-8"))
+    assert report["gt"] is None
+
+
+def test_gt_compare_failed_movie_excluded(websearch_setup, root):
+    """produce 失败片不参与对比（半截产出不可信）。"""
+    _write_gt_scores(root, {
+        "tt0000001": [("t9", "1.0"), ("t11", "1.0")],
+        "tt0000002": [("t9", "1.0")],
+    })
+    svc, _ = websearch_setup(producer=FakeWebSearchProducer(
+        fail_tts={"tt0000002"}))
+    run_id = svc.start("websearch-scores", {"mode": "all"},
+                       library=_eval_library(), wait=True)
+    state = svc.get(run_id)
+    assert state.status == "succeeded" and state.failed == 1
+    report = json.loads((_run_dir(svc, run_id) / "report.json")
+                        .read_text(encoding="utf-8"))
+    gt = report["gt"]
+    assert gt["gt_movies"] == 1 and gt["produced_movies"] == 1
+    assert [row["tt"] for row in gt["per_movie"]] == ["tt0000001"]
+
+
+def test_upgrade_websearch_report_v1_with_snapshot(websearch_setup, root):
+    """v1 旧报告 + meta 带 GT 快照 → 惰性升级重建三件套补全 gt 段。"""
+    _write_gt_scores(root, {
+        "tt0000001": [("t9", "1.0"), ("t11", "1.0")],
+        "tt0000002": [("t9", "1.0"), ("t12", "1.0")],
+    })
+    svc, _ = websearch_setup()
+    run_id = svc.start("websearch-scores", {"mode": "all"},
+                       library=_eval_library(), wait=True)
+    d = _run_dir(svc, run_id)
+    report = json.loads((d / "report.json").read_text(encoding="utf-8"))
+    md_v2 = (d / "report.md").read_text(encoding="utf-8")
+    metrics_v2 = (d / "metrics.csv").read_text(encoding="utf-8")
+
+    # 手工降级成 v1：去 gt 段与 summary 三键（模拟旧 run 产物）
+    v1 = dict(report)
+    v1["schema_version"] = 1
+    v1.pop("gt")
+    v1["summary"] = {k: v for k, v in report["summary"].items()
+                     if not k.startswith("gt_")}
+    (d / "report.json").write_text(json.dumps(v1, ensure_ascii=False),
+                                   encoding="utf-8")
+    (d / "metrics.csv").write_text(
+        "metric,value,n\nawards,2,2\n", encoding="utf-8")
+
+    assert upgrade_websearch_report(d) is True
+    upgraded = json.loads((d / "report.json").read_text(encoding="utf-8"))
+    assert upgraded["schema_version"] == 2
+    assert upgraded["gt"] == report["gt"]  # 重建段与首跑一致
+    assert upgraded["summary"]["gt_f1"] == pytest.approx(0.7)
+    # md 与 metrics 恢复 v2 形态
+    assert (d / "report.md").read_text(encoding="utf-8") == md_v2
+    assert (d / "metrics.csv").read_text(encoding="utf-8") == metrics_v2
+    # 幂等：已是 v2 → False 不动盘
+    assert upgrade_websearch_report(d) is False
+
+
+def test_upgrade_websearch_report_v1_without_snapshot(websearch_setup, root):
+    """v1 旧报告无 GT 快照（真·旧 run）→ 升 schema 号、gt 键 None。"""
+    _write_gt_scores(root, {"tt0000001": [("t9", "1.0")]})
+    svc, _ = websearch_setup()
+    run_id = svc.start("websearch-scores", {"mode": "all"},
+                       library=_eval_library(), wait=True)
+    d = _run_dir(svc, run_id)
+    report = json.loads((d / "report.json").read_text(encoding="utf-8"))
+    v1 = dict(report)
+    v1["schema_version"] = 1
+    v1.pop("gt")
+    v1["summary"] = {k: v for k, v in report["summary"].items()
+                     if not k.startswith("gt_")}
+    meta = _read_meta(svc, run_id)
+    meta.pop("gt")
+    (d / "meta.json").write_text(json.dumps(meta, ensure_ascii=False),
+                                 encoding="utf-8")
+    (d / "report.json").write_text(json.dumps(v1, ensure_ascii=False),
+                                   encoding="utf-8")
+
+    assert upgrade_websearch_report(d) is True
+    upgraded = json.loads((d / "report.json").read_text(encoding="utf-8"))
+    assert upgraded["schema_version"] == 2
+    assert upgraded["gt"] is None
+    assert upgraded["summary"]["gt_f1"] is None
+
+
+def test_upgrade_websearch_report_missing_raw(websearch_setup):
+    """raw_results.json 缺失 → False 不动盘（无原始产出可重建）。"""
+    svc, _ = websearch_setup()
+    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                       wait=True)
+    d = _run_dir(svc, run_id)
+    report = json.loads((d / "report.json").read_text(encoding="utf-8"))
+    v1 = dict(report)
+    v1["schema_version"] = 1
+    (d / "report.json").write_text(json.dumps(v1, ensure_ascii=False),
+                                   encoding="utf-8")
+    (d / "raw_results.json").unlink()
+    assert upgrade_websearch_report(d) is False
+    on_disk = json.loads((d / "report.json").read_text(encoding="utf-8"))
+    assert on_disk["schema_version"] == 1  # 未被动过
+
+
+def test_assemble_direct_gt_shapes():
+    """assemble 直调口径：gt/gt_names 任一空 → gt 段 None（不经运行器）。"""
+    from tagplatform.services.eval.websearch_service import (
+        WebSearchMovieResult,
+    )
+    meta = {"status": "succeeded", "total": 1, "done": 1}
+    result = WebSearchMovieResult(
+        tt="tt0000001", title="A Movie", ok=True, error=None,
+        awards=[{"name": "金棕榈奖", "desc": "", "reason": None}],
+        sources=[], evidence=[], confidence=1.0, elapsed_ms=1)
+    both = assemble_websearch_report(
+        [result], meta, gt={"tt0000001": {"t11": 1.0}},
+        gt_names={"t11": ("金棕榈奖", "award")})
+    assert both["gt"]["dimensions"]["awards"]["f1"] == pytest.approx(1.0)
+    no_names = assemble_websearch_report(
+        [result], meta, gt={"tt0000001": {"t11": 1.0}}, gt_names=None)
+    assert no_names["gt"] is None
+    no_gt = assemble_websearch_report(
+        [result], meta, gt=None,
+        gt_names={"t11": ("金棕榈奖", "award")})
+    assert no_gt["gt"] is None

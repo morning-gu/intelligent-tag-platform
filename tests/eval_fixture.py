@@ -14,7 +14,9 @@ test_*.py 不被 pytest 收集）。收编纪律：只收编**逐字相同**（�
   各自的本地变体保留在其模块内；
 - ``_UPSTREAM_TEMPLATE`` / ``_write_dataset``——迷你 MovieTags 数据集：
   test_open_eval / test_websearch_eval 两份逐字相同（仅 docstring 措辞差）。
-  test_closed_eval 的单场景模板是真实差异，保留原样；
+  test_closed_eval 的单场景模板是真实差异，保留原样；联网搜索 GT 对比
+  起 ``_write_dataset`` 恒写 gt/tag-categories.csv（id→名称/类别映射，
+  四列首行对数据集扫描为畸形 → 自动跳过，不新增数据集）；
 - ``_GateLLM``——闸门 LLM（阻塞全部 LLM 调用直至 gate 置位）：
   test_open_eval / test_websearch_eval 两份逐字相同。closed 的按片门控款、
   test_api_eval 的 hold/release 款门控行为不同，均保留原样。
@@ -149,7 +151,9 @@ def _write_dataset(root: Path, *, six: bool = False) -> None:
 
     gt/emotion.csv 三片 × 4 标签 + 畸形 bad.csv + data/<tt>/content.json
     （两场景模板；test_closed_eval.py 的 closed 款为单场景，模板不同故
-    各自保留）；six=True 时 gt 与内容各扩到 6 片。
+    各自保留）；six=True 时 gt 与内容各扩到 6 片。恒写 gt/tag-categories.csv
+    （GT 对比用 id→名称映射：t1/t2/t7 情感类不参与对比、t9 source_material、
+    t11/t12 award——联网搜索 GT 对比夹具）。
     """
     gt = root / "gt"
     gt.mkdir(parents=True)
@@ -164,6 +168,19 @@ def _write_dataset(root: Path, *, six: bool = False) -> None:
     (gt / "emotion.csv").write_text("\n".join(rows) + "\n", encoding="utf-8")
     (gt / "bad.csv").write_text("movieId,tagId\ntt0000001,t1\n",
                                 encoding="utf-8")
+    # GT 对比用 id→名称/类别映射（联网搜索评测 GT 段）：t1/t2/t7 情感类
+    # 不参与对比、t9 source_material、t11/t12 award。tag-categories.csv
+    # 与数据集扫描（*.csv 均带 movieId,tagId,relevance 首行）的碰撞安全：
+    # 四列首行不合法 → scan 跳过，emotion 之外的用例不受影响。
+    (gt / "tag-categories.csv").write_text(
+        "tagId,tag,category,movies_rel_gt_0.4\n"
+        "t1,悬疑,emotion,131\n"
+        "t2,动作,emotion,121\n"
+        "t7,喜剧,emotion,111\n"
+        "t9,爱情,source_material,11\n"
+        "t11,金棕榈奖,award,3\n"
+        "t12,奥斯卡最佳影片,award,2\n",
+        encoding="utf-8")
     entries = [("tt0000001", "A Movie"), ("tt0000002", "B Movie")]
     if six:
         entries += [("tt0000003", "C Movie"), ("tt0000004", "D Movie"),
