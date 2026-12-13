@@ -278,8 +278,9 @@ class _ScriptedConfLLM:
             output = self._reoutputs[self.re_calls % len(self._reoutputs)]
             item = {
                 "tag_id": tag_id,
-                "applicability": output["applicability"],
-                "evidence": output["evidence"],
+                "applicability": {"score": output["applicability"],
+                                  "reason": "重评判定理由"},
+                "strengths": output["strengths"],
             }
             self.re_calls += 1
             return LLMResponse(content=json.dumps({"tags": [item]},
@@ -405,7 +406,8 @@ def test_verify_evidence_prompt_no_evidence_placeholder(session):
 
 
 def _evi(ec: int, es: int, ef: int) -> dict:
-    return {m: {"evidence_strength": s, "evidences": []}
+    """v4 strengths 对象（三模态节各含 score 与空 evidences map）。"""
+    return {m: {"score": s, "evidences": {}}
             for m, s in (("content", ec), ("scene", es), ("frame", ef))}
 
 
@@ -425,11 +427,11 @@ def test_apply_confidence_full_flow(session, tmp_path, monkeypatch):
     llm = _ScriptedConfLLM(
         reconsistency_outputs=[
             # tag A 第 2、3 次
-            {"applicability": 5, "evidence": _evi(4, 5, 4)},
-            {"applicability": 5, "evidence": _evi(4, 5, 4)},
+            {"applicability": 5, "strengths": _evi(4, 5, 4)},
+            {"applicability": 5, "strengths": _evi(4, 5, 4)},
             # tag B 第 2、3 次
-            {"applicability": 5, "evidence": _evi(5, 5, 5)},
-            {"applicability": 5, "evidence": _evi(1, 1, 1)},
+            {"applicability": 5, "strengths": _evi(5, 5, 5)},
+            {"applicability": 5, "strengths": _evi(1, 1, 1)},
         ],
         verify_output={"modalities": {
             "content": {"r": 1, "sufficiency": "充分", "t": 4, "v": 4}}},
@@ -567,7 +569,7 @@ def test_apply_confidence_missing_evidence_scores_degrades(session,
     spec = build_spec(context, content=content, task_id="conf_t3",
                       asset_id="asset_x", run_id="conf_t3:run1")
     llm = _ScriptedConfLLM(
-        reconsistency_outputs=[{"applicability": 5, "evidence": _evi(5, 5, 5)}],
+        reconsistency_outputs=[{"applicability": 5, "strengths": _evi(5, 5, 5)}],
         verify_output={"modalities": {
             "content": {"r": 1, "sufficiency": "充分", "t": 5, "v": 5}}},
     )
@@ -654,8 +656,9 @@ def test_reconsistency_scores_with_frames_multimodal(session):
         def complete(self, messages, run_id):
             captured.append(messages[0]["content"])
             return LLMResponse(content=json.dumps({"tags": [{
-                "tag_id": "tag_g_00", "applicability": 5,
-                "evidence": _evi(4, 4, 4)}]}, ensure_ascii=False),
+                "tag_id": "tag_g_00",
+                "applicability": {"score": 5, "reason": "重评判定理由"},
+                "strengths": _evi(4, 4, 4)}]}, ensure_ascii=False),
                 usage={}, raw={}, ok=True)
 
     tag = ProducedTag(
@@ -739,8 +742,8 @@ def test_confidence_uses_spec_config(session, tmp_path, monkeypatch):
     # → 0.6、settings 臂 0.25/0.25/0.5 → 0.625——三种取值互异可分辨）
     llm = _ScriptedConfLLM(
         reconsistency_outputs=[
-            {"applicability": 5, "evidence": _evi(5, 1, 4)},
-            {"applicability": 5, "evidence": _evi(5, 1, 4)},
+            {"applicability": 5, "strengths": _evi(5, 1, 4)},
+            {"applicability": 5, "strengths": _evi(5, 1, 4)},
         ],
         verify_output={"modalities": {
             "content": {"r": 1, "sufficiency": "充分", "t": 4, "v": 4}}},
@@ -802,8 +805,8 @@ def test_confidence_none_config_matches_settings(session, tmp_path,
     monkeypatch.setattr(producer_module, "get_settings", lambda: settings)
     llm = _ScriptedConfLLM(
         reconsistency_outputs=[
-            {"applicability": 5, "evidence": _evi(4, 5, 4)},
-            {"applicability": 5, "evidence": _evi(4, 5, 4)},
+            {"applicability": 5, "strengths": _evi(4, 5, 4)},
+            {"applicability": 5, "strengths": _evi(4, 5, 4)},
         ],
         verify_output={"modalities": {
             "content": {"r": 1, "sufficiency": "充分", "t": 4, "v": 4}}},

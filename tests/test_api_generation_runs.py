@@ -128,7 +128,7 @@ def test_run_e2e_closed_full_artifacts(client, tmp_path):
     assert meta["status"] == "succeeded" and meta["mode"] == "closed"
     assert meta["total"] == 2 and meta["done"] == 2 and meta["failed"] == 0
     assert meta["model_version"] == "mock-1"
-    assert meta["prompt_version"] == "3"
+    assert meta["prompt_version"] == "4"
     assert meta["started_at"] and meta["finished_at"]
     assert meta["dataset_root"] == dataset_root
 

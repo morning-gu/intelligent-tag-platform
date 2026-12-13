@@ -2,11 +2,27 @@
 
 client 层只管传输不做解析（client.py 的分工承诺），本模块把 LLM 文本
 解析为受校验的元素列表：
-- parse_closed_output（模式 A）：顶层必须恰为 {"tags": [...]}（v3 键控
+- parse_closed_output（模式 A）：顶层必须恰为 {"tags": [...]}（v3 起键控
   契约，2026-12-12）——"tags" 为选中标签数组、可为空（本批均不适用）；
-  元素须含 tag_id、1–5 分的 applicability，以及嵌套 evidence 对象——
-  content/scene/frame 三个模态节各含 1–5 分的 evidence_strength 与
-  [{scene_id, evidence}] 的 evidences 数组（2026-12 多模态融合评分）。
+  v4 起元素形状为 {tag_id, applicability:{score,reason}, strengths:{content,
+  scene,frame}}——strengths 三模态节各含 1–5 分的 score 与场景键控的
+  evidences map（scene_id → 证据文字，2026-12 多模态融合评分）。
+
+v3→v4 缘由（2026-12-13 实锤，run-20261212-100914-a02b +
+run-20261213-010217-68c6：52/300 批次失败）——spec
+docs/superpowers/specs/2026-12-13-closed-v4-contract-design.md：
+- v3 四层深 + "evidence" 一词三层三义（tag.evidence 对象 /
+  modality.evidences 数组 / entry.evidence 字符串）+ 三模态节三份同构
+  子结构平行复写——元素边界滑倒（33/52）与嵌套重复键（2/52）的结构
+  性根因。v4 拍平为 strengths + evidences 场景 map，键名去撞（evidence
+  只剩 producer 挂载层的 Evidence 概念）。
+- 三处长期补丁随结构删除（spec D5）：元素级 evidences 别名兜底、节级
+  单数 evidence 别名兜底、证据条目裸字符串降级——map 结构下三者形态
+  不存在，旧形态输出按缺键响亮拒绝走 v7 重试。
+- applicability 收紧为对象：score（1–5）+ reason（必填非空，spec D2），
+  供 Cver 核验材料贯通。
+- v3.1 重复键钩子原样保留（spec D6，2026-12-13）：任意层对象内重复键
+  拒绝——v4 下 evidences map 的 scene 键重复天然落网。
 
 v3 键控收紧的缘由（2026-12-11 评测实锤，run-20261211-120540-0ce3）：
 客户端 response_format=json_object 强制对象输出，与旧模板「只输出 JSON
@@ -15,8 +31,7 @@ v3 键控收紧的缘由（2026-12-11 评测实锤，run-20261211-120540-0ce3）
 单判定直返 79 次；端点退化时返回裸 {}（123 次）被旧「空 dict 容忍」
 静默采信为「未选中任何标签」，吞掉 34% 批次判定。契约改到 json_object
 可产出的唯一形态（恰含 tags 键）后，裸 {}、键名漂移、单判定直返全部
-落 LLMParseError → v7 重试 → 持续失败任务响亮失败；旧「空 dict 容忍/
-单列表值容忍/单元素直返兜底」三补丁分支随之删除。
+落 LLMParseError → v7 重试 → 持续失败任务响亮失败。
 
 模式 B（开放生成）自 2026-11 起改由 `generation/mtg/parse.py` 解析
 （多轮 + 合并 + judge 的契约与本文件不同），旧 `parse_open_output` 已随
@@ -43,11 +58,10 @@ class LLMParseError(Exception):
     """LLM 输出结构不符合契约（非 JSON / 非数组 / 缺键 / 分值越界）。"""
 
 
-# 模式 A 的新输出契约（2026-12 多模态融合）：顶层四键中的
-# evidence_strength/evidences 合并为嵌套 evidence 对象——内含
-# content/scene/frame 三个模态节，每节又含 evidence_strength（1–5）与
-# evidences（[{scene_id, evidence}]）。
-_CLOSED_REQUIRED = ("tag_id", "applicability", "evidence")
+# 模式 A 输出契约（v4，2026-12-13）：顶层元素三键——tag_id、
+# applicability（{score, reason} 对象）与 strengths（content/scene/frame
+# 三模态节，每节 {score, evidences 场景 map}）。多出的键容忍（v3 同口径）。
+_CLOSED_REQUIRED = ("tag_id", "applicability", "strengths")
 # 三个模态节的固定顺序（与 settings.closed_evi_weights 权重顺序一致）
 _CLOSED_MODALITIES = ("content", "scene", "frame")
 
@@ -68,11 +82,12 @@ def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict:
 
     2026-12-13 评测实锤（run-20261212-100914-a02b）：json_object 模式下
     Qwen 偶发把多个标签块挤进 tags 数组的同一个元素——同一对象内重复
-    出现 "tag_id"/"applicability"/"evidence" 键。json.loads 默认保留最后
+    出现 "tag_id"/"applicability"/"strengths" 键。json.loads 默认保留最后
     一个键，产物恰好是合法单标签，契约校验放行 → 静默吞判定（该 run
     50/300 批次、624 个判定只剩 525）。重复键在此响亮拒绝，交给上层
     v7 重试链重调。钩子异常直接透出 json.loads（不是 JSONDecodeError，
-    不被本层 except 吞掉）。
+    不被本层 except 吞掉）。v4 起同一把尺子天然覆盖 evidences 场景 map
+    内的重复 scene 键（spec D6）。
     """
     keys = [key for key, _ in pairs]
     duplicated = sorted({key for key in keys if keys.count(key) > 1})
@@ -84,7 +99,7 @@ def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict:
 
 
 def _parse_keyed_tags(content: str) -> list:
-    """json.loads → 顶层必须恰为 {"tags": [...]}（v3 键控契约）。
+    """json.loads → 顶层必须恰为 {"tags": [...]}（键控契约）。
 
     剥围栏后解析：非 dict、键集非 {"tags"}、"tags" 值非数组均抛
     LLMParseError（消息含实际形态——键名列表或类型名，重试提示据此
@@ -119,24 +134,20 @@ def _check_five_point_score(item: dict, key: str, index: int) -> None:
 
 
 def _validate_closed_items(data: list) -> list[dict]:
-    """逐元素校验新闭环契约及三模态嵌套证据。
+    """逐元素校验 v4 契约：{tag_id, applicability, strengths} 三键齐全。
 
-    顶层结构：{tag_id, applicability, evidence:{content,scene,frame}}，
-    每个模态节 {evidence_strength: 1–5, evidences: [{scene_id, evidence}]}。
-    缺任一模态节视为结构不符（触发上层重试），畸形证据条目降级丢弃
-    （单条坏数据不应让整任务失败）。
+    顶层元素：tag_id（str|int→str，非空）、applicability 对象（score
+    1–5 整数 + reason 非空字符串，spec D2）、strengths 对象（content/
+    scene/frame 三模态节，每节 score 1–5 + evidences 场景 map：键为
+    非空字符串、值为非空字符串；空 map 合法 = 该模态无条目，spec D3）。
+    三处 v3 宽容兜底（元素级 evidences 别名、节级单数 evidence 别名、
+    裸字符串条目降级）随结构删除（spec D5）——旧形态按缺键响亮拒绝，
+    交给 v7 重试；多出的键容忍（v3 同口径）。
     """
     for index, item in enumerate(data):
         if not isinstance(item, dict):
             raise _bad_element(index, f"元素不是对象（{type(item).__name__}）")
         missing = [key for key in _CLOSED_REQUIRED if key not in item]
-        if ("evidence" not in item and isinstance(item.get("evidences"), dict)):
-            # 别名兜底：旧契约顶层键是复数 evidences（数组），新契约是单数
-            # evidence（嵌套对象）。模型若把新嵌套结构挂在旧键名 evidences
-            # 下（值为 dict），按别名归一为 evidence；值为列表是彻头彻尾的
-            # 旧格式输出，新契约下仍走严格缺键报错触发重试。
-            item["evidence"] = item["evidences"]
-            missing = [key for key in missing if key != "evidence"]
         if missing:
             raise _bad_element(index, f"缺少键: {missing}")
         tag_id = item["tag_id"]
@@ -148,64 +159,50 @@ def _validate_closed_items(data: list) -> list[dict]:
             item["tag_id"] = tag_id
         if not tag_id.strip():
             raise _bad_element(index, "tag_id 不是非空字符串")
-        _check_five_point_score(item, "applicability", index)
-        evidence = item["evidence"]
-        if not isinstance(evidence, dict):
-            raise _bad_element(index, "evidence 不是对象")
+        applicability = item["applicability"]
+        if not isinstance(applicability, dict):
+            raise _bad_element(index, "applicability 不是对象")
+        if "score" not in applicability:
+            raise _bad_element(index, "applicability 缺少键: ['score']")
+        _check_five_point_score(applicability, "score", index)
+        if "reason" not in applicability:
+            raise _bad_element(index, "applicability 缺少键: ['reason']")
+        reason = applicability["reason"]
+        if not isinstance(reason, str) or not reason.strip():
+            raise _bad_element(index, "applicability.reason 不是非空字符串")
+        strengths = item["strengths"]
+        if not isinstance(strengths, dict):
+            raise _bad_element(index, "strengths 不是对象")
         for modality in _CLOSED_MODALITIES:
-            if modality not in evidence:
-                raise _bad_element(index, f"evidence 缺少模态节: {modality}")
-            section = evidence[modality]
+            if modality not in strengths:
+                raise _bad_element(index, f"strengths 缺少模态节: {modality}")
+            section = strengths[modality]
             if not isinstance(section, dict):
                 raise _bad_element(
-                    index, f"evidence.{modality} 不是对象"
+                    index, f"strengths.{modality} 不是对象"
                     f"（{type(section).__name__}）")
-            _check_five_point_score(section, "evidence_strength", index)
+            _check_five_point_score(section, "score", index)
             if "evidences" not in section:
-                # 别名兜底（2026-11 生产实锤的键名漂移在嵌套层的对应形态）：
-                # 模态节内的证据数组键偶发写成单数 evidence（与内层证据条目
-                # 键同名，一字之差）。仅容忍「值为列表」的漂移并归一为
-                # evidences；值为字符串等非列表仍按缺键严格拒绝——不给畸形
-                # 数据静默降级的开口子。
-                alias = section.get("evidence")
-                if isinstance(alias, list):
-                    section["evidences"] = alias
-                else:
-                    raise _bad_element(
-                        index, f"evidence.{modality} 缺少键: ['evidences']")
-            entries = section["evidences"]
-            if not isinstance(entries, list):
-                raise _bad_element(index, f"evidence.{modality}.evidences 不是列表")
-            clean_entries: list[dict] = []
-            for entry_index, entry in enumerate(entries):
-                # 非对象证据项（模型偶发在数组里插裸 scene_id 字符串——728
-                # 批次全量重放实锤的唯一 parse 失败模式）降级为丢弃：单条
-                # 畸形不应让整任务失败，与 runner 对未知 scene_id 证据的
-                # 忽略语义一致
-                if not isinstance(entry, dict):
-                    continue
-                if "scene_id" not in entry or "evidence" not in entry:
+                raise _bad_element(
+                    index, f"strengths.{modality} 缺少键: ['evidences']")
+            evidences = section["evidences"]
+            if not isinstance(evidences, dict):
+                raise _bad_element(
+                    index, f"strengths.{modality}.evidences 不是对象")
+            for scene_id, text in evidences.items():
+                if not isinstance(scene_id, str) or not scene_id.strip():
                     raise _bad_element(
                         index,
-                        f"evidence.{modality}.evidences[{entry_index}]"
-                        " 缺少 scene_id/evidence")
-                if not isinstance(entry["scene_id"], str) or \
-                        not entry["scene_id"].strip():
-                    raise _bad_element(
-                        index,
-                        f"evidence.{modality}.evidences[{entry_index}].scene_id"
+                        f"strengths.{modality}.evidences 键 {scene_id!r}"
                         " 不是非空字符串")
-                if not isinstance(entry["evidence"], str) or \
-                        not entry["evidence"].strip():
+                if not isinstance(text, str) or not text.strip():
                     raise _bad_element(
                         index,
-                        f"evidence.{modality}.evidences[{entry_index}].evidence"
+                        f"strengths.{modality}.evidences[{scene_id}]"
                         " 不是非空字符串")
-                clean_entries.append(entry)
-            section["evidences"] = clean_entries
     return data
 
 
 def parse_closed_output(content: str) -> list[dict]:
-    """模式 A 解析：键控契约（恰含 "tags" 键）+ 元素级评分/证据契约校验。"""
+    """模式 A 解析：键控契约（恰含 "tags" 键）+ 元素级 v4 契约校验。"""
     return _validate_closed_items(_parse_keyed_tags(content))
