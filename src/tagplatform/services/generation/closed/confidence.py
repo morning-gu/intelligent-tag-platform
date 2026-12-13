@@ -4,22 +4,23 @@
 起跑定格快照 ?? Settings 现值——评测 per-run 配置注入通道，2026-12 收口）：
 - Craw = w1·Ccons + w2·Cver + w3·Cmod（默认 0.45/0.30/0.25，和归一化）
 - Ccons（评分一致性）：对每个最终标签**再评 2 次**（与原判定共 3 次），
-  分数口径 = Sevi 融合分（0–1，三模态 evidence_strength 加权归一化）；
+  分数口径 = Sevi 融合分（0–1，三模态 strengths.score 加权归一化，v4）；
   As = 三次分数的总体方差（÷3，ddof=0）；Ccons = exp(−As/b)，b 默认 0.2。
 - Cver（证据核验，v2 模态两维）：LLM 按 content/scene/frame 三模态各判
   Rn（0/1 评价资格）+ 充分度三档 + T 真实性（1–5）+ V 可核验性（1–5），
   数值计算本地做：T/V 各按 (x−1)/4 归一，模态分 Cver,n = 0.6T + 0.4V，
   权重 Qn 由充分度组合查固定菜单（同级并列时 V 高者拿大权重，再平 T，
   再平按 content→scene→frame 顺序），Cver = Σ Rn·Qn·Cver,n（0–1）。
-- Cmod（跨模态一致性）：s_m = (evidence_strength_m − 1)/4（归一化标尺），
+- Cmod（跨模态一致性）：s_m = (score_m − 1)/4（归一化标尺，读
+  ProducedTag.evidence_scores 的三模态原始强度），
   dij = |si − sj|，Cs = 1 − (d12 + d13 + d23)/3，Cc = max(dij)，
   Cmod = j·Cs + (1−j)·(1−Cc)，j 默认 0.5。本地计算。
 
 三个分量的取材（与 producer 判定口径一一对应）：
-- Ccons 重评：复用 closed 生成契约——单标签「## 候选标签」块插入
+- Ccons 重评：复用 closed 生成契约（v4 形状）——单标签「## 候选标签」块插入
   spec.prompt_text 的「## 影视内容」节之前（tag_block 拼法，与生成时
   同构），同 run_id 调 2 次，输出经
-  parse_closed_output 解析，每次按 evidence_scores 算 Sevi。消息与
+  parse_closed_output 解析，每次按三模态 strengths.score 算 Sevi。消息与
   生成时同构：有帧带多模态 parts（与 Cver 核验同一组帧，用户口径
   2026-11：三次判定同条件测量）。Mock 端哈希键含 run_id，同 run_id
   重调 = 相同输出 → As = 0 → Ccons = 1.0。
@@ -28,7 +29,9 @@
   CLOSED_VERIFICATION_PROMPT（角色定位 + Rn/充分度/T/V 判定表）→
   「## 影视内容」节（_render_content_text(spec.content) 渲染的原始资产
   文本）→「### 待核验标签」（含标签描述与别名，经 spec.library 反查，
-  缺则省行）→ 证据条目（带时间区间）→ 输出行（模态 JSON 契约，置尾）；
+  缺则省行；v4 起判定理由随行——applicability_reason 非 None 时拼
+  「打分理由：」行，spec D8）→ 证据条目（带时间区间）→ 输出行（模态
+  JSON 契约，置尾）；
   Cver 分支要求模型输出按模态小 JSON（Rn/充分度/T/V）；有帧时核验消息
   带与生成时相同的帧 parts（多模态对照，帧即 frame 模态的核验材料）。
 - Cmod：读 ProducedTag.evidence_scores（producer v8 带出的三模态原始
@@ -371,9 +374,10 @@ def _reconsistency_scores(
 ) -> list[float]:
     """Ccons 重评：同 run_id 再调 2 次单标签组判定，取每次的 Sevi。
 
-    复用 closed 生成契约（候选块拼法 + parse_closed_output），失败抛错
-    由上层降级（原分补位）。返回 [Sevi_2, Sevi_3]（第 1 次为原判定，不
-    在此重调——原判定分数直接用 tag.confidence）。消息与生成/Cver 同构：
+    复用 closed 生成契约（候选块拼法 + parse_closed_output，v4 形状），
+    失败抛错由上层降级（原分补位）。返回 [Sevi_2, Sevi_3]（第 1 次为
+    原判定，不在此重调——原判定分数直接用 tag.confidence）。分值读
+    strengths 各模态节的 score（v4 起键名）。消息与生成/Cver 同构：
     有帧带多模态 parts（三次判定同条件，帧评分口径才可比）。
     """
     prompt = splice_candidate_block(
@@ -397,9 +401,9 @@ def _reconsistency_scores(
             raise LLMParseError(
                 f"重评第 {round_index} 次输出未包含标签 {tag.tag_id}")
         scores.append(_sevi_from_scores({
-            "content": matched["evidence"]["content"]["evidence_strength"],
-            "scene": matched["evidence"]["scene"]["evidence_strength"],
-            "frame": matched["evidence"]["frame"]["evidence_strength"],
+            "content": matched["strengths"]["content"]["score"],
+            "scene": matched["strengths"]["scene"]["score"],
+            "frame": matched["strengths"]["frame"]["score"],
         }, evi_weights))
     return scores
 
@@ -423,12 +427,13 @@ def _verify_evidence(
     自拼材料（不复用 spec.prompt_text——生成契约正文含候选清单与输出
     指令残留）：核验常量（角色定位 + 判定表）→「## 影视内容」节
     （_render_content_text 渲染的原始资产文本）→ 待核验标签（含描述/
-    别名，经 spec.library 反查，缺则省行）→ 证据条目（带时间区间）→
-    输出行置尾。三模态的核验材料即三个输入通道：content=资产文本整体、
-    scene=其中的逐场景行、frame=随消息附带的关键帧图片（与生成时同一
-    组）。证据条目按场景锚定平铺（Evidence 无模态归属，同一条证据可
-    在多个通道中定位）。数值计算在 _compute_c_ver 本地做。失败抛错由
-    上层降级（0.5 占位）。
+    别名，经 spec.library 反查，缺则省行；v4 起另有判定理由行——
+    applicability_reason 非 None 时拼「打分理由：」，spec D8）→
+    证据条目（带时间区间）→ 输出行置尾。三模态的核验材料即三个输入
+    通道：content=资产文本整体、scene=其中的逐场景行、frame=随消息附带
+    的关键帧图片（与生成时同一组）。证据条目按场景锚定平铺（Evidence
+    无模态归属，同一条证据可在多个通道中定位）。数值计算在
+    _compute_c_ver 本地做。失败抛错由上层降级（0.5 占位）。
     """
     definition = _tag_definition(spec, tag)
     description = (definition.description if definition
@@ -443,6 +448,11 @@ def _verify_evidence(
     aliases = tuple(_one_line(alias) for alias in aliases if _one_line(alias))
     if aliases:
         lines.append(f"标签别名：{'、'.join(aliases)}")
+    # v4（spec D8）：生成腿的适用性判定理由随行进入核验材料——
+    # Cver 据此对照证据是否支撑打分依据。别名行之后、证据条目之前；
+    # None（旧构造路径/兼容形态）省行
+    if tag.applicability_reason is not None:
+        lines.append(f"打分理由：{_one_line(tag.applicability_reason)}")
     if tag.evidence:
         lines.append("证据条目：")
         for ev in tag.evidence:

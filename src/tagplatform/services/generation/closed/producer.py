@@ -104,6 +104,15 @@ recall_mode/multiplier/λ/per_dir_cap、global 臂 top_k、frame_budget、
 （0.75 时与 `A < 4` 二进制精确等价）。生产链 spec 不带 closed_config →
 None → settings 现值回落，行为逐字节不变（既有套件为回归门）。
 
+v13 增量（2026-12 输出契约 v4，spec
+docs/superpowers/specs/2026-12-13-closed-v4-contract-design.md）：LLM 输出
+元素从嵌套 evidence 对象改为 strengths 拍平——applicability 变对象
+{score, reason}（reason 必填，贯通 Cver 核验材料）、三模态节 evidence_
+strength → score、evidences 数组 → 场景键控 map（sid → 证据文字，
+.items() 展开挂载，未知键沿用 warning+跳过）。读点按 spec §5 映射表
+逐行改道；prompt_version "3"→"4"（模板配套属 Task 2）。哈希/mock 分数
+口径不变（仅形状换轨）。
+
 导入即注册：`register_producer(ClosedTagProducer())` 在模块顶层执行。
 分层红线：本模块不得 import fastapi（设计文档 §9.4）。
 """
@@ -246,9 +255,10 @@ class ClosedTagProducer:
     # 模板常量（capabilities/prompts/templates.py CLOSED_TEMPLATE_TEXT）
     builds_prompt = False
     # 任务口径留痕（generation_task.prompt_version，TEXT 列字符串）：模板
-    # 升 v3（输出契约键控化 {"tags": [...]}——与 json_object 强制的对象
-    # 输出对齐，裸 {} 退化形态落 v7 重试）——git 即版本
-    prompt_version = "3"
+    # 升 v4（输出契约拍平——strengths 三模态节 + evidences 场景 map +
+    # applicability 对象带 reason，spec 2026-12-13-closed-v4-contract）
+    # ——git 即版本
+    prompt_version = "4"
 
     def produce(self, spec: GenerationSpec, llm, embedder,
                 trace: ProduceTrace | None = None) -> list[ProducedTag]:
@@ -448,28 +458,31 @@ class ClosedTagProducer:
                     trace.note_batch(dir_id, batch_no,
                                      len(batch), attempt == 1, resp.content)
                 # 6. 终分与门控（v12：a/b/c 与门控阈值读 cfg，per-run 可配）：
-                #    Sapp 由 1–5 分线性映射到 0–1（(A−1)/4），Semb 取召回
-                #    候选自带的余弦分；Sevi 为三模态融合分（v8）；门控为
-                #    Sapp 尺度比较 `(A−1)/4 < cfg.gate_threshold`（缺省 0.75
+                #    Sapp 由 1–5 分线性映射到 0–1（(A−1)/4，A 取
+                #    applicability.score——v4 起为对象），Semb 取召回
+                #    候选自带的余弦分；Sevi 为三模态融合分（v8，分值读
+                #    strengths 各模态节的 score）；门控为 Sapp 尺度比较
+                #    `(A−1)/4 < cfg.gate_threshold`（缺省 0.75
                 #    与 A<4 二进制精确等价——不过门 → Sf=0 丢弃）。Sf 与
                 #    标签成对保留。编造 tag_id 在打分前剔除（否则会先占走
                 #    组内保底名额再被丢，导致该组一条都不出）
                 logger.debug("闭环目录 %s 本批解析出 %d 条判定", dir_id,
                              len(parsed))
                 for it in parsed:
-                    if (it["applicability"] - 1) / 4 < cfg.gate_threshold:
+                    applicability = it["applicability"]["score"]
+                    if (applicability - 1) / 4 < cfg.gate_threshold:
                         # Sapp=(A−1)/4 < 阈值：门控关闭，G=0 → Sf=0 丢弃
                         dropped_gate += 1
                         if trace is not None:
                             # 采集点 4：门控丢弃（Sapp 尺度阈值比较）
                             trace.resolve(it["tag_id"], "gate",
-                                          applicability=it["applicability"])
+                                          applicability=applicability)
                         logger.warning(
                             "闭环目录 %s 标签 %s 门控不过"
                             "（applicability=%d，Sapp=%.2f < 阈值 %.2f），"
                             "已丢弃", dir_id, it.get("tag_id"),
-                            it["applicability"],
-                            (it["applicability"] - 1) / 4, cfg.gate_threshold)
+                            applicability,
+                            (applicability - 1) / 4, cfg.gate_threshold)
                         continue
                     if it["tag_id"] not in member_ids:
                         # 编造或越组引用（本组 prompt 只提供本组标签）：在
@@ -485,11 +498,11 @@ class ClosedTagProducer:
                             dir_id, it["tag_id"])
                         continue
                     candidate = by_id[it["tag_id"]]
-                    s_app = (it["applicability"] - 1) / 4
-                    sections = it["evidence"]
-                    s_content = (sections["content"]["evidence_strength"] - 1) / 4
-                    s_scene = (sections["scene"]["evidence_strength"] - 1) / 4
-                    s_frame = (sections["frame"]["evidence_strength"] - 1) / 4
+                    s_app = (applicability - 1) / 4
+                    sections = it["strengths"]
+                    s_content = (sections["content"]["score"] - 1) / 4
+                    s_scene = (sections["scene"]["score"] - 1) / 4
+                    s_frame = (sections["frame"]["score"] - 1) / 4
                     s_evi = (w_content * s_content + w_scene * s_scene
                              + w_frame * s_frame)
                     a, b, c = cfg.sf_weights
@@ -512,8 +525,9 @@ class ClosedTagProducer:
         #     挂载点（典型：角色目录标签在多角色内容上定位不到唯一角色）
         #     的判定在**全局选择之前**淘汰，不占 M 名额——修复原先在第 6
         #     步后置丢弃且不回填导致的"选满 30 只出 28"缺额；宁可丢，不
-        #     挂错。v8：三模态 evidences 条目展平成统一 Evidence 列表
-        #     （顺序 content → scene → frame，条目 scene_id 校验保留）。
+        #     挂错。v4：strengths 各模态节的 evidences 场景 map（sid →
+        #     证据文字）.items() 展平成统一 Evidence 列表（顺序 content →
+        #     scene → frame，未知场景键 warning+跳过语义保留，spec D1）。
         #     item 结构从 (sf, it) 扩成 (sf, it, evidence, mount)
         scenes_by_id = {scene.scene_id: scene
                         for scene in spec.content.content.scenes}
@@ -523,19 +537,18 @@ class ClosedTagProducer:
             candidate = by_id[it["tag_id"]]  # 编造 id 已在打分前过滤
             evidence = []
             for modality in ("content", "scene", "frame"):
-                for item in it["evidence"][modality]["evidences"]:
-                    scene = scenes_by_id.get(item["scene_id"])
+                for sid, desc in it["strengths"][modality]["evidences"].items():
+                    scene = scenes_by_id.get(sid)
                     if scene is None:
                         logger.warning(
                             "闭环标签 %s 的 %s 模态证据引用未知场景 %s，"
-                            "已忽略该证据", it["tag_id"], modality,
-                            item["scene_id"])
+                            "已忽略该证据", it["tag_id"], modality, sid)
                         continue
                     evidence.append(Evidence(
                         scene_id=scene.scene_id,
                         start_ms=scene.time_range.start_ms,
                         end_ms=scene.time_range.end_ms,
-                        description=item["evidence"],
+                        description=desc,
                     ))
             mount = resolve_mount(candidate.scope, spec.asset_id,
                                   spec.content, evidence)
@@ -545,7 +558,8 @@ class ClosedTagProducer:
                     # 采集点 6：挂载解析失败（选择前淘汰不占名额；sf 在
                     # 打分阶段已算出，随结局一并留痕）
                     trace.resolve(it["tag_id"], "unmountable",
-                                  applicability=it["applicability"], sf=sf)
+                                  applicability=it["applicability"]["score"],
+                                  sf=sf)
                 logger.warning(
                     "闭环标签 %s（目录 %s，scope=%s）解析不出挂载点，"
                     "已在全局选择前丢弃，不占输出名额",
@@ -588,11 +602,13 @@ class ClosedTagProducer:
             selected_ids = {entry[1]["tag_id"] for entry in selected}
             for sf, it, _evidence, _mount in selected:
                 trace.resolve(it["tag_id"], "kept",
-                              applicability=it["applicability"], sf=sf)
+                              applicability=it["applicability"]["score"],
+                              sf=sf)
             for sf, it, _evidence, _mount in mounted:
                 if it["tag_id"] not in selected_ids:
                     trace.resolve(it["tag_id"], "m_cap",
-                                  applicability=it["applicability"], sf=sf)
+                                  applicability=it["applicability"]["score"],
+                                  sf=sf)
         # 5.6 选择汇总：一条日志回答"为什么只出了 N 条"——进入选择的判定
         #     数、有效目录数、保底数、补足数、最终输出数，以及三类丢弃计数
         logger.info(
@@ -605,14 +621,16 @@ class ClosedTagProducer:
             dropped_fabricated)
         # 6. 映射为审核前中间态：Sf 成对绑定到标签（relevance_score）；
         #    catalog 来源 tag_id 必有，候选目录直接取库。v8：confidence
-        #    改为三模态融合 Sevi（与 Sf 里的 Sevi 项同口径）
+        #    改为三模态融合 Sevi（与 Sf 里的 Sevi 项同口径）；v4 起分值
+        #    读 strengths 各模态节的 score，applicability.reason 一并
+        #    带出贯通 Cver（spec D8）
         produced: list[ProducedTag] = []
         for sf, it, evidence, mount in selected:
             candidate = by_id[it["tag_id"]]  # 编造 id 已在打分前过滤
-            sections = it["evidence"]
-            s_evi = (w_content * (sections["content"]["evidence_strength"] - 1) / 4
-                     + w_scene * (sections["scene"]["evidence_strength"] - 1) / 4
-                     + w_frame * (sections["frame"]["evidence_strength"] - 1) / 4)
+            sections = it["strengths"]
+            s_evi = (w_content * (sections["content"]["score"] - 1) / 4
+                     + w_scene * (sections["scene"]["score"] - 1) / 4
+                     + w_frame * (sections["frame"]["score"] - 1) / 4)
             produced.append(ProducedTag(
                 origin="catalog",
                 tag_id=candidate.tag_id,
@@ -626,10 +644,13 @@ class ClosedTagProducer:
                 target_type=mount.target_type,
                 target_id=mount.target_id,
                 evidence_scores={
-                    "content": sections["content"]["evidence_strength"],
-                    "scene": sections["scene"]["evidence_strength"],
-                    "frame": sections["frame"]["evidence_strength"],
+                    "content": sections["content"]["score"],
+                    "scene": sections["scene"]["score"],
+                    "frame": sections["frame"]["score"],
                 },
+                # v4（spec D8）：applicability.reason 随行带出，贯通 Cver
+                # 核验材料（parse 层已校验非空）
+                applicability_reason=it["applicability"]["reason"],
             ))
         return produced
 

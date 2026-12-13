@@ -51,16 +51,21 @@ from tagplatform.services.generation.assemble import _render_content_text
 from tagplatform.settings import Settings
 from tests.library_fixture import library_root, write_library
 
-def _evi(ec: int, es: int, ef: int,
-         entries: list[dict] | None = None) -> dict:
-    """嵌套三模态 evidence 对象（v8 契约；entries 同进三模态节）。
+def _app(score: int) -> dict:
+    """v4 applicability 对象（score + 必填 reason，测试用常量文案）。"""
+    return {"score": score, "reason": "测试判定理由"}
 
-    entries 为 None 时各模态节 evidences 皆为空列表——绝大多数用例只
+
+def _evi(sc: int, ss: int, sf: int,
+         entries: dict[str, str] | None = None) -> dict:
+    """v4 strengths 对象（三模态节各含 score 与 evidences 场景 map）。
+
+    entries 为 None 时各模态节 evidences 皆为空 map——绝大多数用例只
     关心分值与门控/选择语义，证据展开有专项用例。
     """
-    entries = entries or []
-    return {m: {"evidence_strength": s, "evidences": list(entries)}
-            for m, s in (("content", ec), ("scene", es), ("frame", ef))}
+    entries = entries or {}
+    return {m: {"score": s, "evidences": dict(entries)}
+            for m, s in (("content", sc), ("scene", ss), ("frame", sf))}
 
 
 # 两个目录 × 各 3 条：dir_genre（静态）/ dir_mood（动态）
@@ -468,14 +473,14 @@ def test_closed_selection_invalid_dir_loses_guarantee(session, content_fixture,
                        policy=GenerationPolicy(max_tags=2))
     responses = {
         "dir_genre": [
-            {"tag_id": "tag_001", "applicability": 5,
-             "evidence": _evi(5, 5, 5)},
-            {"tag_id": "tag_002", "applicability": 5,
-             "evidence": _evi(5, 5, 5)},
+            {"tag_id": "tag_001", "applicability": _app(5),
+             "strengths": _evi(5, 5, 5)},
+            {"tag_id": "tag_002", "applicability": _app(5),
+             "strengths": _evi(5, 5, 5)},
         ],
         "dir_mood": [
-            {"tag_id": "tag_004", "applicability": 4,
-             "evidence": _evi(1, 1, 1)},
+            {"tag_id": "tag_004", "applicability": _app(4),
+             "strengths": _evi(1, 1, 1)},
         ],
     }
     out = ClosedTagProducer().produce(spec, _ScriptedLLM(responses),
@@ -487,11 +492,11 @@ def test_closed_selection_invalid_dir_loses_guarantee(session, content_fixture,
     semb = {c.tag_id: c.score for c in candidates}
 
     def _sf(item: dict) -> float:
-        sev = (0.3 * (item["evidence"]["content"]["evidence_strength"] - 1) / 4
-               + 0.3 * (item["evidence"]["scene"]["evidence_strength"] - 1) / 4
-               + 0.4 * (item["evidence"]["frame"]["evidence_strength"] - 1) / 4)
+        sev = (0.3 * (item["strengths"]["content"]["score"] - 1) / 4
+               + 0.3 * (item["strengths"]["scene"]["score"] - 1) / 4
+               + 0.4 * (item["strengths"]["frame"]["score"] - 1) / 4)
         return (0.2 * semb[item["tag_id"]]
-                + 0.5 * (item["applicability"] - 1) / 4 + 0.3 * sev)
+                + 0.5 * (item["applicability"]["score"] - 1) / 4 + 0.3 * sev)
 
     assert _sf(responses["dir_mood"][0]) < 0.7
     genre_ranked = sorted(responses["dir_genre"], key=_sf, reverse=True)
@@ -618,10 +623,10 @@ def test_closed_produce_per_dir_genleg_outside_p_dropped(
     spec = _build_spec(session, content_fixture, run_id="r42")
     embedder = _GenLegAssetEmbedder()
     responses = {
-        "dir_genre": [{"tag_id": "tag_001", "applicability": 5,
-                       "evidence": _evi(5, 5, 5)}],
-        "dir_mood": [{"tag_id": "tag_004", "applicability": 5,
-                      "evidence": _evi(5, 5, 5)}],
+        "dir_genre": [{"tag_id": "tag_001", "applicability": _app(5),
+                       "strengths": _evi(5, 5, 5)}],
+        "dir_mood": [{"tag_id": "tag_004", "applicability": _app(5),
+                      "strengths": _evi(5, 5, 5)}],
     }
     llm = _JudgmentSpy(_GenScriptedLLM(responses, gen_terms=["主演名单"],
                                        gen_tone=""))
@@ -798,18 +803,18 @@ def test_closed_produce_batches_within_group(session, content_fixture,
     # 全局 M=2：两组各出 1 条保底胜者恰填满 M。若错做成"逐批截断"或
     # 门控沿用 A≥3，3 条分 2 批、6 条全存活 → 输出多于 2 条，断言可分辨
     responses = {
-        "tag_001": [{"tag_id": "tag_001", "applicability": 5,
-                     "evidence": _evi(5, 5, 5)}],
-        "tag_002": [{"tag_id": "tag_002", "applicability": 3,
-                     "evidence": _evi(3, 3, 3)}],
-        "tag_003": [{"tag_id": "tag_003", "applicability": 3,
-                     "evidence": _evi(3, 3, 3)}],
-        "tag_004": [{"tag_id": "tag_004", "applicability": 3,
-                     "evidence": _evi(3, 3, 3)}],
-        "tag_005": [{"tag_id": "tag_005", "applicability": 5,
-                     "evidence": _evi(5, 5, 5)}],
-        "tag_006": [{"tag_id": "tag_006", "applicability": 3,
-                     "evidence": _evi(3, 3, 3)}],
+        "tag_001": [{"tag_id": "tag_001", "applicability": _app(5),
+                     "strengths": _evi(5, 5, 5)}],
+        "tag_002": [{"tag_id": "tag_002", "applicability": _app(3),
+                     "strengths": _evi(3, 3, 3)}],
+        "tag_003": [{"tag_id": "tag_003", "applicability": _app(3),
+                     "strengths": _evi(3, 3, 3)}],
+        "tag_004": [{"tag_id": "tag_004", "applicability": _app(3),
+                     "strengths": _evi(3, 3, 3)}],
+        "tag_005": [{"tag_id": "tag_005", "applicability": _app(5),
+                     "strengths": _evi(5, 5, 5)}],
+        "tag_006": [{"tag_id": "tag_006", "applicability": _app(3),
+                     "strengths": _evi(3, 3, 3)}],
     }
 
     class _BatchScriptedLLM:
@@ -881,21 +886,20 @@ def test_closed_produce_scores_and_selects_globally(session, content_fixture):
                        policy=GenerationPolicy(max_tags=1))
     responses = {
         "dir_genre": [
-            {"tag_id": "tag_001", "applicability": 3,
-             "evidence": _evi(5, 5, 5)},
-            {"tag_id": "tag_002", "applicability": 4,
-             "evidence": _evi(4, 4, 4)},
-            {"tag_id": "tag_003", "applicability": 5,
-             "evidence": _evi(2, 2, 2)},
+            {"tag_id": "tag_001", "applicability": _app(3),
+             "strengths": _evi(5, 5, 5)},
+            {"tag_id": "tag_002", "applicability": _app(4),
+             "strengths": _evi(4, 4, 4)},
+            {"tag_id": "tag_003", "applicability": _app(5),
+             "strengths": _evi(2, 2, 2)},
         ],
         "dir_mood": [
-            {"tag_id": "tag_004", "applicability": 4,
-             "evidence": _evi(3, 3, 3)},
-            {"tag_id": "tag_005", "applicability": 5,
-             "evidence": _evi(4, 4, 4, [{
-                 "scene_id": content_fixture.content.scenes[0].scene_id,
-                 "evidence": "场景摘要",
-             }])},
+            {"tag_id": "tag_004", "applicability": _app(4),
+             "strengths": _evi(3, 3, 3)},
+            {"tag_id": "tag_005", "applicability": _app(5),
+             "strengths": _evi(4, 4, 4, {
+                 content_fixture.content.scenes[0].scene_id: "场景摘要",
+             })},
         ],
     }
 
@@ -909,25 +913,25 @@ def test_closed_produce_scores_and_selects_globally(session, content_fixture):
 
     def _sf(item: dict) -> float:
         # v8：Sevi 为三模态融合分（默认权重 0.3/0.3/0.4）
-        sev = (0.3 * (item["evidence"]["content"]["evidence_strength"] - 1) / 4
-               + 0.3 * (item["evidence"]["scene"]["evidence_strength"] - 1) / 4
-               + 0.4 * (item["evidence"]["frame"]["evidence_strength"] - 1) / 4)
+        sev = (0.3 * (item["strengths"]["content"]["score"] - 1) / 4
+               + 0.3 * (item["strengths"]["scene"]["score"] - 1) / 4
+               + 0.4 * (item["strengths"]["frame"]["score"] - 1) / 4)
         return 0.2 * semb[item["tag_id"]] \
-            + 0.5 * (item["applicability"] - 1) / 4 + 0.3 * sev
+            + 0.5 * (item["applicability"]["score"] - 1) / 4 + 0.3 * sev
 
     # 门控 A≥4：tag_001（A=3）整条丢弃；两组各剩 tag_002/tag_003 与
     # tag_004/tag_005，全局 M=1 → 两组保底按 Sf 竞争，只留最高 1 条
     gated = [it for group in responses.values()
-             for it in group if it["applicability"] >= 4]
+             for it in group if it["applicability"]["score"] >= 4]
     winner = max(gated, key=_sf)
     assert [t.tag_id for t in out] == [winner["tag_id"]]
     assert len(out) == 1
     # Sf 与标签成对（relevance_score）；confidence 为三模态融合 Sevi
     assert out[0].relevance_score == pytest.approx(_sf(winner))
     assert out[0].confidence == pytest.approx(
-        0.3 * (winner["evidence"]["content"]["evidence_strength"] - 1) / 4
-        + 0.3 * (winner["evidence"]["scene"]["evidence_strength"] - 1) / 4
-        + 0.4 * (winner["evidence"]["frame"]["evidence_strength"] - 1) / 4)
+        0.3 * (winner["strengths"]["content"]["score"] - 1) / 4
+        + 0.3 * (winner["strengths"]["scene"]["score"] - 1) / 4
+        + 0.4 * (winner["strengths"]["frame"]["score"] - 1) / 4)
     # Sf 理论值域 [0.375, 1]：A=4 保底 0.5·0.75
     assert 0.375 <= out[0].relevance_score <= 1.0
     # 带场景 evidence 的判定完整落行（解析契约：scene_id → 场景时间轴展开）
@@ -951,21 +955,21 @@ def test_closed_produce_global_selection_rules(session, content_fixture):
                        policy=GenerationPolicy(max_tags=3))
     responses = {
         "dir_genre": [
-            {"tag_id": "tag_001", "applicability": 5,
-             "evidence": _evi(5, 5, 5)},  # 全场最高
-            {"tag_id": "tag_002", "applicability": 5,
-             "evidence": _evi(5, 5, 5)},  # 与 001 同 API 分，
+            {"tag_id": "tag_001", "applicability": _app(5),
+             "strengths": _evi(5, 5, 5)},  # 全场最高
+            {"tag_id": "tag_002", "applicability": _app(5),
+             "strengths": _evi(5, 5, 5)},  # 与 001 同 API 分，
             #  胜负取决于 Semb——不做假设，断言从镜像召回现算
-            {"tag_id": "tag_003", "applicability": 4,
-             "evidence": _evi(4, 4, 4)},  # 组内垫底
+            {"tag_id": "tag_003", "applicability": _app(4),
+             "strengths": _evi(4, 4, 4)},  # 组内垫底
         ],
         "dir_mood": [
             # 组代表候选 tag_004：A=4/三模态 4，但 dir_mood 只有它过门控，
             #  即使全局 Sf 低于 dir_genre 次高，组保底也必须保它
-            {"tag_id": "tag_004", "applicability": 4,
-             "evidence": _evi(4, 4, 4)},
-            {"tag_id": "tag_005", "applicability": 3,
-             "evidence": _evi(5, 5, 5)},  # 门控外：丢弃
+            {"tag_id": "tag_004", "applicability": _app(4),
+             "strengths": _evi(4, 4, 4)},
+            {"tag_id": "tag_005", "applicability": _app(3),
+             "strengths": _evi(5, 5, 5)},  # 门控外：丢弃
         ],
     }
     out = ClosedTagProducer().produce(spec,
@@ -976,20 +980,20 @@ def test_closed_produce_global_selection_rules(session, content_fixture):
     semb = {c.tag_id: c.score for c in candidates}
 
     def _sf(item: dict) -> float:
-        sev = (0.3 * (item["evidence"]["content"]["evidence_strength"] - 1) / 4
-               + 0.3 * (item["evidence"]["scene"]["evidence_strength"] - 1) / 4
-               + 0.4 * (item["evidence"]["frame"]["evidence_strength"] - 1) / 4)
+        sev = (0.3 * (item["strengths"]["content"]["score"] - 1) / 4
+               + 0.3 * (item["strengths"]["scene"]["score"] - 1) / 4
+               + 0.4 * (item["strengths"]["frame"]["score"] - 1) / 4)
         return (0.2 * semb[item["tag_id"]]
-                + 0.5 * (item["applicability"] - 1) / 4 + 0.3 * sev)
+                + 0.5 * (item["applicability"]["score"] - 1) / 4 + 0.3 * sev)
 
     gated = [it for g in responses.values() for it in g
-             if it["applicability"] >= 4]
+             if it["applicability"]["score"] >= 4]
     assert len(out) == 3
     # 低分组代表 tag_004 必在：组保底不受高分组次高挤压
     assert {t.tag_id for t in out} == {"tag_001", "tag_002", "tag_004"}
     # 另外两条 = dir_genre 的组最高与次高（本场景恰为组内 Sf 前二）
     genre_top2 = sorted(
-        (it for it in responses["dir_genre"] if it["applicability"] >= 4),
+        (it for it in responses["dir_genre"] if it["applicability"]["score"] >= 4),
         key=_sf, reverse=True)[:2]
     assert {t.tag_id for t in out} == {it["tag_id"] for it in genre_top2} | {"tag_004"}
     # 输出整体按 Sf 降序（入库行序 = 相关度降序口径）
@@ -997,9 +1001,9 @@ def test_closed_produce_global_selection_rules(session, content_fixture):
     assert scores == sorted(scores, reverse=True)
 
     def _sevi(item: dict) -> float:
-        return (0.3 * (item["evidence"]["content"]["evidence_strength"] - 1) / 4
-                + 0.3 * (item["evidence"]["scene"]["evidence_strength"] - 1) / 4
-                + 0.4 * (item["evidence"]["frame"]["evidence_strength"] - 1) / 4)
+        return (0.3 * (item["strengths"]["content"]["score"] - 1) / 4
+                + 0.3 * (item["strengths"]["scene"]["score"] - 1) / 4
+                + 0.4 * (item["strengths"]["frame"]["score"] - 1) / 4)
 
     for row in out:
         src = next(it for it in gated if it["tag_id"] == row.tag_id)
@@ -1015,10 +1019,10 @@ def test_closed_produce_groups_compete_when_exceeding_max(
     spec = _build_spec(session, content_fixture, run_id="r6",
                        policy=GenerationPolicy(max_tags=1))
     responses = {
-        "dir_genre": [{"tag_id": "tag_003", "applicability": 5,
-                       "evidence": _evi(1, 1, 1)}],
-        "dir_mood": [{"tag_id": "tag_004", "applicability": 5,
-                      "evidence": _evi(5, 5, 5)}],
+        "dir_genre": [{"tag_id": "tag_003", "applicability": _app(5),
+                       "strengths": _evi(1, 1, 1)}],
+        "dir_mood": [{"tag_id": "tag_004", "applicability": _app(5),
+                      "strengths": _evi(5, 5, 5)}],
     }
     out = ClosedTagProducer().produce(spec,
                                       _ScriptedLLM(responses), MOCK_EMBEDDER)
@@ -1037,17 +1041,17 @@ def test_closed_produce_fabricated_id_filtered_before_scoring(
     responses = {
         "dir_genre": [
             # 编造 id 给满分：若参与选择会抢走本组唯一保底名额
-            {"tag_id": "tag_fake", "applicability": 5,
-             "evidence": _evi(5, 5, 5)},
-            {"tag_id": "tag_001", "applicability": 4,
-             "evidence": _evi(4, 4, 4)},
+            {"tag_id": "tag_fake", "applicability": _app(5),
+             "strengths": _evi(5, 5, 5)},
+            {"tag_id": "tag_001", "applicability": _app(4),
+             "strengths": _evi(4, 4, 4)},
         ],
         "dir_mood": [
             # 越组引用（tag_001 属 dir_genre）：同样前置剔除，不重复入选
-            {"tag_id": "tag_001", "applicability": 5,
-             "evidence": _evi(5, 5, 5)},
-            {"tag_id": "tag_004", "applicability": 4,
-             "evidence": _evi(4, 4, 4)},
+            {"tag_id": "tag_001", "applicability": _app(5),
+             "strengths": _evi(5, 5, 5)},
+            {"tag_id": "tag_004", "applicability": _app(4),
+             "strengths": _evi(4, 4, 4)},
         ],
     }
     out = ClosedTagProducer().produce(spec,
@@ -1079,11 +1083,11 @@ def test_closed_produce_parse_retry_recovers(
                        policy=GenerationPolicy(max_tags=10))
     good = {
         "dir_genre": [
-            {"tag_id": "tag_001", "applicability": 4,
-             "evidence": _evi(4, 4, 4)}],
+            {"tag_id": "tag_001", "applicability": _app(4),
+             "strengths": _evi(4, 4, 4)}],
         "dir_mood": [
-            {"tag_id": "tag_004", "applicability": 4,
-             "evidence": _evi(4, 4, 4)}],
+            {"tag_id": "tag_004", "applicability": _app(4),
+             "strengths": _evi(4, 4, 4)}],
     }
     good_text = json.dumps({"tags": good["dir_genre"]}, ensure_ascii=False)
 
@@ -1107,7 +1111,7 @@ def test_closed_produce_parse_retry_recovers(
                 return LLMResponse(
                     content=json.dumps(
                         {"tags": [{"tag_id": "tag_001",
-                                   "evidence": _evi(5, 5, 5)}]},
+                                   "strengths": _evi(5, 5, 5)}]},
                         ensure_ascii=False),
                     usage={}, raw={}, ok=True)
             if "不符合契约" in messages[0]["content"]:
@@ -1158,7 +1162,7 @@ def test_closed_produce_parse_retry_exhaustion_raises(
                         lambda: Settings(closed_batch_size=50))
     spec = _build_spec(session, content_fixture, run_id="r12",
                        policy=GenerationPolicy(max_tags=10))
-    bad = {"tags": [{"tag_id": "tag_001", "evidence": _evi(5, 5, 5)}]}
+    bad = {"tags": [{"tag_id": "tag_001", "strengths": _evi(5, 5, 5)}]}
 
     class _AlwaysBadLLM(_ScriptedLLM):
         def __init__(self):
@@ -1183,7 +1187,7 @@ def test_closed_produce_parse_retry_exhaustion_raises(
     assert failed_dir in str(excinfo.value)
     # 错误消息含最后一次原始输出摘录（坏元素文本在内，可对账定位）
     assert "重试后仍解析失败" in str(excinfo.value)
-    assert "evidence_strength" in str(excinfo.value)
+    assert "applicability" in str(excinfo.value)
 
 
 def _seed_scoped_library() -> None:
@@ -1226,15 +1230,14 @@ def test_closed_produce_unmountable_dropped_before_selection(
     responses = {
         # 角色目录组头：全局最高分，老流程必占 M 名额后被丢弃
         "dir_char": [
-            {"tag_id": "tag_101", "applicability": 5,
-             "evidence": _evi(5, 5, 5, [{"scene_id": "scene_001",
-                                         "evidence": "主角孤胆"}])}],
+            {"tag_id": "tag_101", "applicability": _app(5),
+             "strengths": _evi(5, 5, 5, {"scene_001": "主角孤胆"})}],
         "dir_genre": [
-            {"tag_id": "tag_001", "applicability": 5,
-             "evidence": _evi(5, 5, 5)}],
+            {"tag_id": "tag_001", "applicability": _app(5),
+             "strengths": _evi(5, 5, 5)}],
         "dir_mood": [
-            {"tag_id": "tag_004", "applicability": 4,
-             "evidence": _evi(1, 1, 1)}],
+            {"tag_id": "tag_004", "applicability": _app(4),
+             "strengths": _evi(1, 1, 1)}],
     }
     trace = ProduceTrace()
     with caplog.at_level(logging.INFO, logger="tagplatform.services.generation.closed.producer"):
@@ -1277,12 +1280,11 @@ def test_closed_produce_unmountable_scene_unknown_evidence_backfills(
     responses = {
         # 全局最高分，但证据场景不存在 → 挂载不出 scene 挂载点
         "dir_scene": [
-            {"tag_id": "tag_201", "applicability": 5,
-             "evidence": _evi(5, 5, 5, [{"scene_id": "scene_999",
-                                         "evidence": "不存在的场景"}])}],
+            {"tag_id": "tag_201", "applicability": _app(5),
+             "strengths": _evi(5, 5, 5, {"scene_999": "不存在的场景"})}],
         "dir_genre": [
-            {"tag_id": "tag_001", "applicability": 4,
-             "evidence": _evi(1, 1, 1)}],
+            {"tag_id": "tag_001", "applicability": _app(4),
+             "strengths": _evi(1, 1, 1)}],
         "dir_mood": [],
     }
     out = ClosedTagProducer().produce(spec,
@@ -1290,6 +1292,83 @@ def test_closed_produce_unmountable_scene_unknown_evidence_backfills(
     # tag_201 前置淘汰，M=1 回填给 tag_001（老流程：tag_201 占位后丢弃 → 空）
     assert [t.tag_id for t in out] == ["tag_001"]
     assert out[0].target_type == "content"
+
+
+def test_closed_produce_ignores_unknown_scene_key(session, content_fixture,
+                                                  caplog):
+    """v4 evidences 场景 map 的未知键：warning + 跳过，任务不失败。
+
+    spec D1：map 键 = 正文中已有 scene_id（模型侧契约），真实输出可能
+    引用不存在场景——挂载层沿用忽略语义（warning + 跳过该证据）。content
+    scope 目录的挂载不依赖场景证据：标签照常产出，scene_999 证据不
+    出现在挂载 Evidence 列表。
+    """
+    import logging
+
+    _seed_library()
+    spec = _build_spec(session, content_fixture, run_id="r2",
+                       policy=GenerationPolicy(max_tags=10))
+    responses = {
+        "dir_genre": [
+            {"tag_id": "tag_001", "applicability": _app(5),
+             "strengths": _evi(5, 5, 5, {"scene_999": "不存在的场景"})},
+        ],
+        "dir_mood": [],
+    }
+    with caplog.at_level(logging.WARNING,
+                         logger="tagplatform.services.generation.closed.producer"):
+        out = ClosedTagProducer().produce(spec, _ScriptedLLM(responses),
+                                          MOCK_EMBEDDER)
+    # 任务不失败、标签照常产出（content scope 挂载不依赖场景证据）
+    assert [t.tag_id for t in out] == ["tag_001"]
+    # scene_999 证据不出现在挂载证据里（唯一键未知 → Evidence 列表为空）
+    assert out[0].evidence == []
+    assert any("引用未知场景" in r.message and "scene_999" in r.message
+               for r in caplog.records)
+
+
+def test_closed_produce_title_only_empty_evidence_maps(session,
+                                                       content_fixture,
+                                                       caplog):
+    """title-only 内容（无场景行）：三模态 evidences 皆空 map，产出正常。
+
+    v4 下 evidences 为场景键控 map——无场景行（title + 摘要、scenes 为
+    空）时 mock 端无键可挂、自然输出三模态空 map（D3 合法形态），producer
+    端挂载空证据照常出 content 行，无 warning 炸链。r2：哈希门必选中
+    tag_001（与 end-to-end 用例同 run_id），产出非空防假绿。
+    """
+    import logging
+
+    _seed_library()
+    content = content_fixture.model_copy(deep=True)
+    content.content.scenes = []  # title + 摘要，无场景行
+    spec = _build_spec(session, content, run_id="r2")
+    judgments: list[str] = []
+
+    class _RespSpyLLM(MOCK_LLM.__class__):
+        """记录判定批的原始输出文本（断言 mock 端 map 形态）。"""
+
+        def complete(self, messages, run_id):
+            resp = super().complete(messages, run_id)
+            if "## 候选标签" in str(messages[0]["content"]):
+                judgments.append(resp.content)
+            return resp
+
+    with caplog.at_level(logging.WARNING,
+                         logger="tagplatform.services.generation.closed.producer"):
+        out = ClosedTagProducer().produce(spec, _RespSpyLLM(), MOCK_EMBEDDER)
+    # 产出正常：r2 哈希门必选中 tag_001（与 end_to_end 用例同 run_id，非空
+    # 防假绿；同 run_id 下选中集合与有无场景行无关——哈希只掺 run_id+tag_id）
+    assert out and any(t.tag_id == "tag_001" for t in out)
+    # mock 三模态 evidences 皆为空 map（无场景行 → 无键可挂，D3 合法）
+    assert judgments
+    parsed = [it for text in judgments for it in parse_closed_output(text)]
+    assert parsed and all(
+        it["strengths"][m]["evidences"] == {}
+        for it in parsed for m in ("content", "scene", "frame"))
+    # 挂载证据为空、无 warning 炸链（无未知场景/解析失败告警）
+    assert all(t.evidence == [] for t in out)
+    assert not caplog.records
 
 
 def test_closed_produce_gate_drops_applicability_below_four(
@@ -1300,16 +1379,16 @@ def test_closed_produce_gate_drops_applicability_below_four(
                        policy=GenerationPolicy(max_tags=10))
     responses = {
         "dir_genre": [
-            {"tag_id": "tag_001", "applicability": 4,
-             "evidence": _evi(5, 5, 5)},
-            {"tag_id": "tag_002", "applicability": 3,
-             "evidence": _evi(5, 5, 5)},
+            {"tag_id": "tag_001", "applicability": _app(4),
+             "strengths": _evi(5, 5, 5)},
+            {"tag_id": "tag_002", "applicability": _app(3),
+             "strengths": _evi(5, 5, 5)},
         ],
         "dir_mood": [
-            {"tag_id": "tag_004", "applicability": 5,
-             "evidence": _evi(5, 5, 5)},
-            {"tag_id": "tag_005", "applicability": 1,
-             "evidence": _evi(5, 5, 5)},
+            {"tag_id": "tag_004", "applicability": _app(5),
+             "strengths": _evi(5, 5, 5)},
+            {"tag_id": "tag_005", "applicability": _app(1),
+             "strengths": _evi(5, 5, 5)},
         ],
     }
     out = ClosedTagProducer().produce(spec,
@@ -1334,18 +1413,18 @@ def test_closed_produce_dedups_repeated_judgments(session, content_fixture):
                        policy=GenerationPolicy(max_tags=10))
     responses = {
         "dir_genre": [
-            {"tag_id": "tag_001", "applicability": 4,
-             "evidence": _evi(4, 4, 4)},
+            {"tag_id": "tag_001", "applicability": _app(4),
+             "strengths": _evi(4, 4, 4)},
             # 同标签重复判定、分数更低 → 被去重
-            {"tag_id": "tag_001", "applicability": 4,
-             "evidence": _evi(2, 2, 2)},
+            {"tag_id": "tag_001", "applicability": _app(4),
+             "strengths": _evi(2, 2, 2)},
         ],
         "dir_mood": [
-            {"tag_id": "tag_004", "applicability": 4,
-             "evidence": _evi(4, 4, 4)},
+            {"tag_id": "tag_004", "applicability": _app(4),
+             "strengths": _evi(4, 4, 4)},
             # 同标签重复判定、分数更高 → 覆盖前一条
-            {"tag_id": "tag_004", "applicability": 5,
-             "evidence": _evi(5, 5, 5)},
+            {"tag_id": "tag_004", "applicability": _app(5),
+             "strengths": _evi(5, 5, 5)},
         ],
     }
     out = ClosedTagProducer().produce(spec,
@@ -1456,22 +1535,25 @@ def test_closed_without_library_raises(session, content_fixture):
         ClosedTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
 
 
-# ---- parse_closed_output：模式 A 契约校验（v8 嵌套三模态 evidence） ----
+# ---- parse_closed_output：模式 A 契约校验（v4 strengths 拍平 + evidences 场景 map） ----
 
 
-def _ev_dict(ec: int, es: int, ef: int,
-             entries: list[dict] | None = None) -> dict:
-    """与 _evi 同构的显式字面量（解析层测试不经过 _evi，避免同源假绿）。"""
-    entries = entries or []
+def _ev_dict(sc: int, ss: int, sf: int,
+             entries: dict[str, str] | None = None) -> dict:
+    """与 _evi 同构的显式字面量（解析层测试不经过 _evi，避免同源假绿）。
+
+    v4：三模态节各含 score 与 evidences 场景 map（sid → 证据文字，
+    entries 同进三模态节）；entries 缺省为空 map（D3：空 map 合法）。"""
+    entries = entries or {}
     return {
-        "content": {"evidence_strength": ec, "evidences": list(entries)},
-        "scene": {"evidence_strength": es, "evidences": list(entries)},
-        "frame": {"evidence_strength": ef, "evidences": list(entries)},
+        "content": {"score": sc, "evidences": dict(entries)},
+        "scene": {"score": ss, "evidences": dict(entries)},
+        "frame": {"score": sf, "evidences": dict(entries)},
     }
 
 
 def test_parse_closed_keyed_contract():
-    """v3 键控契约：合法 = 顶层恰含 "tags" 键的对象、值为数组。
+    """键控契约：合法 = 顶层恰含 "tags" 键的对象、值为数组（v3 起不变）。
 
     2026-12-11 评测实锤（run-20261211-120540-0ce3）：json_object 模式下
     端点退化返回裸 {}（123/980），旧解析把「无键空对象」容忍为「未选中
@@ -1480,8 +1562,9 @@ def test_parse_closed_keyed_contract():
     LLMParseError → v7 重试 → 持续失败任务响亮失败。
     """
     good = json.dumps({"tags": [
-        {"tag_id": "tag_001", "applicability": 5,
-         "evidence": _ev_dict(4, 4, 4)}]}, ensure_ascii=False)
+        {"tag_id": "tag_001",
+         "applicability": {"score": 5, "reason": "高度符合标签定义"},
+         "strengths": _ev_dict(4, 4, 4)}]}, ensure_ascii=False)
     items = parse_closed_output(good)
     assert items[0]["tag_id"] == "tag_001"
     # 空选择 = 合法零判定（本批所有候选均不适用）
@@ -1508,7 +1591,8 @@ def test_parse_closed_keyed_contract():
     # 单判定对象直返（历史 79/980）→ 拒绝
     with pytest.raises(LLMParseError):
         parse_closed_output(json.dumps(
-            {"tag_id": "x", "applicability": 4, "evidence": _ev_dict(4, 4, 4)}))
+            {"tag_id": "x", "applicability": {"score": 4, "reason": "r"},
+             "strengths": _ev_dict(4, 4, 4)}))
 
 
 def test_parse_closed_rejects_duplicate_key_merge():
@@ -1516,32 +1600,91 @@ def test_parse_closed_rejects_duplicate_key_merge():
 
     run-20261212-100914-a02b 实锤：json_object 模式下 Qwen 偶发把多个
     标签块挤进 tags 数组的**同一个元素**——同一对象内重复出现
-    "tag_id"/"applicability"/"evidence" 键。json.loads 默认保留最后一个键，
-    产物恰好是合法单标签 → v3 校验放行 → 静默吞判定：该 run 50/300 批次
+    "tag_id"/"applicability"/"strengths" 键。json.loads 默认保留最后一个键，
+    产物恰好是合法单标签 → 校验放行 → 静默吞判定：该 run 50/300 批次
     受影响、624 个判定只剩 525（被吞的 99 个 gt≥0.2 命中率 67% 还高于留下
-    的 59%）。重复键须抛 LLMParseError → v7 重试链重调。
+    的 59%）。重复键须抛 LLMParseError → v7 重试链重调。v4 起钩子天然
+    保护 evidences 场景 map 的 scene 键（同对象重复键同一把尺子）。
     """
     # 生产形态：两个标签块的键拼进同一个对象（合法 JSON、键重复）
-    merged = ('{"tags": [{"tag_id": "1020", "applicability": 4, '
-              '"evidence": ' + json.dumps(_ev_dict(5, 5, 4)) + '}, '
-              '"tag_id": "529", "applicability": 3, '
-              '"evidence": ' + json.dumps(_ev_dict(3, 3, 3)) + '}]}')
+    merged = ('{"tags": [{"tag_id": "1020", "applicability": '
+              '{"score": 4, "reason": "符合"}, '
+              '"strengths": ' + json.dumps(_ev_dict(5, 5, 4)) + '}, '
+              '"tag_id": "529", "applicability": '
+              '{"score": 3, "reason": "略符合"}, '
+              '"strengths": ' + json.dumps(_ev_dict(3, 3, 3)) + '}]}')
     with pytest.raises(LLMParseError):
         parse_closed_output(merged)
     # 嵌套层重复键（模态节内）同一把尺子拒绝
-    nested = ('{"tags": [{"tag_id": "x", "applicability": 4, "evidence": '
-              '{"content": {"evidence_strength": 4, "evidence_strength": 5, '
-              '"evidences": []}, "scene": {"evidence_strength": 4, '
-              '"evidences": []}, "frame": {"evidence_strength": 4, '
-              '"evidences": []}}}]}')
+    nested = ('{"tags": [{"tag_id": "x", "applicability": '
+              '{"score": 4, "reason": "r"}, "strengths": '
+              '{"content": {"score": 4, "score": 5, "evidences": {}}, '
+              '"scene": {"score": 4, "evidences": {}}, '
+              '"frame": {"score": 4, "evidences": {}}}]}]}')
     with pytest.raises(LLMParseError):
         parse_closed_output(nested)
+    # evidences 场景 map 内重复 scene 键（v4 新落网点）同样拒绝
+    dup_scene = ('{"tags": [{"tag_id": "x", "applicability": '
+                 '{"score": 4, "reason": "r"}, "strengths": '
+                 '{"content": {"score": 4, "evidences": '
+                 '{"scene_001": "a", "scene_001": "b"}}, '
+                 '"scene": {"score": 4, "evidences": {}}, '
+                 '"frame": {"score": 4, "evidences": {}}}]}]}')
+    with pytest.raises(LLMParseError):
+        parse_closed_output(dup_scene)
+    # 顶层重复 tags 键同样拒绝（v4 模板排他语义的解析侧防线）
+    with pytest.raises(LLMParseError):
+        parse_closed_output('{"tags": [], "tags": []}')
     # 正常多标签（各自独立数组元素、无重复键）不受影响
     fine = json.dumps({"tags": [
-        {"tag_id": "1020", "applicability": 4, "evidence": _ev_dict(5, 5, 4)},
-        {"tag_id": "529", "applicability": 3, "evidence": _ev_dict(3, 3, 3)},
+        {"tag_id": "1020", "applicability": {"score": 4, "reason": "符合"},
+         "strengths": _ev_dict(5, 5, 4)},
+        {"tag_id": "529", "applicability": {"score": 3, "reason": "略符合"},
+         "strengths": _ev_dict(3, 3, 3)},
     ]}, ensure_ascii=False)
     assert len(parse_closed_output(fine)) == 2
+
+
+def test_parse_closed_rejects_v3_shape():
+    """v4 起旧形态一律拒绝（spec §5 左列）：三处宽容兜底随结构删除（D5）。
+
+    - 嵌套 evidence 对象（三模态节各含 evidence_strength + evidences 数组）
+      → 缺 strengths 键拒绝；
+    - 元素级 evidences 别名（值为 dict 的旧键名漂移兜底形态）→ 同样拒绝；
+    - 节级单数 evidence 键（数组别名兜底形态）→ 缺 evidences 键拒绝。
+    """
+    # v3 完整形态（spec §5 表左列）
+    v3 = json.dumps({"tags": [
+        {"tag_id": "529", "applicability": 4,
+         "evidence": {
+             "content": {"evidence_strength": 4,
+                         "evidences": [{"scene_id": "scene_002",
+                                        "evidence": "剧情级证据文字"}]},
+             "scene": {"evidence_strength": 5,
+                       "evidences": [{"scene_id": "scene_004",
+                                      "evidence": "场景级证据文字"}]},
+             "frame": {"evidence_strength": 4,
+                       "evidences": [{"scene_id": "scene_007",
+                                      "evidence": "画面级证据文字"}]},
+         }}]}, ensure_ascii=False)
+    with pytest.raises(LLMParseError, match="缺少键"):
+        parse_closed_output(v3)
+    # 元素级 evidences 别名（值 = v3 嵌套对象）：v4 无此兜底
+    with pytest.raises(LLMParseError):
+        parse_closed_output(json.dumps({"tags": [
+            {"tag_id": "8", "applicability": {"score": 4, "reason": "r"},
+             "evidences": _ev_dict(4, 4, 4)}]}, ensure_ascii=False))
+    # 节级单数 evidence 键（v3 数组别名）：v4 无此兜底
+    with pytest.raises(LLMParseError):
+        parse_closed_output(json.dumps({"tags": [
+            {"tag_id": "9", "applicability": {"score": 3, "reason": "r"},
+             "strengths": {
+                 "content": {"score": 4,
+                             "evidence": [{"scene_id": "scene_054",
+                                           "evidence": "马头威胁"}]},
+                 "scene": {"score": 4, "evidences": {}},
+                 "frame": {"score": 4, "evidences": {}},
+             }}]}, ensure_ascii=False))
 
 
 def test_parse_closed_bad_structure():
@@ -1552,48 +1695,80 @@ def test_parse_closed_bad_structure():
             {"tag_id": "x"}]}))  # 缺键
     with pytest.raises(LLMParseError):
         parse_closed_output(json.dumps({"tags": [
-            {"tag_id": "x", "applicability": 6,
-             "evidence": _ev_dict(4, 4, 4)}]}))  # applicability 越界
+            {"tag_id": "x", "strengths": _ev_dict(4, 4, 4)}]}))  # 缺 applicability
     with pytest.raises(LLMParseError):
         parse_closed_output(json.dumps({"tags": [
-            {"tag_id": "x", "applicability": 4.5,
-             "evidence": _ev_dict(4, 4, 4)}]}))  # 非整数
+            {"tag_id": "x", "applicability": {"score": 6, "reason": "r"},
+             "strengths": _ev_dict(4, 4, 4)}]}))  # applicability.score 越界
+    with pytest.raises(LLMParseError):
+        parse_closed_output(json.dumps({"tags": [
+            {"tag_id": "x", "applicability": {"score": 4.5, "reason": "r"},
+             "strengths": _ev_dict(4, 4, 4)}]}))  # score 非整数
+    with pytest.raises(LLMParseError):
+        parse_closed_output(json.dumps({"tags": [
+            {"tag_id": "x", "applicability": {"score": True, "reason": "r"},
+             "strengths": _ev_dict(4, 4, 4)}]}))  # score 为 bool（int 子类）
+    with pytest.raises(LLMParseError):
+        parse_closed_output(json.dumps({"tags": [
+            {"tag_id": "x", "applicability": {"score": 4},
+             "strengths": _ev_dict(4, 4, 4)}]}))  # applicability 缺 reason
+    with pytest.raises(LLMParseError):
+        parse_closed_output(json.dumps({"tags": [
+            {"tag_id": "x", "applicability": {"score": 4, "reason": "  "},
+             "strengths": _ev_dict(4, 4, 4)}]}))  # reason strip 后为空
     with pytest.raises(LLMParseError):
         parse_closed_output(json.dumps({"tags": [
             {"tag_id": "x", "applicability": 4,
-             "evidence": _ev_dict(4, 6, 4)}]}))  # 模态分越界
+             "strengths": _ev_dict(4, 4, 4)}]}))  # applicability 非对象
     with pytest.raises(LLMParseError):
         parse_closed_output(json.dumps({"tags": [
-            {"tag_id": "x", "applicability": 4,
-             "evidence": {"content": {"evidence_strength": 4,
-                                      "evidences": []},
-                          # 缺 frame 模态节
-                          "scene": {"evidence_strength": 4,
-                                    "evidences": []}}}]}))
+            {"tag_id": "x", "applicability": {"score": 4, "reason": "r"},
+             "strengths": _ev_dict(4, 6, 4)}]}))  # 模态分越界
     with pytest.raises(LLMParseError):
         parse_closed_output(json.dumps({"tags": [
-            {"tag_id": "x", "applicability": 4,
-             "evidence": _ev_dict(4, 4, 4, [
-                 {"scene_id": "s1"}])},
-        ]}, ensure_ascii=False))  # 证据条目缺 evidence 键
+            {"tag_id": "x", "applicability": {"score": 4, "reason": "r"},
+             "strengths": {"content": {"score": 4, "evidences": {}},
+                           # 缺 frame 模态节
+                           "scene": {"score": 4, "evidences": {}}}}]}))
+    with pytest.raises(LLMParseError):
+        # evidences 非对象（v3 数组形态）→ 拒绝
+        parse_closed_output(json.dumps({"tags": [
+            {"tag_id": "x", "applicability": {"score": 4, "reason": "r"},
+             "strengths": {
+                 "content": {"score": 4, "evidences": [
+                     {"scene_id": "s1", "evidence": "数组形态"}]},
+                 "scene": {"score": 4, "evidences": {}},
+                 "frame": {"score": 4, "evidences": {}}}}]},
+            ensure_ascii=False))
+    with pytest.raises(LLMParseError):
+        # map 值空串（strip 后非空）
+        parse_closed_output(json.dumps({"tags": [
+            {"tag_id": "x", "applicability": {"score": 4, "reason": "r"},
+             "strengths": _ev_dict(4, 4, 4, {"scene_001": "  "})},
+        ]}, ensure_ascii=False))
+    with pytest.raises(LLMParseError):
+        # map 键空串
+        parse_closed_output(json.dumps({"tags": [
+            {"tag_id": "x", "applicability": {"score": 4, "reason": "r"},
+             "strengths": _ev_dict(4, 4, 4, {"": "证据文字"})},
+        ]}, ensure_ascii=False))
     with pytest.raises(LLMParseError):
         parse_closed_output("not json at all")  # 非 JSON 文本
 
 
 def test_parse_closed_happy_path():
     items = parse_closed_output(json.dumps({"tags": [
-        {"tag_id": "tag_001", "applicability": 5,
-         "evidence": _ev_dict(4, 4, 4, [{"scene_id": "s1",
-                                         "evidence": "开场悬念"}])},
-        # 边界值 [1,5] 双侧含端点
-        {"tag_id": "tag_002", "applicability": 1,
-         "evidence": _ev_dict(1, 1, 1)},
+        {"tag_id": "tag_001", "applicability": {"score": 5, "reason": "高度符合"},
+         "strengths": _ev_dict(4, 4, 4, {"scene_001": "开场悬念"})},
+        # 边界值 [1,5] 双侧含端点；空 evidences map 合法（D3）
+        {"tag_id": "tag_002", "applicability": {"score": 1, "reason": "基本不符"},
+         "strengths": _ev_dict(1, 1, 1)},
     ]}, ensure_ascii=False))
     assert items[0]["tag_id"] == "tag_001"
-    assert (items[0]["evidence"]["content"]["evidences"][0]["scene_id"]
-            == "s1")
-    assert items[1]["applicability"] == 1
-    assert items[1]["evidence"]["frame"]["evidence_strength"] == 1
+    assert (items[0]["strengths"]["content"]["evidences"]["scene_001"]
+            == "开场悬念")
+    assert items[1]["applicability"]["score"] == 1
+    assert items[1]["strengths"]["frame"]["score"] == 1
 
 
 def test_parse_closed_strips_markdown_code_fence():
@@ -1602,9 +1777,8 @@ def test_parse_closed_strips_markdown_code_fence():
     # "Expecting value: line 1 column 1 (char 0)" → 任务失败。
     # 围栏出现与否随采样波动（同 payload 上一次裸 JSON、这一次带围栏）。
     body = json.dumps({"tags": [
-        {"tag_id": "tag_001", "applicability": 5,
-         "evidence": _ev_dict(4, 4, 4, [{"scene_id": "s1",
-                                         "evidence": "开场悬念"}])},
+        {"tag_id": "tag_001", "applicability": {"score": 5, "reason": "高度符合"},
+         "strengths": _ev_dict(4, 4, 4, {"scene_001": "开场悬念"})},
     ]}, ensure_ascii=False)
     fenced = f"```json\n{body}\n```"
     assert parse_closed_output(fenced)[0]["tag_id"] == "tag_001"
@@ -1616,114 +1790,16 @@ def test_parse_closed_strips_markdown_code_fence():
     assert parse_closed_output(padded)[0]["tag_id"] == "tag_001"
 
 
-def test_parse_closed_drops_bare_string_evidence_entries():
-    # 728 批次全量重放实锤（2026-11-20，147.3 vLLM 温度 0）：725 过 2 挂，
-    # 唯一 parse 失败模式 = 模型在 evidences 数组里插裸 scene_id 字符串
-    # （紧跟一条已描述过同场景的对象，重复引用的畸形产物）。旧契约整条
-    # 抛错 → 21 分钟的 728 调用任务全军覆没。非对象证据项降级为丢弃，
-    # 与 runner 对未知 scene_id 证据的忽略语义一致。
-    items = parse_closed_output(json.dumps({"tags": [
-        {"tag_id": "452", "applicability": 5,
-         "evidence": _ev_dict(5, 5, 5, [
-             {"scene_id": "scene_001", "evidence": "黑白转彩色"},
-             "scene_002",
-             {"scene_id": "scene_002", "evidence": "魔幻国度"},
-         ])},
-    ]}, ensure_ascii=False))
-    assert items[0]["tag_id"] == "452"
-    # 畸形裸字符串在三个模态节里各丢一条，每节留 2 条
-    for modality in ("content", "scene", "frame"):
-        assert len(items[0]["evidence"][modality]["evidences"]) == 2
-        assert (items[0]["evidence"][modality]["evidences"][1]["scene_id"]
-                == "scene_002")
-    # 全部证据都被丢弃时项仍合法（evidences 空数组本就是合法契约）
-    items2 = parse_closed_output(json.dumps({"tags": [
-        {"tag_id": "709", "applicability": 1,
-         "evidence": _ev_dict(5, 5, 5, ["scene_001", "scene_002"])}]},
-        ensure_ascii=False))
-    assert all(items2[0]["evidence"][m]["evidences"] == []
-               for m in ("content", "scene", "frame"))
-
-
-def test_parse_closed_evidence_key_singular_alias():
-    # 闭环评测首跑实锤（2026-11-20，147.3 vLLM 温度 0 + no-think）：模型
-    # 偶发把模态节的证据数组键写成单数 evidence（与内层证据条目键
-    # evidence 同名，一字之差），报「缺少键: ['evidences']」。值为列表
-    # 时按别名归一为 evidences（v8：顶层单数 evidence 是嵌套对象本身）。
-    items = parse_closed_output(json.dumps({"tags": [
-        {"tag_id": "619", "applicability": 2,
-         "evidence": {
-             "content": {"evidence_strength": 4,
-                         "evidence": [{"scene_id": "scene_054",
-                                       "evidence": "马头威胁"}]},
-             "scene": {"evidence_strength": 4,
-                       "evidence": [{"scene_id": "scene_148",
-                                     "evidence": "收费站伏击"}]},
-             "frame": {"evidence_strength": 4,
-                       "evidence": [{"scene_id": "scene_054",
-                                     "evidence": "关键帧佐证"}]},
-         }},
-    ]}, ensure_ascii=False))
-    assert items[0]["tag_id"] == "619"
-    for modality, sid in (("content", "scene_054"), ("scene", "scene_148"),
-                          ("frame", "scene_054")):
-        assert (items[0]["evidence"][modality]["evidences"][0]["scene_id"]
-                == sid)
-    # 模态节内两键并存时 evidences 优先，别名值不覆盖
-    both = parse_closed_output(json.dumps({"tags": [
-        {"tag_id": "9", "applicability": 3,
-         "evidence": {
-             "content": {"evidence_strength": 3,
-                         "evidence": [{"scene_id": "scene_999",
-                                       "evidence": "不应被采用"}],
-                         "evidences": [{"scene_id": "scene_001",
-                                        "evidence": "正主"}]},
-             "scene": {"evidence_strength": 3, "evidences": []},
-             "frame": {"evidence_strength": 3, "evidences": []},
-         }},
-    ]}, ensure_ascii=False))
-    assert (both[0]["evidence"]["content"]["evidences"][0]["scene_id"]
-            == "scene_001")
-
-
-def test_parse_closed_evidence_alias_stays_strict_for_non_list():
-    # 别名仅容忍「值为列表」的键名漂移；模态节内单数键值是字符串等非
-    # 列表形态仍按缺 evidences 键严格拒绝，不给畸形数据开口子。
-    with pytest.raises(LLMParseError, match="缺少键"):
-        parse_closed_output(json.dumps({"tags": [
-            {"tag_id": "x", "applicability": 4,
-             "evidence": {
-                 "content": {"evidence_strength": 4,
-                             "evidence": "一段文字"},
-                 "scene": {"evidence_strength": 4, "evidences": []},
-                 "frame": {"evidence_strength": 4, "evidences": []},
-             }},
-        ]}, ensure_ascii=False))
-    # 别名路径下证据条目里的裸字符串沿用 PR#25 丢弃语义
-    items = parse_closed_output(json.dumps({"tags": [
-        {"tag_id": "7", "applicability": 3,
-         "evidence": {
-             "content": {"evidence_strength": 3, "evidences": [
-                 {"scene_id": "scene_001", "evidence": "实锤"}]},
-             "scene": {"evidence_strength": 3, "evidence": [
-                 "scene_001",
-                 {"scene_id": "scene_002", "evidence": "实锤"}]},
-             "frame": {"evidence_strength": 3, "evidences": []},
-         }},
-    ]}, ensure_ascii=False))
-    assert (items[0]["evidence"]["scene"]["evidences"][0]["scene_id"]
-            == "scene_002")
-
-
 def test_parse_closed_rejects_non_tags_wrapper_keys():
-    """v3 键控契约：单键包装仅认 "tags"——其他键名一律拒绝。
+    """键控契约：单键包装仅认 "tags"——其他键名一律拒绝。
 
     2026-12-11 前的线上实测键名漂移五态：tags 543 / selected_tags 220 /
     results 10 / result 3 / selected 1（980 批）；契约显式写明键名后收敛
     为 tags 唯一，漂移形态落 LLMParseError → v7 重试（提示含键名纠正）。
     """
-    item = {"tag_id": "tag_001", "applicability": 4,
-            "evidence": _ev_dict(4, 4, 4)}
+    item = {"tag_id": "tag_001",
+            "applicability": {"score": 4, "reason": "符合"},
+            "strengths": _ev_dict(4, 4, 4)}
     items = parse_closed_output(json.dumps({"tags": [item]}, ensure_ascii=False))
     assert items == [item]
     with pytest.raises(LLMParseError):
@@ -1737,25 +1813,13 @@ def test_parse_closed_rejects_non_tags_wrapper_keys():
                                        ensure_ascii=False))  # 多键
 
 
-def test_parse_closed_evidences_key_alias_dict_value():
-    """旧顶层键名 evidences 挂新嵌套结构（值为 dict）→ 归一为 evidence。"""
-    items = parse_closed_output(json.dumps({"tags": [
-        {"tag_id": "8", "applicability": 4,
-         "evidences": _ev_dict(4, 4, 4, [{"scene_id": "scene_001",
-                                          "evidence": "旧键名"}])},
-    ]}, ensure_ascii=False))
-    assert items[0]["tag_id"] == "8"
-    assert (items[0]["evidence"]["frame"]["evidences"][0]["evidence"]
-            == "旧键名")
-
-
 def test_parse_closed_flat_format_rejected():
     """旧扁平四键输出（顶层 evidence_strength/evidences 列表）→ 严格
-    报错触发重试：新契约下顶层必须有嵌套 evidence 对象；打分口径已变，
+    报错触发重试：v4 契约下顶层必须有 strengths 对象；打分口径已变，
     静默放行旧格式会按缺键崩溃或算错融合 Sevi。"""
     with pytest.raises(LLMParseError, match="缺少键"):
         parse_closed_output(json.dumps({"tags": [
-            {"tag_id": "x", "applicability": 4,
+            {"tag_id": "x", "applicability": {"score": 4, "reason": "r"},
              "evidence_strength": 4, "evidences": []},
         ]}, ensure_ascii=False))
 
@@ -1850,12 +1914,12 @@ def test_resolve_frame_parts_budget_tie_and_frameless(
 def test_parse_closed_int_tag_id_normalized():
     """嵌套容忍钉住：数字型 tag_id（LLM 常把 571 返回为 int）自动转 str。
 
-    spec 裁决：顶层形态严格化的同时，嵌套层既有容忍（int tag_id 转换、
-    evidences 键名别名）显式保留——本钉防止未来重构静默删除该转换。
+    spec 裁决：顶层形态严格化的同时，嵌套层既有容忍（int tag_id 转换）
+    显式保留——本钉防止未来重构静默删除该转换。
     """
     items = parse_closed_output(json.dumps({"tags": [
-        {"tag_id": 571, "applicability": 4,
-         "evidence": _ev_dict(4, 4, 4)}]}))
+        {"tag_id": 571, "applicability": {"score": 4, "reason": "r"},
+         "strengths": _ev_dict(4, 4, 4)}]}))
     assert items[0]["tag_id"] == "571" and isinstance(items[0]["tag_id"], str)
 
 
@@ -1896,25 +1960,88 @@ def test_closed_produce_empty_selection_no_retry(
 
 
 def test_closed_template_tags_contract():
-    """模板 v3 输出契约文案钉住：prompt/hint/parse 三方同口径键控。
+    """模板 v4 输出契约文案钉住：prompt/hint/parse 三方同口径键控。
 
-    模板声明恰含 "tags" 键的对象形态与空选择语义（字面花括号按白名单
-    纪律 {{ }} 双写转义，断言钉**渲染后**文本——模型实际看到的那份）；
-    重试提示描述同一契约（templates.py 既有注释：解析端与重试描述两侧
-    必须同改）。
+    v4 配套（spec 2026-12-13 §4）：模板内嵌双标签完整示例（演示元素
+    边界与输出止于一个 tags 数组——型 1 边界滑倒/型 2 尾随第二个 tags
+    键的 prompt 解药）、空选择二选一排他表述与每模态 evidences 键上限。
+    字面花括号按白名单纪律 {{ }} 双写转义，断言钉**渲染后**文本——模型
+    实际看到的那份；重试提示描述同一契约（templates.py 既有注释：解析
+    端与重试描述两侧必须同改）。
     """
     from tagplatform.capabilities.prompts import render_prompt
     from tagplatform.capabilities.prompts.templates import (
         CLOSED_RETRY_HINT, CLOSED_TEMPLATE_TEXT)
     rendered = render_prompt(CLOSED_TEMPLATE_TEXT, content="正文")
-    assert '只输出 JSON 对象 {"tags": [...]}' in rendered
-    assert '{"tags": []}' in rendered  # 空选择语义
-    assert '"tags"' in CLOSED_RETRY_HINT
+    # v4 键名在场（示例 JSON 键形）：strengths 拍平 + evidences 场景 map；
+    # 双标签示例在场（恰两处 "tag_id"）且演示空 evidences 对象
+    assert '"strengths"' in rendered and '"evidences"' in rendered
+    assert rendered.count('"tag_id"') == 2
+    assert '{}' in rendered
+    # 空选择二选一排他表述（型 2 解药）与证据键上限（D7）
+    assert '二选一' in rendered
+    assert '不要在输出末尾追加第二个 tags 键' in rendered
+    assert '至多' in rendered and '3 个键' in rendered
+    assert '{"tags": []}' in rendered  # 二选一的空选择支
+    # 重试提示 v4 同口径：新键名 + 二选一句；v3.1 独立元素句保留
+    # （合并形态实锤 run-20261212-100914-a02b，重试提示须明说独立元素）
+    assert 'strengths' in CLOSED_RETRY_HINT
     assert '恰含 "tags" 键' in CLOSED_RETRY_HINT
-    # v3.1 重复键合并形态（run-20261212-100914-a02b）：重试提示须明说
-    # 每个标签是独立数组元素，否则重调仍可能合并
     assert '独立' in CLOSED_RETRY_HINT and '重复' in CLOSED_RETRY_HINT
-    assert int(ClosedTagProducer.prompt_version) == 3
+    assert '二选一' in CLOSED_RETRY_HINT
+    assert int(ClosedTagProducer.prompt_version) == 4
+
+
+def test_closed_template_example_parses():
+    """守卫：模板内嵌双标签示例与 v4 契约逐键一致（防手工转义括号数错）。
+
+    render_prompt 是 str.format 语义——示例 JSON 的每个字面花括号都必须
+    源码双写 {{ }}，手工转录数错一个即渲染出非法示例、模型照抄即全线
+    LLMParseError。本测试把「示例逐键合法」变成机器保证：从渲染后文本
+    的「输出示例」标记之后截出完整 JSON 子串（括号配平扫描，进字符串
+    状态跳过引号内字符；标记行文案自含 }， { 边界演示——非 JSON 的
+    配平候选跳过，取第一个解析为 JSON 对象的子串），交
+    parse_closed_output 以与真实输出同一把尺子校验。
+    """
+    from tagplatform.capabilities.prompts import render_prompt
+    from tagplatform.capabilities.prompts.templates import CLOSED_TEMPLATE_TEXT
+
+    def extract_example(marker: str) -> str:
+        """标记之后第一个可配平且解析为 JSON 对象的花括号子串。"""
+        begin = rendered.index(marker) + len(marker)
+        for start, ch in enumerate(rendered):
+            if ch != "{" or start < begin:
+                continue
+            depth, in_str, escape = 0, False, False
+            for i in range(start, len(rendered)):
+                c = rendered[i]
+                if in_str:
+                    if escape:
+                        escape = False
+                    elif c == "\\":
+                        escape = True
+                    elif c == '"':
+                        in_str = False
+                elif c == '"':
+                    in_str = True
+                elif c == "{":
+                    depth += 1
+                elif c == "}":
+                    depth -= 1
+                    if depth == 0:
+                        try:
+                            candidate = rendered[start:i + 1]
+                            if isinstance(json.loads(candidate), dict):
+                                return candidate
+                        except json.JSONDecodeError:
+                            pass
+                        break  # 配平但非 JSON 对象（文案花括号）→ 下一候选
+            # depth 未归零（未闭合）→ 换下一个 { 候选
+        raise AssertionError(f"「{marker}」之后截不到可解析的 JSON 示例")
+
+    rendered = render_prompt(CLOSED_TEMPLATE_TEXT, content="正文")
+    items = parse_closed_output(extract_example("输出示例"))
+    assert len(items) == 2  # 双标签示例：恰好两个独立元素
 
 
 # ---------------------------------------------------------------- 管线追踪（funnel trace）
@@ -1957,14 +2084,14 @@ def test_produce_trace_full_funnel(session, content_fixture, monkeypatch):
                        policy=GenerationPolicy(max_tags=1))
     responses = {
         "dir_genre": [
-            {"tag_id": "tag_001", "applicability": 5,
-             "evidence": _evi(5, 5, 5)},   # 组内最高 → kept
-            {"tag_id": "tag_004", "applicability": 5,
-             "evidence": _evi(1, 1, 1)},   # 可挂载但名额被截 → m_cap
-            {"tag_id": "tag_002", "applicability": 3,
-             "evidence": _evi(3, 3, 3)},   # 门控不过 → gate
-            {"tag_id": "tag_999", "applicability": 5,
-             "evidence": _evi(5, 5, 5)},   # 编造 id → fabricated
+            {"tag_id": "tag_001", "applicability": _app(5),
+             "strengths": _evi(5, 5, 5)},   # 组内最高 → kept
+            {"tag_id": "tag_004", "applicability": _app(5),
+             "strengths": _evi(1, 1, 1)},   # 可挂载但名额被截 → m_cap
+            {"tag_id": "tag_002", "applicability": _app(3),
+             "strengths": _evi(3, 3, 3)},   # 门控不过 → gate
+            {"tag_id": "tag_999", "applicability": _app(5),
+             "strengths": _evi(5, 5, 5)},   # 编造 id → fabricated
         ],  # tag_003 刻意不提 → unmentioned
     }
     trace = ProduceTrace()
@@ -1998,16 +2125,16 @@ def test_produce_trace_none_matches_no_trace(session, content_fixture,
                        policy=GenerationPolicy(max_tags=5))
     responses = {
         "dir_genre": [
-            {"tag_id": "tag_001", "applicability": 5,
-             "evidence": _evi(5, 5, 5)},
-            {"tag_id": "tag_fake", "applicability": 5,
-             "evidence": _evi(5, 5, 5)},  # 编造 id：采集路径也要走过
-            {"tag_id": "tag_002", "applicability": 3,
-             "evidence": _evi(3, 3, 3)},  # 门控丢弃
+            {"tag_id": "tag_001", "applicability": _app(5),
+             "strengths": _evi(5, 5, 5)},
+            {"tag_id": "tag_fake", "applicability": _app(5),
+             "strengths": _evi(5, 5, 5)},  # 编造 id：采集路径也要走过
+            {"tag_id": "tag_002", "applicability": _app(3),
+             "strengths": _evi(3, 3, 3)},  # 门控丢弃
         ],
         "dir_mood": [
-            {"tag_id": "tag_004", "applicability": 4,
-             "evidence": _evi(1, 1, 1)},
+            {"tag_id": "tag_004", "applicability": _app(4),
+             "strengths": _evi(1, 1, 1)},
         ],
     }
     llm = _ScriptedLLM(responses)
@@ -2167,10 +2294,10 @@ def test_generate_leg_rescues_missed_candidate(session, content_fixture,
     assert {c.tag_id for c in vector_leg} == {"tag_001", "tag_002"}
 
     responses = {
-        "dir_genre": [{"tag_id": "tag_001", "applicability": 5,
-                       "evidence": _evi(5, 5, 5)}],
-        "dir_mood": [{"tag_id": "tag_006", "applicability": 5,
-                      "evidence": _evi(5, 5, 5)}],
+        "dir_genre": [{"tag_id": "tag_001", "applicability": _app(5),
+                       "strengths": _evi(5, 5, 5)}],
+        "dir_mood": [{"tag_id": "tag_006", "applicability": _app(5),
+                      "strengths": _evi(5, 5, 5)}],
     }
     llm = _GenScriptedLLM(responses, gen_tone="")
     trace = ProduceTrace()
@@ -2221,10 +2348,10 @@ def test_generate_leg_tone_extends_vector_queries(session, content_fixture,
     assert {c.tag_id for c in vector_leg} == {"tag_001", "tag_002"}
 
     responses = {
-        "dir_genre": [{"tag_id": "tag_001", "applicability": 5,
-                       "evidence": _evi(5, 5, 5)}],
-        "dir_mood": [{"tag_id": "tag_006", "applicability": 5,
-                      "evidence": _evi(5, 5, 5)}],
+        "dir_genre": [{"tag_id": "tag_001", "applicability": _app(5),
+                       "strengths": _evi(5, 5, 5)}],
+        "dir_mood": [{"tag_id": "tag_006", "applicability": _app(5),
+                      "strengths": _evi(5, 5, 5)}],
     }
     # 生成腿默认 tone（_TONE_QUERY）；min_cos=2.0 让生成腿映射空
     llm = _GenScriptedLLM(responses)
@@ -2481,14 +2608,14 @@ def test_producer_none_config_matches_defaults(session, content_fixture,
     monkeypatch.setattr(closed_module, "get_settings", lambda: settings)
     responses = {
         "dir_genre": [
-            {"tag_id": "tag_001", "applicability": 5,
-             "evidence": _evi(5, 3, 1)},
-            {"tag_id": "tag_002", "applicability": 4,
-             "evidence": _evi(2, 4, 3)},
+            {"tag_id": "tag_001", "applicability": _app(5),
+             "strengths": _evi(5, 3, 1)},
+            {"tag_id": "tag_002", "applicability": _app(4),
+             "strengths": _evi(2, 4, 3)},
         ],
         "dir_mood": [
-            {"tag_id": "tag_004", "applicability": 5,
-             "evidence": _evi(4, 4, 4)},
+            {"tag_id": "tag_004", "applicability": _app(5),
+             "strengths": _evi(4, 4, 4)},
         ],
     }
     llm = _ScriptedLLM(responses)
@@ -2533,10 +2660,10 @@ def test_gate_threshold_changes_drop(session, content_fixture, monkeypatch):
     monkeypatch.setattr(closed_module, "get_settings", lambda: Settings())
     responses = {
         "dir_genre": [
-            {"tag_id": "tag_001", "applicability": 2,
-             "evidence": _evi(5, 5, 5)},
-            {"tag_id": "tag_002", "applicability": 5,
-             "evidence": _evi(4, 4, 4)},
+            {"tag_id": "tag_001", "applicability": _app(2),
+             "strengths": _evi(5, 5, 5)},
+            {"tag_id": "tag_002", "applicability": _app(5),
+             "strengths": _evi(4, 4, 4)},
         ],
         "dir_mood": [],
     }
@@ -2593,12 +2720,12 @@ def test_sf_weights_change_ranking(session, content_fixture, monkeypatch):
         # tag_001：A=4/E 全 1 → s_app=0.75、Sevi=0（默认 sf=0.2+0.375=0.575；
         # 极端 sf=0.9+0.0375=0.9375）
         "dir_genre": [
-            {"tag_id": "tag_001", "applicability": 4,
-             "evidence": _evi(1, 1, 1)},
+            {"tag_id": "tag_001", "applicability": _app(4),
+             "strengths": _evi(1, 1, 1)},
             # tag_002：A=5/E 全 5 → s_app=1.0、Sevi=1.0（默认
             # sf=0.06+0.5+0.3=0.86；极端 sf=0.27+0.05+0.05=0.37）
-            {"tag_id": "tag_002", "applicability": 5,
-             "evidence": _evi(5, 5, 5)},
+            {"tag_id": "tag_002", "applicability": _app(5),
+             "strengths": _evi(5, 5, 5)},
         ],
         "dir_mood": [],
     }

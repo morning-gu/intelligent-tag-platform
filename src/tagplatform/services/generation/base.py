@@ -113,6 +113,11 @@ class ProducedTag:
     # 形态；Cmod（跨模态一致性）在置信度环节读它取差。open 产出不填
     #（置信度只对 closed 计算）。向后兼容：默认 None。
     evidence_scores: dict[str, int] | None = None
+    # ---- v4 增量（spec 2026-12-13-closed-v4-contract D8）：适用性判定理由 ----
+    # closed producer 从 v4 契约的 applicability.reason 带出（parse 层已
+    # 拒绝空值），Cver 核验材料拼「打分理由：」行（None 时省行）。
+    # open 产出不填（置信度只对 closed 计算）。向后兼容：默认 None。
+    applicability_reason: str | None = None
     candidate_sources: list[str] = field(default_factory=list)
     web_memes: list[dict] = field(default_factory=list)
 

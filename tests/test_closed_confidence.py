@@ -278,8 +278,9 @@ class _ScriptedConfLLM:
             output = self._reoutputs[self.re_calls % len(self._reoutputs)]
             item = {
                 "tag_id": tag_id,
-                "applicability": output["applicability"],
-                "evidence": output["evidence"],
+                "applicability": {"score": output["applicability"],
+                                  "reason": "重评判定理由"},
+                "strengths": output["strengths"],
             }
             self.re_calls += 1
             return LLMResponse(content=json.dumps({"tags": [item]},
@@ -405,8 +406,93 @@ def test_verify_evidence_prompt_no_evidence_placeholder(session):
 
 
 def _evi(ec: int, es: int, ef: int) -> dict:
-    return {m: {"evidence_strength": s, "evidences": []}
+    """v4 strengths 对象（三模态节各含 score 与空 evidences map）。"""
+    return {m: {"score": s, "evidences": {}}
             for m, s in (("content", ec), ("scene", es), ("frame", ef))}
+
+
+def test_apply_confidence_threads_applicability_reason(session, tmp_path):
+    """v4 D8 贯通：applicability.reason → ProducedTag.applicability_reason →
+    Cver 核验材料「打分理由：」行。
+
+    产出构造走真实 producer + mock（mock 的 reason 字面量
+    「mock 判定理由：{tag_id}」经第 6 步映射落进 ProducedTag，parse 层
+    已拒空值）；核验 prompt 捕获沿用文件内既有 spy 模式（双分流桩 +
+    verify_prompts 记录）。兼容臂：直接构造的标签不传 reason（默认
+    None，旧构造路径/兼容形态）→ 核验 prompt 省行。
+    """
+    from tagplatform.services.content.content_io import load_content
+    from tagplatform.services.generation.assemble import (
+        build_spec,
+        load_assembly_context,
+    )
+    from tagplatform.services.generation.closed.producer import ClosedTagProducer
+
+    _seed_catalog(session)
+    content = load_content(json.dumps(_CONTENT_DATA, ensure_ascii=False))
+    context = load_assembly_context("closed", "{}")
+    spec = build_spec(context, content=content, task_id="conf_reason",
+                      asset_id="asset_x", run_id="conf_reason:run1")
+    produced = ClosedTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
+    assert produced, "mock 召回 + 30 候选应产出非空标签集"
+    # producer 第 6 步映射把 v4 契约的 applicability.reason 带进行
+    for tag in produced:
+        assert tag.applicability_reason == f"mock 判定理由：{tag.tag_id}"
+
+    # 兼容臂：不传新字段的构造路径 → 默认 None（向后兼容）
+    tag_without = ProducedTag(
+        origin="catalog", tag_id="tag_g_00", tag_name="类型标签0",
+        candidate_type=None, candidate_description=None,
+        relevance_score=0.9, confidence=0.75,
+        evidence=[Evidence(scene_id="scene_001", start_ms=120000,
+                           end_ms=180000, description="证据A")],
+        dir_id="dir_genre", evidence_scores={"content": 4, "scene": 5,
+                                             "frame": 4},
+    )
+
+    class _ReasonCaptureLLM:
+        """_ScriptedConfLLM 的捕获变体：重评/核验双分流应答，另记录
+        核验消息文本（消息取文本走 _extract_text 口径）。"""
+
+        model = "stub-reason"
+
+        def __init__(self):
+            self.verify_prompts: list[str] = []
+
+        def complete(self, messages, run_id):
+            text = _extract_text(messages)
+            if "## 候选标签" in text:
+                section = text.split("## 候选标签\n", 1)[1].split(
+                    "\n\n## 影视内容", 1)[0]
+                match = re.search(r"^- tag_id：(\S+) 标签名称：", section,
+                                  re.MULTILINE)
+                item = {"tag_id": match.group(1),
+                        "applicability": {"score": 5, "reason": "重评判定理由"},
+                        "strengths": _evi(4, 4, 4)}
+                return LLMResponse(content=json.dumps({"tags": [item]},
+                                                      ensure_ascii=False),
+                                   usage={}, raw={}, ok=True)
+            if "## 证据核验" in text:
+                self.verify_prompts.append(text)
+                return LLMResponse(content=json.dumps({"modalities": {
+                    "content": {"r": 1, "sufficiency": "充分", "t": 4, "v": 4},
+                }}, ensure_ascii=False), usage={}, raw={}, ok=True)
+            raise AssertionError(f"置信度环节收到意外请求：{text[:200]!r}")
+
+    llm = _ReasonCaptureLLM()
+    apply_confidence([*produced, tag_without], spec, "理由贯通", session, llm,
+                     report_dir=tmp_path / "reason-out")
+    # 逐标签一次核验调用，序 = 入参序（produced 在前、None 臂殿后）
+    assert len(llm.verify_prompts) == len(produced) + 1
+    for tag, text in zip(produced, llm.verify_prompts):
+        assert f"打分理由：mock 判定理由：{tag.tag_id}" in text
+        # 行位置：标签描述/别名行之后、证据条目之前
+        assert text.index("标签描述：") < text.index("打分理由：")
+        if tag.evidence:
+            assert text.index("打分理由：") < text.index("证据条目：")
+    # None 臂：核验材料无「打分理由：」行（核验常量 prose 亦提及打分
+    # 理由，行存在性按行首全角冒号锚定）
+    assert "打分理由：" not in llm.verify_prompts[-1]
 
 
 def test_apply_confidence_full_flow(session, tmp_path, monkeypatch):
@@ -425,11 +511,11 @@ def test_apply_confidence_full_flow(session, tmp_path, monkeypatch):
     llm = _ScriptedConfLLM(
         reconsistency_outputs=[
             # tag A 第 2、3 次
-            {"applicability": 5, "evidence": _evi(4, 5, 4)},
-            {"applicability": 5, "evidence": _evi(4, 5, 4)},
+            {"applicability": 5, "strengths": _evi(4, 5, 4)},
+            {"applicability": 5, "strengths": _evi(4, 5, 4)},
             # tag B 第 2、3 次
-            {"applicability": 5, "evidence": _evi(5, 5, 5)},
-            {"applicability": 5, "evidence": _evi(1, 1, 1)},
+            {"applicability": 5, "strengths": _evi(5, 5, 5)},
+            {"applicability": 5, "strengths": _evi(1, 1, 1)},
         ],
         verify_output={"modalities": {
             "content": {"r": 1, "sufficiency": "充分", "t": 4, "v": 4}}},
@@ -567,7 +653,7 @@ def test_apply_confidence_missing_evidence_scores_degrades(session,
     spec = build_spec(context, content=content, task_id="conf_t3",
                       asset_id="asset_x", run_id="conf_t3:run1")
     llm = _ScriptedConfLLM(
-        reconsistency_outputs=[{"applicability": 5, "evidence": _evi(5, 5, 5)}],
+        reconsistency_outputs=[{"applicability": 5, "strengths": _evi(5, 5, 5)}],
         verify_output={"modalities": {
             "content": {"r": 1, "sufficiency": "充分", "t": 5, "v": 5}}},
     )
@@ -654,8 +740,9 @@ def test_reconsistency_scores_with_frames_multimodal(session):
         def complete(self, messages, run_id):
             captured.append(messages[0]["content"])
             return LLMResponse(content=json.dumps({"tags": [{
-                "tag_id": "tag_g_00", "applicability": 5,
-                "evidence": _evi(4, 4, 4)}]}, ensure_ascii=False),
+                "tag_id": "tag_g_00",
+                "applicability": {"score": 5, "reason": "重评判定理由"},
+                "strengths": _evi(4, 4, 4)}]}, ensure_ascii=False),
                 usage={}, raw={}, ok=True)
 
     tag = ProducedTag(
@@ -739,8 +826,8 @@ def test_confidence_uses_spec_config(session, tmp_path, monkeypatch):
     # → 0.6、settings 臂 0.25/0.25/0.5 → 0.625——三种取值互异可分辨）
     llm = _ScriptedConfLLM(
         reconsistency_outputs=[
-            {"applicability": 5, "evidence": _evi(5, 1, 4)},
-            {"applicability": 5, "evidence": _evi(5, 1, 4)},
+            {"applicability": 5, "strengths": _evi(5, 1, 4)},
+            {"applicability": 5, "strengths": _evi(5, 1, 4)},
         ],
         verify_output={"modalities": {
             "content": {"r": 1, "sufficiency": "充分", "t": 4, "v": 4}}},
@@ -802,8 +889,8 @@ def test_confidence_none_config_matches_settings(session, tmp_path,
     monkeypatch.setattr(producer_module, "get_settings", lambda: settings)
     llm = _ScriptedConfLLM(
         reconsistency_outputs=[
-            {"applicability": 5, "evidence": _evi(4, 5, 4)},
-            {"applicability": 5, "evidence": _evi(4, 5, 4)},
+            {"applicability": 5, "strengths": _evi(4, 5, 4)},
+            {"applicability": 5, "strengths": _evi(4, 5, 4)},
         ],
         verify_output={"modalities": {
             "content": {"r": 1, "sufficiency": "充分", "t": 4, "v": 4}}},

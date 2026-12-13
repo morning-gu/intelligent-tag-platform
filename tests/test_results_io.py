@@ -2,7 +2,8 @@
 
 覆盖契约：
 - 全字段往返：evidence（含 url 可选字段）、目录/挂载点、别名、生成理由、
-  置信度原始读数（evidence_scores）、候选来源与网络说法——
+  置信度原始读数（evidence_scores）、打分理由（applicability_reason，
+  v4）、候选来源与网络说法——
   `produced_tag_to_dict` → `produced_tag_from_dict` 后与原 ProducedTag
   逐字段相等（dataclass eq）；
 - asset_id / asset_name 随行携带：run 正典行自带资产标识，入库仓储据此
@@ -42,6 +43,7 @@ def _full_tag() -> ProducedTag:
         alias_name="报仇雪恨",
         generation_reason="标题与剧情双命中",
         evidence_scores={"content": 4, "scene": 5, "frame": 4},
+        applicability_reason="复仇动机贯穿全片，剧情级适用",
         candidate_sources=["film", "web"],
         web_memes=[{
             "term": "网络说法", "hint": "说法释义", "category": "generic",
