@@ -658,7 +658,12 @@ class ClosedEvalService:
         探测仍然真实：返回集合首个元素或 None。Task 6 把三方 probe 契约
         终接为 tuple（重接 api 装配）后本方法无调用方，届时删除。
         """
-        return self._active_run_ids[0] if self._active_run_ids else None
+        # 单次属性读快照后判定（与 active_run_ids_lockless 同款无锁安全
+        # 论证）：真值与下标各读一次属性会在两次读之间被锁内整体替换
+        # （worker 终态清场）打穿——真值判定时非空、下标时已空 →
+        # IndexError（在对端 start 的 probe 调用路径上冒未处理 500）
+        ids = self._active_run_ids
+        return ids[0] if ids else None
 
     def history(self) -> list[dict]:
         """历史扫描：`eval_output_root/*/meta.json` → 摘要行（started_at 降序）。
