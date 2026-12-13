@@ -122,6 +122,9 @@ interface EvalFormValues {
   confC?: number
   varianceTolerance?: number
   fusionJ?: number
+  // 消融档位（2027-01）：plot（剧情）/ plot_dialogue（剧情+台词）/
+  // plot_dialogue_frame（全量=缺省）
+  inputModality: 'plot' | 'plot_dialogue' | 'plot_dialogue_frame'
 }
 
 /** 帧预算三态语义（closed-run-config 2026-12）：>0 按时长取前 N 中帧、
@@ -254,6 +257,16 @@ function WeightTripleItem({
   )
 }
 
+const MODALITY_LABELS: Record<string, string> = {
+  plot: '剧情',
+  plot_dialogue: '剧情+台词',
+  plot_dialogue_frame: '剧情+台词+关键帧',
+}
+
+function modalityText(v: string | null | undefined): string {
+  return v == null || !(v in MODALITY_LABELS) ? '暂无' : MODALITY_LABELS[v]
+}
+
 function fmtMetric(v: number): string {
   return String(Number(v.toFixed(4)))
 }
@@ -303,6 +316,13 @@ const columns: NonNullable<TableProps<RunSummary>['columns']> = [
     dataIndex: 'dataset_id',
     render: (v: string | null) =>
       v === null ? '暂无' : <Typography.Text strong>{v}</Typography.Text>,
+  },
+  {
+    title: '输入档位',
+    dataIndex: 'input_modality',
+    onHeaderCell: () => NOWRAP_CELL,
+    onCell: () => NOWRAP_CELL,
+    render: modalityText,
   },
   {
     title: '状态',
@@ -587,6 +607,7 @@ export default function ClosedEval() {
       dataset: values.dataset,
       movies: selection,
       library_xlsx_path: values.library_xlsx_path.trim(),
+      input_modality: values.inputModality,
     }
     const root = rootInput.trim()
     if (root) req.dataset_root = root
@@ -955,6 +976,20 @@ export default function ClosedEval() {
                   { value: 'preset30', label: '试点 30' },
                   { value: 'all', label: '全部' },
                   { value: 'custom', label: '自定义' },
+                ]}
+              />
+            </Form.Item>
+            <Form.Item
+              name="inputModality"
+              label="输入档位"
+              initialValue="plot_dialogue_frame"
+              tooltip="消融实验：选择喂给模型的输入材料范围，其余流程不变"
+            >
+              <Radio.Group
+                options={[
+                  { value: 'plot', label: '剧情' },
+                  { value: 'plot_dialogue', label: '剧情+台词' },
+                  { value: 'plot_dialogue_frame', label: '剧情+台词+关键帧' },
                 ]}
               />
             </Form.Item>

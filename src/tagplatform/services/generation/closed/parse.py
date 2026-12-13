@@ -64,6 +64,10 @@ class LLMParseError(Exception):
 _CLOSED_REQUIRED = ("tag_id", "applicability", "strengths")
 # 三个模态节的固定顺序（与 settings.closed_evi_weights 权重顺序一致）
 _CLOSED_MODALITIES = ("content", "scene", "frame")
+# 两栏契约（消融无帧档，2027-01）：content/scene 两节，frame 节既不
+# 要求也不拒绝（模型惯性输出 frame 节时容忍多余节，不因档位差异
+# 白白触发一次重试）。
+_CLOSED_MODALITIES_NO_FRAME = ("content", "scene")
 
 
 def _bad_element(index: int, reason: str) -> LLMParseError:
@@ -138,7 +142,9 @@ def _check_five_point_score(item: dict, key: str, index: int,
         raise _bad_element(index, f"{label}{key} 越界 [1,5]: {value}")
 
 
-def _validate_closed_items(data: list) -> list[dict]:
+def _validate_closed_items(data: list,
+                          modalities: tuple[str, ...] = _CLOSED_MODALITIES,
+                          ) -> list[dict]:
     """逐元素校验 v4 契约：{tag_id, applicability, strengths} 三键齐全。
 
     顶层元素：tag_id（str|int→str，非空）、applicability 对象（score
@@ -148,6 +154,11 @@ def _validate_closed_items(data: list) -> list[dict]:
     三处 v3 宽容兜底（元素级 evidences 别名、节级单数 evidence 别名、
     裸字符串条目降级）随结构删除（spec D5）——旧形态按缺键响亮拒绝，
     交给 v7 重试；多出的键容忍（v3 同口径）。
+
+    modalities（消融档位联动，2027-01 远端合入）：默认三节=现行为
+    （全量档）；两栏档传 ("content","scene")——strengths 缺 frame 节
+    不再报错，额外出现的 frame 节按「容忍多余节」处理（多余节不校验、
+    生产器展平与打分按档位过滤，不进证据汇总与 Sevi）。
     """
     for index, item in enumerate(data):
         if not isinstance(item, dict):
@@ -179,7 +190,7 @@ def _validate_closed_items(data: list) -> list[dict]:
         strengths = item["strengths"]
         if not isinstance(strengths, dict):
             raise _bad_element(index, "strengths 不是对象")
-        for modality in _CLOSED_MODALITIES:
+        for modality in modalities:
             if modality not in strengths:
                 raise _bad_element(index, f"strengths 缺少模态节: {modality}")
             section = strengths[modality]
@@ -210,6 +221,15 @@ def _validate_closed_items(data: list) -> list[dict]:
     return data
 
 
-def parse_closed_output(content: str) -> list[dict]:
-    """模式 A 解析：键控契约（恰含 "tags" 键）+ 元素级 v4 契约校验。"""
-    return _validate_closed_items(_parse_keyed_tags(content))
+def parse_closed_output(content: str,
+                       modalities: tuple[str, ...] = _CLOSED_MODALITIES,
+                       ) -> list[dict]:
+    """模式 A 解析：键控契约（恰含 "tags" 键）+ 元素级 v4 契约校验。
+
+    modalities（消融档位联动，2027-01 远端合入）：默认三节=现行为；
+    两栏档（"frame" not in spec.input_modalities）由生产器传
+    _CLOSED_MODALITIES_NO_FRAME——strengths 缺 frame 节合法、多余
+    frame 节容忍。
+    """
+    return _validate_closed_items(_parse_keyed_tags(content),
+                                  modalities=modalities)

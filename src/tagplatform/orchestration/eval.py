@@ -212,7 +212,10 @@ class RunSummaryOut(BaseModel):
     P@10(θ0.2) / R@10(θ0.8)（带 n_valid）/ P@10(N=3) / R@10(N=3)=交集/10
     （固k）/ nDCG@10 三档(0.2,0.8)；旧 schema 报告或运行中（report 未落
     盘）→ 全 None 宁缺勿假。finished_at 终态时刻（meta 终态写盘带出，
-    老 run 无 → None）。"""
+    老 run 无 → None）。
+
+    input_modality（消融档位留痕，2027-01）：plot / plot_dialogue /
+    plot_dialogue_frame；老 run 无该键 → None（「暂无」）。"""
 
     run_id: str
     dataset_id: str | None = None
@@ -223,6 +226,7 @@ class RunSummaryOut(BaseModel):
     started_at: str | None = None
     finished_at: str | None = None
     error: str | None = None
+    input_modality: str | None = None
     p10: float | None = None
     r10: float | None = None
     r10_n_valid: int | None = None
@@ -726,6 +730,7 @@ def create_eval_run(
     recall: BaseModel | None = None,
     ranking: BaseModel | None = None,
     confidence: BaseModel | None = None,
+    input_modality: str = "plot_dialogue_frame",
 ) -> RunCreatedOut:
     """起跑（错误映射集中处）：输入路径 422（三路径校验，Task 10）→
     未知 dataset 404（推导口径才扫描——显式 gt_path 已按文件校验）→
@@ -741,7 +746,10 @@ def create_eval_run(
     15 键）→ `resolve_eval_config` 一次定格 resolved 快照传
     `service.start(config=...)`；非法权重串 ValueError 在此 catch → 400
     （detail 原文带参数名），校验序在路径 422/dataset 404 之后、
-    service.start 之前（语义校验失败不占 busy 位）。"""
+    service.start 之前（语义校验失败不占 busy 位）。
+
+    input_modality（消融档位，2027-01）：router 层 Literal 三值校验后
+    透传 service.start——非法值在 service 起跑校验（400）。"""
     root, dataset_id, library, gt_explicit = _resolve_start_inputs(
         service, dataset, gt_path, dataset_root, library_xlsx_path)
     if not gt_explicit:
@@ -762,7 +770,7 @@ def create_eval_run(
             library=library, gt_path=gt_path, dataset_root=root,
             library_xlsx_path=library_xlsx_path,
             library_xlsx_md5=_file_md5(library_xlsx_path),
-            config=config)
+            config=config, input_modality=input_modality)
     except EvalValidationError as exc:  # 选片越权/库未就绪/零交集/并发非法
         raise HTTPException(status_code=400, detail=str(exc))
     except RunBusyError as exc:  # 单进程同时只允许一个 run

@@ -368,6 +368,8 @@ def test_run_completes_and_writes_artifacts(svc, root):
     assert meta["dataset"]["n_rows"] == 12  # 3 片 × 4 标签（gt 全表，含无内容片）
     assert len(meta["dataset"]["gt_sha8"]) == 8
     assert meta["prompt"] == {"mode": "closed", "version": 4}
+    # 2027-01 三档消融：默认档（plot_dialogue_frame）留痕 = 全量口径
+    assert meta["input_modality"] == "plot_dialogue_frame"
     assert meta["library"]["n_dirs"] == 1 and meta["library"]["n_tags"] == 4
     assert meta["llm_model"] == "mock-1" and meta["embedding_model"] == "mock"
     # v10：召回策略入 meta（A/B 两臂事后可辨，spec 裁决 12）
@@ -464,6 +466,47 @@ def test_start_uses_passed_library_not_db(eval_setup):
     assert service.get(run_id).status == "succeeded"
     meta = _read_meta(service, run_id)
     assert meta["library"]["n_tags"] == 4  # 传入库口径（xlsx 四标签）
+
+
+def test_start_input_modality_transmits_and_records(svc):
+    """三档消融起跑透传：plot 档 → meta.input_modality 留痕、
+    prompt.version=5（无帧两栏契约，合并裁定：v4 已被全量拍平契约占用，
+    两栏版顺延 5）、produced 行 evidence_count ≤ 2；
+    默认档 version=4（现行为红线，另见 test_run_completes）。"""
+    with pytest.raises(EvalValidationError, match="input_modality"):
+        svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                  input_modality="bogus")
+
+    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                       input_modality="plot", wait=True)
+    assert svc.get(run_id).status == "succeeded"
+    meta = _read_meta(svc, run_id)
+    assert meta["input_modality"] == "plot"
+    assert meta["prompt"] == {"mode": "closed", "version": 5}
+    for r in _raw_rows(svc, run_id):
+        for p in r["produced"]:
+            assert p["evidence_count"] <= 2  # 两栏契约无 frame 证据
+
+
+def test_start_input_modality_default_and_dialogue(svc):
+    """plot_dialogue 档：无帧两栏（version=5）但台词保留；默认档留痕
+    plot_dialogue_frame + version=4；history 行带 input_modality。"""
+    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                       input_modality="plot_dialogue", wait=True)
+    meta = _read_meta(svc, run_id)
+    assert meta["input_modality"] == "plot_dialogue"
+    assert meta["prompt"] == {"mode": "closed", "version": 5}
+
+    run_id2 = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                        wait=True)
+    meta2 = _read_meta(svc, run_id2)
+    assert meta2["input_modality"] == "plot_dialogue_frame"
+    assert meta2["prompt"] == {"mode": "closed", "version": 4}
+
+    rows = svc.history()
+    by_id = {row["run_id"]: row for row in rows}
+    assert by_id[run_id]["input_modality"] == "plot_dialogue"
+    assert by_id[run_id2]["input_modality"] == "plot_dialogue_frame"
 
 
 def test_start_explicit_gt_path(svc, root, tmp_path):
@@ -837,6 +880,7 @@ def test_report_md_and_csv_written(tmp_path):
     assert report["calibre"] == {"llm_model": "mock-1",
                                  "embedding_model": "mock",
                                  "prompt_version": 1, "library_version": 7,
+                                 "input_modality": None,
                                  "dataset_id": "emotion", "gt_sha8": "abcd1234"}
     run_dir = tmp_path / "run-x"
     run_dir.mkdir()

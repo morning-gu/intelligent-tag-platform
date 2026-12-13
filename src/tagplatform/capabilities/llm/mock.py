@@ -158,8 +158,16 @@ def _closed_verify_output(text: str, messages: list[dict]) -> dict:
     return {"modalities": modalities}
 
 
+# 模式 A 契约的模态节数识别（消融 2027-01）：全量模板文案是
+# 「content、scene、frame 三个模态节」，两栏模板是「content、scene
+# 两个模态节」——两串天然互斥，MockLLM 借此判别输入档位并输出对应
+# 模态集（两栏时不产 frame 节，与 parse 的两栏契约闭环）。
+_CLOSED_THREE_MODALITIES_MARKER = "三个模态节"
+_CLOSED_TWO_MODALITIES_MARKER = "两个模态节"
+
+
 def _closed_output(text: str, run_id: str) -> dict:
-    """模式 A：解析候选标签块，哈希采样选中项（确定性伪判定），逐标签附三模态证据。
+    """模式 A：解析候选标签块，哈希采样选中项（确定性伪判定），逐标签附证据模态节。
 
     ClosedTagProducer 按目录分组、组内再分批，以 `## 候选标签` 节插入
     渲染后正文之前（tag_block 文本块，非 JSON）；一批一次调用，本函数
@@ -171,17 +179,25 @@ def _closed_output(text: str, run_id: str) -> dict:
     v3 字面量**（applicability|…、evidence_strength|modality|…）——保
     分数连续性与同 run_id 重调确定性（Ccons=1.0 语义），仅输出形状换轨；
     无场景行（title-only）时 map 自然为空（v4 D3 合法形态）。
+
+    v4 消融（2027-01）：按模板文案的模态节数识别档位——两栏模板
+    （plot / plot_dialogue 档）只产 content/scene 两模态节；全量模板
+    照常三模态。
     """
     # 候选块从标志节起到「## 影视内容」节前截止；关键帧 text part 在其后
     # （_extract_text 拼接全部文本 part），不影响块内行解析
     section = text.split(_CLOSED_MARKER, 1)[1].split("\n\n## 影视内容", 1)[0]
     scenes = _parse_scenes(text)
+    no_frame = (_CLOSED_TWO_MODALITIES_MARKER in text
+                and _CLOSED_THREE_MODALITIES_MARKER not in text)
+    modalities = ("content", "scene") if no_frame else (
+        "content", "scene", "frame")
     items = []
     for tag_id, _tag_name in _CLOSED_TAG_RE.findall(section):
         if _hash_unit(run_id + tag_id) >= _SELECT_PROB:
             continue
         strengths: dict[str, dict] = {}
-        for modality in ("content", "scene", "frame"):
+        for modality in modalities:
             picked = _pick_evidence(
                 scenes, f"evidence|{modality}|{run_id}|{tag_id}")
             strengths[modality] = {

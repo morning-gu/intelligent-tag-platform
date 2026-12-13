@@ -803,6 +803,28 @@ function normalizeGtName(name: string): string {
   return name.normalize('NFKC').replace(/\s+/g, '').replace(/奖+$/, '')
 }
 
+/** 理由文本中的「资料[N]」编号渲染为超链接：[N] 跳转 evidence[N-1].url
+ *（编号与 LLM 提示的检索资料 1-based 序号对齐）；无对应证据或无 url 时
+ * 保持纯文本。 */
+function ReasonText({ text, evidence }: { text: string; evidence: WebSearchEvidenceRow[] }) {
+  const parts = text.split(/(\[\d+\])/g)
+  return (
+    <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
+      {parts.map((p, i) => {
+        const m = /^\[(\d+)\]$/.exec(p)
+        if (m === null) return p
+        const ev = evidence[Number(m[1]) - 1]
+        if (ev === undefined || ev.url === null) return p
+        return (
+          <a key={i} href={ev.url} target="_blank" rel="noopener noreferrer">
+            {p}
+          </a>
+        )
+      })}
+    </Typography.Text>
+  )
+}
+
 /** GT 真值标注：命中（绿）/ 假阳性（红）；无真值或不在两集合时不标注。 */
 function GtVerdictTag({ name, gtRow }: { name: string; gtRow: WebSearchGtMovieRow | null }) {
   if (gtRow === null) return null
@@ -842,10 +864,8 @@ function WebSearchMovieDetail({
                 </Typography.Text>
                 <GtVerdictTag name={a.name} gtRow={gtRow} />
               </div>
-              {a.reason !== '' && (
-                <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
-                  {a.reason}
-                </Typography.Text>
+              {a.reason !== null && a.reason !== '' && (
+                <ReasonText text={a.reason} evidence={row.evidence} />
               )}
             </div>
           ))}
@@ -862,10 +882,8 @@ function WebSearchMovieDetail({
                 </Typography.Text>
                 <GtVerdictTag name={s.tag_name} gtRow={gtRow} />
               </div>
-              {s.reason !== '' && (
-                <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
-                  {s.reason}
-                </Typography.Text>
+              {s.reason !== null && s.reason !== '' && (
+                <ReasonText text={s.reason} evidence={row.evidence} />
               )}
             </div>
           ))}
@@ -897,8 +915,9 @@ function WebSearchMovieDetail({
   )
 }
 
-/** GT 对比面板：分维度宏平均 + coverage + 逐片命中/漏检/假阳性明细
- * （名称为归一化形态——NFKC + 去空白 + 去尾缀「奖」后的比对键）。 */
+/** GT 对比面板：分维度宏平均 P/R/F1 + coverage 汇总。逐片命中/漏检/假阳性
+ * 明细在下方 movies 表的单影片展开行中（名称为归一化形态——NFKC + 去空白 +
+ * 去尾缀「奖」后的比对键），此处不再重复整体逐片表。 */
 function WebSearchGtPanel({ gt }: { gt: WebSearchEvalReport['gt'] }) {
   if (gt === null) return null
   const dims: Array<[string, WebSearchGtDimension | null]> = [
@@ -947,48 +966,6 @@ function WebSearchGtPanel({ gt }: { gt: WebSearchEvalReport['gt'] }) {
       <Typography.Text type="secondary" style={{ fontSize: 12 }}>
         {`GT 覆盖率 ${metricText(gt.coverage)} · 参与对比 ${gt.gt_movies} GT 片 / ${gt.produced_movies} 产出片 · 匹配口径：NFKC + 去空白 + 去尾缀「奖」`}
       </Typography.Text>
-      {gt.per_movie.length > 0 && (
-        <Table
-          rowKey="tt"
-          size="small"
-          pagination={false}
-          dataSource={gt.per_movie}
-          columns={[
-            {
-              title: '影片',
-              dataIndex: 'tt',
-              render: (v: string) => <span className="ui-mono">{v}</span>,
-            },
-            {
-              title: '命中',
-              render: (_, r) =>
-                r.hits.length === 0 ? (
-                  <Typography.Text type="secondary">—</Typography.Text>
-                ) : (
-                  r.hits.join('、')
-                ),
-            },
-            {
-              title: '漏检（GT 有/产出无）',
-              render: (_, r) =>
-                r.missed.length === 0 ? (
-                  <Typography.Text type="secondary">—</Typography.Text>
-                ) : (
-                  <Typography.Text type="warning">{r.missed.join('、')}</Typography.Text>
-                ),
-            },
-            {
-              title: '假阳性（产出有/GT 无）',
-              render: (_, r) =>
-                r.false_positives.length === 0 ? (
-                  <Typography.Text type="secondary">—</Typography.Text>
-                ) : (
-                  <Typography.Text type="danger">{r.false_positives.join('、')}</Typography.Text>
-                ),
-            },
-          ]}
-        />
-      )}
     </div>
   )
 }
@@ -1000,6 +977,15 @@ function WebSearchReportBody({ data }: { data: WebSearchEvalReport }) {
     for (const r of gt?.per_movie ?? []) m.set(r.tt, r)
     return m
   }, [gt])
+  /** 行内 GT 判定计数（匹配/多检/漏检）；无 GT 数据或该片不在真值集 →「—」。 */
+  const gtCount = (
+    r: WebSearchEvalReport['movies'][number],
+    field: 'hits' | 'false_positives' | 'missed',
+  ) => {
+    const g = gt === null ? null : (gtByTt.get(r.tt) ?? null)
+    if (g === null) return <Typography.Text type="secondary">—</Typography.Text>
+    return String(g[field].length)
+  }
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       {data.banner.length > 0 && (
@@ -1080,6 +1066,9 @@ function WebSearchReportBody({ data }: { data: WebSearchEvalReport }) {
           { title: '奖项数', render: (_, r) => String(r.awards.length) },
           { title: '来源数', render: (_, r) => String(r.sources.length) },
           { title: '证据数', render: (_, r) => String(r.evidence.length) },
+          { title: '匹配数', render: (_, r) => gtCount(r, 'hits') },
+          { title: '多检数', render: (_, r) => gtCount(r, 'false_positives') },
+          { title: '漏检数', render: (_, r) => gtCount(r, 'missed') },
           {
             title: '耗时(ms)',
             dataIndex: 'elapsed_ms',

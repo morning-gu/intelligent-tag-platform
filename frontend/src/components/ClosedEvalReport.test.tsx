@@ -151,6 +151,7 @@ const REPORT: ClosedEvalReportData = {
     llm_model: 'qwen3.8-27b',
     embedding_model: 'bge-m3',
     prompt_version: 'closed-v1',
+    input_modality: 'plot',
     library_version: 'v3',
     dataset_id: 'genome-scores',
     gt_sha8: 'abcd1234',

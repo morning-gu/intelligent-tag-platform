@@ -96,6 +96,9 @@ export interface StartRunRequest {
   recall?: ClosedRecallConfig
   ranking?: ClosedRankingConfig
   confidence?: ClosedConfidenceConfig
+  /** 消融档位（2027-01）：plot（剧情）/ plot_dialogue（剧情+台词）/
+   * plot_dialogue_frame（全量=缺省，现行为）。 */
+  input_modality?: 'plot' | 'plot_dialogue' | 'plot_dialogue_frame'
 }
 
 /** run 进度快照（与后端 RunStateOut 一致）：done/total/failed/started_at
@@ -128,6 +131,8 @@ export interface RunSummary {
   started_at: string | null
   finished_at: string | null
   error: string | null
+  /** 消融档位留痕（2027-01）：老 run → null（「暂无」）。 */
+  input_modality: 'plot' | 'plot_dialogue' | 'plot_dialogue_frame' | null
   p10: number | null
   r10: number | null
   r10_n_valid: number | null
@@ -232,6 +237,7 @@ export interface ClosedEvalReport {
     llm_model: string
     embedding_model: string
     prompt_version: string | null
+    input_modality: string | null
     library_version: string | null
     dataset_id: string | null
     gt_sha8: string | null

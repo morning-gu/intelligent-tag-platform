@@ -79,6 +79,67 @@ CLOSED_TEMPLATE_TEXT = "\n".join([
     "Markdown 代码块。未选中的标签不要输出。",
 ])
 
+# closed 两栏版（v4，消融实验 2027-01）：无帧档（plot / plot_dialogue）的
+# 生成契约——与 CLOSED_TEMPLATE_TEXT（v4 strengths 拍平）同输出形态，
+# 差异仅两处：评估流程与 strengths 模态节去掉 frame（关键帧图片不随
+# 消息发送，无帧可判），模态节从三个改两个。{content} 占位符与
+# 「## 影视内容」节头保留（tag_block 拼接锚定 + MockLLM 场景行解析）。
+# 文案互斥锚（MockLLM._closed_output 据此判别档位）：两栏模板必含
+# 「两个模态节」且不含「三个模态节」——改文案须保这两条不变。
+CLOSED_TEMPLATE_NO_FRAME_TEXT = "\n".join([
+    "你是影视内容标签专家。下面先给出本批候选标签清单（来自同一目录，",
+    "每个标签给出 tag_id、标签名称、标签描述与标签别名），随后是影视",
+    "内容的结构化描述；请逐个判断候选标签是否适用于该内容。",
+    "",
+    "## 影视内容",
+    "{content}",
+    "",
+    "## 评估流程",
+    "对每个候选标签依次执行：",
+    "1. 读标签名称、标签描述与标签别名，理解标签的确切内涵与使用条件；",
+    "2. 分别从摘要（content 模态）与场景描述（scene 模态）检索支持或",
+    "   反驳该标签的证据；",
+    "3. 先定 applicability（1–5）并写一句理由，再逐模态独立评定 score",
+    "   （1–5），以场景为键摘录证据；",
+    "4. 仅输出适用的标签，不适用则跳过。",
+    "",
+    "## 任务与输出格式",
+    "Applicability 与各模态 score 是独立维度，必须分别评分，不能互相",
+    "替代。每个选中标签输出以下字段：",
+    "- tag_id（必须与候选标签清单中的 tag_id 完全一致，不得编造）；",
+    "- applicability：对象 {{\"score\": 整数, \"reason\": 字符串}}。score 为",
+    "  1–5（1=完全不适用；2=存在弱关联；3=部分符合但非主要特征；",
+    "  4=高度符合且具有明显内容特征；5=完全符合且是作品核心特征），",
+    "  reason 为一句话打分理由（非空）。",
+    "- strengths：对象，必含 content、scene 两个模态节，每节为",
+    "  {{\"score\": 整数, \"evidences\": 对象}}。score 为 1–5 整数；",
+    "  evidences 以场景为键：键必须是正文中已有的 scene_id，值为该模态",
+    "  下此场景的证据摘要（每模态至多 3 个键，选最有力的；无证据时",
+    "  evidences 为空对象 {{}}）。",
+    "",
+    "输出示例（两个标签——注意元素之间用 }}, {{ 分隔、整个输出止于",
+    "一个 tags 数组）：",
+    "{{\"tags\": [",
+    "  {{\"tag_id\": \"101\", \"applicability\": {{\"score\": 4, \"reason\": \"高度符合：核心特征贯穿全片\"}},",
+    "   \"strengths\": {{",
+    "     \"content\": {{\"score\": 4, \"evidences\": {{\"scene_001\": \"摘要中的证据摘要\"}}}},",
+    "     \"scene\":   {{\"score\": 3, \"evidences\": {{}}}}",
+    "   }}}},",
+    "  {{\"tag_id\": \"102\", \"applicability\": {{\"score\": 5, \"reason\": \"完全符合：作品核心特征\"}},",
+    "   \"strengths\": {{",
+    "     \"content\": {{\"score\": 5, \"evidences\": {{\"scene_001\": \"摘要中的证据摘要\"}}}},",
+    "     \"scene\":   {{\"score\": 5, \"evidences\": {{\"scene_003\": \"场景描述的证据摘要\"}}}}",
+    "   }}}}",
+    "]}}",
+    "",
+    "输出前自查：是否以恰含 \"tags\" 键的 JSON 对象输出；每个标签是否为",
+    "独立对象（元素之间 }}, {{ 分隔，同一对象内不重复键）；evidences 的",
+    "键是否都来自正文已有场景。",
+    "二选一：tags 为非空数组，或恰为 {{\"tags\": []}}（本批全部不适用）——",
+    "不要在输出末尾追加第二个 tags 键。只输出 JSON，不要解释文字或",
+    "Markdown 代码块。未选中的标签不要输出。",
+])
+
 # closed 模式解析重试的格式纠正提示（2026-11-22 文案集中：逐字搬自
 # closed/producer.py 的 _RETRY_HINT，重调本组一次）。解析端是
 # closed/parse.parse_closed_output——重试描述的输出形状与解析契约
@@ -93,7 +154,22 @@ CLOSED_RETRY_HINT = (
     '}, { 分隔，同一对象内不得重复 tag_id/applicability/strengths 键，'
     '也不要在末尾追加第二个 tags 键）。每个元素含：tag_id（字符串，与'
     "候选清单一致）；applicability 对象 {\"score\": 1–5 整数, \"reason\": "
-    "非空一句话理由}；strengths 对象，必含 content/scene/frame 三节，"
+    "非空一句话理由}；strengths 对象，必含 content、scene、frame 三个"
+    "模态节，每节 {\"score\": 1–5 整数, \"evidences\": 对象}（键为正文中"
+    "已有的 scene_id、值为证据摘要，可为空对象）。二选一：非空数组，或"
+    "恰为 {\"tags\": []}。不要裸数组、解释文字或 Markdown 代码块。"
+)
+
+# 两栏版重试提示（消融 v4）：模态节数与两栏模板一致，契约形态与
+# CLOSED_RETRY_HINT（v4 strengths 拍平）同口径键控（解析端按 "tags"
+# 键控校验，重试描述必须同改）。
+CLOSED_RETRY_HINT_NO_FRAME = (
+    "\n\n上一次输出不符合契约：顶层必须输出恰含 \"tags\" 键的 JSON 对象"
+    ' {"tags": [...]}；每个标签是 tags 数组的一个独立元素（元素之间用 '
+    '}, { 分隔，同一对象内不得重复 tag_id/applicability/strengths 键，'
+    '也不要在末尾追加第二个 tags 键）。每个元素含：tag_id（字符串，与'
+    "候选清单一致）；applicability 对象 {\"score\": 1–5 整数, \"reason\": "
+    "非空一句话理由}；strengths 对象，必含 content/scene 两个模态节，"
     "每节 {\"score\": 1–5 整数, \"evidences\": 对象}（键为正文中已有的 "
     "scene_id、值为证据摘要，可为空对象）。二选一：非空数组，或恰为 "
     "{\"tags\": []}。不要裸数组、解释文字或 Markdown 代码块。"

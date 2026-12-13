@@ -121,7 +121,10 @@ class StartRunRequest(BaseModel):
       `root/gt/{dataset}.csv` 推导；都给时以 gt_path 为准，dataset 降级
       为 id 标签）；
     - `dataset_root`：数据集根（可空 = 回落进程 override / settings；
-      请求字段是优先级最高的第三个覆盖入口，一次性不持久化）。
+      请求字段是优先级最高的第三个覆盖入口，一次性不持久化）；
+    - `input_modality`（消融档位，2027-01）：三选一 plot（剧情）/
+      plot_dialogue（剧情+台词）/ plot_dialogue_frame（全量=缺省，
+      现行为）；非法值 pydantic 422。
 
     concurrency 缺省 None → 服务端默认（DEFAULT_CONCURRENCY）。自定义
     θ/K 档位已退役（报告重设计 2026-12-01——用户 spec「启动阈值：档位
@@ -138,6 +141,8 @@ class StartRunRequest(BaseModel):
     recall: ClosedRecallConfigRequest | None = None
     ranking: ClosedRankingConfigRequest | None = None
     confidence: ClosedConfidenceConfigRequest | None = None
+    input_modality: Literal["plot", "plot_dialogue",
+                            "plot_dialogue_frame"] = "plot_dialogue_frame"
 
 
 class OpenRunPolicyRequest(BaseModel, extra="forbid"):
@@ -256,7 +261,8 @@ def start_run(
         library_xlsx_path=payload.library_xlsx_path,
         gt_path=payload.gt_path, dataset_root=payload.dataset_root,
         recall=payload.recall, ranking=payload.ranking,
-        confidence=payload.confidence)
+        confidence=payload.confidence,
+        input_modality=payload.input_modality)
 
 
 @router.get("/config-defaults", response_model=ClosedConfigDefaultsOut)

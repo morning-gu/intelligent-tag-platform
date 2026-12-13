@@ -221,6 +221,10 @@ class _EvalJob:
     # resolved ClosedRunConfig——worker 的置信度二值分支读
     # config.confidence_enabled；meta.config 留痕同源（run 内恒定）
     config: ClosedRunConfig
+    # 消融档位（2027-01）：None=全量（现行为）；frozenset 传 build_spec
+    # 的 input_modalities（build_spec 内归一校验）；job 持有是快照语义
+    # 的一部分——起跑后改档位不影响在跑 run
+    modalities: frozenset[str] | None = None
 
 
 def _now_iso() -> str:
@@ -327,6 +331,7 @@ class ClosedEvalService:
               library_xlsx_path: str | None = None,
               library_xlsx_md5: str | None = None,
               config: ClosedRunConfig | None = None,
+              input_modality: str = "plot_dialogue_frame",
               wait: bool = False) -> str:
         """起一次评测 run（校验 → 注册 → 骨架 → daemon worker）→ run_id。
 
@@ -343,6 +348,13 @@ class ClosedEvalService:
           .csv 推导（兼容口径：老调用只传 dataset id）；
         - `dataset_root`：起跑数据集根（请求级，优先于
           effective_root 的进程 override/settings——起跑快照进 job）。
+        - `input_modality`（消融档位，2027-01）：三个合法值
+          "plot"（剧情——滤台词行+关台词情绪回推）/ "plot_dialogue"
+          （剧情+台词——两栏契约）/ "plot_dialogue_frame"（全量=现
+          行为，缺省）。非法值 EvalValidationError（不占 busy 位）；
+          档位随 job 进 build_spec 的 input_modalities，meta 留痕
+          `input_modality` 键，无帧档 meta.prompt.version 落 3（模板
+          v3——版本号按档位算，producer 类属性不动）。
 
         自定义 θ/K 档位退役（报告重设计 2026-12-01）：档位全局固定
         （closed_ranking 常量三档），meta 落固定值供展示、worker 装配
@@ -395,6 +407,17 @@ class ClosedEvalService:
             raise EvalValidationError("评测影片集为空：选片结果 0 部")
         if concurrency < 1:
             raise EvalValidationError(f"concurrency 必须 ≥ 1（收到 {concurrency}）")
+        # 消融档位校验（2027-01）：三值之外的档位在起跑即拒（不占
+        # busy 位），转 build_spec 的 frozenset 在 _run_movie 装配
+        if input_modality not in ("plot", "plot_dialogue",
+                                   "plot_dialogue_frame"):
+            raise EvalValidationError(
+                f"input_modality 必须是 plot / plot_dialogue / "
+                f"plot_dialogue_frame 之一（收到 {input_modality!r}）")
+        _MODALITY_SET = {"plot": frozenset({"plot"}),
+                         "plot_dialogue": frozenset({"plot", "dialogue"}),
+                         "plot_dialogue_frame": None}
+        modalities = _MODALITY_SET[input_modality]
         # 装配一次（Task 5 快照语义 + Task 10 零 DB）：库/策略/生产器/模板
         # 常量在起跑时定格——干跑循环只走 build_spec（纯内存），run 中途
         # 改库行/换模板不影响本 run 产出（Review Focus #4 的结构保证）。
@@ -426,8 +449,14 @@ class ClosedEvalService:
         except OSError:
             gt_sha8 = ""
         # meta 口径沿用 DB 版本机制时代的整数语义（既有契约 version=1）：
-        # 单一来源仍是 producer 协议声明（字符串留痕口径），消费方转 int
+        # 单一来源仍是 producer 协议声明（字符串留痕口径），消费方转 int；
+        # 无帧档（消融 2027-01）模板是两栏版——合并裁定（2026-12-13）：
+        # 全量档 v4 已被 strengths 拍平契约占用（本仓 v4 切换），两栏
+        # 版按远端「版本号按档位算」设计顺延 v5——两个不同模板不共用
+        # 版本号；不落 producer 类属性（全量档版本随契约演进）
         prompt_version = int(context.producer.prompt_version)
+        if modalities is not None and "frame" not in modalities:
+            prompt_version = 5
 
         # Busy 检查 + 注册（同一锁内原子完成：并发 start 只放行一个）。
         # 跨服务互斥（open-eval Task 4）：自有活跃检查之后探测对端评测
@@ -468,6 +497,10 @@ class ClosedEvalService:
                         "gt_sha8": gt_sha8, "n_rows": n_rows},
             "library": lib_meta,
             "prompt": {"mode": "closed", "version": prompt_version},
+            # 消融档位留痕（2027-01）：null 语义=全量（老 run 无此键 →
+            # meta.get 兜底 None，前端展示「暂无」）；无帧档已体现在
+            # prompt.version=4
+            "input_modality": input_modality,
             "llm_model": getattr(self._llm, "model", ""),
             "embedding_model": getattr(self._embedder, "name", ""),
             # v10 召回策略留痕（spec 裁决 12：A/B 两臂事后可辨；其余
@@ -496,7 +529,7 @@ class ClosedEvalService:
                        tag_universe=sorted(library_ids & gt_tags),
                        concurrency=concurrency, started_at=started_at,
                        meta=meta, dataset_root=root, context=context,
-                       config=config)
+                       config=config, modalities=modalities)
 
         # run 目录骨架：meta 先行落盘 status=running（进程中断后可被历史
         # 扫描识别为 interrupted，不留无名目录）；live.json 起跑写空集——
@@ -651,6 +684,8 @@ class ClosedEvalService:
                 "started_at": meta.get("started_at"),
                 "finished_at": meta.get("finished_at"),
                 "error": meta.get("error"),
+                # 消融档位（2027-01）：老 run 无此键 → None（「暂无」）
+                "input_modality": meta.get("input_modality"),
                 **self._read_summary(root / name),
             })
         rows.sort(key=lambda row: row.get("started_at") or "", reverse=True)
@@ -855,7 +890,9 @@ class ClosedEvalService:
                 title = content.asset.title
                 spec = build_spec(job.context, content=content,
                                   task_id=f"eval-{job.run_id}", asset_id=tt,
-                                  run_id=f"{job.run_id}:{tt}", asset_dir=reader.asset_dir(tt))
+                                  run_id=f"{job.run_id}:{tt}",
+                                  asset_dir=reader.asset_dir(tt),
+                                  input_modalities=job.modalities)
                 tags = job.context.producer.produce(
                     spec, self._llm, self._embedder, trace=sink)
                 if job.config.confidence_enabled:

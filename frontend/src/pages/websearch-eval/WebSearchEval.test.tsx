@@ -315,27 +315,44 @@ describe('WebSearchEval 联网搜索评测页（起跑三路径输入，Task 13 
     // 报告主体挂载（影片表行出现）
     await screen.findByText('教父')
 
+    // 未展开行内 GT 判定计数列：匹配 2 / 多检 1 / 漏检 1
+    // （2 奖项命中 1 + 1 来源命中；假阳性 1；漏检 1）
+    const movieRow = Array.from(document.querySelectorAll('.ant-table-tbody tr.ant-table-row')).find(
+      (tr) => tr.textContent?.includes('tt0068646'),
+    )
+    expect(movieRow).toBeDefined()
+    const cellTexts = Array.from(movieRow!.querySelectorAll('td')).map((td) => td.textContent)
+    expect(cellTexts).toEqual(expect.arrayContaining(['2', '1', '1', '2', '1', '1', '12345']))
+
     // 展开 movies 表首行（报告内唯一可展开表）
     fireEvent.click(document.querySelectorAll('.ant-table-row-expand-icon')[0])
 
     // 奖项区：名称 + 理由 + GT 标注（归一化后命中→绿「命中」；
     // 「第30届金球奖剧情类最佳影片」无尾缀「奖」、在 false_positives → 红「假阳性」）
     expect(await screen.findByText('第45届奥斯卡金像奖最佳影片奖')).toBeInTheDocument()
-    expect(screen.getByText('资料[1]明确指出该片获得第45届奥斯卡最佳影片奖。')).toBeInTheDocument()
-    // 「第30届金球奖剧情类最佳影片」在 GT 面板假阳性列 + 展开明细各出现一次
-    expect(screen.getAllByText('第30届金球奖剧情类最佳影片')).toHaveLength(2)
+    // 理由中「资料[1]」渲染为超链接（指向 evidence[0].url，奖项+来源两处）；
+    // 「资料[2]」无对应证据（夹具仅 1 条）→ 保持纯文本
+    const reasonLinks = screen.getAllByRole('link', { name: '[1]' })
+    expect(reasonLinks).toHaveLength(2)
+    for (const ln of reasonLinks) {
+      expect(ln).toHaveAttribute('href', 'https://example.com/godfather')
+    }
+    expect(screen.getByText(/明确指出该片获得第45届奥斯卡最佳影片奖。/)).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: '[2]' })).not.toBeInTheDocument()
+    expect(screen.getByText(/提到金球奖剧情类提名。/)).toBeInTheDocument()
+    // 「第30届金球奖剧情类最佳影片」只出现在展开明细（整体 GT 逐片表已移除）
+    expect(screen.getAllByText('第30届金球奖剧情类最佳影片')).toHaveLength(1)
     expect(screen.getByText('资料[2]提到金球奖剧情类提名。')).toBeInTheDocument()
-    // GT 标注 Tag：奖项 1 命中 + 1 假阳性 + 来源 1 命中（GT 面板表头「命中」列不在 .ant-tag 内）
+    // GT 标注 Tag：奖项 1 命中 + 1 假阳性 + 来源 1 命中
     const tagTexts = Array.from(document.querySelectorAll('.ant-tag')).map((el) => el.textContent)
     expect(tagTexts.filter((t) => t === '命中')).toHaveLength(2)
     expect(tagTexts.filter((t) => t === '假阳性')).toHaveLength(1)
 
-    // 来源区：tag_name + 理由 + 命中标注
-    expect(screen.getByText('资料[1]指出影片改编自马里奥·普佐的同名小说。')).toBeInTheDocument()
+    // 来源区：tag_name + 理由 + 命中标注（「资料[1]」链接已在上文合计断言）
+    expect(screen.getByText(/指出影片改编自马里奥·普佐的同名小说。/)).toBeInTheDocument()
 
-    // 漏检区（GT 有/产出无）：名称逐条 + 橙「漏检」Tag；夹具 missed 含
-    // 「第45届奥斯卡金像奖最佳导演」（GT 面板漏检列也出现 → 2 处）
-    expect(screen.getAllByText('第45届奥斯卡金像奖最佳导演')).toHaveLength(2)
+    // 漏检区（GT 有/产出无）：名称逐条 + 橙「漏检」Tag
+    expect(screen.getByText('第45届奥斯卡金像奖最佳导演')).toBeInTheDocument()
     const tagTexts2 = Array.from(document.querySelectorAll('.ant-tag')).map((el) => el.textContent)
     expect(tagTexts2.filter((t) => t === '漏检')).toHaveLength(1)
 
