@@ -1511,6 +1511,39 @@ def test_parse_closed_keyed_contract():
             {"tag_id": "x", "applicability": 4, "evidence": _ev_dict(4, 4, 4)}))
 
 
+def test_parse_closed_rejects_duplicate_key_merge():
+    """同一对象内重复键（多标签块合并形态）→ 拒绝（v3.1，2026-12-13）。
+
+    run-20261212-100914-a02b 实锤：json_object 模式下 Qwen 偶发把多个
+    标签块挤进 tags 数组的**同一个元素**——同一对象内重复出现
+    "tag_id"/"applicability"/"evidence" 键。json.loads 默认保留最后一个键，
+    产物恰好是合法单标签 → v3 校验放行 → 静默吞判定：该 run 50/300 批次
+    受影响、624 个判定只剩 525（被吞的 99 个 gt≥0.2 命中率 67% 还高于留下
+    的 59%）。重复键须抛 LLMParseError → v7 重试链重调。
+    """
+    # 生产形态：两个标签块的键拼进同一个对象（合法 JSON、键重复）
+    merged = ('{"tags": [{"tag_id": "1020", "applicability": 4, '
+              '"evidence": ' + json.dumps(_ev_dict(5, 5, 4)) + '}, '
+              '"tag_id": "529", "applicability": 3, '
+              '"evidence": ' + json.dumps(_ev_dict(3, 3, 3)) + '}]}')
+    with pytest.raises(LLMParseError):
+        parse_closed_output(merged)
+    # 嵌套层重复键（模态节内）同一把尺子拒绝
+    nested = ('{"tags": [{"tag_id": "x", "applicability": 4, "evidence": '
+              '{"content": {"evidence_strength": 4, "evidence_strength": 5, '
+              '"evidences": []}, "scene": {"evidence_strength": 4, '
+              '"evidences": []}, "frame": {"evidence_strength": 4, '
+              '"evidences": []}}}]}')
+    with pytest.raises(LLMParseError):
+        parse_closed_output(nested)
+    # 正常多标签（各自独立数组元素、无重复键）不受影响
+    fine = json.dumps({"tags": [
+        {"tag_id": "1020", "applicability": 4, "evidence": _ev_dict(5, 5, 4)},
+        {"tag_id": "529", "applicability": 3, "evidence": _ev_dict(3, 3, 3)},
+    ]}, ensure_ascii=False)
+    assert len(parse_closed_output(fine)) == 2
+
+
 def test_parse_closed_bad_structure():
     with pytest.raises(LLMParseError):
         parse_closed_output('{"not": "a list"}')  # 非 tags 键
@@ -1878,6 +1911,9 @@ def test_closed_template_tags_contract():
     assert '{"tags": []}' in rendered  # 空选择语义
     assert '"tags"' in CLOSED_RETRY_HINT
     assert '恰含 "tags" 键' in CLOSED_RETRY_HINT
+    # v3.1 重复键合并形态（run-20261212-100914-a02b）：重试提示须明说
+    # 每个标签是独立数组元素，否则重调仍可能合并
+    assert '独立' in CLOSED_RETRY_HINT and '重复' in CLOSED_RETRY_HINT
     assert int(ClosedTagProducer.prompt_version) == 3
 
 

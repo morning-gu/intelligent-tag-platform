@@ -75,7 +75,10 @@ CLOSED_RETRY_HINT = (
     "\n\n上一次输出不符合契约：顶层必须输出恰含 \"tags\" 键的 JSON 对象"
     ' {"tags": [...]}——tags 为选中标签数组（每个元素含 "tag_id"（字符串）、'
     '"applicability"（1–5 整数）与 "evidence"（对象））；若本批所有候选'
-    '均不适用，输出 {"tags": []}。evidence 内必须含 "content"、"scene"、'
+    '均不适用，输出 {"tags": []}。每个标签必须是 tags 数组的一个独立元素'
+    '——不要把多个标签的键合并进同一个对象（同一对象内不得重复出现 '
+    '"tag_id"/"applicability"/"evidence" 键，重复键只有最后一个会被读到）。'
+    'evidence 内必须含 "content"、"scene"、'
     '"frame" 三个模态节，每节含 "evidence_strength"（1–5 整数）与'
     ' "evidences"（数组，元素含 "scene_id" 与 "evidence" 字符串）。'
     "不要用其他键名包装、不要裸数组或空对象、不要任何解释文字或 Markdown"

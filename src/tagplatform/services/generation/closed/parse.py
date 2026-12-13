@@ -63,15 +63,37 @@ def _strip_code_fence(content: str) -> str:
     return m.group(1).strip() if m else content
 
 
+def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict:
+    """object_pairs_hook：同一对象内重复键 → LLMParseError。
+
+    2026-12-13 评测实锤（run-20261212-100914-a02b）：json_object 模式下
+    Qwen 偶发把多个标签块挤进 tags 数组的同一个元素——同一对象内重复
+    出现 "tag_id"/"applicability"/"evidence" 键。json.loads 默认保留最后
+    一个键，产物恰好是合法单标签，契约校验放行 → 静默吞判定（该 run
+    50/300 批次、624 个判定只剩 525）。重复键在此响亮拒绝，交给上层
+    v7 重试链重调。钩子异常直接透出 json.loads（不是 JSONDecodeError，
+    不被本层 except 吞掉）。
+    """
+    keys = [key for key, _ in pairs]
+    duplicated = sorted({key for key in keys if keys.count(key) > 1})
+    if duplicated:
+        raise LLMParseError(
+            f"LLM 输出对象含重复键: {duplicated}——多个标签块被合并进同一"
+            "个对象，每个标签须为 tags 数组的独立元素")
+    return dict(pairs)
+
+
 def _parse_keyed_tags(content: str) -> list:
     """json.loads → 顶层必须恰为 {"tags": [...]}（v3 键控契约）。
 
     剥围栏后解析：非 dict、键集非 {"tags"}、"tags" 值非数组均抛
     LLMParseError（消息含实际形态——键名列表或类型名，重试提示据此
-    纠正）；合法时返回 tags 数组（空数组合法 = 本批均不适用）。
+    纠正）；对象内重复键同样抛（v3.1，见 _reject_duplicate_keys）；
+    合法时返回 tags 数组（空数组合法 = 本批均不适用）。
     """
     try:
-        data = json.loads(_strip_code_fence(content))
+        data = json.loads(_strip_code_fence(content),
+                          object_pairs_hook=_reject_duplicate_keys)
     except json.JSONDecodeError as e:
         raise LLMParseError(f"LLM 输出不是合法 JSON: {e}") from None
     if not isinstance(data, dict) or set(data) != {"tags"}:
