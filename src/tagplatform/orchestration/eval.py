@@ -1074,11 +1074,12 @@ def cancel_open_run(service, run_id: str) -> dict:
 def rereview_open_run(service, run_id: str) -> dict:
     """复用产出与材料快照，另存重评结果。
 
-    错误映射：活跃 run → 409；非终态/不存在 → 400。换评审模型或阈值后
+    错误映射：达上限（D6=A——重评审准入并入 cap 合计口径）→ 409；
+    非终态/不存在 → 400。换评审模型或阈值后
     想看新口径效果时用，DB 零写入红线不变。"""
     try:
         return service.rereview(run_id)
-    except OpenRunActiveError as exc:
+    except OpenRunBusyError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     except OpenEvalValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

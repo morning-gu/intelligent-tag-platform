@@ -21,7 +21,9 @@ _ReviewFailStub）替换 `svc._review_client`——make_review_client 的
 4. 双熔断各自触发：produce 连败 ≥ABORT_CONSECUTIVE 与评审连败
    ≥ABORT_REVIEW_CONSECUTIVE 互相独立（ok=True 且 review_error 才计
    评审连败；produce 失败片不计评审连败）；
-5. 跨服务互斥两个方向（closed 活跃 → open RunBusyError，反之亦然）；
+5. 跨服务合计两个方向（closed 活跃计入 open 的 cap 拒绝，反之亦然——
+   互斥语义退役为 eval_max_active_runs 全形态合计，cap 准入 + 多活跃
+   run 并行 + 终态清场 + rereview 并入同一口径）；
 6. 起跑使用生产模态配置，配置含未知模态时拒绝；
 7. 无 gt 依赖：库标签与历史 gt 无交集也照常起跑（开放评测没有排序
    真值任务，θ/集合准确率口径已移除）；
@@ -53,6 +55,7 @@ from tagplatform.services.eval.open_service import (
     RETRY_PER_MOVIE,
     EvalValidationError,
     OpenEvalService,
+    RunActiveError,
     RunBusyError,
 )
 from tagplatform.services.eval.service import (
@@ -326,9 +329,9 @@ def _await_terminal(service, run_id, timeout=15.0):
 
 
 def _drain_active(service, timeout=15.0):
-    """teardown 用：等活跃 run 完全收尾（worker 退出、busy 位释放）。"""
+    """teardown 用：等活跃 run 完全收尾（worker 退出、活跃集合清空）。"""
     deadline = time.monotonic() + timeout
-    while service.active_run_id() is not None and time.monotonic() < deadline:
+    while service.active_run_ids() and time.monotonic() < deadline:
         time.sleep(0.01)
 
 
@@ -343,14 +346,14 @@ def test_start_validation_order(open_setup):
     with pytest.raises(EvalValidationError, match="concurrency"):
         svc.start({"mode": "all"}, library=_eval_library(),
                   concurrency=0)
-    assert svc.active_run_id() is None
+    assert svc.active_run_ids() == ()
 
 
 def test_start_rejects_invalid_production_modalities(open_setup):
     svc, _ = open_setup(settings_kwargs={"mtg_modalities": "script,foo"})
     with pytest.raises(EvalValidationError, match="未知模态"):
         svc.start({"mode": "all"}, library=_eval_library())
-    assert svc.active_run_id() is None
+    assert svc.active_run_ids() == ()
 
 
 # ---------------------------------------------------------------- 三路径输入（数据层重构 Task 10）
@@ -361,7 +364,7 @@ def test_start_requires_explicit_library(open_setup):
     svc, _ = open_setup()
     with pytest.raises(EvalValidationError, match="标签库未就绪"):
         svc.start({"mode": "all"})
-    assert svc.active_run_id() is None
+    assert svc.active_run_ids() == ()
 
 
 def test_start_uses_passed_library_not_db(open_setup):
@@ -483,6 +486,9 @@ def test_run_completes_writes_all_artifacts(open_setup):
     assert meta["dataset_root"] == svc.effective_root
     assert meta["prompt"] == {"mode": "open", "version": "mtg-fake-v1"}
     assert meta["llm_model"] == "mock-1" and meta["embedding_model"] == "mock"
+    # 在途 LLM 预算留痕（eval-concurrent 2026-12）：起跑快照——多 run
+    # 并行时排队变慢的归因口径（「当时预算」可辨）
+    assert meta["llm_max_inflight"] == svc.settings.llm_max_inflight
     assert meta["movies"] == {"mode": "all", "ids": ["tt0000001", "tt0000002"]}
     assert "thetas" not in meta  # 闭环遗留口径已移除
     assert meta["modalities"] == sorted(svc.settings.mtg_modality_set)
@@ -601,14 +607,16 @@ def test_review_fuse_aborts(open_setup, root6):
     assert "评审端点熔断" in (meta.get("error") or "")
 
 
-# ---------------------------------------------------------------- 跨服务互斥
+# ---------------------------------------------------------------- 跨服务合计（cap 准入）
 
-def test_cross_service_mutex_both_directions(open_setup, root, tmp_path):  # Review Focus 2
-    """closed 活跃 → open 起跑 RunBusyError；open 活跃 → closed 起跑 RunBusyError。
+def test_cross_service_counts_toward_cap_both_directions(open_setup, root, tmp_path):
+    """跨服务合计（eval-concurrent 2026-12）：closed 活跃计入 open 的 cap
+    （open 消费对端过渡桥 str|None），open 活跃计入 closed 的 cap（closed
+    消费 tuple 探针）——互斥语义退役为全形态合计，cap=1 即互斥。
 
     互挂探针 = Task 6 app 装配同款：双方各挂对端的
-    active_run_id_lockless（无锁读，防锁序死锁）。"""
-    # 闭环服务在这个互斥测试中仍使用自己的 GT 真值。
+    active_run_ids_lockless / active_run_id_lockless（无锁读，防锁序死锁）。"""
+    # 闭环服务在这个合计测试中仍使用自己的 GT 真值。
     gt = Path(root) / "gt"
     gt.mkdir(exist_ok=True)
     (gt / "emotion.csv").write_text(
@@ -618,29 +626,33 @@ def test_cross_service_mutex_both_directions(open_setup, root, tmp_path):  # Rev
     closed_svc = _closed_service(root, str(tmp_path / "closed-out"),
                                  llm=closed_llm)
     svc, fake = open_setup()
-    closed_svc.busy_probe = svc.active_run_id_lockless
+    closed_svc.busy_probe = svc.active_run_ids_lockless
     svc.busy_probe = closed_svc.active_run_id_lockless
 
-    # 方向一：closed 活跃 → open 起跑拒绝（闸门 hold 住 closed run）
+    # 方向一：closed 活跃 → open 起跑拒绝（闸门 hold 住 closed run；cap=1
+    # 下对端 1 个活跃即满，对端桥返回 str 归一为单元素元组）
+    svc.settings.eval_max_active_runs = 1
     closed_llm.gate.clear()
     closed_run = closed_svc.start("emotion", {"mode": "all"}, library=_eval_library())
     try:
-        with pytest.raises(RunBusyError, match="另一评测进行中"):
+        with pytest.raises(RunBusyError, match="已达上限"):
             svc.start({"mode": "all"}, library=_eval_library())
-        assert svc.active_run_id() is None  # 校验失败不占 busy 位
+        assert svc.active_run_ids() == ()  # 校验失败不占活跃集合
     finally:
         closed_llm.gate.set()
     _await_terminal(closed_svc, closed_run)
     _drain_active(closed_svc)
 
-    # 方向二：open 活跃 → closed 起跑拒绝（闸门假 producer 保持 open 活跃）
+    # 方向二：open 活跃 → closed 起跑拒绝（闸门假 producer 保持 open 活跃，
+    # closed 的合计公式消费 open 的 tuple 探针）
+    closed_svc.settings.eval_max_active_runs = 1
     open_gate = threading.Event()
     svc2, _ = open_setup(producer=FakeOpenProducer(gate=open_gate))
     svc2.busy_probe = closed_svc.active_run_id_lockless
-    closed_svc.busy_probe = svc2.active_run_id_lockless
+    closed_svc.busy_probe = svc2.active_run_ids_lockless
     open_run = svc2.start({"mode": "all"}, library=_eval_library())
     try:
-        with pytest.raises(ClosedRunBusyError, match="另一评测进行中"):
+        with pytest.raises(ClosedRunBusyError, match="已达上限"):
             closed_svc.start("emotion", {"mode": "all"}, library=_eval_library())
     finally:
         open_gate.set()
@@ -649,15 +661,94 @@ def test_cross_service_mutex_both_directions(open_setup, root, tmp_path):  # Rev
     _drain_active(closed_svc)
 
 
-def test_own_busy_rejects(open_setup):
-    """open 自有 busy 位：同服务重复起跑拒绝（与对端探针无关）。"""
+def test_cap_rejects_above_limit(open_setup):
+    """cap 准入（eval-concurrent 2026-12）：eval_max_active_runs=1 时第二个
+    start 抛 RunBusyError（文案含「已达上限」与活跃 run_id）——单活跃限制
+    由 cap 接管，校验段最后一位与 409 映射不动。"""
     gate = threading.Event()
     svc, _ = open_setup(producer=FakeOpenProducer(gate=gate))
+    svc.settings.eval_max_active_runs = 1
+    r1 = svc.start({"mode": "all"}, library=_eval_library())
+    try:
+        with pytest.raises(RunBusyError) as exc:
+            svc.start({"mode": "all"}, library=_eval_library())
+        assert "已达上限" in str(exc.value)
+        assert r1 in str(exc.value)  # detail 带活跃 run_id（409 文案契约）
+    finally:
+        gate.set()
+        _await_terminal(svc, r1)
+        _drain_active(svc)
+    assert svc.active_run_ids() == ()  # 终态清场：不虚占 cap 位
+
+
+def test_parallel_runs_both_complete(open_setup):
+    """多活跃 run（D1=B）：cap 内两个 run 并行起跑，各自终态互不干扰，
+    产物目录按 run_id 隔离互不覆盖——隔离本就 run_id 键控，放开的是准入。"""
+    gate = threading.Event()
+    svc, _ = open_setup(producer=FakeOpenProducer(gate=gate))
+    svc._review_client = _ReviewOkStub()
+    gate.clear()  # hold 住 produce：两 run 确定性地同时在活跃集合内
+    r1 = svc.start({"mode": "all"}, library=_eval_library())
+    r2 = svc.start({"mode": "all"}, library=_eval_library())
+    assert svc.active_run_ids() == (r1, r2)  # 集合顺序=起跑序
+    gate.set()
+    s1 = _await_terminal(svc, r1)
+    s2 = _await_terminal(svc, r2)
+    assert s1.status == "succeeded" and s2.status == "succeeded"
+    _drain_active(svc)  # 终态先进注册表后落盘——等写盘收尾再读产物
+    # 双 run 产物目录互不覆盖
+    assert (_run_dir(svc, r1) / "raw_results.json").exists()
+    assert (_run_dir(svc, r2) / "raw_results.json").exists()
+
+
+def test_terminal_clears_active_set_and_restarts(open_setup):
+    # 终态（worker 兜底路径）后集合必须清空，否则 start 永久 409
+    svc, _ = open_setup(producer=FakeOpenProducer(fail_all=True))
+    r1 = svc.start({"mode": "all"}, library=_eval_library())
+    _await_terminal(svc, r1)
+    _drain_active(svc)
+    assert svc.active_run_ids() == ()
+    r2 = svc.start({"mode": "all"}, library=_eval_library())
+    assert svc.active_run_ids() == (r2,)
+    assert svc.cancel(r2) is True
+    _await_terminal(svc, r2)
+    _drain_active(svc)
+
+
+def test_peer_counts_toward_cap(open_setup):
+    """全形态合计：对端 probe 的活跃计数参与 cap（互斥语义退役为合计）；
+    过渡期 probe 可返回 tuple / str / None 三态，str 归一为单元素元组。"""
+    gate = threading.Event()
+    svc, _ = open_setup(producer=FakeOpenProducer(gate=gate))
+    svc.settings.eval_max_active_runs = 2
+    svc.busy_probe = lambda: ("run-peer-x",)
+    r1 = svc.start({"mode": "all"}, library=_eval_library())  # wait=False
+    try:
+        with pytest.raises(RunBusyError):  # 自有 1 + 对端 1 = 2 达上限
+            svc.start({"mode": "all"}, library=_eval_library())
+        svc.busy_probe = lambda: None  # 对端空闲：未达上限可起
+        r2 = svc.start({"mode": "all"}, library=_eval_library())
+        assert svc.active_run_ids() == (r1, r2)
+    finally:
+        gate.set()
+        _await_terminal(svc, r1)
+        _await_terminal(svc, r2)
+        _drain_active(svc)
+
+
+def test_own_busy_rejects(open_setup):
+    """open 自有活跃集合：同服务重复起跑按 cap 拒绝（与对端探针无关）；
+    活跃集合守卫同时保护 delete（运行中不可删）。"""
+    gate = threading.Event()
+    svc, _ = open_setup(producer=FakeOpenProducer(gate=gate))
+    svc.settings.eval_max_active_runs = 1
     run_id = svc.start({"mode": "all"}, library=_eval_library())
     try:
-        assert svc.active_run_id() == run_id
-        with pytest.raises(RunBusyError, match="已有评测 run 进行中"):
+        assert svc.active_run_ids() == (run_id,)
+        with pytest.raises(RunBusyError, match="已达上限"):
             svc.start({"mode": "all"}, library=_eval_library())
+        with pytest.raises(RunActiveError):
+            svc.delete(run_id)  # 活跃集合守卫：运行中不可删
     finally:
         gate.set()
     _await_terminal(svc, run_id)
@@ -787,21 +878,71 @@ def test_rereview_preserves_zero_output_and_original_produce_failure(open_setup)
     assert _raw_rows(svc, out["run_id"]) == _raw_rows(svc, run_id)
     meta = _read_meta(svc, out["run_id"])
     assert (meta["done"], meta["failed"]) == (2, 1)
+    # 重评审子 run 的在途 LLM 预算留痕（同 start 口径）
+    assert meta["llm_max_inflight"] == svc.settings.llm_max_inflight
 
 
-def test_rereview_rejects_active_run(open_setup):
-    from tagplatform.services.eval.open_service import RunActiveError
-
+def test_rereview_allowed_while_run_active(open_setup):
+    """D6=A：重评审并入 cap 合计口径——其他 run 活跃时（cap 未满）照常
+    起跑；子 run 计入活跃集合（在途快照经评审替身抓取），返回后 finally
+    只移除 child 一个元素；重评审源在途时 delete 守卫拒删。"""
     gate = threading.Event()
+    gate.set()  # 完成 run 先放行；占位 run 起跑前再关闸
     svc, _ = open_setup(producer=FakeOpenProducer(gate=gate))
     svc._review_client = _ReviewOkStub()
-    run_id = svc.start({"mode": "all"}, library=_eval_library())
+    done_id = svc.start({"mode": "all"}, library=_eval_library(), wait=True)
+    _drain_active(svc)
+    captured: list[tuple[str, ...]] = []
+
+    class _CapturingReview(_ReviewOkStub):
+        def complete(self, messages, run_id):
+            captured.append(svc.active_run_ids())
+            if svc._rereview_source == done_id:
+                # 仅重评在途时验证源守卫（此后 r1 的评审也走本替身，但
+                # rereview 已返回、守卫合法解除，不得再试删）
+                with pytest.raises(RunActiveError):
+                    svc.delete(done_id)
+            return super().complete(messages, run_id)
+
+    svc._review_client = _CapturingReview()
+    svc.settings.eval_max_active_runs = 2
+    gate.clear()  # hold 占位 run
+    r1 = svc.start({"mode": "all"}, library=_eval_library())
     try:
-        with pytest.raises(RunActiveError):
-            svc.rereview(run_id)
+        out = svc.rereview(done_id)  # 合计 1 < 2 → 允许
+        assert out["run_id"] not in (r1, done_id)
+        assert out["reviewed"] == 2 and out["review_failed"] == 0
+        # 子 run 计入活跃集合：评审调用时 r1 与 child 同时在集合内
+        assert captured and all(
+            {r1, out["run_id"]} <= set(ids) for ids in captured)
     finally:
         gate.set()
-        _await_terminal(svc, run_id)
+        _await_terminal(svc, r1)
+        _drain_active(svc)
+    # rereview 返回后 finally 只移除 child_id（r1 留待自身收尾后清场）
+    assert out["run_id"] not in svc.active_run_ids()
+    assert svc.active_run_ids() == ()
+
+
+def test_rereview_rejected_at_cap(open_setup):
+    """D6=A：重评审达上限抛 RunBusyError（不再是 RunActiveError——该异常
+    保留给 delete 守卫）；拒绝不虚占活跃位。"""
+    gate = threading.Event()
+    gate.set()
+    svc, _ = open_setup(producer=FakeOpenProducer(gate=gate))
+    svc._review_client = _ReviewOkStub()
+    done_id = svc.start({"mode": "all"}, library=_eval_library(), wait=True)
+    _drain_active(svc)
+    svc.settings.eval_max_active_runs = 1
+    gate.clear()
+    r1 = svc.start({"mode": "all"}, library=_eval_library())  # 占满
+    try:
+        with pytest.raises(RunBusyError, match="已达上限"):
+            svc.rereview(done_id)
+        assert svc.active_run_ids() == (r1,)  # 拒绝不虚占位
+    finally:
+        gate.set()
+        _await_terminal(svc, r1)
         _drain_active(svc)
 
 
