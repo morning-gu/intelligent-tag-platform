@@ -452,7 +452,7 @@ def _verify_evidence(
     # Cver 据此对照证据是否支撑打分依据。别名行之后、证据条目之前；
     # None（旧构造路径/兼容形态）省行
     if tag.applicability_reason is not None:
-        lines.append(f"打分理由：{tag.applicability_reason}")
+        lines.append(f"打分理由：{_one_line(tag.applicability_reason)}")
     if tag.evidence:
         lines.append("证据条目：")
         for ev in tag.evidence:

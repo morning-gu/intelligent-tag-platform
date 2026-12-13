@@ -490,8 +490,9 @@ def test_apply_confidence_threads_applicability_reason(session, tmp_path):
         assert text.index("标签描述：") < text.index("打分理由：")
         if tag.evidence:
             assert text.index("打分理由：") < text.index("证据条目：")
-    # None 臂：核验材料无「打分理由」行
-    assert "打分理由" not in llm.verify_prompts[-1]
+    # None 臂：核验材料无「打分理由：」行（核验常量 prose 亦提及打分
+    # 理由，行存在性按行首全角冒号锚定）
+    assert "打分理由：" not in llm.verify_prompts[-1]
 
 
 def test_apply_confidence_full_flow(session, tmp_path, monkeypatch):

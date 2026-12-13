@@ -1342,12 +1342,7 @@ def test_closed_produce_title_only_empty_evidence_maps(session,
     _seed_library()
     content = content_fixture.model_copy(deep=True)
     content.content.scenes = []  # title + 摘要，无场景行
-    spec = GenerationSpec(
-        task_id="t1", asset_id=content.asset.asset_id, content=content,
-        policy=GenerationPolicy(), prompt_text=render_prompt(
-            get_prompt("closed"), content=_render_content_text(content)),
-        run_id="r2", library=try_load_library(),
-    )
+    spec = _build_spec(session, content, run_id="r2")
     judgments: list[str] = []
 
     class _RespSpyLLM(MOCK_LLM.__class__):

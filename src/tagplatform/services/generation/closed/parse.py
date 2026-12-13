@@ -124,13 +124,18 @@ def _parse_keyed_tags(content: str) -> list:
     return items
 
 
-def _check_five_point_score(item: dict, key: str, index: int) -> None:
-    """key 须为 1–5 整数（bool 是 int 子类，显式排除）。"""
+def _check_five_point_score(item: dict, key: str, index: int,
+                            label: str = "") -> None:
+    """key 须为 1–5 整数（bool 是 int 子类，显式排除）。
+
+    label 为错误消息里的路径前缀（如 "applicability." /
+    "strengths.scene."）——四个打分位置共用本函数，消息需自带定位。
+    """
     value = item[key]
     if isinstance(value, bool) or not isinstance(value, int):
-        raise _bad_element(index, f"{key} 不是整数")
+        raise _bad_element(index, f"{label}{key} 不是整数")
     if not 1 <= value <= 5:
-        raise _bad_element(index, f"{key} 越界 [1,5]: {value}")
+        raise _bad_element(index, f"{label}{key} 越界 [1,5]: {value}")
 
 
 def _validate_closed_items(data: list) -> list[dict]:
@@ -164,7 +169,8 @@ def _validate_closed_items(data: list) -> list[dict]:
             raise _bad_element(index, "applicability 不是对象")
         if "score" not in applicability:
             raise _bad_element(index, "applicability 缺少键: ['score']")
-        _check_five_point_score(applicability, "score", index)
+        _check_five_point_score(applicability, "score", index,
+                                label="applicability.")
         if "reason" not in applicability:
             raise _bad_element(index, "applicability 缺少键: ['reason']")
         reason = applicability["reason"]
@@ -181,7 +187,8 @@ def _validate_closed_items(data: list) -> list[dict]:
                 raise _bad_element(
                     index, f"strengths.{modality} 不是对象"
                     f"（{type(section).__name__}）")
-            _check_five_point_score(section, "score", index)
+            _check_five_point_score(section, "score", index,
+                                    label=f"strengths.{modality}.")
             if "evidences" not in section:
                 raise _bad_element(
                     index, f"strengths.{modality} 缺少键: ['evidences']")
@@ -198,8 +205,8 @@ def _validate_closed_items(data: list) -> list[dict]:
                 if not isinstance(text, str) or not text.strip():
                     raise _bad_element(
                         index,
-                        f"strengths.{modality}.evidences[{scene_id}]"
-                        " 不是非空字符串")
+                        f"strengths.{modality}.evidences 键 {scene_id!r} 的值"
+                        "不是非空字符串")
     return data
 
 
