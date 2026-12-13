@@ -622,7 +622,8 @@ class ClosedTagProducer:
         # 6. 映射为审核前中间态：Sf 成对绑定到标签（relevance_score）；
         #    catalog 来源 tag_id 必有，候选目录直接取库。v8：confidence
         #    改为三模态融合 Sevi（与 Sf 里的 Sevi 项同口径）；v4 起分值
-        #    读 strengths 各模态节的 score
+        #    读 strengths 各模态节的 score，applicability.reason 一并
+        #    带出贯通 Cver（spec D8）
         produced: list[ProducedTag] = []
         for sf, it, evidence, mount in selected:
             candidate = by_id[it["tag_id"]]  # 编造 id 已在打分前过滤
@@ -647,6 +648,9 @@ class ClosedTagProducer:
                     "scene": sections["scene"]["score"],
                     "frame": sections["frame"]["score"],
                 },
+                # v4（spec D8）：applicability.reason 随行带出，贯通 Cver
+                # 核验材料（parse 层已校验非空）
+                applicability_reason=it["applicability"]["reason"],
             ))
         return produced
 
