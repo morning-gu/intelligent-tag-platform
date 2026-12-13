@@ -12,8 +12,9 @@ config-defaults + GET runs/{id}/config，16 端点，文件末节）。
 - POST /runs（Task 10 三路径输入）：错误映射集中在编排层——输入路径
   422（library_xlsx_path 必填/文件存在、gt_path 或 dataset 至少其一、
   dataset_root 是目录）、未知 dataset 404（推导口径才扫描）、服务层
-  EvalValidationError → 400、RunBusyError → 409（detail 含活跃
-  run_id）；pydantic 形状校验 422 自动；
+  EvalValidationError → 400、RunBusyError → 409（detail 含「已达上限」与
+  活跃 run_id——全形态合计 cap 口径，eval-concurrent 2026-12）；pydantic
+  形状校验 422 自动；
 - GET /runs → history 摘要行；GET /runs/{id} → RunState 形（404 未知；
   进程内注册表没有时按磁盘历史兜底——/runs 列表里有的 id，详情必须能
   打开）；POST cancel → {ok}（未知/已终态 → ok=false，幂等意图）；
@@ -185,20 +186,20 @@ def _await_file(client: TestClient, run_id: str, name: str,
 
 
 def _await_busy_released(service, timeout: float = 5.0) -> None:
-    """轮询评测服务 active 位释放至 None。
+    """轮询评测服务活跃集合清空（active_run_ids == ()）。
 
-    既有语义窗口：worker 把注册表 status 翻成终态在先、终态落盘与 busy 位
-    释放在后（delete 守卫依赖 active 位覆盖写盘窗口——见
-    OpenEvalService.delete docstring）。跨服务互斥用例在「等对端终态」
-    之后立刻反向起跑会撞上这个窗口（对端 active 位尚未释放 → 409），
+    既有语义窗口：worker 把注册表 status 翻成终态在先、终态落盘与活跃
+    位释放在后（delete 守卫依赖活跃位覆盖写盘窗口——见
+    OpenEvalService.delete docstring）。跨形态合计用例在「等对端终态」
+    之后立刻反向起跑会撞上这个窗口（对端活跃位尚未释放 → 409），
     轮询到空闲再发起——同 test_delete_run_endpoint 的删除轮询口径。
     """
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if service.active_run_id() is None:
+        if service.active_run_ids() == ():
             return
         time.sleep(0.01)
-    pytest.fail("对端评测 active 位未在时限内释放")
+    pytest.fail("对端评测活跃集合未在时限内清空")
 
 
 # ---------------------------------------------------------------- 数据集列表
@@ -250,9 +251,12 @@ def test_start_validation_400(client):
     assert _await_terminal(client, r3.json()["run_id"])["status"] == "succeeded"
 
 
-def test_start_busy_409(client):
-    """双发起跑：闸门 LLM 闸住首发 run → 第二发 409，detail 含活跃 run_id。"""
+def test_start_busy_409(client, monkeypatch):
+    """cap 准入（端点层，eval-concurrent 2026-12）：eval_max_active_runs=1
+    时双发起跑——闸门 LLM 闸住首发 run → 第二发 409，detail 含「已达上限」
+    与活跃 run_id。"""
     _seed_dataset_and_library(client)
+    monkeypatch.setattr(client.app.state.settings, "eval_max_active_runs", 1)
     gate = _GateLLM()
     gate.hold()
     service = client.app.state.closed_eval
@@ -264,11 +268,12 @@ def test_start_busy_409(client):
         run_id = r1.json()["run_id"]
         r2 = _start_run(client)
         assert r2.status_code == 409
+        assert "已达上限" in r2.json()["detail"]
         assert run_id in r2.json()["detail"]
     finally:
         gate.release()
         service._llm = original_llm
-    # 放行后首发 run 正常收敛（终态 succeeded，busy 位随 worker 释放）
+    # 放行后首发 run 正常收敛（终态 succeeded，活跃位随 worker 释放）
     assert _await_terminal(client, run_id)["status"] == "succeeded"
 
 
@@ -1270,8 +1275,8 @@ _OPEN_SEED_TAG = {
 
 
 def _seed_open_dataset_and_library(client: TestClient) -> Path:
-    """迷你 MovieTags + 含可扩展目录的评测库 xlsx（兼顾 closed 跨服务互斥
-    与 open 生成）。库写 eval 根 library.xlsx（Task 10 三路径输入口径，
+    """迷你 MovieTags + 含可扩展目录的评测库 xlsx（兼顾 closed 跨形态
+    合计与 open 生成）。库写 eval 根 library.xlsx（Task 10 三路径输入口径，
     DB 不灌评测库）。"""
     root = Path(client.app.state.settings.dataset_root)
     _write_dataset(root)
@@ -1460,11 +1465,12 @@ def test_open_run_applies_same_generation_policy_as_a_production_task(client):
     assert {tuple(dirs) for dirs in audit["directory_targets"].values()} == {("dir_open_eval",)}
 
 
-def test_open_start_busy_409_cross_service(client):
-    """跨服务互斥双向（端点层）：closed 活跃 → open 起跑 409（detail 带
-    对端 run_id）；反向 open 活跃 → closed 起跑 409。时间窗由闸门 LLM
-    显式控制（镜像既有 closed busy 用例模式）。"""
+def test_open_start_busy_409_cross_service(client, monkeypatch):
+    """跨形态合计双向（端点层，cap=1 即互斥）：closed 活跃 → open 起跑
+    409（detail 带「已达上限」与对端 run_id）；反向 open 活跃 → closed
+    起跑 409。时间窗由闸门 LLM 显式控制（镜像既有 closed busy 用例模式）。"""
     _seed_open_dataset_and_library(client)
+    monkeypatch.setattr(client.app.state.settings, "eval_max_active_runs", 1)
     closed = client.app.state.closed_eval
     open_svc = client.app.state.open_eval
     # 方向一：closed 活跃（闸门 LLM 保持活跃）→ open 起跑 409
@@ -1478,6 +1484,7 @@ def test_open_start_busy_409_cross_service(client):
         closed_run = r1.json()["run_id"]
         r2 = _open_start_run(client)
         assert r2.status_code == 409
+        assert "已达上限" in r2.json()["detail"]
         assert closed_run in r2.json()["detail"]
     finally:
         gate.release()
@@ -1817,9 +1824,10 @@ def test_websearch_run_end_to_end(client, monkeypatch):
 
 
 def test_websearch_start_busy_409_cross_service(client, monkeypatch):
-    """三方互斥（端点层）：closed 活跃（闸门 LLM）→ websearch 起跑 409，
-    detail 带对端 run_id。"""
+    """跨形态合计（端点层，cap=1 即互斥）：closed 活跃（闸门 LLM）→
+    websearch 起跑 409，detail 带「已达上限」与对端 run_id。"""
     _seed_open_dataset_and_library(client)
+    monkeypatch.setattr(client.app.state.settings, "eval_max_active_runs", 1)
     closed = client.app.state.closed_eval
     gate = _GateLLM()
     gate.hold()
@@ -1833,12 +1841,85 @@ def test_websearch_start_busy_409_cross_service(client, monkeypatch):
         assert closed_start.status_code == 200
         blocked = _websearch_start_run(client)
         assert blocked.status_code == 409
+        assert "已达上限" in blocked.json()["detail"]
         assert closed_start.json()["run_id"] in blocked.json()["detail"]
     finally:
         gate.release()
         closed._llm = original_llm
     _await_terminal(client, closed_start.json()["run_id"], base=_BASE)
     _await_busy_released(closed)
+
+
+def test_cross_form_total_cap(client, monkeypatch):
+    """跨形态合计 cap（端点层，D6=A，eval-concurrent 2026-12）：默认
+    cap=4——closed 2 + open 1 + websearch 1 = 4 满员后，第 5 个（任一
+    形态）起跑 409，detail 含全部 4 个活跃 run_id。三形态同时活跃由各自
+    闸门钉死（closed/open：闸门 LLM 阻塞在 complete；websearch：闸门
+    producer 阻塞在 produce）——时序显式控制，不靠 sleep 赌快慢。"""
+    _seed_open_dataset_and_library(client)
+    # cap 钉死默认值 4（.env/进程环境可能覆盖——契约测试要确定性，同
+    # client fixture 对模型视图字段的处理口径）
+    monkeypatch.setattr(client.app.state.settings, "eval_max_active_runs", 4)
+    closed = client.app.state.closed_eval
+    open_svc = client.app.state.open_eval
+
+    closed_gate = _GateLLM()  # closed 两个 run 都阻塞在 complete()
+    closed_gate.hold()
+    closed_llm = closed._llm
+    closed._llm = closed_gate
+    open_gate = _GateLLM()  # open run 阻塞在 produce 的 LLM 调用
+    open_gate.hold()
+    open_llm = open_svc._llm
+    open_svc._llm = open_gate
+    ws_gate = threading.Event()
+    ws_gate.clear()
+
+    class _GateProducer(_CannedWebsearchProducer):
+        def produce(self, spec, llm, embedder, trace=None):
+            ws_gate.wait(10)
+            return super().produce(spec, llm, embedder, trace)
+
+    _fake_producer_module(monkeypatch, _GateProducer())
+    active: list[str] = []
+    try:
+        for _ in range(2):  # closed ×2：同一闸门 LLM 钉住两个活跃 run
+            r = _start_run(client)
+            assert r.status_code == 200, r.text
+            active.append(r.json()["run_id"])
+        r = _open_start_run(client)
+        assert r.status_code == 200, r.text
+        active.append(r.json()["run_id"])
+        r = _websearch_start_run(client)
+        assert r.status_code == 200, r.text
+        active.append(r.json()["run_id"])
+        assert len(active) == 4  # closed 2 + open 1 + websearch 1 = cap 满员
+        # 第 5 个：任一形态都 409，detail 带全部 4 个活跃 run_id
+        # （closed 侧=自有 2 + 对端 2；open/websearch 侧=自有 1 + 对端 3）
+        for start in (lambda: _start_run(client),
+                      lambda: _open_start_run(client),
+                      lambda: _websearch_start_run(client)):
+            blocked = start()
+            assert blocked.status_code == 409, blocked.text
+            detail = blocked.json()["detail"]
+            assert "已达上限" in detail
+            for run_id in active:
+                assert run_id in detail
+    finally:
+        closed_gate.release()
+        open_gate.release()
+        ws_gate.set()
+        closed._llm = closed_llm
+        open_svc._llm = open_llm
+    # 放行后四个 run 全部收敛、活跃集合清空（teardown 零悬挂）
+    for run_id in active[:2]:
+        assert _await_terminal(client, run_id)["status"] == "succeeded"
+    assert _await_terminal(
+        client, active[2], base=_OPEN)["status"] == "succeeded"
+    assert _await_terminal(
+        client, active[3], base=_WEBSEARCH)["status"] == "succeeded"
+    _await_busy_released(closed)
+    _await_busy_released(open_svc)
+    _await_busy_released(client.app.state.websearch_eval)
 
 
 def test_websearch_cancel_and_delete(client, monkeypatch):

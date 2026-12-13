@@ -17,8 +17,9 @@ websearch_service.WebSearchEvalService（数据集扫描/干跑运行器/报告�
 历史，DB 零写入）。错误映射随逻辑在编排层原样保留：三路径输入 422 →
 未知 dataset（推导口径）→ 404、服务层 EvalValidationError → 400、
 RunBusyError → 409（detail
-含活跃 run_id——open/websearch 起跑的 busy 含跨服务互斥，任一对端活跃
-同样 409）、θ 非法档 → 400 带合法值清单。
+含活跃 run_id——三形态起跑共用全形态合计 cap（eval_max_active_runs），
+closed/open/websearch 活跃合计达上限同样 409）、θ 非法档 → 400 带合法值
+清单。
 
 开放评测从生效根目录扫描影片，单独切换目录时只更新开放评测。
 联网搜索的 dataset 三别名继续与闭环共享 override 状态。
@@ -600,8 +601,8 @@ def websearch_start_run(
     service=Depends(get_websearch_eval),
 ) -> RunCreatedOut:
     """联网搜索评测起跑：输入路径 422（三路径校验）→ 未知 dataset 404 →
-    校验失败 400 → busy 409（含三方互斥——closed/open 任一活跃时 detail
-    带活跃 run_id）。"""
+    校验失败 400 → busy 409（全形态合计 cap——closed/open 活跃合计达上限
+    时 detail 带活跃 run_id）。"""
     policy = (GenerationPolicy(**payload.policy.model_dump(exclude_none=True))
               if payload.policy is not None else None)
     return eval_orch.create_websearch_run(

@@ -3,9 +3,8 @@
 // null 一律「暂无」——None≠0 纪律）、起跑载荷组装（library_xlsx_path 必填
 // 留空被表单拦下、gt 输入已退役——数据集即真值，载荷不含 gt_path、
 // dataset_root 取根输入挂载预填值；422 三路径校验明细在表单区 Alert 透出；
-// 并发默认 4、custom 选片 ids）、活跃 run 的
-// 起跑禁用+提示（挂载从历史发现 running 行 → getRun 接管轮询——Review
-// Focus 6 的前端半边）、取消按钮调 cancelRun、2s 轮询推进 running→succeeded
+// 并发默认 4、custom 选片 ids）、running 行挂载发现 → getRun 接管轮询
+// （Review Focus 6 的前端半边）、取消按钮调 cancelRun、2s 轮询推进 running→succeeded
 // 与 running→failed（终态清定时器+刷新历史+起跑恢复；failed 是后端第五终态
 // worker 兜底）、卸载清定时器、行点击取报告（404 毫秒
 // 级窗口优雅提示不崩页面/成功渲染 Task 9 报告视图）、数据集加载失败提示。
@@ -27,6 +26,12 @@
 // run 配置摘要（closed-run-config 2026-12 Task 7）：报告卡片（行点击展开）
 // 与进行中卡片（activeRun 挂载即拉取——起跑即写盘，无终态门控）各挂一节
 // RunConfigSummary；getRunConfig 缺省桩 null（旧 run 未留痕），显式用例覆盖。
+// 多进行中 run（eval-concurrent-runs 2026-12-14）：全形态合计 cap 由后端
+// 409 把关——running 行存在时起跑按钮不再禁用、前端互斥提示退役（既有
+// 「起跑禁用」用例改写为 409 detail 透出）；挂载采纳 filter 全部 running 行
+// → 多卡渲染（run-a/run-b 各自成卡，进度/按钮/配置摘要按 run 喂数，每卡
+// 独立取消）；单定时器多 run 轮询；D7=A 共享面板：终态自动开报告仅对当前
+// live 视图的 run 生效（非 live 的 run 终态不开报告——报告不被覆盖）。
 // 注意：antd 对两个汉字的按钮自动插入空隙（"起跑"渲染为"起 跑"），按钮
 // 可访问名查询一律用宽容正则（与 ModelConfig 测试同理）。
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -256,6 +261,26 @@ const SUCCEEDED_SUMMARY: RunSummary = {
   finished_at: '2026-11-20T12:30:00',
 }
 
+/** 多活跃 run 夹具（eval-concurrent-runs 2026-12-14）：两行 running 挂载
+ * 采纳——run-a/run-b 各自成卡；done/failed 取互异值以断言进度按卡喂数。 */
+const RUNNING_SUMMARY_A: RunSummary = {
+  ...RUNNING_SUMMARY,
+  run_id: 'run-a',
+  done: 3,
+  failed: 0,
+}
+const RUNNING_SUMMARY_B: RunSummary = {
+  ...RUNNING_SUMMARY,
+  run_id: 'run-b',
+  done: 5,
+  failed: 1,
+}
+const RUNNING_STATUS_A: RunStatus = { ...RUNNING_STATUS, run_id: 'run-a', done: 3, failed: 0 }
+const RUNNING_STATUS_B: RunStatus = { ...RUNNING_STATUS, run_id: 'run-b', done: 5, failed: 1 }
+/** 双 run 终态快照（D7=A 用例：两 run 同拍到终态，报告只开 live 视图那个）。 */
+const SUCCEEDED_STATUS_A: RunStatus = { ...RUNNING_STATUS_A, status: 'succeeded', done: 30 }
+const SUCCEEDED_STATUS_B: RunStatus = { ...RUNNING_STATUS_B, status: 'succeeded', done: 30 }
+
 /** interrupted 行的磁盘 meta 起跑骨架（后端 history 现状：meta 只在起跑/
  * 终态写盘——中断 run 的 done 恒 0、failed 恒 0、total 定格，真实进度只在
  * progress.jsonl）。横幅对 done/failed 渲染「—」不照抄失真值（I2 修复），
@@ -371,6 +396,16 @@ function mockActiveRunApis() {
   mockedListDatasets.mockResolvedValue(DATASETS)
   mockedListRuns.mockResolvedValue([RUNNING_SUMMARY])
   mockedGetRun.mockResolvedValue(RUNNING_STATUS)
+}
+
+/** 双活跃 run 桩（eval-concurrent-runs 2026-12-14）：挂载历史两行 running
+ * （filter 全采纳），getRun 按 id 回对应 running 快照。 */
+function mockTwoActiveRunApis() {
+  mockedListDatasets.mockResolvedValue(DATASETS)
+  mockedListRuns.mockResolvedValue([RUNNING_SUMMARY_A, RUNNING_SUMMARY_B])
+  mockedGetDatasetRoot.mockResolvedValue({ root: '/cache/MovieTags', is_default: true })
+  mockedGetRun.mockImplementation((id: string) =>
+    Promise.resolve(id === 'run-a' ? RUNNING_STATUS_A : RUNNING_STATUS_B))
 }
 
 /** 明细表 stub 的末次渲染 props（断言 runId/refreshTick 透传）。 */
@@ -1016,19 +1051,32 @@ describe('ClosedEval 闭环评测页', () => {
     await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
   })
 
-  it('活跃 run 时起跑禁用+提示（挂载从历史发现 → getRun 接管轮询）', async () => {
+  it('running 行存在时起跑不再禁用（并发多 run 由后端 cap 把关）：409 detail 经既有错误提示透出', async () => {
     mockActiveRunApis()
+    mockedGetDatasetRoot.mockResolvedValue({ root: '/cache/MovieTags', is_default: true })
     render(<ClosedEval />)
 
-    // 发现 running 行后立即轮询接管
+    // 挂载从历史发现 running 行 → getRun 接管轮询（既有语义保留）
     await waitFor(() => expect(mockedGetRun).toHaveBeenCalledWith('run-20261120-120000-xy90'))
     // 进行中卡片：进度文本与取消按钮
     expect(await screen.findByText(/已完成\s*8\s*\/\s*30/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /取\s*消/ })).toBeInTheDocument()
-    // 打开新建评测抽屉：起跑禁用 + 提示文案
+    // 打开新建评测抽屉：起跑不再禁用（全形态合计 cap 由后端 409 把关），
+    // 前端互斥提示文案退役
     openNewEvalDrawer()
-    expect(await screen.findByRole('button', { name: /起\s*跑/ })).toBeDisabled()
-    expect(screen.getByText(/已有进行中的评测 run/)).toBeInTheDocument()
+    const startButton = await screen.findByRole('button', { name: /起\s*跑/ })
+    expect(startButton).not.toBeDisabled()
+    expect(screen.queryByText(/已有进行中的评测 run/)).not.toBeInTheDocument()
+    // 服务端 cap 拒绝（409）→ 后端 detail（上限 N + 活跃 ids）经既有错误
+    // 提示透出，不新增进行中卡；按钮保持可重试
+    mockedStartRun.mockRejectedValue(
+      new ApiError(409, '并发评测 run 已达上限 4（全形态合计）：run-20261120-120000-xy90'))
+    await selectDataset('genome-scores')
+    await fillStartPaths()
+    fireEvent.click(startButton)
+    expect(
+      await screen.findByText(/并发评测 run 已达上限 4（全形态合计）/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /起\s*跑/ })).not.toBeDisabled()
   })
 
   it('取消：点击后调用 cancelRun(run_id) 并提示受理', async () => {
@@ -1043,6 +1091,92 @@ describe('ClosedEval 闭环评测页', () => {
       expect(mockedCancelRun).toHaveBeenCalledWith('run-20261120-120000-xy90'),
     )
     expect(await screen.findByText(/已请求取消/)).toBeInTheDocument()
+  })
+
+  // ---------- 多进行中 run（eval-concurrent-runs 2026-12-14） ----------
+
+  it('多进行中卡：历史两行 running → 两张卡各自渲染（标题/进度/两按钮按 run 喂数，配置摘要各卡拉取）', async () => {
+    mockTwoActiveRunApis()
+    render(<ClosedEval />)
+
+    // 两张卡各自出现（旧单 activeRun 形态下第二行 running 会被丢弃）
+    expect(await screen.findByText('进行中：run-a')).toBeInTheDocument()
+    expect(screen.getByText('进行中：run-b')).toBeInTheDocument()
+    // 进度文案按卡喂数（夹具 done/failed 互异）
+    expect(screen.getByText('已完成 3 / 30，失败 0')).toBeInTheDocument()
+    expect(screen.getByText('已完成 5 / 30，失败 1')).toBeInTheDocument()
+    // 每卡各自的「查看进度明细」与「取消」按钮
+    expect(screen.getAllByRole('button', { name: /查看进度明细/ })).toHaveLength(2)
+    expect(screen.getAllByRole('button', { name: /取\s*消/ })).toHaveLength(2)
+    // 各卡配置摘要按各自 run_id 取数
+    await waitFor(() => {
+      expect(mockedGetRunConfig).toHaveBeenCalledWith('run-a')
+      expect(mockedGetRunConfig).toHaveBeenCalledWith('run-b')
+    })
+  })
+
+  it('挂载采纳多个 running 行（filter）：两卡出现且双双进入轮询', async () => {
+    mockTwoActiveRunApis()
+    render(<ClosedEval />)
+
+    expect(await screen.findByText('进行中：run-a')).toBeInTheDocument()
+    expect(screen.getByText('进行中：run-b')).toBeInTheDocument()
+    // 采纳 = 两个 run 都接管轮询（Review Focus 4：页面刷新不丢其余活跃卡）
+    await waitFor(() => {
+      expect(mockedGetRun).toHaveBeenCalledWith('run-a')
+      expect(mockedGetRun).toHaveBeenCalledWith('run-b')
+    })
+  })
+
+  it('每卡独立取消：点第二张卡的「取消」→ cancelRun 以该卡 run_id 调用', async () => {
+    mockTwoActiveRunApis()
+    mockedCancelRun.mockResolvedValue({ ok: true })
+    render(<ClosedEval />)
+    expect(await screen.findByText('进行中：run-a')).toBeInTheDocument()
+
+    const cardB = screen.getByText('进行中：run-b').closest('section')!
+    fireEvent.click(within(cardB).getByRole('button', { name: /取\s*消/ }))
+
+    // 只调了 run-b（不是首卡 run-a）；toast 断言用 findAllByText 容前序残留
+    await waitFor(() => expect(mockedCancelRun).toHaveBeenCalledTimes(1))
+    expect(mockedCancelRun).toHaveBeenCalledWith('run-b')
+    expect((await screen.findAllByText(/已请求取消/)).length).toBeGreaterThan(0)
+  })
+
+  it('终态自动开报告仅限当前 live 视图 run（D7=A）：非 live 的 run-b 终态不开报告', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    try {
+      mockTwoActiveRunApis()
+      mockedGetReport.mockResolvedValue(REPORT)
+      render(<ClosedEval />)
+      expect(await screen.findByText('进行中：run-a')).toBeInTheDocument()
+      expect(screen.getByText('进行中：run-b')).toBeInTheDocument()
+
+      // 点 run-a 卡的「查看进度明细」→ 共享 live 视图切到 run-a（run-b 不在）
+      const cardA = screen.getByText('进行中：run-a').closest('section')!
+      fireEvent.click(within(cardA).getByRole('button', { name: /查看进度明细/ }))
+      expect(screen.getByTestId('live-detail')).toBeInTheDocument()
+      expect(lastTableProps().runId).toBe('run-a')
+
+      // 两 run 同拍到终态：单定时器 tick 逐 run 拉取、双双收束
+      mockedGetRun.mockImplementation((id: string) =>
+        Promise.resolve(id === 'run-a' ? SUCCEEDED_STATUS_A : SUCCEEDED_STATUS_B))
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000)
+      })
+
+      // 报告区只出现 run-a 的报告；run-b 的终态不开报告（报告不被覆盖）
+      expect(await screen.findByText(/评测报告：run-a/)).toBeInTheDocument()
+      expect(screen.queryByText(/评测报告：run-b/)).not.toBeInTheDocument()
+      expect(mockedGetReport).toHaveBeenCalledTimes(1)
+      expect(mockedGetReport).toHaveBeenCalledWith('run-a')
+      // 两张进行中卡均收（终态双双移除），live 视图被报告替换
+      expect(screen.queryByText(/进行中：run-a/)).not.toBeInTheDocument()
+      expect(screen.queryByText(/进行中：run-b/)).not.toBeInTheDocument()
+      expect(screen.queryByTestId('live-detail')).not.toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('轮询推进 running→succeeded：终态清定时器、刷新历史、起跑恢复可用', async () => {

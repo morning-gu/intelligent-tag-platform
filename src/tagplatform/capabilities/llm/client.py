@@ -8,6 +8,7 @@ usage 记录。不做响应磁盘缓存（YAGNI，接口允许后加）。
 from __future__ import annotations
 
 import os
+import threading
 import time
 from dataclasses import dataclass
 from time import perf_counter
@@ -87,7 +88,8 @@ class OpenAIClient:
                  request_interval: float = 0.5, transport: Transport | None = None,
                  max_retries: int = 3, extra_body: dict | None = None,
                  max_tokens: int | None = None, connect_timeout: float = 5.0,
-                 read_timeout: float = 60.0, call_timeout: float = 300.0):
+                 read_timeout: float = 60.0, call_timeout: float = 300.0,
+                 inflight_sem: threading.BoundedSemaphore | None = None):
         self.model = model
         self.base_url_env = base_url_env
         self.api_key_env = api_key_env
@@ -103,6 +105,8 @@ class OpenAIClient:
         self.connect_timeout = connect_timeout
         self.read_timeout = read_timeout
         self.call_timeout = call_timeout
+        # 全进程在途预算（None=无限制，零行为变化）；Task 2 经 getattr 共享
+        self.inflight_sem = inflight_sem
         self._transport = transport
 
     def _build_transport(self) -> Transport:
@@ -147,7 +151,8 @@ class OpenAIClient:
 
         重试语义：json_object 不被端点支持 → 降级为无 response_format 重试
         （不耗退避）；其他传输异常 → 指数退避重试至多 max_retries 次，仍失败
-        返回 ok=False（不抛异常，由上层决定任务失败语义）。
+        返回 ok=False（不抛异常，由上层决定任务失败语义）。退避与降级的空档
+        不占在途槽（信号量在每次尝试的 finally 先归还）。
         """
         if self._transport is None:
             self._transport = self._build_transport()
@@ -155,7 +160,13 @@ class OpenAIClient:
 
         last_err: Exception | None = None
         use_json = True
+        backoff = 0.0
         for attempt in range(self.max_retries):
+            # acquire 在 timed_request 之前：每次尝试的计时不含信号量排队
+            # （排队仅计入外层 complete 总时长）；口径取舍——传输计时纯净
+            # 利于端点健康归因，排队归因靠 meta.llm_max_inflight 与外层总时长
+            if self.inflight_sem is not None:
+                self.inflight_sem.acquire()
             try:
                 with timed_request(attempt, json_mode=use_json):
                     return self._call(self._transport, messages, allow_json=use_json)
@@ -164,7 +175,13 @@ class OpenAIClient:
                     use_json = False   # 端点不支持 json_object → 降级后重试
                     continue
                 last_err = e
-                time.sleep(0.5 * (2 ** attempt))
+                backoff = 0.5 * (2 ** attempt)
+            finally:
+                if self.inflight_sem is not None:
+                    self.inflight_sem.release()
+            # 退避睡眠放在 finally 归还之后：空档不占槽（spec §4.1），否则端点
+            # 抖动时睡觉的请求蚕食其它 run 健康请求的全局预算
+            time.sleep(backoff)
         return LLMResponse(content="", usage={}, raw={"error": str(last_err)}, ok=False)
 
     def _call(self, transport: Transport, messages: list[dict],
@@ -205,4 +222,5 @@ def make_llm_client(settings: Settings):
         read_timeout=settings.llm_read_timeout,
         call_timeout=settings.llm_call_timeout,
         max_retries=settings.llm_max_retries,
+        inflight_sem=threading.BoundedSemaphore(settings.llm_max_inflight),
         extra_body=dict(settings.llm_extra_body) if settings.llm_extra_body else None)
