@@ -3,7 +3,6 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import OpenEval from './OpenEval'
 import { ApiError } from '../../api/client'
-import { fetchTagDirectoryOptions } from '../../api/directoryOptions'
 import { fetchOpenGenerationBatchDefaults } from '../../api/openGenerationBatch'
 import { listRuns, type MovieRef, type RunSummary } from '../../api/eval'
 import {
@@ -11,6 +10,7 @@ import {
   deleteOpenRun,
   getOpenDatasetRoot,
   getOpenReport,
+  listOpenDirectories,
   listOpenMovies,
   listOpenRuns,
   setOpenDatasetRoot,
@@ -23,6 +23,7 @@ vi.mock('../../api/evalOpen', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../api/evalOpen')>()
   return {
     ...actual,
+    listOpenDirectories: vi.fn(),
     listOpenMovies: vi.fn(),
     getOpenDatasetRoot: vi.fn(),
     setOpenDatasetRoot: vi.fn(),
@@ -44,7 +45,6 @@ vi.mock('../../api/eval', async (importOriginal) => {
   }
 })
 
-vi.mock('../../api/directoryOptions', () => ({ fetchTagDirectoryOptions: vi.fn() }))
 vi.mock('../../api/openGenerationBatch', () => ({ fetchOpenGenerationBatchDefaults: vi.fn() }))
 
 const mockedListOpenMovies = vi.mocked(listOpenMovies)
@@ -475,13 +475,23 @@ describe('OpenEval 开放评测页', () => {
 
   it('起跑只显示并提交适用于开放生成的生产策略选项', async () => {
     mockIdleApis()
-    vi.mocked(fetchTagDirectoryOptions).mockResolvedValue([{ value: 'dir_theme', label: '内容 / 主题' }])
+    vi.mocked(listOpenDirectories).mockImplementation(async path =>
+      path === '/cache/first.xlsx' ? [{ value: 'old', label: '旧目录' }]
+        : [{ value: 'dir_theme', label: '内容 / 主题' }])
     mockedStartOpenRun.mockResolvedValue({ run_id: 'run-20261121-120000-xy90' })
     render(<OpenEval />)
     expect(screen.queryByRole('checkbox', { name: '允许生成新词' })).not.toBeInTheDocument()
     expect(screen.queryByRole('spinbutton', { name: '每目录最大新词数' })).not.toBeInTheDocument()
     openNewEvalDrawer()
+    expect(screen.getByRole('combobox', { name: '标签目录' })).toBeDisabled()
+    await fillStartPaths('/cache/first.xlsx')
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '标签目录' })).toBeEnabled())
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '标签目录' }))
+    fireEvent.click(await screen.findByTitle('旧目录'))
+    fireEvent.keyDown(screen.getByRole('combobox', { name: '标签目录' }), { key: 'Escape', keyCode: 27 })
+    await fillStartPaths()
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: '标签目录' }))
+    await waitFor(() => expect(listOpenDirectories).toHaveBeenCalledWith('/cache/library.xlsx'))
     fireEvent.click(await screen.findByTitle('内容 / 主题'))
     expect(screen.queryByRole('spinbutton', { name: '最大标签数' })).not.toBeInTheDocument()
     const sceneBatch = await screen.findByRole('spinbutton', { name: '每批场景数（j）' })
@@ -503,7 +513,6 @@ describe('OpenEval 开放评测页', () => {
     expect(qianfan).not.toBeChecked()
     fireEvent.change(sceneBatch, { target: { value: '2' } })
     fireEvent.change(directoryBatch, { target: { value: '5' } })
-    await fillStartPaths()
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
     await waitFor(() => expect(mockedStartOpenRun).toHaveBeenCalledWith(expect.objectContaining({
       policy: { dir_ids: ['dir_theme'] },

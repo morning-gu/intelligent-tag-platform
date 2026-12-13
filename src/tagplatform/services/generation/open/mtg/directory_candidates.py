@@ -11,7 +11,8 @@ from tagplatform.capabilities.llm.usage import accumulate_usage
 from tagplatform.services.generation.open.mtg.merge import MergedCandidate
 from tagplatform.services.generation.open.mtg.parse import parse_generation_items
 from tagplatform.services.generation.open.mtg.prompts import (
-    build_generation_messages, build_scene_batch_messages, build_scene_generation_messages,
+    add_film_reference_tags, build_generation_messages, build_scene_batch_messages,
+    build_scene_generation_messages,
     target_generation_batch, target_generation_directory,
 )
 from tagplatform.services.tags.library import SCOPE_CONTENT
@@ -123,20 +124,23 @@ def _generate_scene_candidates(client, contents, frames, modalities, *,
 
 
 def _generate_film_candidates(client, contents, frames, modalities, *, per_scene,
-                              directories, hints, run_id, usage, directory_batch_size):
+                              directories, run_id, usage, directory_batch_size, film_reference_tags):
     before = usage.copy()
     started = time.monotonic()
     requests = []
     film_items = []
     base = build_generation_messages(
         contents, frames, max_tags=FILM_REQUEST_LIMIT, scene_tags=per_scene,
-        library_hint=hints, modalities=modalities)
+        modalities=modalities)
     for index, dir_batch in enumerate(_batches(directories, directory_batch_size), 1):
         dir_ids = [directory["dir_id"] for directory in dir_batch]
         grouped = len(dir_batch) > 1
         messages = (target_generation_batch(base, dir_batch, scope="film", max_tags=FILM_REQUEST_LIMIT)
                     if grouped else target_generation_directory(
                         base, dir_batch[0], scope="film", max_tags=FILM_REQUEST_LIMIT))
+        reference_tags = {dir_id: film_reference_tags[dir_id]
+                          for dir_id in dir_ids if film_reference_tags.get(dir_id)}
+        messages = add_film_reference_tags(messages, dir_batch, reference_tags)
         items = request_generation_items(
             client, messages, run_id=run_id, suffix=f"film-dir-{index:03d}", usage=usage,
             grouped=grouped)
@@ -158,6 +162,8 @@ def _generate_film_candidates(client, contents, frames, modalities, *, per_scene
             "covered_slots": sum(bool(slot) for slot in by_dir.values()), "invalid_routes": invalid,
             **({"dir_id": dir_ids[0]} if not grouped else {}),
         })
+        if reference_tags:
+            requests[-1]["reference_tags"] = reference_tags
         if detailed_audit_enabled():
             requests[-1].update(parsed_tags=items, routed_tags=accepted)
         film_items.extend(accepted)
@@ -167,8 +173,10 @@ def _generate_film_candidates(client, contents, frames, modalities, *, per_scene
 
 
 def generate_directory_candidates(scene_client, film_client, contents, frames, modalities, *,
-                                  directories, hints, run_id, usage, scene_batch_size=1,
-                                  directory_batch_size=1) -> tuple[list[dict], list[MergedCandidate]]:
+                                  directories, run_id, usage, scene_batch_size=1,
+                                  directory_batch_size=1,
+                                  film_reference_tags: dict[str, tuple[str, ...]] | None = None,
+                                  ) -> tuple[list[dict], list[MergedCandidate]]:
     """一阶段按目录和原文去重，二阶段保留每次出现时的证据线索。"""
     per_scene, scene_audit = _generate_scene_candidates(
         scene_client, contents, frames, modalities, directories=directories, run_id=run_id,
@@ -196,7 +204,8 @@ def generate_directory_candidates(scene_client, film_client, contents, frames, m
     if len(per_scene) >= 2 and film_dirs:
         film_items, film_audit = _generate_film_candidates(
             film_client, contents, frames, modalities, per_scene=per_scene, directories=film_dirs,
-            hints=hints, run_id=run_id, usage=usage, directory_batch_size=directory_batch_size)
+            run_id=run_id, usage=usage, directory_batch_size=directory_batch_size,
+            film_reference_tags=film_reference_tags or {})
         runs.append(film_audit)
 
     if not any(request["parsed"] for run in runs for request in run["requests"]):

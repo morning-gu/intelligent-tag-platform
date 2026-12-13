@@ -1408,10 +1408,6 @@ def test_open_generation_judge_review_and_replay_use_selected_materials(
     meta = _await_file(client, run_id, "meta.json", base=_OPEN).json()
     assert meta["modalities"] == (modalities or ["dialogue", "script", "video"])
     assert service.settings.mtg_modalities == "script,dialogue,video"
-    if modalities == ["dialogue"]:
-        audit_dir = Path(service.settings.open_eval_output_root) / run_id / "audit"
-        audit = json.loads((audit_dir / "tt0000001.json").read_text(encoding="utf-8"))
-        assert audit["params"]["library_hint_count"] == 0
     for phase in (":scene-001-dir-", ":judge", ":t0-"):
         requests = [request for key, request in sent.items() if phase in key]
         assert requests, phase
@@ -1433,9 +1429,16 @@ def test_open_generation_judge_review_and_replay_use_selected_materials(
 
 def test_open_run_applies_same_generation_policy_as_a_production_task(client):
     _seed_open_dataset_and_library(client)
-    policy = {"dir_ids": ["dir_open_eval"]}
+    directories = client.get(f"{_OPEN}/directories", params={"library_xlsx_path": _library_xlsx_path(client)})
+    assert directories.status_code == 200, directories.text
+    selected = [item["value"] for item in directories.json() if item["label"] == "开放评测目录"]
+    assert selected == ["dir_open_eval"]
+    policy = {"dir_ids": selected}
     rejected = _open_start_run(client, policy={"max_tags": 10})
     assert rejected.status_code == 422, rejected.text
+    stale = _open_start_run(client, policy={"dir_ids": ["dir_open_eval", "dir_old_random"]})
+    assert stale.status_code == 400
+    assert "dir_old_random" in stale.json()["detail"]
 
     response = _open_start_run(
         client, movies={"mode": "custom", "ids": ["tt0000001"]},

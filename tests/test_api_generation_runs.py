@@ -410,6 +410,13 @@ def test_run_open_prompt_samples_captured_per_stage(client, tmp_path):
         assert example["model"] == "mock-1"
         assert example["messages"]
         assert (sample_dir / f"{stage}_result.txt").read_text(encoding="utf-8")
+        if stage == "generation_film":
+            template = (sample_dir / f"{stage}_template.json").read_text(encoding="utf-8")
+            prompt = json.dumps(example["messages"], ensure_ascii=False)
+            for text in (template, prompt):
+                assert "## 库里已有的标签" not in text
+                assert "请输出尚未收录的表述" not in text
+                assert "## 第一轮逐场候选" in text
 
 
 def test_run_websearch_succeeds_with_zero_output(client, tmp_path):

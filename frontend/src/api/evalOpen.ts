@@ -414,6 +414,11 @@ export function getOpenDatasetRoot(): Promise<DatasetRootInfo> {
   return apiFetch<DatasetRootInfo>('/api/v1/eval/open/dataset-root')
 }
 
+export function listOpenDirectories(libraryPath: string): Promise<{ value: string; label: string }[]> {
+  const query = new URLSearchParams({ library_xlsx_path: libraryPath })
+  return apiFetch(`/api/v1/eval/open/directories?${query}`)
+}
+
 /** 设置开放评测使用的根目录。 */
 export function setOpenDatasetRoot(root: string): Promise<DatasetRootInfo> {
   return apiFetch<DatasetRootInfo>('/api/v1/eval/open/dataset-root', {

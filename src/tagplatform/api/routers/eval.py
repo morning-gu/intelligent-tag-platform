@@ -55,6 +55,7 @@ from tagplatform.orchestration.eval import (
     WebSearchRunSummaryOut,
 )
 from tagplatform.schemas.generation import OpenGenerationBatch
+from tagplatform.services.eval.open_service import DEFAULT_CONCURRENCY as OPEN_DEFAULT_CONCURRENCY
 from tagplatform.services.generation.base import GenerationPolicy
 from tagplatform.settings import Settings
 
@@ -173,6 +174,18 @@ class StartOpenRunRequest(BaseModel):
         if self.web_memes_enabled and self.web_memes_provider is None:
             raise ValueError("开启网络热梗搜索时请选择搜索引擎")
         return self
+
+    def start_options(self) -> dict:
+        policy_fields = self.policy.model_dump(exclude_none=True) if self.policy else {}
+        return {
+            "policy": GenerationPolicy(
+                **policy_fields, web_memes_enabled=self.web_memes_enabled,
+                web_memes_provider=self.web_memes_provider),
+            "modalities": self.modalities,
+            "generation_batch": (self.generation_batch.scenes, self.generation_batch.directories)
+            if self.generation_batch is not None else None,
+            "concurrency": self.concurrency if self.concurrency is not None else OPEN_DEFAULT_CONCURRENCY,
+        }
 
 
 class WebSearchRunPolicyRequest(BaseModel):
@@ -432,6 +445,11 @@ def open_list_movies(
     return eval_orch.list_open_movies(service, dataset_root)
 
 
+@open_router.get("/directories")
+def open_list_directories(library_xlsx_path: str, _admin: AuthUser = Depends(require_admin)) -> list[dict[str, str]]:
+    return eval_orch.open_directory_options(library_xlsx_path)
+
+
 @open_router.post("/runs", response_model=RunCreatedOut)
 def open_start_run(
     payload: StartOpenRunRequest,
@@ -439,17 +457,9 @@ def open_start_run(
     service=Depends(get_open_eval),
 ) -> RunCreatedOut:
     """开放评测起跑。路径校验失败返回 422，选片校验失败返回 400。"""
-    options = payload.policy.model_dump(exclude_none=True) if payload.policy is not None else {}
-    policy = GenerationPolicy(
-        **options,
-        web_memes_enabled=payload.web_memes_enabled,
-        web_memes_provider=payload.web_memes_provider,
-    )
     return eval_orch.create_open_run(
         service, payload.movies.model_dump(),
-        payload.concurrency, policy=policy, modalities=payload.modalities,
-        generation_batch=(payload.generation_batch.scenes, payload.generation_batch.directories)
-        if payload.generation_batch is not None else None,
+        **payload.start_options(),
         library_xlsx_path=payload.library_xlsx_path,
         dataset_root=payload.dataset_root)
 
