@@ -1965,25 +1965,88 @@ def test_closed_produce_empty_selection_no_retry(
 
 
 def test_closed_template_tags_contract():
-    """模板 v3 输出契约文案钉住：prompt/hint/parse 三方同口径键控。
+    """模板 v4 输出契约文案钉住：prompt/hint/parse 三方同口径键控。
 
-    模板声明恰含 "tags" 键的对象形态与空选择语义（字面花括号按白名单
-    纪律 {{ }} 双写转义，断言钉**渲染后**文本——模型实际看到的那份）；
-    重试提示描述同一契约（templates.py 既有注释：解析端与重试描述两侧
-    必须同改）。
+    v4 配套（spec 2026-12-13 §4）：模板内嵌双标签完整示例（演示元素
+    边界与输出止于一个 tags 数组——型 1 边界滑倒/型 2 尾随第二个 tags
+    键的 prompt 解药）、空选择二选一排他表述与每模态 evidences 键上限。
+    字面花括号按白名单纪律 {{ }} 双写转义，断言钉**渲染后**文本——模型
+    实际看到的那份；重试提示描述同一契约（templates.py 既有注释：解析
+    端与重试描述两侧必须同改）。
     """
     from tagplatform.capabilities.prompts import render_prompt
     from tagplatform.capabilities.prompts.templates import (
         CLOSED_RETRY_HINT, CLOSED_TEMPLATE_TEXT)
     rendered = render_prompt(CLOSED_TEMPLATE_TEXT, content="正文")
-    assert '只输出 JSON 对象 {"tags": [...]}' in rendered
-    assert '{"tags": []}' in rendered  # 空选择语义
-    assert '"tags"' in CLOSED_RETRY_HINT
+    # v4 键名在场（示例 JSON 键形）：strengths 拍平 + evidences 场景 map；
+    # 双标签示例在场（恰两处 "tag_id"）且演示空 evidences 对象
+    assert '"strengths"' in rendered and '"evidences"' in rendered
+    assert rendered.count('"tag_id"') == 2
+    assert '{}' in rendered
+    # 空选择二选一排他表述（型 2 解药）与证据键上限（D7）
+    assert '二选一' in rendered
+    assert '不要在输出末尾追加第二个 tags 键' in rendered
+    assert '至多' in rendered and '3 个键' in rendered
+    assert '{"tags": []}' in rendered  # 二选一的空选择支
+    # 重试提示 v4 同口径：新键名 + 二选一句；v3.1 独立元素句保留
+    # （合并形态实锤 run-20261212-100914-a02b，重试提示须明说独立元素）
+    assert 'strengths' in CLOSED_RETRY_HINT
     assert '恰含 "tags" 键' in CLOSED_RETRY_HINT
-    # v3.1 重复键合并形态（run-20261212-100914-a02b）：重试提示须明说
-    # 每个标签是独立数组元素，否则重调仍可能合并
     assert '独立' in CLOSED_RETRY_HINT and '重复' in CLOSED_RETRY_HINT
+    assert '二选一' in CLOSED_RETRY_HINT
     assert int(ClosedTagProducer.prompt_version) == 4
+
+
+def test_closed_template_example_parses():
+    """守卫：模板内嵌双标签示例与 v4 契约逐键一致（防手工转义括号数错）。
+
+    render_prompt 是 str.format 语义——示例 JSON 的每个字面花括号都必须
+    源码双写 {{ }}，手工转录数错一个即渲染出非法示例、模型照抄即全线
+    LLMParseError。本测试把「示例逐键合法」变成机器保证：从渲染后文本
+    的「输出示例」标记之后截出完整 JSON 子串（括号配平扫描，进字符串
+    状态跳过引号内字符；标记行文案自含 }， { 边界演示——非 JSON 的
+    配平候选跳过，取第一个解析为 JSON 对象的子串），交
+    parse_closed_output 以与真实输出同一把尺子校验。
+    """
+    from tagplatform.capabilities.prompts import render_prompt
+    from tagplatform.capabilities.prompts.templates import CLOSED_TEMPLATE_TEXT
+
+    def extract_example(marker: str) -> str:
+        """标记之后第一个可配平且解析为 JSON 对象的花括号子串。"""
+        begin = rendered.index(marker) + len(marker)
+        for start, ch in enumerate(rendered):
+            if ch != "{" or start < begin:
+                continue
+            depth, in_str, escape = 0, False, False
+            for i in range(start, len(rendered)):
+                c = rendered[i]
+                if in_str:
+                    if escape:
+                        escape = False
+                    elif c == "\\":
+                        escape = True
+                    elif c == '"':
+                        in_str = False
+                elif c == '"':
+                    in_str = True
+                elif c == "{":
+                    depth += 1
+                elif c == "}":
+                    depth -= 1
+                    if depth == 0:
+                        try:
+                            candidate = rendered[start:i + 1]
+                            if isinstance(json.loads(candidate), dict):
+                                return candidate
+                        except json.JSONDecodeError:
+                            pass
+                        break  # 配平但非 JSON 对象（文案花括号）→ 下一候选
+            # depth 未归零（未闭合）→ 换下一个 { 候选
+        raise AssertionError(f"「{marker}」之后截不到可解析的 JSON 示例")
+
+    rendered = render_prompt(CLOSED_TEMPLATE_TEXT, content="正文")
+    items = parse_closed_output(extract_example("输出示例"))
+    assert len(items) == 2  # 双标签示例：恰好两个独立元素
 
 
 # ---------------------------------------------------------------- 管线追踪（funnel trace）
