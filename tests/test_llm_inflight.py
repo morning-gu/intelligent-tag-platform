@@ -2,6 +2,8 @@
 import threading
 import time
 
+import pytest
+
 from tagplatform.capabilities.llm.client import OpenAIClient
 
 
@@ -79,3 +81,27 @@ def test_json_degrade_releases_between_attempts():
     assert res.ok is True and calls["n"] == 2
     assert sem.acquire(blocking=False) is True
     sem.release()
+
+
+def test_backoff_sleep_does_not_hold_slot(monkeypatch):
+    # spec §4.1：退避空档不占槽——传输失败进入退避睡眠时槽位必须已归还
+    state = {"lock": threading.Lock(), "inside": 0, "peak": 0, "calls": 0}
+    sem = threading.BoundedSemaphore(1)
+    client = OpenAIClient(model="m",
+                          transport=_counting_transport(state, delay=0, fail_times=1),
+                          request_interval=0.0, inflight_sem=sem, max_retries=2)
+    probed = []
+
+    def fake_sleep(seconds):
+        if seconds > 0:  # 退避秒数恒 >0；delay=0 的 transport sleep 与 interval 不探针
+            free = sem.acquire(blocking=False)
+            probed.append(free)
+            if free:
+                sem.release()
+            else:
+                pytest.fail("退避睡眠期间在途槽位仍被占用（退避空档不占槽）")
+
+    monkeypatch.setattr(time, "sleep", fake_sleep)
+    res = client.complete([{"role": "user", "content": "x"}], "run-t")
+    assert res.ok is True and state["calls"] == 2
+    assert probed == [True]  # 恰一次退避探针，且探针时槽位空闲

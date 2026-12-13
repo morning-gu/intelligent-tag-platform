@@ -151,7 +151,8 @@ class OpenAIClient:
 
         重试语义：json_object 不被端点支持 → 降级为无 response_format 重试
         （不耗退避）；其他传输异常 → 指数退避重试至多 max_retries 次，仍失败
-        返回 ok=False（不抛异常，由上层决定任务失败语义）。
+        返回 ok=False（不抛异常，由上层决定任务失败语义）。退避与降级的空档
+        不占在途槽（信号量在每次尝试的 finally 先归还）。
         """
         if self._transport is None:
             self._transport = self._build_transport()
@@ -159,9 +160,10 @@ class OpenAIClient:
 
         last_err: Exception | None = None
         use_json = True
+        backoff = 0.0
         for attempt in range(self.max_retries):
             # acquire 在 timed_request 之前：排队等待计入请求时长，归因诚实；
-            # finally 先于 except 的 continue/return 执行，降级重试间槽位必归还
+            # finally 先于 except 的 continue/return 执行，降级/退避空档均先归还槽位
             if self.inflight_sem is not None:
                 self.inflight_sem.acquire()
             try:
@@ -172,10 +174,13 @@ class OpenAIClient:
                     use_json = False   # 端点不支持 json_object → 降级后重试
                     continue
                 last_err = e
-                time.sleep(0.5 * (2 ** attempt))
+                backoff = 0.5 * (2 ** attempt)
             finally:
                 if self.inflight_sem is not None:
                     self.inflight_sem.release()
+            # 退避睡眠放在 finally 归还之后：空档不占槽（spec §4.1），否则端点
+            # 抖动时睡觉的请求蚕食其它 run 健康请求的全局预算
+            time.sleep(backoff)
         return LLMResponse(content="", usage={}, raw={"error": str(last_err)}, ok=False)
 
     def _call(self, transport: Transport, messages: list[dict],
