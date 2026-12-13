@@ -1791,7 +1791,7 @@ def test_websearch_run_end_to_end(client, monkeypatch):
     assert body["status"] == "succeeded" and body["total"] == 2
     _await_busy_released(client.app.state.websearch_eval)
     report = _await_report(client, run_id, base=_WEBSEARCH).json()
-    assert report["schema_version"] == 1
+    assert report["schema_version"] == 2
     summary = report["summary"]
     assert summary["awards"] == 2 and summary["sources"] == 3
     assert summary["produced_total"] == 5
@@ -1878,7 +1878,7 @@ def test_websearch_report_falls_back_to_live(client):
         "run_id": "run-live-websearch", "status": "running", "done": 1,
         "total": 2, "dataset": {"id": "emotion"}}), encoding="utf-8")
     (d / "live.json").write_text(json.dumps({
-        "schema_version": 1, "status": "running",
+        "schema_version": 2, "status": "running",
         "summary": {"awards": 1, "sources": 2, "produced_total": 3,
                     "new_ratio": 1 / 3, "confidence_with_hits": 0.5,
                     "avg_per_movie": 1.5}, "banner": []}), encoding="utf-8")

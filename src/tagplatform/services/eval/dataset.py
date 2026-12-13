@@ -51,6 +51,7 @@ __all__ = [
     "PRESET_SIZE",
     "DatasetInfo",
     "load_gt_file",
+    "load_gt_tag_categories",
     "load_movie_content",
     "movie_entries",
     "scan_datasets",
@@ -73,6 +74,10 @@ _GT_HEADER = ["movieId", "tagId", "relevance"]
 _GT_CACHE: dict[str, tuple[tuple[float, int], dict[str, dict[str, float]]]] = {}
 # 片名缓存：content.json 路径 → asset.title
 _TITLE_CACHE: dict[str, str] = {}
+# tag-categories.csv 缓存（gt 标签 id → (名称, 分类)）：与 _GT_CACHE 同款
+# (path, mtime+size) 键
+_CATEGORIES_CACHE: dict[str, tuple[tuple[float, int],
+                                   dict[str, tuple[str, str]]]] = {}
 
 
 # ---------------------------------------------------------------- 数据集发现
@@ -199,6 +204,50 @@ def usable_movies_from_gt(root: str, gt_path: str) -> list[str]:
     if table is None:
         raise ValueError(f"gt 数据不存在或无法解析：{gt_path}")
     return usable_movies(root, table)
+
+
+def load_gt_tag_categories(root: str) -> dict[str, tuple[str, str]] | None:
+    """`root/gt/tag-categories.csv` → {tagId: (tag 名称, category)}。
+
+    联网搜索评测 GT 对比的名称映射来源：websearch-scores 的 tagId 段
+    （award 1129-1287 / source_material 1288-1295）不在影片标签库 xlsx
+    的 id 命名空间里，产出侧只有中文标签名——对比只能按**归一化名称**
+    做，该映射是 GT 侧 id→名称的唯一来源（四列 `tagId,tag,category,
+    movies_rel_gt_0.4`，BOM 用 utf-8-sig 读）。
+
+    读侧容错（宁缺勿崩）：文件不存在/畸形 → None（调用方按「无名称
+    映射」处理，GT 段整体 None，不阻断评测——对比是增强项不是门槛）。
+    与 gt 表同款 (path, mtime+size) 进程内缓存。
+    """
+    path = os.path.join(root, "gt", "tag-categories.csv")
+    try:
+        st = os.stat(path)
+        stamp = (st.st_mtime, st.st_size)
+    except OSError:
+        return None
+    cached = _CATEGORIES_CACHE.get(path)
+    if cached is not None and cached[0] == stamp:
+        return cached[1]
+    mapping: dict[str, tuple[str, str]] = {}
+    try:
+        with open(path, encoding="utf-8-sig", newline="") as f:
+            reader = csv.DictReader(f)
+            if reader.fieldnames is None or not {
+                    "tagId", "tag", "category"} <= set(reader.fieldnames):
+                return None
+            for row in reader:
+                tag_id = (row.get("tagId") or "").strip()
+                name = (row.get("tag") or "").strip()
+                category = (row.get("category") or "").strip()
+                if not tag_id or not name:
+                    continue  # 空行/缺关键列：跳过该行（宁缺勿崩）
+                mapping[tag_id] = (name, category)
+    except (OSError, csv.Error):
+        return None
+    if not mapping:
+        return None
+    _CATEGORIES_CACHE[path] = (stamp, mapping)
+    return mapping
 
 
 def load_movie_content(root: str, tt: str) -> ContentJSON:

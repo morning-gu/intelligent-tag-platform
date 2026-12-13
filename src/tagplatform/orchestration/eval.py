@@ -93,6 +93,7 @@ from tagplatform.services.eval.open_service import (
 )
 from tagplatform.services.eval.websearch_report import (
     WEBSEARCH_REPORT_SCHEMA_VERSION,
+    upgrade_websearch_report,
 )
 from tagplatform.services.eval.websearch_service import (
     DEFAULT_CONCURRENCY as WEBSEARCH_DEFAULT_CONCURRENCY,
@@ -255,11 +256,12 @@ class OpenRunSummaryOut(BaseModel):
 
 class WebSearchRunSummaryOut(BaseModel):
     """联网搜索评测历史行（WebSearchEvalService.history()）：基础行字段
-    与闭环/开放同形；摘要五键（awards / sources / new_ratio /
-    confidence_with_hits / avg_per_movie）由 websearch_report.
-    _read_websearch_summary 读 report.json 出（报告缺失/截断 → 对应键
-    None 宁缺勿假，None 安全）。闭环侧的 θ/排序指标与开放侧的评审指标
-    都不在联网搜索口径内，不设字段。"""
+    与闭环/开放同形；摘要键（awards / sources / new_ratio /
+    confidence_with_hits / avg_per_movie + GT 对比三键 gt_precision /
+    gt_recall / gt_f1——combined 宏平均）由 websearch_report.
+    _read_websearch_summary 读 report.json 出（报告缺失/截断/旧 v1 无
+    GT 段 → 对应键 None 宁缺勿假，None 安全）。闭环侧的 θ/排序指标与
+    开放侧的评审指标都不在联网搜索口径内，不设字段。"""
 
     run_id: str
     dataset_id: str | None = None
@@ -275,6 +277,9 @@ class WebSearchRunSummaryOut(BaseModel):
     new_ratio: float | None = None
     confidence_with_hits: float | None = None
     avg_per_movie: float | None = None
+    gt_precision: float | None = None
+    gt_recall: float | None = None
+    gt_f1: float | None = None
 
 
 class FunnelCountsOut(BaseModel):
@@ -1260,8 +1265,11 @@ def get_websearch_run_report(settings: Settings, run_id: str) -> dict:
 
     无报告/截断 → 404（读侧容错，不把非原子写序窗口打成 500）。终态
     report.json 优先；运行中回落 live.json（逐片增量发布，前端轮询即可
-    看到产出逐片出现）。schema_version 不符 → 410（首版即当前版，无
-    升级分支）。"""
+    看到产出逐片出现）。schema_version 不符 → 先惰性升级
+    （upgrade_websearch_report：meta 带 gt 快照的 v1 run 重建三件套补
+    GT 段；无快照的旧 run 也升 schema 号，GT 键 None「暂无」）再读；
+    升级失败（raw_results 缺失不可重建）→ 410。live.json 不升级（运行
+    中产物，run 终态后即被 report.json 取代）。"""
     run_dir = _websearch_run_dir(settings, run_id)
     if run_dir is not None:
         for name in ("report.json", "live.json"):
@@ -1272,8 +1280,16 @@ def get_websearch_run_report(settings: Settings, run_id: str) -> dict:
                 report = None
             if isinstance(report, dict):
                 if report.get("schema_version") != WEBSEARCH_REPORT_SCHEMA_VERSION:
-                    raise HTTPException(
-                        status_code=410, detail="旧版联网搜索评测报告已停用")
+                    if name != "report.json":
+                        raise HTTPException(
+                            status_code=410,
+                            detail="旧版联网搜索评测报告已停用")
+                    if not upgrade_websearch_report(run_dir):
+                        raise HTTPException(
+                            status_code=410,
+                            detail="旧版联网搜索评测报告已停用")
+                    report = json.loads((run_dir / "report.json")
+                                        .read_text(encoding="utf-8"))
                 return report
     raise HTTPException(status_code=404,
                         detail=f"该 run 无报告：{run_id!r}")

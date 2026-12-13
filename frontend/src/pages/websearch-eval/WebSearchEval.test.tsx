@@ -18,9 +18,11 @@ import { listRuns, type DatasetInfo, type RunSummary } from '../../api/eval'
 import { listOpenRuns } from '../../api/evalOpen'
 import {
   getWebSearchDatasetRoot,
+  getWebSearchReport,
   listWebSearchDatasets,
   listWebSearchRuns,
   startWebSearchRun,
+  type WebSearchEvalReport,
   type WebSearchRunSummary,
 } from '../../api/evalWebsearch'
 
@@ -54,6 +56,7 @@ const mockedListWebSearchDatasets = vi.mocked(listWebSearchDatasets)
 const mockedGetWebSearchDatasetRoot = vi.mocked(getWebSearchDatasetRoot)
 const mockedStartWebSearchRun = vi.mocked(startWebSearchRun)
 const mockedListWebSearchRuns = vi.mocked(listWebSearchRuns)
+const mockedGetWebSearchReport = vi.mocked(getWebSearchReport)
 const mockedListRuns = vi.mocked(listRuns)
 const mockedListOpenRuns = vi.mocked(listOpenRuns)
 
@@ -69,7 +72,7 @@ const DATASETS: DatasetInfo[] = [
   },
 ]
 
-/** 历史一行 succeeded（摘要五键齐全），挂载渲染即证明清单拉取完成。 */
+/** 历史一行 succeeded（摘要键齐全，含 GT 三键），挂载渲染即证明清单拉取完成。 */
 const RUNS_HISTORY: WebSearchRunSummary[] = [
   {
     run_id: 'run-20261120-100000-ab12',
@@ -86,8 +89,95 @@ const RUNS_HISTORY: WebSearchRunSummary[] = [
     new_ratio: 0.21,
     confidence_with_hits: 0.8,
     avg_per_movie: 1.9,
+    gt_precision: 0.71,
+    gt_recall: 0.77,
+    gt_f1: 0.74,
   },
 ]
+
+/** 报告夹具（与 WebSearchEvalReport 契约同形，键名镜像
+ * websearch_report.py 的 assemble）：单部影片，2 奖项（1 命中 + 1 假阳性）+
+ * 1 来源（命中），验证单影片展开明细的 GT 标注；gt.per_movie 的名称均为
+ * 归一化形态（NFKC + 去空白 + 去尾缀「奖」）。status=succeeded 避免
+ * live 报告轮询。 */
+const REPORT: WebSearchEvalReport = {
+  schema_version: 2,
+  status: 'succeeded',
+  banner: [],
+  sample_accounting: { total: 1, ok: 1, failed: 0 },
+  summary: {
+    awards: 2,
+    sources: 1,
+    produced_total: 3,
+    new_ratio: 0.67,
+    confidence_with_hits: 1,
+    avg_per_movie: 3,
+    gt_precision: 0.67,
+    gt_recall: 0.67,
+    gt_f1: 0.67,
+  },
+  produced_stats: { min: 3, median: 3, max: 3 },
+  gt: {
+    dimensions: {
+      awards: { precision: 0.5, recall: 0.5, f1: 0.5, n: 1 },
+      sources: { precision: 1, recall: 1, f1: 1, n: 1 },
+      combined: { precision: 0.67, recall: 0.67, f1: 0.67, n: 1 },
+    },
+    coverage: 1,
+    gt_movies: 1,
+    produced_movies: 1,
+    per_movie: [
+      {
+        tt: 'tt0068646',
+        hits: ['第45届奥斯卡金像奖最佳影片', '小说改编'],
+        missed: ['第45届奥斯卡金像奖最佳导演'],
+        false_positives: ['第30届金球奖剧情类最佳影片'],
+      },
+    ],
+  },
+  calibre: {
+    llm_model: 'deepseek-chat',
+    embedding_model: 'text-embedding',
+    prompt_version: 'v2',
+    library_version: 'v1',
+    dataset_id: 'websearch-scores',
+    search_provider: 'bocha',
+  },
+  movies: [
+    {
+      tt: 'tt0068646',
+      title: '教父',
+      ok: true,
+      error: null,
+      elapsed_ms: 12345,
+      awards: [
+        {
+          name: '第45届奥斯卡金像奖最佳影片奖',
+          desc: null,
+          reason: '资料[1]明确指出该片获得第45届奥斯卡最佳影片奖。',
+        },
+        {
+          name: '第30届金球奖剧情类最佳影片',
+          desc: null,
+          reason: '资料[2]提到金球奖剧情类提名。',
+        },
+      ],
+      sources: [
+        {
+          tag_id: 'tag-001',
+          tag_name: '小说改编',
+          reason: '资料[1]指出影片改编自马里奥·普佐的同名小说。',
+        },
+      ],
+      evidence: [
+        { description: '维基百科：教父获奖列表', url: 'https://example.com/godfather' },
+      ],
+      confidence: 0.9,
+    },
+  ],
+  failed_movies: [],
+  warnings: [],
+}
 
 // ---------- mock 装配与查询辅助 ----------
 
@@ -123,6 +213,7 @@ beforeEach(() => {
   mockedListWebSearchRuns.mockReset()
   mockedGetWebSearchDatasetRoot.mockReset()
   mockedStartWebSearchRun.mockReset()
+  mockedGetWebSearchReport.mockReset()
   mockedListRuns.mockReset()
   mockedListOpenRuns.mockReset()
   localStorage.clear()
@@ -212,5 +303,43 @@ describe('WebSearchEval 联网搜索评测页（起跑三路径输入，Task 13 
     expect(screen.queryByText(/已完成\s*\d+\s*\/\s*\d+/)).not.toBeInTheDocument()
     // 起跑按钮仍可用（修正输入后可重试）
     expect(screen.getByRole('button', { name: /起\s*跑/ })).not.toBeDisabled()
+  })
+
+  it('单影片展开明细：奖项/来源逐条展示 + 理由证据 + GT 命中/假阳性标注', async () => {
+    mockIdleApis()
+    mockedGetWebSearchReport.mockResolvedValue(REPORT)
+    render(<WebSearchEval />)
+    // 点历史行打开报告（started_at 渲染即证明清单挂载）
+    fireEvent.click(await screen.findByText('2026-11-20 10:00:00'))
+
+    // 报告主体挂载（影片表行出现）
+    await screen.findByText('教父')
+
+    // 展开 movies 表首行（报告内唯一可展开表）
+    fireEvent.click(document.querySelectorAll('.ant-table-row-expand-icon')[0])
+
+    // 奖项区：名称 + 理由 + GT 标注（归一化后命中→绿「命中」；
+    // 「第30届金球奖剧情类最佳影片」无尾缀「奖」、在 false_positives → 红「假阳性」）
+    expect(await screen.findByText('第45届奥斯卡金像奖最佳影片奖')).toBeInTheDocument()
+    expect(screen.getByText('资料[1]明确指出该片获得第45届奥斯卡最佳影片奖。')).toBeInTheDocument()
+    // 「第30届金球奖剧情类最佳影片」在 GT 面板假阳性列 + 展开明细各出现一次
+    expect(screen.getAllByText('第30届金球奖剧情类最佳影片')).toHaveLength(2)
+    expect(screen.getByText('资料[2]提到金球奖剧情类提名。')).toBeInTheDocument()
+    // GT 标注 Tag：奖项 1 命中 + 1 假阳性 + 来源 1 命中（GT 面板表头「命中」列不在 .ant-tag 内）
+    const tagTexts = Array.from(document.querySelectorAll('.ant-tag')).map((el) => el.textContent)
+    expect(tagTexts.filter((t) => t === '命中')).toHaveLength(2)
+    expect(tagTexts.filter((t) => t === '假阳性')).toHaveLength(1)
+
+    // 来源区：tag_name + 理由 + 命中标注
+    expect(screen.getByText('资料[1]指出影片改编自马里奥·普佐的同名小说。')).toBeInTheDocument()
+
+    // 漏检区（GT 有/产出无）：名称逐条 + 橙「漏检」Tag；夹具 missed 含
+    // 「第45届奥斯卡金像奖最佳导演」（GT 面板漏检列也出现 → 2 处）
+    expect(screen.getAllByText('第45届奥斯卡金像奖最佳导演')).toHaveLength(2)
+    const tagTexts2 = Array.from(document.querySelectorAll('.ant-tag')).map((el) => el.textContent)
+    expect(tagTexts2.filter((t) => t === '漏检')).toHaveLength(1)
+
+    // 检索证据区保留（链接形式）
+    expect(screen.getByText('维基百科：教父获奖列表')).toBeInTheDocument()
   })
 })
