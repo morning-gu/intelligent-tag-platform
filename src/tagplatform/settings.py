@@ -100,6 +100,8 @@ class Settings(BaseSettings):
     llm_call_timeout: float = Field(default=300.0, gt=0)
     # complete() 传输重试次数（原写死 3；真实评测跑可降 2 收敛更快）
     llm_max_retries: int = Field(default=3, ge=1)
+    # 在途 LLM 请求全进程预算（信号量容量，4 run × 并发 4 满配口径）
+    llm_max_inflight: int = Field(default=16, ge=1)
     # True 时用确定性 MockLLMClient（测试专用，零网络）
     use_mock_llm: bool = False
     # 模式 A 向量召回全局 top-k；配置名为兼容旧环境变量/API 保留

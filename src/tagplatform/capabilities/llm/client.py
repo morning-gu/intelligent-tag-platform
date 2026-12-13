@@ -8,6 +8,7 @@ usage 记录。不做响应磁盘缓存（YAGNI，接口允许后加）。
 from __future__ import annotations
 
 import os
+import threading
 import time
 from dataclasses import dataclass
 from time import perf_counter
@@ -87,7 +88,8 @@ class OpenAIClient:
                  request_interval: float = 0.5, transport: Transport | None = None,
                  max_retries: int = 3, extra_body: dict | None = None,
                  max_tokens: int | None = None, connect_timeout: float = 5.0,
-                 read_timeout: float = 60.0, call_timeout: float = 300.0):
+                 read_timeout: float = 60.0, call_timeout: float = 300.0,
+                 inflight_sem: threading.BoundedSemaphore | None = None):
         self.model = model
         self.base_url_env = base_url_env
         self.api_key_env = api_key_env
@@ -103,6 +105,8 @@ class OpenAIClient:
         self.connect_timeout = connect_timeout
         self.read_timeout = read_timeout
         self.call_timeout = call_timeout
+        # 全进程在途预算（None=无限制，零行为变化）；Task 2 经 getattr 共享
+        self.inflight_sem = inflight_sem
         self._transport = transport
 
     def _build_transport(self) -> Transport:
@@ -156,6 +160,10 @@ class OpenAIClient:
         last_err: Exception | None = None
         use_json = True
         for attempt in range(self.max_retries):
+            # acquire 在 timed_request 之前：排队等待计入请求时长，归因诚实；
+            # finally 先于 except 的 continue/return 执行，降级重试间槽位必归还
+            if self.inflight_sem is not None:
+                self.inflight_sem.acquire()
             try:
                 with timed_request(attempt, json_mode=use_json):
                     return self._call(self._transport, messages, allow_json=use_json)
@@ -165,6 +173,9 @@ class OpenAIClient:
                     continue
                 last_err = e
                 time.sleep(0.5 * (2 ** attempt))
+            finally:
+                if self.inflight_sem is not None:
+                    self.inflight_sem.release()
         return LLMResponse(content="", usage={}, raw={"error": str(last_err)}, ok=False)
 
     def _call(self, transport: Transport, messages: list[dict],
@@ -205,4 +216,5 @@ def make_llm_client(settings: Settings):
         read_timeout=settings.llm_read_timeout,
         call_timeout=settings.llm_call_timeout,
         max_retries=settings.llm_max_retries,
+        inflight_sem=threading.BoundedSemaphore(settings.llm_max_inflight),
         extra_body=dict(settings.llm_extra_body) if settings.llm_extra_body else None)
