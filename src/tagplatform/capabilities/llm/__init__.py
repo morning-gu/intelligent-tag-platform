@@ -8,6 +8,7 @@ services/generation/closed/parse.py，Task 4 迁入；client 只管传输不做�
 """
 
 from tagplatform.capabilities.llm.client import (
+    LLMCallTimeout,
     LLMResponse,
     OpenAIClient,
     Transport,
@@ -16,5 +17,5 @@ from tagplatform.capabilities.llm.client import (
 from tagplatform.capabilities.llm.mock import MockLLMClient
 from tagplatform.capabilities.llm.usage import accumulate_usage
 
-__all__ = ["LLMResponse", "MockLLMClient", "OpenAIClient", "Transport",
-           "accumulate_usage", "make_llm_client"]
+__all__ = ["LLMCallTimeout", "LLMResponse", "MockLLMClient", "OpenAIClient",
+           "Transport", "accumulate_usage", "make_llm_client"]

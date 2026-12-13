@@ -2,6 +2,7 @@
 
 不做输出解析——解析在 services/generation/closed/parse.py（生成域，四层重构 Task 4 迁入），
 重试解析在任务执行器（任务 8）。本层只负责：传输、重试、response_format 降级、限速间隔、
+传输超时三件套（connect/read/call 总时限，2026-12-13 端点假死/滴流事故后引入）、
 usage 记录。不做响应磁盘缓存（YAGNI，接口允许后加）。
 """
 from __future__ import annotations
@@ -9,12 +10,67 @@ from __future__ import annotations
 import os
 import time
 from dataclasses import dataclass
+from time import perf_counter
 from typing import Callable
 
 from tagplatform.capabilities.llm.timing import timed_http_send, timed_request
 from tagplatform.settings import Settings
 
 Transport = Callable[[str, list[dict], float, dict | None, dict | None, int | None], dict]
+
+
+class LLMCallTimeout(RuntimeError):
+    """LLM 流式响应超过单次请求总时限（滴流形态的兜底防线）。"""
+
+
+def _httpx_timeout(connect: float, read: float):
+    """SDK http 客户端超时：connect/read 显式，write/pool 维持 SDK 默认
+    600s（多帧 base64 上传不随 read 收紧）。"""
+    import httpx2
+
+    return httpx2.Timeout(600.0, connect=connect, read=read)
+
+
+def _drain_stream(stream, call_timeout: float, model: str) -> dict:
+    """消费 SDK 流式补全并按单次请求总时限守卫，任何退出路径都 close 流。
+
+    两种挂起形态各有一道防线：全静默（200 头后零字节）由 httpx read
+    超时触发 APITimeoutError；滴流（偶发字节不断重置 per-read 计时器）
+    由本函数的总时限兜底——逐 chunk 检查累计耗时，超限掐断流抛
+    LLMCallTimeout（complete() 按传输异常统一退避重试）。正常完成时
+    close 幂等无害，收口统一。
+    """
+    started = perf_counter()
+    content_parts: list[str] = []
+    finish_reason: str | None = None
+    response_model: str | None = None
+    usage: dict = {}
+    try:
+        for chunk in stream:
+            if perf_counter() - started > call_timeout:
+                raise LLMCallTimeout(
+                    f"LLM 流式响应超过 {call_timeout:.0f}s 总时限（滴流疑似"
+                    "端点假死，掐断重试）")
+            d = chunk.model_dump() if hasattr(chunk, "model_dump") else {}
+            response_model = d.get("model") or response_model
+            choices = d.get("choices", [])
+            if choices:
+                choice = choices[0]
+                if choice.get("finish_reason") is not None:
+                    finish_reason = choice["finish_reason"]
+                delta = choice.get("delta") or {}
+                c = delta.get("content")
+                if c:
+                    content_parts.append(c)
+            if d.get("usage"):
+                usage = d["usage"]
+    finally:
+        close = getattr(stream, "close", None)
+        if close is not None:
+            close()
+    return {"choices": [{"message": {"content": "".join(content_parts)},
+                         "finish_reason": finish_reason}],
+            "usage": usage, "model": model, "response_model": response_model}
 
 
 @dataclass
@@ -30,7 +86,8 @@ class OpenAIClient:
                  api_key_env: str = "OPENAI_API_KEY", temperature: float = 0.7,
                  request_interval: float = 0.5, transport: Transport | None = None,
                  max_retries: int = 3, extra_body: dict | None = None,
-                 max_tokens: int | None = None):
+                 max_tokens: int | None = None, connect_timeout: float = 5.0,
+                 read_timeout: float = 60.0, call_timeout: float = 300.0):
         self.model = model
         self.base_url_env = base_url_env
         self.api_key_env = api_key_env
@@ -41,6 +98,11 @@ class OpenAIClient:
         # 输出上限：推理模型偶尔会把思考写爆（实测一次复核烧了 27k tokens），
         # 只在需要卡住延迟的调用点设置，生成主链不设
         self.max_tokens = max_tokens
+        # 传输超时三件套：connect 建连；read 相邻 SSE 字节静默上限；
+        # call 单次请求总时限（滴流兜底，见 _drain_stream）
+        self.connect_timeout = connect_timeout
+        self.read_timeout = read_timeout
+        self.call_timeout = call_timeout
         self._transport = transport
 
     def _build_transport(self) -> Transport:
@@ -57,7 +119,10 @@ class OpenAIClient:
             def send(self, request, **kwargs):
                 return timed_http_send(super().send, request, **kwargs)
 
-        sdk = OpenAI(base_url=base_url, api_key=api_key, http_client=TimedHttpClient())
+        sdk = OpenAI(base_url=base_url, api_key=api_key,
+                     http_client=TimedHttpClient(
+                         timeout=_httpx_timeout(self.connect_timeout,
+                                                self.read_timeout)))
 
         def transport(model: str, messages: list[dict], temperature: float,
                       response_format: dict | None, extra_body: dict | None,
@@ -71,27 +136,9 @@ class OpenAIClient:
             if extra_body:
                 kwargs["extra_body"] = extra_body
             # fuyao 网关即使非流式也返回 SSE chunk，故显式 stream=True 并累积
-            content_parts: list[str] = []
-            finish_reason: str | None = None
-            response_model: str | None = None
-            usage: dict = {}
-            for chunk in sdk.chat.completions.create(**kwargs):
-                d = chunk.model_dump() if hasattr(chunk, "model_dump") else {}
-                response_model = d.get("model") or response_model
-                choices = d.get("choices", [])
-                if choices:
-                    choice = choices[0]
-                    if choice.get("finish_reason") is not None:
-                        finish_reason = choice["finish_reason"]
-                    delta = choice.get("delta") or {}
-                    c = delta.get("content")
-                    if c:
-                        content_parts.append(c)
-                if d.get("usage"):
-                    usage = d["usage"]
-            content = "".join(content_parts)
-            return {"choices": [{"message": {"content": content}, "finish_reason": finish_reason}],
-                    "usage": usage, "model": model, "response_model": response_model}
+            # （总时限守卫在 _drain_stream：逐 chunk 检查累计耗时，超限掐断）
+            stream = sdk.chat.completions.create(**kwargs)
+            return _drain_stream(stream, self.call_timeout, model)
 
         return transport
 
@@ -154,4 +201,8 @@ def make_llm_client(settings: Settings):
         api_key_env=settings.llm_api_key_env,
         temperature=settings.llm_temperature,
         request_interval=settings.llm_request_interval,
+        connect_timeout=settings.llm_connect_timeout,
+        read_timeout=settings.llm_read_timeout,
+        call_timeout=settings.llm_call_timeout,
+        max_retries=settings.llm_max_retries,
         extra_body=dict(settings.llm_extra_body) if settings.llm_extra_body else None)

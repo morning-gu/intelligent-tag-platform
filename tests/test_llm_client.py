@@ -57,6 +57,9 @@ def test_openai_stream_preserves_finish_reason_and_trailing_usage(monkeypatch):
         return (SimpleNamespace(model_dump=lambda chunk=chunk: chunk) for chunk in stream)
 
     class FakeHttpClient:
+        def __init__(self, **kwargs):
+            pass  # 生产侧现传 timeout= kwarg（超时三件套），假体只需吞掉
+
         def send(self, request, **kwargs):
             return SimpleNamespace(status_code=request)
 
@@ -118,3 +121,127 @@ def test_openai_lazy_import_red_line():
     finally:
         if saved is not None:
             sys.modules["openai"] = saved
+
+
+# ---------- 传输超时三件套（2026-12-13 端点假死/滴流事故） ----------
+# 两种挂起形态与对策：全静默（200 头后零字节，httpx read 超时可触发）
+# 与滴流（偶发字节不断重置 per-read 计时器，唯单次请求总时限可兜）。
+# 零网络红线：全部走假流/假 SDK，不触发真实请求。
+
+import time
+
+import pytest
+
+from tagplatform.capabilities.llm.client import (
+    LLMCallTimeout,
+    _drain_stream,
+    _httpx_timeout,
+)
+
+
+def _chunk(d):
+    return SimpleNamespace(model_dump=lambda: d)
+
+
+class _FakeStream:
+    """可控假流：逐块产出前 sleep（模拟滴流），close 计数（断言掐断）。"""
+
+    def __init__(self, chunk_dicts, per_chunk_sleep=0.0):
+        self._chunk_dicts = list(chunk_dicts)
+        self._sleep = per_chunk_sleep
+        self.closed = 0
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if not self._chunk_dicts:
+            raise StopIteration
+        if self._sleep:
+            time.sleep(self._sleep)
+        return _chunk(self._chunk_dicts.pop(0))
+
+    def close(self):
+        self.closed += 1
+
+
+def test_drain_stream_accumulates_and_closes():
+    stream = _FakeStream([
+        {"model": "qwen", "choices": [{"delta": {"content": '{"tags":'},
+                                       "finish_reason": None}]},
+        {"choices": [{"delta": {"content": "[1]"}, "finish_reason": None}]},
+        {"choices": [{"delta": {}, "finish_reason": "stop"}]},
+        {"usage": {"prompt_tokens": 10}},
+    ])
+    raw = _drain_stream(stream, call_timeout=30.0, model="m")
+    assert raw["choices"][0]["message"]["content"] == '{"tags":[1]'
+    assert raw["choices"][0]["finish_reason"] == "stop"
+    assert raw["usage"] == {"prompt_tokens": 10}
+    assert raw["model"] == "m" and raw["response_model"] == "qwen"
+    assert stream.closed == 1  # 正常完成也统一 close（幂等无害）
+
+
+def test_drain_stream_total_deadline_and_close():
+    """滴流形态：chunk 持续到达（read 语义永不触发），总时限到点中止。"""
+    drip = [{"choices": [{"delta": {"content": "x"}, "finish_reason": None}]}
+            for _ in range(100)]
+    stream = _FakeStream(drip, per_chunk_sleep=0.02)
+    with pytest.raises(LLMCallTimeout):
+        _drain_stream(stream, call_timeout=0.1, model="m")
+    assert stream.closed == 1  # 超时路径必须掐断流（不留挂起连接）
+
+
+def test_httpx_timeout_shape():
+    t = _httpx_timeout(connect=5.0, read=60.0)
+    # write/pool 维持 SDK 默认 600s：多帧 base64 上传不受 read 收紧影响
+    assert (t.connect, t.read, t.write, t.pool) == (5.0, 60.0, 600.0, 600.0)
+
+
+def test_openai_client_defaults_and_factory_passthrough():
+    client = OpenAIClient("m", request_interval=0)
+    assert (client.connect_timeout, client.read_timeout, client.call_timeout,
+            client.max_retries) == (5.0, 60.0, 300.0, 3)
+    tuned = make_llm_client(Settings(llm_connect_timeout=2.0,
+                                     llm_read_timeout=90.0,
+                                     llm_call_timeout=600.0,
+                                     llm_max_retries=2))
+    assert (tuned.connect_timeout, tuned.read_timeout, tuned.call_timeout,
+            tuned.max_retries) == (2.0, 90.0, 600.0, 2)
+
+
+def test_openai_call_timeout_flows_through_transport(monkeypatch):
+    """全链路（_build_transport 真路径 + 假 SDK）：总时限超限走重试梯，
+    每次尝试开新流且旧流被掐断，耗尽后 ok=False 且 error 带「总时限」。"""
+    streams = []
+
+    def create(**kwargs):
+        stream = _FakeStream(
+            [{"choices": [{"delta": {"content": "x"}, "finish_reason": None}]}
+             for _ in range(100)], per_chunk_sleep=0.02)
+        streams.append(stream)
+        return stream
+
+    class FakeHttpClient:
+        def __init__(self, **kwargs):
+            pass
+
+        def send(self, request, **kwargs):
+            return SimpleNamespace(status_code=200)
+
+    def fake_openai(**kwargs):
+        return SimpleNamespace(chat=SimpleNamespace(
+            completions=SimpleNamespace(create=create)))
+
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://example.invalid/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "fake-key")
+    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(
+        OpenAI=fake_openai, DefaultHttpxClient=FakeHttpClient))
+    client = OpenAIClient("m", request_interval=0, max_retries=2,
+                          call_timeout=0.1)
+
+    resp = client.complete([{"role": "user", "content": "x"}], "r")
+
+    assert not resp.ok
+    assert "总时限" in resp.raw["error"]
+    assert len(streams) == 2  # max_retries 次尝试各开新流
+    assert all(s.closed == 1 for s in streams)

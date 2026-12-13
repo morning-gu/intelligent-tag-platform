@@ -90,6 +90,16 @@ class Settings(BaseSettings):
     llm_extra_body: dict | None = None
     # 相邻 LLM 请求最小间隔秒数（限速）
     llm_request_interval: float = 0.5
+    # LLM 传输超时三件套（秒，2026-12-13 端点假死/滴流事故后引入）：
+    # connect=建连；read=相邻 SSE 字节静默上限（防全静默挂起）；
+    # call=单次请求总时限（防滴流挂起——per-read 计时会被偶发字节
+    # 重置，唯总时限可兜）。write/pool 维持 SDK 默认 600s（多帧
+    # base64 上传不随 read 收紧）。可经 TAGPLT_LLM_* 环境变量覆盖
+    llm_connect_timeout: float = Field(default=5.0, gt=0)
+    llm_read_timeout: float = Field(default=60.0, gt=0)
+    llm_call_timeout: float = Field(default=300.0, gt=0)
+    # complete() 传输重试次数（原写死 3；真实评测跑可降 2 收敛更快）
+    llm_max_retries: int = Field(default=3, ge=1)
     # True 时用确定性 MockLLMClient（测试专用，零网络）
     use_mock_llm: bool = False
     # 模式 A 向量召回全局 top-k；配置名为兼容旧环境变量/API 保留
