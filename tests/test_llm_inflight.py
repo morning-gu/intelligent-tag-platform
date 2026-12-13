@@ -105,3 +105,24 @@ def test_backoff_sleep_does_not_hold_slot(monkeypatch):
     res = client.complete([{"role": "user", "content": "x"}], "run-t")
     assert res.ok is True and state["calls"] == 2
     assert probed == [True]  # 恰一次退避探针，且探针时槽位空闲
+
+
+def test_review_client_shares_main_semaphore():
+    from tagplatform.settings import Settings
+    from tagplatform.services.eval.open_review import make_review_client
+    settings = Settings(use_mock_llm=False)  # transport 懒构建，不联网
+    main = OpenAIClient(model="m",
+                        inflight_sem=threading.BoundedSemaphore(4))
+    review = make_review_client(settings, main)
+    assert getattr(review, "inflight_sem", None) is main.inflight_sem
+
+
+def test_stage_clients_share_main_semaphore():
+    from tagplatform.services.generation.open.mtg.pipeline import (
+        _make_judge_client, _make_verify_client)
+    from tagplatform.settings import Settings
+    settings = Settings(use_mock_llm=False)
+    main = OpenAIClient(model="m",
+                        inflight_sem=threading.BoundedSemaphore(4))
+    assert _make_judge_client(settings, main).inflight_sem is main.inflight_sem
+    assert _make_verify_client(settings, main).inflight_sem is main.inflight_sem

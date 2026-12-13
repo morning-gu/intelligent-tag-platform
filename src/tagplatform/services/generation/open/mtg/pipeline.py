@@ -145,6 +145,7 @@ def _make_stage_client(settings: Settings, llm, *, temperature: float,
         temperature=temperature,
         max_tokens=max_tokens,
         request_interval=settings.llm_request_interval,
+        inflight_sem=getattr(llm, "inflight_sem", None),
     )
 
 
