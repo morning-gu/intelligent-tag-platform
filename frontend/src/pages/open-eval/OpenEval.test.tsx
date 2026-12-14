@@ -1102,4 +1102,38 @@ describe('OpenEval 开放评测页', () => {
       await screen.findByText(/并发评测 run 已达上限 4（全形态合计）/)).toBeInTheDocument()
     expect(mockedGetOpenRun).not.toHaveBeenCalled()
   })
+
+  it('新建评测弹窗：相似参考开关默认隐藏参考池路径，打开后显示并可修改为其他数据集提交', async () => {
+    mockIdleApis()
+    mockedStartOpenRun.mockResolvedValue({ run_id: 'run-ref-1' })
+    mockedGetOpenRun.mockResolvedValue({ ...RUNNING_STATUS, run_id: 'run-ref-1' })
+    render(<OpenEval />)
+    await screen.findByText('2026-11-20 10:00:00')
+    fireEvent.click(screen.getByRole('button', { name: '新建评测' }))
+
+    const modal = await screen.findByRole('dialog', { name: '新建开放评测' })
+    // 默认关闭开关时不显示参考池数据集路径输入框
+    expect(within(modal).queryByLabelText('参考池数据集路径')).not.toBeInTheDocument()
+
+    // 打开开关后显示并默认预填当前评测数据集路径
+    fireEvent.click(within(modal).getByRole('switch', { name: '开启相似影片参考' }))
+    const refInput = (await within(modal).findByLabelText('参考池数据集路径')) as HTMLInputElement
+    expect(refInput.value).toBe('/cache/MovieTags')
+
+    // 修改参考池路径为其他数据集并提交
+    fireEvent.change(refInput, { target: { value: '/cache/OtherPool' } })
+    fireEvent.change(within(modal).getByLabelText('标签库 xlsx 路径'), {
+      target: { value: '/cache/library.xlsx' },
+    })
+    fireEvent.click(within(modal).getByRole('button', { name: /起\s*跑/ }))
+
+    await waitFor(() => expect(mockedStartOpenRun).toHaveBeenCalledTimes(1))
+    expect(mockedStartOpenRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        dataset_root: '/cache/MovieTags',
+        film_references_enabled: true,
+        film_references_dataset_root: '/cache/OtherPool',
+      }),
+    )
+  })
 })

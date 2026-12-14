@@ -30,6 +30,8 @@ export interface StartOpenRunRequest {
   generation_batch?: OpenGenerationBatch
   web_memes_enabled?: boolean
   web_memes_provider?: WebMemesProvider
+  film_references_enabled?: boolean
+  film_references_dataset_root?: string
   library_xlsx_path: string
   dataset_root?: string
 }
@@ -316,6 +318,7 @@ export interface FilmReferenceAudit {
   asset_id: string
   title: string
   summary?: string
+  similarity?: number
   tags_by_dir?: Record<string, string[]>
 }
 

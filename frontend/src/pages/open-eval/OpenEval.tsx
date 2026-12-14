@@ -102,6 +102,8 @@ interface OpenEvalFormValues {
   generation_batch?: OpenGenerationBatchDraft
   web_memes_enabled?: boolean
   web_memes_provider: WebMemesProvider
+  film_references_enabled?: boolean
+  film_references_dataset_root?: string
   library_xlsx_path: string
 }
 
@@ -500,6 +502,11 @@ export default function OpenEval() {
     if (batch) req.generation_batch = batch
     if (values.web_memes_enabled != null) req.web_memes_enabled = values.web_memes_enabled
     if (values.web_memes_enabled) req.web_memes_provider = values.web_memes_provider
+    if (values.film_references_enabled) {
+      req.film_references_enabled = true
+      const refRoot = values.film_references_dataset_root?.trim()
+      if (refRoot) req.film_references_dataset_root = refRoot
+    }
     setSubmitting(true)
     setStartError(null)
     try {
@@ -899,7 +906,11 @@ export default function OpenEval() {
                 <InputNumber aria-label="并发度" min={1} style={{ width: '100%' }} />
               </Form.Item>
             </div>
-            <OpenGenerationBatchFields {...batchConfig} />
+            <OpenGenerationBatchFields
+              {...batchConfig}
+              showFilmReferencePool
+              defaultReferenceRoot={effectiveRoot}
+            />
             <Space wrap>
               <Button
                 type="primary"

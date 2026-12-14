@@ -211,6 +211,7 @@ export interface GenerationRunCreatePayload {
   generation_batch?: OpenGenerationBatch
   web_memes_enabled?: boolean
   web_memes_provider?: WebMemesProvider
+  film_references_enabled?: boolean
 }
 
 /** 创建受理响应：run_id + 提交后状态（同步模式即真实终态）。 */

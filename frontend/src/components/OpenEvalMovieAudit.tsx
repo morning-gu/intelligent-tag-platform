@@ -46,6 +46,7 @@ export function OpenGenerationAudit({
   if (!audit?.candidates) return review ? raw(review) : <Empty description="暂无开放生成审计" />
   const stages: Record<string, string> = {
     stage1: '一阶段生成',
+    film_references: '相似参考检索',
     stage2: '二阶段生成',
     web_derived: '衍生梗搜索',
     web_generic: '通用热梗搜索',
@@ -158,7 +159,11 @@ export function OpenGenerationAudit({
                         (sum, tags) => sum + tags.length,
                         0,
                       )
-                      return tagCount > 0 ? `《${ref.title}》（${tagCount} 个参考标签）` : `《${ref.title}》`
+                      const details = [
+                        ref.similarity != null ? `相似度 ${ref.similarity.toFixed(2)}` : null,
+                        tagCount > 0 ? `${tagCount} 个参考标签` : null,
+                      ].filter(Boolean)
+                      return details.length > 0 ? `《${ref.title}》（${details.join(' · ')}）` : `《${ref.title}》`
                     })
                     .join('、')}`
                 : '无（未启用或未命中）',
