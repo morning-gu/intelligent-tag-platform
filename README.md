@@ -117,6 +117,8 @@ unit、nginx 站点配置与 `requirements.lock` 均在 `deploy/` 下）。
 | `TAGPLT_EMBEDDING_API_TIMEOUT`         | `60`                  | remote 后端单请求超时秒数                                                                                                           |
 | `TAGPLT_GENERATION_WORKERS`            | `2`                   | 生成任务线程池大小；0 = 同步执行（submit 返回即任务完成）                                                                           |
 | `TAGPLT_LLM_MODEL`                     | `qwen3.7-plus`        | LLM 模型名                                                                                                                          |
+| `TAGPLT_LLM_CALL_TIMEOUT` | `1200` | 模型单次流式请求总时限（秒），热梗搜索与绑定单独配置 |
+| `TAGPLT_LLM_MAX_RETRIES` | `3` | 每次模型调用的传输尝试次数上限，含首次请求 |
 | `TAGPLT_MTG_JUDGE_MODEL`               | `deepseek-v4.1-flash` | 模式 B 开放生成 Judge 审核模型名                                                                                                    |
 | `TAGPLT_RECALL_TOP_K_PER_TYPE`         | `50`                  | 模式 A 向量 + BM25 召回经 RRF 融合后的全局候选上限（变量名为兼容旧配置保留）                                                        |
 | `TAGPLT_CLOSED_BATCH_SIZE`             | `1`                   | 模式 A 目录组内分批上限：每批一次 LLM 调用（防输出截断），组内批次全部完成后合并再门控截断                                          |
@@ -179,15 +181,25 @@ result = tool.execute({"query": "电影《流浪地球》访谈", "max_results":
 [博查 Web Search](https://docs.bocha.cn/api/web-search) · [博查 AI Search](https://docs.bocha.cn/api/ai-search)
 · [百度千帆 AI 搜索](https://cloud.baidu.com/doc/qianfan-api/s/Fm7tunn8c)
 
+### 开放生成中的相似影片参考
+
+开放任务和开放评测都可开启[相似影片参考](docs/open-film-reference-evaluation.md)，默认关闭。二阶段按新片梗概检索参考片，只向模型展示本批目标目录的参考标签及对应片名和梗概。生产任务使用已正式挂载的全片标签，开放评测使用参考数据集中的 GT 标签。
+
+| 环境变量 | 默认值 | 用途 |
+| --- | --- | --- |
+| `TAGPLT_OPEN_FILM_REFERENCES_TOP_K` | 5 | 每片最多选取的参考影片数，范围 1–20 |
+| `TAGPLT_OPEN_FILM_REFERENCES_MIN_SIMILARITY` | 0.5 | 梗概余弦相似度须严格大于此值 |
+| `TAGPLT_OPEN_FILM_REFERENCES_MIN_RELEVANCE` | 0.8 | 仅用于在线开放评测，参考标签的 GT 相关性须严格大于此值 |
+
 ### 开放生成中的网络热梗
 
-在开放任务或开放评测中启用网络热梗并选择搜索引擎。两项搜索与逐场生成并行，每路独立记账，可以提前交稿。使用 Mock 时跳过联网。两路默认共享 180 秒的截止时间，一路超时仍会采纳另一路已完成的结果。
+在开放任务或开放评测中启用网络热梗并选择搜索引擎。两项搜索与逐场生成并行，每路独立记账，可以提前交稿。使用 Mock 时跳过联网。两路各自限制搜索次数和单次模型请求时长，没有共享的总时限。一路失败时仍会采纳另一路的有效结果。每路至少要取得一条网页结果才能交稿。
 
 | 环境变量 | 默认值 | 用途 |
 | --- | --- | --- |
 | `TAGPLT_MTG_WEB_DERIVED_SEARCH_BUDGET` | 5 | 影片衍生梗搜索次数 |
 | `TAGPLT_MTG_WEB_GENERIC_SEARCH_BUDGET` | 5 | 通用热梗搜索次数 |
-| `TAGPLT_MTG_WEB_MEMES_TIMEOUT` | 180 | 搜索及绑定的总时间上限，单位为秒 |
+| `TAGPLT_MTG_WEB_MEMES_TIMEOUT` | 180 | 热梗搜索及目录绑定的单次模型请求时限（秒） |
 | `TAGPLT_TAG_VALUE_WEIGHTS_CONTENT` | 0.30,0.40,0.30 | 呈现、搜索、推荐三个方向的权重 |
 
 生产 Judge 必经。通用热梗须先绑定全片目录。影片衍生梗可挂到全片或单个场景，审批后只写入影片独立的热梗表。详见[开放生成流程](docs/open-tag-generation.md)。
@@ -199,7 +211,7 @@ result = tool.execute({"query": "电影《流浪地球》访谈", "max_results":
 | 模式           | 模式键        | 必填参数                                         | 产出                                                         |
 | -------------- | ------------- | ------------------------------------------------ | ------------------------------------------------------------ |
 | 封闭式（闭环） | `closed`    | 标签目录、最大标签数、最低置信度                 | 从所选目录的既有标签里挑选（`origin=closed`）              |
-| 开放式         | `open`      | 全片动态目录，可选双路网络搜索                  | 通用标签与影片独立热梗，分流审核           |
+| 开放式         | `open`      | 全片动态目录，可选双路网络搜索和相似影片参考                  | 通用标签与影片独立热梗，分流审核           |
 | 联网搜索       | `websearch` | 仅需影片名称 + 搜索 API（`bocha` / `baidu`） | 遍历 `dir_online` 目录：有标签做分类（`origin=catalog`），无标签产新词（`origin=websearch`） |
 
 **联网搜索模式**不读识别内容（片名即全部输入：`MediaAsset.title`），也不选目录、
@@ -267,11 +279,11 @@ src/tagplatform/
 ├── tasks/                  后台任务执行器：生成 run 线程池与启动孤儿复位
 ├── api/                    FastAPI 薄层（唯一 import fastapi 的入口；routers 仅做协议转换）
 ├── settings.py             全局配置（TAGPLT_* 环境变量）
-└── reembed.py              标签/目录向量批量重灌命令行入口
+└── reembed.py              重建标签和目录向量，清空预存梗概向量
 ```
 
-**数据表**共 5 张，包括 `tag_catalog`（目录）、`tag_define`（通用标签）、`pre_asset_tag`（待审核）、`asset_tag`（通用挂载）和 `asset_meme_tag`（影片独立热梗）。
-部署新版前执行 `alembic upgrade head`，从 `v4_0001` 升级至 `v4_0002` 时仅新建独立热梗表及索引。开放生成使用全新的提示词、审计、快照与报告协议，旧开放运行请保留作历史资料，重新生成后方可重评。
+**数据表**共 6 张，包括 `tag_catalog`（目录）、`tag_define`（通用标签）、`pre_asset_tag`（待审核）、`asset_tag`（通用挂载）、`asset_meme_tag`（影片独立热梗）和 `asset_summary_embedding`（参考片梗概向量）。
+部署前执行 `alembic upgrade head`。在 `v4_0001` 基础上，`v4_0002` 增加影片独立热梗表，`v4_0003` 增加参考片梗概向量表。开放生成使用全新的提示词、审计、快照与报告协议，旧开放运行请保留作历史资料，重新生成后方可重评。
 
 生成任务状态的正典是
 `TAGPLT_OUTPUT_ROOT` 下 run 目录的 `meta.json`（磁盘正典），导入为同步直写

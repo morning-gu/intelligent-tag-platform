@@ -423,7 +423,10 @@ raw 行无 `trace` 键 → 摘要 `funnel`、明细 `trace`、`lost_at` 全 None
 
 ## 5. 开放评测口径
 
-在「开放评测」选择数据集根目录、影片、标签工作簿和至少一种模态（剧本、台词、关键帧）。服务读取 `data/<影片 ID>/content.json`，调用与生产相同的[开放生成流程](open-tag-generation.md)。评测不写业务库。若启用相似影片参考，二阶段只展示当前目标目录的参考标签。参考片名和梗概随参考词一起记录，影片 ID 与相似度只供审计使用。
+在「开放评测」选择数据集根目录、影片、标签工作簿和至少一种模态（剧本、台词、关键帧）。服务读取 `data/<影片 ID>/content.json`，调用与生产相同的[开放生成流程](open-tag-generation.md)。评测不写业务库。
+
+- 工作簿需要「标签目录」和「标签定义」两张表。先按父子关系解析目录树，再读取能归入有效目录的标签。缺少父目录或存在循环的分支及其下属标签会被排除。开放生成只扩充已有标签定义的全片动态叶子目录。
+- 启用[相似影片参考](open-film-reference-evaluation.md)时，可另外指定参考池数据集。默认使用当前数据集，并排除本次选中的全部影片。参考标签按工作簿中的标签 ID 匹配，只有本批目标目录的参考内容会进入二阶段提示。
 
 ### 评审对象与统计
 
@@ -433,7 +436,7 @@ raw 行无 `trace` 键 → 摘要 `funnel`、明细 `trace`、`lost_at` 全 None
 
 ### 运行、重试与重评
 
-运行目录在 `TAGPLT_OUTPUT_ROOT/eval/open/<run_id>/`。其中 `meta.json` 记录片单、模型、模态、工作簿指纹和生成参数，`live.json` 发布待评与已评进度。结束后可查看 `report.json`、`report.md` 和 `metrics.csv`。诊断按影片区分生产审计 `audit/` 与评审原文 `review/`。
+运行目录在 `TAGPLT_OUTPUT_ROOT/eval/open/<run_id>/`。其中 `meta.json` 记录片单、模型、模态、工作簿指纹和生成参数，`live.json` 发布逐片进度。`stage=judging` 表示候选已生成、正在生产评分，此时可查看候选，影片尚未计入完成数。生产挂载确定后才进入独立评审。结束后可查看 `report.json`、`report.md` 和 `metrics.csv`。诊断按影片区分生产审计 `audit/` 与评审原文 `review/`。
 
 - 生成失败或中途取消后，「重试失败用例」使用原工作簿和片单，保留已完成影片，重跑失败及未处理影片。
 - 「快照重评」使用 `produced/<影片 ID>.json` 中的影片材料、帧和最终挂载记录，调用当前评审模型并新建运行。原目录和原报告均保留。HTTP 入口为 `POST /api/v1/eval/open/runs/{run_id}/rereview`。

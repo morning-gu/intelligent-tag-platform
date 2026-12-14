@@ -147,10 +147,7 @@ curl -i http://<服务器IP>/api/v1/tags     # 期望 401（JSON detail"未登�
 
 ## 8. 数据备份与恢复
 
-平台全部持久化状态 = **SQLite 数据库文件 + `data/outputs` 目录**
-（`data/outputs` 是四域任务产物统一输出根——generation run 正典、
-评测 run 报告与 mtg 审计/置信度报告，可按 `TAGPLT_OUTPUT_ROOT`
-重定位；上传媒体链路已随四表收口下线，无媒体目录），备份即拷贝两者：
+使用 SQLite 时，备份数据库文件和 `TAGPLT_OUTPUT_ROOT` 指向的任务产物目录（默认 `data/outputs`）。当前 `v4_0003` 的六张业务表包含影片独立热梗和参考片梗概向量。影片原始梗概仍在数据集目录中，数据集需单独保管。
 
 ```bash
 # 建议先停写入（避免拷到半截事务）：sudo systemctl stop tagplatform
@@ -159,14 +156,7 @@ cp /opt/tagplatform/data/tagplatform.db  /backup/tagplatform-$(date +%F).db
 cp -r /opt/tagplatform/data/outputs      /backup/outputs-$(date +%F)/
 ```
 
-恢复 = 停服务 → 用备份覆盖这两个位置（库文件名与 `TAGPLT_DATABASE_PATH`
-一致）→ `systemctl start tagplatform`（unit 的 `ExecStartPre` 自动重跑
-`alembic upgrade head`，在链版本上幂等空跑）。迁移版本随库文件走
-（alembic_version 表在库内）；但旧链血统库（2026-12-08 迁移链清零前的
-24 步历史链库）与新链不兼容——旧版本号不在 `v4_0001` 单基线上、升级
-直接拒绝，此类备份恢复后不能原地续跑，需按「删库 → `alembic upgrade
-head` → Excel 重导」重建（空库起步的迁移与重导步骤见
-`deploy/gauss-switch-runbook.md`）。
+恢复时先停服务，用备份恢复数据库和产物目录，确认库文件名与 `TAGPLT_DATABASE_PATH` 一致。执行 `systemctl start tagplatform` 时，unit 的 `ExecStartPre` 会运行 `alembic upgrade head`。启动后核对 `alembic_version` 与当前[迁移目录](../alembic/versions/)中的最新版本。2026-12 数据层重构前的历史备份见下节。
 
 ### 从 2026-12 数据层重构前的部署升级（一次性步骤）
 
