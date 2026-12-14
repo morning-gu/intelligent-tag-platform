@@ -11,7 +11,7 @@
 //   受理态，终态经 getRun/listRuns 轮询）；
 // - runFileUrl：产物下载纯路径拼接（白名单三件套 + 报告 + llm_raw/<资产>.json
 //   + audit/ 报告），文件流不经 apiFetch（同 eval.ts fileUrl 模式）。
-import type { CandidateSource, WebMeme } from './candidateProvenance'
+import type { CandidateSource } from './candidateProvenance'
 import { apiFetch } from './client'
 import type { FunnelCounts, TraceCandidate } from './eval'
 import type { OpenEvalReport, OpenMovieAudit } from './evalOpen'
@@ -187,7 +187,7 @@ export interface GenerationRunResult {
   generation_reason: string | null
   evidence_scores: Record<string, number> | null
   candidate_sources: CandidateSource[]
-  web_memes: WebMeme[]
+  candidate_id?: string | null
 }
 
 /** 创建请求的生成策略：未填字段交由后端默认值（max_tags=10 /

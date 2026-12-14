@@ -1,7 +1,7 @@
 // 开放评测报告视图测试（三维评审口径，分支式内容组织）：以与后端
 // open_report.assemble_open_report 键逐一镜像的夹具驱动各块视图——
 // ① banner/warnings 逐条 Alert ② 汇总卡（通过率族
-// + 新词占比及耗时）③ 评分分布表（0-4 五档及无法判断）④ judge 审计段（数量漏斗/三维聚合/dropped 中文键/
+// + 新词占比及耗时）③ 评分分布表（1-5 五档及无法判断）④ judge 审计段（数量漏斗/三维聚合/dropped 中文键/
 // bands）⑤ 逐片折叠明细（默认折叠；展开后失败片置顶、评审失败次之；
 // 标签三维分 + 理由，展开行看评审理由/摘录/judge 参考）⑥ 失败清单两块
 // 分开 ⑦ 下载五链接 href 字面量 ⑧ calibre 小字（同模标注）。
@@ -28,7 +28,7 @@ function dim(over: Partial<DimensionMetrics> = {}): DimensionMetrics {
 
 function metrics(over: Partial<QualityMetrics> = {}): QualityMetrics {
   return {
-    total_tags: 10, evaluated_tags: 10, max_score: 4, coverage: 1,
+    total_tags: 10, evaluated_tags: 10, min_score: 1, max_score: 5, coverage: 1,
     joint_high_rate: 0.4, three_dimension_high_rate: 0.25,
     undetermined_tags: 1, undetermined_rate: 0.1,
     relevance: dim(), semantics: dim({ average: 3.0 }), value: dim({ average: 2.6 }),
@@ -52,13 +52,13 @@ function movie(over: Partial<OpenMovieRow> = {}): OpenMovieRow {
     tt: 'tt0000001', title: '铁道游击队', ok: true, error: null,
     review_error: null, elapsed_ms: 1000, n_hits: 1, n_new_words: 1,
     hits: [{
-      tag_id: 't1', tag_name: '悬疑', desc: null, scene_ids: ['scene_025'], level: 'film',
+      tag_id: 't1', tag_name: '悬疑', desc: null, candidate_id: 'c1', target_id: 'tt1', candidate_sources: ['stage2'],
       dir_id: 'dir_mood', dir_name: '情绪氛围', target_type: 'content',
-      judge_reference: { relevance: 4, semantics: 3, value: 3, reason: 'judge 依据', quote: '原文摘录' },
+      judge_reference: { relevance: 4, semantics: 3, value: 3, relevance_reason: 'judge 依据', evidence_scene_ids:['scene_025'] },
       review: review(true),
     }],
     new_words: [{
-      name: '新词甲', desc: '通用释义', level: 'scene', candidate_sources: ['scene', 'web'],
+      name: '新词甲', desc: '通用释义', candidate_id: 'c2', target_id: 'tt1', candidate_sources: ['stage1', 'web_generic'],
       cluster_size: 3,
       dir_id: 'dir_story', target_type: 'content',
       judge_reference: null, review: review(false, 2),
@@ -71,7 +71,7 @@ function movie(over: Partial<OpenMovieRow> = {}): OpenMovieRow {
 
 function baseReport(over: Partial<OpenEvalReportData> = {}): OpenEvalReportData {
   return {
-    schema_version: 3, status: 'cancelled', source_run_id: null,
+    schema_version: 4, status: 'cancelled', source_run_id: null,
     started_at: '2026-11-20T10:00:00', finished_at: '2026-11-20T10:01:10',
     banner: ['部分运行：指标仅覆盖完成影片，与全量口径不可直接横比'],
     sample_accounting: { total: 3, ok: 2, failed: 1, review_failed: 0 },
@@ -104,9 +104,9 @@ function baseReport(over: Partial<OpenEvalReportData> = {}): OpenEvalReportData 
     },
     calibre: {
       llm_model: 'qwen3.8-27b', embedding_model: 'bge-m3',
-      prompt_version: 'mtg-v6-graded-judge', review_model: 'deepseek-v4.1-flash',
+      prompt_version: 'open-v1-rewrite', review_model: 'deepseek-v4.1-flash',
       review_same_model: false, review_prompt_version: 'open-review-v7',
-      review_config: { pass_mode: 'model' },
+      review_config: { pass_mode: 'score' },
       library_version: 'lib-v3', dataset_id: 'genome-scores',
       modalities: ['script', 'dialogue'],
     },
@@ -143,11 +143,11 @@ describe('OpenEvalReport 报告视图', () => {
     render(<OpenEvalReport report={baseReport()} runId={RUN_ID} />)
     const section = screen.getByRole('region', { name: '评分分布' })
     expect(within(section).getByText('内容相关性')).toBeInTheDocument()
-    expect(within(section).getByText('3.20 / 4')).toBeInTheDocument()
+    expect(within(section).getByText('3.20 / 5')).toBeInTheDocument()
     const judge = screen.getByRole('region', { name: 'judge 审计' })
     const headers = (region: HTMLElement) => within(region).getAllByRole('columnheader').map((cell) => cell.textContent)
     expect(headers(section)).toEqual([
-      '评分维度', '评分条数', '均分', '0 分', '1 分', '2 分', '3 分', '4 分', '无法判断',
+      '评分维度', '评分条数', '均分', '1 分', '2 分', '3 分', '4 分', '5 分', '无法判断',
     ])
     expect(headers(judge)).toEqual(headers(section))
   })
@@ -169,7 +169,7 @@ describe('OpenEvalReport 报告视图', () => {
     expect(group).toBeInTheDocument()
     fireEvent.click(within(group).getByRole('button', { name: /展开行|Expand row/ }))
     expect(within(section).getByText('judge 评分未过线（value=1 < 2）')).toBeInTheDocument()
-    expect(within(section).getByText('3.50 / 4')).toBeInTheDocument() // judge relevance 均分
+    expect(within(section).getByText('3.50 / 5')).toBeInTheDocument() // judge relevance 均分
   })
 
   it('逐片明细：下拉框切换影片（无胶囊摊开）、失败片置顶，折叠态仅展示分数，点击行展开全部理由', async () => {
@@ -190,7 +190,7 @@ describe('OpenEvalReport 报告视图', () => {
     expect(await within(section).findByText('悬疑')).toBeInTheDocument()
     expect(within(section).getByText('新词甲')).toBeInTheDocument()
     expect(within(section).getByText(/耗时 1 秒/)).toBeVisible()
-    expect(within(section).getAllByText('独立评审 4 / 4').length).toBeGreaterThan(0)
+    expect(within(section).getAllByText('独立评审 4 / 5').length).toBeGreaterThan(0)
     // 折叠态不显示理由，只展示分数
     expect(within(section).queryByText('相关理由')).not.toBeInTheDocument()
     expect(within(section).getByText('通过')).toBeInTheDocument()
@@ -204,7 +204,7 @@ describe('OpenEvalReport 报告视图', () => {
     expect(within(hit).getByText('情绪氛围')).toBeInTheDocument()
     const word = within(section).getByRole('row', { name: /新词甲/ })
     expect(within(word).getByText('一阶段')).toHaveClass('ant-tag-cyan')
-    expect(within(word).getByText('网络')).toHaveClass('ant-tag-purple')
+    expect(within(word).getByText('通用热梗')).toHaveClass('ant-tag-gold')
     expect(within(word).getByText('dir_story')).toBeInTheDocument()
     expect(within(word).getByText('全片级')).toBeInTheDocument()
 
@@ -221,25 +221,25 @@ describe('OpenEvalReport 报告视图', () => {
     const row = (await within(section).findByText('悬疑')).closest('tr')!
     fireEvent.click(row)
     expect(await within(section).findByText('有独立检索价值，建议保留')).toBeInTheDocument()
-    expect(within(section).getByText('评审理由')).toBeInTheDocument()
-    expect(within(section).getByText('生成来源场景')).toBeInTheDocument()
+    expect(within(section).getByText('评分判定')).toBeInTheDocument()
+    expect(within(section).getByText('生产引用场景')).toBeInTheDocument()
     expect(within(section).getByText('scene_025')).toBeInTheDocument()
     expect(within(section).getByText('评审引用场景')).toBeInTheDocument()
     expect(await within(section).findByText('judge 依据')).toBeInTheDocument()
     expect(within(section).getByText('生产 Judge 理由')).toBeInTheDocument()
-    expect(within(section).getAllByText('原文摘录').length).toBeGreaterThan(0)
+    expect(within(section).getAllByText('judge 依据').length).toBeGreaterThan(0)
   })
 
   it('标签价值保留两位小数，折叠态只显示分值，展开行展示内容呈现/内容搜索/内容推荐明细与理由', async () => {
     const detailed = movie({
       hits: [{
         tag_id: 't1', tag_name: '硬科幻', desc: '基于严谨科学设定展开的科幻题材',
-        scene_ids: ['scene_001'], level: 'film',
+        candidate_id:'c3',target_id:'tt1',
         dir_id: 'dir_genre', dir_name: '题材类型', target_type: 'content',
         judge_reference: {
           relevance: 4, semantics: 4, value: 3.1,
           value_scores: { presentation: 3, search: 4, recommendation: 2 },
-          tag_kind: 'content', reason: 'judge 依据', semantics_reason: '释义限定严谨科学设定',
+          relevance_reason:'judge 依据',evidence_scene_ids:['scene_001'], semantics_reason: '释义限定严谨科学设定',
           value_reasons: { search: '限定科学设定作为筛选条件' },
         },
         review: {
@@ -248,7 +248,6 @@ describe('OpenEvalReport 报告视图', () => {
           value: {
             score: 2.85,
             reason: '呈现与搜索价值突出',
-            tag_kind: 'content',
             dimensions: {
               presentation: { score: 3, reason: '主题明确' },
               search: { score: 4, reason: '精准类型词' },
@@ -266,8 +265,8 @@ describe('OpenEvalReport 报告视图', () => {
     expect(screen.getByText(/通过口径 程序按分数判定/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('tab', { name: /逐片明细/ }))
     const section = await screen.findByRole('region', { name: '逐片明细' })
-    expect(await within(section).findByText('独立评审 2.85 / 4')).toBeInTheDocument()
-    expect(within(section).getByText('生成时评分 3.10 / 4')).toBeInTheDocument()
+    expect(await within(section).findByText('独立评审 2.85 / 5')).toBeInTheDocument()
+    expect(within(section).getByText('生成时评分 3.10 / 5')).toBeInTheDocument()
     // 折叠态不显示分项明细和理由
     expect(within(section).queryByText('呈现 3 · 搜索 4 · 推荐 1')).not.toBeInTheDocument()
     expect(within(section).queryByText('呈现与搜索价值突出')).not.toBeInTheDocument()
@@ -289,7 +288,7 @@ describe('OpenEvalReport 报告视图', () => {
     const reviewed = movie({
       tt: 'tt0000002', title: '评审失败片',
       review_error: 'ReviewRequestError: 评审端点超时',
-      hits: [{ tag_id: 't2', tag_name: '保留标签', desc: null, level: 'film', judge_reference: null, review: null }],
+      hits: [{ tag_id: 't2', tag_name: '保留标签', desc: null, candidate_id:'c4',target_type:'content',target_id:'tt1',judge_reference:null, review: null }],
       new_words: [], n_hits: 1, n_new_words: 0,
       pass_rate: null, new_pass: null, hit_pass: null, metrics: null,
     })

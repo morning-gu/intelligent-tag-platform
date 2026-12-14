@@ -46,6 +46,7 @@ import {
   cancelOpenRun,
   deleteOpenRun,
   retryOpenRun,
+  rereviewOpenRun,
   getOpenDatasetRoot,
   getOpenReport,
   getOpenRun,
@@ -216,6 +217,7 @@ export default function OpenEval() {
   const [moviesLoading, setMoviesLoading] = useState(false)
 
   const reportRequest = useRef(0)
+  const [reviewing, setReviewing] = useState<string | null>(null)
   const [report, setReport] = useState<{ runId: string; data: OpenEvalReport } | null>(null)
   const reportRunId = report?.runId
   const reportStatus = report?.data.status
@@ -545,6 +547,25 @@ export default function OpenEval() {
     }
   }
 
+  async function handleRereview(runId: string) {
+    setReviewing(runId)
+    const current = reportRequest.current
+    try {
+      const result = await rereviewOpenRun(runId)
+      if (result.review_failed) {
+        message.warning(`重评完成，${result.review_failed} 部影片评审失败`)
+      } else {
+        message.success(`已重评 ${result.reviewed} 部影片，原报告已保留`)
+      }
+      void refreshRuns()
+      if (reportRequest.current === current) void openReport(result.run_id)
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '重评失败')
+    } finally {
+      setReviewing(null)
+    }
+  }
+
   async function handleDelete(runId: string) {
     try {
       await deleteOpenRun(runId)
@@ -608,7 +629,7 @@ export default function OpenEval() {
     {
       title: '操作',
       key: 'actions',
-      width: 168,
+      width: 240,
       render: (_, r) => {
         const deletable = TERMINAL_STATUSES.has(r.status)
         // 重试显隐（eval-retry 2026-12）：非 running 且（失败>0 或
@@ -630,6 +651,18 @@ export default function OpenEval() {
                 删除
               </Button>
             </Popconfirm>
+            {deletable && (r.done ?? 0) > (r.failed ?? 0) && (
+              <Button
+                size="small"
+                type="text"
+                disabled={reviewing !== null}
+                loading={reviewing === r.run_id}
+                title="使用已保存的影片材料和挂载标签重新评审，另存一份报告"
+                onClick={() => void handleRereview(r.run_id)}
+              >
+                快照重评
+              </Button>
+            )}
             {retryable && (
               <Button
                 size="small"

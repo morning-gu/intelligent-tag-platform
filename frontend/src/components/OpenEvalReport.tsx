@@ -1,8 +1,8 @@
 // 开放评测报告视图（四标签页 + 逐片全宽工作区）：
 // - 顶部 4 栏核心通过率/新词占比 KPI 卡片 + 样本核算/耗时元信息带；
 // - 四标签页分治：评分与生产漏斗 | 逐片明细（顶部紧凑影片快选条 + 全宽产出/审计工作区）| 异常清单 | 产物与口径。
-import type { CandidateProvenance, CandidateSource } from '../api/candidateProvenance'
-import CandidateSourceTags, { WebMemeEvidence } from './CandidateSourceTags'
+import type { CandidateProvenance } from '../api/candidateProvenance'
+import CandidateSourceTags from './CandidateSourceTags'
 import { Alert, Button, Descriptions, Empty, Select, Space, Table, Tabs, Tag, Typography } from 'antd'
 import type { TableProps } from 'antd'
 import { useState } from 'react'
@@ -49,7 +49,6 @@ interface LabelRow extends CandidateProvenance {
   name: string
   sceneIds: string[]
   desc: string | null
-  level: string | null
   clusterSize?: number
   directory: string | null
   targetType: string | null
@@ -64,11 +63,9 @@ function movieLabelRows(movie: OpenMovieRow): LabelRow[] {
       key: `${movie.tt}-hit-${index}`,
       group: '命中' as const,
       name: hit.tag_name,
-      sceneIds: hit.scene_ids ?? [],
+      sceneIds: hit.judge_reference?.evidence_scene_ids ?? [],
       desc: hit.desc,
-      level: hit.level,
       candidate_sources: hit.candidate_sources,
-      web_memes: hit.web_memes,
       clusterSize: hit.cluster_size,
       directory: hit.dir_path || hit.dir_name || hit.dir_id || null,
       targetType: hit.target_type ?? null,
@@ -80,11 +77,9 @@ function movieLabelRows(movie: OpenMovieRow): LabelRow[] {
       key: `${movie.tt}-new-${index}`,
       group: '新词' as const,
       name: word.name,
-      sceneIds: word.scene_ids ?? [],
+      sceneIds: word.judge_reference?.evidence_scene_ids ?? [],
       desc: word.desc,
-      level: word.level,
       candidate_sources: word.candidate_sources,
-      web_memes: word.web_memes,
       clusterSize: word.cluster_size,
       directory: word.dir_path || word.dir_name || word.dir_id || null,
       targetType: word.target_type ?? null,
@@ -122,13 +117,7 @@ const labelColumns: TableProps<LabelRow>['columns'] = [
     onHeaderCell: () => NOWRAP_CELL,
     onCell: () => NOWRAP_CELL,
     render: (_, row) => {
-      const legacySources: CandidateSource[] =
-        row.level === 'scene' || row.level === 'film'
-          ? [row.level]
-          : row.level === 'highlight'
-            ? ['web']
-            : []
-      const sources = row.candidate_sources?.length ? row.candidate_sources : legacySources
+      const sources = row.candidate_sources ?? []
       if (!sources.length) return '—'
       return <CandidateSourceTags sources={sources} />
     },
@@ -228,18 +217,12 @@ function labelDetail(row: LabelRow, decisionLabel: string) {
               ]
             : []),
           { key: 'reason', label: decisionLabel, children: row.review?.reason || '—' },
-          { key: 'source', label: '生成来源场景', children: row.sceneIds.join('、') || '—' },
-          ...(row.web_memes?.length
-            ? [{ key: 'web', label: '网页证据', children: <WebMemeEvidence memes={row.web_memes} /> }]
-            : []),
+          { key: 'source', label: '生产引用场景', children: row.sceneIds.join('、') || '—' },
           {
             key: 'evidence',
             label: '评审引用场景',
             children: row.review?.evidence_scene_ids?.join('、') || '—',
           },
-          ...(reference?.quote
-            ? [{ key: 'quote', label: '生产 judge 摘录', children: reference.quote }]
-            : []),
           {
             key: 'judge',
             label: '生产 Judge 理由',
@@ -249,8 +232,8 @@ function labelDetail(row: LabelRow, decisionLabel: string) {
                   {`相关性 ${formatOpenScore(reference.relevance, true)} · 语义 ${formatOpenScore(reference.semantics, true)} · 价值 ${formatOpenScore(reference.value, true)}`}
                   {judgeValueBreakdown ? `（${judgeValueBreakdown}）` : ''}
                 </Typography.Text>
-                {reference.reason && (
-                  <Typography.Text type="secondary">{reference.reason}</Typography.Text>
+                {reference.relevance_reason && (
+                  <Typography.Text type="secondary">{reference.relevance_reason}</Typography.Text>
                 )}
                 {reference.semantics_reason && (
                   <Typography.Text type="secondary">{reference.semantics_reason}</Typography.Text>
@@ -288,9 +271,7 @@ export default function OpenEvalReport({
 }) {
   const [selectedTt, setSelectedTt] = useState<string | null>(null)
   const { summary, sample_accounting: acc, judge, calibre } = report
-  const passMode = calibre.review_config?.pass_mode
-  const decisionLabel =
-    passMode === 'score' ? '评分判定' : passMode === 'model' ? '评审理由' : '评分理由汇总'
+  const decisionLabel = '评分判定'
   const metrics = summary.metrics
   const movies = [...report.movies].sort((a, b) => {
     const rank = (m: OpenMovieRow) => (!m.ok ? 0 : m.review_error ? 1 : 2)
@@ -407,7 +388,7 @@ export default function OpenEvalReport({
                 {metrics && (
                   <section aria-label="评分分布" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                     <Typography.Title level={5} className="ui-section-heading">
-                      评分分布（独立评审，0-4）
+                      评分分布（独立评审，1-5）
                     </Typography.Title>
                     <OpenScoreDistribution rows={reviewDistribution(metrics)} />
                   </section>
@@ -635,9 +616,7 @@ export default function OpenEvalReport({
                     {calibre.prompt_version ?? NA}） · 评审 {calibre.review_model ?? NA}（
                     {calibre.review_prompt_version ?? NA}
                     {calibre.review_same_model ? '，与生成同模——通过率绝对值需打折解读' : ''}）
-                    {passMode && (
-                      <> · 通过口径 {passMode === 'score' ? '程序按分数判定' : '模型保留结论'}</>
-                    )}
+                    <> · 通过口径 程序按分数判定</>
                     {calibre.review_config && (
                       <>
                         {' '}
