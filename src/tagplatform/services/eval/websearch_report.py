@@ -26,8 +26,10 @@ source_material 两类做集合比对。口径钉死：
   1254-1261）不在标签库 id 命名空间，两侧只有中文名可比。检索抽取的
   名称与 GT 名称存在系统性措辞微差（实测 Godfather：约 10/13 条仅差
   尾缀「奖」或机构缩略，如「英国学院奖」vs「英国电影学院奖」），精确
-  匹配会严重低估。归一化 = strip + NFKC（全半角统一）+ 去除全部空白
-  + 去尾缀「奖」（0..n 次）后精确比对；
+  匹配会严重低估。归一化 = NFKC（全半角统一）+ 去除全部空白 + 措辞
+  变体归一（`_VARIANT_RULES`：如「第30届美国金球奖剧情类最佳影片」
+  与「第30届金球奖电影类最佳剧情片」归一后相等）+ 去尾缀「奖」
+  （0..n 次）后精确比对；
 - **按片集合指标**：precision = |产出 ∩ GT| / |产出|、recall =
   |产出 ∩ GT| / |GT|、F1；**分维度出**（awards / sources 各一套 +
   combined 合并一套）——GT 侧 category 可分、产出侧 origin 可分，
@@ -68,9 +70,12 @@ __all__ = [
     "write_websearch_report",
 ]
 
-# report.json 口径版本（读侧按此容错）。2 = 新增 GT 对比段（gt 键：
-# 无 GT 快照的旧报告无该段，读侧惰性升级——见 upgrade_websearch_report）
-WEBSEARCH_REPORT_SCHEMA_VERSION = 2
+# report.json 口径版本（读侧按此容错）。3 = 归一化名称比对扩展措辞
+# 变体归一（`_VARIANT_RULES`：金球奖/威尼斯柏林缺「国际」/剧情类
+# 措辞/化装/音响系），gt 段集合口径随之变化 → 旧 v2 报告惰性升级重建
+# （见 upgrade_websearch_report）。2 = 新增 GT 对比段（gt 键：无 GT
+# 快照的旧报告无该段，读侧惰性升级）
+WEBSEARCH_REPORT_SCHEMA_VERSION = 3
 
 # 小样本警示（与开放报告同文案口径）
 _BANNER_SMALL_SAMPLE = ("小样本警示：{detail}，占比超 10%——成功样本少，"
@@ -86,16 +91,48 @@ _CSV_HEADER = ("metric", "value", "n")
 # 本身不带「奖」、产出侧常带，双向归一后精确比对）
 _AWARD_SUFFIX = re.compile(r"奖+$")
 
+# 措辞变体归一规则（序敏感——前序规则的产物是后序规则的输入）：
+# 检索抽取的奖项名与 GT canonical 名之间的系统性措辞微差（实测
+# run-20261214：约 6 对奖项仅差下列变体而漏配）。目标形态 = GT 侧
+# canonical：金球奖带「电影类」前缀、威尼斯/柏林补「国际」、化妆、
+# 音效剪辑、音响。幂等性与 source_material 名称零触碰已对 GT 141 个
+# award 名 + 产出 62 个名全量验证。
+_VARIANT_RULES: tuple[tuple[re.Pattern[str], str], ...] = tuple(
+    (re.compile(pattern), replacement)
+    for pattern, replacement in (
+        (r"美国电影金球奖|美国金球奖", "金球奖"),
+        (r"威尼斯(?!国际)电影节", "威尼斯国际电影节"),
+        (r"柏林(?!国际)电影节", "柏林国际电影节"),
+        (r"戏剧类", "剧情类"),
+        (r"音乐/喜剧类", "音乐/喜剧片"),
+        (r"剧情类最佳影片|最佳剧情类影片|最佳剧情类电影|最佳剧情电影",
+         "最佳剧情片"),
+        (r"剧情类最佳(?!影片)", "剧情片最佳"),
+        (r"金球奖最佳剧情片", "金球奖电影类最佳剧情片"),
+        (r"金球奖最佳音乐/喜剧片", "金球奖电影类最佳音乐/喜剧片"),
+        (r"金球奖音乐/喜剧片最佳", "金球奖电影类音乐/喜剧片最佳"),
+        (r"金球奖剧情片最佳", "金球奖电影类剧情片最佳"),
+        (r"化装", "化妆"),
+        (r"电影剪辑", "剪辑"),
+        (r"音响剪辑", "音效剪辑"),
+        (r"混音", "音响"),
+        (r"音效(?!剪辑)", "音响"),
+    )
+)
+
 
 def _normalize_name(name: str) -> str:
     """GT/产出名称 → 归一化形态（比对键）。
 
     检索抽取的名称与 GT 名称存在系统性措辞微差（实测 Godfather 约
     10/13 条仅差尾缀「奖」或全半角），精确匹配会严重低估。归一化 =
-    NFKC（全半角/兼容形态统一）+ 去全部空白 + 去尾缀「奖」（0..n 次）。
+    NFKC（全半角/兼容形态统一）+ 去全部空白 + 措辞变体归一（见
+    `_VARIANT_RULES`，序敏感）+ 去尾缀「奖」（0..n 次）。
     """
     folded = unicodedata.normalize("NFKC", str(name or ""))
     folded = "".join(folded.split())  # 去全部空白（含全角空格）
+    for pattern, replacement in _VARIANT_RULES:
+        folded = pattern.sub(replacement, folded)
     return _AWARD_SUFFIX.sub("", folded)
 
 
@@ -447,8 +484,10 @@ def render_websearch_report_md(report: dict) -> str:
             f"- GT 覆盖率（GT 标签被任一片产出命中）：{_pct(gt.get('coverage'))}",
             f"- 参与对比：GT 片 {_fmt(gt.get('gt_movies'))}"
             f" / 产出片 {_fmt(gt.get('produced_movies'))}",
-            "- 匹配口径：NFKC + 去空白 + 去尾缀「奖」后精确比对"
-            "（GT 名称与检索抽取名称存在系统性措辞微差，精确匹配会低估）",
+            "- 匹配口径：NFKC + 去空白 + 措辞变体归一 + 去尾缀「奖」后"
+            "精确比对（GT 名称与检索抽取名称存在系统性措辞微差——如"
+            "「美国金球奖」/金球奖缺「电影类」、威尼斯/柏林缺「国际」、"
+            "化装/化妆、音响/混音，精确匹配会低估）",
             "",
         ]
         per_movie = gt.get("per_movie") or []

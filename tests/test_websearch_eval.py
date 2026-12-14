@@ -899,7 +899,7 @@ def test_gt_compare_metrics_and_artifacts(websearch_setup, root):
         "t12": {"name": "奥斯卡最佳影片", "category": "award"}}
 
     report = json.loads((d / "report.json").read_text(encoding="utf-8"))
-    assert report["schema_version"] == 2
+    assert report["schema_version"] == 3
     gt = report["gt"]
     assert gt is not None
     assert gt["gt_movies"] == 2 and gt["produced_movies"] == 2
@@ -987,6 +987,79 @@ def test_gt_compare_normalization_matches_award_suffix(websearch_setup, root):
     assert dims["awards"]["f1"] == pytest.approx(1.0)
     assert dims["sources"]["f1"] == pytest.approx(1.0)
     assert dims["combined"]["f1"] == pytest.approx(1.0)
+
+
+def test_gt_compare_normalization_matches_naming_variants(
+        websearch_setup, root):
+    """名称归一化：奖项措辞变体（`_VARIANT_RULES`）差异后仍命中。
+
+    实测 run-20261214 系统性微差：金球奖缺「电影类」前缀 /「美国」
+    冠名、威尼斯柏林缺「国际」、戏剧/剧情、化装/化妆、音响系措辞——
+    GT 为 canonical 形态，产出为检索抽取的变体形态，归一化后相等。
+    """
+    gt_dir = Path(root) / "gt"
+    (gt_dir / "tag-categories.csv").write_text(
+        "tagId,tag,category,movies_rel_gt_0.4\n"
+        "t11,第30届金球奖电影类最佳剧情片,award,1\n"
+        "t12,第71届金球奖电影类最佳音乐/喜剧片,award,1\n"
+        "t13,第54届威尼斯国际电影节金狮奖,award,1\n"
+        "t14,第43届柏林国际电影节金熊奖,award,1\n"
+        "t15,第54届奥斯卡金像奖最佳音效剪辑奖,award,1\n"
+        "t16,第67届奥斯卡金像奖最佳化妆奖,award,1\n"
+        "t17,第64届奥斯卡金像奖最佳音响奖,award,1\n",
+        encoding="utf-8")
+    _write_gt_scores(root, {
+        "tt0000001": [("t11", "1.0"), ("t12", "1.0"), ("t13", "1.0"),
+                      ("t14", "1.0"), ("t15", "1.0"), ("t16", "1.0"),
+                      ("t17", "1.0")]})
+    # 产出侧全变体：美国冠名/缺电影类/缺国际/戏剧类/化装/音响剪辑/混音
+    svc, _ = websearch_setup(producer=FakeWebSearchProducer(canned={
+        "tt0000001": [
+            _award("第30届美国金球奖剧情类最佳影片"),
+            _award("第71届金球奖最佳音乐/喜剧片"),
+            _award("第54届威尼斯电影节金狮奖"),
+            _award("第43届柏林电影节金熊奖"),
+            _award("第54届奥斯卡金像奖最佳音响剪辑奖"),
+            _award("第67届奥斯卡金像奖最佳化装奖"),
+            _award("第64届奥斯卡金像奖最佳混音奖"),
+        ]}))
+    run_id = svc.start("websearch-scores", {"mode": "all"},
+                       library=_eval_library(), wait=True)
+    report = json.loads((_run_dir(svc, run_id) / "report.json")
+                        .read_text(encoding="utf-8"))
+    row = report["gt"]["per_movie"][0]
+    assert row["missed"] == [] and row["false_positives"] == []
+    # 存放侧用产出归一化形态（美国冠名剥除、金球奖补「电影类」、
+    # 威尼斯柏林补「国际」、化装→化妆、混音→音响、尾缀「奖」剥除）
+    assert row["hits"] == [
+        "第30届金球奖电影类最佳剧情片",
+        "第43届柏林国际电影节金熊",
+        "第54届奥斯卡金像奖最佳音效剪辑",
+        "第54届威尼斯国际电影节金狮",
+        "第64届奥斯卡金像奖最佳音响",
+        "第67届奥斯卡金像奖最佳化妆",
+        "第71届金球奖电影类最佳音乐/喜剧片",
+    ]
+    dims = report["gt"]["dimensions"]
+    assert dims["awards"]["f1"] == pytest.approx(1.0)
+    assert dims["combined"]["f1"] == pytest.approx(1.0)
+
+
+def test_normalize_name_variant_rules_are_idempotent():
+    """归一化幂等：规则不产生新变体（套用两次 = 套用一次）。"""
+    from tagplatform.services.eval.websearch_report import _normalize_name
+    names = [
+        "第30届美国金球奖剧情类最佳影片", "第30届金球奖电影类最佳剧情片",
+        "第67届金球奖最佳剧情类影片", "第71届金球奖最佳音乐/喜剧片",
+        "第65届金球奖电影类 音乐/喜剧片最佳男主角",
+        "第54届威尼斯电影节金狮奖", "第43届柏林电影节金熊奖",
+        "第54届奥斯卡金像奖最佳音响剪辑奖", "第67届奥斯卡金像奖最佳化装奖",
+        "第64届奥斯卡金像奖最佳混音奖", "第36届香港电影金像奖最佳电影剪辑",
+        "第30届评论家选择奖最佳女演员奖", "金球奖", "威尼斯国际电影节",
+    ]
+    for name in names:
+        once = _normalize_name(name)
+        assert _normalize_name(once) == once, name
 
 
 def test_gt_compare_dimension_empty_gt_is_none(websearch_setup, root):
@@ -1145,7 +1218,7 @@ def test_upgrade_websearch_report_v1_with_snapshot(websearch_setup, root):
 
     assert upgrade_websearch_report(d) is True
     upgraded = json.loads((d / "report.json").read_text(encoding="utf-8"))
-    assert upgraded["schema_version"] == 2
+    assert upgraded["schema_version"] == 3
     assert upgraded["gt"] == report["gt"]  # 重建段与首跑一致
     assert upgraded["summary"]["gt_f1"] == pytest.approx(0.7)
     # md 与 metrics 恢复 v2 形态
@@ -1177,7 +1250,7 @@ def test_upgrade_websearch_report_v1_without_snapshot(websearch_setup, root):
 
     assert upgrade_websearch_report(d) is True
     upgraded = json.loads((d / "report.json").read_text(encoding="utf-8"))
-    assert upgraded["schema_version"] == 2
+    assert upgraded["schema_version"] == 3
     assert upgraded["gt"] is None
     assert upgraded["summary"]["gt_f1"] is None
 

@@ -898,10 +898,34 @@ function EvidenceLinks({ evidences }: { evidences: WebSearchEvidenceRow[] }) {
   )
 }
 
-/** 与后端 websearch_report.py `_normalize_name` 对齐的名称归一化：NFKC + 去空白 + 去尾缀「奖」，
+/** 与后端 websearch_report.py `_normalize_name` 对齐的名称归一化：NFKC + 去空白 +
+ * 措辞变体归一（序敏感，镜像后端 `_VARIANT_RULES`）+ 去尾缀「奖」，
  * 用于把产出条目名映射到 gt.per_movie 的 hits / false_positives（均为归一化形态）。 */
+const VARIANT_RULES: Array<[RegExp, string]> = [
+  [/美国电影金球奖|美国金球奖/g, '金球奖'],
+  [/威尼斯(?!国际)电影节/g, '威尼斯国际电影节'],
+  [/柏林(?!国际)电影节/g, '柏林国际电影节'],
+  [/戏剧类/g, '剧情类'],
+  [/音乐\/喜剧类/g, '音乐/喜剧片'],
+  [/剧情类最佳影片|最佳剧情类影片|最佳剧情类电影|最佳剧情电影/g, '最佳剧情片'],
+  [/剧情类最佳(?!影片)/g, '剧情片最佳'],
+  [/金球奖最佳剧情片/g, '金球奖电影类最佳剧情片'],
+  [/金球奖最佳音乐\/喜剧片/g, '金球奖电影类最佳音乐/喜剧片'],
+  [/金球奖音乐\/喜剧片最佳/g, '金球奖电影类音乐/喜剧片最佳'],
+  [/金球奖剧情片最佳/g, '金球奖电影类剧情片最佳'],
+  [/化装/g, '化妆'],
+  [/电影剪辑/g, '剪辑'],
+  [/音响剪辑/g, '音效剪辑'],
+  [/混音/g, '音响'],
+  [/音效(?!剪辑)/g, '音响'],
+]
+
 function normalizeGtName(name: string): string {
-  return name.normalize('NFKC').replace(/\s+/g, '').replace(/奖+$/, '')
+  let folded = name.normalize('NFKC').replace(/\s+/g, '')
+  for (const [pattern, replacement] of VARIANT_RULES) {
+    folded = folded.replace(pattern, replacement)
+  }
+  return folded.replace(/奖+$/, '')
 }
 
 /** 理由文本中的「资料[N]」编号渲染为超链接：[N] 跳转 evidence[N-1].url

@@ -115,10 +115,10 @@ const RUNS_HISTORY: WebSearchRunSummary[] = [
 /** 报告夹具（与 WebSearchEvalReport 契约同形，键名镜像
  * websearch_report.py 的 assemble）：单部影片，2 奖项（1 命中 + 1 假阳性）+
  * 1 来源（命中），验证单影片展开明细的 GT 标注；gt.per_movie 的名称均为
- * 归一化形态（NFKC + 去空白 + 去尾缀「奖」）。status=succeeded 避免
+ * 归一化形态（NFKC + 去空白 + 措辞变体归一 + 去尾缀「奖」）。status=succeeded 避免
  * live 报告轮询。 */
 const REPORT: WebSearchEvalReport = {
-  schema_version: 2,
+  schema_version: 3,
   status: 'succeeded',
   banner: [],
   sample_accounting: { total: 1, ok: 1, failed: 0 },
@@ -148,7 +148,7 @@ const REPORT: WebSearchEvalReport = {
         tt: 'tt0068646',
         hits: ['第45届奥斯卡金像奖最佳影片', '小说改编'],
         missed: ['第45届奥斯卡金像奖最佳导演'],
-        false_positives: ['第30届金球奖剧情类最佳影片'],
+        false_positives: ['第30届金球奖电影类最佳剧情片'],
       },
     ],
   },
@@ -466,7 +466,8 @@ describe('WebSearchEval 联网搜索评测页', () => {
     fireEvent.click(document.querySelectorAll('.ant-table-row-expand-icon')[0])
 
     // 奖项区：名称 + 理由 + GT 标注（归一化后命中→绿「命中」；
-    // 「第30届金球奖剧情类最佳影片」无尾缀「奖」、在 false_positives → 红「假阳性」）
+    // 「第30届金球奖剧情类最佳影片」经变体归一（金球奖补「电影类」、
+    // 「剧情类最佳影片」→「最佳剧情片」）落在 false_positives → 红「假阳性」）
     expect(await screen.findByText('第45届奥斯卡金像奖最佳影片奖')).toBeInTheDocument()
     // 理由中「资料[1]」渲染为超链接（指向 evidence[0].url，奖项+来源两处）；
     // 「资料[2]」无对应证据（夹具仅 1 条）→ 保持纯文本
