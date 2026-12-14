@@ -1,6 +1,7 @@
 # 评测失败用例原地重试(三形态)设计
 
-状态:草案待 builder check(2026-12-14)。分歧点 D1-D5 已由用户拍板(见 §2)。
+状态:builder check 完成(2026-12-14,裁定见 §9);Q2/Q4 两问待用户拍板。
+D1-D5 拍板见 §2。
 
 ## 1. 动机与目标
 
@@ -99,18 +100,24 @@ retry 入场时(锁外,重活先行):
 
 ### 4.3 retry 入场协议(三服务同形)
 
-**校验序**(失败不占活跃集合,与 start 同精神):
+**校验序**(两段:锁外重活 → 锁内原子;失败不占活跃集合,与 start 同精神):
 
+锁外(逐项,失败即抛,不持锁):
 1. run_id 路径守卫(root/name 校验,镜像 rereview open_service.py:1008-1012);
 2. meta.json 可读;
-3. 锁内终判(见下)与 cap 准入;
-4. 守卫(§4.2:库指纹/守卫包/dataset_root,锁外);
-5. 行集读取:raw_results.json → live.json 回落(复用 `_movies_read` 的容错
+3. 版本守卫(§4.2:库指纹/守卫包/dataset_root);
+4. 行集读取:raw_results.json → live.json 回落(复用 `_movies_read` 的容错
    语义;interrupted 崩溃 run 只有 live 部分行)→ **ok 行集**(结转)+
    **重试集** = {row.ok == False} ∪ {meta.movies.ids − 行集 tts};
-   重试集空 → 422「无可重试用例:失败 0、余量 0」;
-6. cap 准入(锁内,与 start 完全同口径:自有活跃数 + 对端 probe tuple 合计
-   ≥ eval_max_active_runs → RunBusyError/409,D6=A 先例原样适用)。
+   重试集空 → 422「无可重试用例:失败 0、余量 0」。
+
+锁内(终判 + cap + 翻转一气呵成):
+5. 终判:本进程注册表有该 run 且其 status == running → 拒「run 运行中」;
+   否则 meta.status == running 视为**崩溃残留**(单进程语义:注册表无 =
+   无活 worker)→ 放行(§4.6 崩溃自愈的入口);
+6. cap 准入(与 start 完全同口径:自有活跃数 + 对端 probe tuple 合计
+   ≥ eval_max_active_runs → RunBusyError/409,D6=A 先例原样适用);
+7. RunState 复活/事件重建/活跃集合追加(见下)。
 
 **锁内原子段**(防双开重试的根基):
 
@@ -138,10 +145,12 @@ retry 入场时(锁外,重活先行):
    (dataset_root/library 指纹/tag_universe/policy/film_reference_tags)
    原样保留——重复重试的守卫基线不变。
 3. **live.json 播种**(镜像「起跑写空集」纪律,tmp+replace 原子):
-   closed = ok 行集(行集形状);open/websearch = ok 行回构结果集走各自
-   增量发布路径(`_publish_live` 同形,报告形 live)。
-4. **worker 拉起**:job 重建(字段映射见 §4.4),results **预置 ok 行回构的
-   结果对象**,daemon 线程名 `closed|open|websearch-eval-retry-{run_id}`。
+   closed = ok 行集(行集形状);open/websearch = ok 行回构结果集
+   **同时播种进 `job.live` 与 live.json**(报告形 live)——重试期间的 live
+   报告含结转 ok 行 + 新完成片(§4.4 Q3 裁定)。
+4. **worker 拉起**:job 重建(字段映射见 §4.4),retry_ctx 携带种子
+   (§4.4 侵入边界),daemon 线程名
+   `closed|open|websearch-eval-retry-{run_id}`。
 
 closed 服务另在入场后 `remember_library(库)`(镜像 start:closed movies
 端点名称回填的口径源随最近一次成功入场走)。
@@ -173,11 +182,39 @@ closed 服务另在入场后 `remember_library(库)`(镜像 start:closed movies
   row}`——行多 gt 键;trace 键条件存在,缺 → None≠0「暂无」纪律保持:
   行无 trace 键回构为 None)。
 
-**worker 终态**:`_converge`/`_worker`/`_write_artifacts` 原样复用——results
-已预置 ok 行,converge 追加重试片(连败计数/取消语义只作用于新片),终态写盘
-meta.update 的 done=len(results)/failed=sum(not ok)/status=converge 结果天然
-正确;raw_results 行序 = 预置行(源序)+ 新行(完成序)。llm_raw/audit/
-produced 旁路产物原地:成功片不动,重试片按位新增(失败片本就没有)。
+**worker/终态的侵入边界(builder check Q1 裁定:最小增量挂钩,非零改动)**:
+
+「`_converge/_worker/_write_artifacts` 原样复用」的字面断言不成立——
+results 是 `_worker` 内局部空列表(service.py:787 等),`_write_artifacts`
+写 `total=len(job.movies)`(= 重试集大小,会得出 done>total 的坏 meta),
+open/websearch 的 `_publish_live` 按 `job.movies` 过滤行集(结转 ok 行进
+不了 live 报告)。裁定:三形态 job 各加一个**可选 frozen 字段**
+`retry_ctx: _RetryCtx | None = None`(默认 None——正常起跑路径行为不变),
+统一携带:
+
+- `seed_results: tuple`(ok 行回构的结果对象——worker 入口
+  `results = list(job.retry_ctx.seed_results) if retry_ctx else []`);
+- `total: int`(源 meta.total——`_write_artifacts` 的 total 取
+  `retry_ctx.total if retry_ctx else len(job.movies)`,done=len(results)
+  口径即正确);
+- `live_order: tuple[str, ...]`(源 meta.movies.ids 序——open/websearch
+  `_publish_live` 的行序/过滤源,live 报告**含结转 ok 行**(builder check
+  Q3 裁定:与「重试中的 run 呈现普通 running run 形态」不变式一致——
+  普通 running run 的 live 报告含全部已完成片,banner done=80/100 时
+  明细也应是 80 片;closed 的 `_publish_live` 直写 results 列表,种子天然
+  覆盖,无需此钩);
+- `scope: frozenset[str]`(重试片集——`_write_artifacts` 终态回填
+  `meta.retries[-1]` 的 finished_at/outcome/n_recovered(重试集中 ok 数),
+  仅 retry_ctx 存在时执行)。
+
+`_converge` 本体零改动(连败计数/取消只作用于新片,种子行不进池)。
+注册表计数零改动:入场设 done=len(seed)、failed=0,`_record_result` 增量
+累加,终态与写盘天然一致。回归面 = 四个共享函数各一个带守卫的分支,
+正常起跑路径 retry_ctx=None 行为不变;既有三形态全量测试(61/28/38)+
+终段全量回归为门。
+
+raw_results 行序 = 预置行(源序)+ 新行(完成序)。llm_raw/audit/produced
+旁路产物原地:成功片不动,重试片按位新增(失败片本就没有)。
 
 ### 4.5 重复重试与 attempt 归档
 
@@ -215,17 +252,21 @@ POST /eval/websearch  /runs/{run_id}/retry
 
 ### 4.8 前端(三页 in-file,不跨页共享组件)
 
-报告面板(run 终态且 failed>0 或 done<total)头部「重试失败用例」按钮:
+**入口位置待拍板(§9 Q2)**:报告面板按钮只覆盖「有报告的终态 run」,
+崩(interrupted)/首跑即崩的 run 无报告可挂——崩溃自愈闭环(§4.6)需要
+UI 入口。三个候选:
+(a) **历史表格行内按钮(推荐)**:显隐 = run 摘要非 running 且
+(failed>0 或 done<total),数据源 history 的 RunSummary(status/done/
+total/failed 现成),单一入口覆盖终态+interrupted 全态;
+(b) 报告面板 + 历史行内双入口(覆盖全但双份实现);
+(c) 仅报告面板(崩溃 run 维持 API-only,§4.6 对用户不可达)。
 
-- 显隐数据源 = 报告 banner 的 status/done/total/failed(与面板既有展示
-  同源);
+拍板后的交互(以 (a) 为例,其余同构):
 - 点击 → POST retry → 成功:响应 RunState → 复用 start 的轮询入口
   (activeRunIdsRef.add + upsert activeRuns,多卡面板出现该 run 的卡);
-  报告视图切卡;失败:message.error(409 上限/422 守卫明细,既有 toast 路
-  径);
+  失败:message.error(409 上限/422 守卫明细,既有 toast 路径);
 - 终态:轮询 tick 既有逻辑移除卡 + 刷历史 → 再开报告 = 全量新口径;
-- 按钮与卡片文案:「重试失败用例」;卡片即普通进行中卡(run 自己翻回
-  running,无新卡型)。
+- 卡片即普通进行中卡(run 自己翻回 running,无新卡型)。
 
 ## 5. 兼容性
 
@@ -273,3 +314,34 @@ POST /eval/websearch  /runs/{run_id}/retry
 - **归档-读侧窗口**:见 §5(既有容错口径);
 - **cap 与对端 probe 良性竞态**:与 start 完全同款(eval-concurrent 2026-12
   spec 已裁定),不重开。
+
+## 9. Builder check 裁定与待拍板(2026-12-14)
+
+builder check(独立子代理,核对了设计引用的全部代码)报 4 问,分堆:
+
+**已裁定入文(我的裁定)**:
+- Q1 侵入边界:job 可选 `retry_ctx` 字段 + 四个共享函数带守卫的最小
+  挂钩(§4.4)——「原样复用」的字面断言不成立(results 局部列表/
+  total=len(job.movies)/live 过滤),已如实改写;
+- Q3 重试期间 live 报告含结转 ok 行(§4.4,「普通 running run 形态」
+  不变式的直接推论);
+- 校验序编号矛盾(锁内步骤夹在锁外步骤间)→ §4.3 改两段式;
+- open 行回构按字段过滤等小项:builder 自决,不阻塞。
+
+**待用户拍板**:
+- **Q2 重试按钮入口**(§4.8):(a) 历史行内(推荐)/ (b) 双入口 /
+  (c) 仅报告面板(崩溃 run API-only)。
+- **Q4 守卫扩界(模型身份)**:重试用当前 settings 的 llm/嵌入/评审
+  端点,结转 ok 行是源轮模型产出——若端点已换,重试产物与结转行混源
+  不可归因,与「跨 run 横比可辨」动机相悖;meta 顶层 llm_model 等
+  留痕也会失真。候选:
+  (a) **守卫扩到模型身份(推荐)**:入场比对当前
+  `llm_model`/`embedding_model`(open 另比 review calibre dict)与源
+  meta 留痕,不符 → 422「模型已变更(X → Y)——重跑全量或恢复原端点
+  配置」;守卫通过则顶层留痕天然仍准,retries 条目另记当轮
+  llm_max_inflight 等吞吐归因字段。与 D2 版本守卫同精神;
+  (b) 不守卫,仅 retries 条目记当轮模型信息,顶层留痕失真(弱);
+  (c) 不守卫也不留痕(最弱,不构成归因口径)。
+
+Q4 若裁定 (a),守卫包(§4.1)相应加一项入场比对,测试矩阵加
+「模型不符拒」用例。
