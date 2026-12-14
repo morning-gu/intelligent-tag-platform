@@ -375,6 +375,7 @@ class ClearCountsOut(BaseModel):
 
     pre_asset_tag: int = 0
     asset_tag: int = 0
+    asset_meme_tag: int = 0
     tag_define: int = 0
     tag_catalog: int = 0
 

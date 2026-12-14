@@ -1,14 +1,4 @@
-"""核心表 ORM 模型（列契约）。
-
-数据层重构（2026-12）收口后数据库只保留四张核心表：标签库两表
-`tag_catalog`(目录) + `tag_define`(标签)（v2 自混合单表拆分，v4_0001
-基线一步建表）与标签数据两表 `pre_asset_tag`(待审) + `asset_tag`
-(正式挂载)。历史任务/账号/审计表（媒体资产、生成任务、质量评估、
-导入任务、变更日志、用户账号、资产构建）不在基线——旧链 0024 的删表
-动作随链清零退役，v4_0001 直接只建四表。本模块的属性名即平台契约：
-后续任务（治理流水线、API 层）一律按这些属性读写数据库。
-分层红线：本模块不得 import fastapi（设计文档 §9.4）。
-"""
+"""通用标签库、待审行、正式挂载和影片独立热梗。"""
 
 from datetime import datetime
 
@@ -254,5 +244,38 @@ class AssetTag(Base):
     )
     # 展示值：val_fixed 拷贝 tag_define.tag_name，定义改名/合并时同步刷新
     tag_name: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class AssetMemeTag(Base):
+    """影片独立热梗标签表（每部影片独立的单目录小型标签库，物理隔离于通用标签库）。
+
+    - 仅存放审核通过的影片衍生梗（来自 web_derived 搜索任务）；
+    - 不写入 tag_catalog / tag_define / asset_tag；
+    - 闭环召回、相似影片参考、通用标签库治理导出均完全不读取本表。
+    """
+
+    __tablename__ = "asset_meme_tag"
+    __table_args__ = (
+        CheckConstraint(
+            "target_type IN ('content', 'scene')",
+            name="ck_asset_meme_tag_target_type",
+        ),
+        UniqueConstraint(
+            "asset_id", "target_type", "target_id", "tag_name",
+            name="ux_asset_meme_tag",
+        ),
+        Index("idx_asset_meme_tag_asset", "asset_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    asset_id: Mapped[str] = mapped_column(Text, nullable=False)
+    dir_name: Mapped[str] = mapped_column(Text, nullable=False, server_default="热梗")
+    target_type: Mapped[str] = mapped_column(Text, nullable=False, server_default="content")
+    target_id: Mapped[str] = mapped_column(Text, nullable=False)
+    tag_name: Mapped[str] = mapped_column(Text, nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    evidence_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     updated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
