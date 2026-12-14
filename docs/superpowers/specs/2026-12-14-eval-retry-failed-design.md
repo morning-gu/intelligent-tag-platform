@@ -79,22 +79,22 @@ retry 入场时(锁外,重活先行):
 
 1. **库指纹**:源 `meta.library.xlsx_path` 存在且可读,且
    `md5(文件) == meta.library.xlsx_md5` → `library_from_xlsx(bytes)` 重建库;
-   文件缺失/md5 不符/无键 → `EvalValidationError`(422):
+   文件缺失/md5 不符/无键 → `EvalValidationError`(400):
    「库文件已变更或缺失(<path>,指纹不符)——恢复原库文件或重跑全量评测」。
 2. **模型身份守卫(Q4=a,2026-12-14 拍板)**:当前
    `getattr(self._llm, "model", "")` 与源 meta.llm_model、当前
    `getattr(self._embedder, "name", "")` 与源 meta.embedding_model 比对;
    open 另比当前 `review_calibre(settings, llm, review_client)` +
    `REVIEW_PROMPT_VERSION` 合成 dict 与源 meta["review"](与 start 落
-   meta 时的合成同式)。任一不符 → 422:「模型已变更(X → Y)——重跑
+   meta 时的合成同式)。任一不符 → 400:「模型已变更(X → Y)——重跑
    全量或恢复原端点配置」。守卫通过则 meta 顶层模型留痕天然仍准(值
    相等,顶层键零改动);llm_max_inflight **不守卫**(吞吐旋钮非输出
    口径),当轮值记入 retries 条目(§4.5)。
 3. **守卫包完整性**:dataset_root(closed 另需 tag_universe;open 另需
-   policy 全量/film_reference_tags 有据可查——缺省空)任一缺失 → 422:
+   policy 全量/film_reference_tags 有据可查——缺省空)任一缺失 → 400:
    「该 run 无起跑指纹(早于重试特性),无法安全重试——请重跑全量评测」。
    (老 run 一律走此口拒绝;诚实失败优于无守卫的重试。)
-4. **dataset_root 存在性**:目录不存在 → 422 早期明确(优于 worker 逐片失败)。
+4. **dataset_root 存在性**:目录不存在 → 400 早期明确(优于 worker 逐片失败)。
 5. 上下文重建(校验通过后):
    - closed:`load_assembly_context("closed", library=库,
      policy_json={"max_tags": config.max_tags})`,`context.closed_config =
@@ -118,7 +118,7 @@ retry 入场时(锁外,重活先行):
 4. 行集读取:raw_results.json → live.json 回落(复用 `_movies_read` 的容错
    语义;interrupted 崩溃 run 只有 live 部分行)→ **ok 行集**(结转)+
    **重试集** = {row.ok == False} ∪ {meta.movies.ids − 行集 tts};
-   重试集空 → 422「无可重试用例:失败 0、余量 0」。
+   重试集空 → 400「无可重试用例:失败 0、余量 0」。
 
 锁内(终判 + cap + 翻转一气呵成):
 5. 终判:本进程注册表有该 run 且其 status == running → 拒「run 运行中」;
@@ -255,7 +255,7 @@ POST /eval/websearch  /runs/{run_id}/retry
 - 响应:`RunStateOut`(GET /runs/{run_id} 同形)——前端与 start 同一条
   接入路径(进 activeRuns 轮询);
 - 错误映射对齐 rereview handler(orchestration/eval.py:1074-1081):
-  RunBusyError → 409(cap 满含对端);EvalValidationError → 422(非终态/
+  RunBusyError → 409(cap 满含对端);EvalValidationError → 400(非终态/
   守卫不符/老 run 无指纹/空集/材料不可读,文案带明细);
 - orchestration 各形态 `retry_*_run(service, run_id)` handler;服务层
   `retry(run_id, wait=False)`(wait 供测试同步,镜像 start)。
@@ -271,7 +271,7 @@ POST /eval/websearch  /runs/{run_id}/retry
 - 数据源:history 的 RunSummary(status/done/total/failed 现成字段);
 - 交互:点击 → POST retry → 成功:响应 RunState → 复用 start 的轮询
   入口(activeRunIdsRef.add + upsert activeRuns,多卡面板出现该 run
-  的卡);失败:message.error(409 上限/422 守卫明细,既有 toast 路径);
+  的卡);失败:message.error(409 上限/400 守卫明细,既有 toast 路径);
 - 终态:轮询 tick 既有逻辑移除卡 + 刷历史 → 再开报告 = 全量新口径;
 - 卡片即普通进行中卡(run 自己翻回 running,无新卡型);running 期间
   显隐条件天然排除按钮。
@@ -299,11 +299,11 @@ POST /eval/websearch  /runs/{run_id}/retry
 - **open 特有**:review_error 片不进重试集(D5);film_reference_tags/
   policy 全量补记 round-trip;retry 与 rereview 互不干扰;
 - **websearch 特有**:gt 快照重建;live 报告形播种;
-- **API 层**(`tests/test_api_eval.py`):三路由接线、错误映射(409/422)、
+- **API 层**(`tests/test_api_eval.py`):三路由接线、错误映射(409/400)、
   跨形态 cap 合计(cap=1 对端占用时 retry 拒);
 - **前端**(三页 .test.tsx):**历史行内按钮**显隐(非 running 且
   failed>0/done<total 显——含 interrupted;running/无可重试隐)、点击后
-  卡片入 activeRuns、终态移除+历史刷新、409/422 toast。
+  卡片入 activeRuns、终态移除+历史刷新、409/400 toast。
 
 ## 7. 遗留与暂缓
 
@@ -342,5 +342,5 @@ builder check(独立子代理,核对了设计引用的全部代码)报 4 问,分
 - **Q2 重试按钮入口 = (a) 历史表格行内**(§4.8)——单一入口覆盖终态 +
   interrupted 崩溃残留,报告面板按钮不做;
 - **Q4 守卫扩界 = (a) 模型身份守卫**(§4.2)——llm/embedding(open 另
-  review calibre)入场比对,不符 422;llm_max_inflight 不守卫、记入
+  review calibre)入场比对,不符 400;llm_max_inflight 不守卫、记入
   retries 条目;守卫通过则顶层留痕天然仍准。
