@@ -1,5 +1,5 @@
 import json
-from threading import Barrier, Event
+from threading import Barrier
 from types import SimpleNamespace
 
 from tagplatform.capabilities.llm.client import LLMResponse
@@ -68,8 +68,7 @@ def start(film, timeout=5):
     return runner.WebSearch(spec, settings, object(), [DirectoryItem("secret", "目录", "目录", "")])
 
 
-def test_early_submission_and_timeout(monkeypatch, content_fixture):
-    gate = Event()
+def test_early_submission_and_failure_isolation(monkeypatch, content_fixture):
     monkeypatch.setattr(
         session,
         "search",
@@ -82,17 +81,15 @@ def test_early_submission_and_timeout(monkeypatch, content_fixture):
                 if len(messages) == 2:
                     return response(source="community", why="验证", query="词")
                 return response(tags=[dict(tag="片梗", dir="热梗")])
-            gate.wait(timeout=1)
-            return response(tags=[])
+            return LLMResponse("", {}, {"error": "单次调用超过 180s"}, False)
 
     monkeypatch.setattr(runner, "_client", lambda *args: Client())
-    job = start(content_fixture, 0.15)
-    try:
-        assert job.collect([])[0].tag == "片梗"
-        assert job.audit["derived"]["used"] == 1
-        assert job.audit["generic"]["status"] == "timeout"
-    finally:
-        gate.set()
+    job = start(content_fixture)
+    assert job.collect([])[0].tag == "片梗"
+    assert job.audit["derived"]["status"] == "completed"
+    assert job.audit["derived"]["used"] == 1
+    assert job.audit["generic"]["status"] == "failed"
+    assert job.audit["generic"]["error"] == "RuntimeError"
 
 
 def test_zero_web_results_blocks_submission(monkeypatch, content_fixture):
@@ -135,6 +132,7 @@ def test_search_client_dispatches_to_gateway(monkeypatch):
 
     settings = Settings(mtg_web_memes_model="gateway-model")
     client = runner._client(settings, object())
+    assert client.call_timeout == 180.0
     monkeypatch.setattr(client, "_build_transport", lambda: transport)
     result = client.complete([{"role": "user", "content": "搜索"}], "web")
     assert result.ok and calls == ["gateway-model"]

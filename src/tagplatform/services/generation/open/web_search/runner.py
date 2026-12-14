@@ -1,8 +1,7 @@
-"""搜索与逐场生成并行，共享截止时间，各自隔离失败。"""
+"""搜索与逐场生成并行，按单次调用时限控制请求，各自隔离失败。"""
 
 from concurrent.futures import ThreadPoolExecutor, wait
 from copy import deepcopy
-from time import monotonic
 
 from tagplatform.capabilities.llm import OpenAIClient
 
@@ -29,17 +28,13 @@ def _client(settings, llm):
     )
 
 
-def _discover(fn, spec, settings, llm, deadline, audit, dirs):
-    session = SearchSession(spec, settings, _client(settings, llm), deadline, audit)
-    session.remaining_time()
-    rows = fn(session, dirs)
-    session.remaining_time()
-    return rows
+def _discover(fn, spec, settings, llm, audit, dirs):
+    session = SearchSession(spec, settings, _client(settings, llm), audit)
+    return fn(session, dirs)
 
 
 class WebSearch:
     def __init__(self, spec, settings, llm, dirs):
-        self.deadline = monotonic() + settings.mtg_web_memes_timeout
         self.jobs = {}
         provider = spec.policy.web_memes_provider
         enabled = spec.policy.web_memes_enabled is True
@@ -69,22 +64,17 @@ class WebSearch:
             audit = dict(status=state, budget=budget, submitted=0, trace={})
             self.audit[name] = audit
             if state == "running":
-                self.jobs[name] = _POOL.submit(
-                    _discover, fn, spec, settings, llm, self.deadline, audit, dirs
-                )
+                self.jobs[name] = _POOL.submit(_discover, fn, spec, settings, llm, audit, dirs)
 
     def collect(self, dropped):
         if not self.jobs:
             return []
-        done, _ = wait(self.jobs.values(), timeout=max(0, self.deadline - monotonic()))
+        wait(self.jobs.values())
         collected = {"derived": [], "generic": []}
         for name, task in self.jobs.items():
             snapshot = deepcopy(self.audit[name])
             self.audit[name] = snapshot
-            if task not in done or isinstance(task.exception(), TimeoutError):
-                task.cancel()
-                snapshot["status"] = "timeout"
-            elif error := task.exception():
+            if error := task.exception():
                 snapshot.update(status="failed", error=type(error).__name__)
             else:
                 snapshot["status"] = "completed"

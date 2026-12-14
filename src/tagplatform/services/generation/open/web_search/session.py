@@ -2,7 +2,6 @@
 
 import json
 from dataclasses import dataclass
-from time import monotonic
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -30,16 +29,15 @@ class Query(BaseModel):
 SITES = {"community": ["bilibili.com", "douban.com"], "weibo": ["weibo.com"], "all": []}
 
 
-def search(settings, provider, source, query, remaining_time):
-    opts = settings.model_copy(update={"http_timeout": min(settings.http_timeout, remaining_time)})
+def search(settings, provider, source, query):
     params = {"query": query, "max_results": 8}
     sites = SITES[source]
     if provider == "qianfan":
-        tool = build_baidu_search_tool(opts)
+        tool = build_baidu_search_tool(settings)
         if sites:
             params["sites"] = sites
     else:
-        tool = build_bocha_search_tool(opts)
+        tool = build_bocha_search_tool(settings)
         params.update(mode="web", summary=True)
         if sites:
             params["include"] = "|".join(sites)
@@ -96,20 +94,10 @@ class SearchSession:
     spec: object
     settings: object
     client: object
-    deadline: float
     audit: dict
 
-    def remaining_time(self):
-        seconds = self.deadline - monotonic()
-        if seconds <= 0:
-            raise TimeoutError
-        return seconds
-
     def ask(self, stage, history, attempt=0):
-        self.remaining_time()
-        raw = complete(self.spec, self.client, stage, list(history), self.audit, attempt=attempt)
-        self.remaining_time()
-        return raw
+        return complete(self.spec, self.client, stage, list(history), self.audit, attempt=attempt)
 
     def _action(self, history, stage, remaining):
         for attempt in range(2):
@@ -161,7 +149,6 @@ class SearchSession:
                 self.spec.policy.web_memes_provider,
                 action.source,
                 action.query,
-                self.remaining_time(),
             )
             pages = (
                 [item for p in result.items[:8] if (item := page_item(p, seen))]
