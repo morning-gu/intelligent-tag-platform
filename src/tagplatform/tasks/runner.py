@@ -57,6 +57,11 @@ from tagplatform.services.runs.protocol import (
     write_meta,
     write_results,
 )
+from tagplatform.services.generation.open.film_references import (
+    FilmReferenceEntry,
+    build_reference_pool,
+    embedder_key,
+)
 from tagplatform.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -92,6 +97,7 @@ class GenerationRunParams:
     generation_batch: OpenGenerationBatch | None = None
     web_memes_enabled: bool | None = None
     web_memes_provider: str | None = None
+    film_references_enabled: bool | None = None
 
 
 class TaskExecutor:
@@ -187,6 +193,9 @@ class TaskExecutor:
             prompt_samples = (
                 PromptSampleBatch(self._prompt_sample_dir)
                 if self._prompt_sample_dir and params.mode == "open" else None)
+            reference_pool = None
+            if params.mode == "open" and context.policy.film_references_enabled:
+                reference_pool = self._load_reference_pool(reader, library)
 
             # 步骤 2：核心循环（逐资产，零 DB）
             for asset_id in params.asset_ids:
@@ -196,7 +205,7 @@ class TaskExecutor:
                 try:
                     asset_rows = self._produce_asset(
                         run_dir, run_id, asset_id, reader, context,
-                        prompt_samples)
+                        prompt_samples, reference_pool=reference_pool)
                     record["produced"] = len(asset_rows)
                     rows.extend(asset_rows)
                 except Exception as exc:  # noqa: BLE001 —— 资产级失败：记录后继续
@@ -245,9 +254,52 @@ class TaskExecutor:
             meta["prompt_version"] = prompt_version
         write_meta(run_dir, meta)
 
+    def _load_reference_pool(self, reader: DatasetReader, library):
+        """装配步骤从业务库已打标通用全片标签与预存梗概向量构建只读参考池。"""
+        tags_by_asset = self._library_repo.load_asset_content_tags()
+        if not tags_by_asset:
+            return None
+        available = set(reader.list_assets())
+        entries: list[FilmReferenceEntry] = []
+        for aid in sorted(available.intersection(tags_by_asset)):
+            filtered = {
+                dir_id: tags
+                for dir_id, tags in tags_by_asset[aid].items()
+                if library is None or library.scope_of(dir_id) == "content"
+            }
+            if not filtered:
+                continue
+            try:
+                film = reader.load(aid)
+            except Exception:
+                continue
+            summary = film.content.summary.strip()
+            if not summary:
+                continue
+            entries.append(
+                FilmReferenceEntry(
+                    asset_id=aid,
+                    title=film.asset.title.strip() or aid,
+                    summary=summary,
+                    tags_by_dir=filtered,
+                )
+            )
+        if not entries:
+            return None
+        model_key = embedder_key(self._embedder)
+        cached = self._library_repo.load_summary_embeddings(model_key)
+        return build_reference_pool(
+            entries,
+            self._embedder,
+            cached_vectors=cached,
+            on_computed=lambda items: self._library_repo.upsert_summary_embeddings(
+                model_key, items
+            ),
+        )
+
     def _produce_asset(self, run_dir: Path, run_id: str, asset_id: str,
                        reader: DatasetReader, context,
-                       prompt_samples) -> list[dict]:
+                       prompt_samples, *, reference_pool=None) -> list[dict]:
         """单资产核心段：load → build_spec → produce → 过滤/置信度。
 
         返回该资产的 results.json 行（asset_id/asset_name 随行自描述）。
@@ -261,6 +313,7 @@ class TaskExecutor:
                           asset_id=asset_id, run_id=f"{run_id}:{asset_id}",
                           asset_dir=reader.asset_dir(asset_id))
         spec.prompt_samples = prompt_samples
+        spec.reference_pool = reference_pool
         trace = ProduceTrace()
         websearch_audit: dict = {}
         mode = context.producer.mode

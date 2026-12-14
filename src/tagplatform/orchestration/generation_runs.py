@@ -81,6 +81,7 @@ class _GenerationRunInputs(BaseModel):
     generation_batch: OpenGenerationBatch | None = None
     web_memes_enabled: bool | None = None
     web_memes_provider: Literal["qianfan", "bocha"] | None = None
+    film_references_enabled: bool | None = None
 
 
 class _StandardGenerationRunRequest(_GenerationRunInputs):
@@ -96,6 +97,7 @@ class _OpenGenerationRunPolicy(BaseModel, extra="forbid"):
     generation_batch: OpenGenerationBatch | None = None
     web_memes_enabled: bool | None = None
     web_memes_provider: Literal["qianfan", "bocha"] | None = None
+    film_references_enabled: bool = False
 
 
 class _OpenGenerationRunRequest(_GenerationRunInputs):
@@ -254,14 +256,27 @@ def _merge_policy(body: GenerationRunRequest,
         web_memes_enabled = (body.web_memes_enabled if body.web_memes_enabled is not None
                              else policy.web_memes_enabled)
         web_memes_provider = body.web_memes_provider or policy.web_memes_provider
+        film_references_enabled = (
+            body.film_references_enabled
+            if body.film_references_enabled is not None
+            else policy.film_references_enabled
+        )
         if web_memes_enabled and web_memes_provider is None:
             raise HTTPException(status_code=422, detail="开启网络热梗搜索时请选择搜索引擎")
         return GenerationPolicy(
-            **policy.model_dump(exclude={"generation_batch", "web_memes_enabled", "web_memes_provider"}),
+            **policy.model_dump(
+                exclude={
+                    "generation_batch",
+                    "web_memes_enabled",
+                    "web_memes_provider",
+                    "film_references_enabled",
+                }
+            ),
             generation_batch=(body.generation_batch or policy.generation_batch
                               or OpenGenerationBatch.from_settings(settings)),
             web_memes_enabled=web_memes_enabled is True,
             web_memes_provider=web_memes_provider if web_memes_enabled else None,
+            film_references_enabled=film_references_enabled is True,
         )
 
     policy = body.policy
@@ -271,6 +286,9 @@ def _merge_policy(body: GenerationRunRequest,
     if body.web_memes_provider is not None or (policy and policy.web_memes_provider is not None):
         raise HTTPException(status_code=422,
                             detail="网络热梗搜索引擎只适用于开放生成")
+    if body.film_references_enabled is not None or (policy and policy.film_references_enabled):
+        raise HTTPException(status_code=422,
+                            detail="相似影片参考开关只适用于开放生成")
     if body.generation_batch is not None or (policy and policy.generation_batch is not None):
         raise HTTPException(status_code=422,
                             detail="合批配置仅适用于开放生成")
@@ -334,7 +352,8 @@ def start_generation_run(session, executor: TaskExecutor,
         dataset_root=dataset_root, asset_ids=assets, mode=body.mode,
         policy=policy, generation_batch=body.generation_batch,
         web_memes_enabled=body.web_memes_enabled,
-        web_memes_provider=body.web_memes_provider))
+        web_memes_provider=body.web_memes_provider,
+        film_references_enabled=body.film_references_enabled))
 
     # 同步模式（workers=0）：submit 返回即执行完——重读 meta 回真实状态；
     # 异步模式 meta 尚为 running（受理态），实际终态经 GET 轮询

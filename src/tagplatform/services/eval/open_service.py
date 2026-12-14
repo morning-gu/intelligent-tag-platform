@@ -33,6 +33,7 @@ from tagplatform.services.generation.open.types import (
 from tagplatform.services.tags.library_xlsx import library_from_xlsx
 
 from .dataset import select_movies
+from .film_references import load_dataset_reference_pool
 from .open_report import _read_open_summary, assemble_open_report, write_open_report
 from .open_review import make_review_client, review_calibre, review_movie_tags
 
@@ -288,6 +289,13 @@ class OpenEvalService:
             raise EvalValidationError(f"当前工作簿找不到目录 ID：{unknown}。请重新选择目录")
         if policy.web_memes_enabled and policy.web_memes_provider not in ("qianfan", "bocha"):
             raise EvalValidationError("开启网络热梗搜索时请选择搜索引擎")
+        ref_enabled = bool(film_references) or policy.film_references_enabled
+        ref_root = None
+        if policy.film_references_enabled and not film_references:
+            ref_root = (policy.film_references_dataset_root or "").strip() or root
+            ref_path = Path(ref_root)
+            if not ref_path.is_dir() or not (ref_path / "data").is_dir():
+                raise EvalValidationError(f"相似影片参考池数据集不存在或缺少 data 子目录：{ref_root}")
         sizes = generation_batch or (
             self.settings.mtg_scene_batch_size,
             self.settings.mtg_directory_batch_size,
@@ -316,7 +324,8 @@ class OpenEvalService:
             generation_batch=dict(scenes=sizes[0], directories=sizes[1]),
             detailed_audit=self.settings.open_eval_detailed_audit,
             llm_max_inflight=self.settings.llm_max_inflight,
-            film_references_enabled=bool(refs),
+            film_references_enabled=ref_enabled,
+            film_references_dataset_root=ref_root,
             film_references=refs,
             web_memes_enabled=policy.web_memes_enabled is True,
             web_memes_provider=policy.web_memes_provider,
@@ -393,6 +402,17 @@ class OpenEvalService:
         fails = reviews = 0
         status, error = "succeeded", None
         try:
+            reference_pool = None
+            if meta.get("film_references_enabled") and not meta.get("film_references"):
+                ref_root = meta.get("film_references_dataset_root") or meta["dataset_root"]
+                same_dataset = Path(ref_root).resolve() == Path(meta["dataset_root"]).resolve()
+                reference_pool = load_dataset_reference_pool(
+                    ref_root,
+                    library,
+                    self._embedder,
+                    exclude_ids=ids if same_dataset else (),
+                    min_relevance=self.settings.open_film_references_min_relevance,
+                )
             pool_size = meta["concurrency"]
             inflight = {}
             with ThreadPoolExecutor(max_workers=pool_size) as pool:
@@ -401,9 +421,17 @@ class OpenEvalService:
                         tt = next(pending, None)
                         if tt is None:
                             break
-                        inflight[pool.submit(self._run_movie, tt, meta, library, path, publish)] = (
-                            tt
-                        )
+                        inflight[
+                            pool.submit(
+                                self._run_movie,
+                                tt,
+                                meta,
+                                library,
+                                path,
+                                publish,
+                                reference_pool,
+                            )
+                        ] = tt
                     if not inflight:
                         break
                     completed, _ = await_futures(inflight, return_when=FIRST_COMPLETED)
@@ -448,7 +476,7 @@ class OpenEvalService:
         write_open_report(path, assemble_open_report(rows, meta, audit_dir=path / "audit"))
         _save(path / "meta.json", meta)
 
-    def _run_movie(self, tt, meta, library, path, publish):
+    def _run_movie(self, tt, meta, library, path, publish, reference_pool=None):
         started = perf_counter()
         reader = DatasetReader(meta["dataset_root"])
         config = self.settings.model_copy(
@@ -475,6 +503,7 @@ class OpenEvalService:
                     film_references=tuple(
                         FilmReference(**f) for f in meta["film_references"].get(tt, ())
                     ),
+                    reference_pool=reference_pool,
                 )
                 run_open_generation(
                     spec, self._llm, self._embedder, settings=config, report_dir=path / "audit"

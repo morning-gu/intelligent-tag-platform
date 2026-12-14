@@ -286,3 +286,185 @@ def test_alembic_v4_0003_asset_summary_embedding(tmp_path, monkeypatch):
         command.upgrade(cfg, "head")
     finally:
         get_settings.cache_clear()
+
+
+def test_open_eval_online_film_references_same_and_cross_dataset(tmp_path, content_fixture):
+    import numpy as np
+
+    from tagplatform.capabilities.llm.mock import MockLLMClient
+    from tagplatform.services.eval.open_service import OpenEvalService
+    from tagplatform.services.generation.base import GenerationPolicy
+    from tagplatform.services.tags.library import DIR_DYNAMIC, Directory, TagDef, TagLibrary
+    from tagplatform.settings import Settings
+
+    def write_movie(root: Path, asset_id: str, title: str, summary: str):
+        film = content_fixture.model_copy(deep=True)
+        film.asset.asset_id = asset_id
+        film.asset.title = title
+        film.content.summary = summary
+        if len(film.content.scenes) < 2:
+            film.content.scenes.append(film.content.scenes[0].model_copy(update={"scene_id": "scene_002"}))
+        path = root / "data" / asset_id / "content.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(film.model_dump_json(), encoding="utf-8")
+
+    ds_main = tmp_path / "ds_main"
+    ds_other = tmp_path / "ds_other"
+    write_movie(ds_main, "tt1", "地心引力", "太空失重求生")
+    write_movie(ds_main, "tt2", "留出片二", "太空失重求生")
+    write_movie(ds_main, "tt3", "同库参考片", "太空轨道求生")
+    (ds_main / "gt").mkdir(parents=True)
+    (ds_main / "gt" / "scores.csv").write_text(
+        "movieId,tagId,relevance\ntt1,tag1,1\ntt2,tag2,1\ntt3,tag3,1\n",
+        encoding="utf-8",
+    )
+
+    write_movie(ds_other, "ext1", "外部参考片", "太空轨道求生")
+    (ds_other / "gt").mkdir(parents=True)
+    (ds_other / "gt" / "scores.csv").write_text(
+        "movieId,tagId,relevance\next1,tag4,1\n",
+        encoding="utf-8",
+    )
+
+    class FixedEmbedder:
+        name = "fixed-test"
+        dim = 2
+
+        def embed(self, texts, role="query"):
+            return np.asarray([[1.0, 0.0] for _ in texts], dtype=np.float32)
+
+    lib = TagLibrary(
+        [Directory("d1", "题材", DIR_DYNAMIC)],
+        [
+            TagDef("tag1", "d1", "留出一词"),
+            TagDef("tag2", "d1", "留出二词"),
+            TagDef("tag3", "d1", "同库参考词"),
+            TagDef("tag4", "d1", "外部参考词"),
+        ],
+    )
+    cfg = Settings(
+        output_root=str(tmp_path / "out"),
+        use_mock_llm=True,
+        open_library_enabled=False,
+        mtg_modalities="script",
+        open_film_references_min_similarity=0.5,
+    )
+    svc = OpenEvalService(MockLLMClient(), FixedEmbedder(), cfg)
+
+    # 1) 同数据集：自动排除本次留出的 tt1、tt2，仅参考 tt3
+    run_same = svc.start(
+        {"mode": "custom", "ids": ["tt1", "tt2"]},
+        dataset_root=str(ds_main),
+        library=lib,
+        policy=GenerationPolicy(film_references_enabled=True),
+        wait=True,
+    )
+    audit_same = json.loads(
+        (Path(cfg.open_eval_output_root) / run_same / "audit" / "tt1.json").read_text(encoding="utf-8")
+    )
+    assert "film_references" in audit_same["timing"]["stages_ms"]
+    assert [r["asset_id"] for r in audit_same["stage2"]["film_references"]] == ["tt3"]
+
+    # 2) 跨数据集：指定 ds_other 作为参考池，使用 ext1
+    run_cross = svc.start(
+        {"mode": "custom", "ids": ["tt1"]},
+        dataset_root=str(ds_main),
+        library=lib,
+        policy=GenerationPolicy(
+            film_references_enabled=True, film_references_dataset_root=str(ds_other)
+        ),
+        wait=True,
+    )
+    audit_cross = json.loads(
+        (Path(cfg.open_eval_output_root) / run_cross / "audit" / "tt1.json").read_text(encoding="utf-8")
+    )
+    assert "film_references" in audit_cross["timing"]["stages_ms"]
+    assert [r["asset_id"] for r in audit_cross["stage2"]["film_references"]] == ["ext1"]
+
+
+def test_production_open_run_uses_db_asset_tags_and_persists_summary_embeddings(
+    tmp_path, content_fixture
+):
+    import numpy as np
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from tagplatform.capabilities.llm.mock import MockLLMClient
+    from tagplatform.capabilities.storage.models import (
+        AssetMemeTag,
+        AssetSummaryEmbedding,
+        AssetTag,
+        Base,
+        TagCatalog,
+        TagDefine,
+    )
+    from tagplatform.services.generation.base import GenerationPolicy
+    from tagplatform.services.runs.protocol import create_run_dir, write_meta
+    from tagplatform.settings import Settings
+    from tagplatform.tasks.runner import GenerationRunParams, TaskExecutor
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'prod.db'}")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+
+    def write_movie(root: Path, asset_id: str, title: str, summary: str):
+        film = content_fixture.model_copy(deep=True)
+        film.asset.asset_id = asset_id
+        film.asset.title = title
+        film.content.summary = summary
+        if len(film.content.scenes) < 2:
+            film.content.scenes.append(film.content.scenes[0].model_copy(update={"scene_id": "scene_002"}))
+        path = root / "data" / asset_id / "content.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(film.model_dump_json(), encoding="utf-8")
+
+    ds = tmp_path / "ds"
+    write_movie(ds, "old_film", "已入库老片", "太空轨道生存挑战")
+    write_movie(ds, "new_film", "待打标新片", "太空失重生存挑战")
+
+    with factory() as s:
+        s.add(TagCatalog(dir_id="d1", dir_name="题材", dir_type="dir_dynamic", applicable_scope="content", description=""))
+        s.add(TagDefine(tag_id="t1", dir_id="d1", tag_name="硬科幻", tag_type="val_fixed", description="", status="active"))
+        s.add(AssetTag(asset_id="old_film", target_type="content", target_id="old_film", tag_id="t1", tag_name="硬科幻"))
+        # 独立热梗绝不能进入相似影片参考
+        s.add(AssetMemeTag(asset_id="old_film", target_type="content", target_id="old_film", tag_name="独立梗", description=""))
+        s.commit()
+
+    class FixedEmbedder:
+        name = "prod-embed"
+        dim = 2
+
+        def embed(self, texts, role="query"):
+            return np.asarray([[1.0, 0.0] for _ in texts], dtype=np.float32)
+
+    cfg = Settings(
+        output_root=str(tmp_path / "out"),
+        use_mock_llm=True,
+        open_library_enabled=False,
+        mtg_modalities="script",
+        open_film_references_min_similarity=0.5,
+    )
+    executor = TaskExecutor(factory, MockLLMClient(), FixedEmbedder(), workers=0, settings=cfg)
+    run_id, run_dir = create_run_dir(Path(cfg.generation_output_root))
+    write_meta(run_dir, {"run_id": run_id, "status": "running", "mode": "open"})
+    executor.submit_run(
+        run_dir,
+        GenerationRunParams(
+            dataset_root=str(ds),
+            asset_ids=["new_film"],
+            mode="open",
+            policy=GenerationPolicy(film_references_enabled=True),
+            film_references_enabled=True,
+        ),
+    )
+
+    audit = json.loads((run_dir / "audit" / "new_film.json").read_text(encoding="utf-8"))
+    assert "film_references" in audit["timing"]["stages_ms"]
+    refs = audit["stage2"]["film_references"]
+    assert [r["asset_id"] for r in refs] == ["old_film"]
+    assert refs[0]["tags_by_dir"] == {"d1": ["硬科幻"]}
+
+    # 确认老片梗概向量已落库持久化
+    with factory() as s:
+        saved = s.get(AssetSummaryEmbedding, "old_film")
+        assert saved is not None and saved.embedding_model == "prod-embed:2"
