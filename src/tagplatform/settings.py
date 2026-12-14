@@ -96,7 +96,7 @@ class Settings(BaseSettings):
     # base64 上传不随 read 收紧）。可经 TAGPLT_LLM_* 环境变量覆盖
     llm_connect_timeout: float = Field(default=5.0, gt=0)
     llm_read_timeout: float = Field(default=60.0, gt=0)
-    llm_call_timeout: float = Field(default=300.0, gt=0)
+    llm_call_timeout: float = Field(default=1200.0, gt=0)
     # complete() 传输重试次数（原写死 3；真实评测跑可降 2 收敛更快）
     llm_max_retries: int = Field(default=3, ge=1)
     # 在途 LLM 请求全进程预算（信号量容量，4 run × 并发 4 满配口径）

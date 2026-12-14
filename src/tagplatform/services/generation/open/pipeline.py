@@ -42,6 +42,11 @@ def stage_client(settings, llm, *, verify=False):
         request_interval=settings.llm_request_interval,
         temperature=0 if verify else settings.mtg_judge_temperature,
         max_tokens=settings.open_library_verify_max_tokens if verify else None,
+        connect_timeout=settings.llm_connect_timeout,
+        read_timeout=settings.llm_read_timeout,
+        call_timeout=settings.llm_call_timeout,
+        max_retries=settings.llm_max_retries,
+        extra_body=dict(settings.llm_extra_body) if settings.llm_extra_body else None,
         inflight_sem=getattr(llm, "inflight_sem", None),
     )
 

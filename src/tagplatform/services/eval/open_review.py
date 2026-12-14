@@ -36,6 +36,10 @@ def make_review_client(settings, llm):
         max_tokens=settings.open_eval_review_max_tokens,
         temperature=0,
         extra_body=body,
+        connect_timeout=settings.llm_connect_timeout,
+        read_timeout=settings.llm_read_timeout,
+        call_timeout=settings.llm_call_timeout,
+        max_retries=settings.llm_max_retries,
         inflight_sem=getattr(llm, "inflight_sem", None),
         request_interval=settings.llm_request_interval,
     )

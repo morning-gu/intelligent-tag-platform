@@ -200,13 +200,54 @@ def test_httpx_timeout_shape():
 def test_openai_client_defaults_and_factory_passthrough():
     client = OpenAIClient("m", request_interval=0)
     assert (client.connect_timeout, client.read_timeout, client.call_timeout,
-            client.max_retries) == (5.0, 60.0, 300.0, 3)
+            client.max_retries) == (5.0, 60.0, 1200.0, 3)
     tuned = make_llm_client(Settings(llm_connect_timeout=2.0,
                                      llm_read_timeout=90.0,
                                      llm_call_timeout=600.0,
                                      llm_max_retries=2))
     assert (tuned.connect_timeout, tuned.read_timeout, tuned.call_timeout,
             tuned.max_retries) == (2.0, 90.0, 600.0, 2)
+
+
+def test_subclients_forward_transport_settings():
+    from tagplatform.services.eval.open_review import make_review_client
+    from tagplatform.services.generation.open.pipeline import stage_client
+    from tagplatform.services.generation.open.web_search import runner
+
+    settings = Settings(
+        use_mock_llm=False,
+        llm_connect_timeout=3.0,
+        llm_read_timeout=95.0,
+        llm_call_timeout=1500.0,
+        llm_max_retries=2,
+        llm_request_interval=0.25,
+        llm_extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+        mtg_web_memes_timeout=420.0,
+    )
+    main = make_llm_client(settings)
+    judge = stage_client(settings, main)
+    verify = stage_client(settings, main, verify=True)
+    review = make_review_client(settings, main)
+    search = runner._client(settings, main)
+
+    for sub in (judge, verify, review):
+        assert (
+            sub.connect_timeout,
+            sub.read_timeout,
+            sub.call_timeout,
+            sub.max_retries,
+            sub.request_interval,
+        ) == (3.0, 95.0, 1500.0, 2, 0.25)
+    assert judge.extra_body == {"chat_template_kwargs": {"enable_thinking": False}}
+    assert verify.extra_body == {"chat_template_kwargs": {"enable_thinking": False}}
+    assert (
+        search.connect_timeout,
+        search.read_timeout,
+        search.call_timeout,
+        search.max_retries,
+        search.request_interval,
+        search.extra_body,
+    ) == (3.0, 95.0, 420.0, 2, 0.25, {"chat_template_kwargs": {"enable_thinking": False}})
 
 
 def test_openai_call_timeout_flows_through_transport(monkeypatch):

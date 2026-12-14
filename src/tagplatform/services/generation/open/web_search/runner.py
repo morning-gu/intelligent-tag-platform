@@ -19,7 +19,12 @@ def _client(settings, llm):
         api_key_env=settings.llm_api_key_env,
         max_tokens=16000,
         temperature=0,
+        request_interval=settings.llm_request_interval,
+        connect_timeout=settings.llm_connect_timeout,
+        read_timeout=settings.llm_read_timeout,
         call_timeout=settings.mtg_web_memes_timeout,
+        max_retries=settings.llm_max_retries,
+        extra_body=dict(settings.llm_extra_body) if settings.llm_extra_body else None,
         inflight_sem=getattr(llm, "inflight_sem", None),
     )
 
