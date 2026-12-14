@@ -26,7 +26,7 @@ from tagplatform.services.generation.open.mtg.parse import MTGParseError, parse_
 from tagplatform.services.generation.open.mtg.prompts import (
     build_open_scoring_messages, open_scoring_label, render_content,
 )
-from tagplatform.services.tags.open_scoring import (
+from tagplatform.services.tags._legacy_scoring import (
     OPEN_SCORING_BATCH_SIZE, decide_open_tag, semantics_without_definition,
 )
 from tagplatform.services.tags.value_scoring import aggregate_value_score

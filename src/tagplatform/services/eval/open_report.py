@@ -216,7 +216,7 @@ def _judge_score_summary(verdict_rows: list[dict]) -> dict:
                   if isinstance(v, (int, float)) and not isinstance(v, bool)]
         distribution = [0] * (MAX_SCORE + 1)
         for v in scored:
-            distribution[score_bucket(v, MAX_SCORE)] += 1
+            distribution[score_bucket(v, 0, MAX_SCORE)] += 1
         summary[axis] = {
             "n": len(scored),
             "average": (sum(scored) / len(scored)) if scored else None,

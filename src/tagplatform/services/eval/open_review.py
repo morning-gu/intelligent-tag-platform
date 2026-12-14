@@ -12,7 +12,7 @@ from tagplatform.schemas import ContentJSON
 from tagplatform.services.generation.open.mtg.prompts import (
     build_open_scoring_messages, open_scoring_label, render_content, scoring_scene_ids,
 )
-from tagplatform.services.tags.open_scoring import (
+from tagplatform.services.tags._legacy_scoring import (
     OPEN_SCORING_BATCH_SIZE, WEB_USAGE_UNSUPPORTED, decide_open_tag, open_scene_evidence_issue,
     select_open_scene_evidence,
     semantics_without_definition,

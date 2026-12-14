@@ -60,7 +60,7 @@ from tagplatform.services.tags.library import (
     library_index,
 )
 from tagplatform.services.tags.mounting import resolve_mount
-from tagplatform.services.tags.open_scoring import (
+from tagplatform.services.tags._legacy_scoring import (
     FILM_SINGLE_SCENE, NO_SCENE_EVIDENCE, OPEN_SCORE_FLOORS, VALUE_DIRECTION_FLOOR,
     WEB_USAGE_UNSUPPORTED,
     open_scene_evidence_issue, select_open_scene_evidence,

@@ -53,7 +53,7 @@ def _dimension_metrics(values: list[int | float | None]) -> DimensionMetrics:
     scored = [float(value) for value in values if _is_numeric_score(value)]
     distribution = [0] * (MAX_SCORE + 1)
     for value in scored:
-        distribution[score_bucket(value, MAX_SCORE)] += 1
+        distribution[score_bucket(value, 0, MAX_SCORE)] += 1
     judged = len(scored)
     unknown = values.count(None)
     return DimensionMetrics(

@@ -79,7 +79,9 @@ def test_normalize_tag_kind_and_weights_dict():
 
 
 def test_score_bucket_uses_half_up_and_format_score():
-    assert score_bucket(0.49) == 0
+    assert score_bucket(0.49) == 1
+    assert score_bucket(4.50) == 5
+    assert score_bucket(6) == 5
     assert score_bucket(0.50) == 1
     assert score_bucket(1.50) == 2
     assert score_bucket(2.50) == 3

@@ -1,12 +1,12 @@
 """标签价值三方向评分的权重定义与聚合计算（Judge 与开放评测共用）。
 
-标签价值按三个方向独立打 0–4 整数分：
+标签价值按三个方向独立打 1–5 整数分：
 - presentation（内容呈现）：内容特色 / 情节看点 / 角色画像
 - search（内容搜索）：类型 / 风格 / 情绪
 - recommendation（内容推荐）：时间 / 强度 / 人员
 
 不同标签种类（内容级 content / 场景级 scene / 人物级 character）采用不同权重，
-由程序确定性加权聚合为保留两位小数的 0.00–4.00 价值分，不依赖模型自行做算术。
+由程序确定性加权聚合为保留两位小数的 0.01–5.00 价值分，不依赖模型自行做算术。
 
 分层红线：本模块纯计算逻辑，不得 import fastapi / sqlalchemy。
 """
@@ -93,7 +93,7 @@ def parse_direction_weights(raw_value: str, field_name: str) -> tuple[float, flo
         raw = [float(part) for part in raw_value.split(",") if part.strip()]
     except ValueError as exc:
         raise ValueError(f"{field_name} 无法解析: {raw_value!r}") from exc
-    if len(raw) != 3 or any(w < 0 for w in raw) or sum(raw) <= 0:
+    if len(raw) != 3 or any(not math.isfinite(w) or w < 0 for w in raw) or sum(raw) <= 0:
         raise ValueError(
             f"{field_name} 需为三个非负数（内容呈现,内容搜索,内容推荐），"
             f"当前: {raw_value!r}"
@@ -144,10 +144,10 @@ def aggregate_value_score(
     return round(total, 2)
 
 
-def score_bucket(score: int | float, max_score: int = 4) -> int:
-    """连续分值 → 0..max_score 整数分档（常规四舍五入 half-up，避免银行家舍入偏移）。"""
+def score_bucket(score: int | float, min_score: int = 1, max_score: int = 5) -> int:
+    """连续分值 → min_score..max_score 整数分档（常规四舍五入 half-up，避免银行家舍入偏移）。"""
     bucket = int(math.floor(float(score) + 0.5))
-    return min(max_score, max(0, bucket))
+    return min(max_score, max(min_score, bucket))
 
 
 def format_score(score: int | float | None) -> str:
