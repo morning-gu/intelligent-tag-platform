@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -64,6 +65,31 @@ def test_representatives(method):
     assert selected == rows[-1:]
     if method is clustering.hdbscan_cosine:
         assert len(audit["clusters"]) == 2 and all(c["noise"] for c in audit["clusters"])
+
+
+@pytest.mark.parametrize(
+    "method",
+    [clustering.kmeans, clustering.agglomerative_cosine_average, clustering.hdbscan_cosine],
+)
+def test_cluster_uses_scene_occurrences_and_returns_unique_candidates(method):
+    frequent = replace(candidate("a", "科幻", "stage1", "scene"), scenes=("s1", "s2", "s3"))
+    rare = replace(candidate("b", "军事", "stage1", "scene"), scenes=("s1", "s2"))
+    film = candidate("c", "科幻", "stage2")
+    audit, dropped = {}, []
+
+    def embed(names, role):
+        assert names == ["科幻", "军事"] and role == "query"
+        return [[1, 0], [0, 1]]
+
+    selected, _ = clustering.select_representatives(
+        [frequent, rare, film], SimpleNamespace(embed=embed), 3, 5, audit, dropped, method
+    )
+    assert selected == [frequent, film]
+    assert [d["candidate_id"] for d in dropped] == ["b"]
+    assert audit["input"] == 5 and audit["candidate_count"] == 2
+    group = next(g for g in audit["clusters"] if g["representative"] == "a")
+    assert group["members"] == ["a"] * 3
+    assert group["scene_ids"] == ["s1", "s2", "s3"]
 
 
 def test_replacement_and_limits(content_fixture):
