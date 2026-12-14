@@ -57,6 +57,7 @@ def test_representatives(method):
     selected, cache = clustering.select_representatives(rows, vectors, 6, 1, audit, dropped, method)
     assert [r.candidate_id for r in selected] == ["0", "3", "film"]
     assert len(cache) == 6 and len(dropped) == 4
+    assert all(d["cluster_size"] == 3 and d["representative_tag"] in {"0", "3"} for d in dropped)
     selected, _ = clustering.select_representatives(
         rows[:2] + rows[-1:], MockEmbedder(), 6, 1, audit, dropped, method
     )

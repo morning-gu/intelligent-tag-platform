@@ -57,6 +57,7 @@ export function OpenGenerationAudit({
   const requests = [...(audit.timing?.model_calls ?? []), ...(review?.timing?.model_calls ?? [])]
   const formatTime = (ms: number) => (ms < 1000 ? ms + ' ms' : (ms / 1000).toFixed(2) + ' 秒')
 
+  const candidateById = new Map(audit.candidates.map((c) => [c.candidate_id, c]))
   const final = new Map(audit.accepted.map((a) => [a.candidate_id, a]))
   const drops = new Map(audit.dropped.map((d) => [d.candidate_id, d]))
   const rows = audit.candidates.map((c) => ({
@@ -66,6 +67,26 @@ export function OpenGenerationAudit({
     drop: drops.get(c.candidate_id),
     cluster: audit.clustering.clusters?.find((g) => g.members.includes(c.candidate_id)),
   }))
+  const formatDropFate = (row: (typeof rows)[number]) => {
+    const drop = row.drop
+    if (!drop) return '未挂载'
+    const keptTag = drop.kept_tag ?? (drop.kept ? candidateById.get(drop.kept)?.tag : undefined)
+    if (keptTag) return `${drop.why}（并入「${keptTag}」）`
+    if (drop.stage === 'clustering') {
+      const size = drop.cluster_size ?? row.cluster?.members.length
+      const repId = drop.representative ?? row.cluster?.representative
+      const repTag = drop.representative_tag ?? (repId ? candidateById.get(repId)?.tag : undefined)
+      if ((repId && repId !== row.candidate_id) || drop.why === '非簇代表') {
+        const parts = [
+          repTag ? `代表「${repTag}」` : null,
+          size != null ? `簇内 ${size} 个样本` : null,
+        ].filter(Boolean)
+        return parts.length > 0 ? `${drop.why}（${parts.join('，')}）` : drop.why
+      }
+      if (size != null) return `${drop.why}（实际 ${size} 个样本）`
+    }
+    return drop.why
+  }
   const sections = [
     ['逐场请求与合并', audit.stage1],
     ['全片请求与参考', audit.stage2],
@@ -170,14 +191,22 @@ export function OpenGenerationAudit({
           })),
           {
             title: '最终去向',
-            render: (_, r) =>
-              r.mount ? (
-                <Tag color="green">
-                  {r.mount.tag} · {r.mount.target_type === 'scene' ? r.mount.target_id : '全片'}
-                </Tag>
-              ) : (
-                (r.drop?.why ?? '未挂载')
-              ),
+            render: (_, r) => {
+              if (r.mount) {
+                const target = r.mount.target_type === 'scene' ? r.mount.target_id : '全片'
+                const clusterHint =
+                  r.source === 'stage1' && r.mount.target_type === 'content' && r.cluster
+                    ? ` · 簇内 ${r.cluster.members.length} 个样本`
+                    : ''
+                return (
+                  <Tag color="green">
+                    {r.mount.tag} · {target}
+                    {clusterHint}
+                  </Tag>
+                )
+              }
+              return formatDropFate(r)
+            },
           },
         ]}
         expandable={{
@@ -200,8 +229,12 @@ export function OpenGenerationAudit({
                   label: '聚类',
                   children: r.cluster
                     ? r.cluster.noise
-                      ? '噪声'
-                      : '簇内 ' + r.cluster.members.length + ' 条'
+                      ? `噪声（簇内 ${r.cluster.members.length} 个样本）`
+                      : `簇内 ${r.cluster.members.length} 个样本${
+                          candidateById.get(r.cluster.representative)?.tag
+                            ? ` · 代表「${candidateById.get(r.cluster.representative)?.tag}」`
+                            : ''
+                        }`
                     : '—',
                 },
                 { label: '最终目录', children: r.mount?.dir_path ?? '—' },

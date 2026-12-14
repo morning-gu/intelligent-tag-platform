@@ -50,3 +50,100 @@ it('按内部身份区分同名候选和双路结果', () => {
   expect(screen.getByText(/台词梗 · s1/)).toBeInTheDocument()
   expect(screen.getByText(/超时 · 预算 5 次/)).toBeInTheDocument()
 })
+
+it('最终去向展示判重目标、聚类样本数、簇代表及一阶段全片挂载样本数', () => {
+  const base = { desc: '释义', dir_path: '情感氛围', scenes: ['s1'], reason: '依据' }
+  render(
+    <OpenGenerationAudit
+      audit={{
+        version: 'open-v1-rewrite',
+        asset_id: 'a',
+        timing: { stages_ms: {}, model_calls: [] },
+        params: {
+          modalities: ['script'],
+          generation_batch: { scenes: 1, directories: 1 },
+          web_memes_enabled: false,
+          web_derived_budget: 5,
+          web_generic_budget: 5,
+        },
+        stage1: {},
+        stage2: {},
+        web_search: {},
+        candidates: [
+          { ...base, candidate_id: 'c1', tag: '绝境求生', source: 'stage1', level: 'scene' },
+          { ...base, candidate_id: 'c2', tag: '绝处逢生', source: 'stage1', level: 'scene' },
+          { ...base, candidate_id: 'c3', tag: '太空求生', source: 'stage1', level: 'scene' },
+          { ...base, candidate_id: 'c4', tag: '孤独感', source: 'stage1', level: 'scene' },
+          { ...base, candidate_id: 'c5', tag: '紧张', source: 'stage2', level: 'content' },
+          { ...base, candidate_id: 'c6', tag: '窒息感', source: 'web_generic', level: 'content' },
+        ],
+        dropped: [
+          {
+            candidate_id: 'c2',
+            tag: '绝处逢生',
+            stage: 'clustering',
+            representative: 'c1',
+            why: '非簇代表',
+          },
+          {
+            candidate_id: 'c3',
+            tag: '太空求生',
+            stage: 'clustering',
+            representative: 'c1',
+            why: '非簇代表',
+          },
+          {
+            candidate_id: 'c4',
+            tag: '孤独感',
+            stage: 'clustering',
+            representative: 'c4',
+            why: '一阶段全片级挂载要求簇内至少 3 个样本',
+          },
+          {
+            candidate_id: 'c5',
+            tag: '紧张',
+            stage: 'semantic_dedup',
+            kept: 'c6',
+            kept_tag: '窒息感',
+            why: '语义判重淘汰',
+          },
+        ],
+        accepted: [
+          {
+            candidate_id: 'c1',
+            candidate: '绝境求生',
+            tag: '绝境求生',
+            target_id: 'a',
+            target_type: 'content',
+            evidence: ['s1', 's2'],
+          },
+          {
+            candidate_id: 'c6',
+            candidate: '窒息感',
+            tag: '窒息感',
+            target_id: 'a',
+            target_type: 'content',
+            evidence: ['s1', 's2'],
+          },
+        ],
+        judge: {},
+        clustering: {
+          clusters: [
+            { representative: 'c1', members: ['c1', 'c2', 'c3'], noise: false },
+            { representative: 'c4', members: ['c4'], noise: false },
+          ],
+        },
+        semantic_dedup: {},
+        library: {},
+        directory_paths: {},
+      }}
+    />,
+  )
+  expect(screen.getByText('绝境求生 · 全片 · 簇内 3 个样本')).toBeInTheDocument()
+  expect(screen.getAllByText('非簇代表（代表「绝境求生」，簇内 3 个样本）')).toHaveLength(2)
+  expect(
+    screen.getByText('一阶段全片级挂载要求簇内至少 3 个样本（实际 1 个样本）'),
+  ).toBeInTheDocument()
+  expect(screen.getByText('语义判重淘汰（并入「窒息感」）')).toBeInTheDocument()
+  expect(screen.getByText('窒息感 · 全片')).toBeInTheDocument()
+})

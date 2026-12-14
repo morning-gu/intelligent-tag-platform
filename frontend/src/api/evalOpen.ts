@@ -331,7 +331,17 @@ export interface OpenMovieAudit {
     reason: string; source: CandidateSource; level: 'scene' | 'content' }[]
   judge: { verdicts?: Record<string, JudgeVerdictRow>; trace?: unknown }
   accepted: (OpenLabelMount & { tag: string; candidate: string; evidence: string[] })[]
-  dropped: { candidate_id: string; tag: string; stage: string; why: string; kept?: string }[]
+  dropped: {
+    candidate_id: string
+    tag: string
+    stage: string
+    why: string
+    kept?: string
+    kept_tag?: string
+    representative?: string
+    representative_tag?: string
+    cluster_size?: number
+  }[]
   clustering: { algorithm?: string; clusters?: { members: string[]; representative: string; noise: boolean }[] }
   semantic_dedup: unknown
   library: unknown

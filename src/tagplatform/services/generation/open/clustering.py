@@ -97,6 +97,8 @@ def select_representatives(
                     source=c.source,
                     stage="clustering",
                     representative=rep.candidate_id,
+                    representative_tag=rep.tag,
+                    cluster_size=len(indexes),
                     why="非簇代表"
                     if c != rep
                     else f"一阶段全片级挂载要求簇内至少 {_MIN_CONTENT_CLUSTER_SIZE} 个样本",
