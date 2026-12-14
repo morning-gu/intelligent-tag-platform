@@ -6,9 +6,11 @@
 1. **获奖标签**：对 131 部影片逐部调 bocha API 联网检索（检索词与
    producer 同口径：`《片名》目录名` + 描述拼装），再走真实 LLM 用
    `build_websearch_newword_prompt`（与平台完全相同的 prompt）生成奖项
-   名称。用户口径：只收「国内外省级以上、国家级协会/机构、国际专业
-   组织」颁发的奖项，其他（影评人协会以外的地区小奖、电影节单元内
-   非奖项荣誉等模糊项）由 LLM 规则层过滤。
+   名称。用户口径（收窄后）：只收九类奖项——奥斯卡金像奖、华表奖、
+   金鸡奖、百花奖、香港电影金像奖、金球奖、戛纳/威尼斯/柏林国际电影
+   节（限主竞赛官方奖项）；LLM 规则层 + 落盘侧 `is_in_scope_award`
+   双保险——progress 缓存按旧宽口径收的奖项重跑落盘时同样被收窄，
+   无需重调 API。
 2. **素材来源标签**：从平台标签库 `data/tagplatform.db` 的
    `素材来源`（dir_8d0dace4）目录取 14 个 val_fixed 标签（与平台
    classify 任务同一候选清单），用真实 LLM 走
@@ -30,7 +32,8 @@
   newword；素材来源有 val_fixed → classify）。
 
 差异（真值数据集需要）：
-- 获奖新词在 prompt 规则里加一条奖项级别过滤（用户口径）；
+- 获奖新词在 prompt 规则里加一条九类奖项范围过滤（用户口径），
+  落盘侧 `is_in_scope_award` 同口径兜底；
 - 断点续跑：逐片结果落 `gt/.websearch-gt-progress.json`，重跑跳过已
   完成影片。
 """
@@ -76,13 +79,33 @@ PROGRESS_FILE = GT_DIR / ".websearch-gt-progress.json"
 AWARD_DIR_NAME = "获奖情况/荣誉"
 SOURCE_DIR_NAME = "素材来源"
 
-# 获奖级别过滤规则（用户口径：省级以上/国家级/国际专业组织，其他不要）
+# 获奖范围过滤规则（用户口径：只收九类奖项，电影节限主竞赛官方奖项）
 AWARD_LEVEL_RULE = (
-    "奖项级别要求（重要）：只收录国内外省级以上、国家级协会或机构"
-    "以及国际专业组织颁发的奖项；省以下市级奖项、影院/媒体/网站评的"
-    "奖、无明确颁奖机构的荣誉一律不要输出。只收录实际获奖，仅有提名"
-    "未获奖的不算。"
+    "奖项范围要求（重要）：只收录以下九类奖项的实际获奖——奥斯卡"
+    "金像奖、中国电影华表奖、中国电影金鸡奖、大众电影百花奖、香港"
+    "电影金像奖、金球奖、戛纳国际电影节、威尼斯国际电影节、柏林国"
+    "际电影节。戛纳/威尼斯/柏林只计主竞赛官方奖项（金棕榈奖、金狮"
+    "奖、金熊奖、评审团大奖、最佳导演、最佳男/女演员等）；未来数字"
+    "电影奖等展映或技术类单元奖，以及英国电影学院奖、土星奖、影评"
+    "人协会等其他机构奖项一律不要输出。只收录实际获奖，仅有提名未"
+    "获奖的不算。"
 )
+
+
+def is_in_scope_award(name: str) -> bool:
+    """九类奖项口径的落盘侧兜底过滤（与 AWARD_LEVEL_RULE 同口径）。
+
+    progress 缓存里可能有按旧宽口径收入的其他机构奖项（英国电影学院
+    奖、土星奖、影评人协会等），写 GT 前统一收窄；威尼斯「未来数字
+    电影奖」属技术类单元奖，不算主竞赛官方奖项。"""
+    if "香港" in name and "金像" in name:
+        return True
+    if any(key in name for key in
+           ("奥斯卡", "华表", "金鸡", "百花", "金球", "戛纳", "柏林")):
+        return True
+    if "威尼斯" in name:
+        return "未来数字电影奖" not in name
+    return False
 
 # 与 producer 同口径的检索参数
 MAX_RESULTS_PER_QUERY = 6
@@ -176,7 +199,8 @@ def collect_hits(search_tool, title: str, dir_name: str,
                  extra_only: bool = False) -> list:
     """跑检索词并去重（producer._collect_hits 同口径），可选附加兜底词。
 
-    首轮两条（producer 同口径）：`《片名》目录名`、加目录描述。
+    首轮一条（producer v3 同口径）：`《片名》目录名 目录描述`
+    （描述为空时退化为 `《片名》目录名`）。
     extra_queries：兜底轮检索词（更明确的「获奖名单 / 电视剧改编」类
     关键词）。extra_only=True 时只跑兜底词——原口径命中常为播放列表/
     字幕页，与兜底词合并截断后会把兜底命中挤出 prompt，故重试轮
@@ -184,9 +208,8 @@ def collect_hits(search_tool, title: str, dir_name: str,
     base = f"《{title}》{dir_name}"
     queries: list[str] = []
     if not extra_only:
-        if description.strip():
-            queries.append(f"{base} {description.strip()}")
-        queries.append(base)
+        description = description.strip()
+        queries.append(f"{base} {description}" if description else base)
     queries.extend(extra_queries)
     collected = []
     for query in queries:
@@ -351,17 +374,26 @@ def write_outputs(progress: dict, source_target, award_target) -> None:
     award_names: list[str] = []
     source_names: list[str] = []
     source_id_by_name = {t.tag_name: t.tag_id for t in source_target.tags}
+    unresolved_source_ids: set[str] = set()
     for tt in sorted(progress):
         entry = progress[tt]
         for name in entry.get("awards", []):
             name = name.strip()
+            if not is_in_scope_award(name):
+                continue  # 九类口径：范围外奖项不进真值
             if name and name not in award_names and name not in existing_tags:
                 award_names.append(name)
         for tag_id in entry.get("sources", []):
             name = next((t.tag_name for t in source_target.tags
                          if t.tag_id == tag_id), None)
-            if name and name not in source_names and name not in existing_tags:
+            if name is None:
+                unresolved_source_ids.add(tag_id)
+            elif name not in source_names and name not in existing_tags:
                 source_names.append(name)
+    if unresolved_source_ids:
+        print(f"警告：{len(unresolved_source_ids)} 个素材来源 tag_id 在目录"
+              f"中解析不到名称（库重建会换 id），对应真值行将被丢弃："
+              f"{sorted(unresolved_source_ids)}")
 
     # 3. 分配 tagId（接续最大值）
     tag_id_by_name: dict[str, int] = {}

@@ -221,7 +221,7 @@ def _snapshot_gt(gt_rows: dict[str, dict[str, float]],
     - `movies`：{movieId: {tagId: relevance}}——行集原样（集合真值，
       relevance 全 1.0 但保留字段：比对按 tagId 集合，升级重建无需假设）；
     - `names`：{tagId: {name, category}}——只留行集引用到的 id（对比
-      只需要被引用的子集，names 全表 1295 行只取引用部分）。
+      只需要被引用的子集，names 全表 1261 行只取引用部分）。
 
     名称映射目录优先从 gt 文件自身目录推导（显式 gt_path 可能不在
     root/gt/ 下），回退 root/gt/。tag-categories 缺失/畸形（→ None）时
