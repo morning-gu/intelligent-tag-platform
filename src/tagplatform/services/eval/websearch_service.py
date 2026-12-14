@@ -63,6 +63,7 @@ persist_tags（评测只读）；评测产物只写
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import logging
 import os
@@ -99,6 +100,7 @@ from tagplatform.services.generation.assemble import (
 from tagplatform.services.generation.base import GenerationPolicy
 from tagplatform.services.generation.websearch.producer import WebSearchProducer
 from tagplatform.services.tags.library import TagLibrary
+from tagplatform.services.tags.library_xlsx import library_from_xlsx
 from tagplatform.settings import Settings
 
 __all__ = [
@@ -212,6 +214,28 @@ class _WebSearchJob:
     gt: dict | None = None
     live: dict = field(default_factory=dict)
     live_lock: threading.Lock = field(default_factory=threading.Lock)
+    # 原地重试上下文（eval-retry 2026-12，spec §4.4）：None=正常起跑
+    # （行为不变红线）；retry 入场携带种子/口径——worker 链四处带守卫的
+    # 最小挂钩消费（results 预置、total 取源值、live 行序、retries 回填）
+    retry_ctx: "_RetryCtx | None" = None
+
+
+@dataclass(frozen=True)
+class _RetryCtx:
+    """原地重试的入场上下文（eval-retry 2026-12，spec §4.4；closed/open
+    同构，复制主线不跨模块 import）。
+
+    - `seed_results`：ok 行回构的结转结果（worker results 预置）；
+    - `total`：源 run 的 meta.total（`_write_artifacts` 口径）；
+    - `live_order`：源 meta.movies.ids 序——`_publish_live` 的行序/过滤源
+      （结转 ok 行进 live 报告，banner done=结转数时明细一致）；
+    - `scope`：本轮重试片集（终态回填 `meta.retries[-1]`）。
+    """
+
+    seed_results: tuple
+    total: int
+    live_order: tuple[str, ...]
+    scope: frozenset
 
 
 def _snapshot_gt(gt_rows: dict[str, dict[str, float]],
@@ -647,7 +671,11 @@ class WebSearchEvalService:
         任何意外（含收敛循环自身异常）都落终态、不滞留 running：
         status=failed + error 留痕，已完成的结果照常写盘。
         """
-        results: list[WebSearchMovieResult] = []
+        # retry 挂钩①（spec §4.4）：种子预置——结转 ok 行随 results 进
+        # 终态合并写盘（正常起跑 retry_ctx=None，行为不变红线）
+        results: list[WebSearchMovieResult] = (
+            list(job.retry_ctx.seed_results)
+            if job.retry_ctx is not None else [])
         status, error = "failed", None
         try:
             status, error = self._converge(job, results)
@@ -808,8 +836,13 @@ class WebSearchEvalService:
         try:
             with job.live_lock:
                 with self._lock:
+                    # retry 挂钩④（spec §4.4）：行序/过滤源 = 源 movies 序
+                    # （结转 ok 行进 live 报告——「重试中 run 呈现普通
+                    # running run 形态」不变式）；正常起跑 = job.movies
+                    order = (job.retry_ctx.live_order
+                             if job.retry_ctx is not None else job.movies)
                     results = [copy.deepcopy(job.live[tt])
-                               for tt in job.movies if tt in job.live]
+                               for tt in order if tt in job.live]
                     state = self._runs[job.run_id]
                     meta = {**job.meta, "status": "running",
                             "done": state.done, "total": state.total,
@@ -822,6 +855,179 @@ class WebSearchEvalService:
                 temporary.replace(run_dir / "live.json")
         except Exception:
             logger.exception("实时报告发布失败 %s", job.run_id)
+
+    def retry(self, run_id: str, *, wait: bool = False) -> RunState:
+        """失败用例原地重试（eval-retry 2026-12，spec §4.3-§4.6）。
+
+        失败片（ok=False）与未跑余量片重跑、成功片结转、原 run 原地续写
+        （D1=B）。校验序两段式：锁外重活（路径守卫 → meta 可读 → 守卫 →
+        行集 → 重试集）+ 锁外早判（websearch 起跑不写 live 空集——running
+        首跑无行集可读，显然在跑直接拒），锁内终判 + cap + 翻转（原子防
+        双开；注册表无而 meta.status=running = 崩溃残留，放行）。入场
+        动作：归档旧正典 → meta 覆写（status=running + retries 条目）→
+        live 播种（种子进 job.live，报告形）→ worker 带 retry_ctx 种子
+        重跑（终态合并写盘）。守卫失败不占活跃集合。
+        """
+        root = Path(self.settings.websearch_eval_output_root).resolve()
+        source = (root / run_id).resolve()
+        if source.parent != root or source.name != run_id:
+            raise EvalValidationError(f"无效的 run_id：{run_id}")
+        try:
+            meta = json.loads((source / "meta.json").read_text(
+                encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise EvalValidationError(
+                f"原评测 meta 不可读：{run_id}") from exc
+        if not isinstance(meta, dict):
+            raise EvalValidationError(f"原评测 meta 不可读：{run_id}")
+
+        # ---- 锁外早判：显然在跑的 run 直接拒（锁内终判仍在，防竞态）----
+        with self._lock:
+            state = self._runs.get(run_id)
+            if state is not None and state.status == "running":
+                raise EvalValidationError(f"run 运行中：{run_id}")
+
+        # ---- 锁外：守卫段（spec §4.2；websearch 守卫包键）----
+        lib_meta = meta.get("library") or {}
+        xlsx_path = lib_meta.get("xlsx_path")
+        xlsx_md5 = lib_meta.get("xlsx_md5")
+        missing = [key for key in ("dataset_root", "policy", "concurrency")
+                   if not meta.get(key)]
+        if not xlsx_path or not xlsx_md5 or missing:
+            raise EvalValidationError(
+                "该 run 无起跑指纹（早于重试特性），无法安全重试——"
+                "请重跑全量评测")
+        try:
+            xlsx_bytes = Path(xlsx_path).read_bytes()
+        except OSError:
+            raise EvalValidationError(
+                f"库文件已变更或缺失（{xlsx_path}，指纹不符）——"
+                "恢复原库文件或重跑全量评测") from None
+        if hashlib.md5(xlsx_bytes).hexdigest() != xlsx_md5:
+            raise EvalValidationError(
+                f"库文件已变更或缺失（{xlsx_path}，指纹不符）——"
+                "恢复原库文件或重跑全量评测")
+        dataset_root = meta["dataset_root"]
+        if not os.path.isdir(dataset_root):
+            raise EvalValidationError(
+                f"数据集根不存在：{dataset_root}——恢复原数据集或重跑全量评测")
+        for label, current, recorded in (
+                ("llm", getattr(self._llm, "model", ""),
+                 meta.get("llm_model", "")),
+                ("embedding", getattr(self._embedder, "name", ""),
+                 meta.get("embedding_model", ""))):
+            if current != recorded:
+                raise EvalValidationError(
+                    f"模型已变更（{label}: {recorded} → {current}）——"
+                    "重跑全量或恢复原端点配置")
+
+        # ---- 锁外：行集读取（raw → live 回落）与重试集 ----
+        rows = None
+        for name in ("raw_results.json", "live.json"):
+            try:
+                candidate = json.loads((source / name).read_text(
+                    encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(candidate, list) and all(
+                    isinstance(r, dict) and "tt" in r for r in candidate):
+                rows = candidate
+                break
+        if rows is None:
+            raise EvalValidationError(
+                f"该 run 无单片明细（未完成或产物缺失）：{run_id!r}")
+        try:
+            ok_rows = [WebSearchMovieResult(**r) for r in rows if r.get("ok")]
+        except TypeError as exc:
+            raise EvalValidationError(
+                f"原评测结果行不可回构：{run_id}") from exc
+        row_tts = {r["tt"] for r in rows}
+        failed_tts = {r["tt"] for r in rows if not r.get("ok")}
+        movie_ids = list(meta.get("movies", {}).get("ids", []))
+        scope = [tt for tt in movie_ids
+                 if tt not in row_tts or tt in failed_tts]
+        n_pending = sum(1 for tt in movie_ids if tt not in row_tts)
+        if not scope:
+            raise EvalValidationError("无可重试用例：失败 0、余量 0")
+
+        # ---- 锁内：终判 + cap + 翻转（原子防双开）----
+        with self._lock:
+            state = self._runs.get(run_id)
+            if state is not None and state.status == "running":
+                raise EvalValidationError(f"run 运行中：{run_id}")
+            peer_ids = self.busy_probe() if self.busy_probe else ()
+            cap = self.settings.eval_max_active_runs
+            if len(self._active_run_ids) + len(peer_ids) >= cap:
+                raise RunBusyError(
+                    f"并发评测 run 已达上限 {cap}（全形态合计）："
+                    + ", ".join(self._active_run_ids + peer_ids))
+            self._runs[run_id] = RunState(
+                run_id=run_id, status="running", done=len(ok_rows),
+                failed=0, total=meta["total"],
+                started_at=meta["started_at"])
+            self._cancel_events[run_id] = threading.Event()
+            self._active_run_ids = self._active_run_ids + (run_id,)
+
+        # ---- 入场动作（翻转后、worker 前，顺序钉死）----
+        attempt = len(meta.get("retries", [])) + 1
+        archive = source / "retries" / f"attempt-{attempt}"
+        archive.mkdir(parents=True, exist_ok=True)
+        for name in ("raw_results.json", "report.json", "report.md",
+                     "metrics.csv"):
+            artifact = source / name
+            if artifact.is_file():
+                artifact.replace(archive / name)
+        (archive / "meta.json").write_bytes(
+            (source / "meta.json").read_bytes())
+
+        new_meta = dict(meta)
+        new_meta.update({
+            "status": "running",
+            "done": len(ok_rows),
+            "failed": len(failed_tts),
+            "finished_at": None,
+        })
+        new_meta.pop("error", None)
+        new_meta["retries"] = list(new_meta.get("retries", [])) + [{
+            "attempt": attempt,
+            "started_at": _now_iso(),
+            "scope": scope,
+            "n_failed_then": len(failed_tts),
+            "n_pending_then": n_pending,
+            "llm_max_inflight": self.settings.llm_max_inflight,
+        }]
+        _dump_json(source / "meta.json", new_meta)
+
+        # job 重建（守卫后的库重载 + policy 反解 + producer 按 run 级
+        # settings 副本重建——镜像 start；gt 快照从 meta 重建）
+        library = library_from_xlsx(xlsx_bytes)
+        policy = GenerationPolicy(**new_meta["policy"])
+        run_settings = self.settings.model_copy()
+        context = load_assembly_context(
+            "websearch", json.dumps(asdict(policy)), library=library)
+        context = replace(context,
+                          producer=WebSearchProducer(settings=run_settings))
+        job = _WebSearchJob(
+            run_id=run_id, movies=scope,
+            concurrency=meta["concurrency"], started_at=meta["started_at"],
+            meta=new_meta, dataset_root=dataset_root, context=context,
+            run_settings=run_settings,
+            gt=copy.deepcopy(new_meta.get("gt")),
+            retry_ctx=_RetryCtx(
+                seed_results=tuple(ok_rows), total=meta["total"],
+                live_order=tuple(movie_ids), scope=frozenset(scope)))
+        # live 播种：种子进 job.live 后走增量发布（报告形 live——读侧
+        # report.json 已归档，回落源切到 live）
+        for seed in ok_rows:
+            job.live[seed.tt] = seed
+        self._publish_live(job)
+        thread = threading.Thread(
+            target=self._worker, args=(job,),
+            name=f"websearch-eval-retry-{run_id}", daemon=True)
+        thread.start()
+        if wait:
+            thread.join()
+        return replace(self._runs[run_id])
 
     def _record_result(self, run_id: str, result: WebSearchMovieResult) -> None:
         """锁内更新注册表并追加 progress.jsonl 一行（增量落盘）。"""
@@ -859,13 +1065,27 @@ class WebSearchEvalService:
         meta.update({
             "status": status,
             "done": len(results),
-            "total": len(job.movies),
+            # retry 挂钩②（spec §4.4）：total 取源 run 值（重试集大小
+            # 不是口径——否则 done>total 坏 banner）
+            "total": (job.retry_ctx.total
+                      if job.retry_ctx is not None else len(job.movies)),
             "failed": sum(1 for r in results if not r.ok),
             "started_at": job.started_at,
             "finished_at": _now_iso(),
         })
         if error is not None:
             meta["error"] = error
+        # retry 挂钩③（spec §4.5）：终态回填本轮 retries 条目
+        if job.retry_ctx is not None:
+            retries = meta.setdefault("retries", [])
+            if retries:
+                retries[-1].update({
+                    "finished_at": _now_iso(),
+                    "outcome": status,
+                    "n_recovered": sum(
+                        1 for r in results
+                        if r.tt in job.retry_ctx.scope and r.ok),
+                })
         _dump_json(run_dir / "meta.json", meta)
         _dump_json(run_dir / "raw_results.json",
                    [asdict(result) for result in results])

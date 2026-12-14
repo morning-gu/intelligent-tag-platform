@@ -1220,3 +1220,308 @@ def test_assemble_direct_gt_shapes():
         [result], meta, gt=None,
         gt_names={"t11": ("金棕榈奖", "award")})
     assert no_gt["gt"] is None
+
+
+# ---------------------------------------------------------------- 失败用例原地重试（eval-retry 2026-12，spec §4.3-§4.6）
+
+def _await_terminal_ws(service, run_id, timeout=15.0):
+    """轮询 get() 至终态（gate 释放后 worker 还要收尾在途片）。"""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        state = service.get(run_id)
+        if state is not None and state.status != "running":
+            return state
+        time.sleep(0.01)
+    pytest.fail(f"run {run_id} 未在 {timeout}s 内到达终态")
+
+
+def _guard_xlsx_ws(tmp_path) -> tuple[str, str]:
+    """守卫包起跑素材：迷你库 xlsx 落盘 + md5（retry 入场守卫重载比对）。"""
+    import hashlib
+
+    from tests.eval_fixture import _eval_xlsx_bytes
+
+    payload = _eval_xlsx_bytes()
+    xlsx = tmp_path / "guard-library.xlsx"
+    xlsx.write_bytes(payload)
+    return str(xlsx), hashlib.md5(payload).hexdigest()
+
+
+def _retry_start_ws(service, tmp_path, **kwargs) -> str:
+    """带守卫包的 websearch start 透传（默认全片 + wait=True）。"""
+    xlsx, md5 = _guard_xlsx_ws(tmp_path)
+    return service.start("emotion", {"mode": "all"}, library=_eval_library(),
+                         library_xlsx_path=xlsx, library_xlsx_md5=md5,
+                         **kwargs)
+
+
+def test_retry_admission_running_rejected(websearch_setup, tmp_path):
+    """活 run（起跑未终态）不可重试：锁外早判/锁内终判拒「运行中」。"""
+    gate = threading.Event()
+    gate.clear()
+    svc, fake = websearch_setup(producer=FakeWebSearchProducer(gate=gate))
+    run_id = _retry_start_ws(svc, tmp_path, wait=False)
+    with pytest.raises(EvalValidationError, match="运行中"):
+        svc.retry(run_id)
+    assert svc.get(run_id).status == "running"
+    gate.set()
+    _await_terminal_ws(svc, run_id)
+
+
+def test_retry_crashed_residual_admitted(websearch_setup, tmp_path):
+    """崩溃残留放行（spec §4.6）：盘上 meta status=running 且注册表无
+    此 run（新服务实例模拟新进程）→ retry 照常入场补全。"""
+    first, fake = websearch_setup(producer=FakeWebSearchProducer(
+        fail_tts={"tt0000002"}))
+    run_id = _retry_start_ws(first, tmp_path, wait=True)
+    assert first.get(run_id).failed == 1
+    fake._fail_tts.clear()
+    meta_path = _run_dir(first, run_id) / "meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["status"] = "running"  # 模拟崩溃残留
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False),
+                         encoding="utf-8")
+    second, _ = websearch_setup()  # 注册表空、同输出根
+    state = second.retry(run_id, wait=True)
+    assert state.status == "succeeded" and state.failed == 0
+
+
+def test_retry_guard_library_md5_mismatch(websearch_setup, tmp_path):
+    """库指纹守卫：库文件内容变更 → 拒。"""
+    from tests.eval_fixture import _eval_xlsx_bytes
+
+    svc, _ = websearch_setup()
+    run_id = _retry_start_ws(svc, tmp_path, wait=True)
+    (tmp_path / "guard-library.xlsx").write_bytes(
+        _eval_xlsx_bytes() + b"mutated")
+    with pytest.raises(EvalValidationError, match="库文件已变更或缺失"):
+        svc.retry(run_id)
+
+
+def test_retry_guard_model_mismatch(websearch_setup, tmp_path):
+    """模型身份守卫（Q4=a）：源 run 的 llm 留痕与当前端点不符 → 拒。"""
+    svc, _ = websearch_setup()
+    run_id = _retry_start_ws(svc, tmp_path, wait=True)
+    meta_path = _run_dir(svc, run_id) / "meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["llm_model"] = "other-model"
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False),
+                         encoding="utf-8")
+    with pytest.raises(EvalValidationError, match="模型已变更"):
+        svc.retry(run_id)
+
+
+def test_retry_guard_legacy_run_missing_keys(websearch_setup):
+    """老 run（无库指纹键）拒绝：诚实失败优于无守卫重试。"""
+    svc, _ = websearch_setup()
+    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                       wait=True)
+    with pytest.raises(EvalValidationError, match="无起跑指纹"):
+        svc.retry(run_id)
+
+
+def test_retry_empty_scope(websearch_setup, tmp_path):
+    """空集拒绝：全 ok 且无余量的 run 无可重试用例。"""
+    svc, _ = websearch_setup()
+    run_id = _retry_start_ws(svc, tmp_path, wait=True)
+    with pytest.raises(EvalValidationError, match="无可重试用例"):
+        svc.retry(run_id)
+
+
+def test_retry_cap_busy(websearch_setup, tmp_path):
+    """cap 准入与 start 同口径：自有活跃 1 + cap=1 → retry 拒
+    RunBusyError（文案含活跃 run_id）。"""
+    gate = threading.Event()
+    gate.clear()
+    svc, recover_fake = websearch_setup(producer=FakeWebSearchProducer(
+        fail_tts={"tt0000002"}))
+    svc.settings.eval_max_active_runs = 1
+    retryable = _retry_start_ws(svc, tmp_path, wait=True)
+    assert svc.get(retryable).failed == 1
+    recover_fake._fail_tts.clear()
+    recover_fake._gate = gate
+    busy_id = _retry_start_ws(svc, tmp_path, wait=False)
+    with pytest.raises(RunBusyError) as exc:
+        svc.retry(retryable)
+    assert "已达上限" in str(exc.value) and busy_id in str(exc.value)
+    gate.set()
+    _await_terminal_ws(svc, busy_id)
+
+
+def test_retry_double_call_rejected(websearch_setup, tmp_path):
+    """双开重试防护：入场翻转后二次 retry 见 running 被拒，不双 worker。"""
+    gate = threading.Event()
+    gate.clear()
+    svc, fake = websearch_setup(producer=FakeWebSearchProducer(
+        fail_tts={"tt0000002"}))
+    run_id = _retry_start_ws(svc, tmp_path, wait=True)
+    fake._fail_tts.clear()
+    fake._gate = gate  # 重试片阻塞在途 → 稳定窗
+    svc.retry(run_id)
+    with pytest.raises(EvalValidationError, match="运行中"):
+        svc.retry(run_id)
+    gate.set()
+    _await_terminal_ws(svc, run_id)
+
+
+def test_retry_seeds_live(websearch_setup, tmp_path):
+    """入场播种：live.json 是报告形 dict（schema_version 匹配读侧契约，
+    movies 只含结转 ok 片）；归档挪走 raw/report 后文件形态 = 普通
+    running run。"""
+    from tagplatform.services.eval.websearch_report import (
+        WEBSEARCH_REPORT_SCHEMA_VERSION,
+    )
+
+    svc, fake = websearch_setup(producer=FakeWebSearchProducer(
+        fail_tts={"tt0000002"}))
+    run_id = _retry_start_ws(svc, tmp_path, wait=True)
+    gate = threading.Event()
+    gate.clear()
+    fake._fail_tts.clear()
+    fake._gate = gate
+    svc.retry(run_id)
+    live = json.loads((_run_dir(svc, run_id) / "live.json")
+                      .read_text(encoding="utf-8"))
+    assert isinstance(live, dict)
+    assert live["schema_version"] == WEBSEARCH_REPORT_SCHEMA_VERSION
+    assert [m["tt"] for m in live["movies"]] == ["tt0000001"]
+    assert not (_run_dir(svc, run_id) / "raw_results.json").exists()
+    assert not (_run_dir(svc, run_id) / "report.json").exists()
+    gate.set()
+    _await_terminal_ws(svc, run_id)
+
+
+def test_retry_merges_and_recomputes(websearch_setup, tmp_path):
+    """合并终态：救回片入 raw、报告重算、meta.retries 回填、attempt-1
+    归档旧证据（spec §4.4/§4.5）。"""
+    svc, fake = websearch_setup(producer=FakeWebSearchProducer(
+        fail_tts={"tt0000002"}))
+    run_id = _retry_start_ws(svc, tmp_path, wait=True)
+    assert svc.get(run_id).failed == 1
+    fake._fail_tts.clear()
+    state = svc.retry(run_id, wait=True)
+    assert state.status == "succeeded" and state.failed == 0
+    assert state.done == state.total == 2
+    rows = json.loads((_run_dir(svc, run_id) / "raw_results.json")
+                      .read_text(encoding="utf-8"))
+    assert len(rows) == 2 and all(r["ok"] for r in rows)
+    saved = next(r for r in rows if r["tt"] == "tt0000002")
+    assert saved["sources"] and saved["awards"]
+    meta = _read_meta(svc, run_id)
+    assert (meta["status"], meta["done"], meta["total"],
+            meta["failed"]) == ("succeeded", 2, 2, 0)
+    entry = meta["retries"][0]
+    assert (entry["attempt"], entry["n_recovered"], entry["outcome"]) == (
+        1, 1, "succeeded")
+    assert entry["scope"] == ["tt0000002"]
+    arch = _run_dir(svc, run_id) / "retries" / "attempt-1"
+    old = json.loads((arch / "raw_results.json").read_text(encoding="utf-8"))
+    assert next(r for r in old if r["tt"] == "tt0000002")["ok"] is False
+    assert (arch / "meta.json").is_file() and (arch / "report.json").is_file()
+
+
+def test_retry_rebuilds_gt(websearch_setup, tmp_path):
+    """websearch 特有：gt 参照从 meta 快照重建——结转片的比对行逐字
+    不变（参照没漂），救回片行出现（指标随救回重算是正确行为）。"""
+    svc, fake = websearch_setup(producer=FakeWebSearchProducer(
+        fail_tts={"tt0000002"}))
+    run_id = _retry_start_ws(svc, tmp_path, wait=True)
+    before = json.loads((_run_dir(svc, run_id) / "report.json")
+                        .read_text(encoding="utf-8"))["gt"]
+    fake._fail_tts.clear()
+    svc.retry(run_id, wait=True)
+    after = json.loads((_run_dir(svc, run_id) / "report.json")
+                       .read_text(encoding="utf-8"))["gt"]
+    assert before is not None and after is not None
+    before_tt1 = next(m for m in before["per_movie"]
+                      if m["tt"] == "tt0000001")
+    after_tt1 = next(m for m in after["per_movie"]
+                     if m["tt"] == "tt0000001")
+    assert after_tt1 == before_tt1  # gt 参照重建无漂移
+    assert {m["tt"] for m in after["per_movie"]} == {
+        "tt0000001", "tt0000002"}
+    assert after["produced_movies"] == 2 and before["produced_movies"] == 1
+
+
+def test_retry_total_from_source(websearch_setup, root6, tmp_path):
+    """aborted 余量补齐：终态 total = 源 run total（非重试集大小），
+    done 到全量。"""
+    svc, fake = websearch_setup(producer=FakeWebSearchProducer(fail_all=True),
+                                dataset_root=root6)
+    xlsx, md5 = _guard_xlsx_ws(tmp_path)
+    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                       concurrency=1, library_xlsx_path=xlsx,
+                       library_xlsx_md5=md5, wait=True)
+    state = svc.get(run_id)
+    assert state.status == "aborted" and state.done == ABORT_CONSECUTIVE
+    fake._fail_all = False
+    state = svc.retry(run_id, wait=True)
+    assert state.status == "succeeded" and state.failed == 0
+    assert state.done == state.total == 6
+    meta = _read_meta(svc, run_id)
+    assert meta["total"] == 6
+    assert meta["retries"][0]["n_pending_then"] == 1
+    assert meta["retries"][0]["n_failed_then"] == ABORT_CONSECUTIVE
+
+
+def test_retry_repeated_attempts(websearch_setup, tmp_path):
+    """重复重试（B-b 裁定）：attempt 链单调递增、每条回填。"""
+    svc, fake = websearch_setup(producer=FakeWebSearchProducer(
+        fail_tts={"tt0000002"}))
+    run_id = _retry_start_ws(svc, tmp_path, wait=True)
+    state = svc.retry(run_id, wait=True)  # 仍失败（未翻）
+    assert state.failed == 1
+    fake._fail_tts.clear()
+    state = svc.retry(run_id, wait=True)
+    assert state.failed == 0
+    meta = _read_meta(svc, run_id)
+    assert [e["attempt"] for e in meta["retries"]] == [1, 2]
+    assert meta["retries"][0]["n_recovered"] == 0
+    assert meta["retries"][1]["n_recovered"] == 1
+    assert (_run_dir(svc, run_id) / "retries" / "attempt-2").is_dir()
+
+
+def test_retry_registry_counts(websearch_setup, tmp_path):
+    """入场计数：done=结转 ok 数 / failed=0 / total=源值 / started_at=
+    原值；终态与盘一致。"""
+    svc, fake = websearch_setup(producer=FakeWebSearchProducer(
+        fail_tts={"tt0000002"}))
+    run_id = _retry_start_ws(svc, tmp_path, wait=True)
+    original_started = _read_meta(svc, run_id)["started_at"]
+    fake._fail_tts.clear()
+    gate = threading.Event()
+    gate.clear()
+    fake._gate = gate
+    svc.retry(run_id)
+    state = svc.get(run_id)
+    assert state.status == "running"
+    assert (state.done, state.failed, state.total) == (1, 0, 2)
+    assert state.started_at == original_started
+    assert state.finished_at is None
+    gate.set()
+    final = _await_terminal_ws(svc, run_id)
+    meta = _read_meta(svc, run_id)
+    assert (final.status, final.done, final.failed) == (
+        meta["status"], meta["done"], meta["failed"])
+
+
+def test_retry_cancel_midway(websearch_setup, tmp_path):
+    """重试中取消：终态 cancelled（普通词汇表照旧），归档完好、
+    meta.retries.outcome 留痕。"""
+    svc, fake = websearch_setup(producer=FakeWebSearchProducer(
+        fail_tts={"tt0000002"}))
+    run_id = _retry_start_ws(svc, tmp_path, wait=True)
+    fake._fail_tts.clear()
+    gate = threading.Event()
+    gate.clear()
+    fake._gate = gate
+    svc.retry(run_id)
+    assert svc.cancel(run_id) is True
+    gate.set()
+    state = _await_terminal_ws(svc, run_id)
+    assert state.status == "cancelled"
+    arch = _run_dir(svc, run_id) / "retries" / "attempt-1"
+    assert (arch / "raw_results.json").is_file()
+    assert (arch / "meta.json").is_file()
+    meta = _read_meta(svc, run_id)
+    assert meta["retries"][0]["outcome"] == "cancelled"
