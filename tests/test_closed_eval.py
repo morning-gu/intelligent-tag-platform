@@ -1978,3 +1978,60 @@ def test_config_from_meta_roundtrip():
         settings, {"recall_multiplier": 7, "sf_weights": "0.2,0.5,0.3",
                    "confidence_enabled": True})
     assert config_from_meta(meta_config(custom)) == custom
+
+
+# ---------------------------------------------------------------- 终审修复（2026-12-14 final review）
+
+def test_retry_rejected_during_drain_window(eval_setup, tmp_path):
+    """终态落盘窄窗口（终审 Fix 3，镜像 delete 先例）：status 已终态但
+    活跃集成员资格仍在（worker 仍在 _write_artifacts）→ retry 拒
+    「运行中」，不双 worker、不破 cap 计数。"""
+    llm = _RecoverableLLM(fail_tts=["tt0000002"])
+    service = eval_setup(llm)
+    run_id = _retry_start(service, tmp_path, wait=True)
+    assert service.get(run_id).status == "succeeded"
+    # 模拟 drain 中间态：终态已翻、活跃集未清
+    with service._lock:
+        service._active_run_ids = service._active_run_ids + (run_id,)
+    try:
+        with pytest.raises(EvalValidationError, match="运行中"):
+            service.retry(run_id)
+    finally:
+        with service._lock:
+            service._active_run_ids = tuple(
+                x for x in service._active_run_ids if x != run_id)
+
+
+def test_retry_reloads_full_gt_for_pending_movies(eval_setup, root6, tmp_path):
+    """余量片 gt 全表重载（终审 Fix 1）：行集反演漏掉未跑片的 gt——重试
+    后余量片行带满 gt 向量、不进 invalid，报告回到真全量口径。"""
+    llm = _RecoverableLLM(fail_all=True)
+    service = eval_setup(llm, dataset_root=root6)
+    xlsx, md5 = _guard_xlsx(tmp_path)
+    run_id = service.start("emotion", {"mode": "all"}, library=_eval_library(),
+                           concurrency=1, library_xlsx_path=xlsx,
+                           library_xlsx_md5=md5, wait=True)
+    assert service.get(run_id).status == "aborted"
+    llm.recovered = True
+    state = service.retry(run_id, wait=True)
+    assert state.done == state.total == 6
+    rows = _raw_rows(service, run_id)
+    assert len(rows) == 6
+    for r in rows:
+        assert r["gt"] == {"t1": 0.9, "t2": 0.4, "t7": 0.1, "t9": 0.8}
+    report = json.loads((_run_dir(service, run_id) / "report.json")
+                        .read_text(encoding="utf-8"))
+    # 救回的余量片不进 invalid（行集反演口径下空 gt 行被静默剔出平均）
+    assert report["sample_accounting"]["invalid"] == 0
+
+
+def test_retry_guard_gt_file_mismatch(eval_setup, tmp_path):
+    """gt 文件指纹守卫（终审 Fix 1）：gt 文件变更 → 拒——重载全表不给
+    混源开口子（行集反演对 gt 事后变更免疫的性质由 sha8 守卫接棒）。"""
+    service = eval_setup()
+    run_id = _retry_start(service, tmp_path, wait=True)
+    gt_file = Path(_read_meta(service, run_id)["dataset"]["gt_path"])
+    gt_file.write_text(gt_file.read_text(encoding="utf-8")
+                       + "tt9999,t1,0.5\n", encoding="utf-8")
+    with pytest.raises(EvalValidationError, match="gt 文件已变更或缺失"):
+        service.retry(run_id)

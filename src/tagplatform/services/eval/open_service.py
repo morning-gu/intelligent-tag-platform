@@ -79,7 +79,7 @@ import threading
 import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -1214,17 +1214,29 @@ class OpenEvalService:
                 raise EvalValidationError(f"run 运行中：{run_id}")
 
         # ---- 锁外：行集读取（raw → live 回落）与重试集 ----
+        # raw 是行形 list；live.json 在本形态是报告形 dict（终审 Fix 2）：
+        # 崩溃残留（raw 从未写）从 live 的 movies 行按 dataclass 字段回构
+        # 行集（派生键剔除）——spec §4.6 崩溃自愈对 open 的承诺由此闭合
         rows = None
-        for name in ("raw_results.json", "live.json"):
+        try:
+            candidate = json.loads((source / "raw_results.json").read_text(
+                encoding="utf-8"))
+        except (OSError, ValueError):
+            candidate = None
+        if isinstance(candidate, list) and all(
+                isinstance(r, dict) and "tt" in r for r in candidate):
+            rows = candidate
+        if rows is None:
             try:
-                candidate = json.loads((source / name).read_text(
+                live = json.loads((source / "live.json").read_text(
                     encoding="utf-8"))
             except (OSError, ValueError):
-                continue
-            if isinstance(candidate, list) and all(
-                    isinstance(r, dict) and "tt" in r for r in candidate):
-                rows = candidate
-                break
+                live = None
+            movies = live.get("movies") if isinstance(live, dict) else None
+            if isinstance(movies, list) and all(
+                    isinstance(m, dict) and "tt" in m for m in movies):
+                allowed = {f.name for f in fields(OpenMovieResult)}
+                rows = [{k: m[k] for k in m if k in allowed} for m in movies]
         if rows is None:
             raise EvalValidationError(
                 f"该 run 无单片明细（未完成或产物缺失）：{run_id!r}")
@@ -1245,7 +1257,10 @@ class OpenEvalService:
         # ---- 锁内：终判 + cap + 翻转（原子防双开）----
         with self._lock:
             state = self._runs.get(run_id)
-            if state is not None and state.status == "running":
+            # 终判含活跃集成员资格（终审 Fix 3，镜像 delete 先例）：终态
+            # 已翻、worker 仍在终态写盘的窄窗口不放行
+            if ((state is not None and state.status == "running")
+                    or run_id in self._active_run_ids):
                 raise EvalValidationError(f"run 运行中：{run_id}")
             peer_ids = self.busy_probe() if self.busy_probe else ()
             cap = self.settings.eval_max_active_runs

@@ -650,6 +650,31 @@ class ClosedEvalService:
             raise EvalValidationError(
                 f"库文件已变更或缺失（{xlsx_path}，指纹不符）——"
                 "恢复原库文件或重跑全量评测")
+        # gt 指纹守卫 + 全表重载（终审 Fix 1）：行集反演漏掉未跑片的 gt
+        # （余量片救回后空 gt → invalid 静默缩水、先验基线口径漂移）——
+        # meta 的 dataset.gt_path/gt_sha8 守卫后重载全表；sha8 守卫接棒
+        # 行集反演「对 gt 事后变更免疫」的性质，不给混源开口子
+        dataset_meta = meta.get("dataset") or {}
+        gt_file = dataset_meta.get("gt_path")
+        gt_sha8 = dataset_meta.get("gt_sha8")
+        if not gt_file or not gt_sha8:
+            raise EvalValidationError(
+                "该 run 无起跑指纹（早于重试特性），无法安全重试——"
+                "请重跑全量评测")
+        try:
+            gt_bytes = Path(gt_file).read_bytes()
+        except OSError:
+            raise EvalValidationError(
+                f"gt 文件已变更或缺失（{gt_file}，指纹不符）——"
+                "恢复原数据集或重跑全量评测") from None
+        if hashlib.sha256(gt_bytes).hexdigest()[:8] != gt_sha8:
+            raise EvalValidationError(
+                f"gt 文件已变更或缺失（{gt_file}，指纹不符）——"
+                "恢复原数据集或重跑全量评测")
+        try:
+            gt_table = load_gt_file(gt_file)
+        except ValueError as exc:
+            raise EvalValidationError(f"原评测 gt 不可读：{exc}") from None
         dataset_root = meta["dataset_root"]
         if not os.path.isdir(dataset_root):
             raise EvalValidationError(
@@ -692,7 +717,12 @@ class ClosedEvalService:
         # ---- 锁内：终判 + cap + 翻转（原子防双开）----
         with self._lock:
             state = self._runs.get(run_id)
-            if state is not None and state.status == "running":
+            # 终判含活跃集成员资格（终审 Fix 3，镜像 delete 先例）：
+            # status 已终态但 worker 仍在终态写盘的窄窗口（落盘在 status
+            # 翻转之后、活跃移除之前）——此刻 retry 放行会双 worker 交错
+            # 写盘、活跃集重复追加后被老 worker 整体滤除（cap 不变量破）
+            if ((state is not None and state.status == "running")
+                    or run_id in self._active_run_ids):
                 raise EvalValidationError(f"run 运行中：{run_id}")
             peer_ids = self.busy_probe() if self.busy_probe else ()
             cap = self.settings.eval_max_active_runs
@@ -750,7 +780,7 @@ class ClosedEvalService:
         seeds = tuple(self._result_from_row(r) for r in ok_rows)
         job = _EvalJob(
             run_id=run_id, movies=scope,
-            gt={r["tt"]: r["gt"] for r in rows},
+            gt=gt_table,
             tag_universe=list(new_meta["tag_universe"]),
             concurrency=meta["concurrency"], started_at=meta["started_at"],
             meta=new_meta, dataset_root=dataset_root, context=context,

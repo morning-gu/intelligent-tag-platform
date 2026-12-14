@@ -1528,3 +1528,51 @@ def test_retry_cancel_midway(websearch_setup, tmp_path):
     assert (arch / "meta.json").is_file()
     meta = _read_meta(svc, run_id)
     assert meta["retries"][0]["outcome"] == "cancelled"
+
+
+# ---------------------------------------------------------------- 终审修复（2026-12-14 final review）
+
+def test_retry_rejected_during_drain_window(websearch_setup, tmp_path):
+    """终态落盘窄窗口（终审 Fix 3，镜像 delete 先例）：status 已终态但
+    活跃集成员资格仍在 → retry 拒「运行中」。"""
+    svc, fake = websearch_setup(producer=FakeWebSearchProducer(
+        fail_tts={"tt0000002"}))
+    run_id = _retry_start_ws(svc, tmp_path, wait=True)
+    assert svc.get(run_id).status == "succeeded"
+    with svc._lock:
+        svc._active_run_ids = svc._active_run_ids + (run_id,)
+    try:
+        with pytest.raises(EvalValidationError, match="运行中"):
+            svc.retry(run_id)
+    finally:
+        with svc._lock:
+            svc._active_run_ids = tuple(
+                x for x in svc._active_run_ids if x != run_id)
+
+
+def test_retry_crash_midrun_resumes_from_live(websearch_setup, tmp_path):
+    """真实中崩残留（终审 Fix 2）：raw 从未写、live.json 报告形 dict——
+    行集从 live movies 回构，attempt 1 照常补全（spec §4.6 承诺）。"""
+    first, fake = websearch_setup(producer=FakeWebSearchProducer(
+        fail_tts={"tt0000002"}))
+    run_id = _retry_start_ws(first, tmp_path, wait=True)
+    d = _run_dir(first, run_id)
+    fake._fail_tts.clear()
+    report = json.loads((d / "report.json").read_text(encoding="utf-8"))
+    report["status"] = "running"
+    (d / "live.json").write_text(json.dumps(report, ensure_ascii=False),
+                                 encoding="utf-8")
+    for name in ("raw_results.json", "report.json", "report.md",
+                 "metrics.csv"):
+        (d / name).unlink(missing_ok=True)
+    meta_path = d / "meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["status"] = "running"
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False),
+                         encoding="utf-8")
+    second, _ = websearch_setup()  # 注册表空（新进程语义）
+    state = second.retry(run_id, wait=True)
+    assert state.status == "succeeded" and state.failed == 0
+    rows = json.loads((_run_dir(second, run_id) / "raw_results.json")
+                      .read_text(encoding="utf-8"))
+    assert len(rows) == 2 and all(r["ok"] for r in rows)
