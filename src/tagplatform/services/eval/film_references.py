@@ -1,19 +1,32 @@
 """用全片梗概检索独立参考片，为开放评测准备二阶段提示。"""
 from __future__ import annotations
 
+import hashlib
+import json
 import random
+import threading
 from collections import defaultdict
+from collections.abc import Iterable
 from pathlib import Path
 
 import numpy as np
 
 from tagplatform.capabilities.embed.embedding import Embedder
+from tagplatform.capabilities.vectors import decode_vector, encode_vector
 from tagplatform.services.content.dataset import DatasetReader
+from tagplatform.services.generation.open.film_references import (
+    FilmReferenceEntry,
+    FilmReferencePool,
+    build_reference_pool,
+    embedder_key,
+)
 from tagplatform.services.generation.open.types import FilmReference
 from tagplatform.services.eval.dataset import load_gt_file
 from tagplatform.services.tags.library import TagLibrary
 
 _REFERENCE_EMBED_BATCH_SIZE = 4
+_CACHE_LOCK = threading.Lock()
+_DATASET_CACHE: dict[tuple[str, str], dict[str, tuple[str, bytes]]] = {}
 
 
 def split_reference_movies(
@@ -106,3 +119,129 @@ def collect_film_references(
                                           similarity, {k: tuple(v) for k, v in groups.items()}))
         result[asset_id] = tuple(refs)
     return result
+
+
+def _disk_cache_path(ref_root: Path, model_key: str) -> Path:
+    digest = hashlib.sha1(model_key.encode("utf-8")).hexdigest()[:12]
+    return ref_root / ".cache" / f"film_summary_embeddings_{digest}.json"
+
+
+def _load_disk_cache(path: Path, model_key: str) -> dict[str, tuple[str, bytes]]:
+    if not path.is_file():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        if payload.get("model_key") != model_key:
+            return {}
+        out: dict[str, tuple[str, bytes]] = {}
+        for aid, item in (payload.get("items") or {}).items():
+            sha = item.get("sha256")
+            vec = item.get("vector")
+            if isinstance(sha, str) and isinstance(vec, list) and vec:
+                out[aid] = (sha, encode_vector(np.asarray(vec, dtype=np.float32)))
+        return out
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def _save_disk_cache(path: Path, model_key: str, data: dict[str, tuple[str, bytes]]) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        items = {
+            aid: {"sha256": sha, "vector": decode_vector(blob).astype(float).tolist()}
+            for aid, (sha, blob) in data.items()
+        }
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(
+            json.dumps({"model_key": model_key, "items": items}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        tmp.replace(path)
+    except OSError:
+        pass
+
+
+def load_dataset_reference_pool(
+    ref_root: str | Path,
+    library: TagLibrary,
+    embedder: Embedder,
+    *,
+    exclude_ids: Iterable[str] = (),
+    min_relevance: float = 0.8,
+) -> FilmReferencePool:
+    """从参考数据集（data/ + gt/*.csv）构建预存向量参考池（零 DB，开放评测用）。
+
+    仅收录命中当前 library 且 applicable_scope == 'content' 的高相关标签（score > min_relevance），
+    不涉及任何独立热梗目录。同数据集评测时 exclude_ids 自动排除本次留出影片。
+    """
+    root = Path(ref_root).resolve()
+    reader = DatasetReader(root)
+    gt_dir = root / "gt"
+    gt_scores: dict[str, dict[str, float]] = defaultdict(dict)
+    if gt_dir.is_dir():
+        for csv_path in sorted(gt_dir.glob("*.csv")):
+            try:
+                loaded = load_gt_file(str(csv_path))
+            except (OSError, ValueError):
+                continue
+            for aid, tag_map in loaded.items():
+                target = gt_scores[aid]
+                for tid, score in tag_map.items():
+                    if score > target.get(tid, float("-inf")):
+                        target[tid] = score
+
+    excluded = frozenset(exclude_ids)
+    available = set(reader.list_assets())
+    entries: list[FilmReferenceEntry] = []
+    for aid in sorted(available - excluded):
+        scores = gt_scores.get(aid)
+        if not scores:
+            continue
+        groups: dict[str, dict[str, None]] = defaultdict(dict)
+        for tid, score in sorted(scores.items(), key=lambda item: (-item[1], item[0])):
+            if score <= min_relevance:
+                continue
+            tag = library.tag(tid)
+            if tag is None:
+                continue
+            if library.scope_of(tag.dir_id) == "content":
+                groups[tag.dir_id][tag.tag_name] = None
+        if not groups:
+            continue
+        try:
+            film = reader.load(aid)
+        except Exception:
+            continue
+        summary = film.content.summary.strip()
+        if not summary:
+            continue
+        entries.append(
+            FilmReferenceEntry(
+                asset_id=aid,
+                title=film.asset.title.strip() or aid,
+                summary=summary,
+                tags_by_dir={dir_id: tuple(tags) for dir_id, tags in groups.items()},
+            )
+        )
+
+    model_key = embedder_key(embedder)
+    cache_key = (str(root), model_key)
+    disk_path = _disk_cache_path(root, model_key)
+    with _CACHE_LOCK:
+        cached = dict(_DATASET_CACHE.get(cache_key) or {})
+    if not cached:
+        cached = _load_disk_cache(disk_path, model_key)
+        if cached:
+            with _CACHE_LOCK:
+                _DATASET_CACHE[cache_key] = dict(cached)
+
+    def _persist(new_items: dict[str, tuple[str, bytes]]) -> None:
+        with _CACHE_LOCK:
+            merged = dict(_DATASET_CACHE.get(cache_key) or cached)
+            merged.update(new_items)
+            _DATASET_CACHE[cache_key] = merged
+        _save_disk_cache(disk_path, model_key, merged)
+
+    return build_reference_pool(
+        entries, embedder, cached_vectors=cached, on_computed=_persist, exclude_ids=excluded
+    )

@@ -176,3 +176,113 @@ def test_reference_cli_preserves_task_scope_and_options(tmp_path, monkeypatch, u
     assert kwargs["modalities"] == (["dialogue"] if use_config else None)
     assert kwargs["generation_batch"] == ((2, 3) if use_config else None)
     assert kwargs["concurrency"] == (2 if use_config else DEFAULT_CONCURRENCY)
+
+
+def test_online_film_reference_retrieval_and_timing(tmp_path, content_fixture):
+    import numpy as np
+
+    from tagplatform.capabilities.llm.mock import MockLLMClient
+    from tagplatform.services.generation.base import GenerationPolicy, GenerationSpec
+    from tagplatform.services.generation.open import pipeline
+    from tagplatform.services.generation.open.film_references import (
+        FilmReferenceEntry,
+        build_reference_pool,
+    )
+    from tagplatform.services.tags.library import DIR_DYNAMIC, Directory, TagDef, TagLibrary
+    from tagplatform.settings import Settings
+
+    film = content_fixture
+    film.content.summary = "太空失重绝境求生"
+    film.content.scenes.append(film.content.scenes[0].model_copy(update={"scene_id": "scene_002"}))
+
+    vectors = {
+        "太空失重绝境求生": [1.0, 0.0],
+        "火星宇航员求生": [0.95, 0.31],
+        "古装宫廷喜剧": [0.0, 1.0],
+    }
+    embed_calls: list[list[str]] = []
+
+    class RecordingEmbedder:
+        name = "test-embed"
+        dim = 2
+
+        def embed(self, texts, role="query"):
+            embed_calls.append(list(texts))
+            return np.asarray([vectors.get(t, [0.5, 0.5]) for t in texts], dtype=np.float32)
+
+    embedder = RecordingEmbedder()
+    persisted: dict[str, tuple[str, bytes]] = {}
+    entries = [
+        FilmReferenceEntry("ref_mars", "火星救援", "火星宇航员求生", {"d1": ("硬科幻",)}),
+        FilmReferenceEntry("ref_comedy", "宫廷喜剧", "古装宫廷喜剧", {"d1": ("古装",)}),
+        FilmReferenceEntry("target", "自身影片", "太空失重绝境求生", {"d1": ("自引禁用",)}),
+    ]
+    pool1 = build_reference_pool(entries, embedder, on_computed=persisted.update)
+    assert len(embed_calls) == 1 and set(persisted) == {"ref_mars", "ref_comedy", "target"}
+
+    # 二次构建命中预存向量，不再触发 embed
+    embed_calls.clear()
+    pool2 = build_reference_pool(entries, embedder, cached_vectors=persisted)
+    assert embed_calls == [] and len(pool2.entries) == len(pool1.entries)
+
+    lib = TagLibrary(
+        [Directory("d1", "题材", DIR_DYNAMIC)],
+        [TagDef("t1", "d1", "科幻")],
+    )
+    spec = GenerationSpec(
+        "task",
+        "target",
+        film,
+        GenerationPolicy(film_references_enabled=True),
+        "",
+        "run",
+        library=lib,
+        reference_pool=pool2,
+    )
+    cfg = Settings(
+        use_mock_llm=True,
+        open_library_enabled=False,
+        mtg_modalities="script",
+        open_film_references_min_similarity=0.5,
+        open_film_references_top_k=3,
+    )
+    pipeline.run_open_generation(spec, MockLLMClient(), embedder, settings=cfg, report_dir=tmp_path)
+    assert embed_calls[0] == ["太空失重绝境求生"]
+    audit = json.loads((tmp_path / "target.json").read_text(encoding="utf-8"))
+    assert "film_references" in audit["timing"]["stages_ms"]
+    assert audit["params"]["film_references_enabled"] is True
+    assert audit["params"]["film_references_count"] == 1
+    refs = audit["stage2"]["film_references"]
+    assert [r["asset_id"] for r in refs] == ["ref_mars"]
+    assert refs[0]["tags_by_dir"] == {"d1": ["硬科幻"]}
+
+
+def test_alembic_v4_0003_asset_summary_embedding(tmp_path, monkeypatch):
+    import sqlite3
+
+    from alembic import command
+    from alembic.config import Config
+
+    db_path = tmp_path / "mig.db"
+    monkeypatch.setenv("TAGPLT_DATABASE_URL", "")
+    monkeypatch.setenv("TAGPLT_DATABASE_PATH", str(db_path))
+    from tagplatform.settings import get_settings
+
+    get_settings.cache_clear()
+    try:
+        cfg = Config("alembic.ini")
+        command.upgrade(cfg, "v4_0002")
+        with sqlite3.connect(db_path) as conn:
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            assert "asset_summary_embedding" not in tables
+        command.upgrade(cfg, "head")
+        with sqlite3.connect(db_path) as conn:
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            assert "asset_summary_embedding" in tables
+        command.downgrade(cfg, "v4_0002")
+        with sqlite3.connect(db_path) as conn:
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            assert "asset_summary_embedding" not in tables
+        command.upgrade(cfg, "head")
+    finally:
+        get_settings.cache_clear()

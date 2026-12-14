@@ -20,6 +20,7 @@ from .align import align
 from .audit import publish
 from .clustering import _MIN_CONTENT_CLUSTER_SIZE, kmeans, select_representatives
 from .dedup import deduplicate
+from .film_references import retrieve_film_references
 from .judge import judge_candidates
 from .keyframes import film_frame_parts, plan_scene_frames
 from .mount import _MAX_CONTENT_TAGS, _MAX_CONTENT_TAGS_PER_DIR, mount
@@ -104,6 +105,7 @@ def _generate(spec, settings, llm, judge, embedder, clusterer, audit):
         web_memes_provider=spec.policy.web_memes_provider,
         web_derived_budget=settings.mtg_web_derived_search_budget,
         web_generic_budget=settings.mtg_web_generic_search_budget,
+        film_references_enabled=bool(spec.policy.film_references_enabled or spec.film_references),
         film_references_count=len(spec.film_references),
         judge_score_floors=dict(OPEN_SCORE_FLOORS, any_value_direction=VALUE_DIRECTION_FLOOR),
         value_weights_content=weights,
@@ -135,6 +137,24 @@ def _generate(spec, settings, llm, judge, embedder, clusterer, audit):
     args = (spec, llm, dirs, batch, active, frames)
     try:
         first = timed_stage("stage1", run_stage1, *args, audit.stage1) if dirs else []
+        if (
+            spec.policy.film_references_enabled
+            and spec.reference_pool is not None
+            and dirs
+            and len(spec.content.content.scenes) >= 2
+        ):
+            refs = timed_stage(
+                "film_references",
+                retrieve_film_references,
+                spec,
+                spec.reference_pool,
+                embedder,
+                dirs,
+                top_k=settings.open_film_references_top_k,
+                min_similarity=settings.open_film_references_min_similarity,
+            )
+            spec.film_references = refs
+            audit.params["film_references_count"] = len(refs)
         second = timed_stage("stage2", run_stage2, *args, first, audit.stage2)
     finally:
         memes = web.collect(audit.dropped)

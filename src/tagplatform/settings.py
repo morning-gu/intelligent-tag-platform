@@ -237,6 +237,10 @@ class Settings(BaseSettings):
     mtg_web_generic_search_budget: int = Field(default=5, ge=1, le=20)
     # 网络热梗搜索单次模型调用时限（秒）；搜索轮次由各自 budget 控制，不设总时限
     mtg_web_memes_timeout: float = Field(default=180.0, gt=0)
+    # 开放生成在线相似影片参考检索默认参数（二阶段可选启用）
+    open_film_references_top_k: int = Field(default=5, ge=1, le=20)
+    open_film_references_min_similarity: float = Field(default=0.5, ge=-1.0, le=1.0)
+    open_film_references_min_relevance: float = Field(default=0.8, ge=0.0, le=1.0)
     # 标签价值三方向权重（逗号分隔，顺序固定：内容呈现, 内容搜索, 内容推荐；
     # 开放生产和评审只读取 content，场景级和全片级共用）
     tag_value_weights_content: str = "0.30,0.40,0.30"
