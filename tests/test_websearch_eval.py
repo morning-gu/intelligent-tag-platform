@@ -14,9 +14,10 @@ test_generation_websearch.py 覆盖。本测试无评审替身——联网搜索
 2. FakeWebSearchProducer 收到正确 run_id 形态（produce 协议无 session
    形参——Task 4，池饿死纪律由结构保证）；
 3. produce 熔断：完成序连续 ABORT_CONSECUTIVE 片失败 → aborted；
-4. 三方互斥（closed/open/websearch）：任一对端活跃 → 本服务 start
-   RunBusyError；对端探针组合两对端；
-5. 起跑校验序（数据集 → 选片 → 并发 → 库就绪 → busy）；
+4. 跨服务合计 cap（eval-concurrent 2026-12，closed/open/websearch 全
+   形态）：对端 probe 活跃计数计入 eval_max_active_runs——互斥语义退役
+   为合计（cap=1 即互斥）；多活跃 run 并行起跑、终态清集合不虚占位；
+5. 起跑校验序（数据集 → 选片 → 并发 → 库就绪 → busy/上限）；
 6. delete 路径守卫（`.`/嵌套段/越界按不存在，绝不 rmtree 输出根）；
 7. cancel 契约：在途片跑完、结果保留、status=cancelled；
 8. history 摘要键（awards / sources / new_ratio /
@@ -48,6 +49,7 @@ from tagplatform.services.eval.websearch_service import (
     DEFAULT_CONCURRENCY,
     RETRY_PER_MOVIE,
     EvalValidationError,
+    RunActiveError,
     RunBusyError,
     WebSearchEvalService,
 )
@@ -273,9 +275,9 @@ def _await_terminal(service, run_id, timeout=15.0):
 
 
 def _drain_active(service, timeout=15.0):
-    """teardown 用：等活跃 run 完全收尾（worker 退出、busy 位释放）。"""
+    """teardown 用：等活跃 run 完全收尾（worker 退出、活跃集合清空）。"""
     deadline = time.monotonic() + timeout
-    while service.active_run_id() is not None and time.monotonic() < deadline:
+    while service.active_run_ids() and time.monotonic() < deadline:
         time.sleep(0.01)
 
 
@@ -292,7 +294,7 @@ def test_start_validation_order(websearch_setup):
     with pytest.raises(EvalValidationError, match="concurrency"):
         svc.start("emotion", {"mode": "all"}, library=_eval_library(),
                   concurrency=0)
-    assert svc.active_run_id() is None
+    assert svc.active_run_ids() == ()
 
 
 # ---------------------------------------------------------------- 三路径输入（数据层重构 Task 10）
@@ -303,7 +305,7 @@ def test_start_requires_explicit_library(websearch_setup):
     svc, _ = websearch_setup()
     with pytest.raises(EvalValidationError, match="标签库未就绪"):
         svc.start("emotion", {"mode": "all"})
-    assert svc.active_run_id() is None
+    assert svc.active_run_ids() == ()
 
 
 def test_start_uses_passed_library_not_db(websearch_setup):
@@ -336,7 +338,7 @@ def test_start_explicit_gt_path_missing_file(websearch_setup, tmp_path):
     with pytest.raises(EvalValidationError, match="gt 数据不存在"):
         svc.start("emotion", {"mode": "all"}, library=_eval_library(),
                   gt_path=str(tmp_path / "nope.csv"))
-    assert svc.active_run_id() is None
+    assert svc.active_run_ids() == ()
 
 
 def test_start_dataset_root_request_field(websearch_setup, root, root6):
@@ -363,7 +365,7 @@ def test_start_rejects_when_library_unready(websearch_setup, monkeypatch):
                         lambda *a, **k: _EmptyCtx())
     with pytest.raises(EvalValidationError, match="标签库未就绪"):
         svc.start("emotion", {"mode": "all"}, library=_eval_library())
-    assert svc.active_run_id() is None
+    assert svc.active_run_ids() == ()
 
 
 # ---------------------------------------------------------------- 干跑主流程
@@ -443,6 +445,8 @@ def test_run_completes_writes_all_artifacts(websearch_setup):
     assert meta["dataset"]["id"] == "emotion"
     assert meta["prompt"] == {"mode": "websearch", "version": "websearch-fake-v1"}
     assert meta["llm_model"] == "mock-1" and meta["embedding_model"] == "mock"
+    # 在途 LLM 预算留痕（eval-concurrent 2026-12，spec §4.1）：起跑快照
+    assert meta["llm_max_inflight"] == svc.settings.llm_max_inflight
     assert meta["movies"] == {"mode": "all", "ids": ["tt0000001", "tt0000002"]}
     assert meta["concurrency"] == DEFAULT_CONCURRENCY
     assert (meta["status"], meta["done"], meta["total"],
@@ -525,31 +529,39 @@ def test_partial_movie_failure_does_not_abort(websearch_setup):
     assert any("小样本" in line for line in report["banner"])
 
 
-# ---------------------------------------------------------------- 三方互斥
+# ---------------------------------------------------------------- 跨服务合计（cap 准入）
 
-def test_cross_service_mutex_closed_active(websearch_setup, root, tmp_path):
-    """closed 活跃 → websearch 起跑 RunBusyError（三方互斥方向一）。"""
+def test_cross_service_closed_counts_toward_websearch_cap(websearch_setup,
+                                                          root, tmp_path):
+    """跨服务合计（eval-concurrent 2026-12）：closed 活跃计入 websearch 的
+    cap——websearch 消费对端过渡桥 str|None（准入侧归一为单元素元组）；
+    互斥语义退役为全形态合计，cap=1 即互斥。互挂探针 = Task 6 app 装配
+    同款（无锁读，防锁序死锁）。"""
     closed_llm = _GateLLM()
     closed_svc = _closed_service(root, str(tmp_path / "closed-out"),
                                  llm=closed_llm)
     svc, _ = websearch_setup()
     svc.busy_probe = closed_svc.active_run_id_lockless
+    svc.settings.eval_max_active_runs = 1
 
     closed_llm.gate.clear()
-    closed_run = closed_svc.start("emotion", {"mode": "all"}, library=_eval_library())
+    closed_run = closed_svc.start("emotion", {"mode": "all"},
+                                  library=_eval_library())
     try:
-        with pytest.raises(RunBusyError, match="另一评测进行中"):
+        with pytest.raises(RunBusyError, match="已达上限"):
             svc.start("emotion", {"mode": "all"}, library=_eval_library())
-        assert svc.active_run_id() is None  # 校验失败不占 busy 位
+        assert svc.active_run_ids() == ()  # 校验失败不占活跃集合
     finally:
         closed_llm.gate.set()
     _await_terminal(closed_svc, closed_run)
     _drain_active(closed_svc)
 
 
-def test_cross_service_mutex_websearch_active_blocks_closed(websearch_setup,
-                                                            root, tmp_path):
-    """websearch 活跃 → closed 起跑 RunBusyError（三方互斥方向二）。"""
+def test_cross_service_websearch_counts_toward_closed_cap(websearch_setup,
+                                                          root, tmp_path):
+    """跨服务合计（eval-concurrent 2026-12）方向二：websearch 活跃计入
+    closed 的 cap——closed 消费本服务 tuple 探针（active_run_ids_lockless）
+    ——str 桥（方向一）与 tuple 两种归一路径互补成对。"""
     from tagplatform.services.eval.service import (
         RunBusyError as ClosedRunBusyError,
     )
@@ -557,27 +569,110 @@ def test_cross_service_mutex_websearch_active_blocks_closed(websearch_setup,
     closed_svc = _closed_service(root, str(tmp_path / "closed-out"))
     gate = threading.Event()
     svc, _ = websearch_setup(producer=FakeWebSearchProducer(gate=gate))
-    closed_svc.busy_probe = svc.active_run_id_lockless
+    closed_svc.busy_probe = svc.active_run_ids_lockless
+    closed_svc.settings.eval_max_active_runs = 1
     run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library())
     try:
-        assert svc.active_run_id() == run_id
-        with pytest.raises(ClosedRunBusyError, match="另一评测进行中"):
-            closed_svc.start("emotion", {"mode": "all"}, library=_eval_library())
+        assert svc.active_run_ids() == (run_id,)
+        with pytest.raises(ClosedRunBusyError, match="已达上限"):
+            closed_svc.start("emotion", {"mode": "all"},
+                             library=_eval_library())
     finally:
         gate.set()
     _await_terminal(svc, run_id)
     _drain_active(svc)
 
 
-def test_own_busy_rejects(websearch_setup):
-    """websearch 自有 busy 位：同服务重复起跑拒绝（与对端探针无关）。"""
+def test_cap_rejects_above_limit(websearch_setup):
+    """cap 准入（eval-concurrent 2026-12）：eval_max_active_runs=1 时第二个
+    start 抛 RunBusyError（文案含「已达上限」与活跃 run_id）——单活跃限制
+    由 cap 接管，校验段最后一位与 409 映射不动。"""
     gate = threading.Event()
     svc, _ = websearch_setup(producer=FakeWebSearchProducer(gate=gate))
+    svc.settings.eval_max_active_runs = 1
+    r1 = svc.start("emotion", {"mode": "all"}, library=_eval_library())
+    try:
+        with pytest.raises(RunBusyError) as exc:
+            svc.start("emotion", {"mode": "all"}, library=_eval_library())
+        assert "已达上限" in str(exc.value)
+        assert r1 in str(exc.value)  # detail 带活跃 run_id（409 文案契约）
+    finally:
+        gate.set()
+        _await_terminal(svc, r1)
+        _drain_active(svc)
+    assert svc.active_run_ids() == ()  # 终态清场：不虚占 cap 位
+
+
+def test_parallel_runs_both_complete(websearch_setup):
+    """多活跃 run（D1=B）：cap 内两个 run 并行起跑，各自终态互不干扰，
+    产物目录按 run_id 隔离互不覆盖——隔离本就 run_id 键控，放开的是准入。"""
+    gate = threading.Event()
+    svc, _ = websearch_setup(producer=FakeWebSearchProducer(gate=gate))
+    gate.clear()  # hold 住 produce：两 run 确定性地同时在活跃集合内
+    r1 = svc.start("emotion", {"mode": "all"}, library=_eval_library())
+    r2 = svc.start("emotion", {"mode": "all"}, library=_eval_library())
+    assert svc.active_run_ids() == (r1, r2)  # 集合顺序=起跑序
+    gate.set()
+    s1 = _await_terminal(svc, r1)
+    s2 = _await_terminal(svc, r2)
+    assert s1.status == "succeeded" and s2.status == "succeeded"
+    _drain_active(svc)  # 终态先进注册表后落盘——等写盘收尾再读产物
+    # 双 run 产物目录互不覆盖
+    assert (_run_dir(svc, r1) / "raw_results.json").exists()
+    assert (_run_dir(svc, r2) / "raw_results.json").exists()
+
+
+def test_terminal_clears_active_set_and_restarts(websearch_setup):
+    """终态后集合必须清空，否则 cap 永久虚占一位、start 从此 409。
+
+    produce 全失败片走 succeeded-with-failures 终态（2 片 < 熔断阈值 5），
+    与 aborted 走同一 worker finally 清理路径。"""
+    svc, _ = websearch_setup(producer=FakeWebSearchProducer(fail_all=True))
+    r1 = svc.start("emotion", {"mode": "all"}, library=_eval_library())
+    _await_terminal(svc, r1)
+    _drain_active(svc)
+    assert svc.active_run_ids() == ()
+    r2 = svc.start("emotion", {"mode": "all"}, library=_eval_library())
+    assert svc.active_run_ids() == (r2,)
+    assert svc.cancel(r2) is True
+    _await_terminal(svc, r2)
+    _drain_active(svc)
+
+
+def test_peer_counts_toward_cap(websearch_setup):
+    """全形态合计：对端 probe 的活跃计数参与 cap（互斥语义退役为合计）；
+    过渡期 probe 可返回 tuple / str / None 三态，str 归一为单元素元组。"""
+    gate = threading.Event()
+    svc, _ = websearch_setup(producer=FakeWebSearchProducer(gate=gate))
+    svc.settings.eval_max_active_runs = 2
+    svc.busy_probe = lambda: ("run-peer-x",)
+    r1 = svc.start("emotion", {"mode": "all"}, library=_eval_library())
+    try:
+        with pytest.raises(RunBusyError):  # 自有 1 + 对端 1 = 2 达上限
+            svc.start("emotion", {"mode": "all"}, library=_eval_library())
+        svc.busy_probe = lambda: None  # 对端空闲：未达上限可起
+        r2 = svc.start("emotion", {"mode": "all"}, library=_eval_library())
+        assert svc.active_run_ids() == (r1, r2)
+    finally:
+        gate.set()
+        _await_terminal(svc, r1)
+        _await_terminal(svc, r2)
+        _drain_active(svc)
+
+
+def test_own_busy_rejects(websearch_setup):
+    """websearch 自有活跃集合：同服务重复起跑按 cap 拒绝（与对端探针无关）；
+    活跃集合守卫同时保护 delete（运行中不可删）。"""
+    gate = threading.Event()
+    svc, _ = websearch_setup(producer=FakeWebSearchProducer(gate=gate))
+    svc.settings.eval_max_active_runs = 1
     run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library())
     try:
-        assert svc.active_run_id() == run_id
-        with pytest.raises(RunBusyError, match="已有评测 run 进行中"):
+        assert svc.active_run_ids() == (run_id,)
+        with pytest.raises(RunBusyError, match="已达上限"):
             svc.start("emotion", {"mode": "all"}, library=_eval_library())
+        with pytest.raises(RunActiveError):
+            svc.delete(run_id)  # 活跃集合守卫：运行中不可删
     finally:
         gate.set()
     _await_terminal(svc, run_id)
