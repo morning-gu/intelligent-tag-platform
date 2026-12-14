@@ -1061,3 +1061,410 @@ def test_history_empty_when_root_missing(tmp_path):
     svc = OpenEvalService(MOCK_LLM, MOCK_EMBEDDER, Settings(
         output_root=str(tmp_path / "no-such-root")))
     assert svc.history() == []
+
+
+# ---------------------------------------------------------------- 失败用例原地重试（eval-retry 2026-12，spec §4.3-§4.6 + D5）
+
+def _await_terminal_open(service, run_id, timeout=15.0):
+    """轮询 get() 至终态（gate 释放后 worker 还要收尾在途片）。"""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        state = service.get(run_id)
+        if state is not None and state.status != "running":
+            return state
+        time.sleep(0.01)
+    pytest.fail(f"run {run_id} 未在 {timeout}s 内到达终态")
+
+
+def _guard_xlsx_open(tmp_path) -> tuple[str, str]:
+    """守卫包起跑素材：迷你库 xlsx 落盘 + md5（retry 入场守卫重载比对）。"""
+    import hashlib
+
+    from tests.eval_fixture import _eval_xlsx_bytes
+
+    payload = _eval_xlsx_bytes()
+    xlsx = tmp_path / "guard-library.xlsx"
+    xlsx.write_bytes(payload)
+    return str(xlsx), hashlib.md5(payload).hexdigest()
+
+
+def _retry_start_open(service, tmp_path, **kwargs) -> str:
+    """带守卫包的 open start 透传（默认全片 + wait=True）。"""
+    xlsx, md5 = _guard_xlsx_open(tmp_path)
+    return service.start({"mode": "all"}, library=_eval_library(),
+                         library_xlsx_path=xlsx, library_xlsx_md5=md5,
+                         **kwargs)
+
+
+class _ReviewFailTT(_ReviewOkStub):
+    """选择性评审失败（D5 用例）：仅指定片的评审抛错——ok 片带
+    review_error 的种子结转语义。run_id 形如 `run-x:tt:批区间`，
+    按 `:tt:` 段匹配。"""
+
+    def __init__(self, tt: str):
+        super().__init__()
+        self._marker = f":{tt}:"
+        self.failed_calls: list[str] = []
+
+    def complete(self, messages, run_id) -> str:
+        if self._marker in run_id:
+            self.failed_calls.append(run_id)
+            raise RuntimeError("评审端点宕机")
+        return super().complete(messages, run_id)
+
+
+class _SpecRecordingProducer(FakeOpenProducer):
+    """追加记录 spec.film_reference_tags（重试重建断言用）。"""
+
+    def produce(self, spec, *args, **kwargs):
+        result = super().produce(spec, *args, **kwargs)
+        self.calls[-1]["film_reference_tags"] = dict(
+            spec.film_reference_tags or {})
+        return result
+
+
+def test_retry_admission_running_rejected(open_setup, tmp_path):
+    """活 run（起跑未终态）不可重试：锁内终判拒「运行中」。"""
+    gate = threading.Event()
+    gate.clear()
+    svc, fake = open_setup(producer=FakeOpenProducer(gate=gate))
+    svc._review_client = _ReviewOkStub()
+    run_id = _retry_start_open(svc, tmp_path, wait=False)
+    with pytest.raises(EvalValidationError, match="运行中"):
+        svc.retry(run_id)
+    assert svc.get(run_id).status == "running"
+    gate.set()
+    _await_terminal_open(svc, run_id)
+
+
+def test_retry_crashed_residual_admitted(open_setup, root, tmp_path):
+    """崩溃残留放行（spec §4.6）：盘上 meta status=running 且注册表无
+    此 run（新服务实例模拟新进程）→ retry 照常入场补全。"""
+    first, fake = open_setup(producer=FakeOpenProducer(
+        fail_tts={"tt0000002"}))
+    first._review_client = _ReviewOkStub()
+    run_id = _retry_start_open(first, tmp_path, wait=True)
+    assert first.get(run_id).failed == 1
+    fake._fail_tts.clear()
+    meta_path = _run_dir(first, run_id) / "meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["status"] = "running"  # 模拟崩溃残留
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False),
+                         encoding="utf-8")
+    second, _ = open_setup()  # 注册表空、同输出根（load 装配同 monkeypatch）
+    second._review_client = _ReviewOkStub()
+    state = second.retry(run_id, wait=True)
+    assert state.status == "succeeded" and state.failed == 0
+
+
+def test_retry_guard_library_md5_mismatch(open_setup, tmp_path):
+    """库指纹守卫：库文件内容变更 → 拒。"""
+    from tests.eval_fixture import _eval_xlsx_bytes
+
+    svc, _ = open_setup()
+    svc._review_client = _ReviewOkStub()
+    run_id = _retry_start_open(svc, tmp_path, wait=True)
+    (tmp_path / "guard-library.xlsx").write_bytes(
+        _eval_xlsx_bytes() + b"mutated")
+    with pytest.raises(EvalValidationError, match="库文件已变更或缺失"):
+        svc.retry(run_id)
+
+
+def test_retry_guard_model_mismatch(open_setup, tmp_path):
+    """模型身份守卫（Q4=a）：源 run 的 llm 留痕与当前端点不符 → 拒。"""
+    svc, _ = open_setup()
+    svc._review_client = _ReviewOkStub()
+    run_id = _retry_start_open(svc, tmp_path, wait=True)
+    meta_path = _run_dir(svc, run_id) / "meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["llm_model"] = "other-model"
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False),
+                         encoding="utf-8")
+    with pytest.raises(EvalValidationError, match="模型已变更"):
+        svc.retry(run_id)
+
+
+def test_retry_guard_review_calibre(open_setup, tmp_path):
+    """评审口径守卫（open 特有，Q4=a）：源 meta.review 与当前 calibre
+    不符 → 拒「模型已变更」。"""
+    svc, _ = open_setup()
+    svc._review_client = _ReviewOkStub()
+    run_id = _retry_start_open(svc, tmp_path, wait=True)
+    meta_path = _run_dir(svc, run_id) / "meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["review"] = {**meta["review"], "temperature": 0.123}
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False),
+                         encoding="utf-8")
+    with pytest.raises(EvalValidationError, match="模型已变更"):
+        svc.retry(run_id)
+
+
+def test_retry_guard_legacy_run_missing_keys(open_setup):
+    """老 run（无库指纹键）拒绝：诚实失败优于无守卫重试。"""
+    svc, _ = open_setup()
+    svc._review_client = _ReviewOkStub()
+    run_id = svc.start({"mode": "all"}, library=_eval_library(), wait=True)
+    with pytest.raises(EvalValidationError, match="无起跑指纹"):
+        svc.retry(run_id)
+
+
+def test_retry_empty_scope(open_setup, tmp_path):
+    """空集拒绝：全 ok 且无余量的 run 无可重试用例。"""
+    svc, _ = open_setup()
+    svc._review_client = _ReviewOkStub()
+    run_id = _retry_start_open(svc, tmp_path, wait=True)
+    with pytest.raises(EvalValidationError, match="无可重试用例"):
+        svc.retry(run_id)
+
+
+def test_retry_cap_busy(open_setup, tmp_path):
+    """cap 准入与 start 同口径：自有活跃 1 + cap=1 → retry 拒
+    RunBusyError（文案含活跃 run_id）。"""
+    gate = threading.Event()
+    gate.clear()
+    svc, recover_fake = open_setup(producer=FakeOpenProducer(
+        fail_tts={"tt0000002"}))
+    svc._review_client = _ReviewOkStub()
+    svc.settings.eval_max_active_runs = 1
+    retryable = _retry_start_open(svc, tmp_path, wait=True)
+    assert svc.get(retryable).failed == 1
+    recover_fake._fail_tts.clear()
+    recover_fake._gate = gate
+    busy_id = _retry_start_open(svc, tmp_path, wait=False)
+    with pytest.raises(RunBusyError) as exc:
+        svc.retry(retryable)
+    assert "已达上限" in str(exc.value) and busy_id in str(exc.value)
+    gate.set()
+    _await_terminal_open(svc, busy_id)
+
+
+def test_retry_double_call_rejected(open_setup, tmp_path):
+    """双开重试防护：入场翻转后二次 retry 见 running 被拒，不双 worker。"""
+    gate = threading.Event()
+    gate.clear()
+    svc, fake = open_setup(producer=FakeOpenProducer(
+        fail_tts={"tt0000002"}))
+    svc._review_client = _ReviewOkStub()
+    run_id = _retry_start_open(svc, tmp_path, wait=True)
+    fake._fail_tts.clear()
+    fake._gate = gate  # 重试片阻塞在途 → 稳定窗
+    svc.retry(run_id)
+    with pytest.raises(EvalValidationError, match="运行中"):
+        svc.retry(run_id)
+    gate.set()
+    _await_terminal_open(svc, run_id)
+
+
+def test_retry_seeds_live(open_setup, tmp_path):
+    """入场播种：live.json 是报告形 dict（读侧回落源），movies 只含结转
+    ok 片；归档挪走 raw 后文件形态 = 普通 running run。"""
+    svc, fake = open_setup(producer=FakeOpenProducer(
+        fail_tts={"tt0000002"}))
+    svc._review_client = _ReviewOkStub()
+    run_id = _retry_start_open(svc, tmp_path, wait=True)
+    gate = threading.Event()
+    gate.clear()
+    fake._fail_tts.clear()
+    fake._gate = gate
+    svc.retry(run_id)
+    live = json.loads((_run_dir(svc, run_id) / "live.json")
+                      .read_text(encoding="utf-8"))
+    assert isinstance(live, dict) and live["status"] == "running"
+    assert [m["tt"] for m in live["movies"]] == ["tt0000001"]
+    assert not (_run_dir(svc, run_id) / "raw_results.json").exists()
+    assert not (_run_dir(svc, run_id) / "report.json").exists()
+    gate.set()
+    _await_terminal_open(svc, run_id)
+
+
+def test_retry_merges_and_recomputes(open_setup, tmp_path):
+    """合并终态：救回片入 raw（含评审段）、报告重算、meta.retries 回填、
+    attempt-1 归档旧证据、produced/audit 原地不动（spec §4.4/§4.5）。"""
+    svc, fake = open_setup(producer=FakeOpenProducer(
+        fail_tts={"tt0000002"}))
+    svc._review_client = _ReviewOkStub()
+    run_id = _retry_start_open(svc, tmp_path, wait=True)
+    assert svc.get(run_id).failed == 1
+    produced_t1 = _run_dir(svc, run_id) / "produced" / "tt0000001.json"
+    audit_t1 = _run_dir(svc, run_id) / "audit" / "tt0000001.json"
+    assert produced_t1.is_file() and audit_t1.is_file()
+    fake._fail_tts.clear()
+    state = svc.retry(run_id, wait=True)
+    assert state.status == "succeeded" and state.failed == 0
+    assert state.done == state.total == 2
+    rows = json.loads((_run_dir(svc, run_id) / "raw_results.json")
+                      .read_text(encoding="utf-8"))
+    assert len(rows) == 2 and all(r["ok"] for r in rows)
+    saved = next(r for r in rows if r["tt"] == "tt0000002")
+    assert saved["hits"] and saved["elapsed_ms"] is not None
+    meta = _read_meta(svc, run_id)
+    assert (meta["status"], meta["done"], meta["total"],
+            meta["failed"]) == ("succeeded", 2, 2, 0)
+    entry = meta["retries"][0]
+    assert (entry["attempt"], entry["n_recovered"], entry["outcome"]) == (
+        1, 1, "succeeded")
+    assert entry["scope"] == ["tt0000002"]
+    arch = _run_dir(svc, run_id) / "retries" / "attempt-1"
+    old = json.loads((arch / "raw_results.json").read_text(encoding="utf-8"))
+    assert next(r for r in old if r["tt"] == "tt0000002")["ok"] is False
+    assert (arch / "meta.json").is_file() and (arch / "report.json").is_file()
+    assert produced_t1.is_file() and audit_t1.is_file()  # 原地不动
+    assert (_run_dir(svc, run_id) / "produced" / "tt0000002.json").is_file()
+    assert (_run_dir(svc, run_id) / "audit" / "tt0000002.json").is_file()
+
+
+def test_retry_skips_review_error_rows(open_setup, tmp_path):
+    """D5：review_error 行是 ok 片——进种子不进重试集，原样结转不被
+    重新评审；produce 失败片照常重试。"""
+    svc, fake = open_setup(producer=FakeOpenProducer(
+        fail_tts={"tt0000002"}))
+    review = _ReviewFailTT("tt0000001")
+    svc._review_client = review
+    run_id = _retry_start_open(svc, tmp_path, wait=True)
+    before = len(review.failed_calls)
+    rows = json.loads((_run_dir(svc, run_id) / "raw_results.json")
+                      .read_text(encoding="utf-8"))
+    tt1 = next(r for r in rows if r["tt"] == "tt0000001")
+    assert tt1["ok"] is True and tt1["review_error"]
+    fake._fail_tts.clear()
+    state = svc.retry(run_id, wait=True)
+    assert state.failed == 0  # produce 失败已救回
+    rows = json.loads((_run_dir(svc, run_id) / "raw_results.json")
+                      .read_text(encoding="utf-8"))
+    tt1_after = next(r for r in rows if r["tt"] == "tt0000001")
+    assert tt1_after["review_error"] == tt1["review_error"]  # 原样结转
+    assert len(review.failed_calls) == before  # 未被重新评审
+    meta = _read_meta(svc, run_id)
+    assert meta["retries"][0]["scope"] == ["tt0000002"]
+
+
+def test_retry_rebuilds_policy_and_film(open_setup, tmp_path):
+    """open 特有重建：policy / film_reference_tags / run_settings（模态
+    与批尺寸）从 meta 反解后进 spec——fake 记录调用断言。"""
+    from tagplatform.services.generation.base import GenerationPolicy
+
+    svc, fake = open_setup(producer=_SpecRecordingProducer(
+        fail_tts={"tt0000002"}))
+    svc._review_client = _ReviewOkStub()
+    policy = GenerationPolicy(max_tags=3, min_confidence=0.5,
+                              dir_ids=["dir_eval"])
+    film = {"tt0000002": {"dir_eval": ("t1",)}}
+    xlsx, md5 = _guard_xlsx_open(tmp_path)
+    run_id = svc.start({"mode": "all"}, library=_eval_library(),
+                       policy=policy, film_reference_tags=film,
+                       modalities=["script"],
+                       library_xlsx_path=xlsx, library_xlsx_md5=md5,
+                       wait=True)
+    fake._fail_tts.clear()
+    fake.calls.clear()
+    state = svc.retry(run_id, wait=True)
+    assert state.status == "succeeded" and state.failed == 0
+    retried = [c for c in fake.calls if c["asset_id"] == "tt0000002"]
+    assert retried, "重试片未发起 produce"
+    assert retried[0]["film_reference_tags"] == {"dir_eval": ["t1"]}
+    settings = retried[0]["settings"]
+    assert settings is not None
+    # 模态/run_settings 从 meta 反解 round-trip（起跑显式 script 档）
+    assert settings.mtg_modality_set == frozenset({"script"})
+
+
+def test_retry_rereview_coexist(open_setup, tmp_path):
+    """retry 与 rereview 互不干扰：retry 补全后 rereview 照常产出子
+    run（既有领地不扩张，spec §2 D5）。"""
+    svc, fake = open_setup(producer=FakeOpenProducer(
+        fail_tts={"tt0000002"}))
+    svc._review_client = _ReviewOkStub()
+    run_id = _retry_start_open(svc, tmp_path, wait=True)
+    fake._fail_tts.clear()
+    svc.retry(run_id, wait=True)
+    out = svc.rereview(run_id)
+    assert out["run_id"] != run_id and out["source_run_id"] == run_id
+    assert out["reviewed"] == 2
+
+
+def test_retry_total_from_source(open_setup, root6, tmp_path):
+    """aborted 余量补齐：终态 total = 源 run total（非重试集大小），
+    done 到全量。"""
+    svc, fake = open_setup(producer=FakeOpenProducer(fail_all=True),
+                           dataset_root=root6)
+    svc._review_client = _ReviewOkStub()
+    xlsx, md5 = _guard_xlsx_open(tmp_path)
+    run_id = svc.start({"mode": "all"}, library=_eval_library(),
+                       concurrency=1, library_xlsx_path=xlsx,
+                       library_xlsx_md5=md5, wait=True)
+    state = svc.get(run_id)
+    assert state.status == "aborted" and state.done == ABORT_CONSECUTIVE
+    fake._fail_all = False
+    state = svc.retry(run_id, wait=True)
+    assert state.status == "succeeded" and state.failed == 0
+    assert state.done == state.total == 6
+    meta = _read_meta(svc, run_id)
+    assert meta["total"] == 6
+    assert meta["retries"][0]["n_pending_then"] == 1
+    assert meta["retries"][0]["n_failed_then"] == ABORT_CONSECUTIVE
+
+
+def test_retry_repeated_attempts(open_setup, tmp_path):
+    """重复重试（B-b 裁定）：attempt 链单调递增、每条回填。"""
+    svc, fake = open_setup(producer=FakeOpenProducer(
+        fail_tts={"tt0000002"}))
+    svc._review_client = _ReviewOkStub()
+    run_id = _retry_start_open(svc, tmp_path, wait=True)
+    state = svc.retry(run_id, wait=True)  # 仍失败（未翻）
+    assert state.failed == 1
+    fake._fail_tts.clear()
+    state = svc.retry(run_id, wait=True)
+    assert state.failed == 0
+    meta = _read_meta(svc, run_id)
+    assert [e["attempt"] for e in meta["retries"]] == [1, 2]
+    assert meta["retries"][0]["n_recovered"] == 0
+    assert meta["retries"][1]["n_recovered"] == 1
+    assert (_run_dir(svc, run_id) / "retries" / "attempt-2").is_dir()
+
+
+def test_retry_registry_counts(open_setup, tmp_path):
+    """入场计数：done=结转 ok 数 / failed=0 / total=源值 / started_at=
+    原值；终态与盘一致。"""
+    svc, fake = open_setup(producer=FakeOpenProducer(
+        fail_tts={"tt0000002"}))
+    svc._review_client = _ReviewOkStub()
+    run_id = _retry_start_open(svc, tmp_path, wait=True)
+    original_started = _read_meta(svc, run_id)["started_at"]
+    fake._fail_tts.clear()
+    gate = threading.Event()
+    gate.clear()
+    fake._gate = gate
+    svc.retry(run_id)
+    state = svc.get(run_id)
+    assert state.status == "running"
+    assert (state.done, state.failed, state.total) == (1, 0, 2)
+    assert state.started_at == original_started
+    assert state.finished_at is None
+    gate.set()
+    final = _await_terminal_open(svc, run_id)
+    meta = _read_meta(svc, run_id)
+    assert (final.status, final.done, final.failed) == (
+        meta["status"], meta["done"], meta["failed"])
+
+
+def test_retry_cancel_midway(open_setup, tmp_path):
+    """重试中取消：终态 cancelled（普通词汇表照旧），归档完好、
+    meta.retries.outcome 留痕。"""
+    svc, fake = open_setup(producer=FakeOpenProducer(
+        fail_tts={"tt0000002"}))
+    svc._review_client = _ReviewOkStub()
+    run_id = _retry_start_open(svc, tmp_path, wait=True)
+    fake._fail_tts.clear()
+    gate = threading.Event()
+    gate.clear()
+    fake._gate = gate
+    svc.retry(run_id)
+    assert svc.cancel(run_id) is True
+    gate.set()
+    state = _await_terminal_open(svc, run_id)
+    assert state.status == "cancelled"
+    arch = _run_dir(svc, run_id) / "retries" / "attempt-1"
+    assert (arch / "raw_results.json").is_file()
+    assert (arch / "meta.json").is_file()
+    meta = _read_meta(svc, run_id)
+    assert meta["retries"][0]["outcome"] == "cancelled"
