@@ -1,24 +1,33 @@
-// 联网搜索评测页测试（数据层重构 Task 13 聚焦套件）：mock ../api/
-// evalWebsearch 与对端 ../api/eval、../api/evalOpen（三方互斥 busy 探测走
-// 对端清单——镜像 OpenEval.test.tsx 的 mock 结构，mock 到模块边界即隔离
-// 网络），只覆盖起跑表单的输入：library_xlsx_path 必填（留空被表单
-// 校验拦下不发请求）、gt 文件输入已退役（数据集即真值——载荷不含
+// 联网搜索评测页测试：mock ../api/evalWebsearch 与对端 ../api/eval、
+// ../api/evalOpen（对端 busy 探测走对端清单——喂 busyHint 全形态合计计数，
+// mock 到模块边界即隔离网络），覆盖起跑表单的输入：library_xlsx_path 必填
+// （留空被表单校验拦下不发请求）、gt 文件输入已退役（数据集即真值——载荷不含
 // gt_path，服务端按 dataset 推导）、
 // dataset_root 取根输入的挂载预填值（后端口径：请求字段是优先级最高的
 // 一次性覆盖，见 routers/eval.py 的 StartWebSearchRunRequest 与
 // orchestration/eval 的 _resolve_start_inputs）；422 输入校验明细（库
-// 文件不存在/解析失败/根非目录）在表单区 Alert 透出。
+// 文件不存在/解析失败/根非目录）在表单区 Alert 透出；409（全形态合计 cap
+// 达上限）经既有 message.error toast 透出后端 detail。
+// 多进行中 run（eval-concurrent-runs 2026-12-14）：全形态合计 cap 由后端
+// 409 把关——起跑按钮禁用退役；busyHint 改「当前并发 N 个评测 run（全形态
+// 合计）」计数口径（本页进行中 + closed/open 峰值探测各计 1，不再声称
+// 「互斥」）；挂载采纳 filter 全部 running 行 → 多卡渲染（run-a/run-b 各自
+// 成卡，进度/按钮按 run 喂数，每卡独立取消）；单定时器多 run 轮询（tick
+// 逐 id getWebSearchRun）；D7=A 共享报告面板：终态翻终态快照只对当前报告
+// 视图的 run 生效（非视图 run 的终态不动报告面板）。
 // 注意：antd 对两个汉字的按钮自动插入空隙（"起跑"渲染为"起 跑"），按钮
 // 可访问名查询一律用宽容正则（与 ClosedEval/OpenEval 测试同理）。
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import WebSearchEval from './WebSearchEval'
 import { ApiError } from '../../api/client'
-import { listRuns, type DatasetInfo, type RunSummary } from '../../api/eval'
+import { listRuns, type DatasetInfo, type RunStatus, type RunSummary } from '../../api/eval'
 import { listOpenRuns } from '../../api/evalOpen'
 import {
+  cancelWebSearchRun,
   getWebSearchDatasetRoot,
   getWebSearchReport,
+  getWebSearchRun,
   listWebSearchDatasets,
   listWebSearchRuns,
   startWebSearchRun,
@@ -36,13 +45,16 @@ vi.mock('../../api/evalWebsearch', async (importOriginal) => {
     setWebSearchDatasetRoot: vi.fn(),
     startWebSearchRun: vi.fn(),
     listWebSearchRuns: vi.fn(),
+    getWebSearchRun: vi.fn(),
     cancelWebSearchRun: vi.fn(),
     deleteWebSearchRun: vi.fn(),
     getWebSearchReport: vi.fn(),
   }
 })
 
-// 三方互斥探测消费对端清单（closed listRuns / open listOpenRuns）
+// 对端 busy 探测消费对端清单（closed listRuns / open listOpenRuns——峰值
+// 探测喂 busyHint 全形态合计计数与本地 busy 守卫；全形态合计 cap 语义下
+// 权威闸门是后端 409，不再是「互斥」契约）
 vi.mock('../../api/eval', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../api/eval')>()
   return { ...actual, listRuns: vi.fn() }
@@ -56,6 +68,8 @@ const mockedListWebSearchDatasets = vi.mocked(listWebSearchDatasets)
 const mockedGetWebSearchDatasetRoot = vi.mocked(getWebSearchDatasetRoot)
 const mockedStartWebSearchRun = vi.mocked(startWebSearchRun)
 const mockedListWebSearchRuns = vi.mocked(listWebSearchRuns)
+const mockedGetWebSearchRun = vi.mocked(getWebSearchRun)
+const mockedCancelWebSearchRun = vi.mocked(cancelWebSearchRun)
 const mockedGetWebSearchReport = vi.mocked(getWebSearchReport)
 const mockedListRuns = vi.mocked(listRuns)
 const mockedListOpenRuns = vi.mocked(listOpenRuns)
@@ -179,6 +193,97 @@ const REPORT: WebSearchEvalReport = {
   warnings: [],
 }
 
+// ---------- 多进行中 run 夹具（eval-concurrent-runs 2026-12-14） ----------
+
+/** 挂载历史里的活跃 run 行（运行中无报告，摘要五键 null→暂无）。 */
+const RUNNING_SUMMARY: WebSearchRunSummary = {
+  run_id: 'run-20261121-120000-xy90',
+  dataset_id: 'genome-scores',
+  status: 'running',
+  done: 8,
+  total: 30,
+  failed: 1,
+  started_at: '2026-11-21T12:00:00',
+  finished_at: null,
+  error: null,
+  awards: null,
+  sources: null,
+  new_ratio: null,
+  confidence_with_hits: null,
+  avg_per_movie: null,
+  gt_precision: null,
+  gt_recall: null,
+  gt_f1: null,
+}
+
+/** 多活跃 run 夹具：两行 running 挂载采纳（filter）——run-a/run-b 各自成
+ * 卡；done/failed 取互异值以断言进度按卡喂数。 */
+const RUNNING_SUMMARY_A: WebSearchRunSummary = {
+  ...RUNNING_SUMMARY,
+  run_id: 'run-a',
+  done: 3,
+  failed: 0,
+}
+const RUNNING_SUMMARY_B: WebSearchRunSummary = {
+  ...RUNNING_SUMMARY,
+  run_id: 'run-b',
+  done: 5,
+  failed: 1,
+}
+
+/** getWebSearchRun 轮询中的进度快照（与 RUNNING_SUMMARY 同 run）。 */
+const RUNNING_STATUS: RunStatus = {
+  run_id: 'run-20261121-120000-xy90',
+  status: 'running',
+  done: 8,
+  total: 30,
+  failed: 1,
+  started_at: '2026-11-21T12:00:00',
+  finished_at: null,
+  error: null,
+}
+const RUNNING_STATUS_A: RunStatus = { ...RUNNING_STATUS, run_id: 'run-a', done: 3, failed: 0 }
+const RUNNING_STATUS_B: RunStatus = { ...RUNNING_STATUS, run_id: 'run-b', done: 5, failed: 1 }
+
+/** 双 run 终态快照（D7=A 用例：两 run 同拍到终态，报告只刷新视图内那个）。 */
+const SUCCEEDED_STATUS_A: RunStatus = { ...RUNNING_STATUS_A, status: 'succeeded', done: 30 }
+const SUCCEEDED_STATUS_B: RunStatus = { ...RUNNING_STATUS_B, status: 'succeeded', done: 30 }
+
+/** 起跑受理后的立即首拉终态快照（受理 run 与既有起跑用例的 run_id 同值，
+ * 给终态让轮询即止——不留活定时器跨卸载）。 */
+const STARTED_SUCCEEDED_STATUS: RunStatus = {
+  run_id: 'run-20261120-120000-xy90',
+  status: 'succeeded',
+  done: 30,
+  total: 30,
+  failed: 0,
+  started_at: '2026-11-20T12:00:00',
+  finished_at: '2026-11-20T13:30:00',
+  error: null,
+}
+
+/** 闭环侧活跃 run 行（closedBusyRunId 峰值探测的发现源——喂 busyHint
+ * 全形态合计计数的闭环计数）。 */
+const CLOSED_RUNNING_SUMMARY: RunSummary = {
+  run_id: 'run-closed-20261121-090000-zz77',
+  dataset_id: 'genome-scores',
+  status: 'running',
+  done: 5,
+  total: 30,
+  failed: 0,
+  started_at: '2026-11-21T09:00:00',
+  finished_at: null,
+  error: null,
+  input_modality: 'plot_dialogue_frame',
+  // 记录行五指标（schema v2）：运行中无报告 → 全 null（None≠0「暂无」）
+  p10: null,
+  r10: null,
+  r10_n_valid: null,
+  p10_n3: null,
+  r10_n3: null,
+  ndcg10_graded: null,
+}
+
 // ---------- mock 装配与查询辅助 ----------
 
 /** 无活跃 run 的常规桩：websearch 数据集/历史、根展示与对端 busy 探测齐备。 */
@@ -188,6 +293,29 @@ function mockIdleApis() {
   mockedGetWebSearchDatasetRoot.mockResolvedValue({ root: '/cache/MovieTags', is_default: true })
   mockedListRuns.mockResolvedValue([] as RunSummary[])
   mockedListOpenRuns.mockResolvedValue([])
+}
+
+/** 双活跃 run 桩（eval-concurrent-runs 2026-12-14）：挂载历史两行 running
+ * （filter 全采纳），getWebSearchRun 按 id 回对应 running 快照。 */
+function mockTwoActiveRunApis() {
+  mockedListWebSearchDatasets.mockResolvedValue(DATASETS)
+  mockedListWebSearchRuns.mockResolvedValue([RUNNING_SUMMARY_A, RUNNING_SUMMARY_B])
+  mockedGetWebSearchDatasetRoot.mockResolvedValue({ root: '/cache/MovieTags', is_default: true })
+  mockedListRuns.mockResolvedValue([] as RunSummary[])
+  mockedListOpenRuns.mockResolvedValue([])
+  mockedGetWebSearchRun.mockImplementation((id: string) =>
+    Promise.resolve(id === 'run-a' ? RUNNING_STATUS_A : RUNNING_STATUS_B))
+}
+
+/** 自有 1 活跃 + closed busy 1 桩（busyHint 全形态合计计数用例的喂数：
+ * N = 本页 1 + closed 1 + open 0 = 2）。 */
+function mockOneActiveAndClosedBusyApis() {
+  mockedListWebSearchDatasets.mockResolvedValue(DATASETS)
+  mockedListWebSearchRuns.mockResolvedValue([RUNNING_SUMMARY_A])
+  mockedGetWebSearchDatasetRoot.mockResolvedValue({ root: '/cache/MovieTags', is_default: true })
+  mockedListRuns.mockResolvedValue([CLOSED_RUNNING_SUMMARY])
+  mockedListOpenRuns.mockResolvedValue([])
+  mockedGetWebSearchRun.mockResolvedValue(RUNNING_STATUS_A)
 }
 
 /** 选中数据集下拉第一项（先打开新建评测抽屉，再打开下拉按 title 点击）。 */
@@ -213,6 +341,8 @@ beforeEach(() => {
   mockedListWebSearchRuns.mockReset()
   mockedGetWebSearchDatasetRoot.mockReset()
   mockedStartWebSearchRun.mockReset()
+  mockedGetWebSearchRun.mockReset()
+  mockedCancelWebSearchRun.mockReset()
   mockedGetWebSearchReport.mockReset()
   mockedListRuns.mockReset()
   mockedListOpenRuns.mockReset()
@@ -225,11 +355,13 @@ afterEach(() => {
 
 // ---------- 用例 ----------
 
-describe('WebSearchEval 联网搜索评测页（起跑三路径输入，Task 13 聚焦）', () => {
+describe('WebSearchEval 联网搜索评测页', () => {
   it('起跑载荷含三路径：library_xlsx_path 必填输入、dataset_root 取根输入预填值、gt 留空不携带', async () => {
     localStorage.setItem('websearch-eval-dataset-root', '/old/dataset')
     mockIdleApis()
     mockedStartWebSearchRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
+    // 本用例只断言载荷：受理后的立即首拉给终态，轮询即止（不留活定时器跨卸载）
+    mockedGetWebSearchRun.mockResolvedValue(STARTED_SUCCEEDED_STATUS)
     render(<WebSearchEval />)
     await screen.findByText('2026-11-20 10:00:00')
 
@@ -252,6 +384,8 @@ describe('WebSearchEval 联网搜索评测页（起跑三路径输入，Task 13 
   it('起跑表单无 gt 文件输入（数据集即真值），载荷不含 gt_path 键', async () => {
     mockIdleApis()
     mockedStartWebSearchRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
+    // 本用例只断言载荷：受理后的立即首拉给终态，轮询即止（不留活定时器跨卸载）
+    mockedGetWebSearchRun.mockResolvedValue(STARTED_SUCCEEDED_STATUS)
     render(<WebSearchEval />)
     await screen.findByText('2026-11-20 10:00:00')
 
@@ -358,5 +492,129 @@ describe('WebSearchEval 联网搜索评测页（起跑三路径输入，Task 13 
 
     // 检索证据区保留（链接形式）
     expect(screen.getByText('维基百科：教父获奖列表')).toBeInTheDocument()
+  })
+
+  it('起跑 409（全形态合计 cap 达上限）：后端 detail 经既有错误提示透出，按钮可重试', async () => {
+    mockIdleApis()
+    // 本地快照空闲（busy 探测无发现）→ 起跑请求直达后端，由 cap 拒绝
+    mockedStartWebSearchRun.mockRejectedValue(
+      new ApiError(409, '并发评测 run 已达上限 4（全形态合计）：run-x、run-y'))
+    render(<WebSearchEval />)
+    await screen.findByText('2026-11-20 10:00:00')
+
+    await selectDataset('genome-scores')
+    await fillStartPaths()
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+
+    // 409 detail（上限 N + 活跃 ids）经既有 message.error toast 透出；
+    // 起跑按钮不再因活跃 run 预判禁用（并发准入由后端 cap 把关），可重试
+    expect(
+      await screen.findByText(/并发评测 run 已达上限 4（全形态合计）/),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /起\s*跑/ })).not.toBeDisabled()
+    expect(mockedStartWebSearchRun).toHaveBeenCalledTimes(1)
+  })
+
+  // ---------- 多进行中 run（eval-concurrent-runs 2026-12-14） ----------
+
+  it('多进行中卡：历史两行 running → 两张卡各自渲染（标题/进度/两按钮按 run 喂数）', async () => {
+    mockTwoActiveRunApis()
+    render(<WebSearchEval />)
+
+    // 两张卡各自出现（旧单 activeRun 形态下第二行 running 会被丢弃）
+    expect(await screen.findByText('进行中：run-a')).toBeInTheDocument()
+    expect(screen.getByText('进行中：run-b')).toBeInTheDocument()
+    // 进度文案按卡喂数（夹具 done/failed 互异）
+    expect(screen.getByText('已完成 3 / 30，失败 0')).toBeInTheDocument()
+    expect(screen.getByText('已完成 5 / 30，失败 1')).toBeInTheDocument()
+    // 每卡各自的「实时报告」与「取消」按钮
+    expect(screen.getAllByRole('button', { name: /实时报告/ })).toHaveLength(2)
+    expect(screen.getAllByRole('button', { name: /取\s*消/ })).toHaveLength(2)
+  })
+
+  it('挂载采纳多个 running 行（filter）：两卡出现且双双进入轮询', async () => {
+    mockTwoActiveRunApis()
+    render(<WebSearchEval />)
+
+    expect(await screen.findByText('进行中：run-a')).toBeInTheDocument()
+    expect(screen.getByText('进行中：run-b')).toBeInTheDocument()
+    // 采纳 = 两个 run 都接管轮询（页面刷新不丢其余活跃卡）
+    await waitFor(() => {
+      expect(mockedGetWebSearchRun).toHaveBeenCalledWith('run-a')
+      expect(mockedGetWebSearchRun).toHaveBeenCalledWith('run-b')
+    })
+  })
+
+  it('每卡独立取消：点第二张卡的「取消」→ cancelWebSearchRun 以该卡 run_id 调用', async () => {
+    mockTwoActiveRunApis()
+    mockedCancelWebSearchRun.mockResolvedValue({ ok: true })
+    render(<WebSearchEval />)
+    expect(await screen.findByText('进行中：run-a')).toBeInTheDocument()
+
+    const cardB = screen.getByText('进行中：run-b').closest('section')!
+    fireEvent.click(within(cardB).getByRole('button', { name: /取\s*消/ }))
+
+    // 只调了 run-b（不是首卡 run-a）；toast 断言用 findAllByText 容前序残留
+    await waitFor(() => expect(mockedCancelWebSearchRun).toHaveBeenCalledTimes(1))
+    expect(mockedCancelWebSearchRun).toHaveBeenCalledWith('run-b')
+    expect((await screen.findAllByText(/已请求取消/)).length).toBeGreaterThan(0)
+  })
+
+  it('终态报告刷新仅对当前报告视图 run 生效（D7=A）：非视图的 run-b 终态不动报告面板', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    try {
+      mockTwoActiveRunApis()
+      // 首开实时报告（running）→ 视图 run 离开活跃集合后的自刷新翻终态快照
+      mockedGetWebSearchReport.mockResolvedValueOnce({ ...REPORT, status: 'running' })
+        .mockResolvedValue(REPORT)
+      render(<WebSearchEval />)
+      expect(await screen.findByText('进行中：run-a')).toBeInTheDocument()
+      expect(screen.getByText('进行中：run-b')).toBeInTheDocument()
+
+      // 点 run-a 卡的「实时报告」→ 共享报告面板切到 run-a（run-b 不在）
+      const cardA = screen.getByText('进行中：run-a').closest('section')!
+      fireEvent.click(within(cardA).getByRole('button', { name: /实时报告/ }))
+      expect(
+        await screen.findByText(/评测报告：run-a（检索进行中…）/),
+      ).toBeInTheDocument()
+
+      // 两 run 同拍到终态：单定时器 tick 逐 run 拉取、双双收束
+      mockedGetWebSearchRun.mockImplementation((id: string) =>
+        Promise.resolve(id === 'run-a' ? SUCCEEDED_STATUS_A : SUCCEEDED_STATUS_B))
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000)
+      })
+
+      // 报告面板仍指向 run-a 且翻到终态快照（「检索进行中」标注消失）；
+      // run-b 的终态不开/不动报告（报告不被覆盖）
+      await waitFor(() => {
+        expect(screen.queryByText(/检索进行中…/)).not.toBeInTheDocument()
+      })
+      expect(screen.getByText(/评测报告：run-a/)).toBeInTheDocument()
+      expect(screen.queryByText(/评测报告：run-b/)).not.toBeInTheDocument()
+      expect(mockedGetWebSearchReport).not.toHaveBeenCalledWith('run-b')
+      expect(mockedGetWebSearchReport).toHaveBeenCalledTimes(2)
+      // 两张进行中卡均收（终态双双移除）
+      expect(screen.queryByText(/进行中：run-a/)).not.toBeInTheDocument()
+      expect(screen.queryByText(/进行中：run-b/)).not.toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('busyHint 合并计数（全形态合计）：自有 1 + closed busy 1 → 「当前并发 2 个」', async () => {
+    mockOneActiveAndClosedBusyApis()
+    render(<WebSearchEval />)
+
+    // 自有活跃 run 挂载采纳成卡
+    expect(await screen.findByText('进行中：run-a')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '新建评测' }))
+    // 起跑禁用退役：不再因活跃 run 预判禁用按钮（并发准入由后端 cap 把关）
+    expect(await screen.findByRole('button', { name: /起\s*跑/ })).not.toBeDisabled()
+    // busyHint 全形态合计计数口径（三分支合并：N = 本页 1 + closed 1 + open 0）
+    expect(screen.getByText(/当前并发 2 个评测 run（全形态合计）/)).toBeInTheDocument()
+    // 文案不再声称互斥，旧「结束后才能再次起跑」口径退役
+    expect(screen.queryByText(/互斥/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/结束后才能再次起跑/)).not.toBeInTheDocument()
   })
 })
