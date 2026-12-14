@@ -34,7 +34,7 @@ from sqlalchemy.orm import Session
 
 from tagplatform.capabilities.storage.models import PreAssetTag, TagCatalog, TagDefine
 from tagplatform.capabilities.storage.repositories import SqlTagLibraryRepository
-from tagplatform.services.generation.provenance import CandidateProvenance
+from tagplatform.services.generation.provenance import CandidateProvenance, is_derived_meme_row
 from tagplatform.services.tags.governance import GovernanceResult, TagImportFileError, parse_upload
 from tagplatform.services.tags.library import TagLibrary, try_load_library
 
@@ -209,7 +209,10 @@ def _result_out(row: PreAssetTag, info: dict[str, dict],
     dir_id = row.candidate_dir_id or definition.get("dir_id")
     dir_name = definition.get("dir_name")
     dir_path: str | None = None
-    if dir_id and not dir_name:
+    if is_derived_meme_row(row):
+        dir_id = None
+        dir_name = dir_path = "热梗"
+    elif dir_id and not dir_name:
         dir_name, dir_path, _ = _dir_info(dir_id, library)
     elif dir_id:
         _, dir_path, _ = _dir_info(dir_id, library)

@@ -514,3 +514,27 @@ def test_review_items_closed_ordered_by_confidence_desc(client):
     body = client.get("/api/v1/review/items", params={"origin": "closed"}).json()
     confidences = [item["confidence"] for item in body["items"]]
     assert confidences == [0.95, 0.7, 0.3, None]
+
+
+def test_open_meme_directory_in_queue_and_approval(client):
+    from tagplatform.capabilities.storage.models import AssetMemeTag
+    from tagplatform.services.generation.base import ProducedTag
+    from tagplatform.services.generation.persist import persist_tags
+
+    factory = client.app.state.session_factory
+    with factory() as session:
+        tag = ProducedTag("generated", None, "本片称呼", None, "释义", None, 0.8, [],
+                          target_type="scene", target_id="s1", candidate_sources=["web_derived"])
+        persist_tags(session, "a1", [tag], "open")
+        session.commit()
+
+    item, = client.get("/api/v1/review/items").json()["items"]
+    url = f"/api/v1/asset-tags/{item['id']}/review"
+    response = client.post(url, json={"action": "approve"})
+    assert response.status_code == 200
+    for value in (item, response.json()):
+        assert value["dir_id"] is None
+        assert value["dir_name"] == value["dir_path"] == "热梗"
+        assert value["candidate_sources"] == ["web_derived"]
+    with factory() as session:
+        assert session.query(AssetMemeTag).one().target_id == "s1"
