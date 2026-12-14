@@ -735,14 +735,14 @@ def test_terminal_clears_active_set_and_restarts(eval_setup, root):
 
 def test_peer_counts_toward_cap(eval_setup, root):
     """全形态合计：对端 probe 的活跃计数参与 cap（互斥语义退役为合计）；
-    过渡期 probe 可返回 tuple / str / None 三态，str 归一为单元素元组。"""
+    probe 契约 = tuple（Task 6 终接），None 仅出现在零装配默认态。"""
     service = eval_setup(_SlowLLM())
     service.settings.eval_max_active_runs = 2
     service.busy_probe = lambda: ("run-peer-x",)
     r1 = service.start("emotion", {"mode": "all"}, library=_eval_library())
     with pytest.raises(RunBusyError):  # 自有 1 + 对端 1 = 2 达上限
         service.start("emotion", {"mode": "all"}, library=_eval_library())
-    service.busy_probe = lambda: None  # 对端空闲：未达上限可起
+    service.busy_probe = lambda: ()  # 对端空闲（空 tuple）：未达上限可起
     r2 = service.start("emotion", {"mode": "all"}, library=_eval_library())
     assert service.active_run_ids() == (r1, r2)
 

@@ -39,8 +39,8 @@ run 语义契约（本模块的三个核心语义，改动前先读）
 **跨服务合计（busy_probe，eval-concurrent 2026-12）**：closed 与 open 的
 活跃 run 计入同一 `eval_max_active_runs` cap（closed/open/websearch 全形态
 合计，D6=A 裁决——互斥语义退役；重评审 rereview 的准入也并入同一公式）。
-装配在 app 装配层（Task 6）互挂 `busy_probe = 对端.active_run_ids_lockless`
-（对端未迁移时是单值桥 active_run_id_lockless，Task 6 终接）。probe 必须是
+装配在 app 装配层互挂探针（两对端 active_run_ids_lockless 拼接，
+probe 契约 = tuple，Task 6 终接）。probe 必须是
 **无锁读**：探测发生在本服务 start 持有自身锁的窗口内，若再取对端锁，两
 服务互挂探针时即经典锁序倒置死锁（A 持 A 锁探 B、B 持 B 锁探 A）。读单个
 Python 属性是原子的，无锁读安全；代价是良性竞态窗口——对端可能恰在本
@@ -304,11 +304,11 @@ class OpenEvalService:
 
     def __init__(self, llm, embedder, settings: Settings, *,
                  dataset_root_owner=None,
-                 busy_probe: Callable[[], str | tuple[str, ...] | None] | None = None) -> None:
+                 busy_probe: Callable[[], tuple[str, ...]] | None = None) -> None:
         """`dataset_root_owner`：开放评测未单独切换目录时，沿用闭环的生效根。
-        `busy_probe`：对端评测服务的活跃 run 无锁读（active_run_ids_lockless
-        ；对端未迁移时是单值桥 active_run_id_lockless）——全形态合计 cap
-        准入用，见模块 docstring。评审客户端在构造时按 settings 建立一次
+        `busy_probe`：对端评测服务的活跃 run 无锁读（active_run_ids_lockless，
+        tuple 契约）——全形态合计 cap 准入用，见模块 docstring。评审客户端在
+        构造时按 settings 建立一次
         （make_review_client：未配独立评审端点或替身场景回落主客户端，
         同模评审）；测试可整只替换 `_review_client` 属性注入替身。
         """
@@ -330,8 +330,7 @@ class OpenEvalService:
         self.dataset_root_owner = dataset_root_owner
         self.dataset_root_override: str | None = None
         # 对端活跃 run 无锁探针（app 装配层互挂；默认 None = 单服务部署零
-        # 探测）。过渡期返回 str|None（旧单值桥）或 tuple（已迁移对端），
-        # 准入侧统一归一（见 start）
+        # 探测）。契约 = tuple（Task 6 终接），准入直接计数（见 start）
         self.busy_probe = busy_probe
 
     @property
@@ -362,7 +361,7 @@ class OpenEvalService:
         校验序：库就绪 → 选片非空 → concurrency ≥ 1 → 模态配置
         → Busy/上限（自有活跃集合 + 对端评测服务 probe 的活跃计数合计，
         仍在校验段最后一位）。校验失败抛 `EvalValidationError`（不占
-        busy 位）；合计达 `eval_max_active_runs` 抛 `RunBusyError`。
+        活跃集合）；合计达 `eval_max_active_runs` 抛 `RunBusyError`。
         `wait=True` 供测试同步等完（join worker 线程后返回）。
         """
         root = dataset_root if dataset_root else self.effective_root
@@ -417,18 +416,15 @@ class OpenEvalService:
         # cap 准入 + 注册（同一锁内原子完成：并发 start 的合计判定不撕裂）。
         # 全形态合计（eval-concurrent 2026-12）：自有活跃数 + 对端 probe 的
         # 活跃计数 ≥ eval_max_active_runs 即拒——单活跃限制与跨服务互斥合并
-        # 为这一条。probe 是对端的无锁读（active_run_ids_lockless，对端未
-        # 迁移时是单值桥）——本锁内若再取对端锁，两服务互挂探针时即经典
-        # 锁序倒置死锁（A 持 A 锁探 B、B 持 B 锁探 A 互相等）；无锁读单个
-        # Python 属性是原子的，死锁不可能。良性竞态窗口：对端可能恰在本
-        # 探测通过与对端自身注册之间放行（合计偏小、最坏超卖一两个 run），
-        # 窗口为各自锁内注册前几条语句的微秒级，LLM 在途预算
-        # （llm_max_inflight）兜底——接受（与模块 docstring「跨服务合计」
-        # 同款说明）。
+        # 为这一条。probe 是对端的无锁读（active_run_ids_lockless）——本锁
+        # 内若再取对端锁，两服务互挂探针时即经典锁序倒置死锁（A 持 A 锁探
+        # B、B 持 B 锁探 A 互相等）；无锁读单个 Python 属性是原子的，死锁
+        # 不可能。良性竞态窗口：对端可能恰在本探测通过与对端自身注册之间
+        # 放行（合计偏小、最坏超卖一两个 run），窗口为各自锁内注册前几条
+        # 语句的微秒级，LLM 在途预算（llm_max_inflight）兜底——接受（与
+        # 模块 docstring「跨服务合计」同款说明）。
         with self._lock:
-            peer = self.busy_probe() if self.busy_probe else None
-            # 过渡期对端 probe 仍可能返回 str|None（旧单值）；终接后为 tuple
-            peer_ids = (peer,) if isinstance(peer, str) else (peer or ())
+            peer_ids = self.busy_probe() if self.busy_probe else ()
             cap = self.settings.eval_max_active_runs
             if len(self._active_run_ids) + len(peer_ids) >= cap:
                 raise RunBusyError(
@@ -598,21 +594,6 @@ class OpenEvalService:
         上限语义下最坏超卖一两个 run）见 start 准入注释。
         """
         return self._active_run_ids
-
-    def active_run_id_lockless(self) -> str | None:
-        """过渡桥：Task 6 终接删除。
-
-        未迁移对端（websearch，Task 5 迁移）与尚未重接的 api 装配探针
-        （closed/websearch 的组合 lambda，Task 6 重接）的「任一活跃？」
-        单值探测仍然真实：返回集合首个元素或 None。Task 6 把三方 probe
-        契约终接为 tuple（重接 api 装配）后本方法无调用方，届时删除。
-        """
-        # 单次属性读快照后判定（与 active_run_ids_lockless 同款无锁安全
-        # 论证）：真值与下标各读一次属性会在两次读之间被锁内整体替换
-        # （worker 终态清场）打穿——真值判定时非空、下标时已空 →
-        # IndexError（在对端 start 的 probe 调用路径上冒未处理 500）
-        ids = self._active_run_ids
-        return ids[0] if ids else None
 
     def history(self) -> list[dict]:
         """历史扫描：`open_eval_output_root/*/meta.json` → 摘要行（started_at 降序）。
@@ -1024,26 +1005,27 @@ class OpenEvalService:
 
         准入（D6=A，eval-concurrent 2026-12）：与 start 相同的 cap 合计
         公式——重评审不再要求全形态空闲，子 run 计入活跃集合（占位与
-        清理只动 child 一个元素，见 finally）。同步执行（HTTP 线程），
-        执行模型不变。
+        清理只动 child 一个元素，见 finally）。同步执行（HTTP 线程；
+        不跨线程串行——cap≥2 下并发重评审可能），执行模型不变。
         """
         root = Path(self.settings.open_eval_output_root).resolve()
         source = (root / run_id).resolve()
         if source.parent != root or source.name != run_id:
             raise EvalValidationError(f"无效的 run_id：{run_id}")
         with self._lock:
-            # cap 准入（D6=A）：与 start 相同的合计公式（含对端 probe 的
-            # 过渡期 str|None 归一）——达上限抛 RunBusyError
-            peer = self.busy_probe() if self.busy_probe else None
-            peer_ids = (peer,) if isinstance(peer, str) else (peer or ())
+            # cap 准入（D6=A）：与 start 相同的合计公式（对端 probe 的
+            # tuple 契约）——达上限抛 RunBusyError
+            peer_ids = self.busy_probe() if self.busy_probe else ()
             cap = self.settings.eval_max_active_runs
             if len(self._active_run_ids) + len(peer_ids) >= cap:
                 raise RunBusyError(
                     f"并发评测 run 已达上限 {cap}（全形态合计）："
                     + ", ".join(self._active_run_ids + peer_ids))
             child_id = self._new_run_id()
-            # 追加（不清场——其他 run 可能活跃）；_rereview_source 维持单值
-            # （同步执行，串行重评审）
+            # 追加（不清场——其他 run 可能活跃）；_rereview_source 单值
+            # 只作留痕：rereview 同步执行但**不跨 HTTP 线程串行**——
+            # cap≥2 下并发重评审可能，并发时该值只反映最后写入的源
+            # （无守卫语义，已知过渡单值）
             self._active_run_ids = self._active_run_ids + (child_id,)
             self._rereview_source = run_id
         try:
@@ -1103,7 +1085,8 @@ class OpenEvalService:
         finally:
             with self._lock:
                 # 只移除 child_id 一个元素（其他 run 可能仍活跃——不清场）；
-                # _rereview_source 维持单值语义（同步执行，串行重评审）
+                # _rereview_source 单值只作留痕：并发重评审下由最后完成者
+                # 清位（无守卫语义，见准入侧注释）
                 self._active_run_ids = tuple(
                     x for x in self._active_run_ids if x != child_id)
                 self._rereview_source = None

@@ -295,11 +295,11 @@ class ClosedEvalService:
         # 变更 RuntimeError）；集合顺序 = 起跑序。单活跃限制已退役为
         # eval_max_active_runs cap 准入（见 start）
         self._active_run_ids: tuple[str, ...] = ()
-        # 跨服务活跃计数探针（open-eval Task 4 起；eval-concurrent
-        # 2026-12 互斥改合计口径）：对端评测服务的活跃 run 无锁读
-        # （active_run_ids_lockless；对端未迁移时是单值桥
-        # active_run_id_lockless）——app 装配层互挂（Task 6）。默认
-        # None = 零行为变化（单服务部署零探测）
+        # 跨形态活跃计数探针（open-eval Task 4 起；eval-concurrent
+        # 2026-12 互斥改合计口径）：对端评测服务（open/websearch）的活跃
+        # run 无锁读（active_run_ids_lockless，tuple 契约）——app 装配层
+        # 互挂（Task 6 终接）。默认 None = 零行为变化（单服务部署/测试
+        # 零装配零探测）
         self.busy_probe = None
         # 数据集根页面级 override（POST /eval/closed/dataset-root 写入）：
         # 进程内生效，重启回落 settings 默认；起跑时经 effective_root 快照
@@ -358,7 +358,7 @@ class ClosedEvalService:
         - `input_modality`（消融档位，2027-01）：三个合法值
           "plot"（剧情——滤台词行+关台词情绪回推）/ "plot_dialogue"
           （剧情+台词——两栏契约）/ "plot_dialogue_frame"（全量=现
-          行为，缺省）。非法值 EvalValidationError（不占 busy 位）；
+          行为，缺省）。非法值 EvalValidationError（不占活跃集合）；
           档位随 job 进 build_spec 的 input_modalities，meta 留痕
           `input_modality` 键，无帧档 meta.prompt.version 落 3（模板
           v3——版本号按档位算，producer 类属性不动）。
@@ -415,7 +415,8 @@ class ClosedEvalService:
         if concurrency < 1:
             raise EvalValidationError(f"concurrency 必须 ≥ 1（收到 {concurrency}）")
         # 消融档位校验（2027-01）：三值之外的档位在起跑即拒（不占
-        # busy 位），转 build_spec 的 frozenset 在 _run_movie 装配
+        # 消融档位校验（2027-01）：三值之外的档位在起跑即拒（不占
+        # 活跃集合），转 build_spec 的 frozenset 在 _run_movie 装配
         if input_modality not in ("plot", "plot_dialogue",
                                    "plot_dialogue_frame"):
             raise EvalValidationError(
@@ -468,18 +469,15 @@ class ClosedEvalService:
         # cap 准入 + 注册（同一锁内原子完成：并发 start 的合计判定不撕裂）。
         # 全形态合计（eval-concurrent 2026-12）：自有活跃数 + 对端 probe 的
         # 活跃计数 ≥ eval_max_active_runs 即拒——单活跃限制与三方互斥合并
-        # 为这一条。probe 是对端的无锁读（active_run_ids_lockless，对端未
-        # 迁移时是单值桥）——本锁内若再取对端锁，两服务互挂探针时即经典
-        # 锁序倒置死锁（A 持 A 锁探 B、B 持 B 锁探 A 互相等）；无锁读单个
-        # Python 属性是原子的，死锁不可能。良性竞态窗口：对端可能恰在本
-        # 探测通过与对端自身注册之间放行（合计偏小、最坏超卖一两个 run），
-        # 窗口为各自锁内注册前几条语句的微秒级，LLM 在途预算
-        # （llm_max_inflight）兜底——接受（与 OpenEvalService 模块
-        # docstring「跨服务互斥」同款说明）。
+        # 为这一条。probe 是对端的无锁读（active_run_ids_lockless）——本锁
+        # 内若再取对端锁，两服务互挂探针时即经典锁序倒置死锁（A 持 A 锁探
+        # B、B 持 B 锁探 A 互相等）；无锁读单个 Python 属性是原子的，死锁
+        # 不可能。良性竞态窗口：对端可能恰在本探测通过与对端自身注册之间
+        # 放行（合计偏小、最坏超卖一两个 run），窗口为各自锁内注册前几条
+        # 语句的微秒级，LLM 在途预算（llm_max_inflight）兜底——接受（与
+        # OpenEvalService 模块 docstring「跨服务合计」同款说明）。
         with self._lock:
-            peer = self.busy_probe() if self.busy_probe else None
-            # 过渡期对端 probe 仍可能返回 str|None（旧单值）；终接后为 tuple
-            peer_ids = (peer,) if isinstance(peer, str) else (peer or ())
+            peer_ids = self.busy_probe() if self.busy_probe else ()
             cap = self.settings.eval_max_active_runs
             if len(self._active_run_ids) + len(peer_ids) >= cap:
                 raise RunBusyError(
@@ -650,20 +648,6 @@ class ClosedEvalService:
         上限语义下最坏超卖一两个 run）见 start 准入注释。
         """
         return self._active_run_ids
-
-    def active_run_id_lockless(self) -> str | None:
-        """过渡桥：Task 6 终接删除。
-
-        未迁移对端（open/websearch，Task 4/5 迁移）的「任一活跃？」单值
-        探测仍然真实：返回集合首个元素或 None。Task 6 把三方 probe 契约
-        终接为 tuple（重接 api 装配）后本方法无调用方，届时删除。
-        """
-        # 单次属性读快照后判定（与 active_run_ids_lockless 同款无锁安全
-        # 论证）：真值与下标各读一次属性会在两次读之间被锁内整体替换
-        # （worker 终态清场）打穿——真值判定时非空、下标时已空 →
-        # IndexError（在对端 start 的 probe 调用路径上冒未处理 500）
-        ids = self._active_run_ids
-        return ids[0] if ids else None
 
     def history(self) -> list[dict]:
         """历史扫描：`eval_output_root/*/meta.json` → 摘要行（started_at 降序）。

@@ -534,14 +534,14 @@ def test_partial_movie_failure_does_not_abort(websearch_setup):
 def test_cross_service_closed_counts_toward_websearch_cap(websearch_setup,
                                                           root, tmp_path):
     """跨服务合计（eval-concurrent 2026-12）：closed 活跃计入 websearch 的
-    cap——websearch 消费对端过渡桥 str|None（准入侧归一为单元素元组）；
+    cap——websearch 消费对端 tuple 探针（active_run_ids_lockless）；
     互斥语义退役为全形态合计，cap=1 即互斥。互挂探针 = Task 6 app 装配
-    同款（无锁读，防锁序死锁）。"""
+    同款（无锁读，防锁序死锁；probe 契约 tuple 终接）。"""
     closed_llm = _GateLLM()
     closed_svc = _closed_service(root, str(tmp_path / "closed-out"),
                                  llm=closed_llm)
     svc, _ = websearch_setup()
-    svc.busy_probe = closed_svc.active_run_id_lockless
+    svc.busy_probe = closed_svc.active_run_ids_lockless
     svc.settings.eval_max_active_runs = 1
 
     closed_llm.gate.clear()
@@ -561,7 +561,7 @@ def test_cross_service_websearch_counts_toward_closed_cap(websearch_setup,
                                                           root, tmp_path):
     """跨服务合计（eval-concurrent 2026-12）方向二：websearch 活跃计入
     closed 的 cap——closed 消费本服务 tuple 探针（active_run_ids_lockless）
-    ——str 桥（方向一）与 tuple 两种归一路径互补成对。"""
+    ——两个方向同型 tuple 探针互补成对（Task 6 契约终接后无归一分叉）。"""
     from tagplatform.services.eval.service import (
         RunBusyError as ClosedRunBusyError,
     )
@@ -641,7 +641,7 @@ def test_terminal_clears_active_set_and_restarts(websearch_setup):
 
 def test_peer_counts_toward_cap(websearch_setup):
     """全形态合计：对端 probe 的活跃计数参与 cap（互斥语义退役为合计）；
-    过渡期 probe 可返回 tuple / str / None 三态，str 归一为单元素元组。"""
+    probe 契约 = tuple（Task 6 终接），None 仅出现在零装配默认态。"""
     gate = threading.Event()
     svc, _ = websearch_setup(producer=FakeWebSearchProducer(gate=gate))
     svc.settings.eval_max_active_runs = 2
@@ -650,7 +650,7 @@ def test_peer_counts_toward_cap(websearch_setup):
     try:
         with pytest.raises(RunBusyError):  # 自有 1 + 对端 1 = 2 达上限
             svc.start("emotion", {"mode": "all"}, library=_eval_library())
-        svc.busy_probe = lambda: None  # 对端空闲：未达上限可起
+        svc.busy_probe = lambda: ()  # 对端空闲（空 tuple）：未达上限可起
         r2 = svc.start("emotion", {"mode": "all"}, library=_eval_library())
         assert svc.active_run_ids() == (r1, r2)
     finally:

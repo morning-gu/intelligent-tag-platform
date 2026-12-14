@@ -38,8 +38,8 @@ settings=None)` 全 keyword-only；produce 无 settings kwarg——settings
 
 **跨服务合计（busy_probe，eval-concurrent 2026-12）**：closed / open /
 websearch 的活跃 run 计入同一 `eval_max_active_runs` cap（全形态合计，
-互斥语义退役）。装配层互挂探针 `busy_probe = 对端.active_run_ids_lockless`
-（对端未迁移时是单值桥 active_run_id_lockless，Task 6 终接）。probe 必须是
+互斥语义退役）。装配层互挂探针（两对端 active_run_ids_lockless 拼接，
+probe 契约 = tuple，Task 6 终接）。probe 必须是
 **无锁读**：探测发生在本服务 start 持有自身锁的窗口内，若再取对端锁，两
 服务互挂探针时即经典锁序倒置死锁（A 持 A 锁探 B、B 持 B 锁探 A）。读单个
 Python 属性是原子的，无锁读安全；代价是良性竞态窗口——对端可能恰在本
@@ -289,15 +289,14 @@ class WebSearchEvalService:
 
     def __init__(self, llm, embedder, settings: Settings, *,
                  dataset_root_owner=None,
-                 busy_probe: Callable[[], str | tuple[str, ...] | None] | None = None) -> None:
+                 busy_probe: Callable[[], tuple[str, ...]] | None = None) -> None:
         """`dataset_root_owner`：ClosedEvalService 实例——共享数据集状态
         挂闭环服务（数据集根 override：websearch 的数据集三端点
         Depends(get_closed_eval)，override 只写闭环服务，本服务的
         effective_root 直读 owner；owner 的「当前标签库」回写已随
         datasets 交集口径退役删除，本服务不再写 owner 的库状态）；
-        `busy_probe`：对端评测服务的活跃 run 无锁读（active_run_ids_lockless
-        ；对端未迁移时是单值桥 active_run_id_lockless）——全形态合计 cap
-        准入用，见模块 docstring。
+        `busy_probe`：对端评测服务的活跃 run 无锁读（active_run_ids_
+        lockless，tuple 契约）——全形态合计 cap 准入用，见模块 docstring。
         """
         self.settings = settings
         self._llm = llm
@@ -312,8 +311,7 @@ class WebSearchEvalService:
         self._active_run_ids: tuple[str, ...] = ()
         self.dataset_root_owner = dataset_root_owner
         # 对端活跃 run 无锁探针（app 装配层互挂；默认 None = 单服务部署零
-        # 探测）。过渡期返回 str|None（旧单值桥）或 tuple（已迁移对端），
-        # 准入侧统一归一（见 start）
+        # 探测）。契约 = tuple（Task 6 终接），准入直接计数（见 start）
         self.busy_probe = busy_probe
 
     @property
@@ -407,18 +405,15 @@ class WebSearchEvalService:
         # cap 准入 + 注册（同一锁内原子完成：并发 start 的合计判定不撕裂）。
         # 全形态合计（eval-concurrent 2026-12）：自有活跃数 + 对端 probe 的
         # 活跃计数 ≥ eval_max_active_runs 即拒——单活跃限制与跨服务互斥合并
-        # 为这一条。probe 是对端的无锁读（active_run_ids_lockless，对端未
-        # 迁移时是单值桥）——本锁内若再取对端锁，两服务互挂探针时即经典
-        # 锁序倒置死锁（A 持 A 锁探 B、B 持 B 锁探 A 互相等）；无锁读单个
-        # Python 属性是原子的，死锁不可能。良性竞态窗口：对端可能恰在本
-        # 探测通过与对端自身注册之间放行（合计偏小、最坏超卖一两个 run），
-        # 窗口为各自锁内注册前几条语句的微秒级，LLM 在途预算
-        # （llm_max_inflight）兜底——接受（与模块 docstring「跨服务合计」
-        # 同款说明）。
+        # 为这一条。probe 是对端的无锁读（active_run_ids_lockless）——本锁
+        # 内若再取对端锁，两服务互挂探针时即经典锁序倒置死锁（A 持 A 锁探
+        # B、B 持 B 锁探 A 互相等）；无锁读单个 Python 属性是原子的，死锁
+        # 不可能。良性竞态窗口：对端可能恰在本探测通过与对端自身注册之间
+        # 放行（合计偏小、最坏超卖一两个 run），窗口为各自锁内注册前几条
+        # 语句的微秒级，LLM 在途预算（llm_max_inflight）兜底——接受（与
+        # 模块 docstring「跨服务合计」同款说明）。
         with self._lock:
-            peer = self.busy_probe() if self.busy_probe else None
-            # 过渡期对端 probe 仍可能返回 str|None（旧单值）；终接后为 tuple
-            peer_ids = (peer,) if isinstance(peer, str) else (peer or ())
+            peer_ids = self.busy_probe() if self.busy_probe else ()
             cap = self.settings.eval_max_active_runs
             if len(self._active_run_ids) + len(peer_ids) >= cap:
                 raise RunBusyError(
@@ -567,21 +562,6 @@ class WebSearchEvalService:
         上限语义下最坏超卖一两个 run）见 start 准入注释。
         """
         return self._active_run_ids
-
-    def active_run_id_lockless(self) -> str | None:
-        """过渡桥：Task 6 终接删除。
-
-        尚未重接的 api 装配探针（closed/open 的组合 lambda，Task 6 重接）
-        的「任一活跃？」单值探测仍然真实：返回集合首个元素或 None。Task 6
-        把三方 probe 契约终接为 tuple（重接 api 装配）后本方法无调用方，
-        届时删除。
-        """
-        # 单次属性读快照后判定（与 active_run_ids_lockless 同款无锁安全
-        # 论证）：真值与下标各读一次属性会在两次读之间被锁内整体替换
-        # （worker 终态清场）打穿——真值判定时非空、下标时已空 →
-        # IndexError（在对端 start 的 probe 调用路径上冒未处理 500）
-        ids = self._active_run_ids
-        return ids[0] if ids else None
 
     def history(self) -> list[dict]:
         """历史扫描：`websearch_eval_output_root/*/meta.json` → 摘要行

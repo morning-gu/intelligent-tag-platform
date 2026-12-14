@@ -611,11 +611,11 @@ def test_review_fuse_aborts(open_setup, root6):
 
 def test_cross_service_counts_toward_cap_both_directions(open_setup, root, tmp_path):
     """跨服务合计（eval-concurrent 2026-12）：closed 活跃计入 open 的 cap
-    （open 消费对端过渡桥 str|None），open 活跃计入 closed 的 cap（closed
+    （open 消费对端 tuple 探针），open 活跃计入 closed 的 cap（closed
     消费 tuple 探针）——互斥语义退役为全形态合计，cap=1 即互斥。
 
     互挂探针 = Task 6 app 装配同款：双方各挂对端的
-    active_run_ids_lockless / active_run_id_lockless（无锁读，防锁序死锁）。"""
+    active_run_ids_lockless（无锁读，防锁序死锁；probe 契约 tuple 终接）。"""
     # 闭环服务在这个合计测试中仍使用自己的 GT 真值。
     gt = Path(root) / "gt"
     gt.mkdir(exist_ok=True)
@@ -627,10 +627,10 @@ def test_cross_service_counts_toward_cap_both_directions(open_setup, root, tmp_p
                                  llm=closed_llm)
     svc, fake = open_setup()
     closed_svc.busy_probe = svc.active_run_ids_lockless
-    svc.busy_probe = closed_svc.active_run_id_lockless
+    svc.busy_probe = closed_svc.active_run_ids_lockless
 
     # 方向一：closed 活跃 → open 起跑拒绝（闸门 hold 住 closed run；cap=1
-    # 下对端 1 个活跃即满，对端桥返回 str 归一为单元素元组）
+    # 下对端 1 个活跃即满，对端探针返回单元素 tuple）
     svc.settings.eval_max_active_runs = 1
     closed_llm.gate.clear()
     closed_run = closed_svc.start("emotion", {"mode": "all"}, library=_eval_library())
@@ -648,7 +648,7 @@ def test_cross_service_counts_toward_cap_both_directions(open_setup, root, tmp_p
     closed_svc.settings.eval_max_active_runs = 1
     open_gate = threading.Event()
     svc2, _ = open_setup(producer=FakeOpenProducer(gate=open_gate))
-    svc2.busy_probe = closed_svc.active_run_id_lockless
+    svc2.busy_probe = closed_svc.active_run_ids_lockless
     closed_svc.busy_probe = svc2.active_run_ids_lockless
     open_run = svc2.start({"mode": "all"}, library=_eval_library())
     try:
@@ -717,7 +717,7 @@ def test_terminal_clears_active_set_and_restarts(open_setup):
 
 def test_peer_counts_toward_cap(open_setup):
     """全形态合计：对端 probe 的活跃计数参与 cap（互斥语义退役为合计）；
-    过渡期 probe 可返回 tuple / str / None 三态，str 归一为单元素元组。"""
+    probe 契约 = tuple（Task 6 终接），None 仅出现在零装配默认态。"""
     gate = threading.Event()
     svc, _ = open_setup(producer=FakeOpenProducer(gate=gate))
     svc.settings.eval_max_active_runs = 2
@@ -726,7 +726,7 @@ def test_peer_counts_toward_cap(open_setup):
     try:
         with pytest.raises(RunBusyError):  # 自有 1 + 对端 1 = 2 达上限
             svc.start({"mode": "all"}, library=_eval_library())
-        svc.busy_probe = lambda: None  # 对端空闲：未达上限可起
+        svc.busy_probe = lambda: ()  # 对端空闲（空 tuple）：未达上限可起
         r2 = svc.start({"mode": "all"}, library=_eval_library())
         assert svc.active_run_ids() == (r1, r2)
     finally:
