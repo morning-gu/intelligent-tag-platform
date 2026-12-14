@@ -58,16 +58,25 @@ it('最终去向展示判重目标、聚类样本数、簇代表及一阶段全�
       audit={{
         version: 'open-v1-rewrite',
         asset_id: 'a',
-        timing: { stages_ms: {}, model_calls: [] },
+        timing: {
+          stages_ms: { web_derived: 1230, web_generic: 2450 },
+          model_calls: [],
+        },
         params: {
           modalities: ['script'],
           generation_batch: { scenes: 1, directories: 1 },
           web_memes_enabled: false,
           web_derived_budget: 5,
           web_generic_budget: 5,
+          film_references_count: 2,
         },
         stage1: {},
-        stage2: {},
+        stage2: {
+          film_references: [
+            { asset_id: 'tt1', title: '星际穿越', tags_by_dir: { d1: ['硬科幻', '太空'] } },
+            { asset_id: 'tt2', title: '火星救援', tags_by_dir: { d1: ['绝境求生'] } },
+          ],
+        },
         web_search: {},
         candidates: [
           { ...base, candidate_id: 'c1', tag: '绝境求生', source: 'stage1', level: 'scene' },
@@ -146,4 +155,9 @@ it('最终去向展示判重目标、聚类样本数、簇代表及一阶段全�
   ).toBeInTheDocument()
   expect(screen.getByText('语义判重淘汰（并入「窒息感」）')).toBeInTheDocument()
   expect(screen.getByText('窒息感 · 全片')).toBeInTheDocument()
+  expect(screen.getByText('衍生梗搜索')).toBeInTheDocument()
+  expect(screen.getByText('1.23 秒')).toBeInTheDocument()
+  expect(screen.getByText('通用热梗搜索')).toBeInTheDocument()
+  expect(screen.getByText('2.45 秒')).toBeInTheDocument()
+  expect(screen.getByText('2 部 · 《星际穿越》（2 个参考标签）、《火星救援》（1 个参考标签）')).toBeInTheDocument()
 })

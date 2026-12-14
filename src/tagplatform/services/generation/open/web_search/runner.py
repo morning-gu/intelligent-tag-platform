@@ -1,9 +1,12 @@
 """搜索与逐场生成并行，按单次调用时限控制请求，各自隔离失败。"""
 
 from concurrent.futures import ThreadPoolExecutor, wait
+from contextvars import copy_context
 from copy import deepcopy
+from time import perf_counter
 
 from tagplatform.capabilities.llm import OpenAIClient
+from tagplatform.capabilities.llm.timing import elapsed_ms, timed_stage
 
 from . import derived, generic
 from .session import SearchSession
@@ -28,9 +31,13 @@ def _client(settings, llm):
     )
 
 
-def _discover(fn, spec, settings, llm, audit, dirs):
+def _discover(name, fn, spec, settings, llm, audit, dirs):
+    started = perf_counter()
     session = SearchSession(spec, settings, _client(settings, llm), audit)
-    return fn(session, dirs)
+    try:
+        return timed_stage(f"web_{name}", fn, session, dirs)
+    finally:
+        audit["elapsed_ms"] = elapsed_ms(started)
 
 
 class WebSearch:
@@ -64,7 +71,10 @@ class WebSearch:
             audit = dict(status=state, budget=budget, submitted=0, trace={})
             self.audit[name] = audit
             if state == "running":
-                self.jobs[name] = _POOL.submit(_discover, fn, spec, settings, llm, audit, dirs)
+                ctx = copy_context()
+                self.jobs[name] = _POOL.submit(
+                    ctx.run, _discover, name, fn, spec, settings, llm, audit, dirs
+                )
 
     def collect(self, dropped):
         if not self.jobs:

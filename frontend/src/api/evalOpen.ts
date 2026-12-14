@@ -308,7 +308,15 @@ export interface SearchAudit {
   submitted: number
   bound?: number
   unbound?: string[]
+  elapsed_ms?: number
   trace: unknown
+}
+
+export interface FilmReferenceAudit {
+  asset_id: string
+  title: string
+  summary?: string
+  tags_by_dir?: Record<string, string[]>
 }
 
 export interface OpenMovieAudit {
@@ -322,10 +330,11 @@ export interface OpenMovieAudit {
     web_memes_provider?: string | null
     web_derived_budget: number
     web_generic_budget: number
+    film_references_count?: number
   }
   timing: OpenAuditTiming
   stage1: { raw_items?: number; merged_items?: number; requests?: unknown[] }
-  stage2: { items?: number; requests?: unknown[] }
+  stage2: { items?: number; film_references?: FilmReferenceAudit[]; requests?: unknown[] }
   web_search: { provider?: string; derived?: SearchAudit; generic?: SearchAudit }
   candidates: { candidate_id: string; tag: string; desc: string; dir_path: string; scenes: string[]
     reason: string; source: CandidateSource; level: 'scene' | 'content' }[]

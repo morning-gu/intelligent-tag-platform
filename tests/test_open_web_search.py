@@ -46,13 +46,21 @@ def test_parallel_search_and_conflicts(monkeypatch, content_fixture):
                 )
             return response(tags=[dict(tag="A", desc="词", reason="理由")])
 
+    from tagplatform.capabilities.llm.timing import timing_audit
+
     monkeypatch.setattr(runner, "_client", lambda *args: Client())
-    job = start(content_fixture)
-    dropped = []
-    rows = job.collect(dropped)
+    with timing_audit() as timing:
+        job = start(content_fixture)
+        dropped = []
+        rows = job.collect(dropped)
     assert len(calls) == 10
     assert [(c.tag, c.level) for c in rows] == [("A", "content"), ("a", "content"), ("A!", "scene")]
     assert dropped[0]["kept"] == rows[0].candidate_id
+    assert "web_derived" in timing["stages_ms"] and "web_generic" in timing["stages_ms"]
+    assert any(c["stage"] == "web_derived" for c in timing["model_calls"])
+    assert any(c["stage"] == "web_generic" for c in timing["model_calls"])
+    assert job.audit["derived"]["elapsed_ms"] >= 0
+    assert job.audit["generic"]["elapsed_ms"] >= 0
 
 
 def response(**kwargs):

@@ -47,13 +47,28 @@ export function OpenGenerationAudit({
   const stages: Record<string, string> = {
     stage1: '一阶段生成',
     stage2: '二阶段生成',
+    web_derived: '衍生梗搜索',
+    web_generic: '通用热梗搜索',
+    web_bind: '通用热梗绑定',
     judge: '生产评分',
     clustering: '聚类',
     semantic_dedup: '语义判重',
     library: '库词对齐',
     independent_review: '独立评审',
   }
-  const elapsed = Object.entries({ ...audit.timing?.stages_ms, ...review?.timing?.stages_ms })
+  const webStagesMs: Record<string, number> = {}
+  if (audit.web_search.derived?.elapsed_ms != null) {
+    webStagesMs.web_derived = audit.web_search.derived.elapsed_ms
+  }
+  if (audit.web_search.generic?.elapsed_ms != null) {
+    webStagesMs.web_generic = audit.web_search.generic.elapsed_ms
+  }
+  const elapsed = Object.entries({
+    ...webStagesMs,
+    ...audit.timing?.stages_ms,
+    ...review?.timing?.stages_ms,
+  })
+  const filmReferences = audit.stage2.film_references ?? []
   const requests = [...(audit.timing?.model_calls ?? []), ...(review?.timing?.model_calls ?? [])]
   const formatTime = (ms: number) => (ms < 1000 ? ms + ' ms' : (ms / 1000).toFixed(2) + ' 秒')
 
@@ -131,6 +146,23 @@ export function OpenGenerationAudit({
                 : '—',
             }
           }),
+          {
+            label: '相似参考',
+            key: 'film_references',
+            span: { xs: 1, sm: 2, xl: 4 },
+            children:
+              filmReferences.length > 0
+                ? `${filmReferences.length} 部 · ${filmReferences
+                    .map((ref) => {
+                      const tagCount = Object.values(ref.tags_by_dir ?? {}).reduce(
+                        (sum, tags) => sum + tags.length,
+                        0,
+                      )
+                      return tagCount > 0 ? `《${ref.title}》（${tagCount} 个参考标签）` : `《${ref.title}》`
+                    })
+                    .join('、')}`
+                : '无（未启用或未命中）',
+          },
         ]}
       />
       {review?.error && <Alert type="error" title={review.error} />}
