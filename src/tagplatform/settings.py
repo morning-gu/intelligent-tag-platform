@@ -235,6 +235,8 @@ class Settings(BaseSettings):
     mtg_judge_temperature: float = 0.0
     # 开放任务显式开启且已配置所选后端密钥时使用这些搜索配置。
     mtg_web_memes_model: str = "deepseek-v4.1-flash"
+    mtg_web_derived_search_budget: int = Field(default=5, ge=1, le=20)
+    mtg_web_generic_search_budget: int = Field(default=5, ge=1, le=20)
     mtg_web_memes_search_budget: int = Field(default=DEFAULT_WEB_MEME_SEARCH_BUDGET, ge=1, le=20)
     mtg_web_memes_timeout: float = Field(default=180.0, gt=0)
     # 标签价值三方向权重（逗号分隔，顺序固定：内容呈现, 内容搜索, 内容推荐；
