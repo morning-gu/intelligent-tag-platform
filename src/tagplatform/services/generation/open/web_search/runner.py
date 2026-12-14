@@ -1,9 +1,11 @@
 """搜索与逐场生成并行，共享截止时间，各自隔离失败。"""
-from concurrent.futures import ThreadPoolExecutor
+
+from concurrent.futures import ThreadPoolExecutor, wait
 from copy import deepcopy
 from time import monotonic
 
 from tagplatform.capabilities.llm import OpenAIClient
+
 from . import derived, generic
 from .session import SearchSession
 
@@ -11,10 +13,16 @@ _POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="open-search")
 
 
 def _client(settings, llm):
-    return OpenAIClient(model=settings.mtg_web_memes_model, base_url_env=settings.llm_base_url_env,
-                        api_key_env=settings.llm_api_key_env, max_tokens=16000, temperature=0,
-                        max_retries=0, call_timeout=settings.mtg_web_memes_timeout,
-                        inflight_sem=getattr(llm, "inflight_sem", None))
+    return OpenAIClient(
+        model=settings.mtg_web_memes_model,
+        base_url_env=settings.llm_base_url_env,
+        api_key_env=settings.llm_api_key_env,
+        max_tokens=16000,
+        temperature=0,
+        max_retries=0,
+        call_timeout=settings.mtg_web_memes_timeout,
+        inflight_sem=getattr(llm, "inflight_sem", None),
+    )
 
 
 def _discover(fn, spec, settings, llm, deadline, audit, dirs):
@@ -45,28 +53,39 @@ class WebSearch:
             status = "no_movie_title"
         elif not keys[provider].strip():
             status = "unconfigured"
-        for name, fn, budget in (("derived", derived.discover, settings.mtg_web_derived_search_budget),
-                                 ("generic", generic.discover, settings.mtg_web_generic_search_budget)):
-            state = "no_directories" if name == "generic" and not dirs and status == "running" else status
+        for name, fn, budget in (
+            ("derived", derived.discover, settings.mtg_web_derived_search_budget),
+            ("generic", generic.discover, settings.mtg_web_generic_search_budget),
+        ):
+            state = (
+                "no_directories"
+                if name == "generic" and not dirs and status == "running"
+                else status
+            )
             audit = dict(status=state, budget=budget, submitted=0, trace={})
             self.audit[name] = audit
             if state == "running":
-                self.jobs[name] = _POOL.submit(_discover, fn, spec, settings, llm, self.deadline, audit, dirs)
+                self.jobs[name] = _POOL.submit(
+                    _discover, fn, spec, settings, llm, self.deadline, audit, dirs
+                )
 
     def collect(self, dropped):
-        rows = {}
-        for name, job in self.jobs.items():
-            report = self.audit[name]
-            try:
-                rows[name] = job.result(timeout=max(0, self.deadline - monotonic()))
-            except TimeoutError:
-                job.cancel()
-                self.audit[name] = dict(deepcopy(report), status="timeout")
-            except Exception as exc:
-                report.update(status="failed", error=type(exc).__name__)
+        if not self.jobs:
+            return []
+        done, _ = wait(self.jobs.values(), timeout=max(0, self.deadline - monotonic()))
+        collected = {"derived": [], "generic": []}
+        for name, task in self.jobs.items():
+            snapshot = deepcopy(self.audit[name])
+            self.audit[name] = snapshot
+            if task not in done or isinstance(task.exception(), TimeoutError):
+                task.cancel()
+                snapshot["status"] = "timeout"
+            elif error := task.exception():
+                snapshot.update(status="failed", error=type(error).__name__)
             else:
-                report["status"] = "completed"
-        return resolve_conflicts(rows.get("generic", []), rows.get("derived", []), dropped)
+                snapshot["status"] = "completed"
+                collected[name] = task.result()
+        return resolve_conflicts(collected["generic"], collected["derived"], dropped)
 
 
 def resolve_conflicts(common, private, dropped):
@@ -74,8 +93,16 @@ def resolve_conflicts(common, private, dropped):
     result = list(common)
     for item in private:
         if item.tag in kept:
-            dropped.append(dict(stage="web_search", candidate_id=item.candidate_id, source=item.source,
-                                tag=item.tag, kept=kept[item.tag], why="与已绑定通用热梗完全同名"))
+            dropped.append(
+                dict(
+                    stage="web_search",
+                    candidate_id=item.candidate_id,
+                    source=item.source,
+                    tag=item.tag,
+                    kept=kept[item.tag],
+                    why="与已绑定通用热梗完全同名",
+                )
+            )
         else:
             result.append(item)
     return result

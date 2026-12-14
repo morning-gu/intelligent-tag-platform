@@ -23,6 +23,7 @@ from tagplatform.schemas import ContentJSON
 from tagplatform.schemas.generation import OpenGenerationBatch
 
 if TYPE_CHECKING:
+    from tagplatform.services.generation.provenance import CandidateSource
     from tagplatform.services.generation.open.types import FilmReference
     from tagplatform.services.generation.open.prompt_samples import PromptSampleBatch
     from tagplatform.services.generation.trace import ProduceTrace
@@ -88,7 +89,7 @@ class ProducedTag:
       决定——content → asset_id、scene → scene_id、character → character_id。
     - `alias_name`：命中库内时模型给出的原词（同名时为空）。它将来写进
       `tag_define.aliases`，本期先随行保存，供入库预览用。
-    - `level` 记录开放标签源自全片或逐场请求，挂载按目标字段读取。
+    - `level` 在开放模式等于最终挂载范围。
     """
 
     origin: str  # "catalog" | "generated"
@@ -101,7 +102,7 @@ class ProducedTag:
     # 环节降级失败时保留的 producer 原值）
     confidence: float | None
     evidence: list[Evidence]
-    # 取证层级：film（全片）、scene（指定场景）、highlight（可从全片定位单个事件）。
+    # 取证层级：开放取最终挂载范围，闭环使用原有默认值。
     level: str = "film"
     # ---- v2 增量：目录归属与挂载点 ----
     dir_id: str | None = None
@@ -119,8 +120,7 @@ class ProducedTag:
     # 拒绝空值），Cver 核验材料拼「打分理由：」行（None 时省行）。
     # open 产出不填（置信度只对 closed 计算）。向后兼容：默认 None。
     applicability_reason: str | None = None
-    candidate_sources: list[str] = field(default_factory=list)
-    web_memes: list[dict] = field(default_factory=list)
+    candidate_sources: list[CandidateSource] = field(default_factory=list)
 
 
 @dataclass
@@ -158,7 +158,6 @@ class GenerationSpec:
     input_modalities: frozenset[str] | None = None
     # 开放评测可按目录提供相似影片标签，只用于全片生成。
     film_references: tuple[FilmReference, ...] = ()
-    film_reference_tags: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 class TagProducer(Protocol):
@@ -173,7 +172,7 @@ class TagProducer(Protocol):
       传空串，装配不渲染模板；False = 装配统一取本地模板常量渲染）——
       producer 声明需求、装配统一响应，调度侧零 if-else/getattr 探测；
     - `prompt_version`：口径版本字符串（任务表 TEXT 列留痕，如 closed
-      的 "1"、open 的 "mtg-v11-target-directory"），换算法时能区分历史结果。
+      的 "1"、open 的 "open-v1-rewrite"），换算法时能区分历史结果。
 
     Task 4 起后两者为协议成员：实现类漏声明在 `register_producer` 注册
     时即抛 TypeError（非调用时）——动态扩展承诺的护栏，漏实现成员不允许

@@ -1,32 +1,67 @@
-"""统一阶段请求用量、首条成功样本和计时。"""
+"""每次调用带有阶段、片内请求序号和样本采集上下文。"""
+
+from dataclasses import dataclass
+from time import perf_counter
+
 from tagplatform.capabilities.llm.timing import timed_complete
 from tagplatform.capabilities.llm.usage import accumulate_usage
 
+from .parse import parse_unified_tags, resolve_dir_path
+from .render import prefix, request
+
 
 def complete(spec, client, stage, messages, audit, *, attempt=0):
-    run_id = f"{spec.run_id}:{stage}:{audit.get('usage', {}).get('calls', 0)}"
-    response = timed_complete(client, messages, run_id, attempt=attempt)
-    accumulate_usage(audit.setdefault("usage", {}), response.usage)
-    if spec.prompt_samples:
-        spec.prompt_samples.capture(stage, lambda: {"system": messages[0]["content"]},
-                                    client, messages, run_id, response)
+    usage = audit.setdefault("usage", {})
+    rid = f"{spec.run_id}:{stage}:{usage.get('calls', 0)}"
+    response = timed_complete(client, messages, rid, attempt=attempt)
+    accumulate_usage(usage, response.usage)
     if not response.ok:
         raise RuntimeError(f"{stage} 请求失败：{response.raw}")
+    if spec.prompt_samples is not None:
+        spec.prompt_samples.capture(stage, client, messages, rid, response)
     return response.content or ""
 
 
-def generate(spec, client, stage, messages, audit, dirs, scenes):
-    from .parse import parse_unified_tags
-
-    record = {"directories": [d.dir_path for d in dirs], "scenes": [s.scene_id for s in scenes]}
-    audit.setdefault("requests", []).append(record)
-    raw = complete(spec, client, stage, messages, audit)
-    record["raw"] = raw
-    rows = parse_unified_tags(raw)
-    record["items"] = len(rows)
-    return rows
+def batches(rows, n):
+    for i in range(0, len(rows), n):
+        yield rows[i : i + n]
 
 
-def batched(items, size):
-    for start in range(0, len(items), size):
-        yield items[start:start + size]
+@dataclass
+class GenerationPass:
+    stage: str
+    system: str
+    spec: object
+    client: object
+    dirs: list
+    batch: object
+    modalities: frozenset
+    frames: dict
+    audit: dict
+
+    def proposals(self, scenes, heading, context=lambda dirs: ()):
+        parts = tuple(prefix(self.spec.content, scenes, self.modalities, self.frames, heading))
+        for dirs in batches(self.dirs, self.batch.directories):
+            messages = request(self.system, parts, dirs, context(dirs))
+            calls = self.audit.setdefault("requests", [])
+            record = dict(
+                scenes=[s.scene_id for s in scenes], directories=[d.dir_path for d in dirs]
+            )
+            calls.append(record)
+            start = perf_counter()
+            raw = complete(self.spec, self.client, self.stage, messages, self.audit)
+            record.update(elapsed_s=perf_counter() - start, raw=raw)
+            rows = parse_unified_tags(raw)
+            record["items"] = len(rows)
+            for offset, row in enumerate(rows):
+                cid = f"{self.stage}-{len(calls)}-{offset}"
+                d = resolve_dir_path(row.path, dirs)
+                if d is None:
+                    self.invalid(cid, row, "目录不在本批")
+                else:
+                    yield cid, d, row
+
+    def invalid(self, cid, row, why):
+        self.audit.setdefault("invalid_routes", []).append(
+            dict(candidate_id=cid, tag=row.tag, dir=row.path, scenes=row.scenes, why=why)
+        )

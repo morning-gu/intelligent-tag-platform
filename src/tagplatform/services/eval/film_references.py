@@ -71,32 +71,6 @@ def select_reference_neighbors(
             for asset_id, ranked in rankings.items()}
 
 
-def collect_film_reference_tags(
-    neighbors: dict[str, list[tuple[str, float]]], gt_path: Path, library: TagLibrary,
-    *, min_relevance: float = 0.8,
-) -> dict[str, dict[str, tuple[str, ...]]]:
-    """按标签 ID 去重后按目录归组。留出片的 GT 不参与任何目标片的参考。"""
-    gt = load_gt_file(str(gt_path))
-    holdout_ids = neighbors.keys()
-    result = {}
-    for asset_id, matches in neighbors.items():
-        seen: set[str] = set()
-        by_dir: dict[str, list[str]] = defaultdict(list)
-        for neighbor_id, _ in matches:
-            if neighbor_id in holdout_ids:
-                raise ValueError(f"留出影片 {neighbor_id} 被用作参考")
-            scores = gt.get(neighbor_id, {})
-            for tag_id, score in sorted(scores.items(), key=lambda item: (-item[1], item[0])):
-                if score > min_relevance and tag_id not in seen:
-                    tag = library.tag(tag_id)
-                    if tag is None:
-                        raise ValueError(f"GT 标签 ID {tag_id} 不在参考标签词典中")
-                    by_dir[tag.dir_id].append(tag.tag_name)
-                    seen.add(tag_id)
-        result[asset_id] = {dir_id: tuple(tags) for dir_id, tags in by_dir.items()}
-    return result
-
-
 def collect_film_references(
     neighbors: dict[str, list[tuple[str, float]]],
     reader: DatasetReader,

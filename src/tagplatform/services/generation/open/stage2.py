@@ -1,13 +1,13 @@
-"""限定本批目录的全片综合。"""
-from collections import Counter
+"""跨场景候选必须有至少两个有效场景。"""
+
+from collections import defaultdict
 from dataclasses import asdict
 from time import perf_counter
 
 from tagplatform.capabilities.prompts.open_generation import STAGE2_GENERATION_PROMPT
-from .calls import batched, generate
-from .parse import resolve_dir_path
-from .render import (prefix, generation_messages, render_directories, render_stage1_candidates_for_batch,
-                     render_film_references_for_batch)
+
+from .calls import GenerationPass
+from .render import stage2_context
 from .types import OpenCandidate
 
 FILM_REQUEST_LIMIT = 5
@@ -16,37 +16,50 @@ FILM_REQUEST_LIMIT = 5
 def run_stage2(spec, client, dirs, batch, modalities, frames, first, audit):
     start = perf_counter()
     scenes = spec.content.content.scenes
-    audit.update(items=0, requests=[], invalid_routes=[], film_references=[asdict(r) for r in spec.film_references])
+    audit.update(items=0, film_references=[asdict(r) for r in spec.film_references])
     if len(scenes) < 2 or not dirs:
         return []
-    parts = prefix(spec.content, scenes, modalities, frames, "全片场景材料")
-    allowed = {s.scene_id for s in scenes}
-    system = STAGE2_GENERATION_PROMPT.replace("{max_tags}", str(FILM_REQUEST_LIMIT))
-    result = {}
-    counts = Counter()
-    seq = 0
-    for targets in batched(dirs, batch.directories):
-        messages = generation_messages(system, parts, render_directories(targets),
-                                       render_stage1_candidates_for_batch(first, targets),
-                                       render_film_references_for_batch(spec.film_references, targets))
-        for row in generate(spec, client, "stage2", messages, audit, targets, scenes):
-            seq += 1
-            cid = f"s2-{seq}"
-            d = resolve_dir_path(row["dir"], targets)
-            ids = tuple(s for s in row["scenes"] if s in allowed)
-            if not d or len(ids) < 2:
-                audit["invalid_routes"].append(dict(row, candidate_id=cid))
-                continue
-            key = (d.dir_id, row["tag"])
-            if key in result:
-                audit.setdefault("merges", []).append(dict(kept=result[key].candidate_id,
-                                                            members=[result[key].candidate_id, cid]))
-                continue
-            if counts[d.dir_id] >= FILM_REQUEST_LIMIT:
-                audit.setdefault("truncated", []).append(cid)
-                continue
-            counts[d.dir_id] += 1
-            result[key] = OpenCandidate(cid, row["tag"], row["desc"], d.dir_id, d.dir_path,
-                                        d.description, ids, row["reason"], "stage2")
-    audit.update(items=len(result), elapsed_s=perf_counter()-start)
-    return list(result.values())
+    task = GenerationPass(
+        "stage2",
+        STAGE2_GENERATION_PROMPT.replace("{max_tags}", str(FILM_REQUEST_LIMIT)),
+        spec,
+        client,
+        dirs,
+        batch,
+        modalities,
+        frames,
+        audit,
+    )
+    valid = {s.scene_id for s in scenes}
+    slots = defaultdict(dict)
+
+    def context(targets):
+        return stage2_context(targets, first, spec.film_references)
+
+    for cid, d, row in task.proposals(scenes, "全片场景材料", context):
+        ids = tuple(filter(valid.__contains__, row.scenes))
+        if len(ids) < 2:
+            task.invalid(cid, row, "全片候选缺少两个不同场景")
+            continue
+        group = slots[d.dir_id]
+        if row.tag in group:
+            kept = group[row.tag].candidate_id
+            audit.setdefault("merges", []).append(dict(kept=kept, members=[kept, cid]))
+        elif len(group) >= FILM_REQUEST_LIMIT:
+            audit.setdefault("truncated", []).append(cid)
+        else:
+            group[row.tag] = OpenCandidate(
+                cid,
+                row.tag,
+                row.desc,
+                d.dir_id,
+                d.dir_path,
+                d.description,
+                ids,
+                row.reason,
+                "stage2",
+                "content",
+            )
+    result = [c for group in slots.values() for c in group.values()]
+    audit.update(items=len(result), elapsed_s=perf_counter() - start)
+    return result

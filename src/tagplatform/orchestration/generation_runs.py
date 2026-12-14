@@ -36,7 +36,7 @@ from tagplatform.schemas.generation import OpenGenerationBatch
 from tagplatform.services.content.dataset import DatasetReader
 from tagplatform.services.eval.open_report import summarize_open_judge
 from tagplatform.services.generation import GenerationPolicy, list_producers
-from tagplatform.services.generation.open.mtg.prompts import ALL_MODALITIES, render_scene
+from tagplatform.services.content.rendering import ALL_MODALITIES, render_scene
 from tagplatform.services.generation.results import produced_tag_from_dict
 from tagplatform.services.tags.library import try_load_library
 from tagplatform.services.runs.protocol import (
@@ -151,7 +151,7 @@ class GenerationRunResultOut(BaseModel):
     generation_reason: str | None = None
     evidence_scores: dict[str, int] | None = None
     candidate_sources: list[str] = []
-    web_memes: list[dict] = []
+    candidate_id: str | None = None
 
 
 # files 端点白名单：三件套 + 报告名（静态）；llm_raw/<asset>.json 与
@@ -161,7 +161,7 @@ _FILE_WHITELIST = ("report.json", "report.md", "meta.json",
                    "progress.jsonl", "results.json")
 #: llm_raw 文件名（资产 id 段）的安全形态（口径同执行器写侧守卫）
 _LLM_RAW_NAME_RE = re.compile(r"^llm_raw/[A-Za-z0-9_-]{1,64}\.json$")
-#: audit 报告文件名的安全形态（closed 置信度 MD / mtg 审计 JSON——
+#: audit 报告文件名的安全形态（closed 置信度 MD / 开放生成审计 JSON——
 #: 文件段不含路径分隔符，穿越由 resolve_run_file 兜底拦）
 _AUDIT_NAME_RE = re.compile(r"^audit/[^/\\]+\.(json|md)$")
 #: 详情端点 progress 尾部行数（全量增量行在 progress.jsonl 文件）
@@ -447,16 +447,9 @@ def _closed_run_scene_text(run_dir: Path, meta: dict) -> dict[str, dict[str, str
 
 
 def _read_open_run_audit(run_dir: Path, meta: dict) -> dict[str, dict] | None:
-    """open run 的 mtg 审计：`run_dir/audit/` 下**按资产分文件**聚合。
+    """只聚合当前版本、属于本次运行且与文件名一致的逐片审计。"""
+    from tagplatform.services.generation.open import OPEN_PIPELINE_VERSION
 
-    Task 7 修复（控制者裁决）：mtg 管线按 spec 资产维度命名审计文件
-    （`audit/<asset_id>.json`，同 run 逐资产独立），本函数扫描目录聚合
-    成 `{asset_id: 审计}` 字典。原 `_read_open_task_audit`（orchestration/
-    tasks）语义等价迁移：每文件 mtime 须不早于 meta.started_at（防手写/
-    搬移的陈旧文件——run 目录新建即空）；内容须为 dict 且
-    `audit.asset_id` 与文件名一致。坏文件逐个跳过（不 500），全空 → None
-    （详情照常返回，不带 audit 键）。
-    """
     if meta.get("mode") != "open" or meta.get("status") not in ("succeeded",
                                                                 "failed"):
         return None
@@ -484,6 +477,7 @@ def _read_open_run_audit(run_dir: Path, meta: dict) -> dict[str, dict] | None:
         except (OSError, ValueError):
             continue
         if (isinstance(audit, dict)
+                and audit.get("version") == OPEN_PIPELINE_VERSION
                 and audit.get("asset_id") == path.stem):
             audits[path.stem] = audit
     return audits or None
@@ -601,7 +595,9 @@ def get_run_results(run_id: str,
         asset_id, asset_name, tag = produced_tag_from_dict(row)
         dir_name: str | None = None
         dir_path: str | None = None
-        if tag.dir_id:
+        if "web_derived" in tag.candidate_sources:
+            dir_name = dir_path = "热梗"
+        elif tag.dir_id:
             if library is not None:
                 directory = library.directory(tag.dir_id)
                 if directory is not None:
@@ -629,7 +625,7 @@ def get_run_results(run_id: str,
                 generation_reason=tag.generation_reason,
                 evidence_scores=tag.evidence_scores,
                 candidate_sources=list(tag.candidate_sources),
-                web_memes=[dict(item) for item in tag.web_memes],
+                candidate_id=row.get("candidate_id"),
             ))
         except ValidationError:
             continue  # 行级容错：坏行跳过，不让单个畸形行打 500

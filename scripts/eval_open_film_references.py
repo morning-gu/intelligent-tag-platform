@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from dataclasses import asdict, replace
 import math
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from tagplatform.capabilities.embed.embedding import LocalEmbedder, build_embedd
 from tagplatform.capabilities.llm.client import make_llm_client
 from tagplatform.services.content.dataset import DatasetReader
 from tagplatform.services.eval.film_references import (
-    collect_film_reference_tags, rank_reference_movies, select_reference_neighbors,
+    collect_film_references, rank_reference_movies, select_reference_neighbors,
     split_reference_movies,
 )
 from tagplatform.services.eval.open_service import OpenEvalService
@@ -77,16 +78,16 @@ def run(args: argparse.Namespace) -> int:
     library = library_from_xlsx(xlsx.read_bytes())
     directories = [directory for directory in library.open_generation_dirs(options["policy"].dir_ids)
                    if library.scope_of(directory.dir_id) == SCOPE_CONTENT]
-    dir_ids = {directory.dir_id for directory in directories}
-    references = {
-        asset_id: {key: tags for key, tags in by_dir.items() if key in dir_ids}
-        for asset_id, by_dir in collect_film_reference_tags(neighbors, gt_path, library).items()
-    }
+    references = collect_film_references(neighbors, DatasetReader(root), gt_path, library)
+    allowed = {d.dir_id for d in directories}
+    references = {tt: tuple(replace(ref, tags_by_dir=groups) for ref in refs
+                            if (groups := {k:v for k,v in ref.tags_by_dir.items() if k in allowed}))
+                  for tt,refs in references.items()}
     settings = get_settings()
     service = OpenEvalService(make_llm_client(settings), build_embedder(settings), settings)
     run_id = service.start(
         request.movies.model_dump(), dataset_root=str(root), library=library, **options,
-        film_reference_tags=references, wait=True,
+        film_references=references, wait=True,
     )
     run_dir = Path(settings.open_eval_output_root) / run_id
     _write_json(run_dir / "film_references.json", {
@@ -95,7 +96,7 @@ def run(args: argparse.Namespace) -> int:
         "min_similarity": args.min_similarity, "top_k": args.top_k, "min_relevance": 0.8,
         "holdout_ids": holdout, "reference_ids": data["reference_ids"], "matches": neighbors,
         "directories": {directory.dir_id: library.path_of(directory.dir_id) for directory in directories},
-        "reference_tags": references,
+        "film_references": {k: [asdict(r) for r in refs] for k, refs in references.items()},
     })
     status = json.loads((run_dir / "meta.json").read_text(encoding="utf-8"))["status"]
     print(f"开放评测 {status}，产物目录 {run_dir.resolve()}")

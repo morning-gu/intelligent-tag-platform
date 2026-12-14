@@ -8,9 +8,10 @@ import numpy as np
 import pytest
 
 from tagplatform.services.eval.film_references import (
-    collect_film_reference_tags, rank_reference_movies, select_reference_neighbors,
+    collect_film_references, rank_reference_movies, select_reference_neighbors,
     split_reference_movies,
 )
+from tagplatform.services.generation.open.types import FilmReference
 from tagplatform.services.tags.library import TagDef, TagLibrary
 
 
@@ -43,7 +44,7 @@ def test_split_and_rank_use_only_full_film_summaries(content_fixture):
     }
 
 
-def test_collect_gt_uses_strict_threshold_and_only_deduplicates_ids(tmp_path):
+def test_collect_gt_uses_strict_threshold_and_only_deduplicates_ids(tmp_path,content_fixture):
     gt = tmp_path / "qr1-scores.csv"
     gt.write_text(
         "movieId,tagId,relevance\n"
@@ -59,12 +60,14 @@ def test_collect_gt_uses_strict_threshold_and_only_deduplicates_ids(tmp_path):
         TagDef("5", "mood", "疑惧"), TagDef("6", "theme", "阴谋"),
     ])
     matches = {"test": [("first", 0.89), ("second", 0.87), ("third", 0.86)], "empty": []}
-    assert collect_film_reference_tags(matches, gt, library) == {
-        "test": {"mood": ("悬疑", "悬疑氛围", "紧张", "压迫", "疑惧"), "theme": ("阴谋",)},
-        "empty": {},
-    }
-    with pytest.raises(ValueError, match="留出影片"):
-        collect_film_reference_tags({"test": [("test", 1.0)]}, gt, library)
+    reader = Mock()
+    reader.load.return_value = content_fixture
+    result = collect_film_references(matches,reader,gt,library)
+    assert [r.asset_id for r in result["test"]] == ["first","second","third"]
+    assert result["test"][1].tags_by_dir == {"mood":("悬疑","疑惧")}
+    assert not result["empty"]
+    with pytest.raises(ValueError,match="留出影片"):
+        collect_film_references({"test":[("test",1.0)]},reader,gt,library)
 
 
 def test_open_eval_only_passes_reference_tags_to_the_matching_film_request(tmp_path, content_fixture):
@@ -104,17 +107,20 @@ def test_open_eval_only_passes_reference_tags_to_the_matching_film_request(tmp_p
     run_id = service.start(
         {"mode": "custom", "ids": ["first", "second"]}, dataset_root=str(root),
         library=library, concurrency=1, wait=True,
-        film_reference_tags={"first": {"theme": ("相似片标签",)}},
+        film_references={"first": (FilmReference("src","参考","梗概",0.9,{"theme": ("相似片标签",)}),)},
     )
     assert service.get(run_id).status == "succeeded"
     assert any(":judge" in call for call in model.requests)
     assert [call for call, text in model.requests.items() if "相似片标签" in text] == [
-        f"{run_id}:first:film-dir-001",
+        f"{run_id}:first:stage2:0",
     ]
 
 
 @pytest.mark.parametrize("use_config", [False, True])
-def test_reference_cli_preserves_task_scope_and_options(tmp_path, monkeypatch, use_config):
+def test_reference_cli_preserves_task_scope_and_options(tmp_path, monkeypatch, use_config,content_fixture):
+    path=tmp_path/"data/source/content.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(content_fixture.model_dump_json(),encoding="utf8")
     from scripts import eval_open_film_references as cli
     from tagplatform.services.eval.open_service import DEFAULT_CONCURRENCY
     from tagplatform.services.tags.library_xlsx import library_from_xlsx
@@ -161,7 +167,7 @@ def test_reference_cli_preserves_task_scope_and_options(tmp_path, monkeypatch, u
     expected_references = {theme.dir_id: (first_tag.tag_name,)}
     if not use_config:
         expected_references[mood.dir_id] = (second_tag.tag_name,)
-    assert kwargs["film_reference_tags"] == {"target": expected_references}
+    assert kwargs["film_references"]["target"][0].tags_by_dir == expected_references
     policy = kwargs["policy"]
     assert policy.dir_ids == ([theme.dir_id] if use_config else [])
     assert policy.min_confidence == (0.85 if use_config else 0.7)

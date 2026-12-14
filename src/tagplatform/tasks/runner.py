@@ -48,7 +48,7 @@ from tagplatform.services.generation.filtering import (
     run_filter_chain,
 )
 from tagplatform.services.generation.open.prompt_samples import PromptSampleBatch
-from tagplatform.services.generation.results import produced_tag_to_dict
+from tagplatform.services.generation.results import mount_key, produced_tag_to_dict
 from tagplatform.services.generation.trace import ProduceTrace
 from tagplatform.services.runs.protocol import (
     AUDIT_DIRNAME,
@@ -157,7 +157,7 @@ class TaskExecutor:
            （`library=快照`，R1）——库读取一次性发生在 run 起点；
         2. **核心**（零 DB）：逐资产 `build_spec`（`GenerationSpec.task_id`
            填 run_id——任务 id 概念退役，spec 身份即 run）→ `produce`
-           （open 的 mtg 审计与 closed 的置信度报告都写 `run_dir/audit/`）
+           （open 的生成审计与 closed 的置信度报告都写 `run_dir/audit/`）
            → 过滤责任链（占位环节透传）→ progress.jsonl 追加一行 +
            llm_raw/<asset_id>.json（closed 漏斗原始输出，按资产分文件）；
         3. **落盘**：`write_results`（正典一次性原子写）。资产级
@@ -252,7 +252,7 @@ class TaskExecutor:
 
         返回该资产的 results.json 行（asset_id/asset_name 随行自描述）。
         侧产物落盘：progress 行由调用方追加；llm_raw/<asset_id>.json 与
-        audit/ 报告在本段内落（closed 的置信度 MD、open 的 mtg 审计都进
+        audit/ 报告在本段内落（closed 的置信度 MD、open 的生成审计都进
         `run_dir/audit/`——T2 停靠项：不再落 output_root/generation/audit
         兜底目录）。trace 仅 closed 采集（open/websearch 忽略）。
         """
@@ -264,10 +264,11 @@ class TaskExecutor:
         trace = ProduceTrace()
         websearch_audit: dict = {}
         mode = context.producer.mode
+        mount_ids = {}
         if mode == "open":
             tags = context.producer.produce(
                 spec, self._llm, self._embedder,
-                settings=self._settings, report_dir=run_dir / AUDIT_DIRNAME)
+                settings=self._settings, report_dir=run_dir / AUDIT_DIRNAME, mount_ids=mount_ids)
         elif mode == "websearch":
             tags = context.producer.produce(spec, self._llm, self._embedder,
                                             trace=trace,
@@ -311,7 +312,7 @@ class TaskExecutor:
         elif mode == "websearch" and websearch_audit:
             _write_audit_json(run_dir, asset_id, websearch_audit)
         return [produced_tag_to_dict(tag, asset_id=asset_id,
-                                     asset_name=asset_name) for tag in tags]
+                                     asset_name=asset_name, candidate_id=mount_ids.get(mount_key(tag))) for tag in tags]
 
 
 def _write_audit_json(run_dir: Path, asset_id: str, payload: dict) -> None:

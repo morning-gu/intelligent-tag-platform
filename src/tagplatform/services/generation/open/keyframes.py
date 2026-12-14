@@ -1,30 +1,35 @@
-"""按场景轮转分配关键帧预算。"""
-from pathlib import Path
+"""按轮次选择关键帧，再按影片场景顺序输出多模态材料。"""
 
-from tagplatform.schemas import ContentJSON
-from tagplatform.services.content.frames import encode_image, keyframe_parts, read_scene_frames
+from itertools import islice
+
+from tagplatform.services.content.frames import (
+    encode_image,
+    keyframe_parts,
+    read_scene_frames,
+)
 
 
-def plan_scene_frames(content: ContentJSON, asset_dir: Path | None,
-                      per_scene: int = 2, max_frames: int = 24) -> dict[str, tuple[Path, ...]]:
+def plan_scene_frames(content, asset_dir, per_scene=2, max_frames=24):
     files = read_scene_frames(asset_dir)
-    plans = {}
-    for i in range(per_scene):
-        for scene in content.content.scenes:
-            if max_frames <= 0:
-                return plans
-            sid = scene.scene_id
-            frames = files.get(sid, ())
-            if i < len(frames):
-                plans[sid] = frames[:i + 1]
-                max_frames -= 1
-    return plans
+    ordered = [
+        (s.scene_id, files[s.scene_id][: max(0, per_scene)])
+        for s in content.content.scenes
+        if s.scene_id in files
+    ]
+    rounds = ((sid, paths[i]) for i in range(per_scene) for sid, paths in ordered if i < len(paths))
+    picked = {}
+    for sid, path in islice(rounds, max(0, max_frames)):
+        picked.setdefault(sid, []).append(path)
+    return {sid: tuple(paths) for sid, paths in picked.items()}
 
 
-def film_frame_parts(content: ContentJSON, frames_by_scene: dict[str, tuple[Path, ...]]) -> list[dict]:
-    parts = []
-    for scene in content.content.scenes:
-        frames = frames_by_scene.get(scene.scene_id, ())
-        for i, path in enumerate(frames, 1):
-            parts.extend(keyframe_parts(scene.scene_id, i, len(frames), encode_image(path)))
-    return parts
+def scene_parts(sid, frames_by_scene):
+    paths = frames_by_scene.get(sid, ())
+    for i, image in enumerate(paths, start=1):
+        yield from keyframe_parts(sid, i, len(paths), encode_image(image))
+
+
+def film_frame_parts(content, frames_by_scene):
+    return [
+        part for s in content.content.scenes for part in scene_parts(s.scene_id, frames_by_scene)
+    ]

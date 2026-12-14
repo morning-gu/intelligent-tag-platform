@@ -3,19 +3,30 @@ import json
 import pytest
 
 from tagplatform.services.tags.open_scoring import (
-    ScoringItem, batch_by_unique_tag, build_open_scoring_messages, parse_reviews,
+    ScoringItem,
+    batch_by_unique_tag,
+    build_open_scoring_messages,
+    parse_reviews,
 )
 
 ITEM = ScoringItem("internal", "短词", "释义", "content", "方向/路径", "定义")
 IDS = {"s_01", "s_010", "s_2"}
 
 
-def review(tag="短词", relevance=4, semantics=4, values=(4, 3, 2), ids=("s_2",), reason="见s_01和s_010"):
-    return dict(tag=tag, relevance=dict(score=relevance, reason=reason),
-                semantics=dict(score=semantics, reason="依据"),
-                value_scores={d: dict(score=v, reason="理由") for d, v in
-                              zip(("presentation", "search", "recommendation"), values)},
-                confidence=0.9, evidence_scene_ids=ids)
+def review(
+    tag="短词", relevance=4, semantics=4, values=(4, 3, 2), ids=("s_2",), reason="见s_01和s_010"
+):
+    return dict(
+        tag=tag,
+        relevance=dict(score=relevance, reason=reason),
+        semantics=dict(score=semantics, reason="依据"),
+        value_scores={
+            d: dict(score=v, reason="理由")
+            for d, v in zip(("presentation", "search", "recommendation"), values)
+        },
+        confidence=0.9,
+        evidence_scene_ids=ids,
+    )
 
 
 def parse(*rows, items=(ITEM,)):
@@ -27,8 +38,11 @@ def test_evidence_and_mapping():
     dup = ScoringItem("three", "短 词", "释义", "scene", None, None)
     assert batch_by_unique_tag([ITEM, dup, other], lambda i: i.tag) == [[ITEM, other], [dup]]
     assert "internal" not in str(build_open_scoring_messages("材料", [ITEM]))
-    result = parse(review(other.tag, ids=[], reason="s_010 s_012 s_01-extra"),
-                   review(ids=["xx", "s_2", "s_010", "s_2"]), items=[ITEM, other])
+    result = parse(
+        review(other.tag, ids=[], reason="s_010 s_012 s_01-extra"),
+        review(ids=["xx", "s_2", "s_010", "s_2"]),
+        items=[ITEM, other],
+    )
     assert result["internal"].evidence_scene_ids == ("s_2", "s_010", "s_01")
     assert result["two"].evidence_scene_ids == ("s_010",)
     assert result["two"].score_pass
@@ -36,12 +50,19 @@ def test_evidence_and_mapping():
     assert not parse(review(), review())
 
 
-@pytest.mark.parametrize("kw, expected", [
-    ({}, True), (dict(relevance=3), False), (dict(semantics=3), False),
-    (dict(values=(4, 1, 1)), False), (dict(values=(3, 3, 3)), False),
-    (dict(reason="仅s_2"), False), (dict(relevance=None), None),
-    (dict(semantics=5, relevance=5.0, values=(5, 5, 5)), True),
-])
+@pytest.mark.parametrize(
+    "kw, expected",
+    [
+        ({}, True),
+        (dict(relevance=3), False),
+        (dict(semantics=3), False),
+        (dict(values=(4, 1, 1)), False),
+        (dict(values=(3, 3, 3)), False),
+        (dict(reason="仅s_2"), False),
+        (dict(relevance=None), None),
+        (dict(semantics=5, relevance=5.0, values=(5, 5, 5)), True),
+    ],
+)
 def test_decision(kw, expected):
     assert parse(review(**kw))["internal"].score_pass is expected
 
@@ -57,3 +78,74 @@ def test_missing_definition():
     for score in [1, 2, 3, 4, 5]:
         verdict = parse(review(semantics=score), items=[item])["id"]
         assert verdict.semantics == (score if score < 3 else None)
+
+
+@pytest.mark.parametrize("independent", [True, False])
+def test_blind_protocol_recovery(content_fixture, independent):
+    import re
+    from types import SimpleNamespace
+
+    from tagplatform.capabilities.llm.client import LLMResponse
+    from tagplatform.services.content.rendering import FilmMaterial
+    from tagplatform.services.eval.open_review import review_movie_tags
+    from tagplatform.services.generation.open.judge import judge_candidates
+    from tagplatform.services.generation.open.types import OpenCandidate
+
+    film = content_fixture
+    film.content.scenes = [
+        film.content.scenes[0].model_copy(update={"scene_id": sid}) for sid in sorted(IDS)
+    ]
+    names = ["重名", "次词", "漏判", "重名", "孤证"]
+    calls = []
+
+    class Client:
+        def complete(self, messages, run_id):
+            assert all(word not in str(messages) for word in ["机密", "web_generic", "上次评分"])
+            tags = re.findall(r"^- 标签：(.+)$", messages[-1]["content"], re.M)
+            assert len(set(tags)) == len(tags)
+            calls.append(tags)
+            rows = []
+            for name in reversed(tags):
+                if len(calls) == 1 and name == "漏判":
+                    continue
+                ids = ["invalid", "s_2", "s_2", "s_010"] if name == "次词" else []
+                reason = "s_010 s_012" if name == "孤证" else "s_01和s_010"
+                rows.append(review(name, ids=ids, reason=reason))
+            return LLMResponse(json.dumps(dict(reviews=rows)), {}, {}, True)
+
+    if independent:
+        data = [
+            dict(
+                name=t,
+                desc="词义",
+                target_type="content",
+                judge_reference="上次评分",
+                reason="机密",
+                scenes=list(IDS),
+            )
+            for t in names
+        ]
+        result = review_movie_tags(Client(), film, data, run_id="r", modalities={"script"})
+        output = [(v["pass"], tuple(v["evidence_scene_ids"])) for v in result]
+    else:
+        spec = SimpleNamespace(run_id="r", prompt_samples=None)
+        data = [
+            OpenCandidate(
+                str(i), t, "词义", "机密", "方向", "定义", tuple(IDS), "机密", "web_generic"
+            )
+            for i, t in enumerate(names)
+        ]
+        material = FilmMaterial.build(film, {"script"}, None)
+        result = judge_candidates(spec, Client(), data, material, (0.3, 0.4, 0.3), {})
+        output = [
+            (result[str(i)].score_pass, result[str(i)].evidence_scene_ids)
+            for i in range(len(names))
+        ]
+    assert ["漏判"] in calls and sum("孤证" in c for c in calls) == 1
+    assert output == [
+        (True, ("s_01", "s_010")),
+        (True, ("s_2", "s_010", "s_01")),
+        (True, ("s_01", "s_010")),
+        (True, ("s_01", "s_010")),
+        (False, ("s_010",)),
+    ]

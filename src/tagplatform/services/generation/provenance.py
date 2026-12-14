@@ -1,22 +1,29 @@
-"""开放标签候选来源及可追溯网页证据。"""
+"""候选来源是独立热梗唯一的身份依据。"""
+
 from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
-from tagplatform.services.generation.movie_memes import Candidate
-
-CandidateSource = Literal["scene", "film", "web"]
+CandidateSource = Literal["stage1", "stage2", "web_derived", "web_generic"]
 
 
 class CandidateProvenance(BaseModel):
-    candidate_sources: list[CandidateSource] = Field(default_factory=list, exclude_if=lambda value: not value)
-    web_memes: list[Candidate] = Field(default_factory=list, exclude_if=lambda value: not value)
+    candidate_sources: list[CandidateSource] = Field(default_factory=list)
+
+    @property
+    def is_derived_meme(self):
+        return "web_derived" in self.candidate_sources
 
     @classmethod
-    def from_storage(cls, raw: str | None) -> "CandidateProvenance":
-        if raw:
-            try:
-                return cls.model_validate_json(raw)
-            except ValidationError:
-                pass
-        return cls()
+    def from_storage(cls, raw: str | None):
+        try:
+            return cls.model_validate_json(raw or "{}")
+        except ValidationError:
+            return cls()
+
+
+def is_derived_meme_row(row):
+    return (
+        row.origin == "open"
+        and CandidateProvenance.from_storage(row.candidate_provenance_json).is_derived_meme
+    )

@@ -118,11 +118,10 @@ def test_review_client_shares_main_semaphore():
 
 
 def test_stage_clients_share_main_semaphore():
-    from tagplatform.services.generation.open.mtg.pipeline import (
-        _make_judge_client, _make_verify_client)
+    from tagplatform.services.generation.open.pipeline import stage_client
     from tagplatform.settings import Settings
     settings = Settings(use_mock_llm=False)
     main = OpenAIClient(model="m",
                         inflight_sem=threading.BoundedSemaphore(4))
-    assert _make_judge_client(settings, main).inflight_sem is main.inflight_sem
-    assert _make_verify_client(settings, main).inflight_sem is main.inflight_sem
+    assert stage_client(settings, main).inflight_sem is main.inflight_sem
+    assert stage_client(settings, main, verify=True).inflight_sem is main.inflight_sem

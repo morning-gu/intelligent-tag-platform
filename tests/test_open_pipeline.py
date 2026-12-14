@@ -1,0 +1,219 @@
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from tagplatform.capabilities.embed.embedding import MockEmbedder
+from tagplatform.capabilities.llm.mock import MockLLMClient
+from tagplatform.services.eval.open_review import review_movie_tags
+from tagplatform.services.generation.base import GenerationPolicy, GenerationSpec
+from tagplatform.services.generation.open import clustering, pipeline
+from tagplatform.services.generation.open.mount import mount
+from tagplatform.services.generation.open.types import (
+    AlignmentResult,
+    OpenCandidate,
+    PipelineAudit,
+)
+from tagplatform.services.tags.library import DIR_DYNAMIC, Directory, TagDef, TagLibrary
+from tagplatform.settings import Settings
+
+
+def candidate(key, name, source, level="content"):
+    private = source == "web_derived"
+    return OpenCandidate(
+        key,
+        name,
+        "词义",
+        None if private else "secret",
+        "热梗" if private else "主题",
+        "定义",
+        ("scene_001",),
+        "生成侧提示",
+        source,
+        level,
+    )
+
+
+def make_spec(film, quota=10):
+    film.content.scenes.append(film.content.scenes[0].model_copy(update={"scene_id": "second"}))
+    lib = TagLibrary(
+        [Directory("secret", "主题", DIR_DYNAMIC)],
+        [TagDef("hit", "secret", "片名梗", description="库义")],
+    )
+    return GenerationSpec(
+        "task", "asset", film, GenerationPolicy(max_tags_per_dir=quota), "", "run", library=lib
+    )
+
+
+@pytest.mark.parametrize(
+    "method",
+    [clustering.kmeans, clustering.agglomerative_cosine_average, clustering.hdbscan_cosine],
+)
+def test_representatives(method):
+    rows = [candidate(str(i), str(i), "stage1", "scene") for i in range(6)]
+    rows.append(candidate("film", "全片", "stage2"))
+    audit, dropped = {}, []
+    vectors = SimpleNamespace(embed=lambda names, role: [[1, 0]] * 3 + [[0, 1]] * 3)
+    selected, cache = clustering.select_representatives(rows, vectors, 6, 1, audit, dropped, method)
+    assert [r.candidate_id for r in selected] == ["0", "3", "film"]
+    assert len(cache) == 6 and len(dropped) == 4
+    selected, _ = clustering.select_representatives(
+        rows[:2] + rows[-1:], MockEmbedder(), 6, 1, audit, dropped, method
+    )
+    assert selected == rows[-1:]
+    if method is clustering.hdbscan_cosine:
+        assert len(audit["clusters"]) == 2 and all(c["noise"] for c in audit["clusters"])
+
+
+def test_replacement_and_limits(content_fixture):
+    spec = make_spec(content_fixture, quota=1)
+    common = [
+        candidate("a", "原词", "stage2"),
+        candidate("b", "别名", "web_generic"),
+        candidate("c", "超额", "stage1"),
+    ]
+    private = [
+        candidate("d", "片名梗", "web_derived", "scene"),
+        candidate("e", "片名梗！", "web_derived", "scene"),
+        candidate("f", "超额", "web_derived"),
+    ]
+    rows = common + private
+    hit = AlignmentResult("suspect", 0.9, "hit", "片名梗", "secret", True)
+    verdicts = {
+        r.candidate_id: SimpleNamespace(
+            value=5 - i * 0.1,
+            relevance=5,
+            evidence_scene_ids=("second", spec.content.content.scenes[0].scene_id),
+            confidence=0.9,
+            relevance_reason="取证",
+        )
+        for i, r in enumerate(rows)
+    }
+    audit = PipelineAudit("a", "t", "m", "j", library=dict(size=1, truncated=[]))
+    output = mount(
+        spec,
+        common,
+        private,
+        verdicts,
+        dict(a=hit, b=hit, c=AlignmentResult("new", 0)),
+        {r.candidate_id: [r.source] for r in rows},
+        audit,
+    )
+    assert [t.tag_name for t in output] == ["片名梗", "片名梗！", "超额"]
+    assert output[0].candidate_sources == ["stage2", "web_generic"]
+    assert output[1].target_id == "second" and output[1].dir_id is None
+    assert output[2].candidate_description == "词义"
+    assert audit.library["truncated"] == ["c"]
+    assert audit.dropped[-1]["kept"] == "a"
+
+
+def test_judge_mount_and_blind_review(tmp_path, content_fixture, monkeypatch):
+    class Web:
+        def __init__(self, *args):
+            self.audit = {}
+
+        def collect(self, dropped):
+            return [
+                candidate("g", "通用热词", "web_generic"),
+                candidate("w", "全片梗", "web_derived"),
+                candidate("s", "场景梗", "web_derived", "scene"),
+            ]
+
+    monkeypatch.setattr(pipeline, "WebSearch", Web)
+    spec = make_spec(content_fixture)
+    cfg = Settings(use_mock_llm=True, open_library_enabled=False, mtg_modalities="script")
+    tags = pipeline.run_open_generation(
+        spec, MockLLMClient(), MockEmbedder(), settings=cfg, report_dir=tmp_path
+    )
+    audit = json.loads((tmp_path / "asset.json").read_text(encoding="utf8"))
+    verdicts = audit["judge"]["verdicts"]
+    assert {
+        (r["candidate_sources"][0], verdicts[r["candidate_id"]]["level"], r["target_type"])
+        for r in audit["accepted"]
+    } == {
+        ("stage1", "scene", "content"),
+        ("stage2", "content", "content"),
+        ("web_generic", "content", "content"),
+        ("web_derived", "content", "content"),
+        ("web_derived", "scene", "scene"),
+    }
+    assert len(tags) == 5
+
+    class OnlyOneScene(MockLLMClient):
+        def complete(self, messages, run_id):
+            assert all(
+                word not in str(messages)
+                for word in ("secret", "生成侧提示", "web_derived", "stage1")
+            )
+            response = super().complete(messages, run_id)
+            payload = json.loads(response.content)
+            for r in payload["reviews"]:
+                r["evidence_scene_ids"] = []
+                r["relevance"]["reason"] = "second"
+            response.content = json.dumps(payload)
+            return response
+
+    rows = [
+        dict(
+            name=t.tag_name,
+            desc=t.candidate_description,
+            target_type=t.target_type,
+            reason="生成侧提示",
+            judge_reference={"score": 5},
+            candidate_sources=t.candidate_sources,
+        )
+        for t in tags
+    ]
+    answers = review_movie_tags(
+        OnlyOneScene(), spec.content, rows, run_id="blind", modalities={"script"}
+    )
+    assert [a["pass"] for a in answers] == [r["target_type"] == "scene" for r in rows]
+    assert all(a["evidence_scene_ids"] == ["second"] for a in answers)
+
+
+def test_semantic_groups_and_verify(content_fixture):
+    from tagplatform.capabilities.llm.client import LLMResponse
+    from tagplatform.services.generation.open.align import align
+    from tagplatform.services.generation.open.dedup import deduplicate
+
+    spec = make_spec(content_fixture)
+    rows = [
+        candidate("a", "片名梗重现", "stage1"),
+        candidate("b", "片 名 梗 重 现", "stage2"),
+        candidate("c", "片名玩笑", "web_generic"),
+        candidate("d", "片名双关", "stage2"),
+    ]
+
+    class Model:
+        def complete(self, messages, run_id):
+            text = messages[-1]["content"]
+            assert "secret" not in text and "生成侧提示" not in text
+            if "semantic_dedup" in run_id:
+                assert "片 名 梗" not in text
+                data = {"groups": [["片名玩笑", "片名双关"], ["片名梗重现", "片名玩笑"]]}
+            else:
+                assert "- 候选标签：片名梗重现" in text and "已有标签：片名梗" in text
+                data = {"results": [{"candidate": "片名梗重现", "same": True}]}
+            return LLMResponse(json.dumps(data), {}, {}, True)
+
+    verdicts = {
+        r.candidate_id: SimpleNamespace(relevance=5, semantics=4, value=5 - i * 0.2)
+        for i, r in enumerate(rows)
+    }
+    sources = {r.candidate_id: [r.source] for r in rows}
+    unique = deduplicate(spec, Model(), rows, verdicts, sources, {}, [])
+    assert unique == rows[:1] and sources["a"] == ["stage1", "stage2", "web_generic"]
+    cfg = Settings(
+        open_library_enabled=True,
+        open_library_verify_enabled=True,
+        open_library_replace_enabled=True,
+    )
+    audit = {}
+    match = align(spec, cfg, Model(), unique, MockEmbedder(), {}, audit)["a"]
+    assert match.replace and match.tag_id == "hit"
+    from tagplatform.services.eval.open_service import _judge_references
+
+    refs = _judge_references(
+        dict(accepted=[dict(candidate_id="a", tag=match.name)], judge=dict(verdicts=verdicts))
+    )
+    assert refs["a"] == verdicts["a"]

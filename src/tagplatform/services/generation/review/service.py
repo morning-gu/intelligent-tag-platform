@@ -29,6 +29,8 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timezone
 
+from tagplatform.services.generation.provenance import is_derived_meme_row
+from tagplatform.capabilities.storage.repositories.meme import SqlAssetMemeRepository
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -74,15 +76,15 @@ def _validate_new_tag_directory(library: TagLibrary, row: PreAssetTag, dir_id: s
     if not directory.allows_new_tags:
         raise ValueError(
             f"目录「{directory.dir_name}」是静态目录（dir_static），不允许扩充新标签")
-    if row.origin == "open" and not library.is_open_generation_target(directory):
-        raise ValueError(
-            f"目录「{directory.dir_name}」不能扩充开放生成的新标签，"
-            "目标必须是已有具体标签定义的动态叶子目录（dir_dynamic）")
     scope = library.scope_of(dir_id)
     if row.target_type != scope:
         raise ValueError(
             f"目录「{directory.dir_name}」的挂载粒度是 {scope}，"
             f"与候选行的 {row.target_type} 不一致")
+    if row.origin == "open" and not library.is_open_generation_target(directory):
+        raise ValueError(
+            f"目录「{directory.dir_name}」不能扩充开放生成的新标签，"
+            "目标必须是已有具体标签定义的动态叶子目录（dir_dynamic）")
 
 
 def _ingest_new_tag(session: Session, row: PreAssetTag,
@@ -169,7 +171,10 @@ def apply_review(session: Session, row_id: int, action: str,
         raise ValueError(
             f"未知 action: {action!r}（合法取值 approve|reject|modify|merge）")
 
-    library = _library_or_raise(session)
+    private = is_derived_meme_row(row)
+    if private and action == "merge":
+        raise ValueError("影片独立热梗不支持并入通用标签库，请使用通过、修改或拒绝")
+    library = None if private else _library_or_raise(session)
     merge_to: str | None = None
     if action == "merge":
         merge_to = (payload or {}).get("merge_to_tag_id")
@@ -202,11 +207,13 @@ def apply_review(session: Session, row_id: int, action: str,
                 "modify 动作至少提供一个可修改字段（candidate_name/tag_name、"
                 "candidate_description/description、candidate_dir_id/dir_id）")
         dir_id = new_fields.get("candidate_dir_id")
+        if private and dir_id is not None:
+            raise ValueError("影片独立热梗不支持修改目录")
         if dir_id is not None and library.directory(dir_id) is None:
             raise ValueError(f"目录不存在于标签库：{dir_id}")
 
     # 新词入库必须有归属目录：通过/修改前就挡住（返回 422），不留半成品
-    if action in ("approve", "modify") and row.tag_id is None:
+    if not private and action in ("approve", "modify") and row.tag_id is None:
         final_name = new_fields.get("candidate_name", row.candidate_name)
         final_dir = new_fields.get("candidate_dir_id", row.candidate_dir_id)
         if final_name and not final_dir:
@@ -244,12 +251,23 @@ def apply_review(session: Session, row_id: int, action: str,
     row.updated_at = now
 
     try:
-        session.commit()  # 审核是用户操作，服务内即时落库
+        if private and row.review_status == "approved":
+            SqlAssetMemeRepository(session).upsert_meme_tag(
+                asset_id=row.asset_id, target_type=row.target_type, target_id=row.target_id,
+                tag_name=row.candidate_name, description=row.candidate_description or "",
+                evidence_json=row.evidence_json)
+        session.commit()
+        if private:
+            return row
     except IntegrityError:
         # 撞部分唯一索引（ux_pre_tag_catalog / ux_pre_tag_candidate）：
         # merge 到同资产同实体已挂的标签，或 modify 改名与已有候选重名。
         session.rollback()
         raise ConflictError("该资产已挂此标签")
+
+    except Exception:
+        session.rollback()
+        raise
 
     # ---- 入库（审核已生效，单独提交；写失败只记日志，可人工重放）----
     source = {"asset_id": row.asset_id, "pre_asset_tag_id": row.id,

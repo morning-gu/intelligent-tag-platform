@@ -13,7 +13,6 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 OpenBatchSize = Annotated[int, Field(ge=1, le=16)]
-DEFAULT_WEB_MEME_SEARCH_BUDGET = 10
 
 
 class Settings(BaseSettings):
@@ -229,19 +228,16 @@ class Settings(BaseSettings):
     # 一次候选生成请求中的场景数和目标目录数。
     mtg_scene_batch_size: OpenBatchSize = 1
     mtg_directory_batch_size: OpenBatchSize = 1
-    # judge：模型与开关（关掉则不过滤）
+    # 生产评分是开放生成的必经阶段。
     mtg_judge_model: str = "deepseek-v4.1-flash"
-    mtg_judge_enabled: bool = True
     mtg_judge_temperature: float = 0.0
     # 开放任务显式开启且已配置所选后端密钥时使用这些搜索配置。
     mtg_web_memes_model: str = "deepseek-v4.1-flash"
     mtg_web_derived_search_budget: int = Field(default=5, ge=1, le=20)
     mtg_web_generic_search_budget: int = Field(default=5, ge=1, le=20)
-    mtg_web_memes_search_budget: int = Field(default=DEFAULT_WEB_MEME_SEARCH_BUDGET, ge=1, le=20)
     mtg_web_memes_timeout: float = Field(default=180.0, gt=0)
     # 标签价值三方向权重（逗号分隔，顺序固定：内容呈现, 内容搜索, 内容推荐；
-    # 运行时自动归一化，按标签种类 content/scene/character 分别取值，
-    # Judge 过滤与开放评测评审共用同一组配置）
+    # 开放生产和评审只读取 content，场景级和全片级共用）
     tag_value_weights_content: str = "0.30,0.40,0.30"
     tag_value_weights_scene: str = "0.50,0.40,0.10"
     tag_value_weights_character: str = "0.55,0.30,0.15"

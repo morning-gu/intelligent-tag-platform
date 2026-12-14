@@ -83,34 +83,6 @@ def test_open_catalog_hit_is_auto_approved(session):
     assert mount.tag_id == "tag_action" and mount.tag_name == "动作"
 
 
-def test_open_mount_retains_web_provenance_on_rerun(session):
-    tag = _ptag("tag_action", "动作")
-    tag.candidate_sources = ["film"]
-    persist_tags(session, "a1", [tag], "open", run_id="run-t1")
-    session.commit()
-
-    tag.candidate_sources = ["web"]
-    tag.web_memes = [{
-        "term": "网络说法", "hint": "说法释义", "category": "generic",
-        "scope": "this_film", "film_link": "桥段线索", "usage_claim": "真实用法",
-        "confidence": "corroborated",
-        "evidence": [{"url": "https://example.com/a", "title": "标题", "quotation": "引文"}],
-    }]
-    for _ in range(2):
-        summary = persist_tags(session, "a1", [tag], "open",
-                                run_id="run-t2")
-        session.commit()
-        assert summary.inserted == 0 and summary.skipped_finalized == 1
-
-    review_row = session.query(PreAssetTag).one()
-    assert review_row.run_id == "run-t1" and review_row.review_status == "approved"
-    # provenance 随 pre 行落库（挂载视图读侧经 pre 行回填——asset_tag 不存来源）
-    provenance = CandidateProvenance.from_storage(
-        review_row.candidate_provenance_json)
-    assert provenance.candidate_sources == ["film", "web"]
-    assert [meme.model_dump() for meme in provenance.web_memes] == tag.web_memes
-
-
 def test_open_catalog_similar_records_alias(session):
     s = persist_tags(session, "a1",
                      [_ptag("tag_revenge", "复仇", alias="报仇雪恨")], "open")

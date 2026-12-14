@@ -9,7 +9,7 @@
 - asset_id / asset_name 随行携带：run 正典行自带资产标识，入库仓储据此
   分组（不再依赖 media_asset 外键）；
 - 经 json.dumps/loads（run 目录真实落盘形态）后仍无损；
-- 缺省字段不膨胀：evidence / candidate_sources / web_memes 缺省为空列表；
+- 缺省字段不膨胀：evidence / candidate_sources 缺省为空列表；
 - 读侧容错：缺可选键的行回落 dataclass 默认值（asset_name 缺失 → 空串），
   与 T2 协议"坏文件宁弃勿假"的读侧约定互不干扰。
 """
@@ -44,14 +44,7 @@ def _full_tag() -> ProducedTag:
         generation_reason="标题与剧情双命中",
         evidence_scores={"content": 4, "scene": 5, "frame": 4},
         applicability_reason="复仇动机贯穿全片，剧情级适用",
-        candidate_sources=["film", "web"],
-        web_memes=[{
-            "term": "网络说法", "hint": "说法释义", "category": "generic",
-            "scope": "this_film", "film_link": "桥段线索",
-            "usage_claim": "真实用法", "confidence": "corroborated",
-            "evidence": [{"url": "https://example.com/a", "title": "标题",
-                          "quotation": "引文"}],
-        }],
+        candidate_sources=["stage2","web_generic"],
     )
 
 
@@ -77,7 +70,7 @@ def test_round_trip_through_json_text():
 
 
 def test_round_trip_generated_defaults_stay_empty():
-    """缺省 evidence / candidate_sources / web_memes 往返后仍是空列表。"""
+    """缺省 evidence / candidate_sources 往返后仍是空列表。"""
     tag = ProducedTag(
         origin="generated", tag_id=None, tag_name="多线叙事",
         candidate_type="theme", candidate_description="候选描述",
@@ -88,7 +81,6 @@ def test_round_trip_generated_defaults_stay_empty():
     assert restored == tag
     assert restored.evidence == []
     assert restored.candidate_sources == []
-    assert restored.web_memes == []
     assert restored.evidence_scores is None
 
 
@@ -103,7 +95,7 @@ def test_from_dict_tolerates_missing_optional_keys():
     assert tag.tag_id == "tag_action" and tag.tag_name == "动作"
     assert tag.evidence == [] and tag.level == "film"
     assert tag.target_type == "content" and tag.target_id is None
-    assert tag.candidate_sources == [] and tag.web_memes == []
+    assert tag.candidate_sources == []
 
 
 def test_confidence_null_round_trips():
