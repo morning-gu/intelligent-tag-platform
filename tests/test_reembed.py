@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 import numpy as np
 import pytest
 
-from tagplatform.capabilities.storage.models import TagCatalog, TagDefine
+from tagplatform.capabilities.storage.models import AssetSummaryEmbedding, TagCatalog, TagDefine
 from tagplatform.reembed import reembed_all
 from tagplatform.capabilities.vectors import decode_vector, encode_vector
 
@@ -107,3 +107,13 @@ def test_reembed_refreshes_updated_at(session):
 
     assert session.get(TagCatalog, "d1").updated_at > stale
     assert session.get(TagDefine, "t1").updated_at > stale
+
+
+def test_reembed_clears_stale_summary_embeddings(session):
+    session.add(AssetSummaryEmbedding(asset_id="old_film", embedding=_legacy_vec()))
+    session.commit()
+
+    summary = reembed_all(session, _FlipEmbedder())
+
+    assert summary.summary_rows_cleared == 1
+    assert session.get(AssetSummaryEmbedding, "old_film") is None

@@ -111,43 +111,35 @@ class SqlTagLibraryRepository:
             for asset_id, dirs in grouped.items()
         }
 
-    def load_summary_embeddings(self, embedding_model: str) -> dict[str, tuple[str, bytes]]:
-        """读取指定嵌入模型下已预存的影视资产梗概向量。"""
+    def load_summary_embeddings(self) -> dict[str, bytes]:
+        """读取已预存的影视资产梗概向量（与 tag_define.embedding 同口径）。"""
         with self._session_scope() as session:
             rows = (
                 session.query(
                     AssetSummaryEmbedding.asset_id,
-                    AssetSummaryEmbedding.summary_sha256,
                     AssetSummaryEmbedding.embedding,
                 )
-                .filter(AssetSummaryEmbedding.embedding_model == embedding_model)
                 .all()
             )
-        return {str(aid): (str(sha), blob) for aid, sha, blob in rows}
+        return {str(aid): blob for aid, blob in rows if blob}
 
-    def upsert_summary_embeddings(
-        self, embedding_model: str, items: dict[str, tuple[str, bytes]]
-    ) -> None:
+    def upsert_summary_embeddings(self, items: dict[str, bytes]) -> None:
         """增量落盘新计算的影视资产梗概向量，供后续任务直接复用。"""
         if not items:
             return
         now = _now()
         with self._session_scope() as session:
-            for asset_id, (sha, blob) in items.items():
+            for asset_id, blob in items.items():
                 existing = session.get(AssetSummaryEmbedding, asset_id)
                 if existing is None:
                     session.add(
                         AssetSummaryEmbedding(
                             asset_id=asset_id,
-                            summary_sha256=sha,
-                            embedding_model=embedding_model,
                             embedding=blob,
                             updated_at=now,
                         )
                     )
                 else:
-                    existing.summary_sha256 = sha
-                    existing.embedding_model = embedding_model
                     existing.embedding = blob
                     existing.updated_at = now
             if self._session is None:

@@ -282,12 +282,10 @@ class AssetMemeTag(Base):
 
 
 class AssetSummaryEmbedding(Base):
-    """已入库影视资产的剧情梗概预存向量（供开放生成在线相似影片参考检索复用）。"""
+    """已入库影视资产的剧情梗概预存向量（与 tag_define.embedding 同口径）。"""
 
     __tablename__ = "asset_summary_embedding"
 
     asset_id: Mapped[str] = mapped_column(Text, primary_key=True)
-    summary_sha256: Mapped[str] = mapped_column(Text, nullable=False)
-    embedding_model: Mapped[str] = mapped_column(Text, nullable=False)
     embedding: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     updated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

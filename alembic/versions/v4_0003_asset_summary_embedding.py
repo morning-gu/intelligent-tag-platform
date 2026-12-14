@@ -12,8 +12,6 @@ def upgrade():
     op.create_table(
         "asset_summary_embedding",
         sa.Column("asset_id", sa.Text, primary_key=True),
-        sa.Column("summary_sha256", sa.Text, nullable=False),
-        sa.Column("embedding_model", sa.Text, nullable=False),
         sa.Column("embedding", sa.LargeBinary, nullable=False),
         sa.Column("updated_at", sa.DateTime, nullable=True),
     )

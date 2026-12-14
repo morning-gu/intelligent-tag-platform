@@ -60,7 +60,6 @@ from tagplatform.services.runs.protocol import (
 from tagplatform.services.generation.open.film_references import (
     FilmReferenceEntry,
     build_reference_pool,
-    embedder_key,
 )
 from tagplatform.settings import Settings
 
@@ -286,15 +285,12 @@ class TaskExecutor:
             )
         if not entries:
             return None
-        model_key = embedder_key(self._embedder)
-        cached = self._library_repo.load_summary_embeddings(model_key)
+        cached = self._library_repo.load_summary_embeddings()
         return build_reference_pool(
             entries,
             self._embedder,
             cached_vectors=cached,
-            on_computed=lambda items: self._library_repo.upsert_summary_embeddings(
-                model_key, items
-            ),
+            on_computed=self._library_repo.upsert_summary_embeddings,
         )
 
     def _produce_asset(self, run_dir: Path, run_id: str, asset_id: str,

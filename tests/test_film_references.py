@@ -211,7 +211,7 @@ def test_online_film_reference_retrieval_and_timing(tmp_path, content_fixture):
             return np.asarray([vectors.get(t, [0.5, 0.5]) for t in texts], dtype=np.float32)
 
     embedder = RecordingEmbedder()
-    persisted: dict[str, tuple[str, bytes]] = {}
+    persisted: dict[str, bytes] = {}
     entries = [
         FilmReferenceEntry("ref_mars", "火星救援", "火星宇航员求生", {"d1": ("硬科幻",)}),
         FilmReferenceEntry("ref_comedy", "宫廷喜剧", "古装宫廷喜剧", {"d1": ("古装",)}),
@@ -224,6 +224,18 @@ def test_online_film_reference_retrieval_and_timing(tmp_path, content_fixture):
     embed_calls.clear()
     pool2 = build_reference_pool(entries, embedder, cached_vectors=persisted)
     assert embed_calls == [] and len(pool2.entries) == len(pool1.entries)
+
+    # 预存向量维度与当前嵌入器不符时自动补算（同 library_index）
+    from tagplatform.capabilities.vectors import encode_vector
+
+    stale_cache = dict(persisted)
+    stale_cache["ref_mars"] = encode_vector(np.array([1.0, 0.0, 0.0], dtype=np.float32))
+    recomputed: dict[str, bytes] = {}
+    build_reference_pool(
+        entries, embedder, cached_vectors=stale_cache, on_computed=recomputed.update
+    )
+    assert embed_calls == [["火星宇航员求生"]] and list(recomputed) == ["ref_mars"]
+    embed_calls.clear()
 
     lib = TagLibrary(
         [Directory("d1", "题材", DIR_DYNAMIC)],
@@ -279,6 +291,8 @@ def test_alembic_v4_0003_asset_summary_embedding(tmp_path, monkeypatch):
         with sqlite3.connect(db_path) as conn:
             tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             assert "asset_summary_embedding" in tables
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(asset_summary_embedding)")}
+            assert cols == {"asset_id", "embedding", "updated_at"}
         command.downgrade(cfg, "v4_0002")
         with sqlite3.connect(db_path) as conn:
             tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -364,6 +378,8 @@ def test_open_eval_online_film_references_same_and_cross_dataset(tmp_path, conte
     )
     assert "film_references" in audit_same["timing"]["stages_ms"]
     assert [r["asset_id"] for r in audit_same["stage2"]["film_references"]] == ["tt3"]
+    # 开放评测仅走进程内缓存，不向数据集目录写 .cache 文件
+    assert not (ds_main / ".cache").exists()
 
     # 2) 跨数据集：指定 ds_other 作为参考池，使用 ext1
     run_cross = svc.start(
@@ -464,7 +480,10 @@ def test_production_open_run_uses_db_asset_tags_and_persists_summary_embeddings(
     assert [r["asset_id"] for r in refs] == ["old_film"]
     assert refs[0]["tags_by_dir"] == {"d1": ["硬科幻"]}
 
-    # 确认老片梗概向量已落库持久化
+    # 确认老片梗概向量已落库持久化（仅存向量字节，与 tag_define.embedding 同口径）
+    from tagplatform.capabilities.vectors import decode_vector
+
     with factory() as s:
         saved = s.get(AssetSummaryEmbedding, "old_film")
-        assert saved is not None and saved.embedding_model == "prod-embed:2"
+        assert saved is not None
+        assert decode_vector(saved.embedding).shape == (2,)
