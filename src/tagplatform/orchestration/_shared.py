@@ -365,13 +365,7 @@ def _build_export_archive(
 # ---------- clear-reset 响应模型（2026-11-24 spec §3.1，content/tags 共用） ----------
 
 class ClearCountsOut(BaseModel):
-    """清空/删除操作的行数快照：四键固定（缺省 0 不省略）。
-
-    数据层重构 Task 14 收口：任务/评估/审计/资产表（生成任务、质量评估、
-    导入任务、变更日志、资产构建、媒体资产）随四表收口删除，counts 契约
-    从九键收缩为四键（标签数据两表 + 标签库两表）。消费者：GET preview
-    与 DELETE 同形。
-    """
+    """预览与执行共用五表计数，缺省为零。"""
 
     pre_asset_tag: int = 0
     asset_tag: int = 0
