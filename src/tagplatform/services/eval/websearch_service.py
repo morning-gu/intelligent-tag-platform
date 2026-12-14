@@ -327,6 +327,8 @@ class WebSearchEvalService:
     def start(self, dataset_id: str, movies: dict, *,
               concurrency: int = DEFAULT_CONCURRENCY,
               library: TagLibrary | None = None,
+              library_xlsx_path: str | None = None,
+              library_xlsx_md5: str | None = None,
               gt_path: str | None = None,
               dataset_root: str | None = None,
               policy: GenerationPolicy | None = None,
@@ -434,9 +436,16 @@ class WebSearchEvalService:
         meta = {
             "run_id": run_id,
             "dataset": {"id": dataset_id},
+            # 守卫包（eval-retry 2026-12，spec §4.1）：dataset_root 与库文件
+            # 指纹条件留痕——retry 入场守卫基线
+            "dataset_root": root,
             "library": {"version": library.version,
                         "n_dirs": len(library.dirs()),
-                        "n_tags": len(library.tags())},
+                        "n_tags": len(library.tags()),
+                        **({"xlsx_path": library_xlsx_path}
+                           if library_xlsx_path else {}),
+                        **({"xlsx_md5": library_xlsx_md5}
+                           if library_xlsx_md5 else {})},
             "policy": {key: value for key, value in asdict(context.policy).items()
                        if key != "generation_batch"},
             "prompt": {"mode": "websearch",

@@ -417,6 +417,17 @@ def test_meta_records_library_xlsx_source(svc, root):
     assert "xlsx_md5" not in meta2["library"]
 
 
+def test_start_meta_records_guard_package(svc, root):
+    """起跑守卫包补记（eval-retry 2026-12）：dataset_root 与 tag_universe
+    留痕——retry 入场重建口径的守卫基线（spec §4.1）。"""
+    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                       wait=True)
+    meta = _read_meta(svc, run_id)
+    assert meta["dataset_root"] == root
+    # tag_universe = 库∩gt 的 sorted 列表（报告 universe 口径的重建源）
+    assert meta["tag_universe"] == ["t1", "t2", "t7", "t9"]
+
+
 def test_run_uses_run_start_library_snapshot(eval_setup):
     """快照语义验收（Review Focus #4）：run 启动装配一次后变更库行，
     干跑产出不变。

@@ -1035,7 +1035,9 @@ def create_open_run(
             concurrency=(concurrency if concurrency is not None
                          else OPEN_DEFAULT_CONCURRENCY),
             library=library, dataset_root=root, modalities=modalities,
-            policy=policy, generation_batch=generation_batch)
+            policy=policy, generation_batch=generation_batch,
+            library_xlsx_path=library_xlsx_path,
+            library_xlsx_md5=_file_md5(library_xlsx_path))
     except OpenEvalValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except OpenRunBusyError as exc:  # 全形态合计 cap 达上限（含跨服务）
@@ -1220,7 +1222,9 @@ def create_websearch_run(
             concurrency=(concurrency if concurrency is not None
                          else WEBSEARCH_DEFAULT_CONCURRENCY),
             library=library, gt_path=gt_path, dataset_root=root,
-            policy=policy)
+            policy=policy,
+            library_xlsx_path=library_xlsx_path,
+            library_xlsx_md5=_file_md5(library_xlsx_path))
     except WebSearchEvalValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except WebSearchRunBusyError as exc:  # 全形态合计 cap：closed/open/websearch 合计达上限

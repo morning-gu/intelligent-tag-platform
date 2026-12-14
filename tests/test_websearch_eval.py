@@ -351,6 +351,36 @@ def test_start_dataset_root_request_field(websearch_setup, root, root6):
     assert state.status == "succeeded" and state.total == 6
 
 
+def test_start_meta_records_guard_package(websearch_setup, root, tmp_path):
+    """起跑守卫包补记（eval-retry 2026-12）：库指纹/dataset_root 留痕
+    ——retry 入场守卫的基线（spec §4.1）。"""
+    import hashlib
+
+    from tests.eval_fixture import _eval_xlsx_bytes
+
+    payload = _eval_xlsx_bytes()
+    xlsx = tmp_path / "guard-library.xlsx"
+    xlsx.write_bytes(payload)
+    md5 = hashlib.md5(payload).hexdigest()
+    svc, _ = websearch_setup()
+    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                       dataset_root=root,
+                       library_xlsx_path=str(xlsx), library_xlsx_md5=md5,
+                       wait=True)
+    assert svc.get(run_id).status == "succeeded"
+    meta = _read_meta(svc, run_id)
+    assert meta["library"]["xlsx_path"] == str(xlsx)
+    assert meta["library"]["xlsx_md5"] == md5
+    assert meta["dataset_root"] == root
+
+    # 缺省形态：不传 xlsx 时键不出现（保持旧形态，非 None 占位）
+    run_id2 = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                        dataset_root=root, wait=True)
+    meta2 = _read_meta(svc, run_id2)
+    assert "xlsx_path" not in meta2["library"]
+    assert "xlsx_md5" not in meta2["library"]
+
+
 def test_start_rejects_when_library_unready(websearch_setup, monkeypatch):
     """库未就绪（load_assembly_context 返回 library=None）→ EvalValidationError。"""
     svc, _ = websearch_setup()

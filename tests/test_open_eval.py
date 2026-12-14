@@ -380,6 +380,47 @@ def test_start_uses_passed_library_not_db(open_setup):
     assert meta["library"]["n_tags"] == 4  # 传入库口径（xlsx 四标签）
 
 
+def test_start_meta_records_guard_package(open_setup, root, tmp_path):
+    """起跑守卫包补记（eval-retry 2026-12）：库指纹/dataset_root/policy
+    全量/film_reference_tags 留痕——retry 重建与守卫的基线（spec §4.1）。"""
+    import hashlib
+
+    from tests.eval_fixture import _eval_xlsx_bytes
+
+    payload = _eval_xlsx_bytes()
+    xlsx = tmp_path / "guard-library.xlsx"
+    xlsx.write_bytes(payload)
+    md5 = hashlib.md5(payload).hexdigest()
+    svc, _ = open_setup()
+    svc._review_client = _ReviewOkStub()
+    run_id = svc.start({"mode": "all"}, library=_eval_library(),
+                       dataset_root=root,
+                       library_xlsx_path=str(xlsx), library_xlsx_md5=md5,
+                       film_reference_tags={"tt0000001": {"d1": ("t1", "t2")}},
+                       wait=True)
+    assert svc.get(run_id).status == "succeeded"
+    meta = _read_meta(svc, run_id)
+    assert meta["library"]["xlsx_path"] == str(xlsx)
+    assert meta["library"]["xlsx_md5"] == md5
+    assert meta["dataset_root"] == root
+    # policy 全量 asdict（除 generation_batch）——retry 重建 policy_json 的源
+    assert set(meta["policy"]) == {
+        "max_tags", "min_confidence", "dir_ids", "allow_new_tags",
+        "max_tags_per_dir", "search_provider",
+        "web_memes_enabled", "web_memes_provider"}
+    assert "generation_batch" not in meta["policy"]
+    # film_reference_tags 原样留痕（盘上 JSON 元组 → list）
+    assert meta["film_reference_tags"] == {"tt0000001": {"d1": ["t1", "t2"]}}
+
+    # 守卫包缺省形态：不传 xlsx/film 时键不出现（保持旧形态，非 None 占位）
+    run_id2 = svc.start({"mode": "all"}, library=_eval_library(),
+                        dataset_root=root, wait=True)
+    meta2 = _read_meta(svc, run_id2)
+    assert "xlsx_path" not in meta2["library"]
+    assert "xlsx_md5" not in meta2["library"]
+    assert "film_reference_tags" not in meta2
+
+
 def test_start_dataset_root_request_field(open_setup, root, root6):
     """dataset_root 起跑参数（第三覆盖入口）：请求根优先于服务生效根。"""
     svc, _ = open_setup()

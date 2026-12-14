@@ -348,6 +348,8 @@ class OpenEvalService:
               concurrency: int = DEFAULT_CONCURRENCY,
               library: TagLibrary | None = None,
               dataset_root: str | None = None,
+              library_xlsx_path: str | None = None,
+              library_xlsx_md5: str | None = None,
               modalities: Sequence[str] | None = None,
               policy: GenerationPolicy | None = None,
               generation_batch: tuple[int, int] | None = None,
@@ -357,6 +359,9 @@ class OpenEvalService:
 
         从生效根的可加载影片中选片。`dataset_root` 可为本次运行覆盖生效根，
         `library` 由编排层从显式提供的 xlsx 文件加载。模态缺省沿用生产配置。
+        `library_xlsx_path`/`library_xlsx_md5`（守卫包，eval-retry 2026-12
+        spec §4.1）：库文件指纹留痕，编排层总是传（直接调用方不传时键不
+        出现）。
 
         校验序：库就绪 → 选片非空 → concurrency ≥ 1 → 模态配置
         → Busy/上限（自有活跃集合 + 对端评测服务 probe 的活跃计数合计，
@@ -442,13 +447,20 @@ class OpenEvalService:
             "dataset_root": root,
             "library": {"version": library.version,
                         "n_dirs": len(library.dirs()),
-                        "n_tags": len(library.tags())},
-            "policy": {
-                "dir_ids": context.policy.dir_ids,
-                "min_confidence": context.policy.min_confidence,
-                "allow_new_tags": context.policy.allow_new_tags,
-                "max_tags_per_dir": context.policy.max_tags_per_dir,
-            },
+                        "n_tags": len(library.tags()),
+                        # 守卫包（eval-retry 2026-12，spec §4.1）：库文件
+                        # 指纹条件留痕——retry 入场守卫基线
+                        **({"xlsx_path": library_xlsx_path}
+                           if library_xlsx_path else {}),
+                        **({"xlsx_md5": library_xlsx_md5}
+                           if library_xlsx_md5 else {})},
+            # policy 全量 asdict（除 generation_batch，eval-retry 2026-12
+            # spec §4.1）：4 键子集扩为超集——retry 重建 policy_json 的源
+            "policy": {key: value for key, value in asdict(context.policy).items()
+                       if key != "generation_batch"},
+            # film_reference_tags 原样留痕（非空才记；盘上元组 → list）
+            **({"film_reference_tags": film_reference_tags}
+               if film_reference_tags else {}),
             "prompt": {"mode": "open",
                        "version": context.producer.prompt_version},
             "review": {**review_calibre(self.settings, self._llm, self._review_client),

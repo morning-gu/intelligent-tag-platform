@@ -504,6 +504,10 @@ class ClosedEvalService:
             "run_id": run_id,
             "dataset": {"id": dataset_id, "gt_path": gt_file,
                         "gt_sha8": gt_sha8, "n_rows": n_rows},
+            # 守卫包（eval-retry 2026-12，spec §4.1）：dataset_root 与
+            # tag_universe 起跑留痕——retry 入场重建口径的守卫基线
+            "dataset_root": root,
+            "tag_universe": sorted(library_ids & gt_tags),
             "library": lib_meta,
             "prompt": {"mode": "closed", "version": prompt_version},
             # 消融档位留痕（2027-01）：null 语义=全量（老 run 无此键 →

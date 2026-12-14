@@ -1455,8 +1455,12 @@ def test_open_run_applies_same_generation_policy_as_a_production_task(client):
     report = client.get(f"{_OPEN}/runs/{run_id}/report").json()
     assert report["summary"]["total_tags"] == 1
     meta = _await_file(client, run_id, "meta.json", base=_OPEN).json()
+    # policy 留痕全量 asdict（eval-retry 2026-12 spec §4.1 超集扩键）：
+    # 原 4 键断言不变，新增 3 个 GenerationPolicy 缺省键
     assert meta["policy"] == {
-        **policy, "min_confidence": 0.7, "allow_new_tags": True, "max_tags_per_dir": 0,
+        **policy, "min_confidence": 0.7, "allow_new_tags": True,
+        "max_tags_per_dir": 0, "max_tags": 10, "search_provider": "bocha",
+        "web_memes_enabled": None, "web_memes_provider": None,
     }
     run_dir = Path(client.app.state.settings.open_eval_output_root) / run_id
     audit = json.loads((run_dir / "audit" / "tt0000001.json").read_text(encoding="utf-8"))
