@@ -60,3 +60,26 @@ def test_batches(scenes, dirs, content_fixture):
     assert len(second) == 2 and all(c.level == "content" for c in second)
     assert len({c.candidate_id for c in first + second}) == 4
     assert first == run_stage1(*args, {})
+
+
+def test_bad_shape_retries_only_current_batch(content_fixture):
+    from tagplatform.capabilities.prompts.open_generation import GENERATION_RETRY_HINT
+    from tagplatform.services.generation.open.types import DirectoryItem
+
+    replies = iter(['{"tags":[]}', "{}", '{"tags":[{"tag":"片名","dir":"乙","scenes":["s"]}]}'])
+    calls = []
+
+    class Gateway:
+        def complete(self, messages, run_id):
+            calls.append(messages[-1]["content"])
+            return LLMResponse(next(replies), {}, {}, True)
+
+    content_fixture.content.scenes[0].scene_id = "s"
+    spec = GenerationSpec("t", "a", content_fixture, GenerationPolicy(), "", "r")
+    dirs = [DirectoryItem(x, x, x, "") for x in "甲乙"]
+    audit = {}
+    first = run_stage1(spec, Gateway(), dirs, OpenGenerationBatch(1, 1), {"script"}, {}, audit)
+    assert len(calls) == 3 and len(audit["requests"]) == 2
+    assert calls[2].startswith(calls[1]) and GENERATION_RETRY_HINT in calls[2]
+    assert audit["requests"][1]["retry"]["original"] == "{}"
+    assert first[0].candidate_id == "stage1-2-0"

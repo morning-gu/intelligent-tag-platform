@@ -223,3 +223,6 @@ LIBRARY_VERIFY_PROMPT = """## 相似度复核
 
 
 LIBRARY_VERIFY_RETRY_HINT = "上一次输出无法解析：请只输出一个 JSON 对象，形如 {\"results\":[{\"candidate\":\"候选标签原文\",\"same\":true}]}，不要附加解释或 Markdown 代码块。"
+
+
+GENERATION_RETRY_HINT = '上次响应缺少有效的标签列表。请重新审视本批材料和目标目录，严格按系统格式返回包含 tags 数组的 JSON 对象。没有符合要求的标签时请返回 {"tags":[]}，不要返回空对象。'
