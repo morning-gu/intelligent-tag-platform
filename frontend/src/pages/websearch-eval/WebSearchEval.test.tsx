@@ -53,8 +53,8 @@ vi.mock('../../api/evalWebsearch', async (importOriginal) => {
 })
 
 // 对端 busy 探测消费对端清单（closed listRuns / open listOpenRuns——峰值
-// 探测喂 busyHint 全形态合计计数与本地 busy 守卫；全形态合计 cap 语义下
-// 权威闸门是后端 409，不再是「互斥」契约）
+// 探测喂 busyHint 全形态合计计数；全形态合计 cap 语义下权威闸门是后端
+// 409，不再是「互斥」契约）
 vi.mock('../../api/eval', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../api/eval')>()
   return { ...actual, listRuns: vi.fn() }
@@ -616,5 +616,33 @@ describe('WebSearchEval 联网搜索评测页', () => {
     // 文案不再声称互斥，旧「结束后才能再次起跑」口径退役
     expect(screen.queryByText(/互斥/)).not.toBeInTheDocument()
     expect(screen.queryByText(/结束后才能再次起跑/)).not.toBeInTheDocument()
+  })
+
+  it('已有进行中 run（自有 1 + closed busy 1）时起跑照发：请求直达后端（同形态并行可达）', async () => {
+    mockOneActiveAndClosedBusyApis()
+    mockedStartWebSearchRun.mockResolvedValue({ run_id: 'run-20261121-130000-second' })
+    render(<WebSearchEval />)
+    // 自有活跃 run 挂载采纳成卡（挂载首拉走 running 快照）
+    expect(await screen.findByText('进行中：run-a')).toBeInTheDocument()
+    // 受理后的立即首拉给终态，轮询即止（不留活定时器跨卸载）
+    mockedGetWebSearchRun.mockResolvedValue(STARTED_SUCCEEDED_STATUS)
+
+    await selectDataset('genome-scores')
+    await fillStartPaths()
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+
+    // 本地 busy 静默守卫已退役（终审裁决：spec D1=B 同形态并行可达——
+    // closed/open 页同款）：busy 状态下请求照发，达上限由后端 409 把关
+    await waitFor(() => expect(mockedStartWebSearchRun).toHaveBeenCalledTimes(1))
+    expect(mockedStartWebSearchRun).toHaveBeenCalledWith({
+      dataset: 'genome-scores',
+      movies: { mode: 'preset30' },
+      policy: { search_provider: 'bocha' },
+      library_xlsx_path: '/cache/library.xlsx',
+      dataset_root: '/cache/MovieTags',
+    })
+    // 受理后第二个 run 也接管轮询（乐观卡 + 立即首拉）
+    await waitFor(() =>
+      expect(mockedGetWebSearchRun).toHaveBeenCalledWith('run-20261121-130000-second'))
   })
 })

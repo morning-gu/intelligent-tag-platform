@@ -7,11 +7,11 @@
 //   （reportRunIsActive 门控按 activeRuns 成员推广），run 终态离开活跃集合
 //   即触发末次刷新翻终态快照——只对当前报告视图的 run 生效（其余 run 的
 //   终态不触碰报告面板）。
-// - 并发准入由后端全形态合计 cap 把关：起跑按钮禁用退役（409 detail 经
-//   既有 message.error 透出）；busyHint 改「当前并发 N 个评测 run（全形态
-//   合计）」计数口径（本页进行中 + closed/open 峰值探测各计 1，不再声称
-//   互斥）；handleStart 的本地 busy 守卫按本任务差异点暂保原语义、仅单数
-//   改复数（对端 busy 探测沿 find-first 单值口径，快照过期时后端 409 兜底）。
+// - 并发准入由后端全形态合计 cap 把关：起跑按钮禁用退役 + handleStart 本地
+//   busy 静默守卫退役（同形态并行起跑可达——closed/open 页同款，409 detail
+//   经既有 message.error 透出）；busyHint 改「当前并发 N 个评测 run（全形
+//   态合计）」计数口径（本页进行中 + closed/open 峰值探测各计 1，不再声称
+//   互斥）。
 import {
   Alert,
   Button,
@@ -198,8 +198,8 @@ export default function WebSearchEval() {
   // 多进行中 run（eval-concurrent-runs 2026-12-14）：activeRuns 一 run 一卡；
   // activeRunIdsRef 是轮询集合（单定时器多 run——tick 逐 id getWebSearchRun，
   // 终态逐个退出、集合清空才停表）。closedBusyRunId/openBusyRunId 是对端
-  // 峰值探测（find-first 单值口径沿原语义——喂 busyHint 全形态合计计数与
-  // handleStart 本地 busy 守卫；权威闸门是后端全形态合计 cap 的 409）。
+  // 峰值探测（find-first 单值口径沿原语义——喂 busyHint 全形态合计计数；
+  // 权威闸门是后端全形态合计 cap 的 409）。
   const [activeRuns, setActiveRuns] = useState<RunStatus[]>([])
   const activeRunIdsRef = useRef<Set<string>>(new Set())
   const [closedBusyRunId, setClosedBusyRunId] = useState<string | null>(null)
@@ -465,11 +465,9 @@ export default function WebSearchEval() {
   }, [datasetId, movieMode])
 
   async function handleStart(values: WebSearchEvalFormValues) {
-    // 本地 busy 守卫（本任务差异点：暂保原语义、仅单数改复数——对端 busy
-    // 探测沿 find-first 单值口径）。权威闸门是后端全形态合计 cap：本页快照
-    // 过期（对端新起 run 未及探测）时请求直达后端，409 detail 经
-    // message.error 透出
-    if (activeRuns.length > 0 || closedBusyRunId !== null || openBusyRunId !== null) return
+    // 并发准入由后端全形态合计 cap 把关（409 detail 经既有 message.error
+    // 透出）——本地 busy 静默守卫已退役（closed/open 页同款）：同形态并行
+    // 起跑可达；重复提交由 submitting 状态（按钮 loading）把关
     const selection: MovieSelection =
       values.movieMode === 'custom'
         ? { mode: 'custom', ids: values.ids ?? [] }
