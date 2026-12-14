@@ -81,6 +81,7 @@ __all__ = [
     "DUAL_TAG_SHEET",
     "DUAL_DIR_COLUMNS",
     "DUAL_TAG_COLUMNS",
+    "parse_dual_sheet_excel",
     "parse_tag_excel",
 ]
 
@@ -397,6 +398,15 @@ def _parse_hierarchy_excel(
             is_dir=False,
         ))
     return result
+
+
+def parse_dual_sheet_excel(data: bytes) -> ExcelParseResult:
+    """严格按双表模板（「标签目录」+「标签定义」）解析 xlsx 字节流。"""
+    workbook = openpyxl.load_workbook(io.BytesIO(data))
+    try:
+        return _parse_dual_sheet_excel(workbook)
+    finally:
+        workbook.close()
 
 
 def parse_tag_excel(data: bytes) -> ExcelParseResult:
