@@ -1,4 +1,13 @@
 // 开放评测工作台（历史与报告优先 + 滑出抽屉新建评测）：
+// - 多进行中 run（eval-concurrent-runs 2026-12-14）：并发准入由后端全形态
+//   合计 cap 把关（409 detail 经既有错误提示透出，前端起跑不再禁用/互斥
+//   提示——busyHint 改达上限口径的并列计数）；多 run 共用一个轮询定时器
+//   （activeRunIdsRef 集合 + 单 tick 逐 run getOpenRun，终态逐个退出、集合
+//   清空才停表）；进行中卡一 run 一卡（ActiveRunCard）；报告面板维持单份
+//   共享——D7=A：卡上「实时报告」切共享报告视图，该视图对 run 的 running
+//   态自刷新（reportRunIsActive 门控按 activeRuns 成员推广），run 终态离
+//   开活跃集合即触发末次刷新翻终态快照——只对当前报告视图的 run 生效
+//   （其余 run 的终态不触碰报告面板）。
 import {
   Alert,
   Button,
@@ -38,6 +47,7 @@ import {
   deleteOpenRun,
   getOpenDatasetRoot,
   getOpenReport,
+  getOpenRun,
   listOpenDirectories,
   listOpenMovies,
   listOpenRuns,
@@ -138,6 +148,50 @@ const columns: NonNullable<TableProps<OpenRunSummary>['columns']> = [
   { title: '新词占比', dataIndex: 'new_ratio', render: metricText },
 ]
 
+/** 进行中卡（eval-concurrent-runs 2026-12-14 多 run 化）：一 run 一卡，内容
+ * 即原单卡的 ui-live-surface 段——标题/进度条/计数文案与「实时报告」「取消」
+ * 两按钮（每卡各自：前者切共享报告视图到该 run，后者取消该 run）。props
+ * 最小：run 快照 + 两个回调。不跨页复用 ClosedEval 的卡（三形态机械复制）。 */
+function ActiveRunCard({
+  run,
+  onCancel,
+  onDetail,
+}: {
+  run: RunStatus
+  onCancel: (runId: string) => void
+  onDetail: (runId: string) => void
+}) {
+  return (
+    <section className="ui-live-surface">
+      <div className="ui-surface-header" style={{ marginBottom: 10 }}>
+        <Space size={8}>
+          <span className="ui-live-dot" />
+          <h2 className="ui-surface-title">{`进行中：${run.run_id}`}</h2>
+        </Space>
+        <Space size={8}>
+          <Button size="small" onClick={() => onDetail(run.run_id)}>
+            实时报告
+          </Button>
+          <Button danger size="small" onClick={() => onCancel(run.run_id)}>
+            取消
+          </Button>
+        </Space>
+      </div>
+      <Progress
+        status="active"
+        percent={
+          run.total !== null && run.total > 0
+            ? Math.round(((run.done ?? 0) / run.total) * 100)
+            : 0
+        }
+      />
+      <Typography.Text className="ui-num" style={{ fontSize: 13, color: 'var(--ink-secondary)' }}>
+        {`已完成 ${run.done ?? '—'} / ${run.total ?? '—'}，失败 ${run.failed ?? '—'}`}
+      </Typography.Text>
+    </section>
+  )
+}
+
 export default function OpenEval() {
   const [runs, setRuns] = useState<OpenRunSummary[]>([])
   const [runsLoading, setRunsLoading] = useState(false)
@@ -146,7 +200,11 @@ export default function OpenEval() {
   const [createOpen, setCreateOpen] = useState(false)
   const [rootPopoverOpen, setRootPopoverOpen] = useState(false)
 
-  const [activeRun, setActiveRun] = useState<RunStatus | null>(null)
+  // 多进行中 run（eval-concurrent-runs 2026-12-14）：activeRuns 一 run 一卡；
+  // activeRunIdsRef 是轮询集合（单定时器多 run——tick 逐 id getOpenRun，终态
+  // 逐个退出、集合清空才停表）。
+  const [activeRuns, setActiveRuns] = useState<RunStatus[]>([])
+  const activeRunIdsRef = useRef<Set<string>>(new Set())
   const [closedBusyRunId, setClosedBusyRunId] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [startError, setStartError] = useState<string | null>(null)
@@ -161,7 +219,10 @@ export default function OpenEval() {
   const reportRunId = report?.runId
   const reportStatus = report?.data.status
   const reportIsLive = reportStatus === 'running'
-  const reportRunIsActive = !!reportRunId && activeRun?.run_id === reportRunId
+  // 报告视图 run 是否在本页轮询的活跃集合内（单 run 语义的多 run 推广）：
+  // true → 报告自刷新无限续期；run 终态离开集合即翻 false → 触发末次刷新
+  // 取终态快照（D7=A：只对当前报告视图的 run 生效，其余 run 终态不动面板）
+  const reportRunIsActive = !!reportRunId && activeRuns.some((r) => r.run_id === reportRunId)
   useEffect(() => {
     if (!reportRunId || !reportIsLive) return
     let stopped = false
@@ -210,74 +271,97 @@ export default function OpenEval() {
     }
   }, [createForm, createOpen, defaultModalities])
 
+  /** 全量停轮询（卸载 / 集合清空）：清表 + 清集合 + 失活在途回调
+   * （session bump，旧形态的竞态守卫沿用于多 run——停表后迟到的 getOpenRun
+   * 不再产生状态更新）。 */
   const stopPolling = useCallback(() => {
     if (pollTimerRef.current !== null) {
       clearInterval(pollTimerRef.current)
       pollTimerRef.current = null
     }
+    activeRunIdsRef.current.clear()
     pollSessionRef.current += 1
   }, [])
 
-  const refreshRuns = useCallback(
-    async (opts: { silent?: boolean } = {}): Promise<OpenRunSummary[]> => {
-      if (!opts.silent) setRunsLoading(true)
+  const refreshRuns = useCallback(async (): Promise<OpenRunSummary[]> => {
+    setRunsLoading(true)
+    try {
+      const openRows = await listOpenRuns()
+      setRuns(openRows)
+      setRunsError(null)
       try {
-        const openRows = await listOpenRuns()
-        setRuns(openRows)
-        setRunsError(null)
-        try {
-          const closedRows = await listRuns()
-          setClosedBusyRunId(closedRows.find((r) => r.status === 'running')?.run_id ?? null)
-        } catch {
-          setClosedBusyRunId(null)
-        }
-        return openRows
-      } catch (err) {
-        setRunsError(err instanceof Error ? err.message : '历史列表加载失败')
-        return []
-      } finally {
-        if (!opts.silent) setRunsLoading(false)
+        const closedRows = await listRuns()
+        setClosedBusyRunId(closedRows.find((r) => r.status === 'running')?.run_id ?? null)
+      } catch {
+        setClosedBusyRunId(null)
       }
-    },
-    [],
-  )
+      return openRows
+    } catch (err) {
+      setRunsError(err instanceof Error ? err.message : '历史列表加载失败')
+      return []
+    } finally {
+      setRunsLoading(false)
+    }
+  }, [])
 
-  const beginPolling = useCallback(
-    (runId: string) => {
-      stopPolling()
-      const session = ++pollSessionRef.current
-      const tick = async () => {
-        try {
-          const rows = await refreshRuns({ silent: true })
-          if (pollSessionRef.current !== session) return
-          const current = rows.find((r) => r.run_id === runId)
-          if (current === undefined || TERMINAL_STATUSES.has(current.status)) {
-            stopPolling()
-            setActiveRun(null)
-          } else {
-            setActiveRun({
-              run_id: current.run_id,
-              status: current.status,
-              done: current.done,
-              total: current.total,
-              failed: current.failed,
-              started_at: current.started_at,
-              finished_at: current.finished_at,
-              error: current.error,
-            })
-          }
-        } catch (err) {
-          if (pollSessionRef.current !== session) return
-          stopPolling()
-          setActiveRun(null)
-          message.error(err instanceof Error ? err.message : '评测 run 状态查询失败')
+  /** 单 run 单次拉取：非终态 → upsert 进 activeRuns；终态 → 从集合与
+   * activeRuns 双双移除、刷新历史（报告视图的终态翻面由其自刷新 effect 的
+   * reportRunIsActive 翻转驱动——pullRun 不直接触碰报告面板，非当前视图
+   * run 的终态不会覆盖报告）。单 run getOpenRun 失败仅该 run 退卡（其余
+   * run 轮询不受牵连）。 */
+  const pullRun = useCallback(
+    async (runId: string, session: number) => {
+      try {
+        const st = await getOpenRun(runId)
+        if (pollSessionRef.current !== session) return
+        if (TERMINAL_STATUSES.has(st.status)) {
+          activeRunIdsRef.current.delete(runId)
+          setActiveRuns((prev) => prev.filter((r) => r.run_id !== runId))
+          if (activeRunIdsRef.current.size === 0) stopPolling()
           void refreshRuns()
+        } else {
+          setActiveRuns((prev) => {
+            const idx = prev.findIndex((r) => r.run_id === runId)
+            if (idx === -1) return [...prev, st]
+            const next = [...prev]
+            next[idx] = st
+            return next
+          })
         }
+      } catch (err) {
+        if (pollSessionRef.current !== session) return
+        activeRunIdsRef.current.delete(runId)
+        setActiveRuns((prev) => prev.filter((r) => r.run_id !== runId))
+        if (activeRunIdsRef.current.size === 0) stopPolling()
+        message.error(err instanceof Error ? err.message : '评测 run 状态查询失败')
+        void refreshRuns()
       }
-      void tick()
-      pollTimerRef.current = setInterval(() => void tick(), POLL_INTERVAL_MS)
     },
     [refreshRuns, stopPolling],
+  )
+
+  /** 接管一个 run 的轮询（不撵走其他 run）：加进共享集合；定时器不在才起
+   * 表（tick 逐集合 id 拉取）；表已在跑则立即单拉一次让新卡尽快出数（沿旧
+   * 「起跑/采纳即首拉」节奏）。幂等：集合内已有该 id 则忽略。 */
+  const beginPolling = useCallback(
+    (runId: string) => {
+      if (activeRunIdsRef.current.has(runId)) return
+      activeRunIdsRef.current.add(runId)
+      if (pollTimerRef.current !== null) {
+        void pullRun(runId, pollSessionRef.current)
+        return
+      }
+      const session = ++pollSessionRef.current
+      void pullRun(runId, session)
+      const tick = async () => {
+        for (const id of [...activeRunIdsRef.current]) {
+          if (pollSessionRef.current !== session) return
+          await pullRun(id, session)
+        }
+      }
+      pollTimerRef.current = setInterval(() => void tick(), POLL_INTERVAL_MS)
+    },
+    [pullRun],
   )
 
   useEffect(() => {
@@ -323,19 +407,23 @@ export default function OpenEval() {
     async function loadRunsAndAdopt() {
       const rows = await refreshRuns()
       if (cancelled) return
-      const running = rows.find((r) => r.status === 'running')
-      if (running !== undefined) {
-        setActiveRun({
-          run_id: running.run_id,
-          status: running.status,
-          done: running.done,
-          total: running.total,
-          failed: running.failed,
-          started_at: running.started_at,
-          finished_at: running.finished_at,
-          error: running.error,
-        })
-        beginPolling(running.run_id)
+      // 采纳全部 running 行（eval-concurrent-runs 2026-12-14：多 run 并发，
+      // filter 而非 find——页面刷新不丢其余活跃卡）
+      const runningRows = rows.filter((r) => r.status === 'running')
+      if (runningRows.length > 0) {
+        setActiveRuns(
+          runningRows.map((r) => ({
+            run_id: r.run_id,
+            status: r.status,
+            done: r.done,
+            total: r.total,
+            failed: r.failed,
+            started_at: r.started_at,
+            finished_at: r.finished_at,
+            error: r.error,
+          })),
+        )
+        for (const running of runningRows) beginPolling(running.run_id)
       }
     }
     void loadRunsAndAdopt()
@@ -384,11 +472,12 @@ export default function OpenEval() {
     return () => { active = false }
   }, [createOpen, directoryPickerOpen, libraryPath])
 
-  const canStart = !!effectiveRoot && rootInput.trim() === effectiveRoot &&
-    activeRun === null && closedBusyRunId === null
+  // 并发准入由后端全形态合计 cap 把关（409 detail 经既有错误提示透出）——
+  // 前端起跑只守根目录一致性（dataset_root 进载荷的前提），不再预判活跃 run
+  const canStart = !!effectiveRoot && rootInput.trim() === effectiveRoot
 
   async function handleStart(values: OpenEvalFormValues) {
-    if (!canStart || !effectiveRoot) return
+    if (!effectiveRoot) return
     const selection: MovieSelection =
       values.movieMode === 'custom'
         ? { mode: 'custom', ids: values.ids ?? [] }
@@ -414,21 +503,27 @@ export default function OpenEval() {
       const { run_id } = await startOpenRun(req)
       message.success(`已受理开放评测 run ${run_id}`)
       setCreateOpen(false)
-      setActiveRun({
-        run_id,
-        status: 'running',
-        done: null,
-        total: null,
-        failed: null,
-        started_at: null,
-        finished_at: null,
-        error: null,
-      })
+      // 追加一张乐观卡（done/total 未知 → null），立即首拉会以真快照覆写
+      setActiveRuns((prev) => [
+        ...prev,
+        {
+          run_id,
+          status: 'running',
+          done: null,
+          total: null,
+          failed: null,
+          started_at: null,
+          finished_at: null,
+          error: null,
+        },
+      ])
       beginPolling(run_id)
     } catch (err) {
       if (err instanceof ApiError && err.status === 422) {
         setStartError(err.message)
       } else {
+        // 409（全形态合计 cap 达上限）等非校验拒绝经既有错误提示透出后端
+        // detail——前端不再预判互斥（起跑按钮不因活跃 run 禁用）
         message.error(err instanceof Error ? err.message : '起跑失败')
       }
     } finally {
@@ -436,10 +531,9 @@ export default function OpenEval() {
     }
   }
 
-  async function handleCancel() {
-    if (activeRun === null) return
+  async function handleCancel(runId: string) {
     try {
-      const res = await cancelOpenRun(activeRun.run_id)
+      const res = await cancelOpenRun(runId)
       if (res.ok) {
         message.success('已请求取消（在途影片完成后按部分口径收尾）')
       } else {
@@ -486,11 +580,14 @@ export default function OpenEval() {
     }
   }
 
+  // 达上限口径（eval-concurrent-runs 2026-12-14）：并发准入由后端全形态合计
+  // cap 把关，提示改并列计数（本页 run 与闭环侧峰值探测到的 run 都计入合计，
+  // 不再声称互斥/独占）；真正达上限由 409 detail 在起跑时透出
   const busyHint =
-    activeRun !== null
-      ? `已有进行中的开放评测 run（${activeRun.run_id}），结束后才能再次起跑`
+    activeRuns.length > 0
+      ? `并发评测 run 达上限后起跑将被拒绝（当前进行中 ${activeRuns.length} 个：${activeRuns.map((r) => r.run_id).join('、')}）`
       : closedBusyRunId !== null
-        ? `闭环评测 run（${closedBusyRunId}）进行中，与开放评测互斥，结束后才能再次起跑`
+        ? `并发评测 run 达上限后起跑将被拒绝（当前进行中 1 个：闭环评测 ${closedBusyRunId}）`
         : null
 
   const actionColumns: TableProps<OpenRunSummary>['columns'] = [
@@ -547,35 +644,14 @@ export default function OpenEval() {
 
   return (
     <div className="ui-page">
-      {activeRun !== null && (
-        <section className="ui-live-surface">
-          <div className="ui-surface-header" style={{ marginBottom: 10 }}>
-            <Space size={8}>
-              <span className="ui-live-dot" />
-              <h2 className="ui-surface-title">{`进行中：${activeRun.run_id}`}</h2>
-            </Space>
-            <Space size={8}>
-              <Button size="small" onClick={() => toggleReport(activeRun.run_id)}>
-                实时报告
-              </Button>
-              <Button danger size="small" onClick={() => void handleCancel()}>
-                取消
-              </Button>
-            </Space>
-          </div>
-          <Progress
-            status="active"
-            percent={
-              activeRun.total !== null && activeRun.total > 0
-                ? Math.round(((activeRun.done ?? 0) / activeRun.total) * 100)
-                : 0
-            }
-          />
-          <Typography.Text className="ui-num" style={{ fontSize: 13, color: 'var(--ink-secondary)' }}>
-            {`已完成 ${activeRun.done ?? '—'} / ${activeRun.total ?? '—'}，失败 ${activeRun.failed ?? '—'}`}
-          </Typography.Text>
-        </section>
-      )}
+      {activeRuns.map((run) => (
+        <ActiveRunCard
+          key={run.run_id}
+          run={run}
+          onCancel={(runId) => void handleCancel(runId)}
+          onDetail={(runId) => toggleReport(runId)}
+        />
+      ))}
 
       <section className="ui-surface">
         <div className="ui-surface-header">
