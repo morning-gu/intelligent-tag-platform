@@ -23,7 +23,8 @@ v2 契约（落点完全由 `dir_type=dir_online` 声明，逐目录二分任务
   为空 → 空列表（生成不出来不算失败）；**证据口径：无搜索 API
   命中即该目录零产出**——零网络客户端跳过检索、检索失败、零结果
   一律只跳该目录（per_dir 隔离），单目录 LLM/解析失败也只跳该目录不
-  让整任务失败；检索词由《片名》+ 目录名 + 目录描述拼装（描述驱动）；
+  让整任务失败；v3 单检索词 =《片名》+ 目录名 + 目录描述（描述为空时
+  退化为《片名》+ 目录名）；
   有命中时检索资料进 prompt 并生成 `web:{序号}` 证据卡（带来源链接，
   置信度上档 1），跨词按 url 去重；policy.allow_new_tags=False 只留
   分类命中、新词条数上限与 policy.max_tags 解耦（v10 钉常量 30）。
@@ -396,8 +397,8 @@ def test_prompt_classify_empty_catalog_states_it():
 
 
 def test_prompt_version_bumped():
-    """口径版本随 v2 重构升位（落 meta.prompt_version 区分历史结果）。"""
-    assert WEBSEARCH_PROMPT_VERSION == "websearch-v2"
+    """口径版本随检索策略变更升位（落 meta.prompt_version 区分历史结果）。"""
+    assert WEBSEARCH_PROMPT_VERSION == "websearch-v3"
 
 
 # ---- WebSearchProducer ----
@@ -600,8 +601,8 @@ class _RaisingOnDirLLM:
 # ---- 检索词、证据与审计结构 ----
 
 def test_producer_queries_are_description_driven(content_fixture):
-    """检索词 = 《片名》+ 目录名 +（目录描述）：描述驱动，无描述时仅
-    目录名一条。"""
+    """v3 单检索词 =《片名》+ 目录名 + 目录描述；无描述目录退化为
+    《片名》+ 目录名。"""
     _seed_library()
     pages = [_page("示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")]
     transport = _bocha_transport(pages)
@@ -611,14 +612,26 @@ def test_producer_queries_are_description_driven(content_fixture):
         settings=Settings(bocha_search_api_key="bocha-key"))
     producer.produce(_spec(content_fixture), llm, MOCK_EMBEDDER)
 
-    # 两个目录 × 各 2 条检索词（有描述 → base + base+desc）
-    assert len(transport.calls) == 4
+    # 两个目录 × 各 1 条检索词（base + desc 拼一条）
+    assert len(transport.calls) == 2
     queries = [call["body"]["query"] for call in transport.calls]
-    assert queries[:2] == [f"《示例电影》获奖情况/荣誉",
-                           f"《示例电影》获奖情况/荣誉 {_AWARD_DESC}"]
-    assert queries[2:] == [f"《示例电影》素材来源",
-                           f"《示例电影》素材来源 {_SOURCE_DESC}"]
+    assert queries == [f"《示例电影》获奖情况/荣誉 {_AWARD_DESC}",
+                       f"《示例电影》素材来源 {_SOURCE_DESC}"]
     assert all(call["body"]["count"] == 6 for call in transport.calls)
+
+    # 无描述目录：退化为《片名》+ 目录名一条
+    write_library(library_root(), dirs=[
+        _dir("dir_attr", "属性类标签"),
+        _dir("dir_award", "获奖情况/荣誉", parent_id="dir_attr",
+             dir_type="dir_online", description=""),
+    ], tags=[])
+    transport2 = _bocha_transport(pages)
+    WebSearchProducer(
+        search_transport=transport2,
+        settings=Settings(bocha_search_api_key="bocha-key")
+    ).produce(_spec(content_fixture), _RecordingLLM(), MOCK_EMBEDDER)
+    assert [call["body"]["query"] for call in transport2.calls] == [
+        "《示例电影》获奖情况/荣誉"]
 
     # 两种 prompt 都进 LLM（分类 + 新词各一次），都带命中资料与标志行
     assert len(llm.prompts) == 2
@@ -654,11 +667,11 @@ def test_producer_builds_web_evidence_cards(content_fixture):
 
 
 def test_producer_dedupes_hits_across_queries(content_fixture):
-    """同 url 跨检索词去重（目录内两条检索词只算一条命中）。"""
+    """检索入口按 url 去重（单检索词口径下同 url 命中只算一条）。"""
     _seed_library()
     pages = [_page("示例电影", "同一命中", url="https://example.test/same")]
     out = _producing(content_fixture, pages)
-    # 每条产出只带一张证据卡（目录内去重后唯一命中）
+    # 每条产出只带一张证据卡（同 url 只算一条命中）
     for tag in out:
         assert len(tag.evidence) == 1
     # 每目录一次命中，跨目录全局编号 web:1 / web:2
@@ -681,7 +694,7 @@ def test_producer_audit_tracks_per_dir_structure(content_fixture):
     assert audit["asset_id"] == "movie_001"
     assert audit["title"] == "示例电影"
     assert audit["provider"] == "bocha"
-    assert audit["prompt_version"] == "websearch-v2"
+    assert audit["prompt_version"] == "websearch-v3"
     assert audit["target_dir_count"] == 2
     assert audit["catalog_count"] == 1
     assert audit["new_tag_count"] == 2
@@ -690,7 +703,7 @@ def test_producer_audit_tracks_per_dir_structure(content_fixture):
         "dir_award": "属性类标签/获奖情况/荣誉",
         "dir_source": "内容类标签/素材来源",
     }
-    assert len(audit["queries"]) == 4
+    assert len(audit["queries"]) == 2
     assert len(audit["hits"]) == 2  # 每目录 1 条（同 url 去重）
 
     assert [d["dir_id"] for d in audit["directories"]] == [
@@ -699,7 +712,7 @@ def test_producer_audit_tracks_per_dir_structure(content_fixture):
     assert award_entry["task_type"] == TASK_NEWWORD
     assert award_entry["dir_path"] == "属性类标签/获奖情况/荣誉"
     assert award_entry["description"] == _AWARD_DESC
-    assert award_entry["query_count"] == 2
+    assert award_entry["query_count"] == 1
     assert award_entry["hit_count"] == 1
     assert award_entry["new_tag_count"] == 2
     assert award_entry["tag_count"] == 2

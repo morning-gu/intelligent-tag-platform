@@ -22,8 +22,8 @@ GT 是**集合型真值**（relevance 全 1.0，无连续分无排序），按�
 （awards=generated 新词、sources=catalog 库内命中）与 GT 的 award /
 source_material 两类做集合比对。口径钉死：
 
-- **归一化名称匹配**：GT tagId（award 1129-1287 / source_material
-  1288-1295）不在标签库 id 命名空间，两侧只有中文名可比。检索抽取的
+- **归一化名称匹配**：GT tagId（award 1129-1253 / source_material
+  1254-1261）不在标签库 id 命名空间，两侧只有中文名可比。检索抽取的
   名称与 GT 名称存在系统性措辞微差（实测 Godfather：约 10/13 条仅差
   尾缀「奖」或机构缩略，如「英国学院奖」vs「英国电影学院奖」），精确
   匹配会严重低估。归一化 = strip + NFKC（全半角统一）+ 去除全部空白

@@ -210,7 +210,7 @@ def load_gt_tag_categories(root: str) -> dict[str, tuple[str, str]] | None:
     """`root/gt/tag-categories.csv` → {tagId: (tag 名称, category)}。
 
     联网搜索评测 GT 对比的名称映射来源：websearch-scores 的 tagId 段
-    （award 1129-1287 / source_material 1288-1295）不在影片标签库 xlsx
+    （award 1129-1253 / source_material 1254-1261）不在影片标签库 xlsx
     的 id 命名空间里，产出侧只有中文标签名——对比只能按**归一化名称**
     做，该映射是 GT 侧 id→名称的唯一来源（四列 `tagId,tag,category,
     movies_rel_gt_0.4`，BOM 用 utf-8-sig 读）。

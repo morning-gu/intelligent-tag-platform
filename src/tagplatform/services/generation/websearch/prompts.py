@@ -25,7 +25,7 @@ from tagplatform.services.tags.library import TagDef
 WEBSEARCH_MARKER = "## 联网搜索标签生成"
 
 #: 口径版本（落 generation_task.prompt_version，换算法时区分历史结果）
-WEBSEARCH_PROMPT_VERSION = "websearch-v2"
+WEBSEARCH_PROMPT_VERSION = "websearch-v3"
 
 #: 分类候选行的格式（mock.py 逐字对齐解析）
 SOURCE_LINE_TEMPLATE = "- 候选标签：{tag_id}｜{tag_name}"
