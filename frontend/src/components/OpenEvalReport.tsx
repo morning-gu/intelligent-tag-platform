@@ -108,12 +108,12 @@ const labelColumns: TableProps<LabelRow>['columns'] = [
   {
     title: '标签',
     dataIndex: 'name',
-    width: '20%',
+    onHeaderCell: () => NOWRAP_CELL,
+    onCell: () => NOWRAP_CELL,
     render: (name: string, row) => <OpenLabelIdentity group={row.group} name={name} />,
   },
   {
     title: '生成来源',
-    width: '12%',
     onHeaderCell: () => NOWRAP_CELL,
     onCell: () => NOWRAP_CELL,
     render: (_, row) => {
@@ -125,14 +125,12 @@ const labelColumns: TableProps<LabelRow>['columns'] = [
   {
     title: '挂载目录',
     dataIndex: 'directory',
-    width: '16%',
-    ellipsis: true,
     onHeaderCell: () => NOWRAP_CELL,
+    onCell: () => NOWRAP_CELL,
     render: (directory) => directory ?? '—',
   },
   {
     title: '挂载层级',
-    width: '9%',
     onHeaderCell: () => NOWRAP_CELL,
     onCell: () => NOWRAP_CELL,
     render: (_, row) => MOUNT_LEVELS.get(row.targetType ?? '') ?? '—',
@@ -140,7 +138,6 @@ const labelColumns: TableProps<LabelRow>['columns'] = [
   ...OPEN_SCORE_DIMENSIONS.map(({ key, title }) => ({
     key,
     title,
-    width: '12%',
     onHeaderCell: () => NOWRAP_CELL,
     onCell: () => NOWRAP_CELL,
     render: (_: unknown, row: LabelRow) => (
@@ -152,7 +149,6 @@ const labelColumns: TableProps<LabelRow>['columns'] = [
   })),
   {
     title: '评审',
-    width: '7%',
     onHeaderCell: () => NOWRAP_CELL,
     onCell: () => NOWRAP_CELL,
     render: (_, row) => passTag(row),
@@ -491,8 +487,10 @@ export default function OpenEvalReport({
                                   )}
                                   {activeMovieRows.length > 0 ? (
                                     <Table<LabelRow>
+                                      className="open-eval-label-table"
                                       size="small"
-                                      tableLayout="fixed"
+                                      tableLayout="auto"
+                                      scroll={{ x: 'max-content' }}
                                       rowKey="key"
                                       columns={labelColumns}
                                       dataSource={activeMovieRows}
