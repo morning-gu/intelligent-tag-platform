@@ -456,7 +456,7 @@ def test_run_websearch_succeeds_with_zero_output(client, tmp_path):
 
     detail = client.get(f"/api/v1/generation/runs/{run_id}").json()
     assert detail["status"] == "succeeded"
-    assert detail["prompt_version"] == "websearch-v2"
+    assert detail["prompt_version"] == "websearch-v3"
     assert detail["model_version"] == "mock-1"
     assert client.get(f"/api/v1/generation/runs/{run_id}/results").json() == []
 
@@ -760,7 +760,7 @@ def test_run_websearch_exposes_structured_audit(client, tmp_path):
     assert ws_audit["asset_id"] == "movie_001"
     assert ws_audit["title"] == "示例电影"
     assert ws_audit["provider"] == "bocha"
-    assert ws_audit["prompt_version"] == "websearch-v2"
+    assert ws_audit["prompt_version"] == "websearch-v3"
     assert ws_audit["target_dir_count"] == 0
     assert ws_audit["directories"] == []
     assert ws_audit["skipped_reason"]

@@ -11,7 +11,8 @@
   `tag_id`，产出行 `origin="catalog"`（从候选清单选既有标签，无置信度
   计算）；目录无可用标签 → 新词任务，凭检索资料产库外新词，产出行
   `origin="generated"`；
-- **搜索依据为目录描述**：检索词由《片名》+ 目录名 + 目录描述拼装；
+- **搜索依据为目录描述**（v3 单检索词口径）：每目录一条检索词 =
+  《片名》+ 目录名 + 目录描述；描述为空时退化为《片名》+ 目录名；
 - **新词校验放宽**：长度 ≤ 200、非占位词、去重（不再强制含年份/届次
   数字——写清届次/年份已在 prompt 规则层引导，落库前不再拦截）。
 
@@ -89,12 +90,11 @@ __all__ = ["WebSearchProducer"]
 
 
 def _queries(title: str, target: WebSearchDirTarget) -> tuple[str, ...]:
-    """单目录检索词：目录名 + 目录描述（描述驱动；描述为空时仅目录名一条）。"""
+    """单目录检索词（v3 起单条）：《片名》+ 目录名 + 目录描述；描述为空时
+    退化为《片名》+ 目录名（否则空描述目录会无法检索）。"""
     base = f"《{title}》{target.dir_name}"
     desc = target.description.strip()
-    if desc:
-        return (base, f"{base} {desc}")
-    return (base,)
+    return (f"{base} {desc}",) if desc else (base,)
 
 
 def _dedupe(hits: list[SearchHit]) -> list[SearchHit]:
@@ -143,7 +143,7 @@ class WebSearchProducer:
 
     def _collect_hits(self, settings: Settings, provider: str, title: str,
                       target: WebSearchDirTarget, llm) -> tuple[list[SearchHit], str]:
-        """跑单目录的两条检索词并归一去重，返回 (hits, 失败原因)。"""
+        """跑单目录的检索词并归一去重，返回 (hits, 失败原因)。"""
         if getattr(llm, "zero_network", False):
             logger.info("联网搜索：零网络客户端，跳过检索（目录 %s）",
                         target.dir_name)
