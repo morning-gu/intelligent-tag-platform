@@ -70,10 +70,17 @@ def start(film, timeout=5):
 
 def test_early_submission_and_timeout(monkeypatch, content_fixture):
     gate = Event()
+    monkeypatch.setattr(
+        session,
+        "search",
+        lambda *args: SimpleNamespace(ok=True, items=[dict(url="u", snippet="正文")], error=None),
+    )
 
     class Client:
         def complete(self, messages, run_id):
             if "衍生梗" in messages[0]["content"]:
+                if len(messages) == 2:
+                    return response(source="community", why="验证", query="词")
                 return response(tags=[dict(tag="片梗", dir="热梗")])
             gate.wait(timeout=1)
             return response(tags=[])
@@ -82,9 +89,41 @@ def test_early_submission_and_timeout(monkeypatch, content_fixture):
     job = start(content_fixture, 0.15)
     try:
         assert job.collect([])[0].tag == "片梗"
+        assert job.audit["derived"]["used"] == 1
         assert job.audit["generic"]["status"] == "timeout"
     finally:
         gate.set()
+
+
+def test_zero_web_results_blocks_submission(monkeypatch, content_fixture):
+    monkeypatch.setattr(
+        session,
+        "search",
+        lambda *args: SimpleNamespace(ok=False, items=[], error="handshake timed out"),
+    )
+    calls = []
+
+    class Client:
+        def complete(self, messages, run_id):
+            system = messages[0]["content"]
+            calls.append(system)
+            if "衍生梗" in system:
+                return response(tags=[dict(tag="无证直交", dir="热梗")])
+            if "通用热梗" in system:
+                return response(source="all", why="重试", query="热梗")
+            raise AssertionError("零网页结果不应触发通用热梗绑定")
+
+    monkeypatch.setattr(runner, "_client", lambda *args: Client())
+    job = start(content_fixture)
+    rows = job.collect([])
+    assert rows == []
+    assert job.audit["derived"]["no_web_results"] is True
+    assert job.audit["derived"]["rejected_without_web_results"] == 1
+    assert job.audit["derived"]["submitted"] == 0
+    assert job.audit["generic"]["no_web_results"] is True
+    assert job.audit["generic"]["used"] == 5
+    assert job.audit["generic"]["submitted"] == 0
+    assert sum("通用热梗" in s for s in calls) == 5
 
 
 def test_search_client_dispatches_to_gateway(monkeypatch):

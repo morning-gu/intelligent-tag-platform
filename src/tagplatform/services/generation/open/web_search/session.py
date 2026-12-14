@@ -143,10 +143,17 @@ class SearchSession:
         self.audit["trace"] = dict(initial=intro, turns=[])
         history = messages(system, intro)
         seen = set()
+        web_results = 0
         for remaining in range(budget, -1, -1):
             action, turn = self._action(history, stage, remaining)
             if isinstance(action, list):
-                self.audit.update(submitted=len(action), used=budget - remaining)
+                used = budget - remaining
+                if not web_results:
+                    self.audit.update(submitted=0, used=used, no_web_results=True)
+                    if action:
+                        self.audit["rejected_without_web_results"] = len(action)
+                    return []
+                self.audit.update(submitted=len(action), used=used)
                 return action
             turn["action"] = action.model_dump()
             result = search(
@@ -156,11 +163,17 @@ class SearchSession:
                 action.query,
                 self.remaining_time(),
             )
+            pages = (
+                [item for p in result.items[:8] if (item := page_item(p, seen))]
+                if result.ok
+                else []
+            )
+            web_results += len(pages)
             reply = dict(
                 query=action.query,
                 status="success" if result.ok else "failed",
                 remaining=remaining - 1,
-                results=[page_item(p, seen) for p in result.items[:8]],
+                results=pages,
                 next="线索充分可交稿，否则继续搜索"
                 if remaining > 1
                 else "搜索额度已用完，请直接交稿",
@@ -168,5 +181,8 @@ class SearchSession:
             if result.error:
                 reply["error"] = result.error
             turn["reply"] = reply
+            if remaining == 1 and not web_results:
+                self.audit.update(submitted=0, used=budget, no_web_results=True)
+                return []
             history.append(dict(role="user", content=json.dumps(reply, ensure_ascii=False)))
         raise RuntimeError("搜索会话缺少交稿")
