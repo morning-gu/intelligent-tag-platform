@@ -1,7 +1,7 @@
 # 评测失败用例原地重试(三形态)设计
 
-状态:builder check 完成(2026-12-14,裁定见 §9);Q2/Q4 两问待用户拍板。
-D1-D5 拍板见 §2。
+状态:终稿(2026-12-14;D1-D5 拍板见 §2,builder check Q1-Q4 裁定/拍板
+见 §9——Q2=a 历史行内入口,Q4=a 模型身份守卫)。
 
 ## 1. 动机与目标
 
@@ -81,12 +81,21 @@ retry 入场时(锁外,重活先行):
    `md5(文件) == meta.library.xlsx_md5` → `library_from_xlsx(bytes)` 重建库;
    文件缺失/md5 不符/无键 → `EvalValidationError`(422):
    「库文件已变更或缺失(<path>,指纹不符)——恢复原库文件或重跑全量评测」。
-2. **守卫包完整性**:dataset_root(closed 另需 tag_universe;open 另需
+2. **模型身份守卫(Q4=a,2026-12-14 拍板)**:当前
+   `getattr(self._llm, "model", "")` 与源 meta.llm_model、当前
+   `getattr(self._embedder, "name", "")` 与源 meta.embedding_model 比对;
+   open 另比当前 `review_calibre(settings, llm, review_client)` +
+   `REVIEW_PROMPT_VERSION` 合成 dict 与源 meta["review"](与 start 落
+   meta 时的合成同式)。任一不符 → 422:「模型已变更(X → Y)——重跑
+   全量或恢复原端点配置」。守卫通过则 meta 顶层模型留痕天然仍准(值
+   相等,顶层键零改动);llm_max_inflight **不守卫**(吞吐旋钮非输出
+   口径),当轮值记入 retries 条目(§4.5)。
+3. **守卫包完整性**:dataset_root(closed 另需 tag_universe;open 另需
    policy 全量/film_reference_tags 有据可查——缺省空)任一缺失 → 422:
    「该 run 无起跑指纹(早于重试特性),无法安全重试——请重跑全量评测」。
    (老 run 一律走此口拒绝;诚实失败优于无守卫的重试。)
-3. **dataset_root 存在性**:目录不存在 → 422 早期明确(优于 worker 逐片失败)。
-4. 上下文重建(校验通过后):
+4. **dataset_root 存在性**:目录不存在 → 422 早期明确(优于 worker 逐片失败)。
+5. 上下文重建(校验通过后):
    - closed:`load_assembly_context("closed", library=库,
      policy_json={"max_tags": config.max_tags})`,`context.closed_config =
      config_from_meta(meta["config"])`(新增反解函数:三分组键 →
@@ -139,7 +148,8 @@ retry 入场时(锁外,重活先行):
    不受影响;files 白名单单段名,归档文件不经下载端点透出。
    归档一举两得:审计留痕 + 读侧文件门控自动切 live。
 2. **meta 覆写**:status=running + `retries` 追加条目
-   `{attempt, started_at, scope: [tts], n_failed_then, n_pending_then}`
+   `{attempt, started_at, scope: [tts], n_failed_then, n_pending_then,
+   llm_max_inflight}`
    (finished_at/outcome 由终态写盘回填,§4.5)+ 顶层 error 键清除
    (旧 error 是上一轮的;新轮 error 由 worker 终态按需写)。守卫包键
    (dataset_root/library 指纹/tag_universe/policy/film_reference_tags)
@@ -252,21 +262,19 @@ POST /eval/websearch  /runs/{run_id}/retry
 
 ### 4.8 前端(三页 in-file,不跨页共享组件)
 
-**入口位置待拍板(§9 Q2)**:报告面板按钮只覆盖「有报告的终态 run」,
-崩(interrupted)/首跑即崩的 run 无报告可挂——崩溃自愈闭环(§4.6)需要
-UI 入口。三个候选:
-(a) **历史表格行内按钮(推荐)**:显隐 = run 摘要非 running 且
-(failed>0 或 done<total),数据源 history 的 RunSummary(status/done/
-total/failed 现成),单一入口覆盖终态+interrupted 全态;
-(b) 报告面板 + 历史行内双入口(覆盖全但双份实现);
-(c) 仅报告面板(崩溃 run 维持 API-only,§4.6 对用户不可达)。
+**入口 = 历史表格行内按钮(Q2=a,2026-12-14 拍板)**:
 
-拍板后的交互(以 (a) 为例,其余同构):
-- 点击 → POST retry → 成功:响应 RunState → 复用 start 的轮询入口
-  (activeRunIdsRef.add + upsert activeRuns,多卡面板出现该 run 的卡);
-  失败:message.error(409 上限/422 守卫明细,既有 toast 路径);
+- 显隐:历史行摘要**非 running** 且(failed>0 或 done<total)——单一
+  入口覆盖终态与 interrupted 崩溃残留全态(§4.6 的 UI 入口闭环);
+  报告面板按钮**不做**(有报告的终态 run 从历史行同样可达,双入口 =
+  三页双份实现);
+- 数据源:history 的 RunSummary(status/done/total/failed 现成字段);
+- 交互:点击 → POST retry → 成功:响应 RunState → 复用 start 的轮询
+  入口(activeRunIdsRef.add + upsert activeRuns,多卡面板出现该 run
+  的卡);失败:message.error(409 上限/422 守卫明细,既有 toast 路径);
 - 终态:轮询 tick 既有逻辑移除卡 + 刷历史 → 再开报告 = 全量新口径;
-- 卡片即普通进行中卡(run 自己翻回 running,无新卡型)。
+- 卡片即普通进行中卡(run 自己翻回 running,无新卡型);running 期间
+  显隐条件天然排除按钮。
 
 ## 5. 兼容性
 
@@ -281,10 +289,11 @@ total/failed 现成),单一入口覆盖终态+interrupted 全态;
 ## 6. 测试策略
 
 - **各形态服务级**(`tests/test_closed_eval.py` 等):
-  准入矩阵(运行中拒/崩溃残留放行/守卫不符拒/老 run 无指纹拒/空集拒/cap
-  满 RunBusyError);行回构 round-trip(closed gt/trace 键过滤);播种
-  (live=ok 行);合并终态(报告=全量口径、failed 重算、行序);重复重试
-  (attempt 归档链 + meta.retries 回填);崩溃自愈(meta running + 无注册表
+  准入矩阵(运行中拒/崩溃残留放行/守卫不符拒/**模型身份不符拒**/老 run
+  无指纹拒/空集拒/cap 满 RunBusyError);行回构 round-trip(closed gt/trace
+  键过滤);播种(live=ok 行);合并终态(报告=全量口径、failed 重算、
+  行序、**total=源值非重试集大小**);重复重试(attempt 归档链 +
+  meta.retries 回填);崩溃自愈(meta running + 无注册表
   → 放行,再入场 live 回落);重试中 cancel/abort(词汇表照旧);旁路产物
   原地不动断言;wait=True 同步路径;
 - **open 特有**:review_error 片不进重试集(D5);film_reference_tags/
@@ -292,8 +301,9 @@ total/failed 现成),单一入口覆盖终态+interrupted 全态;
 - **websearch 特有**:gt 快照重建;live 报告形播种;
 - **API 层**(`tests/test_api_eval.py`):三路由接线、错误映射(409/422)、
   跨形态 cap 合计(cap=1 对端占用时 retry 拒);
-- **前端**(三页 .test.tsx):按钮显隐(终态+failed>0;done<total;running
-  不显)、点击后卡片入 activeRuns、终态移除+历史刷新、409/422 toast。
+- **前端**(三页 .test.tsx):**历史行内按钮**显隐(非 running 且
+  failed>0/done<total 显——含 interrupted;running/无可重试隐)、点击后
+  卡片入 activeRuns、终态移除+历史刷新、409/422 toast。
 
 ## 7. 遗留与暂缓
 
@@ -328,20 +338,9 @@ builder check(独立子代理,核对了设计引用的全部代码)报 4 问,分
 - 校验序编号矛盾(锁内步骤夹在锁外步骤间)→ §4.3 改两段式;
 - open 行回构按字段过滤等小项:builder 自决,不阻塞。
 
-**待用户拍板**:
-- **Q2 重试按钮入口**(§4.8):(a) 历史行内(推荐)/ (b) 双入口 /
-  (c) 仅报告面板(崩溃 run API-only)。
-- **Q4 守卫扩界(模型身份)**:重试用当前 settings 的 llm/嵌入/评审
-  端点,结转 ok 行是源轮模型产出——若端点已换,重试产物与结转行混源
-  不可归因,与「跨 run 横比可辨」动机相悖;meta 顶层 llm_model 等
-  留痕也会失真。候选:
-  (a) **守卫扩到模型身份(推荐)**:入场比对当前
-  `llm_model`/`embedding_model`(open 另比 review calibre dict)与源
-  meta 留痕,不符 → 422「模型已变更(X → Y)——重跑全量或恢复原端点
-  配置」;守卫通过则顶层留痕天然仍准,retries 条目另记当轮
-  llm_max_inflight 等吞吐归因字段。与 D2 版本守卫同精神;
-  (b) 不守卫,仅 retries 条目记当轮模型信息,顶层留痕失真(弱);
-  (c) 不守卫也不留痕(最弱,不构成归因口径)。
-
-Q4 若裁定 (a),守卫包(§4.1)相应加一项入场比对,测试矩阵加
-「模型不符拒」用例。
+**已拍板(2026-12-14)**:
+- **Q2 重试按钮入口 = (a) 历史表格行内**(§4.8)——单一入口覆盖终态 +
+  interrupted 崩溃残留,报告面板按钮不做;
+- **Q4 守卫扩界 = (a) 模型身份守卫**(§4.2)——llm/embedding(open 另
+  review calibre)入场比对,不符 422;llm_max_inflight 不守卫、记入
+  retries 条目;守卫通过则顶层留痕天然仍准。
