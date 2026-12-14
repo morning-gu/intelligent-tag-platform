@@ -66,7 +66,7 @@ import threading
 import time
 from collections.abc import Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -99,11 +99,13 @@ from tagplatform.services.generation.assemble import (
 from tagplatform.services.generation.closed.confidence import apply_confidence
 from tagplatform.services.generation.closed.run_config import (
     ClosedRunConfig,
+    config_from_meta,
     meta_config,
     resolve_eval_config,
 )
 from tagplatform.services.generation.trace import ProduceTrace
 from tagplatform.services.tags.library import TagLibrary
+from tagplatform.services.tags.library_xlsx import library_from_xlsx
 from tagplatform.settings import Settings
 
 __all__ = [
@@ -226,6 +228,30 @@ class _EvalJob:
     # 的 input_modalities（build_spec 内归一校验）；job 持有是快照语义
     # 的一部分——起跑后改档位不影响在跑 run
     modalities: frozenset[str] | None = None
+    # 原地重试上下文（eval-retry 2026-12，spec §4.4）：None=正常起跑
+    # （行为不变红线）；retry 入场携带种子/口径——worker 链四处带守卫的
+    # 最小挂钩消费它（results 预置、total 取源值、live 行序、retries 回填）
+    retry_ctx: "_RetryCtx | None" = None
+
+
+@dataclass(frozen=True)
+class _RetryCtx:
+    """原地重试的入场上下文（eval-retry 2026-12，spec §4.4）。
+
+    - `seed_results`：ok 行回构的结转结果（worker results 预置——
+      终态合并写盘由此天然正确）；
+    - `total`：源 run 的 meta.total（`_write_artifacts` 的 total 口径，
+      绝非重试集大小——否则 done>total 坏 banner）；
+    - `live_order`：源 meta.movies.ids 序（closed 的 `_publish_live`
+      直写 results 列表，本字段仅留口径一致性，closed 不消费）；
+    - `scope`：本轮重试片集（终态回填 `meta.retries[-1]` 的
+      n_recovered 归因）。
+    """
+
+    seed_results: tuple
+    total: int
+    live_order: tuple[str, ...]
+    scope: frozenset
 
 
 def _now_iso() -> str:
@@ -504,6 +530,10 @@ class ClosedEvalService:
             "run_id": run_id,
             "dataset": {"id": dataset_id, "gt_path": gt_file,
                         "gt_sha8": gt_sha8, "n_rows": n_rows},
+            # 守卫包（eval-retry 2026-12，spec §4.1）：dataset_root 与
+            # tag_universe 起跑留痕——retry 入场重建口径的守卫基线
+            "dataset_root": root,
+            "tag_universe": sorted(library_ids & gt_tags),
             "library": lib_meta,
             "prompt": {"mode": "closed", "version": prompt_version},
             # 消融档位留痕（2027-01）：null 语义=全量（老 run 无此键 →
@@ -571,6 +601,213 @@ class ClosedEvalService:
         if wait:
             thread.join()
         return run_id
+
+    def retry(self, run_id: str, *, wait: bool = False) -> RunState:
+        """失败用例原地重试（eval-retry 2026-12，spec §4.3-§4.6）。
+
+        失败片（ok=False）与未跑余量片重跑、成功片结转、原 run 原地
+        续写（D1=B）。校验序两段式：锁外重活（路径守卫 → meta 可读 →
+        守卫 → 行集 → 重试集），锁内终判 + cap + 翻转（原子防双开；
+        注册表无而 meta.status=running = 崩溃残留，放行）。入场动作：
+        归档旧正典（retries/attempt-N——审计留痕 + 读侧文件门控自动切
+        live）→ meta 覆写（status=running + retries 条目；崩溃可被历史
+        扫描标 interrupted 的既有恢复语义接住）→ live 播种 ok 行 →
+        worker 带 retry_ctx 种子重跑（终态合并写盘）。守卫失败不占
+        活跃集合（与 start 同精神）；`wait=True` 供测试同步。
+        """
+        root = Path(self.settings.eval_output_root).resolve()
+        source = (root / run_id).resolve()
+        if source.parent != root or source.name != run_id:
+            raise EvalValidationError(f"无效的 run_id：{run_id}")
+        try:
+            meta = json.loads((source / "meta.json").read_text(
+                encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise EvalValidationError(
+                f"原评测 meta 不可读：{run_id}") from exc
+        if not isinstance(meta, dict):
+            raise EvalValidationError(f"原评测 meta 不可读：{run_id}")
+
+        # ---- 锁外：守卫段（spec §4.2）----
+        lib_meta = meta.get("library") or {}
+        xlsx_path = lib_meta.get("xlsx_path")
+        xlsx_md5 = lib_meta.get("xlsx_md5")
+        missing = [key for key in
+                   ("dataset_root", "tag_universe", "config",
+                    "input_modality", "concurrency")
+                   if not meta.get(key)]
+        if not xlsx_path or not xlsx_md5 or missing:
+            raise EvalValidationError(
+                "该 run 无起跑指纹（早于重试特性），无法安全重试——"
+                "请重跑全量评测")
+        try:
+            xlsx_bytes = Path(xlsx_path).read_bytes()
+        except OSError:
+            raise EvalValidationError(
+                f"库文件已变更或缺失（{xlsx_path}，指纹不符）——"
+                "恢复原库文件或重跑全量评测") from None
+        if hashlib.md5(xlsx_bytes).hexdigest() != xlsx_md5:
+            raise EvalValidationError(
+                f"库文件已变更或缺失（{xlsx_path}，指纹不符）——"
+                "恢复原库文件或重跑全量评测")
+        # gt 指纹守卫 + 全表重载（终审 Fix 1）：行集反演漏掉未跑片的 gt
+        # （余量片救回后空 gt → invalid 静默缩水、先验基线口径漂移）——
+        # meta 的 dataset.gt_path/gt_sha8 守卫后重载全表；sha8 守卫接棒
+        # 行集反演「对 gt 事后变更免疫」的性质，不给混源开口子
+        dataset_meta = meta.get("dataset") or {}
+        gt_file = dataset_meta.get("gt_path")
+        gt_sha8 = dataset_meta.get("gt_sha8")
+        if not gt_file or not gt_sha8:
+            raise EvalValidationError(
+                "该 run 无起跑指纹（早于重试特性），无法安全重试——"
+                "请重跑全量评测")
+        try:
+            gt_bytes = Path(gt_file).read_bytes()
+        except OSError:
+            raise EvalValidationError(
+                f"gt 文件已变更或缺失（{gt_file}，指纹不符）——"
+                "恢复原数据集或重跑全量评测") from None
+        if hashlib.sha256(gt_bytes).hexdigest()[:8] != gt_sha8:
+            raise EvalValidationError(
+                f"gt 文件已变更或缺失（{gt_file}，指纹不符）——"
+                "恢复原数据集或重跑全量评测")
+        try:
+            gt_table = load_gt_file(gt_file)
+        except ValueError as exc:
+            raise EvalValidationError(f"原评测 gt 不可读：{exc}") from None
+        dataset_root = meta["dataset_root"]
+        if not os.path.isdir(dataset_root):
+            raise EvalValidationError(
+                f"数据集根不存在：{dataset_root}——恢复原数据集或重跑全量评测")
+        for label, current, recorded in (
+                ("llm", getattr(self._llm, "model", ""),
+                 meta.get("llm_model", "")),
+                ("embedding", getattr(self._embedder, "name", ""),
+                 meta.get("embedding_model", ""))):
+            if current != recorded:
+                raise EvalValidationError(
+                    f"模型已变更（{label}: {recorded} → {current}）——"
+                    "重跑全量或恢复原端点配置")
+
+        # ---- 锁外：行集读取（raw → live 回落，_movies_read 同款容错）----
+        rows = None
+        for name in ("raw_results.json", "live.json"):
+            try:
+                candidate = json.loads((source / name).read_text(
+                    encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(candidate, list) and all(
+                    isinstance(r, dict) and "tt" in r for r in candidate):
+                rows = candidate
+                break
+        if rows is None:
+            raise EvalValidationError(
+                f"该 run 无单片明细（未完成或产物缺失）：{run_id!r}")
+        ok_rows = [r for r in rows if r.get("ok")]
+        row_tts = {r["tt"] for r in rows}
+        failed_tts = {r["tt"] for r in rows if not r.get("ok")}
+        movie_ids = list(meta.get("movies", {}).get("ids", []))
+        scope = [tt for tt in movie_ids
+                 if tt not in row_tts or tt in failed_tts]
+        n_pending = sum(1 for tt in movie_ids if tt not in row_tts)
+        if not scope:
+            raise EvalValidationError("无可重试用例：失败 0、余量 0")
+
+        # ---- 锁内：终判 + cap + 翻转（原子防双开）----
+        with self._lock:
+            state = self._runs.get(run_id)
+            # 终判含活跃集成员资格（终审 Fix 3，镜像 delete 先例）：
+            # status 已终态但 worker 仍在终态写盘的窄窗口（落盘在 status
+            # 翻转之后、活跃移除之前）——此刻 retry 放行会双 worker 交错
+            # 写盘、活跃集重复追加后被老 worker 整体滤除（cap 不变量破）
+            if ((state is not None and state.status == "running")
+                    or run_id in self._active_run_ids):
+                raise EvalValidationError(f"run 运行中：{run_id}")
+            peer_ids = self.busy_probe() if self.busy_probe else ()
+            cap = self.settings.eval_max_active_runs
+            if len(self._active_run_ids) + len(peer_ids) >= cap:
+                raise RunBusyError(
+                    f"并发评测 run 已达上限 {cap}（全形态合计）："
+                    + ", ".join(self._active_run_ids + peer_ids))
+            self._runs[run_id] = RunState(
+                run_id=run_id, status="running", done=len(ok_rows),
+                failed=0, total=meta["total"],
+                started_at=meta["started_at"])
+            self._cancel_events[run_id] = threading.Event()
+            self._active_run_ids = self._active_run_ids + (run_id,)
+
+        # ---- 入场动作（翻转后、worker 前，顺序钉死）----
+        attempt = len(meta.get("retries", [])) + 1
+        archive = source / "retries" / f"attempt-{attempt}"
+        archive.mkdir(parents=True, exist_ok=True)
+        for name in ("raw_results.json", "report.json", "report.md",
+                     "metrics.csv"):
+            artifact = source / name
+            if artifact.is_file():
+                artifact.replace(archive / name)
+        (archive / "meta.json").write_bytes(
+            (source / "meta.json").read_bytes())
+
+        new_meta = dict(meta)
+        new_meta.update({
+            "status": "running",
+            "done": len(ok_rows),
+            "failed": len(failed_tts),
+            "finished_at": None,
+        })
+        new_meta.pop("error", None)
+        new_meta["retries"] = list(new_meta.get("retries", [])) + [{
+            "attempt": attempt,
+            "started_at": _now_iso(),
+            "scope": scope,
+            "n_failed_then": len(failed_tts),
+            "n_pending_then": n_pending,
+            "llm_max_inflight": self.settings.llm_max_inflight,
+        }]
+        _dump_json(source / "meta.json", new_meta)
+
+        # job 重建（守卫后的库重载 + config 反解 + 模态三值映射）
+        library = library_from_xlsx(xlsx_bytes)
+        config = config_from_meta(new_meta["config"])
+        context = load_assembly_context(
+            "closed", library=library,
+            policy_json=json.dumps({"max_tags": config.max_tags}))
+        context.closed_config = config
+        _RETRY_MODALITIES = {"plot": frozenset({"plot"}),
+                             "plot_dialogue": frozenset({"plot", "dialogue"}),
+                             "plot_dialogue_frame": None}
+        seeds = tuple(self._result_from_row(r) for r in ok_rows)
+        job = _EvalJob(
+            run_id=run_id, movies=scope,
+            gt=gt_table,
+            tag_universe=list(new_meta["tag_universe"]),
+            concurrency=meta["concurrency"], started_at=meta["started_at"],
+            meta=new_meta, dataset_root=dataset_root, context=context,
+            config=config, modalities=_RETRY_MODALITIES[meta["input_modality"]],
+            retry_ctx=_RetryCtx(
+                seed_results=seeds, total=meta["total"],
+                live_order=tuple(movie_ids), scope=frozenset(scope)))
+        # live 播种（镜像「起跑写空集」纪律）：读侧回落源切到 live
+        self._publish_live(job, list(seeds))
+        thread = threading.Thread(
+            target=self._worker, args=(job,),
+            name=f"closed-eval-retry-{run_id}", daemon=True)
+        thread.start()
+        if wait:
+            thread.join()
+        # run 实际重启后才更新「当前标签库」（镜像 start 口径）
+        self.remember_library(library)
+        return replace(self._runs[run_id])
+
+    @staticmethod
+    def _result_from_row(row: dict) -> MovieResult:
+        """raw/live 行回构 MovieResult（eval-retry 2026-12）。
+
+        按 dataclass 字段过滤：行多 gt 键；trace 键条件存在——缺行回构
+        None（None≠0「暂无」纪律保持）。"""
+        allowed = {f.name for f in fields(MovieResult)}
+        return MovieResult(**{k: row[k] for k in row if k in allowed})
 
     def get(self, run_id: str) -> RunState | None:
         """run 进度快照（副本）；未知 run_id → None。"""
@@ -784,7 +1021,11 @@ class ClosedEvalService:
         任何意外（含收敛循环自身异常）都落终态、不滞留 running：
         status=failed + error 留痕，已完成的结果照常写盘。
         """
-        results: list[MovieResult] = []
+        # retry 挂钩①（spec §4.4）：种子预置——结转 ok 行随 results 进
+        # 终态合并写盘（正常起跑 retry_ctx=None，行为不变红线）
+        results: list[MovieResult] = (
+            list(job.retry_ctx.seed_results)
+            if job.retry_ctx is not None else [])
         status, error = "failed", None
         try:
             status = self._converge(job, results)
@@ -1031,13 +1272,27 @@ class ClosedEvalService:
         meta.update({
             "status": status,
             "done": len(results),
-            "total": len(job.movies),
+            # retry 挂钩②（spec §4.4）：total 取源 run 值（重试集大小
+            # 不是口径——否则 done>total 坏 banner 与横比）
+            "total": (job.retry_ctx.total
+                      if job.retry_ctx is not None else len(job.movies)),
             "failed": sum(1 for r in results if not r.ok),
             "started_at": job.started_at,
             "finished_at": _now_iso(),
         })
         if error is not None:
             meta["error"] = error
+        # retry 挂钩③（spec §4.5）：终态回填本轮 retries 条目
+        if job.retry_ctx is not None:
+            retries = meta.setdefault("retries", [])
+            if retries:
+                retries[-1].update({
+                    "finished_at": _now_iso(),
+                    "outcome": status,
+                    "n_recovered": sum(
+                        1 for r in results
+                        if r.tt in job.retry_ctx.scope and r.ok),
+                })
         # 行构造走 _result_rows（raw / live 同形红线）：trace 键非 None 才
         # 写（管线追踪 Task 2）——失败片/老 run 的行无该键（消费方以键
         # 存在性区分「无追踪」与「追踪为空」）；snapshot 不含原始输出——

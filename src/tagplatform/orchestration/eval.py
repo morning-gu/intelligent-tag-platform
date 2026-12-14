@@ -811,6 +811,22 @@ def cancel_eval_run(service, run_id: str) -> dict:
     return {"ok": service.cancel(run_id)}
 
 
+def retry_eval_run(service, run_id: str) -> RunStateOut:
+    """失败用例原地重试（eval-retry 2026-12）：失败片与未跑余量片重跑、
+    成功片结转、原 run 原地续写。
+
+    错误映射（对齐 rereview，:1074-1086 同款）：达上限（cap 合计含
+    对端）→ 409；非终态/守卫不符/老 run 无指纹/空集/材料不可读 → 400。
+    响应 = 入场后的 RunState（与 GET /runs/{id} 同形，前端同 start 路径
+    接入轮询）。"""
+    try:
+        return _run_state_out(service.retry(run_id))
+    except RunBusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except EvalValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 def delete_eval_run(service, run_id: str) -> dict:
     """删除终态 run（磁盘产物 + 进程内注册表）→ {ok: true}。
 
@@ -1035,7 +1051,9 @@ def create_open_run(
             concurrency=(concurrency if concurrency is not None
                          else OPEN_DEFAULT_CONCURRENCY),
             library=library, dataset_root=root, modalities=modalities,
-            policy=policy, generation_batch=generation_batch)
+            policy=policy, generation_batch=generation_batch,
+            library_xlsx_path=library_xlsx_path,
+            library_xlsx_md5=_file_md5(library_xlsx_path))
     except OpenEvalValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except OpenRunBusyError as exc:  # 全形态合计 cap 达上限（含跨服务）
@@ -1069,6 +1087,21 @@ def cancel_open_run(service, run_id: str) -> dict:
     """请求取消（镜像 cancel_eval_run）→ {ok}：受理 true（worker 不再提交
     新片，在途片跑完）；run 不存在或已终态 → false（幂等意图）。"""
     return {"ok": service.cancel(run_id)}
+
+
+def retry_open_run(service, run_id: str) -> RunStateOut:
+    """失败用例原地重试（open，eval-retry 2026-12）：D5——只重跑
+    ok=False（produce 失败），review_error 片原样结转（rereview 领地）。
+
+    错误映射（对齐 rereview_open_run）：达上限 → 409；非终态/守卫
+    不符/老 run 无指纹/空集/材料不可读 → 400。响应 = 入场后的
+    RunState（与 GET /open/runs/{id} 同形）。"""
+    try:
+        return _run_state_out(service.retry(run_id))
+    except OpenRunBusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except OpenEvalValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 def rereview_open_run(service, run_id: str) -> dict:
@@ -1220,7 +1253,9 @@ def create_websearch_run(
             concurrency=(concurrency if concurrency is not None
                          else WEBSEARCH_DEFAULT_CONCURRENCY),
             library=library, gt_path=gt_path, dataset_root=root,
-            policy=policy)
+            policy=policy,
+            library_xlsx_path=library_xlsx_path,
+            library_xlsx_md5=_file_md5(library_xlsx_path))
     except WebSearchEvalValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except WebSearchRunBusyError as exc:  # 全形态合计 cap：closed/open/websearch 合计达上限
@@ -1255,6 +1290,20 @@ def cancel_websearch_run(service, run_id: str) -> dict:
     """请求取消（镜像 cancel_open_run）→ {ok}：受理 true（worker 不再提交
     新片，在途片跑完）；run 不存在或已终态 → false（幂等意图）。"""
     return {"ok": service.cancel(run_id)}
+
+
+def retry_websearch_run(service, run_id: str) -> RunStateOut:
+    """失败用例原地重试（websearch，eval-retry 2026-12）。
+
+    错误映射（对齐 rereview_open_run 同款）：达上限 → 409；非终态/
+    守卫不符/老 run 无指纹/空集/材料不可读 → 400。响应 = 入场后的
+    RunState（与 GET /websearch/runs/{id} 同形）。"""
+    try:
+        return _run_state_out(service.retry(run_id))
+    except WebSearchRunBusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except WebSearchEvalValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 def delete_websearch_run(service, run_id: str) -> dict:

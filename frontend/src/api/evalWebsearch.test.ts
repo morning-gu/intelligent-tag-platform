@@ -6,7 +6,7 @@
 // 见 orchestration/eval 的 _resolve_start_inputs）。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiFetch } from './client'
-import { startWebSearchRun, type StartWebSearchRunRequest } from './evalWebsearch'
+import { startWebSearchRun, retryWebSearchRun, type StartWebSearchRunRequest } from './evalWebsearch'
 
 vi.mock('./client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./client')>()
@@ -72,5 +72,23 @@ describe('起跑端点契约（三路径输入）', () => {
       movies: { mode: 'preset30' },
     }
     expect(invalid.dataset).toBe('movie-tags-silver')
+  })
+})
+
+describe('失败用例原地重试端点契约（eval-retry 2026-12）', () => {
+  it('retryWebSearchRun：POST /api/v1/eval/websearch/runs/{run_id}/retry（RunStatus 同形）', async () => {
+    const status = {
+      run_id: 'run-1', status: 'running', done: 1, total: 2, failed: 0,
+      started_at: null, finished_at: null, error: null,
+    }
+    mockedApiFetch.mockResolvedValueOnce(status)
+
+    const result = await retryWebSearchRun('run-1')
+
+    expect(mockedApiFetch).toHaveBeenCalledWith(
+      '/api/v1/eval/websearch/runs/run-1/retry',
+      { method: 'POST' },
+    )
+    expect(result).toEqual(status)
   })
 })

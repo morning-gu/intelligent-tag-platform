@@ -246,3 +246,37 @@ def meta_config(config: ClosedRunConfig) -> dict:
             "fusion_j": config.confidence_fusion_j,
         },
     }
+
+
+def config_from_meta(recorded: dict) -> ClosedRunConfig:
+    """`meta_config` 的逆映射（eval-retry 2026-12，spec §4.2）。
+
+    三分组生效值逐键回填 ClosedRunConfig——重试入场把起跑配置从
+    meta 留痕重建（键名以 `meta_config` 的输出契约为准；权重串经
+    `parse_weight_triple` 归一，round-trip 与原 config 字段相等）。
+    """
+    recall = recorded["recall"]
+    ranking = recorded["ranking"]
+    confidence = recorded["confidence"]
+    return ClosedRunConfig(
+        recall_mode=recall["mode"],
+        recall_multiplier=recall["multiplier"],
+        recall_per_dir_cap=recall["per_dir_cap"],
+        batch_size=recall["batch_size"],
+        frame_budget=recall["frame_budget"],
+        generate_recall=recall["generate_recall"],
+        generate_recall_count=recall["generate_recall_count"],
+        generate_recall_min_cos=recall["generate_recall_min_cos"],
+        recall_lambda=recall["recall_lambda"],
+        recall_top_k=recall["recall_top_k_per_type"],
+        max_tags=ranking["max_tags"],
+        selection_threshold=ranking["selection_threshold"],
+        sf_weights=parse_weight_triple(ranking["sf_weights"], "sf_weights"),
+        gate_threshold=ranking["gate_threshold"],
+        evi_weights=parse_weight_triple(ranking["evi_weights"], "evi_weights"),
+        confidence_enabled=confidence["enabled"],
+        confidence_weights=parse_weight_triple(
+            confidence["weights"], "confidence_weights"),
+        confidence_variance_tolerance=confidence["variance_tolerance"],
+        confidence_fusion_j=confidence["fusion_j"],
+    )

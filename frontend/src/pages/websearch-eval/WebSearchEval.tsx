@@ -40,6 +40,7 @@ import { DownloadIcon, FolderIcon } from '../../components/ui/Icons'
 import {
   cancelWebSearchRun,
   deleteWebSearchRun,
+  retryWebSearchRun,
   getWebSearchDatasetRoot,
   getWebSearchReport,
   getWebSearchRun,
@@ -538,6 +539,19 @@ export default function WebSearchEval() {
     }
   }
 
+  /** 失败用例原地重试（eval-retry 2026-12）：入场成功即接管轮询（起跑/
+   * 采纳同一条路径——run 自己翻回 running 出卡）；被拒（409 上限/400
+   * 守卫明细）经既有 toast 透出，不动轮询。 */
+  async function handleRetry(runId: string) {
+    try {
+      await retryWebSearchRun(runId)
+      beginPolling(runId)
+      void refreshRuns()
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '重试失败')
+    }
+  }
+
   async function openReport(runId: string) {
     const request = ++reportRequest.current
     try {
@@ -577,9 +591,14 @@ export default function WebSearchEval() {
     {
       title: '操作',
       key: 'actions',
-      width: 76,
+      width: 168,
       render: (_, r) => {
         const deletable = TERMINAL_STATUSES.has(r.status)
+        // 重试显隐（eval-retry 2026-12）：非 running 且（失败>0 或
+        // done<total——aborted/cancelled/failed 的余量与失败片）；
+        // null 进度不可辨 → 不显（宁缺勿假，与指标列同纪律）
+        const retryable = r.status !== 'running'
+          && ((r.failed ?? 0) > 0 || (r.done ?? 0) < (r.total ?? 0))
         return (
           <span onClick={(e) => e.stopPropagation()}>
             <Popconfirm
@@ -594,6 +613,15 @@ export default function WebSearchEval() {
                 删除
               </Button>
             </Popconfirm>
+            {retryable && (
+              <Button
+                size="small"
+                type="text"
+                onClick={() => void handleRetry(r.run_id)}
+              >
+                重试失败用例
+              </Button>
+            )}
           </span>
         )
       },

@@ -454,6 +454,17 @@ export function cancelOpenRun(runId: string): Promise<{ ok: boolean }> {
   })
 }
 
+/** 失败用例原地重试（eval-retry 2026-12）：失败片与未跑余量片重跑、
+ * 成功片结转（D5：review_error 片归 rereview，不在重试面）——响应 =
+ * 入场后的 run 进度（与 getOpenRun 同形，直接进 activeRuns 轮询）；
+ * 达上限 → 409、守卫/老 run/空集 → 400（detail 经 ApiError.message
+ * 透出）。 */
+export function retryOpenRun(runId: string): Promise<RunStatus> {
+  return apiFetch<RunStatus>(`/api/v1/eval/open/runs/${runId}/retry`, {
+    method: 'POST',
+  })
+}
+
 /** 删除终态 run（磁盘产物 + 进程内注册表）→ {ok: true}；运行中（含终态
  * 落盘窄窗口）→ 409 detail 带原因；不存在/已删 → 404（重复删除即 404）。
  * 经 ApiError.message 透出后端 detail。 */

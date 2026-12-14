@@ -20,6 +20,7 @@ import {
   listDatasets,
   listMovies,
   listRuns,
+  retryRun,
   startRun,
   type ClosedConfigDefaults,
   type ClosedEvalReport,
@@ -184,6 +185,22 @@ describe('起跑/取消端点契约', () => {
       { method: 'POST' },
     )
     expect(result).toEqual({ ok: true })
+  })
+
+  it('retryRun：POST /api/v1/eval/closed/runs/{run_id}/retry（RunStatus 同形）', async () => {
+    const status = {
+      run_id: 'run-1', status: 'running', done: 1, total: 2, failed: 0,
+      started_at: null, finished_at: null, error: null,
+    } as never
+    mockedApiFetch.mockResolvedValueOnce(status)
+
+    const result = await retryRun('run-1')
+
+    expect(mockedApiFetch).toHaveBeenCalledWith(
+      '/api/v1/eval/closed/runs/run-1/retry',
+      { method: 'POST' },
+    )
+    expect(result).toEqual(status)
   })
 })
 
