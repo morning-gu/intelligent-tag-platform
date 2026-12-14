@@ -43,7 +43,7 @@ from tagplatform.services.generation.open.mtg.directory_candidates import (
 from tagplatform.services.generation.open.mtg.judge import build_judge_template, judge_candidates
 from tagplatform.services.generation.open.mtg.merge import MergedCandidate
 from tagplatform.services.generation.open.mtg.normalization import normalize_key
-from tagplatform.services.generation.open.mtg.prompt_samples import SampledPromptClient
+from tagplatform.services.generation.open.prompt_samples import SampledPromptClient
 from tagplatform.services.generation.open.mtg.prompts import (
     build_generation_template, film_frame_parts, scoring_scene_ids,
 )

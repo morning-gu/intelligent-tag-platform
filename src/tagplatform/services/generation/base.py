@@ -23,7 +23,8 @@ from tagplatform.schemas import ContentJSON
 from tagplatform.schemas.generation import OpenGenerationBatch
 
 if TYPE_CHECKING:
-    from tagplatform.services.generation.open.mtg.prompt_samples import PromptSampleBatch
+    from tagplatform.services.generation.open.types import FilmReference
+    from tagplatform.services.generation.open.prompt_samples import PromptSampleBatch
     from tagplatform.services.generation.trace import ProduceTrace
 
 
@@ -156,6 +157,7 @@ class GenerationSpec:
     # ValueError），此处仅携带。
     input_modalities: frozenset[str] | None = None
     # 开放评测可按目录提供相似影片标签，只用于全片生成。
+    film_references: tuple[FilmReference, ...] = ()
     film_reference_tags: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
 

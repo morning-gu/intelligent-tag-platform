@@ -47,7 +47,7 @@ from tagplatform.services.generation.filtering import (
     FilterContext,
     run_filter_chain,
 )
-from tagplatform.services.generation.open.mtg.prompt_samples import PromptSampleBatch
+from tagplatform.services.generation.open.prompt_samples import PromptSampleBatch
 from tagplatform.services.generation.results import produced_tag_to_dict
 from tagplatform.services.generation.trace import ProduceTrace
 from tagplatform.services.runs.protocol import (

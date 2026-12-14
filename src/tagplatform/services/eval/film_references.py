@@ -9,6 +9,7 @@ import numpy as np
 
 from tagplatform.capabilities.embed.embedding import Embedder
 from tagplatform.services.content.dataset import DatasetReader
+from tagplatform.services.generation.open.types import FilmReference
 from tagplatform.services.eval.dataset import load_gt_file
 from tagplatform.services.tags.library import TagLibrary
 
@@ -93,4 +94,41 @@ def collect_film_reference_tags(
                     by_dir[tag.dir_id].append(tag.tag_name)
                     seen.add(tag_id)
         result[asset_id] = {dir_id: tuple(tags) for dir_id, tags in by_dir.items()}
+    return result
+
+
+def collect_film_references(
+    neighbors: dict[str, list[tuple[str, float]]],
+    reader: DatasetReader,
+    gt_path: Path,
+    library: TagLibrary,
+    *,
+    min_relevance: float = 0.8,
+) -> dict[str, tuple[FilmReference, ...]]:
+    """收集留出片的相似参考片及高相关标签（含片名、梗概、目录与标签四项）。
+
+    隔离规则：仅收录通用 TagLibrary 中 applicable_scope == "content" 目录下的标签，
+    不涉及任何影片独立热梗目录。
+    """
+    gt = load_gt_file(str(gt_path))
+    result = {}
+    for asset_id, matches in neighbors.items():
+        refs = []
+        for neighbor, similarity in sorted(matches, key=lambda pair: -pair[1]):
+            if neighbor in neighbors:
+                raise ValueError(f"留出影片 {neighbor} 被用作参考")
+            groups = defaultdict(dict)
+            for tag_id, score in sorted(gt.get(neighbor, {}).items(), key=lambda t: (-t[1], t[0])):
+                if score <= min_relevance:
+                    continue
+                tag = library.tag(tag_id)
+                if tag is None:
+                    raise ValueError(f"GT 标签 ID {tag_id} 不在参考标签词典中")
+                if library.scope_of(tag.dir_id) == "content":
+                    groups[tag.dir_id][tag.tag_name] = None
+            if groups:
+                film = reader.load(neighbor)
+                refs.append(FilmReference(neighbor, film.asset.title.strip(), film.content.summary.strip(),
+                                          similarity, {k: tuple(v) for k, v in groups.items()}))
+        result[asset_id] = tuple(refs)
     return result
