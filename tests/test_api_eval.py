@@ -1455,8 +1455,12 @@ def test_open_run_applies_same_generation_policy_as_a_production_task(client):
     report = client.get(f"{_OPEN}/runs/{run_id}/report").json()
     assert report["summary"]["total_tags"] == 1
     meta = _await_file(client, run_id, "meta.json", base=_OPEN).json()
+    # policy 留痕全量 asdict（eval-retry 2026-12 spec §4.1 超集扩键）：
+    # 原 4 键断言不变，新增 3 个 GenerationPolicy 缺省键
     assert meta["policy"] == {
-        **policy, "min_confidence": 0.7, "allow_new_tags": True, "max_tags_per_dir": 0,
+        **policy, "min_confidence": 0.7, "allow_new_tags": True,
+        "max_tags_per_dir": 0, "max_tags": 10, "search_provider": "bocha",
+        "web_memes_enabled": None, "web_memes_provider": None,
     }
     run_dir = Path(client.app.state.settings.open_eval_output_root) / run_id
     audit = json.loads((run_dir / "audit" / "tt0000001.json").read_text(encoding="utf-8"))
@@ -2118,3 +2122,200 @@ def test_run_config_path_traversal_404(client):
     _seed_dataset_and_library(client)
     r = client.get(f"{_BASE}/runs/..%2Fx/config")
     assert r.status_code == 404
+
+
+# ---------------------------------------------------------------- 失败用例原地重试（eval-retry 2026-12）
+
+def _mark_row_failed(client, base: str, run_id: str, tt: str) -> None:
+    """终态 run 的盘上 raw_results 造一个失败行（API 层 retry 用例的
+    可重试源——不依赖服务级失败注入）。"""
+    run_dir = {
+        _BASE: Path(client.app.state.settings.eval_output_root),
+        _OPEN: Path(client.app.state.settings.open_eval_output_root),
+        _WEBSEARCH: Path(
+            client.app.state.settings.websearch_eval_output_root),
+    }[base] / run_id
+    rows = json.loads((run_dir / "raw_results.json")
+                      .read_text(encoding="utf-8"))
+    row = next(r for r in rows if r["tt"] == tt)
+    row["ok"] = False
+    row["error"] = "boom"
+    for produced_key in ("produced", "hits", "new_words", "awards",
+                         "sources", "evidence"):
+        if produced_key in row:
+            row[produced_key] = []
+    (run_dir / "raw_results.json").write_text(
+        json.dumps(rows, ensure_ascii=False), encoding="utf-8")
+
+
+def test_retry_route_closed(client):
+    """POST /closed/runs/{id}/retry：入场 200（RunState 形，status=
+    running），重试救回后全量口径。"""
+    _seed_dataset_and_library(client)
+    run_id = _start_run(client).json()["run_id"]
+    _await_terminal(client, run_id)
+    _mark_row_failed(client, _BASE, run_id, "tt0000002")
+    response = client.post(f"{_BASE}/runs/{run_id}/retry")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert {"run_id", "status", "done", "total", "failed",
+            "started_at"} <= set(body)
+    assert body["status"] == "running" and body["run_id"] == run_id
+    final = _await_terminal(client, run_id)
+    assert final["status"] == "succeeded"
+    assert final["done"] == final["total"] == 2 and final["failed"] == 0
+    run_dir = Path(client.app.state.settings.eval_output_root) / run_id
+    rows = json.loads((run_dir / "raw_results.json")
+                      .read_text(encoding="utf-8"))
+    assert len(rows) == 2 and all(r["ok"] for r in rows)
+    assert (run_dir / "retries" / "attempt-1" / "raw_results.json").is_file()
+
+
+def test_retry_route_open(client):
+    """POST /open/runs/{id}/retry：入场 200，重试救回后全量口径。"""
+    _seed_open_dataset_and_library(client)
+    run_id = _open_start_run(client).json()["run_id"]
+    _await_terminal(client, run_id, base=_OPEN)
+    _mark_row_failed(client, _OPEN, run_id, "tt0000002")
+    response = client.post(f"{_OPEN}/runs/{run_id}/retry")
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "running"
+    final = _await_terminal(client, run_id, base=_OPEN)
+    assert final["status"] == "succeeded"
+    assert final["done"] == final["total"] == 2 and final["failed"] == 0
+    run_dir = Path(client.app.state.settings.open_eval_output_root) / run_id
+    rows = json.loads((run_dir / "raw_results.json")
+                      .read_text(encoding="utf-8"))
+    assert len(rows) == 2 and all(r["ok"] for r in rows)
+    assert (run_dir / "retries" / "attempt-1" / "raw_results.json").is_file()
+
+
+def test_retry_route_websearch(client, monkeypatch):
+    """POST /websearch/runs/{id}/retry：入场 200，重试救回后全量口径
+    （fake producer 保持 patched——retry 的 producer 替换走同工厂）。"""
+    _seed_dataset_and_library(client)
+    _fake_producer_module(monkeypatch, _CannedWebsearchProducer())
+    run_id = _websearch_start_run(client).json()["run_id"]
+    _await_terminal(client, run_id, base=_WEBSEARCH)
+    _mark_row_failed(client, _WEBSEARCH, run_id, "tt0000002")
+    response = client.post(f"{_WEBSEARCH}/runs/{run_id}/retry")
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "running"
+    final = _await_terminal(client, run_id, base=_WEBSEARCH)
+    assert final["status"] == "succeeded"
+    assert final["done"] == final["total"] == 2 and final["failed"] == 0
+
+
+def test_retry_route_busy_409(client, monkeypatch):
+    """cap 满含对端 → 409（对齐 rereview 映射；probe 注入占位）。"""
+    _seed_dataset_and_library(client)
+    run_id = _start_run(client).json()["run_id"]
+    _await_terminal(client, run_id)
+    _mark_row_failed(client, _BASE, run_id, "tt0000002")
+    client.app.state.closed_eval.settings.eval_max_active_runs = 1
+    client.app.state.closed_eval.busy_probe = lambda: ("run-occupied",)
+    response = client.post(f"{_BASE}/runs/{run_id}/retry")
+    assert response.status_code == 409, response.text
+    assert "已达上限" in response.json()["detail"]
+    client.app.state.closed_eval.busy_probe = None
+    _await_terminal(client, run_id)  # 已入场的重试收尾
+
+
+def test_retry_route_guard_400(client):
+    """库文件变更 → 400 明细（对齐 rereview 的 EvalValidationError 映射）。"""
+    _seed_dataset_and_library(client)
+    run_id = _start_run(client).json()["run_id"]
+    _await_terminal(client, run_id)
+    _mark_row_failed(client, _BASE, run_id, "tt0000002")
+    xlsx = Path(_library_xlsx_path(client))
+    xlsx.write_bytes(xlsx.read_bytes() + b"mutated")
+    response = client.post(f"{_BASE}/runs/{run_id}/retry")
+    assert response.status_code == 400, response.text
+    assert "库文件已变更或缺失" in response.json()["detail"]
+
+
+class _GatedLLM:
+    """闸门包装（运行时包住 service 现役 llm，不依赖具体 mock 类）：
+    gate 关时全部调用阻塞——retry 入场后的读侧观察窗；model 透传
+    （retry 的模型身份守卫要读）。"""
+
+    def __init__(self, inner):
+        self._inner = inner
+        self.gate = threading.Event()
+        self.gate.set()
+        self.model = getattr(inner, "model", "")
+
+    def complete(self, messages, run_id):
+        self.gate.wait()
+        return self._inner.complete(messages, run_id)
+
+
+def test_retry_readside_fallback_closed(client):
+    """归档-读侧窗口（Review Focus 1）：入场后 movies 端点回落 live 播种
+    行（200 不 500），closed 报告端点 404（同普通 running run）。"""
+    _seed_dataset_and_library(client)
+    run_id = _start_run(client).json()["run_id"]
+    _await_terminal(client, run_id)
+    _mark_row_failed(client, _BASE, run_id, "tt0000002")
+    gated = _GatedLLM(client.app.state.closed_eval._llm)
+    gated.gate.clear()
+    client.app.state.closed_eval._llm = gated
+    response = client.post(f"{_BASE}/runs/{run_id}/retry")
+    assert response.status_code == 200, response.text
+    movies = client.get(f"{_BASE}/runs/{run_id}/movies")
+    assert movies.status_code == 200, movies.text
+    assert [r["tt"] for r in movies.json()["rows"]] == ["tt0000001"]
+    report = client.get(f"{_BASE}/runs/{run_id}/report")
+    assert report.status_code == 404  # 旧报告已归档（同 running 现状）
+    gated.gate.set()
+    _await_terminal(client, run_id)
+
+
+def test_retry_readside_fallback_open(client):
+    """open 读侧：入场后报告端点回落 live（200 报告形 dict，含结转片）。"""
+    _seed_open_dataset_and_library(client)
+    run_id = _open_start_run(client).json()["run_id"]
+    _await_terminal(client, run_id, base=_OPEN)
+    _mark_row_failed(client, _OPEN, run_id, "tt0000002")
+    gated = _GatedLLM(client.app.state.open_eval._llm)
+    gated.gate.clear()
+    client.app.state.open_eval._llm = gated
+    response = client.post(f"{_OPEN}/runs/{run_id}/retry")
+    assert response.status_code == 200, response.text
+    report = client.get(f"{_OPEN}/runs/{run_id}/report")
+    assert report.status_code == 200, report.text
+    live = report.json()
+    assert isinstance(live, dict) and live["status"] == "running"
+    assert [m["tt"] for m in live["movies"]] == ["tt0000001"]
+    gated.gate.set()
+    _await_terminal(client, run_id, base=_OPEN)
+
+
+def test_retry_readside_fallback_websearch(client, monkeypatch):
+    """websearch 读侧：入场后报告端点回落 live（200 报告形 dict）。"""
+
+    class _GatedCannedProducer(_CannedWebsearchProducer):
+        def __init__(self):
+            self.gate = threading.Event()
+            self.gate.set()
+
+        def produce(self, spec, llm, embedder, trace=None):
+            self.gate.wait()
+            return super().produce(spec, llm, embedder, trace=trace)
+
+    _seed_dataset_and_library(client)
+    producer = _GatedCannedProducer()
+    _fake_producer_module(monkeypatch, producer)
+    run_id = _websearch_start_run(client).json()["run_id"]
+    _await_terminal(client, run_id, base=_WEBSEARCH)
+    _mark_row_failed(client, _WEBSEARCH, run_id, "tt0000002")
+    producer.gate.clear()
+    response = client.post(f"{_WEBSEARCH}/runs/{run_id}/retry")
+    assert response.status_code == 200, response.text
+    report = client.get(f"{_WEBSEARCH}/runs/{run_id}/report")
+    assert report.status_code == 200, report.text
+    live = report.json()
+    assert isinstance(live, dict)
+    assert [m["tt"] for m in live["movies"]] == ["tt0000001"]
+    producer.gate.set()
+    _await_terminal(client, run_id, base=_WEBSEARCH)

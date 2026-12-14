@@ -50,6 +50,7 @@ import {
   listDatasets,
   listMovies,
   listRuns,
+  retryRun,
   setDatasetRoot,
   startRun,
   type ClosedConfigDefaults,
@@ -77,6 +78,7 @@ vi.mock('../../api/eval', async (importOriginal) => {
     setDatasetRoot: vi.fn(),
     getConfigDefaults: vi.fn(),
     getRunConfig: vi.fn(),
+    retryRun: vi.fn(),
   }
 })
 
@@ -106,6 +108,7 @@ const mockedGetDatasetRoot = vi.mocked(getDatasetRoot)
 const mockedSetDatasetRoot = vi.mocked(setDatasetRoot)
 const mockedGetConfigDefaults = vi.mocked(getConfigDefaults)
 const mockedGetRunConfig = vi.mocked(getRunConfig)
+const mockedRetryRun = vi.mocked(retryRun)
 const mockedMovieTable = vi.mocked(ClosedEvalMovieTable)
 
 // ---------- 夹具（与后端 DatasetInfoOut / MovieRefOut / RunSummaryOut / RunStateOut 契约同形） ----------
@@ -462,6 +465,7 @@ beforeEach(() => {
   mockedSetDatasetRoot.mockReset()
   mockedGetConfigDefaults.mockReset()
   mockedGetRunConfig.mockReset()
+  mockedRetryRun.mockReset()
   // run 配置摘要缺省桩（辅助节）：null = 旧 run 未留痕——多数用例不关心
   // 该节，显式断言的用例自行 mockResolvedValue 覆盖
   mockedGetRunConfig.mockResolvedValue({ config: null })
@@ -1631,5 +1635,65 @@ describe('ClosedEval 闭环评测页', () => {
     expect(lastTableProps().runId).toBe('run-20261120-120000-xy90')
     // 进度明细路径不取报告（报告取数只在 openReport）
     expect(mockedGetReport).toHaveBeenCalledTimes(1)
+  })
+
+  // ---------- 失败用例原地重试（eval-retry 2026-12-14：历史行内按钮） ----------
+
+  it('重试按钮显隐：非 running 且（失败>0 或 done<total）显；running/进度不可辨隐', async () => {
+    mockIdleApis()
+    // 混入一行 running（挂载采纳进卡，历史表照有行）
+    mockedListRuns.mockResolvedValue([...RUNS_HISTORY, RUNNING_SUMMARY])
+    mockedGetRun.mockResolvedValue(RUNNING_STATUS)
+    render(<ClosedEval />)
+    // succeeded 行 failed=2 → 显
+    const okRow = (await screen.findByText('2026-11-19 10:00:00')).closest('tr')!
+    expect(
+      within(okRow).getByRole('button', { name: /重试失败用例/ })).toBeEnabled()
+    // cancelled 行 done 12/30（余量）→ 显
+    const cancelledRow = screen.getByText('2026-11-18 09:00:00').closest('tr')!
+    expect(
+      within(cancelledRow).getByRole('button', { name: /重试失败用例/ })).toBeEnabled()
+    // interrupted 行（进度/失败全 null 不可辨）→ 隐（宁缺勿假）
+    const interruptedRow = screen.getByText('已中断').closest('tr')!
+    expect(
+      within(interruptedRow).queryByRole('button', { name: /重试失败用例/ }),
+    ).not.toBeInTheDocument()
+    // running 行 → 隐（显隐条件天然排除）
+    const runningRow = screen.getByText('进行中').closest('tr')!
+    expect(
+      within(runningRow).queryByRole('button', { name: /重试失败用例/ }),
+    ).not.toBeInTheDocument()
+  })
+
+  it('重试点击：调 retryRun(run_id) 并接管轮询（首拉 getRun）+ 刷新历史', async () => {
+    mockIdleApis()
+    mockedRetryRun.mockResolvedValue(
+      { ...RUNNING_STATUS, run_id: 'run-20261119-100000-ab12' })
+    render(<ClosedEval />)
+    const okRow = (await screen.findByText('2026-11-19 10:00:00')).closest('tr')!
+    fireEvent.click(
+      within(okRow).getByRole('button', { name: /重试失败用例/ }))
+    await waitFor(() =>
+      expect(mockedRetryRun).toHaveBeenCalledWith('run-20261119-100000-ab12'))
+    // beginPolling 接管（起跑/采纳同一条路径）：立即首拉 getRun
+    await waitFor(() =>
+      expect(mockedGetRun).toHaveBeenCalledWith('run-20261119-100000-ab12'))
+    // 历史同步刷新（挂载拉取之外至少一次;自动刷新 tick 可能追加,语义
+    // 是「刷新了」而非精确次数）
+    await waitFor(() =>
+      expect(mockedListRuns.mock.calls.length).toBeGreaterThanOrEqual(2))
+  })
+
+  it('重试被拒（409 上限）：透出后端 detail，不接管轮询不崩页面', async () => {
+    mockIdleApis()
+    mockedRetryRun.mockRejectedValue(
+      new ApiError(409, '并发评测 run 已达上限 4（全形态合计）：run-x'))
+    render(<ClosedEval />)
+    const okRow = (await screen.findByText('2026-11-19 10:00:00')).closest('tr')!
+    fireEvent.click(
+      within(okRow).getByRole('button', { name: /重试失败用例/ }))
+    expect(
+      await screen.findByText(/并发评测 run 已达上限 4（全形态合计）/)).toBeInTheDocument()
+    expect(mockedGetRun).not.toHaveBeenCalled()
   })
 })

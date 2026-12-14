@@ -319,6 +319,17 @@ def cancel_run(
     return eval_orch.cancel_eval_run(service, run_id)
 
 
+@router.post("/runs/{run_id}/retry", response_model=RunStateOut)
+def retry_run(
+    run_id: str,
+    _admin: AuthUser = Depends(require_admin),
+    service=Depends(get_closed_eval),
+) -> RunStateOut:
+    """失败用例原地重试：失败片与未跑余量片重跑、成功片结转（409 上限/
+    400 守卫明细，对齐 rereview 映射）。"""
+    return eval_orch.retry_eval_run(service, run_id)
+
+
 @router.delete("/runs/{run_id}")
 def delete_run(
     run_id: str,
@@ -495,6 +506,17 @@ def open_cancel_run(
     return eval_orch.cancel_open_run(service, run_id)
 
 
+@open_router.post("/runs/{run_id}/retry", response_model=RunStateOut)
+def open_retry_run(
+    run_id: str,
+    _admin: AuthUser = Depends(require_admin),
+    service=Depends(get_open_eval),
+) -> RunStateOut:
+    """失败用例原地重试（D5：只重跑 produce 失败片；409 上限/400 守卫
+    明细，对齐 rereview 映射）。"""
+    return eval_orch.retry_open_run(service, run_id)
+
+
 @open_router.post("/runs/{run_id}/rereview")
 def open_rereview_run(
     run_id: str,
@@ -641,6 +663,16 @@ def websearch_cancel_run(
 ) -> dict:
     """请求取消 → {ok}（幂等意图，重复取消不报错）。"""
     return eval_orch.cancel_websearch_run(service, run_id)
+
+
+@websearch_router.post("/runs/{run_id}/retry", response_model=RunStateOut)
+def websearch_retry_run(
+    run_id: str,
+    _admin: AuthUser = Depends(require_admin),
+    service=Depends(get_websearch_eval),
+) -> RunStateOut:
+    """失败用例原地重试（409 上限/400 守卫明细，对齐 rereview 映射）。"""
+    return eval_orch.retry_websearch_run(service, run_id)
 
 
 @websearch_router.delete("/runs/{run_id}")

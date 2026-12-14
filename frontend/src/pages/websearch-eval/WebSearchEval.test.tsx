@@ -30,6 +30,7 @@ import {
   getWebSearchRun,
   listWebSearchDatasets,
   listWebSearchRuns,
+  retryWebSearchRun,
   startWebSearchRun,
   type WebSearchEvalReport,
   type WebSearchRunSummary,
@@ -48,6 +49,7 @@ vi.mock('../../api/evalWebsearch', async (importOriginal) => {
     getWebSearchRun: vi.fn(),
     cancelWebSearchRun: vi.fn(),
     deleteWebSearchRun: vi.fn(),
+    retryWebSearchRun: vi.fn(),
     getWebSearchReport: vi.fn(),
   }
 })
@@ -71,6 +73,7 @@ const mockedListWebSearchRuns = vi.mocked(listWebSearchRuns)
 const mockedGetWebSearchRun = vi.mocked(getWebSearchRun)
 const mockedCancelWebSearchRun = vi.mocked(cancelWebSearchRun)
 const mockedGetWebSearchReport = vi.mocked(getWebSearchReport)
+const mockedRetryWebSearchRun = vi.mocked(retryWebSearchRun)
 const mockedListRuns = vi.mocked(listRuns)
 const mockedListOpenRuns = vi.mocked(listOpenRuns)
 
@@ -343,6 +346,7 @@ beforeEach(() => {
   mockedStartWebSearchRun.mockReset()
   mockedGetWebSearchRun.mockReset()
   mockedCancelWebSearchRun.mockReset()
+  mockedRetryWebSearchRun.mockReset()
   mockedGetWebSearchReport.mockReset()
   mockedListRuns.mockReset()
   mockedListOpenRuns.mockReset()
@@ -644,5 +648,71 @@ describe('WebSearchEval 联网搜索评测页', () => {
     // 受理后第二个 run 也接管轮询（乐观卡 + 立即首拉）
     await waitFor(() =>
       expect(mockedGetWebSearchRun).toHaveBeenCalledWith('run-20261121-130000-second'))
+  })
+
+  // ---------- 失败用例原地重试（eval-retry 2026-12-14：历史行内按钮） ----------
+
+  /** 重试用例的历史桩：succeeded failed=2 / cancelled 余量 12/30 /
+   * running（局部构造——RUNS_HISTORY 的成功行 failed=0 不可重试）。 */
+  const RETRYABLE_HISTORY: WebSearchRunSummary[] = [
+    { ...RUNS_HISTORY[0], failed: 2 },
+    { ...RUNS_HISTORY[0], run_id: 'run-20261119-090000-cd34',
+      status: 'cancelled', done: 12, failed: 0,
+      started_at: '2026-11-19T09:00:00', finished_at: '2026-11-19T10:05:00' },
+    RUNNING_SUMMARY,
+  ]
+
+  it('重试按钮显隐：非 running 且（失败>0 或 done<total）显；running 隐', async () => {
+    mockIdleApis()
+    mockedListWebSearchRuns.mockResolvedValue(RETRYABLE_HISTORY)
+    mockedGetWebSearchRun.mockResolvedValue(RUNNING_STATUS)
+    render(<WebSearchEval />)
+    // succeeded 行 failed=2 → 显
+    const okRow = (await screen.findByText('2026-11-20 10:00:00')).closest('tr')!
+    expect(
+      within(okRow).getByRole('button', { name: /重试失败用例/ })).toBeEnabled()
+    // cancelled 行 done 12/30（余量）→ 显
+    const cancelledRow = screen.getByText('2026-11-19 09:00:00').closest('tr')!
+    expect(
+      within(cancelledRow).getByRole('button', { name: /重试失败用例/ })).toBeEnabled()
+    // running 行 → 隐（显隐条件天然排除）
+    const runningRow = screen.getByText('进行中').closest('tr')!
+    expect(
+      within(runningRow).queryByRole('button', { name: /重试失败用例/ }),
+    ).not.toBeInTheDocument()
+  })
+
+  it('重试点击：调 retryWebSearchRun(run_id) 并接管轮询（首拉 getWebSearchRun）+ 刷新历史', async () => {
+    mockIdleApis()
+    mockedListWebSearchRuns.mockResolvedValue(RETRYABLE_HISTORY)
+    mockedRetryWebSearchRun.mockResolvedValue(
+      { ...RUNNING_STATUS, run_id: 'run-20261120-100000-ab12' })
+    render(<WebSearchEval />)
+    const okRow = (await screen.findByText('2026-11-20 10:00:00')).closest('tr')!
+    fireEvent.click(
+      within(okRow).getByRole('button', { name: /重试失败用例/ }))
+    await waitFor(() =>
+      expect(mockedRetryWebSearchRun).toHaveBeenCalledWith('run-20261120-100000-ab12'))
+    // beginPolling 接管（起跑/采纳同一条路径）：立即首拉 getWebSearchRun
+    await waitFor(() =>
+      expect(mockedGetWebSearchRun).toHaveBeenCalledWith('run-20261120-100000-ab12'))
+    // 历史同步刷新（挂载拉取之外至少一次）
+    await waitFor(() =>
+      expect(mockedListWebSearchRuns.mock.calls.length).toBeGreaterThanOrEqual(2))
+  })
+
+  it('重试被拒（409 上限）：透出后端 detail，不接管轮询不崩页面', async () => {
+    mockIdleApis()
+    // 只给可重试行（无 running 行——挂载采纳会首拉 getWebSearchRun）
+    mockedListWebSearchRuns.mockResolvedValue(RETRYABLE_HISTORY.slice(0, 2))
+    mockedRetryWebSearchRun.mockRejectedValue(
+      new ApiError(409, '并发评测 run 已达上限 4（全形态合计）：run-x'))
+    render(<WebSearchEval />)
+    const okRow = (await screen.findByText('2026-11-20 10:00:00')).closest('tr')!
+    fireEvent.click(
+      within(okRow).getByRole('button', { name: /重试失败用例/ }))
+    expect(
+      await screen.findByText(/并发评测 run 已达上限 4（全形态合计）/)).toBeInTheDocument()
+    expect(mockedGetWebSearchRun).not.toHaveBeenCalled()
   })
 })

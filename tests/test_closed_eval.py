@@ -26,6 +26,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import threading
 import time
@@ -415,6 +416,17 @@ def test_meta_records_library_xlsx_source(svc, root):
     meta2 = _read_meta(svc, run_id2)
     assert "xlsx_path" not in meta2["library"]
     assert "xlsx_md5" not in meta2["library"]
+
+
+def test_start_meta_records_guard_package(svc, root):
+    """起跑守卫包补记（eval-retry 2026-12）：dataset_root 与 tag_universe
+    留痕——retry 入场重建口径的守卫基线（spec §4.1）。"""
+    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                       wait=True)
+    meta = _read_meta(svc, run_id)
+    assert meta["dataset_root"] == root
+    # tag_universe = 库∩gt 的 sorted 列表（报告 universe 口径的重建源）
+    assert meta["tag_universe"] == ["t1", "t2", "t7", "t9"]
 
 
 def test_run_uses_run_start_library_snapshot(eval_setup):
@@ -1643,3 +1655,383 @@ def test_max_tags_via_policy(svc):
     for r in _raw_rows(svc, run_id):
         assert len(r["produced"]) <= 5
         assert r["trace"]["max_tags"] == 5
+
+
+# ---------------------------------------------------------------- 失败用例原地重试（eval-retry 2026-12，spec §4.3-§4.6）
+
+class _RecoverableLLM(MockLLMClient):
+    """可翻失败注入（retry 用例）：recovered=False 时对 fail_tts 片（或
+    全部）恒抛错，可附 slow 延时；翻 True 后恢复——「端点抖动后恢复」
+    的模拟（首跑失败、重试成功）。"""
+
+    def __init__(self, fail_tts=(), fail_all=False, slow=0.0):
+        super().__init__()
+        self._fail_suffixes = {f":{tt}" for tt in fail_tts}
+        self.fail_all = fail_all
+        self.slow = slow
+        self.recovered = False
+
+    def complete(self, messages, run_id):
+        if self.slow:
+            time.sleep(self.slow)
+        if not self.recovered and (self.fail_all or any(
+                run_id.endswith(s) for s in self._fail_suffixes)):
+            raise RuntimeError(f"注入失败：{run_id}")
+        return super().complete(messages, run_id)
+
+
+class _PhaseLLM(MockLLMClient):
+    """相位控制（gate 默认开）：gate 关时全部调用阻塞——retry 入场后的
+    稳定观察窗（读 live 播种 / 注册表计数不被 worker 抢跑）。"""
+
+    def __init__(self):
+        super().__init__()
+        self.gate = threading.Event()
+        self.gate.set()
+
+    def complete(self, messages, run_id):
+        self.gate.wait()
+        return super().complete(messages, run_id)
+
+
+def _guard_xlsx(tmp_path) -> tuple[str, str]:
+    """守卫包起跑素材：迷你库 xlsx 落盘 + md5（retry 入场守卫要重载比对）。
+
+    文件只写一次后复用——openpyxl 字节含时间戳,重复重写会跨秒变指纹
+    （同测试多次起跑共享同一守卫文件与 md5）。"""
+    import hashlib
+
+    from tests.eval_fixture import _eval_xlsx_bytes
+
+    xlsx = tmp_path / "guard-library.xlsx"
+    if not xlsx.is_file():
+        xlsx.write_bytes(_eval_xlsx_bytes())
+    return str(xlsx), hashlib.md5(xlsx.read_bytes()).hexdigest()
+
+
+def _retry_start(service, tmp_path, **kwargs) -> str:
+    """带守卫包的 start 透传（默认全片 + wait=True）：retry 用例起跑基线。"""
+    xlsx, md5 = _guard_xlsx(tmp_path)
+    return service.start("emotion", {"mode": "all"}, library=_eval_library(),
+                         library_xlsx_path=xlsx, library_xlsx_md5=md5,
+                         **kwargs)
+
+
+def test_retry_admission_running_rejected(eval_setup, tmp_path):
+    """活 run（起跑未终态）不可重试：锁内终判拒「运行中」，不占重试。"""
+    gated = _PhaseLLM()
+    gated.gate.clear()
+    service = eval_setup(gated)
+    run_id = _retry_start(service, tmp_path, wait=False)
+    with pytest.raises(EvalValidationError, match="运行中"):
+        service.retry(run_id)
+    assert service.get(run_id).status == "running"
+    gated.gate.set()
+    _await_terminal(service, run_id)
+
+
+def test_retry_crashed_residual_admitted(eval_setup, tmp_path):
+    """崩溃残留放行（spec §4.6）：盘上 meta status=running 但本进程注册表
+    无此 run（重启语义）→ retry 照常入场补全——新服务实例模拟新进程。"""
+    first = eval_setup(_RecoverableLLM(fail_tts=["tt0000002"]))
+    run_id = _retry_start(first, tmp_path, wait=True)
+    assert first.get(run_id).failed == 1
+    meta_path = _run_dir(first, run_id) / "meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["status"] = "running"  # 模拟崩溃残留（终态未及落盘的中断）
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False),
+                         encoding="utf-8")
+    second = eval_setup()  # 注册表空、同输出根/数据集根
+    state = second.retry(run_id, wait=True)
+    assert state.status == "succeeded" and state.failed == 0
+    assert len(_raw_rows(second, run_id)) == 2
+
+
+def test_retry_guard_library_md5_mismatch(eval_setup, tmp_path):
+    """库指纹守卫：库文件内容变更后 md5 不符 → 拒（不产出混源报告）。"""
+    from tests.eval_fixture import _eval_xlsx_bytes
+
+    service = eval_setup()
+    run_id = _retry_start(service, tmp_path, wait=True)
+    (tmp_path / "guard-library.xlsx").write_bytes(
+        _eval_xlsx_bytes() + b"mutated")
+    with pytest.raises(EvalValidationError, match="库文件已变更或缺失"):
+        service.retry(run_id)
+
+
+def test_retry_guard_model_mismatch(eval_setup, tmp_path):
+    """模型身份守卫（Q4=a）：源 run 的 llm 留痕与当前端点不符 → 拒。"""
+    service = eval_setup()
+    run_id = _retry_start(service, tmp_path, wait=True)
+    meta_path = _run_dir(service, run_id) / "meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["llm_model"] = "other-model"
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False),
+                         encoding="utf-8")
+    with pytest.raises(EvalValidationError, match="模型已变更"):
+        service.retry(run_id)
+
+
+def test_retry_guard_legacy_run_missing_keys(eval_setup):
+    """老 run（早于重试特性，无库指纹/守卫包键）拒绝：诚实失败优于
+    无守卫重试（spec §4.2 守卫包完整性）。"""
+    service = eval_setup()
+    run_id = service.start("emotion", {"mode": "all"},
+                           library=_eval_library(), wait=True)
+    with pytest.raises(EvalValidationError, match="无起跑指纹"):
+        service.retry(run_id)
+
+
+def test_retry_empty_scope(eval_setup, tmp_path):
+    """空集拒绝：全 ok 且无余量的 run 无可重试用例。"""
+    service = eval_setup()
+    run_id = _retry_start(service, tmp_path, wait=True)
+    with pytest.raises(EvalValidationError, match="无可重试用例"):
+        service.retry(run_id)
+
+
+def test_retry_cap_busy(eval_setup, tmp_path):
+    """cap 准入与 start 同口径：自有活跃 1 + cap=1 → retry 拒
+    RunBusyError（D6=A 先例，文案含活跃 run_id）。"""
+    gated = _PhaseLLM()
+    gated.gate.clear()
+    service = eval_setup(gated)
+    service.settings.eval_max_active_runs = 1
+    recover = _RecoverableLLM(fail_tts=["tt0000002"])
+    service._llm = recover  # 先以可翻端点造可重试终态 run
+    recover_run = _retry_start(service, tmp_path, wait=True)
+    assert service.get(recover_run).failed == 1
+    service._llm = gated  # worker 运行时读 self._llm：换端点须保持不回滚
+    busy_id = _retry_start(service, tmp_path, wait=False)
+    with pytest.raises(RunBusyError) as exc:
+        service.retry(recover_run)
+    assert "已达上限" in str(exc.value) and busy_id in str(exc.value)
+    gated.gate.set()
+    _await_terminal(service, busy_id)
+
+
+def test_retry_double_call_rejected(eval_setup, tmp_path):
+    """双开重试防护：入场翻转后二次 retry 见 running 被拒，不双 worker。"""
+    llm = _RecoverableLLM(fail_tts=["tt0000002"], slow=0.3)
+    service = eval_setup(llm)
+    run_id = _retry_start(service, tmp_path, wait=True)
+    service.retry(run_id)  # wait=False：重试片在途（0.3s × 尝试）
+    with pytest.raises(EvalValidationError, match="运行中"):
+        service.retry(run_id)
+    _await_terminal(service, run_id)
+
+
+def test_retry_seeds_live(eval_setup, tmp_path):
+    """入场播种：live.json == ok 行集（行形，与 raw 同形红线）；归档挪走
+    raw 后读侧回落源即 live（spec §4.3 入场动作）。"""
+    service = eval_setup(_RecoverableLLM(fail_tts=["tt0000002"]))
+    run_id = _retry_start(service, tmp_path, wait=True)
+    gated = _PhaseLLM()
+    gated.gate.clear()
+    service._llm = gated  # 稳定观察窗：重试片阻塞在途
+    service.retry(run_id)
+    live = json.loads((_run_dir(service, run_id) / "live.json")
+                      .read_text(encoding="utf-8"))
+    assert [r["tt"] for r in live] == ["tt0000001"] and live[0]["ok"] is True
+    assert live[0]["gt"] == {"t1": 0.9, "t2": 0.4, "t7": 0.1, "t9": 0.8}
+    assert not (_run_dir(service, run_id) / "raw_results.json").exists()
+    gated.gate.set()
+    _await_terminal(service, run_id)
+
+
+def test_retry_merges_and_recomputes(eval_setup, tmp_path):
+    """合并终态：救回片入 raw、报告重算（失败率警示消除）、meta.retries
+    回填、attempt-1 归档旧证据、旁路产物原地不动（spec §4.4/§4.5）。"""
+    llm = _RecoverableLLM(fail_tts=["tt0000002"])
+    service = eval_setup(llm)
+    run_id = _retry_start(service, tmp_path, wait=True)
+    assert service.get(run_id).failed == 1
+    llm_raw_t1 = _run_dir(service, run_id) / "llm_raw" / "tt0000001.json"
+    assert llm_raw_t1.exists()
+    llm.recovered = True
+    state = service.retry(run_id, wait=True)
+    assert state.status == "succeeded" and state.failed == 0
+    assert state.done == state.total == 2
+    rows = _raw_rows(service, run_id)
+    assert len(rows) == 2 and all(r["ok"] for r in rows)
+    assert next(r for r in rows if r["tt"] == "tt0000002")["produced"]
+    meta = _read_meta(service, run_id)
+    assert (meta["status"], meta["done"], meta["total"],
+            meta["failed"]) == ("succeeded", 2, 2, 0)
+    report = json.loads((_run_dir(service, run_id) / "report.json")
+                        .read_text(encoding="utf-8"))
+    assert report["banner"] is None  # 失败率 >10% 警示随全量口径消除
+    assert len(meta["retries"]) == 1
+    entry = meta["retries"][0]
+    assert (entry["attempt"], entry["n_recovered"], entry["outcome"]) == (
+        1, 1, "succeeded")
+    assert entry["finished_at"] and entry["scope"] == ["tt0000002"]
+    assert entry["llm_max_inflight"] == service.settings.llm_max_inflight
+    arch = _run_dir(service, run_id) / "retries" / "attempt-1"
+    old_rows = json.loads((arch / "raw_results.json")
+                          .read_text(encoding="utf-8"))
+    assert next(r for r in old_rows if r["tt"] == "tt0000002")["ok"] is False
+    assert (arch / "meta.json").is_file() and (arch / "report.json").is_file()
+    assert llm_raw_t1.exists()  # 成功片旁路产物原地不动
+    lines = (_run_dir(service, run_id) / "progress.jsonl").read_text(
+        encoding="utf-8").splitlines()
+    assert sum(1 for line in lines
+               if json.loads(line)["tt"] == "tt0000002") >= 2  # 续 append
+
+
+def test_retry_total_from_source(eval_setup, root6, tmp_path):
+    """aborted 余量补齐：终态 total = 源 run total（非重试集大小——Q1
+    坏数据坑），done 到全量，余量片照出行。"""
+    llm = _RecoverableLLM(fail_all=True)
+    service = eval_setup(llm, dataset_root=root6)
+    xlsx, md5 = _guard_xlsx(tmp_path)
+    run_id = service.start("emotion", {"mode": "all"}, library=_eval_library(),
+                           concurrency=1, library_xlsx_path=xlsx,
+                           library_xlsx_md5=md5, wait=True)
+    state = service.get(run_id)
+    assert state.status == "aborted" and state.done == ABORT_CONSECUTIVE
+    llm.recovered = True
+    state = service.retry(run_id, wait=True)
+    assert state.status == "succeeded" and state.failed == 0
+    assert state.done == state.total == 6
+    meta = _read_meta(service, run_id)
+    assert meta["total"] == 6  # 源值
+    rows = _raw_rows(service, run_id)
+    assert len(rows) == 6 and all(r["ok"] for r in rows)
+    assert meta["retries"][0]["n_pending_then"] == 1
+    assert meta["retries"][0]["n_failed_then"] == ABORT_CONSECUTIVE
+
+
+def test_retry_repeated_attempts(eval_setup, tmp_path):
+    """重复重试（B-b 裁定）：attempt 链单调递增、每条回填；attempt-2
+    归档的是第一次重试后的正典（仍含失败行）。"""
+    llm = _RecoverableLLM(fail_tts=["tt0000002"])
+    service = eval_setup(llm)
+    run_id = _retry_start(service, tmp_path, wait=True)
+    state = service.retry(run_id, wait=True)  # 未恢复：仍失败
+    assert state.status == "succeeded" and state.failed == 1
+    llm.recovered = True
+    state = service.retry(run_id, wait=True)
+    assert state.failed == 0
+    meta = _read_meta(service, run_id)
+    assert [e["attempt"] for e in meta["retries"]] == [1, 2]
+    assert meta["retries"][0]["n_recovered"] == 0
+    assert meta["retries"][1]["n_recovered"] == 1
+    arch2 = _run_dir(service, run_id) / "retries" / "attempt-2"
+    old = json.loads((arch2 / "raw_results.json").read_text(encoding="utf-8"))
+    assert next(r for r in old if r["tt"] == "tt0000002")["ok"] is False
+
+
+def test_retry_registry_counts(eval_setup, tmp_path):
+    """入场计数：done=结转 ok 数 / failed=0（重试轮从零）/ total=源值 /
+    started_at=原值（身份不变，轮次时间在 retries）；终态与盘一致。"""
+    llm = _RecoverableLLM(fail_tts=["tt0000002"])
+    service = eval_setup(llm)
+    run_id = _retry_start(service, tmp_path, wait=True)
+    original_started = _read_meta(service, run_id)["started_at"]
+    llm.recovered = True
+    gated = _PhaseLLM()
+    gated.gate.clear()
+    service._llm = gated
+    service.retry(run_id)
+    state = service.get(run_id)
+    assert state.status == "running"
+    assert (state.done, state.failed, state.total) == (1, 0, 2)
+    assert state.started_at == original_started and state.finished_at is None
+    gated.gate.set()
+    final = _await_terminal(service, run_id)
+    meta = _read_meta(service, run_id)
+    assert (final.status, final.done, final.failed) == (
+        meta["status"], meta["done"], meta["failed"])
+
+
+def test_retry_cancel_midway(eval_setup, tmp_path):
+    """重试中取消：终态 cancelled（普通词汇表照旧），归档完好、
+    meta.retries.outcome 留痕（spec §4.5 / B-b 裁定）。"""
+    llm = _RecoverableLLM(fail_tts=["tt0000002"], slow=0.2)
+    service = eval_setup(llm)
+    run_id = _retry_start(service, tmp_path, wait=True)
+    llm.recovered = True
+    service.retry(run_id)  # 重试片在途（0.2s × 尝试）
+    assert service.cancel(run_id) is True
+    state = _await_terminal(service, run_id)
+    assert state.status == "cancelled"
+    arch = _run_dir(service, run_id) / "retries" / "attempt-1"
+    assert (arch / "raw_results.json").is_file()
+    assert (arch / "meta.json").is_file()
+    meta = _read_meta(service, run_id)
+    assert meta["retries"][0]["outcome"] == "cancelled"
+
+
+def test_config_from_meta_roundtrip():
+    """config_from_meta 逆映射（spec §4.2）：meta_config 三分组逐键回填，
+    缺省与自定义两态 round-trip 相等（权重串经 parse_weight_triple）。"""
+    from tagplatform.services.generation.closed.run_config import (
+        config_from_meta,
+    )
+    from tagplatform.settings import Settings
+
+    settings = Settings(dataset_root="/tmp/na", output_root="/tmp/na")
+    default = resolve_eval_config(settings, None)
+    assert config_from_meta(meta_config(default)) == default
+    custom = resolve_eval_config(
+        settings, {"recall_multiplier": 7, "sf_weights": "0.2,0.5,0.3",
+                   "confidence_enabled": True})
+    assert config_from_meta(meta_config(custom)) == custom
+
+
+# ---------------------------------------------------------------- 终审修复（2026-12-14 final review）
+
+def test_retry_rejected_during_drain_window(eval_setup, tmp_path):
+    """终态落盘窄窗口（终审 Fix 3，镜像 delete 先例）：status 已终态但
+    活跃集成员资格仍在（worker 仍在 _write_artifacts）→ retry 拒
+    「运行中」，不双 worker、不破 cap 计数。"""
+    llm = _RecoverableLLM(fail_tts=["tt0000002"])
+    service = eval_setup(llm)
+    run_id = _retry_start(service, tmp_path, wait=True)
+    assert service.get(run_id).status == "succeeded"
+    # 模拟 drain 中间态：终态已翻、活跃集未清
+    with service._lock:
+        service._active_run_ids = service._active_run_ids + (run_id,)
+    try:
+        with pytest.raises(EvalValidationError, match="运行中"):
+            service.retry(run_id)
+    finally:
+        with service._lock:
+            service._active_run_ids = tuple(
+                x for x in service._active_run_ids if x != run_id)
+
+
+def test_retry_reloads_full_gt_for_pending_movies(eval_setup, root6, tmp_path):
+    """余量片 gt 全表重载（终审 Fix 1）：行集反演漏掉未跑片的 gt——重试
+    后余量片行带满 gt 向量、不进 invalid，报告回到真全量口径。"""
+    llm = _RecoverableLLM(fail_all=True)
+    service = eval_setup(llm, dataset_root=root6)
+    xlsx, md5 = _guard_xlsx(tmp_path)
+    run_id = service.start("emotion", {"mode": "all"}, library=_eval_library(),
+                           concurrency=1, library_xlsx_path=xlsx,
+                           library_xlsx_md5=md5, wait=True)
+    assert service.get(run_id).status == "aborted"
+    llm.recovered = True
+    state = service.retry(run_id, wait=True)
+    assert state.done == state.total == 6
+    rows = _raw_rows(service, run_id)
+    assert len(rows) == 6
+    for r in rows:
+        assert r["gt"] == {"t1": 0.9, "t2": 0.4, "t7": 0.1, "t9": 0.8}
+    report = json.loads((_run_dir(service, run_id) / "report.json")
+                        .read_text(encoding="utf-8"))
+    # 救回的余量片不进 invalid（行集反演口径下空 gt 行被静默剔出平均）
+    assert report["sample_accounting"]["invalid"] == 0
+
+
+def test_retry_guard_gt_file_mismatch(eval_setup, tmp_path):
+    """gt 文件指纹守卫（终审 Fix 1）：gt 文件变更 → 拒——重载全表不给
+    混源开口子（行集反演对 gt 事后变更免疫的性质由 sha8 守卫接棒）。"""
+    service = eval_setup()
+    run_id = _retry_start(service, tmp_path, wait=True)
+    gt_file = Path(_read_meta(service, run_id)["dataset"]["gt_path"])
+    gt_file.write_text(gt_file.read_text(encoding="utf-8")
+                       + "tt9999,t1,0.5\n", encoding="utf-8")
+    with pytest.raises(EvalValidationError, match="gt 文件已变更或缺失"):
+        service.retry(run_id)

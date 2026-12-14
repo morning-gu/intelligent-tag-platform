@@ -238,6 +238,16 @@ export function cancelWebSearchRun(runId: string): Promise<{ ok: boolean }> {
   })
 }
 
+/** 失败用例原地重试（eval-retry 2026-12）：失败片与未跑余量片重跑、
+ * 成功片结转——响应 = 入场后的 run 进度（与 getWebSearchRun 同形，
+ * 直接进 activeRuns 轮询）；达上限 → 409、守卫/老 run/空集 → 400
+ * （detail 经 ApiError.message 透出）。 */
+export function retryWebSearchRun(runId: string): Promise<RunStatus> {
+  return apiFetch<RunStatus>(`/api/v1/eval/websearch/runs/${runId}/retry`, {
+    method: 'POST',
+  })
+}
+
 /** 删除终态 run（磁盘产物 + 进程内注册表）→ {ok: true}；运行中 → 409
  * detail 带原因；不存在/已删 → 404。经 ApiError.message 透出后端 detail。 */
 export function deleteWebSearchRun(runId: string): Promise<{ ok: boolean }> {

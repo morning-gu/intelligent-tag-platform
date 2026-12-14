@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiFetch } from './client'
-import { listOpenMovies, startOpenRun, type StartOpenRunRequest } from './evalOpen'
+import { listOpenMovies, retryOpenRun, startOpenRun, type StartOpenRunRequest } from './evalOpen'
 
 vi.mock('./client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./client')>()
@@ -70,4 +70,22 @@ it('自定义片单请求携带 URL 编码后的根目录', async () => {
   expect(mockedApiFetch).toHaveBeenCalledWith(
     '/api/v1/eval/open/movies?dataset_root=D%3A%2Fmovie+data',
   )
+})
+
+describe('失败用例原地重试端点契约（eval-retry 2026-12）', () => {
+  it('retryOpenRun：POST /api/v1/eval/open/runs/{run_id}/retry（RunStatus 同形）', async () => {
+    const status = {
+      run_id: 'run-1', status: 'running', done: 1, total: 2, failed: 0,
+      started_at: null, finished_at: null, error: null,
+    }
+    mockedApiFetch.mockResolvedValueOnce(status)
+
+    const result = await retryOpenRun('run-1')
+
+    expect(mockedApiFetch).toHaveBeenCalledWith(
+      '/api/v1/eval/open/runs/run-1/retry',
+      { method: 'POST' },
+    )
+    expect(result).toEqual(status)
+  })
 })
