@@ -126,6 +126,7 @@ def assemble_open_report(results, meta, *, audit_dir=None, audit_cache=None):
         if not result.ok:
             failed.append(dict(tt=result.tt, error=result.error))
             continue
+        in_progress = bool(getattr(result, "stage", None))
         n = len(result.hits) + len(result.new_words)
         if result.review_error:
             review_failed.append(dict(tt=result.tt, review_error=result.review_error))
@@ -149,9 +150,12 @@ def assemble_open_report(results, meta, *, audit_dir=None, audit_cache=None):
                 },
             )
         )
-        counts.append(dict(tt=result.tt, hits=len(result.hits), new_words=len(result.new_words)))
-        hits.extend(result.hits)
-        new.extend(result.new_words)
+        if not in_progress:
+            counts.append(
+                dict(tt=result.tt, hits=len(result.hits), new_words=len(result.new_words))
+            )
+            hits.extend(result.hits)
+            new.extend(result.new_words)
         if audit_dir:
             try:
                 if result.tt not in cache:
@@ -164,12 +168,13 @@ def assemble_open_report(results, meta, *, audit_dir=None, audit_cache=None):
     totals = [c["hits"] + c["new_words"] for c in counts]
     review = meta.get("review", {})
     total = meta.get("total", len(meta.get("movies", {}).get("ids", results)))
+    ok_finished = len(counts)
     banner = []
-    if len(movies) < total or review_failed:
+    if ok_finished < total or review_failed:
         banner.append("部分影片未完成生成或评审")
     if review.get("same_model"):
         banner.append("独立评审与生成使用相同模型")
-    if len(movies) < 10:
+    if ok_finished < 10:
         banner.append("有效影片少于 10 部，请谨慎解读")
     calibre = {
         k: meta.get(k)
@@ -196,7 +201,7 @@ def assemble_open_report(results, meta, *, audit_dir=None, audit_cache=None):
         banner=banner,
         warnings=warnings,
         sample_accounting=dict(
-            total=total, ok=len(movies), failed=len(failed), review_failed=len(review_failed)
+            total=total, ok=ok_finished, failed=len(failed), review_failed=len(review_failed)
         ),
         failed_movies=failed,
         review_failed_movies=review_failed,

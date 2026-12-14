@@ -248,13 +248,17 @@ function labelDetail(row: LabelRow, decisionLabel: string) {
 
 function movieStatusLabel(movie: OpenMovieRow): string {
   if (!movie.ok) return 'produce 失败'
+  if (movie.stage === 'judging') return '评分中'
   if (movie.review_error) return '评审失败'
+  if (movie.review_pending > 0) return '待评审'
   return '完成'
 }
 
 function movieStatusTag(movie: OpenMovieRow) {
   if (!movie.ok) return <Tag color="volcano">produce 失败</Tag>
+  if (movie.stage === 'judging') return <Tag color="processing">生成完成 · 评分中</Tag>
   if (movie.review_error) return <Tag color="orange">评审失败（产出保留）</Tag>
+  if (movie.review_pending > 0) return <Tag color="processing">待评审</Tag>
   return <Tag color="green">完成</Tag>
 }
 
@@ -266,6 +270,7 @@ export default function OpenEvalReport({
   runId: string
 }) {
   const [selectedTt, setSelectedTt] = useState<string | null>(null)
+  const [movieSubTabs, setMovieSubTabs] = useState<Record<string, string>>({})
   const { summary, sample_accounting: acc, judge, calibre } = report
   const decisionLabel = '评分判定'
   const metrics = summary.metrics
@@ -474,6 +479,13 @@ export default function OpenEvalReport({
 
                         <Tabs
                           size="small"
+                          activeKey={
+                            movieSubTabs[activeMovie.tt] ??
+                            (activeMovie.stage === 'judging' ? 'audit' : 'tags')
+                          }
+                          onChange={(key) =>
+                            setMovieSubTabs((prev) => ({ ...prev, [activeMovie.tt]: key }))
+                          }
                           items={[
                             {
                               key: 'tags',
@@ -506,7 +518,11 @@ export default function OpenEvalReport({
                                   ) : (
                                     <Empty
                                       image={Empty.PRESENTED_IMAGE_SIMPLE}
-                                      description="该片暂无产出标签，请切换至「生产审计」查看候选淘汰原因"
+                                      description={
+                                        activeMovie.stage === 'judging'
+                                          ? '生成阶段已完成，正在进行生产评分（Judge），可先在「生产审计」查看已生成的候选标签'
+                                          : '该片暂无产出标签，请切换至「生产审计」查看候选淘汰原因'
+                                      }
                                     />
                                   )}
                                 </div>
@@ -525,6 +541,7 @@ export default function OpenEvalReport({
                                   key={`${runId}-${activeMovie.tt}`}
                                   runId={runId}
                                   tt={activeMovie.tt}
+                                  refreshKey={`${report.status}-${activeMovie.stage ?? 'done'}-${activeMovie.n_hits}-${activeMovie.n_new_words}-${activeMovie.review_pending}-${activeMovie.review_error ?? ''}`}
                                 />
                               ),
                             },

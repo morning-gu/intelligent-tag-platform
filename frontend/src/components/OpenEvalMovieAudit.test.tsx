@@ -165,3 +165,48 @@ it('最终去向展示判重目标、聚类样本数、簇代表及一阶段全�
     screen.getByText('2 部 · 《星际穿越》（相似度 0.86 · 2 个参考标签）、《火星救援》（相似度 0.79 · 1 个参考标签）'),
   ).toBeInTheDocument()
 })
+
+it('生成完成进入 Judge 阶段时展示评分中提示与待评分状态', () => {
+  render(
+    <OpenGenerationAudit
+      audit={{
+        version: 'open-v1-rewrite',
+        asset_id: 'tt1',
+        stage: 'judging',
+        params: {
+          modalities: ['script'],
+          generation_batch: { scenes: 1, directories: 4 },
+          web_memes_enabled: false,
+          web_derived_budget: 5,
+          web_generic_budget: 5,
+        },
+        timing: { stages_ms: { stage1: 1200, stage2: 800 }, model_calls: [] },
+        stage1: { raw_items: 2, merged_items: 1 },
+        stage2: { items: 1 },
+        web_search: {},
+        candidates: [
+          {
+            candidate_id: 'c1',
+            tag: '太空失重',
+            desc: '微重力漂浮',
+            dir_path: '内容类标签/题材类型',
+            scenes: ['scene_001'],
+            reason: '太空港失重场景',
+            source: 'stage2',
+            level: 'content',
+          },
+        ],
+        judge: {},
+        accepted: [],
+        dropped: [],
+        clustering: {},
+        semantic_dedup: {},
+        library: {},
+        directory_paths: {},
+      }}
+    />,
+  )
+  expect(screen.getByText(/生成阶段已完成，正在进行生产评分/)).toBeInTheDocument()
+  expect(screen.getByText('太空失重')).toBeInTheDocument()
+  expect(screen.getByText('待评分')).toBeInTheDocument()
+})

@@ -216,3 +216,54 @@ def test_semantic_groups_and_verify(content_fixture):
         dict(accepted=[dict(candidate_id="a", tag=match.name)], judge=dict(verdicts=verdicts))
     )
     assert refs["a"] == verdicts["a"]
+
+
+def test_pre_judge_checkpoint_publishes_candidates_and_keeps_usage_idempotent(
+    tmp_path, content_fixture
+):
+    from tagplatform.capabilities.llm.mock import MockLLMClient
+    from tagplatform.services.generation.open import pipeline
+
+    spec = make_spec(content_fixture)
+    checkpoint_snapshot = {}
+
+    class SpyJudge(MockLLMClient):
+        def complete(self, messages, run_id):
+            if ":judge" in run_id and not checkpoint_snapshot:
+                audit_path = tmp_path / f"{spec.asset_id}.json"
+                assert audit_path.is_file()
+                checkpoint_snapshot.update(json.loads(audit_path.read_text(encoding="utf-8")))
+            return super().complete(messages, run_id)
+
+    callbacks = []
+    cfg = Settings(use_mock_llm=True, open_library_enabled=False, mtg_modalities="script")
+    pipeline.run_open_generation(
+        spec,
+        MockLLMClient(),
+        MockEmbedder(),
+        judge_client=SpyJudge(),
+        settings=cfg,
+        report_dir=tmp_path,
+        on_candidates_ready=lambda a: callbacks.append(len(a.candidates)),
+    )
+    assert callbacks and callbacks[0] == len(checkpoint_snapshot["candidates"])
+    assert checkpoint_snapshot["stage"] == "judging"
+    assert checkpoint_snapshot["candidates"]
+    assert checkpoint_snapshot["judge"] == {}
+
+    final_audit = json.loads((tmp_path / f"{spec.asset_id}.json").read_text(encoding="utf-8"))
+    assert final_audit["stage"] is None
+    assert final_audit["judge"]["verdicts"]
+    expected_calls = sum(
+        block.get("usage", {}).get("calls", 0)
+        for block in (
+            final_audit["stage1"],
+            final_audit["stage2"],
+            final_audit["judge"],
+            final_audit["semantic_dedup"],
+            final_audit["web_search"].get("derived", {}),
+            final_audit["web_search"].get("generic", {}),
+            final_audit["library"].get("verify_trace", {}),
+        )
+    )
+    assert final_audit["usage"].get("calls", 0) == expected_calls

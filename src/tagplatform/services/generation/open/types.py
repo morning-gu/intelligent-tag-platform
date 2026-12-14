@@ -90,5 +90,6 @@ class PipelineAudit:
     accepted: list = field(default_factory=list)
     dropped: list = field(default_factory=list)
     usage: dict = field(default_factory=dict)
+    stage: str | None = None
     skipped_reason: str | None = None
     error: str | None = None

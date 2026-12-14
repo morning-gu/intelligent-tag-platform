@@ -1,5 +1,5 @@
 import { Alert, Collapse, Descriptions, Empty, Space, Spin, Table, Tag, Typography } from 'antd'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   getOpenMovieDiagnostics,
   type OpenMovieAudit,
@@ -118,6 +118,13 @@ export function OpenGenerationAudit({
     <Space orientation="vertical" size={16} style={{ display: 'flex' }}>
       {audit.error && <Alert type="error" title={audit.error} />}
       {audit.skipped_reason && <Alert type="info" title={audit.skipped_reason} />}
+      {audit.stage === 'judging' && !audit.error && (
+        <Alert
+          type="info"
+          showIcon
+          title="生成阶段已完成，正在进行生产评分（Judge），完成后将自动更新最终去向"
+        />
+      )}
       <Descriptions
         column={{ xs: 1, sm: 2, xl: 4 }}
         size="small"
@@ -242,6 +249,9 @@ export function OpenGenerationAudit({
                   </Tag>
                 )
               }
+              if (!r.drop && audit.stage === 'judging') {
+                return <Tag color="processing">待评分</Tag>
+              }
               return formatDropFate(r)
             },
           },
@@ -294,17 +304,33 @@ export function OpenGenerationAudit({
   )
 }
 
-export default function OpenEvalMovieAudit({ runId, tt }: { runId: string; tt: string }) {
+export default function OpenEvalMovieAudit({
+  runId,
+  tt,
+  refreshKey,
+}: {
+  runId: string
+  tt: string
+  refreshKey?: string
+}) {
   const [data, setData] = useState<OpenMovieDiagnostics | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const targetRef = useRef<string>('')
 
   useEffect(() => {
     let alive = true
-    setData(null)
-    setError(null)
+    const target = `${runId}:${tt}`
+    if (targetRef.current !== target) {
+      targetRef.current = target
+      setData(null)
+      setError(null)
+    }
     getOpenMovieDiagnostics(runId, tt)
       .then((body) => {
-        if (alive) setData(body)
+        if (alive) {
+          setData(body)
+          setError(null)
+        }
       })
       .catch((exc: unknown) => {
         if (alive) setError(exc instanceof Error ? exc.message : String(exc))
@@ -312,9 +338,9 @@ export default function OpenEvalMovieAudit({ runId, tt }: { runId: string; tt: s
     return () => {
       alive = false
     }
-  }, [runId, tt])
+  }, [runId, tt, refreshKey])
 
-  if (error) return <Alert type="warning" showIcon title={`无法读取生产审计：${error}`} />
+  if (error && !data) return <Alert type="warning" showIcon title={`无法读取生产审计：${error}`} />
   if (!data) return <Spin size="small" />
 
   return <OpenGenerationAudit audit={data.audit} review={data.review} />

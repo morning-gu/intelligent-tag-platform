@@ -469,8 +469,11 @@ def _read_open_run_audit(run_dir: Path, meta: dict) -> dict[str, dict] | None:
     """只聚合当前版本、属于本次运行且与文件名一致的逐片审计。"""
     from tagplatform.services.generation.open import OPEN_PIPELINE_VERSION
 
-    if meta.get("mode") != "open" or meta.get("status") not in ("succeeded",
-                                                                "failed"):
+    if meta.get("mode") != "open" or meta.get("status") not in (
+        "running",
+        "succeeded",
+        "failed",
+    ):
         return None
     started = meta.get("started_at")
     started_ts: float | None = None

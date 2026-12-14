@@ -358,4 +358,24 @@ describe('OpenEvalReport 报告视图', () => {
     expect(screen.queryByRole('region', { name: 'produce 失败影片' })).not.toBeInTheDocument()
     expect(screen.getByText(/数量漏斗 暂无/)).toBeInTheDocument()
   })
+
+  it('影片处于生成完成评分中阶段时展示状态标签并默认打开生产审计', async () => {
+    const judgingMovie = movie({
+      tt: 'tt0000010',
+      title: '地心引力',
+      hits: [],
+      new_words: [],
+      n_hits: 0,
+      n_new_words: 0,
+      pass_rate: null,
+      metrics: null,
+      stage: 'judging',
+    })
+    render(<OpenEvalReport report={baseReport({ status: 'running', movies: [judgingMovie] })} runId={RUN_ID} />)
+    fireEvent.click(screen.getByRole('tab', { name: /逐片明细/ }))
+    const section = await screen.findByRole('region', { name: '逐片明细' })
+    expect(within(section).getByText('生成完成 · 评分中')).toBeInTheDocument()
+    const auditTab = within(section).getByRole('tab', { name: /生产审计/ })
+    expect(auditTab).toHaveAttribute('aria-selected', 'true')
+  })
 })

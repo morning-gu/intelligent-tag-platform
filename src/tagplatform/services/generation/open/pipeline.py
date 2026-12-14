@@ -62,6 +62,7 @@ def run_open_generation(
     *,
     clusterer=kmeans,
     mount_ids=None,
+    on_candidates_ready=None,
 ):
     settings = settings or get_settings()
     started = perf_counter()
@@ -72,9 +73,18 @@ def run_open_generation(
         getattr(llm, "model", settings.llm_model),
         getattr(judge, "model", settings.mtg_judge_model),
     )
+    audit_dir = report_dir or generation_audit_root(settings.output_root)
     with timing_audit(detailed=settings.open_eval_detailed_audit) as timing:
+        def _checkpoint():
+            audit.stage = "judging"
+            publish(audit_dir, audit, timing, started)
+            if on_candidates_ready is not None:
+                on_candidates_ready(audit)
+
         try:
-            result = _generate(spec, settings, llm, judge, embedder, clusterer, audit)
+            result = _generate(
+                spec, settings, llm, judge, embedder, clusterer, audit, on_candidates_ready=_checkpoint
+            )
             if mount_ids is not None:
                 for tag, record in zip(result, audit.accepted, strict=True):
                     mount_ids[mount_key(tag)] = record["candidate_id"]
@@ -83,12 +93,11 @@ def run_open_generation(
             audit.error = str(exc)
             raise
         finally:
-            publish(
-                report_dir or generation_audit_root(settings.output_root), audit, timing, started
-            )
+            audit.stage = None
+            publish(audit_dir, audit, timing, started)
 
 
-def _generate(spec, settings, llm, judge, embedder, clusterer, audit):
+def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, on_candidates_ready=None):
     batch = spec.policy.generation_batch or OpenGenerationBatch.from_settings(settings)
     dirs = target_directories(spec.library, spec.policy.dir_ids)
     active = settings.mtg_modality_set
@@ -160,6 +169,8 @@ def _generate(spec, settings, llm, judge, embedder, clusterer, audit):
         memes = web.collect(audit.dropped)
     rows = first + second + memes
     audit.candidates = [asdict(c) for c in rows]
+    if rows and on_candidates_ready is not None:
+        on_candidates_ready()
     verdicts = timed_stage(
         "judge", judge_candidates, spec, judge, rows, material, weights, audit.judge
     )

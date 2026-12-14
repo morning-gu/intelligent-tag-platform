@@ -14,6 +14,7 @@ def is_filter_stage_drop(row):
 
 
 def publish(directory, audit, timing, started):
+    total_usage = {}
     for block in (
         audit.stage1,
         audit.stage2,
@@ -24,7 +25,8 @@ def publish(directory, audit, timing, started):
         audit.library.get("verify_trace", {}),
     ):
         usage = block.get("usage", {})
-        accumulate_usage(audit.usage, usage, calls=usage.get("calls", 0))
+        accumulate_usage(total_usage, usage, calls=usage.get("calls", 0))
+    audit.usage = total_usage
     body = dict(asdict(audit), timing=timing, elapsed_s=perf_counter() - started)
     if not audit.asset_id or any(char in audit.asset_id for char in "/\\:\0"):
         raise ValueError("非法资产标识")

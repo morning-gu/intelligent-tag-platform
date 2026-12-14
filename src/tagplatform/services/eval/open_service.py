@@ -65,6 +65,7 @@ class OpenMovieResult:
     new_words: list
     review_error: str | None = None
     elapsed_ms: int | None = None
+    stage: str | None = None
 
 
 @dataclass
@@ -391,6 +392,7 @@ class OpenEvalService:
             # 仅在本次运行内串行化快照。模型调用不占用发布锁。
             with live_lock:
                 live_rows[row.tt] = row
+                audit_cache.pop(row.tt, None)
                 live = [live_rows[i] for i in ids if i in live_rows]
                 _save(
                     path / "live.json",
@@ -505,8 +507,27 @@ class OpenEvalService:
                     ),
                     reference_pool=reference_pool,
                 )
+                def _publish_candidates(_audit):
+                    publish(
+                        OpenMovieResult(
+                            tt,
+                            content.asset.title,
+                            True,
+                            None,
+                            [],
+                            [],
+                            elapsed_ms=elapsed_ms(started),
+                            stage="judging",
+                        )
+                    )
+
                 run_open_generation(
-                    spec, self._llm, self._embedder, settings=config, report_dir=path / "audit"
+                    spec,
+                    self._llm,
+                    self._embedder,
+                    settings=config,
+                    report_dir=path / "audit",
+                    on_candidates_ready=_publish_candidates,
                 )
                 audit = _load(audit_path)
                 data = _snapshot(
@@ -634,9 +655,9 @@ class OpenEvalService:
         else:
             rows = _load(path / "live.json")["movies"]
         keep = {
-            r["tt"]: OpenMovieResult(**{k: r[k] for k in OpenMovieResult.__annotations__})
+            r["tt"]: OpenMovieResult(**{k: r.get(k) for k in OpenMovieResult.__annotations__})
             for r in rows
-            if r["ok"] and not r.get("review_pending")
+            if r["ok"] and not r.get("review_pending") and not r.get("stage")
         }
         scope = [i for i in meta["movies"]["ids"] if i not in keep]
         if not scope:

@@ -201,6 +201,7 @@ export interface OpenMovieRow {
   review_missing: number
   review_pending: number
   metrics: QualityMetrics | null
+  stage?: string | null
 }
 
 /** 开放评测报告（GET /runs/{id}/report，report.json 原样透出，与后端
@@ -326,6 +327,7 @@ export interface OpenMovieAudit {
   judge_model?: string
   version: string
   asset_id: string
+  stage?: string | null
   params: {
     modalities: string[]
     generation_batch: OpenGenerationBatch
