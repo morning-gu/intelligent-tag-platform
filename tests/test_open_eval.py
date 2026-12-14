@@ -723,6 +723,7 @@ def test_peer_counts_toward_cap(open_setup):
     svc.settings.eval_max_active_runs = 2
     svc.busy_probe = lambda: ("run-peer-x",)
     r1 = svc.start({"mode": "all"}, library=_eval_library())  # wait=False
+    r2 = None  # raises 校验失败（DID NOT RAISE）时未绑定——守卫清理不掩蔽诊断
     try:
         with pytest.raises(RunBusyError):  # 自有 1 + 对端 1 = 2 达上限
             svc.start({"mode": "all"}, library=_eval_library())
@@ -732,7 +733,8 @@ def test_peer_counts_toward_cap(open_setup):
     finally:
         gate.set()
         _await_terminal(svc, r1)
-        _await_terminal(svc, r2)
+        if r2 is not None:
+            _await_terminal(svc, r2)
         _drain_active(svc)
 
 

@@ -162,8 +162,9 @@ class OpenAIClient:
         use_json = True
         backoff = 0.0
         for attempt in range(self.max_retries):
-            # acquire 在 timed_request 之前：排队等待计入请求时长，归因诚实；
-            # finally 先于 except 的 continue/return 执行，降级/退避空档均先归还槽位
+            # acquire 在 timed_request 之前：每次尝试的计时不含信号量排队
+            # （排队仅计入外层 complete 总时长）；口径取舍——传输计时纯净
+            # 利于端点健康归因，排队归因靠 meta.llm_max_inflight 与外层总时长
             if self.inflight_sem is not None:
                 self.inflight_sem.acquire()
             try:

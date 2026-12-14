@@ -415,7 +415,6 @@ class ClosedEvalService:
         if concurrency < 1:
             raise EvalValidationError(f"concurrency 必须 ≥ 1（收到 {concurrency}）")
         # 消融档位校验（2027-01）：三值之外的档位在起跑即拒（不占
-        # 消融档位校验（2027-01）：三值之外的档位在起跑即拒（不占
         # 活跃集合），转 build_spec 的 frozenset 在 _run_movie 装配
         if input_modality not in ("plot", "plot_dialogue",
                                    "plot_dialogue_frame"):
