@@ -67,6 +67,7 @@ def make_review_client(settings: Settings, llm):
         request_interval=settings.llm_request_interval,
         max_tokens=settings.open_eval_review_max_tokens,
         extra_body=extra_body,
+        inflight_sem=getattr(llm, "inflight_sem", None),
     )
 
 

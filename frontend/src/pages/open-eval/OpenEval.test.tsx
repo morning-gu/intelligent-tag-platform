@@ -1,15 +1,23 @@
-// 覆盖开放评测的选片与起跑、历史、跨服务互斥、轮询和报告交互。
+// 覆盖开放评测的选片与起跑、历史、达上限口径提示、轮询和报告交互。
+// 多进行中 run（eval-concurrent-runs 2026-12-14）：全形态合计 cap 由后端
+// 409 把关——running 行存在（自有或闭环侧峰值探测）时起跑按钮不再禁用、
+// busyHint 改达上限口径的并列计数提示（不再声称「互斥」）；挂载采纳
+// filter 全部 running 行 → 多卡渲染（run-a/run-b 各自成卡，进度/按钮按
+// run 喂数，每卡独立取消）；单定时器多 run 轮询（tick 逐 id getOpenRun）；
+// D7=A 共享报告面板：终态翻终态快照只对当前报告视图的 run 生效（非视图
+// run 的终态不动报告面板）。
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import OpenEval from './OpenEval'
 import { ApiError } from '../../api/client'
 import { fetchOpenGenerationBatchDefaults } from '../../api/openGenerationBatch'
-import { listRuns, type MovieRef, type RunSummary } from '../../api/eval'
+import { listRuns, type MovieRef, type RunStatus, type RunSummary } from '../../api/eval'
 import {
   cancelOpenRun,
   deleteOpenRun,
   getOpenDatasetRoot,
   getOpenReport,
+  getOpenRun,
   listOpenDirectories,
   listOpenMovies,
   listOpenRuns,
@@ -36,7 +44,8 @@ vi.mock('../../api/evalOpen', async (importOriginal) => {
   }
 })
 
-// 跨服务互斥探测消费闭环 listRuns（与 open 页共享互斥状态的服务端契约）
+// 闭环 listRuns 探测消费（closedBusyRunId 峰值探测喂达上限口径的并列计数
+// 提示——全形态合计 cap 语义下不再是「互斥」契约）
 vi.mock('../../api/eval', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../api/eval')>()
   return {
@@ -52,6 +61,7 @@ const mockedGetOpenDatasetRoot = vi.mocked(getOpenDatasetRoot)
 const mockedSetOpenDatasetRoot = vi.mocked(setOpenDatasetRoot)
 const mockedStartOpenRun = vi.mocked(startOpenRun)
 const mockedListOpenRuns = vi.mocked(listOpenRuns)
+const mockedGetOpenRun = vi.mocked(getOpenRun)
 const mockedCancelOpenRun = vi.mocked(cancelOpenRun)
 const mockedDeleteOpenRun = vi.mocked(deleteOpenRun)
 const mockedGetOpenReport = vi.mocked(getOpenReport)
@@ -159,7 +169,56 @@ const FAILED_SUMMARY: OpenRunSummary = {
   error: 'RuntimeError: 收敛循环异常',
 }
 
-/** 闭环侧活跃 run 行（跨服务互斥探测的发现源——open 起跑禁用的另一路）。 */
+/** getOpenRun 轮询中的进度快照（与 RUNNING_SUMMARY 同 run）。 */
+const RUNNING_STATUS: RunStatus = {
+  run_id: 'run-20261121-120000-xy90',
+  status: 'running',
+  done: 8,
+  total: 30,
+  failed: 1,
+  started_at: '2026-11-21T12:00:00',
+  finished_at: null,
+  error: null,
+}
+
+/** getOpenRun 的 succeeded 终态快照（轮询推进的落点）。 */
+const SUCCEEDED_STATUS: RunStatus = {
+  ...RUNNING_STATUS,
+  status: 'succeeded',
+  done: 30,
+  failed: 2,
+}
+
+/** getOpenRun 的 failed 终态快照（worker 收敛异常兜底态，轮询必须收束）。 */
+const FAILED_STATUS: RunStatus = {
+  ...RUNNING_STATUS,
+  status: 'failed',
+  done: 14,
+  error: 'RuntimeError: 收敛循环异常',
+}
+
+/** 多活跃 run 夹具（eval-concurrent-runs 2026-12-14）：两行 running 挂载
+ * 采纳——run-a/run-b 各自成卡；done/failed 取互异值以断言进度按卡喂数。 */
+const RUNNING_SUMMARY_A: OpenRunSummary = {
+  ...RUNNING_SUMMARY,
+  run_id: 'run-a',
+  done: 3,
+  failed: 0,
+}
+const RUNNING_SUMMARY_B: OpenRunSummary = {
+  ...RUNNING_SUMMARY,
+  run_id: 'run-b',
+  done: 5,
+  failed: 1,
+}
+const RUNNING_STATUS_A: RunStatus = { ...RUNNING_STATUS, run_id: 'run-a', done: 3, failed: 0 }
+const RUNNING_STATUS_B: RunStatus = { ...RUNNING_STATUS, run_id: 'run-b', done: 5, failed: 1 }
+/** 双 run 终态快照（D7=A 用例：两 run 同拍到终态，报告只刷新视图内那个）。 */
+const SUCCEEDED_STATUS_A: RunStatus = { ...RUNNING_STATUS_A, status: 'succeeded', done: 30 }
+const SUCCEEDED_STATUS_B: RunStatus = { ...RUNNING_STATUS_B, status: 'succeeded', done: 30 }
+
+/** 闭环侧活跃 run 行（closedBusyRunId 峰值探测的发现源——达上限口径
+ * busyHint 的闭环分支喂数）。 */
 const CLOSED_RUNNING_SUMMARY: RunSummary = {
   run_id: 'run-closed-20261121-090000-zz77',
   dataset_id: 'genome-scores',
@@ -313,6 +372,17 @@ function mockActiveRunApis() {
   mockedListOpenRuns.mockResolvedValue([RUNNING_SUMMARY])
   mockedGetOpenDatasetRoot.mockResolvedValue({ root: '/cache/MovieTags', is_default: true })
   mockedListRuns.mockResolvedValue([])
+  mockedGetOpenRun.mockResolvedValue(RUNNING_STATUS)
+}
+
+/** 双活跃 run 桩（eval-concurrent-runs 2026-12-14）：挂载历史两行 running
+ * （filter 全采纳），getOpenRun 按 id 回对应 running 快照。 */
+function mockTwoActiveRunApis() {
+  mockedListOpenRuns.mockResolvedValue([RUNNING_SUMMARY_A, RUNNING_SUMMARY_B])
+  mockedGetOpenDatasetRoot.mockResolvedValue({ root: '/cache/MovieTags', is_default: true })
+  mockedListRuns.mockResolvedValue([])
+  mockedGetOpenRun.mockImplementation((id: string) =>
+    Promise.resolve(id === 'run-a' ? RUNNING_STATUS_A : RUNNING_STATUS_B))
 }
 
 /** 打开「新建评测」右侧抽屉。 */
@@ -343,6 +413,7 @@ beforeEach(() => {
   mockedSetOpenDatasetRoot.mockReset()
   mockedStartOpenRun.mockReset()
   mockedListOpenRuns.mockReset()
+  mockedGetOpenRun.mockReset()
   mockedCancelOpenRun.mockReset()
   mockedDeleteOpenRun.mockReset()
   mockedGetOpenReport.mockReset()
@@ -409,6 +480,8 @@ describe('OpenEval 开放评测页', () => {
   it('按生产配置默认勾选影片模态，提交本次选择', async () => {
     mockIdleApis()
     mockedStartOpenRun.mockResolvedValue({ run_id: 'run-20261121-120000-xy90' })
+    // 本用例只断言载荷：受理后的立即首拉给终态，轮询即止（不留活定时器跨卸载）
+    mockedGetOpenRun.mockResolvedValue(SUCCEEDED_STATUS)
     render(<OpenEval />)
     await screen.findByText('2026-11-20 10:00:00')
     openNewEvalDrawer()
@@ -479,6 +552,8 @@ describe('OpenEval 开放评测页', () => {
       path === '/cache/first.xlsx' ? [{ value: 'old', label: '旧目录' }]
         : [{ value: 'dir_theme', label: '内容 / 主题' }])
     mockedStartOpenRun.mockResolvedValue({ run_id: 'run-20261121-120000-xy90' })
+    // 本用例只断言载荷：受理后的立即首拉给终态，轮询即止
+    mockedGetOpenRun.mockResolvedValue(SUCCEEDED_STATUS)
     render(<OpenEval />)
     expect(screen.queryByRole('checkbox', { name: '允许生成新词' })).not.toBeInTheDocument()
     expect(screen.queryByRole('spinbutton', { name: '每目录最大新词数' })).not.toBeInTheDocument()
@@ -528,6 +603,8 @@ describe('OpenEval 开放评测页', () => {
     mockIdleApis()
     mockedListOpenMovies.mockResolvedValue(MOVIES)
     mockedStartOpenRun.mockResolvedValue({ run_id: 'run-20261121-120000-xy90' })
+    // 本用例只断言载荷：受理后的立即首拉给终态，轮询即止
+    mockedGetOpenRun.mockResolvedValue(SUCCEEDED_STATUS)
     render(<OpenEval />)
     await screen.findByText('2026-11-20 10:00:00')
 
@@ -552,30 +629,47 @@ describe('OpenEval 开放评测页', () => {
     })
   })
 
-  it('closed 活跃 → 起跑禁用并提示（跨服务互斥，提示注明占用 run）', async () => {
+  it('closed 活跃（峰值探测）→ 起跑不再预判禁用（cap 由后端 409 把关）+ 达上限口径并列计数提示', async () => {
     mockIdleApis()
     mockedListRuns.mockResolvedValue([CLOSED_RUNNING_SUMMARY])
     render(<OpenEval />)
     await screen.findByText('2026-11-20 10:00:00')
 
     openNewEvalDrawer()
-    expect(await screen.findByRole('button', { name: /起\s*跑/ })).toBeDisabled()
+    const startButton = await screen.findByRole('button', { name: /起\s*跑/ })
+    // 并发准入由后端全形态合计 cap 把关：前端不再因 closed 活跃禁跑
+    expect(startButton).not.toBeDisabled()
+    // busyHint 达上限口径（并列计数——closed run 也计入全形态合计，不再互斥）
+    expect(screen.getByText(/并发评测 run 达上限后起跑将被拒绝/)).toBeInTheDocument()
+    expect(screen.getByText(/当前进行中 1 个：闭环评测 run-closed-20261121-090000-zz77/)).toBeInTheDocument()
+    expect(screen.queryByText(/互斥/)).not.toBeInTheDocument()
+    // 服务端 cap 拒绝（409）→ 后端 detail（上限 N + 活跃 ids）经既有错误
+    // 提示透出；按钮保持可重试
+    mockedStartOpenRun.mockRejectedValue(
+      new ApiError(409, '并发评测 run 已达上限 4（全形态合计）：run-closed-20261121-090000-zz77'))
+    await fillStartPaths()
+    fireEvent.click(startButton)
     expect(
-      screen.getByText(/闭环评测 run（run-closed-20261121-090000-zz77）进行中/),
+      await screen.findByText(/并发评测 run 已达上限 4（全形态合计）/),
     ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /起\s*跑/ })).not.toBeDisabled()
   })
 
-  it('open 活跃（挂载从历史发现）→ 进行中卡片 + 起跑禁用 + 提示 + 取消按钮', async () => {
+  it('open 活跃（挂载从历史发现）→ 进行中卡片 + 起跑不再禁用 + 达上限口径提示 + 取消按钮', async () => {
     mockActiveRunApis()
     render(<OpenEval />)
 
     expect(await screen.findByText(/已完成\s*8\s*\/\s*30/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /取\s*消/ })).toBeInTheDocument()
     openNewEvalDrawer()
-    expect(await screen.findByRole('button', { name: /起\s*跑/ })).toBeDisabled()
-    expect(
-      screen.getByText(/已有进行中的开放评测 run（run-20261121-120000-xy90）/),
-    ).toBeInTheDocument()
+    const startButton = await screen.findByRole('button', { name: /起\s*跑/ })
+    // 并发准入由后端全形态合计 cap 把关：前端不再因自有活跃 run 禁跑
+    expect(startButton).not.toBeDisabled()
+    // busyHint 达上限口径（并列计数，列出本页进行中 run）
+    expect(screen.getByText(/并发评测 run 达上限后起跑将被拒绝/)).toBeInTheDocument()
+    expect(screen.getByText(/当前进行中 1 个：run-20261121-120000-xy90/)).toBeInTheDocument()
+    expect(screen.queryByText(/结束后才能再次起跑/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/互斥/)).not.toBeInTheDocument()
   })
 
   it('open 活跃：实时报告按钮取 live 报告并标注评审进行中', async () => {
@@ -604,54 +698,148 @@ describe('OpenEval 开放评测页', () => {
     expect(await screen.findByText(/已请求取消/)).toBeInTheDocument()
   })
 
-  it('轮询推进 running→succeeded：终态停表收卡片、起跑恢复', async () => {
+  // ---------- 多进行中 run（eval-concurrent-runs 2026-12-14） ----------
+
+  it('多进行中卡：历史两行 running → 两张卡各自渲染（标题/进度/两按钮按 run 喂数）', async () => {
+    mockTwoActiveRunApis()
+    render(<OpenEval />)
+
+    // 两张卡各自出现（旧单 activeRun 形态下第二行 running 会被丢弃）
+    expect(await screen.findByText('进行中：run-a')).toBeInTheDocument()
+    expect(screen.getByText('进行中：run-b')).toBeInTheDocument()
+    // 进度文案按卡喂数（夹具 done/failed 互异）
+    expect(screen.getByText('已完成 3 / 30，失败 0')).toBeInTheDocument()
+    expect(screen.getByText('已完成 5 / 30，失败 1')).toBeInTheDocument()
+    // 每卡各自的「实时报告」与「取消」按钮
+    expect(screen.getAllByRole('button', { name: /实时报告/ })).toHaveLength(2)
+    expect(screen.getAllByRole('button', { name: /取\s*消/ })).toHaveLength(2)
+  })
+
+  it('挂载采纳多个 running 行（filter）：两卡出现且双双进入轮询', async () => {
+    mockTwoActiveRunApis()
+    render(<OpenEval />)
+
+    expect(await screen.findByText('进行中：run-a')).toBeInTheDocument()
+    expect(screen.getByText('进行中：run-b')).toBeInTheDocument()
+    // 采纳 = 两个 run 都接管轮询（页面刷新不丢其余活跃卡）
+    await waitFor(() => {
+      expect(mockedGetOpenRun).toHaveBeenCalledWith('run-a')
+      expect(mockedGetOpenRun).toHaveBeenCalledWith('run-b')
+    })
+  })
+
+  it('每卡独立取消：点第二张卡的「取消」→ cancelOpenRun 以该卡 run_id 调用', async () => {
+    mockTwoActiveRunApis()
+    mockedCancelOpenRun.mockResolvedValue({ ok: true })
+    render(<OpenEval />)
+    expect(await screen.findByText('进行中：run-a')).toBeInTheDocument()
+
+    const cardB = screen.getByText('进行中：run-b').closest('section')!
+    fireEvent.click(within(cardB).getByRole('button', { name: /取\s*消/ }))
+
+    // 只调了 run-b（不是首卡 run-a）；toast 断言用 findAllByText 容前序残留
+    await waitFor(() => expect(mockedCancelOpenRun).toHaveBeenCalledTimes(1))
+    expect(mockedCancelOpenRun).toHaveBeenCalledWith('run-b')
+    expect((await screen.findAllByText(/已请求取消/)).length).toBeGreaterThan(0)
+  })
+
+  it('终态报告刷新仅对当前报告视图 run 生效（D7=A）：非视图的 run-b 终态不动报告面板', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     try {
-      mockIdleApis()
-      mockedListOpenRuns.mockResolvedValue([RUNNING_SUMMARY])
+      mockTwoActiveRunApis()
+      // 首开实时报告（running）→ 视图 run 离开活跃集合后的自刷新翻终态快照
+      mockedGetOpenReport.mockResolvedValueOnce({ ...REPORT, status: 'running' })
+        .mockResolvedValue(REPORT)
       render(<OpenEval />)
+      expect(await screen.findByText('进行中：run-a')).toBeInTheDocument()
+      expect(screen.getByText('进行中：run-b')).toBeInTheDocument()
 
-      // 挂载发现 running 行 + 接管轮询（立即首拉，清单拉了两次）
-      await waitFor(() => expect(mockedListOpenRuns).toHaveBeenCalledTimes(2))
-      expect(await screen.findByText(/已完成\s*8\s*\/\s*30/)).toBeInTheDocument()
+      // 点 run-a 卡的「实时报告」→ 共享报告面板切到 run-a（run-b 不在）
+      const cardA = screen.getByText('进行中：run-a').closest('section')!
+      fireEvent.click(within(cardA).getByRole('button', { name: /实时报告/ }))
+      expect(
+        await screen.findByText(/评测报告：run-a（评审进行中…）/),
+      ).toBeInTheDocument()
 
-      // 下一周期清单里该 run 已 succeeded：终态 → 停表、卡片收起、起跑恢复
-      mockedListOpenRuns.mockResolvedValue([SUCCEEDED_SUMMARY])
+      // 两 run 同拍到终态：单定时器 tick 逐 run 拉取、双双收束
+      mockedGetOpenRun.mockImplementation((id: string) =>
+        Promise.resolve(id === 'run-a' ? SUCCEEDED_STATUS_A : SUCCEEDED_STATUS_B))
       await act(async () => {
         await vi.advanceTimersByTimeAsync(2000)
       })
-      expect(mockedListOpenRuns).toHaveBeenCalledTimes(3)
-      expect(screen.queryByText(/已完成\s*8\s*\/\s*30/)).not.toBeInTheDocument()
-      openNewEvalDrawer()
-      expect(await screen.findByRole('button', { name: /起\s*跑/ })).not.toBeDisabled()
-      // 终态行已在本周期刷新进历史表
-      expect(screen.getByText('已成功')).toBeInTheDocument()
 
-      // 终态后定时器已清：继续推进不产生新轮询
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(6000)
+      // 报告面板仍指向 run-a 且翻到终态快照（「评审进行中」标注消失）；
+      // run-b 的终态不开/不动报告（报告不被覆盖）
+      await waitFor(() => {
+        expect(screen.queryByText(/评审进行中…/)).not.toBeInTheDocument()
       })
-      expect(mockedListOpenRuns).toHaveBeenCalledTimes(3)
+      expect(screen.getByText(/评测报告：run-a/)).toBeInTheDocument()
+      expect(screen.queryByText(/评测报告：run-b/)).not.toBeInTheDocument()
+      expect(mockedGetOpenReport).not.toHaveBeenCalledWith('run-b')
+      expect(mockedGetOpenReport).toHaveBeenCalledTimes(2)
+      // 两张进行中卡均收（终态双双移除）
+      expect(screen.queryByText(/进行中：run-a/)).not.toBeInTheDocument()
+      expect(screen.queryByText(/进行中：run-b/)).not.toBeInTheDocument()
     } finally {
       vi.useRealTimers()
     }
   })
 
-  it('轮询收到 failed 终态（worker 兜底终态）：停止轮询、渲染「已失败」、起跑恢复', async () => {
+  it('轮询推进 running→succeeded：终态停表收卡片、历史刷新', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     try {
       mockIdleApis()
-      mockedListOpenRuns.mockResolvedValue([RUNNING_SUMMARY])
+      // 挂载清单含 running 行（Once 供挂载拉取）；终态刷新翻 succeeded 行
+      mockedListOpenRuns.mockResolvedValueOnce([RUNNING_SUMMARY])
+        .mockResolvedValue([SUCCEEDED_SUMMARY])
+      // 立即首拉 running → 下一 tick succeeded（终态）
+      mockedGetOpenRun.mockResolvedValueOnce(RUNNING_STATUS)
+        .mockResolvedValue(SUCCEEDED_STATUS)
       render(<OpenEval />)
 
-      await waitFor(() => expect(mockedListOpenRuns).toHaveBeenCalledTimes(2))
+      // 挂载发现 running 行 + 接管轮询（立即首拉 getOpenRun）
+      await waitFor(() => expect(mockedGetOpenRun).toHaveBeenCalledTimes(1))
       expect(await screen.findByText(/已完成\s*8\s*\/\s*30/)).toBeInTheDocument()
 
-      mockedListOpenRuns.mockResolvedValue([FAILED_SUMMARY])
+      // 下一周期 getOpenRun 已 succeeded：终态 → 停表、卡片收起
       await act(async () => {
         await vi.advanceTimersByTimeAsync(2000)
       })
-      expect(mockedListOpenRuns).toHaveBeenCalledTimes(3)
+      expect(mockedGetOpenRun).toHaveBeenCalledTimes(2)
+      expect(screen.queryByText(/已完成\s*8\s*\/\s*30/)).not.toBeInTheDocument()
+      // 终态行经终态刷新进历史表（挂载 + 终态两次清单拉取）
+      await waitFor(() => expect(mockedListOpenRuns).toHaveBeenCalledTimes(2))
+      expect(screen.getByText('已成功')).toBeInTheDocument()
+      openNewEvalDrawer()
+      expect(await screen.findByRole('button', { name: /起\s*跑/ })).not.toBeDisabled()
+
+      // 终态后定时器已清：继续推进不产生新轮询
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6000)
+      })
+      expect(mockedGetOpenRun).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('轮询收到 failed 终态（worker 兜底终态）：停止轮询、渲染「已失败」', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    try {
+      mockIdleApis()
+      mockedListOpenRuns.mockResolvedValueOnce([RUNNING_SUMMARY])
+        .mockResolvedValue([FAILED_SUMMARY])
+      mockedGetOpenRun.mockResolvedValueOnce(RUNNING_STATUS)
+        .mockResolvedValue(FAILED_STATUS)
+      render(<OpenEval />)
+
+      await waitFor(() => expect(mockedGetOpenRun).toHaveBeenCalledTimes(1))
+      expect(await screen.findByText(/已完成\s*8\s*\/\s*30/)).toBeInTheDocument()
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000)
+      })
+      expect(mockedGetOpenRun).toHaveBeenCalledTimes(2)
       expect(screen.queryByText(/已完成\s*8\s*\/\s*30/)).not.toBeInTheDocument()
       openNewEvalDrawer()
       expect(await screen.findByRole('button', { name: /起\s*跑/ })).not.toBeDisabled()
@@ -663,7 +851,7 @@ describe('OpenEval 开放评测页', () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(6000)
       })
-      expect(mockedListOpenRuns).toHaveBeenCalledTimes(3)
+      expect(mockedGetOpenRun).toHaveBeenCalledTimes(2)
     } finally {
       vi.useRealTimers()
     }

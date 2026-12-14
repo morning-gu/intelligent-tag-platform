@@ -336,9 +336,9 @@ def _await_terminal(service, run_id, timeout=15.0):
 
 
 def _drain_active(service, timeout=15.0):
-    """teardown 用：等活跃 run 完全收尾（worker 退出、busy 位释放）。"""
+    """teardown 用：等活跃 run 完全收尾（worker 退出、活跃集合清空）。"""
     deadline = time.monotonic() + timeout
-    while service.active_run_id() is not None and time.monotonic() < deadline:
+    while service.active_run_ids() and time.monotonic() < deadline:
         time.sleep(0.01)
 
 
@@ -376,6 +376,9 @@ def test_run_completes_and_writes_artifacts(svc, root):
     assert meta["closed_recall_mode"] == "per_dir"
     # v11：帧预算入 meta（改 run 输入的旋钮，跨 run 可比性需可辨）
     assert meta["closed_frame_budget"] == 10
+    # 在途 LLM 预算留痕（eval-concurrent 2026-12）：起跑快照——排队变慢
+    # 归因「当时预算」的口径源
+    assert meta["llm_max_inflight"] == svc.settings.llm_max_inflight
     assert meta["movies"] == {"mode": "all", "ids": ["tt0000001", "tt0000002"]}
     assert (meta["status"], meta["done"], meta["total"],
             meta["failed"]) == ("succeeded", 2, 2, 0)
@@ -451,7 +454,7 @@ def test_start_requires_explicit_library(svc):
     DB——未传 → EvalValidationError（不占 busy 位）。"""
     with pytest.raises(EvalValidationError, match="标签库未就绪"):
         svc.start("emotion", {"mode": "all"})
-    assert svc.active_run_id() is None
+    assert svc.active_run_ids() == ()
 
 
 def test_start_uses_passed_library_not_db(eval_setup):
@@ -532,7 +535,7 @@ def test_start_explicit_gt_path_missing_file(svc, root, tmp_path):
     with pytest.raises(EvalValidationError, match="gt 数据不存在"):
         svc.start("emotion", {"mode": "all"}, library=_eval_library(),
                   gt_path=str(tmp_path / "nope.csv"))
-    assert svc.active_run_id() is None
+    assert svc.active_run_ids() == ()
 
 
 def test_start_dataset_root_request_field(svc, root, root6):
@@ -634,7 +637,7 @@ def test_intersection_empty_rejected(svc, root):  # Review Focus 2
     with pytest.raises(EvalValidationError):
         svc.start("emotion", {"mode": "all"},
                   library=_eval_library(tags=_DISJOINT_TAGS), wait=True)
-    assert svc.active_run_id() is None  # 校验失败不占 busy 位
+    assert svc.active_run_ids() == ()  # 校验失败不占活跃集合
 
 
 def test_single_movie_failure_records_and_continues(eval_setup, root):
@@ -684,16 +687,64 @@ def test_consecutive_failures_abort(eval_setup, root6):
     assert meta["status"] == "aborted" and meta["done"] < meta["total"]
 
 
-def test_busy_run_rejects(eval_setup, root):
+def test_cap_rejects_above_limit(eval_setup, root):
+    """cap 准入（eval-concurrent 2026-12）：eval_max_active_runs=1 时第二
+    个 start 抛 RunBusyError（文案含「已达上限」与活跃 run_id）——单活跃
+    限制由 cap 接管，校验段最后一位与 409 映射不动。"""
     service = eval_setup(_SlowLLM())
+    service.settings.eval_max_active_runs = 1
     r1 = service.start("emotion", {"mode": "all"}, library=_eval_library())  # wait=False
     try:
-        assert service.active_run_id() == r1
-        with pytest.raises(RunBusyError):
+        with pytest.raises(RunBusyError) as exc:
             service.start("emotion", {"mode": "all"}, library=_eval_library())
+        assert "已达上限" in str(exc.value)
+        assert r1 in str(exc.value)  # detail 带活跃 run_id（409 文案契约）
     finally:
         assert service.cancel(r1) is True
-    _await_terminal(service, r1)  # 在途片跑完再退出（teardown 不碰活线程）
+        _await_terminal(service, r1)  # 在途片跑完再退出（teardown 不碰活线程）
+
+
+def test_parallel_runs_both_complete(eval_setup, root):
+    """多活跃 run（D1=B）：cap 内两个 run 并行起跑，各自终态互不干扰，
+    产物目录按 run_id 隔离互不覆盖——隔离本就 run_id 键控，放开的是准入。"""
+    service = eval_setup(_SlowLLM())
+    r1 = service.start("emotion", {"mode": "all"}, library=_eval_library())
+    r2 = service.start("emotion", {"mode": "all"}, library=_eval_library())
+    assert service.active_run_ids() == (r1, r2)  # 集合顺序=起跑序
+    s1 = _await_terminal(service, r1)
+    s2 = _await_terminal(service, r2)
+    assert s1.status == "succeeded" and s2.status == "succeeded"
+    _drain_active(service)  # 终态先进注册表后落盘——等写盘收尾再读产物
+    # 双 run 产物目录互不覆盖
+    d1 = Path(service.settings.eval_output_root) / r1
+    d2 = Path(service.settings.eval_output_root) / r2
+    assert (d1 / "raw_results.json").exists() and (d2 / "raw_results.json").exists()
+
+
+def test_terminal_clears_active_set_and_restarts(eval_setup, root):
+    # 终态（worker 兜底路径）后集合必须清空，否则 start 永久 409
+    service = eval_setup(_FailAllLLM())
+    r1 = service.start("emotion", {"mode": "all"}, library=_eval_library())
+    _await_terminal(service, r1)
+    _drain_active(service)
+    assert service.active_run_ids() == ()
+    r2 = service.start("emotion", {"mode": "all"}, library=_eval_library())
+    assert service.active_run_ids() == (r2,)
+    assert service.cancel(r2) is True
+
+
+def test_peer_counts_toward_cap(eval_setup, root):
+    """全形态合计：对端 probe 的活跃计数参与 cap（互斥语义退役为合计）；
+    probe 契约 = tuple（Task 6 终接），None 仅出现在零装配默认态。"""
+    service = eval_setup(_SlowLLM())
+    service.settings.eval_max_active_runs = 2
+    service.busy_probe = lambda: ("run-peer-x",)
+    r1 = service.start("emotion", {"mode": "all"}, library=_eval_library())
+    with pytest.raises(RunBusyError):  # 自有 1 + 对端 1 = 2 达上限
+        service.start("emotion", {"mode": "all"}, library=_eval_library())
+    service.busy_probe = lambda: ()  # 对端空闲（空 tuple）：未达上限可起
+    r2 = service.start("emotion", {"mode": "all"}, library=_eval_library())
+    assert service.active_run_ids() == (r1, r2)
 
 
 def test_cancel_keeps_completed_results(eval_setup, root6):

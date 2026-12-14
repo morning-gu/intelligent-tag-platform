@@ -31,7 +31,7 @@
 - `set_open_dataset_root` 设置开放评测的目录覆盖
 - `list_open_movies`     扫描生效根或指定根中的影片
 - `create_open_run`      开放评测起跑（422 → 400 → busy 409，busy 含
-                         跨服务互斥——detail 带对端活跃 run_id）
+                         全形态合计 cap——detail 带活跃 run_id）
 - `list_open_runs`       开放评测历史行（磁盘扫描 + 摘要五键，None 安全）
 - `get_open_run`         开放评测 run 进度详情（注册表优先、磁盘兜底）
 - `cancel_open_run`      请求取消（幂等 {ok}）
@@ -44,7 +44,7 @@
 settings.websearch_eval_output_root）：
 
 - `create_websearch_run`    联网搜索评测起跑（404 → 400 → busy 409，
-                           busy 含三方互斥——detail 带任一活跃 run_id）
+                           busy 含全形态合计 cap——detail 带活跃 run_id）
 - `list_websearch_runs`     联网搜索评测历史行（磁盘扫描 + 摘要五键，
                            None 安全）
 - `get_websearch_run`      联网搜索评测 run 进度详情（注册表优先、磁盘
@@ -779,7 +779,7 @@ def create_eval_run(
             config=config, input_modality=input_modality)
     except EvalValidationError as exc:  # 选片越权/库未就绪/零交集/并发非法
         raise HTTPException(status_code=400, detail=str(exc))
-    except RunBusyError as exc:  # 单进程同时只允许一个 run
+    except RunBusyError as exc:  # 全形态合计 cap 达上限（eval_max_active_runs）
         raise HTTPException(status_code=409, detail=str(exc))
     return RunCreatedOut(run_id=run_id)
 
@@ -1038,7 +1038,7 @@ def create_open_run(
             policy=policy, generation_batch=generation_batch)
     except OpenEvalValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    except OpenRunBusyError as exc:  # 单进程同时只允许一个评测 run（含跨服务）
+    except OpenRunBusyError as exc:  # 全形态合计 cap 达上限（含跨服务）
         raise HTTPException(status_code=409, detail=str(exc))
     return RunCreatedOut(run_id=run_id)
 
@@ -1074,11 +1074,12 @@ def cancel_open_run(service, run_id: str) -> dict:
 def rereview_open_run(service, run_id: str) -> dict:
     """复用产出与材料快照，另存重评结果。
 
-    错误映射：活跃 run → 409；非终态/不存在 → 400。换评审模型或阈值后
+    错误映射：达上限（D6=A——重评审准入并入 cap 合计口径）→ 409；
+    非终态/不存在 → 400。换评审模型或阈值后
     想看新口径效果时用，DB 零写入红线不变。"""
     try:
         return service.rereview(run_id)
-    except OpenRunActiveError as exc:
+    except OpenRunBusyError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     except OpenEvalValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -1184,7 +1185,7 @@ def get_open_run_file(settings: Settings, run_id: str, name: str) -> FileRespons
 #
 # 与开放同名函数逐条镜像（去评审链路）：错误映射、`_run_dir` 守卫、读侧
 # 容错、白名单全部同款，差异只有两处——服务层换成 WebSearchEvalService
-# （busy 409 含三方互斥：detail 带任一活跃评测 run_id，probe 语义见
+# （busy 409 含全形态合计 cap：detail 带活跃评测 run_id，probe 语义见
 # websearch_service 模块 docstring）、读侧输出根换成
 # settings.websearch_eval_output_root。数据集三别名不设新用例：websearch
 # 路由与开放路由一样 Depends(get_closed_eval) 直调 dataset 用例。
@@ -1222,7 +1223,7 @@ def create_websearch_run(
             policy=policy)
     except WebSearchEvalValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    except WebSearchRunBusyError as exc:  # 三方互斥：closed/open/websearch 任一活跃
+    except WebSearchRunBusyError as exc:  # 全形态合计 cap：closed/open/websearch 合计达上限
         raise HTTPException(status_code=409, detail=str(exc))
     return RunCreatedOut(run_id=run_id)
 
