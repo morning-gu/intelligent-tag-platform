@@ -96,11 +96,10 @@ def test_replacement_and_limits(content_fixture):
         private,
         verdicts,
         dict(a=hit, b=hit, c=AlignmentResult("new", 0)),
-        {r.candidate_id: [r.source] for r in rows},
         audit,
     )
     assert [t.tag_name for t in output] == ["片名梗", "片名梗！", "超额"]
-    assert output[0].candidate_sources == ["stage2", "web_generic"]
+    assert output[0].candidate_sources == ["stage2"]
     assert output[1].target_id == "second" and output[1].dir_id is None
     assert output[2].candidate_description == "词义"
     assert audit.library["truncated"] == ["c"]
@@ -200,9 +199,8 @@ def test_semantic_groups_and_verify(content_fixture):
         r.candidate_id: SimpleNamespace(relevance=5, semantics=4, value=5 - i * 0.2)
         for i, r in enumerate(rows)
     }
-    sources = {r.candidate_id: [r.source] for r in rows}
-    unique = deduplicate(spec, Model(), rows, verdicts, sources, {}, [])
-    assert unique == rows[:1] and sources["a"] == ["stage1", "stage2", "web_generic"]
+    unique = deduplicate(spec, Model(), rows, verdicts, {}, [])
+    assert unique == rows[:1] and unique[0].source == "stage1"
     cfg = Settings(
         open_library_enabled=True,
         open_library_verify_enabled=True,

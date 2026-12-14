@@ -158,7 +158,6 @@ def _generate(spec, settings, llm, judge, embedder, clusterer, audit):
             )
         else:
             (private if c.is_derived_meme else common).append(c)
-    sources = {c.candidate_id: [c.source] for c in rows}
     eligible, cache = timed_stage(
         "clustering",
         select_representatives,
@@ -177,7 +176,6 @@ def _generate(spec, settings, llm, judge, embedder, clusterer, audit):
         judge,
         eligible,
         verdicts,
-        sources,
         audit.semantic_dedup,
         audit.dropped,
     )
@@ -192,4 +190,4 @@ def _generate(spec, settings, llm, judge, embedder, clusterer, audit):
         cache,
         audit.library,
     )
-    return mount(spec, unique, private, verdicts, matches, sources, audit)
+    return mount(spec, unique, private, verdicts, matches, audit)

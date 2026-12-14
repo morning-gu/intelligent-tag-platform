@@ -11,7 +11,7 @@ _MAX_CONTENT_TAGS = 10
 _MAX_CONTENT_TAGS_PER_DIR = 2
 
 
-def mount(spec, common, private, verdicts, matches, sources, audit):
+def mount(spec, common, private, verdicts, matches, audit):
     scenes = {s.scene_id: s for s in spec.content.content.scenes}
     per_dir = spec.policy.max_tags_per_dir or _MAX_CONTENT_TAGS_PER_DIR
     counts = Counter()
@@ -44,9 +44,7 @@ def mount(spec, common, private, verdicts, matches, sources, audit):
             return
         existing = positions.get(key) or ids.get(tag_id)
         if existing:
-            prev, record = existing
-            prev.candidate_sources = list(dict.fromkeys(prev.candidate_sources + sources[cid]))
-            record["candidate_sources"] = prev.candidate_sources
+            _, record = existing
             record["members"].append(cid)
             drop("同一挂载点已有本次产出的相同标签", record["candidate_id"])
             return
@@ -84,7 +82,7 @@ def mount(spec, common, private, verdicts, matches, sources, audit):
             target_id=target,
             dir_id=directory,
             alias_name=c.tag if hit and c.tag != name else None,
-            candidate_sources=sources[cid],
+            candidate_sources=[c.source],
         )
         record = dict(
             candidate_id=cid,

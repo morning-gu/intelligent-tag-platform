@@ -10,7 +10,7 @@ from .calls import complete
 from .parse import payload
 
 
-def deduplicate(spec, client, rows, verdicts, sources, audit, dropped):
+def deduplicate(spec, client, rows, verdicts, audit, dropped):
     audit.update(input=len(rows), groups=[], status="skipped")
 
     def rank(row):
@@ -30,9 +30,6 @@ def deduplicate(spec, client, rows, verdicts, sources, audit, dropped):
             for c in group:
                 if c is best:
                     continue
-                sources[best.candidate_id] = list(
-                    dict.fromkeys(sources[best.candidate_id] + sources[c.candidate_id])
-                )
                 dropped.append(
                     dict(
                         candidate_id=c.candidate_id,
