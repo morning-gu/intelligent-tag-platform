@@ -1077,15 +1077,18 @@ def _await_terminal_open(service, run_id, timeout=15.0):
 
 
 def _guard_xlsx_open(tmp_path) -> tuple[str, str]:
-    """守卫包起跑素材：迷你库 xlsx 落盘 + md5（retry 入场守卫重载比对）。"""
+    """守卫包起跑素材：迷你库 xlsx 落盘 + md5（retry 入场守卫重载比对）。
+
+    文件只写一次后复用——openpyxl 字节含时间戳,重复重写会跨秒变指纹
+    （同测试多次起跑共享同一守卫文件与 md5）。"""
     import hashlib
 
     from tests.eval_fixture import _eval_xlsx_bytes
 
-    payload = _eval_xlsx_bytes()
     xlsx = tmp_path / "guard-library.xlsx"
-    xlsx.write_bytes(payload)
-    return str(xlsx), hashlib.md5(payload).hexdigest()
+    if not xlsx.is_file():
+        xlsx.write_bytes(_eval_xlsx_bytes())
+    return str(xlsx), hashlib.md5(xlsx.read_bytes()).hexdigest()
 
 
 def _retry_start_open(service, tmp_path, **kwargs) -> str:
