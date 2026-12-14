@@ -19,7 +19,6 @@ def _client(settings, llm):
         api_key_env=settings.llm_api_key_env,
         max_tokens=16000,
         temperature=0,
-        max_retries=0,
         call_timeout=settings.mtg_web_memes_timeout,
         inflight_sem=getattr(llm, "inflight_sem", None),
     )

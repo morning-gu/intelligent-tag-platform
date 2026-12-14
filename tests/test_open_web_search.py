@@ -85,3 +85,17 @@ def test_early_submission_and_timeout(monkeypatch, content_fixture):
         assert job.audit["generic"]["status"] == "timeout"
     finally:
         gate.set()
+
+
+def test_search_client_dispatches_to_gateway(monkeypatch):
+    calls = []
+
+    def transport(model, *args):
+        calls.append(model)
+        return {"choices": [{"message": {"content": '{"tags":[]}'}}]}
+
+    settings = Settings(mtg_web_memes_model="gateway-model")
+    client = runner._client(settings, object())
+    monkeypatch.setattr(client, "_build_transport", lambda: transport)
+    result = client.complete([{"role": "user", "content": "搜索"}], "web")
+    assert result.ok and calls == ["gateway-model"]
