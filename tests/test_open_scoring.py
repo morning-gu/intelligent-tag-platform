@@ -149,3 +149,53 @@ def test_blind_protocol_recovery(content_fixture, independent):
         (True, ("s_01", "s_010")),
         (False, ("s_010",)),
     ]
+
+
+def test_judge_splits_failed_batch_and_recovers(content_fixture):
+    import re
+    from types import SimpleNamespace
+
+    from tagplatform.capabilities.llm.client import LLMResponse
+    from tagplatform.services.content.rendering import FilmMaterial
+    from tagplatform.services.generation.open.judge import JudgeError, judge_candidates
+    from tagplatform.services.generation.open.types import OpenCandidate
+
+    film = content_fixture
+    film.content.scenes = [
+        film.content.scenes[0].model_copy(update={"scene_id": sid}) for sid in sorted(IDS)
+    ]
+    spec = SimpleNamespace(run_id="r", prompt_samples=None)
+    data = [
+        OpenCandidate(str(i), name, "词义", "d", "方向", "定义", tuple(IDS), "理由", "stage1")
+        for i, name in enumerate(["甲", "乙", "丙", "丁"])
+    ]
+    material = FilmMaterial.build(film, {"script"}, None)
+    calls = []
+
+    class SplitClient:
+        def complete(self, messages, run_id):
+            tags = re.findall(r"^- 标签：(.+)$", messages[-1]["content"], re.M)
+            calls.append(tags)
+            if len(tags) > 2:
+                return LLMResponse("", {}, {"error": "timeout"}, False)
+            return LLMResponse(
+                json.dumps({"reviews": [review(tag) for tag in tags]}), {}, {}, True
+            )
+
+    audit = {}
+    verdicts = judge_candidates(spec, SplitClient(), data, material, (0.3, 0.4, 0.3), audit)
+    assert calls == [["甲", "乙", "丙", "丁"], ["甲", "乙"], ["丙", "丁"]]
+    assert set(verdicts) == {"0", "1", "2", "3"}
+    assert audit["trace"]["salvaged"] == 4
+
+    fail_calls = []
+
+    class AlwaysTimeoutClient:
+        def complete(self, messages, run_id):
+            tags = re.findall(r"^- 标签：(.+)$", messages[-1]["content"], re.M)
+            fail_calls.append(tags)
+            return LLMResponse("", {}, {"error": "timeout"}, False)
+
+    with pytest.raises(JudgeError):
+        judge_candidates(spec, AlwaysTimeoutClient(), data[:2], material, (0.3, 0.4, 0.3), {})
+    assert fail_calls == [["甲", "乙"], ["甲"], ["乙"]]
