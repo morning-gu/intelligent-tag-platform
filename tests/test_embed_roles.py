@@ -1,7 +1,7 @@
 """嵌入 role 的调用点契约（目录标签 = passage，检索方 = query）。"""
 
 from conftest import MOCK_EMBEDDER, MOCK_LLM
-from test_generation_open import _build_spec
+from tagplatform.services.generation.base import GenerationPolicy, GenerationSpec
 from tests.library_fixture import add_tags
 
 from tagplatform.services.generation.closed.recall import recall_candidates
@@ -43,10 +43,18 @@ def test_recall_embeds_content_as_query():
     assert "雨夜追击。雨夜中的追击" in rec.texts_by_role("passage")
 
 
-def test_open_producer_embeds_candidates_as_query(session, content_fixture):
-    spec = _build_spec(session, content_fixture, run_id="r1")
+def test_open_producer_embeds_candidates_as_query(content_fixture, tmp_path):
+    from tagplatform.settings import Settings
+
+    film = content_fixture
+    film.content.scenes.append(film.content.scenes[0].model_copy(update={"scene_id": "second"}))
+    spec = GenerationSpec("t", "a", film, GenerationPolicy(dir_ids=["dir_theme"]),
+                          "", "r", library=try_load_library())
     rec = RecordingEmbedder()
-    OpenTagProducer().produce(spec, MOCK_LLM, rec)
-    # 候选走 query；库索引走 passage，两边不混
+    OpenTagProducer().produce(spec, MOCK_LLM, rec, report_dir=tmp_path,
+                              settings=Settings(use_mock_llm=True, mtg_modalities="script",
+                                                open_library_enabled=True))
     assert set(rec.roles()) <= {"query", "passage"}
-    assert {"多线叙事", "情感张力", "视听风格"} <= set(rec.texts_by_role("query"))
+    names = rec.texts_by_role("query")
+    assert {"多线叙事", "情感张力", "人物冲突", "情绪对峙"} <= set(names)
+    assert len(names) == len(set(names))  # 库对齐复用聚类阶段的向量
