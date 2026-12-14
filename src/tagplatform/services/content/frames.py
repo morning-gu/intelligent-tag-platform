@@ -1,6 +1,7 @@
 """从影片 content.json 同级的 frames/ 读取场景帧。"""
 from __future__ import annotations
 
+import base64
 import re
 from pathlib import Path
 
@@ -22,3 +23,17 @@ def read_scene_frames(asset_dir: Path | None) -> dict[str, tuple[Path, ...]]:
         return {}
     return {scene_id: tuple(path for _, path in sorted(items))
             for scene_id, items in by_scene.items()}
+
+
+def encode_image(path: Path) -> str:
+    """图片 → data URL（沿用资产生成链路的编码方式）。"""
+    suffix = path.suffix.lower().lstrip(".") or "jpeg"
+    return f"data:image/{suffix};base64,{base64.b64encode(path.read_bytes()).decode()}"
+
+
+def keyframe_parts(scene_id: str, order: int | str, total: int | str,
+                   image_url: str) -> list[dict]:
+    return [
+        {"type": "text", "text": f"〔关键帧〕{scene_id} 第 {order}/{total} 张"},
+        {"type": "image_url", "image_url": {"url": image_url}},
+    ]

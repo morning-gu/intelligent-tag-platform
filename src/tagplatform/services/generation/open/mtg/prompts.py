@@ -11,7 +11,7 @@
 """
 from __future__ import annotations
 
-import base64
+from tagplatform.services.content.frames import encode_image, keyframe_parts
 import json
 from pathlib import Path
 
@@ -47,12 +47,6 @@ def _scope_label(scope: str | None) -> str:
     return _SCOPE_LABELS.get(cleaned, cleaned)
 
 GENERATION_MARKER = "## 标签生成任务"
-
-
-def encode_image(path: Path) -> str:
-    """图片 → data URL（沿用资产生成链路的编码方式）。"""
-    suffix = path.suffix.lower().lstrip(".") or "jpeg"
-    return f"data:image/{suffix};base64,{base64.b64encode(path.read_bytes()).decode()}"
 
 
 # 全部模态（默认口径）；`eval/ablation.py` 的 `MODALITIES` 用同一套名字
@@ -235,14 +229,6 @@ def film_frame_parts(content: ContentJSON, frames_by_scene: dict[str, tuple[Path
     """按影片中的场景顺序装入已选关键帧。"""
     return [part for scene in content.content.scenes
             for part in _scene_frame_parts(scene, frames_by_scene.get(scene.scene_id, ()))]
-
-
-def keyframe_parts(scene_id: str, order: int | str, total: int | str,
-                   image_url: str) -> list[dict]:
-    return [
-        {"type": "text", "text": f"〔关键帧〕{scene_id} 第 {order}/{total} 张"},
-        {"type": "image_url", "image_url": {"url": image_url}},
-    ]
 
 
 def scoring_scene_ids(content: ContentJSON, modalities, frame_parts: list[dict] | None) -> set[str]:
