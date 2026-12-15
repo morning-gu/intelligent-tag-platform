@@ -533,11 +533,12 @@ def open_retry_run(
 @open_router.post("/runs/{run_id}/rereview")
 def open_rereview_run(
     run_id: str,
+    wait: bool = True,
     _admin: AuthUser = Depends(require_admin),
     service=Depends(get_open_eval),
 ) -> dict:
     """复用产出和材料快照，创建独立的重评报告。"""
-    return eval_orch.rereview_open_run(service, run_id)
+    return eval_orch.rereview_open_run(service, run_id, wait=wait)
 
 
 @open_router.delete("/runs/{run_id}")

@@ -45,6 +45,43 @@ def test_snapshot_and_rereview(tmp_path, content_fixture):
         assert "1-5" in (run_dir / "report.md").read_text(encoding="utf8")
 
 
+    # 异步重评在提交后即可查询，合法空数组只触发一次原批补评。
+    import threading
+    import time
+    from tagplatform.capabilities.llm.client import LLMResponse
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    class Gate(MockLLMClient):
+        def complete(self, messages, run_id):
+            if not entered.is_set():
+                entered.set()
+                assert release.wait(5)
+                return LLMResponse('{"reviews":[]}', {}, {}, True)
+            return super().complete(messages, run_id)
+
+    service._review_client = Gate()
+    replay = service.rereview(rid, wait=False)
+    child_id = replay["run_id"]
+    try:
+        assert entered.wait(5)
+        state = service.get(child_id)
+        assert state.status == "running" and state.done == 0
+        assert state.request_progress["inflight"] == 1
+        assert load(root / child_id / "live.json")["movies"][0]["stage"] == "reviewing"
+    finally:
+        release.set()
+    for _ in range(100):
+        if service.get(child_id).status != "running":
+            break
+        time.sleep(0.05)
+    assert service.get(child_id).status == "succeeded"
+    trace = load(root / child_id / "review" / f"{name}.json")
+    assert [r["reason"] for r in trace["batches"]] == ["initial", "missing"]
+    assert trace["batches"][0]["targets"] == trace["batches"][1]["targets"]
+
+
 def test_open_eval_publishes_live_candidates_before_judge_finishes(tmp_path, content_fixture):
     import threading
 

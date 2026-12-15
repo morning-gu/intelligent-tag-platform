@@ -1071,13 +1071,15 @@ describe('OpenEval 开放评测页', () => {
     mockIdleApis()
     const source = 'run-20261120-100000-ab12'
     vi.mocked(rereviewOpenRun).mockResolvedValue({
-      source_run_id: source, run_id: 'run-review', reviewed: 1, review_failed: 0,
+      source_run_id: source, run_id: 'run-review', status: 'running',
     })
+    mockedGetOpenRun.mockResolvedValue({ ...RUNNING_STATUS, run_id: 'run-review' })
     mockedGetOpenReport.mockResolvedValue({ ...REPORT, source_run_id: source })
     render(<OpenEval />)
     const row = (await screen.findByText('2026-11-20 10:00:00')).closest('tr')!
     fireEvent.click(within(row).getByRole('button', { name: '快照重评' }))
     expect(rereviewOpenRun).toHaveBeenCalledWith(source)
+    await waitFor(() => expect(mockedGetOpenRun).toHaveBeenCalledWith('run-review'))
     await waitFor(() => expect(mockedGetOpenReport).toHaveBeenCalledWith('run-review'))
     expect(mockedRetryOpenRun).not.toHaveBeenCalled()
   })

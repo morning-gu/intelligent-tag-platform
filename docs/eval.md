@@ -443,7 +443,7 @@ raw 行无 `trace` 键 → 摘要 `funnel`、明细 `trace`、`lost_at` 全 None
 运行目录在 `TAGPLT_OUTPUT_ROOT/eval/open/<run_id>/`。其中 `meta.json` 记录片单、模型、模态、工作簿指纹和生成参数，`live.json` 发布逐片进度。`stage=judging` 表示候选已生成、正在生产评分，此时可查看候选，影片尚未计入完成数。生产挂载确定后立即发布挂载结果及生产审计，独立评审期间标记为 `stage=reviewing`，该片完成评审后再更新总指标。结束后可查看 `report.json`、`report.md` 和 `metrics.csv`。诊断按影片区分生产审计 `audit/` 与评审原文 `review/`。
 
 - 生成失败或中途取消后，「重试失败用例」使用原工作簿和片单，保留已完成影片，重跑失败及未处理影片。
-- 「快照重评」使用 `produced/<影片 ID>.json` 中的影片材料、帧和最终挂载记录，调用当前评审模型并新建运行。原目录和原报告均保留。HTTP 入口为 `POST /api/v1/eval/open/runs/{run_id}/rereview`。
+- 「快照重评」使用 `produced/<影片 ID>.json` 中的影片材料、帧和最终挂载记录，调用当前评审模型并新建运行。原目录和原报告均保留。HTTP 入口为 `POST /api/v1/eval/open/runs/{run_id}/rereview`。默认等待评审结束，页面使用 `?wait=false` 立即获得新运行 ID，随后可查看实时报告或取消重评。
 - 旧版审计、快照和报告不参与新版解析或重评。比较不同实验时，应同时记录模型、模态、搜索开关、目录范围、参考集和并发设置。
 
 ---

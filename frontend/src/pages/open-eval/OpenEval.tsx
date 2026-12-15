@@ -548,7 +548,7 @@ export default function OpenEval() {
     try {
       const res = await cancelOpenRun(runId)
       if (res.ok) {
-        message.success('已请求取消（在途影片完成后按部分口径收尾）')
+        message.success('已请求取消，等待在途请求结束后保留已有结果')
       } else {
         message.info('该 run 已结束，无需取消')
       }
@@ -562,7 +562,10 @@ export default function OpenEval() {
     const current = reportRequest.current
     try {
       const result = await rereviewOpenRun(runId)
-      if (result.review_failed) {
+      if (result.status === 'running') {
+        beginPolling(result.run_id)
+        message.success('快照重评已启动，原报告已保留')
+      } else if (result.review_failed) {
         message.warning(`重评完成，${result.review_failed} 部影片评审失败`)
       } else {
         message.success(`已重评 ${result.reviewed} 部影片，原报告已保留`)
@@ -645,7 +648,7 @@ export default function OpenEval() {
         // 重试显隐（eval-retry 2026-12）：非 running 且（失败>0 或
         // done<total——aborted/cancelled/failed 的余量与失败片）；
         // null 进度不可辨 → 不显（宁缺勿假，与指标列同纪律）
-        const retryable = r.status !== 'running'
+        const retryable = !r.source_run_id && r.status !== 'running'
           && ((r.failed ?? 0) > 0 || (r.done ?? 0) < (r.total ?? 0))
         return (
           <span onClick={(e) => e.stopPropagation()}>

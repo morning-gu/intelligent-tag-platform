@@ -58,6 +58,7 @@ export interface StartOpenRunRequest {
  * 由 open_report._read_open_summary 直读 report.json 的 summary 出（报告
  * 缺失/截断 → 对应键 null，宁缺勿假）。three_high = 三维同时满分率。 */
 export interface OpenRunSummary {
+  source_run_id?: string | null
   run_id: string
   dataset_id: string | null
   status: string
@@ -502,7 +503,10 @@ export function openFileUrl(runId: string, name: OpenFileName): string {
 
 
 export function rereviewOpenRun(runId: string) {
-  return apiFetch<{run_id: string; source_run_id: string; reviewed: number; review_failed: number}>(
-    `/api/v1/eval/open/runs/${runId}/rereview`, { method: 'POST' },
+  return apiFetch<{ run_id: string; source_run_id: string } & (
+    | { status: 'running' }
+    | { status?: undefined; reviewed: number; review_failed: number }
+  )>(
+    `/api/v1/eval/open/runs/${runId}/rereview?wait=false`, { method: 'POST' },
   )
 }

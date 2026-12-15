@@ -221,7 +221,8 @@ class OpenEvalService:
                 row.update(asdict(state))
             elif row["status"] == "running":
                 row["status"] = "interrupted"
-            row.update(_read_open_summary(path.parent), run_id=rid, dataset_id=None)
+            row.update(_read_open_summary(path.parent), run_id=rid, dataset_id=None,
+                       source_run_id=meta.get("source_run_id"))
             rows.append(row)
         return sorted(rows, key=lambda x: x["started_at"] or "", reverse=True)
 
@@ -334,14 +335,16 @@ class OpenEvalService:
         self._launch(meta, library, {}, wait)
         return rid
 
-    def _launch(self, meta, library, results, wait):
+    def _launch(self, meta, library, results, wait, *, reserved=False):
         rid = meta["run_id"]
         directory = self._path(rid)
-        state = RunState(rid, "running", len(results), meta["total"], 0, meta["started_at"])
+        state = RunState(rid, "running", len(results), meta["total"],
+                         sum(not row.ok for row in results.values()), meta["started_at"])
         with self._lock:
-            self._reserve(rid)
+            if not reserved:
+                self._reserve(rid)
             try:
-                directory.mkdir(parents=True, exist_ok=bool(meta.get("retries")))
+                directory.mkdir(parents=True, exist_ok=reserved or bool(meta.get("retries")))
                 if meta.get("retries"):
                     archive = directory / "retries" / f"attempt-{len(meta['retries'])}"
                     archive.mkdir(parents=True)
@@ -587,8 +590,9 @@ class OpenEvalService:
         result.elapsed_ms = elapsed_ms(started)
         return result
 
-    def rereview(self, run_id):
+    def rereview(self, run_id, *, wait=True):
         source = self._path(run_id)
+        launched = False
         rid = self._id()
         with self._lock:
             if run_id in self._active:
@@ -602,8 +606,11 @@ class OpenEvalService:
             meta.update(
                 run_id=rid, source_run_id=run_id, started_at=_now(), review=self._models()["review"]
             )
-            originals = _load(source / "raw_results.json")
-            ready = [row for row in originals if row["ok"] and not row.get("stage")]
+            originals = [row for row in _load(source / "raw_results.json")
+                         if row.get("stage") in (None, "reviewing")]
+            ready = [row for row in originals if row["ok"]]
+            if not ready:
+                raise EvalValidationError("没有可重评的最终挂载快照")
             for row in ready:
                 if not (source / "produced" / f"{row['tt']}.json").is_file():
                     raise EvalValidationError("缺少重评快照")
@@ -613,17 +620,15 @@ class OpenEvalService:
                 if (source / folder).is_dir():
                     shutil.copytree(source / folder, path / folder)
             meta.pop("retries", None)
-            meta["movies"]["ids"] = [row["tt"] for row in originals if not row.get("stage")]
+            meta["movies"]["ids"] = [row["tt"] for row in originals]
+            meta["elapsed_ms"] = None
             meta["total"] = len(meta["movies"]["ids"])
             meta.setdefault("concurrency", DEFAULT_CONCURRENCY)
             results = {row["tt"]: OpenMovieResult(**row) for row in originals if not row["ok"]}
-            state = RunState(rid, "running", len(results), meta["total"], len(results), meta["started_at"])
-            with self._lock:
-                self._runs[rid] = state
-                event = self._events[rid] = threading.Event()
-            meta.update(asdict(state))
-            _save(path / "meta.json", meta)
-            self._worker(state, meta, None, results, event)
+            state = self._launch(meta, None, results, wait, reserved=True)
+            launched = True
+            if not wait:
+                return dict(run_id=rid, source_run_id=run_id, status="running")
             if state.status == "failed":
                 raise EvalValidationError(state.error)
             rows = list(results.values())
@@ -638,7 +643,8 @@ class OpenEvalService:
         finally:
             with self._lock:
                 self._reading[run_id] -= 1
-                self._release(rid)
+                if not launched:
+                    self._release(rid)
 
     def retry(self, run_id, *, wait=False):
         path = self._path(run_id)
