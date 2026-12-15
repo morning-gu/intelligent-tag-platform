@@ -44,6 +44,11 @@ dialogue_material 台词行上限 3/场景（T7 ruling ①，镜像 assemble
 _MAX_DIALOGUE_LINES）；extract_evidence 正则提证去重保序+未知场景跳过；
 fuse_sevi 按启用腿（scores 中且 w>0）归一后 Σ w·(score−1)/4（计划原文
 期望 0.5 系笔误，修正为 0.75——处置沿 T4 计划笔误先例）。
+
+终审 Minor 3 追加（2026-12-15，漂移哨兵）：跨模块手抄逐字对齐的两处
+双胞胎各设一把锁——_pick_head_mid_tail（scorer 副本 ↔ producer 原件，
+同帧序列同选）与证据腿词表（scorer._EVIDENCE_LEGS ↔ mock.
+_SCORER_MODALITY_LEGS，互转相等）。锁只防漂移，不新增行为。
 """
 
 import base64
@@ -52,6 +57,7 @@ import json
 import pytest
 
 from tagplatform.capabilities.llm.client import LLMResponse
+from tagplatform.capabilities.llm.mock import _SCORER_MODALITY_LEGS
 from tagplatform.schemas import ContentJSON
 from tagplatform.schemas.content import (
     AssetInfo, AudioEvent, Character, ContentBody, Dialogue, DialogueEmotion,
@@ -59,12 +65,14 @@ from tagplatform.schemas.content import (
 from tagplatform.services.generation import GenerationPolicy, GenerationSpec
 from tagplatform.services.generation.closed.parse import (
     LLMParseError, parse_unified_output)
+from tagplatform.services.generation.closed.producer import (
+    _pick_head_mid_tail as _producer_pick_head_mid_tail)
 from tagplatform.services.generation.closed.recall import RecallCandidate
 from tagplatform.services.generation.closed.run_config import ClosedRunConfig
 from tagplatform.services.generation.closed.scorer import (
-    _batch_splits, desc_material, dialogue_material, extract_evidence,
-    fuse_sevi, relevance_material, score_evidence, score_relevance,
-    visual_frame_parts)
+    _EVIDENCE_LEGS, _batch_splits, _pick_head_mid_tail, desc_material,
+    dialogue_material, extract_evidence, fuse_sevi, relevance_material,
+    score_evidence, score_relevance, visual_frame_parts)
 from tagplatform.services.generation.trace import ProduceTrace, TraceCandidate
 
 def _ok(content, ids, **kw):
@@ -933,3 +941,35 @@ def test_score_evidence_rejects_unknown_leg():
     with pytest.raises(ValueError, match="audio"):
         score_evidence(_mock_llm(), _spec(), [{"tag_id": "101"}],
                        "audio", _cfg(), None)
+
+
+# ---- 漂移哨兵（终审 Minor 3，2026-12-15）：跨模块手抄逐字对齐 ----
+
+def test_pick_head_mid_tail_matches_producer_copy():
+    """漂移哨兵：scorer._pick_head_mid_tail 是 producer 的私有副本
+    （v11 语义逐字一致——producer v5 臂 import scorer，反向复用会成环
+    才复制，注释见 scorer.py 同名函数）——同帧序列两份实现必须同选。
+    锚值：5 帧 → 头/中/尾 [f0, f2, f4]；2 帧 → 头中尾去重收缩
+    [f0, f1]；单帧 → [f0]；空 → []。改任一份先过本门。
+    """
+    for frames in (
+        ("f0", "f1", "f2", "f3", "f4"),
+        ("f0", "f1"),
+        ("f0",),
+        (),
+    ):
+        assert _pick_head_mid_tail(frames) == _producer_pick_head_mid_tail(
+            frames)
+    assert _pick_head_mid_tail(("f0", "f1", "f2", "f3", "f4")) == [
+        "f0", "f2", "f4"]
+    assert _pick_head_mid_tail(("f0", "f1")) == ["f0", "f1"]
+
+
+def test_evidence_legs_match_mock_modality_vocab():
+    """漂移哨兵：scorer._EVIDENCE_LEGS（腿名 → goal 槽 modality_name
+    词表）与 mock._SCORER_MODALITY_LEGS（token → 腿名，MockLLM 证据腿
+    判别词表）是同源逐字对齐的两份手抄（scorer.py 注释明示「改一处须
+    同步另一处」）——互转后的两 dict 相等为门，改任一份先过本门。
+    """
+    assert dict(_SCORER_MODALITY_LEGS) == {
+        name: leg for leg, name in _EVIDENCE_LEGS.items()}

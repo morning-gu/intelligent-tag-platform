@@ -12,7 +12,10 @@ closed producer 在既有流程点上顺路上报（可选参数 `trace`，None 
   kept/m_cap/gate 由选择阶段覆盖回填，legacy 臂不产出该值（纯 additive）；
   `unmentioned` 无显式上报点，快照时对结局为 None 的候选归一补齐；
 - 批次：每批解析成功后记一次（目录/批序/候选数/是否重试），原始输出
-  只存最终成功那份（首败原文仅存留于 producer 的 warning 日志）；
+  只存最终成功那份（首败原文仅存留于 producer 的 warning 日志）。v5 臂
+  （closed-scorer Phase 1+2）的批次行 dir_id 是腿标签（"relevance"/
+  "evi_{leg}"）而非真实目录 id——legacy 臂才是目录 id，跨臂消费 trace
+  （snapshot/llm_raw）时勿混读；
 - 编造 id：按判定出现次序累积，不去重；
 - max_tags：全局输出上限 M（策略原值）。
 

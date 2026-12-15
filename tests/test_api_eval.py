@@ -2125,7 +2125,7 @@ def test_start_run_invalid_weight_string_400(client, sf_weights):
 
 
 def test_start_run_rejects_unknown_config_field(client):
-    """三分组 extra=forbid：recall 塞未知键 → 422（形状校验先于 400 语义
+    """四组 extra=forbid：recall 塞未知键 → 422（形状校验先于 400 语义
     校验）。"""
     _seed_dataset_and_library(client)
     r = _start_run(client, recall={"frame_budget": 0, "nope": 1})
@@ -2135,9 +2135,10 @@ def test_start_run_rejects_unknown_config_field(client):
 
 def test_config_defaults_endpoint(client):
     """GET config-defaults → 18 键 flat（键名同请求字段）；enabled=False
-    （D1 评测缺省，不回落 settings 开关）；三组权重为归一化最短十进制串
+    （D1 评测缺省，不回落 settings 开关）；四组权重为归一化最短十进制串
     （sf 常量缺省 "0.2,0.5,0.3" 款式；evi、confidence 回落 settings
-    缺省）；scorer 组（closed-scorer phase1/2）评测缺省 legacy / 25 /
+    缺省；scorer_evi 评测缺省——见下方 scorer 组句）；scorer 组
+    （closed-scorer phase1/2）评测缺省 legacy / 25 /
     "0.5,0.5,0.0"（视觉腿默认关）。"""
     _seed_dataset_and_library(client)
     r = client.get(f"{_BASE}/config-defaults")
