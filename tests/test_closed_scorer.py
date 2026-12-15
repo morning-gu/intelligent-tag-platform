@@ -6,7 +6,8 @@
   1-5（bool/非整数拒绝、越界钳位）、reason 非空；
 - 完整性：输出 tag_id 集恰等于候选清单——缺失/未知/元素级重复均抛
   LLMParseError；空候选 + 空数组合法；
-- require_scene_ref：score>=3 的 reason 须匹配 scene_id 正则；
+- scene 引用 best-effort（2026-12-15 真跑拍板方案 3）：score>=3 缺场景
+  引用不再硬拒——提取端对无引用 reason 产出空 evidence；
 - 围栏剥离与键控顶层（复用 v4 同一把尺子）。
 
 Task 3 追加（材料渲染 + 多目录候选块，spec §3.3/§3.4、拍板 §0-3/§0-4）：
@@ -24,7 +25,7 @@ Task 5 追加（MockLLM v5 腿输出，spec §3.5）：五段式 prompt 识别�
 「# 评分标准」+「# 标签列表」双互斥锚，先于 v4 `## 候选标签` 判）→
 平契约 mock 全量打分；分数哈希键 scorer_rel|… / scorer_evi|{leg}|…
 钉住（腿判别经 goal 节 modality_name 词表）、无场景行钳 2、mock 输出
-过 parse_unified_output 尺子（require_scene_ref）与 v4 路径零改动。
+过 parse_unified_output 尺子与 v4 路径零改动。
 
 Task 6 追加（relevance 腿 score_relevance，spec §4.2/§4.3）：全候选
 按 relevance_batch 切批（尾批不足照常、空候选不调用）；五段式 prompt
@@ -117,19 +118,23 @@ def test_bare_object_rejected():  # Review Focus 1
 def test_empty_candidates_allows_empty_array():
     assert _ok('{"tags": []}', []) == []
 
-def test_scene_ref_required_when_score_ge_3():
-    with pytest.raises(LLMParseError, match="scene"):
-        _ok('{"tags": [{"tag_id": "1", "score": 3, "reason": "无引用"}]}',
-            ["1"], require_scene_ref=True)
+def test_scene_ref_missing_no_longer_rejects():
+    # 2026-12-15 真跑拍板（方案 3）：score>=3 缺场景引用不再硬拒——
+    # Qwen3.8-27B 对氛围/风格类标签稳定写全片论述不引场景（重试也不补），
+    # 硬校验成批杀片；软化为 best-effort（提取端对无引用 reason 产出空
+    # evidence，审计降级、指标路径零影响）。
+    out = _ok('{"tags": [{"tag_id": "1", "score": 3, "reason": "无引用"}]}',
+              ["1"])
+    assert out[0]["score"] == 3
 
-def test_scene_ref_not_required_when_score_lt_3():
+def test_score_lt_3_with_ref_also_fine():
     out = _ok('{"tags": [{"tag_id": "1", "score": 2, "reason": "弱"}]}',
-              ["1"], require_scene_ref=True)
+              ["1"])
     assert out[0]["score"] == 2
 
 def test_fence_stripped():
     out = _ok('```json\n{"tags": [{"tag_id": "1", "score": 3, "reason": "scene_001"}]}\n```',
-              ["1"], require_scene_ref=True)
+              ["1"])
     assert out[0]["tag_id"] == "1"
 
 
@@ -458,8 +463,8 @@ def test_mock_scorer_output_empty_candidates():
 
 
 def test_mock_scorer_output_passes_unified_parse():
-    """mock 输出过 parse_unified_output 尺子（含 require_scene_ref）——
-    Task 6 组装+解析闭环的前置保证；无场景档 score<=2 同样合法。"""
+    """mock 输出过 parse_unified_output 尺子——Task 6 组装+解析闭环的
+    前置保证；无场景档 score<=2 同样合法。"""
     import json
 
     from tagplatform.capabilities.llm.mock import _scorer_output
@@ -474,8 +479,7 @@ def test_mock_scorer_output_passes_unified_parse():
     for prompt in prompts:
         out = _scorer_output(prompt, "run-x")
         parsed = parse_unified_output(json.dumps(out, ensure_ascii=False),
-                                      [tag_id for tag_id, _ in tags],
-                                      require_scene_ref=True)
+                                      [tag_id for tag_id, _ in tags])
         assert {e["tag_id"] for e in parsed} == {"101", "102"}
 
 
@@ -979,12 +983,11 @@ def test_evidence_legs_match_mock_modality_vocab():
 # \b 词边界在 CJK 上下文失效——汉字属 \w，「0→中」无边界。回归锁。）----
 
 def test_scene_ref_cjk_glued_passes_requirement():
-    from tagplatform.services.generation.closed.parse import (
-        LLMParseError, parse_unified_output)
+    from tagplatform.services.generation.closed.parse import parse_unified_output
     body = ('{"tags": [{"tag_id": "475", "score": 4, '
             '"reason": "scene_010中Lisa被Thorwald抓住并遭受攻击，'
             '以及scene_013中Jeff被推下楼的场景直接制造恐惧感。"}]}')
-    out = parse_unified_output(body, ["475"], require_scene_ref=True)
+    out = parse_unified_output(body, ["475"])
     assert out[0]["score"] == 4
 
 def test_scene_ref_cjk_glued_extraction():

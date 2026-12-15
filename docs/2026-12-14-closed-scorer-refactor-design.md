@@ -11,6 +11,7 @@
 5. **Phase 1+2 先行**，A/B 消融后再决定 Phase 3-5；评测 run 需可配新旧 scorer 双臂（服务消融对照）。
 6. **选择语义与现状一致**：per-dir 保底 + selection_threshold=0.5 + max_tags 单挂载口径不变；per-tag-cap=3 与多挂载实例口径延至 Phase 3 拍板。
 7. **evidence 从 reason 正则提取**：score≥3 的 reason 须引用 scene_id（契约校验已含），每个被引用 scene_id 生成一条 Evidence（时间区间取该场景，description=reason 原文），重复去重（§5.6）。
+8. **（2026-12-15 晚追加，真跑拍板方案 3）scene 引用校验软化**：§4.2 第 5 步的「score≥3 缺 scene_id 引用 → 重试」取消——run-20261215-152756-409a 实锤 Qwen3.8-27B 对氛围/风格类标签稳定写全片论述不引场景（重试也不补），硬校验成批杀片；现仅靠模板文案请求引用（best-effort），提取端对无引用 reason 产出空 Evidence（审计降级，指标与证据腿路径零影响）。模板文案强化（方案 1 的 A 部分）保留为后续可选项。
 
 ## 1. 动机
 

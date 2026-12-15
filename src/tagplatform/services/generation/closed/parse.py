@@ -253,16 +253,20 @@ def parse_closed_output(content: str,
                                   modalities=modalities)
 
 
-def _validate_unified_items(items: list, candidate_ids: list[str],
-                            require_scene_ref: bool = False) -> list[dict]:
+def _validate_unified_items(items: list, candidate_ids: list[str]) -> list[dict]:
     """逐元素校验平契约：{tag_id, score, reason} 三键齐全 + 全量覆盖。
 
     元素：tag_id（str|int→str，非空——v4 同款转换就地写回）、score
     （bool 排除、必须 int；越界**钳位**到 [1,5] 而非拒绝——拍板 1 全量
     打分契约下，为一次越界分值丢掉整批判定再走重试不划算，与 v4
     _check_five_point_score 的严格口径有意分野）、reason（非空 str）。
-    require_scene_ref 时 score>=3 的 reason 须匹配 _SCENE_REF_RE
-    （设计 §4.2 第 5 步，内容级/角色级证据腿的前置）。
+
+    scene 引用 best-effort（2026-12-15 真跑拍板方案 3，run
+    2026-12-15-152756-409a 实锤）：score>=3 的 reason 不再因缺 scene_id
+    引用硬拒——Qwen3.8-27B 对氛围/风格类标签稳定写全片论述不引场景
+    （重试也不补），原设计 §4.2 第 5 步的硬校验成批杀片；现仅靠模板
+    文案请求引用（尽量保全审计材料），提取端（scorer.extract_evidence）
+    对无引用 reason 产出空 evidence——审计降级，指标与证据腿路径零影响。
 
     完整性（拍板 1，设计 §4.2 第 6 步）：输出 tag_id 集必须恰等于
     set(candidate_ids)——缺失（模型跳过"不适用"标签）、未知（幻觉 id）、
@@ -295,11 +299,6 @@ def _validate_unified_items(items: list, candidate_ids: list[str],
         reason = item["reason"]
         if not isinstance(reason, str) or not reason.strip():
             raise _bad_element(index, "reason 不是非空字符串")
-        if (require_scene_ref and score >= 3
-                and not _SCENE_REF_RE.search(reason)):
-            raise _bad_element(
-                index, f"reason 未引用场景（score>=3 须含 scene_id，如"
-                f" scene_001）: {reason!r}")
         if tag_id in seen:
             raise _bad_element(
                 index, f"tag_id 重复: {tag_id!r}（每个候选恰好一个元素，"
@@ -317,8 +316,8 @@ def _validate_unified_items(items: list, candidate_ids: list[str],
     return items
 
 
-def parse_unified_output(content: str, candidate_ids: list[str],
-                         *, require_scene_ref: bool = False) -> list[dict]:
+def parse_unified_output(content: str,
+                         candidate_ids: list[str]) -> list[dict]:
     """平契约解析：键控顶层 + 元素三键平铺 + 全量打分完整性校验。
 
     scorer 拆分（docs/2026-12-14-closed-scorer-refactor-design.md §4；
@@ -326,10 +325,10 @@ def parse_unified_output(content: str, candidate_ids: list[str],
     契约：顶层复用 _parse_keyed_tags（剥围栏 + 拒重复键 + 恰含 "tags"
     键——与 v4 同一把尺子），元素 {tag_id, score, reason} 平铺无嵌套。
     每个候选 tag_id 恰好产出一个元素（见 _validate_unified_items）；
-    candidate_ids 为空且输出空数组合法。require_scene_ref=True 用于
-    内容级/角色级（设计 §4.2 第 5 步）：score>=3 的 reason 须引用
-    scene_id，Task 7 Evidence 提取（拍板 §0-7）据此同源取证据。
+    candidate_ids 为空且输出空数组合法。scene 引用 best-effort（拍板
+    方案 3，见 _validate_unified_items docstring）——模板文案仍请求
+    score>=3 引用 scene_id（Task 7 Evidence 提取据此同源取证据），
+    缺引用不再拒绝。
     """
     return _validate_unified_items(_parse_keyed_tags(content),
-                                   candidate_ids,
-                                   require_scene_ref=require_scene_ref)
+                                   candidate_ids)

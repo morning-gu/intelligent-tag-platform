@@ -276,7 +276,7 @@ def score_relevance(llm, spec: GenerationSpec, candidates: list,
     \\n\\n 起头），仍失败抛 LLMParseError（带批语境与末次原始输出前
     400 字）；传输失败（resp.ok False）不在本层重试（client 层已有
     退避），RuntimeError 带腿语境透出。解析走 parse_unified_output(
-    require_scene_ref=True)——内容级：score>=3 的 reason 须引 scene_id。
+    best-effort 提取（2026-12-15 拍板方案 3：缺引用不拒）。
 
     trace 非空时：每批解析成功后 note_batch(dir_id="relevance", batch=
     批序, n=len(batch), parse_retried, raw=resp.content)（批序 = 切批序
@@ -317,8 +317,7 @@ def score_relevance(llm, spec: GenerationSpec, candidates: list,
                     f"{resp.raw.get('error')}")
             try:
                 parsed = parse_unified_output(
-                    resp.content, [c.tag_id for c in batch],
-                    require_scene_ref=True)
+                    resp.content, [c.tag_id for c in batch])
                 break
             except LLMParseError as exc:
                 parse_error = exc
@@ -413,8 +412,8 @@ def score_evidence(llm, spec: GenerationSpec, tags: list[dict], leg: str,
     `render_multi_dir_candidate_block`（目录/标签信息查 spec.library，
     见 _verdict_tag_dirs）、input 槽按腿取材料（desc/dialogue 腿纯文本；
     visual 腿 text part = desc_material——场景行给模型 scene_id 供 reason
-    引用（require_scene_ref=True 的前置）也给 mock 出分锚点，T5 handoff
-    落点）、format 槽 `SCORER_FORMAT_SCENE_REF.format()` 空参反转义
+    引用（best-effort：拍板方案 3 后解析端不再硬拒）也给 mock 出分锚点，
+    T5 handoff 落点）、format 槽 `SCORER_FORMAT_SCENE_REF.format()` 空参反转义
     （T2 承重约定）。
 
     消息形状：desc/dialogue 腿 `[{"role": "user", "content": text}]`；
@@ -474,8 +473,7 @@ def score_evidence(llm, spec: GenerationSpec, tags: list[dict], leg: str,
                     f"{resp.raw.get('error')}")
             try:
                 parsed = parse_unified_output(
-                    resp.content, [item["tag_id"] for item in batch],
-                    require_scene_ref=True)
+                    resp.content, [item["tag_id"] for item in batch])
                 break
             except LLMParseError as exc:
                 parse_error = exc
@@ -510,8 +508,8 @@ def extract_evidence(reason: str,
                      scenes_by_id: dict[str, object]) -> list[Evidence]:
     """reason → Evidence 列表（拍板 §0-7：证据从 reason 正则提取）。
 
-    `_SCENE_REF_RE.findall(reason)`（与解析端 require_scene_ref 同一把
-    尺子——校验放行的 reason 提取端必然提得出证据，两端不会一宽一严）
+    `_SCENE_REF_RE.findall(reason)`（与解析端同源正则；拍板方案 3 后
+    best-effort——无引用的 reason 提取端产出空列表，不再有校验端兜底）
     去重保序（首次出现序）；已知 scene_id → `Evidence(scene_id,
     start_ms, end_ms, description=reason)`（description 存整句理由，
     与 producer 从 v4 evidences map 展平的口径同为「证据文字」槽位）；
