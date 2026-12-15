@@ -106,7 +106,7 @@ def test_blind_protocol_recovery(content_fixture, independent):
             calls.append(tags)
             rows = []
             for name in reversed(tags):
-                if len(calls) == 1 and name == "漏判":
+                if len(tags) > 1 and name == "漏判":
                     continue
                 ids = ["invalid", "s_2", "s_2", "s_010"] if name == "次词" else []
                 reason = "s_010 s_012" if name == "孤证" else "s_01和s_010"
@@ -177,20 +177,22 @@ def test_judge_splits_failed_batch_and_recovers(content_fixture):
             tags = re.findall(r"^- 标签：(.+)$", messages[-1]["content"], re.M)
             calls.append(tags)
             if len(tags) > 2:
-                return LLMResponse("", {}, {"error": "timeout"}, False)
+                return LLMResponse("", {}, {"timeout_type": "total"}, False)
             return LLMResponse(
                 json.dumps({"reviews": [review(tag) for tag in tags]}), {}, {}, True
             )
 
     audit = {}
     verdicts = judge_candidates(spec, SplitClient(), data, material, (0.3, 0.4, 0.3), audit)
-    assert calls == [["甲", "乙", "丙", "丁"], ["甲", "乙"], ["丙", "丁"]]
+    assert calls[0] == ["甲", "乙", "丙", "丁"]
+    assert sorted(calls[1:]) == sorted([["甲", "乙"], ["丙", "丁"]])
     assert set(verdicts) == {"0", "1", "2", "3"}
     assert audit["trace"]["salvaged"] == 4
 
     fail_calls = []
 
     class AlwaysTimeoutClient:
+        max_retries = 2
         def complete(self, messages, run_id):
             tags = re.findall(r"^- 标签：(.+)$", messages[-1]["content"], re.M)
             fail_calls.append(tags)
@@ -198,4 +200,66 @@ def test_judge_splits_failed_batch_and_recovers(content_fixture):
 
     with pytest.raises(JudgeError):
         judge_candidates(spec, AlwaysTimeoutClient(), data[:2], material, (0.3, 0.4, 0.3), {})
-    assert fail_calls == [["甲", "乙"], ["甲"], ["乙"]]
+    assert fail_calls == [["甲", "乙"]] * 2
+
+
+@pytest.mark.parametrize("production", [True, False])
+@pytest.mark.parametrize("failure", [
+    "missing", "length", "protocol", "context", "fixed_context", "auth", "read", "503", "total",
+])
+def test_shared_batch_recovery(production, failure):
+    from types import SimpleNamespace
+    from tagplatform.capabilities.llm.client import LLMResponse
+    from tagplatform.capabilities.llm.scheduling import run_sync
+    from tagplatform.services.tags.open_scoring.recovery import score
+
+    items = [ScoringItem(str(i), f"词{i}", "词义", "scene", None, None) for i in range(20)]
+    material = SimpleNamespace(known_ids=IDS, parts=[], text="固定材料")
+    trace = {}
+    calls = []
+
+    class Client:
+        max_retries = 2
+
+        def complete(self, messages, run_id):
+            import re
+            tags = re.findall(r"^- 标签：(.+)$", messages[-1]["content"], re.M)
+            calls.append(tags)
+            if len(calls) == 1:
+                if failure == "length":
+                    return LLMResponse('{"reviews":[', {}, {"finish_reason": "length"}, True)
+                if failure == "protocol":
+                    return LLMResponse("{}", {}, {}, True)
+                if failure == "missing":
+                    rows = [review(tag) for tag in tags[:16]] + [review(tags[16], relevance=0),
+                                                                review("额外标签")]
+                    return LLMResponse(json.dumps(dict(reviews=rows)), {}, {}, True)
+                raw = dict(context={"code": "context_length_exceeded"},
+                           fixed_context={"code": "fixed_context_exceeded"},
+                           auth={"status_code": 401}, read={"timeout_type": "read"},
+                           total={"timeout_type": "total"}).get(failure, {"status_code": 503})
+                return LLMResponse("", {}, dict(raw, retry_after=0), False)
+            if failure == "missing" and len(tags) == 4:
+                tags = tags[:2]
+            return LLMResponse(json.dumps({"reviews": [review(t) for t in tags]}), {}, {}, True)
+
+    found = run_sync(score(Client(), items, material, (0.3, 0.4, 0.3), "r", trace,
+                           production=production))
+    records = trace["batches"]
+    assert len(records) <= trace["budget"]
+    if failure in ("fixed_context", "auth"):
+        assert len(calls) == 1 and not found
+        return
+    assert len(found) == 20
+    if failure == "missing":
+        assert records[0]["unknown"] == ["额外标签"]
+        assert calls[1] == calls[0][16:]
+        assert sorted(calls[2:]) == [["词18"], ["词19"]]
+        assert [r["reason"] for r in records] == [
+            "initial", "missing", "repeated_missing", "repeated_missing"
+        ]
+    elif failure in ("context", "total", "length"):
+        assert sorted(calls[1:]) == sorted([calls[0][:10], calls[0][10:]])
+    else:
+        assert calls == [calls[0]] * 2
+        assert len(records) == (2 if failure == "protocol" else 1)

@@ -1,17 +1,14 @@
 """搜索与逐场生成并行，按单次调用时限控制请求，各自隔离失败。"""
 
-from concurrent.futures import ThreadPoolExecutor, wait
-from contextvars import copy_context
-from copy import deepcopy
+import asyncio
 from time import perf_counter
 
 from tagplatform.capabilities.llm import OpenAIClient
-from tagplatform.capabilities.llm.timing import elapsed_ms, timed_stage
+from tagplatform.capabilities.llm.scheduling import run_sync
+from tagplatform.capabilities.llm.timing import async_stage, elapsed_ms
 
 from . import derived, generic
 from .session import SearchSession
-
-_POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="open-search")
 
 
 def _client(settings, llm):
@@ -31,11 +28,11 @@ def _client(settings, llm):
     )
 
 
-def _discover(name, fn, spec, settings, llm, audit, dirs):
+async def _discover(name, fn, spec, settings, llm, audit, dirs):
     started = perf_counter()
     session = SearchSession(spec, settings, _client(settings, llm), audit)
     try:
-        return timed_stage(f"web_{name}", fn, session, dirs)
+        return await async_stage(f"web_{name}", fn, session, dirs)
     finally:
         audit["elapsed_ms"] = elapsed_ms(started)
 
@@ -71,24 +68,24 @@ class WebSearch:
             audit = dict(status=state, budget=budget, submitted=0, trace={})
             self.audit[name] = audit
             if state == "running":
-                ctx = copy_context()
-                self.jobs[name] = _POOL.submit(
-                    ctx.run, _discover, name, fn, spec, settings, llm, audit, dirs
-                )
+                self.jobs[name] = (name, fn, spec, settings, llm, audit, dirs)
 
     def collect(self, dropped):
-        if not self.jobs:
-            return []
-        wait(self.jobs.values())
+        return run_sync(self.collect_async(dropped))
+
+    async def collect_async(self, dropped):
+        results = await asyncio.gather(
+            *(_discover(*args) for args in self.jobs.values()), return_exceptions=True
+        )
         collected = {"derived": [], "generic": []}
-        for name, task in self.jobs.items():
-            snapshot = deepcopy(self.audit[name])
-            self.audit[name] = snapshot
-            if error := task.exception():
-                snapshot.update(status="failed", error=type(error).__name__)
+        for name, result in zip(self.jobs, results, strict=True):
+            if isinstance(result, asyncio.CancelledError):
+                raise result
+            if isinstance(result, Exception):
+                self.audit[name].update(status="failed", error=type(result).__name__)
             else:
-                snapshot["status"] = "completed"
-                collected[name] = task.result()
+                self.audit[name]["status"] = "completed"
+                collected[name] = result
         return resolve_conflicts(collected["generic"], collected["derived"], dropped)
 
 

@@ -394,6 +394,7 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
     fireEvent.change(await screen.findByPlaceholderText('默认 10'), { target: { value: '20' } })
     if (mode === 'open') {
       fireEvent.click(screen.getByRole('radio', { name: '开放' }))
+      fireEvent.change(await screen.findByRole('spinbutton', { name: '模型请求并发度' }), { target: { value: '8' } })
       await waitFor(() => expect(screen.queryByPlaceholderText('默认 10')).not.toBeInTheDocument())
     }
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '标签目录' }))
@@ -404,6 +405,7 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
     expect(JSON.parse(postedBody()!)).toEqual({
       assets: ['tt0068646'],
       mode,
+      ...(mode === 'open' ? { concurrency: 8 } : {}),
       policy: { dir_ids: ['dir_mood'], ...(mode === 'closed' ? { max_tags: 20 } : {}) },
     })
     expect(await screen.findByText(/已创建打标任务 run-new-1/)).toBeInTheDocument()
@@ -468,6 +470,7 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
     expect(JSON.parse(postedBody()!)).toEqual({
       assets: ['tt0068646'],
       mode: 'open',
+      concurrency: 4,
       web_memes_enabled: provider !== undefined,
       ...(provider ? { web_memes_provider: provider } : {}),
     })

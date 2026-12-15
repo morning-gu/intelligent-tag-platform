@@ -249,6 +249,7 @@ function labelDetail(row: LabelRow, decisionLabel: string) {
 function movieStatusLabel(movie: OpenMovieRow): string {
   if (!movie.ok) return 'produce 失败'
   if (movie.stage === 'judging') return '评分中'
+  if (movie.stage === 'reviewing') return '评审中'
   if (movie.review_error) return '评审失败'
   if (movie.review_pending > 0) return '待评审'
   return '完成'
@@ -257,6 +258,7 @@ function movieStatusLabel(movie: OpenMovieRow): string {
 function movieStatusTag(movie: OpenMovieRow) {
   if (!movie.ok) return <Tag color="volcano">produce 失败</Tag>
   if (movie.stage === 'judging') return <Tag color="processing">生成完成 · 评分中</Tag>
+  if (movie.stage === 'reviewing') return <Tag color="processing">挂载完成 · 评审中</Tag>
   if (movie.review_error) return <Tag color="orange">评审失败（产出保留）</Tag>
   if (movie.review_pending > 0) return <Tag color="processing">待评审</Tag>
   return <Tag color="green">完成</Tag>
@@ -636,8 +638,8 @@ export default function OpenEvalReport({
                       <>
                         {' '}
                         · 推理强度 {calibre.review_config.reasoning_effort ?? '模型默认'} · 输出上限{' '}
-                        {calibre.review_config.max_tokens ?? NA} · 同时评审上限{' '}
-                        {calibre.review_config.max_concurrent_requests ?? NA}
+                        {calibre.review_config.max_tokens ?? NA} · 模型请求并发度{' '}
+                        {calibre.concurrency ?? NA}
                       </>
                     )}
                     {report.source_run_id && <> · 原运行 {report.source_run_id}</>} · 嵌入{' '}

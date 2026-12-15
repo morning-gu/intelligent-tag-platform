@@ -112,7 +112,7 @@ def test_open_eval_only_passes_reference_tags_to_the_matching_film_request(tmp_p
     assert service.get(run_id).status == "succeeded"
     assert any(":judge" in call for call in model.requests)
     assert [call for call, text in model.requests.items() if "相似片标签" in text] == [
-        f"{run_id}:first:stage2:0",
+        f"{run_id}:first:retry0:attempt0:stage2:1:0",
     ]
 
 

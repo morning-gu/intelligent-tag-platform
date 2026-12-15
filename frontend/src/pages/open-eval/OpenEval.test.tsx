@@ -479,7 +479,7 @@ describe('OpenEval 开放评测页', () => {
     openRootPopover()
     expect(await screen.findByRole('textbox', { name: '数据集根路径' })).toBeInTheDocument()
     openNewEvalDrawer()
-    expect(await screen.findByRole('spinbutton', { name: '并发度' })).toHaveValue('4')
+    expect(await screen.findByRole('spinbutton', { name: '模型请求并发度' })).toHaveValue('4')
     expect(screen.queryByRole('textbox', { name: 'θ 网格' })).not.toBeInTheDocument()
   })
 
@@ -663,7 +663,17 @@ describe('OpenEval 开放评测页', () => {
 
   it('open 活跃（挂载从历史发现）→ 进行中卡片 + 起跑不再禁用 + 达上限口径提示 + 取消按钮', async () => {
     mockActiveRunApis()
+    mockedGetOpenRun.mockResolvedValue({
+      ...RUNNING_STATUS,
+      request_progress: {
+        concurrency: 8, inflight: 5, queued: 2, retries: 1,
+        movies: { tt1: { stage: 'judge', stages: { judge: { done: 3, total: 5, retries: 1, retried: 0 } } } },
+      },
+    })
     render(<OpenEval />)
+    expect(await screen.findByText('在途请求 5 / 8')).toBeInTheDocument()
+    expect(screen.getByText(/生产评分 3 \/ 5/)).toBeInTheDocument()
+    expect(screen.getByText(/恢复 0 \/ 1/)).toBeInTheDocument()
 
     expect(await screen.findByText(/已完成\s*8\s*\/\s*30/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /取\s*消/ })).toBeInTheDocument()
@@ -1061,13 +1071,15 @@ describe('OpenEval 开放评测页', () => {
     mockIdleApis()
     const source = 'run-20261120-100000-ab12'
     vi.mocked(rereviewOpenRun).mockResolvedValue({
-      source_run_id: source, run_id: 'run-review', reviewed: 1, review_failed: 0,
+      source_run_id: source, run_id: 'run-review', status: 'running',
     })
+    mockedGetOpenRun.mockResolvedValue({ ...RUNNING_STATUS, run_id: 'run-review' })
     mockedGetOpenReport.mockResolvedValue({ ...REPORT, source_run_id: source })
     render(<OpenEval />)
     const row = (await screen.findByText('2026-11-20 10:00:00')).closest('tr')!
     fireEvent.click(within(row).getByRole('button', { name: '快照重评' }))
     expect(rereviewOpenRun).toHaveBeenCalledWith(source)
+    await waitFor(() => expect(mockedGetOpenRun).toHaveBeenCalledWith('run-review'))
     await waitFor(() => expect(mockedGetOpenReport).toHaveBeenCalledWith('run-review'))
     expect(mockedRetryOpenRun).not.toHaveBeenCalled()
   })

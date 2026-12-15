@@ -6,11 +6,17 @@ from tagplatform.capabilities.prompts.open_generation import SEMANTIC_DEDUP_PROM
 from tagplatform.services.content.rendering import messages
 from tagplatform.services.tags.open_scoring import normalize_key
 
-from .calls import complete
+from tagplatform.capabilities.llm.scheduling import run_sync
+
+from .calls import request_text
 from .parse import payload
 
 
-def deduplicate(spec, client, rows, verdicts, audit, dropped):
+def deduplicate(*args, **kwargs):
+    return run_sync(deduplicate_async(*args, **kwargs))
+
+
+async def deduplicate_async(spec, client, rows, verdicts, audit, dropped):
     audit.update(input=len(rows), groups=[], status="skipped")
 
     def rank(row):
@@ -56,7 +62,7 @@ def deduplicate(spec, client, rows, verdicts, audit, dropped):
         if c.desc:
             lines.append("  - 释义：" + c.desc)
     try:
-        raw = complete(
+        raw = await request_text(
             spec, client, "semantic_dedup", messages(SEMANTIC_DEDUP_PROMPT, "\n".join(lines)), audit
         )
         audit["raw"] = raw

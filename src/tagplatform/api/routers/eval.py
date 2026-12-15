@@ -52,6 +52,7 @@ from tagplatform.orchestration.eval import (
     RunConfigOut,
     RunCreatedOut,
     RunStateOut,
+    OpenRunStateOut,
     RunSummaryOut,
     WebSearchRunSummaryOut,
 )
@@ -498,12 +499,12 @@ def open_list_runs(
     return eval_orch.list_open_runs(service)
 
 
-@open_router.get("/runs/{run_id}", response_model=RunStateOut)
+@open_router.get("/runs/{run_id}", response_model=OpenRunStateOut)
 def open_get_run(
     run_id: str,
     _admin: AuthUser = Depends(require_admin),
     service=Depends(get_open_eval),
-) -> RunStateOut:
+) -> OpenRunStateOut:
     """开放评测 run 进度详情（注册表优先；磁盘历史兜底；两处都没有 → 404）。"""
     return eval_orch.get_open_run(service, run_id)
 
@@ -532,11 +533,12 @@ def open_retry_run(
 @open_router.post("/runs/{run_id}/rereview")
 def open_rereview_run(
     run_id: str,
+    wait: bool = True,
     _admin: AuthUser = Depends(require_admin),
     service=Depends(get_open_eval),
 ) -> dict:
     """复用产出和材料快照，创建独立的重评报告。"""
-    return eval_orch.rereview_open_run(service, run_id)
+    return eval_orch.rereview_open_run(service, run_id, wait=wait)
 
 
 @open_router.delete("/runs/{run_id}")

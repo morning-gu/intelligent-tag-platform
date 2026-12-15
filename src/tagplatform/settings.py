@@ -352,7 +352,6 @@ class Settings(BaseSettings):
     # 输出。空串 = 不携带（模型不支持该字段时设空）。
     open_eval_review_reasoning_effort: str = "low"
     open_eval_review_max_tokens: int = Field(default=8192, gt=0)
-    open_eval_review_concurrency: int = Field(default=4, gt=0)
     open_eval_detailed_audit: bool = False
     # ---------- 阶段 10：通用工具调用能力（2026-12） ----------
     # 百度千帆联网搜索 API Key（格式 bce-v3/AK/SK，作为 Bearer token）。

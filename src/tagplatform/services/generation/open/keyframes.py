@@ -23,10 +23,17 @@ def plan_scene_frames(content, asset_dir, per_scene=2, max_frames=24):
     return {sid: tuple(paths) for sid, paths in picked.items()}
 
 
+def prepare_frames(content, asset_dir, per_scene, max_frames):
+    """每片只编码一次，逐场、全片、评分及快照复用相同图片数据。"""
+    plan = plan_scene_frames(content, asset_dir, per_scene, max_frames)
+    return {sid: tuple(map(encode_image, files)) for sid, files in plan.items()}
+
+
 def scene_parts(sid, frames_by_scene):
     paths = frames_by_scene.get(sid, ())
     for i, image in enumerate(paths, start=1):
-        yield from keyframe_parts(sid, i, len(paths), encode_image(image))
+        url = image if isinstance(image, str) else encode_image(image)
+        yield from keyframe_parts(sid, i, len(paths), url)
 
 
 def film_frame_parts(content, frames_by_scene):

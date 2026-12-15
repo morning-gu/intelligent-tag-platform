@@ -1,20 +1,14 @@
 """从最终挂载快照盲评。每个恢复请求只携带未判项。"""
 
-from collections import deque
-from contextlib import nullcontext
-from time import perf_counter
-
 from tagplatform.capabilities.llm import OpenAIClient
-from tagplatform.capabilities.llm.timing import elapsed_ms, timed_complete
+from tagplatform.capabilities.llm.scheduling import run_sync
 from tagplatform.capabilities.prompts.open_review import OPEN_SCORING_PROMPT_VERSION
 from tagplatform.services.content.rendering import FilmMaterial
 from tagplatform.services.tags.open_scoring import (
     OPEN_SCORING_BATCH_SIZE,
     ScoringItem,
-    batch_by_unique_tag,
-    build_open_scoring_messages,
-    parse_reviews,
 )
+from tagplatform.services.tags.open_scoring.recovery import score
 from tagplatform.services.tags.value_scoring import VALUE_DIRECTIONS, content_weights
 
 
@@ -52,7 +46,6 @@ def review_calibre(settings, llm, client):
         same_model=model == getattr(llm, "model", settings.llm_model),
         reasoning_effort=(getattr(client, "extra_body", None) or {}).get("reasoning_effort"),
         max_tokens=getattr(client, "max_tokens", None),
-        max_concurrent_requests=settings.open_eval_review_concurrency,
         pass_mode="score",
         batch_mode="movie_batches",
         batch_size=OPEN_SCORING_BATCH_SIZE,
@@ -89,7 +82,11 @@ def _output(v, weights):
     }
 
 
-def review_movie_tags(
+def review_movie_tags(*args, **kwargs):
+    return run_sync(review_async(*args, **kwargs))
+
+
+async def review_async(
     client,
     content,
     tag_rows,
@@ -97,7 +94,6 @@ def review_movie_tags(
     run_id,
     modalities=None,
     frame_parts=None,
-    request_slot=None,
     trace=None,
     value_weights=(0.3, 0.4, 0.3),
 ):
@@ -113,55 +109,8 @@ def review_movie_tags(
         )
         for i, r in enumerate(tag_rows)
     ]
-    batches = batch_by_unique_tag(items, lambda x: x.tag)
-    queue = deque((batch, 0) for batch in batches)
-    singles = deque()
-    budget = 2 * (len(items) + len(batches))
-    records = []
-    if trace is not None:
-        trace.update(batches=records, budget=budget)
-    found = {}
-    while (queue or singles) and len(records) < budget:
-        batch, depth = (queue or singles).popleft()
-        request = build_open_scoring_messages(
-            material.text, batch, frame_parts=material.parts, retry=depth > 0
-        )
-        record = dict(targets=[i.candidate_id for i in batch], attempt=depth, raw="")
-        records.append(record)
-        queued = perf_counter()
-        try:
-            with request_slot if request_slot is not None else nullcontext():
-                record["queue_ms"] = elapsed_ms(queued)
-                response = timed_complete(
-                    client,
-                    request,
-                    f"{run_id}:review:{len(records)}",
-                    attempt=depth,
-                    recovery=depth > 0,
-                )
-            record["raw"] = response.content
-            choices = (response.raw or {}).get("choices") or []
-            if choices and choices[0].get("finish_reason") == "length":
-                record["error"] = "评分响应被截断"
-            elif response.ok:
-                found.update(
-                    parse_reviews(response.content or "", batch, material.known_ids, value_weights)
-                )
-            else:
-                record["error"] = str(response.raw)
-        except Exception as exc:
-            record["error"] = str(exc)
-        missing = [i for i in batch if i.candidate_id not in found]
-        if not missing:
-            continue
-        record["missing"] = [i.candidate_id for i in missing]
-        if len(missing) > 1:
-            mid = len(missing) // 2
-            queue.extend([(missing[:mid], depth + 1), (missing[mid:], depth + 1)])
-        elif len(batch) > 1 or depth == 0:
-            singles.append((missing, depth + 1))
-        elif sum(r["targets"] == record["targets"] for r in records) < 2:
-            singles.append((missing, depth + 1))
+    found = await score(client, items, material, value_weights, run_id,
+                        trace if trace is not None else {})
     if items and not found:
         raise ReviewRequestError("独立评审未返回有效判决")
     return [_output(found.get(i.candidate_id), value_weights) for i in items]

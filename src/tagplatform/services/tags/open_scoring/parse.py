@@ -80,23 +80,41 @@ class Rating(BaseModel):
 
 
 def parse_reviews(raw, items, known_ids, weights=None):
+    return parse_batch(raw, items, known_ids, weights)[0]
+
+
+def parse_batch(raw, items, known_ids, weights):
+    """返回有效判决及逐项诊断。合法空数组和整包协议错误分开处理。"""
     try:
-        rows = json.JSONDecoder().raw_decode(raw[raw.index("{") :])[0]["reviews"]
+        text = raw.strip()
+        if text.startswith("```"):
+            text = text.split("\n", 1)[-1].removesuffix("```").strip()
+        rows = json.loads(text)["reviews"]
+        if not isinstance(rows, list):
+            raise TypeError
     except (ValueError, KeyError, TypeError):
-        return {}
-    if not isinstance(rows, list):
-        return {}
+        return {}, {"protocol_error": "评分响应缺少合法 reviews 数组"}
     by_name = defaultdict(list)
+    expected = {normalize_key(i.tag) for i in items}
+    unknown = []
     for row in rows:
         if isinstance(row, dict) and isinstance(row.get("tag"), str):
-            by_name[normalize_key(row["tag"])].append(row)
-    result = {}
+            key = normalize_key(row["tag"])
+            if key in expected:
+                by_name[key].append(row)
+            else:
+                unknown.append(row["tag"])
+    result, invalid = {}, {}
     for item in items:
         matches = by_name[normalize_key(item.tag)]
-        if len(matches) == 1:
-            try:
-                rating = Rating.model_validate(matches[0])
-                result[item.candidate_id] = rating.evaluate(item, known_ids, weights)
-            except (ValidationError, KeyError):
-                continue
-    return result
+        if len(matches) != 1:
+            invalid[item.candidate_id] = "重名" if matches else "缺项"
+            continue
+        try:
+            rating = Rating.model_validate(matches[0])
+            result[item.candidate_id] = rating.evaluate(item, known_ids, weights)
+        except ValidationError as exc:
+            invalid[item.candidate_id] = str(exc.errors()[0]["loc"])
+        except KeyError as exc:
+            invalid[item.candidate_id] = f"缺少价值方向 {exc}"
+    return result, dict(invalid=invalid, unknown=unknown)

@@ -12,14 +12,30 @@ import type {
   DatasetRootInfo,
   MovieRef,
   MovieSelection,
-  RunStatus,
+  RunStatus as BaseRunStatus,
 } from './eval'
 import type { OpenGenerationBatch, OpenGenerationModality } from './openGenerationBatch'
 import type { GenerationPolicyPayload } from './generationRuns'
 import type { WebMemesProvider } from '../shared/labels'
 
 // 共享形状（与闭环后端契约逐一相同）经本模块转出口，页面侧一处 import：
-export type { DatasetRootInfo, MovieRef, MovieSelection, RunStatus }
+export type { DatasetRootInfo, MovieRef, MovieSelection }
+
+export interface RequestProgress {
+  concurrency: number
+  inflight: number
+  queued: number
+  retries: number
+  movies: Record<string, {
+    stage: string
+    title?: string
+    stages: Record<string, { done: number; total: number; retried: number; retries: number }>
+  }>
+}
+
+export interface RunStatus extends BaseRunStatus {
+  request_progress?: RequestProgress | null
+}
 
 /** 从数据集根目录选片，未指定模态时沿用生产配置。 */
 export interface StartOpenRunRequest {
@@ -42,6 +58,7 @@ export interface StartOpenRunRequest {
  * 由 open_report._read_open_summary 直读 report.json 的 summary 出（报告
  * 缺失/截断 → 对应键 null，宁缺勿假）。three_high = 三维同时满分率。 */
 export interface OpenRunSummary {
+  source_run_id?: string | null
   run_id: string
   dataset_id: string | null
   status: string
@@ -250,6 +267,7 @@ export interface OpenEvalReport {
     bands: Record<string, number>
   }
   calibre: {
+    concurrency?: number
     llm_model: string
     embedding_model: string
     prompt_version: string | null
@@ -286,6 +304,13 @@ export interface OpenAuditTiming {
   stages_ms: Record<string, number>
   model_calls: {
     stage: string | null
+    batch?: number
+    queue_ms?: number
+    parent_id?: string | null
+    reason?: string
+    transport_attempt?: number
+    usage?: { prompt_tokens?: number; completion_tokens?: number }
+    finish_reason?: string | null
     run_id: string
     model: string | null
     attempt: number
@@ -478,7 +503,10 @@ export function openFileUrl(runId: string, name: OpenFileName): string {
 
 
 export function rereviewOpenRun(runId: string) {
-  return apiFetch<{run_id: string; source_run_id: string; reviewed: number; review_failed: number}>(
-    `/api/v1/eval/open/runs/${runId}/rereview`, { method: 'POST' },
+  return apiFetch<{ run_id: string; source_run_id: string } & (
+    | { status: 'running' }
+    | { status?: undefined; reviewed: number; review_failed: number }
+  )>(
+    `/api/v1/eval/open/runs/${runId}/rereview?wait=false`, { method: 'POST' },
   )
 }

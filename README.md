@@ -66,6 +66,12 @@ npm run dev
 - **测试与构建**：`npm test`（Vitest + Testing Library）、`npm run build`
   （tsc 类型检查 + 产物输出 `dist/`）。
 
+### 开放任务的并发与取消
+
+开放生产任务和开放评测的 `concurrency` 均表示单次运行的最大并发模型请求数，默认 4。合批决定单次输入规模，`TAGPLT_LLM_MAX_INFLIGHT` 限制全进程在途请求数。生产任务执行器容量和评测同时运行数仍分别由 `TAGPLT_GENERATION_WORKERS`、`TAGPLT_EVAL_MAX_ACTIVE_RUNS` 控制。
+
+生产任务可在详情页取消，接口为 `POST /api/v1/generation/runs/{run_id}/cancel`。取消后停止调度新请求，等待在途调用收尾，保留已完成影片结果和已有阶段审计。闭环任务及独立联网搜索的执行方式不变。
+
 ### 开放评测（admin）
 
 「开放评测」页（仅 admin）零漂移干跑整条开放生成管线（不写入业务库，产物只落
