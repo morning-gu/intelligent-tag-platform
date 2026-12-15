@@ -237,6 +237,13 @@ def test_online_film_reference_retrieval_and_timing(tmp_path, content_fixture):
     assert embed_calls == [["火星宇航员求生"]] and list(recomputed) == ["ref_mars"]
     embed_calls.clear()
 
+    cold = RecordingEmbedder()
+    cold.dim = None
+    old = {key: stale_cache["ref_mars"] for key in persisted}
+    refreshed = build_reference_pool(entries, cold, cached_vectors=old, on_computed=old.update)
+    assert refreshed.vectors.shape == (3, 2) and old == persisted
+    embed_calls.clear()
+
     lib = TagLibrary(
         [Directory("d1", "题材", DIR_DYNAMIC)],
         [TagDef("t1", "d1", "科幻")],
@@ -441,7 +448,12 @@ def test_production_open_run_uses_db_asset_tags_and_persists_summary_embeddings(
     with factory() as s:
         s.add(TagCatalog(dir_id="d1", dir_name="题材", dir_type="dir_dynamic", applicable_scope="content", description=""))
         s.add(TagDefine(tag_id="t1", dir_id="d1", tag_name="硬科幻", tag_type="val_fixed", description="", status="active"))
-        s.add(AssetTag(asset_id="old_film", target_type="content", target_id="old_film", tag_id="t1", tag_name="硬科幻"))
+        for tag_id, name, status in [("t2", "旧词", "deprecated"), ("t3", "填写示例", "active")]:
+            s.add(TagDefine(tag_id=tag_id, dir_id="d1", tag_name=name, tag_type="val_fixed",
+                            description="", status=status))
+        for tag_id in ("t1", "t2", "t3"):
+            s.add(AssetTag(asset_id="old_film", target_type="content", target_id="old_film",
+                           tag_id=tag_id, tag_name="历史快照" + tag_id))
         # 独立热梗绝不能进入相似影片参考
         s.add(AssetMemeTag(asset_id="old_film", target_type="content", target_id="old_film", tag_name="独立梗", description=""))
         s.commit()

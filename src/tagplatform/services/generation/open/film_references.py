@@ -89,6 +89,10 @@ def build_reference_pool(
                 pass
         missing.append(entry)
 
+    # 冷启动且全部命中缓存时，用一条真实梗概确定当前模型维度。
+    if expected_dim is None and not missing:
+        missing.append(valid[0])
+
     newly_computed: dict[str, bytes] = {}
     if missing:
         computed = _embed_entries(missing, embedder)
@@ -102,13 +106,6 @@ def build_reference_pool(
         ]
         if mismatched:
             recomputed = _embed_entries(mismatched, embedder)
-            for aid, vec in recomputed.items():
-                resolved[aid] = vec
-                newly_computed[aid] = encode_vector(vec)
-    elif expected_dim is None:
-        dims = {vec.shape[0] for vec in resolved.values()}
-        if len(dims) > 1:
-            recomputed = _embed_entries(list(valid), embedder)
             for aid, vec in recomputed.items():
                 resolved[aid] = vec
                 newly_computed[aid] = encode_vector(vec)

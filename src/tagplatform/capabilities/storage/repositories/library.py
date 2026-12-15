@@ -28,6 +28,7 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from tagplatform.capabilities.storage.models import AssetSummaryEmbedding, AssetTag, TagDefine
@@ -35,6 +36,8 @@ from tagplatform.capabilities.vectors import encode_vector
 from tagplatform.services.tags.governance import GovernanceResult, RowError, TagRow, run_governance
 from tagplatform.services.tags.library import (
     TagLibrary,
+    is_deprecated,
+    is_placeholder,
     load_library,
     parse_aliases,
     tag_embedding_text,
@@ -97,13 +100,15 @@ class SqlTagLibraryRepository:
         """读取业务库已入库的影片通用全片标签（仅 asset_tag.target_type='content'，不读独立热梗）。"""
         with self._session_scope() as session:
             rows = (
-                session.query(AssetTag.asset_id, TagDefine.dir_id, AssetTag.tag_name)
+                session.query(AssetTag.asset_id, TagDefine.dir_id, TagDefine.tag_name, TagDefine.status)
                 .join(TagDefine, AssetTag.tag_id == TagDefine.tag_id)
                 .filter(AssetTag.target_type == "content")
                 .all()
             )
         grouped: dict[str, dict[str, dict[str, None]]] = defaultdict(lambda: defaultdict(dict))
-        for asset_id, dir_id, tag_name in rows:
+        for asset_id, dir_id, tag_name, status in rows:
+            if is_deprecated(status) or is_placeholder(tag_name):
+                continue
             if asset_id and dir_id and tag_name:
                 grouped[str(asset_id)][str(dir_id)][str(tag_name)] = None
         return {
@@ -129,19 +134,19 @@ class SqlTagLibraryRepository:
             return
         now = _now()
         with self._session_scope() as session:
-            for asset_id, blob in items.items():
-                existing = session.get(AssetSummaryEmbedding, asset_id)
-                if existing is None:
-                    session.add(
-                        AssetSummaryEmbedding(
-                            asset_id=asset_id,
-                            embedding=blob,
-                            updated_at=now,
-                        )
-                    )
-                else:
-                    existing.embedding = blob
-                    existing.updated_at = now
+            for asset_id in sorted(items):
+                values = dict(embedding=items[asset_id], updated_at=now)
+                query = session.query(AssetSummaryEmbedding).filter_by(asset_id=asset_id)
+                if query.update(values):
+                    continue
+                # 并行任务可能同时补算同一影片，由主键仲裁，冲突只回滚本次插入。
+                try:
+                    with session.begin_nested():
+                        session.add(AssetSummaryEmbedding(asset_id=asset_id, **values))
+                        session.flush()
+                except IntegrityError:
+                    if not query.update(values):
+                        raise
             if self._session is None:
                 session.commit()
             else:
