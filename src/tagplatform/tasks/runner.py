@@ -202,6 +202,19 @@ class TaskExecutor:
         done = 0
         first_error: str | None = None
         prompt_version: str | None = None
+        event = self._events[run_dir.name] if params.mode == "open" else None
+
+        def finish_if_cancelled():
+            if event is None or not event.is_set() or rows:
+                return False
+            meta.update(status="cancelled", done=done, failed=failed, produced=0,
+                        elapsed_ms=round((time.perf_counter() - run_started) * 1000),
+                        error=first_error, finished_at=_now_iso())
+            write_meta(run_dir, meta)
+            return True
+
+        if finish_if_cancelled():
+            return
         try:
             # 步骤 1：装配（库快照 = 本 run 的唯一一次库读取）
             reader = DatasetReader(params.dataset_root)
@@ -215,11 +228,11 @@ class TaskExecutor:
                 PromptSampleBatch(self._prompt_sample_dir)
                 if self._prompt_sample_dir and params.mode == "open" else None)
             reference_pool = None
-            if params.mode == "open" and context.policy.film_references_enabled:
-                reference_pool = self._load_reference_pool(reader, library)
-
-            if params.mode == "open":
-                event = self._events[run_dir.name]
+            if event is not None:
+                if finish_if_cancelled():
+                    return
+                if context.policy.film_references_enabled:
+                    reference_pool = self._load_reference_pool(reader, library)
                 self._run_open(run_dir, run_id, params, reader, context, prompt_samples,
                                reference_pool, meta, event, rows)
                 with self._event_lock:
@@ -253,6 +266,8 @@ class TaskExecutor:
             first_error = f"{type(exc).__name__}: {exc}"
             logger.exception("生成 run %s 装配失败", run_id)
 
+        if finish_if_cancelled():
+            return
         # 步骤 3：先落盘正典，供入库仓储读取。
         write_results(run_dir, rows)
         try:

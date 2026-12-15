@@ -326,7 +326,7 @@ def test_submit_run_confidence_switch_off_persists_null(tmp_path):
     engine.dispose()
 
 
-def test_cancel_open_run_stops_queued_requests_and_keeps_checkpoint(tmp_path):
+def test_cancel_open_run_stops_queued_requests_and_keeps_checkpoint(tmp_path, monkeypatch):
     from threading import Event
     from tests.library_fixture import bind_engine, unbind_engine
     from tagplatform.capabilities.llm.mock import MockLLMClient
@@ -361,10 +361,21 @@ def test_cancel_open_run_stops_queued_requests_and_keeps_checkpoint(tmp_path):
             Event().wait(0.02)
         assert progress["movies"]["movie_001"]["stage"] == "judge"
         assert progress["inflight"] == 1
+        # 唯一 worker 尚在处理第一片，第二个任务在队列中取消。
+        from unittest.mock import Mock
+        queued = _new_run_dir(tmp_path)
+        executor.submit_run(queued, GenerationRunParams(str(tmp_path), ["movie_001"], "open"))
+        assert executor.cancel(queued.name)
+        load, persist = Mock(), Mock()
+        monkeypatch.setattr(executor._library_repo, "load_snapshot", load)
+        monkeypatch.setattr(executor._import_repo, "import_run", persist)
         assert executor.cancel(run.name)
         assert not executor.cancel(run.name)
         release.set()
         executor.shutdown()
+        assert read_meta(queued)["status"] == "cancelled"
+        load.assert_not_called()
+        persist.assert_not_called()
         meta = read_meta(run)
         assert meta["status"] == "cancelled" and meta["done"] == 0
         assert ":judge:" in calls[-1]
