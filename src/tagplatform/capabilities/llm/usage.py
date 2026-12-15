@@ -1,10 +1,5 @@
 """LLM 用量审计的统一累加（audit 报告 calls/prompt_tokens/completion_tokens 三键口径）。
 
-原为五处三行式各自维护（mtg 流水线 pipeline/judge/verify/descriptions 各一份
-就地累加 + 资产构建 builder 一份返回新 dict），本模块收成一个具名语义：
-
-- `accumulate_usage`：就地累加，含 calls 计数——mtg 流水线审计口径。
-
 tokens 键取整数（响应侧可能给浮点/字符串），None 按空处理。
 """
 from __future__ import annotations

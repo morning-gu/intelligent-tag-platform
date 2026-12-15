@@ -27,10 +27,7 @@ count/min_cos 由 producer 从 settings 读出后传参进来——本模块自�
 get_settings 即可控制全部三配置）。
 
 prompt 自拼不走 render_prompt（无模板占位符，花括号红线不适用）；
-节头「## 影片基调标签自由生成」刻意不撞 MockLLM 的任何分流 marker
-（## 标签质量评估/相似度复核/通用释义/证据核验/候选标签），生成腿
-调用在 mock 下落 _open_output 兜底分支（返回 3 个 {"tag": ...} 对象，
-经元素归一后照常走映射），不破坏确定性。
+节头「## 影片基调标签自由生成」在 MockLLM 中走默认空标签分支。
 
 分层红线：本模块不得 import fastapi（设计文档 §9.4）。
 """

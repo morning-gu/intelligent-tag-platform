@@ -86,4 +86,4 @@ def produced_tag_from_dict(row: dict) -> tuple[str, str, ProducedTag]:
 
 def mount_key(tag: ProducedTag):
     """同一资产内，最终挂载点与标签名唯一确定审计归属。"""
-    return tag.target_type,tag.target_id,tag.tag_name
+    return tag.target_type, tag.target_id, tag.tag_name

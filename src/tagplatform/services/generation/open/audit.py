@@ -9,10 +9,6 @@ from time import perf_counter
 from tagplatform.capabilities.llm.usage import accumulate_usage
 
 
-def is_filter_stage_drop(row):
-    return row.get("stage") == "judge"
-
-
 def publish(directory, audit, timing, started):
     total_usage = {}
     for block in (

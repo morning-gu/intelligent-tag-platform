@@ -217,20 +217,6 @@ def _open_scoring_output(text):
     return {"reviews":rows}
 
 
-def _quality_output(text: str) -> dict:
-    material, _, label_json = text.rpartition("\n\n## 待评估标签\n")
-    labels = json.loads(label_json)
-    scenes = _parse_scenes(material)
-    rows = [{
-        "id": label["id"],
-        "relevance": {"score": 4 if scenes else None, "reason": "模拟内容评分"},
-        "semantics": {"score": 4 if label["desc"] else None, "reason": "模拟语义评分"},
-        "value": {"score": 4 if scenes else None, "reason": "模拟标签价值评分"},
-        "evidence": scenes[:1],
-    } for label in labels]
-    return {"tags": rows}
-
-
 # 片名行（prompts 的「## 影片」节，独占一行；规则示例里的《夺冠》等行首
 # 不是书名号，天然不误配）
 _WEBSEARCH_TITLE_RE = re.compile(r"^《(.+?)》$", re.MULTILINE)
@@ -298,8 +284,6 @@ class MockLLMClient:
             out = _open_generation(body, first_message.startswith("## 二阶段"))
         elif first_message.startswith("## 开放标签评分"):
             out = _open_scoring_output(body)
-        elif first_message.startswith("## 标签质量评估"):
-            out = _quality_output(text)
         elif first_message.startswith("## 候选语义判重"):
             out = {"groups": []}
         elif first_message.startswith("## 相似度复核"):

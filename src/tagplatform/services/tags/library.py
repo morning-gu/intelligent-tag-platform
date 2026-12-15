@@ -80,8 +80,7 @@ def is_deprecated(status: str | None) -> bool:
 class LibraryTag:
     """库内一枚标签的检索视图：名字 + 主键 + 向量 + 目录与挂载粒度。
 
-    放在本模块（而不是 generation.mtg.catalog_align）是为了避免
-    "library → mtg → pipeline → library" 的循环导入。
+    由标签库提供，供召回和开放生成共用。
     """
 
     tag_id: str

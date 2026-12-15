@@ -40,8 +40,7 @@ export interface PromptRegistryGroup {
   items: PromptRegistryItem[]
 }
 
-/** 全量 Prompt 文案只读清单（2026-11-22 文案集中新增）：一处看全部
- * 文案——GET /api/v1/prompts/registry 四组分组返回。 */
+/** 按模块返回只读提示词清单。 */
 export function fetchPromptRegistry(): Promise<PromptRegistryGroup[]> {
   return apiFetch<PromptRegistryGroup[]>('/api/v1/prompts/registry')
 }
