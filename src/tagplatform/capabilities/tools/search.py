@@ -39,7 +39,7 @@ SEARCH_PROVIDERS = ("bocha", "baidu")
 DEFAULT_MAX_RESULTS = 10
 
 #: 单条结果的正文上限：搜索片段进 prompt 前截断，避免十几条长正文撑爆上下文
-_MAX_TEXT_CHARS = 600
+MAX_TEXT_CHARS = 600
 
 
 @dataclass(frozen=True)
@@ -142,7 +142,7 @@ def _normalize_items(items: list) -> list[SearchHit]:
             SearchHit(
                 title=title,
                 url=url,
-                text=text[:_MAX_TEXT_CHARS],
+                text=text[:MAX_TEXT_CHARS],
                 source=_text(item.get("source")) or "web",
             )
         )
@@ -163,6 +163,7 @@ def _text(value: object) -> str:
 
 __all__ = [
     "DEFAULT_MAX_RESULTS",
+    "MAX_TEXT_CHARS",
     "SEARCH_PROVIDERS",
     "SearchHit",
     "build_web_search_tool",

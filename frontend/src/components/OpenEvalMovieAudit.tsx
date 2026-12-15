@@ -20,6 +20,7 @@ export function formatJudgeValueReasons(reasons?: Record<string, string>): strin
 
 const statuses: Record<string, string> = {
   completed: '已完成',
+  cancelled: '已取消',
   failed: '失败',
   timeout: '超时',
   skipped: '已跳过',

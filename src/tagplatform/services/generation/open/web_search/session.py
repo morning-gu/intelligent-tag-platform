@@ -16,6 +16,7 @@ from tagplatform.capabilities.tools import (
     build_baidu_search_tool,
     build_bocha_search_tool,
 )
+from tagplatform.capabilities.tools.search import MAX_TEXT_CHARS
 from tagplatform.services.content.rendering import messages
 
 from ..calls import request_text
@@ -55,10 +56,14 @@ def page_item(page, seen):
         row.update(duplicate=True)
     else:
         seen.add(url)
+        # 博查将请求的 summary 放入 content，千帆的 content 则可能是整页正文。
+        snippet = clean(page.get("snippet"))
+        content = clean(page.get("content"))
+        text = (content or snippet) if page.get("source") == "bocha" else (snippet or content)
         row.update(
             site=page.get("website"),
             date=page.get("date"),
-            snippet=page.get("snippet") or page.get("content"),
+            snippet=text[:MAX_TEXT_CHARS],
         )
     return {k: v for k, v in row.items() if v}
 

@@ -14,7 +14,7 @@ def test_parallel_search_and_conflicts(monkeypatch, content_fixture):
     calls = []
 
     def search(*args):
-        page = dict(url="u", snippet="正文")
+        page = dict(url="u", source="bocha", content="摘要" * 500, snippet="正文")
         calls.append(1)
         return SimpleNamespace(ok=True, items=[page, page], error=None)
 
@@ -34,6 +34,8 @@ def test_parallel_search_and_conflicts(monkeypatch, content_fixture):
             else:
                 reply = json.loads(messages[-1]["content"])
                 assert reply["remaining"] == 5 - n
+                if n == 1:
+                    assert reply["results"][0]["snippet"] == "摘要" * 300
                 assert reply["results"][1] == {"url": "u", "duplicate": True}
             if n < 5:
                 return response(source="community", why="验证", query="词")
@@ -145,3 +147,18 @@ def test_search_client_dispatches_to_gateway(monkeypatch):
     monkeypatch.setattr(client, "_build_transport", lambda: transport)
     result = client.complete([{"role": "user", "content": "搜索"}], "web")
     assert result.ok and calls == ["gateway-model"]
+
+
+def test_cancel_records_both_search_branches(monkeypatch, content_fixture):
+    import asyncio
+    import pytest
+
+    class Cancelled:
+        def complete(self, messages, run_id):
+            raise asyncio.CancelledError()
+
+    monkeypatch.setattr(runner, "_client", lambda *args: Cancelled())
+    job = start(content_fixture)
+    with pytest.raises(asyncio.CancelledError):
+        job.collect([])
+    assert job.audit["derived"]["status"] == job.audit["generic"]["status"] == "cancelled"

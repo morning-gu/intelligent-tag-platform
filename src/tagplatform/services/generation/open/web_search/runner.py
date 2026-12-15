@@ -4,7 +4,7 @@ import asyncio
 from time import perf_counter
 
 from tagplatform.capabilities.llm import OpenAIClient
-from tagplatform.capabilities.llm.scheduling import run_sync
+from tagplatform.capabilities.llm.scheduling import join, run_sync
 from tagplatform.capabilities.llm.timing import async_stage, elapsed_ms
 
 from . import derived, generic
@@ -30,9 +30,18 @@ def _client(settings, llm):
 
 async def _discover(name, fn, spec, settings, llm, audit, dirs):
     started = perf_counter()
-    session = SearchSession(spec, settings, _client(settings, llm), audit)
     try:
-        return await async_stage(f"web_{name}", fn, session, dirs)
+        session = SearchSession(spec, settings, _client(settings, llm), audit)
+        result = await async_stage(f"web_{name}", fn, session, dirs)
+    except asyncio.CancelledError:
+        audit["status"] = "cancelled"
+        raise
+    except Exception as exc:
+        audit.update(status="failed", error=type(exc).__name__)
+        return []
+    else:
+        audit["status"] = "completed"
+        return result
     finally:
         audit["elapsed_ms"] = elapsed_ms(started)
 
@@ -74,19 +83,9 @@ class WebSearch:
         return run_sync(self.collect_async(dropped))
 
     async def collect_async(self, dropped):
-        results = await asyncio.gather(
-            *(_discover(*args) for args in self.jobs.values()), return_exceptions=True
-        )
-        collected = {"derived": [], "generic": []}
-        for name, result in zip(self.jobs, results, strict=True):
-            if isinstance(result, asyncio.CancelledError):
-                raise result
-            if isinstance(result, Exception):
-                self.audit[name].update(status="failed", error=type(result).__name__)
-            else:
-                self.audit[name]["status"] = "completed"
-                collected[name] = result
-        return resolve_conflicts(collected["generic"], collected["derived"], dropped)
+        results = await join(*(_discover(*args) for args in self.jobs.values()))
+        collected = dict(zip(self.jobs, results, strict=True))
+        return resolve_conflicts(collected.get("generic", []), collected.get("derived", []), dropped)
 
 
 def resolve_conflicts(common, private, dropped):
