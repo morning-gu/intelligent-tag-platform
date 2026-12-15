@@ -205,7 +205,7 @@ def test_judge_splits_failed_batch_and_recovers(content_fixture):
 
 @pytest.mark.parametrize("production", [True, False])
 @pytest.mark.parametrize("failure", [
-    "missing", "length", "protocol", "context", "fixed_context", "auth", "read", "503", "total",
+    "missing", "length", "protocol", "context", "fixed_context", "auth", "read", "429", "503", "total",
 ])
 def test_shared_batch_recovery(production, failure):
     from types import SimpleNamespace
@@ -237,7 +237,9 @@ def test_shared_batch_recovery(production, failure):
                 raw = dict(context={"code": "context_length_exceeded"},
                            fixed_context={"code": "fixed_context_exceeded"},
                            auth={"status_code": 401}, read={"timeout_type": "read"},
-                           total={"timeout_type": "total"}).get(failure, {"status_code": 503})
+                           total={"timeout_type": "total"}).get(failure)
+                if raw is None:
+                    raw = {"status_code": int(failure)}
                 return LLMResponse("", {}, dict(raw, retry_after=0), False)
             if failure == "missing" and len(tags) == 4:
                 tags = tags[:2]

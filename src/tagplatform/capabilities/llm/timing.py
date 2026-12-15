@@ -157,10 +157,10 @@ def timed_complete(client, messages, run_id, metadata=None, *, attempt: int = 0,
         raise
     finally:
         record["elapsed_ms"] = elapsed_ms(started)
-        if metadata and record["requests"]:
+        if metadata and (record["requests"] or (hasattr(client, "complete_once") and "error" in record)):
             # 全局信号量等待和客户端初始化属于排队，实际调用由单次传输计时。
             transport_ms = sum(r["elapsed_ms"] for r in record["requests"])
-            record["queue_ms"] += max(0, record["elapsed_ms"] - transport_ms)
+            record["queue_ms"] = record.get("queue_ms", 0) + max(0, record["elapsed_ms"] - transport_ms)
             record["elapsed_ms"] = transport_ms
         if metadata:
             record["finished_at"] = datetime.now(timezone.utc).isoformat()

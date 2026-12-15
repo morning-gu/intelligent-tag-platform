@@ -189,3 +189,34 @@ def test_interval_is_shared_by_concurrent_requests():
         assert loop.time() - start >= 0.079
 
     run_sync(run(), 3)
+
+
+def test_gateway_errors_and_json_fallback_with_one_attempt():
+    import httpx2
+    from types import SimpleNamespace
+    from tagplatform.capabilities.llm.client import OpenAIClient
+    from tagplatform.capabilities.llm.outcomes import classify, from_exception, retry_after
+
+    assert retry_after("inf") is None
+    assert classify(from_exception(httpx2.WriteTimeout("upload"))) == "transport"
+    exc = RuntimeError("stream interrupted")
+    exc.body = {"error": {"code": "rate_limit_exceeded"}}
+    exc.response = SimpleNamespace(headers=None)
+    assert classify(from_exception(exc)) == "rate_limit"
+    exc.body = {"status": 400, "message": "Prompt is too long"}
+    assert classify(from_exception(exc)) == "context"
+
+    formats = []
+
+    def send(model, messages, temperature, response_format, *_):
+        formats.append(response_format)
+        if response_format:
+            raise ValueError("unsupported response_format")
+        return {"choices": [{"message": {"content": "ok"}}]}
+
+    async def run():
+        client = OpenAIClient("m", transport=send, request_interval=0, max_retries=1)
+        return await scheduler().complete(client, [], "r", "judge")
+
+    assert run_sync(run()).ok
+    assert formats == [{"type": "json_object"}, None]

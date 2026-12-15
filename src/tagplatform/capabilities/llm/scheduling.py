@@ -206,7 +206,8 @@ class RequestScheduler:
         backoff = 0
         limit = max(1, getattr(client, "max_retries", 3))
         interval = getattr(client, "request_interval", 0) if hasattr(client, "complete_once") else 0
-        for retry in range(limit):
+        retry = failures = 0
+        while True:
             rid = f"{request_id}:transport:{retry}" if retry else request_id
             try:
                 response = await self.call(
@@ -220,16 +221,18 @@ class RequestScheduler:
                 if not hasattr(client, "complete_once") and classify(response) == "fatal":
                     raise
             signal = classify(response)
-            if retry + 1 >= limit:
-                break
             if signal == "json_unsupported" and json_mode:
+                # 格式降级只允许一次，不消耗传输故障的重试额度。
                 json_mode = False
-            elif signal in ("rate_limit", "transport"):
+                backoff = 0
+            elif signal in ("rate_limit", "transport") and failures + 1 < limit:
                 delay = retry_after(response.raw.get("retry_after"))
-                backoff = delay if delay is not None else 0.5 * 2**retry
+                backoff = delay if delay is not None else 0.5 * 2**failures
+                failures += 1
                 await self.delay(backoff)
             else:
                 break
             metadata["reason"] = signal
             parent = rid
+            retry += 1
         return response
