@@ -153,24 +153,38 @@ unit、nginx 站点配置与 `requirements.lock` 均在 `deploy/` 下）。
 
 ## 网页搜索与影片热梗实验
 
-联网搜索有两个可互换的供应商（博查 / 百度千帆），统一入口在
+联网搜索有三个可互换的供应商（博查 / 百度千帆 / 维基百科），统一入口在
 `tagplatform.capabilities.tools.search`：
 
 ```python
 from tagplatform.capabilities.tools import SEARCH_PROVIDERS, build_web_search_tool, web_search
 from tagplatform.settings import get_settings
 
-# provider 取 "bocha" | "baidu"；未知值直接抛 ValueError，不静默回落到另一家
+# provider 取 "bocha" | "baidu" | "wikipedia"；未知值直接抛 ValueError，不静默回落到另一家
 tool = build_web_search_tool(get_settings(), "bocha")
 hits, error = web_search(tool, "电影《流浪地球》获奖", max_results=5)
 for hit in hits:
     print(hit.title, hit.url, hit.text[:80])
 ```
 
-`web_search` 把两家不同形状的 items 归一成 `SearchHit(title, url, text, source)`，
+`web_search` 把各家不同形状的 items 归一成 `SearchHit(title, url, text, source)`，
 失败时 `hits` 为空、`error` 给原因。供应商密钥见环境变量表：
-`TAGPLT_BOCHA_SEARCH_API_KEY` / `TAGPLT_BAIDU_SEARCH_API_KEY`，两条链路共用
+`TAGPLT_BOCHA_SEARCH_API_KEY` / `TAGPLT_BAIDU_SEARCH_API_KEY`，三条链路共用
 `TAGPLT_HTTP_PROXY` / `TAGPLT_HTTP_VERIFY_SSL` / `TAGPLT_HTTP_TIMEOUT`。
+
+**聚合口径**：选 `bocha` 或 `baidu` 时，统一入口返回"主供应商 + 维基百科"
+聚合工具——每次搜索双发两家（共用同一网络配置），维基条目前置在主结果
+之前；`ok` 以主供应商为准（主失败即整次失败，维基不救场；主成功而维基
+失败时维基条目缺失，不拖垮主结果）；跨家同 url 去重（留维基侧）。检索
+词里的 `site:` 前缀对博查/百度原样透传、对维基子请求自动清洗。选
+`wikipedia` 时纯维基直通、不叠聚合。`max_results` 两家各自生效（合计
+最多 2×，生成链路有每目录 8 条截断兜底）。
+
+**维基百科**（`wikipedia`）走 [MediaWiki Action API](https://www.mediawiki.org/wiki/API:Main_page)
+（`generator=search` 站内全文检索），免密钥，默认中文站
+（`https://zh.wikipedia.org/w/api.php`）；匿名请求须带可识别 User-Agent（工具已带
+默认值）、有速率上限，且只搜维基站内内容（检索词里的 `site:` 前缀会被清洗——
+站内搜索不认该语法，实测带前缀零命中）。
 
 需要更细的供应商能力（博查 AI Search、百度 `markdown_content` 与评分数）时，
 仍可直接用各自工厂：
@@ -219,7 +233,7 @@ result = tool.execute({"query": "电影《流浪地球》访谈", "max_results":
 | -------------- | ------------- | ------------------------------------------------ | ------------------------------------------------------------ |
 | 封闭式（闭环） | `closed`    | 标签目录、最大标签数、最低置信度                 | 从所选目录的既有标签里挑选（`origin=closed`）              |
 | 开放式         | `open`      | 全片动态目录，可选双路网络搜索和相似影片参考                  | 通用标签与影片独立热梗，分流审核           |
-| 联网搜索       | `websearch` | 仅需影片名称 + 搜索 API（`bocha` / `baidu`） | 遍历 `dir_online` 目录：有标签做分类（`origin=catalog`），无标签产新词（`origin=websearch`） |
+| 联网搜索       | `websearch` | 仅需影片名称 + 搜索 API（`bocha` / `baidu` / `wikipedia`） | 遍历 `dir_online` 目录：有标签做分类（`origin=catalog`），无标签产新词（`origin=websearch`） |
 
 **联网搜索模式**不读识别内容（片名即全部输入：`MediaAsset.title`），也不选目录、
 不设最大标签数与最低置信度。标签落点由标签库结构声明：所有

@@ -222,7 +222,7 @@ class WebSearchRunPolicyRequest(BaseModel):
     素材来源），目录/标签上限/置信度阈值沿用生产配置，表单只放开搜索
     供应商。"""
 
-    search_provider: Literal["bocha", "baidu"] | None = None
+    search_provider: Literal["bocha", "baidu", "wikipedia"] | None = None
 
 
 class StartWebSearchRunRequest(BaseModel):
