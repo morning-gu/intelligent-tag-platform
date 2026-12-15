@@ -66,7 +66,8 @@ def test_representatives(method):
     )
     assert selected == []
     if method is clustering.hdbscan_cosine:
-        assert len(audit["clusters"]) == 2 and all(c["noise"] for c in audit["clusters"])
+        assert audit["clusters"] == []
+        assert audit["noise_by_candidate"] == {"0": 1, "1": 1}
 
 
 @pytest.mark.parametrize(
@@ -92,11 +93,51 @@ def test_cluster_uses_scene_occurrences_and_returns_unique_candidates(method):
     if method is clustering.kmeans:
         assert audit["parameters"] == {"target": 5, "k": 2, "unique_vectors": 2}
     if method is clustering.hdbscan_cosine:
-        assert dropped[0]["cluster_size"] == 1
-        assert sum(g["noise"] for g in audit["clusters"]) == 2
+        assert audit["noise_by_candidate"] == {"b": 2}
+        assert len(audit["clusters"]) == 1
+        assert dropped[0]["noise_samples"] == 2
+        assert "representative" not in dropped[0] and "cluster_size" not in dropped[0]
     group = next(g for g in audit["clusters"] if g["representative"] == "a")
     assert group["members"] == ["a"] and group["size"] == 3
     assert "scene_ids" not in group
+
+
+def test_hdbscan_allows_one_dense_group_but_rejects_diffuse_root():
+    import numpy as np
+
+    labels, _, _ = clustering.hdbscan_cosine(np.eye(3), 1)
+    assert list(labels) == [-1, -1, -1]
+    vectors = np.array([[1, 0], [1, 0.02], [1, -0.02], [0, 1]], dtype=float)
+    labels, _, params = clustering.hdbscan_cosine(vectors, 1)
+    assert list(labels) == [0, 0, 0, -1]
+    assert params["max_reachability"] == 0.25
+
+
+def test_hdbscan_preserves_separate_stable_groups_within_distance_limit():
+    import numpy as np
+
+    angles = np.deg2rad([0, 1, 2, 15, 16, 17])
+    vectors = np.column_stack((np.cos(angles), np.sin(angles)))
+    labels, distances, _ = clustering.hdbscan_cosine(vectors, 1)
+    assert distances.max() < 0.25
+    assert list(labels) == [0, 0, 0, 1, 1, 1]
+
+
+def test_noise_does_not_count_toward_cluster_or_hide_membership():
+    import numpy as np
+
+    def mixed(vectors, target):
+        return np.array([-1, 0, 0, 0, -1, -1, -1]), np.array([0, 0, 1, 1, 0, 0, 0]), {}
+
+    rows = [candidate(k, k, "stage1") for k in "abc"]
+    audit, dropped = {}, []
+    selected, _ = clustering.select_representatives(
+        rows, list("babbccc"), MockEmbedder(), 3, 1, audit, dropped, mixed
+    )
+    assert selected == rows[:1]
+    assert audit["noise_by_candidate"] == {"b": 1, "c": 3}
+    assert dropped[0]["representative"] == "a" and dropped[0]["cluster_size"] == 3
+    assert dropped[1]["noise_samples"] == 3 and dropped[1]["why"] == "未归入有效簇"
 
 
 def test_replacement_and_limits(content_fixture):

@@ -1,7 +1,7 @@
 import { Collapse, Table } from 'antd'
 
 function reasonGroup(reason: string): string {
-  if (/^(非簇代表|一阶段全片级挂载要求簇内)/.test(reason)) return '一阶段聚类'
+  if (/^(非簇代表|未归入有效簇|一阶段全片级挂载要求簇内)/.test(reason)) return '一阶段聚类'
   if (/^(相关性|语义准确性|价值) [\d.]+ < |^没有价值方向达到/.test(reason)) return 'Judge 评分未过线'
   if (/^judge .*评分未过线/i.test(reason)) return 'Judge 评分未过线'
   if (/^(judge .*无法判断|无法判断：)/i.test(reason)) return 'Judge 无法判断'

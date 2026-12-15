@@ -1,5 +1,7 @@
 """一阶段聚类。按逐场样本选代表，按候选身份回填去留。"""
 
+from collections import Counter
+
 import numpy as np
 
 _MIN_CONTENT_CLUSTER_SIZE = 3
@@ -42,19 +44,28 @@ def agglomerative_cosine_average(vectors, target, *, distance_threshold=0.25):
 
 
 def hdbscan_cosine(vectors, target):
+    """保留 HDBSCAN 稳定簇，并在同一棵树上限制最大互达距离。"""
     from sklearn.cluster import HDBSCAN
     from sklearn.metrics.pairwise import cosine_distances
 
     distances = cosine_distances(vectors)
-    params = dict(min_cluster_size=3, min_samples=3)
-    labels = (
-        HDBSCAN(**params, metric="precomputed", allow_single_cluster=True, copy=True).fit_predict(
-            distances
-        )
-        if len(vectors) >= 3
-        else np.full(len(vectors), -1)
-    )
-    return labels, distances, params
+    max_reachability = 0.25
+    minimum = _MIN_CONTENT_CLUSTER_SIZE
+    params = dict(min_cluster_size=minimum, min_samples=minimum, allow_single_cluster=True)
+    labels = np.full(len(vectors), -1, dtype=int)
+    if len(vectors) >= minimum:
+        model = HDBSCAN(**params, metric="precomputed", copy=True).fit(distances)
+        # 允许单簇可保留全片只有一组密集样本的情况，但稀疏的根节点也可能入选。
+        # 用同一层次树的距离切面拆开过于稀疏的连接，不合并稳定簇、不复活噪声。
+        cut = model.dbscan_clustering(max_reachability, min_cluster_size=minimum)
+        groups = {}
+        for i, (stable, dense) in enumerate(zip(model.labels_, cut, strict=True)):
+            if stable >= 0 and dense >= 0:
+                groups.setdefault((stable, dense), []).append(i)
+        for label, indexes in enumerate(groups.values()):
+            if len(indexes) >= minimum:
+                labels[indexes] = label
+    return labels, distances, dict(params, max_reachability=max_reachability)
 
 
 def select_representatives(
@@ -78,11 +89,17 @@ def select_representatives(
     labels, costs, params = clusterer(np.stack([cache[candidates[cid].tag] for cid in samples]), target)
     audit["parameters"] = params
     groups = {}
+    noise = Counter()
     for i, label in enumerate(labels):
-        groups.setdefault(int(label) if label >= 0 else -i - 1, []).append(i)
+        if label < 0:
+            noise[samples[i]] += 1
+        else:
+            groups.setdefault(int(label), []).append(i)
+    if noise:
+        audit["noise_by_candidate"] = dict(noise)
     kept = set()
     outcomes = {}
-    for key, indexes in groups.items():
+    for indexes in groups.values():
         scores = costs[indexes] if costs.ndim == 1 else costs[np.ix_(indexes, indexes)].mean(axis=1)
         rep = candidates[samples[indexes[int(np.argmin(scores))]]]
         members = list(dict.fromkeys(samples[i] for i in indexes))
@@ -91,18 +108,30 @@ def select_representatives(
                 representative=rep.candidate_id,
                 members=members,
                 size=len(indexes),
-                noise=key < 0,
+                noise=False,
             )
         )
         if len(indexes) >= _MIN_CONTENT_CLUSTER_SIZE:
             kept.add(rep.candidate_id)
-        # 同一候选的多个样本可能分别成为噪声，漏斗只统计一次去留。
+        # 同一候选只计一次去留，噪声不参与代表选择或簇大小统计。
         for cid in members:
             if cid not in outcomes or len(indexes) > outcomes[cid][1]:
                 outcomes[cid] = (rep, len(indexes))
 
     for c in first:
         if c.candidate_id in kept:
+            continue
+        if c.candidate_id not in outcomes:
+            dropped.append(
+                dict(
+                    candidate_id=c.candidate_id,
+                    tag=c.tag,
+                    source=c.source,
+                    stage="clustering",
+                    why="未归入有效簇",
+                    noise_samples=noise[c.candidate_id],
+                )
+            )
             continue
         rep, size = outcomes[c.candidate_id]
         dropped.append(

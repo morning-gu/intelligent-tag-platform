@@ -83,6 +83,7 @@ it('最终去向展示判重目标、聚类样本数、簇代表及一阶段全�
           { ...base, candidate_id: 'c2', tag: '绝处逢生', source: 'stage1', level: 'scene' },
           { ...base, candidate_id: 'c3', tag: '太空求生', source: 'stage1', level: 'scene' },
           { ...base, candidate_id: 'c4', tag: '孤独感', source: 'stage1', level: 'scene' },
+          { ...base, candidate_id: 'c7', tag: '失重', source: 'stage1', level: 'scene' },
           { ...base, candidate_id: 'c5', tag: '紧张', source: 'stage2', level: 'content' },
           { ...base, candidate_id: 'c6', tag: '窒息感', source: 'web_generic', level: 'content' },
         ],
@@ -107,6 +108,13 @@ it('最终去向展示判重目标、聚类样本数、簇代表及一阶段全�
             stage: 'clustering',
             representative: 'c4',
             why: '一阶段全片级挂载要求簇内至少 3 个样本',
+          },
+          {
+            candidate_id: 'c7',
+            tag: '失重',
+            stage: 'clustering',
+            why: '未归入有效簇',
+            noise_samples: 2,
           },
           {
             candidate_id: 'c5',
@@ -137,6 +145,7 @@ it('最终去向展示判重目标、聚类样本数、簇代表及一阶段全�
         ],
         judge: {},
         clustering: {
+          noise_by_candidate: { c7: 2 },
           clusters: [
             { representative: 'c1', members: ['c1', 'c2', 'c3'], noise: false },
             { representative: 'c4', members: ['c4'], noise: false },
@@ -153,6 +162,7 @@ it('最终去向展示判重目标、聚类样本数、簇代表及一阶段全�
   expect(
     screen.getByText('一阶段全片级挂载要求簇内至少 3 个样本（实际 1 个样本）'),
   ).toBeInTheDocument()
+  expect(screen.getByText('未归入有效簇（2 个噪声样本）')).toBeInTheDocument()
   expect(screen.getByText('语义判重淘汰（并入「窒息感」）')).toBeInTheDocument()
   expect(screen.getByText('窒息感 · 全片')).toBeInTheDocument()
   expect(screen.getByText('相似参考检索')).toBeInTheDocument()

@@ -79,6 +79,7 @@ export function OpenGenerationAudit({
     mount: final.get(c.candidate_id),
     drop: drops.get(c.candidate_id),
     cluster: clusters.get(c.candidate_id),
+    noiseSamples: audit.clustering.noise_by_candidate?.[c.candidate_id] ?? 0,
   }))
   const formatDropFate = (row: (typeof rows)[number]) => {
     const drop = row.drop
@@ -86,6 +87,7 @@ export function OpenGenerationAudit({
     const keptTag = drop.kept_tag ?? (drop.kept ? candidateById.get(drop.kept)?.tag : undefined)
     if (keptTag) return `${drop.why}（并入「${keptTag}」）`
     if (drop.stage === 'clustering') {
+      if (drop.noise_samples) return `${drop.why}（${drop.noise_samples} 个噪声样本）`
       const size = drop.cluster_size ?? row.cluster?.size
       const repId = drop.representative ?? row.cluster?.representative
       const repTag = drop.representative_tag ?? (repId ? candidateById.get(repId)?.tag : undefined)
@@ -296,6 +298,7 @@ export function OpenGenerationAudit({
                         }`
                     : '—',
                 },
+                ...(r.noiseSamples ? [{ label: '噪声样本', children: r.noiseSamples }] : []),
                 { label: '最终目录', children: r.mount?.dir_path ?? '—' },
               ]}
             />

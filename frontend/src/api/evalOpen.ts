@@ -388,8 +388,13 @@ export interface OpenMovieAudit {
     representative?: string
     representative_tag?: string
     cluster_size?: number
+    noise_samples?: number
   }[]
-  clustering: { algorithm?: string; clusters?: { members: string[]; size?: number; representative: string; noise: boolean }[] }
+  clustering: {
+    algorithm?: string
+    noise_by_candidate?: Record<string, number>
+    clusters?: { members: string[]; size?: number; representative: string; noise: boolean }[]
+  }
   semantic_dedup: unknown
   library: unknown
   directory_paths: Record<string, string>
