@@ -13,6 +13,22 @@ const FUNNEL: JudgeFunnel = {
 }
 
 describe('FunnelChart 生产漏斗图', () => {
+  it('先聚类再送评，覆盖率、评分通过率和判重保留率使用各自的分母', () => {
+    render(<FunnelChart funnel={{
+      ...FUNNEL, cluster_before_judge: true, cluster_kept: 200, cluster_keep_rate: 200 / 327,
+      stage1_merged: 254, stage1_kept: 127, stage1_cluster_keep_rate: 0.5,
+      verdicts: 180, judge_passed: 135, judge_coverage: 0.9, judge_pass_rate: 0.675,
+      judge_pass_rate_scored: 0.75, semantic_dedup_kept: 108, semantic_dedup_keep_rate: 0.8,
+    }} />)
+    expect(screen.getByRole('img', {
+      name: /合并保留 327 → 聚类后送评 200 → Judge 返回 180 → Judge 通过 135 → 语义判重后保留 108/,
+    })).toBeInTheDocument()
+    for (const ratio of ['200 / 327', '180 / 200', '135 / 180', '108 / 135']) {
+      expect(screen.getByText(ratio)).toBeInTheDocument()
+    }
+    expect(screen.getByText(/一阶段聚类保留率 50.0%（127\/254） · Judge 通过率（按送评候选）67.5%/)).toBeInTheDocument()
+  })
+
   it('六环节标签 + 保留/上游计数 + 相邻比率 + 非相邻分母脚注', () => {
     render(<FunnelChart funnel={FUNNEL} />)
     expect(screen.getByRole('img', { name: /生产数量漏斗：原始生成 555/ })).toBeInTheDocument()

@@ -166,7 +166,7 @@ it('最终去向展示判重目标、聚类样本数、簇代表及一阶段全�
   ).toBeInTheDocument()
 })
 
-it('生成完成进入 Judge 阶段时展示评分中提示与待评分状态', () => {
+it('聚类后区分待评分代表和未送评成员，样本数可以大于去重后的成员数', () => {
   render(
     <OpenGenerationAudit
       audit={{
@@ -174,6 +174,7 @@ it('生成完成进入 Judge 阶段时展示评分中提示与待评分状态', 
         asset_id: 'tt1',
         stage: 'judging',
         params: {
+          cluster_before_judge: true,
           modalities: ['script'],
           generation_batch: { scenes: 1, directories: 4 },
           web_memes_enabled: false,
@@ -181,8 +182,8 @@ it('生成完成进入 Judge 阶段时展示评分中提示与待评分状态', 
           web_generic_budget: 5,
         },
         timing: { stages_ms: { stage1: 1200, stage2: 800 }, model_calls: [] },
-        stage1: { raw_items: 2, merged_items: 1 },
-        stage2: { items: 1 },
+        stage1: { raw_items: 5, merged_items: 2 },
+        stage2: {},
         web_search: {},
         candidates: [
           {
@@ -192,21 +193,24 @@ it('生成完成进入 Judge 阶段时展示评分中提示与待评分状态', 
             dir_path: '内容类标签/题材类型',
             scenes: ['scene_001'],
             reason: '太空港失重场景',
-            source: 'stage2',
-            level: 'content',
+            source: 'stage1',
+            level: 'scene',
           },
+          { candidate_id: 'c2', tag: '失重漂浮', desc: '', dir_path: '题材类型', scenes: ['s1'],
+            reason: '', source: 'stage1', level: 'scene' },
         ],
-        judge: {},
+        judge: { input_ids: ['c1'] },
         accepted: [],
-        dropped: [],
-        clustering: {},
+        dropped: [{ candidate_id: 'c2', tag: '失重漂浮', stage: 'clustering', why: '非簇代表' }],
+        clustering: { clusters: [{ representative: 'c1', members: ['c1', 'c2'], size: 5, noise: false }] },
         semantic_dedup: {},
         library: {},
         directory_paths: {},
       }}
     />,
   )
-  expect(screen.getByText(/生成阶段已完成，正在进行生产评分/)).toBeInTheDocument()
+  expect(screen.getByText(/聚类已完成，正在对 1 个候选进行生产评分/)).toBeInTheDocument()
+  expect(screen.getByText('未送评 · 非簇代表（代表「太空失重」，簇内 5 个样本）')).toBeInTheDocument()
   expect(screen.getByText('太空失重')).toBeInTheDocument()
   expect(screen.getByText('待评分')).toBeInTheDocument()
 })

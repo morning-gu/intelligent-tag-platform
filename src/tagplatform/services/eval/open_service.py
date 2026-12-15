@@ -107,9 +107,10 @@ def _judge_references(audit):
 def _snapshot(audit, library, content, parts):
     refs = _judge_references(audit)
     data = dict(hits=[], new_words=[], content=content.model_dump(mode="json"), frame_parts=parts)
-    sizes = {
-        g["representative"]: len(g["members"]) for g in audit["clustering"].get("clusters", ())
-    }
+    sizes = {}
+    for group in audit["clustering"].get("clusters", ()):
+        cid = group["representative"]
+        sizes[cid] = max(sizes.get(cid, 0), group.get("size", len(group["members"])))
     for mount in audit["accepted"]:
         cid = mount["candidate_id"]
         private = "web_derived" in mount["candidate_sources"]

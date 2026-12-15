@@ -1,7 +1,7 @@
 // 纯 SVG 生产漏斗图。每个环节的
 // band 宽度 ∝ 数量/原始生成（零数量给 4px 占位短条，左侧仍标真实数字，
 // 形状不撒谎）；右侧标上一环节→本环节的保留率，图下补两个非相邻分母
-// 口径（judge 通过率按合并候选、最终生产保留率）。null 比率「暂无」。
+// 口径（Judge 按送评数计算通过率、最终生产保留率）。null 比率「暂无」。
 import type { JudgeFunnel } from '../api/evalOpen'
 
 const COLORS = [
@@ -31,49 +31,50 @@ interface Stage {
 }
 
 function stages(f: JudgeFunnel): Stage[] {
-  const clusterKept = f.cluster_kept ?? f.judge_passed
-  const rankInput = f.semantic_dedup_kept ?? clusterKept
+  const before = f.cluster_before_judge
+  const legacyCluster = !before && f.cluster_kept !== undefined
+  const judgeInput = f.judge_input ?? (before ? f.cluster_kept : undefined) ?? f.merged
+  const dedupInput = f.semantic_dedup_input ?? (before ? f.judge_passed : f.cluster_kept) ?? f.judge_passed
+  const rankInput = f.semantic_dedup_kept ?? dedupInput
+  const cluster = f.cluster_kept === undefined ? [] : [{
+    label: before ? '聚类后送评' : '聚类后保留',
+    value: f.cluster_kept,
+    fraction: `${f.cluster_kept} / ${before ? f.merged : f.judge_passed}`,
+    rate: f.cluster_keep_rate ?? null,
+    rateLabel: '聚类保留率',
+  }]
   return [
     { label: '原始生成', value: f.raw, fraction: `${f.raw}`, rate: null, rateLabel: '' },
     {
-      label: f.cluster_kept === undefined ? '合并保留' : '送审候选',
+      label: legacyCluster ? '送审候选' : '合并保留',
       value: f.merged,
       fraction: `${f.merged} / ${f.raw}`,
       rate: f.merge_keep_rate,
-      rateLabel: f.cluster_kept === undefined ? '合并保留率' : '送审保留率',
+      rateLabel: legacyCluster ? '送审保留率' : '合并保留率',
     },
+    ...(before ? cluster : []),
     {
       label: 'Judge 返回',
       value: f.verdicts,
-      fraction: `${f.verdicts} / ${f.merged}`,
+      fraction: `${f.verdicts} / ${judgeInput}`,
       rate: f.judge_coverage,
       rateLabel: '返回覆盖率',
     },
     {
       label: 'Judge 通过',
       value: f.judge_passed,
-      fraction: `${f.judge_passed} / ${f.merged}`,
+      fraction: `${f.judge_passed} / ${f.verdicts}`,
       rate: f.judge_pass_rate_scored,
       rateLabel: '按已评分候选',
     },
-    ...(f.cluster_kept === undefined
-      ? []
-      : [
-          {
-            label: '聚类后保留',
-            value: f.cluster_kept,
-            fraction: `${f.cluster_kept} / ${f.judge_passed}`,
-            rate: f.cluster_keep_rate ?? null,
-            rateLabel: '聚类保留率',
-          },
-        ]),
+    ...(before ? [] : cluster),
     ...(f.semantic_dedup_kept === undefined
       ? []
       : [
           {
             label: '语义判重后保留',
             value: f.semantic_dedup_kept,
-            fraction: `${f.semantic_dedup_kept} / ${clusterKept}`,
+            fraction: `${f.semantic_dedup_kept} / ${dedupInput}`,
             rate: f.semantic_dedup_keep_rate ?? null,
             rateLabel: '判重保留率',
           },
@@ -171,7 +172,9 @@ export default function FunnelChart({ funnel }: { funnel: JudgeFunnel }) {
         })}
       </svg>
       <small className="ui-num" style={{ color: 'var(--ink-muted)', fontSize: 12 }}>
-        {`Judge 通过率（按合并候选）${percent(funnel.judge_pass_rate)} · 最终生产保留率 ${percent(funnel.final_keep_rate)}（${funnel.final}/${funnel.raw}）`}
+        {funnel.stage1_merged !== undefined &&
+          `一阶段聚类保留率 ${percent(funnel.stage1_cluster_keep_rate ?? null)}（${funnel.stage1_kept}/${funnel.stage1_merged}） · `}
+        {`Judge 通过率（按${funnel.cluster_before_judge ? '送评候选' : '合并候选'}）${percent(funnel.judge_pass_rate)} · 最终生产保留率 ${percent(funnel.final_keep_rate)}（${funnel.final}/${funnel.raw}）`}
       </small>
     </div>
   )

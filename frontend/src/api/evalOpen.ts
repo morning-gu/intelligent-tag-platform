@@ -168,10 +168,15 @@ export interface QualityMetrics {
 }
 
 /** judge 生产数量漏斗（审计跨片求和后整 run 算比率，None≠0）：
- * raw 原始生成 → merged 合并保留 → verdicts judge 返回 → judge_passed
- * 过滤段通过 → cluster_kept 聚类后保留 → semantic_dedup_kept 语义判重后保留
- * → rank_kept 排序配额保留 → final 目录归属成功。 */
+ * 新流程在 merged 后聚类，cluster_kept 即 Judge 待评分数。
+ * 历史报告缺少顺序标记，在 judge_passed 后聚类。 */
 export interface JudgeFunnel {
+  cluster_before_judge?: boolean
+  stage1_merged?: number
+  stage1_kept?: number
+  stage1_cluster_keep_rate?: number | null
+  judge_input?: number
+  semantic_dedup_input?: number
   raw: number
   merged: number
   verdicts: number
@@ -354,6 +359,7 @@ export interface OpenMovieAudit {
   asset_id: string
   stage?: string | null
   params: {
+    cluster_before_judge?: boolean
     modalities: string[]
     generation_batch: OpenGenerationBatch
     web_memes_enabled: boolean
@@ -368,7 +374,7 @@ export interface OpenMovieAudit {
   web_search: { provider?: string; derived?: SearchAudit; generic?: SearchAudit }
   candidates: { candidate_id: string; tag: string; desc: string; dir_path: string; scenes: string[]
     reason: string; source: CandidateSource; level: 'scene' | 'content' }[]
-  judge: { verdicts?: Record<string, JudgeVerdictRow>; trace?: unknown }
+  judge: { input_ids?: string[]; verdicts?: Record<string, JudgeVerdictRow>; trace?: unknown }
   accepted: (OpenLabelMount & { tag: string; candidate: string; evidence: string[] })[]
   dropped: {
     candidate_id: string
@@ -381,7 +387,7 @@ export interface OpenMovieAudit {
     representative_tag?: string
     cluster_size?: number
   }[]
-  clustering: { algorithm?: string; clusters?: { members: string[]; representative: string; noise: boolean }[] }
+  clustering: { algorithm?: string; clusters?: { members: string[]; size?: number; representative: string; noise: boolean }[] }
   semantic_dedup: unknown
   library: unknown
   directory_paths: Record<string, string>

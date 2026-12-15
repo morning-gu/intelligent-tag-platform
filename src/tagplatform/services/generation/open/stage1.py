@@ -15,7 +15,8 @@ SCENE_REQUEST_LIMIT = 3
 
 
 def run_stage1(spec, client, dirs, batch, modalities, frames, audit):
-    return run_sync(generate_first(spec, client, dirs, batch, modalities, frames, audit))
+    first, _ = run_sync(generate_first(spec, client, dirs, batch, modalities, frames, audit))
+    return first
 
 
 async def generate_first(spec, client, dirs, batch, modalities, frames, audit, on_group=None):
@@ -44,30 +45,31 @@ async def generate_first(spec, client, dirs, batch, modalities, frames, audit, o
 
     async def merge_column(j, column):
         proposals = await join(*column)
-        first, merges = _merge(task, zip(scenes, proposals, strict=True))
+        first, merges, samples = _merge(task, zip(scenes, proposals, strict=True))
         if on_group:
             on_group(j, groups[j], first)
-        return first, merges
+        return first, merges, samples
 
     columns = await join(*(merge_column(j, col) for j, col in enumerate(columns)))
 
     def order(cid):
         return tuple(map(int, cid.split("-")[1:]))
 
-    result = sorted((c for rows, _ in columns for c in rows), key=lambda c: order(c.candidate_id))
+    result = sorted((c for rows, _, _ in columns for c in rows), key=lambda c: order(c.candidate_id))
     audit.update(
         raw_items=sum(r["items"] for r in audit.get("requests", [])),
         merged_items=len(result),
-        merges=sorted((m for _, ms in columns for m in ms), key=lambda m: order(m["kept"])),
+        merges=sorted((m for _, ms, _ in columns for m in ms), key=lambda m: order(m["kept"])),
         elapsed_s=perf_counter() - start,
     )
-    return result
+    return result, [cid for _, _, samples in columns for cid in samples]
 
 
 def _merge(task, chunks):
     audit = task.audit
     unique = {}
     members = defaultdict(list)
+    samples = []
     slots = defaultdict(set)
     for scenes, proposals in chunks:
         valid = {s.scene_id for s in scenes}
@@ -84,6 +86,8 @@ def _merge(task, chunks):
             key = (d.dir_id, row.tag)
             reason = f"{sid}：{row.reason}" if row.reason else ""
             members[key].append(cid)
+            # 每条有效逐场记录直接贡献一个样本，只引用同目录同名候选的首个 ID。
+            samples.append(members[key][0])
             if prev := unique.get(key):
                 unique[key] = replace(
                     prev,
@@ -105,4 +109,4 @@ def _merge(task, chunks):
                     "scene",
                 )
     merges = [dict(kept=ids[0], members=ids) for ids in members.values() if len(ids) > 1]
-    return list(unique.values()), merges
+    return list(unique.values()), merges, samples

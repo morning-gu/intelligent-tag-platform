@@ -64,12 +64,20 @@ export function OpenGenerationAudit({
   const candidateById = new Map(audit.candidates.map((c) => [c.candidate_id, c]))
   const final = new Map(audit.accepted.map((a) => [a.candidate_id, a]))
   const drops = new Map(audit.dropped.map((d) => [d.candidate_id, d]))
+  const before = audit.params.cluster_before_judge
+  const clusters = new Map<string, { representative: string; size: number; noise: boolean }>()
+  for (const group of audit.clustering.clusters ?? []) {
+    const size = group.size ?? group.members.length
+    for (const id of group.members) {
+      if ((clusters.get(id)?.size ?? 0) < size) clusters.set(id, { ...group, size })
+    }
+  }
   const rows = audit.candidates.map((c) => ({
     ...c,
     verdict: audit.judge.verdicts?.[c.candidate_id],
     mount: final.get(c.candidate_id),
     drop: drops.get(c.candidate_id),
-    cluster: audit.clustering.clusters?.find((g) => g.members.includes(c.candidate_id)),
+    cluster: clusters.get(c.candidate_id),
   }))
   const formatDropFate = (row: (typeof rows)[number]) => {
     const drop = row.drop
@@ -77,7 +85,7 @@ export function OpenGenerationAudit({
     const keptTag = drop.kept_tag ?? (drop.kept ? candidateById.get(drop.kept)?.tag : undefined)
     if (keptTag) return `${drop.why}（并入「${keptTag}」）`
     if (drop.stage === 'clustering') {
-      const size = drop.cluster_size ?? row.cluster?.members.length
+      const size = drop.cluster_size ?? row.cluster?.size
       const repId = drop.representative ?? row.cluster?.representative
       const repTag = drop.representative_tag ?? (repId ? candidateById.get(repId)?.tag : undefined)
       if ((repId && repId !== row.candidate_id) || drop.why === '非簇代表') {
@@ -95,8 +103,11 @@ export function OpenGenerationAudit({
     ['逐场请求与合并', audit.stage1],
     ['全片请求与参考', audit.stage2],
     ['搜索记录与目录绑定', audit.web_search],
+    ['一阶段聚类', before ? audit.clustering : undefined],
+    ['送评候选 ID', audit.judge.input_ids],
     ['生产评分原始响应', audit.judge.trace],
-    ['聚类与判重', { clustering: audit.clustering, semantic_dedup: audit.semantic_dedup }],
+    ['一阶段聚类', before ? undefined : audit.clustering],
+    ['语义判重', audit.semantic_dedup],
     ['库词对齐', audit.library],
     ['淘汰明细', audit.dropped],
     ['生成耗时与请求', audit.timing],
@@ -110,7 +121,9 @@ export function OpenGenerationAudit({
         <Alert
           type="info"
           showIcon
-          title="生成阶段已完成，正在进行生产评分（Judge），完成后将自动更新最终去向"
+          title={before
+            ? `聚类已完成，正在对 ${audit.judge.input_ids?.length} 个候选进行生产评分（Judge）`
+            : '生成阶段已完成，正在进行生产评分（Judge），完成后将自动更新最终去向'}
         />
       )}
       <Descriptions
@@ -235,7 +248,7 @@ export function OpenGenerationAudit({
                 const target = r.mount.target_type === 'scene' ? r.mount.target_id : '全片'
                 const clusterHint =
                   r.source === 'stage1' && r.mount.target_type === 'content' && r.cluster
-                    ? ` · 簇内 ${r.cluster.members.length} 个样本`
+                    ? ` · 簇内 ${r.cluster.size} 个样本`
                     : ''
                 return (
                   <Tag color="green">
@@ -246,6 +259,9 @@ export function OpenGenerationAudit({
               }
               if (!r.drop && audit.stage === 'judging') {
                 return <Tag color="processing">待评分</Tag>
+              }
+              if (before && r.drop?.stage === 'clustering') {
+                return <>未送评 · {formatDropFate(r)}</>
               }
               return formatDropFate(r)
             },
@@ -271,8 +287,8 @@ export function OpenGenerationAudit({
                   label: '聚类',
                   children: r.cluster
                     ? r.cluster.noise
-                      ? `噪声（簇内 ${r.cluster.members.length} 个样本）`
-                      : `簇内 ${r.cluster.members.length} 个样本${
+                      ? `噪声（簇内 ${r.cluster.size} 个样本）`
+                      : `簇内 ${r.cluster.size} 个样本${
                           candidateById.get(r.cluster.representative)?.tag
                             ? ` · 代表「${candidateById.get(r.cluster.representative)?.tag}」`
                             : ''

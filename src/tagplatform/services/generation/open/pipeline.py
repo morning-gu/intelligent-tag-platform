@@ -113,6 +113,7 @@ async def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, o
     active = settings.mtg_modality_set
     weights = content_weights(settings)
     audit.params.update(
+        cluster_before_judge=True,
         concurrency=scheduler().limit,
         modalities=sorted(active),
         frames_per_scene=settings.mtg_frames_per_scene,
@@ -156,15 +157,34 @@ async def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, o
     web = WebSearch(spec, settings, llm, dirs)
     audit.web_search = web.audit
     args = (spec, llm, dirs, batch, active, frames)
-    first, second, memes = await _sources(args, settings, embedder, audit, web)
+    first, samples, second, memes = await _sources(args, settings, embedder, audit, web)
     check_cancelled()
-    rows = first + second + memes
-    audit.candidates = [asdict(c) for c in rows]
-    if rows and on_candidates_ready is not None:
-        on_candidates_ready()
-    verdicts = await async_stage(
-        "judge", judge_async, spec, judge, rows, material, weights, audit.judge
+    audit.candidates = [asdict(c) for c in first + second + memes]
+    scheduler().describe(stage="clustering")
+    representatives, cache = await asyncio.to_thread(
+        timed_stage,
+        "clustering",
+        select_representatives,
+        first,
+        samples,
+        embedder,
+        audit.scenes,
+        len(dirs),
+        audit.clustering,
+        audit.dropped,
+        clusterer,
     )
+    del samples
+    check_cancelled()
+    rows = representatives + second + memes
+    audit.judge["input_ids"] = [c.candidate_id for c in rows]
+    verdicts = {}
+    if rows:
+        if on_candidates_ready is not None:
+            on_candidates_ready()
+        verdicts = await async_stage(
+            "judge", judge_async, spec, judge, rows, material, weights, audit.judge
+        )
     common, private = [], []
     for c in rows:
         v = verdicts.get(c.candidate_id)
@@ -180,25 +200,12 @@ async def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, o
             )
         else:
             (private if c.is_derived_meme else common).append(c)
-    scheduler().describe(stage="clustering")
-    eligible, cache = await asyncio.to_thread(
-        timed_stage,
-        "clustering",
-        select_representatives,
-        common,
-        embedder,
-        audit.scenes,
-        len(dirs),
-        audit.clustering,
-        audit.dropped,
-        clusterer,
-    )
     unique = await async_stage(
         "semantic_dedup",
         deduplicate_async,
         spec,
         judge,
-        eligible,
+        common,
         verdicts,
         audit.semantic_dedup,
         audit.dropped,
@@ -256,14 +263,14 @@ async def _sources(args, settings, embedder, audit, web):
 
     async def generate():
         try:
-            first = await async_stage("stage1", generate_first, *args, audit.stage1, ready)
+            first, samples = await async_stage("stage1", generate_first, *args, audit.stage1, ready)
         finally:
             groups = await join(*(second[j] for j in sorted(second)))
         result = combine(groups, audit.stage2, spec, started or perf_counter())
         if started and (timing := current_timing()) is not None:
             audit.stage2["elapsed_s"] = finished - started
             timing["stages_ms"]["stage2"] = round((finished - started) * 1000)
-        return first, result
+        return first, samples, result
 
-    memes, (first, full), _ = await join(web.collect_async(audit.dropped), generate(), refs)
-    return first, full, memes
+    memes, (first, samples, full), _ = await join(web.collect_async(audit.dropped), generate(), refs)
+    return first, samples, full, memes

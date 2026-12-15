@@ -52,17 +52,19 @@ def make_spec(film, quota=10):
 )
 def test_representatives(method):
     rows = [candidate(str(i), str(i), "stage1", "scene") for i in range(6)]
-    rows.append(candidate("film", "全片", "stage2"))
+    samples = [r.candidate_id for r in rows]
     audit, dropped = {}, []
     vectors = SimpleNamespace(embed=lambda names, role: [[1, 0]] * 3 + [[0, 1]] * 3)
-    selected, cache = clustering.select_representatives(rows, vectors, 6, 1, audit, dropped, method)
-    assert [r.candidate_id for r in selected] == ["0", "3", "film"]
+    selected, cache = clustering.select_representatives(
+        rows, samples, vectors, 6, 1, audit, dropped, method
+    )
+    assert [r.candidate_id for r in selected] == ["0", "3"]
     assert len(cache) == 6 and len(dropped) == 4
     assert all(d["cluster_size"] == 3 and d["representative_tag"] in {"0", "3"} for d in dropped)
     selected, _ = clustering.select_representatives(
-        rows[:2] + rows[-1:], MockEmbedder(), 6, 1, audit, dropped, method
+        rows[:2], samples[:2], MockEmbedder(), 6, 1, audit, dropped, method
     )
-    assert selected == rows[-1:]
+    assert selected == []
     if method is clustering.hdbscan_cosine:
         assert len(audit["clusters"]) == 2 and all(c["noise"] for c in audit["clusters"])
 
@@ -74,7 +76,6 @@ def test_representatives(method):
 def test_cluster_uses_scene_occurrences_and_returns_unique_candidates(method):
     frequent = replace(candidate("a", "科幻", "stage1", "scene"), scenes=("s1", "s2", "s3"))
     rare = replace(candidate("b", "军事", "stage1", "scene"), scenes=("s1", "s2"))
-    film = candidate("c", "科幻", "stage2")
     audit, dropped = {}, []
 
     def embed(names, role):
@@ -82,14 +83,15 @@ def test_cluster_uses_scene_occurrences_and_returns_unique_candidates(method):
         return [[1, 0], [0, 1]]
 
     selected, _ = clustering.select_representatives(
-        [frequent, rare, film], SimpleNamespace(embed=embed), 3, 5, audit, dropped, method
+        [frequent, rare], ["a", "b", "a", "b", "a"],
+        SimpleNamespace(embed=embed), 3, 5, audit, dropped, method
     )
-    assert selected == [frequent, film]
+    assert selected == [frequent]
     assert [d["candidate_id"] for d in dropped] == ["b"]
     assert audit["input"] == 5 and audit["candidate_count"] == 2
     group = next(g for g in audit["clusters"] if g["representative"] == "a")
-    assert group["members"] == ["a"] * 3
-    assert group["scene_ids"] == ["s1", "s2", "s3"]
+    assert group["members"] == ["a"] and group["size"] == 3
+    assert "scene_ids" not in group
 
 
 def test_replacement_and_limits(content_fixture):
@@ -131,6 +133,45 @@ def test_replacement_and_limits(content_fixture):
     assert output[2].candidate_description == "词义"
     assert audit.library["truncated"] == ["c"]
     assert audit.dropped[-1]["kept"] == "a"
+
+
+@pytest.mark.parametrize("small", [False, True])
+def test_stage2_sees_all_merged_tags_but_judge_never_backfills(tmp_path, content_fixture, small):
+    spec = make_spec(content_fixture)
+    cfg = Settings(use_mock_llm=True, open_library_enabled=False, mtg_modalities="script")
+    calls = []
+
+    class Model(MockLLMClient):
+        def complete(self, messages, run_id):
+            response = super().complete(messages, run_id)
+            if ":stage1:" in run_id:
+                tags = json.loads(response.content)["tags"]
+                # 重复的同场同名记录不贡献样本。
+                tags = [t for t in tags if not small or t["tag"] == "情感张力"]
+                response.content = json.dumps({"tags": [tags[0], *tags]})
+            elif ":stage2:" in run_id:
+                context = messages[-1]["content"]
+                assert context.count("情感张力（来源场景：") == 1
+                assert "、second）" in context
+                assert ("人物冲突（来源场景：" in context) == (not small)
+                response.content = '{"tags":[]}'
+            elif ":judge:" in run_id:
+                data = json.loads(response.content)
+                calls.extend(r["tag"] for r in data["reviews"])
+                for review in data["reviews"]:
+                    review["relevance"]["score"] = 1
+                response.content = json.dumps(data)
+            return response
+
+    assert pipeline.run_open_generation(
+        spec, Model(), MockEmbedder(), settings=cfg, report_dir=tmp_path
+    ) == []
+    audit = json.loads((tmp_path / "asset.json").read_text(encoding="utf8"))
+    assert audit["clustering"]["input"] == (2 if small else 6)
+    assert len(calls) == len(audit["judge"]["input_ids"]) == (0 if small else 1)
+    assert [d["stage"] for d in audit["dropped"]] == (
+        ["clustering"] if small else ["clustering", "clustering", "judge"]
+    )
 
 
 def test_judge_mount_and_blind_review(tmp_path, content_fixture, monkeypatch):
@@ -275,11 +316,17 @@ def test_pre_judge_checkpoint_publishes_candidates_and_keeps_usage_idempotent(
     assert callbacks and callbacks[0] == len(checkpoint_snapshot["candidates"])
     assert checkpoint_snapshot["stage"] == "judging"
     assert checkpoint_snapshot["candidates"]
-    assert checkpoint_snapshot["judge"] == {}
+    submitted = checkpoint_snapshot["judge"]["input_ids"]
+    assert len(submitted) == 2
+    assert checkpoint_snapshot["clustering"]["input"] == 6
+    assert checkpoint_snapshot["clustering"]["clusters"][0]["size"] == 6
+    assert {d["candidate_id"] for d in checkpoint_snapshot["dropped"]} == {
+        c["candidate_id"] for c in checkpoint_snapshot["candidates"]
+    } - set(submitted)
 
     final_audit = json.loads((tmp_path / f"{spec.asset_id}.json").read_text(encoding="utf-8"))
     assert final_audit["stage"] is None
-    assert final_audit["judge"]["verdicts"]
+    assert list(final_audit["judge"]["verdicts"]) == submitted
     expected_calls = sum(
         block.get("usage", {}).get("calls", 0)
         for block in (
