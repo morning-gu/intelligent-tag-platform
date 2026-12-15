@@ -298,7 +298,7 @@ def test_defaults_scorer_legacy():
 def test_partial_scorer_keys():
     cfg = resolve_eval_config(_settings(), {
         "scorer": "v5", "relevance_batch": 50,
-        "scorer_evi_weights": "0.4,0.4,0.2"})
+        "scorer_evi_weights": "0.4,0.4,0"})
     assert cfg.scorer == "v5" and cfg.relevance_batch == 50
     assert abs(cfg.scorer_evi_weights[0] - 0.5) < 1e-9  # 0.4/0.8 归一
 
