@@ -20,9 +20,9 @@
 - `get_run_movie_detail` 单片明细（摘要行展开懒加载三表）
 - `get_run_movie_raw_file` 单片 LLM 原始输出下载（llm_raw/{tt}.json，
                          三重守卫 404；不进 raw_results、不进 API 载荷）
-- `get_closed_config_defaults` 起跑配置缺省值（15 键 flat，与起跑解析
+- `get_closed_config_defaults` 起跑配置缺省值（18 键 flat，与起跑解析
                          同源 resolve_eval_config，closed-run-config
-                         Task 5）
+                         Task 5；scorer 组三键 closed-scorer phase1/2）
 - `get_run_config`       run 起跑生效配置回读（meta.config 原样；老 run/
                          缺失/截断/非 dict → null 不 500，Task 5）
 
@@ -160,11 +160,12 @@ class RunCreatedOut(BaseModel):
 
 class ClosedConfigDefaultsOut(BaseModel):
     """评测起跑配置缺省值（closed-run-config 2026-12，per-run 配置 Task 5）：
-    15 键 flat，键名与起跑请求的三分组字段一致（recall_mode 等见
-    run_config 模块 docstring 的 partial 键契约）；值为
-    `resolve_eval_config(settings, None)` 的评测缺省形态——enabled=False
-    （D1：不回落 settings 开关）、sf/gate/max_tags 取常量；三组权重为
-    归一化最短十进制串（"0.2,0.5,0.3" 款式）。"""
+    18 键 flat，键名与起跑请求的分组字段一致（recall_mode 等见
+    run_config 模块 docstring 的 partial 键契约，含 scorer 组三键）；
+    值为 `resolve_eval_config(settings, None)` 的评测缺省形态——
+    enabled=False（D1：不回落 settings 开关）、sf/gate/max_tags 取常量；
+    各组权重为归一化最短十进制串（"0.2,0.5,0.3" 款式）；scorer 组缺省
+    legacy/25/"0.5,0.5,0.0"（closed-scorer phase1/2，视觉腿默认关）。"""
 
     recall_mode: str
     recall_multiplier: int
@@ -181,6 +182,9 @@ class ClosedConfigDefaultsOut(BaseModel):
     weights: str
     variance_tolerance: float
     fusion_j: float
+    scorer: str
+    relevance_batch: int
+    scorer_evi_weights: str
 
 
 class RunConfigOut(BaseModel):
@@ -736,6 +740,7 @@ def create_eval_run(
     recall: BaseModel | None = None,
     ranking: BaseModel | None = None,
     confidence: BaseModel | None = None,
+    scorer: BaseModel | None = None,
     input_modality: str = "plot_dialogue_frame",
 ) -> RunCreatedOut:
     """起跑（错误映射集中处）：输入路径 422（三路径校验，Task 10）→
@@ -746,13 +751,14 @@ def create_eval_run(
     「启动阈值：档位只设置三档」——service.start 落固定档进 meta）。
 
     per-run 起跑配置（closed-run-config Task 5）：`recall` / `ranking` /
-    `confidence` 为请求侧三分组模型（router 透传，组内 extra=forbid 已
-    把关未知键），各自 `model_dump(exclude_none=True)` 按 recall→ranking
-    →confidence 序合并成 flat partial（键集 = run_config 的 partial 契约
-    15 键）→ `resolve_eval_config` 一次定格 resolved 快照传
-    `service.start(config=...)`；非法权重串 ValueError 在此 catch → 400
-    （detail 原文带参数名），校验序在路径 422/dataset 404 之后、
-    service.start 之前（语义校验失败不占 busy 位）。
+    `confidence` / `scorer`（closed-scorer phase1/2）为请求侧分组模型
+    （router 透传，组内 extra=forbid 已把关未知键，scorer 值词表在
+    router 层 Literal 把关），各自 `model_dump(exclude_none=True)` 按
+    recall→ranking→confidence→scorer 序合并成 flat partial（键集 =
+    run_config 的 partial 契约 18 键）→ `resolve_eval_config` 一次定格
+    resolved 快照传 `service.start(config=...)`；非法权重串 ValueError
+    在此 catch → 400（detail 原文带参数名），校验序在路径 422/dataset
+    404 之后、service.start 之前（语义校验失败不占 busy 位）。
 
     input_modality（消融档位，2027-01）：router 层 Literal 三值校验后
     透传 service.start——非法值在 service 起跑校验（400）。"""
@@ -761,7 +767,7 @@ def create_eval_run(
     if not gt_explicit:
         _dataset_or_404(root, dataset_id)
     partial: dict = {}
-    for group in (recall, ranking, confidence):
+    for group in (recall, ranking, confidence, scorer):
         if group is not None:
             partial.update(group.model_dump(exclude_none=True))
     try:
@@ -964,8 +970,8 @@ def get_run_movie_raw_file(settings: Settings, run_id: str,
 
 def get_closed_config_defaults(service) -> ClosedConfigDefaultsOut:
     """评测起跑配置缺省值（closed-run-config Task 5）：`resolve_eval_config(
-    service.settings, None)` 的评测缺省形态逐字段转 15 键 flat（键名同请求
-    字段，enabled 映射自 confidence_enabled）；三组权重经 `_weights_str`
+    service.settings, None)` 的评测缺省形态逐字段转 18 键 flat（键名同请求
+    字段，enabled 映射自 confidence_enabled）；各组权重经 `_weights_str`
     落归一化最短十进制串。起跑表单的缺省值单一来源——与实际起跑解析同
     函数，展示值与生效值不可能漂移。"""
     config = resolve_eval_config(service.settings, None)
@@ -985,6 +991,10 @@ def get_closed_config_defaults(service) -> ClosedConfigDefaultsOut:
         weights=_weights_str(config.confidence_weights),
         variance_tolerance=config.confidence_variance_tolerance,
         fusion_j=config.confidence_fusion_j,
+        # scorer 组（closed-scorer phase1/2 Task 9）：评测缺省常量直读
+        scorer=config.scorer,
+        relevance_batch=config.relevance_batch,
+        scorer_evi_weights=_weights_str(config.scorer_evi_weights),
     )
 
 
