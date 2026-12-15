@@ -116,7 +116,8 @@ def _match(spec, settings, rows, embedder, cache, audit):
         band, similarity = priority(idx)
         t = index[idx]
         matches[c.candidate_id] = AlignmentResult(
-            ("new", "suspect", "duplicate")[band], similarity, t.tag_id, t.name, t.dir_id, band == 2
+            ("new", "suspect", "duplicate")[band], similarity, t.tag_id, t.name, t.dir_id,
+            band == 2 and settings.open_library_replace_enabled,
         )
         if band == 1:
             suspects.append(c)

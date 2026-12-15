@@ -32,21 +32,22 @@ def mount(spec, common, private, verdicts, matches, audit):
         target = v.evidence_scene_ids[0] if level == "scene" else spec.asset_id
         key = (c.is_derived_meme, level, target, normalize_key(name))
 
-        def drop(why, kept=None):
+        def drop(why, kept=None, kept_tag=None):
             audit.dropped.append(
                 dict(
-                    candidate_id=cid, tag=c.tag, source=c.source, stage="mount", why=why, kept=kept
+                    candidate_id=cid, tag=c.tag, source=c.source, stage="mount", why=why, kept=kept,
+                    kept_tag=kept_tag,
                 )
             )
 
         if c.is_derived_meme and name in names:
-            drop("与最终通用标签完全同名", names[name])
+            drop("与最终通用标签完全同名", names[name], name)
             return
         existing = positions.get(key) or ids.get(tag_id)
         if existing:
             _, record = existing
             record["members"].append(cid)
-            drop("同一挂载点已有本次产出的相同标签", record["candidate_id"])
+            drop("同一挂载点已有本次产出的相同标签", record["candidate_id"], record["tag"])
             return
         if not c.is_derived_meme:
             if len(output) >= _MAX_CONTENT_TAGS or counts[directory] >= per_dir:

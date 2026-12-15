@@ -133,6 +133,7 @@ def test_replacement_and_limits(content_fixture):
     assert output[2].candidate_description == "词义"
     assert audit.library["truncated"] == ["c"]
     assert audit.dropped[-1]["kept"] == "a"
+    assert audit.dropped[0]["kept_tag"] == "片名梗"
 
 
 @pytest.mark.parametrize("small", [False, True])
@@ -277,6 +278,13 @@ def test_semantic_groups_and_verify(content_fixture):
     audit = {}
     match = align(spec, cfg, Model(), unique, MockEmbedder(), {}, audit)["a"]
     assert match.replace and match.tag_id == "hit"
+
+    cfg.open_library_replace_enabled = False
+    exact = candidate("e", "片名梗", "stage2")
+    marked = align(spec, cfg, Model(), [*unique, exact], MockEmbedder(), {}, audit)
+    assert marked["a"].band == "suspect" and marked["e"].band == "duplicate"
+    assert not any(m.replace for m in marked.values()) and not audit["replacements"]
+
     from tagplatform.services.eval.open_service import _judge_references
 
     refs = _judge_references(
