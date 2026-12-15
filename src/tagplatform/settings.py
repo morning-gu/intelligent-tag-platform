@@ -359,6 +359,11 @@ class Settings(BaseSettings):
     baidu_search_api_key: str = Field(default="", repr=False)
     # 博查开放平台 API Key（Web Search 和 AI Search 共用）。
     bocha_search_api_key: str = Field(default="", repr=False)
+    # 联网搜索站点限定（include）：多域以 | 或 , 分隔（如 1905.com|baike.baidu.com）。
+    # 博查透传 include 字符串；百度 provider 按同一分隔符拆成 sites 列表。
+    # 注意供应商索引差异：博查索引无 baidu.com 系页面，限定百度域会零命中。
+    # 空串 = 不限定（默认，行为与未配置时一致）
+    search_include_sites: str = ""
     # 企业内网 HTTP 代理地址（如 http://proxyhk.huawei.com:8080）。
     # 代理拦截 TLS 时需配合 http_verify_ssl=False；空串 = 直连
     http_proxy: str = ""

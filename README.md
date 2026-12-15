@@ -135,6 +135,7 @@ unit、nginx 站点配置与 `requirements.lock` 均在 `deploy/` 下）。
 | `TAGPLT_OPEN_EVAL_REVIEW_MODEL`        | 空                      | 开放评测独立评审模型名；留空时回落 `TAGPLT_LLM_MODEL`                                                                             |
 | `TAGPLT_BAIDU_SEARCH_API_KEY`          | 空                      | 百度千帆联网搜索 API Key（`bce-v3/AK/SK`，作 Bearer token）；空 = 该供应商不可用                                                  |
 | `TAGPLT_BOCHA_SEARCH_API_KEY`          | 空                      | 博查开放平台 API Key（Web Search 与 AI Search 共用）；空 = 该供应商不可用                                                           |
+| `TAGPLT_SEARCH_INCLUDE_SITES`          | 空                      | 联网搜索站点限定（多域 `\|` 或 `,` 分隔，如 `1905.com\|baike.sogou.com`）：博查透传 `include` 字符串、百度拆 `sites` 列表；博查索引无 baidu.com 系页面，限定百度域零命中；空 = 不限定 |
 | `TAGPLT_HTTP_PROXY`                    | 空                      | 联网搜索与工具调用统一 HTTP 代理；空 = 直连                                                                                         |
 | `TAGPLT_HTTP_VERIFY_SSL`               | `true`                | HTTP SSL 证书校验；企业内网代理拦截 TLS 时设 `false`，外网保持 `true`                                                           |
 | `TAGPLT_HTTP_TIMEOUT`                  | `15`                  | 联网搜索单请求超时秒数                                                                                                              |

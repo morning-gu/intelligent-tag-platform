@@ -13,6 +13,55 @@ from tagplatform.capabilities.tools import (
 from tagplatform.settings import Settings
 
 
+# ---------- web_search 统一入口：include 站点限定透传（零网络） ----------
+
+def test_web_search_include_splits_for_baidu_and_bocha():
+    """v5 include 透传：博查收 include 字符串（| 归一），百度收 sites 列表。
+
+    web_search 把同一份站点限定按两家各自认的键同时传入——工具只取自己
+    的键，本层无须感知 provider。
+    """
+    bocha_bodies = []
+    baidu_bodies = []
+
+    def bocha_transport(url, headers, body):
+        bocha_bodies.append(json.loads(body))
+        return 200, json.dumps({"code": 200, "data": {"webPages": {
+            "value": [{"name": "t", "url": "https://e.test/a", "summary": "s"}]}}})
+
+    def baidu_transport(url, headers, body):
+        baidu_bodies.append(json.loads(body))
+        return 200, json.dumps({"references": []})
+
+    from tagplatform.capabilities.tools.search import web_search
+    from tagplatform.capabilities.tools.baidu_search import BaiduSearchTool
+    from tagplatform.capabilities.tools.bocha_search import BochaSearchTool
+
+    hits, error = web_search(
+        BochaSearchTool("fake-key", transport=bocha_transport), "教父",
+        max_results=6, include="1905.com, doc88.com")
+    assert error == ""
+    assert len(hits) == 1
+    assert bocha_bodies[0]["include"] == "1905.com|doc88.com"
+    assert "sites" not in bocha_bodies[0]
+
+    web_search(
+        BaiduSearchTool("fake-key", transport=baidu_transport), "教父",
+        max_results=6, include="1905.com|doc88.com")
+    assert baidu_bodies[0]["search_filter"] == {
+        "match": {"site": ["1905.com", "doc88.com"]}}
+
+    # 空串 = 两家都不带限定键
+    bocha_bodies.clear()
+    baidu_bodies.clear()
+    web_search(BochaSearchTool("fake-key", transport=bocha_transport), "教父",
+               max_results=6, include="")
+    web_search(BaiduSearchTool("fake-key", transport=baidu_transport), "教父",
+               max_results=6, include=" , ")
+    assert "include" not in bocha_bodies[0]
+    assert "search_filter" not in baidu_bodies[0]
+
+
 # ---------- BaiduSearchTool：transport 注入路径（零网络） ----------
 
 def _fake_transport_success(url, headers, body):
