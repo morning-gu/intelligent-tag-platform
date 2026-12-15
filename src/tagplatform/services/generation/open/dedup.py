@@ -6,10 +6,10 @@ from tagplatform.capabilities.prompts.open_generation import SEMANTIC_DEDUP_PROM
 from tagplatform.services.content.rendering import messages
 from tagplatform.services.tags.open_scoring import normalize_key
 
+from tagplatform.capabilities.llm.response_json import payload
 from tagplatform.capabilities.llm.scheduling import run_sync
 
 from .calls import request_text
-from .parse import payload
 
 
 def deduplicate(*args, **kwargs):

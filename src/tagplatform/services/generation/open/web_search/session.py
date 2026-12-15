@@ -7,6 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from tagplatform.capabilities.llm.response_json import payload
 from tagplatform.capabilities.llm.scheduling import check_cancelled
 from tagplatform.capabilities.prompts.open_generation import (
     WEB_SEARCH_ACTION_RETRY_HINT,
@@ -70,7 +71,7 @@ class Submission:
 
 
 def decode(raw, stage, remaining):
-    body = json.loads(raw)
+    body = payload(raw)
     if not isinstance(body, dict):
         raise ValueError("动作须为单个对象")
     if set(body) == {"tags"} and isinstance(body["tags"], list):
@@ -81,7 +82,7 @@ def decode(raw, stage, remaining):
                 continue
             if stage == "web_generic" and (not item.desc or not item.reason):
                 continue
-            level = "scene" if stage == "web_derived" and row.get("level") == "scene" else "content"
+            level = "scene" if stage == "web_derived" and clean(row.get("level")) == "scene" else "content"
             result.append(Submission(f"{stage}-{index}", item, level))
         return result[:6]
     if not remaining:

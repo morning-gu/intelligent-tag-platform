@@ -44,12 +44,12 @@ async def discover(session, dirs):
             OpenCandidate(
                 draft.candidate_id,
                 draft.proposal.tag,
-                proposal.desc,
+                proposal.desc or draft.proposal.desc,
                 d.dir_id,
                 d.dir_path,
                 d.description,
                 (),
-                proposal.reason,
+                proposal.reason or draft.proposal.reason,
                 "web_generic",
                 "content",
             )

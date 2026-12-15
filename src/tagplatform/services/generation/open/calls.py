@@ -15,7 +15,7 @@ class GenerationRequestError(RuntimeError):
     """已完成请求级重试，避免整片重放。"""
 
 
-async def request_text(spec, client, stage, messages, audit, *, batch=1, attempt=0):
+async def _request(spec, client, stage, messages, audit, *, batch=1, attempt=0):
     base = f"{spec.run_id}:{stage}:{batch}"
     rid = f"{base}:{attempt}"
     response = await scheduler().complete(
@@ -26,6 +26,11 @@ async def request_text(spec, client, stage, messages, audit, *, batch=1, attempt
     if not response.ok:
         error = GenerationRequestError if stage in ("stage1", "stage2") else RuntimeError
         raise error(f"{stage} 请求失败：{response.raw}")
+    return rid, response
+
+
+async def request_text(spec, client, stage, messages, audit, *, batch=1, attempt=0):
+    rid, response = await _request(spec, client, stage, messages, audit, batch=batch, attempt=attempt)
     if spec.prompt_samples is not None:
         spec.prompt_samples.capture(stage, client, messages, rid, response)
     return response.content or ""
@@ -57,8 +62,9 @@ class GenerationPass:
         start = perf_counter()
         for attempt in range(2):
             messages = request(self.system, parts, dirs, context)
-            raw = await request_text(self.spec, self.client, self.stage, messages, self.audit,
-                                     batch=number, attempt=attempt)
+            rid, response = await _request(self.spec, self.client, self.stage, messages, self.audit,
+                                           batch=number, attempt=attempt)
+            raw = response.content or ""
             record.update(elapsed_s=perf_counter() - start, raw=raw)
             try:
                 rows = parse_unified_tags(raw)
@@ -68,6 +74,8 @@ class GenerationPass:
                     raise GenerationRequestError(str(exc)) from exc
                 record["retry"] = {"reason": str(exc), "original": raw}
                 context.append(GENERATION_RETRY_HINT)
+        if self.spec.prompt_samples is not None:
+            self.spec.prompt_samples.capture(self.stage, self.client, messages, rid, response)
         record["items"] = len(rows)
         result = []
         for offset, row in enumerate(rows):

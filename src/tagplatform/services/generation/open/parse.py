@@ -1,26 +1,15 @@
 """面向模型的统一生成协议。模型的额外字段不会写入领域记录。"""
 
-import json
 import re
 from dataclasses import dataclass
+
+from tagplatform.capabilities.llm.response_json import payload
 
 from .types import DirectoryItem
 
 
 def clean(value):
     return value.strip() if isinstance(value, str) else ""
-
-
-def payload(raw):
-    decoder = json.JSONDecoder()
-    for match in re.finditer(r"[\[{]", raw):
-        try:
-            obj, _ = decoder.raw_decode(raw, match.start())
-        except ValueError:
-            continue
-        if isinstance(obj, (list, dict)):
-            return obj
-    raise ValueError("响应缺少完整 JSON 对象")
 
 
 def _path(value):
@@ -56,6 +45,6 @@ class Proposal:
 def parse_unified_tags(raw):
     data = payload(raw)
     rows = data.get("tags") if isinstance(data, dict) else data
-    if not isinstance(rows, list):
+    if not isinstance(rows, list) or (rows and not any(isinstance(row, dict) for row in rows)):
         raise ValueError("生成结果须包含 tags 列表")
     return [item for row in rows if (item := Proposal.read(row)) is not None]

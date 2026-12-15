@@ -26,7 +26,7 @@ def test_parallel_search_and_conflicts(monkeypatch, content_fixture):
             if "绑定任务" in system:
                 assert "secret" not in str(messages)
                 return response(
-                    tags=[dict(tag="A", dir="目录", desc="新释义", scenes=[], reason="理由")]
+                    tags=[dict(tag="A", dir="目录", desc="", scenes=[], reason="")]
                 )
             n = len(messages) // 2 - 1
             if not n:
@@ -55,6 +55,7 @@ def test_parallel_search_and_conflicts(monkeypatch, content_fixture):
         rows = job.collect(dropped)
     assert len(calls) == 10
     assert [(c.tag, c.level) for c in rows] == [("A", "content"), ("a", "content"), ("A!", "scene")]
+    assert (rows[0].desc, rows[0].reason) == ("词", "理由")
     assert dropped[0]["kept"] == rows[0].candidate_id
     assert "web_derived" in timing["stages_ms"] and "web_generic" in timing["stages_ms"]
     assert any(c["stage"] == "web_derived" for c in timing["model_calls"])
@@ -64,7 +65,7 @@ def test_parallel_search_and_conflicts(monkeypatch, content_fixture):
 
 
 def response(**kwargs):
-    return LLMResponse(json.dumps(kwargs), {}, {}, True)
+    return LLMResponse(f"```json\n{json.dumps(kwargs)}\n```", {}, {}, True)
 
 
 def start(film, timeout=5):

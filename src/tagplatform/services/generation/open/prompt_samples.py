@@ -30,7 +30,6 @@ class PromptSampleBatch:
         with _WRITE_LOCK:
             if stage in self._captured:
                 return
-            self._captured.add(stage)
             try:
                 example = {
                     "run_id": run_id,
@@ -49,6 +48,7 @@ class PromptSampleBatch:
                         (staging / name).write_text(value, encoding="utf-8", newline="")
                     for name in files:
                         (staging / name).replace(self._directory / name)
+                self._captured.add(stage)
             except (OSError, TypeError, ValueError) as exc:
                 logger.warning("生产提示词样本写入失败 stage=%s run=%s: %s", stage, run_id, exc)
 

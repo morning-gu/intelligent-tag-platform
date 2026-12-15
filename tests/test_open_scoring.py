@@ -73,6 +73,13 @@ def test_invalid_score(bad):
     assert not parse(review(values=(bad, 4, 4)))
 
 
+def test_wrapped_review_requires_one_complete_object():
+    raw = json.dumps({"reviews": [review(values=(4.0, 3, 2))]})
+    assert parse_reviews(f"评分如下：```json{raw}```", [ITEM], IDS)["internal"].score_pass
+    for broken in (raw[:-1], raw + raw, None):
+        assert not parse_reviews(broken, [ITEM], IDS)
+
+
 def test_missing_definition():
     item = ScoringItem("id", ITEM.tag, "", "content", None, None)
     for score in [1, 2, 3, 4, 5]:

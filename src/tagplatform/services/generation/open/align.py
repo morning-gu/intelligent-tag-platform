@@ -15,11 +15,11 @@ from tagplatform.services.content.rendering import messages
 from tagplatform.services.tags.library import library_index
 from tagplatform.services.tags.open_scoring import batch_by_unique_tag, normalize_key
 
+from tagplatform.capabilities.llm.response_json import payload
 from tagplatform.capabilities.llm.scheduling import join, run_sync
 
 from .calls import request_text
 from .clustering import embed_missing
-from .parse import payload
 from .types import AlignmentResult
 
 

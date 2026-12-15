@@ -63,10 +63,11 @@ def test_batches(scenes, dirs, content_fixture):
 
 
 def test_bad_shape_retries_only_current_batch(content_fixture):
+    from unittest.mock import Mock
     from tagplatform.capabilities.prompts.open_generation import GENERATION_RETRY_HINT
     from tagplatform.services.generation.open.types import DirectoryItem
 
-    replies = iter(['{"tags":[]}', "{}", '{"tags":[{"tag":"片名","dir":"乙","scenes":["s"]}]}'])
+    replies = iter(['{"tags":[]}', "{}", '根据场景[1]输出：{"tags":[{"tag":"片名","dir":"乙","scenes":["s"]}]}'])
     calls = []
 
     class Gateway:
@@ -76,6 +77,7 @@ def test_bad_shape_retries_only_current_batch(content_fixture):
 
     content_fixture.content.scenes[0].scene_id = "s"
     spec = GenerationSpec("t", "a", content_fixture, GenerationPolicy(), "", "r")
+    spec.prompt_samples = Mock()
     dirs = [DirectoryItem(x, x, x, "") for x in "甲乙"]
     audit = {}
     first = run_stage1(spec, Gateway(), dirs, OpenGenerationBatch(1, 1), {"script"}, {}, audit)
@@ -83,6 +85,7 @@ def test_bad_shape_retries_only_current_batch(content_fixture):
     assert calls[2].startswith(calls[1]) and GENERATION_RETRY_HINT in calls[2]
     assert audit["requests"][1]["retry"]["original"] == "{}"
     assert first[0].candidate_id == "stage1-2-0"
+    assert [c.args[3] for c in spec.prompt_samples.capture.call_args_list] == ["r:stage1:1:0", "r:stage1:2:1"]
 
 
 def test_62_requests_fill_eight_slots_and_advance_ready_directory(content_fixture):

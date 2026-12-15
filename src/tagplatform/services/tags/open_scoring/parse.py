@@ -1,6 +1,5 @@
 """模型只提供评分事实。内部身份、权重、证据和放行结论由程序确定。"""
 
-import json
 from collections import defaultdict
 from typing import Annotated
 
@@ -13,6 +12,7 @@ from pydantic import (
     field_validator,
 )
 
+from tagplatform.capabilities.llm.response_json import payload
 from tagplatform.services.tags.value_scoring import (
     VALUE_DIRECTIONS,
     aggregate_value_score,
@@ -37,9 +37,8 @@ class Axis(BaseModel):
         return int(value) if type(value) is float and value.is_integer() else value
 
 
-class Direction(BaseModel):
+class Direction(Axis):
     score: Score
-    reason: Text
 
 
 class Rating(BaseModel):
@@ -86,10 +85,7 @@ def parse_reviews(raw, items, known_ids, weights=None):
 def parse_batch(raw, items, known_ids, weights):
     """返回有效判决及逐项诊断。合法空数组和整包协议错误分开处理。"""
     try:
-        text = raw.strip()
-        if text.startswith("```"):
-            text = text.split("\n", 1)[-1].removesuffix("```").strip()
-        rows = json.loads(text)["reviews"]
+        rows = payload(raw)["reviews"]
         if not isinstance(rows, list):
             raise TypeError
     except (ValueError, KeyError, TypeError):
