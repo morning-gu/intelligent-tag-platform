@@ -19,6 +19,12 @@ Task 3 追加（材料渲染 + 多目录候选块，spec §3.3/§3.4、拍板 §
   render_candidate_block 完全同款（单目录入参逐字节相等为门）；
 - visual_frame_parts：帧预算三档（正=时长降序前 N 中帧 / 0=空 / 负=
   头中尾三帧）+ 平局稳定排序 + 无帧档门控（拍板 3：帧腿默认关）。
+
+Task 5 追加（MockLLM v5 腿输出，spec §3.5）：五段式 prompt 识别（
+「# 评分标准」+「# 标签列表」双互斥锚，先于 v4 `## 候选标签` 判）→
+平契约 mock 全量打分；分数哈希键 scorer_rel|… / scorer_evi|{leg}|…
+钉住（腿判别经 goal 节 modality_name 词表）、无场景行钳 2、mock 输出
+过 parse_unified_output 尺子（require_scene_ref）与 v4 路径零改动。
 """
 
 import base64
@@ -298,3 +304,180 @@ def test_visual_frame_parts_tie_and_frameless(tmp_path):
     imgs = [p for p in parts if p["type"] == "image_url"]
     assert len(imgs) == 1
     assert _frame_bytes(imgs[0]) == b"s1f3"  # 平局 → 场景序靠前的 scene_001
+
+
+# ---- Task 5: MockLLM v5 腿输出 ----
+
+_V5_MATERIAL = "\n".join([
+    "《示例电影》",
+    "摘要：影片整体剧情摘要",
+    "人物：角色A（主角）",
+    "- scene_001 [0-1000] 两名人物在仓库中争执",
+    "- scene_002 [1000-2000] 角色A独自在雨夜街头徘徊",
+])
+
+
+def _build_v5_prompt(goal, stand, tags, material):
+    """手拼五段式 v5 腿 prompt（Task 6 组装器未成——同形替代品）。
+
+    五槽经 SCORER_TEMPLATE_TEXT 原生 format：goal/stand 直取模板常量
+    （自身无花括号）；tags 槽走 render_multi_dir_candidate_block（Task 3
+    渲染器，Task 6 的同款注入路径——`## 候选标签` 块落在「# 标签列表」
+    节内，v4 标志与 v5 锚同场的现实形态）；format 槽先
+    SCORER_FORMAT_SCENE_REF.format() 空参反转义（T2 实测：format 值不经
+    二次 str.format，双写花括号须先还原成模型实际看到的单花括号）。
+    """
+    from tagplatform.capabilities.prompts.templates import (
+        SCORER_FORMAT_SCENE_REF, SCORER_TEMPLATE_TEXT)
+    from tagplatform.services.generation.closed.tag_block import (
+        render_multi_dir_candidate_block)
+    return SCORER_TEMPLATE_TEXT.format(
+        goal=goal, stand=stand,
+        tags=render_multi_dir_candidate_block(
+            [("情绪-测试", "测试目录",
+              [(tag_id, name, "标签描述", ()) for tag_id, name in tags])]),
+        input=material, format=SCORER_FORMAT_SCENE_REF.format())
+
+
+def _build_relevance_prompt_for_test(tags):
+    from tagplatform.capabilities.prompts.templates import (
+        SCORER_GOAL_RELEVANCE_CONTENT, SCORER_STAND_RELEVANCE)
+    return _build_v5_prompt(SCORER_GOAL_RELEVANCE_CONTENT,
+                            SCORER_STAND_RELEVANCE, tags, _V5_MATERIAL)
+
+
+def _build_evidence_prompt_for_test(tags, modality_name):
+    from tagplatform.capabilities.prompts.templates import (
+        SCORER_GOAL_EVIDENCE_CONTENT, SCORER_STAND_EVIDENCE)
+    return _build_v5_prompt(
+        SCORER_GOAL_EVIDENCE_CONTENT.format(modality_name=modality_name),
+        SCORER_STAND_EVIDENCE, tags, _V5_MATERIAL)
+
+
+def test_mock_scorer_output_full_coverage():
+    """must-score-all：候选全 tag_id 皆元素（无 _SELECT_PROB 跳过）。"""
+    from tagplatform.capabilities.llm.mock import _scorer_output
+    tags = [("101", "happy"), ("102", "sad"), ("103", "calm"),
+            ("104", "tense"), ("105", "mellow"), ("106", "wild")]
+    out = _scorer_output(_build_relevance_prompt_for_test(tags), "run-x")
+    ids = [e["tag_id"] for e in out["tags"]]
+    assert set(ids) == {tag_id for tag_id, _ in tags}
+    assert len(ids) == len(tags)  # 无重复元素
+    for e in out["tags"]:
+        assert set(e) == {"tag_id", "score", "reason"}  # 平契约三键
+        assert 1 <= e["score"] <= 5 and e["reason"]
+        # 有场景行 → 分数 4/5（>=3）→ reason 引真实 scene_id（契约镜像）
+        assert e["reason"] in {
+            f"mock 判定理由：{e['tag_id']}（scene_001）",
+            f"mock 判定理由：{e['tag_id']}（scene_002）"}
+
+
+def test_mock_scorer_output_deterministic():
+    from tagplatform.capabilities.llm.mock import _scorer_output
+    prompt = _build_relevance_prompt_for_test([("101", "happy"), ("102", "sad")])
+    assert _scorer_output(prompt, "run-x") == _scorer_output(prompt, "run-x")
+
+
+def test_mock_scorer_output_hash_keys_pinned():
+    """分数哈希键钉住（接口契约）：relevance `scorer_rel|{run}|{tag}`、
+    证据腿 `scorer_evi|{leg}|{run}|{tag}`——腿判别经 goal 文案的
+    modality_name（场景描述/台词/视觉三词表）。"""
+    from tagplatform.capabilities.llm.mock import _score_five_point, _scorer_output
+    tags = [("101", "happy"), ("102", "sad")]
+    rel = _scorer_output(_build_relevance_prompt_for_test(tags), "run-x")
+    assert {e["tag_id"]: e["score"] for e in rel["tags"]} == {
+        tag_id: _score_five_point(f"scorer_rel|run-x|{tag_id}")
+        for tag_id, _ in tags}
+    for modality_name, leg in (("场景描述", "desc"), ("场景台词", "dialogue"),
+                               ("场景视觉", "visual")):
+        evi = _scorer_output(
+            _build_evidence_prompt_for_test(tags, modality_name), "run-x")
+        assert {e["tag_id"]: e["score"] for e in evi["tags"]} == {
+            tag_id: _score_five_point(f"scorer_evi|{leg}|run-x|{tag_id}")
+            for tag_id, _ in tags}, leg
+
+
+def test_mock_scorer_output_no_scene_clamped_low():
+    """无场景行（title-only 材料）：score 钳低 <=2（score>=3 须引
+    scene_id 的契约镜像——Task 6 以 require_scene_ref=True 解析，mock
+    不合规会被自己的输出反噬），reason 省略场景引用括号。"""
+    from tagplatform.capabilities.llm.mock import _scorer_output
+    from tagplatform.capabilities.prompts.templates import (
+        SCORER_GOAL_RELEVANCE_CONTENT, SCORER_STAND_RELEVANCE)
+    prompt = _build_v5_prompt(
+        SCORER_GOAL_RELEVANCE_CONTENT, SCORER_STAND_RELEVANCE,
+        [("101", "happy"), ("102", "sad")],
+        "《示例电影》\n摘要：title-only 资产，无场景行")
+    out = _scorer_output(prompt, "run-y")
+    assert {e["tag_id"] for e in out["tags"]} == {"101", "102"}  # 全量照打
+    for e in out["tags"]:
+        assert e["score"] <= 2
+        assert e["reason"] == f"mock 判定理由：{e['tag_id']}"
+
+
+def test_mock_scorer_output_empty_candidates():
+    from tagplatform.capabilities.llm.mock import _scorer_output
+    from tagplatform.capabilities.prompts.templates import (
+        SCORER_GOAL_RELEVANCE_CONTENT, SCORER_STAND_RELEVANCE)
+    prompt = _build_v5_prompt(SCORER_GOAL_RELEVANCE_CONTENT,
+                              SCORER_STAND_RELEVANCE, [], _V5_MATERIAL)
+    assert _scorer_output(prompt, "run-x") == {"tags": []}
+
+
+def test_mock_scorer_output_passes_unified_parse():
+    """mock 输出过 parse_unified_output 尺子（含 require_scene_ref）——
+    Task 6 组装+解析闭环的前置保证；无场景档 score<=2 同样合法。"""
+    import json
+
+    from tagplatform.capabilities.llm.mock import _scorer_output
+    from tagplatform.capabilities.prompts.templates import (
+        SCORER_GOAL_RELEVANCE_CONTENT, SCORER_STAND_RELEVANCE)
+    tags = [("101", "happy"), ("102", "sad")]
+    prompts = (_build_relevance_prompt_for_test(tags),
+               _build_evidence_prompt_for_test(tags, "场景描述"),
+               _build_v5_prompt(
+                   SCORER_GOAL_RELEVANCE_CONTENT, SCORER_STAND_RELEVANCE,
+                   tags, "《示例电影》\n摘要：title-only 资产，无场景行"))
+    for prompt in prompts:
+        out = _scorer_output(prompt, "run-x")
+        parsed = parse_unified_output(json.dumps(out, ensure_ascii=False),
+                                      [tag_id for tag_id, _ in tags],
+                                      require_scene_ref=True)
+        assert {e["tag_id"] for e in parsed} == {"101", "102"}
+
+
+def test_mock_dispatch_routes_v5_before_closed():
+    """complete 分流：五段式 prompt 走 v5 平契约——尽管「# 标签列表」
+    节内的多目录候选块含 `## 候选标签`（v4 模式 A 标志），v5 双锚须
+    先于 _CLOSED_MARKER 判。"""
+    import json
+
+    from tagplatform.capabilities.llm.mock import MockLLMClient
+    prompt = _build_relevance_prompt_for_test([("101", "happy")])
+    resp = MockLLMClient().complete(
+        [{"role": "user", "content": prompt}], "run-x")
+    items = json.loads(resp.content)["tags"]
+    assert items and set(items[0]) == {"tag_id", "score", "reason"}
+
+
+def test_mock_v4_untouched():
+    """v4 模板 prompt（无「# 评分标准」节头）仍走 _closed_output：输出
+    v4 三键契约（applicability/strengths），v4 路径零改动。"""
+    import json
+
+    from tagplatform.capabilities.llm.mock import MockLLMClient, _hash_unit
+    from tagplatform.capabilities.prompts.templates import CLOSED_TEMPLATE_TEXT
+    from tagplatform.services.generation.closed.tag_block import (
+        splice_candidate_block)
+    run_id = "run-v4"
+    # 哈希采样必选中的 tag_id（_SELECT_PROB 确定性——保证非空批，形状
+    # 断言不空转）
+    tag_id = next(tid for tid in (f"t{i}" for i in range(1, 30))
+                  if _hash_unit(run_id + tid) < 0.4)
+    prompt = splice_candidate_block(
+        CLOSED_TEMPLATE_TEXT.replace("{content}", "摘要：正文"),
+        f"## 候选标签\n- tag_id：{tag_id} 标签名称：悲伤\n")
+    resp = MockLLMClient().complete(
+        [{"role": "user", "content": prompt}], run_id)
+    items = json.loads(resp.content)["tags"]
+    assert items and set(items[0]) == {"tag_id", "applicability", "strengths"}
