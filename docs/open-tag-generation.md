@@ -2,11 +2,60 @@
 
 开放生成从影片材料和可选的网络搜索中提取候选，逐条评分，再决定**保留哪个词、是否沿用库词、最终挂在哪里**。生产任务和开放评测共用[同一条生成管线](../src/tagplatform/services/generation/open/pipeline.py)。
 
-## 1. 总览：四路候选，一次统一评分，两条挂载路径
+## 1. 从影片材料到最终挂载
 
-![开放生成总图：逐场样本合并为候选，统一评分后按来源分流，逐场候选展开聚类，通用标签与衍生梗分别挂载](open-tag-generation.svg)
+绿色节点可以并发处理多个请求批次，橙色节点负责筛选或挂载。箭头表示数据依赖。相似影片检索和两路网络搜索按任务配置启用。
 
-**实线表示处理顺序，蓝色虚线表示保留并复用的来源场景映射。** 图中数量用于举例，假设网络搜索贡献 0 条候选。图中仍画出两类热梗的处理路径。
+```mermaid
+flowchart TD
+    prep("准备影片材料与目标目录")
+    prep --> first("一阶段逐场生成<br/>场景批次 × 目录批次并发")
+    prep --> refs("相似影片检索<br/>可选")
+    prep --> generic("通用热梗搜索<br/>会话内多轮串行")
+    prep --> derived("衍生梗搜索<br/>会话内多轮串行")
+
+    first --> merge("同目录同名合并<br/>保留来源场景")
+    merge --> second("二阶段全片生成<br/>目录组就绪后并发")
+    refs --> second
+    generic --> bind("通用热梗绑定目录")
+    bind --> web("网络候选同名去重")
+    derived ---> web
+
+    merge --> pool("统一候选池")
+    second --> pool
+    web --> pool
+    pool --> judge("生产 Judge<br/>评分批次并发")
+    judge --> passed("汇总判决<br/>通过的候选按来源分流")
+
+    passed --> restore("逐场候选<br/>按来源场景展开样本")
+    passed --> common("全片候选与通用热梗")
+    passed --> private("独立衍生梗<br/>保留原取证层级")
+    restore --> cluster("样本聚类与代表筛选")
+    cluster --> dedup("全片语义判重")
+    common ---> dedup
+    dedup --> match("库内向量匹配")
+    match --> verify("疑似同义词复核<br/>按批次并发")
+    match -->|无须复核| mount("通用标签挂载<br/>排序、去重与配额筛选")
+    verify --> mount
+    mount -->|最终通用词名| meme("排除同名冲突<br/>挂载独立衍生梗")
+    private -------> meme
+    meme --> result("最终挂载结果")
+    result --> prod("生产任务<br/>结果入库与审核")
+    result --> snapshot("开放评测<br/>保存挂载快照")
+    snapshot --> review("独立评审<br/>按最终挂载范围分批并发")
+    review --> report("发布单片评测结果")
+
+    classDef parallel fill:#28473b,stroke:#3fad75,color:#fff,stroke-width:1.5px
+    classDef select fill:#494134,stroke:#dca331,color:#fff,stroke-width:1.5px
+    class first,second,judge,verify,review parallel
+    class cluster,dedup,mount,meme select
+```
+
+### 怎样读这张图
+
+逐场结果有两个去向。每个目录组完成同名合并后，就能为本组的全片生成提供线索。所有分支结束后，逐场候选和全片候选一起进入候选池。启用参考片时，全片生成还要等检索结果。两路网络搜索相互独立，各自会话内的下一轮检索依赖上一轮的网页结果。
+
+以网络搜索未贡献候选的一次假设运行为例，沿着逐场分支看数量变化。
 
 - **从 208 个样本到 81 个待评候选**。逐场生成的 208 个有效样本按目录和原名合并成 67 个候选。它们一边给二阶段提供线索，一边直接进入候选池，再加上二阶段生成的 14 个候选，共评 81 个。
 - **从 50 个候选到 167 个聚类样本**。67 个逐场候选中有 50 个通过评分。程序读取这 50 条记录各自的 `scenes`，每个来源场景展开一个样本，合计 167 个。聚类选出的合格代表才进入全片语义判重。
