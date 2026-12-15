@@ -6,9 +6,9 @@ from tagplatform.capabilities.prompts.open_generation import (
 from ..types import ASSET_MEME_DIR_DESCRIPTION, ASSET_MEME_DIR_PATH, OpenCandidate
 
 
-def discover(session, dirs):
+async def discover(session, dirs):
     result = []
-    for draft in session.run("web_derived", DERIVED_MEME_SEARCH_PROMPT, DERIVED_MEME_SEARCH_USER):
+    for draft in await session.run("web_derived", DERIVED_MEME_SEARCH_PROMPT, DERIVED_MEME_SEARCH_USER):
         proposal = draft.proposal
         if proposal.path == ASSET_MEME_DIR_PATH:
             result.append(

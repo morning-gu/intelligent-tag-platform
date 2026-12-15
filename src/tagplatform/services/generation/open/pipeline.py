@@ -1,10 +1,12 @@
 """每次运行拥有独立的材料、候选、判决和审计。"""
 
+import asyncio
 from dataclasses import asdict
 from time import perf_counter
 
 from tagplatform.capabilities.llm import OpenAIClient
-from tagplatform.capabilities.llm.timing import timed_stage, timing_audit
+from tagplatform.capabilities.llm.scheduling import join, run_sync
+from tagplatform.capabilities.llm.timing import async_stage, current_timing, timed_stage, timing_audit
 from tagplatform.schemas.generation import OpenGenerationBatch
 from tagplatform.services.content.rendering import FilmMaterial
 from tagplatform.services.generation.results import mount_key
@@ -25,8 +27,8 @@ from .judge import judge_candidates
 from .keyframes import film_frame_parts, plan_scene_frames
 from .mount import _MAX_CONTENT_TAGS, _MAX_CONTENT_TAGS_PER_DIR, mount
 from .render import target_directories
-from .stage1 import run_stage1
-from .stage2 import run_stage2
+from .stage1 import generate_first
+from .stage2 import combine, generate_group
 from .types import PipelineAudit
 from .web_search.runner import WebSearch
 
@@ -144,29 +146,7 @@ def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, on_cand
     web = WebSearch(spec, settings, llm, dirs)
     audit.web_search = web.audit
     args = (spec, llm, dirs, batch, active, frames)
-    try:
-        first = timed_stage("stage1", run_stage1, *args, audit.stage1) if dirs else []
-        if (
-            spec.policy.film_references_enabled
-            and spec.reference_pool is not None
-            and dirs
-            and len(spec.content.content.scenes) >= 2
-        ):
-            refs = timed_stage(
-                "film_references",
-                retrieve_film_references,
-                spec,
-                spec.reference_pool,
-                embedder,
-                dirs,
-                top_k=settings.open_film_references_top_k,
-                min_similarity=settings.open_film_references_min_similarity,
-            )
-            spec.film_references = refs
-            audit.params["film_references_count"] = len(refs)
-        second = timed_stage("stage2", run_stage2, *args, first, audit.stage2)
-    finally:
-        memes = web.collect(audit.dropped)
+    first, second, memes = run_sync(_sources(args, settings, embedder, audit, web))
     rows = first + second + memes
     audit.candidates = [asdict(c) for c in rows]
     if rows and on_candidates_ready is not None:
@@ -222,3 +202,53 @@ def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, on_cand
         audit.library,
     )
     return mount(spec, unique, private, verdicts, matches, audit)
+
+
+async def _sources(args, settings, embedder, audit, web):
+    spec, client, dirs, batch, modalities, frames = args
+    second = {}
+    started = None
+    finished = None
+
+    async def references():
+        if (spec.policy.film_references_enabled and spec.reference_pool is not None
+                and dirs and audit.scenes >= 2):
+            spec.film_references = await asyncio.to_thread(
+                timed_stage, "film_references", retrieve_film_references,
+                spec, spec.reference_pool, embedder, dirs,
+                top_k=settings.open_film_references_top_k,
+                min_similarity=settings.open_film_references_min_similarity,
+            )
+            audit.params["film_references_count"] = len(spec.film_references)
+
+    refs = asyncio.create_task(references())
+
+    async def next_group(j, targets, first):
+        nonlocal started, finished
+        await refs
+        if started is None:
+            started = perf_counter()
+        try:
+            return await generate_group(
+                spec, client, targets, batch, modalities, frames, first, audit.stage2, j
+            )
+        finally:
+            finished = perf_counter()
+
+    def ready(j, targets, first):
+        if audit.scenes >= 2:
+            second[j] = asyncio.create_task(next_group(j, targets, first))
+
+    async def generate():
+        try:
+            first = await async_stage("stage1", generate_first, *args, audit.stage1, ready)
+        finally:
+            groups = await join(*(second[j] for j in sorted(second)))
+        result = combine(groups, audit.stage2, spec, started or perf_counter())
+        if started and (timing := current_timing()) is not None:
+            audit.stage2["elapsed_s"] = finished - started
+            timing["stages_ms"]["stage2"] = round((finished - started) * 1000)
+        return first, result
+
+    (first, full), memes, _ = await join(generate(), web.collect_async(audit.dropped), refs)
+    return first, full, memes

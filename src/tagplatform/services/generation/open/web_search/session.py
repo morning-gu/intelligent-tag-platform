@@ -1,5 +1,6 @@
 """独立预算的多轮搜索。只有工具回执使用 JSON 动态输入。"""
 
+import asyncio
 import json
 from dataclasses import dataclass
 from typing import Literal
@@ -15,7 +16,7 @@ from tagplatform.capabilities.tools import (
 )
 from tagplatform.services.content.rendering import messages
 
-from ..calls import complete
+from ..calls import request_text
 from ..parse import Proposal, clean
 
 
@@ -96,12 +97,13 @@ class SearchSession:
     client: object
     audit: dict
 
-    def ask(self, stage, history, attempt=0):
-        return complete(self.spec, self.client, stage, list(history), self.audit, attempt=attempt)
+    async def ask(self, stage, history, attempt=0, batch=1):
+        return await request_text(self.spec, self.client, stage, list(history), self.audit,
+                                  attempt=attempt, batch=batch)
 
-    def _action(self, history, stage, remaining):
+    async def _action(self, history, stage, remaining):
         for attempt in range(2):
-            raw = self.ask(stage, history, attempt)
+            raw = await self.ask(stage, history, attempt, self.audit["budget"] - remaining + 1)
             entry = dict(raw=raw)
             self.audit["trace"]["turns"].append(entry)
             history.append(dict(role="assistant", content=raw))
@@ -115,7 +117,7 @@ class SearchSession:
                     dict(role="user", content=WEB_SEARCH_ACTION_RETRY_HINT.format(error=exc))
                 )
 
-    def run(self, stage, system, user):
+    async def run(self, stage, system, user):
         content = self.spec.content
         summary = (
             clean(content.content.summary) if "script" in self.settings.mtg_modality_set else ""
@@ -133,7 +135,7 @@ class SearchSession:
         seen = set()
         web_results = 0
         for remaining in range(budget, -1, -1):
-            action, turn = self._action(history, stage, remaining)
+            action, turn = await self._action(history, stage, remaining)
             if isinstance(action, list):
                 used = budget - remaining
                 if not web_results:
@@ -144,7 +146,7 @@ class SearchSession:
                 self.audit.update(submitted=len(action), used=used)
                 return action
             turn["action"] = action.model_dump()
-            result = search(
+            result = await asyncio.to_thread(search,
                 self.settings,
                 self.spec.policy.web_memes_provider,
                 action.source,

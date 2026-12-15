@@ -108,6 +108,7 @@ class OpenAIClient:
         # 全进程在途预算（None=无限制，零行为变化）；Task 2 经 getattr 共享
         self.inflight_sem = inflight_sem
         self._transport = transport
+        self._transport_lock = threading.Lock()
 
     def _build_transport(self) -> Transport:
         """按环境变量构建真实 SDK transport（仅首次 complete 且未注入时调用）。"""
@@ -155,7 +156,9 @@ class OpenAIClient:
         不占在途槽（信号量在每次尝试的 finally 先归还）。
         """
         if self._transport is None:
-            self._transport = self._build_transport()
+            with self._transport_lock:
+                if self._transport is None:
+                    self._transport = self._build_transport()
         time.sleep(self.request_interval)
 
         last_err: Exception | None = None

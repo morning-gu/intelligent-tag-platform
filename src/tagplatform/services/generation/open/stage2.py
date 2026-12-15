@@ -6,7 +6,9 @@ from time import perf_counter
 
 from tagplatform.capabilities.prompts.open_generation import STAGE2_GENERATION_PROMPT
 
-from .calls import GenerationPass
+from tagplatform.capabilities.llm.scheduling import join, run_sync
+
+from .calls import GenerationPass, batches
 from .render import stage2_context
 from .types import OpenCandidate
 
@@ -14,9 +16,19 @@ FILM_REQUEST_LIMIT = 5
 
 
 def run_stage2(spec, client, dirs, batch, modalities, frames, first, audit):
-    start = perf_counter()
+    async def generate():
+        start = perf_counter()
+        groups = await join(*(
+            generate_group(spec, client, targets, batch, modalities, frames, first, audit, j)
+            for j, targets in enumerate(batches(dirs, batch.directories))
+        ))
+        return combine(groups, audit, spec, start)
+
+    return run_sync(generate())
+
+
+async def generate_group(spec, client, dirs, batch, modalities, frames, first, audit, j):
     scenes = spec.content.content.scenes
-    audit.update(items=0, film_references=[asdict(r) for r in spec.film_references])
     if len(scenes) < 2 or not dirs:
         return []
     task = GenerationPass(
@@ -33,10 +45,8 @@ def run_stage2(spec, client, dirs, batch, modalities, frames, first, audit):
     valid = {s.scene_id for s in scenes}
     slots = defaultdict(dict)
 
-    def context(targets):
-        return stage2_context(targets, first, spec.film_references)
-
-    for cid, d, row in task.proposals(scenes, "全片场景材料", context):
+    context = stage2_context(dirs, first, spec.film_references)
+    for cid, d, row in await task.proposals(j + 1, scenes, dirs, "全片场景材料", context):
         ids = tuple(filter(valid.__contains__, row.scenes))
         if len(ids) < 2:
             task.invalid(cid, row, "全片候选缺少两个不同场景")
@@ -60,6 +70,13 @@ def run_stage2(spec, client, dirs, batch, modalities, frames, first, audit):
                 "stage2",
                 "content",
             )
-    result = [c for group in slots.values() for c in group.values()]
+    return [c for group in slots.values() for c in group.values()]
+
+
+def combine(groups, audit, spec, start):
+    result = [c for group in groups for c in group]
+    audit.update(film_references=[asdict(r) for r in spec.film_references])
+    if "requests" in audit:
+        audit["requests"].sort(key=lambda r: r["batch"])
     audit.update(items=len(result), elapsed_s=perf_counter() - start)
     return result

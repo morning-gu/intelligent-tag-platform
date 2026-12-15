@@ -138,7 +138,7 @@ def test_judge_mount_and_blind_review(tmp_path, content_fixture, monkeypatch):
         def __init__(self, *args):
             self.audit = {}
 
-        def collect(self, dropped):
+        async def collect_async(self, dropped):
             return [
                 candidate("g", "通用热词", "web_generic"),
                 candidate("w", "全片梗", "web_derived"),

@@ -19,16 +19,16 @@ def _binding_request(dirs, drafts):
     return messages(GENERIC_MEME_BIND_PROMPT, "\n".join(items))
 
 
-def discover(session, dirs):
+async def discover(session, dirs):
     queue = {}
-    for draft in session.run("web_generic", GENERIC_MEME_SEARCH_PROMPT, GENERIC_MEME_SEARCH_USER):
+    for draft in await session.run("web_generic", GENERIC_MEME_SEARCH_PROMPT, GENERIC_MEME_SEARCH_USER):
         queue.setdefault(normalize_key(draft.proposal.tag), draft)
     audit = session.audit
     audit.update(binding_calls=[], bound=0, unbound=[])
     if not queue:
         return []
     request = _binding_request(dirs, queue.values())
-    raw = session.ask("web_bind", request)
+    raw = await session.ask("web_bind", request)
     audit["binding_calls"].append(dict(raw=raw, messages=request))
     candidates = []
     for proposal in parse_unified_tags(raw):
