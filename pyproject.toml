@@ -20,6 +20,7 @@ dependencies = [
     "pyyaml",
     # OpenAI 兼容 LLM SDK（懒导入：mock/测试路径不触发 import）
     "openai",
+    "httpx2",
     # make_llm_client 工厂内 load_dotenv 读 .env
     "python-dotenv",
 ]
