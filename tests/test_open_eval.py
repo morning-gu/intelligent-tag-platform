@@ -100,3 +100,67 @@ def test_open_eval_publishes_live_candidates_before_judge_finishes(tmp_path, con
     assert final_report["sample_accounting"]["ok"] == 1
     assert final_report["movies"][0]["stage"] is None
     assert final_report["judge"]["funnel"]["final"] > 0
+
+
+def test_combined_run_shares_request_slots_and_publishes_each_review(tmp_path, content_fixture):
+    import threading
+    import time
+
+    ids = ["tt0000001", "tt0000002", "tt0000003"]
+    for tt in ids:
+        path = tmp_path / "data" / tt / "content.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(content_fixture.model_dump_json(), encoding="utf8")
+
+    library = TagLibrary([Directory("dir", "主题", DIR_DYNAMIC)],
+                         [TagDef("tag", "dir", "多线叙事", description="叙事风格")])
+    settings = Settings(use_mock_llm=True, output_root=str(tmp_path), mtg_modalities="script")
+    release, reviewing = threading.Event(), threading.Event()
+    barrier, lock = threading.Barrier(2), threading.Lock()
+    active = peak = 0
+
+    class Client(MockLLMClient):
+        def complete(self, messages, run_id):
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(active, peak)
+            try:
+                if ":stage1:" in run_id and ids[-1] not in run_id:
+                    barrier.wait(timeout=5)
+                if ":review:" in run_id and ids[0] in run_id:
+                    reviewing.set()
+                    assert release.wait(10)
+                return super().complete(messages, run_id)
+            finally:
+                with lock:
+                    active -= 1
+
+    service = OpenEvalService(Client(), MockEmbedder(), settings)
+    rid = service.start(dict(mode="all"), library=library, concurrency=2, dataset_root=str(tmp_path))
+    folder = Path(settings.open_eval_output_root) / rid
+    try:
+        assert reviewing.wait(8)
+        for _ in range(100):
+            if service.get(rid).done == 2:
+                break
+            time.sleep(0.05)
+        state = service.get(rid)
+        assert state.done == 2 and state.request_progress["inflight"] == 1
+        assert state.request_progress["movies"][ids[0]]["stage"] == "review"
+        live = json.loads((folder / "live.json").read_text(encoding="utf8"))
+        assert live["movies"][0]["stage"] == "reviewing"
+        assert live["sample_accounting"]["ok"] == 2
+        assert [row["tt"] for row in live["movies"]] == ids
+    finally:
+        release.set()
+    for _ in range(100):
+        if service.get(rid).status != "running":
+            break
+        time.sleep(0.05)
+    assert peak == 2 and service.get(rid).done == 3
+    for tt in ids:
+        for stage in ("audit", "review"):
+            trace = json.loads((folder / stage / f"{tt}.json").read_text(encoding="utf8"))
+            calls = trace["timing"]["model_calls"]
+            assert calls and all(c["asset_id"] == tt and c["task_id"] == rid for c in calls)

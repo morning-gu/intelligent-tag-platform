@@ -5,7 +5,7 @@ from dataclasses import asdict
 from time import perf_counter
 
 from tagplatform.capabilities.llm import OpenAIClient
-from tagplatform.capabilities.llm.scheduling import join, run_sync
+from tagplatform.capabilities.llm.scheduling import check_cancelled, join, run_sync, scheduler
 from tagplatform.capabilities.llm.timing import async_stage, current_timing, timed_stage, timing_audit
 from tagplatform.schemas.generation import OpenGenerationBatch
 from tagplatform.services.content.rendering import FilmMaterial
@@ -18,12 +18,12 @@ from tagplatform.services.tags.open_scoring import (
 from tagplatform.services.tags.value_scoring import content_weights
 from tagplatform.settings import get_settings
 
-from .align import align
+from .align import align_async
 from .audit import publish
 from .clustering import _MIN_CONTENT_CLUSTER_SIZE, kmeans, select_representatives
-from .dedup import deduplicate
+from .dedup import deduplicate_async
 from .film_references import retrieve_film_references
-from .judge import judge_candidates
+from .judge import judge_async
 from .keyframes import film_frame_parts, plan_scene_frames
 from .mount import _MAX_CONTENT_TAGS, _MAX_CONTENT_TAGS_PER_DIR, mount
 from .render import target_directories
@@ -54,7 +54,11 @@ def stage_client(settings, llm, *, verify=False):
     )
 
 
-def run_open_generation(
+def run_open_generation(spec, *args, concurrency=4, **kwargs):
+    return run_sync(generate_async(spec, *args, **kwargs), concurrency, run_id=spec.run_id)
+
+
+async def generate_async(
     spec,
     llm,
     embedder,
@@ -84,27 +88,31 @@ def run_open_generation(
                 on_candidates_ready(audit)
 
         try:
-            result = _generate(
+            result = await _generate(
                 spec, settings, llm, judge, embedder, clusterer, audit, on_candidates_ready=_checkpoint
             )
             if mount_ids is not None:
                 for tag, record in zip(result, audit.accepted, strict=True):
                     mount_ids[mount_key(tag)] = record["candidate_id"]
             return result
+        except asyncio.CancelledError:
+            audit.error = "任务取消"
+            raise
         except Exception as exc:
             audit.error = str(exc)
             raise
         finally:
-            audit.stage = None
+            audit.stage = "cancelled" if scheduler().stop.is_set() else None
             publish(audit_dir, audit, timing, started)
 
 
-def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, on_candidates_ready=None):
+async def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, on_candidates_ready=None):
     batch = spec.policy.generation_batch or OpenGenerationBatch.from_settings(settings)
     dirs = target_directories(spec.library, spec.policy.dir_ids)
     active = settings.mtg_modality_set
     weights = content_weights(settings)
     audit.params.update(
+        concurrency=scheduler().limit,
         modalities=sorted(active),
         frames_per_scene=settings.mtg_frames_per_scene,
         max_frames=settings.mtg_max_frames,
@@ -137,7 +145,8 @@ def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, on_cand
         return []
     frames = {}
     if "video" in active:
-        frames = plan_scene_frames(
+        frames = await asyncio.to_thread(
+            plan_scene_frames,
             spec.content, spec.asset_dir, settings.mtg_frames_per_scene, settings.mtg_max_frames
         )
     audit.frames = sum(map(len, frames.values()))
@@ -146,13 +155,14 @@ def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, on_cand
     web = WebSearch(spec, settings, llm, dirs)
     audit.web_search = web.audit
     args = (spec, llm, dirs, batch, active, frames)
-    first, second, memes = run_sync(_sources(args, settings, embedder, audit, web))
+    first, second, memes = await _sources(args, settings, embedder, audit, web)
+    check_cancelled()
     rows = first + second + memes
     audit.candidates = [asdict(c) for c in rows]
     if rows and on_candidates_ready is not None:
         on_candidates_ready()
-    verdicts = timed_stage(
-        "judge", judge_candidates, spec, judge, rows, material, weights, audit.judge
+    verdicts = await async_stage(
+        "judge", judge_async, spec, judge, rows, material, weights, audit.judge
     )
     common, private = [], []
     for c in rows:
@@ -169,7 +179,8 @@ def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, on_cand
             )
         else:
             (private if c.is_derived_meme else common).append(c)
-    eligible, cache = timed_stage(
+    eligible, cache = await asyncio.to_thread(
+        timed_stage,
         "clustering",
         select_representatives,
         common,
@@ -180,9 +191,9 @@ def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, on_cand
         audit.dropped,
         clusterer,
     )
-    unique = timed_stage(
+    unique = await async_stage(
         "semantic_dedup",
-        deduplicate,
+        deduplicate_async,
         spec,
         judge,
         eligible,
@@ -190,9 +201,9 @@ def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, on_cand
         audit.semantic_dedup,
         audit.dropped,
     )
-    matches = timed_stage(
+    matches = await async_stage(
         "library",
-        align,
+        align_async,
         spec,
         settings,
         stage_client(settings, llm, verify=True),
@@ -201,6 +212,7 @@ def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, on_cand
         cache,
         audit.library,
     )
+    check_cancelled()
     return mount(spec, unique, private, verdicts, matches, audit)
 
 

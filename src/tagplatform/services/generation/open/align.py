@@ -1,5 +1,7 @@
 """通用库匹配。目录范围由任务决定，只允许替换为全片标签。"""
 
+import asyncio
+from threading import Lock
 from collections import Counter
 from dataclasses import asdict, replace
 
@@ -13,13 +15,18 @@ from tagplatform.services.content.rendering import messages
 from tagplatform.services.tags.library import library_index
 from tagplatform.services.tags.open_scoring import batch_by_unique_tag, normalize_key
 
-from .calls import complete
+from tagplatform.capabilities.llm.scheduling import join, run_sync
+
+from .calls import request_text
 from .clustering import embed_missing
 from .parse import payload
 from .types import AlignmentResult
 
 
-def _verify(spec, client, batch, matches, audit):
+_index_lock = Lock()
+
+
+async def _verify(spec, client, batch, matches, audit, number):
     pending = {normalize_key(c.tag): c for c in batch}
     answers = {}
     for attempt in range(2):
@@ -36,10 +43,10 @@ def _verify(spec, client, batch, matches, audit):
         if attempt:
             lines.append(LIBRARY_VERIFY_RETRY_HINT)
         request = messages(LIBRARY_VERIFY_PROMPT, "\n".join(lines))
-        record = {"attempt": attempt, "ids": [c.candidate_id for c in pending.values()]}
+        record = {"batch": number, "attempt": attempt, "ids": [c.candidate_id for c in pending.values()]}
         audit.setdefault("calls", []).append(record)
         try:
-            raw = complete(spec, client, "verify", request, audit, attempt=attempt)
+            raw = await request_text(spec, client, "verify", request, audit, batch=number, attempt=attempt)
             record["raw"] = raw
             rows = payload(raw)["results"]
             if not isinstance(rows, list):
@@ -62,14 +69,16 @@ def _verify(spec, client, batch, matches, audit):
     return answers
 
 
-def align(spec, settings, client, rows, embedder, cache, audit):
+def align(*args, **kwargs):
+    return run_sync(align_async(*args, **kwargs))
+
+
+def _match(spec, settings, rows, embedder, cache, audit):
     index = []
     if rows and spec.library and settings.open_library_enabled:
-        index = [
-            t
-            for t in library_index(spec.library, embedder, spec.policy.dir_ids)
-            if t.scope == "content"
-        ]
+        with _index_lock:
+            library = library_index(spec.library, embedder, spec.policy.dir_ids)
+        index = [t for t in library if t.scope == "content"]
     audit.update(
         enabled=settings.open_library_enabled,
         size=len(index),
@@ -81,7 +90,7 @@ def align(spec, settings, client, rows, embedder, cache, audit):
         bands={},
     )
     if not index:
-        return {c.candidate_id: AlignmentResult("new", 0) for c in rows}
+        return {c.candidate_id: AlignmentResult("new", 0) for c in rows}, []
     embed_missing((c.tag for c in rows), cache, embedder)
     matrix = np.stack([t.vector for t in index])
     norms = np.linalg.norm(matrix, axis=1, keepdims=True)
@@ -111,9 +120,21 @@ def align(spec, settings, client, rows, embedder, cache, audit):
         )
         if band == 1:
             suspects.append(c)
+    return matches, suspects
+
+
+async def align_async(spec, settings, client, rows, embedder, cache, audit):
+    matches, suspects = await asyncio.to_thread(_match, spec, settings, rows, embedder, cache, audit)
+    if not audit["size"]:
+        return matches
     if settings.open_library_verify_enabled:
-        for batch in batch_by_unique_tag(suspects, lambda c: c.tag):
-            for cid, same in _verify(spec, client, batch, matches, audit["verify_trace"]).items():
+        batches = batch_by_unique_tag(suspects, lambda c: c.tag)
+        answers = await join(*(
+            _verify(spec, client, batch, matches, audit["verify_trace"], number)
+            for number, batch in enumerate(batches, 1)
+        ))
+        for group in answers:
+            for cid, same in group.items():
                 matches[cid] = replace(
                     matches[cid],
                     band="suspect" if same else "new",

@@ -1413,7 +1413,7 @@ def test_open_generation_judge_review_and_replay_use_selected_materials(
     meta = _await_file(client, run_id, "meta.json", base=_OPEN).json()
     assert meta["modalities"] == (modalities or ["dialogue", "script", "video"])
     assert service.settings.mtg_modalities == "script,dialogue,video"
-    for phase in (":stage1:0", ":judge", ":review:"):
+    for phase in (":stage1:1:0", ":judge", ":review:"):
         requests = [request for key, request in sent.items() if phase in key]
         assert requests, phase
         for urls, text in requests:
@@ -1461,6 +1461,7 @@ def test_open_run_applies_same_generation_policy_as_a_production_task(client):
         **policy, "min_confidence": 0.7, "allow_new_tags": True,
         "max_tags_per_dir": 0, "max_tags": 10, "search_provider": "bocha",
         "web_memes_enabled": None, "web_memes_provider": None,
+        "film_references_enabled": False, "film_references_dataset_root": None,
     }
     run_dir = Path(client.app.state.settings.open_eval_output_root) / run_id
     audit = json.loads((run_dir / "audit" / "tt0000001.json").read_text(encoding="utf-8"))

@@ -4,7 +4,6 @@ from dataclasses import dataclass
 from time import perf_counter
 
 from tagplatform.capabilities.llm.scheduling import scheduler
-from tagplatform.capabilities.llm.timing import timed_complete
 from tagplatform.capabilities.llm.usage import accumulate_usage
 from tagplatform.capabilities.prompts.open_generation import GENERATION_RETRY_HINT
 
@@ -20,18 +19,6 @@ async def request_text(spec, client, stage, messages, audit, *, batch=1, attempt
         parent_id=f"{base}:{attempt-1}" if attempt else None,
     )
     accumulate_usage(audit.setdefault("usage", {}), response.usage)
-    if not response.ok:
-        raise RuntimeError(f"{stage} 请求失败：{response.raw}")
-    if spec.prompt_samples is not None:
-        spec.prompt_samples.capture(stage, client, messages, rid, response)
-    return response.content or ""
-
-
-def complete(spec, client, stage, messages, audit, *, attempt=0):
-    usage = audit.setdefault("usage", {})
-    rid = f"{spec.run_id}:{stage}:{usage.get('calls', 0)}"
-    response = timed_complete(client, messages, rid, attempt=attempt)
-    accumulate_usage(usage, response.usage)
     if not response.ok:
         raise RuntimeError(f"{stage} 请求失败：{response.raw}")
     if spec.prompt_samples is not None:

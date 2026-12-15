@@ -2,29 +2,28 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import secrets
 import shutil
-import tempfile
 import threading
 from collections import Counter
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor
-from concurrent.futures import wait as await_futures
+from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from time import perf_counter
 
-from tagplatform.capabilities.llm.timing import elapsed_ms, timed_stage, timing_audit
+from tagplatform.capabilities.llm.scheduling import check_cancelled, run_sync, scheduler
+from tagplatform.capabilities.llm.timing import async_stage, elapsed_ms, timing_audit
 from tagplatform.schemas import ContentJSON
 from tagplatform.services.content.dataset import DatasetReader
 from tagplatform.services.content.rendering import ALL_MODALITIES
 from tagplatform.services.generation.base import GenerationPolicy, GenerationSpec
-from tagplatform.services.generation.open import (
-    OPEN_PIPELINE_VERSION,
-    run_open_generation,
-)
+from tagplatform.services.generation.open import OPEN_PIPELINE_VERSION
+from tagplatform.services.generation.open.judge import JudgeError
+from tagplatform.services.generation.open.pipeline import generate_async
 from tagplatform.services.generation.open.keyframes import film_frame_parts
 from tagplatform.services.generation.open.types import (
     ASSET_MEME_DIR_DESCRIPTION,
@@ -35,7 +34,7 @@ from tagplatform.services.tags.library_xlsx import library_from_xlsx
 from .dataset import select_movies
 from .film_references import load_dataset_reference_pool
 from .open_report import _read_open_summary, assemble_open_report, write_open_report
-from .open_review import make_review_client, review_calibre, review_movie_tags
+from .open_review import make_review_client, review_calibre, review_async
 
 DEFAULT_CONCURRENCY = 4
 RETRY_PER_MOVIE = 2
@@ -78,6 +77,7 @@ class RunState:
     started_at: str
     error: str | None = None
     finished_at: str | None = None
+    request_progress: dict | None = None
 
 
 def _now():
@@ -382,7 +382,8 @@ class OpenEvalService:
     def _worker(self, state, meta, library, results, event):
         path = self._path(state.run_id)
         ids = meta["movies"]["ids"]
-        pending = iter([tt for tt in ids if tt not in results])
+        pending = [tt for tt in ids if tt not in results]
+        started = perf_counter()
         live_rows = dict(results)
         live_lock = threading.Lock()
         audit_cache = {}
@@ -404,7 +405,7 @@ class OpenEvalService:
         status, error = "succeeded", None
         try:
             reference_pool = None
-            if meta.get("film_references_enabled") and not meta.get("film_references"):
+            if not meta.get("source_run_id") and meta.get("film_references_enabled") and not meta.get("film_references"):
                 ref_root = meta.get("film_references_dataset_root") or meta["dataset_root"]
                 same_dataset = Path(ref_root).resolve() == Path(meta["dataset_root"]).resolve()
                 reference_pool = load_dataset_reference_pool(
@@ -414,48 +415,42 @@ class OpenEvalService:
                     exclude_ids=ids if same_dataset else (),
                     min_relevance=self.settings.open_film_references_min_relevance,
                 )
-            pool_size = meta["concurrency"]
-            inflight = {}
-            with ThreadPoolExecutor(max_workers=pool_size) as pool:
-                while True:
-                    while len(inflight) < pool_size and not event.is_set() and not error:
-                        tt = next(pending, None)
-                        if tt is None:
-                            break
-                        inflight[
-                            pool.submit(
-                                self._run_movie,
-                                tt,
-                                meta,
-                                library,
-                                path,
-                                publish,
-                                reference_pool,
-                            )
-                        ] = tt
-                    if not inflight:
-                        break
-                    completed, _ = await_futures(inflight, return_when=FIRST_COMPLETED)
-                    for task in completed:
-                        tt = inflight.pop(task)
-                        try:
-                            row = task.result()
-                        except Exception as exc:
-                            row = OpenMovieResult(tt, tt, False, str(exc), [], [])
-                        results[tt] = row
-                        publish(row)
-                        fails = 0 if row.ok else fails + 1
-                        reviews = reviews + 1 if row.review_error else 0
-                        if fails >= ABORT_CONSECUTIVE or reviews >= ABORT_REVIEW_CONSECUTIVE:
-                            status, error = "aborted", "连续多片生成或评审失败"
-                        with self._lock:
-                            state.done += 1
-                            state.failed += int(not row.ok)
-                        with (path / "progress.jsonl").open("a", encoding="utf8") as log:
-                            log.write(json.dumps(asdict(row), ensure_ascii=False) + "\n")
-            if event.is_set():
+            async def movie(tt):
+                try:
+                    if meta.get("source_run_id"):
+                        data = await asyncio.to_thread(_load, path / "produced" / f"{tt}.json")
+                        return await self._review(tt, data, meta, path, perf_counter(), publish)
+                    return await self._run_movie(tt, meta, library, path, publish, reference_pool)
+                except Exception as exc:
+                    return OpenMovieResult(tt, tt, False, str(exc), [], [])
+
+            def completed(tt, row):
+                nonlocal fails, reviews, status, error
+                results[tt] = row
+                publish(row)
+                fails = 0 if row.ok else fails + 1
+                reviews = reviews + 1 if row.review_error else 0
+                if fails >= ABORT_CONSECUTIVE or reviews >= ABORT_REVIEW_CONSECUTIVE:
+                    status, error = "aborted", "连续多片生成或评审失败"
+                    event.set()
+                with self._lock:
+                    state.done += 1
+                    state.failed += int(not row.ok)
+                with (path / "progress.jsonl").open("a", encoding="utf8") as log:
+                    log.write(json.dumps(asdict(row), ensure_ascii=False) + "\n")
+
+            def progress(snapshot):
+                with self._lock:
+                    state.request_progress = deepcopy(snapshot)
+
+            async def run():
+                await scheduler().map(pending, movie, completed)
+
+            run_sync(run(), meta["concurrency"], stop=event, progress=progress, run_id=state.run_id)
+            if event.is_set() and not error:
                 status = "cancelled"
-            ordered = [results[i] for i in ids if i in results]
+            ordered = [live_rows[i] for i in ids if i in live_rows]
+            meta["elapsed_ms"] = elapsed_ms(started)
             meta.update(asdict(state), status=status, error=error, finished_at=_now())
             self._finish(path, ordered, meta)
         except Exception as exc:
@@ -477,7 +472,7 @@ class OpenEvalService:
         write_open_report(path, assemble_open_report(rows, meta, audit_dir=path / "audit"))
         _save(path / "meta.json", meta)
 
-    def _run_movie(self, tt, meta, library, path, publish, reference_pool=None):
+    async def _run_movie(self, tt, meta, library, path, publish, reference_pool=None):
         started = perf_counter()
         reader = DatasetReader(meta["dataset_root"])
         config = self.settings.model_copy(
@@ -491,14 +486,16 @@ class OpenEvalService:
         audit_path = path / "audit" / f"{tt}.json"
         for attempt in range(1 + RETRY_PER_MOVIE):
             try:
-                content = reader.load(tt)
+                check_cancelled()
+                content = await asyncio.to_thread(reader.load, tt)
+                check_cancelled()
                 spec = GenerationSpec(
                     tt,
                     tt,
                     content,
                     GenerationPolicy(**meta["policy"]),
                     "",
-                    f"{meta['run_id']}:{tt}",
+                    f"{meta['run_id']}:{tt}:retry{len(meta.get('retries', []))}:attempt{attempt}",
                     library=library,
                     asset_dir=reader.asset_dir(tt),
                     film_references=tuple(
@@ -520,7 +517,7 @@ class OpenEvalService:
                         )
                     )
 
-                run_open_generation(
+                await generate_async(
                     spec,
                     self._llm,
                     self._embedder,
@@ -528,6 +525,7 @@ class OpenEvalService:
                     report_dir=path / "audit",
                     on_candidates_ready=_publish_candidates,
                 )
+                check_cancelled()
                 audit = _load(audit_path)
                 data = _snapshot(
                     audit, library, content, film_frame_parts(content, spec.frames_by_scene)
@@ -536,15 +534,17 @@ class OpenEvalService:
                 break
             except Exception as exc:
                 attempts.append(dict(attempt=attempt, error=f"{type(exc).__name__}: {exc}"))
+                if isinstance(exc, JudgeError):
+                    return OpenMovieResult(tt, tt, False, str(exc), [], [], elapsed_ms=elapsed_ms(started))
         else:
             return OpenMovieResult(
                 tt, tt, False, attempts[-1]["error"], [], [], elapsed_ms=elapsed_ms(started)
             )
         if attempts:
             _save(audit_path, dict(audit, generation_attempts=attempts))
-        return self._review(tt, data, meta, path, started, publish)
+        return await self._review(tt, data, meta, path, started, publish)
 
-    def _review(self, tt, data, meta, path, started, publish=None):
+    async def _review(self, tt, data, meta, path, started, publish=None):
         content = ContentJSON.model_validate(data["content"])
         groups = [[dict(row, review=None) for row in data[k]] for k in ("hits", "new_words")]
         result = OpenMovieResult(tt, content.asset.title, True, None, *groups)
@@ -556,6 +556,7 @@ class OpenEvalService:
             publish(
                 replace(
                     result,
+                    stage="reviewing",
                     hits=[r.copy() for r in result.hits],
                     new_words=[r.copy() for r in result.new_words],
                 )
@@ -564,13 +565,13 @@ class OpenEvalService:
             try:
                 with timing_audit(detailed=self.settings.open_eval_detailed_audit) as timing:
                     trace["timing"] = timing
-                    answers = timed_stage(
+                    answers = await async_stage(
                         "independent_review",
-                        review_movie_tags,
+                        review_async,
                         self._review_client,
                         content,
                         rows,
-                        run_id=f"{meta['run_id']}:{tt}",
+                        run_id=f"{meta['run_id']}:{tt}:retry{len(meta.get('retries', []))}",
                         modalities=meta["modalities"],
                         frame_parts=data["frame_parts"],
                         trace=trace,
@@ -580,7 +581,8 @@ class OpenEvalService:
                     row["review"] = answer
             except Exception as exc:
                 result.review_error = trace["error"] = str(exc)
-            _save(path / "review" / f"{tt}.json", trace)
+            finally:
+                _save(path / "review" / f"{tt}.json", trace)
         result.elapsed_ms = elapsed_ms(started)
         return result
 
@@ -599,23 +601,31 @@ class OpenEvalService:
             meta.update(
                 run_id=rid, source_run_id=run_id, started_at=_now(), review=self._models()["review"]
             )
-            rows = []
-            with tempfile.TemporaryDirectory(dir=self.root) as tmp:
-                path = Path(tmp) / rid
-                path.mkdir()
-                for folder in ("produced", "audit"):
-                    if (source / folder).is_dir():
-                        shutil.copytree(source / folder, path / folder)
-                for original in _load(source / "raw_results.json"):
-                    tt = original["tt"]
-                    if original["ok"]:
-                        data = _load(path / "produced" / f"{tt}.json")
-                        rows.append(self._review(tt, data, meta, path, perf_counter()))
-                    else:
-                        rows.append(OpenMovieResult(**original))
-                meta.update(finished_at=_now())
-                self._finish(path, rows, meta)
-                path.rename(self._path(rid))
+            originals = _load(source / "raw_results.json")
+            ready = [row for row in originals if row["ok"] and not row.get("stage")]
+            for row in ready:
+                if not (source / "produced" / f"{row['tt']}.json").is_file():
+                    raise EvalValidationError("缺少重评快照")
+            path = self._path(rid)
+            path.mkdir()
+            for folder in ("produced", "audit"):
+                if (source / folder).is_dir():
+                    shutil.copytree(source / folder, path / folder)
+            meta.pop("retries", None)
+            meta["movies"]["ids"] = [row["tt"] for row in originals if not row.get("stage")]
+            meta["total"] = len(meta["movies"]["ids"])
+            meta.setdefault("concurrency", DEFAULT_CONCURRENCY)
+            results = {row["tt"]: OpenMovieResult(**row) for row in originals if not row["ok"]}
+            state = RunState(rid, "running", len(results), meta["total"], len(results), meta["started_at"])
+            with self._lock:
+                self._runs[rid] = state
+                event = self._events[rid] = threading.Event()
+            meta.update(asdict(state))
+            _save(path / "meta.json", meta)
+            self._worker(state, meta, None, results, event)
+            if state.status == "failed":
+                raise EvalValidationError(state.error)
+            rows = list(results.values())
             return dict(
                 run_id=rid,
                 source_run_id=run_id,
@@ -637,6 +647,7 @@ class OpenEvalService:
                 raise EvalValidationError("run 运行中")
         if meta.get("source_run_id"):
             raise EvalValidationError("重评任务不支持重新生成")
+        meta.get("review", {}).pop("max_concurrent_requests", None)
         if any(meta.get(k) != v for k, v in self._models().items()):
             raise EvalValidationError("模型已变更或评审口径不符")
         try:

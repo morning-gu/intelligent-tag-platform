@@ -203,6 +203,10 @@ class RunStateOut(BaseModel):
     error: str | None = None
 
 
+class OpenRunStateOut(RunStateOut):
+    request_progress: dict | None = None
+
+
 class RunSummaryOut(BaseModel):
     """历史行（history()）：记录行五指标 = 固定口径（报告重设计
     2026-12-01，schema v2 版本门直取固定格，取格回退整套退役）——
@@ -1064,20 +1068,22 @@ def list_open_runs(service) -> list[OpenRunSummaryOut]:
     return [OpenRunSummaryOut(**row) for row in service.history()]
 
 
-def get_open_run(service, run_id: str) -> RunStateOut:
+def get_open_run(service, run_id: str) -> OpenRunStateOut:
     """开放评测 run 进度详情（镜像 get_eval_run）：注册表优先（活值）；
     磁盘历史兜底（上一进程的 run/中断 run）；两处都没有 → 404。"""
     state = service.get(run_id)
     if state is not None:
-        return _run_state_out(state)
+        return OpenRunStateOut(**_run_state_out(state).model_dump(),
+                               request_progress=getattr(state, "request_progress", None))
     row = next((r for r in service.history() if r["run_id"] == run_id), None)
     if row is None:
         raise HTTPException(status_code=404,
                             detail=f"评测 run 不存在：{run_id!r}")
-    return RunStateOut(run_id=row["run_id"], status=row["status"],
+    return OpenRunStateOut(run_id=row["run_id"], status=row["status"],
                        done=row["done"], total=row["total"],
                        failed=row["failed"], started_at=row["started_at"],
-                       finished_at=row["finished_at"], error=row["error"])
+                       finished_at=row["finished_at"], error=row["error"],
+                       request_progress=row.get("request_progress"))
 
 
 def cancel_open_run(service, run_id: str) -> dict:

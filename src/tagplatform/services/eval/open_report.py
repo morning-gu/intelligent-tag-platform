@@ -179,6 +179,7 @@ def assemble_open_report(results, meta, *, audit_dir=None, audit_cache=None):
     calibre = {
         k: meta.get(k)
         for k in (
+            "concurrency",
             "llm_model",
             "embedding_model",
             "modalities",
@@ -214,7 +215,7 @@ def assemble_open_report(results, meta, *, audit_dir=None, audit_cache=None):
             max=max(totals, default=None),
             median=median(totals) if totals else None,
         ),
-        **{k: meta.get(k) for k in ("status", "source_run_id", "started_at", "finished_at")},
+        **{k: meta.get(k) for k in ("status", "source_run_id", "started_at", "finished_at", "elapsed_ms")},
     )
 
 
