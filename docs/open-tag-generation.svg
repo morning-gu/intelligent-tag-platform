@@ -1,0 +1,124 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="1120" viewBox="0 0 720 1120" role="img" aria-labelledby="title desc">
+  <title id="title">开放标签生成与挂载流程</title>
+  <desc id="desc">208 个逐场样本合并为 67 个候选，与 14 个全片候选统一评分。通过的 50 个逐场候选展开为 167 个样本，聚类选代表后参与通用判重。衍生梗独立挂载。</desc>
+  <style>
+    svg { background:#f7f9fc; color:#192e47 }
+    text { font:600 17px "Microsoft YaHei", "PingFang SC", sans-serif; text-anchor:middle; fill:currentColor }
+    tspan { font-size:15px; font-weight:400; fill:#485f76 }
+    rect { fill:#fff; stroke:#b9c9da; rx:13 }
+    .sample rect { fill:#e6f2ff; stroke:#5699df }
+    .sample tspan { fill:#135fae }
+    .main rect { fill:#203c5f; stroke:#203c5f }
+    .main text { fill:white }
+    .main tspan { fill:#d6e9ff }
+    .flow { stroke:#647993; stroke-width:1.6; fill:none; marker-end:url(#arrow) }
+    .mapping { stroke:#3985d4; stroke-dasharray:5 5; marker-end:url(#blue) }
+    @media (prefers-color-scheme:dark) {
+      svg { background:#20252d; color:#f1f5fa }
+      rect { fill:#151a21; stroke:#455365 }
+      tspan { fill:#bdcbdb }
+      .sample rect { fill:#233950; stroke:#589adc }
+      .sample tspan { fill:#a6d4ff }
+      .main rect { stroke:#7091b9 }
+    }
+  </style>
+  <defs>
+    <marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path fill="#647993" d="M0 0 7 3.5 0 7Z"/></marker>
+    <marker id="blue" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path fill="#3985d4" d="M0 0 7 3.5 0 7Z"/></marker>
+  </defs>
+  <g class="flow">
+    <path d="M360 86V120"/>
+    <path d="M360 188V222"/>
+    <path d="M360 290V324"/>
+    <path d="M120 290V348Q120 358 130 358H255"/>
+    <path d="M462 154H474Q484 154 484 164V348Q484 358 474 358H465"/>
+    <path class="mapping" d="M462 52H590Q600 52 600 62V222"/>
+    <path class="mapping" d="M660 290V598Q660 608 670 608H702Q711 608 711 618V712Q711 722 701 722H663V731"/>
+    <path d="M360 392V426"/>
+    <path d="M360 494V528"/>
+    <path d="M360 596V630"/>
+    <path d="M258 562H130Q120 562 120 572V630"/>
+    <path d="M462 562H590Q600 562 600 572V630"/>
+    <path d="M600 698V732"/>
+    <path d="M600 800V834"/>
+    <path d="M360 698V834"/>
+    <path d="M498 868H465"/>
+    <path d="M360 902V936"/>
+    <path d="M120 698V936"/>
+    <path d="M120 1004V1038"/>
+    <path d="M258 970H225"/>
+    <path d="M360 1004V1038"/>
+  </g>
+  <g class="sample" transform="translate(360 18)">
+    <rect x="-102" width="204" height="68" rx="13"/>
+    <text y="28">一阶段 · 逐场生成<tspan x="0" dy="24">208 个逐场样本</tspan></text>
+  </g>
+  <g transform="translate(360 120)">
+    <rect x="-102" width="204" height="68" rx="13"/>
+    <text y="28">同目录同名合并<tspan x="0" dy="24">67 个逐场候选</tspan></text>
+  </g>
+  <g transform="translate(120 222)">
+    <rect x="-102" width="204" height="68" rx="13"/>
+    <text y="28">网络热梗（可选）<tspan x="0" dy="24">通用热梗与独立衍生梗</tspan></text>
+  </g>
+  <g transform="translate(360 222)">
+    <rect x="-102" width="204" height="68" rx="13"/>
+    <text y="28">二阶段 · 全片生成<tspan x="0" dy="24">14 个全片候选</tspan></text>
+  </g>
+  <g class="sample" transform="translate(600 222)">
+    <rect x="-102" width="204" height="68" rx="13"/>
+    <text y="28">保留样本映射<tspan x="0" dy="24">候选对应的来源场景</tspan></text>
+  </g>
+  <g transform="translate(360 324)">
+    <rect x="-102" width="204" height="68" rx="13"/>
+    <text y="28">统一候选池<tspan x="0" dy="24">67 ＋ 14 ＋ 0 ＝ 81</tspan></text>
+  </g>
+  <g class="main" transform="translate(360 426)">
+    <rect x="-102" width="204" height="68" rx="13"/>
+    <text y="28">统一 Judge 评分<tspan x="0" dy="24">81 个候选逐条判定</tspan></text>
+  </g>
+  <g transform="translate(360 528)">
+    <rect x="-102" width="204" height="68" rx="13"/>
+    <text y="28">通过评分后按来源分流<tspan x="0" dy="24">未通过的记录淘汰原因</tspan></text>
+  </g>
+  <g transform="translate(120 630)">
+    <rect x="-102" width="204" height="68" rx="13"/>
+    <text y="28">独立衍生梗<tspan x="0" dy="24">按取证层级确定目标</tspan></text>
+  </g>
+  <g transform="translate(360 630)">
+    <rect x="-102" width="204" height="68" rx="13"/>
+    <text y="28">全片候选与通用热梗<tspan x="0" dy="24">直接参与判重</tspan></text>
+  </g>
+  <g transform="translate(600 630)">
+    <rect x="-102" width="204" height="68" rx="13"/>
+    <text y="28">通过的逐场候选<tspan x="0" dy="24">50 个候选</tspan></text>
+  </g>
+  <g class="sample" transform="translate(600 732)">
+    <rect x="-102" width="204" height="68" rx="13"/>
+    <text y="28">按来源场景展开<tspan x="0" dy="24">167 个样本</tspan></text>
+  </g>
+  <g class="sample" transform="translate(600 834)">
+    <rect x="-102" width="204" height="68" rx="13"/>
+    <text y="28">向量聚类与代表选择<tspan x="0" dy="24">每簇至少 3 个样本</tspan></text>
+  </g>
+  <g transform="translate(360 834)">
+    <rect x="-102" width="204" height="68" rx="13"/>
+    <text y="28">全片语义判重<tspan x="0" dy="24">同名合并、同义选优</tspan></text>
+  </g>
+  <g transform="translate(360 936)">
+    <rect x="-102" width="204" height="68" rx="13"/>
+    <text y="28">库内对齐与配额筛选<tspan x="0" dy="24">确定最终通用词名</tspan></text>
+  </g>
+  <g transform="translate(120 936)">
+    <rect x="-102" width="204" height="68" rx="13"/>
+    <text y="28">独立梗去重<tspan x="0" dy="24">排除与通用词同名的梗</tspan></text>
+  </g>
+  <g class="main" transform="translate(120 1038)">
+    <rect x="-102" width="204" height="68" rx="13"/>
+    <text y="28">衍生梗挂载<tspan x="0" dy="24">全片或场景</tspan></text>
+  </g>
+  <g class="main" transform="translate(360 1038)">
+    <rect x="-102" width="204" height="68" rx="13"/>
+    <text y="28">通用标签挂载<tspan x="0" dy="24">全片 · 最多 10 条</tspan></text>
+  </g>
+</svg>
