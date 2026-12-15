@@ -1,11 +1,14 @@
 """按任务记录阶段、模型调用及底层请求的墙钟耗时。"""
 from __future__ import annotations
 
+from asyncio import CancelledError
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from hashlib import sha256
 from time import perf_counter
+
+from .outcomes import classify, from_exception
 
 _audit: ContextVar[dict | None] = ContextVar("llm_timing_audit", default=None)
 _stage: ContextVar[str | None] = ContextVar("llm_timing_stage", default=None)
@@ -129,21 +132,36 @@ def timed_complete(client, messages, run_id, metadata=None, *, attempt: int = 0,
         record["ok"] = getattr(result, "ok", True)
         if metadata:
             raw = result.raw or {}
-            record.update(usage=result.usage, model=raw.get("response_model") or record["model"],
-                          finish_reason=(raw.get("choices") or [{}])[0].get("finish_reason"))
+            record.update(usage=result.usage, model=raw.get("response_model") or raw.get("model") or record["model"],
+                          finish_reason=(raw.get("choices") or [{}])[0].get("finish_reason") or raw.get("finish_reason"),
+                          signal=classify(result))
+            for key in ("status_code", "code", "timeout_type", "retry_after"):
+                if key in raw:
+                    record[key] = raw[key]
         if detailed:
             record["response"] = {
                 "content": result.content, "usage": result.usage, "raw": result.raw,
             }
         return result
+    except CancelledError:
+        record.update(ok=False, error="cancelled")
+        raise
     except Exception as exc:
         record.update(ok=False, error=type(exc).__name__)
         if metadata:
-            record.update(status_code=getattr(exc, "status_code", None),
-                          code=getattr(exc, "code", None))
+            failure = from_exception(exc)
+            record.update(signal=classify(failure))
+            for key in ("status_code", "code", "timeout_type", "retry_after"):
+                if failure.raw.get(key) is not None:
+                    record[key] = failure.raw[key]
         raise
     finally:
         record["elapsed_ms"] = elapsed_ms(started)
+        if metadata and record["requests"]:
+            # 全局信号量等待和客户端初始化属于排队，实际调用由单次传输计时。
+            transport_ms = sum(r["elapsed_ms"] for r in record["requests"])
+            record["queue_ms"] += max(0, record["elapsed_ms"] - transport_ms)
+            record["elapsed_ms"] = transport_ms
         if metadata:
             record["finished_at"] = datetime.now(timezone.utc).isoformat()
         _call.reset(token)
@@ -157,11 +175,13 @@ def timed_request(attempt: int, *, json_mode: bool):
         return
     record = {"attempt": attempt, "json_mode": json_mode}
     call["requests"].append(record)
+    if "request_id" in call:
+        call["started_at"] = datetime.now(timezone.utc).isoformat()
     started = perf_counter()
     token = _request.set(record)
     try:
         yield
-    except Exception as exc:
+    except (Exception, CancelledError) as exc:
         record.update(ok=False, error=type(exc).__name__)
         if (status := getattr(exc, "status_code", None)) is not None:
             record["status_code"] = status

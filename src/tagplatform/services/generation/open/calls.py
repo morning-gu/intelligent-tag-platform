@@ -11,6 +11,10 @@ from .parse import parse_unified_tags, resolve_dir_path
 from .render import prefix, request
 
 
+class GenerationRequestError(RuntimeError):
+    """已完成请求级重试，避免整片重放。"""
+
+
 async def request_text(spec, client, stage, messages, audit, *, batch=1, attempt=0):
     base = f"{spec.run_id}:{stage}:{batch}"
     rid = f"{base}:{attempt}"
@@ -20,7 +24,7 @@ async def request_text(spec, client, stage, messages, audit, *, batch=1, attempt
     )
     accumulate_usage(audit.setdefault("usage", {}), response.usage)
     if not response.ok:
-        raise RuntimeError(f"{stage} 请求失败：{response.raw}")
+        raise GenerationRequestError(f"{stage} 请求失败：{response.raw}")
     if spec.prompt_samples is not None:
         spec.prompt_samples.capture(stage, client, messages, rid, response)
     return response.content or ""
@@ -60,7 +64,7 @@ class GenerationPass:
                 break
             except ValueError as exc:
                 if attempt:
-                    raise
+                    raise GenerationRequestError(str(exc)) from exc
                 record["retry"] = {"reason": str(exc), "original": raw}
                 context.append(GENERATION_RETRY_HINT)
         record["items"] = len(rows)

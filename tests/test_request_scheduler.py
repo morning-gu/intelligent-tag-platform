@@ -109,3 +109,47 @@ def test_cancellation_during_retry_after_does_not_resend():
 
     run_sync(run(), 1, stop=stop)
     assert calls == ["r"]
+
+
+def test_two_runs_share_process_semaphore_without_repeating_initialization():
+    from concurrent.futures import ThreadPoolExecutor
+    from time import sleep
+    from tagplatform.capabilities.llm.client import OpenAIClient
+
+    sem = threading.BoundedSemaphore(2)
+    lock = threading.Lock()
+    barrier = threading.Barrier(2)
+    active = peak = builds = 0
+
+    class Client(OpenAIClient):
+        def _build_transport(self):
+            nonlocal builds
+            builds += 1
+            sleep(0.01)
+
+            def send(*_):
+                nonlocal active, peak
+                with lock:
+                    active += 1
+                    peak = max(active, peak)
+                sleep(0.03)
+                with lock:
+                    active -= 1
+                return {"choices": [{"message": {"content": "ok"}}]}
+
+            return send
+
+    client = Client("mock", inflight_sem=sem, request_interval=0)
+
+    def run(name):
+        async def workflow():
+            return await join(*(scheduler().complete(client, [], f"{name}-{i}", "judge")
+                                for i in range(5)))
+        barrier.wait(3)
+        return run_sync(workflow(), 4, run_id=name)
+
+    with ThreadPoolExecutor(2) as runs:
+        assert all(r.ok for group in runs.map(run, "AB") for r in group)
+    assert builds == 1 and peak == 2
+    assert sem.acquire(blocking=False) and sem.acquire(blocking=False)
+    sem.release(2)

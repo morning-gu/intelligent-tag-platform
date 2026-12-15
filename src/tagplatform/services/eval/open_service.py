@@ -22,6 +22,7 @@ from tagplatform.services.content.dataset import DatasetReader
 from tagplatform.services.content.rendering import ALL_MODALITIES
 from tagplatform.services.generation.base import GenerationPolicy, GenerationSpec
 from tagplatform.services.generation.open import OPEN_PIPELINE_VERSION
+from tagplatform.services.generation.open.calls import GenerationRequestError
 from tagplatform.services.generation.open.judge import JudgeError
 from tagplatform.services.generation.open.pipeline import generate_async
 from tagplatform.services.generation.open.keyframes import film_frame_parts
@@ -385,21 +386,17 @@ class OpenEvalService:
         pending = [tt for tt in ids if tt not in results]
         started = perf_counter()
         live_rows = dict(results)
-        live_lock = threading.Lock()
         audit_cache = {}
 
         def publish(row):
-            # 仅在本次运行内串行化快照。模型调用不占用发布锁。
-            with live_lock:
-                live_rows[row.tt] = row
-                audit_cache.pop(row.tt, None)
-                live = [live_rows[i] for i in ids if i in live_rows]
-                _save(
-                    path / "live.json",
-                    assemble_open_report(
-                        live, meta, audit_dir=path / "audit", audit_cache=audit_cache
-                    ),
-                )
+            # 同一事件循环内串行发布，不在请求线程中读写报告。
+            live_rows[row.tt] = row
+            audit_cache.pop(row.tt, None)
+            live = [live_rows[i] for i in ids if i in live_rows]
+            _save(
+                path / "live.json",
+                assemble_open_report(live, meta, audit_dir=path / "audit", audit_cache=audit_cache),
+            )
 
         fails = reviews = 0
         status, error = "succeeded", None
@@ -447,6 +444,8 @@ class OpenEvalService:
                 await scheduler().map(pending, movie, completed)
 
             run_sync(run(), meta["concurrency"], stop=event, progress=progress, run_id=state.run_id)
+            with self._lock:
+                self._events.pop(state.run_id, None)
             if event.is_set() and not error:
                 status = "cancelled"
             ordered = [live_rows[i] for i in ids if i in live_rows]
@@ -534,7 +533,7 @@ class OpenEvalService:
                 break
             except Exception as exc:
                 attempts.append(dict(attempt=attempt, error=f"{type(exc).__name__}: {exc}"))
-                if isinstance(exc, JudgeError):
+                if isinstance(exc, (JudgeError, GenerationRequestError)):
                     return OpenMovieResult(tt, tt, False, str(exc), [], [], elapsed_ms=elapsed_ms(started))
         else:
             return OpenMovieResult(
@@ -681,4 +680,5 @@ class OpenEvalService:
                 n_pending_then=meta["total"] - len(rows),
             )
         )
+        meta.update(started_at=_now(), elapsed_ms=None)
         return self._launch(meta, library, keep, wait)

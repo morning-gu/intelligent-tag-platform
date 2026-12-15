@@ -173,7 +173,7 @@ def task_queue(concurrencies, *, largest_first=False):
     batches = sorted(BATCHES, key=lambda batch: -batch[0] * batch[1]) if largest_first else BATCHES
     return [
         {"label": f"{j}x{k}-c{count}", "j": j, "k": k, "concurrency": count,
-         "review_concurrency": count, "status": "pending"}
+         "status": "pending"}
         for count in concurrencies for j, k in batches
     ]
 

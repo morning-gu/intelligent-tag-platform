@@ -164,3 +164,26 @@ def test_combined_run_shares_request_slots_and_publishes_each_review(tmp_path, c
             trace = json.loads((folder / stage / f"{tt}.json").read_text(encoding="utf8"))
             calls = trace["timing"]["model_calls"]
             assert calls and all(c["asset_id"] == tt and c["task_id"] == rid for c in calls)
+
+
+def test_generation_failure_is_not_replayed_as_a_whole_movie(tmp_path, content_fixture):
+    from tagplatform.capabilities.llm.client import LLMResponse
+
+    path = tmp_path / "data/tt0000001/content.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(content_fixture.model_dump_json(), encoding="utf8")
+    library = TagLibrary([Directory("dir", "主题", DIR_DYNAMIC)],
+                         [TagDef("tag", "dir", "多线叙事", description="叙事风格")])
+    settings = Settings(use_mock_llm=True, output_root=str(tmp_path), mtg_modalities="script")
+    calls = []
+
+    class Client(MockLLMClient):
+        def complete(self, messages, run_id):
+            calls.append(run_id)
+            return LLMResponse("{}", {}, {}, True)
+
+    service = OpenEvalService(Client(), MockEmbedder(), settings)
+    rid = service.start(dict(mode="all"), library=library, concurrency=1,
+                        dataset_root=str(tmp_path), wait=True)
+    assert service.get(rid).failed == 1
+    assert len(calls) == 2 and all(":attempt0:stage1:" in rid for rid in calls)

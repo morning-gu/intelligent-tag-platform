@@ -60,14 +60,24 @@ class RequestScheduler:
         self.changed = asyncio.Event()
         self.units = {}
         self.retries = 0
+        self._watch = None
 
     def __enter__(self):
         self.token = _current.set(self)
+        self._watch_stop()
         return self
 
     def __exit__(self, *args):
+        if self._watch is not None:
+            self._watch.cancel()
         self.pool.shutdown(wait=True, cancel_futures=True)
         _current.reset(self.token)
+
+    def _watch_stop(self):
+        if self.stop.is_set():
+            self._dispatch()
+        else:
+            self._watch = asyncio.get_running_loop().call_later(0.1, self._watch_stop)
 
     def _notify(self):
         self.changed.set()
@@ -163,6 +173,7 @@ class RequestScheduler:
     async def complete(self, client, messages, request_id, stage, *, attempt=0, **metadata):
         json_mode = True
         parent = metadata.pop("parent_id", None)
+        backoff = 0
         limit = max(1, getattr(client, "max_retries", 3))
         if hasattr(client, "complete_once"):
             await self.delay(client.request_interval)
@@ -172,7 +183,7 @@ class RequestScheduler:
                 response = await self.call(
                     stage, rid, partial(timed_complete, client, messages, rid, attempt=attempt),
                     recovery=bool(attempt or retry), transport_attempt=retry,
-                    parent_id=parent, json_mode=json_mode, **metadata,
+                    parent_id=parent, json_mode=json_mode, backoff_s=backoff, **metadata,
                 )
             except Exception as exc:
                 response = from_exception(exc)
@@ -185,8 +196,10 @@ class RequestScheduler:
                 json_mode = False
             elif signal in ("rate_limit", "transport"):
                 delay = retry_after(response.raw.get("retry_after"))
-                await self.delay(delay if delay is not None else 0.5 * 2**retry)
+                backoff = delay if delay is not None else 0.5 * 2**retry
+                await self.delay(backoff)
             else:
                 break
+            metadata["reason"] = signal
             parent = rid
         return response
