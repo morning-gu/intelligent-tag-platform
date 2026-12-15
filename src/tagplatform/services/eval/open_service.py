@@ -303,6 +303,8 @@ class OpenEvalService:
             ref_path = Path(ref_root)
             if not ref_path.is_dir() or not (ref_path / "data").is_dir():
                 raise EvalValidationError(f"相似影片参考池数据集不存在或缺少 data 子目录：{ref_root}")
+            if not any(p.is_file() for p in (ref_path / "gt").glob("*.csv")):
+                raise EvalValidationError(f"相似影片参考池缺少 gt/*.csv 标签相关性文件：{ref_root}")
         sizes = generation_batch or (
             self.settings.mtg_scene_batch_size,
             self.settings.mtg_directory_batch_size,

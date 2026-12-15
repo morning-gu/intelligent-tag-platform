@@ -1130,10 +1130,11 @@ describe('OpenEval 开放评测页', () => {
     // 默认关闭开关时不显示参考池数据集路径输入框
     expect(within(modal).queryByLabelText('参考池数据集路径')).not.toBeInTheDocument()
 
-    // 打开开关后显示并默认预填当前评测数据集路径
+    // 默认路径仅作提示，切换评测集时不会提交旧路径
     fireEvent.click(within(modal).getByRole('switch', { name: '开启相似影片参考' }))
     const refInput = (await within(modal).findByLabelText('参考池数据集路径')) as HTMLInputElement
-    expect(refInput.value).toBe('/cache/MovieTags')
+    expect(refInput.value).toBe('')
+    expect(refInput.placeholder).toContain('/cache/MovieTags')
 
     // 修改参考池路径为其他数据集并提交
     fireEvent.change(refInput, { target: { value: '/cache/OtherPool' } })

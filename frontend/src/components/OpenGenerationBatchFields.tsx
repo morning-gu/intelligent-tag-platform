@@ -155,7 +155,6 @@ export default function OpenGenerationBatchFields({
                   <Form.Item
                     name="film_references_dataset_root"
                     label="参考池数据集路径"
-                    initialValue={defaultReferenceRoot || undefined}
                     preserve={false}
                     style={{ marginBottom: 0 }}
                     extra="默认与评测同数据集（自动排除本次评测留出影片）；可改为其他数据集路径作为参考池"

@@ -373,6 +373,16 @@ def test_open_eval_online_film_references_same_and_cross_dataset(tmp_path, conte
     )
     svc = OpenEvalService(MockLLMClient(), FixedEmbedder(), cfg)
 
+    from tagplatform.services.eval.open_service import EvalValidationError
+
+    (tmp_path / "empty" / "data").mkdir(parents=True)
+    with pytest.raises(EvalValidationError, match="标签相关性文件"):
+        svc.start(
+            {"mode": "all"}, dataset_root=str(ds_main), library=lib,
+            policy=GenerationPolicy(film_references_enabled=True,
+                                    film_references_dataset_root=str(tmp_path / "empty")),
+        )
+
     # 1) 同数据集：自动排除本次留出的 tt1、tt2，仅参考 tt3
     run_same = svc.start(
         {"mode": "custom", "ids": ["tt1", "tt2"]},
