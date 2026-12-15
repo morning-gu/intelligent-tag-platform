@@ -181,6 +181,22 @@ def test_rerun_keeps_rejected(session):
     assert row.review_status == "rejected"
 
 
+def test_rerun_skips_finalized_name_even_after_tag_id_backfill(session):
+    tag = _ptag(None, "动作", origin="generated", dir_id="dir_theme")
+    persist_tags(session, "a1", [tag], "open")
+    approved = session.query(PreAssetTag).one()
+    approved.review_status = "approved"
+    approved.tag_id = "tag_action"
+    session.flush()
+    assert persist_tags(session, "a1", [tag], "open").skipped_finalized == 1
+
+    session.add(PreAssetTag(asset_id="a1", target_type="content", target_id="a1",
+                            candidate_name="动作", origin="open", review_status="rejected"))
+    session.flush()
+    summary = persist_tags(session, "a1", [tag], "open")
+    assert summary.skipped_finalized == 1 and summary.inserted == 0
+
+
 def test_origin_isolation(session):
     """closed 的待审行不被 open 重跑清掉（两模式各管各的未审行）。"""
     persist_tags(session, "a1",

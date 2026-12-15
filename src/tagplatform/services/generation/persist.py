@@ -106,7 +106,9 @@ def _evidence_json(tag: ProducedTag) -> str:
 
 def _existing(session: Session, asset_id: str, target_type: str, target_id: str,
               field, value) -> PreAssetTag | None:
-    """按 (asset, target, tag_id|candidate_name) 查既有行（跨 origin）。"""
+    """已审批回填 tag_id 的行仍保留候选名，可能与另一条同名记录并存。
+    重跑只需判断是否已处理，保留对已定稿名称的去重。
+    """
     return (
         session.query(PreAssetTag)
         .filter(
@@ -115,7 +117,8 @@ def _existing(session: Session, asset_id: str, target_type: str, target_id: str,
             PreAssetTag.target_id == target_id,
             field == value,
         )
-        .one_or_none()
+        .order_by(PreAssetTag.id)
+        .first()
     )
 
 
