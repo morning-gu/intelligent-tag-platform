@@ -466,8 +466,11 @@ def test_score_evidence_covers_passing_tags():
     assert [e["tag_id"] for e in out] == ["101"]
 
 def test_fuse_sevi_normalizes_enabled_legs():
+    # 期望值修正：0.5·(3−1)/4 + 0.5·(5−1)/4 = 0.75（原文 0.5 系笔误，
+    # 与接口钉死的公式/设计 §5.3/legacy Sevi 口径三方对不齐——T4 笔误
+    # 先例同款处置，2026-12-15 T7 实现时同步修正）
     assert fuse_sevi({"desc": 3, "dialogue": 5},
-                     {"desc": 0.5, "dialogue": 0.5, "visual": 0.0}) == 0.5
+                     {"desc": 0.5, "dialogue": 0.5, "visual": 0.0}) == 0.75
 ```
 
 - [ ] **Step 2: 运行确认失败** → FAIL
