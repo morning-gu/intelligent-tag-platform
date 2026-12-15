@@ -58,6 +58,7 @@ export interface StartOpenRunRequest {
  * 由 open_report._read_open_summary 直读 report.json 的 summary 出（报告
  * 缺失/截断 → 对应键 null，宁缺勿假）。three_high = 三维同时满分率。 */
 export interface OpenRunSummary {
+  has_review_snapshot?: boolean | null
   source_run_id?: string | null
   run_id: string
   dataset_id: string | null
@@ -232,6 +233,7 @@ export interface OpenMovieRow {
  * 全量干净 run → 空数组）；warnings 为口径警示列表。汇总微口径：通过率分母
  * 只计有判定行，评审失败片整体排除（None≠0）。 */
 export interface OpenEvalReport {
+  elapsed_ms?: number | null
   schema_version: number
   started_at?: string | null
   finished_at?: string | null

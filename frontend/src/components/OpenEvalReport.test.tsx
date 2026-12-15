@@ -371,11 +371,14 @@ describe('OpenEvalReport 报告视图', () => {
       metrics: null,
       stage: 'judging',
     })
-    render(<OpenEvalReport report={baseReport({ status: 'running', movies: [judgingMovie] })} runId={RUN_ID} />)
+    const { rerender } = render(<OpenEvalReport report={baseReport({ status: 'running', movies: [judgingMovie] })} runId={RUN_ID} />)
     fireEvent.click(screen.getByRole('tab', { name: /逐片明细/ }))
     const section = await screen.findByRole('region', { name: '逐片明细' })
     expect(within(section).getByText('生成完成 · 评分中')).toBeInTheDocument()
     const auditTab = within(section).getByRole('tab', { name: /生产审计/ })
     expect(auditTab).toHaveAttribute('aria-selected', 'true')
+    rerender(<OpenEvalReport report={baseReport({ status: 'cancelled', movies: [judgingMovie] })} runId={RUN_ID} />)
+    expect(within(section).getByText('评分未完成')).toBeInTheDocument()
+    expect(within(section).queryByText('生成完成 · 评分中')).not.toBeInTheDocument()
   })
 })

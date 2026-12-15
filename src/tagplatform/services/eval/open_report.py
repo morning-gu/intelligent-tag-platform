@@ -168,7 +168,8 @@ def assemble_open_report(results, meta, *, audit_dir=None, audit_cache=None):
             )
             hits.extend(result.hits)
             new.extend(result.new_words)
-        if audit_dir:
+        # 终态保留未完成影片供查看候选，只有完成生产的影片才计入最终漏斗。
+        if audit_dir and (result.stage != "judging" or meta.get("status") == "running"):
             try:
                 if result.tt not in cache:
                     cache[result.tt] = _audit_summary(
@@ -237,7 +238,11 @@ def _read_open_summary(run_dir):
         report = json.loads((run_dir / "report.json").read_text(encoding="utf8"))
         if report["schema_version"] != OPEN_REPORT_SCHEMA_VERSION:
             return blank
-        return {k: report["summary"].get(k) for k in blank}
+        summary = {k: report["summary"].get(k) for k in blank}
+        summary["has_review_snapshot"] = any(
+            m.get("ok") and m.get("stage") in (None, "reviewing") for m in report.get("movies", [])
+        )
+        return summary
     except (KeyError, OSError, TypeError, ValueError, AttributeError):
         return blank
 
@@ -313,7 +318,12 @@ def render_open_report_md(report):
         for group, label in (("hits", "命中"), ("new_words", "新词")):
             for row in m[group]:
                 v = row.get("review") or {}
-                passed = {True: "通过", False: "未通过", None: "无法判断"}[v.get("pass")]
+                if row.get("review") is None:
+                    passed = "评审失败" if m.get("review_error") else "待评审"
+                elif not v.get("evaluated"):
+                    passed = "漏判"
+                else:
+                    passed = {True: "通过", False: "未通过", None: "无法判断"}[v.get("pass")]
                 lines.append(
                     table_row(
                         label,

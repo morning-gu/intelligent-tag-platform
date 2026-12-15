@@ -246,7 +246,9 @@ function labelDetail(row: LabelRow, decisionLabel: string) {
   )
 }
 
-function movieStatusLabel(movie: OpenMovieRow): string {
+function movieStatusLabel(movie: OpenMovieRow, running: boolean): string {
+  if (!running && movie.stage === 'judging') return '评分未完成'
+  if (!running && movie.stage === 'reviewing') return '评审未完成'
   if (!movie.ok) return 'produce 失败'
   if (movie.stage === 'judging') return '评分中'
   if (movie.stage === 'reviewing') return '评审中'
@@ -255,7 +257,8 @@ function movieStatusLabel(movie: OpenMovieRow): string {
   return '完成'
 }
 
-function movieStatusTag(movie: OpenMovieRow) {
+function movieStatusTag(movie: OpenMovieRow, running: boolean) {
+  if (!running && movie.stage) return <Tag color="orange">{movieStatusLabel(movie, running)}</Tag>
   if (!movie.ok) return <Tag color="volcano">produce 失败</Tag>
   if (movie.stage === 'judging') return <Tag color="processing">生成完成 · 评分中</Tag>
   if (movie.stage === 'reviewing') return <Tag color="processing">挂载完成 · 评审中</Tag>
@@ -286,10 +289,12 @@ export default function OpenEvalReport({
     ? movies.findIndex((m) => m.tt === activeMovie.tt)
     : -1
   const activeMovieRows = activeMovie ? movieLabelRows(activeMovie) : []
-  const elapsed =
+  const running = report.status === 'running'
+  const elapsed = report.elapsed_ms ?? (
     report.started_at && report.finished_at
       ? Date.parse(report.finished_at) - Date.parse(report.started_at)
       : null
+  )
   const issueCount = report.failed_movies.length + report.review_failed_movies.length
 
   return (
@@ -432,7 +437,7 @@ export default function OpenEvalReport({
                           style={{ width: 360, maxWidth: '100%' }}
                           options={movies.map((m) => ({
                             value: m.tt,
-                            label: `${m.title || m.tt}（${m.tt} · ${movieStatusLabel(m)} · ${m.n_hits + m.n_new_words} 条 · ${percent(m.pass_rate)}）`,
+                            label: `${m.title || m.tt}（${m.tt} · ${movieStatusLabel(m, running)} · ${m.n_hits + m.n_new_words} 条 · ${percent(m.pass_rate)}）`,
                           }))}
                         />
                         {movies.length > 1 && (
@@ -456,7 +461,7 @@ export default function OpenEvalReport({
                       </Space>
                       {activeMovie && (
                         <Space wrap size={8} align="center">
-                          {movieStatusTag(activeMovie)}
+                          {movieStatusTag(activeMovie, running)}
                           <Typography.Text type="secondary" className="ui-num" style={{ fontSize: 12.5 }}>
                             {`${activeMovie.n_hits + activeMovie.n_new_words} 条标签 · 通过率 ${percent(activeMovie.pass_rate)} · 耗时 ${formatDuration(activeMovie.elapsed_ms)}`}
                           </Typography.Text>
@@ -521,7 +526,7 @@ export default function OpenEvalReport({
                                     <Empty
                                       image={Empty.PRESENTED_IMAGE_SIMPLE}
                                       description={
-                                        activeMovie.stage === 'judging'
+                                        running && activeMovie.stage === 'judging'
                                           ? '生成阶段已完成，正在进行生产评分（Judge），可先在「生产审计」查看已生成的候选标签'
                                           : '该片暂无产出标签，请切换至「生产审计」查看候选淘汰原因'
                                       }

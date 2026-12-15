@@ -664,7 +664,7 @@ export default function OpenEval() {
                 删除
               </Button>
             </Popconfirm>
-            {deletable && (r.done ?? 0) > (r.failed ?? 0) && (
+            {deletable && (r.has_review_snapshot ?? ((r.done ?? 0) > (r.failed ?? 0))) && (
               <Button
                 size="small"
                 type="text"

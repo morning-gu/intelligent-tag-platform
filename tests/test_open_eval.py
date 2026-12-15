@@ -100,8 +100,29 @@ def test_snapshot_and_rereview(tmp_path, content_fixture, monkeypatch):
     assert [r["reason"] for r in trace["batches"]] == ["initial", "missing"]
     assert trace["batches"][0]["targets"] == trace["batches"][1]["targets"]
 
+    entered.clear()
+    release.clear()
+    cancelled = service.rereview(rid, wait=False)["run_id"]
+    try:
+        assert entered.wait(5)
+        assert service.cancel(cancelled)
+    finally:
+        release.set()
+    for _ in range(100):
+        if service.get(cancelled).status != "running":
+            break
+        time.sleep(0.05)
+    state = service.get(cancelled)
+    assert state.status == "cancelled" and state.done == 0
+    trace = load(root / cancelled / "review" / f"{name}.json")
+    assert trace["error"] and trace["batches"][0]["signal"] == "cancelled"
+    assert "待评审" in (root / cancelled / "report.md").read_text(encoding="utf8")
+    assert next(r for r in service.history() if r["run_id"] == cancelled)["has_review_snapshot"]
+    assert service.rereview(cancelled)["reviewed"] == 1
 
-def test_open_eval_publishes_live_candidates_before_judge_finishes(tmp_path, content_fixture):
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_open_eval_publishes_live_candidates_before_judge_finishes(tmp_path, content_fixture, cancel):
     import threading
 
     from tagplatform.orchestration.generation_runs import _read_open_run_audit
@@ -144,6 +165,8 @@ def test_open_eval_publishes_live_candidates_before_judge_finishes(tmp_path, con
         # 生产生成运行中也可直接读到阶段检查点审计
         running_audits = _read_open_run_audit(run_dir, {"mode": "open", "status": "running"})
         assert running_audits is not None and running_audits[name]["stage"] == "judging"
+        if cancel:
+            assert service.cancel(rid)
     finally:
         release_judge.set()
 
@@ -152,8 +175,14 @@ def test_open_eval_publishes_live_candidates_before_judge_finishes(tmp_path, con
         if state and state.status != "running":
             break
         threading.Event().wait(0.05)
-    assert service.get(rid).status == "succeeded"
     final_report = json.loads((run_dir / "report.json").read_text(encoding="utf8"))
+    if cancel:
+        assert final_report["status"] == "cancelled"
+        assert final_report["judge"]["funnel"] is None
+        assert final_report["sample_accounting"]["ok"] == 0
+        assert not service.history()[0]["has_review_snapshot"]
+        return
+    assert service.get(rid).status == "succeeded"
     assert final_report["sample_accounting"]["ok"] == 1
     assert final_report["movies"][0]["stage"] is None
     assert final_report["judge"]["funnel"]["final"] > 0

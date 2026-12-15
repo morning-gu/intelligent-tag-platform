@@ -248,6 +248,7 @@ class OpenRunSummaryOut(BaseModel):
     内，不设字段。"""
 
     source_run_id: str | None = None
+    has_review_snapshot: bool | None = None
     run_id: str
     dataset_id: str | None = None
     status: str

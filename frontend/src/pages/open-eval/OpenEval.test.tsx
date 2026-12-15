@@ -1070,6 +1070,9 @@ describe('OpenEval 开放评测页', () => {
   it('快照重评独立保存并打开新报告', async () => {
     mockIdleApis()
     const source = 'run-20261120-100000-ab12'
+    mockedListOpenRuns.mockResolvedValue([{
+      ...RUNS_HISTORY[0], status: 'cancelled', done: 0, failed: 0, has_review_snapshot: true,
+    }])
     vi.mocked(rereviewOpenRun).mockResolvedValue({
       source_run_id: source, run_id: 'run-review', status: 'running',
     })

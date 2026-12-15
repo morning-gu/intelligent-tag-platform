@@ -589,6 +589,9 @@ class OpenEvalService:
                     )
                 for row, answer in zip(rows, answers, strict=True):
                     row["review"] = answer
+            except asyncio.CancelledError:
+                trace["error"] = "评审已取消"
+                raise
             except Exception as exc:
                 result.review_error = trace["error"] = str(exc)
             finally:

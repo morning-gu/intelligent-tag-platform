@@ -1,5 +1,6 @@
 """生产评分和独立评审共用的未判集合与恢复预算。"""
 
+import asyncio
 from collections import Counter
 from dataclasses import dataclass, replace
 
@@ -67,10 +68,14 @@ async def score(client, items, material, weights, run_id, trace, *, production=F
         request = build_open_scoring_messages(
             material.text, batch.items, frame_parts=material.parts, retry=batch.depth > 0
         )
-        response = await scheduler().complete(
-            client, request, batch.rid, stage, attempt=batch.depth, batch=batch.number,
-            parent_id=batch.parent, reason=batch.reason,
-        )
+        try:
+            response = await scheduler().complete(
+                client, request, batch.rid, stage, attempt=batch.depth, batch=batch.number,
+                parent_id=batch.parent, reason=batch.reason,
+            )
+        except asyncio.CancelledError:
+            record.update(signal="cancelled", error="任务取消")
+            raise
         accumulate_usage(trace["usage"], response.usage)
         if samples is not None:
             samples.capture(stage, client, request, batch.rid, response)
