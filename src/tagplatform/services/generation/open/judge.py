@@ -1,76 +1,36 @@
-"""生产评分只恢复协议与批级传输错误，证据不足直接按评分结果淘汰。"""
+"""所有来源共享生产评分，每个初始批次独立限制恢复预算。"""
 
-from collections import deque
 from dataclasses import asdict
 
-from tagplatform.services.tags.open_scoring import (
-    ScoringItem,
-    batch_by_unique_tag,
-    build_open_scoring_messages,
-    parse_reviews,
-)
-
-from .calls import complete
+from tagplatform.capabilities.llm.scheduling import run_sync
+from tagplatform.services.tags.open_scoring import ScoringItem
+from tagplatform.services.tags.open_scoring.recovery import score
 
 
 class JudgeError(RuntimeError):
     pass
 
 
-def judge_candidates(spec, client, candidates, material, weights, audit):
-    trace = dict(raw=[], errors=[], salvaged=0)
-    audit.update(trace=trace, verdicts={}, usage={})
+def judge_candidates(*args, **kwargs):
+    return run_sync(judge_async(*args, **kwargs))
+
+
+async def judge_async(spec, client, candidates, material, weights, audit):
+    trace = {}
+    audit.update(trace=trace, verdicts={})
     items = [
         ScoringItem(c.candidate_id, c.tag, c.desc, c.level, c.dir_path, c.dir_description)
         for c in candidates
     ]
-    verdicts = {}
-    for initial in batch_by_unique_tag(items, lambda x: x.tag):
-        queue = deque([(initial, 0)])
-        singles = deque()
-        budget = 3 * len(initial)
-        attempts = 0
-        single_tries = {}
-        while (queue or singles) and attempts < budget:
-            batch, depth = (queue or singles).popleft()
-            attempts += 1
-            request = build_open_scoring_messages(
-                material.text, batch, frame_parts=material.parts, retry=depth > 0
-            )
-            ids = [item.candidate_id for item in batch]
-            transport_failed = False
-            try:
-                raw = complete(spec, client, "judge", request, audit, attempt=depth)
-            except RuntimeError as exc:
-                trace["errors"].append({"ids": ids, "attempt": depth, "error": str(exc)})
-                transport_failed = True
-            else:
-                trace["raw"].append(dict(ids=ids, attempt=depth, content=raw))
-                found = parse_reviews(raw, batch, material.known_ids, weights)
-                if depth:
-                    trace["salvaged"] += len(found)
-                verdicts.update(found)
-                for item in batch:
-                    if item.candidate_id in found:
-                        audit["verdicts"][item.candidate_id] = dict(
-                            asdict(found[item.candidate_id]), level=item.level
-                        )
-            missing = [item for item in batch if item.candidate_id not in verdicts]
-            if not missing:
-                continue
-            if not transport_failed:
-                trace["errors"].append({"missing": [item.candidate_id for item in missing]})
-            if len(missing) > 1:
-                mid = len(missing) // 2
-                queue.extend([(missing[:mid], depth + 1), (missing[mid:], depth + 1)])
-            else:
-                cid = missing[0].candidate_id
-                if len(batch) == 1:
-                    single_tries[cid] = single_tries.get(cid, 0) + 1
-                    if not transport_failed and single_tries[cid] < 2:
-                        singles.append((missing, depth + 1))
-                elif single_tries.get(cid, 0) < 1:
-                    singles.append((missing, depth + 1))
-        if all(item.candidate_id not in verdicts for item in initial):
-            raise JudgeError("生产评分整批未返回有效判决")
+    try:
+        verdicts = await score(client, items, material, weights, spec.run_id, trace,
+                               production=True, samples=spec.prompt_samples)
+    finally:
+        audit["usage"] = trace.get("usage", {})
+    for item in items:
+        if v := verdicts.get(item.candidate_id):
+            audit["verdicts"][item.candidate_id] = dict(asdict(v), level=item.level)
+    if trace["empty_batches"]:
+        raise JudgeError(f"生产评分整批未返回有效判决：{trace['empty_batches']}，"
+                         f"{[r['signal'] for r in trace['batches'] if r['missing']]}")
     return verdicts

@@ -294,7 +294,7 @@ def main():
         embedder = build_embedder(settings)
         for count in concurrencies:
             service = OpenEvalService(
-                llm, embedder, settings.model_copy(update={"open_eval_review_concurrency": count}),
+                llm, embedder, settings,
             )
             for entry in entries:
                 if entry["concurrency"] == count and entry["status"] == "pending":

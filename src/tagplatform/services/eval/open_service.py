@@ -146,7 +146,6 @@ class OpenEvalService:
         self.busy_probe = busy_probe
         self._llm, self._embedder = llm, embedder
         self._review_client = make_review_client(settings, llm)
-        self._review_slots = threading.BoundedSemaphore(settings.open_eval_review_concurrency)
         self._lock = threading.RLock()
         self._runs = {}
         self._events = {}
@@ -574,7 +573,6 @@ class OpenEvalService:
                         run_id=f"{meta['run_id']}:{tt}",
                         modalities=meta["modalities"],
                         frame_parts=data["frame_parts"],
-                        request_slot=self._review_slots,
                         trace=trace,
                         value_weights=meta["review"]["weights"],
                     )
