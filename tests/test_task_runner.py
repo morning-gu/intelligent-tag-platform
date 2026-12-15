@@ -130,7 +130,7 @@ def test_submit_run_sync_writes_artifacts_and_imports(tmp_path):
         assert len(progress) == 1 and progress[0]["ok"]
         assert progress[0]["produced"] >= 1
         assert (run_dir / "llm_raw" / "movie_001.json").is_file()
-        results = json.loads((run_dir / "results.json").read_text())
+        results = json.loads((run_dir / "results.json").read_text(encoding="utf8"))
         assert results and results[0]["asset_id"] == "movie_001"
         with factory() as s:
             rows = s.query(PreAssetTag).all()
@@ -238,7 +238,7 @@ def test_submit_run_empty_library_fails(tmp_path):
         assert meta["status"] == "failed"
         assert "候选标签为空" in meta["error"]
         assert meta["failed"] == 1 and meta["done"] == 0
-        results = json.loads((run_dir / "results.json").read_text())
+        results = json.loads((run_dir / "results.json").read_text(encoding="utf8"))
         assert results == []  # 失败 run 的正典照常落盘（空集）
         with factory() as s:
             assert s.query(PreAssetTag).count() == 0
@@ -311,7 +311,7 @@ def test_submit_run_confidence_switch_off_persists_null(tmp_path):
         meta = read_meta(run_dir)
         assert meta["status"] == "succeeded" and meta["error"] is None
         assert meta["done"] == 1 and meta["failed"] == 0
-        results = json.loads((run_dir / "results.json").read_text())
+        results = json.loads((run_dir / "results.json").read_text(encoding="utf8"))
         assert results and all(row["confidence"] is None for row in results)
         # 置信度 MD 报告不产出（audit 目录允许有 funnel 的 movie_001.json，
         # 但不允许有任何 .md）
