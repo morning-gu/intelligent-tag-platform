@@ -218,6 +218,7 @@ def test_shared_batch_recovery(production, failure):
     from types import SimpleNamespace
     from tagplatform.capabilities.llm.client import LLMResponse
     from tagplatform.capabilities.llm.scheduling import run_sync
+    from tagplatform.capabilities.prompts.open_review import OPEN_SCORING_RETRY_HINT
     from tagplatform.services.tags.open_scoring.recovery import score
 
     items = [ScoringItem(str(i), f"词{i}", "词义", "scene", None, None) for i in range(20)]
@@ -232,6 +233,8 @@ def test_shared_batch_recovery(production, failure):
             import re
             tags = re.findall(r"^- 标签：(.+)$", messages[-1]["content"], re.M)
             calls.append(tags)
+            expected_hint = len(calls) > 1 and failure in ("missing", "protocol")
+            assert (OPEN_SCORING_RETRY_HINT in messages[-1]["content"]) == expected_hint
             if len(calls) == 1:
                 if failure == "length":
                     return LLMResponse('{"reviews":[', {}, {"finish_reason": "length"}, True)
@@ -272,3 +275,25 @@ def test_shared_batch_recovery(production, failure):
     else:
         assert calls == [calls[0]] * 2
         assert len(records) == (2 if failure == "protocol" else 1)
+
+
+@pytest.mark.parametrize("production, budget", [(True, 12), (False, 10)])
+def test_persistent_omissions_exhaust_budget_in_batch_order(production, budget):
+    from types import SimpleNamespace
+
+    from tagplatform.capabilities.llm.client import LLMResponse
+    from tagplatform.capabilities.llm.scheduling import run_sync
+    from tagplatform.services.tags.open_scoring.recovery import score
+
+    class Client:
+        def complete(self, messages, run_id):
+            return LLMResponse('{"reviews":[]}', {}, {}, True)
+
+    items = [ScoringItem(k, k, "词义", "scene", None, None) for k in "甲乙丙丁"]
+    material = SimpleNamespace(known_ids=IDS, parts=[], text="固定材料")
+    trace = {}
+    assert not run_sync(score(Client(), items, material, (0.3, 0.4, 0.3), "r", trace,
+                              production=production))
+    assert trace["budget"] == len(trace["batches"]) == budget
+    singles = [r["targets"][0] for r in trace["batches"] if len(r["targets"]) == 1]
+    assert singles == list("甲乙丙丁甲乙丙丁" if production else "甲乙丙丁甲乙")

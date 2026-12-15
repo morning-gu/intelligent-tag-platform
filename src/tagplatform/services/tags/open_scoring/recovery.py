@@ -66,7 +66,8 @@ async def score(client, items, material, weights, run_id, trace, *, production=F
 
     async def evaluate(batch, record):
         request = build_open_scoring_messages(
-            material.text, batch.items, frame_parts=material.parts, retry=batch.depth > 0
+            material.text, batch.items, frame_parts=material.parts,
+            retry=batch.reason in {"protocol", "missing", "repeated_missing"},
         )
         try:
             response = await scheduler().complete(
