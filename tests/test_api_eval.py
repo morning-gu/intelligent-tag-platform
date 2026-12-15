@@ -2008,7 +2008,7 @@ def test_websearch_admin_403(client):
 # partial 契约 18 键，组内 extra=forbid）+ GET config-defaults（评测缺省
 # 值 18 键 flat）+ GET runs/{id}/config（meta.config 生效值留痕回读，
 # 读侧容错同 report 口径）。scorer 第四组（closed-scorer phase1/2
-# Task 9）与 prompt_version 6 留痕在本节。
+# Task 9）与 prompt_version 留痕（v7：2026-12-16 三句药方后）在本节。
 
 
 def test_start_run_with_config_groups(client):
@@ -2038,9 +2038,9 @@ def test_start_run_with_config_groups(client):
         "evi_weights": "0.5,0.5,0.0"}
 
 
-def test_start_with_scorer_v5_meta_version_6(client):
+def test_start_with_scorer_v5_meta_version_7(client):
     """POST /runs 带 scorer={"scorer": "v5"}（closed-scorer phase1/2
-    Task 9）→ mock llm 跑通：meta.prompt.version == 6（多腿平契约模板
+    Task 9）→ mock llm 跑通：meta.prompt.version == 7（多腿平契约模板
     顺延 6；全量档同时是 6-vs-4 的对照——不带组时版本 4）；meta.config
     .scorer.scorer == "v5"（四组生效值留痕，GET runs/{id}/config 同源
     回读）。plot_dialogue（无帧档）+ v5 → 仍 6——v5 优先于无帧两栏的
@@ -2053,7 +2053,7 @@ def test_start_with_scorer_v5_meta_version_6(client):
     _await_file(client, run_id, "meta.json")
     out = Path(client.app.state.settings.eval_output_root)
     meta = json.loads((out / run_id / "meta.json").read_text(encoding="utf-8"))
-    assert meta["prompt"] == {"mode": "closed", "version": 6}
+    assert meta["prompt"] == {"mode": "closed", "version": 7}
     assert meta["config"]["scorer"]["scorer"] == "v5"
     config = client.get(f"{_BASE}/runs/{run_id}/config").json()["config"]
     assert config["scorer"]["scorer"] == "v5"
@@ -2067,7 +2067,7 @@ def test_start_with_scorer_v5_meta_version_6(client):
     _await_file(client, run_id2, "meta.json")
     meta2 = json.loads(
         (out / run_id2 / "meta.json").read_text(encoding="utf-8"))
-    assert meta2["prompt"] == {"mode": "closed", "version": 6}
+    assert meta2["prompt"] == {"mode": "closed", "version": 7}
 
 
 def test_start_rejects_bad_scorer_value(client):

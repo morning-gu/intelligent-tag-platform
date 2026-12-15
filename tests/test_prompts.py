@@ -169,3 +169,16 @@ def test_scorer_copy_pins():
     assert "1 = 标签与内容完全不相关" in SCORER_STAND_RELEVANCE
     assert "1 = 该模态无支持或反驳该标签的证据" in SCORER_STAND_EVIDENCE
     assert "全片视角" in SCORER_GOAL_RELEVANCE_CONTENT
+
+
+def test_scorer_v7_prompt_medicine_pins():
+    # v7 三句药方（2026-12-16 c8f7 真跑实证的合规三缺陷定向纠正）
+    from tagplatform.capabilities.prompts.templates import (
+        SCORER_FORMAT_SCENE_REF, SCORER_RETRY_HINT)
+    assert "恰好出现一次" in SCORER_FORMAT_SCENE_REF
+    assert "输出前自查" in SCORER_FORMAT_SCENE_REF
+    assert "scene_010，不是 scene_10" in SCORER_FORMAT_SCENE_REF
+    assert "全片性特征" in SCORER_FORMAT_SCENE_REF  # 氛围类也须引场景
+    assert "恰好出现" in SCORER_RETRY_HINT
+    assert "尚未输出的必须补齐" in SCORER_RETRY_HINT
+    assert "scene_010，不是 scene_10" in SCORER_RETRY_HINT
