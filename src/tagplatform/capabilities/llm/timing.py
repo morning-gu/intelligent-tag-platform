@@ -105,9 +105,14 @@ async def async_stage(name, fn, *args, **kwargs):
 
 
 def timed_complete(client, messages, run_id, metadata=None, *, attempt: int = 0, recovery: bool = False):
+    def invoke():
+        if metadata and hasattr(client, "complete_once"):
+            return client.complete_once(messages, json_mode=metadata["json_mode"])
+        return client.complete(messages, run_id)
+
     audit = _audit.get()
     if audit is None:
-        return client.complete(messages, run_id)
+        return invoke()
     record = {"stage": _stage.get(), "run_id": run_id,
               "model": getattr(client, "model", None), "attempt": attempt,
               "recovery": recovery, "requests": []}
@@ -120,7 +125,7 @@ def timed_complete(client, messages, run_id, metadata=None, *, attempt: int = 0,
     started = perf_counter()
     token = _call.set(record)
     try:
-        result = client.complete(messages, run_id)
+        result = invoke()
         record["ok"] = getattr(result, "ok", True)
         if metadata:
             raw = result.raw or {}
@@ -133,6 +138,9 @@ def timed_complete(client, messages, run_id, metadata=None, *, attempt: int = 0,
         return result
     except Exception as exc:
         record.update(ok=False, error=type(exc).__name__)
+        if metadata:
+            record.update(status_code=getattr(exc, "status_code", None),
+                          code=getattr(exc, "code", None))
         raise
     finally:
         record["elapsed_ms"] = elapsed_ms(started)

@@ -9,10 +9,15 @@ from itertools import count
 from threading import Event
 from time import perf_counter
 
+from .outcomes import classify, from_exception, retry_after
 from .timing import elapsed_ms, timed_complete
 
 _current = ContextVar("request_scheduler")
 _unit = ContextVar("workflow_unit", default=(0, ""))
+
+
+def scheduled():
+    return _current.get(None) is not None
 
 
 def scheduler():
@@ -149,7 +154,39 @@ class RequestScheduler:
             self.active -= 1
             self._dispatch()
 
+    async def delay(self, seconds):
+        deadline = perf_counter() + seconds
+        while (remaining := deadline - perf_counter()) > 0:
+            check_cancelled()
+            await asyncio.sleep(min(remaining, 0.1))
+
     async def complete(self, client, messages, request_id, stage, *, attempt=0, **metadata):
-        return await self.call(stage, request_id,
-                               partial(timed_complete, client, messages, request_id, attempt=attempt),
-                               recovery=attempt > 0, **metadata)
+        json_mode = True
+        parent = metadata.pop("parent_id", None)
+        limit = max(1, getattr(client, "max_retries", 3))
+        if hasattr(client, "complete_once"):
+            await self.delay(client.request_interval)
+        for retry in range(limit):
+            rid = f"{request_id}:transport:{retry}" if retry else request_id
+            try:
+                response = await self.call(
+                    stage, rid, partial(timed_complete, client, messages, rid, attempt=attempt),
+                    recovery=bool(attempt or retry), transport_attempt=retry,
+                    parent_id=parent, json_mode=json_mode, **metadata,
+                )
+            except Exception as exc:
+                response = from_exception(exc)
+                if not hasattr(client, "complete_once") and classify(response) == "fatal":
+                    raise
+            signal = classify(response)
+            if retry + 1 >= limit:
+                break
+            if signal == "json_unsupported" and json_mode:
+                json_mode = False
+            elif signal in ("rate_limit", "transport"):
+                delay = retry_after(response.raw.get("retry_after"))
+                await self.delay(delay if delay is not None else 0.5 * 2**retry)
+            else:
+                break
+            parent = rid
+        return response

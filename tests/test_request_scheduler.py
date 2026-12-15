@@ -55,3 +55,57 @@ def test_cancel_drops_queue_and_drains_inflight():
 
     run_sync(run(), 1, stop=stop)
     assert calls == ["A"]
+
+
+def test_rate_limit_releases_slot_and_preserves_global_budget():
+    from tagplatform.capabilities.llm.client import OpenAIClient
+    from tagplatform.capabilities.llm.timing import timing_audit
+
+    calls = []
+    sem = threading.BoundedSemaphore(1)
+
+    def send(model, messages, *_):
+        calls.append(messages[0]["content"])
+        if len(calls) == 1:
+            exc = RuntimeError("limited")
+            exc.status_code = 429
+            exc.response = type("Response", (), {"headers": {"Retry-After": "0.05"}})
+            raise exc
+        return {"choices": [{"message": {"content": "ok"}}]}
+
+    client = OpenAIClient("m", transport=send, inflight_sem=sem, request_interval=0)
+
+    async def run():
+        return await join(*(scheduler().complete(client, [{"content": key}], key, "judge")
+                            for key in "AB"))
+
+    with timing_audit() as timing:
+        assert all(r.ok for r in run_sync(run(), 1))
+    assert calls == ["A", "B", "A"]
+    assert timing["model_calls"][-1]["parent_id"] == "A"
+    assert sem.acquire(blocking=False)
+    sem.release()
+
+
+def test_cancellation_during_retry_after_does_not_resend():
+    from tagplatform.capabilities.llm.client import LLMResponse
+
+    stop = threading.Event()
+    calls = []
+
+    class Client:
+        def complete(self, messages, run_id):
+            calls.append(run_id)
+            return LLMResponse("", {}, {"status_code": 429, "retry_after": 60}, False)
+
+    async def run():
+        asyncio.get_running_loop().call_later(0.03, stop.set)
+        try:
+            await scheduler().complete(Client(), [], "r", "judge")
+        except asyncio.CancelledError:
+            assert scheduler().active == 0
+        else:
+            raise AssertionError("应取消")
+
+    run_sync(run(), 1, stop=stop)
+    assert calls == ["r"]
