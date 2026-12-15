@@ -223,7 +223,6 @@ describe('per-run 起跑配置契约（closed-run-config 2026-12）', () => {
       selection_threshold: 0.5,
       sf_weights: '0.2,0.5,0.3',
       gate_threshold: 0.75,
-      evi_weights: '0.3,0.3,0.4',
       enabled: false,
       weights: '0.45,0.3,0.25',
       variance_tolerance: 0.2,
