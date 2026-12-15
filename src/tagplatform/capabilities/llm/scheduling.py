@@ -112,7 +112,7 @@ class RequestScheduler:
                         tasks.remove(task)
                         if not task.cancelled():
                             task.result()
-                if preparing in self.units:
+                if preparing in self.units and self.units[preparing]["stages"]:
                     preparing = None
                 if not self.stop.is_set() and preparing is None and self.active < self.limit and not self.ready:
                     item = next(pending, None)
@@ -126,6 +126,17 @@ class RequestScheduler:
             if tasks:
                 self.stop.set()
                 await asyncio.gather(*tasks, return_exceptions=True)
+
+    def describe(self, *, title=None, stage=None):
+        """更新本地计算等不占请求槽位的工作状态。"""
+        check_cancelled()
+        _, key = _unit.get()
+        unit = self.units.setdefault(key, dict(stage=stage, stages={}))
+        if title:
+            unit["title"] = title
+        if stage:
+            unit["stage"] = stage
+        self._notify()
 
     def _dispatch(self):
         while self.ready and (self.stop.is_set() or self.active < self.limit):

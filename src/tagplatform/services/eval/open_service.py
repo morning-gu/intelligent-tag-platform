@@ -529,7 +529,8 @@ class OpenEvalService:
                 data = _snapshot(
                     audit, library, content, film_frame_parts(content, spec.frames_by_scene)
                 )
-                _save(path / "produced" / f"{tt}.json", data)
+                await asyncio.to_thread(_save, path / "produced" / f"{tt}.json", data)
+                check_cancelled()
                 break
             except Exception as exc:
                 attempts.append(dict(attempt=attempt, error=f"{type(exc).__name__}: {exc}"))
@@ -545,6 +546,7 @@ class OpenEvalService:
 
     async def _review(self, tt, data, meta, path, started, publish=None):
         content = ContentJSON.model_validate(data["content"])
+        scheduler().describe(title=content.asset.title, stage="review")
         groups = [[dict(row, review=None) for row in data[k]] for k in ("hits", "new_words")]
         result = OpenMovieResult(tt, content.asset.title, True, None, *groups)
         for hit in result.hits:

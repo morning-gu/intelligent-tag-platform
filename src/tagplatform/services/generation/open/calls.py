@@ -24,7 +24,8 @@ async def request_text(spec, client, stage, messages, audit, *, batch=1, attempt
     )
     accumulate_usage(audit.setdefault("usage", {}), response.usage)
     if not response.ok:
-        raise GenerationRequestError(f"{stage} 请求失败：{response.raw}")
+        error = GenerationRequestError if stage in ("stage1", "stage2") else RuntimeError
+        raise error(f"{stage} 请求失败：{response.raw}")
     if spec.prompt_samples is not None:
         spec.prompt_samples.capture(stage, client, messages, rid, response)
     return response.content or ""

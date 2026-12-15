@@ -131,3 +131,51 @@ def test_62_requests_fill_eight_slots_and_advance_ready_directory(content_fixtur
     assert peak == 8 and ready.is_set()
     assert len(audit.stage1["requests"]) == 62
     assert len(audit.stage2["requests"]) == 2
+
+
+def test_parallel_generation_keeps_serial_order_and_encodes_each_frame_once(
+    content_fixture, tmp_path, monkeypatch
+):
+    from threading import Event
+    from tagplatform.capabilities.embed.embedding import MockEmbedder
+    from tagplatform.capabilities.llm.mock import MockLLMClient
+    from tagplatform.services.generation.open import keyframes, run_open_generation
+    from tagplatform.settings import Settings
+
+    film = content_fixture
+    film.content.scenes = [
+        film.content.scenes[0].model_copy(update={"scene_id": f"scene_{i:03}"}) for i in (1, 2, 3)
+    ]
+    catalog = [Directory(x, x, DIR_DYNAMIC) for x in ("甲", "乙")]
+    library = TagLibrary(catalog, [TagDef(x.dir_id, x.dir_id, "词") for x in catalog])
+    settings = Settings(use_mock_llm=True, open_library_enabled=False,
+                        mtg_modalities="script,video", mtg_scene_batch_size=1, mtg_directory_batch_size=1)
+    encoded = []
+    monkeypatch.setattr(keyframes, "read_scene_frames", lambda _: {"scene_001": [tmp_path / "a"]})
+
+    def encode(path):
+        encoded.append(path)
+        return "data:image/png;base64,eA=="
+
+    monkeypatch.setattr(keyframes, "encode_image", encode)
+
+    def generate(concurrency):
+        last = Event()
+
+        class Model(MockLLMClient):
+            def complete(self, messages, run_id):
+                if concurrency > 1 and run_id.endswith(":stage1:1:0"):
+                    assert last.wait(5)
+                if run_id.endswith(":stage1:6:0"):
+                    last.set()
+                return super().complete(messages, run_id)
+
+        spec = GenerationSpec("t", "a", film, GenerationPolicy(), "", "r", library=library)
+        run_open_generation(spec, Model(), MockEmbedder(), settings=settings,
+                            report_dir=tmp_path, concurrency=concurrency)
+        audit = json.loads((tmp_path / "a.json").read_text(encoding="utf8"))
+        assert audit["candidates"] and audit["accepted"]
+        return [audit[k] for k in ("candidates", "accepted", "dropped", "usage")]
+
+    assert generate(1) == generate(4)
+    assert len(encoded) == 2

@@ -328,15 +328,19 @@ class TaskExecutor:
                   meta, event, rows):
         completed = {}
         meta.update(done=0, failed=0, produced=0, concurrency=params.concurrency)
-        last_write = 0
+        scheduled_write = None
+
+        def flush():
+            nonlocal scheduled_write
+            scheduled_write = None
+            write_meta(run_dir, meta)
 
         def progress(snapshot):
-            nonlocal last_write
+            nonlocal scheduled_write
             meta["request_progress"] = snapshot
-            now = time.perf_counter()
-            if now - last_write > 0.2 or not snapshot["inflight"]:
-                write_meta(run_dir, meta)
-                last_write = now
+            # 同一轮调度的多个槽位变动合并落盘，长请求也能看到最后一次变动。
+            if scheduled_write is None:
+                scheduled_write = asyncio.get_running_loop().call_later(0.2, flush)
 
         async def produce(asset_id):
             start = time.perf_counter()
@@ -371,7 +375,12 @@ class TaskExecutor:
             write_meta(run_dir, meta)
 
         async def run():
-            await scheduler().map(params.asset_ids, produce, publish)
+            try:
+                await scheduler().map(params.asset_ids, produce, publish)
+            finally:
+                if scheduled_write is not None:
+                    scheduled_write.cancel()
+                flush()
 
         run_sync(run(), params.concurrency, stop=event, progress=progress, run_id=run_id)
         for aid in params.asset_ids:

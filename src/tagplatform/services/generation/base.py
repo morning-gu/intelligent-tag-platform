@@ -141,7 +141,7 @@ class GenerationSpec:
     run_id: str
     library: object | None = None
     prompt_samples: PromptSampleBatch | None = None
-    frames_by_scene: dict[str, tuple[Path, ...]] = field(default_factory=dict)
+    frames_by_scene: dict[str, tuple[Path | str, ...]] = field(default_factory=dict)
     # 读取本片 content.json 的目录。纯内存内容没有对应的帧目录。
     asset_dir: Path | None = None
     # 闭环 run 级配置快照（closed.run_config.ClosedRunConfig，2026-12）：

@@ -354,6 +354,13 @@ def test_cancel_open_run_stops_queued_requests_and_keeps_checkpoint(tmp_path):
         executor.submit_run(run, GenerationRunParams(
             _write_dataset(tmp_path / "dataset"), ["movie_001"], "open", concurrency=1))
         assert entered.wait(8)
+        for _ in range(100):
+            progress = read_meta(run).get("request_progress")
+            if progress and progress["movies"].get("movie_001", {}).get("stage") == "judge":
+                break
+            Event().wait(0.02)
+        assert progress["movies"]["movie_001"]["stage"] == "judge"
+        assert progress["inflight"] == 1
         assert executor.cancel(run.name)
         assert not executor.cancel(run.name)
         release.set()

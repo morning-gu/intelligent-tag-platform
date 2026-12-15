@@ -24,7 +24,7 @@ from .clustering import _MIN_CONTENT_CLUSTER_SIZE, kmeans, select_representative
 from .dedup import deduplicate_async
 from .film_references import retrieve_film_references
 from .judge import judge_async
-from .keyframes import film_frame_parts, plan_scene_frames
+from .keyframes import film_frame_parts, prepare_frames
 from .mount import _MAX_CONTENT_TAGS, _MAX_CONTENT_TAGS_PER_DIR, mount
 from .render import target_directories
 from .stage1 import generate_first
@@ -71,6 +71,7 @@ async def generate_async(
     on_candidates_ready=None,
 ):
     settings = settings or get_settings()
+    scheduler().describe(title=spec.content.asset.title, stage="preparing")
     started = perf_counter()
     judge = judge_client or stage_client(settings, llm)
     audit = PipelineAudit(
@@ -146,7 +147,7 @@ async def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, o
     frames = {}
     if "video" in active:
         frames = await asyncio.to_thread(
-            plan_scene_frames,
+            prepare_frames,
             spec.content, spec.asset_dir, settings.mtg_frames_per_scene, settings.mtg_max_frames
         )
     audit.frames = sum(map(len, frames.values()))
@@ -179,6 +180,7 @@ async def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, o
             )
         else:
             (private if c.is_derived_meme else common).append(c)
+    scheduler().describe(stage="clustering")
     eligible, cache = await asyncio.to_thread(
         timed_stage,
         "clustering",
@@ -201,6 +203,7 @@ async def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, o
         audit.semantic_dedup,
         audit.dropped,
     )
+    scheduler().describe(stage="library")
     matches = await async_stage(
         "library",
         align_async,
@@ -262,5 +265,5 @@ async def _sources(args, settings, embedder, audit, web):
             timing["stages_ms"]["stage2"] = round((finished - started) * 1000)
         return first, result
 
-    (first, full), memes, _ = await join(generate(), web.collect_async(audit.dropped), refs)
+    memes, (first, full), _ = await join(web.collect_async(audit.dropped), generate(), refs)
     return first, full, memes

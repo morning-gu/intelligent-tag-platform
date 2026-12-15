@@ -7,6 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from tagplatform.capabilities.llm.scheduling import check_cancelled
 from tagplatform.capabilities.prompts.open_generation import (
     WEB_SEARCH_ACTION_RETRY_HINT,
 )
@@ -31,6 +32,7 @@ SITES = {"community": ["bilibili.com", "douban.com"], "weibo": ["weibo.com"], "a
 
 
 def search(settings, provider, source, query):
+    check_cancelled()
     params = {"query": query, "max_results": 8}
     sites = SITES[source]
     if provider == "qianfan":

@@ -1,4 +1,5 @@
 export const stages: Record<string, string> = {
+  preparing: '准备材料',
   stage1: '一阶段生成',
   film_references: '相似参考检索',
   stage2: '二阶段生成',
