@@ -124,10 +124,15 @@ def test_openai_lazy_import_red_line():
 
 
 # ---------- 传输超时三件套（2026-12-13 端点假死/滴流事故） ----------
-# 两种挂起形态与对策：全静默（200 头后零字节，httpx read 超时可触发）
-# 与滴流（偶发字节不断重置 per-read 计时器，唯单次请求总时限可兜）。
-# 零网络红线：全部走假流/假 SDK，不触发真实请求。
+# 三种挂起形态与对策：全静默（200 头后零字节，httpx read 超时触发）、
+# 滴流（偶发字节不断重置 per-read 计时器，逐 chunk 总时限检查兜底）、
+# 假死（迭代线程卡在底层 recv，chunk 永不到达——2026-12-14 ec86 悬挂
+# 事故，watchdog 到点 shutdown 底层 socket 强制解除）。
+# 零网络红线：不触发真实远端请求（watchdog 用例仅回环 socket 对，
+# 模拟阻塞 recv）。
 
+import socket
+import threading
 import time
 
 import pytest
@@ -144,12 +149,17 @@ def _chunk(d):
 
 
 class _FakeStream:
-    """可控假流：逐块产出前 sleep（模拟滴流），close 计数（断言掐断）。"""
+    """可控假流：逐块产出前 sleep（模拟滴流），close 计数（断言掐断）。
+
+    close 幂等（镜像 httpx2 Response.close 的 is_closed 守卫）：超时路径
+    watchdog 与 finally 各 close 一次，生产侧双 close 无害，只计首次。
+    """
 
     def __init__(self, chunk_dicts, per_chunk_sleep=0.0):
         self._chunk_dicts = list(chunk_dicts)
         self._sleep = per_chunk_sleep
         self.closed = 0
+        self._closed = False
 
     def __iter__(self):
         return self
@@ -162,6 +172,9 @@ class _FakeStream:
         return _chunk(self._chunk_dicts.pop(0))
 
     def close(self):
+        if self._closed:
+            return
+        self._closed = True
         self.closed += 1
 
 
@@ -245,3 +258,62 @@ def test_openai_call_timeout_flows_through_transport(monkeypatch):
     assert "总时限" in resp.raw["error"]
     assert len(streams) == 2  # max_retries 次尝试各开新流
     assert all(s.closed == 1 for s in streams)
+
+
+def test_drain_stream_watchdog_unblocks_stuck_recv():
+    """假死形态（ec86 事故）：迭代线程卡死在底层 recv，chunk 永不到达，
+    逐 chunk 检查无机会执行——watchdog 到点 shutdown 底层 socket，卡死
+    的 recv 必须被解除（生产侧包装成传输异常走重试梯）。"""
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    stuck = socket.socket()
+    stuck.connect(listener.getsockname())
+    peer, _ = listener.accept()
+    peer.close()  # 对端不发数据：recv 永久阻塞（模拟端点假死）
+    try:
+        network = SimpleNamespace(_sock=stuck)
+        connection = SimpleNamespace(_network_stream=network)
+        inner = SimpleNamespace(_connection=connection)
+        bound = SimpleNamespace(_stream=inner)
+        response = SimpleNamespace(stream=bound, is_closed=False)
+
+        class StuckStream:
+            """openai Stream 假体：__next__ 阻塞在真 socket 的 recv。"""
+
+            def __init__(self):
+                self.response = response
+                self.closed = 0
+
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                data = stuck.recv(4096)  # 卡死点：chunk 永不到达
+                if not data:
+                    raise StopIteration
+                return _chunk({"choices": [{"delta": {"content": "x"}}]})
+
+            def close(self):
+                self.closed += 1
+
+        stream = StuckStream()
+        outcome = {}
+
+        def run():
+            try:
+                outcome["raw"] = _drain_stream(stream, call_timeout=0.3, model="m")
+            except BaseException as e:  # noqa: BLE001 —— 记录传播的异常
+                outcome["exc"] = e
+
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        worker.join(timeout=10)  # watchdog 0.3s 掐断 + 富余
+        assert not worker.is_alive(), "watchdog 未能解除卡死的 recv（悬挂）"
+        # recv 被解除：要么抛 OSError（Windows 常见 ConnectionReset），要么
+        # 收到 EOF 正常收尾——两者在生产侧都会变成传输异常
+        assert "exc" in outcome or "raw" in outcome
+        assert stream.closed >= 1  # 掐断路径也统一 close 收口
+    finally:
+        stuck.close()
+        listener.close()

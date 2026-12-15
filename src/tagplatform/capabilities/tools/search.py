@@ -9,9 +9,10 @@ items 形状，调用方要按供应商切换就得在业务代码里写 if-else
   `baidu`（与 `GenerationPolicy.search_provider` 同一词表），未知
   provider 抛 ValueError——配置错误在接线处暴露，不静默降级到某个
   默认供应商（"搜了但是另一家"是最难排查的线上故障）；
-- `web_search(tool, query)`：执行一次搜索并把两家不同形状的 items 归一
-  为 `SearchHit`（博查有 `content`/`snippet`，百度额外有 `markdown_content`
-  与若干评分数）。
+- `web_search(tool, query, include="")`：执行一次搜索并把两家不同形状
+  的 items 归一为 `SearchHit`（博查有 `content`/`snippet`，百度额外有
+  `markdown_content` 与若干评分数）；`include` 为站点限定，同时按两家
+  各自认的键传入（博查 `include` 字符串、百度 `sites` 列表）。
 
 分层红线（同 base.py）：流程编排、领域规则禁止入层。本模块只做"供应商
 选择 + 形状归一"，不判断搜索结果够不够、要不要重搜——那是编排层的事。
@@ -90,6 +91,7 @@ def web_search(
     query: str,
     *,
     max_results: int = DEFAULT_MAX_RESULTS,
+    include: str = "",
 ) -> tuple[list[SearchHit], str]:
     """执行一次搜索，返回 (hits, error)。
 
@@ -97,11 +99,29 @@ def web_search(
     结果"（正常，产出空标签列表）与"搜索不可用"（记录线索后按空处理），
     不在此层抛异常。`max_results` 恒为 int：百度实现里 `int(params...)`
     无保护，脏值会在工具内抛 TypeError。
+
+    `include` 是站点限定（多域以 `|`/`,` 分隔的字符串）：同时以两家工具
+    各自认的键传入——博查认 `include` 字符串，百度认 `sites` 列表——
+    工具只取自己的键，本层无须感知 provider。空串 = 不限定。
     """
-    result: ToolResult = tool.execute({"query": query, "max_results": max_results})
+    params: dict = {"query": query, "max_results": max_results}
+    sites = _split_include(include)
+    if sites:
+        params["include"] = "|".join(sites)
+        params["sites"] = sites
+    result: ToolResult = tool.execute(params)
     if not result.ok:
         return [], result.error or f"{tool.name} 搜索失败"
     return _normalize_items(result.items), ""
+
+
+def _split_include(include: str) -> list[str]:
+    """站点限定串 → 去空去重的域列表（`|`/`,` 均可作分隔符）。"""
+    return [
+        part.strip()
+        for part in (include or "").replace(",", "|").split("|")
+        if part.strip()
+    ]
 
 
 def _normalize_items(items: list) -> list[SearchHit]:

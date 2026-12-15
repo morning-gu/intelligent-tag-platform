@@ -11,8 +11,20 @@
   `tag_id`，产出行 `origin="catalog"`（从候选清单选既有标签，无置信度
   计算）；目录无可用标签 → 新词任务，凭检索资料产库外新词，产出行
   `origin="generated"`；
-- **搜索依据为目录描述**（v3 单检索词口径）：每目录一条检索词 =
-  《片名》+ 目录名 + 目录描述；描述为空时退化为《片名》+ 目录名；
+- **搜索依据为目录名**（v4 口径）：每目录一条检索词 = 《片名》+ 目录名
+  （保留 `site:` 前缀——博查实测忽略该语法，将来切支持 site: 的供应商
+  即自动生效）；目录描述只进 prompt 作标记口径（v3 曾把全量描述拼进
+  检索词，超长指令式查询把引擎排序带偏到描述的题材域，本片资料被
+  挤出前排）；
+- **站点限定**（v5）：`settings.search_include_sites`（`|`/`,` 分隔多
+  域）经 `web_search(include=...)` 透传——博查收 `include` 字符串、
+  百度收 `sites` 列表。注意博查索引无 baidu.com 系页面，限定百度域
+  必然零命中（探针实测）；
+- **二跳检索**（v5）：首轮 LLM 产出含届次/年份数字的奖项名 → 用
+  「《片名》+奖项名+获奖名单」再检索一轮枚举页（如 1905.com 的完整
+  奖项对照页），合并证据后带「逐项枚举核对」提示重问一次 LLM。治的
+  是「摘要页省略细分获奖项」型漏检（摘要常只写『最佳导演等奖项』，
+  细分项被省略）；二跳失败降级沿用首轮结果；
 - **新词校验放宽**：长度 ≤ 200、非占位词、去重（不再强制含年份/届次
   数字——写清届次/年份已在 prompt 规则层引导，落库前不再拦截）。
 
@@ -38,6 +50,7 @@ LLMParseError——由本 produce 的 per_dir 兜底捕获降级为该目录零�
 from __future__ import annotations
 
 import logging
+import re
 
 from tagplatform.capabilities.tools.search import (
     SearchHit,
@@ -90,11 +103,42 @@ __all__ = ["WebSearchProducer"]
 
 
 def _queries(title: str, target: WebSearchDirTarget) -> tuple[str, ...]:
-    """单目录检索词（v3 起单条）：《片名》+ 目录名 + 目录描述；描述为空时
-    退化为《片名》+ 目录名（否则空描述目录会无法检索）。"""
-    base = f"《{title}》{target.dir_name}"
-    desc = target.description.strip()
-    return (f"{base} {desc}",) if desc else (base,)
+    """单目录检索词（v4 起不带描述）：《片名》+ 目录名。
+
+    描述只进 prompt（目录说明节），不进检索词——超长指令式查询会把
+    搜索引擎的相关性排序带偏到「目录描述的题材域」（如奖项科普页），
+    本片资料被挤出前排（20 轮实测：教父带描述 6/6 命中全是奖项百科页、
+    0 条本片资料；仅目录名 4/6 命中为本片获奖资料）。
+
+    v5 保留 `site:` 前缀（博查实测忽略该语法、不改变排序，但也无害；
+    将来切到支持 `site:` 语法的供应商即自动生效）。
+    """
+    return (f"site:baike.baidu.com《{title}》{target.dir_name}",)
+
+
+#: 二跳检索词上限：首轮产出含届次/年份的奖项通常 1–8 条，超过说明
+#: LLM 在罗列获奖名单整页（而非本片获奖），逐条二跳不再有增益
+_MAX_SECOND_HOP_QUERIES = 4
+
+
+def _second_hop_queries(title: str, names: tuple[str, ...]) -> tuple[str, ...]:
+    """二跳检索词：《片名》+ 奖项名 + 获奖名单。
+
+    v5 口径：首轮 LLM 产出的奖项名含届次/年份（如「第30届金球奖最佳
+    剧情」），说明资料里已有线索但被「获奖名单」摘要页省略了细分项——
+    用奖项名+「获奖名单」再检索一轮可稳定拉到枚举页（如 1905.com 的
+    完整奖项对照页，含最佳导演/编剧/配乐等全部细分项）。不带届次/
+    年份的名称（如「模拟来源」）检索词过于泛化，跳过。
+    """
+    queries: list[str] = []
+    for name in names[:_MAX_SECOND_HOP_QUERIES]:
+        if _EDITION_YEAR_RE.search(name):
+            queries.append(f"《{title}》{name} 获奖名单")
+    return tuple(queries)
+
+
+#: 届次/年份数字模式：第33届 / 2020年 / 第58届 等含数字的届次或年份表达
+_EDITION_YEAR_RE = re.compile(r"(第[0-9〇一二三四五六七八九十百千]+届|[12][0-9]{3}年)")
 
 
 def _dedupe(hits: list[SearchHit]) -> list[SearchHit]:
@@ -142,8 +186,13 @@ class WebSearchProducer:
     # ------------------------------------------------------------- 外部依赖
 
     def _collect_hits(self, settings: Settings, provider: str, title: str,
-                      target: WebSearchDirTarget, llm) -> tuple[list[SearchHit], str]:
-        """跑单目录的检索词并归一去重，返回 (hits, 失败原因)。"""
+                      target: WebSearchDirTarget, llm, queries: tuple[str, ...] = (),
+                      ) -> tuple[list[SearchHit], str]:
+        """跑给定检索词并归一去重，返回 (hits, 失败原因)。
+
+        `queries` 显式传入（首轮 = `_queries()`，二跳 = 奖项名枚举检索）；
+        站点限定统一取 `settings.search_include_sites`（空 = 不限定）。
+        """
         if getattr(llm, "zero_network", False):
             logger.info("联网搜索：零网络客户端，跳过检索（目录 %s）",
                         target.dir_name)
@@ -153,11 +202,13 @@ class WebSearchProducer:
                                          transport=self._search_transport)
         except ValueError as exc:
             raise ValueError(f"联网搜索供应商配置有误: {exc}") from None
+        include = settings.search_include_sites
         collected: list[SearchHit] = []
         errors: list[str] = []
-        for query in _queries(title, target):
+        for query in queries:
             found, error = web_search(tool, query,
-                                      max_results=_MAX_RESULTS_PER_QUERY)
+                                      max_results=_MAX_RESULTS_PER_QUERY,
+                                      include=include)
             collected.extend(found)
             if error:
                 errors.append(error)
@@ -201,6 +252,81 @@ class WebSearchProducer:
         raise LLMParseError(
             f"联网搜索模式重试后仍解析失败（目录 {target.dir_name}）: "
             f"{parse_error}；最后一次原始输出前 400 字：{last_raw[:400]!r}")
+
+    # ------------------------------------------------------------- 二跳检索
+
+    def _refine_with_second_hop(
+        self, settings: Settings, provider: str, spec: GenerationSpec,
+        llm, target: WebSearchDirTarget, title: str,
+        output: WebSearchDirOutput, hits: list[SearchHit],
+        hit_counter: int, audit_entry: dict,
+    ) -> tuple[WebSearchDirOutput, list[SearchHit], str]:
+        """首轮产出含届次/年份的奖项 → 按奖项名再检索一轮，合并证据重问。
+
+        触发条件（全部满足才跳二跳）：
+        - 目录产出非空（零产出说明首轮没料，二跳无从选词）；
+        - 产出名称含届次/年份数字（枚举页检索词需要锚定具体颁奖届）；
+        - 二跳检索有新命中（无新证据时重问只是换一次采样，跳过）。
+
+        新证据与首轮合并去重后重建 prompt（`enumerate_hint=True`：检索
+        资料节前加「逐项枚举核对」提示行，与 mock 分流 marker 不冲突）
+        再问一次 LLM，产出替换首轮结果。二跳失败（检索失败/LLM 异常）
+        降级返回首轮结果——二跳是增益路径，不是正确性依赖。
+        """
+        names = tuple(
+            item.name for item in output.new_tags) if not target.is_classify \
+            else tuple(item.tag.tag_name for item in output.catalog_tags)
+        hop_queries = _second_hop_queries(title, names)
+        if not hop_queries:
+            return output, hits, audit_entry.get("search_error", "")
+        audit_entry["second_hop"] = {
+            "queries": list(hop_queries),
+            "query_count": len(hop_queries),
+            "hit_count": 0,
+            "hits": [],
+            "search_error": "",
+            "refined": False,
+        }
+        try:
+            hop_hits, hop_error = self._collect_hits(
+                settings, provider, title, target, llm, hop_queries)
+        except Exception as exc:  # noqa: BLE001 - 二跳失败降级用首轮
+            logger.warning(
+                "联网搜索：目录 %s 二跳检索失败，沿用首轮结果：%s",
+                target.dir_name, exc)
+            audit_entry["second_hop"]["search_error"] = str(exc)
+            return output, hits, audit_entry.get("search_error", "")
+        audit_entry["second_hop"]["search_error"] = hop_error
+        audit_entry["second_hop"]["hit_count"] = len(hop_hits)
+        audit_entry["second_hop"]["hits"] = [
+            {"title": hit.title, "url": hit.url or None, "text": hit.text}
+            for hit in hop_hits
+        ]
+        merged = _dedupe(hits + hop_hits)[:_MAX_HITS_PER_DIR]
+        if len(merged) <= len(hits):
+            # 无新证据：重问只是换一次采样，不构成增益
+            return output, hits, audit_entry.get("search_error", "")
+        try:
+            if target.is_classify:
+                prompt = build_websearch_classify_prompt(
+                    title, dir_name=target.dir_name,
+                    description=target.description,
+                    hits=tuple(merged), candidate_tags=target.tags,
+                    enumerate_hint=True)
+            else:
+                prompt = build_websearch_newword_prompt(
+                    title, dir_name=target.dir_name,
+                    description=target.description, hits=tuple(merged),
+                    enumerate_hint=True)
+            refined = self._ask(llm, prompt, spec, target, audit_entry)
+        except Exception as exc:  # noqa: BLE001 - 二跳 LLM 失败降级用首轮
+            logger.warning(
+                "联网搜索：目录 %s 二跳 LLM 失败，沿用首轮结果：%s",
+                target.dir_name, exc)
+            return output, hits, audit_entry.get("search_error", "")
+        audit_entry["second_hop"]["refined"] = True
+        audit_entry["parse_dropped"] = refined.dropped
+        return refined, merged, audit_entry.get("search_error", "")
 
     # ------------------------------------------------------------- 主流程
 
@@ -262,7 +388,12 @@ class WebSearchProducer:
             produced.extend(dir_produced)
             if audit_out is not None:
                 audit_out["queries"].extend(entry.get("queries", []))
+                hop = entry.get("second_hop")
+                if hop:
+                    audit_out["queries"].extend(hop.get("queries", []))
                 audit_out["hits"].extend(entry.get("hits", []))
+                if hop:
+                    audit_out["hits"].extend(hop.get("hits", []))
                 audit_out["catalog_count"] += entry["catalog_count"]
                 audit_out["new_tag_count"] += entry["new_tag_count"]
 
@@ -320,7 +451,7 @@ class WebSearchProducer:
         audit_entry["queries"] = list(queries)
         audit_entry["query_count"] = len(queries)
         hits, search_error = self._collect_hits(
-            settings, provider, title, target, llm)
+            settings, provider, title, target, llm, queries)
         audit_entry["search_error"] = search_error
         audit_entry["hit_count"] = len(hits)
         audit_entry["hits"] = [
@@ -352,6 +483,19 @@ class WebSearchProducer:
                 description=target.description, hits=tuple(hits))
         output = self._ask(llm, prompt, spec, target, audit_entry)
         audit_entry["parse_dropped"] = output.dropped
+
+        # ---- 二跳检索（v5）：首轮产出含届次/年份的奖项 → 按奖项名再
+        # 检索一轮枚举页，合并证据后重问一次 LLM。治的是「摘要页省略
+        # 细分获奖项」型漏检（如搜狗百科摘要只写『最佳导演等奖项』）
+        output, hits, search_error = self._refine_with_second_hop(
+            settings, provider, spec, llm, target, title, output, hits,
+            hit_counter, audit_entry)
+        audit_entry["search_error"] = search_error
+        audit_entry["hit_count"] = len(hits)
+        audit_entry["hits"] = [
+            {"title": hit.title, "url": hit.url or None, "text": hit.text}
+            for hit in hits
+        ]
 
         evidence = _evidence(title, hits, hit_counter)
         if target.is_classify:

@@ -2,12 +2,15 @@
 
 不做输出解析——解析在 services/generation/closed/parse.py（生成域，四层重构 Task 4 迁入），
 重试解析在任务执行器（任务 8）。本层只负责：传输、重试、response_format 降级、限速间隔、
-传输超时三件套（connect/read/call 总时限，2026-12-13 端点假死/滴流事故后引入）、
+传输超时三件套（connect/read/call 总时限，2026-12-13 端点假死/滴流事故后引入）
++ watchdog 强制掐断（2026-12-14 ec86 悬挂事故：迭代线程卡死在底层
+recv，chunk 永不到达，逐 chunk 检查无机会执行）、
 usage 记录。不做响应磁盘缓存（YAGNI，接口允许后加）。
 """
 from __future__ import annotations
 
 import os
+import socket
 import threading
 import time
 from dataclasses import dataclass
@@ -35,20 +38,61 @@ def _httpx_timeout(connect: float, read: float):
 def _drain_stream(stream, call_timeout: float, model: str) -> dict:
     """消费 SDK 流式补全并按单次请求总时限守卫，任何退出路径都 close 流。
 
-    两种挂起形态各有一道防线：全静默（200 头后零字节）由 httpx read
-    超时触发 APITimeoutError；滴流（偶发字节不断重置 per-read 计时器）
-    由本函数的总时限兜底——逐 chunk 检查累计耗时，超限掐断流抛
-    LLMCallTimeout（complete() 按传输异常统一退避重试）。正常完成时
-    close 幂等无害，收口统一。
+    三种挂起形态三道防线：全静默（200 头后零字节）由 httpx read 超时触发
+    APITimeoutError；滴流（偶发字节不断重置 per-read 计时器）由逐 chunk 的
+    总时限检查兜底；假死（迭代线程卡死在底层 recv，chunk 永不到达，检查
+    代码无机会执行——2026-12-14 ec86 事故：worker 线程悬挂 1h+，cancel
+    与 complete 重试全部失效）由 watchdog 线程兜底——到总时限点对底层
+    socket 执行 shutdown，把卡死的 recv 强制变成 OSError，走传输异常统一
+    退避重试。正常完成时 watchdog 静默退出，close 幂等无害，收口统一。
     """
     started = perf_counter()
     content_parts: list[str] = []
     finish_reason: str | None = None
     response_model: str | None = None
     usage: dict = {}
+    deadline = started + call_timeout
+
+    def _hard_close(target) -> None:
+        """从另一线程强制掐断在途流（watchdog 到点回调）。
+
+        shutdown 底层 socket 使阻塞中的 recv 立即以 OSError 返回（close
+        在 Windows 上不保证唤醒另一线程的阻塞读，shutdown 才是可靠手段）。
+        对象链逐层 getattr 探测（openai Stream.response → httpx2
+        Response.stream._stream → httpcore2 字节流._connection →
+        HTTP11Connection._network_stream（SyncStream/SSLStream 共享
+        _sock）→ 原生 socket），任一环节缺失则退回 close 兜底；响应已
+        正常收尾（is_closed）则直接退出，不碰已回池的连接。
+        """
+        try:
+            response = getattr(target, "response", None)
+            if getattr(response, "is_closed", False):
+                return  # 正常收尾竞态：连接已回池复用，不可再动其 socket
+            response_stream = getattr(response, "stream", None)
+            inner = getattr(response_stream, "_stream", None)
+            connection = getattr(inner, "_connection", None)
+            network_stream = (getattr(connection, "_network_stream", None)
+                              if connection is not None
+                              else getattr(inner, "_network_stream", None))
+            sock = getattr(network_stream, "_sock", None)
+            if sock is not None:
+                sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass  # 已断线/竞态：交给 close 兜底
+        close = getattr(target, "close", None)
+        if close is not None:
+            try:
+                close()
+            except Exception:  # noqa: BLE001 —— 掐断路径不允许新异常逃逸
+                pass
+
+    watchdog = threading.Timer(deadline - perf_counter(), _hard_close,
+                                args=(stream,))
+    watchdog.daemon = True
+    watchdog.start()
     try:
         for chunk in stream:
-            if perf_counter() - started > call_timeout:
+            if perf_counter() > deadline:
                 raise LLMCallTimeout(
                     f"LLM 流式响应超过 {call_timeout:.0f}s 总时限（滴流疑似"
                     "端点假死，掐断重试）")
@@ -66,6 +110,7 @@ def _drain_stream(stream, call_timeout: float, model: str) -> dict:
             if d.get("usage"):
                 usage = d["usage"]
     finally:
+        watchdog.cancel()
         close = getattr(stream, "close", None)
         if close is not None:
             close()
