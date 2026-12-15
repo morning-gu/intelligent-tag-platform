@@ -15,8 +15,8 @@ TaskExecutor.submit_run(run_dir, GenerationRunParams) 的四步执行序契约�
   抛错）将 run 置为 failed，meta.import_error 留痕。
 
 夹具口径同 test_api_generation_runs：迷你数据集（data/<asset_id>/
-content.json）+ 30 枚库标签（MockLLM 模式 A 按 sha256(run_id+tag_id)
-< 0.4 独立采样选中，30 枚零选中概率 0.6^30 ≈ 2e-7）。
+content.json）+ 30 枚库标签（MockLLM 模式 D 全量打分——Phase 5 起
+closed 恒走 v5 多腿，30 枚候选零产出是小概率事件）。
 """
 
 import json
@@ -124,7 +124,7 @@ def test_submit_run_sync_writes_artifacts_and_imports(tmp_path):
         meta = read_meta(run_dir)
         assert meta["status"] == "succeeded" and meta["error"] is None
         assert meta["total"] == 1 and meta["done"] == 1 and meta["failed"] == 0
-        assert meta["model_version"] == "mock-1" and meta["prompt_version"] == "4"
+        assert meta["model_version"] == "mock-1" and meta["prompt_version"] == "7"
         assert meta.get("import_error") is None
         progress = read_progress(run_dir)
         assert len(progress) == 1 and progress[0]["ok"]

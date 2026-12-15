@@ -51,7 +51,10 @@ const CONFIDENCE_LABELS: Record<string, string> = {
 
 /** 评分臂组键 → 中文 label（closed-scorer 2026-12：scorer/relevance_
  * batch/evi_weights——键名 = 后端 meta_config scorer 组留痕键，组内
- * evi_weights 为 desc/dialogue/visual 三腿权重）。 */
+ * evi_weights 为 desc/dialogue/visual 三腿权重）。Phase 5（2026-12-16）
+ * 起臂选择退役、v5 恒走，但 scorer 键保留：新 run 恒留痕 "v5"、旧 run
+ * 为 "legacy"——读侧两种值照常渲染（旧 run 兼容），`GROUPS` 过滤不动
+ * （旧 run 无 scorer 组则整节不渲染）。 */
 const SCORER_LABELS: Record<string, string> = {
   scorer: '评分臂',
   relevance_batch: '相关性批大小',

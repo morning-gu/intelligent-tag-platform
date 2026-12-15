@@ -13,11 +13,12 @@
   跟 settings.closed_confidence_enabled（与评测缺省 False 成对照）；
 - meta_config：四分组键集（recall 10 键／ranking 5 键／confidence
   4 键／scorer 3 键）与权重归一化逗号串格式（"0.2,0.5,0.3" 款式）；
-- scorer 双臂三字段（closed-scorer phase1/2 Task 4）：评测缺省 legacy /
-  25 / (0.5,0.5,0.0)（无 settings 回落——settings 不加字段）；partial
-  三键覆盖（scorer_evi_weights 权重串经 parse_weight_triple）；from_
-  settings 恒常量（生产链 legacy）；meta 第四组 config_from_meta
-  round-trip 字段相等；
+- scorer 组（closed-scorer phase1/2 引入；Phase 5 2026-12-16 臂选择
+  退役）：`ClosedRunConfig` 无 scorer 字段；评测缺省 25 /
+  (0.5,0.5,0.0)（无 settings 回落）；partial 两键覆盖
+  （scorer_evi_weights 权重串经 parse_weight_triple，scorer 键传入被
+  忽略——未知键忽略语义）；meta 第四组臂值恒 "v5" 常量留痕；
+  config_from_meta 对 legacy meta / 旧三组 meta 抛 ValueError；
 - config_for_spec：spec.closed_config 非 None 原样透传，None 回落
   get_settings()（函数内延迟 import 路径）；
 - settings 两个权重 property 委托 parse_weight_triple（收口后同源
@@ -27,6 +28,7 @@
 env/.env，且所有被测字段偏离缺省——回落读错字段／漏回落即红）。
 """
 
+from dataclasses import fields
 from types import SimpleNamespace
 
 import pytest
@@ -257,7 +259,6 @@ def test_meta_config_values_and_weight_strings():
         evi_weights=parse_weight_triple("2,2,6", "evi_weights"),
         confidence_weights=parse_weight_triple("3,3,4", "weights"),
         confidence_enabled=True,
-        scorer="v5",
         relevance_batch=50,
         scorer_evi_weights=parse_weight_triple(
             "0.4,0.4,0", "scorer_evi_weights"),
@@ -269,6 +270,7 @@ def test_meta_config_values_and_weight_strings():
     assert meta["ranking"]["evi_weights"] == "0.2,0.2,0.6"
     assert meta["confidence"]["weights"] == "0.3,0.3,0.4"
     assert meta["confidence"]["enabled"] is True
+    # 臂值恒常量 "v5"（Phase 5 留痕口径），与 config 无关
     assert meta["scorer"]["scorer"] == "v5"
     assert meta["scorer"]["relevance_batch"] == 50
     # (0.5, 0.5, 0.0) → "0.5,0.5,0.0"（最短十进制表示）
@@ -284,7 +286,8 @@ def test_meta_config_values_and_weight_strings():
     # (0.45, 0.30, 0.25) → "0.45,0.3,0.25"（最短十进制表示）
     assert defaults["confidence"]["weights"] == "0.45,0.3,0.25"
     assert defaults["confidence"]["enabled"] is False
-    assert defaults["scorer"]["scorer"] == "legacy"
+    # 缺省快照的臂值同样是常量 "v5"（不随 config 形态漂移）
+    assert defaults["scorer"]["scorer"] == "v5"
     assert defaults["scorer"]["relevance_batch"] == 25
     assert defaults["scorer"]["evi_weights"] == "0.5,0.5,0.0"
 
@@ -332,69 +335,73 @@ def test_settings_weight_properties_invalid_raise_with_field_name(
         getattr(Settings(**{field: raw}), prop)
 
 
-# ---- scorer 双臂三字段（closed-scorer phase1/2 Task 4） ----
+# ---- scorer 组（closed-scorer phase1/2；Phase 5 2026-12-16 臂选择退役） ----
 
-def test_defaults_scorer_legacy():
-    """评测缺省形态：scorer=legacy、relevance_batch=25、(0.5,0.5,0.0)。
+def test_defaults_no_scorer_field():
+    """字段退役：`ClosedRunConfig` 无 scorer 字段（dataclasses.fields
+    不含）；另两键评测缺省 25 / (0.5,0.5,0.0)。
 
-    非缺省 settings 下断言——三字段无 settings 回落（settings 不加字段，
-    Global Constraints：生产链恒 legacy，v5 只经评测 partial 键开启）。
+    非缺省 settings 下断言——两键无 settings 回落（settings 不加字段）；
+    臂值不再可配，只在 meta 留痕（meta_config 恒写常量 "v5"）。
     """
+    assert "scorer" not in {f.name for f in fields(ClosedRunConfig)}
     cfg = resolve_eval_config(_nondefault_settings(), None)
-    assert cfg.scorer == "legacy" and cfg.relevance_batch == 25
+    assert cfg.relevance_batch == 25
     assert cfg.scorer_evi_weights == (0.5, 0.5, 0.0)
 
 
 def test_partial_scorer_keys():
-    """partial 三键覆盖：scorer 直传（"legacy"|"v5" 词表校验在 API 层
-    Task 9 把关）、relevance_batch 直传、scorer_evi_weights 权重串经
-    parse_weight_triple 归一（非法串同口径 ValueError，见上方参数化）。
+    """partial 二键覆盖：relevance_batch 直传、scorer_evi_weights 权重串
+    经 parse_weight_triple 归一（非法串同口径 ValueError，见上方参数化）；
+    已退役的 "scorer" 键传入被忽略（partial 未知键忽略语义——不报错、
+    与不带该键的解析结果逐字段相等）。
 
     计划稿原文输入 "0.4,0.4,0.2" 与其断言 0.5（注释「0.4/0.8 归一」）
     自相矛盾——该串和为 1 已归一，首分量恒 0.4；按 parse_weight_triple
     既有口径（全和归一）取 "0.4,0.4,0"（和 0.8），断言与注释逐字保留。
     """
-    cfg = resolve_eval_config(_nondefault_settings(), {
+    with_scorer_key = resolve_eval_config(_nondefault_settings(), {
         "scorer": "v5", "relevance_batch": 50,
         "scorer_evi_weights": "0.4,0.4,0"})
-    assert cfg.scorer == "v5" and cfg.relevance_batch == 50
+    cfg = resolve_eval_config(_nondefault_settings(), {
+        "relevance_batch": 50, "scorer_evi_weights": "0.4,0.4,0"})
+    assert with_scorer_key == cfg  # scorer 键被忽略（未知键语义）
+    assert cfg.relevance_batch == 50
     assert abs(cfg.scorer_evi_weights[0] - 0.5) < 1e-9  # 0.4/0.8 归一
     assert cfg.scorer_evi_weights == pytest.approx((0.5, 0.5, 0.0), abs=1e-9)
 
 
 def test_meta_roundtrip_scorer():
-    """meta 第四组 round-trip（eval-retry 重建通道）：scorer 组三键回填
+    """meta 第四组 round-trip（eval-retry 重建通道）：scorer 组两键回填
     后与原 config 字段相等；并断言数据类整体相等（全字段 round-trip，
-    Task 9 的 eval-retry 依赖此不变量）。"""
-    cfg = resolve_eval_config(_nondefault_settings(), {"scorer": "v5"})
+    eval-retry 依赖此不变量）。臂值不在 round-trip 集内——meta 恒写常量
+    "v5"（非配置回读项）。"""
+    cfg = resolve_eval_config(_nondefault_settings(), {"relevance_batch": 7})
+    assert meta_config(cfg)["scorer"]["scorer"] == "v5"
     rt = config_from_meta(meta_config(cfg))
-    assert rt.scorer == "v5" and rt.relevance_batch == cfg.relevance_batch
+    assert rt.relevance_batch == cfg.relevance_batch
     assert rt.scorer_evi_weights == cfg.scorer_evi_weights
     assert rt == cfg
 
 
-def test_config_from_meta_old_three_group_meta_falls_back_legacy():
-    """旧三组 meta 容错回退（协调者裁决 2026-12-15，原 concern 3）：
-    本改动前落盘的 run meta 无 scorer 组——旧 run 均为 legacy 臂，
-    config_from_meta 回退 ClosedRunConfig 缺省（不 KeyError——eval-retry
-    是跨部署版本的重建通道）；其余字段照常回填，仅 scorer 三字段回退。"""
-    from dataclasses import replace
-
-    cfg = resolve_eval_config(_nondefault_settings(), {"scorer": "v5"})
-    old_meta = {k: v for k, v in meta_config(cfg).items() if k != "scorer"}
-    rt = config_from_meta(old_meta)
-    assert rt.scorer == "legacy"
-    assert rt.relevance_batch == 25
-    assert rt.scorer_evi_weights == (0.5, 0.5, 0.0)
-    # 仅 scorer 三字段回退，其余字段照常从旧 meta 回填
-    assert rt == replace(cfg, scorer="legacy", relevance_batch=25,
-                         scorer_evi_weights=(0.5, 0.5, 0.0))
+@pytest.mark.parametrize("mutate", [
+    lambda meta: {**meta, "scorer": {**meta["scorer"], "scorer": "legacy"}},
+    lambda meta: {k: v for k, v in meta.items() if k != "scorer"},
+])
+def test_config_from_meta_rejects_legacy_arm(mutate):
+    """Phase 5 守卫（替代旧三组 meta 回退 legacy 的容错）：显式
+    `scorer: "legacy"`（legacy 臂产物）与 scorer 组缺失（旧三组 meta，
+    本组引入前落盘）都抛 ValueError——臂已退役、配置无法重建（主守卫
+    在 eval service.retry 早期拒绝，config_from_meta 是纵深防御）。"""
+    cfg = resolve_eval_config(_nondefault_settings(), None)
+    legacy_meta = mutate(meta_config(cfg))
+    with pytest.raises(ValueError, match="legacy 评分臂已退役"):
+        config_from_meta(legacy_meta)
 
 
-def test_from_settings_stays_legacy():
-    """生产链恒 legacy（Global Constraints）：from_settings 不读三新
-    字段（settings 无此字段）——非缺省 settings 下仍恒常量缺省。"""
+def test_from_settings_scorer_constants():
+    """from_settings 不读 scorer 组两键（settings 无此字段——恒常量
+    缺省；臂选择键已退役，生产链与评测同走 v5）。"""
     cfg = from_settings(_nondefault_settings())
-    assert cfg.scorer == "legacy"
     assert cfg.relevance_batch == 25
     assert cfg.scorer_evi_weights == (0.5, 0.5, 0.0)

@@ -49,7 +49,8 @@ def _build_dual_xlsx(dir_rows: list[list] | None = None,
 
 def test_real_movietags_xlsx():
     lib = library_from_xlsx(Path("docs/movietags-qr1.xlsx").read_bytes())
-    assert len(lib.dirs()) == 16 and len(lib.tags()) == 236
+    # 2026-12-15 xlsx 收版（65ec88b）后数据行 236→235（双表头不变，行数为准）
+    assert len(lib.dirs()) == 16 and len(lib.tags()) == 235
     assert all(t.tag_id for t in lib.tags())
 
 

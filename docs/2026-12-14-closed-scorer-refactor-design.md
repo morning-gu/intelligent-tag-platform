@@ -12,6 +12,7 @@
 6. **选择语义与现状一致**：per-dir 保底 + selection_threshold=0.5 + max_tags 单挂载口径不变；per-tag-cap=3 与多挂载实例口径延至 Phase 3 拍板。
 7. **evidence 从 reason 正则提取**：score≥3 的 reason 须引用 scene_id（契约校验已含），每个被引用 scene_id 生成一条 Evidence（时间区间取该场景，description=reason 原文），重复去重（§5.6）。
 8. **（2026-12-15 晚追加，真跑拍板方案 3）scene 引用校验软化**：§4.2 第 5 步的「score≥3 缺 scene_id 引用 → 重试」取消——run-20261215-152756-409a 实锤 Qwen3.8-27B 对氛围/风格类标签稳定写全片论述不引场景（重试也不补），硬校验成批杀片；现仅靠模板文案请求引用（best-effort），提取端对无引用 reason 产出空 Evidence（审计降级，指标与证据腿路径零影响）。模板文案强化（方案 1 的 A 部分）保留为后续可选项。
+9. **（2026-12-16，Phase 5 执行）legacy 评分臂退役**——ab15 验收（131 片 v7 全量复跑 vs c8f7 全指标不显著、vs 基线增益保持）无回退后执行；Ccons 重评随行切 v5 证据腿（Sevi 方差语义不变）；旧 run（meta scorer=legacy）行内重试显式拒绝；评测请求撤 scorer 键。
 
 ## 1. 动机
 
@@ -404,8 +405,10 @@ Cmod = j*Cs + (1-j)*(1-Cc)
 
 ### Phase 4：置信度适配——延后（§7）
 
-### Phase 5：清理旧代码——待消融后决定
-- 删除 CLOSED_TEMPLATE_TEXT 等旧常量、parse_closed_output、resolve_mount（或保留作 fallback）、producer 里 no_frame 条件分支
+### Phase 5：清理旧代码——已执行（2026-12-16，分支 closed-scorer-phase5；ab15 131 片 v7 复跑验收无回退后合入）
+- 实际删除面：producer legacy v4 打分臂（恒走 v5 多腿路径，prompt_version 升 7）、parse_closed_output 嵌套契约解析（closed/parse.py 改版）、CLOSED_TEMPLATE_TEXT/CLOSED_TEMPLATE_NO_FRAME_TEXT 双模板常量与双 retry hint（prompts closed mode 清空）、MockLLM closed 模式 A（v4 锚点退役）、run_config scorer 双臂配置字段（字段删除、评测请求撤 scorer 键、API 收敛）。
+- 随行项：Ccons 重评切 v5 证据腿（Sevi 方差语义不变）；旧 run（meta scorer=legacy）行内重试显式拒绝；前端撤评分臂单选（v5 恒走，配置组余批大小与证据权重）；eval meta 恒留痕 v5。
+- resolve_mount 按原方案「或保留作 fallback」分支保留未删（src 内已无调用方）。
 
 ### 10.1 工程面清单（Phase 1+2 必改；v4 经验：这是主要工程量）
 

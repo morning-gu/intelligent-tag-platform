@@ -4,8 +4,8 @@
 起跑定格快照 ?? Settings 现值——评测 per-run 配置注入通道，2026-12 收口）：
 - Craw = w1·Ccons + w2·Cver + w3·Cmod（默认 0.45/0.30/0.25，和归一化）
 - Ccons（评分一致性）：对每个最终标签**再评 2 次**（与原判定共 3 次），
-  分数口径 = Sevi 融合分（0–1，三模态 strengths.score 加权归一化，v4）；
-  As = 三次分数的总体方差（÷3，ddof=0）；Ccons = exp(−As/b)，b 默认 0.2。
+  分数口径 = Sevi 融合分（0–1，启用证据腿 score 经 fuse_sevi 加权归一，
+  v5）；As = 三次分数的总体方差（÷3，ddof=0）；Ccons = exp(−As/b)，b 默认 0.2。
 - Cver（证据核验，v2 模态两维）：LLM 按 content/scene/frame 三模态各判
   Rn（0/1 评价资格）+ 充分度三档 + T 真实性（1–5）+ V 可核验性（1–5），
   数值计算本地做：T/V 各按 (x−1)/4 归一，模态分 Cver,n = 0.6T + 0.4V，
@@ -17,15 +17,17 @@
   Cmod = j·Cs + (1−j)·(1−Cc)，j 默认 0.5。本地计算。
 
 三个分量的取材（与 producer 判定口径一一对应）：
-- Ccons 重评：复用 closed 生成契约（v4 形状）——单标签「## 候选标签」块插入
-  spec.prompt_text 的「## 影视内容」节之前（tag_block 拼法，与生成时
-  同构），同 run_id 调 2 次，输出经
-  parse_closed_output 解析，每次按三模态 strengths.score 算 Sevi。消息与
-  生成时同构：有帧带多模态 parts（与 Cver 核验同一组帧，用户口径
-  2026-11：三次判定同条件测量）。Mock 端哈希键含 run_id，同 run_id
-  重调 = 相同输出 → As = 0 → Ccons = 1.0。
-- Cver 核验：自拼材料（不复用 spec.prompt_text——生成契约正文含候选
-  清单与输出指令残留，长上下文下证据条目易被淹没）：常量
+- Ccons 重评（v5 口径，Phase 5 Task 2）：单标签经 closed/scorer 证据腿
+  重评——每轮对启用腿集（desc/dialogue 恒跑、visual 按 producer.
+  `_visual_leg_on` 同判据）各调一次 `score_evidence`（单标签 tags 槽，
+  trace 恒 None 不进漏斗），腿分经 `fuse_sevi` 按 cfg.scorer_evi_weights
+  归一融合得该轮 Sevi——腿集/权重/材料/哈希键与生成时同源（mock 端
+  `scorer_evi|{leg}|{run_id}|{tag_id}` 与生成共键，同 run_id 重调同分 →
+  As=0 → Ccons=1.0），方差测的才是评分稳定性。第 1 次仍是原判定
+  tag.confidence 不重调（与旧 Ccons 语义一致）。
+- Cver 核验：自拼材料（不复用生成契约——v4 起生成正文含候选清单与
+  输出指令残留，长上下文下证据条目易被淹没；Phase 5 起生成腿自拼
+  prompt，本腿恒自拼）：常量
   CLOSED_VERIFICATION_PROMPT（角色定位 + Rn/充分度/T/V 判定表）→
   「## 影视内容」节（_render_content_text(spec.content) 渲染的原始资产
   文本）→「### 待核验标签」（含标签描述与别名，经 spec.library 反查，
@@ -74,26 +76,20 @@ from tagplatform.capabilities.prompts.templates import (
 )
 from tagplatform.services.generation.assemble import _render_content_text
 from tagplatform.services.generation.base import Evidence, GenerationSpec, ProducedTag
-from tagplatform.services.generation.closed.parse import (
-    LLMParseError,
-    parse_closed_output,
-)
+from tagplatform.services.generation.closed.parse import LLMParseError
 from tagplatform.services.generation.closed.run_config import (
     ClosedRunConfig,
     from_settings,
 )
-from tagplatform.services.generation.closed.tag_block import (
-    _one_line,
-    render_candidate_block,
-    splice_candidate_block,
-)
+from tagplatform.services.generation.closed.tag_block import _one_line
 from tagplatform.services.runs.protocol import generation_audit_root
 from tagplatform.settings import get_settings
 
 logger = logging.getLogger(__name__)
 
 # Cver 小 JSON 的解析宽容度：容忍 ```json 围栏与键名漂移（"modalities"/
-# "模态"），分值钳到 1–5。与 parse_closed_output 的围栏剥离口径一致。
+# "模态"），分值钳到 1–5。围栏剥离口径与 closed/parse 的 _FENCE_RE 同款
+# （v4 parse 契约退役后不再共享实现，口径注释留档）。
 _VERIFY_FENCE_RE = re.compile(r"^```[a-zA-Z]*\s*|\s*```$")
 _VERIFY_MODALITY_KEYS = ("modalities", "模态")
 _SUFFICIENCY_LEVELS = ("充分", "支持", "辅助")
@@ -329,14 +325,6 @@ def _sanitize_name(name: str) -> str:
     return cleaned[:80] or "asset"
 
 
-def _sevi_from_scores(scores: dict[str, int], weights: tuple[float, float, float]) -> float:
-    """三模态 1–5 强度 → Sevi 融合分（0–1），与 producer 口径一致。"""
-    s_content = (scores.get("content", 1) - 1) / 4
-    s_scene = (scores.get("scene", 1) - 1) / 4
-    s_frame = (scores.get("frame", 1) - 1) / 4
-    return (weights[0] * s_content + weights[1] * s_scene + weights[2] * s_frame)
-
-
 def _parse_verify_score(raw: str) -> dict[str, ModalityVerdict]:
     """Cver 输出 → 三模态判定（旧名单一 score 契约退役）。
 
@@ -352,67 +340,46 @@ def _tag_definition(spec: GenerationSpec, tag: ProducedTag):
         spec.library and tag.tag_id) else None
 
 
-def _build_candidate_block(spec: GenerationSpec, tag: ProducedTag,
-                           ) -> str:
-    """单标签重建 closed 候选块（与 producer 拼法同构）。
-
-    「## 候选标签」节：目录头（名称/描述）+ 单标签行组（tag_id/名称/
-    描述/别名）；目录与标签定义从 spec.library 反查（producer 同款
-    访问器）。
-    """
-    library = spec.library
-    directory = library.directory(tag.dir_id) if (library and tag.dir_id) else None
-    definition = _tag_definition(spec, tag)
-    description = (definition.description if definition
-                   else (tag.candidate_description or ""))
-    return render_candidate_block(
-        dir_name=directory.dir_name if directory else "未分类",
-        dir_description=directory.description if directory else "",
-        tags=[(tag.tag_id or "", tag.tag_name, description,
-               definition.aliases if definition else ())],
-    )
-
-
-def _reconsistency_scores(
+def _reconsistency_sevi(
     spec: GenerationSpec,
     tag: ProducedTag,
     llm,
-    evi_weights: tuple[float, float, float],
-    frame_parts: list[dict] | None = None,
+    cfg: ClosedRunConfig,
 ) -> list[float]:
-    """Ccons 重评：同 run_id 再调 2 次单标签组判定，取每次的 Sevi。
+    """Ccons 重评（v5 口径，Phase 5 Task 2）：单标签 2 轮证据腿重评。
 
-    复用 closed 生成契约（候选块拼法 + parse_closed_output，v4 形状），
-    失败抛错由上层降级（原分补位）。返回 [Sevi_2, Sevi_3]（第 1 次为
-    原判定，不在此重调——原判定分数直接用 tag.confidence）。分值读
-    strengths 各模态节的 score（v4 起键名）。消息与生成/Cver 同构：
-    有帧带多模态 parts（三次判定同条件，帧评分口径才可比）。
+    每轮对启用腿集（desc/dialogue 恒跑、visual 按 `_visual_leg_on`——
+    与生成时同一判据同一权重 cfg.scorer_evi_weights）各调一次
+    `score_evidence`（tags 槽单标签 `[{"tag_id"}]`，单批一次调用，trace
+    恒 None——重评不进漏斗），腿分经 `fuse_sevi` 按权重归一融合得该轮
+    Sevi——与 producer 生成时该标签的 Sevi 计算同源（腿集/权重/材料/
+    mock 哈希键全同，Review Focus 2：方差测的才是稳定性）。返回
+    [Sevi_2, Sevi_3]（第 1 次为原判定 tag.confidence，不在此重调——与
+    旧 Ccons 语义一致）。
+
+    失败抛错由上层降级（原分补位）。scorer/producer 走函数内延迟 import
+    （既有 `_resolve_frame_parts` 先例——producer 顶层 import scorer，
+    本模块顶层反向 import 属非必要依赖，延迟即零风险）。
     """
-    prompt = splice_candidate_block(
-        spec.prompt_text, _build_candidate_block(spec, tag))
-    parts = frame_parts or []
-    request = ([{"role": "user", "content": prompt}] if not parts else
-               [{"role": "user", "content": [
-                   {"type": "text", "text": prompt}, *parts]}])
+    from tagplatform.services.generation.closed.producer import _visual_leg_on
+    from tagplatform.services.generation.closed.scorer import (
+        fuse_sevi,
+        score_evidence,
+    )
+    legs = ["desc", "dialogue"]
+    if _visual_leg_on(cfg, spec):
+        legs.append("visual")
+    weights = {"desc": cfg.scorer_evi_weights[0],
+               "dialogue": cfg.scorer_evi_weights[1],
+               "visual": cfg.scorer_evi_weights[2]}
+    single = [{"tag_id": tag.tag_id}]
     scores: list[float] = []
     for round_index in (2, 3):
-        resp = llm.complete(request, spec.run_id)
-        if not resp.ok:
-            raise RuntimeError(f"重评第 {round_index} 次 LLM 调用失败: "
-                               f"{resp.raw.get('error')}")
-        parsed = parse_closed_output(resp.content)
-        matched = None
-        for item in parsed:
-            if item.get("tag_id") == tag.tag_id:
-                matched = item
-        if matched is None:
-            raise LLMParseError(
-                f"重评第 {round_index} 次输出未包含标签 {tag.tag_id}")
-        scores.append(_sevi_from_scores({
-            "content": matched["strengths"]["content"]["score"],
-            "scene": matched["strengths"]["scene"]["score"],
-            "frame": matched["strengths"]["frame"]["score"],
-        }, evi_weights))
+        leg_scores = {}
+        for leg in legs:
+            verdicts = score_evidence(llm, spec, single, leg, cfg, None)
+            leg_scores[leg] = verdicts[0]["score"]
+        scores.append(fuse_sevi(leg_scores, weights))
     return scores
 
 
@@ -657,9 +624,11 @@ def apply_confidence(
     run_dir/audit）；None 时兜底 `output_root/generation/audit`（execute
     路径暂无 run 目录，Task 6 换成 per-run 传参）。
 
-    权重/参数（w/b/j/evi_weights）读 `_config_for_spec(spec)`：spec.
-    closed_config 起跑定格快照优先，None 回落 settings 现值（生产链
-    行为不变；评测链 per-run 可配）。
+    权重/参数（w/b/j/scorer_evi_weights）读 `_config_for_spec(spec)`：
+    spec.closed_config 起跑定格快照优先，None 回落 settings 现值（生产链
+    行为不变；评测链 per-run 可配）。Ccons 腿权重取 cfg.scorer_evi_weights
+    （v5 臂证据权重，无 settings 字段——回落形态即数据类缺省常量，与
+    producer 生成腿同源）；w/b/j 取 cfg.confidence_* 字段。
     """
     if not tags:
         return []
@@ -668,7 +637,6 @@ def apply_confidence(
         weights = cfg.confidence_weights
         b = cfg.confidence_variance_tolerance
         j = cfg.confidence_fusion_j
-        evi_weights = cfg.evi_weights
         # Cver 核验消息复用生成时的帧 parts（多模态对照，与 producer 口径
         # 一致；_resolve_frame_parts 幂等，磁盘 IO 已有缓存则秒回）
         from tagplatform.services.generation.closed.producer import (
@@ -678,7 +646,7 @@ def apply_confidence(
         results: list[TagConfidence] = []
         for tag in tags:
             results.append(_compute_for_tag(
-                tag, spec, llm, weights, b, j, evi_weights, frame_parts))
+                tag, spec, llm, cfg, weights, b, j, frame_parts))
         _finalize(results, weights)
         for tag, result in zip(tags, results):
             if result.c_raw is not None:
@@ -705,20 +673,24 @@ def _compute_for_tag(
     tag: ProducedTag,
     spec: GenerationSpec,
     llm,
+    cfg: ClosedRunConfig,
     weights: tuple[float, float, float],
     b: float,
     j: float,
-    evi_weights: tuple[float, float, float],
     frame_parts: list[dict],
 ) -> TagConfidence:
-    """单标签三分量计算（内部各分量独立降级）。"""
+    """单标签三分量计算（内部各分量独立降级）。
+
+    cfg 为 resolved 快照：Ccons 重评读 cfg.scorer_evi_weights（v5 证据腿
+    权重，_reconsistency_sevi 内消费），Cmod 的 j 与 Craw 的 w/b 经调用
+    方从同一 cfg 展平传入（报告渲染需要标量）。
+    """
     result = TagConfidence(
         tag_name=tag.tag_name, tag_id=tag.tag_id)
     # ---- Ccons ----
     base_sevi = tag.confidence if tag.confidence is not None else 0.5
     try:
-        re_scores = _reconsistency_scores(spec, tag, llm, evi_weights,
-                                          frame_parts)
+        re_scores = _reconsistency_sevi(spec, tag, llm, cfg)
         result.sevi_scores = [base_sevi] + re_scores
     except Exception as exc:  # noqa: BLE001 —— 重评失败 → 原分补位
         logger.warning("标签 %s Ccons 重评失败（原分补位）：%s",

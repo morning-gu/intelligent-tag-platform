@@ -368,7 +368,7 @@ def test_run_completes_and_writes_artifacts(svc, root):
     assert meta["dataset"]["id"] == "emotion"
     assert meta["dataset"]["n_rows"] == 12  # 3 片 × 4 标签（gt 全表，含无内容片）
     assert len(meta["dataset"]["gt_sha8"]) == 8
-    assert meta["prompt"] == {"mode": "closed", "version": 4}
+    assert meta["prompt"] == {"mode": "closed", "version": 7}
     # 2027-01 三档消融：默认档（plot_dialogue_frame）留痕 = 全量口径
     assert meta["input_modality"] == "plot_dialogue_frame"
     assert meta["library"]["n_dirs"] == 1 and meta["library"]["n_tags"] == 4
@@ -485,9 +485,10 @@ def test_start_uses_passed_library_not_db(eval_setup):
 
 def test_start_input_modality_transmits_and_records(svc):
     """三档消融起跑透传：plot 档 → meta.input_modality 留痕、
-    prompt.version=5（无帧两栏契约，合并裁定：v4 已被全量拍平契约占用，
-    两栏版顺延 5）、produced 行 evidence_count ≤ 2；
-    默认档 version=4（现行为红线，另见 test_run_completes）。"""
+    prompt.version=7（producer 单臂 v7——v5 腿自带档位裁剪，无帧不再是
+    独立模板版本）、produced 行 evidence_count ≤ 2（v5 证据从 relevance
+    reason 的 scene_id 引用提取，mock reason 恰引一场景）；默认档
+    version=7（现行为红线，另见 test_run_completes）。"""
     with pytest.raises(EvalValidationError, match="input_modality"):
         svc.start("emotion", {"mode": "all"}, library=_eval_library(),
                   input_modality="bogus")
@@ -497,26 +498,27 @@ def test_start_input_modality_transmits_and_records(svc):
     assert svc.get(run_id).status == "succeeded"
     meta = _read_meta(svc, run_id)
     assert meta["input_modality"] == "plot"
-    assert meta["prompt"] == {"mode": "closed", "version": 5}
+    assert meta["prompt"] == {"mode": "closed", "version": 7}
     for r in _raw_rows(svc, run_id):
         for p in r["produced"]:
-            assert p["evidence_count"] <= 2  # 两栏契约无 frame 证据
+            assert p["evidence_count"] <= 2  # reason 引用至多一场景（mock 契约）
 
 
 def test_start_input_modality_default_and_dialogue(svc):
-    """plot_dialogue 档：无帧两栏（version=5）但台词保留；默认档留痕
-    plot_dialogue_frame + version=4；history 行带 input_modality。"""
+    """plot_dialogue 档：version=7（单臂，档位只裁 relevance 材料）但台词
+    保留；默认档留痕 plot_dialogue_frame + version=7；history 行带
+    input_modality。"""
     run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
                        input_modality="plot_dialogue", wait=True)
     meta = _read_meta(svc, run_id)
     assert meta["input_modality"] == "plot_dialogue"
-    assert meta["prompt"] == {"mode": "closed", "version": 5}
+    assert meta["prompt"] == {"mode": "closed", "version": 7}
 
     run_id2 = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
                         wait=True)
     meta2 = _read_meta(svc, run_id2)
     assert meta2["input_modality"] == "plot_dialogue_frame"
-    assert meta2["prompt"] == {"mode": "closed", "version": 4}
+    assert meta2["prompt"] == {"mode": "closed", "version": 7}
 
     rows = svc.history()
     by_id = {row["run_id"]: row for row in rows}
@@ -1313,7 +1315,11 @@ def _mark_scenes(root: Path, marker: str) -> str:
 
 
 def test_run_with_override_uses_override_root(tmp_path, eval_setup):
-    """带 override 起跑时，worker 从该根加载场景文本和帧。"""
+    """带 override 起跑时，worker 从该根加载场景文本和帧。
+
+    v5 单臂下帧只经视觉腿进消息（relevance/desc/dialogue 腿纯文本，
+    拍板 2/3）——起跑 config 开视觉腿（scorer_evi_weights[2]>0），
+    帧断言才有可观察面。"""
     root_a, root_b = tmp_path / "ds-a", tmp_path / "ds-b"
     root_a.mkdir()
     root_b.mkdir()
@@ -1324,7 +1330,9 @@ def test_run_with_override_uses_override_root(tmp_path, eval_setup):
     llm = _RecordingGateLLM()
     svc = eval_setup(llm=llm, dataset_root=str(root_a))
     svc.dataset_root_override = str(root_b)
-    svc.start("emotion", {"mode": "all"}, library=_eval_library(), wait=True)
+    svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+              config=ClosedRunConfig(scorer_evi_weights=(0.4, 0.3, 0.3)),
+              wait=True)
     blob = "".join(llm.prompts)
     assert "MARKER_B" in blob and frame_b in blob
     assert "MARKER_A" not in blob and frame_a not in blob
@@ -1335,6 +1343,8 @@ def test_root_switch_mid_run_uses_snapshot(tmp_path, eval_setup):
 
     concurrency=1 + 6 片：hold 首调用期间切 override，后续 5 片在切根后
     才懒加载——必须仍来自起跑根（快照），不得读运行时 effective_root。
+    v5 单臂下帧只经视觉腿进消息——起跑 config 开视觉腿，帧断言才有
+    可观察面。
     """
     root_a, root_b = tmp_path / "ds-a2", tmp_path / "ds-b2"
     root_a.mkdir()
@@ -1347,7 +1357,9 @@ def test_root_switch_mid_run_uses_snapshot(tmp_path, eval_setup):
     svc = eval_setup(llm=llm, dataset_root=str(root_a))
     llm.hold()
     svc.start("emotion", {"mode": "all"}, library=_eval_library(),
-                          concurrency=1)  # 不等：首片阻塞在闸上
+              concurrency=1,
+              config=ClosedRunConfig(scorer_evi_weights=(0.4, 0.3, 0.3))
+              )  # 不等：首片阻塞在闸上
     svc.dataset_root_override = str(root_b)
     llm.release()
     _drain_active(svc)
@@ -1782,6 +1794,44 @@ def test_retry_guard_legacy_run_missing_keys(eval_setup):
         service.retry(run_id)
 
 
+def test_retry_guard_legacy_scorer_arm_rejected(eval_setup, tmp_path):
+    """Phase 5 评分臂守卫（Review Focus 1）：meta.config.scorer.scorer
+    == "legacy"（退役臂产物）→ retry 显式拒；守卫在锁外守卫段（xlsx
+    指纹之前）、早于锁内翻转与归档——retries/ 目录不存在、meta.json
+    字节原样、注册表不翻转（状态仍 succeeded），不留半归档残留。"""
+    service = eval_setup()
+    run_id = _retry_start(service, tmp_path, wait=True)
+    meta_path = _run_dir(service, run_id) / "meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["config"]["scorer"]["scorer"] = "legacy"
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False),
+                         encoding="utf-8")
+    before = meta_path.read_bytes()
+    with pytest.raises(EvalValidationError, match="legacy 评分臂"):
+        service.retry(run_id)
+    assert not (_run_dir(service, run_id) / "retries").exists()
+    assert meta_path.read_bytes() == before
+    assert service.get(run_id).status == "succeeded"  # 未翻转
+
+
+def test_retry_guard_old_three_group_meta_rejected(eval_setup, tmp_path):
+    """同上：scorer 组缺失（scorer 组落盘前的旧三组 meta——守卫按
+    缺省 "legacy" 语义）→ 同样显式拒、未归档未改写。"""
+    service = eval_setup()
+    run_id = _retry_start(service, tmp_path, wait=True)
+    meta_path = _run_dir(service, run_id) / "meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["config"].pop("scorer")
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False),
+                         encoding="utf-8")
+    before = meta_path.read_bytes()
+    with pytest.raises(EvalValidationError, match="legacy 评分臂"):
+        service.retry(run_id)
+    assert not (_run_dir(service, run_id) / "retries").exists()
+    assert meta_path.read_bytes() == before
+    assert service.get(run_id).status == "succeeded"
+
+
 def test_retry_empty_scope(eval_setup, tmp_path):
     """空集拒绝：全 ok 且无余量的 run 无可重试用例。"""
     service = eval_setup()
@@ -1965,7 +2015,8 @@ def test_retry_cancel_midway(eval_setup, tmp_path):
 
 def test_config_from_meta_roundtrip():
     """config_from_meta 逆映射（spec §4.2）：meta_config 四分组逐键回填
-    （scorer 组旧 meta 缺失回退 legacy 缺省），缺省与自定义两态
+    （scorer 组臂值恒 "v5" 常量——组内两键 round-trip；legacy meta 的
+    拒绝用例见 test_closed_run_config 与 retry 守卫），缺省与自定义两态
     round-trip 相等（权重串经 parse_weight_triple）。"""
     from tagplatform.services.generation.closed.run_config import (
         config_from_meta,

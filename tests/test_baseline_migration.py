@@ -34,10 +34,11 @@ def test_baseline_upgrade_idempotent_and_downgrade(tmp_path, monkeypatch, existi
         engine = create_engine_from_url(f"sqlite:///{db}")
         insp = sa.inspect(engine)
         tables = {t for t in insp.get_table_names() if t != "alembic_version"}
-        assert tables == {"tag_catalog", "tag_define", "pre_asset_tag", "asset_tag", "asset_meme_tag"}
+        assert tables == {"tag_catalog", "tag_define", "pre_asset_tag",
+                          "asset_tag", "asset_meme_tag", "asset_summary_embedding"}
         with engine.connect() as c:
             assert c.execute(sa.text(
-                "select version_num from alembic_version")).scalar() == "v4_0002"
+                "select version_num from alembic_version")).scalar() == "v4_0003"
             # fetchall 先物化再 dict：直接 dict(CursorResult) 会走
             # Result.keys() 的映射路径（'not subscriptable'）——行集合
             # 物化后才是 (name, sql) 对的序列

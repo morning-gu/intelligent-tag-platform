@@ -127,6 +127,18 @@ legacy 臂行为零变化（cfg.scorer 生产链恒 "legacy"，v5 只经评测 p
 kept/m_cap/gate 覆盖回填）。prompt_version 保持 "4"（v5 的 meta 侧
 版本 6 归 eval service 判定）。
 
+v15 增量（2026-12-16 Phase 5，legacy 臂退役）：produce 恒走 v5 多腿
+路径——`cfg.scorer` 双臂分发删除（字段随后在 Task 4 删除，
+`ClosedRunConfig` 不再有 scorer 键），
+legacy v4 单调用打分臂（目录分组/组内分批/v4 嵌套契约解析重试/
+strengths 三模态融合/挂载解析前置）整段删除；prompt_version 升 "7"
+（v7 文案：防重复 tag / scene_id 零填充 / 氛围类标签引场景——SCORER_*
+模板三句药方）。v5 真跑已验证指标全面不劣于 legacy（R@0.8 +5.9pp
+显著，ab15 复跑验收）。Task 2 同批翻转 builds_prompt=True——v5 腿在
+scorer.py 内自拼 prompt，本生产器不再消费外部模板；v4 契约残留
+（parse/templates/mock 模式 A）由 Task 3 逐一退役，Ccons 重评已随
+Task 2 切 v5 证据腿。
+
 导入即注册：`register_producer(ClosedTagProducer())` 在模块顶层执行。
 分层红线：本模块不得 import fastapi（设计文档 §9.4）。
 """
@@ -134,14 +146,8 @@ kept/m_cap/gate 覆盖回填）。prompt_version 保持 "4"（v5 的 meta 侧
 from __future__ import annotations
 
 import logging
-import math
 
-from tagplatform.capabilities.prompts.templates import (
-    CLOSED_RETRY_HINT,
-    CLOSED_RETRY_HINT_NO_FRAME,
-)
 from tagplatform.services.generation.base import (
-    Evidence,
     GenerationSpec,
     ProducedTag,
     register_producer,
@@ -158,29 +164,16 @@ from tagplatform.services.generation.closed.scorer import (
 from tagplatform.services.generation.closed.selection import (
     SelectionRow, global_select, selection_counts)
 from tagplatform.services.generation.closed.generate_recall import generate_recall_candidates
-from tagplatform.services.generation.closed.tag_block import (
-    render_candidate_block,
-    splice_candidate_block,
-)
 from tagplatform.services.tags.library import (
     DIR_ASSET,
     DIR_ONLINE,
     SCOPE_CONTENT,
 )
-from tagplatform.services.generation.closed.parse import (
-    LLMParseError,
-    _CLOSED_MODALITIES,
-    _CLOSED_MODALITIES_NO_FRAME,
-    parse_closed_output,
-)
-from tagplatform.services.tags.mounting import Mount, resolve_mount
+from tagplatform.services.tags.mounting import Mount
 from tagplatform.services.content.frames import encode_image, keyframe_parts, read_scene_frames
 from tagplatform.settings import get_settings
 
 logger = logging.getLogger(__name__)
-
-# 解析重试的格式纠正提示自文案集中起移驻
-# tagplatform.capabilities.prompts.templates.CLOSED_RETRY_HINT（本模块 import 消费）。
 
 
 def _pick_head_mid_tail(frames: tuple) -> list:
@@ -290,14 +283,15 @@ class ClosedTagProducer:
     """封闭式标签提取：从目录候选中挑选，origin 恒为 "catalog"。"""
 
     mode = "closed"
-    # 协议声明（Task 4）：本模式不自拼 prompt——runner 装配统一渲染本地
-    # 模板常量（capabilities/prompts/templates.py CLOSED_TEMPLATE_TEXT）
-    builds_prompt = False
-    # 任务口径留痕（generation_task.prompt_version，TEXT 列字符串）：模板
-    # 升 v4（输出契约拍平——strengths 三模态节 + evidences 场景 map +
-    # applicability 对象带 reason，spec 2026-12-13-closed-v4-contract）
-    # ——git 即版本
-    prompt_version = "4"
+    # 协议声明（Phase 5 Task 2 翻转，2026-12-16）：本生产器不自拼也不消费
+    # 外部模板——v5 腿在 scorer.py 内经 SCORER_TEMPLATE_TEXT 五槽自拼
+    # prompt，spec.prompt_text 恒空串（runner 装配层不再渲染 closed 模板）。
+    builds_prompt = True
+    # 任务口径留痕（generation_task.prompt_version，TEXT 列字符串）：
+    # v7（2026-12-16 Phase 5）：v5 多腿平契约成为唯一打分路径，模板文案
+    # 带 v7 三句药方（防重复 tag / scene_id 零填充 / 氛围类标签引场景
+    # ——SCORER_* 模板现文案）——git 即版本
+    prompt_version = "7"
 
     def produce(self, spec: GenerationSpec, llm, embedder,
                 trace: ProduceTrace | None = None) -> list[ProducedTag]:
@@ -387,346 +381,13 @@ class ClosedTagProducer:
             # 采集点 1：全局输出上限 M（策略原值；选择阶段的钳负是兜底，
             # 追踪按策略原值记录）
             trace.set_max_tags(spec.policy.max_tags)
-        # 3.5 scorer 双臂分发（v14，closed-scorer Phase 1+2）：v5 臂走
-        #     closed/scorer 多腿平契约路径——不建目录组、不预解析帧（视觉
-        #     腿在腿内按 visual_frame_parts 按需装配）；召回/滤网/空候选
-        #     失败/by_id/trace.set_max_tags 前段两臂完全共用。legacy 臂维持
-        #     现行分批打分路径（生产链恒 legacy，零行为变化红线——v5 只经
-        #     评测 partial 键 cfg.scorer 开启）
-        if cfg.scorer == "v5":
-            return _produce_v5(spec, llm, trace, cfg, candidates, by_id)
-        # 4. 候选按目录分组（目录下有召回标签才建组；dict 插入序 = 召回序）
-        groups: dict[str, list] = {}
-        for c in candidates:
-            groups.setdefault(c.dir_id, []).append(c)
-        # 4.5 关键帧装配（v8）：produce 开头一次性解析全部场景帧并编码成
-        #     消息 parts，跨目录组/批次复用（每批全量重发）。无帧（老资产
-        #     或场景缺图）退化为纯文本消息。
-        frame_parts = _resolve_frame_parts(spec)
-        # 5. 逐组调用 LLM：每组候选渲染成「## 候选标签」文本块插入渲染后
-        #    prompt 的「## 影视内容」节之前；单组标签过多易截断模型输出，
-        #    组内再按 closed_batch_size 分批，每批送同构块（目录信息相同、
-        #    标签为该批子集）。批构成（v10）：per_dir 均衡分配——S=ceil(n/G)、
-        #    前 r 批 q+1 条（互差 ≤1 且 ≤G，批次覆盖无空洞）；global 维持
-        #    召回序连续切片。batch=1 时两者逐批恒等（S=n、q=1、r=0）。
-        #    每批解析失败追加格式纠正提示重调本批一次（v7），仍失败抛错落
-        #    任务失败；传输失败不重试（client 层已有退避）。判定按 tag_id
-        #    去重保留 Sf 最高分（天然涵盖跨批重复——真实模型可能跨批重复
-        #    判定同一标签）；组内不截断，全局选择统一在 5.5 步进行。run_id
-        #    沿用任务级 id（Mock 哈希采样键不变）。丢弃计数贯穿全流程：
-        #    门控（A≤3）/编造 id/挂载失败三类
-        items: list[tuple[float, dict]] = []
-        dropped_gate = 0
-        dropped_fabricated = 0
-        # 消融档位（2027-01）：None = 全量（三模态、三栏权重、三节
-        # 契约解析——与旧行为逐字节一致）；无帧档（"frame" not in）切
-        # 两栏契约（parse 不要求 frame 节）、Sevi 权重取 content/scene
-        # 归一 0.5/0.5（三栏权重删 frame 后归一）、重试提示用两栏版
-        # 文案；帧 parts 已在 _resolve_frame_parts 按档位门控。
-        modalities = spec.input_modalities
-        no_frame = modalities is not None and "frame" not in modalities
-        parse_modalities = (_CLOSED_MODALITIES_NO_FRAME if no_frame
-                            else _CLOSED_MODALITIES)
-        retry_hint = CLOSED_RETRY_HINT_NO_FRAME if no_frame else CLOSED_RETRY_HINT
-        # 三模态权重（v8，v12 收口读 cfg）：Sevi = Σ w_m×(S_m−1)/4，本地
-        # 计算融合分（与 confidence 环节 Ccons 重评同口径同源）；无帧档
-        # 从三栏权重删 frame 后按 content/scene 归一（0.3,0.3 → 0.5/0.5；
-        # 0.4,0.4 同理），配置值与档位解耦（读 cfg 快照，与 settings 同源）。
-        w_content, w_scene, w_frame = cfg.evi_weights
-        if no_frame:
-            w_pair = w_content + w_scene
-            if w_pair > 0:
-                w_content, w_scene = w_content / w_pair, w_scene / w_pair
-            w_frame = 0.0
-            # 两栏档 frame 分恒缺席：s_frame 取 0，w_frame 已归零，
-            # 乘积项不进 Sevi（下方取值用条件式兜住，不硬取键）。
-        for dir_id, members in groups.items():
-            directory = library.directory(dir_id)
-            member_ids = {c.tag_id for c in members}
-            scored_by_tag: dict[str, tuple[float, dict]] = {}
-            if per_dir_recall:
-                n_members = len(members)
-                n_batches = math.ceil(n_members / batch_size)
-                base, extra = divmod(n_members, n_batches)
-                batches = [
-                    members[j * base + min(j, extra):
-                            j * base + min(j, extra)
-                            + base + (1 if j < extra else 0)]
-                    for j in range(n_batches)
-                ]
-            else:
-                batches = [
-                    members[start:start + batch_size]
-                    for start in range(0, len(members), batch_size)
-                ]
-            for batch_no, batch in enumerate(batches):
-                if trace is not None:
-                    # 采集点 2：本批候选入册（batch 序 = 组内批序 0..S-1，
-                    # 两模式统一；global 的切片起点÷批大小与该值恒等；
-                    # recall = 召回余弦 Semb；结局留待各丢弃点 resolve 回填）
-                    trace.add_candidates([
-                        TraceCandidate(tag_id=c.tag_id, tag_name=c.tag_name,
-                                       dir_id=c.dir_id, recall=c.score,
-                                       batch=batch_no)
-                        for c in batch
-                    ])
-                block = render_candidate_block(
-                    dir_name=directory.dir_name if directory else "未分类",
-                    dir_description=directory.description if directory else "",
-                    tags=[(c.tag_id, c.tag_name, c.description, c.aliases)
-                          for c in batch],
-                )
-                prompt = splice_candidate_block(spec.prompt_text, block)
-                # 5a. 单批调用与解析重试（v7）：真实端点偶发返回缺键元素，
-                #     一次坏输出不再让整任务作废——记 warning（含 dir_id
-                #     与原始输出前 400 字，此前零线索），追加格式纠正提示
-                #     重调本批一次，仍失败才抛错。传输失败不在本层重试
-                #     （client 层已做退避重试），此处带组语境直接抛错。
-                #     有帧时消息走多模态 parts（v8）：prompt 全文与重试
-                #     提示都在同一个 text part 里，帧 parts 跟在后面；
-                #     无帧保持纯字符串格式（与既有测试桩兼容）。
-                parsed: list[dict] | None = None
-                parse_error: Exception | None = None
-                last_raw = ""
-                for attempt in range(2):
-                    text = prompt if attempt == 0 else prompt + retry_hint
-                    request = ([{"role": "user", "content": text}]
-                               if not frame_parts else
-                               [{"role": "user", "content": [
-                                   {"type": "text", "text": text},
-                                   *frame_parts,
-                               ]}])
-                    resp = llm.complete(request, spec.run_id)
-                    # 传输失败 → 任务失败语义由执行器落库；此处显式抛错
-                    # 透出原因（带组语境，便于定位是哪个目录组的调用坏了）
-                    if not resp.ok:
-                        raise RuntimeError(
-                            f"LLM 调用失败（目录组 {dir_id}）: "
-                            f"{resp.raw.get('error')}")
-                    try:
-                        parsed = parse_closed_output(
-                            resp.content, modalities=parse_modalities)
-                        break
-                    except LLMParseError as exc:
-                        parse_error = exc
-                        last_raw = resp.content or ""
-                        logger.warning(
-                            "闭环目录 %s 第 %d 次输出解析失败：%s；原始输出"
-                            "前 400 字：%r", dir_id, attempt + 1, exc,
-                            last_raw[:400])
-                if parsed is None:
-                    raise LLMParseError(
-                        f"目录组 {dir_id} 重试后仍解析失败: {parse_error}；"
-                        f"最后一次原始输出前 400 字：{last_raw[:400]!r}")
-                if trace is not None:
-                    # 采集点 3：批次落册（紧随解析成功 break——attempt 为
-                    # 成功那次的下标，parse_retried = 首败重调过；raw 只存
-                    # 最终成功那份输出，首败原文仅存留于上方 warning 日志）
-                    trace.note_batch(dir_id, batch_no,
-                                     len(batch), attempt == 1, resp.content)
-                # 6. 终分与门控（v12：a/b/c 与门控阈值读 cfg，per-run 可配）：
-                #    Sapp 由 1–5 分线性映射到 0–1（(A−1)/4，A 取
-                #    applicability.score——v4 起为对象），Semb 取召回
-                #    候选自带的余弦分；Sevi 为三模态融合分（v8，分值读
-                #    strengths 各模态节的 score）；门控为 Sapp 尺度比较
-                #    `(A−1)/4 < cfg.gate_threshold`（缺省 0.75
-                #    与 A<4 二进制精确等价——不过门 → Sf=0 丢弃）。Sf 与
-                #    标签成对保留。编造 tag_id 在打分前剔除（否则会先占走
-                #    组内保底名额再被丢，导致该组一条都不出）
-                logger.debug("闭环目录 %s 本批解析出 %d 条判定", dir_id,
-                             len(parsed))
-                for it in parsed:
-                    applicability = it["applicability"]["score"]
-                    if (applicability - 1) / 4 < cfg.gate_threshold:
-                        # Sapp=(A−1)/4 < 阈值：门控关闭，G=0 → Sf=0 丢弃
-                        dropped_gate += 1
-                        if trace is not None:
-                            # 采集点 4：门控丢弃（Sapp 尺度阈值比较）
-                            trace.resolve(it["tag_id"], "gate",
-                                          applicability=applicability)
-                        logger.warning(
-                            "闭环目录 %s 标签 %s 门控不过"
-                            "（applicability=%d，Sapp=%.2f < 阈值 %.2f），"
-                            "已丢弃", dir_id, it.get("tag_id"),
-                            applicability,
-                            (applicability - 1) / 4, cfg.gate_threshold)
-                        continue
-                    if it["tag_id"] not in member_ids:
-                        # 编造或越组引用（本组 prompt 只提供本组标签）：在
-                        # 打分前剔除，避免先占走组内保底名额才被丢，或经
-                        # 别组重复入选
-                        dropped_fabricated += 1
-                        if trace is not None:
-                            # 采集点 5：编造/越组 id（按判定出现次序累积，
-                            # 不去重——同 id 重复编造各记一条）
-                            trace.note_fabricated(it["tag_id"])
-                        logger.warning(
-                            "闭环目录 %s 判定引用本组候选外标签 %s，已丢弃",
-                            dir_id, it["tag_id"])
-                        continue
-                    candidate = by_id[it["tag_id"]]
-                    s_app = (applicability - 1) / 4
-                    sections = it["strengths"]
-                    s_content = (sections["content"]["score"] - 1) / 4
-                    s_scene = (sections["scene"]["score"] - 1) / 4
-                    # 无帧档模型可能惯性输出 frame 节（parse 容忍多余节）：
-                    # 两栏契约下不取该分——档位语义是「没看过帧」，惯性分
-                    # 不是证据；全量档照常三栏。
-                    s_frame = (sections["frame"]["score"] - 1) / 4 \
-                        if not no_frame else 0.0
-                    s_evi = (w_content * s_content + w_scene * s_scene
-                             + w_frame * s_frame)
-                    a, b, c = cfg.sf_weights
-                    sf = (a * candidate.score + b * s_app + c * s_evi)
-                    prev = scored_by_tag.get(it["tag_id"])
-                    if prev is not None:
-                        # tag_id 去重：契约不拒绝重复输出，persist 也不
-                        # 去重；保留 Sf 最高分（涵盖跨批重复判定）
-                        if sf <= prev[0]:
-                            continue
-                        logger.warning(
-                            "闭环目录 %s 重复判定标签 %s，仅保留最高分",
-                            dir_id, it["tag_id"])
-                    scored_by_tag[it["tag_id"]] = (sf, it)
-            scored = sorted(scored_by_tag.values(), key=lambda pair: -pair[0])
-            logger.debug("闭环目录 %s 合并去重后 %d 条判定", dir_id,
-                         len(scored))
-            items.extend(scored)
-        # 5.4 挂载解析前置（v6）：证据展开 + 目录粒度 → 挂载点。解析不出
-        #     挂载点（典型：角色目录标签在多角色内容上定位不到唯一角色）
-        #     的判定在**全局选择之前**淘汰，不占 M 名额——修复原先在第 6
-        #     步后置丢弃且不回填导致的"选满 30 只出 28"缺额；宁可丢，不
-        #     挂错。v4：strengths 各模态节的 evidences 场景 map（sid →
-        #     证据文字）.items() 展平成统一 Evidence 列表（顺序 content →
-        #     scene → frame，未知场景键 warning+跳过语义保留，spec D1）。
-        #     无帧档（2027-01）只展平 content/scene 两模态——模型惯性
-        #     输出的 frame 节证据不进 Evidence 列表（与打分段不取 frame
-        #     分同口径：档位语义是「没看过帧」）。
-        #     v14：item 结构从 (sf, it) 收口为 SelectionRow 行（sf/tag_id/
-        #     dir_id/applicability/evidence/mount——5.5 全局选择经
-        #     selection.global_select 的入池形状）；行不带 v4 判定原文，
-        #     第 6 步映射所需 strengths/applicability.reason 就近查伴册
-        #     judgments_by_tag（tag_id 在打分阶段已去重——组内 scored_
-        #     by_tag 保最高分、组间目录唯一归属）
-        scenes_by_id = {scene.scene_id: scene
-                        for scene in spec.content.content.scenes}
-        flatten_modalities = parse_modalities
-        mounted: list[SelectionRow] = []
-        judgments_by_tag: dict[str, dict] = {}
-        dropped_unmountable = 0
-        for sf, it in items:
-            candidate = by_id[it["tag_id"]]  # 编造 id 已在打分前过滤
-            evidence = []
-            for modality in flatten_modalities:
-                for sid, desc in it["strengths"][modality]["evidences"].items():
-                    scene = scenes_by_id.get(sid)
-                    if scene is None:
-                        logger.warning(
-                            "闭环标签 %s 的 %s 模态证据引用未知场景 %s，"
-                            "已忽略该证据", it["tag_id"], modality, sid)
-                        continue
-                    evidence.append(Evidence(
-                        scene_id=scene.scene_id,
-                        start_ms=scene.time_range.start_ms,
-                        end_ms=scene.time_range.end_ms,
-                        description=desc,
-                    ))
-            mount = resolve_mount(candidate.scope, spec.asset_id,
-                                  spec.content, evidence)
-            if mount is None:
-                dropped_unmountable += 1
-                if trace is not None:
-                    # 采集点 6：挂载解析失败（选择前淘汰不占名额；sf 在
-                    # 打分阶段已算出，随结局一并留痕）
-                    trace.resolve(it["tag_id"], "unmountable",
-                                  applicability=it["applicability"]["score"],
-                                  sf=sf)
-                logger.warning(
-                    "闭环标签 %s（目录 %s，scope=%s）解析不出挂载点，"
-                    "已在全局选择前丢弃，不占输出名额",
-                    it["tag_id"], candidate.dir_id, candidate.scope)
-                continue
-            judgments_by_tag[it["tag_id"]] = it
-            mounted.append(SelectionRow(
-                sf=sf,
-                tag_id=it["tag_id"],
-                dir_id=candidate.dir_id,
-                applicability=it["applicability"]["score"],
-                evidence=evidence,
-                mount=mount,
-            ))
-        rows = mounted
-        # 5.5 全局选择（max_tags = 全局输出上限 M，v10 有效目录保底）：
-        #     v14 提取到 closed/selection.global_select（两臂共用）——每组
-        #     Sf 最高 1 条，组内最高 Sf 严格 > Z（closed_selection_
-        #     threshold）的目录才有保底资格；有效目录数超 M 时保底间按
-        #     Sf 竞争截断（严格不超 M）；剩余判定按 Sf 降序取前
-        #     M−len(保底) 补足；输出整体按 Sf 降序（入库行序 = 相关度
-        #     降序的既有口径）。选择发生在挂载解析**之后**（v6），不可挂载
-        #     的判定已被淘汰，选出的每一条都能落库。M 钳到 ≥0：直接调
-        #     API 传负数时避免负切片产生截尾怪相（前端 InputNumber 已
-        #     min=1）
-        max_tags = max(spec.policy.max_tags, 0)
-        threshold = cfg.selection_threshold
-        selected = global_select(rows, max_tags=max_tags,
-                                 threshold=threshold, trace=trace)
-        # 5.6 选择汇总：一条日志回答"为什么只出了 N 条"——进入选择的判定
-        #     数、有效目录数、保底数、补足数、最终输出数，以及三类丢弃计数
-        #     （有效目录/保底口径数经 selection.selection_counts 与选择
-        #     本体同源取数，不会两处漂移；汇总日志留在本模块发射——
-        #     logger 归属是既有 caplog 断言的回归锚）
-        valid_dirs, tops_n = selection_counts(rows, max_tags=max_tags,
-                                              threshold=threshold)
-        logger.info(
-            "闭环全局选择完成：进入选择 %d 条 → 有效目录 %d 个、有效目录"
-            "保底 %d + 补足 %d = 输出 %d 条（上限 M=%d，Z=%.2f）；丢弃："
-            "门控不过 %d、挂载失败 %d、编造/越组 id %d",
-            len(rows), valid_dirs, tops_n, len(selected) - tops_n,
-            len(selected), max_tags, threshold, dropped_gate,
-            dropped_unmountable, dropped_fabricated)
-        # 6. 映射为审核前中间态：Sf 成对绑定到标签（relevance_score）；
-        #    catalog 来源 tag_id 必有，候选目录直接取库。v8：confidence
-        #    改为三模态融合 Sevi（与 Sf 里的 Sevi 项同口径）；v4 起分值
-        #    读 strengths 各模态节的 score，applicability.reason 一并
-        #    带出贯通 Cver（spec D8）。无帧档（2027-01）：Sevi 两栏
-        #    （frame 项缺席，与打分段同权重）；evidence_scores 只落
-        #    content/scene 两键——行键数是档位可观察差异，测试据此
-        #    断言（三键=全量、两键=无帧）。v14：行序数据取自
-        #    SelectionRow（sf/evidence/mount 入池即定），v4 判定原文按
-        #    tag_id 查 5.4 伴册 judgments_by_tag
-        produced: list[ProducedTag] = []
-        for row in selected:
-            it = judgments_by_tag[row.tag_id]  # 编造 id 已在打分前过滤
-            candidate = by_id[row.tag_id]
-            sections = it["strengths"]
-            s_evi = (w_content * (sections["content"]["score"] - 1) / 4
-                     + w_scene * (sections["scene"]["score"] - 1) / 4
-                     + (w_frame * (sections["frame"]["score"] - 1) / 4
-                        if not no_frame else 0.0))
-            evidence_scores = {
-                "content": sections["content"]["score"],
-                "scene": sections["scene"]["score"],
-            }
-            if not no_frame:
-                evidence_scores["frame"] = sections["frame"]["score"]
-            produced.append(ProducedTag(
-                origin="catalog",
-                tag_id=candidate.tag_id,
-                tag_name=candidate.tag_name,
-                candidate_type=None,
-                candidate_description=None,
-                relevance_score=row.sf,
-                confidence=s_evi,
-                evidence=row.evidence,
-                dir_id=candidate.dir_id,
-                target_type=row.mount.target_type,
-                target_id=row.mount.target_id,
-                evidence_scores=evidence_scores,
-                # v4（spec D8）：applicability.reason 随行带出，贯通 Cver
-                # 核验材料（parse 层已校验非空）
-                applicability_reason=it["applicability"]["reason"],
-            ))
-        return produced
+        # 3.5 多腿打分（v15，Phase 5）：无条件走 closed/scorer v5 多腿平
+        #     契约路径——relevance 全量打分 → Srel 门控 → desc/dialogue/
+        #     visual 证据腿 → fuse_sevi → Sf → 全局选择（编排详见
+        #     _produce_v5）。v14 起该路径经 cfg.scorer == "v5" 分发开启；
+        #     Phase 5（2026-12-16）legacy v4 单调用臂整段退役，双臂分发
+        #     删除（scorer 字段亦已随 Task 4 删除）。
+        return _produce_v5(spec, llm, trace, cfg, candidates, by_id)
 
 
 def _visual_leg_on(cfg: ClosedRunConfig, spec: GenerationSpec) -> bool:
@@ -748,7 +409,8 @@ def _visual_leg_on(cfg: ClosedRunConfig, spec: GenerationSpec) -> bool:
 def _produce_v5(spec: GenerationSpec, llm, trace: ProduceTrace | None,
                 cfg: ClosedRunConfig, candidates: list,
                 by_id: dict) -> list[ProducedTag]:
-    """v5 臂编排（closed-scorer Phase 1+2，`cfg.scorer == "v5"` 时分发）：
+    """v5 编排（closed-scorer Phase 1+2 落地，Phase 5 起唯一路径——
+    v14 经 `cfg.scorer == "v5"` 分发开启，v15 分发删除后恒走）：
 
     1. trace 候选入册——池不分组，batch = relevance 腿切批序（与
        `score_relevance` 内部 `_batch_splits` 同一切批，序号一致）；
