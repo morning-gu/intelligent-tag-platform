@@ -251,7 +251,7 @@ def _resolve_assets(dataset_root: str, assets: list[str] | None) -> list[str]:
 
 def _merge_policy(body: GenerationRunRequest,
                   settings: Settings) -> GenerationPolicy | None:
-    """合成开放任务的策略，顶层合批和热梗配置优先于策略字段。"""
+    """合成开放任务的策略，顶层合批、热梗和参考片配置优先于策略字段。"""
     if isinstance(body, _OpenGenerationRunRequest):
         policy = body.policy or _OpenGenerationRunPolicy()
         web_memes_enabled = (body.web_memes_enabled if body.web_memes_enabled is not None
@@ -353,11 +353,7 @@ def start_generation_run(session, executor: TaskExecutor,
 
     executor.submit_run(run_dir, GenerationRunParams(
         dataset_root=dataset_root, asset_ids=assets, mode=body.mode,
-        policy=policy, generation_batch=body.generation_batch,
-        concurrency=meta_payload.get("concurrency", 4),
-        web_memes_enabled=body.web_memes_enabled,
-        web_memes_provider=body.web_memes_provider,
-        film_references_enabled=body.film_references_enabled))
+        policy=policy, concurrency=meta_payload.get("concurrency", 4)))
 
     # 同步模式（workers=0）：submit 返回即执行完——重读 meta 回真实状态；
     # 异步模式 meta 尚为 running（受理态），实际终态经 GET 轮询

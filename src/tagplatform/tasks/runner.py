@@ -29,7 +29,7 @@ import logging
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -38,7 +38,6 @@ from tagplatform.capabilities.storage.repositories import (
     SqlGenerationImportRepository,
     SqlTagLibraryRepository,
 )
-from tagplatform.schemas.generation import OpenGenerationBatch
 from tagplatform.services.content.dataset import DatasetReader
 from tagplatform.services.generation.assemble import (
     build_spec,
@@ -86,21 +85,15 @@ class GenerationRunParams:
     - `dataset_root` / `asset_ids`：数据集根与本次打标资产清单（已校验
       存在、去重保序；空列表在编排层被拒）；
     - `mode`：closed / open / websearch（已过注册表校验）；
-    - `policy`：定形后的生成策略（open 的合批/热梗开关已在编排层并进
-      策略；None = 全默认）；
-    - `generation_batch` / `web_memes_enabled` / `web_memes_provider`：请求原值留痕（随 meta
-      溯源；执行只读 policy）。
+    - `policy`：编排层合并后的生成策略，包含开放生成的合批、热梗和参考片配置；
+    - `concurrency`：开放生成请求并发上限。
     """
 
     dataset_root: str
     asset_ids: list[str]
     mode: str
     policy: GenerationPolicy | None = None
-    generation_batch: OpenGenerationBatch | None = None
-    web_memes_enabled: bool | None = None
-    web_memes_provider: str | None = None
-    film_references_enabled: bool | None = None
-    concurrency: int = 4
+    concurrency: int = field(default=4, kw_only=True)
 
 
 class TaskExecutor:

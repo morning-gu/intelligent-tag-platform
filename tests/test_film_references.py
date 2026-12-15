@@ -493,7 +493,6 @@ def test_production_open_run_uses_db_asset_tags_and_persists_summary_embeddings(
             asset_ids=["new_film"],
             mode="open",
             policy=GenerationPolicy(film_references_enabled=True),
-            film_references_enabled=True,
         ),
     )
 

@@ -332,7 +332,8 @@ def test_run_open_policy_recorded_in_meta_and_audit(client, tmp_path, monkeypatc
 
     resp = _post_run(client, dataset_root, mode="open",
                      concurrency=1, generation_batch={"scenes": 1, "directories": 1},
-                     web_memes_enabled=True, web_memes_provider="bocha")
+                     web_memes_enabled=True, web_memes_provider="bocha",
+                     film_references_enabled=True)
     assert resp.status_code == 200, resp.text
     run_id = resp.json()["run_id"]
     run_dir = _run_dir(client, run_id)
@@ -348,6 +349,8 @@ def test_run_open_policy_recorded_in_meta_and_audit(client, tmp_path, monkeypatc
     assert meta["concurrency"] == audit["params"]["concurrency"] == 1
     assert meta["request_progress"]["inflight"] == 0
     assert audit["params"]["web_memes_enabled"] is True
+    assert meta["policy"]["film_references_enabled"] is True
+    assert audit["params"]["film_references_enabled"] is True
     assert audit["params"]["max_content_tags"] == 10
     assert {"max_total_tags", "max_final_tags"}.isdisjoint(audit["params"])
     assert audit["params"]["web_memes_provider"] == "bocha"
