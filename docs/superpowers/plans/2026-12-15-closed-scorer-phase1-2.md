@@ -144,6 +144,7 @@ git commit -m "feat(closed): 平契约解析 parse_unified_output（全量打分
 
 **Files:**
 - Modify: `src/tagplatform/capabilities/prompts/templates.py`
+- Modify: `src/tagplatform/capabilities/prompts/registry.py`（closed 组 import + items——`test_registry_covers_all_central_constants` 完备性守门要求全部公开 str 常量进清单）
 - Test: `tests/test_prompts.py`
 
 **Interfaces:**
@@ -190,7 +191,7 @@ Expected: FAIL（ImportError）
 
 - [ ] **Step 3: 在 templates.py 落常量**
 
-按模块 docstring 既有规约：模板文本双写花括号；SCORER_RETRY_HINT 标注「原文拼接不经 render_prompt」同 CLOSED_RETRY_HINT 款式。常量组前置一行注释指回 spec `docs/2026-12-14-closed-scorer-refactor-design.md`。
+按模块 docstring 既有规约：模板文本双写花括号；SCORER_RETRY_HINT 标注「原文拼接不经 render_prompt」同 CLOSED_RETRY_HINT 款式。常量组前置一行注释指回 spec `docs/2026-12-14-closed-scorer-refactor-design.md`。随后在 registry.py 的 closed 组 import 七个 SCORER_* 常量并各加一行 items 条目（registry docstring 自述「新增公开常量时同步本清单」——`test_registry_covers_all_central_constants` 是自动门）。
 
 - [ ] **Step 4: 运行测试通过**
 
@@ -200,7 +201,8 @@ Expected: PASS
 - [ ] **Step 5: Commit**
 
 ```bash
-git add src/tagplatform/capabilities/prompts/templates.py tests/test_prompts.py
+git add src/tagplatform/capabilities/prompts/templates.py \
+  src/tagplatform/capabilities/prompts/registry.py tests/test_prompts.py
 git commit -m "feat(prompts): scorer v5 统一五段式模板常量组（spec §3 逐字）"
 ```
 
