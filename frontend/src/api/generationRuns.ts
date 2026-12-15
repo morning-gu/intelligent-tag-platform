@@ -14,7 +14,7 @@
 import type { CandidateSource } from './candidateProvenance'
 import { apiFetch } from './client'
 import type { FunnelCounts, TraceCandidate } from './eval'
-import type { OpenEvalReport, OpenMovieAudit } from './evalOpen'
+import type { OpenEvalReport, OpenMovieAudit, RequestProgress } from './evalOpen'
 import type { OpenGenerationBatch } from './openGenerationBatch'
 import type { ReviewEvidence } from './review'
 import type { WebMemesProvider } from '../shared/labels'
@@ -32,6 +32,8 @@ export interface GenerationProgressRow {
  * 同形；policy 等其余键以索引签名宽进（后端 meta 是自由 dict，前端只消费
  * 列出的字段）。 */
 export interface GenerationRunMeta {
+  concurrency?: number
+  request_progress?: RequestProgress | null
   run_id: string
   /** 状态机：running | succeeded | failed | interrupted（列表/详情同源 meta.status）。 */
   status: string
@@ -204,6 +206,7 @@ export interface GenerationPolicyPayload {
 /** 创建 run 请求体：dataset_root 可省略（默认复用内容管理数据集配置）；
  * assets 为影片 ID 列表；mode + 可选策略。 */
 export interface GenerationRunCreatePayload {
+  concurrency?: number
   dataset_root?: string
   assets: string[] | null
   mode: string
@@ -250,4 +253,8 @@ export function startGenerationRun(
  * 不经 apiFetch（非 JSON 响应）。 */
 export function runFileUrl(runId: string, name: string): string {
   return `/api/v1/generation/runs/${runId}/files/${name}`
+}
+
+export function cancelGenerationRun(runId: string): Promise<{ ok: boolean }> {
+  return apiFetch(`/api/v1/generation/runs/${runId}/cancel`, { method: 'POST' })
 }

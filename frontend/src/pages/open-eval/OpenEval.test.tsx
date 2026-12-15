@@ -479,7 +479,7 @@ describe('OpenEval 开放评测页', () => {
     openRootPopover()
     expect(await screen.findByRole('textbox', { name: '数据集根路径' })).toBeInTheDocument()
     openNewEvalDrawer()
-    expect(await screen.findByRole('spinbutton', { name: '并发度' })).toHaveValue('4')
+    expect(await screen.findByRole('spinbutton', { name: '模型请求并发度' })).toHaveValue('4')
     expect(screen.queryByRole('textbox', { name: 'θ 网格' })).not.toBeInTheDocument()
   })
 
@@ -663,7 +663,17 @@ describe('OpenEval 开放评测页', () => {
 
   it('open 活跃（挂载从历史发现）→ 进行中卡片 + 起跑不再禁用 + 达上限口径提示 + 取消按钮', async () => {
     mockActiveRunApis()
+    mockedGetOpenRun.mockResolvedValue({
+      ...RUNNING_STATUS,
+      request_progress: {
+        concurrency: 8, inflight: 5, queued: 2, retries: 1,
+        movies: { tt1: { stage: 'judge', stages: { judge: { done: 3, total: 5, retries: 1, retried: 0 } } } },
+      },
+    })
     render(<OpenEval />)
+    expect(await screen.findByText('在途请求 5 / 8')).toBeInTheDocument()
+    expect(screen.getByText(/生产评分 3 \/ 5/)).toBeInTheDocument()
+    expect(screen.getByText(/恢复 0 \/ 1/)).toBeInTheDocument()
 
     expect(await screen.findByText(/已完成\s*8\s*\/\s*30/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /取\s*消/ })).toBeInTheDocument()

@@ -6,6 +6,7 @@ import {
   type OpenMovieDiagnostics,
   type OpenMovieReviewTrace,
 } from '../api/evalOpen'
+import { stages } from '../shared/openStages'
 import CandidateSourceTags from './CandidateSourceTags'
 import { formatOpenScore } from '../shared/openScoring'
 
@@ -44,19 +45,6 @@ export function OpenGenerationAudit({
   review?: OpenMovieReviewTrace | null
 }) {
   if (!audit?.candidates) return review ? raw(review) : <Empty description="暂无开放生成审计" />
-  const stages: Record<string, string> = {
-    stage1: '一阶段生成',
-    film_references: '相似参考检索',
-    stage2: '二阶段生成',
-    web_derived: '衍生梗搜索',
-    web_generic: '通用热梗搜索',
-    web_bind: '通用热梗绑定',
-    judge: '生产评分',
-    clustering: '聚类',
-    semantic_dedup: '语义判重',
-    library: '库词对齐',
-    independent_review: '独立评审',
-  }
   const webStagesMs: Record<string, number> = {}
   if (audit.web_search.derived?.elapsed_ms != null) {
     webStagesMs.web_derived = audit.web_search.derived.elapsed_ms
@@ -182,6 +170,7 @@ export function OpenGenerationAudit({
         <Descriptions
           size="small"
           column={{ xs: 1, sm: 2, xl: 4 }}
+          title="阶段实际耗时"
           items={elapsed.map(([key, ms]) => ({ key, label: stages[key] ?? key, children: formatTime(ms) }))}
         />
       )}
@@ -191,19 +180,25 @@ export function OpenGenerationAudit({
           items={[
             {
               key: 'requests',
-              label: '模型调用（' + requests.length + ' 次）',
+              label: `模型调用（${requests.length} 次） · 请求累计 ${formatTime(requests.reduce((n, r) => n + r.elapsed_ms, 0))} · 恢复 ${requests.filter(r => r.recovery).length} 次`,
               children: (
                 <Table
                   dataSource={requests}
                   size="small"
                   rowKey="run_id"
+                  scroll={{ x: 860 }}
+                  expandable={{ expandedRowRender: (row) => raw(row) }}
                   pagination={{ hideOnSinglePage: true, pageSize: 10 }}
                   columns={[
                     { title: '阶段', render: (_, r) => (r.stage ? (stages[r.stage] ?? r.stage) : '—') },
                     { title: '模型', dataIndex: 'model' },
-                    { title: '耗时', render: (_, r) => formatTime(r.elapsed_ms) },
-                    { title: '尝试', render: (_, r) => (r.recovery || r.attempt > 0 ? '恢复请求' : '首次') },
-                    { title: '结果', render: (_, r) => (r.ok ? '成功' : (r.error ?? '失败')) },
+                    { title: '批次', render: (_, r) => r.batch ?? '—' },
+                    { title: '排队', render: (_, r) => r.queue_ms == null ? '—' : formatTime(r.queue_ms) },
+                    { title: '调用耗时', render: (_, r) => formatTime(r.elapsed_ms) },
+                    { title: '输入 / 输出 Token', render: (_, r) => `${r.usage?.prompt_tokens ?? '—'} / ${r.usage?.completion_tokens ?? '—'}` },
+                    { title: '尝试', render: (_, r) => r.transport_attempt
+                      ? '传输重试' : r.recovery || r.attempt > 0 ? '恢复请求' : '首次' },
+                    { title: '结果', render: (_, r) => r.finish_reason === 'length' ? '截断' : r.ok ? '成功' : (r.error ?? '失败') },
                   ]}
                 />
               ),

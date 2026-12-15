@@ -1,0 +1,15 @@
+export const stages: Record<string, string> = {
+  stage1: '一阶段生成',
+  film_references: '相似参考检索',
+  stage2: '二阶段生成',
+  web_derived: '衍生梗搜索',
+  web_generic: '通用热梗搜索',
+  web_bind: '通用热梗绑定',
+  judge: '生产评分',
+  clustering: '聚类',
+  semantic_dedup: '语义判重',
+  library: '库词对齐',
+  verify: '同义词复核',
+  review: '独立评审',
+  independent_review: '独立评审',
+}

@@ -31,7 +31,7 @@ import type { TableProps } from 'antd'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError } from '../../api/client'
 import { listRuns } from '../../api/eval'
-import type { MovieRef, MovieSelection, RunStatus } from '../../api/eval'
+import type { MovieRef, MovieSelection } from '../../api/eval'
 import type { OpenGenerationModality } from '../../api/openGenerationBatch'
 import { formatTime } from '../../api/time'
 import OpenEvalReportView from '../../components/OpenEvalReport'
@@ -40,6 +40,7 @@ import OpenGenerationBatchFields, {
   useOpenGenerationBatchDefaults,
   type OpenGenerationBatchDraft,
 } from '../../components/OpenGenerationBatchFields'
+import OpenRequestProgress from '../../components/OpenRequestProgress'
 import { FolderIcon } from '../../components/ui/Icons'
 import type { WebMemesProvider } from '../../shared/labels'
 import {
@@ -55,6 +56,7 @@ import {
   listOpenRuns,
   setOpenDatasetRoot,
   startOpenRun,
+  type RunStatus,
   type OpenEvalReport,
   type OpenRunSummary,
   type StartOpenRunRequest,
@@ -192,6 +194,7 @@ function ActiveRunCard({
       <Typography.Text className="ui-num" style={{ fontSize: 13, color: 'var(--ink-secondary)' }}>
         {`已完成 ${run.done ?? '—'} / ${run.total ?? '—'}，失败 ${run.failed ?? '—'}`}
       </Typography.Text>
+      <OpenRequestProgress value={run.request_progress} />
     </section>
   )
 }
@@ -902,8 +905,8 @@ export default function OpenEval() {
               />
             </Form.Item>
             <div className="ui-form-grid">
-              <Form.Item name="concurrency" label="并发度" initialValue={4}>
-                <InputNumber aria-label="并发度" min={1} style={{ width: '100%' }} />
+              <Form.Item name="concurrency" label="模型请求并发度" initialValue={4}>
+                <InputNumber aria-label="模型请求并发度" precision={0} min={1} style={{ width: '100%' }} />
               </Form.Item>
             </div>
             <OpenGenerationBatchFields
