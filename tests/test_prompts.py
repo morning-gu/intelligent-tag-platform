@@ -24,6 +24,15 @@ from tagplatform.capabilities.prompts import (
     registry as registry_mod,
     templates as templates_prompts,
 )
+from tagplatform.capabilities.prompts.templates import (
+    SCORER_FORMAT_SCENE_REF,
+    SCORER_GOAL_EVIDENCE_CONTENT,
+    SCORER_GOAL_RELEVANCE_CONTENT,
+    SCORER_RETRY_HINT,
+    SCORER_STAND_EVIDENCE,
+    SCORER_STAND_RELEVANCE,
+    SCORER_TEMPLATE_TEXT,
+)
 
 
 def _public_str_constants(module) -> set[str]:
@@ -130,3 +139,33 @@ def test_registry_closed_assembly_notes(client):
     assert "关键帧" in items["CLOSED_CONFIDENCE_CVER_NOTE"]
     assert "不调用 LLM" in items["CLOSED_CONFIDENCE_CMOD_NOTE"]
     assert "0.5 占位" in items["CLOSED_CONFIDENCE_CMOD_NOTE"]
+
+
+# —— closed scorer v5 统一模板常量组（spec §3/§4.3，文案逐字）——
+
+
+def test_scorer_template_slots():
+    """五段式骨架：5 个占位符齐备且 format 后全部消费，五节头逐字在位
+    （Task 5 MockLLM 以「# 评分标准」+「# 标签列表」判别 v5 prompt——
+    互斥锚，v4 模板无此节头）。"""
+    text = SCORER_TEMPLATE_TEXT.format(goal="G", stand="S", tags="T",
+                                       input="I", format="F")
+    for section in ("# 目标", "# 评分标准", "# 标签列表", "# 输入数据", "# 输出要求"):
+        assert section in text
+    for slot in ("goal", "stand", "tags", "input", "format"):
+        assert "{" + slot + "}" not in text  # 全部占位符已消费
+
+
+def test_scorer_evidence_goal_has_modality_slot():
+    """内容级证据 goal 含 {modality_name} 占位符（腿名注入，合法占位符
+    而非字面花括号——{content} 先例）。"""
+    assert "{modality_name}" in SCORER_GOAL_EVIDENCE_CONTENT
+
+
+def test_scorer_copy_pins():
+    """文案钉死：全量打分句（format 与 retry hint 各一份）、两份评分
+    标准 1 分档锚句、内容级相关性 goal 的全片视角。"""
+    assert "不得跳过" in SCORER_FORMAT_SCENE_REF and "不得跳过" in SCORER_RETRY_HINT
+    assert "1 = 标签与内容完全不相关" in SCORER_STAND_RELEVANCE
+    assert "1 = 该模态无支持或反驳该标签的证据" in SCORER_STAND_EVIDENCE
+    assert "全片视角" in SCORER_GOAL_RELEVANCE_CONTENT
