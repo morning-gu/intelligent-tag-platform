@@ -7,6 +7,12 @@ client 层只管传输不做解析（client.py 的分工承诺），本模块把
   v4 起元素形状为 {tag_id, applicability:{score,reason}, strengths:{content,
   scene,frame}}——strengths 三模态节各含 1–5 分的 score 与场景键控的
   evidences map（scene_id → 证据文字，2026-12 多模态融合评分）。
+- parse_unified_output（scorer 拆分新臂，Phase 1+2，2026-12-15）：平契约
+  {"tags": [{tag_id, score, reason}]}，relevance 与各证据腿 scorer 共用
+  （docs/2026-12-14-closed-scorer-refactor-design.md §4；2026-12-15 拍板
+  §0-1 全量打分）。与 v4 的分野：score 越界钳位而非拒绝；输出 tag_id 集
+  必须恰等于输入候选清单（缺失/未知/元素级重复均拒）。v4 臂退役前两把
+  尺子并存，互不触碰。
 
 v3→v4 缘由（2026-12-13 实锤，run-20261212-100914-a02b +
 run-20261213-010217-68c6：52/300 批次失败）——spec
@@ -68,6 +74,18 @@ _CLOSED_MODALITIES = ("content", "scene", "frame")
 # 要求也不拒绝（模型惯性输出 frame 节时容忍多余节，不因档位差异
 # 白白触发一次重试）。
 _CLOSED_MODALITIES_NO_FRAME = ("content", "scene")
+
+# 平契约（scorer 拆分，2026-12-15）：元素三键平铺，无嵌套模态节。
+_UNIFIED_REQUIRED = ("tag_id", "score", "reason")
+# scene_id 引用正则（拍板 §0-7：evidence 从 reason 正则提取）：
+# score>=3 的 reason 须引用形如 scene_003 的场景键。Task 7 的 Evidence
+# 提取复用本正则同源匹配——校验放行的 reason 提取端必然提得出证据，
+# 两端不会一把尺子宽一把尺子严。**不带 \b 词边界**（2026-12-15 真跑
+# 实锤，run-20261215-150513-fa2f）：Python re 的 \w 含 CJK，Qwen 输出
+# 「scene_010中…」在 0→中 之间无词边界，\b 会系统性误拒全部中文贴邻
+# 引用；提取端对未知 scene_id 另有精确校验（查场景表跳过），此处
+# 无边界放宽不引入误提。
+_SCENE_REF_RE = re.compile(r"scene_\d+")
 
 
 def _bad_element(index: int, reason: str) -> LLMParseError:
@@ -233,3 +251,84 @@ def parse_closed_output(content: str,
     """
     return _validate_closed_items(_parse_keyed_tags(content),
                                   modalities=modalities)
+
+
+def _validate_unified_items(items: list, candidate_ids: list[str]) -> list[dict]:
+    """逐元素校验平契约：{tag_id, score, reason} 三键齐全 + 全量覆盖。
+
+    元素：tag_id（str|int→str，非空——v4 同款转换就地写回）、score
+    （bool 排除、必须 int；越界**钳位**到 [1,5] 而非拒绝——拍板 1 全量
+    打分契约下，为一次越界分值丢掉整批判定再走重试不划算，与 v4
+    _check_five_point_score 的严格口径有意分野）、reason（非空 str）。
+
+    scene 引用 best-effort（2026-12-15 真跑拍板方案 3，run
+    2026-12-15-152756-409a 实锤）：score>=3 的 reason 不再因缺 scene_id
+    引用硬拒——Qwen3.8-27B 对氛围/风格类标签稳定写全片论述不引场景
+    （重试也不补），原设计 §4.2 第 5 步的硬校验成批杀片；现仅靠模板
+    文案请求引用（尽量保全审计材料），提取端（scorer.extract_evidence）
+    对无引用 reason 产出空 evidence——审计降级，指标与证据腿路径零影响。
+
+    完整性（拍板 1，设计 §4.2 第 6 步）：输出 tag_id 集必须恰等于
+    set(candidate_ids)——缺失（模型跳过"不适用"标签）、未知（幻觉 id）、
+    元素级重复（多个元素挤进同一 tag_id，与 _reject_duplicate_keys 的
+    对象内重复键互补）均抛 LLMParseError，消息列出触犯 id，交给上层
+    v7 重试；空候选 + 空数组合法（返回 []）。
+    """
+    seen: set[str] = set()
+    for index, item in enumerate(items):
+        if not isinstance(item, dict):
+            raise _bad_element(index, f"元素不是对象（{type(item).__name__}）")
+        missing = [key for key in _UNIFIED_REQUIRED if key not in item]
+        if missing:
+            raise _bad_element(index, f"缺少键: {missing}")
+        tag_id = item["tag_id"]
+        # LLM 常把数字型 tag_id（如 571）返回为 int 而非 str，自动转换
+        if isinstance(tag_id, bool) or not isinstance(tag_id, (str, int)):
+            raise _bad_element(index, f"tag_id 不是字符串或整数（{type(tag_id).__name__}）")
+        if isinstance(tag_id, int):
+            tag_id = str(tag_id)
+            item["tag_id"] = tag_id
+        if not tag_id.strip():
+            raise _bad_element(index, "tag_id 不是非空字符串")
+        score = item["score"]
+        if isinstance(score, bool) or not isinstance(score, int):
+            raise _bad_element(index, "score 不是整数")
+        if not 1 <= score <= 5:
+            score = min(5, max(1, score))
+            item["score"] = score
+        reason = item["reason"]
+        if not isinstance(reason, str) or not reason.strip():
+            raise _bad_element(index, "reason 不是非空字符串")
+        if tag_id in seen:
+            raise _bad_element(
+                index, f"tag_id 重复: {tag_id!r}（每个候选恰好一个元素，"
+                "不适用给低分，不得跳过）")
+        seen.add(tag_id)
+    missing_ids = sorted(set(candidate_ids) - seen)
+    if missing_ids:
+        raise LLMParseError(
+            f"打分输出未覆盖候选清单——缺失 tag_id: {missing_ids}（对每个"
+            " tag_id 都给出评分，不适用给低分，不得跳过）")
+    unknown_ids = sorted(seen - set(candidate_ids))
+    if unknown_ids:
+        raise LLMParseError(
+            f"打分输出含候选清单外的 tag_id: {unknown_ids}")
+    return items
+
+
+def parse_unified_output(content: str,
+                         candidate_ids: list[str]) -> list[dict]:
+    """平契约解析：键控顶层 + 元素三键平铺 + 全量打分完整性校验。
+
+    scorer 拆分（docs/2026-12-14-closed-scorer-refactor-design.md §4；
+    2026-12-15 拍板 §0-1）后 relevance 与各证据腿 scorer 共用的输出
+    契约：顶层复用 _parse_keyed_tags（剥围栏 + 拒重复键 + 恰含 "tags"
+    键——与 v4 同一把尺子），元素 {tag_id, score, reason} 平铺无嵌套。
+    每个候选 tag_id 恰好产出一个元素（见 _validate_unified_items）；
+    candidate_ids 为空且输出空数组合法。scene 引用 best-effort（拍板
+    方案 3，见 _validate_unified_items docstring）——模板文案仍请求
+    score>=3 引用 scene_id（Task 7 Evidence 提取据此同源取证据），
+    缺引用不再拒绝。
+    """
+    return _validate_unified_items(_parse_keyed_tags(content),
+                                   candidate_ids)

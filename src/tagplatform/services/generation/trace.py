@@ -5,12 +5,17 @@ closed producer 在既有流程点上顺路上报（可选参数 `trace`，None 
 丢弃/选择结果），本模块只负责收集与快照，是 generation 包的叶子：
 
 - 候选：recall 后按批入册（身份/目录/召回分/批次序），结局由 `resolve`
-  在各丢弃点回填。outcome 五值枚举 `kept | unmentioned | gate |
-  unmountable | m_cap`（dir_asset/dir_online 来源目录剔除属召回口径——
-  候选根本入不了册，不入 trace）；`unmentioned` 无显式上报点，快照时对
-  结局为 None 的候选归一补齐；
+  在各丢弃点回填。outcome 六值枚举 `kept | unmentioned | gate |
+  unmountable | m_cap | scored`（dir_asset/dir_online 来源目录剔除属召回口径——
+  候选根本入不了册，不入 trace）；`scored` 是 v5 臂（closed-scorer
+  Phase 1+2）relevance 腿出分后的中间态——applicability 预填、终局
+  kept/m_cap/gate 由选择阶段覆盖回填，legacy 臂不产出该值（纯 additive）；
+  `unmentioned` 无显式上报点，快照时对结局为 None 的候选归一补齐；
 - 批次：每批解析成功后记一次（目录/批序/候选数/是否重试），原始输出
-  只存最终成功那份（首败原文仅存留于 producer 的 warning 日志）；
+  只存最终成功那份（首败原文仅存留于 producer 的 warning 日志）。v5 臂
+  （closed-scorer Phase 1+2）的批次行 dir_id 是腿标签（"relevance"/
+  "evi_{leg}"）而非真实目录 id——legacy 臂才是目录 id，跨臂消费 trace
+  （snapshot/llm_raw）时勿混读；
 - 编造 id：按判定出现次序累积，不去重；
 - max_tags：全局输出上限 M（策略原值）。
 

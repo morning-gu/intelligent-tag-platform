@@ -7,20 +7,27 @@ partial 在起跑时一次解析成 resolved `ClosedRunConfig` 快照，经
 `config_for_spec(spec)` 取值）；生产链不传 → None → settings 现值回落，
 行为不变。
 
-partial 键名契约（`resolve_eval_config` 的第二参，键集固定 15 个请求
+partial 键名契约（`resolve_eval_config` 的第二参，键集固定 18 个请求
 JSON 字段名；未知键忽略，键集合法性由 API 层 pydantic extra="forbid"
 把关）：recall_mode / recall_multiplier / recall_per_dir_cap / batch_size
 / frame_budget / generate_recall / max_tags / selection_threshold /
 sf_weights / gate_threshold / evi_weights / enabled / weights /
-variance_tolerance / fusion_j。映射：enabled → confidence_enabled、
+variance_tolerance / fusion_j / scorer / relevance_batch /
+scorer_evi_weights。映射：enabled → confidence_enabled、
 weights → confidence_weights、max_tags 直取；各键覆盖 ?? settings 回落，
-唯二例外：
+唯三例外：
 - confidence_enabled 评测缺省 False（不回落 settings.closed_confidence_
   enabled——评测置信度默认关，D1 裁决）；
 - sf_weights / gate_threshold / max_tags 缺省取常量（无 settings 字段，
-  生产链硬编码不动，D2 裁决）。
-三个权重串键（sf_weights / evi_weights / weights）经 `parse_weight_triple`
-解析；非法输入 ValueError 外抛（消息带参数名），编排层 catch → 400。
+  生产链硬编码不动，D2 裁决）；
+- scorer / relevance_batch / scorer_evi_weights 缺省取常量（无 settings
+  字段，生产链恒 legacy——closed-scorer phase1/2，v5 只经评测 partial
+  键开启；scorer_evi_weights 是 v5 臂证据权重 desc/dialogue/visual，与
+  legacy 臂 evi_weights（content/scene/frame，settings 回落）两套并存
+  互不回落；scorer 值直传，"legacy"|"v5" 词表校验在 API 层把关）。
+四个权重串键（sf_weights / evi_weights / weights / scorer_evi_weights）
+经 `parse_weight_triple` 解析；非法输入 ValueError 外抛（消息带参数名），
+编排层 catch → 400。
 
 零 tagplatform import（`config_for_spec` 内 settings 延迟 import 除外，
 镜像 settings.py `tag_value_weights` 先例——settings 反向引用本模块的
@@ -36,6 +43,15 @@ from dataclasses import dataclass
 _SF_WEIGHTS: tuple[float, float, float] = (0.2, 0.5, 0.3)
 _GATE_THRESHOLD: float = 0.75
 _MAX_TAGS: int = 10
+
+# scorer v5 双臂三字段（closed-scorer phase1/2，2026-12-15）：无
+# settings 字段，评测缺省即常量（生产链恒 legacy，v5 只经评测 partial
+# 键开启）。scorer_evi_weights 是 v5 臂证据权重（desc/dialogue/visual，
+# visual=0 缺省——默认不启用视觉腿），与 legacy 臂 evi_weights 两套
+# 并存互不回落。
+_SCORER: str = "legacy"
+_RELEVANCE_BATCH: int = 25
+_SCORER_EVI_WEIGHTS: tuple[float, float, float] = (0.5, 0.5, 0.0)
 
 
 def parse_weight_triple(raw: str, name: str) -> tuple[float, float, float]:
@@ -67,7 +83,8 @@ class ClosedRunConfig:
     """闭环 run 级配置快照（起跑一次解析，run 内恒定）。
 
     字段缺省 = 评测链缺省形态（confidence_enabled=False 是 D1 裁决的
-    评测缺省，非 settings 开关现值）；生产链回落形态见 `from_settings`。
+    评测缺省，非 settings 开关现值；scorer 三字段同属评测缺省常量——
+    生产链恒 legacy，无 settings 字段）；生产链回落形态见 `from_settings`。
     权重字段为归一化三元组（和=1，`parse_weight_triple` 产出）。
     """
 
@@ -90,6 +107,9 @@ class ClosedRunConfig:
     confidence_weights: tuple[float, float, float] = (0.45, 0.30, 0.25)
     confidence_variance_tolerance: float = 0.2
     confidence_fusion_j: float = 0.5
+    scorer: str = _SCORER
+    relevance_batch: int = _RELEVANCE_BATCH
+    scorer_evi_weights: tuple[float, float, float] = _SCORER_EVI_WEIGHTS
 
 
 def from_settings(settings) -> ClosedRunConfig:
@@ -99,6 +119,8 @@ def from_settings(settings) -> ClosedRunConfig:
       归一（与 settings 的 closed_*_weight_values property 同源同错）；
     - sf_weights / gate_threshold / max_tags 恒常量（生产链硬编码
       不动，无 settings 字段）；
+    - scorer / relevance_batch / scorer_evi_weights 恒常量（生产链恒
+      legacy——settings 不加字段，v5 只经评测 partial 键开启）；
     - confidence_enabled 跟 settings.closed_confidence_enabled（区别
       于评测缺省 False）。
     """
@@ -163,6 +185,7 @@ def resolve_eval_config(settings, partial: dict | None) -> ClosedRunConfig:
     sf_raw = overrides.get("sf_weights")
     evi_raw = overrides.get("evi_weights")
     confidence_raw = overrides.get("weights")
+    scorer_evi_raw = overrides.get("scorer_evi_weights")
     return ClosedRunConfig(
         recall_mode=pick("recall_mode", settings.closed_recall_mode),
         recall_multiplier=pick(
@@ -201,6 +224,14 @@ def resolve_eval_config(settings, partial: dict | None) -> ClosedRunConfig:
             settings.closed_confidence_variance_tolerance),
         confidence_fusion_j=pick(
             "fusion_j", settings.closed_confidence_fusion_j),
+        # scorer 双臂三字段（closed-scorer phase1/2）：无 settings 回落，
+        # 缺省即常量；scorer 值直传（"legacy"|"v5" 词表校验在 API 层
+        # 把关）、relevance_batch 直传、scorer_evi_weights 串归一
+        scorer=pick("scorer", _SCORER),
+        relevance_batch=pick("relevance_batch", _RELEVANCE_BATCH),
+        scorer_evi_weights=(
+            parse_weight_triple(scorer_evi_raw, "scorer_evi_weights")
+            if scorer_evi_raw is not None else _SCORER_EVI_WEIGHTS),
     )
 
 
@@ -210,14 +241,16 @@ def _weights_str(weights: tuple[float, float, float]) -> str:
 
 
 def meta_config(config: ClosedRunConfig) -> dict:
-    """D4 生效值全集：三分组 dict（含不可配项的生效值），落 meta 的
+    """D4 生效值全集：四分组 dict（含不可配项的生效值），落 meta 的
     `config` 键（请求覆盖 + 回落值，事后归因不翻部署记录）。
 
     recall 组 10 键含不可配但留痕的 λ/生成腿 count/min_cos/global 臂
     top_k；键名沿设计稿 D 组（mode/multiplier/per_dir_cap 组内省前缀，
-    recall_lambda / recall_top_k_per_type 沿 settings 款式）；三组权重
+    recall_lambda / recall_top_k_per_type 沿 settings 款式）；各组权重
     以归一化逗号串落（如 "0.2,0.5,0.3"，与 settings 款式一致；0.30 落
-    "0.3" 最短表示）。
+    "0.3" 最短表示）。scorer 组（closed-scorer phase1/2）三键留痕双臂
+    生效值，组内证据权重键名沿 ranking 组款式（"evi_weights"——组名
+    即命名空间，非 "scorer_evi_weights"）。
     """
     return {
         "recall": {
@@ -245,19 +278,36 @@ def meta_config(config: ClosedRunConfig) -> dict:
             "variance_tolerance": config.confidence_variance_tolerance,
             "fusion_j": config.confidence_fusion_j,
         },
+        "scorer": {
+            "scorer": config.scorer,
+            "relevance_batch": config.relevance_batch,
+            "evi_weights": _weights_str(config.scorer_evi_weights),
+        },
     }
 
 
 def config_from_meta(recorded: dict) -> ClosedRunConfig:
     """`meta_config` 的逆映射（eval-retry 2026-12，spec §4.2）。
 
-    三分组生效值逐键回填 ClosedRunConfig——重试入场把起跑配置从
+    四分组生效值逐键回填 ClosedRunConfig——重试入场把起跑配置从
     meta 留痕重建（键名以 `meta_config` 的输出契约为准；权重串经
     `parse_weight_triple` 归一，round-trip 与原 config 字段相等）。
+    唯一容错：scorer 组缺失（scorer 组落盘前的旧 meta）→ 回退
+    legacy 缺省——旧 run 均为 legacy 臂，回退值即旧行为（eval-retry
+    是跨部署版本的重建通道）；其余组仍严格，组内键缺失即 KeyError。
     """
     recall = recorded["recall"]
     ranking = recorded["ranking"]
     confidence = recorded["confidence"]
+    scorer = recorded.get("scorer")
+    if scorer is None:
+        # 旧三组 meta（本组引入前落盘）→ 组形态补齐缺省，后续逐键
+        # 回填口径与四组 meta 完全一致
+        scorer = {
+            "scorer": _SCORER,
+            "relevance_batch": _RELEVANCE_BATCH,
+            "evi_weights": _weights_str(_SCORER_EVI_WEIGHTS),
+        }
     return ClosedRunConfig(
         recall_mode=recall["mode"],
         recall_multiplier=recall["multiplier"],
@@ -279,4 +329,8 @@ def config_from_meta(recorded: dict) -> ClosedRunConfig:
             confidence["weights"], "confidence_weights"),
         confidence_variance_tolerance=confidence["variance_tolerance"],
         confidence_fusion_j=confidence["fusion_j"],
+        scorer=scorer["scorer"],
+        relevance_batch=scorer["relevance_batch"],
+        scorer_evi_weights=parse_weight_triple(
+            scorer["evi_weights"], "scorer_evi_weights"),
     )

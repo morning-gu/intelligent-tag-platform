@@ -20,9 +20,9 @@
 - `get_run_movie_detail` 单片明细（摘要行展开懒加载三表）
 - `get_run_movie_raw_file` 单片 LLM 原始输出下载（llm_raw/{tt}.json，
                          三重守卫 404；不进 raw_results、不进 API 载荷）
-- `get_closed_config_defaults` 起跑配置缺省值（15 键 flat，与起跑解析
+- `get_closed_config_defaults` 起跑配置缺省值（18 键 flat，与起跑解析
                          同源 resolve_eval_config，closed-run-config
-                         Task 5）
+                         Task 5；scorer 组三键 closed-scorer phase1/2）
 - `get_run_config`       run 起跑生效配置回读（meta.config 原样；老 run/
                          缺失/截断/非 dict → null 不 500，Task 5）
 
@@ -80,11 +80,8 @@ from tagplatform.services.eval.closed_ranking import (
 )
 from tagplatform.services.eval.dataset import movie_entries, scan_datasets
 from tagplatform.services.eval.movie_breakdown import breakdown_movie, summarize_movies
-from tagplatform.services.eval.open_report import (
-    OPEN_REPORT_SCHEMA_VERSION,
-    fill_open_report_label_details,
-    upgrade_open_report,
-)
+from tagplatform.services.eval.open_report import OPEN_REPORT_SCHEMA_VERSION
+from tagplatform.services.generation.open import OPEN_PIPELINE_VERSION
 from tagplatform.services.eval.open_service import (
     DEFAULT_CONCURRENCY as OPEN_DEFAULT_CONCURRENCY,
     EvalValidationError as OpenEvalValidationError,
@@ -160,11 +157,12 @@ class RunCreatedOut(BaseModel):
 
 class ClosedConfigDefaultsOut(BaseModel):
     """评测起跑配置缺省值（closed-run-config 2026-12，per-run 配置 Task 5）：
-    15 键 flat，键名与起跑请求的三分组字段一致（recall_mode 等见
-    run_config 模块 docstring 的 partial 键契约）；值为
-    `resolve_eval_config(settings, None)` 的评测缺省形态——enabled=False
-    （D1：不回落 settings 开关）、sf/gate/max_tags 取常量；三组权重为
-    归一化最短十进制串（"0.2,0.5,0.3" 款式）。"""
+    18 键 flat，键名与起跑请求的分组字段一致（recall_mode 等见
+    run_config 模块 docstring 的 partial 键契约，含 scorer 组三键）；
+    值为 `resolve_eval_config(settings, None)` 的评测缺省形态——
+    enabled=False（D1：不回落 settings 开关）、sf/gate/max_tags 取常量；
+    各组权重为归一化最短十进制串（"0.2,0.5,0.3" 款式）；scorer 组缺省
+    legacy/25/"0.5,0.5,0.0"（closed-scorer phase1/2，视觉腿默认关）。"""
 
     recall_mode: str
     recall_multiplier: int
@@ -181,6 +179,9 @@ class ClosedConfigDefaultsOut(BaseModel):
     weights: str
     variance_tolerance: float
     fusion_j: float
+    scorer: str
+    relevance_batch: int
+    scorer_evi_weights: str
 
 
 class RunConfigOut(BaseModel):
@@ -204,6 +205,10 @@ class RunStateOut(BaseModel):
     started_at: str | None = None
     finished_at: str | None = None
     error: str | None = None
+
+
+class OpenRunStateOut(RunStateOut):
+    request_progress: dict | None = None
 
 
 class RunSummaryOut(BaseModel):
@@ -242,6 +247,7 @@ class OpenRunSummaryOut(BaseModel):
     对应键 None 宁缺勿假，None 安全）。闭环侧的 θ/排序指标不在开放口径
     内，不设字段。"""
 
+    source_run_id: str | None = None
     run_id: str
     dataset_id: str | None = None
     status: str
@@ -736,6 +742,7 @@ def create_eval_run(
     recall: BaseModel | None = None,
     ranking: BaseModel | None = None,
     confidence: BaseModel | None = None,
+    scorer: BaseModel | None = None,
     input_modality: str = "plot_dialogue_frame",
 ) -> RunCreatedOut:
     """起跑（错误映射集中处）：输入路径 422（三路径校验，Task 10）→
@@ -746,13 +753,14 @@ def create_eval_run(
     「启动阈值：档位只设置三档」——service.start 落固定档进 meta）。
 
     per-run 起跑配置（closed-run-config Task 5）：`recall` / `ranking` /
-    `confidence` 为请求侧三分组模型（router 透传，组内 extra=forbid 已
-    把关未知键），各自 `model_dump(exclude_none=True)` 按 recall→ranking
-    →confidence 序合并成 flat partial（键集 = run_config 的 partial 契约
-    15 键）→ `resolve_eval_config` 一次定格 resolved 快照传
-    `service.start(config=...)`；非法权重串 ValueError 在此 catch → 400
-    （detail 原文带参数名），校验序在路径 422/dataset 404 之后、
-    service.start 之前（语义校验失败不占 busy 位）。
+    `confidence` / `scorer`（closed-scorer phase1/2）为请求侧分组模型
+    （router 透传，组内 extra=forbid 已把关未知键，scorer 值词表在
+    router 层 Literal 把关），各自 `model_dump(exclude_none=True)` 按
+    recall→ranking→confidence→scorer 序合并成 flat partial（键集 =
+    run_config 的 partial 契约 18 键）→ `resolve_eval_config` 一次定格
+    resolved 快照传 `service.start(config=...)`；非法权重串 ValueError
+    在此 catch → 400（detail 原文带参数名），校验序在路径 422/dataset
+    404 之后、service.start 之前（语义校验失败不占 busy 位）。
 
     input_modality（消融档位，2027-01）：router 层 Literal 三值校验后
     透传 service.start——非法值在 service 起跑校验（400）。"""
@@ -761,7 +769,7 @@ def create_eval_run(
     if not gt_explicit:
         _dataset_or_404(root, dataset_id)
     partial: dict = {}
-    for group in (recall, ranking, confidence):
+    for group in (recall, ranking, confidence, scorer):
         if group is not None:
             partial.update(group.model_dump(exclude_none=True))
     try:
@@ -964,8 +972,8 @@ def get_run_movie_raw_file(settings: Settings, run_id: str,
 
 def get_closed_config_defaults(service) -> ClosedConfigDefaultsOut:
     """评测起跑配置缺省值（closed-run-config Task 5）：`resolve_eval_config(
-    service.settings, None)` 的评测缺省形态逐字段转 15 键 flat（键名同请求
-    字段，enabled 映射自 confidence_enabled）；三组权重经 `_weights_str`
+    service.settings, None)` 的评测缺省形态逐字段转 18 键 flat（键名同请求
+    字段，enabled 映射自 confidence_enabled）；各组权重经 `_weights_str`
     落归一化最短十进制串。起跑表单的缺省值单一来源——与实际起跑解析同
     函数，展示值与生效值不可能漂移。"""
     config = resolve_eval_config(service.settings, None)
@@ -985,6 +993,10 @@ def get_closed_config_defaults(service) -> ClosedConfigDefaultsOut:
         weights=_weights_str(config.confidence_weights),
         variance_tolerance=config.confidence_variance_tolerance,
         fusion_j=config.confidence_fusion_j,
+        # scorer 组（closed-scorer phase1/2 Task 9）：评测缺省常量直读
+        scorer=config.scorer,
+        relevance_batch=config.relevance_batch,
+        scorer_evi_weights=_weights_str(config.scorer_evi_weights),
     )
 
 
@@ -1067,20 +1079,22 @@ def list_open_runs(service) -> list[OpenRunSummaryOut]:
     return [OpenRunSummaryOut(**row) for row in service.history()]
 
 
-def get_open_run(service, run_id: str) -> RunStateOut:
+def get_open_run(service, run_id: str) -> OpenRunStateOut:
     """开放评测 run 进度详情（镜像 get_eval_run）：注册表优先（活值）；
     磁盘历史兜底（上一进程的 run/中断 run）；两处都没有 → 404。"""
     state = service.get(run_id)
     if state is not None:
-        return _run_state_out(state)
+        return OpenRunStateOut(**_run_state_out(state).model_dump(),
+                               request_progress=getattr(state, "request_progress", None))
     row = next((r for r in service.history() if r["run_id"] == run_id), None)
     if row is None:
         raise HTTPException(status_code=404,
                             detail=f"评测 run 不存在：{run_id!r}")
-    return RunStateOut(run_id=row["run_id"], status=row["status"],
+    return OpenRunStateOut(run_id=row["run_id"], status=row["status"],
                        done=row["done"], total=row["total"],
                        failed=row["failed"], started_at=row["started_at"],
-                       finished_at=row["finished_at"], error=row["error"])
+                       finished_at=row["finished_at"], error=row["error"],
+                       request_progress=row.get("request_progress"))
 
 
 def cancel_open_run(service, run_id: str) -> dict:
@@ -1104,14 +1118,14 @@ def retry_open_run(service, run_id: str) -> RunStateOut:
         raise HTTPException(status_code=400, detail=str(exc))
 
 
-def rereview_open_run(service, run_id: str) -> dict:
+def rereview_open_run(service, run_id: str, *, wait=True) -> dict:
     """复用产出与材料快照，另存重评结果。
 
     错误映射：达上限（D6=A——重评审准入并入 cap 合计口径）→ 409；
     非终态/不存在 → 400。换评审模型或阈值后
     想看新口径效果时用，DB 零写入红线不变。"""
     try:
-        return service.rereview(run_id)
+        return service.rereview(run_id, wait=wait)
     except OpenRunBusyError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     except OpenEvalValidationError as exc:
@@ -1136,15 +1150,10 @@ def delete_open_run(service, run_id: str) -> dict:
 
 
 def get_open_run_report(settings: Settings, run_id: str) -> dict:
-    """读取开放评测报告 JSON，并从原运行审计补齐标签明细。
-    无报告/截断 → 404（读侧容错，不把非原子写序窗口打成 500）。
-
-    旧 schema 报告先尝试按原始材料惰性升级（upgrade_open_report，含
-    judge 数量漏斗等新段）；升级失败才 410。"""
     run_dir = _open_run_dir(settings, run_id)
     if run_dir is not None:
-        # 终态 report.json 优先；运行中回落 live.json（评审逐条增量发布），
-        # 前端轮询即可看到标签逐条出现。两者皆无 → 404。
+        # 终态 report.json 优先；运行中回落 live.json（按影片发布待评与评审完成两个状态），
+        # 前端轮询即可查看评审进度。两者皆无 → 404。
         for name in ("report.json", "live.json"):
             try:
                 report = json.loads((run_dir / name)
@@ -1153,15 +1162,7 @@ def get_open_run_report(settings: Settings, run_id: str) -> dict:
                 report = None
             if isinstance(report, dict):
                 if report.get("schema_version") != OPEN_REPORT_SCHEMA_VERSION:
-                    upgraded = upgrade_open_report(run_dir)
-                    if upgraded is not None:
-                        return upgraded
                     raise HTTPException(status_code=410, detail="旧版开放评测报告已停用")
-                if "started_at" not in report or "finished_at" not in report:
-                    meta = _read_json_object(run_dir / "meta.json") or {}
-                    for key in ("started_at", "finished_at"):
-                        report.setdefault(key, meta.get(key))
-                fill_open_report_label_details(report.get("movies") or [], run_dir / "audit")
                 return report
     raise HTTPException(status_code=404,
                         detail=f"该 run 无报告：{run_id!r}")
@@ -1193,6 +1194,8 @@ def get_open_movie_diagnostics(settings: Settings, run_id: str, tt: str) -> dict
                             detail=f"评测影片不存在：{run_id!r}/{tt!r}")
     audit = _read_json_object(run_dir / "audit" / f"{tt}.json")
     review = _read_json_object(run_dir / "review" / f"{tt}.json")
+    if audit is not None and audit.get("version") != OPEN_PIPELINE_VERSION:
+        raise HTTPException(status_code=410,detail="旧版开放生成审计已停用")
     if audit is None and review is None:
         raise HTTPException(status_code=404,
                             detail=f"该影片无诊断产物：{run_id!r}/{tt!r}")

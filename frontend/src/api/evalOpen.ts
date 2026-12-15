@@ -6,20 +6,36 @@
 // 可选项缺省即不携带，由服务端补齐默认并发和策略。产物下载走原生链接。
 // openFileUrl 只拼路径不请求——同源导航自带会话 cookie，且文件是二进制/
 // 文本流而非 JSON，apiFetch 的 response.json() 不适用。
-import type { CandidateProvenance, CandidateSource, WebMeme } from './candidateProvenance'
+import type { CandidateProvenance, CandidateSource } from './candidateProvenance'
 import { apiFetch } from './client'
 import type {
   DatasetRootInfo,
   MovieRef,
   MovieSelection,
-  RunStatus,
+  RunStatus as BaseRunStatus,
 } from './eval'
 import type { OpenGenerationBatch, OpenGenerationModality } from './openGenerationBatch'
 import type { GenerationPolicyPayload } from './generationRuns'
 import type { WebMemesProvider } from '../shared/labels'
 
 // 共享形状（与闭环后端契约逐一相同）经本模块转出口，页面侧一处 import：
-export type { DatasetRootInfo, MovieRef, MovieSelection, RunStatus }
+export type { DatasetRootInfo, MovieRef, MovieSelection }
+
+export interface RequestProgress {
+  concurrency: number
+  inflight: number
+  queued: number
+  retries: number
+  movies: Record<string, {
+    stage: string
+    title?: string
+    stages: Record<string, { done: number; total: number; retried: number; retries: number }>
+  }>
+}
+
+export interface RunStatus extends BaseRunStatus {
+  request_progress?: RequestProgress | null
+}
 
 /** 从数据集根目录选片，未指定模态时沿用生产配置。 */
 export interface StartOpenRunRequest {
@@ -30,6 +46,8 @@ export interface StartOpenRunRequest {
   generation_batch?: OpenGenerationBatch
   web_memes_enabled?: boolean
   web_memes_provider?: WebMemesProvider
+  film_references_enabled?: boolean
+  film_references_dataset_root?: string
   library_xlsx_path: string
   dataset_root?: string
 }
@@ -40,6 +58,7 @@ export interface StartOpenRunRequest {
  * 由 open_report._read_open_summary 直读 report.json 的 summary 出（报告
  * 缺失/截断 → 对应键 null，宁缺勿假）。three_high = 三维同时满分率。 */
 export interface OpenRunSummary {
+  source_run_id?: string | null
   run_id: string
   dataset_id: string | null
   status: string
@@ -62,11 +81,10 @@ export interface ValueDirectionScore {
   reason: string
 }
 
-/** 单维评分（评审层回填）：score 0-4（value 为加权两位小数）或 null（无法判断）；reason 简短理由。 */
+/** 单维评分（评审层回填）：score 1-5（value 为加权两位小数）或 null（无法判断）；reason 简短理由。 */
 export interface DimensionScore {
   score: number | null
   reason: string
-  tag_kind?: string
   weights?: Record<string, number>
   dimensions?: Record<'presentation' | 'search' | 'recommendation', ValueDirectionScore>
 }
@@ -90,17 +108,18 @@ export interface JudgeReference {
   value_scores?: Record<string, number>
   value_reasons?: Record<string, string>
   semantics_reason?: string
-  tag_kind?: string
-  reason: string
-  quote?: string | null
+  relevance_reason: string
+  evidence_scene_ids: string[]
 }
 
-/** 历史评测可能缺少部分挂载字段。 */
+/** 最终挂载与来源。 */
 export interface OpenLabelMount extends CandidateProvenance {
   dir_id?: string | null
   dir_name?: string | null
   dir_path?: string | null
-  target_type?: string | null
+  target_type: "scene" | "content"
+  target_id: string
+  candidate_id: string
 }
 
 /** 库内命中行（tag_id 非空的产出）。 */
@@ -108,9 +127,7 @@ export interface OpenHitRow extends OpenLabelMount {
   tag_id: string
   tag_name: string
   desc: string | null
-  level: string | null
   cluster_size?: number
-  scene_ids?: string[]
   judge_reference: JudgeReference | null
   review: TagReview | null
 }
@@ -119,9 +136,7 @@ export interface OpenHitRow extends OpenLabelMount {
 export interface OpenNewWordRow extends OpenLabelMount {
   name: string
   desc: string | null
-  level: string
   cluster_size?: number
-  scene_ids?: string[]
   judge_reference: JudgeReference | null
   review: TagReview | null
 }
@@ -136,11 +151,12 @@ export interface DimensionMetrics {
   undetermined_rate: number | null
 }
 
-/** 三维汇总指标（与后端 tag_quality.QualityMetrics 一致，max_score=4）。 */
+/** 三维汇总指标（与后端 tag_quality.QualityMetrics 一致，max_score=5）。 */
 export interface QualityMetrics {
   total_tags: number
   evaluated_tags: number
-  max_score: number | null
+  min_score: 1
+  max_score: 5
   coverage: number | null
   joint_high_rate?: number | null
   three_dimension_high_rate?: number | null
@@ -202,6 +218,7 @@ export interface OpenMovieRow {
   review_missing: number
   review_pending: number
   metrics: QualityMetrics | null
+  stage?: string | null
 }
 
 /** 开放评测报告（GET /runs/{id}/report，report.json 原样透出，与后端
@@ -250,6 +267,7 @@ export interface OpenEvalReport {
     bands: Record<string, number>
   }
   calibre: {
+    concurrency?: number
     llm_model: string
     embedding_model: string
     prompt_version: string | null
@@ -260,7 +278,7 @@ export interface OpenEvalReport {
       reasoning_effort?: string | null
       max_tokens?: number | null
       max_concurrent_requests?: number
-      pass_mode?: 'model' | 'score'
+      pass_mode?: 'score'
     }
     library_version: string | null
     dataset_id: string | null
@@ -274,32 +292,25 @@ export interface OpenEvalReport {
   warnings: string[]
 }
 
-/** 生产 judge 的一条判决（审计 verdicts 行，键与 parse_judge_items 一致）：
- * 三维分 0-4（value 为三方向加权小数）或 null。dir_fits/in_dir 仅兼容历史审计产物。 */
-export interface JudgeVerdictRow {
+export interface JudgeVerdictRow extends JudgeReference {
   tag: string
-  candidate_id?: string
-  relevance: number | null
-  semantics: number | null
-  value: number | null
-  value_scores?: Record<string, number>
-  value_reasons?: Record<string, string>
-  semantics_reason?: string
-  score_reason?: string
-  tag_kind?: string
-  in_dir?: boolean | null
-  dir_fits?: Record<string, boolean>
-  confidence?: number
-  scenes?: string[]
-  quote?: string | null
-  reason?: string
+  level: 'content' | 'scene'
+  score_pass: boolean | null
+  score_reason: string
+  confidence: number
 }
 
-/** 生产审计（audit/<tt>.json 的诊断子集）：候选、判决、淘汰原因、最终保留。 */
 export interface OpenAuditTiming {
   stages_ms: Record<string, number>
   model_calls: {
     stage: string | null
+    batch?: number
+    queue_ms?: number
+    parent_id?: string | null
+    reason?: string
+    transport_attempt?: number
+    usage?: { prompt_tokens?: number; completion_tokens?: number }
+    finish_reason?: string | null
     run_id: string
     model: string | null
     attempt: number
@@ -319,73 +330,71 @@ export interface OpenAuditTiming {
   }[]
 }
 
+export interface SearchAudit {
+  budget: number
+  status: string
+  submitted: number
+  bound?: number
+  unbound?: string[]
+  elapsed_ms?: number
+  trace: unknown
+}
+
+export interface FilmReferenceAudit {
+  asset_id: string
+  title: string
+  summary?: string
+  similarity?: number
+  tags_by_dir?: Record<string, string[]>
+}
+
 export interface OpenMovieAudit {
-  model?: string
   judge_model?: string
-  params?: {
-    modalities?: string[]
-    generation_batch?: { scenes: number; directories: number }
-    web_memes_enabled?: boolean
+  version: string
+  asset_id: string
+  stage?: string | null
+  params: {
+    modalities: string[]
+    generation_batch: OpenGenerationBatch
+    web_memes_enabled: boolean
     web_memes_provider?: string | null
+    web_derived_budget: number
+    web_generic_budget: number
+    film_references_count?: number
   }
-  timing?: OpenAuditTiming
-  generation_attempts?: { attempt: number; elapsed_ms: number; timing?: OpenAuditTiming | null; error?: string }[]
-  skipped_reason?: string
-  web_search?: { status: string; provider?: string; submitted?: number; bound?: number }
-  version?: string
-  error?: string
-  merged?: {
+  timing: OpenAuditTiming
+  stage1: { raw_items?: number; merged_items?: number; requests?: unknown[] }
+  stage2: { items?: number; film_references?: FilmReferenceAudit[]; requests?: unknown[] }
+  web_search: { provider?: string; derived?: SearchAudit; generic?: SearchAudit }
+  candidates: { candidate_id: string; tag: string; desc: string; dir_path: string; scenes: string[]
+    reason: string; source: CandidateSource; level: 'scene' | 'content' }[]
+  judge: { verdicts?: Record<string, JudgeVerdictRow>; trace?: unknown }
+  accepted: (OpenLabelMount & { tag: string; candidate: string; evidence: string[] })[]
+  dropped: {
+    candidate_id: string
     tag: string
-    candidate_id?: string
-    stage?: number
-    aliases?: string[]
-    dimension?: string | null
-    scope?: string | null
-    description?: string | null
-    generation_reason?: string | null
-    generated_dir_id?: string | null
-    candidate_source?: CandidateSource
-    scenes?: string[]
-    web_meme?: WebMeme
+    stage: string
+    why: string
+    kept?: string
+    kept_tag?: string
+    representative?: string
+    representative_tag?: string
+    cluster_size?: number
   }[]
-  clustering?: {
-    input: number
-    target: number
-    clusters: { representative: string; members: string[] }[]
-  }
-  candidates?: string[]
-  directory_targets?: Record<string, string[]>
-  directory_paths?: Record<string, string>
-  verdicts?: JudgeVerdictRow[]
-  dropped?: { tag: string; candidate_id?: string; why: string; kept_candidate_id?: string }[]
-  accepted?: (CandidateProvenance & {
-    tag: string
-    candidate_id?: string
-    candidate?: string
-    dir_id?: string | null
-    dir_path?: string | null
-    dir_reason?: string | null
-    description?: string | null
-    origin?: string
-    target_type?: string
-    target_id?: string
-    evidence?: string[]
-    merged_candidate_ids?: string[]
-  })[]
-  library?: { truncated?: { tag: string; candidate_id?: string; band?: string | null }[] }
-  judge_trace?: {
-    raw?: { attempt: number; content: string }[]
-    errors?: { attempt: number; error: string }[]
-    salvaged?: number
-  }
+  clustering: { algorithm?: string; clusters?: { members: string[]; representative: string; noise: boolean }[] }
+  semantic_dedup: unknown
+  library: unknown
+  directory_paths: Record<string, string>
+  error?: string
+  skipped_reason?: string
 }
 
 /** 评审现场（review/<tt>.json）：逐批原始响应与失败原因。 */
 export interface OpenMovieReviewTrace {
   error: string | null
   timing?: OpenAuditTiming
-  batches?: { batch: string; attempt: number; raw: string; error?: string; targets?: string[]; missing?: string[] }[]
-  errors?: Record<string, string>
+  batches?: { queue_ms?: number; attempt: number; raw: string; error?: string; targets?: string[]; missing?: string[] }[]
+  budget?: number
 }
 
 /** 单片诊断：两份现场都可能缺（produce 失败无审计 / 未评审无 review）。 */
@@ -490,4 +499,14 @@ export function getOpenMovieDiagnostics(runId: string, tt: string): Promise<Open
  * 不经 apiFetch（非 JSON 响应）。 */
 export function openFileUrl(runId: string, name: OpenFileName): string {
   return `/api/v1/eval/open/runs/${runId}/files/${name}`
+}
+
+
+export function rereviewOpenRun(runId: string) {
+  return apiFetch<{ run_id: string; source_run_id: string } & (
+    | { status: 'running' }
+    | { status?: undefined; reviewed: number; review_failed: number }
+  )>(
+    `/api/v1/eval/open/runs/${runId}/rereview?wait=false`, { method: 'POST' },
+  )
 }

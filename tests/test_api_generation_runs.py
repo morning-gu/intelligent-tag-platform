@@ -47,7 +47,7 @@ RESULT_KEYS = {
     "candidate_type", "candidate_description", "relevance_score",
     "confidence", "evidence", "level", "dir_id", "dir_name", "dir_path",
     "target_type", "target_id", "alias_name", "generation_reason",
-    "evidence_scores", "candidate_sources", "web_memes",
+    "evidence_scores", "candidate_sources", "candidate_id",
 }
 
 
@@ -325,11 +325,12 @@ def test_run_open_policy_recorded_in_meta_and_audit(client, tmp_path, monkeypatc
     monkeypatch.setattr(client.app.state.settings, "mtg_scene_batch_size", 4)
     monkeypatch.setattr(client.app.state.settings, "mtg_directory_batch_size", 3)
 
+    assert _post_run(client, dataset_root, mode="open", concurrency=0).status_code == 422
     rejected = _post_run(client, dataset_root, mode="open", policy={"max_tags": 10})
     assert rejected.status_code == 422, rejected.text
 
     resp = _post_run(client, dataset_root, mode="open",
-                     generation_batch={"scenes": 1, "directories": 1},
+                     concurrency=1, generation_batch={"scenes": 1, "directories": 1},
                      web_memes_enabled=True, web_memes_provider="bocha")
     assert resp.status_code == 200, resp.text
     run_id = resp.json()["run_id"]
@@ -343,6 +344,8 @@ def test_run_open_policy_recorded_in_meta_and_audit(client, tmp_path, monkeypatc
     audit = json.loads((run_dir / "audit" / "movie_001.json")
                        .read_text(encoding="utf-8"))
     assert audit["params"]["generation_batch"] == {"scenes": 1, "directories": 1}
+    assert meta["concurrency"] == audit["params"]["concurrency"] == 1
+    assert meta["request_progress"]["inflight"] == 0
     assert audit["params"]["web_memes_enabled"] is True
     assert audit["params"]["max_content_tags"] == 10
     assert {"max_total_tags", "max_final_tags"}.isdisjoint(audit["params"])
@@ -358,6 +361,7 @@ def test_run_open_policy_recorded_in_meta_and_audit(client, tmp_path, monkeypatc
     assert resp.status_code == 200, resp.text
     meta = json.loads((_run_dir(client, resp.json()["run_id"]) / "meta.json")
                       .read_text(encoding="utf-8"))
+    assert meta["concurrency"] == 4
     assert meta["policy"]["generation_batch"] == {"scenes": 4, "directories": 3}
     assert meta["policy"]["web_memes_enabled"] is False
     assert meta["policy"]["web_memes_provider"] is None
@@ -400,9 +404,9 @@ def test_run_open_prompt_samples_captured_per_stage(client, tmp_path):
     run_id = resp.json()["run_id"]
 
     sample_dir = Path(client.app.state.settings.mtg_prompt_sample_dir)
-    # 默认 mock 流程跑到的四个阶段（verify/description 需库内命中或缺失
-    # 释义的特殊构造触发，非本任务契约点）
-    for stage in ("generation_scene", "generation_film", "judge",
+    # 默认 mock 流程跑到的四个阶段（verify 需要疑似
+    # 库词的特殊构造触发，非本任务契约点）
+    for stage in ("stage1", "stage2", "judge",
                   "semantic_dedup"):
         example = json.loads(
             (sample_dir / f"{stage}_example.json").read_text(encoding="utf-8"))
@@ -410,13 +414,15 @@ def test_run_open_prompt_samples_captured_per_stage(client, tmp_path):
         assert example["model"] == "mock-1"
         assert example["messages"]
         assert (sample_dir / f"{stage}_result.txt").read_text(encoding="utf-8")
-        if stage == "generation_film":
+        if stage == "stage2":
             template = (sample_dir / f"{stage}_template.json").read_text(encoding="utf-8")
             prompt = json.dumps(example["messages"], ensure_ascii=False)
             for text in (template, prompt):
                 assert "## 库里已有的标签" not in text
                 assert "请输出尚未收录的表述" not in text
-                assert "## 第一轮逐场候选" in text
+            assert "## 第一阶段逐场候选" in prompt
+            assert "dir_theme" not in prompt
+            assert "情节事件" not in prompt
 
 
 def test_run_websearch_succeeds_with_zero_output(client, tmp_path):

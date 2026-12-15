@@ -678,6 +678,56 @@ def test_apply_confidence_missing_evidence_scores_degrades(session,
     assert tag.confidence == pytest.approx(r.c_raw)
 
 
+def test_apply_confidence_v5_vocab_evidence_scores_partial(session, tmp_path):
+    """v5 词表 evidence_scores（终审 Important 1 回归锚，2026-12-15）：
+
+    v5 scorer 臂带视觉腿时 evidence_scores = {"desc","dialogue","visual"}
+    （恰 3 键，producer _produce_v5）——旧 len>=3 守卫放行 →
+    _compute_c_mod 硬编码 content/scene/frame 三键 KeyError →
+    apply_confidence 兜底整体降级返回 []（run 照常 succeeded，整臂置信度
+    被静默清空）。键集感知守卫后走既有占位分支：Cmod 0.5 + partial，
+    其余分量照算、Craw 照写。legacy 三键路径正常算由
+    test_apply_confidence_full_flow 等既有用例守门。
+    """
+    from tagplatform.services.content.content_io import load_content
+    from tagplatform.services.generation.assemble import build_spec, load_assembly_context
+
+    _seed_catalog(session)
+    content = load_content(json.dumps(_CONTENT_DATA, ensure_ascii=False))
+    context = load_assembly_context("closed", "{}")
+    spec = build_spec(context, content=content, task_id="conf_t6",
+                      asset_id="asset_x", run_id="conf_t6:run1")
+    llm = _ScriptedConfLLM(
+        reconsistency_outputs=[{"applicability": 5, "strengths": _evi(5, 5, 5)}],
+        verify_output={"modalities": {
+            "content": {"r": 1, "sufficiency": "充分", "t": 5, "v": 5}}},
+    )
+    tag = ProducedTag(
+        origin="catalog", tag_id="tag_g_00", tag_name="类型标签0",
+        candidate_type=None, candidate_description=None,
+        relevance_score=0.9, confidence=1.0,
+        evidence=[], dir_id="dir_genre",
+        # v5 词表：3 键但非 legacy 三元组（旧守卫下此处触发整臂静默降级）
+        evidence_scores={"desc": 4, "dialogue": 3, "visual": 5},
+    )
+    results = apply_confidence([tag], spec, "v5 词表", session, llm,
+                               report_dir=tmp_path / "v5vocab-out")
+    # 不炸不清臂：结果非空（旧守卫下这里是 []）
+    assert len(results) == 1
+    r = results[0]
+    assert r.mod_partial
+    assert r.c_mod == pytest.approx(0.5)
+    # 占位分支不产 Cmod 中间量
+    assert r.pairwise_d == {} and r.c_s is None and r.c_c is None
+    # 其余分量照算（镜像 missing_evidence_scores 用例：Ccons=1.0、
+    # Cver=1.0）
+    assert r.c_cons == pytest.approx(1.0)
+    assert r.c_ver == pytest.approx(1.0)
+    w = get_settings().closed_confidence_weight_values
+    assert r.c_raw == pytest.approx(w[0] * 1.0 + w[1] * 1.0 + w[2] * 0.5)
+    assert tag.confidence == pytest.approx(r.c_raw)
+
+
 def test_apply_confidence_never_raises(session, tmp_path, monkeypatch):
     """内部整体异常（如 settings 解析炸）也绝不抛错、confidence 不动。"""
     from tagplatform.services.content.content_io import load_content

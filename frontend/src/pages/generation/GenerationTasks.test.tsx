@@ -159,7 +159,7 @@ const RESULTS: GenerationRunResult[] = [
     generation_reason: '贯穿全片的对抗主线',
     evidence_scores: null,
     candidate_sources: [],
-    web_memes: [],
+
   },
   {
     asset_id: 'tt0068646',
@@ -182,7 +182,7 @@ const RESULTS: GenerationRunResult[] = [
     generation_reason: null,
     evidence_scores: null,
     candidate_sources: [],
-    web_memes: [],
+
   },
 ]
 
@@ -394,6 +394,7 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
     fireEvent.change(await screen.findByPlaceholderText('默认 10'), { target: { value: '20' } })
     if (mode === 'open') {
       fireEvent.click(screen.getByRole('radio', { name: '开放' }))
+      fireEvent.change(await screen.findByRole('spinbutton', { name: '模型请求并发度' }), { target: { value: '8' } })
       await waitFor(() => expect(screen.queryByPlaceholderText('默认 10')).not.toBeInTheDocument())
     }
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '标签目录' }))
@@ -404,6 +405,7 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
     expect(JSON.parse(postedBody()!)).toEqual({
       assets: ['tt0068646'],
       mode,
+      ...(mode === 'open' ? { concurrency: 8 } : {}),
       policy: { dir_ids: ['dir_mood'], ...(mode === 'closed' ? { max_tags: 20 } : {}) },
     })
     expect(await screen.findByText(/已创建打标任务 run-new-1/)).toBeInTheDocument()
@@ -468,6 +470,7 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
     expect(JSON.parse(postedBody()!)).toEqual({
       assets: ['tt0068646'],
       mode: 'open',
+      concurrency: 4,
       web_memes_enabled: provider !== undefined,
       ...(provider ? { web_memes_provider: provider } : {}),
     })
@@ -571,7 +574,7 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
         asset_id: 'tt0111161',
         asset_name: '肖申克的救赎',
         candidate_description: '面向绝境仍坚持希望的精神内核',
-        candidate_sources: ['scene', 'film'],
+        candidate_sources: ['stage1', 'stage2'],
         evidence: [
           {
             scene_id: 's2',
@@ -595,10 +598,13 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
         },
         audit: {
           tt0111161: {
-            merged: [{ tag: '希望救赎', candidate_id: 'c1', stage: 2, generation_reason: '越狱与信念' }],
-            verdicts: [{ tag: '希望救赎', candidate_id: 'c1', relevance: 4, semantics: 4, value: 4 }],
-            accepted: [{ tag: '希望救赎', candidate_id: 'c1', dir_path: '内容/主题', dir_id: 'd1', target_type: 'content' }],
+            version:'open-v1-rewrite', asset_id:'tt0111161', timing:{stages_ms:{},model_calls:[]},
+            stage1:{},stage2:{},web_search:{},clustering:{},semantic_dedup:{},library:{},directory_paths:{},
+            candidates:[{tag:'希望救赎',candidate_id:'c1',source:'stage2',reason:'越狱与信念',level:'content',scenes:[],desc:'',dir_path:'内容/主题'}],
+            judge:{}, dropped:[],
+            accepted:[{tag:'希望救赎',candidate:'希望救赎',candidate_id:'c1',dir_path:'内容/主题',dir_id:'d1',target_type:'content',target_id:'tt0111161', evidence:[]}],
             params: {
+              web_derived_budget:5,web_generic_budget:5,
               modalities: ['剧情', '场景'],
               generation_batch: { scenes: 4, directories: 3 },
               web_memes_enabled: true,

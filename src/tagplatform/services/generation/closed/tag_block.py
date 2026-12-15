@@ -5,6 +5,15 @@ prompt 结构同构：候选标签块作为 `## 候选标签` 节插入在渲染
 `## 影视内容` 节之前。块内不使用 JSON，逐行给出目录头与每个候选标签的
 tag_id、标签名称、标签描述、标签别名（全角冒号分隔字段），便于 LLM 逐
 条阅读。
+
+scorer v5（2026-12 拆分，docs/2026-12-14-closed-scorer-refactor-design.md
+§3.3）：relevance 腿单次调用打分跨目录的全部候选——
+`render_multi_dir_candidate_block` 渲染多目录块（单个 `## 候选标签` 节，
+spec §3.3「按 scope 分组，每次调用只传当前 scope 的候选」的目录维度并
+集形态）；单目录 `render_candidate_block` 是其在 len(dirs)==1 时的特例
+（逐字节同款由测试钉住）。
+
+分层红线：本模块不得 import fastapi（设计文档 §9.4）。
 """
 
 from __future__ import annotations
@@ -20,29 +29,54 @@ def _one_line(value: str) -> str:
     return " ".join(value.split())
 
 
+def render_multi_dir_candidate_block(
+    dirs: list[tuple[str, str, list[tuple[str, str, str, tuple[str, ...]]]]],
+) -> str:
+    """渲染多目录候选标签块（单个 `## 候选标签` 节头，末尾不带换行）。
+
+    dirs 每项为 (dir_name, dir_description, tags)，tags 每项为
+    (tag_id, tag_name, description, aliases)。目录头与标签行格式与
+    `render_candidate_block` 完全同款（复用 _one_line）——首个目录紧跟
+    节头（与单目录块逐字节一致），后续目录之间空一行分隔；目录描述为
+    空则省略该行；标签无别名则省略别名行。目录标签列表为空的目录仍
+    渲染目录头（调用方聚合保证有标签，此处不做过滤）。
+
+    消费方（Task 6）：relevance 腿把本批候选按 dir_id 聚合成 dirs 传入
+    ——单次调用覆盖多个目录的全部候选（spec §3.3）。
+    """
+    lines = [_CANDIDATE_HEADER]
+    for dir_name, dir_description, tags in dirs:
+        if len(lines) > 1:  # 首目录紧贴节头，后续目录空行分隔
+            lines.append("")
+        lines.append(f"目录：{_one_line(dir_name)}")
+        dir_description = _one_line(dir_description)
+        if dir_description:
+            lines.append(f"目录描述：{dir_description}")
+        for tag_id, tag_name, description, aliases in tags:
+            lines.append("")
+            lines.append(f"- tag_id：{tag_id} 标签名称：{_one_line(tag_name)}")
+            lines.append(f"  标签描述：{_one_line(description)}")
+            aliases = tuple(_one_line(alias) for alias in aliases
+                            if _one_line(alias))
+            if aliases:
+                lines.append(f"  标签别名：{'、'.join(aliases)}")
+    return "\n".join(lines)
+
+
 def render_candidate_block(
     dir_name: str,
     dir_description: str,
     tags: list[tuple[str, str, str, tuple[str, ...]]],
 ) -> str:
-    """渲染候选标签块（含 `## 候选标签` 节头，末尾不带换行）。
+    """渲染单目录候选标签块（含 `## 候选标签` 节头，末尾不带换行）。
 
     tags 每项为 (tag_id, tag_name, description, aliases)。目录描述与
     标签描述/别名均单行化；目录描述为空则省略该行；标签无别名则省略
-    别名行。
+    别名行。实现委托 `render_multi_dir_candidate_block`（单目录特例）
+    ——目录头/标签行格式两函数同源，不出现两份漂移的行渲染。
     """
-    lines = [_CANDIDATE_HEADER, f"目录：{_one_line(dir_name)}"]
-    dir_description = _one_line(dir_description)
-    if dir_description:
-        lines.append(f"目录描述：{dir_description}")
-    for tag_id, tag_name, description, aliases in tags:
-        lines.append("")
-        lines.append(f"- tag_id：{tag_id} 标签名称：{_one_line(tag_name)}")
-        lines.append(f"  标签描述：{_one_line(description)}")
-        aliases = tuple(_one_line(alias) for alias in aliases if _one_line(alias))
-        if aliases:
-            lines.append(f"  标签别名：{'、'.join(aliases)}")
-    return "\n".join(lines)
+    return render_multi_dir_candidate_block(
+        [(dir_name, dir_description, tags)])
 
 
 def splice_candidate_block(prompt_text: str, block: str) -> str:

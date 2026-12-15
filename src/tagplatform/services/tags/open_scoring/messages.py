@@ -1,0 +1,57 @@
+"""一次请求的名称空间。调用者用内部身份管理恢复和回填。"""
+
+from collections.abc import Callable, Sequence
+from typing import TypeVar
+
+from tagplatform.capabilities.prompts.open_review import (
+    OPEN_SCORING_PROMPT,
+    OPEN_SCORING_RETRY_HINT,
+)
+from tagplatform.services.content.rendering import messages
+
+from .types import ScoringItem
+
+T = TypeVar("T")
+OPEN_SCORING_BATCH_SIZE = 20
+
+
+def normalize_key(text: str) -> str:
+    return "".join(filter(str.isalnum, text.casefold())) or text.strip()
+
+
+def batch_by_unique_tag(
+    items: Sequence[T], tag_getter: Callable[[T], str], batch_size=OPEN_SCORING_BATCH_SIZE
+):
+    if batch_size < 1:
+        raise ValueError("批大小必须大于零")
+    partitions = []
+    for item in items:
+        key = normalize_key(tag_getter(item))
+        for part in partitions:
+            if key not in part and len(part) < batch_size:
+                part[key] = item
+                break
+        else:
+            partitions.append({key: item})
+    return [list(part.values()) for part in partitions]
+
+
+def _label(item: ScoringItem):
+    yield f"- 标签：{item.tag}"
+    for key, value in zip(
+        ("通用释义", "取证层级", "目录路径", "目录定义"),
+        (item.desc, item.level, item.dir_path, item.dir_description),
+        strict=True,
+    ):
+        if value and value.strip():
+            yield f"  - {key}：{value.strip()}"
+
+
+def build_open_scoring_messages(film_text, items, *, frame_parts=None, retry=False):
+    block = "\n".join(["## 待评估标签", *(line for item in items for line in _label(item))])
+    if retry:
+        block += "\n\n" + OPEN_SCORING_RETRY_HINT
+    if not frame_parts:
+        return messages(OPEN_SCORING_PROMPT, "\n\n".join(filter(None, (film_text, block))))
+    parts = [dict(type="text", text=film_text)] if film_text else []
+    return messages(OPEN_SCORING_PROMPT, [*parts, *frame_parts, dict(type="text", text=block)])

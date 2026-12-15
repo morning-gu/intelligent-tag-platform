@@ -149,6 +149,11 @@ function OpenTaskAudit({
                     : NA,
                 },
                 {
+                  key: 'budget',
+                  label: '搜索预算',
+                  children: params.web_memes_enabled ? '衍生梗 '+params.web_derived_budget+' 次 · 通用热梗 '+params.web_generic_budget+' 次' : NA,
+                },
+                {
                   key: 'web',
                   label: '网络热梗搜索',
                   children:

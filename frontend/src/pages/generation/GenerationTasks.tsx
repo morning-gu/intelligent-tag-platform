@@ -25,6 +25,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { listAssets, type DatasetAsset } from '../../api/dataset'
 import { fetchTagDirectoryOptions } from '../../api/directoryOptions'
 import {
+  cancelGenerationRun,
   getRun,
   getRunResults,
   listRuns,
@@ -41,6 +42,7 @@ import OpenGenerationBatchFields, {
   useOpenGenerationBatchDefaults,
   type OpenGenerationBatchDraft,
 } from '../../components/OpenGenerationBatchFields'
+import OpenRequestProgress from '../../components/OpenRequestProgress'
 import TaskAuditPanel from '../../components/TaskAuditPanel'
 import TaskTagResults from '../../components/TaskTagResults'
 import {
@@ -60,6 +62,7 @@ const RUN_STATUS_LABELS: Record<string, string> = {
   succeeded: '已成功',
   failed: '已失败',
   interrupted: '中断',
+  cancelled: '已取消',
 }
 
 const RUN_STATUS_COLORS: Record<string, string> = {
@@ -76,9 +79,11 @@ interface CreateFormValues {
   max_tags?: number
   min_confidence?: number
   search_provider?: string
+  concurrency?: number
   generation_batch?: OpenGenerationBatchDraft
   web_memes_enabled?: boolean
   web_memes_provider: WebMemesProvider
+  film_references_enabled?: boolean
 }
 
 const TITLE_ONLY_MODE = 'websearch'
@@ -103,7 +108,7 @@ function resolveRunMovieTitle(run: GenerationRunMeta): string {
 function resolveRunElapsedMs(run: GenerationRunMeta, detail?: GenerationRunDetail | null): number | null {
   if (detail?.elapsed_ms != null) return detail.elapsed_ms
   if (run.elapsed_ms != null) return run.elapsed_ms
-  if (detail?.progress?.length) {
+  if (run.mode !== 'open' && detail?.progress?.length) {
     const sum = detail.progress.reduce((acc, row) => acc + (row.elapsed_ms ?? 0), 0)
     if (sum > 0) return sum
   }
@@ -216,6 +221,23 @@ function RunDetailWorkspace({ run }: { run: GenerationRunMeta }) {
           </div>
         ))}
       </dl>
+
+      {detail.mode === 'open' && detail.status === 'running' && (
+        <div style={{ marginBottom: 12 }}>
+          <Space>
+            <span>已完成 {detail.done ?? 0} / {detail.total ?? '—'}，失败 {detail.failed ?? 0}</span>
+            <Button danger size="small" onClick={async () => {
+              try {
+                const { ok } = await cancelGenerationRun(runId)
+                message.info(ok ? '正在取消，等待在途请求结束' : '任务已结束或正在取消')
+              } catch (err) {
+                message.error(err instanceof Error ? err.message : '取消失败')
+              }
+            }}>取消任务</Button>
+          </Space>
+          <OpenRequestProgress value={detail.request_progress} />
+        </div>
+      )}
 
       {(detail.error || detail.import_error) && (
         <Alert
@@ -363,9 +385,12 @@ export default function GenerationTasks() {
       mode: values.mode,
       ...(Object.keys(policy).length > 0 ? { policy } : {}),
       ...(batch ? { generation_batch: batch } : {}),
-      ...(values.mode === 'open' ? { web_memes_enabled: values.web_memes_enabled } : {}),
+      ...(values.mode === 'open' ? { concurrency: values.concurrency ?? 4, web_memes_enabled: values.web_memes_enabled } : {}),
       ...(values.mode === 'open' && values.web_memes_enabled
         ? { web_memes_provider: values.web_memes_provider }
+        : {}),
+      ...(values.mode === 'open' && values.film_references_enabled
+        ? { film_references_enabled: true }
         : {}),
     }
     setCreating(true)
@@ -631,6 +656,11 @@ export default function GenerationTasks() {
               </Form.Item>
               {createMode === 'open' && <OpenGenerationBatchFields {...batchConfig} />}
               <div className="ui-form-grid">
+                {createMode === 'open' && (
+                  <Form.Item name="concurrency" label="模型请求并发度" initialValue={4}>
+                    <InputNumber aria-label="模型请求并发度" min={1} precision={0} style={{ width: '100%' }} />
+                  </Form.Item>
+                )}
                 {createMode === 'closed' && (
                   <Form.Item name="max_tags" label="最大标签数">
                     <InputNumber min={1} placeholder="默认 10" style={{ width: '100%' }} />

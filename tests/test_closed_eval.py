@@ -1964,8 +1964,9 @@ def test_retry_cancel_midway(eval_setup, tmp_path):
 
 
 def test_config_from_meta_roundtrip():
-    """config_from_meta 逆映射（spec §4.2）：meta_config 三分组逐键回填，
-    缺省与自定义两态 round-trip 相等（权重串经 parse_weight_triple）。"""
+    """config_from_meta 逆映射（spec §4.2）：meta_config 四分组逐键回填
+    （scorer 组旧 meta 缺失回退 legacy 缺省），缺省与自定义两态
+    round-trip 相等（权重串经 parse_weight_triple）。"""
     from tagplatform.services.generation.closed.run_config import (
         config_from_meta,
     )

@@ -1,7 +1,7 @@
 """clear-reset Task 2 API 测试：③ 清空标签库 + 预览的契约（Task 8 修剪，
 Task 14 收口）。
 
-覆盖 spec §3.1/§3.3：counts 四键精确断言、preview 与 DELETE 同数、
+覆盖 spec §3.1/§3.3：counts 五键精确断言、preview 与 DELETE 同数、
 409（running 生成 run 在途——磁盘 meta 守卫）/403（reviewer）/401
 （未登录）、③ 后既有接口空库可用。
 
@@ -11,7 +11,7 @@ Task 8：①②④⑤ 端点（/assets/{id}/tags、/content/tags、/assets/{id}�
 
 Task 14 收口：DB 任务表删除——守卫改扫生成 run 磁盘 meta（running
 run 在途 → 409，与 reset_orphan_runs 同一正典）；counts 契约收缩为
-四键（标签数据两表 + 标签库两表）。
+五键（标签数据两表 + 标签库两表）。
 """
 
 import json
@@ -79,7 +79,7 @@ def test_clear_library_endpoint(client):
     body = resp.json()
     assert body["ok"] is True
     assert body["counts"] == {
-        "pre_asset_tag": 2, "asset_tag": 1,
+        "pre_asset_tag": 2, "asset_tag": 1, "asset_meme_tag": 0,
         "tag_define": 7, "tag_catalog": 5,
     }
     with _db(client) as s:

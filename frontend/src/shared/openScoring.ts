@@ -8,5 +8,5 @@ export function formatOpenScore(value: number | null | undefined, withScale = fa
   if (value === null) return '无法判断'
   if (value === undefined) return '—'
   const score = Number.isInteger(value) ? String(value) : value.toFixed(2)
-  return withScale ? `${score} / 4` : score
+  return withScale ? `${score} / 5` : score
 }

@@ -205,7 +205,7 @@ describe('起跑/取消端点契约', () => {
 })
 
 describe('per-run 起跑配置契约（closed-run-config 2026-12）', () => {
-  it('getConfigDefaults：GET /api/v1/eval/closed/config-defaults（15 键 flat，权重为归一逗号串）', async () => {
+  it('getConfigDefaults：GET /api/v1/eval/closed/config-defaults（18 键 flat，权重为归一逗号串，含 closed-scorer 评分臂三键）', async () => {
     // 夹具按 ClosedConfigDefaults 类型直接钉形（15 键键名与起跑请求三分组
     // 字段一致；enabled 映射 confidence 缺省 false——D1 裁决；三组权重为
     // 归一最短十进制串 "0.2,0.5,0.3" 款式。增删键/改名会让此处编译失败
@@ -226,6 +226,9 @@ describe('per-run 起跑配置契约（closed-run-config 2026-12）', () => {
       weights: '0.45,0.3,0.25',
       variance_tolerance: 0.2,
       fusion_j: 0.5,
+      scorer: 'legacy',
+      relevance_batch: 25,
+      scorer_evi_weights: '0.5,0.5,0',
     }
     mockedApiFetch.mockResolvedValue(defaults as never)
 

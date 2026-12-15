@@ -1,22 +1,36 @@
 """确定性 Mock LLM 客户端：测试与冒烟用，零网络、零随机源。
 
 与阶段 1 的 MockEmbedder 对应：无 random 模块、跨进程确定，全部行为由
-sha256 哈希驱动。按 prompt 内容识别三种模式（与任务 8 runner 的组装咬合）：
+sha256 哈希驱动。按 prompt 内容识别四种模式（与任务 8 runner 的组装咬合）：
 - 模式 A（封闭提取）：prompt 含 `## 候选标签` 节（ClosedTagProducer
   逐组再分批插入的候选标签块）→ 解析块内标签行（tag_id 从
   `- tag_id：... 标签名称：...` 行提取），按 sha256(run_id + tag_id) 以 ~40% 概率选中，输出 LLM 契约的
   v4 三键（tag_id/applicability:{score,reason}/strengths，strengths 为
   content/scene/frame 三模态节各含 score 与 evidences 场景 map；分数
   哈希键沿用 v3 字面量保跨版本分数连续）；
-- 模式 B（开放生成）：固定返回 3 个候选（多线叙事/情感张力/视听风格），
-  不含 tag_id（模式 B 的 tag_id 由匹配层赋，LLM 不产出）；
+- 模式 B（开放生成，2026-12 远端重写）：二阶段全片档（prompt 以
+  `## 二阶段` 起头）走 `_open_generation(text, film=True)` 产出「多线
+  叙事」候选，单场档走 film=False 产出「情感张力/人物冲突/情绪对峙」
+  候选（含 desc/dir/scenes/reason，场景行从 `- 场景：` 行解析）；
+  开放评分走 `_open_scoring_output`（解析 `## 待评估标签` 节逐标签
+  产出 relevance/semantics/value_scores/confidence 复合契约）；
 - 模式 C（联网搜索）：prompt 首行即 `## 联网搜索标签生成` 标志节；v2 起
   逐目录二分——分类目录（含 `## 分类规则` 节）按候选行 tag_id + 片名哈希
   确定性选中，新词目录（含 `## 新词生成规则` 节）按片名哈希确定性产出
   含届次/年份数字的目录主题模拟名称（目录名取自 prompt 的目标目录节，
   不与任何特定目录主题绑定）。
+- 模式 D（scorer v5 腿，2026-12 拆分 Phase 1+2）：prompt 含「# 评分标准」
+  且「# 标签列表」五段式节头（v4 模板无「# 评分标准」——互斥锚，判别在
+  模式 A 之前：「# 标签列表」节内的多目录候选块自带 `## 候选标签` 节
+  头，v4 标志与 v5 锚同场）→ 平契约 {"tags": [{tag_id, score, reason}]}
+  全量打分（候选全 tag_id 皆元素，无 _SELECT_PROB 跳过）；分数哈希键
+  scorer_rel|{run_id}|{tag_id}（relevance 腿）/
+  scorer_evi|{leg}|{run_id}|{tag_id}（证据腿，leg 由 goal 节 modality_name
+  词表判别）；score>=3 的 reason 引用 _parse_scenes 的真实 scene_id，
+  无场景行时钳低到 2（哈希键追加 |noscene）——平契约 require_scene_ref
+  解析门槛的镜像（score>=3 须引 scene_id）。
 
-场景证据（Task 6）：两模式均解析 prompt 中的场景行（装配层
+场景证据（Task 6）：模式 A/D 解析 prompt 中的场景行（装配层
 assemble._render_content_text 组装的 `- {scene_id} [{start_ms}-{end_ms}] {description}`），
 每个输出标签按 sha256(evidence|{run_id}|{tag_id 或 tag_name}) 确定性选一条
 场景行并将其描述作为 evidence 摘要——时间区间由 producer 从内容中补齐；
@@ -43,14 +57,6 @@ _CLOSED_MARKER = "## 候选标签"
 # 模式 A 候选标签行：`- tag_id：{id} 标签名称：{name}`（tag_block 渲染，
 # 全角冒号，与场景行/审核行格式互斥）
 _CLOSED_TAG_RE = re.compile(r"^- tag_id：(\S+) 标签名称：(.+)$", re.MULTILINE)
-# 开放式生成（mtg 流水线）的标志串
-_MTG_GEN_MARKER = "## 标签生成任务"
-_OPEN_SCORING_MARKER = "## 开放标签评分"
-# 相似度复核请求（services/generation/open/mtg/verify.py）：行格式同为全角竖线三段
-_MTG_VERIFY_MARKER = "## 相似度复核"
-# 标签描述补写请求（services/generation/open/mtg/descriptions.py）：行格式
-# `- {tag}（归属目录：...）`，与生成/审核请求互斥
-_MTG_DESC_MARKER = "## 通用释义"
 # 证据核验请求（services/generation/closed/confidence.py）：CLOSED_TEMPLATE
 # 正文 + 五级核验表；必须在 _CLOSED_MARKER 之前分流（核验 prompt 含场景行
 # 无组 JSON，掉进模式 A 会破坏确定性）
@@ -69,15 +75,6 @@ _WEBSEARCH_SOURCE_RE = re.compile(r"^- 候选标签：(\S+)｜(.+)$", re.MULTILI
 _WEBSEARCH_DIR_RE = re.compile(r"^## 目标目录\n(.+)$", re.MULTILINE)
 # 选中概率阈值（~40%）
 _SELECT_PROB = 0.4
-
-# 开放生成固定三候选：名称 / 维度（中文五维名）/ 通用释义（desc 字段，
-# 与真实模型一样"只解释这个词本身"，不掺本片剧情）
-_OPEN_SEEDS = [
-    ("多线叙事", "叙事", "以多条时间线并行推进的叙事结构"),
-    ("情感张力", "情绪", "以人物关系中的紧张与拉扯营造的情绪强度"),
-    ("视听风格", "风格", "以构图、色彩与剪辑形成的整体视听特征"),
-]
-
 
 def _extract_text(messages: list[dict]) -> str:
     """拼接消息中的全部文本（多模态 content parts；图像 part 无 text 键自然跳过）。"""
@@ -222,78 +219,88 @@ def _closed_output(text: str, run_id: str) -> dict:
     return {"tags": items}
 
 
-def _open_output(text: str, run_id: str) -> list[dict]:
-    """模拟单场或全片候选，使用对应数量的场景证据。"""
-    scene_ids = [scene["scene_id"] for scene in _parse_scenes(text)]
-    round_id = run_id.rsplit(":", 1)[-1]
-    scope = "film" if round_id == "film" or round_id.startswith("film-dir-") else "scene"
-    if not scene_ids:
-        scene_ids = re.findall(r"^场景 ID：(.+)$", text, re.MULTILINE)
-    if scope == "film" and not scene_ids:
-        scene_ids = re.findall(r'"scene_id": "([^"]+)"', text)
-    evidence = scene_ids[:2] if scope == "film" else scene_ids[:1]
-    directories = re.findall(r"^- ([^｜\n]+)｜[^\n]+$", text, re.MULTILINE)
-    target = {"dir": directories[0]} if len(directories) == 1 else {}
-    return [
-        {"tag": name, "dimension": dimension, "scenes": evidence, "scope": scope,
-         "desc": desc, "reason": f"模拟依据 #{index + 1}", **target}
-        for index, (name, dimension, desc) in enumerate(_OPEN_SEEDS)
-    ]
+# scorer v5 五段式 prompt 的判别锚（templates.SCORER_TEMPLATE_TEXT 的
+# 节头，逐字对齐——v4 模板无「# 评分标准」节头，Task 2 设计的互斥锚，
+# 改文案不得动五节头。「# 标签列表」节由 tag_block 多目录候选块渲染，
+# 节内自带 `## 候选标签` 节头，故 v5 判别必须在 _CLOSED_MARKER 之前）。
+_SCORER_GOAL_HEADER = "# 目标"
+_SCORER_STAND_HEADER = "# 评分标准"
+_SCORER_TAGS_HEADER = "# 标签列表"
+_SCORER_INPUT_HEADER = "# 输入数据"
+# 证据腿判别词（SCORER_GOAL_EVIDENCE_CONTENT 的「评估证据的充分程度」
+# ——relevance goal 无此短语）与 modality_name 三词表 → 腿名映射
+_SCORER_EVIDENCE_MARKER = "证据的充分程度"
+_SCORER_MODALITY_LEGS = (("场景描述", "desc"), ("场景台词", "dialogue"),
+                         ("场景视觉", "visual"))
 
 
-# 补写请求的候选行：`- {tag}（归属目录：{path}）`
-_DESC_LINE_RE = re.compile(r"^- (.+?)（归属目录：(.+?)）$", re.MULTILINE)
+def _scorer_output(text: str, run_id: str) -> dict:
+    """模式 D：scorer v5 腿输出（平契约 {tag_id, score, reason}，全量打分）。
 
+    分流前提：prompt 含「# 评分标准」且「# 标签列表」（v4 模板无前者，
+    互斥锚）。候选行 = `_CLOSED_TAG_RE` 解析「# 标签列表」到「# 输入数据」
+    节（tag_block 多目录候选块渲染，标签行与 v4 同款格式）——**每个候选
+    tag_id 恰一个元素**（拍板 1 全量打分契约：解析端按候选清单完整性
+    校验，缺元素即整批拒绝，故 mock 无 _SELECT_PROB 跳过、闭环必须模范
+    契约）。
 
-def _desc_output(text: str) -> dict:
-    """通用释义补写：按清单里的标签名回一条"以…为特征"的通用定义。"""
-    items = []
-    for tag, _dir in _DESC_LINE_RE.findall(text):
-        name = tag.strip()
-        items.append({"tag": name, "desc": f"以{name}为核心特征的表现方式"})
-    return {"items": items}
-
-
-def _verify_output(text: str) -> dict:
-    """相似度复核：候选与库标签字面相同才算同一概念（确定性伪判定）。
-
-    真实模型的判据是语义；mock 只按字面相等给 true，保证测试里
-    "只有同名才替换"这条路径可预期。
+    - 腿判别：goal 节（# 目标…# 评分标准）含「证据的充分程度」→ 证据腿
+      （modality_name 词表判 leg，未知词表回退 desc 保确定性），分数键
+      `scorer_evi|{leg}|{run_id}|{tag_id}`；否则 relevance 腿，键
+      `scorer_rel|{run_id}|{tag_id}`。
+    - reason：`mock 判定理由：{tag_id}（{scene_id}）`——score>=3 时引用
+      `_parse_scenes` 解析的真实 scene_id（`scorer_scene|…` 键确定性选
+      一）。无场景行时省略括号并钳低 score 至 2（键追加 `|noscene` 保
+      哈希流独立）——require_scene_ref 的镜像：parse_unified_output 对
+      score>=3 强制 scene_id 引用，mock 不合规会被自己的输出反噬。
     """
-    results = [
-        {"candidate": candidate.strip(),
-         "same": candidate.strip() == library.strip()}
-        for candidate, library, _cos in _VERIFY_LINE_RE.findall(text)
-    ]
-    return {"results": results}
+    goal = (text.partition(_SCORER_GOAL_HEADER)[2]
+            .partition(_SCORER_STAND_HEADER)[0])
+    section = (text.partition(_SCORER_TAGS_HEADER)[2]
+               .partition(_SCORER_INPUT_HEADER)[0])
+    scenes = _parse_scenes(text)
+    if _SCORER_EVIDENCE_MARKER in goal:
+        leg = next((name for token, name in _SCORER_MODALITY_LEGS
+                    if token in goal), "desc")
+        prefix = f"scorer_evi|{leg}|{run_id}|"
+    else:
+        prefix = f"scorer_rel|{run_id}|"
+    items = []
+    for tag_id, _tag_name in _CLOSED_TAG_RE.findall(section):
+        score = (_score_five_point(prefix + tag_id) if scenes else
+                 min(2, _score_five_point(prefix + tag_id + "|noscene")))
+        reason = f"mock 判定理由：{tag_id}"
+        if scenes and score >= 3:
+            scene = scenes[int(_hash_unit(
+                f"scorer_scene|{run_id}|{tag_id}") * len(scenes))]
+            reason = f"mock 判定理由：{tag_id}（{scene['scene_id']}）"
+        items.append({"tag_id": tag_id, "score": score, "reason": reason})
+    return {"tags": items}
 
 
-def _open_scoring_output(text: str) -> dict:
-    """模拟共用评分协议，按输入 ID 和取证层级返回独立评分。"""
-    material, _, label_json = text.rpartition("\n\n## 待评估标签\n")
-    labels, _ = json.JSONDecoder().raw_decode(label_json)
-    scene_ids = re.findall(r"^- (\S+) \[\d+-\d+\]", material, re.MULTILINE)
-    if not scene_ids:
-        scene_ids = list(dict.fromkeys(re.findall(r"^〔关键帧〕(\S+) ", material, re.MULTILINE)))
-    reviews = []
-    for label in labels:
-        evidence = [scene_id for scene_id in label["scene_ids"] if scene_id in scene_ids]
-        if label["level"] != "scene" and len(evidence) < 2:
-            evidence = scene_ids[:2]
-        reviews.append({
-            "id": label["id"],
-            "relevance": {"score": 4 if evidence else None, "reason": "模拟场景依据"},
-            "semantics": {"score": 3 if label["desc"] else None,
-                          "reason": "模拟名称、释义和目录依据" if label["desc"] else "缺少释义"},
-            "value_scores": {
-                "presentation": {"score": 3, "reason": "模拟呈现依据"},
-                "search": {"score": 3, "reason": "模拟搜索依据"},
-                "recommendation": {"score": 3, "reason": "模拟推荐依据"},
-            },
-            "confidence": 0.9,
-            "evidence_scene_ids": evidence,
-        })
-    return {"reviews": reviews}
+def _open_generation(text, film):
+    ids = re.findall(r"^- 场景：([^\s（]+)", text, re.M)
+    directory = re.search(r"^## 目标目录\n- (.+)$", text, re.M)
+    if not directory or not ids:
+        return {"tags":[]}
+    names = ["多线叙事"] if film else ["情感张力","人物冲突","情绪对峙"]
+    return {"tags":[dict(tag=name, desc=f"以{name}为核心的影视叙事表现手法", dir=directory[1],
+                         scenes=ids[:2] if film else [sid], reason="场景中的人物关系和情节推进")
+                    for sid in (ids[:1] if film else ids) for name in names]}
+
+
+def _open_scoring_output(text):
+    ids = re.findall(r"^- 场景：([^\s（]+)", text, re.M)
+    rows = []
+    for block in re.split(r"^- 标签：", text.split("## 待评估标签")[-1], flags=re.M)[1:]:
+        name = block.splitlines()[0]
+        evidence = ids[:1] if "取证层级：scene" in block else ids[:2]
+        rows.append(dict(tag=name, relevance=dict(score=5,reason="场景支持 "+"、".join(evidence)),
+                         semantics=dict(score=4 if "通用释义：" in block else None,reason="名称与目录定义匹配"),
+                         value_scores={k:dict(score=4,reason="具有区分度") for k in
+                                       ("presentation","search","recommendation")},
+                         confidence=0.9,evidence_scene_ids=evidence))
+    return {"reviews":rows}
 
 
 def _quality_output(text: str) -> dict:
@@ -358,7 +365,7 @@ def _websearch_output(text: str) -> dict:
 class MockLLMClient:
     """确定性伪 LLM：哈希即输出，测试与 mock 配置专用。
 
-    能力位 `zero_network = True`：mtg 管线构造 judge/verify 阶段客户端时按
+    能力位 `zero_network = True`：开放管线构造 judge/verify 阶段客户端时按
     能力探测（getattr，而非 isinstance 本类）决定"复用传入客户端还是按阶段
     参数另建真实客户端"——管线因此不 import 测试替身的类型，任何声明该
     能力位的零网络客户端都适配。
@@ -372,24 +379,30 @@ class MockLLMClient:
     def complete(self, messages: list[dict], run_id: str) -> LLMResponse:
         text = _extract_text(messages)
         first_message = str(messages[0]["content"])
-        if first_message.startswith(_OPEN_SCORING_MARKER):
-            out = _open_scoring_output(_extract_text(messages[1:]))
+        body = _extract_text(messages[1:])
+        if first_message.startswith(("## 一阶段标签生成任务","## 二阶段标签生成任务")):
+            out = _open_generation(body, first_message.startswith("## 二阶段"))
+        elif first_message.startswith("## 开放标签评分"):
+            out = _open_scoring_output(body)
         elif first_message.startswith("## 标签质量评估"):
             out = _quality_output(text)
         elif first_message.startswith("## 候选语义判重"):
             out = {"groups": []}
-        elif _MTG_VERIFY_MARKER in text:
-            out = _verify_output(text)
-        elif _MTG_DESC_MARKER in text:
-            out = _desc_output(text)
+        elif first_message.startswith("## 相似度复核"):
+            pairs = re.findall(r"^- 候选标签：(.+)\n  - 已有标签：(.+)$",body,re.M)
+            out = {"results":[dict(candidate=a,same=a==b) for a,b in pairs]}
         elif _CLOSED_VERIFY_MARKER in text:
             out = _closed_verify_output(text, messages)
         elif first_message.startswith(_WEBSEARCH_MARKER):
             out = _websearch_output(text)
+        elif _SCORER_STAND_HEADER in text and _SCORER_TAGS_HEADER in text:
+            # v5 双锚（v4 模板无「# 评分标准」）；须在 _CLOSED_MARKER 之前
+            # ——「# 标签列表」节内的多目录候选块自带 `## 候选标签` 节头
+            out = _scorer_output(text, run_id)
         elif _CLOSED_MARKER in text:
             out = _closed_output(text, run_id)
         else:
-            out = _open_output(text, run_id)
+            out = {"tags": []}
         content = json.dumps(out, ensure_ascii=False)
         usage = {"prompt_tokens": 100, "completion_tokens": 50}
         # raw 保留 OpenAI 信封形状（choices[0].message.content），与真实

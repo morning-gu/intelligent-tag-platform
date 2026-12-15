@@ -19,10 +19,19 @@ from tagplatform.capabilities.prompts import (
     ALLOWED_FIELDS,
     REQUIRED_PLACEHOLDERS,
     get_prompt,
-    mtg as mtg_prompts,
+    open_generation as generation_prompts,
     open_review as open_review_prompts,
     registry as registry_mod,
     templates as templates_prompts,
+)
+from tagplatform.capabilities.prompts.templates import (
+    SCORER_FORMAT_SCENE_REF,
+    SCORER_GOAL_EVIDENCE_CONTENT,
+    SCORER_GOAL_RELEVANCE_CONTENT,
+    SCORER_RETRY_HINT,
+    SCORER_STAND_EVIDENCE,
+    SCORER_STAND_RELEVANCE,
+    SCORER_TEMPLATE_TEXT,
 )
 
 
@@ -57,7 +66,7 @@ def test_registry_covers_all_central_constants():
     """完备性守门：registry 各组条目名集合必须与对应常量模块公开 str 常量一致。"""
     expected = {
         "closed": _public_str_constants(templates_prompts),
-        "mtg": _public_str_constants(mtg_prompts),
+        "open": _public_str_constants(generation_prompts),
         "open_review": _public_str_constants(open_review_prompts),
     }
     actual = {
@@ -77,7 +86,7 @@ def test_registry_endpoint_contract(client):
     resp = client.get("/api/v1/prompts/registry")
     assert resp.status_code == 200
     groups = resp.json()
-    assert {g["module"] for g in groups} == {"closed", "mtg", "open_review"}
+    assert {g["module"] for g in groups} == {"closed", "open", "open_review"}
     for group in groups:
         assert group["title"]
         assert group["items"]
@@ -130,3 +139,46 @@ def test_registry_closed_assembly_notes(client):
     assert "关键帧" in items["CLOSED_CONFIDENCE_CVER_NOTE"]
     assert "不调用 LLM" in items["CLOSED_CONFIDENCE_CMOD_NOTE"]
     assert "0.5 占位" in items["CLOSED_CONFIDENCE_CMOD_NOTE"]
+
+
+# —— closed scorer v5 统一模板常量组（spec §3/§4.3，文案逐字）——
+
+
+def test_scorer_template_slots():
+    """五段式骨架：5 个占位符齐备且 format 后全部消费，五节头逐字在位
+    （Task 5 MockLLM 以「# 评分标准」+「# 标签列表」判别 v5 prompt——
+    互斥锚，v4 模板无此节头）。"""
+    text = SCORER_TEMPLATE_TEXT.format(goal="G", stand="S", tags="T",
+                                       input="I", format="F")
+    for section in ("# 目标", "# 评分标准", "# 标签列表", "# 输入数据", "# 输出要求"):
+        assert section in text
+    for slot in ("goal", "stand", "tags", "input", "format"):
+        assert "{" + slot + "}" not in text  # 全部占位符已消费
+
+
+def test_scorer_evidence_goal_has_modality_slot():
+    """内容级证据 goal 含 {modality_name} 占位符（腿名注入，合法占位符
+    而非字面花括号——{content} 先例）。"""
+    assert "{modality_name}" in SCORER_GOAL_EVIDENCE_CONTENT
+
+
+def test_scorer_copy_pins():
+    """文案钉死：全量打分句（format 与 retry hint 各一份）、两份评分
+    标准 1 分档锚句、内容级相关性 goal 的全片视角。"""
+    assert "不得跳过" in SCORER_FORMAT_SCENE_REF and "不得跳过" in SCORER_RETRY_HINT
+    assert "1 = 标签与内容完全不相关" in SCORER_STAND_RELEVANCE
+    assert "1 = 该模态无支持或反驳该标签的证据" in SCORER_STAND_EVIDENCE
+    assert "全片视角" in SCORER_GOAL_RELEVANCE_CONTENT
+
+
+def test_scorer_v7_prompt_medicine_pins():
+    # v7 三句药方（2026-12-16 c8f7 真跑实证的合规三缺陷定向纠正）
+    from tagplatform.capabilities.prompts.templates import (
+        SCORER_FORMAT_SCENE_REF, SCORER_RETRY_HINT)
+    assert "恰好出现一次" in SCORER_FORMAT_SCENE_REF
+    assert "输出前自查" in SCORER_FORMAT_SCENE_REF
+    assert "scene_010，不是 scene_10" in SCORER_FORMAT_SCENE_REF
+    assert "全片性特征" in SCORER_FORMAT_SCENE_REF  # 氛围类也须引场景
+    assert "恰好出现" in SCORER_RETRY_HINT
+    assert "尚未输出的必须补齐" in SCORER_RETRY_HINT
+    assert "scene_010，不是 scene_10" in SCORER_RETRY_HINT

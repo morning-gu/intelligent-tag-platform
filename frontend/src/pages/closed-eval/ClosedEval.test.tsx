@@ -352,6 +352,9 @@ const CONFIG_DEFAULTS: ClosedConfigDefaults = {
   weights: '0.45,0.3,0.25',
   variance_tolerance: 0.2,
   fusion_j: 0.5,
+  scorer: 'legacy',
+  relevance_batch: 25,
+  scorer_evi_weights: '0.5,0.5,0',
 }
 
 /** run 起跑生效配置夹具（closed-run-config Task 7，与后端 meta_config 键名
@@ -795,7 +798,7 @@ describe('ClosedEval 闭环评测页', () => {
 
     // 三面板头就位、默认收起（内容懒渲染——未展开即未挂载，字段未注册）
     const recallHeader = await screen.findByRole('button', { name: '召回配置' })
-    const rankingHeader = screen.getByRole('button', { name: '排序配置' })
+    const rankingHeader = screen.getByRole('button', { name: '评分与排序配置' })
     const confidenceHeader = screen.getByRole('button', { name: '置信度计算配置' })
     expect(recallHeader).toHaveAttribute('aria-expanded', 'false')
     expect(rankingHeader).toHaveAttribute('aria-expanded', 'false')
@@ -818,7 +821,9 @@ describe('ClosedEval 闭环评测页', () => {
     expect(await screen.findByText('默认 per_dir（服务端）')).toBeInTheDocument()
     expect(screen.getAllByText('默认 5（服务端）')).toHaveLength(2)
     expect(screen.getByText('默认 50（服务端）')).toBeInTheDocument()
-    expect(screen.getByText(/默认 10（服务端）/)).toBeInTheDocument()  // 帧预算（与三态提示同排）
+    // 「默认 10」两条：帧预算（与三态提示同排）+ 全局输出上限（评分与排序
+    // 面板 forceRender 常驻——输入档位字段须注册，面板内容收起也挂载）
+    expect(screen.getAllByText(/默认 10（服务端）/)).toHaveLength(2)
     expect(screen.getByText('默认 false（服务端）')).toBeInTheDocument()  // 生成式召回
     // 帧预算三态语义提示（>0 前N中帧 / 0 纯文本 / 负 头中尾全量）
     expect(screen.getByText(/按时长取前 N 中帧/)).toBeInTheDocument()
@@ -861,6 +866,48 @@ describe('ClosedEval 闭环评测页', () => {
     })
   })
 
+  it('起跑：评分臂选 v5 → 载荷携带 scorer 组（v5 + 批大小 + 三腿权重拼串）；未选不携带', async () => {
+    mockIdleApis()
+    mockedStartRun.mockResolvedValue({ run_id: 'run-20261216-090000-sc01' })
+    mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+
+    await selectDataset('genome-scores')
+    await fillStartPaths()
+    // 展开评分臂面板：选 v5、批大小 10、三腿权重 0.4/0.3/0.3
+    expandConfigPanel('评分与排序配置')
+    fireEvent.click(screen.getByRole('radio', { name: 'v5 多维评分腿' }))
+    fireEvent.change(await screen.findByRole('spinbutton', { name: '相关性批大小' }), {
+      target: { value: '10' },
+    })
+    fireEvent.change(screen.getByRole('spinbutton', { name: '评分臂证据权重 a' }), {
+      target: { value: '0.4' },
+    })
+    fireEvent.change(screen.getByRole('spinbutton', { name: '评分臂证据权重 b' }), {
+      target: { value: '0.3' },
+    })
+    fireEvent.change(screen.getByRole('spinbutton', { name: '评分臂证据权重 c' }), {
+      target: { value: '0.3' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+
+    await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
+    expect(mockedStartRun).toHaveBeenCalledWith({
+      dataset: 'genome-scores',
+      movies: { mode: 'preset30' },
+      concurrency: 4,
+      library_xlsx_path: '/cache/library.xlsx',
+      input_modality: 'plot_dialogue_frame',
+      dataset_root: '/cache/MovieTags',
+      scorer: {
+        scorer: 'v5',
+        relevance_batch: 10,
+        scorer_evi_weights: '0.4,0.3,0.3',
+      },
+    })
+  })
+
   it('起跑：未填分组不进载荷（三面板展开但不填 → 无 recall/ranking/confidence 键）', async () => {
     mockIdleApis()
     mockedStartRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
@@ -872,7 +919,7 @@ describe('ClosedEval 闭环评测页', () => {
     await fillStartPaths()
     // 三面板全部展开（字段注册但全部留空）——空组不进载荷，服务端全回落
     expandConfigPanel('召回配置')
-    expandConfigPanel('排序配置')
+    expandConfigPanel('评分与排序配置')
     expandConfigPanel('置信度计算配置')
     await screen.findByRole('spinbutton', { name: '帧预算' })
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
@@ -993,7 +1040,7 @@ describe('ClosedEval 闭环评测页', () => {
 
     await selectDataset('genome-scores')
     await fillStartPaths()
-    expandConfigPanel('排序配置')
+    expandConfigPanel('评分与排序配置')
     fireEvent.change(await screen.findByRole('spinbutton', { name: 'Sf 权重 a' }), {
       target: { value: '0.1' },
     })
@@ -1024,7 +1071,7 @@ describe('ClosedEval 闭环评测页', () => {
 
     await selectDataset('genome-scores')
     await fillStartPaths()
-    expandConfigPanel('排序配置')
+    expandConfigPanel('评分与排序配置')
     fireEvent.change(await screen.findByRole('spinbutton', { name: 'Sf 权重 a' }), {
       target: { value: '0.1' },
     })

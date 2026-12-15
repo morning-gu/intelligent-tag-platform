@@ -2760,3 +2760,189 @@ def test_frame_budget_from_config(tmp_path, content_fixture, monkeypatch):
     spec = _budget_spec(tmp_path, content_fixture,
                         closed_config=ClosedRunConfig(frame_budget=0))
     assert closed_module._resolve_frame_parts(spec) == []
+
+
+# ---- closed scorer v5 臂（Phase 1+2 Task 8：produce 端到端集成） ----
+# 漏斗口径（拍板 1 全量打分）：v5 臂 trace 终局只有 gate/kept/m_cap——
+# relevance 腿覆盖全部候选（"scored" 中间态被选择阶段覆盖回填），
+# "unmentioned" 结构性不出现；legacy 臂既有 69 测即回归门。
+
+
+def _v5_cfg(**overrides) -> ClosedRunConfig:
+    """v5 臂配置快照：scorer="v5" + 评测 partial 同款键覆盖。"""
+    return ClosedRunConfig(scorer="v5", **overrides)
+
+
+# 8 候选池：默认两目录 6 条 + 追加 2 条（每目录 4 条，per_dir 预算
+# C_i=min(25,50,4)=4 全量召回——候选池恰 8 条的确定性前提）
+_V5_EXTRA_TAGS = [
+    ("tag_007", "冷峻", "dir_genre", "克制疏离的影像气质"),
+    ("tag_008", "治愈", "dir_mood", "温暖抚慰的情绪基调"),
+]
+
+
+def _produce_v5_with_mock(session, content_fixture, n_candidates=8,
+                          cfg=None, *, llm=None, policy=None, trace=None,
+                          run_id="rg83", extra_dirs=None, extra_tags=None):
+    """v5 臂端到端 mock 链路（沿用本文件既有 _seed_library/_build_spec/
+    MOCK_LLM/MOCK_EMBEDDER 夹具）。
+
+    run_id 缺省 "rg83"：8 候选 relevance 哈希分全 4——默认门 0.75 下全
+    过（Srel=0.75 不小于阈值）、gate_threshold=1.0 下全弃（0.75<1.0），
+    两个方向的断言都可控。需 4/5 分值混合的漏斗用例显式传 run_id="rv5"。
+    n_candidates 只向上追加（基线 6 条，<6 时按 6 计）；extra_dirs/
+    extra_tags 透传 _seed_library（scope/目录类型扩展用例）。
+    """
+    _seed_library(extra_tags=_V5_EXTRA_TAGS[:max(0, n_candidates - 6)]
+                  + list(extra_tags or []),
+                  extra_dirs=extra_dirs)
+    spec = _build_spec(session, content_fixture, run_id=run_id,
+                       policy=policy,
+                       closed_config=cfg if cfg is not None else _v5_cfg())
+    return ClosedTagProducer().produce(
+        spec, llm if llm is not None else MOCK_LLM, MOCK_EMBEDDER,
+        trace=trace)
+
+
+class _CallLogLLM:
+    """记录每次调用 prompt 的 LLM 包装（v5 腿级调用面断言）。"""
+
+    def __init__(self, inner):
+        self._inner = inner
+        self.prompts: list[str] = []
+
+    def complete(self, messages, run_id):
+        content = messages[0]["content"]
+        self.prompts.append(content if isinstance(content, str)
+                            else "\n".join(part.get("text", "")
+                                           for part in content))
+        return self._inner.complete(messages, run_id)
+
+
+def _produce_v5_trace_with_mock(session, content_fixture) -> dict:
+    """v5 全漏斗 trace 快照：gate/kept/m_cap 三类终局齐备。
+
+    run_id="rv5"（8 候选 relevance 分 4/5 各半）+ gate 0.8：4 分者全弃
+    （gate）、5 分者 4 条过门，M=2 两目录保底占满 → 2 kept + 2 m_cap。
+    """
+    trace = ProduceTrace()
+    _produce_v5_with_mock(session, content_fixture,
+                          cfg=_v5_cfg(gate_threshold=0.8),
+                          policy=GenerationPolicy(max_tags=2),
+                          trace=trace, run_id="rv5")
+    return trace.snapshot()
+
+
+def test_v5_end_to_end_mock(session, content_fixture):
+    """v5 臂端到端（mock 全链路）：relevance→gate→证据腿→Sf→全局选择。"""
+    produced = _produce_v5_with_mock(session, content_fixture,
+                                     n_candidates=8, cfg=_v5_cfg())
+    assert 0 < len(produced) <= 10
+    for tag in produced:
+        assert tag.origin == "catalog"
+        assert set(tag.evidence_scores) == {"desc", "dialogue"}  # 视觉默认关
+        assert tag.applicability_reason
+        assert tag.relevance_score > 0
+        # content scope 直挂：挂载点 = 整片资产（§5.4 Phase 1+2）
+        assert tag.target_type == "content"
+        assert tag.target_id == content_fixture.asset.asset_id
+        # 拍板 7：证据从 relevance reason 提取（mock 分≥3 恒引 scene_id）
+        assert tag.evidence and all(
+            e.scene_id == content_fixture.content.scenes[0].scene_id
+            for e in tag.evidence)
+    # 排序 = sf 降序（入库行序既有口径）
+    sfs = [t.relevance_score for t in produced]
+    assert sfs == sorted(sfs, reverse=True)
+
+
+def test_v5_all_gated_empty_output(session, content_fixture):
+    """全门控（Review Focus 4）：gate_threshold=1.0 → 空输出、证据腿零调用。"""
+    llm = _CallLogLLM(MOCK_LLM)
+    produced = _produce_v5_with_mock(session, content_fixture,
+                                     cfg=_v5_cfg(gate_threshold=1.0),
+                                     llm=llm)
+    assert produced == []
+    # 证据腿零调用：唯一一次 LLM 调用是 relevance 腿（8 候选一批），
+    # goal 节无证据腿标志短语（mock 的腿判别锚同源）
+    assert len(llm.prompts) == 1
+    assert "证据的充分程度" not in llm.prompts[0]
+
+
+def test_v5_no_unmentioned(session, content_fixture):
+    """拍板 1 的漏斗口径：全量打分 → trace 终局无 "unmentioned"。"""
+    tr = _produce_v5_trace_with_mock(session, content_fixture)
+    outcomes = {c["outcome"] for c in tr["candidates"]}
+    assert "unmentioned" not in outcomes
+    # v5 终局枚举恰三类（"scored" 中间态已被选择阶段覆盖回填）
+    assert outcomes == {"gate", "kept", "m_cap"}
+
+
+def test_v5_visual_leg_adds_evidence_key(session, content_fixture):
+    """视觉腿启用判据 _visual_leg_on：scorer_evi_weights[2]>0 → visual 腿
+    跑、evidence_scores 加 "visual" 键（行键数是档位可观察差异）。"""
+    produced = _produce_v5_with_mock(session, content_fixture,
+                                     cfg=_v5_cfg(
+                                         scorer_evi_weights=(0.4, 0.3, 0.3)))
+    assert produced
+    assert all(set(t.evidence_scores) == {"desc", "dialogue", "visual"}
+               for t in produced)
+
+
+def test_v5_non_content_scope_dropped(session, content_fixture):
+    """v5 Phase 1+2 只挂 content scope：非 content 候选在选择前丢弃不占名额。
+
+    钉 global 召回（per_dir 的 P 滤网只含 content 目录，前提会消失）；
+    scene 目录标签过 relevance/证据腿后在挂载点淘汰，trace 记
+    "unmountable"（dropped_unmountable 口径），输出只剩 content 行。
+    """
+    scene_dir = {
+        "dir_id": "dir_scene", "parent_id": None, "level": 1,
+        "dir_name": "名场面", "dir_type": "dir_dynamic",
+        "applicable_scope": "scene", "description": "具体情节事件",
+        "aliases": []}
+    trace = ProduceTrace()
+    produced = _produce_v5_with_mock(
+        session, content_fixture, cfg=_v5_cfg(recall_mode="global"),
+        policy=GenerationPolicy(max_tags=2), trace=trace,
+        extra_dirs=[scene_dir],
+        extra_tags=[("tag_301", "剧情反转", "dir_scene",
+                     "关键时刻的情节反转")])
+    assert produced
+    assert all(t.target_type == "content" for t in produced)
+    assert all(t.dir_id in {"dir_genre", "dir_mood"} for t in produced)
+    by_id = {c["tag_id"]: c for c in trace.snapshot()["candidates"]}
+    assert by_id["tag_301"]["outcome"] == "unmountable"
+    assert by_id["tag_301"]["sf"] is not None  # 淘汰发生在打分之后
+
+
+def test_legacy_unchanged_selection_extraction(session, content_fixture):
+    """selection.py 搬出后 legacy 全链路产出与搬出前一致——既有测试全绿即门。
+
+    本测再钉一道直接锚（选择语义搬出后的可观察结果）：两目录各过门 2 条、
+    M=2 → 每目录组头（组内最高 Sf）保底各占 1 席、行序 Sf 降序——5.5 的
+    组保底/竞争截断语义经 selection.global_select 后不变。
+    """
+    _seed_library()
+    spec = _build_spec(session, content_fixture, run_id="r80",
+                       policy=GenerationPolicy(max_tags=2))
+    responses = {
+        "dir_genre": [
+            {"tag_id": "tag_001", "applicability": _app(5),
+             "strengths": _evi(5, 5, 5)},
+            {"tag_id": "tag_002", "applicability": _app(4),
+             "strengths": _evi(4, 4, 4)},
+        ],
+        "dir_mood": [
+            {"tag_id": "tag_004", "applicability": _app(5),
+             "strengths": _evi(4, 4, 4)},
+            {"tag_id": "tag_005", "applicability": _app(4),
+             "strengths": _evi(3, 3, 3)},
+        ],
+    }
+    out = ClosedTagProducer().produce(spec, _ScriptedLLM(responses),
+                                      MOCK_EMBEDDER)
+    # 两目录组头各占 1 席：M=2 恰被保底填满（无补足席位）
+    assert {t.tag_id for t in out} == {"tag_001", "tag_004"}
+    assert {t.dir_id for t in out} == {"dir_genre", "dir_mood"}
+    sfs = [t.relevance_score for t in out]
+    assert sfs == sorted(sfs, reverse=True)

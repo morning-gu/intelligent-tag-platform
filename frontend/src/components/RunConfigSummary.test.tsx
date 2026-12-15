@@ -106,6 +106,26 @@ describe('RunConfigSummary run 配置摘要', () => {
     expect(within(rowOf('融合系数 j')).getByText('0.5')).toBeInTheDocument()
   })
 
+  it('scorer 组（closed-scorer 2026-12）：新 run 四分组渲染；旧 run 无 scorer 键 → 该组整节不渲染', async () => {
+    // 新 run：meta_config 第四组（scorer/relevance_batch/evi_weights）
+    mockedGetRunConfig.mockResolvedValue({
+      config: { ...CONFIG, scorer: { scorer: 'v5', relevance_batch: 10, evi_weights: '0.4,0.3,0.3' } },
+    })
+    const { unmount } = render(<RunConfigSummary runId={RUN_ID} />)
+    expect(await screen.findByText('评分臂配置')).toBeInTheDocument()
+    expect(within(rowOf('评分臂')).getByText('v5')).toBeInTheDocument()
+    expect(within(rowOf('相关性批大小')).getByText('10')).toBeInTheDocument()
+    expect(within(rowOf('评分臂证据权重')).getByText('0.4,0.3,0.3')).toBeInTheDocument()
+    unmount()
+
+    // 旧 run（Phase 1+2 合入前的 meta 只有三组）：scorer 键缺失 → 不渲染
+    // 该组小标题（filter undefined 组），其余三组照常
+    mockedGetRunConfig.mockResolvedValue({ config: CONFIG })
+    render(<RunConfigSummary runId={RUN_ID} />)
+    expect(await screen.findByText('召回配置')).toBeInTheDocument()
+    expect(screen.queryByText('评分臂配置')).not.toBeInTheDocument()
+  })
+
   it('config null（旧 run 未留痕）：整节「暂无（旧 run 未留痕）」，不渲染分组行', async () => {
     mockedGetRunConfig.mockResolvedValue({ config: null })
     render(<RunConfigSummary runId={RUN_ID} />)

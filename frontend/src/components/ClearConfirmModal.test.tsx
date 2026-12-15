@@ -19,7 +19,7 @@ const PREVIEW: ClearPreview = {
   scope: 'library',
   counts: {
     pre_asset_tag: 2,
-    asset_tag: 1,
+    asset_tag: 1, asset_meme_tag: 3,
     tag_define: 0,
     tag_catalog: 0,
   },
@@ -62,6 +62,7 @@ beforeEach(() => {
 describe('ClearConfirmModal 清空确认弹窗', () => {
   it('只渲染非零计数键的中文名（零键不出现）', async () => {
     await openAndReady()
+    expect(screen.getByText('影片独立热梗：3')).toBeInTheDocument()
     expect(screen.getByText('正式挂载：1')).toBeInTheDocument()
     expect(screen.queryByText(/标签定义/)).toBeNull()
   })

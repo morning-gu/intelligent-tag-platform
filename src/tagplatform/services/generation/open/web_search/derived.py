@@ -1,0 +1,30 @@
+from tagplatform.capabilities.prompts.open_generation import (
+    DERIVED_MEME_SEARCH_PROMPT,
+    DERIVED_MEME_SEARCH_USER,
+)
+
+from ..types import ASSET_MEME_DIR_DESCRIPTION, ASSET_MEME_DIR_PATH, OpenCandidate
+
+
+async def discover(session, dirs):
+    result = []
+    for draft in await session.run("web_derived", DERIVED_MEME_SEARCH_PROMPT, DERIVED_MEME_SEARCH_USER):
+        proposal = draft.proposal
+        if proposal.path == ASSET_MEME_DIR_PATH:
+            result.append(
+                OpenCandidate(
+                    draft.candidate_id,
+                    proposal.tag,
+                    proposal.desc,
+                    None,
+                    ASSET_MEME_DIR_PATH,
+                    ASSET_MEME_DIR_DESCRIPTION,
+                    (),
+                    proposal.reason,
+                    "web_derived",
+                    draft.level,
+                )
+            )
+        else:
+            session.audit.setdefault("invalid_routes", []).append(draft.candidate_id)
+    return result

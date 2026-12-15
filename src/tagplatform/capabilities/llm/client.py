@@ -20,6 +20,8 @@ from typing import Callable
 from tagplatform.capabilities.llm.timing import timed_http_send, timed_request
 from tagplatform.settings import Settings
 
+from .scheduling import check_cancelled, scheduled
+
 Transport = Callable[[str, list[dict], float, dict | None, dict | None, int | None], dict]
 
 
@@ -92,6 +94,7 @@ def _drain_stream(stream, call_timeout: float, model: str) -> dict:
     watchdog.start()
     try:
         for chunk in stream:
+            check_cancelled()
             if perf_counter() > deadline:
                 raise LLMCallTimeout(
                     f"LLM 流式响应超过 {call_timeout:.0f}s 总时限（滴流疑似"
@@ -133,7 +136,7 @@ class OpenAIClient:
                  request_interval: float = 0.5, transport: Transport | None = None,
                  max_retries: int = 3, extra_body: dict | None = None,
                  max_tokens: int | None = None, connect_timeout: float = 5.0,
-                 read_timeout: float = 60.0, call_timeout: float = 300.0,
+                 read_timeout: float = 60.0, call_timeout: float = 1200.0,
                  inflight_sem: threading.BoundedSemaphore | None = None):
         self.model = model
         self.base_url_env = base_url_env
@@ -153,6 +156,7 @@ class OpenAIClient:
         # 全进程在途预算（None=无限制，零行为变化）；Task 2 经 getattr 共享
         self.inflight_sem = inflight_sem
         self._transport = transport
+        self._transport_lock = threading.Lock()
 
     def _build_transport(self) -> Transport:
         """按环境变量构建真实 SDK transport（仅首次 complete 且未注入时调用）。"""
@@ -186,10 +190,32 @@ class OpenAIClient:
                 kwargs["extra_body"] = extra_body
             # fuyao 网关即使非流式也返回 SSE chunk，故显式 stream=True 并累积
             # （总时限守卫在 _drain_stream：逐 chunk 检查累计耗时，超限掐断）
-            stream = sdk.chat.completions.create(**kwargs)
+            endpoint = sdk.with_options(max_retries=0) if scheduled() else sdk
+            stream = endpoint.chat.completions.create(**kwargs)
             return _drain_stream(stream, self.call_timeout, model)
 
         return transport
+
+    def _initialize(self):
+        if self._transport is None:
+            with self._transport_lock:
+                if self._transport is None:
+                    self._transport = self._build_transport()
+
+    def complete_once(self, messages, *, json_mode=True):
+        """调度路径只发一次，等待退避和协议降级由调用协程管理。"""
+        self._initialize()
+        sem = self.inflight_sem
+        if sem is not None:
+            while not sem.acquire(timeout=0.1):
+                check_cancelled()
+        try:
+            check_cancelled()
+            with timed_request(0, json_mode=json_mode):
+                return self._call(self._transport, messages, allow_json=json_mode)
+        finally:
+            if sem is not None:
+                sem.release()
 
     def complete(self, messages: list[dict], run_id: str) -> LLMResponse:
         """单次补全：run_id 仅用于日志语境（缓存键在 pipeline 层构造）。
@@ -199,8 +225,7 @@ class OpenAIClient:
         返回 ok=False（不抛异常，由上层决定任务失败语义）。退避与降级的空档
         不占在途槽（信号量在每次尝试的 finally 先归还）。
         """
-        if self._transport is None:
-            self._transport = self._build_transport()
+        self._initialize()
         time.sleep(self.request_interval)
 
         last_err: Exception | None = None

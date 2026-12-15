@@ -1,4 +1,4 @@
-import { Col, Form, InputNumber, Radio, Row, Switch, Typography } from 'antd'
+import { Col, Form, Input, InputNumber, Radio, Row, Switch, Typography } from 'antd'
 import { useEffect, useState } from 'react'
 import {
   fetchOpenGenerationBatchDefaults,
@@ -58,9 +58,13 @@ const BATCH_FIELDS = [
 export default function OpenGenerationBatchFields({
   defaults,
   loadFailed,
+  showFilmReferencePool = false,
+  defaultReferenceRoot,
 }: {
   defaults?: OpenGenerationDefaults
   loadFailed: boolean
+  showFilmReferencePool?: boolean
+  defaultReferenceRoot?: string | null
 }) {
   return (
     <div className="ui-subpanel" style={{ marginBottom: 16 }}>
@@ -127,6 +131,49 @@ export default function OpenGenerationBatchFields({
             )}
           </Form.Item>
         </Col>
+        <Col xs={24} sm={12}>
+          <Form.Item
+            name="film_references_enabled"
+            label="开启相似影片参考"
+            preserve={false}
+            style={{ marginBottom: 0 }}
+            getValueProps={(value: boolean | undefined) => ({ checked: value ?? false })}
+          >
+            <Switch aria-label="开启相似影片参考" />
+          </Form.Item>
+        </Col>
+        {showFilmReferencePool && (
+          <Form.Item
+            noStyle
+            shouldUpdate={(prev, cur) =>
+              prev.film_references_enabled !== cur.film_references_enabled
+            }
+          >
+            {({ getFieldValue }) =>
+              getFieldValue('film_references_enabled') === true ? (
+                <Col xs={24}>
+                  <Form.Item
+                    name="film_references_dataset_root"
+                    label="参考池数据集路径"
+                    initialValue={defaultReferenceRoot || undefined}
+                    preserve={false}
+                    style={{ marginBottom: 0 }}
+                    extra="默认与评测同数据集（自动排除本次评测留出影片）；可改为其他数据集路径作为参考池"
+                  >
+                    <Input
+                      aria-label="参考池数据集路径"
+                      placeholder={
+                        defaultReferenceRoot
+                          ? `默认 ${defaultReferenceRoot}`
+                          : '留空默认与评测同数据集，或输入其他数据集根目录'
+                      }
+                    />
+                  </Form.Item>
+                </Col>
+              ) : null
+            }
+          </Form.Item>
+        )}
       </Row>
       {loadFailed && (
         <Typography.Text type="secondary" style={{ display: 'block', marginTop: 8, fontSize: 12 }}>

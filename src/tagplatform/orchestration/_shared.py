@@ -34,7 +34,7 @@ from sqlalchemy.orm import Session
 
 from tagplatform.capabilities.storage.models import PreAssetTag, TagCatalog, TagDefine
 from tagplatform.capabilities.storage.repositories import SqlTagLibraryRepository
-from tagplatform.services.generation.provenance import CandidateProvenance
+from tagplatform.services.generation.provenance import CandidateProvenance, is_derived_meme_row
 from tagplatform.services.tags.governance import GovernanceResult, TagImportFileError, parse_upload
 from tagplatform.services.tags.library import TagLibrary, try_load_library
 
@@ -209,7 +209,10 @@ def _result_out(row: PreAssetTag, info: dict[str, dict],
     dir_id = row.candidate_dir_id or definition.get("dir_id")
     dir_name = definition.get("dir_name")
     dir_path: str | None = None
-    if dir_id and not dir_name:
+    if is_derived_meme_row(row):
+        dir_id = None
+        dir_name = dir_path = "热梗"
+    elif dir_id and not dir_name:
         dir_name, dir_path, _ = _dir_info(dir_id, library)
     elif dir_id:
         _, dir_path, _ = _dir_info(dir_id, library)
@@ -365,16 +368,11 @@ def _build_export_archive(
 # ---------- clear-reset 响应模型（2026-11-24 spec §3.1，content/tags 共用） ----------
 
 class ClearCountsOut(BaseModel):
-    """清空/删除操作的行数快照：四键固定（缺省 0 不省略）。
-
-    数据层重构 Task 14 收口：任务/评估/审计/资产表（生成任务、质量评估、
-    导入任务、变更日志、资产构建、媒体资产）随四表收口删除，counts 契约
-    从九键收缩为四键（标签数据两表 + 标签库两表）。消费者：GET preview
-    与 DELETE 同形。
-    """
+    """预览与执行共用五表计数，缺省为零。"""
 
     pre_asset_tag: int = 0
     asset_tag: int = 0
+    asset_meme_tag: int = 0
     tag_define: int = 0
     tag_catalog: int = 0
 

@@ -66,10 +66,16 @@ npm run dev
 - **测试与构建**：`npm test`（Vitest + Testing Library）、`npm run build`
   （tsc 类型检查 + 产物输出 `dist/`）。
 
+### 开放任务的并发与取消
+
+开放生产任务和开放评测的 `concurrency` 均表示单次运行的最大并发模型请求数，默认 4。合批决定单次输入规模，`TAGPLT_LLM_MAX_INFLIGHT` 限制全进程在途请求数。生产任务执行器容量和评测同时运行数仍分别由 `TAGPLT_GENERATION_WORKERS`、`TAGPLT_EVAL_MAX_ACTIVE_RUNS` 控制。
+
+生产任务可在详情页取消，接口为 `POST /api/v1/generation/runs/{run_id}/cancel`。取消后停止调度新请求，等待在途调用收尾，保留已完成影片结果和已有阶段审计。闭环任务及独立联网搜索的执行方式不变。
+
 ### 开放评测（admin）
 
 「开放评测」页（仅 admin）零漂移干跑整条开放生成管线（不写入业务库，产物只落
-`TAGPLT_OUTPUT_ROOT` 下的 `eval/open/`），并由独立评审模型按 0–4 五档量表逐条盲评
+`TAGPLT_OUTPUT_ROOT` 下的 `eval/open/`），并由独立评审模型按 1–5 五档量表逐条盲评
 内容相关性、语义准确性、标签价值，再综合给出保留结论。报告提供评审通过率、新词占比、
 三维均分与分布，并支持展开单部影片查看生产审计与逐次评审诊断，以及基于产出快照发起重评。
 
@@ -117,13 +123,15 @@ unit、nginx 站点配置与 `requirements.lock` 均在 `deploy/` 下）。
 | `TAGPLT_EMBEDDING_API_TIMEOUT`         | `60`                  | remote 后端单请求超时秒数                                                                                                           |
 | `TAGPLT_GENERATION_WORKERS`            | `2`                   | 生成任务线程池大小；0 = 同步执行（submit 返回即任务完成）                                                                           |
 | `TAGPLT_LLM_MODEL`                     | `qwen3.7-plus`        | LLM 模型名                                                                                                                          |
+| `TAGPLT_LLM_CALL_TIMEOUT` | `1200` | 模型单次流式请求总时限（秒），热梗搜索与绑定单独配置 |
+| `TAGPLT_LLM_MAX_RETRIES` | `3` | 每次模型调用的传输尝试次数上限，含首次请求 |
 | `TAGPLT_MTG_JUDGE_MODEL`               | `deepseek-v4.1-flash` | 模式 B 开放生成 Judge 审核模型名                                                                                                    |
 | `TAGPLT_RECALL_TOP_K_PER_TYPE`         | `50`                  | 模式 A 向量 + BM25 召回经 RRF 融合后的全局候选上限（变量名为兼容旧配置保留）                                                        |
 | `TAGPLT_CLOSED_BATCH_SIZE`             | `1`                   | 模式 A 目录组内分批上限：每批一次 LLM 调用（防输出截断），组内批次全部完成后合并再门控截断                                          |
 | `TAGPLT_OPEN_LIBRARY_SUSPECT_COSINE`   | `0.75`                | 模式 B 库内对齐疑似余弦阈值：与库内最近标签相似度 ≥ 该值时送 LLM 概念复核                                                          |
 | `TAGPLT_OPEN_LIBRARY_NAME_OVERLAP`     | `0.40`                | 模式 B 库内对齐疑似字面重合阈值：字符 Jaccard ≥ 该值时送 LLM 概念复核                                                              |
 | `TAGPLT_DATASET_ROOT`                  | 空                    | 内容管理和评测启动时共用的默认数据集目录。留空时在页面选择目录后即可使用。普通生成跟随内容管理所选目录，评测使用评测页所选目录。 |
-| `TAGPLT_OUTPUT_ROOT`                   | `data/outputs`        | 任务产物统一落盘根（数据层重构 2026-12）：`eval/closed`/`eval/open`/`eval/websearch` 为评测产物根（评测代码唯一的写盘位置），`generation` 下含 mtg 审计与置信度报告兜底目录；取代原 `TAGPLT_EVAL_OUTPUT_ROOT`/`TAGPLT_OPEN_EVAL_OUTPUT_ROOT`/`TAGPLT_WEBSEARCH_EVAL_OUTPUT_ROOT`/`TAGPLT_MTG_REPORT_DIR`/`TAGPLT_CLOSED_CONFIDENCE_REPORT_DIR` 五变量 |
+| `TAGPLT_OUTPUT_ROOT`                   | `data/outputs`        | 任务产物统一落盘根（数据层重构 2026-12）：`eval/closed`/`eval/open`/`eval/websearch` 为评测产物根（评测代码唯一的写盘位置），`generation` 下含开放生成审计与置信度报告兜底目录；取代原 `TAGPLT_EVAL_OUTPUT_ROOT`/`TAGPLT_OPEN_EVAL_OUTPUT_ROOT`/`TAGPLT_WEBSEARCH_EVAL_OUTPUT_ROOT`/`TAGPLT_MTG_REPORT_DIR`/`TAGPLT_CLOSED_CONFIDENCE_REPORT_DIR` 五变量 |
 | `TAGPLT_OPEN_EVAL_REVIEW_MODEL`        | 空                      | 开放评测独立评审模型名；留空时回落 `TAGPLT_LLM_MODEL`                                                                             |
 | `TAGPLT_BAIDU_SEARCH_API_KEY`          | 空                      | 百度千帆联网搜索 API Key（`bce-v3/AK/SK`，作 Bearer token）；空 = 该供应商不可用                                                  |
 | `TAGPLT_BOCHA_SEARCH_API_KEY`          | 空                      | 博查开放平台 API Key（Web Search 与 AI Search 共用）；空 = 该供应商不可用                                                           |
@@ -180,34 +188,28 @@ result = tool.execute({"query": "电影《流浪地球》访谈", "max_results":
 [博查 Web Search](https://docs.bocha.cn/api/web-search) · [博查 AI Search](https://docs.bocha.cn/api/ai-search)
 · [百度千帆 AI 搜索](https://cloud.baidu.com/doc/qianfan-api/s/Fm7tunn8c)
 
-在仓库根目录使用开发环境运行独立脚本，可以同时寻找影片衍生梗和贴合剧情的通用热词。DeepSeek
-使用 `deepseek-v4.1-flash`，需配置 `OPENAI_BASE_URL` 和 `OPENAI_API_KEY`。
-新实验默认用博查。配置 `TAGPLT_BAIDU_SEARCH_API_KEY` 后，创建实验时传入 `--provider qianfan`
-即可使用百度千帆 Web Search。两个后端都支持 `community`（B 站和豆瓣）、`weibo`（微博）
-和 `all`（全网）三种搜索范围。比较搜索后端时，为它们各建一个实验目录。
+### 开放生成中的相似影片参考
 
-```bash
-python scripts/search_movie_memes.py data/search-experiments/we2/deepseek --film "《流浪地球2》（2023）" --run
-python scripts/search_movie_memes.py data/search-experiments/we2/qianfan --film "《流浪地球2》（2023）" --provider qianfan --run
-```
+开放任务和开放评测都可开启[相似影片参考](docs/open-film-reference-evaluation.md)，默认关闭。二阶段按新片梗概检索参考片，只向模型展示本批目标目录的参考标签及对应片名和梗概。生产任务使用已正式挂载的全片标签，开放评测使用参考数据集中的 GT 标签。
 
-做模型对照时，让独立的 Codex 会话在自己的目录依次执行以下动作。两组使用相同的片名、搜索额度、
-网页搜索后端及[提示词](src/tagplatform/services/generation/movie_memes)。每组默认 10 次搜索，建组时可用
-`--budget` 调整。模型在开头看到总额度，每次调用后看到剩余额度和两类已用次数，可以提前交稿。
+| 环境变量 | 默认值 | 用途 |
+| --- | --- | --- |
+| `TAGPLT_OPEN_FILM_REFERENCES_TOP_K` | 5 | 每片最多选取的参考影片数，范围 1–20 |
+| `TAGPLT_OPEN_FILM_REFERENCES_MIN_SIMILARITY` | 0.5 | 梗概余弦相似度须严格大于此值 |
+| `TAGPLT_OPEN_FILM_REFERENCES_MIN_RELEVANCE` | 0.8 | 仅用于在线开放评测，参考标签的 GT 相关性须严格大于此值 |
 
-```bash
-python scripts/search_movie_memes.py data/search-experiments/we2/codex --film "《流浪地球2》（2023）" --start
-python scripts/search_movie_memes.py data/search-experiments/we2/codex --query "模型拟定的关键词" \
-  --category film_derived --source community --lead "要查证的候选" --why "这次想确认什么"
-python scripts/search_movie_memes.py data/search-experiments/we2/codex --final submission.json
-```
+### 开放生成中的网络热梗
 
-`--query` 的五个参数对应 DeepSeek 每次回复的查询动作字段（`--source` 可选 `community` / `weibo` / `all`）。`--final` 读取 Codex 按提示词写出的 JSON。
-交稿在 evidence 中引用本轮网页网址，在 usage_claim 中概括用法。程序从搜索结果回填标题和网页摘要或片段。每组的 `trace.json` 保存搜索后端、实际提示词、查询和工具返回，`candidates.json` 保存模型交出的标签、提示语、
-影片联系和用例出处。DeepSeek 中断后，用原目录和 `--run` 续跑会沿用原搜索后端和剩余额度。
+在开放任务或开放评测中启用网络热梗并选择搜索引擎。两项搜索与逐场生成并行，每路独立记账，可以提前交稿。使用 Mock 时跳过联网。两路各自限制搜索次数和单次模型请求时长，没有共享的总时限。一路失败时仍会采纳另一路的有效结果。每路至少要取得一条网页结果才能交稿。
 
-system 提示词只含固定协议，动作与交稿字段的说明由脚本里的 pydantic 字段描述生成；片名和额度放在
-user 提示词末尾。修改动作或交稿字段时递增脚本里的 `PROTOCOL`，旧协议的未完成目录需新建实验，已完成的 v3 目录仍可恢复导出。
+| 环境变量 | 默认值 | 用途 |
+| --- | --- | --- |
+| `TAGPLT_MTG_WEB_DERIVED_SEARCH_BUDGET` | 5 | 影片衍生梗搜索次数 |
+| `TAGPLT_MTG_WEB_GENERIC_SEARCH_BUDGET` | 5 | 通用热梗搜索次数 |
+| `TAGPLT_MTG_WEB_MEMES_TIMEOUT` | 180 | 热梗搜索及目录绑定的单次模型请求时限（秒） |
+| `TAGPLT_TAG_VALUE_WEIGHTS_CONTENT` | 0.30,0.40,0.30 | 呈现、搜索、推荐三个方向的权重 |
+
+生产 Judge 必经。通用热梗须先绑定全片目录。影片衍生梗可挂到全片或单个场景，审批后只写入影片独立的热梗表。详见[开放生成流程](docs/open-tag-generation.md)。
 
 ## 标签生成模式
 
@@ -216,7 +218,7 @@ user 提示词末尾。修改动作或交稿字段时递增脚本里的 `PROTOCO
 | 模式           | 模式键        | 必填参数                                         | 产出                                                         |
 | -------------- | ------------- | ------------------------------------------------ | ------------------------------------------------------------ |
 | 封闭式（闭环） | `closed`    | 标签目录、最大标签数、最低置信度                 | 从所选目录的既有标签里挑选（`origin=closed`）              |
-| 开放式         | `open`      | 标签目录、最大标签数、最低置信度                 | 逐目录两阶段生成新词 + 库内对齐（`origin=open`）           |
+| 开放式         | `open`      | 全片动态目录，可选双路网络搜索和相似影片参考                  | 通用标签与影片独立热梗，分流审核           |
 | 联网搜索       | `websearch` | 仅需影片名称 + 搜索 API（`bocha` / `baidu`） | 遍历 `dir_online` 目录：有标签做分类（`origin=catalog`），无标签产新词（`origin=websearch`） |
 
 **联网搜索模式**不读识别内容（片名即全部输入：`MediaAsset.title`），也不选目录、
@@ -273,7 +275,7 @@ src/tagplatform/
 ├── services/               核心业务服务层：
 │   ├── tags/               阶段 1：标签库导入治理（Excel/XML 同步直写）、目录树读取与挂载点解析
 │   ├── content/            数据集 content 纯读助手与帧定位（媒体/导入链已下线）
-│   ├── generation/         阶段 2：模式 A（closed 封闭提取）、模式 B（open/mtg 逐目录两阶段
+│   ├── generation/         阶段 2：模式 A（closed 封闭提取）、模式 B（open 逐目录两阶段
 │   │                       生成 + Judge + 聚类 + 库内对齐）、模式 C（websearch 只凭片名的
 │   │                       联网搜索：获奖情况/荣誉新词 + 素材来源库内命中）、过滤责任链、
 │   │                       run 结果入库与人工审核
@@ -284,15 +286,13 @@ src/tagplatform/
 ├── tasks/                  后台任务执行器：生成 run 线程池与启动孤儿复位
 ├── api/                    FastAPI 薄层（唯一 import fastapi 的入口；routers 仅做协议转换）
 ├── settings.py             全局配置（TAGPLT_* 环境变量）
-└── reembed.py              标签/目录向量批量重灌命令行入口
+└── reembed.py              重建标签和目录向量，清空预存梗概向量
 ```
 
-**数据表**（数据层重构 2026-12 收口）：4 张核心表——`tag_catalog`（目录）、
-`tag_define`（标签）、`pre_asset_tag`（待审核）、`asset_tag`（正式挂载）。
-原任务/评估/审计/账号/资产表（`media_asset`、`tag_generation_task`、
-`tag_quality_evaluation`、`tag_import_task`、`tag_change_log`、`user_account`、
-`asset_build_task`）不在 v4 基线（旧 24 步迁移链已于 2026-12-08 清零为
-`v4_0001` 单基线）：生成任务状态的正典是
+**数据表**共 6 张，包括 `tag_catalog`（目录）、`tag_define`（通用标签）、`pre_asset_tag`（待审核）、`asset_tag`（通用挂载）、`asset_meme_tag`（影片独立热梗）和 `asset_summary_embedding`（参考片梗概向量）。
+部署前执行 `alembic upgrade head`。在 `v4_0001` 基础上，`v4_0002` 增加影片独立热梗表，`v4_0003` 增加参考片梗概向量表。开放生成使用全新的提示词、审计、快照与报告协议，旧开放运行请保留作历史资料，重新生成后方可重评。
+
+生成任务状态的正典是
 `TAGPLT_OUTPUT_ROOT` 下 run 目录的 `meta.json`（磁盘正典），导入为同步直写
 （无任务表），账号经 `TAGPLT_USERS_FILE` yaml 配置。`prompt_template` 表
 不在 v4 基线，提示词统一本地化维护于 `capabilities/prompts/`。
