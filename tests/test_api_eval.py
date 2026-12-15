@@ -2068,6 +2068,14 @@ def test_start_without_scorer_key_meta_version_7(client):
     assert meta2["prompt"] == {"mode": "closed", "version": 7}
 
 
+def test_start_rejects_retired_evi_weights(client):
+    """ranking 组 evi_weights 键随 legacy 臂退役（extra=forbid 422）——
+    与 Phase 5 撤 scorer 键同口径：拼写漂移/旧客户端在此响亮暴露。"""
+    _seed_dataset_and_library(client)
+    r = _start_run(client, ranking={"evi_weights": "0.3,0.3,0.4"})
+    assert r.status_code == 422, r.text
+
+
 @pytest.mark.parametrize("arm", ["v5", "legacy", "bogus"])
 def test_start_rejects_any_scorer_key(client, arm):
     """已退役键的 API 行为（Review Focus 4 / Phase 5）：请求带 `scorer`
@@ -2143,15 +2151,15 @@ def test_config_defaults_endpoint(client):
     r = client.get(f"{_BASE}/config-defaults")
     assert r.status_code == 200, r.text
     body = r.json()
+    # evi_weights 已随 legacy 臂退役（2026-12-16）——defaults 16 键
     assert set(body) == {
         "recall_mode", "recall_multiplier", "recall_per_dir_cap",
         "batch_size", "frame_budget", "generate_recall", "max_tags",
         "selection_threshold", "sf_weights", "gate_threshold",
-        "evi_weights", "enabled", "weights", "variance_tolerance",
+        "enabled", "weights", "variance_tolerance",
         "fusion_j", "relevance_batch", "scorer_evi_weights"}
     assert body["enabled"] is False
     assert body["sf_weights"] == "0.2,0.5,0.3"
-    assert body["evi_weights"] == "0.3,0.3,0.4"
     assert body["weights"] == "0.45,0.3,0.25"
     assert body["max_tags"] == 10
     assert body["gate_threshold"] == 0.75

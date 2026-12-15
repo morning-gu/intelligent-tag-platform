@@ -175,7 +175,6 @@ class ClosedConfigDefaultsOut(BaseModel):
     selection_threshold: float
     sf_weights: str
     gate_threshold: float
-    evi_weights: str
     enabled: bool
     weights: str
     variance_tolerance: float
@@ -991,7 +990,6 @@ def get_closed_config_defaults(service) -> ClosedConfigDefaultsOut:
         selection_threshold=config.selection_threshold,
         sf_weights=_weights_str(config.sf_weights),
         gate_threshold=config.gate_threshold,
-        evi_weights=_weights_str(config.evi_weights),
         enabled=config.confidence_enabled,
         weights=_weights_str(config.confidence_weights),
         variance_tolerance=config.confidence_variance_tolerance,

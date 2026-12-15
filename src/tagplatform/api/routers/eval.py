@@ -100,7 +100,6 @@ class ClosedRankingConfigRequest(BaseModel, extra="forbid"):
     selection_threshold: float | None = Field(default=None, ge=0, le=1)
     sf_weights: str | None = None
     gate_threshold: float | None = Field(default=None, ge=0, le=1)
-    evi_weights: str | None = None
 
 
 class ClosedConfidenceConfigRequest(BaseModel, extra="forbid"):

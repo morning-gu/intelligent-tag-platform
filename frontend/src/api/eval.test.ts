@@ -6,7 +6,7 @@
 // tagplatform/api/routers/eval.py 的 Pydantic 模型、closed_eval 的
 // report.json 结构对齐（None → null 口径；DatasetInfo 不含交集键——
 // 数据集=gt 文件，列表零库依赖）。
-// per-run 起跑配置（closed-run-config 2026-12）：config-defaults 15 键
+// per-run 起跑配置（closed-run-config 2026-12）：config-defaults 16 键
 // flat 端点（权重为归一逗号串）与三分组请求载荷序列化（0/false 显式值
 // 保留——不得按 falsy 过滤）。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'

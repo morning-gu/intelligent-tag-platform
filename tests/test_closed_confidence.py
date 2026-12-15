@@ -909,8 +909,8 @@ def test_confidence_uses_spec_config(session, tmp_path, monkeypatch):
     """spec.closed_config 快照优先（起跑定格语义）：非默认
     ClosedRunConfig（weights=(1,0,0)、b、j、scorer_evi_weights 各异）驱动
     全部置信度参数；settings 同拍钉非默认（若仍读 settings 会全线漂移
-    可分辨——Ccons 腿权重读 cfg.scorer_evi_weights，误读 legacy
-    settings.closed_evi_weights 或数据类缺省均可分辨）。
+    可分辨——Ccons 腿权重读 cfg.scorer_evi_weights，误读数据类缺省
+    均可分辨；settings.closed_evi_weights 已随 legacy 臂退役）。
 
     断言：Craw = 1.0·Ccons + 0·Cver + 0·Cmod；b/j/scorer_evi_weights 按配
     置现算镜像（Ccons 期望按 mock 模式 D 哈希分 + 配置权重现算——
@@ -932,13 +932,11 @@ def test_confidence_uses_spec_config(session, tmp_path, monkeypatch):
         scorer_evi_weights=(0.6, 0.3, 0.1),
     )
     # settings 同拍钉非默认（全偏数据类缺省）：误读 settings 即红
-    # （closed_evi_weights 是 legacy 字段——Ccons 不再消费，留作误读哨兵）
     monkeypatch.setattr(
         "tagplatform.services.generation.closed.confidence.get_settings",
         lambda: Settings(closed_confidence_weights="0.1,0.2,0.7",
                          closed_confidence_variance_tolerance=0.9,
-                         closed_confidence_fusion_j=0.25,
-                         closed_evi_weights="0.25,0.25,0.5"))
+                         closed_confidence_fusion_j=0.25))
     llm = _MockScorerVerifyLLM()
     tag = _conf_tag()
     report_dir = tmp_path / "cfg-out"
@@ -996,8 +994,7 @@ def test_confidence_none_config_matches_settings(session, tmp_path,
     context = load_assembly_context("closed", "{}")
     settings = Settings(closed_confidence_weights="0.7,0.2,0.1",
                         closed_confidence_variance_tolerance=0.35,
-                        closed_confidence_fusion_j=0.65,
-                        closed_evi_weights="0.5,0.3,0.2")
+                        closed_confidence_fusion_j=0.65)
     monkeypatch.setattr(
         "tagplatform.services.generation.closed.confidence.get_settings",
         lambda: settings)
@@ -1060,7 +1057,6 @@ def test_config_for_spec_helpers_consistent(monkeypatch):
 
     settings = Settings(closed_recall_mode="global",
                         closed_confidence_weights="0.6,0.3,0.1",
-                        closed_evi_weights="0.2,0.2,0.6",
                         closed_confidence_variance_tolerance=0.4,
                         closed_confidence_fusion_j=0.7)
     monkeypatch.setattr(producer_module, "get_settings", lambda: settings)

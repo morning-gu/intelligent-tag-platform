@@ -11,7 +11,7 @@ partial 键名契约（`resolve_eval_config` 的第二参，键集固定 17 个�
 JSON 字段名；未知键忽略，键集合法性由 API 层 pydantic extra="forbid"
 把关）：recall_mode / recall_multiplier / recall_per_dir_cap / batch_size
 / frame_budget / generate_recall / max_tags / selection_threshold /
-sf_weights / gate_threshold / evi_weights / enabled / weights /
+sf_weights / gate_threshold / enabled / weights /
 variance_tolerance / fusion_j / relevance_batch / scorer_evi_weights
 （臂选择键 `scorer` 已于 2026-12-16 Phase 5 退役——v5 恒走，旧客户端
 发该键在 API 层 422）。映射：enabled → confidence_enabled、
@@ -50,8 +50,8 @@ _MAX_TAGS: int = 10
 # 解析重试风暴烧片（run b13e 实锤）；10 为四个生产 run（c8f7/31ce/
 # 2845/ab15，重试率 0.43%→0%）验证的安全值，2026-12-16 缺省翻转。
 # scorer_evi_weights 是 v5 证据权重（desc/dialogue/visual，visual=0
-# 缺省——默认不启用视觉腿），与 legacy 臂遗留的 evi_weights
-# （content/scene/frame）两键并存互不回落。
+# 缺省——默认不启用视觉腿）。（legacy 臂的 evi_weights 已于
+# 2026-12-16 全链退役——生产链零读点，partial 未知键忽略。）
 _RELEVANCE_BATCH: int = 10
 _SCORER_EVI_WEIGHTS: tuple[float, float, float] = (0.5, 0.5, 0.0)
 # 评分臂留痕常量（Phase 5）：臂选择已退役、v5 恒走——meta_config 的
@@ -62,7 +62,7 @@ _SCORER_ARM: str = "v5"
 def parse_weight_triple(raw: str, name: str) -> tuple[float, float, float]:
     """逗号串 → 归一化三权重（三非负数、和>0、按和归一化）。
 
-    settings（closed_evi_weights / closed_confidence_weights）与评测
+    settings（closed_confidence_weights）与评测
     起跑 partial 的权重串共用此口径（单一解析源，"3,3,4" 与
     "0.3,0.3,0.4" 等价）。非法输入（非三数/负数/和零/非数字/NaN-Inf
     分量）抛 ValueError，消息含 `name`（字段名）与原文，调用方据此报
@@ -109,7 +109,6 @@ class ClosedRunConfig:
     selection_threshold: float = 0.5
     sf_weights: tuple[float, float, float] = _SF_WEIGHTS
     gate_threshold: float = _GATE_THRESHOLD
-    evi_weights: tuple[float, float, float] = (0.3, 0.3, 0.4)
     confidence_enabled: bool = False
     confidence_weights: tuple[float, float, float] = (0.45, 0.30, 0.25)
     confidence_variance_tolerance: float = 0.2
@@ -144,8 +143,6 @@ def from_settings(settings) -> ClosedRunConfig:
         selection_threshold=settings.closed_selection_threshold,
         sf_weights=_SF_WEIGHTS,
         gate_threshold=_GATE_THRESHOLD,
-        evi_weights=parse_weight_triple(
-            settings.closed_evi_weights, "closed_evi_weights"),
         confidence_enabled=settings.closed_confidence_enabled,
         confidence_weights=parse_weight_triple(
             settings.closed_confidence_weights, "closed_confidence_weights"),
@@ -188,7 +185,6 @@ def resolve_eval_config(settings, partial: dict | None) -> ClosedRunConfig:
         return fallback if value is None else value
 
     sf_raw = overrides.get("sf_weights")
-    evi_raw = overrides.get("evi_weights")
     confidence_raw = overrides.get("weights")
     scorer_evi_raw = overrides.get("scorer_evi_weights")
     return ClosedRunConfig(
@@ -213,10 +209,6 @@ def resolve_eval_config(settings, partial: dict | None) -> ClosedRunConfig:
         sf_weights=(parse_weight_triple(sf_raw, "sf_weights")
                     if sf_raw is not None else _SF_WEIGHTS),
         gate_threshold=pick("gate_threshold", _GATE_THRESHOLD),
-        evi_weights=(parse_weight_triple(evi_raw, "evi_weights")
-                     if evi_raw is not None
-                     else parse_weight_triple(
-                         settings.closed_evi_weights, "closed_evi_weights")),
         # 例外一（D1）：confidence_enabled 评测缺省 False，不回落 settings
         confidence_enabled=pick("enabled", False),
         confidence_weights=(parse_weight_triple(confidence_raw, "weights")
@@ -276,7 +268,6 @@ def meta_config(config: ClosedRunConfig) -> dict:
             "selection_threshold": config.selection_threshold,
             "sf_weights": _weights_str(config.sf_weights),
             "gate_threshold": config.gate_threshold,
-            "evi_weights": _weights_str(config.evi_weights),
         },
         "confidence": {
             "enabled": config.confidence_enabled,
@@ -329,7 +320,6 @@ def config_from_meta(recorded: dict) -> ClosedRunConfig:
         selection_threshold=ranking["selection_threshold"],
         sf_weights=parse_weight_triple(ranking["sf_weights"], "sf_weights"),
         gate_threshold=ranking["gate_threshold"],
-        evi_weights=parse_weight_triple(ranking["evi_weights"], "evi_weights"),
         confidence_enabled=confidence["enabled"],
         confidence_weights=parse_weight_triple(
             confidence["weights"], "confidence_weights"),
