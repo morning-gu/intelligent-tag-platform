@@ -89,6 +89,11 @@ def test_cluster_uses_scene_occurrences_and_returns_unique_candidates(method):
     assert selected == [frequent]
     assert [d["candidate_id"] for d in dropped] == ["b"]
     assert audit["input"] == 5 and audit["candidate_count"] == 2
+    if method is clustering.kmeans:
+        assert audit["parameters"] == {"target": 5, "k": 2, "unique_vectors": 2}
+    if method is clustering.hdbscan_cosine:
+        assert dropped[0]["cluster_size"] == 1
+        assert sum(g["noise"] for g in audit["clusters"]) == 2
     group = next(g for g in audit["clusters"] if g["representative"] == "a")
     assert group["members"] == ["a"] and group["size"] == 3
     assert "scene_ids" not in group

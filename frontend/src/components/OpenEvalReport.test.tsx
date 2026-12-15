@@ -98,7 +98,7 @@ function baseReport(over: Partial<OpenEvalReportData> = {}): OpenEvalReportData 
       },
       dropped: {
         'judge 评分未过线（value=1 < 2）': 2,
-        'judge 评分未过线（relevance=1 < 2）': 1,
+        '相关性 3 < 4；没有价值方向达到 4 分': 1,
       },
       bands: { duplicate: 3, suspect: 1, new: 2 },
     },

@@ -16,10 +16,11 @@ def embed_missing(names, cache, embedder):
 def kmeans(vectors, target):
     from sklearn.cluster import KMeans
 
-    k = min(target, len(np.unique(vectors, axis=0)))
+    unique_vectors = len(np.unique(vectors, axis=0))
+    k = min(target, unique_vectors)
     model = KMeans(n_clusters=k, random_state=0, n_init=10).fit(vectors)
     costs = np.linalg.norm(vectors - model.cluster_centers_[model.labels_], axis=1)
-    return model.labels_, costs, {"target": target}
+    return model.labels_, costs, {"target": target, "k": k, "unique_vectors": unique_vectors}
 
 
 def agglomerative_cosine_average(vectors, target, *, distance_threshold=0.25):
@@ -97,7 +98,8 @@ def select_representatives(
             kept.add(rep.candidate_id)
         # 同一候选的多个样本可能分别成为噪声，漏斗只统计一次去留。
         for cid in members:
-            outcomes.setdefault(cid, (rep, len(indexes)))
+            if cid not in outcomes or len(indexes) > outcomes[cid][1]:
+                outcomes[cid] = (rep, len(indexes))
 
     for c in first:
         if c.candidate_id in kept:
