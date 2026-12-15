@@ -798,7 +798,10 @@ def _produce_v5(spec: GenerationSpec, llm, trace: ProduceTrace | None,
                 # 采集点 4（v5 形态）：门控丢弃（Srel 尺度阈值比较）
                 trace.resolve(verdict["tag_id"], "gate",
                               applicability=verdict["score"])
-            logger.warning(
+            # v5 全量打分下 ~70% 候选判分 <4：逐条 WARNING 是 4.6k 条/131 片
+            # 的噪音主流（2026-12-16 真跑实锤，淹没真实异常信号）——降
+            # DEBUG；计数由片级汇总 INFO 保留，零信息损失。
+            logger.debug(
                 "v5 标签 %s 门控不过（relevance=%d，Srel=%.2f < 阈值 "
                 "%.2f），已丢弃", verdict["tag_id"], verdict["score"],
                 s_rel, cfg.gate_threshold)

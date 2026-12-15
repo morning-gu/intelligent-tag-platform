@@ -995,3 +995,18 @@ def test_scene_ref_cjk_glued_extraction():
     reason = "在scene_001的氛围里持续紧张，scene_002中冲突爆发。"
     ev = extract_evidence(reason, _scenes_by_id())
     assert [e.scene_id for e in ev] == ["scene_001", "scene_002"]
+
+
+# ---- 短 scene id 零填充归一（2026-12-16 真跑实锤：模型写 scene_10，
+# 库内是 scene_010——63 条证据白丢。zfill(3) 兜底命中即用）----
+
+def test_extract_evidence_pads_short_scene_id():
+    from tagplatform.services.generation.closed.scorer import extract_evidence
+    # 库内只有 scene_001（三位零填充）；模型写 scene_1 → 兜底命中
+    ev = extract_evidence("scene_1中的关键对峙推动了剧情。", _scenes_by_id())
+    assert [e.scene_id for e in ev] == ["scene_001"]
+
+def test_extract_evidence_short_id_still_skips_when_no_match():
+    from tagplatform.services.generation.closed.scorer import extract_evidence
+    ev = extract_evidence("scene_99里的情节无关。", _scenes_by_id())
+    assert ev == []  # zfill 后仍查无 → 跳过

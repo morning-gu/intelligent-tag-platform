@@ -513,8 +513,11 @@ def extract_evidence(reason: str,
     去重保序（首次出现序）；已知 scene_id → `Evidence(scene_id,
     start_ms, end_ms, description=reason)`（description 存整句理由，
     与 producer 从 v4 evidences map 展平的口径同为「证据文字」槽位）；
-    未知 scene_id → warning + 跳过（spec D1 的未知场景键语义保留）；
-    无引用 → []（弱分判定的常态，空证据列表合法）。
+    未知 scene_id → 尝试零填充归一（2026-12-16 真跑实锤：模型常写
+    `scene_10` 而库内是 `scene_010`——查表 miss 时 zfill(3) 兜底命中即
+    用，本数据集 id 恒为三位零填充）后仍 miss → warning + 跳过（spec D1
+    的未知场景键语义保留）；无引用 → []（弱分判定的常态，空证据列表
+    合法）。
     """
     evidences: list[Evidence] = []
     seen: set[str] = set()
@@ -523,6 +526,11 @@ def extract_evidence(reason: str,
             continue
         seen.add(scene_id)
         scene = scenes_by_id.get(scene_id)
+        if scene is None and len(scene_id.removeprefix("scene_")) < 3:
+            padded = "scene_" + scene_id.removeprefix("scene_").zfill(3)
+            scene = scenes_by_id.get(padded)
+            if scene is not None:
+                scene_id = padded
         if scene is None:
             logger.warning("标签证据引用未知场景 %s，跳过该条（reason：%r）",
                            scene_id, reason)
