@@ -6,7 +6,8 @@
 // 标签三维分 + 理由，展开行看评审理由/摘录/judge 参考）⑥ 失败清单两块
 // 分开 ⑦ 下载五链接 href 字面量 ⑧ calibre 小字（同模标注）。
 import { fireEvent, render, screen, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import * as evalOpen from '../api/evalOpen'
 import OpenEvalReport from './OpenEvalReport'
 import type {
   DimensionMetrics,
@@ -183,6 +184,17 @@ describe('OpenEvalReport 报告视图', () => {
     // 无胶囊摊开式影片列表，失败片置顶并默认选中
     expect(section.querySelector('.ui-movie-chip')).toBeNull()
     expect(within(section).getByText('RuntimeError: boom')).toBeInTheDocument()
+
+    const diagnostics = vi.spyOn(evalOpen, 'getOpenMovieDiagnostics').mockResolvedValue({
+      tt: failed.tt, audit: null, review: null,
+    })
+    try {
+      fireEvent.click(within(section).getByRole('tab', { name: /生产审计/ }))
+      expect(await within(section).findByText('暂无开放生成审计')).toBeInTheDocument()
+      expect(diagnostics).toHaveBeenCalledWith(RUN_ID, failed.tt)
+    } finally {
+      diagnostics.mockRestore()
+    }
 
     // 通过下拉框切换到「铁道游击队」
     fireEvent.mouseDown(within(section).getByRole('combobox', { name: '搜索切换影片' }))

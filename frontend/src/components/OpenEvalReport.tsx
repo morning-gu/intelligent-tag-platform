@@ -538,17 +538,12 @@ export default function OpenEvalReport({
                             {
                               key: 'audit',
                               label: '生产审计（候选去向与淘汰原因）',
-                              children: !activeMovie.ok ? (
-                                <Empty
-                                  image={Empty.PRESENTED_IMAGE_SIMPLE}
-                                  description="该影片在 produce 阶段失败，未生成生产审计数据"
-                                />
-                              ) : (
+                              children: (
                                 <OpenEvalMovieAudit
                                   key={`${runId}-${activeMovie.tt}`}
                                   runId={runId}
                                   tt={activeMovie.tt}
-                                  refreshKey={`${report.status}-${activeMovie.stage ?? 'done'}-${activeMovie.n_hits}-${activeMovie.n_new_words}-${activeMovie.review_pending}-${activeMovie.review_error ?? ''}`}
+                                  refreshKey={`${report.status}-${activeMovie.ok}-${activeMovie.stage ?? 'done'}-${activeMovie.n_hits}-${activeMovie.n_new_words}-${activeMovie.review_pending}-${activeMovie.review_error ?? ''}`}
                                 />
                               ),
                             },
