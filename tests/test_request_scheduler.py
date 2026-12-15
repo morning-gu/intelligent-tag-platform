@@ -13,6 +13,7 @@ def test_slots_priority_and_lazy_loading():
         calls.append(key)
         if key in ("A", "B0"):
             barrier.wait(timeout=3)
+            assert "C" not in loaded
             if key == "B0":
                 assert release.wait(3)
         if key == "A2":
@@ -153,3 +154,38 @@ def test_two_runs_share_process_semaphore_without_repeating_initialization():
     assert builds == 1 and peak == 2
     assert sem.acquire(blocking=False) and sem.acquire(blocking=False)
     sem.release(2)
+
+
+def test_cancel_after_dispatch_returns_the_granted_slot():
+    async def run():
+        sched = scheduler()
+        # 第一个请求占住唯一槽位，第二个在 gate 放行后、协程恢复前被取消。
+        sched.active = 1
+        queued = asyncio.create_task(sched.call("judge", "queued", lambda _: 1 / 0))
+        await asyncio.sleep(0)
+        sched.active = 0
+        sched._dispatch()
+        queued.cancel()
+        await asyncio.gather(queued, return_exceptions=True)
+        assert queued.cancelled() and not sched.ready and sched.active == 0
+        assert await sched.call("judge", "next", lambda _: True)
+
+    run_sync(run(), 1)
+
+
+def test_interval_is_shared_by_concurrent_requests():
+    from tagplatform.capabilities.llm.client import OpenAIClient
+
+    def send(*args):
+        return {"choices": [{"message": {"content": "ok"}}]}
+
+    client = OpenAIClient("m", transport=send, request_interval=0.04)
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        start = loop.time()
+        results = await join(*(scheduler().complete(client, [], str(i), "stage1") for i in range(3)))
+        assert all(r.ok for r in results)
+        assert loop.time() - start >= 0.079
+
+    run_sync(run(), 3)

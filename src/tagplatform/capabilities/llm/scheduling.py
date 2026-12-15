@@ -61,6 +61,8 @@ class RequestScheduler:
         self.units = {}
         self.retries = 0
         self._watch = None
+        self._wake = None
+        self._next_send = 0.0
 
     def __enter__(self):
         self.token = _current.set(self)
@@ -70,6 +72,8 @@ class RequestScheduler:
     def __exit__(self, *args):
         if self._watch is not None:
             self._watch.cancel()
+        if self._wake is not None:
+            self._wake.cancel()
         self.pool.shutdown(wait=True, cancel_futures=True)
         _current.reset(self.token)
 
@@ -125,6 +129,7 @@ class RequestScheduler:
         finally:
             if tasks:
                 self.stop.set()
+                self._dispatch()
                 await asyncio.gather(*tasks, return_exceptions=True)
 
     def describe(self, *, title=None, stage=None):
@@ -140,16 +145,28 @@ class RequestScheduler:
 
     def _dispatch(self):
         while self.ready and (self.stop.is_set() or self.active < self.limit):
-            _, _, gate = heapq.heappop(self.ready)
-            if not gate.done():
-                if self.stop.is_set():
-                    gate.cancel()
-                else:
-                    self.active += 1
-                    gate.set_result(None)
+            _, _, gate, interval = self.ready[0]
+            if gate.done() or self.stop.is_set():
+                heapq.heappop(self.ready)
+                gate.cancel()
+                continue
+            # 等待间隔的请求留在优先队列中，不占工作线程或运行槽位。
+            delay = self._next_send - perf_counter()
+            if delay > 0:
+                if self._wake is None:
+                    self._wake = asyncio.get_running_loop().call_later(delay, self._resume)
+                break
+            heapq.heappop(self.ready)
+            self._next_send = perf_counter() + interval
+            self.active += 1
+            gate.set_result(None)
         self._notify()
 
-    async def call(self, stage, request_id, fn, *, recovery=False, **metadata):
+    def _resume(self):
+        self._wake = None
+        self._dispatch()
+
+    async def call(self, stage, request_id, fn, *, recovery=False, interval=0, **metadata):
         check_cancelled()
         loop = asyncio.get_running_loop()
         index, key = _unit.get()
@@ -160,10 +177,10 @@ class RequestScheduler:
         self.retries += int(recovery)
         gate = loop.create_future()
         queued = perf_counter()
-        heapq.heappush(self.ready, (index, next(self.order), gate))
-        self._dispatch()
-        await gate
+        heapq.heappush(self.ready, (index, next(self.order), gate, interval))
         try:
+            self._dispatch()
+            await gate
             check_cancelled()
             info = dict(task_id=self.run_id, asset_id=key, stage=stage, request_id=request_id,
                         queue_ms=elapsed_ms(queued), recovery=recovery, **metadata)
@@ -172,7 +189,9 @@ class RequestScheduler:
             return result
         finally:
             counters["retried" if recovery else "done"] += 1
-            self.active -= 1
+            # 已放行但尚未从 await 恢复时也可能收到取消。
+            if gate.done() and not gate.cancelled():
+                self.active -= 1
             self._dispatch()
 
     async def delay(self, seconds):
@@ -186,13 +205,13 @@ class RequestScheduler:
         parent = metadata.pop("parent_id", None)
         backoff = 0
         limit = max(1, getattr(client, "max_retries", 3))
-        if hasattr(client, "complete_once"):
-            await self.delay(client.request_interval)
+        interval = getattr(client, "request_interval", 0) if hasattr(client, "complete_once") else 0
         for retry in range(limit):
             rid = f"{request_id}:transport:{retry}" if retry else request_id
             try:
                 response = await self.call(
                     stage, rid, partial(timed_complete, client, messages, rid, attempt=attempt),
+                    interval=interval,
                     recovery=bool(attempt or retry), transport_attempt=retry,
                     parent_id=parent, json_mode=json_mode, backoff_s=backoff, **metadata,
                 )
