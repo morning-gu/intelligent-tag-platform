@@ -25,12 +25,21 @@ Task 5 追加（MockLLM v5 腿输出，spec §3.5）：五段式 prompt 识别�
 平契约 mock 全量打分；分数哈希键 scorer_rel|… / scorer_evi|{leg}|…
 钉住（腿判别经 goal 节 modality_name 词表）、无场景行钳 2、mock 输出
 过 parse_unified_output 尺子（require_scene_ref）与 v4 路径零改动。
+
+Task 6 追加（relevance 腿 score_relevance，spec §4.2/§4.3）：全候选
+按 relevance_batch 切批（尾批不足照常、空候选不调用）；五段式 prompt
+五槽组装（format 槽空参 .format() 反转义的承重约定 + 纯文本消息）；
+v7 双次尝试（attempt 2 = prompt + SCORER_RETRY_HINT、传输失败
+RuntimeError、两败 LLMParseError）；trace note_batch(dir_id="relevance")
++ resolve(tag_id, "scored") 中间态；返回候选序汇总（与模型输出序无关）。
 """
 
 import base64
+import json
 
 import pytest
 
+from tagplatform.capabilities.llm.client import LLMResponse
 from tagplatform.schemas import ContentJSON
 from tagplatform.schemas.content import (
     AssetInfo, AudioEvent, Character, ContentBody, Dialogue, DialogueEmotion,
@@ -38,9 +47,12 @@ from tagplatform.schemas.content import (
 from tagplatform.services.generation import GenerationPolicy, GenerationSpec
 from tagplatform.services.generation.closed.parse import (
     LLMParseError, parse_unified_output)
+from tagplatform.services.generation.closed.recall import RecallCandidate
 from tagplatform.services.generation.closed.run_config import ClosedRunConfig
 from tagplatform.services.generation.closed.scorer import (
-    desc_material, dialogue_material, relevance_material, visual_frame_parts)
+    _batch_splits, desc_material, dialogue_material, relevance_material,
+    score_relevance, visual_frame_parts)
+from tagplatform.services.generation.trace import ProduceTrace, TraceCandidate
 
 def _ok(content, ids, **kw):
     return parse_unified_output(content, ids, **kw)
@@ -148,12 +160,12 @@ def _content() -> ContentJSON:
     )
 
 
-def _spec(input_modalities=None, asset_dir=None) -> GenerationSpec:
-    """材料函数测试 spec：_content() 双场景 + 可选输入档位/资产目录。"""
+def _spec(input_modalities=None, asset_dir=None, library=None) -> GenerationSpec:
+    """材料函数测试 spec：_content() 双场景 + 可选输入档位/资产目录/标签库。"""
     return GenerationSpec(
         task_id="t", asset_id="a1", content=_content(),
         policy=GenerationPolicy(), prompt_text="", run_id="r",
-        library=None, asset_dir=asset_dir,
+        library=library, asset_dir=asset_dir,
         input_modalities=input_modalities)
 
 
@@ -481,3 +493,178 @@ def test_mock_v4_untouched():
         [{"role": "user", "content": prompt}], run_id)
     items = json.loads(resp.content)["tags"]
     assert items and set(items[0]) == {"tag_id", "applicability", "strengths"}
+
+
+# ---- Task 6: relevance 腿 score_relevance ----
+
+def _mock_llm():
+    from tagplatform.capabilities.llm.mock import MockLLMClient
+    return MockLLMClient()
+
+
+def _candidates(n):
+    """n 条召回候选（RecallCandidate 真实形状——producer 同款对象）。
+
+    tag_id 自 101 起；dir_id 在 d1/d2 间交替，钉住「本批按 dir 聚合」的
+    多目录块路径（_group 批次内跨目录）。
+    """
+    return [RecallCandidate(
+        tag_id=str(101 + i), tag_name=f"标签{i}", tag_type="情绪",
+        description=f"标签 {i} 的描述", dir_id="d1" if i % 2 == 0 else "d2",
+        scope="content", score=0.42, aliases=(f"别名{i}",))
+        for i in range(n)]
+
+
+def _cfg():
+    """v5 臂缺省配置（relevance_batch=25；score_relevance 不读 cfg.scorer）。"""
+    return ClosedRunConfig(scorer="v5")
+
+
+def _full_body():
+    """全量合规输出（tag 序故意倒排——钉住返回候选序与模型输出序无关）。"""
+    return json.dumps({"tags": [
+        {"tag_id": "102", "score": 2, "reason": "弱关联"},
+        {"tag_id": "101", "score": 4, "reason": "scene_001 争执展现冲突"}]},
+        ensure_ascii=False)
+
+
+def _drop_one_body():
+    """缺 102 的输出（完整性违规 → 首败重试的触发器）。"""
+    return json.dumps({"tags": [
+        {"tag_id": "101", "score": 4, "reason": "scene_001 争执展现冲突"}]},
+        ensure_ascii=False)
+
+
+def _bad_body():
+    return "不是 JSON 的坏输出"
+
+
+class _FlakyLLM:
+    """脚本化 LLM 桩：按序吐出预定响应，记录每次收到的请求。
+
+    bodies 每项为 str（成功响应的 content）或 None（传输失败——
+    LLMResponse(ok=False)，模拟端点断连/退避耗尽后的 client 层返回）。
+    """
+
+    def __init__(self, bodies):
+        self._bodies = list(bodies)
+        self.requests = []
+
+    def complete(self, messages, run_id):
+        self.requests.append(messages)
+        body = self._bodies.pop(0)
+        if body is None:
+            return LLMResponse(content="", usage={},
+                               raw={"error": "mock 传输失败"}, ok=False)
+        return LLMResponse(content=body, usage={}, raw={}, ok=True)
+
+
+def test_score_relevance_covers_all_candidates():
+    verdicts = score_relevance(_mock_llm(), _spec(), _candidates(3), _cfg(), None)
+    assert {v["tag_id"] for v in verdicts} == {"101", "102", "103"}
+
+
+def test_score_relevance_retry_on_missing_tag():
+    # stub llm：第一次返回缺 102，第二次全量 → 成功且 parse_retried 记录
+    stub = _FlakyLLM([_drop_one_body(), _full_body()])
+    tr = ProduceTrace()
+    verdicts = score_relevance(stub, _spec(), _candidates(2), _cfg(), tr)
+    assert len(verdicts) == 2 and tr.snapshot()["batches"][0]["parse_retried"]
+    # 候选序（_full_body 故意倒排 102 在前——汇总序仍随候选序）
+    assert [v["tag_id"] for v in verdicts] == ["101", "102"]
+
+
+def test_score_relevance_loud_failure():
+    stub = _FlakyLLM([_bad_body(), _bad_body()])
+    with pytest.raises(LLMParseError):
+        score_relevance(stub, _spec(), _candidates(2), _cfg(), None)
+
+
+def test_small_pool_single_batch():  # Review Focus 5
+    assert len(_batch_splits(_candidates(3), batch=25)) == 1
+
+
+def test_score_relevance_prompt_contract():
+    """prompt 组装契约（T2 承重约定）：五段式模板五槽注入——goal/stand
+    直取常量；tags 槽 = 本批按 dir 聚合的多目录块（目录名查 spec.library）；
+    input 槽 = relevance_material；format 槽先空参 .format() 反转义（
+    直接代入会把 {{}} 双写花括号漏进最终 prompt）。消息纯文本单条
+    user（relevance 腿无帧，拍板 2/3）。"""
+    from tagplatform.capabilities.prompts.templates import (
+        SCORER_FORMAT_SCENE_REF, SCORER_GOAL_RELEVANCE_CONTENT,
+        SCORER_STAND_RELEVANCE)
+    from tagplatform.services.tags.library import Directory, TagLibrary
+    stub = _FlakyLLM([_full_body()])
+    spec = _spec(library=TagLibrary(
+        [Directory("d1", "情绪-积极", description="正面情绪标签"),
+         Directory("d2", "情绪-消极")], []))
+    score_relevance(stub, spec, _candidates(2), _cfg(), None)
+    assert len(stub.requests) == 1
+    messages = stub.requests[0]
+    assert [m["role"] for m in messages] == ["user"]
+    text = messages[0]["content"]
+    assert isinstance(text, str)  # 纯文本（无帧 parts）
+    assert text.startswith(f"# 目标\n{SCORER_GOAL_RELEVANCE_CONTENT}")
+    assert f"# 评分标准\n{SCORER_STAND_RELEVANCE}" in text
+    assert SCORER_FORMAT_SCENE_REF.format() in text  # format 槽已反转义
+    assert "{{" not in text  # 双写花括号不得漏进最终 prompt
+    assert "目录：情绪-积极" in text and "目录：情绪-消极" in text
+    assert "- tag_id：101 标签名称：标签0" in text
+    assert "- tag_id：102 标签名称：标签1" in text
+
+
+def test_score_relevance_retry_hint_appended():
+    """v7 重试语义：第 2 次尝试的 prompt = 原 prompt + SCORER_RETRY_HINT
+    原文拼接（hint 以 \\n\\n 起头——CLOSED_RETRY_HINT 同款）。"""
+    from tagplatform.capabilities.prompts.templates import SCORER_RETRY_HINT
+    stub = _FlakyLLM([_drop_one_body(), _full_body()])
+    score_relevance(stub, _spec(), _candidates(2), _cfg(), None)
+    assert len(stub.requests) == 2
+    assert (stub.requests[1][0]["content"]
+            == stub.requests[0][0]["content"] + SCORER_RETRY_HINT)
+
+
+def test_score_relevance_splits_by_relevance_batch():
+    """批切与 trace 批次上报：relevance_batch 连续切片（尾批不足照常）、
+    note_batch 记 dir_id="relevance" + 批序 0..S-1 + n；汇总按候选序。"""
+    cfg = ClosedRunConfig(scorer="v5", relevance_batch=2)
+    tr = ProduceTrace()
+    verdicts = score_relevance(_mock_llm(), _spec(), _candidates(3), cfg, tr)
+    assert [v["tag_id"] for v in verdicts] == ["101", "102", "103"]
+    batches = tr.snapshot()["batches"]
+    assert [(b["batch"], b["n"], b["dir_id"]) for b in batches] == [
+        (0, 2, "relevance"), (1, 1, "relevance")]
+
+
+def test_score_relevance_empty_candidates_no_call():
+    """空候选不调用（无空批、无 LLM 请求、无 trace 批次行）。"""
+    stub = _FlakyLLM([])
+    tr = ProduceTrace()
+    assert score_relevance(stub, _spec(), [], _cfg(), tr) == []
+    assert stub.requests == []
+    assert tr.snapshot()["batches"] == []
+
+
+def test_score_relevance_transmission_failure_loud():
+    """传输失败不在本层重试（client 层已退避）：RuntimeError 带腿语境。"""
+    stub = _FlakyLLM([None])
+    with pytest.raises(RuntimeError, match="relevance"):
+        score_relevance(stub, _spec(), _candidates(2), _cfg(), None)
+    assert len(stub.requests) == 1  # 传输失败不消耗解析重试次数
+
+
+def test_score_relevance_trace_scored_intermediate():
+    """trace 契约：rel 分数经 resolve(tag_id, "scored", applicability=score)
+    预填中间态（终局 kept/m_cap/gate 由 Task 8 选择阶段覆盖回填）。"""
+    tr = ProduceTrace()
+    tr.add_candidates([
+        TraceCandidate(tag_id="101", tag_name="标签0", dir_id="d1",
+                       recall=0.42, batch=0),
+        TraceCandidate(tag_id="102", tag_name="标签1", dir_id="d2",
+                       recall=0.42, batch=0)])
+    verdicts = score_relevance(_mock_llm(), _spec(), _candidates(2), _cfg(), tr)
+    rows = {c["tag_id"]: c for c in tr.snapshot()["candidates"]}
+    assert {r["outcome"] for r in rows.values()} == {"scored"}
+    scores = {v["tag_id"]: v["score"] for v in verdicts}
+    assert rows["101"]["applicability"] == scores["101"]
+    assert rows["102"]["applicability"] == scores["102"]

@@ -26,8 +26,9 @@ scope×评分类型×模态裁剪表渲染各腿 prompt 的 input 槽——
 
 材料函数为纯函数：只读 GenerationSpec 与磁盘帧目录（visual），无 LLM
 调用、无 DB 交互、无配置读取。prompt 组装（五段式模板 + 多目录候选块）
-与调用/重试编排属 Task 6/7（score_relevance / score_evidence），本文件
-不含。
+与调用/重试编排：relevance 腿（Task 6，`score_relevance`——全候选按
+cfg.relevance_batch 切批、v7 双次尝试、trace 上报）落在本文件；证据腿
+`score_evidence` 属 Task 7。
 
 分层红线：本模块不得 import fastapi（设计文档 §9.4）。
 """
@@ -36,14 +37,26 @@ from __future__ import annotations
 
 import logging
 
+from tagplatform.capabilities.prompts.templates import (
+    SCORER_FORMAT_SCENE_REF,
+    SCORER_GOAL_RELEVANCE_CONTENT,
+    SCORER_RETRY_HINT,
+    SCORER_STAND_RELEVANCE,
+    SCORER_TEMPLATE_TEXT,
+)
 from tagplatform.schemas import ContentJSON
 from tagplatform.services.content.frames import read_scene_frames
 from tagplatform.services.generation.assemble import (
     _modalities_or_full, _render_cast_line, _render_content_text)
 from tagplatform.services.generation.base import GenerationSpec
+from tagplatform.services.generation.closed.parse import (
+    LLMParseError, parse_unified_output)
 from tagplatform.services.generation.closed.run_config import ClosedRunConfig
+from tagplatform.services.generation.closed.tag_block import (
+    render_multi_dir_candidate_block)
 from tagplatform.services.generation.open.mtg.prompts import (
     encode_image, keyframe_parts)
+from tagplatform.services.generation.trace import ProduceTrace
 
 logger = logging.getLogger(__name__)
 
@@ -192,3 +205,141 @@ def visual_frame_parts(spec: GenerationSpec,
             "（帧预算 %d，%s）", found_scenes, len(parts) // 2, budget,
             "头/中/尾" if budget < 0 else "每场景中帧")
     return parts
+
+
+# ---- Task 6: relevance 腿（内容级相关性，拍板 §0-3 单次调用跨目录） ----
+
+def _batch_splits(items: list, batch: int) -> list[list]:
+    """按 batch 连续切片：候选序保持、尾批不足照常、不产空批。
+
+    batch 钳 ≥1（与 producer 对 closed_batch_size 的 max(1, …) 同款——
+    relevance_batch 经评测 partial 直传，无 settings 校验兜底，钳制收口
+    在切批点）；items 为空 → []（空候选不建批、不调 LLM）。
+    """
+    size = max(1, batch)
+    return [items[start:start + size]
+            for start in range(0, len(items), size)]
+
+
+def _group_batch_dirs(spec: GenerationSpec,
+                      batch: list) -> list[tuple[str, str, list]]:
+    """本批候选按 dir_id 聚合成 render_multi_dir_candidate_block 的 dirs。
+
+    目录名/描述查 spec.library（候选来源库，Task 8 的 v5 臂传召回候选、
+    库恒在）；库缺席或目录缺失回退「未分类」+ 空描述——producer 渲染
+    单目录块的同款回退。dict 插入序 = 本批候选序（聚合保持相对序）。
+    """
+    library = spec.library
+    grouped: dict[str, list] = {}
+    for candidate in batch:
+        grouped.setdefault(candidate.dir_id, []).append(candidate)
+    dirs: list[tuple[str, str, list]] = []
+    for dir_id, members in grouped.items():
+        directory = (library.directory(dir_id)
+                     if library is not None else None)
+        dirs.append((
+            directory.dir_name if directory else "未分类",
+            directory.description if directory else "",
+            [(c.tag_id, c.tag_name, c.description, c.aliases)
+             for c in members],
+        ))
+    return dirs
+
+
+def score_relevance(llm, spec: GenerationSpec, candidates: list,
+                    cfg: ClosedRunConfig,
+                    trace: ProduceTrace | None) -> list[dict]:
+    """relevance 腿（内容级相关性）：全候选分批打分，返回平契约判定。
+
+    流程（docs/2026-12-14-closed-scorer-refactor-design.md §3.3/§4.2，
+    2026-12-15 拍板 §0-3）：候选按 cfg.relevance_batch 连续切批（尾批
+    不足照常；空候选不调用 LLM，直接返回 []）；每批 prompt =
+    SCORER_TEMPLATE_TEXT 五槽注入——goal/stand 直取模板常量（自身无
+    花括号）、tags 槽走 render_multi_dir_candidate_block（本批按 dir_id
+    聚合，目录名查 spec.library）、input 槽 relevance_material(spec)
+    （台词随 input_modalities 档位，拍板 4）、format 槽 **必须**
+    SCORER_FORMAT_SCENE_REF.format() 空参反转义（T2 实测：str.format 的
+    替换值不再重扫，直接代入会把 {{}} 双写花括号漏进最终 prompt）。
+    消息纯文本 [{"role": "user", "content": text}]——relevance 腿无帧
+    （拍板 2/3 语义）。
+
+    调用+解析 2 次尝试（v7 语义，producer 同款）：解析失败记 warning
+    后以 prompt + SCORER_RETRY_HINT 原文拼接重调本批一次（hint 以
+    \\n\\n 起头），仍失败抛 LLMParseError（带批语境与末次原始输出前
+    400 字）；传输失败（resp.ok False）不在本层重试（client 层已有
+    退避），RuntimeError 带腿语境透出。解析走 parse_unified_output(
+    require_scene_ref=True)——内容级：score>=3 的 reason 须引 scene_id。
+
+    trace 非空时：每批解析成功后 note_batch(dir_id="relevance", batch=
+    批序, n=len(batch), parse_retried, raw=resp.content)（批序 = 切批序
+    0..S-1；raw 只存最终成功那份）；每候选 resolve(tag_id, "scored",
+    applicability=score) 预填中间态——终局 outcome（kept/m_cap/gate）
+    由 Task 8 选择阶段覆盖回填（resolve 末次为准）。
+
+    返回全批汇总 [{tag_id, score, reason}]——**候选序**（批内按本批
+    候选序重排，与模型输出序无关；完整性校验保证批内 tag_id 恰好覆盖，
+    重排无缺漏）。
+    """
+    if not candidates:
+        return []
+    material = relevance_material(spec)
+    batches = _batch_splits(candidates, cfg.relevance_batch)
+    verdicts: list[dict] = []
+    for batch_no, batch in enumerate(batches):
+        prompt = SCORER_TEMPLATE_TEXT.format(
+            goal=SCORER_GOAL_RELEVANCE_CONTENT,
+            stand=SCORER_STAND_RELEVANCE,
+            tags=render_multi_dir_candidate_block(
+                _group_batch_dirs(spec, batch)),
+            input=material,
+            format=SCORER_FORMAT_SCENE_REF.format())
+        # 单批调用与解析重试（v7，producer 同款）：attempt 2 的 prompt =
+        # 原 prompt + SCORER_RETRY_HINT；传输失败带腿语境直接抛错（client
+        # 层已退避，此处不重试）。
+        parsed: list[dict] | None = None
+        parse_error: Exception | None = None
+        last_raw = ""
+        for attempt in range(2):
+            text = prompt if attempt == 0 else prompt + SCORER_RETRY_HINT
+            request = [{"role": "user", "content": text}]
+            resp = llm.complete(request, spec.run_id)
+            if not resp.ok:
+                raise RuntimeError(
+                    f"LLM 调用失败（relevance 腿第 {batch_no} 批）: "
+                    f"{resp.raw.get('error')}")
+            try:
+                parsed = parse_unified_output(
+                    resp.content, [c.tag_id for c in batch],
+                    require_scene_ref=True)
+                break
+            except LLMParseError as exc:
+                parse_error = exc
+                last_raw = resp.content or ""
+                logger.warning(
+                    "relevance 腿第 %d 批第 %d 次输出解析失败：%s；原始输出"
+                    "前 400 字：%r", batch_no, attempt + 1, exc,
+                    last_raw[:400])
+        if parsed is None:
+            raise LLMParseError(
+                f"relevance 腿第 {batch_no} 批重试后仍解析失败: "
+                f"{parse_error}；最后一次原始输出前 400 字："
+                f"{last_raw[:400]!r}")
+        if trace is not None:
+            # attempt = 成功那次的下标（紧随解析成功 break）——parse_retried
+            # = 首败重调过；raw 只存最终成功那份（首败原文仅存于 warning 日志）
+            trace.note_batch(dir_id="relevance", batch=batch_no,
+                             n=len(batch), parse_retried=attempt == 1,
+                             raw=resp.content)
+        by_id = {item["tag_id"]: item for item in parsed}
+        for candidate in batch:
+            item = by_id[candidate.tag_id]
+            verdicts.append({"tag_id": item["tag_id"],
+                             "score": item["score"],
+                             "reason": item["reason"]})
+            if trace is not None:
+                trace.resolve(candidate.tag_id, "scored",
+                              applicability=item["score"])
+    logger.info("scorer relevance 腿完成：%d 个候选分 %d 批"
+                "（relevance_batch=%d）", len(candidates), len(batches),
+                cfg.relevance_batch)
+    return verdicts
