@@ -17,7 +17,8 @@ scope×评分类型×模态裁剪表渲染各腿 prompt 的 input 槽——
 - `desc_material`：场景描述腿材料——标题+摘要+人物行+逐场景行+氛围/
   地点缩进行（无台词/人物情绪/音乐/声音，仅描述模态材料）；
 - `dialogue_material`：场景台词腿材料——标题+摘要+人物行+逐场景行+
-  台词缩进行（tone 空则省括号）；
+  台词缩进行（tone 空则省括号；每场景台词行上限
+  `_MAX_DIALOGUE_LINES`，与 plot_dialogue 消融臂材料口径一致）；
 - `visual_frame_parts`：场景视觉腿的帧消息 parts——帧预算同 producer
   v11 语义（>0 时长降序前 N 中帧 / 0 空 / 负头中尾三帧），实现独立于
   producer._resolve_frame_parts（producer 的 v5 臂 Task 8 反向 import
@@ -27,8 +28,10 @@ scope×评分类型×模态裁剪表渲染各腿 prompt 的 input 槽——
 材料函数为纯函数：只读 GenerationSpec 与磁盘帧目录（visual），无 LLM
 调用、无 DB 交互、无配置读取。prompt 组装（五段式模板 + 多目录候选块）
 与调用/重试编排：relevance 腿（Task 6，`score_relevance`——全候选按
-cfg.relevance_batch 切批、v7 双次尝试、trace 上报）落在本文件；证据腿
-`score_evidence` 属 Task 7。
+cfg.relevance_batch 切批、v7 双次尝试、trace 上报）与证据腿（Task 7，
+`score_evidence`——过门判定按腿独立打分）落在本文件；`extract_evidence`
+（reason 正则提证，拍板 §0-7）与 `fuse_sevi`（启用腿归一融合，拍板 3）
+是 Task 8 选择阶段消费的纯后处理。
 
 分层红线：本模块不得 import fastapi（设计文档 §9.4）。
 """
@@ -39,18 +42,21 @@ import logging
 
 from tagplatform.capabilities.prompts.templates import (
     SCORER_FORMAT_SCENE_REF,
+    SCORER_GOAL_EVIDENCE_CONTENT,
     SCORER_GOAL_RELEVANCE_CONTENT,
     SCORER_RETRY_HINT,
+    SCORER_STAND_EVIDENCE,
     SCORER_STAND_RELEVANCE,
     SCORER_TEMPLATE_TEXT,
 )
 from tagplatform.schemas import ContentJSON
 from tagplatform.services.content.frames import read_scene_frames
 from tagplatform.services.generation.assemble import (
-    _modalities_or_full, _render_cast_line, _render_content_text)
-from tagplatform.services.generation.base import GenerationSpec
+    _MAX_DIALOGUE_LINES, _modalities_or_full, _render_cast_line,
+    _render_content_text)
+from tagplatform.services.generation.base import Evidence, GenerationSpec
 from tagplatform.services.generation.closed.parse import (
-    LLMParseError, parse_unified_output)
+    LLMParseError, _SCENE_REF_RE, parse_unified_output)
 from tagplatform.services.generation.closed.run_config import ClosedRunConfig
 from tagplatform.services.generation.closed.tag_block import (
     render_multi_dir_candidate_block)
@@ -124,12 +130,14 @@ def dialogue_material(spec: GenerationSpec) -> str:
     台词行 `{speaker}（{tone}）：{text}`（tone 空则省括号，assemble
     同款格式），逐场景排布保留场景行作归属锚（reason 引用 scene_id 的
     前提）；场景行/氛围/音乐均不混入（台词模态的独立性，spec §1 评分
-    互相影响的拆解）。
+    互相影响的拆解）。每场景台词行上限 `_MAX_DIALOGUE_LINES`（=3，
+    镜像 assemble._render_scene_details 的同款切片——与 plot_dialogue
+    消融臂的材料口径对齐 + token 纪律，长对白戏不刷爆证据腿 prompt）。
     """
     lines = _material_header(spec.content)
     for scene in spec.content.content.scenes:
         lines.append(_scene_row(scene))
-        for dialogue in scene.dialogues:
+        for dialogue in scene.dialogues[:_MAX_DIALOGUE_LINES]:
             tone = ""
             if dialogue.emotion and dialogue.emotion.text_emotion:
                 tone = f"（{dialogue.emotion.text_emotion}）"
@@ -343,3 +351,207 @@ def score_relevance(llm, spec: GenerationSpec, candidates: list,
                 "（relevance_batch=%d）", len(candidates), len(batches),
                 cfg.relevance_batch)
     return verdicts
+
+
+# ---- Task 7: 证据腿（场景描述/台词/视觉）+ Evidence 提取 + Sevi 融合 ----
+
+# 腿名 → goal 槽 modality_name 词表（SCORER_GOAL_EVIDENCE_CONTENT 的
+# 合法占位符注入；也是 MockLLM 证据腿判别的词表——mock.py
+# _SCORER_MODALITY_LEGS 同源逐字对齐，改一处须同步另一处）。
+_EVIDENCE_LEGS: dict[str, str] = {"desc": "场景描述", "dialogue": "场景台词",
+                                  "visual": "场景视觉"}
+
+
+def _verdict_tag_dirs(spec: GenerationSpec,
+                      batch: list[dict]) -> list[tuple[str, str, list]]:
+    """本批过门判定按目录聚合为 render_multi_dir_candidate_block 的 dirs。
+
+    过门判定 dict 只携带 tag_id（relevance 腿的平契约 verdict，score/
+    reason 本腿不消费）——tag_name/描述/别名与目录头全部查 spec.library
+    （`tag(tag_id)` → TagDef → `directory(dir_id)`，与 _group_batch_dirs
+    同一库机制；召回候选本就由 TagDef 逐字段构造，库是两条腿共同的
+    事实源，Task 8 调用点因此零额外拼装）。回退：库缺席或标签不在库
+    → 目录「未分类」+ 空描述、标签名回退 tag_id（候选行不塌——
+    tag_id 行格式是模型/MockLLM 的解析契约）；已知标签但目录不在库
+    → 同款「未分类」回退（_group_batch_dirs 对未知 dir_id 的行为）。
+    dict 插入序 = 本批判定序（聚合保持相对序）。
+    """
+    library = spec.library
+    grouped: dict[str | None, list] = {}
+    for verdict in batch:
+        tag_id = verdict["tag_id"]
+        tagdef = library.tag(tag_id) if library is not None else None
+        grouped.setdefault(tagdef.dir_id if tagdef else None,
+                           []).append((tag_id, tagdef))
+    dirs: list[tuple[str, str, list]] = []
+    for dir_id, members in grouped.items():
+        directory = (library.directory(dir_id)
+                     if library is not None and dir_id is not None else None)
+        dirs.append((
+            directory.dir_name if directory else "未分类",
+            directory.description if directory else "",
+            [(tag_id, tagdef.tag_name if tagdef else tag_id,
+              tagdef.description if tagdef else "",
+              tagdef.aliases if tagdef else ())
+             for tag_id, tagdef in members],
+        ))
+    return dirs
+
+
+def score_evidence(llm, spec: GenerationSpec, tags: list[dict], leg: str,
+                    cfg: ClosedRunConfig,
+                    trace: ProduceTrace | None) -> list[dict]:
+    """证据腿（证据充分性）：过门判定的 tag_id 集按腿独立打分。
+
+    流程（docs/2026-12-14-closed-scorer-refactor-design.md §3.3/§4.2，
+    2026-12-15 拍板 §0-2/§0-3）：`tags` 为 relevance 过门判定
+    `[{tag_id, score(未用), reason(未用)}, ...]`——本腿只评其 tag_id 集；
+    按 cfg.relevance_batch 连续切批（与 relevance 腿同参数同口径）；每批
+    prompt = SCORER_TEMPLATE_TEXT 五槽——goal =
+    `SCORER_GOAL_EVIDENCE_CONTENT.format(modality_name=腿名)`（该 format
+    调用同时完成占位符注入）、stand = SCORER_STAND_EVIDENCE、tags 槽
+    `render_multi_dir_candidate_block`（目录/标签信息查 spec.library，
+    见 _verdict_tag_dirs）、input 槽按腿取材料（desc/dialogue 腿纯文本；
+    visual 腿 text part = desc_material——场景行给模型 scene_id 供 reason
+    引用（require_scene_ref=True 的前置）也给 mock 出分锚点，T5 handoff
+    落点）、format 槽 `SCORER_FORMAT_SCENE_REF.format()` 空参反转义
+    （T2 承重约定）。
+
+    消息形状：desc/dialogue 腿 `[{"role": "user", "content": text}]`；
+    visual 腿有帧时多模态 parts（text part 在前、`visual_frame_parts`
+    帧跟后，重试提示拼在同一 text part——镜像 producer v8 形状），无帧
+    退化纯文本。调用+解析 2 次尝试、传输失败 RuntimeError 带腿语境、
+    双败 LLMParseError——均同 score_relevance（v7 语义）。
+
+    trace 非空时仅 `note_batch(dir_id=f"evi_{leg}", ...)`：证据腿**不**
+    resolve（"scored" 中间态是 relevance 腿专属；evidence 分数走
+    llm_raw/produced evidence_scores，不经 trace 候选行——resolve 末次
+    为准语义下越权回填会覆盖 relevance 的 applicability 预填）。
+
+    返回全批汇总 [{tag_id, score, reason}]——**判定序**（批内按本批
+    输入序重排，与模型输出序无关；完整性校验保证批内 tag_id 恰好覆盖）。
+    """
+    if leg not in _EVIDENCE_LEGS:
+        raise ValueError(
+            f"未知证据腿名: {leg!r}（合法腿: {sorted(_EVIDENCE_LEGS)}——"
+            "腿名是 wiring 常量，笔误在此响亮暴露而非静默落错材料）")
+    if not tags:
+        return []
+    # 腿级材料与帧一次定格（批间不变——帧选片只看内容时长，与标签批无关）
+    text = (dialogue_material(spec) if leg == "dialogue"
+            else desc_material(spec))  # desc/visual 共用描述材料
+    frame_parts = visual_frame_parts(spec, cfg) if leg == "visual" else []
+    goal = SCORER_GOAL_EVIDENCE_CONTENT.format(
+        modality_name=_EVIDENCE_LEGS[leg])
+    batches = _batch_splits(tags, cfg.relevance_batch)
+    verdicts: list[dict] = []
+    for batch_no, batch in enumerate(batches):
+        prompt = SCORER_TEMPLATE_TEXT.format(
+            goal=goal,
+            stand=SCORER_STAND_EVIDENCE,
+            tags=render_multi_dir_candidate_block(
+                _verdict_tag_dirs(spec, batch)),
+            input=text,
+            format=SCORER_FORMAT_SCENE_REF.format())
+        # 单批调用与解析重试（v7，score_relevance 同款）：attempt 2 的
+        # prompt = 原 prompt + SCORER_RETRY_HINT（多模态时提示与全文同在
+        # 一个 text part，帧 parts 跟后）；传输失败带腿语境直接抛错。
+        parsed: list[dict] | None = None
+        parse_error: Exception | None = None
+        last_raw = ""
+        for attempt in range(2):
+            full_text = prompt if attempt == 0 else prompt + SCORER_RETRY_HINT
+            request = ([{"role": "user", "content": full_text}]
+                       if not frame_parts else
+                       [{"role": "user", "content": [
+                           {"type": "text", "text": full_text},
+                           *frame_parts,
+                       ]}])
+            resp = llm.complete(request, spec.run_id)
+            if not resp.ok:
+                raise RuntimeError(
+                    f"LLM 调用失败（证据 {leg} 腿第 {batch_no} 批）: "
+                    f"{resp.raw.get('error')}")
+            try:
+                parsed = parse_unified_output(
+                    resp.content, [item["tag_id"] for item in batch],
+                    require_scene_ref=True)
+                break
+            except LLMParseError as exc:
+                parse_error = exc
+                last_raw = resp.content or ""
+                logger.warning(
+                    "证据 %s 腿第 %d 批第 %d 次输出解析失败：%s；原始输出"
+                    "前 400 字：%r", leg, batch_no, attempt + 1, exc,
+                    last_raw[:400])
+        if parsed is None:
+            raise LLMParseError(
+                f"证据 {leg} 腿第 {batch_no} 批重试后仍解析失败: "
+                f"{parse_error}；最后一次原始输出前 400 字："
+                f"{last_raw[:400]!r}")
+        if trace is not None:
+            # 证据腿只记批次（raw=最终成功那份）；不 resolve——见 docstring
+            trace.note_batch(dir_id=f"evi_{leg}", batch=batch_no,
+                             n=len(batch), parse_retried=attempt == 1,
+                             raw=resp.content)
+        by_id = {item["tag_id"]: item for item in parsed}
+        for verdict in batch:
+            item = by_id[verdict["tag_id"]]
+            verdicts.append({"tag_id": item["tag_id"],
+                             "score": item["score"],
+                             "reason": item["reason"]})
+    logger.info("scorer 证据 %s 腿完成：%d 个过门标签分 %d 批"
+                "（relevance_batch=%d）", leg, len(tags), len(batches),
+                cfg.relevance_batch)
+    return verdicts
+
+
+def extract_evidence(reason: str,
+                     scenes_by_id: dict[str, object]) -> list[Evidence]:
+    """reason → Evidence 列表（拍板 §0-7：证据从 reason 正则提取）。
+
+    `_SCENE_REF_RE.findall(reason)`（与解析端 require_scene_ref 同一把
+    尺子——校验放行的 reason 提取端必然提得出证据，两端不会一宽一严）
+    去重保序（首次出现序）；已知 scene_id → `Evidence(scene_id,
+    start_ms, end_ms, description=reason)`（description 存整句理由，
+    与 producer 从 v4 evidences map 展平的口径同为「证据文字」槽位）；
+    未知 scene_id → warning + 跳过（spec D1 的未知场景键语义保留）；
+    无引用 → []（弱分判定的常态，空证据列表合法）。
+    """
+    evidences: list[Evidence] = []
+    seen: set[str] = set()
+    for scene_id in _SCENE_REF_RE.findall(reason):
+        if scene_id in seen:
+            continue
+        seen.add(scene_id)
+        scene = scenes_by_id.get(scene_id)
+        if scene is None:
+            logger.warning("标签证据引用未知场景 %s，跳过该条（reason：%r）",
+                           scene_id, reason)
+            continue
+        evidences.append(Evidence(
+            scene_id=scene_id,
+            start_ms=scene.time_range.start_ms,
+            end_ms=scene.time_range.end_ms,
+            description=reason))
+    return evidences
+
+
+def fuse_sevi(scores: dict[str, int],
+              weights: dict[str, float]) -> float:
+    """证据充分性融合分：启用腿归一后 Σ w·(score−1)/4（设计 §5.3）。
+
+    启用腿 = scores 中且 weights > 0 的腿——w=0 腿**不进融合也不进归一
+    分母**（拍板 3：w=0 → 不进调用也不进融合）；w>0 但 scores 缺席的腿
+    （未调用/无分）同样按剩余模态归一（设计 §5.3「权重按实际启用模态
+    归一」，场景级跳过无台词模态的同款语义）。归一分母恒为启用腿权和
+    （>0），无启用腿 → 0.0（Sevi 缺席不拖垮 Sf 的退化兜底）。分值映射
+    (score−1)/4 与 Srel 同款（1–5 → 0–1，legacy Sevi 的 s_x 同口径）。
+    """
+    enabled = {leg: weights[leg] for leg in scores
+               if weights.get(leg, 0.0) > 0.0}
+    if not enabled:
+        return 0.0
+    total = sum(enabled.values())
+    return sum(weight / total * (scores[leg] - 1) / 4.0
+               for leg, weight in enabled.items())
