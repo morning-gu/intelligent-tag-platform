@@ -43,9 +43,9 @@ class GenerationPolicy:
       与本字段解耦（v10 钉常量 30）；
     - `max_tags_per_dir`：单目录产出上限（0 = 不限），防止一个目录刷满队列
       （仅 open 的一、二阶段使用）；
-    - `search_provider`：联网搜索供应商（`bocha` | `baidu`，仅 websearch
-      使用）——由前端在联网搜索模式下选择，落 policy_json 留痕，重试同一
-      任务时沿用原供应商；
+    - `search_provider`：联网搜索供应商（`bocha` | `baidu` |
+      `wikipedia`，仅 websearch 使用）——由前端在联网搜索模式下选择，
+      落 policy_json 留痕，重试同一任务时沿用原供应商；
     - `web_memes_provider`：开放模式开启网络热梗搜索时指定的供应商
       （`qianfan` | `bocha`）；
     - 合批参数可随开放任务保存，旧任务留空时使用服务配置。

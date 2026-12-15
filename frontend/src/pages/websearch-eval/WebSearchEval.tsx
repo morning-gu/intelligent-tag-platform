@@ -90,7 +90,7 @@ interface WebSearchEvalFormValues {
   dataset: string
   movieMode: MovieSelection['mode']
   ids?: string[]
-  search_provider?: 'bocha' | 'baidu'
+  search_provider?: 'bocha' | 'baidu' | 'wikipedia'
   library_xlsx_path: string
 }
 
@@ -858,6 +858,7 @@ export default function WebSearchEval() {
                 options={[
                   { value: 'bocha', label: '博查' },
                   { value: 'baidu', label: '百度' },
+                  { value: 'wikipedia', label: '维基百科' },
                 ]}
               />
             </Form.Item>

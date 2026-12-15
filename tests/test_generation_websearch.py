@@ -727,12 +727,16 @@ def test_producer_audit_tracks_per_dir_structure(content_fixture):
     assert len(out) == 3
 
 
-def test_producer_passes_include_sites_to_search(content_fixture):
+def test_producer_passes_include_sites_to_search(content_fixture, monkeypatch):
     """v5 站点限定：settings.search_include_sites 透传到搜索工具。
 
     博查收 `include` 字符串（`|`/`,` 归一为 `|`）；默认空 = 不传该键
     （行为与未配置时一致）。
     """
+    # 钉住进程环境：conftest 之前任何 load_dotenv 可能把 .env 的
+    # TAGPLT_SEARCH_INCLUDE_SITES 合并进 os.environ，Settings(_env_file=None)
+    # 只禁 .env 文件、挡不住进程 env，"默认空"段就会被污染成偶发失败。
+    monkeypatch.delenv("TAGPLT_SEARCH_INCLUDE_SITES", raising=False)
     _seed_library()
     transport = _bocha_transport([_page(
         "示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")])

@@ -52,10 +52,11 @@ export const SEARCH_PROVIDER_LABELS: Record<string, string> = {
   baidu: '百度',
   qianfan: '百度',
   bocha: '博查',
+  wikipedia: '维基百科',
 }
 
 /** 联网搜索供应商下拉兜底（后端策略字段默认 bocha）。 */
-export const SEARCH_PROVIDER_FALLBACK = ['baidu', 'bocha']
+export const SEARCH_PROVIDER_FALLBACK = ['baidu', 'bocha', 'wikipedia']
 
 /** 开放模式网络热梗搜索引擎。 */
 export type WebMemesProvider = 'qianfan' | 'bocha'

@@ -275,7 +275,9 @@ v5 增加检索站点限定 `settings.search_include_sites`（博查 `include` /
         完整，含机构、届次/年度等可核验信息，如有）。
 3. 每目录一次检索 + 一次 LLM（v5 可选二跳追加）：首跳单检索词 =《片名》+
    目录名（目录描述只进 prompt 的目录说明节）；经统一搜索入口
-   `tools.search.build_web_search_tool` 分发到所选供应商（`bocha` | `baidu`），
+   `tools.search.build_web_search_tool` 分发到所选供应商（`bocha` | `baidu`
+   时为聚合工具：主供应商 + 维基百科双发、维基条目前置、ok 以主供应商
+   为准；`wikipedia` 纯维基直通），
    站点限定统一读 `settings.search_include_sites`（`|`/`,` 分隔多域，空 =
    不限定；博查索引无 baidu.com 系页面，限定百度域必然零命中）。
    首轮产出名称含届次/年份数字时触发二跳：按《片名》+ 奖项名 + 获奖名单
