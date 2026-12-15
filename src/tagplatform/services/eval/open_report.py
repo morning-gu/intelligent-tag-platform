@@ -2,7 +2,7 @@
 
 import csv
 import json
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import asdict
 from statistics import median
 
@@ -14,7 +14,7 @@ from .tag_quality import DIMENSIONS, dimension, quality_metrics, ratio
 
 OPEN_REPORT_SCHEMA_VERSION = 4
 SOURCES = dict(stage1="一阶段", stage2="二阶段", web_derived="衍生梗", web_generic="通用热梗")
-RATES = {
+LEGACY_RATES = {
     "merge_keep_rate": ("merged", "raw"),
     "judge_coverage": ("verdicts", "merged"),
     "judge_pass_rate": ("judge_passed", "merged"),
@@ -24,6 +24,14 @@ RATES = {
     "rank_keep_rate": ("rank_kept", "semantic_dedup_kept"),
     "dir_mount_rate": ("final", "rank_kept"),
     "final_keep_rate": ("final", "raw"),
+}
+RATES = {
+    **LEGACY_RATES,
+    "cluster_keep_rate": ("cluster_kept", "merged"),
+    "stage1_cluster_keep_rate": ("stage1_kept", "stage1_merged"),
+    "judge_coverage": ("verdicts", "cluster_kept"),
+    "judge_pass_rate": ("judge_passed", "cluster_kept"),
+    "semantic_dedup_keep_rate": ("semantic_dedup_kept", "judge_passed"),
 }
 
 
@@ -39,7 +47,9 @@ def _audit_summary(a):
     scores = list(a["judge"].get("verdicts", {}).values())
     passed = sum(v["score_pass"] is True for v in scores)
     stages = Counter(d["stage"] for d in a["dropped"])
-    clustered = passed - stages["clustering"]
+    before_judge = a.get("params", {}).get("cluster_before_judge", False)
+    submitted = set(a["judge"].get("input_ids", ()))
+    clustered = len(submitted) if before_judge else passed - stages["clustering"]
     final = len(a["accepted"])
     counts = dict(
         raw=raw,
@@ -47,11 +57,15 @@ def _audit_summary(a):
         verdicts=len(scores),
         judge_passed=passed,
         cluster_kept=clustered,
-        semantic_dedup_kept=clustered - stages["semantic_dedup"],
+        semantic_dedup_kept=(passed if before_judge else clustered) - stages["semantic_dedup"],
         rank_kept=final,
         final=final,
     )
+    if before_judge:
+        first = {c["candidate_id"] for c in a["candidates"] if c["source"] == "stage1"}
+        counts.update(stage1_merged=len(first), stage1_kept=len(first & submitted))
     return (
+        before_judge,
         counts,
         a["library"].get("bands", {}),
         Counter(d["why"] for d in a["dropped"]),
@@ -64,10 +78,12 @@ def summarize_open_judge(audits):
 
 
 def _combine(summaries):
-    counts, bands, drops = Counter(), Counter(), Counter()
+    # 旧任务只重试未完成影片时，两种顺序可能共存，不能共用一个漏斗。
+    by_order = defaultdict(Counter)
+    bands, drops = Counter(), Counter()
     verdicts = []
-    for funnel, matches, reasons, rows in summaries:
-        counts.update(funnel)
+    for order, funnel, matches, reasons, rows in summaries:
+        by_order[order].update(funnel)
         bands.update(matches)
         drops.update(reasons)
         verdicts.extend(rows)
@@ -80,12 +96,17 @@ def _combine(summaries):
             distribution=m.distribution,
             null=m.undetermined,
         )
-    funnel = (
-        dict(counts, **{k: ratio(counts[x], counts[y]) for k, (x, y) in RATES.items()})
-        if counts
-        else None
-    )
-    return dict(funnel=funnel, scores=scores, bands=dict(bands), dropped=dict(drops))
+    funnels = []
+    for before_judge, counts in sorted(by_order.items()):
+        rates = RATES if before_judge else LEGACY_RATES
+        funnel = dict(counts, cluster_before_judge=before_judge)
+        funnel.update({k: ratio(counts[x], counts[y]) for k, (x, y) in rates.items()})
+        funnels.append(funnel)
+    result = dict(funnel=funnels[0] if len(funnels) == 1 else None,
+                  scores=scores, bands=dict(bands), dropped=dict(drops))
+    if len(funnels) > 1:
+        result["funnels_by_order"] = funnels
+    return result
 
 
 def _summary(hits, new, failed=0):
@@ -262,23 +283,23 @@ def render_open_report_md(report):
             lines.append(
                 table_row(label, *m["distribution"], m["undetermined"], format_score(m["average"]))
             )
-    funnel = report["judge"]["funnel"]
-    if funnel:
-        lines.extend(["", "## 生产数量漏斗", ""])
-        for k, label in zip(
-            (
-                "raw",
-                "merged",
-                "verdicts",
-                "judge_passed",
-                "cluster_kept",
-                "semantic_dedup_kept",
-                "rank_kept",
-                "final",
-            ),
-            ("生成", "合并", "评分", "通过", "聚类后", "判重后", "配额后", "挂载"),
-        ):
+    judge = report["judge"]
+    for funnel in judge.get("funnels_by_order", [judge["funnel"]]):
+        if not funnel:
+            continue
+        order = "先聚类后评分" if funnel.get("cluster_before_judge") else "先评分后聚类"
+        lines.extend(["", f"## 生产数量漏斗（{order}）", ""])
+        stages = [("raw", "生成"), ("merged", "合并")]
+        if funnel.get("cluster_before_judge"):
+            stages.append(("cluster_kept", "聚类后送评"))
+        stages.extend([("verdicts", "评分"), ("judge_passed", "通过")])
+        if not funnel.get("cluster_before_judge"):
+            stages.append(("cluster_kept", "聚类后"))
+        stages.extend([("semantic_dedup_kept", "判重后"), ("rank_kept", "配额后"), ("final", "挂载")])
+        for k, label in stages:
             lines.append(f"- {label} {funnel[k]}")
+        if funnel.get("cluster_before_judge"):
+            lines.append(f"- 一阶段聚类保留 {funnel['stage1_kept']} / {funnel['stage1_merged']}")
     for m in report["movies"]:
         lines.extend(
             [

@@ -57,11 +57,9 @@ def hdbscan_cosine(vectors, target):
 
 
 def select_representatives(
-    rows, embedder, scene_count, directory_count, audit, dropped, clusterer=kmeans
+    first, samples, embedder, scene_count, directory_count, audit, dropped, clusterer=kmeans
 ):
-    first = [c for c in rows if c.source == "stage1"]
-    # stage1 已按场景、目录和原名去重。这里恢复生成频次，评分证据不参与展开。
-    samples = [(c, sid) for c in first for sid in c.scenes]
+    """samples 按逐场生成频次引用合并候选，仅在聚类时使用。"""
     cache = {}
     audit.update(
         algorithm=getattr(
@@ -72,10 +70,11 @@ def select_representatives(
         clusters=[],
     )
     if not samples:
-        return rows, cache
+        return [], cache
+    candidates = {c.candidate_id: c for c in first}
     embed_missing((c.tag for c in first), cache, embedder)
     target = min(len(samples), max(1, scene_count * directory_count // 3))
-    labels, costs, params = clusterer(np.stack([cache[c.tag] for c, _ in samples]), target)
+    labels, costs, params = clusterer(np.stack([cache[candidates[cid].tag] for cid in samples]), target)
     audit["parameters"] = params
     groups = {}
     for i, label in enumerate(labels):
@@ -84,13 +83,13 @@ def select_representatives(
     outcomes = {}
     for key, indexes in groups.items():
         scores = costs[indexes] if costs.ndim == 1 else costs[np.ix_(indexes, indexes)].mean(axis=1)
-        rep = samples[indexes[int(np.argmin(scores))]][0]
-        members = [samples[i][0].candidate_id for i in indexes]
+        rep = candidates[samples[indexes[int(np.argmin(scores))]]]
+        members = list(dict.fromkeys(samples[i] for i in indexes))
         audit["clusters"].append(
             dict(
                 representative=rep.candidate_id,
                 members=members,
-                scene_ids=[samples[i][1] for i in indexes],
+                size=len(indexes),
                 noise=key < 0,
             )
         )
@@ -118,4 +117,4 @@ def select_representatives(
                 else f"一阶段全片级挂载要求簇内至少 {_MIN_CONTENT_CLUSTER_SIZE} 个样本",
             )
         )
-    return [c for c in rows if c.source != "stage1" or c.candidate_id in kept], cache
+    return [c for c in first if c.candidate_id in kept], cache

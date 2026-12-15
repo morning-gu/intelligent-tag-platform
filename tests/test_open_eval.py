@@ -35,14 +35,20 @@ def test_snapshot_and_rereview(tmp_path, content_fixture):
         "level" not in r and r["target_type"] == "content" for r in snap["hits"] + snap["new_words"]
     )
     assert snap["new_words"][0]["judge_reference"]["level"] == "scene"
+    assert snap["new_words"][0]["cluster_size"] == 6
     path.unlink()
     child = service.rereview(rid)
     for run_dir in [run, root / child["run_id"]]:
         report = load(run_dir / "report.json")
         assert report["summary"]["pass_rate"] == 1
         assert report["summary"]["metrics"]["relevance"]["distribution"] == [0, 0, 0, 0, 2]
-        assert report["judge"]["funnel"]["final"] == 2
-        assert "1-5" in (run_dir / "report.md").read_text(encoding="utf8")
+        funnel = report["judge"]["funnel"]
+        assert funnel["cluster_before_judge"] and funnel["final"] == 2
+        assert funnel["stage1_cluster_keep_rate"] == 1 / 3
+        assert funnel["cluster_keep_rate"] == 0.5
+        assert funnel["judge_coverage"] == funnel["judge_pass_rate"] == 1
+        md = (run_dir / "report.md").read_text(encoding="utf8")
+        assert "1-5" in md and md.index("聚类后送评") < md.index("- 评分")
 
 
     # 异步重评在提交后即可查询，合法空数组只触发一次原批补评。
@@ -119,8 +125,9 @@ def test_open_eval_publishes_live_candidates_before_judge_finishes(tmp_path, con
         assert len(live["movies"]) == 1
         assert live["movies"][0]["stage"] == "judging"
         assert live["sample_accounting"]["ok"] == 0
-        assert live["judge"]["funnel"]["merged"] > 0
-        assert live["judge"]["funnel"]["verdicts"] == 0
+        funnel = live["judge"]["funnel"]
+        assert funnel["merged"] == 4 and funnel["cluster_kept"] == 2
+        assert funnel["verdicts"] == funnel["semantic_dedup_kept"] == 0
         # 生产生成运行中也可直接读到阶段检查点审计
         running_audits = _read_open_run_audit(run_dir, {"mode": "open", "status": "running"})
         assert running_audits is not None and running_audits[name]["stage"] == "judging"
@@ -137,6 +144,30 @@ def test_open_eval_publishes_live_candidates_before_judge_finishes(tmp_path, con
     assert final_report["sample_accounting"]["ok"] == 1
     assert final_report["movies"][0]["stage"] is None
     assert final_report["judge"]["funnel"]["final"] > 0
+
+
+def test_old_audit_keeps_post_judge_cluster_rates():
+    from tagplatform.services.eval.open_report import summarize_open_judge
+    from tagplatform.services.generation.open import OPEN_PIPELINE_VERSION
+
+    score = dict(score_pass=True, relevance=5, semantics=5, value=5)
+    audit = dict(
+        version=OPEN_PIPELINE_VERSION, stage1=dict(raw_items=5), stage2={}, web_search={},
+        candidates=[{}] * 5, judge=dict(verdicts={str(i): score for i in range(4)}),
+        dropped=[dict(stage="clustering", why="非簇代表")], accepted=[{}] * 3, library={},
+    )
+    funnel = summarize_open_judge([audit])["funnel"]
+    assert not funnel["cluster_before_judge"]
+    assert funnel["judge_coverage"] == funnel["judge_pass_rate"] == 4 / 5
+    assert funnel["cluster_kept"] == 3 and funnel["cluster_keep_rate"] == 3 / 4
+    assert funnel["semantic_dedup_keep_rate"] == 1
+    retry = dict(audit, params=dict(cluster_before_judge=True),
+                 candidates=[dict(candidate_id=str(i), source="stage1") for i in range(5)],
+                 judge=dict(audit["judge"], input_ids=["0", "1", "2", "3"]))
+    combined = summarize_open_judge([audit, retry])
+    assert combined["funnel"] is None
+    old, new = combined["funnels_by_order"]
+    assert old == funnel and new["cluster_kept"] == 4 and new["judge_coverage"] == 1
 
 
 def test_combined_run_shares_request_slots_and_publishes_each_review(tmp_path, content_fixture):
