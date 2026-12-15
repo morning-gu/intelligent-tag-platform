@@ -41,6 +41,8 @@ import hashlib
 import json
 import logging
 import threading
+from collections import OrderedDict
+from concurrent.futures import Future
 from dataclasses import dataclass
 
 import numpy as np
@@ -442,7 +444,8 @@ def try_load_library(session=None) -> TagLibrary | None:
 
 # ---------------------------------------------------------------- 向量索引
 
-_INDEX_CACHE: dict[tuple, list[LibraryTag]] = {}
+_INDEX_CACHE_SIZE = 4
+_INDEX_CACHE: OrderedDict[tuple, Future[list[LibraryTag]]] = OrderedDict()
 _DIR_VECTOR_CACHE: dict[tuple, tuple[list[str], np.ndarray]] = {}
 _INDEX_LOCK = threading.Lock()
 
@@ -452,7 +455,7 @@ def _embeddings_key(library: TagLibrary, embedder, dir_ids) -> tuple:
     # 有）：同一模型名的向量同空间，缓存键按模型区分——比旧实现里
     # getattr(model_name) or id(embedder) 语义正确（同模型不同实例的向量
     # 相同，理应共享缓存）。
-    return (library.version, library.source, tuple(sorted(dir_ids or ())),
+    return (library.version or library, library.source, tuple(sorted(dir_ids or ())),
             embedder.name)
 
 
@@ -467,10 +470,35 @@ def library_index(library: TagLibrary, embedder,
     """
     key = _embeddings_key(library, embedder, dir_ids)
     with _INDEX_LOCK:
-        cached = _INDEX_CACHE.get(key)
-        if cached is not None:
-            return cached
+        pending = _INDEX_CACHE.get(key)
+        build = pending is None
+        if build:
+            pending = _INDEX_CACHE[key] = Future()
+        else:
+            _INDEX_CACHE.move_to_end(key)
+    if not build:
+        return pending.result()
 
+    # 同键共享构建结果，等待和向量计算都在锁外，不阻塞其他范围的命中。
+    try:
+        index = _build_library_index(library, embedder, dir_ids)
+    except BaseException as exc:
+        with _INDEX_LOCK:
+            if _INDEX_CACHE.get(key) is pending:
+                del _INDEX_CACHE[key]
+        pending.set_exception(exc)
+        raise
+    pending.set_result(index)
+    with _INDEX_LOCK:
+        for old_key in list(_INDEX_CACHE):
+            if len(_INDEX_CACHE) <= _INDEX_CACHE_SIZE:
+                break
+            if _INDEX_CACHE[old_key].done():
+                del _INDEX_CACHE[old_key]
+    return index
+
+
+def _build_library_index(library, embedder, dir_ids):
     tags = [t for t in library.tags_in_dirs(dir_ids)
             if not is_deprecated(t.status) and not is_placeholder(t.tag_name)]
     if not tags:
@@ -524,9 +552,6 @@ def library_index(library: TagLibrary, embedder,
                        dir_id=t.dir_id, scope=library.scope_of(t.dir_id))
             for t, vec in zip(tags, vectors)
         ]
-    with _INDEX_LOCK:
-        _INDEX_CACHE.clear()
-        _INDEX_CACHE[key] = index
     return index
 
 

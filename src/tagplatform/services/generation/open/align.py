@@ -1,7 +1,6 @@
 """通用库匹配。目录范围由任务决定，只允许替换为全片标签。"""
 
 import asyncio
-from threading import Lock
 from collections import Counter
 from dataclasses import asdict, replace
 
@@ -21,9 +20,6 @@ from tagplatform.capabilities.llm.scheduling import join, run_sync
 from .calls import request_text
 from .clustering import embed_missing
 from .types import AlignmentResult
-
-
-_index_lock = Lock()
 
 
 async def _verify(spec, client, batch, matches, audit, number):
@@ -76,8 +72,7 @@ def align(*args, **kwargs):
 def _match(spec, settings, rows, embedder, cache, audit):
     index = []
     if rows and spec.library and settings.open_library_enabled:
-        with _index_lock:
-            library = library_index(spec.library, embedder, spec.policy.dir_ids)
+        library = library_index(spec.library, embedder, spec.policy.dir_ids)
         index = [t for t in library if t.scope == "content"]
     audit.update(
         enabled=settings.open_library_enabled,

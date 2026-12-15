@@ -44,6 +44,31 @@ from tests.library_fixture import add_dirs, add_tags, write_library
 # ---------------------------------------------------------------- 目录 / 标签
 
 
+def test_library_index_reuses_scopes_and_concurrent_builds():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from unittest.mock import Mock
+    from tagplatform.services.tags.library import TagDef, library_index
+
+    library = TagLibrary([Directory(k, k, DIR_DYNAMIC) for k in "ab"],
+                         [TagDef(k, k, k) for k in "ab"])
+    barrier = Barrier(2)
+
+    def embed(texts, *, role):
+        barrier.wait(timeout=3)  # 不同范围可以同时构建
+        return MOCK_EMBEDDER.embed(texts, role=role)
+
+    model = Mock()
+    model.name = "scope-cache"
+    model.embed.side_effect = embed
+    with ThreadPoolExecutor(4) as pool:
+        indexes = list(pool.map(lambda k: library_index(library, model, [k]), "aabb"))
+    assert indexes[0] is indexes[1] and indexes[2] is indexes[3]
+    assert library_index(library, model, ["a"]) is indexes[0]
+    assert library_index(library, model, ["b"]) is indexes[2]
+    assert model.embed.call_count == 2
+
+
 def test_path_of_walks_up_to_root():
     library = try_load_library()
     assert library.path_of("dir_genre") == ["内容特征标签", "主类型"]
