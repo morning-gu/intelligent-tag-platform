@@ -973,3 +973,22 @@ def test_evidence_legs_match_mock_modality_vocab():
     """
     assert dict(_SCORER_MODALITY_LEGS) == {
         name: leg for leg, name in _EVIDENCE_LEGS.items()}
+
+
+# ---- CJK 贴邻 scene 引用（2026-12-15 真跑实锤：Qwen 输出 scene_010中…，
+# \b 词边界在 CJK 上下文失效——汉字属 \w，「0→中」无边界。回归锁。）----
+
+def test_scene_ref_cjk_glued_passes_requirement():
+    from tagplatform.services.generation.closed.parse import (
+        LLMParseError, parse_unified_output)
+    body = ('{"tags": [{"tag_id": "475", "score": 4, '
+            '"reason": "scene_010中Lisa被Thorwald抓住并遭受攻击，'
+            '以及scene_013中Jeff被推下楼的场景直接制造恐惧感。"}]}')
+    out = parse_unified_output(body, ["475"], require_scene_ref=True)
+    assert out[0]["score"] == 4
+
+def test_scene_ref_cjk_glued_extraction():
+    from tagplatform.services.generation.closed.scorer import extract_evidence
+    reason = "在scene_001的氛围里持续紧张，scene_002中冲突爆发。"
+    ev = extract_evidence(reason, _scenes_by_id())
+    assert [e.scene_id for e in ev] == ["scene_001", "scene_002"]

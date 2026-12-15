@@ -80,8 +80,12 @@ _UNIFIED_REQUIRED = ("tag_id", "score", "reason")
 # scene_id 引用正则（拍板 §0-7：evidence 从 reason 正则提取）：
 # score>=3 的 reason 须引用形如 scene_003 的场景键。Task 7 的 Evidence
 # 提取复用本正则同源匹配——校验放行的 reason 提取端必然提得出证据，
-# 两端不会一把尺子宽一把尺子严。
-_SCENE_REF_RE = re.compile(r"\bscene_\d+\b")
+# 两端不会一把尺子宽一把尺子严。**不带 \b 词边界**（2026-12-15 真跑
+# 实锤，run-20261215-150513-fa2f）：Python re 的 \w 含 CJK，Qwen 输出
+# 「scene_010中…」在 0→中 之间无词边界，\b 会系统性误拒全部中文贴邻
+# 引用；提取端对未知 scene_id 另有精确校验（查场景表跳过），此处
+# 无边界放宽不引入误提。
+_SCENE_REF_RE = re.compile(r"scene_\d+")
 
 
 def _bad_element(index: int, reason: str) -> LLMParseError:
