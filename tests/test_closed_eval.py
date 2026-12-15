@@ -326,14 +326,28 @@ def _read_meta(service, run_id) -> dict:
 
 
 def _await_terminal(service, run_id, timeout=15.0):
-    """轮询 get() 至终态（取消后 worker 还要收尾在途片，需给它时间）。"""
+    """轮询 get() 至终态，并等 worker 收尾完成（run_id 从活跃集合摘除）。
+
+    终态≠收尾完成：注册表先翻终态，落盘与活跃集合摘除在其后（worker
+    的写序，见 service._worker 的 finally 块）；retry 守卫与 meta/report
+    读侧都以摘除为准——不等摘除就读盘/重试，在并行压测（xdist 多
+    worker CPU 争抢拉宽窗口）下稳定复现 400「运行中」/JSONDecodeError。
+    取消后 worker 还要收尾在途片，同样由本等待覆盖。超时 fail 不静默。
+    """
     deadline = time.monotonic() + timeout
+    state = None
     while time.monotonic() < deadline:
         state = service.get(run_id)
         if state is not None and state.status != "running":
-            return state
+            break
         time.sleep(0.01)
-    pytest.fail(f"run {run_id} 未在 {timeout}s 内到达终态")
+    else:
+        pytest.fail(f"run {run_id} 未在 {timeout}s 内到达终态")
+    while run_id in service.active_run_ids():
+        if time.monotonic() >= deadline:
+            pytest.fail(f"run {run_id} 终态后未在 {timeout}s 内收尾")
+        time.sleep(0.01)
+    return state
 
 
 def _drain_active(service, timeout=15.0):
