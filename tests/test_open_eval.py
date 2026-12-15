@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from tagplatform.capabilities.embed.embedding import MockEmbedder
 from tagplatform.capabilities.llm.mock import MockLLMClient
 from tagplatform.services.eval.open_service import OpenEvalService
@@ -8,7 +10,7 @@ from tagplatform.services.tags.library import DIR_DYNAMIC, Directory, TagDef, Ta
 from tagplatform.settings import Settings
 
 
-def test_snapshot_and_rereview(tmp_path, content_fixture):
+def test_snapshot_and_rereview(tmp_path, content_fixture, monkeypatch):
     film = content_fixture
     film.content.scenes.append(film.content.scenes[0].model_copy(update={"scene_id": "scene_002"}))
     name = "tt0000001"
@@ -37,6 +39,17 @@ def test_snapshot_and_rereview(tmp_path, content_fixture):
     assert snap["new_words"][0]["judge_reference"]["level"] == "scene"
     assert snap["new_words"][0]["cluster_size"] == 6
     path.unlink()
+
+    def fail_copy(*args):
+        raise OSError("copy failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("shutil.copytree", fail_copy)
+        with pytest.raises(OSError, match="copy failed"):
+            service.rereview(rid)
+        assert list(root.glob("run-*")) == [run]
+        assert not service.active_run_ids()
+
     child = service.rereview(rid)
     for run_dir in [run, root / child["run_id"]]:
         report = load(run_dir / "report.json")

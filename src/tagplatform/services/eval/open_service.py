@@ -67,6 +67,10 @@ class OpenMovieResult:
     elapsed_ms: int | None = None
     stage: str | None = None
 
+    @classmethod
+    def from_row(cls, row):
+        return cls(**{k: row[k] for k in cls.__annotations__ if k in row})
+
 
 @dataclass
 class RunState:
@@ -339,13 +343,14 @@ class OpenEvalService:
     def _launch(self, meta, library, results, wait, *, reserved=False):
         rid = meta["run_id"]
         directory = self._path(rid)
-        state = RunState(rid, "running", len(results), meta["total"],
-                         sum(not row.ok for row in results.values()), meta["started_at"])
         with self._lock:
             if not reserved:
                 self._reserve(rid)
             try:
-                directory.mkdir(parents=True, exist_ok=reserved or bool(meta.get("retries")))
+                state = RunState(rid, "running", len(results), meta["total"],
+                                 sum(not row.ok for row in results.values()), meta["started_at"])
+                if not reserved:
+                    directory.mkdir(parents=True)
                 if meta.get("retries"):
                     archive = directory / "retries" / f"attempt-{len(meta['retries'])}"
                     archive.mkdir(parents=True)
@@ -594,6 +599,7 @@ class OpenEvalService:
     def rereview(self, run_id, *, wait=True):
         source = self._path(run_id)
         launched = False
+        created = None
         rid = self._id()
         with self._lock:
             if run_id in self._active:
@@ -617,6 +623,7 @@ class OpenEvalService:
                     raise EvalValidationError("缺少重评快照")
             path = self._path(rid)
             path.mkdir()
+            created = path
             for folder in ("produced", "audit"):
                 if (source / folder).is_dir():
                     shutil.copytree(source / folder, path / folder)
@@ -625,7 +632,7 @@ class OpenEvalService:
             meta["elapsed_ms"] = None
             meta["total"] = len(meta["movies"]["ids"])
             meta.setdefault("concurrency", DEFAULT_CONCURRENCY)
-            results = {row["tt"]: OpenMovieResult(**row) for row in originals if not row["ok"]}
+            results = {row["tt"]: OpenMovieResult.from_row(row) for row in originals if not row["ok"]}
             state = self._launch(meta, None, results, wait, reserved=True)
             launched = True
             if not wait:
@@ -642,17 +649,32 @@ class OpenEvalService:
         except (KeyError, TypeError) as exc:
             raise EvalValidationError("重评快照缺少必要字段") from exc
         finally:
-            with self._lock:
-                self._reading[run_id] -= 1
-                if not launched:
-                    self._release(rid)
+            try:
+                if not launched and created is not None:
+                    shutil.rmtree(created)
+            finally:
+                with self._lock:
+                    self._reading[run_id] -= 1
+                    if not launched:
+                        self._release(rid)
 
     def retry(self, run_id, *, wait=False):
         path = self._path(run_id)
-        meta = _load(path / "meta.json")
+        # 从读取原报告起保留运行，避免校验期间目录被删除或另一次重试改写。
         with self._lock:
-            if run_id in self._active:
-                raise EvalValidationError("run 运行中")
+            self._reserve(run_id)
+        try:
+            meta, library, keep = self._prepare_retry(path)
+        except BaseException:
+            with self._lock:
+                self._release(run_id)
+            raise
+        return self._launch(meta, library, keep, wait, reserved=True)
+
+    def _prepare_retry(self, path):
+        meta = _load(path / "meta.json")
+        if meta.get("run_id") != path.name:
+            raise EvalValidationError("运行标识与目录不符")
         if meta.get("source_run_id"):
             raise EvalValidationError("重评任务不支持重新生成")
         meta.get("review", {}).pop("max_concurrent_requests", None)
@@ -672,22 +694,23 @@ class OpenEvalService:
         else:
             rows = _load(path / "live.json")["movies"]
         keep = {
-            r["tt"]: OpenMovieResult(**{k: r.get(k) for k in OpenMovieResult.__annotations__})
+            r["tt"]: OpenMovieResult.from_row(r)
             for r in rows
             if r["ok"] and not r.get("review_pending") and not r.get("stage")
         }
         scope = [i for i in meta["movies"]["ids"] if i not in keep]
         if not scope:
             raise EvalValidationError("没有可重试的影片")
+        failed = sum(not r["ok"] for r in rows)
         retries = meta.setdefault("retries", [])
         retries.append(
             dict(
                 attempt=len(retries) + 1,
                 scope=scope,
                 started_at=_now(),
-                n_failed_then=sum(not r["ok"] for r in rows),
-                n_pending_then=meta["total"] - len(rows),
+                n_failed_then=failed,
+                n_pending_then=len(scope) - failed,
             )
         )
         meta.update(started_at=_now(), elapsed_ms=None)
-        return self._launch(meta, library, keep, wait)
+        return meta, library, keep

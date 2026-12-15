@@ -2249,12 +2249,22 @@ def test_retry_route_closed(client):
     assert (run_dir / "retries" / "attempt-1" / "raw_results.json").is_file()
 
 
-def test_retry_route_open(client):
+def test_retry_route_open(client, monkeypatch):
     """POST /open/runs/{id}/retry：入场 200，重试救回后全量口径。"""
     _seed_open_dataset_and_library(client)
     run_id = _open_start_run(client).json()["run_id"]
     _await_terminal(client, run_id, base=_OPEN)
     _mark_row_failed(client, _OPEN, run_id, "tt0000002")
+    from tagplatform.services.eval import open_service
+
+    load_library = open_service.library_from_xlsx
+
+    def during_retry(data):
+        with pytest.raises(open_service.RunActiveError):
+            client.app.state.open_eval.delete(run_id)
+        return load_library(data)
+
+    monkeypatch.setattr(open_service, "library_from_xlsx", during_retry)
     response = client.post(f"{_OPEN}/runs/{run_id}/retry")
     assert response.status_code == 200, response.text
     assert response.json()["status"] == "running"
