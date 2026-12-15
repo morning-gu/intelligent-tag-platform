@@ -7,6 +7,10 @@ from tagplatform.capabilities.prompts.templates import (
     CLOSED_RETRY_HINT, CLOSED_RETRY_HINT_NO_FRAME,
     CLOSED_TEMPLATE_NO_FRAME_TEXT, CLOSED_TEMPLATE_TEXT,
     CLOSED_VERIFICATION_PROMPT,
+    SCORER_FORMAT_SCENE_REF, SCORER_GOAL_EVIDENCE_CONTENT,
+    SCORER_GOAL_RELEVANCE_CONTENT, SCORER_RETRY_HINT,
+    SCORER_STAND_EVIDENCE, SCORER_STAND_RELEVANCE,
+    SCORER_TEMPLATE_TEXT,
 )
 
 
@@ -26,6 +30,16 @@ def list_prompt_registry() -> list[dict]:
                 {"name": "CLOSED_RETRY_HINT", "text": CLOSED_RETRY_HINT},
                 {"name": "CLOSED_RETRY_HINT_NO_FRAME",
                  "text": CLOSED_RETRY_HINT_NO_FRAME},
+                {"name": "SCORER_TEMPLATE_TEXT", "text": SCORER_TEMPLATE_TEXT},
+                {"name": "SCORER_GOAL_RELEVANCE_CONTENT",
+                 "text": SCORER_GOAL_RELEVANCE_CONTENT},
+                {"name": "SCORER_GOAL_EVIDENCE_CONTENT",
+                 "text": SCORER_GOAL_EVIDENCE_CONTENT},
+                {"name": "SCORER_STAND_RELEVANCE", "text": SCORER_STAND_RELEVANCE},
+                {"name": "SCORER_STAND_EVIDENCE", "text": SCORER_STAND_EVIDENCE},
+                {"name": "SCORER_FORMAT_SCENE_REF",
+                 "text": SCORER_FORMAT_SCENE_REF},
+                {"name": "SCORER_RETRY_HINT", "text": SCORER_RETRY_HINT},
                 {"name": "CLOSED_VERIFICATION_PROMPT",
                  "text": CLOSED_VERIFICATION_PROMPT},
                 {"name": "CLOSED_ASSEMBLY_NOTE", "text": CLOSED_ASSEMBLY_NOTE},

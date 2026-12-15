@@ -486,9 +486,17 @@ class ClosedEvalService:
         # 无帧档（消融 2027-01）模板是两栏版——合并裁定（2026-12-13）：
         # 全量档 v4 已被 strengths 拍平契约占用（本仓 v4 切换），两栏
         # 版按远端「版本号按档位算」设计顺延 v5——两个不同模板不共用
-        # 版本号；不落 producer 类属性（全量档版本随契约演进）
+        # 版本号；不落 producer 类属性（全量档版本随契约演进）。
+        # v5 臂（closed-scorer phase1/2，Task 9）：多腿平契约模板顺延 6
+        # 且优先于无帧 5——v5 模板自带档位裁剪（relevance 腿按
+        # input_modalities 滤台词），plot_dialogue+v5 仍是 6。
+        # v7（2026-12-16 prompt 牵引）：format/retry hint 三句药方
+        # （防重复 tag / scene_id 零填充形式 / 氛围类标签引场景）——
+        # c8f7 真跑实证的合规三缺陷定向纠正，v5 臂恒 7
         prompt_version = int(context.producer.prompt_version)
-        if modalities is not None and "frame" not in modalities:
+        if config.scorer == "v5":
+            prompt_version = 7
+        elif modalities is not None and "frame" not in modalities:
             prompt_version = 5
 
         # cap 准入 + 注册（同一锁内原子完成：并发 start 的合计判定不撕裂）。

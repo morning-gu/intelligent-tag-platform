@@ -114,6 +114,19 @@ class ClosedConfidenceConfigRequest(BaseModel, extra="forbid"):
     fusion_j: float | None = Field(default=None, ge=0, le=1)
 
 
+class ClosedScorerConfigRequest(BaseModel, extra="forbid"):
+    """scorer 双臂段 per-run 覆盖（closed-scorer phase1/2，2026-12-15）：
+    v5 多腿平契约臂只经本组开启（生产链恒 legacy，无 settings 字段）。
+    `scorer` 词表 Literal 在此把关——producer 分发把非 "v5" 值一律按
+    legacy 走，API 边界是拼写错的唯一防线；`scorer_evi_weights` 串
+    （desc/dialogue/visual）同 sf/evi 在编排层经 resolve_eval_config
+    校验（400 带字段名）。"""
+
+    scorer: Literal["legacy", "v5"] | None = None
+    relevance_batch: int | None = Field(default=None, ge=1)
+    scorer_evi_weights: str | None = None
+
+
 class StartRunRequest(BaseModel):
     """起跑请求（三路径输入，数据层重构 Task 10）：
 
@@ -132,8 +145,10 @@ class StartRunRequest(BaseModel):
     concurrency 缺省 None → 服务端默认（DEFAULT_CONCURRENCY）。自定义
     θ/K 档位已退役（报告重设计 2026-12-01——用户 spec「启动阈值：档位
     只设置三档」，档位全局固定；携带 thetas/ks 的旧客户端负载被忽略
-    不报错）。per-run 起跑配置（closed-run-config 2026-12）：三分组
-    可选覆盖（组内 extra=forbid，全字段 None=未覆盖）。"""
+    不报错）。per-run 起跑配置（closed-run-config 2026-12）：recall/
+    ranking/confidence 三分组可选覆盖（组内 extra=forbid，全字段
+    None=未覆盖）；scorer 第四组（closed-scorer phase1/2，2026-12-15）
+    开 v5 多腿平契约臂（缺省 legacy）。"""
 
     dataset: str | None = None
     movies: MovieSelection
@@ -144,6 +159,7 @@ class StartRunRequest(BaseModel):
     recall: ClosedRecallConfigRequest | None = None
     ranking: ClosedRankingConfigRequest | None = None
     confidence: ClosedConfidenceConfigRequest | None = None
+    scorer: ClosedScorerConfigRequest | None = None
     input_modality: Literal["plot", "plot_dialogue",
                             "plot_dialogue_frame"] = "plot_dialogue_frame"
 
@@ -280,15 +296,15 @@ def start_run(
 ) -> RunCreatedOut:
     """起跑（错误映射集中处）：输入路径 422（三路径校验）→ 未知 dataset
     404 → 校验失败 400（含 per-run 配置语义——权重串等在编排层经
-    resolve_eval_config 把关）→ busy 409。三分组配置模型原样透传编排
-    （closed-run-config 2026-12）。"""
+    resolve_eval_config 把关）→ busy 409。分组配置模型原样透传编排
+    （closed-run-config 2026-12 + closed-scorer phase1/2 scorer 组）。"""
     return eval_orch.create_eval_run(
         service, payload.dataset, payload.movies.model_dump(),
         payload.concurrency,
         library_xlsx_path=payload.library_xlsx_path,
         gt_path=payload.gt_path, dataset_root=payload.dataset_root,
         recall=payload.recall, ranking=payload.ranking,
-        confidence=payload.confidence,
+        confidence=payload.confidence, scorer=payload.scorer,
         input_modality=payload.input_modality)
 
 
@@ -297,9 +313,9 @@ def get_closed_config_defaults(
     _admin: AuthUser = Depends(require_admin),
     service=Depends(get_closed_eval),
 ) -> ClosedConfigDefaultsOut:
-    """评测起跑配置缺省值（closed-run-config 2026-12）：15 键 flat（键名
-    同起跑请求字段），与实际起跑解析同源（resolve_eval_config），展示值
-    与生效值不漂移。"""
+    """评测起跑配置缺省值（closed-run-config 2026-12）：18 键 flat（键名
+    同起跑请求字段，含 scorer 组三键），与实际起跑解析同源
+    （resolve_eval_config），展示值与生效值不漂移。"""
     return eval_orch.get_closed_config_defaults(service)
 
 

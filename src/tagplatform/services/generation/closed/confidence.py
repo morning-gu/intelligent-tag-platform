@@ -41,7 +41,10 @@
 - Ccons 重评失败（LLM/解析）→ 用原判定的 Sevi（tag.confidence）补位
   视为"无波动"，报告标注 partial；
 - Cver 失败 → 占位 0.5 + partial；
-- Cmod 缺 evidence_scores → 占位 0.5 + partial；
+- Cmod 缺 evidence_scores 或键集非 legacy 三元组 content/scene/frame
+  （v5 scorer 臂产出 desc/dialogue/visual 词表，3 键同过旧长度守卫会
+  KeyError——Phase 4 置信度适配延后，spec §7，Cmod 语义届时随新词表
+  重定义）→ 占位 0.5 + partial；
 - 报告写盘失败 → log warning，不阻断任务；
 - 本模块入口 `apply_confidence()` 永不抛错（内部兜底 try/except），
   Craw 算不出时保持 producer 原值不动。
@@ -95,6 +98,11 @@ _VERIFY_FENCE_RE = re.compile(r"^```[a-zA-Z]*\s*|\s*```$")
 _VERIFY_MODALITY_KEYS = ("modalities", "模态")
 _SUFFICIENCY_LEVELS = ("充分", "支持", "辅助")
 _MODALITY_ORDER = ("content", "scene", "frame")
+# Cmod 键集守卫（终审 Important 1，2026-12-15）：_compute_c_mod 硬编码
+# content/scene/frame 三键下标——evidence_scores 键集恰为该三元组才进
+# Cmod 计算；其余形状（v5 词表 desc/dialogue/visual、两键缺帧、含额
+# 外键）走 _compute_for_tag 的占位分支（0.5 + partial）。
+_C_MOD_LEGACY_KEYS = frozenset(_MODALITY_ORDER)
 
 
 @dataclass
@@ -735,7 +743,15 @@ def _compute_for_tag(
         result.c_ver = 0.5
         result.ver_partial = True
     # ---- Cmod ----
-    if tag.evidence_scores and len(tag.evidence_scores) >= 3:
+    # 键集感知守卫（终审 Important 1）：_compute_c_mod 硬编码
+    # content/scene/frame 三键下标，旧 len>=3 守卫拦不住 v5 词表
+    # （{"desc","dialogue","visual"}——producer v5 臂带视觉腿时恰 3 键）
+    # → KeyError → apply_confidence 整体降级返回 []，整臂置信度被
+    # 静默清空（run 照常 succeeded）。键集不恰为 legacy 三元组的任何
+    # 形状一律走占位分支（0.5 + partial）——Phase 4 置信度适配延后
+    # （spec §7，Cmod 语义按 Phase 4 重定义），届时随新词表重定义。
+    if (tag.evidence_scores
+            and set(tag.evidence_scores) == _C_MOD_LEGACY_KEYS):
         mod = _compute_c_mod(tag.evidence_scores, j)
         result.modality_scores = mod.modality_scores
         result.s_values = mod.s_values

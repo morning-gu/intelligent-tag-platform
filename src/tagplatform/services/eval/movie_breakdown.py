@@ -144,8 +144,10 @@ def funnel_counts(trace: dict | None) -> dict | None:
       来源目录剔除属召回口径，本就不入册不计数）；
     - n_mentioned：applicability 非 None 的候选数（模型给了适用度的才算
       "提及"；unmentioned 候选 applicability/sf 双 None）；
-    - n_kept/n_gate/n_unmountable/n_m_cap：outcome 五值里四类丢弃/保留
-      分流的各自计数（unmentioned 不单设键，= n_recall − 其余四类）；
+    - n_kept/n_gate/n_unmountable/n_m_cap：outcome 六值里四类丢弃/保留
+      分流的各自计数（trace.py 的六值枚举——scored 是 v5 臂 relevance
+      腿出分后的瞬态中间态，终局由选择阶段覆盖回填、不进 snapshot，
+      计数不受影响；unmentioned 不单设键，= n_recall − 其余四类）；
     - n_fabricated：编造/越组 id 条数（trace 内按出现次序累积、不去重，
       原样计数）；n_batches：批次数；parse_retries：批次里 parse_retried
       真值计数；max_tags：全局输出上限 M（策略原值）。

@@ -73,6 +73,18 @@ export interface ClosedConfidenceConfig {
   fusion_j?: number
 }
 
+/** 评分臂 per-run 覆盖（closed-scorer Phase 1+2，键名与后端
+ * ClosedScorerConfigRequest 一致）：scorer 两态——legacy 单调用臂
+ * （缺省=现行为，v4 嵌套契约）/ v5 多维评分腿（平契约 relevance +
+ * desc/dialogue/visual 证据腿，全量打分）。relevance_batch 仅 v5 臂
+ * 生效（单批打分候选数）；scorer_evi_weights 为逗号串 "desc,dialogue,
+ * visual"（服务端按和归一——visual 位 0 时该模态不调用模型）。 */
+export interface ClosedScorerConfig {
+  scorer?: 'legacy' | 'v5'
+  relevance_batch?: number
+  scorer_evi_weights?: string
+}
+
 /** 起跑请求体（三路径输入，数据层重构 Task 10/13）：concurrency 缺省 →
  * 服务端默认并发。自定义 θ/K 档位已退役（报告重设计 2026-12-01：档位
  * 全局固定——用户 spec「启动阈值：档位只设置三档」；携带 thetas/ks 的旧
@@ -96,6 +108,7 @@ export interface StartRunRequest {
   recall?: ClosedRecallConfig
   ranking?: ClosedRankingConfig
   confidence?: ClosedConfidenceConfig
+  scorer?: ClosedScorerConfig
   /** 消融档位（2027-01）：plot（剧情）/ plot_dialogue（剧情+台词）/
    * plot_dialogue_frame（全量=缺省，现行为）。 */
   input_modality?: 'plot' | 'plot_dialogue' | 'plot_dialogue_frame'
@@ -309,6 +322,9 @@ export interface ClosedConfigDefaults {
   weights: string
   variance_tolerance: number
   fusion_j: number
+  scorer: string
+  relevance_batch: number
+  scorer_evi_weights: string
 }
 
 /** 起跑配置缺省值端点（新建表单角标数据源）；拉取失败由调用方降级占位
@@ -317,13 +333,15 @@ export function getConfigDefaults(): Promise<ClosedConfigDefaults> {
   return apiFetch<ClosedConfigDefaults>('/api/v1/eval/closed/config-defaults')
 }
 
-/** run 起跑生效配置三分组（GET /runs/{id}/config 的 config 键形状，
+/** run 起跑生效配置分组（GET /runs/{id}/config 的 config 键形状，
  * closed-run-config 2026-12）：与后端 meta_config 留痕键名一致——recall
  * 10 键（mode/multiplier/per_dir_cap/batch_size/frame_budget/generate_recall
  * /generate_recall_count/generate_recall_min_cos/recall_lambda/
  * recall_top_k_per_type，含不可配但留痕的 λ/生成腿/global 臂）、ranking 5 键
  * （max_tags/selection_threshold/sf_weights/gate_threshold/evi_weights）、
- * confidence 4 键（enabled/weights/variance_tolerance/fusion_j）；三组权重为
+ * confidence 4 键（enabled/weights/variance_tolerance/fusion_j）、scorer
+ * 3 键（scorer/relevance_batch/evi_weights，closed-scorer 2026-12——
+ * **可选**：Phase 1+2 合入前的旧 run meta 无此组）；三组权重为
  * 归一最短十进制逗号串（"0.45,0.3,0.25" 款式，无尾随零）。组内以
  * Record<string, unknown> 泛型消费（摘要组件逐键泛渲染，键集演进不破
  * 前端——未知键回退原键名）。 */
@@ -331,6 +349,7 @@ export interface RunConfigGroups {
   recall: Record<string, unknown>
   ranking: Record<string, unknown>
   confidence: Record<string, unknown>
+  scorer?: Record<string, unknown>
 }
 
 /** run 起跑生效配置回读（meta.json 的 config 键原样透出，起跑一次定格的

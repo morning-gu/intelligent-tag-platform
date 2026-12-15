@@ -175,6 +175,94 @@ CLOSED_RETRY_HINT_NO_FRAME = (
     "{\"tags\": []}。不要裸数组、解释文字或 Markdown 代码块。"
 )
 
+# scorer v5（closed 评分架构重构 Phase 1+2，spec docs/
+# 2026-12-14-closed-scorer-refactor-design.md §3/§4.3，拍板 2026-12-15）：
+# 相关性与证据充分性两类 scorer 共用五段式模板，SCORER_TEMPLATE_TEXT
+# 五槽（{goal}/{stand}/{tags}/{input}/{format}）注入差异化内容，文案逐字
+# 取自 spec；段头「# 评分标准」「# 标签列表」是 MockLLM 判别 v5 prompt 的
+# 互斥锚（v4 模板无此节头），改文案不得动五节头。Phase 1+2 只落内容级
+# 文案（SCORER_GOAL_EVIDENCE_CONTENT 的 {modality_name} 是合法占位符，
+# 由证据腿名注入——{content} 先例）；场景级 goal/format（spec §3.1/§3.5
+# 场景级版）Phase 3 再加（YAGNI）。SCORER_FORMAT_SCENE_REF 是「内容级+
+# 角色级」版（score>=3 须引用 scene_id），示例 JSON 花括号按模板红线双写
+# 转义。SCORER_RETRY_HINT 含全量打分句（拍板 1），经 scorer 原文拼接
+# （prompt + hint，不经 render_prompt 渲染），字面单花括号合法——同
+# CLOSED_RETRY_HINT 款式。
+SCORER_TEMPLATE_TEXT = "\n".join([
+    "# 目标",
+    "{goal}",
+    "# 评分标准",
+    "{stand}",
+    "# 标签列表",
+    "{tags}",
+    "# 输入数据",
+    "{input}",
+    "# 输出要求",
+    "{format}",
+])
+
+# 内容级相关性 goal（spec §3.1 相关性第一条）。
+SCORER_GOAL_RELEVANCE_CONTENT = (
+    "判断以下标签是否适用于该影视内容。这些标签用于描述整部作品的特征，"
+    "请从全片视角评估标签与内容的相关程度。"
+)
+
+# 内容级证据 goal（spec §3.1 证据第一条）；{modality_name} = 场景描述/
+# 场景台词/场景视觉（Task 7 按腿 .format 注入）。
+SCORER_GOAL_EVIDENCE_CONTENT = (
+    "从全部场景的{modality_name}中检索支持或反驳该标签的证据，评估证据的"
+    "充分程度。"
+)
+
+# 内容相关性评分标准（spec §3.2 逐字）。
+SCORER_STAND_RELEVANCE = "\n".join([
+    "内容相关性评分标准（1-5）：",
+    "- 1 = 标签与内容完全不相关：标签描述的特征在内容中不存在",
+    "- 2 = 存在弱关联：内容中有与标签相关的对象或话题，但核心特征缺乏明确依据",
+    "- 3 = 部分符合：标签的核心概念有明确依据，但非内容的主要特征",
+    "- 4 = 高度符合：标签是内容的主要特征，具有明显的内容支撑",
+    "- 5 = 完全符合：标签是内容的核心特征，贯穿全片或构成作品核心",
+])
+
+# 证据充分性评分标准（spec §3.2 逐字），两条证据腿共用。
+SCORER_STAND_EVIDENCE = "\n".join([
+    "证据充分性评分标准（1-5）：",
+    "- 1 = 该模态无支持或反驳该标签的证据",
+    "- 2 = 仅有间接或模糊关联，证据不足以支撑判定",
+    "- 3 = 有明确证据，但非该模态的主要发现，证据较为局部",
+    "- 4 = 该模态有直接且明显的支持证据，能有效支撑标签判定",
+    "- 5 = 该模态证据充分且具有区分度，是判定该标签的核心依据",
+])
+
+# 输出要求（spec §3.5 内容级版，含全量打分句——拍板 1）；示例 JSON 的
+# 字面花括号双写转义（模板文本红线）。
+SCORER_FORMAT_SCENE_REF = (
+    "只输出 JSON 对象，例如 {{\"tags\": [{{\"tag_id\": \"529\", \"score\": 4, "
+    "\"reason\": \"scene_003中角色A与B的争执直接展现冲突特征\"}}]}}。"
+    "tags 必须覆盖候选清单中的每一个标签：对每个 tag_id 都给出评分，"
+    "不适用给低分，不得跳过；候选清单为空时才输出 {{\"tags\": []}}。"
+    "每个 tag_id 恰好出现一次——已输出的标签不得重复。"
+    "score 为 1-5 整数。reason 非空，score>=3 时必须引用正文中已有的 "
+    "scene_id，且必须使用与正文完全一致的形式（如 scene_010，不是 "
+    "scene_10）；即使标签描述的是全片性特征（风格、氛围、基调），"
+    "score>=3 的 reason 也必须挑选最具代表性的场景引用其 scene_id "
+    "作为支撑。输出前自查：tags 元素数量与候选清单一致，无重复 "
+    "tag_id，所引 scene_id 均与正文一致。只输出 JSON。"
+)
+
+# 统一重试提示（spec §4.3 文案，含「必须覆盖候选清单中的全部标签」
+# 完整性句；v7 2026-12-16 追加防重复/格式句——真跑实锤的重复 tag 与
+# 短 scene_id 两类违规在重试提示里给定向纠正）。
+SCORER_RETRY_HINT = (
+    "\n\n上一次输出不符合契约：顶层必须输出恰含 tags 键的 JSON 对象"
+    ' {"tags": [...]}；每个元素含 tag_id（字符串）、score（1-5 整数）、'
+    "reason（非空一句话理由）。tags 必须覆盖候选清单中的全部标签——对每个 "
+    "tag_id 都给出评分，不适用给低分，不得跳过；每个 tag_id 恰好出现"
+    "一次（已输出的不得重复，尚未输出的必须补齐）。引用场景必须使用"
+    "与正文完全一致的 scene_id 形式（如 scene_010，不是 scene_10）。"
+    "不要裸数组、解释文字或 Markdown 代码块。"
+)
+
 # 证据核验（closed 置信度 Cver，v3 重做）：角色定位 + 原始资产材料
 # 自拼（不复用 spec.prompt_text——生成契约正文含候选清单与输出指令残留，
 # 长上下文下证据条目易被淹没）。组装方（closed/confidence.py
