@@ -43,10 +43,17 @@ async def generate_first(spec, client, dirs, batch, modalities, frames, audit, o
                 task.proposals(number, chunk, targets, "场景材料")
             ))
 
+    failed = False
+
     async def merge_column(j, column):
-        proposals = await join(*column)
+        nonlocal failed
+        try:
+            proposals = await join(*column)
+        except BaseException:
+            failed = True
+            raise
         first, merges, samples = _merge(task, zip(scenes, proposals, strict=True))
-        if on_group:
+        if on_group and not failed:
             on_group(j, groups[j], first)
         return first, merges, samples
 

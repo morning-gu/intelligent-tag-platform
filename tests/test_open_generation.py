@@ -179,3 +179,36 @@ def test_parallel_generation_keeps_serial_order_and_encodes_each_frame_once(
 
     assert generate(1) == generate(4)
     assert len(encoded) == 2
+
+
+def test_stage2_failure_does_not_mask_generation_request_error(content_fixture):
+    from threading import Event
+    from tagplatform.capabilities.llm.scheduling import run_sync
+    from tagplatform.services.generation.open.calls import GenerationRequestError
+    from tagplatform.services.generation.open.pipeline import _sources
+    from tagplatform.services.generation.open.types import DirectoryItem, PipelineAudit
+    from tagplatform.services.generation.open.web_search.runner import WebSearch
+    from tagplatform.settings import Settings
+
+    started = Event()
+
+    class Gateway:
+        def complete(self, messages, run_id):
+            if ":stage2:" in run_id:
+                started.set()
+                raise ValueError("二阶段错误")
+            if ":stage1:2:" in run_id:
+                assert started.wait(5)
+                return LLMResponse("", {}, {"status_code": 401}, False)
+            return LLMResponse('{"tags":[]}', {}, {}, True)
+
+    film = content_fixture
+    film.content.scenes.append(film.content.scenes[0].model_copy(update={"scene_id": "s2"}))
+    spec = GenerationSpec("t", "a", film, GenerationPolicy(), "", "r")
+    dirs = [DirectoryItem(x, x, x, "") for x in ("甲", "乙")]
+    settings = Settings(use_mock_llm=True)
+    args = (spec, Gateway(), dirs, OpenGenerationBatch(2, 1), {"script"}, {})
+    audit = PipelineAudit("a", "t", "", "", scenes=2)
+    with pytest.raises(GenerationRequestError, match="401"):
+        run_sync(_sources(args, settings, None, audit, WebSearch(spec, settings, args[1], dirs)))
+    assert audit.stage2["elapsed_s"] >= 0

@@ -1,7 +1,7 @@
 """每次运行拥有独立的材料、候选、判决和审计。"""
 
 import asyncio
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from time import perf_counter
 
 from tagplatform.capabilities.llm import OpenAIClient
@@ -233,26 +233,28 @@ async def _sources(args, settings, embedder, audit, web):
     finished = None
 
     async def references():
-        if (spec.policy.film_references_enabled and spec.reference_pool is not None
-                and dirs and audit.scenes >= 2):
-            spec.film_references = await asyncio.to_thread(
+        if (not spec.film_references and spec.policy.film_references_enabled
+                and spec.reference_pool is not None and dirs and audit.scenes >= 2):
+            retrieved = await asyncio.to_thread(
                 timed_stage, "film_references", retrieve_film_references,
                 spec, spec.reference_pool, embedder, dirs,
                 top_k=settings.open_film_references_top_k,
                 min_similarity=settings.open_film_references_min_similarity,
             )
-            audit.params["film_references_count"] = len(spec.film_references)
+            audit.params["film_references_count"] = len(retrieved)
+            return replace(spec, film_references=retrieved)
+        return spec
 
     refs = asyncio.create_task(references())
 
     async def next_group(j, targets, first):
         nonlocal started, finished
-        await refs
+        group_spec = await refs
         if started is None:
             started = perf_counter()
         try:
             return await generate_group(
-                spec, client, targets, batch, modalities, frames, first, audit.stage2, j
+                group_spec, client, targets, batch, modalities, frames, first, audit.stage2, j
             )
         finally:
             finished = perf_counter()
@@ -263,14 +265,19 @@ async def _sources(args, settings, embedder, audit, web):
 
     async def generate():
         try:
-            first, samples = await async_stage("stage1", generate_first, *args, audit.stage1, ready)
-        finally:
+            try:
+                first, samples = await async_stage("stage1", generate_first, *args, audit.stage1, ready)
+            except BaseException:
+                # 已启动的二阶段必须收尾，但不能掩盖一阶段失败并触发整片重放。
+                await asyncio.gather(*second.values(), return_exceptions=True)
+                raise
             groups = await join(*(second[j] for j in sorted(second)))
-        result = combine(groups, audit.stage2, spec, started or perf_counter())
-        if started and (timing := current_timing()) is not None:
-            audit.stage2["elapsed_s"] = finished - started
-            timing["stages_ms"]["stage2"] = round((finished - started) * 1000)
-        return first, samples, result
+            return first, samples, combine(groups, audit.stage2, await refs, started or perf_counter())
+        finally:
+            if started is not None and finished is not None:
+                audit.stage2["elapsed_s"] = finished - started
+                if (timing := current_timing()) is not None:
+                    timing["stages_ms"]["stage2"] = round((finished - started) * 1000)
 
     memes, (first, samples, full), _ = await join(web.collect_async(audit.dropped), generate(), refs)
     return first, samples, full, memes

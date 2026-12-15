@@ -266,6 +266,7 @@ def test_online_film_reference_retrieval_and_timing(tmp_path, content_fixture):
         open_film_references_top_k=3,
     )
     pipeline.run_open_generation(spec, MockLLMClient(), embedder, settings=cfg, report_dir=tmp_path)
+    assert not spec.film_references
     assert embed_calls[0] == ["太空失重绝境求生"]
     audit = json.loads((tmp_path / "target.json").read_text(encoding="utf-8"))
     assert "film_references" in audit["timing"]["stages_ms"]
