@@ -102,15 +102,11 @@ def test_verify_client_carries_max_tokens(monkeypatch):
         def __init__(self, **kwargs):
             recorded.update(kwargs)
 
-    import tagplatform.capabilities.llm as llm_pkg
+    from tagplatform.services.generation.open import pipeline
 
-    monkeypatch.setattr(llm_pkg, "OpenAIClient", FakeOpenAIClient)
-
-    from tagplatform.services.generation.open.mtg.pipeline import _make_verify_client
-
-    settings = Settings()
-    client = _make_verify_client(settings, object())  # 非 MockLLMClient → 走真实构造分支
-
+    monkeypatch.setattr(pipeline, "OpenAIClient", FakeOpenAIClient)
+    settings = Settings(use_mock_llm=False)
+    client = pipeline.stage_client(settings, object(), verify=True)
     assert isinstance(client, FakeOpenAIClient)
     assert recorded["max_tokens"] == settings.open_library_verify_max_tokens
     assert recorded["temperature"] == 0.0

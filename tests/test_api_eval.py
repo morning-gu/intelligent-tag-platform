@@ -1413,7 +1413,7 @@ def test_open_generation_judge_review_and_replay_use_selected_materials(
     meta = _await_file(client, run_id, "meta.json", base=_OPEN).json()
     assert meta["modalities"] == (modalities or ["dialogue", "script", "video"])
     assert service.settings.mtg_modalities == "script,dialogue,video"
-    for phase in (":scene-001-dir-", ":judge", ":t0-"):
+    for phase in (":stage1:0", ":judge", ":review:"):
         requests = [request for key, request in sent.items() if phase in key]
         assert requests, phase
         for urls, text in requests:
@@ -1466,7 +1466,7 @@ def test_open_run_applies_same_generation_policy_as_a_production_task(client):
     audit = json.loads((run_dir / "audit" / "tt0000001.json").read_text(encoding="utf-8"))
     assert audit["params"]["max_content_tags"] == 10
     assert {"max_total_tags", "max_final_tags"}.isdisjoint(audit["params"])
-    assert {tuple(dirs) for dirs in audit["directory_targets"].values()} == {("dir_open_eval",)}
+    assert {tuple(r["directories"]) for r in audit["stage1"]["requests"]} == {("开放评测目录",)}
 
 
 def test_open_start_busy_409_cross_service(client, monkeypatch):
@@ -1577,7 +1577,9 @@ def test_open_eval_records_batch_and_web_options(
     audit_dir = Path(client.app.state.settings.open_eval_output_root) / run_id / "audit"
     audit_path = next(audit_dir.glob("*.json"))
     audit = json.loads(audit_path.read_text(encoding="utf-8"))
-    assert audit["web_search"]["status"] == web_status
+    for branch in ("derived","generic"):
+        assert audit["web_search"][branch]["status"] == web_status
+        assert audit["web_search"][branch]["budget"] == 5
     assert audit["params"]["web_memes_provider"] == expected_provider
     assert _open_start_run(client, generation_batch={
         "scenes": 4, "directories": 17,
@@ -1600,20 +1602,15 @@ def test_open_report_falls_back_to_live(client):
         "run_id": "run-live-only", "status": "running", "done": 1,
         "total": 1, "dataset": {"id": "emotion"}}), encoding="utf-8")
     (d / "live.json").write_text(json.dumps({
-        "schema_version": 3, "status": "running", "summary": {"total_tags": 1}, "banner": [],
+        "schema_version": 4, "status": "running", "summary": {"total_tags": 1}, "banner": [],
         "movies": [{"tt": "tt0067116", "hits": [], "new_words": [
-            {"name": "雨夜追踪", "level": "scene", "dir_id": "dir1", "target_type": "scene"},
+            {"name":"雨夜追踪","candidate_sources":["stage1"],"dir_path":"叙事","target_type":"content"},
         ]}],
-    }), encoding="utf-8")
-    (d / "audit").mkdir()
-    (d / "audit" / "tt0067116.json").write_text(json.dumps({
-        "accepted": [{"tag": "雨夜追踪", "origin": "generated", "candidate_id": "s1"}],
-        "clustering": {"clusters": [{"representative": "s1", "members": ["s1", "s2"]}]},
     }), encoding="utf-8")
     r = client.get(f"{_OPEN}/runs/run-live-only/report")
     assert r.status_code == 200
     assert r.json()["summary"]["total_tags"] == 1
-    assert r.json()["movies"][0]["new_words"][0]["cluster_size"] == 2
+    assert r.json()["movies"][0]["new_words"][0]["dir_path"] == "叙事"
 
 
 def test_old_open_report_is_gone(client):
@@ -1630,11 +1627,11 @@ def test_open_movie_diagnostics_exposes_audit_and_review(client):
     (d / "audit").mkdir(parents=True)
     (d / "review").mkdir(parents=True)
     (d / "audit" / "tt0067116.json").write_text(json.dumps({
-        "version": "mtg-v9-catalog-fit",
-        "merged": [{"tag": "粗粝写实", "scope": "film"}],
-        "verdicts": [{"tag": "粗粝写实", "relevance": 3, "semantics": 3,
-                      "value": None, "in_dir": True}],
-        "dropped": [{"tag": "粗粝写实", "why": "judge 评分未过线（value=null < 2）"}],
+        "version": "open-v1-rewrite",
+        "candidates": [{"tag": "粗粝写实", "candidate_id": "c", "level": "content"}],
+        "judge": {"verdicts": {"c": {"tag": "粗粝写实", "relevance": 3, "semantics": 3,
+                                       "value": 3, "score_pass": False}}},
+        "dropped": [{"candidate_id":"c","tag":"粗粝写实","why":"相关性 3 < 4"}],
         "accepted": [],
     }, ensure_ascii=False), encoding="utf-8")
     (d / "review" / "tt0067116.json").write_text(json.dumps({
@@ -1647,7 +1644,7 @@ def test_open_movie_diagnostics_exposes_audit_and_review(client):
 
     body = client.get(f"{_OPEN}/runs/run-diag/movies/tt0067116/diagnostics").json()
     assert body["tt"] == "tt0067116"
-    assert body["audit"]["dropped"][0]["why"].startswith("judge 评分未过线")
+    assert body["audit"]["dropped"][0]["why"] == "相关性 3 < 4"
     assert body["review"]["batches"][0]["raw"] == "{}"
     # 只有评审现场（produce 失败没有审计）同样可读
     only_review = client.get(f"{_OPEN}/runs/run-diag/movies/tt0047396/diagnostics").json()

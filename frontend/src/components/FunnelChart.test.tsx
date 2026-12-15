@@ -26,7 +26,7 @@ describe('FunnelChart 生产漏斗图', () => {
     expect(screen.getByText('87.2% · 按已评分候选')).toBeInTheDocument()
     expect(screen.getByText('20.0% · 配额保留率')).toBeInTheDocument()
     expect(screen.getByText('0.0% · 挂载成功率')).toBeInTheDocument()
-    expect(screen.getByText(/Judge 通过率（按合并候选）85\.6% · 最终生产保留率 0\.0%（0\/327）/)).toBeInTheDocument()
+    expect(screen.getByText(/Judge 通过率（按合并候选）85\.6% · 最终生产保留率 0\.0%（0\/555）/)).toBeInTheDocument()
   })
 
   it('以聚类后的候选数计算配额保留率', () => {
@@ -61,5 +61,42 @@ describe('FunnelChart 生产漏斗图', () => {
     expect(screen.getAllByText(/^暂无 ·/)).toHaveLength(5)
     expect(screen.getByText(/最终生产保留率 暂无（0\/0）/)).toBeInTheDocument()
     expect(screen.queryByText(/NaN/)).not.toBeInTheDocument()
+  })
+
+  it('每行梯形反映上一环节到本环节的收缩，首行与 100% 保留行为等宽矩形', () => {
+    const { container } = render(
+      <FunnelChart
+        funnel={{
+          raw: 40,
+          merged: 31,
+          verdicts: 31,
+          judge_passed: 18,
+          rank_kept: 6,
+          final: 6,
+          merge_keep_rate: 31 / 40,
+          judge_coverage: 1,
+          judge_pass_rate: 18 / 31,
+          judge_pass_rate_scored: 18 / 31,
+          rank_keep_rate: 6 / 18,
+          dir_mount_rate: 1,
+          final_keep_rate: 6 / 40,
+        }}
+      />,
+    )
+    const widths = Array.from(container.querySelectorAll('polygon')).map((poly) => {
+      const pts = (poly.getAttribute('points') || '')
+        .trim()
+        .split(/\s+/)
+        .map((p) => Number(p.split(',')[0]))
+      return [pts[1] - pts[0], pts[2] - pts[3]]
+    })
+    // 0: 原始生成(40→40 矩形)  1: 送审(40→31 梯形)  2: 返回(31→31 矩形)
+    expect(widths[0][0]).toBeCloseTo(widths[0][1])
+    expect(widths[1][0]).toBeCloseTo(widths[0][1])
+    expect(widths[1][1]).toBeLessThan(widths[1][0])
+    expect(widths[2][0]).toBeCloseTo(widths[1][1])
+    expect(widths[2][0]).toBeCloseTo(widths[2][1])
+    // 5: 最终生产保留(6→6 矩形)
+    expect(widths[5][0]).toBeCloseTo(widths[5][1])
   })
 })

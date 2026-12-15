@@ -6,9 +6,7 @@ test_gauss_rehearsal.py`（第 1 步门禁）的 skipif 提示指向本文件。
 
 配套口径：
 
-- 迁移链：2026-12-08 起为 **`v4_0001` 单基线**（`alembic/versions/` 下
-  唯一迁移，四表一步建全；旧 24 步历史链已清零，存档口径见
-  `docs/table_design.md` 尾注）；
+- 当前[迁移链](../alembic/versions/)从 `v4_0001` 建立四张基础表，`v4_0002` 新增影片独立热梗表，`v4_0003` 新增参考片梗概向量表。
 - **凭据零入库红线**：本册与仓库任何提交物都不含 Gauss 明文连接值
   （主机/账号/密码）。真实值只存在于部署机 `.env` 尾部的 Gauss 注释块
   （`.env` 已 gitignore）——执行时人工复制进命令的环境变量（第 1/2 步），
@@ -23,8 +21,8 @@ test_gauss_rehearsal.py`（第 1 步门禁）的 skipif 提示指向本文件。
 ## 1. 前置门禁：彩排测试 PASS
 
 真库彩排（`tests/test_gauss_rehearsal.py`）在一次性 `tagplatform_rehearsal`
-schema 上全链验收：alembic 冷启动 → 四表 → partial 唯一索引 →
-SQL_ASCII 中文往返 → finally 清场（断言失败也删 rehearsal schema，共享
+schema 上检查 Alembic 冷启动、四张基础表是否存在、partial 唯一索引、
+SQL_ASCII 中文往返，最后清场（断言失败也删 rehearsal schema，共享
 库不留泄漏）。连接值从 `.env` 注释块人工逐行复制，经专用变量注入：
 
 ```bash
@@ -109,15 +107,14 @@ schema: tagplatform
 ## 4. 迁移：alembic upgrade head
 
 `alembic/env.py` 按方言分发，Gauss 分支先幂等补建 schema（Gauss 9.2 无
-`CREATE SCHEMA IF NOT EXISTS`，先查 pg_namespace 再建）再跑链——新链仅
-`v4_0001` 一条，一步建全四表：
+`CREATE SCHEMA IF NOT EXISTS`，先查 pg_namespace 再建）再执行迁移。
 
 ```bash
 LD_LIBRARY_PATH=/workspace/gaussvector/driver-py39/lib \
 PYTHONPATH=src .venv/bin/python -m alembic upgrade head
 ```
 
-期望输出：无报错退出（日志含 `Running upgrade  -> v4_0001`）。
+命令应正常退出。空库会从 `v4_0001` 依次执行至 `v4_0003`。
 
 验证（版本号 + 表清单）：
 
@@ -142,12 +139,11 @@ print('tables:', tabs)
 期望输出：
 
 ```
-alembic_version: v4_0001
-tables: ['alembic_version', 'asset_tag', 'pre_asset_tag', 'tag_catalog', 'tag_define']
+alembic_version: v4_0003
+tables: ['alembic_version', 'asset_meme_tag', 'asset_summary_embedding', 'asset_tag', 'pre_asset_tag', 'tag_catalog', 'tag_define']
 ```
 
-（`alembic_version` 之外恰为 4 张业务表：`tag_catalog` / `tag_define` /
-`pre_asset_tag` / `asset_tag`。）
+第 1 步的彩排只断言四张基础表存在。此处还需核对 `asset_meme_tag` 和 `asset_summary_embedding`，共六张业务表。
 
 ## 5. 启动
 
@@ -245,10 +241,8 @@ rm /tmp/tagplt-smoke.cookies   # 收尾清理
 
    ```bash
    mv data/tagplatform-v3.db data/tagplatform-v3.db.bak     # 旧链存档保留
-   PYTHONPATH=src .venv/bin/python -m alembic upgrade head     # 空库重建 v4_0001（sqlite）
+   PYTHONPATH=src .venv/bin/python -m alembic upgrade head     # 空库迁移至当前 head（SQLite）
    ```
 
    然后重启并按第 6 步重导 Excel（导入目标变为 SQLite 库）。
-3. Gauss 侧不动：`tagplatform` schema 已在 `v4_0001` 且治理库已重导——
-   再次切换只需重新激活三行（第 3 步）、重跑迁移（第 4 步，在 head 上
-   幂等空跑）并重启（第 5 步）。
+3. 保留 Gauss 侧的 `tagplatform` schema 和已导入的治理库。再次切换时重新激活三行（第 3 步），执行迁移并核对版本和表清单（第 4 步），然后重启（第 5 步）。

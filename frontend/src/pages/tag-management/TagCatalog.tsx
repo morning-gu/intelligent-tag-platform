@@ -271,7 +271,7 @@ export default function TagCatalog() {
     setClearOp({
       title: '清空标签库',
       description:
-        '将删除全部标签目录与标签定义，连同全部内容的标签数据与生成任务历史。导入批次与审计日志保留。此操作不可撤销。',
+        '将删除全部标签目录、标签定义、待审记录、正式挂载和影片独立热梗。磁盘上的生成与评测记录保留。标签库导出不含独立热梗。此操作不可撤销。',
       execute: clearTagLibrary,
       onDone: () => {
         setDirTree([])

@@ -47,7 +47,7 @@ RESULT_KEYS = {
     "candidate_type", "candidate_description", "relevance_score",
     "confidence", "evidence", "level", "dir_id", "dir_name", "dir_path",
     "target_type", "target_id", "alias_name", "generation_reason",
-    "evidence_scores", "candidate_sources", "web_memes",
+    "evidence_scores", "candidate_sources", "candidate_id",
 }
 
 
@@ -400,9 +400,9 @@ def test_run_open_prompt_samples_captured_per_stage(client, tmp_path):
     run_id = resp.json()["run_id"]
 
     sample_dir = Path(client.app.state.settings.mtg_prompt_sample_dir)
-    # 默认 mock 流程跑到的四个阶段（verify/description 需库内命中或缺失
-    # 释义的特殊构造触发，非本任务契约点）
-    for stage in ("generation_scene", "generation_film", "judge",
+    # 默认 mock 流程跑到的四个阶段（verify 需要疑似
+    # 库词的特殊构造触发，非本任务契约点）
+    for stage in ("stage1", "stage2", "judge",
                   "semantic_dedup"):
         example = json.loads(
             (sample_dir / f"{stage}_example.json").read_text(encoding="utf-8"))
@@ -410,13 +410,15 @@ def test_run_open_prompt_samples_captured_per_stage(client, tmp_path):
         assert example["model"] == "mock-1"
         assert example["messages"]
         assert (sample_dir / f"{stage}_result.txt").read_text(encoding="utf-8")
-        if stage == "generation_film":
+        if stage == "stage2":
             template = (sample_dir / f"{stage}_template.json").read_text(encoding="utf-8")
             prompt = json.dumps(example["messages"], ensure_ascii=False)
             for text in (template, prompt):
                 assert "## 库里已有的标签" not in text
                 assert "请输出尚未收录的表述" not in text
-                assert "## 第一轮逐场候选" in text
+            assert "## 第一阶段逐场候选" in prompt
+            assert "dir_theme" not in prompt
+            assert "情节事件" not in prompt
 
 
 def test_run_websearch_succeeds_with_zero_output(client, tmp_path):

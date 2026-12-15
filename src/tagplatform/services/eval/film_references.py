@@ -2,17 +2,27 @@
 from __future__ import annotations
 
 import random
+import threading
 from collections import defaultdict
+from collections.abc import Iterable
 from pathlib import Path
 
 import numpy as np
 
 from tagplatform.capabilities.embed.embedding import Embedder
 from tagplatform.services.content.dataset import DatasetReader
+from tagplatform.services.generation.open.film_references import (
+    FilmReferenceEntry,
+    FilmReferencePool,
+    build_reference_pool,
+)
+from tagplatform.services.generation.open.types import FilmReference
 from tagplatform.services.eval.dataset import load_gt_file
 from tagplatform.services.tags.library import TagLibrary
 
 _REFERENCE_EMBED_BATCH_SIZE = 4
+_CACHE_LOCK = threading.Lock()
+_DATASET_CACHE: dict[tuple[str, str], dict[str, bytes]] = {}
 
 
 def split_reference_movies(
@@ -70,27 +80,118 @@ def select_reference_neighbors(
             for asset_id, ranked in rankings.items()}
 
 
-def collect_film_reference_tags(
-    neighbors: dict[str, list[tuple[str, float]]], gt_path: Path, library: TagLibrary,
-    *, min_relevance: float = 0.8,
-) -> dict[str, dict[str, tuple[str, ...]]]:
-    """按标签 ID 去重后按目录归组。留出片的 GT 不参与任何目标片的参考。"""
+def collect_film_references(
+    neighbors: dict[str, list[tuple[str, float]]],
+    reader: DatasetReader,
+    gt_path: Path,
+    library: TagLibrary,
+    *,
+    min_relevance: float = 0.8,
+) -> dict[str, tuple[FilmReference, ...]]:
+    """收集留出片的相似参考片及高相关标签（含片名、梗概、目录与标签四项）。
+
+    隔离规则：仅收录通用 TagLibrary 中 applicable_scope == "content" 目录下的标签，
+    不涉及任何影片独立热梗目录。
+    """
     gt = load_gt_file(str(gt_path))
-    holdout_ids = neighbors.keys()
     result = {}
     for asset_id, matches in neighbors.items():
-        seen: set[str] = set()
-        by_dir: dict[str, list[str]] = defaultdict(list)
-        for neighbor_id, _ in matches:
-            if neighbor_id in holdout_ids:
-                raise ValueError(f"留出影片 {neighbor_id} 被用作参考")
-            scores = gt.get(neighbor_id, {})
-            for tag_id, score in sorted(scores.items(), key=lambda item: (-item[1], item[0])):
-                if score > min_relevance and tag_id not in seen:
-                    tag = library.tag(tag_id)
-                    if tag is None:
-                        raise ValueError(f"GT 标签 ID {tag_id} 不在参考标签词典中")
-                    by_dir[tag.dir_id].append(tag.tag_name)
-                    seen.add(tag_id)
-        result[asset_id] = {dir_id: tuple(tags) for dir_id, tags in by_dir.items()}
+        refs = []
+        for neighbor, similarity in sorted(matches, key=lambda pair: -pair[1]):
+            if neighbor in neighbors:
+                raise ValueError(f"留出影片 {neighbor} 被用作参考")
+            groups = defaultdict(dict)
+            for tag_id, score in sorted(gt.get(neighbor, {}).items(), key=lambda t: (-t[1], t[0])):
+                if score <= min_relevance:
+                    continue
+                tag = library.tag(tag_id)
+                if tag is None:
+                    raise ValueError(f"GT 标签 ID {tag_id} 不在参考标签词典中")
+                if library.scope_of(tag.dir_id) == "content":
+                    groups[tag.dir_id][tag.tag_name] = None
+            if groups:
+                film = reader.load(neighbor)
+                refs.append(FilmReference(neighbor, film.asset.title.strip(), film.content.summary.strip(),
+                                          similarity, {k: tuple(v) for k, v in groups.items()}))
+        result[asset_id] = tuple(refs)
     return result
+
+
+def load_dataset_reference_pool(
+    ref_root: str | Path,
+    library: TagLibrary,
+    embedder: Embedder,
+    *,
+    exclude_ids: Iterable[str] = (),
+    min_relevance: float = 0.8,
+) -> FilmReferencePool:
+    """从参考数据集（data/ + gt/*.csv）构建参考片向量池（零 DB，开放评测用）。
+
+    仅收录命中当前 library 且 applicable_scope == 'content' 的高相关标签（score > min_relevance），
+    不涉及任何独立热梗目录。同数据集评测时 exclude_ids 自动排除本次留出影片；
+    梗概向量按 (数据集路径, embedder.name) 在进程内缓存复用，与 library_index 一致。
+    """
+    root = Path(ref_root).resolve()
+    reader = DatasetReader(root)
+    gt_dir = root / "gt"
+    gt_scores: dict[str, dict[str, float]] = defaultdict(dict)
+    if gt_dir.is_dir():
+        for csv_path in sorted(gt_dir.glob("*.csv")):
+            try:
+                loaded = load_gt_file(str(csv_path))
+            except (OSError, ValueError):
+                continue
+            for aid, tag_map in loaded.items():
+                target = gt_scores[aid]
+                for tid, score in tag_map.items():
+                    if score > target.get(tid, float("-inf")):
+                        target[tid] = score
+
+    excluded = frozenset(exclude_ids)
+    available = set(reader.list_assets())
+    entries: list[FilmReferenceEntry] = []
+    for aid in sorted(available - excluded):
+        scores = gt_scores.get(aid)
+        if not scores:
+            continue
+        groups: dict[str, dict[str, None]] = defaultdict(dict)
+        for tid, score in sorted(scores.items(), key=lambda item: (-item[1], item[0])):
+            if score <= min_relevance:
+                continue
+            tag = library.tag(tid)
+            if tag is None:
+                continue
+            if library.scope_of(tag.dir_id) == "content":
+                groups[tag.dir_id][tag.tag_name] = None
+        if not groups:
+            continue
+        try:
+            film = reader.load(aid)
+        except Exception:
+            continue
+        summary = film.content.summary.strip()
+        if not summary:
+            continue
+        entries.append(
+            FilmReferenceEntry(
+                asset_id=aid,
+                title=film.asset.title.strip() or aid,
+                summary=summary,
+                tags_by_dir={dir_id: tuple(tags) for dir_id, tags in groups.items()},
+            )
+        )
+
+    embedder_name = getattr(embedder, "name", None) or type(embedder).__name__
+    cache_key = (str(root), str(embedder_name))
+    with _CACHE_LOCK:
+        cached = dict(_DATASET_CACHE.get(cache_key) or {})
+
+    def _persist(new_items: dict[str, bytes]) -> None:
+        with _CACHE_LOCK:
+            merged = dict(_DATASET_CACHE.get(cache_key) or cached)
+            merged.update(new_items)
+            _DATASET_CACHE[cache_key] = merged
+
+    return build_reference_pool(
+        entries, embedder, cached_vectors=cached, on_computed=_persist, exclude_ids=excluded
+    )

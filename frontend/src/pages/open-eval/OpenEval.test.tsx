@@ -16,6 +16,7 @@ import {
   cancelOpenRun,
   deleteOpenRun,
   retryOpenRun,
+  rereviewOpenRun,
   getOpenDatasetRoot,
   getOpenReport,
   getOpenRun,
@@ -42,6 +43,7 @@ vi.mock('../../api/evalOpen', async (importOriginal) => {
     cancelOpenRun: vi.fn(),
     deleteOpenRun: vi.fn(),
     retryOpenRun: vi.fn(),
+    rereviewOpenRun: vi.fn(),
     getOpenReport: vi.fn(),
   }
 })
@@ -244,7 +246,7 @@ const CLOSED_RUNNING_SUMMARY: RunSummary = {
 
 /** getOpenReport 成功夹具（与后端 assemble_open_report 键逐一镜像）。 */
 const REPORT: OpenEvalReport = {
-  schema_version: 3, status: 'succeeded', source_run_id: null,
+  schema_version: 4, status: 'succeeded', source_run_id: null,
   banner: ['部分运行：cancelled/aborted/failed 或 done<total 的 run 不可与全量横比'],
   sample_accounting: { total: 30, ok: 28, failed: 2, review_failed: 1 },
   summary: {
@@ -260,7 +262,7 @@ const REPORT: OpenEvalReport = {
     metrics: {
       total_tags: 110,
       evaluated_tags: 110,
-      max_score: 4,
+      min_score: 1, max_score: 5,
       coverage: 1,
       joint_high_rate: 0.4,
       three_dimension_high_rate: 0.25,
@@ -298,7 +300,7 @@ const REPORT: OpenEvalReport = {
   calibre: {
     llm_model: 'qwen3.8-27b',
     embedding_model: 'bge-m3',
-    prompt_version: 'mtg-v6-graded-judge',
+    prompt_version: 'open-v1-rewrite',
     review_model: 'qwen3.8-27b',
     review_same_model: true,
     review_prompt_version: 'open-review-v2',
@@ -321,8 +323,8 @@ const REPORT: OpenEvalReport = {
           tag_id: 't1',
           tag_name: '悬疑',
           desc: '悬念驱动的叙事',
-          level: 'film',
-          judge_reference: { relevance: 4, semantics: 3, value: 3, reason: 'judge 依据' },
+          candidate_id:'id',target_type:'content',target_id:'tt1',
+          judge_reference: { relevance: 4, semantics: 3, value: 3, relevance_reason: 'judge 依据',evidence_scene_ids:['s'] },
           review: {
             pass: true,
             relevance: { score: 4, reason: '场景有据' },
@@ -337,7 +339,7 @@ const REPORT: OpenEvalReport = {
         {
           name: '新词甲',
           desc: '通用释义',
-          level: 'film',
+          candidate_id:'id',target_type:'content',target_id:'tt1',
           judge_reference: null,
           review: {
             pass: false,
@@ -1055,6 +1057,21 @@ describe('OpenEval 开放评测页', () => {
     ).not.toBeInTheDocument()
   })
 
+  it('快照重评独立保存并打开新报告', async () => {
+    mockIdleApis()
+    const source = 'run-20261120-100000-ab12'
+    vi.mocked(rereviewOpenRun).mockResolvedValue({
+      source_run_id: source, run_id: 'run-review', reviewed: 1, review_failed: 0,
+    })
+    mockedGetOpenReport.mockResolvedValue({ ...REPORT, source_run_id: source })
+    render(<OpenEval />)
+    const row = (await screen.findByText('2026-11-20 10:00:00')).closest('tr')!
+    fireEvent.click(within(row).getByRole('button', { name: '快照重评' }))
+    expect(rereviewOpenRun).toHaveBeenCalledWith(source)
+    await waitFor(() => expect(mockedGetOpenReport).toHaveBeenCalledWith('run-review'))
+    expect(mockedRetryOpenRun).not.toHaveBeenCalled()
+  })
+
   it('重试点击：调 retryOpenRun(run_id) 并接管轮询（首拉 getOpenRun）+ 刷新历史', async () => {
     mockIdleApis()
     mockedRetryOpenRun.mockResolvedValue(
@@ -1084,5 +1101,39 @@ describe('OpenEval 开放评测页', () => {
     expect(
       await screen.findByText(/并发评测 run 已达上限 4（全形态合计）/)).toBeInTheDocument()
     expect(mockedGetOpenRun).not.toHaveBeenCalled()
+  })
+
+  it('新建评测弹窗：相似参考开关默认隐藏参考池路径，打开后显示并可修改为其他数据集提交', async () => {
+    mockIdleApis()
+    mockedStartOpenRun.mockResolvedValue({ run_id: 'run-ref-1' })
+    mockedGetOpenRun.mockResolvedValue({ ...RUNNING_STATUS, run_id: 'run-ref-1' })
+    render(<OpenEval />)
+    await screen.findByText('2026-11-20 10:00:00')
+    fireEvent.click(screen.getByRole('button', { name: '新建评测' }))
+
+    const modal = await screen.findByRole('dialog', { name: '新建开放评测' })
+    // 默认关闭开关时不显示参考池数据集路径输入框
+    expect(within(modal).queryByLabelText('参考池数据集路径')).not.toBeInTheDocument()
+
+    // 打开开关后显示并默认预填当前评测数据集路径
+    fireEvent.click(within(modal).getByRole('switch', { name: '开启相似影片参考' }))
+    const refInput = (await within(modal).findByLabelText('参考池数据集路径')) as HTMLInputElement
+    expect(refInput.value).toBe('/cache/MovieTags')
+
+    // 修改参考池路径为其他数据集并提交
+    fireEvent.change(refInput, { target: { value: '/cache/OtherPool' } })
+    fireEvent.change(within(modal).getByLabelText('标签库 xlsx 路径'), {
+      target: { value: '/cache/library.xlsx' },
+    })
+    fireEvent.click(within(modal).getByRole('button', { name: /起\s*跑/ }))
+
+    await waitFor(() => expect(mockedStartOpenRun).toHaveBeenCalledTimes(1))
+    expect(mockedStartOpenRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        dataset_root: '/cache/MovieTags',
+        film_references_enabled: true,
+        film_references_dataset_root: '/cache/OtherPool',
+      }),
+    )
   })
 })

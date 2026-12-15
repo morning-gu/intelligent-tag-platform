@@ -36,6 +36,7 @@ review/service 同规）；T14 分层 lint 的排除清单成员（审核运营�
 from __future__ import annotations
 
 from bisect import bisect_right
+from tagplatform.services.generation.provenance import is_derived_meme_row
 
 from sqlalchemy import case, func
 from sqlalchemy.orm import Session
@@ -162,11 +163,13 @@ def tag_dir_coverage(session: Session) -> list[dict]:
         session.query(
             PreAssetTag.tag_id,
             PreAssetTag.candidate_dir_id,
+            PreAssetTag.origin, PreAssetTag.candidate_provenance_json,
             func.count(PreAssetTag.id),
             func.sum(case((PreAssetTag.review_status == "approved", 1),
                           else_=0)),
         )
-        .group_by(PreAssetTag.tag_id, PreAssetTag.candidate_dir_id)
+        .group_by(PreAssetTag.tag_id, PreAssetTag.candidate_dir_id,
+                  PreAssetTag.origin, PreAssetTag.candidate_provenance_json)
         .all()
     )
     if not grouped:  # 空库 → 空列表（"未归置"桶仅在有未归属行时出现）
@@ -175,7 +178,8 @@ def tag_dir_coverage(session: Session) -> list[dict]:
     dir_names = dict(session.query(TagCatalog.dir_id, TagCatalog.dir_name).all())
     totals: dict[str, int] = {}
     approveds: dict[str, int] = {}
-    for tag_id, candidate_dir_id, total, approved in grouped:
+    for group in grouped:
+        tag_id, candidate_dir_id, _, _, total, approved = group
         if tag_id is not None:
             dir_id = tag_to_dir.get(tag_id)
         else:
@@ -185,6 +189,8 @@ def tag_dir_coverage(session: Session) -> list[dict]:
             dir_name = dir_names.get(dir_id, _UNPLACED_DIR_NAME)
         else:
             dir_name = _UNPLACED_DIR_NAME
+        if is_derived_meme_row(group):
+            dir_name = "热梗"
         totals[dir_name] = totals.get(dir_name, 0) + total
         approveds[dir_name] = approveds.get(dir_name, 0) + int(approved or 0)
     return [

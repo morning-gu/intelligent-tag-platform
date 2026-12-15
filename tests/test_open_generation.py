@@ -1,0 +1,85 @@
+import json
+import re
+
+import pytest
+
+from tagplatform.capabilities.llm.client import LLMResponse
+from tagplatform.services.generation.base import (
+    GenerationPolicy,
+    GenerationSpec,
+    OpenGenerationBatch,
+)
+from tagplatform.services.generation.open.render import target_directories
+from tagplatform.services.generation.open.stage1 import run_stage1
+from tagplatform.services.generation.open.stage2 import run_stage2
+from tagplatform.services.generation.open.types import FilmReference
+from tagplatform.services.tags.library import DIR_DYNAMIC, Directory, TagDef, TagLibrary
+
+
+class Client:
+    def complete(self, messages, run_id):
+        system, text = [m["content"] for m in messages]
+        assert "secret" not in str(messages)
+        paths = re.findall(r"^- (目录[甲乙])$", text, re.M)
+        ids = re.findall(r"^- 场景：(\w+)", text, re.M)
+        if system.startswith("## 一阶段"):
+            rows = [dict(tag=d + "场", dir=d, scenes=[sid]) for d in paths for sid in ids]
+        else:
+            for d in ["目录甲", "目录乙"]:
+                assert (d + "场" in text) == (d in paths)
+                assert (d + "参考" in text) == (d in paths)
+            assert "片名" in text and "梗概文本" in text
+            rows = [dict(tag=d + "片", dir=d, scenes=ids) for d in paths]
+        rows.append(dict(tag="错误目录", dir="非法", scenes=ids))
+        return LLMResponse(json.dumps({"tags": rows}), {}, {}, True)
+
+
+@pytest.mark.parametrize("scenes,dirs", [(1, 1), (1, 2), (2, 1), (2, 2)])
+def test_batches(scenes, dirs, content_fixture):
+    film = content_fixture
+    film.content.scenes.append(film.content.scenes[0].model_copy(update={"scene_id": "other"}))
+    catalog = [
+        Directory("secret" + i, "目录" + i, DIR_DYNAMIC, "scene" if i == "丙" else "content")
+        for i in "甲乙丙"
+    ]
+    library = TagLibrary(catalog, [TagDef(d.dir_name, d.dir_id, "词") for d in catalog])
+    targets = target_directories(library, [])
+    assert len(targets) == 2
+    ref = FilmReference(
+        "secret", "片名", "梗概文本", 0.9, {d.dir_id: (d.dir_name + "参考",) for d in targets}
+    )
+    spec = GenerationSpec(
+        "task", "asset", film, GenerationPolicy(), "", "run", film_references=(ref,)
+    )
+    args = (spec, Client(), targets, OpenGenerationBatch(scenes, dirs), {"script"}, {})
+    audit = {}
+    first = run_stage1(*args, audit)
+    assert len(audit["invalid_routes"]) == 4 // scenes // dirs
+    assert len(first) == 2 and all(len(c.scenes) == 2 and c.level == "scene" for c in first)
+    second = run_stage2(*args, first, {})
+    assert len(second) == 2 and all(c.level == "content" for c in second)
+    assert len({c.candidate_id for c in first + second}) == 4
+    assert first == run_stage1(*args, {})
+
+
+def test_bad_shape_retries_only_current_batch(content_fixture):
+    from tagplatform.capabilities.prompts.open_generation import GENERATION_RETRY_HINT
+    from tagplatform.services.generation.open.types import DirectoryItem
+
+    replies = iter(['{"tags":[]}', "{}", '{"tags":[{"tag":"片名","dir":"乙","scenes":["s"]}]}'])
+    calls = []
+
+    class Gateway:
+        def complete(self, messages, run_id):
+            calls.append(messages[-1]["content"])
+            return LLMResponse(next(replies), {}, {}, True)
+
+    content_fixture.content.scenes[0].scene_id = "s"
+    spec = GenerationSpec("t", "a", content_fixture, GenerationPolicy(), "", "r")
+    dirs = [DirectoryItem(x, x, x, "") for x in "甲乙"]
+    audit = {}
+    first = run_stage1(spec, Gateway(), dirs, OpenGenerationBatch(1, 1), {"script"}, {}, audit)
+    assert len(calls) == 3 and len(audit["requests"]) == 2
+    assert calls[2].startswith(calls[1]) and GENERATION_RETRY_HINT in calls[2]
+    assert audit["requests"][1]["retry"]["original"] == "{}"
+    assert first[0].candidate_id == "stage1-2-0"

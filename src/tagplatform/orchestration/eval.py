@@ -80,11 +80,8 @@ from tagplatform.services.eval.closed_ranking import (
 )
 from tagplatform.services.eval.dataset import movie_entries, scan_datasets
 from tagplatform.services.eval.movie_breakdown import breakdown_movie, summarize_movies
-from tagplatform.services.eval.open_report import (
-    OPEN_REPORT_SCHEMA_VERSION,
-    fill_open_report_label_details,
-    upgrade_open_report,
-)
+from tagplatform.services.eval.open_report import OPEN_REPORT_SCHEMA_VERSION
+from tagplatform.services.generation.open import OPEN_PIPELINE_VERSION
 from tagplatform.services.eval.open_service import (
     DEFAULT_CONCURRENCY as OPEN_DEFAULT_CONCURRENCY,
     EvalValidationError as OpenEvalValidationError,
@@ -1136,15 +1133,10 @@ def delete_open_run(service, run_id: str) -> dict:
 
 
 def get_open_run_report(settings: Settings, run_id: str) -> dict:
-    """读取开放评测报告 JSON，并从原运行审计补齐标签明细。
-    无报告/截断 → 404（读侧容错，不把非原子写序窗口打成 500）。
-
-    旧 schema 报告先尝试按原始材料惰性升级（upgrade_open_report，含
-    judge 数量漏斗等新段）；升级失败才 410。"""
     run_dir = _open_run_dir(settings, run_id)
     if run_dir is not None:
-        # 终态 report.json 优先；运行中回落 live.json（评审逐条增量发布），
-        # 前端轮询即可看到标签逐条出现。两者皆无 → 404。
+        # 终态 report.json 优先；运行中回落 live.json（按影片发布待评与评审完成两个状态），
+        # 前端轮询即可查看评审进度。两者皆无 → 404。
         for name in ("report.json", "live.json"):
             try:
                 report = json.loads((run_dir / name)
@@ -1153,15 +1145,7 @@ def get_open_run_report(settings: Settings, run_id: str) -> dict:
                 report = None
             if isinstance(report, dict):
                 if report.get("schema_version") != OPEN_REPORT_SCHEMA_VERSION:
-                    upgraded = upgrade_open_report(run_dir)
-                    if upgraded is not None:
-                        return upgraded
                     raise HTTPException(status_code=410, detail="旧版开放评测报告已停用")
-                if "started_at" not in report or "finished_at" not in report:
-                    meta = _read_json_object(run_dir / "meta.json") or {}
-                    for key in ("started_at", "finished_at"):
-                        report.setdefault(key, meta.get(key))
-                fill_open_report_label_details(report.get("movies") or [], run_dir / "audit")
                 return report
     raise HTTPException(status_code=404,
                         detail=f"该 run 无报告：{run_id!r}")
@@ -1193,6 +1177,8 @@ def get_open_movie_diagnostics(settings: Settings, run_id: str, tt: str) -> dict
                             detail=f"评测影片不存在：{run_id!r}/{tt!r}")
     audit = _read_json_object(run_dir / "audit" / f"{tt}.json")
     review = _read_json_object(run_dir / "review" / f"{tt}.json")
+    if audit is not None and audit.get("version") != OPEN_PIPELINE_VERSION:
+        raise HTTPException(status_code=410,detail="旧版开放生成审计已停用")
     if audit is None and review is None:
         raise HTTPException(status_code=404,
                             detail=f"该影片无诊断产物：{run_id!r}/{tt!r}")

@@ -88,7 +88,7 @@ class OpenAIClient:
                  request_interval: float = 0.5, transport: Transport | None = None,
                  max_retries: int = 3, extra_body: dict | None = None,
                  max_tokens: int | None = None, connect_timeout: float = 5.0,
-                 read_timeout: float = 60.0, call_timeout: float = 300.0,
+                 read_timeout: float = 60.0, call_timeout: float = 1200.0,
                  inflight_sem: threading.BoundedSemaphore | None = None):
         self.model = model
         self.base_url_env = base_url_env

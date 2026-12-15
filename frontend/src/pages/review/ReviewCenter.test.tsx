@@ -85,7 +85,7 @@ const ROW_CANDIDATE: ReviewItem = {
   tag_name: '主角争执',
   origin: 'open',
   mode: 'open',
-  candidate_sources: ['scene', 'film'],
+  candidate_sources: ['stage1', 'stage2'],
   tag_type: null,
   confidence: null,
   relevance: null,
@@ -221,7 +221,7 @@ describe('ReviewCenter 审核中心', () => {
     fireEvent.mouseDown(movieSelect)
     fireEvent.click(await screen.findByTitle('盗梦空间（1 条）'))
     expect(cardOf('主角争执')).toHaveTextContent('开放')
-    expect(cardOf('主角争执')).not.toHaveTextContent(/一阶段|二阶段/)
+    expect(cardOf('主角争执')).toHaveTextContent(/一阶段|二阶段/)
     expect(screen.getAllByRole('columnheader').map((column) => column.textContent?.trim())).toEqual(
       ['', '标签', '目录', '粒度', '任务类型', '置信度', '状态', '操作'],
     )
@@ -272,6 +272,16 @@ describe('ReviewCenter 审核中心', () => {
 
     await waitFor(() => expect(itemsCallPaths()).toHaveLength(2))
     expect(itemsCallPaths()[1]).toContain('status=approved')
+  })
+
+  it('影片独立热梗可修改名称和释义，禁止合并', async () => {
+    mockApis({items:{...PAGE_ONE, items:[{...ROW_CANDIDATE, candidate_sources:['web_derived']}]}})
+    renderReviewCenter()
+    await screen.findByText('主角争执')
+    const card = within(cardOf('主角争执'))
+    expect(card.getByText('热梗')).toBeInTheDocument()
+    expect(card.getByRole('button',{name:/^合\s*并$/})).toBeDisabled()
+    expect(card.getByRole('button',{name:/^修\s*改$/})).toBeEnabled()
   })
 
   it('卡片动作：库内已有标签不显示修改按钮，新词候选四动作齐全', async () => {

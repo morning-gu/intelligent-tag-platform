@@ -270,6 +270,7 @@ class TagLibrary:
     def is_open_generation_target(self, directory: Directory) -> bool:
         """开放生成只扩充已有具体标签定义的动态叶子目录。"""
         return (directory.dir_type == DIR_DYNAMIC
+                and self.scope_of(directory.dir_id) == SCOPE_CONTENT
                 and not self._children.get(directory.dir_id)
                 and directory.dir_id in self._dirs_with_tag_definitions)
 

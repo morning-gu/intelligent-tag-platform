@@ -1,0 +1,224 @@
+"""每次运行拥有独立的材料、候选、判决和审计。"""
+
+from dataclasses import asdict
+from time import perf_counter
+
+from tagplatform.capabilities.llm import OpenAIClient
+from tagplatform.capabilities.llm.timing import timed_stage, timing_audit
+from tagplatform.schemas.generation import OpenGenerationBatch
+from tagplatform.services.content.rendering import FilmMaterial
+from tagplatform.services.generation.results import mount_key
+from tagplatform.services.runs.protocol import generation_audit_root
+from tagplatform.services.tags.open_scoring import (
+    OPEN_SCORE_FLOORS,
+    VALUE_DIRECTION_FLOOR,
+)
+from tagplatform.services.tags.value_scoring import content_weights
+from tagplatform.settings import get_settings
+
+from .align import align
+from .audit import publish
+from .clustering import _MIN_CONTENT_CLUSTER_SIZE, kmeans, select_representatives
+from .dedup import deduplicate
+from .film_references import retrieve_film_references
+from .judge import judge_candidates
+from .keyframes import film_frame_parts, plan_scene_frames
+from .mount import _MAX_CONTENT_TAGS, _MAX_CONTENT_TAGS_PER_DIR, mount
+from .render import target_directories
+from .stage1 import run_stage1
+from .stage2 import run_stage2
+from .types import PipelineAudit
+from .web_search.runner import WebSearch
+
+OPEN_PIPELINE_VERSION = PipelineAudit.version
+
+
+def stage_client(settings, llm, *, verify=False):
+    if settings.use_mock_llm or getattr(llm, "zero_network", False):
+        return llm
+    return OpenAIClient(
+        model=settings.mtg_judge_model,
+        base_url_env=settings.llm_base_url_env,
+        api_key_env=settings.llm_api_key_env,
+        request_interval=settings.llm_request_interval,
+        temperature=0 if verify else settings.mtg_judge_temperature,
+        max_tokens=settings.open_library_verify_max_tokens if verify else None,
+        connect_timeout=settings.llm_connect_timeout,
+        read_timeout=settings.llm_read_timeout,
+        call_timeout=settings.llm_call_timeout,
+        max_retries=settings.llm_max_retries,
+        extra_body=dict(settings.llm_extra_body) if settings.llm_extra_body else None,
+        inflight_sem=getattr(llm, "inflight_sem", None),
+    )
+
+
+def run_open_generation(
+    spec,
+    llm,
+    embedder,
+    judge_client=None,
+    settings=None,
+    report_dir=None,
+    *,
+    clusterer=kmeans,
+    mount_ids=None,
+    on_candidates_ready=None,
+):
+    settings = settings or get_settings()
+    started = perf_counter()
+    judge = judge_client or stage_client(settings, llm)
+    audit = PipelineAudit(
+        spec.asset_id,
+        spec.task_id,
+        getattr(llm, "model", settings.llm_model),
+        getattr(judge, "model", settings.mtg_judge_model),
+    )
+    audit_dir = report_dir or generation_audit_root(settings.output_root)
+    with timing_audit(detailed=settings.open_eval_detailed_audit) as timing:
+        def _checkpoint():
+            audit.stage = "judging"
+            publish(audit_dir, audit, timing, started)
+            if on_candidates_ready is not None:
+                on_candidates_ready(audit)
+
+        try:
+            result = _generate(
+                spec, settings, llm, judge, embedder, clusterer, audit, on_candidates_ready=_checkpoint
+            )
+            if mount_ids is not None:
+                for tag, record in zip(result, audit.accepted, strict=True):
+                    mount_ids[mount_key(tag)] = record["candidate_id"]
+            return result
+        except Exception as exc:
+            audit.error = str(exc)
+            raise
+        finally:
+            audit.stage = None
+            publish(audit_dir, audit, timing, started)
+
+
+def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, on_candidates_ready=None):
+    batch = spec.policy.generation_batch or OpenGenerationBatch.from_settings(settings)
+    dirs = target_directories(spec.library, spec.policy.dir_ids)
+    active = settings.mtg_modality_set
+    weights = content_weights(settings)
+    audit.params.update(
+        modalities=sorted(active),
+        frames_per_scene=settings.mtg_frames_per_scene,
+        max_frames=settings.mtg_max_frames,
+        generation_batch=asdict(batch),
+        max_content_tags=_MAX_CONTENT_TAGS,
+        max_content_tags_per_dir=spec.policy.max_tags_per_dir or _MAX_CONTENT_TAGS_PER_DIR,
+        min_content_cluster_size=_MIN_CONTENT_CLUSTER_SIZE,
+        web_memes_enabled=spec.policy.web_memes_enabled is True,
+        web_memes_provider=spec.policy.web_memes_provider,
+        web_derived_budget=settings.mtg_web_derived_search_budget,
+        web_generic_budget=settings.mtg_web_generic_search_budget,
+        film_references_enabled=bool(spec.policy.film_references_enabled or spec.film_references),
+        film_references_count=len(spec.film_references),
+        judge_score_floors=dict(OPEN_SCORE_FLOORS, any_value_direction=VALUE_DIRECTION_FLOOR),
+        value_weights_content=weights,
+        library_enabled=settings.open_library_enabled,
+        suspect_cosine=settings.open_library_suspect_cosine,
+        name_overlap=settings.open_library_name_overlap,
+        verify_enabled=settings.open_library_verify_enabled,
+        replace_enabled=settings.open_library_replace_enabled,
+    )
+    audit.directory_paths = (
+        {d.dir_id: "/".join(spec.library.path_of(d.dir_id)) for d in spec.library.dirs()}
+        if spec.library
+        else {}
+    )
+    audit.scenes = len(spec.content.content.scenes)
+    if not audit.scenes or (not dirs and not spec.policy.web_memes_enabled):
+        audit.skipped_reason = "无场景" if not audit.scenes else "无可用全片目录"
+        return []
+    frames = {}
+    if "video" in active:
+        frames = plan_scene_frames(
+            spec.content, spec.asset_dir, settings.mtg_frames_per_scene, settings.mtg_max_frames
+        )
+    audit.frames = sum(map(len, frames.values()))
+    spec.frames_by_scene = frames
+    material = FilmMaterial.build(spec.content, active, film_frame_parts(spec.content, frames))
+    web = WebSearch(spec, settings, llm, dirs)
+    audit.web_search = web.audit
+    args = (spec, llm, dirs, batch, active, frames)
+    try:
+        first = timed_stage("stage1", run_stage1, *args, audit.stage1) if dirs else []
+        if (
+            spec.policy.film_references_enabled
+            and spec.reference_pool is not None
+            and dirs
+            and len(spec.content.content.scenes) >= 2
+        ):
+            refs = timed_stage(
+                "film_references",
+                retrieve_film_references,
+                spec,
+                spec.reference_pool,
+                embedder,
+                dirs,
+                top_k=settings.open_film_references_top_k,
+                min_similarity=settings.open_film_references_min_similarity,
+            )
+            spec.film_references = refs
+            audit.params["film_references_count"] = len(refs)
+        second = timed_stage("stage2", run_stage2, *args, first, audit.stage2)
+    finally:
+        memes = web.collect(audit.dropped)
+    rows = first + second + memes
+    audit.candidates = [asdict(c) for c in rows]
+    if rows and on_candidates_ready is not None:
+        on_candidates_ready()
+    verdicts = timed_stage(
+        "judge", judge_candidates, spec, judge, rows, material, weights, audit.judge
+    )
+    common, private = [], []
+    for c in rows:
+        v = verdicts.get(c.candidate_id)
+        if not v or not v.score_pass:
+            audit.dropped.append(
+                dict(
+                    candidate_id=c.candidate_id,
+                    tag=c.tag,
+                    source=c.source,
+                    why=v.score_reason if v else "评分漏判",
+                    stage="judge",
+                )
+            )
+        else:
+            (private if c.is_derived_meme else common).append(c)
+    eligible, cache = timed_stage(
+        "clustering",
+        select_representatives,
+        common,
+        embedder,
+        audit.scenes,
+        len(dirs),
+        audit.clustering,
+        audit.dropped,
+        clusterer,
+    )
+    unique = timed_stage(
+        "semantic_dedup",
+        deduplicate,
+        spec,
+        judge,
+        eligible,
+        verdicts,
+        audit.semantic_dedup,
+        audit.dropped,
+    )
+    matches = timed_stage(
+        "library",
+        align,
+        spec,
+        settings,
+        stage_client(settings, llm, verify=True),
+        unique,
+        embedder,
+        cache,
+        audit.library,
+    )
+    return mount(spec, unique, private, verdicts, matches, audit)

@@ -1,6 +1,6 @@
 """影片目录中的场景帧按场景 ID 和数值序号读取。"""
 from tagplatform.services.content.frames import read_scene_frames
-from tagplatform.services.generation.open.mtg.keyframes import plan_scene_frames
+from tagplatform.services.generation.open.keyframes import plan_scene_frames
 
 
 def test_read_scene_frames_groups_and_sorts_image_files(tmp_path):

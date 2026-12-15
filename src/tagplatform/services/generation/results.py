@@ -12,7 +12,7 @@ run 目录的 `results.json` 是生成结果的正典落盘（T2 协议一次性
   已经返回 []）。
 
 往返无损契约（tests/test_results_io.py 钉住）：to_dict → json → from_dict
-后与原 ProducedTag 逐字段相等，web_memes / candidate_sources /
+后与原 ProducedTag 逐字段相等，candidate_sources /
 evidence_scores / applicability_reason 等增量字段一并保留——评测（后续
 任务）与入库（import_run）读同一份正典，不丢任何审核要看的证据。
 
@@ -27,9 +27,10 @@ from tagplatform.services.generation.base import Evidence, ProducedTag
 
 
 def produced_tag_to_dict(tag: ProducedTag, *, asset_id: str,
-                         asset_name: str) -> dict:
+                         asset_name: str, candidate_id: str | None = None) -> dict:
     """ProducedTag + 资产标识 → results.json 单行（JSON 原生类型）。"""
     return {
+        **({"candidate_id": candidate_id} if candidate_id else {}),
         "asset_id": asset_id,
         "asset_name": asset_name,
         "origin": tag.origin,
@@ -49,7 +50,6 @@ def produced_tag_to_dict(tag: ProducedTag, *, asset_id: str,
         "evidence_scores": tag.evidence_scores,
         "applicability_reason": tag.applicability_reason,
         "candidate_sources": list(tag.candidate_sources),
-        "web_memes": [dict(m) for m in tag.web_memes],
     }
 
 
@@ -79,7 +79,11 @@ def produced_tag_from_dict(row: dict) -> tuple[str, str, ProducedTag]:
         evidence_scores=row.get("evidence_scores"),
         applicability_reason=row.get("applicability_reason"),
         candidate_sources=list(row.get("candidate_sources") or []),
-        web_memes=[dict(item) for item in (row.get("web_memes") or [])],
     )
     return (str(row.get("asset_id") or ""), str(row.get("asset_name") or ""),
             tag)
+
+
+def mount_key(tag: ProducedTag):
+    """同一资产内，最终挂载点与标签名唯一确定审计归属。"""
+    return tag.target_type,tag.target_id,tag.tag_name

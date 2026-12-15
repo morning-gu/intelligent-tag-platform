@@ -33,7 +33,7 @@ import {
   type ReviewFilters,
   type ReviewItem,
 } from '../../api/review'
-import { WebMemeEvidence } from '../../components/CandidateSourceTags'
+import CandidateSourceTags from '../../components/CandidateSourceTags'
 import EvidenceCard from '../../components/EvidenceCard'
 import {
   ORIGIN_COLORS,
@@ -530,7 +530,9 @@ export default function ReviewCenter() {
             {visibleRows.map((item) => {
               const checked = selectedIds.includes(item.id)
               const evidenceOpen = expandedEvidenceIds.includes(item.id)
-              const hasDetails = item.evidence.length > 0 || (item.web_memes?.length ?? 0) > 0
+              const hasDetails = item.evidence.length > 0
+              const isDerived = item.candidate_sources?.includes('web_derived')
+              const path = isDerived ? '热梗' : item.dir_path ?? item.dir_name ?? '—'
               return (
                 <tbody
                   key={item.id}
@@ -570,9 +572,10 @@ export default function ReviewCenter() {
 
                     <td
                       className="ui-review-cell ui-review-meta-dir"
-                      title={item.dir_path ?? item.dir_name ?? '—'}
+                      title={path}
                     >
-                      <span className="ui-table-text">{item.dir_path ?? item.dir_name ?? '—'}</span>
+                      <span className="ui-table-text">{path}</span>
+                      <CandidateSourceTags sources={item.candidate_sources ?? []} />
                     </td>
 
                     <td className="ui-review-cell ui-review-classification">
@@ -637,7 +640,7 @@ export default function ReviewCenter() {
                             修改
                           </Button>
                         )}
-                        <Button size="small" onClick={() => openMerge(item)}>
+                        <Button size="small" disabled={isDerived} onClick={() => openMerge(item)}>
                           合并
                         </Button>
                       </div>
@@ -654,11 +657,6 @@ export default function ReviewCenter() {
                               evidence={item.evidence}
                               collapsible
                             />
-                          )}
-                          {!!item.web_memes?.length && (
-                            <div className="ui-review-web-memes">
-                              <WebMemeEvidence memes={item.web_memes} />
-                            </div>
                           )}
                         </div>
                       </td>

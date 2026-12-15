@@ -20,7 +20,7 @@ from tagplatform.capabilities.llm.client import make_llm_client
 from tagplatform.services.content.dataset import DatasetReader
 from tagplatform.services.eval.open_service import OpenEvalService
 from tagplatform.services.generation.base import GenerationPolicy
-from tagplatform.services.generation.open.mtg.keyframes import plan_scene_frames
+from tagplatform.services.generation.open.keyframes import plan_scene_frames
 from tagplatform.services.tags.library import Directory, TagDef, TagLibrary
 from tagplatform.services.tags.library_xlsx import library_from_xlsx
 from tagplatform.settings import Settings
@@ -144,7 +144,7 @@ def execute(service, entry, policy, library, update):
             print(f"{entry['label']} {run_id} {state['status']} "
                   f"{state['done']}/{state['total']}，生成失败 {state['failed']}", flush=True)
             last = state
-        if state["status"] != "running" and service.active_run_id_lockless() is None:
+        if state["status"] != "running" and not service.active_run_ids_lockless():
             break
         time.sleep(5)
 
@@ -242,7 +242,7 @@ def main():
             dataset_root=str(dataset),
             output_root=str(root),
             llm_base_url_env="OPENAI_BASE_URL", llm_api_key_env="OPENAI_API_KEY",
-            llm_model=MODEL, mtg_judge_model=MODEL, mtg_judge_enabled=True,
+            llm_model=MODEL, mtg_judge_model=MODEL,
             open_eval_review_model=MODEL, open_eval_review_base_url_env="OPENAI_BASE_URL",
             open_eval_review_api_key_env="OPENAI_API_KEY", use_mock_llm=False,
             use_mock_embedder=False, embedding_backend="remote",

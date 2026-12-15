@@ -1,24 +1,4 @@
-"""标签数据与标签库的级联清空原语（clear-reset Task 1）。
-
-五操作矩阵（spec §1）中 ①②③ 的删除半径落在本模块。删除顺序 FK 子先
-父后：pre_asset_tag → asset_tag →（③）tag_define → tag_catalog。
-（①②④⑤ 的端点与 ④⑤ 的资产闭包原语随内容资产链下线删除，Task 8；
-本模块现存 ③ 的 clear_library——全库清空标签数据与标签库。）
-
-数据层重构 Task 14 收口：任务/评估/审计表（生成任务、质量评估、导入
-任务、变更日志、资产构建）随四表收口删除——counts 契约收缩为四键
-（pre_asset_tag / asset_tag / tag_define / tag_catalog），清空标签库
-前的在途守卫（active_task_counts）随 DB 任务表退役删除，改由编排层
-扫生成 run 磁盘 meta 的 running 状态守卫（spec §3.3"只有正在执行的
-写方挡路"的 run 正典等价物）。
-
-分层红线：本模块属 services 层，不得 import fastapi / sqlalchemy.orm 之外
-的 web 框架；HTTP 错误映射在 orchestration 层。
-
-事务契约：`delete_tag_data_rows` 是组合原语——只删不 commit，由组合方
-（`clear_library`）保证"每操作单事务"（末尾一次 commit）。dry_run 与实删
-共用同一计数实现（先 COUNT 后 DELETE，数字同源不漂移）。
-"""
+"""清库预览和删除使用相同的统计口径，由 clear_library 统一提交。"""
 
 from collections.abc import Collection
 
@@ -26,24 +6,26 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from tagplatform.capabilities.storage.models import (
+    AssetMemeTag,
     AssetTag,
     PreAssetTag,
     TagCatalog,
     TagDefine,
 )
 
-# 四键 counts 契约（spec §3.1，Task 14 收口）：每个清空/删除操作的响应
+# 五键 counts 契约（spec §3.1，Task 14 收口）：每个清空/删除操作的响应
 # 与预览共用，缺省 0 不省略。
 CLEAR_COUNT_KEYS: tuple[str, ...] = (
     "pre_asset_tag",
     "asset_tag",
+    "asset_meme_tag",
     "tag_define",
     "tag_catalog",
 )
 
 
 def empty_counts() -> dict[str, int]:
-    """四键全 0 计数（各操作以此为底填自己的键）。"""
+    """五键全 0 计数（各操作以此为底填自己的键）。"""
     return dict.fromkeys(CLEAR_COUNT_KEYS, 0)
 
 
@@ -56,10 +38,13 @@ def _scoped(query, column, asset_ids: Collection[str] | None):
 
 def tag_data_counts(session: Session,
                     asset_ids: Collection[str] | None) -> dict[str, int]:
-    """数标签数据两表的待删行数（dry_run 预览与实删响应的同一计数实现）。"""
+    """数标签数据三表的待删行数（dry_run 预览与实删响应的同一计数实现）。"""
     counts = empty_counts()
     counts["pre_asset_tag"] = _scoped(
         session.query(func.count(PreAssetTag.id)), PreAssetTag.asset_id,
+        asset_ids).scalar() or 0
+    counts["asset_meme_tag"] = _scoped(
+        session.query(func.count(AssetMemeTag.id)), AssetMemeTag.asset_id,
         asset_ids).scalar() or 0
     counts["asset_tag"] = _scoped(
         session.query(func.count(AssetTag.id)), AssetTag.asset_id,
@@ -69,12 +54,14 @@ def tag_data_counts(session: Session,
 
 def delete_tag_data_rows(session: Session,
                          asset_ids: Collection[str] | None) -> dict[str, int]:
-    """按 FK 子先父后删除标签数据两表行（不 commit——组合方保证单事务）。
+    """按 FK 子先父后删除标签数据三表行（不 commit——组合方保证单事务）。
 
     在途生成 run 的判定不在本层（run 状态在磁盘 meta，编排层守卫）。
     """
     counts = tag_data_counts(session, asset_ids)
     _scoped(session.query(PreAssetTag), PreAssetTag.asset_id,
+            asset_ids).delete(synchronize_session=False)
+    _scoped(session.query(AssetMemeTag), AssetMemeTag.asset_id,
             asset_ids).delete(synchronize_session=False)
     _scoped(session.query(AssetTag), AssetTag.asset_id,
             asset_ids).delete(synchronize_session=False)

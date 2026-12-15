@@ -30,25 +30,29 @@ from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
 
-from tagplatform.capabilities.storage.models import TagCatalog, TagDefine
+from tagplatform.capabilities.storage.models import AssetSummaryEmbedding, TagCatalog, TagDefine
 from tagplatform.capabilities.vectors import encode_vector
 from tagplatform.services.tags.library import tag_embedding_text
 
 
 @dataclass
 class ReembedSummary:
-    """重建结果摘要：重嵌的目录行数 / 标签行数。"""
+    """重建结果摘要：重嵌的目录行数 / 标签行数 / 清理的旧梗概向量行数。"""
 
     dir_rows: int
     tag_rows: int
+    summary_rows_cleared: int = 0
 
 
 def reembed_all(session: Session, embedder) -> ReembedSummary:
-    """全表重嵌目录与标签两通道（不 commit，调用方提交事务）。
+    """全表重嵌目录与标签两通道，并清空旧模型预存的影片梗概向量（不 commit）。
 
     目录通道在前、标签通道在后，各自一次批量调用；两通道均 passage
     （被检索语料），文本与治理入库写入路径逐字同源（"名。描述"）。
+    `asset_summary_embedding` 因剧情梗概留在数据集目录而非 DB 中，换模时
+    直接清空旧行，由后续任务按新模型自动增量回填。
     """
+    summary_rows_cleared = session.query(AssetSummaryEmbedding).delete()
     dirs = session.query(TagCatalog).all()
     tags = session.query(TagDefine).all()
     now = datetime.now(timezone.utc)
@@ -68,7 +72,11 @@ def reembed_all(session: Session, embedder) -> ReembedSummary:
             row.embedding = encode_vector(vec)
             row.updated_at = now
 
-    return ReembedSummary(dir_rows=len(dirs), tag_rows=len(tags))
+    return ReembedSummary(
+        dir_rows=len(dirs),
+        tag_rows=len(tags),
+        summary_rows_cleared=summary_rows_cleared,
+    )
 
 
 def main() -> None:

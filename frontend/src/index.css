@@ -1580,6 +1580,19 @@ details details {
   white-space: nowrap;
 }
 
+.open-eval-label-table .ant-table-cell {
+  padding-inline: 12px !important;
+}
+
+.open-eval-label-table .ant-table-expanded-row > .ant-table-cell {
+  white-space: normal;
+}
+
+.open-eval-label-table .ant-table-expanded-row > .ant-table-cell > .ui-subpanel {
+  contain: inline-size;
+  min-width: 0;
+}
+
 .ui-table-text {
   display: block;
   max-inline-size: min(22rem, 24vw);

@@ -79,6 +79,7 @@ interface CreateFormValues {
   generation_batch?: OpenGenerationBatchDraft
   web_memes_enabled?: boolean
   web_memes_provider: WebMemesProvider
+  film_references_enabled?: boolean
 }
 
 const TITLE_ONLY_MODE = 'websearch'
@@ -366,6 +367,9 @@ export default function GenerationTasks() {
       ...(values.mode === 'open' ? { web_memes_enabled: values.web_memes_enabled } : {}),
       ...(values.mode === 'open' && values.web_memes_enabled
         ? { web_memes_provider: values.web_memes_provider }
+        : {}),
+      ...(values.mode === 'open' && values.film_references_enabled
+        ? { film_references_enabled: true }
         : {}),
     }
     setCreating(true)
