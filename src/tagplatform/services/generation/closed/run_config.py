@@ -292,11 +292,22 @@ def config_from_meta(recorded: dict) -> ClosedRunConfig:
     四分组生效值逐键回填 ClosedRunConfig——重试入场把起跑配置从
     meta 留痕重建（键名以 `meta_config` 的输出契约为准；权重串经
     `parse_weight_triple` 归一，round-trip 与原 config 字段相等）。
+    唯一容错：scorer 组缺失（scorer 组落盘前的旧 meta）→ 回退
+    legacy 缺省——旧 run 均为 legacy 臂，回退值即旧行为（eval-retry
+    是跨部署版本的重建通道）；其余组仍严格，组内键缺失即 KeyError。
     """
     recall = recorded["recall"]
     ranking = recorded["ranking"]
     confidence = recorded["confidence"]
-    scorer = recorded["scorer"]
+    scorer = recorded.get("scorer")
+    if scorer is None:
+        # 旧三组 meta（本组引入前落盘）→ 组形态补齐缺省，后续逐键
+        # 回填口径与四组 meta 完全一致
+        scorer = {
+            "scorer": _SCORER,
+            "relevance_batch": _RELEVANCE_BATCH,
+            "evi_weights": _weights_str(_SCORER_EVI_WEIGHTS),
+        }
     return ClosedRunConfig(
         recall_mode=recall["mode"],
         recall_multiplier=recall["multiplier"],

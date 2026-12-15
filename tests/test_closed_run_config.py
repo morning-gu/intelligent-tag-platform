@@ -373,6 +373,24 @@ def test_meta_roundtrip_scorer():
     assert rt == cfg
 
 
+def test_config_from_meta_old_three_group_meta_falls_back_legacy():
+    """旧三组 meta 容错回退（协调者裁决 2026-12-15，原 concern 3）：
+    本改动前落盘的 run meta 无 scorer 组——旧 run 均为 legacy 臂，
+    config_from_meta 回退 ClosedRunConfig 缺省（不 KeyError——eval-retry
+    是跨部署版本的重建通道）；其余字段照常回填，仅 scorer 三字段回退。"""
+    from dataclasses import replace
+
+    cfg = resolve_eval_config(_nondefault_settings(), {"scorer": "v5"})
+    old_meta = {k: v for k, v in meta_config(cfg).items() if k != "scorer"}
+    rt = config_from_meta(old_meta)
+    assert rt.scorer == "legacy"
+    assert rt.relevance_batch == 25
+    assert rt.scorer_evi_weights == (0.5, 0.5, 0.0)
+    # 仅 scorer 三字段回退，其余字段照常从旧 meta 回填
+    assert rt == replace(cfg, scorer="legacy", relevance_batch=25,
+                         scorer_evi_weights=(0.5, 0.5, 0.0))
+
+
 def test_from_settings_stays_legacy():
     """生产链恒 legacy（Global Constraints）：from_settings 不读三新
     字段（settings 无此字段）——非缺省 settings 下仍恒常量缺省。"""
