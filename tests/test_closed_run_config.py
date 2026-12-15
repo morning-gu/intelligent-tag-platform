@@ -11,8 +11,13 @@
   权重串 ValueError 外抛（编排层 catch → 400 带参数名）；
 - from_settings：settings 现值 + sf/gate 恒常量 + confidence_enabled
   跟 settings.closed_confidence_enabled（与评测缺省 False 成对照）；
-- meta_config：三分组键集（recall 10 键／ranking 5 键／confidence
-  4 键）与权重归一化逗号串格式（"0.2,0.5,0.3" 款式）；
+- meta_config：四分组键集（recall 10 键／ranking 5 键／confidence
+  4 键／scorer 3 键）与权重归一化逗号串格式（"0.2,0.5,0.3" 款式）；
+- scorer 双臂三字段（closed-scorer phase1/2 Task 4）：评测缺省 legacy /
+  25 / (0.5,0.5,0.0)（无 settings 回落——settings 不加字段）；partial
+  三键覆盖（scorer_evi_weights 权重串经 parse_weight_triple）；from_
+  settings 恒常量（生产链 legacy）；meta 第四组 config_from_meta
+  round-trip 字段相等；
 - config_for_spec：spec.closed_config 非 None 原样透传，None 回落
   get_settings()（函数内延迟 import 路径）；
 - settings 两个权重 property 委托 parse_weight_triple（收口后同源
@@ -29,6 +34,7 @@ import pytest
 from tagplatform.services.generation.closed.run_config import (
     ClosedRunConfig,
     config_for_spec,
+    config_from_meta,
     from_settings,
     meta_config,
     parse_weight_triple,
@@ -188,6 +194,7 @@ def test_resolve_eval_config_weight_string_overrides():
     ("evi_weights", "0.2,0.5"),   # 非三数
     ("weights", "0,0,0"),         # 和零
     ("sf_weights", "-1,0.5,0.5"),  # 负数
+    ("scorer_evi_weights", "0.4,0.4"),  # 非三数（新键同口径）
 ])
 def test_resolve_eval_config_invalid_weight_string_raises(key, bad):
     """非法权重串 ValueError 外抛（消息带请求键名，编排层 catch → 400）。"""
@@ -221,9 +228,11 @@ def test_from_settings_reads_settings_and_constants():
 # ---- meta_config ----
 
 def test_meta_config_group_keys():
-    """三分组键集：recall 10 键／ranking 5 键／confidence 4 键。"""
+    """四分组键集：recall 10 键／ranking 5 键／confidence 4 键／scorer
+    3 键（scorer 组内 evi_weights 键名沿 ranking 组款式——组名即命名空间，
+    非 scorer_evi_weights）。"""
     meta = meta_config(ClosedRunConfig())
-    assert set(meta) == {"recall", "ranking", "confidence"}
+    assert set(meta) == {"recall", "ranking", "confidence", "scorer"}
     assert set(meta["recall"]) == {
         "mode", "multiplier", "per_dir_cap", "batch_size", "frame_budget",
         "generate_recall", "generate_recall_count",
@@ -236,10 +245,11 @@ def test_meta_config_group_keys():
     assert set(meta["confidence"]) == {
         "enabled", "weights", "variance_tolerance", "fusion_j",
     }
+    assert set(meta["scorer"]) == {"scorer", "relevance_batch", "evi_weights"}
 
 
 def test_meta_config_values_and_weight_strings():
-    """生效值直落 + 三组权重以归一化逗号串落（settings 款式）。"""
+    """生效值直落 + 各组权重以归一化逗号串落（settings 款式）。"""
     cfg = ClosedRunConfig(
         recall_mode="global",
         frame_budget=0,
@@ -247,6 +257,10 @@ def test_meta_config_values_and_weight_strings():
         evi_weights=parse_weight_triple("2,2,6", "evi_weights"),
         confidence_weights=parse_weight_triple("3,3,4", "weights"),
         confidence_enabled=True,
+        scorer="v5",
+        relevance_batch=50,
+        scorer_evi_weights=parse_weight_triple(
+            "0.4,0.4,0", "scorer_evi_weights"),
     )
     meta = meta_config(cfg)
     assert meta["recall"]["mode"] == "global"
@@ -255,7 +269,11 @@ def test_meta_config_values_and_weight_strings():
     assert meta["ranking"]["evi_weights"] == "0.2,0.2,0.6"
     assert meta["confidence"]["weights"] == "0.3,0.3,0.4"
     assert meta["confidence"]["enabled"] is True
-    # 缺省快照：三组权重串与基础生效值
+    assert meta["scorer"]["scorer"] == "v5"
+    assert meta["scorer"]["relevance_batch"] == 50
+    # (0.5, 0.5, 0.0) → "0.5,0.5,0.0"（最短十进制表示）
+    assert meta["scorer"]["evi_weights"] == "0.5,0.5,0.0"
+    # 缺省快照：各组权重串与基础生效值
     defaults = meta_config(ClosedRunConfig())
     assert defaults["recall"]["mode"] == "per_dir"
     assert defaults["recall"]["frame_budget"] == 10
@@ -266,6 +284,9 @@ def test_meta_config_values_and_weight_strings():
     # (0.45, 0.30, 0.25) → "0.45,0.3,0.25"（最短十进制表示）
     assert defaults["confidence"]["weights"] == "0.45,0.3,0.25"
     assert defaults["confidence"]["enabled"] is False
+    assert defaults["scorer"]["scorer"] == "legacy"
+    assert defaults["scorer"]["relevance_batch"] == 25
+    assert defaults["scorer"]["evi_weights"] == "0.5,0.5,0.0"
 
 
 # ---- config_for_spec ----
@@ -309,3 +330,53 @@ def test_settings_weight_properties_invalid_raise_with_field_name(
     """非法串抛 ValueError，消息含字段名（收口后错误口径不丢字段名）。"""
     with pytest.raises(ValueError, match=field):
         getattr(Settings(**{field: raw}), prop)
+
+
+# ---- scorer 双臂三字段（closed-scorer phase1/2 Task 4） ----
+
+def test_defaults_scorer_legacy():
+    """评测缺省形态：scorer=legacy、relevance_batch=25、(0.5,0.5,0.0)。
+
+    非缺省 settings 下断言——三字段无 settings 回落（settings 不加字段，
+    Global Constraints：生产链恒 legacy，v5 只经评测 partial 键开启）。
+    """
+    cfg = resolve_eval_config(_nondefault_settings(), None)
+    assert cfg.scorer == "legacy" and cfg.relevance_batch == 25
+    assert cfg.scorer_evi_weights == (0.5, 0.5, 0.0)
+
+
+def test_partial_scorer_keys():
+    """partial 三键覆盖：scorer 直传（"legacy"|"v5" 词表校验在 API 层
+    Task 9 把关）、relevance_batch 直传、scorer_evi_weights 权重串经
+    parse_weight_triple 归一（非法串同口径 ValueError，见上方参数化）。
+
+    计划稿原文输入 "0.4,0.4,0.2" 与其断言 0.5（注释「0.4/0.8 归一」）
+    自相矛盾——该串和为 1 已归一，首分量恒 0.4；按 parse_weight_triple
+    既有口径（全和归一）取 "0.4,0.4,0"（和 0.8），断言与注释逐字保留。
+    """
+    cfg = resolve_eval_config(_nondefault_settings(), {
+        "scorer": "v5", "relevance_batch": 50,
+        "scorer_evi_weights": "0.4,0.4,0"})
+    assert cfg.scorer == "v5" and cfg.relevance_batch == 50
+    assert abs(cfg.scorer_evi_weights[0] - 0.5) < 1e-9  # 0.4/0.8 归一
+    assert cfg.scorer_evi_weights == pytest.approx((0.5, 0.5, 0.0), abs=1e-9)
+
+
+def test_meta_roundtrip_scorer():
+    """meta 第四组 round-trip（eval-retry 重建通道）：scorer 组三键回填
+    后与原 config 字段相等；并断言数据类整体相等（全字段 round-trip，
+    Task 9 的 eval-retry 依赖此不变量）。"""
+    cfg = resolve_eval_config(_nondefault_settings(), {"scorer": "v5"})
+    rt = config_from_meta(meta_config(cfg))
+    assert rt.scorer == "v5" and rt.relevance_batch == cfg.relevance_batch
+    assert rt.scorer_evi_weights == cfg.scorer_evi_weights
+    assert rt == cfg
+
+
+def test_from_settings_stays_legacy():
+    """生产链恒 legacy（Global Constraints）：from_settings 不读三新
+    字段（settings 无此字段）——非缺省 settings 下仍恒常量缺省。"""
+    cfg = from_settings(_nondefault_settings())
+    assert cfg.scorer == "legacy"
+    assert cfg.relevance_batch == 25
+    assert cfg.scorer_evi_weights == (0.5, 0.5, 0.0)

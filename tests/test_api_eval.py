@@ -2012,8 +2012,9 @@ def test_websearch_admin_403(client):
 
 def test_start_run_with_config_groups(client):
     """POST /runs 带三分组覆盖（frame_budget=0 / sf_weights / enabled）→
-    200；GET runs/{id}/config 回三组生效值——覆盖值生效（0 是合法显式值，
-    纯文本帧臂）+ 回落值全量留痕（D4：事后归因不翻部署记录）。"""
+    200；GET runs/{id}/config 回四组生效值——覆盖值生效（0 是合法显式值，
+    纯文本帧臂）+ 回落值全量留痕（D4：事后归因不翻部署记录）。scorer
+    第四组（closed-scorer phase1/2 Task 4）请求未带 → 缺省形态留痕。"""
     _seed_dataset_and_library(client)
     r = _start_run(client, recall={"frame_budget": 0},
                    ranking={"sf_weights": "0.1,0.6,0.3"},
@@ -2023,13 +2024,17 @@ def test_start_run_with_config_groups(client):
     assert _await_terminal(client, run_id)["status"] == "succeeded"
     _await_file(client, run_id, "meta.json")
     config = client.get(f"{_BASE}/runs/{run_id}/config").json()["config"]
-    assert set(config) == {"recall", "ranking", "confidence"}
+    assert set(config) == {"recall", "ranking", "confidence", "scorer"}
     assert config["recall"]["frame_budget"] == 0
     assert config["ranking"]["sf_weights"] == "0.1,0.6,0.3"
     assert config["confidence"]["enabled"] is True
     # 回落值同样留痕（权重最短十进制表示："0.45,0.3,0.25" 款式）
     assert config["ranking"]["gate_threshold"] == 0.75
     assert config["confidence"]["weights"] == "0.45,0.3,0.25"
+    # scorer 组缺省形态（评测缺省 legacy / 25 / 0.5,0.5,0.0）
+    assert config["scorer"] == {
+        "scorer": "legacy", "relevance_batch": 25,
+        "evi_weights": "0.5,0.5,0.0"}
 
 
 @pytest.mark.parametrize("sf_weights", [
