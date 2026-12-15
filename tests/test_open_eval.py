@@ -164,10 +164,10 @@ def test_old_audit_keeps_post_judge_cluster_rates():
     retry = dict(audit, params=dict(cluster_before_judge=True),
                  candidates=[dict(candidate_id=str(i), source="stage1") for i in range(5)],
                  judge=dict(audit["judge"], input_ids=["0", "1", "2", "3"]))
-    combined = summarize_open_judge([audit, retry])
-    assert combined["funnel"] is None
-    old, new = combined["funnels_by_order"]
-    assert old == funnel and new["cluster_kept"] == 4 and new["judge_coverage"] == 1
+    combined = summarize_open_judge([audit, retry])["funnel"]
+    assert combined["merged"] == 10 and combined["final"] == 6
+    assert combined["cluster_kept"] == 9 and combined["judge_coverage"] == 8 / 9
+    assert combined["semantic_dedup_input"] == 7 and combined["semantic_dedup_keep_rate"] == 1
 
 
 def test_combined_run_shares_request_slots_and_publishes_each_review(tmp_path, content_fixture):
