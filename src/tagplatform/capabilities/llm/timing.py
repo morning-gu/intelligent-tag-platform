@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
+from datetime import datetime, timezone
 from hashlib import sha256
 from time import perf_counter
 
@@ -92,13 +93,26 @@ def timed_stage(name, fn, *args, **kwargs):
         _stage.reset(token)
 
 
-def timed_complete(client, messages, run_id, *, attempt: int = 0, recovery: bool = False):
+async def async_stage(name, fn, *args, **kwargs):
+    token = _stage.set(name)
+    started = perf_counter()
+    try:
+        return await fn(*args, **kwargs)
+    finally:
+        if (audit := _audit.get()) is not None:
+            audit["stages_ms"][name] = elapsed_ms(started)
+        _stage.reset(token)
+
+
+def timed_complete(client, messages, run_id, metadata=None, *, attempt: int = 0, recovery: bool = False):
     audit = _audit.get()
     if audit is None:
         return client.complete(messages, run_id)
     record = {"stage": _stage.get(), "run_id": run_id,
               "model": getattr(client, "model", None), "attempt": attempt,
               "recovery": recovery, "requests": []}
+    if metadata:
+        record.update(metadata, started_at=datetime.now(timezone.utc).isoformat())
     audit["model_calls"].append(record)
     detailed = "stage_details" in audit
     if detailed:
@@ -108,6 +122,10 @@ def timed_complete(client, messages, run_id, *, attempt: int = 0, recovery: bool
     try:
         result = client.complete(messages, run_id)
         record["ok"] = getattr(result, "ok", True)
+        if metadata:
+            raw = result.raw or {}
+            record.update(usage=result.usage, model=raw.get("response_model") or record["model"],
+                          finish_reason=(raw.get("choices") or [{}])[0].get("finish_reason"))
         if detailed:
             record["response"] = {
                 "content": result.content, "usage": result.usage, "raw": result.raw,
@@ -118,6 +136,8 @@ def timed_complete(client, messages, run_id, *, attempt: int = 0, recovery: bool
         raise
     finally:
         record["elapsed_ms"] = elapsed_ms(started)
+        if metadata:
+            record["finished_at"] = datetime.now(timezone.utc).isoformat()
         _call.reset(token)
 
 
