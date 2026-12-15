@@ -102,6 +102,7 @@ class _OpenGenerationRunPolicy(BaseModel, extra="forbid"):
 
 class _OpenGenerationRunRequest(_GenerationRunInputs):
     mode: Literal["open"]
+    concurrency: int = Field(default=4, ge=1)
     policy: _OpenGenerationRunPolicy | None = None
 
 
@@ -343,6 +344,8 @@ def start_generation_run(session, executor: TaskExecutor,
         "failed": 0,
         "started_at": _now_iso(),
     }
+    if isinstance(body, _OpenGenerationRunRequest):
+        meta_payload["concurrency"] = body.concurrency
     if len(assets) == 1:
         meta_payload["asset_id"] = assets[0]
         meta_payload["asset_name"] = asset_names[assets[0]]
@@ -351,6 +354,7 @@ def start_generation_run(session, executor: TaskExecutor,
     executor.submit_run(run_dir, GenerationRunParams(
         dataset_root=dataset_root, asset_ids=assets, mode=body.mode,
         policy=policy, generation_batch=body.generation_batch,
+        concurrency=meta_payload.get("concurrency", 4),
         web_memes_enabled=body.web_memes_enabled,
         web_memes_provider=body.web_memes_provider,
         film_references_enabled=body.film_references_enabled))
@@ -471,6 +475,7 @@ def _read_open_run_audit(run_dir: Path, meta: dict) -> dict[str, dict] | None:
 
     if meta.get("mode") != "open" or meta.get("status") not in (
         "running",
+        "cancelled",
         "succeeded",
         "failed",
     ):

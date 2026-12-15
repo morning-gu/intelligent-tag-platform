@@ -324,3 +324,47 @@ def test_submit_run_confidence_switch_off_persists_null(tmp_path):
         unbind_engine(engine)
         executor.shutdown()
     engine.dispose()
+
+
+def test_cancel_open_run_stops_queued_requests_and_keeps_checkpoint(tmp_path):
+    from threading import Event
+    from tests.library_fixture import bind_engine, unbind_engine
+    from tagplatform.capabilities.llm.mock import MockLLMClient
+
+    engine = create_engine_for(str(tmp_path / "cancel.db"))
+    Base.metadata.create_all(engine)
+    bind_engine(engine)
+    factory = make_session_factory(engine)
+    entered, release = Event(), Event()
+    calls = []
+
+    class Client(MockLLMClient):
+        def complete(self, messages, run_id):
+            calls.append(run_id)
+            if ":judge:" in run_id:
+                entered.set()
+                assert release.wait(8)
+            return super().complete(messages, run_id)
+
+    executor = TaskExecutor(factory, Client(), MOCK_EMBEDDER, 1, settings=Settings(use_mock_llm=True))
+    try:
+        with factory() as session:
+            _seed_catalog(session)
+        run = _new_run_dir(tmp_path)
+        executor.submit_run(run, GenerationRunParams(
+            _write_dataset(tmp_path / "dataset"), ["movie_001"], "open", concurrency=1))
+        assert entered.wait(8)
+        assert executor.cancel(run.name)
+        assert not executor.cancel(run.name)
+        release.set()
+        executor.shutdown()
+        meta = read_meta(run)
+        assert meta["status"] == "cancelled" and meta["done"] == 0
+        assert ":judge:" in calls[-1]
+        audit = json.loads((run / "audit/movie_001.json").read_text(encoding="utf8"))
+        assert audit["candidates"] and audit["stage"] == "cancelled"
+    finally:
+        release.set()
+        executor.shutdown()
+        unbind_engine(engine)
+        engine.dispose()

@@ -86,6 +86,12 @@ def create_generation_run(
     )
 
 
+@router.post("/generation/runs/{run_id}/cancel")
+def cancel_open_generation(run_id: str, executor: TaskExecutor = Depends(get_executor)) -> dict:
+    """仅开放生产任务注册可取消事件。"""
+    return {"ok": executor.cancel(run_id)}
+
+
 @router.get("/generation/runs")
 def list_generation_runs(
     settings: Settings = Depends(get_settings_dep),

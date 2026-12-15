@@ -325,11 +325,12 @@ def test_run_open_policy_recorded_in_meta_and_audit(client, tmp_path, monkeypatc
     monkeypatch.setattr(client.app.state.settings, "mtg_scene_batch_size", 4)
     monkeypatch.setattr(client.app.state.settings, "mtg_directory_batch_size", 3)
 
+    assert _post_run(client, dataset_root, mode="open", concurrency=0).status_code == 422
     rejected = _post_run(client, dataset_root, mode="open", policy={"max_tags": 10})
     assert rejected.status_code == 422, rejected.text
 
     resp = _post_run(client, dataset_root, mode="open",
-                     generation_batch={"scenes": 1, "directories": 1},
+                     concurrency=1, generation_batch={"scenes": 1, "directories": 1},
                      web_memes_enabled=True, web_memes_provider="bocha")
     assert resp.status_code == 200, resp.text
     run_id = resp.json()["run_id"]
@@ -343,6 +344,8 @@ def test_run_open_policy_recorded_in_meta_and_audit(client, tmp_path, monkeypatc
     audit = json.loads((run_dir / "audit" / "movie_001.json")
                        .read_text(encoding="utf-8"))
     assert audit["params"]["generation_batch"] == {"scenes": 1, "directories": 1}
+    assert meta["concurrency"] == audit["params"]["concurrency"] == 1
+    assert meta["request_progress"]["inflight"] == 0
     assert audit["params"]["web_memes_enabled"] is True
     assert audit["params"]["max_content_tags"] == 10
     assert {"max_total_tags", "max_final_tags"}.isdisjoint(audit["params"])
@@ -358,6 +361,7 @@ def test_run_open_policy_recorded_in_meta_and_audit(client, tmp_path, monkeypatc
     assert resp.status_code == 200, resp.text
     meta = json.loads((_run_dir(client, resp.json()["run_id"]) / "meta.json")
                       .read_text(encoding="utf-8"))
+    assert meta["concurrency"] == 4
     assert meta["policy"]["generation_batch"] == {"scenes": 4, "directories": 3}
     assert meta["policy"]["web_memes_enabled"] is False
     assert meta["policy"]["web_memes_provider"] is None
