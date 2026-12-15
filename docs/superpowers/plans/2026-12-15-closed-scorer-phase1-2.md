@@ -388,7 +388,7 @@ git commit -m "feat(mock): v5 scorer 腿平契约 mock 输出（全量打分+确
 **Interfaces:**
 - Produces: `score_relevance(llm, spec, candidates: list, cfg: ClosedRunConfig, trace: ProduceTrace | None) -> list[dict]`
   - candidates 为召回候选对象（含 tag_id/tag_name/description/aliases/dir_id/recall=score——legacy producer 同款对象）
-  - 按 `cfg.relevance_batch` 切批（尾批不足一批照常；空候选不调用）；每批 prompt = `SCORER_TEMPLATE_TEXT.format(goal=SCORER_GOAL_RELEVANCE_CONTENT, stand=SCORER_STAND_RELEVANCE, tags=render_multi_dir_candidate_block(本批按 dir 聚合), input=relevance_material(spec), format=SCORER_FORMAT_SCENE_REF)`
+  - 按 `cfg.relevance_batch` 切批（尾批不足一批照常；空候选不调用）；每批 prompt = `SCORER_TEMPLATE_TEXT.format(goal=SCORER_GOAL_RELEVANCE_CONTENT, stand=SCORER_STAND_RELEVANCE, tags=render_multi_dir_candidate_block(本批按 dir 聚合), input=relevance_material(spec), format=SCORER_FORMAT_SCENE_REF.format())`——**format 槽必须空参 `.format()` 反转义**（T2 实测：`.format` 的替换值不再重扫，直接代入会把 `{{}}` 双写花括号漏进最终 prompt；goal/stand 无花括号可直接代入）
   - 消息纯文本 `[{"role": "user", "content": text}]`（relevance 腿无帧，拍板 2/3 语义）
   - 调用+解析 2 次尝试（v7 语义）：首败 warning + `prompt + SCORER_RETRY_HINT` 重调一次；传输失败 `RuntimeError`（带腿语境）；仍解析失败抛 LLMParseError
   - `parse_unified_output(resp.content, 本批 tag_id 清单, require_scene_ref=True)`
@@ -445,7 +445,7 @@ git commit -m "feat(closed): relevance 腿 score_relevance（全量打分+双次
 **Interfaces:**
 - Produces: `score_evidence(llm, spec, tags: list[dict], leg: str, cfg, trace) -> list[dict]`
   - leg ∈ `"desc"` / `"dialogue"` / `"visual"`；tags 为过门判定 `[{tag_id, score(未用), reason(未用)}, ...]`——证据腿只评其 tag_id 集
-  - prompt：goal=`SCORER_GOAL_EVIDENCE_CONTENT.format(modality_name=腿名)`（场景描述/场景台词/场景视觉），input=desc_material / dialogue_material / visual 帧消息（visual 腿消息 = text part + `visual_frame_parts(spec, cfg)`，text part 用 desc+对白压缩导语；desc/dialogue 腿纯文本）
+  - prompt：goal=`SCORER_GOAL_EVIDENCE_CONTENT.format(modality_name=腿名)`（场景描述/场景台词/场景视觉；该 format 调用同时完成自身双写反转义）、stand=SCORER_STAND_EVIDENCE、tags=过门判定候选块、format=**`SCORER_FORMAT_SCENE_REF.format()`**（空参反转义，同 Task 6 陷阱）、input=desc_material / dialogue_material / visual 帧消息（visual 腿消息 = text part + `visual_frame_parts(spec, cfg)`，text part 用 desc+对白压缩导语；desc/dialogue 腿纯文本）
   - 分批/重试/trace 同 score_relevance（`trace.note_batch(dir_id=f"evi_{leg}", ...)`）；`parse_unified_output(..., require_scene_ref=True)`
 - Produces: `extract_evidence(reason: str, scenes_by_id: dict[str, object]) -> list[Evidence]`——`_SCENE_REF_RE.findall(reason)` 去重保序；已知 scene → `Evidence(scene_id, start_ms, end_ms, description=reason)`；未知 → `logger.warning` + 跳过（Review Focus 3）
 - Produces: `fuse_sevi(scores: dict[str, int], weights: dict[str, float]) -> float`——按权重非零腿归一后 `Σ w·(score−1)/4`（拍板 3：w=0 腿不进调用也不进融合）
