@@ -1,4 +1,4 @@
-"""每个场景与目录独立限额，再按目录内原名汇总。"""
+"""每个场景与目录独立限额；全片级目录按目录内原名汇总，场景级目录保留原始场景。"""
 
 import asyncio
 from collections import defaultdict
@@ -52,10 +52,12 @@ async def generate_first(spec, client, dirs, batch, modalities, frames, audit, o
         except BaseException:
             failed = True
             raise
-        first, merges, samples = _merge(task, zip(scenes, proposals, strict=True))
+        content_first, scene_first, merges, samples = _merge(task, zip(scenes, proposals, strict=True))
         if on_group and not failed:
-            on_group(j, groups[j], first)
-        return first, merges, samples
+            content_targets = [d for d in groups[j] if d.scope == "content"]
+            if content_targets:
+                on_group(j, content_targets, content_first)
+        return content_first + scene_first, merges, samples
 
     columns = await join(*(merge_column(j, col) for j, col in enumerate(columns)))
 
@@ -75,6 +77,7 @@ async def generate_first(spec, client, dirs, batch, modalities, frames, audit, o
 def _merge(task, chunks):
     audit = task.audit
     unique = {}
+    scene_candidates = []
     members = defaultdict(list)
     samples = []
     slots = defaultdict(set)
@@ -90,8 +93,25 @@ def _merge(task, chunks):
                 audit.setdefault("truncated", []).append(cid)
                 continue
             slot.add(row.tag)
-            key = (d.dir_id, row.tag)
             reason = f"{sid}：{row.reason}" if row.reason else ""
+            if d.scope == "scene":
+                scene_candidates.append(
+                    OpenCandidate(
+                        cid,
+                        row.tag,
+                        row.desc,
+                        d.dir_id,
+                        d.dir_path,
+                        d.description,
+                        (sid,),
+                        reason,
+                        "stage1",
+                        "scene",
+                        target_scene_id=sid,
+                    )
+                )
+                continue
+            key = (d.dir_id, row.tag)
             members[key].append(cid)
             # 每条有效逐场记录直接贡献一个样本，只引用同目录同名候选的首个 ID。
             samples.append(members[key][0])
@@ -116,4 +136,4 @@ def _merge(task, chunks):
                     "scene",
                 )
     merges = [dict(kept=ids[0], members=ids) for ids in members.values() if len(ids) > 1]
-    return list(unique.values()), merges, samples
+    return list(unique.values()), scene_candidates, merges, samples
