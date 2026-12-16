@@ -28,7 +28,8 @@ scope×评分类型×模态裁剪表渲染各腿 prompt 的 input 槽——
 材料函数为纯函数：只读 GenerationSpec 与磁盘帧目录（visual），无 LLM
 调用、无 DB 交互、无配置读取。prompt 组装（五段式模板 + 多目录候选块）
 与调用/重试编排：relevance 腿（Task 6，`score_relevance`——全候选按
-cfg.relevance_batch 切批、v7 双次尝试、trace 上报）与证据腿（Task 7，
+cfg.relevance_batch 切批、解析重试 3 轮 + 定向违规注记（2026-12-17
+加固）、trace 上报）与证据腿（Task 7，
 `score_evidence`——过门判定按腿独立打分）落在本文件；`extract_evidence`
 （reason 正则提证，拍板 §0-7）与 `fuse_sevi`（启用腿归一融合，拍板 3）
 是 Task 8 选择阶段消费的纯后处理。
@@ -253,6 +254,21 @@ def _group_batch_dirs(spec: GenerationSpec,
     return dirs
 
 
+def _targeted_retry_note(violation: str, batch_ids: list[str]) -> str:
+    """定向违规注记（2026-12-17 重试加固）：拼在 SCORER_RETRY_HINT 之后的
+    本批专属段——携带上次解析违规原文与本批候选 id 序（「第 k 个元素 ↔
+    第 k 个候选」映射）。近形 id（676/666 实锤：Changeling 两轮全败、
+    多轮重试波连败烧片）混淆时模型按序定点纠错，而非拿通用契约重掷
+    骰子。要求输出序与候选序一致对解析是收紧而非破坏——parse 保持集合
+    语义，scorer 汇总本就按候选序重排（重排无缺漏）。
+    """
+    listed = "、".join(f"{i}.{tid}" for i, tid in enumerate(batch_ids, 1))
+    return (
+        "\n\n上一次输出的违规点：" + violation + "。修正要求：元素顺序与"
+        "候选清单一致——第 k 个元素的 tag_id 必须等于清单第 k 个 tag_id"
+        "（" + listed + "），恰好覆盖全部候选，不得重复或遗漏。")
+
+
 def score_relevance(llm, spec: GenerationSpec, candidates: list,
                     cfg: ClosedRunConfig,
                     trace: ProduceTrace | None) -> list[dict]:
@@ -270,12 +286,14 @@ def score_relevance(llm, spec: GenerationSpec, candidates: list,
     消息纯文本 [{"role": "user", "content": text}]——relevance 腿无帧
     （拍板 2/3 语义）。
 
-    调用+解析 2 次尝试（v7 语义，producer 同款）：解析失败记 warning
-    后以 prompt + SCORER_RETRY_HINT 原文拼接重调本批一次（hint 以
-    \\n\\n 起头），仍失败抛 LLMParseError（带批语境与末次原始输出前
-    400 字）；传输失败（resp.ok False）不在本层重试（client 层已有
-    退避），RuntimeError 带腿语境透出。解析走 parse_unified_output(
-    best-effort 提取（2026-12-15 拍板方案 3：缺引用不拒）。
+    调用+解析 3 次尝试（2026-12-17 加固，原 v7 双次）：解析失败记
+    warning 后以 prompt + SCORER_RETRY_HINT + 定向违规注记
+    （`_targeted_retry_note`——上次违规原文 + 本批候选 id 序）重调本批
+    （hint 以 \\n\\n 起头），三轮仍失败抛 LLMParseError（带批语境与
+    末次原始输出前 400 字）；传输失败（resp.ok False）不在本层重试
+    （client 层已有退避），RuntimeError 带腿语境透出。解析走
+    parse_unified_output(best-effort 提取（2026-12-15 拍板方案 3：缺
+    引用不拒）。
 
     trace 非空时：每批解析成功后 note_batch(dir_id="relevance", batch=
     批序, n=len(batch), parse_retried, raw=resp.content)（批序 = 切批序
@@ -300,14 +318,17 @@ def score_relevance(llm, spec: GenerationSpec, candidates: list,
                 _group_batch_dirs(spec, batch)),
             input=material,
             format=SCORER_FORMAT_SCENE_REF.format())
-        # 单批调用与解析重试（v7，producer 同款）：attempt 2 的 prompt =
-        # 原 prompt + SCORER_RETRY_HINT；传输失败带腿语境直接抛错（client
+        # 单批调用与解析重试（2026-12-17 加固，3 轮）：attempt ≥2 的
+        # prompt = 原 prompt + SCORER_RETRY_HINT + 定向违规注记（上次
+        # 违规原文 + 本批候选 id 序）；传输失败带腿语境直接抛错（client
         # 层已退避，此处不重试）。
         parsed: list[dict] | None = None
         parse_error: Exception | None = None
         last_raw = ""
-        for attempt in range(2):
-            text = prompt if attempt == 0 else prompt + SCORER_RETRY_HINT
+        batch_ids = [c.tag_id for c in batch]
+        for attempt in range(3):
+            text = (prompt if attempt == 0 else prompt + SCORER_RETRY_HINT
+                    + _targeted_retry_note(str(parse_error), batch_ids))
             request = [{"role": "user", "content": text}]
             resp = llm.complete(request, spec.run_id)
             if not resp.ok:
@@ -332,9 +353,10 @@ def score_relevance(llm, spec: GenerationSpec, candidates: list,
                 f"{last_raw[:400]!r}")
         if trace is not None:
             # attempt = 成功那次的下标（紧随解析成功 break）——parse_retried
-            # = 首败重调过；raw 只存最终成功那份（首败原文仅存于 warning 日志）
+            # = 非首轮（首败重调过）；raw 只存最终成功那份（首败原文仅存于
+            # warning 日志）
             trace.note_batch(dir_id="relevance", batch=batch_no,
-                             n=len(batch), parse_retried=attempt == 1,
+                             n=len(batch), parse_retried=attempt > 0,
                              raw=resp.content)
         by_id = {item["tag_id"]: item for item in parsed}
         for candidate in batch:
@@ -418,8 +440,8 @@ def score_evidence(llm, spec: GenerationSpec, tags: list[dict], leg: str,
     消息形状：desc/dialogue 腿 `[{"role": "user", "content": text}]`；
     visual 腿有帧时多模态 parts（text part 在前、`visual_frame_parts`
     帧跟后，重试提示拼在同一 text part——镜像 producer v8 形状），无帧
-    退化纯文本。调用+解析 2 次尝试、传输失败 RuntimeError 带腿语境、
-    双败 LLMParseError——均同 score_relevance（v7 语义）。
+    退化纯文本。调用+解析 3 次尝试（2026-12-17 加固）、传输失败
+    RuntimeError 带腿语境、三败 LLMParseError——均同 score_relevance。
 
     trace 非空时仅 `note_batch(dir_id=f"evi_{leg}", ...)`：证据腿**不**
     resolve（"scored" 中间态是 relevance 腿专属；evidence 分数走
@@ -451,14 +473,18 @@ def score_evidence(llm, spec: GenerationSpec, tags: list[dict], leg: str,
                 _verdict_tag_dirs(spec, batch)),
             input=text,
             format=SCORER_FORMAT_SCENE_REF.format())
-        # 单批调用与解析重试（v7，score_relevance 同款）：attempt 2 的
-        # prompt = 原 prompt + SCORER_RETRY_HINT（多模态时提示与全文同在
-        # 一个 text part，帧 parts 跟后）；传输失败带腿语境直接抛错。
+        # 单批调用与解析重试（2026-12-17 加固，3 轮，score_relevance 同款）：
+        # attempt ≥2 的 prompt = 原 prompt + SCORER_RETRY_HINT + 定向违规
+        # 注记（多模态时提示与全文同在一个 text part，帧 parts 跟后）；
+        # 传输失败带腿语境直接抛错。
         parsed: list[dict] | None = None
         parse_error: Exception | None = None
         last_raw = ""
-        for attempt in range(2):
-            full_text = prompt if attempt == 0 else prompt + SCORER_RETRY_HINT
+        batch_ids = [item["tag_id"] for item in batch]
+        for attempt in range(3):
+            full_text = (prompt if attempt == 0 else
+                         prompt + SCORER_RETRY_HINT
+                         + _targeted_retry_note(str(parse_error), batch_ids))
             request = ([{"role": "user", "content": full_text}]
                        if not frame_parts else
                        [{"role": "user", "content": [
@@ -489,7 +515,7 @@ def score_evidence(llm, spec: GenerationSpec, tags: list[dict], leg: str,
         if trace is not None:
             # 证据腿只记批次（raw=最终成功那份）；不 resolve——见 docstring
             trace.note_batch(dir_id=f"evi_{leg}", batch=batch_no,
-                             n=len(batch), parse_retried=attempt == 1,
+                             n=len(batch), parse_retried=attempt > 0,
                              raw=resp.content)
         by_id = {item["tag_id"]: item for item in parsed}
         for verdict in batch:

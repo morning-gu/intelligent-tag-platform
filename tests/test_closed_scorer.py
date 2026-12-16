@@ -558,6 +558,14 @@ def _drop_one_body():
         ensure_ascii=False)
 
 
+def _dup_body():
+    """第 2 个元素写成 101（重复违规——676/666 近形 id 混淆的触发器形态）。"""
+    return json.dumps({"tags": [
+        {"tag_id": "101", "score": 4, "reason": "scene_001 争执展现冲突"},
+        {"tag_id": "101", "score": 2, "reason": "弱关联"}]},
+        ensure_ascii=False)
+
+
 def _bad_body():
     return "不是 JSON 的坏输出"
 
@@ -606,9 +614,12 @@ def test_score_relevance_retry_on_missing_tag():
 
 
 def test_score_relevance_loud_failure():
-    stub = _FlakyLLM([_bad_body(), _bad_body()])
+    # 3 轮全败仍响亮失败（2026-12-17 2→3 轮加固；三份坏输出恰好耗尽
+    # 三轮，requests==3 钉住不超额重调）
+    stub = _FlakyLLM([_bad_body(), _bad_body(), _bad_body()])
     with pytest.raises(LLMParseError):
         score_relevance(stub, _spec(), _candidates(2), _cfg(), None)
+    assert len(stub.requests) == 3
 
 
 def test_small_pool_single_batch():  # Review Focus 5
@@ -644,15 +655,41 @@ def test_score_relevance_prompt_contract():
     assert "- tag_id：102 标签名称：标签1" in text
 
 
-def test_score_relevance_retry_hint_appended():
-    """v7 重试语义：第 2 次尝试的 prompt = 原 prompt + SCORER_RETRY_HINT
-    原文拼接（hint 以 \\n\\n 起头——原文拼接款式）。"""
+def test_score_relevance_retry_hint_targeted():
+    """重试 hint 定向化（2026-12-17 加固，676/666 近形 id 混淆两轮全败
+    烧片实锤）：attempt ≥2 的 prompt = 原 prompt + SCORER_RETRY_HINT +
+    定向违规注记——注记含上次违规原文与本批候选 id 序（第 k 元素 ↔
+    第 k 候选映射，hint 仍以 \\n\\n 起头）。"""
     from tagplatform.capabilities.prompts.templates import SCORER_RETRY_HINT
     stub = _FlakyLLM([_drop_one_body(), _full_body()])
     score_relevance(stub, _spec(), _candidates(2), _cfg(), None)
     assert len(stub.requests) == 2
-    assert (stub.requests[1][0]["content"]
-            == stub.requests[0][0]["content"] + SCORER_RETRY_HINT)
+    text = stub.requests[1][0]["content"]
+    assert text.startswith(
+        stub.requests[0][0]["content"] + SCORER_RETRY_HINT)
+    assert "缺失 tag_id: ['102']" in text  # 上次违规原文进注记
+    assert "1.101、2.102" in text  # 本批候选 id 序
+
+
+def test_score_relevance_retry_hint_on_dup_tag():
+    """重复违规（近形 id 混淆形态）同样定向：注记携带「tag_id 重复」
+    违规原文——模型获知出错元素位置与正确候选序后定点纠错。"""
+    stub = _FlakyLLM([_dup_body(), _full_body()])
+    tr = ProduceTrace()
+    verdicts = score_relevance(stub, _spec(), _candidates(2), _cfg(), tr)
+    assert [v["tag_id"] for v in verdicts] == ["101", "102"]
+    assert tr.snapshot()["batches"][0]["parse_retried"]
+    assert "tag_id 重复: '101'" in stub.requests[1][0]["content"]
+
+
+def test_score_relevance_third_attempt_rescues():
+    """解析重试 2→3 轮（2026-12-17）：前两次解析失败、第三次成功 →
+    整批救回（旧实现两轮即整片失败，是 Changeling 连续重试波全败的
+    放大器）。"""
+    stub = _FlakyLLM([_bad_body(), _bad_body(), _full_body()])
+    verdicts = score_relevance(stub, _spec(), _candidates(2), _cfg(), None)
+    assert [v["tag_id"] for v in verdicts] == ["101", "102"]
+    assert len(stub.requests) == 3
 
 
 def test_score_relevance_splits_by_relevance_batch():
@@ -877,8 +914,9 @@ def test_score_evidence_unclassified_fallback():
 
 
 def test_score_evidence_retry_and_loud_failure():
-    """v7 双次尝试 + 传输失败 RuntimeError 带腿语境（score_relevance 同款，
-    证据腿语境 = 腿名 + 批序）；attempt 2 = 原 prompt + SCORER_RETRY_HINT。"""
+    """解析重试 3 轮（2026-12-17 加固，score_relevance 同款）+ 传输失败
+    RuntimeError 带腿语境（证据腿语境 = 腿名 + 批序）；attempt ≥2 =
+    原 prompt + SCORER_RETRY_HINT + 定向违规注记（含候选 id 序）。"""
     from tagplatform.capabilities.prompts.templates import SCORER_RETRY_HINT
     stub = _FlakyLLM([_drop_one_body(), _full_body()])
     tr = ProduceTrace()
@@ -889,11 +927,13 @@ def test_score_evidence_retry_and_loud_failure():
     assert tr.snapshot()["batches"][0]["dir_id"] == "evi_desc"
     assert tr.snapshot()["batches"][0]["parse_retried"]
     assert len(stub.requests) == 2
-    assert (stub.requests[1][0]["content"]
-            == stub.requests[0][0]["content"] + SCORER_RETRY_HINT)
+    text = stub.requests[1][0]["content"]
+    assert text.startswith(
+        stub.requests[0][0]["content"] + SCORER_RETRY_HINT)
+    assert "缺失 tag_id: ['102']" in text and "1.101、2.102" in text
     with pytest.raises(LLMParseError):
-        score_evidence(_FlakyLLM([_bad_body(), _bad_body()]), _spec(),
-                       [{"tag_id": "101"}], "desc", _cfg(), None)
+        score_evidence(_FlakyLLM([_bad_body(), _bad_body(), _bad_body()]),
+                       _spec(), [{"tag_id": "101"}], "desc", _cfg(), None)
     with pytest.raises(RuntimeError, match="desc"):
         score_evidence(_FlakyLLM([None]), _spec(), [{"tag_id": "101"}],
                        "desc", _cfg(), None)
