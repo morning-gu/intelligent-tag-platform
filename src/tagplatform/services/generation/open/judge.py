@@ -16,40 +16,39 @@ def judge_candidates(*args, **kwargs):
 
 
 def _scoring_items(candidates, *, target_scene=False):
-    return [
-        ScoringItem(
+    for c in candidates:
+        scene_id = c.scenes[0] if target_scene and c.scenes else None
+        if target_scene and not (scene_id or "").strip():
+            raise JudgeError("场景级候选缺少目标场景 ID")
+        yield ScoringItem(
             c.candidate_id,
             c.tag,
             c.desc,
             c.level,
             c.dir_path,
             c.dir_description,
-            target_scene_id=c.scenes[0] if target_scene and c.scenes else None,
+            target_scene_id=scene_id,
         )
-        for c in candidates
-    ]
 
 
 async def judge_async(spec, client, candidates, material, weights, audit, *, scene_candidates=()):
     trace = {}
     audit.update(trace=trace, verdicts={})
-    content_items = _scoring_items(candidates)
-    scene_items = _scoring_items(scene_candidates, target_scene=True)
+    items = [*_scoring_items(candidates), *_scoring_items(scene_candidates, target_scene=True)]
     try:
         verdicts = await score(
             client,
-            content_items,
+            items,
             material,
             weights,
             spec.run_id,
             trace,
             production=True,
             samples=spec.prompt_samples,
-            scene_items=scene_items,
         )
     finally:
         audit["usage"] = trace.get("usage", {})
-    for item in [*content_items, *scene_items]:
+    for item in items:
         if v := verdicts.get(item.candidate_id):
             audit["verdicts"][item.candidate_id] = dict(asdict(v), level=item.level)
     if trace["empty_batches"]:

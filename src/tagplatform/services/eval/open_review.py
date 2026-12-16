@@ -110,16 +110,15 @@ async def review_async(
         )
         for i, r in enumerate(tag_rows)
     ]
-    content_items = [item for item in items if not item.target_scene_id]
-    scene_items = [item for item in items if item.target_scene_id]
+    if any(item.level == "scene" and not (item.target_scene_id or "").strip() for item in items):
+        raise ReviewRequestError("场景级挂载缺少目标场景 ID")
     found = await score(
         client,
-        content_items,
+        items,
         material,
         value_weights,
         run_id,
         trace if trace is not None else {},
-        scene_items=scene_items,
     )
     if items and not found:
         raise ReviewRequestError("独立评审未返回有效判决")

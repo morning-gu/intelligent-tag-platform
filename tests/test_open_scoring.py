@@ -308,6 +308,18 @@ def indexed_review(
     return row
 
 
+@pytest.mark.parametrize("target_id", [None, "", "  "])
+def test_scene_review_requires_target_before_dispatch(content_fixture, target_id):
+    from tagplatform.services.eval.open_review import ReviewRequestError, review_movie_tags
+
+    rows = [
+        dict(name="全片词", target_type="content"),
+        dict(name="场景词", target_type="scene", target_id=target_id),
+    ]
+    with pytest.raises(ReviewRequestError, match="目标场景 ID"):
+        review_movie_tags(None, content_fixture, rows, run_id="missing-target")
+
+
 def test_scene_indexed_parse_and_target_evidence_validation():
     items = [
         ScoringItem("c1", "激烈打斗", "释义", "scene", "动作场面", "定义", target_scene_id="s1"),
@@ -366,6 +378,7 @@ def test_scene_judge_batches_by_scene_order_with_ids_and_scene_materials(content
     spec = SimpleNamespace(run_id="r", prompt_samples=None)
     content_cands = [
         OpenCandidate("c1", "全片词", "词义", "dc", "主题", "定义", ("s1", "s2"), "理由", "stage2", "content"),
+        OpenCandidate("c2", "聚类代表", "词义", "dc", "主题", "定义", ("s1",), "理由", "stage1", "scene"),
     ]
     # 故意乱序输入，且 s1/s2 含同名标签「高能反转」；不涉及 s4
     scene_cands = [
@@ -408,6 +421,7 @@ def test_scene_judge_batches_by_scene_order_with_ids_and_scene_materials(content
         spec, SpyClient(), content_cands, material, (0.3, 0.4, 0.3), audit, scene_candidates=scene_cands
     )
     content_call = next(c for c in calls if c[0] == "content")
+    assert content_call[2] == ["全片词", "聚类代表"]
     scene_calls = [c for c in calls if c[0] == "scene"]
     # 物理隔离：全片级拿到全部 4 个场景，场景级首批按影片顺序 s1->s2->s3 且同名同批、不含 s4
     assert content_call[1] == "r:judge:1" and content_call[3] == ["s1", "s2", "s3", "s4"]
@@ -459,7 +473,7 @@ def test_scene_scoring_chunks_by_batch_size_limit(content_fixture):
             rows = [indexed_review(int(bid), ids=[sid], reason=sid) for bid, _, sid in entries]
             return LLMResponse(json.dumps({"reviews": rows}), {}, {}, True)
 
-    found = run_sync(score(Client(), [], material, (0.3, 0.4, 0.3), "r", {}, production=True, scene_items=scene_items))
+    found = run_sync(score(Client(), scene_items, material, (0.3, 0.4, 0.3), "r", {}, production=True))
     assert len(found) == 25
     assert sorted(batches_seen) == [
         (5, [f"s{i}" for i in range(21, 26)]),
@@ -494,7 +508,7 @@ def test_review_recovery_budgets_do_not_share_across_content_and_scene(content_f
 
     trace = {}
     assert not run_sync(
-        score(EmptyClient(), content_items, material, (0.3, 0.4, 0.3), "r", trace, scene_items=scene_items)
+        score(EmptyClient(), content_items + scene_items, material, (0.3, 0.4, 0.3), "r", trace)
     )
     # content: 2*(2+1)=6, scene: 2*(2+1)=6，不共享预算，批次号 1 与 2 无歧义
     assert trace["budget"] == 12

@@ -252,6 +252,7 @@ def test_judge_mount_and_blind_review(tmp_path, content_fixture, monkeypatch):
         ("web_derived", "scene", "scene"),
     }
     assert len(tags) == 5
+    scene_id = next(t.target_id for t in tags if t.target_type == "scene")
 
     class OnlyOneScene(MockLLMClient):
         def complete(self, messages, run_id):
@@ -263,7 +264,7 @@ def test_judge_mount_and_blind_review(tmp_path, content_fixture, monkeypatch):
             payload = json.loads(response.content)
             for r in payload["reviews"]:
                 r["evidence_scene_ids"] = []
-                r["relevance"]["reason"] = "second"
+                r["relevance"]["reason"] = scene_id
             response.content = json.dumps(payload)
             return response
 
@@ -272,6 +273,7 @@ def test_judge_mount_and_blind_review(tmp_path, content_fixture, monkeypatch):
             name=t.tag_name,
             desc=t.candidate_description,
             target_type=t.target_type,
+            target_id=t.target_id,
             reason="生成侧提示",
             judge_reference={"score": 5},
             candidate_sources=t.candidate_sources,
@@ -282,7 +284,7 @@ def test_judge_mount_and_blind_review(tmp_path, content_fixture, monkeypatch):
         OnlyOneScene(), spec.content, rows, run_id="blind", modalities={"script"}
     )
     assert [a["pass"] for a in answers] == [r["target_type"] == "scene" for r in rows]
-    assert all(a["evidence_scene_ids"] == ["second"] for a in answers)
+    assert all(a["evidence_scene_ids"] == [scene_id] for a in answers)
 
 
 def test_semantic_groups_and_verify(content_fixture):

@@ -67,9 +67,12 @@ async def score(
     *,
     production=False,
     samples=None,
-    scene_items=(),
 ):
-    content_batches = batch_by_unique_tag(items, lambda x: x.tag)
+    # 全片目录的一阶段代表也按 scene 取证，只有绑定目标场景的评分项走场景协议。
+    content_items, scene_items = [], []
+    for item in items:
+        (scene_items if item.target_scene_id is not None else content_items).append(item)
+    content_batches = batch_by_unique_tag(content_items, lambda x: x.tag)
     scene_order = {
         sid: idx for idx, (sid, _) in enumerate(getattr(material, "scene_texts", ()))
     }
@@ -84,7 +87,6 @@ async def score(
     initial = [*content_batches, *scene_batches]
     stage = "judge" if production else "review"
     pending = [Batch(i, rows, f"{run_id}:{stage}:{i}") for i, rows in enumerate(initial, 1)]
-    scene_candidate_ids = {item.candidate_id for item in scene_items}
     if production:
         limits = {b.number: 3 * len(b.items) for b in pending}
     else:
@@ -98,8 +100,7 @@ async def score(
     singles = Counter()
     found = {}
 
-    async def evaluate(batch, record):
-        is_scene = batch.items[0].candidate_id in scene_candidate_ids
+    async def evaluate(batch, record, is_scene):
         retry = batch.reason in {"protocol", "missing", "repeated_missing"}
         if is_scene:
             batch_material = material.for_scenes(
@@ -158,7 +159,8 @@ async def score(
         check_cancelled()
         planned = []
         for batch in pending:
-            key = batch.number if production else (batch.items[0].candidate_id in scene_candidate_ids)
+            is_scene = batch.items[0].target_scene_id is not None
+            key = batch.number if production else is_scene
             ids = [item.candidate_id for item in batch.items]
             if not limits[key] or (len(ids) == 1 and singles[ids[0]] >= 2):
                 continue
@@ -169,11 +171,10 @@ async def score(
                           parent_id=batch.parent, attempt=batch.depth, reason=batch.reason,
                           remaining_budget=limits[key])
             records.append(record)
-            planned.append(evaluate(batch, record))
+            planned.append(evaluate(batch, record, is_scene))
         pending = [b for children in await join(*planned) for b in children]
-    all_items = [*items, *scene_items]
-    trace["unresolved"] = [i.candidate_id for i in all_items if i.candidate_id not in found]
+    trace["unresolved"] = [i.candidate_id for i in items if i.candidate_id not in found]
     trace["empty_batches"] = [
         n for n, rows in enumerate(initial, 1) if not any(i.candidate_id in found for i in rows)
     ]
-    return {i.candidate_id: found[i.candidate_id] for i in all_items if i.candidate_id in found}
+    return {i.candidate_id: found[i.candidate_id] for i in items if i.candidate_id in found}
