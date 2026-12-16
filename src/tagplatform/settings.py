@@ -177,7 +177,6 @@ class Settings(BaseSettings):
     # 封闭式生成的三模态证据权重（逗号分隔，顺序固定 content,scene,frame）：
     # 融合分 Sevi = Σ w_m×(S_m−1)/4。权重和会归一化处理，3:3:4 写成
     # "0.3,0.3,0.4" 或 "3,3,4" 均可（TAGPLT_CLOSED_EVI_WEIGHTS 可覆盖）
-    closed_evi_weights: str = "0.3,0.3,0.4"
     # ---------- 阶段 2.5：closed 产出的置信度计算（2026-12） ----------
     # 置信度 Craw = w1·Ccons + w2·Cver + w3·Cmod（评分一致性 / 证据可验性 /
     # 跨模态一致性）。逗号分隔，顺序固定 (Ccons, Cver, Cmod)，权重和归一化
@@ -280,20 +279,6 @@ class Settings(BaseSettings):
                 f"mtg_modalities 含未知模态 {sorted(unknown)}，"
                 f"只支持 {list(MODALITIES)}")
         return frozenset(names)
-
-    @property
-    def closed_evi_weight_values(self) -> tuple[float, float, float]:
-        """`closed_evi_weights` → 归一化三模态权重 (content, scene, frame)。
-
-        解析收口到 `run_config.parse_weight_triple`（与评测 per-run 起跑
-        配置同源，口径单一）；权重和为 0 视为配置错误（无从归一化），
-        解析失败在启动/首次取值时就报错，不让任务跑到一半才发现写错了。
-        """
-        from tagplatform.services.generation.closed.run_config import (
-            parse_weight_triple)
-
-        return parse_weight_triple(
-            self.closed_evi_weights, "closed_evi_weights")
 
     @property
     def closed_confidence_weight_values(self) -> tuple[float, float, float]:
