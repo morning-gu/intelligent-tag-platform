@@ -45,6 +45,16 @@ os.environ["TAGPLT_DATABASE_URL"] = ""
 os.environ["TAGPLT_DATABASE_PASSWORD"] = ""
 os.environ["TAGPLT_DB_SCHEMA"] = ""
 
+# 口令哈希降轮（仅测试进程）：200k 轮 PBKDF2 单次 ~70ms，client 夹具
+# 建号（load_users 兜底 hash_password）+ 登录 verify 每用例各付一次全价，
+# 184 个 API 用例合计 ~50s。verify_password 按存储串内轮数展开，降轮
+# 不影响任何格式契约；DUMMY_VERIFY_HASH 的模块加载期自检走字面量 200k
+# （import 一次，不受此覆盖影响）。conftest 先于全部测试模块导入，
+# 赋值必然先于一切 hash/verify 调用。
+from tagplatform.services.auth import password as _auth_password  # noqa: E402
+
+_auth_password._PBKDF2_ROUNDS = 1_000
+
 # 治理流水线（Task 7）等测试共用的确定性 mock 嵌入器（零网络、零模型下载）
 MOCK_EMBEDDER = make_embedder("mock", mock=True)
 
@@ -66,7 +76,11 @@ def tag_library(tmp_path):
     from tagplatform.capabilities.storage.models import Base
     from tests.library_fixture import bind_engine, unbind_engine, write_library
 
-    engine = create_engine_for(str(tmp_path / "taglibrary.db"))
+    # 内存库：此引擎只经 bind_engine 绑定后使用，无用例直引该文件路径
+    # （全量 grep 验证过）；文件库每用例 engine+create_all 34ms × 全部
+    # 用例 ≈ 40s，内存库 ~4ms。库内容落盘由 write_library 的 JSON 夹具
+    # 负责，与此引擎无关。
+    engine = create_engine_for(":memory:")
     Base.metadata.create_all(engine)
     bind_engine(engine)
 

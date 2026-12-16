@@ -264,14 +264,27 @@ def _progress_entries(service, run_id) -> list[dict]:
 
 
 def _await_terminal(service, run_id, timeout=15.0):
-    """轮询 get() 至终态（取消后 worker 还要收尾在途片，需给它时间）。"""
+    """轮询 get() 至终态，并等 worker 收尾完成（run_id 从活跃集合摘除）。
+
+    终态≠收尾完成：注册表先翻终态，落盘与活跃集合摘除在其后（worker
+    的写序，见 service._worker 的 finally 块）——取消后 worker 还要收尾
+    在途片，删除守卫查活跃集合；并行压测下不等摘除就读盘会竞态。
+    超时 fail 不静默。
+    """
     deadline = time.monotonic() + timeout
+    state = None
     while time.monotonic() < deadline:
         state = service.get(run_id)
         if state is not None and state.status != "running":
-            return state
+            break
         time.sleep(0.01)
-    pytest.fail(f"run {run_id} 未在 {timeout}s 内到达终态")
+    else:
+        pytest.fail(f"run {run_id} 未在 {timeout}s 内到达终态")
+    while run_id in service.active_run_ids():
+        if time.monotonic() >= deadline:
+            pytest.fail(f"run {run_id} 终态后未在 {timeout}s 内收尾")
+        time.sleep(0.01)
+    return state
 
 
 def _drain_active(service, timeout=15.0):

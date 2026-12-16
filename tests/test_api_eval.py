@@ -139,15 +139,31 @@ def _start_run(client: TestClient, dataset: str = "emotion",
 
 def _await_terminal(client: TestClient, run_id: str,
                     timeout: float = 15.0, base: str = _BASE) -> dict:
-    """轮询 GET /runs/{run_id} 至终态（mock llm 毫秒级；闸门用例由
-    release 后收敛）。超时 fail 不静默。base：closed/open 端点族共用。"""
+    """轮询 GET /runs/{run_id} 至终态，并等 worker 收尾完成（run_id 从
+    活跃集合摘除）才返回。
+
+    终态≠收尾完成：注册表先翻终态，落盘与活跃集合摘除在其后（worker
+    的写序，见 service._worker 的 finally 块）；retry/删除守卫查的是
+    活跃集合——不等到摘除就发 retry，在并行压测（xdist 多 worker CPU
+    争抢拉宽窗口）下稳定复现 400「运行中」。base：closed/open 端点族
+    共用。超时 fail 不静默。
+    """
     deadline = time.monotonic() + timeout
+    body: dict = {}
     while time.monotonic() < deadline:
         body = client.get(f"{base}/runs/{run_id}").json()
         if body.get("status") != "running":
-            return body
+            break
         time.sleep(0.01)
-    pytest.fail(f"run {run_id} 未在 {timeout}s 内到达终态")
+    else:
+        pytest.fail(f"run {run_id} 未在 {timeout}s 内到达终态")
+    service = (client.app.state.closed_eval if "closed" in base
+               else client.app.state.open_eval)
+    while run_id in service.active_run_ids():
+        if time.monotonic() >= deadline:
+            pytest.fail(f"run {run_id} 终态后未在 {timeout}s 内收尾")
+        time.sleep(0.01)
+    return body
 
 
 def _await_report(client: TestClient, run_id: str,
