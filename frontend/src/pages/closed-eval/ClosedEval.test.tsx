@@ -1167,7 +1167,9 @@ describe('ClosedEval 闭环评测页', () => {
     // 打开新建评测抽屉：起跑不再禁用（全形态合计 cap 由后端 409 把关），
     // 前端互斥提示文案退役
     openNewEvalDrawer()
-    const startButton = await screen.findByRole('button', { name: /起\s*跑/ })
+    // 锚定全名：进行中卡摘要折叠头（ui-batch 2026-12-16）也是含「起跑」的
+    // button，宽匹配会一起命中——只取抽屉提交钮「起跑」
+    const startButton = await screen.findByRole('button', { name: /^起\s*跑$/ })
     expect(startButton).not.toBeDisabled()
     expect(screen.queryByText(/已有进行中的评测 run/)).not.toBeInTheDocument()
     // 服务端 cap 拒绝（409）→ 后端 detail（上限 N + 活跃 ids）经既有错误
@@ -1179,7 +1181,7 @@ describe('ClosedEval 闭环评测页', () => {
     fireEvent.click(startButton)
     expect(
       await screen.findByText(/并发评测 run 已达上限 4（全形态合计）/)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /起\s*跑/ })).not.toBeDisabled()
+    expect(screen.getByRole('button', { name: /^起\s*跑$/ })).not.toBeDisabled()
   })
 
   it('取消：点击后调用 cancelRun(run_id) 并提示受理', async () => {
@@ -1684,6 +1686,8 @@ describe('ClosedEval 闭环评测页', () => {
     // 报告卡片内挂配置摘要：按报告 run_id 取数
     await waitFor(() =>
       expect(mockedGetRunConfig).toHaveBeenCalledWith('run-20261119-100000-ab12'))
+    // 摘要折叠默认收起（ui-batch 2026-12-16）：展开后再断言逐键行
+    fireEvent.click(screen.getByText('起跑配置'))
     expect(await screen.findByText('召回模式')).toBeInTheDocument()
     // 值原样不翻译（枚举 global 照抄）+ 最短十进制权重串
     expect(screen.getByText('global')).toBeInTheDocument()
@@ -1700,9 +1704,11 @@ describe('ClosedEval 闭环评测页', () => {
     render(<ClosedEval />)
     await screen.findByText(/已完成\s*8\s*\/\s*30/)
 
-    // 进行中卡片标题下方即挂摘要（不等终态——meta 起跑即写盘）
+    // 进行中卡片标题下方即挂摘要（不等终态——meta 起跑即写盘）；折叠默认
+    // 收起（ui-batch 2026-12-16）：展开后再断言逐键行
     await waitFor(() =>
       expect(mockedGetRunConfig).toHaveBeenCalledWith('run-20261120-120000-xy90'))
+    fireEvent.click(screen.getByText('起跑配置'))
     expect(await screen.findByText('召回配置')).toBeInTheDocument()
     expect(screen.getByText('召回模式')).toBeInTheDocument()
     // 布尔值启用/停用（enabled=true / generate_recall=false）
