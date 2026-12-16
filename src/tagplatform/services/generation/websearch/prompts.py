@@ -25,7 +25,9 @@ from tagplatform.services.tags.library import TagDef
 WEBSEARCH_MARKER = "## 联网搜索标签生成"
 
 #: 口径版本（落 generation_task.prompt_version，换算法时区分历史结果）
-WEBSEARCH_PROMPT_VERSION = "websearch-v3"
+#: v5：检索资料节可带「逐项枚举核对」提示行（二跳 refine prompt）+ 检索
+#: 站点限定（include）与二跳检索上线
+WEBSEARCH_PROMPT_VERSION = "websearch-v5"
 
 #: 分类候选行的格式（mock.py 逐字对齐解析）
 SOURCE_LINE_TEMPLATE = "- 候选标签：{tag_id}｜{tag_name}"
@@ -72,8 +74,18 @@ def _hit_line(index: int, hit: SearchHit) -> str:
     return f"- [{index}] {hit.title}｜{hit.text}（{hit.url}）"
 
 
+#: 二跳 refine prompt 的枚举核对提示行（producer `_refine_with_second_hop`
+#: 传 enumerate_hint=True 时插入检索资料节前；mock 分流 marker 不受影响）
+_ENUMERATE_HINT_LINE = (
+    "（提示：下方资料可能来自获奖名单/枚举页，请逐项核对资料中出现的"
+    "每一项获奖条目——同一届奖项常含最佳影片、最佳导演、最佳编剧等多项"
+    "细分项，一项一条标签，不得合并成「等奖项」或只挑最大的一项。）"
+)
+
+
 def _base_lines(title: str, dir_name: str, description: str,
-                hits: tuple[SearchHit, ...] | list[SearchHit]) -> list[str]:
+                hits: tuple[SearchHit, ...] | list[SearchHit],
+                *, enumerate_hint: bool = False) -> list[str]:
     """标志节 + 影片 + 目录说明 + 检索资料（两种任务共用骨架）。"""
     lines = list(_ROLE_LINES)
     lines += ["", "## 影片", f"《{title}》", ""]
@@ -87,6 +99,9 @@ def _base_lines(title: str, dir_name: str, description: str,
     else:
         lines.append("（本轮无检索资料，请仅基于影片名称与你既有知识作答，"
                      "无法确认时不输出。）")
+    if enumerate_hint:
+        lines.insert(
+            lines.index("## 联网检索资料") + 1, _ENUMERATE_HINT_LINE)
     lines.append("")
     lines += _TAG_RULE_LINES
     return lines
@@ -99,9 +114,11 @@ def build_websearch_classify_prompt(
     description: str = "",
     hits: tuple[SearchHit, ...] | list[SearchHit] = (),
     candidate_tags: tuple[TagDef, ...] | list[TagDef] = (),
+    enumerate_hint: bool = False,
 ) -> str:
     """分类任务 prompt：目录有候选词表，模型只能输出 tag_id。"""
-    lines = _base_lines(title, dir_name, description, hits)
+    lines = _base_lines(title, dir_name, description, hits,
+                        enumerate_hint=enumerate_hint)
     lines += [
         "",
         "## 分类规则",
@@ -128,9 +145,11 @@ def build_websearch_newword_prompt(
     dir_name: str,
     description: str = "",
     hits: tuple[SearchHit, ...] | list[SearchHit] = (),
+    enumerate_hint: bool = False,
 ) -> str:
     """新词任务 prompt：目录无既有标签，模型产出库外新词（name）。"""
-    lines = _base_lines(title, dir_name, description, hits)
+    lines = _base_lines(title, dir_name, description, hits,
+                        enumerate_hint=enumerate_hint)
     lines += [
         "",
         "## 新词生成规则",

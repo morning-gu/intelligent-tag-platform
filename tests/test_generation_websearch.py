@@ -1,4 +1,4 @@
-"""模式 C 联网搜索标签生成测试（v2）：目标解析、输出解析、prompt 组装
+﻿"""模式 C 联网搜索标签生成测试（v2）：目标解析、输出解析、prompt 组装
 与 WebSearchProducer 的逐目录打标。
 
 v2 契约（落点完全由 `dir_type=dir_online` 声明，逐目录二分任务）：
@@ -398,7 +398,7 @@ def test_prompt_classify_empty_catalog_states_it():
 
 def test_prompt_version_bumped():
     """口径版本随检索策略变更升位（落 meta.prompt_version 区分历史结果）。"""
-    assert WEBSEARCH_PROMPT_VERSION == "websearch-v3"
+    assert WEBSEARCH_PROMPT_VERSION == "websearch-v5"
 
 
 # ---- WebSearchProducer ----
@@ -421,7 +421,7 @@ def _producing(content, pages, **kwargs):
     """正向路径：注入博查桩（有检索命中）+ 去零网络 LLM + bocha key。"""
     producer = WebSearchProducer(
         search_transport=_bocha_transport(pages),
-        settings=Settings(bocha_search_api_key="bocha-key"))
+        settings=Settings(bocha_search_api_key="bocha-key", _env_file=None))
     return producer.produce(_spec(content, **kwargs),
                             _RecordingLLM(), MOCK_EMBEDDER)
 
@@ -546,7 +546,7 @@ def test_producer_search_failure_isolated_per_dir(content_fixture):
 
     producer = WebSearchProducer(
         search_transport=failing,
-        settings=Settings(bocha_search_api_key="bocha-key"))
+        settings=Settings(bocha_search_api_key="bocha-key", _env_file=None))
     out = producer.produce(_spec(content_fixture),
                            _RecordingLLM(), MOCK_EMBEDDER)
     assert out == []
@@ -573,7 +573,7 @@ def test_producer_dir_llm_failure_only_skips_that_dir(content_fixture):
     producer = WebSearchProducer(
         search_transport=_bocha_transport([_page(
             "示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")]),
-        settings=Settings(bocha_search_api_key="bocha-key"))
+        settings=Settings(bocha_search_api_key="bocha-key", _env_file=None))
 
     llm = _RaisingOnDirLLM(fail_marker="## 新词生成规则")
     out = producer.produce(_spec(content_fixture), llm, MOCK_EMBEDDER)
@@ -600,45 +600,44 @@ class _RaisingOnDirLLM:
 
 # ---- 检索词、证据与审计结构 ----
 
-def test_producer_queries_are_description_driven(content_fixture):
-    """v3 单检索词 =《片名》+ 目录名 + 目录描述；无描述目录退化为
-    《片名》+ 目录名。"""
+def test_producer_queries_are_dir_name_only(content_fixture):
+    """v4 单检索词 =《片名》+ 目录名（描述只进 prompt 不进检索词）。
+
+    v5 二跳：新词目录首轮产出含届次/年份（第58届/2020年）→ 按奖项名
+    追加二跳检索（mock 桩对二跳返回同 URL → 去重后无新证据 → 不 refine，
+    LLM 仍只调 2 次）；分类目录产出「剧本翻拍」无数字 → 不二跳。
+    """
     _seed_library()
     pages = [_page("示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")]
     transport = _bocha_transport(pages)
     llm = _RecordingLLM()
     producer = WebSearchProducer(
         search_transport=transport,
-        settings=Settings(bocha_search_api_key="bocha-key"))
+        settings=Settings(bocha_search_api_key="bocha-key", _env_file=None))
     producer.produce(_spec(content_fixture), llm, MOCK_EMBEDDER)
 
-    # 两个目录 × 各 1 条检索词（base + desc 拼一条）
-    assert len(transport.calls) == 2
+    # 新词目录：1 首跳 + 2 二跳（两条产出名都含届次/年份）；分类目录：1 首跳
+    assert len(transport.calls) == 4
     queries = [call["body"]["query"] for call in transport.calls]
-    assert queries == [f"《示例电影》获奖情况/荣誉 {_AWARD_DESC}",
-                       f"《示例电影》素材来源 {_SOURCE_DESC}"]
+    assert queries == [
+        "site:baike.baidu.com《示例电影》获奖情况/荣誉",
+        "《示例电影》第58届模拟获奖情况/荣誉年度盘点入选 获奖名单",
+        "《示例电影》2020年度模拟获奖情况/荣誉推选结果 获奖名单",
+        "site:baike.baidu.com《示例电影》素材来源",
+    ]
     assert all(call["body"]["count"] == 6 for call in transport.calls)
 
-    # 无描述目录：退化为《片名》+ 目录名一条
-    write_library(library_root(), dirs=[
-        _dir("dir_attr", "属性类标签"),
-        _dir("dir_award", "获奖情况/荣誉", parent_id="dir_attr",
-             dir_type="dir_online", description=""),
-    ], tags=[])
-    transport2 = _bocha_transport(pages)
-    WebSearchProducer(
-        search_transport=transport2,
-        settings=Settings(bocha_search_api_key="bocha-key")
-    ).produce(_spec(content_fixture), _RecordingLLM(), MOCK_EMBEDDER)
-    assert [call["body"]["query"] for call in transport2.calls] == [
-        "《示例电影》获奖情况/荣誉"]
-
-    # 两种 prompt 都进 LLM（分类 + 新词各一次），都带命中资料与标志行
+    # 描述不进检索词，但随 prompt 进 LLM（分类 + 新词都带目录说明节）
+    assert all(_AWARD_DESC not in q for q in queries)
+    assert all(_SOURCE_DESC not in q for q in queries)
+    # 二跳同 URL 去重后无新证据 → 不触发 refine 重问（仍 2 次 LLM 调用）
     assert len(llm.prompts) == 2
     classify = next(p for p in llm.prompts if "## 分类规则" in p)
     newword = next(p for p in llm.prompts if "## 新词生成规则" in p)
     assert classify.startswith(WEBSEARCH_MARKER)
     assert newword.startswith(WEBSEARCH_MARKER)
+    assert f"目录说明：{_AWARD_DESC}" in newword
+    assert f"目录说明：{_SOURCE_DESC}" in classify
     assert "https://example.test/award" in classify
     assert "https://example.test/award" in newword
     assert SOURCE_LINE_TEMPLATE.format(tag_id="tag_script",
@@ -686,7 +685,7 @@ def test_producer_audit_tracks_per_dir_structure(content_fixture):
     producer = WebSearchProducer(
         search_transport=_bocha_transport([_page(
             "示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")]),
-        settings=Settings(bocha_search_api_key="bocha-key"))
+        settings=Settings(bocha_search_api_key="bocha-key", _env_file=None))
     out = producer.produce(_spec(content_fixture), _RecordingLLM(),
                            MOCK_EMBEDDER, audit_out=audit)
 
@@ -694,7 +693,7 @@ def test_producer_audit_tracks_per_dir_structure(content_fixture):
     assert audit["asset_id"] == "movie_001"
     assert audit["title"] == "示例电影"
     assert audit["provider"] == "bocha"
-    assert audit["prompt_version"] == "websearch-v3"
+    assert audit["prompt_version"] == "websearch-v5"
     assert audit["target_dir_count"] == 2
     assert audit["catalog_count"] == 1
     assert audit["new_tag_count"] == 2
@@ -703,8 +702,8 @@ def test_producer_audit_tracks_per_dir_structure(content_fixture):
         "dir_award": "属性类标签/获奖情况/荣誉",
         "dir_source": "内容类标签/素材来源",
     }
-    assert len(audit["queries"]) == 2
-    assert len(audit["hits"]) == 2  # 每目录 1 条（同 url 去重）
+    assert len(audit["queries"]) == 4  # 新词目录 1 首跳 + 2 二跳；分类目录 1 首跳
+    assert len(audit["hits"]) == 3  # 新词目录 2（首跳 1 + 二跳去重后 1）+ 分类目录 1
 
     assert [d["dir_id"] for d in audit["directories"]] == [
         "dir_award", "dir_source"]
@@ -726,6 +725,117 @@ def test_producer_audit_tracks_per_dir_structure(content_fixture):
     assert source_entry["tag_count"] == 1
 
     assert len(out) == 3
+
+
+def test_producer_passes_include_sites_to_search(content_fixture):
+    """v5 站点限定：settings.search_include_sites 透传到搜索工具。
+
+    博查收 `include` 字符串（`|`/`,` 归一为 `|`）；默认空 = 不传该键
+    （行为与未配置时一致）。
+    """
+    _seed_library()
+    transport = _bocha_transport([_page(
+        "示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")])
+    producer = WebSearchProducer(
+        search_transport=transport,
+        settings=Settings(bocha_search_api_key="bocha-key", _env_file=None,
+                          search_include_sites="1905.com, doc88.com"))
+    producer.produce(_spec(content_fixture), _RecordingLLM(), MOCK_EMBEDDER)
+    assert all(call["body"]["include"] == "1905.com|doc88.com"
+               for call in transport.calls)
+
+    # 默认空 = 不传 include 键
+    transport2 = _bocha_transport([_page(
+        "示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")])
+    WebSearchProducer(
+        search_transport=transport2,
+        settings=Settings(bocha_search_api_key="bocha-key", _env_file=None),
+    ).produce(_spec(content_fixture), _RecordingLLM(), MOCK_EMBEDDER)
+    assert all("include" not in call["body"] for call in transport2.calls)
+
+
+def test_producer_second_hop_refines_with_new_evidence(content_fixture):
+    """v5 二跳：二跳有新证据（不同 url）→ 合并证据重问 LLM（refine）。
+
+    桩按 url 区分首跳/二跳命中；mock 产出含届次/年份数字触发二跳。
+    二跳新证据进 prompt（LLM 调用数 = 首轮 2 + refine 1 = 3），审计
+    second_hop 节记录 queries/hits/refined。
+    """
+    _seed_library()
+
+    def routing_transport(url, headers, body):
+        query = json.loads(body)["query"]
+        # 二跳检索词含「获奖名单」尾缀
+        if "获奖名单" in query:
+            return 200, json.dumps({"code": 200, "data": {"webPages": {
+                "value": [_page("示例电影", "第58届完整获奖名单：最佳影片、"
+                                "最佳导演、最佳编剧。", url="https://e.test/list")]}}})
+        return 200, json.dumps({"code": 200, "data": {"webPages": {
+            "value": [_page("示例电影", "影片《示例电影》获第58届模拟国际"
+                            "电影节最佳影片奖。", url="https://e.test/main")]}}})
+
+    calls: list = []
+
+    def transport(url, headers, body):
+        calls.append(json.loads(body)["query"])
+        return routing_transport(url, headers, body)
+
+    llm = _RecordingLLM()
+    producer = WebSearchProducer(
+        search_transport=transport,
+        settings=Settings(bocha_search_api_key="bocha-key", _env_file=None))
+    audit: dict = {}
+    out = producer.produce(_spec(content_fixture), llm, MOCK_EMBEDDER,
+                           audit_out=audit)
+
+    # 新词目录触发二跳（2 条产出名都含届次/年份），refine 用合并证据重问
+    award_entry = audit["directories"][0]
+    hop = award_entry["second_hop"]
+    assert hop["query_count"] == 2
+    assert hop["hit_count"] == 1  # 二跳 url 不同于首跳 → 新证据
+    assert hop["refined"] is True
+    assert len(hop["hits"]) == 1
+    assert hop["hits"][0]["url"] == "https://e.test/list"
+
+    # 合并证据 = 首跳 + 二跳（去重）
+    assert award_entry["hit_count"] == 2
+    # refine 后的 prompt 含枚举核对提示行 + 新证据行（refine 是第 2 次调用，
+    # 第 3 次是分类目录）
+    refine_prompt = next(p for p in llm.prompts if "逐项核对" in p)
+    assert "https://e.test/list" in refine_prompt
+    assert "https://e.test/main" in refine_prompt
+    assert len(llm.prompts) == 3
+    # 分类目录无二跳（产出名不含届次/年份数字）
+    assert "second_hop" not in audit["directories"][1]
+
+    # 证据卡带合并后证据（两条 url）
+    generated = [t for t in out if t.origin == "generated"]
+    assert {ev.url for t in generated for ev in t.evidence} == {
+        "https://e.test/main", "https://e.test/list"}
+
+
+def test_producer_second_hop_skips_without_new_evidence(content_fixture):
+    """v5 二跳降级：二跳检索返回同 url（无新证据）→ 不 refine，沿用首轮。"""
+    _seed_library()
+    pages = [_page("示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。",
+                   url="https://e.test/main")]
+    llm = _RecordingLLM()
+    audit: dict = {}
+    producer = WebSearchProducer(
+        search_transport=_bocha_transport(pages),
+        settings=Settings(bocha_search_api_key="bocha-key", _env_file=None))
+    producer.produce(_spec(content_fixture), llm, MOCK_EMBEDDER,
+                     audit_out=audit)
+
+    award_entry = audit["directories"][0]
+    hop = award_entry["second_hop"]
+    assert hop["query_count"] == 2
+    assert hop["hit_count"] == 1
+    assert hop["refined"] is False
+    # LLM 只被问 2 次（首轮 2 目录，无 refine 重问）
+    assert len(llm.prompts) == 2
+    # 产出沿用首轮口径
+    assert award_entry["new_tag_count"] == 2
 
 
 def test_producer_audit_records_skip_reasons(content_fixture):
