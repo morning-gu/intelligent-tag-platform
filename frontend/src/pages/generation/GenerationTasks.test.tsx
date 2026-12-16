@@ -209,6 +209,9 @@ function mockApis(options: MockOptions = {}) {
       if (options.createError) throw options.createError
       return options.createResult ?? CREATE_RESULT
     }
+    if (method === 'DELETE' && /^\/api\/v1\/generation\/runs\/[^/]+$/.test(path)) {
+      return { ok: true }
+    }
     if (method === 'GET' && /^\/api\/v1\/generation\/runs\/[^/]+\/results$/.test(path)) {
       return options.results ?? RESULTS
     }
@@ -271,7 +274,7 @@ describe('GenerationTasks 内容打标页（单影片任务列表与行内展开
     const listSection = await screen.findByLabelText('生成任务列表')
     const row1 = (await within(listSection).findByText('教父')).closest('tr')!
 
-    // 表头列顺序：Run ID、影片名称、产出标签数、任务模式、当前状态、开始时间、结束时间
+    // 表头列顺序：Run ID、影片名称、产出标签数、任务模式、当前状态、开始时间、结束时间、操作
     const headers = within(listSection)
       .getAllByRole('columnheader')
       .map((el) => el.textContent?.trim())
@@ -284,6 +287,7 @@ describe('GenerationTasks 内容打标页（单影片任务列表与行内展开
       '当前状态',
       '开始时间',
       '结束时间',
+      '操作',
     ])
 
     expect(row1).toHaveTextContent('run-20261208-120000-aa01')
@@ -355,6 +359,46 @@ describe('GenerationTasks 内容打标页（单影片任务列表与行内展开
       await vi.advanceTimersByTimeAsync(4000)
     })
     expect(listCallCount()).toBe(3)
+  })
+
+  it('终态任务行删除：确认后调用 DELETE、刷新列表、展开行收起', async () => {
+    mockApis({ runs: STABLE_RUNS })
+    renderGenerationTasks()
+    const listSection = await screen.findByLabelText('生成任务列表')
+    const row1 = (await within(listSection).findByText('教父')).closest('tr')!
+
+    // 先展开该行，删除后展开详情应一并收起
+    fireEvent.click(row1)
+    const detailSection = await screen.findByLabelText('任务详情')
+    expect(await within(detailSection).findByText('生成模型')).toBeInTheDocument()
+
+    fireEvent.click(within(row1).getByRole('button', { name: /删\s*除/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /确\s*定/ }))
+
+    expect(await screen.findByText(/已删除任务 run-20261208-120000-aa01/)).toBeInTheDocument()
+    expect(
+      mockedApiFetch.mock.calls.some(
+        ([p, init]) =>
+          p === '/api/v1/generation/runs/run-20261208-120000-aa01' && init?.method === 'DELETE',
+      ),
+    ).toBe(true)
+    // 删除触发列表重拉（reloadTick），展开中的详情行收起
+    await waitFor(() => expect(listCallCount()).toBe(2))
+    // antd 收起展开行时保留 DOM 仅切 display:none，故断言不可见而非不在文档
+    expect(screen.queryByLabelText('任务详情')).not.toBeVisible()
+  })
+
+  it('running 行删除按钮禁用，Popconfirm 不触发', async () => {
+    mockApis()
+    renderGenerationTasks()
+    const listSection = await screen.findByLabelText('生成任务列表')
+    const runningRow = (await within(listSection).findByText('低俗小说')).closest('tr')!
+    const deleteBtn = within(runningRow).getByRole('button', { name: /删\s*除/ })
+    expect(deleteBtn).toBeDisabled()
+
+    fireEvent.click(deleteBtn)
+    expect(screen.queryByRole('button', { name: /确\s*定/ })).not.toBeInTheDocument()
+    expect(mockedApiFetch.mock.calls.some(([_p, init]) => init?.method === 'DELETE')).toBe(false)
   })
 
   it('列表加载失败：渲染错误提示', async () => {

@@ -10,6 +10,7 @@ import {
   Input,
   InputNumber,
   Modal,
+  Popconfirm,
   Radio,
   Select,
   Space,
@@ -26,6 +27,7 @@ import { listAssets, type DatasetAsset } from '../../api/dataset'
 import { fetchTagDirectoryOptions } from '../../api/directoryOptions'
 import {
   cancelGenerationRun,
+  deleteGenerationRun,
   getRun,
   getRunResults,
   listRuns,
@@ -409,6 +411,18 @@ export default function GenerationTasks() {
     }
   }
 
+  /** 删除任务（终态可删）：run 目录连同磁盘产物一并移除；展开中的详情行同步收起。 */
+  async function handleDelete(runId: string) {
+    try {
+      await deleteGenerationRun(runId)
+      message.success(`已删除任务 ${runId}`)
+      if (expandedRunId === runId) setExpandedRunId(null)
+      setReloadTick((n) => n + 1)
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '删除失败')
+    }
+  }
+
   const normalizedKw = keyword.trim().toLowerCase()
   const filteredRuns = runs.filter((row) => {
     if (status !== undefined && row.status !== status) return false
@@ -503,6 +517,32 @@ export default function GenerationTasks() {
       render: (v: string | null | undefined) => (
         <span className="ui-num ui-nowrap">{formatTime(v ?? null)}</span>
       ),
+    },
+    {
+      title: '操作',
+      key: 'actions',
+      width: 76,
+      onHeaderCell: () => NOWRAP_CELL,
+      // 仅终态可删（running 先取消）；外层 span 拦截冒泡防误触发行展开（同闭环页款式）
+      render: (_, run) => {
+        const deletable = run.status !== 'running'
+        return (
+          <span onClick={(e) => e.stopPropagation()}>
+            <Popconfirm
+              title="删除该任务及其磁盘产物？"
+              description="磁盘目录一并移除，不可恢复"
+              okText="确定"
+              cancelText="取消"
+              disabled={!deletable}
+              onConfirm={() => void handleDelete(run.run_id)}
+            >
+              <Button danger size="small" type="text" disabled={!deletable}>
+                删除
+              </Button>
+            </Popconfirm>
+          </span>
+        )
+      },
     },
   ]
 
