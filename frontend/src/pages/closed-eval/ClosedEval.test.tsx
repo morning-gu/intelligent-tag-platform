@@ -798,7 +798,7 @@ describe('ClosedEval 闭环评测页', () => {
 
     // 三面板头就位、默认收起（内容懒渲染——未展开即未挂载，字段未注册）
     const recallHeader = await screen.findByRole('button', { name: '召回配置' })
-    const rankingHeader = screen.getByRole('button', { name: '排序配置' })
+    const rankingHeader = screen.getByRole('button', { name: '评分与排序配置' })
     const confidenceHeader = screen.getByRole('button', { name: '置信度计算配置' })
     expect(recallHeader).toHaveAttribute('aria-expanded', 'false')
     expect(rankingHeader).toHaveAttribute('aria-expanded', 'false')
@@ -821,7 +821,9 @@ describe('ClosedEval 闭环评测页', () => {
     expect(await screen.findByText('默认 per_dir（服务端）')).toBeInTheDocument()
     expect(screen.getAllByText('默认 5（服务端）')).toHaveLength(2)
     expect(screen.getByText('默认 50（服务端）')).toBeInTheDocument()
-    expect(screen.getByText(/默认 10（服务端）/)).toBeInTheDocument()  // 帧预算（与三态提示同排）
+    // 「默认 10」两条：帧预算（与三态提示同排）+ 全局输出上限（评分与排序
+    // 面板 forceRender 常驻——输入档位字段须注册，面板内容收起也挂载）
+    expect(screen.getAllByText(/默认 10（服务端）/)).toHaveLength(2)
     expect(screen.getByText('默认 false（服务端）')).toBeInTheDocument()  // 生成式召回
     // 帧预算三态语义提示（>0 前N中帧 / 0 纯文本 / 负 头中尾全量）
     expect(screen.getByText(/按时长取前 N 中帧/)).toBeInTheDocument()
@@ -874,7 +876,7 @@ describe('ClosedEval 闭环评测页', () => {
     await selectDataset('genome-scores')
     await fillStartPaths()
     // 展开评分臂面板：选 v5、批大小 10、三腿权重 0.4/0.3/0.3
-    expandConfigPanel('评分臂配置')
+    expandConfigPanel('评分与排序配置')
     fireEvent.click(screen.getByRole('radio', { name: 'v5 多维评分腿' }))
     fireEvent.change(await screen.findByRole('spinbutton', { name: '相关性批大小' }), {
       target: { value: '10' },
@@ -917,7 +919,7 @@ describe('ClosedEval 闭环评测页', () => {
     await fillStartPaths()
     // 三面板全部展开（字段注册但全部留空）——空组不进载荷，服务端全回落
     expandConfigPanel('召回配置')
-    expandConfigPanel('排序配置')
+    expandConfigPanel('评分与排序配置')
     expandConfigPanel('置信度计算配置')
     await screen.findByRole('spinbutton', { name: '帧预算' })
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
@@ -1038,7 +1040,7 @@ describe('ClosedEval 闭环评测页', () => {
 
     await selectDataset('genome-scores')
     await fillStartPaths()
-    expandConfigPanel('排序配置')
+    expandConfigPanel('评分与排序配置')
     fireEvent.change(await screen.findByRole('spinbutton', { name: 'Sf 权重 a' }), {
       target: { value: '0.1' },
     })
@@ -1069,7 +1071,7 @@ describe('ClosedEval 闭环评测页', () => {
 
     await selectDataset('genome-scores')
     await fillStartPaths()
-    expandConfigPanel('排序配置')
+    expandConfigPanel('评分与排序配置')
     fireEvent.change(await screen.findByRole('spinbutton', { name: 'Sf 权重 a' }), {
       target: { value: '0.1' },
     })

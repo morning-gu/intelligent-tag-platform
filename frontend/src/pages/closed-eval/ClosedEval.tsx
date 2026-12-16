@@ -2,8 +2,11 @@
 // - 主画布直达「多张进行中卡（并发多 run）+ 评测历史 + 四标签页报告 / 实时进度明细」；
 // - 「新建评测」收进顶部按钮触发的滑出抽屉，不再占满首屏；
 // - 顶部路径胶囊支持随时切换数据集根；
-// - 新建表单的 per-run 起跑配置（closed-run-config 2026-12）收进三折叠
-//   面板（召回/排序/置信度计算，默认收起），每项 extra 标注服务端缺省值
+// - 新建表单的 per-run 起跑配置（closed-run-config 2026-12 + closed-scorer
+//   2026-12-16 合并）收进三折叠面板（召回/评分与排序/置信度计算，默认
+//   收起）——评分与排序面板自上而下：评分臂（legacy/v5）→ 输入档位
+//   （控制相关性评分的输入材料）→ 相关性批大小 → 评分臂证据权重 →
+//   排序旋钮（M/Z/Sf/门控/legacy 证据权重），每项 extra 标注服务端缺省值
 //   （config-defaults 端点，失败降级占位不阻塞）；布尔开关的显示态对齐
 //   该缺省（未触碰显示=有效缺省，纯显示层——载荷语义不变）；提交载荷
 //   剔除未填项（0/false 显式值保留），空组不进载荷。
@@ -1106,20 +1109,6 @@ export default function ClosedEval() {
                 ]}
               />
             </Form.Item>
-            <Form.Item
-              name="inputModality"
-              label="输入档位"
-              initialValue="plot_dialogue_frame"
-              tooltip="消融实验：选择喂给模型的输入材料范围，其余流程不变"
-            >
-              <Radio.Group
-                options={[
-                  { value: 'plot', label: '剧情' },
-                  { value: 'plot_dialogue', label: '剧情+台词' },
-                  { value: 'plot_dialogue_frame', label: '剧情+台词+关键帧' },
-                ]}
-              />
-            </Form.Item>
             {movieMode === 'custom' && (
               <Form.Item
                 name="ids"
@@ -1230,9 +1219,60 @@ export default function ClosedEval() {
                 },
                 {
                   key: 'ranking',
-                  label: '排序配置',
+                  label: '评分与排序配置',
+                  // 输入档位从基础表单区移入本面板：字段须常驻注册（收起也
+                  // 挂载）——否则未展开起跑时 inputModality 不进 values、
+                  // 载荷丢 input_modality 键（起跑测试的严格断言）。召回/
+                  // 置信度面板维持懒渲染不动。
+                  forceRender: true,
                   children: (
                     <>
+                      <Form.Item
+                        name="scorerArm"
+                        label="评分臂"
+                        tooltip="legacy=单调用臂（现行为缺省）；v5=多维评分腿（relevance+证据腿平契约，全量打分）"
+                        extra={defaultBadge(configDefaults, 'scorer')}
+                      >
+                        <Radio.Group
+                          options={[
+                            { value: 'legacy', label: 'legacy 单调用' },
+                            { value: 'v5', label: 'v5 多维评分腿' },
+                          ]}
+                        />
+                      </Form.Item>
+                      <Form.Item
+                        name="inputModality"
+                        label="输入档位"
+                        initialValue="plot_dialogue_frame"
+                        tooltip="控制相关性评分的输入材料：v5 臂 relevance 腿按档位携带台词；选含关键帧档并配合下方评分臂证据权重（visual>0）时启用视觉腿；legacy 臂按档位切换两栏/三栏模板"
+                      >
+                        <Radio.Group
+                          options={[
+                            { value: 'plot', label: '剧情' },
+                            { value: 'plot_dialogue', label: '剧情+台词' },
+                            { value: 'plot_dialogue_frame', label: '剧情+台词+关键帧' },
+                          ]}
+                        />
+                      </Form.Item>
+                      <Form.Item
+                        name="relevanceBatch"
+                        label="相关性批大小"
+                        tooltip="v5 臂：relevance 腿单批打分的候选数（服务端缺省 25；慢端点下建议调小到 10，防单批流式超 300s 时限）"
+                        extra={defaultBadge(configDefaults, 'relevance_batch')}
+                      >
+                        <InputNumber
+                          aria-label="相关性批大小"
+                          min={1}
+                          precision={0}
+                          style={{ width: '100%' }}
+                        />
+                      </Form.Item>
+                      <WeightTripleItem
+                        label="评分臂证据权重"
+                        ariaPrefix="评分臂证据权重"
+                        extra={`${weightsBadge(configDefaults, 'scorer_evi_weights')}（desc / dialogue / visual；visual=0 不调用视觉腿）`}
+                        names={['scorerEviA', 'scorerEviB', 'scorerEviC']}
+                      />
                       <Form.Item
                         name="maxTags"
                         label="全局输出上限"
@@ -1278,7 +1318,7 @@ export default function ClosedEval() {
                         />
                       </Form.Item>
                       <WeightTripleItem
-                        label="证据权重"
+                        label="证据权重（legacy）"
                         ariaPrefix="证据权重"
                         extra={weightsBadge(configDefaults, 'evi_weights')}
                         names={['eviA', 'eviB', 'eviC']}
@@ -1334,46 +1374,6 @@ export default function ClosedEval() {
                           style={{ width: '100%' }}
                         />
                       </Form.Item>
-                    </>
-                  ),
-                },
-                {
-                  key: 'scorer',
-                  label: '评分臂配置',
-                  children: (
-                    <>
-                      <Form.Item
-                        name="scorerArm"
-                        label="评分臂"
-                        tooltip="legacy=单调用臂（现行为缺省）；v5=多维评分腿（relevance+证据腿平契约，全量打分）"
-                        extra={defaultBadge(configDefaults, 'scorer')}
-                      >
-                        <Radio.Group
-                          options={[
-                            { value: 'legacy', label: 'legacy 单调用' },
-                            { value: 'v5', label: 'v5 多维评分腿' },
-                          ]}
-                        />
-                      </Form.Item>
-                      <Form.Item
-                        name="relevanceBatch"
-                        label="相关性批大小"
-                        tooltip="v5 臂：relevance 腿单批打分的候选数（服务端缺省 25；慢端点下建议调小到 10，防单批流式超 300s 时限）"
-                        extra={defaultBadge(configDefaults, 'relevance_batch')}
-                      >
-                        <InputNumber
-                          aria-label="相关性批大小"
-                          min={1}
-                          precision={0}
-                          style={{ width: '100%' }}
-                        />
-                      </Form.Item>
-                      <WeightTripleItem
-                        label="评分臂证据权重"
-                        ariaPrefix="评分臂证据权重"
-                        extra={`${weightsBadge(configDefaults, 'scorer_evi_weights')}（desc / dialogue / visual；visual=0 不调用视觉腿）`}
-                        names={['scorerEviA', 'scorerEviB', 'scorerEviC']}
-                      />
                     </>
                   ),
                 },
