@@ -10,6 +10,8 @@
 - `GET /api/v1/generation/runs`：run 列表（磁盘扫描 meta）；
 - `GET /api/v1/generation/runs/{run_id}`：run 详情（meta + progress 尾部
   + open 审计内联）；
+- `DELETE /api/v1/generation/runs/{run_id}`：run 删除（整目录 rmtree，
+  磁盘正典一并消失；活跃 409 / 不存在 404 映射在编排层）；
 - `GET /api/v1/generation/runs/{run_id}/results`：正典结果行（响应模型
   `GenerationRunResultOut` 显式列字段——无任何审核字段）；
 - `GET /api/v1/generation/runs/{run_id}/files/{name}`：产物下载
@@ -107,6 +109,15 @@ def get_generation_run(
 ) -> dict:
     """run 详情：meta + progress 尾部（+ open 审计内联）。"""
     return runs_orch.get_run_state(run_id, settings)
+
+
+@router.delete("/generation/runs/{run_id}")
+def delete_generation_run(
+    run_id: str,
+    settings: Settings = Depends(get_settings_dep),
+) -> dict:
+    """run 删除（整目录 rmtree；活跃 409、不存在 404，映射在编排层）。"""
+    return runs_orch.delete_generation_run(settings, run_id)
 
 
 @router.get("/generation/runs/{run_id}/results",

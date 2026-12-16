@@ -588,6 +588,44 @@ def test_run_files_whitelist_and_llm_raw_download(client, tmp_path):
     assert client.get(f"{base}/whatever.txt").status_code == 404
 
 
+# ---------------------------------------------------------------- run 删除
+
+
+def test_delete_generation_run_removes_dir_then_404(client, tmp_path):
+    """终态 run 删除：目录消失、列表少一行；重复删 404。"""
+    _seed_library()
+    root = _write_dataset(tmp_path / "dataset")
+    run_id = _post_run(client, root, mode="closed",
+                       policy={"min_confidence": 0.5}).json()["run_id"]
+    out = Path(client.app.state.settings.generation_output_root) / run_id
+    assert out.is_dir()
+    assert client.delete(f"/api/v1/generation/runs/{run_id}").json() == {"ok": True}
+    assert not out.exists()
+    assert client.delete(f"/api/v1/generation/runs/{run_id}").status_code == 404
+
+
+def test_delete_generation_run_active_409(client, tmp_path):
+    """meta status=running → 409，目录保留。"""
+    _seed_library()
+    root = _write_dataset(tmp_path / "dataset")
+    run_id = _post_run(client, root, mode="closed",
+                       policy={"min_confidence": 0.5}).json()["run_id"]
+    p = Path(client.app.state.settings.generation_output_root) / run_id / "meta.json"
+    meta = json.loads(p.read_text(encoding="utf-8"))
+    meta["status"] = "running"
+    p.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    assert client.delete(f"/api/v1/generation/runs/{run_id}").status_code == 409
+
+
+def test_delete_generation_run_missing_meta_deletable(client, tmp_path):
+    """meta 缺失/损坏目录可删（Review Focus 3：半途垃圾目录正是删除对象）。"""
+    d = Path(client.app.state.settings.generation_output_root) / "run-20260101-000000-bad1"
+    d.mkdir(parents=True)
+    (d / "meta.json").write_text("{oops", encoding="utf-8")
+    assert client.delete("/api/v1/generation/runs/run-20260101-000000-bad1").json() == {"ok": True}
+    assert not d.exists()
+
+
 # ---------------------------------------------------------------- POST 校验
 
 
