@@ -133,8 +133,10 @@ legacy v4 单调用打分臂（目录分组/组内分批/v4 嵌套契约解析�
 strengths 三模态融合/挂载解析前置）整段删除；prompt_version 升 "7"
 （v7 文案：防重复 tag / scene_id 零填充 / 氛围类标签引场景——SCORER_*
 模板三句药方）。v5 真跑已验证指标全面不劣于 legacy（R@0.8 +5.9pp
-显著，ab15 复跑验收）。v4 契约残留（parse/templates/mock 模式 A/
-Ccons）由后续任务逐一退役。
+显著，ab15 复跑验收）。Task 2 同批翻转 builds_prompt=True——v5 腿在
+scorer.py 内自拼 prompt，本生产器不再消费外部模板；v4 契约残留
+（parse/templates/mock 模式 A）由 Task 3 逐一退役，Ccons 重评已随
+Task 2 切 v5 证据腿。
 
 导入即注册：`register_producer(ClosedTagProducer())` 在模块顶层执行。
 分层红线：本模块不得 import fastapi（设计文档 §9.4）。
@@ -280,12 +282,10 @@ class ClosedTagProducer:
     """封闭式标签提取：从目录候选中挑选，origin 恒为 "catalog"。"""
 
     mode = "closed"
-    # 协议声明（Task 4）：本模式不自拼 prompt——runner 装配统一渲染本地
-    # 模板常量（capabilities/prompts/templates.py CLOSED_TEMPLATE_TEXT）。
-    # Phase 5（2026-12-16）遗留注：v5 腿实际在 scorer.py 内经
-    # SCORER_TEMPLATE_TEXT 五槽自拼 prompt，本声明仅供 Ccons 重评沿用
-    # spec.prompt_text（Task 2 翻转为 True）
-    builds_prompt = False
+    # 协议声明（Phase 5 Task 2 翻转，2026-12-16）：本生产器不自拼也不消费
+    # 外部模板——v5 腿在 scorer.py 内经 SCORER_TEMPLATE_TEXT 五槽自拼
+    # prompt，spec.prompt_text 恒空串（runner 装配层不再渲染 closed 模板）。
+    builds_prompt = True
     # 任务口径留痕（generation_task.prompt_version，TEXT 列字符串）：
     # v7（2026-12-16 Phase 5）：v5 多腿平契约成为唯一打分路径，模板文案
     # 带 v7 三句药方（防重复 tag / scene_id 零填充 / 氛围类标签引场景

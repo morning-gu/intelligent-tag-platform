@@ -1,13 +1,9 @@
 """确定性 Mock LLM 客户端：测试与冒烟用，零网络、零随机源。
 
 与阶段 1 的 MockEmbedder 对应：无 random 模块、跨进程确定，全部行为由
-sha256 哈希驱动。按 prompt 内容识别四种模式（与任务 8 runner 的组装咬合）：
-- 模式 A（封闭提取）：prompt 含 `## 候选标签` 节（ClosedTagProducer
-  逐组再分批插入的候选标签块）→ 解析块内标签行（tag_id 从
-  `- tag_id：... 标签名称：...` 行提取），按 sha256(run_id + tag_id) 以 ~40% 概率选中，输出 LLM 契约的
-  v4 三键（tag_id/applicability:{score,reason}/strengths，strengths 为
-  content/scene/frame 三模态节各含 score 与 evidences 场景 map；分数
-  哈希键沿用 v3 字面量保跨版本分数连续）；
+sha256 哈希驱动。按 prompt 内容识别三种模式（与任务 8 runner 的组装咬合；
+模式 A（封闭提取 v4 契约）已随 Phase 5 legacy 臂退役，2026-12-16——
+closed 生成统一走模式 D 的 v5 五段式 prompt，v4 形态 prompt 不再分流）：
 - 模式 B（开放生成，2026-12 远端重写）：二阶段全片档（prompt 以
   `## 二阶段` 起头）走 `_open_generation(text, film=True)` 产出「多线
   叙事」候选，单场档走 film=False 产出「情感张力/人物冲突/情绪对峙」
@@ -19,25 +15,24 @@ sha256 哈希驱动。按 prompt 内容识别四种模式（与任务 8 runner �
   确定性选中，新词目录（含 `## 新词生成规则` 节）按片名哈希确定性产出
   含届次/年份数字的目录主题模拟名称（目录名取自 prompt 的目标目录节，
   不与任何特定目录主题绑定）。
-- 模式 D（scorer v5 腿，2026-12 拆分 Phase 1+2）：prompt 含「# 评分标准」
-  且「# 标签列表」五段式节头（v4 模板无「# 评分标准」——互斥锚，判别在
-  模式 A 之前：「# 标签列表」节内的多目录候选块自带 `## 候选标签` 节
-  头，v4 标志与 v5 锚同场）→ 平契约 {"tags": [{tag_id, score, reason}]}
-  全量打分（候选全 tag_id 皆元素，无 _SELECT_PROB 跳过）；分数哈希键
+- 模式 D（scorer v5 腿，2026-12 拆分 Phase 1+2；Phase 5 起唯一 closed
+  生成契约）：prompt 含「# 评分标准」且「# 标签列表」五段式节头（v4
+  模板无「# 评分标准」——互斥锚）→ 平契约 {"tags": [{tag_id, score,
+  reason}]} 全量打分（候选全 tag_id 皆元素，无跳过）；分数哈希键
   scorer_rel|{run_id}|{tag_id}（relevance 腿）/
   scorer_evi|{leg}|{run_id}|{tag_id}（证据腿，leg 由 goal 节 modality_name
   词表判别）；score>=3 的 reason 引用 _parse_scenes 的真实 scene_id，
   无场景行时钳低到 2（哈希键追加 |noscene）——平契约 require_scene_ref
   解析门槛的镜像（score>=3 须引 scene_id）。
 
-场景证据（Task 6）：模式 A/D 解析 prompt 中的场景行（装配层
+场景证据（Task 6，模式 D）：解析 prompt 中的场景行（scorer 各腿材料 /
 assemble._render_content_text 组装的 `- {scene_id} [{start_ms}-{end_ms}] {description}`），
-每个输出标签按 sha256(evidence|{run_id}|{tag_id 或 tag_name}) 确定性选一条
-场景行并将其描述作为 evidence 摘要——时间区间由 producer 从内容中补齐；
-演示/冒烟模式下证据链完整、evidence_coverage 非零；prompt 无场景行
-（如 title-only 空内容测试）时兜底为空 map（v4 合法形态）。
+score>=3 的 reason 按哈希键 scorer_scene|{run_id}|{tag_id} 确定性选一条
+场景行引用——时间区间由 producer 从内容中补齐；演示/冒烟模式下证据链
+完整、evidence_coverage 非零；prompt 无场景行（如 title-only 空内容
+测试）时钳低分数、省略场景引用（v5 合法形态）。
 
-哈希风格与 MockEmbedder 一致（前 8 hex / 0x100000000）；选中、打分与证据
+哈希风格与 MockEmbedder 一致（前 8 hex / 0x100000000）；打分与证据
 选取用不同哈希键。
 """
 from __future__ import annotations
@@ -48,18 +43,16 @@ import re
 
 from tagplatform.capabilities.llm.client import LLMResponse
 
-# 场景行格式（装配层 assemble._render_content_text 组装，逐字对齐）：
-# `- {scene_id} [{start_ms}-{end_ms}] {description}`；scene_id 取 \S+（候选
-# 行首词后跟 " |" 而非 " ["，两类行格式天然互斥，互不误配）
+# 场景行格式（scorer 材料 / 装配层 assemble._render_content_text 组装，
+# 逐字对齐）：`- {scene_id} [{start_ms}-{end_ms}] {description}`；scene_id
+# 取 \S+（候选行首词后跟 " |" 而非 " ["，两类行格式天然互斥，互不误配）
 _SCENE_LINE_RE = re.compile(r"^- (\S+) \[(\d+)-(\d+)\] (.+)$", re.MULTILINE)
-# 模式 A 标志节（ClosedTagProducer.produce 逐组分批插入候选标签块的标题）
-_CLOSED_MARKER = "## 候选标签"
-# 模式 A 候选标签行：`- tag_id：{id} 标签名称：{name}`（tag_block 渲染，
-# 全角冒号，与场景行/审核行格式互斥）
+# 模式 D 标签列表行（tag_block 渲染「# 标签列表」节内的候选块，全角冒号
+# 与场景行/审核行格式互斥）
 _CLOSED_TAG_RE = re.compile(r"^- tag_id：(\S+) 标签名称：(.+)$", re.MULTILINE)
-# 证据核验请求（services/generation/closed/confidence.py）：CLOSED_TEMPLATE
-# 正文 + 五级核验表；必须在 _CLOSED_MARKER 之前分流（核验 prompt 含场景行
-# 无组 JSON，掉进模式 A 会破坏确定性）
+# 证据核验请求（services/generation/closed/confidence.py 的 Cver 自拼
+# 材料）：CLOSED_VERIFICATION_PROMPT 正文 + 判定表。核验 prompt 含场景行
+# 但无五段式节头，与模式 D 天然互斥（判别在前仅为口径清晰）
 _CLOSED_VERIFY_MARKER = "## 证据核验"
 _VERIFY_LINE_RE = re.compile(r"^- (.+?)｜(.+?)｜(.*)$", re.MULTILINE)
 # 联网搜索请求的标志节（services/generation/websearch/prompts.WEBSEARCH_MARKER
@@ -73,8 +66,6 @@ _WEBSEARCH_SOURCE_RE = re.compile(r"^- 候选标签：(\S+)｜(.+)$", re.MULTILI
 # 目标目录节（prompts._base_lines 组装，目录名独占一行）：新词名称嵌目录名
 # 做目录通用产出，不与任何特定目录主题（奖项、素材来源等）写死
 _WEBSEARCH_DIR_RE = re.compile(r"^## 目标目录\n(.+)$", re.MULTILINE)
-# 选中概率阈值（~40%）
-_SELECT_PROB = 0.4
 
 def _extract_text(messages: list[dict]) -> str:
     """拼接消息中的全部文本（多模态 content parts；图像 part 无 text 键自然跳过）。"""
@@ -108,25 +99,12 @@ def _parse_scenes(text: str) -> list[dict]:
             for sid, start, end, desc in _SCENE_LINE_RE.findall(text)]
 
 
-def _pick_evidence(scenes: list[dict], hash_key: str) -> list[dict]:
-    """按 sha256(哈希键) 确定性选一条场景行作一元素证据卡（无场景行 → []）。
-
-    哈希键 `evidence|{run_id}|{tag_id 或 tag_name}`（与选中/打分哈希键区分，
-    互不耦合）；前 8 hex → [0,1) 均匀值按场景数分桶定位（[0,1) 严格小于 1，
-    桶下标恒落在合法区间）。description 定为场景描述（Task 6 拍板）。
-    """
-    if not scenes:
-        return []
-    scene = scenes[int(_hash_unit(hash_key) * len(scenes))]
-    return [{"scene_id": scene["scene_id"], "start_ms": scene["start_ms"],
-             "end_ms": scene["end_ms"], "description": scene["description"]}]
-
-
 def _closed_verify_output(text: str, messages: list[dict]) -> dict:
     """closed Cver 核验（v2 模态两维）：确定性三模态判定输出。
 
-    分流前提：_CLOSED_VERIFY_MARKER 在 _CLOSED_MARKER 之前判（"## 证据
-    核验" 节只出现在核验消息中）。输出新契约 modalities JSON：
+    分流前提：prompt 含 _CLOSED_VERIFY_MARKER（"## 证据核验" 节只出现在
+    核验消息中，与模式 D 的五段式节头天然互斥）。输出新契约 modalities
+    JSON：
     - content 恒 relevant（整体资产文本必在 prompt 中）；
     - scene 按场景行有无（_SCENE_LINE_RE 命中即相关）；
     - frame 按 messages 是否带图片 part（核验消息多模态时才有）；
@@ -155,74 +133,10 @@ def _closed_verify_output(text: str, messages: list[dict]) -> dict:
     return {"modalities": modalities}
 
 
-# 模式 A 契约的模态节数识别（消融 2027-01）：全量模板文案是
-# 「content、scene、frame 三个模态节」，两栏模板是「content、scene
-# 两个模态节」——两串天然互斥，MockLLM 借此判别输入档位并输出对应
-# 模态集（两栏时不产 frame 节，与 parse 的两栏契约闭环）。
-_CLOSED_THREE_MODALITIES_MARKER = "三个模态节"
-_CLOSED_TWO_MODALITIES_MARKER = "两个模态节"
-
-
-def _closed_output(text: str, run_id: str) -> dict:
-    """模式 A：解析候选标签块，哈希采样选中项（确定性伪判定），逐标签附证据模态节。
-
-    ClosedTagProducer 按目录分组、组内再分批，以 `## 候选标签` 节插入
-    渲染后正文之前（tag_block 文本块，非 JSON）；一批一次调用，本函数
-    单次只解析一个块——块内标签行即该批候选。场景行在
-    content 节（候选块之后），对全文解析即可。v4 输出契约：元素为
-    {tag_id, applicability:{score,reason}, strengths}——content/scene/
-    frame 三模态节各含 score 与 evidences 场景 map（sid → 场景描述；
-    哈希键带模态维度，三模态打分/取证据互不耦合）。**分数哈希键沿用
-    v3 字面量**（applicability|…、evidence_strength|modality|…）——保
-    分数连续性与同 run_id 重调确定性（Ccons=1.0 语义），仅输出形状换轨；
-    无场景行（title-only）时 map 自然为空（v4 D3 合法形态）。
-
-    v4 消融（2027-01）：按模板文案的模态节数识别档位——两栏模板
-    （plot / plot_dialogue 档）只产 content/scene 两模态节；全量模板
-    照常三模态。
-    """
-    # 候选块从标志节起到「## 影视内容」节前截止；关键帧 text part 在其后
-    # （_extract_text 拼接全部文本 part），不影响块内行解析
-    section = text.split(_CLOSED_MARKER, 1)[1].split("\n\n## 影视内容", 1)[0]
-    scenes = _parse_scenes(text)
-    no_frame = (_CLOSED_TWO_MODALITIES_MARKER in text
-                and _CLOSED_THREE_MODALITIES_MARKER not in text)
-    modalities = ("content", "scene") if no_frame else (
-        "content", "scene", "frame")
-    items = []
-    for tag_id, _tag_name in _CLOSED_TAG_RE.findall(section):
-        if _hash_unit(run_id + tag_id) >= _SELECT_PROB:
-            continue
-        strengths: dict[str, dict] = {}
-        for modality in modalities:
-            picked = _pick_evidence(
-                scenes, f"evidence|{modality}|{run_id}|{tag_id}")
-            strengths[modality] = {
-                # 哈希键沿用 v3 键名（evidence_strength|…）：跨版本分数连续
-                "score": _score_five_point(
-                    f"evidence_strength|{modality}|{run_id}|{tag_id}"),
-                "evidences": {item["scene_id"]: item["description"]
-                              for item in picked},
-            }
-        items.append({
-            "tag_id": tag_id,
-            # 哈希键沿用 v3 键名（applicability|…）：同上，分数连续
-            "applicability": {
-                "score": _score_five_point(
-                    f"applicability|{run_id}|{tag_id}"),
-                "reason": f"mock 判定理由：{tag_id}",
-            },
-            "strengths": strengths,
-        })
-    # 键控契约对齐：与真实模型口径一致输出 {"tags": [...]}（空数组 =
-    # 本批均不适用）
-    return {"tags": items}
-
-
 # scorer v5 五段式 prompt 的判别锚（templates.SCORER_TEMPLATE_TEXT 的
-# 节头，逐字对齐——v4 模板无「# 评分标准」节头，Task 2 设计的互斥锚，
-# 改文案不得动五节头。「# 标签列表」节由 tag_block 多目录候选块渲染，
-# 节内自带 `## 候选标签` 节头，故 v5 判别必须在 _CLOSED_MARKER 之前）。
+# 节头，逐字对齐——v4 模板无「# 评分标准」节头，互斥锚，改文案不得动
+# 五节头。「# 标签列表」节由 tag_block 多目录候选块渲染，节内自带
+# `## 候选标签` 节头——v5 唯一生成契约）。
 _SCORER_GOAL_HEADER = "# 目标"
 _SCORER_STAND_HEADER = "# 评分标准"
 _SCORER_TAGS_HEADER = "# 标签列表"
@@ -241,8 +155,8 @@ def _scorer_output(text: str, run_id: str) -> dict:
     互斥锚）。候选行 = `_CLOSED_TAG_RE` 解析「# 标签列表」到「# 输入数据」
     节（tag_block 多目录候选块渲染，标签行与 v4 同款格式）——**每个候选
     tag_id 恰一个元素**（拍板 1 全量打分契约：解析端按候选清单完整性
-    校验，缺元素即整批拒绝，故 mock 无 _SELECT_PROB 跳过、闭环必须模范
-    契约）。
+    校验，缺元素即整批拒绝，故 mock 无按 tag_id 抽签跳过、闭环必须模范
+    契约——退役的模式 A 曾以 ~40% 概率抽签）。
 
     - 腿判别：goal 节（# 目标…# 评分标准）含「证据的充分程度」→ 证据腿
       （modality_name 词表判 leg，未知词表回退 desc 保确定性），分数键
@@ -396,11 +310,9 @@ class MockLLMClient:
         elif first_message.startswith(_WEBSEARCH_MARKER):
             out = _websearch_output(text)
         elif _SCORER_STAND_HEADER in text and _SCORER_TAGS_HEADER in text:
-            # v5 双锚（v4 模板无「# 评分标准」）；须在 _CLOSED_MARKER 之前
-            # ——「# 标签列表」节内的多目录候选块自带 `## 候选标签` 节头
+            # v5 双锚（v4 模板无「# 评分标准」）——Phase 5 起唯一 closed
+            # 生成契约（模式 A 已退役，v4 形态 prompt 落默认空输出）
             out = _scorer_output(text, run_id)
-        elif _CLOSED_MARKER in text:
-            out = _closed_output(text, run_id)
         else:
             out = {"tags": []}
         content = json.dumps(out, ensure_ascii=False)

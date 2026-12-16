@@ -393,7 +393,8 @@ def _build_evidence_prompt_for_test(tags, modality_name):
 
 
 def test_mock_scorer_output_full_coverage():
-    """must-score-all：候选全 tag_id 皆元素（无 _SELECT_PROB 跳过）。"""
+    """must-score-all：候选全 tag_id 皆元素（无按 tag_id 抽签跳过——模式 A
+    的 ~40% 选中抽签已随 v4 臂退役）。"""
     from tagplatform.capabilities.llm.mock import _scorer_output
     tags = [("101", "happy"), ("102", "sad"), ("103", "calm"),
             ("104", "tense"), ("105", "mellow"), ("106", "wild")]
@@ -484,9 +485,9 @@ def test_mock_scorer_output_passes_unified_parse():
 
 
 def test_mock_dispatch_routes_v5_before_closed():
-    """complete 分流：五段式 prompt 走 v5 平契约——尽管「# 标签列表」
-    节内的多目录候选块含 `## 候选标签`（v4 模式 A 标志），v5 双锚须
-    先于 _CLOSED_MARKER 判。"""
+    """complete 分发：五段式 prompt 走 v5 平契约——「# 标签列表」节内的
+    多目录候选块含 `## 候选标签` 节头（v4 模式 A 的旧标志串），双锚判别
+    不受其干扰（模式 A 已退役，此处钉 v5 双锚对该形态照常路由）。"""
     import json
 
     from tagplatform.capabilities.llm.mock import MockLLMClient
@@ -497,27 +498,22 @@ def test_mock_dispatch_routes_v5_before_closed():
     assert items and set(items[0]) == {"tag_id", "score", "reason"}
 
 
-def test_mock_v4_untouched():
-    """v4 模板 prompt（无「# 评分标准」节头）仍走 _closed_output：输出
-    v4 三键契约（applicability/strengths），v4 路径零改动。"""
+def test_mock_v4_prompt_no_longer_served():
+    """v4 形态 prompt（无「# 评分标准」节头）不再被分流：模式 A 已随
+    Phase 5 legacy 臂退役（2026-12-16）——v4 模板 prompt 落默认空输出
+    {"tags": []}（真实链路不再产生该形态的生成 prompt，此为退役锚）。"""
     import json
 
-    from tagplatform.capabilities.llm.mock import MockLLMClient, _hash_unit
+    from tagplatform.capabilities.llm.mock import MockLLMClient
     from tagplatform.capabilities.prompts.templates import CLOSED_TEMPLATE_TEXT
     from tagplatform.services.generation.closed.tag_block import (
         splice_candidate_block)
-    run_id = "run-v4"
-    # 哈希采样必选中的 tag_id（_SELECT_PROB 确定性——保证非空批，形状
-    # 断言不空转）
-    tag_id = next(tid for tid in (f"t{i}" for i in range(1, 30))
-                  if _hash_unit(run_id + tid) < 0.4)
     prompt = splice_candidate_block(
         CLOSED_TEMPLATE_TEXT.replace("{content}", "摘要：正文"),
-        f"## 候选标签\n- tag_id：{tag_id} 标签名称：悲伤\n")
+        "## 候选标签\n- tag_id：t1 标签名称：悲伤\n")
     resp = MockLLMClient().complete(
-        [{"role": "user", "content": prompt}], run_id)
-    items = json.loads(resp.content)["tags"]
-    assert items and set(items[0]) == {"tag_id", "applicability", "strengths"}
+        [{"role": "user", "content": prompt}], "run-v4")
+    assert json.loads(resp.content) == {"tags": []}
 
 
 # ---- Task 6: relevance 腿 score_relevance ----

@@ -12,9 +12,10 @@
   验收见 test_closed_eval.py::test_run_uses_run_start_library_snapshot）；
 - test_generation_and_eval_share_assembly：生成（services/generation/execute）
   与评测（closed_eval）import 的装配函数同源（零漂移的结构保证）；
-- test_closed_build_spec_renders_template / test_policy_json_override /
-  test_open_mode_skips_template：原 runner.assemble_spec 两测试的两级化
-  迁移 + builds_prompt 规则钉死。
+- test_closed_mode_skips_template / test_policy_json_override /
+  test_open_mode_skips_template：原 runner.assemble_spec 测试的两级化迁移
+  + builds_prompt 规则钉死（closed Phase 5 起自拼声明翻 True——两级恒空
+  prompt 文本）。
 """
 
 import inspect
@@ -146,18 +147,18 @@ def test_snapshot_isolation_after_db_change(content_fixture):
     assert spec_before.library is spec_after.library
 
 
-def test_closed_build_spec_renders_template(content_fixture):
-    """closed 模式：load 取本地模板常量（原文），build 渲染 content 文本。
-
-    原 runner.assemble_spec 测试的两级化迁移；口径版本从 producer 协议
-    声明派生（Task 4 起不按 mode 查表），meta 的整数口径在消费方转 int。
-    """
+def test_closed_mode_skips_template(content_fixture):
+    """closed 模式（Phase 5 起 builds_prompt=True）：两级都是空 prompt 文本
+    ——v5 腿在 scorer.py 内经 SCORER_TEMPLATE_TEXT 五槽自拼，装配层不再
+    渲染 closed 模板（原「模板渲染」测试的 v5 语义迁移；口径版本从
+    producer 协议声明派生，meta 的整数口径在消费方转 int）。"""
     context = load_assembly_context("closed")
     assert context.library is not None
-    assert "{content}" in context.prompt_text  # 模板原文，未渲染
+    assert context.producer.builds_prompt is True
+    assert context.prompt_text == ""
     spec = build_spec(context, content=content_fixture, task_id="t1",
                       asset_id="a1", run_id="r1")
-    assert "摘要" in spec.prompt_text and "{content}" not in spec.prompt_text
+    assert spec.prompt_text == ""
     assert int(context.producer.prompt_version) == 7
 
 

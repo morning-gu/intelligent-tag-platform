@@ -3,24 +3,23 @@
 档位：plot（剧情）/ plot_dialogue（剧情+台词）/ plot_dialogue_frame
 （全量=现行为）。两轴判据：
 - "dialogue" not in → 滤台词行 + 关台词情绪回推（assemble 渲染侧）；
-- "frame" not in → 两栏模板契约 + 帧不发送（parse/MockLLM 联动；
-  producer 侧 Phase 5 起 v5 腿自带档位裁剪——relevance 材料滤台词、
-  visual 按权重与档位缺席，legacy 两栏 Sevi 归一已随臂退役）。
+- "frame" not in → 帧不发送（producer v5 腿自带档位裁剪：relevance 材料
+  滤台词、visual 按权重与档位缺席；closed Phase 5 起 builds_prompt=True
+  ——spec.prompt_text 恒空串，两栏模板/mock 模式 A/legacy Sevi 归一已随
+  v4 臂退役）。
 
 验收点：
 - test_plot_tier_strips_dialogue：plot 档 prompt 无「台词：」行、无
-  台词情绪回推行；plot_dialogue / 全量档台词行照常（默认档逐字=旧行为）；
-- test_no_frame_tier_uses_two_column_template：无帧档用两栏模板
-  （「content、scene 两个模态节」文案命中、三栏文案缺席），全量档用
-  registry 模板（三栏文案命中）；
+  台词情绪回推行；plot_dialogue / 全量档台词行照常（默认档逐字=旧行为；
+  模板型生产器假体钉通用渲染分支）；
+- test_closed_spec_prompt_text_empty：closed（builds_prompt=True）全量
+  档与无帧档 spec.prompt_text 恒空串——v5 腿 prompt 在 scorer.py 内自拼；
 - test_build_spec_normalizes_and_validates：档位归一（None=set/tuple
   等价）与非法值 ValueError（未知元素/空集/非三档组合）；
 - test_parse_two_column_contract：两栏契约缺 frame 节合法、多余 frame
-  节容忍、缺 scene 节报错；默认三节=旧行为；
+  节容忍、缺 scene 节报错（v4 parse 契约，Task 3 随常量退役）；
 - test_producer_frame_gated：无帧档 _resolve_frame_parts 短路 []，
   不读磁盘；
-- test_mock_two_column_output：两栏模板 prompt → MockLLM 输出两模态
-  （无 frame 节），全量模板照常三模态；
 - test_start_transmits_modality_and_meta（test_closed_eval.py）：起跑
   透传 → spec.input_modalities 正确、meta.input_modality 留痕、
   版本恒 7（producer 单臂，档位不再改版本号）。
@@ -30,12 +29,7 @@ import json
 
 import tagplatform.services.generation.assemble as assemble_mod
 import tagplatform.services.generation.closed.producer as closed_producer_mod
-from tagplatform.capabilities.prompts.templates import (
-    CLOSED_RETRY_HINT,
-    CLOSED_RETRY_HINT_NO_FRAME,
-    CLOSED_TEMPLATE_TEXT,
-    CLOSED_TEMPLATE_NO_FRAME_TEXT,
-)
+from tagplatform.capabilities.prompts.templates import CLOSED_TEMPLATE_TEXT
 from tagplatform.services.generation.assemble import (
     AssemblyContext,
     build_spec,
@@ -47,7 +41,8 @@ from tagplatform.services.generation.closed.parse import (
 
 
 class _FakeProducer:
-    """装配假体：closed 协议声明（builds_prompt=False → 走模板渲染）。"""
+    """装配假体：模板型生产器协议声明（builds_prompt=False → 走通用模板
+    渲染分支；closed 真体已翻 builds_prompt=True，此处钉通用分支行为）。"""
 
     mode = "closed"
     builds_prompt = False
@@ -93,23 +88,29 @@ def test_plot_tier_strips_dialogue(content_fixture):
     assert full_explicit.prompt_text == full.prompt_text
 
 
-# ---- assemble：两栏模板选择（无帧档） ----
+# ---- assemble：closed 自拼声明（builds_prompt=True） ----
 
 
-def test_no_frame_tier_uses_two_column_template(content_fixture):
-    """无帧档渲染两栏模板；全量档照常 registry 模板（三栏文案）。"""
-    ctx = _context()
-    no_frame = build_spec(ctx, content=content_fixture, task_id="t1",
+def test_closed_spec_prompt_text_empty(content_fixture):
+    """closed 真生产器（Phase 5 起 builds_prompt=True）：全量档与无帧档的
+    spec.prompt_text 恒空串——v5 腿在 scorer.py 内经 SCORER_TEMPLATE_TEXT
+    五槽自拼 prompt，本生产器不再消费外部模板（档位裁剪在腿内材料层，
+    不再有两栏模板切换）。"""
+    from tagplatform.services.generation.closed.producer import (
+        ClosedTagProducer,
+    )
+
+    assert ClosedTagProducer.builds_prompt is True
+    ctx = AssemblyContext(library=object(), prompt_text="",
+                          policy=assemble_mod.GenerationPolicy(),
+                          producer=ClosedTagProducer())
+    for modalities in (None, frozenset({"plot", "dialogue"}),
+                       frozenset({"plot", "dialogue", "frame"})):
+        spec = build_spec(ctx, content=content_fixture, task_id="t1",
                           asset_id="a1", run_id="r1",
-                          input_modalities=frozenset({"plot", "dialogue"}))
-    full = build_spec(ctx, content=content_fixture, task_id="t1",
-                      asset_id="a1", run_id="r1")
-
-    assert "content、scene 两个模态节" in no_frame.prompt_text
-    assert "三个模态节" not in no_frame.prompt_text
-    assert "{content}" not in no_frame.prompt_text  # 已渲染
-    assert "content、scene、frame 三个模态节" in full.prompt_text
-    assert "两个模态节" not in full.prompt_text
+                          input_modalities=modalities)
+        assert spec.prompt_text == ""
+        assert spec.input_modalities == modalities
 
 
 def test_build_spec_normalizes_and_validates(content_fixture):
@@ -185,7 +186,7 @@ def test_parse_two_column_contract():
         parse_closed_output(no_frame)
 
 
-# ---- producer：两栏打分与帧门控 ----
+# ---- producer：帧门控 ----
 
 
 def test_producer_frame_gated(monkeypatch, content_fixture):
@@ -214,50 +215,3 @@ def test_producer_frame_gated(monkeypatch, content_fixture):
     except AssertionError:
         pass
     assert calls == ["read"]
-
-
-# ---- MockLLM：两栏输出 ----
-
-
-def test_mock_two_column_output():
-    """两栏模板 prompt → MockLLM 输出两模态（无 frame 节）；全量模板
-    照常三模态。识别串天然互斥（「两个模态节」vs「三个模态节」）。"""
-    from tagplatform.capabilities.llm.mock import MockLLMClient
-    from tagplatform.services.generation.closed.tag_block import (
-        splice_candidate_block,
-    )
-
-    llm = MockLLMClient()
-    base_block_prompt = splice_candidate_block(
-        CLOSED_TEMPLATE_NO_FRAME_TEXT.replace("{content}", "摘要：x"),
-        "## 候选标签\n- tag_id：tag_t1 标签名称：悲伤\n")
-    resp = llm.complete([{"role": "user", "content": base_block_prompt}],
-                         "run-x")
-    # 键控契约（main v3）：resp.content 是 {"tags": [...]}
-    items = json.loads(resp.content)["tags"]
-    evidence_modalities = set()
-    for item in items:
-        evidence_modalities |= set(item["evidence"])
-    assert evidence_modalities <= {"content", "scene"}
-
-    full_prompt = splice_candidate_block(
-        CLOSED_TEMPLATE_TEXT.replace("{content}", "摘要：x"),
-        "## 候选标签\n- tag_id：tag_t1 标签名称：悲伤\n")
-    resp = llm.complete([{"role": "user", "content": full_prompt}],
-                         "run-y")
-    items = json.loads(resp.content)["tags"]
-    evidence_modalities = set()
-    for item in items:
-        evidence_modalities |= set(item["evidence"])
-    assert evidence_modalities <= {"content", "scene", "frame"}
-
-
-# ---- 重试提示联动（文案契约） ----
-
-
-def test_retry_hints_are_disjoint():
-    """两栏重试提示与三栏文案互斥（mock 分流依据、用户可见文案正确）。"""
-    assert "两个模态节" in CLOSED_RETRY_HINT_NO_FRAME
-    assert "三个模态节" not in CLOSED_RETRY_HINT_NO_FRAME
-    assert "三个模态节" in CLOSED_RETRY_HINT
-    assert "两个模态节" not in CLOSED_RETRY_HINT
