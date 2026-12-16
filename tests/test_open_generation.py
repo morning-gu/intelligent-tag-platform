@@ -301,6 +301,25 @@ def test_mixed_and_pure_scene_split_and_content_stage_isolation(content_fixture,
                 stage2_bodies.append(text)
                 rows = [dict(tag="二阶段词", desc="释义", dir=d, scenes=ids[:2], reason="跨场") for d in paths]
                 return LLMResponse(json.dumps({"tags": rows}), {}, {}, True)
+            if system.startswith("## 开放标签场景级评分"):
+                entries = re.findall(
+                    r"^- 候选编号：(\d+)\n  - 标签：(.+)\n  - 对应场景：(\S+)", text, re.M
+                )
+                reviews = [
+                    dict(
+                        id=int(bid),
+                        relevance=dict(score=5, reason=sid),
+                        semantics=dict(score=4, reason="匹配"),
+                        value_scores={
+                            k: dict(score=4, reason="有效")
+                            for k in ("presentation", "search", "recommendation")
+                        },
+                        confidence=0.9,
+                        evidence_scene_ids=[sid],
+                    )
+                    for bid, _, sid in entries
+                ]
+                return LLMResponse(json.dumps({"reviews": reviews}), {}, {}, True)
             if system.startswith("## 开放标签评分"):
                 tags = re.findall(r"^- 标签：(.+)$", text, re.M)
                 reviews = [

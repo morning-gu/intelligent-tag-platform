@@ -106,11 +106,12 @@ async def review_async(
             r["target_type"],
             r.get("dir_path"),
             r.get("dir_description"),
+            target_scene_id=r.get("target_id") if r["target_type"] == "scene" else None,
         )
         for i, r in enumerate(tag_rows)
     ]
-    content_items = [item for item in items if item.level != "scene"]
-    scene_items = [item for item in items if item.level == "scene"]
+    content_items = [item for item in items if not item.target_scene_id]
+    scene_items = [item for item in items if item.target_scene_id]
     found = await score(
         client,
         content_items,

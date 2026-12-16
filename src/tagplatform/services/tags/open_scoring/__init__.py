@@ -9,6 +9,7 @@ from .evidence import select_open_scene_evidence
 from .messages import (
     OPEN_SCORING_BATCH_SIZE,
     batch_by_unique_tag,
+    build_open_scene_scoring_messages,
     build_open_scoring_messages,
     normalize_key,
 )
@@ -26,6 +27,7 @@ __all__ = [
     "normalize_key",
     "batch_by_unique_tag",
     "build_open_scoring_messages",
+    "build_open_scene_scoring_messages",
     "parse_reviews",
     "ScoringItem",
     "JudgeVerdict",

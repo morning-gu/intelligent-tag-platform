@@ -75,33 +75,67 @@ def render_scene(scene: Scene, active=ALL_MODALITIES) -> str:
     return _join([_line("场景", scene.scene_id + suffix), *_details(scene, active)])
 
 
+def _frame_scene_id(part) -> str | None:
+    if isinstance(part, dict) and part.get("type") == "text":
+        text = part.get("text", "")
+        if text.startswith("〔关键帧〕"):
+            return text.removeprefix("〔关键帧〕").rsplit(" 第 ", 1)[0]
+    return None
+
+
+def _filter_frame_parts(parts, allowed):
+    filtered = []
+    keep = False
+    for part in parts:
+        sid = _frame_scene_id(part)
+        if sid is not None:
+            keep = sid in allowed
+        if keep:
+            filtered.append(part)
+    return tuple(filtered)
+
+
 @dataclass(frozen=True)
 class FilmMaterial:
     text: str
     parts: tuple
     known_ids: frozenset[str]
+    background: str = ""
+    scene_texts: tuple[tuple[str, str], ...] = ()
 
     @classmethod
     def build(cls, content, modalities, frames=()):
         active = ALL_MODALITIES if modalities is None else set(modalities)
         parts = tuple(frames or ()) if "video" in active else ()
-        framed = {
-            p["text"].removeprefix("〔关键帧〕").rsplit(" 第 ", 1)[0]
-            for p in parts
-            if p.get("type") == "text" and p["text"].startswith("〔关键帧〕")
-        }
-        lines = []
-        if "script" in active and (bg := render_film_background(content)):
-            lines += ["## 影片背景", bg]
+        framed = {sid for p in parts if (sid := _frame_scene_id(p))}
+        background = render_film_background(content) if "script" in active else ""
+        lines = ["## 影片背景", background] if background else []
         visible = set()
+        scene_texts = []
         if content.content.scenes:
             lines.append("## 全片场景材料")
         for scene in content.content.scenes:
             rendered = render_scene(scene, active)
+            scene_texts.append((scene.scene_id, rendered))
             if scene.scene_id in framed or "\n" in rendered:
                 visible.add(scene.scene_id)
             lines.append(rendered)
-        return cls(_join(lines), parts, frozenset(visible))
+        return cls(_join(lines), parts, frozenset(visible), background, tuple(scene_texts))
+
+    def for_scenes(self, scene_ids) -> "FilmMaterial":
+        allowed = frozenset(filter(None, scene_ids))
+        selected = tuple((sid, text) for sid, text in self.scene_texts if sid in allowed)
+        lines = ["## 影片背景", self.background] if self.background else []
+        if selected:
+            lines.append("## 场景材料")
+            lines.extend(text for _, text in selected)
+        return FilmMaterial(
+            _join(lines),
+            _filter_frame_parts(self.parts, allowed),
+            self.known_ids & allowed,
+            self.background,
+            selected,
+        )
 
 
 def messages(system, body):

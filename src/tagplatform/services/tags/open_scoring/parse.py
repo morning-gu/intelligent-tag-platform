@@ -41,8 +41,7 @@ class Direction(Axis):
     score: Score
 
 
-class Rating(BaseModel):
-    tag: Text
+class _BaseRating(BaseModel):
     relevance: Axis
     semantics: Axis
     value_scores: dict[str, Direction]
@@ -56,6 +55,8 @@ class Rating(BaseModel):
         evidence = select_open_scene_evidence(
             known_ids, self.evidence_scene_ids, self.relevance.reason
         )
+        if item.target_scene_id:
+            evidence = tuple(sid for sid in evidence if sid == item.target_scene_id)
         scores = {k: self.value_scores[k].score for k in VALUE_DIRECTIONS}
         axes = dict(
             relevance=self.relevance.score,
@@ -78,11 +79,32 @@ class Rating(BaseModel):
         )
 
 
-def parse_reviews(raw, items, known_ids, weights=None):
-    return parse_batch(raw, items, known_ids, weights)[0]
+class Rating(_BaseRating):
+    tag: Text
 
 
-def parse_batch(raw, items, known_ids, weights):
+class IndexedRating(_BaseRating):
+    id: Annotated[StrictInt, Field(ge=1)]
+
+    @field_validator("id", mode="before")
+    @classmethod
+    def accept_integral_float(cls, value):
+        return int(value) if type(value) is float and value.is_integer() else value
+
+
+def _batch_id(value) -> int | None:
+    if type(value) is int:
+        return value
+    if type(value) is float and value.is_integer():
+        return int(value)
+    return None
+
+
+def parse_reviews(raw, items, known_ids, weights=None, *, by_id=False):
+    return parse_batch(raw, items, known_ids, weights, by_id=by_id)[0]
+
+
+def parse_batch(raw, items, known_ids, weights, *, by_id=False):
     """返回有效判决及逐项诊断。合法空数组和整包协议错误分开处理。"""
     try:
         rows = payload(raw)["reviews"]
@@ -90,24 +112,41 @@ def parse_batch(raw, items, known_ids, weights):
             raise TypeError
     except (ValueError, KeyError, TypeError):
         return {}, {"protocol_error": "评分响应缺少合法 reviews 数组"}
-    by_name = defaultdict(list)
-    expected = {normalize_key(i.tag) for i in items}
+    grouped = defaultdict(list)
     unknown = []
-    for row in rows:
-        if isinstance(row, dict) and isinstance(row.get("tag"), str):
-            key = normalize_key(row["tag"])
-            if key in expected:
-                by_name[key].append(row)
+    if by_id:
+        expected = set(range(1, len(items) + 1))
+        for row in rows:
+            if not isinstance(row, dict) or "id" not in row:
+                continue
+            bid = _batch_id(row["id"])
+            if bid in expected:
+                grouped[bid].append(row)
             else:
-                unknown.append(row["tag"])
+                unknown.append(row["id"])
+        pairs = enumerate(items, 1)
+        model = IndexedRating
+        dup_reason = "重复编号"
+    else:
+        expected = {normalize_key(i.tag) for i in items}
+        for row in rows:
+            if isinstance(row, dict) and isinstance(row.get("tag"), str):
+                key = normalize_key(row["tag"])
+                if key in expected:
+                    grouped[key].append(row)
+                else:
+                    unknown.append(row["tag"])
+        pairs = ((normalize_key(i.tag), i) for i in items)
+        model = Rating
+        dup_reason = "重名"
     result, invalid = {}, {}
-    for item in items:
-        matches = by_name[normalize_key(item.tag)]
+    for key, item in pairs:
+        matches = grouped[key]
         if len(matches) != 1:
-            invalid[item.candidate_id] = "重名" if matches else "缺项"
+            invalid[item.candidate_id] = dup_reason if matches else "缺项"
             continue
         try:
-            rating = Rating.model_validate(matches[0])
+            rating = model.model_validate(matches[0])
             result[item.candidate_id] = rating.evaluate(item, known_ids, weights)
         except ValidationError as exc:
             invalid[item.candidate_id] = str(exc.errors()[0]["loc"])

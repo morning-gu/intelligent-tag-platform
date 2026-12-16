@@ -299,58 +299,172 @@ def test_persistent_omissions_exhaust_budget_in_batch_order(production, budget):
     assert singles == list("甲乙丙丁甲乙丙丁" if production else "甲乙丙丁甲乙")
 
 
-def test_scene_judge_isolates_requests_and_shares_full_material_protocol(content_fixture):
+def indexed_review(
+    bid=1, relevance=4, semantics=4, values=(4, 3, 2), ids=("s1",), reason="见s1"
+):
+    row = review(relevance=relevance, semantics=semantics, values=values, ids=ids, reason=reason)
+    row.pop("tag")
+    row["id"] = bid
+    return row
+
+
+def test_scene_indexed_parse_and_target_evidence_validation():
+    items = [
+        ScoringItem("c1", "激烈打斗", "释义", "scene", "动作场面", "定义", target_scene_id="s1"),
+        ScoringItem("c2", "激烈打斗", "释义", "scene", "动作场面", "定义", target_scene_id="s2"),
+    ]
+    raw = json.dumps(
+        {
+            "reviews": [
+                indexed_review(1.0, ids=["s1", "s2"], reason="s1与s2均有表现"),
+                indexed_review(2, ids=["s1"], reason="仅在s1中出现"),
+            ]
+        }
+    )
+    verdicts = parse_reviews(raw, items, {"s1", "s2"}, by_id=True)
+    assert verdicts["c1"].score_pass is True
+    assert verdicts["c1"].evidence_scene_ids == ("s1",)
+    assert verdicts["c2"].score_pass is False
+    assert verdicts["c2"].evidence_scene_ids == ()
+    assert "s2" in verdicts["c2"].score_reason
+    # 非法编号或重复编号不生效
+    for bad_rows in (
+        [indexed_review(True)],
+        [indexed_review("1")],
+        [indexed_review(0)],
+        [indexed_review(1), indexed_review(1)],
+    ):
+        assert not parse_reviews(json.dumps({"reviews": bad_rows}), items[:1], {"s1"}, by_id=True)
+
+
+def test_scene_judge_batches_by_scene_order_with_ids_and_scene_materials(content_fixture, tmp_path):
     import re
     from types import SimpleNamespace
 
     from tagplatform.capabilities.llm.client import LLMResponse
+    from tagplatform.capabilities.prompts.open_review import (
+        OPEN_SCENE_SCORING_PROMPT,
+        OPEN_SCENE_SCORING_RETRY_HINT,
+    )
     from tagplatform.services.content.rendering import FilmMaterial
     from tagplatform.services.generation.open.judge import judge_candidates
+    from tagplatform.services.generation.open.keyframes import film_frame_parts, plan_scene_frames
     from tagplatform.services.generation.open.types import OpenCandidate
 
     film = content_fixture.model_copy(deep=True)
     film.content.scenes = [
         film.content.scenes[0].model_copy(update={"scene_id": f"s{i}", "description": f"描述{i}"})
-        for i in (1, 2, 3)
+        for i in (1, 2, 3, 4)
     ]
+    frames = tmp_path / "frames"
+    frames.mkdir()
+    for sid in ("s1", "s2", "s3", "s4"):
+        (frames / f"{sid}_frame_1.jpg").write_bytes(f"frame-{sid}".encode())
+    parts = film_frame_parts(film, plan_scene_frames(film, tmp_path))
+    material = FilmMaterial.build(film, {"script", "video"}, parts)
+
     spec = SimpleNamespace(run_id="r", prompt_samples=None)
     content_cands = [
         OpenCandidate("c1", "全片词", "词义", "dc", "主题", "定义", ("s1", "s2"), "理由", "stage2", "content"),
     ]
+    # 故意乱序输入，且 s1/s2 含同名标签「高能反转」；不涉及 s4
     scene_cands = [
-        OpenCandidate("s1_a", "高能反转", "词义", "ds", "名场面", "定义", ("s1",), "理由", "stage1", "scene"),
+        OpenCandidate("s3_a", "单场动作", "词义", "ds", "名场面", "定义", ("s3",), "理由", "stage1", "scene"),
         OpenCandidate("s2_a", "高能反转", "词义", "ds", "名场面", "定义", ("s2",), "理由", "stage1", "scene"),
-        OpenCandidate("s2_b", "单场动作", "词义", "ds", "名场面", "定义", ("s2",), "理由", "stage1", "scene"),
+        OpenCandidate("s1_a", "高能反转", "词义", "ds", "名场面", "定义", ("s1",), "理由", "stage1", "scene"),
     ]
-    material = FilmMaterial.build(film, {"script"}, None)
     calls = []
 
     class SpyClient:
         def complete(self, messages, run_id):
-            body = messages[-1]["content"]
-            assert "目标场景" not in body
-            tags = re.findall(r"^- 标签：(.+)$", body, re.M)
+            system = messages[0]["content"]
+            content = messages[-1]["content"]
+            body = "\n".join(p["text"] for p in content if p["type"] == "text") if isinstance(content, list) else content
+            frame_sids = re.findall(r"〔关键帧〕(\S+) 第 ", body)
             scenes = re.findall(r"^- 场景：([^\s（]+)", body, re.M)
-            calls.append((run_id, tags, scenes))
-            rows = [
-                review(tag, ids=["s1", "s2"] if tag == "全片词" else ["s1"], reason="s1与s2" if tag == "全片词" else "s1")
-                for tag in tags
-            ]
+            if system == OPEN_SCENE_SCORING_PROMPT:
+                entries = re.findall(
+                    r"^- 候选编号：(\d+)\n  - 标签：(.+)\n  - 对应场景：(\S+)",
+                    body,
+                    re.M,
+                )
+                calls.append(("scene", run_id, entries, scenes, frame_sids, OPEN_SCENE_SCORING_RETRY_HINT in body))
+                # 首次请求漏判第 3 条（s3_a），触发补评并验证重新编号与材料裁剪；第 2 条故意错引 s1
+                if len(entries) == 3:
+                    rows = [
+                        indexed_review(1, ids=["s1"], reason="s1支持"),
+                        indexed_review(2, ids=["s1"], reason="只提到s1"),
+                    ]
+                else:
+                    rows = [indexed_review(int(bid), ids=[sid], reason=f"{sid}支持") for bid, _, sid in entries]
+            else:
+                tags = re.findall(r"^- 标签：(.+)$", body, re.M)
+                calls.append(("content", run_id, tags, scenes, frame_sids, False))
+                rows = [review(tag, ids=["s1", "s2"], reason="s1与s2") for tag in tags]
             return LLMResponse(json.dumps({"reviews": rows}), {"prompt_tokens": 10, "completion_tokens": 5}, {}, True)
 
     audit = {}
     verdicts = judge_candidates(
         spec, SpyClient(), content_cands, material, (0.3, 0.4, 0.3), audit, scene_candidates=scene_cands
     )
-    # 物理隔离：全片级与场景级绝不同批，统一走 judge 阶段且批次连续编号 1..3，均输入全片材料
-    assert sorted(c[0] for c in calls) == ["r:judge:1", "r:judge:2", "r:judge:3"]
-    assert all(c[2] == ["s1", "s2", "s3"] for c in calls)
-    content_call = next(c for c in calls if c[0] == "r:judge:1")
-    scene_calls = [c for c in calls if c[0] != "r:judge:1"]
-    assert content_call[1] == ["全片词"]
-    assert all("全片词" not in c[1] for c in scene_calls)
-    assert all(verdicts[cid].score_pass is True for cid in ("c1", "s1_a", "s2_a", "s2_b"))
+    content_call = next(c for c in calls if c[0] == "content")
+    scene_calls = [c for c in calls if c[0] == "scene"]
+    # 物理隔离：全片级拿到全部 4 个场景，场景级首批按影片顺序 s1->s2->s3 且同名同批、不含 s4
+    assert content_call[1] == "r:judge:1" and content_call[3] == ["s1", "s2", "s3", "s4"]
+    assert len(scene_calls) == 2
+    first_scene, retry_scene = scene_calls
+    assert first_scene[1] == "r:judge:2"
+    assert first_scene[2] == [("1", "高能反转", "s1"), ("2", "高能反转", "s2"), ("3", "单场动作", "s3")]
+    assert first_scene[3] == ["s1", "s2", "s3"] and first_scene[4] == ["s1", "s2", "s3"]
+    assert first_scene[5] is False
+    # 漏判补评：仅剩 s3_a，重新编号为 1，仅携带 s3 材料与关键帧并带场景重试提示
+    assert retry_scene[1] == "r:judge:2.retry"
+    assert retry_scene[2] == [("1", "单场动作", "s3")]
+    assert retry_scene[3] == ["s3"] and retry_scene[4] == ["s3"]
+    assert retry_scene[5] is True
+    # 判决结果：s1_a/s3_a 通过，s2_a 因借用 s1 证据被程序拒绝
+    assert verdicts["c1"].score_pass is True
+    assert verdicts["s1_a"].score_pass is True and verdicts["s1_a"].evidence_scene_ids == ("s1",)
+    assert verdicts["s2_a"].score_pass is False and verdicts["s2_a"].evidence_scene_ids == ()
+    assert verdicts["s3_a"].score_pass is True and verdicts["s3_a"].evidence_scene_ids == ("s3",)
     assert audit["usage"]["calls"] == 3
+
+
+def test_scene_scoring_chunks_by_batch_size_limit(content_fixture):
+    import re
+
+    from tagplatform.capabilities.llm.client import LLMResponse
+    from tagplatform.capabilities.llm.scheduling import run_sync
+    from tagplatform.services.content.rendering import FilmMaterial
+    from tagplatform.services.tags.open_scoring.recovery import score
+
+    film = content_fixture.model_copy(deep=True)
+    film.content.scenes = [
+        film.content.scenes[0].model_copy(update={"scene_id": f"s{i}", "description": f"描述{i}"})
+        for i in range(1, 26)
+    ]
+    material = FilmMaterial.build(film, {"script"}, None)
+    scene_items = [
+        ScoringItem(f"id_{i}", "同名动作", "义", "scene", "动作", "定", target_scene_id=f"s{i}")
+        for i in range(1, 26)
+    ]
+    batches_seen = []
+
+    class Client:
+        def complete(self, messages, run_id):
+            body = messages[-1]["content"]
+            entries = re.findall(r"^- 候选编号：(\d+)\n  - 标签：(.+)\n  - 对应场景：(\S+)", body, re.M)
+            scenes = re.findall(r"^- 场景：([^\s（]+)", body, re.M)
+            batches_seen.append((len(entries), scenes))
+            rows = [indexed_review(int(bid), ids=[sid], reason=sid) for bid, _, sid in entries]
+            return LLMResponse(json.dumps({"reviews": rows}), {}, {}, True)
+
+    found = run_sync(score(Client(), [], material, (0.3, 0.4, 0.3), "r", {}, production=True, scene_items=scene_items))
+    assert len(found) == 25
+    assert sorted(batches_seen) == [
+        (5, [f"s{i}" for i in range(21, 26)]),
+        (20, [f"s{i}" for i in range(1, 21)]),
+    ]
 
 
 def test_review_recovery_budgets_do_not_share_across_content_and_scene(content_fixture):
@@ -370,8 +484,8 @@ def test_review_recovery_budgets_do_not_share_across_content_and_scene(content_f
         ScoringItem("c2", "全片2", "义", "content", None, None),
     ]
     scene_items = [
-        ScoringItem("s1", "场景1", "义", "scene", None, None),
-        ScoringItem("s2", "场景2", "义", "scene", None, None),
+        ScoringItem("s1", "场景1", "义", "scene", None, None, target_scene_id="s1"),
+        ScoringItem("s2", "场景2", "义", "scene", None, None, target_scene_id="s2"),
     ]
 
     class EmptyClient:

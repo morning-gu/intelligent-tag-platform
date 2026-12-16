@@ -217,6 +217,21 @@ def _open_scoring_output(text):
     return {"reviews":rows}
 
 
+def _open_scene_scoring_output(text):
+    ids = set(re.findall(r"^- 场景：([^\s（]+)", text, re.M))
+    rows = []
+    for block in re.split(r"^- 候选编号：", text.split("## 待评估标签")[-1], flags=re.M)[1:]:
+        num = int(block.splitlines()[0].strip())
+        match = re.search(r"^\s*- 对应场景：(\S+)$", block, re.M)
+        evidence = [match[1]] if match and match[1] in ids else []
+        rows.append(dict(id=num, relevance=dict(score=5,reason="场景支持 "+"、".join(evidence)),
+                         semantics=dict(score=4 if "通用释义：" in block else None,reason="名称与目录定义匹配"),
+                         value_scores={k:dict(score=4,reason="具有区分度") for k in
+                                       ("presentation","search","recommendation")},
+                         confidence=0.9,evidence_scene_ids=evidence))
+    return {"reviews":rows}
+
+
 # 片名行（prompts 的「## 影片」节，独占一行；规则示例里的《夺冠》等行首
 # 不是书名号，天然不误配）
 _WEBSEARCH_TITLE_RE = re.compile(r"^《(.+?)》$", re.MULTILINE)
@@ -282,6 +297,8 @@ class MockLLMClient:
         body = _extract_text(messages[1:])
         if first_message.startswith(("## 一阶段标签生成任务","## 二阶段标签生成任务")):
             out = _open_generation(body, first_message.startswith("## 二阶段"))
+        elif first_message.startswith("## 开放标签场景级评分"):
+            out = _open_scene_scoring_output(body)
         elif first_message.startswith("## 开放标签评分"):
             out = _open_scoring_output(body)
         elif first_message.startswith("## 候选语义判重"):

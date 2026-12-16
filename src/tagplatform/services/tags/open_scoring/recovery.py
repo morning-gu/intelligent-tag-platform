@@ -8,7 +8,12 @@ from tagplatform.capabilities.llm.outcomes import classify
 from tagplatform.capabilities.llm.scheduling import check_cancelled, join, scheduler
 from tagplatform.capabilities.llm.usage import accumulate_usage
 
-from .messages import batch_by_unique_tag, build_open_scoring_messages
+from .messages import (
+    OPEN_SCORING_BATCH_SIZE,
+    batch_by_unique_tag,
+    build_open_scene_scoring_messages,
+    build_open_scoring_messages,
+)
 from .parse import parse_batch
 
 _SIZE_ERRORS = {"length", "context", "total_timeout"}
@@ -65,7 +70,17 @@ async def score(
     scene_items=(),
 ):
     content_batches = batch_by_unique_tag(items, lambda x: x.tag)
-    scene_batches = batch_by_unique_tag(scene_items, lambda x: x.tag)
+    scene_order = {
+        sid: idx for idx, (sid, _) in enumerate(getattr(material, "scene_texts", ()))
+    }
+    ordered_scene_items = sorted(
+        scene_items,
+        key=lambda item: scene_order.get(item.target_scene_id, len(scene_order)),
+    )
+    scene_batches = [
+        ordered_scene_items[i : i + OPEN_SCORING_BATCH_SIZE]
+        for i in range(0, len(ordered_scene_items), OPEN_SCORING_BATCH_SIZE)
+    ]
     initial = [*content_batches, *scene_batches]
     stage = "judge" if production else "review"
     pending = [Batch(i, rows, f"{run_id}:{stage}:{i}") for i, rows in enumerate(initial, 1)]
@@ -84,10 +99,26 @@ async def score(
     found = {}
 
     async def evaluate(batch, record):
-        request = build_open_scoring_messages(
-            material.text, batch.items, frame_parts=material.parts,
-            retry=batch.reason in {"protocol", "missing", "repeated_missing"},
-        )
+        is_scene = batch.items[0].candidate_id in scene_candidate_ids
+        retry = batch.reason in {"protocol", "missing", "repeated_missing"}
+        if is_scene:
+            batch_material = material.for_scenes(
+                {item.target_scene_id for item in batch.items if item.target_scene_id}
+            )
+            request = build_open_scene_scoring_messages(
+                batch_material.text,
+                batch.items,
+                frame_parts=batch_material.parts,
+                retry=retry,
+            )
+        else:
+            batch_material = material
+            request = build_open_scoring_messages(
+                batch_material.text,
+                batch.items,
+                frame_parts=batch_material.parts,
+                retry=retry,
+            )
         try:
             response = await scheduler().complete(
                 client, request, batch.rid, stage, attempt=batch.depth, batch=batch.number,
@@ -104,7 +135,11 @@ async def score(
         valid = {}
         if signal in ("ok", "length"):
             valid, diagnostics = parse_batch(
-                response.content or "", batch.items, material.known_ids, weights
+                response.content or "",
+                batch.items,
+                batch_material.known_ids,
+                weights,
+                by_id=is_scene,
             )
             record.update(diagnostics)
             if signal == "ok" and "protocol_error" in diagnostics:

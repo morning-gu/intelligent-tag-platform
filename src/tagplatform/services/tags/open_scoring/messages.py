@@ -4,6 +4,8 @@ from collections.abc import Callable, Sequence
 from typing import TypeVar
 
 from tagplatform.capabilities.prompts.open_review import (
+    OPEN_SCENE_SCORING_PROMPT,
+    OPEN_SCENE_SCORING_RETRY_HINT,
     OPEN_SCORING_PROMPT,
     OPEN_SCORING_RETRY_HINT,
 )
@@ -47,6 +49,17 @@ def _label(item: ScoringItem):
             yield f"  - {key}：{value.strip()}"
 
 
+def _scene_label(index: int, item: ScoringItem):
+    yield f"- 候选编号：{index}"
+    for key, value in zip(
+        ("标签", "对应场景", "通用释义", "目录路径", "目录定义"),
+        (item.tag, item.target_scene_id, item.desc, item.dir_path, item.dir_description),
+        strict=True,
+    ):
+        if value and value.strip():
+            yield f"  - {key}：{value.strip()}"
+
+
 def build_open_scoring_messages(film_text, items, *, frame_parts=None, retry=False):
     block = "\n".join(["## 待评估标签", *(line for item in items for line in _label(item))])
     if retry:
@@ -55,3 +68,18 @@ def build_open_scoring_messages(film_text, items, *, frame_parts=None, retry=Fal
         return messages(OPEN_SCORING_PROMPT, "\n\n".join(filter(None, (film_text, block))))
     parts = [dict(type="text", text=film_text)] if film_text else []
     return messages(OPEN_SCORING_PROMPT, [*parts, *frame_parts, dict(type="text", text=block)])
+
+
+def build_open_scene_scoring_messages(material_text, items, *, frame_parts=None, retry=False):
+    blocks = ["\n".join(_scene_label(index, item)) for index, item in enumerate(items, 1)]
+    block = "\n\n".join(["## 待评估标签", *blocks])
+    if retry:
+        block += "\n\n" + OPEN_SCENE_SCORING_RETRY_HINT
+    if not frame_parts:
+        return messages(
+            OPEN_SCENE_SCORING_PROMPT, "\n\n".join(filter(None, (material_text, block)))
+        )
+    parts = [dict(type="text", text=material_text)] if material_text else []
+    return messages(
+        OPEN_SCENE_SCORING_PROMPT, [*parts, *frame_parts, dict(type="text", text=block)]
+    )
