@@ -347,7 +347,6 @@ const CONFIG_DEFAULTS: ClosedConfigDefaults = {
   selection_threshold: 0.5,
   sf_weights: '0.2,0.5,0.3',
   gate_threshold: 0.75,
-  evi_weights: '0.3,0.3,0.4',
   enabled: false,
   weights: '0.45,0.3,0.25',
   variance_tolerance: 0.2,
@@ -377,8 +376,7 @@ const RUN_CONFIG: RunConfigGroups = {
     selection_threshold: 0.5,
     sf_weights: '0.1,0.6,0.3',
     gate_threshold: 0.75,
-    evi_weights: '0.3,0.3,0.4',
-  },
+    },
   confidence: {
     enabled: true,
     weights: '0.45,0.3,0.25',
@@ -628,7 +626,7 @@ describe('ClosedEval 闭环评测页', () => {
       concurrency: 4,
       library_xlsx_path: '/cache/library.xlsx',
       dataset_root: '/cache/MovieTags',
-      input_modality: 'plot_dialogue_frame',
+      input_modality: 'plot_dialogue',
     })
   })
 
@@ -651,7 +649,7 @@ describe('ClosedEval 闭环评测页', () => {
       concurrency: 4,
       library_xlsx_path: '/cache/library.xlsx',
       dataset_root: '/cache/MovieTags',
-      input_modality: 'plot_dialogue_frame',
+      input_modality: 'plot_dialogue',
     })
   })
 
@@ -677,7 +675,7 @@ describe('ClosedEval 闭环评测页', () => {
       concurrency: 4,
       library_xlsx_path: '/cache/library.xlsx',
       dataset_root: '/cache/MovieTags',
-      input_modality: 'plot_dialogue_frame',
+      input_modality: 'plot_dialogue',
     })
   })
 
@@ -739,7 +737,7 @@ describe('ClosedEval 闭环评测页', () => {
       concurrency: 4,
       library_xlsx_path: '/cache/library.xlsx',
       dataset_root: '/cache/MovieTags',
-      input_modality: 'plot_dialogue_frame',
+      input_modality: 'plot_dialogue',
     })
   })
 
@@ -788,7 +786,7 @@ describe('ClosedEval 闭环评测页', () => {
 
   // ---------- per-run 起跑配置（closed-run-config 2026-12） ----------
 
-  it('创建表单：三折叠面板默认收起，展开召回面板见 6 控件与默认值角标', async () => {
+  it('创建表单：三折叠面板默认收起，展开召回面板见 5 控件与默认值角标', async () => {
     mockIdleApis()
     mockedGetConfigDefaults.mockResolvedValue(CONFIG_DEFAULTS)
     render(<ClosedEval />)
@@ -806,27 +804,75 @@ describe('ClosedEval 闭环评测页', () => {
     // Modal 打开时拉取缺省值端点（角标数据源）
     await waitFor(() => expect(mockedGetConfigDefaults).toHaveBeenCalledTimes(1))
 
-    // 展开召回面板：6 控件就位（模式 Radio + 4 数值 + 生成腿开关）
+    // 展开召回面板：5 控件就位（模式 Radio + 3 数值 + 生成腿开关）——
+    // 帧预算是输入装配旋钮（仅视觉证据腿/置信度核验消费），已移入评分
+    // 与排序面板，不再混在召回组
     fireEvent.click(recallHeader)
     expect(await screen.findByRole('radio', { name: '分目录' })).toBeInTheDocument()
     expect(screen.getByRole('radio', { name: '全局' })).toBeInTheDocument()
     expect(screen.getByRole('spinbutton', { name: '召回倍率' })).toBeInTheDocument()
     expect(screen.getByRole('spinbutton', { name: '单目录召回上限' })).toBeInTheDocument()
     expect(screen.getByRole('spinbutton', { name: '批次大小' })).toBeInTheDocument()
-    expect(screen.getByRole('spinbutton', { name: '帧预算' })).toBeInTheDocument()
     expect(screen.getByRole('switch', { name: '生成式召回' })).toBeInTheDocument()
+    expect(screen.queryByRole('spinbutton', { name: '帧预算' })).not.toBeInTheDocument()
 
     // 默认值角标（config-defaults 端点数据；召回倍率与批次大小同为 5 → 两条）
     expect(await screen.findByText('默认 per_dir（服务端）')).toBeInTheDocument()
     expect(screen.getAllByText('默认 5（服务端）')).toHaveLength(2)
     expect(screen.getByText('默认 50（服务端）')).toBeInTheDocument()
-    // 「默认 10」三条：帧预算（与三态提示同排）+ 全局输出上限 + 相关性
-    // 批大小（2026-12-16 缺省 25→10；评分与排序面板 forceRender 常驻——
-    // 输入档位字段须注册，面板内容收起也挂载）
-    expect(screen.getAllByText(/默认 10（服务端）/)).toHaveLength(3)
+    // 「默认 10」三条：帧预算 + 全局输出上限 + 相关性批大小（2026-12-16
+    // 缺省 25→10；评分与排序面板 forceRender 常驻——字段收起也挂载）
+    expect(screen.getAllByText(/默认 10（服务端）/, { selector: '.ant-collapse-item-active *, .ant-form *' })).toHaveLength(3)
     expect(screen.getByText('默认 false（服务端）')).toBeInTheDocument()  // 生成式召回
     // 帧预算三态语义提示（>0 前N中帧 / 0 纯文本 / 负 头中尾全量）
     expect(screen.getByText(/按时长取前 N 中帧/)).toBeInTheDocument()
+  })
+
+  it('输入档位默认剧情+台词；帧预算随评分与排序面板；无 legacy 证据权重', async () => {
+    mockIdleApis()
+    mockedGetConfigDefaults.mockResolvedValue(CONFIG_DEFAULTS)
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+    openNewEvalDrawer()
+
+    // 展开评分与排序面板（输入档位/帧预算所在；收起面板 forceRender
+    // 挂载但 display:none——role 查询须展开后做）
+    fireEvent.click(await screen.findByRole('button', { name: '评分与排序配置' }))
+    // ② 输入档位缺省剧情+台词（帧模态双重实锤无正贡献——5047 去帧消融
+    // NDCG +2.4*、2845 帧臂首跑无正贡献；表单默认 = 已验证最优档）
+    const dialogue = await screen.findByRole('radio', { name: '剧情+台词' })
+    expect(dialogue).toBeChecked()
+    expect(screen.getByRole('radio', { name: '剧情+台词+关键帧' })).not.toBeChecked()
+
+    // ① 帧预算在评分与排序面板（forceRender 常驻挂载，收起也可查）
+    expect(screen.getByRole('spinbutton', { name: '帧预算' })).toBeInTheDocument()
+
+    // ④ legacy 证据权重字段退役（evi_weights 全链退役的前端面）
+    expect(screen.queryByLabelText('证据权重 A', { selector: 'input' })).not.toBeInTheDocument()
+    expect(screen.queryByText('证据权重（legacy）')).not.toBeInTheDocument()
+  })
+
+  it('评分与排序面板：门控/筛选阈值 tooltip 消歧（判定闸门 vs 目录保底资格）', async () => {
+    mockIdleApis()
+    mockedGetConfigDefaults.mockResolvedValue(CONFIG_DEFAULTS)
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+    openNewEvalDrawer()
+    fireEvent.click(await screen.findByRole('button', { name: '评分与排序配置' }))
+
+    // antd Form.Item tooltip 图标挂在 label 内 .ant-form-item-tooltip
+    const tooltipIcon = (label: string) => {
+      const icon = screen.getByText(label).closest('label')
+        ?.querySelector('.ant-form-item-tooltip')
+      expect(icon).not.toBeNull()
+      return icon as HTMLElement
+    }
+    // 门控阈值 = 判定侧闸门（Srel 低于阈值整条丢弃）
+    fireEvent.mouseEnter(tooltipIcon('门控阈值'))
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('判定侧的闸门')
+    // 筛选阈值 = 选择侧目录保底资格线（最高 Sf 严格超阈才有保底名额）
+    fireEvent.mouseEnter(tooltipIcon('筛选阈值'))
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('保底资格')
   })
 
   it('起跑：帧预算填 0 随载荷发出（0 是合法显式值，不得按 falsy 过滤）', async () => {
@@ -839,7 +885,8 @@ describe('ClosedEval 闭环评测页', () => {
 
     await selectDataset('genome-scores')
     await fillStartPaths()
-    // 展开召回面板，帧预算显式填 0（纯文本臂）——Review Focus 3
+    // 展开评分与排序面板（帧预算新居），显式填 0（纯文本臂）——Review Focus 3
+    fireEvent.click(await screen.findByRole('button', { name: '评分与排序配置' }))
     expandConfigPanel('召回配置')
     fireEvent.change(await screen.findByRole('spinbutton', { name: '帧预算' }), {
       target: { value: '0' },
@@ -860,7 +907,7 @@ describe('ClosedEval 闭环评测页', () => {
       movies: { mode: 'preset30' },
       concurrency: 4,
       library_xlsx_path: '/cache/library.xlsx',
-      input_modality: 'plot_dialogue_frame',
+      input_modality: 'plot_dialogue',
       dataset_root: '/cache/MovieTags',
       recall: { frame_budget: 0 },
     })
@@ -901,7 +948,7 @@ describe('ClosedEval 闭环评测页', () => {
       movies: { mode: 'preset30' },
       concurrency: 4,
       library_xlsx_path: '/cache/library.xlsx',
-      input_modality: 'plot_dialogue_frame',
+      input_modality: 'plot_dialogue',
       dataset_root: '/cache/MovieTags',
       scorer: {
         relevance_batch: 10,
@@ -935,7 +982,7 @@ describe('ClosedEval 闭环评测页', () => {
       movies: { mode: 'preset30' },
       concurrency: 4,
       library_xlsx_path: '/cache/library.xlsx',
-      input_modality: 'plot_dialogue_frame',
+      input_modality: 'plot_dialogue',
       dataset_root: '/cache/MovieTags',
     })
   })
@@ -959,7 +1006,7 @@ describe('ClosedEval 闭环评测页', () => {
       movies: { mode: 'preset30' },
       concurrency: 4,
       library_xlsx_path: '/cache/library.xlsx',
-      input_modality: 'plot_dialogue_frame',
+      input_modality: 'plot_dialogue',
       dataset_root: '/cache/MovieTags',
       confidence: { enabled: true },
     })
@@ -996,7 +1043,7 @@ describe('ClosedEval 闭环评测页', () => {
       movies: { mode: 'preset30' },
       concurrency: 4,
       library_xlsx_path: '/cache/library.xlsx',
-      input_modality: 'plot_dialogue_frame',
+      input_modality: 'plot_dialogue',
       dataset_root: '/cache/MovieTags',
     })
   })
@@ -1030,7 +1077,7 @@ describe('ClosedEval 闭环评测页', () => {
       movies: { mode: 'preset30' },
       concurrency: 4,
       library_xlsx_path: '/cache/library.xlsx',
-      input_modality: 'plot_dialogue_frame',
+      input_modality: 'plot_dialogue',
       dataset_root: '/cache/MovieTags',
       recall: { generate_recall: false },
     })
@@ -1063,7 +1110,7 @@ describe('ClosedEval 闭环评测页', () => {
       movies: { mode: 'preset30' },
       concurrency: 4,
       library_xlsx_path: '/cache/library.xlsx',
-      input_modality: 'plot_dialogue_frame',
+      input_modality: 'plot_dialogue',
       dataset_root: '/cache/MovieTags',
       ranking: { sf_weights: '0.1,0.6,0.3' },
     })

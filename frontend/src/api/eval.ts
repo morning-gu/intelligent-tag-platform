@@ -60,7 +60,6 @@ export interface ClosedRankingConfig {
   selection_threshold?: number
   sf_weights?: string
   gate_threshold?: number
-  evi_weights?: string
 }
 
 /** 置信度段 per-run 覆盖（与后端 ClosedConfidenceConfigRequest 键名一致）：
@@ -299,7 +298,7 @@ export function getDatasetRoot(): Promise<DatasetRootInfo> {
   return apiFetch<DatasetRootInfo>('/api/v1/eval/closed/dataset-root')
 }
 
-/** 起跑配置缺省值（GET /config-defaults，closed-run-config 2026-12）：17 键
+/** 起跑配置缺省值（GET /config-defaults，closed-run-config 2026-12）：16 键
  * flat，键名与起跑请求三分组字段一致（enabled 映射 confidence 的开关；
  * closed-scorer 评分臂键 2026-12-16 Phase 5 退役——v5 恒走，defaults 不
  * 再含 scorer 臂值键，余 relevance_batch/scorer_evi_weights 两键）；
@@ -319,7 +318,6 @@ export interface ClosedConfigDefaults {
   selection_threshold: number
   sf_weights: string
   gate_threshold: number
-  evi_weights: string
   enabled: boolean
   weights: string
   variance_tolerance: number
@@ -339,9 +337,9 @@ export function getConfigDefaults(): Promise<ClosedConfigDefaults> {
  * 10 键（mode/multiplier/per_dir_cap/batch_size/frame_budget/generate_recall
  * /generate_recall_count/generate_recall_min_cos/recall_lambda/
  * recall_top_k_per_type，含不可配但留痕的 λ/生成腿/global 臂）、ranking 5 键
- * （max_tags/selection_threshold/sf_weights/gate_threshold/evi_weights）、
+ * （max_tags/selection_threshold/sf_weights/gate_threshold）、
  * confidence 4 键（enabled/weights/variance_tolerance/fusion_j）、scorer
- * 3 键（scorer/relevance_batch/evi_weights，closed-scorer 2026-12——
+ * 2 键（relevance_batch/scorer_evi_weights，closed-scorer 2026-12——
  * **可选**：Phase 1+2 合入前的旧 run meta 无此组；Phase 5 起臂选择退役，
  * scorer 键恒留痕 "v5"，旧 run 为 "legacy"——读侧两种值照常渲染）；三组权重为
  * 归一最短十进制逗号串（"0.45,0.3,0.25" 款式，无尾随零）。组内以

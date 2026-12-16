@@ -125,9 +125,6 @@ interface EvalFormValues {
   sfB?: number
   sfC?: number
   gateThreshold?: number
-  eviA?: number
-  eviB?: number
-  eviC?: number
   // 置信度组
   confEnabled?: boolean
   confA?: number
@@ -743,7 +740,6 @@ export default function ClosedEval() {
       selection_threshold: values.selectionThreshold,
       sf_weights: joinWeightTriple(values.sfA, values.sfB, values.sfC),
       gate_threshold: values.gateThreshold,
-      evi_weights: joinWeightTriple(values.eviA, values.eviB, values.eviC),
     })
     if (ranking !== undefined) req.ranking = ranking
     const confidence = pruneEmpty<ClosedConfidenceConfig>({
@@ -1194,17 +1190,6 @@ export default function ClosedEval() {
                         />
                       </Form.Item>
                       <Form.Item
-                        name="frameBudget"
-                        label="帧预算"
-                        extra={`${FRAME_BUDGET_HINT} · ${defaultBadge(configDefaults, 'frame_budget')}`}
-                      >
-                        <InputNumber
-                          aria-label="帧预算"
-                          precision={0}
-                          style={{ width: '100%' }}
-                        />
-                      </Form.Item>
-                      <Form.Item
                         name="generateRecall"
                         label="生成式召回"
                         extra={defaultBadge(configDefaults, 'generate_recall')}
@@ -1230,7 +1215,7 @@ export default function ClosedEval() {
                       <Form.Item
                         name="inputModality"
                         label="输入档位"
-                        initialValue="plot_dialogue_frame"
+                        initialValue="plot_dialogue"
                         tooltip="控制评分输入材料：relevance 腿按档位携带台词；选含关键帧档并配合下方评分臂证据权重（visual>0）时启用视觉腿"
                       >
                         <Radio.Group
@@ -1250,6 +1235,17 @@ export default function ClosedEval() {
                         <InputNumber
                           aria-label="相关性批大小"
                           min={1}
+                          precision={0}
+                          style={{ width: '100%' }}
+                        />
+                      </Form.Item>
+                      <Form.Item
+                        name="frameBudget"
+                        label="帧预算"
+                        extra={`${FRAME_BUDGET_HINT} · ${defaultBadge(configDefaults, 'frame_budget')}`}
+                      >
+                        <InputNumber
+                          aria-label="帧预算"
                           precision={0}
                           style={{ width: '100%' }}
                         />
@@ -1275,6 +1271,7 @@ export default function ClosedEval() {
                       <Form.Item
                         name="selectionThreshold"
                         label="筛选阈值"
+                        tooltip="选择侧的目录保底资格线：目录内最高 Sf 严格超过此值才享有保底名额，否则该目录只走全局补足（与门控阈值不同层——门控决定标签能否进池，本阈值决定目录有无保底）"
                         extra={defaultBadge(configDefaults, 'selection_threshold')}
                       >
                         <InputNumber
@@ -1294,6 +1291,7 @@ export default function ClosedEval() {
                       <Form.Item
                         name="gateThreshold"
                         label="门控阈值"
+                        tooltip="判定侧的闸门：relevance 归一分（Srel）低于此值的标签整条丢弃（0.75 ≡ relevance≥4 过门；与筛选阈值不同层——本阈值决定进池，筛选阈值决定目录保底资格）"
                         extra={defaultBadge(configDefaults, 'gate_threshold')}
                       >
                         <InputNumber
@@ -1304,12 +1302,6 @@ export default function ClosedEval() {
                           style={{ width: '100%' }}
                         />
                       </Form.Item>
-                      <WeightTripleItem
-                        label="证据权重（legacy）"
-                        ariaPrefix="证据权重"
-                        extra={weightsBadge(configDefaults, 'evi_weights')}
-                        names={['eviA', 'eviB', 'eviC']}
-                      />
                     </>
                   ),
                 },
