@@ -299,7 +299,7 @@ def test_persistent_omissions_exhaust_budget_in_batch_order(production, budget):
     assert singles == list("甲乙丙丁甲乙丙丁" if production else "甲乙丙丁甲乙")
 
 
-def test_scene_judge_isolates_requests_filters_scenes_and_rejects_borrowed_evidence(content_fixture):
+def test_scene_judge_isolates_requests_and_shares_full_material_protocol(content_fixture):
     import re
     from types import SimpleNamespace
 
@@ -320,7 +320,7 @@ def test_scene_judge_isolates_requests_filters_scenes_and_rejects_borrowed_evide
     scene_cands = [
         OpenCandidate("s1_a", "高能反转", "词义", "ds", "名场面", "定义", ("s1",), "理由", "stage1", "scene"),
         OpenCandidate("s2_a", "高能反转", "词义", "ds", "名场面", "定义", ("s2",), "理由", "stage1", "scene"),
-        OpenCandidate("s2_b", "借证词", "词义", "ds", "名场面", "定义", ("s2",), "理由", "stage1", "scene"),
+        OpenCandidate("s2_b", "单场动作", "词义", "ds", "名场面", "定义", ("s2",), "理由", "stage1", "scene"),
     ]
     material = FilmMaterial.build(film, {"script"}, None)
     calls = []
@@ -328,40 +328,28 @@ def test_scene_judge_isolates_requests_filters_scenes_and_rejects_borrowed_evide
     class SpyClient:
         def complete(self, messages, run_id):
             body = messages[-1]["content"]
+            assert "目标场景" not in body
             tags = re.findall(r"^- 标签：(.+)$", body, re.M)
             scenes = re.findall(r"^- 场景：([^\s（]+)", body, re.M)
-            targets = re.findall(r"^\s*- 目标场景：(\S+)$", body, re.M)
-            calls.append((run_id, tags, scenes, targets))
-            rows = []
-            for tag in tags:
-                if tag == "全片词":
-                    rows.append(review(tag, ids=["s1", "s2"], reason="s1与s2"))
-                elif tag == "借证词":
-                    # 故意只借用同批另一场景 s1 的证据，不得通过 s2 的评分
-                    rows.append(review(tag, ids=["s1"], reason="仅见s1"))
-                else:
-                    target = re.search(rf"- 标签：{re.escape(tag)}\n(?:  - .+\n)*?  - 目标场景：(\S+)", body)
-                    sid = target.group(1)
-                    rows.append(review(tag, ids=[sid], reason=f"{sid}直接体现"))
+            calls.append((run_id, tags, scenes))
+            rows = [
+                review(tag, ids=["s1", "s2"] if tag == "全片词" else ["s1"], reason="s1与s2" if tag == "全片词" else "s1")
+                for tag in tags
+            ]
             return LLMResponse(json.dumps({"reviews": rows}), {"prompt_tokens": 10, "completion_tokens": 5}, {}, True)
 
     audit = {}
     verdicts = judge_candidates(
         spec, SpyClient(), content_cands, material, (0.3, 0.4, 0.3), audit, scene_candidates=scene_cands
     )
-    content_calls = [c for c in calls if not c[3]]
-    scene_calls = [c for c in calls if c[3]]
-    # 物理隔离：全片级与场景级绝不同批，统一走 judge 阶段且批次连续编号 1..3
+    # 物理隔离：全片级与场景级绝不同批，统一走 judge 阶段且批次连续编号 1..3，均输入全片材料
     assert sorted(c[0] for c in calls) == ["r:judge:1", "r:judge:2", "r:judge:3"]
-    assert len(content_calls) == 1 and content_calls[0][1] == ["全片词"]
-    assert content_calls[0][2] == ["s1", "s2", "s3"]
-    # 同名场景词按 unique_tag 拆入两批，且每批只含本批涉及场景（不含 s3）
-    assert len(scene_calls) == 2
-    assert all("全片词" not in c[1] and "s3" not in c[2] for c in scene_calls)
-    assert verdicts["c1"].score_pass is True
-    assert verdicts["s1_a"].score_pass is True and verdicts["s1_a"].evidence_scene_ids == ("s1",)
-    assert verdicts["s2_a"].score_pass is True and verdicts["s2_a"].evidence_scene_ids == ("s2",)
-    assert verdicts["s2_b"].score_pass is False and verdicts["s2_b"].score_reason == "缺少目标场景证据"
+    assert all(c[2] == ["s1", "s2", "s3"] for c in calls)
+    content_call = next(c for c in calls if c[0] == "r:judge:1")
+    scene_calls = [c for c in calls if c[0] != "r:judge:1"]
+    assert content_call[1] == ["全片词"]
+    assert all("全片词" not in c[1] for c in scene_calls)
+    assert all(verdicts[cid].score_pass is True for cid in ("c1", "s1_a", "s2_a", "s2_b"))
     assert audit["usage"]["calls"] == 3
 
 
@@ -377,11 +365,13 @@ def test_review_recovery_budgets_do_not_share_across_content_and_scene(content_f
         for i in (1, 2)
     ]
     material = FilmMaterial.build(film, {"script"}, None)
-    items = [
+    content_items = [
         ScoringItem("c1", "全片1", "义", "content", None, None),
         ScoringItem("c2", "全片2", "义", "content", None, None),
-        ScoringItem("s1", "场景1", "义", "scene", None, None, target_scene_id="s1"),
-        ScoringItem("s2", "场景2", "义", "scene", None, None, target_scene_id="s2"),
+    ]
+    scene_items = [
+        ScoringItem("s1", "场景1", "义", "scene", None, None),
+        ScoringItem("s2", "场景2", "义", "scene", None, None),
     ]
 
     class EmptyClient:
@@ -389,7 +379,9 @@ def test_review_recovery_budgets_do_not_share_across_content_and_scene(content_f
             return LLMResponse('{"reviews":[]}', {}, {}, True)
 
     trace = {}
-    assert not run_sync(score(EmptyClient(), items, material, (0.3, 0.4, 0.3), "r", trace))
+    assert not run_sync(
+        score(EmptyClient(), content_items, material, (0.3, 0.4, 0.3), "r", trace, scene_items=scene_items)
+    )
     # content: 2*(2+1)=6, scene: 2*(2+1)=6，不共享预算，批次号 1 与 2 无歧义
     assert trace["budget"] == 12
     assert trace["empty_batches"] == [1, 2]

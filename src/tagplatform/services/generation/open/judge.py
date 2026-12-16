@@ -18,38 +18,29 @@ def judge_candidates(*args, **kwargs):
 async def judge_async(spec, client, candidates, material, weights, audit, *, scene_candidates=()):
     trace = {}
     audit.update(trace=trace, verdicts={})
-    items = [
-        *(
-            ScoringItem(c.candidate_id, c.tag, c.desc, c.level, c.dir_path, c.dir_description)
-            for c in candidates
-        ),
-        *(
-            ScoringItem(
-                c.candidate_id,
-                c.tag,
-                c.desc,
-                c.level,
-                c.dir_path,
-                c.dir_description,
-                target_scene_id=c.scenes[0],
-            )
-            for c in scene_candidates
-        ),
+    content_items = [
+        ScoringItem(c.candidate_id, c.tag, c.desc, c.level, c.dir_path, c.dir_description)
+        for c in candidates
+    ]
+    scene_items = [
+        ScoringItem(c.candidate_id, c.tag, c.desc, c.level, c.dir_path, c.dir_description)
+        for c in scene_candidates
     ]
     try:
         verdicts = await score(
             client,
-            items,
+            content_items,
             material,
             weights,
             spec.run_id,
             trace,
             production=True,
             samples=spec.prompt_samples,
+            scene_items=scene_items,
         )
     finally:
         audit["usage"] = trace.get("usage", {})
-    for item in items:
+    for item in [*content_items, *scene_items]:
         if v := verdicts.get(item.candidate_id):
             audit["verdicts"][item.candidate_id] = dict(asdict(v), level=item.level)
     if trace["empty_batches"]:

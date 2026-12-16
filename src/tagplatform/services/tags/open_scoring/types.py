@@ -31,4 +31,3 @@ class ScoringItem:
     level: TagLevel
     dir_path: str | None
     dir_description: str | None
-    target_scene_id: str | None = None

@@ -208,11 +208,7 @@ def _open_scoring_output(text):
     rows = []
     for block in re.split(r"^- 标签：", text.split("## 待评估标签")[-1], flags=re.M)[1:]:
         name = block.splitlines()[0]
-        target = re.search(r"^\s*- 目标场景：(\S+)", block, re.M)
-        if target:
-            evidence = [target[1]] if target[1] in ids else []
-        else:
-            evidence = ids[:1] if "取证层级：scene" in block else ids[:2]
+        evidence = ids[:1] if "取证层级：scene" in block else ids[:2]
         rows.append(dict(tag=name, relevance=dict(score=5,reason="场景支持 "+"、".join(evidence)),
                          semantics=dict(score=4 if "通用释义：" in block else None,reason="名称与目录定义匹配"),
                          value_scores={k:dict(score=4,reason="具有区分度") for k in

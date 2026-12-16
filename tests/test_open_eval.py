@@ -301,8 +301,6 @@ def test_generation_failure_is_not_replayed_as_a_whole_movie(tmp_path, content_f
 
 def test_open_eval_scene_and_mixed_review_isolation_and_multi_scene_mounts(tmp_path, content_fixture):
     import re
-    from tagplatform.capabilities.llm.client import LLMResponse
-    from tagplatform.services.eval.open_review import review_movie_tags
 
     film = content_fixture.model_copy(deep=True)
     film.content.scenes = [
@@ -337,10 +335,11 @@ def test_open_eval_scene_and_mixed_review_isolation_and_multi_scene_mounts(tmp_p
         def complete(self, messages, run_id):
             body = messages[-1]["content"]
             if ":review:" in run_id:
+                assert "目标场景" not in body
                 tags = re.findall(r"^- 标签：(.+)$", body, re.M)
+                levels = set(re.findall(r"^\s*- 取证层级：(\w+)$", body, re.M))
                 scenes = re.findall(r"^- 场景：([^\s（]+)", body, re.M)
-                targets = re.findall(r"^\s*- 目标场景：(\S+)$", body, re.M)
-                review_calls.append((run_id, tags, scenes, targets))
+                review_calls.append((run_id, tags, levels, scenes))
             return super().complete(messages, run_id)
 
     service = OpenEvalService(MockLLMClient(), MockEmbedder(), settings)
@@ -355,12 +354,12 @@ def test_open_eval_scene_and_mixed_review_isolation_and_multi_scene_mounts(tmp_p
     scene_hit_targets = sorted(r["target_id"] for r in snap["hits"] if r["tag_id"] == "ts")
     assert scene_hit_targets == ["s1", "s2", "s3"]
 
-    content_review_calls = [c for c in review_calls if not c[3]]
-    scene_review_calls = [c for c in review_calls if c[3]]
+    content_review_calls = [c for c in review_calls if c[2] == {"content"}]
+    scene_review_calls = [c for c in review_calls if c[2] == {"scene"}]
+    # 物理隔离：全片级与场景级不在同一请求，且均输入全片材料
     assert content_review_calls and scene_review_calls
-    # 全片评审不含目标场景；场景评审仅包含本批涉及的场景且明确指定目标场景
-    assert all(c[2] == ["s1", "s2", "s3"] for c in content_review_calls)
-    assert all(set(c[2]) == set(c[3]) and len(c[3]) == len(c[1]) for c in scene_review_calls)
+    assert len(content_review_calls) + len(scene_review_calls) == len(review_calls)
+    assert all(c[3] == ["s1", "s2", "s3"] for c in review_calls)
 
     report = json.loads((run / "report.json").read_text(encoding="utf8"))
     assert report["summary"]["pass_rate"] == 1
@@ -372,40 +371,5 @@ def test_open_eval_scene_and_mixed_review_isolation_and_multi_scene_mounts(tmp_p
     review_calls.clear()
     child = service.rereview(rid)
     assert child["reviewed"] == 1 and child["review_failed"] == 0
-    assert any(not c[3] for c in review_calls)
-    assert any(c[3] for c in review_calls)
-
-    # 场景级独立评审禁止借用同批其他场景证据
-    class BorrowClient:
-        def complete(self, messages, run_id):
-            body = messages[-1]["content"]
-            tags = re.findall(r"^- 标签：(.+)$", body, re.M)
-            rows = [
-                dict(
-                    tag=t,
-                    relevance=dict(score=5, reason="仅见s2"),
-                    semantics=dict(score=4, reason="匹配"),
-                    value_scores={
-                        k: dict(score=4, reason="有效")
-                        for k in ("presentation", "search", "recommendation")
-                    },
-                    confidence=0.9,
-                    evidence_scene_ids=["s2"],
-                )
-                for t in tags
-            ]
-            return LLMResponse(json.dumps({"reviews": rows}), {}, {}, True)
-
-    verdicts = review_movie_tags(
-        BorrowClient(),
-        film,
-        [
-            dict(name="桥段甲", desc="义", target_type="scene", target_id="s1", dir_path="名场面"),
-            dict(name="桥段乙", desc="义", target_type="scene", target_id="s2", dir_path="名场面"),
-        ],
-        run_id="borrow-check",
-        modalities={"script"},
-    )
-    assert [v["pass"] for v in verdicts] == [False, True]
-    assert verdicts[0]["evidence_scene_ids"] == []
-    assert verdicts[1]["evidence_scene_ids"] == ["s2"]
+    assert any(c[2] == {"content"} for c in review_calls)
+    assert any(c[2] == {"scene"} for c in review_calls)

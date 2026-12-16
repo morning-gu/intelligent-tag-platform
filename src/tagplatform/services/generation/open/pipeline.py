@@ -199,7 +199,10 @@ async def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, o
             scene_candidates=scene_first,
         )
     common, scene_common, private = [], [], []
-    for c in content_rows:
+    for bucket, c in (
+        *((private if c.is_derived_meme else common, c) for c in content_rows),
+        *((scene_common, c) for c in scene_first),
+    ):
         v = verdicts.get(c.candidate_id)
         if not v or not v.score_pass:
             audit.dropped.append(
@@ -212,21 +215,7 @@ async def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, o
                 )
             )
         else:
-            (private if c.is_derived_meme else common).append(c)
-    for c in scene_first:
-        v = verdicts.get(c.candidate_id)
-        if not v or not v.score_pass:
-            audit.dropped.append(
-                dict(
-                    candidate_id=c.candidate_id,
-                    tag=c.tag,
-                    source=c.source,
-                    why=v.score_reason if v else "评分漏判",
-                    stage="judge",
-                )
-            )
-        else:
-            scene_common.append(c)
+            bucket.append(c)
     unique = await async_stage(
         "semantic_dedup",
         deduplicate_async,

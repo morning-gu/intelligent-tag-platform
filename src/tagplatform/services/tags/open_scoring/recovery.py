@@ -23,7 +23,6 @@ class Batch:
     depth: int = 0
     reason: str = "initial"
     supplemented: bool = False
-    scene_scoped: bool = False
 
     def child(self, items, reason, suffix):
         return replace(self, items=items, rid=f"{self.rid}.{suffix}", parent=self.rid,
@@ -53,28 +52,30 @@ def _recover(batch, missing, signal):
             batch.child(missing[mid:], signal, "right")]
 
 
-async def score(client, items, material, weights, run_id, trace, *, production=False, samples=None):
-    content_batches = batch_by_unique_tag(
-        [i for i in items if i.target_scene_id is None], lambda x: x.tag
-    )
-    scene_batches = batch_by_unique_tag(
-        [i for i in items if i.target_scene_id is not None], lambda x: x.tag
-    )
-    initial = [
-        *[(rows, False) for rows in content_batches],
-        *[(rows, True) for rows in scene_batches],
-    ]
+async def score(
+    client,
+    items,
+    material,
+    weights,
+    run_id,
+    trace,
+    *,
+    production=False,
+    samples=None,
+    scene_items=(),
+):
+    content_batches = batch_by_unique_tag(items, lambda x: x.tag)
+    scene_batches = batch_by_unique_tag(scene_items, lambda x: x.tag)
+    initial = [*content_batches, *scene_batches]
     stage = "judge" if production else "review"
-    pending = [
-        Batch(i, rows, f"{run_id}:{stage}:{i}", scene_scoped=scoped)
-        for i, (rows, scoped) in enumerate(initial, 1)
-    ]
+    pending = [Batch(i, rows, f"{run_id}:{stage}:{i}") for i, rows in enumerate(initial, 1)]
+    scene_ids = {i.candidate_id for i in scene_items}
     if production:
         limits = {b.number: 3 * len(b.items) for b in pending}
     else:
         limits = {
-            scoped: 2 * (sum(len(rows) for rows in groups) + len(groups))
-            for scoped, groups in ((False, content_batches), (True, scene_batches))
+            is_scene: 2 * (sum(len(rows) for rows in groups) + len(groups))
+            for is_scene, groups in ((False, content_batches), (True, scene_batches))
             if groups
         }
     records = []
@@ -83,13 +84,8 @@ async def score(client, items, material, weights, run_id, trace, *, production=F
     found = {}
 
     async def evaluate(batch, record):
-        batch_material = (
-            material.for_scenes({i.target_scene_id for i in batch.items})
-            if batch.scene_scoped
-            else material
-        )
         request = build_open_scoring_messages(
-            batch_material.text, batch.items, frame_parts=batch_material.parts,
+            material.text, batch.items, frame_parts=material.parts,
             retry=batch.reason in {"protocol", "missing", "repeated_missing"},
         )
         try:
@@ -108,7 +104,7 @@ async def score(client, items, material, weights, run_id, trace, *, production=F
         valid = {}
         if signal in ("ok", "length"):
             valid, diagnostics = parse_batch(
-                response.content or "", batch.items, batch_material.known_ids, weights
+                response.content or "", batch.items, material.known_ids, weights
             )
             record.update(diagnostics)
             if signal == "ok" and "protocol_error" in diagnostics:
@@ -127,7 +123,7 @@ async def score(client, items, material, weights, run_id, trace, *, production=F
         check_cancelled()
         planned = []
         for batch in pending:
-            key = batch.number if production else batch.scene_scoped
+            key = batch.number if production else (batch.items[0].candidate_id in scene_ids)
             ids = [item.candidate_id for item in batch.items]
             if not limits[key] or (len(ids) == 1 and singles[ids[0]] >= 2):
                 continue
@@ -140,8 +136,9 @@ async def score(client, items, material, weights, run_id, trace, *, production=F
             records.append(record)
             planned.append(evaluate(batch, record))
         pending = [b for children in await join(*planned) for b in children]
-    trace["unresolved"] = [i.candidate_id for i in items if i.candidate_id not in found]
+    all_items = [*items, *scene_items]
+    trace["unresolved"] = [i.candidate_id for i in all_items if i.candidate_id not in found]
     trace["empty_batches"] = [
-        n for n, (rows, _) in enumerate(initial, 1) if not any(i.candidate_id in found for i in rows)
+        n for n, rows in enumerate(initial, 1) if not any(i.candidate_id in found for i in rows)
     ]
-    return {i.candidate_id: found[i.candidate_id] for i in items if i.candidate_id in found}
+    return {i.candidate_id: found[i.candidate_id] for i in all_items if i.candidate_id in found}

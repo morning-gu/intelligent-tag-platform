@@ -39,8 +39,8 @@ def batch_by_unique_tag(
 def _label(item: ScoringItem):
     yield f"- 标签：{item.tag}"
     for key, value in zip(
-        ("通用释义", "取证层级", "目标场景", "目录路径", "目录定义"),
-        (item.desc, item.level, item.target_scene_id, item.dir_path, item.dir_description),
+        ("通用释义", "取证层级", "目录路径", "目录定义"),
+        (item.desc, item.level, item.dir_path, item.dir_description),
         strict=True,
     ):
         if value and value.strip():

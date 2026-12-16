@@ -106,17 +106,19 @@ async def review_async(
             r["target_type"],
             r.get("dir_path"),
             r.get("dir_description"),
-            target_scene_id=r.get("target_id") if r["target_type"] == "scene" else None,
         )
         for i, r in enumerate(tag_rows)
     ]
+    content_items = [item for item in items if item.level != "scene"]
+    scene_items = [item for item in items if item.level == "scene"]
     found = await score(
         client,
-        items,
+        content_items,
         material,
         value_weights,
         run_id,
         trace if trace is not None else {},
+        scene_items=scene_items,
     )
     if items and not found:
         raise ReviewRequestError("独立评审未返回有效判决")

@@ -446,6 +446,32 @@ def test_scene_dedup_isolates_scopes_and_preserves_cross_scene_mounts(content_fi
     kept = deduplicate(spec, Model(), [], verdicts, audit_same, dropped_same, scene_rows=same_only)
     assert kept == same_only and calls == [] and dropped_same == []
 
+    # 多场景判重中部分批次返回非法 JSON 时保留失败批次、场景、错误与原始响应
+    s2_extra = replace(candidate("s2_b", "追车戏", "stage1", "scene"), scenes=("s2",))
+    verdicts["s2_b"] = SimpleNamespace(relevance=5, semantics=4, value=4.0)
+
+    class PartialFailModel:
+        def complete(self, messages, run_id):
+            if run_id.endswith(":semantic_dedup:2:0"):
+                return LLMResponse("not-json", {"prompt_tokens": 5, "completion_tokens": 2}, {}, True)
+            return LLMResponse('{"groups":[]}', {"prompt_tokens": 5, "completion_tokens": 2}, {}, True)
+
+    fail_audit, fail_dropped = {}, []
+    deduplicate(
+        spec,
+        PartialFailModel(),
+        [],
+        verdicts,
+        fail_audit,
+        fail_dropped,
+        scene_rows=[scene_rows[0], scene_rows[1], scene_rows[2], s2_extra],
+    )
+    assert fail_audit["status"] == "failed" and fail_audit["error"]
+    assert len(fail_audit["failures"]) == 1
+    assert fail_audit["failures"][0]["batch"] == 2
+    assert fail_audit["failures"][0]["scene"] == "s2"
+    assert fail_audit["failures"][0]["raw"] == "not-json"
+
 
 def test_align_matches_within_candidate_directory_and_fans_out_verify(content_fixture):
     from tagplatform.capabilities.llm.client import LLMResponse

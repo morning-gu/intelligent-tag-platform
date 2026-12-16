@@ -53,13 +53,8 @@ class Rating(BaseModel):
         sem = self.semantics
         if not (item.desc or "").strip() and sem.score in (3, 4, 5):
             sem = Axis(score=None, reason="缺少释义")
-        allowed_ids = (
-            frozenset((item.target_scene_id,)) & frozenset(known_ids)
-            if item.target_scene_id
-            else known_ids
-        )
         evidence = select_open_scene_evidence(
-            allowed_ids, self.evidence_scene_ids, self.relevance.reason
+            known_ids, self.evidence_scene_ids, self.relevance.reason
         )
         scores = {k: self.value_scores[k].score for k in VALUE_DIRECTIONS}
         axes = dict(

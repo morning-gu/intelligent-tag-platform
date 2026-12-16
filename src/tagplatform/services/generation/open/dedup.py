@@ -106,20 +106,20 @@ async def _deduplicate_group(spec, client, rows, verdicts, audit, dropped, *, ba
 async def deduplicate_async(spec, client, rows, verdicts, audit, dropped, *, scene_rows=()):
     buckets = []
     if rows or not scene_rows:
-        buckets.append(list(rows))
+        buckets.append((None, list(rows)))
     by_scene = defaultdict(list)
     for c in scene_rows:
         by_scene[c.scenes[0]].append(c)
-    buckets.extend(by_scene.values())
+    buckets.extend(by_scene.items())
 
     if len(buckets) == 1:
-        return await _deduplicate_group(spec, client, buckets[0], verdicts, audit, dropped)
+        return await _deduplicate_group(spec, client, buckets[0][1], verdicts, audit, dropped)
 
     sub_audits = [{} for _ in buckets]
     sub_dropped = [[] for _ in buckets]
     results = await join(*(
         _deduplicate_group(spec, client, group, verdicts, sub_audit, sub_drop, batch=number)
-        for number, (group, sub_audit, sub_drop) in enumerate(
+        for number, ((_, group), sub_audit, sub_drop) in enumerate(
             zip(buckets, sub_audits, sub_dropped, strict=True), 1
         )
     ))
@@ -138,4 +138,16 @@ async def deduplicate_async(spec, client, rows, verdicts, audit, dropped, *, sce
         status=status,
         usage=usage,
     )
+    failures = [
+        dict(
+            batch=number,
+            scene=scene_id,
+            error=sub["error"],
+            **({"raw": sub["raw"]} if "raw" in sub else {}),
+        )
+        for number, ((scene_id, _), sub) in enumerate(zip(buckets, sub_audits, strict=True), 1)
+        if sub["status"] == "failed"
+    ]
+    if failures:
+        audit.update(error=failures[0]["error"], failures=failures)
     return [c for group in results for c in group]
