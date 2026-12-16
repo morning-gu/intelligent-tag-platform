@@ -265,8 +265,11 @@ class _ScriptedConfLLM:
 
     rounds 每项为一轮的腿分 dict（如 {"desc": 4, "dialogue": 5}），轮序
     按调用计（re_calls // len(legs)——legs 与启用腿集一致，轮内按 legs
-    序调用）。消息取文本走 _extract_text 口径（纯文本与多模态 parts 两种
-    形态兼容——Ccons/Cver 有帧时消息带关键帧 parts）。
+    序调用）；轮数超出 rounds 长度时**索引回绕**（% len(rounds)——单元素
+    rounds = 两轮同分，老桩 % 语义的轮粒度版；不回绕会让第 2 轮越界
+    IndexError 被上层降级吞掉、测试静默变红转绿）。消息取文本走
+    _extract_text 口径（纯文本与多模态 parts 两种形态兼容——Ccons/Cver
+    有帧时消息带关键帧 parts）。
     """
 
     def __init__(self, rounds: list[dict[str, int]] | None = None,
@@ -291,7 +294,8 @@ class _ScriptedConfLLM:
                 content=json.dumps(self._verify, ensure_ascii=False),
                 usage={}, raw={}, ok=True)
         if "# 评分标准" in text and "# 标签列表" in text:
-            round_scores = self._rounds[self.re_calls // len(self._legs)]
+            round_scores = self._rounds[
+                (self.re_calls // len(self._legs)) % len(self._rounds)]
             item = {
                 "tag_id": _scorer_tag_id(text),
                 "score": round_scores[_scorer_leg(text)],
@@ -711,7 +715,10 @@ def test_apply_confidence_missing_evidence_scores_degrades(session,
     r = results[0]
     assert r.mod_partial
     assert r.c_mod == pytest.approx(0.5)
-    # Ccons 重评正常（同 5 分 → Sevi=1.0；原分 1.0 → 三次全 1.0）
+    # Ccons 重评成功（单元素 rounds 索引回绕 → 两轮同 5 分 → Sevi=1.0；
+    # 原分 1.0 → 三次全 1.0）。cons_partial 断言钉「没走降级」——桩轮序
+    # 越界会被上层原分补位吞掉、c_cons 照样 1.0（评审 Important 实锤）
+    assert not r.cons_partial
     assert r.c_cons == pytest.approx(1.0)
     # Cver：单模态满分 → Cver=1.0
     assert r.c_ver == pytest.approx(1.0)
@@ -762,7 +769,9 @@ def test_apply_confidence_v5_vocab_evidence_scores_partial(session, tmp_path):
     # 占位分支不产 Cmod 中间量
     assert r.pairwise_d == {} and r.c_s is None and r.c_c is None
     # 其余分量照算（镜像 missing_evidence_scores 用例：Ccons=1.0、
-    # Cver=1.0）
+    # Cver=1.0）——cons_partial 钉「没走降级」（评审 Important 实锤：桩
+    # 轮序越界会被原分补位吞掉、c_cons 照样 1.0）
+    assert not r.cons_partial
     assert r.c_cons == pytest.approx(1.0)
     assert r.c_ver == pytest.approx(1.0)
     w = get_settings().closed_confidence_weight_values
