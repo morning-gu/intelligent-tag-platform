@@ -468,7 +468,7 @@ beforeEach(() => {
   mockedRetryRun.mockReset()
   // run 配置摘要缺省桩（辅助节）：null = 旧 run 未留痕——多数用例不关心
   // 该节，显式断言的用例自行 mockResolvedValue 覆盖
-  mockedGetRunConfig.mockResolvedValue({ config: null })
+  mockedGetRunConfig.mockResolvedValue({ config: null, input_modality: null })
   localStorage.clear()
 })
 
@@ -1672,7 +1672,7 @@ describe('ClosedEval 闭环评测页', () => {
   it('行点击展开报告：getRunConfig 被调用，报告卡片内出现「召回模式」行（值原样、权重串原样）', async () => {
     mockIdleApis()
     mockedGetReport.mockResolvedValue(REPORT)
-    mockedGetRunConfig.mockResolvedValue({ config: RUN_CONFIG })
+    mockedGetRunConfig.mockResolvedValue({ config: RUN_CONFIG, input_modality: null })
     render(<ClosedEval />)
     await screen.findByText('2026-11-19 10:00:00')
 
@@ -1696,7 +1696,7 @@ describe('ClosedEval 闭环评测页', () => {
 
   it('进行中卡片渲染 run 配置摘要：activeRun 挂载即拉取（起跑即写盘，无终态门控）', async () => {
     mockActiveRunApis()
-    mockedGetRunConfig.mockResolvedValue({ config: RUN_CONFIG })
+    mockedGetRunConfig.mockResolvedValue({ config: RUN_CONFIG, input_modality: null })
     render(<ClosedEval />)
     await screen.findByText(/已完成\s*8\s*\/\s*30/)
 

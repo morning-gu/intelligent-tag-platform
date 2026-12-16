@@ -71,7 +71,7 @@ beforeEach(() => {
 
 describe('RunConfigSummary run 配置摘要', () => {
   it('非空 config：三分组小标题 + 逐键行（中文 label、值原样不翻译、布尔启用/停用、权重逗号串）', async () => {
-    mockedGetRunConfig.mockResolvedValue({ config: CONFIG })
+    mockedGetRunConfig.mockResolvedValue({ config: CONFIG, input_modality: null })
     render(<RunConfigSummary runId={RUN_ID} />)
 
     expect(mockedGetRunConfig).toHaveBeenCalledWith(RUN_ID)
@@ -110,6 +110,7 @@ describe('RunConfigSummary run 配置摘要', () => {
     // 新 run：meta_config 第四组（scorer/relevance_batch/evi_weights）
     mockedGetRunConfig.mockResolvedValue({
       config: { ...CONFIG, scorer: { scorer: 'v5', relevance_batch: 10, evi_weights: '0.4,0.3,0.3' } },
+      input_modality: null,
     })
     const { unmount } = render(<RunConfigSummary runId={RUN_ID} />)
     expect(await screen.findByText('评分臂配置')).toBeInTheDocument()
@@ -120,14 +121,14 @@ describe('RunConfigSummary run 配置摘要', () => {
 
     // 旧 run（Phase 1+2 合入前的 meta 只有三组）：scorer 键缺失 → 不渲染
     // 该组小标题（filter undefined 组），其余三组照常
-    mockedGetRunConfig.mockResolvedValue({ config: CONFIG })
+    mockedGetRunConfig.mockResolvedValue({ config: CONFIG, input_modality: null })
     render(<RunConfigSummary runId={RUN_ID} />)
     expect(await screen.findByText('召回配置')).toBeInTheDocument()
     expect(screen.queryByText('评分臂配置')).not.toBeInTheDocument()
   })
 
   it('config null（旧 run 未留痕）：整节「暂无（旧 run 未留痕）」，不渲染分组行', async () => {
-    mockedGetRunConfig.mockResolvedValue({ config: null })
+    mockedGetRunConfig.mockResolvedValue({ config: null, input_modality: null })
     render(<RunConfigSummary runId={RUN_ID} />)
 
     expect(await screen.findByText('暂无（旧 run 未留痕）')).toBeInTheDocument()
@@ -153,6 +154,7 @@ describe('RunConfigSummary run 配置摘要', () => {
         ...CONFIG,
         ranking: { ...CONFIG.ranking, new_knob: 7 },
       },
+      input_modality: null,
     })
     render(<RunConfigSummary runId={RUN_ID} />)
 
@@ -167,6 +169,7 @@ describe('RunConfigSummary run 配置摘要', () => {
     // 整节连带宿主页卸载——?? {} 空组兜底
     mockedGetRunConfig.mockResolvedValue({
       config: { recall: CONFIG.recall } as unknown as RunConfigGroups,
+      input_modality: null,
     })
     render(<RunConfigSummary runId={RUN_ID} />)
 
@@ -179,7 +182,7 @@ describe('RunConfigSummary run 配置摘要', () => {
   })
 
   it('runId 变化重拉：新 run 取数渲染（useEffect keyed on runId）', async () => {
-    mockedGetRunConfig.mockResolvedValue({ config: CONFIG })
+    mockedGetRunConfig.mockResolvedValue({ config: CONFIG, input_modality: null })
     const { rerender } = render(<RunConfigSummary runId={RUN_ID} />)
     expect(await screen.findByText('召回配置')).toBeInTheDocument()
 
@@ -188,6 +191,7 @@ describe('RunConfigSummary run 配置摘要', () => {
         ...CONFIG,
         ranking: { ...CONFIG.ranking, max_tags: 20 },
       },
+      input_modality: null,
     })
     rerender(<RunConfigSummary runId={OTHER_RUN_ID} />)
     await waitFor(() => expect(mockedGetRunConfig).toHaveBeenCalledWith(OTHER_RUN_ID))
@@ -201,11 +205,15 @@ describe('RunConfigSummary run 配置摘要', () => {
       ...CONFIG,
       recall: { ...CONFIG.recall, mode: 'per_dir' },
     }
-    let resolveOld!: (value: { config: RunConfigGroups | null }) => void
+    let resolveOld!: (value: {
+      config: RunConfigGroups | null
+      input_modality: string | null
+    }) => void
     mockedGetRunConfig.mockImplementationOnce(
       () => new Promise((res) => { resolveOld = res }))
     mockedGetRunConfig.mockResolvedValueOnce({
       config: { ...CONFIG, ranking: { ...CONFIG.ranking, max_tags: 20 } },
+      input_modality: null,
     })
     const { rerender } = render(<RunConfigSummary runId={RUN_ID} />)
 
@@ -216,7 +224,7 @@ describe('RunConfigSummary run 配置摘要', () => {
 
     // 旧 run 的迟到响应到达：被 stale 守卫拦下，不覆盖新 run 的视图
     await act(async () => {
-      resolveOld({ config: staleConfig })
+      resolveOld({ config: staleConfig, input_modality: null })
     })
     expect(within(rowOf('M 上限')).getByText('20')).toBeInTheDocument()
     expect(screen.queryByText('per_dir')).not.toBeInTheDocument()

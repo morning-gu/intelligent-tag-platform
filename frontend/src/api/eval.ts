@@ -353,13 +353,14 @@ export interface RunConfigGroups {
 }
 
 /** run 起跑生效配置回读（meta.json 的 config 键原样透出，起跑一次定格的
- * 生效值全集）：老 run / meta 缺失 / 截断 / config 非 dict → {config: null}
- * （读侧容错不 500）；未知 run → 404。前端 null 整节「暂无（旧 run 未
+ * 生效值全集；顶层 input_modality 消融档位一并透出——起跑摘要补档位）：
+ * 老 run / meta 缺失 / 截断 / config 非 dict → {config: null, input_modality:
+ * null}（读侧容错不 500）；未知 run → 404。前端 null 整节「暂无（旧 run 未
  * 留痕）」。 */
 export function getRunConfig(
   runId: string,
-): Promise<{ config: RunConfigGroups | null }> {
-  return apiFetch<{ config: RunConfigGroups | null }>(
+): Promise<{ config: RunConfigGroups | null; input_modality: string | null }> {
+  return apiFetch<{ config: RunConfigGroups | null; input_modality: string | null }>(
     `/api/v1/eval/closed/runs/${runId}/config`)
 }
 
