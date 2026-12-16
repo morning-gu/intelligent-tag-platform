@@ -16,28 +16,28 @@
   档与无帧档 spec.prompt_text 恒空串——v5 腿 prompt 在 scorer.py 内自拼；
 - test_build_spec_normalizes_and_validates：档位归一（None=set/tuple
   等价）与非法值 ValueError（未知元素/空集/非三档组合）；
-- test_parse_two_column_contract：两栏契约缺 frame 节合法、多余 frame
-  节容忍、缺 scene 节报错（v4 parse 契约，Task 3 随常量退役）；
 - test_producer_frame_gated：无帧档 _resolve_frame_parts 短路 []，
   不读磁盘；
 - test_start_transmits_modality_and_meta（test_closed_eval.py）：起跑
   透传 → spec.input_modalities 正确、meta.input_modality 留痕、
   版本恒 7（producer 单臂，档位不再改版本号）。
-"""
 
-import json
+v4 两栏 parse 契约测试（test_parse_two_column_contract）已随 Phase 5
+Task 3 退役删除（2026-12-16）——无帧档的输出契约即 v5 平契约（单臂
+恒走），无两栏解析分野。
+"""
 
 import tagplatform.services.generation.assemble as assemble_mod
 import tagplatform.services.generation.closed.producer as closed_producer_mod
-from tagplatform.capabilities.prompts.templates import CLOSED_TEMPLATE_TEXT
 from tagplatform.services.generation.assemble import (
     AssemblyContext,
     build_spec,
 )
-from tagplatform.services.generation.closed.parse import (
-    _CLOSED_MODALITIES_NO_FRAME,
-    parse_closed_output,
-)
+
+# 通用渲染分支的假体模板（仅 {content} 占位符）：closed 真模板常量已随
+# Phase 5 Task 3 删除（closed 转自拼），此处只钉「模板型生产器」分支的
+# 档位裁剪行为，模板正文本身无契约含义。
+_FAKE_TEMPLATE = "## 影视内容\n{content}"
 
 
 class _FakeProducer:
@@ -49,7 +49,7 @@ class _FakeProducer:
     prompt_version = "2"
 
 
-def _context(prompt_text: str = CLOSED_TEMPLATE_TEXT) -> AssemblyContext:
+def _context(prompt_text: str = _FAKE_TEMPLATE) -> AssemblyContext:
     return AssemblyContext(library=object(), prompt_text=prompt_text,
                           policy=assemble_mod.GenerationPolicy(),
                           producer=_FakeProducer())
@@ -141,49 +141,6 @@ def test_build_spec_normalizes_and_validates(content_fixture):
         build_spec(ctx, content=content_fixture, task_id="t",
                    asset_id="a", run_id="r", input_modalities=frozenset(
                        {"frame"}))
-
-
-# ---- parse：两栏契约 ----
-
-
-def _closed_payload(modalities=("content", "scene", "frame")) -> str:
-    strengths = {}
-    for m in modalities:
-        strengths[m] = {
-            "score": 3,
-            "evidences": {"scene_001": "证据"},
-        }
-    # 键控契约（v4 strengths 拍平，消融测试同口径）：applicability 带
-    # reason（D2 必填）、evidences 为场景 map
-    return json.dumps({"tags": [
-        {"tag_id": "t1",
-         "applicability": {"score": 4, "reason": "高度符合"},
-         "strengths": strengths}]}, ensure_ascii=False)
-
-
-def test_parse_two_column_contract():
-    """两栏契约：缺 frame 节合法；惯性输出 frame 节容忍；缺 scene 节
-    仍报错（两栏的必选节）；默认三节=旧行为（缺 frame 报错）。"""
-    no_frame = _closed_payload(("content", "scene"))
-    items = parse_closed_output(no_frame,
-                                modalities=_CLOSED_MODALITIES_NO_FRAME)
-    assert list(items[0]["strengths"]) == ["content", "scene"]
-
-    # 惯性 frame 节：容忍（多余节不校验）
-    inertial = _closed_payload(("content", "scene", "frame"))
-    items = parse_closed_output(inertial,
-                                modalities=_CLOSED_MODALITIES_NO_FRAME)
-    assert "frame" in items[0]["strengths"]  # 容忍保留，不剥除
-
-    # 缺必选 scene 节：报错
-    import pytest
-    with pytest.raises(Exception):
-        parse_closed_output(_closed_payload(("content", "frame")),
-                            modalities=_CLOSED_MODALITIES_NO_FRAME)
-
-    # 默认（三节契约）：缺 frame 报错——旧行为不破
-    with pytest.raises(Exception):
-        parse_closed_output(no_frame)
 
 
 # ---- producer：帧门控 ----

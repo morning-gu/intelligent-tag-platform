@@ -500,16 +500,17 @@ def test_mock_dispatch_routes_v5_before_closed():
 
 def test_mock_v4_prompt_no_longer_served():
     """v4 形态 prompt（无「# 评分标准」节头）不再被分流：模式 A 已随
-    Phase 5 legacy 臂退役（2026-12-16）——v4 模板 prompt 落默认空输出
-    {"tags": []}（真实链路不再产生该形态的生成 prompt，此为退役锚）。"""
+    Phase 5 legacy 臂退役（2026-12-16）——v4 模板常量已删（Task 3），
+    此处以同构假体（导语 + 「## 影视内容」节 + 拼接的「## 候选标签」
+    块、无 v5 五段式节头）钉 v4 形态落默认空输出 {"tags": []}（真实
+    链路不再产生该形态的生成 prompt，此为退役锚）。"""
     import json
 
     from tagplatform.capabilities.llm.mock import MockLLMClient
-    from tagplatform.capabilities.prompts.templates import CLOSED_TEMPLATE_TEXT
     from tagplatform.services.generation.closed.tag_block import (
         splice_candidate_block)
     prompt = splice_candidate_block(
-        CLOSED_TEMPLATE_TEXT.replace("{content}", "摘要：正文"),
+        "你是影视内容标签专家。\n\n## 影视内容\n摘要：正文",
         "## 候选标签\n- tag_id：t1 标签名称：悲伤\n")
     resp = MockLLMClient().complete(
         [{"role": "user", "content": prompt}], "run-v4")
@@ -644,7 +645,7 @@ def test_score_relevance_prompt_contract():
 
 def test_score_relevance_retry_hint_appended():
     """v7 重试语义：第 2 次尝试的 prompt = 原 prompt + SCORER_RETRY_HINT
-    原文拼接（hint 以 \\n\\n 起头——CLOSED_RETRY_HINT 同款）。"""
+    原文拼接（hint 以 \\n\\n 起头——原文拼接款式）。"""
     from tagplatform.capabilities.prompts.templates import SCORER_RETRY_HINT
     stub = _FlakyLLM([_drop_one_body(), _full_body()])
     score_relevance(stub, _spec(), _candidates(2), _cfg(), None)

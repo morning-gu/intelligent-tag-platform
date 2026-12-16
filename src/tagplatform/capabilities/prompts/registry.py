@@ -4,8 +4,6 @@ from tagplatform.capabilities.prompts.templates import (
     CLOSED_ASSEMBLY_NOTE, CLOSED_CONFIDENCE_ASSETS_NOTE,
     CLOSED_CONFIDENCE_CCONS_NOTE,
     CLOSED_CONFIDENCE_CMOD_NOTE, CLOSED_CONFIDENCE_CVER_NOTE,
-    CLOSED_RETRY_HINT, CLOSED_RETRY_HINT_NO_FRAME,
-    CLOSED_TEMPLATE_NO_FRAME_TEXT, CLOSED_TEMPLATE_TEXT,
     CLOSED_VERIFICATION_PROMPT,
     SCORER_FORMAT_SCENE_REF, SCORER_GOAL_EVIDENCE_CONTENT,
     SCORER_GOAL_RELEVANCE_CONTENT, SCORER_RETRY_HINT,
@@ -17,19 +15,15 @@ from tagplatform.capabilities.prompts.templates import (
 def list_prompt_registry() -> list[dict]:
     """返回三组只读清单（JSON 形状：module/title/items[name/text]）。
 
-    组序 = closed → open → open_review。
+    组序 = closed → open → open_review。closed 组（Phase 5 Task 3 起）：
+    SCORER_* v5 模板族 + 核验常量 + 组装说明——v4 双模板/双 retry hint
+    常量已随 legacy 臂退役删除（无 mode 模板）。
     """
     return [
         {
             "module": "closed",
             "title": "闭环生成",
             "items": [
-                {"name": "CLOSED_TEMPLATE_TEXT", "text": CLOSED_TEMPLATE_TEXT},
-                {"name": "CLOSED_TEMPLATE_NO_FRAME_TEXT",
-                 "text": CLOSED_TEMPLATE_NO_FRAME_TEXT},
-                {"name": "CLOSED_RETRY_HINT", "text": CLOSED_RETRY_HINT},
-                {"name": "CLOSED_RETRY_HINT_NO_FRAME",
-                 "text": CLOSED_RETRY_HINT_NO_FRAME},
                 {"name": "SCORER_TEMPLATE_TEXT", "text": SCORER_TEMPLATE_TEXT},
                 {"name": "SCORER_GOAL_RELEVANCE_CONTENT",
                  "text": SCORER_GOAL_RELEVANCE_CONTENT},
