@@ -193,7 +193,7 @@ function defaultBadge(
 /** 权重三键缺省角标：`默认 {a} / {b} / {c}（服务端）`（端点逗号串拆开展示）。 */
 function weightsBadge(
   defaults: ClosedConfigDefaults | null,
-  key: 'sf_weights' | 'evi_weights' | 'weights' | 'scorer_evi_weights',
+  key: 'sf_weights' | 'weights' | 'scorer_evi_weights',
 ): string {
   if (defaults === null) return DEFAULTS_FALLBACK_TEXT
   return `默认 ${defaults[key].split(',').map((s) => s.trim()).join(' / ')}（服务端）`
