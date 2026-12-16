@@ -46,7 +46,7 @@ export interface DatasetScene {
 /** 角色表行（content.characters[]：标签生成的人物线索）。 */
 export interface DatasetCharacter {
   character_id: string
-  name: string
+  name: string | null
   aliases: string[]
   description: string | null
   /** 对应的演员（上游加法字段，可缺省）。 */

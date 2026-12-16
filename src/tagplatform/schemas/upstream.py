@@ -7,7 +7,7 @@
 |---|---|---|
 | `content.description` | `content.summary` | 直接映射；为空时回退首个非空场景描述 |
 | `scenes[].start_ms/end_ms` | `scenes[].time_range` | 拍平 ↔ 嵌套 |
-| `content.characters[]` | `content.characters[]` | 保留；缺 `character_id` 时按序生成 |
+| `content.characters[]` | `content.characters[]` | 保留；缺 `character_id` 时按序生成，`name` 可为 null |
 | `scenes[].emotion[].name` | `scenes[].emotions[]` | 取 name 列表 |
 | `scenes[].character_ids[]` | `scenes[].entities[]` | 解析成人物实体（type="character"） |
 | `scenes[].audio_events[]` | `scenes[].audio_events[]` | 保留；缺时间戳补 0 |
@@ -46,7 +46,7 @@ class UpstreamCharacter(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     character_id: str | None = None
-    name: str
+    name: str | None = None
     aliases: list[str] = Field(default_factory=list)
     description: str | None = None
     actor: str | None = None

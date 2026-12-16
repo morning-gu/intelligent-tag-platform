@@ -103,7 +103,7 @@ def _modalities_or_full(
 
 def _render_cast_line(content: ContentJSON) -> str | None:
     """角色表 → 单行 "人物：..."（无角色返回 None，保证老数据渲染逐字不变）。"""
-    cast = content.content.characters
+    cast = [ch for ch in content.content.characters if ch.name]
     if not cast:
         return None
     names = [
