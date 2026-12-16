@@ -63,7 +63,6 @@ def _nondefault_settings() -> Settings:
         closed_recall_lambda=2,
         recall_top_k_per_type=17,
         closed_selection_threshold=0.42,
-        closed_evi_weights="1,1,2",
         closed_confidence_enabled=True,
         closed_confidence_weights="1,2,2",
         closed_confidence_variance_tolerance=0.13,
@@ -144,7 +143,6 @@ def test_resolve_eval_config_empty_partial_all_fallbacks():
     assert cfg.sf_weights == (0.2, 0.5, 0.3)
     assert cfg.gate_threshold == 0.75
     # 权重经 settings 串解析归一
-    assert cfg.evi_weights == pytest.approx((0.25, 0.25, 0.5), abs=1e-9)
     assert cfg.confidence_weights == pytest.approx((0.2, 0.4, 0.4), abs=1e-9)
     # 例外：confidence_enabled 评测缺省 False（settings 现值 True 不回落）
     assert cfg.confidence_enabled is False
@@ -180,20 +178,20 @@ def test_resolve_eval_config_enabled_override():
 
 
 def test_resolve_eval_config_weight_string_overrides():
-    """三个权重串键（sf/evi/weights）覆盖并经 parse_weight_triple 归一。"""
+    """两个权重串键（sf/weights）覆盖并经 parse_weight_triple 归一
+    （evi_weights 已随 legacy 臂退役——partial 未知键忽略语义）。
+    """
     cfg = resolve_eval_config(_nondefault_settings(), {
         "sf_weights": "0.1,0.6,0.3",
         "evi_weights": "2,2,6",
         "weights": "3,3,4",
     })
     assert cfg.sf_weights == pytest.approx((0.1, 0.6, 0.3), abs=1e-9)
-    assert cfg.evi_weights == pytest.approx((0.2, 0.2, 0.6), abs=1e-9)
     assert cfg.confidence_weights == pytest.approx((0.3, 0.3, 0.4), abs=1e-9)
 
 
 @pytest.mark.parametrize("key,bad", [
     ("sf_weights", "a,b,c"),      # 非数字
-    ("evi_weights", "0.2,0.5"),   # 非三数
     ("weights", "0,0,0"),         # 和零
     ("sf_weights", "-1,0.5,0.5"),  # 负数
     ("scorer_evi_weights", "0.4,0.4"),  # 非三数（新键同口径）
@@ -215,7 +213,6 @@ def test_from_settings_reads_settings_and_constants():
     assert cfg.frame_budget == 4
     assert cfg.selection_threshold == 0.42
     assert cfg.recall_top_k == 17
-    assert cfg.evi_weights == pytest.approx((0.25, 0.25, 0.5), abs=1e-9)
     assert cfg.confidence_weights == pytest.approx((0.2, 0.4, 0.4), abs=1e-9)
     # 恒常量（生产链硬编码不动，无 settings 字段）
     assert cfg.sf_weights == (0.2, 0.5, 0.3)
@@ -242,7 +239,6 @@ def test_meta_config_group_keys():
     }
     assert set(meta["ranking"]) == {
         "max_tags", "selection_threshold", "sf_weights", "gate_threshold",
-        "evi_weights",
     }
     assert set(meta["confidence"]) == {
         "enabled", "weights", "variance_tolerance", "fusion_j",
@@ -256,7 +252,6 @@ def test_meta_config_values_and_weight_strings():
         recall_mode="global",
         frame_budget=0,
         sf_weights=parse_weight_triple("0.1,0.6,0.3", "sf_weights"),
-        evi_weights=parse_weight_triple("2,2,6", "evi_weights"),
         confidence_weights=parse_weight_triple("3,3,4", "weights"),
         confidence_enabled=True,
         relevance_batch=50,
@@ -267,7 +262,6 @@ def test_meta_config_values_and_weight_strings():
     assert meta["recall"]["mode"] == "global"
     assert meta["recall"]["frame_budget"] == 0
     assert meta["ranking"]["sf_weights"] == "0.1,0.6,0.3"
-    assert meta["ranking"]["evi_weights"] == "0.2,0.2,0.6"
     assert meta["confidence"]["weights"] == "0.3,0.3,0.4"
     assert meta["confidence"]["enabled"] is True
     # 臂值恒常量 "v5"（Phase 5 留痕口径），与 config 无关
@@ -280,7 +274,6 @@ def test_meta_config_values_and_weight_strings():
     assert defaults["recall"]["mode"] == "per_dir"
     assert defaults["recall"]["frame_budget"] == 10
     assert defaults["ranking"]["sf_weights"] == "0.2,0.5,0.3"
-    assert defaults["ranking"]["evi_weights"] == "0.3,0.3,0.4"
     assert defaults["ranking"]["gate_threshold"] == 0.75
     assert defaults["ranking"]["max_tags"] == 10
     # (0.45, 0.30, 0.25) → "0.45,0.3,0.25"（最短十进制表示）
@@ -317,14 +310,11 @@ def test_config_for_spec_none_falls_back_to_settings(monkeypatch):
 
 def test_settings_weight_properties_delegate_valid_parse():
     """收口后合法解析同旧口径：比例串归一、两 property 同源。"""
-    settings = Settings(closed_evi_weights="1,1,2",
-                        closed_confidence_weights="45,30,25")
-    assert settings.closed_evi_weight_values == (0.25, 0.25, 0.5)
+    settings = Settings(closed_confidence_weights="45,30,25")
     assert settings.closed_confidence_weight_values == (0.45, 0.30, 0.25)
 
 
 @pytest.mark.parametrize("field,prop,raw", [
-    ("closed_evi_weights", "closed_evi_weight_values", "a,b,c"),
     ("closed_confidence_weights", "closed_confidence_weight_values",
      "0.2,0.5"),
 ])
@@ -348,6 +338,21 @@ def test_defaults_no_scorer_field():
     cfg = resolve_eval_config(_nondefault_settings(), None)
     assert cfg.relevance_batch == 25
     assert cfg.scorer_evi_weights == (0.5, 0.5, 0.0)
+
+
+def test_evi_weights_retired():
+    """evi_weights 全链退役（2026-12-16，legacy 臂遗物——生产链零读点）：
+    数据类无字段、meta ranking 组四键、config_from_meta 对新旧 meta 双容
+    （旧 meta 的 ranking.evi_weights 多余键忽略，新 meta 天然无键）。"""
+    assert "evi_weights" not in {f.name for f in fields(ClosedRunConfig)}
+    assert set(meta_config(ClosedRunConfig())["ranking"]) == {
+        "max_tags", "selection_threshold", "sf_weights", "gate_threshold"}
+    # 旧 run meta（Phase 5 前落盘）ranking 组含 evi_weights 键 → round-trip
+    # 忽略多余键不抛 KeyError（eval-retry 重建通道的向后兼容）
+    old_meta = meta_config(ClosedRunConfig())
+    old_meta["ranking"]["evi_weights"] = "0.3,0.3,0.4"
+    rt = config_from_meta(old_meta)
+    assert rt.sf_weights == ClosedRunConfig().sf_weights
 
 
 def test_partial_scorer_keys():
