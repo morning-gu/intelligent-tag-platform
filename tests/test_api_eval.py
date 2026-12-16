@@ -2054,6 +2054,22 @@ def test_start_run_with_config_groups(client):
         "evi_weights": "0.5,0.5,0.0"}
 
 
+def test_run_config_input_modality_echoed_and_old_run_null(client):
+    """GET runs/{id}/config：meta 顶层 input_modality 透出；老 run 无键 →
+    None（Review Focus 4：null 不炸）。"""
+    _seed_dataset_and_library(client)
+    run_id = _start_run(client, input_modality="plot_dialogue").json()["run_id"]
+    _await_file(client, run_id, "meta.json")
+    out = client.get(f"{_BASE}/runs/{run_id}/config").json()
+    assert out["input_modality"] == "plot_dialogue"
+    # 老 run 形态：手改 meta 删键
+    p = Path(client.app.state.settings.eval_output_root) / run_id / "meta.json"
+    meta = json.loads(p.read_text(encoding="utf-8"))
+    meta.pop("input_modality")
+    p.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    assert client.get(f"{_BASE}/runs/{run_id}/config").json()["input_modality"] is None
+
+
 def test_start_without_scorer_key_meta_version_7(client):
     """POST /runs 不带 scorer 组（Phase 5 起臂选择键退役——请求侧已无
     该键，v5 恒走）→ mock llm 跑通：meta.prompt.version == 7（producer
@@ -2187,7 +2203,8 @@ def test_config_defaults_endpoint(client):
 def test_run_config_old_run_returns_null(client):
     """GET runs/{id}/config 读侧容错（Review Focus 5）：老 run meta 无
     config 键 / meta 整份缺失 / 截断（非原子写序窗口）/ config 值非 dict
-    → {"config": null}，一律不 500。"""
+    → {"config": null, "input_modality": null}（顶层档位键同口径为
+    None），一律不 500。"""
     _seed_dataset_and_library(client)
     out = Path(client.app.state.settings.eval_output_root)
     old = out / "run-old-no-config"
@@ -2197,26 +2214,26 @@ def test_run_config_old_run_returns_null(client):
         "total": 2, "dataset": {"id": "emotion"}}), encoding="utf-8")
     r = client.get(f"{_BASE}/runs/run-old-no-config/config")
     assert r.status_code == 200
-    assert r.json() == {"config": None}
+    assert r.json() == {"config": None, "input_modality": None}
     # meta.json 整份缺失（空壳目录）→ null
     (out / "run-empty").mkdir(parents=True)
-    assert client.get(
-        f"{_BASE}/runs/run-empty/config").json() == {"config": None}
+    assert client.get(f"{_BASE}/runs/run-empty/config").json() == {
+        "config": None, "input_modality": None}
     # 截断 JSON → null（_read_json_object 同款容错）
     trunc = out / "run-trunc"
     trunc.mkdir(parents=True)
     (trunc / "meta.json").write_text('{"run_id": "run-trunc", "con',
                                      encoding="utf-8")
-    assert client.get(
-        f"{_BASE}/runs/run-trunc/config").json() == {"config": None}
+    assert client.get(f"{_BASE}/runs/run-trunc/config").json() == {
+        "config": None, "input_modality": None}
     # config 键存在但非 dict → null
     weird = out / "run-weird"
     weird.mkdir(parents=True)
     (weird / "meta.json").write_text(json.dumps(
         {"run_id": "run-weird", "config": ["not", "a", "dict"]}),
         encoding="utf-8")
-    assert client.get(
-        f"{_BASE}/runs/run-weird/config").json() == {"config": None}
+    assert client.get(f"{_BASE}/runs/run-weird/config").json() == {
+        "config": None, "input_modality": None}
 
 
 def test_run_config_path_traversal_404(client):

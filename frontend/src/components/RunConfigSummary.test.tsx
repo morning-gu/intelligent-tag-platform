@@ -1,15 +1,19 @@
-// run 起跑配置摘要组件测试（closed-run-config 2026-12 Task 7）：mock
-// ../api/eval 的 getRunConfig（mock 到模块边界即隔离网络，模式同
-// ClosedEvalMovieTable.test.tsx）。覆盖：非空 config 渲染三分组小标题 +
-// 逐键行（label 中文、值原样不翻译——per_dir/global 等枚举照抄、布尔
-// 启用/停用、0 是合法显式值照抄、三组权重为最短十进制逗号串）；config
-// null（旧 run 未留痕）与请求失败 → 同一「暂无（旧 run 未留痕）」文案
-// 不崩（辅助节静默降级，不出错误横幅——None≠0 纪律）；未知键回退原键名
-// （键集演进不破前端的泛型渲染兜底）；部分 config 组键缺失（合法 meta
-// JSON 只带一组）→ 在场组照常渲染、缺组空组兜底不崩（终审 Fix 3 的
-// ?? {} 防御——无 error boundary，抛错即整页卸载）；runId 变化重拉 +
-// 在途旧响应作废（stale 守卫）。
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+// run 起跑配置摘要组件测试（closed-run-config 2026-12 Task 7 + ui-batch
+// 2026-12-16 折叠改造）：mock ../api/eval 的 getRunConfig（mock 到模块边界
+// 即隔离网络，模式同 ClosedEvalMovieTable.test.tsx）。覆盖：默认收起（antd
+// Collapse 未激活面板内容不渲染——分组 Descriptions 不在文档）+ header 档位
+// Tag（input_modality 有留痕才渲染，中文映射与历史表格列同源 shared/
+// labels）；展开后档位行置顶 + 原四组逐键行（label 中文、值原样不翻译——
+// per_dir/global 等枚举照抄、布尔启用/停用、0 是合法显式值照抄、三组权重
+// 为最短十进制逗号串）；config null（旧 run 未留痕）与请求失败 → 同一
+// 「暂无（旧 run 未留痕）」文案不崩（辅助节静默降级，不出错误横幅——
+// None≠0 纪律），档位有留痕无 config 时收起态 header 照常显示 Tag（档位
+// 独立于 config 分组）；未知键回退原键名（键集演进不破前端的泛型渲染兜
+// 底）；部分 config 组键缺失（合法 meta JSON 只带一组）→ 在场组照常渲染、
+// 缺组空组兜底不崩（终审 Fix 3 的 ?? {} 防御——无 error boundary，抛错即
+// 整页卸载）；runId 变化重拉（旧档位 Tag 不残留）+ 在途旧响应作废（stale
+// 守卫）。
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import RunConfigSummary from './RunConfigSummary'
 import { getRunConfig, type RunConfigGroups } from '../api/eval'
@@ -65,18 +69,42 @@ function rowOf(label: string): HTMLElement {
   return screen.getByText(label).closest('tr')!
 }
 
+/** 展开折叠面板（默认收起：Collapse 未激活面板内容不渲染——先点 header
+ * 文本「起跑配置」触发展开，再断言面板体内容）。 */
+function expandSummary() {
+  fireEvent.click(screen.getByText('起跑配置'))
+}
+
 beforeEach(() => {
   mockedGetRunConfig.mockReset()
 })
 
 describe('RunConfigSummary run 配置摘要', () => {
-  it('非空 config：三分组小标题 + 逐键行（中文 label、值原样不翻译、布尔启用/停用、权重逗号串）', async () => {
-    mockedGetRunConfig.mockResolvedValue({ config: CONFIG })
+  it('默认收起 + header 档位 Tag；展开后档位行置顶 + 逐键行（中文 label、值原样不翻译、布尔启用/停用、权重逗号串）', async () => {
+    mockedGetRunConfig.mockResolvedValue({ config: CONFIG, input_modality: 'plot_dialogue' })
     render(<RunConfigSummary runId={RUN_ID} />)
 
     expect(mockedGetRunConfig).toHaveBeenCalledWith(RUN_ID)
+    // 默认收起：分组 Descriptions 不在文档；header 档位 Tag 可见
+    // （Tag 落地即取数完成——档位与 config 同一响应）
+    expect(await screen.findByText('剧情+台词')).toBeInTheDocument()
+    expect(screen.queryByText('召回配置')).not.toBeInTheDocument()
+    expect(screen.queryByText('召回模式')).not.toBeInTheDocument()
+
+    // 展开后：档位行置顶 + 原四组可见
+    expandSummary()
+    expect(screen.getByText('输入档位')).toBeInTheDocument()
+    expect(screen.getByText('召回模式')).toBeInTheDocument()
+    // 档位行置顶：先于首个分组小标题（compareDocumentPosition 2 位 = 后随）
+    const modalityRow = rowOf('输入档位')
+    expect(
+      modalityRow.compareDocumentPosition(screen.getByText('召回配置')) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    expect(within(modalityRow).getByText('剧情+台词')).toBeInTheDocument()
+
     // 三分组小标题
-    expect(await screen.findByText('召回配置')).toBeInTheDocument()
+    expect(screen.getByText('召回配置')).toBeInTheDocument()
     expect(screen.getByText('排序配置')).toBeInTheDocument()
     expect(screen.getByText('置信度计算配置')).toBeInTheDocument()
 
@@ -110,8 +138,10 @@ describe('RunConfigSummary run 配置摘要', () => {
     // 新 run：meta_config 第四组（scorer/relevance_batch/evi_weights）
     mockedGetRunConfig.mockResolvedValue({
       config: { ...CONFIG, scorer: { scorer: 'v5', relevance_batch: 10, evi_weights: '0.4,0.3,0.3' } },
+      input_modality: null,
     })
     const { unmount } = render(<RunConfigSummary runId={RUN_ID} />)
+    expandSummary()
     expect(await screen.findByText('评分臂配置')).toBeInTheDocument()
     expect(within(rowOf('评分臂')).getByText('v5')).toBeInTheDocument()
     expect(within(rowOf('相关性批大小')).getByText('10')).toBeInTheDocument()
@@ -120,31 +150,67 @@ describe('RunConfigSummary run 配置摘要', () => {
 
     // 旧 run（Phase 1+2 合入前的 meta 只有三组）：scorer 键缺失 → 不渲染
     // 该组小标题（filter undefined 组），其余三组照常
-    mockedGetRunConfig.mockResolvedValue({ config: CONFIG })
+    mockedGetRunConfig.mockResolvedValue({ config: CONFIG, input_modality: null })
     render(<RunConfigSummary runId={RUN_ID} />)
+    expandSummary()
     expect(await screen.findByText('召回配置')).toBeInTheDocument()
     expect(screen.queryByText('评分臂配置')).not.toBeInTheDocument()
   })
 
-  it('config null（旧 run 未留痕）：整节「暂无（旧 run 未留痕）」，不渲染分组行', async () => {
-    mockedGetRunConfig.mockResolvedValue({ config: null })
+  it('config null（旧 run 未留痕）：无档位 Tag，展开整节「暂无（旧 run 未留痕）」，不渲染分组行', async () => {
+    mockedGetRunConfig.mockResolvedValue({ config: null, input_modality: null })
     render(<RunConfigSummary runId={RUN_ID} />)
+    expandSummary()
 
     expect(await screen.findByText('暂无（旧 run 未留痕）')).toBeInTheDocument()
+    // modality null：header 不渲染档位 Tag
+    expect(document.querySelector('.ant-tag')).toBeNull()
     expect(screen.queryByText('召回配置')).not.toBeInTheDocument()
     expect(screen.queryByText('排序配置')).not.toBeInTheDocument()
     expect(screen.queryByText('置信度计算配置')).not.toBeInTheDocument()
     expect(screen.queryByText('召回模式')).not.toBeInTheDocument()
   })
 
+  it('config null 但档位有留痕：收起态 header 照常显示档位 Tag（档位独立于 config 分组）', async () => {
+    mockedGetRunConfig.mockResolvedValue({ config: null, input_modality: 'plot' })
+    render(<RunConfigSummary runId={RUN_ID} />)
+
+    // 收起态 header 档位 Tag 照常（档位来自同一端点的新字段，独立降级）
+    expect(await screen.findByText('剧情')).toBeInTheDocument()
+    // 展开仍走未留痕降级文案（三分支语义不变：档位行只随 config 对象出现）
+    expandSummary()
+    expect(screen.getByText('暂无（旧 run 未留痕）')).toBeInTheDocument()
+    expect(screen.queryByText('输入档位')).not.toBeInTheDocument()
+  })
+
+  it('config 有留痕但档位 null：展开后档位行值「暂无」+ 分组照常渲染；收起态无档位 Tag（null 只降级档位）', async () => {
+    mockedGetRunConfig.mockResolvedValue({ config: CONFIG, input_modality: null })
+    render(<RunConfigSummary runId={RUN_ID} />)
+    expandSummary()
+
+    // 展开体：档位行置顶且 null 回退「暂无」（三分支语义不变——config 是
+    // 对象，不走「暂无（旧 run 未留痕）」整节降级）
+    expect(await screen.findByText('暂无')).toBeInTheDocument()
+    expect(within(rowOf('输入档位')).getByText('暂无')).toBeInTheDocument()
+    expect(screen.getByText('召回配置')).toBeInTheDocument()
+    expect(within(rowOf('召回模式')).getByText('global')).toBeInTheDocument()
+
+    // 收起态：档位 null → header 无档位 Tag（数据已落地仍不渲染 Tag；
+    // Collapse 收起后内容保持挂载，Tag 只随 header 的 null 判定缺席）
+    fireEvent.click(screen.getByText('起跑配置'))
+    expect(document.querySelector('.ant-tag')).toBeNull()
+  })
+
   it('请求失败：同一暂无文案、不崩（静默降级，不出错误横幅）', async () => {
     mockedGetRunConfig.mockRejectedValue(new Error('后端不可用'))
     render(<RunConfigSummary runId={RUN_ID} />)
+    expandSummary()
 
     expect(await screen.findByText('暂无（旧 run 未留痕）')).toBeInTheDocument()
     expect(screen.queryByText('召回模式')).not.toBeInTheDocument()
-    // 辅助节失败不升格为错误横幅（同 null 口径静默）
+    // 辅助节失败不升格为错误横幅（同 null 口径静默）+ 失败后无档位 Tag
     expect(document.querySelector('.ant-alert-error')).toBeNull()
+    expect(document.querySelector('.ant-tag')).toBeNull()
   })
 
   it('未知键回退原键名（键集演进兜底：后端新增留痕键不破前端渲染）', async () => {
@@ -153,8 +219,10 @@ describe('RunConfigSummary run 配置摘要', () => {
         ...CONFIG,
         ranking: { ...CONFIG.ranking, new_knob: 7 },
       },
+      input_modality: null,
     })
     render(<RunConfigSummary runId={RUN_ID} />)
+    expandSummary()
 
     expect(await screen.findByText('召回配置')).toBeInTheDocument()
     // 未知键不丢行：回退渲染原键名，值照常透出
@@ -167,8 +235,10 @@ describe('RunConfigSummary run 配置摘要', () => {
     // 整节连带宿主页卸载——?? {} 空组兜底
     mockedGetRunConfig.mockResolvedValue({
       config: { recall: CONFIG.recall } as unknown as RunConfigGroups,
+      input_modality: null,
     })
     render(<RunConfigSummary runId={RUN_ID} />)
+    expandSummary()
 
     // 在场组逐键行照常渲染
     expect(await screen.findByText('召回配置')).toBeInTheDocument()
@@ -178,9 +248,11 @@ describe('RunConfigSummary run 配置摘要', () => {
     expect(screen.getByTestId('run-config-summary')).toBeInTheDocument()
   })
 
-  it('runId 变化重拉：新 run 取数渲染（useEffect keyed on runId）', async () => {
-    mockedGetRunConfig.mockResolvedValue({ config: CONFIG })
+  it('runId 变化重拉：新 run 取数渲染 + 旧档位 Tag 不残留（useEffect keyed on runId）', async () => {
+    mockedGetRunConfig.mockResolvedValue({ config: CONFIG, input_modality: 'plot_dialogue' })
     const { rerender } = render(<RunConfigSummary runId={RUN_ID} />)
+    expect(await screen.findByText('剧情+台词')).toBeInTheDocument()
+    expandSummary()
     expect(await screen.findByText('召回配置')).toBeInTheDocument()
 
     mockedGetRunConfig.mockResolvedValueOnce({
@@ -188,9 +260,13 @@ describe('RunConfigSummary run 配置摘要', () => {
         ...CONFIG,
         ranking: { ...CONFIG.ranking, max_tags: 20 },
       },
+      input_modality: null,
     })
     rerender(<RunConfigSummary runId={OTHER_RUN_ID} />)
     await waitFor(() => expect(mockedGetRunConfig).toHaveBeenCalledWith(OTHER_RUN_ID))
+    // 换 run 重拉：旧档位 Tag 不残留（effect 重置输入档位）
+    await waitFor(() =>
+      expect(screen.queryByText('剧情+台词')).not.toBeInTheDocument())
     // 新 run 数据落地：M 上限翻到 20（waitFor 兜在途窗口——重置态先 Spin）
     await waitFor(() =>
       expect(within(rowOf('M 上限')).getByText('20')).toBeInTheDocument())
@@ -201,13 +277,18 @@ describe('RunConfigSummary run 配置摘要', () => {
       ...CONFIG,
       recall: { ...CONFIG.recall, mode: 'per_dir' },
     }
-    let resolveOld!: (value: { config: RunConfigGroups | null }) => void
+    let resolveOld!: (value: {
+      config: RunConfigGroups | null
+      input_modality: string | null
+    }) => void
     mockedGetRunConfig.mockImplementationOnce(
       () => new Promise((res) => { resolveOld = res }))
     mockedGetRunConfig.mockResolvedValueOnce({
       config: { ...CONFIG, ranking: { ...CONFIG.ranking, max_tags: 20 } },
+      input_modality: null,
     })
     const { rerender } = render(<RunConfigSummary runId={RUN_ID} />)
+    expandSummary()
 
     rerender(<RunConfigSummary runId={OTHER_RUN_ID} />)
     // 新 run 数据落地（旧请求仍在途；max_tags=20 是新 run 专属标记）
@@ -216,7 +297,7 @@ describe('RunConfigSummary run 配置摘要', () => {
 
     // 旧 run 的迟到响应到达：被 stale 守卫拦下，不覆盖新 run 的视图
     await act(async () => {
-      resolveOld({ config: staleConfig })
+      resolveOld({ config: staleConfig, input_modality: null })
     })
     expect(within(rowOf('M 上限')).getByText('20')).toBeInTheDocument()
     expect(screen.queryByText('per_dir')).not.toBeInTheDocument()

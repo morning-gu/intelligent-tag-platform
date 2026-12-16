@@ -258,3 +258,8 @@ export function runFileUrl(runId: string, name: string): string {
 export function cancelGenerationRun(runId: string): Promise<{ ok: boolean }> {
   return apiFetch(`/api/v1/generation/runs/${runId}/cancel`, { method: 'POST' })
 }
+
+/** 删除 run（终态可删）：run 目录及其磁盘产物一并移除；运行中 → 409、未知 → 404。 */
+export function deleteGenerationRun(runId: string): Promise<{ ok: boolean }> {
+  return apiFetch(`/api/v1/generation/runs/${runId}`, { method: 'DELETE' })
+}

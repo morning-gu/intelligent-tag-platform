@@ -1,5 +1,6 @@
 // 跨页面共享展示常量（Task 14 单一来源）：来源（origin=mode）词表、
-// 挂载粒度词表与审核状态三态词表。此前 ReviewCenter / AssetDetail /
+// 挂载粒度词表、审核状态三态词表与闭环评测输入档位词表。此前 ReviewCenter /
+// AssetDetail /
 // GenerationTasks 各持本地副本（其中 GenerationTasks 的 MODE_* 与
 // ORIGIN_* 是同值双份），现统一收口于此——权威取值以 ReviewCenter
 // 历史版本为准（三处原本取值一致，无差异对齐）。
@@ -43,6 +44,17 @@ export const REVIEW_STATUS_COLORS: Record<string, string> = {
 
 /** 审核状态下拉兜底（filters 接口不可用时保持页面可用）。 */
 export const REVIEW_STATUS_FALLBACK = ['pending', 'approved', 'rejected']
+
+/** 输入档位中文展示（closed 评测消融档位三枚举；历史表格列与起跑配置
+ * 摘要同源复用——未知值/缺留痕回退「暂无」）。 */
+export const INPUT_MODALITY_LABELS: Record<string, string> = {
+  plot: '剧情',
+  plot_dialogue: '剧情+台词',
+  plot_dialogue_frame: '剧情+台词+关键帧',
+}
+export function inputModalityText(v: string | null | undefined): string {
+  return v == null || !(v in INPUT_MODALITY_LABELS) ? '暂无' : INPUT_MODALITY_LABELS[v]
+}
 
 /** 来源下拉兜底（origins 为契约固定枚举，filters 失败时仍可筛）。 */
 export const ORIGIN_FALLBACK = ['closed', 'open', 'websearch']

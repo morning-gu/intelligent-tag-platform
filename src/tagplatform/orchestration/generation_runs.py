@@ -11,11 +11,14 @@
 - `get_run_state`          run 详情（meta + progress 尾部 + open 审计）
 - `get_run_results`        results.json 正典行（响应模型无任何审核字段）
 - `get_run_file`           产物下载（resolve_run_file 白名单守卫）
+- `delete_generation_run`  run 删除（整目录 rmtree；DB 零写入红线同评测删除）
 
 错误映射（HTTP 语义集中本层，接入层只做协议转换）：mode 未知 422（detail
 列可用 mode）、数据集不存在 422、空资产清单 422、资产不在数据集 404、
 合批/热梗开关用于非 open 422；读侧（详情/列表/结果）对坏 run 目录一律
-404 不 500（T2 读侧容错的编排层兑现）；文件白名单外/越界 404。
+404 不 500（T2 读侧容错的编排层兑现）；文件白名单外/越界 404。删除侧
+活跃 run（meta 可读且 running）409、不存在 404——meta 缺失/损坏的目录
+可删（半途垃圾目录正是删除对象，评测 EvalService.delete 同款口径）。
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -58,6 +62,7 @@ __all__ = [
     "GenerationRunRequest",
     "GenerationRunResultOut",
     "RunCreatedOut",
+    "delete_generation_run",
     "get_run_file",
     "get_run_results",
     "get_run_state",
@@ -677,3 +682,18 @@ def get_run_file(settings: Settings, run_id: str, name: str) -> FileResponse:
         raise HTTPException(status_code=404,
                             detail=f"生成 run 产物不存在：{name!r}")
     return FileResponse(path, filename=Path(name).name)
+
+
+def delete_generation_run(settings: Settings, run_id: str) -> dict:
+    """删除生成 run（磁盘目录整删；DB 零写入红线同评测删除）。meta 可读
+    且 status==running → 409（活跃）；meta 缺失/损坏 → 可删（半途垃圾目录
+    正是删除要清理的对象，评测 EvalService.delete 同款口径）。"""
+    run_dir = _run_dir(settings, run_id)
+    if run_dir is None or not run_dir.is_dir():
+        raise HTTPException(status_code=404, detail=f"生成 run 不存在：{run_id!r}")
+    meta = read_meta(run_dir)
+    if meta is not None and meta.get("status") == "running":
+        raise HTTPException(status_code=409,
+                            detail=f"生成 run 进行中，不可删除：{run_id!r}")
+    shutil.rmtree(run_dir)
+    return {"ok": True}

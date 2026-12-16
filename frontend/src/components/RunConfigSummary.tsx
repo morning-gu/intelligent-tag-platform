@@ -1,18 +1,26 @@
-// run 起跑生效配置摘要（closed-run-config 2026-12 Task 7）：
+// run 起跑生效配置摘要（closed-run-config 2026-12 Task 7 + ui-batch
+// 2026-12-16 折叠改造）：
 // - 自取数组件：useEffect keyed on runId（stale 响应守卫 + 卸载清理，模式同
 //   页面 datasets/movies 取数），挂载即拉取——meta 起跑即写盘，进行中卡片
-//   不等终态即可展示；
-// - 三分组小标题（召回/排序/置信度计算）+ antd Descriptions 逐键行：label
-//   中文（键 → label 映射，未知键回退原键名——后端键集演进不破前端）、值
-//   原样透出不翻译（per_dir/global 等枚举照抄；布尔 → 启用/停用；0 是合法
+//   不等终态即可展示；档位与 config 同一响应，effect 同步存 input_modality
+//   （换 run 重拉前重置，旧档位 Tag 不残留；失败回落 null 不渲染 Tag）；
+// - antd Collapse 单面板默认收起（不传 activeKey）：header = 「起跑配置」
+//   文本 + 档位 Tag（input_modality 有留痕才渲染，中文映射与历史表格列同源
+//   shared/labels）；展开体 = 档位行置顶 + 既有分组渲染——三分支语义不变
+//   （undefined → Spin；null → 「暂无（旧 run 未留痕）」；对象 → 档位行 +
+//   分组），Collapse 未激活面板内容不渲染（懒挂载，收纳常驻展开占屏）；
+// - 分组小标题（召回/排序/置信度计算/评分臂）+ antd Descriptions 逐键行：
+//   label 中文（键 → label 映射，未知键回退原键名——后端键集演进不破前端）、
+//   值原样透出不翻译（per_dir/global 等枚举照抄；布尔 → 启用/停用；0 是合法
 //   显式值照抄——None≠0 纪律只在 null 侧，0 该显示就显示）；
 // - config null（旧 run 未留痕）与请求失败同走「暂无（旧 run 未留痕）」：
 //   辅助节静默降级不出错误横幅（摘要缺席不阻塞主视图）。
 import { useEffect, useState } from 'react'
 import type { JSX } from 'react'
-import { Descriptions, Spin, Typography } from 'antd'
+import { Collapse, Descriptions, Space, Spin, Tag, Typography } from 'antd'
 import type { DescriptionsProps } from 'antd'
 import { getRunConfig, type RunConfigGroups } from '../api/eval'
+import { inputModalityText } from '../shared/labels'
 
 /** 缺省文案：旧 run 未留痕与拉取失败共用（辅助节不区分归因，宁缺勿假）。 */
 const ABSENT_TEXT = '暂无（旧 run 未留痕）'
@@ -96,13 +104,20 @@ function groupItems(
 export default function RunConfigSummary({ runId }: { runId: string }): JSX.Element {
   // undefined = 在途（Spin）；null = 旧 run 未留痕/拉取失败（同文案）；对象 = 有留痕
   const [config, setConfig] = useState<RunConfigGroups | null | undefined>(undefined)
+  // 输入档位（同一响应透出，独立于 config 分组——null 只影响 header Tag 与
+  // 档位行回退「暂无」，不改变 config 三分支）
+  const [inputModality, setInputModality] = useState<string | null>(null)
 
   useEffect(() => {
     let cancelled = false
     setConfig(undefined)
+    setInputModality(null)
     getRunConfig(runId)
       .then((res) => {
-        if (!cancelled) setConfig(res.config)
+        if (!cancelled) {
+          setConfig(res.config)
+          setInputModality(res.input_modality)
+        }
       })
       .catch(() => {
         // 静默降级：失败与 null 同文案（辅助节，不升格为错误横幅）
@@ -118,30 +133,56 @@ export default function RunConfigSummary({ runId }: { runId: string }): JSX.Elem
       data-testid="run-config-summary"
       style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 12 }}
     >
-      <Typography.Title level={5} className="ui-section-heading">
-        起跑配置
-      </Typography.Title>
-      {config === undefined ? (
-        <Spin size="small" />
-      ) : config === null ? (
-        <Typography.Text type="secondary">{ABSENT_TEXT}</Typography.Text>
-      ) : (
-        GROUPS.filter((group) => config[group.key] !== undefined).map((group) => (
-          <div key={group.key} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <Typography.Text strong style={{ fontSize: 12.5 }}>
-              {group.title}
-            </Typography.Text>
-            <Descriptions
-              size="small"
-              column={{ xs: 1, md: 2, xl: 3 }}
-              // 组键缺失（合法 meta JSON 但 config 只带部分组）→ 空组兜底
-              // 不抛（Object.entries(undefined) TypeError 会连带无 error
-              // boundary 的宿主页整页卸载）
-              items={groupItems(config[group.key] ?? {}, group.labels)}
-            />
-          </div>
-        ))
-      )}
+      <Collapse
+        size="small"
+        items={[
+          {
+            key: 'config',
+            label: (
+              <Space size={8}>
+                <span>起跑配置</span>
+                {inputModality !== null && <Tag>{inputModalityText(inputModality)}</Tag>}
+              </Space>
+            ),
+            children: config === undefined ? (
+              <Spin size="small" />
+            ) : config === null ? (
+              <Typography.Text type="secondary">{ABSENT_TEXT}</Typography.Text>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {/* 档位行置顶（ui-batch 2026-12-16）：label 输入档位，null
+                 * 回退「暂无」；随后既有分组渲染原样 */}
+                <Descriptions
+                  size="small"
+                  column={{ xs: 1, md: 2, xl: 3 }}
+                  items={[
+                    {
+                      key: 'input_modality',
+                      label: '输入档位',
+                      children: inputModalityText(inputModality),
+                    },
+                  ]}
+                />
+                {GROUPS.filter((group) => config[group.key] !== undefined).map((group) => (
+                  <div key={group.key} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    <Typography.Text strong style={{ fontSize: 12.5 }}>
+                      {group.title}
+                    </Typography.Text>
+                    <Descriptions
+                      size="small"
+                      column={{ xs: 1, md: 2, xl: 3 }}
+                      // 组键缺失（合法 meta JSON 但 config 只带部分组）→ 空组兜底
+                      // 不抛（Object.entries(undefined) TypeError 会连带无 error
+                      // boundary 的宿主页整页卸载）
+                      items={groupItems(config[group.key] ?? {}, group.labels)}
+                    />
+                  </div>
+                ))}
+              </div>
+            ),
+          },
+        ]}
+      />
     </div>
   )
 }

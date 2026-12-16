@@ -209,6 +209,9 @@ function mockApis(options: MockOptions = {}) {
       if (options.createError) throw options.createError
       return options.createResult ?? CREATE_RESULT
     }
+    if (method === 'DELETE' && /^\/api\/v1\/generation\/runs\/[^/]+$/.test(path)) {
+      return { ok: true }
+    }
     if (method === 'GET' && /^\/api\/v1\/generation\/runs\/[^/]+\/results$/.test(path)) {
       return options.results ?? RESULTS
     }
@@ -216,9 +219,6 @@ function mockApis(options: MockOptions = {}) {
       return options.detail ?? CLOSED_DETAIL
     }
     if (path === '/api/v1/generation/runs') return options.runs ?? RUNS
-    if (path === '/api/v1/generation/open-batch-defaults') {
-      return { scenes: 4, directories: 3, web_memes_enabled: false }
-    }
     if (path === '/api/v1/dataset/assets') return ASSETS
     if (path.startsWith('/api/v1/tags?')) {
       return { items: [{ id: 'dir_mood', name: '情绪基调', parent_id: null }], total: 1 }
@@ -271,7 +271,7 @@ describe('GenerationTasks 内容打标页（单影片任务列表与行内展开
     const listSection = await screen.findByLabelText('生成任务列表')
     const row1 = (await within(listSection).findByText('教父')).closest('tr')!
 
-    // 表头列顺序：Run ID、影片名称、产出标签数、任务模式、当前状态、开始时间、结束时间
+    // 表头列顺序：Run ID、影片名称、产出标签数、任务模式、当前状态、开始时间、结束时间、操作
     const headers = within(listSection)
       .getAllByRole('columnheader')
       .map((el) => el.textContent?.trim())
@@ -284,6 +284,7 @@ describe('GenerationTasks 内容打标页（单影片任务列表与行内展开
       '当前状态',
       '开始时间',
       '结束时间',
+      '操作',
     ])
 
     expect(row1).toHaveTextContent('run-20261208-120000-aa01')
@@ -357,6 +358,46 @@ describe('GenerationTasks 内容打标页（单影片任务列表与行内展开
     expect(listCallCount()).toBe(3)
   })
 
+  it('终态任务行删除：确认后调用 DELETE、刷新列表、展开行收起', async () => {
+    mockApis({ runs: STABLE_RUNS })
+    renderGenerationTasks()
+    const listSection = await screen.findByLabelText('生成任务列表')
+    const row1 = (await within(listSection).findByText('教父')).closest('tr')!
+
+    // 先展开该行，删除后展开详情应一并收起
+    fireEvent.click(row1)
+    const detailSection = await screen.findByLabelText('任务详情')
+    expect(await within(detailSection).findByText('生成模型')).toBeInTheDocument()
+
+    fireEvent.click(within(row1).getByRole('button', { name: /删\s*除/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /确\s*定/ }))
+
+    expect(await screen.findByText(/已删除任务 run-20261208-120000-aa01/)).toBeInTheDocument()
+    expect(
+      mockedApiFetch.mock.calls.some(
+        ([p, init]) =>
+          p === '/api/v1/generation/runs/run-20261208-120000-aa01' && init?.method === 'DELETE',
+      ),
+    ).toBe(true)
+    // 删除触发列表重拉（reloadTick），展开中的详情行收起
+    await waitFor(() => expect(listCallCount()).toBe(2))
+    // antd 收起展开行时保留 DOM 仅切 display:none，故断言不可见而非不在文档
+    expect(screen.queryByLabelText('任务详情')).not.toBeVisible()
+  })
+
+  it('running 行删除按钮禁用，Popconfirm 不触发', async () => {
+    mockApis()
+    renderGenerationTasks()
+    const listSection = await screen.findByLabelText('生成任务列表')
+    const runningRow = (await within(listSection).findByText('低俗小说')).closest('tr')!
+    const deleteBtn = within(runningRow).getByRole('button', { name: /删\s*除/ })
+    expect(deleteBtn).toBeDisabled()
+
+    fireEvent.click(deleteBtn)
+    expect(screen.queryByRole('button', { name: /确\s*定/ })).not.toBeInTheDocument()
+    expect(mockedApiFetch.mock.calls.some(([_p, init]) => init?.method === 'DELETE')).toBe(false)
+  })
+
   it('列表加载失败：渲染错误提示', async () => {
     mockedApiFetch.mockImplementation(async () => {
       throw new Error('后端不可用')
@@ -394,7 +435,6 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
     fireEvent.change(await screen.findByPlaceholderText('默认 10'), { target: { value: '20' } })
     if (mode === 'open') {
       fireEvent.click(screen.getByRole('radio', { name: '开放' }))
-      fireEvent.change(await screen.findByRole('spinbutton', { name: '模型请求并发度' }), { target: { value: '8' } })
       await waitFor(() => expect(screen.queryByPlaceholderText('默认 10')).not.toBeInTheDocument())
     }
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '标签目录' }))
@@ -405,7 +445,8 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
     expect(JSON.parse(postedBody()!)).toEqual({
       assets: ['tt0068646'],
       mode,
-      ...(mode === 'open' ? { concurrency: 8 } : {}),
+      // open 模式热梗开关恒带（默认关闭），内部执行参数（合批/并发度）不再由前端提交
+      ...(mode === 'open' ? { web_memes_enabled: false } : {}),
       policy: { dir_ids: ['dir_mood'], ...(mode === 'closed' ? { max_tags: 20 } : {}) },
     })
     expect(await screen.findByText(/已创建打标任务 run-new-1/)).toBeInTheDocument()
@@ -428,7 +469,7 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
     expect(screen.getByText('创建打标任务')).toBeInTheDocument()
   })
 
-  it.each(['qianfan', 'bocha', undefined])('开放模式按热梗开关提交搜索引擎 %s', async (provider) => {
+  it('open 模式不渲染合批/并发/搜索引擎字段，仅保留两个特性开关', async () => {
     mockApis({ runs: STABLE_RUNS })
     renderGenerationTasks()
     await screen.findByLabelText('生成任务列表')
@@ -438,42 +479,95 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
       expect(mockedApiFetch.mock.calls.some(([p]) => p === '/api/v1/dataset/assets')).toBe(true)
     })
 
+    // 内部执行参数（每批场景数 j / 每批目录数 k / 模型请求并发度 / 搜索引擎单选）全部下线
+    expect(screen.queryByRole('spinbutton', { name: '每批场景数（j）' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('spinbutton', { name: '每批目录数（k）' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('spinbutton', { name: '模型请求并发度' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('radio', { name: '千帆' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('radio', { name: '博查' })).not.toBeInTheDocument()
+    // 对外配置只留两个业务特性开关
+    expect(screen.getByRole('switch', { name: '开启网络热梗搜索' })).toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: '开启相似影片参考' })).toBeInTheDocument()
+  })
+
+  it('开启热梗提交 provider=bocha，载荷不含内部执行参数键', async () => {
+    // 独立 run_id 避免命中前序用例残留的 antd message（motion 关闭后 leave 不卸载）
+    mockApis({ runs: STABLE_RUNS, createResult: { run_id: 'run-create-on', status: 'running' } })
+    renderGenerationTasks()
+    await screen.findByLabelText('生成任务列表')
+
+    fireEvent.click(screen.getByRole('button', { name: '创建任务' }))
+    await waitFor(() => {
+      expect(mockedApiFetch.mock.calls.some(([p]) => p === '/api/v1/dataset/assets')).toBe(true)
+    })
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '选择影片' }))
     fireEvent.click(await screen.findByTitle('教父（tt0068646）'))
-
     const webSearch = screen.getByRole('switch', { name: '开启网络热梗搜索' })
-    const qianfan = screen.getByRole('radio', { name: '千帆' })
-    const bocha = screen.getByRole('radio', { name: '博查' })
     expect(webSearch).not.toBeChecked()
-    expect(qianfan).toBeChecked()
-    expect(qianfan).toBeDisabled()
-    expect(bocha).toBeDisabled()
-
     fireEvent.click(webSearch)
     expect(webSearch).toBeChecked()
-    expect(qianfan).toBeEnabled()
-    expect(bocha).toBeEnabled()
-
-    if (provider !== 'qianfan') {
-      fireEvent.click(bocha)
-      expect(bocha).toBeChecked()
-      expect(qianfan).not.toBeChecked()
-    }
-    if (!provider) {
-      fireEvent.click(webSearch)
-      expect(qianfan).toBeDisabled()
-      expect(bocha).toBeDisabled()
-    }
     fireEvent.click(screen.getByRole('button', { name: /创\s*建$/ }))
 
     await waitFor(() => expect(postedBody()).toBeDefined())
     expect(JSON.parse(postedBody()!)).toEqual({
       assets: ['tt0068646'],
       mode: 'open',
-      concurrency: 4,
-      web_memes_enabled: provider !== undefined,
-      ...(provider ? { web_memes_provider: provider } : {}),
+      web_memes_enabled: true,
+      web_memes_provider: 'bocha',
     })
+    expect(await screen.findByText(/已创建打标任务 run-create-on/)).toBeInTheDocument()
+  })
+
+  it('关闭热梗（默认态）web_memes_enabled 恒带 false 且不带 provider 键', async () => {
+    mockApis({ runs: STABLE_RUNS, createResult: { run_id: 'run-create-off', status: 'running' } })
+    renderGenerationTasks()
+    await screen.findByLabelText('生成任务列表')
+
+    fireEvent.click(screen.getByRole('button', { name: '创建任务' }))
+    await waitFor(() => {
+      expect(mockedApiFetch.mock.calls.some(([p]) => p === '/api/v1/dataset/assets')).toBe(true)
+    })
+    expect(screen.getByRole('switch', { name: '开启网络热梗搜索' })).not.toBeChecked()
+    expect(screen.getByRole('switch', { name: '开启相似影片参考' })).not.toBeChecked()
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: '选择影片' }))
+    fireEvent.click(await screen.findByTitle('教父（tt0068646）'))
+    fireEvent.click(screen.getByRole('button', { name: /创\s*建$/ }))
+
+    await waitFor(() => expect(postedBody()).toBeDefined())
+    expect(JSON.parse(postedBody()!)).toEqual({
+      assets: ['tt0068646'],
+      mode: 'open',
+      web_memes_enabled: false,
+    })
+    expect(await screen.findByText(/已创建打标任务 run-create-off/)).toBeInTheDocument()
+  })
+
+  it('开启相似影片参考提交 film_references_enabled=true，载荷不含内部执行参数键', async () => {
+    // 独立 run_id 避免命中前序用例残留的 antd message（motion 关闭后 leave 不卸载）
+    mockApis({ runs: STABLE_RUNS, createResult: { run_id: 'run-create-filmref', status: 'running' } })
+    renderGenerationTasks()
+    await screen.findByLabelText('生成任务列表')
+
+    fireEvent.click(screen.getByRole('button', { name: '创建任务' }))
+    await waitFor(() => {
+      expect(mockedApiFetch.mock.calls.some(([p]) => p === '/api/v1/dataset/assets')).toBe(true)
+    })
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: '选择影片' }))
+    fireEvent.click(await screen.findByTitle('教父（tt0068646）'))
+    const filmRef = screen.getByRole('switch', { name: '开启相似影片参考' })
+    expect(filmRef).not.toBeChecked()
+    fireEvent.click(filmRef)
+    expect(filmRef).toBeChecked()
+    fireEvent.click(screen.getByRole('button', { name: /创\s*建$/ }))
+
+    await waitFor(() => expect(postedBody()).toBeDefined())
+    expect(JSON.parse(postedBody()!)).toEqual({
+      assets: ['tt0068646'],
+      mode: 'open',
+      web_memes_enabled: false,
+      film_references_enabled: true,
+    })
+    expect(await screen.findByText(/已创建打标任务 run-create-filmref/)).toBeInTheDocument()
   })
 })
 

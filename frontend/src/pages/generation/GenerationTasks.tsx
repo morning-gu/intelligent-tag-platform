@@ -1,7 +1,8 @@
 // 内容打标页（单影片任务列表与行内展开详情一体化）：
 // - 围绕「任务即影片」设计，默认折叠仅展示任务列表；
 // - 点击任意任务行向下展开任务详情（统一双 Tab：标签展示 | 审计）；
-// - 创建任务弹窗：单选影片，自动复用内容管理的数据集根配置，无需手动输入数据集根。
+// - 创建任务弹窗：单选影片，自动复用内容管理的数据集根配置，无需手动输入数据集根；
+//   open 模式表单只留对外配置（两个业务特性开关），合批/并发度等内部执行参数走服务端默认值。
 import {
   Alert,
   Button,
@@ -10,10 +11,12 @@ import {
   Input,
   InputNumber,
   Modal,
+  Popconfirm,
   Radio,
   Select,
   Space,
   Spin,
+  Switch,
   Table,
   Tabs,
   Tag,
@@ -26,6 +29,7 @@ import { listAssets, type DatasetAsset } from '../../api/dataset'
 import { fetchTagDirectoryOptions } from '../../api/directoryOptions'
 import {
   cancelGenerationRun,
+  deleteGenerationRun,
   getRun,
   getRunResults,
   listRuns,
@@ -37,11 +41,6 @@ import {
   type GenerationRunResult,
 } from '../../api/generationRuns'
 import { formatDuration, formatTime } from '../../api/time'
-import OpenGenerationBatchFields, {
-  openGenerationBatchOverride,
-  useOpenGenerationBatchDefaults,
-  type OpenGenerationBatchDraft,
-} from '../../components/OpenGenerationBatchFields'
 import OpenRequestProgress from '../../components/OpenRequestProgress'
 import TaskAuditPanel from '../../components/TaskAuditPanel'
 import TaskTagResults from '../../components/TaskTagResults'
@@ -50,7 +49,6 @@ import {
   ORIGIN_LABELS,
   SEARCH_PROVIDER_FALLBACK,
   SEARCH_PROVIDER_LABELS,
-  type WebMemesProvider,
 } from '../../shared/labels'
 
 const NOWRAP_CELL = { className: 'ui-nowrap' }
@@ -72,6 +70,8 @@ const RUN_STATUS_COLORS: Record<string, string> = {
   interrupted: 'default',
 }
 
+/** 创建表单值：open 模式只收集对外配置（两个业务特性开关），合批/并发度等
+ * 内部执行参数不进表单，载荷缺省交由服务端默认值。 */
 interface CreateFormValues {
   asset_id: string
   mode: string
@@ -79,10 +79,7 @@ interface CreateFormValues {
   max_tags?: number
   min_confidence?: number
   search_provider?: string
-  concurrency?: number
-  generation_batch?: OpenGenerationBatchDraft
   web_memes_enabled?: boolean
-  web_memes_provider: WebMemesProvider
   film_references_enabled?: boolean
 }
 
@@ -296,7 +293,6 @@ export default function GenerationTasks() {
   const [creating, setCreating] = useState(false)
   const [createForm] = Form.useForm<CreateFormValues>()
   const createMode = Form.useWatch('mode', createForm) ?? 'open'
-  const batchConfig = useOpenGenerationBatchDefaults(createOpen && createMode === 'open')
 
   const loadRuns = useCallback(async () => {
     setLoading(true)
@@ -376,21 +372,19 @@ export default function GenerationTasks() {
       if (values.min_confidence !== undefined) policy.min_confidence = values.min_confidence
       if (values.dir_ids?.length) policy.dir_ids = values.dir_ids
     }
-    const batch =
-      values.mode === 'open'
-        ? openGenerationBatchOverride(values.generation_batch, batchConfig.defaults)
-        : undefined
     const payload: GenerationRunCreatePayload = {
       assets: [values.asset_id],
       mode: values.mode,
       ...(Object.keys(policy).length > 0 ? { policy } : {}),
-      ...(batch ? { generation_batch: batch } : {}),
-      ...(values.mode === 'open' ? { concurrency: values.concurrency ?? 4, web_memes_enabled: values.web_memes_enabled } : {}),
-      ...(values.mode === 'open' && values.web_memes_enabled
-        ? { web_memes_provider: values.web_memes_provider }
-        : {}),
-      ...(values.mode === 'open' && values.film_references_enabled
-        ? { film_references_enabled: true }
+      // open 模式只透出对外配置：热梗开关恒带，开启时 provider 隐式补 bocha
+      //（后端 _merge_policy 422 守卫「开启网络热梗搜索时请选择搜索引擎」）；
+      // 合批 generation_batch 与并发度缺省走服务端默认值，前端不再提交。
+      ...(values.mode === 'open'
+        ? {
+            web_memes_enabled: values.web_memes_enabled,
+            ...(values.web_memes_enabled ? { web_memes_provider: 'bocha' as const } : {}),
+            ...(values.film_references_enabled ? { film_references_enabled: true } : {}),
+          }
         : {}),
     }
     setCreating(true)
@@ -406,6 +400,18 @@ export default function GenerationTasks() {
       message.error(err instanceof Error ? err.message : '创建打标任务失败')
     } finally {
       setCreating(false)
+    }
+  }
+
+  /** 删除任务（终态可删）：run 目录连同磁盘产物一并移除；展开中的详情行同步收起。 */
+  async function handleDelete(runId: string) {
+    try {
+      await deleteGenerationRun(runId)
+      message.success(`已删除任务 ${runId}`)
+      if (expandedRunId === runId) setExpandedRunId(null)
+      setReloadTick((n) => n + 1)
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '删除失败')
     }
   }
 
@@ -503,6 +509,32 @@ export default function GenerationTasks() {
       render: (v: string | null | undefined) => (
         <span className="ui-num ui-nowrap">{formatTime(v ?? null)}</span>
       ),
+    },
+    {
+      title: '操作',
+      key: 'actions',
+      width: 76,
+      onHeaderCell: () => NOWRAP_CELL,
+      // 仅终态可删（running 先取消）；外层 span 拦截冒泡防误触发行展开（同闭环页款式）
+      render: (_, run) => {
+        const deletable = run.status !== 'running'
+        return (
+          <span onClick={(e) => e.stopPropagation()}>
+            <Popconfirm
+              title="删除该任务及其磁盘产物？"
+              description="磁盘目录一并移除，不可恢复"
+              okText="确定"
+              cancelText="取消"
+              disabled={!deletable}
+              onConfirm={() => void handleDelete(run.run_id)}
+            >
+              <Button danger size="small" type="text" disabled={!deletable}>
+                删除
+              </Button>
+            </Popconfirm>
+          </span>
+        )
+      },
     },
   ]
 
@@ -654,11 +686,24 @@ export default function GenerationTasks() {
                   placeholder="默认全库，选择目录时包含其子目录"
                 />
               </Form.Item>
-              {createMode === 'open' && <OpenGenerationBatchFields {...batchConfig} />}
               <div className="ui-form-grid">
                 {createMode === 'open' && (
-                  <Form.Item name="concurrency" label="模型请求并发度" initialValue={4}>
-                    <InputNumber aria-label="模型请求并发度" min={1} precision={0} style={{ width: '100%' }} />
+                  <Form.Item
+                    name="web_memes_enabled"
+                    label="开启网络热梗搜索"
+                    initialValue={false}
+                    getValueProps={(value: boolean | undefined) => ({ checked: value ?? false })}
+                  >
+                    <Switch aria-label="开启网络热梗搜索" />
+                  </Form.Item>
+                )}
+                {createMode === 'open' && (
+                  <Form.Item
+                    name="film_references_enabled"
+                    label="开启相似影片参考"
+                    getValueProps={(value: boolean | undefined) => ({ checked: value ?? false })}
+                  >
+                    <Switch aria-label="开启相似影片参考" />
                   </Form.Item>
                 )}
                 {createMode === 'closed' && (

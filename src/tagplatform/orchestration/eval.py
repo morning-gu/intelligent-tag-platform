@@ -186,9 +186,11 @@ class ClosedConfigDefaultsOut(BaseModel):
 class RunConfigOut(BaseModel):
     """run 起跑生效配置回读（meta.config 原样）：起跑一次定格的三分组
     生效值全集（覆盖 + 回落）；老 run / meta 缺失 / 截断 / config 非 dict
-    → None（读侧容错，不 500）。"""
+    → None（读侧容错，不 500）。input_modality 为 meta 顶层消融档位留痕
+    透出（起跑摘要补档位），老 run 无键 → None。"""
 
     config: dict | None
+    input_modality: str | None = None
 
 
 class RunStateOut(BaseModel):
@@ -1003,18 +1005,24 @@ def get_closed_config_defaults(service) -> ClosedConfigDefaultsOut:
 
 def get_run_config(settings: Settings, run_id: str) -> RunConfigOut:
     """run 起跑生效配置回读（closed-run-config Task 5）：meta.json 的
-    `config` 键原样透出（起跑一次定格的三分组生效值全集）。
+    `config` 键原样透出（起跑一次定格的三分组生效值全集），顶层
+    `input_modality` 消融档位一并透出（起跑摘要补档位）。
 
     读侧容错（同 report/movies 口径，不 500）：`_run_dir` 守卫（路径
     越界 → 404）→ `_read_json_object`（meta 缺失/截断/非 dict → None）→
-    `config` 键为 dict 才透出，否则 None（老 run 无此键是常态而非异常）。"""
+    `config` 键为 dict 才透出，否则 None（老 run 无此键是常态而非异常）；
+    `input_modality` 为 str 才透出，老 run 无键 → None。"""
     run_dir = _run_dir(settings, run_id)
     if run_dir is None:
         raise HTTPException(status_code=404,
                             detail=f"评测 run 不存在：{run_id!r}")
     meta = _read_json_object(run_dir / "meta.json")
     config = meta.get("config") if meta is not None else None
-    return RunConfigOut(config=config if isinstance(config, dict) else None)
+    input_modality = meta.get("input_modality") if meta is not None else None
+    return RunConfigOut(
+        config=config if isinstance(config, dict) else None,
+        input_modality=(input_modality
+                        if isinstance(input_modality, str) else None))
 
 
 # ---------------------------------------------------------------- 开放评测用例（open-eval Task 6）

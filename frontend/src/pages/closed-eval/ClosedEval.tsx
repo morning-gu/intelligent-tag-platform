@@ -12,7 +12,8 @@
 //   该缺省（未触碰显示=有效缺省，纯显示层——载荷语义不变）；提交载荷
 //   剔除未填项（0/false 显式值保留），空组不进载荷。
 // - 进行中卡片与报告卡片各挂一节 run 起跑生效配置摘要（RunConfigSummary
-//   自取数，meta 起跑即写盘；旧 run 未留痕/失败 → 「暂无」静默降级）。
+//   自取数，antd Collapse 默认收起、header 带输入档位 Tag；meta 起跑即写
+//   盘；旧 run 未留痕/失败 → 「暂无」静默降级）。
 // - 多进行中 run（eval-concurrent-runs 2026-12-14）：并发准入由后端全形态
 //   合计 cap 把关（409 detail 经既有错误提示透出，前端起跑不再禁用/互斥
 //   提示）；多 run 共用一个轮询定时器（activeRunIdsRef 集合 + 单 tick 逐
@@ -74,6 +75,7 @@ import ClosedEvalReportView from '../../components/ClosedEvalReport'
 import ClosedEvalMovieTable from '../../components/ClosedEvalMovieTable'
 import RunConfigSummary from '../../components/RunConfigSummary'
 import { FolderIcon } from '../../components/ui/Icons'
+import { inputModalityText } from '../../shared/labels'
 
 const POLL_INTERVAL_MS = 2000
 
@@ -274,16 +276,6 @@ function WeightTripleItem({
   )
 }
 
-const MODALITY_LABELS: Record<string, string> = {
-  plot: '剧情',
-  plot_dialogue: '剧情+台词',
-  plot_dialogue_frame: '剧情+台词+关键帧',
-}
-
-function modalityText(v: string | null | undefined): string {
-  return v == null || !(v in MODALITY_LABELS) ? '暂无' : MODALITY_LABELS[v]
-}
-
 function fmtMetric(v: number): string {
   return String(Number(v.toFixed(4)))
 }
@@ -339,7 +331,7 @@ const columns: NonNullable<TableProps<RunSummary>['columns']> = [
     dataIndex: 'input_modality',
     onHeaderCell: () => NOWRAP_CELL,
     onCell: () => NOWRAP_CELL,
-    render: modalityText,
+    render: inputModalityText,
   },
   {
     title: '状态',
