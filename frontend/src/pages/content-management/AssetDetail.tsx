@@ -92,13 +92,14 @@ export default function AssetDetail() {
   const durationMs =
     content.asset.duration_ms ?? scenes.reduce((m, s) => Math.max(m, s.end_ms ?? 0), 0)
   const activeScene = scenes.find((s) => s.scene_id === selectedSceneId) ?? null
+  const visibleCharacters = content.content.characters.filter((character) => character.name)
 
   const characterColumns: TableProps<DatasetCharacter>['columns'] = [
     {
       title: '角色',
       dataIndex: 'name',
       width: 160,
-      render: (v: string) => <Typography.Text strong>{v}</Typography.Text>,
+      render: (v: string | null) => <Typography.Text strong>{v}</Typography.Text>,
     },
     {
       title: '别名',
@@ -194,17 +195,17 @@ export default function AssetDetail() {
         />
       ),
     },
-    ...(content.content.characters.length > 0
+    ...(visibleCharacters.length > 0
       ? [
           {
             key: 'characters',
-            label: `角色清单（${content.content.characters.length}）`,
+            label: `角色清单（${visibleCharacters.length}）`,
             children: (
               <Table<DatasetCharacter>
                 rowKey="character_id"
                 size="small"
                 columns={characterColumns}
-                dataSource={content.content.characters}
+                dataSource={visibleCharacters}
                 pagination={false}
               />
             ),

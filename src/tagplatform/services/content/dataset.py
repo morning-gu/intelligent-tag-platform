@@ -41,7 +41,8 @@ class AssetSummary:
     """资产摘要行：目录名（asset_id）、显示标题及基本统计（时长/角色数/场景数）。
 
     `list_asset_summaries` 的产物与缓存载荷——列表页/生成弹窗的资产
-    清单只需要这些摘要字段，无需整份 ContentJSON。
+    清单只需要这些摘要字段，无需整份 ContentJSON。角色数按可展示的
+    非空角色名统计（上游 name=null 的角色不进入前端角色表）。
     """
 
     asset_id: str
@@ -179,11 +180,12 @@ class DatasetReader:
             if duration_ms is None and scenes:
                 max_end = max((s.time_range.end_ms for s in scenes), default=0)
                 duration_ms = max_end if max_end > 0 else None
+            named_characters = sum(1 for ch in content.content.characters if ch.name)
             summaries.append(AssetSummary(
                 asset_id=path.parent.name,
                 title=title,
                 duration_ms=duration_ms,
-                character_count=len(content.content.characters),
+                character_count=named_characters,
                 scene_count=len(scenes),
             ))
         return summaries
