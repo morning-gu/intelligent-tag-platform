@@ -115,14 +115,13 @@ class ClosedConfidenceConfigRequest(BaseModel, extra="forbid"):
 
 
 class ClosedScorerConfigRequest(BaseModel, extra="forbid"):
-    """scorer 双臂段 per-run 覆盖（closed-scorer phase1/2，2026-12-15）：
-    v5 多腿平契约臂只经本组开启（生产链恒 legacy，无 settings 字段）。
-    `scorer` 词表 Literal 在此把关——producer 分发把非 "v5" 值一律按
-    legacy 走，API 边界是拼写错的唯一防线；`scorer_evi_weights` 串
-    （desc/dialogue/visual）同 sf/evi 在编排层经 resolve_eval_config
-    校验（400 带字段名）。"""
+    """scorer 组 per-run 覆盖（closed-scorer phase1/2，2026-12-15；Phase 5
+    2026-12-16 起臂选择键退役）：v5 多腿平契约路径恒走（生产链与评测同
+    路径，无臂可选）。本组仅余两键——`relevance_batch`、
+    `scorer_evi_weights` 串（desc/dialogue/visual）同 sf/evi 在编排层经
+    resolve_eval_config 校验（400 带字段名）；旧客户端发 `scorer` 键 →
+    本模型 extra="forbid" 422（含 "v5" 等曾合法值——臂选择不再受理）。"""
 
-    scorer: Literal["legacy", "v5"] | None = None
     relevance_batch: int | None = Field(default=None, ge=1)
     scorer_evi_weights: str | None = None
 
@@ -148,7 +147,8 @@ class StartRunRequest(BaseModel):
     不报错）。per-run 起跑配置（closed-run-config 2026-12）：recall/
     ranking/confidence 三分组可选覆盖（组内 extra=forbid，全字段
     None=未覆盖）；scorer 第四组（closed-scorer phase1/2，2026-12-15）
-    开 v5 多腿平契约臂（缺省 legacy）。"""
+    仅余 relevance_batch / scorer_evi_weights 两键（Phase 5 起臂选择键
+    退役——v5 恒走）。"""
 
     dataset: str | None = None
     movies: MovieSelection
@@ -313,8 +313,8 @@ def get_closed_config_defaults(
     _admin: AuthUser = Depends(require_admin),
     service=Depends(get_closed_eval),
 ) -> ClosedConfigDefaultsOut:
-    """评测起跑配置缺省值（closed-run-config 2026-12）：18 键 flat（键名
-    同起跑请求字段，含 scorer 组三键），与实际起跑解析同源
+    """评测起跑配置缺省值（closed-run-config 2026-12）：17 键 flat（键名
+    同起跑请求字段，含 scorer 组两键），与实际起跑解析同源
     （resolve_eval_config），展示值与生效值不漂移。"""
     return eval_orch.get_closed_config_defaults(service)
 

@@ -1,23 +1,19 @@
 """Prompt 模板契约与只读注册表测试。
 
 覆盖：
-- capabilities/prompts 本地模板常量：未知 mode 抛 ValueError，必需占位符齐备，
-  format 占位符严格遵守白名单；
+- capabilities/prompts 本地模板设施：未知 mode 抛 ValueError（Phase 5
+  Task 3 起 MODES 空置——closed 转自拼，无外部模板 mode）；
 - prompt registry 完备性守门：registry 各组条目与对应常量模块公开 str 常量一致，
   closed 组组装说明（含置信度三环节携带资产标注）按特征串对齐 services/generation
-  实际组装行为的守门；
+  实际组装行为的守门（v5 口径，Phase 5 Task 3 重写）；
 - GET /api/v1/prompts 与 GET /api/v1/prompts/registry 端点契约、mode 过滤与权限。
 """
-
-import string
 
 import pytest
 
 from tests.users_fixture import become_reviewer
 
 from tagplatform.capabilities.prompts import (
-    ALLOWED_FIELDS,
-    REQUIRED_PLACEHOLDERS,
     get_prompt,
     open_generation as generation_prompts,
     open_review as open_review_prompts,
@@ -45,21 +41,24 @@ def _public_str_constants(module) -> set[str]:
 
 
 def test_get_prompt_unknown_mode_raises_value_error():
-    """未知 mode 显式失败（ValueError），不静默回退。"""
+    """未知 mode 显式失败（ValueError），不静默回退——mode 枚举空置
+    （closed 转自拼）后一切 mode 都是未知 mode。"""
     with pytest.raises(ValueError):
         get_prompt("nope")
+    with pytest.raises(ValueError):
+        get_prompt("closed")  # closed 已无外部模板 mode
 
 
-@pytest.mark.parametrize("mode", ["closed"])
-def test_template_constant_placeholders_and_syntax(mode):
-    """模板含必需占位符，且 format 解析出的字段严格限于白名单。"""
-    text = get_prompt(mode)
-    assert text.strip() == text and text
-    for placeholder in REQUIRED_PLACEHOLDERS[mode]:
-        assert placeholder in text
-    fields = [field for _, field, _, _ in string.Formatter().parse(text)]
-    for field in fields:
-        assert field is None or field in ALLOWED_FIELDS, field
+def test_prompts_mode_cleared_after_closed_self_assembly():
+    """Phase 5 Task 3：closed 转 v5 自拼（builds_prompt=True）后 prompts
+    包无外部模板 mode——MODES / REQUIRED_PLACEHOLDERS / 读取表同步空置
+    （GET /api/v1/prompts 返回空列表的根因钉）。"""
+    from tagplatform.capabilities import prompts as prompts_pkg
+
+    assert prompts_pkg.MODES == ()
+    assert prompts_pkg.REQUIRED_PLACEHOLDERS == {}
+    assert prompts_pkg._MODE_TEMPLATES == {}
+    assert "CLOSED_TEMPLATE_TEXT" not in dir(prompts_pkg)
 
 
 def test_registry_covers_all_central_constants():
@@ -96,41 +95,42 @@ def test_registry_endpoint_contract(client):
 
 
 def test_prompts_endpoint_contract_filter_and_non_admin_read(client):
-    """GET /api/v1/prompts：只读结构、mode 精确过滤，reviewer 登录可读。"""
+    """GET /api/v1/prompts：closed 转自拼（builds_prompt=True）后无外部
+    模板 mode——清单恒空（mode 过滤照常精确匹配，返回空列表），reviewer
+    登录可读。"""
     resp = client.get("/api/v1/prompts")
     assert resp.status_code == 200
-    rows = resp.json()
-    assert [r["mode"] for r in rows] == ["closed"]
-    assert set(rows[0].keys()) == {
-        "mode", "template_text", "allowed_fields", "required_placeholders",
-    }
-    assert rows[0]["template_text"] == get_prompt("closed")
-
-    assert [r["mode"] for r in client.get("/api/v1/prompts", params={"mode": "closed"}).json()] == ["closed"]
+    assert resp.json() == []
+    assert client.get("/api/v1/prompts", params={"mode": "closed"}).json() == []
     assert client.get("/api/v1/prompts", params={"mode": "hybrid"}).json() == []
 
     become_reviewer(client)
     reviewer_resp = client.get("/api/v1/prompts")
     assert reviewer_resp.status_code == 200
-    assert [r["mode"] for r in reviewer_resp.json()] == ["closed"]
+    assert reviewer_resp.json() == []
 
 
 def test_registry_closed_assembly_notes(client):
     """组装说明常量（置信度配套展示）：closed 组 5 条说明逐一按特征串
-    钉死——说明文案与 services/generation 的实际组装行为对齐的守门。"""
+    钉死——说明文案与 services/generation 的实际组装行为对齐的守门
+    （v5 口径，Phase 5 Task 3 重写：五槽自拼 / 证据腿重评 / v5 词表
+    Cmod 占位）。"""
     groups = {g["module"]: g for g in client.get("/api/v1/prompts/registry").json()}
     items = {i["name"]: i["text"] for i in groups["closed"]["items"]}
+    # v5 组装：五槽模板 + input 槽（原始资产插入位置）+ 候选块 + 关键帧
     assert "原始资产插入位置" in items["CLOSED_ASSEMBLY_NOTE"]
-    assert "{content}" in items["CLOSED_ASSEMBLY_NOTE"]              # 插入位置标记
+    assert "SCORER_TEMPLATE_TEXT" in items["CLOSED_ASSEMBLY_NOTE"]
+    assert "render_multi_dir_candidate_block" in items["CLOSED_ASSEMBLY_NOTE"]
+    assert "relevance_material" in items["CLOSED_ASSEMBLY_NOTE"]
     assert "关键帧" in items["CLOSED_ASSEMBLY_NOTE"]
-    # 置信度三环节携带资产总标注：Ccons/Cver 带资产 + 帧、Cmod 纯本地
+    # 置信度三环节携带资产总标注：Ccons 证据腿重评、Cver 自拼、Cmod 纯本地
     assert "携带资产" in items["CLOSED_CONFIDENCE_ASSETS_NOTE"]
-    assert "{content}" in items["CLOSED_CONFIDENCE_ASSETS_NOTE"]     # 插入位置标记
     assert "关键帧" in items["CLOSED_CONFIDENCE_ASSETS_NOTE"]
-    assert "spec.prompt_text" in items["CLOSED_CONFIDENCE_ASSETS_NOTE"]
     assert "_render_content_text" in items["CLOSED_CONFIDENCE_ASSETS_NOTE"]
     assert "不调用 LLM" in items["CLOSED_CONFIDENCE_ASSETS_NOTE"]
-    assert "spec.prompt_text" in items["CLOSED_CONFIDENCE_CCONS_NOTE"]
+    # Ccons：v5 证据腿重评（desc/dialogue(/visual) 各 2 轮 + fuse_sevi）
+    assert "证据腿" in items["CLOSED_CONFIDENCE_CCONS_NOTE"]
+    assert "fuse_sevi" in items["CLOSED_CONFIDENCE_CCONS_NOTE"]
     assert "重复调用 2 次" in items["CLOSED_CONFIDENCE_CCONS_NOTE"]
     assert "CLOSED_VERIFICATION_PROMPT" in items["CLOSED_CONFIDENCE_CVER_NOTE"]
     assert "_render_content_text" in items["CLOSED_CONFIDENCE_CVER_NOTE"]

@@ -2003,10 +2003,12 @@ def test_websearch_admin_403(client):
 # ---------------------------------------------------------------- per-run 起跑配置（closed-run-config Task 5）
 #
 # POST /runs 分组覆盖（recall/ranking/confidence/scorer，键集 = run_config 的
-# partial 契约 18 键，组内 extra=forbid）+ GET config-defaults（评测缺省
-# 值 18 键 flat）+ GET runs/{id}/config（meta.config 生效值留痕回读，
-# 读侧容错同 report 口径）。scorer 第四组（closed-scorer phase1/2
-# Task 9）与 prompt_version 留痕（v7：2026-12-16 三句药方后）在本节。
+# partial 契约 17 键，组内 extra=forbid——scorer 组 Phase 5 起仅余
+# relevance_batch/scorer_evi_weights 两键，臂选择键发任何值 422）+
+# GET config-defaults（评测缺省值 17 键 flat）+ GET runs/{id}/config
+# （meta.config 生效值留痕回读，读侧容错同 report 口径——scorer 组臂值
+# 恒 "v5" 常量留痕）。prompt_version 留痕（v7：2026-12-16 三句药方后）
+# 在本节。
 
 
 def test_start_run_with_config_groups(client):
@@ -2030,21 +2032,20 @@ def test_start_run_with_config_groups(client):
     # 回落值同样留痕（权重最短十进制表示："0.45,0.3,0.25" 款式）
     assert config["ranking"]["gate_threshold"] == 0.75
     assert config["confidence"]["weights"] == "0.45,0.3,0.25"
-    # scorer 组缺省形态（评测缺省 legacy / 25 / 0.5,0.5,0.0）
+    # scorer 组缺省形态（Phase 5 恒 v5 常量留痕 / 25 / 0.5,0.5,0.0）
     assert config["scorer"] == {
-        "scorer": "legacy", "relevance_batch": 25,
+        "scorer": "v5", "relevance_batch": 25,
         "evi_weights": "0.5,0.5,0.0"}
 
 
-def test_start_with_scorer_v5_meta_version_7(client):
-    """POST /runs 带 scorer={"scorer": "v5"}（closed-scorer phase1/2
-    Task 9）→ mock llm 跑通：meta.prompt.version == 7（多腿平契约模板
-    顺延 6；全量档同时是 6-vs-4 的对照——不带组时版本 4）；meta.config
-    .scorer.scorer == "v5"（四组生效值留痕，GET runs/{id}/config 同源
-    回读）。plot_dialogue（无帧档）+ v5 → 仍 6——v5 优先于无帧两栏的
-    5 规则（v5 模板自带档位裁剪）。"""
+def test_start_without_scorer_key_meta_version_7(client):
+    """POST /runs 不带 scorer 组（Phase 5 起臂选择键退役——请求侧已无
+    该键，v5 恒走）→ mock llm 跑通：meta.prompt.version == 7（producer
+    单臂 v7，2026-12-16 Phase 5）；meta.config.scorer.scorer == "v5"
+    （四组生效值留痕恒常量，GET runs/{id}/config 同源回读）。
+    plot_dialogue（无帧档）同 7——v5 腿自带档位裁剪。"""
     _seed_dataset_and_library(client)
-    r = _start_run(client, scorer={"scorer": "v5"})
+    r = _start_run(client)
     assert r.status_code == 200, r.text
     run_id = r.json()["run_id"]
     assert _await_terminal(client, run_id)["status"] == "succeeded"
@@ -2056,9 +2057,8 @@ def test_start_with_scorer_v5_meta_version_7(client):
     config = client.get(f"{_BASE}/runs/{run_id}/config").json()["config"]
     assert config["scorer"]["scorer"] == "v5"
 
-    # v5 优先于无帧 5：plot_dialogue 档 + v5 → 6（非 5）
-    r2 = _start_run(client, scorer={"scorer": "v5"},
-                    input_modality="plot_dialogue")
+    # 单臂下档位不再改版本：plot_dialogue 档 → 仍 7
+    r2 = _start_run(client, input_modality="plot_dialogue")
     assert r2.status_code == 200, r2.text
     run_id2 = r2.json()["run_id"]
     assert _await_terminal(client, run_id2)["status"] == "succeeded"
@@ -2068,21 +2068,22 @@ def test_start_with_scorer_v5_meta_version_7(client):
     assert meta2["prompt"] == {"mode": "closed", "version": 7}
 
 
-def test_start_rejects_bad_scorer_value(client):
-    """scorer 词表门（Task 8 复审标记）：producer 分发把非 "v5" 值一律按
-    legacy 走——API 边界的 Literal 是拼写错的唯一防线，bogus 值 422
-    （pydantic 形状校验先于语义 400 / busy）。"""
+@pytest.mark.parametrize("arm", ["v5", "legacy", "bogus"])
+def test_start_rejects_any_scorer_key(client, arm):
+    """已退役键的 API 行为（Review Focus 4 / Phase 5）：请求带 `scorer`
+    键 → 422——组模型 extra="forbid" 且字段已删，含曾合法的 "v5"/
+    "legacy" 与拼错的 "bogus" 一律拒（形状校验先于语义 400 / busy）。"""
     _seed_dataset_and_library(client)
-    r = _start_run(client, scorer={"scorer": "bogus"})
+    r = _start_run(client, scorer={"scorer": arm})
     assert r.status_code == 422, r.text
     assert "scorer" in r.text
 
 
-def test_legacy_default_meta_version_4(client):
-    """不带 scorer 组起跑（closed-scorer Task 9）→ meta.prompt.version
-    沿用 4（评测缺省 legacy 臂，producer 协议声明原值）；无帧档 5 规则
-    不回归——plot 档（无 scorer 组）仍 5（既有消融测试另测，此处一并
-    钉住三档优先序的 legacy 侧）。"""
+def test_default_meta_version_7(client):
+    """不带 scorer 组起跑 → meta.prompt.version == 7（producer 单臂 v7，
+    2026-12-16 Phase 5——臂选择键已退役，v5 恒走，meta.config.scorer.
+    scorer 恒留痕常量 "v5"）；plot 档（无帧）同 7——无帧档不再是独立
+    模板版本（v5 腿自带档位裁剪）。"""
     _seed_dataset_and_library(client)
     r = _start_run(client)
     assert r.status_code == 200, r.text
@@ -2091,8 +2092,8 @@ def test_legacy_default_meta_version_4(client):
     _await_file(client, run_id, "meta.json")
     out = Path(client.app.state.settings.eval_output_root)
     meta = json.loads((out / run_id / "meta.json").read_text(encoding="utf-8"))
-    assert meta["prompt"] == {"mode": "closed", "version": 4}
-    assert meta["config"]["scorer"]["scorer"] == "legacy"
+    assert meta["prompt"] == {"mode": "closed", "version": 7}
+    assert meta["config"]["scorer"]["scorer"] == "v5"
 
     r2 = _start_run(client, input_modality="plot")
     assert r2.status_code == 200, r2.text
@@ -2101,7 +2102,7 @@ def test_legacy_default_meta_version_4(client):
     _await_file(client, run_id2, "meta.json")
     meta2 = json.loads(
         (out / run_id2 / "meta.json").read_text(encoding="utf-8"))
-    assert meta2["prompt"] == {"mode": "closed", "version": 5}
+    assert meta2["prompt"] == {"mode": "closed", "version": 7}
 
 
 @pytest.mark.parametrize("sf_weights", [
@@ -2132,11 +2133,11 @@ def test_start_run_rejects_unknown_config_field(client):
 
 
 def test_config_defaults_endpoint(client):
-    """GET config-defaults → 18 键 flat（键名同请求字段）；enabled=False
-    （D1 评测缺省，不回落 settings 开关）；四组权重为归一化最短十进制串
-    （sf 常量缺省 "0.2,0.5,0.3" 款式；evi、confidence 回落 settings
-    缺省；scorer_evi 评测缺省——见下方 scorer 组句）；scorer 组
-    （closed-scorer phase1/2）评测缺省 legacy / 25 /
+    """GET config-defaults → 17 键 flat（键名同请求字段；scorer 组仅两键
+    ——臂选择键 Phase 5 已退役，v5 恒走）；enabled=False（D1 评测缺省，
+    不回落 settings 开关）；四组权重为归一化最短十进制串（sf 常量缺省
+    "0.2,0.5,0.3" 款式；evi、confidence 回落 settings 缺省；scorer_evi
+    评测缺省——见下方 scorer 组句）；scorer 组评测缺省 25 /
     "0.5,0.5,0.0"（视觉腿默认关）。"""
     _seed_dataset_and_library(client)
     r = client.get(f"{_BASE}/config-defaults")
@@ -2147,7 +2148,7 @@ def test_config_defaults_endpoint(client):
         "batch_size", "frame_budget", "generate_recall", "max_tags",
         "selection_threshold", "sf_weights", "gate_threshold",
         "evi_weights", "enabled", "weights", "variance_tolerance",
-        "fusion_j", "scorer", "relevance_batch", "scorer_evi_weights"}
+        "fusion_j", "relevance_batch", "scorer_evi_weights"}
     assert body["enabled"] is False
     assert body["sf_weights"] == "0.2,0.5,0.3"
     assert body["evi_weights"] == "0.3,0.3,0.4"
@@ -2155,7 +2156,6 @@ def test_config_defaults_endpoint(client):
     assert body["max_tags"] == 10
     assert body["gate_threshold"] == 0.75
     # scorer 组缺省展示（与起跑解析同源 resolve_eval_config）
-    assert body["scorer"] == "legacy"
     assert body["relevance_batch"] == 25
     assert body["scorer_evi_weights"] == "0.5,0.5,0.0"
 

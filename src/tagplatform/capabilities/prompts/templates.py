@@ -1,179 +1,18 @@
 """Prompt 模板文案常量：本地化的唯一权威源（git 即版本机制）。
 
-初始值 = models.py（四层重构 Task 3 时点）`_PROMPT_V1_CLOSED_TEXT`/
-`_PROMPT_V1_OPEN_TEXT` 的逐字复制——0016 迁移播种的就是该常量，线上库
-closed/open v1 激活行文案与此逐字一致（test_prompts_local 以迁移文件的
-冻结字面量为基准做逐字比对）。改文案 = 改常量 + 全量回归 + commit，
-git 历史即版本史。
+closed 生成模板（CLOSED_TEMPLATE_TEXT / CLOSED_TEMPLATE_NO_FRAME_TEXT
+与双 retry hint）已随 Phase 5 legacy 臂退役删除（2026-12-16）——closed
+生产器 builds_prompt=True，v5 评分腿在 services/generation/closed/
+scorer.py 内经 SCORER_TEMPLATE_TEXT 五槽自拼 prompt，本模块现余
+SCORER_* 模板族、CLOSED_VERIFICATION_PROMPT 与组装说明常量。改文案 =
+改常量 + 全量回归 + commit，git 历史即版本史。
 
-模板文本不得出现字面花括号——render_prompt 是 str.format，字面花括号
-（JSON 示例等）请双写 {{ }} 转义（test_prompts_local 有无残留花括号断言）。
+SCORER_* 模板文本不得出现字面花括号——format 渲染是 str.format 语义，
+字面花括号（JSON 示例等）请双写 {{ }} 转义（SCORER_FORMAT_SCENE_REF
+与 SCORER_RETRY_HINT 的拼接例外见各常量注释）。
 分层红线：本模块不得 import fastapi / sqlalchemy（无 DB 依赖是本地化的
 全部意义）。
 """
-
-# closed v2：候选标签不再经 {candidates} 占位符注入（ClosedTagProducer
-# 按目录分组、以「## 候选标签」文本块插入在渲染后正文的「## 影视内容」
-# 节之前，块内逐行给出目录头与每个标签的 tag_id/名称/描述/别名，非
-# JSON）。模板只保留 {content} 占位符，新增「评估流程」与输出前自查。
-# v8（2026-12 多模态融合）：evidence 改为 content/scene/frame 三模态嵌套
-# 结构，文案用缩进 bullet 描述。
-# v4（2026-12-13 输出契约 v4，spec docs/superpowers/specs/
-# 2026-12-13-closed-v4-contract-design.md）：strengths 拍平（applicability
-# 对象化 + 三模态节收进 strengths）+ evidences 场景键 map（每模态至多
-# 3 键）；内嵌双标签完整示例（演示 }}, {{ 元素边界）与空选择二选一
-# 排他表述——型 1 边界滑倒/型 2 尾随第二个 tags 键的 prompt 解药。
-CLOSED_TEMPLATE_TEXT = "\n".join([
-    "你是影视内容标签专家。下面先给出本批候选标签清单（来自同一目录，",
-    "每个标签给出 tag_id、标签名称、标签描述与标签别名），随后是影视",
-    "内容的结构化描述；请逐个判断候选标签是否适用于该内容。",
-    "",
-    "## 影视内容",
-    "{content}",
-    "",
-    "## 评估流程",
-    "对每个候选标签依次执行：",
-    "1. 读标签名称、标签描述与标签别名，理解标签的确切内涵与使用条件；",
-    "2. 分别从摘要（content 模态）、场景描述（scene 模态）、关键帧图片",
-    "   （frame 模态）检索支持或反驳该标签的证据；",
-    "3. 先定 applicability（1–5）并写一句理由，再逐模态独立评定 score",
-    "   （1–5），以场景为键摘录证据；",
-    "4. 仅输出适用的标签，不适用则跳过。",
-    "",
-    "## 任务与输出格式",
-    "Applicability 与各模态 score 是独立维度，必须分别评分，不能互相",
-    "替代。每个选中标签输出以下字段：",
-    "- tag_id（必须与候选标签清单中的 tag_id 完全一致，不得编造）；",
-    "- applicability：对象 {{\"score\": 整数, \"reason\": 字符串}}。score 为",
-    "  1–5（1=完全不适用；2=存在弱关联；3=部分符合但非主要特征；",
-    "  4=高度符合且具有明显内容特征；5=完全符合且是作品核心特征），",
-    "  reason 为一句话打分理由（非空）。",
-    "- strengths：对象，必含 content、scene、frame 三个模态节，每节为",
-    "  {{\"score\": 整数, \"evidences\": 对象}}。score 为 1–5 整数；",
-    "  evidences 以场景为键：键必须是正文中已有的 scene_id，值为该模态",
-    "  下此场景的证据摘要（每模态至多 3 个键，选最有力的；无证据时",
-    "  evidences 为空对象 {{}}）。",
-    "",
-    "输出示例（两个标签——注意元素之间用 }}, {{ 分隔、整个输出止于",
-    "一个 tags 数组）：",
-    "{{\"tags\": [",
-    "  {{\"tag_id\": \"101\", \"applicability\": {{\"score\": 4, \"reason\": \"高度符合：核心特征贯穿全片\"}},",
-    "   \"strengths\": {{",
-    "     \"content\": {{\"score\": 4, \"evidences\": {{\"scene_001\": \"摘要中的证据摘要\"}}}},",
-    "     \"scene\":   {{\"score\": 3, \"evidences\": {{}}}},",
-    "     \"frame\":   {{\"score\": 4, \"evidences\": {{\"scene_002\": \"关键帧画面的证据摘要\"}}}}",
-    "   }}}},",
-    "  {{\"tag_id\": \"102\", \"applicability\": {{\"score\": 5, \"reason\": \"完全符合：作品核心特征\"}},",
-    "   \"strengths\": {{",
-    "     \"content\": {{\"score\": 5, \"evidences\": {{\"scene_001\": \"摘要中的证据摘要\"}}}},",
-    "     \"scene\":   {{\"score\": 5, \"evidences\": {{\"scene_003\": \"场景描述的证据摘要\"}}}},",
-    "     \"frame\":   {{\"score\": 4, \"evidences\": {{}}}}",
-    "   }}}}",
-    "]}}",
-    "",
-    "输出前自查：是否以恰含 \"tags\" 键的 JSON 对象输出；每个标签是否为",
-    "独立对象（元素之间 }}, {{ 分隔，同一对象内不重复键）；evidences 的",
-    "键是否都来自正文已有场景。",
-    "二选一：tags 为非空数组，或恰为 {{\"tags\": []}}（本批全部不适用）——",
-    "不要在输出末尾追加第二个 tags 键。只输出 JSON，不要解释文字或",
-    "Markdown 代码块。未选中的标签不要输出。",
-])
-
-# closed 两栏版（v4，消融实验 2027-01）：无帧档（plot / plot_dialogue）的
-# 生成契约——与 CLOSED_TEMPLATE_TEXT（v4 strengths 拍平）同输出形态，
-# 差异仅两处：评估流程与 strengths 模态节去掉 frame（关键帧图片不随
-# 消息发送，无帧可判），模态节从三个改两个。{content} 占位符与
-# 「## 影视内容」节头保留（tag_block 拼接锚定 + MockLLM 场景行解析）。
-# 文案互斥锚（MockLLM._closed_output 据此判别档位）：两栏模板必含
-# 「两个模态节」且不含「三个模态节」——改文案须保这两条不变。
-CLOSED_TEMPLATE_NO_FRAME_TEXT = "\n".join([
-    "你是影视内容标签专家。下面先给出本批候选标签清单（来自同一目录，",
-    "每个标签给出 tag_id、标签名称、标签描述与标签别名），随后是影视",
-    "内容的结构化描述；请逐个判断候选标签是否适用于该内容。",
-    "",
-    "## 影视内容",
-    "{content}",
-    "",
-    "## 评估流程",
-    "对每个候选标签依次执行：",
-    "1. 读标签名称、标签描述与标签别名，理解标签的确切内涵与使用条件；",
-    "2. 分别从摘要（content 模态）与场景描述（scene 模态）检索支持或",
-    "   反驳该标签的证据；",
-    "3. 先定 applicability（1–5）并写一句理由，再逐模态独立评定 score",
-    "   （1–5），以场景为键摘录证据；",
-    "4. 仅输出适用的标签，不适用则跳过。",
-    "",
-    "## 任务与输出格式",
-    "Applicability 与各模态 score 是独立维度，必须分别评分，不能互相",
-    "替代。每个选中标签输出以下字段：",
-    "- tag_id（必须与候选标签清单中的 tag_id 完全一致，不得编造）；",
-    "- applicability：对象 {{\"score\": 整数, \"reason\": 字符串}}。score 为",
-    "  1–5（1=完全不适用；2=存在弱关联；3=部分符合但非主要特征；",
-    "  4=高度符合且具有明显内容特征；5=完全符合且是作品核心特征），",
-    "  reason 为一句话打分理由（非空）。",
-    "- strengths：对象，必含 content、scene 两个模态节，每节为",
-    "  {{\"score\": 整数, \"evidences\": 对象}}。score 为 1–5 整数；",
-    "  evidences 以场景为键：键必须是正文中已有的 scene_id，值为该模态",
-    "  下此场景的证据摘要（每模态至多 3 个键，选最有力的；无证据时",
-    "  evidences 为空对象 {{}}）。",
-    "",
-    "输出示例（两个标签——注意元素之间用 }}, {{ 分隔、整个输出止于",
-    "一个 tags 数组）：",
-    "{{\"tags\": [",
-    "  {{\"tag_id\": \"101\", \"applicability\": {{\"score\": 4, \"reason\": \"高度符合：核心特征贯穿全片\"}},",
-    "   \"strengths\": {{",
-    "     \"content\": {{\"score\": 4, \"evidences\": {{\"scene_001\": \"摘要中的证据摘要\"}}}},",
-    "     \"scene\":   {{\"score\": 3, \"evidences\": {{}}}}",
-    "   }}}},",
-    "  {{\"tag_id\": \"102\", \"applicability\": {{\"score\": 5, \"reason\": \"完全符合：作品核心特征\"}},",
-    "   \"strengths\": {{",
-    "     \"content\": {{\"score\": 5, \"evidences\": {{\"scene_001\": \"摘要中的证据摘要\"}}}},",
-    "     \"scene\":   {{\"score\": 5, \"evidences\": {{\"scene_003\": \"场景描述的证据摘要\"}}}}",
-    "   }}}}",
-    "]}}",
-    "",
-    "输出前自查：是否以恰含 \"tags\" 键的 JSON 对象输出；每个标签是否为",
-    "独立对象（元素之间 }}, {{ 分隔，同一对象内不重复键）；evidences 的",
-    "键是否都来自正文已有场景。",
-    "二选一：tags 为非空数组，或恰为 {{\"tags\": []}}（本批全部不适用）——",
-    "不要在输出末尾追加第二个 tags 键。只输出 JSON，不要解释文字或",
-    "Markdown 代码块。未选中的标签不要输出。",
-])
-
-# closed 模式解析重试的格式纠正提示（2026-11-22 文案集中：逐字搬自
-# closed/producer.py 的 _RETRY_HINT，重调本组一次）。解析端是
-# closed/parse.parse_closed_output——重试描述的输出形状与解析契约
-# 两侧必须同改。v3（2026-12-12）：契约键控化——恰含 "tags" 键的对象
-# 形态（与 response_format=json_object 的强制对象输出对齐）。
-# v4（2026-12-13）：键名同步 v4 契约（strengths 拍平 + evidences 场景
-# map）+ 空选择二选一排他句；v3.1 独立元素句保留。本常量经 producer
-# 原文拼接（不经 render_prompt 渲染），字面单花括号合法。
-CLOSED_RETRY_HINT = (
-    "\n\n上一次输出不符合契约：顶层必须输出恰含 \"tags\" 键的 JSON 对象"
-    ' {"tags": [...]}；每个标签是 tags 数组的一个独立元素（元素之间用 '
-    '}, { 分隔，同一对象内不得重复 tag_id/applicability/strengths 键，'
-    '也不要在末尾追加第二个 tags 键）。每个元素含：tag_id（字符串，与'
-    "候选清单一致）；applicability 对象 {\"score\": 1–5 整数, \"reason\": "
-    "非空一句话理由}；strengths 对象，必含 content、scene、frame 三个"
-    "模态节，每节 {\"score\": 1–5 整数, \"evidences\": 对象}（键为正文中"
-    "已有的 scene_id、值为证据摘要，可为空对象）。二选一：非空数组，或"
-    "恰为 {\"tags\": []}。不要裸数组、解释文字或 Markdown 代码块。"
-)
-
-# 两栏版重试提示（消融 v4）：模态节数与两栏模板一致，契约形态与
-# CLOSED_RETRY_HINT（v4 strengths 拍平）同口径键控（解析端按 "tags"
-# 键控校验，重试描述必须同改）。
-CLOSED_RETRY_HINT_NO_FRAME = (
-    "\n\n上一次输出不符合契约：顶层必须输出恰含 \"tags\" 键的 JSON 对象"
-    ' {"tags": [...]}；每个标签是 tags 数组的一个独立元素（元素之间用 '
-    '}, { 分隔，同一对象内不得重复 tag_id/applicability/strengths 键，'
-    '也不要在末尾追加第二个 tags 键）。每个元素含：tag_id（字符串，与'
-    "候选清单一致）；applicability 对象 {\"score\": 1–5 整数, \"reason\": "
-    "非空一句话理由}；strengths 对象，必含 content/scene 两个模态节，"
-    "每节 {\"score\": 1–5 整数, \"evidences\": 对象}（键为正文中已有的 "
-    "scene_id、值为证据摘要，可为空对象）。二选一：非空数组，或恰为 "
-    "{\"tags\": []}。不要裸数组、解释文字或 Markdown 代码块。"
-)
 
 # scorer v5（closed 评分架构重构 Phase 1+2，spec docs/
 # 2026-12-14-closed-scorer-refactor-design.md §3/§4.3，拍板 2026-12-15）：
@@ -186,8 +25,8 @@ CLOSED_RETRY_HINT_NO_FRAME = (
 # 场景级版）Phase 3 再加（YAGNI）。SCORER_FORMAT_SCENE_REF 是「内容级+
 # 角色级」版（score>=3 须引用 scene_id），示例 JSON 花括号按模板红线双写
 # 转义。SCORER_RETRY_HINT 含全量打分句（拍板 1），经 scorer 原文拼接
-# （prompt + hint，不经 render_prompt 渲染），字面单花括号合法——同
-# CLOSED_RETRY_HINT 款式。
+# （prompt + hint，不经 render_prompt 渲染），字面单花括号合法——原文
+# 拼接款式（退役的 v4 双 retry hint 同款先例）。
 SCORER_TEMPLATE_TEXT = "\n".join([
     "# 目标",
     "{goal}",
@@ -312,64 +151,75 @@ CLOSED_VERIFICATION_PROMPT = "\n".join([
 
 # —— 以下为组装说明常量（2026-12 置信度配套）：非模板、不经
 # render_prompt 渲染（无占位符替换），仅供 registry / 配置页展示组装
-# 配方，故允许出现字面单花括号（如 {content}）——模板文本的花括号
-# 转义红线不适用于本组。文案与 services/generation 的实际拼装逐字
-# 对齐：改组装行为时同步本组说明。
+# 配方，故允许出现字面单花括号（如 {input} 等槽名）——模板文本的花
+# 括号转义红线不适用于本组。文案与 services/generation 的实际拼装逐字
+# 对齐：改组装行为时同步本组说明（Phase 5 Task 3 起换 v5 口径）。
 
-# closed 生成消息的组装配方：指明原始资产文本在 prompt 中的插入位置
-# （{content} 占位符）与渲染格式，以及候选分组 JSON、关键帧的注入方式。
+# closed 生成消息的组装配方（v5 口径）：指明各评分腿 prompt 的五槽
+# 注入（原始资产插入位置 = input 槽）、候选块与关键帧的注入方式。
+# closed 生产器 builds_prompt=True——不再消费外部模板（spec.prompt_text
+# 恒空串），腿 prompt 在 closed/scorer.py 内自拼。
 CLOSED_ASSEMBLY_NOTE = "\n".join([
     "组装说明（closed 生成 · 原始资产插入位置）：",
     "",
-    "1. 模板渲染：CLOSED_TEMPLATE_TEXT 经 render_prompt 渲染，唯一占位符",
-    "   {content} 即原始资产文本的插入位置，填入 assemble._render_content_text",
-    "   的渲染结果：《标题》、摘要、人物（最多 8 个），随后逐场景输出",
-    "   「- scene_id [start_ms-end_ms] 场景描述」并缩进附加明细行：氛围、",
-    "   人物情绪（最多 6 条）、地点、音乐、声音（最多 2 条）、台词（最多",
-    "   3 条）。正文全文 = 模板渲染结果（spec.prompt_text），生成与置信度",
-    "   计算复用同一份。",
-    "2. 候选标签注入：召回候选按目录分组，以「## 候选标签」节插入在渲染后",
-    "   正文之前（「## 影视内容」节前，不走 {candidates} 占位符）；节内",
-    "   逐行给出目录名称/描述与每个标签的 tag_id/名称/描述/别名。",
-    "3. 关键帧（v11 帧预算 closed_frame_budget，默认 10）：资产帧目录可用",
-    "   时，>0 取按时长降序的前 N 个有帧场景、每场景 1 张中帧，以多模态",
-    "   消息 parts（〔关键帧〕场景 ID 第 N/M 张 + base64 图片）随请求",
-    "   发送；0 = 纯文本请求；负值 = 每个场景取头/中/尾帧（旧 v8 行为，",
-    "   A/B 对照臂）。无帧（老资产或帧根未配置）退化为纯文本请求，不是",
-    "   错误。",
+    "1. v5 评分腿自拼 prompt（producer builds_prompt=True，spec.prompt_text",
+    "   恒空串）：每腿 prompt = SCORER_TEMPLATE_TEXT 五槽注入——goal/stand",
+    "   直取 SCORER_* 常量（relevance 腿 GOAL/STAND_RELEVANCE；证据腿",
+    "   GOAL_EVIDENCE_CONTENT.format(modality_name=腿名)/STAND_EVIDENCE）、",
+    "   format 槽 SCORER_FORMAT_SCENE_REF.format() 空参反转义（双写花括号",
+    "   还原）；解析失败重试 = prompt + SCORER_RETRY_HINT 原文拼接。",
+    "2. tags 槽（候选标签注入）：render_multi_dir_candidate_block 渲染的",
+    "   「## 候选标签」块——本批候选按 dir_id 聚合（目录/标签信息查",
+    "   spec.library），节内逐行给出目录名称/描述与每个标签的",
+    "   tag_id/名称/描述/别名。",
+    "3. input 槽（原始资产文本的插入位置）：relevance 腿填 relevance_material",
+    "   （assemble._render_content_text 渲染全文：《标题》、摘要、人物",
+    "   （最多 8 个），逐场景「- scene_id [start_ms-end_ms] 场景描述」并",
+    "   缩进附加明细行：氛围、人物情绪（最多 6 条）、地点、音乐、声音",
+    "   （最多 2 条）、台词（最多 3 条），台词随 input_modalities 档位",
+    "   滤除）；desc/dialogue 证据腿填 desc_material/dialogue_material",
+    "   （标题+摘要+人物行+逐场景行+氛围地点/台词缩进行）；visual 腿",
+    "   text part 用 desc_material（场景行给模型 scene_id 供 reason 引用）。",
+    "4. 关键帧（visual 腿，帧预算 closed_frame_budget，默认 10，v11 语义）：",
+    "   资产帧目录可用时，>0 取按时长降序的前 N 个有帧场景、每场景 1 张",
+    "   中帧，以多模态消息 parts（〔关键帧〕场景 ID 第 N/M 张 + base64",
+    "   图片）随请求发送（text part 在前、帧跟后）；0 = 纯文本请求；",
+    "   负值 = 每个场景取头/中/尾帧（旧 v8 行为，A/B 对照臂）。无帧",
+    "   （老资产或帧根未配置）退化为纯文本请求，不是错误。",
 ])
 
-# 置信度三环节携带资产总标注（2026-12 配置页直观化）：closed 模板卡以
-# 「必需占位符：{content}」指明资产插入位置，置信度卡对应以本常量为卡
-# 头醒目标注行，指明三环节各自携带的材料。文案与 closed/confidence.py
-# 的实际组装对齐：Ccons 重评（_reconsistency_scores）以 spec.prompt_text
-# 起头（复用生成契约）；Cver 核验（_verify_evidence）自拼材料——
-# assemble._render_content_text 渲染的资产文本不复用生成契约正文；两者
-# 有帧时均附同一组关键帧多模态 parts；Cmod（_compute_c_mod）纯本地
+# 置信度三环节携带资产总标注（2026-12 配置页直观化；v5 口径 Phase 5
+# Task 3 重写）：置信度卡以本常量为卡头醒目标注行，指明三环节各自
+# 携带的材料。文案与 closed/confidence.py 的实际组装对齐：Ccons 重评
+# （_reconsistency_sevi）走 v5 证据腿重评（每腿材料与生成同源，不再以
+# spec.prompt_text 起头）；Cver 核验（_verify_evidence）自拼材料——
+# assemble._render_content_text 渲染的资产文本不复用生成契约正文；两
+# 者有帧时均附同一组关键帧多模态 parts；Cmod（_compute_c_mod）纯本地
 # 算术。
 CLOSED_CONFIDENCE_ASSETS_NOTE = (
-    "携带资产：Ccons 重评以 spec.prompt_text 起头（原始资产文本已在"
-    "模板 {content} 位置渲染就位）；Cver 核验不复用生成契约正文，自拼"
-    "原始资产材料（assemble._render_content_text 渲染的资产文本，含"
-    "标题、摘要、人物与逐场景描述及明细行），有帧时附与生成时同一组"
-    "关键帧图片（多模态 parts，无帧资产退化为纯文本）；Cmod 为纯本地"
-    "算术，不调用 LLM、不携带资产。"
+    "携带资产：Ccons 重评走 v5 证据腿重评（每轮对启用腿集各调一次"
+    "score_evidence，腿材料与生成同源——desc/dialogue/visual 各腿材料，"
+    "visual 腿有帧时带与生成同一组关键帧图片，多模态 parts，无帧资产"
+    "退化为纯文本）；Cver 核验不复用生成契约正文，自拼原始资产材料"
+    "（assemble._render_content_text 渲染的资产文本，含标题、摘要、人物"
+    "与逐场景描述及明细行），有帧时附与生成时同一组关键帧图片；Cmod"
+    "为纯本地算术，不调用 LLM、不携带资产。"
 )
 
-# 置信度 Ccons（评分一致性）重评调用的组装配方：原始资产文本经
-# spec.prompt_text 注入（与生成同源）。
+# 置信度 Ccons（评分一致性）重评调用的组装配方（v5 证据腿口径，Phase 5
+# Task 2 起生效）：单标签经 closed/scorer 证据腿重评。
 CLOSED_CONFIDENCE_CCONS_NOTE = "\n".join([
     "组装说明（置信度 Ccons 评分一致性重评）：",
     "",
-    "1. 材料：复用生成时的 spec.prompt_text——原始资产文本已在其 {content}",
-    "   位置渲染就位——把单标签「## 候选标签」块插入「## 影视内容」节前",
-    "   （目录名/描述与该标签的 tag_id/名称/描述/别名，与生成时候选块",
-    "   同构）。",
-    "2. 调用：有帧时消息带关键帧图片（多模态 parts，与生成/Cver 核验",
-    "   同一组帧——三次判定同条件测量）；无帧纯文本。同一 run_id 下",
-    "   重复调用 2 次（第 1 次即生成时的原始判定，不重调）；每次按",
-    "   closed 输出契约解析，三模态 strengths.score 加权融合为该次 Sevi 分。",
-    "3. 计算：三次 Sevi（原始 + 2 次重评）的总体方差 As，",
+    "1. 材料（v5 证据腿重评）：每轮对启用腿集（desc/dialogue 恒跑、",
+    "   visual 按 producer._visual_leg_on 同判据）各调一次 score_evidence",
+    "   （tags 槽单标签、trace 恒 None 不进漏斗）——腿材料/权重/哈希键",
+    "   与生成时同源；visual 腿有帧时带关键帧图片（多模态 parts，与生成",
+    "   同一组帧——多次判定同条件测量）。",
+    "2. 调用：同一 run_id 下重复调用 2 次（第 1 次即生成时的原始判定，",
+    "   不重调）；每轮腿分经 fuse_sevi 按 cfg.scorer_evi_weights 归一",
+    "   融合为该轮 Sevi（0–1）。",
+    "3. 计算：三次 Sevi（原始 + 2 次重评）的总体方差 As（÷3，ddof=0），",
     "   Ccons = exp(−As/b)，b 为波动容忍参数（默认 0.2）。",
 ])
 
@@ -393,13 +243,16 @@ CLOSED_CONFIDENCE_CVER_NOTE = "\n".join([
     "   组合查固定菜单（LLM 不做数值计算）。",
 ])
 
-# 置信度 Cmod（跨模态一致性）为纯本地算术，无 LLM 调用与资产注入。
+# 置信度 Cmod（跨模态一致性）为纯本地算术，无 LLM 调用与资产注入
+# （v5 词表下恒占位——Phase 4 重定义，文案 Phase 5 Task 3 换 v5 口径）。
 CLOSED_CONFIDENCE_CMOD_NOTE = "\n".join([
     "组装说明（置信度 Cmod 跨模态一致性）：",
     "",
-    "1. 纯本地计算，不调用 LLM、不注入资产文本：取该标签 content/scene/",
-    "   frame 三模态的 strengths.score（1–5 整数，来自生成时输出）；",
-    "   任一模态缺失时 Cmod 记 0.5 占位（报告标 partial）。",
+    "1. 纯本地计算，不调用 LLM、不注入资产文本：读 ProducedTag.",
+    "   evidence_scores 的三模态原始强度（1–5）。v5 scorer 臂产出",
+    "   desc/dialogue/visual 词表——键集守卫判非 legacy 三元组",
+    "   （content/scene/frame）时恒记 0.5 占位（报告标 partial，Cmod 语义",
+    "   待 Phase 4 随新词表重定义）；仅 legacy 键集进计算链。",
     "2. 计算链：s_m = (v−1)/4 归一化 → 两两差 d12/d13/d23 →",
     "   Cs = 1−(d12+d13+d23)/3（支持度）、Cc = max(dij)（冲突度）→",
     "   Cmod = j·Cs + (1−j)·(1−Cc)，j 为融合系数（默认 0.5）。",

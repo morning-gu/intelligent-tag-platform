@@ -74,13 +74,13 @@ export interface ClosedConfidenceConfig {
 }
 
 /** 评分臂 per-run 覆盖（closed-scorer Phase 1+2，键名与后端
- * ClosedScorerConfigRequest 一致）：scorer 两态——legacy 单调用臂
- * （缺省=现行为，v4 嵌套契约）/ v5 多维评分腿（平契约 relevance +
- * desc/dialogue/visual 证据腿，全量打分）。relevance_batch 仅 v5 臂
- * 生效（单批打分候选数）；scorer_evi_weights 为逗号串 "desc,dialogue,
- * visual"（服务端按和归一——visual 位 0 时该模态不调用模型）。 */
+ * ClosedScorerConfigRequest 一致）：臂选择键 `scorer` 已退役（2026-12-16
+ * Phase 5）——v5 多维评分腿恒走（平契约 relevance + desc/dialogue/visual
+ * 证据腿，全量打分），请求带 `scorer` 键在 API 层 422。scorer 组余两键：
+ * relevance_batch（relevance 腿单批打分候选数）、scorer_evi_weights 为
+ * 逗号串 "desc,dialogue,visual"（服务端按和归一——visual 位 0 时该模态
+ * 不调用模型）。 */
 export interface ClosedScorerConfig {
-  scorer?: 'legacy' | 'v5'
   relevance_batch?: number
   scorer_evi_weights?: string
 }
@@ -299,8 +299,10 @@ export function getDatasetRoot(): Promise<DatasetRootInfo> {
   return apiFetch<DatasetRootInfo>('/api/v1/eval/closed/dataset-root')
 }
 
-/** 起跑配置缺省值（GET /config-defaults，closed-run-config 2026-12）：15 键
- * flat，键名与起跑请求三分组字段一致（enabled 映射 confidence 的开关）；
+/** 起跑配置缺省值（GET /config-defaults，closed-run-config 2026-12）：17 键
+ * flat，键名与起跑请求三分组字段一致（enabled 映射 confidence 的开关；
+ * closed-scorer 评分臂键 2026-12-16 Phase 5 退役——v5 恒走，defaults 不
+ * 再含 scorer 臂值键，余 relevance_batch/scorer_evi_weights 两键）；
  * 值为服务端 `resolve_eval_config(settings, None)` 的评测缺省形态——
  * enabled=false（D1：不回落 settings 开关）、sf_weights/gate_threshold/
  * max_tags 取常量（D2）；三组权重为归一最短十进制逗号串（"0.2,0.5,0.3"
@@ -322,7 +324,6 @@ export interface ClosedConfigDefaults {
   weights: string
   variance_tolerance: number
   fusion_j: number
-  scorer: string
   relevance_batch: number
   scorer_evi_weights: string
 }
@@ -341,7 +342,8 @@ export function getConfigDefaults(): Promise<ClosedConfigDefaults> {
  * （max_tags/selection_threshold/sf_weights/gate_threshold/evi_weights）、
  * confidence 4 键（enabled/weights/variance_tolerance/fusion_j）、scorer
  * 3 键（scorer/relevance_batch/evi_weights，closed-scorer 2026-12——
- * **可选**：Phase 1+2 合入前的旧 run meta 无此组）；三组权重为
+ * **可选**：Phase 1+2 合入前的旧 run meta 无此组；Phase 5 起臂选择退役，
+ * scorer 键恒留痕 "v5"，旧 run 为 "legacy"——读侧两种值照常渲染）；三组权重为
  * 归一最短十进制逗号串（"0.45,0.3,0.25" 款式，无尾随零）。组内以
  * Record<string, unknown> 泛型消费（摘要组件逐键泛渲染，键集演进不破
  * 前端——未知键回退原键名）。 */

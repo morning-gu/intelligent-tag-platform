@@ -482,22 +482,12 @@ class ClosedEvalService:
         except OSError:
             gt_sha8 = ""
         # meta 口径沿用 DB 版本机制时代的整数语义（既有契约 version=1）：
-        # 单一来源仍是 producer 协议声明（字符串留痕口径），消费方转 int；
-        # 无帧档（消融 2027-01）模板是两栏版——合并裁定（2026-12-13）：
-        # 全量档 v4 已被 strengths 拍平契约占用（本仓 v4 切换），两栏
-        # 版按远端「版本号按档位算」设计顺延 v5——两个不同模板不共用
-        # 版本号；不落 producer 类属性（全量档版本随契约演进）。
-        # v5 臂（closed-scorer phase1/2，Task 9）：多腿平契约模板顺延 6
-        # 且优先于无帧 5——v5 模板自带档位裁剪（relevance 腿按
-        # input_modalities 滤台词），plot_dialogue+v5 仍是 6。
-        # v7（2026-12-16 prompt 牵引）：format/retry hint 三句药方
-        # （防重复 tag / scene_id 零填充形式 / 氛围类标签引场景）——
-        # c8f7 真跑实证的合规三缺陷定向纠正，v5 臂恒 7
+        # 单一来源仍是 producer 协议声明（字符串留痕口径），消费方转 int。
+        # producer 单臂 v7（2026-12-16 Phase 5），无帧档不再是独立模板
+        # 版本——v5 腿自带档位裁剪（relevance 材料按 input_modalities
+        # 滤台词、visual 按权重与档位缺席）；不落 producer 类属性之外
+        # 的档位分支（全量档版本随契约演进）。
         prompt_version = int(context.producer.prompt_version)
-        if config.scorer == "v5":
-            prompt_version = 7
-        elif modalities is not None and "frame" not in modalities:
-            prompt_version = 5
 
         # cap 准入 + 注册（同一锁内原子完成：并发 start 的合计判定不撕裂）。
         # 全形态合计（eval-concurrent 2026-12）：自有活跃数 + 对端 probe 的
@@ -616,7 +606,9 @@ class ClosedEvalService:
         失败片（ok=False）与未跑余量片重跑、成功片结转、原 run 原地
         续写（D1=B）。校验序两段式：锁外重活（路径守卫 → meta 可读 →
         守卫 → 行集 → 重试集），锁内终判 + cap + 翻转（原子防双开；
-        注册表无而 meta.status=running = 崩溃残留，放行）。入场动作：
+        注册表无而 meta.status=running = 崩溃残留，放行）。锁外守卫含
+        评分臂守卫（Phase 5，2026-12-16）：legacy meta（scorer 组缺失
+        或臂值非 "v5"）显式拒——早于任何归档/翻转/meta 改写。入场动作：
         归档旧正典（retries/attempt-N——审计留痕 + 读侧文件门控自动切
         live）→ meta 覆写（status=running + retries 条目；崩溃可被历史
         扫描标 interrupted 的既有恢复语义接住）→ live 播种 ok 行 →
@@ -648,6 +640,16 @@ class ClosedEvalService:
             raise EvalValidationError(
                 "该 run 无起跑指纹（早于重试特性），无法安全重试——"
                 "请重跑全量评测")
+        # 评分臂守卫（Phase 5，2026-12-16）：legacy 臂产物（scorer 组缺失
+        # = 旧三组 meta，或缺省 "legacy"）原地重试显式拒——位置在锁外
+        # 守卫段（xlsx 指纹之前），早于锁内翻转与归档：拒绝时 retries/
+        # 目录不存在、meta.json 未被改写（Review Focus 1——legacy run
+        # 不留半归档残留）
+        scorer_group = (meta.get("config") or {}).get("scorer") or {}
+        if scorer_group.get("scorer", "legacy") != "v5":
+            raise EvalValidationError(
+                "该 run 是已退役的 legacy 评分臂产物，原地重试不再支持——"
+                "请以 v5 臂重跑全量评测")
         try:
             xlsx_bytes = Path(xlsx_path).read_bytes()
         except OSError:

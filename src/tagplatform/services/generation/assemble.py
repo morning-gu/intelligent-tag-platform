@@ -18,11 +18,12 @@
 常量——Task 3 起 prompt 不读 DB，git 即版本）；`build_spec` 纯内存零
 DB——评测"干跑循环 DB 零交互"由此在结构上成立，而非依赖调用纪律。
 
-builds_prompt 规则（沿用现状）：builds_prompt=True 的生产器自拼 prompt
-（如 open 的多轮多模态流水线）——context.prompt_text 为空串、build_spec
-不再渲染；其余模式 context.prompt_text 持模板常量**原文**，build_spec
-渲染 content 文本（_render_content_text，场景行格式是 MockLLM 证据解析
-的契约，两模式共用）。
+builds_prompt 规则（Phase 5 Task 2 起）：builds_prompt=True 的生产器自拼
+prompt（open 的多轮多模态流水线、closed 的 v5 评分腿——SCORER_TEMPLATE_
+TEXT 五槽在 closed/scorer.py 内组装）——context.prompt_text 为空串、
+build_spec 不再渲染；其余模式 context.prompt_text 持模板常量**原文**，
+build_spec 渲染 content 文本（_render_content_text，场景行格式是
+MockLLM 证据解析的契约，两模式共用）。
 
 异常语义不变：坏 policy JSON、未注册 mode 等配置错误原样外抛，由调用
 方的事务/校验语义落失败终态。
@@ -37,7 +38,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from tagplatform.capabilities.prompts import get_prompt, render_prompt
-from tagplatform.capabilities.prompts.templates import CLOSED_TEMPLATE_NO_FRAME_TEXT
 from tagplatform.services.tags.library import TagLibrary, try_load_library
 from tagplatform.schemas import ContentJSON
 from tagplatform.schemas.generation import OpenGenerationBatch
@@ -243,8 +243,8 @@ def load_assembly_context(mode: str, policy_json: str = "",
         policy_fields["generation_batch"] = OpenGenerationBatch(**policy_fields["generation_batch"])
     policy = GenerationPolicy(**policy_fields)
     # producer 分发与模板常量：builds_prompt=True 的生产器自拼 prompt
-    # （如 open 的多轮多模态流水线），不取模板；其余模式取本地模板常量
-    # 原文（closed 候选分组由 ClosedTagProducer.produce 注入，不经占位符）
+    # （open 多轮流水线 / closed 的 v5 评分腿在 scorer.py 内五槽组装），
+    # 不取模板；其余模式取本地模板常量原文
     producer = get_producer(mode)
     prompt_text = "" if producer.builds_prompt else get_prompt(mode)
     return AssemblyContext(library=library, prompt_text=prompt_text,
@@ -258,31 +258,28 @@ def build_spec(context: AssemblyContext, *, content: ContentJSON,
     """装配第二级：context + 单片内容 → GenerationSpec（纯内存，零 DB）。
 
     prompt_text 进 spec 规则沿用现状：builds_prompt=True 的生产器传空串
-    （自拼 prompt），其余用 context.prompt_text（模板原文）渲染 content
-    文本。评测干跑循环只进本函数——起跑装配后变更 DB 库行不影响产出
-    （快照语义，Review Focus #4 的结构保证）。`context.closed_config`
-    原样透传进 `spec.closed_config`（评测 per-run 配置快照；生成路径
-    恒 None → producer/confidence 回落 settings 现值）。
+    （自拼 prompt，closed/open/websearch 均属此列），其余用 context.
+    prompt_text（模板原文）渲染 content 文本。评测干跑循环只进本函数——
+    起跑装配后变更 DB 库行不影响产出（快照语义，Review Focus #4 的结构
+    保证）。`context.closed_config` 原样透传进 `spec.closed_config`（评测
+    per-run 配置快照；生成路径恒 None → producer/confidence 回落 settings
+    现值）。
 
     input_modalities（消融档位，2027-01）：None = 全量（现行为，三模态
-    全渲染 + registry 模板）。frozenset（或任意可 frozenset() 的集合）须
-    为三个合法档之一：{"plot"}（剧情——滤台词行、关台词情绪回推）、
-    {"plot","dialogue"}（剧情+台词——同全量文本，但无帧两栏契约）、
-    {"plot","dialogue","frame"}（全量）。归一与校验在**本函数**，
-    GenerationSpec 只携带（None 透传）；"frame" not in 时改用两栏模板
-        常量 CLOSED_TEMPLATE_NO_FRAME_TEXT 渲染（不经 get_prompt——registry
-    按 mode 取单模板，消融档不是新 mode）。
+    全渲染）。frozenset（或任意可 frozenset() 的集合）须为三个合法档
+    之一：{"plot"}（剧情——滤台词行、关台词情绪回推）、{"plot","dialogue"}
+    （剧情+台词）、{"plot","dialogue","frame"}（全量）。归一与校验在
+    **本函数**，GenerationSpec 只携带（None 透传）。closed（builds_prompt
+    =True）不进渲染分支——档位裁剪由 v5 腿的材料层消费
+    （scorer.relevance_material / visual_frame_parts 同款门控）；通用渲染
+    分支（模板型生产器）按档位滤台词行。
     """
     modalities = _normalize_modalities(input_modalities)
     prompt_text = ""
     if not context.producer.builds_prompt:
         include_dialogue = "dialogue" in _modalities_or_full(modalities)
-        no_frame = (modalities is not None
-                    and "frame" not in modalities)
-        template = (CLOSED_TEMPLATE_NO_FRAME_TEXT if no_frame
-                    else context.prompt_text)
         prompt_text = render_prompt(
-            template, content=_render_content_text(
+            context.prompt_text, content=_render_content_text(
                 content, include_dialogue=include_dialogue))
     return GenerationSpec(
         task_id=task_id, asset_id=asset_id, content=content,

@@ -1,36 +1,25 @@
-"""LLM 输出解析：模式 A（封闭提取）的 JSON 契约校验（Task 5）。
+"""LLM 输出解析：closed 评分腿（v5 平契约）的 JSON 契约校验。
 
 client 层只管传输不做解析（client.py 的分工承诺），本模块把 LLM 文本
 解析为受校验的元素列表：
-- parse_closed_output（模式 A）：顶层必须恰为 {"tags": [...]}（v3 起键控
-  契约，2026-12-12）——"tags" 为选中标签数组、可为空（本批均不适用）；
-  v4 起元素形状为 {tag_id, applicability:{score,reason}, strengths:{content,
-  scene,frame}}——strengths 三模态节各含 1–5 分的 score 与场景键控的
-  evidences map（scene_id → 证据文字，2026-12 多模态融合评分）。
 - parse_unified_output（scorer 拆分新臂，Phase 1+2，2026-12-15）：平契约
   {"tags": [{tag_id, score, reason}]}，relevance 与各证据腿 scorer 共用
   （docs/2026-12-14-closed-scorer-refactor-design.md §4；2026-12-15 拍板
-  §0-1 全量打分）。与 v4 的分野：score 越界钳位而非拒绝；输出 tag_id 集
-  必须恰等于输入候选清单（缺失/未知/元素级重复均拒）。v4 臂退役前两把
-  尺子并存，互不触碰。
+  §0-1 全量打分）。与历史口径的分野：score 越界钳位而非拒绝；输出
+  tag_id 集必须恰等于输入候选清单（缺失/未知/元素级重复均拒）。
+  Phase 5（2026-12-16）起是 closed 唯一的解析契约。
 
-v3→v4 缘由（2026-12-13 实锤，run-20261212-100914-a02b +
-run-20261213-010217-68c6：52/300 批次失败）——spec
-docs/superpowers/specs/2026-12-13-closed-v4-contract-design.md：
-- v3 四层深 + "evidence" 一词三层三义（tag.evidence 对象 /
-  modality.evidences 数组 / entry.evidence 字符串）+ 三模态节三份同构
-  子结构平行复写——元素边界滑倒（33/52）与嵌套重复键（2/52）的结构
-  性根因。v4 拍平为 strengths + evidences 场景 map，键名去撞（evidence
-  只剩 producer 挂载层的 Evidence 概念）。
-- 三处长期补丁随结构删除（spec D5）：元素级 evidences 别名兜底、节级
-  单数 evidence 别名兜底、证据条目裸字符串降级——map 结构下三者形态
-  不存在，旧形态输出按缺键响亮拒绝走 v7 重试。
-- applicability 收紧为对象：score（1–5）+ reason（必填非空，spec D2），
-  供 Cver 核验材料贯通。
-- v3.1 重复键钩子原样保留（spec D6，2026-12-13）：任意层对象内重复键
-  拒绝——v4 下 evidences map 的 scene 键重复天然落网。
+退役注记（2026-12-16，Phase 5 Task 3）：v4 嵌套契约族
+（parse_closed_output / _validate_closed_items / _check_five_point_score
+/ _CLOSED_* 常量——元素 {tag_id, applicability, strengths} 三键 +
+三模态节 + evidences 场景 map，spec docs/superpowers/specs/
+2026-12-13-closed-v4-contract-design.md）随 legacy 打分臂退役删除：
+producer 恒走 v5 多腿（prompt_version 7），生产链不再产生 v4 形态输出，
+历史沿革（v3 四层深 → v4 拍平、三处 v3 宽容兜底随结构删除）见 git
+历史与该 spec。v3.1 重复键钩子（_reject_duplicate_keys）原样保留
+（spec D6）——仍是平契约顶层的组成部分。
 
-v3 键控收紧的缘由（2026-12-11 评测实锤，run-20261211-120540-0ce3）：
+键控顶层的缘由（2026-12-11 评测实锤，run-20261211-120540-0ce3）：
 客户端 response_format=json_object 强制对象输出，与旧模板「只输出 JSON
 数组」矛盾——980 个历史成功批次裸数组 0 次、单键包装 777 次（键名漂移
 五种：tags 543/selected_tags 220/results 10/result 3/selected 1）、
@@ -64,18 +53,9 @@ class LLMParseError(Exception):
     """LLM 输出结构不符合契约（非 JSON / 非数组 / 缺键 / 分值越界）。"""
 
 
-# 模式 A 输出契约（v4，2026-12-13）：顶层元素三键——tag_id、
-# applicability（{score, reason} 对象）与 strengths（content/scene/frame
-# 三模态节，每节 {score, evidences 场景 map}）。多出的键容忍（v3 同口径）。
-_CLOSED_REQUIRED = ("tag_id", "applicability", "strengths")
-# 三个模态节的固定顺序（与 settings.closed_evi_weights 权重顺序一致）
-_CLOSED_MODALITIES = ("content", "scene", "frame")
-# 两栏契约（消融无帧档，2027-01）：content/scene 两节，frame 节既不
-# 要求也不拒绝（模型惯性输出 frame 节时容忍多余节，不因档位差异
-# 白白触发一次重试）。
-_CLOSED_MODALITIES_NO_FRAME = ("content", "scene")
-
 # 平契约（scorer 拆分，2026-12-15）：元素三键平铺，无嵌套模态节。
+# v4 嵌套契约常量（_CLOSED_REQUIRED/_CLOSED_MODALITIES 等）已随 legacy
+# 臂退役删除（Phase 5 Task 3，2026-12-16）——见模块 docstring 退役注记。
 _UNIFIED_REQUIRED = ("tag_id", "score", "reason")
 # scene_id 引用正则（拍板 §0-7：evidence 从 reason 正则提取）：
 # score>=3 的 reason 须引用形如 scene_003 的场景键。Task 7 的 Evidence
@@ -146,120 +126,13 @@ def _parse_keyed_tags(content: str) -> list:
     return items
 
 
-def _check_five_point_score(item: dict, key: str, index: int,
-                            label: str = "") -> None:
-    """key 须为 1–5 整数（bool 是 int 子类，显式排除）。
-
-    label 为错误消息里的路径前缀（如 "applicability." /
-    "strengths.scene."）——四个打分位置共用本函数，消息需自带定位。
-    """
-    value = item[key]
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise _bad_element(index, f"{label}{key} 不是整数")
-    if not 1 <= value <= 5:
-        raise _bad_element(index, f"{label}{key} 越界 [1,5]: {value}")
-
-
-def _validate_closed_items(data: list,
-                          modalities: tuple[str, ...] = _CLOSED_MODALITIES,
-                          ) -> list[dict]:
-    """逐元素校验 v4 契约：{tag_id, applicability, strengths} 三键齐全。
-
-    顶层元素：tag_id（str|int→str，非空）、applicability 对象（score
-    1–5 整数 + reason 非空字符串，spec D2）、strengths 对象（content/
-    scene/frame 三模态节，每节 score 1–5 + evidences 场景 map：键为
-    非空字符串、值为非空字符串；空 map 合法 = 该模态无条目，spec D3）。
-    三处 v3 宽容兜底（元素级 evidences 别名、节级单数 evidence 别名、
-    裸字符串条目降级）随结构删除（spec D5）——旧形态按缺键响亮拒绝，
-    交给 v7 重试；多出的键容忍（v3 同口径）。
-
-    modalities（消融档位联动，2027-01 远端合入）：默认三节=现行为
-    （全量档）；两栏档传 ("content","scene")——strengths 缺 frame 节
-    不再报错，额外出现的 frame 节按「容忍多余节」处理（多余节不校验、
-    生产器展平与打分按档位过滤，不进证据汇总与 Sevi）。
-    """
-    for index, item in enumerate(data):
-        if not isinstance(item, dict):
-            raise _bad_element(index, f"元素不是对象（{type(item).__name__}）")
-        missing = [key for key in _CLOSED_REQUIRED if key not in item]
-        if missing:
-            raise _bad_element(index, f"缺少键: {missing}")
-        tag_id = item["tag_id"]
-        # LLM 常把数字型 tag_id（如 571）返回为 int 而非 str，自动转换
-        if isinstance(tag_id, bool) or not isinstance(tag_id, (str, int)):
-            raise _bad_element(index, f"tag_id 不是字符串或整数（{type(tag_id).__name__}）")
-        if isinstance(tag_id, int):
-            tag_id = str(tag_id)
-            item["tag_id"] = tag_id
-        if not tag_id.strip():
-            raise _bad_element(index, "tag_id 不是非空字符串")
-        applicability = item["applicability"]
-        if not isinstance(applicability, dict):
-            raise _bad_element(index, "applicability 不是对象")
-        if "score" not in applicability:
-            raise _bad_element(index, "applicability 缺少键: ['score']")
-        _check_five_point_score(applicability, "score", index,
-                                label="applicability.")
-        if "reason" not in applicability:
-            raise _bad_element(index, "applicability 缺少键: ['reason']")
-        reason = applicability["reason"]
-        if not isinstance(reason, str) or not reason.strip():
-            raise _bad_element(index, "applicability.reason 不是非空字符串")
-        strengths = item["strengths"]
-        if not isinstance(strengths, dict):
-            raise _bad_element(index, "strengths 不是对象")
-        for modality in modalities:
-            if modality not in strengths:
-                raise _bad_element(index, f"strengths 缺少模态节: {modality}")
-            section = strengths[modality]
-            if not isinstance(section, dict):
-                raise _bad_element(
-                    index, f"strengths.{modality} 不是对象"
-                    f"（{type(section).__name__}）")
-            _check_five_point_score(section, "score", index,
-                                    label=f"strengths.{modality}.")
-            if "evidences" not in section:
-                raise _bad_element(
-                    index, f"strengths.{modality} 缺少键: ['evidences']")
-            evidences = section["evidences"]
-            if not isinstance(evidences, dict):
-                raise _bad_element(
-                    index, f"strengths.{modality}.evidences 不是对象")
-            for scene_id, text in evidences.items():
-                if not isinstance(scene_id, str) or not scene_id.strip():
-                    raise _bad_element(
-                        index,
-                        f"strengths.{modality}.evidences 键 {scene_id!r}"
-                        " 不是非空字符串")
-                if not isinstance(text, str) or not text.strip():
-                    raise _bad_element(
-                        index,
-                        f"strengths.{modality}.evidences 键 {scene_id!r} 的值"
-                        "不是非空字符串")
-    return data
-
-
-def parse_closed_output(content: str,
-                       modalities: tuple[str, ...] = _CLOSED_MODALITIES,
-                       ) -> list[dict]:
-    """模式 A 解析：键控契约（恰含 "tags" 键）+ 元素级 v4 契约校验。
-
-    modalities（消融档位联动，2027-01 远端合入）：默认三节=现行为；
-    两栏档（"frame" not in spec.input_modalities）由生产器传
-    _CLOSED_MODALITIES_NO_FRAME——strengths 缺 frame 节合法、多余
-    frame 节容忍。
-    """
-    return _validate_closed_items(_parse_keyed_tags(content),
-                                  modalities=modalities)
-
-
 def _validate_unified_items(items: list, candidate_ids: list[str]) -> list[dict]:
     """逐元素校验平契约：{tag_id, score, reason} 三键齐全 + 全量覆盖。
 
-    元素：tag_id（str|int→str，非空——v4 同款转换就地写回）、score
+    元素：tag_id（str|int→str，非空——数字型 id 转换就地写回）、score
     （bool 排除、必须 int；越界**钳位**到 [1,5] 而非拒绝——拍板 1 全量
-    打分契约下，为一次越界分值丢掉整批判定再走重试不划算，与 v4
-    _check_five_point_score 的严格口径有意分野）、reason（非空 str）。
+    打分契约下，为一次越界分值丢掉整批判定再走重试不划算，与退役 v4
+    嵌套契约的严格口径（越界即拒）有意分野）、reason（非空 str）。
 
     scene 引用 best-effort（2026-12-15 真跑拍板方案 3，run
     2026-12-15-152756-409a 实锤）：score>=3 的 reason 不再因缺 scene_id
@@ -323,7 +196,7 @@ def parse_unified_output(content: str,
     scorer 拆分（docs/2026-12-14-closed-scorer-refactor-design.md §4；
     2026-12-15 拍板 §0-1）后 relevance 与各证据腿 scorer 共用的输出
     契约：顶层复用 _parse_keyed_tags（剥围栏 + 拒重复键 + 恰含 "tags"
-    键——与 v4 同一把尺子），元素 {tag_id, score, reason} 平铺无嵌套。
+    键——历史契约同一把尺子），元素 {tag_id, score, reason} 平铺无嵌套。
     每个候选 tag_id 恰好产出一个元素（见 _validate_unified_items）；
     candidate_ids 为空且输出空数组合法。scene 引用 best-effort（拍板
     方案 3，见 _validate_unified_items docstring）——模板文案仍请求

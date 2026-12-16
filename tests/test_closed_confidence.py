@@ -3,9 +3,10 @@
 覆盖契约（用户口径）：
 - Cmod 本地算术：s_m=(强度−1)/4、dij=|si−sj|、Cs=1−(d12+d13+d23)/3、
   Cc=max(dij)、Cmod=j·Cs+(1−j)(1−Cc)；全同分 → 1.0，极端分歧 → 低位；
-- Ccons：三次 Sevi（原判定 + 2 次重评）总体方差 → exp(−As/b)；有帧时
-  重评消息带多模态 parts（三次同条件测量），无帧纯文本；重评失败降级
-  为原分补位（As=0 → Ccons=1.0，partial 标注）；
+- Ccons（v5 口径，Phase 5）：三次 Sevi（原判定 + 2 次重评——单标签
+  证据腿 desc/dialogue(/visual) 各一轮，fuse_sevi 融合）总体方差 →
+  exp(−As/b)；visual 腿启用时重评消息带多模态 parts（三次判定同条件）；
+  重评失败降级为原分补位（As=0 → Ccons=1.0，partial 标注）；
 - Cver（v2 模态两维）：LLM 输出三模态判定 JSON（Rn/充分度/T/V）；解析
   宽容（围栏/键名漂移/分值钳 1–5/缺模态补 Rn=0）；权重由充分度组合查
   固定菜单（本地），Cver = Σ Rn·Qn·(0.6T′+0.4V′)；全 Rn=0 / 失败降级
@@ -18,13 +19,16 @@
   Ccons=1.0；核验分支给确定性三模态判定（content 充分 / scene 支持 /
   frame 辅助，分值哈希采样）；落库 confidence=Craw ∈ [0.5, 1.0]。
 - run_config 注入（2026-12-12 closed-run-config）：权重/参数读
-  spec.closed_config 快照（起跑定格语义，settings 同拍钉非默认可分辨）；
-  closed_config=None 回落 settings 现值（回归锚：两形态输出一致）；
-  producer/confidence 模块本地与 run_config 延迟 import 三处回落实现
-  一致性（漂移哨兵）。
+  spec.closed_config 快照（起跑定格语义，settings 同拍钉非默认可分辨；
+  Ccons 腿权重读 cfg.scorer_evi_weights——无 settings 字段，回落形态即
+  常量）；closed_config=None 回落 settings 现值（回归锚：两形态输出
+  一致）；producer/confidence 模块本地与 run_config 延迟 import 三处
+  回落实现一致性（漂移哨兵）。
 
-Mock 技巧：_ScriptedConfLLM 按调用序分流（重评 / 核验），桩契约
-与 test_generation_closed 的候选块行解析同口径。
+Mock 技巧：_ScriptedConfLLM 按调用序分流（重评腿 / 核验），重评桩契约
+与 mock 模式 D 平契约同口径；_MockScorerVerifyLLM 把证据腿请求委托真
+MockLLM（哈希分与生成同键同分）+ 固定核验判定，期望值按
+`scorer_evi|{leg}|{run_id}|{tag_id}` 哈希分现算。
 """
 
 import json
@@ -36,7 +40,7 @@ from conftest import MOCK_EMBEDDER, MOCK_LLM
 from sqlalchemy.orm import Session
 
 from tagplatform.capabilities.llm.client import LLMResponse
-from tagplatform.capabilities.llm.mock import _extract_text
+from tagplatform.capabilities.llm.mock import _extract_text, _score_five_point
 from tagplatform.services.generation import Evidence, GenerationSpec, ProducedTag
 from tagplatform.services.generation.assemble import _render_content_text
 from tagplatform.services.generation.closed.confidence import (
@@ -46,13 +50,13 @@ from tagplatform.services.generation.closed.confidence import (
     _compute_c_mod,
     _compute_c_ver,
     _parse_verify_score,
-    _reconsistency_scores,
+    _reconsistency_sevi,
     _render_report,
     _sanitize_name,
-    _sevi_from_scores,
     apply_confidence,
 )
 from tagplatform.services.generation.closed.parse import LLMParseError
+from tagplatform.services.generation.closed.scorer import fuse_sevi
 from tagplatform.services.generation.closed.run_config import (
     ClosedRunConfig,
     from_settings,
@@ -63,21 +67,12 @@ from tests.library_fixture import write_library
 from tests.test_task_runner import _CONTENT_DATA, _seed_catalog
 
 
-# ---- 纯数学层：Cmod / Sevi ----
+# ---- 纯数学层：Cmod ----
 
 def test_c_mod_extreme_split():
     """(1,5,1)：s=(0,1,0) → Cs=1/3、Cc=1 → Cmod=1/6。"""
     r = _compute_c_mod({"content": 1, "scene": 5, "frame": 1}, j=0.5)
     assert r.c_mod == pytest.approx(1.0 / 6.0)
-
-
-def test_sevi_matches_producer_formula():
-    weights = (0.3, 0.3, 0.4)
-    assert _sevi_from_scores({"content": 5, "scene": 5, "frame": 5}, weights) == 1.0
-    assert _sevi_from_scores({"content": 1, "scene": 1, "frame": 1}, weights) == 0.0
-    # (5,5,1)：0.3*1 + 0.3*1 + 0.4*0 = 0.6
-    assert _sevi_from_scores(
-        {"content": 5, "scene": 5, "frame": 1}, weights) == pytest.approx(0.6)
 
 
 # ---- Cver 解析层（v2 模态契约）----
@@ -239,24 +234,49 @@ def test_sanitize_name():
     assert _sanitize_name('a/b\\c:d*e?f"g<h>i|j') == "a_b_c_d_e_f_g_h_i_j"
 
 
-# ---- 桩 LLM：按调用分流（重评组 / 核验） ----
+# ---- 桩 LLM：按调用分流（重评证据腿 / 核验） ----
+
+def _scorer_tag_id(text: str) -> str:
+    """五段式重评 prompt 的「# 标签列表」节内首个 tag_id（与 mock 同口径）。"""
+    section = (text.partition("# 标签列表")[2]
+               .partition("# 输入数据")[0])
+    match = re.search(r"^- tag_id：(\S+) 标签名称：", section, re.MULTILINE)
+    return match.group(1)
+
+
+def _scorer_leg(text: str) -> str:
+    """重评 prompt 的腿名（goal 节 modality_name 词表——mock 同口径）。"""
+    goal = text.partition("# 目标")[2].partition("# 评分标准")[0]
+    return next((name for token, name in (
+        ("场景描述", "desc"), ("场景台词", "dialogue"),
+        ("场景视觉", "visual")) if token in goal), "desc")
+
 
 class _ScriptedConfLLM:
     """置信度环节专用桩：按 prompt 特征分流，计数调用次数。
 
-    - 含 "## 候选标签分组"：Ccons 重评请求 → 返回指定 Sevi 的判定 JSON
-      （按调用序取 reconsistency_outputs[i]，可实现三次分数不同）；
+    - 五段式证据腿 prompt（「# 评分标准」+「# 标签列表」+ goal 含
+      「证据的充分程度」）：Ccons 重评请求 → 按轮序取 rounds[i] 的该腿
+      分值，输出 v5 平契约 {"tags": [{tag_id, score, reason}]}（单标签
+      批，tag_id 从「# 标签列表」节解析——与 mock 模式 D 同口径）；
     - 含 "## 证据核验"：Cver 核验请求 → 返回三模态判定 JSON
       （verify_output，默认单模态 content：Rn=1 充分 T=V=4 → Cver=0.75）；
     - 其余：抛 AssertionError（置信度环节不应发其他请求）。
 
-    消息取文本走 _extract_text 口径（纯文本与多模态 parts 两种形态
-    兼容——Ccons/Cver 有帧时消息带关键帧 parts）。
+    rounds 每项为一轮的腿分 dict（如 {"desc": 4, "dialogue": 5}），轮序
+    按调用计（re_calls // len(legs)——legs 与启用腿集一致，轮内按 legs
+    序调用）；轮数超出 rounds 长度时**索引回绕**（% len(rounds)——单元素
+    rounds = 两轮同分，老桩 % 语义的轮粒度版；不回绕会让第 2 轮越界
+    IndexError 被上层降级吞掉、测试静默变红转绿）。消息取文本走
+    _extract_text 口径（纯文本与多模态 parts 两种形态兼容——Ccons/Cver
+    有帧时消息带关键帧 parts）。
     """
 
-    def __init__(self, reconsistency_outputs: list[dict] | None = None,
-                 verify_output: dict | None = None):
-        self._reoutputs = reconsistency_outputs or []
+    def __init__(self, rounds: list[dict[str, int]] | None = None,
+                 verify_output: dict | None = None,
+                 legs: tuple[str, ...] = ("desc", "dialogue")):
+        self._rounds = rounds or [{"desc": 5, "dialogue": 5}]
+        self._legs = legs
         self._verify = (verify_output if verify_output is not None
                         else {"modalities": {
                             "content": {"r": 1, "sufficiency": "充分",
@@ -268,30 +288,62 @@ class _ScriptedConfLLM:
 
     def complete(self, messages, run_id):
         text = _extract_text(messages)
-        if "## 候选标签" in text:
-            # 单标签块：从块内标签行取 tag_id，拼进判定
-            section = text.split("## 候选标签\n", 1)[1].split(
-                "\n\n## 影视内容", 1)[0]
-            match = re.search(r"^- tag_id：(\S+) 标签名称：", section,
-                              re.MULTILINE)
-            tag_id = match.group(1)
-            output = self._reoutputs[self.re_calls % len(self._reoutputs)]
-            item = {
-                "tag_id": tag_id,
-                "applicability": {"score": output["applicability"],
-                                  "reason": "重评判定理由"},
-                "strengths": output["strengths"],
-            }
-            self.re_calls += 1
-            return LLMResponse(content=json.dumps({"tags": [item]},
-                                                  ensure_ascii=False),
-                               usage={}, raw={}, ok=True)
         if "## 证据核验" in text:
             self.verify_calls += 1
             return LLMResponse(
                 content=json.dumps(self._verify, ensure_ascii=False),
                 usage={}, raw={}, ok=True)
+        if "# 评分标准" in text and "# 标签列表" in text:
+            round_scores = self._rounds[
+                (self.re_calls // len(self._legs)) % len(self._rounds)]
+            item = {
+                "tag_id": _scorer_tag_id(text),
+                "score": round_scores[_scorer_leg(text)],
+                "reason": "重评判定理由",
+            }
+            self.re_calls += 1
+            return LLMResponse(content=json.dumps({"tags": [item]},
+                                                  ensure_ascii=False),
+                               usage={}, raw={}, ok=True)
         raise AssertionError(f"置信度环节收到意外请求：{text[:200]!r}")
+
+
+def _mock_leg_scores(run_id: str, tag_id: str,
+                     legs: tuple[str, ...] = ("desc", "dialogue",
+                                              "visual")) -> dict[str, int]:
+    """mock 模式 D 证据腿哈希分（接口契约锚：scorer_evi|{leg}|{run}|{tag}）。"""
+    return {leg: _score_five_point(f"scorer_evi|{leg}|{run_id}|{tag_id}")
+            for leg in legs}
+
+
+class _MockScorerVerifyLLM:
+    """Ccons 走真 MockLLM 模式 D + Cver 固定判定的混合桩。
+
+    证据腿 prompt 委托 MOCK_LLM（哈希分与生成时同键同分——全流程/配置
+    注入用例的 Ccons 期望值按 _mock_leg_scores 现算）；核验请求返回固定
+    单模态判定（content 充分 T=V=4 → Cver=0.75）。evi_calls/verify_calls
+    供调用计数断言。
+    """
+
+    model = "mock-scorer-verify"
+
+    def __init__(self, verify_output: dict | None = None):
+        self._verify = (verify_output if verify_output is not None
+                        else {"modalities": {
+                            "content": {"r": 1, "sufficiency": "充分",
+                                        "t": 4, "v": 4}}})
+        self.evi_calls = 0
+        self.verify_calls = 0
+
+    def complete(self, messages, run_id):
+        text = _extract_text(messages)
+        if "## 证据核验" in text:
+            self.verify_calls += 1
+            return LLMResponse(
+                content=json.dumps(self._verify, ensure_ascii=False),
+                usage={}, raw={}, ok=True)
+        self.evi_calls += 1
+        return MOCK_LLM.complete(messages, run_id)
 
 
 class _CaptureVerifyLLM:
@@ -363,13 +415,14 @@ def test_verify_evidence_prompt_structure(session):
     assert text.rstrip().endswith(
         '不要输出其他文字。')
     assert '{"modalities": {"content"' in text
-    # 生成契约残留不出现（自拼材料红线）
+    # 生成契约残留不出现（自拼材料红线）：v4 模板指令 + v5 五段式节头
     assert "只输出 JSON 数组" not in text
     assert "## 候选标签" not in text
     assert "## 评估流程" not in text
     assert "{{" not in text
-    # 不复用 spec.prompt_text：生成契约正文里的输出指令不在核验 prompt 中
-    assert spec.prompt_text not in text
+    # 不复用生成 prompt（closed builds_prompt=True 后 spec.prompt_text 恒
+    # 空串——v5 生成契约的五段式节头也不得出现）
+    assert "# 标签列表" not in text and "# 评分标准" not in text
 
 
 def test_verify_evidence_prompt_no_evidence_placeholder(session):
@@ -405,21 +458,16 @@ def test_verify_evidence_prompt_no_evidence_placeholder(session):
     assert "标签别名" not in text
 
 
-def _evi(ec: int, es: int, ef: int) -> dict:
-    """v4 strengths 对象（三模态节各含 score 与空 evidences map）。"""
-    return {m: {"score": s, "evidences": {}}
-            for m, s in (("content", ec), ("scene", es), ("frame", ef))}
-
-
 def test_apply_confidence_threads_applicability_reason(session, tmp_path):
     """v4 D8 贯通：applicability.reason → ProducedTag.applicability_reason →
     Cver 核验材料「打分理由：」行。
 
-    产出构造走真实 producer + mock（mock 的 reason 字面量
-    「mock 判定理由：{tag_id}」经第 6 步映射落进 ProducedTag，parse 层
-    已拒空值）；核验 prompt 捕获沿用文件内既有 spy 模式（双分流桩 +
-    verify_prompts 记录）。兼容臂：直接构造的标签不传 reason（默认
-    None，旧构造路径/兼容形态）→ 核验 prompt 省行。
+    产出构造走真实 producer + mock（Phase 5 起恒走 v5：relevance 腿
+    reason 字面量「mock 判定理由：{tag_id}（{scene_id}）」经映射落进
+    ProducedTag，parse 层已拒空值）；核验 prompt 捕获沿用文件内既有
+    spy 模式（双分流桩 + verify_prompts 记录）。兼容臂：直接构造的
+    标签不传 reason（默认 None，旧构造路径/兼容形态）→ 核验 prompt
+    省行。
     """
     from tagplatform.services.content.content_io import load_content
     from tagplatform.services.generation.assemble import (
@@ -435,9 +483,12 @@ def test_apply_confidence_threads_applicability_reason(session, tmp_path):
                       asset_id="asset_x", run_id="conf_reason:run1")
     produced = ClosedTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
     assert produced, "mock 召回 + 30 候选应产出非空标签集"
-    # producer 第 6 步映射把 v4 契约的 applicability.reason 带进行
+    # v5 映射把 relevance 腿 reason 带进行（mock 模式 D 字面量
+    # 「mock 判定理由：{tag_id}（{scene_id}）」——场景引用由哈希选，
+    # 断言按前缀锚定 tag_id）
     for tag in produced:
-        assert tag.applicability_reason == f"mock 判定理由：{tag.tag_id}"
+        assert tag.applicability_reason.startswith(
+            f"mock 判定理由：{tag.tag_id}")
 
     # 兼容臂：不传新字段的构造路径 → 默认 None（向后兼容）
     tag_without = ProducedTag(
@@ -451,8 +502,9 @@ def test_apply_confidence_threads_applicability_reason(session, tmp_path):
     )
 
     class _ReasonCaptureLLM:
-        """_ScriptedConfLLM 的捕获变体：重评/核验双分流应答，另记录
-        核验消息文本（消息取文本走 _extract_text 口径）。"""
+        """_ScriptedConfLLM 的捕获变体：重评证据腿/核验双分流应答（重评走
+        v5 平契约——每腿恒 5 分 → Sevi=1.0，核验材料零干扰），另记录核验
+        消息文本（消息取文本走 _extract_text 口径）。"""
 
         model = "stub-reason"
 
@@ -461,14 +513,9 @@ def test_apply_confidence_threads_applicability_reason(session, tmp_path):
 
         def complete(self, messages, run_id):
             text = _extract_text(messages)
-            if "## 候选标签" in text:
-                section = text.split("## 候选标签\n", 1)[1].split(
-                    "\n\n## 影视内容", 1)[0]
-                match = re.search(r"^- tag_id：(\S+) 标签名称：", section,
-                                  re.MULTILINE)
-                item = {"tag_id": match.group(1),
-                        "applicability": {"score": 5, "reason": "重评判定理由"},
-                        "strengths": _evi(4, 4, 4)}
+            if "# 评分标准" in text and "# 标签列表" in text:
+                item = {"tag_id": _scorer_tag_id(text), "score": 5,
+                        "reason": "重评判定理由"}
                 return LLMResponse(content=json.dumps({"tags": [item]},
                                                       ensure_ascii=False),
                                    usage={}, raw={}, ok=True)
@@ -485,7 +532,7 @@ def test_apply_confidence_threads_applicability_reason(session, tmp_path):
     # 逐标签一次核验调用，序 = 入参序（produced 在前、None 臂殿后）
     assert len(llm.verify_prompts) == len(produced) + 1
     for tag, text in zip(produced, llm.verify_prompts):
-        assert f"打分理由：mock 判定理由：{tag.tag_id}" in text
+        assert f"打分理由：{tag.applicability_reason}" in text
         # 行位置：标签描述/别名行之后、证据条目之前
         assert text.index("标签描述：") < text.index("打分理由：")
         if tag.evidence:
@@ -496,7 +543,14 @@ def test_apply_confidence_threads_applicability_reason(session, tmp_path):
 
 
 def test_apply_confidence_full_flow(session, tmp_path, monkeypatch):
-    """全流程：重评两轮 → Ccons/Cver/Cmod → Craw 覆写 + 报告落盘。"""
+    """全流程：重评两轮（模式 D 哈希分）→ Ccons/Cver/Cmod → Craw 覆写 +
+    报告落盘。
+
+    Ccons 走 mock 模式 D 单标签哈希分（哈希键 scorer_evi|{leg}|{run_id}|
+    {tag_id}，两轮同键同分）；Cver 核验给固定单模态判定（0.75）；Cmod 读
+    evidence_scores（legacy 三键）。手工构造标签的原判分 confidence 与
+    哈希分不同 → As>0，方差的「原判 vs 重评」轴保留。
+    """
     from tagplatform.services.content.content_io import load_content
     from tagplatform.services.generation.assemble import build_spec, load_assembly_context
 
@@ -505,21 +559,7 @@ def test_apply_confidence_full_flow(session, tmp_path, monkeypatch):
     context = load_assembly_context("closed", "{}")
     spec = build_spec(context, content=content, task_id="conf_t1",
                       asset_id="asset_x", run_id="conf_t1:run1")
-    # 标签 A 原分 0.75，重评两轮给 (4,5,4) → Sevi=0.6、(4,5,4) → 0.6：
-    # 三次 [0.75, 0.6, 0.6] → mean=0.65
-    # 标签 B 原分 0.6，重评给 (5,5,5) → 1.0、(1,1,1) → 0.0
-    llm = _ScriptedConfLLM(
-        reconsistency_outputs=[
-            # tag A 第 2、3 次
-            {"applicability": 5, "strengths": _evi(4, 5, 4)},
-            {"applicability": 5, "strengths": _evi(4, 5, 4)},
-            # tag B 第 2、3 次
-            {"applicability": 5, "strengths": _evi(5, 5, 5)},
-            {"applicability": 5, "strengths": _evi(1, 1, 1)},
-        ],
-        verify_output={"modalities": {
-            "content": {"r": 1, "sufficiency": "充分", "t": 4, "v": 4}}},
-    )
+    llm = _MockScorerVerifyLLM()
     tag_a = ProducedTag(
         origin="catalog", tag_id="tag_g_00", tag_name="类型标签0",
         candidate_type=None, candidate_description=None,
@@ -542,12 +582,15 @@ def test_apply_confidence_full_flow(session, tmp_path, monkeypatch):
 
     assert len(results) == 2
     ra, rb = results
-    # --- 标签 A：Ccons 三次 [0.75, 0.6, 0.6] ---
-    sevi_weights = get_settings().closed_evi_weight_values
-    sevi_454 = _sevi_from_scores({"content": 4, "scene": 5, "frame": 4}, sevi_weights)
-    assert ra.sevi_scores == pytest.approx([0.75, sevi_454, sevi_454])
-    mean = (0.75 + sevi_454 + sevi_454) / 3
-    var = ((0.75 - mean) ** 2 + 2 * (sevi_454 - mean) ** 2) / 3
+    # --- 标签 A：Ccons 三次 [0.75, Sevi, Sevi]（两轮同键同分） ---
+    # 腿权重 = ClosedRunConfig 回落形态的 scorer_evi_weights 常量
+    # （0.5,0.5,0.0——无 settings 字段，visual 腿缺席）
+    sevi_weights = {"desc": 0.5, "dialogue": 0.5, "visual": 0.0}
+    sevi_a = fuse_sevi(_mock_leg_scores("conf_t1:run1", "tag_g_00"),
+                       sevi_weights)
+    assert ra.sevi_scores == pytest.approx([0.75, sevi_a, sevi_a])
+    mean = (0.75 + sevi_a + sevi_a) / 3
+    var = ((0.75 - mean) ** 2 + 2 * (sevi_a - mean) ** 2) / 3
     assert ra.variance == pytest.approx(var)
     assert ra.c_cons == pytest.approx(math.exp(-var / 0.2))
     assert not ra.cons_partial
@@ -566,18 +609,21 @@ def test_apply_confidence_full_flow(session, tmp_path, monkeypatch):
     assert ra.c_raw == pytest.approx(expected_a)
     assert tag_a.confidence == pytest.approx(expected_a)
 
-    # --- 标签 B：三次 [0.6, 1.0, 0.0] → 大方差 → 低 Ccons ---
-    assert rb.sevi_scores == pytest.approx([0.6, 1.0, 0.0])
-    mean_b = (0.6 + 1.0 + 0.0) / 3
-    var_b = ((0.6 - mean_b) ** 2 + (1.0 - mean_b) ** 2 + (0.0 - mean_b) ** 2) / 3
+    # --- 标签 B：三次 [0.6, Sevi_b, Sevi_b]（哈希分 5/5 → Sevi=1.0，
+    # 原判 0.6 与重评的差驱动方差） ---
+    sevi_b = fuse_sevi(_mock_leg_scores("conf_t1:run1", "tag_g_01"),
+                       sevi_weights)
+    assert rb.sevi_scores == pytest.approx([0.6, sevi_b, sevi_b])
+    mean_b = (0.6 + 2 * sevi_b) / 3
+    var_b = ((0.6 - mean_b) ** 2 + 2 * (sevi_b - mean_b) ** 2) / 3
     assert rb.variance == pytest.approx(var_b)
     assert rb.c_cons == pytest.approx(math.exp(-var_b / 0.2))
     assert rb.c_mod == 1.0  # (5,5,5) 全同
     expected_b = (w[0] * rb.c_cons + w[1] * 0.75 + w[2] * 1.0)
     assert tag_b.confidence == pytest.approx(expected_b)
 
-    # 调用计数：重评 2 轮 × 2 标签 = 4 次；核验 2 次
-    assert llm.re_calls == 4
+    # 调用计数：重评 2 轮 × 2 腿 × 2 标签 = 8 次；核验 2 次
+    assert llm.evi_calls == 8
     assert llm.verify_calls == 2
 
     # 报告落盘
@@ -653,7 +699,7 @@ def test_apply_confidence_missing_evidence_scores_degrades(session,
     spec = build_spec(context, content=content, task_id="conf_t3",
                       asset_id="asset_x", run_id="conf_t3:run1")
     llm = _ScriptedConfLLM(
-        reconsistency_outputs=[{"applicability": 5, "strengths": _evi(5, 5, 5)}],
+        rounds=[{"desc": 5, "dialogue": 5}],
         verify_output={"modalities": {
             "content": {"r": 1, "sufficiency": "充分", "t": 5, "v": 5}}},
     )
@@ -669,7 +715,10 @@ def test_apply_confidence_missing_evidence_scores_degrades(session,
     r = results[0]
     assert r.mod_partial
     assert r.c_mod == pytest.approx(0.5)
-    # Ccons 重评正常（同 5 分 → Sevi=1.0；原分 1.0 → 三次全 1.0）
+    # Ccons 重评成功（单元素 rounds 索引回绕 → 两轮同 5 分 → Sevi=1.0；
+    # 原分 1.0 → 三次全 1.0）。cons_partial 断言钉「没走降级」——桩轮序
+    # 越界会被上层原分补位吞掉、c_cons 照样 1.0（评审 Important 实锤）
+    assert not r.cons_partial
     assert r.c_cons == pytest.approx(1.0)
     # Cver：单模态满分 → Cver=1.0
     assert r.c_ver == pytest.approx(1.0)
@@ -698,7 +747,7 @@ def test_apply_confidence_v5_vocab_evidence_scores_partial(session, tmp_path):
     spec = build_spec(context, content=content, task_id="conf_t6",
                       asset_id="asset_x", run_id="conf_t6:run1")
     llm = _ScriptedConfLLM(
-        reconsistency_outputs=[{"applicability": 5, "strengths": _evi(5, 5, 5)}],
+        rounds=[{"desc": 5, "dialogue": 5}],
         verify_output={"modalities": {
             "content": {"r": 1, "sufficiency": "充分", "t": 5, "v": 5}}},
     )
@@ -720,7 +769,9 @@ def test_apply_confidence_v5_vocab_evidence_scores_partial(session, tmp_path):
     # 占位分支不产 Cmod 中间量
     assert r.pairwise_d == {} and r.c_s is None and r.c_c is None
     # 其余分量照算（镜像 missing_evidence_scores 用例：Ccons=1.0、
-    # Cver=1.0）
+    # Cver=1.0）——cons_partial 钉「没走降级」（评审 Important 实锤：桩
+    # 轮序越界会被原分补位吞掉、c_cons 照样 1.0）
+    assert not r.cons_partial
     assert r.c_cons == pytest.approx(1.0)
     assert r.c_ver == pytest.approx(1.0)
     w = get_settings().closed_confidence_weight_values
@@ -769,11 +820,14 @@ def test_apply_confidence_empty_tags(session, tmp_path):
     assert llm.re_calls == 0 and llm.verify_calls == 0
 
 
-def test_reconsistency_scores_with_frames_multimodal(session):
-    """有帧时重评消息走多模态 parts（用户口径：三次判定同条件带图）。
+def test_reconsistency_sevi_via_evidence_legs(session, tmp_path):
+    """v5 口径重评：单标签 2 轮 × 启用腿集各一次 score_evidence 调用，
+    Sevi = fuse_sevi 期望值；visual 腿启用时消息带多模态 parts（帧 parts
+    跟在 text part 后——三次判定同条件的 v5 形态）。
 
-    帧列表注入后：content = [text part, *frame_parts]，text part 仍是
-    完整组 JSON 拼法正文，帧 parts 原样跟在后面；无帧调用方不受影响。
+    腿集判据与生成时同源（Review Focus 2）：scorer_evi_weights[2]>0 且
+    档位含帧 → desc/dialogue/visual 三腿；材料按腿（desc 无台词行、
+    dialogue 有）；帧来自 spec.asset_dir（visual_frame_parts 帧预算语义）。
     """
     from tagplatform.services.content.content_io import load_content
     from tagplatform.services.generation.assemble import build_spec, load_assembly_context
@@ -781,8 +835,14 @@ def test_reconsistency_scores_with_frames_multimodal(session):
     _seed_catalog(session)
     content = load_content(json.dumps(_CONTENT_DATA, ensure_ascii=False))
     context = load_assembly_context("closed", "{}")
+    # 帧目录：scene_001 一帧 → visual 腿消息带 1 张关键帧 parts
+    frames_root = tmp_path / "movie_frames"
+    (frames_root / "frames").mkdir(parents=True)
+    (frames_root / "frames" / "scene_001_frame_1.png").write_bytes(
+        b"\x89PNG-fake-frame")
     spec = build_spec(context, content=content, task_id="conf_t7",
-                      asset_id="asset_x", run_id="conf_t7:run1")
+                      asset_id="asset_x", run_id="conf_t7:run1",
+                      asset_dir=frames_root)
     captured = []
 
     class CaptureLLM:
@@ -790,9 +850,8 @@ def test_reconsistency_scores_with_frames_multimodal(session):
         def complete(self, messages, run_id):
             captured.append(messages[0]["content"])
             return LLMResponse(content=json.dumps({"tags": [{
-                "tag_id": "tag_g_00",
-                "applicability": {"score": 5, "reason": "重评判定理由"},
-                "strengths": _evi(4, 4, 4)}]}, ensure_ascii=False),
+                "tag_id": "tag_g_00", "score": 4,
+                "reason": "重评判定理由"}]}, ensure_ascii=False),
                 usage={}, raw={}, ok=True)
 
     tag = ProducedTag(
@@ -800,33 +859,36 @@ def test_reconsistency_scores_with_frames_multimodal(session):
         candidate_type=None, candidate_description=None,
         relevance_score=0.9, confidence=0.75, evidence=[], dir_id="dir_genre",
     )
-    frame_parts = [
-        {"type": "text", "text": "〔关键帧〕scene_001 第 1/3 张"},
-        {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,x"}},
-    ]
-    scores = _reconsistency_scores(spec, tag, CaptureLLM(),
-                                   (0.3, 0.3, 0.4), frame_parts)
-    assert scores == [0.75, 0.75]
-    assert len(captured) == 2
-    for msg_content in captured:
-        # 多模态形态：首 part 为 text（完整候选块拼法正文），帧 parts 依序跟后
-        assert isinstance(msg_content, list)
-        assert msg_content[0]["type"] == "text"
-        prompt = msg_content[0]["text"]
-        head, sep, _tail = prompt.partition("\n\n## 候选标签\n")
-        assert sep and head
-        # 头尾与渲染后正文逐字一致：候选块插在「## 影视内容」前
-        idx_spec = spec.prompt_text.find("\n\n## 影视内容\n")
-        assert head == spec.prompt_text[:idx_spec]
-        idx = prompt.find("\n\n## 影视内容\n")
-        assert prompt[idx:] == spec.prompt_text[idx_spec:]
-        section = prompt.split("## 候选标签\n", 1)[1].split(
-            "\n\n## 影视内容", 1)[0]
-        match = re.search(r"^- tag_id：(\S+) 标签名称：", section,
-                          re.MULTILINE)
-        assert match and match.group(1) == "tag_g_00"
-        rest = msg_content[1:]
-        assert rest == frame_parts
+    cfg = ClosedRunConfig(scorer_evi_weights=(0.4, 0.3, 0.3))
+    scores = _reconsistency_sevi(spec, tag, CaptureLLM(), cfg)
+    # 三腿全 4 分 → Sevi = (0.4+0.3+0.3)·(4−1)/4 = 0.75；两轮同分
+    assert scores == pytest.approx([0.75, 0.75])
+    assert len(captured) == 6  # 2 轮 × 3 腿
+    for round_start in (0, 3):
+        desc_prompt = captured[round_start]
+        dialogue_prompt = captured[round_start + 1]
+        visual_content = captured[round_start + 2]
+        # desc/dialogue 腿：纯文本消息，五段式头 + 单标签 tags 槽
+        assert isinstance(desc_prompt, str) and isinstance(dialogue_prompt, str)
+        for prompt in (desc_prompt, dialogue_prompt):
+            assert prompt.startswith("# 目标\n")
+            assert "# 评分标准\n" in prompt and "# 标签列表\n" in prompt
+            assert "- tag_id：tag_g_00 标签名称：类型标签0" in prompt
+        # 材料按腿裁剪：desc 材料无台词行、dialogue 材料有
+        assert "台词：" not in desc_prompt
+        assert "台词：" in dialogue_prompt
+        # visual 腿：多模态 parts（text part 完整五段式正文 + 帧跟后）
+        assert isinstance(visual_content, list)
+        assert visual_content[0]["type"] == "text"
+        text_part = visual_content[0]["text"]
+        assert text_part.startswith("# 目标\n")
+        assert "场景视觉" in text_part  # goal 注入视觉腿词表
+        assert "- tag_id：tag_g_00 标签名称：类型标签0" in text_part
+        rest = visual_content[1:]
+        assert rest[0]["type"] == "text"
+        assert "〔关键帧〕scene_001" in rest[0]["text"]
+        assert rest[1]["type"] == "image_url"
+        assert rest[1]["image_url"]["url"].startswith("data:image/png;base64,")
 
 
 # ---- run_config 注入（2026-12-12 closed-run-config）：权重/参数读 spec.closed_config ----
@@ -845,11 +907,15 @@ def _conf_tag(confidence: float = 0.75) -> ProducedTag:
 
 def test_confidence_uses_spec_config(session, tmp_path, monkeypatch):
     """spec.closed_config 快照优先（起跑定格语义）：非默认
-    ClosedRunConfig（weights=(1,0,0)、b、j、evi_weights 各异）驱动全部
-    置信度参数；settings 同拍钉非默认（若仍读 settings 会全线漂移可分辨）。
+    ClosedRunConfig（weights=(1,0,0)、b、j、scorer_evi_weights 各异）驱动
+    全部置信度参数；settings 同拍钉非默认（若仍读 settings 会全线漂移
+    可分辨——Ccons 腿权重读 cfg.scorer_evi_weights，误读 legacy
+    settings.closed_evi_weights 或数据类缺省均可分辨）。
 
-    断言：Craw = 1.0·Ccons + 0·Cver + 0·Cmod；b/j/evi_weights 按配置
-    现算镜像；报告头部公式行展示配置权重（1.00, 0.00, 0.00）。
+    断言：Craw = 1.0·Ccons + 0·Cver + 0·Cmod；b/j/scorer_evi_weights 按配
+    置现算镜像（Ccons 期望按 mock 模式 D 哈希分 + 配置权重现算——
+    scorer_evi_weights=(0.6,0.3,0.1) 启用 visual 腿，三腿哈希分进融合）；
+    报告头部公式行展示配置权重（1.00, 0.00, 0.00）。
     """
     from tagplatform.services.content.content_io import load_content
     from tagplatform.services.generation.assemble import build_spec, load_assembly_context
@@ -863,34 +929,33 @@ def test_confidence_uses_spec_config(session, tmp_path, monkeypatch):
         confidence_weights=(1.0, 0.0, 0.0),
         confidence_variance_tolerance=0.5,
         confidence_fusion_j=0.8,
-        evi_weights=(0.6, 0.3, 0.1),
+        scorer_evi_weights=(0.6, 0.3, 0.1),
     )
     # settings 同拍钉非默认（全偏数据类缺省）：误读 settings 即红
+    # （closed_evi_weights 是 legacy 字段——Ccons 不再消费，留作误读哨兵）
     monkeypatch.setattr(
         "tagplatform.services.generation.closed.confidence.get_settings",
         lambda: Settings(closed_confidence_weights="0.1,0.2,0.7",
                          closed_confidence_variance_tolerance=0.9,
                          closed_confidence_fusion_j=0.25,
                          closed_evi_weights="0.25,0.25,0.5"))
-    # 重评 (5,1,4)：evi 权重 (0.6,0.3,0.1) → Sevi=0.675（默认 0.3/0.3/0.4
-    # → 0.6、settings 臂 0.25/0.25/0.5 → 0.625——三种取值互异可分辨）
-    llm = _ScriptedConfLLM(
-        reconsistency_outputs=[
-            {"applicability": 5, "strengths": _evi(5, 1, 4)},
-            {"applicability": 5, "strengths": _evi(5, 1, 4)},
-        ],
-        verify_output={"modalities": {
-            "content": {"r": 1, "sufficiency": "充分", "t": 4, "v": 4}}},
-    )
+    llm = _MockScorerVerifyLLM()
     tag = _conf_tag()
     report_dir = tmp_path / "cfg-out"
     results = apply_confidence([tag], spec, "配置臂", session, llm,
                                report_dir=report_dir)
     assert len(results) == 1
     r = results[0]
-    # Ccons：三次 [0.75, 0.675, 0.675]，b=0.5 现算镜像
-    sevi = _sevi_from_scores({"content": 5, "scene": 1, "frame": 4},
-                             (0.6, 0.3, 0.1))
+    # Ccons：三次 [0.75, sevi, sevi]，sevi = 哈希分 × 配置权重（三臂取值
+    # 互异：配置 (0.6,0.3,0.1) vs 数据类缺省 (0.5,0.5,0.0) vs legacy
+    # settings (0.25,0.25,0.5)——配置权重真进了融合）
+    sevi = fuse_sevi(_mock_leg_scores("conf_cfg1:run1", "tag_g_00"),
+                     {"desc": 0.6, "dialogue": 0.3, "visual": 0.1})
+    assert sevi not in (
+        fuse_sevi(_mock_leg_scores("conf_cfg1:run1", "tag_g_00"),
+                  {"desc": 0.5, "dialogue": 0.5, "visual": 0.0}),
+        fuse_sevi(_mock_leg_scores("conf_cfg1:run1", "tag_g_00"),
+                  {"desc": 0.25, "dialogue": 0.25, "visual": 0.5}))
     assert r.sevi_scores == pytest.approx([0.75, sevi, sevi])
     mean = (0.75 + 2 * sevi) / 3
     var = ((0.75 - mean) ** 2 + 2 * (sevi - mean) ** 2) / 3
@@ -917,8 +982,10 @@ def test_confidence_none_config_matches_settings(session, tmp_path,
     """回归锚（生产链红线）：closed_config=None 回落 settings 现值——与显式
     from_settings(settings) 注入的输出一致（results 整行 + confidence 覆写）。
 
-    settings 刻意取非默认（权重/b/j/evi 全偏数据类缺省）：分辨「回落源是
-    settings」而非「误用 ClosedRunConfig 数据类缺省」。
+    settings 刻意取非默认（权重/b/j 偏数据类缺省）：分辨「回落源是
+    settings」而非「误用 ClosedRunConfig 数据类缺省」。Ccons 腿权重
+    scorer_evi_weights 无 settings 字段（from_settings 恒常量
+    (0.5,0.5,0.0)）——两臂同值的腿权重轴 + settings 驱动的 w/b/j 轴。
     """
     from tagplatform.services.content.content_io import load_content
     from tagplatform.services.generation.assemble import build_spec, load_assembly_context
@@ -937,14 +1004,7 @@ def test_confidence_none_config_matches_settings(session, tmp_path,
     # producer._resolve_frame_parts 的 settings 回落同拍（帧目录缺 → 空
     # parts，两臂同值；钉同源避免读点噪声）
     monkeypatch.setattr(producer_module, "get_settings", lambda: settings)
-    llm = _ScriptedConfLLM(
-        reconsistency_outputs=[
-            {"applicability": 5, "strengths": _evi(4, 5, 4)},
-            {"applicability": 5, "strengths": _evi(4, 5, 4)},
-        ],
-        verify_output={"modalities": {
-            "content": {"r": 1, "sufficiency": "充分", "t": 4, "v": 4}}},
-    )
+    llm = _MockScorerVerifyLLM()
 
     def run(closed_config) -> tuple[list, float]:
         spec = build_spec(context, content=content, task_id="conf_cfg2",
@@ -961,13 +1021,15 @@ def test_confidence_none_config_matches_settings(session, tmp_path,
     # 整行一致（TagConfidence dataclass eq）+ confidence 覆写一致
     assert results_none and results_none == results_explicit
     assert conf_none == pytest.approx(conf_explicit)
-    # 镜像现算：settings 现值真进了公式（非数据类缺省）
+    # 镜像现算：settings 现值真进了公式（非数据类缺省）——Ccons 的 Cver
+    # /Cmod/Craw 轴按 settings，Sevi 轴按 scorer_evi_weights 常量 + 哈希分
     r = results_none[0]
     w = settings.closed_confidence_weight_values
     b = settings.closed_confidence_variance_tolerance
     j = settings.closed_confidence_fusion_j
-    sevi = _sevi_from_scores({"content": 4, "scene": 5, "frame": 4},
-                             settings.closed_evi_weight_values)
+    sevi = fuse_sevi(_mock_leg_scores("conf_cfg2:run1", "tag_g_00",
+                                      legs=("desc", "dialogue")),
+                     {"desc": 0.5, "dialogue": 0.5, "visual": 0.0})
     mean = (0.75 + 2 * sevi) / 3
     var = ((0.75 - mean) ** 2 + 2 * (sevi - mean) ** 2) / 3
     c_cons = math.exp(-var / b)

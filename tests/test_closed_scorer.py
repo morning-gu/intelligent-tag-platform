@@ -393,7 +393,8 @@ def _build_evidence_prompt_for_test(tags, modality_name):
 
 
 def test_mock_scorer_output_full_coverage():
-    """must-score-all：候选全 tag_id 皆元素（无 _SELECT_PROB 跳过）。"""
+    """must-score-all：候选全 tag_id 皆元素（无按 tag_id 抽签跳过——模式 A
+    的 ~40% 选中抽签已随 v4 臂退役）。"""
     from tagplatform.capabilities.llm.mock import _scorer_output
     tags = [("101", "happy"), ("102", "sad"), ("103", "calm"),
             ("104", "tense"), ("105", "mellow"), ("106", "wild")]
@@ -484,9 +485,9 @@ def test_mock_scorer_output_passes_unified_parse():
 
 
 def test_mock_dispatch_routes_v5_before_closed():
-    """complete 分流：五段式 prompt 走 v5 平契约——尽管「# 标签列表」
-    节内的多目录候选块含 `## 候选标签`（v4 模式 A 标志），v5 双锚须
-    先于 _CLOSED_MARKER 判。"""
+    """complete 分发：五段式 prompt 走 v5 平契约——「# 标签列表」节内的
+    多目录候选块含 `## 候选标签` 节头（v4 模式 A 的旧标志串），双锚判别
+    不受其干扰（模式 A 已退役，此处钉 v5 双锚对该形态照常路由）。"""
     import json
 
     from tagplatform.capabilities.llm.mock import MockLLMClient
@@ -497,27 +498,23 @@ def test_mock_dispatch_routes_v5_before_closed():
     assert items and set(items[0]) == {"tag_id", "score", "reason"}
 
 
-def test_mock_v4_untouched():
-    """v4 模板 prompt（无「# 评分标准」节头）仍走 _closed_output：输出
-    v4 三键契约（applicability/strengths），v4 路径零改动。"""
+def test_mock_v4_prompt_no_longer_served():
+    """v4 形态 prompt（无「# 评分标准」节头）不再被分流：模式 A 已随
+    Phase 5 legacy 臂退役（2026-12-16）——v4 模板常量已删（Task 3），
+    此处以同构假体（导语 + 「## 影视内容」节 + 拼接的「## 候选标签」
+    块、无 v5 五段式节头）钉 v4 形态落默认空输出 {"tags": []}（真实
+    链路不再产生该形态的生成 prompt，此为退役锚）。"""
     import json
 
-    from tagplatform.capabilities.llm.mock import MockLLMClient, _hash_unit
-    from tagplatform.capabilities.prompts.templates import CLOSED_TEMPLATE_TEXT
+    from tagplatform.capabilities.llm.mock import MockLLMClient
     from tagplatform.services.generation.closed.tag_block import (
         splice_candidate_block)
-    run_id = "run-v4"
-    # 哈希采样必选中的 tag_id（_SELECT_PROB 确定性——保证非空批，形状
-    # 断言不空转）
-    tag_id = next(tid for tid in (f"t{i}" for i in range(1, 30))
-                  if _hash_unit(run_id + tid) < 0.4)
     prompt = splice_candidate_block(
-        CLOSED_TEMPLATE_TEXT.replace("{content}", "摘要：正文"),
-        f"## 候选标签\n- tag_id：{tag_id} 标签名称：悲伤\n")
+        "你是影视内容标签专家。\n\n## 影视内容\n摘要：正文",
+        "## 候选标签\n- tag_id：t1 标签名称：悲伤\n")
     resp = MockLLMClient().complete(
-        [{"role": "user", "content": prompt}], run_id)
-    items = json.loads(resp.content)["tags"]
-    assert items and set(items[0]) == {"tag_id", "applicability", "strengths"}
+        [{"role": "user", "content": prompt}], "run-v4")
+    assert json.loads(resp.content) == {"tags": []}
 
 
 # ---- Task 6: relevance 腿 score_relevance ----
@@ -541,8 +538,9 @@ def _candidates(n):
 
 
 def _cfg():
-    """v5 臂缺省配置（relevance_batch=25；score_relevance 不读 cfg.scorer）。"""
-    return ClosedRunConfig(scorer="v5")
+    """v5 缺省配置（relevance_batch=25；scorer 臂选择字段 Phase 5 已删，
+    ClosedRunConfig 缺省即 v5 路径）。"""
+    return ClosedRunConfig()
 
 
 def _full_body():
@@ -648,7 +646,7 @@ def test_score_relevance_prompt_contract():
 
 def test_score_relevance_retry_hint_appended():
     """v7 重试语义：第 2 次尝试的 prompt = 原 prompt + SCORER_RETRY_HINT
-    原文拼接（hint 以 \\n\\n 起头——CLOSED_RETRY_HINT 同款）。"""
+    原文拼接（hint 以 \\n\\n 起头——原文拼接款式）。"""
     from tagplatform.capabilities.prompts.templates import SCORER_RETRY_HINT
     stub = _FlakyLLM([_drop_one_body(), _full_body()])
     score_relevance(stub, _spec(), _candidates(2), _cfg(), None)
@@ -660,7 +658,7 @@ def test_score_relevance_retry_hint_appended():
 def test_score_relevance_splits_by_relevance_batch():
     """批切与 trace 批次上报：relevance_batch 连续切片（尾批不足照常）、
     note_batch 记 dir_id="relevance" + 批序 0..S-1 + n；汇总按候选序。"""
-    cfg = ClosedRunConfig(scorer="v5", relevance_batch=2)
+    cfg = ClosedRunConfig(relevance_batch=2)
     tr = ProduceTrace()
     verdicts = score_relevance(_mock_llm(), _spec(), _candidates(3), cfg, tr)
     assert [v["tag_id"] for v in verdicts] == ["101", "102", "103"]
@@ -905,7 +903,7 @@ def test_score_evidence_splits_and_trace_without_resolve():
     """批切（relevance_batch 复用）+ trace 批次 dir_id=f"evi_{leg}"；证据
     腿不 resolve——"scored" 中间态只在 relevance 腿（evidence 分数走
     llm_raw/produced evidence_scores，不经 trace 候选行回填）。"""
-    cfg = ClosedRunConfig(scorer="v5", relevance_batch=2)
+    cfg = ClosedRunConfig(relevance_batch=2)
     tr = ProduceTrace()
     tr.add_candidates([
         TraceCandidate(tag_id="101", tag_name="标签0", dir_id="d1",
