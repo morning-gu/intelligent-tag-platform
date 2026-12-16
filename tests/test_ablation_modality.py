@@ -3,8 +3,9 @@
 档位：plot（剧情）/ plot_dialogue（剧情+台词）/ plot_dialogue_frame
 （全量=现行为）。两轴判据：
 - "dialogue" not in → 滤台词行 + 关台词情绪回推（assemble 渲染侧）；
-- "frame" not in → 两栏模板契约 + 帧不发送 + Sevi 权重归一
-  （parse/producer/MockLLM 联动）。
+- "frame" not in → 两栏模板契约 + 帧不发送（parse/MockLLM 联动；
+  producer 侧 Phase 5 起 v5 腿自带档位裁剪——relevance 材料滤台词、
+  visual 按权重与档位缺席，legacy 两栏 Sevi 归一已随臂退役）。
 
 验收点：
 - test_plot_tier_strips_dialogue：plot 档 prompt 无「台词：」行、无
@@ -16,14 +17,13 @@
   等价）与非法值 ValueError（未知元素/空集/非三档组合）；
 - test_parse_two_column_contract：两栏契约缺 frame 节合法、多余 frame
   节容忍、缺 scene 节报错；默认三节=旧行为；
-- test_producer_no_frame_scoring：两栏 Sevi=0.5/0.5 归一、frame 分不
-  取、evidence_scores 两键；全量档三键三栏（既有口径不破）；
 - test_producer_frame_gated：无帧档 _resolve_frame_parts 短路 []，
   不读磁盘；
 - test_mock_two_column_output：两栏模板 prompt → MockLLM 输出两模态
   （无 frame 节），全量模板照常三模态；
-- test_start_transmits_modality_and_meta：起跑透传 → spec.input_modalities
-  正确、meta.input_modality 留痕、无帧档 prompt.version=4、默认档=3。
+- test_start_transmits_modality_and_meta（test_closed_eval.py）：起跑
+  透传 → spec.input_modalities 正确、meta.input_modality 留痕、
+  版本恒 7（producer 单臂，档位不再改版本号）。
 """
 
 import json
@@ -39,7 +39,6 @@ from tagplatform.capabilities.prompts.templates import (
 from tagplatform.services.generation.assemble import (
     AssemblyContext,
     build_spec,
-    load_assembly_context,
 )
 from tagplatform.services.generation.closed.parse import (
     _CLOSED_MODALITIES_NO_FRAME,
@@ -215,64 +214,6 @@ def test_producer_frame_gated(monkeypatch, content_fixture):
     except AssertionError:
         pass
     assert calls == ["read"]
-
-
-def test_producer_two_column_weights(content_fixture):
-    """两栏 Sevi 权重归一（0.3/0.3/0.4 → 0.5/0.5/0）、frame 分不取、
-    evidence_scores 两键；全量档三键。走 MockLLM 全链验收（mock 按模板
-    文案分流两模态）。库口径与 test_generation_closed 同构（两目录各
-    3 条，保证 MockLLM 哈希采样稳定命中）。"""
-    from tagplatform.capabilities.llm.mock import MockLLMClient
-    from tests.library_fixture import library_root, write_library
-
-    dirs = [
-        {"dir_id": "dir_genre", "parent_id": None, "level": 1,
-         "dir_name": "主类型", "dir_type": "dir_static",
-         "applicable_scope": "content", "description": "故事类型",
-         "aliases": []},
-        {"dir_id": "dir_mood", "parent_id": None, "level": 1,
-         "dir_name": "情绪基调", "dir_type": "dir_dynamic",
-         "applicable_scope": "content", "description": "情绪与氛围",
-         "aliases": []},
-    ]
-    lib_tags = [
-        ("tag_001", "悬疑", "dir_genre", "推理"),
-        ("tag_002", "剧情", "dir_genre", "人物关系驱动"),
-        ("tag_003", "动作", "dir_genre", "追逐打斗"),
-        ("tag_004", "紧张", "dir_mood", "情绪紧绷"),
-        ("tag_005", "温馨", "dir_mood", "柔和治愈"),
-        ("tag_006", "压抑", "dir_mood", "低沉沉重"),
-    ]
-    write_library(library_root(), dirs=dirs,
-                  tags=[{"tag_id": tid, "dir_id": did, "tag_name": name,
-                         "tag_type": "val_fixed", "description": desc,
-                         "status": "active"}
-                        for tid, name, did, desc in lib_tags])
-    context = load_assembly_context("closed")
-    llm = MockLLMClient()
-
-    spec = build_spec(context, content=content_fixture, task_id="t",
-                      asset_id="tt0000001", run_id="run-1",
-                      input_modalities=frozenset({"plot", "dialogue"}))
-    produced = context.producer.produce(spec, llm, _FakeEmbedder())
-    assert produced, "两栏档应产出标签（MockLLM 哈希采样命中）"
-    for tag in produced:
-        assert set(tag.evidence_scores) == {"content", "scene"}
-
-    spec_full = build_spec(context, content=content_fixture, task_id="t",
-                           asset_id="tt0000001", run_id="run-2")
-    produced_full = context.producer.produce(spec_full, llm, _FakeEmbedder())
-    for tag in produced_full:
-        assert set(tag.evidence_scores) == {"content", "scene", "frame"}
-
-
-class _FakeEmbedder:
-    """零向量嵌入器（recall 打分全同分，召回照常出候选）。"""
-
-    def embed(self, texts, role=None):
-        return [[0.0, 0.0] for _ in texts]
-
-    name = "fake-embedder"
 
 
 # ---- MockLLM：两栏输出 ----

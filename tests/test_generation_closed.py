@@ -5,18 +5,19 @@
 - recall_candidates：向量单通道，每条标签取跨查询最高余弦，按余弦降序
   返回全局 top_k；排除 deprecate / 占位行，范围 dir_ids 生效，空库返回
   []；候选 score 即余弦，供闭环终分使用；
-- parse_closed_output：键集与分值域校验、坏结构抛 LLMParseError；
-- ClosedTagProducer：库缺失/空候选 → ValueError；dir_asset/dir_online
-  目录的候选召回后剔除（不建组、不调 LLM、不产出，范围内全是来源目录
-  按空候选显式失败）；终分 Sf = G·(0.2·Semb + 0.5·Sapp + 0.3·Sevi)（门控
-  Sapp≥0.75，全局选择 max_tags=全局上限 M），Sf 与标签成对绑定
-  （relevance_score）；结果是 catalog 行，带目录与挂载点（目录
-  applicable_scope → content/scene/character）。
+- parse_closed_output：键集与分值域校验、坏结构抛 LLMParseError（v4
+  契约解析层本任务不动，Task 3 处置）；
+- ClosedTagProducer（Phase 5 起恒走 v5 多腿）：库缺失/空候选 →
+  ValueError；dir_asset/dir_online 目录的候选召回后剔除（不进判定、
+  不产出，范围内全是来源目录按空候选显式失败）；relevance 全量打分
+  → Srel=(score−1)/4 门控（<0.75 丢弃）→ desc/dialogue 证据腿 →
+  Sevi=fuse_sevi 归一融合 → Sf = 0.2·Semb + 0.5·Srel + 0.3·Sevi，
+  全局选择 max_tags=全局上限 M，Sf 与标签成对绑定（relevance_score）；
+  结果是 catalog 行，content scope 直挂（§5.4）。
 """
 
 import json
 import re
-from collections import Counter
 
 import numpy as np
 import pytest
@@ -50,23 +51,6 @@ from tagplatform.capabilities.prompts import get_prompt, render_prompt
 from tagplatform.services.generation.assemble import _render_content_text
 from tagplatform.settings import Settings
 from tests.library_fixture import library_root, write_library
-
-def _app(score: int) -> dict:
-    """v4 applicability 对象（score + 必填 reason，测试用常量文案）。"""
-    return {"score": score, "reason": "测试判定理由"}
-
-
-def _evi(sc: int, ss: int, sf: int,
-         entries: dict[str, str] | None = None) -> dict:
-    """v4 strengths 对象（三模态节各含 score 与 evidences 场景 map）。
-
-    entries 为 None 时各模态节 evidences 皆为空 map——绝大多数用例只
-    关心分值与门控/选择语义，证据展开有专项用例。
-    """
-    entries = entries or {}
-    return {m: {"score": s, "evidences": dict(entries)}
-            for m, s in (("content", sc), ("scene", ss), ("frame", sf))}
-
 
 # 两个目录 × 各 3 条：dir_genre（静态）/ dir_mood（动态）
 _LIB_TAGS = [
@@ -147,9 +131,10 @@ def _seed_library_with_asset() -> None:
                   extra=list(_ASSET_TAGS))
 
 
-# ---- 候选标签块解析（v2：tag_block 文本块，非 JSON） ----
+# ---- 候选标签块行解析（tag_block 文本块，非 JSON） ----
 
-# 块内目录行 / 标签行（与 tag_block.render_candidate_block 逐字对齐）
+# 块内目录行 / 标签行（与 tag_block.render_multi_dir_candidate_block
+# 逐字对齐——v5 判定 prompt「# 标签列表」节内的多目录候选块同一行格式）
 _BLOCK_DIR_RE = re.compile(r"^目录：(.+)$", re.MULTILINE)
 _BLOCK_TAG_RE = re.compile(r"^- tag_id：(\S+) 标签名称：(.+)$", re.MULTILINE)
 
@@ -164,20 +149,6 @@ _DIR_NAME_IDS = {
     "乙目录": "dir_b",
     "丁目录": "dir_d",
 }
-
-
-def _parse_candidate_block(prompt: str) -> tuple[str, list[str]]:
-    """从完整 prompt 中切出候选标签块，返回 (目录名, [tag_id, ...])。
-
-    块从 `## 候选标签` 节起到 `## 影视内容` 节前截止（v2 前置注入）；
-    目录名取「目录：」行，tag_id 取各标签行。
-    """
-    section = prompt.split("## 候选标签\n", 1)[1].split(
-        "\n\n## 影视内容", 1)[0]
-    dir_name = _BLOCK_DIR_RE.search(section).group(1)
-    tag_ids = [tag_id for tag_id, _name in _BLOCK_TAG_RE.findall(section)]
-    return dir_name, tag_ids
-
 
 # ---- embed_content_texts ----
 
@@ -418,53 +389,17 @@ def test_closed_recall_settings_defaults_and_validation():
         Settings(closed_recall_per_dir_cap=-1)
 
 
-def test_closed_produce_balanced_batches(session, content_fixture, monkeypatch):
-    """per_dir 均衡分批（v10）：dir_genre 12 条、G=5 → 3 批 4/4/4
-    （顺序切片 5/5/2 可分辨）；global 同库 5/5/2（旧行为钉住）。
-
-    policy 默认 max_tags=10（v10 口径）→ T=50、D=2、N_R=25、B_0=5 →
-    C_genre=12 全召回。trace 批序 = 组内批序 0..S-1，与批构成同口径。
-    """
-    _seed_library(extra_tags=[(f"tag_g{i:02d}", f"丙{i}", "dir_genre",
-                               "描述丙") for i in range(9)])
-
-    def _genre_batches(mode: str) -> tuple[list[int], dict[int, int]]:
-        monkeypatch.setattr(closed_module, "get_settings",
-                            lambda: Settings(closed_recall_mode=mode,
-                                             closed_batch_size=5))
-        spec = _build_spec(session, content_fixture, run_id="r50")
-        calls: list[str] = []
-
-        class _SpyLLM(MOCK_LLM.__class__):
-            def complete(self, messages, run_id):
-                calls.append(messages[0]["content"])
-                return super().complete(messages, run_id)
-
-        trace = ProduceTrace()
-        ClosedTagProducer().produce(spec, _SpyLLM(), MOCK_EMBEDDER,
-                                    trace=trace)
-        sizes = [len(_parse_candidate_block(prompt)[1])
-                 for prompt in calls
-                 if _DIR_NAME_IDS[_parse_candidate_block(prompt)[0]]
-                 == "dir_genre"]
-        rows = trace.snapshot()["candidates"]
-        counter = Counter(row["batch"] for row in rows
-                          if row["dir_id"] == "dir_genre")
-        return sizes, dict(counter)
-
-    assert _genre_batches("per_dir") == ([4, 4, 4], {0: 4, 1: 4, 2: 4})
-    assert _genre_batches("global") == ([5, 5, 2], {0: 5, 1: 5, 2: 2})
-
-
 def test_closed_selection_invalid_dir_loses_guarantee(session, content_fixture,
                                                        monkeypatch):
-    """v10 有效目录保底：组内最高 Sf ≤ Z 的目录失去保底资格，席位让给
-    全局补足的高分条目。
+    """v10 有效目录保底（v5 语义）：组内最高 Sf ≤ Z 的目录失去保底资格，
+    席位让给全局补足的高分条目。
 
-    Z=0.7（测试用值拉开档位）：dir_genre 两条 A=5/E=5（Sf∈[0.8,1.0]）、
-    dir_mood 一条 A=4/E=1（Sf=0.2·Semb+0.375≤0.575<0.7）。M=2：旧语义
-    mood 保底占席 → {genre 最高, tag_004}；新语义 mood 无资格、genre
-    次高经补足进榜 → genre 组内 Sf 前二。
+    Z=0.7（测试用值拉开档位）：dir_genre 两条 rel=5/evi=5（Srel=1、
+    Sevi=1 → Sf∈[0.8,1.0]）、dir_mood 一条 rel=4/evi=1（Srel=0.75、
+    Sevi=0 → Sf=0.2·Semb+0.375≤0.575<0.7）。M=2：mood 无保底资格、
+    genre 次高经补足进榜 → genre 组内 Sf 前二。responses 形状 =
+    {tag_id: (rel, evi)}（relevance 腿回放 rel、证据腿回放 evi——
+    desc/dialogue 同分下 Sevi=(evi−1)/4）。
     """
     _seed_library()
     monkeypatch.setattr(closed_module, "get_settings",
@@ -472,50 +407,68 @@ def test_closed_selection_invalid_dir_loses_guarantee(session, content_fixture,
     spec = _build_spec(session, content_fixture, run_id="r60",
                        policy=GenerationPolicy(max_tags=2))
     responses = {
-        "dir_genre": [
-            {"tag_id": "tag_001", "applicability": _app(5),
-             "strengths": _evi(5, 5, 5)},
-            {"tag_id": "tag_002", "applicability": _app(5),
-             "strengths": _evi(5, 5, 5)},
-        ],
-        "dir_mood": [
-            {"tag_id": "tag_004", "applicability": _app(4),
-             "strengths": _evi(1, 1, 1)},
-        ],
+        "tag_001": (5, 5),
+        "tag_002": (5, 5),
+        "tag_004": (4, 1),
+        # 其余候选门控外（Srel=0 < 0.75）
+        "tag_003": (1, 1),
+        "tag_005": (1, 1),
+        "tag_006": (1, 1),
     }
     out = ClosedTagProducer().produce(spec, _ScriptedLLM(responses),
                                       MOCK_EMBEDDER)
-    # 前提（镜像现算）：mood 唯一条目 Sf < 0.7
+    # 前提（镜像现算）：mood 唯一过门条目 Sf < 0.7
     candidates = recall_candidates(
         try_load_library(), MOCK_EMBEDDER,
         embed_content_texts(content_fixture), top_k=50)
     semb = {c.tag_id: c.score for c in candidates}
 
-    def _sf(item: dict) -> float:
-        sev = (0.3 * (item["strengths"]["content"]["score"] - 1) / 4
-               + 0.3 * (item["strengths"]["scene"]["score"] - 1) / 4
-               + 0.4 * (item["strengths"]["frame"]["score"] - 1) / 4)
-        return (0.2 * semb[item["tag_id"]]
-                + 0.5 * (item["applicability"]["score"] - 1) / 4 + 0.3 * sev)
+    def _sf(tag_id: str) -> float:
+        rel, evi = responses[tag_id]
+        return (0.2 * semb[tag_id]
+                + 0.5 * (rel - 1) / 4 + 0.3 * (evi - 1) / 4)
 
-    assert _sf(responses["dir_mood"][0]) < 0.7
-    genre_ranked = sorted(responses["dir_genre"], key=_sf, reverse=True)
+    assert _sf("tag_004") < 0.7
+    genre_ranked = sorted(("tag_001", "tag_002"), key=_sf, reverse=True)
     # mood 失去保底资格 → 席位由 genre 次高（全局补足）顶替
-    assert {t.tag_id for t in out} == {genre_ranked[0]["tag_id"],
-                                       genre_ranked[1]["tag_id"]}
+    assert {t.tag_id for t in out} == set(genre_ranked[:2])
     scores = [t.relevance_score for t in out]
     assert scores == sorted(scores, reverse=True)
 
 
+def _tags_by_dir(prompt: str) -> dict[str, list[str]]:
+    """v5 判定 prompt「# 标签列表」节 → {dir_id: [tag_id, ...]}。
+
+    多目录候选块（render_multi_dir_candidate_block）：目录头行（目录：X）
+    分组、其后的 tag 行归属该目录——v5 单次调用覆盖跨目录候选，预算裁剪
+    的可观察面从「每目录一个 prompt」变为「prompt 候选块内的目录分组」。
+    """
+    section = prompt.partition("# 标签列表")[2].partition("# 输入数据")[0]
+    by_dir: dict[str, list[str]] = {}
+    current: str | None = None
+    for line in section.splitlines():
+        dir_match = _BLOCK_DIR_RE.match(line)
+        if dir_match:
+            current = _DIR_NAME_IDS[dir_match.group(1)]
+            by_dir.setdefault(current, [])
+            continue
+        tag_match = _BLOCK_TAG_RE.match(line)
+        if tag_match and current is not None:
+            by_dir[current].append(tag_match.group(1))
+    return by_dir
+
+
 def test_closed_produce_per_dir_budget_trims_candidates(session, content_fixture,
                                                          monkeypatch):
-    """per_dir 分派：预算裁剪可观察——dir_a 31 条只送余弦前 10 进 prompt。
+    """per_dir 分派：预算裁剪可观察——dir_a 31 条只送余弦前 10 进判定。
 
     k=1（policy max_tags=1），R=5，G=5，λ=6，T_D=50 → T=5，D=5（含默认
     两目录与 29 条边界目录），N_R=1，B_0=1；dir_a/dir_b B=1+30//30=2 →
     C=10，dir_d B=1+29//30=1 → C=5（λ 边界档），dir_genre/dir_mood B=1 →
-    C=3。global 路径会送 31 条全量——可分辨。批大小 5：dir_a/dir_b 各 2
-    批，prompt 并集 = 该目录预算条目。
+    C=3。global 路径会送 31 条全量——可分辨。v5 下 relevance 腿单次调用
+    覆盖跨目录候选（relevance_batch=25 → 31 条切 2 批），裁剪面读
+    relevance prompt 候选块的目录分组（证据腿只送过门标签，不作预算
+    断言面）。批大小 5 只影响召回批参数（v5 打分批走 relevance_batch）。
     """
     _seed_library(dirs=_DEFAULT_DIRS + _BIG_DIRS,
                   extra_dirs=[dict(_ASSET_DIR)], extra=list(_ASSET_TAGS),
@@ -541,10 +494,12 @@ def test_closed_produce_per_dir_budget_trims_candidates(session, content_fixture
         embed_content_texts(content_fixture), top_k=99)
     prompts_by_dir: dict[str, set[str]] = {}
     for prompt in calls:
-        dir_name, member_ids = _parse_candidate_block(prompt)
-        dir_id = _DIR_NAME_IDS[dir_name]
-        prompts_by_dir.setdefault(dir_id, set()).update(member_ids)
-    # 只有 P 内目录建组（asset 与空目录出局）
+        # 只取 relevance 腿 prompt（goal 节无「证据的充分程度」腿判别锚）
+        if "证据的充分程度" in prompt.partition("# 评分标准")[0]:
+            continue
+        for dir_id, member_ids in _tags_by_dir(prompt).items():
+            prompts_by_dir.setdefault(dir_id, set()).update(member_ids)
+    # 只有 P 内目录进判定候选块（asset 与空目录出局）
     assert set(prompts_by_dir) == set(budgets)
     for dir_id, cap in budgets.items():
         members = [c for c in global_recall if c.dir_id == dir_id]
@@ -612,7 +567,7 @@ class _JudgmentSpy:
 def test_closed_produce_per_dir_genleg_outside_p_dropped(
         session, content_fixture, monkeypatch):
     """per_dir P 滤网：生成腿映射到 asset 目录的候选在合并后被剔除——
-    不建组、不出现在任何 prompt、不进 trace 候选册。"""
+    不进判定、不出现在任何 prompt、不进 trace 候选册。"""
     _seed_library_with_asset()
     monkeypatch.setattr(closed_module, "get_settings",
                         lambda: Settings(closed_recall_mode="per_dir",
@@ -623,10 +578,8 @@ def test_closed_produce_per_dir_genleg_outside_p_dropped(
     spec = _build_spec(session, content_fixture, run_id="r42")
     embedder = _GenLegAssetEmbedder()
     responses = {
-        "dir_genre": [{"tag_id": "tag_001", "applicability": _app(5),
-                       "strengths": _evi(5, 5, 5)}],
-        "dir_mood": [{"tag_id": "tag_004", "applicability": _app(5),
-                      "strengths": _evi(5, 5, 5)}],
+        "tag_001": (5, 5),
+        "tag_004": (5, 5),
     }
     llm = _JudgmentSpy(_GenScriptedLLM(responses, gen_terms=["主演名单"],
                                        gen_tone=""))
@@ -639,7 +592,7 @@ def test_closed_produce_per_dir_genleg_outside_p_dropped(
         count=5, min_cos=0.45)
     assert {c.tag_id for c in gen_leg} == {"tag_101", "tag_102"}
     # 但 per_dir 模式下 P 滤网把它们剔除：判定 prompt/trace/产出三处全无
-    assert llm.judge_calls, "至少一组判定调用应发生"
+    assert llm.judge_calls, "至少一次判定调用应发生"
     for prompt in llm.judge_calls:
         assert "张三" not in prompt and "李四" not in prompt
         assert "演员关键词" not in prompt
@@ -678,229 +631,94 @@ def _build_spec(session: Session, content_fixture, run_id: str,
     )
 
 
-class _ScriptedLLM:
-    """按目录组返回固定判定结果（从候选标签块的目录行取目录名映射回
-    dir_id）。
+def _v5_scripted_items(text: str, responses: dict) -> list[dict]:
+    """v5 平契约回放：按腿分流取分，逐候选行产出 {tag_id, score, reason}。
 
-    候选块是文本行（v2：tag_block 渲染，非 JSON）：先切出块再取目录行。
+    腿判别复刻 MockLLM 模式 D 的锚（goal 节含「证据的充分程度」→ 证据
+    腿）；候选行从「# 标签列表」节解析（v5 多目录候选块，行格式与 v4
+    候选块同款）。responses：{tag_id: (rel, evi)}——relevance 腿回放
+    rel 分、证据腿回放 evi 分（desc/dialogue 两腿同分 → Sevi 期望值
+    (evi−1)/4 直算）；不在表内的候选回放 (1, 1)（门控外——v5 完整性
+    契约要求全量打分，桩恒覆盖 prompt 全部候选行）。reason 引
+    scene_001（fixture 唯一场景；score>=3 引真实场景的 mock 镜像——
+    extract_evidence 据此产出证据条目）。
+    """
+    evidence_leg = "证据的充分程度" in text.partition("# 评分标准")[0]
+    section = text.partition("# 标签列表")[2].partition("# 输入数据")[0]
+    items = []
+    for tag_id, _name in _BLOCK_TAG_RE.findall(section):
+        rel, evi = responses.get(tag_id, (1, 1))
+        items.append({
+            "tag_id": tag_id,
+            "score": evi if evidence_leg else rel,
+            "reason": f"回放判定理由：{tag_id}（scene_001）",
+        })
+    return items
+
+
+class _ScriptedLLM:
+    """v5 平契约回放桩（Phase 5：produce 恒走多腿，判定形态唯一）：
+    按腿分流回放 responses（{tag_id: (rel, evi)}）。
+
+    relevance 腿回放 rel 分、证据腿（desc/dialogue 同分）回放 evi 分。
+    原 v4 按目录组路由的形态（候选块目录行 → dir_id → 组响应）随
+    legacy 臂退役——v5 单次调用覆盖跨目录候选，路由键只能是 tag_id。
     """
 
-    def __init__(self, responses: dict[str, list[dict]]):
+    def __init__(self, responses: dict[str, tuple[int, int]]):
         self._responses = responses
 
     def complete(self, messages, run_id):
-        dir_name, _tag_ids = _parse_candidate_block(
-            messages[0]["content"])
-        dir_id = _DIR_NAME_IDS[dir_name]
         return LLMResponse(
-            content=json.dumps({"tags": self._responses[dir_id]},
-                               ensure_ascii=False),
+            content=json.dumps(
+                {"tags": _v5_scripted_items(messages[0]["content"],
+                                            self._responses)},
+                ensure_ascii=False),
             usage={}, raw={}, ok=True)
 
 
 def test_closed_produce_end_to_end(session, content_fixture):
+    """v5 全链端到端（mock 模式 D）：relevance 全量打分（4/5 过门）→
+    证据腿 → Sevi=Sf → 全局选择 → ProducedTag 映射。"""
     _seed_library()
     spec = _build_spec(session, content_fixture, run_id="r2")
     out = ClosedTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
     assert out and all(t.origin == "catalog" and t.tag_id for t in out)
+    # mock 哈希分 4/5：Srel∈{0.75,1} 全过门、Sevi∈[0.75,1]（视觉腿默认关
+    # → 证据腿 desc/dialogue 各 0.5 权重）
     assert all(t.confidence >= 0.7 for t in out) and len(out) <= 10
+    assert all(set(t.evidence_scores) == {"desc", "dialogue"} for t in out)
+    assert all(t.applicability_reason for t in out)
     assert any(t.tag_id == "tag_001" for t in out)  # 必选中 run_id（r2）
-    # catalog 来源：candidate_* 恒为 None；目录与挂载点来自库
+    # catalog 来源：candidate_* 恒为 None；目录与挂载点来自库（content
+    # scope 直挂 §5.4）
     assert all(t.candidate_type is None and t.candidate_description is None
                for t in out)
     assert all(t.dir_id in {"dir_genre", "dir_mood"} for t in out)
     assert all(t.target_type == "content" and t.target_id
                == content_fixture.asset.asset_id for t in out)
-    # 不编造目录外标签
+    # 不编造目录外标签（v5 全量打分契约结构性排除）
     assert {t.tag_id for t in out} <= {tid for tid, *_ in _LIB_TAGS}
 
 
-def test_closed_produce_groups_by_directory(session, content_fixture,
-                                            monkeypatch):
-    """候选按目录分组、逐组调用 LLM：每组 prompt 含一个候选标签块，结果合并。
-
-    spy 记录每次 llm.complete 的 prompt：断言调用次数 = 目录组数、每组
-    只含本组标签、块带目录名称/描述与标签行（tag_id/名称/描述/别名）、
-    prompt 首尾与渲染后正文逐字一致（候选块插在「## 影视内容」前）。
-    批大小固定放大（50 > 组成员数），每组只发一批——本测聚焦分组语义，
-    分批切分由 test_closed_produce_batches_within_group 专测。
-    """
-    _seed_library()
-    monkeypatch.setattr(closed_module, "get_settings",
-                        lambda: Settings(closed_batch_size=50))
-    spec = _build_spec(session, content_fixture, run_id="r2")
-    library = try_load_library()
-
-    calls: list[str] = []
-
-    class _SpyLLM(MOCK_LLM.__class__):
-        def complete(self, messages, run_id):
-            calls.append(messages[0]["content"])
-            return super().complete(messages, run_id)
-
-    out = ClosedTagProducer().produce(spec, _SpyLLM(), MOCK_EMBEDDER)
-    assert out  # 合并各组结果非空
-
-    # 召回候选的目录集合 = 分组组数 = LLM 调用数（批大小 50 → 每组一批）
-    candidates = recall_candidates(
-        library, MOCK_EMBEDDER, embed_content_texts(content_fixture),
-        top_k=50)
-    dir_ids = {c.dir_id for c in candidates}
-    assert len(calls) == len(dir_ids) >= 2
-
-    # 渲染正文的头尾（候选块插中间：头 = 导语，尾 = 原文「## 影视内容」
-    # 起的正文，含前导空行）
-    idx_spec = spec.prompt_text.find("\n\n## 影视内容\n")
-    spec_head = spec.prompt_text[:idx_spec]
-    spec_tail = spec.prompt_text[idx_spec:]
-
-    by_id = {c.tag_id: c for c in candidates}
-    seen_tags: set[str] = set()
-    for prompt in calls:
-        head, _, _rest = prompt.partition("\n\n## 候选标签\n")
-        assert head == spec_head  # 导语在前、逐字不变
-        idx = prompt.find("\n\n## 影视内容\n")
-        assert prompt[idx:] == spec_tail  # 原文「## 影视内容」起逐字不变
-        dir_name, member_ids = _parse_candidate_block(prompt)
-        directory = library.directory(_DIR_NAME_IDS[dir_name])
-        section = prompt.split("## 候选标签\n", 1)[1].split(
-            "\n\n## 影视内容", 1)[0]
-        assert f"目录：{directory.dir_name}" in section.splitlines()
-        assert f"目录描述：{directory.description}" in section.splitlines()
-        assert member_ids == [c.tag_id for c in candidates
-                              if c.dir_id == directory.dir_id]
-        for line in section.splitlines():
-            if line.startswith("- tag_id："):
-                tag_id = line.split("：", 1)[1].split(" ", 1)[0]
-                candidate = by_id[tag_id]
-                # 标签行带名称，随后缩进行带描述（别名无则省略）
-                assert candidate.tag_name in line
-                assert (f"  标签描述：{candidate.description}"
-                        in section.splitlines())
-        assert section.count("  标签描述：") == len(member_ids)
-        seen_tags |= set(member_ids)
-    # 全部候选都恰好进了某一组
-    assert seen_tags == {c.tag_id for c in candidates}
-
-
-def test_closed_produce_batches_within_group(session, content_fixture,
-                                             monkeypatch):
-    """组内分批（v5）：批大小 2 下每目录按召回序连续切片、逐批调用。
-
-    批次感知 scripted LLM：按候选块内标签行子集查表回放
-    （_ScriptedLLM 按目录回放、不感知批次，无法验证切分）。断言：
-    每目录调用数 = ceil(成员数/2)、各批目录信息一致且标签行为连续切片、
-    并集 = 组成员；批只切调用，组级合并（门控 A≥4 + tag_id 去重保最高
-    分）语义不变。
-    """
-    _seed_library()
-    monkeypatch.setattr(closed_module, "get_settings",
-                        lambda: Settings(closed_batch_size=2))
-    spec = _build_spec(session, content_fixture, run_id="r5",
-                       policy=GenerationPolicy(max_tags=2))
-    # dir_genre 3 条 → 2 批；dir_mood 3 条 → 2 批。tag_001/tag_005 的
-    # Sapp/Sevi 拉满（A=5,E=5）组内最高；A=3 的 4 条被门控（A≥4）丢弃。
-    # 全局 M=2：两组各出 1 条保底胜者恰填满 M。若错做成"逐批截断"或
-    # 门控沿用 A≥3，3 条分 2 批、6 条全存活 → 输出多于 2 条，断言可分辨
-    responses = {
-        "tag_001": [{"tag_id": "tag_001", "applicability": _app(5),
-                     "strengths": _evi(5, 5, 5)}],
-        "tag_002": [{"tag_id": "tag_002", "applicability": _app(3),
-                     "strengths": _evi(3, 3, 3)}],
-        "tag_003": [{"tag_id": "tag_003", "applicability": _app(3),
-                     "strengths": _evi(3, 3, 3)}],
-        "tag_004": [{"tag_id": "tag_004", "applicability": _app(3),
-                     "strengths": _evi(3, 3, 3)}],
-        "tag_005": [{"tag_id": "tag_005", "applicability": _app(5),
-                     "strengths": _evi(5, 5, 5)}],
-        "tag_006": [{"tag_id": "tag_006", "applicability": _app(3),
-                     "strengths": _evi(3, 3, 3)}],
-    }
-
-    class _BatchScriptedLLM:
-        """按批内 tag_id 回放（批次感知）：记录 prompt 供切分断言。"""
-
-        def __init__(self):
-            self.calls: list[str] = []
-
-        def complete(self, messages, run_id):
-            prompt = messages[0]["content"]
-            self.calls.append(prompt)
-            _dir_name, tag_ids = _parse_candidate_block(prompt)
-            items = [dict(row) for tag_id in tag_ids
-                     for row in responses[tag_id]]
-            return LLMResponse(content=json.dumps({"tags": items},
-                                                  ensure_ascii=False),
-                               usage={}, raw={}, ok=True)
-
-    llm = _BatchScriptedLLM()
-    out = ClosedTagProducer().produce(spec, llm, MOCK_EMBEDDER)
-    library = try_load_library()
-    candidates = recall_candidates(
-        library, MOCK_EMBEDDER, embed_content_texts(content_fixture),
-        top_k=50)
-    group_order = list(dict.fromkeys(c.dir_id for c in candidates))
-
-    # 每目录调用数 = ceil(成员数/2)，全局总调用数 = 各目录批数之和
-    calls_by_dir: dict[str, list[list[str]]] = {d: [] for d in group_order}
-    idx_spec = spec.prompt_text.find("\n\n## 影视内容\n")
-    spec_head = spec.prompt_text[:idx_spec]
-    spec_tail = spec.prompt_text[idx_spec:]
-    for prompt in llm.calls:
-        head, _, _rest = prompt.partition("\n\n## 候选标签\n")
-        assert head == spec_head
-        idx = prompt.find("\n\n## 影视内容\n")
-        assert prompt[idx:] == spec_tail
-        dir_name, tag_ids = _parse_candidate_block(prompt)
-        directory = library.directory(_DIR_NAME_IDS[dir_name])
-        assert directory is not None
-        assert len(tag_ids) <= 2
-        calls_by_dir[directory.dir_id].append(tag_ids)
-    for dir_id in group_order:
-        members = [c for c in candidates if c.dir_id == dir_id]
-        batches = calls_by_dir[dir_id]
-        assert len(batches) == -(-len(members) // 2)  # ceil
-        # 各批标签行为召回序连续切片，并集恰为组成员
-        sliced = [tag_id for batch in batches for tag_id in batch]
-        assert sliced == [c.tag_id for c in members]
-        assert len(set(sliced)) == len(sliced)  # 无跨批重复
-
-    # 合并后门控：两组各留全场 Sf 最高的 tag_001/tag_005（跨批竞争胜出，
-    # 证明门控与去重发生在组级合并之后而非逐批）；期望值用镜像召回 Semb 现算
-    semb = {c.tag_id: c.score for c in candidates}
-    for tid in ("tag_001", "tag_005"):
-        expected_sf = 0.2 * semb[tid] + 0.5 * 1.0 + 0.3 * 1.0
-        row = next(t for t in out if t.tag_id == tid)
-        assert row.relevance_score == pytest.approx(expected_sf)
-    assert [t.tag_id for t in out] == ["tag_001", "tag_005"]
-
-
 def test_closed_produce_scores_and_selects_globally(session, content_fixture):
-    """终分 Sf 全局降序、max_tags=1 时组保底间按 Sf 竞争截断。
+    """终分 Sf 全局降序、max_tags=1 时组保底间按 Sf 竞争截断（v5 语义）。
 
     期望值不手算 mock 余弦：用与 produce 同口径的镜像召回拿 Semb，按
-    Sf = 0.2·Semb + 0.5·Sapp + 0.3·Sevi 现算（mock 确定性）。
+    Sf = 0.2·Semb + 0.5·Srel + 0.3·Sevi 现算（responses 的 (rel, evi)
+    确定性；desc/dialogue 同分 → Sevi=(evi−1)/4）。
     """
     _seed_library()
     spec = _build_spec(session, content_fixture, run_id="r3",
                        policy=GenerationPolicy(max_tags=1))
     responses = {
-        "dir_genre": [
-            {"tag_id": "tag_001", "applicability": _app(3),
-             "strengths": _evi(5, 5, 5)},
-            {"tag_id": "tag_002", "applicability": _app(4),
-             "strengths": _evi(4, 4, 4)},
-            {"tag_id": "tag_003", "applicability": _app(5),
-             "strengths": _evi(2, 2, 2)},
-        ],
-        "dir_mood": [
-            {"tag_id": "tag_004", "applicability": _app(4),
-             "strengths": _evi(3, 3, 3)},
-            {"tag_id": "tag_005", "applicability": _app(5),
-             "strengths": _evi(4, 4, 4, {
-                 content_fixture.content.scenes[0].scene_id: "场景摘要",
-             })},
-        ],
+        # tag_001：rel=3 → Srel=0.5 < 0.75 门控丢弃
+        "tag_001": (3, 5),
+        "tag_002": (4, 4),  # Srel=0.75、Sevi=0.75
+        "tag_003": (5, 2),  # Srel=1.0、Sevi=0.25
+        "tag_004": (4, 3),  # Srel=0.75、Sevi=0.5
+        "tag_005": (5, 4),  # Srel=1.0、Sevi=0.75
+        "tag_006": (1, 1),  # Srel=0 → 门控外
     }
 
     out = ClosedTagProducer().produce(spec,
@@ -911,38 +729,34 @@ def test_closed_produce_scores_and_selects_globally(session, content_fixture):
         embed_content_texts(content_fixture), top_k=50)
     semb = {c.tag_id: c.score for c in candidates}
 
-    def _sf(item: dict) -> float:
-        # v8：Sevi 为三模态融合分（默认权重 0.3/0.3/0.4）
-        sev = (0.3 * (item["strengths"]["content"]["score"] - 1) / 4
-               + 0.3 * (item["strengths"]["scene"]["score"] - 1) / 4
-               + 0.4 * (item["strengths"]["frame"]["score"] - 1) / 4)
-        return 0.2 * semb[item["tag_id"]] \
-            + 0.5 * (item["applicability"]["score"] - 1) / 4 + 0.3 * sev
+    def _sf(tag_id: str) -> float:
+        # v5：Srel=(rel−1)/4、Sevi=fuse_sevi(desc/dialogue 各 0.5 →
+        # 同分下 (evi−1)/4)
+        rel, evi = responses[tag_id]
+        return (0.2 * semb[tag_id]
+                + 0.5 * (rel - 1) / 4 + 0.3 * (evi - 1) / 4)
 
-    # 门控 A≥4：tag_001（A=3）整条丢弃；两组各剩 tag_002/tag_003 与
-    # tag_004/tag_005，全局 M=1 → 两组保底按 Sf 竞争，只留最高 1 条
-    gated = [it for group in responses.values()
-             for it in group if it["applicability"]["score"] >= 4]
+    # 门控 Srel≥0.75（rel≥4）：tag_001/tag_006 丢弃；两组各剩
+    # tag_002/tag_003 与 tag_004/tag_005，全局 M=1 → 两组保底按 Sf 竞争
+    gated = [tid for tid, (rel, _evi) in responses.items() if rel >= 4]
     winner = max(gated, key=_sf)
-    assert [t.tag_id for t in out] == [winner["tag_id"]]
+    assert [t.tag_id for t in out] == [winner]
     assert len(out) == 1
-    # Sf 与标签成对（relevance_score）；confidence 为三模态融合 Sevi
+    # Sf 与标签成对（relevance_score）；confidence 为证据腿融合 Sevi
     assert out[0].relevance_score == pytest.approx(_sf(winner))
     assert out[0].confidence == pytest.approx(
-        0.3 * (winner["strengths"]["content"]["score"] - 1) / 4
-        + 0.3 * (winner["strengths"]["scene"]["score"] - 1) / 4
-        + 0.4 * (winner["strengths"]["frame"]["score"] - 1) / 4)
-    # Sf 理论值域 [0.375, 1]：A=4 保底 0.5·0.75
+        (responses[winner][1] - 1) / 4)
+    # Sf 理论值域 [0.375, 1]：过门 Srel≥0.75 保 0.5·0.75
     assert 0.375 <= out[0].relevance_score <= 1.0
-    # 带场景 evidence 的判定完整落行（解析契约：scene_id → 场景时间轴展开）
-    if winner["tag_id"] == "tag_005":
-        scene = content_fixture.content.scenes[0]
-        assert out[0].evidence == [Evidence(
-            scene_id=scene.scene_id,
-            start_ms=scene.time_range.start_ms,
-            end_ms=scene.time_range.end_ms,
-            description="场景摘要",
-        )] * 3  # _evi(entries) 同条目进三模态节 → 展平后 3 条
+    # reason 引 scene_001 → extract_evidence 完整落行（解析契约：
+    # scene_id → 场景时间轴展开，description 存整句 reason）
+    scene = content_fixture.content.scenes[0]
+    assert out[0].evidence == [Evidence(
+        scene_id=scene.scene_id,
+        start_ms=scene.time_range.start_ms,
+        end_ms=scene.time_range.end_ms,
+        description=f"回放判定理由：{winner}（scene_001）",
+    )]
 
 
 def test_closed_produce_global_selection_rules(session, content_fixture):
@@ -954,23 +768,15 @@ def test_closed_produce_global_selection_rules(session, content_fixture):
     spec = _build_spec(session, content_fixture, run_id="r5",
                        policy=GenerationPolicy(max_tags=3))
     responses = {
-        "dir_genre": [
-            {"tag_id": "tag_001", "applicability": _app(5),
-             "strengths": _evi(5, 5, 5)},  # 全场最高
-            {"tag_id": "tag_002", "applicability": _app(5),
-             "strengths": _evi(5, 5, 5)},  # 与 001 同 API 分，
-            #  胜负取决于 Semb——不做假设，断言从镜像召回现算
-            {"tag_id": "tag_003", "applicability": _app(4),
-             "strengths": _evi(4, 4, 4)},  # 组内垫底
-        ],
-        "dir_mood": [
-            # 组代表候选 tag_004：A=4/三模态 4，但 dir_mood 只有它过门控，
-            #  即使全局 Sf 低于 dir_genre 次高，组保底也必须保它
-            {"tag_id": "tag_004", "applicability": _app(4),
-             "strengths": _evi(4, 4, 4)},
-            {"tag_id": "tag_005", "applicability": _app(3),
-             "strengths": _evi(5, 5, 5)},  # 门控外：丢弃
-        ],
+        "tag_001": (5, 5),  # 全场最高
+        "tag_002": (5, 5),  # 与 001 同 (rel, evi)，胜负取决于 Semb——
+        #  不做假设，断言从镜像召回现算
+        "tag_003": (4, 4),  # 组内垫底
+        # 组代表候选 tag_004：rel=4/evi=4，但 dir_mood 只有它过门控，
+        #  即使全局 Sf 低于 dir_genre 次高，组保底也必须保它
+        "tag_004": (4, 4),
+        "tag_005": (3, 5),  # Srel=0.5 → 门控外：丢弃
+        "tag_006": (1, 1),  # 门控外
     }
     out = ClosedTagProducer().produce(spec,
                                       _ScriptedLLM(responses), MOCK_EMBEDDER)
@@ -979,37 +785,30 @@ def test_closed_produce_global_selection_rules(session, content_fixture):
         embed_content_texts(content_fixture), top_k=50)
     semb = {c.tag_id: c.score for c in candidates}
 
-    def _sf(item: dict) -> float:
-        sev = (0.3 * (item["strengths"]["content"]["score"] - 1) / 4
-               + 0.3 * (item["strengths"]["scene"]["score"] - 1) / 4
-               + 0.4 * (item["strengths"]["frame"]["score"] - 1) / 4)
-        return (0.2 * semb[item["tag_id"]]
-                + 0.5 * (item["applicability"]["score"] - 1) / 4 + 0.3 * sev)
+    def _sf(tag_id: str) -> float:
+        rel, evi = responses[tag_id]
+        return (0.2 * semb[tag_id]
+                + 0.5 * (rel - 1) / 4 + 0.3 * (evi - 1) / 4)
 
-    gated = [it for g in responses.values() for it in g
-             if it["applicability"]["score"] >= 4]
+    gated = [tid for tid, (rel, _evi) in responses.items() if rel >= 4]
     assert len(out) == 3
     # 低分组代表 tag_004 必在：组保底不受高分组次高挤压
     assert {t.tag_id for t in out} == {"tag_001", "tag_002", "tag_004"}
     # 另外两条 = dir_genre 的组最高与次高（本场景恰为组内 Sf 前二）
     genre_top2 = sorted(
-        (it for it in responses["dir_genre"] if it["applicability"]["score"] >= 4),
+        (tid for tid in ("tag_001", "tag_002", "tag_003") if tid in gated),
         key=_sf, reverse=True)[:2]
-    assert {t.tag_id for t in out} == {it["tag_id"] for it in genre_top2} | {"tag_004"}
+    assert {t.tag_id for t in out} == set(genre_top2) | {"tag_004"}
     # 输出整体按 Sf 降序（入库行序 = 相关度降序口径）
     scores = [t.relevance_score for t in out]
     assert scores == sorted(scores, reverse=True)
 
-    def _sevi(item: dict) -> float:
-        return (0.3 * (item["strengths"]["content"]["score"] - 1) / 4
-                + 0.3 * (item["strengths"]["scene"]["score"] - 1) / 4
-                + 0.4 * (item["strengths"]["frame"]["score"] - 1) / 4)
-
     for row in out:
-        src = next(it for it in gated if it["tag_id"] == row.tag_id)
-        assert row.relevance_score == pytest.approx(_sf(src))
-        # confidence = 三模态融合 Sevi（与 Sf 里的 Sevi 项同口径）
-        assert row.confidence == pytest.approx(_sevi(src))
+        assert row.relevance_score == pytest.approx(_sf(row.tag_id))
+        # confidence = 证据腿融合 Sevi（与 Sf 里的 Sevi 项同口径：
+        # desc/dialogue 同分 → (evi−1)/4）
+        assert row.confidence == pytest.approx(
+            (responses[row.tag_id][1] - 1) / 4)
 
 
 def test_closed_produce_groups_compete_when_exceeding_max(
@@ -1019,10 +818,13 @@ def test_closed_produce_groups_compete_when_exceeding_max(
     spec = _build_spec(session, content_fixture, run_id="r6",
                        policy=GenerationPolicy(max_tags=1))
     responses = {
-        "dir_genre": [{"tag_id": "tag_003", "applicability": _app(5),
-                       "strengths": _evi(1, 1, 1)}],
-        "dir_mood": [{"tag_id": "tag_004", "applicability": _app(5),
-                      "strengths": _evi(5, 5, 5)}],
+        "tag_003": (5, 1),
+        "tag_004": (5, 5),
+        # 其余候选门控外（Srel=0）
+        "tag_001": (1, 1),
+        "tag_002": (1, 1),
+        "tag_005": (1, 1),
+        "tag_006": (1, 1),
     }
     out = ClosedTagProducer().produce(spec,
                                       _ScriptedLLM(responses), MOCK_EMBEDDER)
@@ -1030,416 +832,6 @@ def test_closed_produce_groups_compete_when_exceeding_max(
     # Sf 上界 0.2 + 0.5 + 0 = 0.7 < 0.8 → 保底竞争 tag_004 胜出
     assert [t.tag_id for t in out] == ["tag_004"]
     assert len(out) == 1  # 严格 ≤ M
-
-
-def test_closed_produce_fabricated_id_filtered_before_scoring(
-        session, content_fixture):
-    """编造 tag_id 在打分前剔除：不占组保底名额，次高真实标签顶替入选。"""
-    _seed_library()
-    spec = _build_spec(session, content_fixture, run_id="r7",
-                       policy=GenerationPolicy(max_tags=10))
-    responses = {
-        "dir_genre": [
-            # 编造 id 给满分：若参与选择会抢走本组唯一保底名额
-            {"tag_id": "tag_fake", "applicability": _app(5),
-             "strengths": _evi(5, 5, 5)},
-            {"tag_id": "tag_001", "applicability": _app(4),
-             "strengths": _evi(4, 4, 4)},
-        ],
-        "dir_mood": [
-            # 越组引用（tag_001 属 dir_genre）：同样前置剔除，不重复入选
-            {"tag_id": "tag_001", "applicability": _app(5),
-             "strengths": _evi(5, 5, 5)},
-            {"tag_id": "tag_004", "applicability": _app(4),
-             "strengths": _evi(4, 4, 4)},
-        ],
-    }
-    out = ClosedTagProducer().produce(spec,
-                                      _ScriptedLLM(responses), MOCK_EMBEDDER)
-    # tag_fake 丢弃；dir_genre 保底 = tag_001；dir_mood 的越组 tag_001 被剔，
-    # 保底 = tag_004 → 全局 {tag_001, tag_004}，tag_001 只出现一次
-    assert {t.tag_id for t in out} == {"tag_001", "tag_004"}
-    assert [t.tag_id for t in out].count("tag_001") == 1
-
-
-def test_closed_produce_parse_retry_recovers(
-        session, content_fixture, caplog, monkeypatch):
-    """v7 组级解析重试：某组首次返回缺键元素 → 记 warning 后带提示重调
-    本组一次，重试返回合法 → 任务不失败，该组正常贡献，其他组零重调。
-
-    同一场景顺带钉 llm_raw 行语义：解析重试批的原始输出只存成功份
-    （parse_retried=True 且 content == 重试成功那份全文，首败原文仅存留于
-    warning 日志，不进任何 trace 载荷）；快照批次行不带 content（llm_raw
-    只经 raw_rows 落盘，不进 raw_results、不进 API 载荷）。
-
-    批大小 50（整组一批）：断言的是"组级"重试次数；默认批大小 1 下每
-    标签一批，调用计数会变成批数×重试，无法验证组级语义。"""
-    import logging
-
-    _seed_library()
-    monkeypatch.setattr(closed_module, "get_settings",
-                        lambda: Settings(closed_batch_size=50))
-    spec = _build_spec(session, content_fixture, run_id="r11",
-                       policy=GenerationPolicy(max_tags=10))
-    good = {
-        "dir_genre": [
-            {"tag_id": "tag_001", "applicability": _app(4),
-             "strengths": _evi(4, 4, 4)}],
-        "dir_mood": [
-            {"tag_id": "tag_004", "applicability": _app(4),
-             "strengths": _evi(4, 4, 4)}],
-    }
-    good_text = json.dumps({"tags": good["dir_genre"]}, ensure_ascii=False)
-
-    class _FlakyLLM(_ScriptedLLM):
-        """dir_genre 首次返回缺 applicability 的坏元素，重调返回合法；
-        dir_mood 始终合法（用调用计数区分，与 run_id 无关）。"""
-
-        def __init__(self):
-            super().__init__(good)
-            self.calls: dict[str, int] = {}
-            self.retry_prompt: str | None = None
-
-        def complete(self, messages, run_id):
-            dir_name, _tag_ids = _parse_candidate_block(
-                messages[0]["content"])
-            dir_id = _DIR_NAME_IDS[dir_name]
-            self.calls[dir_id] = self.calls.get(dir_id, 0) + 1
-            if dir_id == "dir_genre" and self.calls[dir_id] == 1:
-                # 复现线上失败形态：缺 applicability 键（合法 JSON 非截断，
-                # 键控形态合规——失败点在元素缺键而非顶层形态）
-                return LLMResponse(
-                    content=json.dumps(
-                        {"tags": [{"tag_id": "tag_001",
-                                   "strengths": _evi(5, 5, 5)}]},
-                        ensure_ascii=False),
-                    usage={}, raw={}, ok=True)
-            if "不符合契约" in messages[0]["content"]:
-                self.retry_prompt = messages[0]["content"]
-            return super().complete(messages, run_id)
-
-    llm = _FlakyLLM()
-    trace = ProduceTrace()
-    with caplog.at_level(logging.WARNING,
-                         logger="tagplatform.services.generation.closed.producer"):
-        out = ClosedTagProducer().produce(spec,
-                                          llm, MOCK_EMBEDDER, trace=trace)
-    # 重试后该组正常贡献：两组标签都在，任务未失败
-    assert {t.tag_id for t in out} == {"tag_001", "tag_004"}
-    # 坏组恰好调了 2 次（1 次失败 + 1 次重试），好组 1 次（零重调）
-    assert llm.calls == {"dir_genre": 2, "dir_mood": 1}
-    # 首次解析失败有 warning（含 dir_id 与错误语义）
-    assert any("解析失败" in r.message and "dir_genre" in r.message
-               for r in caplog.records)
-    # 重试 prompt = 原 prompt + 格式纠正提示（候选块仍在可解析区）
-    assert llm.retry_prompt is not None
-    dir_name, _tag_ids = _parse_candidate_block(llm.retry_prompt)
-    assert _DIR_NAME_IDS[dir_name] == "dir_genre"
-    # llm_raw 只存成功份：重试组 parse_retried=True 且 content 为重试成功
-    # 那份全文（非首败原文），行键集固定；好组零重试
-    rows = trace.raw_rows()
-    genre = [r for r in rows if r["dir_id"] == "dir_genre"]
-    assert len(genre) == 1 and genre[0]["parse_retried"] is True
-    assert genre[0]["content"] == good_text
-    assert genre[0]["n"] == 3
-    assert set(genre[0]) == {"dir_id", "batch", "n", "parse_retried",
-                             "content"}
-    mood = [r for r in rows if r["dir_id"] == "dir_mood"]
-    assert mood[0]["parse_retried"] is False  # 好组零重试
-    # 快照批次行不带原始输出
-    assert all("content" not in b for b in trace.snapshot()["batches"])
-
-
-def test_closed_produce_parse_retry_exhaustion_raises(
-        session, content_fixture, monkeypatch):
-    """v7 重试耗尽：连续两次坏输出 → 抛 LLMParseError，消息含 dir_id 与
-    最后一次原始输出摘录（任务 error 字段可定位是哪个组、什么输出）。
-
-    批大小 50（整组一批）：默认 1 下每个单标签批都会坏、都会重试，调用
-    计数与错误消息的组语义断言无法成立。"""
-    _seed_library()
-    monkeypatch.setattr(closed_module, "get_settings",
-                        lambda: Settings(closed_batch_size=50))
-    spec = _build_spec(session, content_fixture, run_id="r12",
-                       policy=GenerationPolicy(max_tags=10))
-    bad = {"tags": [{"tag_id": "tag_001", "strengths": _evi(5, 5, 5)}]}
-
-    class _AlwaysBadLLM(_ScriptedLLM):
-        def __init__(self):
-            super().__init__({})
-            self.calls: dict[str, int] = {}
-
-        def complete(self, messages, run_id):
-            dir_name, _tag_ids = _parse_candidate_block(
-                messages[0]["content"])
-            dir_id = _DIR_NAME_IDS[dir_name]
-            self.calls[dir_id] = self.calls.get(dir_id, 0) + 1
-            return LLMResponse(
-                content=json.dumps(bad, ensure_ascii=False),
-                usage={}, raw={}, ok=True)
-
-    llm = _AlwaysBadLLM()
-    with pytest.raises(LLMParseError, match=r"dir_(genre|mood)") as excinfo:
-        ClosedTagProducer().produce(spec, llm, MOCK_EMBEDDER)
-    # 坏组恰好重试了一次（2 次调用）后放弃
-    assert len(llm.calls) == 1 and list(llm.calls.values()) == [2]
-    failed_dir = next(iter(llm.calls))
-    assert failed_dir in str(excinfo.value)
-    # 错误消息含最后一次原始输出摘录（坏元素文本在内，可对账定位）
-    assert "重试后仍解析失败" in str(excinfo.value)
-    assert "applicability" in str(excinfo.value)
-
-
-def _seed_scoped_library() -> None:
-    """三目录库：dir_genre/dir_mood（content）+ dir_char（character）。"""
-    _seed_library(extra_dirs=[{
-        "dir_id": "dir_char", "parent_id": None, "level": 1,
-        "dir_name": "角色标签", "dir_type": "dir_dynamic",
-        "applicable_scope": "character", "description": "角色原型与人设",
-        "aliases": []}], extra_tags=[
-        ("tag_101", "英雄", "dir_char", "承担主线使命的正派角色")])
-
-
-def test_closed_produce_unmountable_dropped_before_selection(
-        session, content_fixture, caplog, monkeypatch):
-    """v6 前置修复：挂载失败的判定在全局选择**前**淘汰，不占 M 名额。
-
-    复现线上"选满 30 只出 28"：角色目录标签在多角色内容上解析不出唯一
-    挂载点。M=2 时若仍按老流程（先选后排挂载），tag_101 会以组头身份占走
-    一个名额再被丢弃，输出只剩 1 条；前置后由可挂载的组头顶替，输出 2 条。
-    分值设计让胜负与 mock Semb 无关：A5/E5 组 Sf ∈ [0.6, 1.0]、A4/E1 组
-    ∈ [0.175, 0.575]，区间不重叠，结果确定。
-
-    v10 钉 global：本测前提是 scene/character scope 目录**被召回并打分**
-    （per_dir 模式 P 只含 content 目录，挂载分支无从触发）。
-
-    同一场景顺带钉 trace 采集点 6：淘汰结局如实入册——tag_101 记
-    "unmountable" 且 sf 有值（淘汰发生在打分之后），两个入选组头记
-    "kept"。
-    """
-    import logging
-
-    _seed_scoped_library()
-    monkeypatch.setattr(closed_module, "get_settings",
-                        lambda: Settings(closed_recall_mode="global"))
-    # 多角色场景：character scope 定位不到唯一角色（挂载必败）
-    for scene in content_fixture.content.scenes:
-        scene.character_ids = ["char_a", "char_b"]
-    spec = _build_spec(session, content_fixture, run_id="r9",
-                       policy=GenerationPolicy(max_tags=2))
-    responses = {
-        # 角色目录组头：全局最高分，老流程必占 M 名额后被丢弃
-        "dir_char": [
-            {"tag_id": "tag_101", "applicability": _app(5),
-             "strengths": _evi(5, 5, 5, {"scene_001": "主角孤胆"})}],
-        "dir_genre": [
-            {"tag_id": "tag_001", "applicability": _app(5),
-             "strengths": _evi(5, 5, 5)}],
-        "dir_mood": [
-            {"tag_id": "tag_004", "applicability": _app(4),
-             "strengths": _evi(1, 1, 1)}],
-    }
-    trace = ProduceTrace()
-    with caplog.at_level(logging.INFO, logger="tagplatform.services.generation.closed.producer"):
-        out = ClosedTagProducer().produce(spec,
-                                          _ScriptedLLM(responses),
-                                          MOCK_EMBEDDER, trace=trace)
-    # tag_101 挂载失败在前置阶段淘汰：M=2 名额由两个可挂载组头占满
-    assert len(out) == 2
-    assert {t.tag_id for t in out} == {"tag_001", "tag_004"}
-    assert all(t.target_type == "content" for t in out)
-    # 淘汰有 warning、选择完成有 INFO 汇总（两类丢弃各可追溯一条日志）
-    assert any("解析不出挂载点" in r.message for r in caplog.records)
-    assert any("闭环全局选择完成" in r.message for r in caplog.records)
-    # trace 如实记录淘汰结局与 Sf（淘汰发生在打分之后，sf 必有值）
-    by_id = {c["tag_id"]: c for c in trace.snapshot()["candidates"]}
-    assert by_id["tag_101"]["outcome"] == "unmountable"
-    assert by_id["tag_101"]["sf"] is not None
-    assert by_id["tag_001"]["outcome"] == "kept"
-    assert by_id["tag_004"]["outcome"] == "kept"
-
-
-def test_closed_produce_unmountable_scene_unknown_evidence_backfills(
-        session, content_fixture, monkeypatch):
-    """v6 前置修复（scene 维度）：证据引用未知场景 → 挂载失败前置淘汰，
-    M=1 名额回填给次高的可挂载组头（老流程会选它占位后再丢，输出 0 条）。
-
-    v10 钉 global：前提是 scene scope 目录被召回打分（per_dir 的 P 只含
-    content 目录，本测在 per_dir 下会因前提消失而"空转通过"——断言仍
-    成立但已不再检验挂载路径）。"""
-    monkeypatch.setattr(closed_module, "get_settings",
-                        lambda: Settings(closed_recall_mode="global"))
-    _seed_library(extra_dirs=[{
-        "dir_id": "dir_scene", "parent_id": None, "level": 1,
-        "dir_name": "名场面", "dir_type": "dir_dynamic",
-        "applicable_scope": "scene", "description": "具体情节事件",
-        "aliases": []}], extra_tags=[
-        ("tag_201", "剧情反转", "dir_scene", "关键时刻的情节反转")])
-    spec = _build_spec(session, content_fixture, run_id="r10",
-                       policy=GenerationPolicy(max_tags=1))
-    responses = {
-        # 全局最高分，但证据场景不存在 → 挂载不出 scene 挂载点
-        "dir_scene": [
-            {"tag_id": "tag_201", "applicability": _app(5),
-             "strengths": _evi(5, 5, 5, {"scene_999": "不存在的场景"})}],
-        "dir_genre": [
-            {"tag_id": "tag_001", "applicability": _app(4),
-             "strengths": _evi(1, 1, 1)}],
-        "dir_mood": [],
-    }
-    out = ClosedTagProducer().produce(spec,
-                                      _ScriptedLLM(responses), MOCK_EMBEDDER)
-    # tag_201 前置淘汰，M=1 回填给 tag_001（老流程：tag_201 占位后丢弃 → 空）
-    assert [t.tag_id for t in out] == ["tag_001"]
-    assert out[0].target_type == "content"
-
-
-def test_closed_produce_ignores_unknown_scene_key(session, content_fixture,
-                                                  caplog):
-    """v4 evidences 场景 map 的未知键：warning + 跳过，任务不失败。
-
-    spec D1：map 键 = 正文中已有 scene_id（模型侧契约），真实输出可能
-    引用不存在场景——挂载层沿用忽略语义（warning + 跳过该证据）。content
-    scope 目录的挂载不依赖场景证据：标签照常产出，scene_999 证据不
-    出现在挂载 Evidence 列表。
-    """
-    import logging
-
-    _seed_library()
-    spec = _build_spec(session, content_fixture, run_id="r2",
-                       policy=GenerationPolicy(max_tags=10))
-    responses = {
-        "dir_genre": [
-            {"tag_id": "tag_001", "applicability": _app(5),
-             "strengths": _evi(5, 5, 5, {"scene_999": "不存在的场景"})},
-        ],
-        "dir_mood": [],
-    }
-    with caplog.at_level(logging.WARNING,
-                         logger="tagplatform.services.generation.closed.producer"):
-        out = ClosedTagProducer().produce(spec, _ScriptedLLM(responses),
-                                          MOCK_EMBEDDER)
-    # 任务不失败、标签照常产出（content scope 挂载不依赖场景证据）
-    assert [t.tag_id for t in out] == ["tag_001"]
-    # scene_999 证据不出现在挂载证据里（唯一键未知 → Evidence 列表为空）
-    assert out[0].evidence == []
-    assert any("引用未知场景" in r.message and "scene_999" in r.message
-               for r in caplog.records)
-
-
-def test_closed_produce_title_only_empty_evidence_maps(session,
-                                                       content_fixture,
-                                                       caplog):
-    """title-only 内容（无场景行）：三模态 evidences 皆空 map，产出正常。
-
-    v4 下 evidences 为场景键控 map——无场景行（title + 摘要、scenes 为
-    空）时 mock 端无键可挂、自然输出三模态空 map（D3 合法形态），producer
-    端挂载空证据照常出 content 行，无 warning 炸链。r2：哈希门必选中
-    tag_001（与 end-to-end 用例同 run_id），产出非空防假绿。
-    """
-    import logging
-
-    _seed_library()
-    content = content_fixture.model_copy(deep=True)
-    content.content.scenes = []  # title + 摘要，无场景行
-    spec = _build_spec(session, content, run_id="r2")
-    judgments: list[str] = []
-
-    class _RespSpyLLM(MOCK_LLM.__class__):
-        """记录判定批的原始输出文本（断言 mock 端 map 形态）。"""
-
-        def complete(self, messages, run_id):
-            resp = super().complete(messages, run_id)
-            if "## 候选标签" in str(messages[0]["content"]):
-                judgments.append(resp.content)
-            return resp
-
-    with caplog.at_level(logging.WARNING,
-                         logger="tagplatform.services.generation.closed.producer"):
-        out = ClosedTagProducer().produce(spec, _RespSpyLLM(), MOCK_EMBEDDER)
-    # 产出正常：r2 哈希门必选中 tag_001（与 end_to_end 用例同 run_id，非空
-    # 防假绿；同 run_id 下选中集合与有无场景行无关——哈希只掺 run_id+tag_id）
-    assert out and any(t.tag_id == "tag_001" for t in out)
-    # mock 三模态 evidences 皆为空 map（无场景行 → 无键可挂，D3 合法）
-    assert judgments
-    parsed = [it for text in judgments for it in parse_closed_output(text)]
-    assert parsed and all(
-        it["strengths"][m]["evidences"] == {}
-        for it in parsed for m in ("content", "scene", "frame"))
-    # 挂载证据为空、无 warning 炸链（无未知场景/解析失败告警）
-    assert all(t.evidence == [] for t in out)
-    assert not caplog.records
-
-
-def test_closed_produce_gate_drops_applicability_below_four(
-        session, content_fixture):
-    """门控 G：Sapp<0.75（A≤3）→ G=0 整条丢弃；A=4 恰在门线上保留。"""
-    _seed_library()
-    spec = _build_spec(session, content_fixture, run_id="r4",
-                       policy=GenerationPolicy(max_tags=10))
-    responses = {
-        "dir_genre": [
-            {"tag_id": "tag_001", "applicability": _app(4),
-             "strengths": _evi(5, 5, 5)},
-            {"tag_id": "tag_002", "applicability": _app(3),
-             "strengths": _evi(5, 5, 5)},
-        ],
-        "dir_mood": [
-            {"tag_id": "tag_004", "applicability": _app(5),
-             "strengths": _evi(5, 5, 5)},
-            {"tag_id": "tag_005", "applicability": _app(1),
-             "strengths": _evi(5, 5, 5)},
-        ],
-    }
-    out = ClosedTagProducer().produce(spec,
-                                      _ScriptedLLM(responses), MOCK_EMBEDDER)
-    # max_tags=10 富余：A∈{1,3} 被丢只能因门控，A=4 恰好放行
-    assert {t.tag_id for t in out} == {"tag_001", "tag_004"}
-    semb = {c.tag_id: c.score for c in recall_candidates(
-        try_load_library(), MOCK_EMBEDDER,
-        embed_content_texts(content_fixture), top_k=50)}
-    by_tag = {t.tag_id: t for t in out}
-    # 权重算术显式展开：Sf = 0.2·Semb + 0.5·((4−1)/4) + 0.3·Sevi_fused，
-    # Sevi_fused = 0.3·1 + 0.3·1 + 0.4·1（三模态全 5 分 → 融合 1.0）
-    assert by_tag["tag_001"].relevance_score == pytest.approx(
-        0.2 * semb["tag_001"] + 0.5 * 0.75 + 0.3 * 1.0)
-    assert by_tag["tag_001"].confidence == pytest.approx(1.0)
-
-
-def test_closed_produce_dedups_repeated_judgments(session, content_fixture):
-    """同组重复判定同一标签：只保留最高分一条，不产生重复行。"""
-    _seed_library()
-    spec = _build_spec(session, content_fixture, run_id="r8",
-                       policy=GenerationPolicy(max_tags=10))
-    responses = {
-        "dir_genre": [
-            {"tag_id": "tag_001", "applicability": _app(4),
-             "strengths": _evi(4, 4, 4)},
-            # 同标签重复判定、分数更低 → 被去重
-            {"tag_id": "tag_001", "applicability": _app(4),
-             "strengths": _evi(2, 2, 2)},
-        ],
-        "dir_mood": [
-            {"tag_id": "tag_004", "applicability": _app(4),
-             "strengths": _evi(4, 4, 4)},
-            # 同标签重复判定、分数更高 → 覆盖前一条
-            {"tag_id": "tag_004", "applicability": _app(5),
-             "strengths": _evi(5, 5, 5)},
-        ],
-    }
-    out = ClosedTagProducer().produce(spec,
-                                      _ScriptedLLM(responses), MOCK_EMBEDDER)
-    assert [t.tag_id for t in out].count("tag_001") == 1
-    assert [t.tag_id for t in out].count("tag_004") == 1
-    candidates = recall_candidates(
-        try_load_library(), MOCK_EMBEDDER,
-        embed_content_texts(content_fixture), top_k=50)
-    semb = {c.tag_id: c.score for c in candidates}
-    by_tag = {t.tag_id: t for t in out}
-    # tag_004 保留的是高分判定：Sf 用 A=5/三模态全 5 现算（Sevi=1.0）
-    assert by_tag["tag_004"].relevance_score == pytest.approx(
-        0.2 * semb["tag_004"] + 0.5 * 1.0 + 0.3 * 1.0)
-    assert by_tag["tag_004"].confidence == pytest.approx(1.0)
 
 
 def test_closed_no_candidates_raises(session, content_fixture):
@@ -1465,17 +857,19 @@ _SOURCE_DIR_CASES = {
 
 
 @pytest.mark.parametrize("dir_type", [DIR_ASSET, DIR_ONLINE])
+
+
 def test_closed_produce_skips_source_dir(dir_type, session, content_fixture,
                                          monkeypatch):
-    """来源目录的候选召回后剔除：不建组、不调 LLM、不出现在产出。
+    """来源目录的候选召回后剔除：不进判定、不调 LLM 提及、不出现在产出。
 
     库里三个目录（静态 + 动态 + 来源目录），来源目录挂两条会被召回的
-    标签（镜像召回先证明确实召回了它们），produce 后断言：LLM 调用次数
-    = 非来源目录组数、没有任何 prompt 提到来源目录或其标签、产出里没有
-    来源目录标签（即便 ScriptedLLM 想返回它也不行——组都不存在）。
-
-    批大小放大（50 > 组成员数）每组只发一批：本测聚焦来源目录过滤语义，
-    调用数 = 组数；分批切分由 test_closed_produce_batches_within_group 专测
+    标签（镜像召回先证明确实召回了它们），produce 后断言：判定 prompt
+    的候选块只覆盖非来源目录、没有任何 prompt 提到来源目录或其标签、
+    产出里没有来源目录标签（v5 下候选池 P 滤网在打分之前——来源目录
+    候选根本不进 relevance 腿）。判定调用 = relevance + 证据腿若干次
+    （mock 全量打分全过门），目录覆盖面从各腿 prompt 的候选块目录头读
+    （_tags_by_dir）。
     """
     dir_def, dir_tags, dir_id, (name_a, name_b) = _SOURCE_DIR_CASES[dir_type]
     _seed_library(dirs=_DEFAULT_DIRS + [dict(dir_def)],
@@ -1502,10 +896,13 @@ def test_closed_produce_skips_source_dir(dir_type, session, content_fixture,
 
     out = ClosedTagProducer().produce(spec, _SpyLLM(), MOCK_EMBEDDER)
 
-    # 只为非来源目录建组调 LLM（静态 + 动态 = 2 组）
-    assert len(calls) == 2
-    group_dirs = {_DIR_NAME_IDS[_parse_candidate_block(p)[0]] for p in calls}
-    assert group_dirs == {"dir_genre", "dir_mood"}
+    # 判定候选块只覆盖非来源目录（静态 + 动态 = 2 目录；v5 单次调用
+    # 跨目录，目录语义从候选块目录头读）
+    assert calls, "判定调用应发生"
+    judgment_dirs: set[str] = set()
+    for prompt in calls:
+        judgment_dirs |= set(_tags_by_dir(prompt))
+    assert judgment_dirs == {"dir_genre", "dir_mood"}
     # 任何 prompt 都不提来源目录与其标签
     for prompt in calls:
         assert dir_id not in prompt
@@ -1516,6 +913,8 @@ def test_closed_produce_skips_source_dir(dir_type, session, content_fixture,
 
 
 @pytest.mark.parametrize("dir_type", [DIR_ASSET, DIR_ONLINE])
+
+
 def test_closed_all_source_dir_raises(dir_type, session, content_fixture):
     """范围内全是来源目录：过滤后候选为空 → 复用空候选显式失败。"""
     dir_def, dir_tags, dir_id, _names = _SOURCE_DIR_CASES[dir_type]
@@ -1923,42 +1322,6 @@ def test_parse_closed_int_tag_id_normalized():
     assert items[0]["tag_id"] == "571" and isinstance(items[0]["tag_id"], str)
 
 
-def test_closed_produce_empty_selection_no_retry(
-        session, content_fixture, monkeypatch):
-    """`{"tags": []}` = 合法零判定（本批均不适用）：不触发 v7 重试。
-
-    批级调用恰一次（解析成功即 break）；全空选择产出 0 条、任务不失败
-    ——与「裸 {} 落重试」的退化路径分界。
-    """
-    _seed_library()
-    monkeypatch.setattr(closed_module, "get_settings",
-                        lambda: Settings(closed_batch_size=50))
-    spec = _build_spec(session, content_fixture, run_id="r13",
-                       policy=GenerationPolicy(max_tags=10))
-    calls: list[str] = []
-
-    class _EmptySelectionLLM(_ScriptedLLM):
-        def __init__(self):
-            super().__init__({})  # 路由经父类，本类只包空选择
-            self.by_dir: dict[str, int] = {}
-
-        def complete(self, messages, run_id):
-            dir_name, _tag_ids = _parse_candidate_block(
-                messages[0]["content"])
-            dir_id = _DIR_NAME_IDS[dir_name]
-            self.by_dir[dir_id] = self.by_dir.get(dir_id, 0) + 1
-            calls.append(messages[0]["content"])
-            return LLMResponse(content='{"tags": []}', usage={}, raw={},
-                               ok=True)
-
-    llm = _EmptySelectionLLM()
-    out = ClosedTagProducer().produce(spec, llm, MOCK_EMBEDDER)
-    assert out == []
-    # 每组恰一次调用（空选择合法，零重试）；重试特征串从未出现
-    assert all(count == 1 for count in llm.by_dir.values()) and llm.by_dir
-    assert not any("不符合契约" in prompt for prompt in calls)
-
-
 def test_closed_template_tags_contract():
     """模板 v4 输出契约文案钉住：prompt/hint/parse 三方同口径键控。
 
@@ -1989,7 +1352,7 @@ def test_closed_template_tags_contract():
     assert '恰含 "tags" 键' in CLOSED_RETRY_HINT
     assert '独立' in CLOSED_RETRY_HINT and '重复' in CLOSED_RETRY_HINT
     assert '二选一' in CLOSED_RETRY_HINT
-    assert int(ClosedTagProducer.prompt_version) == 4
+    assert int(ClosedTagProducer.prompt_version) == 7
 
 
 def test_closed_template_example_parses():
@@ -2051,8 +1414,8 @@ def _seed_funnel_library() -> None:
     """漏斗全场景单目录库：dir_genre 下挂 tag_001..tag_004 四条候选。
 
     全漏斗一测需要"同目录 4 条可挂载候选"（组保底胜者 kept、同组次优
-    m_cap、A=3 门控、模型未提及），默认两目录库每目录只有 3 条，凑不出
-    "4 候选单批"，故按本文件 write_library 直落模式（如 asset 目录用例）
+    m_cap、rel<4 门控），默认两目录库每目录只有 3 条，凑不出"4 候选
+    单批"，故按本文件 write_library 直落模式（如 asset 目录用例）
     单独落库。
     """
     write_library(library_root(), dirs=[dict(_DEFAULT_DIRS[0])],
@@ -2068,31 +1431,24 @@ def _seed_funnel_library() -> None:
 
 
 def test_produce_trace_full_funnel(session, content_fixture, monkeypatch):
-    """单目录 4 候选的全漏斗：五类结局各就各位，产出行为不变。
+    """单目录 4 候选的 v5 全漏斗：终局枚举恰三类，产出行为不变。
 
-    判定给 3 条（A=5 保留、A=5 落选 m_cap、A=3 门控）+ 1 条不提
-    + 1 条编造 id tag_999（A=5）；max_tags=1：同目录两条可挂载，证据
-    分差锁死胜负（tag_001 三模态全 5 → Sevi=1.0，tag_004 全 1 → Sevi=0，
-    Sf 区间 [0.8,1.0] 对 [0.5,0.7] 不重叠，与 mock Semb 取值无关），
-    次优者落 m_cap。批大小放大（50 > 4）：单目录单批，batches[0].n == 4、
-    编造 id 只记一次。
+    v5 全量打分契约：relevance 腿覆盖全部候选（"unmentioned" 结构性
+    不出现——"scored" 中间态被选择阶段覆盖回填）、编造 id 结构性排除
+    （完整性校验：输出 tag_id 集恰等于候选清单）。max_tags=1：tag_001
+    （rel=5/evi=5 → Sf∈[0.8,1.0]）胜出 kept；tag_004（rel=5/evi=1 →
+    Sf∈[0.5,0.7]）与 tag_003（rel=4 过门）落 m_cap；tag_002（rel=2 →
+    Srel=0.25<0.75）门控。批次行 dir_id 是腿标签（"relevance"/"evi_*
+    "——trace.py 契约），4 候选 < relevance_batch 单批覆盖。
     """
     _seed_funnel_library()
-    monkeypatch.setattr(closed_module, "get_settings",
-                        lambda: Settings(closed_batch_size=50))
     spec = _build_spec(session, content_fixture, run_id="r20",
                        policy=GenerationPolicy(max_tags=1))
     responses = {
-        "dir_genre": [
-            {"tag_id": "tag_001", "applicability": _app(5),
-             "strengths": _evi(5, 5, 5)},   # 组内最高 → kept
-            {"tag_id": "tag_004", "applicability": _app(5),
-             "strengths": _evi(1, 1, 1)},   # 可挂载但名额被截 → m_cap
-            {"tag_id": "tag_002", "applicability": _app(3),
-             "strengths": _evi(3, 3, 3)},   # 门控不过 → gate
-            {"tag_id": "tag_999", "applicability": _app(5),
-             "strengths": _evi(5, 5, 5)},   # 编造 id → fabricated
-        ],  # tag_003 刻意不提 → unmentioned
+        "tag_001": (5, 5),   # 全场最高 → kept
+        "tag_004": (5, 1),   # 过门但名额被截 → m_cap
+        "tag_003": (4, 4),   # 过门垫底 → m_cap
+        "tag_002": (2, 2),   # Srel=0.25 → gate
     }
     trace = ProduceTrace()
     out = ClosedTagProducer().produce(spec,
@@ -2102,21 +1458,25 @@ def test_produce_trace_full_funnel(session, content_fixture, monkeypatch):
     by_id = {c["tag_id"]: c for c in snap["candidates"]}
     assert by_id["tag_001"]["outcome"] == "kept"
     assert by_id["tag_001"]["sf"] is not None and by_id["tag_001"]["applicability"] == 5
-    assert by_id["tag_002"]["outcome"] == "gate"      # A=3
-    assert by_id["tag_003"]["outcome"] == "unmentioned"  # 模型没提
-    assert by_id["tag_004"]["outcome"] == "m_cap"     # 挂载成但没选上
-    assert snap["fabricated"] == ["tag_999"]          # 编造 id
-    assert snap["batches"][0]["n"] == 4 and snap["max_tags"] == 1
+    assert by_id["tag_002"]["outcome"] == "gate"      # Srel=0.25 < 0.75
+    assert by_id["tag_003"]["outcome"] == "m_cap"     # 过门但没选上
+    assert by_id["tag_004"]["outcome"] == "m_cap"     # 过门但没选上
+    assert snap["fabricated"] == []          # v5 结构性无编造
+    assert {c["outcome"] for c in snap["candidates"]} == {"kept", "m_cap", "gate"}
+    assert snap["batches"][0] == {"dir_id": "relevance", "batch": 0,
+                                  "n": 4, "parse_retried": False}
+    assert snap["max_tags"] == 1
     assert len(out) == 1                              # 行为不变：只出 1 条
 
 
 def test_produce_trace_none_matches_no_trace(session, content_fixture,
                                              monkeypatch):
-    """生产路径零漂移（全局红线）：传 trace 与不传的两次 produce 输出全等。
+    """生产路径零漂移（全局红线，v5 臂同样适用）：传 trace 与不传的两次
+    produce 输出全等。
 
     同一 _ScriptedLLM 双跑：trace=ProduceTrace() 与缺省（None）各跑一次，
     ProducedTag 列表逐项全等（dataclass 结构等值）——采集器必须纯旁观；
-    双跑都非空且含门控/编造路径，等值不是"双方恒空"的假绿。
+    双跑都非空且含门控路径，等值不是"双方恒空"的假绿。
     """
     _seed_library()
     monkeypatch.setattr(closed_module, "get_settings",
@@ -2124,18 +1484,9 @@ def test_produce_trace_none_matches_no_trace(session, content_fixture,
     spec = _build_spec(session, content_fixture, run_id="r22",
                        policy=GenerationPolicy(max_tags=5))
     responses = {
-        "dir_genre": [
-            {"tag_id": "tag_001", "applicability": _app(5),
-             "strengths": _evi(5, 5, 5)},
-            {"tag_id": "tag_fake", "applicability": _app(5),
-             "strengths": _evi(5, 5, 5)},  # 编造 id：采集路径也要走过
-            {"tag_id": "tag_002", "applicability": _app(3),
-             "strengths": _evi(3, 3, 3)},  # 门控丢弃
-        ],
-        "dir_mood": [
-            {"tag_id": "tag_004", "applicability": _app(4),
-             "strengths": _evi(1, 1, 1)},
-        ],
+        "tag_001": (5, 5),   # kept
+        "tag_002": (2, 2),   # 门控丢弃（采集路径也要走过）
+        "tag_004": (4, 1),   # kept（Sf=0.2·Semb+0.375）
     }
     llm = _ScriptedLLM(responses)
     out_with = ClosedTagProducer().produce(spec, llm, MOCK_EMBEDDER,
@@ -2219,9 +1570,11 @@ class _GenLegEmbedder:
 
 
 class _GenScriptedLLM:
-    """生成+判定双路由桩：生成 prompt 回固定词表，判定 prompt 按目录回放。"""
+    """生成+判定双路由桩：生成 prompt 回固定词表，判定 prompt 走 v5
+    平契约回放（_v5_scripted_items 同款——responses 形状与 _ScriptedLLM
+    同构：{tag_id: (rel, evi)}）。"""
 
-    def __init__(self, responses: dict[str, list[dict]],
+    def __init__(self, responses: dict[str, tuple[int, int]],
                  gen_terms: list[str] | None = None,
                  gen_tone: str | None = None,
                  raw_output: str | None = None):
@@ -2250,11 +1603,10 @@ class _GenScriptedLLM:
             return LLMResponse(
                 content=content,
                 usage={}, raw={}, ok=True)
-        dir_name, _tag_ids = _parse_candidate_block(prompt)
-        dir_id = _DIR_NAME_IDS[dir_name]
         return LLMResponse(
-            content=json.dumps({"tags": self._responses[dir_id]},
-                               ensure_ascii=False),
+            content=json.dumps(
+                {"tags": _v5_scripted_items(prompt, self._responses)},
+                ensure_ascii=False),
             usage={}, raw={}, ok=True)
 
 
@@ -2294,10 +1646,10 @@ def test_generate_leg_rescues_missed_candidate(session, content_fixture,
     assert {c.tag_id for c in vector_leg} == {"tag_001", "tag_002"}
 
     responses = {
-        "dir_genre": [{"tag_id": "tag_001", "applicability": _app(5),
-                       "strengths": _evi(5, 5, 5)}],
-        "dir_mood": [{"tag_id": "tag_006", "applicability": _app(5),
-                      "strengths": _evi(5, 5, 5)}],
+        "tag_001": (5, 5),
+        "tag_006": (5, 5),
+        # tag_002 由向量腿带入候选池（v5 全量打分必须覆盖）→ 门控外
+        "tag_002": (1, 1),
     }
     llm = _GenScriptedLLM(responses, gen_tone="")
     trace = ProduceTrace()
@@ -2348,10 +1700,8 @@ def test_generate_leg_tone_extends_vector_queries(session, content_fixture,
     assert {c.tag_id for c in vector_leg} == {"tag_001", "tag_002"}
 
     responses = {
-        "dir_genre": [{"tag_id": "tag_001", "applicability": _app(5),
-                       "strengths": _evi(5, 5, 5)}],
-        "dir_mood": [{"tag_id": "tag_006", "applicability": _app(5),
-                      "strengths": _evi(5, 5, 5)}],
+        "tag_001": (5, 5),
+        "tag_006": (5, 5),
     }
     # 生成腿默认 tone（_TONE_QUERY）；min_cos=2.0 让生成腿映射空
     llm = _GenScriptedLLM(responses)
@@ -2593,32 +1943,21 @@ def test_parse_gen_output_dual_forms():
 
 def test_producer_none_config_matches_defaults(session, content_fixture,
                                                 monkeypatch):
-    """回归锚（生产链红线）：closed_config=None 回落 settings 现值——与显式
-    from_settings(settings) 注入的产出整行一致（sf/confidence/evidence_scores/
-    tag_id/target 全字段，dataclass eq）。
+    """回归锚（生产链红线，v5 语义）：closed_config=None 回落 settings 现值
+    ——与显式 from_settings(settings) 注入的产出整行一致（sf/confidence/
+    evidence_scores/tag_id/target 全字段，dataclass eq）。
 
-    settings 刻意取非默认值（global 召回 + 批 50 + 非默认 evi 权重 + Z=0.6）：
-    ClosedRunConfig 数据类缺省与 Settings 缺省在 producer 读点上几乎同值，
-    只有非默认 settings 能分辨「回落源是 settings」而非「误用数据类缺省」。
+    settings 刻意取非默认值（global 召回 + Z=0.6）：v5 路径上 settings
+    可分辨的读点是 recall_mode/selection_threshold（scorer_evi_weights
+    无 settings 字段——两臂恒取数据类缺省），None 误取数据类缺省
+    （per_dir / Z=0.5）即破整行相等。数值锚经 mock 哈希键（scorer_rel/
+    scorer_evi|desc/scorer_evi|dialogue）镜像现算。
     """
     _seed_library()
     settings = Settings(closed_recall_mode="global", closed_batch_size=50,
-                        closed_evi_weights="0.5,0.25,0.25",
                         closed_selection_threshold=0.6)
     monkeypatch.setattr(closed_module, "get_settings", lambda: settings)
-    responses = {
-        "dir_genre": [
-            {"tag_id": "tag_001", "applicability": _app(5),
-             "strengths": _evi(5, 3, 1)},
-            {"tag_id": "tag_002", "applicability": _app(4),
-             "strengths": _evi(2, 4, 3)},
-        ],
-        "dir_mood": [
-            {"tag_id": "tag_004", "applicability": _app(5),
-             "strengths": _evi(4, 4, 4)},
-        ],
-    }
-    llm = _ScriptedLLM(responses)
+    llm = MOCK_LLM
     out_none = ClosedTagProducer().produce(
         _build_spec(session, content_fixture, run_id="r70",
                     closed_config=None),
@@ -2628,30 +1967,31 @@ def test_producer_none_config_matches_defaults(session, content_fixture,
                     closed_config=from_settings(settings)),
         llm, MOCK_EMBEDDER)
     # 整行逐字段一致（含 relevance_score/confidence/evidence_scores/
-    # target_*）；非空防「双方恒空」假绿。evi 权重回落源（settings 现值
-    # 0.5/0.25/0.25 vs 数据类缺省 0.3/0.3/0.4）的分辨力就在这条整行相等：
-    # tag_001/tag_002 模态评分不对称（5/3/1 与 2/4/3）→ Sevi 随权重分布
-    # 漂移，None 误取数据类缺省即破相等
+    # target_*）；非空防「双方恒空」假绿。回落源的分辨力在这条整行相等：
+    # global 召回序 + Z=0.6 选择下，None 误取数据类缺省（per_dir/Z=0.5）
+    # 即破相等
     assert out_none == out_explicit and out_none
-    # 镜像现算一份 settings 现值（非默认 evi 权重）下的 Sevi/sf 数值锚：
-    # 钉住「settings 权重下产出长这样」。注意 tag_004 三模态评分全 4
-    # （对称）→ 任意和为 1 的权重分布下 Sevi/sf 同值——这两条断言不
-    # 分辨 evi 权重回落源，分辨力全在上面的整行相等
+    # 数值锚：v5 公式镜像现算（哈希键与 MockLLM 模式 D 同源）
+    from tagplatform.capabilities.llm.mock import _score_five_point
     semb = {c.tag_id: c.score for c in recall_candidates(
         try_load_library(), MOCK_EMBEDDER,
         embed_content_texts(content_fixture), top_k=50)}
-    row = next(t for t in out_none if t.tag_id == "tag_004")
-    # 三模态全 4（s_m=0.75）→ Sevi = (0.5+0.25+0.25)·0.75 = 0.75；
-    # A=5 → sf = 0.2·Semb + 0.5 + 0.3·0.75
-    assert row.confidence == pytest.approx(0.75)
-    assert row.relevance_score == pytest.approx(
-        0.2 * semb["tag_004"] + 0.5 * 1.0 + 0.3 * 0.75)
+    for row in out_none:
+        s_rel = (_score_five_point(f"scorer_rel|r70|{row.tag_id}") - 1) / 4
+        s_desc = (_score_five_point(
+            f"scorer_evi|desc|r70|{row.tag_id}") - 1) / 4
+        s_dlg = (_score_five_point(
+            f"scorer_evi|dialogue|r70|{row.tag_id}") - 1) / 4
+        sevi = 0.5 * s_desc + 0.5 * s_dlg
+        assert row.confidence == pytest.approx(sevi)
+        assert row.relevance_score == pytest.approx(
+            0.2 * semb[row.tag_id] + 0.5 * s_rel + 0.3 * sevi)
 
 
 def test_gate_threshold_changes_drop(session, content_fixture, monkeypatch):
-    """门控阈值 per-run 可配：gate_threshold=0.25 时 A=2（Sapp=(2−1)/4=0.25
-    不小于阈值，边界含端点）的判定进入输出；默认 0.75（等价 A<4）下同一
-    判定被门控丢弃。
+    """门控阈值 per-run 可配（v5 Srel 尺度）：gate_threshold=0.25 时
+    rel=2（Srel=(2−1)/4=0.25 不小于阈值，边界含端点）的判定进入输出；
+    默认 0.75（等价 rel<4）下同一判定被门控丢弃。
 
     两臂其余配置同值（ClosedRunConfig 数据类缺省 = Settings 缺省），差异
     只能来自 gate_threshold。
@@ -2659,21 +1999,21 @@ def test_gate_threshold_changes_drop(session, content_fixture, monkeypatch):
     _seed_library()
     monkeypatch.setattr(closed_module, "get_settings", lambda: Settings())
     responses = {
-        "dir_genre": [
-            {"tag_id": "tag_001", "applicability": _app(2),
-             "strengths": _evi(5, 5, 5)},
-            {"tag_id": "tag_002", "applicability": _app(5),
-             "strengths": _evi(4, 4, 4)},
-        ],
-        "dir_mood": [],
+        "tag_001": (2, 5),
+        "tag_002": (5, 4),
+        # 其余候选门控外（两臂同判）
+        "tag_003": (1, 1),
+        "tag_004": (1, 1),
+        "tag_005": (1, 1),
+        "tag_006": (1, 1),
     }
     llm = _ScriptedLLM(responses)
-    # 对照臂：默认门控 0.75 → A=2 整条丢弃（只出 A=5 的 tag_002）
+    # 对照臂：默认门控 0.75 → rel=2 整条丢弃（只出 rel=5 的 tag_002）
     out_default = ClosedTagProducer().produce(
         _build_spec(session, content_fixture, run_id="r71"), llm,
         MOCK_EMBEDDER)
     assert {t.tag_id for t in out_default} == {"tag_002"}
-    # 低阈值臂：Sapp=0.25 不小于 0.25 → tag_001 放行（M=10 富余，rest
+    # 低阈值臂：Srel=0.25 不小于 0.25 → tag_001 放行（M=10 富余，rest
     # 补足必入选）
     out_low = ClosedTagProducer().produce(
         _build_spec(session, content_fixture, run_id="r71",
@@ -2709,25 +2049,25 @@ def test_sf_weights_change_ranking(session, content_fixture, monkeypatch):
     """Sf 三权重 per-run 可配：极端 (0.9, 0.05, 0.05) 翻转输出 sf 序。
 
     Semb 钉死（_SembPinnedEmbedder）：tag_001=1.0、tag_002=0.3；判定
-    A/E 互补设计——默认 (0.2,0.5,0.3) 下 A/E 满分的 tag_002（sf=0.86 对
-    0.575）居首；极端权重下 Semb 满分的 tag_001（sf=0.9375 对 0.37）
-    反超。两臂其余配置同值，胜负差异只能来自权重。
+    rel/evi 互补设计——默认 (0.2,0.5,0.3) 下 rel/evi 满分的 tag_002
+    （sf=0.86 对 0.575）居首；极端权重下 Semb 满分的 tag_001（sf=0.9375
+    对 0.37）反超。两臂其余配置同值，胜负差异只能来自权重。
     """
     _seed_library()
     monkeypatch.setattr(closed_module, "get_settings", lambda: Settings())
     embedder = _SembPinnedEmbedder()
     responses = {
-        # tag_001：A=4/E 全 1 → s_app=0.75、Sevi=0（默认 sf=0.2+0.375=0.575；
-        # 极端 sf=0.9+0.0375=0.9375）
-        "dir_genre": [
-            {"tag_id": "tag_001", "applicability": _app(4),
-             "strengths": _evi(1, 1, 1)},
-            # tag_002：A=5/E 全 5 → s_app=1.0、Sevi=1.0（默认
-            # sf=0.06+0.5+0.3=0.86；极端 sf=0.27+0.05+0.05=0.37）
-            {"tag_id": "tag_002", "applicability": _app(5),
-             "strengths": _evi(5, 5, 5)},
-        ],
-        "dir_mood": [],
+        # tag_001：rel=4/evi 全 1 → Srel=0.75、Sevi=0（默认
+        # sf=0.2+0.375=0.575；极端 sf=0.9+0.0375=0.9375）
+        "tag_001": (4, 1),
+        # tag_002：rel=5/evi 全 5 → Srel=1.0、Sevi=1.0（默认
+        # sf=0.06+0.5+0.3=0.86；极端 sf=0.27+0.05+0.05=0.37）
+        "tag_002": (5, 5),
+        # 其余候选门控外
+        "tag_003": (1, 1),
+        "tag_004": (1, 1),
+        "tag_005": (1, 1),
+        "tag_006": (1, 1),
     }
     llm = _ScriptedLLM(responses)
     out_default = ClosedTagProducer().produce(
@@ -2762,14 +2102,15 @@ def test_frame_budget_from_config(tmp_path, content_fixture, monkeypatch):
     assert closed_module._resolve_frame_parts(spec) == []
 
 
-# ---- closed scorer v5 臂（Phase 1+2 Task 8：produce 端到端集成） ----
-# 漏斗口径（拍板 1 全量打分）：v5 臂 trace 终局只有 gate/kept/m_cap——
+# ---- closed scorer v5（Phase 5 起唯一路径）：produce 端到端集成 ----
+# 漏斗口径（拍板 1 全量打分）：v5 trace 终局只有 gate/kept/m_cap——
 # relevance 腿覆盖全部候选（"scored" 中间态被选择阶段覆盖回填），
-# "unmentioned" 结构性不出现；legacy 臂既有 69 测即回归门。
+# "unmentioned" 结构性不出现；legacy 臂 2026-12-16 Phase 5 退役。
 
 
 def _v5_cfg(**overrides) -> ClosedRunConfig:
-    """v5 臂配置快照：scorer="v5" + 评测 partial 同款键覆盖。"""
+    """v5 评测 partial 同款键覆盖（scorer 键 Phase 5 起成分发死键，
+    传入仅为 meta 留痕形态兼容——Task 4 删字段）。"""
     return ClosedRunConfig(scorer="v5", **overrides)
 
 
@@ -2913,36 +2254,3 @@ def test_v5_non_content_scope_dropped(session, content_fixture):
     by_id = {c["tag_id"]: c for c in trace.snapshot()["candidates"]}
     assert by_id["tag_301"]["outcome"] == "unmountable"
     assert by_id["tag_301"]["sf"] is not None  # 淘汰发生在打分之后
-
-
-def test_legacy_unchanged_selection_extraction(session, content_fixture):
-    """selection.py 搬出后 legacy 全链路产出与搬出前一致——既有测试全绿即门。
-
-    本测再钉一道直接锚（选择语义搬出后的可观察结果）：两目录各过门 2 条、
-    M=2 → 每目录组头（组内最高 Sf）保底各占 1 席、行序 Sf 降序——5.5 的
-    组保底/竞争截断语义经 selection.global_select 后不变。
-    """
-    _seed_library()
-    spec = _build_spec(session, content_fixture, run_id="r80",
-                       policy=GenerationPolicy(max_tags=2))
-    responses = {
-        "dir_genre": [
-            {"tag_id": "tag_001", "applicability": _app(5),
-             "strengths": _evi(5, 5, 5)},
-            {"tag_id": "tag_002", "applicability": _app(4),
-             "strengths": _evi(4, 4, 4)},
-        ],
-        "dir_mood": [
-            {"tag_id": "tag_004", "applicability": _app(5),
-             "strengths": _evi(4, 4, 4)},
-            {"tag_id": "tag_005", "applicability": _app(4),
-             "strengths": _evi(3, 3, 3)},
-        ],
-    }
-    out = ClosedTagProducer().produce(spec, _ScriptedLLM(responses),
-                                      MOCK_EMBEDDER)
-    # 两目录组头各占 1 席：M=2 恰被保底填满（无补足席位）
-    assert {t.tag_id for t in out} == {"tag_001", "tag_004"}
-    assert {t.dir_id for t in out} == {"dir_genre", "dir_mood"}
-    sfs = [t.relevance_score for t in out]
-    assert sfs == sorted(sfs, reverse=True)

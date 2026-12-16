@@ -415,11 +415,12 @@ def test_apply_confidence_threads_applicability_reason(session, tmp_path):
     """v4 D8 贯通：applicability.reason → ProducedTag.applicability_reason →
     Cver 核验材料「打分理由：」行。
 
-    产出构造走真实 producer + mock（mock 的 reason 字面量
-    「mock 判定理由：{tag_id}」经第 6 步映射落进 ProducedTag，parse 层
-    已拒空值）；核验 prompt 捕获沿用文件内既有 spy 模式（双分流桩 +
-    verify_prompts 记录）。兼容臂：直接构造的标签不传 reason（默认
-    None，旧构造路径/兼容形态）→ 核验 prompt 省行。
+    产出构造走真实 producer + mock（Phase 5 起恒走 v5：relevance 腿
+    reason 字面量「mock 判定理由：{tag_id}（{scene_id}）」经映射落进
+    ProducedTag，parse 层已拒空值）；核验 prompt 捕获沿用文件内既有
+    spy 模式（双分流桩 + verify_prompts 记录）。兼容臂：直接构造的
+    标签不传 reason（默认 None，旧构造路径/兼容形态）→ 核验 prompt
+    省行。
     """
     from tagplatform.services.content.content_io import load_content
     from tagplatform.services.generation.assemble import (
@@ -435,9 +436,12 @@ def test_apply_confidence_threads_applicability_reason(session, tmp_path):
                       asset_id="asset_x", run_id="conf_reason:run1")
     produced = ClosedTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
     assert produced, "mock 召回 + 30 候选应产出非空标签集"
-    # producer 第 6 步映射把 v4 契约的 applicability.reason 带进行
+    # v5 映射把 relevance 腿 reason 带进行（mock 模式 D 字面量
+    # 「mock 判定理由：{tag_id}（{scene_id}）」——场景引用由哈希选，
+    # 断言按前缀锚定 tag_id）
     for tag in produced:
-        assert tag.applicability_reason == f"mock 判定理由：{tag.tag_id}"
+        assert tag.applicability_reason.startswith(
+            f"mock 判定理由：{tag.tag_id}")
 
     # 兼容臂：不传新字段的构造路径 → 默认 None（向后兼容）
     tag_without = ProducedTag(
@@ -485,7 +489,7 @@ def test_apply_confidence_threads_applicability_reason(session, tmp_path):
     # 逐标签一次核验调用，序 = 入参序（produced 在前、None 臂殿后）
     assert len(llm.verify_prompts) == len(produced) + 1
     for tag, text in zip(produced, llm.verify_prompts):
-        assert f"打分理由：mock 判定理由：{tag.tag_id}" in text
+        assert f"打分理由：{tag.applicability_reason}" in text
         # 行位置：标签描述/别名行之后、证据条目之前
         assert text.index("标签描述：") < text.index("打分理由：")
         if tag.evidence:
