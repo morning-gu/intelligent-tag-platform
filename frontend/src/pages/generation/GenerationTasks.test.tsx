@@ -219,9 +219,6 @@ function mockApis(options: MockOptions = {}) {
       return options.detail ?? CLOSED_DETAIL
     }
     if (path === '/api/v1/generation/runs') return options.runs ?? RUNS
-    if (path === '/api/v1/generation/open-batch-defaults') {
-      return { scenes: 4, directories: 3, web_memes_enabled: false }
-    }
     if (path === '/api/v1/dataset/assets') return ASSETS
     if (path.startsWith('/api/v1/tags?')) {
       return { items: [{ id: 'dir_mood', name: '情绪基调', parent_id: null }], total: 1 }
@@ -438,7 +435,6 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
     fireEvent.change(await screen.findByPlaceholderText('默认 10'), { target: { value: '20' } })
     if (mode === 'open') {
       fireEvent.click(screen.getByRole('radio', { name: '开放' }))
-      fireEvent.change(await screen.findByRole('spinbutton', { name: '模型请求并发度' }), { target: { value: '8' } })
       await waitFor(() => expect(screen.queryByPlaceholderText('默认 10')).not.toBeInTheDocument())
     }
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '标签目录' }))
@@ -449,7 +445,8 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
     expect(JSON.parse(postedBody()!)).toEqual({
       assets: ['tt0068646'],
       mode,
-      ...(mode === 'open' ? { concurrency: 8 } : {}),
+      // open 模式热梗开关恒带（默认关闭），内部执行参数（合批/并发度）不再由前端提交
+      ...(mode === 'open' ? { web_memes_enabled: false } : {}),
       policy: { dir_ids: ['dir_mood'], ...(mode === 'closed' ? { max_tags: 20 } : {}) },
     })
     expect(await screen.findByText(/已创建打标任务 run-new-1/)).toBeInTheDocument()
@@ -472,7 +469,7 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
     expect(screen.getByText('创建打标任务')).toBeInTheDocument()
   })
 
-  it.each(['qianfan', 'bocha', undefined])('开放模式按热梗开关提交搜索引擎 %s', async (provider) => {
+  it('open 模式不渲染合批/并发/搜索引擎字段，仅保留两个特性开关', async () => {
     mockApis({ runs: STABLE_RUNS })
     renderGenerationTasks()
     await screen.findByLabelText('生成任务列表')
@@ -482,42 +479,67 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
       expect(mockedApiFetch.mock.calls.some(([p]) => p === '/api/v1/dataset/assets')).toBe(true)
     })
 
+    // 内部执行参数（每批场景数 j / 每批目录数 k / 模型请求并发度 / 搜索引擎单选）全部下线
+    expect(screen.queryByRole('spinbutton', { name: '每批场景数（j）' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('spinbutton', { name: '每批目录数（k）' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('spinbutton', { name: '模型请求并发度' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('radio', { name: '千帆' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('radio', { name: '博查' })).not.toBeInTheDocument()
+    // 对外配置只留两个业务特性开关
+    expect(screen.getByRole('switch', { name: '开启网络热梗搜索' })).toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: '开启相似影片参考' })).toBeInTheDocument()
+  })
+
+  it('开启热梗提交 provider=bocha，载荷不含内部执行参数键', async () => {
+    // 独立 run_id 避免命中前序用例残留的 antd message（motion 关闭后 leave 不卸载）
+    mockApis({ runs: STABLE_RUNS, createResult: { run_id: 'run-create-on', status: 'running' } })
+    renderGenerationTasks()
+    await screen.findByLabelText('生成任务列表')
+
+    fireEvent.click(screen.getByRole('button', { name: '创建任务' }))
+    await waitFor(() => {
+      expect(mockedApiFetch.mock.calls.some(([p]) => p === '/api/v1/dataset/assets')).toBe(true)
+    })
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '选择影片' }))
     fireEvent.click(await screen.findByTitle('教父（tt0068646）'))
-
     const webSearch = screen.getByRole('switch', { name: '开启网络热梗搜索' })
-    const qianfan = screen.getByRole('radio', { name: '千帆' })
-    const bocha = screen.getByRole('radio', { name: '博查' })
     expect(webSearch).not.toBeChecked()
-    expect(qianfan).toBeChecked()
-    expect(qianfan).toBeDisabled()
-    expect(bocha).toBeDisabled()
-
     fireEvent.click(webSearch)
     expect(webSearch).toBeChecked()
-    expect(qianfan).toBeEnabled()
-    expect(bocha).toBeEnabled()
-
-    if (provider !== 'qianfan') {
-      fireEvent.click(bocha)
-      expect(bocha).toBeChecked()
-      expect(qianfan).not.toBeChecked()
-    }
-    if (!provider) {
-      fireEvent.click(webSearch)
-      expect(qianfan).toBeDisabled()
-      expect(bocha).toBeDisabled()
-    }
     fireEvent.click(screen.getByRole('button', { name: /创\s*建$/ }))
 
     await waitFor(() => expect(postedBody()).toBeDefined())
     expect(JSON.parse(postedBody()!)).toEqual({
       assets: ['tt0068646'],
       mode: 'open',
-      concurrency: 4,
-      web_memes_enabled: provider !== undefined,
-      ...(provider ? { web_memes_provider: provider } : {}),
+      web_memes_enabled: true,
+      web_memes_provider: 'bocha',
     })
+    expect(await screen.findByText(/已创建打标任务 run-create-on/)).toBeInTheDocument()
+  })
+
+  it('关闭热梗（默认态）web_memes_enabled 恒带 false 且不带 provider 键', async () => {
+    mockApis({ runs: STABLE_RUNS, createResult: { run_id: 'run-create-off', status: 'running' } })
+    renderGenerationTasks()
+    await screen.findByLabelText('生成任务列表')
+
+    fireEvent.click(screen.getByRole('button', { name: '创建任务' }))
+    await waitFor(() => {
+      expect(mockedApiFetch.mock.calls.some(([p]) => p === '/api/v1/dataset/assets')).toBe(true)
+    })
+    expect(screen.getByRole('switch', { name: '开启网络热梗搜索' })).not.toBeChecked()
+    expect(screen.getByRole('switch', { name: '开启相似影片参考' })).not.toBeChecked()
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: '选择影片' }))
+    fireEvent.click(await screen.findByTitle('教父（tt0068646）'))
+    fireEvent.click(screen.getByRole('button', { name: /创\s*建$/ }))
+
+    await waitFor(() => expect(postedBody()).toBeDefined())
+    expect(JSON.parse(postedBody()!)).toEqual({
+      assets: ['tt0068646'],
+      mode: 'open',
+      web_memes_enabled: false,
+    })
+    expect(await screen.findByText(/已创建打标任务 run-create-off/)).toBeInTheDocument()
   })
 })
 
