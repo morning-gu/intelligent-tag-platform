@@ -538,8 +538,8 @@ def _candidates(n):
 
 
 def _cfg():
-    """v5 缺省配置（relevance_batch=25；scorer 臂选择字段 Phase 5 已删，
-    ClosedRunConfig 缺省即 v5 路径）。"""
+    """v5 缺省配置（relevance_batch=10，2026-12-16 缺省翻转；scorer 臂
+    选择字段 Phase 5 已删，ClosedRunConfig 缺省即 v5 路径）。"""
     return ClosedRunConfig()
 
 

@@ -352,7 +352,7 @@ const CONFIG_DEFAULTS: ClosedConfigDefaults = {
   weights: '0.45,0.3,0.25',
   variance_tolerance: 0.2,
   fusion_j: 0.5,
-  relevance_batch: 25,
+  relevance_batch: 10,
   scorer_evi_weights: '0.5,0.5,0',
 }
 
@@ -820,9 +820,10 @@ describe('ClosedEval 闭环评测页', () => {
     expect(await screen.findByText('默认 per_dir（服务端）')).toBeInTheDocument()
     expect(screen.getAllByText('默认 5（服务端）')).toHaveLength(2)
     expect(screen.getByText('默认 50（服务端）')).toBeInTheDocument()
-    // 「默认 10」两条：帧预算（与三态提示同排）+ 全局输出上限（评分与排序
-    // 面板 forceRender 常驻——输入档位字段须注册，面板内容收起也挂载）
-    expect(screen.getAllByText(/默认 10（服务端）/)).toHaveLength(2)
+    // 「默认 10」三条：帧预算（与三态提示同排）+ 全局输出上限 + 相关性
+    // 批大小（2026-12-16 缺省 25→10；评分与排序面板 forceRender 常驻——
+    // 输入档位字段须注册，面板内容收起也挂载）
+    expect(screen.getAllByText(/默认 10（服务端）/)).toHaveLength(3)
     expect(screen.getByText('默认 false（服务端）')).toBeInTheDocument()  // 生成式召回
     // 帧预算三态语义提示（>0 前N中帧 / 0 纯文本 / 负 头中尾全量）
     expect(screen.getByText(/按时长取前 N 中帧/)).toBeInTheDocument()

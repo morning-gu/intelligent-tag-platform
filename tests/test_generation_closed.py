@@ -466,7 +466,8 @@ def test_closed_produce_per_dir_budget_trims_candidates(session, content_fixture
     两目录与 29 条边界目录），N_R=1，B_0=1；dir_a/dir_b B=1+30//30=2 →
     C=10，dir_d B=1+29//30=1 → C=5（λ 边界档），dir_genre/dir_mood B=1 →
     C=3。global 路径会送 31 条全量——可分辨。v5 下 relevance 腿单次调用
-    覆盖跨目录候选（relevance_batch=25 → 31 条切 2 批），裁剪面读
+    覆盖跨目录候选（缺省 relevance_batch=10 → 31 条切 4 批，批数无
+    断言面），裁剪面读
     relevance prompt 候选块的目录分组（证据腿只送过门标签，不作预算
     断言面）。批大小 5 只影响召回批参数（v5 打分批走 relevance_batch）。
     """
