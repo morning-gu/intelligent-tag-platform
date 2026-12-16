@@ -228,7 +228,7 @@ describe('per-run 起跑配置契约（closed-run-config 2026-12）', () => {
       weights: '0.45,0.3,0.25',
       variance_tolerance: 0.2,
       fusion_j: 0.5,
-      relevance_batch: 25,
+      relevance_batch: 10,
       scorer_evi_weights: '0.5,0.5,0',
     }
     mockedApiFetch.mockResolvedValue(defaults as never)

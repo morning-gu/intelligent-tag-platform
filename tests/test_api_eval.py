@@ -2032,9 +2032,9 @@ def test_start_run_with_config_groups(client):
     # 回落值同样留痕（权重最短十进制表示："0.45,0.3,0.25" 款式）
     assert config["ranking"]["gate_threshold"] == 0.75
     assert config["confidence"]["weights"] == "0.45,0.3,0.25"
-    # scorer 组缺省形态（Phase 5 恒 v5 常量留痕 / 25 / 0.5,0.5,0.0）
+    # scorer 组缺省形态（Phase 5 恒 v5 常量留痕 / 10 / 0.5,0.5,0.0）
     assert config["scorer"] == {
-        "scorer": "v5", "relevance_batch": 25,
+        "scorer": "v5", "relevance_batch": 10,
         "evi_weights": "0.5,0.5,0.0"}
 
 
@@ -2156,7 +2156,7 @@ def test_config_defaults_endpoint(client):
     assert body["max_tags"] == 10
     assert body["gate_threshold"] == 0.75
     # scorer 组缺省展示（与起跑解析同源 resolve_eval_config）
-    assert body["relevance_batch"] == 25
+    assert body["relevance_batch"] == 10
     assert body["scorer_evi_weights"] == "0.5,0.5,0.0"
 
 

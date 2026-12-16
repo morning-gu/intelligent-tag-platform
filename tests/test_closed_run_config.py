@@ -281,7 +281,7 @@ def test_meta_config_values_and_weight_strings():
     assert defaults["confidence"]["enabled"] is False
     # 缺省快照的臂值同样是常量 "v5"（不随 config 形态漂移）
     assert defaults["scorer"]["scorer"] == "v5"
-    assert defaults["scorer"]["relevance_batch"] == 25
+    assert defaults["scorer"]["relevance_batch"] == 10
     assert defaults["scorer"]["evi_weights"] == "0.5,0.5,0.0"
 
 
@@ -336,7 +336,7 @@ def test_defaults_no_scorer_field():
     """
     assert "scorer" not in {f.name for f in fields(ClosedRunConfig)}
     cfg = resolve_eval_config(_nondefault_settings(), None)
-    assert cfg.relevance_batch == 25
+    assert cfg.relevance_batch == 10
     assert cfg.scorer_evi_weights == (0.5, 0.5, 0.0)
 
 
@@ -408,5 +408,5 @@ def test_from_settings_scorer_constants():
     """from_settings 不读 scorer 组两键（settings 无此字段——恒常量
     缺省；臂选择键已退役，生产链与评测同走 v5）。"""
     cfg = from_settings(_nondefault_settings())
-    assert cfg.relevance_batch == 25
+    assert cfg.relevance_batch == 10
     assert cfg.scorer_evi_weights == (0.5, 0.5, 0.0)

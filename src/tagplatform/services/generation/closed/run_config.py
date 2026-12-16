@@ -45,10 +45,14 @@ _GATE_THRESHOLD: float = 0.75
 _MAX_TAGS: int = 10
 
 # scorer 组两常量（closed-scorer phase1/2 引入；2026-12-16 Phase 5 臂
-# 选择退役）：无 settings 字段，评测缺省即常量。scorer_evi_weights 是
-# v5 证据权重（desc/dialogue/visual，visual=0 缺省——默认不启用视觉腿），
-# 与 legacy 臂遗留的 evi_weights（content/scene/frame）两键并存互不回落。
-_RELEVANCE_BATCH: int = 25
+# 选择退役）：无 settings 字段，评测缺省即常量。relevance_batch 缺省 10
+# ——批 25 在真端点（Qwen3.8-27B）× 6 并发下触发 300s 流式守卫超时→
+# 解析重试风暴烧片（run b13e 实锤）；10 为四个生产 run（c8f7/31ce/
+# 2845/ab15，重试率 0.43%→0%）验证的安全值，2026-12-16 缺省翻转。
+# scorer_evi_weights 是 v5 证据权重（desc/dialogue/visual，visual=0
+# 缺省——默认不启用视觉腿），与 legacy 臂遗留的 evi_weights
+# （content/scene/frame）两键并存互不回落。
+_RELEVANCE_BATCH: int = 10
 _SCORER_EVI_WEIGHTS: tuple[float, float, float] = (0.5, 0.5, 0.0)
 # 评分臂留痕常量（Phase 5）：臂选择已退役、v5 恒走——meta_config 的
 # scorer 组恒落 "v5"（读侧（前端 summary）与重试守卫按此识别），非配置。
