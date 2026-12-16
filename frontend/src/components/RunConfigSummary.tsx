@@ -49,6 +49,15 @@ const CONFIDENCE_LABELS: Record<string, string> = {
   fusion_j: '融合系数 j',
 }
 
+/** 评分臂组键 → 中文 label（closed-scorer 2026-12：scorer/relevance_
+ * batch/evi_weights——键名 = 后端 meta_config scorer 组留痕键，组内
+ * evi_weights 为 desc/dialogue/visual 三腿权重）。 */
+const SCORER_LABELS: Record<string, string> = {
+  scorer: '评分臂',
+  relevance_batch: '相关性批大小',
+  evi_weights: '评分臂证据权重',
+}
+
 /** 三分组装配：组键（RunConfigGroups 字段）+ 小标题 + 组内键 label 映射。 */
 const GROUPS: ReadonlyArray<{
   key: keyof RunConfigGroups
@@ -58,6 +67,7 @@ const GROUPS: ReadonlyArray<{
   { key: 'recall', title: '召回配置', labels: RECALL_LABELS },
   { key: 'ranking', title: '排序配置', labels: RANKING_LABELS },
   { key: 'confidence', title: '置信度计算配置', labels: CONFIDENCE_LABELS },
+  { key: 'scorer', title: '评分臂配置', labels: SCORER_LABELS },
 ]
 
 /** 值 → 展示串：布尔 启用/停用；null/undefined → 暂无（留痕键全量落盘，
@@ -113,7 +123,7 @@ export default function RunConfigSummary({ runId }: { runId: string }): JSX.Elem
       ) : config === null ? (
         <Typography.Text type="secondary">{ABSENT_TEXT}</Typography.Text>
       ) : (
-        GROUPS.map((group) => (
+        GROUPS.filter((group) => config[group.key] !== undefined).map((group) => (
           <div key={group.key} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
             <Typography.Text strong style={{ fontSize: 12.5 }}>
               {group.title}

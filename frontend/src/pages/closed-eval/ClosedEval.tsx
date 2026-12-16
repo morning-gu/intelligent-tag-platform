@@ -57,6 +57,7 @@ import {
   type ClosedEvalReport,
   type ClosedRankingConfig,
   type ClosedRecallConfig,
+  type ClosedScorerConfig,
   type DatasetInfo,
   type MovieRef,
   type MovieSelection,
@@ -130,6 +131,14 @@ interface EvalFormValues {
   confC?: number
   varianceTolerance?: number
   fusionJ?: number
+  // 评分臂组（closed-scorer Phase 1+2）：scorerArm 未选 = 整组不携带
+  // （服务端回落 legacy）；scorerEviA/B/C = desc/dialogue/visual 三腿
+  // 权重，仅 v5 臂生效
+  scorerArm?: 'legacy' | 'v5'
+  relevanceBatch?: number
+  scorerEviA?: number
+  scorerEviB?: number
+  scorerEviC?: number
   // 消融档位（2027-01）：plot（剧情）/ plot_dialogue（剧情+台词）/
   // plot_dialogue_frame（全量=缺省）
   inputModality: 'plot' | 'plot_dialogue' | 'plot_dialogue_frame'
@@ -184,7 +193,7 @@ function defaultBadge(
 /** 权重三键缺省角标：`默认 {a} / {b} / {c}（服务端）`（端点逗号串拆开展示）。 */
 function weightsBadge(
   defaults: ClosedConfigDefaults | null,
-  key: 'sf_weights' | 'evi_weights' | 'weights',
+  key: 'sf_weights' | 'evi_weights' | 'weights' | 'scorer_evi_weights',
 ): string {
   if (defaults === null) return DEFAULTS_FALLBACK_TEXT
   return `默认 ${defaults[key].split(',').map((s) => s.trim()).join(' / ')}（服务端）`
@@ -741,6 +750,16 @@ export default function ClosedEval() {
       fusion_j: values.fusionJ,
     })
     if (confidence !== undefined) req.confidence = confidence
+    // 评分臂组（closed-scorer Phase 1+2）：scorerArm 未选 = 整组不携带
+    // （服务端回落 legacy 现行为）；权重三值为 desc/dialogue/visual，仅
+    // v5 臂生效（legacy 臂下携带无效但无害——服务端不读）
+    const scorer = pruneEmpty<ClosedScorerConfig>({
+      scorer: values.scorerArm,
+      relevance_batch: values.relevanceBatch,
+      scorer_evi_weights: joinWeightTriple(
+        values.scorerEviA, values.scorerEviB, values.scorerEviC),
+    })
+    if (scorer !== undefined) req.scorer = scorer
     setSubmitting(true)
     setStartError(null)
     try {
@@ -1315,6 +1334,46 @@ export default function ClosedEval() {
                           style={{ width: '100%' }}
                         />
                       </Form.Item>
+                    </>
+                  ),
+                },
+                {
+                  key: 'scorer',
+                  label: '评分臂配置',
+                  children: (
+                    <>
+                      <Form.Item
+                        name="scorerArm"
+                        label="评分臂"
+                        tooltip="legacy=单调用臂（现行为缺省）；v5=多维评分腿（relevance+证据腿平契约，全量打分）"
+                        extra={defaultBadge(configDefaults, 'scorer')}
+                      >
+                        <Radio.Group
+                          options={[
+                            { value: 'legacy', label: 'legacy 单调用' },
+                            { value: 'v5', label: 'v5 多维评分腿' },
+                          ]}
+                        />
+                      </Form.Item>
+                      <Form.Item
+                        name="relevanceBatch"
+                        label="相关性批大小"
+                        tooltip="v5 臂：relevance 腿单批打分的候选数（服务端缺省 25；慢端点下建议调小到 10，防单批流式超 300s 时限）"
+                        extra={defaultBadge(configDefaults, 'relevance_batch')}
+                      >
+                        <InputNumber
+                          aria-label="相关性批大小"
+                          min={1}
+                          precision={0}
+                          style={{ width: '100%' }}
+                        />
+                      </Form.Item>
+                      <WeightTripleItem
+                        label="评分臂证据权重"
+                        ariaPrefix="评分臂证据权重"
+                        extra={`${weightsBadge(configDefaults, 'scorer_evi_weights')}（desc / dialogue / visual；visual=0 不调用视觉腿）`}
+                        names={['scorerEviA', 'scorerEviB', 'scorerEviC']}
+                      />
                     </>
                   ),
                 },

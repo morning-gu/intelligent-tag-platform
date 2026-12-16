@@ -352,6 +352,9 @@ const CONFIG_DEFAULTS: ClosedConfigDefaults = {
   weights: '0.45,0.3,0.25',
   variance_tolerance: 0.2,
   fusion_j: 0.5,
+  scorer: 'legacy',
+  relevance_batch: 25,
+  scorer_evi_weights: '0.5,0.5,0',
 }
 
 /** run 起跑生效配置夹具（closed-run-config Task 7，与后端 meta_config 键名
@@ -858,6 +861,48 @@ describe('ClosedEval 闭环评测页', () => {
       input_modality: 'plot_dialogue_frame',
       dataset_root: '/cache/MovieTags',
       recall: { frame_budget: 0 },
+    })
+  })
+
+  it('起跑：评分臂选 v5 → 载荷携带 scorer 组（v5 + 批大小 + 三腿权重拼串）；未选不携带', async () => {
+    mockIdleApis()
+    mockedStartRun.mockResolvedValue({ run_id: 'run-20261216-090000-sc01' })
+    mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+
+    await selectDataset('genome-scores')
+    await fillStartPaths()
+    // 展开评分臂面板：选 v5、批大小 10、三腿权重 0.4/0.3/0.3
+    expandConfigPanel('评分臂配置')
+    fireEvent.click(screen.getByRole('radio', { name: 'v5 多维评分腿' }))
+    fireEvent.change(await screen.findByRole('spinbutton', { name: '相关性批大小' }), {
+      target: { value: '10' },
+    })
+    fireEvent.change(screen.getByRole('spinbutton', { name: '评分臂证据权重 a' }), {
+      target: { value: '0.4' },
+    })
+    fireEvent.change(screen.getByRole('spinbutton', { name: '评分臂证据权重 b' }), {
+      target: { value: '0.3' },
+    })
+    fireEvent.change(screen.getByRole('spinbutton', { name: '评分臂证据权重 c' }), {
+      target: { value: '0.3' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+
+    await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
+    expect(mockedStartRun).toHaveBeenCalledWith({
+      dataset: 'genome-scores',
+      movies: { mode: 'preset30' },
+      concurrency: 4,
+      library_xlsx_path: '/cache/library.xlsx',
+      input_modality: 'plot_dialogue_frame',
+      dataset_root: '/cache/MovieTags',
+      scorer: {
+        scorer: 'v5',
+        relevance_batch: 10,
+        scorer_evi_weights: '0.4,0.3,0.3',
+      },
     })
   })
 
