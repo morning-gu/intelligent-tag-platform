@@ -316,6 +316,29 @@ def test_approve_new_word_scope_mismatch_raises(session):
         apply_review(session, row.id, "approve", "alice", None)
 
 
+def test_merge_scope_mismatch_raises_and_matching_scope_succeeds(session):
+    """merge 目标标签所属目录的挂载粒度必须与候选行一致。"""
+    from tagplatform.capabilities.storage.models import AssetTag
+
+    row = _seed_row(session, candidate_name="场景反转新词")
+    row.target_type = "scene"
+    row.target_id = "s1"
+    row.candidate_dir_id = "dir_scene"
+    session.commit()
+    # 合并到全片级目录标签「复仇」应拒绝
+    with pytest.raises(ValueError, match="挂载粒度"):
+        apply_review(session, row.id, "merge", "alice", {"merge_to_tag_id": "tag_revenge"})
+    fresh = session.get(PreAssetTag, row.id)
+    assert fresh.review_status == "pending" and fresh.tag_id is None
+    assert session.query(AssetTag).count() == 0
+
+    # 合并到场景级目录标签「剧情反转」应通过并挂载到 scene/s1
+    merged = apply_review(session, row.id, "merge", "alice", {"merge_to_tag_id": "tag_twist"})
+    assert merged.review_status == "approved" and merged.tag_id == "tag_twist"
+    mount = session.query(AssetTag).one()
+    assert (mount.target_type, mount.target_id, mount.tag_id) == ("scene", "s1", "tag_twist")
+
+
 def test_merge_appends_alias_to_tag_define(session):
     """相似并入 → 原候选名写进目标标签的 aliases。"""
     from tagplatform.capabilities.storage.models import TagDefine

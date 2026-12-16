@@ -1,4 +1,4 @@
-"""每个场景与目录独立限额，再按目录内原名汇总。"""
+"""每个场景与目录独立限额；全片级目录按目录内原名汇总，场景级目录保留原始场景。"""
 
 import asyncio
 from collections import defaultdict
@@ -15,8 +15,14 @@ SCENE_REQUEST_LIMIT = 3
 
 
 def run_stage1(spec, client, dirs, batch, modalities, frames, audit):
-    first, _ = run_sync(generate_first(spec, client, dirs, batch, modalities, frames, audit))
-    return first
+    content_first, scene_first, _ = run_sync(
+        generate_first(spec, client, dirs, batch, modalities, frames, audit)
+    )
+    return sorted(content_first + scene_first, key=lambda c: _order(c.candidate_id))
+
+
+def _order(cid):
+    return tuple(map(int, cid.split("-")[1:]))
 
 
 async def generate_first(spec, client, dirs, batch, modalities, frames, audit, on_group=None):
@@ -52,29 +58,34 @@ async def generate_first(spec, client, dirs, batch, modalities, frames, audit, o
         except BaseException:
             failed = True
             raise
-        first, merges, samples = _merge(task, zip(scenes, proposals, strict=True))
+        content_first, scene_first, merges, samples = _merge(task, zip(scenes, proposals, strict=True))
         if on_group and not failed:
-            on_group(j, groups[j], first)
-        return first, merges, samples
+            content_targets = [d for d in groups[j] if d.scope == "content"]
+            if content_targets:
+                on_group(j, content_targets, content_first)
+        return content_first, scene_first, merges, samples
 
     columns = await join(*(merge_column(j, col) for j, col in enumerate(columns)))
 
-    def order(cid):
-        return tuple(map(int, cid.split("-")[1:]))
-
-    result = sorted((c for rows, _, _ in columns for c in rows), key=lambda c: order(c.candidate_id))
+    content_result = sorted(
+        (c for rows, _, _, _ in columns for c in rows), key=lambda c: _order(c.candidate_id)
+    )
+    scene_result = sorted(
+        (c for _, rows, _, _ in columns for c in rows), key=lambda c: _order(c.candidate_id)
+    )
     audit.update(
         raw_items=sum(r["items"] for r in audit.get("requests", [])),
-        merged_items=len(result),
-        merges=sorted((m for _, ms, _ in columns for m in ms), key=lambda m: order(m["kept"])),
+        merged_items=len(content_result) + len(scene_result),
+        merges=sorted((m for _, _, ms, _ in columns for m in ms), key=lambda m: _order(m["kept"])),
         elapsed_s=perf_counter() - start,
     )
-    return result, [cid for _, _, samples in columns for cid in samples]
+    return content_result, scene_result, [cid for _, _, _, samples in columns for cid in samples]
 
 
 def _merge(task, chunks):
     audit = task.audit
     unique = {}
+    scene_candidates = []
     members = defaultdict(list)
     samples = []
     slots = defaultdict(set)
@@ -90,8 +101,24 @@ def _merge(task, chunks):
                 audit.setdefault("truncated", []).append(cid)
                 continue
             slot.add(row.tag)
-            key = (d.dir_id, row.tag)
             reason = f"{sid}：{row.reason}" if row.reason else ""
+            if d.scope == "scene":
+                scene_candidates.append(
+                    OpenCandidate(
+                        cid,
+                        row.tag,
+                        row.desc,
+                        d.dir_id,
+                        d.dir_path,
+                        d.description,
+                        (sid,),
+                        reason,
+                        "stage1",
+                        "scene",
+                    )
+                )
+                continue
+            key = (d.dir_id, row.tag)
             members[key].append(cid)
             # 每条有效逐场记录直接贡献一个样本，只引用同目录同名候选的首个 ID。
             samples.append(members[key][0])
@@ -116,4 +143,4 @@ def _merge(task, chunks):
                     "scene",
                 )
     merges = [dict(kept=ids[0], members=ids) for ids in members.values() if len(ids) > 1]
-    return list(unique.values()), merges, samples
+    return list(unique.values()), scene_candidates, merges, samples

@@ -102,3 +102,60 @@ def test_meme_update_and_rollback(session):
     assert original.description == "新稿"
     session.rollback()
     assert repo.list_by_asset("film")[0].description == "初稿"
+
+
+def test_open_scene_tag_persist_review_and_queue_multi_scene_mounts(session):
+    from tagplatform.orchestration.review import list_review_queue
+
+    tags = [
+        # 同一个库内场景标签挂载到两个不同场景 -> 均自动通过并分别写入 asset_tag
+        ProducedTag(
+            "catalog", "tag_twist", "剧情反转", None, None, 1.0, 0.9, [],
+            level="scene", dir_id="dir_scene", target_type="scene", target_id="s1",
+            candidate_sources=["stage1"],
+        ),
+        ProducedTag(
+            "catalog", "tag_twist", "剧情反转", None, None, 1.0, 0.9, [],
+            level="scene", dir_id="dir_scene", target_type="scene", target_id="s2",
+            candidate_sources=["stage1"],
+        ),
+        # 同一个新词场景标签挂载到两个不同场景 -> 均入审且各自保留 target_id
+        ProducedTag(
+            "generated", None, "极限反杀", None, "逆境中完成反击", None, 0.85, [],
+            level="scene", dir_id="dir_scene", target_type="scene", target_id="s1",
+            candidate_sources=["stage1"],
+        ),
+        ProducedTag(
+            "generated", None, "极限反杀", None, "逆境中完成反击", None, 0.85, [],
+            level="scene", dir_id="dir_scene", target_type="scene", target_id="s2",
+            candidate_sources=["stage1"],
+        ),
+    ]
+    summary = persist_tags(session, "movie_scene", tags, "open", asset_name="场景片")
+    session.commit()
+    assert summary.inserted == 4
+    assert summary.auto_approved == 2 and summary.mounted == 2
+
+    queue = list_review_queue(session, "pending", None, None, None, "open", "movie_scene", None, None, 1, 20)
+    assert len(queue.items) == 2
+    assert [(i.tag_name, i.target_type, i.target_id) for i in queue.items] == [
+        ("极限反杀", "scene", "s1"),
+        ("极限反杀", "scene", "s2"),
+    ]
+
+    for item in queue.items:
+        apply_review(session, item.id, "approve", "alice", None)
+    defines = session.query(TagDefine).filter_by(dir_id="dir_scene", tag_name="极限反杀").all()
+    assert len(defines) == 1
+    mounts = (
+        session.query(AssetTag)
+        .filter_by(asset_id="movie_scene", target_type="scene")
+        .order_by(AssetTag.tag_name, AssetTag.target_id)
+        .all()
+    )
+    assert [(m.tag_name, m.target_id) for m in mounts] == [
+        ("剧情反转", "s1"),
+        ("剧情反转", "s2"),
+        ("极限反杀", "s1"),
+        ("极限反杀", "s2"),
+    ]

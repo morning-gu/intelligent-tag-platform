@@ -55,8 +55,14 @@ def _audit_summary(a):
         final=final,
     )
     if before_judge:
-        first = {c["candidate_id"] for c in a["candidates"] if c["source"] == "stage1"}
-        counts.update(stage1_merged=len(first), stage1_kept=len(first & submitted))
+        if "clustering" in a:
+            stage1_merged = a["clustering"].get("candidate_count", 0)
+            stage1_kept = stage1_merged - stages["clustering"]
+        else:
+            first = {c["candidate_id"] for c in a["candidates"] if c["source"] == "stage1"}
+            stage1_merged = len(first)
+            stage1_kept = len(first & submitted)
+        counts.update(stage1_merged=stage1_merged, stage1_kept=stage1_kept)
     return (
         counts,
         a["library"].get("bands", {}),
@@ -330,7 +336,11 @@ def render_open_report_md(report):
                         row.get("tag_name") or row.get("name"),
                         "、".join(SOURCES[k] for k in row["candidate_sources"]),
                         row["dir_path"],
-                        "场景级" if row["target_type"] == "scene" else "全片级",
+                        (
+                            f"场景级（{row['target_id']}）"
+                            if row["target_type"] == "scene" and row.get("target_id")
+                            else ("场景级" if row["target_type"] == "scene" else "全片级")
+                        ),
                         *(format_score(v.get(k, {}).get("score")) for k in DIMENSIONS),
                         passed,
                         v.get("reason"),

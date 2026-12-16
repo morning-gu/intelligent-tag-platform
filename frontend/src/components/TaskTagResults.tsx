@@ -101,9 +101,16 @@ export default function TaskTagResults({
           title: '粒度',
           key: 'target',
           render: (_, { result }) => (
-            <Tag color={result.target_type === 'content' ? 'default' : 'cyan'} style={{ marginInlineEnd: 0 }}>
-              {TARGET_TYPE_LABELS[result.target_type] ?? result.target_type}
-            </Tag>
+            <Space size={4} wrap>
+              <Tag color={result.target_type === 'content' ? 'default' : 'cyan'} style={{ marginInlineEnd: 0 }}>
+                {TARGET_TYPE_LABELS[result.target_type] ?? result.target_type}
+              </Tag>
+              {result.target_type === 'scene' && result.target_id && (
+                <Text type="secondary" className="ui-mono" style={{ fontSize: 12 }}>
+                  {result.target_id}
+                </Text>
+              )}
+            </Space>
           ),
         },
         ...(isOpen ? [{
@@ -242,7 +249,9 @@ export default function TaskTagResults({
                         key: 'target',
                         label: '粒度',
                         children:
-                          TARGET_TYPE_LABELS[selected.result.target_type] ?? selected.result.target_type,
+                          selected.result.target_type === 'scene' && selected.result.target_id
+                            ? `${TARGET_TYPE_LABELS[selected.result.target_type] ?? selected.result.target_type}（${selected.result.target_id}）`
+                            : (TARGET_TYPE_LABELS[selected.result.target_type] ?? selected.result.target_type),
                       },
                       ...(isOpen && selected.sources.length > 0
                         ? [

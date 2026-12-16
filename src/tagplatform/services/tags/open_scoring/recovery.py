@@ -8,7 +8,12 @@ from tagplatform.capabilities.llm.outcomes import classify
 from tagplatform.capabilities.llm.scheduling import check_cancelled, join, scheduler
 from tagplatform.capabilities.llm.usage import accumulate_usage
 
-from .messages import batch_by_unique_tag, build_open_scoring_messages
+from .messages import (
+    OPEN_SCORING_BATCH_SIZE,
+    batch_by_unique_tag,
+    build_open_scene_scoring_messages,
+    build_open_scoring_messages,
+)
 from .parse import parse_batch
 
 _SIZE_ERRORS = {"length", "context", "total_timeout"}
@@ -52,23 +57,68 @@ def _recover(batch, missing, signal):
             batch.child(missing[mid:], signal, "right")]
 
 
-async def score(client, items, material, weights, run_id, trace, *, production=False, samples=None):
-    initial = batch_by_unique_tag(items, lambda x: x.tag)
+async def score(
+    client,
+    items,
+    material,
+    weights,
+    run_id,
+    trace,
+    *,
+    production=False,
+    samples=None,
+    scene_items=(),
+):
+    content_batches = batch_by_unique_tag(items, lambda x: x.tag)
+    scene_order = {
+        sid: idx for idx, (sid, _) in enumerate(getattr(material, "scene_texts", ()))
+    }
+    ordered_scene_items = sorted(
+        scene_items,
+        key=lambda item: scene_order.get(item.target_scene_id, len(scene_order)),
+    )
+    scene_batches = [
+        ordered_scene_items[i : i + OPEN_SCORING_BATCH_SIZE]
+        for i in range(0, len(ordered_scene_items), OPEN_SCORING_BATCH_SIZE)
+    ]
+    initial = [*content_batches, *scene_batches]
     stage = "judge" if production else "review"
     pending = [Batch(i, rows, f"{run_id}:{stage}:{i}") for i, rows in enumerate(initial, 1)]
-    limits = {b.number: 3 * len(b.items) for b in pending} if production else {
-        0: 2 * (len(items) + len(initial))
-    }
+    scene_candidate_ids = {item.candidate_id for item in scene_items}
+    if production:
+        limits = {b.number: 3 * len(b.items) for b in pending}
+    else:
+        limits = {
+            is_scene: 2 * (sum(len(rows) for rows in groups) + len(groups))
+            for is_scene, groups in ((False, content_batches), (True, scene_batches))
+            if groups
+        }
     records = []
     trace.update(batches=records, budget=sum(limits.values()), usage={}, salvaged=0)
     singles = Counter()
     found = {}
 
     async def evaluate(batch, record):
-        request = build_open_scoring_messages(
-            material.text, batch.items, frame_parts=material.parts,
-            retry=batch.reason in {"protocol", "missing", "repeated_missing"},
-        )
+        is_scene = batch.items[0].candidate_id in scene_candidate_ids
+        retry = batch.reason in {"protocol", "missing", "repeated_missing"}
+        if is_scene:
+            batch_material = material.for_scenes(
+                {item.target_scene_id for item in batch.items if item.target_scene_id}
+            )
+            request = build_open_scene_scoring_messages(
+                batch_material.text,
+                batch.items,
+                frame_parts=batch_material.parts,
+                retry=retry,
+            )
+        else:
+            batch_material = material
+            request = build_open_scoring_messages(
+                batch_material.text,
+                batch.items,
+                frame_parts=batch_material.parts,
+                retry=retry,
+            )
         try:
             response = await scheduler().complete(
                 client, request, batch.rid, stage, attempt=batch.depth, batch=batch.number,
@@ -85,7 +135,11 @@ async def score(client, items, material, weights, run_id, trace, *, production=F
         valid = {}
         if signal in ("ok", "length"):
             valid, diagnostics = parse_batch(
-                response.content or "", batch.items, material.known_ids, weights
+                response.content or "",
+                batch.items,
+                batch_material.known_ids,
+                weights,
+                by_id=is_scene,
             )
             record.update(diagnostics)
             if signal == "ok" and "protocol_error" in diagnostics:
@@ -104,7 +158,7 @@ async def score(client, items, material, weights, run_id, trace, *, production=F
         check_cancelled()
         planned = []
         for batch in pending:
-            key = batch.number if production else 0
+            key = batch.number if production else (batch.items[0].candidate_id in scene_candidate_ids)
             ids = [item.candidate_id for item in batch.items]
             if not limits[key] or (len(ids) == 1 and singles[ids[0]] >= 2):
                 continue
@@ -117,8 +171,9 @@ async def score(client, items, material, weights, run_id, trace, *, production=F
             records.append(record)
             planned.append(evaluate(batch, record))
         pending = [b for children in await join(*planned) for b in children]
-    trace["unresolved"] = [i.candidate_id for i in items if i.candidate_id not in found]
+    all_items = [*items, *scene_items]
+    trace["unresolved"] = [i.candidate_id for i in all_items if i.candidate_id not in found]
     trace["empty_batches"] = [
         n for n, rows in enumerate(initial, 1) if not any(i.candidate_id in found for i in rows)
     ]
-    return {i.candidate_id: found[i.candidate_id] for i in items if i.candidate_id in found}
+    return {i.candidate_id: found[i.candidate_id] for i in all_items if i.candidate_id in found}

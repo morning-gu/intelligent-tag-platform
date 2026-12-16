@@ -27,6 +27,10 @@ def decide_with_evidence(item, evidence, **scores):
     result, reason = decide_open_tag(**scores)
     if result is not True:
         return result, reason
+    if item.target_scene_id:
+        if item.target_scene_id not in evidence:
+            return False, f"缺少目标场景 {item.target_scene_id} 的有效证据"
+        return result, reason
     if not evidence:
         return False, "无有效场景证据"
     if item.level == "content" and len(evidence) < 2:

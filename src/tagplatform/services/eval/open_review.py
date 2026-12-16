@@ -1,4 +1,4 @@
-"""从最终挂载快照盲评。每个恢复请求只携带未判项。"""
+"""从最终挂载快照盲评。按最终挂载粒度分批隔离，每个恢复请求只携带未判项。"""
 
 from tagplatform.capabilities.llm import OpenAIClient
 from tagplatform.capabilities.llm.scheduling import run_sync
@@ -106,11 +106,21 @@ async def review_async(
             r["target_type"],
             r.get("dir_path"),
             r.get("dir_description"),
+            target_scene_id=r.get("target_id") if r["target_type"] == "scene" else None,
         )
         for i, r in enumerate(tag_rows)
     ]
-    found = await score(client, items, material, value_weights, run_id,
-                        trace if trace is not None else {})
+    content_items = [item for item in items if not item.target_scene_id]
+    scene_items = [item for item in items if item.target_scene_id]
+    found = await score(
+        client,
+        content_items,
+        material,
+        value_weights,
+        run_id,
+        trace if trace is not None else {},
+        scene_items=scene_items,
+    )
     if items and not found:
         raise ReviewRequestError("独立评审未返回有效判决")
     return [_output(found.get(i.candidate_id), value_weights) for i in items]

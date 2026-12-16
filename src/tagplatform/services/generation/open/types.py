@@ -16,12 +16,13 @@ ASSET_MEME_DIR_DESCRIPTION = (
 
 @dataclass(frozen=True)
 class DirectoryItem:
-    """开放生成可用的单个 content 级目标目录视图。"""
+    """开放生成可用的单个目标目录视图（content / scene）。"""
 
     dir_id: str  # 内部主键（绝不进入任何 LLM 提示词）
     dir_name: str  # 末级目录名
     dir_path: str  # 全局唯一全路径（如 "视觉风格/美学流派"），唯一用于提示词交互
     description: str  # 目录定义
+    scope: TagLevel = "content"  # 目录适用范围（content | scene）
 
 
 @dataclass(frozen=True)

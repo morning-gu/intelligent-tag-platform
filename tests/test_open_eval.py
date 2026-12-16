@@ -297,3 +297,118 @@ def test_generation_failure_is_not_replayed_as_a_whole_movie(tmp_path, content_f
                         dataset_root=str(tmp_path), wait=True)
     assert service.get(rid).failed == 1
     assert len(calls) == 2 and all(":attempt0:stage1:" in rid for rid in calls)
+
+
+def test_open_eval_scene_and_mixed_review_isolation_and_multi_scene_mounts(tmp_path, content_fixture):
+    import re
+
+    film = content_fixture.model_copy(deep=True)
+    film.content.scenes = [
+        film.content.scenes[0].model_copy(update={"scene_id": f"s{i}", "description": f"剧情{i}"})
+        for i in (1, 2, 3)
+    ]
+    name = "tt0000002"
+    path = tmp_path / "data" / name / "content.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(film.model_dump_json(), encoding="utf8")
+
+    library = TagLibrary(
+        [
+            Directory("dc", "全片主题", DIR_DYNAMIC, "content"),
+            Directory("ds", "名场面", DIR_DYNAMIC, "scene"),
+        ],
+        [
+            TagDef("tc", "dc", "多线叙事", description="全片词"),
+            TagDef("ts", "ds", "情感张力", description="场景词"),
+        ],
+    )
+    settings = Settings(
+        use_mock_llm=True,
+        output_root=str(tmp_path),
+        mtg_modalities="script",
+        mtg_scene_batch_size=3,
+        mtg_directory_batch_size=1,
+    )
+    review_calls = []
+
+    class SpyReviewClient(MockLLMClient):
+        def complete(self, messages, run_id):
+            system = messages[0]["content"]
+            body = messages[-1]["content"]
+            if ":review:" in run_id:
+                scenes = re.findall(r"^- 场景：([^\s（]+)", body, re.M)
+                if system.startswith("## 开放标签场景级评分"):
+                    entries = re.findall(
+                        r"^- 候选编号：(\d+)\n  - 标签：(.+)\n  - 对应场景：(\S+)", body, re.M
+                    )
+                    review_calls.append(("scene", run_id, entries, scenes))
+                else:
+                    tags = re.findall(r"^- 标签：(.+)$", body, re.M)
+                    review_calls.append(("content", run_id, tags, scenes))
+            return super().complete(messages, run_id)
+
+    service = OpenEvalService(MockLLMClient(), MockEmbedder(), settings)
+    service._review_client = SpyReviewClient()
+    rid = service.start(dict(mode="all"), library=library, dataset_root=str(tmp_path), wait=True)
+    assert service.get(rid).status == "succeeded"
+
+    run = Path(settings.open_eval_output_root) / rid
+    snap = json.loads((run / "produced" / f"{name}.json").read_text(encoding="utf8"))
+    all_rows = snap["hits"] + snap["new_words"]
+    assert any(r["target_type"] == "content" and r["target_id"] == name for r in all_rows)
+    scene_hit_targets = sorted(r["target_id"] for r in snap["hits"] if r["tag_id"] == "ts")
+    assert scene_hit_targets == ["s1", "s2", "s3"]
+
+    content_review_calls = [c for c in review_calls if c[0] == "content"]
+    scene_review_calls = [c for c in review_calls if c[0] == "scene"]
+    # 物理隔离：全片级走全片协议，场景级按批内编号合并同名标签且只携带对应场景材料
+    assert len(content_review_calls) == 1 and len(scene_review_calls) == 1
+    assert content_review_calls[0][3] == ["s1", "s2", "s3"]
+    scene_entries = scene_review_calls[0][2]
+    assert [bid for bid, _, _ in scene_entries] == [str(i) for i in range(1, len(scene_entries) + 1)]
+    assert [sid for _, _, sid in scene_entries] == sorted([sid for _, _, sid in scene_entries])
+    assert scene_review_calls[0][3] == ["s1", "s2", "s3"]
+
+    report = json.loads((run / "report.json").read_text(encoding="utf8"))
+    assert report["summary"]["pass_rate"] == 1
+    md = (run / "report.md").read_text(encoding="utf8")
+    assert "场景级（s1）" in md and "场景级（s2）" in md and "场景级（s3）" in md
+
+    # 重评快照独立复用（删除原始数据集后仍可重评），且独立评审同样校验目标场景证据
+    path.unlink()
+    review_calls.clear()
+    child = service.rereview(rid)
+    assert child["reviewed"] == 1 and child["review_failed"] == 0
+    assert any(c[0] == "content" for c in review_calls)
+    assert any(c[0] == "scene" for c in review_calls)
+
+    # 独立评审对场景级挂载同样仅接受目标场景证据，错引其他场景直接判不通过
+    from tagplatform.capabilities.llm.client import LLMResponse
+    from tagplatform.services.eval.open_review import review_movie_tags
+
+    class WrongSceneReviewClient:
+        def complete(self, messages, run_id):
+            body = messages[-1]["content"]
+            entries = re.findall(r"^- 候选编号：(\d+)\n  - 标签：(.+)\n  - 对应场景：(\S+)", body, re.M)
+            rows = [
+                dict(
+                    id=int(bid),
+                    relevance=dict(score=5, reason="仅在s2中出现"),
+                    semantics=dict(score=5, reason="匹配"),
+                    value_scores={k: dict(score=4, reason="有效") for k in ("presentation", "search", "recommendation")},
+                    confidence=0.9,
+                    evidence_scene_ids=["s2"],
+                )
+                for bid, _, _ in entries
+            ]
+            return LLMResponse(json.dumps({"reviews": rows}), {}, {}, True)
+
+    mounted_scene_rows = [
+        dict(name="情感张力", desc="场景词", target_type="scene", target_id="s1"),
+        dict(name="情感张力", desc="场景词", target_type="scene", target_id="s2"),
+    ]
+    checked = review_movie_tags(
+        WrongSceneReviewClient(), film, mounted_scene_rows, run_id="chk", modalities={"script"}
+    )
+    assert [r["pass"] for r in checked] == [False, True]
+    assert [r["evidence_scene_ids"] for r in checked] == [[], ["s2"]]

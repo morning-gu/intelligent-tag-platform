@@ -1,4 +1,4 @@
-"""将通过判定的候选投影为最终挂载，独立梗不参与通用配额。"""
+"""将通过判定的候选投影为最终挂载，按实际挂载对象统计配额，独立梗不参与通用配额。"""
 
 from collections import Counter
 
@@ -14,7 +14,8 @@ _MAX_CONTENT_TAGS_PER_DIR = 2
 def mount(spec, common, private, verdicts, matches, audit):
     scenes = {s.scene_id: s for s in spec.content.content.scenes}
     per_dir = spec.policy.max_tags_per_dir or _MAX_CONTENT_TAGS_PER_DIR
-    counts = Counter()
+    target_counts = Counter()
+    dir_counts = Counter()
     output = []
     names = {}
     positions = {}
@@ -28,9 +29,15 @@ def mount(spec, common, private, verdicts, matches, audit):
         tag_id = match.tag_id if hit else None
         name = match.name if hit else c.tag
         directory = match.dir_id if hit else c.dir_id
-        level = c.level if c.is_derived_meme else "content"
-        target = v.evidence_scene_ids[0] if level == "scene" else spec.asset_id
+        if c.is_derived_meme:
+            level = c.level
+            target = v.evidence_scene_ids[0] if level == "scene" else spec.asset_id
+        else:
+            level = spec.library.scope_of(directory) if spec.library else "content"
+            target = c.scenes[0] if level == "scene" else spec.asset_id
+        mount_target = (level, target)
         key = (c.is_derived_meme, level, target, normalize_key(name))
+        tag_key = (level, target, tag_id) if tag_id else None
 
         def drop(why, kept=None, kept_tag=None):
             audit.dropped.append(
@@ -43,19 +50,20 @@ def mount(spec, common, private, verdicts, matches, audit):
         if c.is_derived_meme and name in names:
             drop("与最终通用标签完全同名", names[name], name)
             return
-        existing = positions.get(key) or ids.get(tag_id)
+        existing = positions.get(key) or (ids.get(tag_key) if tag_key else None)
         if existing:
             _, record = existing
             record["members"].append(cid)
             drop("同一挂载点已有本次产出的相同标签", record["candidate_id"], record["tag"])
             return
         if not c.is_derived_meme:
-            if len(output) >= _MAX_CONTENT_TAGS or counts[directory] >= per_dir:
+            if target_counts[mount_target] >= _MAX_CONTENT_TAGS or dir_counts[mount_target, directory] >= per_dir:
                 audit.library["truncated"].append(cid)
-                drop("通用配额已满" if len(output) >= _MAX_CONTENT_TAGS else "单目录配额已满")
+                drop("通用配额已满" if target_counts[mount_target] >= _MAX_CONTENT_TAGS else "单目录配额已满")
                 return
-            counts[directory] += 1
-            names[name] = cid
+            target_counts[mount_target] += 1
+            dir_counts[mount_target, directory] += 1
+            names.setdefault(name, cid)
         evidence = []
         for sid in v.evidence_scene_ids:
             scene = scenes[sid]
@@ -103,8 +111,8 @@ def mount(spec, common, private, verdicts, matches, audit):
             candidate_sources=tag.candidate_sources,
         )
         positions[key] = (tag, record)
-        if tag_id:
-            ids[tag_id] = (tag, record)
+        if tag_key:
+            ids[tag_key] = (tag, record)
         audit.accepted.append(record)
         output.append(tag)
 
