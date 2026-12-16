@@ -205,10 +205,12 @@ describe('起跑/取消端点契约', () => {
 })
 
 describe('per-run 起跑配置契约（closed-run-config 2026-12）', () => {
-  it('getConfigDefaults：GET /api/v1/eval/closed/config-defaults（18 键 flat，权重为归一逗号串，含 closed-scorer 评分臂三键）', async () => {
-    // 夹具按 ClosedConfigDefaults 类型直接钉形（15 键键名与起跑请求三分组
+  it('getConfigDefaults：GET /api/v1/eval/closed/config-defaults（17 键 flat，权重为归一逗号串，含 closed-scorer 评分臂两键——臂值键 Phase 5 退役）', async () => {
+    // 夹具按 ClosedConfigDefaults 类型直接钉形（17 键键名与起跑请求三分组
     // 字段一致；enabled 映射 confidence 缺省 false——D1 裁决；三组权重为
-    // 归一最短十进制串 "0.2,0.5,0.3" 款式。增删键/改名会让此处编译失败
+    // 归一最短十进制串 "0.2,0.5,0.3" 款式；closed-scorer 评分臂选择键已
+    // 退役——v5 恒走，defaults 无 scorer 键，余 relevance_batch/
+    // scorer_evi_weights 两键。增删键/改名会让此处编译失败
     // ——契约即文档，同 listDatasets 夹具模式）
     const defaults: ClosedConfigDefaults = {
       recall_mode: 'per_dir',
@@ -226,7 +228,6 @@ describe('per-run 起跑配置契约（closed-run-config 2026-12）', () => {
       weights: '0.45,0.3,0.25',
       variance_tolerance: 0.2,
       fusion_j: 0.5,
-      scorer: 'legacy',
       relevance_batch: 25,
       scorer_evi_weights: '0.5,0.5,0',
     }
@@ -238,10 +239,12 @@ describe('per-run 起跑配置契约（closed-run-config 2026-12）', () => {
     expect(got).toEqual(defaults)
   })
 
-  it('startRun：三分组 per-run 配置随载荷 JSON 序列化（0/false 显式值保留）', async () => {
+  it('startRun：四分组 per-run 配置随载荷 JSON 序列化（0/false 显式值保留；scorer 组不含臂值键）', async () => {
     mockedApiFetch.mockResolvedValue({ run_id: 'run-1' } as never)
     // recall.frame_budget=0（纯文本臂）与 confidence.enabled=false（显式关）
-    // 是合法显式值——载荷原样序列化，不得按 falsy 过滤（Review Focus 3）
+    // 是合法显式值——载荷原样序列化，不得按 falsy 过滤（Review Focus 3）；
+    // scorer 组余两键（评分臂选择 Phase 5 退役——v5 恒走，带 scorer 键
+    // 会被 API 层 422）
     const req: StartRunRequest = {
       dataset: 'movie-tags-silver',
       movies: { mode: 'preset30' },
@@ -249,6 +252,7 @@ describe('per-run 起跑配置契约（closed-run-config 2026-12）', () => {
       recall: { recall_mode: 'global', frame_budget: 0 },
       ranking: { sf_weights: '0.1,0.6,0.3', gate_threshold: 0.5 },
       confidence: { enabled: false },
+      scorer: { relevance_batch: 10, scorer_evi_weights: '0.4,0.3,0.3' },
     }
 
     await startRun(req)

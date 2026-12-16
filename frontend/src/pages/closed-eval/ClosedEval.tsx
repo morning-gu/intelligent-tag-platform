@@ -4,9 +4,10 @@
 // - 顶部路径胶囊支持随时切换数据集根；
 // - 新建表单的 per-run 起跑配置（closed-run-config 2026-12 + closed-scorer
 //   2026-12-16 合并）收进三折叠面板（召回/评分与排序/置信度计算，默认
-//   收起）——评分与排序面板自上而下：评分臂（legacy/v5）→ 输入档位
-//   （控制相关性评分的输入材料）→ 相关性批大小 → 评分臂证据权重 →
-//   排序旋钮（M/Z/Sf/门控/legacy 证据权重），每项 extra 标注服务端缺省值
+//   收起）——评分臂单选已退役（Phase 5：v5 多维评分腿恒走），评分与排序
+//   面板自上而下：输入档位（控制相关性评分的输入材料）→ 相关性批大小 →
+//   评分臂证据权重 → 排序旋钮（M/Z/Sf/门控/legacy 证据权重），每项 extra
+//   标注服务端缺省值
 //   （config-defaults 端点，失败降级占位不阻塞）；布尔开关的显示态对齐
 //   该缺省（未触碰显示=有效缺省，纯显示层——载荷语义不变）；提交载荷
 //   剔除未填项（0/false 显式值保留），空组不进载荷。
@@ -134,10 +135,9 @@ interface EvalFormValues {
   confC?: number
   varianceTolerance?: number
   fusionJ?: number
-  // 评分臂组（closed-scorer Phase 1+2）：scorerArm 未选 = 整组不携带
-  // （服务端回落 legacy）；scorerEviA/B/C = desc/dialogue/visual 三腿
-  // 权重，仅 v5 臂生效
-  scorerArm?: 'legacy' | 'v5'
+  // 评分臂组（closed-scorer Phase 5 起臂选择退役——v5 恒走，不再有
+  // scorerArm 字段）：组内余两键，scorerEviA/B/C = desc/dialogue/visual
+  // 三腿权重（visual=0 不调用视觉腿）
   relevanceBatch?: number
   scorerEviA?: number
   scorerEviB?: number
@@ -753,11 +753,11 @@ export default function ClosedEval() {
       fusion_j: values.fusionJ,
     })
     if (confidence !== undefined) req.confidence = confidence
-    // 评分臂组（closed-scorer Phase 1+2）：scorerArm 未选 = 整组不携带
-    // （服务端回落 legacy 现行为）；权重三值为 desc/dialogue/visual，仅
-    // v5 臂生效（legacy 臂下携带无效但无害——服务端不读）
+    // 评分臂组（closed-scorer Phase 5 起臂选择退役——v5 恒走）：组内仅
+    // 相关性批大小与三腿权重两键，载荷不带 scorer 臂值键（带会在 API 层
+    // 422）；权重三值为 desc/dialogue/visual，空组整组不携带（服务端
+    // 回落常量缺省）
     const scorer = pruneEmpty<ClosedScorerConfig>({
-      scorer: values.scorerArm,
       relevance_batch: values.relevanceBatch,
       scorer_evi_weights: joinWeightTriple(
         values.scorerEviA, values.scorerEviB, values.scorerEviC),
@@ -1228,23 +1228,10 @@ export default function ClosedEval() {
                   children: (
                     <>
                       <Form.Item
-                        name="scorerArm"
-                        label="评分臂"
-                        tooltip="legacy=单调用臂（现行为缺省）；v5=多维评分腿（relevance+证据腿平契约，全量打分）"
-                        extra={defaultBadge(configDefaults, 'scorer')}
-                      >
-                        <Radio.Group
-                          options={[
-                            { value: 'legacy', label: 'legacy 单调用' },
-                            { value: 'v5', label: 'v5 多维评分腿' },
-                          ]}
-                        />
-                      </Form.Item>
-                      <Form.Item
                         name="inputModality"
                         label="输入档位"
                         initialValue="plot_dialogue_frame"
-                        tooltip="控制相关性评分的输入材料：v5 臂 relevance 腿按档位携带台词；选含关键帧档并配合下方评分臂证据权重（visual>0）时启用视觉腿；legacy 臂按档位切换两栏/三栏模板"
+                        tooltip="控制评分输入材料：relevance 腿按档位携带台词；选含关键帧档并配合下方评分臂证据权重（visual>0）时启用视觉腿"
                       >
                         <Radio.Group
                           options={[
@@ -1257,7 +1244,7 @@ export default function ClosedEval() {
                       <Form.Item
                         name="relevanceBatch"
                         label="相关性批大小"
-                        tooltip="v5 臂：relevance 腿单批打分的候选数（服务端缺省 25；慢端点下建议调小到 10，防单批流式超 300s 时限）"
+                        tooltip="v5 relevance 腿单批打分的候选数（服务端缺省 25；慢端点下建议调小到 10，防单批流式超 300s 时限）"
                         extra={defaultBadge(configDefaults, 'relevance_batch')}
                       >
                         <InputNumber
