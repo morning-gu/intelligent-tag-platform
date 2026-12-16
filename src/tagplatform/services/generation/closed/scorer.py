@@ -57,11 +57,10 @@ from tagplatform.services.generation.assemble import (
 from tagplatform.services.generation.base import Evidence, GenerationSpec
 from tagplatform.services.generation.closed.parse import (
     LLMParseError, _SCENE_REF_RE, parse_unified_output)
+from tagplatform.services.content.frames import encode_image, keyframe_parts
 from tagplatform.services.generation.closed.run_config import ClosedRunConfig
 from tagplatform.services.generation.closed.tag_block import (
     render_multi_dir_candidate_block)
-from tagplatform.services.generation.open.mtg.prompts import (
-    encode_image, keyframe_parts)
 from tagplatform.services.generation.trace import ProduceTrace
 
 logger = logging.getLogger(__name__)
