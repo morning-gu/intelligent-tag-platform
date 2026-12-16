@@ -1794,6 +1794,44 @@ def test_retry_guard_legacy_run_missing_keys(eval_setup):
         service.retry(run_id)
 
 
+def test_retry_guard_legacy_scorer_arm_rejected(eval_setup, tmp_path):
+    """Phase 5 评分臂守卫（Review Focus 1）：meta.config.scorer.scorer
+    == "legacy"（退役臂产物）→ retry 显式拒；守卫在锁外守卫段（xlsx
+    指纹之前）、早于锁内翻转与归档——retries/ 目录不存在、meta.json
+    字节原样、注册表不翻转（状态仍 succeeded），不留半归档残留。"""
+    service = eval_setup()
+    run_id = _retry_start(service, tmp_path, wait=True)
+    meta_path = _run_dir(service, run_id) / "meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["config"]["scorer"]["scorer"] = "legacy"
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False),
+                         encoding="utf-8")
+    before = meta_path.read_bytes()
+    with pytest.raises(EvalValidationError, match="legacy 评分臂"):
+        service.retry(run_id)
+    assert not (_run_dir(service, run_id) / "retries").exists()
+    assert meta_path.read_bytes() == before
+    assert service.get(run_id).status == "succeeded"  # 未翻转
+
+
+def test_retry_guard_old_three_group_meta_rejected(eval_setup, tmp_path):
+    """同上：scorer 组缺失（scorer 组落盘前的旧三组 meta——守卫按
+    缺省 "legacy" 语义）→ 同样显式拒、未归档未改写。"""
+    service = eval_setup()
+    run_id = _retry_start(service, tmp_path, wait=True)
+    meta_path = _run_dir(service, run_id) / "meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["config"].pop("scorer")
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False),
+                         encoding="utf-8")
+    before = meta_path.read_bytes()
+    with pytest.raises(EvalValidationError, match="legacy 评分臂"):
+        service.retry(run_id)
+    assert not (_run_dir(service, run_id) / "retries").exists()
+    assert meta_path.read_bytes() == before
+    assert service.get(run_id).status == "succeeded"
+
+
 def test_retry_empty_scope(eval_setup, tmp_path):
     """空集拒绝：全 ok 且无余量的 run 无可重试用例。"""
     service = eval_setup()
@@ -1977,7 +2015,8 @@ def test_retry_cancel_midway(eval_setup, tmp_path):
 
 def test_config_from_meta_roundtrip():
     """config_from_meta 逆映射（spec §4.2）：meta_config 四分组逐键回填
-    （scorer 组旧 meta 缺失回退 legacy 缺省），缺省与自定义两态
+    （scorer 组臂值恒 "v5" 常量——组内两键 round-trip；legacy meta 的
+    拒绝用例见 test_closed_run_config 与 retry 守卫），缺省与自定义两态
     round-trip 相等（权重串经 parse_weight_triple）。"""
     from tagplatform.services.generation.closed.run_config import (
         config_from_meta,

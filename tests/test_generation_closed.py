@@ -1721,9 +1721,9 @@ def test_frame_budget_from_config(tmp_path, content_fixture, monkeypatch):
 
 
 def _v5_cfg(**overrides) -> ClosedRunConfig:
-    """v5 评测 partial 同款键覆盖（scorer 键 Phase 5 起成分发死键，
-    传入仅为 meta 留痕形态兼容——Task 4 删字段）。"""
-    return ClosedRunConfig(scorer="v5", **overrides)
+    """v5 评测 partial 同款形态（Phase 5 起无臂选择键——scorer 字段已
+    随 Task 4 删除，ClosedRunConfig 缺省即 v5 路径）。"""
+    return ClosedRunConfig(**overrides)
 
 
 # 8 候选池：默认两目录 6 条 + 追加 2 条（每目录 4 条，per_dir 预算

@@ -538,8 +538,9 @@ def _candidates(n):
 
 
 def _cfg():
-    """v5 臂缺省配置（relevance_batch=25；score_relevance 不读 cfg.scorer）。"""
-    return ClosedRunConfig(scorer="v5")
+    """v5 缺省配置（relevance_batch=25；scorer 臂选择字段 Phase 5 已删，
+    ClosedRunConfig 缺省即 v5 路径）。"""
+    return ClosedRunConfig()
 
 
 def _full_body():
@@ -657,7 +658,7 @@ def test_score_relevance_retry_hint_appended():
 def test_score_relevance_splits_by_relevance_batch():
     """批切与 trace 批次上报：relevance_batch 连续切片（尾批不足照常）、
     note_batch 记 dir_id="relevance" + 批序 0..S-1 + n；汇总按候选序。"""
-    cfg = ClosedRunConfig(scorer="v5", relevance_batch=2)
+    cfg = ClosedRunConfig(relevance_batch=2)
     tr = ProduceTrace()
     verdicts = score_relevance(_mock_llm(), _spec(), _candidates(3), cfg, tr)
     assert [v["tag_id"] for v in verdicts] == ["101", "102", "103"]
@@ -902,7 +903,7 @@ def test_score_evidence_splits_and_trace_without_resolve():
     """批切（relevance_batch 复用）+ trace 批次 dir_id=f"evi_{leg}"；证据
     腿不 resolve——"scored" 中间态只在 relevance 腿（evidence 分数走
     llm_raw/produced evidence_scores，不经 trace 候选行回填）。"""
-    cfg = ClosedRunConfig(scorer="v5", relevance_batch=2)
+    cfg = ClosedRunConfig(relevance_batch=2)
     tr = ProduceTrace()
     tr.add_candidates([
         TraceCandidate(tag_id="101", tag_name="标签0", dir_id="d1",

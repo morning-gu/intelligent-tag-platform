@@ -128,7 +128,8 @@ kept/m_cap/gate 覆盖回填）。prompt_version 保持 "4"（v5 的 meta 侧
 版本 6 归 eval service 判定）。
 
 v15 增量（2026-12-16 Phase 5，legacy 臂退役）：produce 恒走 v5 多腿
-路径——`cfg.scorer` 双臂分发删除（字段保留成死配置，Task 4 删字段），
+路径——`cfg.scorer` 双臂分发删除（字段随后在 Task 4 删除，
+`ClosedRunConfig` 不再有 scorer 键），
 legacy v4 单调用打分臂（目录分组/组内分批/v4 嵌套契约解析重试/
 strengths 三模态融合/挂载解析前置）整段删除；prompt_version 升 "7"
 （v7 文案：防重复 tag / scene_id 零填充 / 氛围类标签引场景——SCORER_*
@@ -385,7 +386,7 @@ class ClosedTagProducer:
         #     visual 证据腿 → fuse_sevi → Sf → 全局选择（编排详见
         #     _produce_v5）。v14 起该路径经 cfg.scorer == "v5" 分发开启；
         #     Phase 5（2026-12-16）legacy v4 单调用臂整段退役，双臂分发
-        #     删除，cfg.scorer 成为死配置（字段保留，Task 4 删）。
+        #     删除（scorer 字段亦已随 Task 4 删除）。
         return _produce_v5(spec, llm, trace, cfg, candidates, by_id)
 
 

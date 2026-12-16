@@ -606,7 +606,9 @@ class ClosedEvalService:
         失败片（ok=False）与未跑余量片重跑、成功片结转、原 run 原地
         续写（D1=B）。校验序两段式：锁外重活（路径守卫 → meta 可读 →
         守卫 → 行集 → 重试集），锁内终判 + cap + 翻转（原子防双开；
-        注册表无而 meta.status=running = 崩溃残留，放行）。入场动作：
+        注册表无而 meta.status=running = 崩溃残留，放行）。锁外守卫含
+        评分臂守卫（Phase 5，2026-12-16）：legacy meta（scorer 组缺失
+        或臂值非 "v5"）显式拒——早于任何归档/翻转/meta 改写。入场动作：
         归档旧正典（retries/attempt-N——审计留痕 + 读侧文件门控自动切
         live）→ meta 覆写（status=running + retries 条目；崩溃可被历史
         扫描标 interrupted 的既有恢复语义接住）→ live 播种 ok 行 →
@@ -638,6 +640,16 @@ class ClosedEvalService:
             raise EvalValidationError(
                 "该 run 无起跑指纹（早于重试特性），无法安全重试——"
                 "请重跑全量评测")
+        # 评分臂守卫（Phase 5，2026-12-16）：legacy 臂产物（scorer 组缺失
+        # = 旧三组 meta，或缺省 "legacy"）原地重试显式拒——位置在锁外
+        # 守卫段（xlsx 指纹之前），早于锁内翻转与归档：拒绝时 retries/
+        # 目录不存在、meta.json 未被改写（Review Focus 1——legacy run
+        # 不留半归档残留）
+        scorer_group = (meta.get("config") or {}).get("scorer") or {}
+        if scorer_group.get("scorer", "legacy") != "v5":
+            raise EvalValidationError(
+                "该 run 是已退役的 legacy 评分臂产物，原地重试不再支持——"
+                "请以 v5 臂重跑全量评测")
         try:
             xlsx_bytes = Path(xlsx_path).read_bytes()
         except OSError:
