@@ -55,12 +55,14 @@ def _audit_summary(a):
         final=final,
     )
     if before_judge:
-        first = {
-            c["candidate_id"]
-            for c in a["candidates"]
-            if c["source"] == "stage1" and not c.get("target_scene_id")
-        }
-        counts.update(stage1_merged=len(first), stage1_kept=len(first & submitted))
+        if "clustering" in a:
+            stage1_merged = a["clustering"].get("candidate_count", 0)
+            stage1_kept = stage1_merged - stages["clustering"]
+        else:
+            first = {c["candidate_id"] for c in a["candidates"] if c["source"] == "stage1"}
+            stage1_merged = len(first)
+            stage1_kept = len(first & submitted)
+        counts.update(stage1_merged=stage1_merged, stage1_kept=stage1_kept)
     return (
         counts,
         a["library"].get("bands", {}),

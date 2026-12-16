@@ -401,17 +401,20 @@ def test_scene_dedup_isolates_scopes_and_preserves_cross_scene_mounts(content_fi
     from tagplatform.services.generation.open.dedup import deduplicate
 
     spec = make_spec(content_fixture)
-    rows = [
+    content_rows = [
         candidate("c1", "紧张压抑", "stage2", "content"),
         candidate("c2", "压抑感", "stage2", "content"),
-        replace(candidate("s1_a", "激烈打斗", "stage1", "scene"), target_scene_id="s1"),
-        replace(candidate("s1_b", "火爆格斗", "stage1", "scene"), target_scene_id="s1"),
-        replace(candidate("s2_a", "激烈打斗", "stage1", "scene"), target_scene_id="s2"),
-        replace(candidate("s3_b", "火爆格斗", "stage1", "scene"), target_scene_id="s3"),
     ]
+    scene_rows = [
+        replace(candidate("s1_a", "激烈打斗", "stage1", "scene"), scenes=("s1",)),
+        replace(candidate("s1_b", "火爆格斗", "stage1", "scene"), scenes=("s1",)),
+        replace(candidate("s2_a", "激烈打斗", "stage1", "scene"), scenes=("s2",)),
+        replace(candidate("s3_b", "火爆格斗", "stage1", "scene"), scenes=("s3",)),
+    ]
+    all_rows = content_rows + scene_rows
     verdicts = {
         r.candidate_id: SimpleNamespace(relevance=5, semantics=4, value=5 - i * 0.1)
-        for i, r in enumerate(rows)
+        for i, r in enumerate(all_rows)
     }
     calls = []
 
@@ -419,9 +422,8 @@ def test_scene_dedup_isolates_scopes_and_preserves_cross_scene_mounts(content_fi
         def complete(self, messages, run_id):
             text = messages[-1]["content"]
             calls.append((run_id, text))
-            if "semantic_dedup_scene" in run_id:
+            if "激烈打斗" in text:
                 assert "紧张压抑" not in text and "压抑感" not in text
-                assert text.count("- 激烈打斗") == 1 and text.count("- 火爆格斗") == 1
                 data = {"groups": [["激烈打斗", "火爆格斗"]]}
             else:
                 assert "激烈打斗" not in text and "火爆格斗" not in text
@@ -429,17 +431,19 @@ def test_scene_dedup_isolates_scopes_and_preserves_cross_scene_mounts(content_fi
             return LLMResponse(json.dumps(data), {"prompt_tokens": 10, "completion_tokens": 5}, {}, True)
 
     audit, dropped = {}, []
-    unique = deduplicate(spec, Model(), rows, verdicts, audit, dropped)
+    unique = deduplicate(spec, Model(), content_rows, verdicts, audit, dropped, scene_rows=scene_rows)
+    # 仅全片组与 s1 组（各自 >=2 条）发模型请求，s2/s3 单条跳过；不同场景不跨场合并
     assert len(calls) == 2
     assert {c.candidate_id for c in unique} == {"c1", "s1_a", "s2_a", "s3_b"}
     assert {d["candidate_id"] for d in dropped} == {"c2", "s1_b"}
     assert audit["usage"]["calls"] == 2
+    assert "content" not in audit and "scene" not in audit
 
-    # 仅同名场景词跨场景时跳过模型调用，保留不同场景挂载
+    # 仅同名场景词分布在不同场景时各场均 <2 条，跳过模型调用，保留不同场景挂载
     calls.clear()
-    same_only = [rows[2], rows[4]]
+    same_only = [scene_rows[0], scene_rows[2]]
     audit_same, dropped_same = {}, []
-    kept = deduplicate(spec, Model(), same_only, verdicts, audit_same, dropped_same)
+    kept = deduplicate(spec, Model(), [], verdicts, audit_same, dropped_same, scene_rows=same_only)
     assert kept == same_only and calls == [] and dropped_same == []
 
 
@@ -461,12 +465,12 @@ def test_align_matches_within_candidate_directory_and_fans_out_verify(content_fi
     spec = GenerationSpec("t", "a", content_fixture, GenerationPolicy(), "", "run", library=lib)
     rows = [
         # 场景目录候选「宿命对决」与全片目录同名，但按目录隔离不得跨目录命中 dc 的 tc_same
-        OpenCandidate("s1_cross", "宿命对决", "释义", "ds", "名场面", "定义", ("s1",), "", "stage1", "scene", target_scene_id="s1"),
+        OpenCandidate("s1_cross", "宿命对决", "释义", "ds", "名场面", "定义", ("s1",), "", "stage1", "scene"),
         # 同目录精确命中
-        OpenCandidate("s1_hit", "剧情反转", "释义", "ds", "名场面", "定义", ("s1",), "", "stage1", "scene", target_scene_id="s1"),
+        OpenCandidate("s1_hit", "剧情反转", "释义", "ds", "名场面", "定义", ("s1",), "", "stage1", "scene"),
         # 两个不同场景的同名词同时疑似命中 ts_sim，复核一次并一致回填
-        OpenCandidate("s1_sim", "高能打斗戏", "释义", "ds", "名场面", "定义", ("s1",), "", "stage1", "scene", target_scene_id="s1"),
-        OpenCandidate("s2_sim", "高能打斗戏", "释义", "ds", "名场面", "定义", ("s2",), "", "stage1", "scene", target_scene_id="s2"),
+        OpenCandidate("s1_sim", "高能打斗戏", "释义", "ds", "名场面", "定义", ("s1",), "", "stage1", "scene"),
+        OpenCandidate("s2_sim", "高能打斗戏", "释义", "ds", "名场面", "定义", ("s2",), "", "stage1", "scene"),
     ]
     verify_calls = []
 
@@ -516,18 +520,18 @@ def test_mount_quotas_per_target_and_multi_scene_same_tag(content_fixture):
         OpenCandidate("c1", "全片1", "义", "dc", "主题", "定", ("s1", "s2"), "", "stage2", "content"),
         OpenCandidate("c2", "全片2", "义", "dc", "主题", "定", ("s1", "s2"), "", "stage2", "content"),
         # 场景 s1 的 3 条（同目录限额 2，应截断第 3 条）
-        OpenCandidate("s1_1", "反转甲", "义", "ds", "名场面", "定", ("s1",), "", "stage1", "scene", target_scene_id="s1"),
-        OpenCandidate("s1_2", "新词乙", "义", "ds", "名场面", "定", ("s1",), "", "stage1", "scene", target_scene_id="s1"),
-        OpenCandidate("s1_3", "超额丙", "义", "ds", "名场面", "定", ("s1",), "", "stage1", "scene", target_scene_id="s1"),
+        OpenCandidate("s1_1", "反转甲", "义", "ds", "名场面", "定", ("s1",), "", "stage1", "scene"),
+        OpenCandidate("s1_2", "新词乙", "义", "ds", "名场面", "定", ("s1",), "", "stage1", "scene"),
+        OpenCandidate("s1_3", "超额丙", "义", "ds", "名场面", "定", ("s1",), "", "stage1", "scene"),
         # 场景 s2 挂载同一个库词 ts_hit 和同一个新词「新词乙」，配额独立且允许跨场重复挂载
-        OpenCandidate("s2_1", "反转甲", "义", "ds", "名场面", "定", ("s2",), "", "stage1", "scene", target_scene_id="s2"),
-        OpenCandidate("s2_2", "新词乙", "义", "ds", "名场面", "定", ("s2",), "", "stage1", "scene", target_scene_id="s2"),
+        OpenCandidate("s2_1", "反转甲", "义", "ds", "名场面", "定", ("s2",), "", "stage1", "scene"),
+        OpenCandidate("s2_2", "新词乙", "义", "ds", "名场面", "定", ("s2",), "", "stage1", "scene"),
     ]
     verdicts = {
         c.candidate_id: SimpleNamespace(
             value=5.0 - i * 0.1,
             relevance=5,
-            evidence_scene_ids=(c.target_scene_id,) if c.target_scene_id else ("s1", "s2"),
+            evidence_scene_ids=c.scenes,
             confidence=0.9,
             relevance_reason="依据",
         )

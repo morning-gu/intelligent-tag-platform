@@ -336,7 +336,7 @@ def test_open_eval_scene_and_mixed_review_isolation_and_multi_scene_mounts(tmp_p
     class SpyReviewClient(MockLLMClient):
         def complete(self, messages, run_id):
             body = messages[-1]["content"]
-            if ":review:" in run_id or ":review_scene:" in run_id:
+            if ":review:" in run_id:
                 tags = re.findall(r"^- 标签：(.+)$", body, re.M)
                 scenes = re.findall(r"^- 场景：([^\s（]+)", body, re.M)
                 targets = re.findall(r"^\s*- 目标场景：(\S+)$", body, re.M)
@@ -355,11 +355,11 @@ def test_open_eval_scene_and_mixed_review_isolation_and_multi_scene_mounts(tmp_p
     scene_hit_targets = sorted(r["target_id"] for r in snap["hits"] if r["tag_id"] == "ts")
     assert scene_hit_targets == ["s1", "s2", "s3"]
 
-    content_review_calls = [c for c in review_calls if ":review:" in c[0]]
-    scene_review_calls = [c for c in review_calls if ":review_scene:" in c[0]]
+    content_review_calls = [c for c in review_calls if not c[3]]
+    scene_review_calls = [c for c in review_calls if c[3]]
     assert content_review_calls and scene_review_calls
     # 全片评审不含目标场景；场景评审仅包含本批涉及的场景且明确指定目标场景
-    assert all(c[3] == [] and c[2] == ["s1", "s2", "s3"] for c in content_review_calls)
+    assert all(c[2] == ["s1", "s2", "s3"] for c in content_review_calls)
     assert all(set(c[2]) == set(c[3]) and len(c[3]) == len(c[1]) for c in scene_review_calls)
 
     report = json.loads((run / "report.json").read_text(encoding="utf8"))
@@ -372,8 +372,8 @@ def test_open_eval_scene_and_mixed_review_isolation_and_multi_scene_mounts(tmp_p
     review_calls.clear()
     child = service.rereview(rid)
     assert child["reviewed"] == 1 and child["review_failed"] == 0
-    assert any(":review:" in c[0] for c in review_calls)
-    assert any(":review_scene:" in c[0] for c in review_calls)
+    assert any(not c[3] for c in review_calls)
+    assert any(c[3] for c in review_calls)
 
     # 场景级独立评审禁止借用同批其他场景证据
     class BorrowClient:

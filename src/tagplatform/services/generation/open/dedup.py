@@ -1,4 +1,4 @@
-"""先按挂载对象与规范名称归并，再对模型返回的交叉组取传递闭包；全片级与场景级分别调用模型。"""
+"""先按规范名称归并，再对模型返回的交叉组取传递闭包；全片级与各场景分别判重。"""
 
 from collections import defaultdict
 
@@ -16,7 +16,7 @@ def deduplicate(*args, **kwargs):
     return run_sync(deduplicate_async(*args, **kwargs))
 
 
-async def _deduplicate_group(spec, client, rows, verdicts, audit, dropped, *, stage):
+async def _deduplicate_group(spec, client, rows, verdicts, audit, dropped, *, batch=1):
     audit.update(input=len(rows), kept=len(rows), groups=[], status="skipped")
 
     def rank(row):
@@ -52,23 +52,23 @@ async def _deduplicate_group(spec, client, rows, verdicts, audit, dropped, *, st
 
     groups = defaultdict(list)
     for c in rows:
-        groups[(c.target_scene_id, normalize_key(c.tag))].append(c)
+        groups[normalize_key(c.tag)].append(c)
     unique = reduce_groups(groups.values(), "同名预合并")
-    concepts = {}
-    for c in unique:
-        key = normalize_key(c.tag)
-        if key not in concepts or rank(c) > rank(concepts[key]):
-            concepts[key] = c
-    if len(concepts) < 2:
+    if len(unique) < 2:
         return unique
     lines = ["## 待判重候选标签"]
-    for c in concepts.values():
+    for c in unique:
         lines.append("- " + c.tag)
         if c.desc:
             lines.append("  - 释义：" + c.desc)
     try:
         raw = await request_text(
-            spec, client, stage, messages(SEMANTIC_DEDUP_PROMPT, "\n".join(lines)), audit
+            spec,
+            client,
+            "semantic_dedup",
+            messages(SEMANTIC_DEDUP_PROMPT, "\n".join(lines)),
+            audit,
+            batch=batch,
         )
         audit["raw"] = raw
         data = payload(raw)["groups"]
@@ -77,7 +77,8 @@ async def _deduplicate_group(spec, client, rows, verdicts, audit, dropped, *, st
     except (ValueError, KeyError, TypeError, RuntimeError) as exc:
         audit.update(status="failed", error=str(exc))
         return unique
-    parent = {key: key for key in concepts}
+    lookup = {normalize_key(c.tag): c.candidate_id for c in unique}
+    parent = {cid: cid for cid in lookup.values()}
 
     def root(key):
         while parent[key] != key:
@@ -88,58 +89,53 @@ async def _deduplicate_group(spec, client, rows, verdicts, audit, dropped, *, st
     for group in data:
         if not isinstance(group, list):
             continue
-        keys = [
-            normalize_key(t)
+        ids = [
+            lookup[normalize_key(t)]
             for t in group
-            if isinstance(t, str) and normalize_key(t) in parent
+            if isinstance(t, str) and normalize_key(t) in lookup
         ]
-        for other in keys[1:]:
-            parent[root(other)] = root(keys[0])
+        for other in ids[1:]:
+            parent[root(other)] = root(ids[0])
     merged = defaultdict(list)
     for c in unique:
-        merged[(c.target_scene_id, root(normalize_key(c.tag)))].append(c)
+        merged[root(c.candidate_id)].append(c)
     audit["status"] = "completed"
     return reduce_groups(merged.values(), "语义判重淘汰")
 
 
-async def deduplicate_async(spec, client, rows, verdicts, audit, dropped):
-    content_rows = [c for c in rows if c.target_scene_id is None]
-    scene_rows = [c for c in rows if c.target_scene_id is not None]
-    if not scene_rows:
-        return await _deduplicate_group(
-            spec, client, content_rows, verdicts, audit, dropped, stage="semantic_dedup"
+async def deduplicate_async(spec, client, rows, verdicts, audit, dropped, *, scene_rows=()):
+    buckets = []
+    if rows or not scene_rows:
+        buckets.append(list(rows))
+    by_scene = defaultdict(list)
+    for c in scene_rows:
+        by_scene[c.scenes[0]].append(c)
+    buckets.extend(by_scene.values())
+
+    if len(buckets) == 1:
+        return await _deduplicate_group(spec, client, buckets[0], verdicts, audit, dropped)
+
+    sub_audits = [{} for _ in buckets]
+    sub_dropped = [[] for _ in buckets]
+    results = await join(*(
+        _deduplicate_group(spec, client, group, verdicts, sub_audit, sub_drop, batch=number)
+        for number, (group, sub_audit, sub_drop) in enumerate(
+            zip(buckets, sub_audits, sub_dropped, strict=True), 1
         )
-    if not content_rows:
-        return await _deduplicate_group(
-            spec, client, scene_rows, verdicts, audit, dropped, stage="semantic_dedup_scene"
-        )
-    content_audit, scene_audit = {}, {}
-    content_dropped, scene_dropped = [], []
-    content_unique, scene_unique = await join(
-        _deduplicate_group(
-            spec, client, content_rows, verdicts, content_audit, content_dropped,
-            stage="semantic_dedup",
-        ),
-        _deduplicate_group(
-            spec, client, scene_rows, verdicts, scene_audit, scene_dropped,
-            stage="semantic_dedup_scene",
-        ),
-    )
-    dropped.extend(content_dropped)
-    dropped.extend(scene_dropped)
+    ))
+    for group_dropped in sub_dropped:
+        dropped.extend(group_dropped)
     usage = {}
-    for sub in (content_audit, scene_audit):
+    for sub in sub_audits:
         u = sub.get("usage", {})
         accumulate_usage(usage, u, calls=u.get("calls", 0))
-    statuses = {content_audit["status"], scene_audit["status"]}
+    statuses = {sub["status"] for sub in sub_audits}
     status = "failed" if "failed" in statuses else ("completed" if "completed" in statuses else "skipped")
     audit.update(
-        input=content_audit["input"] + scene_audit["input"],
-        kept=content_audit["kept"] + scene_audit["kept"],
-        groups=content_audit["groups"] + scene_audit["groups"],
+        input=sum(sub["input"] for sub in sub_audits),
+        kept=sum(sub["kept"] for sub in sub_audits),
+        groups=[g for sub in sub_audits for g in sub["groups"]],
         status=status,
         usage=usage,
-        content=content_audit,
-        scene=scene_audit,
     )
-    return content_unique + scene_unique
+    return [c for group in results for c in group]

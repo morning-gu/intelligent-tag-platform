@@ -348,14 +348,14 @@ def test_mixed_and_pure_scene_split_and_content_stage_isolation(content_fixture,
     assert "全片主题" in stage2_bodies[0] and "高能桥段" not in stage2_bodies[0]
     assert "同名桥段" not in stage2_bodies[0] and "全片词" in stage2_bodies[0]
     audit_mixed = json.loads((tmp_path / "mixed.json").read_text(encoding="utf8"))
-    scene_cands = [c for c in audit_mixed["candidates"] if c.get("target_scene_id")]
+    scene_cands = [c for c in audit_mixed["candidates"] if c["dir_id"] == "d_s"]
     content_s1 = [
-        c for c in audit_mixed["candidates"] if c["source"] == "stage1" and not c.get("target_scene_id")
+        c for c in audit_mixed["candidates"] if c["source"] == "stage1" and c["dir_id"] == "d_c"
     ]
     assert len(content_s1) == 1 and content_s1[0]["scenes"] == ["s1", "s2", "s3"]
     # 每场最多 3 条 × 3 场 = 9 条场景候选，同名跨场不合并
     assert len(scene_cands) == 9
-    assert [c["target_scene_id"] for c in scene_cands if c["tag"] == "同名桥段"] == ["s1", "s2", "s3"]
+    assert [c["scenes"] for c in scene_cands if c["tag"] == "同名桥段"] == [["s1"], ["s2"], ["s3"]]
     # 聚类仅包含全片级一阶段 3 条样本（s1/s2/s3 的全片词），不含场景级候选
     assert audit_mixed["clustering"]["input"] == 3
     assert audit_mixed["clustering"]["candidate_count"] == 1
@@ -382,8 +382,7 @@ def test_mixed_and_pure_scene_split_and_content_stage_isolation(content_fixture,
     assert audit_scene["skipped_reason"] is None
     assert audit_scene["stage2"]["items"] == 0
     assert audit_scene["stage2"]["film_references"] == []
-    assert audit_scene["clustering"]["input"] == 0
-    assert audit_scene["clustering"]["candidate_count"] == 0
+    assert audit_scene["clustering"] == {}
 
     # 通用热梗仅绑定全片级目录，纯场景级输入下 generic 置为 no_directories，derived 仍保持 running
     real_cfg = Settings(use_mock_llm=False, bocha_search_api_key="test-key")

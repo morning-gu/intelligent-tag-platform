@@ -1,8 +1,7 @@
-"""从最终挂载快照盲评。按最终挂载粒度拆分请求，每个恢复请求只携带未判项。"""
+"""从最终挂载快照盲评。按最终挂载粒度分批隔离，每个恢复请求只携带未判项。"""
 
 from tagplatform.capabilities.llm import OpenAIClient
-from tagplatform.capabilities.llm.scheduling import join, run_sync
-from tagplatform.capabilities.llm.usage import accumulate_usage
+from tagplatform.capabilities.llm.scheduling import run_sync
 from tagplatform.capabilities.prompts.open_review import OPEN_SCORING_PROMPT_VERSION
 from tagplatform.services.content.rendering import FilmMaterial
 from tagplatform.services.tags.open_scoring import (
@@ -83,27 +82,6 @@ def _output(v, weights):
     }
 
 
-def _merge_traces(target, traces):
-    if not traces:
-        target.update(batches=[], budget=0, usage={}, salvaged=0, unresolved=[], empty_batches=[])
-        return
-    if len(traces) == 1:
-        target.update(traces[0])
-        return
-    usage = {}
-    for t in traces:
-        u = t.get("usage", {})
-        accumulate_usage(usage, u, calls=u.get("calls", 0))
-    target.update(
-        batches=[b for t in traces for b in t.get("batches", ())],
-        budget=sum(t.get("budget", 0) for t in traces),
-        usage=usage,
-        salvaged=sum(t.get("salvaged", 0) for t in traces),
-        unresolved=[cid for t in traces for cid in t.get("unresolved", ())],
-        empty_batches=[b for t in traces for b in t.get("empty_batches", ())],
-    )
-
-
 def review_movie_tags(*args, **kwargs):
     return run_sync(review_async(*args, **kwargs))
 
@@ -132,54 +110,14 @@ async def review_async(
         )
         for i, r in enumerate(tag_rows)
     ]
-    content_items = [item for item in items if item.level != "scene"]
-    scene_items = [item for item in items if item.level == "scene"]
-
-    def scene_material(batch_items):
-        scene_ids = {item.target_scene_id for item in batch_items if item.target_scene_id}
-        if not scene_ids:
-            return material
-        return FilmMaterial.build(content, modalities, frame_parts, scene_ids=scene_ids)
-
-    out_trace = trace if trace is not None else {}
-    jobs = []
-    traces = []
-    if content_items:
-        content_trace = {}
-        traces.append(content_trace)
-        jobs.append(
-            score(
-                client,
-                content_items,
-                material,
-                value_weights,
-                run_id,
-                content_trace,
-                stage="review",
-            )
-        )
-    if scene_items:
-        scene_trace = {}
-        traces.append(scene_trace)
-        jobs.append(
-            score(
-                client,
-                scene_items,
-                material,
-                value_weights,
-                run_id,
-                scene_trace,
-                stage="review_scene",
-                material_for_batch=scene_material,
-            )
-        )
-
-    found = {}
-    try:
-        for group in await join(*jobs):
-            found.update(group)
-    finally:
-        _merge_traces(out_trace, traces)
+    found = await score(
+        client,
+        items,
+        material,
+        value_weights,
+        run_id,
+        trace if trace is not None else {},
+    )
     if items and not found:
         raise ReviewRequestError("独立评审未返回有效判决")
     return [_output(found.get(i.candidate_id), value_weights) for i in items]

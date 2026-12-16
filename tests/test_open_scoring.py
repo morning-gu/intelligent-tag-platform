@@ -313,12 +313,14 @@ def test_scene_judge_isolates_requests_filters_scenes_and_rejects_borrowed_evide
         film.content.scenes[0].model_copy(update={"scene_id": f"s{i}", "description": f"描述{i}"})
         for i in (1, 2, 3)
     ]
-    spec = SimpleNamespace(run_id="r", prompt_samples=None, content=film)
-    candidates = [
+    spec = SimpleNamespace(run_id="r", prompt_samples=None)
+    content_cands = [
         OpenCandidate("c1", "全片词", "词义", "dc", "主题", "定义", ("s1", "s2"), "理由", "stage2", "content"),
-        OpenCandidate("s1_a", "高能反转", "词义", "ds", "名场面", "定义", ("s1",), "理由", "stage1", "scene", target_scene_id="s1"),
-        OpenCandidate("s2_a", "高能反转", "词义", "ds", "名场面", "定义", ("s2",), "理由", "stage1", "scene", target_scene_id="s2"),
-        OpenCandidate("s2_b", "借证词", "词义", "ds", "名场面", "定义", ("s2",), "理由", "stage1", "scene", target_scene_id="s2"),
+    ]
+    scene_cands = [
+        OpenCandidate("s1_a", "高能反转", "词义", "ds", "名场面", "定义", ("s1",), "理由", "stage1", "scene"),
+        OpenCandidate("s2_a", "高能反转", "词义", "ds", "名场面", "定义", ("s2",), "理由", "stage1", "scene"),
+        OpenCandidate("s2_b", "借证词", "词义", "ds", "名场面", "定义", ("s2",), "理由", "stage1", "scene"),
     ]
     material = FilmMaterial.build(film, {"script"}, None)
     calls = []
@@ -345,13 +347,14 @@ def test_scene_judge_isolates_requests_filters_scenes_and_rejects_borrowed_evide
 
     audit = {}
     verdicts = judge_candidates(
-        spec, SpyClient(), candidates, material, (0.3, 0.4, 0.3), audit, modalities={"script"}
+        spec, SpyClient(), content_cands, material, (0.3, 0.4, 0.3), audit, scene_candidates=scene_cands
     )
-    content_calls = [c for c in calls if ":judge:" in c[0]]
-    scene_calls = [c for c in calls if ":judge_scene:" in c[0]]
-    # 物理隔离：全片级与场景级绝不同批
+    content_calls = [c for c in calls if not c[3]]
+    scene_calls = [c for c in calls if c[3]]
+    # 物理隔离：全片级与场景级绝不同批，统一走 judge 阶段且批次连续编号 1..3
+    assert sorted(c[0] for c in calls) == ["r:judge:1", "r:judge:2", "r:judge:3"]
     assert len(content_calls) == 1 and content_calls[0][1] == ["全片词"]
-    assert content_calls[0][2] == ["s1", "s2", "s3"] and content_calls[0][3] == []
+    assert content_calls[0][2] == ["s1", "s2", "s3"]
     # 同名场景词按 unique_tag 拆入两批，且每批只含本批涉及场景（不含 s3）
     assert len(scene_calls) == 2
     assert all("全片词" not in c[1] and "s3" not in c[2] for c in scene_calls)
@@ -360,3 +363,35 @@ def test_scene_judge_isolates_requests_filters_scenes_and_rejects_borrowed_evide
     assert verdicts["s2_a"].score_pass is True and verdicts["s2_a"].evidence_scene_ids == ("s2",)
     assert verdicts["s2_b"].score_pass is False and verdicts["s2_b"].score_reason == "缺少目标场景证据"
     assert audit["usage"]["calls"] == 3
+
+
+def test_review_recovery_budgets_do_not_share_across_content_and_scene(content_fixture):
+    from tagplatform.capabilities.llm.client import LLMResponse
+    from tagplatform.capabilities.llm.scheduling import run_sync
+    from tagplatform.services.content.rendering import FilmMaterial
+    from tagplatform.services.tags.open_scoring.recovery import score
+
+    film = content_fixture.model_copy(deep=True)
+    film.content.scenes = [
+        film.content.scenes[0].model_copy(update={"scene_id": f"s{i}", "description": f"描述{i}"})
+        for i in (1, 2)
+    ]
+    material = FilmMaterial.build(film, {"script"}, None)
+    items = [
+        ScoringItem("c1", "全片1", "义", "content", None, None),
+        ScoringItem("c2", "全片2", "义", "content", None, None),
+        ScoringItem("s1", "场景1", "义", "scene", None, None, target_scene_id="s1"),
+        ScoringItem("s2", "场景2", "义", "scene", None, None, target_scene_id="s2"),
+    ]
+
+    class EmptyClient:
+        def complete(self, messages, run_id):
+            return LLMResponse('{"reviews":[]}', {}, {}, True)
+
+    trace = {}
+    assert not run_sync(score(EmptyClient(), items, material, (0.3, 0.4, 0.3), "r", trace))
+    # content: 2*(2+1)=6, scene: 2*(2+1)=6，不共享预算，批次号 1 与 2 无歧义
+    assert trace["budget"] == 12
+    assert trace["empty_batches"] == [1, 2]
+    assert sum(r["batch"] == 1 for r in trace["batches"]) == 6
+    assert sum(r["batch"] == 2 for r in trace["batches"]) == 6

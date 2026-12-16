@@ -51,7 +51,6 @@ class OpenCandidate:
     reason: str  # 生成理由（仅用于二阶段线索与审计，严禁传给 Judge/评审）
     source: CandidateSource  # [仅程序内部溯源] stage1 | stage2 | web_derived | web_generic；严禁进提示词输入或要求模型输出
     level: TagLevel = "content"  # [取证层级] 一阶段程序赋 "scene"，二阶段程序赋 "content"；仅独立衍生梗允许模型输出 "content" | "scene"
-    target_scene_id: str | None = None  # [场景级目录候选] 原始场景 ID，作为场景级 Judge 与最终挂载对象；全片级目录候选与衍生梗为 None
 
     @property
     def is_derived_meme(self) -> bool:

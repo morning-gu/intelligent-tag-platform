@@ -32,12 +32,9 @@ def mount(spec, common, private, verdicts, matches, audit):
         if c.is_derived_meme:
             level = c.level
             target = v.evidence_scene_ids[0] if level == "scene" else spec.asset_id
-        elif c.target_scene_id is not None:
-            level = "scene"
-            target = c.target_scene_id
         else:
-            level = "content"
-            target = spec.asset_id
+            level = spec.library.scope_of(directory) if spec.library else "content"
+            target = c.scenes[0] if level == "scene" else spec.asset_id
         mount_target = (level, target)
         key = (c.is_derived_meme, level, target, normalize_key(name))
         tag_key = (level, target, tag_id) if tag_id else None

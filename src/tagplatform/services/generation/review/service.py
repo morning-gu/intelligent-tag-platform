@@ -180,8 +180,14 @@ def apply_review(session: Session, row_id: int, action: str,
         merge_to = (payload or {}).get("merge_to_tag_id")
         if not merge_to:
             raise ValueError("merge 动作必须提供 merge_to_tag_id")
-        if library.tag(merge_to) is None:
+        target_tag = library.tag(merge_to)
+        if target_tag is None:
             raise ValueError(f"目标标签不存在于标签库：{merge_to}")
+        target_scope = library.scope_of(target_tag.dir_id)
+        if row.target_type != target_scope:
+            raise ValueError(
+                f"目标标签「{target_tag.tag_name}」所属目录的挂载粒度是 {target_scope}，"
+                f"与候选行的 {row.target_type} 不一致")
 
     new_fields: dict[str, str] = {}
     if action == "modify":

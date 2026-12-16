@@ -15,8 +15,14 @@ SCENE_REQUEST_LIMIT = 3
 
 
 def run_stage1(spec, client, dirs, batch, modalities, frames, audit):
-    first, _ = run_sync(generate_first(spec, client, dirs, batch, modalities, frames, audit))
-    return first
+    content_first, scene_first, _ = run_sync(
+        generate_first(spec, client, dirs, batch, modalities, frames, audit)
+    )
+    return sorted(content_first + scene_first, key=lambda c: _order(c.candidate_id))
+
+
+def _order(cid):
+    return tuple(map(int, cid.split("-")[1:]))
 
 
 async def generate_first(spec, client, dirs, batch, modalities, frames, audit, on_group=None):
@@ -57,21 +63,23 @@ async def generate_first(spec, client, dirs, batch, modalities, frames, audit, o
             content_targets = [d for d in groups[j] if d.scope == "content"]
             if content_targets:
                 on_group(j, content_targets, content_first)
-        return content_first + scene_first, merges, samples
+        return content_first, scene_first, merges, samples
 
     columns = await join(*(merge_column(j, col) for j, col in enumerate(columns)))
 
-    def order(cid):
-        return tuple(map(int, cid.split("-")[1:]))
-
-    result = sorted((c for rows, _, _ in columns for c in rows), key=lambda c: order(c.candidate_id))
+    content_result = sorted(
+        (c for rows, _, _, _ in columns for c in rows), key=lambda c: _order(c.candidate_id)
+    )
+    scene_result = sorted(
+        (c for _, rows, _, _ in columns for c in rows), key=lambda c: _order(c.candidate_id)
+    )
     audit.update(
         raw_items=sum(r["items"] for r in audit.get("requests", [])),
-        merged_items=len(result),
-        merges=sorted((m for _, ms, _ in columns for m in ms), key=lambda m: order(m["kept"])),
+        merged_items=len(content_result) + len(scene_result),
+        merges=sorted((m for _, _, ms, _ in columns for m in ms), key=lambda m: _order(m["kept"])),
         elapsed_s=perf_counter() - start,
     )
-    return result, [cid for _, _, samples in columns for cid in samples]
+    return content_result, scene_result, [cid for _, _, _, samples in columns for cid in samples]
 
 
 def _merge(task, chunks):
@@ -107,7 +115,6 @@ def _merge(task, chunks):
                         reason,
                         "stage1",
                         "scene",
-                        target_scene_id=sid,
                     )
                 )
                 continue

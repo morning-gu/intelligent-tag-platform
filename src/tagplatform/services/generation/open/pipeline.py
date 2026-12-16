@@ -158,31 +158,33 @@ async def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, o
     web = WebSearch(spec, settings, llm, content_dirs)
     audit.web_search = web.audit
     args = (spec, llm, dirs, batch, active, frames)
-    first, samples, second, memes = await _sources(args, settings, embedder, audit, web, content_dirs)
-    check_cancelled()
-    audit.candidates = [asdict(c) for c in first + second + memes]
-    content_first = [c for c in first if c.target_scene_id is None]
-    scene_first = [c for c in first if c.target_scene_id is not None]
-    scheduler().describe(stage="clustering")
-    representatives, cache = await asyncio.to_thread(
-        timed_stage,
-        "clustering",
-        select_representatives,
-        content_first,
-        samples,
-        embedder,
-        audit.scenes,
-        len(content_dirs),
-        audit.clustering,
-        audit.dropped,
-        clusterer,
+    content_first, scene_first, samples, second, memes = await _sources(
+        args, settings, embedder, audit, web
     )
+    check_cancelled()
+    audit.candidates = [asdict(c) for c in content_first + scene_first + second + memes]
+    representatives, cache = [], {}
+    if content_dirs and content_first:
+        scheduler().describe(stage="clustering")
+        representatives, cache = await asyncio.to_thread(
+            timed_stage,
+            "clustering",
+            select_representatives,
+            content_first,
+            samples,
+            embedder,
+            audit.scenes,
+            len(content_dirs),
+            audit.clustering,
+            audit.dropped,
+            clusterer,
+        )
     del samples
     check_cancelled()
-    rows = representatives + scene_first + second + memes
-    audit.judge["input_ids"] = [c.candidate_id for c in rows]
+    content_rows = representatives + second + memes
+    audit.judge["input_ids"] = [c.candidate_id for c in content_rows + scene_first]
     verdicts = {}
-    if rows:
+    if content_rows or scene_first:
         if on_candidates_ready is not None:
             on_candidates_ready()
         verdicts = await async_stage(
@@ -190,14 +192,14 @@ async def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, o
             judge_async,
             spec,
             judge,
-            rows,
+            content_rows,
             material,
             weights,
             audit.judge,
-            modalities=active,
+            scene_candidates=scene_first,
         )
-    common, private = [], []
-    for c in rows:
+    common, scene_common, private = [], [], []
+    for c in content_rows:
         v = verdicts.get(c.candidate_id)
         if not v or not v.score_pass:
             audit.dropped.append(
@@ -211,6 +213,20 @@ async def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, o
             )
         else:
             (private if c.is_derived_meme else common).append(c)
+    for c in scene_first:
+        v = verdicts.get(c.candidate_id)
+        if not v or not v.score_pass:
+            audit.dropped.append(
+                dict(
+                    candidate_id=c.candidate_id,
+                    tag=c.tag,
+                    source=c.source,
+                    why=v.score_reason if v else "评分漏判",
+                    stage="judge",
+                )
+            )
+        else:
+            scene_common.append(c)
     unique = await async_stage(
         "semantic_dedup",
         deduplicate_async,
@@ -220,6 +236,7 @@ async def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, o
         verdicts,
         audit.semantic_dedup,
         audit.dropped,
+        scene_rows=scene_common,
     )
     scheduler().describe(stage="library")
     matches = await async_stage(
@@ -237,10 +254,9 @@ async def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, o
     return mount(spec, unique, private, verdicts, matches, audit)
 
 
-async def _sources(args, settings, embedder, audit, web, content_dirs=None):
+async def _sources(args, settings, embedder, audit, web):
     spec, client, dirs, batch, modalities, frames = args
-    if content_dirs is None:
-        content_dirs = [d for d in dirs if d.scope == "content"]
+    content_dirs = [d for d in dirs if d.scope == "content"]
     second = {}
     started = None
     finished = None
@@ -273,13 +289,15 @@ async def _sources(args, settings, embedder, audit, web, content_dirs=None):
             finished = perf_counter()
 
     def ready(j, targets, first):
-        if audit.scenes >= 2 and targets:
+        if audit.scenes >= 2:
             second[j] = asyncio.create_task(next_group(j, targets, first))
 
     async def generate():
         try:
             try:
-                first, samples = await async_stage("stage1", generate_first, *args, audit.stage1, ready)
+                content_first, scene_first, samples = await async_stage(
+                    "stage1", generate_first, *args, audit.stage1, ready
+                )
             except BaseException:
                 # 已启动的二阶段必须收尾，但不能掩盖一阶段失败并触发整片重放。
                 await asyncio.gather(*second.values(), return_exceptions=True)
@@ -288,12 +306,19 @@ async def _sources(args, settings, embedder, audit, web, content_dirs=None):
             stage2_spec = await refs
             if not content_dirs:
                 stage2_spec = replace(stage2_spec, film_references=())
-            return first, samples, combine(groups, audit.stage2, stage2_spec, started or perf_counter())
+            return (
+                content_first,
+                scene_first,
+                samples,
+                combine(groups, audit.stage2, stage2_spec, started or perf_counter()),
+            )
         finally:
             if started is not None and finished is not None:
                 audit.stage2["elapsed_s"] = finished - started
                 if (timing := current_timing()) is not None:
                     timing["stages_ms"]["stage2"] = round((finished - started) * 1000)
 
-    memes, (first, samples, full), _ = await join(web.collect_async(audit.dropped), generate(), refs)
-    return first, samples, full, memes
+    memes, (content_first, scene_first, samples, full), _ = await join(
+        web.collect_async(audit.dropped), generate(), refs
+    )
+    return content_first, scene_first, samples, full, memes

@@ -375,7 +375,7 @@ export interface OpenMovieAudit {
   stage2: { items?: number; film_references?: FilmReferenceAudit[]; requests?: unknown[] }
   web_search: { provider?: string; derived?: SearchAudit; generic?: SearchAudit }
   candidates: { candidate_id: string; tag: string; desc: string; dir_path: string; scenes: string[]
-    reason: string; source: CandidateSource; level: 'scene' | 'content'; target_scene_id?: string | null }[]
+    reason: string; source: CandidateSource; level: 'scene' | 'content' }[]
   judge: { input_ids?: string[]; verdicts?: Record<string, JudgeVerdictRow>; trace?: unknown }
   accepted: (OpenLabelMount & { tag: string; candidate: string; evidence: string[] })[]
   dropped: {

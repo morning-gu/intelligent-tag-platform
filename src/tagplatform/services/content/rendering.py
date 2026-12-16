@@ -103,32 +103,35 @@ class FilmMaterial:
     text: str
     parts: tuple
     known_ids: frozenset[str]
+    background: str = ""
+    scene_texts: tuple[tuple[str, str], ...] = ()
 
     @classmethod
     def build(cls, content, modalities, frames=(), *, scene_ids=None):
         active = ALL_MODALITIES if modalities is None else set(modalities)
         parts = tuple(frames or ()) if "video" in active else ()
-        allowed_scenes = frozenset(scene_ids) if scene_ids is not None else None
-        if allowed_scenes is not None and parts:
-            parts = _filter_frame_parts(parts, allowed_scenes)
         framed = {sid for p in parts if (sid := _frame_scene_id(p)) is not None}
-        lines = []
-        if "script" in active and (bg := render_film_background(content)):
-            lines += ["## 影片背景", bg]
-        visible = set()
-        scenes = (
-            [s for s in content.content.scenes if s.scene_id in allowed_scenes]
-            if allowed_scenes is not None
-            else list(content.content.scenes)
+        background = render_film_background(content) if "script" in active else ""
+        scene_texts = tuple((scene.scene_id, render_scene(scene, active)) for scene in content.content.scenes)
+        visible = frozenset(
+            sid for sid, rendered in scene_texts if sid in framed or "\n" in rendered
         )
-        if scenes:
-            lines.append("## 场景材料" if allowed_scenes is not None else "## 全片场景材料")
-        for scene in scenes:
-            rendered = render_scene(scene, active)
-            if scene.scene_id in framed or "\n" in rendered:
-                visible.add(scene.scene_id)
-            lines.append(rendered)
-        return cls(_join(lines), parts, frozenset(visible))
+        lines = ["## 影片背景", background] if background else []
+        if scene_texts:
+            lines.append("## 全片场景材料")
+            lines.extend(rendered for _, rendered in scene_texts)
+        full = cls(_join(lines), parts, visible, background, scene_texts)
+        return full.for_scenes(scene_ids) if scene_ids is not None else full
+
+    def for_scenes(self, scene_ids) -> "FilmMaterial":
+        allowed = frozenset(scene_ids)
+        parts = _filter_frame_parts(self.parts, allowed) if self.parts else ()
+        selected = tuple((sid, rendered) for sid, rendered in self.scene_texts if sid in allowed)
+        lines = ["## 影片背景", self.background] if self.background else []
+        if selected:
+            lines.append("## 场景材料")
+            lines.extend(rendered for _, rendered in selected)
+        return FilmMaterial(_join(lines), parts, self.known_ids & allowed, self.background, selected)
 
 
 def messages(system, body):

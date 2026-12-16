@@ -16,14 +16,11 @@ FILM_REQUEST_LIMIT = 5
 
 
 def run_stage2(spec, client, dirs, batch, modalities, frames, first, audit):
-    content_dirs = [d for d in dirs if d.scope == "content"]
-    content_first = [c for c in first if c.target_scene_id is None]
-
     async def generate():
         start = perf_counter()
         groups = await join(*(
-            generate_group(spec, client, targets, batch, modalities, frames, content_first, audit, j)
-            for j, targets in enumerate(batches(content_dirs, batch.directories))
+            generate_group(spec, client, targets, batch, modalities, frames, first, audit, j)
+            for j, targets in enumerate(batches(dirs, batch.directories))
         ))
         return combine(groups, audit, spec, start)
 
@@ -32,8 +29,6 @@ def run_stage2(spec, client, dirs, batch, modalities, frames, first, audit):
 
 async def generate_group(spec, client, dirs, batch, modalities, frames, first, audit, j):
     scenes = spec.content.content.scenes
-    dirs = [d for d in dirs if d.scope == "content"]
-    first = [c for c in first if c.target_scene_id is None]
     if len(scenes) < 2 or not dirs:
         return []
     task = GenerationPass(
