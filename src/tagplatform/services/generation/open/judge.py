@@ -15,17 +15,18 @@ def judge_candidates(*args, **kwargs):
     return run_sync(judge_async(*args, **kwargs))
 
 
-async def judge_async(spec, client, candidates, material, weights, audit, *, scene_candidates=()):
-    trace = {}
-    audit.update(trace=trace, verdicts={})
-    content_items = [
+def _scoring_items(candidates):
+    return [
         ScoringItem(c.candidate_id, c.tag, c.desc, c.level, c.dir_path, c.dir_description)
         for c in candidates
     ]
-    scene_items = [
-        ScoringItem(c.candidate_id, c.tag, c.desc, c.level, c.dir_path, c.dir_description)
-        for c in scene_candidates
-    ]
+
+
+async def judge_async(spec, client, candidates, material, weights, audit, *, scene_candidates=()):
+    trace = {}
+    audit.update(trace=trace, verdicts={})
+    content_items = _scoring_items(candidates)
+    scene_items = _scoring_items(scene_candidates)
     try:
         verdicts = await score(
             client,

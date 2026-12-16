@@ -69,7 +69,7 @@ async def score(
     initial = [*content_batches, *scene_batches]
     stage = "judge" if production else "review"
     pending = [Batch(i, rows, f"{run_id}:{stage}:{i}") for i, rows in enumerate(initial, 1)]
-    scene_ids = {i.candidate_id for i in scene_items}
+    scene_candidate_ids = {item.candidate_id for item in scene_items}
     if production:
         limits = {b.number: 3 * len(b.items) for b in pending}
     else:
@@ -123,7 +123,7 @@ async def score(
         check_cancelled()
         planned = []
         for batch in pending:
-            key = batch.number if production else (batch.items[0].candidate_id in scene_ids)
+            key = batch.number if production else (batch.items[0].candidate_id in scene_candidate_ids)
             ids = [item.candidate_id for item in batch.items]
             if not limits[key] or (len(ids) == 1 and singles[ids[0]] >= 2):
                 continue
