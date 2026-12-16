@@ -50,7 +50,7 @@ def get_config(settings: Settings) -> ConfigOut:
         llm_model=settings.llm_model,
         llm_temperature=settings.llm_temperature,
         mtg_judge_model=settings.mtg_judge_model,
-        mtg_judge_enabled=settings.mtg_judge_enabled,
+        mtg_judge_enabled=True,
         embedding_backend=settings.embedding_backend,
         embedding_model=effective_embedding_model,
         open_eval_review_model=settings.open_eval_review_model,

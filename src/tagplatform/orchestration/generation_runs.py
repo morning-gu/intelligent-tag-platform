@@ -36,7 +36,7 @@ from tagplatform.schemas.generation import OpenGenerationBatch
 from tagplatform.services.content.dataset import DatasetReader
 from tagplatform.services.eval.open_report import summarize_open_judge
 from tagplatform.services.generation import GenerationPolicy, list_producers
-from tagplatform.services.generation.open.mtg.prompts import ALL_MODALITIES, render_scene
+from tagplatform.services.content.rendering import ALL_MODALITIES, render_scene
 from tagplatform.services.generation.results import produced_tag_from_dict
 from tagplatform.services.tags.library import try_load_library
 from tagplatform.services.runs.protocol import (
@@ -81,6 +81,7 @@ class _GenerationRunInputs(BaseModel):
     generation_batch: OpenGenerationBatch | None = None
     web_memes_enabled: bool | None = None
     web_memes_provider: Literal["qianfan", "bocha"] | None = None
+    film_references_enabled: bool | None = None
 
 
 class _StandardGenerationRunRequest(_GenerationRunInputs):
@@ -96,10 +97,12 @@ class _OpenGenerationRunPolicy(BaseModel, extra="forbid"):
     generation_batch: OpenGenerationBatch | None = None
     web_memes_enabled: bool | None = None
     web_memes_provider: Literal["qianfan", "bocha"] | None = None
+    film_references_enabled: bool = False
 
 
 class _OpenGenerationRunRequest(_GenerationRunInputs):
     mode: Literal["open"]
+    concurrency: int = Field(default=4, ge=1)
     policy: _OpenGenerationRunPolicy | None = None
 
 
@@ -151,7 +154,7 @@ class GenerationRunResultOut(BaseModel):
     generation_reason: str | None = None
     evidence_scores: dict[str, int] | None = None
     candidate_sources: list[str] = []
-    web_memes: list[dict] = []
+    candidate_id: str | None = None
 
 
 # files 端点白名单：三件套 + 报告名（静态）；llm_raw/<asset>.json 与
@@ -161,7 +164,7 @@ _FILE_WHITELIST = ("report.json", "report.md", "meta.json",
                    "progress.jsonl", "results.json")
 #: llm_raw 文件名（资产 id 段）的安全形态（口径同执行器写侧守卫）
 _LLM_RAW_NAME_RE = re.compile(r"^llm_raw/[A-Za-z0-9_-]{1,64}\.json$")
-#: audit 报告文件名的安全形态（closed 置信度 MD / mtg 审计 JSON——
+#: audit 报告文件名的安全形态（closed 置信度 MD / 开放生成审计 JSON——
 #: 文件段不含路径分隔符，穿越由 resolve_run_file 兜底拦）
 _AUDIT_NAME_RE = re.compile(r"^audit/[^/\\]+\.(json|md)$")
 #: 详情端点 progress 尾部行数（全量增量行在 progress.jsonl 文件）
@@ -254,14 +257,27 @@ def _merge_policy(body: GenerationRunRequest,
         web_memes_enabled = (body.web_memes_enabled if body.web_memes_enabled is not None
                              else policy.web_memes_enabled)
         web_memes_provider = body.web_memes_provider or policy.web_memes_provider
+        film_references_enabled = (
+            body.film_references_enabled
+            if body.film_references_enabled is not None
+            else policy.film_references_enabled
+        )
         if web_memes_enabled and web_memes_provider is None:
             raise HTTPException(status_code=422, detail="开启网络热梗搜索时请选择搜索引擎")
         return GenerationPolicy(
-            **policy.model_dump(exclude={"generation_batch", "web_memes_enabled", "web_memes_provider"}),
+            **policy.model_dump(
+                exclude={
+                    "generation_batch",
+                    "web_memes_enabled",
+                    "web_memes_provider",
+                    "film_references_enabled",
+                }
+            ),
             generation_batch=(body.generation_batch or policy.generation_batch
                               or OpenGenerationBatch.from_settings(settings)),
             web_memes_enabled=web_memes_enabled is True,
             web_memes_provider=web_memes_provider if web_memes_enabled else None,
+            film_references_enabled=film_references_enabled is True,
         )
 
     policy = body.policy
@@ -271,6 +287,9 @@ def _merge_policy(body: GenerationRunRequest,
     if body.web_memes_provider is not None or (policy and policy.web_memes_provider is not None):
         raise HTTPException(status_code=422,
                             detail="网络热梗搜索引擎只适用于开放生成")
+    if body.film_references_enabled is not None or (policy and policy.film_references_enabled):
+        raise HTTPException(status_code=422,
+                            detail="相似影片参考开关只适用于开放生成")
     if body.generation_batch is not None or (policy and policy.generation_batch is not None):
         raise HTTPException(status_code=422,
                             detail="合批配置仅适用于开放生成")
@@ -325,6 +344,8 @@ def start_generation_run(session, executor: TaskExecutor,
         "failed": 0,
         "started_at": _now_iso(),
     }
+    if isinstance(body, _OpenGenerationRunRequest):
+        meta_payload["concurrency"] = body.concurrency
     if len(assets) == 1:
         meta_payload["asset_id"] = assets[0]
         meta_payload["asset_name"] = asset_names[assets[0]]
@@ -333,8 +354,10 @@ def start_generation_run(session, executor: TaskExecutor,
     executor.submit_run(run_dir, GenerationRunParams(
         dataset_root=dataset_root, asset_ids=assets, mode=body.mode,
         policy=policy, generation_batch=body.generation_batch,
+        concurrency=meta_payload.get("concurrency", 4),
         web_memes_enabled=body.web_memes_enabled,
-        web_memes_provider=body.web_memes_provider))
+        web_memes_provider=body.web_memes_provider,
+        film_references_enabled=body.film_references_enabled))
 
     # 同步模式（workers=0）：submit 返回即执行完——重读 meta 回真实状态；
     # 异步模式 meta 尚为 running（受理态），实际终态经 GET 轮询
@@ -447,18 +470,15 @@ def _closed_run_scene_text(run_dir: Path, meta: dict) -> dict[str, dict[str, str
 
 
 def _read_open_run_audit(run_dir: Path, meta: dict) -> dict[str, dict] | None:
-    """open run 的 mtg 审计：`run_dir/audit/` 下**按资产分文件**聚合。
+    """只聚合当前版本、属于本次运行且与文件名一致的逐片审计。"""
+    from tagplatform.services.generation.open import OPEN_PIPELINE_VERSION
 
-    Task 7 修复（控制者裁决）：mtg 管线按 spec 资产维度命名审计文件
-    （`audit/<asset_id>.json`，同 run 逐资产独立），本函数扫描目录聚合
-    成 `{asset_id: 审计}` 字典。原 `_read_open_task_audit`（orchestration/
-    tasks）语义等价迁移：每文件 mtime 须不早于 meta.started_at（防手写/
-    搬移的陈旧文件——run 目录新建即空）；内容须为 dict 且
-    `audit.asset_id` 与文件名一致。坏文件逐个跳过（不 500），全空 → None
-    （详情照常返回，不带 audit 键）。
-    """
-    if meta.get("mode") != "open" or meta.get("status") not in ("succeeded",
-                                                                "failed"):
+    if meta.get("mode") != "open" or meta.get("status") not in (
+        "running",
+        "cancelled",
+        "succeeded",
+        "failed",
+    ):
         return None
     started = meta.get("started_at")
     started_ts: float | None = None
@@ -484,6 +504,7 @@ def _read_open_run_audit(run_dir: Path, meta: dict) -> dict[str, dict] | None:
         except (OSError, ValueError):
             continue
         if (isinstance(audit, dict)
+                and audit.get("version") == OPEN_PIPELINE_VERSION
                 and audit.get("asset_id") == path.stem):
             audits[path.stem] = audit
     return audits or None
@@ -601,7 +622,9 @@ def get_run_results(run_id: str,
         asset_id, asset_name, tag = produced_tag_from_dict(row)
         dir_name: str | None = None
         dir_path: str | None = None
-        if tag.dir_id:
+        if "web_derived" in tag.candidate_sources:
+            dir_name = dir_path = "热梗"
+        elif tag.dir_id:
             if library is not None:
                 directory = library.directory(tag.dir_id)
                 if directory is not None:
@@ -629,7 +652,7 @@ def get_run_results(run_id: str,
                 generation_reason=tag.generation_reason,
                 evidence_scores=tag.evidence_scores,
                 candidate_sources=list(tag.candidate_sources),
-                web_memes=[dict(item) for item in tag.web_memes],
+                candidate_id=row.get("candidate_id"),
             ))
         except ValidationError:
             continue  # 行级容错：坏行跳过，不让单个畸形行打 500

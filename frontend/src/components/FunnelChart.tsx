@@ -129,8 +129,8 @@ export default function FunnelChart({ funnel }: { funnel: JudgeFunnel }) {
         {rows.map((stage, i) => {
           const y0 = PAD_TOP + i * ROW_H
           const y1 = y0 + BAND_H
-          const topHw = half(stage.value)
-          const botHw = half(rows[i + 1]?.value ?? stage.value)
+          const topHw = half(rows[i - 1]?.value ?? stage.value)
+          const botHw = half(stage.value)
           const color = stage.value === 0 ? ZERO_COLOR : COLORS[i] ?? COLORS[COLORS.length - 1]
           const points = `${CX - topHw},${y0} ${CX + topHw},${y0} ${CX + botHw},${y1} ${CX - botHw},${y1}`
           return (
@@ -171,7 +171,7 @@ export default function FunnelChart({ funnel }: { funnel: JudgeFunnel }) {
         })}
       </svg>
       <small className="ui-num" style={{ color: 'var(--ink-muted)', fontSize: 12 }}>
-        {`Judge 通过率（按合并候选）${percent(funnel.judge_pass_rate)} · 最终生产保留率 ${percent(funnel.final_keep_rate)}（${funnel.final}/${funnel.merged}）`}
+        {`Judge 通过率（按合并候选）${percent(funnel.judge_pass_rate)} · 最终生产保留率 ${percent(funnel.final_keep_rate)}（${funnel.final}/${funnel.raw}）`}
       </small>
     </div>
   )

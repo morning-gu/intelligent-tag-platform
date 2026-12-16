@@ -1,26 +1,12 @@
-"""xlsx → TagLibrary 桥接测试（评测任务去 DB 的前置件，数据层重构 Task 3）。
+"""双表 xlsx → TagLibrary 桥接测试。
 
-覆盖契约（brief 三用例 + 双表模板实例 + 映射细节）：
-- 真实双表实例（docs/movietags-qr1.xlsx，入库的同源副本——data/* 被
-  gitignore，直读 data/MovieTags/ 在 fresh clone/CI 上必
-  FileNotFoundError）→ 有目录有标签、tag_id 全非空的库；
-- docs/movietags-template.xlsx 双表模板（ID 列整体留空 → id 由桥接层生成，
-  37 目录 + 514 标签，与治理管线同口径）；
-- 坏字节（非 xlsx）→ header 口径 ValueError（match "header"）；缺数据
-  sheet → 解析层 header_error 明细并入 ValueError；
-- 行级解析错误（标签行缺所属目录名称）→ ValueError 聚合行号/名称/明细；
-- 宽松落位（评测干跑宁宽松）：目录行上级名查不到 → 落根级；标签行所属
-  目录名查不到或为空 → 落自动「未分类」根目录（批内同名目录优先复用），
-  均不报错也不丢标签（tags_in_dirs(None) 全库仍可见）；
-- 行自带 ID 透传、别名/描述流转；dir_type 缺省 dir_dynamic、
-  applicable_scope 缺省 content、status 缺省 active、tag_type 缺省
-  val_fixed；
-- 旧扁平英文表头（TagRow.is_dir 未表态）→ 名称被 parent_tag 引用的行
-  推断为目录（与治理分类同规则）。
-
-xlsx 字节流由 _build_dual_xlsx 用 openpyxl 现场构造（双表模板形制），
-不依赖外部文件；两处真实实例（docs/movietags-qr1.xlsx 与模板）均按
-pytest 运行根相对解析、仓库内自包含。
+覆盖契约：
+- 真实双表实例（docs/movietags-qr1.xlsx、docs/movietags-template.xlsx、
+  docs/movietags-gyt360-qr1.xlsx）解析目录与标签口径；
+- 坏字节、非双表模板、缺 sheet、行级解析错误均抛 ValueError 带明细；
+- 先解析「标签目录」有效目录树（父目录缺失或成环的子目录不纳入），再只提取
+  所属目录在已解析目录集合中的「标签定义」行，不创建「未分类」目录；
+- 行自带 ID 透传、别名/描述流转与默认字段归一。
 """
 
 import io
@@ -62,12 +48,24 @@ def _build_dual_xlsx(dir_rows: list[list] | None = None,
 
 
 def test_real_movietags_xlsx():
-    # 读入库的 docs 副本（与 data/MovieTags/ 运行期副本同源同字节）：
-    # data/* 不入库，读 data 路径在 fresh clone/CI 上必 FileNotFoundError
-    # 而非解析失败——测试须仓库内自包含（终审必修项 1）
     lib = library_from_xlsx(Path("docs/movietags-qr1.xlsx").read_bytes())
-    assert lib.tags() and lib.dirs()
+    assert len(lib.dirs()) == 16 and len(lib.tags()) == 236
     assert all(t.tag_id for t in lib.tags())
+
+
+def test_gyt360_qr1_skips_orphan_tags_without_uncategorized():
+    lib = library_from_xlsx(Path("docs/movietags-gyt360-qr1.xlsx").read_bytes())
+    assert len(lib.dirs()) == 56
+    assert len(lib.tags()) == 828
+    assert all(d.dir_name != "未分类" for d in lib.dirs())
+    assert {"/".join(lib.path_of(d.dir_id)) for d in lib.open_generation_dirs(())} == {
+        "内容类标签/内容特征/题材类型",
+        "内容类标签/情感氛围",
+        "补充类标签/情感共鸣标签/爽感来源",
+        "补充类标签/情感共鸣标签/共情主题",
+        "补充类标签/情感共鸣标签/社会议题",
+    }
+    assert all(t.tag_name != "绝境求生" for t in lib.tags())
 
 
 def test_bad_header_raises():
@@ -76,7 +74,6 @@ def test_bad_header_raises():
 
 
 def test_missing_sheet_header_error_detail():
-    # 缺「标签定义」sheet → 解析层 header_error → ValueError 带 sheet 名明细
     data = _build_dual_xlsx(
         dir_rows=[["", "", None, "题材", None, None, "", ""]],
         include_tag_sheet=False,
@@ -85,9 +82,18 @@ def test_missing_sheet_header_error_detail():
         library_from_xlsx(data)
 
 
+def test_non_dual_sheet_workbook_rejected():
+    workbook = openpyxl.Workbook()
+    worksheet = workbook.active
+    worksheet.append(["tag_name", "tag_type", "description", "parent_tag"])
+    worksheet.append(["悬疑", "genre", "以悬念为核心", None])
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    with pytest.raises(ValueError, match="标签目录"):
+        library_from_xlsx(buffer.getvalue())
+
+
 def test_row_errors_raise():
-    # 用 openpyxl 现造：标签行缺所属目录名称（必需字段）→ parse errors
-    # 非空 → ValueError 聚合行级明细（行号 + 标签名 + detail）
     data = _build_dual_xlsx(
         dir_rows=[["", "", None, "题材", None, None, "", ""]],
         tag_rows=[["", "悬疑", None, "genre", "以悬念为核心", ""]],
@@ -99,7 +105,6 @@ def test_row_errors_raise():
 
 def test_dual_template_xlsx():
     lib = library_from_xlsx(Path("docs/movietags-template.xlsx").read_bytes())
-    # ID 列整体留空 → id 全部由桥接层生成；结构钉模板实例口径
     assert len(lib.dirs()) == 37
     assert len(lib.tags()) == 514
     assert all(d.dir_id for d in lib.dirs())
@@ -130,7 +135,6 @@ def test_row_ids_and_aliases_pass_through():
 
 
 def test_defaults_dir_type_scope_status():
-    # 列值留空 → 目录 dir_dynamic / content，标签 active / val_fixed
     data = _build_dual_xlsx(
         dir_rows=[["", "", None, "题材", None, None, "", ""]],
         tag_rows=[["", "悬疑", "题材", None, "", ""]],
@@ -143,56 +147,26 @@ def test_defaults_dir_type_scope_status():
     assert tag.tag_type == "val_fixed"
 
 
-def test_unresolved_parent_falls_to_root_loosely():
-    # 宽松落位：目录行上级名查不到 → 落根级（parent_id=None）；标签行
-    # 所属目录名查不到 → 落自动「未分类」根目录——不报错也不丢标签
+def test_only_tags_under_parsed_directories_are_loaded():
+    # 子行先于父行也能正确挂树；父目录缺失或成环的目录及其下标签全部忽略，不建「未分类」
     data = _build_dual_xlsx(
         dir_rows=[
-            ["", "1", None, "题材", None, None, "", ""],
-            ["", "2", "幽灵上级", "子目录", None, None, "", ""],
+            ["", "2", "内容", "题材", "dir_dynamic", "content", "", ""],
+            ["", "1", None, "内容", "dir_static", "content", "", ""],
+            ["", "2", "幽灵上级", "孤儿目录", "dir_dynamic", "content", "", ""],
+            ["", "2", "环乙", "环甲", "dir_dynamic", "content", "", ""],
+            ["", "2", "环甲", "环乙", "dir_dynamic", "content", "", ""],
         ],
         tag_rows=[
-            ["", "悬疑", "题材", "genre", "", ""],
-            ["", "孤标签", "幽灵目录", "genre", "", ""],
+            ["", "悬疑", "题材", "val_fixed", "", ""],
+            ["", "孤标签", "幽灵目录", "val_fixed", "", ""],
+            ["", "孤儿目录下标签", "孤儿目录", "val_fixed", "", ""],
+            ["", "环目录下标签", "环甲", "val_fixed", "", ""],
         ],
     )
     lib = library_from_xlsx(data)
     by_name = {d.dir_name: d for d in lib.dirs()}
-    assert by_name["子目录"].parent_id is None
-    uncat = [d for d in lib.root_dirs() if d.dir_name == "未分类"]
-    assert len(uncat) == 1
-    tag_by_name = {t.tag_name: t for t in lib.tags()}
-    assert tag_by_name["悬疑"].dir_id == by_name["题材"].dir_id
-    assert tag_by_name["孤标签"].dir_id == uncat[0].dir_id
-    # 未分类标签仍在全库范围内（tags_in_dirs 空 = 全库，不静默丢标签）
-    assert {t.tag_name for t in lib.tags_in_dirs(None)} == {"悬疑", "孤标签"}
-
-
-def test_uncategorized_dir_reused_not_duplicated():
-    # 批内已有「未分类」目录 → 宽松标签复用，不重复建第二个同名根目录
-    data = _build_dual_xlsx(
-        dir_rows=[["", "", None, "未分类", None, None, "", ""]],
-        tag_rows=[["", "孤标签", "幽灵目录", "genre", "", ""]],
-    )
-    lib = library_from_xlsx(data)
-    assert len(lib.dirs()) == 1
-    assert lib.tags()[0].dir_id == lib.dirs()[0].dir_id
-
-
-def test_flat_template_infers_dirs_and_uncategorized():
-    # 旧扁平英文表头（is_dir 未表态）：名称被 parent_tag 引用的行推断为
-    # 目录；parent_tag 为空的标签行落「未分类」（沿治理入库落点约定）
-    workbook = openpyxl.Workbook()
-    worksheet = workbook.active
-    worksheet.append(["tag_name", "tag_type", "description", "parent_tag"])
-    worksheet.append(["题材", "val_fixed", "", None])
-    worksheet.append(["悬疑", "genre", "以悬念为核心", "题材"])
-    worksheet.append(["氛围", "mood", "", None])
-    buffer = io.BytesIO()
-    workbook.save(buffer)
-    lib = library_from_xlsx(buffer.getvalue())
-    dir_by_name = {d.dir_name: d for d in lib.dirs()}
-    assert set(dir_by_name) == {"题材", "未分类"}
-    tag_by_name = {t.tag_name: t for t in lib.tags()}
-    assert tag_by_name["悬疑"].dir_id == dir_by_name["题材"].dir_id
-    assert tag_by_name["氛围"].dir_id == dir_by_name["未分类"].dir_id
+    assert set(by_name) == {"内容", "题材"}
+    assert by_name["题材"].parent_id == by_name["内容"].dir_id
+    assert [t.tag_name for t in lib.tags()] == ["悬疑"]
+    assert lib.tags()[0].dir_id == by_name["题材"].dir_id

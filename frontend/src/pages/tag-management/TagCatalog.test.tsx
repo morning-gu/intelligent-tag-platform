@@ -548,7 +548,7 @@ const REVIEWER: UserBrief = { user_id: 'u-bob', username: 'bob', role: 'reviewer
 const LIB_PREVIEW: ClearPreview = {
   scope: 'library',
   counts: {
-    pre_asset_tag: 2, asset_tag: 1, tag_define: 7,
+    pre_asset_tag: 2, asset_tag: 1, asset_meme_tag: 3, tag_define: 7,
     tag_catalog: 5,
   },
 }

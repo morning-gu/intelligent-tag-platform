@@ -13,7 +13,6 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 OpenBatchSize = Annotated[int, Field(ge=1, le=16)]
-DEFAULT_WEB_MEME_SEARCH_BUDGET = 10
 
 
 class Settings(BaseSettings):
@@ -97,7 +96,7 @@ class Settings(BaseSettings):
     # base64 上传不随 read 收紧）。可经 TAGPLT_LLM_* 环境变量覆盖
     llm_connect_timeout: float = Field(default=5.0, gt=0)
     llm_read_timeout: float = Field(default=60.0, gt=0)
-    llm_call_timeout: float = Field(default=300.0, gt=0)
+    llm_call_timeout: float = Field(default=1200.0, gt=0)
     # complete() 传输重试次数（原写死 3；真实评测跑可降 2 收敛更快）
     llm_max_retries: int = Field(default=3, ge=1)
     # 在途 LLM 请求全进程预算（信号量容量，4 run × 并发 4 满配口径）
@@ -229,17 +228,21 @@ class Settings(BaseSettings):
     # 一次候选生成请求中的场景数和目标目录数。
     mtg_scene_batch_size: OpenBatchSize = 1
     mtg_directory_batch_size: OpenBatchSize = 1
-    # judge：模型与开关（关掉则不过滤）
+    # 生产评分是开放生成的必经阶段。
     mtg_judge_model: str = "deepseek-v4.1-flash"
-    mtg_judge_enabled: bool = True
     mtg_judge_temperature: float = 0.0
     # 开放任务显式开启且已配置所选后端密钥时使用这些搜索配置。
     mtg_web_memes_model: str = "deepseek-v4.1-flash"
-    mtg_web_memes_search_budget: int = Field(default=DEFAULT_WEB_MEME_SEARCH_BUDGET, ge=1, le=20)
+    mtg_web_derived_search_budget: int = Field(default=5, ge=1, le=20)
+    mtg_web_generic_search_budget: int = Field(default=5, ge=1, le=20)
+    # 网络热梗搜索单次模型调用时限（秒）；搜索轮次由各自 budget 控制，不设总时限
     mtg_web_memes_timeout: float = Field(default=180.0, gt=0)
+    # 开放生成在线相似影片参考检索默认参数（二阶段可选启用）
+    open_film_references_top_k: int = Field(default=5, ge=1, le=20)
+    open_film_references_min_similarity: float = Field(default=0.5, ge=-1.0, le=1.0)
+    open_film_references_min_relevance: float = Field(default=0.8, ge=0.0, le=1.0)
     # 标签价值三方向权重（逗号分隔，顺序固定：内容呈现, 内容搜索, 内容推荐；
-    # 运行时自动归一化，按标签种类 content/scene/character 分别取值，
-    # Judge 过滤与开放评测评审共用同一组配置）
+    # 开放生产和评审只读取 content，场景级和全片级共用）
     tag_value_weights_content: str = "0.30,0.40,0.30"
     tag_value_weights_scene: str = "0.50,0.40,0.10"
     tag_value_weights_character: str = "0.55,0.30,0.15"
@@ -349,7 +352,6 @@ class Settings(BaseSettings):
     # 输出。空串 = 不携带（模型不支持该字段时设空）。
     open_eval_review_reasoning_effort: str = "low"
     open_eval_review_max_tokens: int = Field(default=8192, gt=0)
-    open_eval_review_concurrency: int = Field(default=4, gt=0)
     open_eval_detailed_audit: bool = False
     # ---------- 阶段 10：通用工具调用能力（2026-12） ----------
     # 百度千帆联网搜索 API Key（格式 bce-v3/AK/SK，作为 Bearer token）。

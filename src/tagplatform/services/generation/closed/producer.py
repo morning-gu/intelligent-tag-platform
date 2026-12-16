@@ -147,7 +147,6 @@ from tagplatform.services.generation.base import (
     register_producer,
 )
 from tagplatform.services.generation.trace import ProduceTrace, TraceCandidate
-from tagplatform.services.generation.open.mtg.prompts import encode_image, keyframe_parts
 from tagplatform.services.generation.closed.recall import (
     embed_content_texts, is_scoring_dir, recall_candidates,
     recall_candidates_per_dir)
@@ -175,7 +174,7 @@ from tagplatform.services.generation.closed.parse import (
     parse_closed_output,
 )
 from tagplatform.services.tags.mounting import Mount, resolve_mount
-from tagplatform.services.content.frames import read_scene_frames
+from tagplatform.services.content.frames import encode_image, keyframe_parts, read_scene_frames
 from tagplatform.settings import get_settings
 
 logger = logging.getLogger(__name__)

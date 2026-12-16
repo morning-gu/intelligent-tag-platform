@@ -8,7 +8,7 @@ import OpenDropReasons from './OpenDropReasons'
 const NA = '暂无'
 
 function average(value: number | null | undefined): string {
-  return value === null || value === undefined ? NA : `${value.toFixed(2)} / 4`
+  return value === null || value === undefined ? NA : `${value.toFixed(2)} / 5`
 }
 
 interface ScoreDistributionRow {
@@ -50,7 +50,7 @@ const scoreDistributionColumns: TableProps<ScoreDistributionRow>['columns'] = [
   },
   ...Array.from({ length: 5 }, (_, score) => ({
     key: `score-${score}`,
-    title: `${score} 分`,
+    title: `${score + 1} 分`,
     render: (_: unknown, row: ScoreDistributionRow) => row.distribution[score] ?? '—',
     width: 64,
     align: 'right' as const,

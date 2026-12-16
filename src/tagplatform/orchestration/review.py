@@ -33,7 +33,7 @@ from tagplatform.orchestration._shared import (
     _tag_info,
 )
 from tagplatform.services.generation.persist import SYSTEM_REVIEWER
-from tagplatform.services.generation.provenance import CandidateProvenance
+from tagplatform.services.generation.provenance import CandidateProvenance, is_derived_meme_row
 from tagplatform.services.generation.review import ConflictError, apply_review
 from tagplatform.services.tags.library import try_load_library
 
@@ -259,7 +259,8 @@ def list_review_queue(
     items = []
     for row, asset_title in rows:
         definition = info.get(row.tag_id or "", {})
-        dir_id = row.candidate_dir_id or definition.get("dir_id")
+        private = is_derived_meme_row(row)
+        dir_id = None if private else row.candidate_dir_id or definition.get("dir_id")
         directory = library.directory(dir_id) if library is not None else None
         path = library.path_of(dir_id) if (library is not None and dir_id) else []
         items.append(ReviewItemOut(
@@ -280,8 +281,8 @@ def list_review_queue(
             review_status=row.review_status,
             target_type=row.target_type,
             dir_id=dir_id,
-            dir_name=directory.dir_name if directory else None,
-            dir_path="/".join(path) if path else None,
+            dir_name="热梗" if private else directory.dir_name if directory else None,
+            dir_path="热梗" if private else "/".join(path) if path else None,
             evidence=_parse_evidence(row.evidence_json),
             **CandidateProvenance.from_storage(row.candidate_provenance_json).model_dump(),
             reviewer_id=row.reviewer_id,

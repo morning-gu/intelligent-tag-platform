@@ -22,7 +22,9 @@ TaskExecutor 为线程池封装：workers=0 时不建池、submit_run 即同步�
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
 import logging
 import re
 import time
@@ -31,6 +33,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from tagplatform.capabilities.llm.scheduling import check_cancelled, run_sync, scheduler
 from tagplatform.capabilities.storage.repositories import (
     SqlGenerationImportRepository,
     SqlTagLibraryRepository,
@@ -47,8 +50,8 @@ from tagplatform.services.generation.filtering import (
     FilterContext,
     run_filter_chain,
 )
-from tagplatform.services.generation.open.mtg.prompt_samples import PromptSampleBatch
-from tagplatform.services.generation.results import produced_tag_to_dict
+from tagplatform.services.generation.open.prompt_samples import PromptSampleBatch
+from tagplatform.services.generation.results import mount_key, produced_tag_to_dict
 from tagplatform.services.generation.trace import ProduceTrace
 from tagplatform.services.runs.protocol import (
     AUDIT_DIRNAME,
@@ -56,6 +59,10 @@ from tagplatform.services.runs.protocol import (
     read_meta,
     write_meta,
     write_results,
+)
+from tagplatform.services.generation.open.film_references import (
+    FilmReferenceEntry,
+    build_reference_pool,
 )
 from tagplatform.settings import Settings
 
@@ -92,6 +99,8 @@ class GenerationRunParams:
     generation_batch: OpenGenerationBatch | None = None
     web_memes_enabled: bool | None = None
     web_memes_provider: str | None = None
+    film_references_enabled: bool | None = None
+    concurrency: int = 4
 
 
 class TaskExecutor:
@@ -114,6 +123,8 @@ class TaskExecutor:
         # 一事务内提交——执行器线程是唯一调用方）
         self._library_repo = SqlTagLibraryRepository(session_factory)
         self._import_repo = SqlGenerationImportRepository(session_factory)
+        self._events = {}
+        self._event_lock = threading.Lock()
         self._pool = (None if workers <= 0 else
                       ThreadPoolExecutor(max_workers=workers,
                                          thread_name_prefix="generation"))
@@ -124,10 +135,21 @@ class TaskExecutor:
         run 目录由编排层创建并写好 running 骨架 meta；本执行器只负责
         跑完四步序并把终态写回同一份 meta。
         """
+        if params.mode == "open":
+            with self._event_lock:
+                self._events[run_dir.name] = threading.Event()
         if self._pool is None:
             self._run(run_dir, params)
             return
         self._pool.submit(self._run, run_dir, params)
+
+    def cancel(self, run_id: str) -> bool:
+        with self._event_lock:
+            event = self._events.get(run_id)
+            if event is None or event.is_set():
+                return False
+            event.set()
+            return True
 
     def shutdown(self) -> None:
         """关闭线程池并等待在途任务结束（同步模式无池，空操作）。"""
@@ -146,6 +168,9 @@ class TaskExecutor:
             self._execute_run(Path(run_dir), params)
         except Exception:
             logger.exception("生成 run 线程执行异常 run_dir=%s", run_dir)
+        finally:
+            with self._event_lock:
+                self._events.pop(run_dir.name, None)
 
     # ---------------------------------------------------------------- 四步序
 
@@ -157,7 +182,7 @@ class TaskExecutor:
            （`library=快照`，R1）——库读取一次性发生在 run 起点；
         2. **核心**（零 DB）：逐资产 `build_spec`（`GenerationSpec.task_id`
            填 run_id——任务 id 概念退役，spec 身份即 run）→ `produce`
-           （open 的 mtg 审计与 closed 的置信度报告都写 `run_dir/audit/`）
+           （open 的生成审计与 closed 的置信度报告都写 `run_dir/audit/`）
            → 过滤责任链（占位环节透传）→ progress.jsonl 追加一行 +
            llm_raw/<asset_id>.json（closed 漏斗原始输出，按资产分文件）；
         3. **落盘**：`write_results`（正典一次性原子写）。资产级
@@ -173,6 +198,8 @@ class TaskExecutor:
         run_started = time.perf_counter()
         rows: list[dict] = []
         failed = 0
+        cancelled = False
+        done = 0
         first_error: str | None = None
         prompt_version: str | None = None
         try:
@@ -187,29 +214,40 @@ class TaskExecutor:
             prompt_samples = (
                 PromptSampleBatch(self._prompt_sample_dir)
                 if self._prompt_sample_dir and params.mode == "open" else None)
+            reference_pool = None
+            if params.mode == "open" and context.policy.film_references_enabled:
+                reference_pool = self._load_reference_pool(reader, library)
 
-            # 步骤 2：核心循环（逐资产，零 DB）
-            for asset_id in params.asset_ids:
-                started = time.perf_counter()
-                record: dict = {"asset_id": asset_id, "ok": True, "produced": 0,
-                                "error": None}
-                try:
-                    asset_rows = self._produce_asset(
-                        run_dir, run_id, asset_id, reader, context,
-                        prompt_samples)
-                    record["produced"] = len(asset_rows)
-                    rows.extend(asset_rows)
-                except Exception as exc:  # noqa: BLE001 —— 资产级失败：记录后继续
-                    failed += 1
-                    record["ok"] = False
-                    record["error"] = f"{type(exc).__name__}: {exc}"
-                    if first_error is None:
-                        first_error = record["error"]
-                    logger.exception("生成 run %s 资产 %s 执行失败",
-                                     run_id, asset_id)
-                record["elapsed_ms"] = round(
-                    (time.perf_counter() - started) * 1000)
-                append_progress(run_dir, record)
+            if params.mode == "open":
+                event = self._events[run_dir.name]
+                self._run_open(run_dir, run_id, params, reader, context, prompt_samples,
+                               reference_pool, meta, event, rows)
+                with self._event_lock:
+                    self._events.pop(run_dir.name, None)
+                    cancelled = event.is_set()
+                done, failed, first_error = meta["done"], meta["failed"], meta.get("error")
+            else:
+                for asset_id in params.asset_ids:
+                    started = time.perf_counter()
+                    record: dict = {"asset_id": asset_id, "ok": True, "produced": 0,
+                                    "error": None}
+                    try:
+                        asset_rows = self._produce_asset(
+                            run_dir, run_id, asset_id, reader, context)
+                        record["produced"] = len(asset_rows)
+                        rows.extend(asset_rows)
+                        done += 1
+                    except Exception as exc:  # noqa: BLE001 —— 资产级失败：记录后继续
+                        failed += 1
+                        record["ok"] = False
+                        record["error"] = f"{type(exc).__name__}: {exc}"
+                        if first_error is None:
+                            first_error = record["error"]
+                        logger.exception("生成 run %s 资产 %s 执行失败",
+                                         run_id, asset_id)
+                    record["elapsed_ms"] = round(
+                        (time.perf_counter() - started) * 1000)
+                    append_progress(run_dir, record)
         except Exception as exc:  # noqa: BLE001 —— run 级失败：终态 failed
             failed = len(params.asset_ids)
             first_error = f"{type(exc).__name__}: {exc}"
@@ -232,8 +270,9 @@ class TaskExecutor:
                 summary.auto_approved, summary.mounted,
                 summary.skipped_finalized)
         meta.update({
-            "status": "failed" if first_error or meta.get("import_error") else "succeeded",
-            "done": len(params.asset_ids) - failed,
+            "status": "cancelled" if cancelled else (
+                "failed" if first_error or meta.get("import_error") else "succeeded"),
+            "done": done,
             "failed": failed,
             "produced": len(rows),
             "elapsed_ms": round((time.perf_counter() - run_started) * 1000),
@@ -245,36 +284,130 @@ class TaskExecutor:
             meta["prompt_version"] = prompt_version
         write_meta(run_dir, meta)
 
-    def _produce_asset(self, run_dir: Path, run_id: str, asset_id: str,
-                       reader: DatasetReader, context,
-                       prompt_samples) -> list[dict]:
-        """单资产核心段：load → build_spec → produce → 过滤/置信度。
+    def _load_reference_pool(self, reader: DatasetReader, library):
+        """装配步骤从业务库已打标通用全片标签与预存梗概向量构建只读参考池。"""
+        tags_by_asset = self._library_repo.load_asset_content_tags()
+        if not tags_by_asset:
+            return None
+        available = set(reader.list_assets())
+        entries: list[FilmReferenceEntry] = []
+        for aid in sorted(available.intersection(tags_by_asset)):
+            filtered = {
+                dir_id: tags
+                for dir_id, tags in tags_by_asset[aid].items()
+                if library is None or library.scope_of(dir_id) == "content"
+            }
+            if not filtered:
+                continue
+            try:
+                film = reader.load(aid)
+            except Exception:
+                continue
+            summary = film.content.summary.strip()
+            if not summary:
+                continue
+            entries.append(
+                FilmReferenceEntry(
+                    asset_id=aid,
+                    title=film.asset.title.strip() or aid,
+                    summary=summary,
+                    tags_by_dir=filtered,
+                )
+            )
+        if not entries:
+            return None
+        cached = self._library_repo.load_summary_embeddings()
+        return build_reference_pool(
+            entries,
+            self._embedder,
+            cached_vectors=cached,
+            on_computed=self._library_repo.upsert_summary_embeddings,
+        )
 
-        返回该资产的 results.json 行（asset_id/asset_name 随行自描述）。
-        侧产物落盘：progress 行由调用方追加；llm_raw/<asset_id>.json 与
-        audit/ 报告在本段内落（closed 的置信度 MD、open 的 mtg 审计都进
-        `run_dir/audit/`——T2 停靠项：不再落 output_root/generation/audit
-        兜底目录）。trace 仅 closed 采集（open/websearch 忽略）。
-        """
+    def _run_open(self, run_dir, run_id, params, reader, context, samples, references,
+                  meta, event, rows):
+        completed = {}
+        meta.update(done=0, failed=0, produced=0, concurrency=params.concurrency)
+        scheduled_write = None
+
+        def flush():
+            nonlocal scheduled_write
+            scheduled_write = None
+            write_meta(run_dir, meta)
+
+        def progress(snapshot):
+            nonlocal scheduled_write
+            meta["request_progress"] = snapshot
+            # 同一轮调度的多个槽位变动合并落盘，长请求也能看到最后一次变动。
+            if scheduled_write is None:
+                scheduled_write = asyncio.get_running_loop().call_later(0.2, flush)
+
+        async def produce(asset_id):
+            start = time.perf_counter()
+            try:
+                content = await asyncio.to_thread(reader.load, asset_id)
+                check_cancelled()
+                spec = build_spec(context, content=content, task_id=run_id,
+                                  asset_id=asset_id, run_id=f"{run_id}:{asset_id}",
+                                  asset_dir=reader.asset_dir(asset_id))
+                spec.prompt_samples = samples
+                spec.reference_pool = references
+                mounts = {}
+                tags = await context.producer.produce_async(
+                    spec, self._llm, self._embedder, settings=self._settings,
+                    report_dir=run_dir / AUDIT_DIRNAME, mount_ids=mounts)
+                result = self._finish_asset(run_dir, run_id, asset_id, context, content, spec,
+                                            tags, ProduceTrace(), {}, mounts)
+                return result, None, start
+            except Exception as exc:
+                logger.exception("开放生成 %s 资产 %s 失败", run_id, asset_id)
+                return [], f"{type(exc).__name__}: {exc}", start
+
+        def publish(asset_id, outcome):
+            result, error, start = outcome
+            completed[asset_id] = result
+            meta["failed" if error else "done"] += 1
+            meta["produced"] += len(result)
+            if error and not meta.get("error"):
+                meta["error"] = error
+            append_progress(run_dir, dict(asset_id=asset_id, ok=not error, produced=len(result),
+                                          error=error, elapsed_ms=round((time.perf_counter()-start)*1000)))
+            write_meta(run_dir, meta)
+
+        async def run():
+            try:
+                await scheduler().map(params.asset_ids, produce, publish)
+            finally:
+                if scheduled_write is not None:
+                    scheduled_write.cancel()
+                flush()
+
+        run_sync(run(), params.concurrency, stop=event, progress=progress, run_id=run_id)
+        for aid in params.asset_ids:
+            rows.extend(completed.get(aid, []))
+
+    def _produce_asset(self, run_dir, run_id, asset_id, reader, context):
         content = reader.load(asset_id)
         spec = build_spec(context, content=content, task_id=run_id,
                           asset_id=asset_id, run_id=f"{run_id}:{asset_id}",
                           asset_dir=reader.asset_dir(asset_id))
-        spec.prompt_samples = prompt_samples
         trace = ProduceTrace()
         websearch_audit: dict = {}
         mode = context.producer.mode
-        if mode == "open":
-            tags = context.producer.produce(
-                spec, self._llm, self._embedder,
-                settings=self._settings, report_dir=run_dir / AUDIT_DIRNAME)
-        elif mode == "websearch":
+        mount_ids = {}
+        if mode == "websearch":
             tags = context.producer.produce(spec, self._llm, self._embedder,
                                             trace=trace,
                                             audit_out=websearch_audit)
         else:
             tags = context.producer.produce(spec, self._llm, self._embedder,
                                             trace=trace)
+        return self._finish_asset(run_dir, run_id, asset_id, context, content, spec,
+                                  tags, trace, websearch_audit, mount_ids)
+
+    def _finish_asset(self, run_dir, run_id, asset_id, context, content, spec,
+                      tags, trace, websearch_audit, mount_ids):
+        mode = context.producer.mode
         # 过滤责任链（合 main 的 filtering 能力）：两环节当前占位透传、
         # 不消费会话——核心循环零 session 的裁定经此传 None；未来环节
         # 需要 DB 时须先改装配步骤把所需数据快照进 FilterContext
@@ -311,7 +444,7 @@ class TaskExecutor:
         elif mode == "websearch" and websearch_audit:
             _write_audit_json(run_dir, asset_id, websearch_audit)
         return [produced_tag_to_dict(tag, asset_id=asset_id,
-                                     asset_name=asset_name) for tag in tags]
+                                     asset_name=asset_name, candidate_id=mount_ids.get(mount_key(tag))) for tag in tags]
 
 
 def _write_audit_json(run_dir: Path, asset_id: str, payload: dict) -> None:

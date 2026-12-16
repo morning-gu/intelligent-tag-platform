@@ -19,7 +19,7 @@ from tagplatform.capabilities.prompts import (
     ALLOWED_FIELDS,
     REQUIRED_PLACEHOLDERS,
     get_prompt,
-    mtg as mtg_prompts,
+    open_generation as generation_prompts,
     open_review as open_review_prompts,
     registry as registry_mod,
     templates as templates_prompts,
@@ -66,7 +66,7 @@ def test_registry_covers_all_central_constants():
     """完备性守门：registry 各组条目名集合必须与对应常量模块公开 str 常量一致。"""
     expected = {
         "closed": _public_str_constants(templates_prompts),
-        "mtg": _public_str_constants(mtg_prompts),
+        "open": _public_str_constants(generation_prompts),
         "open_review": _public_str_constants(open_review_prompts),
     }
     actual = {
@@ -86,7 +86,7 @@ def test_registry_endpoint_contract(client):
     resp = client.get("/api/v1/prompts/registry")
     assert resp.status_code == 200
     groups = resp.json()
-    assert {g["module"] for g in groups} == {"closed", "mtg", "open_review"}
+    assert {g["module"] for g in groups} == {"closed", "open", "open_review"}
     for group in groups:
         assert group["title"]
         assert group["items"]

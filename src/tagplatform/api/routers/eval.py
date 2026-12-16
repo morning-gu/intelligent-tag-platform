@@ -52,6 +52,7 @@ from tagplatform.orchestration.eval import (
     RunConfigOut,
     RunCreatedOut,
     RunStateOut,
+    OpenRunStateOut,
     RunSummaryOut,
     WebSearchRunSummaryOut,
 )
@@ -183,6 +184,8 @@ class StartOpenRunRequest(BaseModel):
     generation_batch: OpenGenerationBatch | None = None
     web_memes_enabled: bool | None = None
     web_memes_provider: Literal["qianfan", "bocha"] | None = None
+    film_references_enabled: bool | None = None
+    film_references_dataset_root: str | None = None
     library_xlsx_path: str = Field(min_length=1)
     dataset_root: str | None = None
 
@@ -194,10 +197,20 @@ class StartOpenRunRequest(BaseModel):
 
     def start_options(self) -> dict:
         policy_fields = self.policy.model_dump(exclude_none=True) if self.policy else {}
+        ref_enabled = self.film_references_enabled is True
+        ref_root = (
+            (self.film_references_dataset_root or "").strip() or None
+            if ref_enabled
+            else None
+        )
         return {
             "policy": GenerationPolicy(
-                **policy_fields, web_memes_enabled=self.web_memes_enabled,
-                web_memes_provider=self.web_memes_provider),
+                **policy_fields,
+                web_memes_enabled=self.web_memes_enabled,
+                web_memes_provider=self.web_memes_provider,
+                film_references_enabled=ref_enabled,
+                film_references_dataset_root=ref_root,
+            ),
             "modalities": self.modalities,
             "generation_batch": (self.generation_batch.scenes, self.generation_batch.directories)
             if self.generation_batch is not None else None,
@@ -502,12 +515,12 @@ def open_list_runs(
     return eval_orch.list_open_runs(service)
 
 
-@open_router.get("/runs/{run_id}", response_model=RunStateOut)
+@open_router.get("/runs/{run_id}", response_model=OpenRunStateOut)
 def open_get_run(
     run_id: str,
     _admin: AuthUser = Depends(require_admin),
     service=Depends(get_open_eval),
-) -> RunStateOut:
+) -> OpenRunStateOut:
     """开放评测 run 进度详情（注册表优先；磁盘历史兜底；两处都没有 → 404）。"""
     return eval_orch.get_open_run(service, run_id)
 
@@ -536,11 +549,12 @@ def open_retry_run(
 @open_router.post("/runs/{run_id}/rereview")
 def open_rereview_run(
     run_id: str,
+    wait: bool = True,
     _admin: AuthUser = Depends(require_admin),
     service=Depends(get_open_eval),
 ) -> dict:
     """复用产出和材料快照，创建独立的重评报告。"""
-    return eval_orch.rereview_open_run(service, run_id)
+    return eval_orch.rereview_open_run(service, run_id, wait=wait)
 
 
 @open_router.delete("/runs/{run_id}")

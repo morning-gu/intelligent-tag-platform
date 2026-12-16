@@ -23,13 +23,14 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
+from collections import defaultdict
 from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
 
-from tagplatform.capabilities.storage.models import TagDefine
+from tagplatform.capabilities.storage.models import AssetSummaryEmbedding, AssetTag, TagDefine
 from tagplatform.capabilities.vectors import encode_vector
 from tagplatform.services.tags.governance import GovernanceResult, RowError, TagRow, run_governance
 from tagplatform.services.tags.library import (
@@ -91,6 +92,60 @@ class SqlTagLibraryRepository:
         两表全量，指纹命中进程内缓存）。"""
         with self._session_scope() as session:
             return load_library(session)
+
+    def load_asset_content_tags(self) -> dict[str, dict[str, tuple[str, ...]]]:
+        """读取业务库已入库的影片通用全片标签（仅 asset_tag.target_type='content'，不读独立热梗）。"""
+        with self._session_scope() as session:
+            rows = (
+                session.query(AssetTag.asset_id, TagDefine.dir_id, AssetTag.tag_name)
+                .join(TagDefine, AssetTag.tag_id == TagDefine.tag_id)
+                .filter(AssetTag.target_type == "content")
+                .all()
+            )
+        grouped: dict[str, dict[str, dict[str, None]]] = defaultdict(lambda: defaultdict(dict))
+        for asset_id, dir_id, tag_name in rows:
+            if asset_id and dir_id and tag_name:
+                grouped[str(asset_id)][str(dir_id)][str(tag_name)] = None
+        return {
+            asset_id: {dir_id: tuple(tags) for dir_id, tags in dirs.items()}
+            for asset_id, dirs in grouped.items()
+        }
+
+    def load_summary_embeddings(self) -> dict[str, bytes]:
+        """读取已预存的影视资产梗概向量（与 tag_define.embedding 同口径）。"""
+        with self._session_scope() as session:
+            rows = (
+                session.query(
+                    AssetSummaryEmbedding.asset_id,
+                    AssetSummaryEmbedding.embedding,
+                )
+                .all()
+            )
+        return {str(aid): blob for aid, blob in rows if blob}
+
+    def upsert_summary_embeddings(self, items: dict[str, bytes]) -> None:
+        """增量落盘新计算的影视资产梗概向量，供后续任务直接复用。"""
+        if not items:
+            return
+        now = _now()
+        with self._session_scope() as session:
+            for asset_id, blob in items.items():
+                existing = session.get(AssetSummaryEmbedding, asset_id)
+                if existing is None:
+                    session.add(
+                        AssetSummaryEmbedding(
+                            asset_id=asset_id,
+                            embedding=blob,
+                            updated_at=now,
+                        )
+                    )
+                else:
+                    existing.embedding = blob
+                    existing.updated_at = now
+            if self._session is None:
+                session.commit()
+            else:
+                session.flush()
 
     # ---------- 写：治理导入 ----------
 

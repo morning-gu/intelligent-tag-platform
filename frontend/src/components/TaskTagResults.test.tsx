@@ -9,7 +9,7 @@ const baseResult: GenerationRunResult = {
   evidence: [], level: 'film', dir_id: 'dir_genre',
   target_type: 'content', target_id: 'movie_001', alias_name: null,
   generation_reason: null, evidence_scores: null, candidate_sources: [],
-  web_memes: [],
+
 }
 
 describe('TaskTagResults 置信度列', () => {

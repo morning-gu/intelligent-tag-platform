@@ -1,5 +1,7 @@
 # 智能标签系统数据库表结构设计 v2（SQLite 落地 / PostgreSQL 迁移目标）
 
+> 本文为 v2 历史设计。当前表结构以 [Alembic 迁移](../alembic/versions/) 为准。`v4_0002` 新增[影片独立热梗表](open-tag-generation.md)，`v4_0003` 新增[参考片梗概向量表](open-film-reference-evaluation.md)。
+
 > 共 10 张现行表（另保留 1 张历史兼容表 `tag_quality_evaluation`；`prompt_template` 已于迁移 `0018` 移除）。**概念模型与语义规则为引擎中立定稿；当前按 SQLite 实现，后续迁移 PostgreSQL。**
 > v1（线上 @ 1f28eb9）→ v2 的动机：现结构冗余、定义不清——一个资产劈两表、目录/标签混一张表、审核状态两处、结果行身兼两职、挂载粒度隐式。
 

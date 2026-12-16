@@ -57,6 +57,7 @@ class PersistSummary:
     cleared: int
     inserted: int
     skipped_finalized: int
+    skip_reasons: list[str] = field(default_factory=list)
     auto_approved: int = 0
     # 自动通过同时写进 asset_tag 的挂载行数（人工审核那条路在 review 服务里写）
     mounted: int = 0
@@ -160,6 +161,10 @@ def persist_tags(
     for tag in tags:
         target_type = tag.target_type or "content"
         target_id = tag.target_id or asset_id
+        provenance = CandidateProvenance(candidate_sources=tag.candidate_sources)
+        private = origin == "open" and provenance.is_derived_meme
+        if private and (tag.origin != "generated" or tag.dir_id or tag.tag_id):
+            raise ValueError("影片独立热梗不得关联通用目录或库词")
         if tag.origin == "catalog":
             if not tag.tag_id:
                 raise ValueError(
@@ -180,7 +185,7 @@ def persist_tags(
                 status = "pending"
                 comment = None
         elif tag.origin == "generated":
-            if not tag.dir_id:
+            if not private and not tag.dir_id:
                 raise ValueError(
                     f"新词缺少候选目录: {tag.tag_name!r}（生成侧必须给出 dir_id）")
             field, value = PreAssetTag.candidate_name, tag.tag_name
@@ -197,21 +202,10 @@ def persist_tags(
             raise ValueError(
                 f"未知产出类型: {tag.origin!r}（合法取值 catalog|generated）")
 
-        provenance = CandidateProvenance(candidate_sources=tag.candidate_sources, web_memes=tag.web_memes)
         existing = _existing(session, asset_id, target_type, target_id,
                              field, value)
         if existing is not None:
-            # 已定稿的开放标签可以补充新核实的网络来源，审核决定和挂载保持原记录。
-            if (origin == existing.origin == "open" and existing.review_status == "approved"
-                    and provenance.web_memes):
-                stored = CandidateProvenance.from_storage(existing.candidate_provenance_json)
-                for source in provenance.candidate_sources:
-                    if source not in stored.candidate_sources:
-                        stored.candidate_sources.append(source)
-                for meme in provenance.web_memes:
-                    if meme not in stored.web_memes:
-                        stored.web_memes.append(meme)
-                existing.candidate_provenance_json = stored.model_dump_json()
+            summary.skip_reasons.append(f"{target_type}/{target_id}/{tag.tag_name} 已有 {existing.review_status} 记录")
             summary.skipped_finalized += 1
             continue
 

@@ -122,7 +122,6 @@ def client(tmp_path, request):
                         # （如 TAGPLT_OPEN_EVAL_REVIEW_MODEL），契约测试
                         # 要确定性断言
                         mtg_judge_model="deepseek-v4.1-flash",
-                        mtg_judge_enabled=True,
                         embedding_backend="local",
                         embedding_model="BAAI/bge-m3",
                         open_eval_review_model="",

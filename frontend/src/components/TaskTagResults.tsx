@@ -1,13 +1,13 @@
 import { Button, Descriptions, Drawer, Space, Table, Tag, Tooltip, Typography } from 'antd'
 import type { TableProps } from 'antd'
 import { useState } from 'react'
-import { sourceFromStage, type CandidateSource } from '../api/candidateProvenance'
+import { type CandidateSource } from '../api/candidateProvenance'
 import type { OpenMovieAudit } from '../api/evalOpen'
 import type { GenerationRunResult } from '../api/generationRuns'
 import { formatTimestamp } from '../api/review'
 import { TARGET_TYPE_LABELS } from '../shared/labels'
 import { computeOpenNovelty } from '../shared/novelty'
-import CandidateSourceTags, { WebMemeEvidence } from './CandidateSourceTags'
+import CandidateSourceTags from './CandidateSourceTags'
 import './TaskTagResults.css'
 
 const { Text, Paragraph } = Typography
@@ -45,37 +45,10 @@ interface ResultRow {
   sources: CandidateSource[]
 }
 
-function resolveOpenAuditExtras(
-  result: GenerationRunResult,
-  openAudit?: OpenMovieAudit,
-): { dirPath?: string | null; reason?: string | null; source?: CandidateSource } {
-  if (!openAudit) return {}
-  const matches = (openAudit.accepted ?? []).filter(
-    (item) =>
-      (item.tag === result.tag_name ||
-        (result.alias_name != null && item.candidate === result.alias_name)) &&
-      (item.dir_id == null || item.dir_id === result.dir_id) &&
-      (item.target_type == null || item.target_type === result.target_type) &&
-      (item.target_id == null || item.target_id === result.target_id),
-  )
-  const accepted = matches.length === 1 ? matches[0] : undefined
-  const candidateKey = accepted && (accepted.candidate_id ?? accepted.candidate ?? accepted.tag)
-  const sources = candidateKey
-    ? openAudit.merged?.filter((item) => (item.candidate_id ?? item.tag) === candidateKey)
-    : undefined
-  const verdicts = candidateKey
-    ? openAudit.verdicts?.filter((item) => (item.candidate_id ?? item.tag) === candidateKey)
-    : undefined
-  const source = sources?.length === 1 ? sources[0] : undefined
-  const judge = verdicts?.length === 1 ? verdicts[0] : undefined
-  return {
-    dirPath:
-      accepted?.dir_path ??
-      (result.dir_id ? openAudit.directory_paths?.[result.dir_id] : undefined) ??
-      null,
-    reason: source?.generation_reason ?? judge?.reason ?? null,
-    source: source?.candidate_source ?? sourceFromStage(source?.stage),
-  }
+function resolveOpenAuditExtras(result: GenerationRunResult, audit?: OpenMovieAudit) {
+  const candidate = audit?.candidates?.find(item => item.candidate_id === result.candidate_id)
+  return { dirPath: result.candidate_sources?.includes('web_derived') ? '热梗' : candidate?.dir_path,
+    reason: candidate?.reason }
 }
 
 export default function TaskTagResults({
@@ -112,7 +85,7 @@ export default function TaskTagResults({
       directoryLabel,
       reasonText,
       score: isOpen ? computeOpenNovelty(result.relevance_score) : result.relevance_score ?? null,
-      sources: result.candidate_sources?.length ? result.candidate_sources : extras.source ? [extras.source] : [],
+      sources: result.candidate_sources ?? [],
     }
   }).sort((a, b) => (b.score ?? -Infinity) - (a.score ?? -Infinity))
 
@@ -206,7 +179,6 @@ export default function TaskTagResults({
       align: 'center',
       render: (_, row) => {
         const count = row.result.evidence.length
-        const hasWebMemes = (row.result.web_memes?.length ?? 0) > 0
         if (count > 0) {
           return (
             <Button
@@ -216,18 +188,6 @@ export default function TaskTagResults({
               onClick={() => setSelectedKey(row.key)}
             >
               {`${count} 段`}
-            </Button>
-          )
-        }
-        if (hasWebMemes) {
-          return (
-            <Button
-              size="small"
-              type="link"
-              aria-label={`查看${row.result.tag_name}的网页证据`}
-              onClick={() => setSelectedKey(row.key)}
-            >
-              网页证据
             </Button>
           )
         }
@@ -350,12 +310,6 @@ export default function TaskTagResults({
               </section>
             )}
 
-            {!!selected.result.web_memes?.length && (
-              <section className="task-tag-drawer-section" aria-label="网页证据">
-                <Text strong>网页热梗证据</Text>
-                <WebMemeEvidence memes={selected.result.web_memes} />
-              </section>
-            )}
           </div>
         )}
       </Drawer>

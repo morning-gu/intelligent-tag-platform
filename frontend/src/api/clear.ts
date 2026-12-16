@@ -1,16 +1,11 @@
-// 清空标签库 API（clear-reset，数据层重构 Task 12 收缩、Task 14 四表
-// 收口）：标签库清空 DELETE 端点 + 计数预览。类型形状与后端
-// orchestration/_shared.py 的 ClearCountsOut/ClearResultOut/ClearPreviewOut
-// 一致（四键全量，缺省 0 不省略——任务/评估/审计/资产表已随 0024 删除，
-// counts 契约从九键收缩）；权限 admin（非 admin → 403，未登录 → 401，
-// 经 ApiError 抛出）。内容侧重置端点（/assets/*、/content/* 的清空/删除）
-// 已随媒体链下线，相应函数删除（消费方内容管理页已改数据集只读浏览）。
+// 预览和清空共用五张业务表的计数，磁盘运行记录单独保存。
 import { apiFetch } from './client'
 
-/** 清空/删除操作的行数快照（与后端 ClearCountsOut 同形，四键固定）。 */
+/** 清空/删除操作的行数快照（与后端 ClearCountsOut 同形，五键固定）。 */
 export interface ClearCounts {
   pre_asset_tag: number
   asset_tag: number
+  asset_meme_tag: number
   tag_define: number
   tag_catalog: number
 }
