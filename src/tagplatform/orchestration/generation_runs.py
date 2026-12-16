@@ -533,6 +533,13 @@ def _open_run_scene_text(meta: dict, audits: dict[str, dict]) -> dict[str, dict[
             for scene_id in row["evidence"]
             if isinstance(scene_id, str)
         }
+        scene_ids.update(
+            row["target_id"]
+            for row in accepted
+            if isinstance(row, dict)
+            and row.get("target_type") == "scene"
+            and isinstance(row.get("target_id"), str)
+        )
         if not scene_ids:
             continue
         try:

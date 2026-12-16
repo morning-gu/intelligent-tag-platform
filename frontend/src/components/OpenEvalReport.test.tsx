@@ -393,4 +393,31 @@ describe('OpenEvalReport 报告视图', () => {
     expect(within(section).getByText('评分未完成')).toBeInTheDocument()
     expect(within(section).queryByText('生成完成 · 评分中')).not.toBeInTheDocument()
   })
+
+  it('同名场景级标签挂载至多个场景时展示各自挂载对象 ID', async () => {
+    const multiScene = movie({
+      tt: 'tt0000011',
+      title: '多场景片',
+      hits: [
+        {
+          tag_id: 'ts1', tag_name: '剧情反转', desc: '单场反转', candidate_id: 's1',
+          target_type: 'scene', target_id: 'scene_001', dir_path: '名场面',
+          candidate_sources: ['stage1'], judge_reference: null, review: null,
+        },
+        {
+          tag_id: 'ts1', tag_name: '剧情反转', desc: '单场反转', candidate_id: 's2',
+          target_type: 'scene', target_id: 'scene_002', dir_path: '名场面',
+          candidate_sources: ['stage1'], judge_reference: null, review: null,
+        },
+      ],
+      new_words: [],
+      n_hits: 2,
+      n_new_words: 0,
+    })
+    render(<OpenEvalReport report={baseReport({ movies: [multiScene] })} runId={RUN_ID} />)
+    fireEvent.click(screen.getByRole('tab', { name: /逐片明细/ }))
+    const section = await screen.findByRole('region', { name: '逐片明细' })
+    expect(await within(section).findByText('场景级（scene_001）')).toBeInTheDocument()
+    expect(within(section).getByText('场景级（scene_002）')).toBeInTheDocument()
+  })
 })

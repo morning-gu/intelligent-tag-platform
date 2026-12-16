@@ -8,9 +8,12 @@ export const stages: Record<string, string> = {
   web_bind: '通用热梗绑定',
   clustering: '聚类',
   judge: '生产评分',
+  judge_scene: '场景级生产评分',
   semantic_dedup: '语义判重',
+  semantic_dedup_scene: '场景级语义判重',
   library: '库词对齐',
   verify: '同义词复核',
   review: '独立评审',
+  review_scene: '场景级独立评审',
   independent_review: '独立评审',
 }

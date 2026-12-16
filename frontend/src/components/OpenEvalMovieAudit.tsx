@@ -238,7 +238,11 @@ export function OpenGenerationAudit({
             title: '生成来源',
             render: (_, r) => <CandidateSourceTags sources={r.mount?.candidate_sources ?? [r.source]} />,
           },
-          { title: '取证', render: (_, r) => (r.level === 'scene' ? '场景' : '全片') },
+          {
+            title: '取证',
+            render: (_, r) =>
+              r.target_scene_id ? `场景（${r.target_scene_id}）` : r.level === 'scene' ? '场景' : '全片',
+          },
           { title: '目标目录', dataIndex: 'dir_path' },
           ...(['relevance', 'semantics', 'value'] as const).map((axis, i) => ({
             title: ['相关性', '语义', '价值'][i],

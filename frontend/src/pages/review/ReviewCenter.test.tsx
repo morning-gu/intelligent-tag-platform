@@ -476,4 +476,23 @@ describe('ReviewCenter 审核中心', () => {
     expect(await screen.findByText('审核列表加载失败')).toBeInTheDocument()
     expect(screen.getByText('后端不可用')).toBeInTheDocument()
   })
+
+  it('场景级待审行展示场景粒度与目标场景 ID', async () => {
+    const sceneRow: ReviewItem = {
+      ...ROW_CANDIDATE,
+      id: 9,
+      tag_name: '极限反杀',
+      target_type: 'scene',
+      target_id: 'scene_003',
+      dir_id: 'dir-scene',
+      dir_name: '名场面',
+      dir_path: '名场面',
+    }
+    mockApis({ items: { items: [sceneRow], total: 1, page: 1 } })
+    renderReviewCenter()
+    await screen.findByText('极限反杀')
+    const card = cardOf('极限反杀')
+    expect(within(card).getByText('单场景')).toBeInTheDocument()
+    expect(within(card).getByText('scene_003')).toBeInTheDocument()
+  })
 })

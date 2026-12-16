@@ -24,4 +24,19 @@ describe('TaskTagResults 置信度列', () => {
                            results={[{ ...baseResult, confidence: 0.8 }]} />)
     expect(screen.getByText('0.80')).toBeInTheDocument()
   })
+
+  it('场景级标签展示实际挂载场景 ID', () => {
+    render(
+      <TaskTagResults
+        mode="open"
+        results={[
+          { ...baseResult, tag_name: '剧情反转', target_type: 'scene', target_id: 'scene_001' },
+          { ...baseResult, tag_name: '剧情反转', target_type: 'scene', target_id: 'scene_002' },
+        ]}
+      />,
+    )
+    expect(screen.getAllByText('单场景')).toHaveLength(2)
+    expect(screen.getByText('scene_001')).toBeInTheDocument()
+    expect(screen.getByText('scene_002')).toBeInTheDocument()
+  })
 })

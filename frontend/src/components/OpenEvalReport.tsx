@@ -52,6 +52,7 @@ interface LabelRow extends CandidateProvenance {
   clusterSize?: number
   directory: string | null
   targetType: string | null
+  targetId: string | null
   judge_reference: JudgeReference | null
   review: TagReview | null
   reviewFailed: boolean
@@ -69,6 +70,7 @@ function movieLabelRows(movie: OpenMovieRow): LabelRow[] {
       clusterSize: hit.cluster_size,
       directory: hit.dir_path || hit.dir_name || hit.dir_id || null,
       targetType: hit.target_type ?? null,
+      targetId: hit.target_id ?? null,
       judge_reference: hit.judge_reference,
       review: hit.review,
       reviewFailed: !!movie.review_error,
@@ -83,6 +85,7 @@ function movieLabelRows(movie: OpenMovieRow): LabelRow[] {
       clusterSize: word.cluster_size,
       directory: word.dir_path || word.dir_name || word.dir_id || null,
       targetType: word.target_type ?? null,
+      targetId: word.target_id ?? null,
       judge_reference: word.judge_reference,
       review: word.review,
       reviewFailed: !!movie.review_error,
@@ -133,7 +136,14 @@ const labelColumns: TableProps<LabelRow>['columns'] = [
     title: '挂载层级',
     onHeaderCell: () => NOWRAP_CELL,
     onCell: () => NOWRAP_CELL,
-    render: (_, row) => MOUNT_LEVELS.get(row.targetType ?? '') ?? '—',
+    render: (_, row) => {
+      const label = MOUNT_LEVELS.get(row.targetType ?? '')
+      if (!label) return '—'
+      if (row.targetType === 'scene' && row.targetId) {
+        return `${label}（${row.targetId}）`
+      }
+      return label
+    },
   },
   ...OPEN_SCORE_DIMENSIONS.map(({ key, title }) => ({
     key,
@@ -178,6 +188,9 @@ function labelDetail(row: LabelRow, decisionLabel: string) {
         size="small"
         column={1}
         items={[
+          ...(row.targetType === 'scene' && row.targetId
+            ? [{ key: 'target', label: '挂载对象', children: row.targetId }]
+            : []),
           ...(row.desc ? [{ key: 'desc', label: '标签释义', children: row.desc }] : []),
           ...(row.clusterSize !== undefined
             ? [{ key: 'cluster', label: '聚类样本', children: `簇内 ${row.clusterSize} 个样本` }]

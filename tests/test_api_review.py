@@ -27,12 +27,12 @@ _NOW = datetime(2026, 11, 1, 12, 0, 0, tzinfo=timezone.utc)
 
 # 行摘要键集契约（与 generation.py 的 AssetTagOut 同形）
 ASSET_TAG_KEYS = {"candidate_sources", "id", "tag_name", "origin", "relevance_score", "confidence",
-                  "review_status", "target_type", "dir_id", "dir_name",
+                  "review_status", "target_type", "target_id", "dir_id", "dir_name",
                   "dir_path", "evidence", "tag_id", "candidate_name", "created_at"}
 
 REVIEW_ITEM_KEYS = {"candidate_sources", "id", "asset_id", "asset_title", "tag_id", "tag_name", "origin",
                     "mode", "tag_type", "confidence", "relevance",
-                    "review_status", "target_type", "dir_id", "dir_name",
+                    "review_status", "target_type", "target_id", "dir_id", "dir_name",
                     "dir_path", "evidence", "reviewer_id",
                     "review_comment"}
 
@@ -83,6 +83,7 @@ def test_review_approve_returns_row_summary(client):
     assert body["origin"] == "open"
     assert body["candidate_name"] == "候选0"
     assert body["target_type"] == "content"
+    assert body["target_id"] == "a1"
 
     with client.app.state.session_factory() as s:
         from tagplatform.capabilities.storage.models import TagDefine
@@ -275,6 +276,7 @@ def test_review_items_default_ordering_and_row_shape(client):
     assert r1["confidence"] == 0.3 and r1["relevance"] is None
     assert r1["review_status"] == "pending"
     assert r1["target_type"] == "content"
+    assert r1["target_id"] == "a1"
     assert r1["evidence"] == [{"scene_id": "s1", "start_ms": 0, "end_ms": 100,
                                "description": "开场反转", "url": None}]
     r2 = by_id[ids["r2"]]
