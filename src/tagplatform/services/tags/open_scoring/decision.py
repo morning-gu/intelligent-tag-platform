@@ -28,7 +28,7 @@ def decide_with_evidence(item, evidence, **scores):
     if result is not True:
         return result, reason
     if not evidence:
-        return False, "无有效场景证据"
+        return False, "缺少目标场景证据" if item.target_scene_id else "无有效场景证据"
     if item.level == "content" and len(evidence) < 2:
         return False, "全片级标签有效场景证据不足 2 个"
     return result, reason

@@ -297,3 +297,66 @@ def test_persistent_omissions_exhaust_budget_in_batch_order(production, budget):
     assert trace["budget"] == len(trace["batches"]) == budget
     singles = [r["targets"][0] for r in trace["batches"] if len(r["targets"]) == 1]
     assert singles == list("甲乙丙丁甲乙丙丁" if production else "甲乙丙丁甲乙")
+
+
+def test_scene_judge_isolates_requests_filters_scenes_and_rejects_borrowed_evidence(content_fixture):
+    import re
+    from types import SimpleNamespace
+
+    from tagplatform.capabilities.llm.client import LLMResponse
+    from tagplatform.services.content.rendering import FilmMaterial
+    from tagplatform.services.generation.open.judge import judge_candidates
+    from tagplatform.services.generation.open.types import OpenCandidate
+
+    film = content_fixture.model_copy(deep=True)
+    film.content.scenes = [
+        film.content.scenes[0].model_copy(update={"scene_id": f"s{i}", "description": f"描述{i}"})
+        for i in (1, 2, 3)
+    ]
+    spec = SimpleNamespace(run_id="r", prompt_samples=None, content=film)
+    candidates = [
+        OpenCandidate("c1", "全片词", "词义", "dc", "主题", "定义", ("s1", "s2"), "理由", "stage2", "content"),
+        OpenCandidate("s1_a", "高能反转", "词义", "ds", "名场面", "定义", ("s1",), "理由", "stage1", "scene", target_scene_id="s1"),
+        OpenCandidate("s2_a", "高能反转", "词义", "ds", "名场面", "定义", ("s2",), "理由", "stage1", "scene", target_scene_id="s2"),
+        OpenCandidate("s2_b", "借证词", "词义", "ds", "名场面", "定义", ("s2",), "理由", "stage1", "scene", target_scene_id="s2"),
+    ]
+    material = FilmMaterial.build(film, {"script"}, None)
+    calls = []
+
+    class SpyClient:
+        def complete(self, messages, run_id):
+            body = messages[-1]["content"]
+            tags = re.findall(r"^- 标签：(.+)$", body, re.M)
+            scenes = re.findall(r"^- 场景：([^\s（]+)", body, re.M)
+            targets = re.findall(r"^\s*- 目标场景：(\S+)$", body, re.M)
+            calls.append((run_id, tags, scenes, targets))
+            rows = []
+            for tag in tags:
+                if tag == "全片词":
+                    rows.append(review(tag, ids=["s1", "s2"], reason="s1与s2"))
+                elif tag == "借证词":
+                    # 故意只借用同批另一场景 s1 的证据，不得通过 s2 的评分
+                    rows.append(review(tag, ids=["s1"], reason="仅见s1"))
+                else:
+                    target = re.search(rf"- 标签：{re.escape(tag)}\n(?:  - .+\n)*?  - 目标场景：(\S+)", body)
+                    sid = target.group(1)
+                    rows.append(review(tag, ids=[sid], reason=f"{sid}直接体现"))
+            return LLMResponse(json.dumps({"reviews": rows}), {"prompt_tokens": 10, "completion_tokens": 5}, {}, True)
+
+    audit = {}
+    verdicts = judge_candidates(
+        spec, SpyClient(), candidates, material, (0.3, 0.4, 0.3), audit, modalities={"script"}
+    )
+    content_calls = [c for c in calls if ":judge:" in c[0]]
+    scene_calls = [c for c in calls if ":judge_scene:" in c[0]]
+    # 物理隔离：全片级与场景级绝不同批
+    assert len(content_calls) == 1 and content_calls[0][1] == ["全片词"]
+    assert content_calls[0][2] == ["s1", "s2", "s3"] and content_calls[0][3] == []
+    # 同名场景词按 unique_tag 拆入两批，且每批只含本批涉及场景（不含 s3）
+    assert len(scene_calls) == 2
+    assert all("全片词" not in c[1] and "s3" not in c[2] for c in scene_calls)
+    assert verdicts["c1"].score_pass is True
+    assert verdicts["s1_a"].score_pass is True and verdicts["s1_a"].evidence_scene_ids == ("s1",)
+    assert verdicts["s2_a"].score_pass is True and verdicts["s2_a"].evidence_scene_ids == ("s2",)
+    assert verdicts["s2_b"].score_pass is False and verdicts["s2_b"].score_reason == "缺少目标场景证据"
+    assert audit["usage"]["calls"] == 3

@@ -52,9 +52,21 @@ def _recover(batch, missing, signal):
             batch.child(missing[mid:], signal, "right")]
 
 
-async def score(client, items, material, weights, run_id, trace, *, production=False, samples=None):
+async def score(
+    client,
+    items,
+    material,
+    weights,
+    run_id,
+    trace,
+    *,
+    production=False,
+    samples=None,
+    stage=None,
+    material_for_batch=None,
+):
     initial = batch_by_unique_tag(items, lambda x: x.tag)
-    stage = "judge" if production else "review"
+    stage = stage or ("judge" if production else "review")
     pending = [Batch(i, rows, f"{run_id}:{stage}:{i}") for i, rows in enumerate(initial, 1)]
     limits = {b.number: 3 * len(b.items) for b in pending} if production else {
         0: 2 * (len(items) + len(initial))
@@ -65,8 +77,9 @@ async def score(client, items, material, weights, run_id, trace, *, production=F
     found = {}
 
     async def evaluate(batch, record):
+        batch_material = material_for_batch(batch.items) if material_for_batch is not None else material
         request = build_open_scoring_messages(
-            material.text, batch.items, frame_parts=material.parts,
+            batch_material.text, batch.items, frame_parts=batch_material.parts,
             retry=batch.reason in {"protocol", "missing", "repeated_missing"},
         )
         try:
@@ -85,7 +98,7 @@ async def score(client, items, material, weights, run_id, trace, *, production=F
         valid = {}
         if signal in ("ok", "length"):
             valid, diagnostics = parse_batch(
-                response.content or "", batch.items, material.known_ids, weights
+                response.content or "", batch.items, batch_material.known_ids, weights
             )
             record.update(diagnostics)
             if signal == "ok" and "protocol_error" in diagnostics:

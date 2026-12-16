@@ -394,3 +394,214 @@ def test_pre_judge_checkpoint_publishes_candidates_and_keeps_usage_idempotent(
         )
     )
     assert final_audit["usage"].get("calls", 0) == expected_calls
+
+
+def test_scene_dedup_isolates_scopes_and_preserves_cross_scene_mounts(content_fixture):
+    from tagplatform.capabilities.llm.client import LLMResponse
+    from tagplatform.services.generation.open.dedup import deduplicate
+
+    spec = make_spec(content_fixture)
+    rows = [
+        candidate("c1", "紧张压抑", "stage2", "content"),
+        candidate("c2", "压抑感", "stage2", "content"),
+        replace(candidate("s1_a", "激烈打斗", "stage1", "scene"), target_scene_id="s1"),
+        replace(candidate("s1_b", "火爆格斗", "stage1", "scene"), target_scene_id="s1"),
+        replace(candidate("s2_a", "激烈打斗", "stage1", "scene"), target_scene_id="s2"),
+        replace(candidate("s3_b", "火爆格斗", "stage1", "scene"), target_scene_id="s3"),
+    ]
+    verdicts = {
+        r.candidate_id: SimpleNamespace(relevance=5, semantics=4, value=5 - i * 0.1)
+        for i, r in enumerate(rows)
+    }
+    calls = []
+
+    class Model:
+        def complete(self, messages, run_id):
+            text = messages[-1]["content"]
+            calls.append((run_id, text))
+            if "semantic_dedup_scene" in run_id:
+                assert "紧张压抑" not in text and "压抑感" not in text
+                assert text.count("- 激烈打斗") == 1 and text.count("- 火爆格斗") == 1
+                data = {"groups": [["激烈打斗", "火爆格斗"]]}
+            else:
+                assert "激烈打斗" not in text and "火爆格斗" not in text
+                data = {"groups": [["紧张压抑", "压抑感"]]}
+            return LLMResponse(json.dumps(data), {"prompt_tokens": 10, "completion_tokens": 5}, {}, True)
+
+    audit, dropped = {}, []
+    unique = deduplicate(spec, Model(), rows, verdicts, audit, dropped)
+    assert len(calls) == 2
+    assert {c.candidate_id for c in unique} == {"c1", "s1_a", "s2_a", "s3_b"}
+    assert {d["candidate_id"] for d in dropped} == {"c2", "s1_b"}
+    assert audit["usage"]["calls"] == 2
+
+    # 仅同名场景词跨场景时跳过模型调用，保留不同场景挂载
+    calls.clear()
+    same_only = [rows[2], rows[4]]
+    audit_same, dropped_same = {}, []
+    kept = deduplicate(spec, Model(), same_only, verdicts, audit_same, dropped_same)
+    assert kept == same_only and calls == [] and dropped_same == []
+
+
+def test_align_matches_within_candidate_directory_and_fans_out_verify(content_fixture):
+    from tagplatform.capabilities.llm.client import LLMResponse
+    from tagplatform.services.generation.open.align import align
+
+    lib = TagLibrary(
+        [
+            Directory("dc", "主题", DIR_DYNAMIC, "content"),
+            Directory("ds", "名场面", DIR_DYNAMIC, "scene"),
+        ],
+        [
+            TagDef("tc_same", "dc", "宿命对决", description="全片宿命"),
+            TagDef("ts_exact", "ds", "剧情反转", description="单场反转"),
+            TagDef("ts_sim", "ds", "高能打斗", description="精彩打斗"),
+        ],
+    )
+    spec = GenerationSpec("t", "a", content_fixture, GenerationPolicy(), "", "run", library=lib)
+    rows = [
+        # 场景目录候选「宿命对决」与全片目录同名，但按目录隔离不得跨目录命中 dc 的 tc_same
+        OpenCandidate("s1_cross", "宿命对决", "释义", "ds", "名场面", "定义", ("s1",), "", "stage1", "scene", target_scene_id="s1"),
+        # 同目录精确命中
+        OpenCandidate("s1_hit", "剧情反转", "释义", "ds", "名场面", "定义", ("s1",), "", "stage1", "scene", target_scene_id="s1"),
+        # 两个不同场景的同名词同时疑似命中 ts_sim，复核一次并一致回填
+        OpenCandidate("s1_sim", "高能打斗戏", "释义", "ds", "名场面", "定义", ("s1",), "", "stage1", "scene", target_scene_id="s1"),
+        OpenCandidate("s2_sim", "高能打斗戏", "释义", "ds", "名场面", "定义", ("s2",), "", "stage1", "scene", target_scene_id="s2"),
+    ]
+    verify_calls = []
+
+    class Model:
+        def complete(self, messages, run_id):
+            text = messages[-1]["content"]
+            verify_calls.append(text)
+            assert "- 候选标签：高能打斗戏" in text and "已有标签：高能打斗" in text
+            return LLMResponse(
+                json.dumps({"results": [{"candidate": "高能打斗戏", "same": True}]}),
+                {},
+                {},
+                True,
+            )
+
+    cfg = Settings(
+        open_library_enabled=True,
+        open_library_verify_enabled=True,
+        open_library_replace_enabled=True,
+    )
+    audit = {}
+    matches = align(spec, cfg, Model(), rows, MockEmbedder(), {}, audit)
+    assert matches["s1_cross"].band == "new" and matches["s1_cross"].tag_id != "tc_same"
+    assert matches["s1_hit"].replace and matches["s1_hit"].tag_id == "ts_exact"
+    assert matches["s1_sim"].replace and matches["s1_sim"].tag_id == "ts_sim"
+    assert matches["s2_sim"].replace and matches["s2_sim"].tag_id == "ts_sim"
+    assert len(verify_calls) == 1
+
+
+def test_mount_quotas_per_target_and_multi_scene_same_tag(content_fixture):
+    film = content_fixture.model_copy(deep=True)
+    film.content.scenes = [
+        film.content.scenes[0].model_copy(update={"scene_id": f"s{i}"}) for i in (1, 2)
+    ]
+    lib = TagLibrary(
+        [
+            Directory("dc", "主题", DIR_DYNAMIC, "content"),
+            Directory("ds", "名场面", DIR_DYNAMIC, "scene"),
+        ],
+        [TagDef("ts_hit", "ds", "剧情反转", description="库义")],
+    )
+    spec = GenerationSpec(
+        "t", "asset", film, GenerationPolicy(max_tags_per_dir=2), "", "run", library=lib
+    )
+    common = [
+        # 全片级 2 条（占满 dc 配额）
+        OpenCandidate("c1", "全片1", "义", "dc", "主题", "定", ("s1", "s2"), "", "stage2", "content"),
+        OpenCandidate("c2", "全片2", "义", "dc", "主题", "定", ("s1", "s2"), "", "stage2", "content"),
+        # 场景 s1 的 3 条（同目录限额 2，应截断第 3 条）
+        OpenCandidate("s1_1", "反转甲", "义", "ds", "名场面", "定", ("s1",), "", "stage1", "scene", target_scene_id="s1"),
+        OpenCandidate("s1_2", "新词乙", "义", "ds", "名场面", "定", ("s1",), "", "stage1", "scene", target_scene_id="s1"),
+        OpenCandidate("s1_3", "超额丙", "义", "ds", "名场面", "定", ("s1",), "", "stage1", "scene", target_scene_id="s1"),
+        # 场景 s2 挂载同一个库词 ts_hit 和同一个新词「新词乙」，配额独立且允许跨场重复挂载
+        OpenCandidate("s2_1", "反转甲", "义", "ds", "名场面", "定", ("s2",), "", "stage1", "scene", target_scene_id="s2"),
+        OpenCandidate("s2_2", "新词乙", "义", "ds", "名场面", "定", ("s2",), "", "stage1", "scene", target_scene_id="s2"),
+    ]
+    verdicts = {
+        c.candidate_id: SimpleNamespace(
+            value=5.0 - i * 0.1,
+            relevance=5,
+            evidence_scene_ids=(c.target_scene_id,) if c.target_scene_id else ("s1", "s2"),
+            confidence=0.9,
+            relevance_reason="依据",
+        )
+        for i, c in enumerate(common)
+    }
+    hit = AlignmentResult("duplicate", 1.0, "ts_hit", "剧情反转", "ds", True)
+    matches = {
+        c.candidate_id: hit if c.candidate_id in ("s1_1", "s2_1") else AlignmentResult("new", 0.0)
+        for c in common
+    }
+    audit = PipelineAudit("asset", "t", "m", "j", library=dict(size=1, truncated=[]))
+    output = mount(spec, common, [], verdicts, matches, audit)
+    mounted = [(t.target_type, t.target_id, t.tag_name, t.tag_id) for t in output]
+    assert mounted == [
+        ("content", "asset", "全片1", None),
+        ("content", "asset", "全片2", None),
+        ("scene", "s1", "剧情反转", "ts_hit"),
+        ("scene", "s1", "新词乙", None),
+        ("scene", "s2", "剧情反转", "ts_hit"),
+        ("scene", "s2", "新词乙", None),
+    ]
+    assert audit.library["truncated"] == ["s1_3"]
+
+
+@pytest.mark.parametrize("mode", ["content", "scene", "mixed"])
+def test_end_to_end_pipeline_supports_content_scene_and_mixed_dirs(tmp_path, content_fixture, mode):
+    film = content_fixture.model_copy(deep=True)
+    film.content.scenes = [
+        film.content.scenes[0].model_copy(update={"scene_id": f"s{i}", "description": f"剧情{i}"})
+        for i in (1, 2, 3)
+    ]
+    lib = TagLibrary(
+        [
+            Directory("dc", "全片主题", DIR_DYNAMIC, "content"),
+            Directory("ds", "名场面", DIR_DYNAMIC, "scene"),
+        ],
+        [
+            TagDef("tc", "dc", "多线叙事", description="全片词"),
+            TagDef("ts", "ds", "情感张力", description="场景词"),
+        ],
+    )
+    dir_ids = {"content": ["dc"], "scene": ["ds"], "mixed": ["dc", "ds"]}[mode]
+    cfg = Settings(
+        use_mock_llm=True,
+        open_library_enabled=True,
+        mtg_modalities="script",
+        mtg_scene_batch_size=3,
+        mtg_directory_batch_size=1,
+    )
+    spec = GenerationSpec("t", mode, film, GenerationPolicy(dir_ids=dir_ids), "", f"r-{mode}", library=lib)
+    tags = pipeline.run_open_generation(
+        spec, MockLLMClient(), MockEmbedder(), settings=cfg, report_dir=tmp_path
+    )
+    audit = json.loads((tmp_path / f"{mode}.json").read_text(encoding="utf8"))
+    target_types = {t.target_type for t in tags}
+    if mode == "content":
+        assert target_types == {"content"}
+    elif mode == "scene":
+        assert target_types == {"scene"}
+        # 同名场景标签跨 s1/s2/s3 分别挂载
+        scene_ids_for_hit = [t.target_id for t in tags if t.tag_id == "ts"]
+        assert sorted(scene_ids_for_hit) == ["s1", "s2", "s3"]
+    else:
+        assert target_types == {"content", "scene"}
+    expected_calls = sum(
+        block.get("usage", {}).get("calls", 0)
+        for block in (
+            audit["stage1"],
+            audit["stage2"],
+            audit["judge"],
+            audit["semantic_dedup"],
+            audit["web_search"].get("derived", {}),
+            audit["web_search"].get("generic", {}),
+            audit["library"].get("verify_trace", {}),
+        )
+    )
+    assert audit["usage"].get("calls", 0) == expected_calls

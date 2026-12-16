@@ -162,6 +162,7 @@ async def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, o
     check_cancelled()
     audit.candidates = [asdict(c) for c in first + second + memes]
     content_first = [c for c in first if c.target_scene_id is None]
+    scene_first = [c for c in first if c.target_scene_id is not None]
     scheduler().describe(stage="clustering")
     representatives, cache = await asyncio.to_thread(
         timed_stage,
@@ -178,14 +179,22 @@ async def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, o
     )
     del samples
     check_cancelled()
-    rows = representatives + second + memes
+    rows = representatives + scene_first + second + memes
     audit.judge["input_ids"] = [c.candidate_id for c in rows]
     verdicts = {}
     if rows:
         if on_candidates_ready is not None:
             on_candidates_ready()
         verdicts = await async_stage(
-            "judge", judge_async, spec, judge, rows, material, weights, audit.judge
+            "judge",
+            judge_async,
+            spec,
+            judge,
+            rows,
+            material,
+            weights,
+            audit.judge,
+            modalities=active,
         )
     common, private = [], []
     for c in rows:

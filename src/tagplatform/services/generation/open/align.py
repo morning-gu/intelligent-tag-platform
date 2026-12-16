@@ -1,11 +1,13 @@
-"""通用库匹配。目录范围由任务决定，只允许替换为全片标签。"""
+"""通用库匹配。按候选所属目录匹配已有标签，不区分全片级与场景级。"""
 
 import asyncio
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import asdict, replace
 
 import numpy as np
 
+from tagplatform.capabilities.llm.response_json import payload
+from tagplatform.capabilities.llm.scheduling import join, run_sync
 from tagplatform.capabilities.prompts.open_generation import (
     LIBRARY_VERIFY_PROMPT,
     LIBRARY_VERIFY_RETRY_HINT,
@@ -13,9 +15,6 @@ from tagplatform.capabilities.prompts.open_generation import (
 from tagplatform.services.content.rendering import messages
 from tagplatform.services.tags.library import library_index
 from tagplatform.services.tags.open_scoring import batch_by_unique_tag, normalize_key
-
-from tagplatform.capabilities.llm.response_json import payload
-from tagplatform.capabilities.llm.scheduling import join, run_sync
 
 from .calls import request_text
 from .clustering import embed_missing
@@ -72,8 +71,7 @@ def align(*args, **kwargs):
 def _match(spec, settings, rows, embedder, cache, audit):
     index = []
     if rows and spec.library and settings.open_library_enabled:
-        library = library_index(spec.library, embedder, spec.policy.dir_ids)
-        index = [t for t in library if t.scope == "content"]
+        index = list(library_index(spec.library, embedder, spec.policy.dir_ids))
     audit.update(
         enabled=settings.open_library_enabled,
         size=len(index),
@@ -86,14 +84,24 @@ def _match(spec, settings, rows, embedder, cache, audit):
     )
     if not index:
         return {c.candidate_id: AlignmentResult("new", 0) for c in rows}, []
-    embed_missing((c.tag for c in rows), cache, embedder)
-    matrix = np.stack([t.vector for t in index])
-    norms = np.linalg.norm(matrix, axis=1, keepdims=True)
-    matrix = matrix / np.where(norms > 0, norms, 1)
-    keys = [normalize_key(t.name) for t in index]
+    by_dir_tags = defaultdict(list)
+    for t in index:
+        by_dir_tags[t.dir_id].append(t)
+    by_dir = {}
+    for dir_id, tags in by_dir_tags.items():
+        matrix = np.stack([t.vector for t in tags])
+        norms = np.linalg.norm(matrix, axis=1, keepdims=True)
+        matrix = matrix / np.where(norms > 0, norms, 1)
+        by_dir[dir_id] = (tags, matrix, [normalize_key(t.name) for t in tags])
+    embed_missing((c.tag for c in rows if c.dir_id in by_dir), cache, embedder)
     matches = {}
     suspects = []
     for c in rows:
+        bucket = by_dir.get(c.dir_id)
+        if not bucket:
+            matches[c.candidate_id] = AlignmentResult("new", 0)
+            continue
+        dir_tags, matrix, keys = bucket
         key = normalize_key(c.tag)
         scores = matrix @ cache[c.tag]
 
@@ -107,9 +115,9 @@ def _match(spec, settings, rows, embedder, cache, audit):
             )
             return (2 if k == key else int(suspect), float(scores[i]))
 
-        idx = max(range(len(index)), key=priority)
+        idx = max(range(len(dir_tags)), key=priority)
         band, similarity = priority(idx)
-        t = index[idx]
+        t = dir_tags[idx]
         matches[c.candidate_id] = AlignmentResult(
             ("new", "suspect", "duplicate")[band], similarity, t.tag_id, t.name, t.dir_id,
             band == 2 and settings.open_library_replace_enabled,
@@ -123,19 +131,26 @@ async def align_async(spec, settings, client, rows, embedder, cache, audit):
     matches, suspects = await asyncio.to_thread(_match, spec, settings, rows, embedder, cache, audit)
     if not audit["size"]:
         return matches
-    if settings.open_library_verify_enabled:
-        batches = batch_by_unique_tag(suspects, lambda c: c.tag)
+    if settings.open_library_verify_enabled and suspects:
+        pair_groups = defaultdict(list)
+        for c in suspects:
+            pair_groups[(normalize_key(c.tag), matches[c.candidate_id].tag_id)].append(c)
+        reps = [group[0] for group in pair_groups.values()]
+        by_rep = {group[0].candidate_id: group for group in pair_groups.values()}
+        batches = batch_by_unique_tag(reps, lambda c: c.tag)
         answers = await join(*(
             _verify(spec, client, batch, matches, audit["verify_trace"], number)
             for number, batch in enumerate(batches, 1)
         ))
         for group in answers:
-            for cid, same in group.items():
-                matches[cid] = replace(
-                    matches[cid],
-                    band="suspect" if same else "new",
-                    replace=same and settings.open_library_replace_enabled,
-                )
+            for rep_cid, same in group.items():
+                for member in by_rep[rep_cid]:
+                    cid = member.candidate_id
+                    matches[cid] = replace(
+                        matches[cid],
+                        band="suspect" if same else "new",
+                        replace=same and settings.open_library_replace_enabled,
+                    )
     audit["verify_usage"] = audit["verify_trace"].get("usage", {})
     audit["bands"] = dict(Counter(m.band for m in matches.values()))
     for c in rows:

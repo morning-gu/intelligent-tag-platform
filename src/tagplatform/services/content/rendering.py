@@ -75,6 +75,29 @@ def render_scene(scene: Scene, active=ALL_MODALITIES) -> str:
     return _join([_line("场景", scene.scene_id + suffix), *_details(scene, active)])
 
 
+def _frame_scene_id(part: dict) -> str | None:
+    if (
+        isinstance(part, dict)
+        and part.get("type") == "text"
+        and isinstance(part.get("text"), str)
+        and part["text"].startswith("〔关键帧〕")
+    ):
+        return part["text"].removeprefix("〔关键帧〕").rsplit(" 第 ", 1)[0]
+    return None
+
+
+def _filter_frame_parts(parts: tuple, allowed: frozenset[str]) -> tuple:
+    filtered = []
+    keep = False
+    for part in parts:
+        sid = _frame_scene_id(part)
+        if sid is not None:
+            keep = sid in allowed
+        if keep:
+            filtered.append(part)
+    return tuple(filtered)
+
+
 @dataclass(frozen=True)
 class FilmMaterial:
     text: str
@@ -82,21 +105,25 @@ class FilmMaterial:
     known_ids: frozenset[str]
 
     @classmethod
-    def build(cls, content, modalities, frames=()):
+    def build(cls, content, modalities, frames=(), *, scene_ids=None):
         active = ALL_MODALITIES if modalities is None else set(modalities)
         parts = tuple(frames or ()) if "video" in active else ()
-        framed = {
-            p["text"].removeprefix("〔关键帧〕").rsplit(" 第 ", 1)[0]
-            for p in parts
-            if p.get("type") == "text" and p["text"].startswith("〔关键帧〕")
-        }
+        allowed_scenes = frozenset(scene_ids) if scene_ids is not None else None
+        if allowed_scenes is not None and parts:
+            parts = _filter_frame_parts(parts, allowed_scenes)
+        framed = {sid for p in parts if (sid := _frame_scene_id(p)) is not None}
         lines = []
         if "script" in active and (bg := render_film_background(content)):
             lines += ["## 影片背景", bg]
         visible = set()
-        if content.content.scenes:
-            lines.append("## 全片场景材料")
-        for scene in content.content.scenes:
+        scenes = (
+            [s for s in content.content.scenes if s.scene_id in allowed_scenes]
+            if allowed_scenes is not None
+            else list(content.content.scenes)
+        )
+        if scenes:
+            lines.append("## 场景材料" if allowed_scenes is not None else "## 全片场景材料")
+        for scene in scenes:
             rendered = render_scene(scene, active)
             if scene.scene_id in framed or "\n" in rendered:
                 visible.add(scene.scene_id)
