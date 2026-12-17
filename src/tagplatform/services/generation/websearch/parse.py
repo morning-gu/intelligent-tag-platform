@@ -17,9 +17,9 @@ v2 重构：每个 `dir_online` 目录独立一次 LLM 调用，输出统一为�
 
 v6 增量（关键字检索 + 引用取证）：关键字生成分支的 `keywords` 清洗
 （`parse_websearch_keywords`），标签归纳分支的 `tag_id + tag_name +
-reason` 逐条四步校验（`parse_websearch_summary`）——校验不过的标签
-不再只计数，而是带着原因（`CAUSE_*`）进 `dropped`，供审计与评测
-漏斗展示；引用写法变体归一在 `extract_citations`。
+reason` 逐条校验（`parse_websearch_summary`，引用先于去重名额）——
+校验不过的标签不再只计数，而是带着原因（`CAUSE_*`）进 `dropped`，
+供审计与评测漏斗展示；引用写法变体归一在 `extract_citations`。
 
 分层红线：本模块不得 import fastapi（设计文档 §9.4）。
 """
@@ -323,8 +323,8 @@ def _summarize_row(
     seen_fixed: set[str],
     seen_values: dict[str, set[str]],
 ) -> SummaryTag | DroppedTag:
-    """对一条归纳行依次做四步检查，通过返回 `SummaryTag`，否则返回
-    `DroppedTag`（步骤与原因见 `parse_websearch_summary`）。"""
+    """对一条归纳行依次检查，通过返回 `SummaryTag`，否则返回 `DroppedTag`
+    （步骤与原因见 `parse_websearch_summary`）。"""
     tag_id = row.get("tag_id") if isinstance(row, dict) else None
     tag_name = row.get("tag_name") if isinstance(row, dict) else None
     reason_raw = row.get("reason") if isinstance(row, dict) else None
@@ -344,13 +344,23 @@ def _summarize_row(
     tag = tags_by_id.get(tag_id)
     if tag is None:
         return drop(CAUSE_TAG_ID)
-    # 3. 类型规则：固定值按 tag_id 去重并统一写库内名称；泛化值校验
-    #    实际值并按目录内归一名去重
+    # 3. 类型规则：固定值名称统一写成库内名称；泛化值校验实际值
+    #    （非空、不超过 MAX_NAME_CHARS 字、不是占位词、不等于泛化标签名）
     if tag.tag_type == "val_generalized":
         name = tag_name  # 实际值 = 去首尾空白的原串（内部空白保留）
         if (len(name) > MAX_NAME_CHARS or is_placeholder(name)
                 or name == tag.tag_name):
             return drop(CAUSE_NAME)
+    else:
+        name = tag.tag_name
+    # 4. 引用：完整 reason 里至少一个编号落在 1..hit_count
+    refs = extract_citations(reason_raw)
+    if not any(1 <= ref <= hit_count for ref in refs):
+        return drop(CAUSE_CITATION)
+    # 5. 去重：**只有通过引用校验的行才占据去重名额**（2026-12-17
+    #    ruling）——引用无效的行被过滤后，后续同名行仍可凭有效引用
+    #    产出；否则一条「忘写引用」的坏行会把后面带证据的好行挡成重复
+    if tag.tag_type == "val_generalized":
         values = seen_values.setdefault(tag.dir_id, set())
         key = normalize_name(name).casefold()
         if key in values:
@@ -360,11 +370,6 @@ def _summarize_row(
         if tag.tag_id in seen_fixed:
             return drop(CAUSE_DUPLICATE)
         seen_fixed.add(tag.tag_id)
-        name = tag.tag_name
-    # 4. 引用：完整 reason 里至少一个编号落在 1..hit_count
-    refs = extract_citations(reason_raw)
-    if not any(1 <= ref <= hit_count for ref in refs):
-        return drop(CAUSE_CITATION)
     return SummaryTag(tag=tag, name=name, reason=reason, refs=refs)
 
 
@@ -376,17 +381,19 @@ def parse_websearch_summary(
 ) -> WebSearchSummaryOutput:
     """解析归纳分支的 `{"tags": [...]}`；单条不合格按序过滤并记原因。
 
-    每条依次四步检查，任一步不过即进 `dropped`（记录该步原因，后续步骤
+    每条依次检查，任一步不过即进 `dropped`（记录该步原因，后续步骤
     不再做）：
 
     1. 是对象且 `tag_id`/`tag_name`/`reason` 都是非空字符串 → 否则
        `CAUSE_FORMAT`；
     2. `tag_id` 在 `tags_by_id` 里 → 否则 `CAUSE_TAG_ID`；
-    3. 固定值按 `tag_id` 去重（`CAUSE_DUPLICATE`）、名称统一写成库内名称；
-       泛化值校验名称（非空、不超过 `MAX_NAME_CHARS` 字、不是占位词、
-       不等于泛化标签名 → `CAUSE_NAME`），同一目录内按空白归一名去重
-       （`CAUSE_DUPLICATE`），实际值保留去首尾空白的原串；
-    4. 引用里至少有一个编号落在 1..hit_count → 否则 `CAUSE_CITATION`。
+    3. 类型规则：泛化值校验名称（非空、不超过 `MAX_NAME_CHARS` 字、不是
+       占位词、不等于泛化标签名 → `CAUSE_NAME`）；固定值名称统一写成
+       库内名称；
+    4. 引用里至少有一个编号落在 1..hit_count → 否则 `CAUSE_CITATION`；
+    5. 去重（只在通过引用校验后执行）：固定值按 `tag_id` 一条
+       （`CAUSE_DUPLICATE`）；泛化值同一目录内按空白归一名一条
+       （`CAUSE_DUPLICATE`），实际值保留去首尾空白的原串。
 
     结构性问题（非 JSON 对象、tags 不是数组）抛 `LLMParseError`，缺键与
     null 视为无产出。引用提取用模型给出的完整 reason；存入

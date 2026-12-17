@@ -429,7 +429,9 @@ def test_prompt_version_bumped():
 def _spec(content, run_id="ws1", policy=None, library=_UNSET):
     return GenerationSpec(
         task_id=f"t-{run_id}", asset_id=content.asset.asset_id,
-        content=content, policy=policy or GenerationPolicy(), prompt_text="",
+        content=content,
+        # v6 上线后本文件的用例钉的是 v5 行为（对照基线），显式声明走 v5
+        policy=policy or GenerationPolicy(websearch_flow="v5"), prompt_text="",
         run_id=run_id,
         library=try_load_library() if library is _UNSET else library)
 
@@ -525,7 +527,7 @@ def test_producer_allow_new_tags_false_keeps_catalog_hits(content_fixture):
     _seed_library()
     out = _producing(content_fixture, [_page(
         "示例电影", "影片《示例电影》翻拍自既有剧本。")],
-        policy=GenerationPolicy(allow_new_tags=False))
+        policy=GenerationPolicy(allow_new_tags=False, websearch_flow="v5"))
     assert [t.origin for t in out] == ["catalog"]
     assert out[0].tag_id == "tag_script"
 
@@ -537,7 +539,7 @@ def test_producer_award_cap_decoupled_from_max_tags(content_fixture):
     _seed_library()
     out = _producing(content_fixture, [_page(
         "示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")],
-        policy=GenerationPolicy(max_tags=1))
+        policy=GenerationPolicy(max_tags=1, websearch_flow="v5"))
     assert len([t for t in out if t.origin == "generated"]) == 2
     assert len([t for t in out if t.origin == "catalog"]) == 1
 
@@ -548,7 +550,7 @@ def test_producer_max_tags_zero_means_unlimited(content_fixture):
     _seed_library()
     out = _producing(content_fixture, [_page(
         "示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")],
-        policy=GenerationPolicy(max_tags=0))
+        policy=GenerationPolicy(max_tags=0, websearch_flow="v5"))
     assert len([t for t in out if t.origin == "generated"]) == 2
 
 

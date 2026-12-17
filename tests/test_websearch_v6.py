@@ -1,4 +1,5 @@
-"""联网搜索 v6（关键字检索 + 引用取证）的 prompt 组装与解析校验测试。
+"""联网搜索 v6（关键字检索 + 引用取证）的 prompt 组装、解析校验与
+v6 主流程（mock 分支 + producer 分流）测试。
 
 v6 契约（design 2026-12-17-websearch-v6 §3）：
 
@@ -8,21 +9,32 @@ v6 契约（design 2026-12-17-websearch-v6 §3）：
   去空、casefold 去重、丢弃超 30 字的、最多 5 个；结构性问题（非 JSON
   对象、keywords 不是数组）抛 LLMParseError，缺键与 null 视为无产出；
 - parse_websearch_summary：`{"tags": [{tag_id, tag_name, reason}]}` 逐条
-  四步校验（格式 → tag_id → 类型规则 → 引用），任一步不过按原因进
+  校验（格式 → tag_id → 类型规则 → 引用 → 去重），任一步不过按原因进
   dropped；固定值名称一律写成库内名称，泛化值写去首尾空白的实际值并
   按目录内空白归一名去重；引用用完整 reason 提取，落库截 500 字；
+  **通过引用校验的行才占据去重名额**——引用无效的行被过滤后，后续
+  同名行仍可凭有效引用产出（2026-12-17 controller ruling）；
 - build_websearch_keyword_prompt / build_websearch_summary_prompt：首行
   即 v6 伪 LLM 分流标志节，标签清单按 V6_TAG_LINE_TEMPLATE 逐行渲染
-  （mock 逐字对齐解析），归纳资料沿用 v5 的 `- [n] 标题｜摘要（链接）`。
+  （mock 逐字对齐解析），归纳资料沿用 v5 的 `- [n] 标题｜摘要（链接）`；
+- WebSearchProducer（v6 主流程）：按 `policy.websearch_flow` 分流，v6
+  逐目录「取关键字 → 检索 → 归纳 → 引用过滤」；定制关键字复用 v5 首跳
+  检索词，生成关键字每目录一次模型调用、一条关键字检索一次；零网络
+  客户端在关键字之前就跳过（不调模型）；每条产出标签的证据只取它
+  引用的资料；被过滤标签带原因进目录审计 `dropped`。
 
-零网络红线：纯函数测试，不触标签库、不出网（标签直接构造 TagDef）。
+零网络红线：mock 模型 + 注入桩 transport，真实 httpx 不出网。
 """
 
 import json
+import re
 
 import pytest
+from conftest import MOCK_EMBEDDER, MOCK_LLM
 
+from tagplatform.capabilities.llm.client import LLMResponse
 from tagplatform.capabilities.tools.search import SearchHit
+from tagplatform.services.generation import GenerationPolicy, GenerationSpec
 from tagplatform.services.generation.closed.parse import LLMParseError
 from tagplatform.services.generation.websearch.parse import (
     CAUSE_CITATION,
@@ -41,7 +53,13 @@ from tagplatform.services.generation.websearch.prompts import (
     build_websearch_keyword_prompt,
     build_websearch_summary_prompt,
 )
-from tagplatform.services.tags.library import TagDef
+from tagplatform.services.generation.websearch.producer import (
+    WebSearchProducer,
+    flow_prompt_version,
+)
+from tagplatform.services.tags.library import TagDef, try_load_library
+from tagplatform.settings import Settings
+from tests.test_generation_websearch import _bocha_transport, _page, _seed_library
 
 _AWARD_DESC = "记录影片获得的奖项与荣誉全称（含颁奖机构、届次/年份）"
 
@@ -146,3 +164,212 @@ def test_parse_summary_structural_errors_raise(content):
     """非 JSON 对象或 tags 不是数组抛 LLMParseError。"""
     with pytest.raises(LLMParseError):
         parse_websearch_summary(content, tags_by_id=_tags_by_id(), hit_count=3)
+
+
+def test_duplicate_after_uncited_row_is_kept():
+    """回归（2026-12-17 ruling）：引用无效的行不占据去重名额。
+
+    去重只在通过引用校验之后生效——第一条同名行因无引用被过滤后，
+    第二条带有效引用的同名行照常产出，而不是被判「重复」。"""
+    tags = _v6_tags()
+    content = json.dumps({"tags": [
+        {"tag_id": "g1", "tag_name": "第33届金鸡奖最佳影片", "reason": "没有引用"},
+        {"tag_id": "g1", "tag_name": "第33届金鸡奖最佳影片", "reason": "资料明确记载[1]"},
+    ]})
+    out = parse_websearch_summary(content, tags_by_id={t.tag_id: t for t in tags}, hit_count=2)
+    assert [(k.tag.tag_id, k.name, k.refs) for k in out.kept] == [("g1", "第33届金鸡奖最佳影片", (1,))]
+    assert [(d.tag_name, d.cause) for d in out.dropped] == [("第33届金鸡奖最佳影片", CAUSE_CITATION)]
+
+
+# ---- v6 主流程：mock 分支 + producer 分流 ----
+
+
+def _spec(content, run_id="ws-v6", policy=None):
+    return GenerationSpec(
+        task_id=f"t-{run_id}", asset_id=content.asset.asset_id,
+        content=content, policy=policy or GenerationPolicy(), prompt_text="",
+        run_id=run_id, library=try_load_library())
+
+
+def _produce_v6(content, transport, llm, policy=None, *, audit=None):
+    """v6 正向路径：注入博查桩（有检索命中）+ 指定 LLM 替身（写法参照
+    v5 测试的 `_producing`）。"""
+    producer = WebSearchProducer(
+        search_transport=transport,
+        settings=Settings(bocha_search_api_key="bocha-key", _env_file=None))
+    return producer.produce(_spec(content, policy=policy), llm,
+                            MOCK_EMBEDDER, audit_out=audit)
+
+
+def _generalized(tag_id: str, dir_id: str, tag_name: str, description: str) -> dict:
+    """一条泛化值标签（「该目录收自由文本值」的声明行）。"""
+    return {"tag_id": tag_id, "dir_id": dir_id, "tag_name": tag_name,
+            "tag_type": "val_generalized", "description": description,
+            "status": "active"}
+
+
+def _seed_library_v6() -> None:
+    """v6 测试库：dir_award 两个泛化值标签（金马奖/金球奖），
+    dir_source 沿用 v5 测试的 _SOURCE_TAGS（固定值）。"""
+    _seed_library(extra_tags=[
+        _generalized("tag_horse", "dir_award", "金马奖",
+                     "影片获得的金马奖各奖项全称（含届次、奖项名）"),
+        _generalized("tag_globe", "dir_award", "金球奖",
+                     "影片获得的金球奖各奖项全称（含届次、奖项名）"),
+    ])
+
+
+class _RecordingLLM:
+    """MockLLM 去零网络能力位（触发检索）并记录 prompt；`zero_network`
+    可选置位（模拟零网络客户端：producer 跳过检索、不调模型）。"""
+
+    model = "mock-1"
+    zero_network = False
+
+    def __init__(self, zero_network: bool = False):
+        self.prompts = []
+        self.zero_network = zero_network
+
+    def complete(self, messages, run_id):
+        self.prompts.append(messages[0]["content"])
+        return MOCK_LLM.complete(messages, run_id)
+
+
+class _FailDirSummaryLLM:
+    """对指定目录的归纳调用抛错（按「## 目标目录」节判别），其余透传
+    mock（模拟单目录 LLM 失败，per_dir 隔离）。"""
+
+    model = "mock-1"
+    zero_network = False
+
+    def __init__(self, fail_dir_name: str):
+        self._fail_dir_name = fail_dir_name
+
+    def complete(self, messages, run_id):
+        text = messages[0]["content"]
+        if (text.startswith(WEBSEARCH_SUMMARY_MARKER)
+                and f"## 目标目录\n{self._fail_dir_name}" in text):
+            raise RuntimeError("模拟：该目录归纳调用失败")
+        return MOCK_LLM.complete(messages, run_id)
+
+
+def test_flow_prompt_version_selects_by_flow():
+    """v6 → websearch-v6；v5 → 沿用 v5 版本号（历史结果按版本区分口径）。"""
+    assert flow_prompt_version(GenerationPolicy()) == "websearch-v6"
+    assert flow_prompt_version(GenerationPolicy(websearch_flow="v5")) == "websearch-v5"
+
+
+def test_v6_custom_queries_equal_v5_first_hop(content_fixture):
+    _seed_library_v6()
+    transport = _bocha_transport([_page("示例电影", "《示例电影》获第58届模拟金马奖最佳影片。")])
+    audit, llm = {}, _RecordingLLM()
+    out = _produce_v6(content_fixture, transport, llm, audit=audit)
+    assert [q for d in audit["directories"] for q in d["queries"]] == [
+        "site:baike.baidu.com《示例电影》获奖情况/荣誉",
+        "site:baike.baidu.com《示例电影》素材来源"]
+    assert audit["flow"] == "v6" and audit["prompt_version"] == "websearch-v6"
+    assert all(t.tag_type in ("val_fixed", "val_generalized") for t in out)
+    assert all(t.origin == "catalog" for t in out)
+    generalized = [t for t in out if t.tag_type == "val_generalized"]
+    assert all(t.tag_id in ("tag_horse", "tag_globe") and t.tag_name != t.tag_id for t in generalized)
+
+
+def test_v6_generated_uses_llm_keywords_one_search_each(content_fixture):
+    _seed_library_v6()
+    transport = _bocha_transport([_page("示例电影", "《示例电影》获奖记录。")])
+    audit, llm = {}, _RecordingLLM()
+    _produce_v6(content_fixture, transport, llm,
+                GenerationPolicy(websearch_keyword_source="generated"), audit=audit)
+    award = audit["directories"][0]
+    assert award["keyword_source"] == "generated" and len(award["keywords"]) == 2
+    assert award["queries"] == [f"《示例电影》{k}" for k in award["keywords"]]
+    assert sum("## 联网搜索关键字生成" in p for p in llm.prompts) == 2  # 每目录一次
+    # 聚合检索工具每次检索会同时向博查和维基百科发请求，这里只数博查的
+    bocha_calls = [c for c in transport.calls if "bocha" in c["url"]]
+    assert len(bocha_calls) == 4  # 两个目录各两条检索词
+
+
+def test_v6_each_tag_evidence_is_only_its_cited_hits(content_fixture):
+    _seed_library_v6()
+    pages = [_page("示例电影", "获奖资料", "https://example.test/a"),
+             _page("示例电影", "来源资料", "https://example.test/b")]
+    out = _produce_v6(content_fixture, _bocha_transport(pages), _RecordingLLM(), audit={})
+    assert out
+    for tag in out:
+        urls = [e.url for e in tag.evidence]
+        cited = {int(n) for n in re.findall(r"\[(\d+)\]", tag.generation_reason)}
+        assert urls == [pages[i - 1]["url"] for i in sorted(cited)]
+
+
+def test_v6_zero_hits_makes_no_llm_calls(content_fixture):
+    _seed_library_v6()
+    llm = _RecordingLLM(zero_network=True)
+    audit = {}
+    out = _produce_v6(content_fixture, _bocha_transport([]), llm,
+                      GenerationPolicy(websearch_keyword_source="generated"), audit=audit)
+    assert out == [] and llm.prompts == []
+    assert all(d["skipped_reason"] == "零网络客户端跳过检索" for d in audit["directories"])
+
+
+def test_v6_dropped_tags_recorded_in_audit(content_fixture):
+    """归纳产出无引用标签 → 产出为空，目录审计 dropped 记标签与原因。"""
+    _seed_library_v6()
+    transport = _bocha_transport([_page("示例电影", "《示例电影》获第58届模拟金马奖最佳影片。")])
+
+    class _UncitedSummaryLLM:
+        """归纳调用固定返回一条无引用标签，其余调用透传 mock。"""
+
+        model = "mock-1"
+        zero_network = False
+
+        def complete(self, messages, run_id):
+            if messages[0]["content"].startswith(WEBSEARCH_SUMMARY_MARKER):
+                content = json.dumps({"tags": [{
+                    "tag_id": "tag_horse", "tag_name": "第58届金马奖最佳影片",
+                    "reason": "资料在手但忘了写引用"}]}, ensure_ascii=False)
+                return LLMResponse(content=content, usage={}, raw={}, ok=True)
+            return MOCK_LLM.complete(messages, run_id)
+
+    audit: dict = {}
+    out = _produce_v6(content_fixture, transport, _UncitedSummaryLLM(), audit=audit)
+    assert out == []
+    award = audit["directories"][0]
+    assert award["tags_raw_count"] == 1
+    assert [(d["tag_id"], d["cause"]) for d in award["dropped"]] == [
+        ("tag_horse", CAUSE_CITATION)]
+    assert audit["skipped_reason"].startswith("所有目录均未产出")
+
+
+def test_v6_dir_without_tags_skipped(content_fixture):
+    """目录无标签：v6 直接跳过（不检索、不调模型）。"""
+    _seed_library(award=True, source=False)  # 只有 dir_award（online）且无标签
+    transport = _bocha_transport([])
+    llm = _RecordingLLM()
+    audit: dict = {}
+    out = _produce_v6(content_fixture, transport, llm, audit=audit)
+    assert out == []
+    assert audit["directories"][0]["skipped_reason"] == "目录下没有标签"
+    assert transport.calls == [] and llm.prompts == []
+
+
+def test_v6_policy_dir_ids_limits_targets(content_fixture):
+    """policy.dir_ids 限定目录范围：只处理范围内的 dir_online 目录。"""
+    _seed_library_v6()
+    transport = _bocha_transport([_page("示例电影", "《示例电影》翻拍自既有剧本。")])
+    audit, llm = {}, _RecordingLLM()
+    out = _produce_v6(content_fixture, transport, llm,
+                      GenerationPolicy(dir_ids=["dir_content"]), audit=audit)
+    assert [d["dir_id"] for d in audit["directories"]] == ["dir_source"]
+    assert audit["target_dir_count"] == 1
+    assert out and all(t.dir_id == "dir_source" for t in out)
+
+
+def test_v6_single_dir_llm_failure_only_skips_that_dir(content_fixture):
+    """单目录归纳调用失败只跳该目录（dir_error 留痕），其余目录照常。"""
+    _seed_library_v6()
+    transport = _bocha_transport([_page("示例电影", "《示例电影》获第58届模拟金马奖最佳影片。")])
+    audit, llm = {}, _FailDirSummaryLLM("获奖情况/荣誉")
+    out = _produce_v6(content_fixture, transport, llm, audit=audit)
+    assert audit["directories"][0]["dir_error"]
+    assert audit["directories"][1]["dir_error"] == ""
+    assert out and all(t.dir_id == "dir_source" for t in out)
