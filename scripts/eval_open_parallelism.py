@@ -130,10 +130,12 @@ def gateway_problem(run_dir, rows):
 
 
 def execute(service, entry, policy, library, update):
+    from tagplatform.schemas.generation import OpenGenerationBatch
+
     run_id = service.start({"mode": "custom", "ids": list(MOVIES)},
                            library=library,
                            concurrency=entry["concurrency"], policy=policy,
-                           generation_batch=(entry["j"], entry["k"]))
+                           generation_batch=OpenGenerationBatch(entry["j"], entry["k"]))
     entry["run_id"] = run_id
     last = None
     while True:

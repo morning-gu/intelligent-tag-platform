@@ -41,7 +41,6 @@ class CharacterIndex:
     total_count: int
     eligible: tuple[CharacterProfile, ...]
     usable: tuple[CharacterProfile, ...]
-    no_material: tuple[CharacterProfile, ...]
     by_id: dict[str, CharacterProfile]
     raw_by_id: dict[str, Character]
     duplicate_ids: frozenset[str]
@@ -87,7 +86,6 @@ def build_character_index(
 
     eligible: list[CharacterProfile] = []
     usable: list[CharacterProfile] = []
-    no_material: list[CharacterProfile] = []
     skipped: list[SkippedCharacter] = []
     reasons: Counter[str] = Counter()
 
@@ -105,19 +103,15 @@ def build_character_index(
             reasons["duplicate_id"] += 1
             skipped.append(SkippedCharacter(raw_id, name, "duplicate_id", len(char_scenes)))
             continue
-        if not name and not desc:
-            reasons["missing_name_and_description"] += 1
-            skipped.append(
-                SkippedCharacter(raw_id, name, "missing_name_and_description", len(char_scenes))
-            )
-            continue
-        if not name:
-            reasons["missing_name"] += 1
-            skipped.append(SkippedCharacter(raw_id, name, "missing_name", len(char_scenes)))
-            continue
-        if not desc:
-            reasons["missing_description"] += 1
-            skipped.append(SkippedCharacter(raw_id, name, "missing_description", len(char_scenes)))
+        if not eligible_character(char):
+            if not name and not desc:
+                reason = "missing_name_and_description"
+            elif not name:
+                reason = "missing_name"
+            else:
+                reason = "missing_description"
+            reasons[reason] += 1
+            skipped.append(SkippedCharacter(raw_id, name, reason, len(char_scenes)))
             continue
 
         visible = tuple(sid for sid in char_scenes if sid in allowed_scenes)
@@ -133,7 +127,6 @@ def build_character_index(
         if visible:
             usable.append(profile)
         else:
-            no_material.append(profile)
             reasons["no_usable_material"] += 1
             skipped.append(SkippedCharacter(raw_id, name, "no_usable_material", len(char_scenes)))
 
@@ -141,7 +134,6 @@ def build_character_index(
         total_count=len(raw_chars),
         eligible=tuple(eligible),
         usable=tuple(usable),
-        no_material=tuple(no_material),
         by_id={p.character_id: p for p in eligible},
         raw_by_id=raw_by_id,
         duplicate_ids=duplicate_ids,

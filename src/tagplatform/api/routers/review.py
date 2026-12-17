@@ -19,17 +19,24 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from tagplatform.api import get_embedder, get_session
+from tagplatform.api import (
+    get_dataset_root_state,
+    get_embedder,
+    get_session,
+    get_settings_dep,
+)
 from tagplatform.api.depends import get_current_user
 from tagplatform.capabilities.embed import Embedder
-from tagplatform.services.auth.users import AuthUser
 from tagplatform.orchestration import review as review_orch
 from tagplatform.orchestration._shared import AssetTagOut
+from tagplatform.orchestration.content import DatasetRootState
 from tagplatform.orchestration.review import (
     BatchReviewResponse,
     ReviewFiltersOut,
     ReviewItemsResponse,
 )
+from tagplatform.services.auth.users import AuthUser
+from tagplatform.settings import Settings
 
 router = APIRouter(prefix="/api/v1")
 
@@ -89,11 +96,16 @@ def list_review_items(
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1),
     session: Session = Depends(get_session),
+    settings: Settings = Depends(get_settings_dep),
+    dataset_root_state: DatasetRootState = Depends(get_dataset_root_state),
 ) -> ReviewItemsResponse:
     """审核列表：待审核/已审行，八筛选参数自由组合（按置信度降序）。"""
     return review_orch.list_review_queue(
         session, status, confidence_min, confidence_max, tag_type, mode,
-        asset_id, origin, dir_id, page, page_size)
+        asset_id, origin, dir_id, page, page_size,
+        settings=settings,
+        dataset_root=dataset_root_state.effective_root,
+    )
 
 
 @router.get("/review/filters", response_model=ReviewFiltersOut)

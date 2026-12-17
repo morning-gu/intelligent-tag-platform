@@ -417,7 +417,9 @@ def test_open_eval_scene_and_mixed_review_isolation_and_multi_scene_mounts(tmp_p
 def test_character_independent_review_unreviewable_and_two_scene_floor(content_fixture):
     from tagplatform.capabilities.llm.mock import MockLLMClient
     from tagplatform.schemas.content import Character
-    from tagplatform.services.eval.open_review import ReviewRequestError, review_movie_tags
+    from tagplatform.services.eval.open_report import assemble_open_report, render_open_report_md
+    from tagplatform.services.eval.open_review import review_movie_tags
+    from tagplatform.services.eval.open_service import OpenMovieResult
 
     film = content_fixture.model_copy(deep=True)
     film.content.characters = [
@@ -435,14 +437,6 @@ def test_character_independent_review_unreviewable_and_two_scene_floor(content_f
         base.model_copy(update={"scene_id": "S03", "description": "双场角色出场2", "character_ids": ["c_two"]}),
     ]
 
-    with pytest.raises(ReviewRequestError, match="目标角色 ID"):
-        review_movie_tags(
-            MockLLMClient(),
-            film,
-            [dict(name="特质", desc="义", target_type="character", target_id="  ")],
-            run_id="bad-char",
-        )
-
     # 仅单场角色（1 个有效场景）仍走评分且执行两场门槛，不降级为一场
     only_one = review_movie_tags(
         MockLLMClient(),
@@ -455,9 +449,11 @@ def test_character_independent_review_unreviewable_and_two_scene_floor(content_f
     assert only_one[0]["pass"] is False
     assert only_one[0]["evidence_scene_ids"] == ["S01"]
 
-    # 混合：缺失角色、重复冲突 ID、缺少描述、无可用材料 -> 单独标无法评审；合法双场角色正常通过
+    # 混合：空白/缺失角色 ID、不存在角色、重复冲突 ID、缺少描述、无可用材料 -> 单条标无法评审，不影响同片正常标签
     trace = {}
     rows = [
+        dict(name="空ID词", desc="义", target_type="character", target_id="  "),
+        dict(name="无ID词", desc="义", target_type="character", target_id=None),
         dict(name="缺失词", desc="义", target_type="character", target_id="c_missing"),
         dict(name="冲突词", desc="义", target_type="character", target_id="c_dup"),
         dict(name="缺描述词", desc="义", target_type="character", target_id="c_no_desc"),
@@ -467,20 +463,74 @@ def test_character_independent_review_unreviewable_and_two_scene_floor(content_f
     reviewed = review_movie_tags(
         MockLLMClient(), film, rows, run_id="mix-char", modalities={"script"}, trace=trace
     )
-    assert [r["evaluated"] for r in reviewed] == [False, False, False, False, True]
-    assert [r["pass"] for r in reviewed] == [None, None, None, None, True]
-    assert "不存在" in reviewed[0]["reason"]
-    assert "重复冲突" in reviewed[1]["reason"]
-    assert "缺少姓名或描述" in reviewed[2]["reason"]
-    assert "无可用出场材料" in reviewed[3]["reason"]
-    assert reviewed[4]["evidence_scene_ids"] == ["S02", "S03"]
-    assert len(trace["unreviewable"]) == 4
+    assert [r["evaluated"] for r in reviewed] == [False, False, False, False, False, False, True]
+    assert [r.get("unreviewable") for r in reviewed] == [True, True, True, True, True, True, None]
+    assert [r["pass"] for r in reviewed] == [None, None, None, None, None, None, True]
+    assert "缺少目标角色 ID" in reviewed[0]["reason"]
+    assert "缺少目标角色 ID" in reviewed[1]["reason"]
+    assert "不存在" in reviewed[2]["reason"]
+    assert "重复冲突" in reviewed[3]["reason"]
+    assert "缺少姓名或描述" in reviewed[4]["reason"]
+    assert "无可用出场材料" in reviewed[5]["reason"]
+    assert reviewed[6]["evidence_scene_ids"] == ["S02", "S03"]
+    assert len(trace["unreviewable"]) == 6
+
+    # 汇总统计将无法评审与模型漏判分开计数，且 Markdown 渲染按 unreviewable 字段而非中文文案判断
+    movie_result = OpenMovieResult(
+        tt="m_mix",
+        title="混合片",
+        ok=True,
+        error=None,
+        hits=[
+            dict(
+                tag_id="t1",
+                tag_name="合法词",
+                desc="义",
+                candidate_sources=["character"],
+                dir_path="人物性格",
+                target_type="character",
+                target_id="c_two",
+                target_name="双场角色",
+                review=reviewed[6],
+            ),
+            dict(
+                tag_id="t2",
+                tag_name="漏判词",
+                desc="义",
+                candidate_sources=["character"],
+                dir_path="人物性格",
+                target_type="character",
+                target_id="c_two",
+                target_name="双场角色",
+                review={"pass": None, "evaluated": False, "reason": "独立评审模型未返回结果", "evidence_scene_ids": []},
+            ),
+        ],
+        new_words=[
+            dict(
+                name="无法评审自定义文案",
+                desc="义",
+                candidate_sources=["character"],
+                dir_path="人物性格",
+                target_type="character",
+                target_id="c_missing",
+                review={**reviewed[2], "reason": "custom reason without chinese keyword"},
+            ),
+        ],
+    )
+    report = assemble_open_report([movie_result], {"status": "succeeded", "total": 1})
+    assert report["summary"]["review_unreviewable"] == 1
+    assert report["summary"]["review_missing"] == 1
+    assert report["movies"][0]["review_unreviewable"] == 1
+    assert report["movies"][0]["review_missing"] == 1
+    md = render_open_report_md(report)
+    assert "| 新词 | 无法评审自定义文案 | 角色生成 | 人物性格 | 角色级 · c_missing | null | null | null | 无法评审 | custom reason without chinese keyword |" in md
+    assert "| 命中 | 漏判词 | 角色生成 | 人物性格 | 角色级 · 双场角色（c_two） | null | null | null | 漏判 | 独立评审模型未返回结果 |" in md
 
     # 全部为无法评审项时不报错，逐条返回无法评审
     all_bad = review_movie_tags(
-        MockLLMClient(), film, rows[:2], run_id="all-unreviewable", modalities={"script"}
+        MockLLMClient(), film, rows[:3], run_id="all-unreviewable", modalities={"script"}
     )
-    assert all(r["evaluated"] is False and r["pass"] is None for r in all_bad)
+    assert all(r["evaluated"] is False and r["unreviewable"] is True and r["pass"] is None for r in all_bad)
 
 
 def test_open_eval_character_report_and_rereview(tmp_path, content_fixture):
@@ -555,8 +605,13 @@ def test_open_eval_character_report_and_rereview(tmp_path, content_fixture):
     child = service.rereview(rid)
     assert child["reviewed"] == 1 and child["review_failed"] == 0
 
-    # 旧快照缺少 characters 字段时，从配置补默认值，不报错
+    # 旧快照缺少 characters 字段时，从配置补默认值；不再接受旧元组/列表形式且执行 1-16 校验
     from tagplatform.schemas.generation import OpenGenerationBatch
 
     assert OpenGenerationBatch.from_value({"scenes": 2, "directories": 3}, cfg) == OpenGenerationBatch(2, 3, 1)
-    assert OpenGenerationBatch.from_value((2, 3), cfg) == OpenGenerationBatch(2, 3, 1)
+    for invalid_value in ((2, 3), [2, 3], {"scenes": 0}):
+        with pytest.raises(ValueError):
+            OpenGenerationBatch.from_value(invalid_value, cfg)
+    for bad_args in ((0, 1, 1), (1, 17, 1), (True, 1, 1)):
+        with pytest.raises(ValueError):
+            OpenGenerationBatch(*bad_args)

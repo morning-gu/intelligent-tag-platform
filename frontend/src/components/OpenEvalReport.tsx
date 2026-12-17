@@ -98,9 +98,9 @@ function movieLabelRows(movie: OpenMovieRow): LabelRow[] {
 
 function passTag({ review, reviewFailed }: LabelRow) {
   if (review === null) return <Tag>{reviewFailed ? '评审失败' : '待评'}</Tag>
+  if (review.unreviewable) return <Tag>无法评审</Tag>
   if (review.pass === null) {
-    if (review.evaluated) return <Tag>无法判断</Tag>
-    return <Tag>{review.reason?.includes('无法评审') ? '无法评审' : '漏判'}</Tag>
+    return <Tag>{review.evaluated ? '无法判断' : '漏判'}</Tag>
   }
   return review.pass ? <Tag color="green">通过</Tag> : <Tag color="red">未通过</Tag>
 }
@@ -408,7 +408,11 @@ export default function OpenEvalReport({
           <div className="ui-meta-pair">
             <span className="ui-meta-key">已评审</span>
             <span className="ui-meta-val ui-num">
-              {`${summary.reviewed_tags} / ${summary.total_tags}（漏判或失败 ${summary.review_missing}，待评 ${summary.review_pending}）`}
+              {`${summary.reviewed_tags} / ${summary.total_tags}（漏判或失败 ${summary.review_missing}${
+                (summary.review_unreviewable ?? 0) > 0
+                  ? `，无法评审 ${summary.review_unreviewable}`
+                  : ''
+              }，待评 ${summary.review_pending}）`}
             </span>
           </div>
           <div className="ui-meta-pair">

@@ -105,6 +105,7 @@ def _unreviewable(reason):
     return {
         "pass": None,
         "evaluated": False,
+        "unreviewable": True,
         "reason": reason,
         "evidence_scene_ids": [],
     }
@@ -137,27 +138,46 @@ async def review_async(
     value_weights=(0.3, 0.4, 0.3),
 ):
     material = FilmMaterial.build(content, modalities, frame_parts)
-    items = [
-        ScoringItem(
-            str(i),
-            r["name"],
-            r.get("desc"),
-            r["target_type"],
-            r.get("dir_path"),
-            r.get("dir_description"),
-            _target_for_row(r, content.asset.asset_id),
-        )
-        for i, r in enumerate(tag_rows)
-    ]
-    unreviewable_reasons = {}
+    unreviewable_entries = {}
     reviewable = []
-    for item in items:
-        if item.target.scope == "character":
-            reason = _character_unreviewable_reason(item.target.id, material.characters)
-            if reason is not None:
-                unreviewable_reasons[item.candidate_id] = reason
+    row_keys = []
+    for i, r in enumerate(tag_rows):
+        cid = str(i)
+        row_keys.append(cid)
+        if r.get("target_type") == "character":
+            raw_target_id = r.get("target_id")
+            if not isinstance(raw_target_id, str) or not raw_target_id.strip():
+                unreviewable_entries[cid] = dict(
+                    candidate_id=cid,
+                    tag=r["name"],
+                    target_type="character",
+                    target_id=raw_target_id,
+                    reason="角色级挂载缺少目标角色 ID，无法评审",
+                )
                 continue
-        reviewable.append(item)
+            target_id = raw_target_id.strip()
+            reason = _character_unreviewable_reason(target_id, material.characters)
+            if reason is not None:
+                unreviewable_entries[cid] = dict(
+                    candidate_id=cid,
+                    tag=r["name"],
+                    target_type="character",
+                    target_id=target_id,
+                    reason=reason,
+                )
+                continue
+        target = _target_for_row(r, content.asset.asset_id)
+        reviewable.append(
+            ScoringItem(
+                cid,
+                r["name"],
+                r.get("desc"),
+                r["target_type"],
+                r.get("dir_path"),
+                r.get("dir_description"),
+                target,
+            )
+        )
     trace_dict = trace if trace is not None else {}
     if reviewable:
         try:
@@ -178,21 +198,13 @@ async def review_async(
         trace_dict.update(
             batches=[], budget=0, usage={}, salvaged=0, unresolved=[], empty_batches=[]
         )
-    if unreviewable_reasons:
+    if unreviewable_entries:
         trace_dict["unreviewable"] = [
-            dict(
-                candidate_id=item.candidate_id,
-                tag=item.tag,
-                target_type=item.target.scope,
-                target_id=item.target.id,
-                reason=unreviewable_reasons[item.candidate_id],
-            )
-            for item in items
-            if item.candidate_id in unreviewable_reasons
+            unreviewable_entries[cid] for cid in row_keys if cid in unreviewable_entries
         ]
     return [
-        _unreviewable(unreviewable_reasons[i.candidate_id])
-        if i.candidate_id in unreviewable_reasons
-        else _output(found.get(i.candidate_id), value_weights)
-        for i in items
+        _unreviewable(unreviewable_entries[cid]["reason"])
+        if cid in unreviewable_entries
+        else _output(found.get(cid), value_weights)
+        for cid in row_keys
     ]

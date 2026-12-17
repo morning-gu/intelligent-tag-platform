@@ -165,6 +165,7 @@ def _combine(summaries):
 def _summary(hits, new, failed=0):
     rows = hits + new
     reviews = [r["review"] for r in rows if (r.get("review") or {}).get("evaluated")]
+    unreviewable = sum(bool((r.get("review") or {}).get("unreviewable")) for r in rows)
     result = dict(
         total_tags=len(rows),
         reviewed_tags=len(reviews),
@@ -174,7 +175,13 @@ def _summary(hits, new, failed=0):
         metrics=quality_metrics(len(rows), reviews).model_dump() if rows else None,
         review_pending=sum(r["review"] is None for r in rows) - failed,
         review_missing=failed
-        + sum(r["review"] is not None and not r["review"]["evaluated"] for r in rows),
+        + sum(
+            r["review"] is not None
+            and not r["review"]["evaluated"]
+            and not r["review"].get("unreviewable")
+            for r in rows
+        ),
+        review_unreviewable=unreviewable,
     )
     for prefix, group in (("hit_", hits), ("new_", new), ("", rows)):
         judged = [
@@ -217,6 +224,7 @@ def assemble_open_report(results, meta, *, audit_dir=None, audit_cache=None):
                         "metrics",
                         "review_pending",
                         "review_missing",
+                        "review_unreviewable",
                         "pass_rate",
                         "new_pass",
                         "hit_pass",
@@ -392,8 +400,10 @@ def render_open_report_md(report):
                 v = row.get("review") or {}
                 if row.get("review") is None:
                     passed = "评审失败" if m.get("review_error") else "待评审"
+                elif v.get("unreviewable"):
+                    passed = "无法评审"
                 elif not v.get("evaluated"):
-                    passed = "无法评审" if "无法评审" in str(v.get("reason") or "") else "漏判"
+                    passed = "漏判"
                 else:
                     passed = {True: "通过", False: "未通过", None: "无法判断"}[v.get("pass")]
                 t_type = row.get("target_type")

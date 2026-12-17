@@ -5,11 +5,26 @@ from dataclasses import dataclass
 from tagplatform.settings import OpenBatchSize, Settings
 
 
+_MIN_BATCH_SIZE = 1
+_MAX_BATCH_SIZE = 16
+
+
 @dataclass(frozen=True)
 class OpenGenerationBatch:
     scenes: OpenBatchSize = 1
     directories: OpenBatchSize = 1
     characters: OpenBatchSize = 1
+
+    def __post_init__(self):
+        for name, value in (
+            ("scenes", self.scenes),
+            ("directories", self.directories),
+            ("characters", self.characters),
+        ):
+            if type(value) is not int or not (_MIN_BATCH_SIZE <= value <= _MAX_BATCH_SIZE):
+                raise ValueError(
+                    f"合批参数 {name} 须为 {_MIN_BATCH_SIZE} 到 {_MAX_BATCH_SIZE} 的整数，当前：{value!r}"
+                )
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "OpenGenerationBatch":
@@ -22,7 +37,7 @@ class OpenGenerationBatch:
     @classmethod
     def from_value(
         cls,
-        value: "OpenGenerationBatch | dict | tuple[int, ...] | list[int] | None",
+        value: "OpenGenerationBatch | dict | None",
         settings: Settings | None = None,
     ) -> "OpenGenerationBatch":
         defaults = cls.from_settings(settings) if settings is not None else cls()
@@ -36,9 +51,4 @@ class OpenGenerationBatch:
                 directories=value.get("directories", defaults.directories),
                 characters=value.get("characters", defaults.characters),
             )
-        if isinstance(value, (tuple, list)):
-            if len(value) == 2:
-                return cls(scenes=value[0], directories=value[1], characters=defaults.characters)
-            if len(value) == 3:
-                return cls(scenes=value[0], directories=value[1], characters=value[2])
         raise ValueError(f"不支持的生成合批配置：{value!r}")

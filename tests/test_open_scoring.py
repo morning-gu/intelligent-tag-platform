@@ -667,6 +667,8 @@ def test_character_scoring_evidence_rules_and_subbatch_recovery(content_fixture,
     audit = {}
     verdicts = judge_candidates(spec, SpyClient(), cands, material, (0.3, 0.4, 0.3), audit)
 
+    assert "单一事件" not in OPEN_CHARACTER_SCORING_PROMPT
+    assert "单一场景" in OPEN_CHARACTER_SCORING_PROMPT
     assert len(calls) == 2
     first, retry = calls
     assert first[1] == [("1", "甲"), ("2", "乙")]

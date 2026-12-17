@@ -76,7 +76,7 @@ async def score(
     scene_order = {
         sid: idx for idx, (sid, _) in enumerate(getattr(material, "scene_texts", ()))
     }
-    char_index = getattr(material, "characters", None)
+    char_index = None
     for item in items:
         if not isinstance(item.target, Target):
             raise ValueError(f"评分项 {item.candidate_id} 缺少合法 Target")
@@ -87,6 +87,8 @@ async def score(
                 raise ValueError(f"目标场景 {item.target.id} 不存在于当前影片")
             scene_items.append(item)
         elif item.target.scope == "character":
+            if char_index is None:
+                char_index = getattr(material, "characters", None)
             if char_index is None or item.target.id not in char_index.by_id:
                 raise ValueError(f"目标角色 {item.target.id} 不存在或资料不全")
             character_items.append(item)

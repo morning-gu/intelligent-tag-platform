@@ -16,6 +16,8 @@ modify 空值超长；非法 action 由请求模型 Literal 在接入层 422）�
 per-item 失败不升级 500（防御性 IntegrityError 兜底 + rollback）。
 """
 
+import json
+from pathlib import Path
 from typing import Literal
 
 from fastapi import HTTPException
@@ -32,10 +34,13 @@ from tagplatform.orchestration._shared import (
     _result_out,
     _tag_info,
 )
+from tagplatform.services.content.dataset import DatasetReader
 from tagplatform.services.generation.persist import SYSTEM_REVIEWER
 from tagplatform.services.generation.provenance import CandidateProvenance, is_derived_meme_row
 from tagplatform.services.generation.review import ConflictError, apply_review
+from tagplatform.services.runs.protocol import AUDIT_DIRNAME, read_meta
 from tagplatform.services.tags.library import try_load_library
+from tagplatform.settings import Settings
 
 
 # ---------- 请求/响应模型 ----------
@@ -81,6 +86,7 @@ class ReviewItemOut(CandidateProvenance):
     # 挂载粒度与归属目录：目录的 applicable_scope 决定挂载层级
     target_type: str = "content"
     target_id: str | None = None
+    target_name: str | None = None
     dir_id: str | None = None
     dir_name: str | None = None
     dir_path: str | None = None
@@ -180,6 +186,116 @@ def submit_review_batch(
     return BatchReviewResponse(results=results)
 
 
+def _safe_segment(value: str | None) -> bool:
+    return bool(
+        isinstance(value, str)
+        and value
+        and value not in (".", "..")
+        and not any(ch in value for ch in "/\\:\0")
+    )
+
+
+def _names_from_open_audit(audit_path: Path) -> dict[str, str]:
+    names: dict[str, str] = {}
+    try:
+        data = json.loads(audit_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return names
+    if not isinstance(data, dict):
+        return names
+    for row in data.get("accepted") or ():
+        if (
+            isinstance(row, dict)
+            and row.get("target_type") == "character"
+            and isinstance(row.get("target_id"), str)
+            and isinstance(row.get("target_name"), str)
+            and row["target_name"].strip()
+        ):
+            names[row["target_id"]] = row["target_name"].strip()
+    char_audit = data.get("character")
+    if isinstance(char_audit, dict):
+        for req in char_audit.get("requests") or ():
+            if not isinstance(req, dict):
+                continue
+            for entry in req.get("characters") or ():
+                if (
+                    isinstance(entry, dict)
+                    and isinstance(entry.get("character_id"), str)
+                    and isinstance(entry.get("name"), str)
+                    and entry["name"].strip()
+                ):
+                    names.setdefault(entry["character_id"], entry["name"].strip())
+    return names
+
+
+def _resolve_character_names(
+    rows: list[PreAssetTag],
+    *,
+    settings: Settings | None = None,
+    dataset_root: str | None = None,
+) -> dict[tuple[str, str], str]:
+    char_rows = [r for r in rows if r.target_type == "character" and r.target_id]
+    if not char_rows:
+        return {}
+    resolved: dict[tuple[str, str], str] = {}
+    audit_cache: dict[tuple[str, str], dict[str, str]] = {}
+    run_roots: dict[str, str] = {}
+    if settings is not None:
+        gen_root = Path(settings.generation_output_root)
+        for row in char_rows:
+            if not _safe_segment(row.run_id) or not _safe_segment(row.asset_id):
+                continue
+            key = (str(row.run_id), row.asset_id)
+            if key not in audit_cache:
+                run_dir = gen_root / str(row.run_id)
+                audit_cache[key] = _names_from_open_audit(
+                    run_dir / AUDIT_DIRNAME / f"{row.asset_id}.json"
+                )
+                if str(row.run_id) not in run_roots:
+                    meta = read_meta(run_dir)
+                    root = meta.get("dataset_root") if isinstance(meta, dict) else None
+                    if isinstance(root, str) and root.strip():
+                        run_roots[str(row.run_id)] = root.strip()
+            if name := audit_cache[key].get(row.target_id):
+                resolved[(row.asset_id, row.target_id)] = name
+
+    unresolved = [r for r in char_rows if (r.asset_id, r.target_id) not in resolved]
+    if not unresolved:
+        return resolved
+
+    content_cache: dict[tuple[str, str], dict[str, str]] = {}
+    fallback_roots = [
+        r.strip()
+        for r in (dataset_root, settings.dataset_root if settings is not None else None)
+        if isinstance(r, str) and r.strip()
+    ]
+    for row in unresolved:
+        if not _safe_segment(row.asset_id):
+            continue
+        roots = []
+        if row.run_id and row.run_id in run_roots:
+            roots.append(run_roots[row.run_id])
+        roots.extend(fallback_roots)
+        for root in dict.fromkeys(roots):
+            ckey = (root, row.asset_id)
+            if ckey not in content_cache:
+                names: dict[str, str] = {}
+                try:
+                    content = DatasetReader(root).load(row.asset_id)
+                    for c in content.content.characters:
+                        if isinstance(c.character_id, str) and c.character_id.strip():
+                            cname = (c.name or "").strip()
+                            if cname:
+                                names[c.character_id] = cname
+                except (OSError, ValueError):
+                    pass
+                content_cache[ckey] = names
+            if name := content_cache[ckey].get(row.target_id):
+                resolved[(row.asset_id, row.target_id)] = name
+                break
+    return resolved
+
+
 def list_review_queue(
     session: Session,
     status: str | None,
@@ -192,6 +308,9 @@ def list_review_queue(
     dir_id: str | None,
     page: int,
     page_size: int,
+    *,
+    settings: Settings | None = None,
+    dataset_root: str | None = None,
 ) -> ReviewItemsResponse:
     """审核列表：待审核/已审行，八筛选参数自由组合。
 
@@ -256,6 +375,9 @@ def list_review_queue(
 
     page_rows = [row for row, _title in rows]
     info = _tag_info(page_rows)
+    char_names = _resolve_character_names(
+        page_rows, settings=settings, dataset_root=dataset_root
+    )
 
     items = []
     for row, asset_title in rows:
@@ -264,6 +386,11 @@ def list_review_queue(
         dir_id = None if private else row.candidate_dir_id or definition.get("dir_id")
         directory = library.directory(dir_id) if library is not None else None
         path = library.path_of(dir_id) if (library is not None and dir_id) else []
+        target_name = (
+            char_names.get((row.asset_id, row.target_id))
+            if row.target_type == "character" and row.target_id
+            else None
+        )
         items.append(ReviewItemOut(
             id=row.id,
             asset_id=row.asset_id,
@@ -282,6 +409,7 @@ def list_review_queue(
             review_status=row.review_status,
             target_type=row.target_type,
             target_id=row.target_id,
+            target_name=target_name,
             dir_id=dir_id,
             dir_name="热梗" if private else directory.dir_name if directory else None,
             dir_path="热梗" if private else "/".join(path) if path else None,

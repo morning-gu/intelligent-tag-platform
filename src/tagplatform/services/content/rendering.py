@@ -1,7 +1,7 @@
 """选中模态的可见材料。场景头提供引用标识，自身不构成证据。"""
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from tagplatform.schemas import ContentJSON
 from tagplatform.schemas.content import Scene
@@ -136,8 +136,17 @@ class FilmMaterial:
     background: str = ""
     scene_texts: tuple[tuple[str, str], ...] = ()
     overview: str = ""
-    characters: CharacterIndex | None = None
     script_enabled: bool = True
+    _content: ContentJSON | None = field(default=None, repr=False, compare=False)
+    _characters: CharacterIndex | None = field(default=None, repr=False, compare=False)
+
+    @property
+    def characters(self) -> CharacterIndex | None:
+        if self._characters is None and self._content is not None:
+            object.__setattr__(
+                self, "_characters", build_character_index(self._content, self.known_ids)
+            )
+        return self._characters
 
     @classmethod
     def build(cls, content, modalities, frames=()):
@@ -166,8 +175,8 @@ class FilmMaterial:
             background,
             tuple(scene_texts),
             overview,
-            build_character_index(content, visible_ids),
             script_enabled,
+            _content=content,
         )
 
     def for_scenes(self, scene_ids) -> "FilmMaterial":
@@ -184,25 +193,26 @@ class FilmMaterial:
             self.background,
             selected,
             self.overview,
-            self.characters,
             self.script_enabled,
+            _characters=self._characters,
         )
 
     def for_characters(
         self, character_ids: Sequence[str], *, scene_heading: str = "角色出场场景材料"
     ) -> CharacterMaterial:
-        if self.characters is None:
+        index = self.characters
+        if index is None:
             raise ValueError("当前影片材料未建立角色索引")
         requested = list(dict.fromkeys(character_ids))
-        missing = [cid for cid in requested if cid not in self.characters.by_id]
+        missing = [cid for cid in requested if cid not in index.by_id]
         if missing:
             raise ValueError(f"无效或不合格的目标角色：{', '.join(missing)}")
         batch_chars = tuple(
-            sorted((self.characters.by_id[cid] for cid in requested), key=lambda c: c.order)
+            sorted((index.by_id[cid] for cid in requested), key=lambda c: c.order)
         )
         index_by_id = {c.character_id: idx for idx, c in enumerate(batch_chars, 1)}
         id_by_index = {idx: c.character_id for idx, c in enumerate(batch_chars, 1)}
-        union_ids = self.characters.union_scene_ids([c.character_id for c in batch_chars])
+        union_ids = index.union_scene_ids([c.character_id for c in batch_chars])
         allowed = frozenset(union_ids)
         selected = tuple((sid, text) for sid, text in self.scene_texts if sid in allowed)
         blocks = []
@@ -221,8 +231,8 @@ class FilmMaterial:
             self.overview,
             selected,
             self.overview,
-            self.characters,
             self.script_enabled,
+            _characters=index,
         )
         return CharacterMaterial(
             material=sub_material,

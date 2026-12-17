@@ -110,8 +110,11 @@ def test_character_filtering_and_for_characters_material(content_fixture, tmp_pa
         (frames / f"{sid}_frame_1.jpg").write_bytes(f"img-{sid}".encode())
     parts = film_frame_parts(film, plan_scene_frames(film, tmp_path))
     material = FilmMaterial.build(film, {"script", "dialogue", "video"}, parts)
+    # 角色索引按需构建：未访问角色材料时不提前解析角色列表
+    assert material._characters is None
 
     idx = build_character_index(film, material.known_ids)
+    assert not hasattr(idx, "no_material")
     assert [c.character_id for c in idx.eligible] == ["c1", "c2", "c_no_scene"]
     assert [c.character_id for c in idx.usable] == ["c1", "c2"]
     assert idx.by_id["c1"].scene_ids == ("S01", "S03")
@@ -125,6 +128,8 @@ def test_character_filtering_and_for_characters_material(content_fixture, tmp_pa
     }
 
     batch_mat = material.for_characters(["c2", "c1"])
+    assert material._characters is not None
+    assert material.characters is material._characters
     # 按影片角色表原序重新编号，且不含全片人物表中的路人或逐人出场 ID 清单
     assert batch_mat.index_by_id == {"c1": 1, "c2": 2}
     assert batch_mat.scene_ids == ("S01", "S02", "S03")

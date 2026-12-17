@@ -93,11 +93,12 @@ export interface DimensionScore {
 /** 标签评审结果。评审口径记录在 calibre.review_config.pass_mode。 */
 export interface TagReview {
   pass: boolean | null
-  relevance: DimensionScore
-  semantics: DimensionScore
-  value: DimensionScore
+  relevance?: DimensionScore
+  semantics?: DimensionScore
+  value?: DimensionScore
   reason: string
   evaluated: boolean
+  unreviewable?: boolean
   evidence_scene_ids: string[]
 }
 
@@ -236,6 +237,7 @@ export interface OpenMovieRow {
   new_pass: number | null
   hit_pass: number | null
   review_missing: number
+  review_unreviewable?: number
   review_pending: number
   metrics: QualityMetrics | null
   stage?: string | null
@@ -273,6 +275,7 @@ export interface OpenEvalReport {
     new_pass: number | null
     hit_pass: number | null
     review_missing: number
+    review_unreviewable?: number
     metrics: QualityMetrics | null
   }
   produced_stats: {
