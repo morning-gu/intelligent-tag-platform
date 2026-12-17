@@ -13,7 +13,7 @@ run 目录的 `results.json` 是生成结果的正典落盘（T2 协议一次性
 
 往返无损契约（tests/test_results_io.py 钉住）：to_dict → json → from_dict
 后与原 ProducedTag 逐字段相等，candidate_sources /
-evidence_scores / applicability_reason 等增量字段一并保留——评测（后续
+evidence_scores / applicability_reason / tag_type 等增量字段一并保留——评测（后续
 任务）与入库（import_run）读同一份正典，不丢任何审核要看的证据。
 
 分层红线：本模块不得 import fastapi（设计文档 §9.4）。
@@ -47,6 +47,7 @@ def produced_tag_to_dict(tag: ProducedTag, *, asset_id: str,
         "target_id": tag.target_id,
         "alias_name": tag.alias_name,
         "generation_reason": tag.generation_reason,
+        "tag_type": tag.tag_type,
         "evidence_scores": tag.evidence_scores,
         "applicability_reason": tag.applicability_reason,
         "candidate_sources": list(tag.candidate_sources),
@@ -76,6 +77,7 @@ def produced_tag_from_dict(row: dict) -> tuple[str, str, ProducedTag]:
         target_id=row.get("target_id"),
         alias_name=row.get("alias_name"),
         generation_reason=row.get("generation_reason"),
+        tag_type=row.get("tag_type"),
         evidence_scores=row.get("evidence_scores"),
         applicability_reason=row.get("applicability_reason"),
         candidate_sources=list(row.get("candidate_sources") or []),

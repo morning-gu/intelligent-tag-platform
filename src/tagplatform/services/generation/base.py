@@ -48,6 +48,12 @@ class GenerationPolicy:
       落 policy_json 留痕，重试同一任务时沿用原供应商；
     - `web_memes_provider`：开放模式开启网络热梗搜索时指定的供应商
       （`qianfan` | `bocha`）；
+    - `websearch_flow`：联网搜索流程版本（`v6` 新流程 | `v5` 旧流程，仅
+      websearch 使用）——打标任务固定 v6，编排层拒绝其他取值；v5 只在
+      联网评测任务里可用（对照基线）；
+    - `websearch_keyword_source`：联网检索词来源（`custom` 定制关键字 |
+      `generated` 模型生成，仅 websearch 使用）——打标任务固定 custom，
+      generated 只在联网评测任务里可用；
     - 合批参数可随开放任务保存，旧任务留空时使用服务配置。
     """
 
@@ -62,6 +68,11 @@ class GenerationPolicy:
     web_memes_provider: str | None = None
     film_references_enabled: bool = False
     film_references_dataset_root: str | None = None
+    # ---- v6 增量（联网标签新流程）：流程版本与检索词来源 ----
+    # 缺省即新流程 + 定制关键字（旧任务的策略 JSON 落库无此二字段时
+    # 走同样缺省，eval 侧按需覆写）。
+    websearch_flow: str = "v6"
+    websearch_keyword_source: str = "custom"
 
 
 @dataclass
@@ -92,6 +103,9 @@ class ProducedTag:
     - `alias_name`：命中库内时模型给出的原词（同名时为空）。它将来写进
       `tag_define.aliases`，本期先随行保存，供入库预览用。
     - `level` 在开放模式等于最终挂载范围。
+    - `tag_type`：产出标签的值类型（`val_fixed` 固定值 | `val_generalized`
+      泛化值）——v6 新流程的产出契约为 None 缺省（v5 产出不带此字段），
+      随 results.json 行落盘留痕。
     """
 
     origin: str  # "catalog" | "generated"
@@ -123,6 +137,9 @@ class ProducedTag:
     # open 产出不填（置信度只对 closed 计算）。向后兼容：默认 None。
     applicability_reason: str | None = None
     candidate_sources: list[CandidateSource] = field(default_factory=list)
+    # ---- v6 增量（联网标签新流程）：产出标签的值类型 ----
+    # None = 未标注（v5 产出行与旧任务行缺省；区别于空串）。
+    tag_type: str | None = None
 
 
 @dataclass

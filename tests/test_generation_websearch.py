@@ -6,7 +6,9 @@ v2 契约（落点完全由 `dir_type=dir_online` 声明，逐目录二分任务
 - resolve_targets：遍历所有 `dir_online` 目录，按有无可用标签二分为
   classify（有标签，候选词表随行）与 newword（无标签）；非 dir_online
   目录不参与；已废弃标签不进候选词表；没有任何 dir_online 目录 → 空
-  元组（调用方据此整轮零产出）；
+  元组（调用方据此整轮零产出）；`dir_ids` 非空时只保留范围内（含子
+  目录）的目录；`all_tags` 收目录下全部未废弃标签（含泛化值，v6 词表），
+  二分口径不变；
 - parse_websearch_output：统一 `{"tags": [...]}` 单键契约。结构性问题
   （非 JSON / 顶层非对象 / tags 不是数组）抛 LLMParseError；单条畸形
   降级丢弃并计入 dropped（非对象、名称超长/占位、重名、tag_id 不在候选
@@ -221,6 +223,27 @@ def test_resolve_targets_classify_includes_subdir_tags():
     root = next(t for t in targets if t.dir_id == "dir_root")
     assert root.task_type == TASK_CLASSIFY
     assert [t.tag_id for t in root.tags] == ["tag_sub"]
+
+
+def test_resolve_targets_dir_ids_keeps_selected_and_children():
+    """`dir_ids` 非空 → 只保留落在范围（含子目录）里的 dir_online 目录。"""
+    _seed_library()
+    targets = resolve_targets(try_load_library(), ["dir_content"])
+    assert [t.dir_id for t in targets] == ["dir_source"]
+
+
+def test_resolve_targets_all_tags_includes_both_types():
+    """`all_tags` 收目录下全部未废弃标签（固定值与泛化值都算，库内顺序）；
+    v5 二分不变——泛化值不算分类候选，无固定值仍转新词任务。"""
+    generalized = {**_tag("tag_horse", "dir_award", "金马奖"),
+                   "tag_type": "val_generalized"}
+    _seed_library(extra_tags=[generalized])
+    award, source = resolve_targets(try_load_library())
+    assert [t.tag_id for t in award.all_tags] == ["tag_horse"]
+    assert award.task_type == TASK_NEWWORD  # v5 二分不变
+    assert [t.tag_id for t in source.all_tags] == [
+        "tag_orig", "tag_novel", "tag_adapt", "tag_script"]
+    assert [t.tag_id for t in source.tags] == [t.tag_id for t in source.all_tags]
 
 
 # ---- parse_websearch_output：单目录 tags 契约 ----
