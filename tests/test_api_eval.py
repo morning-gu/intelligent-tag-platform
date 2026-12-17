@@ -1582,7 +1582,7 @@ def test_open_eval_records_batch_and_web_options(
     start = _open_start_run(client, generation_batch=batch, **web_options)
     assert start.status_code == 200, start.text
     run_id = start.json()["run_id"]
-    assert run_id.endswith("-j4-k3")
+    assert run_id.startswith("run-") and len(run_id.split("-")) == 4
     assert _await_terminal(client, run_id, base=_OPEN)["status"] == "succeeded"
     meta = _await_file(client, run_id, "meta.json", base=_OPEN).json()
     assert meta["generation_batch"] == batch

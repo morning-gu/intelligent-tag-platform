@@ -256,14 +256,9 @@ class OpenEvalService:
         self._active = tuple(x for x in self._active if x != rid)
         self._events.pop(rid, None)
 
-    def _id(self, batch=None):
+    def _id(self):
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-        if batch is None:
-            suffix = ""
-        else:
-            parsed = OpenGenerationBatch.from_value(batch, self.settings)
-            suffix = f"-j{parsed.scenes}-k{parsed.directories}"
-        return f"run-{stamp}-{secrets.token_hex(4)}{suffix}"
+        return f"run-{stamp}-{secrets.token_hex(4)}"
 
     def _models(self):
         return dict(
@@ -320,7 +315,7 @@ class OpenEvalService:
             if not any(p.is_file() for p in (ref_path / "gt").glob("*.csv")):
                 raise EvalValidationError(f"相似影片参考池缺少 gt/*.csv 标签相关性文件：{ref_root}")
         batch = OpenGenerationBatch.from_value(generation_batch, self.settings)
-        rid = self._id(generation_batch)
+        rid = self._id()
         refs = {
             tt: [asdict(f) for f in fs] for tt, fs in (film_references or {}).items() if tt in ids
         }
