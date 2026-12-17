@@ -1,4 +1,5 @@
-// 联网搜索评测工作台（历史与报告优先 + 滑出抽屉新建评测）：
+// 联网搜索评测工作台（评测页四级：总体列表 / 总体详情 / 单片列表 / 单片抽屉，
+// 报告按目录指标重构 2026-12）：
 // - 多进行中 run（eval-concurrent-runs 2026-12-14）：多 run 共用一个轮询
 //   定时器（activeRunIdsRef 集合 + 单 tick 逐 run getWebSearchRun，终态逐
 //   个退出、集合清空才停表）；进行中卡一 run 一卡（ActiveRunCard，本页
@@ -12,6 +13,14 @@
 //   经既有 message.error 透出）；busyHint 改「当前并发 N 个评测 run（全形
 //   态合计）」计数口径（本页进行中 + closed/open 峰值探测各计 1，不再声称
 //   互斥）。
+// - 四级页面（设计 §9）：本文件只留总体列表（九列）与起跑弹窗（流程三选一
+//   映射 policy 两字段）；总体详情（顶部信息/目录指标表/漏斗/单片列表/
+//   下载）在 WebSearchRunDetail，单片抽屉（按目录命中/漏检/多检/被过滤）
+//   在 WebSearchMovieDrawer。运行中的行指标取实时报告（report 端点运行中
+//   回落 live.json）——liveMetrics 随 activeRuns 轮询逐 run 拉取喂行内指标
+//   列；当前报告视图的 run 跳过（面板自刷新已有数据，行内指标直接回落
+//   面板，避免同 run 双通道拉取），取不到（404 未落盘/410 旧 schema）→
+//   静默显示空。
 import {
   Alert,
   Button,
@@ -30,13 +39,13 @@ import {
   message,
 } from 'antd'
 import type { TableProps } from 'antd'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError } from '../../api/client'
 import { listRuns } from '../../api/eval'
 import type { DatasetInfo, MovieRef, MovieSelection, RunStatus } from '../../api/eval'
 import { listOpenRuns } from '../../api/evalOpen'
 import { formatTime } from '../../api/time'
-import { DownloadIcon, FolderIcon } from '../../components/ui/Icons'
+import { FolderIcon } from '../../components/ui/Icons'
 import {
   cancelWebSearchRun,
   deleteWebSearchRun,
@@ -49,14 +58,13 @@ import {
   listWebSearchRuns,
   setWebSearchDatasetRoot,
   startWebSearchRun,
-  websearchFileUrl,
   type StartWebSearchRunRequest,
   type WebSearchEvalReport,
-  type WebSearchEvidenceRow,
-  type WebSearchGtDimension,
-  type WebSearchGtMovieRow,
+  type WebSearchFlow,
+  type WebSearchKeywordSource,
   type WebSearchRunSummary,
 } from '../../api/evalWebsearch'
+import WebSearchRunDetail from './WebSearchRunDetail'
 
 const POLL_INTERVAL_MS = 2000
 
@@ -86,12 +94,30 @@ const STATUS_COLORS: Record<string, string> = {
   failed: 'volcano',
 }
 
+/** 起跑表单值（与后端 StartWebSearchRunRequest 的映射关系见 handleStart）：
+ * flow 为「流程」三选一的表单值——v5 现有流程 / v6-custom 新流程·定制关键
+ * 字 / v6-generated 新流程·生成关键字（默认第二项），起跑时映射成
+ * policy.websearch_flow + policy.websearch_keyword_source 两字段（v5 不带
+ * 关键字来源键）。 */
 interface WebSearchEvalFormValues {
   dataset: string
   movieMode: MovieSelection['mode']
   ids?: string[]
+  flow: 'v5' | 'v6' | 'v6-custom' | 'v6-generated'
   search_provider?: 'bocha' | 'baidu' | 'wikipedia'
   library_xlsx_path: string
+}
+
+/** 表单流程值 → policy 两字段（v5 无关键字来源键——宁缺勿假，服务端按
+ * flow 推导）。 */
+function flowPolicy(
+  flow: WebSearchEvalFormValues['flow'],
+): { websearch_flow: WebSearchFlow; websearch_keyword_source?: WebSearchKeywordSource } {
+  if (flow === 'v5') return { websearch_flow: 'v5' }
+  return {
+    websearch_flow: 'v6',
+    websearch_keyword_source: flow === 'v6-generated' ? 'generated' : 'custom',
+  }
 }
 
 function metricText(v: number | null): string {
@@ -100,47 +126,6 @@ function metricText(v: number | null): string {
 }
 
 const NOWRAP_CELL = { className: 'ui-nowrap' }
-
-const columns: NonNullable<TableProps<WebSearchRunSummary>['columns']> = [
-  {
-    title: '时间',
-    dataIndex: 'started_at',
-    onHeaderCell: () => NOWRAP_CELL,
-    onCell: () => NOWRAP_CELL,
-    render: (v: string | null) => (v === null ? '暂无' : formatTime(v)),
-  },
-  {
-    title: '结束时间',
-    dataIndex: 'finished_at',
-    onHeaderCell: () => NOWRAP_CELL,
-    onCell: () => NOWRAP_CELL,
-    render: (v: string | null) => (v === null ? '暂无' : formatTime(v)),
-  },
-  {
-    title: '数据集',
-    dataIndex: 'dataset_id',
-    render: (v: string | null) =>
-      v === null ? '暂无' : <Typography.Text strong>{v}</Typography.Text>,
-  },
-  {
-    title: '影片数',
-    key: 'progress',
-    render: (_, r) => (r.done === null || r.total === null ? '暂无' : `${r.done}/${r.total}`),
-  },
-  {
-    title: '状态',
-    dataIndex: 'status',
-    render: (v: string) => (
-      <Tag color={STATUS_COLORS[v] ?? 'default'}>{STATUS_LABELS[v] ?? v}</Tag>
-    ),
-  },
-  { title: '奖项数', dataIndex: 'awards', render: metricText },
-  { title: '来源数', dataIndex: 'sources', render: metricText },
-  { title: '新词占比', dataIndex: 'new_ratio', render: metricText },
-  { title: '有资料占比', dataIndex: 'confidence_with_hits', render: metricText },
-  { title: '片均产出', dataIndex: 'avg_per_movie', render: metricText },
-  { title: 'GT F1', dataIndex: 'gt_f1', render: metricText },
-]
 
 /** 进行中卡（eval-concurrent-runs 2026-12-14 多 run 化）：一 run 一卡，内容
  * 即原单卡的 ui-live-surface 段——标题/进度条/计数文案与「实时报告」「取消」
@@ -250,6 +235,35 @@ export default function WebSearchEval() {
       clearTimeout(timer)
     }
   }, [reportRunId, reportIsLive, reportRunIsActive])
+
+  // 运行中的行指标取实时报告（设计 §9.1）：活跃 run 随轮询进度拉实时报告
+  // （运行中回落 live.json）的 summary 三键喂行内指标列；当前报告视图的
+  // run 跳过（面板自刷新已有数据，行内指标直接回落面板）。取不到（404
+  // 未落盘 / 410 旧 schema）→ 静默，行内显示空「暂无」。终态行退出活跃
+  // 集合后用历史行的摘要键（report.json 直读）。
+  const [liveMetrics, setLiveMetrics] = useState<
+    Record<string, WebSearchEvalReport['summary']>
+  >({})
+  useEffect(() => {
+    if (activeRuns.length === 0) return
+    let cancelled = false
+    void (async () => {
+      for (const run of activeRuns) {
+        if (run.run_id === reportRunId) continue
+        try {
+          const data = await getWebSearchReport(run.run_id)
+          if (cancelled) return
+          setLiveMetrics((prev) => ({ ...prev, [run.run_id]: data.summary }))
+        } catch {
+          // 该 run 无实时报告（404 未落盘 / 410 旧 schema）→ 指标显示空，
+          // 不牵连其余活跃 run 的拉取
+        }
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [activeRuns, reportRunId])
 
   const [rootInput, setRootInput] = useState('')
   const [effectiveRoot, setEffectiveRoot] = useState<string | null>(null)
@@ -480,9 +494,13 @@ export default function WebSearchEval() {
     }
     const root = rootInput.trim()
     if (root) req.dataset_root = root
+    // 流程三选一 → policy 两字段（v5 不带关键字来源键）；search_provider
+    // 照旧携带（表单 initialValue bocha 常驻）
+    const policy: NonNullable<StartWebSearchRunRequest['policy']> = flowPolicy(values.flow)
     if (values.search_provider) {
-      req.policy = { search_provider: values.search_provider }
+      policy.search_provider = values.search_provider
     }
+    req.policy = policy
     setSubmitting(true)
     setStartError(null)
     try {
@@ -563,6 +581,7 @@ export default function WebSearchEval() {
       if (err instanceof ApiError && err.status === 404) {
         message.warning('报告生成中，稍后重试')
       } else {
+        // 410（旧 schema 停用）等按普通 API 错误透出后端 detail
         message.error(err instanceof Error ? err.message : '报告加载失败')
       }
     }
@@ -587,13 +606,68 @@ export default function WebSearchEval() {
   const busyHint =
     concurrentRunCount > 0 ? `当前并发 ${concurrentRunCount} 个评测 run（全形态合计）` : null
 
+  // 行内指标（设计 §9.1）：运行中的行取实时报告（当前报告视图的 run 直接
+  // 回落面板数据，其余活跃 run 回落 liveMetrics），取不到 → null「暂无」；
+  // 终态行用历史行摘要键（report.json 直读）。
+  function rowMetrics(r: WebSearchRunSummary): {
+    precision: number | null
+    recall: number | null
+    f1: number | null
+  } {
+    if (r.status === 'running') {
+      if (report?.runId === r.run_id) return report.data.summary
+      const live = liveMetrics[r.run_id]
+      if (live !== undefined) return live
+    }
+    return { precision: r.precision, recall: r.recall, f1: r.f1 }
+  }
+
+  const columns: NonNullable<TableProps<WebSearchRunSummary>['columns']> = [
+    {
+      title: '开始时间',
+      dataIndex: 'started_at',
+      onHeaderCell: () => NOWRAP_CELL,
+      onCell: () => NOWRAP_CELL,
+      render: (v: string | null) => (v === null ? '暂无' : formatTime(v)),
+    },
+    {
+      title: '结束时间',
+      dataIndex: 'finished_at',
+      onHeaderCell: () => NOWRAP_CELL,
+      onCell: () => NOWRAP_CELL,
+      render: (v: string | null) => (v === null ? '暂无' : formatTime(v)),
+    },
+    {
+      title: '数据集',
+      dataIndex: 'dataset_id',
+      render: (v: string | null) =>
+        v === null ? '暂无' : <Typography.Text strong>{v}</Typography.Text>,
+    },
+    {
+      title: '状态',
+      dataIndex: 'status',
+      render: (v: string) => (
+        <Tag color={STATUS_COLORS[v] ?? 'default'}>{STATUS_LABELS[v] ?? v}</Tag>
+      ),
+    },
+    {
+      title: '完成数量',
+      key: 'progress',
+      render: (_, r) => (r.done === null || r.total === null ? '暂无' : `${r.done}/${r.total}`),
+    },
+    { title: '精确率', key: 'precision', render: (_, r) => metricText(rowMetrics(r).precision) },
+    { title: '召回率', key: 'recall', render: (_, r) => metricText(rowMetrics(r).recall) },
+    { title: 'F1', key: 'f1', render: (_, r) => metricText(rowMetrics(r).f1) },
+  ]
+
   const actionColumns: TableProps<WebSearchRunSummary>['columns'] = [
     {
       title: '操作',
       key: 'actions',
-      width: 168,
+      width: 230,
       render: (_, r) => {
         const deletable = TERMINAL_STATUSES.has(r.status)
+        const running = r.status === 'running'
         // 重试显隐（eval-retry 2026-12）：非 running 且（失败>0 或
         // done<total——aborted/cancelled/failed 的余量与失败片）；
         // null 进度不可辨 → 不显（宁缺勿假，与指标列同纪律）
@@ -601,6 +675,28 @@ export default function WebSearchEval() {
           && ((r.failed ?? 0) > 0 || (r.done ?? 0) < (r.total ?? 0))
         return (
           <span onClick={(e) => e.stopPropagation()}>
+            <Button size="small" type="text" onClick={() => toggleReport(r.run_id)}>
+              详情
+            </Button>
+            {running && (
+              <Button
+                danger
+                size="small"
+                type="text"
+                onClick={() => void handleCancel(r.run_id)}
+              >
+                取消
+              </Button>
+            )}
+            {retryable && (
+              <Button
+                size="small"
+                type="text"
+                onClick={() => void handleRetry(r.run_id)}
+              >
+                重试失败用例
+              </Button>
+            )}
             <Popconfirm
               title="删除该 run 及其产物？"
               description="磁盘目录与历史记录一并移除，不可恢复"
@@ -613,15 +709,6 @@ export default function WebSearchEval() {
                 删除
               </Button>
             </Popconfirm>
-            {retryable && (
-              <Button
-                size="small"
-                type="text"
-                onClick={() => void handleRetry(r.run_id)}
-              >
-                重试失败用例
-              </Button>
-            )}
           </span>
         )
       },
@@ -724,24 +811,8 @@ export default function WebSearchEval() {
             <h2 className="ui-surface-title">
               {`评测报告：${report.runId}${reportIsLive ? '（检索进行中…）' : ''}`}
             </h2>
-            <Space wrap size={8}>
-              <a
-                className="ui-download-pill"
-                href={websearchFileUrl(report.runId, 'report.md')}
-              >
-                <DownloadIcon />
-                <span>下载 report.md</span>
-              </a>
-              <a
-                className="ui-download-pill"
-                href={websearchFileUrl(report.runId, 'metrics.csv')}
-              >
-                <DownloadIcon />
-                <span>下载 metrics.csv</span>
-              </a>
-            </Space>
           </div>
-          <WebSearchReportBody data={report.data} />
+          <WebSearchRunDetail runId={report.runId} data={report.data} />
         </section>
       )}
 
@@ -853,6 +924,15 @@ export default function WebSearchEval() {
                 />
               </Form.Item>
             )}
+            <Form.Item name="flow" label="流程" initialValue="v6-custom">
+              <Radio.Group
+                options={[
+                  { value: 'v5', label: '现有流程' },
+                  { value: 'v6-custom', label: '新流程·定制关键字' },
+                  { value: 'v6-generated', label: '新流程·生成关键字' },
+                ]}
+              />
+            </Form.Item>
             <Form.Item name="search_provider" label="搜索服务商" initialValue="bocha">
               <Radio.Group
                 options={[
@@ -876,324 +956,6 @@ export default function WebSearchEval() {
           </Form>
         </div>
       </Modal>
-    </div>
-  )
-}
-
-function EvidenceLinks({ evidences }: { evidences: WebSearchEvidenceRow[] }) {
-  if (evidences.length === 0) return null
-  return (
-    <div className="ui-subpanel" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-      {evidences.map((e, idx) => (
-        <div key={`evidence-${idx}`} style={{ wordBreak: 'break-all', fontSize: 13 }}>
-          {e.url !== null ? (
-            <a href={e.url} target="_blank" rel="noopener noreferrer">
-              {e.description}
-            </a>
-          ) : (
-            e.description
-          )}
-        </div>
-      ))}
-    </div>
-  )
-}
-
-/** 与后端 websearch_report.py `_normalize_name` 对齐的名称归一化：NFKC + 去空白 + 去尾缀「奖」，
- * 用于把产出条目名映射到 gt.per_movie 的 hits / false_positives（均为归一化形态）。 */
-function normalizeGtName(name: string): string {
-  return name.normalize('NFKC').replace(/\s+/g, '').replace(/奖+$/, '')
-}
-
-/** 理由文本中的「资料[N]」编号渲染为超链接：[N] 跳转 evidence[N-1].url
- *（编号与 LLM 提示的检索资料 1-based 序号对齐）；无对应证据或无 url 时
- * 保持纯文本。 */
-function ReasonText({ text, evidence }: { text: string; evidence: WebSearchEvidenceRow[] }) {
-  const parts = text.split(/(\[\d+\])/g)
-  return (
-    <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
-      {parts.map((p, i) => {
-        const m = /^\[(\d+)\]$/.exec(p)
-        if (m === null) return p
-        const ev = evidence[Number(m[1]) - 1]
-        if (ev === undefined || ev.url === null) return p
-        return (
-          <a key={i} href={ev.url} target="_blank" rel="noopener noreferrer">
-            {p}
-          </a>
-        )
-      })}
-    </Typography.Text>
-  )
-}
-
-/** GT 真值标注：命中（绿）/ 假阳性（红）；无真值或不在两集合时不标注。 */
-function GtVerdictTag({ name, gtRow }: { name: string; gtRow: WebSearchGtMovieRow | null }) {
-  if (gtRow === null) return null
-  const key = normalizeGtName(name)
-  if (gtRow.false_positives.includes(key)) return <Tag color="red">假阳性</Tag>
-  if (gtRow.hits.includes(key)) return <Tag color="green">命中</Tag>
-  return null
-}
-
-/** 单影片展开明细：逐条展示奖项/素材来源名称与判定理由（含「资料[N]」检索引用），
- * 有 GT 真值时按归一化名标注命中/假阳性，并单列漏检清单（GT 有/产出无），
- * 底部保留检索证据链接。 */
-function WebSearchMovieDetail({
-  row,
-  gtRow,
-  gtActive,
-}: {
-  row: WebSearchEvalReport['movies'][number]
-  gtRow: WebSearchGtMovieRow | null
-  gtActive: boolean
-}) {
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-      {gtActive && gtRow === null && (
-        <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
-          该片不在 GT 真值集（websearch-scores）中，产出条目不参与对比标注。
-        </Typography.Text>
-      )}
-      {row.awards.length > 0 && (
-        <div className="ui-subpanel" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <Typography.Text strong style={{ fontSize: 13 }}>{`奖项（${row.awards.length}）`}</Typography.Text>
-          {row.awards.map((a, idx) => (
-            <div key={`award-${idx}`} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-              <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6, flexWrap: 'wrap' }}>
-                <Typography.Text strong style={{ fontSize: 13 }}>
-                  {a.name}
-                </Typography.Text>
-                <GtVerdictTag name={a.name} gtRow={gtRow} />
-              </div>
-              {a.reason !== null && a.reason !== '' && (
-                <ReasonText text={a.reason} evidence={row.evidence} />
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-      {row.sources.length > 0 && (
-        <div className="ui-subpanel" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <Typography.Text strong style={{ fontSize: 13 }}>{`素材来源（${row.sources.length}）`}</Typography.Text>
-          {row.sources.map((s, idx) => (
-            <div key={`source-${idx}`} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-              <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6, flexWrap: 'wrap' }}>
-                <Typography.Text strong style={{ fontSize: 13 }}>
-                  {s.tag_name}
-                </Typography.Text>
-                <GtVerdictTag name={s.tag_name} gtRow={gtRow} />
-              </div>
-              {s.reason !== null && s.reason !== '' && (
-                <ReasonText text={s.reason} evidence={row.evidence} />
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-      {gtActive && gtRow !== null && gtRow.missed.length > 0 && (
-        <div className="ui-subpanel" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <Typography.Text strong style={{ fontSize: 13 }}>{`漏检（${gtRow.missed.length}）`}</Typography.Text>
-          <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
-            真值集中该片的标签，本次产出未抽出：
-          </Typography.Text>
-          {gtRow.missed.map((name, idx) => (
-            <div key={`missed-${idx}`} style={{ display: 'flex', alignItems: 'flex-start', gap: 6, flexWrap: 'wrap' }}>
-              <Typography.Text strong style={{ fontSize: 13 }}>
-                {name}
-              </Typography.Text>
-              <Tag color="orange">漏检</Tag>
-            </div>
-          ))}
-        </div>
-      )}
-      {row.evidence.length > 0 && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-          <Typography.Text strong style={{ fontSize: 13 }}>{`检索证据（${row.evidence.length}）`}</Typography.Text>
-          <EvidenceLinks evidences={row.evidence} />
-        </div>
-      )}
-    </div>
-  )
-}
-
-/** GT 对比面板：分维度宏平均 P/R/F1 + coverage 汇总。逐片命中/漏检/假阳性
- * 明细在下方 movies 表的单影片展开行中（名称为归一化形态——NFKC + 去空白 +
- * 去尾缀「奖」后的比对键），此处不再重复整体逐片表。 */
-function WebSearchGtPanel({ gt }: { gt: WebSearchEvalReport['gt'] }) {
-  if (gt === null) return null
-  const dims: Array<[string, WebSearchGtDimension | null]> = [
-    ['awards', gt.dimensions.awards],
-    ['sources', gt.dimensions.sources],
-    ['combined', gt.dimensions.combined],
-  ]
-  const dimLabels: Record<string, string> = {
-    awards: '奖项',
-    sources: '来源',
-    combined: '合并',
-  }
-  return (
-    <div className="ui-subpanel" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-      <Typography.Text strong>GT 对比（websearch-scores 真值 · 名称归一化匹配）</Typography.Text>
-      <Table
-        rowKey="dim"
-        size="small"
-        pagination={false}
-        dataSource={dims.map(([dim, d]) => ({ dim, d }))}
-        columns={[
-          {
-            title: '维度',
-            dataIndex: 'dim',
-            width: 80,
-            render: (v: string) => dimLabels[v] ?? v,
-          },
-          {
-            title: 'precision',
-            render: (_, r) => metricText(r.d?.precision ?? null),
-          },
-          {
-            title: 'recall',
-            render: (_, r) => metricText(r.d?.recall ?? null),
-          },
-          {
-            title: 'F1',
-            render: (_, r) => metricText(r.d?.f1 ?? null),
-          },
-          {
-            title: '参与片数',
-            render: (_, r) => (r.d === null ? '暂无' : String(r.d.n)),
-          },
-        ]}
-      />
-      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-        {`GT 覆盖率 ${metricText(gt.coverage)} · 参与对比 ${gt.gt_movies} GT 片 / ${gt.produced_movies} 产出片 · 匹配口径：NFKC + 去空白 + 去尾缀「奖」`}
-      </Typography.Text>
-    </div>
-  )
-}
-
-function WebSearchReportBody({ data }: { data: WebSearchEvalReport }) {
-  const { summary, calibre, gt } = data
-  const gtByTt = useMemo(() => {
-    const m = new Map<string, WebSearchGtMovieRow>()
-    for (const r of gt?.per_movie ?? []) m.set(r.tt, r)
-    return m
-  }, [gt])
-  /** 行内 GT 判定计数（匹配/多检/漏检）；无 GT 数据或该片不在真值集 →「—」。 */
-  const gtCount = (
-    r: WebSearchEvalReport['movies'][number],
-    field: 'hits' | 'false_positives' | 'missed',
-  ) => {
-    const g = gt === null ? null : (gtByTt.get(r.tt) ?? null)
-    if (g === null) return <Typography.Text type="secondary">—</Typography.Text>
-    return String(g[field].length)
-  }
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      {data.banner.length > 0 && (
-        <Alert
-          type="warning"
-          showIcon
-          title="报告口径提示"
-          description={
-            <ul style={{ margin: 0, paddingLeft: 20 }}>
-              {data.banner.map((line) => (
-                <li key={line}>{line}</li>
-              ))}
-            </ul>
-          }
-        />
-      )}
-
-      {gt !== null && <WebSearchGtPanel gt={gt} />}
-
-      <div className="ui-stat-grid-4">
-        <div className="ui-subpanel">
-          <div className="ui-stat-label">奖项新词</div>
-          <div className="ui-stat-value" style={{ fontSize: 22, color: 'var(--accent)' }}>
-            {summary.awards}
-          </div>
-        </div>
-        <div className="ui-subpanel">
-          <div className="ui-stat-label">素材来源</div>
-          <div className="ui-stat-value" style={{ fontSize: 22 }}>
-            {summary.sources}
-          </div>
-        </div>
-        <div className="ui-subpanel">
-          <div className="ui-stat-label">新词占比</div>
-          <div className="ui-stat-value" style={{ fontSize: 22 }}>
-            {metricText(summary.new_ratio)}
-          </div>
-        </div>
-        <div className="ui-subpanel">
-          <div className="ui-stat-label">有检索资料占比</div>
-          <div className="ui-stat-value" style={{ fontSize: 22, color: 'var(--success-text)' }}>
-            {metricText(summary.confidence_with_hits)}
-          </div>
-        </div>
-      </div>
-
-      <div className="ui-meta-strip">
-        <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
-          {`样本 ${data.sample_accounting.ok}/${data.sample_accounting.total} 成功、${data.sample_accounting.failed} 失败 · LLM ${calibre.llm_model} · 检索 ${calibre.search_provider ?? '—'} · 库 ${calibre.library_version ?? '—'} · 提示词 ${calibre.prompt_version ?? '—'}`}
-        </Typography.Text>
-      </div>
-
-      <Table<WebSearchEvalReport['movies'][number]>
-        rowKey="tt"
-        size="small"
-        pagination={false}
-        dataSource={data.movies}
-        expandable={{
-          expandedRowRender: (r) => (
-            <WebSearchMovieDetail
-              row={r}
-              gtRow={gtByTt.get(r.tt) ?? null}
-              gtActive={gt !== null}
-            />
-          ),
-        }}
-        columns={[
-          {
-            title: '影片',
-            dataIndex: 'tt',
-            render: (v: string) => <span className="ui-mono">{v}</span>,
-          },
-          {
-            title: '标题',
-            dataIndex: 'title',
-            render: (v: string) => <Typography.Text strong>{v}</Typography.Text>,
-          },
-          { title: '奖项数', render: (_, r) => String(r.awards.length) },
-          { title: '来源数', render: (_, r) => String(r.sources.length) },
-          { title: '证据数', render: (_, r) => String(r.evidence.length) },
-          { title: '匹配数', render: (_, r) => gtCount(r, 'hits') },
-          { title: '多检数', render: (_, r) => gtCount(r, 'false_positives') },
-          { title: '漏检数', render: (_, r) => gtCount(r, 'missed') },
-          {
-            title: '耗时(ms)',
-            dataIndex: 'elapsed_ms',
-            onHeaderCell: () => NOWRAP_CELL,
-            onCell: () => NOWRAP_CELL,
-          },
-        ]}
-      />
-
-      {data.failed_movies.length > 0 && (
-        <Alert
-          type="error"
-          showIcon
-          title={`失败影片 ${data.failed_movies.length} 部`}
-          description={
-            <ul style={{ margin: 0, paddingLeft: 20 }}>
-              {data.failed_movies.map((m) => (
-                <li key={m.tt}>{`${m.tt}：${m.error}`}</li>
-              ))}
-            </ul>
-          }
-        />
-      )}
     </div>
   )
 }
