@@ -9,7 +9,11 @@ from time import perf_counter
 from tagplatform.capabilities.llm.scheduling import join, run_sync
 from tagplatform.capabilities.prompts.open_generation import CHARACTER_GENERATION_PROMPT
 from tagplatform.services.content.rendering import FilmMaterial
-from tagplatform.services.tags.open_scoring import MIN_CHARACTER_EVIDENCE_SCENES, Target
+from tagplatform.services.tags.open_scoring import (
+    MIN_CHARACTER_EVIDENCE_SCENES,
+    Target,
+    extract_scene_ids,
+)
 
 from .calls import GenerationPass, batches
 from .keyframes import film_frame_parts
@@ -124,7 +128,7 @@ async def generate_characters(
             if character_id is None:
                 task.invalid(cid, row, "角色名缺失或不在本批")
                 continue
-            valid_scenes = tuple(sid for sid in row.scenes if sid in valid_batch_scenes)
+            valid_scenes = extract_scene_ids(valid_batch_scenes, row.reason)
             if len(valid_scenes) < MIN_CHARACTER_EVIDENCE_SCENES:
                 task.invalid(
                     cid, row, f"角色候选缺少至少 {MIN_CHARACTER_EVIDENCE_SCENES} 个本批有效场景"

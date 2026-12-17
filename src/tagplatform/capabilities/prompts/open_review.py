@@ -80,9 +80,8 @@ OPEN_SCORING_PROMPT = f"""## 开放标签评分
 
 ## 单标签评分输出字段
 - tag：原样返回待评估标签名称。
-- relevance 和 semantics：分别返回 {{"reason": "具体理由", "score": 1–5 整数或 null}}。
+- relevance 和 semantics：分别返回 {{"reason": "具体理由", "score": 1–5 整数或 null}}。相关性理由（relevance.reason）中须直接写明在全片材料中定位到的完整场景 ID（content 级 relevance ≥ 4 时须写出至少两个独立段落对应的不同场景 ID，scene 级须写出至少一个场景 ID）。
 - value_scores：presentation、search、recommendation 三个方向分别返回 {{"reason": "该方向的具体理由", "score": 1–5 整数}}。
-- evidence_scene_ids：按支持力度列出在全片材料中自主定位的完整场景 ID，无引用时返回空数组。content 级的 relevance ≥ 4 时须列出至少两个独立段落对应的不同场景，scene 级须列出至少一个场景。相关性理由也请写明实际引用的场景 ID。
 - confidence：0–1，对本条评分结果的把握。
 
 只输出一个 JSON 对象，每个待评估标签返回一次，不要附加解释或 Markdown 代码块。例如：
@@ -90,20 +89,19 @@ OPEN_SCORING_PROMPT = f"""## 开放标签评分
   "reviews": [
     {{
       "tag": "示例标签",
-      "relevance": {{"reason": "相关性理由", "score": 5}},
+      "relevance": {{"reason": "scene_001与scene_002中均出现对应的关键情节。", "score": 5}},
       "semantics": {{"reason": "语义理由", "score": 4}},
       "value_scores": {{
         "presentation": {{"reason": "呈现理由", "score": 4}},
         "search": {{"reason": "搜索理由", "score": 5}},
         "recommendation": {{"reason": "推荐理由", "score": 3}}
       }},
-      "evidence_scene_ids": ["scene_001", "scene_002"],
       "confidence": 0.85
     }}
   ]
 }}"""
 
-OPEN_SCORING_RETRY_HINT = "上一响应缺少可用评审结果或存在格式错误。请严格按系统协议在 reviews 中为每条待评估标签返回原样 tag、relevance、semantics、value_scores（presentation/search/recommendation 均为 1–5 整数）及各自理由、evidence_scene_ids 和 confidence，只输出一个 JSON 对象。"
+OPEN_SCORING_RETRY_HINT = "上一响应缺少可用评审结果或存在格式错误。请严格按系统协议在 reviews 中为每条待评估标签返回原样 tag、relevance、semantics、value_scores（presentation/search/recommendation 均为 1–5 整数）及各自理由和 confidence，只输出一个 JSON 对象。"
 
 OPEN_SCENE_SCORING_PROMPT = f"""## 开放标签场景级评分
 你是影视标签评估员。请根据提供的影片背景和本批场景材料，对「待评估标签」中的每条场景级标签独立评分，并在结果中原样返回每条标签的整数候选编号（id）。
@@ -134,9 +132,8 @@ OPEN_SCENE_SCORING_PROMPT = f"""## 开放标签场景级评分
 
 ## 单标签评分输出字段
 - id：原样返回待评估标签的整数候选编号。
-- relevance 和 semantics：分别返回 {{"reason": "具体理由", "score": 1–5 整数或 null}}。
+- relevance 和 semantics：分别返回 {{"reason": "具体理由", "score": 1–5 整数或 null}}。相关性理由（relevance.reason）中须直接写明对应场景的完整场景 ID（成立时写出该场景 ID）。
 - value_scores：presentation、search、recommendation 三个方向分别返回 {{"reason": "该方向的具体理由", "score": 1–5 整数}}。
-- evidence_scene_ids：列出在对应场景中找到有效依据的完整场景 ID（成立时填入对应场景 ID，无有效依据时返回空数组）。相关性理由中也请写明实际引用的场景 ID。
 - confidence：0–1，对本条评分结果的把握。
 
 只输出一个 JSON 对象，每个待评估标签按其候选编号返回一次，省略解释文字和 Markdown 代码块。例如：
@@ -151,13 +148,12 @@ OPEN_SCENE_SCORING_PROMPT = f"""## 开放标签场景级评分
         "search": {{"reason": "符合动作场面的检索需求。", "score": 4}},
         "recommendation": {{"reason": "能够区分动作场景偏好。", "score": 4}}
       }},
-      "evidence_scene_ids": ["S01"],
       "confidence": 0.95
     }}
   ]
 }}"""
 
-OPEN_SCENE_SCORING_RETRY_HINT = "上一响应缺少可用评审结果或存在格式错误。请严格按系统协议在 reviews 中为每条待评估标签返回原样整数 id、relevance、semantics、value_scores（presentation/search/recommendation 均为 1–5 整数）及各自理由、evidence_scene_ids 和 confidence，只输出一个 JSON 对象。"
+OPEN_SCENE_SCORING_RETRY_HINT = "上一响应缺少可用评审结果或存在格式错误。请严格按系统协议在 reviews 中为每条待评估标签返回原样整数 id、relevance、semantics、value_scores（presentation/search/recommendation 均为 1–5 整数）及各自理由和 confidence，只输出一个 JSON 对象。"
 
 OPEN_CHARACTER_SCORING_PROMPT = f"""## 开放标签角色级评分
 你是影视标签评估员。请根据提供的影片背景、目标角色与出场场景材料，逐项判断「待评估标签」中的每条角色级标签是否准确刻画对应角色，依据提供的场景材料独立评分并引用证据，在结果中原样返回每条标签的整数候选编号（id）。
@@ -175,7 +171,7 @@ OPEN_CHARACTER_SCORING_PROMPT = f"""## 开放标签角色级评分
 
 ### 1. 内容相关性（relevance，1–5 整数或 null）
 先确定标签名称断言的人物特征、倾向或变化及必要限定，再结合「目标角色」与本批提供的场景材料，判断该标签是否准确刻画对应角色。
-每条通过的标签必须有至少两个不同场景的支持。请在 evidence_scene_ids 中列出依据，证据不足时如实评分。
+每条通过的标签必须有至少两个不同场景的支持。请在相关性理由中写明引用的完整场景 ID，证据不足时如实评分。
 影片背景和角色描述仅提供上下文，具体事实须锚定到本批提供的场景材料中。
 - 1：材料直接反驳该角色特征或必要限定，或可核验的场景材料中找不到相关表现。
 - 2：仅有相关角色出场或一般话题，核心人物特征、倾向或变化缺乏明确记录或可推导依据。
@@ -188,9 +184,8 @@ OPEN_CHARACTER_SCORING_PROMPT = f"""## 开放标签角色级评分
 
 ## 单标签评分输出字段
 - id：原样返回待评估标签的整数候选编号。
-- relevance 和 semantics：分别返回 {{"reason": "具体理由", "score": 1–5 整数或 null}}。
+- relevance 和 semantics：分别返回 {{"reason": "具体理由", "score": 1–5 整数或 null}}。相关性理由（relevance.reason）中须直接写明支撑该角色标签的完整场景 ID（至少两个不同场景才充分）。
 - value_scores：presentation、search、recommendation 三个方向分别返回 {{"reason": "该方向的具体理由", "score": 1–5 整数}}。
-- evidence_scene_ids：列出在本次提供材料中支撑该角色标签的完整场景 ID（至少两个不同场景才充分，证据不足时如实列出或返回空数组）。相关性理由中也请写明实际引用的场景 ID。
 - confidence：0–1，对本条评分结果的把握。
 
 只输出一个 JSON 对象，每个待评估标签按其候选编号返回一次，省略解释文字和 Markdown 代码块。例如：
@@ -205,10 +200,9 @@ OPEN_CHARACTER_SCORING_PROMPT = f"""## 开放标签角色级评分
         "search": {{"reason": "可作为人物性格类检索特征。", "score": 4}},
         "recommendation": {{"reason": "间接体现偏温情笃定的人物气质。", "score": 3}}
       }},
-      "evidence_scene_ids": ["S01", "S03"],
       "confidence": 0.95
     }}
   ]
 }}"""
 
-OPEN_CHARACTER_SCORING_RETRY_HINT = "上一响应缺少可用评审结果或存在格式错误。请严格按系统协议在 reviews 中为每条待评估标签返回原样整数候选编号 id、relevance、semantics、value_scores（presentation/search/recommendation 均为 1–5 整数）及各自理由、evidence_scene_ids 和 confidence，只输出一个 JSON 对象。"
+OPEN_CHARACTER_SCORING_RETRY_HINT = "上一响应缺少可用评审结果或存在格式错误。请严格按系统协议在 reviews 中为每条待评估标签返回原样整数候选编号 id、relevance、semantics、value_scores（presentation/search/recommendation 均为 1–5 整数）及各自理由和 confidence，只输出一个 JSON 对象。"

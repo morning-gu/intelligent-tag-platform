@@ -6,7 +6,7 @@ from .decision import (
     VALUE_DIRECTION_FLOOR,
     decide_open_tag,
 )
-from .evidence import select_open_scene_evidence
+from .evidence import extract_scene_ids, select_open_scene_evidence
 from .messages import (
     OPEN_SCORING_BATCH_SIZE,
     batch_by_unique_tag,
@@ -25,6 +25,7 @@ __all__ = [
     "OPEN_SCORE_FLOORS",
     "VALUE_DIRECTION_FLOOR",
     "decide_open_tag",
+    "extract_scene_ids",
     "select_open_scene_evidence",
     "OPEN_SCORING_BATCH_SIZE",
     "normalize_key",

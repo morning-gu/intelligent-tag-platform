@@ -45,16 +45,13 @@ class _BaseRating(BaseModel):
     relevance: Axis
     semantics: Axis
     value_scores: dict[str, Direction]
-    evidence_scene_ids: list
     confidence: float = Field(strict=True, ge=0, le=1)
 
     def evaluate(self, item, known_ids, weights):
         sem = self.semantics
         if not (item.desc or "").strip() and sem.score in (3, 4, 5):
             sem = Axis(score=None, reason="缺少释义")
-        evidence = select_open_scene_evidence(
-            known_ids, self.evidence_scene_ids, self.relevance.reason
-        )
+        evidence = select_open_scene_evidence(known_ids, self.relevance.reason)
         if item.target.scope == "scene":
             evidence = tuple(sid for sid in evidence if sid == item.target.id)
         scores = {k: self.value_scores[k].score for k in VALUE_DIRECTIONS}

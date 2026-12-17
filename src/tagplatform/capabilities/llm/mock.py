@@ -198,9 +198,14 @@ def _open_generation(text, film):
     if not directory or not ids:
         return {"tags":[]}
     names = ["多线叙事"] if film else ["情感张力","人物冲突","情绪对峙"]
+    if film:
+        reason = f"场景{'、'.join(ids[:2])}中的人物关系和情节推进"
+        return {"tags":[dict(tag=name, desc=f"以{name}为核心的影视叙事表现手法", dir=directory[1],
+                             reason=reason)
+                        for name in names]}
     return {"tags":[dict(tag=name, desc=f"以{name}为核心的影视叙事表现手法", dir=directory[1],
-                         scenes=ids[:2] if film else [sid], reason="场景中的人物关系和情节推进")
-                    for sid in (ids[:1] if film else ids) for name in names]}
+                         scenes=[sid], reason="场景中的人物关系和情节推进")
+                    for sid in ids for name in names]}
 
 
 def _open_character_generation(text):
@@ -219,7 +224,6 @@ def _open_character_generation(text):
                     tag="重信守诺",
                     desc="在多场情境中坚持兑现承诺的人物特质",
                     dir=path,
-                    scenes=ids[:2],
                     reason=f"角色在{ids[0]}和{ids[1]}中均体现出稳定的行为倾向",
                 )
             )
@@ -236,7 +240,7 @@ def _open_scoring_output(text):
                          semantics=dict(score=4 if "通用释义：" in block else None,reason="名称与目录定义匹配"),
                          value_scores={k:dict(score=4,reason="具有区分度") for k in
                                        ("presentation","search","recommendation")},
-                         confidence=0.9,evidence_scene_ids=evidence))
+                         confidence=0.9))
     return {"reviews":rows}
 
 
@@ -256,7 +260,6 @@ def _open_character_scoring_output(text):
                     for k in ("presentation", "search", "recommendation")
                 },
                 confidence=0.9,
-                evidence_scene_ids=evidence,
             )
         )
     return {"reviews": rows}
@@ -273,7 +276,7 @@ def _open_scene_scoring_output(text):
                          semantics=dict(score=4 if "通用释义：" in block else None,reason="名称与目录定义匹配"),
                          value_scores={k:dict(score=4,reason="具有区分度") for k in
                                        ("presentation","search","recommendation")},
-                         confidence=0.9,evidence_scene_ids=evidence))
+                         confidence=0.9))
     return {"reviews":rows}
 
 

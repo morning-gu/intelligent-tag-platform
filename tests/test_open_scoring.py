@@ -27,7 +27,6 @@ def review(
             for d, v in zip(("presentation", "search", "recommendation"), values)
         },
         confidence=0.9,
-        evidence_scene_ids=ids,
     )
 
 
@@ -41,8 +40,8 @@ def test_evidence_and_mapping():
     assert batch_by_unique_tag([ITEM, dup, other], lambda i: i.tag) == [[ITEM, other], [dup]]
     assert "internal" not in str(build_open_scoring_messages("材料", [ITEM]))
     result = parse(
-        review(other.tag, ids=[], reason="s_010 s_012 s_01-extra"),
-        review(ids=["xx", "s_2", "s_010", "s_2"]),
+        review(other.tag, reason="s_010 s_012 s_01-extra"),
+        review(reason="xx s_2 s_010 s_2 s_01"),
         items=[ITEM, other],
     )
     assert result["internal"].evidence_scene_ids == ("s_2", "s_010", "s_01")
@@ -117,9 +116,12 @@ def test_blind_protocol_recovery(content_fixture, independent):
             for name in reversed(tags):
                 if len(tags) > 1 and name == "漏判":
                     continue
-                ids = ["invalid", "s_2", "s_2", "s_010"] if name == "次词" else []
-                reason = "s_010 s_012" if name == "孤证" else "s_01和s_010"
-                rows.append(review(name, ids=ids, reason=reason))
+                reason = (
+                    "s_010 s_012"
+                    if name == "孤证"
+                    else ("s_2、s_010、s_01" if name == "次词" else "s_01和s_010")
+                )
+                rows.append(review(name, reason=reason))
             return LLMResponse(json.dumps(dict(reviews=rows)), {}, {}, True)
 
     if independent:
@@ -655,7 +657,7 @@ def test_character_scoring_evidence_rules_and_subbatch_recovery(content_fixture,
                     indexed_review(1, ids=["S01", "S02", "S04"], reason="S01与S02支持甲"),  # 合批间接证据保留、批外 S04 排除
                     indexed_review(2, ids=["S01", "S01"], reason="仅S01"),  # 重复去重 -> 1 场不通过
                     indexed_review(3, ids=["S01", "S04"], reason="S01与S04"),  # S04 批外排除 -> 1 场不通过
-                    indexed_review(4, ids=["S01"], reason="另有S02中乙转述"),  # 理由补证 -> 2 场通过
+                    indexed_review(4, reason="S01与S02中乙转述"),  # 理由正则提取 -> 2 场通过
                     indexed_review(6, ids=["S02", "S03"], reason="S02与S03"),  # 乙通过
                 ]
             else:

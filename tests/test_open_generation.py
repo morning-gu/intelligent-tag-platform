@@ -29,7 +29,7 @@ class Client:
                 assert (d + "场" in text) == (d in paths)
                 assert (d + "参考" in text) == (d in paths)
             assert "片名" in text and "梗概文本" in text
-            rows = [dict(tag=d + "片", dir=d, scenes=ids) for d in paths]
+            rows = [dict(tag=d + "片", dir=d, reason=f"见{'、'.join(ids)}") for d in paths]
         rows.append(dict(tag="错误目录", dir="非法", scenes=ids))
         return LLMResponse(json.dumps({"tags": rows}), {}, {}, True)
 
@@ -494,21 +494,21 @@ def test_character_generation_batching_validation_and_mock(content_fixture):
             if run_id.endswith(":1:0"):
                 rows = [
                     # 非法角色名（布尔、缺名、数字编号、不在本批）均拒绝
-                    dict(character=True, tag="布尔拒", desc="释义", dir="人物/性格", scenes=["S01", "S02"], reason="r"),
-                    dict(tag="缺名拒", desc="释义", dir="人物/性格", scenes=["S01", "S02"], reason="r"),
-                    dict(character=1, tag="编号拒", desc="释义", dir="人物/性格", scenes=["S01", "S02"], reason="r"),
-                    dict(character="丙", tag="批外拒", desc="释义", dir="人物/性格", scenes=["S01", "S02"], reason="r"),
-                    # 引用不足两场（重复或批外 S04，reason 中提及 S02 不补齐）-> 丢弃，且不占同名合并与限额
-                    dict(character="甲", tag="重信守诺", desc="废", dir="人物/性格", scenes=["S01", "S01", "S04"], reason="见S02与S03"),
+                    dict(character=True, tag="布尔拒", desc="释义", dir="人物/性格", reason="S01与S02"),
+                    dict(tag="缺名拒", desc="释义", dir="人物/性格", reason="S01与S02"),
+                    dict(character=1, tag="编号拒", desc="释义", dir="人物/性格", reason="S01与S02"),
+                    dict(character="丙", tag="批外拒", desc="释义", dir="人物/性格", reason="S01与S02"),
+                    # 引用不足两场（重复或批外 S04）-> 丢弃，且不占同名合并与限额
+                    dict(character="甲", tag="重信守诺", desc="废", dir="人物/性格", reason="见S01、S01与S04"),
                     # 后续合法同名词仍可入选并仅保留本批有效场景
-                    dict(character="甲", tag="重信守诺", desc="兑现承诺", dir="人物/性格", scenes=["S01", "S04", "S02"], reason="跨场"),
+                    dict(character="甲", tag="重信守诺", desc="兑现承诺", dir="人物/性格", reason="跨场S01、S04与S02"),
                     # 同一角色同目录同名保留首条，超 5 条截断；另一角色不共享限额
-                    dict(character="甲", tag="重信守诺", desc="重复", dir="人物/性格", scenes=["S01", "S03"], reason="重复"),
+                    dict(character="甲", tag="重信守诺", desc="重复", dir="人物/性格", reason="S01与S03重复"),
                     *[
-                        dict(character="甲", tag=f"特质{i}", desc="释义", dir="人物/性格", scenes=["S01", "S02"], reason="r")
+                        dict(character="甲", tag=f"特质{i}", desc="释义", dir="人物/性格", reason="S01与S02")
                         for i in range(5)
                     ],
-                    dict(character="乙", tag="重信守诺", desc="乙也可用", dir="人物/性格", scenes=["S02", "S03"], reason="r"),
+                    dict(character="乙", tag="重信守诺", desc="乙也可用", dir="人物/性格", reason="S02与S03"),
                 ]
             else:
                 rows = []
