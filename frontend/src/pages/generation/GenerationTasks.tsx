@@ -2,7 +2,8 @@
 // - 围绕「任务即影片」设计，默认折叠仅展示任务列表；
 // - 点击任意任务行向下展开任务详情（统一双 Tab：标签展示 | 审计）；
 // - 创建任务弹窗：单选影片，自动复用内容管理的数据集根配置，无需手动输入数据集根；
-//   open 模式表单只留对外配置（两个业务特性开关），合批/并发度等内部执行参数走服务端默认值。
+//   open 模式表单只留对外配置（两个业务特性开关），合批/并发度等内部执行参数走服务端默认值；
+//   websearch 模式只选联网目录（dir_online，不选 = 全部），搜索引擎由后端默认 bocha。
 import {
   Alert,
   Button,
@@ -27,6 +28,7 @@ import type { TableProps } from 'antd'
 import { useCallback, useEffect, useState } from 'react'
 import { listAssets, type DatasetAsset } from '../../api/dataset'
 import { fetchTagDirectoryOptions } from '../../api/directoryOptions'
+import type { DirType } from '../../api/catalog'
 import {
   cancelGenerationRun,
   deleteGenerationRun,
@@ -44,12 +46,7 @@ import { formatDuration, formatTime } from '../../api/time'
 import OpenRequestProgress from '../../components/OpenRequestProgress'
 import TaskAuditPanel from '../../components/TaskAuditPanel'
 import TaskTagResults from '../../components/TaskTagResults'
-import {
-  ORIGIN_COLORS,
-  ORIGIN_LABELS,
-  SEARCH_PROVIDER_FALLBACK,
-  SEARCH_PROVIDER_LABELS,
-} from '../../shared/labels'
+import { ORIGIN_COLORS, ORIGIN_LABELS } from '../../shared/labels'
 
 const NOWRAP_CELL = { className: 'ui-nowrap' }
 
@@ -71,14 +68,14 @@ const RUN_STATUS_COLORS: Record<string, string> = {
 }
 
 /** 创建表单值：open 模式只收集对外配置（两个业务特性开关），合批/并发度等
- * 内部执行参数不进表单，载荷缺省交由服务端默认值。 */
+ * 内部执行参数不进表单，载荷缺省交由服务端默认值；websearch 模式的
+ * dir_ids 只含联网目录（不选 = 全部）。 */
 interface CreateFormValues {
   asset_id: string
   mode: string
   dir_ids?: string[]
   max_tags?: number
   min_confidence?: number
-  search_provider?: string
   web_memes_enabled?: boolean
   film_references_enabled?: boolean
 }
@@ -288,7 +285,9 @@ export default function GenerationTasks() {
   const [createOpen, setCreateOpen] = useState(false)
   const [assets, setAssets] = useState<DatasetAsset[]>([])
   const [assetsLoading, setAssetsLoading] = useState(false)
-  const [directoryChoices, setDirectoryChoices] = useState<{ value: string; label: string }[]>([])
+  const [directoryChoices, setDirectoryChoices] = useState<
+    { value: string; label: string; dir_type: DirType | null }[]
+  >([])
   const [directoriesLoading, setDirectoriesLoading] = useState(false)
   const [creating, setCreating] = useState(false)
   const [createForm] = Form.useForm<CreateFormValues>()
@@ -365,13 +364,13 @@ export default function GenerationTasks() {
       return
     }
     const policy: GenerationPolicyPayload = {}
-    if (values.mode === TITLE_ONLY_MODE) {
-      policy.search_provider = values.search_provider ?? 'bocha'
-    } else {
-      if (values.mode === 'closed' && values.max_tags !== undefined) policy.max_tags = values.max_tags
-      if (values.min_confidence !== undefined) policy.min_confidence = values.min_confidence
-      if (values.dir_ids?.length) policy.dir_ids = values.dir_ids
-    }
+    // 三种模式共用策略口径：max_tags 仅闭环收集；min_confidence 按表单值收集
+    //（websearch 表单无该字段）；dir_ids 全模式收集（websearch 模式只含联网
+    // 目录，不选 = 全部联网目录）；搜索引擎不再由前端提交（后端默认 bocha，
+    // 仅评测载荷携带）。
+    if (values.mode === 'closed' && values.max_tags !== undefined) policy.max_tags = values.max_tags
+    if (values.min_confidence !== undefined) policy.min_confidence = values.min_confidence
+    if (values.dir_ids?.length) policy.dir_ids = values.dir_ids
     const payload: GenerationRunCreatePayload = {
       assets: [values.asset_id],
       mode: values.mode,
@@ -661,17 +660,14 @@ export default function GenerationTasks() {
             />
           </Form.Item>
           {createMode === TITLE_ONLY_MODE ? (
-            <Form.Item
-              name="search_provider"
-              label="联网搜索 API"
-              initialValue="bocha"
-            >
+            <Form.Item name="dir_ids" label="标签目录">
               <Select
-                aria-label="联网搜索 API"
-                options={SEARCH_PROVIDER_FALLBACK.map((value) => ({
-                  value,
-                  label: SEARCH_PROVIDER_LABELS[value] ?? value,
-                }))}
+                mode="multiple"
+                allowClear
+                loading={directoriesLoading}
+                showSearch={{ optionFilterProp: 'label' }}
+                options={directoryChoices.filter((opt) => opt.dir_type === 'dir_online')}
+                placeholder="默认全部联网目录，选择目录时包含其子目录"
               />
             </Form.Item>
           ) : (

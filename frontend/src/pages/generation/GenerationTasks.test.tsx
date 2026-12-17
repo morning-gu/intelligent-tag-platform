@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import GenerationTasks from './GenerationTasks'
 import { ApiError, apiFetch } from '../../api/client'
 import type { DatasetAsset } from '../../api/dataset'
+import type { TagNode } from '../../api/catalog'
 import type {
   GenerationRunDetail,
   GenerationRunMeta,
@@ -194,12 +195,25 @@ const ASSETS: DatasetAsset[] = [
 const STABLE_RUNS: GenerationRunMeta[] = [RUNS[0], RUNS[1]]
 const CREATE_RESULT = { run_id: 'run-new-1', status: 'running' }
 
+/** 标签目录下拉夹具：一个静态目录 + 一个联网目录（联网模式只应列出后者）。 */
+const WS_DIRECTORIES: TagNode[] = [
+  {
+    id: 'dir_static_1', name: '剧情风格', kind: 'dir', dir_type: 'dir_static',
+    description: '', parent_id: null, status: null, has_children: true, aliases: [],
+  },
+  {
+    id: 'dir_online_1', name: '获奖情况', kind: 'dir', dir_type: 'dir_online',
+    description: '', parent_id: null, status: null, has_children: false, aliases: [],
+  },
+]
+
 interface MockOptions {
   runs?: GenerationRunMeta[]
   detail?: GenerationRunDetail
   results?: GenerationRunResult[]
   createError?: Error
   createResult?: typeof CREATE_RESULT
+  directories?: TagNode[]
 }
 
 function mockApis(options: MockOptions = {}) {
@@ -221,7 +235,8 @@ function mockApis(options: MockOptions = {}) {
     if (path === '/api/v1/generation/runs') return options.runs ?? RUNS
     if (path === '/api/v1/dataset/assets') return ASSETS
     if (path.startsWith('/api/v1/tags?')) {
-      return { items: [{ id: 'dir_mood', name: '情绪基调', parent_id: null }], total: 1 }
+      const items = options.directories ?? [{ id: 'dir_mood', name: '情绪基调', parent_id: null }]
+      return { items, total: items.length }
     }
     throw new Error(`未预期的请求：${method} ${path}`)
   })
@@ -569,6 +584,51 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
     })
     expect(await screen.findByText(/已创建打标任务 run-create-filmref/)).toBeInTheDocument()
   })
+
+  it('联网搜索模式：标签目录只列 dir_online，表单无搜索引擎，载荷带 dir_ids', async () => {
+    // 独立 run_id 避免命中前序用例残留的 antd message（motion 关闭后 leave 不卸载）
+    mockApis({
+      runs: STABLE_RUNS,
+      directories: WS_DIRECTORIES,
+      createResult: { run_id: 'run-create-wsdir', status: 'running' },
+    })
+    renderGenerationTasks()
+    await screen.findByLabelText('生成任务列表')
+
+    fireEvent.click(screen.getByRole('button', { name: '创建任务' }))
+    await waitFor(() => {
+      expect(mockedApiFetch.mock.calls.some(([p]) => p === '/api/v1/dataset/assets')).toBe(true)
+    })
+
+    // 与既有用例同序：先选影片再切模式（useWatch 的分支渲染随后续渲染生效）
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: '选择影片' }))
+    fireEvent.click(await screen.findByTitle('教父（tt0068646）'))
+    fireEvent.click(screen.getByRole('radio', { name: '联网搜索' }))
+
+    // 等分支切换完成：websearch 分支的标签目录下拉就位
+    //（waitFor 逐轮重查，避免 findBy 拿到分支重挂载前的瞬态节点）
+    await waitFor(() => {
+      expect(screen.queryByRole('combobox', { name: '标签目录' })).toBeInTheDocument()
+    })
+
+    // 搜索引擎下拉已删除（后端默认 bocha，前端不再提交）
+    expect(screen.queryByLabelText('联网搜索 API')).not.toBeInTheDocument()
+
+    // 标签目录只列 dir_online 选项（dir_static 不出现），不选表示全部
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: '标签目录' }))
+    expect(await screen.findByTitle('获奖情况')).toBeInTheDocument()
+    expect(screen.queryByTitle('剧情风格')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTitle('获奖情况'))
+
+    fireEvent.click(screen.getByRole('button', { name: /创\s*建$/ }))
+    await waitFor(() => expect(postedBody()).toBeDefined())
+    expect(JSON.parse(postedBody()!)).toEqual({
+      assets: ['tt0068646'],
+      mode: 'websearch',
+      policy: { dir_ids: ['dir_online_1'] },
+    })
+    expect(await screen.findByText(/已创建打标任务 run-create-wsdir/)).toBeInTheDocument()
+  })
 })
 
 describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化审计）', () => {
@@ -829,5 +889,109 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
     expect(await within(detailSection).findByText('博查')).toBeInTheDocument()
     expect(within(detailSection).getByText('《教父》获奖情况/荣誉')).toBeInTheDocument()
     expect(within(detailSection).getByText('获第45届奥斯卡最佳影片奖')).toBeInTheDocument()
+  })
+
+  it('联网搜索任务「审计」Tab 归纳目录块展示关键字来源、关键字、耗时与被过滤标签', async () => {
+    const wsRun: GenerationRunMeta = {
+      run_id: 'run-20261217-100000-ws06',
+      mode: 'websearch',
+      status: 'succeeded',
+      asset_id: 'tt0068646',
+      asset_name: '教父',
+      assets: ['tt0068646'],
+      produced: 2,
+      started_at: '2026-12-17T10:00:00',
+    }
+    mockApis({
+      runs: [wsRun],
+      results: [
+        {
+          ...RESULTS[0],
+          asset_id: 'tt0068646',
+          tag_name: '第45届奥斯卡最佳影片奖',
+          candidate_description: null,
+          relevance_score: null,
+          confidence: 1,
+          evidence: [],
+          dir_id: 'dir_award',
+          dir_name: '获奖情况/荣誉',
+          dir_path: '属性类标签/获奖情况/荣誉',
+          generation_reason: '《教父》获奖情况/荣誉，联网检索核实',
+        },
+      ],
+      detail: {
+        ...wsRun,
+        progress: [{ asset_id: 'tt0068646', ok: true, produced: 2, error: null, elapsed_ms: 400 }],
+        websearch_audit: {
+          tt0068646: {
+            mode: 'websearch',
+            asset_id: 'tt0068646',
+            title: '教父',
+            provider: 'bocha',
+            queries: ['《教父》获奖记录'],
+            search_error: '',
+            skipped_reason: '',
+            hits: [],
+            target_dir_count: 1,
+            catalog_count: 1,
+            new_tag_count: 1,
+            directories: [
+              {
+                dir_id: 'dir_award',
+                dir_name: '获奖情况/荣誉',
+                dir_path: '属性类标签/获奖情况/荣誉',
+                task_type: 'summary',
+                description: '记录影片获得的奖项与荣誉名称',
+                keyword_source: 'generated',
+                keywords: ['获奖记录', '历届奥斯卡'],
+                queries: ['《教父》获奖记录', '《教父》历届奥斯卡'],
+                query_count: 2,
+                search_error: '',
+                hit_count: 1,
+                hits: [{ title: '奥斯卡最佳影片', url: 'https://example.com/oscar', text: '获第45届奥斯卡最佳影片奖' }],
+                catalog_count: 1,
+                new_tag_count: 1,
+                tag_count: 2,
+                tags_raw_count: 3,
+                dropped: [
+                  {
+                    tag_id: 'tag_gen_1',
+                    tag_name: '第21届模拟金鸡奖最佳导演奖',
+                    reason: '模拟无引用依据',
+                    cause: '未引用有效资料',
+                  },
+                ],
+                elapsed_ms: 1234,
+                skipped_reason: '',
+                dir_error: '',
+                parse_dropped: 1,
+              },
+            ],
+            parse_dropped: 1,
+          },
+        },
+      },
+    })
+    renderGenerationTasks()
+
+    fireEvent.click((await screen.findByText('教父')).closest('tr')!)
+    const detailSection = await screen.findByLabelText('任务详情')
+    fireEvent.click(await within(detailSection).findByRole('tab', { name: '审计' }))
+
+    // 任务类型「归纳」+ 关键字来源/关键字/耗时三个描述项
+    expect(await within(detailSection).findByText('归纳')).toBeInTheDocument()
+    // generated → 生成（exact 文本匹配，不会误命中「生成模型」等长串）
+    expect(within(detailSection).getByText('生成')).toBeInTheDocument()
+    expect(within(detailSection).getByText('获奖记录')).toBeInTheDocument()
+    expect(within(detailSection).getByText('历届奥斯卡')).toBeInTheDocument()
+    expect(within(detailSection).getByText('1.2 秒')).toBeInTheDocument()
+    // 关键字与检索词分开渲染（生成模式检索词带片名前缀）
+    expect(within(detailSection).getByText('《教父》获奖记录')).toBeInTheDocument()
+
+    // 被过滤标签列表（标签名、理由、原因）
+    expect(within(detailSection).getByText('被过滤标签')).toBeInTheDocument()
+    expect(within(detailSection).getByText('第21届模拟金鸡奖最佳导演奖')).toBeInTheDocument()
+    expect(within(detailSection).getByText('模拟无引用依据')).toBeInTheDocument()
+    expect(within(detailSection).getByText('未引用有效资料')).toBeInTheDocument()
   })
 })
