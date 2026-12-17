@@ -483,9 +483,9 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
       expect(mockedApiFetch.mock.calls.some(([p]) => p === '/api/v1/dataset/assets')).toBe(true)
     })
 
-    // 内部执行参数（每批场景数 j / 每批目录数 k / 模型请求并发度 / 搜索引擎单选）全部下线
-    expect(screen.queryByRole('spinbutton', { name: '每批场景数（j）' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('spinbutton', { name: '每批目录数（k）' })).not.toBeInTheDocument()
+    // 内部执行参数（每批场景数 / 每批目录数 / 模型请求并发度 / 搜索引擎单选）全部下线
+    expect(screen.queryByRole('spinbutton', { name: '每批场景数' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('spinbutton', { name: '每批目录数' })).not.toBeInTheDocument()
     expect(screen.queryByRole('spinbutton', { name: '模型请求并发度' })).not.toBeInTheDocument()
     expect(screen.queryByRole('radio', { name: '千帆' })).not.toBeInTheDocument()
     expect(screen.queryByRole('radio', { name: '博查' })).not.toBeInTheDocument()

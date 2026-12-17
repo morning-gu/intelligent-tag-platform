@@ -30,7 +30,6 @@ import {
 import type { TableProps } from 'antd'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError } from '../../api/client'
-import { listRuns } from '../../api/eval'
 import type { MovieRef, MovieSelection } from '../../api/eval'
 import type { OpenGenerationModality } from '../../api/openGenerationBatch'
 import { formatTime } from '../../api/time'
@@ -212,7 +211,6 @@ export default function OpenEval() {
   // 逐个退出、集合清空才停表）。
   const [activeRuns, setActiveRuns] = useState<RunStatus[]>([])
   const activeRunIdsRef = useRef<Set<string>>(new Set())
-  const [closedBusyRunId, setClosedBusyRunId] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [startError, setStartError] = useState<string | null>(null)
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
@@ -297,12 +295,6 @@ export default function OpenEval() {
       const openRows = await listOpenRuns()
       setRuns(openRows)
       setRunsError(null)
-      try {
-        const closedRows = await listRuns()
-        setClosedBusyRunId(closedRows.find((r) => r.status === 'running')?.run_id ?? null)
-      } catch {
-        setClosedBusyRunId(null)
-      }
       return openRows
     } catch (err) {
       setRunsError(err instanceof Error ? err.message : '历史列表加载失败')
@@ -628,16 +620,6 @@ export default function OpenEval() {
     }
   }
 
-  // 达上限口径（eval-concurrent-runs 2026-12-14）：并发准入由后端全形态合计
-  // cap 把关，提示改并列计数（本页 run 与闭环侧峰值探测到的 run 都计入合计，
-  // 不再声称互斥/独占）；真正达上限由 409 detail 在起跑时透出
-  const busyHint =
-    activeRuns.length > 0
-      ? `并发评测 run 达上限后起跑将被拒绝（当前进行中 ${activeRuns.length} 个：${activeRuns.map((r) => r.run_id).join('、')}）`
-      : closedBusyRunId !== null
-        ? `并发评测 run 达上限后起跑将被拒绝（当前进行中 1 个：闭环评测 ${closedBusyRunId}）`
-        : null
-
   const actionColumns: TableProps<OpenRunSummary>['columns'] = [
     {
       title: '操作',
@@ -917,19 +899,14 @@ export default function OpenEval() {
               showFilmReferencePool
               defaultReferenceRoot={effectiveRoot}
             />
-            <Space wrap>
-              <Button
-                type="primary"
-                htmlType="submit"
-                loading={submitting}
-                disabled={!canStart}
-              >
-                起跑
-              </Button>
-              {busyHint !== null && (
-                <Typography.Text type="secondary">{busyHint}</Typography.Text>
-              )}
-            </Space>
+            <Button
+              type="primary"
+              htmlType="submit"
+              loading={submitting}
+              disabled={!canStart}
+            >
+              起跑
+            </Button>
           </Form>
         </div>
       </Modal>
