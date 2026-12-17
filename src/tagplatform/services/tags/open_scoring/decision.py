@@ -32,6 +32,10 @@ def decide_with_evidence(item, evidence, **scores):
         if item.target.id not in evidence:
             return False, f"缺少目标场景 {item.target.id} 的有效证据"
         return result, reason
+    if item.target.scope == "character":
+        if len(evidence) < MIN_CHARACTER_EVIDENCE_SCENES:
+            return False, f"角色级标签有效场景证据不足 {MIN_CHARACTER_EVIDENCE_SCENES} 个"
+        return result, reason
     if not evidence:
         return False, "无有效场景证据"
     if item.level == "content" and len(evidence) < 2:

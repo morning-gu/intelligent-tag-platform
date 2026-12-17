@@ -11,6 +11,7 @@ from tagplatform.capabilities.llm.usage import accumulate_usage
 from .messages import (
     OPEN_SCORING_BATCH_SIZE,
     batch_by_unique_tag,
+    build_open_character_scoring_messages,
     build_open_scene_scoring_messages,
     build_open_scoring_messages,
 )
@@ -71,10 +72,11 @@ async def score(
     samples=None,
 ):
     # 全片目录的一阶段代表也按 scene 取证，评分协议仅按 item.target.scope 分流。
-    content_items, scene_items = [], []
+    content_items, scene_items, character_items = [], [], []
     scene_order = {
         sid: idx for idx, (sid, _) in enumerate(getattr(material, "scene_texts", ()))
     }
+    char_index = getattr(material, "characters", None)
     for item in items:
         if not isinstance(item.target, Target):
             raise ValueError(f"评分项 {item.candidate_id} 缺少合法 Target")
@@ -84,8 +86,12 @@ async def score(
             if scene_order and item.target.id not in scene_order:
                 raise ValueError(f"目标场景 {item.target.id} 不存在于当前影片")
             scene_items.append(item)
+        elif item.target.scope == "character":
+            if char_index is None or item.target.id not in char_index.by_id:
+                raise ValueError(f"目标角色 {item.target.id} 不存在或资料不全")
+            character_items.append(item)
         else:
-            raise ValueError(f"暂不支持的评分协议范围：{item.target.scope}")
+            raise ValueError(f"不支持的评分协议范围：{item.target.scope}")
     content_batches = batch_by_unique_tag(content_items, lambda x: x.tag)
     ordered_scene_items = sorted(
         scene_items,
@@ -95,9 +101,18 @@ async def score(
         ordered_scene_items[i : i + OPEN_SCORING_BATCH_SIZE]
         for i in range(0, len(ordered_scene_items), OPEN_SCORING_BATCH_SIZE)
     ]
+    ordered_character_items = sorted(
+        character_items,
+        key=lambda item: char_index.by_id[item.target.id].order,
+    )
+    character_batches = [
+        ordered_character_items[i : i + OPEN_SCORING_BATCH_SIZE]
+        for i in range(0, len(ordered_character_items), OPEN_SCORING_BATCH_SIZE)
+    ]
     grouped = (
         ("content", content_batches),
         ("scene", scene_batches),
+        ("character", character_batches),
     )
     initial = [(scope, rows) for scope, groups in grouped for rows in groups]
     stage = "judge" if production else "review"
@@ -122,9 +137,25 @@ async def score(
         retry = batch.reason in {"protocol", "missing", "repeated_missing"}
         if batch.scope == "scene":
             batch_material = material.for_scenes({item.target.id for item in batch.items})
+            record["visible_scenes"] = [sid for sid, _ in batch_material.scene_texts if sid in batch_material.known_ids]
             request = build_open_scene_scoring_messages(
                 batch_material.text,
                 batch.items,
+                frame_parts=batch_material.parts,
+                retry=retry,
+            )
+        elif batch.scope == "character":
+            char_mat = material.for_characters([item.target.id for item in batch.items])
+            batch_material = char_mat.material
+            record["characters"] = [
+                dict(index=idx, character_id=c.character_id, name=c.name)
+                for idx, c in enumerate(char_mat.characters, 1)
+            ]
+            record["visible_scenes"] = [sid for sid in char_mat.scene_ids if sid in batch_material.known_ids]
+            request = build_open_character_scoring_messages(
+                batch_material.text,
+                batch.items,
+                char_mat.index_by_id,
                 frame_parts=batch_material.parts,
                 retry=retry,
             )

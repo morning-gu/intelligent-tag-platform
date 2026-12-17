@@ -412,3 +412,72 @@ def test_open_eval_scene_and_mixed_review_isolation_and_multi_scene_mounts(tmp_p
     )
     assert [r["pass"] for r in checked] == [False, True]
     assert [r["evidence_scene_ids"] for r in checked] == [[], ["s2"]]
+
+
+def test_character_independent_review_unreviewable_and_two_scene_floor(content_fixture):
+    from tagplatform.capabilities.llm.mock import MockLLMClient
+    from tagplatform.schemas.content import Character
+    from tagplatform.services.eval.open_review import ReviewRequestError, review_movie_tags
+
+    film = content_fixture.model_copy(deep=True)
+    film.content.characters = [
+        Character(character_id="c_one", name="单场角色", description="仅出场一次"),
+        Character(character_id="c_two", name="双场角色", description="出场两次"),
+        Character(character_id="c_no_desc", name="缺描述角色", description=""),
+        Character(character_id="c_no_mat", name="无场次角色", description="有描述但没出场"),
+        Character(character_id="c_dup", name="冲突一", description="描述一"),
+        Character(character_id="c_dup", name="冲突二", description="描述二"),
+    ]
+    base = film.content.scenes[0]
+    film.content.scenes = [
+        base.model_copy(update={"scene_id": "S01", "description": "单场角色出场", "character_ids": ["c_one"]}),
+        base.model_copy(update={"scene_id": "S02", "description": "双场角色出场1", "character_ids": ["c_two"]}),
+        base.model_copy(update={"scene_id": "S03", "description": "双场角色出场2", "character_ids": ["c_two"]}),
+    ]
+
+    with pytest.raises(ReviewRequestError, match="目标角色 ID"):
+        review_movie_tags(
+            MockLLMClient(),
+            film,
+            [dict(name="特质", desc="义", target_type="character", target_id="  ")],
+            run_id="bad-char",
+        )
+
+    # 仅单场角色（1 个有效场景）仍走评分且执行两场门槛，不降级为一场
+    only_one = review_movie_tags(
+        MockLLMClient(),
+        film,
+        [dict(name="孤证特质", desc="义", target_type="character", target_id="c_one")],
+        run_id="one-scene",
+        modalities={"script"},
+    )
+    assert only_one[0]["evaluated"] is True
+    assert only_one[0]["pass"] is False
+    assert only_one[0]["evidence_scene_ids"] == ["S01"]
+
+    # 混合：缺失角色、重复冲突 ID、缺少描述、无可用材料 -> 单独标无法评审；合法双场角色正常通过
+    trace = {}
+    rows = [
+        dict(name="缺失词", desc="义", target_type="character", target_id="c_missing"),
+        dict(name="冲突词", desc="义", target_type="character", target_id="c_dup"),
+        dict(name="缺描述词", desc="义", target_type="character", target_id="c_no_desc"),
+        dict(name="无材料词", desc="义", target_type="character", target_id="c_no_mat"),
+        dict(name="合法词", desc="义", target_type="character", target_id="c_two"),
+    ]
+    reviewed = review_movie_tags(
+        MockLLMClient(), film, rows, run_id="mix-char", modalities={"script"}, trace=trace
+    )
+    assert [r["evaluated"] for r in reviewed] == [False, False, False, False, True]
+    assert [r["pass"] for r in reviewed] == [None, None, None, None, True]
+    assert "不存在" in reviewed[0]["reason"]
+    assert "重复冲突" in reviewed[1]["reason"]
+    assert "缺少姓名或描述" in reviewed[2]["reason"]
+    assert "无可用出场材料" in reviewed[3]["reason"]
+    assert reviewed[4]["evidence_scene_ids"] == ["S02", "S03"]
+    assert len(trace["unreviewable"]) == 4
+
+    # 全部为无法评审项时不报错，逐条返回无法评审
+    all_bad = review_movie_tags(
+        MockLLMClient(), film, rows[:2], run_id="all-unreviewable", modalities={"script"}
+    )
+    assert all(r["evaluated"] is False and r["pass"] is None for r in all_bad)

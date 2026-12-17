@@ -101,6 +101,30 @@ def _target_for_row(row, asset_id):
     return Target(scope, target_id)
 
 
+def _unreviewable(reason):
+    return {
+        "pass": None,
+        "evaluated": False,
+        "reason": reason,
+        "evidence_scene_ids": [],
+    }
+
+
+def _character_unreviewable_reason(character_id, char_index):
+    if char_index is None:
+        return f"当前影片材料未建立角色索引，无法评审角色 {character_id}"
+    if character_id in char_index.duplicate_ids:
+        return f"目标角色 {character_id} 在影片角色表中存在重复冲突 ID，无法评审"
+    if character_id not in char_index.raw_by_id:
+        return f"目标角色 {character_id} 不存在于当前影片，无法评审"
+    profile = char_index.by_id.get(character_id)
+    if profile is None:
+        return f"目标角色 {character_id} 缺少姓名或描述，无法评审"
+    if not profile.visible_scene_ids:
+        return f"目标角色 {character_id} 在当前模态下无可用出场材料，无法评审"
+    return None
+
+
 async def review_async(
     client,
     content,
@@ -125,17 +149,50 @@ async def review_async(
         )
         for i, r in enumerate(tag_rows)
     ]
-    try:
-        found = await score(
-            client,
-            items,
-            material,
-            value_weights,
-            run_id,
-            trace if trace is not None else {},
+    unreviewable_reasons = {}
+    reviewable = []
+    for item in items:
+        if item.target.scope == "character":
+            reason = _character_unreviewable_reason(item.target.id, material.characters)
+            if reason is not None:
+                unreviewable_reasons[item.candidate_id] = reason
+                continue
+        reviewable.append(item)
+    trace_dict = trace if trace is not None else {}
+    if reviewable:
+        try:
+            found = await score(
+                client,
+                reviewable,
+                material,
+                value_weights,
+                run_id,
+                trace_dict,
+            )
+        except ValueError as exc:
+            raise ReviewRequestError(str(exc)) from exc
+        if not found:
+            raise ReviewRequestError("独立评审未返回有效判决")
+    else:
+        found = {}
+        trace_dict.update(
+            batches=[], budget=0, usage={}, salvaged=0, unresolved=[], empty_batches=[]
         )
-    except ValueError as exc:
-        raise ReviewRequestError(str(exc)) from exc
-    if items and not found:
-        raise ReviewRequestError("独立评审未返回有效判决")
-    return [_output(found.get(i.candidate_id), value_weights) for i in items]
+    if unreviewable_reasons:
+        trace_dict["unreviewable"] = [
+            dict(
+                candidate_id=item.candidate_id,
+                tag=item.tag,
+                target_type=item.target.scope,
+                target_id=item.target.id,
+                reason=unreviewable_reasons[item.candidate_id],
+            )
+            for item in items
+            if item.candidate_id in unreviewable_reasons
+        ]
+    return [
+        _unreviewable(unreviewable_reasons[i.candidate_id])
+        if i.candidate_id in unreviewable_reasons
+        else _output(found.get(i.candidate_id), value_weights)
+        for i in items
+    ]
