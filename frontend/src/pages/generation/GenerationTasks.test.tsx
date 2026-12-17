@@ -541,6 +541,34 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
     })
     expect(await screen.findByText(/已创建打标任务 run-create-off/)).toBeInTheDocument()
   })
+
+  it('开启相似影片参考提交 film_references_enabled=true，载荷不含内部执行参数键', async () => {
+    // 独立 run_id 避免命中前序用例残留的 antd message（motion 关闭后 leave 不卸载）
+    mockApis({ runs: STABLE_RUNS, createResult: { run_id: 'run-create-filmref', status: 'running' } })
+    renderGenerationTasks()
+    await screen.findByLabelText('生成任务列表')
+
+    fireEvent.click(screen.getByRole('button', { name: '创建任务' }))
+    await waitFor(() => {
+      expect(mockedApiFetch.mock.calls.some(([p]) => p === '/api/v1/dataset/assets')).toBe(true)
+    })
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: '选择影片' }))
+    fireEvent.click(await screen.findByTitle('教父（tt0068646）'))
+    const filmRef = screen.getByRole('switch', { name: '开启相似影片参考' })
+    expect(filmRef).not.toBeChecked()
+    fireEvent.click(filmRef)
+    expect(filmRef).toBeChecked()
+    fireEvent.click(screen.getByRole('button', { name: /创\s*建$/ }))
+
+    await waitFor(() => expect(postedBody()).toBeDefined())
+    expect(JSON.parse(postedBody()!)).toEqual({
+      assets: ['tt0068646'],
+      mode: 'open',
+      web_memes_enabled: false,
+      film_references_enabled: true,
+    })
+    expect(await screen.findByText(/已创建打标任务 run-create-filmref/)).toBeInTheDocument()
+  })
 })
 
 describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化审计）', () => {

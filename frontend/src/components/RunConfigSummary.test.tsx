@@ -183,6 +183,24 @@ describe('RunConfigSummary run 配置摘要', () => {
     expect(screen.queryByText('输入档位')).not.toBeInTheDocument()
   })
 
+  it('config 有留痕但档位 null：展开后档位行值「暂无」+ 分组照常渲染；收起态无档位 Tag（null 只降级档位）', async () => {
+    mockedGetRunConfig.mockResolvedValue({ config: CONFIG, input_modality: null })
+    render(<RunConfigSummary runId={RUN_ID} />)
+    expandSummary()
+
+    // 展开体：档位行置顶且 null 回退「暂无」（三分支语义不变——config 是
+    // 对象，不走「暂无（旧 run 未留痕）」整节降级）
+    expect(await screen.findByText('暂无')).toBeInTheDocument()
+    expect(within(rowOf('输入档位')).getByText('暂无')).toBeInTheDocument()
+    expect(screen.getByText('召回配置')).toBeInTheDocument()
+    expect(within(rowOf('召回模式')).getByText('global')).toBeInTheDocument()
+
+    // 收起态：档位 null → header 无档位 Tag（数据已落地仍不渲染 Tag；
+    // Collapse 收起后内容保持挂载，Tag 只随 header 的 null 判定缺席）
+    fireEvent.click(screen.getByText('起跑配置'))
+    expect(document.querySelector('.ant-tag')).toBeNull()
+  })
+
   it('请求失败：同一暂无文案、不崩（静默降级，不出错误横幅）', async () => {
     mockedGetRunConfig.mockRejectedValue(new Error('后端不可用'))
     render(<RunConfigSummary runId={RUN_ID} />)

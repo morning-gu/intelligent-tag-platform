@@ -601,6 +601,9 @@ def test_delete_generation_run_removes_dir_then_404(client, tmp_path):
     assert out.is_dir()
     assert client.delete(f"/api/v1/generation/runs/{run_id}").json() == {"ok": True}
     assert not out.exists()
+    # 列表少一行：DELETE 后 run_id 集不含该 run（磁盘扫描不出已删目录）
+    listed = {row["run_id"] for row in client.get("/api/v1/generation/runs").json()}
+    assert run_id not in listed
     assert client.delete(f"/api/v1/generation/runs/{run_id}").status_code == 404
 
 
@@ -615,6 +618,7 @@ def test_delete_generation_run_active_409(client, tmp_path):
     meta["status"] = "running"
     p.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
     assert client.delete(f"/api/v1/generation/runs/{run_id}").status_code == 409
+    assert p.parent.exists()  # 目录保留（封「rmtree 挪到 409 前」的回归路径）
 
 
 def test_delete_generation_run_missing_meta_deletable(client, tmp_path):
