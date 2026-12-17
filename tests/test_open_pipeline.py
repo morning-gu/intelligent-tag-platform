@@ -204,7 +204,7 @@ def test_stage2_sees_all_merged_tags_but_judge_never_backfills(tmp_path, content
                 assert "、second）" in context
                 assert ("人物冲突（来源场景：" in context) == (not small)
                 response.content = '{"tags":[]}'
-            elif ":judge:" in run_id:
+            elif ":judge:" in run_id and ":q:" not in run_id:
                 data = json.loads(response.content)
                 calls.extend(r["tag"] for r in data["reviews"])
                 for review in data["reviews"]:
@@ -263,11 +263,11 @@ def test_judge_mount_and_blind_review(tmp_path, content_fixture, monkeypatch):
                 for word in ("secret", "生成侧提示", "web_derived", "stage1")
             )
             response = super().complete(messages, run_id)
-            payload = json.loads(response.content)
-            for r in payload["reviews"]:
-                r["evidence_scene_ids"] = []
-                r["relevance"]["reason"] = scene_id
-            response.content = json.dumps(payload)
+            if ":q:" not in run_id:
+                payload = json.loads(response.content)
+                for r in payload["reviews"]:
+                    r["relevance"]["reason"] = scene_id
+                response.content = json.dumps(payload)
             return response
 
     rows = [
@@ -805,3 +805,65 @@ def test_character_scoring_batches_independent_of_generation_batch_size(tmp_path
         judge_batches_by_size[char_batch_size] = judge_seen
 
     assert judge_batches_by_size[1] == judge_batches_by_size[3]
+
+
+def test_mount_catalog_hits_quota_toggle(content_fixture):
+    from tagplatform.services.generation.open.mount import mount
+    from tagplatform.services.generation.open.types import AlignmentResult, PipelineAudit
+    from tagplatform.services.tags.open_scoring import JudgeVerdict
+
+    film = content_fixture.model_copy(deep=True)
+    sid = film.content.scenes[0].scene_id
+    lib = TagLibrary(
+        [Directory("d1", "主题", DIR_DYNAMIC, "content")],
+        [
+            TagDef("t1", "d1", "库词甲", description="释义甲"),
+            TagDef("t2", "d1", "库词乙", description="释义乙"),
+        ],
+    )
+    cands = [
+        OpenCandidate("h1", "库词甲", "释义甲", "d1", "主题", "定", (sid,), "r", "stage2", "content", Target("content", "asset")),
+        OpenCandidate("h2", "库词乙", "释义乙", "d1", "主题", "定", (sid,), "r", "stage2", "content", Target("content", "asset")),
+        OpenCandidate("n1", "新词一", "释义1", "d1", "主题", "定", (sid,), "r", "stage2", "content", Target("content", "asset")),
+        OpenCandidate("n2", "新词二", "释义2", "d1", "主题", "定", (sid,), "r", "stage2", "content", Target("content", "asset")),
+        OpenCandidate("n3", "新词三", "释义3", "d1", "主题", "定", (sid,), "r", "stage2", "content", Target("content", "asset")),
+    ]
+    verdicts = {
+        c.candidate_id: JudgeVerdict(
+            c.candidate_id, c.tag, 5, "ok", 5, "ok",
+            {"presentation": 5, "search": 5, "recommendation": 5},
+            {"presentation": "ok", "search": "ok", "recommendation": "ok"},
+            5.0 - idx * 0.1, (sid,), 0.9, True, "pass",
+        )
+        for idx, c in enumerate(cands)
+    }
+    matches = {
+        "h1": AlignmentResult("duplicate", 1.0, "t1", "库词甲", "d1", True),
+        "h2": AlignmentResult("duplicate", 1.0, "t2", "库词乙", "d1", True),
+        "n1": AlignmentResult("new", 0.0),
+        "n2": AlignmentResult("new", 0.0),
+        "n3": AlignmentResult("new", 0.0),
+    }
+
+    # 默认 catalog_hits_consume_quota=True：两个命中库词占满单目录配额 2，新词全部被截断
+    spec_on = GenerationSpec(
+        "t", "asset", film, GenerationPolicy(max_tags_per_dir=2, catalog_hits_consume_quota=True), "", "r1", library=lib
+    )
+    audit_on = PipelineAudit("asset", "t", "m", "j", library=dict(size=2, truncated=[]))
+    out_on = mount(spec_on, cands, [], verdicts, matches, audit_on)
+    assert [(t.tag_name, t.origin) for t in out_on] == [("库词甲", "catalog"), ("库词乙", "catalog")]
+    assert audit_on.library["truncated"] == ["n1", "n2", "n3"]
+
+    # 关闭 catalog_hits_consume_quota=False：命中库词正常展示且不占配额，新词仍可拿到完整 2 个配额，第 3 个新词截断
+    spec_off = GenerationSpec(
+        "t", "asset", film, GenerationPolicy(max_tags_per_dir=2, catalog_hits_consume_quota=False), "", "r2", library=lib
+    )
+    audit_off = PipelineAudit("asset", "t", "m", "j", library=dict(size=2, truncated=[]))
+    out_off = mount(spec_off, cands, [], verdicts, matches, audit_off)
+    assert [(t.tag_name, t.origin) for t in out_off] == [
+        ("库词甲", "catalog"),
+        ("库词乙", "catalog"),
+        ("新词一", "generated"),
+        ("新词二", "generated"),
+    ]
+    assert audit_off.library["truncated"] == ["n3"]

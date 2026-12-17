@@ -167,6 +167,10 @@ class OpenRunPolicyRequest(BaseModel, extra="forbid"):
     """开放评测沿用生产任务表单支持的策略字段。"""
 
     dir_ids: list[str] | None = None
+    target_scopes: list[Literal["content", "scene", "character"]] | None = Field(
+        default=None, min_length=1
+    )
+    catalog_hits_consume_quota: bool | None = None
     min_confidence: float | None = None
 
 

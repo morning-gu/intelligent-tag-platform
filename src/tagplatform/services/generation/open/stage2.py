@@ -7,7 +7,7 @@ from time import perf_counter
 from tagplatform.capabilities.prompts.open_generation import STAGE2_GENERATION_PROMPT
 
 from tagplatform.capabilities.llm.scheduling import join, run_sync
-from tagplatform.services.tags.open_scoring import Target
+from tagplatform.services.tags.open_scoring import Target, extract_scene_ids
 
 from .calls import GenerationPass, batches
 from .render import stage2_context
@@ -48,7 +48,7 @@ async def generate_group(spec, client, dirs, batch, modalities, frames, first, a
 
     context = stage2_context(dirs, first, spec.film_references)
     for cid, d, row in await task.proposals(j + 1, scenes, dirs, "全片场景材料", context):
-        ids = tuple(filter(valid.__contains__, row.scenes))
+        ids = extract_scene_ids(valid, row.reason)
         if len(ids) < 2:
             task.invalid(cid, row, "全片候选缺少两个不同场景")
             continue

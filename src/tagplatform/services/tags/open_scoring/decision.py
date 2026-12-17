@@ -9,6 +9,21 @@ VALUE_DIRECTION_FLOOR = 4
 _LABELS = dict(relevance="相关性", semantics="语义准确性", value="价值")
 
 
+def decide_quality(semantics, value, value_scores):
+    axes = dict(semantics=semantics, value=value)
+    missing = [_LABELS[k] for k, s in axes.items() if s is None]
+    if missing:
+        return None, "无法判断：" + "、".join(missing)
+    errors = [
+        f"{_LABELS[k]} {axes[k]} < {OPEN_SCORE_FLOORS[k]}"
+        for k in ("semantics", "value")
+        if axes[k] < OPEN_SCORE_FLOORS[k]
+    ]
+    if max(value_scores[k] for k in VALUE_DIRECTIONS) < VALUE_DIRECTION_FLOOR:
+        errors.append(f"没有价值方向达到 {VALUE_DIRECTION_FLOOR} 分")
+    return (False, "；".join(errors)) if errors else (True, "纯文本质量达标")
+
+
 def decide_open_tag(relevance, semantics, value, value_scores):
     axes = dict(relevance=relevance, semantics=semantics, value=value)
     missing = [_LABELS[k] for k, s in axes.items() if s is None]

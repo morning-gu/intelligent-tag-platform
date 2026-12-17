@@ -303,6 +303,10 @@ class OpenEvalService:
         unknown = [d for d in policy.dir_ids if library.directory(d) is None]
         if unknown:
             raise EvalValidationError(f"当前工作簿找不到目录 ID：{unknown}。请重新选择目录")
+        if policy.target_scopes is not None:
+            valid_scopes = {"content", "scene", "character"}
+            if not policy.target_scopes or not set(policy.target_scopes) <= valid_scopes:
+                raise EvalValidationError("请至少选择一种合法的标签目录级别（全片、场景、角色）")
         if policy.web_memes_enabled and policy.web_memes_provider not in ("qianfan", "bocha"):
             raise EvalValidationError("开启网络热梗搜索时请选择搜索引擎")
         ref_enabled = bool(film_references) or policy.film_references_enabled

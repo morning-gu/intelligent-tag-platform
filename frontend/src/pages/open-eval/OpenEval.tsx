@@ -22,6 +22,7 @@ import {
   Radio,
   Select,
   Space,
+  Switch,
   Table,
   Tag,
   Typography,
@@ -31,6 +32,10 @@ import type { TableProps } from 'antd'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError } from '../../api/client'
 import type { MovieRef, MovieSelection } from '../../api/eval'
+import {
+  ALL_TAG_TARGET_SCOPES,
+  TAG_TARGET_SCOPE_OPTIONS,
+} from '../../api/generationRuns'
 import type { OpenGenerationModality } from '../../api/openGenerationBatch'
 import { formatTime } from '../../api/time'
 import OpenEvalReportView from '../../components/OpenEvalReport'
@@ -492,7 +497,16 @@ export default function OpenEval() {
       req.concurrency = values.concurrency
     }
     const dirIds = values.policy?.dir_ids
-    if (dirIds?.length) req.policy = { dir_ids: dirIds }
+    const targetScopes = values.policy?.target_scopes
+    const policy: NonNullable<StartOpenRunRequest['policy']> = {}
+    if (dirIds?.length) policy.dir_ids = dirIds
+    if (targetScopes?.length && targetScopes.length < ALL_TAG_TARGET_SCOPES.length) {
+      policy.target_scopes = targetScopes
+    }
+    if (values.policy?.catalog_hits_consume_quota === false) {
+      policy.catalog_hits_consume_quota = false
+    }
+    if (Object.keys(policy).length > 0) req.policy = policy
     const batch = openGenerationBatchOverride(values.generation_batch, batchConfig.defaults)
     if (batch) req.generation_batch = batch
     if (values.web_memes_enabled != null) req.web_memes_enabled = values.web_memes_enabled
@@ -889,9 +903,26 @@ export default function OpenEval() {
                 placeholder="默认全库，选择目录时包含其子目录"
               />
             </Form.Item>
+            <Form.Item
+              name={['policy', 'target_scopes']}
+              label="标签级别"
+              initialValue={ALL_TAG_TARGET_SCOPES}
+              rules={[{ type: 'array', required: true, min: 1, message: '请至少选择一种标签级别' }]}
+            >
+              <Checkbox.Group options={TAG_TARGET_SCOPE_OPTIONS} />
+            </Form.Item>
             <div className="ui-form-grid">
               <Form.Item name="concurrency" label="模型请求并发度" initialValue={4}>
                 <InputNumber aria-label="模型请求并发度" precision={0} min={1} style={{ width: '100%' }} />
+              </Form.Item>
+              <Form.Item
+                name={['policy', 'catalog_hits_consume_quota']}
+                label="命中库词占用配额"
+                initialValue={true}
+                getValueProps={(value: boolean | undefined) => ({ checked: value ?? true })}
+                tooltip="关闭后，命中的库内标签仍正常展示，但不占用每目录及总输出配额，避免挤压新词输出"
+              >
+                <Switch aria-label="命中库词占用配额" />
               </Form.Item>
             </div>
             <OpenGenerationBatchFields

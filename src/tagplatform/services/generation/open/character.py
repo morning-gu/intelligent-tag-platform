@@ -1,4 +1,4 @@
-"""角色级独立生成：按角色批与目录批笛卡尔切分，校验角色编号与至少两个本批有效场景。"""
+"""角色级独立生成：按角色批与目录批笛卡尔切分，校验角色名与至少两个本批有效场景。"""
 
 from __future__ import annotations
 
@@ -9,7 +9,11 @@ from time import perf_counter
 from tagplatform.capabilities.llm.scheduling import join, run_sync
 from tagplatform.capabilities.prompts.open_generation import CHARACTER_GENERATION_PROMPT
 from tagplatform.services.content.rendering import FilmMaterial
-from tagplatform.services.tags.open_scoring import MIN_CHARACTER_EVIDENCE_SCENES, Target
+from tagplatform.services.tags.open_scoring import (
+    MIN_CHARACTER_EVIDENCE_SCENES,
+    Target,
+    extract_scene_ids,
+)
 
 from .calls import GenerationPass, batches
 from .keyframes import film_frame_parts
@@ -71,8 +75,8 @@ async def generate_characters(
     for char_chunk in char_batches:
         char_mat = material.for_characters([c.character_id for c in char_chunk])
         char_mapping = [
-            dict(index=idx, character_id=c.character_id, name=c.name)
-            for idx, c in enumerate(char_mat.characters, 1)
+            dict(character_id=c.character_id, name=c.name)
+            for c in char_mat.characters
         ]
         if len(char_mat.material.known_ids) < MIN_CHARACTER_EVIDENCE_SCENES:
             audit["skipped_batches"].append(
@@ -115,16 +119,21 @@ async def generate_characters(
     for (_, char_mat, _), proposals in zip(scheduled, responses, strict=True):
         valid_batch_scenes = char_mat.material.known_ids
         for cid, d, row in proposals:
-            if row.character is None or row.character not in char_mat.id_by_index:
-                task.invalid(cid, row, "角色编号缺失或不在本批")
+            if row.character:
+                character_id = char_mat.id_by_name.get(row.character)
+            elif len(char_mat.characters) == 1:
+                character_id = char_mat.characters[0].character_id
+            else:
+                character_id = None
+            if character_id is None:
+                task.invalid(cid, row, "角色名缺失或不在本批")
                 continue
-            valid_scenes = tuple(sid for sid in row.scenes if sid in valid_batch_scenes)
+            valid_scenes = extract_scene_ids(valid_batch_scenes, row.reason)
             if len(valid_scenes) < MIN_CHARACTER_EVIDENCE_SCENES:
                 task.invalid(
                     cid, row, f"角色候选缺少至少 {MIN_CHARACTER_EVIDENCE_SCENES} 个本批有效场景"
                 )
                 continue
-            character_id = char_mat.id_by_index[row.character]
             group = slots[(character_id, d.dir_id)]
             if row.tag in group:
                 kept = group[row.tag].candidate_id
