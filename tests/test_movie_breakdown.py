@@ -547,3 +547,130 @@ def test_breakdown_failed_movie_trace_none():
     haunted["trace"] = _trace([_cand("h1", "kept", applicability=5, sf=0.9)])
     assert breakdown_movie([haunted], "m-haunt", {"h1"},
                            {})["trace"] is None
+
+# ---------------------------------------------------------------- Phase 3 多实例（代表制 / 实例表 / 聚合）
+
+
+def _prod3(tag_id, sf, *, target_type="content", target_id="",
+           evidence=None, tag_name=None):
+    """手造一条 Phase 3 八键 produced 行（实例维度 + 证据列表）。"""
+    return {"tag_id": tag_id, "tag_name": tag_name or tag_id, "sf": sf,
+            "confidence": 0.9, "evidence_count": len(evidence or []),
+            "target_type": target_type, "target_id": target_id,
+            "evidence": list(evidence or [])}
+
+
+def _ev(scene_id, start_ms=1000, end_ms=2000, description="证据描述"):
+    return {"scene_id": scene_id, "start_ms": start_ms, "end_ms": end_ms,
+            "description": description}
+
+
+def test_representative_dedup_same_tag_multi_instances():
+    """代表制：同标签多实例（场景/角色级）取 sf 最高实例进计分清单，
+    标签在 produced 恰出现一次；instances 表保留全实例不去重。"""
+    gt = {"m1": 0.9}
+    rows = [_row("mA", gt, [
+        _prod3("m1", 0.5, target_type="scene", target_id="scene_001"),
+        _prod3("m1", 0.9, target_type="scene", target_id="scene_002"),
+        _prod3("m1", 0.3, target_type="character", target_id="char_001"),
+    ])]
+    detail = breakdown_movie(rows, "mA", set(gt), {})
+    # 计分清单代表制：唯一一行，且代表是 sf 最高的 scene_002 实例
+    assert len(detail["produced"]) == 1
+    rep = detail["produced"][0]
+    assert (rep["tag_id"], rep["sf"], rep["target_type"],
+            rep["target_id"]) == ("m1", 0.9, "scene", "scene_002")
+    # 实例表：三实例全保留（明细层不去重，拍板 6）
+    assert len(detail["instances"]) == 3
+    assert {(i["target_type"], i["target_id"]) for i in detail["instances"]} == {
+        ("scene", "scene_001"), ("scene", "scene_002"),
+        ("character", "char_001")}
+    assert all(i["in_gt_space"] for i in detail["instances"])
+
+
+def test_representative_tie_first_wins_and_evidence_transferred():
+    """代表制平分：先遇胜出（严格 > 才覆盖）；代表实例的证据列表
+    随 produced 行透出（前端 EvidenceCard 消费形状）。"""
+    gt = {"m1": 0.9}
+    ev_a = [_ev("scene_001", 100, 200, "先出现的证据")]
+    ev_b = [_ev("scene_002", 300, 400, "后出现的证据")]
+    rows = [_row("mA", gt, [
+        _prod3("m1", 0.9, target_type="scene", target_id="scene_001",
+               evidence=ev_a),
+        _prod3("m1", 0.9, target_type="scene", target_id="scene_002",
+               evidence=ev_b),
+    ])]
+    detail = breakdown_movie(rows, "mA", set(gt), {})
+    rep = detail["produced"][0]
+    assert rep["target_id"] == "scene_001"  # 平分先遇胜出
+    assert rep["evidence"] == ev_a  # 证据跟随代表实例
+    assert len(detail["instances"]) == 2  # 明细层全保留
+
+
+def test_instances_include_out_of_space_and_sorted():
+    """实例表含空间外条目（in_gt_space=False 标志），按 (-sf, tag_id) 序。"""
+    gt = {"in1": 0.9}
+    rows = [_row("mA", gt, [
+        _prod3("out1", 0.8, target_type="scene", target_id="scene_001"),
+        _prod3("in1", 0.7, target_type="character", target_id="char_001"),
+        _prod3("in2", 0.6, target_type="content", target_id=""),
+    ])]
+    detail = breakdown_movie(rows, "mA", set(gt), {})
+    inst = detail["instances"]
+    assert [(i["tag_id"], i["in_gt_space"]) for i in inst] == [
+        ("out1", False), ("in1", True), ("in2", False)]
+    # 计分清单不含空间外标签；out_of_space 列名表保留
+    assert [p["tag_id"] for p in detail["produced"]] == ["in1"]
+    assert [o["tag_id"] for o in detail["out_of_space"]] == ["out1", "in2"]
+
+
+def test_outcome_by_tag_multi_instance_aggregation():
+    """多实例聚合：全部 kept → kept；任一非 kept（gate/m_cap）代表该
+    标签（漏检定位优先暴露丢失环节）；trace 缺该标签 → unrecalled。"""
+    gt = {"m1": 0.9, "m2": 0.8, "m3": 0.7}
+    # 场景行多实例：同 tag_id 两行
+    cand_rows = [
+        {**_cand("m1", "kept", applicability=5, sf=0.9),
+         "target_type": "scene", "target_id": "scene_001"},
+        {**_cand("m1", "gate", applicability=2),
+         "target_type": "scene", "target_id": "scene_002"},
+        {**_cand("m2", "kept", applicability=4, sf=0.8),
+         "target_type": "character", "target_id": "char_001"},
+        {**_cand("m3", "kept", applicability=3, sf=0.7),
+         "target_type": "scene", "target_id": "scene_001"},
+    ]
+    row = _row("mA", gt, [
+        _prod3("m2", 0.8, target_type="character", target_id="char_001"),
+        _prod3("m3", 0.7, target_type="scene", target_id="scene_001"),
+    ])
+    row["trace"] = _trace(cand_rows)
+    detail = breakdown_movie([row], "mA", set(gt), {})
+    lost = {m["tag_id"]: m["lost_at"] for m in detail["misses"]}
+    # m1：任一实例 gate → 非 kept 覆盖（m1 未产出，走漏检表定位）
+    assert lost["m1"] == "gate"
+    # m2：产出（kept 代表）不入漏检表；m3 产出且名次 <k（k 缺省 10）→
+    # 不入漏检表也不占 kept_below_k 档
+    assert "m2" not in lost
+    assert "m3" not in lost
+    # 压缩 k=1：m3 名次 0 ≥ k=1 之外 → K 外（kept_below_k 不依赖实例
+    # 聚合，名次自计分清单可算）；m1 实例聚合档不受门参影响
+    detail_k1 = breakdown_movie([row], "mA", set(gt), {}, k=1)
+    lost_k1 = {m["tag_id"]: m["lost_at"] for m in detail_k1["misses"]}
+    assert lost_k1["m3"] == "kept_below_k"
+    assert lost_k1["m1"] == "gate"
+
+
+def test_representative_defensive_missing_target_keys():
+    """旧 run 数据（无 target_type/target_id/evidence 键）防御：缺省
+    content 形态；无实例字段时行为与代表制前完全一致。"""
+    gt = {"m1": 0.9}
+    legacy = [_prod("m1", 0.5), _prod("m1", 0.9)]  # 旧五键行
+    rows = [_row("mA", gt, legacy)]
+    detail = breakdown_movie(rows, "mA", set(gt), {})
+    # 旧数据同标签多行也按代表制收敛为一行（最高 sf）
+    assert [p["tag_id"] for p in detail["produced"]] == ["m1"]
+    rep = detail["produced"][0]
+    assert rep["target_type"] == "content"
+    assert rep["target_id"] == ""
+    assert rep["evidence"] == []
+    assert detail["instances"][0]["in_gt_space"] is True

@@ -46,6 +46,45 @@ SCORER_GOAL_RELEVANCE_CONTENT = (
     "请从全片视角评估标签与内容的相关程度。"
 )
 
+# 场景级/角色级相关性 goal（Phase 3，spec §3.1 原文——docs/2026-12-14
+# -closed-scorer-refactor-design.md；分析报告 §3.1 同文）。三级文案
+# 只在视角限定句不同，评分引擎其余四槽全部复用。
+SCORER_GOAL_RELEVANCE_SCENE = (
+    "判断以下标签是否适用于当前场景。这些标签用于描述特定场景中发生的"
+    "特征，请基于当前场景的内容评估标签与该场景的相关程度。"
+)
+
+SCORER_GOAL_RELEVANCE_CHARACTER = (
+    "判断以下标签是否适用于当前角色。这些标签用于描述特定角色的人设或"
+    "性格特征，请基于当前角色的出场和表现评估标签与该角色的相关程度。"
+)
+
+# 场景级/角色级证据 goal（spec §3.2 原文；{modality_name} 注入同内容级
+# ——词表 scorer._EVIDENCE_LEGS，角色级只出现「场景描述/场景台词」两腿）。
+SCORER_GOAL_EVIDENCE_SCENE = (
+    "从当前场景的{modality_name}中检索支持或反驳该标签的证据，评估证据的"
+    "充分程度。"
+)
+
+SCORER_GOAL_EVIDENCE_CHARACTER = (
+    "从该角色出场场景的{modality_name}中检索支持或反驳该标签的证据，"
+    "评估证据的充分程度。"
+)
+
+# 输出要求（spec §3.5）：内容级+角色级要求 score>=3 引用 scene_id
+# （角色级出场场景有多个，须定位到具体场景——SCORER_FORMAT_SCENE_REF
+# 一份两用）；场景级输入只有当前场景，引用 scene_id 无定位意义，不要求
+# 引用（分析报告 §7 场景级版，示例 reason 相应去掉场景前缀）。示例 JSON
+# 花括号按模板红线双写转义。
+SCORER_FORMAT_SCENE_NO_REF = (
+    "只输出 JSON 对象，例如 {{\"tags\": [{{\"tag_id\": \"529\", \"score\": 4, "
+    "\"reason\": \"场景中角色A与B的争执直接展现冲突特征\"}}]}}。"
+    "tags 必须覆盖候选清单中的每一个标签：对每个 tag_id 都给出评分，"
+    "不适用给低分，不得跳过；候选清单为空时才输出 {{\"tags\": []}}。"
+    "每个 tag_id 恰好出现一次——已输出的标签不得重复。"
+    "score 为 1-5 整数。reason 非空。只输出 JSON。"
+)
+
 # 内容级证据 goal（spec §3.1 证据第一条）；{modality_name} = 场景描述/
 # 场景台词/场景视觉（Task 7 按腿 .format 注入）。
 SCORER_GOAL_EVIDENCE_CONTENT = (

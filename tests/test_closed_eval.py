@@ -364,13 +364,15 @@ def test_run_completes_and_writes_artifacts(svc, root):
     assert (d / "meta.json").exists() and (d / "raw_results.json").exists()
     rows = json.loads((d / "raw_results.json").read_text(encoding="utf-8"))
     assert len(rows) == 2 and all(r["ok"] for r in rows)
-    # raw 行契约：gt 向量并入（含无内容片的满表向量），produced 行五键齐全
+    # raw 行契约：gt 向量并入（含无内容片的满表向量），produced 行
+    # Phase 3 八键齐全（target 两键 + evidence 列表——多挂载实例维度）
     assert {r["tt"] for r in rows} == {"tt0000001", "tt0000002"}
     for r in rows:
         assert r["gt"] == {"t1": 0.9, "t2": 0.4, "t7": 0.1, "t9": 0.8}
         for p in r["produced"]:
             assert set(p) == {"tag_id", "tag_name", "sf", "confidence",
-                              "evidence_count"}
+                              "evidence_count", "target_type",
+                              "target_id", "evidence"}
     # 增量进度：每片一行（锁内追加）
     lines = (d / "progress.jsonl").read_text(encoding="utf-8").splitlines()
     assert len(lines) == 2
@@ -1543,7 +1545,8 @@ def test_live_json_lifecycle(eval_setup):
     assert rows[0]["tt"] == "tt0000001"
     assert rows[0]["gt"] == {"t1": 0.9, "t2": 0.4, "t7": 0.1, "t9": 0.8}
     assert all(set(p) == {"tag_id", "tag_name", "sf", "confidence",
-                          "evidence_count"} for p in rows[0]["produced"])
+                          "evidence_count", "target_type", "target_id",
+                          "evidence"} for p in rows[0]["produced"])
     assert "trace" in rows[0]                     # MOCK 成功片带 trace
     gate.set()
     _await_terminal(svc, run_id)

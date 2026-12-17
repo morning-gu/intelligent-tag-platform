@@ -495,11 +495,25 @@ export interface MetricParams {
   n?: number
 }
 
+/** 单条证据明细（与后端 EvidenceItemOut 一致；形状对齐审核侧
+ * ReviewEvidence——EvidenceCard 可直接消费）。 */
+export interface EvidenceItem {
+  scene_id: string
+  start_ms: number
+  end_ms: number
+  description: string
+  /** 联网搜索证据的来源链接（场景证据无 url → 缺省 null）。 */
+  url?: string | null
+}
+
 /** 计分清单条目（与后端 ProducedTagOut 一致，GT 空间内按 -sf 序）：双
  * hit 门——hit_theta1 = gt_score 非 null 且 ≥ theta1（P@K(θ1) 命中）、
  * hit_n = ∈名次窗 top-n·k（P@K(N) 命中）；tag_name 沿用产出原文
  * （null → 前端回退 tag_id）；confidence 允许 null（置信度计算关闭的 run
- * 不产出该值——closed-run-config 2026-12 前端核对，null → 「暂无」，None≠0）。 */
+ * 不产出该值——closed-run-config 2026-12 前端核对，null → 「暂无」，None≠0）。
+ * Phase 3 实例维度：target_type（content/scene/character 挂载粒度）+
+ * target_id（场景 id / 角色 id，content 级为 null）+ evidence（代表实例
+ * 的证据列表，EvidenceCard 消费）；多实例明细见 MovieDetail.instances。 */
 export interface ProducedTag {
   tag_id: string
   tag_name: string | null
@@ -509,6 +523,9 @@ export interface ProducedTag {
   gt_score: number | null
   hit_theta1: boolean
   hit_n: boolean
+  target_type: string
+  target_id: string | null
+  evidence: EvidenceItem[]
 }
 
 /** 空间外产出条目（与后端 OutOfSpaceTagOut 一致）：不在本批 GT 空间，
@@ -539,7 +556,9 @@ export interface MissTag {
  * 身份/目录/召回分/批次序入册定死；结局三字段 resolve 回填——unmentioned
  * 候选的 applicability/sf 双 null（「未提及」无显式上报点）、gate 候选 sf
  * null（门控丢弃点不算终分）。outcome 五值枚举 kept|unmentioned|gate|
- * unmountable|m_cap，前端做中文映射。 */
+ * unmountable|m_cap，前端做中文映射。Phase 3 多实例：target_type/
+ * target_id 实例维度（content 级 target_id 为 null；同标签多实例在
+ * 踪迹表逐实例成行）。 */
 export interface TraceCandidate {
   tag_id: string
   tag_name: string | null
@@ -547,6 +566,8 @@ export interface TraceCandidate {
   dir_path?: string | null
   recall: number | null
   batch: number | null
+  target_type: string
+  target_id: string | null
   outcome: string
   applicability: number | null
   sf: number | null
@@ -573,10 +594,25 @@ export interface MovieTrace {
   max_tags: number
 }
 
+/** 全实例明细行（与后端 InstanceTagOut 一致，Phase 3 拍板 6：明细层
+ * 保留同标签全部实例不去重；计分清单走代表制）。in_gt_space 标志该实例
+ * 的标签是否在 GT 空间（空间外实例不参与计分，仅明细展示）。 */
+export interface InstanceTag {
+  tag_id: string | null
+  tag_name: string | null
+  sf: number | null
+  target_type: string
+  target_id: string | null
+  evidence: EvidenceItem[]
+  in_gt_space: boolean
+}
+
 /** 单片明细（与后端 MovieDetailOut 一致）：produced/out_of_space/misses 三
  * 表；失败片三表全空、error 原样（前端不为其发明细请求）；theta1/theta2/
  * k/n 与摘要包层同源（明细侧双 hit/misses 分类用全部门参）；trace 为管线
- * 追踪包层（成功片且 raw 行带 trace 才组装）或 null——null 一律「暂无」。 */
+ * 追踪包层（成功片且 raw 行带 trace 才组装）或 null——null 一律「暂无」。
+ * Phase 3：instances 为全实例明细（同标签多实例各占一行；老 run 无该
+ * 表 → 空数组）。 */
 export interface MovieDetail {
   tt: string
   title: string
@@ -590,6 +626,7 @@ export interface MovieDetail {
   produced: ProducedTag[]
   out_of_space: OutOfSpaceTag[]
   misses: MissTag[]
+  instances: InstanceTag[]
   trace: MovieTrace | null
 }
 

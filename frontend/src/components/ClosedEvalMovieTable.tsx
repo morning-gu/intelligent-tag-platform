@@ -6,11 +6,13 @@ import type { JSX } from 'react'
 import { Alert, Button, Drawer, Select, Space, Spin, Statistic, Table, Tabs, Tag, Typography, message } from 'antd'
 import type { TableProps } from 'antd'
 import BarChart from './BarChart'
+import EvidenceCard from './EvidenceCard'
 import { DownloadIcon } from './ui/Icons'
 import {
   getRunMovieDetail,
   getRunMovies,
   movieRawUrl,
+  type EvidenceItem,
   type FunnelCounts,
   type MetricParams,
   type MovieDetail,
@@ -24,6 +26,20 @@ import {
 } from '../api/eval'
 
 const NA = '暂无'
+
+/** 三粒度分块键序（Phase 3 前端拍板：三个粒度的标签分独立三块列表展示）。 */
+const SCOPE_ORDER = ['content', 'scene', 'character'] as const
+
+const SCOPE_TITLES: Record<string, string> = {
+  content: '内容级标签',
+  scene: '场景级标签',
+  character: '角色级标签',
+}
+
+/** 同标签多实例的行键：复合键保证场景/角色级同一标签多实例各自成行。 */
+function producedRowKey(t: ProducedTag): string {
+  return `${t.tag_id}:${t.target_type}:${t.target_id ?? ''}`
+}
 
 const OUTCOME_LABELS: Record<string, string> = {
   kept: '保留',
@@ -315,14 +331,89 @@ function TraceSection({
 function DetailGroups({ detail, runId }: { detail: MovieDetail; runId: string }): JSX.Element {
   const [traceOutcome, setTraceOutcome] = useState<string>('all')
 
-  const producedColumns: TableProps<ProducedTag>['columns'] = [
-    { title: '标签', key: 'tag', render: (_, t) => t.tag_name ?? t.tag_id },
-    { title: 'sf', dataIndex: 'sf', render: na },
-    { title: 'conf', dataIndex: 'confidence', render: na },
-    { title: 'GT 分', dataIndex: 'gt_score', render: na },
-    { title: '命中(θ1)', key: 'hit_theta1', render: (_, t) => mark(t.hit_theta1) },
-    { title: '命中(N)', key: 'hit_n', render: (_, t) => mark(t.hit_n) },
-  ]
+  /** 计分清单按粒度分三池（Phase 3：三粒度独立三块列表；代表制后同
+   * 标签在计分清单只出现一次——其粒度即代表实例的粒度）。 */
+  const producedByScope = useMemo(() => {
+    const pools: Record<string, ProducedTag[]> = { content: [], scene: [], character: [] }
+    for (const t of detail.produced) {
+      const scope = t.target_type in pools ? t.target_type : 'content'
+      pools[scope].push(t)
+    }
+    return pools
+  }, [detail.produced])
+
+  /** 证据列通用渲染：仿开放测评 EvidenceCard（collapsible 密表形态）。 */
+  function evidenceRender(evidence: EvidenceItem[]): JSX.Element {
+    return <EvidenceCard assetId={detail.tt} evidence={evidence} collapsible />
+  }
+
+  function tagColumn(): TableProps<ProducedTag>['columns'][number] {
+    return { title: '标签', key: 'tag', render: (_, t) => t.tag_name ?? t.tag_id }
+  }
+
+  function evidenceColumn(): TableProps<ProducedTag>['columns'][number] {
+    return {
+      title: '证据',
+      key: 'evidence',
+      render: (_, t) => evidenceRender(t.evidence ?? []),
+    }
+  }
+
+  /** 三块列表共用的明细列（去掉粒度列；场景级加场景 id 列、角色级加
+   * 角色 id 列由各块自行追加）。 */
+  function scopeColumns(scope: string): TableProps<ProducedTag>['columns'] {
+    const columns: TableProps<ProducedTag>['columns'] = [tagColumn()]
+    if (scope === 'scene') {
+      columns.push({
+        title: '场景 id',
+        key: 'target_id',
+        render: (_, t) => <span className="ui-mono">{t.target_id ?? NA}</span>,
+      })
+    } else if (scope === 'character') {
+      columns.push({
+        title: '角色 id',
+        key: 'target_id',
+        render: (_, t) => <span className="ui-mono">{t.target_id ?? NA}</span>,
+      })
+    }
+    columns.push(
+      { title: 'sf', dataIndex: 'sf', render: na },
+      { title: 'conf', dataIndex: 'confidence', render: na },
+      { title: 'GT 分', dataIndex: 'gt_score', render: na },
+      { title: '命中(θ1)', key: 'hit_theta1', render: (_, t) => mark(t.hit_theta1) },
+      { title: '命中(N)', key: 'hit_n', render: (_, t) => mark(t.hit_n) },
+      evidenceColumn(),
+    )
+    return columns
+  }
+
+  function producedScopeBlock(scope: string): JSX.Element {
+    const rows = producedByScope[scope]
+    return (
+      <div
+        data-testid={`detail-produced-${scope}`}
+        style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
+      >
+        <Typography.Title level={5} className="ui-section-heading">
+          {`${SCOPE_TITLES[scope]}（${rows.length}）`}
+        </Typography.Title>
+        <Table<ProducedTag>
+          rowKey={producedRowKey}
+          columns={scopeColumns(scope)}
+          dataSource={rows}
+          pagination={false}
+          size="small"
+          scroll={{ y: 260 }}
+          locale={{ emptyText: '暂无' }}
+          expandable={{
+            expandedRowRender: (t) => traceLineOf(t.tag_id),
+            rowExpandable: (t) => t.hit_theta1 !== undefined,
+          }}
+        />
+      </div>
+    )
+  }
+
   const outOfSpaceColumns: TableProps<OutOfSpaceTag>['columns'] = [
     { title: '标签', key: 'tag', render: (_, t) => t.tag_name ?? t.tag_id },
     { title: 'sf', dataIndex: 'sf', render: na },
@@ -387,23 +478,7 @@ function DetailGroups({ detail, runId }: { detail: MovieDetail; runId: string })
           label: `计分与漏检（${detail.produced.length} / ${missesTheta2.length}）`,
           children: (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-              <div data-testid="detail-produced" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <Typography.Title level={5} className="ui-section-heading">
-                  计分清单
-                </Typography.Title>
-                <Table<ProducedTag>
-                  rowKey="tag_id"
-                  columns={producedColumns}
-                  dataSource={detail.produced}
-                  pagination={false}
-                  size="small"
-                  scroll={{ y: 260 }}
-                  expandable={{
-                    expandedRowRender: (t) => traceLineOf(t.tag_id),
-                    rowExpandable: (t) => t.hit_theta1 !== undefined,
-                  }}
-                />
-              </div>
+              {SCOPE_ORDER.map((scope) => producedScopeBlock(scope))}
               <div data-testid="detail-misses" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 <Typography.Title level={5} className="ui-section-heading">
                   漏检（θ2 门）
