@@ -43,7 +43,9 @@ def test_batches(scenes, dirs, content_fixture):
         for i in "甲乙丙"
     ]
     library = TagLibrary(catalog, [TagDef(d.dir_name, d.dir_id, "词") for d in catalog])
-    targets = target_directories(library, [])
+    all_targets = target_directories(library, [])
+    assert len(all_targets) == 3
+    targets = [d for d in all_targets if d.scope == "content"]
     assert len(targets) == 2
     ref = FilmReference(
         "secret", "片名", "梗概文本", 0.9, {d.dir_id: (d.dir_name + "参考",) for d in targets}
@@ -217,24 +219,30 @@ def test_stage2_failure_does_not_mask_generation_request_error(content_fixture):
     assert audit.stage2["elapsed_s"] >= 0
 
 
-def test_target_directories_allows_content_and_scene_dynamic_leaf_only():
+def test_target_directories_allows_content_scene_and_character_dynamic_leaf_only():
     from tagplatform.services.tags.library import DIR_STATIC
 
     dirs = [
         Directory("p_scene", "场景父", DIR_DYNAMIC, "scene"),
+        Directory("p_char", "角色父", DIR_DYNAMIC, "character"),
         Directory("d_content", "全片目录", DIR_DYNAMIC, "content"),
         Directory("d_scene", "场景目录", DIR_DYNAMIC, "scene"),
         Directory("d_scene_child", "继承场景", DIR_DYNAMIC, "", parent_id="p_scene"),
         Directory("d_char", "角色目录", DIR_DYNAMIC, "character"),
+        Directory("d_char_child", "继承角色", DIR_DYNAMIC, "", parent_id="p_char"),
         Directory("d_static_scene", "静态场景", DIR_STATIC, "scene"),
+        Directory("d_static_char", "静态角色", DIR_STATIC, "character"),
         Directory("d_empty_scene", "无定义场景", DIR_DYNAMIC, "scene"),
+        Directory("d_empty_char", "无定义角色", DIR_DYNAMIC, "character"),
     ]
     tags = [
         TagDef("t1", "d_content", "词1"),
         TagDef("t2", "d_scene", "词2"),
         TagDef("t3", "d_scene_child", "词3"),
         TagDef("t4", "d_char", "词4"),
+        TagDef("t4c", "d_char_child", "词4c"),
         TagDef("t5", "d_static_scene", "词5"),
+        TagDef("t6", "d_static_char", "词6"),
     ]
     lib = TagLibrary(dirs, tags)
 
@@ -243,10 +251,13 @@ def test_target_directories_allows_content_and_scene_dynamic_leaf_only():
         ("d_content", "全片目录", "content"),
         ("d_scene_child", "场景父/继承场景", "scene"),
         ("d_scene", "场景目录", "scene"),
+        ("d_char_child", "角色父/继承角色", "character"),
+        ("d_char", "角色目录", "character"),
     ]
     assert [d.dir_id for d in target_directories(lib, ["d_content"])] == ["d_content"]
     assert [d.dir_id for d in target_directories(lib, ["d_scene"])] == ["d_scene"]
     assert [d.dir_id for d in target_directories(lib, ["p_scene"])] == ["d_scene_child"]
+    assert [d.dir_id for d in target_directories(lib, ["p_char"])] == ["d_char_child"]
 
 
 def test_mixed_and_pure_scene_split_and_content_stage_isolation(content_fixture, tmp_path):

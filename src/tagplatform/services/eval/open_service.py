@@ -111,6 +111,11 @@ def _judge_references(audit):
 def _snapshot(audit, library, content, parts):
     refs = _judge_references(audit)
     data = dict(hits=[], new_words=[], content=content.model_dump(mode="json"), frame_parts=parts)
+    char_names = {
+        c.character_id: (c.name or "").strip()
+        for c in content.content.characters
+        if isinstance(c.character_id, str) and c.character_id.strip() and (c.name or "").strip()
+    }
     sizes = {}
     for group in audit["clustering"].get("clusters", ()):
         cid = group["representative"]
@@ -138,6 +143,10 @@ def _snapshot(audit, library, content, parts):
             dir_description=ASSET_MEME_DIR_DESCRIPTION if private else d.description,
             judge_reference=refs[cid],
         )
+        if mount.get("target_type") == "character":
+            target_name = char_names.get(mount.get("target_id")) or mount.get("target_name")
+            if target_name:
+                row["target_name"] = target_name
         if cid in sizes:
             row["cluster_size"] = sizes[cid]
         data["hits" if mount["tag_id"] else "new_words"].append(row)

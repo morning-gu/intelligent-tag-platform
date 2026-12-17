@@ -540,3 +540,33 @@ def test_open_meme_directory_in_queue_and_approval(client):
         assert value["candidate_sources"] == ["web_derived"]
     with factory() as session:
         assert session.query(AssetMemeTag).one().target_id == "s1"
+
+
+def test_review_api_character_item_queue_and_approval(client):
+    from tagplatform.capabilities.storage.models import AssetTag
+    from tagplatform.services.generation.base import ProducedTag
+    from tagplatform.services.generation.persist import persist_tags
+
+    factory = client.app.state.session_factory
+    with factory() as session:
+        tag = ProducedTag(
+            "generated", None, "细致严谨", None, "注重细节", None, 0.88, [],
+            level="character", dir_id="dir_char", target_type="character", target_id="C01",
+            candidate_sources=["character"],
+        )
+        persist_tags(session, "a1", [tag], "open", asset_name="渡口")
+        session.commit()
+
+    item, = client.get("/api/v1/review/items", params={"asset_id": "a1"}).json()["items"]
+    assert set(item.keys()) == REVIEW_ITEM_KEYS
+    assert item["target_type"] == "character"
+    assert item["target_id"] == "C01"
+    assert item["candidate_sources"] == ["character"]
+
+    resp = client.post(f"/api/v1/asset-tags/{item['id']}/review", json={"action": "approve"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["target_type"] == "character" and body["target_id"] == "C01"
+    with factory() as session:
+        mount = session.query(AssetTag).filter_by(asset_id="a1", target_type="character", target_id="C01").one()
+        assert mount.tag_name == "细致严谨"

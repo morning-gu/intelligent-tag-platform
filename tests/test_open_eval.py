@@ -481,3 +481,76 @@ def test_character_independent_review_unreviewable_and_two_scene_floor(content_f
         MockLLMClient(), film, rows[:2], run_id="all-unreviewable", modalities={"script"}
     )
     assert all(r["evaluated"] is False and r["pass"] is None for r in all_bad)
+
+
+def test_open_eval_character_report_and_rereview(tmp_path, content_fixture):
+    from tagplatform.capabilities.embed.embedding import MockEmbedder
+    from tagplatform.capabilities.llm.mock import MockLLMClient
+    from tagplatform.schemas.content import Character
+    from tagplatform.services.eval.open_service import OpenEvalService
+    from tagplatform.services.generation.base import GenerationPolicy
+    from tagplatform.services.tags.library import DIR_DYNAMIC, Directory, TagDef, TagLibrary
+    from tagplatform.settings import Settings
+
+    film = content_fixture.model_copy(deep=True)
+    film.asset.asset_id = "m_char"
+    film.asset.title = "渡口"
+    film.content.characters = [
+        Character(character_id="C01", name="林舟", description="老船长"),
+        Character(character_id="C02", name="许宁", description="新船员"),
+        Character(character_id="C03", name="路人丙", description=""),
+    ]
+    base = film.content.scenes[0]
+    film.content.scenes = [
+        base.model_copy(update={"scene_id": "S01", "description": "林舟出场", "character_ids": ["C01", "C03"]}),
+        base.model_copy(update={"scene_id": "S02", "description": "林舟与许宁", "character_ids": ["C01", "C02", "C03"]}),
+        base.model_copy(update={"scene_id": "S03", "description": "许宁出场", "character_ids": ["C02", "C03"]}),
+    ]
+    ds = tmp_path / "ds"
+    path = ds / "data" / "m_char" / "content.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(film.model_dump_json(), encoding="utf-8")
+
+    lib = TagLibrary(
+        [
+            Directory("dc", "全片主题", DIR_DYNAMIC, "content"),
+            Directory("dch", "人物性格", DIR_DYNAMIC, "character"),
+        ],
+        [
+            TagDef("tc", "dc", "多线叙事", description="全片词"),
+            TagDef("tch", "dch", "重信守诺", description="角色词"),
+        ],
+    )
+    cfg = Settings(
+        output_root=str(tmp_path / "out"),
+        use_mock_llm=True,
+        open_library_enabled=True,
+        mtg_modalities="script",
+    )
+    service = OpenEvalService(MockLLMClient(), MockEmbedder(), cfg)
+    rid = service.start(
+        {"mode": "custom", "ids": ["m_char"]},
+        dataset_root=str(ds),
+        library=lib,
+        policy=GenerationPolicy(dir_ids=["dc", "dch"]),
+        wait=True,
+    )
+    assert service.get(rid).status == "succeeded"
+    run_dir = Path(cfg.open_eval_output_root) / rid
+    report = json.loads((run_dir / "report.json").read_text(encoding="utf-8"))
+    md = (run_dir / "report.md").read_text(encoding="utf-8")
+
+    char_stats = report["judge"]["character"]
+    assert char_stats["eligible_characters"] == 2
+    assert char_stats["covered_characters"] == 2
+    assert char_stats["judge_input"] == 2
+    assert char_stats["judge_passed"] == 2
+    assert char_stats["judge_pass_rate"] == 1.0
+    assert "角色生成" in md
+    assert "角色级 · 林舟（C01）" in md
+    assert "角色级 · 许宁（C02）" in md
+    assert "合格 2 人，最终覆盖 2 人" in md
+
+    # 重评快照正常工作
+    child = service.rereview(rid)
+    assert child["reviewed"] == 1 and child["review_failed"] == 0

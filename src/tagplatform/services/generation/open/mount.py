@@ -13,6 +13,11 @@ _MAX_CONTENT_TAGS_PER_DIR = 2
 
 def mount(spec, common, private, verdicts, matches, audit):
     scenes = {s.scene_id: s for s in spec.content.content.scenes}
+    character_names = {
+        c.character_id: (c.name or "").strip()
+        for c in spec.content.content.characters
+        if isinstance(c.character_id, str) and c.character_id.strip() and (c.name or "").strip()
+    }
     per_dir = spec.policy.max_tags_per_dir or _MAX_CONTENT_TAGS_PER_DIR
     target_counts = Counter()
     dir_counts = Counter()
@@ -111,6 +116,11 @@ def mount(spec, common, private, verdicts, matches, audit):
             else audit.directory_paths.get(directory, c.dir_path),
             target_type=level,
             target_id=target,
+            **(
+                {"target_name": character_names[target]}
+                if level == "character" and target in character_names
+                else {}
+            ),
             description=desc,
             evidence=list(v.evidence_scene_ids),
             candidate_sources=tag.candidate_sources,

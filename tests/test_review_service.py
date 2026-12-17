@@ -427,3 +427,33 @@ def test_refresh_unknown_tag_raises(session):
 
     with pytest.raises(ValueError, match="标签定义不存在"):
         refresh_mounted_tag_names(session, "tag_ghost")
+
+
+def test_character_review_allows_character_dir_and_rejects_cross_scope(session):
+    from tagplatform.capabilities.storage.models import AssetTag
+
+    row = PreAssetTag(
+        asset_id="a1",
+        target_type="character",
+        target_id="c1",
+        tag_id=None,
+        candidate_name="细致严谨",
+        candidate_description="反复核实",
+        candidate_dir_id="dir_char",
+        origin="open",
+        confidence=0.85,
+        evidence_json="[]",
+        review_status="pending",
+    )
+    session.add(row)
+    session.commit()
+
+    # 禁止将角色候选改挂到全片目录或并入全片标签
+    with pytest.raises(ValueError, match="挂载粒度"):
+        apply_review(session, row.id, "modify", "alice", {"dir_id": "dir_theme"})
+    with pytest.raises(ValueError, match="挂载粒度"):
+        apply_review(session, row.id, "merge", "alice", {"merge_to_tag_id": "tag_revenge"})
+
+    apply_review(session, row.id, "approve", "alice", None)
+    mount = session.query(AssetTag).filter_by(asset_id="a1", target_type="character", target_id="c1").one()
+    assert mount.tag_name == "细致严谨"

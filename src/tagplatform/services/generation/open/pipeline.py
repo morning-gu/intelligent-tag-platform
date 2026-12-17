@@ -1,7 +1,7 @@
 """每次运行拥有独立的材料、候选、判决和审计。"""
 
 import asyncio
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 from time import perf_counter
 
 from tagplatform.capabilities.llm import OpenAIClient
@@ -20,6 +20,7 @@ from tagplatform.settings import get_settings
 
 from .align import align_async
 from .audit import publish
+from .character import generate_characters
 from .clustering import _MIN_CONTENT_CLUSTER_SIZE, kmeans, select_representatives
 from .dedup import deduplicate_async
 from .film_references import retrieve_film_references
@@ -158,20 +159,27 @@ async def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, o
     web = WebSearch(spec, settings, llm, content_dirs)
     audit.web_search = web.audit
     args = (spec, llm, dirs, batch, active, frames)
-    content_first, scene_first, samples, second, memes = await _sources(
-        args, settings, embedder, audit, web
-    )
+    sources = await _sources(args, settings, embedder, audit, web, material=material)
     check_cancelled()
-    audit.candidates = [asdict(c) for c in content_first + scene_first + second + memes]
+    audit.candidates = [
+        asdict(c)
+        for c in (
+            sources.content_first
+            + sources.scene_first
+            + sources.second
+            + sources.character
+            + sources.memes
+        )
+    ]
     representatives, cache = [], {}
-    if content_dirs and content_first:
+    if content_dirs and sources.content_first:
         scheduler().describe(stage="clustering")
         representatives, cache = await asyncio.to_thread(
             timed_stage,
             "clustering",
             select_representatives,
-            content_first,
-            samples,
+            sources.content_first,
+            sources.samples,
             embedder,
             audit.scenes,
             len(content_dirs),
@@ -179,9 +187,14 @@ async def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, o
             audit.dropped,
             clusterer,
         )
-    del samples
     check_cancelled()
-    judge_rows = representatives + second + memes + scene_first
+    judge_rows = (
+        representatives
+        + sources.second
+        + sources.character
+        + sources.memes
+        + sources.scene_first
+    )
     audit.judge["input_ids"] = [c.candidate_id for c in judge_rows]
     verdicts = {}
     if judge_rows:
@@ -238,9 +251,21 @@ async def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, o
     return mount(spec, unique, private, verdicts, matches, audit)
 
 
-async def _sources(args, settings, embedder, audit, web):
+@dataclass(frozen=True)
+class _SourceResults:
+    content_first: list
+    scene_first: list
+    samples: list
+    second: list
+    character: list
+    memes: list
+
+
+async def _sources(args, settings, embedder, audit, web, *, material=None):
     spec, client, dirs, batch, modalities, frames = args
+    stage1_dirs = [d for d in dirs if d.scope in ("content", "scene")]
     content_dirs = [d for d in dirs if d.scope == "content"]
+    character_dirs = [d for d in dirs if d.scope == "character"]
     second = {}
     started = None
     finished = None
@@ -277,10 +302,13 @@ async def _sources(args, settings, embedder, audit, web):
             second[j] = asyncio.create_task(next_group(j, targets, first))
 
     async def generate():
+        if not stage1_dirs:
+            return [], [], [], []
+        stage1_args = (spec, client, stage1_dirs, batch, modalities, frames)
         try:
             try:
                 content_first, scene_first, samples = await async_stage(
-                    "stage1", generate_first, *args, audit.stage1, ready
+                    "stage1", generate_first, *stage1_args, audit.stage1, ready
                 )
             except BaseException:
                 # 已启动的二阶段必须收尾，但不能掩盖一阶段失败并触发整片重放。
@@ -302,7 +330,23 @@ async def _sources(args, settings, embedder, audit, web):
                 if (timing := current_timing()) is not None:
                     timing["stages_ms"]["stage2"] = round((finished - started) * 1000)
 
-    memes, (content_first, scene_first, samples, full), _ = await join(
-        web.collect_async(audit.dropped), generate(), refs
+    async def generate_character():
+        if not character_dirs:
+            return []
+        return await async_stage(
+            "character",
+            generate_characters,
+            spec,
+            client,
+            character_dirs,
+            batch,
+            modalities,
+            frames,
+            audit.character,
+            material=material,
+        )
+
+    memes, (content_first, scene_first, samples, full), character_cands, _ = await join(
+        web.collect_async(audit.dropped), generate(), generate_character(), refs
     )
-    return content_first, scene_first, samples, full, memes
+    return _SourceResults(content_first, scene_first, samples, full, character_cands, memes)

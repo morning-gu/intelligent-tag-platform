@@ -641,6 +641,7 @@ def test_end_to_end_pipeline_supports_content_scene_and_mixed_dirs(tmp_path, con
         for block in (
             audit["stage1"],
             audit["stage2"],
+            audit["character"],
             audit["judge"],
             audit["semantic_dedup"],
             audit["web_search"].get("derived", {}),
@@ -649,3 +650,158 @@ def test_end_to_end_pipeline_supports_content_scene_and_mixed_dirs(tmp_path, con
         )
     )
     assert audit["usage"].get("calls", 0) == expected_calls
+
+
+@pytest.mark.parametrize("mode", ["character_only", "three_way", "no_eligible_chars", "no_char_dir"])
+def test_end_to_end_character_pipeline_modes_and_regressions(tmp_path, content_fixture, mode):
+    from tagplatform.schemas.content import Character
+
+    film = content_fixture.model_copy(deep=True)
+    film.asset.title = "渡口"
+    if mode == "no_eligible_chars":
+        film.content.characters = [
+            Character(character_id="c_passerby", name="路人丙", description="   "),
+        ]
+    else:
+        film.content.characters = [
+            Character(character_id="c1", name="林舟", description="老船长"),
+            Character(character_id="c2", name="许宁", description="新船员"),
+            # 出场最多的无描述路人，绝不能出现在角色候选或角色评分中
+            Character(character_id="c_passerby", name="路人丙", description=""),
+        ]
+    base = film.content.scenes[0]
+    film.content.scenes = [
+        base.model_copy(update={"scene_id": "s1", "description": "s1剧情", "character_ids": ["c1", "c_passerby"]}),
+        base.model_copy(update={"scene_id": "s2", "description": "s2剧情", "character_ids": ["c1", "c2", "c_passerby"]}),
+        base.model_copy(update={"scene_id": "s3", "description": "s3剧情", "character_ids": ["c2", "c_passerby"]}),
+    ]
+    lib = TagLibrary(
+        [
+            Directory("dc", "全片主题", DIR_DYNAMIC, "content"),
+            Directory("ds", "名场面", DIR_DYNAMIC, "scene"),
+            Directory("dch", "人物性格", DIR_DYNAMIC, "character"),
+        ],
+        [
+            TagDef("tc", "dc", "多线叙事", description="全片词"),
+            TagDef("ts", "ds", "情感张力", description="场景词"),
+            TagDef("tch", "dch", "重信守诺", description="角色词"),
+        ],
+    )
+    dir_ids = {
+        "character_only": ["dch"],
+        "three_way": ["dc", "ds", "dch"],
+        "no_eligible_chars": ["dc", "dch"],
+        "no_char_dir": ["dc", "ds"],
+    }[mode]
+    seen_stages = []
+
+    class SpyMock(MockLLMClient):
+        def complete(self, messages, run_id):
+            seen_stages.append((run_id, messages[0]["content"], messages[-1]["content"]))
+            return super().complete(messages, run_id)
+
+    cfg = Settings(
+        use_mock_llm=True,
+        open_library_enabled=True,
+        mtg_modalities="script",
+        mtg_scene_batch_size=3,
+        mtg_directory_batch_size=1,
+    )
+    spec = GenerationSpec(
+        "t", mode, film, GenerationPolicy(dir_ids=dir_ids), "", f"r-{mode}", library=lib
+    )
+    tags = pipeline.run_open_generation(
+        spec, SpyMock(), MockEmbedder(), settings=cfg, report_dir=tmp_path
+    )
+    audit = json.loads((tmp_path / f"{mode}.json").read_text(encoding="utf8"))
+
+    # 校验无描述路人从未出现在任何角色生成或角色评分提示词中
+    for rid, sys_prompt, user_body in seen_stages:
+        if sys_prompt.startswith(("## 角色级标签生成任务", "## 开放标签角色级评分")):
+            assert "路人丙" not in user_body and "c_passerby" not in user_body
+
+    if mode == "character_only":
+        assert not audit["stage1"] and not audit["stage2"] and not audit["clustering"]
+        assert audit["character"]["eligible_characters"] == 2
+        assert audit["character"]["sent_characters"] == 2
+        # 甲乙都命中同一个库词 tch，应落两条不同角色挂载
+        assert [(t.target_type, t.target_id, t.tag_id, t.tag_name) for t in tags] == [
+            ("character", "c1", "tch", "重信守诺"),
+            ("character", "c2", "tch", "重信守诺"),
+        ]
+        assert [r.get("target_name") for r in audit["accepted"]] == ["林舟", "许宁"]
+    elif mode == "three_way":
+        assert {t.target_type for t in tags} == {"content", "scene", "character"}
+        assert sorted(t.target_id for t in tags if t.target_type == "character") == ["c1", "c2"]
+        # 角色候选不进入一阶段聚类
+        assert all(c["source"] != "character" for c in audit["candidates"] if c["candidate_id"] in audit["clustering"].get("members", []))
+    elif mode == "no_eligible_chars":
+        assert audit["character"]["eligible_characters"] == 0
+        assert audit["character"]["items"] == 0
+        assert {t.target_type for t in tags} == {"content"}
+    else:
+        # 移除角色目录后，既有全片与场景协议不增加任何角色请求
+        assert audit["character"] == {}
+        assert not any(":character:" in rid for rid, _, _ in seen_stages)
+        assert {t.target_type for t in tags} == {"content", "scene"}
+
+    expected_calls = sum(
+        block.get("usage", {}).get("calls", 0)
+        for block in (
+            audit["stage1"],
+            audit["stage2"],
+            audit["character"],
+            audit["judge"],
+            audit["semantic_dedup"],
+            audit["web_search"].get("derived", {}),
+            audit["web_search"].get("generic", {}),
+            audit["library"].get("verify_trace", {}),
+        )
+    )
+    assert audit["usage"].get("calls", 0) == expected_calls
+
+
+def test_character_scoring_batches_independent_of_generation_batch_size(tmp_path, content_fixture):
+    from tagplatform.schemas.content import Character
+    from tagplatform.schemas.generation import OpenGenerationBatch
+
+    film = content_fixture.model_copy(deep=True)
+    film.content.characters = [
+        Character(character_id=f"c{i}", name=f"角色{i}", description=f"描述{i}") for i in (1, 2, 3)
+    ]
+    base = film.content.scenes[0]
+    film.content.scenes = [
+        base.model_copy(update={"scene_id": f"s{i}", "description": f"剧情{i}", "character_ids": ["c1", "c2", "c3"]})
+        for i in (1, 2)
+    ]
+    lib = TagLibrary(
+        [Directory("dch", "人物性格", DIR_DYNAMIC, "character")],
+        [TagDef("tch", "dch", "重信守诺", description="角色词")],
+    )
+    judge_batches_by_size = {}
+    for char_batch_size in (1, 3):
+        judge_seen = []
+
+        class SpyClient(MockLLMClient):
+            def complete(self, messages, run_id):
+                if ":judge:" in run_id:
+                    judge_seen.append((run_id, messages[-1]["content"]))
+                return super().complete(messages, run_id)
+
+        spec = GenerationSpec(
+            "t",
+            f"b{char_batch_size}",
+            film,
+            GenerationPolicy(dir_ids=["dch"], generation_batch=OpenGenerationBatch(1, 1, char_batch_size)),
+            "",
+            "run",
+            library=lib,
+        )
+        cfg = Settings(use_mock_llm=True, open_library_enabled=False, mtg_modalities="script")
+        tags = pipeline.run_open_generation(
+            spec, SpyClient(), MockEmbedder(), settings=cfg, report_dir=tmp_path
+        )
+        assert sorted(t.target_id for t in tags) == ["c1", "c2", "c3"]
+        judge_batches_by_size[char_batch_size] = judge_seen
+
+    assert judge_batches_by_size[1] == judge_batches_by_size[3]
