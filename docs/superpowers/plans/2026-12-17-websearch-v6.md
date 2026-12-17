@@ -88,10 +88,11 @@ def test_resolve_targets_all_tags_includes_both_types():
 # tests/test_api_generation_runs.py（test_post_run_batch_and_web_memes_only_for_open_422 之后）
 def test_post_run_websearch_flow_only_for_eval_422(client, tmp_path):
     dataset_root = _write_dataset(tmp_path / "dataset")
-    assert _post_run(client, dataset_root, mode="websearch",
-                     policy={"websearch_flow": "v5"}).status_code == 422
-    assert _post_run(client, dataset_root, mode="websearch",
-                     policy={"websearch_keyword_source": "generated"}).status_code == 422
+    resp = _post_run(client, dataset_root, mode="websearch", policy={"websearch_flow": "v5"})
+    assert resp.status_code == 422 and "该配置仅评测可用" in resp.json()["detail"]
+    resp = _post_run(client, dataset_root, mode="websearch",
+                     policy={"websearch_keyword_source": "generated"})
+    assert resp.status_code == 422 and "该配置仅评测可用" in resp.json()["detail"]
 ```
 
 （`_post_run(client, dataset_root, **body)` 已支持任意请求体字段。）
@@ -235,7 +236,9 @@ def test_v6_generated_uses_llm_keywords_one_search_each(content_fixture):
     assert award["keyword_source"] == "generated" and len(award["keywords"]) == 2
     assert award["queries"] == [f"《示例电影》{k}" for k in award["keywords"]]
     assert sum("## 联网搜索关键字生成" in p for p in llm.prompts) == 2  # 每目录一次
-    assert len(transport.calls) == 4  # 两个目录各两条检索词
+    # 聚合检索工具每次检索会同时向博查和维基百科发请求，这里只数博查的
+    bocha_calls = [c for c in transport.calls if "bocha" in c["url"]]
+    assert len(bocha_calls) == 4  # 两个目录各两条检索词
 
 
 def test_v6_each_tag_evidence_is_only_its_cited_hits(content_fixture):
@@ -445,8 +448,10 @@ def test_load_websearch_gt_tolerates_bom_crlf_and_duplicates(tmp_path):
         "tt1": {"素材来源": ["小说改编"], "获奖情况/荣誉": ["第33届金鸡奖最佳影片"]}}
 
 
-def test_load_websearch_gt_rejects_closed_format():
-    assert load_websearch_gt(CLOSED_FORMAT_PATH) is None   # 表头 movieId,tagId,relevance
+def test_load_websearch_gt_rejects_closed_format(tmp_path):
+    closed = tmp_path / "emotion.csv"  # 闭环格式：表头 movieId,tagId,relevance
+    closed.write_text("movieId,tagId,relevance\ntt1,t1,0.9\n", encoding="utf-8")
+    assert load_websearch_gt(str(closed)) is None
 
 
 def test_scan_websearch_datasets_skips_closed_files(tmp_path):
@@ -493,6 +498,8 @@ def test_convert_renames_and_drops_names_missing_from_library(tmp_path):
 
 ### Task 9: 评测报告（按目录指标与漏斗）
 
+**执行说明：本任务与 Task 10 在同一次实现里完成。** 报告函数的新签名与运行器里的调用处互相依赖，分开做会让两次任务之间的测试不通过。
+
 **Files:**
 - Modify: `src/tagplatform/services/eval/websearch_report.py`、`src/tagplatform/services/eval/websearch_service.py`（仅 `WebSearchMovieResult` 加字段）
 - Test: `tests/test_websearch_report_v6.py`（新建）
@@ -525,10 +532,12 @@ def test_directory_metrics_are_macro_averages():
                         "素材来源": ([], [])})],
         {"status": "succeeded", "done": 2, "total": 2}, gt=GT)
     award = next(d for d in report["directories"] if d["dir_name"] == "获奖情况/荣誉")
-    assert (award["n_movies"], award["precision"], award["recall"], award["f1"]) == (
-        2, 0.75, 1.0, pytest.approx(2 * 0.75 / 1.75))
+    # F1 先按单片算（tt1 = 1.0，tt2 = 2×0.5×1÷1.5），目录级再取平均
+    assert (award["n_movies"], award["precision"], award["recall"]) == (2, 0.75, 1.0)
+    assert award["f1"] == pytest.approx((1.0 + 2 * 0.5 / 1.5) / 2)
     source = next(d for d in report["directories"] if d["dir_name"] == "素材来源")
-    assert (source["precision"], source["recall"], source["f1"]) == (1.0, 0.5, pytest.approx(2 / 3))
+    # tt2 产出为空：精确率与 F1 为空，只有 tt1 进平均
+    assert (source["precision"], source["recall"], source["f1"]) == (1.0, 0.5, 1.0)
     assert report["summary"]["recall"] == pytest.approx(0.75)   # 列表级 = 四个组合的平均
 
 
