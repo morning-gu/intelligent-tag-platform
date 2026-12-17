@@ -226,7 +226,7 @@ class Settings(BaseSettings):
     mtg_max_frames: int = 24
     # 一次候选生成请求中的场景数和目标目录数。
     mtg_scene_batch_size: OpenBatchSize = 1
-    mtg_directory_batch_size: OpenBatchSize = 1
+    mtg_directory_batch_size: OpenBatchSize = 3
     # 生产评分是开放生成的必经阶段。
     mtg_judge_model: str = "Qwen3.8-27B"
     mtg_judge_temperature: float = 0.0

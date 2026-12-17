@@ -115,7 +115,7 @@ export default function OpenGenerationBatchFields({
               <Form.Item
                 name="web_memes_provider"
                 label="搜索引擎"
-                initialValue="qianfan"
+                initialValue="bocha"
                 preserve={false}
                 style={{ marginBottom: 0 }}
               >
