@@ -186,7 +186,11 @@ export default function TaskTagResults({
             <Button
               size="small"
               type="link"
-              aria-label={`查看${row.result.tag_name}的 ${count} 段场景证据`}
+              aria-label={
+                isWebsearch
+                  ? `查看${row.result.tag_name}的 ${count} 条检索资料`
+                  : `查看${row.result.tag_name}的 ${count} 段场景证据`
+              }
               onClick={() => setSelectedKey(row.key)}
             >
               {`${count} 段`}
@@ -266,8 +270,13 @@ export default function TaskTagResults({
             />
 
             {selectedEvidence.length > 0 && (
-              <section className="task-tag-drawer-section" aria-label="场景证据">
-                <Text strong>{`场景证据（${selectedEvidence.length}）`}</Text>
+              <section
+                className="task-tag-drawer-section"
+                aria-label={isWebsearch ? '检索资料' : '场景证据'}
+              >
+                <Text strong>
+                  {`${isWebsearch ? '检索资料' : '场景证据'}（${selectedEvidence.length}）`}
+                </Text>
                 <div className="ui-evidence-list">
                   {selectedEvidence.map((ev, index) => {
                     const bodyText = ev.url

@@ -629,6 +629,47 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
     })
     expect(await screen.findByText(/已创建打标任务 run-create-wsdir/)).toBeInTheDocument()
   })
+
+  it('联网搜索模式：从开放模式切换后，载荷只含联网目录且不带最低置信度', async () => {
+    // 独立 run_id 避免命中前序用例残留的 antd message（motion 关闭后 leave 不卸载）
+    mockApis({
+      runs: STABLE_RUNS,
+      directories: WS_DIRECTORIES,
+      createResult: { run_id: 'run-create-wsprune', status: 'running' },
+    })
+    renderGenerationTasks()
+    await screen.findByLabelText('生成任务列表')
+
+    fireEvent.click(screen.getByRole('button', { name: '创建任务' }))
+    await waitFor(() => {
+      expect(mockedApiFetch.mock.calls.some(([p]) => p === '/api/v1/dataset/assets')).toBe(true)
+    })
+
+    // 开放模式：选影片、选一个静态目录 + 一个联网目录、填最低置信度
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: '选择影片' }))
+    fireEvent.click(await screen.findByTitle('教父（tt0068646）'))
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: '标签目录' }))
+    fireEvent.click(await screen.findByTitle('剧情风格'))
+    fireEvent.click(await screen.findByTitle('获奖情况'))
+    fireEvent.change(screen.getByRole('spinbutton', { name: '最低置信度' }), { target: { value: '0.5' } })
+
+    // 切到联网搜索：目录选择被修剪为联网目录（静态目录不带入）
+    fireEvent.click(screen.getByRole('radio', { name: '联网搜索' }))
+    await waitFor(() => {
+      expect(screen.queryByText('剧情风格')).not.toBeInTheDocument()
+      expect(screen.getByText('获奖情况')).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /创\s*建$/ }))
+    await waitFor(() => expect(postedBody()).toBeDefined())
+    // 整体相等：不含 min_confidence、不含非联网目录 id、不含 search_provider
+    expect(JSON.parse(postedBody()!)).toEqual({
+      assets: ['tt0068646'],
+      mode: 'websearch',
+      policy: { dir_ids: ['dir_online_1'] },
+    })
+    expect(await screen.findByText(/已创建打标任务 run-create-wsprune/)).toBeInTheDocument()
+  })
 })
 
 describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化审计）', () => {

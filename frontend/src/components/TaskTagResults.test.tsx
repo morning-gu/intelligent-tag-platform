@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import TaskTagResults from './TaskTagResults'
 import type { GenerationRunResult } from '../api/generationRuns'
 
@@ -27,16 +27,32 @@ describe('TaskTagResults 置信度列', () => {
 })
 
 describe('TaskTagResults 联网搜索模式', () => {
-  it('联网搜索模式：标签列只有标签名，证据列标题为检索资料', () => {
+  it('联网搜索模式：标签列只有标签名，证据列标题为检索资料', async () => {
     render(<TaskTagResults mode="websearch"
                            results={[{
                              ...baseResult,
                              candidate_description: '理由甲',
                              generation_reason: '理由甲',
+                             evidence: [
+                               {
+                                 scene_id: 'web1',
+                                 start_ms: 0,
+                                 end_ms: 0,
+                                 url: 'https://example.com/oscar',
+                                 description: '获第45届奥斯卡最佳影片奖',
+                               },
+                             ],
                            }]} />)
     expect(screen.getByRole('columnheader', { name: '检索资料' })).toBeInTheDocument()
     expect(screen.queryByRole('columnheader', { name: '场景证据' })).not.toBeInTheDocument()
     // 标签列不渲染释义第二行：「理由甲」全文只出现一次（生成原因列）
     expect(screen.getAllByText('理由甲')).toHaveLength(1)
+
+    // 证据入口按钮与抽屉内标题统一「检索资料」口径（其他模式仍是「场景证据」）
+    fireEvent.click(screen.getByRole('button', { name: '查看类型标签0的 1 条检索资料' }))
+    const drawer = await screen.findByRole('dialog')
+    expect(within(drawer).getByText('检索资料（1）')).toBeInTheDocument()
+    expect(within(drawer).getByRole('region', { name: '检索资料' })).toBeInTheDocument()
+    expect(within(drawer).queryByText(/场景证据/)).not.toBeInTheDocument()
   })
 })

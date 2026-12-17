@@ -86,6 +86,11 @@ function assetOptionLabel(a: DatasetAsset): string {
   return `${a.title}（${a.asset_id}）`
 }
 
+/** 联网目录取值集合：websearch 模式的目录选择范围（选项、修剪与提交共用）。 */
+function onlineDirValueSet(choices: { value: string; dir_type: DirType | null }[]): Set<string> {
+  return new Set(choices.filter((opt) => opt.dir_type === 'dir_online').map((opt) => opt.value))
+}
+
 function resolveRunAssetId(run: GenerationRunMeta): string | null {
   if (run.asset_id) return run.asset_id
   if (Array.isArray(run.assets) && run.assets.length > 0) return run.assets[0]
@@ -356,6 +361,18 @@ export default function GenerationTasks() {
     }
   }
 
+  /** 切到联网模式时修剪目录选择为联网目录：开放/闭环所选的静态目录不带入，
+   * 下拉显示与提交载荷保持一致。 */
+  function pruneDirIdsToOnline() {
+    const current = createForm.getFieldValue('dir_ids')
+    if (!Array.isArray(current)) return
+    const onlineValues = onlineDirValueSet(directoryChoices)
+    const pruned = current.filter((id) => onlineValues.has(id))
+    if (pruned.length !== current.length) {
+      createForm.setFieldValue('dir_ids', pruned)
+    }
+  }
+
   async function handleCreateSubmit() {
     let values: CreateFormValues
     try {
@@ -364,13 +381,19 @@ export default function GenerationTasks() {
       return
     }
     const policy: GenerationPolicyPayload = {}
-    // 三种模式共用策略口径：max_tags 仅闭环收集；min_confidence 按表单值收集
-    //（websearch 表单无该字段）；dir_ids 全模式收集（websearch 模式只含联网
-    // 目录，不选 = 全部联网目录）；搜索引擎不再由前端提交（后端默认 bocha，
-    // 仅评测载荷携带）。
-    if (values.mode === 'closed' && values.max_tags !== undefined) policy.max_tags = values.max_tags
-    if (values.min_confidence !== undefined) policy.min_confidence = values.min_confidence
-    if (values.dir_ids?.length) policy.dir_ids = values.dir_ids
+    if (values.mode === TITLE_ONLY_MODE) {
+      // 联网模式载荷只带 dir_ids（仅联网目录；跨模式残留的选择在此兜底过滤）：
+      // 不携带 min_confidence/max_tags，搜索引擎由后端默认 bocha。
+      const onlineValues = onlineDirValueSet(directoryChoices)
+      const onlineIds = (values.dir_ids ?? []).filter((id) => onlineValues.has(id))
+      if (onlineIds.length > 0) policy.dir_ids = onlineIds
+    } else {
+      // open/closed 口径：max_tags 仅闭环收集；min_confidence 按表单值收集；
+      // dir_ids 全目录可选（不选 = 全库）。
+      if (values.mode === 'closed' && values.max_tags !== undefined) policy.max_tags = values.max_tags
+      if (values.min_confidence !== undefined) policy.min_confidence = values.min_confidence
+      if (values.dir_ids?.length) policy.dir_ids = values.dir_ids
+    }
     const payload: GenerationRunCreatePayload = {
       assets: [values.asset_id],
       mode: values.mode,
@@ -657,6 +680,10 @@ export default function GenerationTasks() {
                 value,
                 label,
               }))}
+              onChange={(e) => {
+                // 切到联网模式时修剪目录选择（非联网目录不带入，载荷与下拉一致）
+                if (e.target.value === TITLE_ONLY_MODE) pruneDirIdsToOnline()
+              }}
             />
           </Form.Item>
           {createMode === TITLE_ONLY_MODE ? (
