@@ -12,7 +12,7 @@
   title/content），空正文丢弃、按 url 去重、正文 600 字截断、source
   缺省 "web"；工具失败返回 ([], error) 而不抛。
 
-零网络红线：全程注入 transport（或假工具），httpx 不得进入 sys.modules。
+零网络红线：全程注入 transport（或假工具），httpx2 不得进入 sys.modules。
 """
 import json
 import sys
@@ -559,8 +559,9 @@ def test_web_search_error_has_fallback_when_tool_gives_none():
     assert error == "silent_search 搜索失败"
 
 
-def test_search_provider_httpx_lazy_import_red_line():
-    """注入 transport 全程不 import httpx（懒导入红线，同 test_tools）。"""
+def test_search_provider_httpx2_lazy_import_red_line(monkeypatch):
+    """注入 transport 全程不 import httpx2（懒导入红线，同 test_tools）。"""
+    monkeypatch.delitem(sys.modules, "httpx2", raising=False)
     bocha = build_web_search_tool(
         _ENV, "bocha", transport=_bocha_transport(
             [{"name": "t", "url": "https://x/1", "summary": "正文"}]))
@@ -573,4 +574,4 @@ def test_search_provider_httpx_lazy_import_red_line():
     for tool in (bocha, baidu, wikipedia):
         hits, error = web_search(tool, "q")
         assert error == "" and len(hits) == 1
-    assert "httpx" not in sys.modules
+    assert "httpx2" not in sys.modules

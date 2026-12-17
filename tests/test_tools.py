@@ -1,6 +1,6 @@
 """工具调用能力层测试：百度搜索工具（transport 注入）与工厂。
 
-零网络红线：全程不触发真实请求，httpx 包不得进入 sys.modules（懒导入）。
+零网络红线：全程不触发真实请求，httpx2 包不得进入 sys.modules（懒导入）。
 """
 import json
 import sys
@@ -242,8 +242,9 @@ def test_build_baidu_search_tool_from_settings():
 
 # ---------- 懒导入红线 ----------
 
-def test_httpx_lazy_import_red_line():
-    """懒导入红线：transport 注入路径全程不 import httpx。"""
+def test_httpx2_lazy_import_red_line(monkeypatch):
+    """懒导入红线：transport 注入路径全程不 import httpx2。"""
+    monkeypatch.delitem(sys.modules, "httpx2", raising=False)
     tool = BaiduSearchTool("fake-key", transport=_fake_transport_success)
     tool.execute({"query": "test"})
-    assert "httpx" not in sys.modules
+    assert "httpx2" not in sys.modules

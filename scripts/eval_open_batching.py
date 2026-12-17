@@ -11,7 +11,7 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
-import httpx
+import httpx2
 
 from tagplatform.settings import get_settings
 
@@ -200,7 +200,7 @@ def execute(url, batches, movies, report_dir):
     settings = get_settings()
     root = Path(settings.open_eval_output_root)
     manifest = read_json(EXPERIMENT_ROOT / "library.json")
-    with httpx.Client(base_url=url, timeout=30, trust_env=False) as client:
+    with httpx2.Client(base_url=url, timeout=30, trust_env=False) as client:
         def request(method, path, **kwargs):
             response = client.request(method, path, **kwargs)
             if response.status_code == 401 and path != "/api/v1/auth/login":
@@ -233,7 +233,7 @@ def execute(url, batches, movies, report_dir):
                         run_id = request("POST", "/api/v1/eval/open/runs", json={
                             **payload, "generation_batch": batch})["run_id"]
                         break
-                    except httpx.HTTPStatusError as exc:
+                    except httpx2.HTTPStatusError as exc:
                         if exc.response.status_code != 409 or attempt == 5:
                             raise
                         time.sleep(2)

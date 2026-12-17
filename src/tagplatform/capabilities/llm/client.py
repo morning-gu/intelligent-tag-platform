@@ -29,7 +29,7 @@ class LLMCallTimeout(RuntimeError):
     """LLM 流式响应超过单次请求总时限（滴流形态的兜底防线）。"""
 
 
-def _httpx_timeout(connect: float, read: float):
+def _httpx2_timeout(connect: float, read: float):
     """SDK http 客户端超时：connect/read 显式，write/pool 维持 SDK 默认
     600s（多帧 base64 上传不随 read 收紧）。"""
     import httpx2
@@ -40,7 +40,7 @@ def _httpx_timeout(connect: float, read: float):
 def _drain_stream(stream, call_timeout: float, model: str) -> dict:
     """消费 SDK 流式补全并按单次请求总时限守卫，任何退出路径都 close 流。
 
-    三种挂起形态三道防线：全静默（200 头后零字节）由 httpx read 超时触发
+    三种挂起形态三道防线：全静默（200 头后零字节）由 httpx2 read 超时触发
     APITimeoutError；滴流（偶发字节不断重置 per-read 计时器）由逐 chunk 的
     总时限检查兜底；假死（迭代线程卡死在底层 recv，chunk 永不到达，检查
     代码无机会执行——2026-12-14 ec86 事故：worker 线程悬挂 1h+，cancel
@@ -174,7 +174,7 @@ class OpenAIClient:
 
         sdk = OpenAI(base_url=base_url, api_key=api_key,
                      http_client=TimedHttpClient(
-                         timeout=_httpx_timeout(self.connect_timeout,
+                         timeout=_httpx2_timeout(self.connect_timeout,
                                                 self.read_timeout)))
 
         def transport(model: str, messages: list[dict], temperature: float,
