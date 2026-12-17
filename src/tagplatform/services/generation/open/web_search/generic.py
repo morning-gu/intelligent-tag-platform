@@ -4,7 +4,7 @@ from tagplatform.capabilities.prompts.open_generation import (
     GENERIC_MEME_SEARCH_USER,
 )
 from tagplatform.services.content.rendering import messages
-from tagplatform.services.tags.open_scoring import normalize_key
+from tagplatform.services.tags.open_scoring import Target, normalize_key
 
 from ..parse import parse_unified_tags, resolve_dir_path
 from ..render import render_directories
@@ -52,6 +52,7 @@ async def discover(session, dirs):
                 proposal.reason or draft.proposal.reason,
                 "web_generic",
                 "content",
+                Target("content", session.spec.asset_id),
             )
         )
     audit.update(bound=len(candidates), unbound=[v.proposal.tag for v in queue.values()])

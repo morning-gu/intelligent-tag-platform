@@ -1,7 +1,20 @@
 from dataclasses import dataclass
 from typing import Literal
 
-TagLevel = Literal["content", "scene"]
+TagLevel = Literal["content", "scene", "character"]
+VALID_TARGET_SCOPES = frozenset({"content", "scene", "character"})
+
+
+@dataclass(frozen=True)
+class Target:
+    scope: TagLevel
+    id: str
+
+    def __post_init__(self):
+        if self.scope not in VALID_TARGET_SCOPES:
+            raise ValueError(f"不支持的目标范围：{self.scope}")
+        if not isinstance(self.id, str) or not self.id.strip():
+            raise ValueError(f"目标缺少有效 ID：{self.scope}")
 
 
 @dataclass(frozen=True)
@@ -31,4 +44,4 @@ class ScoringItem:
     level: TagLevel
     dir_path: str | None
     dir_description: str | None
-    target_scene_id: str | None = None
+    target: Target

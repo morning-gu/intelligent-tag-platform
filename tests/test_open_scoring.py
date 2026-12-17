@@ -4,12 +4,14 @@ import pytest
 
 from tagplatform.services.tags.open_scoring import (
     ScoringItem,
+    Target,
     batch_by_unique_tag,
     build_open_scoring_messages,
     parse_reviews,
 )
 
-ITEM = ScoringItem("internal", "短词", "释义", "content", "方向/路径", "定义")
+FILM_TARGET = Target("content", "asset")
+ITEM = ScoringItem("internal", "短词", "释义", "content", "方向/路径", "定义", FILM_TARGET)
 IDS = {"s_01", "s_010", "s_2"}
 
 
@@ -34,8 +36,8 @@ def parse(*rows, items=(ITEM,)):
 
 
 def test_evidence_and_mapping():
-    other = ScoringItem("two", "短词扩展", "释义", "scene", None, None)
-    dup = ScoringItem("three", "短 词", "释义", "scene", None, None)
+    other = ScoringItem("two", "短词扩展", "释义", "scene", None, None, FILM_TARGET)
+    dup = ScoringItem("three", "短 词", "释义", "scene", None, None, FILM_TARGET)
     assert batch_by_unique_tag([ITEM, dup, other], lambda i: i.tag) == [[ITEM, other], [dup]]
     assert "internal" not in str(build_open_scoring_messages("材料", [ITEM]))
     result = parse(
@@ -81,7 +83,7 @@ def test_wrapped_review_requires_one_complete_object():
 
 
 def test_missing_definition():
-    item = ScoringItem("id", ITEM.tag, "", "content", None, None)
+    item = ScoringItem("id", ITEM.tag, "", "content", None, None, FILM_TARGET)
     for score in [1, 2, 3, 4, 5]:
         verdict = parse(review(semantics=score), items=[item])["id"]
         assert verdict.semantics == (score if score < 3 else None)
@@ -138,7 +140,7 @@ def test_blind_protocol_recovery(content_fixture, independent):
         spec = SimpleNamespace(run_id="r", prompt_samples=None)
         data = [
             OpenCandidate(
-                str(i), t, "词义", "机密", "方向", "定义", tuple(IDS), "机密", "web_generic"
+                str(i), t, "词义", "机密", "方向", "定义", tuple(IDS), "机密", "web_generic", "content", FILM_TARGET
             )
             for i, t in enumerate(names)
         ]
@@ -173,7 +175,7 @@ def test_judge_splits_failed_batch_and_recovers(content_fixture):
     ]
     spec = SimpleNamespace(run_id="r", prompt_samples=None)
     data = [
-        OpenCandidate(str(i), name, "词义", "d", "方向", "定义", tuple(IDS), "理由", "stage1")
+        OpenCandidate(str(i), name, "词义", "d", "方向", "定义", tuple(IDS), "理由", "stage1", "content", FILM_TARGET)
         for i, name in enumerate(["甲", "乙", "丙", "丁"])
     ]
     material = FilmMaterial.build(film, {"script"}, None)
@@ -221,7 +223,7 @@ def test_shared_batch_recovery(production, failure):
     from tagplatform.capabilities.prompts.open_review import OPEN_SCORING_RETRY_HINT
     from tagplatform.services.tags.open_scoring.recovery import score
 
-    items = [ScoringItem(str(i), f"词{i}", "词义", "scene", None, None) for i in range(20)]
+    items = [ScoringItem(str(i), f"词{i}", "词义", "scene", None, None, FILM_TARGET) for i in range(20)]
     material = SimpleNamespace(known_ids=IDS, parts=[], text="固定材料")
     trace = {}
     calls = []
@@ -289,7 +291,7 @@ def test_persistent_omissions_exhaust_budget_in_batch_order(production, budget):
         def complete(self, messages, run_id):
             return LLMResponse('{"reviews":[]}', {}, {}, True)
 
-    items = [ScoringItem(k, k, "词义", "scene", None, None) for k in "甲乙丙丁"]
+    items = [ScoringItem(k, k, "词义", "scene", None, None, FILM_TARGET) for k in "甲乙丙丁"]
     material = SimpleNamespace(known_ids=IDS, parts=[], text="固定材料")
     trace = {}
     assert not run_sync(score(Client(), items, material, (0.3, 0.4, 0.3), "r", trace,
@@ -320,10 +322,24 @@ def test_scene_review_requires_target_before_dispatch(content_fixture, target_id
         review_movie_tags(None, content_fixture, rows, run_id="missing-target")
 
 
+def test_target_validation_and_invalid_review_target_reject_fallback(content_fixture):
+    from tagplatform.services.eval.open_review import ReviewRequestError, review_movie_tags
+
+    for scope, target_id in (("invalid", "a"), ("scene", ""), ("character", "  "), ("content", None)):
+        with pytest.raises(ValueError):
+            Target(scope, target_id)
+    with pytest.raises(ReviewRequestError, match="不支持的挂载目标类型"):
+        review_movie_tags(None, content_fixture, [dict(name="词", target_type="other", target_id="x")], run_id="r")
+    with pytest.raises(ReviewRequestError, match="不存在于当前影片"):
+        review_movie_tags(
+            None, content_fixture, [dict(name="场景词", target_type="scene", target_id="no_such_scene")], run_id="r"
+        )
+
+
 def test_scene_indexed_parse_and_target_evidence_validation():
     items = [
-        ScoringItem("c1", "激烈打斗", "释义", "scene", "动作场面", "定义", target_scene_id="s1"),
-        ScoringItem("c2", "激烈打斗", "释义", "scene", "动作场面", "定义", target_scene_id="s2"),
+        ScoringItem("c1", "激烈打斗", "释义", "scene", "动作场面", "定义", Target("scene", "s1")),
+        ScoringItem("c2", "激烈打斗", "释义", "scene", "动作场面", "定义", Target("scene", "s2")),
     ]
     raw = json.dumps(
         {
@@ -377,14 +393,14 @@ def test_scene_judge_batches_by_scene_order_with_ids_and_scene_materials(content
 
     spec = SimpleNamespace(run_id="r", prompt_samples=None)
     content_cands = [
-        OpenCandidate("c1", "全片词", "词义", "dc", "主题", "定义", ("s1", "s2"), "理由", "stage2", "content"),
-        OpenCandidate("c2", "聚类代表", "词义", "dc", "主题", "定义", ("s1",), "理由", "stage1", "scene"),
+        OpenCandidate("c1", "全片词", "词义", "dc", "主题", "定义", ("s1", "s2"), "理由", "stage2", "content", FILM_TARGET),
+        OpenCandidate("c2", "聚类代表", "词义", "dc", "主题", "定义", ("s1",), "理由", "stage1", "scene", FILM_TARGET),
     ]
     # 故意乱序输入，且 s1/s2 含同名标签「高能反转」；不涉及 s4
     scene_cands = [
-        OpenCandidate("s3_a", "单场动作", "词义", "ds", "名场面", "定义", ("s3",), "理由", "stage1", "scene"),
-        OpenCandidate("s2_a", "高能反转", "词义", "ds", "名场面", "定义", ("s2",), "理由", "stage1", "scene"),
-        OpenCandidate("s1_a", "高能反转", "词义", "ds", "名场面", "定义", ("s1",), "理由", "stage1", "scene"),
+        OpenCandidate("s3_a", "单场动作", "词义", "ds", "名场面", "定义", ("s3",), "理由", "stage1", "scene", Target("scene", "s3")),
+        OpenCandidate("s2_a", "高能反转", "词义", "ds", "名场面", "定义", ("s2",), "理由", "stage1", "scene", Target("scene", "s2")),
+        OpenCandidate("s1_a", "高能反转", "词义", "ds", "名场面", "定义", ("s1",), "理由", "stage1", "scene", Target("scene", "s1")),
     ]
     calls = []
 
@@ -418,7 +434,7 @@ def test_scene_judge_batches_by_scene_order_with_ids_and_scene_materials(content
 
     audit = {}
     verdicts = judge_candidates(
-        spec, SpyClient(), content_cands, material, (0.3, 0.4, 0.3), audit, scene_candidates=scene_cands
+        spec, SpyClient(), content_cands + scene_cands, material, (0.3, 0.4, 0.3), audit
     )
     content_call = next(c for c in calls if c[0] == "content")
     assert content_call[2] == ["全片词", "聚类代表"]
@@ -459,7 +475,7 @@ def test_scene_scoring_chunks_by_batch_size_limit(content_fixture):
     ]
     material = FilmMaterial.build(film, {"script"}, None)
     scene_items = [
-        ScoringItem(f"id_{i}", "同名动作", "义", "scene", "动作", "定", target_scene_id=f"s{i}")
+        ScoringItem(f"id_{i}", "同名动作", "义", "scene", "动作", "定", Target("scene", f"s{i}"))
         for i in range(1, 26)
     ]
     batches_seen = []
@@ -494,12 +510,12 @@ def test_review_recovery_budgets_do_not_share_across_content_and_scene(content_f
     ]
     material = FilmMaterial.build(film, {"script"}, None)
     content_items = [
-        ScoringItem("c1", "全片1", "义", "content", None, None),
-        ScoringItem("c2", "全片2", "义", "content", None, None),
+        ScoringItem("c1", "全片1", "义", "content", None, None, FILM_TARGET),
+        ScoringItem("c2", "全片2", "义", "content", None, None, FILM_TARGET),
     ]
     scene_items = [
-        ScoringItem("s1", "场景1", "义", "scene", None, None, target_scene_id="s1"),
-        ScoringItem("s2", "场景2", "义", "scene", None, None, target_scene_id="s2"),
+        ScoringItem("s1", "场景1", "义", "scene", None, None, Target("scene", "s1")),
+        ScoringItem("s2", "场景2", "义", "scene", None, None, Target("scene", "s2")),
     ]
 
     class EmptyClient:

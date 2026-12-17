@@ -14,7 +14,7 @@ from .messages import (
     normalize_key,
 )
 from .parse import parse_reviews
-from .types import JudgeVerdict, ScoringItem, TagLevel
+from .types import JudgeVerdict, ScoringItem, TagLevel, Target
 
 __all__ = [
     "MIN_SCORE",
@@ -30,6 +30,7 @@ __all__ = [
     "build_open_scene_scoring_messages",
     "parse_reviews",
     "ScoringItem",
+    "Target",
     "JudgeVerdict",
     "TagLevel",
 ]

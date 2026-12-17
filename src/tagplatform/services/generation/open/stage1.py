@@ -7,6 +7,7 @@ from time import perf_counter
 
 from tagplatform.capabilities.llm.scheduling import join, run_sync
 from tagplatform.capabilities.prompts.open_generation import STAGE1_GENERATION_PROMPT
+from tagplatform.services.tags.open_scoring import Target
 
 from .calls import GenerationPass, batches
 from .types import OpenCandidate
@@ -115,6 +116,7 @@ def _merge(task, chunks):
                         reason,
                         "stage1",
                         "scene",
+                        Target("scene", sid),
                     )
                 )
                 continue
@@ -141,6 +143,7 @@ def _merge(task, chunks):
                     reason,
                     "stage1",
                     "scene",
+                    Target("content", task.spec.asset_id),
                 )
     merges = [dict(kept=ids[0], members=ids) for ids in members.values() if len(ids) > 1]
     return list(unique.values()), scene_candidates, merges, samples

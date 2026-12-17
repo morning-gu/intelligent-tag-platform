@@ -16,10 +16,11 @@ from tagplatform.services.generation.open.types import (
     PipelineAudit,
 )
 from tagplatform.services.tags.library import DIR_DYNAMIC, Directory, TagDef, TagLibrary
+from tagplatform.services.tags.open_scoring import Target
 from tagplatform.settings import Settings
 
 
-def candidate(key, name, source, level="content"):
+def candidate(key, name, source, level="content", target=None):
     private = source == "web_derived"
     return OpenCandidate(
         key,
@@ -32,6 +33,7 @@ def candidate(key, name, source, level="content"):
         "生成侧提示",
         source,
         level,
+        target or Target("content", "asset"),
     )
 
 
@@ -408,10 +410,10 @@ def test_scene_dedup_isolates_scopes_and_preserves_cross_scene_mounts(content_fi
         candidate("c2", "压抑感", "stage2", "content"),
     ]
     scene_rows = [
-        replace(candidate("s1_a", "激烈打斗", "stage1", "scene"), scenes=("s1",)),
-        replace(candidate("s1_b", "火爆格斗", "stage1", "scene"), scenes=("s1",)),
-        replace(candidate("s2_a", "激烈打斗", "stage1", "scene"), scenes=("s2",)),
-        replace(candidate("s3_b", "火爆格斗", "stage1", "scene"), scenes=("s3",)),
+        replace(candidate("s1_a", "激烈打斗", "stage1", "scene", Target("scene", "s1")), scenes=("s1",)),
+        replace(candidate("s1_b", "火爆格斗", "stage1", "scene", Target("scene", "s1")), scenes=("s1",)),
+        replace(candidate("s2_a", "激烈打斗", "stage1", "scene", Target("scene", "s2")), scenes=("s2",)),
+        replace(candidate("s3_b", "火爆格斗", "stage1", "scene", Target("scene", "s3")), scenes=("s3",)),
     ]
     all_rows = content_rows + scene_rows
     verdicts = {
@@ -433,7 +435,7 @@ def test_scene_dedup_isolates_scopes_and_preserves_cross_scene_mounts(content_fi
             return LLMResponse(json.dumps(data), {"prompt_tokens": 10, "completion_tokens": 5}, {}, True)
 
     audit, dropped = {}, []
-    unique = deduplicate(spec, Model(), content_rows, verdicts, audit, dropped, scene_rows=scene_rows)
+    unique = deduplicate(spec, Model(), content_rows + scene_rows, verdicts, audit, dropped)
     # 仅全片组与 s1 组（各自 >=2 条）发模型请求，s2/s3 单条跳过；不同场景不跨场合并
     assert len(calls) == 2
     assert {c.candidate_id for c in unique} == {"c1", "s1_a", "s2_a", "s3_b"}
@@ -445,11 +447,11 @@ def test_scene_dedup_isolates_scopes_and_preserves_cross_scene_mounts(content_fi
     calls.clear()
     same_only = [scene_rows[0], scene_rows[2]]
     audit_same, dropped_same = {}, []
-    kept = deduplicate(spec, Model(), [], verdicts, audit_same, dropped_same, scene_rows=same_only)
+    kept = deduplicate(spec, Model(), same_only, verdicts, audit_same, dropped_same)
     assert kept == same_only and calls == [] and dropped_same == []
 
     # 多场景判重中部分批次返回非法 JSON 时保留失败批次、场景、错误与原始响应
-    s2_extra = replace(candidate("s2_b", "追车戏", "stage1", "scene"), scenes=("s2",))
+    s2_extra = replace(candidate("s2_b", "追车戏", "stage1", "scene", Target("scene", "s2")), scenes=("s2",))
     verdicts["s2_b"] = SimpleNamespace(relevance=5, semantics=4, value=4.0)
 
     class PartialFailModel:
@@ -462,17 +464,27 @@ def test_scene_dedup_isolates_scopes_and_preserves_cross_scene_mounts(content_fi
     deduplicate(
         spec,
         PartialFailModel(),
-        [],
+        [scene_rows[0], scene_rows[1], scene_rows[2], s2_extra],
         verdicts,
         fail_audit,
         fail_dropped,
-        scene_rows=[scene_rows[0], scene_rows[1], scene_rows[2], s2_extra],
     )
     assert fail_audit["status"] == "failed" and fail_audit["error"]
     assert len(fail_audit["failures"]) == 1
     assert fail_audit["failures"][0]["batch"] == 2
     assert fail_audit["failures"][0]["scene"] == "s2"
+    assert fail_audit["failures"][0]["target"] == {"scope": "scene", "id": "s2"}
     assert fail_audit["failures"][0]["raw"] == "not-json"
+
+    # 场景与角色 ID 字符串相同也按 Target(scope, id) 分桶，互不碰撞
+    same_id_rows = [
+        candidate("sc_1", "重信守诺", "stage1", "scene", Target("scene", "ID1")),
+        candidate("ch_1", "重信守诺", "stage1", "character", Target("character", "ID1")),
+    ]
+    verdicts_id = {r.candidate_id: SimpleNamespace(relevance=5, semantics=4, value=4.5) for r in same_id_rows}
+    calls.clear()
+    kept_id = deduplicate(spec, Model(), same_id_rows, verdicts_id, {}, [])
+    assert [c.candidate_id for c in kept_id] == ["sc_1", "ch_1"] and calls == []
 
 
 def test_align_matches_within_candidate_directory_and_fans_out_verify(content_fixture):
@@ -493,12 +505,12 @@ def test_align_matches_within_candidate_directory_and_fans_out_verify(content_fi
     spec = GenerationSpec("t", "a", content_fixture, GenerationPolicy(), "", "run", library=lib)
     rows = [
         # 场景目录候选「宿命对决」与全片目录同名，但按目录隔离不得跨目录命中 dc 的 tc_same
-        OpenCandidate("s1_cross", "宿命对决", "释义", "ds", "名场面", "定义", ("s1",), "", "stage1", "scene"),
+        OpenCandidate("s1_cross", "宿命对决", "释义", "ds", "名场面", "定义", ("s1",), "", "stage1", "scene", Target("scene", "s1")),
         # 同目录精确命中
-        OpenCandidate("s1_hit", "剧情反转", "释义", "ds", "名场面", "定义", ("s1",), "", "stage1", "scene"),
+        OpenCandidate("s1_hit", "剧情反转", "释义", "ds", "名场面", "定义", ("s1",), "", "stage1", "scene", Target("scene", "s1")),
         # 两个不同场景的同名词同时疑似命中 ts_sim，复核一次并一致回填
-        OpenCandidate("s1_sim", "高能打斗戏", "释义", "ds", "名场面", "定义", ("s1",), "", "stage1", "scene"),
-        OpenCandidate("s2_sim", "高能打斗戏", "释义", "ds", "名场面", "定义", ("s2",), "", "stage1", "scene"),
+        OpenCandidate("s1_sim", "高能打斗戏", "释义", "ds", "名场面", "定义", ("s1",), "", "stage1", "scene", Target("scene", "s1")),
+        OpenCandidate("s2_sim", "高能打斗戏", "释义", "ds", "名场面", "定义", ("s2",), "", "stage1", "scene", Target("scene", "s2")),
     ]
     verify_calls = []
 
@@ -545,15 +557,15 @@ def test_mount_quotas_per_target_and_multi_scene_same_tag(content_fixture):
     )
     common = [
         # 全片级 2 条（占满 dc 配额）
-        OpenCandidate("c1", "全片1", "义", "dc", "主题", "定", ("s1", "s2"), "", "stage2", "content"),
-        OpenCandidate("c2", "全片2", "义", "dc", "主题", "定", ("s1", "s2"), "", "stage2", "content"),
+        OpenCandidate("c1", "全片1", "义", "dc", "主题", "定", ("s1", "s2"), "", "stage2", "content", Target("content", "asset")),
+        OpenCandidate("c2", "全片2", "义", "dc", "主题", "定", ("s1", "s2"), "", "stage2", "content", Target("content", "asset")),
         # 场景 s1 的 3 条（同目录限额 2，应截断第 3 条）
-        OpenCandidate("s1_1", "反转甲", "义", "ds", "名场面", "定", ("s1",), "", "stage1", "scene"),
-        OpenCandidate("s1_2", "新词乙", "义", "ds", "名场面", "定", ("s1",), "", "stage1", "scene"),
-        OpenCandidate("s1_3", "超额丙", "义", "ds", "名场面", "定", ("s1",), "", "stage1", "scene"),
+        OpenCandidate("s1_1", "反转甲", "义", "ds", "名场面", "定", ("s1",), "", "stage1", "scene", Target("scene", "s1")),
+        OpenCandidate("s1_2", "新词乙", "义", "ds", "名场面", "定", ("s1",), "", "stage1", "scene", Target("scene", "s1")),
+        OpenCandidate("s1_3", "超额丙", "义", "ds", "名场面", "定", ("s1",), "", "stage1", "scene", Target("scene", "s1")),
         # 场景 s2 挂载同一个库词 ts_hit 和同一个新词「新词乙」，配额独立且允许跨场重复挂载
-        OpenCandidate("s2_1", "反转甲", "义", "ds", "名场面", "定", ("s2",), "", "stage1", "scene"),
-        OpenCandidate("s2_2", "新词乙", "义", "ds", "名场面", "定", ("s2",), "", "stage1", "scene"),
+        OpenCandidate("s2_1", "反转甲", "义", "ds", "名场面", "定", ("s2",), "", "stage1", "scene", Target("scene", "s2")),
+        OpenCandidate("s2_2", "新词乙", "义", "ds", "名场面", "定", ("s2",), "", "stage1", "scene", Target("scene", "s2")),
     ]
     verdicts = {
         c.candidate_id: SimpleNamespace(

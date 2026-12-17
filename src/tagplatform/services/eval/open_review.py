@@ -7,6 +7,7 @@ from tagplatform.services.content.rendering import FilmMaterial
 from tagplatform.services.tags.open_scoring import (
     OPEN_SCORING_BATCH_SIZE,
     ScoringItem,
+    Target,
 )
 from tagplatform.services.tags.open_scoring.recovery import score
 from tagplatform.services.tags.value_scoring import VALUE_DIRECTIONS, content_weights
@@ -86,6 +87,20 @@ def review_movie_tags(*args, **kwargs):
     return run_sync(review_async(*args, **kwargs))
 
 
+def _target_for_row(row, asset_id):
+    scope = row.get("target_type")
+    if scope not in ("content", "scene", "character"):
+        raise ReviewRequestError(f"不支持的挂载目标类型：{scope}")
+    target_id = row.get("target_id")
+    if scope == "content" and (not isinstance(target_id, str) or not target_id.strip()):
+        # 旧快照或测试行可能缺省全片级 target_id，在独立评审边界补全当前影片 ID。
+        target_id = asset_id
+    if not isinstance(target_id, str) or not target_id.strip():
+        labels = {"content": "影片", "scene": "场景", "character": "角色"}
+        raise ReviewRequestError(f"{labels[scope]}级挂载缺少目标{labels[scope]} ID")
+    return Target(scope, target_id)
+
+
 async def review_async(
     client,
     content,
@@ -106,20 +121,21 @@ async def review_async(
             r["target_type"],
             r.get("dir_path"),
             r.get("dir_description"),
-            target_scene_id=r.get("target_id") if r["target_type"] == "scene" else None,
+            _target_for_row(r, content.asset.asset_id),
         )
         for i, r in enumerate(tag_rows)
     ]
-    if any(item.level == "scene" and not (item.target_scene_id or "").strip() for item in items):
-        raise ReviewRequestError("场景级挂载缺少目标场景 ID")
-    found = await score(
-        client,
-        items,
-        material,
-        value_weights,
-        run_id,
-        trace if trace is not None else {},
-    )
+    try:
+        found = await score(
+            client,
+            items,
+            material,
+            value_weights,
+            run_id,
+            trace if trace is not None else {},
+        )
+    except ValueError as exc:
+        raise ReviewRequestError(str(exc)) from exc
     if items and not found:
         raise ReviewRequestError("独立评审未返回有效判决")
     return [_output(found.get(i.candidate_id), value_weights) for i in items]

@@ -53,7 +53,7 @@ def _scene_label(index: int, item: ScoringItem):
     yield f"- 候选编号：{index}"
     for key, value in zip(
         ("标签", "对应场景", "通用释义", "目录路径", "目录定义"),
-        (item.tag, item.target_scene_id, item.desc, item.dir_path, item.dir_description),
+        (item.tag, item.target.id, item.desc, item.dir_path, item.dir_description),
         strict=True,
     ):
         if value and value.strip():

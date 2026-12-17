@@ -33,8 +33,13 @@ def mount(spec, common, private, verdicts, matches, audit):
             level = c.level
             target = v.evidence_scene_ids[0] if level == "scene" else spec.asset_id
         else:
-            level = spec.library.scope_of(directory) if spec.library else "content"
-            target = c.scenes[0] if level == "scene" else spec.asset_id
+            dir_scope = spec.library.scope_of(directory) if spec.library and directory else c.target.scope
+            if dir_scope != c.target.scope:
+                raise ValueError(
+                    f"候选 {cid} 目标范围 {c.target.scope} 与目录适用范围 {dir_scope} 不一致"
+                )
+            level = c.target.scope
+            target = c.target.id
         mount_target = (level, target)
         key = (c.is_derived_meme, level, target, normalize_key(name))
         tag_key = (level, target, tag_id) if tag_id else None

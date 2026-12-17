@@ -181,10 +181,10 @@ async def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, o
         )
     del samples
     check_cancelled()
-    content_rows = representatives + second + memes
-    audit.judge["input_ids"] = [c.candidate_id for c in content_rows + scene_first]
+    judge_rows = representatives + second + memes + scene_first
+    audit.judge["input_ids"] = [c.candidate_id for c in judge_rows]
     verdicts = {}
-    if content_rows or scene_first:
+    if judge_rows:
         if on_candidates_ready is not None:
             on_candidates_ready()
         verdicts = await async_stage(
@@ -192,17 +192,13 @@ async def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, o
             judge_async,
             spec,
             judge,
-            content_rows,
+            judge_rows,
             material,
             weights,
             audit.judge,
-            scene_candidates=scene_first,
         )
-    common, scene_common, private = [], [], []
-    for bucket, c in (
-        *((private if c.is_derived_meme else common, c) for c in content_rows),
-        *((scene_common, c) for c in scene_first),
-    ):
+    common, private = [], []
+    for c in judge_rows:
         v = verdicts.get(c.candidate_id)
         if not v or not v.score_pass:
             audit.dropped.append(
@@ -215,7 +211,7 @@ async def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, o
                 )
             )
         else:
-            bucket.append(c)
+            (private if c.is_derived_meme else common).append(c)
     unique = await async_stage(
         "semantic_dedup",
         deduplicate_async,
@@ -225,7 +221,6 @@ async def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, o
         verdicts,
         audit.semantic_dedup,
         audit.dropped,
-        scene_rows=scene_common,
     )
     scheduler().describe(stage="library")
     matches = await async_stage(
