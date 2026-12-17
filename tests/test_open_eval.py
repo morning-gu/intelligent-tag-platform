@@ -397,9 +397,10 @@ def test_open_eval_scene_and_mixed_review_isolation_and_multi_scene_mounts(tmp_p
                     id=int(bid),
                     relevance=dict(score=5, reason="仅在s2中出现"),
                     semantics=dict(score=5, reason="匹配"),
-                    value_scores={k: dict(score=4, reason="有效") for k in ("presentation", "search", "recommendation")},
+                    presentation=dict(score=4, reason="有效"),
+                    search=dict(score=4, reason="有效"),
+                    recommendation=dict(score=4, reason="有效"),
                     confidence=0.9,
-                    evidence_scene_ids=["s2"],
                 )
                 for bid, _, _ in entries
             ]

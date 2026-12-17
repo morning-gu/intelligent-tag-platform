@@ -312,7 +312,7 @@ def test_mixed_and_pure_scene_split_and_content_stage_isolation(content_fixture,
                 return LLMResponse(json.dumps({"tags": rows}), {}, {}, True)
             if system.startswith("## 二阶段"):
                 stage2_bodies.append(text)
-                rows = [dict(tag="二阶段词", desc="释义", dir=d, scenes=ids[:2], reason="跨场") for d in paths]
+                rows = [dict(tag="二阶段词", desc="释义", dir=d, reason=f"跨场{'、'.join(ids[:2])}") for d in paths]
                 return LLMResponse(json.dumps({"tags": rows}), {}, {}, True)
             if system.startswith("## 开放标签场景级评分"):
                 entries = re.findall(
@@ -323,12 +323,10 @@ def test_mixed_and_pure_scene_split_and_content_stage_isolation(content_fixture,
                         id=int(bid),
                         relevance=dict(score=5, reason=sid),
                         semantics=dict(score=4, reason="匹配"),
-                        value_scores={
-                            k: dict(score=4, reason="有效")
-                            for k in ("presentation", "search", "recommendation")
-                        },
+                        presentation=dict(score=4, reason="有效"),
+                        search=dict(score=4, reason="有效"),
+                        recommendation=dict(score=4, reason="有效"),
                         confidence=0.9,
-                        evidence_scene_ids=[sid],
                     )
                     for bid, _, sid in entries
                 ]
@@ -340,12 +338,10 @@ def test_mixed_and_pure_scene_split_and_content_stage_isolation(content_fixture,
                         tag=t,
                         relevance=dict(score=5, reason="s1 s2"),
                         semantics=dict(score=4, reason="匹配"),
-                        value_scores={
-                            k: dict(score=4, reason="有效")
-                            for k in ("presentation", "search", "recommendation")
-                        },
+                        presentation=dict(score=4, reason="有效"),
+                        search=dict(score=4, reason="有效"),
+                        recommendation=dict(score=4, reason="有效"),
                         confidence=0.9,
-                        evidence_scene_ids=["s1", "s2"],
                     )
                     for t in tags
                 ]

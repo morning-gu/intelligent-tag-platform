@@ -238,8 +238,9 @@ def _open_scoring_output(text):
         evidence = ids[:1] if "取证层级：scene" in block else ids[:2]
         rows.append(dict(tag=name, relevance=dict(score=5,reason="场景支持 "+"、".join(evidence)),
                          semantics=dict(score=4 if "通用释义：" in block else None,reason="名称与目录定义匹配"),
-                         value_scores={k:dict(score=4,reason="具有区分度") for k in
-                                       ("presentation","search","recommendation")},
+                         presentation=dict(score=4,reason="具有区分度"),
+                         search=dict(score=4,reason="具有区分度"),
+                         recommendation=dict(score=4,reason="具有区分度"),
                          confidence=0.9))
     return {"reviews":rows}
 
@@ -255,10 +256,9 @@ def _open_character_scoring_output(text):
                 id=num,
                 relevance=dict(score=5, reason="场景支持 " + "、".join(evidence)),
                 semantics=dict(score=4 if "通用释义：" in block else None, reason="名称与目录定义匹配"),
-                value_scores={
-                    k: dict(score=4, reason="具有区分度")
-                    for k in ("presentation", "search", "recommendation")
-                },
+                presentation=dict(score=4, reason="具有区分度"),
+                search=dict(score=4, reason="具有区分度"),
+                recommendation=dict(score=4, reason="具有区分度"),
                 confidence=0.9,
             )
         )
@@ -274,8 +274,9 @@ def _open_scene_scoring_output(text):
         evidence = [match[1]] if match and match[1] in ids else []
         rows.append(dict(id=num, relevance=dict(score=5,reason="场景支持 "+"、".join(evidence)),
                          semantics=dict(score=4 if "通用释义：" in block else None,reason="名称与目录定义匹配"),
-                         value_scores={k:dict(score=4,reason="具有区分度") for k in
-                                       ("presentation","search","recommendation")},
+                         presentation=dict(score=4,reason="具有区分度"),
+                         search=dict(score=4,reason="具有区分度"),
+                         recommendation=dict(score=4,reason="具有区分度"),
                          confidence=0.9))
     return {"reviews":rows}
 

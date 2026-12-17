@@ -44,7 +44,9 @@ class Direction(Axis):
 class _BaseRating(BaseModel):
     relevance: Axis
     semantics: Axis
-    value_scores: dict[str, Direction]
+    presentation: Direction
+    search: Direction
+    recommendation: Direction
     confidence: float = Field(strict=True, ge=0, le=1)
 
     def evaluate(self, item, known_ids, weights):
@@ -54,7 +56,12 @@ class _BaseRating(BaseModel):
         evidence = select_open_scene_evidence(known_ids, self.relevance.reason)
         if item.target.scope == "scene":
             evidence = tuple(sid for sid in evidence if sid == item.target.id)
-        scores = {k: self.value_scores[k].score for k in VALUE_DIRECTIONS}
+        directions = {
+            "presentation": self.presentation,
+            "search": self.search,
+            "recommendation": self.recommendation,
+        }
+        scores = {k: directions[k].score for k in VALUE_DIRECTIONS}
         axes = dict(
             relevance=self.relevance.score,
             semantics=sem.score,
@@ -68,7 +75,7 @@ class _BaseRating(BaseModel):
             **axes,
             relevance_reason=self.relevance.reason,
             semantics_reason=sem.reason,
-            value_reasons={k: self.value_scores[k].reason for k in scores},
+            value_reasons={k: directions[k].reason for k in scores},
             confidence=self.confidence,
             evidence_scene_ids=evidence,
             score_pass=passed,

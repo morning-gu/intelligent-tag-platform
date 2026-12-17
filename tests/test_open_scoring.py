@@ -22,10 +22,9 @@ def review(
         tag=tag,
         relevance=dict(score=relevance, reason=reason),
         semantics=dict(score=semantics, reason="依据"),
-        value_scores={
-            d: dict(score=v, reason="理由")
-            for d, v in zip(("presentation", "search", "recommendation"), values)
-        },
+        presentation=dict(score=values[0], reason="理由"),
+        search=dict(score=values[1], reason="理由"),
+        recommendation=dict(score=values[2], reason="理由"),
         confidence=0.9,
     )
 
