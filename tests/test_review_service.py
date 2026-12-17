@@ -524,6 +524,21 @@ def test_modify_generalized_value_conflict_raises(session):
     assert fresh.candidate_name == "第33届金鸡奖最佳影片"
 
 
+def test_modify_generalized_value_ignores_rejected_row(session):
+    """已拒行的实际值不再占位（F1）：同值挂过又被拒后，modify 另一行到
+    该值不再误报「该资产已挂此标签」——值从未挂载，与通过路径（无此
+    预检）口径对称。唯一性前置只罩 pending/approved 行。"""
+    _seed_generalized_define(session)
+    rejected = _seed_generalized_row(session, "第33届金鸡奖最佳导演")
+    apply_review(session, rejected.id, "reject", "alice", None)
+    row = _seed_generalized_row(session, "第33届金鸡奖最佳影片")
+    apply_review(session, row.id, "modify", "alice",
+                 {"candidate_name": "第33届金鸡奖最佳导演"})
+    fresh = session.get(PreAssetTag, row.id)
+    assert fresh.candidate_name == "第33届金鸡奖最佳导演"
+    assert fresh.review_status == "approved"
+
+
 def test_approve_generalized_without_value_raises(session):
     """泛化值行缺实际值（persist 侧已兜底，审核侧防御）→ ValueError 且行保持 pending。"""
     _seed_generalized_define(session)

@@ -161,7 +161,9 @@ class WebSearchMovieResult:
       过滤）。v5 行的条目没有 keyword_source/keywords/elapsed_ms 键
       （报告按该键判漏斗口径）；
     - `ok=False` 时 `error` 记最后一次 produce 异常（含异常类型名），
-      directories 清空（半截产出不可信）；
+      directories 清空（半截产出不可信）；ok 片没有任何目录条目时
+      （producer 提前返回）逐目录合成零产出条目——真值非空目录的召回
+      如实记 0，不因缺条目被报告漏掉；
     - `elapsed_ms` 覆盖该片全部尝试（含重试）。
     """
 
@@ -298,6 +300,44 @@ def _movie_directories(produced: list[ProducedTag], audit: dict,
         entries.append({"dir_id": dir_id, "dir_name": names.get(dir_id, ""),
                         "queries": None, "hit_count": None, "note": "",
                         "tags": tags, "dropped": []})
+    return entries
+
+
+def _empty_directories(job: "_WebSearchJob", note: str) -> list[dict]:
+    """ok 片没有任何目录条目（producer 提前返回，如片名为空）→ 逐目录合成
+    零产出条目。
+
+    producer 提前返回时 audit 没有目录条目，`_movie_directories` 返回空
+    列表——报告按（影片 × 目录）比对时该片真值不进分母，目录召回虚高，
+    设计口径「真值非空而产出为空 → 精确率记空、召回率 0」落不了地。合成
+    条目与正常条目同形（tags/dropped 空、queries/hit_count 无检索为 None、
+    note 取资产级 skipped_reason，缺省空串）；v6 run 补 null/空 的 v6 专属
+    键，v5 run 不带（漏斗按 keyword_source 键判口径，不得被合成条目误开）。
+    目录清单取 run 真值快照的 directories（dir_id 经起跑库快照回查，无
+    同名目录 → 空串）。
+    """
+    gt_dirs = (job.gt or {}).get("directories") or []
+    if not gt_dirs:
+        return []
+    ids_by_name: dict[str, str] = {}
+    for directory in job.context.library.dirs():
+        ids_by_name.setdefault(directory.dir_name, directory.dir_id)
+    is_v6 = job.context.policy.websearch_flow == "v6"
+    entries: list[dict] = []
+    for name in gt_dirs:
+        entry: dict = {
+            "dir_id": ids_by_name.get(name, ""),
+            "dir_name": name,
+            "queries": None,
+            "hit_count": None,
+            "note": note,
+            "tags": [],
+            "dropped": [],
+        }
+        if is_v6:
+            entry.update({"keyword_source": None, "keywords": [],
+                          "elapsed_ms": None})
+        entries.append(entry)
     return entries
 
 
@@ -530,11 +570,14 @@ class WebSearchEvalService:
             "policy": {key: value for key, value in asdict(context.policy).items()
                        if key != "generation_batch"},
             # prompt 口径版本按流程开关取（v5 起跑记 websearch-v5，不读
-            # producer 类属性——那只是缺省流程的版本）
+            # producer 类属性——那只是缺省流程的版本）；keyword_source 是
+            # v6 专属口径（v5 无关键字来源概念），只 v6 run 落该键
             "prompt": {"mode": "websearch",
                        "version": flow_prompt_version(context.policy),
                        "flow": context.policy.websearch_flow,
-                       "keyword_source": context.policy.websearch_keyword_source},
+                       **({"keyword_source":
+                           context.policy.websearch_keyword_source}
+                          if context.policy.websearch_flow == "v6" else {})},
             "llm_model": getattr(self._llm, "model", ""),
             "embedding_model": getattr(self._embedder, "name", ""),
             # 在途 LLM 预算留痕（eval-concurrent 2026-12，spec §4.1）：起跑
@@ -550,7 +593,6 @@ class WebSearchEvalService:
         gt_dir_names = {name for names in gt.values() for name in names}
         gt_dirs = [d.dir_name for d in library.dirs()
                    if d.dir_type == DIR_ONLINE and d.dir_name in gt_dir_names]
-        gt_dirs += sorted(gt_dir_names - set(gt_dirs))
         gt_snapshot = {"directories": gt_dirs, "tags": gt,
                        "mismatched": _gt_mismatched(gt, library)}
         meta["gt"] = gt_snapshot
@@ -830,9 +872,11 @@ class WebSearchEvalService:
         每次尝试：load（数据集快照根）→ build_spec（起跑装配快照渲染，
         纯内存零 DB）→ produce（不写库；协议无 session 形参——producer
         本不落库）。produce 传空 audit_out 收目录审计条目（v6 漏斗与
-        keyword_source 口径），产出经 `_movie_directories` 按目录分组。
-        produce 失败清空产出（半截产出不可信）。内容从起跑快照根加载
-        （job.dataset_root）——运行中切 override 不影响本 run。
+        keyword_source 口径），产出经 `_movie_directories` 按目录分组；
+        ok 片没有任何目录条目时（producer 提前返回，如片名为空）逐目录
+        合成零产出条目（`_empty_directories`——真值非空目录的召回如实
+        记 0）。produce 失败清空产出（半截产出不可信）。内容从起跑快照
+        根加载（job.dataset_root）——运行中切 override 不影响本 run。
         """
         started = time.perf_counter()
         title = ""
@@ -860,6 +904,12 @@ class WebSearchEvalService:
                            produced, audit,
                            dir_names={d.dir_id: d.dir_name
                                       for d in job.context.library.dirs()}))
+        if error is None and not directories:
+            # ok 片零产出且无目录条目（producer 提前返回，如片名为空跳过
+            # 检索）：逐目录合成零产出条目——否则该片真值不进报告分母，
+            # 目录召回虚高（「真值非空而产出为空 → 精确率记空、召回率 0」）
+            directories = _empty_directories(
+                job, (audit.get("skipped_reason") or "").strip())
         result = WebSearchMovieResult(
             tt=tt, title=title, ok=error is None, error=error,
             elapsed_ms=int((time.perf_counter() - started) * 1000),

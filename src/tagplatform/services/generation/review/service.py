@@ -20,9 +20,11 @@
 - merge 到同资产同实体已挂的标签 → 应用层前置检查抛
   ConflictError("该资产已挂此标签")（API 层 409）——v4_0004 取消
   `ux_pre_tag_catalog`（泛化值：同 tag_id 多行共存）后唯一性由这里前置兜底；
-- modify 泛化值改后的实际值与同影片同挂载点同 tag_id 的另一行重复 →
-  应用层前置检查抛 ConflictError("该资产已挂此标签")（`ux_pre_tag_candidate`
-  部分唯一索引只罩 tag_id IS NULL 的新词，泛化值行管不到）；
+- modify 泛化值改后的实际值与同影片同挂载点同 tag_id 的**仍占位**另一行
+  （pending/approved）重复 → 应用层前置检查抛 ConflictError("该资产已挂
+  此标签")（`ux_pre_tag_candidate` 部分唯一索引只罩 tag_id IS NULL 的新
+  词，泛化值行管不到）；已拒（rejected）行不算——其值从未挂载，不应
+  挡后续 modify 到同值；
 - 落库撞 `ux_pre_tag_candidate` 部分唯一索引（modify 改名撞已有候选）→
   ConflictError("该资产已挂此标签")（API 层 409）；
 - 非法 action / modify 无可改字段 / 字段为空或超长 / merge 缺目标或目标
@@ -58,8 +60,9 @@ logger = logging.getLogger(__name__)
 class ConflictError(Exception):
     """审核冲突：目标行已被处理（review_status 非 pending）、merge 目标已挂
     （应用层前置检查——v4_0004 取消 ux_pre_tag_catalog 后唯一性前置到变更前）、
-    modify 泛化值改后的实际值与同挂载点同 tag_id 的另一行重复，或落库撞
-    `ux_pre_tag_candidate`（同资产同实体已有同名候选）。"""
+    modify 泛化值改后的实际值与同挂载点同 tag_id 的仍占位另一行（pending/
+    approved）重复，或落库撞 `ux_pre_tag_candidate`（同资产同实体已有同名
+    候选）。"""
 
 
 # modify 动作 payload 键 → 行内字段映射（canonical 键在前，展示别名在后）
@@ -284,9 +287,11 @@ def apply_review(session: Session, row_id: int, action: str,
             _validate_new_tag_directory(library, row, final_dir)
 
     # 泛化值行（v6）前置：实际值必填（persist 侧已兜底，这里防御 422）、
-    # modify 改后的实际值不得与同影片同挂载点同 tag_id 的另一行重复——
-    # ux_pre_tag_candidate 只罩 tag_id IS NULL 的新词，泛化值行的唯一性
-    # 同 merge 一样应用层前置，失败零副作用
+    # modify 改后的实际值不得与同影片同挂载点同 tag_id 的仍占位另一行
+    # （pending/approved）重复——ux_pre_tag_candidate 只罩 tag_id IS NULL
+    # 的新词，泛化值行的唯一性同 merge 一样应用层前置，失败零副作用。
+    # 已拒行不算：其值从未挂载（与通过路径无此预检的口径对称），不该挡
+    # 后续 modify 到同值
     if (not private and action in ("approve", "modify")
             and _is_generalized_tag(library, row.tag_id)):
         value = new_fields.get("candidate_name", row.candidate_name)
@@ -302,6 +307,7 @@ def apply_review(session: Session, row_id: int, action: str,
                     PreAssetTag.tag_id == row.tag_id,
                     PreAssetTag.candidate_name == value,
                     PreAssetTag.id != row.id,
+                    PreAssetTag.review_status.in_(("pending", "approved")),
                 )
                 .first()
             )
