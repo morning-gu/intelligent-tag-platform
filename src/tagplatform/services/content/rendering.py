@@ -94,9 +94,7 @@ def _details(scene, active):
 
 
 def render_scene(scene: Scene, active=ALL_MODALITIES) -> str:
-    span = scene.time_range
-    suffix = f"（{span.start_ms}-{span.end_ms}ms）" if span else ""
-    return _join([_line("场景", scene.scene_id + suffix), *_details(scene, active)])
+    return _join([_line("场景", scene.scene_id), *_details(scene, active)])
 
 
 def _frame_scene_id(part) -> str | None:

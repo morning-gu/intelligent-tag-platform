@@ -7,6 +7,9 @@ from tagplatform.services.generation.open.keyframes import (
 
 def test_sparse_modalities(content_fixture, tmp_path):
     scene = content_fixture.content.scenes[0]
+    rendered_before = render_scene(scene)
+    assert rendered_before.splitlines()[0] == f"- 场景：{scene.scene_id}"
+    assert "ms）" not in rendered_before
     scene.description = "  "
     scene.dialogues = []
     assert "剧情描述" not in render_scene(scene)
