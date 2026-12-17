@@ -1,6 +1,6 @@
 # 智能标签系统数据库表结构设计 v2（SQLite 落地 / PostgreSQL 迁移目标）
 
-> 本文为 v2 历史设计。当前表结构以 [Alembic 迁移](../alembic/versions/) 为准。`v4_0002` 新增[影片独立热梗表](open-tag-generation.md)，`v4_0003` 新增[参考片梗概向量表](open-film-reference-evaluation.md)。
+> 本文为 v2 历史设计。当前表结构以 [Alembic 迁移](../alembic/versions/) 为准。`v4_0002` 新增[影片独立热梗表](open-tag-generation.md)，`v4_0003` 新增[参考片梗概向量表](open-film-reference-evaluation.md)，`v4_0004` 取消 `pre_asset_tag` 的部分唯一索引 `ux_pre_tag_catalog`（泛化值标签同 `tag_id` 多实际值共存，见 §3.5）。
 
 > 共 10 张现行表（另保留 1 张历史兼容表 `tag_quality_evaluation`；`prompt_template` 已于迁移 `0018` 移除）。**概念模型与语义规则为引擎中立定稿；当前按 SQLite 实现，后续迁移 PostgreSQL。**
 > v1（线上 @ 1f28eb9）→ v2 的动机：现结构冗余、定义不清——一个资产劈两表、目录/标签混一张表、审核状态两处、结果行身兼两职、挂载粒度隐式。
@@ -241,9 +241,10 @@ CREATE TABLE pre_asset_tag (
     updated_at            DATETIME
 );
 
--- 幂等：同一资产同一实体不重复挂同一标签定义
-CREATE UNIQUE INDEX ux_pre_tag_catalog ON pre_asset_tag (asset_id, target_type, target_id, tag_id)
-    WHERE tag_id IS NOT NULL;
+-- （历史索引 ux_pre_tag_catalog——同一资产同一实体不重复挂同一标签定义
+--   ——已随迁移 v4_0004 取消，见下方说明；此处仅存档 v2 设计原文）
+-- CREATE UNIQUE INDEX ux_pre_tag_catalog ON pre_asset_tag (asset_id, target_type, target_id, tag_id)
+--     WHERE tag_id IS NOT NULL;
 
 -- 幂等：同一资产同一实体不重复收录同一候选名
 CREATE UNIQUE INDEX ux_pre_tag_candidate ON pre_asset_tag (asset_id, target_type, target_id, candidate_name)
@@ -254,18 +255,28 @@ CREATE INDEX idx_pre_tag_task   ON pre_asset_tag(task_id);
 CREATE INDEX idx_pre_tag_review ON pre_asset_tag(review_status);
 ```
 
+> **`ux_pre_tag_catalog` 已随迁移 `v4_0004` 取消**（联网标签 v6 前置）：
+> 泛化值标签（`val_generalized`）的行带泛化标签的 `tag_id`（表示类别），
+> 实际值写 `candidate_name`，同一影片同一 `tag_id` 下允许多个实际值
+> （如一届颁奖礼的多个奖项），与该索引互斥。取消后
+> `ux_pre_tag_candidate` 保持不变；库内标签行（`candidate_name` 为空）
+> 的幂等去重改由应用层在写入前完成（按 asset×target×tag_id 判重），
+> 审核"并入"已挂库内标签时的冲突提示（"该资产已挂此标签"）同样改由
+> 应用层前置检查。
+
 **字段说明（closed / open / websearch 三模式）：**
 
 | 字段 | closed 模式 | open 模式 | websearch 模式 |
 |---|---|---|---|
-| `tag_id` | 必填（来自 `tag_define`） | 库内对齐命中时即赋值；库外新词初始为空，审核通过入库后赋值 | 素材来源命中（`origin=catalog`）必填；奖项新词（`origin=generated`）为空 |
-| `candidate_name` | 空 | 库外新词必填（库内对齐命中时可空） | 奖项新词必填（素材来源行可空） |
+| `tag_id` | 必填（来自 `tag_define`） | 库内对齐命中时即赋值；库外新词初始为空，审核通过入库后赋值 | 库内命中行必填（v6：固定值行 = 该标签，泛化值行 = 泛化标签）；v5 奖项新词（`origin=generated`）为空 |
+| `candidate_name` | 空 | 库外新词必填（库内对齐命中时可空） | v5 奖项新词必填（其余行可空）；v6 泛化值行必填（实际值） |
 | `candidate_dir_id` | 空 | 逐目录开放生成时即写入目标目录，人工审核 `modify` 时可调整 | 空（奖项行的落点写在 `dir_id` 侧，审核合入时补本列） |
 | `candidate_description` | 空 | 库外新词填写通用释义 | 奖项新词填写奖项说明（检索理由或默认句式） |
 | `candidate_alias` | 空 | 库内概念复核自动并入时保留的原候选词，审核通过后写入别名 | 空 |
 | `origin` | `closed` | `open`（不可变，记录产出来源） | `websearch`（不可变；不参与 open 的开放目录白名单校验，故奖项可落在 `dir_asset`，后续可切 `dir_online`） |
 
-websearch 行的 `confidence` 只有两档（有检索资料 1 / 无 0），`relevance_score` 恒空，
+websearch 行的 `confidence` 恒为 1（命中检索资料即依据充分、统一给上档，
+避免下游 confidence 门槛误杀；零命中目录直接零产出、不产行），`relevance_score` 恒空，
 `evidence_json` 存检索片段（`scene_id` 用 `web:{序号}`，`start_ms`/`end_ms` 均为 0）。
 
 v1 的 `candidate_type`（LLM 自拟分类）不再入表——生成端分类留在 mtg 审计文件，入库后的规范归属以目录为准。
@@ -483,7 +494,7 @@ SQLite 实现下余弦相似度在应用层计算（BLOB 解包 + numpy）；PG 
 | `pending` | **删旧插新**（最新一轮的证据/分数进审核队列） |
 | 无旧行 | 直接插入 |
 
-实现：任务写结果前先删除该资产**同 origin** 的全部 `pending` 行（沿用 v1 重跑语义——closed 重跑不清 open / websearch 的待审行），再逐行 `INSERT OR IGNORE`。open 候选（candidate_name）、websearch 奖项候选同一套规则。唯一索引即幂等边界——跨任务去重（非 per-task 存档），pre 表因此是 asset×tag 去重视图，每资产每标签至多一行。
+实现：任务写结果前先删除该资产**同 origin** 的全部 `pending` 行（沿用 v1 重跑语义——closed 重跑不清 open / websearch 的待审行），再逐行先查后插（应用层按 asset×target×tag_id×candidate_name 判重：库外新词按候选名、库内固定值按 `tag_id`、泛化值按 `tag_id` + 实际值）。`ux_pre_tag_catalog` 取消（`v4_0004`）后，库内固定值行（`candidate_name` 为空）的去重由应用层完成，库上仅 `ux_pre_tag_candidate`（`tag_id` 为空的候选名唯一）兜底。跨任务去重（非 per-task 存档）的口径不变，pre 表仍是 asset×tag 去重视图，但泛化值标签同一 `tag_id` 下允许多行（每个实际值一行）。
 
 跨轮次生成质量分析（含阈值重校准）不查本表，查 mtg 审计文件（每轮原始输出全量落盘）。
 
