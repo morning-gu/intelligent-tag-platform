@@ -143,6 +143,7 @@ def _mount_asset_tag(session: Session, row: PreAssetTag, *,
         asset_id=row.asset_id,
         target_type=row.target_type,
         target_id=row.target_id,
+        target_name=row.target_name,
         tag_id=tag_id,
         # 冗余拷贝取 define 现值（doc §3.6/§6.3——candidate_* 不参与）
         tag_name=tag_name,

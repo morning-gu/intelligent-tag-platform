@@ -105,6 +105,7 @@ from tagplatform.services.eval.service import (
     RunActiveError,
     RunBusyError,
 )
+from tagplatform.schemas.generation import OpenGenerationBatch
 from tagplatform.services.generation.base import GenerationPolicy
 from tagplatform.services.generation.closed.run_config import (
     _weights_str,  # 权重三元组 → 归一化最短十进制串（defaults 端点同款格式）
@@ -1096,7 +1097,7 @@ def create_open_run(
     concurrency: int | None,
     *, policy: GenerationPolicy | None = None,
     modalities: Sequence[str] | None = None,
-    generation_batch: tuple[int, int] | None = None,
+    generation_batch: OpenGenerationBatch | None = None,
     library_xlsx_path: str,
     dataset_root: str | None = None,
 ) -> RunCreatedOut:

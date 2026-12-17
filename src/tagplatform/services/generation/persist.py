@@ -67,7 +67,8 @@ class PersistSummary:
 
 
 def _mount_asset_tag(session: Session, *, asset_id: str, target_type: str,
-                     target_id: str, tag_id: str, tag_name: str,
+                     target_id: str, target_name: str | None = None,
+                     tag_id: str, tag_name: str,
                      now: datetime) -> bool:
     """open 侧自动通过的行同步写正式挂载（幂等：同键已挂则跳过）。
 
@@ -91,6 +92,7 @@ def _mount_asset_tag(session: Session, *, asset_id: str, target_type: str,
         asset_id=asset_id,
         target_type=target_type,
         target_id=target_id,
+        target_name=target_name,
         tag_id=tag_id,
         tag_name=tag_name,
         created_at=now,
@@ -218,6 +220,7 @@ def persist_tags(
             run_id=run_id,
             target_type=target_type,
             target_id=target_id,
+            target_name=tag.target_name,
             origin=origin,
             relevance_score=tag.relevance_score,
             confidence=tag.confidence,
@@ -237,7 +240,8 @@ def persist_tags(
             summary.auto_approved += 1
             if _mount_asset_tag(
                 session, asset_id=asset_id, target_type=target_type,
-                target_id=target_id, tag_id=str(values["tag_id"]),
+                target_id=target_id, target_name=tag.target_name,
+                tag_id=str(values["tag_id"]),
                 tag_name=tag.tag_name, now=now,
             ):
                 summary.mounted += 1

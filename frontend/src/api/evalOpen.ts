@@ -93,11 +93,12 @@ export interface DimensionScore {
 /** 标签评审结果。评审口径记录在 calibre.review_config.pass_mode。 */
 export interface TagReview {
   pass: boolean | null
-  relevance: DimensionScore
-  semantics: DimensionScore
-  value: DimensionScore
+  relevance?: DimensionScore
+  semantics?: DimensionScore
+  value?: DimensionScore
   reason: string
   evaluated: boolean
+  unreviewable?: boolean
   evidence_scene_ids: string[]
 }
 
@@ -118,8 +119,9 @@ export interface OpenLabelMount extends CandidateProvenance {
   dir_id?: string | null
   dir_name?: string | null
   dir_path?: string | null
-  target_type: "scene" | "content"
+  target_type: 'scene' | 'content' | 'character'
   target_id: string
+  target_name?: string | null
   candidate_id: string
 }
 
@@ -197,6 +199,19 @@ export interface JudgeFunnel {
   final_keep_rate: number | null
 }
 
+/** judge 角色统计（有角色目录或角色候选时输出）。 */
+export interface JudgeCharacterSummary {
+  eligible_characters: number
+  sent_characters: number
+  covered_characters: number
+  coverage_rate: number | null
+  judge_input: number
+  verdicts: number
+  judge_passed: number
+  judge_pass_rate: number | null
+  judge_pass_rate_scored: number | null
+}
+
 /** judge 三维分跨片聚合（审计 verdicts 行）：n 有效分条数、null 无法判断数。 */
 export interface JudgeScoreSummary {
   n: number
@@ -222,6 +237,7 @@ export interface OpenMovieRow {
   new_pass: number | null
   hit_pass: number | null
   review_missing: number
+  review_unreviewable?: number
   review_pending: number
   metrics: QualityMetrics | null
   stage?: string | null
@@ -259,6 +275,7 @@ export interface OpenEvalReport {
     new_pass: number | null
     hit_pass: number | null
     review_missing: number
+    review_unreviewable?: number
     metrics: QualityMetrics | null
   }
   produced_stats: {
@@ -272,6 +289,7 @@ export interface OpenEvalReport {
     scores: Record<string, JudgeScoreSummary>
     dropped: Record<string, number>
     bands: Record<string, number>
+    character?: JudgeCharacterSummary | null
   }
   calibre: {
     concurrency?: number
@@ -301,7 +319,7 @@ export interface OpenEvalReport {
 
 export interface JudgeVerdictRow extends JudgeReference {
   tag: string
-  level: 'content' | 'scene'
+  level: 'content' | 'scene' | 'character'
   score_pass: boolean | null
   score_reason: string
   confidence: number
@@ -355,6 +373,34 @@ export interface FilmReferenceAudit {
   tags_by_dir?: Record<string, string[]>
 }
 
+export interface CharacterGenerationAudit {
+  total_characters?: number
+  eligible_characters?: number
+  usable_characters?: number
+  sent_characters?: number
+  sent_character_ids?: string[]
+  skip_reasons?: Record<string, number>
+  skipped_characters?: { character_id: string; name: string; reason: string; scene_count?: number }[]
+  skipped_batches?: {
+    characters: { index: number; character_id: string; name: string }[]
+    scenes: string[]
+    reason: string
+  }[]
+  items?: number
+  requests?: {
+    batch: number
+    characters?: { index: number; character_id: string; name: string }[]
+    scenes?: string[]
+    directories?: string[]
+    items?: number
+    elapsed_s?: number
+  }[]
+  invalid_routes?: unknown[]
+  merges?: unknown[]
+  truncated?: string[]
+  elapsed_s?: number
+}
+
 export interface OpenMovieAudit {
   judge_model?: string
   version: string
@@ -373,9 +419,19 @@ export interface OpenMovieAudit {
   timing: OpenAuditTiming
   stage1: { raw_items?: number; merged_items?: number; requests?: unknown[] }
   stage2: { items?: number; film_references?: FilmReferenceAudit[]; requests?: unknown[] }
+  character?: CharacterGenerationAudit
   web_search: { provider?: string; derived?: SearchAudit; generic?: SearchAudit }
-  candidates: { candidate_id: string; tag: string; desc: string; dir_path: string; scenes: string[]
-    reason: string; source: CandidateSource; level: 'scene' | 'content' }[]
+  candidates: {
+    candidate_id: string
+    tag: string
+    desc: string
+    dir_path: string
+    scenes: string[]
+    reason: string
+    source: CandidateSource
+    level: 'scene' | 'content' | 'character'
+    target?: { scope: 'content' | 'scene' | 'character'; id: string }
+  }[]
   judge: { input_ids?: string[]; verdicts?: Record<string, JudgeVerdictRow>; trace?: unknown }
   accepted: (OpenLabelMount & { tag: string; candidate: string; evidence: string[] })[]
   dropped: {

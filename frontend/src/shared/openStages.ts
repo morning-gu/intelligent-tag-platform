@@ -3,6 +3,7 @@ export const stages: Record<string, string> = {
   stage1: '一阶段生成',
   film_references: '相似参考检索',
   stage2: '二阶段生成',
+  character: '角色生成',
   web_derived: '衍生梗搜索',
   web_generic: '通用热梗搜索',
   web_bind: '通用热梗绑定',

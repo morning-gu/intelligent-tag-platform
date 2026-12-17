@@ -1,4 +1,4 @@
-import { Alert, Collapse, Descriptions, Empty, Space, Spin, Table, Tag, Typography } from 'antd'
+import { Alert, Collapse, Descriptions, Empty, Select, Space, Spin, Table, Tag, Typography } from 'antd'
 import { useEffect, useRef, useState } from 'react'
 import {
   getOpenMovieDiagnostics,
@@ -38,6 +38,22 @@ function raw(data: unknown) {
   )
 }
 
+const SOURCE_FILTER_LABELS: Record<string, string> = {
+  stage1: '一阶段',
+  stage2: '二阶段',
+  character: '角色生成',
+  web_derived: '衍生梗',
+  web_generic: '通用热梗',
+}
+
+function formatCharacterTarget(targetId?: string | null, targetName?: string | null): string {
+  const name = targetName?.trim()
+  const id = targetId?.trim()
+  if (name && id) return `角色级 · ${name}（${id}）`
+  if (id) return `角色级 · ${id}`
+  return '角色级'
+}
+
 export function OpenGenerationAudit({
   audit,
   review,
@@ -45,6 +61,7 @@ export function OpenGenerationAudit({
   audit: OpenMovieAudit | null
   review?: OpenMovieReviewTrace | null
 }) {
+  const [sourceFilter, setSourceFilter] = useState<string>('all')
   if (!audit?.candidates) return review ? raw(review) : <Empty description="暂无开放生成审计" />
   const webStagesMs: Record<string, number> = {}
   if (audit.web_search.derived?.elapsed_ms != null) {
@@ -59,6 +76,18 @@ export function OpenGenerationAudit({
     ...review?.timing?.stages_ms,
   })
   const filmReferences = audit.stage2.film_references ?? []
+  const charAudit = audit.character && Object.keys(audit.character).length > 0 ? audit.character : undefined
+  const charNameById = new Map<string, string>()
+  for (const req of charAudit?.requests ?? []) {
+    for (const entry of req.characters ?? []) {
+      if (entry.character_id && entry.name) charNameById.set(entry.character_id, entry.name)
+    }
+  }
+  for (const mount of audit.accepted ?? []) {
+    if (mount.target_type === 'character' && mount.target_id && mount.target_name) {
+      charNameById.set(mount.target_id, mount.target_name)
+    }
+  }
   const requests = [...(audit.timing?.model_calls ?? []), ...(review?.timing?.model_calls ?? [])]
   const formatTime = (ms: number) => (ms < 1000 ? ms + ' ms' : (ms / 1000).toFixed(2) + ' 秒')
 
@@ -81,6 +110,9 @@ export function OpenGenerationAudit({
     cluster: clusters.get(c.candidate_id),
     noiseSamples: audit.clustering.noise_by_candidate?.[c.candidate_id] ?? 0,
   }))
+  const availableSources = Array.from(new Set(rows.map((r) => r.source)))
+  const visibleRows =
+    sourceFilter === 'all' ? rows : rows.filter((r) => r.source === sourceFilter)
   const formatDropFate = (row: (typeof rows)[number]) => {
     const drop = row.drop
     if (!drop) return '未挂载'
@@ -105,6 +137,7 @@ export function OpenGenerationAudit({
   const sections = [
     ['逐场请求与合并', audit.stage1],
     ['全片请求与参考', audit.stage2],
+    ['角色请求与筛选', charAudit],
     ['搜索记录与目录绑定', audit.web_search],
     ['一阶段聚类', before ? audit.clustering : undefined],
     ['送评候选 ID', audit.judge.input_ids],
@@ -141,6 +174,15 @@ export function OpenGenerationAudit({
               (audit.stage1.raw_items ?? 0) + ' 条 · 合并后 ' + (audit.stage1.merged_items ?? 0) + ' 条',
           },
           { label: '二阶段', key: 'second', children: (audit.stage2.items ?? 0) + ' 条' },
+          ...(charAudit
+            ? [
+                {
+                  label: '角色生成',
+                  key: 'character',
+                  children: `合格 ${charAudit.eligible_characters ?? 0} 人 · 送模 ${charAudit.sent_characters ?? 0} 人 · ${charAudit.items ?? 0} 条`,
+                },
+              ]
+            : []),
           ...(['derived', 'generic'] as const).map((key) => {
             const item = audit.web_search[key]
             return {
@@ -222,10 +264,31 @@ export function OpenGenerationAudit({
           ]}
         />
       )}
+      {availableSources.length > 1 && (
+        <Space size={8} align="center">
+          <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
+            来源筛选
+          </Typography.Text>
+          <Select
+            aria-label="候选来源筛选"
+            size="small"
+            style={{ width: 150 }}
+            value={sourceFilter}
+            onChange={setSourceFilter}
+            options={[
+              { value: 'all', label: `全部来源（${rows.length}）` },
+              ...availableSources.map((src) => ({
+                value: src,
+                label: SOURCE_FILTER_LABELS[src] ?? src,
+              })),
+            ]}
+          />
+        </Space>
+      )}
       <Table
         rowKey="candidate_id"
         size="small"
-        dataSource={rows}
+        dataSource={visibleRows}
         pagination={{ hideOnSinglePage: true, pageSize: 12 }}
         scroll={{ x: 850 }}
         columns={[
@@ -238,7 +301,10 @@ export function OpenGenerationAudit({
             title: '生成来源',
             render: (_, r) => <CandidateSourceTags sources={r.mount?.candidate_sources ?? [r.source]} />,
           },
-          { title: '取证', render: (_, r) => (r.level === 'scene' ? '场景' : '全片') },
+          {
+            title: '取证',
+            render: (_, r) => (r.level === 'character' ? '角色' : r.level === 'scene' ? '场景' : '全片'),
+          },
           { title: '目标目录', dataIndex: 'dir_path' },
           ...(['relevance', 'semantics', 'value'] as const).map((axis, i) => ({
             title: ['相关性', '语义', '价值'][i],
@@ -248,7 +314,15 @@ export function OpenGenerationAudit({
             title: '最终去向',
             render: (_, r) => {
               if (r.mount) {
-                const target = r.mount.target_type === 'scene' ? r.mount.target_id : '全片'
+                const target =
+                  r.mount.target_type === 'character'
+                    ? formatCharacterTarget(
+                        r.mount.target_id,
+                        r.mount.target_name ?? charNameById.get(r.mount.target_id),
+                      )
+                    : r.mount.target_type === 'scene'
+                      ? r.mount.target_id
+                      : '全片'
                 const clusterHint =
                   r.source === 'stage1' && r.mount.target_type === 'content' && r.cluster
                     ? ` · 簇内 ${r.cluster.size} 个样本`

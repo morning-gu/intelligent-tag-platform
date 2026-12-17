@@ -211,8 +211,7 @@ class StartOpenRunRequest(BaseModel):
                 film_references_dataset_root=ref_root,
             ),
             "modalities": self.modalities,
-            "generation_batch": (self.generation_batch.scenes, self.generation_batch.directories)
-            if self.generation_batch is not None else None,
+            "generation_batch": self.generation_batch,
             "concurrency": self.concurrency if self.concurrency is not None else OPEN_DEFAULT_CONCURRENCY,
         }
 

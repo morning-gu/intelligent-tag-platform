@@ -4,6 +4,8 @@ from collections.abc import Callable, Sequence
 from typing import TypeVar
 
 from tagplatform.capabilities.prompts.open_review import (
+    OPEN_CHARACTER_SCORING_PROMPT,
+    OPEN_CHARACTER_SCORING_RETRY_HINT,
     OPEN_SCENE_SCORING_PROMPT,
     OPEN_SCENE_SCORING_RETRY_HINT,
     OPEN_SCORING_PROMPT,
@@ -53,7 +55,7 @@ def _scene_label(index: int, item: ScoringItem):
     yield f"- 候选编号：{index}"
     for key, value in zip(
         ("标签", "对应场景", "通用释义", "目录路径", "目录定义"),
-        (item.tag, item.target_scene_id, item.desc, item.dir_path, item.dir_description),
+        (item.tag, item.target.id, item.desc, item.dir_path, item.dir_description),
         strict=True,
     ):
         if value and value.strip():
@@ -82,4 +84,36 @@ def build_open_scene_scoring_messages(material_text, items, *, frame_parts=None,
     parts = [dict(type="text", text=material_text)] if material_text else []
     return messages(
         OPEN_SCENE_SCORING_PROMPT, [*parts, *frame_parts, dict(type="text", text=block)]
+    )
+
+
+def _character_label(index: int, char_index: int, item: ScoringItem):
+    yield f"- 候选编号：{index}"
+    yield f"  - 对应角色编号：{char_index}"
+    for key, value in zip(
+        ("标签", "通用释义", "目录路径", "目录定义"),
+        (item.tag, item.desc, item.dir_path, item.dir_description),
+        strict=True,
+    ):
+        if value and value.strip():
+            yield f"  - {key}：{value.strip()}"
+
+
+def build_open_character_scoring_messages(
+    material_text, items, char_index_by_id, *, frame_parts=None, retry=False
+):
+    blocks = [
+        "\n".join(_character_label(index, char_index_by_id[item.target.id], item))
+        for index, item in enumerate(items, 1)
+    ]
+    block = "\n".join(["## 待评估标签", *blocks])
+    if retry:
+        block += "\n\n" + OPEN_CHARACTER_SCORING_RETRY_HINT
+    if not frame_parts:
+        return messages(
+            OPEN_CHARACTER_SCORING_PROMPT, "\n\n".join(filter(None, (material_text, block)))
+        )
+    parts = [dict(type="text", text=material_text)] if material_text else []
+    return messages(
+        OPEN_CHARACTER_SCORING_PROMPT, [*parts, *frame_parts, dict(type="text", text=block)]
     )

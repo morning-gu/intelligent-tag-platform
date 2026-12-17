@@ -420,4 +420,38 @@ describe('OpenEvalReport 报告视图', () => {
     expect(await within(section).findByText('场景级（scene_001）')).toBeInTheDocument()
     expect(within(section).getByText('场景级（scene_002）')).toBeInTheDocument()
   })
+
+  it('无法评审状态按 unreviewable 字段区分并单独统计', async () => {
+    const unreviewableMovie = movie({
+      tt: 'tt0000012',
+      title: '角色异常片',
+      hits: [{
+        tag_id: 'tc1', tag_name: '重信守诺', desc: '义', candidate_id: 'ch1',
+        target_type: 'character', target_id: 'C99', target_name: null, dir_path: '人物性格',
+        candidate_sources: ['character'], judge_reference: null,
+        review: {
+          pass: null, evaluated: false, unreviewable: true,
+          reason: 'custom reason', evidence_scene_ids: [],
+        },
+      }],
+      new_words: [],
+      n_hits: 1,
+      n_new_words: 0,
+      review_missing: 0,
+      review_unreviewable: 1,
+    })
+    const report = baseReport({
+      movies: [unreviewableMovie],
+      summary: {
+        ...baseReport().summary,
+        review_missing: 0,
+        review_unreviewable: 1,
+      },
+    })
+    render(<OpenEvalReport report={report} runId={RUN_ID} />)
+    expect(screen.getByText(/无法评审 1/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('tab', { name: /逐片明细/ }))
+    const section = await screen.findByRole('region', { name: '逐片明细' })
+    expect(await within(section).findByText('无法评审')).toBeInTheDocument()
+  })
 })

@@ -155,6 +155,7 @@ class GenerationRunResultOut(BaseModel):
     dir_path: str | None = None
     target_type: str = "content"
     target_id: str | None = None
+    target_name: str | None = None
     alias_name: str | None = None
     generation_reason: str | None = None
     evidence_scores: dict[str, int] | None = None
@@ -656,6 +657,7 @@ def get_run_results(run_id: str,
                 level=tag.level, dir_id=tag.dir_id,
                 dir_name=dir_name, dir_path=dir_path,
                 target_type=tag.target_type, target_id=tag.target_id,
+                target_name=tag.target_name,
                 alias_name=tag.alias_name,
                 generation_reason=tag.generation_reason,
                 evidence_scores=tag.evidence_scores,

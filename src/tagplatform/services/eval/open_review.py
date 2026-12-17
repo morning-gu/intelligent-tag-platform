@@ -7,6 +7,7 @@ from tagplatform.services.content.rendering import FilmMaterial
 from tagplatform.services.tags.open_scoring import (
     OPEN_SCORING_BATCH_SIZE,
     ScoringItem,
+    Target,
 )
 from tagplatform.services.tags.open_scoring.recovery import score
 from tagplatform.services.tags.value_scoring import VALUE_DIRECTIONS, content_weights
@@ -86,6 +87,45 @@ def review_movie_tags(*args, **kwargs):
     return run_sync(review_async(*args, **kwargs))
 
 
+def _target_for_row(row, asset_id):
+    scope = row.get("target_type")
+    if scope not in ("content", "scene", "character"):
+        raise ReviewRequestError(f"不支持的挂载目标类型：{scope}")
+    target_id = row.get("target_id")
+    if scope == "content" and (not isinstance(target_id, str) or not target_id.strip()):
+        # 旧快照或测试行可能缺省全片级 target_id，在独立评审边界补全当前影片 ID。
+        target_id = asset_id
+    if not isinstance(target_id, str) or not target_id.strip():
+        labels = {"content": "影片", "scene": "场景", "character": "角色"}
+        raise ReviewRequestError(f"{labels[scope]}级挂载缺少目标{labels[scope]} ID")
+    return Target(scope, target_id)
+
+
+def _unreviewable(reason):
+    return {
+        "pass": None,
+        "evaluated": False,
+        "unreviewable": True,
+        "reason": reason,
+        "evidence_scene_ids": [],
+    }
+
+
+def _character_unreviewable_reason(character_id, char_index):
+    if char_index is None:
+        return f"当前影片材料未建立角色索引，无法评审角色 {character_id}"
+    if character_id in char_index.duplicate_ids:
+        return f"目标角色 {character_id} 在影片角色表中存在重复冲突 ID，无法评审"
+    if character_id not in char_index.raw_by_id:
+        return f"目标角色 {character_id} 不存在于当前影片，无法评审"
+    profile = char_index.by_id.get(character_id)
+    if profile is None:
+        return f"目标角色 {character_id} 缺少姓名或描述，无法评审"
+    if not profile.visible_scene_ids:
+        return f"目标角色 {character_id} 在当前模态下无可用出场材料，无法评审"
+    return None
+
+
 async def review_async(
     client,
     content,
@@ -98,28 +138,72 @@ async def review_async(
     value_weights=(0.3, 0.4, 0.3),
 ):
     material = FilmMaterial.build(content, modalities, frame_parts)
-    items = [
-        ScoringItem(
-            str(i),
-            r["name"],
-            r.get("desc"),
-            r["target_type"],
-            r.get("dir_path"),
-            r.get("dir_description"),
-            target_scene_id=r.get("target_id") if r["target_type"] == "scene" else None,
+    unreviewable_entries = {}
+    reviewable = []
+    row_keys = []
+    for i, r in enumerate(tag_rows):
+        cid = str(i)
+        row_keys.append(cid)
+        if r.get("target_type") == "character":
+            raw_target_id = r.get("target_id")
+            if not isinstance(raw_target_id, str) or not raw_target_id.strip():
+                unreviewable_entries[cid] = dict(
+                    candidate_id=cid,
+                    tag=r["name"],
+                    target_type="character",
+                    target_id=raw_target_id,
+                    reason="角色级挂载缺少目标角色 ID，无法评审",
+                )
+                continue
+            reason = _character_unreviewable_reason(raw_target_id, material.characters)
+            if reason is not None:
+                unreviewable_entries[cid] = dict(
+                    candidate_id=cid,
+                    tag=r["name"],
+                    target_type="character",
+                    target_id=raw_target_id,
+                    reason=reason,
+                )
+                continue
+        target = _target_for_row(r, content.asset.asset_id)
+        reviewable.append(
+            ScoringItem(
+                cid,
+                r["name"],
+                r.get("desc"),
+                r["target_type"],
+                r.get("dir_path"),
+                r.get("dir_description"),
+                target,
+            )
         )
-        for i, r in enumerate(tag_rows)
+    trace_dict = trace if trace is not None else {}
+    if reviewable:
+        try:
+            found = await score(
+                client,
+                reviewable,
+                material,
+                value_weights,
+                run_id,
+                trace_dict,
+            )
+        except ValueError as exc:
+            raise ReviewRequestError(str(exc)) from exc
+        if not found:
+            raise ReviewRequestError("独立评审未返回有效判决")
+    else:
+        found = {}
+        trace_dict.update(
+            batches=[], budget=0, usage={}, salvaged=0, unresolved=[], empty_batches=[]
+        )
+    if unreviewable_entries:
+        trace_dict["unreviewable"] = [
+            unreviewable_entries[cid] for cid in row_keys if cid in unreviewable_entries
+        ]
+    return [
+        _unreviewable(unreviewable_entries[cid]["reason"])
+        if cid in unreviewable_entries
+        else _output(found.get(cid), value_weights)
+        for cid in row_keys
     ]
-    if any(item.level == "scene" and not (item.target_scene_id or "").strip() for item in items):
-        raise ReviewRequestError("场景级挂载缺少目标场景 ID")
-    found = await score(
-        client,
-        items,
-        material,
-        value_weights,
-        run_id,
-        trace if trace is not None else {},
-    )
-    if items and not found:
-        raise ReviewRequestError("独立评审未返回有效判决")
-    return [_output(found.get(i.candidate_id), value_weights) for i in items]

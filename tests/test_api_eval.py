@@ -1578,7 +1578,7 @@ def test_open_eval_records_batch_and_web_options(
     client, web_options, web_status, expected_provider,
 ):
     _seed_open_dataset_and_library(client)
-    batch = {"scenes": 4, "directories": 3}
+    batch = {"scenes": 4, "directories": 3, "characters": 2}
     start = _open_start_run(client, generation_batch=batch, **web_options)
     assert start.status_code == 200, start.text
     run_id = start.json()["run_id"]
@@ -1594,12 +1594,16 @@ def test_open_eval_records_batch_and_web_options(
     audit_dir = Path(client.app.state.settings.open_eval_output_root) / run_id / "audit"
     audit_path = next(audit_dir.glob("*.json"))
     audit = json.loads(audit_path.read_text(encoding="utf-8"))
+    assert audit["params"]["generation_batch"] == batch
     for branch in ("derived","generic"):
         assert audit["web_search"][branch]["status"] == web_status
         assert audit["web_search"][branch]["budget"] == 5
     assert audit["params"]["web_memes_provider"] == expected_provider
     assert _open_start_run(client, generation_batch={
         "scenes": 4, "directories": 17,
+    }).status_code == 422
+    assert _open_start_run(client, generation_batch={
+        "scenes": 4, "directories": 3, "characters": 17,
     }).status_code == 422
     assert _open_start_run(
         client, web_memes_enabled=True, web_memes_provider="invalid",

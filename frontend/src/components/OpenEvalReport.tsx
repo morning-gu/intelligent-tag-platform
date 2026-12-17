@@ -53,6 +53,7 @@ interface LabelRow extends CandidateProvenance {
   directory: string | null
   targetType: string | null
   targetId: string | null
+  targetName: string | null
   judge_reference: JudgeReference | null
   review: TagReview | null
   reviewFailed: boolean
@@ -71,6 +72,7 @@ function movieLabelRows(movie: OpenMovieRow): LabelRow[] {
       directory: hit.dir_path || hit.dir_name || hit.dir_id || null,
       targetType: hit.target_type ?? null,
       targetId: hit.target_id ?? null,
+      targetName: hit.target_name ?? null,
       judge_reference: hit.judge_reference,
       review: hit.review,
       reviewFailed: !!movie.review_error,
@@ -86,6 +88,7 @@ function movieLabelRows(movie: OpenMovieRow): LabelRow[] {
       directory: word.dir_path || word.dir_name || word.dir_id || null,
       targetType: word.target_type ?? null,
       targetId: word.target_id ?? null,
+      targetName: word.target_name ?? null,
       judge_reference: word.judge_reference,
       review: word.review,
       reviewFailed: !!movie.review_error,
@@ -95,8 +98,27 @@ function movieLabelRows(movie: OpenMovieRow): LabelRow[] {
 
 function passTag({ review, reviewFailed }: LabelRow) {
   if (review === null) return <Tag>{reviewFailed ? '评审失败' : '待评'}</Tag>
-  if (review.pass === null) return <Tag>{review.evaluated ? '无法判断' : '漏判'}</Tag>
+  if (review.unreviewable) return <Tag>无法评审</Tag>
+  if (review.pass === null) {
+    return <Tag>{review.evaluated ? '无法判断' : '漏判'}</Tag>
+  }
   return review.pass ? <Tag color="green">通过</Tag> : <Tag color="red">未通过</Tag>
+}
+
+function formatMountLevel(row: Pick<LabelRow, 'targetType' | 'targetId' | 'targetName'>): string {
+  const label = MOUNT_LEVELS.get(row.targetType ?? '')
+  if (!label) return '—'
+  if (row.targetType === 'character') {
+    const name = row.targetName?.trim()
+    const id = row.targetId?.trim()
+    if (name && id) return `${label} · ${name}（${id}）`
+    if (id) return `${label} · ${id}`
+    return label
+  }
+  if (row.targetType === 'scene' && row.targetId) {
+    return `${label}（${row.targetId}）`
+  }
+  return label
 }
 
 const MOUNT_LEVELS = new Map([
@@ -136,14 +158,7 @@ const labelColumns: TableProps<LabelRow>['columns'] = [
     title: '挂载层级',
     onHeaderCell: () => NOWRAP_CELL,
     onCell: () => NOWRAP_CELL,
-    render: (_, row) => {
-      const label = MOUNT_LEVELS.get(row.targetType ?? '')
-      if (!label) return '—'
-      if (row.targetType === 'scene' && row.targetId) {
-        return `${label}（${row.targetId}）`
-      }
-      return label
-    },
+    render: (_, row) => formatMountLevel(row),
   },
   ...OPEN_SCORE_DIMENSIONS.map(({ key, title }) => ({
     key,
@@ -188,9 +203,19 @@ function labelDetail(row: LabelRow, decisionLabel: string) {
         size="small"
         column={1}
         items={[
-          ...(row.targetType === 'scene' && row.targetId
-            ? [{ key: 'target', label: '挂载对象', children: row.targetId }]
-            : []),
+          ...(row.targetType === 'character' && row.targetId
+            ? [
+                {
+                  key: 'target',
+                  label: '挂载对象',
+                  children: row.targetName?.trim()
+                    ? `${row.targetName.trim()}（${row.targetId}）`
+                    : row.targetId,
+                },
+              ]
+            : row.targetType === 'scene' && row.targetId
+              ? [{ key: 'target', label: '挂载对象', children: row.targetId }]
+              : []),
           ...(row.desc ? [{ key: 'desc', label: '标签释义', children: row.desc }] : []),
           ...(row.clusterSize !== undefined
             ? [{ key: 'cluster', label: '聚类样本', children: `簇内 ${row.clusterSize} 个样本` }]
@@ -289,6 +314,7 @@ export default function OpenEvalReport({
 }) {
   const [selectedTt, setSelectedTt] = useState<string | null>(null)
   const [movieSubTabs, setMovieSubTabs] = useState<Record<string, string>>({})
+  const [targetFilter, setTargetFilter] = useState<string>('all')
   const { summary, sample_accounting: acc, judge, calibre } = report
   const decisionLabel = '评分判定'
   const metrics = summary.metrics
@@ -302,6 +328,13 @@ export default function OpenEvalReport({
     ? movies.findIndex((m) => m.tt === activeMovie.tt)
     : -1
   const activeMovieRows = activeMovie ? movieLabelRows(activeMovie) : []
+  const availableTargetTypes = Array.from(
+    new Set(activeMovieRows.map((row) => row.targetType).filter((t): t is string => !!t)),
+  )
+  const filteredMovieRows =
+    targetFilter === 'all' || !availableTargetTypes.includes(targetFilter)
+      ? activeMovieRows
+      : activeMovieRows.filter((row) => row.targetType === targetFilter)
   const running = report.status === 'running'
   const elapsed = report.elapsed_ms ?? (
     report.started_at && report.finished_at
@@ -375,7 +408,11 @@ export default function OpenEvalReport({
           <div className="ui-meta-pair">
             <span className="ui-meta-key">已评审</span>
             <span className="ui-meta-val ui-num">
-              {`${summary.reviewed_tags} / ${summary.total_tags}（漏判或失败 ${summary.review_missing}，待评 ${summary.review_pending}）`}
+              {`${summary.reviewed_tags} / ${summary.total_tags}（漏判或失败 ${summary.review_missing}${
+                (summary.review_unreviewable ?? 0) > 0
+                  ? `，无法评审 ${summary.review_unreviewable}`
+                  : ''
+              }，待评 ${summary.review_pending}）`}
             </span>
           </div>
           <div className="ui-meta-pair">
@@ -517,7 +554,32 @@ export default function OpenEvalReport({
                                       rows={reviewDistribution(activeMovie.metrics)}
                                     />
                                   )}
-                                  {activeMovieRows.length > 0 ? (
+                                  {availableTargetTypes.length > 1 && (
+                                    <Space size={8} align="center">
+                                      <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
+                                        挂载层级
+                                      </Typography.Text>
+                                      <Select
+                                        aria-label="挂载层级筛选"
+                                        size="small"
+                                        style={{ width: 150 }}
+                                        value={
+                                          targetFilter === 'all' || availableTargetTypes.includes(targetFilter)
+                                            ? targetFilter
+                                            : 'all'
+                                        }
+                                        onChange={setTargetFilter}
+                                        options={[
+                                          { value: 'all', label: `全部层级（${activeMovieRows.length}）` },
+                                          ...availableTargetTypes.map((type) => ({
+                                            value: type,
+                                            label: MOUNT_LEVELS.get(type) ?? type,
+                                          })),
+                                        ]}
+                                      />
+                                    </Space>
+                                  )}
+                                  {filteredMovieRows.length > 0 ? (
                                     <Table<LabelRow>
                                       className="open-eval-label-table"
                                       size="small"
@@ -525,7 +587,7 @@ export default function OpenEvalReport({
                                       scroll={{ x: 'max-content' }}
                                       rowKey="key"
                                       columns={labelColumns}
-                                      dataSource={activeMovieRows}
+                                      dataSource={filteredMovieRows}
                                       pagination={false}
                                       onRow={() => ({ style: { cursor: 'pointer' } })}
                                       expandable={{

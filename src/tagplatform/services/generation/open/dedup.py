@@ -1,6 +1,7 @@
-"""先按规范名称归并，再对模型返回的交叉组取传递闭包；全片级与各场景分别判重。"""
+"""先按规范名称归并，再对模型返回的交叉组取传递闭包；按 Target 分桶独立判重。"""
 
 from collections import defaultdict
+from dataclasses import asdict
 
 from tagplatform.capabilities.llm.response_json import payload
 from tagplatform.capabilities.llm.scheduling import join, run_sync
@@ -103,14 +104,14 @@ async def _deduplicate_group(spec, client, rows, verdicts, audit, dropped, *, ba
     return reduce_groups(merged.values(), "语义判重淘汰")
 
 
-async def deduplicate_async(spec, client, rows, verdicts, audit, dropped, *, scene_rows=()):
-    buckets = []
-    if rows or not scene_rows:
-        buckets.append((None, list(rows)))
-    by_scene = defaultdict(list)
-    for c in scene_rows:
-        by_scene[c.scenes[0]].append(c)
-    buckets.extend(by_scene.items())
+async def deduplicate_async(spec, client, rows, verdicts, audit, dropped):
+    if not rows:
+        return await _deduplicate_group(spec, client, [], verdicts, audit, dropped)
+
+    by_target = defaultdict(list)
+    for c in rows:
+        by_target[c.target].append(c)
+    buckets = list(by_target.items())
 
     if len(buckets) == 1:
         return await _deduplicate_group(spec, client, buckets[0][1], verdicts, audit, dropped)
@@ -141,11 +142,13 @@ async def deduplicate_async(spec, client, rows, verdicts, audit, dropped, *, sce
     failures = [
         dict(
             batch=number,
-            scene=scene_id,
+            target=asdict(target),
+            **({"scene": target.id} if target.scope == "scene" else {}),
+            **({"character": target.id} if target.scope == "character" else {}),
             error=sub["error"],
             **({"raw": sub["raw"]} if "raw" in sub else {}),
         )
-        for number, ((scene_id, _), sub) in enumerate(zip(buckets, sub_audits, strict=True), 1)
+        for number, ((target, _), sub) in enumerate(zip(buckets, sub_audits, strict=True), 1)
         if sub["status"] == "failed"
     ]
     if failures:

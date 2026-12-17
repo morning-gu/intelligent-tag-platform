@@ -22,7 +22,6 @@ from sqlalchemy.orm import Session
 from tagplatform.api import get_embedder, get_session
 from tagplatform.api.depends import get_current_user
 from tagplatform.capabilities.embed import Embedder
-from tagplatform.services.auth.users import AuthUser
 from tagplatform.orchestration import review as review_orch
 from tagplatform.orchestration._shared import AssetTagOut
 from tagplatform.orchestration.review import (
@@ -30,6 +29,7 @@ from tagplatform.orchestration.review import (
     ReviewFiltersOut,
     ReviewItemsResponse,
 )
+from tagplatform.services.auth.users import AuthUser
 
 router = APIRouter(prefix="/api/v1")
 

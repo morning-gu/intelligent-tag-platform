@@ -81,6 +81,7 @@ class ReviewItemOut(CandidateProvenance):
     # 挂载粒度与归属目录：目录的 applicable_scope 决定挂载层级
     target_type: str = "content"
     target_id: str | None = None
+    target_name: str | None = None
     dir_id: str | None = None
     dir_name: str | None = None
     dir_path: str | None = None
@@ -254,8 +255,7 @@ def list_review_queue(
         .all()
     )
 
-    page_rows = [row for row, _title in rows]
-    info = _tag_info(page_rows)
+    info = _tag_info([row for row, _title in rows])
 
     items = []
     for row, asset_title in rows:
@@ -282,6 +282,7 @@ def list_review_queue(
             review_status=row.review_status,
             target_type=row.target_type,
             target_id=row.target_id,
+            target_name=row.target_name,
             dir_id=dir_id,
             dir_name="热梗" if private else directory.dir_name if directory else None,
             dir_path="热梗" if private else "/".join(path) if path else None,

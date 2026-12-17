@@ -9,6 +9,7 @@ import {
 export interface OpenGenerationBatchDraft {
   scenes?: number | null
   directories?: number | null
+  characters?: number | null
 }
 
 export function useOpenGenerationBatchDefaults(enabled = true) {
@@ -41,19 +42,31 @@ export function openGenerationBatchOverride(
   draft: OpenGenerationBatchDraft | undefined,
   defaults: OpenGenerationBatch | undefined,
 ): OpenGenerationBatch | undefined {
-  if (!defaults || (draft?.scenes == null && draft?.directories == null)) return undefined
+  if (
+    !defaults ||
+    (draft?.scenes == null && draft?.directories == null && draft?.characters == null)
+  ) {
+    return undefined
+  }
+  const characters = draft?.characters ?? defaults.characters
   return {
     scenes: draft?.scenes ?? defaults.scenes,
     directories: draft?.directories ?? defaults.directories,
+    ...(characters != null ? { characters } : {}),
   }
 }
 
 const MIN_BATCH_SIZE = 1
 const MAX_BATCH_SIZE = 16
-const BATCH_FIELDS = [
+const BATCH_FIELDS: ReadonlyArray<{
+  key: keyof OpenGenerationBatch
+  label: string
+  extra?: string
+}> = [
   { key: 'scenes', label: '每批场景数（j）' },
   { key: 'directories', label: '每批目录数（k）' },
-] as const
+  { key: 'characters', label: '每批角色数', extra: '仅控制角色级生成，不影响评分分组' },
+]
 
 export default function OpenGenerationBatchFields({
   defaults,
@@ -69,11 +82,12 @@ export default function OpenGenerationBatchFields({
   return (
     <div className="ui-subpanel" style={{ marginBottom: 16 }}>
       <Row gutter={[16, 12]} align="bottom">
-        {BATCH_FIELDS.map(({ key, label }) => (
-          <Col xs={24} sm={12} key={key}>
+        {BATCH_FIELDS.map(({ key, label, extra }) => (
+          <Col xs={24} sm={8} key={key}>
             <Form.Item
               name={['generation_batch', key]}
               label={label}
+              extra={extra}
               preserve={false}
               style={{ marginBottom: 0 }}
               rules={[
@@ -89,7 +103,7 @@ export default function OpenGenerationBatchFields({
                 min={MIN_BATCH_SIZE}
                 max={MAX_BATCH_SIZE}
                 disabled={!defaults}
-                placeholder={defaults ? `默认 ${defaults[key]}` : undefined}
+                placeholder={defaults ? `默认 ${defaults[key] ?? 1}` : undefined}
                 style={{ width: '100%' }}
               />
             </Form.Item>

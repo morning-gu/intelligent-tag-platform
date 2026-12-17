@@ -3,6 +3,7 @@
 from tagplatform.services.tags.value_scoring import VALUE_DIRECTIONS
 
 MIN_SCORE, MAX_SCORE = 1, 5
+MIN_CHARACTER_EVIDENCE_SCENES = 2
 OPEN_SCORE_FLOORS = dict(relevance=4, semantics=4, value=3)
 VALUE_DIRECTION_FLOOR = 4
 _LABELS = dict(relevance="相关性", semantics="语义准确性", value="价值")
@@ -27,9 +28,13 @@ def decide_with_evidence(item, evidence, **scores):
     result, reason = decide_open_tag(**scores)
     if result is not True:
         return result, reason
-    if item.target_scene_id:
-        if item.target_scene_id not in evidence:
-            return False, f"缺少目标场景 {item.target_scene_id} 的有效证据"
+    if item.target.scope == "scene":
+        if item.target.id not in evidence:
+            return False, f"缺少目标场景 {item.target.id} 的有效证据"
+        return result, reason
+    if item.target.scope == "character":
+        if len(evidence) < MIN_CHARACTER_EVIDENCE_SCENES:
+            return False, f"角色级标签有效场景证据不足 {MIN_CHARACTER_EVIDENCE_SCENES} 个"
         return result, reason
     if not evidence:
         return False, "无有效场景证据"

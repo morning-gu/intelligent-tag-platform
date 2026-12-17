@@ -55,8 +55,8 @@ class _BaseRating(BaseModel):
         evidence = select_open_scene_evidence(
             known_ids, self.evidence_scene_ids, self.relevance.reason
         )
-        if item.target_scene_id:
-            evidence = tuple(sid for sid in evidence if sid == item.target_scene_id)
+        if item.target.scope == "scene":
+            evidence = tuple(sid for sid in evidence if sid == item.target.id)
         scores = {k: self.value_scores[k].score for k in VALUE_DIRECTIONS}
         axes = dict(
             relevance=self.relevance.score,

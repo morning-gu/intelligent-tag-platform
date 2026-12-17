@@ -147,7 +147,7 @@ curl -i http://<服务器IP>/api/v1/tags     # 期望 401（JSON detail"未登�
 
 ## 8. 数据备份与恢复
 
-使用 SQLite 时，备份数据库文件和 `TAGPLT_OUTPUT_ROOT` 指向的任务产物目录（默认 `data/outputs`）。当前 `v4_0003` 的六张业务表包含影片独立热梗和参考片梗概向量。影片原始梗概仍在数据集目录中，数据集需单独保管。
+使用 SQLite 时，备份数据库文件和 `TAGPLT_OUTPUT_ROOT` 指向的任务产物目录（默认 `data/outputs`）。当前 `v4_0004` 的六张业务表包含影片独立热梗、参考片梗概向量及挂载对象名称快照 `target_name`。影片原始梗概仍在数据集目录中，数据集需单独保管。
 
 ```bash
 # 建议先停写入（避免拷到半截事务）：sudo systemctl stop tagplatform
