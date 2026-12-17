@@ -20,17 +20,13 @@ class ReviewRequestError(RuntimeError):
 def make_review_client(settings, llm):
     if settings.use_mock_llm or getattr(llm, "zero_network", False):
         return llm
-    body = {} if settings.open_eval_review_model else dict(settings.llm_extra_body or {})
-    body.pop("reasoning_effort", None)
-    if settings.open_eval_review_reasoning_effort:
-        body["reasoning_effort"] = settings.open_eval_review_reasoning_effort
     return OpenAIClient(
         model=settings.open_eval_review_model or settings.llm_model,
         base_url_env=settings.open_eval_review_base_url_env or settings.llm_base_url_env,
         api_key_env=settings.open_eval_review_api_key_env or settings.llm_api_key_env,
-        max_tokens=settings.open_eval_review_max_tokens,
-        temperature=0,
-        extra_body=body,
+        max_tokens=None,
+        temperature=settings.mtg_judge_temperature,
+        extra_body=dict(settings.llm_extra_body) if settings.llm_extra_body else None,
         connect_timeout=settings.llm_connect_timeout,
         read_timeout=settings.llm_read_timeout,
         call_timeout=settings.llm_call_timeout,

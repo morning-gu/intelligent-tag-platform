@@ -331,15 +331,11 @@ class Settings(BaseSettings):
     # 评审模型三件套（spec §6）：独立评审端点。回落链：三键全空 = 回落主
     # LLM 设置（llm_model + llm_base_url_env/llm_api_key_env，当前即同模
     # 评审——同模时报告头固定渲染警示）；model 配了而两个 env 名空时，
-    # 模型与 env 名逐键回落主端点，评审参数始终单独生效。
+    # 模型与 env 名逐键回落主端点。推理参数（temperature / max_tokens /
+    # extra_body）与生产 Judge 完全一致。
     open_eval_review_model: str = "Qwen3.8-27B"
     open_eval_review_base_url_env: str = ""
     open_eval_review_api_key_env: str = ""
-    # 评审模型推理强度（extra_body.reasoning_effort）：glm-5.3-flash 始终思考、
-    # 默认推理量极大会撞 max_tokens 截断致漏判，low 档推理几百 token 即完整
-    # 输出。空串 = 不携带（模型不支持该字段时设空）。
-    open_eval_review_reasoning_effort: str = "low"
-    open_eval_review_max_tokens: int = Field(default=8192, gt=0)
     open_eval_detailed_audit: bool = False
     # ---------- 阶段 10：通用工具调用能力（2026-12） ----------
     # 百度千帆联网搜索 API Key（格式 bce-v3/AK/SK，作为 Bearer token）。

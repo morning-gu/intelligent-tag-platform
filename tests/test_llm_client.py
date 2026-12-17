@@ -235,6 +235,8 @@ def test_subclients_forward_transport_settings():
         llm_max_retries=2,
         llm_request_interval=0.25,
         llm_extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+        mtg_judge_temperature=0.15,
+        open_eval_review_model="Custom-Review-Model",
         mtg_web_memes_timeout=420.0,
     )
     main = make_llm_client(settings)
@@ -253,6 +255,10 @@ def test_subclients_forward_transport_settings():
         ) == (3.0, 95.0, 1500.0, 2, 0.25)
     assert judge.extra_body == {"chat_template_kwargs": {"enable_thinking": False}}
     assert verify.extra_body == {"chat_template_kwargs": {"enable_thinking": False}}
+    assert review.temperature == judge.temperature == 0.15
+    assert review.max_tokens == judge.max_tokens is None
+    assert review.extra_body == judge.extra_body == {"chat_template_kwargs": {"enable_thinking": False}}
+    assert review.model == "Custom-Review-Model"
     assert (
         search.connect_timeout,
         search.read_timeout,
