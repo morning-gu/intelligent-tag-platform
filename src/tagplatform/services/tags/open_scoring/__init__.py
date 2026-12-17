@@ -1,5 +1,6 @@
 from .decision import (
     MAX_SCORE,
+    MIN_CHARACTER_EVIDENCE_SCENES,
     MIN_SCORE,
     OPEN_SCORE_FLOORS,
     VALUE_DIRECTION_FLOOR,
@@ -18,6 +19,7 @@ from .types import JudgeVerdict, ScoringItem, TagLevel, Target
 
 __all__ = [
     "MIN_SCORE",
+    "MIN_CHARACTER_EVIDENCE_SCENES",
     "MAX_SCORE",
     "OPEN_SCORE_FLOORS",
     "VALUE_DIRECTION_FLOOR",

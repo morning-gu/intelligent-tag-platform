@@ -20,6 +20,12 @@ def resolve_dir_path(raw_dir, batch_dirs) -> DirectoryItem | None:
     return {d.dir_path: d for d in batch_dirs}.get(_path(raw_dir))
 
 
+def _character_index(value) -> int | None:
+    if type(value) is int and value >= 1:
+        return value
+    return None
+
+
 @dataclass(frozen=True)
 class Proposal:
     tag: str
@@ -27,6 +33,7 @@ class Proposal:
     path: str
     scenes: tuple[str, ...]
     reason: str
+    character: int | None = None
 
     @classmethod
     def read(cls, row):
@@ -38,7 +45,12 @@ class Proposal:
         refs = row.get("scenes")
         ids = tuple(dict.fromkeys(filter(None, map(clean, refs)))) if isinstance(refs, list) else ()
         return cls(
-            tag, clean(row.get("desc")), _path(row.get("dir")), ids, clean(row.get("reason"))
+            tag,
+            clean(row.get("desc")),
+            _path(row.get("dir")),
+            ids,
+            clean(row.get("reason")),
+            _character_index(row.get("character")),
         )
 
 

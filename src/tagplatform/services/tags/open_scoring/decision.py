@@ -3,6 +3,7 @@
 from tagplatform.services.tags.value_scoring import VALUE_DIRECTIONS
 
 MIN_SCORE, MAX_SCORE = 1, 5
+MIN_CHARACTER_EVIDENCE_SCENES = 2
 OPEN_SCORE_FLOORS = dict(relevance=4, semantics=4, value=3)
 VALUE_DIRECTION_FLOOR = 4
 _LABELS = dict(relevance="相关性", semantics="语义准确性", value="价值")

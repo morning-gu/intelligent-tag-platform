@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
-CandidateSource = Literal["stage1", "stage2", "web_derived", "web_generic"]
+CandidateSource = Literal["stage1", "stage2", "character", "web_derived", "web_generic"]
 
 
 class CandidateProvenance(BaseModel):

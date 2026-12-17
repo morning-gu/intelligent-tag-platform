@@ -203,6 +203,29 @@ def _open_generation(text, film):
                     for sid in (ids[:1] if film else ids) for name in names]}
 
 
+def _open_character_generation(text):
+    ids = re.findall(r"^- 场景：([^\s（]+)", text, re.M)
+    char_nums = [int(n) for n in re.findall(r"^- 角色编号：(\d+)$", text, re.M)]
+    dir_section = text.split("## 目标目录", 1)[1] if "## 目标目录" in text else ""
+    dirs = re.findall(r"^- (.+)$", dir_section, re.M)
+    if not char_nums or not dirs or len(ids) < 2:
+        return {"tags": []}
+    rows = []
+    for num in char_nums:
+        for path in dirs:
+            rows.append(
+                dict(
+                    character=num,
+                    tag="重信守诺",
+                    desc="在多场情境中坚持兑现承诺的人物特质",
+                    dir=path,
+                    scenes=ids[:2],
+                    reason=f"角色在{ids[0]}和{ids[1]}中均体现出稳定的行为倾向",
+                )
+            )
+    return {"tags": rows}
+
+
 def _open_scoring_output(text):
     ids = re.findall(r"^- 场景：([^\s（]+)", text, re.M)
     rows = []
@@ -297,6 +320,8 @@ class MockLLMClient:
         body = _extract_text(messages[1:])
         if first_message.startswith(("## 一阶段标签生成任务","## 二阶段标签生成任务")):
             out = _open_generation(body, first_message.startswith("## 二阶段"))
+        elif first_message.startswith("## 角色级标签生成任务"):
+            out = _open_character_generation(body)
         elif first_message.startswith("## 开放标签场景级评分"):
             out = _open_scene_scoring_output(body)
         elif first_message.startswith("## 开放标签评分"):

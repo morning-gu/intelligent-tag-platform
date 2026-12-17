@@ -83,6 +83,7 @@ class PipelineAudit:
     directory_paths: dict = field(default_factory=dict)
     stage1: dict = field(default_factory=dict)
     stage2: dict = field(default_factory=dict)
+    character: dict = field(default_factory=dict)
     web_search: dict = field(default_factory=dict)
     candidates: list = field(default_factory=list)
     judge: dict = field(default_factory=dict)
