@@ -2,7 +2,8 @@
 // （未命中即抛错），覆盖：按影片分组（组头片名+条数、默认折叠、展开见行）、
 // 一次取回 page_size=500、目录（dir_id）/来源（origin）/置信度/状态筛选传参、
 // 四动作行内按钮、单条通过载荷、409 冲突提示与自动刷新、非冲突错误透出、
-// 修改弹窗载荷（提交即通过）、合并弹窗载荷（merge_to_tag_id 单支）、批量
+// 修改弹窗载荷（提交即通过）、泛化值行修改按钮与只带实际值的载荷、合并
+// 弹窗载荷（merge_to_tag_id 单支）、批量
 // 操作载荷与失败汇总、行展开证据卡、相关度列（库内最高相似度）、加载失败。
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
@@ -367,6 +368,56 @@ describe('ReviewCenter 审核中心', () => {
     })
     expect(await screen.findByText('已修改并通过')).toBeInTheDocument()
     await waitFor(() => expect(itemsCallPaths()).toHaveLength(2))
+  })
+
+  it('泛化值标签行显示修改按钮，提交只带实际值', async () => {
+    const generalizedRow: ReviewItem = {
+      id: 3,
+      asset_id: 'a3',
+      asset_title: '夺冠',
+      tag_id: 'tag-award',
+      tag_name: '第33届中国电影金鸡奖最佳故事片奖',
+      origin: 'websearch',
+      mode: 'websearch',
+      tag_type: 'val_generalized',
+      confidence: 1,
+      relevance: null,
+      review_status: 'pending',
+      target_type: 'content',
+      dir_id: 'dir-emotion',
+      dir_name: '情感',
+      dir_path: '情感',
+      evidence: [],
+      reviewer_id: null,
+      review_comment: null,
+    }
+    mockApis({ items: { items: [generalizedRow], total: 1, page: 1 } })
+    renderReviewCenter()
+    await screen.findByText('第33届中国电影金鸡奖最佳故事片奖')
+
+    // tag_type=val_generalized 且 tag_id 非空：显示修改按钮
+    const card = cardOf('第33届中国电影金鸡奖最佳故事片奖')
+    expect(within(card).getByRole('button', { name: /^修\s*改$/ })).toBeEnabled()
+
+    fireEvent.click(within(card).getByRole('button', { name: /^修\s*改$/ }))
+    // 弹窗只有「实际值」和「备注」两项，预填实际值
+    const valueInput = await screen.findByLabelText('实际值')
+    expect(valueInput).toHaveValue('第33届中国电影金鸡奖最佳故事片奖')
+    expect(screen.queryByLabelText('候选名')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('候选描述')).not.toBeInTheDocument()
+
+    fireEvent.change(valueInput, { target: { value: '第33届中国电影金鸡奖最佳导演奖' } })
+    fireEvent.change(screen.getByLabelText('备注'), { target: { value: '修正奖项全称' } })
+    fireEvent.click(screen.getByRole('button', { name: /确\s*定/ }))
+
+    await waitFor(() => expect(postedBody('/api/v1/asset-tags/3/review')).toBeDefined())
+    expect(JSON.parse(postedBody('/api/v1/asset-tags/3/review')!)).toEqual({
+      action: 'modify',
+      payload: {
+        candidate_name: '第33届中国电影金鸡奖最佳导演奖',
+        comment: '修正奖项全称',
+      },
+    })
   })
 
   it('合并弹窗：搜索库内标签，提交 merge_to_tag_id+comment 载荷（单支别名）', async () => {

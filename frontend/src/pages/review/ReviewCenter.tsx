@@ -60,6 +60,12 @@ interface MergeFormValues {
   comment?: string
 }
 
+/** 泛化值行：命中库内 val_generalized 标签，candidate_name 是实际值（可改）。
+ * 固定值库内标签行（tag_id 非空且非泛化）仍不支持审核修改。 */
+function isGeneralizedValue(item: ReviewItem | null): boolean {
+  return item !== null && item.tag_id !== null && item.tag_type === 'val_generalized'
+}
+
 export default function ReviewCenter() {
   const [items, setItems] = useState<ReviewItem[]>([])
   const [total, setTotal] = useState(0)
@@ -192,7 +198,9 @@ export default function ReviewCenter() {
     const candidateName = values.candidate_name?.trim()
     const candidateDescription = values.candidate_description?.trim()
     if (!candidateName && !candidateDescription) {
-      message.warning('请至少填写一个修改字段（候选名/候选描述）')
+      message.warning(
+        isGeneralizedValue(editing) ? '请填写实际值' : '请至少填写一个修改字段（候选名/候选描述）',
+      )
       return
     }
     const comment = values.comment?.trim() || undefined
@@ -635,7 +643,7 @@ export default function ReviewCenter() {
                             拒绝
                           </Button>
                         </Popconfirm>
-                        {item.tag_id === null && (
+                        {(item.tag_id === null || item.tag_type === 'val_generalized') && (
                           <Button size="small" onClick={() => openModify(item)}>
                             修改
                           </Button>
@@ -678,12 +686,17 @@ export default function ReviewCenter() {
         onCancel={() => setEditing(null)}
       >
         <Form form={modifyForm} layout="vertical" style={{ marginTop: 8 }}>
-          <Form.Item name="candidate_name" label="候选名">
+          <Form.Item
+            name="candidate_name"
+            label={isGeneralizedValue(editing) ? '实际值' : '候选名'}
+          >
             <Input />
           </Form.Item>
-          <Form.Item name="candidate_description" label="候选描述">
-            <Input.TextArea rows={2} />
-          </Form.Item>
+          {!isGeneralizedValue(editing) && (
+            <Form.Item name="candidate_description" label="候选描述">
+              <Input.TextArea rows={2} />
+            </Form.Item>
+          )}
           <Form.Item name="comment" label="备注">
             <Input.TextArea rows={2} />
           </Form.Item>

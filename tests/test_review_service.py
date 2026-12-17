@@ -17,13 +17,27 @@
 merge 冲突口径（v4_0004 取消 ux_pre_tag_catalog 后）：同资产已挂标签改为
 应用层前置检查（变更前零副作用）；同 tag_id 但候选名非空的泛化值行不算
 "已挂"，merge 仍可进行（同一库内标签允许多个实际值）。
+
+泛化值审核（v6，落库形态见 tests/test_persist.py）：tag_id 指向库内
+val_generalized 标签、candidate_name 是实际值——通过/修改按实际值挂载
+（不记别名）、modify 仅放行实际值字段且改后不得与同挂载点同 tag_id 的
+另一行重复（应用层前置）、merge 不能并入泛化标签、改名刷新跳过泛化标签。
 """
 
 import pytest
 
-from tagplatform.capabilities.storage.models import PreAssetTag
+from tagplatform.capabilities.storage.models import (
+    AssetTag,
+    PreAssetTag,
+    TagCatalog,
+    TagDefine,
+)
 from tagplatform.services.tags.library import DIR_ASSET, DIR_ONLINE
-from tagplatform.services.generation.review import ConflictError, apply_review
+from tagplatform.services.generation.review import (
+    ConflictError,
+    apply_review,
+    refresh_mounted_tag_names,
+)
 from tests.library_fixture import add_dirs, add_tags
 
 
@@ -421,3 +435,117 @@ def test_refresh_unknown_tag_raises(session):
 
     with pytest.raises(ValueError, match="标签定义不存在"):
         refresh_mounted_tag_names(session, "tag_ghost")
+
+
+# ---------- 泛化值（v6）：val_generalized 标签行的审核 ----------
+#
+# 落库形态见 tests/test_persist.py（Task 4）：tag_id 指向库内泛化标签、
+# candidate_name 是实际值。现有 `_seed_row` 服务固定值形态（带 tag_id 时
+# 置空候选名），泛化值行必须带实际值，故单独出这两个 helper。
+
+
+def _seed_generalized_define(session, tag_id="tag_award"):
+    """写一个 val_generalized 标签定义进库（目录 + 定义两行，满足外键）。
+
+    审核服务经 `_library_or_raise` 从 DB 读标签库，标签要被认得必须真落
+    `tag_catalog` / `tag_define` 两行。
+    """
+    session.add(TagCatalog(dir_id="dir_award", dir_name="获奖荣誉",
+                           dir_type="dir_online", description="联网检索的奖项荣誉",
+                           applicable_scope="content"))
+    session.add(TagDefine(tag_id=tag_id, tag_name="获奖荣誉",
+                          tag_type="val_generalized",
+                          description="泛化值标签：一届颁奖礼可产出多个奖项",
+                          dir_id="dir_award"))
+    session.commit()
+
+
+def _seed_generalized_row(session, value: str, **kwargs) -> PreAssetTag:
+    """播种一行泛化值待审行：tag_id=tag_award、candidate_name=实际值。"""
+    row = PreAssetTag(
+        asset_id="a1",
+        target_type="content",
+        target_id="a1",
+        tag_id=kwargs.pop("tag_id", "tag_award"),
+        candidate_name=value,
+        candidate_description=None,
+        candidate_dir_id=None,
+        origin=kwargs.pop("origin", "websearch"),
+        relevance_score=None,
+        confidence=1.0,
+        evidence_json="[]",
+        review_status="pending",
+        **kwargs,
+    )
+    session.add(row)
+    session.commit()
+    return row
+
+
+def test_approve_generalized_mounts_candidate_name_as_value(session):
+    _seed_generalized_define(session)
+    row = _seed_generalized_row(session, "第33届中国电影金鸡奖最佳故事片奖")
+    apply_review(session, row.id, "approve", "alice", None)
+    mounted = session.query(AssetTag).all()
+    assert [(m.tag_id, m.tag_name) for m in mounted] == [("tag_award", "第33届中国电影金鸡奖最佳故事片奖")]
+
+
+def test_approve_generalized_two_values_both_mounted(session):
+    _seed_generalized_define(session)
+    first = _seed_generalized_row(session, "第33届金鸡奖最佳影片")
+    second = _seed_generalized_row(session, "第33届金鸡奖最佳导演")
+    apply_review(session, first.id, "approve", "alice", None)
+    apply_review(session, second.id, "approve", "alice", None)
+    assert len(session.query(AssetTag).all()) == 2
+
+
+def test_modify_allowed_for_generalized_value_only(session):
+    _seed_generalized_define(session)
+    row = _seed_generalized_row(session, "第33届金鸡奖最佳故事片")
+    apply_review(session, row.id, "modify", "alice", {"candidate_name": "第33届中国电影金鸡奖最佳故事片奖"})
+    fresh = session.get(PreAssetTag, row.id)
+    assert fresh.candidate_name == "第33届中国电影金鸡奖最佳故事片奖"
+    assert fresh.review_status == "approved"
+    other = _seed_generalized_row(session, "另一个奖")
+    with pytest.raises(ValueError):
+        apply_review(session, other.id, "modify", "alice", {"candidate_dir_id": "dir_x"})
+
+
+def test_modify_generalized_value_conflict_raises(session):
+    """改后的实际值与同影片同挂载点同 tag_id 的另一行重复 → ConflictError。"""
+    _seed_generalized_define(session)
+    _seed_generalized_row(session, "第33届金鸡奖最佳导演")
+    row = _seed_generalized_row(session, "第33届金鸡奖最佳影片")
+    with pytest.raises(ConflictError, match="该资产已挂此标签"):
+        apply_review(session, row.id, "modify", "alice",
+                     {"candidate_name": "第33届金鸡奖最佳导演"})
+    fresh = session.get(PreAssetTag, row.id)
+    assert fresh.review_status == "pending"
+    assert fresh.candidate_name == "第33届金鸡奖最佳影片"
+
+
+def test_approve_generalized_without_value_raises(session):
+    """泛化值行缺实际值（persist 侧已兜底，审核侧防御）→ ValueError 且行保持 pending。"""
+    _seed_generalized_define(session)
+    row = _seed_generalized_row(session, "   ")
+    with pytest.raises(ValueError, match="泛化标签缺少实际值"):
+        apply_review(session, row.id, "approve", "alice", None)
+    assert session.get(PreAssetTag, row.id).review_status == "pending"
+
+
+def test_merge_into_generalized_tag_rejected(session):
+    _seed_generalized_define(session)
+    row = _seed_row(session)
+    with pytest.raises(ValueError, match="泛化标签不能作为并入目标"):
+        apply_review(session, row.id, "merge", "alice", {"merge_to_tag_id": "tag_award"})
+
+
+def test_refresh_mounted_tag_names_skips_generalized(session):
+    _seed_generalized_define(session)
+    session.add(AssetTag(asset_id="a1", target_type="content", target_id="a1", tag_id="tag_award",
+                         tag_name="第33届金鸡奖最佳影片"))
+    session.commit()
+    assert refresh_mounted_tag_names(session, "tag_award") == 0
+    # 跳过 = 不动挂载行：实际值不是定义名的冗余拷贝，刷新会把它抹掉
+    mount = session.query(AssetTag).one()
+    assert mount.tag_name == "第33届金鸡奖最佳影片"
