@@ -170,6 +170,7 @@ class OpenRunPolicyRequest(BaseModel, extra="forbid"):
     target_scopes: list[Literal["content", "scene", "character"]] | None = Field(
         default=None, min_length=1
     )
+    catalog_hits_consume_quota: bool | None = None
     min_confidence: float | None = None
 
 

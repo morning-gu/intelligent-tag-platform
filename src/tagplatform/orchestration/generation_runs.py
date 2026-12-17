@@ -101,6 +101,7 @@ class _OpenGenerationRunPolicy(BaseModel, extra="forbid"):
     )
     min_confidence: float = 0.7
     allow_new_tags: bool = True
+    catalog_hits_consume_quota: bool = True
     max_tags_per_dir: int = 0
     generation_batch: OpenGenerationBatch | None = None
     web_memes_enabled: bool | None = None

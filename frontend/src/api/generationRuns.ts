@@ -211,6 +211,7 @@ export interface GenerationPolicyPayload {
   dir_ids?: string[]
   target_scopes?: TagTargetScope[]
   allow_new_tags?: boolean
+  catalog_hits_consume_quota?: boolean
   max_tags_per_dir?: number
   search_provider?: string
 }

@@ -22,6 +22,7 @@ import {
   Radio,
   Select,
   Space,
+  Switch,
   Table,
   Tag,
   Typography,
@@ -502,6 +503,9 @@ export default function OpenEval() {
     if (targetScopes?.length && targetScopes.length < ALL_TAG_TARGET_SCOPES.length) {
       policy.target_scopes = targetScopes
     }
+    if (values.policy?.catalog_hits_consume_quota === false) {
+      policy.catalog_hits_consume_quota = false
+    }
     if (Object.keys(policy).length > 0) req.policy = policy
     const batch = openGenerationBatchOverride(values.generation_batch, batchConfig.defaults)
     if (batch) req.generation_batch = batch
@@ -910,6 +914,15 @@ export default function OpenEval() {
             <div className="ui-form-grid">
               <Form.Item name="concurrency" label="模型请求并发度" initialValue={4}>
                 <InputNumber aria-label="模型请求并发度" precision={0} min={1} style={{ width: '100%' }} />
+              </Form.Item>
+              <Form.Item
+                name={['policy', 'catalog_hits_consume_quota']}
+                label="命中库词占用配额"
+                initialValue={true}
+                getValueProps={(value: boolean | undefined) => ({ checked: value ?? true })}
+                tooltip="关闭后，命中的库内标签仍正常展示，但不占用每目录及总输出配额，避免挤压新词输出"
+              >
+                <Switch aria-label="命中库词占用配额" />
               </Form.Item>
             </div>
             <OpenGenerationBatchFields

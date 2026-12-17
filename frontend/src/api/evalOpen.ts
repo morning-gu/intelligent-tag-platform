@@ -42,7 +42,10 @@ export interface StartOpenRunRequest {
   movies: MovieSelection
   modalities?: OpenGenerationModality[]
   concurrency?: number
-  policy?: Pick<GenerationPolicyPayload, 'dir_ids' | 'target_scopes' | 'min_confidence'>
+  policy?: Pick<
+    GenerationPolicyPayload,
+    'dir_ids' | 'target_scopes' | 'catalog_hits_consume_quota' | 'min_confidence'
+  >
   generation_batch?: OpenGenerationBatch
   web_memes_enabled?: boolean
   web_memes_provider?: WebMemesProvider

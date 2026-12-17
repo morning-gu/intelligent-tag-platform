@@ -122,6 +122,7 @@ async def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, o
         generation_batch=asdict(batch),
         max_content_tags=_MAX_CONTENT_TAGS,
         max_content_tags_per_dir=spec.policy.max_tags_per_dir or _MAX_CONTENT_TAGS_PER_DIR,
+        catalog_hits_consume_quota=spec.policy.catalog_hits_consume_quota,
         target_scopes=list(spec.policy.target_scopes) if spec.policy.target_scopes is not None else ["content", "scene", "character"],
         min_content_cluster_size=_MIN_CONTENT_CLUSTER_SIZE,
         web_memes_enabled=spec.policy.web_memes_enabled is True,
