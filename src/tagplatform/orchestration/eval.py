@@ -43,6 +43,10 @@
 联网搜索评测（produce 统计型，无评审链路；读侧走
 settings.websearch_eval_output_root）：
 
+- `list_websearch_datasets`   联网评测可评数据集列表（只收联网格式真值
+                            movieId,dirName,tagName——与闭环列表同形
+                            不同源，互不可见）
+- `list_websearch_dataset_movies` 联网数据集 usable 影片清单（选片列表）
 - `create_websearch_run`    联网搜索评测起跑（404 → 400 → busy 409，
                            busy 含全形态合计 cap——detail 带活跃 run_id）
 - `list_websearch_runs`     联网搜索评测历史行（磁盘扫描 + 摘要五键，
@@ -57,7 +61,9 @@ settings.websearch_eval_output_root）：
 
 run_id 守卫（`_run_dir` / `_open_run_dir` / `_websearch_run_dir` 路径
 越界防拼接）、读侧容错（非原子写序窗口不 500）随逻辑下沉本层原样
-保留。联网搜索复用闭环的目录及 GT 数据集管理。
+保留。联网搜索的目录管理（dataset-root）复用闭环；数据集列表与影片
+清单走联网格式扫描（services.eval.dataset 的 scan_websearch_datasets
+口径，只收 movieId,dirName,tagName 真值）。
 """
 
 import hashlib
@@ -78,7 +84,12 @@ from tagplatform.services.eval.closed_ranking import (
     DEFAULT_THETA_R,
     DEFAULT_THETAS,
 )
-from tagplatform.services.eval.dataset import movie_entries, scan_datasets
+from tagplatform.services.eval.dataset import (
+    movie_entries,
+    scan_datasets,
+    scan_websearch_datasets,
+    websearch_movie_entries,
+)
 from tagplatform.services.eval.movie_breakdown import breakdown_movie, summarize_movies
 from tagplatform.services.eval.open_report import OPEN_REPORT_SCHEMA_VERSION
 from tagplatform.services.generation.open import OPEN_PIPELINE_VERSION
@@ -729,6 +740,27 @@ def list_dataset_movies(service, dataset_id: str) -> list[MovieRefOut]:
         raise HTTPException(
             status_code=404,
             detail=f"评测数据集不存在或不可解析：{dataset_id!r}")
+    return [MovieRefOut(**entry) for entry in entries]
+
+
+def list_websearch_datasets(service) -> list[DatasetInfoOut]:
+    """联网评测可评数据集列表（只收联网格式真值 `movieId,dirName,tagName`
+    的 gt 文件——闭环格式文件在扫描层判无效自动跳过，与闭环列表互不可见；
+    同形不同源，零库依赖）。"""
+    infos = scan_websearch_datasets(service.effective_root)
+    return [DatasetInfoOut(id=i.id, gt_path=i.gt_path, n_movies=i.n_movies,
+                           n_tags=i.n_tags, usable_movies=len(i.usable_movies))
+            for i in infos]
+
+
+def list_websearch_dataset_movies(service, dataset_id: str) -> list[MovieRefOut]:
+    """联网评测数据集的 usable 影片清单（选片列表用）；未知 dataset → 404。"""
+    try:
+        entries = websearch_movie_entries(service.effective_root, dataset_id)
+    except ValueError:  # 扫描后被删/被改坏的窄窗口 → 同 404 口径
+        raise HTTPException(
+            status_code=404,
+            detail=f"联网评测数据集不存在或不可解析：{dataset_id!r}")
     return [MovieRefOut(**entry) for entry in entries]
 
 
