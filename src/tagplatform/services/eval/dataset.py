@@ -313,11 +313,12 @@ def load_websearch_gt(path: str) -> dict[str, dict[str, list[str]]] | None:
     """读联网评测真值 CSV → {movieId: {dirName: [tagName, …]}}；畸形 → None
     （宁缺勿崩）。
 
-    首行不是三列 `movieId,dirName,tagName`、或任何数据行列数不对 → 整份
-    文件判无效（调用方跳过该文件）。手写差异（Review Focus）都容忍：
-    BOM（utf-8-sig 剥掉）、CRLF、空行（跳过）、重复行——同一（影片、
-    目录、标签）只保留一条。websearch gt 是百行级小文件，不进 (path,
-    mtime) 进程内缓存，每次现读。
+    首行不是三列 `movieId,dirName,tagName`、或任何数据行列数不对、或编码
+    不是合法 UTF-8（如 Windows Excel 导出的 GBK——解码抛 UnicodeDecodeError，
+    ValueError 子类）→ 整份文件判无效（调用方跳过该文件）。手写差异
+    （Review Focus）都容忍：BOM（utf-8-sig 剥掉）、CRLF、空行（跳过）、
+    重复行——同一（影片、目录、标签）只保留一条。websearch gt 是百行级
+    小文件，不进 (path, mtime) 进程内缓存，每次现读。
     """
     table: dict[str, dict[str, list[str]]] = {}
     try:
@@ -334,7 +335,7 @@ def load_websearch_gt(path: str) -> dict[str, dict[str, list[str]]] | None:
                 tags = table.setdefault(movie_id, {}).setdefault(dir_name, [])
                 if tag_name not in tags:
                     tags.append(tag_name)
-    except (OSError, csv.Error):
+    except (OSError, ValueError, csv.Error):  # ValueError 覆盖解码失败（同 _read_gt_table 口径）
         return None
     return table
 

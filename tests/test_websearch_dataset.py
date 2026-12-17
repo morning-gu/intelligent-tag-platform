@@ -32,6 +32,21 @@ def test_load_websearch_gt_rejects_closed_format(tmp_path):
     assert load_websearch_gt(str(closed)) is None
 
 
+def test_load_websearch_gt_returns_none_for_non_utf8_file(tmp_path):
+    # 非 UTF-8 编码（Windows Excel 导出的 GBK 款）→ None：宁缺勿崩，不炸列表
+    gbk_bytes = "movieId,dirName,tagName\ntt1,素材来源,小说改编\n".encode("gbk")
+    gbk = tmp_path / "gbk.csv"
+    gbk.write_bytes(gbk_bytes)
+    assert load_websearch_gt(str(gbk)) is None
+    # 同一份坏文件混在 gt/ 里：联网扫描只收合法那份，其余不受影响
+    gt = tmp_path / "gt"
+    gt.mkdir()
+    (gt / "gbk.csv").write_bytes(gbk_bytes)
+    (gt / "websearch.csv").write_text(
+        "movieId,dirName,tagName\ntt1,素材来源,小说改编\n", encoding="utf-8")
+    assert [i.id for i in scan_websearch_datasets(str(tmp_path))] == ["websearch"]
+
+
 def test_scan_websearch_datasets_skips_closed_files(tmp_path):
     # gt/ 下同时放闭环格式与新格式各一份，另有一个 data/tt1/content.json
     gt = tmp_path / "gt"
