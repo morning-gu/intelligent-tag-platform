@@ -224,9 +224,10 @@ class Settings(BaseSettings):
     # 每个场景取几张关键帧 / 全片最多几张（超出按场景轮转截断）
     mtg_frames_per_scene: int = 2
     mtg_max_frames: int = 24
-    # 一次候选生成请求中的场景数和目标目录数。
+    # 一次候选生成请求中的场景数、目标目录数和角色数（角色数仅作用于角色级生成）。
     mtg_scene_batch_size: OpenBatchSize = 1
     mtg_directory_batch_size: OpenBatchSize = 3
+    mtg_character_batch_size: OpenBatchSize = 1
     # 生产评分是开放生成的必经阶段。
     mtg_judge_model: str = "Qwen3.8-27B"
     mtg_judge_temperature: float = 0.0

@@ -18,6 +18,7 @@ from time import perf_counter
 from tagplatform.capabilities.llm.scheduling import check_cancelled, run_sync, scheduler
 from tagplatform.capabilities.llm.timing import async_stage, elapsed_ms, timing_audit
 from tagplatform.schemas import ContentJSON
+from tagplatform.schemas.generation import OpenGenerationBatch
 from tagplatform.services.content.dataset import DatasetReader
 from tagplatform.services.content.rendering import ALL_MODALITIES
 from tagplatform.services.generation.base import GenerationPolicy, GenerationSpec
@@ -257,7 +258,11 @@ class OpenEvalService:
 
     def _id(self, batch=None):
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-        suffix = f"-j{batch[0]}-k{batch[1]}" if batch else ""
+        if batch is None:
+            suffix = ""
+        else:
+            parsed = OpenGenerationBatch.from_value(batch, self.settings)
+            suffix = f"-j{parsed.scenes}-k{parsed.directories}"
         return f"run-{stamp}-{secrets.token_hex(4)}{suffix}"
 
     def _models(self):
@@ -314,10 +319,7 @@ class OpenEvalService:
                 raise EvalValidationError(f"相似影片参考池数据集不存在或缺少 data 子目录：{ref_root}")
             if not any(p.is_file() for p in (ref_path / "gt").glob("*.csv")):
                 raise EvalValidationError(f"相似影片参考池缺少 gt/*.csv 标签相关性文件：{ref_root}")
-        sizes = generation_batch or (
-            self.settings.mtg_scene_batch_size,
-            self.settings.mtg_directory_batch_size,
-        )
+        batch = OpenGenerationBatch.from_value(generation_batch, self.settings)
         rid = self._id(generation_batch)
         refs = {
             tt: [asdict(f) for f in fs] for tt, fs in (film_references or {}).items() if tt in ids
@@ -339,7 +341,7 @@ class OpenEvalService:
                 xlsx_md5=library_xlsx_md5,
             ),
             policy={k: v for k, v in asdict(policy).items() if k != "generation_batch"},
-            generation_batch=dict(scenes=sizes[0], directories=sizes[1]),
+            generation_batch=asdict(batch),
             detailed_audit=self.settings.open_eval_detailed_audit,
             llm_max_inflight=self.settings.llm_max_inflight,
             film_references_enabled=ref_enabled,
@@ -494,11 +496,13 @@ class OpenEvalService:
     async def _run_movie(self, tt, meta, library, path, publish, reference_pool=None):
         started = perf_counter()
         reader = DatasetReader(meta["dataset_root"])
+        batch = OpenGenerationBatch.from_value(meta.get("generation_batch"), self.settings)
         config = self.settings.model_copy(
             update=dict(
                 mtg_modalities=",".join(meta["modalities"]),
-                mtg_scene_batch_size=meta["generation_batch"]["scenes"],
-                mtg_directory_batch_size=meta["generation_batch"]["directories"],
+                mtg_scene_batch_size=batch.scenes,
+                mtg_directory_batch_size=batch.directories,
+                mtg_character_batch_size=batch.characters,
             )
         )
         attempts = []

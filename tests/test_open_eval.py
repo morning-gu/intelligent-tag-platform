@@ -554,3 +554,9 @@ def test_open_eval_character_report_and_rereview(tmp_path, content_fixture):
     # 重评快照正常工作
     child = service.rereview(rid)
     assert child["reviewed"] == 1 and child["review_failed"] == 0
+
+    # 旧快照缺少 characters 字段时，从配置补默认值，不报错
+    from tagplatform.schemas.generation import OpenGenerationBatch
+
+    assert OpenGenerationBatch.from_value({"scenes": 2, "directories": 3}, cfg) == OpenGenerationBatch(2, 3, 1)
+    assert OpenGenerationBatch.from_value((2, 3), cfg) == OpenGenerationBatch(2, 3, 1)
