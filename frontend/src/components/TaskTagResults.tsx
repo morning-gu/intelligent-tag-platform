@@ -43,12 +43,43 @@ interface ResultRow {
   reasonText: string | null
   score: number | null
   sources: CandidateSource[]
+  targetName: string | null
 }
 
 function resolveOpenAuditExtras(result: GenerationRunResult, audit?: OpenMovieAudit) {
   const candidate = audit?.candidates?.find(item => item.candidate_id === result.candidate_id)
-  return { dirPath: result.candidate_sources?.includes('web_derived') ? '热梗' : candidate?.dir_path,
-    reason: candidate?.reason }
+  let targetName: string | null = result.target_name ?? null
+  if (!targetName && result.target_type === 'character' && result.target_id && audit) {
+    const accepted = audit.accepted?.find(
+      (item) =>
+        (result.candidate_id && item.candidate_id === result.candidate_id) ||
+        (item.target_type === 'character' && item.target_id === result.target_id && item.target_name),
+    )
+    if (accepted?.target_name) {
+      targetName = accepted.target_name
+    } else {
+      for (const req of audit.character?.requests ?? []) {
+        const hit = req.characters?.find((c) => c.character_id === result.target_id)
+        if (hit?.name) {
+          targetName = hit.name
+          break
+        }
+      }
+    }
+  }
+  return {
+    dirPath: result.candidate_sources?.includes('web_derived') ? '热梗' : candidate?.dir_path,
+    reason: candidate?.reason,
+    targetName,
+  }
+}
+
+function formatCharacterLabel(targetId?: string | null, targetName?: string | null): string {
+  const name = targetName?.trim()
+  const id = targetId?.trim()
+  if (name && id) return `角色级 · ${name}（${id}）`
+  if (id) return `角色级 · ${id}`
+  return '角色级'
 }
 
 export default function TaskTagResults({
@@ -86,6 +117,7 @@ export default function TaskTagResults({
       reasonText,
       score: isOpen ? computeOpenNovelty(result.relevance_score) : result.relevance_score ?? null,
       sources: result.candidate_sources ?? [],
+      targetName: extras.targetName,
     }
   }).sort((a, b) => (b.score ?? -Infinity) - (a.score ?? -Infinity))
 
@@ -100,18 +132,23 @@ export default function TaskTagResults({
         {
           title: '粒度',
           key: 'target',
-          render: (_, { result }) => (
-            <Space size={4} wrap>
-              <Tag color={result.target_type === 'content' ? 'default' : 'cyan'} style={{ marginInlineEnd: 0 }}>
-                {TARGET_TYPE_LABELS[result.target_type] ?? result.target_type}
+          render: (_, { result, targetName }) =>
+            result.target_type === 'character' ? (
+              <Tag color="magenta" style={{ marginInlineEnd: 0 }}>
+                {formatCharacterLabel(result.target_id, targetName)}
               </Tag>
-              {result.target_type === 'scene' && result.target_id && (
-                <Text type="secondary" className="ui-mono" style={{ fontSize: 12 }}>
-                  {result.target_id}
-                </Text>
-              )}
-            </Space>
-          ),
+            ) : (
+              <Space size={4} wrap>
+                <Tag color={result.target_type === 'content' ? 'default' : 'cyan'} style={{ marginInlineEnd: 0 }}>
+                  {TARGET_TYPE_LABELS[result.target_type] ?? result.target_type}
+                </Tag>
+                {result.target_type === 'scene' && result.target_id && (
+                  <Text type="secondary" className="ui-mono" style={{ fontSize: 12 }}>
+                    {result.target_id}
+                  </Text>
+                )}
+              </Space>
+            ),
         },
         ...(isOpen ? [{
           title: '来源',
@@ -249,9 +286,11 @@ export default function TaskTagResults({
                         key: 'target',
                         label: '粒度',
                         children:
-                          selected.result.target_type === 'scene' && selected.result.target_id
-                            ? `${TARGET_TYPE_LABELS[selected.result.target_type] ?? selected.result.target_type}（${selected.result.target_id}）`
-                            : (TARGET_TYPE_LABELS[selected.result.target_type] ?? selected.result.target_type),
+                          selected.result.target_type === 'character'
+                            ? formatCharacterLabel(selected.result.target_id, selected.targetName)
+                            : selected.result.target_type === 'scene' && selected.result.target_id
+                              ? `${TARGET_TYPE_LABELS[selected.result.target_type] ?? selected.result.target_type}（${selected.result.target_id}）`
+                              : (TARGET_TYPE_LABELS[selected.result.target_type] ?? selected.result.target_type),
                       },
                       ...(isOpen && selected.sources.length > 0
                         ? [

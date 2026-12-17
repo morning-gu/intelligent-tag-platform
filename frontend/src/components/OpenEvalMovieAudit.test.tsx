@@ -224,3 +224,93 @@ it('聚类后区分待评分代表和未送评成员，样本数可以大于去�
   expect(screen.getByText('太空失重')).toBeInTheDocument()
   expect(screen.getByText('待评分')).toBeInTheDocument()
 })
+
+it('展示角色生成审计、角色来源和角色目标名称（缺失姓名回退 ID）', () => {
+  render(
+    <OpenGenerationAudit
+      audit={{
+        version: 'open-v1-rewrite',
+        asset_id: 'tt_char',
+        timing: { stages_ms: { character: 640 }, model_calls: [] },
+        params: {
+          cluster_before_judge: true,
+          modalities: ['script'],
+          generation_batch: { scenes: 1, directories: 3, characters: 2 },
+          web_memes_enabled: false,
+          web_derived_budget: 5,
+          web_generic_budget: 5,
+        },
+        stage1: {},
+        stage2: {},
+        character: {
+          eligible_characters: 2,
+          sent_characters: 2,
+          items: 2,
+          requests: [
+            {
+              batch: 1,
+              characters: [{ index: 1, character_id: 'C01', name: '林舟' }],
+              scenes: ['S01', 'S02'],
+              directories: ['人物/性格特征'],
+              items: 2,
+            },
+          ],
+        },
+        web_search: {},
+        candidates: [
+          {
+            candidate_id: 'character-1-0',
+            tag: '重信守诺',
+            desc: '兑现承诺',
+            dir_path: '人物/性格特征',
+            scenes: ['S01', 'S02'],
+            reason: '两场履约',
+            source: 'character',
+            level: 'character',
+          },
+          {
+            candidate_id: 'character-1-1',
+            tag: '细致严谨',
+            desc: '反复核实',
+            dir_path: '人物/性格特征',
+            scenes: ['S01', 'S02'],
+            reason: '两次核单',
+            source: 'character',
+            level: 'character',
+          },
+        ],
+        judge: {},
+        accepted: [
+          {
+            candidate_id: 'character-1-0',
+            candidate: '重信守诺',
+            tag: '重信守诺',
+            target_type: 'character',
+            target_id: 'C01',
+            target_name: '林舟',
+            evidence: ['S01', 'S02'],
+            candidate_sources: ['character'],
+          },
+          {
+            candidate_id: 'character-1-1',
+            candidate: '细致严谨',
+            tag: '细致严谨',
+            target_type: 'character',
+            target_id: 'C02',
+            evidence: ['S01', 'S02'],
+            candidate_sources: ['character'],
+          },
+        ],
+        dropped: [],
+        clustering: {},
+        semantic_dedup: {},
+        library: {},
+        directory_paths: {},
+      }}
+    />,
+  )
+  expect(screen.getByText('合格 2 人 · 送模 2 人 · 2 条')).toBeInTheDocument()
+  expect(screen.getByText(/重信守诺 · 角色级 · 林舟（C01）/)).toBeInTheDocument()
+  expect(screen.getByText(/细致严谨 · 角色级 · C02/)).toBeInTheDocument()
+  expect(screen.getAllByText('角色生成').length).toBeGreaterThanOrEqual(2)
+})

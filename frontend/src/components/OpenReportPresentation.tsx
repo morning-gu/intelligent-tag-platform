@@ -176,6 +176,17 @@ export function OpenJudgeSection({
               .join(' / ') || NA}
           </Typography.Text>
         </div>
+        {judge.character && (
+          <div className="ui-subpanel" style={{ padding: '10px 14px' }}>
+            <Typography.Text style={{ fontSize: 13 }} className="ui-num">
+              {`角色统计：合格 ${judge.character.eligible_characters} 人 · 最终覆盖 ${judge.character.covered_characters} 人 · 角色评分通过 ${judge.character.judge_passed}/${judge.character.judge_input}（${
+                judge.character.judge_pass_rate == null
+                  ? NA
+                  : `${(judge.character.judge_pass_rate * 100).toFixed(1)}%`
+              }）`}
+            </Typography.Text>
+          </div>
+        )}
         <OpenScoreDistribution rows={judgeScoreRows} />
         <OpenDropReasons
           reasons={Object.entries(judge.dropped).map(([reason, count]) => ({ reason, count }))}

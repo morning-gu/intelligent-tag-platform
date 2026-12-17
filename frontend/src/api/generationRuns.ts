@@ -185,6 +185,7 @@ export interface GenerationRunResult {
   dir_path?: string | null
   target_type: string
   target_id: string | null
+  target_name?: string | null
   alias_name: string | null
   generation_reason: string | null
   evidence_scores: Record<string, number> | null
