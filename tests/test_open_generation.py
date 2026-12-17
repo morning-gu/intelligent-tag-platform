@@ -45,6 +45,8 @@ def test_batches(scenes, dirs, content_fixture):
     library = TagLibrary(catalog, [TagDef(d.dir_name, d.dir_id, "词") for d in catalog])
     all_targets = target_directories(library, [])
     assert len(all_targets) == 3
+    assert [d.dir_id for d in target_directories(library, [], ["character"])] == ["secret丙"]
+    assert [d.dir_id for d in target_directories(library, ["secret甲", "secret丙"], ["content"])] == ["secret甲"]
     targets = [d for d in all_targets if d.scope == "content"]
     assert len(targets) == 2
     ref = FilmReference(

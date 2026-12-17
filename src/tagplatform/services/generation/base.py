@@ -54,6 +54,7 @@ class GenerationPolicy:
     max_tags: int = 10
     min_confidence: float = 0.7
     dir_ids: list[str] = field(default_factory=list)
+    target_scopes: list[str] | None = None
     allow_new_tags: bool = True
     max_tags_per_dir: int = 0
     search_provider: str = "bocha"

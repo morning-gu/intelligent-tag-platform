@@ -13,8 +13,8 @@ from .keyframes import scene_parts
 from .types import DirectoryItem
 
 
-def target_directories(library, ids):
-    entries = library.open_generation_dirs(ids) if library else ()
+def target_directories(library, ids, scopes=None):
+    entries = library.open_generation_dirs(ids, scopes=scopes) if library else ()
     return sorted(
         (
             DirectoryItem(

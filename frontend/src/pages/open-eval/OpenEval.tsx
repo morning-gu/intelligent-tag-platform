@@ -31,6 +31,10 @@ import type { TableProps } from 'antd'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError } from '../../api/client'
 import type { MovieRef, MovieSelection } from '../../api/eval'
+import {
+  ALL_TAG_TARGET_SCOPES,
+  TAG_TARGET_SCOPE_OPTIONS,
+} from '../../api/generationRuns'
 import type { OpenGenerationModality } from '../../api/openGenerationBatch'
 import { formatTime } from '../../api/time'
 import OpenEvalReportView from '../../components/OpenEvalReport'
@@ -492,7 +496,13 @@ export default function OpenEval() {
       req.concurrency = values.concurrency
     }
     const dirIds = values.policy?.dir_ids
-    if (dirIds?.length) req.policy = { dir_ids: dirIds }
+    const targetScopes = values.policy?.target_scopes
+    const policy: NonNullable<StartOpenRunRequest['policy']> = {}
+    if (dirIds?.length) policy.dir_ids = dirIds
+    if (targetScopes?.length && targetScopes.length < ALL_TAG_TARGET_SCOPES.length) {
+      policy.target_scopes = targetScopes
+    }
+    if (Object.keys(policy).length > 0) req.policy = policy
     const batch = openGenerationBatchOverride(values.generation_batch, batchConfig.defaults)
     if (batch) req.generation_batch = batch
     if (values.web_memes_enabled != null) req.web_memes_enabled = values.web_memes_enabled
@@ -888,6 +898,14 @@ export default function OpenEval() {
                 onOpenChange={setDirectoryPickerOpen}
                 placeholder="默认全库，选择目录时包含其子目录"
               />
+            </Form.Item>
+            <Form.Item
+              name={['policy', 'target_scopes']}
+              label="标签级别"
+              initialValue={ALL_TAG_TARGET_SCOPES}
+              rules={[{ type: 'array', required: true, min: 1, message: '请至少选择一种标签级别' }]}
+            >
+              <Checkbox.Group options={TAG_TARGET_SCOPE_OPTIONS} />
             </Form.Item>
             <div className="ui-form-grid">
               <Form.Item name="concurrency" label="模型请求并发度" initialValue={4}>

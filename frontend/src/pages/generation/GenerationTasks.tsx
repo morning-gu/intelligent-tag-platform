@@ -6,6 +6,7 @@
 import {
   Alert,
   Button,
+  Checkbox,
   Empty,
   Form,
   Input,
@@ -28,6 +29,8 @@ import { useCallback, useEffect, useState } from 'react'
 import { listAssets, type DatasetAsset } from '../../api/dataset'
 import { fetchTagDirectoryOptions } from '../../api/directoryOptions'
 import {
+  ALL_TAG_TARGET_SCOPES,
+  TAG_TARGET_SCOPE_OPTIONS,
   cancelGenerationRun,
   deleteGenerationRun,
   getRun,
@@ -39,6 +42,7 @@ import {
   type GenerationRunDetail,
   type GenerationRunMeta,
   type GenerationRunResult,
+  type TagTargetScope,
 } from '../../api/generationRuns'
 import { formatDuration, formatTime } from '../../api/time'
 import OpenRequestProgress from '../../components/OpenRequestProgress'
@@ -76,6 +80,7 @@ interface CreateFormValues {
   asset_id: string
   mode: string
   dir_ids?: string[]
+  target_scopes?: TagTargetScope[]
   max_tags?: number
   min_confidence?: number
   search_provider?: string
@@ -371,6 +376,13 @@ export default function GenerationTasks() {
       if (values.mode === 'closed' && values.max_tags !== undefined) policy.max_tags = values.max_tags
       if (values.min_confidence !== undefined) policy.min_confidence = values.min_confidence
       if (values.dir_ids?.length) policy.dir_ids = values.dir_ids
+      if (
+        values.mode === 'open' &&
+        values.target_scopes?.length &&
+        values.target_scopes.length < ALL_TAG_TARGET_SCOPES.length
+      ) {
+        policy.target_scopes = values.target_scopes
+      }
     }
     const payload: GenerationRunCreatePayload = {
       assets: [values.asset_id],
@@ -686,6 +698,16 @@ export default function GenerationTasks() {
                   placeholder="默认全库，选择目录时包含其子目录"
                 />
               </Form.Item>
+              {createMode === 'open' && (
+                <Form.Item
+                  name="target_scopes"
+                  label="标签级别"
+                  initialValue={ALL_TAG_TARGET_SCOPES}
+                  rules={[{ type: 'array', required: true, min: 1, message: '请至少选择一种标签级别' }]}
+                >
+                  <Checkbox.Group options={TAG_TARGET_SCOPE_OPTIONS} />
+                </Form.Item>
+              )}
               <div className="ui-form-grid">
                 {createMode === 'open' && (
                   <Form.Item
