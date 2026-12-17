@@ -52,9 +52,8 @@ def render_target_characters(
     characters: Sequence[CharacterProfile], *, include_description: bool = True
 ) -> str:
     lines = ["## 目标角色"]
-    for index, char in enumerate(characters, 1):
-        lines.append(f"- 角色编号：{index}")
-        lines.append(f"  - 姓名：{char.name}")
+    for char in characters:
+        lines.append(f"- 姓名：{char.name}")
         if include_description and char.description:
             lines.append(f"  - 描述：{char.description}")
     return "\n".join(lines)
@@ -121,8 +120,8 @@ def _filter_frame_parts(parts, allowed):
 class CharacterMaterial:
     material: "FilmMaterial"
     characters: tuple[CharacterProfile, ...]
-    index_by_id: dict[str, int]
-    id_by_index: dict[int, str]
+    name_by_id: dict[str, str]
+    id_by_name: dict[str, str]
     scene_ids: tuple[str, ...]
 
 
@@ -208,8 +207,12 @@ class FilmMaterial:
         batch_chars = tuple(
             sorted((index.by_id[cid] for cid in requested), key=lambda c: c.order)
         )
-        index_by_id = {c.character_id: idx for idx, c in enumerate(batch_chars, 1)}
-        id_by_index = {idx: c.character_id for idx, c in enumerate(batch_chars, 1)}
+        name_by_id = {c.character_id: c.name for c in batch_chars}
+        id_by_name: dict[str, str] = {}
+        for c in batch_chars:
+            if c.name in id_by_name:
+                raise ValueError(f"本批目标角色存在重名：{c.name}")
+            id_by_name[c.name] = c.character_id
         union_ids = index.union_scene_ids([c.character_id for c in batch_chars])
         allowed = frozenset(union_ids)
         selected = tuple((sid, text) for sid, text in self.scene_texts if sid in allowed)
@@ -235,8 +238,8 @@ class FilmMaterial:
         return CharacterMaterial(
             material=sub_material,
             characters=batch_chars,
-            index_by_id=index_by_id,
-            id_by_index=id_by_index,
+            name_by_id=name_by_id,
+            id_by_name=id_by_name,
             scene_ids=tuple(sid for sid, _ in selected),
         )
 

@@ -205,17 +205,17 @@ def _open_generation(text, film):
 
 def _open_character_generation(text):
     ids = re.findall(r"^- 场景：([^\s（]+)", text, re.M)
-    char_nums = [int(n) for n in re.findall(r"^- 角色编号：(\d+)$", text, re.M)]
+    char_names = re.findall(r"^- 姓名：(.+)$", text, re.M)
     dir_section = text.split("## 目标目录", 1)[1] if "## 目标目录" in text else ""
     dirs = re.findall(r"^- (.+)$", dir_section, re.M)
-    if not char_nums or not dirs or len(ids) < 2:
+    if not char_names or not dirs or len(ids) < 2:
         return {"tags": []}
     rows = []
-    for num in char_nums:
+    for name in char_names:
         for path in dirs:
             rows.append(
                 dict(
-                    character=num,
+                    character=name,
                     tag="重信守诺",
                     desc="在多场情境中坚持兑现承诺的人物特质",
                     dir=path,

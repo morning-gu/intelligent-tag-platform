@@ -87,9 +87,9 @@ def build_open_scene_scoring_messages(material_text, items, *, frame_parts=None,
     )
 
 
-def _character_label(index: int, char_index: int, item: ScoringItem):
+def _character_label(index: int, char_name: str, item: ScoringItem):
     yield f"- 候选编号：{index}"
-    yield f"  - 对应角色编号：{char_index}"
+    yield f"  - 目标角色：{char_name}"
     for key, value in zip(
         ("标签", "通用释义", "目录路径", "目录定义"),
         (item.tag, item.desc, item.dir_path, item.dir_description),
@@ -100,10 +100,10 @@ def _character_label(index: int, char_index: int, item: ScoringItem):
 
 
 def build_open_character_scoring_messages(
-    material_text, items, char_index_by_id, *, frame_parts=None, retry=False
+    material_text, items, char_name_by_id, *, frame_parts=None, retry=False
 ):
     blocks = [
-        "\n".join(_character_label(index, char_index_by_id[item.target.id], item))
+        "\n".join(_character_label(index, char_name_by_id[item.target.id], item))
         for index, item in enumerate(items, 1)
     ]
     block = "\n".join(["## 待评估标签", *blocks])

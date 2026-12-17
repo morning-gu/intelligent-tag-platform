@@ -150,14 +150,14 @@ async def score(
             char_mat = material.for_characters([item.target.id for item in batch.items])
             batch_material = char_mat.material
             record["characters"] = [
-                dict(index=idx, character_id=c.character_id, name=c.name)
-                for idx, c in enumerate(char_mat.characters, 1)
+                dict(character_id=c.character_id, name=c.name)
+                for c in char_mat.characters
             ]
             record["visible_scenes"] = [sid for sid in char_mat.scene_ids if sid in batch_material.known_ids]
             request = build_open_character_scoring_messages(
                 batch_material.text,
                 batch.items,
-                char_mat.index_by_id,
+                char_mat.name_by_id,
                 frame_parts=batch_material.parts,
                 retry=retry,
             )

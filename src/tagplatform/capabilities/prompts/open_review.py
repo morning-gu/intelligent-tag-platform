@@ -163,8 +163,8 @@ OPEN_CHARACTER_SCORING_PROMPT = f"""## 开放标签角色级评分
 你是影视标签评估员。请根据提供的影片背景、目标角色与出场场景材料，逐项判断「待评估标签」中的每条角色级标签是否准确刻画对应角色，依据提供的场景材料独立评分并引用证据，在结果中原样返回每条标签的整数候选编号（id）。
 
 输入字段说明：
-- 候选编号：本批待评估标签的临时整数编号，结果中按该编号（id）回填；id 始终指候选编号而非角色编号。
-- 对应角色编号：对应「目标角色」中的临时角色编号，仅用于定位所评价的人物。
+- 候选编号：本批待评估标签的临时整数编号，结果中按该编号（id）回填。
+- 目标角色：对应「目标角色」中的角色姓名，用于定位所评价的人物。
 - 标签：标签名称。
 - 通用释义：标签本身的词典式解释。
 - 目录路径与目录定义：本条标签所属的评估目录路径与定义。
@@ -187,7 +187,7 @@ OPEN_CHARACTER_SCORING_PROMPT = f"""## 开放标签角色级评分
 {_shared_semantics_and_value_rubric}
 
 ## 单标签评分输出字段
-- id：原样返回待评估标签的整数候选编号（不是角色编号）。
+- id：原样返回待评估标签的整数候选编号。
 - relevance 和 semantics：分别返回 {{"reason": "具体理由", "score": 1–5 整数或 null}}。
 - value_scores：presentation、search、recommendation 三个方向分别返回 {{"reason": "该方向的具体理由", "score": 1–5 整数}}。
 - evidence_scene_ids：列出在本次提供材料中支撑该角色标签的完整场景 ID（至少两个不同场景才充分，证据不足时如实列出或返回空数组）。相关性理由中也请写明实际引用的场景 ID。
@@ -211,4 +211,4 @@ OPEN_CHARACTER_SCORING_PROMPT = f"""## 开放标签角色级评分
   ]
 }}"""
 
-OPEN_CHARACTER_SCORING_RETRY_HINT = "上一响应缺少可用评审结果或存在格式错误。请严格按系统协议在 reviews 中为每条待评估标签返回原样整数候选编号 id（不是角色编号）、relevance、semantics、value_scores（presentation/search/recommendation 均为 1–5 整数）及各自理由、evidence_scene_ids 和 confidence，只输出一个 JSON 对象。"
+OPEN_CHARACTER_SCORING_RETRY_HINT = "上一响应缺少可用评审结果或存在格式错误。请严格按系统协议在 reviews 中为每条待评估标签返回原样整数候选编号 id、relevance、semantics、value_scores（presentation/search/recommendation 均为 1–5 整数）及各自理由、evidence_scene_ids 和 confidence，只输出一个 JSON 对象。"

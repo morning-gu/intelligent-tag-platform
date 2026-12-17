@@ -583,7 +583,7 @@ def test_character_scoring_batch_boundaries_and_cross_character_mixing(
         def complete(self, messages, run_id):
             body = messages[-1]["content"]
             entries = re.findall(
-                r"^- 候选编号：(\d+)\n  - 对应角色编号：(\d+)\n  - 标签：(.+)$", body, re.M
+                r"^- 候选编号：(\d+)\n  - 目标角色：(.+)\n  - 标签：(.+)$", body, re.M
             )
             scenes = re.findall(r"^- 场景：([^\s（]+)", body, re.M)
             seen_batches.append((int(run_id.split(":")[2]), len(entries), scenes, entries))
@@ -644,8 +644,8 @@ def test_character_scoring_evidence_rules_and_subbatch_recovery(content_fixture,
             content = messages[-1]["content"]
             body = "\n".join(p["text"] for p in content if p["type"] == "text") if isinstance(content, list) else content
             assert "机密理由" not in body and "丁路人" not in body and "S04" not in body
-            chars = re.findall(r"^- 角色编号：(\d+)\n  - 姓名：(.+)$", body, re.M)
-            entries = re.findall(r"^- 候选编号：(\d+)\n  - 对应角色编号：(\d+)", body, re.M)
+            chars = re.findall(r"^- 姓名：(.+)$", body, re.M)
+            entries = re.findall(r"^- 候选编号：(\d+)\n  - 目标角色：(.+)$", body, re.M)
             scenes = re.findall(r"^- 场景：([^\s（]+)", body, re.M)
             frame_sids = re.findall(r"〔关键帧〕(\S+) 第 ", body)
             calls.append((run_id, chars, entries, scenes, frame_sids, OPEN_CHARACTER_SCORING_RETRY_HINT in body))
@@ -671,13 +671,13 @@ def test_character_scoring_evidence_rules_and_subbatch_recovery(content_fixture,
     assert "单一场景" in OPEN_CHARACTER_SCORING_PROMPT
     assert len(calls) == 2
     first, retry = calls
-    assert first[1] == [("1", "甲"), ("2", "乙")]
+    assert first[1] == ["甲", "乙"]
     assert first[3] == ["S01", "S02", "S03"] and first[4] == ["S01", "S02", "S03"]
     assert first[5] is False
-    # 补评只带未判项 a_retry，重新编号角色 1 与候选 1，材料和关键帧收缩到甲自己的 S01
+    # 补评只带未判项 a_retry，目标角色直接写角色名，材料和关键帧收缩到甲自己的 S01
     assert retry[0] == "r:judge:1.retry"
-    assert retry[1] == [("1", "甲")]
-    assert retry[2] == [("1", "1")]
+    assert retry[1] == ["甲"]
+    assert retry[2] == [("1", "甲")]
     assert retry[3] == ["S01"] and retry[4] == ["S01"]
     assert retry[5] is True
 

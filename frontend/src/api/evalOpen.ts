@@ -382,14 +382,14 @@ export interface CharacterGenerationAudit {
   skip_reasons?: Record<string, number>
   skipped_characters?: { character_id: string; name: string; reason: string; scene_count?: number }[]
   skipped_batches?: {
-    characters: { index: number; character_id: string; name: string }[]
+    characters: { index?: number; character_id: string; name: string }[]
     scenes: string[]
     reason: string
   }[]
   items?: number
   requests?: {
     batch: number
-    characters?: { index: number; character_id: string; name: string }[]
+    characters?: { index?: number; character_id: string; name: string }[]
     scenes?: string[]
     directories?: string[]
     items?: number
