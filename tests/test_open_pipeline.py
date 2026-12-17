@@ -204,7 +204,7 @@ def test_stage2_sees_all_merged_tags_but_judge_never_backfills(tmp_path, content
                 assert "、second）" in context
                 assert ("人物冲突（来源场景：" in context) == (not small)
                 response.content = '{"tags":[]}'
-            elif ":judge:" in run_id:
+            elif ":judge:" in run_id and ":q:" not in run_id:
                 data = json.loads(response.content)
                 calls.extend(r["tag"] for r in data["reviews"])
                 for review in data["reviews"]:
@@ -263,11 +263,11 @@ def test_judge_mount_and_blind_review(tmp_path, content_fixture, monkeypatch):
                 for word in ("secret", "生成侧提示", "web_derived", "stage1")
             )
             response = super().complete(messages, run_id)
-            payload = json.loads(response.content)
-            for r in payload["reviews"]:
-                r["evidence_scene_ids"] = []
-                r["relevance"]["reason"] = scene_id
-            response.content = json.dumps(payload)
+            if ":q:" not in run_id:
+                payload = json.loads(response.content)
+                for r in payload["reviews"]:
+                    r["relevance"]["reason"] = scene_id
+                response.content = json.dumps(payload)
             return response
 
     rows = [

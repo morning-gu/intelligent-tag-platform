@@ -97,8 +97,11 @@ def test_snapshot_and_rereview(tmp_path, content_fixture, monkeypatch):
         time.sleep(0.05)
     assert service.get(child_id).status == "succeeded"
     trace = load(root / child_id / "review" / f"{name}.json")
-    assert [r["reason"] for r in trace["batches"]] == ["initial", "missing"]
-    assert trace["batches"][0]["targets"] == trace["batches"][1]["targets"]
+    q_batches = [r for r in trace["batches"] if r["step"] == "quality"]
+    r_batches = [r for r in trace["batches"] if r["step"] == "relevance"]
+    assert [r["reason"] for r in q_batches] == ["initial", "missing"]
+    assert q_batches[0]["targets"] == q_batches[1]["targets"]
+    assert [r["reason"] for r in r_batches] == ["initial"]
 
     entered.clear()
     release.clear()
@@ -339,7 +342,10 @@ def test_open_eval_scene_and_mixed_review_isolation_and_multi_scene_mounts(tmp_p
             body = messages[-1]["content"]
             if ":review:" in run_id:
                 scenes = re.findall(r"^- 场景：([^\s（]+)", body, re.M)
-                if system.startswith("## 开放标签场景级评分"):
+                if system.startswith("## 开放标签纯文本质量评分"):
+                    assert not scenes
+                    review_calls.append(("quality", run_id, [], scenes))
+                elif system.startswith("## 开放标签场景级评分"):
                     entries = re.findall(
                         r"^- 候选编号：(\d+)\n  - 标签：(.+)\n  - 对应场景：(\S+)", body, re.M
                     )
@@ -390,16 +396,27 @@ def test_open_eval_scene_and_mixed_review_isolation_and_multi_scene_mounts(tmp_p
 
     class WrongSceneReviewClient:
         def complete(self, messages, run_id):
+            system = messages[0]["content"]
             body = messages[-1]["content"]
+            if system.startswith("## 开放标签纯文本质量评分"):
+                nums = re.findall(r"^- 候选编号：(\d+)$", body, re.M)
+                rows = [
+                    dict(
+                        id=int(bid),
+                        semantics=dict(score=5, reason="匹配"),
+                        presentation=dict(score=4, reason="有效"),
+                        search=dict(score=4, reason="有效"),
+                        recommendation=dict(score=4, reason="有效"),
+                        confidence=0.9,
+                    )
+                    for bid in nums
+                ]
+                return LLMResponse(json.dumps({"reviews": rows}), {}, {}, True)
             entries = re.findall(r"^- 候选编号：(\d+)\n  - 标签：(.+)\n  - 对应场景：(\S+)", body, re.M)
             rows = [
                 dict(
                     id=int(bid),
                     relevance=dict(score=5, reason="仅在s2中出现"),
-                    semantics=dict(score=5, reason="匹配"),
-                    presentation=dict(score=4, reason="有效"),
-                    search=dict(score=4, reason="有效"),
-                    recommendation=dict(score=4, reason="有效"),
                     confidence=0.9,
                 )
                 for bid, _, _ in entries

@@ -6,6 +6,8 @@ from typing import TypeVar
 from tagplatform.capabilities.prompts.open_review import (
     OPEN_CHARACTER_SCORING_PROMPT,
     OPEN_CHARACTER_SCORING_RETRY_HINT,
+    OPEN_QUALITY_SCORING_PROMPT,
+    OPEN_QUALITY_SCORING_RETRY_HINT,
     OPEN_SCENE_SCORING_PROMPT,
     OPEN_SCENE_SCORING_RETRY_HINT,
     OPEN_SCORING_PROMPT,
@@ -40,11 +42,30 @@ def batch_by_unique_tag(
     return [list(part.values()) for part in partitions]
 
 
+def _quality_label(index: int, item: ScoringItem):
+    yield f"- 候选编号：{index}"
+    for key, value in zip(
+        ("标签", "通用释义", "目录路径", "目录定义"),
+        (item.tag, item.desc, item.dir_path, item.dir_description),
+        strict=True,
+    ):
+        if value and value.strip():
+            yield f"  - {key}：{value.strip()}"
+
+
+def build_open_quality_scoring_messages(items, *, retry=False):
+    blocks = ["\n".join(_quality_label(index, item)) for index, item in enumerate(items, 1)]
+    block = "\n".join(["## 待评估标签", *blocks])
+    if retry:
+        block += "\n\n" + OPEN_QUALITY_SCORING_RETRY_HINT
+    return messages(OPEN_QUALITY_SCORING_PROMPT, block)
+
+
 def _label(item: ScoringItem):
     yield f"- 标签：{item.tag}"
     for key, value in zip(
-        ("通用释义", "取证层级", "目录路径", "目录定义"),
-        (item.desc, item.level, item.dir_path, item.dir_description),
+        ("通用释义", "取证层级"),
+        (item.desc, item.level),
         strict=True,
     ):
         if value and value.strip():
@@ -54,8 +75,8 @@ def _label(item: ScoringItem):
 def _scene_label(index: int, item: ScoringItem):
     yield f"- 候选编号：{index}"
     for key, value in zip(
-        ("标签", "对应场景", "通用释义", "目录路径", "目录定义"),
-        (item.tag, item.target.id, item.desc, item.dir_path, item.dir_description),
+        ("标签", "对应场景", "通用释义"),
+        (item.tag, item.target.id, item.desc),
         strict=True,
     ):
         if value and value.strip():
@@ -91,8 +112,8 @@ def _character_label(index: int, char_name: str, item: ScoringItem):
     yield f"- 候选编号：{index}"
     yield f"  - 目标角色：{char_name}"
     for key, value in zip(
-        ("标签", "通用释义", "目录路径", "目录定义"),
-        (item.tag, item.desc, item.dir_path, item.dir_description),
+        ("标签", "通用释义"),
+        (item.tag, item.desc),
         strict=True,
     ):
         if value and value.strip():

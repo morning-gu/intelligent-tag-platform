@@ -314,6 +314,20 @@ def test_mixed_and_pure_scene_split_and_content_stage_isolation(content_fixture,
                 stage2_bodies.append(text)
                 rows = [dict(tag="二阶段词", desc="释义", dir=d, reason=f"跨场{'、'.join(ids[:2])}") for d in paths]
                 return LLMResponse(json.dumps({"tags": rows}), {}, {}, True)
+            if system.startswith("## 开放标签纯文本质量评分"):
+                nums = re.findall(r"^- 候选编号：(\d+)$", text, re.M)
+                reviews = [
+                    dict(
+                        id=int(bid),
+                        semantics=dict(score=4, reason="匹配"),
+                        presentation=dict(score=4, reason="有效"),
+                        search=dict(score=4, reason="有效"),
+                        recommendation=dict(score=4, reason="有效"),
+                        confidence=0.9,
+                    )
+                    for bid in nums
+                ]
+                return LLMResponse(json.dumps({"reviews": reviews}), {}, {}, True)
             if system.startswith("## 开放标签场景级评分"):
                 entries = re.findall(
                     r"^- 候选编号：(\d+)\n  - 标签：(.+)\n  - 对应场景：(\S+)", text, re.M
@@ -322,10 +336,6 @@ def test_mixed_and_pure_scene_split_and_content_stage_isolation(content_fixture,
                     dict(
                         id=int(bid),
                         relevance=dict(score=5, reason=sid),
-                        semantics=dict(score=4, reason="匹配"),
-                        presentation=dict(score=4, reason="有效"),
-                        search=dict(score=4, reason="有效"),
-                        recommendation=dict(score=4, reason="有效"),
                         confidence=0.9,
                     )
                     for bid, _, sid in entries
@@ -337,10 +347,6 @@ def test_mixed_and_pure_scene_split_and_content_stage_isolation(content_fixture,
                     dict(
                         tag=t,
                         relevance=dict(score=5, reason="s1 s2"),
-                        semantics=dict(score=4, reason="匹配"),
-                        presentation=dict(score=4, reason="有效"),
-                        search=dict(score=4, reason="有效"),
-                        recommendation=dict(score=4, reason="有效"),
                         confidence=0.9,
                     )
                     for t in tags
