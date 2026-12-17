@@ -812,7 +812,10 @@ export default function WebSearchEval() {
               {`评测报告：${report.runId}${reportIsLive ? '（检索进行中…）' : ''}`}
             </h2>
           </div>
-          <WebSearchRunDetail runId={report.runId} data={report.data} />
+          {/* key=runId：run 间切换重挂载详情——漏斗目录筛选/被过滤展开等
+              本地状态随 run 重置（R8），不会把上一个 run 的目录带到不含有
+              该目录的下一个 run（选择值悬空、计数/明细对不上） */}
+          <WebSearchRunDetail key={report.runId} runId={report.runId} data={report.data} />
         </section>
       )}
 

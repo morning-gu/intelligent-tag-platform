@@ -13,7 +13,7 @@
 //   被过滤标签表（影片/目录/标签名称/理由/过滤原因，随目录筛选收窄）；
 //   v5 运行（funnel null）整段不渲染；
 // - 单片列表：目录 Tabs（只列本次运行涉及目录，默认第一个）；列：影片
-//   （ID 和标题）/状态/精确率/召回率/F1/产出数/耗时/操作（详情）——各项
+//   （ID 和标题）/状态/精确率/召回率/F1/产出数/耗时(秒)/操作（详情）——各项
 //   都是所选目录下的值；失败片状态「失败」；v5 无单目录耗时（条目没有
 //   elapsed_ms 键）→ 空；
 // - 下载 report.md / metrics.csv 入口；失败影片清单（报告口径提示 banner
@@ -151,12 +151,15 @@ function MovieDirTable({
       render: (_, r) => (r.entry === null ? '暂无' : String(r.entry.n_produced)),
     },
     {
-      // 单目录耗时是 v6 审计键（条目没有该键 = v5 旧流程）→ 空不占位
-      title: '耗时',
-      key: 'elapsed',
+      // 单目录耗时是 v6 审计键（条目没有该键 = v5 旧流程）→ 空不占位；
+      // 秒为展示单位、四舍五入取整，与闭环单片明细表（ClosedEvalMovieTable
+      // 「耗时(秒)」）同款换算
+      title: '耗时(秒)',
+      key: 'elapsed_seconds',
       onHeaderCell: () => NOWRAP_CELL,
       onCell: () => NOWRAP_CELL,
-      render: (_, r) => (r.entry?.elapsed_ms === undefined ? '' : String(r.entry.elapsed_ms)),
+      render: (_, r) =>
+        r.entry?.elapsed_ms === undefined ? '' : String(Math.round(r.entry.elapsed_ms / 1000)),
     },
     {
       title: '操作',

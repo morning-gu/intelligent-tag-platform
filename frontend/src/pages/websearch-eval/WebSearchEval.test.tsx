@@ -385,6 +385,19 @@ const REPORT_V5: WebSearchEvalReport = {
   ],
 }
 
+/** 另一个 v6 运行的报告夹具（目录集与 REPORT 不同——无「题材类型」，被过滤
+ * 仅引用过滤一条）：run 间切换重置详情本地状态用例用。 */
+const REPORT_B: WebSearchEvalReport = {
+  ...REPORT,
+  directories: REPORT.directories.filter((d) => d.dir_name !== '题材类型'),
+  funnel: { raw: 6, tag_valid: 6, kept: 4 },
+  dropped: [REPORT.dropped[0]!],
+  movies: REPORT.movies.map((m) => ({
+    ...m,
+    directories: m.directories.filter((d) => d.dir_name !== '题材类型'),
+  })),
+}
+
 // ---------- 多进行中 run 夹具 ----------
 
 /** 挂载历史里的活跃 run 行（运行中无 report.json 落盘，摘要三键 null→暂无）。 */
@@ -805,13 +818,13 @@ describe('WebSearchEval 联网搜索评测页（四级）', () => {
     expect(dirRows).toContainEqual(['素材来源', '1', '1', '1', '1'])
     expect(dirRows).toContainEqual(['题材类型', '1', '0.5', '0.5', '0.5'])
 
-    // 单片列表：默认第一个目录（获奖情况），列含 精确率/召回率/F1/产出数/耗时
+    // 单片列表：默认第一个目录（获奖情况），列含 精确率/召回率/F1/产出数/耗时(秒)
     const tabpanel = screen.getByRole('tabpanel')
     expect(
       within(tabpanel)
         .getAllByRole('columnheader')
         .map((th) => th.textContent),
-    ).toEqual(['影片', '状态', '精确率', '召回率', 'F1', '产出数', '耗时', '操作'])
+    ).toEqual(['影片', '状态', '精确率', '召回率', 'F1', '产出数', '耗时(秒)', '操作'])
     const godfatherRow = within(tabpanel)
       .getAllByRole('row')
       .find((r) => r.textContent?.includes('tt0068646'))!
@@ -822,7 +835,7 @@ describe('WebSearchEval 联网搜索评测页（四级）', () => {
       '0.5',
       '0.5',
       '2',
-      '12000',
+      '12',
     ])
 
     // 切换目录：各项都是所选目录下的值
@@ -838,7 +851,7 @@ describe('WebSearchEval 联网搜索评测页（四级）', () => {
       '0.5',
       '0.5',
       '2',
-      '9000',
+      '9',
     ])
   })
 
@@ -892,16 +905,55 @@ describe('WebSearchEval 联网搜索评测页（四级）', () => {
       .map((r) => Array.from(r.querySelectorAll('td')).map((td) => td.textContent))
     expect(dirRows).toContainEqual(['获奖情况', '1', '0.5', '0.5', '0.5'])
 
-    // 单片列表：v5 无单目录耗时 → 空
+    // 单片列表：v5 无单目录耗时 → 空（耗时(秒) 列与闭环单片明细表同款）
     const tabpanel = screen.getByRole('tabpanel')
     const headers = within(tabpanel)
       .getAllByRole('columnheader')
       .map((th) => th.textContent)
-    const elapsedIdx = headers.indexOf('耗时')
+    const elapsedIdx = headers.indexOf('耗时(秒)')
     const row = within(tabpanel)
       .getAllByRole('row')
       .find((r) => r.textContent?.includes('tt0068646'))!
     expect(rowCells(row)[elapsedIdx]).toBe('')
+  })
+
+  it('切换到另一个运行后，目录筛选与被过滤列表状态重置', async () => {
+    mockIdleApis()
+    // 两个 run：run A 目录集含「题材类型」；run B 目录集不同（无题材类型）
+    mockedListWebSearchRuns.mockResolvedValue([
+      RUNS_HISTORY[0]!,
+      {
+        ...RUNS_HISTORY[0]!,
+        run_id: 'run-20261121-090000-ef56',
+        started_at: '2026-11-21T09:00:00',
+        finished_at: '2026-11-21T10:00:00',
+      },
+    ])
+    mockedGetWebSearchReport.mockImplementation((runId: string) =>
+      Promise.resolve(runId === 'run-20261120-100000-ab12' ? REPORT : REPORT_B))
+    render(<WebSearchEval />)
+
+    // 打开 run A：展开被过滤列表（全部目录口径）→ 再把目录筛选切到「题材类型」
+    //（两处本地状态都要带到下一个 run 的断言里）
+    fireEvent.click(await screen.findByText('2026-11-20 10:00:00'))
+    await screen.findByText(/评测报告：run-20261120-100000-ab12/)
+    fireEvent.click(screen.getByText(/被过滤标签/))
+    expect(await screen.findByText('第46届奥斯卡最佳摄影')).toBeInTheDocument()
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: '漏斗目录' }))
+    fireEvent.click(await screen.findByTitle('题材类型'))
+    expect(screen.getByText('越狱片')).toBeInTheDocument()
+
+    // 切到 run B：详情本地状态重置——筛选回默认「全部目录」（run A 的
+    // 选择不残留），被过滤列表回到初始收起态（点击表头后才出现 run B 的行）
+    fireEvent.click(screen.getByText('2026-11-21 09:00:00'))
+    await screen.findByText(/评测报告：run-20261121-090000-ef56/)
+    const funnelSelect = screen
+      .getByRole('combobox', { name: '漏斗目录' })
+      .closest('.ant-select')!
+    expect(within(funnelSelect as HTMLElement).getByText('全部目录')).toBeInTheDocument()
+    expect(screen.queryByText('第46届奥斯卡最佳摄影')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByText(/被过滤标签/))
+    expect(await screen.findByText('第46届奥斯卡最佳摄影')).toBeInTheDocument()
   })
 
   it('报告 410（旧 schema 停用）：错误提示透出后端 detail，不崩页面', async () => {
