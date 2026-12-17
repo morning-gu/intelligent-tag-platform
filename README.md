@@ -122,17 +122,17 @@ unit、nginx 站点配置与 `requirements.lock` 均在 `deploy/` 下）。
 | `TAGPLT_EMBEDDING_API_BATCH`           | `32`                  | remote 后端分批请求上限（大目录标签集按批编码）                                                                                     |
 | `TAGPLT_EMBEDDING_API_TIMEOUT`         | `60`                  | remote 后端单请求超时秒数                                                                                                           |
 | `TAGPLT_GENERATION_WORKERS`            | `2`                   | 生成任务线程池大小；0 = 同步执行（submit 返回即任务完成）                                                                           |
-| `TAGPLT_LLM_MODEL`                     | `qwen3.7-plus`        | LLM 模型名                                                                                                                          |
+| `TAGPLT_LLM_MODEL`                     | `Qwen3.8-27B`         | LLM 模型名                                                                                                                          |
 | `TAGPLT_LLM_CALL_TIMEOUT` | `1200` | 模型单次流式请求总时限（秒），热梗搜索与绑定单独配置 |
 | `TAGPLT_LLM_MAX_RETRIES` | `3` | 每次模型调用的传输尝试次数上限，含首次请求 |
-| `TAGPLT_MTG_JUDGE_MODEL`               | `deepseek-v4.1-flash` | 模式 B 开放生成 Judge 审核模型名                                                                                                    |
+| `TAGPLT_MTG_JUDGE_MODEL`               | `Qwen3.8-27B`         | 模式 B 开放生成 Judge 审核模型名                                                                                                    |
 | `TAGPLT_RECALL_TOP_K_PER_TYPE`         | `50`                  | 模式 A 向量 + BM25 召回经 RRF 融合后的全局候选上限（变量名为兼容旧配置保留）                                                        |
 | `TAGPLT_CLOSED_BATCH_SIZE`             | `1`                   | 模式 A 目录组内分批上限：每批一次 LLM 调用（防输出截断），组内批次全部完成后合并再门控截断                                          |
 | `TAGPLT_OPEN_LIBRARY_SUSPECT_COSINE`   | `0.75`                | 模式 B 库内对齐疑似余弦阈值：与库内最近标签相似度 ≥ 该值时送 LLM 概念复核                                                          |
 | `TAGPLT_OPEN_LIBRARY_NAME_OVERLAP`     | `0.40`                | 模式 B 库内对齐疑似字面重合阈值：字符 Jaccard ≥ 该值时送 LLM 概念复核                                                              |
 | `TAGPLT_DATASET_ROOT`                  | 空                    | 内容管理和评测启动时共用的默认数据集目录。留空时在页面选择目录后即可使用。普通生成跟随内容管理所选目录，评测使用评测页所选目录。 |
 | `TAGPLT_OUTPUT_ROOT`                   | `data/outputs`        | 任务产物统一落盘根（数据层重构 2026-12）：`eval/closed`/`eval/open`/`eval/websearch` 为评测产物根（评测代码唯一的写盘位置），`generation` 下含开放生成审计与置信度报告兜底目录；取代原 `TAGPLT_EVAL_OUTPUT_ROOT`/`TAGPLT_OPEN_EVAL_OUTPUT_ROOT`/`TAGPLT_WEBSEARCH_EVAL_OUTPUT_ROOT`/`TAGPLT_MTG_REPORT_DIR`/`TAGPLT_CLOSED_CONFIDENCE_REPORT_DIR` 五变量 |
-| `TAGPLT_OPEN_EVAL_REVIEW_MODEL`        | 空                      | 开放评测独立评审模型名；留空时回落 `TAGPLT_LLM_MODEL`                                                                             |
+| `TAGPLT_OPEN_EVAL_REVIEW_MODEL`        | `Qwen3.8-27B`         | 开放评测独立评审模型名；留空时回落 `TAGPLT_LLM_MODEL`                                                                             |
 | `TAGPLT_BAIDU_SEARCH_API_KEY`          | 空                      | 百度千帆联网搜索 API Key（`bce-v3/AK/SK`，作 Bearer token）；空 = 该供应商不可用                                                  |
 | `TAGPLT_BOCHA_SEARCH_API_KEY`          | 空                      | 博查开放平台 API Key（Web Search 与 AI Search 共用）；空 = 该供应商不可用                                                           |
 | `TAGPLT_SEARCH_INCLUDE_SITES`          | 空                      | 联网搜索站点限定（多域 `\|` 或 `,` 分隔，如 `1905.com\|baike.sogou.com`）：博查透传 `include` 字符串、百度拆 `sites` 列表；博查索引无 baidu.com 系页面，限定百度域零命中；空 = 不限定 |

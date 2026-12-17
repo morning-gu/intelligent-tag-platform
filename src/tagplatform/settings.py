@@ -75,7 +75,7 @@ class Settings(BaseSettings):
     # ---------- 阶段 2：智能标签生产（LLM 客户端与生成流水线） ----------
 
     # LLM 模型名（OpenAI 兼容端点）
-    llm_model: str = "qwen3.7-plus"
+    llm_model: str = "Qwen3.8-27B"
     # Base URL / API Key 的环境变量名（.env 提供，make_llm_client 构建 transport 时读取）
     llm_base_url_env: str = "OPENAI_BASE_URL"
     llm_api_key_env: str = "OPENAI_API_KEY"
@@ -228,10 +228,10 @@ class Settings(BaseSettings):
     mtg_scene_batch_size: OpenBatchSize = 1
     mtg_directory_batch_size: OpenBatchSize = 1
     # 生产评分是开放生成的必经阶段。
-    mtg_judge_model: str = "deepseek-v4.1-flash"
+    mtg_judge_model: str = "Qwen3.8-27B"
     mtg_judge_temperature: float = 0.0
     # 开放任务显式开启且已配置所选后端密钥时使用这些搜索配置。
-    mtg_web_memes_model: str = "deepseek-v4.1-flash"
+    mtg_web_memes_model: str = "Qwen3.8-27B"
     mtg_web_derived_search_budget: int = Field(default=5, ge=1, le=20)
     mtg_web_generic_search_budget: int = Field(default=5, ge=1, le=20)
     # 网络热梗搜索单次模型调用时限（秒）；搜索轮次由各自 budget 控制，不设总时限
@@ -329,7 +329,7 @@ class Settings(BaseSettings):
     # LLM 设置（llm_model + llm_base_url_env/llm_api_key_env，当前即同模
     # 评审——同模时报告头固定渲染警示）；model 配了而两个 env 名空时，
     # 模型与 env 名逐键回落主端点，评审参数始终单独生效。
-    open_eval_review_model: str = ""
+    open_eval_review_model: str = "Qwen3.8-27B"
     open_eval_review_base_url_env: str = ""
     open_eval_review_api_key_env: str = ""
     # 评审模型推理强度（extra_body.reasoning_effort）：glm-5.3-flash 始终思考、
