@@ -260,19 +260,33 @@ def _now_iso() -> str:
 
 
 def _produced_rows(tags: list) -> list[dict]:
-    """ProducedTag 列表 → produced 行（五键，按 (-sf, tag_id) 排序）。
+    """ProducedTag 列表 → produced 行（Phase 3 八键，按 (-sf, tag_id) 排）。
 
     confidence 键 None 透传（置信度二值语义，closed-run-config 2026-12）：
     起跑 confidence_enabled=False（或算不出 Craw）时 worker 已把
     tag.confidence 置 None——评测行的置信度要么是 Craw 要么没有，绝不
     拿 producer 的 Sevi 证据维读数（float(...) or 0.0 的旧填法）凑数。
     sf 键保持 float(...) or 0.0：终分 None 视作 0 是排序口径，语义不同。
+
+    Phase 3（场景/角色级多挂载实例）：行带 target_type/target_id
+    （实例维度——同 tag_id 多实例各占一行）与 evidence（EvidenceCard
+    展示所需四字段展开列表，url 可选）。同标签多实例不在此去重
+    （拍板 6：明细层保留全实例，计分去重在 movie_breakdown._scoring
+    按代表制进行）。旧行消费方按缺键回退 content 粒度。
     """
     rows = [
         {"tag_id": tag.tag_id or "", "tag_name": tag.tag_name,
          "sf": float(tag.relevance_score or 0.0),
          "confidence": tag.confidence,
-         "evidence_count": len(tag.evidence or [])}
+         "evidence_count": len(tag.evidence or []),
+         "target_type": tag.target_type or "content",
+         "target_id": tag.target_id or "",
+         "evidence": [
+             {"scene_id": ev.scene_id, "start_ms": ev.start_ms,
+              "end_ms": ev.end_ms, "description": ev.description,
+              **({"url": ev.url} if ev.url else {})}
+             for ev in (tag.evidence or [])
+         ]}
         for tag in tags
     ]
     rows.sort(key=lambda row: (-row["sf"], row["tag_id"]))

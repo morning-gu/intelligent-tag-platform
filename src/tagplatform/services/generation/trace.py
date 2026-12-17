@@ -41,6 +41,13 @@ class TraceCandidate:
 
     身份四字段（tag_id/tag_name/dir_id/recall）与批次序在入册时定死；
     结局三字段（outcome/applicability/sf）由 `resolve` 回填，末次为准。
+
+    Phase 3（场景/角色级多挂载实例）：同 tag_id 在 scene/character 池
+    逐锚点产出多实例——身份键从 tag_id 扩为 (tag_id, target_type,
+    target_id) 复合键：`target_type/target_id` 缺省 ("content", "") 即
+    content 池单实例形态（向后兼容——content 路径调用不传 target 两参，
+    行为不变）。snapshot 候选行随带 target_type/target_id（旧快照行缺
+    该两键的消费方按缺省回退 content 粒度）。
     """
 
     tag_id: str
@@ -48,6 +55,8 @@ class TraceCandidate:
     dir_id: str
     recall: float
     batch: int
+    target_type: str = "content"
+    target_id: str = ""
     outcome: str | None = None
     applicability: int | None = None
     sf: float | None = None
@@ -58,16 +67,18 @@ class ProduceTrace:
 
     采集纪律（与 producer 的接口约定）：
     - `add_candidates` 按批入册，dict 按 add 序保序（快照候选行序 =
-      召回批次序）；recall 按 tag_id 去重，正常一次 produce 内不重复；
-    - `resolve` 同 tag_id 重复调用末次为准（先中间态后终局的覆盖合法，
-      三个结局字段整行覆盖）；未注册 tag_id 为 no-op（编造 id 不经
-      resolve，走 `note_fabricated`）；
+      召回批次序；Phase 3 场景/角色池按锚点序续接）；recall 按 tag_id
+      去重，正常一次 produce 内同一 content 键不重复（scene/character
+      池的复合键天然不撞）；
+    - `resolve` 同复合键 (tag_id, target_type, target_id) 重复调用末次
+      为准（先中间态后终局的覆盖合法，三个结局字段整行覆盖）；未注册
+      键为 no-op（编造 id 不经 resolve，走 `note_fabricated`）；
     - `snapshot()` 返回深拷贝 dict（消费方改不动内部状态），批次行不带
       原始输出。
     """
 
     def __init__(self) -> None:
-        self._candidates: dict[str, TraceCandidate] = {}
+        self._candidates: dict[tuple[str, str, str], TraceCandidate] = {}
         self._batches: list[dict] = []
         self._fabricated: list[str] = []
         # 未上报时为 0；producer 流程恒在候选入册前 set_max_tags
@@ -78,9 +89,10 @@ class ProduceTrace:
         self._max_tags = m
 
     def add_candidates(self, rows: list[TraceCandidate]) -> None:
-        """按批入册候选行。"""
+        """按批入册候选行（复合键 (tag_id, target_type, target_id)）。"""
         for row in rows:
-            self._candidates[row.tag_id] = row
+            key = (row.tag_id, row.target_type, row.target_id)
+            self._candidates[key] = row
 
     def note_batch(self, dir_id: str, batch: int, n: int,
                    parse_retried: bool, raw: str) -> None:
@@ -99,9 +111,16 @@ class ProduceTrace:
 
     def resolve(self, tag_id: str, outcome: str, *,
                 applicability: int | None = None,
-                sf: float | None = None) -> None:
-        """回填候选结局；同 tag_id 末次为准，未注册 tag_id 静默 no-op。"""
-        row = self._candidates.get(tag_id)
+                sf: float | None = None,
+                target_type: str = "content",
+                target_id: str = "") -> None:
+        """回填候选结局；复合键末次为准，未注册键静默 no-op。
+
+        target 两参缺省即 content 池单实例形态——content 路径的既有调用
+        不带该两参，行为不变（Phase 3 additive 红线）。scene/character
+        池按实例键调用（同 tag_id 多实例互不覆盖）。
+        """
+        row = self._candidates.get((tag_id, target_type, target_id))
         if row is None:
             return
         row.outcome = outcome
@@ -109,7 +128,11 @@ class ProduceTrace:
         row.sf = sf
 
     def snapshot(self) -> dict:
-        """深拷贝快照；outcome None 归一 "unmentioned"，批次行不带 content。"""
+        """深拷贝快照；outcome None 归一 "unmentioned"，批次行不带 content。
+
+        候选行带 target_type/target_id（Phase 3 实例维度——旧 run 快照
+        无此两键，消费方缺键回退 content 粒度）。
+        """
         return {
             "max_tags": self._max_tags,
             "candidates": [
@@ -119,6 +142,8 @@ class ProduceTrace:
                     "dir_id": row.dir_id,
                     "recall": row.recall,
                     "batch": row.batch,
+                    "target_type": row.target_type,
+                    "target_id": row.target_id,
                     "outcome": (row.outcome if row.outcome is not None
                                 else OUTCOME_UNMENTIONED),
                     "applicability": row.applicability,

@@ -194,6 +194,11 @@ const DETAIL: MovieDetail = {
       gt_score: 0.85,
       hit_theta1: true,
       hit_n: true,
+      target_type: 'content',
+      target_id: null,
+      evidence: [
+        { scene_id: 'scene_001', start_ms: 120000, end_ms: 180000, description: '高速追车戏' },
+      ],
     },
     {
       tag_id: 't-102',
@@ -204,6 +209,9 @@ const DETAIL: MovieDetail = {
       gt_score: 0.3,
       hit_theta1: true,
       hit_n: false,
+      target_type: 'content',
+      target_id: null,
+      evidence: [],
     },
     {
       tag_id: 't-103',
@@ -214,6 +222,9 @@ const DETAIL: MovieDetail = {
       gt_score: null,
       hit_theta1: false,
       hit_n: false,
+      target_type: 'content',
+      target_id: null,
+      evidence: [],
     },
   ],
   out_of_space: [{ tag_id: 't-201', tag_name: '外空间甲', sf: 0.55 }],
@@ -227,6 +238,7 @@ const DETAIL: MovieDetail = {
     { tag_id: 't-304', tag_name: '动画', gt_score: 0.4,
       miss_theta2: false, miss_n: true, lost_at: null },
   ],
+  instances: [],
   trace: TRACE,
 }
 
@@ -709,7 +721,7 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     render(<ClosedEvalMovieTable runId={RUN_ID} />)
     await screen.findByText('tt0000001')
     openDrawerFor('tt0000001')
-    const producedTable = await screen.findByTestId('detail-produced')
+    const producedTable = await screen.findByTestId('detail-produced-content')
 
     // c-1 行：跑 trace 联查出完整字段（A 5/召回分 0.9/批次 0/结局 保留）
     const cRow = within(producedTable).getByText('保留候选').closest('tr')!
@@ -720,6 +732,110 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     const tRow = within(producedTable).getByText('爱情').closest('tr')!
     fireEvent.click(tRow.querySelector('.ant-table-row-expand-icon')!)
     expect(await screen.findByText(/无管线踪迹/)).toBeInTheDocument()
+  })
+
+  // ---------- 三粒度分块（Phase 3 增补） ----------
+
+  /** 三粒度混合夹具：content 一行（带证据）、scene 两行（同标签两实例——
+   * 复合键各自成行）、character 一行；evidence 含 url 外链形态与
+   * 场景形态各一，核对 EvidenceCard 展示。 */
+  const DETAIL_THREE_SCOPES: MovieDetail = {
+    ...DETAIL,
+    produced: [
+      { ...DETAIL.produced[0],
+        evidence: [{ scene_id: 'scene_001', start_ms: 120000, end_ms: 180000, description: '高速追车戏' }] },
+      { ...DETAIL.produced[2] },  // t-103：content 级空证据行
+      { ...DETAIL.produced[1], tag_id: 't-401', tag_name: '夜戏', sf: 0.8, confidence: null, evidence_count: 1,
+        gt_score: 0.75, hit_theta1: true, hit_n: true,
+        target_type: 'scene', target_id: 'scene_001',
+        evidence: [{ scene_id: 'scene_001', start_ms: 120000, end_ms: 180000, description: '夜色中的追击段落' }] },
+      { ...DETAIL.produced[1], tag_id: 't-401', tag_name: '夜戏', sf: 0.6, confidence: null, evidence_count: 1,
+        gt_score: 0.75, hit_theta1: true, hit_n: false,
+        target_type: 'scene', target_id: 'scene_002',
+        evidence: [{ scene_id: 'scene_002', start_ms: 200000, end_ms: 260000, description: '仓库对峙', url: 'https://example.com/evidence' }] },
+      { ...DETAIL.produced[2], tag_id: 't-501', tag_name: '冷峻主角', sf: 0.55, confidence: null, evidence_count: 1,
+        gt_score: null, hit_theta1: false, hit_n: false,
+        target_type: 'character', target_id: 'char_001',
+        evidence: [{ scene_id: 'scene_001', start_ms: 120000, end_ms: 180000, description: '主角全程冷酷寡言' }] },
+    ],
+  }
+
+  it('三粒度分三块独立列表：块标题与行数、场景/角色 id 列、无粒度列、同标签多实例各自成行', async () => {
+    mockedGetRunMovieDetail.mockResolvedValue(DETAIL_THREE_SCOPES)
+    render(<ClosedEvalMovieTable runId={RUN_ID} />)
+    await screen.findByText('tt0000001')
+    openDrawerFor('tt0000001')
+
+    // 三块独立列表各有标题与行数
+    const contentBlock = await screen.findByTestId('detail-produced-content')
+    const sceneBlock = screen.getByTestId('detail-produced-scene')
+    const characterBlock = screen.getByTestId('detail-produced-character')
+    expect(within(contentBlock).getByText('内容级标签（2）')).toBeInTheDocument()
+    expect(within(sceneBlock).getByText('场景级标签（2）')).toBeInTheDocument()
+    expect(within(characterBlock).getByText('角色级标签（1）')).toBeInTheDocument()
+
+    // 场场景级两行（同标签 t-401 两实例：scene_001 / scene_002 各自成行）
+    const sceneRows = sceneBlock.querySelectorAll('.ant-table-tbody tr.ant-table-row')
+    expect(sceneRows).toHaveLength(2)
+    expect(within(sceneBlock).getAllByText('夜戏')).toHaveLength(2)
+    const sceneIdCells = sceneBlock.querySelectorAll('.ui-mono')
+    expect(Array.from(sceneIdCells).map((el) => el.textContent)).toEqual(
+      expect.arrayContaining(['scene_001', 'scene_002']),
+    )
+
+    // 角色级一行：角色 id 列渲染 char_001
+    const charRows = characterBlock.querySelectorAll('.ant-table-tbody tr.ant-table-row')
+    expect(charRows).toHaveLength(1)
+    expect(within(characterBlock).getByText('char_001')).toBeInTheDocument()
+
+    // 去掉粒度列：三块表头均无「粒度」
+    for (const block of [contentBlock, sceneBlock, characterBlock]) {
+      expect(within(block).queryByText('粒度')).not.toBeInTheDocument()
+    }
+    // 内容级无 id 列（target_id 为 null 不渲染 id 单元）
+    expect(within(contentBlock).queryByText('场景 id')).not.toBeInTheDocument()
+    expect(within(contentBlock).queryByText('角色 id')).not.toBeInTheDocument()
+  })
+
+  it('证据列仿开放测评 EvidenceCard：场景证据（场景号 + 时间段 + 描述）与外链证据（a 链接）', async () => {
+    mockedGetRunMovieDetail.mockResolvedValue(DETAIL_THREE_SCOPES)
+    render(<ClosedEvalMovieTable runId={RUN_ID} />)
+    await screen.findByText('tt0000001')
+    openDrawerFor('tt0000001')
+
+    const sceneBlock = await screen.findByTestId('detail-produced-scene')
+
+    // 场景证据行：场景号 Tag + mm:ss 时间段 + 描述（EvidenceCard 密表形态）
+    // ——同一行内证据 Tag 与 id 列同现 scene_001，走行内多元素定位
+    const sceneIdRow = within(sceneBlock).getAllByText('scene_001')[0].closest('tr')!
+    expect(within(sceneIdRow).getByText('02:00 - 03:00')).toBeInTheDocument()
+    expect(within(sceneIdRow).getByText('夜色中的追击段落')).toBeInTheDocument()
+
+    // url 外链证据行：渲染为锚链接（新窗口），描述即链接文本
+    const urlRow = within(sceneBlock).getAllByText('scene_002')[0].closest('tr')!
+    const link = within(urlRow).getByRole('link', { name: '仓库对峙' })
+    expect(link).toHaveAttribute('href', 'https://example.com/evidence')
+    expect(link).toHaveAttribute('target', '_blank')
+
+    // 内容级行带一条证据照常渲染；无证据行「暂无证据」
+    const contentBlock = screen.getByTestId('detail-produced-content')
+    const contentRow = within(contentBlock).getByText('动作').closest('tr')!
+    expect(within(contentRow).getByText('高速追车戏')).toBeInTheDocument()
+    const noEvidenceRow = within(contentBlock).getByText('爱情').closest('tr')!
+    expect(within(noEvidenceRow).getByText('暂无证据')).toBeInTheDocument()
+  })
+
+  it('行键复合键：同标签多实例行可分别定位（rowKey=tag_id:target_type:target_id）', async () => {
+    mockedGetRunMovieDetail.mockResolvedValue(DETAIL_THREE_SCOPES)
+    render(<ClosedEvalMovieTable runId={RUN_ID} />)
+    await screen.findByText('tt0000001')
+    openDrawerFor('tt0000001')
+
+    const sceneBlock = await screen.findByTestId('detail-produced-scene')
+    const rows = sceneBlock.querySelectorAll('.ant-table-tbody tr.ant-table-row')
+    const keys = Array.from(rows).map((r) => (r as HTMLElement).dataset.rowKey)
+    expect(keys).toContain('t-401:scene:scene_001')
+    expect(keys).toContain('t-401:scene:scene_002')
   })
 
   // ---------- 整体漏斗块（增补 2026-11-26） ----------

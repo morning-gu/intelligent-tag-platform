@@ -148,6 +148,7 @@ from __future__ import annotations
 import logging
 
 from tagplatform.services.generation.base import (
+    Evidence,
     GenerationSpec,
     ProducedTag,
     register_producer,
@@ -159,15 +160,19 @@ from tagplatform.services.generation.closed.recall import (
 from tagplatform.services.generation.closed.run_config import (
     ClosedRunConfig, from_settings)
 from tagplatform.services.generation.closed.scorer import (
-    _batch_splits, extract_evidence, fuse_sevi, score_evidence,
-    score_relevance)
+    _MAX_SCORING_CHARACTERS, _batch_splits, extract_evidence, fuse_sevi,
+    score_character_evidence, score_character_relevance, score_evidence,
+    score_relevance, score_scene_evidence, score_scene_relevance)
 from tagplatform.services.generation.closed.selection import (
     SelectionRow, global_select, selection_counts)
 from tagplatform.services.generation.closed.generate_recall import generate_recall_candidates
 from tagplatform.services.tags.library import (
     DIR_ASSET,
     DIR_ONLINE,
+    SCOPE_CHARACTER,
     SCOPE_CONTENT,
+    SCOPE_SCENE,
+    SCOPES,
 )
 from tagplatform.services.tags.mounting import Mount
 from tagplatform.services.content.frames import encode_image, keyframe_parts, read_scene_frames
@@ -412,42 +417,76 @@ def _produce_v5(spec: GenerationSpec, llm, trace: ProduceTrace | None,
     """v5 编排（closed-scorer Phase 1+2 落地，Phase 5 起唯一路径——
     v14 经 `cfg.scorer == "v5"` 分发开启，v15 分发删除后恒走）：
 
-    1. trace 候选入册——池不分组，batch = relevance 腿切批序（与
-       `score_relevance` 内部 `_batch_splits` 同一切批，序号一致）；
-    2. relevance 腿全量打分（拍板 1：批内完整性校验结构性排除编造 id，
-       v5 无 dropped_fabricated 口径）→ `Srel = (score−1)/4`；
-    3. 门控（设计 §5.1）：`Srel < cfg.gate_threshold` → 丢弃 +
-       trace "gate" + dropped_gate 计数——与 legacy 的 Sapp 尺度门控同
-       阈值语义（缺省 0.75 等价 score<4）；
-    4. 过门集进证据腿：desc/dialogue 恒跑，visual 按 `_visual_leg_on`
-       （拍板 3）；证据腿不 resolve（"scored" 是 relevance 腿专属）；
+    1. trace 候选入册——Phase 3 起按池×锚点复合键入册（content 池
+       batch = relevance 腿切批序，与 `score_relevance` 内部
+       `_batch_splits` 同一切批；scene/character 池按锚点序 batch=0
+       ——池内候选对单锚点整体一批）；
+    2. 候选按 candidate.scope 分三池（Phase 3）：content 池冻结原路径
+       逐字节不变（回归底线）；scene 池逐场景遍历、character 池按
+       角色表序前 10 遍历（拍板 5），各池内 relevance 腿打分 →
+       Srel=(score−1)/4；
+    3. 门控（设计 §5.1，拍板 1 三级一致）：`Srel < cfg.gate_threshold`
+       → 丢弃 + trace "gate" + dropped_gate 计数；
+    4. 过门集进证据腿：content/scene 两池 desc/dialogue 恒跑、visual
+       按 `_visual_leg_on`（拍板 3）；character 池只 desc/dialogue
+       （§6.2 角色级无视觉腿）；证据腿不 resolve（"scored" 是
+       relevance 腿专属）；
     5. `Sevi = fuse_sevi`（启用腿归一融合）+ `Sf = a·Semb + b·Srel +
-       c·Sevi`（门控淘汰前置，存活行恒 G=1）；Evidence 从过门 relevance
-       reason 正则提取（拍板 7）；content scope 直挂
-       `Mount("content", asset_id)`（§5.4 Phase 1+2 单挂载，非 content
-       候选 warning + 丢弃不占名额——当前池 per_dir 召回恒 content，
-       global 臂才可达）；
-    6. `global_select`（两臂共用的全局选择，语义与 legacy 逐字节一致）；
+       c·Sevi`（三级同式；门控淘汰前置，存活行恒 G=1）；挂载点按池
+       定：content → `Mount("content", asset_id)`；scene →
+       `Mount("scene", scene_id)`（证据空时兜底挂载场景时间段 +
+       reason，拍板 7）；character → `Mount("character",
+       character_id)`（Evidence 从过门 relevance reason 正则提取——
+       角色级出场场景材料天然携带场景行）；
+    6. `global_select`（两臂共用的全局选择，语义与 legacy 逐字节一致；
+       实例键 (tag_id, target_type, target_id)——同标签多实例各占
+       名额独立竞争，拍板 3）；
     7. ProducedTag 映射：Sf→relevance_score、Sevi→confidence、腿原分→
        evidence_scores（visual 启用时加键——行键数是档位可观察差异）、
        relevance reason→applicability_reason（贯通 Cver）。
 
     trace 终局口径：gate/kept/m_cap（"scored" 中间态被选择阶段覆盖
-    回填；全量打分 → "unmentioned" 结构性不出现）。
+    回填；全量打分 → "unmentioned" 结构性不出现；Phase 3 多实例按
+    复合键互不覆盖）。
     """
-    # 1. trace 候选入册（采集点 2 的 v5 形态：recall = 召回余弦 Semb，
-    #    结局留待 gate/kept/m_cap 各点 resolve 回填）
+    # ---- Phase 3 分池：按 candidate.scope 拆三池（表序保持） ----
+    content_pool = [c for c in candidates if c.scope == SCOPE_CONTENT]
+    scene_pool = [c for c in candidates if c.scope == SCOPE_SCENE]
+    character_pool = [c for c in candidates if c.scope == SCOPE_CHARACTER]
+    scenes = spec.content.content.scenes
+    characters = (spec.content.content.characters or [])[
+        :_MAX_SCORING_CHARACTERS]
+    scenes_by_id = {scene.scene_id: scene for scene in scenes}
     if trace is not None:
+        # 1. content 池候选入册（原路径冻结：batch = 切批序）
         for batch_no, batch in enumerate(
-                _batch_splits(candidates, cfg.relevance_batch)):
+                _batch_splits(content_pool, cfg.relevance_batch)):
             trace.add_candidates([
                 TraceCandidate(tag_id=c.tag_id, tag_name=c.tag_name,
                                dir_id=c.dir_id, recall=c.score,
                                batch=batch_no)
                 for c in batch
             ])
-    # 2. relevance 腿：全候选分批打分（返回候选序平契约判定）
-    verdicts = score_relevance(llm, spec, candidates, cfg, trace)
+        # scene/character 池按锚点 × 候选入册（复合键 (tag_id, 目标)——
+        # 同标签多实例多行；锚点序 = 遍历序）
+        for scene in scenes:
+            if scene_pool:
+                for c in scene_pool:
+                    trace.add_candidates([TraceCandidate(
+                        tag_id=c.tag_id, tag_name=c.tag_name,
+                        dir_id=c.dir_id, recall=c.score, batch=0,
+                        target_type=SCOPE_SCENE,
+                        target_id=scene.scene_id)])
+        for character in characters:
+            if character_pool:
+                for c in character_pool:
+                    trace.add_candidates([TraceCandidate(
+                        tag_id=c.tag_id, tag_name=c.tag_name,
+                        dir_id=c.dir_id, recall=c.score, batch=0,
+                        target_type=SCOPE_CHARACTER,
+                        target_id=character.character_id)])
+    # 2. content 池 relevance 腿（原路径冻结）
+    verdicts = score_relevance(llm, spec, content_pool, cfg, trace)
     # 3. 门控：Srel=(score−1)/4 < 阈值 → 丢弃
     dropped_gate = 0
     passing: list[dict] = []
@@ -486,13 +525,10 @@ def _produce_v5(spec: GenerationSpec, llm, trace: ProduceTrace | None,
                    "dialogue": cfg.scorer_evi_weights[1],
                    "visual": cfg.scorer_evi_weights[2]}
     a, b, c = cfg.sf_weights
-    scenes_by_id = {scene.scene_id: scene
-                    for scene in spec.content.content.scenes}
     rows: list[SelectionRow] = []
-    verdict_by_tag: dict[str, dict] = {}
-    leg_scores_by_tag: dict[str, dict[str, int]] = {}
-    sevi_by_tag: dict[str, float] = {}
-    dropped_unmountable = 0
+    verdict_by_key: dict[tuple[str, str, str], dict] = {}
+    leg_scores_by_key: dict[tuple[str, str, str], dict[str, int]] = {}
+    sevi_by_key: dict[tuple[str, str, str], float] = {}
     for verdict in passing:
         tag_id = verdict["tag_id"]
         candidate = by_id[tag_id]
@@ -503,22 +539,8 @@ def _produce_v5(spec: GenerationSpec, llm, trace: ProduceTrace | None,
             leg_scores["visual"] = visual_by_tag[tag_id]
         sevi = fuse_sevi(leg_scores, evi_weights)
         sf = a * candidate.score + b * s_rel + c * sevi
-        if candidate.scope != SCOPE_CONTENT:
-            # Phase 1+2 只做 content scope（§5.4：场景/角色级多挂载实例
-            # 归 Phase 3）；宁可丢，不挂错——与 legacy 挂载失败的丢弃
-            # 口径同位（选择前淘汰、不占 M 名额）
-            dropped_unmountable += 1
-            if trace is not None:
-                # 采集点 6（v5 形态）：非 content scope 淘汰（sf 已算出，
-                # 随结局一并留痕）
-                trace.resolve(tag_id, "unmountable",
-                              applicability=verdict["score"], sf=sf)
-            logger.warning(
-                "v5 标签 %s（目录 %s，scope=%s）非 content scope，"
-                "Phase 1+2 不挂载，已在全局选择前丢弃，不占输出名额",
-                tag_id, candidate.dir_id, candidate.scope)
-            continue
         evidence = extract_evidence(verdict["reason"], scenes_by_id)
+        key = (tag_id, SCOPE_CONTENT, "")
         rows.append(SelectionRow(
             sf=sf,
             tag_id=tag_id,
@@ -527,29 +549,167 @@ def _produce_v5(spec: GenerationSpec, llm, trace: ProduceTrace | None,
             evidence=evidence,
             mount=Mount(SCOPE_CONTENT, spec.asset_id),
         ))
-        verdict_by_tag[tag_id] = verdict
-        leg_scores_by_tag[tag_id] = leg_scores
-        sevi_by_tag[tag_id] = sevi
+        verdict_by_key[key] = verdict
+        leg_scores_by_key[key] = leg_scores
+        sevi_by_key[key] = sevi
+    # ---- Phase 3：场景池（锚点 = scenes[] 逐场景，拍板 2） ----
+    if scene_pool and scenes:
+        # 批参数是含 tag_id 的 dict 列表（_verdict_tag_dirs 契约）
+        scene_batch_dicts = [{"tag_id": c.tag_id} for c in scene_pool]
+        logger.info(
+            "v5 场景级打分启动：场景 %d 个 × 候选 %d 个",
+            len(scenes), len(scene_pool))
+        for scene in scenes:
+            verdicts_s = score_scene_relevance(
+                llm, spec, scene, scene_batch_dicts, cfg, trace)
+            passing_s: list[dict] = []
+            for verdict in verdicts_s:
+                s_rel = (verdict["score"] - 1) / 4
+                if s_rel < cfg.gate_threshold:
+                    dropped_gate += 1
+                    if trace is not None:
+                        trace.resolve(
+                            verdict["tag_id"], "gate",
+                            applicability=verdict["score"],
+                            target_type=SCOPE_SCENE,
+                            target_id=scene.scene_id)
+                    logger.debug(
+                        "v5 标签 %s 场景 %s 门控不过（relevance=%d）",
+                        verdict["tag_id"], scene.scene_id,
+                        verdict["score"])
+                    continue
+                passing_s.append(verdict)
+            if not passing_s:
+                continue
+            desc_s = {v["tag_id"]: v["score"]
+                      for v in score_scene_evidence(
+                          llm, spec, scene, passing_s, "desc",
+                          cfg, trace)}
+            dialogue_s = {v["tag_id"]: v["score"]
+                          for v in score_scene_evidence(
+                              llm, spec, scene, passing_s, "dialogue",
+                              cfg, trace)}
+            visual_s = ({v["tag_id"]: v["score"]
+                         for v in score_scene_evidence(
+                             llm, spec, scene, passing_s, "visual",
+                             cfg, trace)}
+                        if visual_on else {})
+            for verdict in passing_s:
+                tag_id = verdict["tag_id"]
+                candidate = by_id[tag_id]
+                s_rel = (verdict["score"] - 1) / 4
+                leg_scores = {"desc": desc_s[tag_id],
+                              "dialogue": dialogue_s[tag_id]}
+                if visual_on:
+                    leg_scores["visual"] = visual_s[tag_id]
+                sevi = fuse_sevi(leg_scores, evi_weights)
+                sf = a * candidate.score + b * s_rel + c * sevi
+                evidence = extract_evidence(verdict["reason"],
+                                            scenes_by_id)
+                if not evidence:
+                    # 拍板 7：场景级空证据兜底为挂载场景（时间段 = 该
+                    # 场景 start_ms/end_ms，description = reason）
+                    evidence = [Evidence(
+                        scene_id=scene.scene_id,
+                        start_ms=scene.time_range.start_ms,
+                        end_ms=scene.time_range.end_ms,
+                        description=verdict["reason"])]
+                key = (tag_id, SCOPE_SCENE, scene.scene_id)
+                rows.append(SelectionRow(
+                    sf=sf,
+                    tag_id=tag_id,
+                    dir_id=candidate.dir_id,
+                    applicability=verdict["score"],
+                    evidence=evidence,
+                    mount=Mount(SCOPE_SCENE, scene.scene_id),
+                    target_type=SCOPE_SCENE,
+                    target_id=scene.scene_id,
+                ))
+                verdict_by_key[key] = verdict
+                leg_scores_by_key[key] = leg_scores
+                sevi_by_key[key] = sevi
+    # ---- Phase 3：角色池（锚点 = characters[] 表序前 10，拍板 2/5） ----
+    if character_pool and characters:
+        character_batch_dicts = [{"tag_id": c.tag_id}
+                                 for c in character_pool]
+        logger.info(
+            "v5 角色级打分启动：角色 %d 个 × 候选 %d 个",
+            len(characters), len(character_pool))
+        for character in characters:
+            verdicts_c = score_character_relevance(
+                llm, spec, character, character_batch_dicts, cfg, trace)
+            passing_c: list[dict] = []
+            for verdict in verdicts_c:
+                s_rel = (verdict["score"] - 1) / 4
+                if s_rel < cfg.gate_threshold:
+                    dropped_gate += 1
+                    if trace is not None:
+                        trace.resolve(
+                            verdict["tag_id"], "gate",
+                            applicability=verdict["score"],
+                            target_type=SCOPE_CHARACTER,
+                            target_id=character.character_id)
+                    logger.debug(
+                        "v5 标签 %s 角色 %s 门控不过（relevance=%d）",
+                        verdict["tag_id"], character.character_id,
+                        verdict["score"])
+                    continue
+                passing_c.append(verdict)
+            if not passing_c:
+                continue
+            desc_c = {v["tag_id"]: v["score"]
+                      for v in score_character_evidence(
+                          llm, spec, character, passing_c, "desc",
+                          cfg, trace)}
+            dialogue_c = {v["tag_id"]: v["score"]
+                          for v in score_character_evidence(
+                              llm, spec, character, passing_c, "dialogue",
+                              cfg, trace)}
+            for verdict in passing_c:
+                tag_id = verdict["tag_id"]
+                candidate = by_id[tag_id]
+                s_rel = (verdict["score"] - 1) / 4
+                leg_scores = {"desc": desc_c[tag_id],
+                              "dialogue": dialogue_c[tag_id]}
+                sevi = fuse_sevi(leg_scores, evi_weights)
+                sf = a * candidate.score + b * s_rel + c * sevi
+                evidence = extract_evidence(verdict["reason"],
+                                           scenes_by_id)
+                key = (tag_id, SCOPE_CHARACTER, character.character_id)
+                rows.append(SelectionRow(
+                    sf=sf,
+                    tag_id=tag_id,
+                    dir_id=candidate.dir_id,
+                    applicability=verdict["score"],
+                    evidence=evidence,
+                    mount=Mount(SCOPE_CHARACTER, character.character_id),
+                    target_type=SCOPE_CHARACTER,
+                    target_id=character.character_id,
+                ))
+                verdict_by_key[key] = verdict
+                leg_scores_by_key[key] = leg_scores
+                sevi_by_key[key] = sevi
     # 6. 全局选择（两臂共用本体；M 钳 ≥0 与 legacy 同口径）
     max_tags = max(spec.policy.max_tags, 0)
     threshold = cfg.selection_threshold
     selected = global_select(rows, max_tags=max_tags,
                              threshold=threshold, trace=trace)
-    # 5.6 同款选择汇总（v5 变体：丢弃只有门控/挂载两类——编造 id 被完整
-    # 性契约结构性排除）
+    # 5.6 同款选择汇总（v5 变体：丢弃只有门控一类——编造 id 被完整性
+    # 契约结构性排除；Phase 3 三池合流后 unmountable 语义消失）
     valid_dirs, tops_n = selection_counts(rows, max_tags=max_tags,
                                           threshold=threshold)
     logger.info(
         "v5 全局选择完成：进入选择 %d 条 → 有效目录 %d 个、保底 %d + 补足 "
-        "%d = 输出 %d 条（上限 M=%d，Z=%.2f）；丢弃：门控不过 %d、"
-        "挂载失败 %d", len(rows), valid_dirs, tops_n,
+        "%d = 输出 %d 条（上限 M=%d，Z=%.2f）；丢弃：门控不过 %d",
+        len(rows), valid_dirs, tops_n,
         len(selected) - tops_n, len(selected), max_tags, threshold,
-        dropped_gate, dropped_unmountable)
+        dropped_gate)
     # 7. ProducedTag 映射
     produced: list[ProducedTag] = []
     for row in selected:
         candidate = by_id[row.tag_id]
-        verdict = verdict_by_tag[row.tag_id]
+        key = (row.tag_id, row.target_type, row.target_id)
+        verdict = verdict_by_key[key]
         produced.append(ProducedTag(
             origin="catalog",
             tag_id=candidate.tag_id,
@@ -557,12 +717,12 @@ def _produce_v5(spec: GenerationSpec, llm, trace: ProduceTrace | None,
             candidate_type=None,
             candidate_description=None,
             relevance_score=row.sf,
-            confidence=sevi_by_tag[row.tag_id],
+            confidence=sevi_by_key[key],
             evidence=row.evidence,
             dir_id=candidate.dir_id,
             target_type=row.mount.target_type,
             target_id=row.mount.target_id,
-            evidence_scores=dict(leg_scores_by_tag[row.tag_id]),
+            evidence_scores=dict(leg_scores_by_key[key]),
             # relevance 腿 reason 随行带出（贯通 Cver，parse 层已校验非空）
             applicability_reason=verdict["reason"],
         ))

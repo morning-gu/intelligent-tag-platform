@@ -51,6 +51,8 @@ from tagplatform.capabilities.llm.client import LLMResponse
 from tagplatform.services.generation.closed.parse import LLMParseError
 from tagplatform.settings import Settings
 from tests.library_fixture import library_root, write_library
+from tagplatform.schemas.content import (Character, CharacterEmotion,
+                                         ContentJSON)
 
 # 两个目录 × 各 3 条：dir_genre（静态）/ dir_mood（动态）
 _LIB_TAGS = [
@@ -1843,11 +1845,14 @@ def test_v5_visual_leg_adds_evidence_key(session, content_fixture):
 
 
 def test_v5_non_content_scope_dropped(session, content_fixture):
-    """v5 Phase 1+2 只挂 content scope：非 content 候选在选择前丢弃不占名额。
+    """v5 Phase 3 多挂载实例：scene scope 候选逐场景产出实例（拍板 2/3/7）。
 
-    钉 global 召回（per_dir 的 P 滤网只含 content 目录，前提会消失）；
-    scene 目录标签过 relevance/证据腿后在挂载点淘汰，trace 记
-    "unmountable"（dropped_unmountable 口径），输出只剩 content 行。
+    钉 global 召回（per_dir 的 P 滤网现含 scene 目录，Phase 3 拍板 4）；
+    scene 目录标签在挂载场景 scene_001 上产出 scene 级实例：target_type
+    = "scene"、target_id=scene_001、证据非空（reason 无场景引用时兜底
+    挂载场景时间段，拍板 7）、evidence_scores 只 desc/dialogue 两键
+    （§6.2 场景级 visual 默认关时两腿）。同标签多实例各占名额独立进
+    选择池（拍板 3）。
     """
     scene_dir = {
         "dir_id": "dir_scene", "parent_id": None, "level": 1,
@@ -1857,13 +1862,96 @@ def test_v5_non_content_scope_dropped(session, content_fixture):
     trace = ProduceTrace()
     produced = _produce_v5_with_mock(
         session, content_fixture, cfg=_v5_cfg(recall_mode="global"),
-        policy=GenerationPolicy(max_tags=2), trace=trace,
+        policy=GenerationPolicy(max_tags=10), trace=trace,
         extra_dirs=[scene_dir],
         extra_tags=[("tag_301", "剧情反转", "dir_scene",
                      "关键时刻的情节反转")])
     assert produced
-    assert all(t.target_type == "content" for t in produced)
-    assert all(t.dir_id in {"dir_genre", "dir_mood"} for t in produced)
-    by_id = {c["tag_id"]: c for c in trace.snapshot()["candidates"]}
-    assert by_id["tag_301"]["outcome"] == "unmountable"
-    assert by_id["tag_301"]["sf"] is not None  # 淘汰发生在打分之后
+    scene_rows = [t for t in produced if t.target_type == "scene"]
+    assert scene_rows, "scene scope 候选应产出场景级实例（Phase 3）"
+    for tag in scene_rows:
+        assert tag.target_id in {"scene_001"
+                                 for scene in
+                                 content_fixture.content.scenes}
+        assert tag.dir_id == "dir_scene"
+        assert tag.evidence, "场景级空证据应兜底挂载场景（拍板 7）"
+        assert set(tag.evidence_scores) <= {"desc", "dialogue", "visual"}
+        assert tag.relevance_score > 0
+    # 实例键身份：同 tag_id 的行按 (target_type, target_id) 可区分
+    keys = {(t.tag_id, t.target_type, t.target_id or "")
+            for t in produced}
+    assert len(keys) == len(produced)
+    # trace 候选行按复合键入册（Phase 3）：tag_301 的 scene 实例可查
+    snap = {(c["tag_id"], c.get("target_type", "content"),
+             c.get("target_id", "")): c
+            for c in trace.snapshot()["candidates"]}
+    assert ("tag_301", "scene", "scene_001") in snap
+
+
+def _v5_character_content(content_fixture) -> "ContentJSON":
+    """在 content_fixture 基础上自建含角色表的角色级测试内容。
+
+    角色表 2 个（角色A/角色B），scene_001 的 character_ids 只挂角色A——
+    character_scenes 出场判定真实生效（角色B 无出场场景 → 材料零场景
+    行，relevance 打分照跑）。返回新 ContentJSON 对象（原 fixture 不动）。
+    """
+    import copy
+
+    data = copy.deepcopy(content_fixture)
+    data.content.characters = [
+        Character(character_id="char_001", name="角色A",
+                  aliases=["阿A"], description="急躁的仓库管理员"),
+        Character(character_id="char_002", name="角色B",
+                  aliases=[], description=None),
+    ]
+    for scene in data.content.scenes:
+        scene.character_ids = ["char_001"]
+        scene.character_emotions = [
+            CharacterEmotion(character="角色A", emotion="愤怒",
+                             character_id="char_001")]
+        for dialogue in scene.dialogues:
+            dialogue.speaker_id = "char_001"
+    return data
+
+
+def test_v5_character_scope_multi_mount(session, content_fixture):
+    """v5 Phase 3 角色级：character scope 候选锚 characters[] 表序前 10。
+
+    钉 global 召回；character 目录标签在出场角色上产出 character 级实例
+    （target_type="character"、target_id=character_id）；角色级证据腿只
+    desc/dialogue（§6.2 无视觉腿）；Evidence 从 relevance reason 正则
+    提取（角色级材料出场场景行天然携带场景行——mock 高分引 scene_id）；
+    trace 候选行按 (tag_id, character, character_id) 复合键入册。
+    """
+    from tagplatform.services.generation.closed.producer import (
+        ClosedTagProducer as _Producer)
+    character_dir = {
+        "dir_id": "dir_character", "parent_id": None, "level": 1,
+        "dir_name": "角色特质", "dir_type": "dir_dynamic",
+        "applicable_scope": "character", "description": "人物性格特质",
+        "aliases": []}
+    content = _v5_character_content(content_fixture)
+    trace = ProduceTrace()
+    _seed_library(
+        extra_dirs=[character_dir],
+        extra_tags=[("tag_401", "性格急躁", "dir_character",
+                     "易怒冲动的人物性格")])
+    spec = _build_spec(session, content, run_id="rg83",
+                       policy=GenerationPolicy(max_tags=10),
+                       closed_config=_v5_cfg(recall_mode="global"))
+    produced = _Producer().produce(spec, MOCK_LLM, MOCK_EMBEDDER,
+                                   trace=trace)
+    assert produced
+    char_rows = [t for t in produced if t.target_type == "character"]
+    # 角色B 无出场场景：character_scenes 空 → 材料零场景行 → mock 钳低
+    # 分门控淘汰；角色A 出场 → 高分实例存活
+    assert char_rows, "character scope 候选应产出角色级实例（Phase 3）"
+    for tag in char_rows:
+        assert tag.target_id == "char_001"
+        assert tag.dir_id == "dir_character"
+        assert set(tag.evidence_scores) <= {"desc", "dialogue"}
+        assert tag.relevance_score > 0
+    snap = {(c["tag_id"], c.get("target_type", "content"),
+             c.get("target_id", "")): c
+            for c in trace.snapshot()["candidates"]}
+    assert ("tag_401", "character", "char_001") in snap

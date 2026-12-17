@@ -42,7 +42,11 @@ class SelectionRow:
     - dir_id：候选归属目录（per-dir 保底的组键，召回时即定死）；
     - applicability：适用性/relevance 腿的 1–5 原分（trace 回填口径）；
     - evidence：该判定的证据列表（挂载解析产物）；
-    - mount：落库挂载点。
+    - mount：落库挂载点；
+    - target_type/target_id：实例维度（Phase 3 多挂载实例——同 tag_id
+      在 scene/character 池逐锚点多实例，各自独立进选择池竞争；缺省
+      content 形态，content 路径行为不变）。同一标签多实例"各占名额"
+      （用户拍板 3：不合并、不互斥）——实例键是选择/trace 的行身份。
     """
 
     sf: float
@@ -51,6 +55,8 @@ class SelectionRow:
     applicability: int
     evidence: list
     mount: Mount
+    target_type: str = "content"
+    target_id: str = ""
 
 
 def _guarantee_plan(rows: list[SelectionRow], *, max_tags: int,
@@ -90,14 +96,24 @@ def global_select(rows: list[SelectionRow], *, max_tags: int,
                   trace: ProduceTrace | None) -> list[SelectionRow]:
     """全局选择（producer 5.5 逐字节搬出 + 形状中性化）→ 终序行列表。
 
-    保底集（`_guarantee_plan`）+ 补足池（top_ids 之外的入池行按 sf 降序
+    保底集（`_guarantee_plan`）+ 补足池（top 键之外的入池行按 sf 降序
     取前 M−len(tops)）合并后整体按 sf 降序重排；trace 非空时回填终局
     kept/m_cap（纯旁观，不参与任何判定）。
+
+    Phase 3 实例键：行身份从 tag_id 扩为 (tag_id, target_type,
+    target_id)——同标签多实例各自计数（top 选中时另一实例不误判 m_cap；
+    入池/选中集合按实例键求差）。保底组键仍是 dir_id（目录级保底语义
+    不变——同目录多实例竞争组头）。trace resolve 按行携带的实例键
+    （缺省 content 形态与 content 路径调用一致）。
     """
     _valid_entries, tops = _guarantee_plan(rows, max_tags=max_tags,
                                            threshold=threshold)
-    top_ids = {row.tag_id for row in tops}
-    rest = sorted((row for row in rows if row.tag_id not in top_ids),
+
+    def _key(row: SelectionRow) -> tuple[str, str, str]:
+        return (row.tag_id, row.target_type, row.target_id)
+
+    top_keys = {_key(row) for row in tops}
+    rest = sorted((row for row in rows if _key(row) not in top_keys),
                   key=lambda row: -row.sf)
     # 输出整体按 Sf 降序：保底与补足合并后重排（入库行序 = 相关度
     # 降序的既有口径，v5 起如此）
@@ -105,14 +121,18 @@ def global_select(rows: list[SelectionRow], *, max_tags: int,
                       key=lambda row: -row.sf)
     if trace is not None:
         # 采集点 7：全局选择落定——selected 全员 kept；入池减 selected
-        # 的差集（可挂载但被 M 截下）记 m_cap。两组 tag_id 不相交，与
+        # 的差集（可挂载但被 M 截下）记 m_cap。两组实例键不相交，与
         # resolve 末次为准的覆盖语义互不干扰
-        selected_ids = {row.tag_id for row in selected}
+        selected_keys = {_key(row) for row in selected}
         for row in selected:
             trace.resolve(row.tag_id, "kept",
-                          applicability=row.applicability, sf=row.sf)
+                          applicability=row.applicability, sf=row.sf,
+                          target_type=row.target_type,
+                          target_id=row.target_id)
         for row in rows:
-            if row.tag_id not in selected_ids:
+            if _key(row) not in selected_keys:
                 trace.resolve(row.tag_id, "m_cap",
-                              applicability=row.applicability, sf=row.sf)
+                              applicability=row.applicability, sf=row.sf,
+                              target_type=row.target_type,
+                              target_id=row.target_id)
     return selected
