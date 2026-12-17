@@ -53,7 +53,7 @@ def make_spec(film, quota=10):
     [clustering.kmeans, clustering.agglomerative_cosine_average, clustering.hdbscan_cosine],
 )
 def test_representatives(method):
-    rows = [candidate(str(i), str(i), "stage1", "scene") for i in range(6)]
+    rows = [candidate(str(i), str(i), "stage1") for i in range(6)]
     samples = [r.candidate_id for r in rows]
     audit, dropped = {}, []
     vectors = SimpleNamespace(embed=lambda names, role: [[1, 0]] * 3 + [[0, 1]] * 3)
@@ -77,8 +77,8 @@ def test_representatives(method):
     [clustering.kmeans, clustering.agglomerative_cosine_average, clustering.hdbscan_cosine],
 )
 def test_cluster_uses_scene_occurrences_and_returns_unique_candidates(method):
-    frequent = replace(candidate("a", "科幻", "stage1", "scene"), scenes=("s1", "s2", "s3"))
-    rare = replace(candidate("b", "军事", "stage1", "scene"), scenes=("s1", "s2"))
+    frequent = replace(candidate("a", "科幻", "stage1"), scenes=("s1", "s2", "s3"))
+    rare = replace(candidate("b", "军事", "stage1"), scenes=("s1", "s2"))
     audit, dropped = {}, []
 
     def embed(names, role):
@@ -247,7 +247,7 @@ def test_judge_mount_and_blind_review(tmp_path, content_fixture, monkeypatch):
         (r["candidate_sources"][0], verdicts[r["candidate_id"]]["level"], r["target_type"])
         for r in audit["accepted"]
     } == {
-        ("stage1", "scene", "content"),
+        ("stage1", "content", "content"),
         ("stage2", "content", "content"),
         ("web_generic", "content", "content"),
         ("web_derived", "content", "content"),

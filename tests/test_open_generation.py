@@ -57,7 +57,9 @@ def test_batches(scenes, dirs, content_fixture):
     audit = {}
     first = run_stage1(*args, audit)
     assert len(audit["invalid_routes"]) == 4 // scenes // dirs
-    assert len(first) == 2 and all(len(c.scenes) == 2 and c.level == "scene" for c in first)
+    assert len(first) == 2 and all(
+        len(c.scenes) == 2 and c.level == "content" and c.target.scope == "content" for c in first
+    )
     second = run_stage2(*args, first, {})
     assert len(second) == 2 and all(c.level == "content" for c in second)
     assert len({c.candidate_id for c in first + second}) == 4

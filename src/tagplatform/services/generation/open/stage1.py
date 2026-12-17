@@ -142,7 +142,7 @@ def _merge(task, chunks):
                     (sid,),
                     reason,
                     "stage1",
-                    "scene",
+                    "content",
                     Target("content", task.spec.asset_id),
                 )
     merges = [dict(kept=ids[0], members=ids) for ids in members.values() if len(ids) > 1]

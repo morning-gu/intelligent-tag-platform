@@ -71,7 +71,7 @@ async def score(
     production=False,
     samples=None,
 ):
-    # 全片目录的一阶段代表也按 scene 取证，评分协议仅按 item.target.scope 分流。
+    # 独立衍生梗的场景级词仍走全片材料自主定位，评分协议仅按 item.target.scope 分流。
     content_items, scene_items, character_items = [], [], []
     scene_order = {
         sid: idx for idx, (sid, _) in enumerate(getattr(material, "scene_texts", ()))

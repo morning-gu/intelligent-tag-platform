@@ -36,7 +36,7 @@ def test_snapshot_and_rereview(tmp_path, content_fixture, monkeypatch):
     assert all(
         "level" not in r and r["target_type"] == "content" for r in snap["hits"] + snap["new_words"]
     )
-    assert snap["new_words"][0]["judge_reference"]["level"] == "scene"
+    assert snap["new_words"][0]["judge_reference"]["level"] == "content"
     assert snap["new_words"][0]["cluster_size"] == 6
     path.unlink()
 
@@ -216,11 +216,13 @@ def test_combined_run_shares_request_slots_and_publishes_each_review(tmp_path, c
     import threading
     import time
 
+    film = content_fixture.model_copy(deep=True)
+    film.content.scenes.append(film.content.scenes[0].model_copy(update={"scene_id": "scene_002"}))
     ids = ["tt0000001", "tt0000002", "tt0000003"]
     for tt in ids:
         path = tmp_path / "data" / tt / "content.json"
         path.parent.mkdir(parents=True)
-        path.write_text(content_fixture.model_dump_json(), encoding="utf8")
+        path.write_text(film.model_dump_json(), encoding="utf8")
 
     library = TagLibrary([Directory("dir", "主题", DIR_DYNAMIC)],
                          [TagDef("tag", "dir", "多线叙事", description="叙事风格")])

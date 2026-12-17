@@ -394,7 +394,7 @@ def test_scene_judge_batches_by_scene_order_with_ids_and_scene_materials(content
     spec = SimpleNamespace(run_id="r", prompt_samples=None)
     content_cands = [
         OpenCandidate("c1", "全片词", "词义", "dc", "主题", "定义", ("s1", "s2"), "理由", "stage2", "content", FILM_TARGET),
-        OpenCandidate("c2", "聚类代表", "词义", "dc", "主题", "定义", ("s1",), "理由", "stage1", "scene", FILM_TARGET),
+        OpenCandidate("c2", "聚类代表", "词义", "dc", "主题", "定义", ("s1",), "理由", "stage1", "content", FILM_TARGET),
     ]
     # 故意乱序输入，且 s1/s2 含同名标签「高能反转」；不涉及 s4
     scene_cands = [
@@ -715,3 +715,51 @@ def test_review_recovery_budgets_isolated_across_three_scopes(content_fixture):
     assert trace["budget"] == 12
     assert trace["empty_batches"] == [1, 2, 3]
     assert {r["scope"] for r in trace["batches"]} == {"content", "scene", "character"}
+
+
+def test_catalog_candidate_level_matches_target_scope_except_web_derived(content_fixture):
+    from types import SimpleNamespace
+
+    from tagplatform.capabilities.llm.client import LLMResponse
+    from tagplatform.services.content.rendering import FilmMaterial
+    from tagplatform.services.generation.open.judge import judge_candidates
+    from tagplatform.services.generation.open.types import OpenCandidate
+
+    for source in ("stage1", "stage2", "web_generic"):
+        with pytest.raises(ValueError, match="取证层级"):
+            OpenCandidate("bad", "词", "义", "dc", "主题", "定", ("s1",), "", source, "scene", FILM_TARGET)
+    with pytest.raises(ValueError, match="取证层级"):
+        OpenCandidate("bad_c", "词", "义", "dch", "人物", "定", ("s1", "s2"), "", "character", "content", Target("character", "c1"))
+    with pytest.raises(ValueError, match="取证层级非法"):
+        OpenCandidate("bad_m", "梗", "义", None, "热梗", "定", (), "", "web_derived", "character", FILM_TARGET)
+
+    film = content_fixture.model_copy(deep=True)
+    film.content.scenes = [
+        film.content.scenes[0].model_copy(update={"scene_id": f"s{i}", "description": f"描述{i}"})
+        for i in (1, 2)
+    ]
+    material = FilmMaterial.build(film, {"script"}, None)
+    stage1_content = OpenCandidate("c1", "全片代表", "义", "dc", "主题", "定", ("s1",), "", "stage1", "content", FILM_TARGET)
+    derived_scene = OpenCandidate("m1", "场景热梗", "义", None, "热梗", "定", (), "", "web_derived", "scene", FILM_TARGET)
+
+    class SingleSceneClient:
+        def complete(self, messages, run_id):
+            rows = [
+                review("全片代表", ids=["s1"], reason="仅 s1 提及"),
+                review("场景热梗", ids=["s1"], reason="s1 名场面"),
+            ]
+            return LLMResponse(json.dumps({"reviews": rows}), {}, {}, True)
+
+    audit = {}
+    verdicts = judge_candidates(
+        SimpleNamespace(run_id="r", prompt_samples=None),
+        SingleSceneClient(),
+        [stage1_content, derived_scene],
+        material,
+        (0.3, 0.4, 0.3),
+        audit,
+    )
+    assert verdicts["c1"].score_pass is False and "不足 2 个" in verdicts["c1"].score_reason
+    assert verdicts["m1"].score_pass is True and verdicts["m1"].evidence_scene_ids == ("s1",)
+    assert audit["verdicts"]["c1"]["level"] == "content"
+    assert audit["verdicts"]["m1"]["level"] == "scene"
