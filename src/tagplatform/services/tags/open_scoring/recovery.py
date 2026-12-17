@@ -104,7 +104,7 @@ async def _execute_phase(
             raise
         accumulate_usage(trace["usage"], response.usage)
         if samples is not None:
-            samples.capture(stage, client, request, batch.rid, response)
+            samples.capture(f"{stage}_{batch.step}", client, request, batch.rid, response)
         signal = classify(response)
         record.update(raw=response.content, signal=signal)
         valid = {}
