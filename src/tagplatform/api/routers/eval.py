@@ -218,11 +218,14 @@ class StartOpenRunRequest(BaseModel):
 
 
 class WebSearchRunPolicyRequest(BaseModel):
-    """联网搜索评测策略：联网搜索模态的产出结构固定（奖项新词 + 库内
-    素材来源），目录/标签上限/置信度阈值沿用生产配置，表单只放开搜索
-    供应商。"""
+    """联网搜索评测策略：目录/标签上限/置信度阈值沿用生产配置，表单放开
+    搜索供应商与 v6 流程两开关——`websearch_flow`（v6 新流程 | v5 旧
+    流程对照基线）、`websearch_keyword_source`（custom 定制关键字 |
+    generated 生成关键字，仅 v6 生效）。"""
 
     search_provider: Literal["bocha", "baidu", "wikipedia"] | None = None
+    websearch_flow: Literal["v5", "v6"] | None = None
+    websearch_keyword_source: Literal["custom", "generated"] | None = None
 
 
 class StartWebSearchRunRequest(BaseModel):

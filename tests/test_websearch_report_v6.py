@@ -1,0 +1,172 @@
+"""联网评测报告 v6 单测（Task 9）：按目录指标与过滤漏斗的口径钉死。
+
+口径：
+- 名称比对沿用 `_normalize_name`（NFKC + 去全部空白 + 去尾缀「奖」）；
+- 单片 × 单目录沿用 `_prf` 的 None≠0 纪律（该组合 GT 为空 → 不进分母，
+  不是 0 分）；
+- 目录级与列表级（summary）= 有效组合指标的算术平均，F1 先按单片算
+  再平均（不是由平均 P/R 推回）；
+- 漏斗：kept = 全部产出标签数、raw = kept + 被过滤条数、tag_valid =
+  kept + 过滤原因不等于 CAUSE_CITATION 的条数；目录条目都没有
+  keyword_source 键（v5 行）→ funnel None。
+
+真值形态（Task 7）：`{"directories": [dirName, …], "tags":
+{movieId: {dirName: [tagName, …]}}, "mismatched": [{"dir_name", "tag_name"}]}`
+——即运行器起跑时写入的 meta["gt"] 快照。
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from tagplatform.services.eval.websearch_report import assemble_websearch_report
+from tagplatform.services.eval.websearch_service import WebSearchMovieResult
+
+GT = {"directories": ["获奖情况/荣誉", "素材来源"],
+      "tags": {"tt1": {"获奖情况/荣誉": ["第33届金鸡奖最佳影片"], "素材来源": ["小说改编"]},
+               "tt2": {"获奖情况/荣誉": ["第44届奥斯卡最佳影片"], "素材来源": ["原创剧本"]}},
+      "mismatched": []}
+
+
+def _tag(item):
+    """标签行：名称字符串或 (名称, tag_type) 二元组（报告比对只读名称）。"""
+    name, tag_type = item if isinstance(item, tuple) else (item, None)
+    generalized = tag_type == "val_generalized"
+    return {"tag_id": None if generalized else f"t-{name}",
+            "tag_name": name, "tag_type": tag_type,
+            "origin": "generated" if generalized else "catalog",
+            "reason": None, "evidence": []}
+
+
+def _dir_entry(dir_name, tags, dropped=(), *, flow="v6"):
+    """目录条目（v6 形态；flow="v5" 不带 keyword_source/keywords/elapsed_ms）。"""
+    item = {"dir_id": f"dir-{dir_name}", "dir_name": dir_name,
+            "queries": [], "hit_count": 0, "note": "",
+            "tags": [_tag(tag) for tag in tags],
+            "dropped": list(dropped)}
+    if flow == "v6":
+        item["keyword_source"] = "custom"
+        item["keywords"] = []
+        item["elapsed_ms"] = 5
+    return item
+
+
+def _row(tt, ok=True, error=None, flow="v6", **dirs):
+    """构造单片结果行：dirs = {目录名: (产出标签清单, 被过滤行清单)}。
+
+    标签项为名称字符串或 (名称, tag_type) 二元组；ok=False 的失败行
+    directories 置空（运行器同口径：半截产出不可信）。
+    """
+    directories = ([] if not ok else
+                   [_dir_entry(name, tags, dropped, flow=flow)
+                    for name, (tags, dropped) in dirs.items()])
+    return WebSearchMovieResult(tt=tt, title=tt, ok=ok, error=error,
+                                elapsed_ms=1, directories=directories)
+
+
+def test_directory_metrics_are_macro_averages():
+    # tt1 奖项命中 1/1、来源命中 1/1；tt2 奖项产出 2 条命中 1 条、来源产出为空
+    report = assemble_websearch_report(
+        [_row("tt1", **{"获奖情况/荣誉": (["第33届金鸡奖最佳影片"], []),
+                        "素材来源": (["小说改编"], [])}),
+         _row("tt2", **{"获奖情况/荣誉": (["第44届奥斯卡最佳影片", "多出的奖"], []),
+                        "素材来源": ([], [])})],
+        {"status": "succeeded", "done": 2, "total": 2}, gt=GT)
+    award = next(d for d in report["directories"] if d["dir_name"] == "获奖情况/荣誉")
+    # F1 先按单片算（tt1 = 1.0，tt2 = 2×0.5×1÷1.5），目录级再取平均
+    assert (award["n_movies"], award["precision"], award["recall"]) == (2, 0.75, 1.0)
+    assert award["f1"] == pytest.approx((1.0 + 2 * 0.5 / 1.5) / 2)
+    source = next(d for d in report["directories"] if d["dir_name"] == "素材来源")
+    # tt2 产出为空：精确率与 F1 为空，只有 tt1 进平均
+    assert (source["precision"], source["recall"], source["f1"]) == (1.0, 0.5, 1.0)
+    assert report["summary"]["recall"] == pytest.approx(0.75)   # 列表级 = 四个组合的平均
+
+
+def test_movie_with_empty_gt_is_excluded_and_empty_output_scores_zero_recall():
+    report = assemble_websearch_report(
+        [_row("tt1", **{"获奖情况/荣誉": (["不在真值里的奖"], []), "素材来源": (["小说改编"], [])})],
+        {"status": "succeeded", "done": 1, "total": 1},
+        gt={"directories": ["获奖情况/荣誉", "素材来源"], "tags": {"tt1": {"素材来源": ["小说改编"]}},
+            "mismatched": []})
+    award = next(d for d in report["directories"] if d["dir_name"] == "获奖情况/荣誉")
+    assert (award["n_movies"], award["precision"], award["recall"]) == (0, None, None)
+
+
+def test_failed_movie_and_dropped_tags_do_not_count():
+    dropped = [{"tag_id": "g1", "tag_name": "被过滤的奖", "reason": "无引用", "cause": "未引用有效资料"}]
+    report = assemble_websearch_report(
+        [_row("tt1", ok=False, error="RuntimeError: x"),
+         _row("tt2", **{"获奖情况/荣誉": ([], dropped)})],
+        {"status": "succeeded", "done": 2, "total": 2}, gt=GT)
+    assert report["funnel"] == {"raw": 1, "tag_valid": 0, "kept": 0}
+    assert report["dropped"] == [{"tt": "tt2", "dir_name": "获奖情况/荣誉", **dropped[0]}]
+    award = next(d for d in report["directories"] if d["dir_name"] == "获奖情况/荣誉")
+    assert award["n_movies"] == 1 and award["recall"] == 0.0
+
+
+def test_funnel_is_none_for_v5_rows():
+    """目录条目没有 keyword_source 键（v5 行）→ funnel None（漏斗是 v6 口径）。"""
+    report = assemble_websearch_report(
+        [_row("tt1", flow="v5",
+              **{"获奖情况/荣誉": (["第33届金鸡奖最佳影片"], [])})],
+        {"status": "succeeded", "done": 1, "total": 1}, gt=GT)
+    assert report["funnel"] is None
+    assert report["dropped"] == []
+    award = next(d for d in report["directories"] if d["dir_name"] == "获奖情况/荣誉")
+    assert (award["n_movies"], award["precision"]) == (1, 1.0)  # 指标照算
+
+
+def test_funnel_counts_non_citation_drops_as_tag_valid():
+    """漏斗 tag_valid 只排除引用过滤（cause=CAUSE_CITATION）——格式/重名等
+    过滤是管线缺陷，与保留标签同侧计入 tag_valid。"""
+    dropped = [{"tag_id": "g1", "tag_name": "格式坏的奖", "reason": "解析失败",
+                "cause": "格式错误"},
+               {"tag_id": "g2", "tag_name": "没引用的奖", "reason": "无引用",
+                "cause": "未引用有效资料"}]
+    report = assemble_websearch_report(
+        [_row("tt1", **{"获奖情况/荣誉": (["第33届金鸡奖最佳影片"], dropped)})],
+        {"status": "succeeded", "done": 1, "total": 1}, gt=GT)
+    # kept=1；被过滤 2 条（1 条非引用原因）；raw = 1+2
+    assert report["funnel"] == {"raw": 3, "tag_valid": 2, "kept": 1}
+    assert [row["tag_name"] for row in report["dropped"]] == ["格式坏的奖", "没引用的奖"]
+
+
+def test_normalize_name_matches_award_suffix():
+    """产出带尾缀「奖」与真值不带——归一化后算同一条（命中而非漏检+多检）。"""
+    report = assemble_websearch_report(
+        [_row("tt1", **{"获奖情况/荣誉": (["第33届金鸡奖最佳影片奖"], [])})],
+        {"status": "succeeded", "done": 1, "total": 1}, gt=GT)
+    award = next(d for d in report["directories"] if d["dir_name"] == "获奖情况/荣誉")
+    assert (award["precision"], award["recall"], award["f1"]) == (1.0, 1.0, 1.0)
+    entry = report["movies"][0]["directories"][0]
+    assert (entry["n_gt"], entry["n_produced"]) == (1, 1)
+    assert entry["hits"] == ["第33届金鸡奖最佳影片"]  # 命中取真值原名
+    assert entry["missed"] == [] and entry["false_positives"] == []
+
+
+def test_mismatched_gt_tags_passthrough():
+    """meta["gt"]["mismatched"]（起跑时记录的不一致名称）透出为
+    mismatched_gt_tags；无 gt → 空表。"""
+    gt = {**GT, "mismatched": [{"dir_name": "素材来源", "tag_name": "不存在的名称"}]}
+    report = assemble_websearch_report(
+        [_row("tt1", **{"素材来源": (["小说改编"], [])})],
+        {"status": "succeeded", "done": 1, "total": 1}, gt=gt)
+    assert report["mismatched_gt_tags"] == [{"dir_name": "素材来源",
+                                             "tag_name": "不存在的名称"}]
+    no_gt = assemble_websearch_report(
+        [_row("tt1", **{"素材来源": (["小说改编"], [])})],
+        {"status": "succeeded", "done": 1, "total": 1})
+    assert no_gt["mismatched_gt_tags"] == []
+    assert no_gt["funnel"] == {"raw": 1, "tag_valid": 1, "kept": 1}
+
+
+def test_calibre_records_flow_and_keyword_source():
+    """calibre 增加 flow / keyword_source（meta["prompt"] 口径留痕）。"""
+    report = assemble_websearch_report(
+        [_row("tt1", **{"素材来源": (["小说改编"], [])})],
+        {"status": "succeeded", "done": 1, "total": 1,
+         "prompt": {"mode": "websearch", "version": "websearch-v6",
+                    "flow": "v6", "keyword_source": "custom"}}, gt=GT)
+    assert report["calibre"]["flow"] == "v6"
+    assert report["calibre"]["keyword_source"] == "custom"
+    assert report["calibre"]["prompt_version"] == "websearch-v6"
