@@ -15,6 +15,12 @@ v2 重构：每个 `dir_online` 目录独立一次 LLM 调用，输出统一为�
 - 单条畸形元素（缺键、类型不对、名称过长/占位、tag_id 不在词表、
   重名/重复）**降级丢弃**并告警——一条坏数据不该毁掉整轮。
 
+v6 增量（关键字检索 + 引用取证）：关键字生成分支的 `keywords` 清洗
+（`parse_websearch_keywords`），标签归纳分支的 `tag_id + tag_name +
+reason` 逐条四步校验（`parse_websearch_summary`）——校验不过的标签
+不再只计数，而是带着原因（`CAUSE_*`）进 `dropped`，供审计与评测
+漏斗展示；引用写法变体归一在 `extract_citations`。
+
 分层红线：本模块不得 import fastapi（设计文档 §9.4）。
 """
 
@@ -22,6 +28,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
@@ -38,13 +45,51 @@ logger = logging.getLogger(__name__)
 MAX_NAME_CHARS = 200
 _MAX_REASON_CHARS = 200
 
+# ---- v6 关键字生成分支 ----
+
+#: 最多保留的检索关键字数（prompt 约束 2-5 个，解析侧兜底）
+MAX_KEYWORDS = 5
+
+#: 单个关键字长度上限：超长视为长句，直接丢弃
+MAX_KEYWORD_CHARS = 30
+
+# ---- v6 标签归纳分支 ----
+
+#: 归纳 reason 落库截断长度（引用提取用模型给出的完整 reason）
+MAX_SUMMARY_REASON_CHARS = 500
+
+#: 过滤原因（目录审计 dropped[].cause / 评测漏斗文案）
+CAUSE_FORMAT = "格式错误"
+CAUSE_TAG_ID = "tag_id 不在目录标签清单"
+CAUSE_NAME = "名称不合法"
+CAUSE_DUPLICATE = "重复"
+CAUSE_CITATION = "未引用有效资料"
+
+#: 引用写法：`[3]`、`[3,5]`、`[3，5]`、`【3】`、`[ 3，5 ]` 都算（要求闭合
+#: 括号）；编号是否落在资料范围内由调用方按 hit_count 判断
+_CITATION_RE = re.compile(r"[\[【]\s*(\d+(?:\s*[,，]\s*\d+)*)\s*[\]】]")
+
 __all__ = [
     "MAX_NAME_CHARS",
+    "MAX_KEYWORDS",
+    "MAX_KEYWORD_CHARS",
+    "MAX_SUMMARY_REASON_CHARS",
+    "CAUSE_FORMAT",
+    "CAUSE_TAG_ID",
+    "CAUSE_NAME",
+    "CAUSE_DUPLICATE",
+    "CAUSE_CITATION",
     "CatalogItem",
     "NewTagItem",
     "WebSearchDirOutput",
+    "SummaryTag",
+    "DroppedTag",
+    "WebSearchSummaryOutput",
     "normalize_name",
     "parse_websearch_output",
+    "parse_websearch_keywords",
+    "parse_websearch_summary",
+    "extract_citations",
 ]
 
 
@@ -184,3 +229,180 @@ def parse_websearch_output(
         seen.add(key)
         new_tags.append(NewTagItem(name=name, reason=_reason(row.get("reason"))))
     return WebSearchDirOutput(new_tags=tuple(new_tags), dropped=dropped)
+
+
+# ---- v6：关键字生成分支的解析 ----
+
+
+def parse_websearch_keywords(content: str) -> tuple[str, ...]:
+    """解析关键字生成分支的 `{"keywords": [...]}`，清洗后最多 5 个。
+
+    清洗口径（设计 §3.1）：去首尾空白、去空、按 casefold 去重、丢弃超过
+    `MAX_KEYWORD_CHARS` 字的（长句）、最多保留 `MAX_KEYWORDS` 个。结构性
+    问题（非 JSON 对象、keywords 不是数组）抛 `LLMParseError`，由 producer
+    走纠正重试；缺键与 null 视为无产出（空元组）。
+    """
+    data = _load_object(content)
+    if "keywords" not in data:
+        return ()
+    value = data["keywords"]
+    if value is None:
+        return ()
+    if not isinstance(value, list):
+        raise LLMParseError(
+            f"LLM 输出的 keywords 不是 JSON 数组（{type(value).__name__}）")
+    keywords: list[str] = []
+    seen: set[str] = set()
+    for raw in value:
+        keyword = str(raw or "").strip()
+        if not keyword or len(keyword) > MAX_KEYWORD_CHARS:
+            continue
+        key = keyword.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        keywords.append(keyword)
+        if len(keywords) >= MAX_KEYWORDS:
+            break
+    return tuple(keywords)
+
+
+# ---- v6：标签归纳分支的解析与校验 ----
+
+
+@dataclass(frozen=True)
+class SummaryTag:
+    """一条通过校验的归纳标签。
+
+    固定值标签：`name` 是库内名称，`tag` 即该标签；泛化值标签：`tag` 是
+    泛化标签（类别），`name` 是模型给出的实际值（去首尾空白的原串）。
+    `refs` 是完整 reason 里按出现顺序去重后的资料编号。
+    """
+
+    tag: TagDef
+    name: str
+    reason: str = ""
+    refs: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True)
+class DroppedTag:
+    """一条被过滤的归纳标签（`cause` 取 `CAUSE_*` 常量，进审计与漏斗）。"""
+
+    tag_id: str
+    tag_name: str
+    reason: str = ""
+    cause: str = ""
+
+
+@dataclass(frozen=True)
+class WebSearchSummaryOutput:
+    """单目录一次归纳解析结果（kept 与 dropped 均允许为空）。"""
+
+    kept: tuple[SummaryTag, ...] = ()
+    dropped: tuple[DroppedTag, ...] = ()
+
+
+def extract_citations(reason: str) -> tuple[int, ...]:
+    """提取 reason 里的资料编号（`[3]`、`[3,5]`、`【3】`等写法，见
+    `_CITATION_RE`），按出现顺序去重；编号有效性由调用方判断。"""
+    refs: list[int] = []
+    for match in _CITATION_RE.finditer(reason):
+        for part in re.split(r"[，,]", match.group(1)):
+            ref = int(part.strip())
+            if ref not in refs:
+                refs.append(ref)
+    return tuple(refs)
+
+
+def _summarize_row(
+    row: object,
+    *,
+    tags_by_id: Mapping[str, TagDef],
+    hit_count: int,
+    seen_fixed: set[str],
+    seen_values: dict[str, set[str]],
+) -> SummaryTag | DroppedTag:
+    """对一条归纳行依次做四步检查，通过返回 `SummaryTag`，否则返回
+    `DroppedTag`（步骤与原因见 `parse_websearch_summary`）。"""
+    tag_id = row.get("tag_id") if isinstance(row, dict) else None
+    tag_name = row.get("tag_name") if isinstance(row, dict) else None
+    reason_raw = row.get("reason") if isinstance(row, dict) else None
+    tag_id = tag_id.strip() if isinstance(tag_id, str) else ""
+    tag_name = tag_name.strip() if isinstance(tag_name, str) else ""
+    reason = (reason_raw.strip()[:MAX_SUMMARY_REASON_CHARS]
+              if isinstance(reason_raw, str) else "")
+
+    def drop(cause: str) -> DroppedTag:
+        return DroppedTag(tag_id=tag_id, tag_name=tag_name,
+                          reason=reason, cause=cause)
+
+    # 1. 格式：是对象且 tag_id / tag_name / reason 都是非空字符串
+    if not (tag_id and tag_name and reason):
+        return drop(CAUSE_FORMAT)
+    # 2. tag_id 在目录标签清单里
+    tag = tags_by_id.get(tag_id)
+    if tag is None:
+        return drop(CAUSE_TAG_ID)
+    # 3. 类型规则：固定值按 tag_id 去重并统一写库内名称；泛化值校验
+    #    实际值并按目录内归一名去重
+    if tag.tag_type == "val_generalized":
+        name = tag_name  # 实际值 = 去首尾空白的原串（内部空白保留）
+        if (len(name) > MAX_NAME_CHARS or is_placeholder(name)
+                or name == tag.tag_name):
+            return drop(CAUSE_NAME)
+        values = seen_values.setdefault(tag.dir_id, set())
+        key = normalize_name(name).casefold()
+        if key in values:
+            return drop(CAUSE_DUPLICATE)
+        values.add(key)
+    else:
+        if tag.tag_id in seen_fixed:
+            return drop(CAUSE_DUPLICATE)
+        seen_fixed.add(tag.tag_id)
+        name = tag.tag_name
+    # 4. 引用：完整 reason 里至少一个编号落在 1..hit_count
+    refs = extract_citations(reason_raw)
+    if not any(1 <= ref <= hit_count for ref in refs):
+        return drop(CAUSE_CITATION)
+    return SummaryTag(tag=tag, name=name, reason=reason, refs=refs)
+
+
+def parse_websearch_summary(
+    content: str,
+    *,
+    tags_by_id: Mapping[str, TagDef],
+    hit_count: int,
+) -> WebSearchSummaryOutput:
+    """解析归纳分支的 `{"tags": [...]}`；单条不合格按序过滤并记原因。
+
+    每条依次四步检查，任一步不过即进 `dropped`（记录该步原因，后续步骤
+    不再做）：
+
+    1. 是对象且 `tag_id`/`tag_name`/`reason` 都是非空字符串 → 否则
+       `CAUSE_FORMAT`；
+    2. `tag_id` 在 `tags_by_id` 里 → 否则 `CAUSE_TAG_ID`；
+    3. 固定值按 `tag_id` 去重（`CAUSE_DUPLICATE`）、名称统一写成库内名称；
+       泛化值校验名称（非空、不超过 `MAX_NAME_CHARS` 字、不是占位词、
+       不等于泛化标签名 → `CAUSE_NAME`），同一目录内按空白归一名去重
+       （`CAUSE_DUPLICATE`），实际值保留去首尾空白的原串；
+    4. 引用里至少有一个编号落在 1..hit_count → 否则 `CAUSE_CITATION`。
+
+    结构性问题（非 JSON 对象、tags 不是数组）抛 `LLMParseError`，缺键与
+    null 视为无产出。引用提取用模型给出的完整 reason；存入
+    `SummaryTag.reason` 时截到 `MAX_SUMMARY_REASON_CHARS` 字。
+    """
+    rows = _rows(_load_object(content))
+    kept: list[SummaryTag] = []
+    dropped: list[DroppedTag] = []
+    seen_fixed: set[str] = set()
+    seen_values: dict[str, set[str]] = {}  # dir_id -> 归一名（casefold）集合
+    for row in rows:
+        outcome = _summarize_row(row, tags_by_id=tags_by_id,
+                                 hit_count=hit_count, seen_fixed=seen_fixed,
+                                 seen_values=seen_values)
+        if isinstance(outcome, DroppedTag):
+            dropped.append(outcome)
+        else:
+            kept.append(outcome)
+    return WebSearchSummaryOutput(kept=tuple(kept), dropped=tuple(dropped))

@@ -13,11 +13,18 @@ mode，读取表空置但设施保留），而本模式声明 `builds_prompt = T
 （自拼多段消息、含检索结果与库内词表），执行器装配时不会去取库模板。
 因此文案以本模块私有常量就地维护，改文案 = 改本文件。
 
+v6 增量（关键字检索 + 引用取证）：关键字生成与标签归纳两段独立
+prompt（标志行 `WEBSEARCH_KEYWORD_MARKER` / `WEBSEARCH_SUMMARY_MARKER`），
+标签清单按 `V6_TAG_LINE_TEMPLATE` 渲染（含 tag_type），归纳资料沿用
+`_hit_line` 的 `- [n]` 编号行供模型引用。文案就地维护的思路不变。
+
 组装用列表拼接而非 `str.format`：输出契约里全是字面花括号，拼接从根上
 避免转义漏写。
 """
 
 from __future__ import annotations
+
+from collections.abc import Sequence
 
 from tagplatform.capabilities.tools.search import SearchHit
 from tagplatform.services.tags.library import TagDef
@@ -68,6 +75,89 @@ _OUTPUT_FORMAT_LINES_NEWWORD = [
     '{"tags": [{"name": "标签全称", "reason": "一句话依据"}]}',
     "没有可输出的标签用空数组。不要输出任何其他文字。",
 ]
+
+
+# ---- v6（关键字生成 + 标签归纳）----
+
+#: v6 关键字生成分支的伪 LLM 分流标志（mock.py 逐字对齐，改动需同改两侧）
+WEBSEARCH_KEYWORD_MARKER = "## 联网搜索关键字生成"
+
+#: v6 标签归纳分支的伪 LLM 分流标志（mock.py 逐字对齐，改动需同改两侧）
+WEBSEARCH_SUMMARY_MARKER = "## 联网搜索标签归纳"
+
+#: v6 口径版本（落 generation_task.prompt_version）
+WEBSEARCH_V6_PROMPT_VERSION = "websearch-v6"
+
+#: v6 目录标签清单行的格式（tag_type 写库内原值；mock.py 逐字对齐解析）
+V6_TAG_LINE_TEMPLATE = "- 标签：{tag_id}｜{tag_name}｜{tag_type}｜{description}"
+
+#: v6 关键字解析重试提示：描述的输出形状必须与 parse.parse_websearch_keywords 同改
+WEBSEARCH_KEYWORD_RETRY_HINT = (
+    "\n\n上一次输出无法解析：请只输出一个 JSON 对象（以 { 开头、以 } 结尾），"
+    '含 "keywords" 一个字符串数组键（2 到 5 个检索关键字）。'
+    "不要输出解释文字或 Markdown 代码块。"
+)
+
+#: v6 归纳解析重试提示：描述的输出形状必须与 parse.parse_websearch_summary 同改
+WEBSEARCH_SUMMARY_RETRY_HINT = (
+    "\n\n上一次输出无法解析：请只输出一个 JSON 对象（以 { 开头、以 } 结尾），"
+    '含 "tags" 一个数组键；每行元素是 {"tag_id": "标签清单里的 tag_id", '
+    '"tag_name": "标签名称", "reason": "一句话依据，引用 [n]"}。'
+    "不要输出解释文字或 Markdown 代码块。"
+)
+
+_V6_KEYWORD_ROLE_LINES = [
+    "你是影视内容标签专家。为指定标签目录设计联网检索关键字，帮助找到",
+    "能佐证该影片标签的资料。",
+]
+
+_V6_KEYWORD_RULE_LINES = [
+    "## 关键字规则",
+    "a) 设计 2 到 5 个检索关键字，每个不超过 12 个字；",
+    "b) 关键字是资料里会出现的词（奖项名、名单、来源类型等），不是长句，"
+    "也不要把片名放进关键字；",
+    "c) 关键字贴合目录说明与标签清单，能覆盖不同的标签方向。",
+]
+
+_OUTPUT_FORMAT_LINES_KEYWORD = [
+    "## 输出格式",
+    "只输出一个 JSON 对象：",
+    '{"keywords": ["关键字1", "关键字2"]}',
+    "没有合适的关键字用空数组。不要输出任何其他文字。",
+]
+
+_V6_SUMMARY_ROLE_LINES = [
+    "你是影视内容标签专家。本任务只依据下方联网检索资料，为指定标签目录",
+    "归纳标签。不得凭猜测编造，也不得为凑数硬凑。",
+]
+
+_V6_SUMMARY_RULE_LINES = [
+    "## 归纳规则",
+    "a) 只依据检索资料，资料里没有依据时输出空数组，不要凭空编造；",
+    "b) 一项事实一条标签，多项时逐条分别输出；",
+    "c) 固定值标签：tag_id 取自清单，tag_name 写该标签的名称，同一个标签"
+    "最多输出一条；",
+    "d) 泛化值标签：tag_id 取自清单（表示类别），tag_name 写实际值全称，"
+    "按该标签描述的要求写全（含届次、机构、奖项名等，如有）；同一个 "
+    "tag_id 可以输出多条；不能把泛化标签本身的名称当作 tag_name；",
+    "e) reason 用一句话说明依据，并以 [n] 的形式引用支持该标签的资料"
+    "编号，可引用多个。",
+]
+
+_OUTPUT_FORMAT_LINES_SUMMARY = [
+    "## 输出格式",
+    "只输出一个 JSON 对象：",
+    '{"tags": [{"tag_id": "标签清单里的 tag_id", "tag_name": "标签名称", '
+    '"reason": "一句话依据，引用 [n]"}]}',
+    "没有可输出的标签用空数组。不要输出任何其他文字。",
+]
+
+
+def _v6_tag_line(tag: TagDef) -> str:
+    """一条目录标签清单行（tag_type 写库内原值，mock 逐字对齐解析）。"""
+    return V6_TAG_LINE_TEMPLATE.format(
+        tag_id=tag.tag_id, tag_name=tag.tag_name,
+        tag_type=tag.tag_type, description=tag.description)
 
 
 def _hit_line(index: int, hit: SearchHit) -> str:
@@ -163,11 +253,84 @@ def build_websearch_newword_prompt(
     return "\n".join(lines)
 
 
+def build_websearch_keyword_prompt(
+    title: str,
+    *,
+    dir_name: str,
+    description: str,
+    tags: Sequence[TagDef],
+) -> str:
+    """v6 关键字生成 prompt：按目录标签清单设计 2-5 个检索关键字。
+
+    检索资料节没有（此调用发生在检索之前）；片名进 prompt 仅用于"关键字
+    不含片名"的约束。产出契约与 parse.parse_websearch_keywords 同改。
+    """
+    lines = [WEBSEARCH_KEYWORD_MARKER]
+    lines += _V6_KEYWORD_ROLE_LINES
+    lines += ["", "## 影片", f"《{title}》", ""]
+    lines += ["## 目标目录", f"{dir_name}"]
+    if description:
+        lines += ["", f"目录说明：{description}"]
+    lines.append("")
+    lines.append("## 目录标签清单")
+    if tags:
+        lines += [_v6_tag_line(tag) for tag in tags]
+    else:
+        lines.append("（该目录暂无标签，请按目录说明设计通用关键字。）")
+    lines.append("")
+    lines += _V6_KEYWORD_RULE_LINES
+    lines.append("")
+    lines += _OUTPUT_FORMAT_LINES_KEYWORD
+    return "\n".join(lines)
+
+
+def build_websearch_summary_prompt(
+    title: str,
+    *,
+    dir_name: str,
+    description: str,
+    hits: Sequence[SearchHit],
+    tags: Sequence[TagDef],
+) -> str:
+    """v6 标签归纳 prompt：资料按 `[n]` 编号，模型输出 tag_id + tag_name +
+    reason（reason 引用资料编号）。
+
+    资料行沿用 `_hit_line` 的 `- [{index}] 标题｜摘要（链接）`（编号在本次
+    目录调用内有效）；调用方保证 hits 与 tags 非空（零命中目录不调模型、
+    无标签目录直接跳过）。产出契约与 parse.parse_websearch_summary 同改。
+    """
+    lines = [WEBSEARCH_SUMMARY_MARKER]
+    lines += _V6_SUMMARY_ROLE_LINES
+    lines += ["", "## 影片", f"《{title}》", ""]
+    lines += ["## 目标目录", f"{dir_name}"]
+    if description:
+        lines += ["", f"目录说明：{description}"]
+    lines.append("")
+    lines.append("## 目录标签清单")
+    lines += [_v6_tag_line(tag) for tag in tags]
+    lines.append("")
+    lines.append("## 联网检索资料")
+    lines += [_hit_line(index, hit) for index, hit in enumerate(hits, 1)]
+    lines.append("")
+    lines += _V6_SUMMARY_RULE_LINES
+    lines.append("")
+    lines += _OUTPUT_FORMAT_LINES_SUMMARY
+    return "\n".join(lines)
+
+
 __all__ = [
     "SOURCE_LINE_TEMPLATE",
+    "V6_TAG_LINE_TEMPLATE",
     "WEBSEARCH_MARKER",
+    "WEBSEARCH_KEYWORD_MARKER",
+    "WEBSEARCH_SUMMARY_MARKER",
     "WEBSEARCH_PROMPT_VERSION",
+    "WEBSEARCH_V6_PROMPT_VERSION",
     "WEBSEARCH_RETRY_HINT",
+    "WEBSEARCH_KEYWORD_RETRY_HINT",
+    "WEBSEARCH_SUMMARY_RETRY_HINT",
     "build_websearch_classify_prompt",
     "build_websearch_newword_prompt",
+    "build_websearch_keyword_prompt",
+    "build_websearch_summary_prompt",
 ]
