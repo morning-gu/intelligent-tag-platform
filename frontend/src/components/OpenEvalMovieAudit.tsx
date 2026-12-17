@@ -179,7 +179,7 @@ export function OpenGenerationAudit({
                 {
                   label: '角色生成',
                   key: 'character',
-                  children: `合格 ${charAudit.eligible_characters ?? 0} 人 · 送模 ${charAudit.sent_characters ?? 0} 人 · ${charAudit.items ?? 0} 条`,
+                  children: `角色 ${charAudit.sent_characters ?? 0} 人 · ${charAudit.items ?? 0} 条`,
                 },
               ]
             : []),

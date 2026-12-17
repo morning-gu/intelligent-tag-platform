@@ -575,8 +575,8 @@ describe('OpenEval 开放评测页', () => {
     await waitFor(() => expect(listOpenDirectories).toHaveBeenCalledWith('/cache/library.xlsx'))
     fireEvent.click(await screen.findByTitle('内容 / 主题'))
     expect(screen.queryByRole('spinbutton', { name: '最大标签数' })).not.toBeInTheDocument()
-    const sceneBatch = await screen.findByRole('spinbutton', { name: '每批场景数（j）' })
-    const directoryBatch = screen.getByRole('spinbutton', { name: '每批目录数（k）' })
+    const sceneBatch = await screen.findByRole('spinbutton', { name: '每批场景数' })
+    const directoryBatch = screen.getByRole('spinbutton', { name: '每批目录数' })
     const characterBatch = screen.getByRole('spinbutton', { name: '每批角色数' })
     expect(sceneBatch).toHaveAttribute('placeholder', '默认 4')
     expect(directoryBatch).toHaveAttribute('placeholder', '默认 3')
@@ -637,7 +637,7 @@ describe('OpenEval 开放评测页', () => {
     })
   })
 
-  it('closed 活跃（峰值探测）→ 起跑不再预判禁用（cap 由后端 409 把关）+ 达上限口径并列计数提示', async () => {
+  it('closed 活跃时起跑不再预判禁用（cap 由后端 409 把关）', async () => {
     mockIdleApis()
     mockedListRuns.mockResolvedValue([CLOSED_RUNNING_SUMMARY])
     render(<OpenEval />)
@@ -647,10 +647,7 @@ describe('OpenEval 开放评测页', () => {
     const startButton = await screen.findByRole('button', { name: /起\s*跑/ })
     // 并发准入由后端全形态合计 cap 把关：前端不再因 closed 活跃禁跑
     expect(startButton).not.toBeDisabled()
-    // busyHint 达上限口径（并列计数——closed run 也计入全形态合计，不再互斥）
-    expect(screen.getByText(/并发评测 run 达上限后起跑将被拒绝/)).toBeInTheDocument()
-    expect(screen.getByText(/当前进行中 1 个：闭环评测 run-closed-20261121-090000-zz77/)).toBeInTheDocument()
-    expect(screen.queryByText(/互斥/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/并发评测 run 达上限后起跑将被拒绝/)).not.toBeInTheDocument()
     // 服务端 cap 拒绝（409）→ 后端 detail（上限 N + 活跃 ids）经既有错误
     // 提示透出；按钮保持可重试
     mockedStartOpenRun.mockRejectedValue(
@@ -663,7 +660,7 @@ describe('OpenEval 开放评测页', () => {
     expect(screen.getByRole('button', { name: /起\s*跑/ })).not.toBeDisabled()
   })
 
-  it('open 活跃（挂载从历史发现）→ 进行中卡片 + 起跑不再禁用 + 达上限口径提示 + 取消按钮', async () => {
+  it('open 活跃（挂载从历史发现）→ 进行中卡片 + 起跑不再禁用 + 取消按钮', async () => {
     mockActiveRunApis()
     mockedGetOpenRun.mockResolvedValue({
       ...RUNNING_STATUS,
@@ -683,9 +680,7 @@ describe('OpenEval 开放评测页', () => {
     const startButton = await screen.findByRole('button', { name: /起\s*跑/ })
     // 并发准入由后端全形态合计 cap 把关：前端不再因自有活跃 run 禁跑
     expect(startButton).not.toBeDisabled()
-    // busyHint 达上限口径（并列计数，列出本页进行中 run）
-    expect(screen.getByText(/并发评测 run 达上限后起跑将被拒绝/)).toBeInTheDocument()
-    expect(screen.getByText(/当前进行中 1 个：run-20261121-120000-xy90/)).toBeInTheDocument()
+    expect(screen.queryByText(/并发评测 run 达上限后起跑将被拒绝/)).not.toBeInTheDocument()
     expect(screen.queryByText(/结束后才能再次起跑/)).not.toBeInTheDocument()
     expect(screen.queryByText(/互斥/)).not.toBeInTheDocument()
   })
