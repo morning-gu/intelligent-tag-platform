@@ -717,7 +717,13 @@ function WebSearchDirAuditBlock({ dir }: { dir: WebSearchDirAudit }) {
             {
               key: 'counts',
               label: '抽取产出',
-              children: `分类 ${dir.catalog_count} 条 · 新词 ${dir.new_tag_count} 条（解析丢弃 ${dir.parse_dropped} 条）`,
+              // v6 归纳条目（summary）的计数语义不同：catalog_count 记固定
+              // 值标签数、new_tag_count 记泛化值标签数，tags_raw_count 是
+              // 模型原始产出数（保留+被过滤）；v5 分类/新词条目维持旧文案
+              children: isSummary
+                ? `固定值 ${dir.catalog_count} 条 · 泛化值 ${dir.new_tag_count} 条` +
+                  `（模型原始产出 ${dir.tags_raw_count ?? 0} 条，被过滤 ${dropped.length} 条）`
+                : `分类 ${dir.catalog_count} 条 · 新词 ${dir.new_tag_count} 条（解析丢弃 ${dir.parse_dropped} 条）`,
             },
             { key: 'description', label: '目录描述', children: dir.description || NA },
             {

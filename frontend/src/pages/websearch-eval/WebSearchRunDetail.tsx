@@ -151,7 +151,8 @@ function MovieDirTable({
       render: (_, r) => (r.entry === null ? '暂无' : String(r.entry.n_produced)),
     },
     {
-      // 单目录耗时是 v6 审计键（条目没有该键 = v5 旧流程）→ 空不占位；
+      // 单目录耗时是 v6 审计键（条目没有该键 = v5 旧流程）→ 空；null =
+      // producer 提前返回片的合成零产出条目（无检索无耗时）→ 同空不占位。
       // 秒为展示单位、四舍五入取整，与闭环单片明细表（ClosedEvalMovieTable
       // 「耗时(秒)」）同款换算
       title: '耗时(秒)',
@@ -159,7 +160,7 @@ function MovieDirTable({
       onHeaderCell: () => NOWRAP_CELL,
       onCell: () => NOWRAP_CELL,
       render: (_, r) =>
-        r.entry?.elapsed_ms === undefined ? '' : String(Math.round(r.entry.elapsed_ms / 1000)),
+        r.entry?.elapsed_ms == null ? '' : String(Math.round(r.entry.elapsed_ms / 1000)),
     },
     {
       title: '操作',

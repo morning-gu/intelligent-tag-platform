@@ -930,6 +930,10 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
     expect(await within(detailSection).findByText('博查')).toBeInTheDocument()
     expect(within(detailSection).getByText('《教父》获奖情况/荣誉')).toBeInTheDocument()
     expect(within(detailSection).getByText('获第45届奥斯卡最佳影片奖')).toBeInTheDocument()
+    // v5 分类/新词条目维持旧产出文案（newword 条目：分类 0 · 新词 1）
+    expect(within(detailSection).getByText(
+      '分类 0 条 · 新词 1 条（解析丢弃 0 条）',
+    )).toBeInTheDocument()
   })
 
   it('联网搜索任务「审计」Tab 归纳目录块展示关键字来源、关键字、耗时与被过滤标签', async () => {
@@ -1028,6 +1032,13 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
     expect(within(detailSection).getByText('1.2 秒')).toBeInTheDocument()
     // 关键字与检索词分开渲染（生成模式检索词带片名前缀）
     expect(within(detailSection).getByText('《教父》获奖记录')).toBeInTheDocument()
+
+    // 抽取产出按归纳语义呈现（非 v5「分类/新词」旧文案）：固定值/泛化值 +
+    // 模型原始产出（tags_raw_count）与被过滤（dropped 长度）
+    expect(within(detailSection).getByText(
+      '固定值 1 条 · 泛化值 1 条（模型原始产出 3 条，被过滤 1 条）',
+    )).toBeInTheDocument()
+    expect(within(detailSection).queryByText(/^分类 1 条/)).not.toBeInTheDocument()
 
     // 被过滤标签列表（标签名、理由、原因）
     expect(within(detailSection).getByText('被过滤标签')).toBeInTheDocument()

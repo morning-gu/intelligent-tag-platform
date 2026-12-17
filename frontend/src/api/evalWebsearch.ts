@@ -69,11 +69,12 @@ export interface WebSearchRunSummary {
 }
 
 /** 产出标签行（report.json movies[].directories[].tags 行）：v6 起产出
- * 契约为固定值/泛化值都带 tag_id（泛化值带生成的 tag_id，固定值为库内词）。 */
+ * 契约为固定值/泛化值都带 tag_id（泛化值带生成的 tag_id，固定值为库内词）。
+ * tag_type 旧流程行与更早的旧 run 行为 null（无该口径）——按「暂无」呈现。 */
 export interface WebSearchTagRow {
   tag_id: string | null
   tag_name: string
-  tag_type: string
+  tag_type: string | null
   origin: string
   reason: string | null
   evidence: WebSearchEvidenceRow[]
@@ -98,15 +99,17 @@ export interface WebSearchEvidenceRow {
 
 /** 单片 × 单目录行（report.json movies[].directories 行）：v6 条目带
  * keyword_source/keywords/elapsed_ms 审计键，v5 条目没有（以 keyword_source
- * 键判漏斗口径、以 elapsed_ms 有无误判耗时列）；比对八键由报告补齐。 */
+ * 键判漏斗口径、以 elapsed_ms 有无误判耗时列）；比对八键由报告补齐。
+ * keyword_source/elapsed_ms 允许 null：producer 提前返回片（片名为空等）
+ * 的合成零产出条目没有检索痕迹。 */
 export interface WebSearchMovieDirectoryRow {
   dir_id: string
   dir_name: string
-  keyword_source?: WebSearchKeywordSource
+  keyword_source?: WebSearchKeywordSource | null
   keywords?: string[] | null
   queries?: string[] | null
   hit_count?: number | null
-  elapsed_ms?: number
+  elapsed_ms?: number | null
   note: string
   tags: WebSearchTagRow[]
   dropped: WebSearchDroppedTagRow[]

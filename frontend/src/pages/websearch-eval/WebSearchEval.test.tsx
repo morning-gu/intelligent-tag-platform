@@ -520,10 +520,6 @@ function mockOneActiveAndClosedBusyApis() {
   mockedGetWebSearchReport.mockRejectedValue(new ApiError(404, '该 run 无报告'))
 }
 
-/** 选中数据集下拉第一项（先打开新建评测抽屉，再打开下拉按 option 点击）。
- * 连续起跑重开 Modal 时 rc-select 的下拉开态可能残留（且选中值带 title 的
- * selection item 会与下拉 option 撞 title 查询）——按 role=listbox/option
- * 查询，下拉已开则不再 mouseDown（避免反被关上）。 */
 /** 选中数据集下拉第一项（先打开新建评测抽屉，再打开下拉按 title 点击）。
  * 查询收窄到**已打开**的下拉容器：连续起跑重开 Modal 后选中值自带 title 的
  * selection item 会与下拉 option 撞 title 查询（数据集下拉唯一开放实例用
