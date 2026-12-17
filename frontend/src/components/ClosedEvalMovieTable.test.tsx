@@ -155,11 +155,11 @@ const SUMMARY: MovieSummaryPayload = {
 const TRACE: MovieTrace = {
   counts: FUNNEL,
   candidates: [
-    { tag_id: 'c-1', tag_name: '保留候选', dir_id: 'd-1', recall: 0.9, batch: 0, outcome: 'kept', applicability: 5, sf: 0.88 },
-    { tag_id: 'c-2', tag_name: null, dir_id: 'd-1', recall: 0.8, batch: 0, outcome: 'unmentioned', applicability: null, sf: null },
-    { tag_id: 'c-3', tag_name: '门控候选', dir_id: 'd-2', recall: 0.7, batch: 1, outcome: 'gate', applicability: 3, sf: null },
-    { tag_id: 'c-4', tag_name: '挂载候选', dir_id: 'd-2', recall: 0.6, batch: 1, outcome: 'unmountable', applicability: 4, sf: 0.55 },
-    { tag_id: 'c-5', tag_name: '截断候选', dir_id: 'd-3', recall: 0.5, batch: 2, outcome: 'm_cap', applicability: 5, sf: 0.44 },
+    { tag_id: 'c-1', tag_name: '保留候选', dir_id: 'd-1', recall: 0.9, batch: 0, outcome: 'kept', applicability: 5, sf: 0.88, target_type: 'content', target_id: null },
+    { tag_id: 'c-2', tag_name: null, dir_id: 'd-1', recall: 0.8, batch: 0, outcome: 'unmentioned', applicability: null, sf: null, target_type: 'content', target_id: null },
+    { tag_id: 'c-3', tag_name: '门控候选', dir_id: 'd-2', recall: 0.7, batch: 1, outcome: 'gate', applicability: 3, sf: null, target_type: 'content', target_id: null },
+    { tag_id: 'c-4', tag_name: '挂载候选', dir_id: 'd-2', recall: 0.6, batch: 1, outcome: 'unmountable', applicability: 4, sf: 0.55, target_type: 'content', target_id: null },
+    { tag_id: 'c-5', tag_name: '截断候选', dir_id: 'd-3', recall: 0.5, batch: 2, outcome: 'm_cap', applicability: 5, sf: 0.44, target_type: 'content', target_id: null },
   ],
   batches: [
     { dir_id: 'd-1', batch: 0, n: 2, parse_retried: false },

@@ -347,11 +347,11 @@ function DetailGroups({ detail, runId }: { detail: MovieDetail; runId: string })
     return <EvidenceCard assetId={detail.tt} evidence={evidence} collapsible />
   }
 
-  function tagColumn(): TableProps<ProducedTag>['columns'][number] {
+  function tagColumn(): NonNullable<TableProps<ProducedTag>['columns']>[number] {
     return { title: '标签', key: 'tag', render: (_, t) => t.tag_name ?? t.tag_id }
   }
 
-  function evidenceColumn(): TableProps<ProducedTag>['columns'][number] {
+  function evidenceColumn(): NonNullable<TableProps<ProducedTag>['columns']>[number] {
     return {
       title: '证据',
       key: 'evidence',
