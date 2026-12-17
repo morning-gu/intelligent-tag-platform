@@ -124,7 +124,7 @@ def test_openai_lazy_import_red_line():
 
 
 # ---------- 传输超时三件套（2026-12-13 端点假死/滴流事故） ----------
-# 三种挂起形态与对策：全静默（200 头后零字节，httpx read 超时触发）、
+# 三种挂起形态与对策：全静默（200 头后零字节，httpx2 read 超时触发）、
 # 滴流（偶发字节不断重置 per-read 计时器，逐 chunk 总时限检查兜底）、
 # 假死（迭代线程卡在底层 recv，chunk 永不到达——2026-12-14 ec86 悬挂
 # 事故，watchdog 到点 shutdown 底层 socket 强制解除）。
@@ -140,7 +140,7 @@ import pytest
 from tagplatform.capabilities.llm.client import (
     LLMCallTimeout,
     _drain_stream,
-    _httpx_timeout,
+    _httpx2_timeout,
 )
 
 
@@ -204,8 +204,8 @@ def test_drain_stream_total_deadline_and_close():
     assert stream.closed == 1  # 超时路径必须掐断流（不留挂起连接）
 
 
-def test_httpx_timeout_shape():
-    t = _httpx_timeout(connect=5.0, read=60.0)
+def test_httpx2_timeout_shape():
+    t = _httpx2_timeout(connect=5.0, read=60.0)
     # write/pool 维持 SDK 默认 600s：多帧 base64 上传不受 read 收紧影响
     assert (t.connect, t.read, t.write, t.pool) == (5.0, 60.0, 600.0, 600.0)
 

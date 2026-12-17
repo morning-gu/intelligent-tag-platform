@@ -2,7 +2,7 @@
 
 通过百度千帆 v2 API（/v2/ai_search/web_search）执行联网搜索，返回结构化
 搜索结果。认证使用 Bearer token（Qianfan API Key 格式 bce-v3/AK/SK），
-经 httpx 发送请求，传输层可注入便于测试零网络。
+经 httpx2 发送请求，传输层可注入便于测试零网络。
 
 企业内网部署：proxy 与 verify_ssl 经 settings 配置（华为代理拦截 SSL，
 需 verify=False + 显式 proxy）。API Key 经环境变量 BAIDU_SEARCH_API_KEY

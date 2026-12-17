@@ -2,9 +2,9 @@
 
 `client` fixture 基于临时文件库 + mock 嵌入器 + mock LLM 配置构建 FastAPI
 应用（真 app、真文件 DB），经 TestClient 在进程内发请求（不起真实服务端口）。
-注：计划原文为 `httpx.Client(transport=ASGITransport(app=...))`，但 httpx 的
+注：计划原文为 `httpx.Client(transport=ASGITransport(app=...))`，但 httpx2 的
 ASGITransport 仅支持异步（无同步 handle_request），故改用 FastAPI 官方推荐的
-TestClient——同为 httpx 之上的同步封装，契约（同步、进程内、临时库）不变。
+TestClient——同为 httpx2 之上的同步封装，契约（同步、进程内、临时库）不变。
 应用本身不建表（生产由 alembic 迁移管理），fixture 先按 `Base.metadata`
 对临时库建表再启动 app。
 `session` fixture 为 ORM 测试提供函数级隔离的内存库会话：每测试新建

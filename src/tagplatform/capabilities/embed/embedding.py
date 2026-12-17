@@ -215,7 +215,7 @@ class RemoteEmbedder:
     def _build_transport(self) -> RemoteTransport:
         """按 base_url 构建真实 urllib transport（仅首次 embed 且未注入时调用）。
 
-        stdlib urllib：不引 httpx/openai——嵌入层保持零网络重依赖，
+        stdlib urllib：不引 httpx2/openai——嵌入层保持零网络重依赖，
         mock/测试路径连 import 开销都不付。
         """
         import json

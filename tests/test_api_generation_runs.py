@@ -579,7 +579,7 @@ def test_run_files_whitelist_and_llm_raw_download(client, tmp_path):
     report_name = f"audit/{next(audit_dir.glob('*.md')).name}"
     assert client.get(f"{base}/{report_name}").status_code == 200
 
-    # 白名单外与越界：404（`..%2F` 编码形态直达守卫；裸 ../ 会被 httpx
+    # 白名单外与越界：404（`..%2F` 编码形态直达守卫；裸 ../ 会被 httpx2
     # 规整成白名单内的 meta.json——穿越防线在 resolve_run_file）
     assert client.get(f"{base}/meta.json.tmp").status_code == 404
     assert client.get(f"{base}/..%2F..%2Fmeta.json").status_code == 404

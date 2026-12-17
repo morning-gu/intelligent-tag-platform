@@ -31,7 +31,7 @@ v2 契约（落点完全由 `dir_type=dir_online` 声明，逐目录二分任务
 
 零网络红线：全程用 MockLLM（`zero_network = True`）或注入桩 transport
 （`_bocha_transport` + `_RecordingLLM` 去零网络能力位 + 带 bocha key 的
-Settings），真实 httpx 不出网。MockLLM 按片名哈希确定性产出，正向路径
+Settings），真实 httpx2 不出网。MockLLM 按片名哈希确定性产出，正向路径
 用例（注入检索命中）据此钉死期望值（片名 `示例电影`：新词目录 = 2 条
 嵌目录名的模拟新词；候选 [tag_orig/tag_novel/tag_adapt/tag_script] 的分类
 目录 = 1 条 tag_script；片名 `流浪地球`：新词 1 条、分类 1 条 tag_novel）。

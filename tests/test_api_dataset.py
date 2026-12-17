@@ -206,7 +206,7 @@ def test_asset_detail_path_traversal_404(client, tmp_path):
     蜜罐反证：数据集根之外的 tmp_path/secret/content.json，裸
     `DatasetReader.load("../../secret")` 无守卫时真能读到它（穿越真实可达，
     非「碰巧 404」）——编排层守卫（`^[A-Za-z0-9_-]{1,64}$`）把它拦成 404。
-    守卫用直接调用断言（raw `../` 会被 httpx 客户端规范化掉到不了服务端，
+    守卫用直接调用断言（raw `../` 会被 httpx2 客户端规范化掉到不了服务端，
     编码形态经 HTTP 层另测）。
     """
     from fastapi import HTTPException
