@@ -16,7 +16,11 @@
   检索是"线索"，奖项名称与素材来源必须过人工；重跑只清本模式自己的待审
   行；
 - 唯一索引兜底：同批重复产出只落一行（第二个被跳过）；
-- 契约校验：catalog 缺 tag_id / generated 缺 dir_id / 未知 origin → ValueError。
+- 泛化值（v6）：`tag_type="val_generalized"` 的库内命中行把实际值写进
+  `candidate_name`——同一库内标签（tag_id）下允许多个实际值共存
+  （`ux_pre_tag_catalog` 已随 v4_0004 取消），去重键含实际值；
+- 契约校验：catalog 缺 tag_id / 泛化值缺实际值 / generated 缺 dir_id /
+  未知 origin → ValueError。
 """
 
 import json
@@ -26,6 +30,8 @@ import pytest
 from tagplatform.capabilities.storage.models import (
     AssetTag,
     PreAssetTag,
+    TagCatalog,
+    TagDefine,
 )
 from tagplatform.services.generation import Evidence, ProducedTag
 from tagplatform.services.generation.persist import PersistSummary, persist_tags
@@ -299,3 +305,44 @@ def test_websearch_rerun_keeps_finalized(session):
                             origin="generated", dir_id="dir_genre")], "websearch")
     assert s.skipped_finalized == 1 and s.cleared == 0
     assert session.query(PreAssetTag).count() == 1
+
+
+# ---------- 泛化值入库（v6：同库内标签下多个实际值） ----------
+
+
+def _seed_award_tag(session):
+    """泛化值标签 g1 的父行（tag_id 外键指 tag_define，先补目录与定义）。"""
+    session.add(TagCatalog(dir_id="dir_award", dir_name="获奖荣誉",
+                           dir_type="dir_online", description="联网检索的奖项荣誉",
+                           applicable_scope="content"))
+    session.add(TagDefine(tag_id="g1", tag_name="获奖荣誉",
+                          tag_type="val_generalized",
+                          description="泛化值标签：一届颁奖礼可产出多个奖项",
+                          dir_id="dir_award"))
+    session.flush()
+
+
+def _gtag(value: str) -> ProducedTag:
+    return ProducedTag(origin="catalog", tag_id="g1", tag_name=value, candidate_type=None,
+                       candidate_description=None, relevance_score=None, confidence=1.0,
+                       evidence=[], dir_id="dir_award", tag_type="val_generalized")
+
+
+def test_websearch_generalized_rows_keep_two_values_under_one_tag_id(session):
+    _seed_award_tag(session)
+    values = ["第33届中国电影金鸡奖最佳故事片奖", "第33届中国电影金鸡奖最佳导演奖"]
+    summary = persist_tags(session, "a1", [_gtag(v) for v in values], "websearch")
+    assert summary.inserted == 2
+    rows = session.query(PreAssetTag).order_by(PreAssetTag.id).all()
+    assert [(r.tag_id, r.candidate_name) for r in rows] == [("g1", values[0]), ("g1", values[1])]
+
+
+def test_websearch_generalized_duplicate_in_batch_lands_once(session):
+    _seed_award_tag(session)
+    assert persist_tags(session, "a1", [_gtag("同一个奖"), _gtag("同一个奖")], "websearch").inserted == 1
+
+
+def test_websearch_generalized_without_value_raises(session):
+    _seed_award_tag(session)
+    with pytest.raises(ValueError, match="泛化标签缺少实际值"):
+        persist_tags(session, "a1", [_gtag("  ")], "websearch")

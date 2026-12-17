@@ -13,6 +13,10 @@
 - 落库撞部分唯一索引（merge 到同资产已挂标签 / modify 改名撞已有候选）
   → ConflictError("该资产已挂此标签")，回滚后行不变；
 - 服务内 commit：审核后 rollback，行变更仍在。
+
+merge 冲突口径（v4_0004 取消 ux_pre_tag_catalog 后）：同资产已挂标签改为
+应用层前置检查（变更前零副作用）；同 tag_id 但候选名非空的泛化值行不算
+"已挂"，merge 仍可进行（同一库内标签允许多个实际值）。
 """
 
 import pytest
@@ -174,7 +178,8 @@ def test_merge_unknown_target_raises(session):
 
 
 def test_merge_onto_mounted_tag_conflict(session):
-    """同资产已挂该标签 → 撞 ux_pre_tag_catalog → ConflictError（API 409）。"""
+    """同资产已挂该标签 → 应用层前置检查（v4_0004 取消 ux_pre_tag_catalog）
+    → ConflictError（API 409）。"""
     _seed_row(session, origin="closed", tag_id="tag_action")  # a1 已挂 tag_action
     row = _seed_row(session)  # 库外新词
     with pytest.raises(ConflictError, match="该资产已挂此标签"):
@@ -183,6 +188,18 @@ def test_merge_onto_mounted_tag_conflict(session):
     fresh = session.get(PreAssetTag, row.id)
     assert fresh.review_status == "pending" and fresh.tag_id is None
     assert fresh.candidate_name == "多线叙事"
+
+
+def test_merge_onto_tag_with_generalized_value_rows_allowed(session):
+    """同 tag_id 但候选名非空的泛化值行不算"已挂"：merge 照常并入。"""
+    session.add(PreAssetTag(asset_id="a1", target_type="content", target_id="a1",
+                            tag_id="tag_action", candidate_name="成龙式功夫片",
+                            origin="websearch", review_status="pending"))
+    row = _seed_row(session)
+    returned = apply_review(session, row.id, "merge", "alice",
+                            {"merge_to_tag_id": "tag_action"})
+    assert returned.tag_id == "tag_action" and returned.candidate_name is None
+    assert returned.review_status == "approved"
 
 
 def test_modify_onto_existing_candidate_name_conflict(session):

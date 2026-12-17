@@ -106,10 +106,12 @@ class TagDefine(Base):
 
 
 class PreAssetTag(Base):
-    """待审核标签：生成结果 + 审核队列（asset×tag 去重，每资产每标签一行）。
+    """待审核标签：生成结果 + 审核队列（去重键 asset×target×tag_id×candidate_name）。
 
     - `origin` 记录产出来源（closed/open/websearch），不可变；
-    - `tag_id` 有值 = 命中库内标签（closed 全量；open 的重复项合入时赋值）；
+    - `tag_id` 有值 = 命中库内标签（closed 全量；open 的重复项合入时赋值；
+      v6 泛化值行同标签可多行——`ux_pre_tag_catalog` 已随 v4_0004 取消，
+      同资产同 tag_id 的去重由入库/审核服务按候选名应用层兜底）；
     - `tag_id` 为空 + `candidate_name` 有值 = 库外新词，审核通过后由合入流程
       补 `tag_id` / `candidate_dir_id`；
     - `target_type/target_id` 显式挂载粒度，本期只写 content（= asset_id），
@@ -136,16 +138,6 @@ class PreAssetTag(Base):
         CheckConstraint(
             "review_status IN ('pending', 'approved', 'rejected')",
             name="ck_pre_tag_review_status",
-        ),
-        Index(
-            "ux_pre_tag_catalog",
-            "asset_id",
-            "target_type",
-            "target_id",
-            "tag_id",
-            unique=True,
-            sqlite_where=text("tag_id IS NOT NULL"),
-            postgresql_where=text("tag_id IS NOT NULL"),
         ),
         Index(
             "ux_pre_tag_candidate",

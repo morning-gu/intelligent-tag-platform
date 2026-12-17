@@ -14,7 +14,11 @@
 前置与错误（API 层映射 404/409/422）：
 - 行不存在 → ValueError("标签行不存在")（API 层 404）；
 - review_status != "pending" → ConflictError("该标签已被处理")（API 层 409）；
-- 落库撞部分唯一索引 → ConflictError("该资产已挂此标签")（API 层 409）；
+- merge 到同资产同实体已挂的标签 → 应用层前置检查抛
+  ConflictError("该资产已挂此标签")（API 层 409）——v4_0004 取消
+  `ux_pre_tag_catalog`（泛化值：同 tag_id 多行共存）后唯一性由这里前置兜底；
+- 落库撞 `ux_pre_tag_candidate` 部分唯一索引（modify 改名撞已有候选）→
+  ConflictError("该资产已挂此标签")（API 层 409）；
 - 非法 action / modify 无可改字段 / 字段为空或超长 / merge 缺目标或目标
   不在标签库 / 新词没有归属目录 → ValueError（API 层 422）。
 
@@ -45,8 +49,9 @@ logger = logging.getLogger(__name__)
 
 
 class ConflictError(Exception):
-    """审核冲突：目标行已被处理（review_status 非 pending），或落库撞部分
-    唯一索引（同资产同实体已挂该标签/已有同名候选）。"""
+    """审核冲突：目标行已被处理（review_status 非 pending）、merge 目标已挂
+    （应用层前置检查——v4_0004 取消 ux_pre_tag_catalog 后唯一性前置到变更前），
+    或落库撞 `ux_pre_tag_candidate`（同资产同实体已有同名候选）。"""
 
 
 # modify 动作 payload 键 → 行内字段映射（canonical 键在前，展示别名在后）
@@ -182,6 +187,24 @@ def apply_review(session: Session, row_id: int, action: str,
             raise ValueError("merge 动作必须提供 merge_to_tag_id")
         if library.tag(merge_to) is None:
             raise ValueError(f"目标标签不存在于标签库：{merge_to}")
+        # ux_pre_tag_catalog 取消（v4_0004）后唯一性前置到应用层：同资产同
+        # 挂载点已有该标签的"已挂"行（tag_id 相同且候选名为空）则拒绝。
+        # 泛化值行（同 tag_id、候选名非空）不算已挂——同一库内标签允许多个
+        # 实际值共存。校验在一切行变更之前，失败零副作用。
+        mounted = (
+            session.query(PreAssetTag.id)
+            .filter(
+                PreAssetTag.asset_id == row.asset_id,
+                PreAssetTag.target_type == row.target_type,
+                PreAssetTag.target_id == row.target_id,
+                PreAssetTag.tag_id == merge_to,
+                PreAssetTag.candidate_name.is_(None),
+                PreAssetTag.id != row.id,
+            )
+            .first()
+        )
+        if mounted is not None:
+            raise ConflictError("该资产已挂此标签")
 
     new_fields: dict[str, str] = {}
     if action == "modify":
@@ -260,8 +283,9 @@ def apply_review(session: Session, row_id: int, action: str,
         if private:
             return row
     except IntegrityError:
-        # 撞部分唯一索引（ux_pre_tag_catalog / ux_pre_tag_candidate）：
-        # merge 到同资产同实体已挂的标签，或 modify 改名与已有候选重名。
+        # 撞部分唯一索引（ux_pre_tag_candidate）：modify 改名与已有候选重名。
+        # merge 的"同资产已挂"冲突已前置为应用层检查（v4_0004 取消
+        # ux_pre_tag_catalog），不再走落库兜底。
         session.rollback()
         raise ConflictError("该资产已挂此标签")
 

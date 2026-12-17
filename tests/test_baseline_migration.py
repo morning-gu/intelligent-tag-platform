@@ -38,14 +38,15 @@ def test_baseline_upgrade_idempotent_and_downgrade(tmp_path, monkeypatch, existi
                           "asset_tag", "asset_meme_tag", "asset_summary_embedding"}
         with engine.connect() as c:
             assert c.execute(sa.text(
-                "select version_num from alembic_version")).scalar() == "v4_0003"
+                "select version_num from alembic_version")).scalar() == "v4_0004"
             # fetchall 先物化再 dict：直接 dict(CursorResult) 会走
             # Result.keys() 的映射路径（'not subscriptable'）——行集合
             # 物化后才是 (name, sql) 对的序列
             idx = dict(c.execute(sa.text(
                 "select name, sql from sqlite_master where type='index' "
                 "and sql is not null")).fetchall())
-            assert "WHERE" in idx["ux_pre_tag_catalog"]
+            # v4_0004 取消 ux_pre_tag_catalog（泛化值：同 tag_id 多行共存）
+            assert "ux_pre_tag_catalog" not in idx
             assert "WHERE" in idx["ux_pre_tag_candidate"]
         command.upgrade(cfg, "head")                 # 幂等：二次 upgrade 无操作
         command.downgrade(cfg, "base")
