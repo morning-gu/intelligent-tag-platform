@@ -49,6 +49,7 @@ from tagplatform.services.generation.websearch.parse import (
 from tagplatform.services.generation.websearch.prompts import (
     V6_TAG_LINE_TEMPLATE,
     WEBSEARCH_KEYWORD_MARKER,
+    WEBSEARCH_KEYWORD_RETRY_HINT,
     WEBSEARCH_SUMMARY_MARKER,
     build_websearch_keyword_prompt,
     build_websearch_summary_prompt,
@@ -253,6 +254,28 @@ class _FailDirSummaryLLM:
         return MOCK_LLM.complete(messages, run_id)
 
 
+class _KeywordAnswerLLM:
+    """对指定目录的关键字调用固定返回给定内容（两次尝试都如此），其余
+    调用透传 mock（模拟关键字生成失败：非 JSON / 清洗后空清单）；
+    `prompts` 记录全部收到的 prompt（验证重试与调用次数）。"""
+
+    model = "mock-1"
+    zero_network = False
+
+    def __init__(self, fail_dir_name: str, answer: str):
+        self._fail_dir_name = fail_dir_name
+        self._answer = answer
+        self.prompts = []
+
+    def complete(self, messages, run_id):
+        self.prompts.append(messages[0]["content"])
+        text = messages[0]["content"]
+        if (text.startswith(WEBSEARCH_KEYWORD_MARKER)
+                and f"## 目标目录\n{self._fail_dir_name}" in text):
+            return LLMResponse(content=self._answer, usage={}, raw={}, ok=True)
+        return MOCK_LLM.complete(messages, run_id)
+
+
 def test_flow_prompt_version_selects_by_flow():
     """v6 → websearch-v6；v5 → 沿用 v5 版本号（历史结果按版本区分口径）。"""
     assert flow_prompt_version(GenerationPolicy()) == "websearch-v6"
@@ -372,4 +395,54 @@ def test_v6_single_dir_llm_failure_only_skips_that_dir(content_fixture):
     out = _produce_v6(content_fixture, transport, llm, audit=audit)
     assert audit["directories"][0]["dir_error"]
     assert audit["directories"][1]["dir_error"] == ""
+    assert out and all(t.dir_id == "dir_source" for t in out)
+
+
+def _keyword_failure_case(content_fixture, answer):
+    """生成模式关键字失败共用骨架：返回 (audit, llm, out, bocha_calls)。"""
+    _seed_library_v6()
+    transport = _bocha_transport([_page("示例电影", "《示例电影》获奖记录。")])
+    audit, llm = {}, _KeywordAnswerLLM("获奖情况/荣誉", answer)
+    out = _produce_v6(content_fixture, transport, llm,
+                      GenerationPolicy(websearch_keyword_source="generated"),
+                      audit=audit)
+    bocha = [c for c in transport.calls if "bocha" in c["url"]]
+    return audit, llm, out, bocha
+
+
+def test_v6_generated_empty_keywords_retry_then_skip(content_fixture):
+    """回归（ruling R5）：生成模式清洗后空关键字清单按生成失败处理——
+    带纠正提示重试一次，仍空则该目录零产出、不发检索请求，
+    **不回落**定制（site: 前缀）检索词；另一目录不受影响。"""
+    audit, llm, out, bocha = _keyword_failure_case(
+        content_fixture, json.dumps({"keywords": []}))
+    award = audit["directories"][0]
+    assert award["skipped_reason"] == "关键字生成失败"
+    keyword_prompts = [p for p in llm.prompts if p.startswith(WEBSEARCH_KEYWORD_MARKER)
+                       and "获奖情况/荣誉" in p]
+    assert len(keyword_prompts) == 2  # 首次 + 带纠正提示的重试
+    assert award["queries"] == [] and award["hit_count"] == 0
+    assert all("获奖情况/荣誉" not in c["body"]["query"] for c in bocha)
+    # 另一目录不受影响：照常生成关键字、检索、产出
+    source = audit["directories"][1]
+    assert source["skipped_reason"] == "" and source["keyword_source"] == "generated"
+    assert source["keywords"] == ["素材来源记录", "素材来源名单"]
+    assert out and all(t.dir_id == "dir_source" for t in out)
+
+
+def test_v6_generated_keyword_parse_failure_skips_dir(content_fixture):
+    """关键字输出两次都解析不出（非 JSON）→ 目录记「关键字生成失败」
+    跳过、不发检索请求；重试带纠正提示；其余目录照常产出。"""
+    audit, llm, out, bocha = _keyword_failure_case(content_fixture, "抱歉，我不会输出 JSON")
+    award = audit["directories"][0]
+    assert award["skipped_reason"] == "关键字生成失败"
+    keyword_prompts = [p for p in llm.prompts if p.startswith(WEBSEARCH_KEYWORD_MARKER)
+                       and "获奖情况/荣誉" in p]
+    assert len(keyword_prompts) == 2  # 首次 + 重试
+    assert keyword_prompts[1].endswith(WEBSEARCH_KEYWORD_RETRY_HINT)  # 重试带纠正提示
+    assert award["queries"] == []
+    assert all("获奖情况/荣誉" not in c["body"]["query"] for c in bocha)
+    # 另一目录不受影响：归纳调用走 mock，照常产出
+    source = audit["directories"][1]
+    assert source["skipped_reason"] == ""
     assert out and all(t.dir_id == "dir_source" for t in out)

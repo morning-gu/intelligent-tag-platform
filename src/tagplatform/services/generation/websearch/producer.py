@@ -32,9 +32,9 @@
 任务恒走 v6，v5 只作联网评测对照基线）：逐目录四步——
 
 1. **取关键字**：定制（`keyword_source="custom"`）复用 v5 首跳检索词；
-   生成（`"generated"`）先单独调一次模型（解析两次失败记「关键字生成
-   失败」跳过该目录），检索词为《片名》+关键字逐条、一条关键字检索
-   一次、不加 `site:` 前缀；
+   生成（`"generated"`）先单独调一次模型（解析两次失败或清洗后空清单
+   记「关键字生成失败」跳过该目录，不回落定制检索词），检索词为
+   《片名》+关键字逐条、一条关键字检索一次、不加 `site:` 前缀；
 2. **检索**：复用 `_collect_hits`，每目录截 12 条（`_MAX_HITS_PER_DIR_V6`）；
 3. **标签归纳**：一次模型调用（结构错误带纠正提示重试一次），词表用
    `target.all_tags`（固定值 + 泛化值都进清单）；
@@ -165,8 +165,8 @@ def _v6_queries(title: str, target: WebSearchDirTarget,
     `keywords` 为空 = 定制模式（`keyword_source="custom"`，检索词与 v5
     相同）；生成模式的检索词是《片名》+关键字、一条关键字检索一次、
     不加 `site:` 前缀（关键字本身已贴合目录资料方向，见设计 §3.1）。
-    生成模式下模型没给出可用关键字时也落到这里（回落目录名检索词，
-    仍能产出而非静默零产出）。
+    生成模式由调用方保证 keywords 非空——空清单已在关键字阶段按
+    「关键字生成失败」跳过该目录（ruling R5：不回落定制检索词）。
     """
     if not keywords:
         return _queries(title, target)
@@ -341,9 +341,12 @@ class WebSearchProducer:
                       target: WebSearchDirTarget) -> tuple[str, ...]:
         """v6 关键字生成：一次调用 + 一次带纠正提示的重试。
 
-        LLM 调用失败抛 RuntimeError、两次解析失败抛 LLMParseError——
-        调用方（`_process_directory_v6`）把后者记「关键字生成失败」并
-        跳过该目录；LLM 调用失败沿 v5 口径交给 per_dir 兜底记 dir_error。
+        解析失败与「清洗后空清单」同口径（ruling R5）：没给出任何可用
+        关键字也算生成失败、同样带纠正提示重试一次。LLM 调用失败抛
+        RuntimeError、两次尝试仍无可用关键字抛 LLMParseError——调用方
+        （`_process_directory_v6`）记「关键字生成失败」并跳过该目录
+        （不检索、不回落定制检索词）；LLM 调用失败沿 v5 口径交给
+        per_dir 兜底记 dir_error。
         """
         parse_error: Exception | None = None
         last_raw = ""
@@ -355,16 +358,24 @@ class WebSearchProducer:
                     f"LLM 调用失败（联网搜索关键字，目录 {target.dir_name}）: "
                     f"{resp.raw.get('error')}")
             try:
-                return parse_websearch_keywords(resp.content)
+                keywords = parse_websearch_keywords(resp.content)
             except LLMParseError as exc:
+                keywords = ()
                 parse_error = exc
-                last_raw = resp.content or ""
-                logger.warning(
-                    "联网搜索 v6（目录 %s）第 %d 次关键字输出解析失败：%s；"
-                    "原始输出前 400 字：%r", target.dir_name, attempt + 1, exc,
-                    last_raw[:400])
+            else:
+                if keywords:
+                    return keywords
+                # 空清单与解析失败同口径（ruling R5）：清洗后没有任何
+                # 可用关键字也带纠正提示重试一次，仍空则按生成失败跳过
+                parse_error = LLMParseError(
+                    "keywords 清洗后为空（未给出 2-5 个检索关键字）")
+            last_raw = resp.content or ""
+            logger.warning(
+                "联网搜索 v6（目录 %s）第 %d 次关键字输出不可用：%s；"
+                "原始输出前 400 字：%r", target.dir_name, attempt + 1,
+                parse_error, last_raw[:400])
         raise LLMParseError(
-            f"联网搜索 v6 关键字重试后仍解析失败（目录 {target.dir_name}）: "
+            f"联网搜索 v6 关键字重试后仍无可用关键字（目录 {target.dir_name}）: "
             f"{parse_error}；最后一次原始输出前 400 字：{last_raw[:400]!r}")
 
     def _ask_summary(self, llm, prompt: str, spec: GenerationSpec,
@@ -710,8 +721,9 @@ class WebSearchProducer:
         与 v5 的差异（设计 §3）：
         - 词表用 `all_tags`（固定值 + 泛化值都进归纳清单）；目录一个标签
           都没有直接跳过（不检索不调模型）；
-        - 生成关键字模式先调一次模型取检索词（解析两次失败记「关键字
-          生成失败」跳过）；定制模式复用 v5 首跳检索词；
+        - 生成关键字模式先调一次模型取检索词（解析两次失败或清洗后
+          空清单记「关键字生成失败」跳过，不回落定制检索词）；定制模式
+          复用 v5 首跳检索词；
         - 零网络客户端在关键字之前就跳过（不调模型，原因文案同 v5）；
         - 产出标签的证据只取它引用的资料；目录审计 `catalog_count` 记
           固定值标签数、`new_tag_count` 记泛化值标签数。
@@ -734,7 +746,8 @@ class WebSearchProducer:
             try:
                 keywords = self._ask_keywords(llm, prompt, spec, target)
             except LLMParseError as exc:
-                # 两次纠正重试仍解析不出关键字 → 该目录零产出（设计 §3.1）
+                # 两次纠正重试仍无可用关键字（解析失败或清洗后空清单，
+                # ruling R5）→ 该目录零产出，不检索（设计 §3.1）
                 logger.warning(
                     "联网搜索 v6：目录 %s 关键字生成失败，跳过该目录：%s",
                     target.dir_name, exc)
