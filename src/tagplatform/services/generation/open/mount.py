@@ -87,6 +87,7 @@ def mount(spec, common, private, verdicts, matches, audit):
                 )
             )
         desc = spec.library.tag(tag_id).description if hit else c.desc
+        target_name = character_names.get(target) if level == "character" else None
         tag = ProducedTag(
             origin="catalog" if hit else "generated",
             tag_id=tag_id,
@@ -99,6 +100,7 @@ def mount(spec, common, private, verdicts, matches, audit):
             level=level,
             target_type=level,
             target_id=target,
+            target_name=target_name,
             dir_id=directory,
             alias_name=c.tag if hit and c.tag != name else None,
             candidate_sources=[c.source],
@@ -116,11 +118,7 @@ def mount(spec, common, private, verdicts, matches, audit):
             else audit.directory_paths.get(directory, c.dir_path),
             target_type=level,
             target_id=target,
-            **(
-                {"target_name": character_names[target]}
-                if level == "character" and target in character_names
-                else {}
-            ),
+            **({"target_name": target_name} if target_name else {}),
             description=desc,
             evidence=list(v.evidence_scene_ids),
             candidate_sources=tag.candidate_sources,

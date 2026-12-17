@@ -46,7 +46,7 @@ RESULT_KEYS = {
     "asset_id", "asset_name", "origin", "tag_id", "tag_name",
     "candidate_type", "candidate_description", "relevance_score",
     "confidence", "evidence", "level", "dir_id", "dir_name", "dir_path",
-    "target_type", "target_id", "alias_name", "generation_reason",
+    "target_type", "target_id", "target_name", "alias_name", "generation_reason",
     "evidence_scores", "candidate_sources", "candidate_id",
 }
 

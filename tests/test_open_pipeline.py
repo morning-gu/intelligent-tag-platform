@@ -725,9 +725,9 @@ def test_end_to_end_character_pipeline_modes_and_regressions(tmp_path, content_f
         assert audit["character"]["eligible_characters"] == 2
         assert audit["character"]["sent_characters"] == 2
         # 甲乙都命中同一个库词 tch，应落两条不同角色挂载
-        assert [(t.target_type, t.target_id, t.tag_id, t.tag_name) for t in tags] == [
-            ("character", "c1", "tch", "重信守诺"),
-            ("character", "c2", "tch", "重信守诺"),
+        assert [(t.target_type, t.target_id, t.target_name, t.tag_id, t.tag_name) for t in tags] == [
+            ("character", "c1", "林舟", "tch", "重信守诺"),
+            ("character", "c2", "许宁", "tch", "重信守诺"),
         ]
         assert [r.get("target_name") for r in audit["accepted"]] == ["林舟", "许宁"]
     elif mode == "three_way":

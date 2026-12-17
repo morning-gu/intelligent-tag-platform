@@ -165,27 +165,27 @@ def test_open_character_tag_persist_review_and_multi_character_mounts(session):
     from tagplatform.orchestration.review import list_review_queue
 
     tags = [
-        # 两位不同角色命中同一库内角色标签 -> 自动通过并分别落两条 asset_tag
+        # 两位不同角色命中同一库内角色标签 -> 自动通过并分别落两条 asset_tag，携带角色姓名快照
         ProducedTag(
             "catalog", "tag_hero", "英雄", None, None, 1.0, 0.9, [],
             level="character", dir_id="dir_char", target_type="character", target_id="c1",
-            candidate_sources=["character"],
+            target_name="林舟", candidate_sources=["character"],
         ),
         ProducedTag(
             "catalog", "tag_hero", "英雄", None, None, 1.0, 0.9, [],
             level="character", dir_id="dir_char", target_type="character", target_id="c2",
-            candidate_sources=["character"],
+            target_name="许宁", candidate_sources=["character"],
         ),
         # 两位不同角色产出同一新词 -> 均进入审核队列，审核通过后共用一条 tag_define、落两条 asset_tag
         ProducedTag(
             "generated", None, "细致严谨", None, "注重细节并反复核实", None, 0.85, [],
             level="character", dir_id="dir_char", target_type="character", target_id="c1",
-            candidate_sources=["character"],
+            target_name="林舟", candidate_sources=["character"],
         ),
         ProducedTag(
             "generated", None, "细致严谨", None, "注重细节并反复核实", None, 0.85, [],
             level="character", dir_id="dir_char", target_type="character", target_id="c2",
-            candidate_sources=["character"],
+            target_name="许宁", candidate_sources=["character"],
         ),
     ]
     summary = persist_tags(session, "movie_char", tags, "open", asset_name="渡口")
@@ -195,9 +195,9 @@ def test_open_character_tag_persist_review_and_multi_character_mounts(session):
 
     queue = list_review_queue(session, "pending", None, None, None, "open", "movie_char", None, None, 1, 20)
     assert len(queue.items) == 2
-    assert [(i.tag_name, i.target_type, i.target_id, i.candidate_sources) for i in queue.items] == [
-        ("细致严谨", "character", "c1", ["character"]),
-        ("细致严谨", "character", "c2", ["character"]),
+    assert [(i.tag_name, i.target_type, i.target_id, i.target_name, i.candidate_sources) for i in queue.items] == [
+        ("细致严谨", "character", "c1", "林舟", ["character"]),
+        ("细致严谨", "character", "c2", "许宁", ["character"]),
     ]
 
     for item in queue.items:
@@ -210,9 +210,9 @@ def test_open_character_tag_persist_review_and_multi_character_mounts(session):
         .order_by(AssetTag.tag_name, AssetTag.target_id)
         .all()
     )
-    assert [(m.tag_name, m.target_id) for m in mounts] == [
-        ("细致严谨", "c1"),
-        ("细致严谨", "c2"),
-        ("英雄", "c1"),
-        ("英雄", "c2"),
+    assert [(m.tag_name, m.target_id, m.target_name) for m in mounts] == [
+        ("细致严谨", "c1", "林舟"),
+        ("细致严谨", "c2", "许宁"),
+        ("英雄", "c1", "林舟"),
+        ("英雄", "c2", "许宁"),
     ]

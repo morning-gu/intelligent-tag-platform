@@ -110,6 +110,7 @@ class ProducedTag:
     dir_id: str | None = None
     target_type: str = "content"
     target_id: str | None = None
+    target_name: str | None = None
     alias_name: str | None = None
     generation_reason: str | None = None
     # ---- 置信度计算（2026-12）：三模态证据强度的原始读数（1–5）----

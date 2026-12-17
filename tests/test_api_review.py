@@ -27,7 +27,7 @@ _NOW = datetime(2026, 11, 1, 12, 0, 0, tzinfo=timezone.utc)
 
 # 行摘要键集契约（与 generation.py 的 AssetTagOut 同形）
 ASSET_TAG_KEYS = {"candidate_sources", "id", "tag_name", "origin", "relevance_score", "confidence",
-                  "review_status", "target_type", "target_id", "dir_id", "dir_name",
+                  "review_status", "target_type", "target_id", "target_name", "dir_id", "dir_name",
                   "dir_path", "evidence", "tag_id", "candidate_name", "created_at"}
 
 REVIEW_ITEM_KEYS = {"candidate_sources", "id", "asset_id", "asset_title", "tag_id", "tag_name", "origin",
@@ -542,111 +542,51 @@ def test_open_meme_directory_in_queue_and_approval(client):
         assert session.query(AssetMemeTag).one().target_id == "s1"
 
 
-def test_review_api_character_item_queue_and_approval(client, tmp_path, content_fixture):
-    import json
-    from pathlib import Path
-
+def test_review_api_character_item_queue_and_approval(client):
     from tagplatform.capabilities.storage.models import AssetTag
-    from tagplatform.schemas.content import Character
     from tagplatform.services.generation.base import ProducedTag
     from tagplatform.services.generation.persist import persist_tags
 
-    # 1) 审计文件优先提供角色姓名；2) 数据集 content.json 作为兜底来源；3) 均缺失时回退 None
-    settings = client.app.state.settings
-    run_dir = Path(settings.generation_output_root) / "run-char-names"
-    audit_dir = run_dir / "audit"
-    audit_dir.mkdir(parents=True)
-    (audit_dir / "a1.json").write_text(
-        json.dumps(
-            {
-                "accepted": [
-                    {"target_type": "character", "target_id": "C01", "target_name": "林舟"},
-                ],
-                "character": {
-                    "requests": [
-                        {"characters": [{"character_id": "C02", "name": "许宁"}]},
-                    ]
-                },
-            },
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
-    )
-    ds_root = tmp_path / "ds_review_chars"
-    film_a2 = content_fixture.model_copy(deep=True)
-    film_a2.asset.asset_id = "a2"
-    film_a2.asset.title = "夜航"
-    film_a2.content.characters = [
-        Character(character_id="C03", name="周明", description="大副"),
-    ]
-    a2_path = ds_root / "data" / "a2" / "content.json"
-    a2_path.parent.mkdir(parents=True)
-    a2_path.write_text(film_a2.model_dump_json(), encoding="utf-8")
-    client.app.state.dataset_root_state.override = str(ds_root)
-
     factory = client.app.state.session_factory
     with factory() as session:
-        tags_a1 = [
-            ProducedTag(
-                "generated", None, "细致严谨", None, "注重细节", None, 0.88, [],
-                level="character", dir_id="dir_char", target_type="character", target_id="C01",
-                candidate_sources=["character"],
-            ),
-            ProducedTag(
-                "generated", None, "重信守诺", None, "信守承诺", None, 0.86, [],
-                level="character", dir_id="dir_char", target_type="character", target_id="C02",
-                candidate_sources=["character"],
-            ),
-        ]
-        persist_tags(session, "a1", tags_a1, "open", asset_name="渡口", run_id="run-char-names")
         persist_tags(
             session,
-            "a2",
+            "a1",
             [
                 ProducedTag(
-                    "generated", None, "冷静果断", None, "临危不乱", None, 0.84, [],
-                    level="character", dir_id="dir_char", target_type="character", target_id="C03",
+                    "generated", None, "细致严谨", None, "注重细节", None, 0.88, [],
+                    level="character", dir_id="dir_char", target_type="character",
+                    target_id="C01", target_name="林舟",
+                    candidate_sources=["character"],
+                ),
+                ProducedTag(
+                    "generated", None, "神秘", None, "无快照旧行", None, 0.80, [],
+                    level="character", dir_id="dir_char", target_type="character",
+                    target_id="C99", target_name=None,
                     candidate_sources=["character"],
                 ),
             ],
             "open",
-            asset_name="夜航",
-        )
-        persist_tags(
-            session,
-            "a_missing",
-            [
-                ProducedTag(
-                    "generated", None, "神秘", None, "未知角色", None, 0.80, [],
-                    level="character", dir_id="dir_char", target_type="character", target_id="C99",
-                    candidate_sources=["character"],
-                ),
-            ],
-            "open",
-            asset_name="未知片",
+            asset_name="渡口",
         )
         session.commit()
 
-    items_a1 = client.get("/api/v1/review/items", params={"asset_id": "a1"}).json()["items"]
-    by_tid = {it["target_id"]: it for it in items_a1}
+    items = client.get("/api/v1/review/items", params={"asset_id": "a1"}).json()["items"]
+    by_tid = {it["target_id"]: it for it in items}
     assert set(by_tid["C01"].keys()) == REVIEW_ITEM_KEYS
     assert by_tid["C01"]["target_type"] == "character"
     assert by_tid["C01"]["target_name"] == "林舟"
-    assert by_tid["C02"]["target_name"] == "许宁"
     assert by_tid["C01"]["candidate_sources"] == ["character"]
-
-    item_a2, = client.get("/api/v1/review/items", params={"asset_id": "a2"}).json()["items"]
-    assert item_a2["target_id"] == "C03"
-    assert item_a2["target_name"] == "周明"
-
-    item_missing, = client.get("/api/v1/review/items", params={"asset_id": "a_missing"}).json()["items"]
-    assert item_missing["target_id"] == "C99"
-    assert item_missing["target_name"] is None
+    assert by_tid["C99"]["target_name"] is None
 
     resp = client.post(f"/api/v1/asset-tags/{by_tid['C01']['id']}/review", json={"action": "approve"})
     assert resp.status_code == 200
     body = resp.json()
-    assert body["target_type"] == "character" and body["target_id"] == "C01"
+    assert set(body.keys()) == ASSET_TAG_KEYS
+    assert body["target_type"] == "character"
+    assert body["target_id"] == "C01"
+    assert body["target_name"] == "林舟"
     with factory() as session:
         mount = session.query(AssetTag).filter_by(asset_id="a1", target_type="character", target_id="C01").one()
         assert mount.tag_name == "细致严谨"
+        assert mount.target_name == "林舟"

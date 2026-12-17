@@ -38,8 +38,9 @@ def _full_tag() -> ProducedTag:
         ],
         level="scene",
         dir_id="dir_theme",
-        target_type="scene",
-        target_id="scene_007",
+        target_type="character",
+        target_id="char_007",
+        target_name="林舟",
         alias_name="报仇雪恨",
         generation_reason="标题与剧情双命中",
         evidence_scores={"content": 4, "scene": 5, "frame": 4},
@@ -94,7 +95,7 @@ def test_from_dict_tolerates_missing_optional_keys():
     assert (asset_id, asset_name) == ("tt003", "")
     assert tag.tag_id == "tag_action" and tag.tag_name == "动作"
     assert tag.evidence == [] and tag.level == "film"
-    assert tag.target_type == "content" and tag.target_id is None
+    assert tag.target_type == "content" and tag.target_id is None and tag.target_name is None
     assert tag.candidate_sources == []
 
 
