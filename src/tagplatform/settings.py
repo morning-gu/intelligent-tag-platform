@@ -12,7 +12,9 @@ from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
-OpenBatchSize = Annotated[int, Field(ge=1, le=16)]
+OPEN_BATCH_SIZE_MIN = 1
+OPEN_BATCH_SIZE_MAX = 16
+OpenBatchSize = Annotated[int, Field(ge=OPEN_BATCH_SIZE_MIN, le=OPEN_BATCH_SIZE_MAX)]
 
 
 class Settings(BaseSettings):

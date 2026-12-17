@@ -304,7 +304,7 @@ src/tagplatform/
 ```
 
 **数据表**共 6 张，包括 `tag_catalog`（目录）、`tag_define`（通用标签）、`pre_asset_tag`（待审核）、`asset_tag`（通用挂载）、`asset_meme_tag`（影片独立热梗）和 `asset_summary_embedding`（参考片梗概向量）。
-部署前执行 `alembic upgrade head`。在 `v4_0001` 基础上，`v4_0002` 增加影片独立热梗表，`v4_0003` 增加参考片梗概向量表。开放生成使用全新的提示词、审计、快照与报告协议，旧开放运行请保留作历史资料，重新生成后方可重评。
+部署前执行 `alembic upgrade head`。在 `v4_0001` 基础上，`v4_0002` 增加影片独立热梗表，`v4_0003` 增加参考片梗概向量表，`v4_0004` 为 `pre_asset_tag` 和 `asset_tag` 增加可空角色姓名快照列 `target_name`。开放生成使用全新的提示词、审计、快照与报告协议，旧开放运行请保留作历史资料，重新生成后方可重评。
 
 生成任务状态的正典是
 `TAGPLT_OUTPUT_ROOT` 下 run 目录的 `meta.json`（磁盘正典），导入为同步直写

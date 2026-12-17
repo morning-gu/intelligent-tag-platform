@@ -2,11 +2,12 @@
 
 from dataclasses import dataclass
 
-from tagplatform.settings import OpenBatchSize, Settings
-
-
-_MIN_BATCH_SIZE = 1
-_MAX_BATCH_SIZE = 16
+from tagplatform.settings import (
+    OPEN_BATCH_SIZE_MAX,
+    OPEN_BATCH_SIZE_MIN,
+    OpenBatchSize,
+    Settings,
+)
 
 
 @dataclass(frozen=True)
@@ -21,9 +22,9 @@ class OpenGenerationBatch:
             ("directories", self.directories),
             ("characters", self.characters),
         ):
-            if type(value) is not int or not (_MIN_BATCH_SIZE <= value <= _MAX_BATCH_SIZE):
+            if type(value) is not int or not (OPEN_BATCH_SIZE_MIN <= value <= OPEN_BATCH_SIZE_MAX):
                 raise ValueError(
-                    f"合批参数 {name} 须为 {_MIN_BATCH_SIZE} 到 {_MAX_BATCH_SIZE} 的整数，当前：{value!r}"
+                    f"合批参数 {name} 须为 {OPEN_BATCH_SIZE_MIN} 到 {OPEN_BATCH_SIZE_MAX} 的整数，当前：{value!r}"
                 )
 
     @classmethod

@@ -449,11 +449,12 @@ def test_character_independent_review_unreviewable_and_two_scene_floor(content_f
     assert only_one[0]["pass"] is False
     assert only_one[0]["evidence_scene_ids"] == ["S01"]
 
-    # 混合：空白/缺失角色 ID、不存在角色、重复冲突 ID、缺少描述、无可用材料 -> 单条标无法评审，不影响同片正常标签
+    # 混合：空白/缺失角色 ID、未匹配的原值 ID、不存在角色、重复冲突 ID、缺少描述、无可用材料 -> 单条标无法评审，不影响同片正常标签
     trace = {}
     rows = [
         dict(name="空ID词", desc="义", target_type="character", target_id="  "),
         dict(name="无ID词", desc="义", target_type="character", target_id=None),
+        dict(name="空格ID词", desc="义", target_type="character", target_id=" c_two "),
         dict(name="缺失词", desc="义", target_type="character", target_id="c_missing"),
         dict(name="冲突词", desc="义", target_type="character", target_id="c_dup"),
         dict(name="缺描述词", desc="义", target_type="character", target_id="c_no_desc"),
@@ -463,17 +464,18 @@ def test_character_independent_review_unreviewable_and_two_scene_floor(content_f
     reviewed = review_movie_tags(
         MockLLMClient(), film, rows, run_id="mix-char", modalities={"script"}, trace=trace
     )
-    assert [r["evaluated"] for r in reviewed] == [False, False, False, False, False, False, True]
-    assert [r.get("unreviewable") for r in reviewed] == [True, True, True, True, True, True, None]
-    assert [r["pass"] for r in reviewed] == [None, None, None, None, None, None, True]
+    assert [r["evaluated"] for r in reviewed] == [False, False, False, False, False, False, False, True]
+    assert [r.get("unreviewable") for r in reviewed] == [True, True, True, True, True, True, True, None]
+    assert [r["pass"] for r in reviewed] == [None, None, None, None, None, None, None, True]
     assert "缺少目标角色 ID" in reviewed[0]["reason"]
     assert "缺少目标角色 ID" in reviewed[1]["reason"]
     assert "不存在" in reviewed[2]["reason"]
-    assert "重复冲突" in reviewed[3]["reason"]
-    assert "缺少姓名或描述" in reviewed[4]["reason"]
-    assert "无可用出场材料" in reviewed[5]["reason"]
-    assert reviewed[6]["evidence_scene_ids"] == ["S02", "S03"]
-    assert len(trace["unreviewable"]) == 6
+    assert "不存在" in reviewed[3]["reason"]
+    assert "重复冲突" in reviewed[4]["reason"]
+    assert "缺少姓名或描述" in reviewed[5]["reason"]
+    assert "无可用出场材料" in reviewed[6]["reason"]
+    assert reviewed[7]["evidence_scene_ids"] == ["S02", "S03"]
+    assert len(trace["unreviewable"]) == 7
 
     # 汇总统计将无法评审与模型漏判分开计数，且 Markdown 渲染按 unreviewable 字段而非中文文案判断
     movie_result = OpenMovieResult(
@@ -491,7 +493,7 @@ def test_character_independent_review_unreviewable_and_two_scene_floor(content_f
                 target_type="character",
                 target_id="c_two",
                 target_name="双场角色",
-                review=reviewed[6],
+                review=reviewed[7],
             ),
             dict(
                 tag_id="t2",
@@ -513,7 +515,7 @@ def test_character_independent_review_unreviewable_and_two_scene_floor(content_f
                 dir_path="人物性格",
                 target_type="character",
                 target_id="c_missing",
-                review={**reviewed[2], "reason": "custom reason without chinese keyword"},
+                review={**reviewed[3], "reason": "custom reason without chinese keyword"},
             ),
         ],
     )

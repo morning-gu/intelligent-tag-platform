@@ -155,14 +155,13 @@ async def review_async(
                     reason="角色级挂载缺少目标角色 ID，无法评审",
                 )
                 continue
-            target_id = raw_target_id.strip()
-            reason = _character_unreviewable_reason(target_id, material.characters)
+            reason = _character_unreviewable_reason(raw_target_id, material.characters)
             if reason is not None:
                 unreviewable_entries[cid] = dict(
                     candidate_id=cid,
                     tag=r["name"],
                     target_type="character",
-                    target_id=target_id,
+                    target_id=raw_target_id,
                     reason=reason,
                 )
                 continue
