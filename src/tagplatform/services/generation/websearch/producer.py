@@ -213,23 +213,23 @@ def _merge_summary_outputs(
         refined: WebSearchSummaryOutput) -> WebSearchSummaryOutput:
     """二跳产出与首轮合并（union 语义，只增不减）。
 
-    去重键与 `parse_websearch_summary` 同款：固定值按 tag_id 一条、泛化值
-    按空白归一名（casefold）一条；先到先得——首轮条目保留，refined 只补
-    新条目。二跳重问是整体重采样，可能比首轮更差，替换语义（v5 同款）
-    在 2026-12-18 844c 对照里实测丢 9 条已命中项，合并保证首轮命中不回退。
-    `dropped` 取两侧并集（审计口径）。两侧 refs 各自对本轮资料编号有效，
-    首轮资料在合并资料池中位置不变（`_dedupe` 保序），无需重映射。
+    去重键与 `parse_websearch_summary` 同款：**固定值整个目录只收一条**
+    （2026-12-18 用户口径）、泛化值按空白归一名（casefold）一条；先到
+    先得——首轮条目保留，refined 只补新条目。二跳重问是整体重采样，可能
+    比首轮更差，替换语义（v5 同款）在 2026-12-18 844c 对照里实测丢 9 条
+    已命中项，合并保证首轮命中不回退。`dropped` 取两侧并集（审计口径）。
+    两侧 refs 各自对本轮资料编号有效，首轮资料在合并资料池中位置不变
+    （`_dedupe` 保序），无需重映射。
     """
     kept = list(first.kept)
-    seen_fixed = {t.tag.tag_id for t in kept
-                  if t.tag.tag_type == "val_fixed"}
+    seen_fixed = any(t.tag.tag_type == "val_fixed" for t in kept)
     seen_values = {normalize_name(t.name).casefold() for t in kept
                    if t.tag.tag_type == "val_generalized"}
     for item in refined.kept:
         if item.tag.tag_type == "val_fixed":
-            if item.tag.tag_id in seen_fixed:
+            if seen_fixed:
                 continue
-            seen_fixed.add(item.tag.tag_id)
+            seen_fixed = True
         else:
             key = normalize_name(item.name).casefold()
             if key in seen_values:

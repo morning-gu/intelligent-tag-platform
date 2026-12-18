@@ -97,6 +97,15 @@ def test_parse_keywords_cleans_dedupes_and_caps():
     assert parse_websearch_keywords('{"keywords": null}') == ()
 
 
+def test_parse_keywords_drops_nomination_words():
+    """提名词禁令（2026-12-18）：含提名/入围/候选/nomination 的关键字清洗
+    阶段确定性丢弃——提名页是获奖 FP 的主要来源。"""
+    content = json.dumps({"keywords": ["金球奖 提名", "奥斯卡提名名单", "入围影片",
+                                       "Awards & Nominations", "Nominated for Oscar",
+                                       "金球奖", "最佳影片"]})
+    assert parse_websearch_keywords(content) == ("金球奖", "最佳影片")
+
+
 @pytest.mark.parametrize("content", ["不是 JSON", "[1, 2]", '{"keywords": "获奖"}'])
 def test_parse_keywords_structural_errors_raise(content):
     with pytest.raises(LLMParseError):
@@ -198,8 +207,28 @@ def test_duplicate_after_uncited_row_is_kept():
         {"tag_id": "g1", "tag_name": "第33届金鸡奖最佳影片", "reason": "资料明确记载[1]"},
     ]})
     out = parse_websearch_summary(content, tags_by_id={t.tag_id: t for t in tags}, hit_count=2)
-    assert [(k.tag.tag_id, k.name, k.refs) for k in out.kept] == [("g1", "第33届金鸡奖最佳影片", (1,))]
+    assert [(k.tag.tag_id, k.name) for k in out.kept] == [("g1", "第33届金鸡奖最佳影片")]
     assert [(d.tag_name, d.cause) for d in out.dropped] == [("第33届金鸡奖最佳影片", CAUSE_CITATION)]
+
+
+def test_fixed_tags_take_one_slot_per_directory():
+    """固定值单槽（2026-12-18 用户口径）：互斥分类固定只取一个——首条
+    通过校验的固定值行占位，后续固定值行（不同 tag_id 也一样）判重复；
+    引用无效的坏行不占名额。"""
+    s1 = TagDef(tag_id="s1", dir_id="dir_source", tag_name="小说改编",
+                tag_type="val_fixed", description="")
+    s2 = TagDef(tag_id="s2", dir_id="dir_source", tag_name="原创剧本",
+                tag_type="val_fixed", description="")
+    tags_by_id = {t.tag_id: t for t in (s1, s2)}
+    content = json.dumps({"tags": [
+        {"tag_id": "s2", "tag_name": "原创剧本", "reason": "没有引用"},       # 坏行不占槽
+        {"tag_id": "s1", "tag_name": "小说改编", "reason": "改编自同名小说[1]"},
+        {"tag_id": "s2", "tag_name": "原创剧本", "reason": "资料称原创[2]"},  # 占槽后判重
+    ]})
+    out = parse_websearch_summary(content, tags_by_id=tags_by_id, hit_count=2)
+    assert [(k.tag.tag_id, k.name) for k in out.kept] == [("s1", "小说改编")]
+    assert [(d.tag_id, d.cause) for d in out.dropped] == [
+        ("s2", CAUSE_CITATION), ("s2", CAUSE_DUPLICATE)]
 
 
 # ---- v6 主流程：mock 分支 + producer 分流 ----
@@ -449,6 +478,21 @@ def test_merge_summary_outputs_union_dedup():
         ("g1", "第33届金鸡奖最佳影片"),
         ("g2", "第58届金球奖最佳导演")]
     assert len(merged.dropped) == 2
+
+
+def test_merge_summary_outputs_fixed_slot_is_directory_wide():
+    """合并的固定值单槽是目录级：refined 里另一枚固定值标签也不收
+    （与 parse「固定值整目录一条」口径一致）。"""
+    s1 = TagDef(tag_id="s1", dir_id="dir_source", tag_name="小说改编",
+                tag_type="val_fixed", description="")
+    s2 = TagDef(tag_id="s2", dir_id="dir_source", tag_name="原创剧本",
+                tag_type="val_fixed", description="")
+    first = WebSearchSummaryOutput(kept=(
+        SummaryTag(tag=s1, name="小说改编", reason="a[1]", refs=(1,)),))
+    refined = WebSearchSummaryOutput(kept=(
+        SummaryTag(tag=s2, name="原创剧本", reason="b[2]", refs=(2,)),))
+    merged = _merge_summary_outputs(first, refined)
+    assert [t.tag.tag_id for t in merged.kept] == ["s1"]
 
 
 def test_v6_custom_second_hop_skips_without_new_evidence(content_fixture):

@@ -69,6 +69,12 @@ CAUSE_CITATION = "未引用有效资料"
 #: 括号）；编号是否落在资料范围内由调用方按 hit_count 判断
 _CITATION_RE = re.compile(r"[\[【]\s*(\d+(?:\s*[,，]\s*\d+)*)\s*[\]】]")
 
+#: 关键字黑名单（2026-12-18 用户拍板）：提名/入围/候选类关键字会把提名
+#: 名单页拉进检索资料（获奖口径只认实际获奖），清洗阶段确定性丢弃——
+#: prompt 规则层的同款约束挡不住模型偶尔照写，这里是兜底
+_BANNED_KEYWORD_RE = re.compile(
+    r"提名|入围|候选|nomination|nominated", re.IGNORECASE)
+
 __all__ = [
     "MAX_NAME_CHARS",
     "MAX_KEYWORDS",
@@ -237,10 +243,13 @@ def parse_websearch_output(
 def parse_websearch_keywords(content: str) -> tuple[str, ...]:
     """解析关键字生成分支的 `{"keywords": [...]}`，清洗后最多 5 个。
 
-    清洗口径（设计 §3.1）：去首尾空白、去空、按 casefold 去重、丢弃超过
-    `MAX_KEYWORD_CHARS` 字的（长句）、最多保留 `MAX_KEYWORDS` 个。结构性
-    问题（非 JSON 对象、keywords 不是数组）抛 `LLMParseError`，由 producer
-    走纠正重试；缺键与 null 视为无产出（空元组）。
+    清洗口径（设计 §3.1 + 2026-12-18 提名词禁令）：去首尾空白、去空、按
+    casefold 去重、丢弃超过 `MAX_KEYWORD_CHARS` 字的（长句）、**丢弃含
+    「提名/入围/候选/nomination/nominated」的黑名单词**（提名类关键字把
+    提名名单页拉进资料——获奖口径只认实际获奖，dddd 实测 12 个获奖 FP
+    多源于此），最多保留 `MAX_KEYWORDS` 个。结构性问题（非 JSON 对象、
+    keywords 不是数组）抛 `LLMParseError`，由 producer 走纠正重试；缺键
+    与 null 视为无产出（空元组）。
     """
     data = _load_object(content)
     if "keywords" not in data:
@@ -256,6 +265,8 @@ def parse_websearch_keywords(content: str) -> tuple[str, ...]:
     for raw in value:
         keyword = str(raw or "").strip()
         if not keyword or len(keyword) > MAX_KEYWORD_CHARS:
+            continue
+        if _BANNED_KEYWORD_RE.search(keyword):
             continue
         key = keyword.casefold()
         if key in seen:
@@ -367,7 +378,11 @@ def _summarize_row(
             return drop(CAUSE_DUPLICATE)
         values.add(key)
     else:
-        if tag.tag_id in seen_fixed:
+        # 固定值整个目录只收一条（2026-12-18 用户口径：互斥分类固定取
+        # 最贴切的一个，不再沿用目录描述「改编类可多选」的旧口径）——
+        # 首条通过校验的固定值行占位，后续固定值行（不同 tag_id 一样）
+        # 判重复。引用校验先于占位，坏行不占名额（与泛化值口径对称）
+        if seen_fixed:
             return drop(CAUSE_DUPLICATE)
         seen_fixed.add(tag.tag_id)
     return SummaryTag(tag=tag, name=name, reason=reason, refs=refs)
@@ -391,8 +406,9 @@ def parse_websearch_summary(
        占位词、不等于泛化标签名 → `CAUSE_NAME`）；固定值名称统一写成
        库内名称；
     4. 引用里至少有一个编号落在 1..hit_count → 否则 `CAUSE_CITATION`；
-    5. 去重（只在通过引用校验后执行）：固定值按 `tag_id` 一条
-       （`CAUSE_DUPLICATE`）；泛化值同一目录内按空白归一名一条
+    5. 去重（只在通过引用校验后执行）：**固定值整个目录只收一条**
+       （2026-12-18 用户口径：互斥分类固定取最贴切的一个）；泛化值同一
+       目录内按空白归一名一条
        （`CAUSE_DUPLICATE`），实际值保留去首尾空白的原串。
 
     结构性问题（非 JSON 对象、tags 不是数组）抛 `LLMParseError`，缺键与
