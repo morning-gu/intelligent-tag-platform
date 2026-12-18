@@ -33,3 +33,6 @@ vite_out.log
 .probe*_out.txt
 
 temp/*
+
+# GT 工具产物本地化（2026-12-19 用户拍板：不入代码仓）
+gt-converted/
