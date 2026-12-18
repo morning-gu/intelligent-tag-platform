@@ -82,18 +82,21 @@ def _normalize_name(name: str) -> str:
     return _AWARD_SUFFIX.sub("", folded)
 
 
-def _prf(gt_set: set[str], prod_set: set[str],
-         hits: set[str]) -> dict | None:
+def _prf(hits_prod: int, hits_gt: int, prod_n: int, gt_n: int) -> dict | None:
     """集合 P/R/F1（None≠0：该维度 GT 与产出双空 → None 不占位）。
 
-    GT 空（该片该目录无真值）→ None（组合不进宏平均）；GT 非空而产出
-    空 → precision None（分母 0 算不出）+ recall 0.0（真值一个没覆盖，
-    是真实 0 分）；F1 双 None 时 None，P+R=0 时 0.0。
+    计数口径（2026-12-18 多真值行起）分侧而异：precision 分子=命中的
+    **产出键数**（一条产出至多消掉一行真值，重复真值行不虚增）；recall
+    分子=命中的**真值条目数**（一条含 `|` 的多名称真值是一行，命中任一
+    别名整行命中，分母不因别名数膨胀）。GT 条目 0（该片该目录无真值）
+    → None（组合不进宏平均）；GT 非空而产出空 → precision None（分母 0
+    算不出）+ recall 0.0（真值一个没覆盖，是真实 0 分）；F1 双 None 时
+    None，P+R=0 时 0.0。
     """
-    if not gt_set:
+    if not gt_n:
         return None
-    precision = (len(hits) / len(prod_set)) if prod_set else None
-    recall = len(hits) / len(gt_set)
+    precision = (hits_prod / prod_n) if prod_n else None
+    recall = hits_gt / gt_n
     if precision is None or recall is None:
         f1 = None
     elif precision + recall == 0:
@@ -103,36 +106,56 @@ def _prf(gt_set: set[str], prod_set: set[str],
     return {"precision": precision, "recall": recall, "f1": f1}
 
 
+def _gt_items(gt_names: list) -> list[tuple[str, set[str]]]:
+    """真值清单 → [(原名, 可接受归一键集合)]。
+
+    名称支持 `|` 分隔多个可接受写法（2026-12-18 用户口径：命中任一别名
+    整行算对）——一行多名称是**一条真值**，召回分母按条目数计。归一后
+    为空的写法跳过；整个条目所有写法都为空 → 不进条目（与旧行为一致：
+    空键真值不影响分母）。
+    """
+    items: list[tuple[str, set[str]]] = []
+    for name in gt_names:
+        keys = {k for k in (_normalize_name(part)
+                            for part in str(name or "").split("|")) if k}
+        if keys:
+            items.append((name, keys))
+    return items
+
+
 def _compare_dir(gt_names: list, produced_names: list) -> dict:
     """单片 × 单目录的集合比对（_prf 口径 + 命中/漏检/多检清单）。
 
-    比对键一律经 `_normalize_name`；命中/漏检取**真值原名**（与漏检
-    同侧可读）、多检取产出原名。GT 为空（该片该目录无真值）→ 不比对
-    （None≠0）：指标全 None、三个清单为空——产出行本身仍随 tags 展示。
+    比对键一律经 `_normalize_name`；真值按 `_gt_items` 展开（`|` 多名称
+    一条真值，命中任一别名算对）；命中/漏检取**真值原名**（与漏检同侧
+    可读，多名称行显示原始 `a|b` 串）、多检取产出原名。GT 为空（该片该
+    目录无真值）→ 不比对（None≠0）：指标全 None、三个清单为空——产出
+    行本身仍随 tags 展示。
     """
-    gt_norm: dict[str, str] = {}
-    for name in gt_names:
-        key = _normalize_name(name)
-        if key and key not in gt_norm:
-            gt_norm[key] = name
+    gt_items = _gt_items(gt_names)
+    covered: set[str] = set()
+    for _, keys in gt_items:
+        covered |= keys
     prod_norm: dict[str, str] = {}
     for name in produced_names:
         key = _normalize_name(name)
         if key and key not in prod_norm:
             prod_norm[key] = name
     base = {"n_gt": len(gt_names), "n_produced": len(produced_names)}
-    if not gt_norm:
+    if not gt_items:
         return {**base, "hits": [], "missed": [], "false_positives": [],
                 "precision": None, "recall": None, "f1": None}
-    hit_keys = gt_norm.keys() & prod_norm.keys()
+    hit_keys = covered & prod_norm.keys()
+    hits = sorted(name for name, keys in gt_items if keys & prod_norm.keys())
+    missed = sorted(name for name, keys in gt_items
+                    if not (keys & prod_norm.keys()))
     return {**base,
-            "hits": sorted(gt_norm[key] for key in hit_keys),
-            "missed": sorted(gt_norm[key]
-                             for key in gt_norm.keys() - prod_norm.keys()),
+            "hits": hits,
+            "missed": missed,
             "false_positives": sorted(prod_norm[key]
                                       for key in prod_norm.keys()
-                                      - gt_norm.keys()),
-            **_prf(set(gt_norm), set(prod_norm), hit_keys)}
+                                      - covered),
+            **_prf(len(hit_keys), len(hits), len(prod_norm), len(gt_items))}
 
 
 def _macro(values: list, key: str) -> float | None:

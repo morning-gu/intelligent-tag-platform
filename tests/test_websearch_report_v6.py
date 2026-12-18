@@ -144,6 +144,34 @@ def test_normalize_name_matches_award_suffix():
     assert entry["missed"] == [] and entry["false_positives"] == []
 
 
+def test_multi_name_gt_row_hits_any_alias():
+    """`|` 多名称真值（2026-12-18 用户口径）：一行多个可接受写法，命中
+    任一别名整行算对；漏检/命中显示原始 `a|b` 串；召回分母按真值条目数
+    （不因别名数膨胀）；未命中的写法不算产出多检。"""
+    gt = {"directories": ["获奖情况/荣誉"], "mismatched": [],
+          "tags": {"tt1": {"获奖情况/荣誉": [
+              "第46届戛纳国际电影节最佳女演员奖|第46届戛纳国际电影节最佳女主角奖"]}}}
+    # 产出命中其中一个别名 → 整行命中；另一别名不算多检
+    report = assemble_websearch_report(
+        [_row("tt1", **{"获奖情况/荣誉": (["第46届戛纳国际电影节最佳女演员"], [])})],
+        {"status": "succeeded", "done": 1, "total": 1}, gt=gt)
+    entry = report["movies"][0]["directories"][0]
+    assert (entry["n_gt"], entry["n_produced"]) == (1, 1)
+    assert entry["hits"] == ["第46届戛纳国际电影节最佳女演员奖|第46届戛纳国际电影节最佳女主角奖"]
+    assert entry["missed"] == [] and entry["false_positives"] == []
+    assert (entry["precision"], entry["recall"], entry["f1"]) == (1.0, 1.0, 1.0)
+
+    # 两个别名都没命中 → 一条漏检（显示 a|b 原串），召回 0
+    report = assemble_websearch_report(
+        [_row("tt1", **{"获奖情况/荣誉": (["第46届戛纳国际电影节评审团大奖"], [])})],
+        {"status": "succeeded", "done": 1, "total": 1}, gt=gt)
+    entry = report["movies"][0]["directories"][0]
+    assert entry["hits"] == []
+    assert entry["missed"] == ["第46届戛纳国际电影节最佳女演员奖|第46届戛纳国际电影节最佳女主角奖"]
+    assert entry["false_positives"] == ["第46届戛纳国际电影节评审团大奖"]
+    assert (entry["precision"], entry["recall"]) == (0.0, 0.0)
+
+
 def test_mismatched_gt_tags_passthrough():
     """meta["gt"]["mismatched"]（起跑时记录的不一致名称）透出为
     mismatched_gt_tags；无 gt → 空表。"""
