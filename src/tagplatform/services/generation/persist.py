@@ -17,8 +17,10 @@
   库内既有标签，但"这部片子是否符合该目录口径"这个判断本身要人确认（用户
   口径：命中才建标签进审核，不命中就不建）。因此本模式不进自动通过名单。
 - 已定稿行（approved / rejected）不动——重跑不得复活人工已定或已驳回的标签；
-- 去重边界是两个部分唯一索引：`ux_pre_tag_catalog`（asset×target×tag_id）
-  与 `ux_pre_tag_candidate`（asset×target×candidate_name）。
+- 去重边界：`ux_pre_tag_candidate` 部分唯一索引（asset×target×candidate_name，
+  tag_id 为空）仍在库上；`ux_pre_tag_catalog`（asset×target×tag_id）已随
+  v4_0005 取消——v6 泛化值要求同一库内标签下挂多个实际值，去重改由
+  `_existing` 按（tag_id×candidate_name）应用层兜底。
 
 分层红线：本模块不 import fastapi（设计文档 §9.4）。
 """
@@ -107,21 +109,32 @@ def _evidence_json(tag: ProducedTag) -> str:
 
 
 def _existing(session: Session, asset_id: str, target_type: str, target_id: str,
-              field, value) -> PreAssetTag | None:
-    """已审批回填 tag_id 的行仍保留候选名，可能与另一条同名记录并存。
-    重跑只需判断是否已处理，保留对已定稿名称的去重。
+              tag_id: str | None, candidate_name: str | None) -> PreAssetTag | None:
+    """按去重键（asset×target×tag_id×candidate_name）查已存在的行。
+
+    三个口径（前两个沿用原部分唯一索引的判定范围，`ux_pre_tag_catalog`
+    取消后由这里应用层兜底）：
+    - 库外新词（`tag_id` 为空）：按候选名查——已审批回填 tag_id 的行仍保留
+      候选名，可能与另一条同名记录并存，重跑只需判断是否已处理，保留对
+      已定稿名称的去重；
+    - 库内固定值（`candidate_name` 为空）：tag_id 命中即重复（不看候选名，
+      覆盖审核合入后回填 tag_id 但保留候选名的历史行）；
+    - 泛化值行（两者皆有值）：同标签同实际值才算重复——同一库内标签允许
+      挂多个实际值（一届颁奖礼的多个奖项）。
     """
-    return (
-        session.query(PreAssetTag)
-        .filter(
-            PreAssetTag.asset_id == asset_id,
-            PreAssetTag.target_type == target_type,
-            PreAssetTag.target_id == target_id,
-            field == value,
-        )
-        .order_by(PreAssetTag.id)
-        .first()
+    query = session.query(PreAssetTag).filter(
+        PreAssetTag.asset_id == asset_id,
+        PreAssetTag.target_type == target_type,
+        PreAssetTag.target_id == target_id,
     )
+    if tag_id is None:
+        query = query.filter(PreAssetTag.candidate_name == candidate_name)
+    elif candidate_name is None:
+        query = query.filter(PreAssetTag.tag_id == tag_id)
+    else:
+        query = query.filter(PreAssetTag.tag_id == tag_id,
+                             PreAssetTag.candidate_name == candidate_name)
+    return query.order_by(PreAssetTag.id).first()
 
 
 def _auto_comment(tag: ProducedTag) -> str:
@@ -174,10 +187,18 @@ def persist_tags(
             if not tag.tag_id:
                 raise ValueError(
                     "catalog 标签缺少 tag_id（ProducedTag 契约要求必填）")
-            field, value = PreAssetTag.tag_id, tag.tag_id
+            # 泛化值（v6）：tag_id 指向库内泛化标签（类别），tag_name 是
+            # 模型给出的实际值（如具体奖项名），落到 candidate_name——同一
+            # 库内标签下允许多个实际值共存（ux_pre_tag_catalog 已随
+            # v4_0005 取消），去重键含实际值。
+            generalized = tag.tag_type == "val_generalized"
+            if generalized and not tag.tag_name.strip():
+                raise ValueError("泛化标签缺少实际值")
+            lookup_tag_id, lookup_name = tag.tag_id, (
+                tag.tag_name if generalized else None)
             values: dict[str, object] = {
                 "tag_id": tag.tag_id,
-                "candidate_name": None,
+                "candidate_name": lookup_name,
                 "candidate_description": None,
                 "candidate_alias": tag.alias_name,
             }
@@ -193,7 +214,7 @@ def persist_tags(
             if not private and not tag.dir_id:
                 raise ValueError(
                     f"新词缺少候选目录: {tag.tag_name!r}（生成侧必须给出 dir_id）")
-            field, value = PreAssetTag.candidate_name, tag.tag_name
+            lookup_tag_id, lookup_name = None, tag.tag_name
             values = {
                 "tag_id": None,
                 "candidate_name": tag.tag_name,
@@ -208,7 +229,7 @@ def persist_tags(
                 f"未知产出类型: {tag.origin!r}（合法取值 catalog|generated）")
 
         existing = _existing(session, asset_id, target_type, target_id,
-                             field, value)
+                             lookup_tag_id, lookup_name)
         if existing is not None:
             summary.skip_reasons.append(f"{target_type}/{target_id}/{tag.tag_name} 已有 {existing.review_status} 记录")
             summary.skipped_finalized += 1

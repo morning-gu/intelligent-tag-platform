@@ -221,11 +221,14 @@ class StartOpenRunRequest(BaseModel):
 
 
 class WebSearchRunPolicyRequest(BaseModel):
-    """联网搜索评测策略：联网搜索模态的产出结构固定（奖项新词 + 库内
-    素材来源），目录/标签上限/置信度阈值沿用生产配置，表单只放开搜索
-    供应商。"""
+    """联网搜索评测策略：目录/标签上限/置信度阈值沿用生产配置，表单放开
+    搜索供应商与 v6 流程两开关——`websearch_flow`（v6 新流程 | v5 旧
+    流程对照基线）、`websearch_keyword_source`（custom 定制关键字 |
+    generated 生成关键字，仅 v6 生效）。"""
 
     search_provider: Literal["bocha", "baidu", "wikipedia"] | None = None
+    websearch_flow: Literal["v5", "v6"] | None = None
+    websearch_keyword_source: Literal["custom", "generated"] | None = None
 
 
 class StartWebSearchRunRequest(BaseModel):
@@ -603,8 +606,9 @@ def open_get_run_file(
 
 # ---------------------------------------------------------------- 联网搜索评测端点
 #
-# 与 open 端点族同款三段：dataset 三别名 Depends(get_closed_eval) 直调
-# 闭环编排（override 状态一处写入多端可见）；runs 族 Depends(
+# 与 open 端点族同款三段：dataset-root 两别名 Depends(get_closed_eval) 直调
+# 闭环编排（override 状态一处写入多端可见）；datasets/movies 两端点走联网
+# 数据集编排（只收联网格式真值——与闭环列表互不可见）；runs 族 Depends(
 # get_websearch_eval)；产物读侧走 settings.websearch_eval_output_root。
 # 无 rereview/diagnostics 端点——produce 统计型无评审段。
 
@@ -633,8 +637,9 @@ def websearch_list_datasets(
     _admin: AuthUser = Depends(require_admin),
     service=Depends(get_closed_eval),
 ) -> list[DatasetInfoOut]:
-    """可评数据集列表（与闭环/开放同源同形）。"""
-    return eval_orch.list_datasets(service)
+    """可评数据集列表（联网格式真值 movieId,dirName,tagName 三列的 gt 文件
+    ——闭环格式文件在扫描层判无效自动跳过，与闭环列表互不可见）。"""
+    return eval_orch.list_websearch_datasets(service)
 
 
 @websearch_router.get("/datasets/{dataset_id}/movies",
@@ -644,8 +649,8 @@ def websearch_list_dataset_movies(
     _admin: AuthUser = Depends(require_admin),
     service=Depends(get_closed_eval),
 ) -> list[MovieRefOut]:
-    """数据集的 usable 影片清单（选片列表用）；未知 dataset → 404。"""
-    return eval_orch.list_dataset_movies(service, dataset_id)
+    """联网数据集的 usable 影片清单（选片列表用）；未知 dataset → 404。"""
+    return eval_orch.list_websearch_dataset_movies(service, dataset_id)
 
 
 @websearch_router.post("/runs", response_model=RunCreatedOut)

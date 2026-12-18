@@ -16,7 +16,8 @@ export type ReviewAction = 'approve' | 'reject' | 'modify' | 'merge'
 
 /** 审核动作 payload：modify 用展示字段别名（tag_name/description/dir_id）或
  * 规范名（candidate_name/candidate_description/candidate_dir_id）——写回行内
- * 字段，改完直接按通过处理；merge 用 merge_to_tag_id（必填）；comment 对
+ * 字段，改完直接按通过处理；泛化值行（tag_type=val_generalized）只接受
+ * candidate_name（+comment）；merge 用 merge_to_tag_id（必填）；comment 对
  * 各动作均可选（落 review_comment）。 */
 export interface ReviewActionPayload {
   tag_name?: string
@@ -46,11 +47,14 @@ export interface ReviewItem extends CandidateProvenance {
   id: number
   asset_id: string
   asset_title: string | null
-  /** 库内已有标签 ID；非 null 表示命中库内标签（不支持审核修改），null 表示库外新词候选。 */
+  /** 库内已有标签 ID；非 null 表示命中库内标签——val_generalized（泛化值）
+   * 行可修改实际值，其余不支持审核修改；null 表示库外新词候选。 */
   tag_id: string | null
   tag_name: string
   origin: string
   mode: string | null
+  /** 只来自库内标签（库外新词为 null）；val_generalized = 泛化值标签
+   * （tag_name 即实际值，同一 tag_id 可挂多个）。 */
   tag_type: string | null
   confidence: number | null
   relevance: number | null

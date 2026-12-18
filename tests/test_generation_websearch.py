@@ -6,7 +6,9 @@ v2 契约（落点完全由 `dir_type=dir_online` 声明，逐目录二分任务
 - resolve_targets：遍历所有 `dir_online` 目录，按有无可用标签二分为
   classify（有标签，候选词表随行）与 newword（无标签）；非 dir_online
   目录不参与；已废弃标签不进候选词表；没有任何 dir_online 目录 → 空
-  元组（调用方据此整轮零产出）；
+  元组（调用方据此整轮零产出）；`dir_ids` 非空时只保留范围内（含子
+  目录）的目录；`all_tags` 收目录下全部未废弃标签（含泛化值，v6 词表），
+  二分口径不变；
 - parse_websearch_output：统一 `{"tags": [...]}` 单键契约。结构性问题
   （非 JSON / 顶层非对象 / tags 不是数组）抛 LLMParseError；单条畸形
   降级丢弃并计入 dropped（非对象、名称超长/占位、重名、tag_id 不在候选
@@ -223,6 +225,27 @@ def test_resolve_targets_classify_includes_subdir_tags():
     assert [t.tag_id for t in root.tags] == ["tag_sub"]
 
 
+def test_resolve_targets_dir_ids_keeps_selected_and_children():
+    """`dir_ids` 非空 → 只保留落在范围（含子目录）里的 dir_online 目录。"""
+    _seed_library()
+    targets = resolve_targets(try_load_library(), ["dir_content"])
+    assert [t.dir_id for t in targets] == ["dir_source"]
+
+
+def test_resolve_targets_all_tags_includes_both_types():
+    """`all_tags` 收目录下全部未废弃标签（固定值与泛化值都算，库内顺序）；
+    v5 二分不变——泛化值不算分类候选，无固定值仍转新词任务。"""
+    generalized = {**_tag("tag_horse", "dir_award", "金马奖"),
+                   "tag_type": "val_generalized"}
+    _seed_library(extra_tags=[generalized])
+    award, source = resolve_targets(try_load_library())
+    assert [t.tag_id for t in award.all_tags] == ["tag_horse"]
+    assert award.task_type == TASK_NEWWORD  # v5 二分不变
+    assert [t.tag_id for t in source.all_tags] == [
+        "tag_orig", "tag_novel", "tag_adapt", "tag_script"]
+    assert [t.tag_id for t in source.tags] == [t.tag_id for t in source.all_tags]
+
+
 # ---- parse_websearch_output：单目录 tags 契约 ----
 
 _VOCAB = {
@@ -406,7 +429,9 @@ def test_prompt_version_bumped():
 def _spec(content, run_id="ws1", policy=None, library=_UNSET):
     return GenerationSpec(
         task_id=f"t-{run_id}", asset_id=content.asset.asset_id,
-        content=content, policy=policy or GenerationPolicy(), prompt_text="",
+        content=content,
+        # v6 上线后本文件的用例钉的是 v5 行为（对照基线），显式声明走 v5
+        policy=policy or GenerationPolicy(websearch_flow="v5"), prompt_text="",
         run_id=run_id,
         library=try_load_library() if library is _UNSET else library)
 
@@ -502,7 +527,7 @@ def test_producer_allow_new_tags_false_keeps_catalog_hits(content_fixture):
     _seed_library()
     out = _producing(content_fixture, [_page(
         "示例电影", "影片《示例电影》翻拍自既有剧本。")],
-        policy=GenerationPolicy(allow_new_tags=False))
+        policy=GenerationPolicy(allow_new_tags=False, websearch_flow="v5"))
     assert [t.origin for t in out] == ["catalog"]
     assert out[0].tag_id == "tag_script"
 
@@ -514,7 +539,7 @@ def test_producer_award_cap_decoupled_from_max_tags(content_fixture):
     _seed_library()
     out = _producing(content_fixture, [_page(
         "示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")],
-        policy=GenerationPolicy(max_tags=1))
+        policy=GenerationPolicy(max_tags=1, websearch_flow="v5"))
     assert len([t for t in out if t.origin == "generated"]) == 2
     assert len([t for t in out if t.origin == "catalog"]) == 1
 
@@ -525,7 +550,7 @@ def test_producer_max_tags_zero_means_unlimited(content_fixture):
     _seed_library()
     out = _producing(content_fixture, [_page(
         "示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")],
-        policy=GenerationPolicy(max_tags=0))
+        policy=GenerationPolicy(max_tags=0, websearch_flow="v5"))
     assert len([t for t in out if t.origin == "generated"]) == 2
 
 
@@ -620,10 +645,10 @@ def test_producer_queries_are_dir_name_only(content_fixture):
     assert len(transport.calls) == 4
     queries = [call["body"]["query"] for call in transport.calls]
     assert queries == [
-        "site:baike.baidu.com《示例电影》获奖情况/荣誉",
+        "《示例电影》获奖情况/荣誉",
         "《示例电影》第58届模拟获奖情况/荣誉年度盘点入选 获奖名单",
         "《示例电影》2020年度模拟获奖情况/荣誉推选结果 获奖名单",
-        "site:baike.baidu.com《示例电影》素材来源",
+        "《示例电影》素材来源",
     ]
     assert all(call["body"]["count"] == 6 for call in transport.calls)
 

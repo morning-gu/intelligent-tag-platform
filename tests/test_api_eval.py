@@ -67,7 +67,14 @@ from tagplatform.capabilities.llm import MockLLMClient
 from tagplatform.orchestration.content import DatasetRootState
 from tagplatform.services.tags.library_xlsx import library_from_xlsx
 from test_closed_eval import _write_dataset
-from tests.eval_fixture import _EVAL_DIRS, _EVAL_TAGS, _eval_xlsx_bytes
+from tests.eval_fixture import (
+    _EVAL_DIRS,
+    _EVAL_TAGS,
+    _WS_DIRS,
+    _WS_TAGS,
+    _eval_xlsx_bytes,
+    _write_websearch_gt,
+)
 
 # 评测 API 端点前缀（本文件所有用例共用）
 _BASE = "/api/v1/eval/closed"
@@ -98,6 +105,11 @@ class _GateLLM(MockLLMClient):
         return super().complete(messages, run_id)
 
 
+# 联网评测夹具库文件名（_seed_dataset_and_library 额外写入 eval 根；
+# 联网起跑的 library_xlsx_path 缺省指向它——联网目录必须在库里）
+_WS_XLSX = "websearch-library.xlsx"
+
+
 def _seed_dataset_and_library(client: TestClient) -> Path:
     """往 app 的评测数据集根写迷你 MovieTags + 三路径输入用的库 xlsx。
 
@@ -106,6 +118,9 @@ def _seed_dataset_and_library(client: TestClient) -> Path:
     - 库 = eval 根下 library.xlsx（双表模板形制，t1/t2/t7/t9 与 gt 全
       交集）——起跑请求缺省的 library_xlsx_path 指向它（数据层重构
       Task 10：评测库来自磁盘 xlsx，DB 不再灌评测库）；
+    - 联网评测夹具随写：gt/websearch.csv（联网格式真值，与闭环列表互
+      不可见）+ websearch-library.xlsx（_WS_DIRS/_WS_TAGS，两个
+      dir_online 目录——联网起跑缺省的库文件）；
     - 进程内「当前标签库」（movies 端点 gt∩库相关集与 misses 名称回填
       的口径源）同步指到该库——等价于一次起跑后的 remember 状态，供不起跑
       就调读侧端点的用例；
@@ -113,11 +128,19 @@ def _seed_dataset_and_library(client: TestClient) -> Path:
     """
     root = Path(client.app.state.settings.dataset_root)
     _write_dataset(root)
+    _write_websearch_gt(root)
     path = root / "library.xlsx"
     path.write_bytes(_eval_xlsx_bytes())
+    (root / _WS_XLSX).write_bytes(
+        _eval_xlsx_bytes(dirs=_WS_DIRS, tags=_WS_TAGS))
     client.app.state.closed_eval.current_library = library_from_xlsx(
         path.read_bytes())
     return path
+
+
+def _websearch_library_path(client: TestClient) -> str:
+    """联网起跑请求缺省的库文件路径（联网夹具库，含 dir_online 目录）。"""
+    return str(Path(client.app.state.settings.dataset_root) / _WS_XLSX)
 
 
 def _library_xlsx_path(client: TestClient) -> str:
@@ -1293,13 +1316,17 @@ _OPEN_SEED_TAG = {
 def _seed_open_dataset_and_library(client: TestClient) -> Path:
     """迷你 MovieTags + 含可扩展目录的评测库 xlsx（兼顾 closed 跨形态
     合计与 open 生成）。库写 eval 根 library.xlsx（Task 10 三路径输入口径，
-    DB 不灌评测库）。"""
+    DB 不灌评测库）；联网夹具（gt/websearch.csv + websearch-library.xlsx）
+    随写——跨形态合计用例里的 websearch 起跑缺省走联网夹具库。"""
     root = Path(client.app.state.settings.dataset_root)
     _write_dataset(root)
+    _write_websearch_gt(root)
     path = root / "library.xlsx"
     path.write_bytes(_eval_xlsx_bytes(
         dirs=[*_EVAL_DIRS, _OPEN_DYNAMIC_DIR],
         tags=[*_EVAL_TAGS, _OPEN_SEED_TAG]))
+    (root / _WS_XLSX).write_bytes(
+        _eval_xlsx_bytes(dirs=_WS_DIRS, tags=_WS_TAGS))
     client.app.state.closed_eval.current_library = library_from_xlsx(
         path.read_bytes())
     return path
@@ -1472,12 +1499,14 @@ def test_open_run_applies_same_generation_policy_as_a_production_task(client):
     assert report["summary"]["total_tags"] == 1
     meta = _await_file(client, run_id, "meta.json", base=_OPEN).json()
     # policy 留痕全量 asdict（eval-retry 2026-12 spec §4.1 超集扩键）：
-    # 原 4 键断言不变，新增 3 个 GenerationPolicy 缺省键
+    # 原 4 键断言不变，新增 GenerationPolicy 缺省键（websearch v6 流程
+    # 开关随 Task 1 契约扩键，缺省即新流程 + 定制关键字）
     assert meta["policy"] == {
         **policy, "min_confidence": 0.7, "allow_new_tags": True,
         "max_tags_per_dir": 0, "max_tags": 10, "search_provider": "bocha",
         "web_memes_enabled": None, "web_memes_provider": None,
         "film_references_enabled": False, "film_references_dataset_root": None,
+        "websearch_flow": "v6", "websearch_keyword_source": "custom",
     }
     run_dir = Path(client.app.state.settings.open_eval_output_root) / run_id
     audit = json.loads((run_dir / "audit" / "tt0000001.json").read_text(encoding="utf-8"))
@@ -1750,13 +1779,20 @@ _WEBSEARCH = "/api/v1/eval/websearch"
 
 class _CannedWebsearchProducer:
     """canned 产出替身（镜像 test_websearch_eval.py 的
-    FakeWebSearchProducer 缺省 canned；类内 import 保持本文件顶部零新依赖）。"""
+    FakeWebSearchProducer：canned 与联网夹具真值对齐 + v6 审计条目；类内
+    import 保持本文件顶部零新依赖）。"""
 
     mode = "websearch"
     builds_prompt = True
     prompt_version = "websearch-fake-v1"
 
-    def produce(self, spec, llm, embedder, trace=None):
+    # 审计条目的目录序（联网夹具库的库序：奖项 → 来源）
+    _AUDIT_DIRS = (
+        {"dir_id": "dir_ws_award", "dir_name": "获奖情况/荣誉"},
+        {"dir_id": "dir_ws_source", "dir_name": "素材来源"},
+    )
+
+    def produce(self, spec, llm, embedder, trace=None, audit_out=None):
         from tagplatform.services.generation.base import (
             Evidence, ProducedTag)
 
@@ -1765,29 +1801,34 @@ class _CannedWebsearchProducer:
             return Evidence(scene_id=f"web:{index}", start_ms=0, end_ms=0,
                             description=f"api canned 证据 {index}", url=url)
 
-        def _hit(tag_id, name):
+        def _hit(tag_id, name, *, dir_id="dir_ws_source",
+                 tag_type="val_fixed"):
             return ProducedTag(
                 origin="catalog", tag_id=tag_id, tag_name=name,
                 candidate_type=None, candidate_description=None,
-                relevance_score=0.9, confidence=1.0,
+                relevance_score=None, confidence=1.0,
                 evidence=[_evidence(1), _evidence(2)],
-                level="film", generation_reason=None)
-
-        def _award(name):
-            return ProducedTag(
-                origin="generated", tag_id=None, tag_name=name,
-                candidate_type="val_fixed",
-                candidate_description="测试奖项通用释义",
-                relevance_score=0.7, confidence=1.0,
-                evidence=[_evidence(1), _evidence(2)],
-                level="film", dir_id="dir_eval",
+                level="film", dir_id=dir_id, tag_type=tag_type,
                 generation_reason=None)
 
         canned = {
-            "tt0000001": [_hit("t1", "悬疑"), _hit("tX", "交集外词"),
-                           _award("金棕榈奖")],
-            "tt0000002": [_hit("t9", "爱情"), _award("奥斯卡最佳影片")],
+            "tt0000001": [_hit("s1", "小说改编"),
+                          _hit("g1", "第33届中国电影金鸡奖最佳故事片奖",
+                               dir_id="dir_ws_award",
+                               tag_type="val_generalized")],
+            "tt0000002": [_hit("s2", "原创剧本"),
+                          _hit("g1", "第21届模拟金鸡奖最佳导演奖",
+                               dir_id="dir_ws_award",
+                               tag_type="val_generalized")],
         }
+        if audit_out is not None:
+            audit_out["directories"] = [{
+                "dir_id": item["dir_id"], "dir_name": item["dir_name"],
+                "task_type": "summary", "keyword_source": "custom",
+                "keywords": [], "queries": [], "hit_count": 0,
+                "elapsed_ms": 5, "skipped_reason": "", "dir_error": "",
+                "dropped": [], "tags": [],
+            } for item in self._AUDIT_DIRS]
         return list(canned.get(spec.asset_id, []))
 
 
@@ -1801,19 +1842,36 @@ def _fake_producer_module(monkeypatch, producer) -> None:
     monkeypatch.setattr(websearch_service, "WebSearchProducer", _fake_ctor)
 
 
-def _websearch_start_run(client: TestClient, dataset: str = "emotion",
+def _websearch_start_run(client: TestClient, dataset: str = "websearch",
                          movies: dict | None = None, **extra):
     """websearch 起跑（默认 all 模式）→ 响应。
 
-    library_xlsx_path 缺省指向种子库文件（Task 10 起必填）。"""
+    library_xlsx_path 缺省指向联网夹具库（dir_online 目录必须在库里，
+    闭环款 library.xlsx 没有联网目录——Task 10 起必填）。"""
     payload = {"dataset": dataset,
                "movies": movies or {"mode": "all"},
-               "library_xlsx_path": _library_xlsx_path(client), **extra}
+               "library_xlsx_path": _websearch_library_path(client), **extra}
     return client.post(f"{_WEBSEARCH}/runs", json=payload)
 
 
+def test_websearch_datasets_endpoints(client):
+    """联网数据集两端点（Task 7 换底后的 HTTP 成功面）：新格式真值进
+    列表；清单端点出 usable 影片；未知 dataset → 404。"""
+    _seed_dataset_and_library(client)
+    r = client.get(f"{_WEBSEARCH}/datasets")
+    assert r.status_code == 200
+    row = next(x for x in r.json() if x["id"] == "websearch")
+    assert row["n_movies"] == 6 and row["usable_movies"] == 2
+    movies = client.get(f"{_WEBSEARCH}/datasets/websearch/movies")
+    assert movies.status_code == 200
+    assert [m["tt"] for m in movies.json()] == ["tt0000001", "tt0000002"]
+    assert client.get(
+        f"{_WEBSEARCH}/datasets/no-such-dataset/movies").status_code == 404
+
+
 def test_websearch_run_end_to_end(client, monkeypatch):
-    """起跑 → 终态 succeeded → 报告五摘要键 → 产物五件套可下载。"""
+    """起跑 → 终态 succeeded → 报告 v3（总体三键 + 单片目录行）→ 产物
+    五件套可下载。"""
     _seed_dataset_and_library(client)
     _fake_producer_module(monkeypatch, _CannedWebsearchProducer())
     r = _websearch_start_run(client)
@@ -1823,16 +1881,20 @@ def test_websearch_run_end_to_end(client, monkeypatch):
     assert body["status"] == "succeeded" and body["total"] == 2
     _await_busy_released(client.app.state.websearch_eval)
     report = _await_report(client, run_id, base=_WEBSEARCH).json()
-    assert report["schema_version"] == 2
+    assert report["schema_version"] == 3
     summary = report["summary"]
-    assert summary["awards"] == 2 and summary["sources"] == 3
-    assert summary["produced_total"] == 5
-    assert summary["new_ratio"] == pytest.approx(2 / 5)
-    assert summary["confidence_with_hits"] == pytest.approx(1.0)
-    assert summary["avg_per_movie"] == pytest.approx(2.5)
-    # 证据链透出：movies 行带 evidence（描述 + 链接，None 档随行）
+    assert {"precision", "recall", "f1"} <= set(summary)
+    assert summary["recall"] == pytest.approx(0.75)
+    # 单片行带 directories（审计序：奖项 → 来源），目录条目带比对八键
     mrow = next(m for m in report["movies"] if m["tt"] == "tt0000001")
-    assert mrow["evidence"] == [
+    assert [d["dir_name"] for d in mrow["directories"]] == \
+        ["获奖情况/荣誉", "素材来源"]
+    award = mrow["directories"][0]
+    assert {"dir_id", "dir_name", "keyword_source", "keywords", "queries",
+            "hit_count", "elapsed_ms", "note", "tags", "dropped",
+            "n_gt", "n_produced", "hits", "missed", "false_positives",
+            "precision", "recall", "f1"} <= set(award)
+    assert award["tags"][0]["evidence"] == [
         {"description": "api canned 证据 1",
          "url": "https://example.test/api-1"},
         {"description": "api canned 证据 2", "url": None}]
@@ -1897,9 +1959,10 @@ def test_cross_form_total_cap(client, monkeypatch):
     ws_gate.clear()
 
     class _GateProducer(_CannedWebsearchProducer):
-        def produce(self, spec, llm, embedder, trace=None):
+        def produce(self, spec, llm, embedder, trace=None, audit_out=None):
             ws_gate.wait(10)
-            return super().produce(spec, llm, embedder, trace)
+            return super().produce(spec, llm, embedder, trace,
+                                   audit_out=audit_out)
 
     _fake_producer_module(monkeypatch, _GateProducer())
     active: list[str] = []
@@ -1953,9 +2016,10 @@ def test_websearch_cancel_and_delete(client, monkeypatch):
     gate = threading.Event()
 
     class _GateProducer(_CannedWebsearchProducer):
-        def produce(self, spec, llm, embedder, trace=None):
+        def produce(self, spec, llm, embedder, trace=None, audit_out=None):
             gate.wait(10)
-            return super().produce(spec, llm, embedder, trace)
+            return super().produce(spec, llm, embedder, trace,
+                                   audit_out=audit_out)
 
     _fake_producer_module(monkeypatch, _GateProducer())
     start = _websearch_start_run(client)
@@ -1984,13 +2048,12 @@ def test_websearch_report_falls_back_to_live(client):
         "run_id": "run-live-websearch", "status": "running", "done": 1,
         "total": 2, "dataset": {"id": "emotion"}}), encoding="utf-8")
     (d / "live.json").write_text(json.dumps({
-        "schema_version": 2, "status": "running",
-        "summary": {"awards": 1, "sources": 2, "produced_total": 3,
-                    "new_ratio": 1 / 3, "confidence_with_hits": 0.5,
-                    "avg_per_movie": 1.5}, "banner": []}), encoding="utf-8")
+        "schema_version": 3, "status": "running",
+        "summary": {"precision": 0.8, "recall": 0.5, "f1": 0.6},
+        "banner": []}), encoding="utf-8")
     r = client.get(f"{_WEBSEARCH}/runs/run-live-websearch/report")
     assert r.status_code == 200
-    assert r.json()["summary"]["produced_total"] == 3
+    assert r.json()["summary"]["recall"] == pytest.approx(0.5)
 
 
 def test_websearch_admin_403(client):
@@ -2264,7 +2327,7 @@ def _mark_row_failed(client, base: str, run_id: str, tt: str) -> None:
     row["ok"] = False
     row["error"] = "boom"
     for produced_key in ("produced", "hits", "new_words", "awards",
-                         "sources", "evidence"):
+                         "sources", "evidence", "directories"):
         if produced_key in row:
             row[produced_key] = []
     (run_dir / "raw_results.json").write_text(
@@ -2432,9 +2495,10 @@ def test_retry_readside_fallback_websearch(client, monkeypatch):
             self.gate = threading.Event()
             self.gate.set()
 
-        def produce(self, spec, llm, embedder, trace=None):
+        def produce(self, spec, llm, embedder, trace=None, audit_out=None):
             self.gate.wait()
-            return super().produce(spec, llm, embedder, trace=trace)
+            return super().produce(spec, llm, embedder, trace=trace,
+                                   audit_out=audit_out)
 
     _seed_dataset_and_library(client)
     producer = _GatedCannedProducer()

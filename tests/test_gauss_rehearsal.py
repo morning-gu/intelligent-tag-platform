@@ -75,9 +75,11 @@ def test_gauss_rehearsal_full_chain(monkeypatch):
             assert {"tag_catalog", "tag_define", "pre_asset_tag", "asset_tag"} <= tabs
             defs = [r[0] for r in c.execute(sa.text(
                 "select indexdef from pg_indexes where schemaname=:s"
-                " and indexname in ('ux_pre_tag_catalog','ux_pre_tag_candidate')"),
+                " and indexname in ('ux_pre_tag_candidate',)"),
                 {"s": REHEARSAL_SCHEMA})]
-            assert len(defs) == 2 and all("WHERE" in d for d in defs)
+            # v4_0005 取消 ux_pre_tag_catalog（泛化值：同 tag_id 多行共存），
+            # 候选名部分唯一索引保留且必须带 WHERE
+            assert len(defs) == 1 and all("WHERE" in d for d in defs)
         with engine.begin() as c:   # 中文往返（SQL_ASCII + client_encoding 红线）
             c.execute(sa.text(
                 "insert into tag_catalog (dir_id, dir_name, dir_type, description)"

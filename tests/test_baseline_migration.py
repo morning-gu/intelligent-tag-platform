@@ -38,7 +38,7 @@ def test_baseline_upgrade_idempotent_and_downgrade(tmp_path, monkeypatch, existi
                           "asset_tag", "asset_meme_tag", "asset_summary_embedding"}
         with engine.connect() as c:
             assert c.execute(sa.text(
-                "select version_num from alembic_version")).scalar() == "v4_0004"
+                "select version_num from alembic_version")).scalar() == "v4_0005"
             pre_cols = {col["name"] for col in insp.get_columns("pre_asset_tag")}
             mount_cols = {col["name"] for col in insp.get_columns("asset_tag")}
             assert "target_name" in pre_cols and "target_name" in mount_cols
@@ -48,10 +48,11 @@ def test_baseline_upgrade_idempotent_and_downgrade(tmp_path, monkeypatch, existi
             idx = dict(c.execute(sa.text(
                 "select name, sql from sqlite_master where type='index' "
                 "and sql is not null")).fetchall())
-            assert "WHERE" in idx["ux_pre_tag_catalog"]
+            # v4_0005 取消 ux_pre_tag_catalog（泛化值：同 tag_id 多行共存）
+            assert "ux_pre_tag_catalog" not in idx
             assert "WHERE" in idx["ux_pre_tag_candidate"]
         command.upgrade(cfg, "head")                 # 幂等：二次 upgrade 无操作
-        command.downgrade(cfg, "v4_0003")            # 单步降级仅移除 target_name 列
+        command.downgrade(cfg, "v4_0003")            # 降级：回滚 v4_0005（重建索引）与 v4_0004（移除 target_name 列）
         insp_down = sa.inspect(engine)
         assert "target_name" not in {col["name"] for col in insp_down.get_columns("pre_asset_tag")}
         assert "target_name" not in {col["name"] for col in insp_down.get_columns("asset_tag")}
@@ -68,7 +69,7 @@ def test_baseline_upgrade_idempotent_and_downgrade(tmp_path, monkeypatch, existi
 
 
 def test_upgrade_from_v4_0003_preserves_existing_rows_with_null_target_name(tmp_path, monkeypatch):
-    """既有 v4_0003 旧库升至 v4_0004：原行保留且 target_name 为 NULL，新列可正常写入。"""
+    """既有 v4_0003 旧库升至 head：原行保留且 target_name 为 NULL，新列可正常写入。"""
     db = tmp_path / "legacy_v4_0003.db"
     monkeypatch.setenv("TAGPLT_DATABASE_PATH", str(db))
     monkeypatch.setenv("TAGPLT_DATABASE_URL", "")
@@ -99,7 +100,7 @@ def test_upgrade_from_v4_0003_preserves_existing_rows_with_null_target_name(tmp_
         command.upgrade(cfg, "head")
         engine = create_engine_from_url(f"sqlite:///{db}")
         with engine.connect() as c:
-            assert c.execute(sa.text("SELECT version_num FROM alembic_version")).scalar() == "v4_0004"
+            assert c.execute(sa.text("SELECT version_num FROM alembic_version")).scalar() == "v4_0005"
             assert c.execute(sa.text(
                 "SELECT target_id, target_name FROM pre_asset_tag WHERE asset_id='m1'"
             )).one() == ("C01", None)

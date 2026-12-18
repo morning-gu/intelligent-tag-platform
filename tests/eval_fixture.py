@@ -14,9 +14,12 @@ test_*.py 不被 pytest 收集）。收编纪律：只收编**逐字相同**（�
   各自的本地变体保留在其模块内；
 - ``_UPSTREAM_TEMPLATE`` / ``_write_dataset``——迷你 MovieTags 数据集：
   test_open_eval / test_websearch_eval 两份逐字相同（仅 docstring 措辞差）。
-  test_closed_eval 的单场景模板是真实差异，保留原样；联网搜索 GT 对比
-  起 ``_write_dataset`` 恒写 gt/tag-categories.csv（id→名称/类别映射，
-  四列首行对数据集扫描为畸形 → 自动跳过，不新增数据集）；
+  test_closed_eval 的单场景模板是真实差异，保留原样；``_write_dataset``
+  恒写 gt/tag-categories.csv（id→名称/类别映射，四列首行对数据集扫描为
+  畸形 → 自动跳过，不新增数据集）与 gt/websearch.csv（联网评测真值，
+  经 ``_write_websearch_gt``——联网格式三列对闭环扫描同样畸形互斥）；
+- ``_WS_DIRS`` / ``_WS_TAGS``——联网评测夹具库（两个 dir_online 目录 +
+  三标签）：websearch 运行器与 API 用例共用的起跑库；
 - ``_GateLLM``——闸门 LLM（阻塞全部 LLM 调用直至 gate 置位）：
   test_open_eval / test_websearch_eval 两份逐字相同。closed 的按片门控款、
   test_api_eval 的 hold/release 款门控行为不同，均保留原样。
@@ -72,6 +75,24 @@ _DISJOINT_TAGS = [
      "tag_type": "val_fixed", "description": "评测夹具标签", "status": "active"},
     {"tag_id": "x2", "dir_id": "dir_eval", "tag_name": "零交集乙",
      "tag_type": "val_fixed", "description": "评测夹具标签", "status": "active"},
+]
+
+# 联网评测夹具库（websearch v6）：两个 dir_online 目录——奖项（含一枚
+# 泛化值标签，真值奖项名不进 mismatched 的对照面）+ 素材来源（全固定值，
+# 真值名称必须落在 s1/s2 清单里）
+_WS_DIRS = [
+    {"dir_id": "dir_ws_award", "parent_id": None, "level": 1, "dir_name": "获奖情况/荣誉",
+     "dir_type": "dir_online", "applicable_scope": "content", "description": "联网评测夹具：奖项", "aliases": []},
+    {"dir_id": "dir_ws_source", "parent_id": None, "level": 1, "dir_name": "素材来源",
+     "dir_type": "dir_online", "applicable_scope": "content", "description": "联网评测夹具：来源", "aliases": []},
+]
+_WS_TAGS = [
+    {"tag_id": "g1", "dir_id": "dir_ws_award", "tag_name": "金鸡奖", "tag_type": "val_generalized",
+     "description": "夹具泛化标签", "status": "active"},
+    {"tag_id": "s1", "dir_id": "dir_ws_source", "tag_name": "小说改编", "tag_type": "val_fixed",
+     "description": "夹具固定标签", "status": "active"},
+    {"tag_id": "s2", "dir_id": "dir_ws_source", "tag_name": "原创剧本", "tag_type": "val_fixed",
+     "description": "夹具固定标签", "status": "active"},
 ]
 
 
@@ -146,6 +167,28 @@ _UPSTREAM_TEMPLATE = """{{
 """
 
 
+def _write_websearch_gt(root: Path) -> Path:
+    """写 gt/websearch.csv（联网评测真值，Task 7 新格式三列）：
+    tt0000001/2 各两条（素材来源 + 获奖情况/荣誉），tt0000003–6 各一条
+    素材来源（6 片数据集的熔断用例用）。获奖名称与 FakeWebSearchProducer
+    的缺省 canned 对齐：tt0000001 全命中、tt0000002 届次差 20/21 不命中
+    ——列表级 recall = (1+0+1+1)/4 = 0.75 由该差异钉死。"""
+    gt = root / "gt"
+    gt.mkdir(parents=True, exist_ok=True)
+    rows = ["movieId,dirName,tagName",
+            "tt0000001,素材来源,小说改编",
+            "tt0000001,获奖情况/荣誉,第33届中国电影金鸡奖最佳故事片奖",
+            "tt0000002,素材来源,原创剧本",
+            "tt0000002,获奖情况/荣誉,第20届模拟金鸡奖最佳导演奖",
+            "tt0000003,素材来源,原创剧本",
+            "tt0000004,素材来源,原创剧本",
+            "tt0000005,素材来源,原创剧本",
+            "tt0000006,素材来源,原创剧本"]
+    path = gt / "websearch.csv"
+    path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    return path
+
+
 def _write_dataset(root: Path, *, six: bool = False) -> None:
     """内置夹具：迷你 MovieTags 数据集（gt 两份 + 影片内容 JSON）。
 
@@ -153,7 +196,8 @@ def _write_dataset(root: Path, *, six: bool = False) -> None:
     （两场景模板；test_closed_eval.py 的 closed 款为单场景，模板不同故
     各自保留）；six=True 时 gt 与内容各扩到 6 片。恒写 gt/tag-categories.csv
     （GT 对比用 id→名称映射：t1/t2/t7 情感类不参与对比、t9 source_material、
-    t11/t12 award——联网搜索 GT 对比夹具）。
+    t11/t12 award——联网搜索 GT 对比夹具）；联网评测真值 gt/websearch.csv
+    （联网格式三列，与闭环列表互不可见）随 _write_websearch_gt 落盘。
     """
     gt = root / "gt"
     gt.mkdir(parents=True)
@@ -191,6 +235,7 @@ def _write_dataset(root: Path, *, six: bool = False) -> None:
         movie_dir.mkdir(parents=True)
         (movie_dir / "content.json").write_text(
             _UPSTREAM_TEMPLATE.format(tt=tt, title=title), encoding="utf-8")
+    _write_websearch_gt(root)
 
 
 # ---------------------------------------------------------------- 闸门 LLM

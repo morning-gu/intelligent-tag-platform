@@ -186,7 +186,8 @@ export default function TaskTagResults({
       render: (_, { result }) => (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
           <Text strong className="ui-table-text" title={result.tag_name}>{result.tag_name}</Text>
-          {!isOpen && result.candidate_description && (
+          {/* 开放/联网搜索不在标签列渲染释义：开放有来源列、联网搜索的释义与生成原因同文，避免重复 */}
+          {!isOpen && !isWebsearch && result.candidate_description && (
             <Text type="secondary" className="ui-table-text" title={result.candidate_description} style={{ fontSize: 12 }}>
               {result.candidate_description}
             </Text>
@@ -218,7 +219,8 @@ export default function TaskTagResults({
         ),
     },
     {
-      title: '场景证据',
+      // 联网搜索的证据来自检索资料（web 命中片段）而非场景时间轴 → 标题改「检索资料」
+      title: isWebsearch ? '检索资料' : '场景证据',
       key: 'evidence',
       align: 'center',
       render: (_, row) => {
@@ -228,7 +230,11 @@ export default function TaskTagResults({
             <Button
               size="small"
               type="link"
-              aria-label={`查看${row.result.tag_name}的 ${count} 段场景证据`}
+              aria-label={
+                isWebsearch
+                  ? `查看${row.result.tag_name}的 ${count} 条检索资料`
+                  : `查看${row.result.tag_name}的 ${count} 段场景证据`
+              }
               onClick={() => setSelectedKey(row.key)}
             >
               {`${count} 段`}
@@ -312,8 +318,13 @@ export default function TaskTagResults({
             />
 
             {selectedEvidence.length > 0 && (
-              <section className="task-tag-drawer-section" aria-label="场景证据">
-                <Text strong>{`场景证据（${selectedEvidence.length}）`}</Text>
+              <section
+                className="task-tag-drawer-section"
+                aria-label={isWebsearch ? '检索资料' : '场景证据'}
+              >
+                <Text strong>
+                  {`${isWebsearch ? '检索资料' : '场景证据'}（${selectedEvidence.length}）`}
+                </Text>
                 <div className="ui-evidence-list">
                   {selectedEvidence.map((ev, index) => {
                     const bodyText = ev.url

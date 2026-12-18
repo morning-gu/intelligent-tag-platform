@@ -3,7 +3,9 @@
 覆盖契约：
 - `AssetTag` 的 `ux_asset_tag` 唯一键真实触发 IntegrityError；同一标签不同
   tag_name（泛化值）允许共存；
-- `PreAssetTag` 两个部分唯一索引、外键与 target_type CHECK 真实触发 IntegrityError；
+- `PreAssetTag` 部分唯一索引（ux_pre_tag_candidate）、外键与 target_type CHECK
+  真实触发 IntegrityError；同 tag_id 多行（泛化值）允许共存——v4_0005 取消
+  ux_pre_tag_catalog（去重由入库/审核服务应用层兜底）；
 - `TagCatalog` 枚举 CHECK 约束真实拦截非法值；
 - 0023 起两表 `asset_id` 无资产行外键（入库行不要求资产行先存在）、
   `pre_asset_tag` 增 `asset_name` / `run_id`（run 正典行携带资产标识与
@@ -53,16 +55,17 @@ def test_asset_tag_generalized_name_allowed(session):
     assert session.query(AssetTag).count() == 2
 
 
-def test_pre_asset_tag_partial_unique(session):
-    # 同资产同实体不重复挂同一库内标签（ux_pre_tag_catalog）
+def test_pre_asset_tag_generalized_values_allowed(session):
+    """取消 ux_pre_tag_catalog（v4_0005）：同资产同 tag_id 多行（泛化值）共存。"""
     _add_library(session)
     session.flush()
     session.add_all([
         PreAssetTag(asset_id="a", target_id="a", tag_id="t1", origin="closed"),
-        PreAssetTag(asset_id="a", target_id="a", tag_id="t1", origin="closed"),
+        PreAssetTag(asset_id="a", target_id="a", tag_id="t1",
+                    candidate_name="第33届金鸡奖最佳故事片奖", origin="websearch"),
     ])
-    with pytest.raises(IntegrityError):
-        session.commit()
+    session.commit()
+    assert session.query(PreAssetTag).count() == 2
 
 
 def test_pre_asset_tag_candidate_unique(session):

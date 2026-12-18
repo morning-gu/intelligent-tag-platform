@@ -486,7 +486,7 @@ def test_run_websearch_succeeds_with_zero_output(client, tmp_path):
 
     detail = client.get(f"/api/v1/generation/runs/{run_id}").json()
     assert detail["status"] == "succeeded"
-    assert detail["prompt_version"] == "websearch-v5"
+    assert detail["prompt_version"] == "websearch-v6"  # 打标任务默认走 v6 新流程
     assert detail["model_version"] == "mock-1"
     assert client.get(f"/api/v1/generation/runs/{run_id}/results").json() == []
 
@@ -696,6 +696,18 @@ def test_post_run_batch_and_web_memes_only_for_open_422(client, tmp_path):
     assert resp.status_code == 422
 
 
+def test_post_run_websearch_flow_only_for_eval_422(client, tmp_path):
+    """websearch 打标任务固定 v6 新流程与定制关键字：v5 / 生成词源仅评测
+    任务可用（编排层 422）。"""
+    dataset_root = _write_dataset(tmp_path / "dataset")
+    resp = _post_run(client, dataset_root, mode="websearch",
+                     policy={"websearch_flow": "v5"})
+    assert resp.status_code == 422 and "该配置仅评测可用" in resp.json()["detail"]
+    resp = _post_run(client, dataset_root, mode="websearch",
+                     policy={"websearch_keyword_source": "generated"})
+    assert resp.status_code == 422 and "该配置仅评测可用" in resp.json()["detail"]
+
+
 @pytest.mark.parametrize(("configured", "expected"), [
     ("dialogue,video", ["dialogue", "video"]),
     ("invalid", None),
@@ -832,7 +844,7 @@ def test_run_websearch_exposes_structured_audit(client, tmp_path):
     assert ws_audit["asset_id"] == "movie_001"
     assert ws_audit["title"] == "示例电影"
     assert ws_audit["provider"] == "bocha"
-    assert ws_audit["prompt_version"] == "websearch-v5"
+    assert ws_audit["prompt_version"] == "websearch-v6"  # 打标任务默认走 v6 新流程
     assert ws_audit["target_dir_count"] == 0
     assert ws_audit["directories"] == []
     assert ws_audit["skipped_reason"]

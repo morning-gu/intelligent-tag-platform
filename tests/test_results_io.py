@@ -12,9 +12,15 @@
 - 缺省字段不膨胀：evidence / candidate_sources 缺省为空列表；
 - 读侧容错：缺可选键的行回落 dataclass 默认值（asset_name 缺失 → 空串），
   与 T2 协议"坏文件宁弃勿假"的读侧约定互不干扰。
+- v6 增量：`tag_type` 随行往返、旧任务行缺键回落 None；`GenerationPolicy`
+  新策略字段缺省回落 v6 流程 + 定制关键字（旧任务的策略 JSON 形态）。
 """
 
-from tagplatform.services.generation.base import Evidence, ProducedTag
+from tagplatform.services.generation.base import (
+    Evidence,
+    GenerationPolicy,
+    ProducedTag,
+)
 from tagplatform.services.generation.results import (
     produced_tag_from_dict,
     produced_tag_to_dict,
@@ -115,3 +121,20 @@ def test_confidence_null_round_trips():
     assert missing.confidence is None
     _, _, valued = produced_tag_from_dict({**row, "confidence": 0.9})
     assert valued.confidence == 0.9
+
+
+def test_round_trip_tag_type_and_old_row_defaults_none():
+    """`tag_type` 随行往返；旧任务的行缺键回落 None。"""
+    tag = _full_tag()
+    tag.tag_type = "val_fixed"
+    row = produced_tag_to_dict(tag, asset_id="tt001", asset_name="复仇者")
+    assert row["tag_type"] == "val_fixed"
+    assert produced_tag_from_dict(row)[2].tag_type == "val_fixed"
+    row.pop("tag_type")  # 旧任务的行
+    assert produced_tag_from_dict(row)[2].tag_type is None
+
+
+def test_policy_defaults_are_v6_and_custom():
+    """旧任务的策略 JSON（无新字段）回落 v6 流程 + 定制关键字。"""
+    policy = GenerationPolicy(**{})  # 旧任务的策略 JSON
+    assert (policy.websearch_flow, policy.websearch_keyword_source) == ("v6", "custom")

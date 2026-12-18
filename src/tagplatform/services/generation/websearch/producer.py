@@ -12,8 +12,9 @@
   计算）；目录无可用标签 → 新词任务，凭检索资料产库外新词，产出行
   `origin="generated"`；
 - **搜索依据为目录名**（v4 口径）：每目录一条检索词 = 《片名》+ 目录名
-  （保留 `site:` 前缀——博查实测忽略该语法，将来切支持 site: 的供应商
-  即自动生效）；目录描述只进 prompt 作标记口径（v3 曾把全量描述拼进
+  （曾带 `site:` 前缀，博查实测忽略该语法、原样进索引反把非百度域资料
+  当命中，2026-12-18 删除；站点限定走 `settings.search_include_sites`
+  的 include 通道）；目录描述只进 prompt 作标记口径（v3 曾把全量描述拼进
   检索词，超长指令式查询把引擎排序带偏到描述的题材域，本片资料被
   挤出前排）；
 - **站点限定**（v5）：`settings.search_include_sites`（`|`/`,` 分隔多
@@ -27,6 +28,32 @@
   细分项被省略）；二跳失败降级沿用首轮结果；
 - **新词校验放宽**：长度 ≤ 200、非占位词、去重（不再强制含年份/届次
   数字——写清届次/年份已在 prompt 规则层引导，落库前不再拦截）。
+
+**v6 流程**（`policy.websearch_flow == "v6"`，2026-12-17 设计 §3；打标
+任务恒走 v6，v5 只作联网评测对照基线）：逐目录四步——
+
+1. **取关键字**：定制（`keyword_source="custom"`）复用 v5 首跳检索词；
+   生成（`"generated"`）先单独调一次模型（解析两次失败或清洗后空清单
+   记「关键字生成失败」跳过该目录，不回落定制检索词），检索词为
+   《片名》+关键字逐条、一条关键字检索一次、不加 `site:` 前缀；
+2. **检索**：复用 `_collect_hits`，每目录截 12 条（`_MAX_HITS_PER_DIR_V6`）；
+3. **标签归纳**：一次模型调用（结构错误带纠正提示重试一次），词表用
+   `target.all_tags`（固定值 + 泛化值都进清单）；
+4. **引用过滤**：`parse_websearch_summary` 逐条校验，被过滤标签带原因
+   进目录审计 `dropped`；通过行产出 `origin="catalog"` 的 `ProducedTag`
+   （`tag_type` 随库内标签：固定值/泛化值），**证据只取该标签引用的
+   资料**（`SummaryTag.refs` 落在 1..len(hits) 的编号），证据卡号沿用
+   v5 的「目录内资料序号」全局递增口径，跨标签不重号；
+5. **二跳检索**（v6·定制，2026-12-18 补齐）：归纳产出含届次/年份数字的
+   实际值 → 按「《片名》+实际值+获奖名单」再检索一轮枚举页，合并证据
+   带「逐项枚举核对」提示重问一次归纳，产出与首轮**合并去重**（union
+   只增不减，`_refine_summary_second_hop`，与 v5 二跳同构同降级口径）。
+   生成模式查询已奖项定向、百科直连命中不跳。治的是定制单条首跳查询
+   下「摘要页省略细分获奖项」型漏检（12-18 对照实测：v5 二跳贡献获奖
+   净增 12 条命中）。
+
+资产级审计 `prompt_version` 取 `flow_prompt_version(policy)`，并新增
+`flow` 字段留痕流程版本。
 
 审计（`audit_out`）：`directories` per-dir 数组（每目录的检索词/命中/
 llm_raw/parse_dropped 等）+ 整资产级 `directory_paths`（目录 id → 路径串，
@@ -51,6 +78,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 
 from tagplatform.capabilities.tools.search import (
     SearchHit,
@@ -59,20 +87,31 @@ from tagplatform.capabilities.tools.search import (
 )
 from tagplatform.services.generation.base import (
     Evidence,
+    GenerationPolicy,
     GenerationSpec,
     ProducedTag,
     register_producer,
 )
 from tagplatform.services.generation.closed.parse import LLMParseError
+from tagplatform.services.generation.websearch import baike_direct
 from tagplatform.services.generation.websearch.parse import (
     WebSearchDirOutput,
+    WebSearchSummaryOutput,
+    normalize_name,
+    parse_websearch_keywords,
     parse_websearch_output,
+    parse_websearch_summary,
 )
 from tagplatform.services.generation.websearch.prompts import (
+    WEBSEARCH_KEYWORD_RETRY_HINT,
     WEBSEARCH_PROMPT_VERSION,
     WEBSEARCH_RETRY_HINT,
+    WEBSEARCH_SUMMARY_RETRY_HINT,
+    WEBSEARCH_V6_PROMPT_VERSION,
     build_websearch_classify_prompt,
+    build_websearch_keyword_prompt,
     build_websearch_newword_prompt,
+    build_websearch_summary_prompt,
 )
 from tagplatform.services.generation.websearch.targets import (
     WebSearchDirTarget,
@@ -86,6 +125,9 @@ logger = logging.getLogger(__name__)
 _MAX_RESULTS_PER_QUERY = 6
 #: 单目录进 prompt 的检索资料上限（再多的片段只会淹没片名与规则）
 _MAX_HITS_PER_DIR = 8
+#: v6 单目录进归纳 prompt 的检索资料上限（引用取证按标签还原证据，
+#: 资料多些不淹没片名，放宽到 12）
+_MAX_HITS_PER_DIR_V6 = 12
 #: 证据卡描述长度上限（审核抽屉里一行内可读）
 _MAX_EVIDENCE_CHARS = 300
 #: 置信度：本模式无置信度计算（分类从候选清单选取、新词凭检索资料
@@ -99,7 +141,17 @@ _CONFIDENCE_WITH_HITS = 1.0
 #: 默认上限不变）
 _NEW_TAG_CAP = 30
 
-__all__ = ["WebSearchProducer"]
+__all__ = ["WebSearchProducer", "flow_prompt_version"]
+
+
+def flow_prompt_version(policy: GenerationPolicy) -> str:
+    """按流程开关取口径版本：v6 记 `websearch-v6`，其余（v5）记 v5 版本。
+
+    落 generation_task.prompt_version / 审计与评测 meta（历史结果按版本
+    区分口径，v5/v6 的产出形态不同，指标不可混算）。
+    """
+    return (WEBSEARCH_V6_PROMPT_VERSION if policy.websearch_flow == "v6"
+            else WEBSEARCH_PROMPT_VERSION)
 
 
 def _queries(title: str, target: WebSearchDirTarget) -> tuple[str, ...]:
@@ -110,10 +162,25 @@ def _queries(title: str, target: WebSearchDirTarget) -> tuple[str, ...]:
     本片资料被挤出前排（20 轮实测：教父带描述 6/6 命中全是奖项百科页、
     0 条本片资料；仅目录名 4/6 命中为本片获奖资料）。
 
-    v5 保留 `site:` 前缀（博查实测忽略该语法、不改变排序，但也无害；
-    将来切到支持 `site:` 语法的供应商即自动生效）。
+    曾带的 `site:baike.baidu.com` 前缀已删（2026-12-18）：博查实测忽略
+    该语法，前缀原样进索引反而污染查询（证据页全是新浪/搜狐等非百度域）。
     """
-    return (f"site:baike.baidu.com《{title}》{target.dir_name}",)
+    return (f"《{title}》{target.dir_name}",)
+
+
+def _v6_queries(title: str, target: WebSearchDirTarget,
+                keywords: tuple[str, ...]) -> tuple[str, ...]:
+    """v6 单目录检索词：定制复用 v5 首跳，生成按《片名》+关键字逐条。
+
+    `keywords` 为空 = 定制模式（`keyword_source="custom"`，检索词与 v5
+    相同）；生成模式的检索词是《片名》+关键字、一条关键字检索一次、
+    不加 `site:` 前缀（关键字本身已贴合目录资料方向，见设计 §3.1）。
+    生成模式由调用方保证 keywords 非空——空清单已在关键字阶段按
+    「关键字生成失败」跳过该目录（ruling R5：不回落定制检索词）。
+    """
+    if not keywords:
+        return _queries(title, target)
+    return tuple(f"《{title}》{keyword}" for keyword in keywords)
 
 
 #: 二跳检索词上限：首轮产出含届次/年份的奖项通常 1–8 条，超过说明
@@ -139,6 +206,39 @@ def _second_hop_queries(title: str, names: tuple[str, ...]) -> tuple[str, ...]:
 
 #: 届次/年份数字模式：第33届 / 2020年 / 第58届 等含数字的届次或年份表达
 _EDITION_YEAR_RE = re.compile(r"(第[0-9〇一二三四五六七八九十百千]+届|[12][0-9]{3}年)")
+
+
+def _merge_summary_outputs(
+        first: WebSearchSummaryOutput,
+        refined: WebSearchSummaryOutput) -> WebSearchSummaryOutput:
+    """二跳产出与首轮合并（union 语义，只增不减）。
+
+    去重键与 `parse_websearch_summary` 同款：**固定值整个目录只收一条**
+    （2026-12-18 用户口径）、泛化值按空白归一名（casefold）一条；先到
+    先得——首轮条目保留，refined 只补新条目。二跳重问是整体重采样，可能
+    比首轮更差，替换语义（v5 同款）在 2026-12-18 844c 对照里实测丢 9 条
+    已命中项，合并保证首轮命中不回退。`dropped` 取两侧并集（审计口径）。
+    两侧 refs 各自对本轮资料编号有效，首轮资料在合并资料池中位置不变
+    （`_dedupe` 保序），无需重映射。
+    """
+    kept = list(first.kept)
+    seen_fixed = any(t.tag.tag_type == "val_fixed" for t in kept)
+    seen_values = {normalize_name(t.name).casefold() for t in kept
+                   if t.tag.tag_type == "val_generalized"}
+    for item in refined.kept:
+        if item.tag.tag_type == "val_fixed":
+            if seen_fixed:
+                continue
+            seen_fixed = True
+        else:
+            key = normalize_name(item.name).casefold()
+            if key in seen_values:
+                continue
+            seen_values.add(key)
+        kept.append(item)
+    return WebSearchSummaryOutput(
+        kept=tuple(kept),
+        dropped=tuple(first.dropped) + tuple(refined.dropped))
 
 
 def _dedupe(hits: list[SearchHit]) -> list[SearchHit]:
@@ -169,12 +269,34 @@ def _evidence(title: str, hits: list[SearchHit], start_index: int) -> list[Evide
     ]
 
 
+def _cited_evidence(title: str, hits: list[SearchHit], refs: tuple[int, ...],
+                    start_index: int) -> list[Evidence]:
+    """归纳标签的证据卡：只取它引用的资料，不是目录全部资料（v6 §3.4）。
+
+    `refs` 是 `SummaryTag.refs`（完整 reason 按出现顺序去重的编号）；落在
+    1..len(hits) 之外的编号（模型引了不存在的资料）不产出证据卡。卡号
+    沿用 v5 的「目录内资料序号」全局递增口径——引用第 ref 条资料的标签
+    拿到 `web:{start_index + ref}`，同一条资料在任何标签里卡号一致、
+    跨标签不重号；列表按引用出现顺序排列。
+    """
+    evidence: list[Evidence] = []
+    for ref in refs:
+        if 1 <= ref <= len(hits):
+            evidence.extend(_evidence(title, hits[ref - 1:ref],
+                                      start_index + ref - 1))
+    return evidence
+
+
 class WebSearchProducer:
     """联网搜索生成：片名 → 逐目录检索 → LLM 抽取 → ProducedTag。"""
 
     mode = "websearch"
     builds_prompt = True
-    prompt_version = WEBSEARCH_PROMPT_VERSION
+    # 任务级 prompt_version 兜底（tasks/runner.py 起跑时读 producer 类属
+    # 性落 meta）：打标任务恒走 v6（编排层 422 拒绝其他取值），故记默认
+    # 流程的版本号；v5 评测对照的版本随 meta["prompt"] 由评测侧按
+    # flow_prompt_version(policy) 另行落痕。
+    prompt_version = flow_prompt_version(GenerationPolicy())
 
     def __init__(self, *, search_transport=None,
                  settings: Settings | None = None) -> None:
@@ -187,11 +309,14 @@ class WebSearchProducer:
 
     def _collect_hits(self, settings: Settings, provider: str, title: str,
                       target: WebSearchDirTarget, llm, queries: tuple[str, ...] = (),
+                      *, max_hits: int = _MAX_HITS_PER_DIR,
                       ) -> tuple[list[SearchHit], str]:
         """跑给定检索词并归一去重，返回 (hits, 失败原因)。
 
-        `queries` 显式传入（首轮 = `_queries()`，二跳 = 奖项名枚举检索）；
-        站点限定统一取 `settings.search_include_sites`（空 = 不限定）。
+        `queries` 显式传入（首轮 = `_queries()`，二跳 = 奖项名枚举检索，
+        v6 生成模式 =《片名》+关键字）；站点限定统一取
+        `settings.search_include_sites`（空 = 不限定）；`max_hits` 截断
+        进 prompt 的资料条数（v5 = 8，v6 引用取证放宽到 12）。
         """
         if getattr(llm, "zero_network", False):
             logger.info("联网搜索：零网络客户端，跳过检索（目录 %s）",
@@ -212,7 +337,7 @@ class WebSearchProducer:
             collected.extend(found)
             if error:
                 errors.append(error)
-        return _dedupe(collected)[:_MAX_HITS_PER_DIR], "；".join(errors)
+        return _dedupe(collected)[:max_hits], "；".join(errors)
 
     # ------------------------------------------------------------- LLM 抽取
 
@@ -251,6 +376,84 @@ class WebSearchProducer:
                     "400 字：%r", target.dir_name, attempt + 1, exc, last_raw[:400])
         raise LLMParseError(
             f"联网搜索模式重试后仍解析失败（目录 {target.dir_name}）: "
+            f"{parse_error}；最后一次原始输出前 400 字：{last_raw[:400]!r}")
+
+    # ------------------------------------------------------- v6 模型调用
+
+    def _ask_keywords(self, llm, prompt: str, spec: GenerationSpec,
+                      target: WebSearchDirTarget) -> tuple[str, ...]:
+        """v6 关键字生成：一次调用 + 一次带纠正提示的重试。
+
+        解析失败与「清洗后空清单」同口径（ruling R5）：没给出任何可用
+        关键字也算生成失败、同样带纠正提示重试一次。LLM 调用失败抛
+        RuntimeError、两次尝试仍无可用关键字抛 LLMParseError——调用方
+        （`_process_directory_v6`）记「关键字生成失败」并跳过该目录
+        （不检索、不回落定制检索词）；LLM 调用失败沿 v5 口径交给
+        per_dir 兜底记 dir_error。
+        """
+        parse_error: Exception | None = None
+        last_raw = ""
+        for attempt in range(2):
+            text = prompt if attempt == 0 else prompt + WEBSEARCH_KEYWORD_RETRY_HINT
+            resp = llm.complete([{"role": "user", "content": text}], spec.run_id)
+            if not resp.ok:
+                raise RuntimeError(
+                    f"LLM 调用失败（联网搜索关键字，目录 {target.dir_name}）: "
+                    f"{resp.raw.get('error')}")
+            try:
+                keywords = parse_websearch_keywords(resp.content)
+            except LLMParseError as exc:
+                keywords = ()
+                parse_error = exc
+            else:
+                if keywords:
+                    return keywords
+                # 空清单与解析失败同口径（ruling R5）：清洗后没有任何
+                # 可用关键字也带纠正提示重试一次，仍空则按生成失败跳过
+                parse_error = LLMParseError(
+                    "keywords 清洗后为空（未给出 2-5 个检索关键字）")
+            last_raw = resp.content or ""
+            logger.warning(
+                "联网搜索 v6（目录 %s）第 %d 次关键字输出不可用：%s；"
+                "原始输出前 400 字：%r", target.dir_name, attempt + 1,
+                parse_error, last_raw[:400])
+        raise LLMParseError(
+            f"联网搜索 v6 关键字重试后仍无可用关键字（目录 {target.dir_name}）: "
+            f"{parse_error}；最后一次原始输出前 400 字：{last_raw[:400]!r}")
+
+    def _ask_summary(self, llm, prompt: str, spec: GenerationSpec,
+                     target: WebSearchDirTarget, audit_entry: dict,
+                     tags_by_id: dict, hit_count: int,
+                     ) -> WebSearchSummaryOutput:
+        """v6 标签归纳：一次调用 + 一次带纠正提示的重试（v5 `_ask` 同构）。
+
+        返回解析结果；LLM 调用失败抛 RuntimeError、两次解析失败抛
+        LLMParseError（由 produce 的 per_dir 兜底捕获降级为该目录零产出）。
+        """
+        parse_error: Exception | None = None
+        last_raw = ""
+        for attempt in range(2):
+            text = prompt if attempt == 0 else prompt + WEBSEARCH_SUMMARY_RETRY_HINT
+            resp = llm.complete([{"role": "user", "content": text}], spec.run_id)
+            if not resp.ok:
+                raise RuntimeError(
+                    f"LLM 调用失败（联网搜索归纳，目录 {target.dir_name}）: "
+                    f"{resp.raw.get('error')}")
+            try:
+                output = parse_websearch_summary(
+                    resp.content, tags_by_id=tags_by_id, hit_count=hit_count)
+                audit_entry["llm_raw"] = resp.content or ""
+                audit_entry["parse_retried"] = attempt == 1
+                return output
+            except LLMParseError as exc:
+                parse_error = exc
+                last_raw = resp.content or ""
+                logger.warning(
+                    "联网搜索 v6（目录 %s）第 %d 次归纳输出解析失败：%s；"
+                    "原始输出前 400 字：%r", target.dir_name, attempt + 1, exc,
+                    last_raw[:400])
+        raise LLMParseError(
+            f"联网搜索 v6 归纳重试后仍解析失败（目录 {target.dir_name}）: "
             f"{parse_error}；最后一次原始输出前 400 字：{last_raw[:400]!r}")
 
     # ------------------------------------------------------------- 二跳检索
@@ -333,9 +536,16 @@ class WebSearchProducer:
     def produce(self, spec: GenerationSpec, llm, embedder,
                 trace=None,
                 audit_out: dict | None = None) -> list[ProducedTag]:
-        """逐目录产出分类命中 + 新词；trace 接受并忽略（漏斗追踪仅 closed 采集）。"""
+        """逐目录产出候选标签；trace 接受并忽略（漏斗追踪仅 closed 采集）。
+
+        按 `spec.policy.websearch_flow` 分流：`v5` 走既有代码路径（联网
+        评测对照基线），`v6` 走「关键字 → 检索 → 归纳 → 引用过滤」新
+        流程（`_process_directory_v6`）。两流程共享目标解析（都按
+        `policy.dir_ids` 过滤目录范围）与 per_dir 隔离兜底。
+        """
         settings = self._settings or get_settings()
         provider = spec.policy.search_provider
+        flow = spec.policy.websearch_flow
         title = (spec.content.asset.title or "").strip()
         if audit_out is not None:
             self._init_audit(audit_out, spec, provider, title)
@@ -346,7 +556,7 @@ class WebSearchProducer:
                 audit_out["skipped_reason"] = "标签库不可用"
             return []
 
-        targets = resolve_targets(library)
+        targets = resolve_targets(library, spec.policy.dir_ids)
         if not targets:
             logger.warning(
                 "联网搜索：标签库里没有任何 dir_online 目录，本轮零产出")
@@ -372,18 +582,39 @@ class WebSearchProducer:
         hit_counter = 0
         for target in targets:
             entry = self._dir_entry(target)
+            if flow == "v6":
+                # v6 目录审计条目：在 v5 骨架之上补新流程字段（task_type
+                # 统一记 summary——固定值/泛化值都在一次归纳里产出）
+                entry.update({
+                    "task_type": "summary",
+                    "keyword_source": spec.policy.websearch_keyword_source,
+                    "keywords": [],
+                    "tags_raw_count": 0,
+                    "dropped": [],
+                    "elapsed_ms": 0,
+                })
             if audit_out is not None:
                 audit_out["directories"].append(entry)
+            started = time.monotonic()
             try:
-                dir_produced, hits = self._process_directory(
-                    spec, llm, settings, provider, target, title,
-                    hit_counter, audit_entry=entry)
+                if flow == "v6":
+                    dir_produced, hits = self._process_directory_v6(
+                        spec, llm, settings, provider, target, title,
+                        hit_counter, audit_entry=entry,
+                        asset_id=(spec.content.asset.asset_id or "").strip())
+                else:
+                    dir_produced, hits = self._process_directory(
+                        spec, llm, settings, provider, target, title,
+                        hit_counter, audit_entry=entry)
             except Exception as exc:  # noqa: BLE001 - per_dir 粒度：单目录失败不牵连
                 logger.warning(
                     "联网搜索：目录 %s（%s）处理失败，跳过该目录：%s",
                     target.dir_name, "/".join(target.dir_path), exc)
                 entry["dir_error"] = str(exc)
                 dir_produced, hits = [], []
+            if flow == "v6":
+                # 单目录耗时（含跳过路径，审计面板展示慢目录）
+                entry["elapsed_ms"] = int((time.monotonic() - started) * 1000)
             hit_counter += len(hits)
             produced.extend(dir_produced)
             if audit_out is not None:
@@ -522,6 +753,233 @@ class WebSearchProducer:
         audit_entry["tag_count"] = len(dir_produced)
         return dir_produced, hits
 
+    # --------------------------------------------------- v6 单目录子流程
+
+    def _process_directory_v6(
+        self, spec: GenerationSpec, llm, settings: Settings, provider: str,
+        target: WebSearchDirTarget, title: str, hit_counter: int,
+        *, audit_entry: dict, asset_id: str = "",
+    ) -> tuple[list[ProducedTag], list[SearchHit]]:
+        """处理单个目录（v6）：关键字 → 检索 → 归纳 → 引用过滤 → 产出行。
+
+        与 v5 的差异（设计 §3）：
+        - 词表用 `all_tags`（固定值 + 泛化值都进归纳清单）；目录一个标签
+          都没有直接跳过（不检索不调模型）；
+        - 生成关键字模式先调一次模型取检索词（解析两次失败或清洗后
+          空清单记「关键字生成失败」跳过，不回落定制检索词）；定制模式
+          复用 v5 首跳检索词；
+        - 零网络客户端在关键字之前就跳过（不调模型，原因文案同 v5）；
+        - 定制模式归纳后带二跳检索（`_refine_summary_second_hop`，2026-12-18
+          补齐 v5 已有的召回层）：产出含届次实际值时按奖项名补搜一轮枚举
+          页、合并证据重问归纳，产出与首轮合并去重（union，只增不减）；
+          生成模式与百科直连命中不二跳；
+        - 产出标签的证据只取它引用的资料；目录审计 `catalog_count` 记
+          固定值标签数、`new_tag_count` 记泛化值标签数。
+
+        返回 (produced, hits)。
+        """
+        if not target.all_tags:
+            audit_entry["skipped_reason"] = "目录下没有标签"
+            return [], []
+        if getattr(llm, "zero_network", False):
+            audit_entry["skipped_reason"] = "零网络客户端跳过检索"
+            logger.info("联网搜索 v6：零网络客户端，跳过目录 %s", target.dir_name)
+            return [], []
+
+        keywords: tuple[str, ...] = ()
+        if spec.policy.websearch_keyword_source == "generated":
+            prompt = build_websearch_keyword_prompt(
+                title, dir_name=target.dir_name,
+                description=target.description, tags=target.all_tags)
+            try:
+                keywords = self._ask_keywords(llm, prompt, spec, target)
+            except LLMParseError as exc:
+                # 两次纠正重试仍无可用关键字（解析失败或清洗后空清单，
+                # ruling R5）→ 该目录零产出，不检索（设计 §3.1）
+                logger.warning(
+                    "联网搜索 v6：目录 %s 关键字生成失败，跳过该目录：%s",
+                    target.dir_name, exc)
+                audit_entry["skipped_reason"] = "关键字生成失败"
+                return [], []
+            audit_entry["keywords"] = list(keywords)
+
+        queries = _v6_queries(title, target, keywords)
+        audit_entry["queries"] = list(queries)
+        audit_entry["query_count"] = len(queries)
+        # 百科直连实验（env 开关）：定制模式首跳改为直抓百科词条页，
+        # 失败回落博查；映射缺该片的 tt 时同样回落
+        direct_hit: SearchHit | None = None
+        if (baike_direct.enabled()
+                and spec.policy.websearch_keyword_source == "custom"):
+            direct_hit = baike_direct.build_hit(asset_id, title,
+                                                target.dir_name)
+        if direct_hit is not None:
+            hits, search_error = [direct_hit], ""
+            audit_entry["queries"] = [f"baike直连：{direct_hit.title}"]
+            audit_entry["query_count"] = 1
+            audit_entry["baike_direct"] = direct_hit.url
+        else:
+            hits, search_error = self._collect_hits(
+                settings, provider, title, target, llm, queries,
+                max_hits=_MAX_HITS_PER_DIR_V6)
+        audit_entry["search_error"] = search_error
+        audit_entry["hit_count"] = len(hits)
+        audit_entry["hits"] = [
+            {"title": hit.title, "url": hit.url or None, "text": hit.text}
+            for hit in hits
+        ]
+        if not hits:
+            # 证据口径与 v5 相同：没有搜索命中就不产出（检索失败/零结果；
+            # 零网络客户端已在关键字之前跳过，不走这里）
+            audit_entry["skipped_reason"] = (
+                f"检索失败：{search_error}" if search_error
+                else "未检索到相关资料")
+            logger.warning(
+                "联网搜索 v6：目录 %s 无检索命中（provider=%s，%d 条检索词），"
+                "该目录零产出", target.dir_name, provider, len(queries))
+            return [], hits
+
+        prompt = build_websearch_summary_prompt(
+            title, dir_name=target.dir_name, description=target.description,
+            hits=hits, tags=target.all_tags)
+        tags_by_id = {tag.tag_id: tag for tag in target.all_tags}
+        output = self._ask_summary(llm, prompt, spec, target, audit_entry,
+                                   tags_by_id, len(hits))
+        # ---- 二跳检索（v6·定制）：定制首跳只有一条目录名查询，归纳产出
+        # 含届次实际值时按奖项名补搜一轮枚举页重问（生成模式查询已奖项
+        # 定向、百科直连命中页即完整获奖页，均不二跳）
+        if (spec.policy.websearch_keyword_source == "custom"
+                and direct_hit is None and output.kept):
+            output, hits, search_error = self._refine_summary_second_hop(
+                settings, provider, spec, llm, target, title, output, hits,
+                hit_counter, audit_entry, tags_by_id)
+            audit_entry["search_error"] = search_error
+            audit_entry["hit_count"] = len(hits)
+            audit_entry["hits"] = [
+                {"title": hit.title, "url": hit.url or None, "text": hit.text}
+                for hit in hits
+            ]
+        audit_entry["tags_raw_count"] = len(output.kept) + len(output.dropped)
+        audit_entry["parse_dropped"] = len(output.dropped)
+        audit_entry["dropped"] = [
+            {"tag_id": item.tag_id, "tag_name": item.tag_name,
+             "reason": item.reason, "cause": item.cause}
+            for item in output.dropped
+        ]
+
+        dir_produced = self._summary_tags(spec, target, output, hits,
+                                          hit_counter)
+        audit_entry["catalog_count"] = sum(
+            1 for t in dir_produced if t.tag_type == "val_fixed")
+        audit_entry["new_tag_count"] = sum(
+            1 for t in dir_produced if t.tag_type == "val_generalized")
+        audit_entry["tag_count"] = len(dir_produced)
+        return dir_produced, hits
+
+    def _refine_summary_second_hop(
+        self, settings: Settings, provider: str, spec: GenerationSpec,
+        llm, target: WebSearchDirTarget, title: str,
+        output: WebSearchSummaryOutput, hits: list[SearchHit],
+        hit_counter: int, audit_entry: dict, tags_by_id: dict,
+    ) -> tuple[WebSearchSummaryOutput, list[SearchHit], str]:
+        """v6·定制的二跳检索（2026-12-18）：首轮归纳产出含届次/年份的
+        实际值 → 按「《片名》+实际值+获奖名单」再检索一轮，合并证据后带
+        「逐项枚举核对」提示重问一次归纳，产出与首轮**合并**（union，
+        只增不减——`_merge_summary_outputs`）。机制与 v5
+        `_refine_with_second_hop` 同构——治定制首跳单条目录名查询的
+        「摘要页省略细分获奖项」型漏检（2026-12-18 对照实测：同一条首跳
+        查询下 v5 的二跳贡献获奖净增 12 条命中，v6·定制缺这层是它召回
+        低于 v5 的主因）。首版沿用 v5 的替换语义，844c 对照丢 9 条已命中
+        项后改为合并。
+
+        只在定制模式启用（生成模式的查询本身已按奖项定向，二跳边际收益
+        低）；百科直连命中时不跳（直连页即本片完整获奖页）。触发条件/
+        降级口径与 v5 一致：产出为空或实际值不含届次/年份数字不跳；二跳
+        无新证据不重问；检索/LLM 失败降级沿用首轮结果。
+        """
+        names = tuple(item.name for item in output.kept)
+        hop_queries = _second_hop_queries(title, names)
+        if not hop_queries:
+            return output, hits, audit_entry.get("search_error", "")
+        audit_entry["second_hop"] = {
+            "queries": list(hop_queries),
+            "query_count": len(hop_queries),
+            "hit_count": 0,
+            "hits": [],
+            "search_error": "",
+            "refined": False,
+        }
+        try:
+            hop_hits, hop_error = self._collect_hits(
+                settings, provider, title, target, llm, hop_queries,
+                max_hits=_MAX_HITS_PER_DIR_V6)
+        except Exception as exc:  # noqa: BLE001 - 二跳失败降级用首轮
+            logger.warning(
+                "联网搜索：目录 %s 二跳检索失败，沿用首轮结果：%s",
+                target.dir_name, exc)
+            audit_entry["second_hop"]["search_error"] = str(exc)
+            return output, hits, audit_entry.get("search_error", "")
+        audit_entry["second_hop"]["search_error"] = hop_error
+        audit_entry["second_hop"]["hit_count"] = len(hop_hits)
+        audit_entry["second_hop"]["hits"] = [
+            {"title": hit.title, "url": hit.url or None, "text": hit.text}
+            for hit in hop_hits
+        ]
+        merged = _dedupe(hits + hop_hits)[:_MAX_HITS_PER_DIR_V6]
+        if len(merged) <= len(hits):
+            # 无新证据：重问只是换一次采样，不构成增益
+            return output, hits, audit_entry.get("search_error", "")
+        try:
+            prompt = build_websearch_summary_prompt(
+                title, dir_name=target.dir_name,
+                description=target.description, hits=merged,
+                tags=target.all_tags, enumerate_hint=True)
+            refined = self._ask_summary(llm, prompt, spec, target,
+                                        audit_entry, tags_by_id, len(merged))
+        except Exception as exc:  # noqa: BLE001 - 二跳 LLM 失败降级用首轮
+            logger.warning(
+                "联网搜索：目录 %s 二跳 LLM 失败，沿用首轮结果：%s",
+                target.dir_name, exc)
+            return output, hits, audit_entry.get("search_error", "")
+        audit_entry["second_hop"]["refined"] = True
+        merged_output = _merge_summary_outputs(output, refined)
+        audit_entry["second_hop"].update({
+            "first_kept": len(output.kept),
+            "refined_kept": len(refined.kept),
+            "union_kept": len(merged_output.kept),
+        })
+        return merged_output, merged, audit_entry.get("search_error", "")
+
+    def _summary_tags(
+        self, spec: GenerationSpec, target: WebSearchDirTarget,
+        output: WebSearchSummaryOutput, hits: list[SearchHit],
+        hit_counter: int,
+    ) -> list[ProducedTag]:
+        """v6 归纳产出：固定值与泛化值都 `origin="catalog"`，`tag_type`
+        随库内标签（泛化值的 `tag_name` 是模型给出的实际值）。"""
+        library = spec.library
+        produced = []
+        for item in output.kept:
+            tag = item.tag
+            produced.append(ProducedTag(
+                origin="catalog",
+                tag_id=tag.tag_id,
+                tag_name=item.name,
+                candidate_type=None,
+                candidate_description=None,
+                relevance_score=None,
+                confidence=_CONFIDENCE_WITH_HITS,
+                evidence=_cited_evidence(
+                    (spec.content.asset.title or "").strip(),
+                    hits, item.refs, hit_counter),
+                dir_id=target.dir_id,
+                target_type=library.scope_of_tag(tag.tag_id),
+                target_id=spec.asset_id,
+                generation_reason=item.reason or None,
+                tag_type=tag.tag_type,
+            ))
+        return produced
+
     # ------------------------------------------------------------- 产出行
 
     def _classify_tags(
@@ -586,7 +1044,8 @@ class WebSearchProducer:
             "asset_id": spec.asset_id,
             "title": title,
             "provider": provider,
-            "prompt_version": WEBSEARCH_PROMPT_VERSION,
+            "flow": spec.policy.websearch_flow,
+            "prompt_version": flow_prompt_version(spec.policy),
             "skipped_reason": "",
             "target_dir_count": 0,
             "catalog_count": 0,
