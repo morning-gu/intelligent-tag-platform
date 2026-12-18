@@ -85,6 +85,7 @@ from tagplatform.services.generation.base import (
     register_producer,
 )
 from tagplatform.services.generation.closed.parse import LLMParseError
+from tagplatform.services.generation.websearch import baike_direct
 from tagplatform.services.generation.websearch.parse import (
     WebSearchDirOutput,
     WebSearchSummaryOutput,
@@ -557,7 +558,8 @@ class WebSearchProducer:
                 if flow == "v6":
                     dir_produced, hits = self._process_directory_v6(
                         spec, llm, settings, provider, target, title,
-                        hit_counter, audit_entry=entry)
+                        hit_counter, audit_entry=entry,
+                        asset_id=(spec.content.asset.asset_id or "").strip())
                 else:
                     dir_produced, hits = self._process_directory(
                         spec, llm, settings, provider, target, title,
@@ -714,7 +716,7 @@ class WebSearchProducer:
     def _process_directory_v6(
         self, spec: GenerationSpec, llm, settings: Settings, provider: str,
         target: WebSearchDirTarget, title: str, hit_counter: int,
-        *, audit_entry: dict,
+        *, audit_entry: dict, asset_id: str = "",
     ) -> tuple[list[ProducedTag], list[SearchHit]]:
         """处理单个目录（v6）：关键字 → 检索 → 归纳 → 引用过滤 → 产出行。
 
@@ -758,9 +760,22 @@ class WebSearchProducer:
         queries = _v6_queries(title, target, keywords)
         audit_entry["queries"] = list(queries)
         audit_entry["query_count"] = len(queries)
-        hits, search_error = self._collect_hits(
-            settings, provider, title, target, llm, queries,
-            max_hits=_MAX_HITS_PER_DIR_V6)
+        # 百科直连实验（env 开关）：定制模式首跳改为直抓百科词条页，
+        # 失败回落博查；映射缺该片的 tt 时同样回落
+        direct_hit: SearchHit | None = None
+        if (baike_direct.enabled()
+                and spec.policy.websearch_keyword_source == "custom"):
+            direct_hit = baike_direct.build_hit(asset_id, title,
+                                                target.dir_name)
+        if direct_hit is not None:
+            hits, search_error = [direct_hit], ""
+            audit_entry["queries"] = [f"baike直连：{direct_hit.title}"]
+            audit_entry["query_count"] = 1
+            audit_entry["baike_direct"] = direct_hit.url
+        else:
+            hits, search_error = self._collect_hits(
+                settings, provider, title, target, llm, queries,
+                max_hits=_MAX_HITS_PER_DIR_V6)
         audit_entry["search_error"] = search_error
         audit_entry["hit_count"] = len(hits)
         audit_entry["hits"] = [
