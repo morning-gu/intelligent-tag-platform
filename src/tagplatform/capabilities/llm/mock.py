@@ -202,32 +202,53 @@ def _open_generation(text, film):
     if not directory or not ids:
         return {"tags":[]}
     names = ["多线叙事"] if film else ["情感张力","人物冲突","情绪对峙"]
+    if film:
+        reason = f"场景{'、'.join(ids[:2])}中的人物关系和情节推进"
+        return {"tags":[dict(tag=name, desc=f"以{name}为核心的影视叙事表现手法", dir=directory[1],
+                             reason=reason)
+                        for name in names]}
     return {"tags":[dict(tag=name, desc=f"以{name}为核心的影视叙事表现手法", dir=directory[1],
-                         scenes=ids[:2] if film else [sid], reason="场景中的人物关系和情节推进")
-                    for sid in (ids[:1] if film else ids) for name in names]}
+                         scenes=[sid], reason="场景中的人物关系和情节推进")
+                    for sid in ids for name in names]}
 
 
 def _open_character_generation(text):
     ids = re.findall(r"^- 场景：([^\s（]+)", text, re.M)
-    char_nums = [int(n) for n in re.findall(r"^- 角色编号：(\d+)$", text, re.M)]
+    char_names = re.findall(r"^- 姓名：(.+)$", text, re.M)
     dir_section = text.split("## 目标目录", 1)[1] if "## 目标目录" in text else ""
     dirs = re.findall(r"^- (.+)$", dir_section, re.M)
-    if not char_nums or not dirs or len(ids) < 2:
+    if not char_names or not dirs or len(ids) < 2:
         return {"tags": []}
     rows = []
-    for num in char_nums:
+    for name in char_names:
         for path in dirs:
             rows.append(
                 dict(
-                    character=num,
+                    character=name,
                     tag="重信守诺",
                     desc="在多场情境中坚持兑现承诺的人物特质",
                     dir=path,
-                    scenes=ids[:2],
                     reason=f"角色在{ids[0]}和{ids[1]}中均体现出稳定的行为倾向",
                 )
             )
     return {"tags": rows}
+
+
+def _open_quality_scoring_output(text):
+    rows = []
+    for block in re.split(r"^- 候选编号：", text.split("## 待评估标签")[-1], flags=re.M)[1:]:
+        num = int(block.splitlines()[0].strip())
+        rows.append(
+            dict(
+                id=num,
+                semantics=dict(score=4 if "通用释义：" in block else None, reason="名称与目录定义匹配"),
+                presentation=dict(score=4, reason="具有区分度"),
+                search=dict(score=4, reason="具有区分度"),
+                recommendation=dict(score=4, reason="具有区分度"),
+                confidence=0.9,
+            )
+        )
+    return {"reviews": rows}
 
 
 def _open_scoring_output(text):
@@ -237,10 +258,7 @@ def _open_scoring_output(text):
         name = block.splitlines()[0]
         evidence = ids[:1] if "取证层级：scene" in block else ids[:2]
         rows.append(dict(tag=name, relevance=dict(score=5,reason="场景支持 "+"、".join(evidence)),
-                         semantics=dict(score=4 if "通用释义：" in block else None,reason="名称与目录定义匹配"),
-                         value_scores={k:dict(score=4,reason="具有区分度") for k in
-                                       ("presentation","search","recommendation")},
-                         confidence=0.9,evidence_scene_ids=evidence))
+                         confidence=0.9))
     return {"reviews":rows}
 
 
@@ -254,13 +272,7 @@ def _open_character_scoring_output(text):
             dict(
                 id=num,
                 relevance=dict(score=5, reason="场景支持 " + "、".join(evidence)),
-                semantics=dict(score=4 if "通用释义：" in block else None, reason="名称与目录定义匹配"),
-                value_scores={
-                    k: dict(score=4, reason="具有区分度")
-                    for k in ("presentation", "search", "recommendation")
-                },
                 confidence=0.9,
-                evidence_scene_ids=evidence,
             )
         )
     return {"reviews": rows}
@@ -274,10 +286,7 @@ def _open_scene_scoring_output(text):
         match = re.search(r"^\s*- 对应场景：(\S+)$", block, re.M)
         evidence = [match[1]] if match and match[1] in ids else []
         rows.append(dict(id=num, relevance=dict(score=5,reason="场景支持 "+"、".join(evidence)),
-                         semantics=dict(score=4 if "通用释义：" in block else None,reason="名称与目录定义匹配"),
-                         value_scores={k:dict(score=4,reason="具有区分度") for k in
-                                       ("presentation","search","recommendation")},
-                         confidence=0.9,evidence_scene_ids=evidence))
+                         confidence=0.9))
     return {"reviews":rows}
 
 
@@ -410,6 +419,8 @@ class MockLLMClient:
             out = _open_generation(body, first_message.startswith("## 二阶段"))
         elif first_message.startswith("## 角色级标签生成任务"):
             out = _open_character_generation(body)
+        elif first_message.startswith("## 开放标签纯文本质量评分"):
+            out = _open_quality_scoring_output(body)
         elif first_message.startswith("## 开放标签角色级评分"):
             out = _open_character_scoring_output(body)
         elif first_message.startswith("## 开放标签场景级评分"):

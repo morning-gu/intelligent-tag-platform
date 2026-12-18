@@ -61,11 +61,10 @@ const MAX_BATCH_SIZE = 16
 const BATCH_FIELDS: ReadonlyArray<{
   key: keyof OpenGenerationBatch
   label: string
-  extra?: string
 }> = [
-  { key: 'scenes', label: '每批场景数（j）' },
-  { key: 'directories', label: '每批目录数（k）' },
-  { key: 'characters', label: '每批角色数', extra: '仅控制角色级生成，不影响评分分组' },
+  { key: 'scenes', label: '每批场景数' },
+  { key: 'characters', label: '每批角色数' },
+  { key: 'directories', label: '每批目录数' },
 ]
 
 export default function OpenGenerationBatchFields({
@@ -81,13 +80,12 @@ export default function OpenGenerationBatchFields({
 }) {
   return (
     <div className="ui-subpanel" style={{ marginBottom: 16 }}>
-      <Row gutter={[16, 12]} align="bottom">
-        {BATCH_FIELDS.map(({ key, label, extra }) => (
+      <Row gutter={[16, 12]} align="top">
+        {BATCH_FIELDS.map(({ key, label }) => (
           <Col xs={24} sm={8} key={key}>
             <Form.Item
               name={['generation_batch', key]}
               label={label}
-              extra={extra}
               preserve={false}
               style={{ marginBottom: 0 }}
               rules={[

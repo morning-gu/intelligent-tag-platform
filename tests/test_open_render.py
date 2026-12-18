@@ -7,6 +7,9 @@ from tagplatform.services.generation.open.keyframes import (
 
 def test_sparse_modalities(content_fixture, tmp_path):
     scene = content_fixture.content.scenes[0]
+    rendered_before = render_scene(scene)
+    assert rendered_before.splitlines()[0] == f"- 场景：{scene.scene_id}"
+    assert "ms）" not in rendered_before
     scene.description = "  "
     scene.dialogues = []
     assert "剧情描述" not in render_scene(scene)
@@ -53,7 +56,7 @@ def test_character_filtering_and_for_characters_material(content_fixture, tmp_pa
     film.content.summary = "渡船停航前最后一次送药。"
     film.content.characters = [
         Character(character_id="c1", name="林舟", description="即将退休的船长"),
-        Character(character_id="c2", name=" 林舟 ", description=" 负责核对运单的新船员 "),
+        Character(character_id="c2", name=" 沈川 ", description=" 负责核对运单的新船员 "),
         Character(character_id="c_no_desc", name="丙路人", aliases=["别名丙"], actor="演员丙", description="   "),
         Character(character_id="c_no_name", name=None, aliases=["别名丁"], description="有描述但无姓名"),
         Character(character_id="c_none", name="", description=None),
@@ -130,8 +133,9 @@ def test_character_filtering_and_for_characters_material(content_fixture, tmp_pa
     batch_mat = material.for_characters(["c2", "c1"])
     assert material._characters is not None
     assert material.characters is material._characters
-    # 按影片角色表原序重新编号，且不含全片人物表中的路人或逐人出场 ID 清单
-    assert batch_mat.index_by_id == {"c1": 1, "c2": 2}
+    # 按影片角色表原序排列，不含临时角色编号、路人或逐人出场 ID 清单
+    assert batch_mat.name_by_id == {"c1": "林舟", "c2": "沈川"}
+    assert batch_mat.id_by_name == {"林舟": "c1", "沈川": "c2"}
     assert batch_mat.scene_ids == ("S01", "S02", "S03")
     assert batch_mat.material.known_ids == {"S01", "S02", "S03"}
     text = batch_mat.material.text
@@ -139,19 +143,21 @@ def test_character_filtering_and_for_characters_material(content_fixture, tmp_pa
     assert "- 人物：" not in text
     target_section = text.split("## 目标角色", 1)[1].split("## 角色出场场景材料", 1)[0]
     assert "丙路人" not in target_section and "S01" not in target_section and "c1" not in target_section
-    assert "- 角色编号：1\n  - 姓名：林舟\n  - 描述：即将退休的船长" in target_section
-    assert "- 角色编号：2\n  - 姓名：林舟\n  - 描述：负责核对运单的新船员" in target_section
+    assert "角色编号" not in target_section
+    assert "- 姓名：林舟\n  - 描述：即将退休的船长" in target_section
+    assert "- 姓名：沈川\n  - 描述：负责核对运单的新船员" in target_section
     # S01 保留原文与路人对白，S04 未进入本批
     assert "丙路人在旁提醒" in text and "风浪太大" in text
     assert "场景：S04" not in text
     frame_texts = [p["text"] for p in batch_mat.material.parts if p.get("type") == "text"]
     assert len(frame_texts) == 3 and all("S04" not in t for t in frame_texts)
 
-    # 关闭 script 模态时仍按原始姓名与描述筛选，但隐藏梗概与角色描述，仅保留编号和姓名
+    # 关闭 script 模态时仍按原始姓名与描述筛选，但隐藏梗概与角色描述，仅保留姓名
     no_script = FilmMaterial.build(film, {"dialogue"}, ()).for_characters(["c1"])
     assert "剧情梗概" not in no_script.material.text
     assert "即将退休的船长" not in no_script.material.text
-    assert "- 角色编号：1\n  - 姓名：林舟" in no_script.material.text
+    assert "- 姓名：林舟" in no_script.material.text
+    assert "角色编号" not in no_script.material.text
     assert no_script.material.parts == ()
     # 关闭 script 且仅 dialogue 模态时，S03 无台词无帧，因此仅 S01 可见
     assert no_script.scene_ids == ("S01",)

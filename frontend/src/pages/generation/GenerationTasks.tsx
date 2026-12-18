@@ -7,6 +7,7 @@
 import {
   Alert,
   Button,
+  Checkbox,
   Empty,
   Form,
   Input,
@@ -30,6 +31,8 @@ import { listAssets, type DatasetAsset } from '../../api/dataset'
 import { fetchTagDirectoryOptions } from '../../api/directoryOptions'
 import type { DirType } from '../../api/catalog'
 import {
+  ALL_TAG_TARGET_SCOPES,
+  TAG_TARGET_SCOPE_OPTIONS,
   cancelGenerationRun,
   deleteGenerationRun,
   getRun,
@@ -41,6 +44,7 @@ import {
   type GenerationRunDetail,
   type GenerationRunMeta,
   type GenerationRunResult,
+  type TagTargetScope,
 } from '../../api/generationRuns'
 import { formatDuration, formatTime } from '../../api/time'
 import OpenRequestProgress from '../../components/OpenRequestProgress'
@@ -74,6 +78,8 @@ interface CreateFormValues {
   asset_id: string
   mode: string
   dir_ids?: string[]
+  target_scopes?: TagTargetScope[]
+  catalog_hits_consume_quota?: boolean
   max_tags?: number
   min_confidence?: number
   web_memes_enabled?: boolean
@@ -402,7 +408,18 @@ export default function GenerationTasks() {
       if (values.mode === 'closed' && values.max_tags !== undefined) policy.max_tags = values.max_tags
       if (values.min_confidence !== undefined) policy.min_confidence = values.min_confidence
       if (values.dir_ids?.length) {
+        // 闭环（固定值分类）任务限定只能选择一个标签目录
         policy.dir_ids = values.mode === 'closed' ? values.dir_ids.slice(0, 1) : values.dir_ids
+      }
+      if (
+        values.mode === 'open' &&
+        values.target_scopes?.length &&
+        values.target_scopes.length < ALL_TAG_TARGET_SCOPES.length
+      ) {
+        policy.target_scopes = values.target_scopes
+      }
+      if (values.mode === 'open' && values.catalog_hits_consume_quota === false) {
+        policy.catalog_hits_consume_quota = false
       }
     }
     const payload: GenerationRunCreatePayload = {
@@ -727,6 +744,16 @@ export default function GenerationTasks() {
                   }
                 />
               </Form.Item>
+              {createMode === 'open' && (
+                <Form.Item
+                  name="target_scopes"
+                  label="标签级别"
+                  initialValue={ALL_TAG_TARGET_SCOPES}
+                  rules={[{ type: 'array', required: true, min: 1, message: '请至少选择一种标签级别' }]}
+                >
+                  <Checkbox.Group options={TAG_TARGET_SCOPE_OPTIONS} />
+                </Form.Item>
+              )}
               <div className="ui-form-grid">
                 {createMode === 'open' && (
                   <Form.Item
@@ -745,6 +772,17 @@ export default function GenerationTasks() {
                     getValueProps={(value: boolean | undefined) => ({ checked: value ?? false })}
                   >
                     <Switch aria-label="开启相似影片参考" />
+                  </Form.Item>
+                )}
+                {createMode === 'open' && (
+                  <Form.Item
+                    name="catalog_hits_consume_quota"
+                    label="命中库词占用配额"
+                    initialValue={true}
+                    getValueProps={(value: boolean | undefined) => ({ checked: value ?? true })}
+                    tooltip="关闭后，命中的库内标签仍正常展示，但不占用每目录及总输出配额，避免挤压新词输出"
+                  >
+                    <Switch aria-label="命中库词占用配额" />
                   </Form.Item>
                 )}
                 {createMode === 'closed' && (

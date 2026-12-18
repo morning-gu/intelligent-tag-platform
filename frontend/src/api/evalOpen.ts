@@ -42,7 +42,10 @@ export interface StartOpenRunRequest {
   movies: MovieSelection
   modalities?: OpenGenerationModality[]
   concurrency?: number
-  policy?: Pick<GenerationPolicyPayload, 'dir_ids' | 'min_confidence'>
+  policy?: Pick<
+    GenerationPolicyPayload,
+    'dir_ids' | 'target_scopes' | 'catalog_hits_consume_quota' | 'min_confidence'
+  >
   generation_batch?: OpenGenerationBatch
   web_memes_enabled?: boolean
   web_memes_provider?: WebMemesProvider
@@ -382,14 +385,14 @@ export interface CharacterGenerationAudit {
   skip_reasons?: Record<string, number>
   skipped_characters?: { character_id: string; name: string; reason: string; scene_count?: number }[]
   skipped_batches?: {
-    characters: { index: number; character_id: string; name: string }[]
+    characters: { index?: number; character_id: string; name: string }[]
     scenes: string[]
     reason: string
   }[]
   items?: number
   requests?: {
     batch: number
-    characters?: { index: number; character_id: string; name: string }[]
+    characters?: { index?: number; character_id: string; name: string }[]
     scenes?: string[]
     directories?: string[]
     items?: number

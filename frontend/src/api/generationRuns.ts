@@ -213,6 +213,16 @@ export interface GenerationRunResult {
   tag_type?: string | null
 }
 
+export type TagTargetScope = 'content' | 'scene' | 'character'
+
+export const ALL_TAG_TARGET_SCOPES: TagTargetScope[] = ['content', 'scene', 'character']
+
+export const TAG_TARGET_SCOPE_OPTIONS: { label: string; value: TagTargetScope }[] = [
+  { label: '全片', value: 'content' },
+  { label: '场景', value: 'scene' },
+  { label: '角色', value: 'character' },
+]
+
 /** 创建请求的生成策略：未填字段交由后端默认值（max_tags=10 /
  * min_confidence=0.7）；search_provider 仅评测载荷使用（打标任务由后端
  * 默认 bocha，前端不再提交）。 */
@@ -220,7 +230,9 @@ export interface GenerationPolicyPayload {
   max_tags?: number
   min_confidence?: number
   dir_ids?: string[]
+  target_scopes?: TagTargetScope[]
   allow_new_tags?: boolean
+  catalog_hits_consume_quota?: boolean
   max_tags_per_dir?: number
   search_provider?: string
 }

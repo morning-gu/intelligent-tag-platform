@@ -15,6 +15,30 @@ ITEM = ScoringItem("internal", "短词", "释义", "content", "方向/路径", "
 IDS = {"s_01", "s_010", "s_2"}
 
 
+def quality_review(bid=1, semantics=4, values=(4, 3, 2)):
+    return dict(
+        id=bid,
+        semantics=dict(score=semantics, reason="依据"),
+        presentation=dict(score=values[0], reason="理由"),
+        search=dict(score=values[1], reason="理由"),
+        recommendation=dict(score=values[2], reason="理由"),
+        confidence=0.9,
+    )
+
+
+def quality_reply(body):
+    import re
+    from tagplatform.capabilities.llm.client import LLMResponse
+
+    nums = re.findall(r"^- 候选编号：(\d+)$", body, re.M)
+    return LLMResponse(
+        json.dumps({"reviews": [quality_review(int(n)) for n in nums]}),
+        {"prompt_tokens": 10, "completion_tokens": 5},
+        {},
+        True,
+    )
+
+
 def review(
     tag="短词", relevance=4, semantics=4, values=(4, 3, 2), ids=("s_2",), reason="见s_01和s_010"
 ):
@@ -22,12 +46,10 @@ def review(
         tag=tag,
         relevance=dict(score=relevance, reason=reason),
         semantics=dict(score=semantics, reason="依据"),
-        value_scores={
-            d: dict(score=v, reason="理由")
-            for d, v in zip(("presentation", "search", "recommendation"), values)
-        },
+        presentation=dict(score=values[0], reason="理由"),
+        search=dict(score=values[1], reason="理由"),
+        recommendation=dict(score=values[2], reason="理由"),
         confidence=0.9,
-        evidence_scene_ids=ids,
     )
 
 
@@ -41,8 +63,8 @@ def test_evidence_and_mapping():
     assert batch_by_unique_tag([ITEM, dup, other], lambda i: i.tag) == [[ITEM, other], [dup]]
     assert "internal" not in str(build_open_scoring_messages("材料", [ITEM]))
     result = parse(
-        review(other.tag, ids=[], reason="s_010 s_012 s_01-extra"),
-        review(ids=["xx", "s_2", "s_010", "s_2"]),
+        review(other.tag, reason="s_010 s_012 s_01-extra"),
+        review(reason="xx s_2 s_010 s_2 s_01"),
         items=[ITEM, other],
     )
     assert result["internal"].evidence_scene_ids == ("s_2", "s_010", "s_01")
@@ -110,6 +132,9 @@ def test_blind_protocol_recovery(content_fixture, independent):
     class Client:
         def complete(self, messages, run_id):
             assert all(word not in str(messages) for word in ["机密", "web_generic", "上次评分"])
+            if messages[0]["content"].startswith("## 开放标签纯文本质量评分"):
+                assert "场景：" not in messages[-1]["content"]
+                return quality_reply(messages[-1]["content"])
             tags = re.findall(r"^- 标签：(.+)$", messages[-1]["content"], re.M)
             assert len(set(tags)) == len(tags)
             calls.append(tags)
@@ -117,9 +142,12 @@ def test_blind_protocol_recovery(content_fixture, independent):
             for name in reversed(tags):
                 if len(tags) > 1 and name == "漏判":
                     continue
-                ids = ["invalid", "s_2", "s_2", "s_010"] if name == "次词" else []
-                reason = "s_010 s_012" if name == "孤证" else "s_01和s_010"
-                rows.append(review(name, ids=ids, reason=reason))
+                reason = (
+                    "s_010 s_012"
+                    if name == "孤证"
+                    else ("s_2、s_010、s_01" if name == "次词" else "s_01和s_010")
+                )
+                rows.append(review(name, reason=reason))
             return LLMResponse(json.dumps(dict(reviews=rows)), {}, {}, True)
 
     if independent:
@@ -183,6 +211,8 @@ def test_judge_splits_failed_batch_and_recovers(content_fixture):
 
     class SplitClient:
         def complete(self, messages, run_id):
+            if messages[0]["content"].startswith("## 开放标签纯文本质量评分"):
+                return quality_reply(messages[-1]["content"])
             tags = re.findall(r"^- 标签：(.+)$", messages[-1]["content"], re.M)
             calls.append(tags)
             if len(tags) > 2:
@@ -203,6 +233,8 @@ def test_judge_splits_failed_batch_and_recovers(content_fixture):
     class AlwaysTimeoutClient:
         max_retries = 2
         def complete(self, messages, run_id):
+            if messages[0]["content"].startswith("## 开放标签纯文本质量评分"):
+                return quality_reply(messages[-1]["content"])
             tags = re.findall(r"^- 标签：(.+)$", messages[-1]["content"], re.M)
             fail_calls.append(tags)
             return LLMResponse("", {}, {"error": "timeout"}, False)
@@ -233,6 +265,8 @@ def test_shared_batch_recovery(production, failure):
 
         def complete(self, messages, run_id):
             import re
+            if messages[0]["content"].startswith("## 开放标签纯文本质量评分"):
+                return quality_reply(messages[-1]["content"])
             tags = re.findall(r"^- 标签：(.+)$", messages[-1]["content"], re.M)
             calls.append(tags)
             expected_hint = len(calls) > 1 and failure in ("missing", "protocol")
@@ -259,8 +293,8 @@ def test_shared_batch_recovery(production, failure):
 
     found = run_sync(score(Client(), items, material, (0.3, 0.4, 0.3), "r", trace,
                            production=production))
-    records = trace["batches"]
-    assert len(records) <= trace["budget"]
+    records = [r for r in trace["batches"] if r["step"] == "relevance"]
+    assert len(trace["batches"]) <= trace["budget"]
     if failure in ("fixed_context", "auth"):
         assert len(calls) == 1 and not found
         return
@@ -409,6 +443,9 @@ def test_scene_judge_batches_by_scene_order_with_ids_and_scene_materials(content
             system = messages[0]["content"]
             content = messages[-1]["content"]
             body = "\n".join(p["text"] for p in content if p["type"] == "text") if isinstance(content, list) else content
+            if system.startswith("## 开放标签纯文本质量评分"):
+                assert "场景：" not in body and "关键帧" not in body
+                return quality_reply(body)
             frame_sids = re.findall(r"〔关键帧〕(\S+) 第 ", body)
             scenes = re.findall(r"^- 场景：([^\s（]+)", body, re.M)
             if system == OPEN_SCENE_SCORING_PROMPT:
@@ -457,7 +494,7 @@ def test_scene_judge_batches_by_scene_order_with_ids_and_scene_materials(content
     assert verdicts["s1_a"].score_pass is True and verdicts["s1_a"].evidence_scene_ids == ("s1",)
     assert verdicts["s2_a"].score_pass is False and verdicts["s2_a"].evidence_scene_ids == ()
     assert verdicts["s3_a"].score_pass is True and verdicts["s3_a"].evidence_scene_ids == ("s3",)
-    assert audit["usage"]["calls"] == 3
+    assert audit["usage"]["calls"] == 4
 
 
 def test_scene_scoring_chunks_by_batch_size_limit(content_fixture):
@@ -482,6 +519,8 @@ def test_scene_scoring_chunks_by_batch_size_limit(content_fixture):
 
     class Client:
         def complete(self, messages, run_id):
+            if messages[0]["content"].startswith("## 开放标签纯文本质量评分"):
+                return quality_reply(messages[-1]["content"])
             body = messages[-1]["content"]
             entries = re.findall(r"^- 候选编号：(\d+)\n  - 标签：(.+)\n  - 对应场景：(\S+)", body, re.M)
             scenes = re.findall(r"^- 场景：([^\s（]+)", body, re.M)
@@ -520,17 +559,20 @@ def test_review_recovery_budgets_do_not_share_across_content_and_scene(content_f
 
     class EmptyClient:
         def complete(self, messages, run_id):
+            if messages[0]["content"].startswith("## 开放标签纯文本质量评分"):
+                return quality_reply(messages[-1]["content"])
             return LLMResponse('{"reviews":[]}', {}, {}, True)
 
     trace = {}
     assert not run_sync(
         score(EmptyClient(), content_items + scene_items, material, (0.3, 0.4, 0.3), "r", trace)
     )
-    # content: 2*(2+1)=6, scene: 2*(2+1)=6，不共享预算，批次号 1 与 2 无歧义
-    assert trace["budget"] == 12
+    # 质量步骤预算 2*(4+1)=10，相关性步骤 content: 2*(2+1)=6, scene: 2*(2+1)=6，不共享预算
+    rel_batches = [r for r in trace["batches"] if r["step"] == "relevance"]
+    assert trace["budget"] == 22
     assert trace["empty_batches"] == [1, 2]
-    assert sum(r["batch"] == 1 for r in trace["batches"]) == 6
-    assert sum(r["batch"] == 2 for r in trace["batches"]) == 6
+    assert sum(r["batch"] == 1 for r in rel_batches) == 6
+    assert sum(r["batch"] == 2 for r in rel_batches) == 6
 
 
 def _character_film(content_fixture):
@@ -581,9 +623,11 @@ def test_character_scoring_batch_boundaries_and_cross_character_mixing(
 
     class Client:
         def complete(self, messages, run_id):
+            if messages[0]["content"].startswith("## 开放标签纯文本质量评分"):
+                return quality_reply(messages[-1]["content"])
             body = messages[-1]["content"]
             entries = re.findall(
-                r"^- 候选编号：(\d+)\n  - 对应角色编号：(\d+)\n  - 标签：(.+)$", body, re.M
+                r"^- 候选编号：(\d+)\n  - 目标角色：(.+)\n  - 标签：(.+)$", body, re.M
             )
             scenes = re.findall(r"^- 场景：([^\s（]+)", body, re.M)
             seen_batches.append((int(run_id.split(":")[2]), len(entries), scenes, entries))
@@ -640,12 +684,15 @@ def test_character_scoring_evidence_rules_and_subbatch_recovery(content_fixture,
 
     class SpyClient:
         def complete(self, messages, run_id):
+            if messages[0]["content"].startswith("## 开放标签纯文本质量评分"):
+                assert "机密理由" not in messages[-1]["content"] and "S01" not in messages[-1]["content"]
+                return quality_reply(messages[-1]["content"])
             assert messages[0]["content"] == OPEN_CHARACTER_SCORING_PROMPT
             content = messages[-1]["content"]
             body = "\n".join(p["text"] for p in content if p["type"] == "text") if isinstance(content, list) else content
             assert "机密理由" not in body and "丁路人" not in body and "S04" not in body
-            chars = re.findall(r"^- 角色编号：(\d+)\n  - 姓名：(.+)$", body, re.M)
-            entries = re.findall(r"^- 候选编号：(\d+)\n  - 对应角色编号：(\d+)", body, re.M)
+            chars = re.findall(r"^- 姓名：(.+)$", body, re.M)
+            entries = re.findall(r"^- 候选编号：(\d+)\n  - 目标角色：(.+)$", body, re.M)
             scenes = re.findall(r"^- 场景：([^\s（]+)", body, re.M)
             frame_sids = re.findall(r"〔关键帧〕(\S+) 第 ", body)
             calls.append((run_id, chars, entries, scenes, frame_sids, OPEN_CHARACTER_SCORING_RETRY_HINT in body))
@@ -655,7 +702,7 @@ def test_character_scoring_evidence_rules_and_subbatch_recovery(content_fixture,
                     indexed_review(1, ids=["S01", "S02", "S04"], reason="S01与S02支持甲"),  # 合批间接证据保留、批外 S04 排除
                     indexed_review(2, ids=["S01", "S01"], reason="仅S01"),  # 重复去重 -> 1 场不通过
                     indexed_review(3, ids=["S01", "S04"], reason="S01与S04"),  # S04 批外排除 -> 1 场不通过
-                    indexed_review(4, ids=["S01"], reason="另有S02中乙转述"),  # 理由补证 -> 2 场通过
+                    indexed_review(4, reason="S01与S02中乙转述"),  # 理由正则提取 -> 2 场通过
                     indexed_review(6, ids=["S02", "S03"], reason="S02与S03"),  # 乙通过
                 ]
             else:
@@ -671,13 +718,13 @@ def test_character_scoring_evidence_rules_and_subbatch_recovery(content_fixture,
     assert "单一场景" in OPEN_CHARACTER_SCORING_PROMPT
     assert len(calls) == 2
     first, retry = calls
-    assert first[1] == [("1", "甲"), ("2", "乙")]
+    assert first[1] == ["甲", "乙"]
     assert first[3] == ["S01", "S02", "S03"] and first[4] == ["S01", "S02", "S03"]
     assert first[5] is False
-    # 补评只带未判项 a_retry，重新编号角色 1 与候选 1，材料和关键帧收缩到甲自己的 S01
+    # 补评只带未判项 a_retry，目标角色直接写角色名，材料和关键帧收缩到甲自己的 S01
     assert retry[0] == "r:judge:1.retry"
-    assert retry[1] == [("1", "甲")]
-    assert retry[2] == [("1", "1")]
+    assert retry[1] == ["甲"]
+    assert retry[2] == [("1", "甲")]
     assert retry[3] == ["S01"] and retry[4] == ["S01"]
     assert retry[5] is True
 
@@ -707,14 +754,17 @@ def test_review_recovery_budgets_isolated_across_three_scopes(content_fixture):
 
     class EmptyClient:
         def complete(self, messages, run_id):
+            if messages[0]["content"].startswith("## 开放标签纯文本质量评分"):
+                return quality_reply(messages[-1]["content"])
             return LLMResponse('{"reviews":[]}', {}, {}, True)
 
     trace = {}
     assert not run_sync(score(EmptyClient(), items, material, (0.3, 0.4, 0.3), "r", trace))
-    # 每条单批各占 2*(1+1)=4，但单条 singles 上限为 2 次调用（共 6 次）
-    assert trace["budget"] == 12
+    # 质量步骤预算 2*(3+1)=8；相关性步骤每条单批各占 2*(1+1)=4，共 12
+    rel_batches = [r for r in trace["batches"] if r["step"] == "relevance"]
+    assert trace["budget"] == 20
     assert trace["empty_batches"] == [1, 2, 3]
-    assert {r["scope"] for r in trace["batches"]} == {"content", "scene", "character"}
+    assert {r["scope"] for r in rel_batches} == {"content", "scene", "character"}
 
 
 def test_catalog_candidate_level_matches_target_scope_except_web_derived(content_fixture):
@@ -744,6 +794,8 @@ def test_catalog_candidate_level_matches_target_scope_except_web_derived(content
 
     class SingleSceneClient:
         def complete(self, messages, run_id):
+            if messages[0]["content"].startswith("## 开放标签纯文本质量评分"):
+                return quality_reply(messages[-1]["content"])
             rows = [
                 review("全片代表", ids=["s1"], reason="仅 s1 提及"),
                 review("场景热梗", ids=["s1"], reason="s1 名场面"),
@@ -763,3 +815,63 @@ def test_catalog_candidate_level_matches_target_scope_except_web_derived(content
     assert verdicts["m1"].score_pass is True and verdicts["m1"].evidence_scene_ids == ("s1",)
     assert audit["verdicts"]["c1"]["level"] == "content"
     assert audit["verdicts"]["m1"]["level"] == "scene"
+
+
+def test_two_step_judge_isolates_film_and_eliminates_low_quality_early(content_fixture):
+    import re
+    from types import SimpleNamespace
+
+    from tagplatform.capabilities.llm.client import LLMResponse
+    from tagplatform.services.content.rendering import FilmMaterial
+    from tagplatform.services.generation.open.judge import judge_candidates
+    from tagplatform.services.generation.open.types import OpenCandidate
+
+    film = content_fixture.model_copy(deep=True)
+    film.asset.title = "绝密片名"
+    film.content.scenes = [
+        film.content.scenes[0].model_copy(update={"scene_id": f"s{i}", "description": f"绝密剧情{i}"})
+        for i in (1, 2)
+    ]
+    material = FilmMaterial.build(film, {"script"}, None)
+    cands = [
+        OpenCandidate("ok", "好标签", "清晰通用释义", "d", "主题", "定义", ("s1", "s2"), "r", "stage2", "content", FILM_TARGET),
+        OpenCandidate("bad_sem", "语义差", "跑偏释义", "d", "主题", "定义", ("s1", "s2"), "r", "stage2", "content", FILM_TARGET),
+        OpenCandidate("bad_val", "泛泛词", "通用释义", "d", "主题", "定义", ("s1", "s2"), "r", "stage2", "content", FILM_TARGET),
+    ]
+    rel_seen = []
+
+    class TwoStepClient:
+        def complete(self, messages, run_id):
+            system, body = messages[0]["content"], messages[-1]["content"]
+            if system.startswith("## 开放标签纯文本质量评分"):
+                assert "绝密片名" not in body and "绝密剧情" not in body and "场景：" not in body
+                rows = [
+                    quality_review(1, semantics=4, values=(4, 4, 3)),
+                    quality_review(2, semantics=2, values=(4, 4, 4)),
+                    quality_review(3, semantics=4, values=(3, 3, 3)),
+                ]
+                return LLMResponse(json.dumps({"reviews": rows}), {}, {}, True)
+            tags = re.findall(r"^- 标签：(.+)$", body, re.M)
+            rel_seen.extend(tags)
+            assert "绝密剧情1" in body
+            return LLMResponse(
+                json.dumps({"reviews": [dict(tag=t, relevance=dict(score=5, reason="s1与s2"), confidence=0.8) for t in tags]}),
+                {},
+                {},
+                True,
+            )
+
+    audit = {}
+    verdicts = judge_candidates(
+        SimpleNamespace(run_id="r", prompt_samples=None),
+        TwoStepClient(),
+        cands,
+        material,
+        (0.3, 0.4, 0.3),
+        audit,
+    )
+    assert rel_seen == ["好标签"]
+    assert audit["trace"]["quality_eliminated"] == ["bad_sem", "bad_val"]
+    assert verdicts["ok"].score_pass is True and verdicts["ok"].relevance == 5
+    assert verdicts["bad_sem"].score_pass is False and verdicts["bad_sem"].relevance is None
+    assert verdicts["bad_val"].score_pass is False and verdicts["bad_val"].relevance is None

@@ -309,7 +309,7 @@ it('展示角色生成审计、角色来源和角色目标名称（缺失姓名�
       }}
     />,
   )
-  expect(screen.getByText('合格 2 人 · 送模 2 人 · 2 条')).toBeInTheDocument()
+  expect(screen.getByText('角色 2 人 · 2 条')).toBeInTheDocument()
   expect(screen.getByText(/重信守诺 · 角色级 · 林舟（C01）/)).toBeInTheDocument()
   expect(screen.getByText(/细致严谨 · 角色级 · C02/)).toBeInTheDocument()
   expect(screen.getAllByText('角色生成').length).toBeGreaterThanOrEqual(2)

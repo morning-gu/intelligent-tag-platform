@@ -67,12 +67,14 @@ def mount(spec, common, private, verdicts, matches, audit):
             drop("同一挂载点已有本次产出的相同标签", record["candidate_id"], record["tag"])
             return
         if not c.is_derived_meme:
-            if target_counts[mount_target] >= _MAX_CONTENT_TAGS or dir_counts[mount_target, directory] >= per_dir:
-                audit.library["truncated"].append(cid)
-                drop("通用配额已满" if target_counts[mount_target] >= _MAX_CONTENT_TAGS else "单目录配额已满")
-                return
-            target_counts[mount_target] += 1
-            dir_counts[mount_target, directory] += 1
+            counts_toward_quota = not hit or spec.policy.catalog_hits_consume_quota
+            if counts_toward_quota:
+                if target_counts[mount_target] >= _MAX_CONTENT_TAGS or dir_counts[mount_target, directory] >= per_dir:
+                    audit.library["truncated"].append(cid)
+                    drop("通用配额已满" if target_counts[mount_target] >= _MAX_CONTENT_TAGS else "单目录配额已满")
+                    return
+                target_counts[mount_target] += 1
+                dir_counts[mount_target, directory] += 1
             names.setdefault(name, cid)
         evidence = []
         for sid in v.evidence_scene_ids:
