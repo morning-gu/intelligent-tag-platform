@@ -1,4 +1,4 @@
-import { Button, Descriptions, Drawer, Space, Table, Tag, Tooltip, Typography } from 'antd'
+import { Button, Descriptions, Drawer, Select, Space, Table, Tag, Tooltip, Typography } from 'antd'
 import type { TableProps } from 'antd'
 import { useState } from 'react'
 import { type CandidateSource } from '../api/candidateProvenance'
@@ -13,6 +13,14 @@ import './TaskTagResults.css'
 const { Text, Paragraph } = Typography
 
 const SCENE_METADATA_PREFIX = /^(?:台词|氛围|人物情绪|地点|音乐)\s*[:：]/
+
+const MOUNT_LEVEL_LABELS: Record<string, string> = {
+  content: '全片级',
+  scene: '场景级',
+  character: '角色级',
+}
+
+const MOUNT_LEVEL_ORDER = ['content', 'scene', 'character']
 
 /**
  * 开放任务场景剧情概括提取：
@@ -96,6 +104,7 @@ export default function TaskTagResults({
   sceneText?: Record<string, Record<string, string>>
 }) {
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
+  const [targetFilter, setTargetFilter] = useState<string>('all')
   const isOpen = mode === 'open'
   const isWebsearch = mode === 'websearch'
 
@@ -120,6 +129,25 @@ export default function TaskTagResults({
       targetName: extras.targetName,
     }
   }).sort((a, b) => (b.score ?? -Infinity) - (a.score ?? -Infinity))
+
+  const availableTargetTypes = Array.from(
+    new Set(rows.map((row) => row.result.target_type).filter((t): t is string => !!t)),
+  ).sort((a, b) => {
+    const ai = MOUNT_LEVEL_ORDER.indexOf(a)
+    const bi = MOUNT_LEVEL_ORDER.indexOf(b)
+    if (ai === -1 && bi === -1) return a.localeCompare(b)
+    if (ai === -1) return 1
+    if (bi === -1) return -1
+    return ai - bi
+  })
+  const effectiveTargetFilter =
+    isOpen && (targetFilter === 'all' || availableTargetTypes.includes(targetFilter))
+      ? targetFilter
+      : 'all'
+  const visibleRows =
+    effectiveTargetFilter === 'all'
+      ? rows
+      : rows.filter((row) => row.result.target_type === effectiveTargetFilter)
 
   const selected = rows.find((row) => row.key === selectedKey) ?? null
   const selectedEvidence = selected?.result.evidence ?? []
@@ -260,14 +288,35 @@ export default function TaskTagResults({
 
   return (
     <div className="task-tag-results">
+      {isOpen && availableTargetTypes.length > 1 && (
+        <Space size={8} align="center" style={{ marginBottom: 12 }}>
+          <Text type="secondary" style={{ fontSize: 12.5 }}>
+            挂载层级
+          </Text>
+          <Select
+            aria-label="挂载层级筛选"
+            size="small"
+            style={{ width: 150 }}
+            value={effectiveTargetFilter}
+            onChange={setTargetFilter}
+            options={[
+              { value: 'all', label: `全部层级（${rows.length}）` },
+              ...availableTargetTypes.map((type) => ({
+                value: type,
+                label: MOUNT_LEVEL_LABELS[type] ?? TARGET_TYPE_LABELS[type] ?? type,
+              })),
+            ]}
+          />
+        </Space>
+      )}
       <Table<ResultRow>
         rowKey="key"
         size="small"
         tableLayout="auto"
         columns={columns}
-        dataSource={rows}
+        dataSource={visibleRows}
         locale={{ emptyText: '暂无标签产出' }}
-        pagination={rows.length > 20 ? { pageSize: 20, showSizeChanger: false } : false}
+        pagination={visibleRows.length > 20 ? { pageSize: 20, showSizeChanger: false } : false}
         rowClassName={(row) => (row.key === selected?.key ? 'task-tag-selected' : '')}
       />
 

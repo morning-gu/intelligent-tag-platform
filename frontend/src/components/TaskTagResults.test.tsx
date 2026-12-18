@@ -69,6 +69,71 @@ describe('TaskTagResults 置信度列', () => {
   })
 })
 
+describe('TaskTagResults 开放模式挂载层级筛选', () => {
+  const multiLevelResults: GenerationRunResult[] = [
+    { ...baseResult, tag_name: '全片标签', target_type: 'content', target_id: 'movie_001' },
+    { ...baseResult, tag_name: '场景标签', target_type: 'scene', target_id: 'scene_001' },
+    {
+      ...baseResult,
+      tag_name: '角色标签',
+      target_type: 'character',
+      target_id: 'C01',
+      target_name: '林舟',
+      candidate_sources: ['character'],
+    },
+  ]
+
+  it('包含多种层级时展示筛选下拉并可按全片级/场景级/角色级过滤', async () => {
+    render(<TaskTagResults mode="open" results={multiLevelResults} />)
+    const filter = screen.getByRole('combobox', { name: '挂载层级筛选' })
+    expect(filter).toBeInTheDocument()
+    expect(screen.getByText('全片标签')).toBeInTheDocument()
+    expect(screen.getByText('场景标签')).toBeInTheDocument()
+    expect(screen.getByText('角色标签')).toBeInTheDocument()
+
+    // 切到场景级
+    fireEvent.mouseDown(filter)
+    fireEvent.click(await screen.findByTitle('场景级'))
+    expect(screen.queryByText('全片标签')).not.toBeInTheDocument()
+    expect(screen.getByText('场景标签')).toBeInTheDocument()
+    expect(screen.queryByText('角色标签')).not.toBeInTheDocument()
+
+    // 切到角色级
+    fireEvent.mouseDown(filter)
+    fireEvent.click(await screen.findByTitle('角色级'))
+    expect(screen.queryByText('全片标签')).not.toBeInTheDocument()
+    expect(screen.queryByText('场景标签')).not.toBeInTheDocument()
+    expect(screen.getByText('角色标签')).toBeInTheDocument()
+
+    // 切到全片级
+    fireEvent.mouseDown(filter)
+    fireEvent.click(await screen.findByTitle('全片级'))
+    expect(screen.getByText('全片标签')).toBeInTheDocument()
+    expect(screen.queryByText('场景标签')).not.toBeInTheDocument()
+    expect(screen.queryByText('角色标签')).not.toBeInTheDocument()
+
+    // 切回全部层级
+    fireEvent.mouseDown(filter)
+    fireEvent.click(await screen.findByTitle('全部层级（3）'))
+    expect(screen.getByText('全片标签')).toBeInTheDocument()
+    expect(screen.getByText('场景标签')).toBeInTheDocument()
+    expect(screen.getByText('角色标签')).toBeInTheDocument()
+  })
+
+  it('单一层级或非开放模式时不展示挂载层级筛选', () => {
+    const { rerender } = render(
+      <TaskTagResults
+        mode="open"
+        results={[{ ...baseResult, tag_name: '仅全片', target_type: 'content' }]}
+      />,
+    )
+    expect(screen.queryByRole('combobox', { name: '挂载层级筛选' })).not.toBeInTheDocument()
+
+    rerender(<TaskTagResults mode="closed" results={multiLevelResults} />)
+    expect(screen.queryByRole('combobox', { name: '挂载层级筛选' })).not.toBeInTheDocument()
+  })
+})
+
 describe('TaskTagResults 联网搜索模式', () => {
   it('联网搜索模式：标签列只有标签名，证据列标题为检索资料', async () => {
     render(<TaskTagResults mode="websearch"
