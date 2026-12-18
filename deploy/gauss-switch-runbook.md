@@ -6,7 +6,7 @@ test_gauss_rehearsal.py`（第 1 步门禁）的 skipif 提示指向本文件。
 
 配套口径：
 
-- 当前[迁移链](../alembic/versions/)从 `v4_0001` 建立四张基础表，`v4_0002` 新增影片独立热梗表，`v4_0003` 新增参考片梗概向量表。
+- 当前[迁移链](../alembic/versions/)从 `v4_0001` 建立四张基础表，`v4_0002` 新增影片独立热梗表，`v4_0003` 新增参考片梗概向量表，`v4_0004` 为 `pre_asset_tag` 和 `asset_tag` 新增可空 `target_name` 快照列。
 - **凭据零入库红线**：本册与仓库任何提交物都不含 Gauss 明文连接值
   （主机/账号/密码）。真实值只存在于部署机 `.env` 尾部的 Gauss 注释块
   （`.env` 已 gitignore）——执行时人工复制进命令的环境变量（第 1/2 步），
@@ -114,7 +114,7 @@ LD_LIBRARY_PATH=/workspace/gaussvector/driver-py39/lib \
 PYTHONPATH=src .venv/bin/python -m alembic upgrade head
 ```
 
-命令应正常退出。空库会从 `v4_0001` 依次执行至 `v4_0003`。
+命令应正常退出。空库会从 `v4_0001` 依次执行至 `v4_0004`。
 
 验证（版本号 + 表清单）：
 
@@ -139,7 +139,7 @@ print('tables:', tabs)
 期望输出：
 
 ```
-alembic_version: v4_0003
+alembic_version: v4_0004
 tables: ['alembic_version', 'asset_meme_tag', 'asset_summary_embedding', 'asset_tag', 'pre_asset_tag', 'tag_catalog', 'tag_define']
 ```
 

@@ -24,7 +24,7 @@ async def _request(spec, client, stage, messages, audit, *, batch=1, attempt=0):
     )
     accumulate_usage(audit.setdefault("usage", {}), response.usage)
     if not response.ok:
-        error = GenerationRequestError if stage in ("stage1", "stage2") else RuntimeError
+        error = GenerationRequestError if stage in ("stage1", "stage2", "character") else RuntimeError
         raise error(f"{stage} 请求失败：{response.raw}")
     return rid, response
 
@@ -53,11 +53,30 @@ class GenerationPass:
     frames: dict
     audit: dict
 
-    async def proposals(self, number, scenes, dirs, heading, context=()):
-        parts = tuple(prefix(self.spec.content, scenes, self.modalities, self.frames, heading))
+    async def proposals(
+        self,
+        number,
+        scenes,
+        dirs,
+        heading,
+        context=(),
+        *,
+        material_parts=None,
+        scene_ids=None,
+        extra_record=None,
+    ):
+        parts = (
+            tuple(material_parts)
+            if material_parts is not None
+            else tuple(prefix(self.spec.content, scenes, self.modalities, self.frames, heading))
+        )
         context = list(context)
-        record = dict(batch=number, scenes=[s.scene_id for s in scenes],
-                      directories=[d.dir_path for d in dirs])
+        record = dict(
+            batch=number,
+            scenes=list(scene_ids) if scene_ids is not None else [s.scene_id for s in scenes],
+            directories=[d.dir_path for d in dirs],
+            **(extra_record or {}),
+        )
         self.audit.setdefault("requests", []).append(record)
         start = perf_counter()
         for attempt in range(2):
@@ -88,6 +107,7 @@ class GenerationPass:
         return result
 
     def invalid(self, cid, row, why):
-        self.audit.setdefault("invalid_routes", []).append(
-            dict(candidate_id=cid, tag=row.tag, dir=row.path, scenes=row.scenes, why=why)
-        )
+        entry = dict(candidate_id=cid, tag=row.tag, dir=row.path, scenes=row.scenes, why=why)
+        if row.character is not None:
+            entry["character"] = row.character
+        self.audit.setdefault("invalid_routes", []).append(entry)

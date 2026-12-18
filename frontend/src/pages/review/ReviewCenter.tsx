@@ -587,9 +587,26 @@ export default function ReviewCenter() {
                     </td>
 
                     <td className="ui-review-cell ui-review-classification">
-                      <Tag color={item.target_type === 'content' ? 'default' : 'cyan'}>
-                        {TARGET_TYPE_LABELS[item.target_type] ?? item.target_type}
-                      </Tag>
+                      {item.target_type === 'character' ? (
+                        <Tag color="magenta">
+                          {item.target_name?.trim() && item.target_id
+                            ? `角色级 · ${item.target_name.trim()}（${item.target_id}）`
+                            : item.target_id
+                              ? `角色级 · ${item.target_id}`
+                              : '角色级'}
+                        </Tag>
+                      ) : (
+                        <>
+                          <Tag color={item.target_type === 'content' ? 'default' : 'cyan'}>
+                            {TARGET_TYPE_LABELS[item.target_type] ?? item.target_type}
+                          </Tag>
+                          {item.target_type === 'scene' && item.target_id && (
+                            <Typography.Text type="secondary" className="ui-mono" style={{ fontSize: 12 }}>
+                              {item.target_id}
+                            </Typography.Text>
+                          )}
+                        </>
+                      )}
                     </td>
                     <td className="ui-review-cell ui-review-classification">
                       <Tag color={ORIGIN_COLORS[item.origin] ?? 'default'}>

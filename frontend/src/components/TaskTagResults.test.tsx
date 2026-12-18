@@ -24,6 +24,49 @@ describe('TaskTagResults 置信度列', () => {
                            results={[{ ...baseResult, confidence: 0.8 }]} />)
     expect(screen.getByText('0.80')).toBeInTheDocument()
   })
+
+  it('场景级标签展示实际挂载场景 ID', () => {
+    render(
+      <TaskTagResults
+        mode="open"
+        results={[
+          { ...baseResult, tag_name: '剧情反转', target_type: 'scene', target_id: 'scene_001' },
+          { ...baseResult, tag_name: '剧情反转', target_type: 'scene', target_id: 'scene_002' },
+        ]}
+      />,
+    )
+    expect(screen.getAllByText('单场景')).toHaveLength(2)
+    expect(screen.getByText('scene_001')).toBeInTheDocument()
+    expect(screen.getByText('scene_002')).toBeInTheDocument()
+  })
+
+  it('角色级标签展示角色姓名与 ID（缺失姓名回退 ID），不作为场景链接', () => {
+    render(
+      <TaskTagResults
+        mode="open"
+        results={[
+          {
+            ...baseResult,
+            tag_name: '重信守诺',
+            target_type: 'character',
+            target_id: 'C01',
+            target_name: '林舟',
+            candidate_sources: ['character'],
+          },
+          {
+            ...baseResult,
+            tag_name: '细致严谨',
+            target_type: 'character',
+            target_id: 'C02',
+            candidate_sources: ['character'],
+          },
+        ]}
+      />,
+    )
+    expect(screen.getByText('角色级 · 林舟（C01）')).toBeInTheDocument()
+    expect(screen.getByText('角色级 · C02')).toBeInTheDocument()
+    expect(screen.getAllByText('角色生成')).toHaveLength(2)
+  })
 })
 
 describe('TaskTagResults 联网搜索模式', () => {

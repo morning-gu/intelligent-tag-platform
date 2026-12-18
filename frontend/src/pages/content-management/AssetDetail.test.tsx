@@ -83,6 +83,13 @@ const CONTENT: WireContent = {
         description: '家族首领',
         actor: '马龙·白兰度',
       },
+      {
+        character_id: 'c-null',
+        name: null,
+        aliases: [],
+        description: null,
+        actor: null,
+      },
     ],
   },
   metadata: {
@@ -150,11 +157,12 @@ describe('AssetDetail 数据集资产详情（ContentJSON 浏览）', () => {
     expect(within(s1Row).getByText('书房')).toBeInTheDocument()
     expect(within(s1Row).getByText('压迫、紧张')).toBeInTheDocument()
     // 切换到角色清单标签页：名字/别名/演员/描述
-    fireEvent.click(screen.getByRole('tab', { name: /角色清单/ }))
+    fireEvent.click(screen.getByRole('tab', { name: /角色清单（1）/ }))
     const charRow = (await screen.findByText('维托·柯里昂')).closest('tr')!
     expect(within(charRow).getByText('教父')).toBeInTheDocument()
     expect(within(charRow).getByText('马龙·白兰度')).toBeInTheDocument()
     expect(within(charRow).getByText('家族首领')).toBeInTheDocument()
+    expect(screen.queryByText('c-null')).not.toBeInTheDocument()
     // 播放器已随媒体链下线
     expect(document.querySelector('video')).toBeNull()
   })

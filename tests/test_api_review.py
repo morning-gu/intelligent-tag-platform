@@ -27,12 +27,12 @@ _NOW = datetime(2026, 11, 1, 12, 0, 0, tzinfo=timezone.utc)
 
 # 行摘要键集契约（与 generation.py 的 AssetTagOut 同形）
 ASSET_TAG_KEYS = {"candidate_sources", "id", "tag_name", "origin", "relevance_score", "confidence",
-                  "review_status", "target_type", "dir_id", "dir_name",
+                  "review_status", "target_type", "target_id", "target_name", "dir_id", "dir_name",
                   "dir_path", "evidence", "tag_id", "candidate_name", "created_at"}
 
 REVIEW_ITEM_KEYS = {"candidate_sources", "id", "asset_id", "asset_title", "tag_id", "tag_name", "origin",
                     "mode", "tag_type", "confidence", "relevance",
-                    "review_status", "target_type", "dir_id", "dir_name",
+                    "review_status", "target_type", "target_id", "target_name", "dir_id", "dir_name",
                     "dir_path", "evidence", "reviewer_id",
                     "review_comment"}
 
@@ -83,6 +83,7 @@ def test_review_approve_returns_row_summary(client):
     assert body["origin"] == "open"
     assert body["candidate_name"] == "候选0"
     assert body["target_type"] == "content"
+    assert body["target_id"] == "a1"
 
     with client.app.state.session_factory() as s:
         from tagplatform.capabilities.storage.models import TagDefine
@@ -275,6 +276,7 @@ def test_review_items_default_ordering_and_row_shape(client):
     assert r1["confidence"] == 0.3 and r1["relevance"] is None
     assert r1["review_status"] == "pending"
     assert r1["target_type"] == "content"
+    assert r1["target_id"] == "a1"
     assert r1["evidence"] == [{"scene_id": "s1", "start_ms": 0, "end_ms": 100,
                                "description": "开场反转", "url": None}]
     r2 = by_id[ids["r2"]]
@@ -538,3 +540,53 @@ def test_open_meme_directory_in_queue_and_approval(client):
         assert value["candidate_sources"] == ["web_derived"]
     with factory() as session:
         assert session.query(AssetMemeTag).one().target_id == "s1"
+
+
+def test_review_api_character_item_queue_and_approval(client):
+    from tagplatform.capabilities.storage.models import AssetTag
+    from tagplatform.services.generation.base import ProducedTag
+    from tagplatform.services.generation.persist import persist_tags
+
+    factory = client.app.state.session_factory
+    with factory() as session:
+        persist_tags(
+            session,
+            "a1",
+            [
+                ProducedTag(
+                    "generated", None, "细致严谨", None, "注重细节", None, 0.88, [],
+                    level="character", dir_id="dir_char", target_type="character",
+                    target_id="C01", target_name="林舟",
+                    candidate_sources=["character"],
+                ),
+                ProducedTag(
+                    "generated", None, "神秘", None, "无快照旧行", None, 0.80, [],
+                    level="character", dir_id="dir_char", target_type="character",
+                    target_id="C99", target_name=None,
+                    candidate_sources=["character"],
+                ),
+            ],
+            "open",
+            asset_name="渡口",
+        )
+        session.commit()
+
+    items = client.get("/api/v1/review/items", params={"asset_id": "a1"}).json()["items"]
+    by_tid = {it["target_id"]: it for it in items}
+    assert set(by_tid["C01"].keys()) == REVIEW_ITEM_KEYS
+    assert by_tid["C01"]["target_type"] == "character"
+    assert by_tid["C01"]["target_name"] == "林舟"
+    assert by_tid["C01"]["candidate_sources"] == ["character"]
+    assert by_tid["C99"]["target_name"] is None
+
+    resp = client.post(f"/api/v1/asset-tags/{by_tid['C01']['id']}/review", json={"action": "approve"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert set(body.keys()) == ASSET_TAG_KEYS
+    assert body["target_type"] == "character"
+    assert body["target_id"] == "C01"
+    assert body["target_name"] == "林舟"
+    with factory() as session:
+        mount = session.query(AssetTag).filter_by(asset_id="a1", target_type="character", target_id="C01").one()
+        assert mount.tag_name == "细致严谨"
+        assert mount.target_name == "林舟"

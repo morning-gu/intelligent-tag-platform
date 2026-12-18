@@ -12,7 +12,9 @@ from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
-OpenBatchSize = Annotated[int, Field(ge=1, le=16)]
+OPEN_BATCH_SIZE_MIN = 1
+OPEN_BATCH_SIZE_MAX = 16
+OpenBatchSize = Annotated[int, Field(ge=OPEN_BATCH_SIZE_MIN, le=OPEN_BATCH_SIZE_MAX)]
 
 
 class Settings(BaseSettings):
@@ -75,7 +77,7 @@ class Settings(BaseSettings):
     # ---------- 阶段 2：智能标签生产（LLM 客户端与生成流水线） ----------
 
     # LLM 模型名（OpenAI 兼容端点）
-    llm_model: str = "qwen3.7-plus"
+    llm_model: str = "Qwen3.8-27B"
     # Base URL / API Key 的环境变量名（.env 提供，make_llm_client 构建 transport 时读取）
     llm_base_url_env: str = "OPENAI_BASE_URL"
     llm_api_key_env: str = "OPENAI_API_KEY"
@@ -224,14 +226,15 @@ class Settings(BaseSettings):
     # 每个场景取几张关键帧 / 全片最多几张（超出按场景轮转截断）
     mtg_frames_per_scene: int = 2
     mtg_max_frames: int = 24
-    # 一次候选生成请求中的场景数和目标目录数。
+    # 一次候选生成请求中的场景数、目标目录数和角色数（角色数仅作用于角色级生成）。
     mtg_scene_batch_size: OpenBatchSize = 1
-    mtg_directory_batch_size: OpenBatchSize = 1
+    mtg_directory_batch_size: OpenBatchSize = 3
+    mtg_character_batch_size: OpenBatchSize = 1
     # 生产评分是开放生成的必经阶段。
-    mtg_judge_model: str = "deepseek-v4.1-flash"
+    mtg_judge_model: str = "Qwen3.8-27B"
     mtg_judge_temperature: float = 0.0
     # 开放任务显式开启且已配置所选后端密钥时使用这些搜索配置。
-    mtg_web_memes_model: str = "deepseek-v4.1-flash"
+    mtg_web_memes_model: str = "Qwen3.8-27B"
     mtg_web_derived_search_budget: int = Field(default=5, ge=1, le=20)
     mtg_web_generic_search_budget: int = Field(default=5, ge=1, le=20)
     # 网络热梗搜索单次模型调用时限（秒）；搜索轮次由各自 budget 控制，不设总时限
@@ -328,15 +331,11 @@ class Settings(BaseSettings):
     # 评审模型三件套（spec §6）：独立评审端点。回落链：三键全空 = 回落主
     # LLM 设置（llm_model + llm_base_url_env/llm_api_key_env，当前即同模
     # 评审——同模时报告头固定渲染警示）；model 配了而两个 env 名空时，
-    # 模型与 env 名逐键回落主端点，评审参数始终单独生效。
-    open_eval_review_model: str = ""
+    # 模型与 env 名逐键回落主端点。推理参数（temperature / max_tokens /
+    # extra_body）与生产 Judge 完全一致。
+    open_eval_review_model: str = "Qwen3.8-27B"
     open_eval_review_base_url_env: str = ""
     open_eval_review_api_key_env: str = ""
-    # 评审模型推理强度（extra_body.reasoning_effort）：glm-5.3-flash 始终思考、
-    # 默认推理量极大会撞 max_tokens 截断致漏判，low 档推理几百 token 即完整
-    # 输出。空串 = 不携带（模型不支持该字段时设空）。
-    open_eval_review_reasoning_effort: str = "low"
-    open_eval_review_max_tokens: int = Field(default=8192, gt=0)
     open_eval_detailed_audit: bool = False
     # ---------- 阶段 10：通用工具调用能力（2026-12） ----------
     # 百度千帆联网搜索 API Key（格式 bce-v3/AK/SK，作为 Bearer token）。

@@ -124,7 +124,7 @@ def test_openai_lazy_import_red_line():
 
 
 # ---------- 传输超时三件套（2026-12-13 端点假死/滴流事故） ----------
-# 三种挂起形态与对策：全静默（200 头后零字节，httpx read 超时触发）、
+# 三种挂起形态与对策：全静默（200 头后零字节，httpx2 read 超时触发）、
 # 滴流（偶发字节不断重置 per-read 计时器，逐 chunk 总时限检查兜底）、
 # 假死（迭代线程卡在底层 recv，chunk 永不到达——2026-12-14 ec86 悬挂
 # 事故，watchdog 到点 shutdown 底层 socket 强制解除）。
@@ -140,7 +140,7 @@ import pytest
 from tagplatform.capabilities.llm.client import (
     LLMCallTimeout,
     _drain_stream,
-    _httpx_timeout,
+    _httpx2_timeout,
 )
 
 
@@ -204,8 +204,8 @@ def test_drain_stream_total_deadline_and_close():
     assert stream.closed == 1  # 超时路径必须掐断流（不留挂起连接）
 
 
-def test_httpx_timeout_shape():
-    t = _httpx_timeout(connect=5.0, read=60.0)
+def test_httpx2_timeout_shape():
+    t = _httpx2_timeout(connect=5.0, read=60.0)
     # write/pool 维持 SDK 默认 600s：多帧 base64 上传不受 read 收紧影响
     assert (t.connect, t.read, t.write, t.pool) == (5.0, 60.0, 600.0, 600.0)
 
@@ -235,6 +235,8 @@ def test_subclients_forward_transport_settings():
         llm_max_retries=2,
         llm_request_interval=0.25,
         llm_extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+        mtg_judge_temperature=0.15,
+        open_eval_review_model="Custom-Review-Model",
         mtg_web_memes_timeout=420.0,
     )
     main = make_llm_client(settings)
@@ -253,6 +255,10 @@ def test_subclients_forward_transport_settings():
         ) == (3.0, 95.0, 1500.0, 2, 0.25)
     assert judge.extra_body == {"chat_template_kwargs": {"enable_thinking": False}}
     assert verify.extra_body == {"chat_template_kwargs": {"enable_thinking": False}}
+    assert review.temperature == judge.temperature == 0.15
+    assert review.max_tokens == judge.max_tokens is None
+    assert review.extra_body == judge.extra_body == {"chat_template_kwargs": {"enable_thinking": False}}
+    assert review.model == "Custom-Review-Model"
     assert (
         search.connect_timeout,
         search.read_timeout,

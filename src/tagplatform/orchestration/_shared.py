@@ -89,6 +89,8 @@ class GenerationResultOut(CandidateProvenance):
     review_status: str
     # 挂载粒度：由标签所属目录的 applicable_scope 决定
     target_type: str = "content"
+    target_id: str | None = None
+    target_name: str | None = None
     # 所属目录（JSON 标签库）：新词必填，catalog 行取标签自身目录
     dir_id: str | None = None
     dir_name: str | None = None
@@ -119,6 +121,8 @@ class AssetTagOut(CandidateProvenance):
     confidence: float | None = None
     review_status: str = "approved"
     target_type: str = "content"
+    target_id: str | None = None
+    target_name: str | None = None
     dir_id: str | None = None
     dir_name: str | None = None
     dir_path: str | None = None
@@ -227,6 +231,8 @@ def _result_out(row: PreAssetTag, info: dict[str, dict],
         confidence=row.confidence,
         review_status=row.review_status,
         target_type=row.target_type,
+        target_id=row.target_id,
+        target_name=row.target_name,
         dir_id=dir_id,
         dir_name=dir_name,
         dir_path=dir_path,

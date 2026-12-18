@@ -61,6 +61,9 @@ export interface ReviewItem extends CandidateProvenance {
   review_status: string
   /** 挂载粒度：content / scene / character（由目录 applicable_scope 决定）。 */
   target_type: string
+  /** 实际挂载对象 ID（全片为 asset_id，场景为 scene_id，角色为 character_id）。 */
+  target_id?: string | null
+  target_name?: string | null
   /** 归属目录（库内行取标签目录，新词取候选目录）。 */
   dir_id: string | null
   dir_name: string | null

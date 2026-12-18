@@ -13,7 +13,13 @@ from .report import _dump_json
 from .tag_quality import DIMENSIONS, dimension, quality_metrics, ratio
 
 OPEN_REPORT_SCHEMA_VERSION = 4
-SOURCES = dict(stage1="一阶段", stage2="二阶段", web_derived="衍生梗", web_generic="通用热梗")
+SOURCES = dict(
+    stage1="一阶段",
+    stage2="二阶段",
+    character="角色生成",
+    web_derived="衍生梗",
+    web_generic="通用热梗",
+)
 RATES = {
     "merge_keep_rate": ("merged", "raw"),
     "judge_coverage": ("verdicts", "judge_input"),
@@ -31,12 +37,21 @@ def _audit_summary(a):
     """舍弃请求原文与关键帧，实时报告仅缓存计数与三维分。"""
     if a.get("version") != OPEN_PIPELINE_VERSION:
         raise ValueError("审计版本不符")
+    char_audit = a.get("character") or {}
+    char_requests = char_audit.get("requests") or ()
+    char_raw = (
+        sum(r.get("items", 0) for r in char_requests)
+        if char_requests
+        else char_audit.get("items", 0)
+    )
     raw = (
         a["stage1"].get("raw_items", 0)
         + a["stage2"].get("items", 0)
+        + char_raw
         + sum(a["web_search"].get(k, {}).get("submitted", 0) for k in ("derived", "generic"))
     )
-    scores = list(a["judge"].get("verdicts", {}).values())
+    verdict_map = a["judge"].get("verdicts", {})
+    scores = list(verdict_map.values())
     passed = sum(v["score_pass"] is True for v in scores)
     stages = Counter(d["stage"] for d in a["dropped"])
     before_judge = a.get("params", {}).get("cluster_before_judge", False)
@@ -55,13 +70,39 @@ def _audit_summary(a):
         final=final,
     )
     if before_judge:
-        first = {c["candidate_id"] for c in a["candidates"] if c["source"] == "stage1"}
-        counts.update(stage1_merged=len(first), stage1_kept=len(first & submitted))
+        if "clustering" in a:
+            stage1_merged = a["clustering"].get("candidate_count", 0)
+            stage1_kept = stage1_merged - stages["clustering"]
+        else:
+            first = {c["candidate_id"] for c in a["candidates"] if c["source"] == "stage1"}
+            stage1_merged = len(first)
+            stage1_kept = len(first & submitted)
+        counts.update(stage1_merged=stage1_merged, stage1_kept=stage1_kept)
+    char_cids = {
+        c["candidate_id"] for c in a.get("candidates", ()) if c.get("source") == "character"
+    }
+    char_submitted = char_cids & submitted if submitted else char_cids
+    char_verdicts = [verdict_map[cid] for cid in char_submitted if cid in verdict_map]
+    char_stats = dict(
+        eligible_characters=char_audit.get("eligible_characters", 0),
+        sent_characters=char_audit.get("sent_characters", 0),
+        covered_characters=len(
+            {
+                r["target_id"]
+                for r in a.get("accepted", ())
+                if r.get("target_type") == "character" and r.get("target_id")
+            }
+        ),
+        judge_input=len(char_submitted),
+        verdicts=len(char_verdicts),
+        judge_passed=sum(v["score_pass"] is True for v in char_verdicts),
+    )
     return (
         counts,
         a["library"].get("bands", {}),
         Counter(d["why"] for d in a["dropped"]),
         [{k: v[k] for k in DIMENSIONS} for v in scores],
+        char_stats,
     )
 
 
@@ -70,13 +111,16 @@ def summarize_open_judge(audits):
 
 
 def _combine(summaries):
-    counts, bands, drops = Counter(), Counter(), Counter()
+    counts, bands, drops, char_counts = Counter(), Counter(), Counter(), Counter()
     verdicts = []
-    for funnel, matches, reasons, rows in summaries:
+    for entry in summaries:
+        funnel, matches, reasons, rows = entry[:4]
+        char_stats = entry[4] if len(entry) > 4 else {}
         counts.update(funnel)
         bands.update(matches)
         drops.update(reasons)
         verdicts.extend(rows)
+        char_counts.update(char_stats)
     scores = {}
     for axis in DIMENSIONS:
         m = dimension([v[axis] for v in verdicts])
@@ -97,12 +141,31 @@ def _combine(summaries):
             rates["stage1_cluster_keep_rate"] = ("stage1_kept", "stage1_merged")
         funnel = dict(counts, cluster_before_judge=before_judge)
         funnel.update({k: ratio(counts[x], counts[y]) for k, (x, y) in rates.items()})
-    return dict(funnel=funnel, scores=scores, bands=dict(bands), dropped=dict(drops))
+    character = None
+    if any(char_counts.values()):
+        character = dict(
+            eligible_characters=char_counts["eligible_characters"],
+            sent_characters=char_counts["sent_characters"],
+            covered_characters=char_counts["covered_characters"],
+            coverage_rate=ratio(
+                char_counts["covered_characters"], char_counts["eligible_characters"]
+            ),
+            judge_input=char_counts["judge_input"],
+            verdicts=char_counts["verdicts"],
+            judge_passed=char_counts["judge_passed"],
+            judge_pass_rate=ratio(char_counts["judge_passed"], char_counts["judge_input"]),
+            judge_pass_rate_scored=ratio(char_counts["judge_passed"], char_counts["verdicts"]),
+        )
+    result = dict(funnel=funnel, scores=scores, bands=dict(bands), dropped=dict(drops))
+    if character is not None:
+        result["character"] = character
+    return result
 
 
 def _summary(hits, new, failed=0):
     rows = hits + new
     reviews = [r["review"] for r in rows if (r.get("review") or {}).get("evaluated")]
+    unreviewable = sum(bool((r.get("review") or {}).get("unreviewable")) for r in rows)
     result = dict(
         total_tags=len(rows),
         reviewed_tags=len(reviews),
@@ -112,7 +175,13 @@ def _summary(hits, new, failed=0):
         metrics=quality_metrics(len(rows), reviews).model_dump() if rows else None,
         review_pending=sum(r["review"] is None for r in rows) - failed,
         review_missing=failed
-        + sum(r["review"] is not None and not r["review"]["evaluated"] for r in rows),
+        + sum(
+            r["review"] is not None
+            and not r["review"]["evaluated"]
+            and not r["review"].get("unreviewable")
+            for r in rows
+        ),
+        review_unreviewable=unreviewable,
     )
     for prefix, group in (("hit_", hits), ("new_", new), ("", rows)):
         judged = [
@@ -155,6 +224,7 @@ def assemble_open_report(results, meta, *, audit_dir=None, audit_cache=None):
                         "metrics",
                         "review_pending",
                         "review_missing",
+                        "review_unreviewable",
                         "pass_rate",
                         "new_pass",
                         "hit_pass",
@@ -294,6 +364,16 @@ def render_open_report_md(report):
             lines.append(f"- {label} {funnel[k]}")
         if funnel.get("cluster_before_judge"):
             lines.append(f"- 一阶段聚类保留 {funnel['stage1_kept']} / {funnel['stage1_merged']}")
+        if char := report["judge"].get("character"):
+            rate = (
+                f"{char['judge_pass_rate'] * 100:.1f}%"
+                if char.get("judge_pass_rate") is not None
+                else "—"
+            )
+            lines.append(
+                f"- 角色统计：合格 {char['eligible_characters']} 人，最终覆盖 {char['covered_characters']} 人，"
+                f"角色评分通过 {char['judge_passed']} / {char['judge_input']}（{rate}）"
+            )
     for m in report["movies"]:
         lines.extend(
             [
@@ -320,17 +400,32 @@ def render_open_report_md(report):
                 v = row.get("review") or {}
                 if row.get("review") is None:
                     passed = "评审失败" if m.get("review_error") else "待评审"
+                elif v.get("unreviewable"):
+                    passed = "无法评审"
                 elif not v.get("evaluated"):
                     passed = "漏判"
                 else:
                     passed = {True: "通过", False: "未通过", None: "无法判断"}[v.get("pass")]
+                t_type = row.get("target_type")
+                t_id = row.get("target_id")
+                t_name = (row.get("target_name") or "").strip()
+                if t_type == "character":
+                    target_text = (
+                        f"角色级 · {t_name}（{t_id}）"
+                        if t_name and t_id
+                        else (f"角色级 · {t_id}" if t_id else "角色级")
+                    )
+                elif t_type == "scene":
+                    target_text = f"场景级（{t_id}）" if t_id else "场景级"
+                else:
+                    target_text = "全片级"
                 lines.append(
                     table_row(
                         label,
                         row.get("tag_name") or row.get("name"),
-                        "、".join(SOURCES[k] for k in row["candidate_sources"]),
+                        "、".join(SOURCES.get(k, k) for k in row["candidate_sources"]),
                         row["dir_path"],
-                        "场景级" if row["target_type"] == "scene" else "全片级",
+                        target_text,
                         *(format_score(v.get(k, {}).get("score")) for k in DIMENSIONS),
                         passed,
                         v.get("reason"),

@@ -89,7 +89,7 @@ class Character(BaseModel):
     """角色实体（上游扩展）：影视内容中的出场人物。"""
 
     character_id: str
-    name: str
+    name: str | None = None
     aliases: list[str] = Field(default_factory=list)
     description: str | None = None
     # 对齐文档「剧内知识图谱」要求 1 的"对应的演员"（示例 JSON 未列，属加法字段）

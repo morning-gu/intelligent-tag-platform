@@ -148,6 +148,27 @@ def test_vision_adapter_generates_missing_character_ids():
     assert c.content.characters[0].character_id == "character_001"
 
 
+def test_vision_adapter_accepts_null_character_name():
+    """上游允许角色名为 null；展示层过滤，实体名回退角色 id。"""
+    raw = {
+        "asset": {"asset_id": "m-null-name", "title": "空名角色"},
+        "content": {
+            "characters": [
+                {"character_id": "character_001", "name": None},
+                {"character_id": "character_002", "name": "甲"},
+            ],
+            "scenes": [{
+                "scene_id": "s1", "start_ms": 0, "end_ms": 1,
+                "character_ids": ["character_001", "character_002"],
+            }],
+        },
+    }
+    c = to_content_json(parse_upstream(raw))
+    assert [ch.name for ch in c.content.characters] == [None, "甲"]
+    assert [(e.entity_id, e.name) for e in c.content.scenes[0].entities] == [
+        ("character_001", "character_001"), ("character_002", "甲")]
+
+
 def test_vision_adapter_duplicate_scene_ids_get_suffix():
     raw = {
         "asset": {"asset_id": "m5", "title": "重复场景"},

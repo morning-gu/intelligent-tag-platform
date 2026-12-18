@@ -8,7 +8,7 @@
 - 响应归一：pages 按 index 排序（generator 输出不保证数组序）、snippet
   去 <span class="searchmatch"> 高亮标签、fullurl→url、source="wikipedia"；
 - 错误路径：参数校验、非 JSON、HTTP 错误、API error.info、畸形 pages；
-- 工厂：make/build 两级与 transport 懒 httpx（同 bocha 红线）。
+- 工厂：make/build 两级与 transport 懒 httpx2（同 bocha 红线）。
 """
 import json
 import sys
@@ -219,7 +219,7 @@ def test_mediawiki_transport_failure_becomes_tool_error():
     assert "TimeoutError" in result.error
 
 
-# ---------- 工厂与懒 httpx 红线 ----------
+# ---------- 工厂与懒 httpx2 红线 ----------
 
 def test_mediawiki_build_uses_settings(monkeypatch):
     settings = Settings(http_proxy="http://proxy:8080", http_verify_ssl=False, http_timeout=21.0)
@@ -233,9 +233,10 @@ def test_mediawiki_build_uses_settings(monkeypatch):
     assert tool.execute({"query": "q"}).ok
 
 
-def test_mediawiki_httpx_lazy_import_red_line():
+def test_mediawiki_httpx2_lazy_import_red_line(monkeypatch):
+    monkeypatch.delitem(sys.modules, "httpx2", raising=False)
     tool = make_mediawiki_search_tool(
         transport=_transport(_payload([_page(1)])))
     result = tool.execute({"query": "q"})
     assert result.ok and len(result.items) == 1
-    assert "httpx" not in sys.modules
+    assert "httpx2" not in sys.modules

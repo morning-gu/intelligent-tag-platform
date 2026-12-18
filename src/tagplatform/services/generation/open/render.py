@@ -17,7 +17,13 @@ def target_directories(library, ids):
     entries = library.open_generation_dirs(ids) if library else ()
     return sorted(
         (
-            DirectoryItem(d.dir_id, d.dir_name, "/".join(library.path_of(d.dir_id)), d.description)
+            DirectoryItem(
+                d.dir_id,
+                d.dir_name,
+                "/".join(library.path_of(d.dir_id)),
+                d.description,
+                library.scope_of(d.dir_id),
+            )
             for d in entries
         ),
         key=lambda d: (d.dir_path, d.dir_id),

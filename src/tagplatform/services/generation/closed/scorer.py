@@ -42,9 +42,14 @@ from __future__ import annotations
 import logging
 
 from tagplatform.capabilities.prompts.templates import (
+    SCORER_FORMAT_SCENE_NO_REF,
     SCORER_FORMAT_SCENE_REF,
+    SCORER_GOAL_EVIDENCE_CHARACTER,
     SCORER_GOAL_EVIDENCE_CONTENT,
+    SCORER_GOAL_EVIDENCE_SCENE,
     SCORER_GOAL_RELEVANCE_CONTENT,
+    SCORER_GOAL_RELEVANCE_CHARACTER,
+    SCORER_GOAL_RELEVANCE_SCENE,
     SCORER_RETRY_HINT,
     SCORER_STAND_EVIDENCE,
     SCORER_STAND_RELEVANCE,
@@ -54,7 +59,7 @@ from tagplatform.schemas import ContentJSON
 from tagplatform.services.content.frames import read_scene_frames
 from tagplatform.services.generation.assemble import (
     _MAX_DIALOGUE_LINES, _modalities_or_full, _render_cast_line,
-    _render_content_text)
+    _render_content_text, _render_scene_details)
 from tagplatform.services.generation.base import Evidence, GenerationSpec
 from tagplatform.services.generation.closed.parse import (
     LLMParseError, _SCENE_REF_RE, parse_unified_output)
@@ -63,7 +68,6 @@ from tagplatform.services.generation.closed.run_config import ClosedRunConfig
 from tagplatform.services.generation.closed.tag_block import (
     render_multi_dir_candidate_block)
 from tagplatform.services.generation.trace import ProduceTrace
-
 logger = logging.getLogger(__name__)
 
 
@@ -586,3 +590,382 @@ def fuse_sevi(scores: dict[str, int],
     total = sum(enabled.values())
     return sum(weight / total * (scores[leg] - 1) / 4.0
                for leg, weight in enabled.items())
+
+
+# ---- Phase 3（场景级/角色级）材料函数：细则 §1.b/§1.c + §2.b/§2.c ----
+
+# 角色级遍历上限（用户拍板 5：角色表顺序取前 10）。
+_MAX_SCORING_CHARACTERS = 10
+
+
+def scene_relevance_material(spec: GenerationSpec, scene) -> str:
+    """场景级 relevance 材料（细则 1.b「完整数据-其他场景」的反向裁剪）。
+
+    _material_header（标题/摘要/人物行——全局上下文）+「当前场景：」头行
+    + 当前场景行 + 明细行。明细行复用 `_render_scene_details`（氛围/人物
+    情绪（含台词情绪回推）/地点/音乐/声音/台词 cap 3——与内容级 relevance
+    材料同源同档位口径，input_modalities 档位裁剪台词），分析报告 §8.1
+    示例逐字含「当前场景：」头行。当前场景行走 `_scene_row`（MockLLM
+    场景行契约——材料必含场景行是 mock 出高分的前提）。
+    """
+    include_dialogue = "dialogue" in _modalities_or_full(spec.input_modalities)
+    lines = _material_header(spec.content)
+    lines.append("当前场景：")
+    lines.append(_scene_row(scene))
+    lines.extend(_render_scene_details(scene,
+                                       include_dialogue=include_dialogue))
+    return "\n".join(lines)
+
+
+def character_line(character) -> str:
+    """角色级行「角色：{name}（{description}，别名：…）」（§8.2 逐字款式）。
+
+    描述缺省省空括号；无别名省别名段。不含 cast 行（角色级材料只有单
+    角色行——「完整数据-无该角色的场景」的裁剪语义）。
+    """
+    inner = character.description or ""
+    if character.aliases:
+        alias = "、".join(character.aliases)
+        inner = f"{inner}，别名：{alias}" if inner else f"别名：{alias}"
+    return (f"角色：{character.name}（{inner}）" if inner
+            else f"角色：{character.name}")
+
+
+def character_scenes(content: ContentJSON, character_id: str) -> list:
+    """角色出场场景列表（character_ids 含该角色 id 的场景，表序保持）。"""
+    return [scene for scene in content.content.scenes
+            if character_id in (scene.character_ids or [])]
+
+
+def character_relevance_material(spec: GenerationSpec,
+                                 character) -> str:
+    """角色级 relevance 材料（细则 1.c「完整数据-无该角色的场景」）。
+
+    《标题》/摘要 + 角色行（§8.2 逐字：`角色：张三（性格急躁的仓库管理员，
+    别名：老张）`）+ 该角色出场场景列表（场景行 + 氛围 + 人物情绪缩进行，
+    无台词——明细行是 `_render_scene_details` 的相关性材料子集）。出场
+    判定 = scene.character_ids 含 character_id（与 mounting._scene_ids 同源
+    口径）。场景行走 `_scene_row`（mock 契约）。
+    """
+    lines = [f"《{spec.content.asset.title}》",
+             f"摘要：{spec.content.content.summary}"]
+    lines.append(character_line(character))
+    for scene in character_scenes(spec.content, character.character_id):
+        lines.append(_scene_row(scene))
+        if scene.emotions:
+            lines.append("  氛围：" + "、".join(scene.emotions))
+        if scene.character_emotions:
+            emotions = "、".join(
+                f"{ce.character}（{ce.emotion}）"
+                for ce in scene.character_emotions)
+            lines.append(f"  人物情绪：{emotions}")
+    return "\n".join(lines)
+
+
+def scene_desc_material(spec: GenerationSpec, scene) -> str:
+    """场景级证据·场景描述腿材料（细则 2.b-1）。
+
+    _material_header +「当前场景：」+ 场景行 + 氛围（+地点）——desc_material
+    的单场景子集（人物行保留：全局上下文；台词/人物情绪/音乐/声音不进
+    描述腿）。场景行走 `_scene_row`（mock 契约）。
+    """
+    lines = _material_header(spec.content)
+    lines.append("当前场景：")
+    lines.append(_scene_row(scene))
+    if scene.emotions:
+        lines.append("  氛围：" + "、".join(scene.emotions))
+    if scene.location:
+        lines.append(f"  地点：{scene.location}")
+    return "\n".join(lines)
+
+
+def scene_dialogue_material(spec: GenerationSpec, scene) -> str:
+    """场景级证据·场景台词腿材料（细则 2.b-2）。
+
+    _material_header +「当前场景：」+ 场景行 + 台词行（cap
+    `_MAX_DIALOGUE_LINES`，与 dialogue_material 的单场景子集同款格式）。
+    """
+    lines = _material_header(spec.content)
+    lines.append("当前场景：")
+    lines.append(_scene_row(scene))
+    for dialogue in scene.dialogues[:_MAX_DIALOGUE_LINES]:
+        tone = ""
+        if dialogue.emotion and dialogue.emotion.text_emotion:
+            tone = f"（{dialogue.emotion.text_emotion}）"
+        lines.append(f"  台词：{dialogue.speaker}{tone}：{dialogue.text}")
+    return "\n".join(lines)
+
+
+def scene_visual_frame_parts(spec: GenerationSpec, scene,
+                            cfg: ClosedRunConfig) -> list[dict]:
+    """场景级证据·场景视觉腿帧 parts（细则 2.b-3：当前场景关键帧）。
+
+    档位门控与 budget 语义同 visual_frame_parts（>0 中帧 1 张 / <0 头中尾 /
+    ==0 空），但帧源只取该 scene_id 的帧（read_scene_frames 一次读盘后
+    按场景取）。
+    """
+    modalities = spec.input_modalities
+    if modalities is not None and "frame" not in modalities:
+        return []
+    budget = cfg.frame_budget
+    if budget == 0:
+        return []
+    frames = read_scene_frames(spec.asset_dir).get(scene.scene_id)
+    if not frames:
+        return []
+    picked = (_pick_head_mid_tail(frames) if budget < 0
+              else [frames[len(frames) // 2]])
+    parts: list[dict] = []
+    for order, frame in enumerate(picked, start=1):
+        try:
+            encoded = encode_image(frame)
+        except (OSError, ValueError) as exc:
+            logger.warning("场景 %s 帧 %s 编码失败，跳过：%s",
+                           scene.scene_id, frame.name, exc)
+            continue
+        parts.extend(keyframe_parts(scene.scene_id, order, len(picked),
+                                    encoded))
+    return parts
+
+
+def character_desc_material(spec: GenerationSpec, character) -> str:
+    """角色级证据·场景描述腿材料（细则 2.c-1：要求引用 scene_id）。
+
+    《标题》/摘要 + 角色行 + 出场场景行 + 氛围（character_relevance_material
+    的证据腿子集——证据腿材料更短，无人物情绪行）。场景行走 `_scene_row`
+    （mock 契约 + reason 引 scene_id 的锚点）。
+    """
+    lines = [f"《{spec.content.asset.title}》",
+             f"摘要：{spec.content.content.summary}"]
+    lines.append(character_line(character))
+    for scene in character_scenes(spec.content, character.character_id):
+        lines.append(_scene_row(scene))
+        if scene.emotions:
+            lines.append("  氛围：" + "、".join(scene.emotions))
+    return "\n".join(lines)
+
+
+def character_dialogue_material(spec: GenerationSpec, character) -> str:
+    """角色级证据·场景台词腿材料（细则 2.c-2：只该角色的台词）。
+
+    《标题》/摘要 + 角色行 +「该角色台词：」头 + 台词行
+    `- {scene_id} [{start}-{end}] {speaker}：{text}`（§8.2 逐字款式——
+    场景行带时间段的台词行变体，非缩进格式：台词行带 scene_id 供 reason
+    引用）。匹配口径 speaker_id 优先、speaker_name/name 兜底（Dialogue.
+    speaker 可能是 character_id 也可能是姓名，两条兼容路径都认）。
+    无台词角色 → 只有头两段（台词行零条，腿照跑材料合法——fuse_sevi 按
+    启用腿归一天然支持腿缺席场景）。
+    """
+    lines = [f"《{spec.content.asset.title}》",
+             f"摘要：{spec.content.content.summary}"]
+    lines.append(character_line(character))
+    lines.append("该角色台词：")
+    target_id = character.character_id
+    target_names = {character.name, *character.aliases}
+    for scene in character_scenes(spec.content, target_id):
+        for dialogue in scene.dialogues:
+            if dialogue.speaker_id:
+                if dialogue.speaker_id != target_id:
+                    continue
+            elif dialogue.speaker_name:
+                if dialogue.speaker_name not in target_names:
+                    continue
+            elif dialogue.speaker not in target_names | {target_id}:
+                continue
+            lines.append(f"- {scene.scene_id}"
+                        f" [{dialogue.start_ms}-{dialogue.end_ms}]"
+                        f" {dialogue.speaker}：{dialogue.text}")
+    return "\n".join(lines)
+
+
+# ---- Phase 3 编排层：共用引擎 + 四个包装（场景/角色 × relevance/证据） ----
+
+def _score_scoped_batch(llm, spec: GenerationSpec, batch: list,
+                        material: str, goal: str, stand: str,
+                        format_text: str, trace_label: str,
+                        trace: ProduceTrace | None,
+                        frame_parts: list[dict] | None = None,
+                        trace_resolve: bool = True) -> list[dict]:
+    """单批共用车（场景/角色级包装共用）：调用+3 轮解析重试+汇总。
+
+    与 score_relevance/score_evidence 的批内流程逐字同款（2026-12-17
+    加固口径）：attempt ≥2 拼 SCORER_RETRY_HINT + 定向违规注记；传输
+    失败 RuntimeError 带 trace_label 语境；三败 LLMParseError 带末次
+    原文前 400 字；解析走 parse_unified_output（候选集恰等校验）；批内
+    按候选序重排（by_id 字典）。trace 非空时 note_batch(dir_id=
+    trace_label)——`trace_resolve=True` 时（relevance 语义）每候选
+    resolve 预填中间态，False（证据腿语义）只记批次。
+
+    多模态（frame_parts 非空）时 text part 在前、帧 parts 跟后（镜像
+    score_evidence 的 visual 形状）。
+    """
+    prompt = SCORER_TEMPLATE_TEXT.format(
+        goal=goal, stand=stand,
+        tags=render_multi_dir_candidate_block(
+            _verdict_tag_dirs(spec, batch)),
+        input=material, format=format_text)
+    parsed: list[dict] | None = None
+    parse_error: Exception | None = None
+    last_raw = ""
+    batch_ids = [item["tag_id"] for item in batch]
+    for attempt in range(3):
+        full_text = (prompt if attempt == 0 else
+                     prompt + SCORER_RETRY_HINT
+                     + _targeted_retry_note(str(parse_error), batch_ids))
+        request = ([{"role": "user", "content": full_text}]
+                   if not frame_parts else
+                   [{"role": "user", "content": [
+                       {"type": "text", "text": full_text},
+                       *frame_parts,
+                   ]}])
+        resp = llm.complete(request, spec.run_id)
+        if not resp.ok:
+            raise RuntimeError(
+                f"LLM 调用失败（{trace_label}）: {resp.raw.get('error')}")
+        try:
+            parsed = parse_unified_output(
+                resp.content, [item["tag_id"] for item in batch])
+            break
+        except LLMParseError as exc:
+            parse_error = exc
+            last_raw = resp.content or ""
+            logger.warning("%s 第 %d 次输出解析失败：%s；原始输出前 400 字：%r",
+                           trace_label, attempt + 1, exc, last_raw[:400])
+    if parsed is None:
+        raise LLMParseError(
+            f"{trace_label} 重试后仍解析失败: {parse_error}；"
+            f"最后一次原始输出前 400 字：{last_raw[:400]!r}")
+    if trace is not None:
+        trace.note_batch(dir_id=trace_label, batch=0,
+                         n=len(batch), parse_retried=attempt > 0,
+                         raw=resp.content)
+    verdicts: list[dict] = []
+    by_id = {item["tag_id"]: item for item in parsed}
+    for item in batch:
+        verdict = by_id[item["tag_id"]]
+        verdicts.append({"tag_id": verdict["tag_id"],
+                         "score": verdict["score"],
+                         "reason": verdict["reason"]})
+        if trace is not None and trace_resolve:
+            trace.resolve(item["tag_id"], "scored",
+                          applicability=verdict["score"])
+    return verdicts
+
+
+def score_scene_relevance(llm, spec: GenerationSpec, scene,
+                          candidates: list, cfg: ClosedRunConfig,
+                          trace: ProduceTrace | None) -> list[dict]:
+    """场景级 relevance 腿（细则 1.b）：当前场景的候选全量打分。
+
+    goal/stand 直取常量（SCORER_GOAL_RELEVANCE_SCENE/SCORER_STAND_
+    RELEVANCE——stand 三级共用）；format 用 SCORER_FORMAT_SCENE_NO_REF
+    （场景级不要求引用 scene_id，§7）；input 用 scene_relevance_material；
+    trace 批次标签 `relevance_scene:{scene_id}`。分池遍历序由 producer
+    保证每调用只含当前 scope 候选（§5 约束）。空候选直接 []（不调 LLM）。
+    """
+    if not candidates:
+        return []
+    verdicts = _score_scoped_batch(
+        llm, spec, candidates,
+        material=scene_relevance_material(spec, scene),
+        goal=SCORER_GOAL_RELEVANCE_SCENE,
+        stand=SCORER_STAND_RELEVANCE,
+        format_text=SCORER_FORMAT_SCENE_NO_REF.format(),
+        trace_label=f"relevance_scene:{scene.scene_id}",
+        trace=trace)
+    logger.info("scorer 场景级 relevance 腿完成：场景 %s 共 %d 个候选",
+                scene.scene_id, len(candidates))
+    return verdicts
+
+
+def score_scene_evidence(llm, spec: GenerationSpec, scene,
+                         tags: list[dict], leg: str, cfg: ClosedRunConfig,
+                         trace: ProduceTrace | None) -> list[dict]:
+    """场景级证据腿（细则 2.b）：当前场景 × 单模态材料打分。
+
+    legs 词表 = _EVIDENCE_LEGS 三腿（desc/dialogue/visual）；goal =
+    SCORER_GOAL_EVIDENCE_SCENE.format(modality_name=腿名)；format 用
+    SCORER_FORMAT_SCENE_NO_REF；input 按腿取单场景材料（visual 腿的
+    text part = scene_desc_material，帧 = scene_visual_frame_parts——
+    只取当前场景关键帧，§9「视觉腿」行）；trace 批次标签
+    `evi_scene_{leg}:{scene_id}`；只记批次不 resolve（证据腿语义）。
+    """
+    if leg not in _EVIDENCE_LEGS:
+        raise ValueError(
+            f"未知证据腿名: {leg!r}（合法腿: {sorted(_EVIDENCE_LEGS)}——"
+            "腿名是 wiring 常量，笔误在此响亮暴露而非静默落错材料）")
+    if not tags:
+        return []
+    text = (scene_dialogue_material(spec, scene) if leg == "dialogue"
+            else scene_desc_material(spec, scene))
+    frame_parts = (scene_visual_frame_parts(spec, scene, cfg)
+                   if leg == "visual" else [])
+    goal = SCORER_GOAL_EVIDENCE_SCENE.format(
+        modality_name=_EVIDENCE_LEGS[leg])
+    verdicts = _score_scoped_batch(
+        llm, spec, tags, material=text, goal=goal,
+        stand=SCORER_STAND_EVIDENCE,
+        format_text=SCORER_FORMAT_SCENE_NO_REF.format(),
+        trace_label=f"evi_scene_{leg}:{scene.scene_id}",
+        trace=trace, frame_parts=frame_parts, trace_resolve=False)
+    logger.info("scorer 场景级证据 %s 腿完成：场景 %s 共 %d 个过门标签",
+                leg, scene.scene_id, len(tags))
+    return verdicts
+
+
+def score_character_relevance(llm, spec: GenerationSpec, character,
+                              candidates: list, cfg: ClosedRunConfig,
+                              trace: ProduceTrace | None) -> list[dict]:
+    """角色级 relevance 腿（细则 1.c）：当前角色的候选全量打分。
+
+    goal = SCORER_GOAL_RELEVANCE_CHARACTER；input =
+    character_relevance_material；format 用 SCORER_FORMAT_SCENE_REF
+    （角色级出场场景有多个，§7 保留 scene_id 引用要求）；trace 批次标签
+    `relevance_character:{character_id}`。空候选直接 []。
+    """
+    if not candidates:
+        return []
+    verdicts = _score_scoped_batch(
+        llm, spec, candidates,
+        material=character_relevance_material(spec, character),
+        goal=SCORER_GOAL_RELEVANCE_CHARACTER,
+        stand=SCORER_STAND_RELEVANCE,
+        format_text=SCORER_FORMAT_SCENE_REF.format(),
+        trace_label=f"relevance_character:{character.character_id}",
+        trace=trace)
+    logger.info("scorer 角色级 relevance 腿完成：角色 %s 共 %d 个候选",
+                character.character_id, len(candidates))
+    return verdicts
+
+
+def score_character_evidence(llm, spec: GenerationSpec, character,
+                             tags: list[dict], leg: str,
+                             cfg: ClosedRunConfig,
+                             trace: ProduceTrace | None) -> list[dict]:
+    """角色级证据腿（细则 2.c）：当前角色 × 单模态材料打分（两模态）。
+
+    legs 词表只有 desc/dialogue（无视觉腿——§6.2 角色级行「—」）；goal =
+    SCORER_GOAL_EVIDENCE_CHARACTER.format(modality_name=腿名)；format 用
+    SCORER_FORMAT_SCENE_REF（引用 scene_id 要求保留——§7 理由）；input 按
+    腿取单角色材料；trace 批次标签 `evi_character_{leg}:{character_id}`；
+    只记批次不 resolve。
+    """
+    if leg not in ("desc", "dialogue"):
+        raise ValueError(
+            f"角色级无证据腿 {leg!r}（合法腿: ['desc', 'dialogue']——"
+            "§6.2 角色级无视觉腿，笔误在此响亮暴露）")
+    if not tags:
+        return []
+    text = (character_dialogue_material(spec, character)
+            if leg == "dialogue" else character_desc_material(spec, character))
+    goal = SCORER_GOAL_EVIDENCE_CHARACTER.format(
+        modality_name=_EVIDENCE_LEGS[leg])
+    verdicts = _score_scoped_batch(
+        llm, spec, tags, material=text, goal=goal,
+        stand=SCORER_STAND_EVIDENCE,
+        format_text=SCORER_FORMAT_SCENE_REF.format(),
+        trace_label=f"evi_character_{leg}:{character.character_id}",
+        trace=trace, trace_resolve=False)
+    logger.info("scorer 角色级证据 %s 腿完成：角色 %s 共 %d 个过门标签",
+                leg, character.character_id, len(tags))
+    return verdicts

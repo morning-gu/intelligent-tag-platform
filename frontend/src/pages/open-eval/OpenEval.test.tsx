@@ -411,7 +411,7 @@ async function fillStartPaths(library = '/cache/library.xlsx') {
 
 beforeEach(() => {
   vi.mocked(fetchOpenGenerationBatchDefaults).mockReset().mockResolvedValue({
-    scenes: 4, directories: 3, web_memes_enabled: false, modalities: ['dialogue', 'script'],
+    scenes: 4, directories: 3, characters: 1, web_memes_enabled: false, modalities: ['dialogue', 'script'],
   })
   mockedListOpenMovies.mockReset()
   mockedGetOpenDatasetRoot.mockReset()
@@ -577,27 +577,29 @@ describe('OpenEval 开放评测页', () => {
     expect(screen.queryByRole('spinbutton', { name: '最大标签数' })).not.toBeInTheDocument()
     const sceneBatch = await screen.findByRole('spinbutton', { name: '每批场景数（j）' })
     const directoryBatch = screen.getByRole('spinbutton', { name: '每批目录数（k）' })
+    const characterBatch = screen.getByRole('spinbutton', { name: '每批角色数' })
     expect(sceneBatch).toHaveAttribute('placeholder', '默认 4')
     expect(directoryBatch).toHaveAttribute('placeholder', '默认 3')
+    expect(characterBatch).toHaveAttribute('placeholder', '默认 1')
     const webSearch = screen.getByRole('switch', { name: '开启网络热梗搜索' })
     const qianfan = screen.getByRole('radio', { name: '千帆' })
     const bocha = screen.getByRole('radio', { name: '博查' })
     expect(webSearch).not.toBeChecked()
-    expect(qianfan).toBeChecked()
+    expect(bocha).toBeChecked()
     expect(qianfan).toBeDisabled()
     expect(bocha).toBeDisabled()
     fireEvent.click(webSearch)
     expect(qianfan).toBeEnabled()
     expect(bocha).toBeEnabled()
-    fireEvent.click(bocha)
     expect(bocha).toBeChecked()
     expect(qianfan).not.toBeChecked()
     fireEvent.change(sceneBatch, { target: { value: '2' } })
     fireEvent.change(directoryBatch, { target: { value: '5' } })
+    fireEvent.change(characterBatch, { target: { value: '3' } })
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
     await waitFor(() => expect(mockedStartOpenRun).toHaveBeenCalledWith(expect.objectContaining({
       policy: { dir_ids: ['dir_theme'] },
-      generation_batch: { scenes: 2, directories: 5 },
+      generation_batch: { scenes: 2, directories: 5, characters: 3 },
       web_memes_enabled: true,
       web_memes_provider: 'bocha',
       library_xlsx_path: '/cache/library.xlsx',

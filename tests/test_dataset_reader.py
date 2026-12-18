@@ -129,6 +129,22 @@ def test_list_assets_missing_root(tmp_path):
     assert DatasetReader(tmp_path / "nope").list_assets() == []
 
 
+def test_list_assets_accepts_null_character_name(root):
+    """上游角色名可为 null：资产仍进入清单，后续展示层自行过滤。"""
+    payload = _UPSTREAM_TEMPLATE.format(
+        tt="tt_null_name", title="Null Name Movie"
+    ).replace('"name": "主角"', '"name": null')
+    movie_dir = root / "data" / "tt_null_name"
+    movie_dir.mkdir()
+    (movie_dir / "content.json").write_text(payload, encoding="utf-8")
+
+    summaries = DatasetReader(root).list_asset_summaries()
+    assert ("tt_null_name", "Null Name Movie", 0) in [
+        (s.asset_id, s.title, s.character_count) for s in summaries]
+    assert load_dataset_content(
+        movie_dir / "content.json").content.characters[0].name is None
+
+
 # ---------------------------------------------------------------- load
 
 def test_load_returns_content_json_with_rename(root):

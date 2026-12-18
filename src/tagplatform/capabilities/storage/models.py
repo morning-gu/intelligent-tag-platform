@@ -165,6 +165,8 @@ class PreAssetTag(Base):
     )
     # content 级 = asset_id；场景/角色级 = content_json 里的 scene_id / character_id
     target_id: Mapped[str] = mapped_column(Text, nullable=False)
+    # 挂载对象名称快照（角色级存角色姓名；全片/场景及老数据可为空）
+    target_name: Mapped[str | None] = mapped_column(Text, nullable=True)
     # 命中库内标签时赋值；库外新词为空，合入标签库时补
     tag_id: Mapped[str | None] = mapped_column(
         ForeignKey("tag_define.tag_id"), nullable=True
@@ -231,6 +233,8 @@ class AssetTag(Base):
         Text, nullable=False, server_default="content"
     )
     target_id: Mapped[str] = mapped_column(Text, nullable=False)
+    # 挂载对象名称快照（从 pre_asset_tag 复制，角色级存角色姓名）
+    target_name: Mapped[str | None] = mapped_column(Text, nullable=True)
     tag_id: Mapped[str] = mapped_column(
         Text, ForeignKey("tag_define.tag_id"), nullable=False
     )

@@ -173,6 +173,7 @@ def _mount_asset_tag(session: Session, row: PreAssetTag, *,
         asset_id=row.asset_id,
         target_type=row.target_type,
         target_id=row.target_id,
+        target_name=row.target_name,
         tag_id=tag_id,
         # 冗余拷贝取 define 现值（doc §3.6/§6.3——candidate_* 不参与）
         tag_name=tag_name,
@@ -210,14 +211,19 @@ def apply_review(session: Session, row_id: int, action: str,
         merge_to = (payload or {}).get("merge_to_tag_id")
         if not merge_to:
             raise ValueError("merge 动作必须提供 merge_to_tag_id")
-        target = library.tag(merge_to)
-        if target is None:
+        target_tag = library.tag(merge_to)
+        if target_tag is None:
             raise ValueError(f"目标标签不存在于标签库：{merge_to}")
-        if target.tag_type == "val_generalized":
+        target_scope = library.scope_of(target_tag.dir_id)
+        if row.target_type != target_scope:
+            raise ValueError(
+                f"目标标签「{target_tag.tag_name}」所属目录的挂载粒度是 {target_scope}，"
+                f"与候选行的 {row.target_type} 不一致")
+        if target_tag.tag_type == "val_generalized":
             # 泛化值标签（v6）不收编：并入语义是"候选名记为目标标签的别名"，
             # 泛化值没有固定标准名可并，实际值只经通过/修改挂载
             raise ValueError("泛化标签不能作为并入目标")
-        # ux_pre_tag_catalog 取消（v4_0004）后唯一性前置到应用层：同资产同
+        # ux_pre_tag_catalog 取消（v4_0005）后唯一性前置到应用层：同资产同
         # 挂载点已有该标签的"已挂"行（tag_id 相同且候选名为空）则拒绝。
         # 泛化值行（同 tag_id、候选名非空）不算已挂——同一库内标签允许多个
         # 实际值共存。校验在一切行变更之前，失败零副作用。

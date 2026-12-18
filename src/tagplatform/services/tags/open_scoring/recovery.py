@@ -8,8 +8,15 @@ from tagplatform.capabilities.llm.outcomes import classify
 from tagplatform.capabilities.llm.scheduling import check_cancelled, join, scheduler
 from tagplatform.capabilities.llm.usage import accumulate_usage
 
-from .messages import batch_by_unique_tag, build_open_scoring_messages
+from .messages import (
+    OPEN_SCORING_BATCH_SIZE,
+    batch_by_unique_tag,
+    build_open_character_scoring_messages,
+    build_open_scene_scoring_messages,
+    build_open_scoring_messages,
+)
 from .parse import parse_batch
+from .types import TagLevel, Target
 
 _SIZE_ERRORS = {"length", "context", "total_timeout"}
 
@@ -19,6 +26,7 @@ class Batch:
     number: int
     items: list
     rid: str
+    scope: TagLevel = "content"
     parent: str | None = None
     depth: int = 0
     reason: str = "initial"
@@ -52,23 +60,115 @@ def _recover(batch, missing, signal):
             batch.child(missing[mid:], signal, "right")]
 
 
-async def score(client, items, material, weights, run_id, trace, *, production=False, samples=None):
-    initial = batch_by_unique_tag(items, lambda x: x.tag)
-    stage = "judge" if production else "review"
-    pending = [Batch(i, rows, f"{run_id}:{stage}:{i}") for i, rows in enumerate(initial, 1)]
-    limits = {b.number: 3 * len(b.items) for b in pending} if production else {
-        0: 2 * (len(items) + len(initial))
+async def score(
+    client,
+    items,
+    material,
+    weights,
+    run_id,
+    trace,
+    *,
+    production=False,
+    samples=None,
+):
+    # 独立衍生梗的场景级词仍走全片材料自主定位，评分协议仅按 item.target.scope 分流。
+    content_items, scene_items, character_items = [], [], []
+    scene_order = {
+        sid: idx for idx, (sid, _) in enumerate(getattr(material, "scene_texts", ()))
     }
+    char_index = None
+    for item in items:
+        if not isinstance(item.target, Target):
+            raise ValueError(f"评分项 {item.candidate_id} 缺少合法 Target")
+        if item.target.scope == "content":
+            content_items.append(item)
+        elif item.target.scope == "scene":
+            if scene_order and item.target.id not in scene_order:
+                raise ValueError(f"目标场景 {item.target.id} 不存在于当前影片")
+            scene_items.append(item)
+        elif item.target.scope == "character":
+            if char_index is None:
+                char_index = getattr(material, "characters", None)
+            if char_index is None or item.target.id not in char_index.by_id:
+                raise ValueError(f"目标角色 {item.target.id} 不存在或资料不全")
+            character_items.append(item)
+        else:
+            raise ValueError(f"不支持的评分协议范围：{item.target.scope}")
+    content_batches = batch_by_unique_tag(content_items, lambda x: x.tag)
+    ordered_scene_items = sorted(
+        scene_items,
+        key=lambda item: scene_order.get(item.target.id, len(scene_order)),
+    )
+    scene_batches = [
+        ordered_scene_items[i : i + OPEN_SCORING_BATCH_SIZE]
+        for i in range(0, len(ordered_scene_items), OPEN_SCORING_BATCH_SIZE)
+    ]
+    ordered_character_items = sorted(
+        character_items,
+        key=lambda item: char_index.by_id[item.target.id].order,
+    )
+    character_batches = [
+        ordered_character_items[i : i + OPEN_SCORING_BATCH_SIZE]
+        for i in range(0, len(ordered_character_items), OPEN_SCORING_BATCH_SIZE)
+    ]
+    grouped = (
+        ("content", content_batches),
+        ("scene", scene_batches),
+        ("character", character_batches),
+    )
+    initial = [(scope, rows) for scope, groups in grouped for rows in groups]
+    stage = "judge" if production else "review"
+    pending = [
+        Batch(i, rows, f"{run_id}:{stage}:{i}", scope=scope)
+        for i, (scope, rows) in enumerate(initial, 1)
+    ]
+    if production:
+        limits = {b.number: 3 * len(b.items) for b in pending}
+    else:
+        limits = {
+            scope: 2 * (sum(len(rows) for rows in groups) + len(groups))
+            for scope, groups in grouped
+            if groups
+        }
     records = []
     trace.update(batches=records, budget=sum(limits.values()), usage={}, salvaged=0)
     singles = Counter()
     found = {}
 
     async def evaluate(batch, record):
-        request = build_open_scoring_messages(
-            material.text, batch.items, frame_parts=material.parts,
-            retry=batch.reason in {"protocol", "missing", "repeated_missing"},
-        )
+        retry = batch.reason in {"protocol", "missing", "repeated_missing"}
+        if batch.scope == "scene":
+            batch_material = material.for_scenes({item.target.id for item in batch.items})
+            record["visible_scenes"] = [sid for sid, _ in batch_material.scene_texts if sid in batch_material.known_ids]
+            request = build_open_scene_scoring_messages(
+                batch_material.text,
+                batch.items,
+                frame_parts=batch_material.parts,
+                retry=retry,
+            )
+        elif batch.scope == "character":
+            char_mat = material.for_characters([item.target.id for item in batch.items])
+            batch_material = char_mat.material
+            record["characters"] = [
+                dict(index=idx, character_id=c.character_id, name=c.name)
+                for idx, c in enumerate(char_mat.characters, 1)
+            ]
+            record["visible_scenes"] = [sid for sid in char_mat.scene_ids if sid in batch_material.known_ids]
+            request = build_open_character_scoring_messages(
+                batch_material.text,
+                batch.items,
+                char_mat.index_by_id,
+                frame_parts=batch_material.parts,
+                retry=retry,
+            )
+        else:
+            batch_material = material
+            request = build_open_scoring_messages(
+                batch_material.text,
+                batch.items,
+                frame_parts=batch_material.parts,
+                retry=retry,
+            )
         try:
             response = await scheduler().complete(
                 client, request, batch.rid, stage, attempt=batch.depth, batch=batch.number,
@@ -85,7 +185,11 @@ async def score(client, items, material, weights, run_id, trace, *, production=F
         valid = {}
         if signal in ("ok", "length"):
             valid, diagnostics = parse_batch(
-                response.content or "", batch.items, material.known_ids, weights
+                response.content or "",
+                batch.items,
+                batch_material.known_ids,
+                weights,
+                by_id=batch.scope != "content",
             )
             record.update(diagnostics)
             if signal == "ok" and "protocol_error" in diagnostics:
@@ -104,14 +208,14 @@ async def score(client, items, material, weights, run_id, trace, *, production=F
         check_cancelled()
         planned = []
         for batch in pending:
-            key = batch.number if production else 0
+            key = batch.number if production else batch.scope
             ids = [item.candidate_id for item in batch.items]
             if not limits[key] or (len(ids) == 1 and singles[ids[0]] >= 2):
                 continue
             limits[key] -= 1
             if len(ids) == 1:
                 singles[ids[0]] += 1
-            record = dict(targets=ids, batch=batch.number, request_id=batch.rid,
+            record = dict(scope=batch.scope, targets=ids, batch=batch.number, request_id=batch.rid,
                           parent_id=batch.parent, attempt=batch.depth, reason=batch.reason,
                           remaining_budget=limits[key])
             records.append(record)
@@ -119,6 +223,6 @@ async def score(client, items, material, weights, run_id, trace, *, production=F
         pending = [b for children in await join(*planned) for b in children]
     trace["unresolved"] = [i.candidate_id for i in items if i.candidate_id not in found]
     trace["empty_batches"] = [
-        n for n, rows in enumerate(initial, 1) if not any(i.candidate_id in found for i in rows)
+        n for n, (_, rows) in enumerate(initial, 1) if not any(i.candidate_id in found for i in rows)
     ]
     return {i.candidate_id: found[i.candidate_id] for i in items if i.candidate_id in found}

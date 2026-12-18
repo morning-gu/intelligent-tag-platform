@@ -30,7 +30,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from tagplatform.services.tags.library import (
-    DIR_DYNAMIC, DIR_STATIC, SCOPE_CONTENT, TagLibrary, library_index)
+    DIR_DYNAMIC, DIR_STATIC, SCOPES, TagLibrary, library_index)
 from tagplatform.schemas import ContentJSON
 
 
@@ -118,18 +118,21 @@ def recall_candidates(
 
 
 def is_scoring_dir(library: TagLibrary, dir_id: str) -> bool:
-    """目录是否属于 closed 分类的参与集合 P（v10）。
+    """目录是否属于 closed 分类的参与集合 P（v10；Phase 3 放宽三级粒度）。
 
-    P = dir_type ∈ {dir_static, dir_dynamic} ∩ scope=content。producer 在
-    生成腿合并后用它过滤候选池（P 滤网，镜像 dir_asset 事后过滤模式）；
-    目录不存在 → False。dir_type 逐目录判定不沿子目录继承（与 asset
-    过滤同口径）；scope 走 scope_of（沿父目录继承，与挂载解析同口径）。
+    P = dir_type ∈ {dir_static, dir_dynamic} ∩ scope ∈ {content, scene,
+    character}（Phase 3 拍板 4：场景/角色级目录候选参与召回与打分）。
+    producer 在生成腿合并后用它过滤候选池（P 滤网，镜像 dir_asset
+    事后过滤模式）；目录不存在 → False。dir_type 逐目录判定不沿子目录
+    继承（与 asset 过滤同口径）；scope 走 scope_of（沿父目录继承，与
+    挂载解析同口径）。非法 scope 值沿父链最终回落 content（scope_of 的
+    兜底语义），仍在集合内。
     """
     directory = library.directory(dir_id)
     if directory is None or directory.dir_type not in (DIR_STATIC,
                                                        DIR_DYNAMIC):
         return False
-    return library.scope_of(dir_id) == SCOPE_CONTENT
+    return library.scope_of(dir_id) in SCOPES
 
 
 def recall_candidates_per_dir(

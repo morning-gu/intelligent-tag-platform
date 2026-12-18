@@ -4,6 +4,7 @@ import type { CandidateSource } from '../api/candidateProvenance'
 const sources: Record<CandidateSource, [string, string]> = {
   stage1: ['一阶段', 'cyan'],
   stage2: ['二阶段', 'blue'],
+  character: ['角色生成', 'magenta'],
   web_derived: ['衍生梗', 'purple'],
   web_generic: ['通用热梗', 'gold'],
 }

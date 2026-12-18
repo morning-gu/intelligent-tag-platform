@@ -163,6 +163,15 @@ function OpenTaskAudit({
                     ? `${params.generation_batch.scenes} × ${params.generation_batch.directories}`
                     : NA,
                 },
+                ...(params.generation_batch?.characters != null
+                  ? [
+                      {
+                        key: 'character_batch',
+                        label: '每批角色数',
+                        children: `${params.generation_batch.characters} 人（仅角色生成）`,
+                      },
+                    ]
+                  : []),
                 {
                   key: 'budget',
                   label: '搜索预算',

@@ -14,6 +14,7 @@ def publish(directory, audit, timing, started):
     for block in (
         audit.stage1,
         audit.stage2,
+        audit.character,
         audit.judge,
         audit.semantic_dedup,
         audit.web_search.get("derived", {}),

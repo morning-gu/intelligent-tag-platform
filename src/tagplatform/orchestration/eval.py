@@ -74,7 +74,7 @@ from typing import Sequence
 
 from fastapi import HTTPException
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from tagplatform.services.content.dataset import DatasetReader
 from tagplatform.services.eval.closed_ranking import (
@@ -115,6 +115,7 @@ from tagplatform.services.eval.service import (
     RunActiveError,
     RunBusyError,
 )
+from tagplatform.schemas.generation import OpenGenerationBatch
 from tagplatform.services.generation.base import GenerationPolicy
 from tagplatform.services.generation.closed.run_config import (
     _weights_str,  # 权重三元组 → 归一化最短十进制串（defaults 端点同款格式）
@@ -358,10 +359,25 @@ class MovieSummaryOut(BaseModel):
     rows: list[MovieSummaryRowOut]
 
 
+class EvidenceItemOut(BaseModel):
+    """单条证据（EvidenceCard 展示四字段 + 可选 url）：scene_id/时间段/
+    描述——锚定到统一内容 JSON 的场景区间（Phase 3 前端 EvidenceCard
+    直接消费的形状）。"""
+
+    scene_id: str
+    start_ms: int
+    end_ms: int
+    description: str
+    url: str | None = None
+
+
 class ProducedTagOut(BaseModel):
     """计分清单条目（GT 空间内、按 -sf 序）：双 hit 门——hit_theta1 =
     gt_score 非 None 且 ≥ theta1（P@K(θ1) 命中）、hit_n = ∈名次窗
-    top-n·k（P@K(N) 命中）；tag_name 沿用产出原文（misses 才做库回填）。"""
+    top-n·k（P@K(N) 命中）；tag_name 沿用产出原文（misses 才做库回填）。
+    Phase 3 实例维度（target_type/target_id/evidence）随代表行透出
+    （同标签多实例的最高 sf 代表）；instances 全实例明细见
+    MovieDetailOut.instances。"""
 
     tag_id: str
     tag_name: str | None = None
@@ -371,6 +387,22 @@ class ProducedTagOut(BaseModel):
     gt_score: float | None = None
     hit_theta1: bool
     hit_n: bool
+    target_type: str = "content"
+    target_id: str | None = None
+    evidence: list[EvidenceItemOut] = Field(default_factory=list)
+
+
+class InstanceTagOut(BaseModel):
+    """全实例明细行（Phase 3 拍板 6：明细层保留全实例不去重）——
+    produced 原始行（含空间内/外），带实例维度与证据列表。"""
+
+    tag_id: str | None = None
+    tag_name: str | None = None
+    sf: float | None = None
+    target_type: str = "content"
+    target_id: str | None = None
+    evidence: list[EvidenceItemOut] = Field(default_factory=list)
+    in_gt_space: bool = False
 
 
 class OutOfSpaceTagOut(BaseModel):
@@ -385,7 +417,9 @@ class TraceCandidateOut(BaseModel):
     """召回候选追踪行（ProduceTrace.snapshot 形原样透传，服务端序=召回
     序）：身份/目录/召回分/批次序入册定死；结局三字段 resolve 回填——
     unmentioned 候选的 applicability/sf 双 None（「未提及」无显式上报
-    点）。消费方（前端踪迹表）按 outcome 五值枚举渲染。"""
+    点）。消费方（前端踪迹表）按 outcome 五值枚举渲染。Phase 3 多实例：
+    target_type/target_id 实例维度（老快照行缺两键 → 缺省 content 形态
+    ——pydantic 缺省回填，消费方零特判）。"""
 
     tag_id: str
     tag_name: str | None = None
@@ -393,6 +427,8 @@ class TraceCandidateOut(BaseModel):
     dir_path: str | None = None
     recall: float | None = None
     batch: int | None = None
+    target_type: str = "content"
+    target_id: str | None = None
     outcome: str
     applicability: int | None = None
     sf: float | None = None
@@ -446,7 +482,8 @@ class MovieDetailOut(BaseModel):
     失败片三表全空、error 原样；theta1/theta2/k/n 与摘要包层同源（明细侧
     双 hit/misses 分类用全部门参）；trace 为管线追踪包层
     （MovieTraceOut）或 None——成功片且 raw 行带 trace 才组装，老 run/
-    失败片 → None（「暂无」，None≠0），键恒在。"""
+    失败片 → None（「暂无」，None≠0），键恒在。Phase 3：instances 为
+    全实例明细（拍板 6 明细层不去重；老 run 无该表 → 空）。"""
 
     tt: str
     title: str | None = None
@@ -460,6 +497,7 @@ class MovieDetailOut(BaseModel):
     produced: list[ProducedTagOut]
     out_of_space: list[OutOfSpaceTagOut]
     misses: list[MissTagOut]
+    instances: list[InstanceTagOut] = Field(default_factory=list)
     trace: MovieTraceOut | None = None
 
 
@@ -1095,7 +1133,7 @@ def create_open_run(
     concurrency: int | None,
     *, policy: GenerationPolicy | None = None,
     modalities: Sequence[str] | None = None,
-    generation_batch: tuple[int, int] | None = None,
+    generation_batch: OpenGenerationBatch | None = None,
     library_xlsx_path: str,
     dataset_root: str | None = None,
 ) -> RunCreatedOut:

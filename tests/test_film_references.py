@@ -174,7 +174,8 @@ def test_reference_cli_preserves_task_scope_and_options(tmp_path, monkeypatch, u
     assert policy.web_memes_enabled is (True if use_config else None)
     assert policy.web_memes_provider == ("bocha" if use_config else None)
     assert kwargs["modalities"] == (["dialogue"] if use_config else None)
-    assert kwargs["generation_batch"] == ((2, 3) if use_config else None)
+    from tagplatform.schemas.generation import OpenGenerationBatch
+    assert kwargs["generation_batch"] == (OpenGenerationBatch(2, 3, 1) if use_config else None)
     assert kwargs["concurrency"] == (2 if use_config else DEFAULT_CONCURRENCY)
 
 

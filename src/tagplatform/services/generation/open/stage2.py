@@ -7,6 +7,7 @@ from time import perf_counter
 from tagplatform.capabilities.prompts.open_generation import STAGE2_GENERATION_PROMPT
 
 from tagplatform.capabilities.llm.scheduling import join, run_sync
+from tagplatform.services.tags.open_scoring import Target
 
 from .calls import GenerationPass, batches
 from .render import stage2_context
@@ -69,6 +70,7 @@ async def generate_group(spec, client, dirs, batch, modalities, frames, first, a
                 row.reason,
                 "stage2",
                 "content",
+                Target("content", spec.asset_id),
             )
     return [c for group in slots.values() for c in group.values()]
 

@@ -110,7 +110,7 @@ def to_content_json(up: UpstreamPayload) -> ContentJSON:
         entities = [
             Entity(
                 entity_id=cid,
-                name=by_id[cid].name if cid in by_id else cid,
+                name=(by_id[cid].name if cid in by_id else cid) or cid,
                 type="character",
             )
             for cid in scene.character_ids

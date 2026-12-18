@@ -39,11 +39,13 @@ def test_batches(scenes, dirs, content_fixture):
     film = content_fixture
     film.content.scenes.append(film.content.scenes[0].model_copy(update={"scene_id": "other"}))
     catalog = [
-        Directory("secret" + i, "目录" + i, DIR_DYNAMIC, "scene" if i == "丙" else "content")
+        Directory("secret" + i, "目录" + i, DIR_DYNAMIC, "character" if i == "丙" else "content")
         for i in "甲乙丙"
     ]
     library = TagLibrary(catalog, [TagDef(d.dir_name, d.dir_id, "词") for d in catalog])
-    targets = target_directories(library, [])
+    all_targets = target_directories(library, [])
+    assert len(all_targets) == 3
+    targets = [d for d in all_targets if d.scope == "content"]
     assert len(targets) == 2
     ref = FilmReference(
         "secret", "片名", "梗概文本", 0.9, {d.dir_id: (d.dir_name + "参考",) for d in targets}
@@ -55,7 +57,9 @@ def test_batches(scenes, dirs, content_fixture):
     audit = {}
     first = run_stage1(*args, audit)
     assert len(audit["invalid_routes"]) == 4 // scenes // dirs
-    assert len(first) == 2 and all(len(c.scenes) == 2 and c.level == "scene" for c in first)
+    assert len(first) == 2 and all(
+        len(c.scenes) == 2 and c.level == "content" and c.target.scope == "content" for c in first
+    )
     second = run_stage2(*args, first, {})
     assert len(second) == 2 and all(c.level == "content" for c in second)
     assert len({c.candidate_id for c in first + second}) == 4
@@ -215,3 +219,313 @@ def test_stage2_failure_does_not_mask_generation_request_error(content_fixture):
     with pytest.raises(GenerationRequestError, match="401"):
         run_sync(_sources(args, settings, None, audit, WebSearch(spec, settings, args[1], dirs)))
     assert audit.stage2["elapsed_s"] >= 0
+
+
+def test_target_directories_allows_content_scene_and_character_dynamic_leaf_only():
+    from tagplatform.services.tags.library import DIR_STATIC
+
+    dirs = [
+        Directory("p_scene", "场景父", DIR_DYNAMIC, "scene"),
+        Directory("p_char", "角色父", DIR_DYNAMIC, "character"),
+        Directory("d_content", "全片目录", DIR_DYNAMIC, "content"),
+        Directory("d_scene", "场景目录", DIR_DYNAMIC, "scene"),
+        Directory("d_scene_child", "继承场景", DIR_DYNAMIC, "", parent_id="p_scene"),
+        Directory("d_char", "角色目录", DIR_DYNAMIC, "character"),
+        Directory("d_char_child", "继承角色", DIR_DYNAMIC, "", parent_id="p_char"),
+        Directory("d_static_scene", "静态场景", DIR_STATIC, "scene"),
+        Directory("d_static_char", "静态角色", DIR_STATIC, "character"),
+        Directory("d_empty_scene", "无定义场景", DIR_DYNAMIC, "scene"),
+        Directory("d_empty_char", "无定义角色", DIR_DYNAMIC, "character"),
+    ]
+    tags = [
+        TagDef("t1", "d_content", "词1"),
+        TagDef("t2", "d_scene", "词2"),
+        TagDef("t3", "d_scene_child", "词3"),
+        TagDef("t4", "d_char", "词4"),
+        TagDef("t4c", "d_char_child", "词4c"),
+        TagDef("t5", "d_static_scene", "词5"),
+        TagDef("t6", "d_static_char", "词6"),
+    ]
+    lib = TagLibrary(dirs, tags)
+
+    all_targets = target_directories(lib, [])
+    assert [(d.dir_id, d.dir_path, d.scope) for d in all_targets] == [
+        ("d_content", "全片目录", "content"),
+        ("d_scene_child", "场景父/继承场景", "scene"),
+        ("d_scene", "场景目录", "scene"),
+        ("d_char_child", "角色父/继承角色", "character"),
+        ("d_char", "角色目录", "character"),
+    ]
+    assert [d.dir_id for d in target_directories(lib, ["d_content"])] == ["d_content"]
+    assert [d.dir_id for d in target_directories(lib, ["d_scene"])] == ["d_scene"]
+    assert [d.dir_id for d in target_directories(lib, ["p_scene"])] == ["d_scene_child"]
+    assert [d.dir_id for d in target_directories(lib, ["p_char"])] == ["d_char_child"]
+
+
+def test_mixed_and_pure_scene_split_and_content_stage_isolation(content_fixture, tmp_path):
+    from tagplatform.capabilities.embed.embedding import MockEmbedder
+    from tagplatform.services.generation.open import pipeline
+    from tagplatform.services.generation.open.film_references import (
+        FilmReferenceEntry,
+        build_reference_pool,
+    )
+    from tagplatform.services.generation.open.web_search.runner import WebSearch
+    from tagplatform.settings import Settings
+
+    film = content_fixture.model_copy(deep=True)
+    film.content.scenes = [
+        film.content.scenes[0].model_copy(update={"scene_id": f"s{i}"}) for i in (1, 2, 3)
+    ]
+    catalog = [
+        Directory("d_c", "全片主题", DIR_DYNAMIC, "content"),
+        Directory("d_s", "高能桥段", DIR_DYNAMIC, "scene"),
+    ]
+    lib = TagLibrary(catalog, [TagDef("tc", "d_c", "复仇"), TagDef("ts", "d_s", "反转")])
+    pool = build_reference_pool(
+        [FilmReferenceEntry("ref1", "参考片", film.content.summary, {"d_c": ("宿命",), "d_s": ("反转",)})],
+        MockEmbedder(),
+    )
+
+    stage1_batches = []
+    stage2_bodies = []
+
+    class MixedClient:
+        zero_network = True
+
+        def complete(self, messages, run_id):
+            system, text = messages[0]["content"], messages[-1]["content"]
+            paths = re.findall(r"^- (全片主题|高能桥段)$", text, re.M)
+            ids = re.findall(r"^- 场景：(\w+)", text, re.M)
+            if system.startswith("## 一阶段"):
+                stage1_batches.append((tuple(paths), tuple(ids)))
+                rows = []
+                for d in paths:
+                    for sid in ids:
+                        if d == "高能桥段":
+                            # 同一场内超 3 条应截断，跨场同名不合并
+                            for idx in range(4):
+                                rows.append(
+                                    dict(tag=f"反转{idx}" if idx else "同名桥段", desc="释义", dir=d, scenes=[sid], reason="依据")
+                                )
+                        else:
+                            rows.append(dict(tag="全片词", desc="释义", dir=d, scenes=[sid], reason="依据"))
+                return LLMResponse(json.dumps({"tags": rows}), {}, {}, True)
+            if system.startswith("## 二阶段"):
+                stage2_bodies.append(text)
+                rows = [dict(tag="二阶段词", desc="释义", dir=d, scenes=ids[:2], reason="跨场") for d in paths]
+                return LLMResponse(json.dumps({"tags": rows}), {}, {}, True)
+            if system.startswith("## 开放标签场景级评分"):
+                entries = re.findall(
+                    r"^- 候选编号：(\d+)\n  - 标签：(.+)\n  - 对应场景：(\S+)", text, re.M
+                )
+                reviews = [
+                    dict(
+                        id=int(bid),
+                        relevance=dict(score=5, reason=sid),
+                        semantics=dict(score=4, reason="匹配"),
+                        value_scores={
+                            k: dict(score=4, reason="有效")
+                            for k in ("presentation", "search", "recommendation")
+                        },
+                        confidence=0.9,
+                        evidence_scene_ids=[sid],
+                    )
+                    for bid, _, sid in entries
+                ]
+                return LLMResponse(json.dumps({"reviews": reviews}), {}, {}, True)
+            if system.startswith("## 开放标签评分"):
+                tags = re.findall(r"^- 标签：(.+)$", text, re.M)
+                reviews = [
+                    dict(
+                        tag=t,
+                        relevance=dict(score=5, reason="s1 s2"),
+                        semantics=dict(score=4, reason="匹配"),
+                        value_scores={
+                            k: dict(score=4, reason="有效")
+                            for k in ("presentation", "search", "recommendation")
+                        },
+                        confidence=0.9,
+                        evidence_scene_ids=["s1", "s2"],
+                    )
+                    for t in tags
+                ]
+                return LLMResponse(json.dumps({"reviews": reviews}), {}, {}, True)
+            return LLMResponse('{"groups":[]}', {}, {}, True)
+
+    cfg = Settings(
+        use_mock_llm=True,
+        open_library_enabled=False,
+        mtg_modalities="script",
+        mtg_scene_batch_size=3,
+        mtg_directory_batch_size=2,
+        open_film_references_min_similarity=0.0,
+    )
+
+    # 1) 混合目录输入：一阶段同批生成，全片级合并+聚类+二阶段+参考片，场景级保留原场景 ID 不进二阶段/聚类
+    spec_mixed = GenerationSpec(
+        "t",
+        "mixed",
+        film,
+        GenerationPolicy(dir_ids=["d_c", "d_s"], film_references_enabled=True),
+        "",
+        "run-mixed",
+        library=lib,
+        reference_pool=pool,
+    )
+    pipeline.run_open_generation(
+        spec_mixed, MixedClient(), MockEmbedder(), settings=cfg, report_dir=tmp_path
+    )
+    assert stage1_batches == [(("全片主题", "高能桥段"), ("s1", "s2", "s3"))]
+    assert len(stage2_bodies) == 1
+    assert "全片主题" in stage2_bodies[0] and "高能桥段" not in stage2_bodies[0]
+    assert "同名桥段" not in stage2_bodies[0] and "全片词" in stage2_bodies[0]
+    audit_mixed = json.loads((tmp_path / "mixed.json").read_text(encoding="utf8"))
+    scene_cands = [c for c in audit_mixed["candidates"] if c["dir_id"] == "d_s"]
+    content_s1 = [
+        c for c in audit_mixed["candidates"] if c["source"] == "stage1" and c["dir_id"] == "d_c"
+    ]
+    assert len(content_s1) == 1 and content_s1[0]["scenes"] == ["s1", "s2", "s3"]
+    # 每场最多 3 条 × 3 场 = 9 条场景候选，同名跨场不合并
+    assert len(scene_cands) == 9
+    assert [c["scenes"] for c in scene_cands if c["tag"] == "同名桥段"] == [["s1"], ["s2"], ["s3"]]
+    # 聚类仅包含全片级一阶段 3 条样本（s1/s2/s3 的全片词），不含场景级候选
+    assert audit_mixed["clustering"]["input"] == 3
+    assert audit_mixed["clustering"]["candidate_count"] == 1
+
+    # 2) 纯场景级目录输入：不触发二阶段、参考片、聚类，通用热梗目录绑定置为 no_directories
+    stage1_batches.clear()
+    stage2_bodies.clear()
+    spec_scene = GenerationSpec(
+        "t",
+        "scene_only",
+        film,
+        GenerationPolicy(dir_ids=["d_s"], film_references_enabled=True),
+        "",
+        "run-scene",
+        library=lib,
+        reference_pool=pool,
+    )
+    pipeline.run_open_generation(
+        spec_scene, MixedClient(), MockEmbedder(), settings=cfg, report_dir=tmp_path
+    )
+    assert stage1_batches == [(("高能桥段",), ("s1", "s2", "s3"))]
+    assert stage2_bodies == []
+    audit_scene = json.loads((tmp_path / "scene_only.json").read_text(encoding="utf8"))
+    assert audit_scene["skipped_reason"] is None
+    assert audit_scene["stage2"]["items"] == 0
+    assert audit_scene["stage2"]["film_references"] == []
+    assert audit_scene["clustering"] == {}
+
+    # 通用热梗仅绑定全片级目录，纯场景级输入下 generic 置为 no_directories，derived 仍保持 running
+    real_cfg = Settings(use_mock_llm=False, bocha_search_api_key="test-key")
+    web_spec = GenerationSpec(
+        "t",
+        "scene_web",
+        film,
+        GenerationPolicy(dir_ids=["d_s"], web_memes_enabled=True, web_memes_provider="bocha"),
+        "",
+        "run-web",
+        library=lib,
+    )
+    web = WebSearch(web_spec, real_cfg, object(), [])
+    assert web.audit["generic"]["status"] == "no_directories"
+    assert web.audit["derived"]["status"] == "running"
+
+
+def test_character_generation_batching_validation_and_mock(content_fixture):
+    from tagplatform.capabilities.llm.mock import MockLLMClient
+    from tagplatform.schemas.content import Character
+    from tagplatform.services.generation.open.character import run_character_generation
+    from tagplatform.services.generation.open.types import DirectoryItem
+
+    film = content_fixture.model_copy(deep=True)
+    film.asset.title = "渡口"
+    film.content.characters = [
+        Character(character_id="c_a", name="甲", description="船长"),
+        Character(character_id="c_b", name="乙", description="新船员"),
+        Character(character_id="c_c", name="丙", description="   "),  # 缺描述，出场最多也排除
+    ]
+    base = film.content.scenes[0]
+    film.content.scenes = [
+        base.model_copy(update={"scene_id": "S01", "description": "甲在S01出场", "character_ids": ["c_a", "c_c"]}),
+        base.model_copy(update={"scene_id": "S02", "description": "乙在S02出场", "character_ids": ["c_b", "c_c"]}),
+        base.model_copy(update={"scene_id": "S03", "description": "乙在S03出场", "character_ids": ["c_b", "c_c"]}),
+        base.model_copy(update={"scene_id": "S04", "description": "仅丙出场", "character_ids": ["c_c"]}),
+    ]
+    dirs = [
+        DirectoryItem("d1", "性格", "人物/性格", "稳定倾向", "character"),
+        DirectoryItem("d2", "成长", "人物/成长", "变化轨迹", "character"),
+        DirectoryItem("d3", "关系", "人物/关系", "人际互动", "character"),
+    ]
+    spec = GenerationSpec("t", "asset", film, GenerationPolicy(), "", "run-char")
+
+    # 1) 每批 1 人：甲仅有 1 个有效场景 S01 -> 发送前跳过该生成批；乙有 S02/S03 -> 正常按目录分批
+    calls_1 = []
+
+    class RecordingMock(MockLLMClient):
+        def complete(self, messages, run_id):
+            calls_1.append((run_id, messages[-1]["content"]))
+            return super().complete(messages, run_id)
+
+    audit_1 = {}
+    cands_1 = run_character_generation(
+        spec, RecordingMock(), dirs, OpenGenerationBatch(1, 2, 1), {"script"}, {}, audit_1
+    )
+    assert audit_1["eligible_characters"] == 2
+    assert audit_1["sent_character_ids"] == ["c_b"]
+    assert len(audit_1["skipped_batches"]) == 1
+    assert audit_1["skipped_batches"][0]["characters"][0]["character_id"] == "c_a"
+    assert len(calls_1) == 2
+    assert all("S01" not in body and "S04" not in body for _, body in calls_1)
+    assert len(cands_1) == 3
+    assert all(
+        c.source == "character" and c.level == "character" and c.target.scope == "character" and c.target.id == "c_b"
+        for c in cands_1
+    )
+
+    # 2) 每批 2 人、每批 2 目录：单场角色甲不被预筛掉，与乙合批发送 2 次请求，场景均为 S01/S02/S03，不含 S04
+    calls_2 = []
+
+    class CustomCharClient:
+        def complete(self, messages, run_id):
+            body = messages[-1]["content"]
+            calls_2.append((run_id, body))
+            assert "S04" not in body and "丙" not in body
+            if run_id.endswith(":1:0"):
+                rows = [
+                    # 非法角色编号（布尔、缺号、越界、姓名字符串）均拒绝
+                    dict(character=True, tag="布尔拒", desc="释义", dir="人物/性格", scenes=["S01", "S02"], reason="r"),
+                    dict(tag="缺号拒", desc="释义", dir="人物/性格", scenes=["S01", "S02"], reason="r"),
+                    dict(character=3, tag="越界拒", desc="释义", dir="人物/性格", scenes=["S01", "S02"], reason="r"),
+                    dict(character="甲", tag="姓名拒", desc="释义", dir="人物/性格", scenes=["S01", "S02"], reason="r"),
+                    # 引用不足两场（重复或批外 S04，reason 中提及 S02 不补齐）-> 丢弃，且不占同名合并与限额
+                    dict(character=1, tag="重信守诺", desc="废", dir="人物/性格", scenes=["S01", "S01", "S04"], reason="见S02与S03"),
+                    # 后续合法同名词仍可入选并仅保留本批有效场景
+                    dict(character=1, tag="重信守诺", desc="兑现承诺", dir="人物/性格", scenes=["S01", "S04", "S02"], reason="跨场"),
+                    # 同一角色同目录同名保留首条，超 5 条截断；另一角色不共享限额
+                    dict(character=1, tag="重信守诺", desc="重复", dir="人物/性格", scenes=["S01", "S03"], reason="重复"),
+                    *[
+                        dict(character=1, tag=f"特质{i}", desc="释义", dir="人物/性格", scenes=["S01", "S02"], reason="r")
+                        for i in range(5)
+                    ],
+                    dict(character=2, tag="重信守诺", desc="乙也可用", dir="人物/性格", scenes=["S02", "S03"], reason="r"),
+                ]
+            else:
+                rows = []
+            return LLMResponse(json.dumps({"tags": rows}), {"prompt_tokens": 10, "completion_tokens": 5}, {}, True)
+
+    audit_2 = {}
+    cands_2 = run_character_generation(
+        spec, CustomCharClient(), dirs, OpenGenerationBatch(1, 2, 2), {"script"}, {}, audit_2
+    )
+    assert len(calls_2) == 2
+    assert audit_2["sent_character_ids"] == ["c_a", "c_b"]
+    c_a_cands = [c for c in cands_2 if c.target.id == "c_a"]
+    c_b_cands = [c for c in cands_2 if c.target.id == "c_b"]
+    assert len(c_a_cands) == 5
+    assert c_a_cands[0].tag == "重信守诺" and c_a_cands[0].scenes == ("S01", "S02")
+    assert len(c_b_cands) == 1 and c_b_cands[0].tag == "重信守诺"
+    assert len(audit_2["merges"]) == 1
+    assert len(audit_2["truncated"]) == 1
+    assert len(audit_2["invalid_routes"]) == 5
+    assert audit_2["usage"]["calls"] == 2

@@ -173,7 +173,7 @@ def test_bocha_factory_uses_environment_and_shared_http_transport(monkeypatch):
             calls.append((url, headers, json.loads(content)))
             return SimpleNamespace(status_code=200, text='{"code":200,"data":{}}')
 
-    monkeypatch.setitem(sys.modules, "httpx", SimpleNamespace(Client=FakeClient))
+    monkeypatch.setitem(sys.modules, "httpx2", SimpleNamespace(Client=FakeClient))
     assert tool.execute({"query": "test"}).ok
     assert calls == [
         {"proxy": "http://proxy:8080", "verify": False, "timeout": 20.0},

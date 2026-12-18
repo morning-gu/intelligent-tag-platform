@@ -92,6 +92,8 @@ const CLOSED_DETAIL: GenerationRunDetail = {
             outcome: 'kept',
             applicability: 5,
             sf: 0.87,
+            target_type: 'content',
+            target_id: null,
           },
           {
             tag_id: 'tag-comedy-1',
@@ -102,6 +104,8 @@ const CLOSED_DETAIL: GenerationRunDetail = {
             outcome: 'gate',
             applicability: 2,
             sf: null,
+            target_type: 'content',
+            target_id: null,
           },
         ],
         batches: [{ dir_id: 'dir_genre', batch: 0, n: 2, parse_retried: false }],

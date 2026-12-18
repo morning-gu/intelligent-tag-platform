@@ -78,12 +78,23 @@ def _relevance(row: dict, library_ids: set[str]) -> dict[str, float]:
 
 
 def _scoring(row: dict, gt_space: set[str]) -> list[dict]:
-    """计分清单：produced 中落在 GT 空间的条目，防御性按 (-sf, tag_id) 排。
+    """计分清单：produced 代表制去重（拍板 6）后防御性按 (-sf, tag_id) 排。
 
-    空间外条目剔除（不占 P@K 的坑），由调用方另行列名。
+    同标签多实例（Phase 3：场景/角色级）取 sf 最高的实例代表进计分
+    清单——标签在计分清单恰出现一次（GT 是影片级，与现有指标口径兼容
+    ）；明细层（breakdown produced 表）保留全实例不去重。空间外条目
+    剔除（不占 P@K 的坑），由调用方另行列名。
     """
-    entries = [e for e in (row.get("produced") or [])
-               if e.get("tag_id") in gt_space]
+    best: dict[str, dict] = {}
+    for entry in (row.get("produced") or []):
+        tag_id = entry.get("tag_id")
+        if tag_id not in gt_space:
+            continue
+        kept = best.get(tag_id)
+        if kept is None or float(entry.get("sf", 0.0)) > float(
+                kept.get("sf", 0.0)):
+            best[tag_id] = entry
+    entries = list(best.values())
     entries.sort(key=lambda e: (-float(e.get("sf", 0.0)), e["tag_id"]))
     return entries
 
@@ -198,6 +209,30 @@ def _lost_at(tag_id: str, outcome_by_tag: dict[str, str | None] | None,
     return None if outcome == "kept" else outcome
 
 
+def _outcome_by_tag(trace: dict) -> dict[str, str | None]:
+    """trace 候选行 → tag_id 键控结局表（Phase 3 多实例聚合口径）。
+
+    同 tag_id 多实例（scene/character 池复合键行）时取「任一非 kept
+    结局代表该标签」：全部 kept → "kept"（标签有产出——明细层证据在
+    instances 表可查）；任一非 kept（gate/m_cap/unmountable 等）→ 取
+    该非 kept 结局（漏检定位优先暴露丢失环节）。首遇非 kept 胜出，
+    全 kept 回 "kept"。老快照行无 target 键 → 天然单行同构。
+    """
+    by_tag: dict[str, str | None] = {}
+    for c in trace.get("candidates") or []:
+        tag_id = c.get("tag_id")
+        outcome = c.get("outcome")
+        if tag_id is None:
+            continue
+        current = by_tag.get(tag_id)
+        if current == "kept" and outcome != "kept":
+            # kept 代表被非 kept 实例覆盖（丢失环节优先暴露）
+            by_tag[tag_id] = outcome
+        elif tag_id not in by_tag:
+            by_tag[tag_id] = outcome
+    return by_tag
+
+
 # ---------------------------------------------------------------- 公共入口
 
 def summarize_movies(rows: list[dict], library_ids: set[str], *,
@@ -289,8 +324,7 @@ def breakdown_movie(rows: list[dict], tt: str, library_ids: set[str],
     if not isinstance(trace, dict):
         trace = None
     outcome_by_tag = (None if trace is None else
-                      {c.get("tag_id"): c.get("outcome")
-                       for c in trace.get("candidates") or []})
+                      _outcome_by_tag(trace))
     detail = {
         "tt": row["tt"],
         "title": row.get("title"),
@@ -328,12 +362,30 @@ def breakdown_movie(rows: list[dict], tt: str, library_ids: set[str],
             "gt_score": gt_score,
             "hit_theta1": gt_score is not None and gt_score >= theta1,
             "hit_n": entry["tag_id"] in window,
+            # Phase 3 实例维度（明细层保留全实例的代表行 + 旧字段兼容）：
+            # 代表制下该行是最高 sf 实例；多实例明细见 instances
+            "target_type": entry.get("target_type", "content"),
+            "target_id": entry.get("target_id", ""),
+            "evidence": list(entry.get("evidence") or []),
         })
     out_of_space = [{"tag_id": e["tag_id"], "tag_name": e.get("tag_name"),
                      "sf": e.get("sf")}
                     for e in (row.get("produced") or [])
                     if e.get("tag_id") not in gt_space]
     out_of_space.sort(key=lambda e: (-float(e.get("sf", 0.0)), e["tag_id"]))
+    # Phase 3 明细层：同标签全实例清单（含空间内/外——明细不去重，拍
+    # 板 6 的另一面：明细保留全实例，计分才用代表制）
+    all_instances = sorted(
+        (row.get("produced") or []),
+        key=lambda e: (-float(e.get("sf", 0.0)), e.get("tag_id", "")))
+    detail["instances"] = [
+        {"tag_id": e.get("tag_id"), "tag_name": e.get("tag_name"),
+         "sf": e.get("sf"),
+         "target_type": e.get("target_type", "content"),
+         "target_id": e.get("target_id", ""),
+         "evidence": list(e.get("evidence") or []),
+         "in_gt_space": e.get("tag_id") in gt_space}
+        for e in all_instances]
     detail["out_of_space"] = out_of_space
     miss_sources = (theta2_set | window) - top_k
     misses = sorted(

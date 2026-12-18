@@ -15,14 +15,19 @@ v6 联网标签流程的泛化值行（`tag_type="val_generalized"`：tag_id 指
 import sqlalchemy as sa
 from alembic import op
 
-revision = "v4_0004"
-down_revision = "v4_0003"
+revision = "v4_0005"
+down_revision = "v4_0004"
 branch_labels = None
 depends_on = None
 
 
 def upgrade():
-    op.drop_index("ux_pre_tag_catalog", table_name="pre_asset_tag")
+    # 幂等守卫：本地库曾在合并前自占的 v4_0004 编号下删过该索引，迁移链
+    # 重排（v4_0004 归并入库的 target_name 迁移、本迁移顺延为 v4_0005）后
+    # 按序执行不能因索引已不存在而失败
+    bind = op.get_bind()
+    if "ux_pre_tag_catalog" in sa.inspect(bind).get_indexes("pre_asset_tag"):
+        op.drop_index("ux_pre_tag_catalog", table_name="pre_asset_tag")
 
 
 def downgrade():
