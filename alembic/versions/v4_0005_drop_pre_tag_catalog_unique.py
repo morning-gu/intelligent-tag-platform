@@ -22,12 +22,11 @@ depends_on = None
 
 
 def upgrade():
-    # 幂等守卫：本地库曾在合并前自占的 v4_0004 编号下删过该索引，迁移链
-    # 重排（v4_0004 归并入库的 target_name 迁移、本迁移顺延为 v4_0005）后
-    # 按序执行不能因索引已不存在而失败
-    bind = op.get_bind()
-    if "ux_pre_tag_catalog" in sa.inspect(bind).get_indexes("pre_asset_tag"):
-        op.drop_index("ux_pre_tag_catalog", table_name="pre_asset_tag")
+    # IF EXISTS 幂等（SQLite/PostgreSQL 同语法）：本地库曾在合并前自占的
+    # v4_0004 编号下删过该索引，迁移链重排（v4_0004 归并入 target_name
+    # 迁移、本迁移顺延为 v4_0005）后按序执行不能因索引已不存在而失败。
+    # 不走 inspector 判断——SQLite inspector 不上报带 WHERE 的部分索引。
+    op.execute("DROP INDEX IF EXISTS ux_pre_tag_catalog")
 
 
 def downgrade():
