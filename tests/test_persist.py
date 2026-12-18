@@ -18,7 +18,7 @@
 - 唯一索引兜底：同批重复产出只落一行（第二个被跳过）；
 - 泛化值（v6）：`tag_type="val_generalized"` 的库内命中行把实际值写进
   `candidate_name`——同一库内标签（tag_id）下允许多个实际值共存
-  （`ux_pre_tag_catalog` 已随 v4_0004 取消），去重键含实际值；
+  （`ux_pre_tag_catalog` 已随 v4_0005 取消），去重键含实际值；
 - 契约校验：catalog 缺 tag_id / 泛化值缺实际值 / generated 缺 dir_id /
   未知 origin → ValueError。
 """

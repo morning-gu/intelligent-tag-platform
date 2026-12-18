@@ -4,7 +4,7 @@
 - `AssetTag` 的 `ux_asset_tag` 唯一键真实触发 IntegrityError；同一标签不同
   tag_name（泛化值）允许共存；
 - `PreAssetTag` 部分唯一索引（ux_pre_tag_candidate）、外键与 target_type CHECK
-  真实触发 IntegrityError；同 tag_id 多行（泛化值）允许共存——v4_0004 取消
+  真实触发 IntegrityError；同 tag_id 多行（泛化值）允许共存——v4_0005 取消
   ux_pre_tag_catalog（去重由入库/审核服务应用层兜底）；
 - `TagCatalog` 枚举 CHECK 约束真实拦截非法值；
 - 0023 起两表 `asset_id` 无资产行外键（入库行不要求资产行先存在）、
@@ -56,7 +56,7 @@ def test_asset_tag_generalized_name_allowed(session):
 
 
 def test_pre_asset_tag_generalized_values_allowed(session):
-    """取消 ux_pre_tag_catalog（v4_0004）：同资产同 tag_id 多行（泛化值）共存。"""
+    """取消 ux_pre_tag_catalog（v4_0005）：同资产同 tag_id 多行（泛化值）共存。"""
     _add_library(session)
     session.flush()
     session.add_all([

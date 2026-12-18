@@ -19,7 +19,7 @@
 - 已定稿行（approved / rejected）不动——重跑不得复活人工已定或已驳回的标签；
 - 去重边界：`ux_pre_tag_candidate` 部分唯一索引（asset×target×candidate_name，
   tag_id 为空）仍在库上；`ux_pre_tag_catalog`（asset×target×tag_id）已随
-  v4_0004 取消——v6 泛化值要求同一库内标签下挂多个实际值，去重改由
+  v4_0005 取消——v6 泛化值要求同一库内标签下挂多个实际值，去重改由
   `_existing` 按（tag_id×candidate_name）应用层兜底。
 
 分层红线：本模块不 import fastapi（设计文档 §9.4）。
@@ -190,7 +190,7 @@ def persist_tags(
             # 泛化值（v6）：tag_id 指向库内泛化标签（类别），tag_name 是
             # 模型给出的实际值（如具体奖项名），落到 candidate_name——同一
             # 库内标签下允许多个实际值共存（ux_pre_tag_catalog 已随
-            # v4_0004 取消），去重键含实际值。
+            # v4_0005 取消），去重键含实际值。
             generalized = tag.tag_type == "val_generalized"
             if generalized and not tag.tag_name.strip():
                 raise ValueError("泛化标签缺少实际值")

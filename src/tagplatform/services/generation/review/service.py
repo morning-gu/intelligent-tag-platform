@@ -18,7 +18,7 @@
 - 行不存在 → ValueError("标签行不存在")（API 层 404）；
 - review_status != "pending" → ConflictError("该标签已被处理")（API 层 409）；
 - merge 到同资产同实体已挂的标签 → 应用层前置检查抛
-  ConflictError("该资产已挂此标签")（API 层 409）——v4_0004 取消
+  ConflictError("该资产已挂此标签")（API 层 409）——v4_0005 取消
   `ux_pre_tag_catalog`（泛化值：同 tag_id 多行共存）后唯一性由这里前置兜底；
 - modify 泛化值改后的实际值与同影片同挂载点同 tag_id 的**仍占位**另一行
   （pending/approved）重复 → 应用层前置检查抛 ConflictError("该资产已挂
@@ -59,7 +59,7 @@ logger = logging.getLogger(__name__)
 
 class ConflictError(Exception):
     """审核冲突：目标行已被处理（review_status 非 pending）、merge 目标已挂
-    （应用层前置检查——v4_0004 取消 ux_pre_tag_catalog 后唯一性前置到变更前）、
+    （应用层前置检查——v4_0005 取消 ux_pre_tag_catalog 后唯一性前置到变更前）、
     modify 泛化值改后的实际值与同挂载点同 tag_id 的仍占位另一行（pending/
     approved）重复，或落库撞 `ux_pre_tag_candidate`（同资产同实体已有同名
     候选）。"""
@@ -358,7 +358,7 @@ def apply_review(session: Session, row_id: int, action: str,
             return row
     except IntegrityError:
         # 撞部分唯一索引（ux_pre_tag_candidate）：modify 改名与已有候选重名。
-        # merge 的"同资产已挂"冲突已前置为应用层检查（v4_0004 取消
+        # merge 的"同资产已挂"冲突已前置为应用层检查（v4_0005 取消
         # ux_pre_tag_catalog），不再走落库兜底。
         session.rollback()
         raise ConflictError("该资产已挂此标签")

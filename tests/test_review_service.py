@@ -14,7 +14,7 @@
   → ConflictError("该资产已挂此标签")，回滚后行不变；
 - 服务内 commit：审核后 rollback，行变更仍在。
 
-merge 冲突口径（v4_0004 取消 ux_pre_tag_catalog 后）：同资产已挂标签改为
+merge 冲突口径（v4_0005 取消 ux_pre_tag_catalog 后）：同资产已挂标签改为
 应用层前置检查（变更前零副作用）；同 tag_id 但候选名非空的泛化值行不算
 "已挂"，merge 仍可进行（同一库内标签允许多个实际值）。
 
@@ -192,7 +192,7 @@ def test_merge_unknown_target_raises(session):
 
 
 def test_merge_onto_mounted_tag_conflict(session):
-    """同资产已挂该标签 → 应用层前置检查（v4_0004 取消 ux_pre_tag_catalog）
+    """同资产已挂该标签 → 应用层前置检查（v4_0005 取消 ux_pre_tag_catalog）
     → ConflictError（API 409）。"""
     _seed_row(session, origin="closed", tag_id="tag_action")  # a1 已挂 tag_action
     row = _seed_row(session)  # 库外新词
