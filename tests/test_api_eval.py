@@ -844,7 +844,8 @@ def test_run_movie_detail_endpoint(client):
     assert body["produced"][2]["gt_score"] == 0.1  # 产出但 <θ1 → 不命中
     assert set(body["produced"][0]) == {"tag_id", "tag_name", "sf",
                                         "confidence", "evidence_count",
-                                        "gt_score", "hit_theta1", "hit_n"}
+                                        "gt_score", "hit_theta1", "hit_n",
+                                        "target_type", "target_id", "evidence"}
     assert body["out_of_space"] == [
         {"tag_id": "zz", "tag_name": "噪声", "sf": 0.99}]
     # misses：θ2 门 {t1,t2,t7} ∪ 窗 − top-K {t1,t2,t9} = {t7}（双标记全真）
@@ -1154,7 +1155,9 @@ def test_movies_endpoints_carry_trace_fields(client):
         f"{_BASE}/runs/{_MOVIES_RUN}/movies/tt0000001").json()
     assert detail["trace"] == {
         "counts": _FUNNEL,
-        "candidates": [{"dir_path": None, **c} for c in _TRACE["candidates"]],
+        "candidates": [{"dir_path": None, "target_type": "content",
+                        "target_id": None, **c}
+                        for c in _TRACE["candidates"]],
         "batches": _TRACE["batches"],
         "fabricated": ["zz"],
         "max_tags": 10,
@@ -1313,6 +1316,26 @@ _OPEN_SEED_TAG = {
 }
 
 
+def _append_scene_002(client: TestClient) -> None:
+    """种子内容补第二场景：全片级标签需 ≥2 个有效场景证据
+    （open_scoring/decision.py 硬门槛），单场景种子下 mock 开放生产恒零产出。"""
+    for p in sorted((Path(client.app.state.settings.dataset_root) / "data").glob("tt*/content.json")):
+        c = json.loads(p.read_text())
+        scenes = c["content"]["scenes"]
+        if any(s.get("scene_id") == "scene_002" for s in scenes):
+            continue
+        s2 = json.loads(json.dumps(scenes[0]))
+        s2["scene_id"] = "scene_002"
+        s2["start_ms"] = 60000
+        s2["end_ms"] = 120000
+        for d in s2.get("dialogues") or []:
+            d["dialogue_id"] = f"{d.get('dialogue_id', 'd1')}b"
+            d["start_ms"] = d.get("start_ms", 0) + 60000
+            d["end_ms"] = d.get("end_ms", 0) + 60000
+        scenes.append(s2)
+        p.write_text(json.dumps(c, ensure_ascii=False), encoding="utf-8")
+
+
 def _seed_open_dataset_and_library(client: TestClient) -> Path:
     """迷你 MovieTags + 含可扩展目录的评测库 xlsx（兼顾 closed 跨形态
     合计与 open 生成）。库写 eval 根 library.xlsx（Task 10 三路径输入口径，
@@ -1421,6 +1444,16 @@ def test_open_generation_judge_review_and_replay_use_selected_materials(
     movie = json.loads(content_path.read_text(encoding="utf-8"))
     movie["asset"]["asset_id"] = "movie_tt0000001"
     movie["content"]["scenes"][0]["description"] = "所选目录的开场对话。"
+    # 全片级标签需 ≥2 个有效场景证据(open_scoring/decision.py 硬门槛)——
+    # 单场景种子下 mock 开放生产恒零产出,补 scene_002
+    scenes = movie["content"]["scenes"]
+    s2 = json.loads(json.dumps(scenes[0]))
+    s2.update(scene_id="scene_002", start_ms=60000, end_ms=120000)
+    for d in s2.get("dialogues") or []:
+        d["dialogue_id"] = f"{d['dialogue_id']}b"
+        d["start_ms"] += 60000
+        d["end_ms"] += 60000
+    scenes.append(s2)
     content_path.write_text(json.dumps(movie, ensure_ascii=False), encoding="utf-8")
     relative_frame = Path("data/tt0000001/frames/scene_001_frame_001.png")
     default_frame = default_root / relative_frame
@@ -1456,7 +1489,9 @@ def test_open_generation_judge_review_and_replay_use_selected_materials(
     meta = _await_file(client, run_id, "meta.json", base=_OPEN).json()
     assert meta["modalities"] == (modalities or ["dialogue", "script", "video"])
     assert service.settings.mtg_modalities == "script,dialogue,video"
-    for phase in (":stage1:1:0", ":judge", ":review:"):
+    # judge/review 均为两步协议:quality 步(:judge:q/:review:q)按协议是
+    # 纯文本质量评分,不携带台词与帧——材料断言锚定 relevance 步
+    for phase in (":stage1:1:0", ":judge:1", ":review:1"):
         requests = [request for key, request in sent.items() if phase in key]
         assert requests, phase
         for urls, text in requests:
@@ -1469,14 +1504,18 @@ def test_open_generation_judge_review_and_replay_use_selected_materials(
     sent.clear()
     replay = service.rereview(run_id)
     assert replay["review_failed"] == 0
-    assert [urls for urls, _ in sent.values()] == [expected_urls]
-    for _, text in sent.values():
+    # 重评同样走两步评审:quality 步无材料(urls/台词均空),relevance 步携带
+    assert [urls for urls, _ in sent.values()] == [[], expected_urls]
+    for key, (_, text) in sent.items():
+        if ":q:" in key:
+            continue
         assert ("所选目录的开场对话。" in text) is (modalities is None)
         assert "你好。" in text
 
 
 def test_open_run_applies_same_generation_policy_as_a_production_task(client):
     _seed_open_dataset_and_library(client)
+    _append_scene_002(client)
     directories = client.get(f"{_OPEN}/directories", params={"library_xlsx_path": _library_xlsx_path(client)})
     assert directories.status_code == 200, directories.text
     selected = [item["value"] for item in directories.json() if item["label"] == "开放评测目录"]
@@ -1496,7 +1535,7 @@ def test_open_run_applies_same_generation_policy_as_a_production_task(client):
     assert _await_terminal(client, run_id, base=_OPEN)["status"] == "succeeded"
     _await_busy_released(client.app.state.open_eval)
     report = client.get(f"{_OPEN}/runs/{run_id}/report").json()
-    assert report["summary"]["total_tags"] == 1
+    assert report["summary"]["total_tags"] == 2
     meta = _await_file(client, run_id, "meta.json", base=_OPEN).json()
     # policy 留痕全量 asdict（eval-retry 2026-12 spec §4.1 超集扩键）：
     # 原 4 键断言不变，新增 GenerationPolicy 缺省键（websearch v6 流程
@@ -1504,6 +1543,7 @@ def test_open_run_applies_same_generation_policy_as_a_production_task(client):
     assert meta["policy"] == {
         **policy, "min_confidence": 0.7, "allow_new_tags": True,
         "max_tags_per_dir": 0, "max_tags": 10, "search_provider": "bocha",
+        "target_scopes": None, "catalog_hits_consume_quota": True,
         "web_memes_enabled": None, "web_memes_provider": None,
         "film_references_enabled": False, "film_references_dataset_root": None,
         "websearch_flow": "v6", "websearch_keyword_source": "custom",

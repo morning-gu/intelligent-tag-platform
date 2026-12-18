@@ -58,9 +58,14 @@ def test_batches(scenes, dirs, content_fixture):
     args = (spec, Client(), targets, OpenGenerationBatch(scenes, dirs), {"script"}, {})
     audit = {}
     first = run_stage1(*args, audit)
-    assert len(audit["invalid_routes"]) == 4 // scenes // dirs
+    # 夹具双场景 + 测试再克隆 1 场景:无效路由行 = 每请求追加一条,
+    # 请求数 = ceil(场景数/每批场景) × ceil(内容目录数/每批目录)
+    expected_requests = (
+        -(-len(film.content.scenes) // scenes) * -(-2 // dirs))
+    assert len(audit["invalid_routes"]) == expected_requests
     assert len(first) == 2 and all(
-        len(c.scenes) == 2 and c.level == "content" and c.target.scope == "content" for c in first
+        len(c.scenes) == len(film.content.scenes)
+        and c.level == "content" and c.target.scope == "content" for c in first
     )
     second = run_stage2(*args, first, {})
     assert len(second) == 2 and all(c.level == "content" for c in second)
@@ -81,6 +86,8 @@ def test_bad_shape_retries_only_current_batch(content_fixture):
             calls.append(messages[-1]["content"])
             return LLMResponse(next(replies), {}, {}, True)
 
+    # 本测试按单场景校准(批次数/应答序列逐一批次钉死)——裁掉夹具第二场景
+    content_fixture.content.scenes = [content_fixture.content.scenes[0]]
     content_fixture.content.scenes[0].scene_id = "s"
     spec = GenerationSpec("t", "a", content_fixture, GenerationPolicy(), "", "r")
     spec.prompt_samples = Mock()

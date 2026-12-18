@@ -1,6 +1,6 @@
 """闭环 run 级配置（run_config）单测（2026-12，per-run 配置 Task 1）。
 
-覆盖契约（docs/superpowers/plans/2026-12-12-closed-run-config.md Task 1）：
+覆盖契约（per-run 配置 Task 1）：
 - parse_weight_triple：合法串原样（已归一）／比例归一化（"3,3,4" →
   0.3/0.3/0.4，容差 1e-9）；非三数／负数／和零／非数字／NaN-Inf 分量
   各抛 ValueError，消息含参数名与原文；

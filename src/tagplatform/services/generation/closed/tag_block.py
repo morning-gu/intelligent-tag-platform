@@ -6,8 +6,7 @@ prompt 结构同构：候选标签块作为 `## 候选标签` 节插入在渲染
 tag_id、标签名称、标签描述、标签别名（全角冒号分隔字段），便于 LLM 逐
 条阅读。
 
-scorer v5（2026-12 拆分，docs/2026-12-14-closed-scorer-refactor-design.md
-§3.3）：relevance 腿单次调用打分跨目录的全部候选——
+scorer v5（2026-12 拆分）：relevance 腿单次调用打分跨目录的全部候选——
 `render_multi_dir_candidate_block` 渲染多目录块（单个 `## 候选标签` 节，
 spec §3.3「按 scope 分组，每次调用只传当前 scope 的候选」的目录维度并
 集形态）；单目录 `render_candidate_block` 是其在 len(dirs)==1 时的特例

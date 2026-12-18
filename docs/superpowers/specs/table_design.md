@@ -1,6 +1,6 @@
 # 智能标签系统数据库表结构设计 v2（SQLite 落地 / PostgreSQL 迁移目标）
 
-> 本文为 v2 历史设计。当前表结构以 [Alembic 迁移](../alembic/versions/) 为准。`v4_0002` 新增[影片独立热梗表](open-tag-generation.md)，`v4_0003` 新增[参考片梗概向量表](open-film-reference-evaluation.md)，`v4_0004` 为 `pre_asset_tag` 和 `asset_tag` 新增可空 `target_name` 列，`v4_0005` 取消 `pre_asset_tag` 的部分唯一索引 `ux_pre_tag_catalog`（泛化值标签同 `tag_id` 多实际值共存，见 §3.5）。
+> 本文为 v2 历史设计。当前表结构以 [Alembic 迁移](../../../alembic/versions/) 为准。`v4_0002` 新增[影片独立热梗表](../../open/open-tag-generation.md)，`v4_0003` 新增参考片梗概向量表，`v4_0004` 为 `pre_asset_tag` 和 `asset_tag` 新增可空 `target_name` 列，`v4_0005` 取消 `pre_asset_tag` 的部分唯一索引 `ux_pre_tag_catalog`（泛化值标签同 `tag_id` 多实际值共存，见 §3.5）。
 
 > 共 10 张现行表（另保留 1 张历史兼容表 `tag_quality_evaluation`；`prompt_template` 已于迁移 `0018` 移除）。**概念模型与语义规则为引擎中立定稿；当前按 SQLite 实现，后续迁移 PostgreSQL。**
 > v1（线上 @ 1f28eb9）→ v2 的动机：现结构冗余、定义不清——一个资产劈两表、目录/标签混一张表、审核状态两处、结果行身兼两职、挂载粒度隐式。
@@ -598,5 +598,4 @@ open 生成时的库内对齐由 `catalog_align.py` 完成：精确重名直接�
 > **附注（2026-12-08）**：迁移链已清零为 `v4_0001` 单基线（`alembic/versions/`
 > 下唯一迁移，四表一步建全）——上文 §8（迁移策略）所载 0007+ 重建系列、
 > 0014–0024 演进链与带数据彩排口径均为**历史存档**，不再对应仓库现状；旧
-> 0024 血统库与新链不兼容（删库重建，处置口径见 `deploy/deploy.md`，切换
-> 步骤见 `deploy/gauss-switch-runbook.md`）。
+> 0024 血统库与新链不兼容（删库重建）。
