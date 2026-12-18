@@ -494,7 +494,8 @@ def test_scene_judge_batches_by_scene_order_with_ids_and_scene_materials(content
     assert verdicts["s1_a"].score_pass is True and verdicts["s1_a"].evidence_scene_ids == ("s1",)
     assert verdicts["s2_a"].score_pass is False and verdicts["s2_a"].evidence_scene_ids == ()
     assert verdicts["s3_a"].score_pass is True and verdicts["s3_a"].evidence_scene_ids == ("s3",)
-    assert audit["usage"]["calls"] == 4
+    # 第一步质量按 content/scene 分 2 批，第二步相关性 content 1 批 + scene 首轮与补评 2 批，共 5 次调用
+    assert audit["usage"]["calls"] == 5
 
 
 def test_scene_scoring_chunks_by_batch_size_limit(content_fixture):
@@ -567,9 +568,9 @@ def test_review_recovery_budgets_do_not_share_across_content_and_scene(content_f
     assert not run_sync(
         score(EmptyClient(), content_items + scene_items, material, (0.3, 0.4, 0.3), "r", trace)
     )
-    # 质量步骤预算 2*(4+1)=10，相关性步骤 content: 2*(2+1)=6, scene: 2*(2+1)=6，不共享预算
+    # 质量步骤按 scope 隔离：content 2*(2+1)=6, scene 2*(2+1)=6；相关性步骤同样各 6，共 24
     rel_batches = [r for r in trace["batches"] if r["step"] == "relevance"]
-    assert trace["budget"] == 22
+    assert trace["budget"] == 24
     assert trace["empty_batches"] == [1, 2]
     assert sum(r["batch"] == 1 for r in rel_batches) == 6
     assert sum(r["batch"] == 2 for r in rel_batches) == 6
@@ -760,9 +761,9 @@ def test_review_recovery_budgets_isolated_across_three_scopes(content_fixture):
 
     trace = {}
     assert not run_sync(score(EmptyClient(), items, material, (0.3, 0.4, 0.3), "r", trace))
-    # 质量步骤预算 2*(3+1)=8；相关性步骤每条单批各占 2*(1+1)=4，共 12
+    # 质量步骤与相关性步骤均按三 scope 隔离：每批 2*(1+1)=4，两步共 24
     rel_batches = [r for r in trace["batches"] if r["step"] == "relevance"]
-    assert trace["budget"] == 20
+    assert trace["budget"] == 24
     assert trace["empty_batches"] == [1, 2, 3]
     assert {r["scope"] for r in rel_batches} == {"content", "scene", "character"}
 
@@ -875,3 +876,64 @@ def test_two_step_judge_isolates_film_and_eliminates_low_quality_early(content_f
     assert verdicts["ok"].score_pass is True and verdicts["ok"].relevance == 5
     assert verdicts["bad_sem"].score_pass is False and verdicts["bad_sem"].relevance is None
     assert verdicts["bad_val"].score_pass is False and verdicts["bad_val"].relevance is None
+
+
+def test_quality_step_routes_prompt_and_weights_by_scope(content_fixture):
+    from tagplatform.capabilities.llm.client import LLMResponse
+    from tagplatform.capabilities.llm.scheduling import run_sync
+    from tagplatform.capabilities.prompts.open_review import (
+        OPEN_CHARACTER_QUALITY_SCORING_PROMPT,
+        OPEN_CHARACTER_SCORING_PROMPT,
+        OPEN_QUALITY_SCORING_PROMPT,
+        OPEN_SCENE_QUALITY_SCORING_PROMPT,
+        OPEN_SCENE_SCORING_PROMPT,
+    )
+    from tagplatform.services.content.rendering import FilmMaterial
+    from tagplatform.services.tags.open_scoring.recovery import score
+    from tagplatform.services.tags.value_scoring import DEFAULT_WEIGHTS_BY_SCOPE
+
+    # 场景级与角色级相关性提示词示例须使用 scene_001 格式，避免诱导模型缩写为 S01
+    assert "scene_001" in OPEN_SCENE_SCORING_PROMPT and "S01" not in OPEN_SCENE_SCORING_PROMPT
+    assert "scene_001" in OPEN_CHARACTER_SCORING_PROMPT and "S01" not in OPEN_CHARACTER_SCORING_PROMPT
+
+    film = _character_film(content_fixture)
+    material = FilmMaterial.build(film, {"script"}, None)
+    items = [
+        ScoringItem("c1", "全片词", "通用释义", "content", "题材", "定义", Target("content", "asset")),
+        ScoringItem("s1", "场景词", "通用释义", "scene", "名场面", "定义", Target("scene", "S01")),
+        ScoringItem("ch1", "角色词", "通用释义", "character", "角色性格", "定义", Target("character", "c_b")),
+    ]
+    quality_prompts_seen = []
+
+    class ScopeClient:
+        def complete(self, messages, run_id):
+            system = messages[0]["content"]
+            if system.startswith("## 开放标签纯文本质量评分"):
+                quality_prompts_seen.append(system)
+                # (pres=4, search=2, rec=1): content 加权 2.3 < 3 被淘汰，scene/character 加权 3.2 >= 3 通过
+                return LLMResponse(
+                    json.dumps({"reviews": [quality_review(1, semantics=4, values=(4, 2, 1))]}),
+                    {},
+                    {},
+                    True,
+                )
+            if system == OPEN_SCENE_SCORING_PROMPT:
+                rows = [dict(id=1, relevance=dict(score=5, reason="S01支撑"), confidence=0.9)]
+            elif system == OPEN_CHARACTER_SCORING_PROMPT:
+                rows = [dict(id=1, relevance=dict(score=5, reason="S02与S03支撑"), confidence=0.9)]
+            else:
+                rows = []
+            return LLMResponse(json.dumps({"reviews": rows}), {}, {}, True)
+
+    trace = {}
+    verdicts = run_sync(
+        score(ScopeClient(), items, material, DEFAULT_WEIGHTS_BY_SCOPE, "r", trace)
+    )
+    assert set(quality_prompts_seen) == {
+        OPEN_QUALITY_SCORING_PROMPT,
+        OPEN_SCENE_QUALITY_SCORING_PROMPT,
+        OPEN_CHARACTER_QUALITY_SCORING_PROMPT,
+    }
+    assert verdicts["c1"].score_pass is False and verdicts["c1"].value == 2.3
+    assert verdicts["s1"].score_pass is True and verdicts["s1"].value == 3.2
+    assert verdicts["ch1"].score_pass is True and verdicts["ch1"].value == 3.2

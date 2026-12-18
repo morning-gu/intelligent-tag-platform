@@ -15,7 +15,7 @@ from tagplatform.services.tags.open_scoring import (
     OPEN_SCORE_FLOORS,
     VALUE_DIRECTION_FLOOR,
 )
-from tagplatform.services.tags.value_scoring import content_weights
+from tagplatform.services.tags.value_scoring import scope_weights
 from tagplatform.settings import get_settings
 
 from .align import align_async
@@ -112,7 +112,7 @@ async def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, o
     batch = spec.policy.generation_batch or OpenGenerationBatch.from_settings(settings)
     dirs = target_directories(spec.library, spec.policy.dir_ids, spec.policy.target_scopes)
     active = settings.mtg_modality_set
-    weights = content_weights(settings)
+    weights = scope_weights(settings)
     audit.params.update(
         cluster_before_judge=True,
         concurrency=scheduler().limit,
@@ -132,7 +132,8 @@ async def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, o
         film_references_enabled=bool(spec.policy.film_references_enabled or spec.film_references),
         film_references_count=len(spec.film_references),
         judge_score_floors=dict(OPEN_SCORE_FLOORS, any_value_direction=VALUE_DIRECTION_FLOOR),
-        value_weights_content=weights,
+        value_weights_content=weights["content"],
+        value_weights=weights,
         library_enabled=settings.open_library_enabled,
         suspect_cosine=settings.open_library_suspect_cosine,
         name_overlap=settings.open_library_name_overlap,

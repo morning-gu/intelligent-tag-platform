@@ -1,9 +1,15 @@
-"""开放评分使用一组内容权重，取证层级只影响证据门槛。"""
+"""开放评分按挂载层级（content/scene/character）使用对应价值权重。"""
 
+from collections.abc import Mapping, Sequence
 import math
 
 VALUE_DIRECTIONS = ("presentation", "search", "recommendation")
 DEFAULT_WEIGHTS = (0.30, 0.40, 0.30)
+DEFAULT_WEIGHTS_BY_SCOPE: dict[str, tuple[float, float, float]] = {
+    "content": (0.30, 0.40, 0.30),
+    "scene": (0.60, 0.40, 0.00),
+    "character": (0.60, 0.40, 0.00),
+}
 
 
 def parse_direction_weights(raw_value: str, field_name: str) -> tuple[float, float, float]:
@@ -21,10 +27,29 @@ def content_weights(settings):
     return parse_direction_weights(settings.tag_value_weights_content, "tag_value_weights_content")
 
 
+def scope_weights(settings) -> dict[str, tuple[float, float, float]]:
+    return settings.tag_value_weights
+
+
+def resolve_weights(
+    weights: Mapping[str, Sequence[float]] | Sequence[float] | None,
+    scope: str = "content",
+) -> tuple[float, float, float]:
+    if weights is None:
+        return DEFAULT_WEIGHTS_BY_SCOPE.get(scope, DEFAULT_WEIGHTS)
+    if isinstance(weights, Mapping):
+        chosen = weights.get(scope) or weights.get("content")
+        if chosen is None:
+            return DEFAULT_WEIGHTS_BY_SCOPE.get(scope, DEFAULT_WEIGHTS)
+        return tuple(float(x) for x in chosen)
+    return tuple(float(x) for x in weights)
+
+
 def aggregate_value_score(scores, weights=None) -> float:
+    resolved = resolve_weights(weights)
     return round(
         sum(
-            scores[k] * w for k, w in zip(VALUE_DIRECTIONS, weights or DEFAULT_WEIGHTS, strict=True)
+            scores[k] * w for k, w in zip(VALUE_DIRECTIONS, resolved, strict=True)
         ),
         2,
     )

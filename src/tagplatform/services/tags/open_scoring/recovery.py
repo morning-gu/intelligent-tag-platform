@@ -187,25 +187,54 @@ async def score(
     trace.update(batches=records, budget=0, usage={}, salvaged=0, quality_eliminated=[])
     found = {}
 
-    # 第一步：纯文本质量评分（不传任何影片材料与关键帧），物理隔绝片源并提前淘汰不达标词。
+    # 第一步：纯文本质量评分（不传任何影片材料与关键帧），按 Target.scope 分流使用对应口径与权重。
+    quality_by_scope = (
+        (
+            "content",
+            [
+                list(group[i : i + OPEN_SCORING_BATCH_SIZE])
+                for group in ([i for i in items if i.target.scope == "content"],)
+                for i in range(0, len(group), OPEN_SCORING_BATCH_SIZE)
+            ],
+        ),
+        (
+            "scene",
+            [
+                list(group[i : i + OPEN_SCORING_BATCH_SIZE])
+                for group in ([i for i in items if i.target.scope == "scene"],)
+                for i in range(0, len(group), OPEN_SCORING_BATCH_SIZE)
+            ],
+        ),
+        (
+            "character",
+            [
+                list(group[i : i + OPEN_SCORING_BATCH_SIZE])
+                for group in ([i for i in items if i.target.scope == "character"],)
+                for i in range(0, len(group), OPEN_SCORING_BATCH_SIZE)
+            ],
+        ),
+    )
     quality_groups = [
-        list(items[i : i + OPEN_SCORING_BATCH_SIZE])
-        for i in range(0, len(items), OPEN_SCORING_BATCH_SIZE)
+        (scope, rows) for scope, groups in quality_by_scope for rows in groups
     ]
     quality_pending = [
-        Batch(i, rows, f"{run_id}:{stage}:q:{i}", scope="quality", step="quality")
-        for i, rows in enumerate(quality_groups, 1)
+        Batch(i, rows, f"{run_id}:{stage}:q:{i}", scope=scope, step="quality")
+        for i, (scope, rows) in enumerate(quality_groups, 1)
     ]
     if production:
         q_limits = {b.number: 3 * len(b.items) for b in quality_pending}
     else:
-        q_limits = (
-            {"quality": 2 * (len(items) + len(quality_groups))} if quality_groups else {}
-        )
+        q_limits = {
+            scope: 2 * (sum(len(rows) for rows in groups) + len(groups))
+            for scope, groups in quality_by_scope
+            if groups
+        }
     trace["budget"] += sum(q_limits.values())
 
     def _build_quality(batch, _record, retry):
-        request = build_open_quality_scoring_messages(batch.items, retry=retry)
+        request = build_open_quality_scoring_messages(
+            batch.items, scope=batch.scope, retry=retry
+        )
         return request, lambda raw: parse_quality_batch(raw, batch.items, weights)
 
     quality_by_id = await _execute_phase(
@@ -337,7 +366,7 @@ async def score(
     trace["unresolved"] = [i.candidate_id for i in items if i.candidate_id not in found]
     empty_quality = [
         f"q:{n}"
-        for n, rows in enumerate(quality_groups, 1)
+        for n, (_, rows) in enumerate(quality_groups, 1)
         if not any(i.candidate_id in quality_by_id for i in rows)
     ]
     empty_relevance = [
