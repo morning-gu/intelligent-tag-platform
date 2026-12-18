@@ -191,6 +191,13 @@ class FakeWebSearchProducer:
                 "keywords": [], "queries": [], "hit_count": 0,
                 "elapsed_ms": 5, "skipped_reason": "", "dir_error": "",
                 "dropped": [], "tags": [],
+                "ai_queries": [f"《{item['dir_name']}》AI 查询"],
+                "search_error": "AI Search 失败: 模拟额度不足",
+                "second_hop": {"queries": ["补查词"], "query_count": 1,
+                               "hit_count": 1,
+                               "hits": [{"title": "二跳命中", "url": "https://t.test/2",
+                                         "text": "二跳正文"}],
+                               "search_error": "", "refined": True},
             } for item in _AUDIT_DIRS]
         return list(self.canned.get(spec.asset_id,
                                     self.canned.get("*", [])))
@@ -496,6 +503,11 @@ def test_run_completes_writes_directory_rows_and_metrics(websearch_setup):
     assert award["keywords"] == [] and award["queries"] == []
     assert award["hit_count"] == 0 and award["elapsed_ms"] == 5
     assert award["note"] == "" and award["dropped"] == []
+    # 双发审计键透传（ai_queries/search_error/second_hop 原样进 raw 行）
+    assert award["ai_queries"] == ["《获奖情况/荣誉》AI 查询"]
+    assert award["search_error"] == "AI Search 失败: 模拟额度不足"
+    assert award["second_hop"]["refined"] is True
+    assert award["second_hop"]["queries"] == ["补查词"]
     (tag,) = award["tags"]
     assert tag == {"tag_id": "g1",
                    "tag_name": "第33届中国电影金鸡奖最佳故事片奖",
@@ -526,7 +538,7 @@ def test_run_completes_writes_directory_rows_and_metrics(websearch_setup):
     assert report["funnel"] == {"raw": 4, "tag_valid": 4, "kept": 4}
     assert report["dropped"] == []
     assert report["banner"] == []
-    # 单片行的目录条目带比对八键（命中取真值原名）
+    # 单片行的目录条目带比对八键（命中取真值原名）+ 双发审计键透传
     mrow1 = next(m for m in report["movies"] if m["tt"] == "tt0000001")
     award_row = next(x for x in mrow1["directories"]
                      if x["dir_name"] == "获奖情况/荣誉")
@@ -534,6 +546,9 @@ def test_run_completes_writes_directory_rows_and_metrics(websearch_setup):
     assert award_row["hits"] == ["第33届中国电影金鸡奖最佳故事片奖"]
     assert award_row["missed"] == [] and award_row["false_positives"] == []
     assert award_row["precision"] == pytest.approx(1.0)
+    assert award_row["ai_queries"] == ["《获奖情况/荣誉》AI 查询"]
+    assert award_row["search_error"] == "AI Search 失败: 模拟额度不足"
+    assert award_row["second_hop"]["hit_count"] == 1
     md = (d / "report.md").read_text(encoding="utf-8")
     assert "## 目录指标" in md
     assert "第33届中国电影金鸡奖最佳故事片奖" in md
@@ -627,6 +642,9 @@ def test_zero_output_movie_synthesizes_empty_directory_entries(websearch_setup):
         assert entry["queries"] is None and entry["hit_count"] is None
         assert entry["note"] == "资产片名为空，无法检索"
         assert entry["dir_id"] in ("dir_ws_award", "dir_ws_source")
+        # 双发审计键与 v5 正常条目一致：合成条目不带（未检索过）
+        assert "ai_queries" not in entry and "search_error" not in entry
+        assert "second_hop" not in entry
         # v6 run：条目带 null/空 的 v6 专属键（形状与正常条目一致）
         assert entry["keyword_source"] is None
         assert entry["keywords"] == [] and entry["elapsed_ms"] is None

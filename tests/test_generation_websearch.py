@@ -816,6 +816,46 @@ def test_producer_both_mode_audit_records_ai_queries(content_fixture):
     ]
 
 
+def test_producer_both_mode_include_sites_normalized_for_ai_leg(
+        content_fixture, monkeypatch):
+    """双发站点限定：AI 腿的 include 与 web 腿同口径（`|` 归一）。
+
+    博查 AI Search 与 Web Search 都只认 `|` 分隔的站点限定串；设置值
+    允许 `,` 分隔（`_split_include` 兼容），透传前必须归一，否则 AI 腿
+    会带着逗号串发请求。默认空 = AI/web 两腿都不传该键。
+    """
+    monkeypatch.delenv("TAGPLT_SEARCH_INCLUDE_SITES", raising=False)
+    _seed_library()
+    transport = _bocha_transport(
+        [_page("示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")],
+        ai_pages=[])
+    producer = WebSearchProducer(
+        search_transport=transport,
+        settings=Settings(bocha_search_api_key="bocha-key",
+                         bocha_search_mode="both", _env_file=None,
+                         search_include_sites="1905.com, doc88.com"))
+    producer.produce(_spec(content_fixture), _RecordingLLM(), MOCK_EMBEDDER)
+    ai_calls = [c for c in transport.calls if c.get("ai")]
+    web_calls = [c for c in transport.calls if not c.get("ai")]
+    assert len(ai_calls) == 2
+    assert all(c["body"]["include"] == "1905.com|doc88.com"
+               for c in ai_calls)
+    # web 腿同口径（既有行为，防回归）
+    assert all(c["body"]["include"] == "1905.com|doc88.com"
+               for c in web_calls)
+
+    # 默认空 = 两腿都不传 include 键
+    transport2 = _bocha_transport(
+        [_page("示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")],
+        ai_pages=[])
+    WebSearchProducer(
+        search_transport=transport2,
+        settings=Settings(bocha_search_api_key="bocha-key",
+                         bocha_search_mode="both", _env_file=None),
+    ).produce(_spec(content_fixture), _RecordingLLM(), MOCK_EMBEDDER)
+    assert all("include" not in c["body"] for c in transport2.calls)
+
+
 def test_producer_builds_web_evidence_cards(content_fixture):
     """证据卡 `web:{序号}`：跨目录全局递增（目录一 web:1、目录二 web:2）；
     描述带片名前缀。"""

@@ -83,6 +83,7 @@ import time
 from tagplatform.capabilities.tools.bocha_search import make_bocha_search_tool
 from tagplatform.capabilities.tools.search import (
     SearchHit,
+    _split_include,
     build_web_search_tool,
     web_search,
     _normalize_items,
@@ -399,11 +400,14 @@ class WebSearchProducer:
                 "联网搜索：目录 %s AI Search 工具构造失败，降级纯 web：%s",
                 target.dir_name, exc)
             return None, f"AI Search 构造失败: {exc}"
+        # AI Search 与 web 腿同一口径：博查只认 `|` 分隔（`_split_include`
+        # 兼容 `,` 分隔的设置值并归一），透传前统一成竖线串。
+        sites = _split_include(include)
         result = tool.execute({
             "query": ai_query,
             "mode": "ai",
             "max_results": _MAX_RESULTS_PER_QUERY,
-            **({"include": include} if include else {}),
+            **({"include": "|".join(sites)} if sites else {}),
         })
         if not result.ok:
             logger.warning(

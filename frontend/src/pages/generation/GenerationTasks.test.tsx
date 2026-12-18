@@ -994,6 +994,15 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
                 keyword_source: 'generated',
                 keywords: ['获奖记录', '历届奥斯卡'],
                 queries: ['《教父》获奖记录', '《教父》历届奥斯卡'],
+                ai_queries: ['《教父》获奖情况/荣誉 记录影片获得的奖项与荣誉名称'],
+                second_hop: {
+                  queries: ['《教父》第45届奥斯卡 获奖名单'],
+                  query_count: 1,
+                  hit_count: 1,
+                  hits: [{ title: '第45届奥斯卡获奖名单', url: 'https://example.com/list', text: '最佳影片：教父' }],
+                  search_error: '',
+                  refined: true,
+                },
                 query_count: 2,
                 search_error: '',
                 hit_count: 1,
@@ -1036,6 +1045,12 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
     expect(within(detailSection).getByText('1.2 秒')).toBeInTheDocument()
     // 关键字与检索词分开渲染（生成模式检索词带片名前缀）
     expect(within(detailSection).getByText('《教父》获奖记录')).toBeInTheDocument()
+
+    // 双发审计：AI 检索词与二跳补查摘要
+    expect(within(detailSection).getByText('《教父》获奖情况/荣誉 记录影片获得的奖项与荣誉名称')).toBeInTheDocument()
+    expect(within(detailSection).getByText(
+      '1 条词命中 1 条，已合并追问',
+    )).toBeInTheDocument()
 
     // 抽取产出按归纳语义呈现（非 v5「分类/新词」旧文案）：固定值/泛化值 +
     // 模型原始产出（tags_raw_count）与被过滤（dropped 长度）

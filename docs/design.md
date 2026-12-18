@@ -351,7 +351,9 @@ settings 级开关 `bocha_search_mode`（`TAGPLT_BOCHA_SEARCH_MODE`，缺省
 查询多打一发维基）。params 显式 `mode` 永远优先；`answer` 保持默认关闭
 （省 token 费用），需要生成答案时在 params 里显式传 `answer: true`。
 审计目录条目带 `ai_queries` 留痕（资产级 `queries` 聚合仍只记 web 检索词，
-不破坏既有口径）。
+不破坏既有口径）。AI 腿的站点限定与 web 腿同口径：`settings.search_include_sites`
+（`,`/`|` 分隔均可）透传前统一归一为 `|` 分隔串（博查 Web/AI 两条腿都只认
+竖线）。
 
 约束：run 级 `origin` 记为 `websearch`（模式键同名），与 closed / open 并列。
 该值不走"开放生成目录"白名单校验——落点由目标目录决定，不经调用方选择；
