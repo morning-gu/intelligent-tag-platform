@@ -172,6 +172,29 @@ def test_multi_name_gt_row_hits_any_alias():
     assert (entry["precision"], entry["recall"]) == (0.0, 0.0)
 
 
+def test_award_alias_folds_both_sides():
+    """别名折叠（2026-12-18 用户口径）：比对层对真值与产出两侧同折叠——
+    最佳原创配乐≡最佳配乐、最佳音效≡最佳音响、最佳电影剪辑≡最佳剪辑、
+    最佳混音≡最佳音响效果；男/女演员只在奥斯卡/金球语境折叠（欧洲节
+    保持原写法），戛纳最佳女演员≠最佳女主角。"""
+    gt = {"directories": ["获奖情况/荣誉"], "mismatched": [],
+          "tags": {"tt1": {"获奖情况/荣誉": [
+              "第48届奥斯卡金像奖最佳配乐", "第30届金球奖最佳男主角",
+              "第46届戛纳国际电影节最佳女演员奖"]}}}
+    report = assemble_websearch_report(
+        [_row("tt1", **{"获奖情况/荣誉": ([
+            "第48届奥斯卡金像奖最佳原创配乐",    # 别名折叠 → 命中
+            "第30届金球奖最佳男演员",            # 金球语境折叠 → 命中
+            "第46届戛纳国际电影节最佳女主角奖",  # 欧洲节不折叠 → 多检
+        ], [])})],
+        {"status": "succeeded", "done": 1, "total": 1}, gt=gt)
+    entry = report["movies"][0]["directories"][0]
+    assert sorted(entry["hits"]) == ["第30届金球奖最佳男主角",
+                                     "第48届奥斯卡金像奖最佳配乐"]
+    assert entry["missed"] == ["第46届戛纳国际电影节最佳女演员奖"]
+    assert entry["false_positives"] == ["第46届戛纳国际电影节最佳女主角奖"]
+
+
 def test_mismatched_gt_tags_passthrough():
     """meta["gt"]["mismatched"]（起跑时记录的不一致名称）透出为
     mismatched_gt_tags；无 gt → 空表。"""
