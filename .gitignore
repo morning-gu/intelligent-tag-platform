@@ -31,3 +31,5 @@ uv.lock
 uvicorn_*.log
 vite_out.log
 .probe*_out.txt
+
+temp/*
