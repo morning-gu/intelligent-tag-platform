@@ -70,50 +70,19 @@ _CSV_HEADER = ("metric", "value", "n")
 _AWARD_SUFFIX = re.compile(r"奖+$")
 
 
-#: 奖项别名折叠（2026-12-18 用户口径：比对层两侧同归一，真值行不必逐行
-#: 加别名）——目录描述里的命名规范同样要求模型把变体改写为规范名，但
-#: 模型单条标签级遵从性有波动（实测大白鲨/英国病人「最佳原创配乐」），
-#: 评测口径按语义等价折叠，不因措辞微差双罚
-_AWARD_ALIASES = (
-    ("最佳原创配乐", "最佳配乐"),
-    ("最佳电影配乐", "最佳配乐"),
-    ("最佳电影剪辑", "最佳剪辑"),
-    ("最佳音效", "最佳音响"),
-    ("最佳混音", "最佳音响效果"),
-)
-
-
 def _normalize_name(name: str) -> str:
     """真值/产出名称 → 归一化形态（比对键）。
 
     检索抽取的名称与真值名称存在系统性措辞微差（实测 Godfather 约
     10/13 条仅差尾缀「奖」或全半角），精确匹配会严重低估。归一化 =
-    NFKC（全半角/兼容形态统一）+ 去全部空白 + 去尾缀「奖」（0..n 次）
-    + 奖项别名折叠（`_AWARD_ALIASES`）。注意「最佳音响」与「最佳音响
-    效果」是两个不同的奥斯卡奖项（音效/混音），不做互折叠；「最佳男
-    演员/最佳女演员→男主角/女主角」只在奥斯卡/金球语境折叠（欧洲节
-    保持男演员/女演员），见 `_fold_actor_alias`。
+    NFKC（全半角/兼容形态统一）+ 去全部空白 + 去尾缀「奖」（0..n 次）。
+    措辞别名（最佳原创配乐↔最佳配乐等）**不走代码折叠**（2026-12-18
+    用户拍板：别名加在 GT 文件的多名称行里，"|"分隔命中任一算对）——
+    别名清单是评测数据的一部分，显式可编辑，不藏在比对逻辑里。
     """
     folded = unicodedata.normalize("NFKC", str(name or ""))
     folded = "".join(folded.split())  # 去全部空白（含全角空格）
-    folded = _AWARD_SUFFIX.sub("", folded)
-    for variant, canonical in _AWARD_ALIASES:
-        if variant in folded:
-            folded = folded.replace(variant, canonical)
-    return _fold_actor_alias(folded)
-
-
-def _fold_actor_alias(name: str) -> str:
-    """奥斯卡/金球语境的 男/女演员→男/女主角 折叠（欧洲电影节不折叠）。
-
-    命名规范：最佳男主角/最佳女主角（最佳男演员/最佳女演员，仅限奥斯
-    卡金像奖与金球奖；欧洲电影节保持最佳男演员/最佳女演员）。同串内含
-    机构名即可判定语境，戛纳/威尼斯/柏林的男演员写法保持原样。
-    """
-    if "奥斯卡金像奖" in name or "金球奖" in name:
-        name = (name.replace("最佳男演员", "最佳男主角")
-                    .replace("最佳女演员", "最佳女主角"))
-    return name
+    return _AWARD_SUFFIX.sub("", folded)
 
 
 def _prf(hits_prod: int, hits_gt: int, prod_n: int, gt_n: int) -> dict | None:
