@@ -80,10 +80,13 @@ import logging
 import re
 import time
 
+from tagplatform.capabilities.tools.bocha_search import make_bocha_search_tool
 from tagplatform.capabilities.tools.search import (
     SearchHit,
+    _split_include,
     build_web_search_tool,
     web_search,
+    _normalize_items,
 )
 from tagplatform.services.generation.base import (
     Evidence,
@@ -166,6 +169,20 @@ def _queries(title: str, target: WebSearchDirTarget) -> tuple[str, ...]:
     该语法，前缀原样进索引反而污染查询（证据页全是新浪/搜狐等非百度域）。
     """
     return (f"《{title}》{target.dir_name}",)
+
+
+def _ai_query(title: str, target: WebSearchDirTarget) -> str:
+    """AI Search 腿的检索提示词：《片名》+ 目录名 + 目录描述。
+
+    描述只进 AI 提示词、不进 web 检索词（`_queries` 保持 v4 口径）——
+    AI Search 是答案生成语义，描述给模型划清「找什么方向的本片资料」；
+    网页搜索引擎的相关性排序则会把长指令式查询带偏到题材域（见
+    `_queries` 的实测记录）。
+    """
+    query = f"《{title}》{target.dir_name}"
+    if target.description:
+        query = f"{query} {target.description}"
+    return query
 
 
 def _v6_queries(title: str, target: WebSearchDirTarget,
@@ -310,6 +327,8 @@ class WebSearchProducer:
     def _collect_hits(self, settings: Settings, provider: str, title: str,
                       target: WebSearchDirTarget, llm, queries: tuple[str, ...] = (),
                       *, max_hits: int = _MAX_HITS_PER_DIR,
+                      ai_query: str = "",
+                      audit_entry: dict | None = None,
                       ) -> tuple[list[SearchHit], str]:
         """跑给定检索词并归一去重，返回 (hits, 失败原因)。
 
@@ -317,6 +336,11 @@ class WebSearchProducer:
         v6 生成模式 =《片名》+关键字）；站点限定统一取
         `settings.search_include_sites`（空 = 不限定）；`max_hits` 截断
         进 prompt 的资料条数（v5 = 8，v6 引用取证放宽到 12）。
+
+        双发（bocha + mode="both"，仅首轮）：`ai_query` 非空时先跑一次
+        博查 AI Search（提示词 =《片名》+目录名+目录描述，生成式语义
+        答案页优先），命中排在 web 命中前、合并去重；AI 腿失败降级纯
+        web（错误串入返回值），二跳/百科直连不传 ai_query（纯 web）。
         """
         if getattr(llm, "zero_network", False):
             logger.info("联网搜索：零网络客户端，跳过检索（目录 %s）",
@@ -330,6 +354,10 @@ class WebSearchProducer:
         include = settings.search_include_sites
         collected: list[SearchHit] = []
         errors: list[str] = []
+        ai_hits, ai_error = self._collect_ai_hits(
+            settings, provider, target, ai_query, include, audit_entry)
+        if ai_error:
+            errors.append(ai_error)
         for query in queries:
             found, error = web_search(tool, query,
                                       max_results=_MAX_RESULTS_PER_QUERY,
@@ -337,7 +365,58 @@ class WebSearchProducer:
             collected.extend(found)
             if error:
                 errors.append(error)
+        if ai_hits is not None:
+            # 双发：AI 命中在前、web 命中在后，合并去重后截断
+            collected = _dedupe(ai_hits + collected)
         return _dedupe(collected)[:max_hits], "；".join(errors)
+
+    def _collect_ai_hits(
+        self, settings: Settings, provider: str,
+        target: WebSearchDirTarget, ai_query: str, include: str,
+        audit_entry: dict | None = None,
+    ) -> tuple[list[SearchHit] | None, str]:
+        """博查 AI Search 腿（双发时跑，其余 (None, "") = 不跑）。
+
+        直建博查工具（不经聚合——聚合会每次多打一发维基、且维基不认
+        mode 参数）以 mode="ai" 执行单条查询；命中随返回值交给
+        `_collect_hits` 排在 web 命中前合并去重，失败降级纯 web（错误
+        串随第二个返回值并入 search_error）。成功时写审计 `ai_queries`
+        （audit_entry 为 None 时跳过留痕）。
+        """
+        if not ai_query or provider != "bocha":
+            return None, ""
+        if settings.bocha_search_mode != "both":
+            return None, ""
+        try:
+            tool = make_bocha_search_tool(
+                settings.bocha_search_api_key,
+                proxy=settings.http_proxy,
+                verify_ssl=settings.http_verify_ssl,
+                timeout=settings.http_timeout,
+                default_mode="web",
+                transport=self._search_transport)
+        except ValueError as exc:
+            logger.warning(
+                "联网搜索：目录 %s AI Search 工具构造失败，降级纯 web：%s",
+                target.dir_name, exc)
+            return None, f"AI Search 构造失败: {exc}"
+        # AI Search 与 web 腿同一口径：博查只认 `|` 分隔（`_split_include`
+        # 兼容 `,` 分隔的设置值并归一），透传前统一成竖线串。
+        sites = _split_include(include)
+        result = tool.execute({
+            "query": ai_query,
+            "mode": "ai",
+            "max_results": _MAX_RESULTS_PER_QUERY,
+            **({"include": "|".join(sites)} if sites else {}),
+        })
+        if not result.ok:
+            logger.warning(
+                "联网搜索：目录 %s AI Search 失败，降级纯 web：%s",
+                target.dir_name, result.error)
+            return None, f"AI Search 失败: {result.error}"
+        if audit_entry is not None:
+            audit_entry["ai_queries"] = [ai_query]
+        return _normalize_items(result.items), ""
 
     # ------------------------------------------------------------- LLM 抽取
 
@@ -656,6 +735,7 @@ class WebSearchProducer:
             "description": target.description,
             "queries": [],
             "query_count": 0,
+            "ai_queries": [],
             "search_error": "",
             "hit_count": 0,
             "hits": [],
@@ -682,7 +762,8 @@ class WebSearchProducer:
         audit_entry["queries"] = list(queries)
         audit_entry["query_count"] = len(queries)
         hits, search_error = self._collect_hits(
-            settings, provider, title, target, llm, queries)
+            settings, provider, title, target, llm, queries,
+            ai_query=_ai_query(title, target), audit_entry=audit_entry)
         audit_entry["search_error"] = search_error
         audit_entry["hit_count"] = len(hits)
         audit_entry["hits"] = [
@@ -821,7 +902,8 @@ class WebSearchProducer:
         else:
             hits, search_error = self._collect_hits(
                 settings, provider, title, target, llm, queries,
-                max_hits=_MAX_HITS_PER_DIR_V6)
+                max_hits=_MAX_HITS_PER_DIR_V6,
+                ai_query=_ai_query(title, target), audit_entry=audit_entry)
         audit_entry["search_error"] = search_error
         audit_entry["hit_count"] = len(hits)
         audit_entry["hits"] = [

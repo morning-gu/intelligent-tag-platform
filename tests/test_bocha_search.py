@@ -192,3 +192,105 @@ def test_bocha_search_turns_transport_failure_into_tool_error():
     result = BochaSearchTool("test-key", transport=transport).execute({"query": "test"})
     assert not result.ok
     assert "TimeoutError" in result.error
+
+
+# ---------- default_mode（settings.bocha_search_mode 的工具级开关） ----------
+
+def test_default_mode_web_keeps_web_search_without_mode_param():
+    """default_mode 缺省 web：不带 mode 的请求走 Web Search，行为不变。"""
+    def transport(url, headers, body):
+        assert url == BOCHA_SEARCH_URL
+        assert json.loads(body)["summary"] is True
+        return 200, json.dumps({"code": 200, "data": {"webPages": {"value": []}}})
+
+    result = BochaSearchTool("test-key", transport=transport).execute({"query": "test"})
+    assert result.ok, result.error
+    assert result.items == []
+
+
+def test_default_mode_ai_routes_ai_search_without_mode_param():
+    """default_mode=ai：不带 mode 的请求走 AI Search（answer 仍默认 false）。"""
+    page = {"name": "百科条目", "url": "https://example.com/film", "snippet": "影片简介"}
+    payload = {"code": 200, "messages": [
+        {"type": "source", "content_type": "webpage", "content": json.dumps({"value": [page]})},
+    ]}
+
+    def transport(url, headers, body):
+        assert url == BOCHA_AI_SEARCH_URL
+        assert json.loads(body) == {
+            "query": "影片百科", "count": 10, "answer": False, "stream": False,
+        }
+        return 200, json.dumps(payload)
+
+    result = BochaSearchTool("test-key", default_mode="ai", transport=transport).execute(
+        {"query": "影片百科"},
+    )
+    assert result.ok, result.error
+    assert [item["title"] for item in result.items] == ["百科条目"]
+    assert result.raw == payload
+
+
+def test_explicit_mode_param_overrides_default_mode():
+    """params 显式 mode 压过 default_mode：ai 默认下仍可显式走 web。"""
+    def transport(url, headers, body):
+        assert url == BOCHA_SEARCH_URL
+        return 200, json.dumps({"code": 200, "data": {"webPages": {"value": []}}})
+
+    result = BochaSearchTool("test-key", default_mode="ai", transport=transport).execute(
+        {"query": "test", "mode": "web"},
+    )
+    assert result.ok, result.error
+
+
+def test_invalid_default_mode_raises_on_construction():
+    """非法 default_mode 在构造时抛 ValueError（配置错误在接线处暴露）。"""
+    with pytest.raises(ValueError) as excinfo:
+        BochaSearchTool("test-key", default_mode="chat")
+    assert "default_mode" in str(excinfo.value)
+
+
+def test_build_bocha_search_tool_reads_mode_from_settings(monkeypatch):
+    """工厂从 settings.bocha_search_mode 取默认模式；显式 mode 仍可覆盖。"""
+    monkeypatch.setenv("TAGPLT_BOCHA_SEARCH_API_KEY", "test-key")
+    monkeypatch.setenv("TAGPLT_BOCHA_SEARCH_MODE", "ai")
+    settings = Settings()
+    calls = []
+
+    class FakeClient:
+        def __init__(self, **options):
+            calls.append(options)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def post(self, url, *, headers, content):
+            calls.append((url, json.loads(content)))
+            if "ai-search" in url:
+                text = '{"code":200,"messages":[]}'
+            else:
+                text = '{"code":200,"data":{}}'
+            return SimpleNamespace(status_code=200, text=text)
+
+    monkeypatch.setitem(sys.modules, "httpx2", SimpleNamespace(Client=FakeClient))
+    tool = build_bocha_search_tool(settings)
+    assert tool.default_mode == "ai"
+    assert tool.execute({"query": "test"}).ok
+    assert calls[-1] == (
+        BOCHA_AI_SEARCH_URL,
+        {"query": "test", "count": 10, "answer": False, "stream": False},
+    )
+    # 显式 mode 优先于 settings 默认
+    assert tool.execute({"query": "test", "mode": "web"}).ok
+    assert calls[-1][0] == BOCHA_SEARCH_URL
+
+
+def test_build_bocha_search_tool_translates_both_to_web(monkeypatch):
+    """settings.bocha_search_mode="both"（双发缺省）：工具实例按 web 构造——
+    AI 腿由 websearch producer 直建工具单独发起，热梗链路不受影响。"""
+    monkeypatch.setenv("TAGPLT_BOCHA_SEARCH_API_KEY", "test-key")
+    monkeypatch.setenv("TAGPLT_BOCHA_SEARCH_MODE", "both")
+    tool = build_bocha_search_tool(Settings())
+    assert tool.default_mode == "web"

@@ -336,6 +336,25 @@ flowchart TB
 「逐项枚举核对」提示重问一次 LLM，治摘要页省略细分获奖项型漏检，二跳失败
 降级沿用首轮。评测表单仍保留搜索引擎选择（`bocha` / `baidu` / `wikipedia`）。
 
+博查供应商另支持 AI Search 模式（非流式，检索结果附带生成答案与模态卡）：
+settings 级开关 `bocha_search_mode`（`TAGPLT_BOCHA_SEARCH_MODE`，缺省
+`both`）——`web` = Web Search，`ai` = 非流式 AI Search（经统一入口与
+`build_bocha_search_tool` 透传为工具默认模式，只影响不带 `mode` 参数的
+调用），`both` = **双发**（缺省）：打标链路每个目录先跑一次博查 AI Search
+（提示词 =《片名》+ 目录名 + 目录描述——AI Search 是答案生成语义，描述
+给模型划清检索方向；web 检索词保持 v4 口径《片名》+ 目录名不带描述），
+再跑既有 Web Search，AI 命中排在 web 命中前、合并去重（`_dedupe` 后截断
+到 `max_hits`）；AI 腿失败降级纯 web（错误串并入该目录 `search_error`），
+二跳检索与百科直连不跑 AI 腿（纯 web）。工具实例级只认 `web`/`ai`，
+`both` 在聚合入口与 `build_bocha_search_tool` 翻译成 `web`（热梗链路
+不受影响），AI 腿由 producer 直建博查工具单独发起（不经聚合，省去每条
+查询多打一发维基）。params 显式 `mode` 永远优先；`answer` 保持默认关闭
+（省 token 费用），需要生成答案时在 params 里显式传 `answer: true`。
+审计目录条目带 `ai_queries` 留痕（资产级 `queries` 聚合仍只记 web 检索词，
+不破坏既有口径）。AI 腿的站点限定与 web 腿同口径：`settings.search_include_sites`
+（`,`/`|` 分隔均可）透传前统一归一为 `|` 分隔串（博查 Web/AI 两条腿都只认
+竖线）。
+
 约束：run 级 `origin` 记为 `websearch`（模式键同名），与 closed / open 并列。
 该值不走"开放生成目录"白名单校验——落点由目标目录决定，不经调用方选择；
 v6 的行级产出类型只有 `catalog`，v5 保留 `catalog` / `generated` 两种。

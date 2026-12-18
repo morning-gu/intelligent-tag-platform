@@ -104,6 +104,10 @@ def build_web_search_tool(
             proxy=settings.http_proxy,
             verify_ssl=settings.http_verify_ssl,
             timeout=settings.http_timeout,
+            # "both" 是打标链路双发策略：聚合主腿按 web 跑，AI 腿由
+            # producer 每目录直建工具单独发起（见 websearch producer）
+            default_mode=("web" if settings.bocha_search_mode == "both"
+                          else settings.bocha_search_mode),
             transport=transport,
         )
     wikipedia = make_mediawiki_search_tool(

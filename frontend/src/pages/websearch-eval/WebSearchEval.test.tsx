@@ -179,6 +179,16 @@ const REPORT: WebSearchEvalReport = {
           keyword_source: 'custom',
           keywords: ['教父 获奖'],
           queries: ['教父 奥斯卡'],
+          ai_queries: ['《教父》获奖情况 该片获得的奖项与荣誉'],
+          search_error: null,
+          second_hop: {
+            queries: ['第45届奥斯卡 获奖名单'],
+            query_count: 1,
+            hit_count: 1,
+            hits: [{ title: '第45届奥斯卡获奖名单', url: 'https://example.com/list', text: '最佳影片：教父' }],
+            search_error: null,
+            refined: true,
+          },
           hit_count: 5,
           elapsed_ms: 12000,
           note: '',
@@ -225,6 +235,8 @@ const REPORT: WebSearchEvalReport = {
           keyword_source: 'custom',
           keywords: ['教父 改编'],
           queries: ['教父 小说'],
+          ai_queries: ['《教父》素材来源 该片的原始素材与改编来源'],
+          search_error: 'AI Search 失败: 额度不足',
           hit_count: 3,
           elapsed_ms: 8000,
           note: '',
@@ -1001,6 +1013,11 @@ describe('WebSearchEval 联网搜索评测页（四级）', () => {
     expect(within(drawer).getByText('第30届金球奖剧情类最佳影片')).toBeInTheDocument()
     expect(within(drawer).getByText(/提到金球奖剧情类提名。/)).toBeInTheDocument()
 
+    // 双发审计：AI 检索词 + 二跳补查摘要（检索异常为 null 不渲染）
+    expect(within(drawer).getByText('《教父》获奖情况 该片获得的奖项与荣誉')).toBeInTheDocument()
+    expect(within(drawer).getByText(/二跳补查：1 条词命中 1 条，已合并追问/)).toBeInTheDocument()
+    expect(within(drawer).queryByText(/检索异常/)).not.toBeInTheDocument()
+
     // 关闭抽屉
     fireEvent.click(document.querySelector('.ant-drawer-close')!)
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
@@ -1031,6 +1048,11 @@ describe('WebSearchEval 联网搜索评测页（四级）', () => {
     expect(within(drawer).queryByText('多检')).not.toBeInTheDocument()
     // 获奖情况组不出现
     expect(within(drawer).queryByText('第45届奥斯卡金像奖最佳影片奖')).not.toBeInTheDocument()
+    // 双发审计：AI 检索词 + 检索异常（warning 文案）
+    expect(within(drawer).getByText('《教父》素材来源 该片的原始素材与改编来源')).toBeInTheDocument()
+    expect(within(drawer).getByText(/检索异常：AI Search 失败: 额度不足/)).toBeInTheDocument()
+    // 二跳只出现在获奖情况条目（本目录无 second_hop 不渲染）
+    expect(within(drawer).queryByText(/二跳补查/)).not.toBeInTheDocument()
   })
 
   // ---------- 多进行中 run（保留意图：并发多卡 / 轮询 / 取消） ----------
