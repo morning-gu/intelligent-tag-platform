@@ -26,12 +26,16 @@ class BochaSearchTool:
         proxy: str = "",
         verify_ssl: bool = True,
         timeout: float = 15.0,
+        default_mode: str = "web",
         transport: HttpTransport | None = None,
     ):
+        if default_mode not in ("web", "ai"):
+            raise ValueError('default_mode 必须是 "web" 或 "ai"')
         self.api_key = api_key.strip()
         self.proxy = proxy
         self.verify_ssl = verify_ssl
         self.timeout = timeout
+        self.default_mode = default_mode
         self._transport = transport
 
     def execute(self, params: dict) -> ToolResult:
@@ -41,9 +45,14 @@ class BochaSearchTool:
         可用于两种模式。mode 默认 web，支持 summary（默认开启）及 exclude。
         mode="ai" 时支持 answer（默认关闭），并始终使用非流式响应。
         items 为网页结果，raw 保留图片、模态卡和生成答案等原始响应。
+
+        模式解析优先级：params 显式 mode > default_mode（构造时设定，
+        settings.bocha_search_mode 透传）> "web"。params 不带 mode 时
+        default_mode 决定走 Web 还是 AI Search——但 params 里显式的
+        mode 永远压过默认。
         """
         try:
-            url, body = _build_request(params)
+            url, body = _build_request(params, self.default_mode)
         except ValueError as exc:
             return ToolResult(tool=self.name, ok=False, error=str(exc))
         if not self.api_key:
@@ -84,14 +93,14 @@ class BochaSearchTool:
         return ToolResult(tool=self.name, ok=True, items=items, raw=data)
 
 
-def _build_request(params: dict) -> tuple[str, dict]:
+def _build_request(params: dict, default_mode: str = "web") -> tuple[str, dict]:
     query = params.get("query")
     if not isinstance(query, str) or not query.strip():
         raise ValueError("query 必须是非空字符串")
     count = params.get("max_results", 10)
     if type(count) is not int or not 1 <= count <= 50:
         raise ValueError("max_results 必须是 1–50 的整数")
-    mode = params.get("mode", "web")
+    mode = params.get("mode", default_mode)
     if mode not in ("web", "ai"):
         raise ValueError('mode 必须是 "web" 或 "ai"')
 
@@ -186,10 +195,12 @@ def make_bocha_search_tool(
     proxy: str = "",
     verify_ssl: bool = True,
     timeout: float = 15.0,
+    default_mode: str = "web",
     transport: HttpTransport | None = None,
 ) -> BochaSearchTool:
     return BochaSearchTool(
-        api_key, proxy=proxy, verify_ssl=verify_ssl, timeout=timeout, transport=transport,
+        api_key, proxy=proxy, verify_ssl=verify_ssl, timeout=timeout,
+        default_mode=default_mode, transport=transport,
     )
 
 
@@ -199,4 +210,5 @@ def build_bocha_search_tool(settings: Settings) -> BochaSearchTool:
         proxy=settings.http_proxy,
         verify_ssl=settings.http_verify_ssl,
         timeout=settings.http_timeout,
+        default_mode=settings.bocha_search_mode,
     )

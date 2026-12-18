@@ -343,6 +343,11 @@ class Settings(BaseSettings):
     baidu_search_api_key: str = Field(default="", repr=False)
     # 博查开放平台 API Key（Web Search 和 AI Search 共用）。
     bocha_search_api_key: str = Field(default="", repr=False)
+    # 博查搜索默认模式（工具级开关）："web" = Web Search（缺省），
+    # "ai" = 非流式 AI Search（检索结果附带生成答案，见 raw）。
+    # 只影响构造工具时不带 mode 参数的调用；params 显式 mode 永远优先，
+    # 热梗搜索链路显式钉死 mode="web" 不受影响。
+    bocha_search_mode: str = "web"
     # 联网搜索站点限定（include）：多域以 | 或 , 分隔（如 1905.com|baike.baidu.com）。
     # 博查透传 include 字符串；百度 provider 按同一分隔符拆成 sites 列表。
     # 注意供应商索引差异：博查索引无 baidu.com 系页面，限定百度域会零命中。

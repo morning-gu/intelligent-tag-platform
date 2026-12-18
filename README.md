@@ -135,6 +135,7 @@ unit、nginx 站点配置与 `requirements.lock` 均在 `deploy/` 下）。
 | `TAGPLT_OPEN_EVAL_REVIEW_MODEL`        | `Qwen3.8-27B`         | 开放评测独立评审模型名；留空时回落 `TAGPLT_LLM_MODEL`                                                                             |
 | `TAGPLT_BAIDU_SEARCH_API_KEY`          | 空                      | 百度千帆联网搜索 API Key（`bce-v3/AK/SK`，作 Bearer token）；空 = 该供应商不可用                                                  |
 | `TAGPLT_BOCHA_SEARCH_API_KEY`          | 空                      | 博查开放平台 API Key（Web Search 与 AI Search 共用）；空 = 该供应商不可用                                                           |
+| `TAGPLT_BOCHA_SEARCH_MODE`             | `web`                  | 博查搜索默认模式（工具级开关）：`web` = Web Search，`ai` = 非流式 AI Search（走统一入口与 `build_bocha_search_tool` 的调用）；只影响不带 `mode` 参数的请求，params 显式 `mode` 永远优先，热梗搜索链路显式钉死 `mode="web"` 不受影响 |
 | `TAGPLT_SEARCH_INCLUDE_SITES`          | 空                      | 联网搜索站点限定（多域 `\|` 或 `,` 分隔，如 `1905.com\|baike.sogou.com`）：博查透传 `include` 字符串、百度拆 `sites` 列表；博查索引无 baidu.com 系页面，限定百度域零命中；空 = 不限定 |
 | `TAGPLT_HTTP_PROXY`                    | 空                      | 联网搜索与工具调用统一 HTTP 代理；空 = 直连                                                                                         |
 | `TAGPLT_HTTP_VERIFY_SSL`               | `true`                | HTTP SSL 证书校验；企业内网代理拦截 TLS 时设 `false`，外网保持 `true`                                                           |
@@ -199,6 +200,8 @@ result = tool.execute({"query": "电影《流浪地球》访谈", "max_results":
 
 默认返回带摘要的网页。传入 `"mode": "ai"` 可使用非流式 AI Search，传入
 `"answer": True` 可请求生成答案。网页见返回值的 `items`，生成答案和模态卡见 `raw`。
+也可以不传 `mode`、用 `TAGPLT_BOCHA_SEARCH_MODE=ai` 把默认模式切成 AI Search
+（settings.bocha_search_mode 透传，params 显式 `mode` 永远优先）。
 [博查 Web Search](https://docs.bocha.cn/api/web-search) · [博查 AI Search](https://docs.bocha.cn/api/ai-search)
 · [百度千帆 AI 搜索](https://cloud.baidu.com/doc/qianfan-api/s/Fm7tunn8c)
 

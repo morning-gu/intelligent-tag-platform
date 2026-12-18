@@ -104,6 +104,7 @@ def build_web_search_tool(
             proxy=settings.http_proxy,
             verify_ssl=settings.http_verify_ssl,
             timeout=settings.http_timeout,
+            default_mode=settings.bocha_search_mode,
             transport=transport,
         )
     wikipedia = make_mediawiki_search_tool(

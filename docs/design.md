@@ -336,6 +336,13 @@ flowchart TB
 「逐项枚举核对」提示重问一次 LLM，治摘要页省略细分获奖项型漏检，二跳失败
 降级沿用首轮。评测表单仍保留搜索引擎选择（`bocha` / `baidu` / `wikipedia`）。
 
+博查供应商另支持 AI Search 模式（非流式，检索结果附带生成答案与模态卡）：
+settings 级开关 `bocha_search_mode`（`TAGPLT_BOCHA_SEARCH_MODE`，缺省
+`web`）经统一入口与 `build_bocha_search_tool` 透传为工具默认模式，只影响
+不带 `mode` 参数的调用——params 显式 `mode` 永远优先，热梗搜索链路显式
+钉死 `mode="web"` 不受影响；`answer` 保持默认关闭（省 token 费用），需要
+生成答案时在 params 里显式传 `answer: true`。
+
 约束：run 级 `origin` 记为 `websearch`（模式键同名），与 closed / open 并列。
 该值不走"开放生成目录"白名单校验——落点由目标目录决定，不经调用方选择；
 v6 的行级产出类型只有 `catalog`，v5 保留 `catalog` / `generated` 两种。
