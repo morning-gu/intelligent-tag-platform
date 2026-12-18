@@ -42,6 +42,9 @@ from tagplatform.services.generation.websearch.parse import (
     CAUSE_FORMAT,
     CAUSE_NAME,
     CAUSE_TAG_ID,
+    DroppedTag,
+    SummaryTag,
+    WebSearchSummaryOutput,
     extract_citations,
     parse_websearch_keywords,
     parse_websearch_summary,
@@ -56,6 +59,7 @@ from tagplatform.services.generation.websearch.prompts import (
 )
 from tagplatform.services.generation.websearch.producer import (
     WebSearchProducer,
+    _merge_summary_outputs,
     flow_prompt_version,
 )
 from tagplatform.services.tags.library import TagDef, try_load_library
@@ -384,6 +388,67 @@ def test_v6_custom_second_hop_refines_with_new_evidence(content_fixture):
     assert [e.url for e in globe.evidence] == ["https://e.test/list"]
     # 二跳检索词形如《片名》+实际值+获奖名单
     assert hop["queries"] == ["《示例电影》第58届模拟金马奖最佳影片 获奖名单"]
+
+
+def test_v6_custom_second_hop_merges_first_round_survivors(content_fixture):
+    """二跳合并语义（union）：refine 漏掉首轮已产出项时不回退，新项照常
+    并入——替换语义曾实测丢 9 条已命中项（844c 对照）。"""
+    _seed_library_v6()
+
+    def routing_transport(url, headers, body):
+        query = json.loads(body)["query"]
+        if "获奖名单" in query:
+            return 200, json.dumps({"code": 200, "data": {"webPages": {
+                "value": [_page("示例电影", "第58届完整获奖名单：最佳导演。",
+                                url="https://e.test/list")]}}})
+        return 200, json.dumps({"code": 200, "data": {"webPages": {
+            "value": [_page("示例电影", "《示例电影》获第58届模拟金马奖最佳影片。",
+                            url="https://e.test/main")]}}})
+
+    audit = {}
+    llm = _SecondHopLLM({"获奖情况/荣誉": (
+        json.dumps({"tags": [{"tag_id": "tag_horse",
+                              "tag_name": "第58届模拟金马奖最佳影片",
+                              "reason": "首轮依据[1]"}]}),
+        # refine 只产出金球奖（漏掉首轮的金马奖），合并后两者都在
+        json.dumps({"tags": [{"tag_id": "tag_globe",
+                              "tag_name": "第58届模拟金球奖最佳导演",
+                              "reason": "名单页依据[2]"}]}))})
+    out = _produce_v6(content_fixture,
+                      lambda u, h, b: routing_transport(u, h, b), llm, audit=audit)
+    hop = audit["directories"][0]["second_hop"]
+    assert hop["refined"] is True
+    assert (hop["first_kept"], hop["refined_kept"], hop["union_kept"]) == (1, 1, 2)
+    names = {t.tag_id: [e.url for e in t.evidence] for t in out
+             if t.tag_id in ("tag_horse", "tag_globe")}
+    assert names == {"tag_horse": ["https://e.test/main"],
+                     "tag_globe": ["https://e.test/list"]}
+
+
+def test_merge_summary_outputs_union_dedup():
+    """合并去重键与 parse 同款：固定值按 tag_id、泛化值按空白归一名
+    （casefold）；dropped 取并集。"""
+    fixed = TagDef(tag_id="s1", dir_id="dir_source", tag_name="小说改编",
+                   tag_type="val_fixed", description="")
+    g1 = TagDef(tag_id="g1", dir_id="dir_award", tag_name="金鸡奖",
+                tag_type="val_generalized", description="")
+    g2 = TagDef(tag_id="g2", dir_id="dir_award", tag_name="金球奖",
+                tag_type="val_generalized", description="")
+    first = WebSearchSummaryOutput(
+        kept=(SummaryTag(tag=fixed, name="小说改编", reason="a[1]", refs=(1,)),
+              SummaryTag(tag=g1, name="第33届金鸡奖最佳影片", reason="a[1]", refs=(1,))),
+        dropped=(DroppedTag(tag_id="g2", tag_name="占位", cause=CAUSE_CITATION),))
+    refined = WebSearchSummaryOutput(
+        kept=(SummaryTag(tag=fixed, name="小说改编", reason="b[2]", refs=(2,)),
+              SummaryTag(tag=g1, name=" 第33届金鸡奖最佳影片 ", reason="b[2]", refs=(2,)),
+              SummaryTag(tag=g2, name="第58届金球奖最佳导演", reason="b[2]", refs=(2,))),
+        dropped=(DroppedTag(tag_id="g1", tag_name="金鸡奖", cause=CAUSE_NAME),))
+    merged = _merge_summary_outputs(first, refined)
+    assert [(t.tag.tag_id, t.name) for t in merged.kept] == [
+        ("s1", "小说改编"),
+        ("g1", "第33届金鸡奖最佳影片"),
+        ("g2", "第58届金球奖最佳导演")]
+    assert len(merged.dropped) == 2
 
 
 def test_v6_custom_second_hop_skips_without_new_evidence(content_fixture):

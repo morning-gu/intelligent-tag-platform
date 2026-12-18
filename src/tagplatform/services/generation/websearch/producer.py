@@ -46,10 +46,11 @@
    v5 的「目录内资料序号」全局递增口径，跨标签不重号；
 5. **二跳检索**（v6·定制，2026-12-18 补齐）：归纳产出含届次/年份数字的
    实际值 → 按「《片名》+实际值+获奖名单」再检索一轮枚举页，合并证据
-   带「逐项枚举核对」提示重问一次归纳（`_refine_summary_second_hop`，
-   与 v5 二跳同构同降级口径）。生成模式查询已奖项定向、百科直连命中
-   不跳。治的是定制单条首跳查询下「摘要页省略细分获奖项」型漏检
-   （12-18 对照实测：v5 二跳贡献获奖净增 12 条命中）。
+   带「逐项枚举核对」提示重问一次归纳，产出与首轮**合并去重**（union
+   只增不减，`_refine_summary_second_hop`，与 v5 二跳同构同降级口径）。
+   生成模式查询已奖项定向、百科直连命中不跳。治的是定制单条首跳查询
+   下「摘要页省略细分获奖项」型漏检（12-18 对照实测：v5 二跳贡献获奖
+   净增 12 条命中）。
 
 资产级审计 `prompt_version` 取 `flow_prompt_version(policy)`，并新增
 `flow` 字段留痕流程版本。
@@ -96,6 +97,7 @@ from tagplatform.services.generation.websearch import baike_direct
 from tagplatform.services.generation.websearch.parse import (
     WebSearchDirOutput,
     WebSearchSummaryOutput,
+    normalize_name,
     parse_websearch_keywords,
     parse_websearch_output,
     parse_websearch_summary,
@@ -204,6 +206,39 @@ def _second_hop_queries(title: str, names: tuple[str, ...]) -> tuple[str, ...]:
 
 #: 届次/年份数字模式：第33届 / 2020年 / 第58届 等含数字的届次或年份表达
 _EDITION_YEAR_RE = re.compile(r"(第[0-9〇一二三四五六七八九十百千]+届|[12][0-9]{3}年)")
+
+
+def _merge_summary_outputs(
+        first: WebSearchSummaryOutput,
+        refined: WebSearchSummaryOutput) -> WebSearchSummaryOutput:
+    """二跳产出与首轮合并（union 语义，只增不减）。
+
+    去重键与 `parse_websearch_summary` 同款：固定值按 tag_id 一条、泛化值
+    按空白归一名（casefold）一条；先到先得——首轮条目保留，refined 只补
+    新条目。二跳重问是整体重采样，可能比首轮更差，替换语义（v5 同款）
+    在 2026-12-18 844c 对照里实测丢 9 条已命中项，合并保证首轮命中不回退。
+    `dropped` 取两侧并集（审计口径）。两侧 refs 各自对本轮资料编号有效，
+    首轮资料在合并资料池中位置不变（`_dedupe` 保序），无需重映射。
+    """
+    kept = list(first.kept)
+    seen_fixed = {t.tag.tag_id for t in kept
+                  if t.tag.tag_type == "val_fixed"}
+    seen_values = {normalize_name(t.name).casefold() for t in kept
+                   if t.tag.tag_type == "val_generalized"}
+    for item in refined.kept:
+        if item.tag.tag_type == "val_fixed":
+            if item.tag.tag_id in seen_fixed:
+                continue
+            seen_fixed.add(item.tag.tag_id)
+        else:
+            key = normalize_name(item.name).casefold()
+            if key in seen_values:
+                continue
+            seen_values.add(key)
+        kept.append(item)
+    return WebSearchSummaryOutput(
+        kept=tuple(kept),
+        dropped=tuple(first.dropped) + tuple(refined.dropped))
 
 
 def _dedupe(hits: list[SearchHit]) -> list[SearchHit]:
@@ -736,7 +771,8 @@ class WebSearchProducer:
         - 零网络客户端在关键字之前就跳过（不调模型，原因文案同 v5）；
         - 定制模式归纳后带二跳检索（`_refine_summary_second_hop`，2026-12-18
           补齐 v5 已有的召回层）：产出含届次实际值时按奖项名补搜一轮枚举
-          页、合并证据重问归纳；生成模式与百科直连命中不二跳；
+          页、合并证据重问归纳，产出与首轮合并去重（union，只增不减）；
+          生成模式与百科直连命中不二跳；
         - 产出标签的证据只取它引用的资料；目录审计 `catalog_count` 记
           固定值标签数、`new_tag_count` 记泛化值标签数。
 
@@ -848,11 +884,13 @@ class WebSearchProducer:
     ) -> tuple[WebSearchSummaryOutput, list[SearchHit], str]:
         """v6·定制的二跳检索（2026-12-18）：首轮归纳产出含届次/年份的
         实际值 → 按「《片名》+实际值+获奖名单」再检索一轮，合并证据后带
-        「逐项枚举核对」提示重问一次归纳，产出替换首轮。机制与 v5
+        「逐项枚举核对」提示重问一次归纳，产出与首轮**合并**（union，
+        只增不减——`_merge_summary_outputs`）。机制与 v5
         `_refine_with_second_hop` 同构——治定制首跳单条目录名查询的
         「摘要页省略细分获奖项」型漏检（2026-12-18 对照实测：同一条首跳
         查询下 v5 的二跳贡献获奖净增 12 条命中，v6·定制缺这层是它召回
-        低于 v5 的主因）。
+        低于 v5 的主因）。首版沿用 v5 的替换语义，844c 对照丢 9 条已命中
+        项后改为合并。
 
         只在定制模式启用（生成模式的查询本身已按奖项定向，二跳边际收益
         低）；百科直连命中时不跳（直连页即本片完整获奖页）。触发条件/
@@ -904,7 +942,13 @@ class WebSearchProducer:
                 target.dir_name, exc)
             return output, hits, audit_entry.get("search_error", "")
         audit_entry["second_hop"]["refined"] = True
-        return refined, merged, audit_entry.get("search_error", "")
+        merged_output = _merge_summary_outputs(output, refined)
+        audit_entry["second_hop"].update({
+            "first_kept": len(output.kept),
+            "refined_kept": len(refined.kept),
+            "union_kept": len(merged_output.kept),
+        })
+        return merged_output, merged, audit_entry.get("search_error", "")
 
     def _summary_tags(
         self, spec: GenerationSpec, target: WebSearchDirTarget,
