@@ -244,10 +244,10 @@ class Settings(BaseSettings):
     open_film_references_min_similarity: float = Field(default=0.5, ge=-1.0, le=1.0)
     open_film_references_min_relevance: float = Field(default=0.8, ge=0.0, le=1.0)
     # 标签价值三方向权重（逗号分隔，顺序固定：内容呈现, 内容搜索, 内容推荐；
-    # 开放生产和评审只读取 content，场景级和全片级共用）
+    # 开放生产和评审按标签挂载层级 content/scene/character 分别读取）
     tag_value_weights_content: str = "0.30,0.40,0.30"
-    tag_value_weights_scene: str = "0.50,0.40,0.10"
-    tag_value_weights_character: str = "0.55,0.30,0.15"
+    tag_value_weights_scene: str = "0.60,0.40,0.00"
+    tag_value_weights_character: str = "0.60,0.40,0.00"
     # 平台开放生成按批采集提示词样本；空字符串可关闭。
     mtg_prompt_sample_dir: str = "docs/open-tag-prompts"
 

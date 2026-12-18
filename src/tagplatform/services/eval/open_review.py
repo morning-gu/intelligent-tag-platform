@@ -10,7 +10,11 @@ from tagplatform.services.tags.open_scoring import (
     Target,
 )
 from tagplatform.services.tags.open_scoring.recovery import score
-from tagplatform.services.tags.value_scoring import VALUE_DIRECTIONS, content_weights
+from tagplatform.services.tags.value_scoring import (
+    VALUE_DIRECTIONS,
+    resolve_weights,
+    scope_weights,
+)
 
 
 class ReviewRequestError(RuntimeError):
@@ -47,11 +51,11 @@ def review_calibre(settings, llm, client):
         batch_mode="movie_batches",
         batch_size=OPEN_SCORING_BATCH_SIZE,
         prompt_version=OPEN_SCORING_PROMPT_VERSION,
-        weights=list(content_weights(settings)),
+        weights={k: list(v) for k, v in scope_weights(settings).items()},
     )
 
 
-def _output(v, weights):
+def _output(v, weights, scope="content"):
     if v is None:
         return {
             "pass": None,
@@ -62,6 +66,7 @@ def _output(v, weights):
     dimensions = {
         k: dict(score=v.value_scores[k], reason=v.value_reasons[k]) for k in VALUE_DIRECTIONS
     }
+    resolved = resolve_weights(weights, scope)
     return {
         "pass": v.score_pass,
         "evaluated": True,
@@ -72,7 +77,7 @@ def _output(v, weights):
             score=v.value,
             reason="；".join(v.value_reasons.values()),
             dimensions=dimensions,
-            weights=dict(zip(VALUE_DIRECTIONS, weights, strict=True)),
+            weights=dict(zip(VALUE_DIRECTIONS, resolved, strict=True)),
         ),
         "evidence_scene_ids": list(v.evidence_scene_ids),
         "confidence": v.confidence,
@@ -131,7 +136,7 @@ async def review_async(
     modalities=None,
     frame_parts=None,
     trace=None,
-    value_weights=(0.3, 0.4, 0.3),
+    value_weights=None,
 ):
     material = FilmMaterial.build(content, modalities, frame_parts)
     unreviewable_entries = {}
@@ -200,6 +205,6 @@ async def review_async(
     return [
         _unreviewable(unreviewable_entries[cid]["reason"])
         if cid in unreviewable_entries
-        else _output(found.get(cid), value_weights)
-        for cid in row_keys
+        else _output(found.get(cid), value_weights, r.get("target_type", "content"))
+        for cid, r in zip(row_keys, tag_rows, strict=True)
     ]

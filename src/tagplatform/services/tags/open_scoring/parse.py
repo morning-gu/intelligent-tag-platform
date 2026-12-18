@@ -17,6 +17,7 @@ from tagplatform.capabilities.llm.response_json import payload
 from tagplatform.services.tags.value_scoring import (
     VALUE_DIRECTIONS,
     aggregate_value_score,
+    resolve_weights,
 )
 
 from .decision import MAX_SCORE, MIN_SCORE, decide_quality, decide_with_evidence
@@ -99,7 +100,7 @@ class QualityRating(BaseModel):
             "recommendation": self.recommendation,
         }
         scores = {k: directions[k].score for k in VALUE_DIRECTIONS}
-        value = aggregate_value_score(scores, weights)
+        value = aggregate_value_score(scores, resolve_weights(weights, item.target.scope))
         q_pass, q_reason = decide_quality(sem.score, value, scores)
         return QualityResult(
             semantics=sem.score,
@@ -180,7 +181,7 @@ class _BaseRating(BaseModel):
             relevance=self.relevance.score,
             semantics=sem.score,
             value_scores=scores,
-            value=aggregate_value_score(scores, weights),
+            value=aggregate_value_score(scores, resolve_weights(weights, item.target.scope)),
         )
         passed, why = decide_with_evidence(item, evidence, **axes)
         return JudgeVerdict(
