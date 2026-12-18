@@ -12,8 +12,9 @@
   计算）；目录无可用标签 → 新词任务，凭检索资料产库外新词，产出行
   `origin="generated"`；
 - **搜索依据为目录名**（v4 口径）：每目录一条检索词 = 《片名》+ 目录名
-  （保留 `site:` 前缀——博查实测忽略该语法，将来切支持 site: 的供应商
-  即自动生效）；目录描述只进 prompt 作标记口径（v3 曾把全量描述拼进
+  （曾带 `site:` 前缀，博查实测忽略该语法、原样进索引反把非百度域资料
+  当命中，2026-12-18 删除；站点限定走 `settings.search_include_sites`
+  的 include 通道）；目录描述只进 prompt 作标记口径（v3 曾把全量描述拼进
   检索词，超长指令式查询把引擎排序带偏到描述的题材域，本片资料被
   挤出前排）；
 - **站点限定**（v5）：`settings.search_include_sites`（`|`/`,` 分隔多
@@ -42,7 +43,13 @@
    进目录审计 `dropped`；通过行产出 `origin="catalog"` 的 `ProducedTag`
    （`tag_type` 随库内标签：固定值/泛化值），**证据只取该标签引用的
    资料**（`SummaryTag.refs` 落在 1..len(hits) 的编号），证据卡号沿用
-   v5 的「目录内资料序号」全局递增口径，跨标签不重号。
+   v5 的「目录内资料序号」全局递增口径，跨标签不重号；
+5. **二跳检索**（v6·定制，2026-12-18 补齐）：归纳产出含届次/年份数字的
+   实际值 → 按「《片名》+实际值+获奖名单」再检索一轮枚举页，合并证据
+   带「逐项枚举核对」提示重问一次归纳（`_refine_summary_second_hop`，
+   与 v5 二跳同构同降级口径）。生成模式查询已奖项定向、百科直连命中
+   不跳。治的是定制单条首跳查询下「摘要页省略细分获奖项」型漏检
+   （12-18 对照实测：v5 二跳贡献获奖净增 12 条命中）。
 
 资产级审计 `prompt_version` 取 `flow_prompt_version(policy)`，并新增
 `flow` 字段留痕流程版本。
@@ -153,10 +160,10 @@ def _queries(title: str, target: WebSearchDirTarget) -> tuple[str, ...]:
     本片资料被挤出前排（20 轮实测：教父带描述 6/6 命中全是奖项百科页、
     0 条本片资料；仅目录名 4/6 命中为本片获奖资料）。
 
-    v5 保留 `site:` 前缀（博查实测忽略该语法、不改变排序，但也无害；
-    将来切到支持 `site:` 语法的供应商即自动生效）。
+    曾带的 `site:baike.baidu.com` 前缀已删（2026-12-18）：博查实测忽略
+    该语法，前缀原样进索引反而污染查询（证据页全是新浪/搜狐等非百度域）。
     """
-    return (f"site:baike.baidu.com《{title}》{target.dir_name}",)
+    return (f"《{title}》{target.dir_name}",)
 
 
 def _v6_queries(title: str, target: WebSearchDirTarget,
@@ -727,6 +734,9 @@ class WebSearchProducer:
           空清单记「关键字生成失败」跳过，不回落定制检索词）；定制模式
           复用 v5 首跳检索词；
         - 零网络客户端在关键字之前就跳过（不调模型，原因文案同 v5）；
+        - 定制模式归纳后带二跳检索（`_refine_summary_second_hop`，2026-12-18
+          补齐 v5 已有的召回层）：产出含届次实际值时按奖项名补搜一轮枚举
+          页、合并证据重问归纳；生成模式与百科直连命中不二跳；
         - 产出标签的证据只取它引用的资料；目录审计 `catalog_count` 记
           固定值标签数、`new_tag_count` 记泛化值标签数。
 
@@ -799,6 +809,20 @@ class WebSearchProducer:
         tags_by_id = {tag.tag_id: tag for tag in target.all_tags}
         output = self._ask_summary(llm, prompt, spec, target, audit_entry,
                                    tags_by_id, len(hits))
+        # ---- 二跳检索（v6·定制）：定制首跳只有一条目录名查询，归纳产出
+        # 含届次实际值时按奖项名补搜一轮枚举页重问（生成模式查询已奖项
+        # 定向、百科直连命中页即完整获奖页，均不二跳）
+        if (spec.policy.websearch_keyword_source == "custom"
+                and direct_hit is None and output.kept):
+            output, hits, search_error = self._refine_summary_second_hop(
+                settings, provider, spec, llm, target, title, output, hits,
+                hit_counter, audit_entry, tags_by_id)
+            audit_entry["search_error"] = search_error
+            audit_entry["hit_count"] = len(hits)
+            audit_entry["hits"] = [
+                {"title": hit.title, "url": hit.url or None, "text": hit.text}
+                for hit in hits
+            ]
         audit_entry["tags_raw_count"] = len(output.kept) + len(output.dropped)
         audit_entry["parse_dropped"] = len(output.dropped)
         audit_entry["dropped"] = [
@@ -815,6 +839,72 @@ class WebSearchProducer:
             1 for t in dir_produced if t.tag_type == "val_generalized")
         audit_entry["tag_count"] = len(dir_produced)
         return dir_produced, hits
+
+    def _refine_summary_second_hop(
+        self, settings: Settings, provider: str, spec: GenerationSpec,
+        llm, target: WebSearchDirTarget, title: str,
+        output: WebSearchSummaryOutput, hits: list[SearchHit],
+        hit_counter: int, audit_entry: dict, tags_by_id: dict,
+    ) -> tuple[WebSearchSummaryOutput, list[SearchHit], str]:
+        """v6·定制的二跳检索（2026-12-18）：首轮归纳产出含届次/年份的
+        实际值 → 按「《片名》+实际值+获奖名单」再检索一轮，合并证据后带
+        「逐项枚举核对」提示重问一次归纳，产出替换首轮。机制与 v5
+        `_refine_with_second_hop` 同构——治定制首跳单条目录名查询的
+        「摘要页省略细分获奖项」型漏检（2026-12-18 对照实测：同一条首跳
+        查询下 v5 的二跳贡献获奖净增 12 条命中，v6·定制缺这层是它召回
+        低于 v5 的主因）。
+
+        只在定制模式启用（生成模式的查询本身已按奖项定向，二跳边际收益
+        低）；百科直连命中时不跳（直连页即本片完整获奖页）。触发条件/
+        降级口径与 v5 一致：产出为空或实际值不含届次/年份数字不跳；二跳
+        无新证据不重问；检索/LLM 失败降级沿用首轮结果。
+        """
+        names = tuple(item.name for item in output.kept)
+        hop_queries = _second_hop_queries(title, names)
+        if not hop_queries:
+            return output, hits, audit_entry.get("search_error", "")
+        audit_entry["second_hop"] = {
+            "queries": list(hop_queries),
+            "query_count": len(hop_queries),
+            "hit_count": 0,
+            "hits": [],
+            "search_error": "",
+            "refined": False,
+        }
+        try:
+            hop_hits, hop_error = self._collect_hits(
+                settings, provider, title, target, llm, hop_queries,
+                max_hits=_MAX_HITS_PER_DIR_V6)
+        except Exception as exc:  # noqa: BLE001 - 二跳失败降级用首轮
+            logger.warning(
+                "联网搜索：目录 %s 二跳检索失败，沿用首轮结果：%s",
+                target.dir_name, exc)
+            audit_entry["second_hop"]["search_error"] = str(exc)
+            return output, hits, audit_entry.get("search_error", "")
+        audit_entry["second_hop"]["search_error"] = hop_error
+        audit_entry["second_hop"]["hit_count"] = len(hop_hits)
+        audit_entry["second_hop"]["hits"] = [
+            {"title": hit.title, "url": hit.url or None, "text": hit.text}
+            for hit in hop_hits
+        ]
+        merged = _dedupe(hits + hop_hits)[:_MAX_HITS_PER_DIR_V6]
+        if len(merged) <= len(hits):
+            # 无新证据：重问只是换一次采样，不构成增益
+            return output, hits, audit_entry.get("search_error", "")
+        try:
+            prompt = build_websearch_summary_prompt(
+                title, dir_name=target.dir_name,
+                description=target.description, hits=merged,
+                tags=target.all_tags, enumerate_hint=True)
+            refined = self._ask_summary(llm, prompt, spec, target,
+                                        audit_entry, tags_by_id, len(merged))
+        except Exception as exc:  # noqa: BLE001 - 二跳 LLM 失败降级用首轮
+            logger.warning(
+                "联网搜索：目录 %s 二跳 LLM 失败，沿用首轮结果：%s",
+                target.dir_name, exc)
+            return output, hits, audit_entry.get("search_error", "")
+        audit_entry["second_hop"]["refined"] = True
+        return refined, merged, audit_entry.get("search_error", "")
 
     def _summary_tags(
         self, spec: GenerationSpec, target: WebSearchDirTarget,

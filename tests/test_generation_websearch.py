@@ -645,10 +645,10 @@ def test_producer_queries_are_dir_name_only(content_fixture):
     assert len(transport.calls) == 4
     queries = [call["body"]["query"] for call in transport.calls]
     assert queries == [
-        "site:baike.baidu.com《示例电影》获奖情况/荣誉",
+        "《示例电影》获奖情况/荣誉",
         "《示例电影》第58届模拟获奖情况/荣誉年度盘点入选 获奖名单",
         "《示例电影》2020年度模拟获奖情况/荣誉推选结果 获奖名单",
-        "site:baike.baidu.com《示例电影》素材来源",
+        "《示例电影》素材来源",
     ]
     assert all(call["body"]["count"] == 6 for call in transport.calls)
 

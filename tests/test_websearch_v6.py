@@ -160,6 +160,22 @@ def test_summary_prompt_renders_numbered_hits_and_type_rules():
     assert "[n]" in prompt
 
 
+def test_summary_prompt_enumerate_hint_optional():
+    """enumerate_hint=True 时在资料节前插「逐项枚举核对」提示行（v6·定制
+    二跳重问用），默认不带——提示行位于资料标题之后、编号资料行之前。"""
+    hits = [SearchHit(title="获奖名单", url="https://example.test/a",
+                      text="第33届中国电影金鸡奖最佳故事片", source="bocha")]
+    base = build_websearch_summary_prompt(
+        "示例电影", dir_name="获奖情况/荣誉", description=_AWARD_DESC,
+        hits=hits, tags=_v6_tags())
+    hinted = build_websearch_summary_prompt(
+        "示例电影", dir_name="获奖情况/荣誉", description=_AWARD_DESC,
+        hits=hits, tags=_v6_tags(), enumerate_hint=True)
+    assert "逐项核对" not in base
+    assert hinted.index("逐项核对") > hinted.index("## 联网检索资料")
+    assert hinted.index("逐项核对") < hinted.index("- [1] ")
+
+
 @pytest.mark.parametrize("content", ["不是 JSON", "[1, 2]", '{"tags": "获奖"}'])
 def test_parse_summary_structural_errors_raise(content):
     """非 JSON 对象或 tags 不是数组抛 LLMParseError。"""
@@ -276,6 +292,29 @@ class _KeywordAnswerLLM:
         return MOCK_LLM.complete(messages, run_id)
 
 
+class _SecondHopLLM:
+    """归纳调用按「逐项核对」提示行分流：首轮答案 vs 二跳 refine 答案。
+
+    `answers` 按「## 目标目录」节里的目录名分流（v5 `_FailDirSummaryLLM`
+    同款判别）；未列出的目录与关键字调用透传 mock。"""
+    model = "mock-1"
+    zero_network = False
+
+    def __init__(self, answers: dict):
+        self._answers = answers
+        self.prompts = []
+
+    def complete(self, messages, run_id):
+        text = messages[0]["content"]
+        self.prompts.append(text)
+        if text.startswith(WEBSEARCH_SUMMARY_MARKER):
+            for dir_name, (first, refine) in self._answers.items():
+                if f"## 目标目录\n{dir_name}" in text:
+                    answer = refine if "逐项核对" in text else first
+                    return LLMResponse(content=answer, usage={}, raw={}, ok=True)
+        return MOCK_LLM.complete(messages, run_id)
+
+
 def test_flow_prompt_version_selects_by_flow():
     """v6 → websearch-v6；v5 → 沿用 v5 版本号（历史结果按版本区分口径）。"""
     assert flow_prompt_version(GenerationPolicy()) == "websearch-v6"
@@ -288,13 +327,91 @@ def test_v6_custom_queries_equal_v5_first_hop(content_fixture):
     audit, llm = {}, _RecordingLLM()
     out = _produce_v6(content_fixture, transport, llm, audit=audit)
     assert [q for d in audit["directories"] for q in d["queries"]] == [
-        "site:baike.baidu.com《示例电影》获奖情况/荣誉",
-        "site:baike.baidu.com《示例电影》素材来源"]
+        "《示例电影》获奖情况/荣誉",
+        "《示例电影》素材来源"]
     assert audit["flow"] == "v6" and audit["prompt_version"] == "websearch-v6"
     assert all(t.tag_type in ("val_fixed", "val_generalized") for t in out)
     assert all(t.origin == "catalog" for t in out)
     generalized = [t for t in out if t.tag_type == "val_generalized"]
     assert all(t.tag_id in ("tag_horse", "tag_globe") and t.tag_name != t.tag_id for t in generalized)
+
+
+def test_v6_custom_second_hop_refines_with_new_evidence(content_fixture):
+    """v6·定制二跳：首轮产出含届次实际值 → 二跳检索有新证据（不同 url）
+    → 合并证据带「逐项核对」提示重问归纳，refine 产出替换首轮。"""
+    _seed_library_v6()
+
+    def routing_transport(url, headers, body):
+        query = json.loads(body)["query"]
+        if "获奖名单" in query:  # 二跳检索词尾缀
+            return 200, json.dumps({"code": 200, "data": {"webPages": {
+                "value": [_page("示例电影", "第58届完整获奖名单：最佳导演、最佳男主角。",
+                                url="https://e.test/list")]}}})
+        return 200, json.dumps({"code": 200, "data": {"webPages": {
+            "value": [_page("示例电影", "《示例电影》获第58届模拟金马奖最佳影片。",
+                            url="https://e.test/main")]}}})
+
+    calls = []
+
+    def transport(url, headers, body):
+        calls.append(json.loads(body)["query"])
+        return routing_transport(url, headers, body)
+
+    audit = {}
+    llm = _SecondHopLLM({"获奖情况/荣誉": (
+        json.dumps({"tags": [{"tag_id": "tag_horse",
+                              "tag_name": "第58届模拟金马奖最佳影片",
+                              "reason": "首轮依据[1]"}]}),
+        json.dumps({"tags": [
+            {"tag_id": "tag_horse", "tag_name": "第58届模拟金马奖最佳影片",
+             "reason": "依据[1]"},
+            {"tag_id": "tag_globe", "tag_name": "第58届模拟金球奖最佳导演",
+             "reason": "名单页依据[2]"}]}))})
+    out = _produce_v6(content_fixture, transport, llm, audit=audit)
+
+    award = audit["directories"][0]
+    hop = award["second_hop"]
+    assert hop["query_count"] == 1  # 首轮 1 条实际值 → 1 条二跳检索词
+    assert hop["hit_count"] == 1    # 二跳 url 不同于首跳 → 新证据
+    assert hop["refined"] is True
+    assert hop["hits"][0]["url"] == "https://e.test/list"
+    assert award["hit_count"] == 2  # 合并证据 = 首跳 + 二跳（去重）
+    refine_prompt = next(p for p in llm.prompts if "逐项核对" in p)
+    assert "https://e.test/main" in refine_prompt
+    assert "https://e.test/list" in refine_prompt
+    # refine 产出替换首轮：金球奖行（首轮没有）进产出，证据只引名单页
+    globe = next(t for t in out if t.tag_id == "tag_globe")
+    assert [e.url for e in globe.evidence] == ["https://e.test/list"]
+    # 二跳检索词形如《片名》+实际值+获奖名单
+    assert hop["queries"] == ["《示例电影》第58届模拟金马奖最佳影片 获奖名单"]
+
+
+def test_v6_custom_second_hop_skips_without_new_evidence(content_fixture):
+    """v6·定制二跳降级：二跳返回同 url（无新证据）→ 不重问，沿用首轮；
+    素材目录产出（固定值名）不含届次数字 → 无二跳。"""
+    _seed_library_v6()
+    audit, llm = {}, _RecordingLLM()
+    out = _produce_v6(
+        content_fixture,
+        _bocha_transport([_page("示例电影",
+                                "《示例电影》获第58届模拟金马奖最佳影片。")]),
+        llm, audit=audit)
+    hop = audit["directories"][0]["second_hop"]
+    assert hop["refined"] is False and hop["hit_count"] == 1
+    assert "second_hop" not in audit["directories"][1]
+    assert len(llm.prompts) == 2  # 两目录各 1 次归纳，无 refine 重问
+    assert out
+
+
+def test_v6_generated_mode_has_no_second_hop(content_fixture):
+    """生成模式不二跳：查询本身已按奖项定向，归纳产出含届次也不触发。"""
+    _seed_library_v6()
+    audit, llm = {}, _RecordingLLM()
+    _produce_v6(content_fixture,
+                _bocha_transport([_page("示例电影", "《示例电影》获奖记录。")]),
+                llm, GenerationPolicy(websearch_keyword_source="generated"),
+                audit=audit)
+    assert all("second_hop" not in d for d in audit["directories"])
 
 
 def test_v6_generated_uses_llm_keywords_one_search_each(content_fixture):

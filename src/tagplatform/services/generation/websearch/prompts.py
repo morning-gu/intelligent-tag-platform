@@ -291,13 +291,16 @@ def build_websearch_summary_prompt(
     description: str,
     hits: Sequence[SearchHit],
     tags: Sequence[TagDef],
+    enumerate_hint: bool = False,
 ) -> str:
     """v6 标签归纳 prompt：资料按 `[n]` 编号，模型输出 tag_id + tag_name +
     reason（reason 引用资料编号）。
 
     资料行沿用 `_hit_line` 的 `- [{index}] 标题｜摘要（链接）`（编号在本次
     目录调用内有效）；调用方保证 hits 与 tags 非空（零命中目录不调模型、
-    无标签目录直接跳过）。产出契约与 parse.parse_websearch_summary 同改。
+    无标签目录直接跳过）。`enumerate_hint=True` 在资料节前插「逐项枚举
+    核对」提示行（v6·定制二跳重问用，与 v5 二跳同款）。产出契约与
+    parse.parse_websearch_summary 同改。
     """
     lines = [WEBSEARCH_SUMMARY_MARKER]
     lines += _V6_SUMMARY_ROLE_LINES
@@ -310,6 +313,8 @@ def build_websearch_summary_prompt(
     lines += [_v6_tag_line(tag) for tag in tags]
     lines.append("")
     lines.append("## 联网检索资料")
+    if enumerate_hint:
+        lines.append(_ENUMERATE_HINT_LINE)
     lines += [_hit_line(index, hit) for index, hit in enumerate(hits, 1)]
     lines.append("")
     lines += _V6_SUMMARY_RULE_LINES
