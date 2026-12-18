@@ -285,3 +285,12 @@ def test_build_bocha_search_tool_reads_mode_from_settings(monkeypatch):
     # 显式 mode 优先于 settings 默认
     assert tool.execute({"query": "test", "mode": "web"}).ok
     assert calls[-1][0] == BOCHA_SEARCH_URL
+
+
+def test_build_bocha_search_tool_translates_both_to_web(monkeypatch):
+    """settings.bocha_search_mode="both"（双发缺省）：工具实例按 web 构造——
+    AI 腿由 websearch producer 直建工具单独发起，热梗链路不受影响。"""
+    monkeypatch.setenv("TAGPLT_BOCHA_SEARCH_API_KEY", "test-key")
+    monkeypatch.setenv("TAGPLT_BOCHA_SEARCH_MODE", "both")
+    tool = build_bocha_search_tool(Settings())
+    assert tool.default_mode == "web"

@@ -231,6 +231,15 @@ def test_build_bocha_tool_inherits_ai_mode_from_settings():
     assert ai_tool.primary.default_mode == "ai"
 
 
+def test_build_bocha_tool_translates_both_to_web():
+    """mode="both"（双发缺省）在聚合入口翻译成 web：主腿按 Web Search 跑，
+    AI 腿由 websearch producer 每目录直建工具单独发起（不进聚合）。"""
+    both_env = Settings(baidu_search_api_key="baidu-key", bocha_search_api_key="bocha-key",
+                        bocha_search_mode="both")
+    tool = build_web_search_tool(both_env, "bocha", transport=_routing_transport())
+    assert tool.primary.default_mode == "web"
+
+
 # ---------- 聚合口径（bocha / baidu = 主供应商 + 维基百科双发） ----------
 
 def test_aggregate_bocha_dual_dispatch_prepends_wikipedia():

@@ -205,10 +205,14 @@ def make_bocha_search_tool(
 
 
 def build_bocha_search_tool(settings: Settings) -> BochaSearchTool:
+    # "both" 是打标链路的双发策略（AI 腿在 websearch producer 里单独
+    # 发起），工具实例级只认 web/ai，翻译成 "web" 保持默认调用不变
+    mode = ("web" if settings.bocha_search_mode == "both"
+            else settings.bocha_search_mode)
     return make_bocha_search_tool(
         settings.bocha_search_api_key,
         proxy=settings.http_proxy,
         verify_ssl=settings.http_verify_ssl,
         timeout=settings.http_timeout,
-        default_mode=settings.bocha_search_mode,
+        default_mode=mode,
     )
