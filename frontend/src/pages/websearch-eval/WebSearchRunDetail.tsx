@@ -12,10 +12,11 @@
 //   数、tag_valid = kept + 非引用过滤数）；点击任一段或「被过滤标签」展开
 //   被过滤标签表（影片/目录/标签名称/理由/过滤原因，随目录筛选收窄）；
 //   v5 运行（funnel null）整段不渲染；
-// - 单片列表：目录 Tabs（只列本次运行涉及目录，默认第一个）；列：影片
-//   （ID 和标题）/状态/精确率/召回率/F1/产出数/耗时(秒)/操作（详情）——各项
-//   都是所选目录下的值；失败片状态「失败」；v5 无单目录耗时（条目没有
-//   elapsed_ms 键）→ 空；
+// - 单片列表：目录 Tabs（只列本次运行涉及目录，默认第一个），每个目录只
+//   列该目录**存在真值数据**的影片（entry.n_gt > 0，无真值片不展示）；
+//   列：影片（ID 和标题）/状态/精确率/召回率/F1/产出数/耗时(秒)/操作（详情
+//   ——带目录上下文，抽屉只渲染该目录）；失败片状态「失败」；v5 无单目录
+//   耗时（条目没有 elapsed_ms 键）→ 空；
 // - 下载 report.md / metrics.csv 入口；失败影片清单（报告口径提示 banner
 //   一并在顶部透出）。
 import { Alert, Button, Collapse, Select, Space, Statistic, Table, Tabs, Tag, Typography } from 'antd'
@@ -114,12 +115,16 @@ function MovieDirTable({
   movies: WebSearchMovieRow[]
   onDetail: (movie: WebSearchMovieRow) => void
 }): JSX.Element {
+  // 只列该目录**存在真值数据**的影片（entry.n_gt > 0）——无真值片不进
+  // 目录单片列表（指标口径与目录指标表 n_movies 一致：GT 非空的片）。
   const rows = useMemo<DirMovieRow[]>(
     () =>
-      movies.map((movie) => ({
-        movie,
-        entry: movie.directories.find((d) => d.dir_name === dirName) ?? null,
-      })),
+      movies
+        .map((movie) => ({
+          movie,
+          entry: movie.directories.find((d) => d.dir_name === dirName) ?? null,
+        }))
+        .filter((r) => (r.entry?.n_gt ?? 0) > 0),
     [movies, dirName],
   )
   const columns: NonNullable<TableProps<DirMovieRow>['columns']> = [
@@ -195,7 +200,10 @@ export default function WebSearchRunDetail({
   const calibre = data.calibre
   const [dirFilter, setDirFilter] = useState<string>(FUNNEL_ALL)
   const [droppedOpen, setDroppedOpen] = useState(false)
-  const [drawerMovie, setDrawerMovie] = useState<WebSearchMovieRow | null>(null)
+  // 单片详情抽屉带上目录上下文（目录 Tab 的「详情」）：只渲染所点目录
+  const [drawer, setDrawer] = useState<{ movie: WebSearchMovieRow; dirName: string } | null>(
+    null,
+  )
 
   // 漏斗计数：全部目录用 report.funnel（后端口径），单目录按目录筛选现算
   const funnel = useMemo<WebSearchFunnelCounts | null>(() => {
@@ -371,7 +379,7 @@ export default function WebSearchRunDetail({
               <MovieDirTable
                 dirName={d.dir_name}
                 movies={data.movies}
-                onDetail={(movie) => setDrawerMovie(movie)}
+                onDetail={(movie) => setDrawer({ movie, dirName: d.dir_name })}
               />
             ),
           }))}
@@ -393,7 +401,7 @@ export default function WebSearchRunDetail({
         />
       )}
 
-      <WebSearchMovieDrawer movie={drawerMovie} onClose={() => setDrawerMovie(null)} />
+      <WebSearchMovieDrawer drawer={drawer} onClose={() => setDrawer(null)} />
     </div>
   )
 }

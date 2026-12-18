@@ -963,7 +963,7 @@ describe('WebSearchEval 联网搜索评测页（四级）', () => {
 
   // ---------- 单片抽屉 ----------
 
-  it('点击单片打开抽屉，按目录显示命中、漏检、多检、被过滤', async () => {
+  it('点击单片打开抽屉：只显示所点目录的命中、漏检、多检（无被过滤、无证据链接）', async () => {
     mockIdleApis()
     mockedGetWebSearchReport.mockResolvedValue(REPORT)
     render(<WebSearchEval />)
@@ -979,17 +979,20 @@ describe('WebSearchEval 联网搜索评测页（四级）', () => {
     expect(within(drawer).getByText('教父')).toBeInTheDocument()
     expect(within(drawer).getByText('tt0068646')).toBeInTheDocument()
 
-    // 按目录分组：获奖情况 / 素材来源 两组
-    expect(within(drawer).getAllByText('命中（1）')).toHaveLength(2)
+    // 只显示所点目录（默认 Tab = 获奖情况）的三张列表
+    expect(within(drawer).getAllByText('命中（1）')).toHaveLength(1)
     expect(within(drawer).getByText('漏检（1）')).toBeInTheDocument()
     expect(within(drawer).getByText('多检（1）')).toBeInTheDocument()
-    expect(within(drawer).getByText('被过滤（1）')).toBeInTheDocument()
+    // 被过滤清单只在评测详情页的漏斗区展示，抽屉不出现
+    expect(within(drawer).queryByText('被过滤（1）')).not.toBeInTheDocument()
+    expect(within(drawer).queryByText('第46届奥斯卡最佳摄影')).not.toBeInTheDocument()
 
-    // 命中：标签名称 + 理由 + 证据链接（理由中「资料[1]」渲染为链接）
+    // 命中：标签名称 + 纯文本理由（不渲染网页链接）
     expect(within(drawer).getByText('第45届奥斯卡金像奖最佳影片奖')).toBeInTheDocument()
     expect(within(drawer).getByText(/明确指出该片获得第45届奥斯卡最佳影片奖。/)).toBeInTheDocument()
-    const evidenceLink = within(drawer).getByRole('link', { name: '维基百科：教父获奖列表' })
-    expect(evidenceLink).toHaveAttribute('href', 'https://example.com/godfather')
+    expect(
+      within(drawer).queryByRole('link', { name: '维基百科：教父获奖列表' }),
+    ).not.toBeInTheDocument()
 
     // 漏检：真值里的标签名称
     expect(within(drawer).getByText('第45届奥斯卡金像奖最佳导演')).toBeInTheDocument()
@@ -998,21 +1001,36 @@ describe('WebSearchEval 联网搜索评测页（四级）', () => {
     expect(within(drawer).getByText('第30届金球奖剧情类最佳影片')).toBeInTheDocument()
     expect(within(drawer).getByText(/提到金球奖剧情类提名。/)).toBeInTheDocument()
 
-    // 被过滤：名称 + 过滤原因 + 理由
-    expect(within(drawer).getByText('第46届奥斯卡最佳摄影')).toBeInTheDocument()
-    expect(within(drawer).getByText('未引用有效资料')).toBeInTheDocument()
-    expect(within(drawer).getByText('引用编号超出检索资料数量。')).toBeInTheDocument()
-
-    // 素材来源组：命中（小说改编）带理由与证据
-    expect(within(drawer).getByText(/指出影片改编自马里奥·普佐的同名小说。/)).toBeInTheDocument()
-    expect(within(drawer).getByRole('link', { name: '维基百科：教父 (小说)' })).toHaveAttribute(
-      'href',
-      'https://example.com/novel',
-    )
-
     // 关闭抽屉
     fireEvent.click(document.querySelector('.ant-drawer-close')!)
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
+  it('素材来源 Tab 打开的详情抽屉只显示素材来源的命中漏检多检', async () => {
+    mockIdleApis()
+    mockedGetWebSearchReport.mockResolvedValue(REPORT)
+    render(<WebSearchEval />)
+    fireEvent.click(await screen.findByText('2026-11-20 10:00:00'))
+    // 切到素材来源 Tab
+    fireEvent.click(await screen.findByRole('tab', { name: '素材来源' }))
+    const tabpanel = await screen.findByRole('tabpanel')
+    const row = within(tabpanel)
+      .getAllByRole('row')
+      .find((r) => r.textContent?.includes('tt0068646'))!
+    fireEvent.click(within(row).getByRole('button', { name: /详\s*情/ }))
+
+    const drawer = await screen.findByRole('dialog')
+    // 只显示素材来源组：命中（小说改编）带理由，但命中不渲染网页链接
+    expect(within(drawer).getAllByText('命中（1）')).toHaveLength(1)
+    expect(within(drawer).getByText('小说改编')).toBeInTheDocument()
+    expect(within(drawer).getByText(/指出影片改编自马里奥·普佐的同名小说。/)).toBeInTheDocument()
+    expect(
+      within(drawer).queryByRole('link', { name: '维基百科：教父 (小说)' }),
+    ).not.toBeInTheDocument()
+    expect(within(drawer).queryByText('漏检')).not.toBeInTheDocument()
+    expect(within(drawer).queryByText('多检')).not.toBeInTheDocument()
+    // 获奖情况组不出现
+    expect(within(drawer).queryByText('第45届奥斯卡金像奖最佳影片奖')).not.toBeInTheDocument()
   })
 
   // ---------- 多进行中 run（保留意图：并发多卡 / 轮询 / 取消） ----------

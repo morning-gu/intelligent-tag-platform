@@ -373,6 +373,15 @@ export default function GenerationTasks() {
     }
   }
 
+  /** 切到闭环（固定值分类）模式时目录只保留第一个：分类任务限定单目录，
+   * maxCount 只拦新增、不裁已有选择，这里兜底修剪。 */
+  function pruneDirIdsToOne() {
+    const current = createForm.getFieldValue('dir_ids')
+    if (Array.isArray(current) && current.length > 1) {
+      createForm.setFieldValue('dir_ids', current.slice(0, 1))
+    }
+  }
+
   async function handleCreateSubmit() {
     let values: CreateFormValues
     try {
@@ -389,10 +398,12 @@ export default function GenerationTasks() {
       if (onlineIds.length > 0) policy.dir_ids = onlineIds
     } else {
       // open/closed 口径：max_tags 仅闭环收集；min_confidence 按表单值收集；
-      // dir_ids 全目录可选（不选 = 全库）。
+      // dir_ids 全目录可选（不选 = 全库）；闭环分类任务限定单目录（兜底裁剪）。
       if (values.mode === 'closed' && values.max_tags !== undefined) policy.max_tags = values.max_tags
       if (values.min_confidence !== undefined) policy.min_confidence = values.min_confidence
-      if (values.dir_ids?.length) policy.dir_ids = values.dir_ids
+      if (values.dir_ids?.length) {
+        policy.dir_ids = values.mode === 'closed' ? values.dir_ids.slice(0, 1) : values.dir_ids
+      }
     }
     const payload: GenerationRunCreatePayload = {
       assets: [values.asset_id],
@@ -683,6 +694,8 @@ export default function GenerationTasks() {
               onChange={(e) => {
                 // 切到联网模式时修剪目录选择（非联网目录不带入，载荷与下拉一致）
                 if (e.target.value === TITLE_ONLY_MODE) pruneDirIdsToOnline()
+                // 切到闭环模式时目录只留第一个（分类任务限定单目录）
+                if (e.target.value === 'closed') pruneDirIdsToOne()
               }}
             />
           </Form.Item>
@@ -703,10 +716,15 @@ export default function GenerationTasks() {
                 <Select
                   mode="multiple"
                   allowClear
+                  maxCount={createMode === 'closed' ? 1 : undefined}
                   loading={directoriesLoading}
                   showSearch={{ optionFilterProp: 'label' }}
                   options={directoryChoices}
-                  placeholder="默认全库，选择目录时包含其子目录"
+                  placeholder={
+                    createMode === 'closed'
+                      ? '默认全库；分类任务只能选择一个标签目录'
+                      : '默认全库，选择目录时包含其子目录'
+                  }
                 />
               </Form.Item>
               <div className="ui-form-grid">
