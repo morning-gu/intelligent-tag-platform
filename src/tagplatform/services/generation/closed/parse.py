@@ -12,12 +12,10 @@ client 层只管传输不做解析（client.py 的分工承诺），本模块把
 退役注记（2026-12-16，Phase 5 Task 3）：v4 嵌套契约族
 （parse_closed_output / _validate_closed_items / _check_five_point_score
 / _CLOSED_* 常量——元素 {tag_id, applicability, strengths} 三键 +
-三模态节 + evidences 场景 map，spec docs/superpowers/specs/
-2026-12-13-closed-v4-contract-design.md）随 legacy 打分臂退役删除：
+三模态节 + evidences 场景 map）随 legacy 打分臂退役删除：
 producer 恒走 v5 多腿（prompt_version 7），生产链不再产生 v4 形态输出，
-历史沿革（v3 四层深 → v4 拍平、三处 v3 宽容兜底随结构删除）见 git
-历史与该 spec。v3.1 重复键钩子（_reject_duplicate_keys）原样保留
-（spec D6）——仍是平契约顶层的组成部分。
+历史沿革（v3 四层深 → v4 拍平、三处 v3 宽容兜底随结构删除）见 git 历史。v3.1 重复键钩子（_reject_duplicate_keys）原样保留
+（D6）——仍是平契约顶层的组成部分。
 
 键控顶层的缘由（2026-12-11 评测实锤，run-20261211-120540-0ce3）：
 客户端 response_format=json_object 强制对象输出，与旧模板「只输出 JSON

@@ -83,9 +83,7 @@ SQLite / GaussVector，经 FastAPI 对外提供 API，前端为 React + AntD SPA
   实例见 [prompt 实例](open/open-tag-model-prompt-examples.md)。
 - **联网搜索**：独立 websearch 模式（检索服务商博查，产出落 `dir_online` 目录，
   关键字检索 + 引用取证），现行设计见
-  [websearch v6 设计](superpowers/specs/2026-12-17-websearch-v6-design.md)；
-  全链路真实报文实录见
-  [联网搜索打标全链路报文实录](open/websearch-全链路报文实录-tt0068646.md)。
+  [websearch v6 设计](superpowers/specs/2026-12-17-websearch-v6-design.md)。
 - **prompt 采样**：运行时按批采集提示词样本到 `data/prompt_samples`
   （`mtg_prompt_sample_dir`，空字符串可关闭）。
 
@@ -113,28 +111,23 @@ closed 模式从标签库中为影片挑选标签：**召回 → 生成打分 �
    1 张中帧，防端点退化。见
    [帧预算与输出契约设计](superpowers/specs/2026-12-12-closed-empty-retry-frame-budget-design.md)。
 
-输出契约沿革（v3 键控 → v4 拍平 → v5 平契约）见
-[closed v4 契约设计](superpowers/specs/2026-12-13-closed-v4-contract-design.md)
-与 scorer 重构设计稿。
+输出契约沿革（v3 键控 → v4 拍平 → v5 平契约）见 git 历史与 scorer 重构设计稿。
 
 ## 6. 评测体系
 
-评测口径分册（数字只有口径一致才可比较；换模型/换嵌入/换库后的分数不可直接横比）：
+评测口径不单独成文，以代码为真身（原 eval 口径分册按「过时即删」口径移除）：
 
-- **开放侧** [open/eval.md](open/eval.md)：一致性评测（Jaccard / ICC）、
-  消融实验（单变量纪律 + 配对 bootstrap）、目录归属排序（NDCG + 随机基线）、
-  开放评测运行口径（零漂移干跑 + 独立评审盲评、失败重试、快照重评、并发模型）。
-- **闭环侧** [close/eval.md](close/eval.md)：θ×K×N 三轴网格 P@K / R@K / nDCG
-  ± 自举 CI、随机/先验双基线、覆盖率封顶、漏斗追踪（outcome 五值 + `lost_at`
-  漏检归因）、`live.json` 运行中实时明细。
-- **实验存档**：[experiment-archive](superpowers/specs/experiment-archive.md)
-  （+ [schema](superpowers/specs/experiment-archive.schema.json)）——一次实验的
-  归档回答五件事：当时遇到了什么问题、从哪里接续、实际改了什么、用什么条件跑、
-  逐片得到了什么；归档根可配置，git 存研发内容、运行时记录独立存放。
+- **开放侧**：指标模块 `services/eval/consistency.py` / `ablation.py` /
+  `ranking.py`（纯标准库红线）+ 评测服务 `open_service.py` / `open_report.py` /
+  `open_review.py` + 报表脚本 `scripts/eval_*.py`；独立评审三维（内容相关性 /
+  语义准确性 / 标签价值）见 `services/eval/tag_quality.py` 与
+  [标签质量评估](open/open-tag-quality-evaluation.md)。
+- **闭环侧**：指标装配 `services/eval/closed_ranking.py`
+  （`DEFAULT_THETAS=(0.2, 0.5, 0.8)` 与 K/N 网格常量）+ 服务三分
+  `dataset.py` / `service.py` / `report.py`（report.json schema v2 为前端契约真身）。
 - **评测产物**：`TAGPLT_OUTPUT_ROOT/eval/{open,closed}/<run_id>/`
   （meta / progress / live / raw_results / report.json+md / metrics.csv）。
-
-两侧通用的三条纪律：`None` ≠ 0；换口径必须换组；消融只改一个字段。
+- **三条通用纪律**：`None` ≠ 0；换口径必须换组；消融只改一个字段。
 
 ## 7. 存储
 
@@ -154,8 +147,7 @@ closed 模式从标签库中为影片挑选标签：**召回 → 生成打分 �
 docs/
 ├── design.md              本文（整体导览）
 ├── superpowers/specs/     开发设计稿（现行架构 / 契约 / 规范；历史设计看 git 历史）
-├── open/                  开放生成：管线、参考片、评分协议、prompt 实例、联网报文实录、开放评测口径
-├── close/                 闭环打标：排序评测口径与漏斗追踪
+├── open/                  开放生成：管线、参考片、评分协议、prompt 实例
 └── tags/                  标签库工作簿（template 格式基准 + 各代标签库）
 ```
 

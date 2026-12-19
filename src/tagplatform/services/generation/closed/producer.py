@@ -104,8 +104,7 @@ recall_mode/multiplier/λ/per_dir_cap、global 臂 top_k、frame_budget、
 （0.75 时与 `A < 4` 二进制精确等价）。生产链 spec 不带 closed_config →
 None → settings 现值回落，行为逐字节不变（既有套件为回归门）。
 
-v13 增量（2026-12 输出契约 v4，spec
-docs/superpowers/specs/2026-12-13-closed-v4-contract-design.md）：LLM 输出
+v13 增量（2026-12 输出契约 v4）：LLM 输出
 元素从嵌套 evidence 对象改为 strengths 拍平——applicability 变对象
 {score, reason}（reason 必填，贯通 Cver 核验材料）、三模态节 evidence_
 strength → score、evidences 数组 → 场景键控 map（sid → 证据文字，
