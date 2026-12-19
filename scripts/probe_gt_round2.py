@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from tagplatform.capabilities.tools.bocha_search import build_bocha_search_tool  # noqa: E402
 from tagplatform.settings import get_settings  # noqa: E402
 
-GT = ROOT / "gt-converted/websearch.csv"
+GT = ROOT / "data/MovieTags/gt/websearch.csv"
 BAIKE = ROOT / "baike-awards.csv"
 
 # 复核目标的中文片名（原 baike-titles.csv 已删，表内嵌自足；通行译名，

@@ -1,7 +1,7 @@
 """用复核后的 GT 对已完成联网评测运行重打分（不重跑模型）。
 
 用法：PYTHONPATH=src .venv/bin/python scripts/rescore_websearch_runs.py <run_id> ...
-报告写入 gt-converted/rescored/<run_id>.report.json。
+报告写入 data/outputs/eval/websearch/rescored/<run_id>.report.json。
 """
 
 from __future__ import annotations
@@ -23,8 +23,8 @@ from tagplatform.services.eval.websearch_service import (  # noqa: E402
     WebSearchMovieResult,
 )
 
-GT_CSV = ROOT / "gt-converted/websearch.csv"
-OUT_DIR = ROOT / "gt-converted/rescored"
+GT_CSV = ROOT / "data/MovieTags/gt/websearch.csv"
+OUT_DIR = ROOT / "data/outputs/eval/websearch/rescored"
 AWARD_DIR = "获奖情况/荣誉"
 MATERIAL_DIR = "素材来源"
 
