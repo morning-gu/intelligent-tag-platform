@@ -29,7 +29,7 @@ class Client:
                 assert (d + "场" in text) == (d in paths)
                 assert (d + "参考" in text) == (d in paths)
             assert "片名" in text and "梗概文本" in text
-            rows = [dict(tag=d + "片", dir=d, scenes=ids) for d in paths]
+            rows = [dict(tag=d + "片", dir=d, reason=f"见{'、'.join(ids)}") for d in paths]
         rows.append(dict(tag="错误目录", dir="非法", scenes=ids))
         return LLMResponse(json.dumps({"tags": rows}), {}, {}, True)
 
@@ -45,6 +45,8 @@ def test_batches(scenes, dirs, content_fixture):
     library = TagLibrary(catalog, [TagDef(d.dir_name, d.dir_id, "词") for d in catalog])
     all_targets = target_directories(library, [])
     assert len(all_targets) == 3
+    assert [d.dir_id for d in target_directories(library, [], ["character"])] == ["secret丙"]
+    assert [d.dir_id for d in target_directories(library, ["secret甲", "secret丙"], ["content"])] == ["secret甲"]
     targets = [d for d in all_targets if d.scope == "content"]
     assert len(targets) == 2
     ref = FilmReference(
@@ -56,9 +58,14 @@ def test_batches(scenes, dirs, content_fixture):
     args = (spec, Client(), targets, OpenGenerationBatch(scenes, dirs), {"script"}, {})
     audit = {}
     first = run_stage1(*args, audit)
-    assert len(audit["invalid_routes"]) == 4 // scenes // dirs
+    # 夹具双场景 + 测试再克隆 1 场景:无效路由行 = 每请求追加一条,
+    # 请求数 = ceil(场景数/每批场景) × ceil(内容目录数/每批目录)
+    expected_requests = (
+        -(-len(film.content.scenes) // scenes) * -(-2 // dirs))
+    assert len(audit["invalid_routes"]) == expected_requests
     assert len(first) == 2 and all(
-        len(c.scenes) == 2 and c.level == "content" and c.target.scope == "content" for c in first
+        len(c.scenes) == len(film.content.scenes)
+        and c.level == "content" and c.target.scope == "content" for c in first
     )
     second = run_stage2(*args, first, {})
     assert len(second) == 2 and all(c.level == "content" for c in second)
@@ -79,6 +86,8 @@ def test_bad_shape_retries_only_current_batch(content_fixture):
             calls.append(messages[-1]["content"])
             return LLMResponse(next(replies), {}, {}, True)
 
+    # 本测试按单场景校准(批次数/应答序列逐一批次钉死)——裁掉夹具第二场景
+    content_fixture.content.scenes = [content_fixture.content.scenes[0]]
     content_fixture.content.scenes[0].scene_id = "s"
     spec = GenerationSpec("t", "a", content_fixture, GenerationPolicy(), "", "r")
     spec.prompt_samples = Mock()
@@ -312,8 +321,22 @@ def test_mixed_and_pure_scene_split_and_content_stage_isolation(content_fixture,
                 return LLMResponse(json.dumps({"tags": rows}), {}, {}, True)
             if system.startswith("## 二阶段"):
                 stage2_bodies.append(text)
-                rows = [dict(tag="二阶段词", desc="释义", dir=d, scenes=ids[:2], reason="跨场") for d in paths]
+                rows = [dict(tag="二阶段词", desc="释义", dir=d, reason=f"跨场{'、'.join(ids[:2])}") for d in paths]
                 return LLMResponse(json.dumps({"tags": rows}), {}, {}, True)
+            if system.startswith("## 开放标签纯文本质量评分"):
+                nums = re.findall(r"^- 候选编号：(\d+)$", text, re.M)
+                reviews = [
+                    dict(
+                        id=int(bid),
+                        semantics=dict(score=4, reason="匹配"),
+                        presentation=dict(score=4, reason="有效"),
+                        search=dict(score=4, reason="有效"),
+                        recommendation=dict(score=4, reason="有效"),
+                        confidence=0.9,
+                    )
+                    for bid in nums
+                ]
+                return LLMResponse(json.dumps({"reviews": reviews}), {}, {}, True)
             if system.startswith("## 开放标签场景级评分"):
                 entries = re.findall(
                     r"^- 候选编号：(\d+)\n  - 标签：(.+)\n  - 对应场景：(\S+)", text, re.M
@@ -322,13 +345,7 @@ def test_mixed_and_pure_scene_split_and_content_stage_isolation(content_fixture,
                     dict(
                         id=int(bid),
                         relevance=dict(score=5, reason=sid),
-                        semantics=dict(score=4, reason="匹配"),
-                        value_scores={
-                            k: dict(score=4, reason="有效")
-                            for k in ("presentation", "search", "recommendation")
-                        },
                         confidence=0.9,
-                        evidence_scene_ids=[sid],
                     )
                     for bid, _, sid in entries
                 ]
@@ -339,13 +356,7 @@ def test_mixed_and_pure_scene_split_and_content_stage_isolation(content_fixture,
                     dict(
                         tag=t,
                         relevance=dict(score=5, reason="s1 s2"),
-                        semantics=dict(score=4, reason="匹配"),
-                        value_scores={
-                            k: dict(score=4, reason="有效")
-                            for k in ("presentation", "search", "recommendation")
-                        },
                         confidence=0.9,
-                        evidence_scene_ids=["s1", "s2"],
                     )
                     for t in tags
                 ]
@@ -493,22 +504,22 @@ def test_character_generation_batching_validation_and_mock(content_fixture):
             assert "S04" not in body and "丙" not in body
             if run_id.endswith(":1:0"):
                 rows = [
-                    # 非法角色编号（布尔、缺号、越界、姓名字符串）均拒绝
-                    dict(character=True, tag="布尔拒", desc="释义", dir="人物/性格", scenes=["S01", "S02"], reason="r"),
-                    dict(tag="缺号拒", desc="释义", dir="人物/性格", scenes=["S01", "S02"], reason="r"),
-                    dict(character=3, tag="越界拒", desc="释义", dir="人物/性格", scenes=["S01", "S02"], reason="r"),
-                    dict(character="甲", tag="姓名拒", desc="释义", dir="人物/性格", scenes=["S01", "S02"], reason="r"),
-                    # 引用不足两场（重复或批外 S04，reason 中提及 S02 不补齐）-> 丢弃，且不占同名合并与限额
-                    dict(character=1, tag="重信守诺", desc="废", dir="人物/性格", scenes=["S01", "S01", "S04"], reason="见S02与S03"),
+                    # 非法角色名（布尔、缺名、数字编号、不在本批）均拒绝
+                    dict(character=True, tag="布尔拒", desc="释义", dir="人物/性格", reason="S01与S02"),
+                    dict(tag="缺名拒", desc="释义", dir="人物/性格", reason="S01与S02"),
+                    dict(character=1, tag="编号拒", desc="释义", dir="人物/性格", reason="S01与S02"),
+                    dict(character="丙", tag="批外拒", desc="释义", dir="人物/性格", reason="S01与S02"),
+                    # 引用不足两场（重复或批外 S04）-> 丢弃，且不占同名合并与限额
+                    dict(character="甲", tag="重信守诺", desc="废", dir="人物/性格", reason="见S01、S01与S04"),
                     # 后续合法同名词仍可入选并仅保留本批有效场景
-                    dict(character=1, tag="重信守诺", desc="兑现承诺", dir="人物/性格", scenes=["S01", "S04", "S02"], reason="跨场"),
+                    dict(character="甲", tag="重信守诺", desc="兑现承诺", dir="人物/性格", reason="跨场S01、S04与S02"),
                     # 同一角色同目录同名保留首条，超 5 条截断；另一角色不共享限额
-                    dict(character=1, tag="重信守诺", desc="重复", dir="人物/性格", scenes=["S01", "S03"], reason="重复"),
+                    dict(character="甲", tag="重信守诺", desc="重复", dir="人物/性格", reason="S01与S03重复"),
                     *[
-                        dict(character=1, tag=f"特质{i}", desc="释义", dir="人物/性格", scenes=["S01", "S02"], reason="r")
+                        dict(character="甲", tag=f"特质{i}", desc="释义", dir="人物/性格", reason="S01与S02")
                         for i in range(5)
                     ],
-                    dict(character=2, tag="重信守诺", desc="乙也可用", dir="人物/性格", scenes=["S02", "S03"], reason="r"),
+                    dict(character="乙", tag="重信守诺", desc="乙也可用", dir="人物/性格", reason="S02与S03"),
                 ]
             else:
                 rows = []
@@ -529,3 +540,20 @@ def test_character_generation_batching_validation_and_mock(content_fixture):
     assert len(audit_2["truncated"]) == 1
     assert len(audit_2["invalid_routes"]) == 5
     assert audit_2["usage"]["calls"] == 2
+
+    # 3) 单批 1 个角色时，若模型省略 character 字段，程序可直接绑定到本批唯一角色
+    class SingleCharOmitClient:
+        def complete(self, messages, run_id):
+            rows = [
+                dict(tag="沉稳担当", desc="关键时刻稳住局面", dir="人物/性格", scenes=["S02", "S03"], reason="S02和S03均有体现"),
+                dict(character="甲", tag="错名仍拒", desc="释义", dir="人物/性格", scenes=["S02", "S03"], reason="S02和S03"),
+            ]
+            return LLMResponse(json.dumps({"tags": rows}), {"prompt_tokens": 5, "completion_tokens": 5}, {}, True)
+
+    audit_3 = {}
+    cands_3 = run_character_generation(
+        spec, SingleCharOmitClient(), dirs[:1], OpenGenerationBatch(1, 1, 1), {"script"}, {}, audit_3
+    )
+    assert len(cands_3) == 1
+    assert cands_3[0].tag == "沉稳担当" and cands_3[0].target.id == "c_b"
+    assert len(audit_3["invalid_routes"]) == 1

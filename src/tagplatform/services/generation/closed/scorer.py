@@ -1,6 +1,6 @@
 """closed scorer v5 臂：材料渲染层（Phase 1+2，纯函数读 spec）。
 
-v5 臂定位（docs/2026-12-14-closed-scorer-refactor-design.md §2/§5，2026-12-15
+v5 臂定位（2026-12-15
 拍板 §0，Phase 1+2 先行拍板 5）：把 v4 单调用（applicability + 三模态
 strengths 一次产出，锚定/光环效应）拆为**多腿独立评分**——relevance
 （内容相关性，全局门控，拍板 4 台词随 input_modalities 档位）+ 证据充分
@@ -278,7 +278,7 @@ def score_relevance(llm, spec: GenerationSpec, candidates: list,
                     trace: ProduceTrace | None) -> list[dict]:
     """relevance 腿（内容级相关性）：全候选分批打分，返回平契约判定。
 
-    流程（docs/2026-12-14-closed-scorer-refactor-design.md §3.3/§4.2，
+    流程（
     2026-12-15 拍板 §0-3）：候选按 cfg.relevance_batch 连续切批（尾批
     不足照常；空候选不调用 LLM，直接返回 []）；每批 prompt =
     SCORER_TEMPLATE_TEXT 五槽注入——goal/stand 直取模板常量（自身无
@@ -427,7 +427,7 @@ def score_evidence(llm, spec: GenerationSpec, tags: list[dict], leg: str,
                     trace: ProduceTrace | None) -> list[dict]:
     """证据腿（证据充分性）：过门判定的 tag_id 集按腿独立打分。
 
-    流程（docs/2026-12-14-closed-scorer-refactor-design.md §3.3/§4.2，
+    流程（
     2026-12-15 拍板 §0-2/§0-3）：`tags` 为 relevance 过门判定
     `[{tag_id, score(未用), reason(未用)}, ...]`——本腿只评其 tag_id 集；
     按 cfg.relevance_batch 连续切批（与 relevance 腿同参数同口径）；每批

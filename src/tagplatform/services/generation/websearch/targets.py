@@ -12,6 +12,11 @@
   新词，`origin="generated"`，搜索依据为**目录的描述**
   （`Directory.description`）。
 
+v6 增量：目标对象额外携带 `all_tags`（目录含子目录下全部未废弃标签，
+固定值与泛化值都算，库内顺序）作为新流程的目录全量词表；二分口径
+不变（v5 的 `tags` 仍是不含泛化值的分类候选）。解析另支持 `dir_ids`
+范围过滤（非空时只保留落在范围内的目录，含子目录）。
+
 `dir_id` 随库重建会变化，因此解析总是遍历 `library.dirs()` 现查，
 不缓存、不硬编码 id。目录顺序即库内顺序（确定性遍历）。
 """
@@ -19,6 +24,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from tagplatform.services.tags.library import (
@@ -52,6 +58,8 @@ class WebSearchDirTarget:
       （产出库外新词）；
     - `tags`：classify 时的候选词表（含子目录，未废弃且 `val_fixed`，
       库内顺序）；newword 时恒为空元组；
+    - `all_tags`：目录（含子目录）下全部未废弃标签——固定值与泛化值都
+      算，库内顺序（v6 新流程的目录全量词表；`tags` 仍是 v5 分类候选）；
     - `description`：检索与 prompt 的依据文本（新词任务的主输入，
       classify 任务也随行进 prompt 帮模型理解目录口径）。
     """
@@ -62,6 +70,8 @@ class WebSearchDirTarget:
     description: str
     task_type: str
     tags: tuple[TagDef, ...] = ()
+    # v6 增量：目录全量词表（不含废弃行；固定值 + 泛化值）
+    all_tags: tuple[TagDef, ...] = ()
 
     @property
     def is_classify(self) -> bool:
@@ -83,15 +93,35 @@ def _active_tags(library: TagLibrary, dir_id: str) -> tuple[TagDef, ...]:
     )
 
 
-def resolve_targets(library: TagLibrary) -> tuple[WebSearchDirTarget, ...]:
-    """遍历所有 `dir_online` 目录，按有无可用标签二分为分类/新词任务。
+def _non_deprecated_tags(library: TagLibrary, dir_id: str) -> tuple[TagDef, ...]:
+    """目录（含子目录）内全部未废弃标签：固定值与泛化值都算，库内顺序。
 
-    返回元组按库内目录顺序排列；没有任何 `dir_online` 目录时返回空
-    元组（调用方据此整轮零产出）。
+    v6 新流程的目录全量词表——泛化值行（「该目录收自由文本值」的声明）
+    也要进词表让模型产出对应类型；是否可用作分类候选仍由 `_active_tags`
+    单独裁定（二分口径不变）。
     """
+    return tuple(
+        tag for tag in library.tags_in_dirs([dir_id])
+        if (tag.status or "active") not in DEPRECATED_STATUSES
+    )
+
+
+def resolve_targets(library: TagLibrary,
+                    dir_ids: Sequence[str] | None = None
+                    ) -> tuple[WebSearchDirTarget, ...]:
+    """遍历 `dir_online` 目录，按有无可用标签二分为分类/新词任务。
+
+    `dir_ids` 非空时只保留 `dir_id` 落在 `library.descendants(list(dir_ids))`
+    （含子目录）里的目录；None/空 = 全库。返回元组按库内目录顺序排列；
+    没有任何参与打标的 `dir_online` 目录时返回空元组（调用方据此整轮
+    零产出）。
+    """
+    allowed = library.descendants(list(dir_ids)) if dir_ids else None
     targets: list[WebSearchDirTarget] = []
     for directory in library.dirs():
         if directory.dir_type != DIR_ONLINE:
+            continue
+        if allowed is not None and directory.dir_id not in allowed:
             continue
         tags = _active_tags(library, directory.dir_id)
         task_type = TASK_CLASSIFY if tags else TASK_NEWWORD
@@ -103,6 +133,7 @@ def resolve_targets(library: TagLibrary) -> tuple[WebSearchDirTarget, ...]:
             description=directory.description or "",
             task_type=task_type,
             tags=tags,
+            all_tags=_non_deprecated_tags(library, directory.dir_id),
         ))
     if not targets:
         logger.warning("联网搜索：标签库里没有任何 dir_online 目录，本轮零产出")

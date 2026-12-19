@@ -1305,6 +1305,8 @@ def test_generate_leg_tone_extends_vector_queries(session, content_fixture,
                         lambda: _gen_leg_settings(
                             closed_generate_recall_min_cos=2.0,
                             recall_top_k_per_type=2))
+    # 嵌入替身按文本查表,校准锚定单场景文本宇宙——裁掉夹具第二场景
+    content_fixture.content.scenes = [content_fixture.content.scenes[0]]
     spec = _build_spec(session, content_fixture, run_id="r30")
     embedder = _GenLegEmbedder()
 
@@ -1803,9 +1805,8 @@ def test_v5_end_to_end_mock(session, content_fixture):
         assert tag.target_type == "content"
         assert tag.target_id == content_fixture.asset.asset_id
         # 拍板 7：证据从 relevance reason 提取（mock 分≥3 恒引 scene_id）
-        assert tag.evidence and all(
-            e.scene_id == content_fixture.content.scenes[0].scene_id
-            for e in tag.evidence)
+        scene_ids = {s.scene_id for s in content_fixture.content.scenes}
+        assert tag.evidence and all(e.scene_id in scene_ids for e in tag.evidence)
     # 排序 = sf 降序（入库行序既有口径）
     sfs = [t.relevance_score for t in produced]
     assert sfs == sorted(sfs, reverse=True)
@@ -1870,9 +1871,8 @@ def test_v5_non_content_scope_dropped(session, content_fixture):
     scene_rows = [t for t in produced if t.target_type == "scene"]
     assert scene_rows, "scene scope 候选应产出场景级实例（Phase 3）"
     for tag in scene_rows:
-        assert tag.target_id in {"scene_001"
-                                 for scene in
-                                 content_fixture.content.scenes}
+        assert tag.target_id in {s.scene_id
+                                 for s in content_fixture.content.scenes}
         assert tag.dir_id == "dir_scene"
         assert tag.evidence, "场景级空证据应兜底挂载场景（拍板 7）"
         assert set(tag.evidence_scores) <= {"desc", "dialogue", "visual"}
@@ -2003,7 +2003,7 @@ def test_v5_levels_per_scope_top_n(session, content_fixture):
     """v17 粒度分轨选择：max_tags 仅内容级；场景/角色级每锚点 Top2。
 
     三池各有候选（content 基线 + scene tag_301 + character tag_401）：
-    max_tags=1 时内容级独立截 1 条（保底+补足）；场景级单场景锚点候选
+    max_tags=1 时内容级独立截 1 条（保底+补足）；场景级每场景锚点候选
     1 条 → 1 条（Top2 上限不硬凑）；角色级同理。v17 语义钉子：max_tags
     对场景/角色级输出量无影响（分轨行为钉子详见 test_v5_anchor_top2_cap）。
     """
@@ -2039,9 +2039,10 @@ def test_v5_levels_per_scope_top_n(session, content_fixture):
     assert set(by_scope) == {"content", "scene", "character"}
     # 内容级：max_tags=1 恰 1 条（Top N 仅内容级生效）
     assert len(by_scope["content"]) == 1
-    # 场景级/角色级：每锚点 Top2——tag_301 是场景池唯一候选；fixture
-    # 单场景 → 每场景 1 条（Top2 上限下候选不足 2 按实出）
-    assert len(by_scope["scene"]) == 1
+    # 场景级/角色级：每锚点 Top2——tag_301 是场景池唯一候选；每场景
+    # 锚点恰 1 条（Top2 上限下候选不足 2 按实出）
+    scene_ids = {s.scene_id for s in content.content.scenes}
+    assert {t.target_id for t in by_scope["scene"]} == scene_ids
     per_scene = {}
     for t in by_scope["scene"]:
         per_scene.setdefault(t.target_id, []).append(t)
@@ -2051,7 +2052,8 @@ def test_v5_levels_per_scope_top_n(session, content_fixture):
     for t in by_scope["character"]:
         per_char.setdefault(t.target_id, []).append(t)
     assert all(len(rows) <= 2 for rows in per_char.values())
-    assert len(produced) == 3  # max_tags=1 分轨：内容 1 + 场景 1 + 角色 1
+    # max_tags=1 分轨：内容 1 + 每场景 1 + 角色 1
+    assert len(produced) == 2 + len(scene_ids)
 
 
 def test_v5_anchor_top2_cap(session, content_fixture):

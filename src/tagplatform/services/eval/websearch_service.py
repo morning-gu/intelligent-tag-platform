@@ -16,14 +16,23 @@ produce → 终态落盘。每片走与正式生成零漂移的路径：`build_s
 report.md / metrics.csv）。联网搜索生产器不落审计（无 audit/ 目录，
 produce 调用无 report_dir 传参需求）。
 
-**无评审**：联网搜索产出是「检索 + 抽取」的统计型事实（奖项新词 + 库内
-素材来源命中），没有排序真值也没有可争辩的三维质量判定，本服务没有
-评审步骤——报告只做 produce 统计（奖项数/来源命中数/新词占比/置信度
-两档分布），open 的 review/rereview/diagnostics 全链路不存在。
+**无评审**：联网搜索产出是「检索 + 抽取」的统计型事实（按目录归纳的
+固定值/泛化值标签），没有排序真值也没有可争辩的三维质量判定，本服务
+没有评审步骤——报告只做按目录指标与过滤漏斗（websearch_report v3），
+open 的 review/rereview/diagnostics 全链路不存在。
 
-**置信度两档**（与 websearch producer 同口径）：片级 `confidence` =
-1.0（检索到资料）或 0.0（无检索资料）；produce 失败片为 None（未知）。
-报告的 `confidence_with_hits` = 置信度 1.0 的成功片占比。
+**真值（Task 7 新格式）**：`gt/*.csv` 三列 `movieId,dirName,tagName`
+（一行一个标签，无分值语义）；起跑 `load_websearch_gt` 现读（表头不是
+联网三列——含闭环格式——阻断起跑），真值目录名必须都在库的 dir_online
+目录名集合里，`websearch_usable_movies` 取可用片清单。meta["gt"] 落
+`{"directories": [dirName, …], "tags": {movieId: {dirName: [tagName,
+…]}}, "mismatched": […]}` 快照，报告比对与 retry 重建共用。
+
+**单片结果行（v6）**：`WebSearchMovieResult.directories` 按目录分组
+（produce 审计条目为序 + 标签自带 dir_id 兜底归组），条目带
+keyword_source/keywords/queries/hit_count/elapsed_ms（v6 审计键）与
+tags/dropped/note——v5 行没有 keyword_source 等键，报告按该键判漏斗
+口径（funnel None）。
 
 **producer 注入**：registry 单例 `WebSearchProducer()` 无 run 级 settings；
 本服务起跑时按 run 级 settings 副本构造新实例并 `dataclasses.replace`
@@ -50,11 +59,9 @@ Python 属性是原子的，无锁读安全；代价是良性竞态窗口——�
 
 历史扫描：`history()` 扫 `websearch_eval_output_root/*/meta.json` 出
 历史行：meta.status=running 且不在进程内注册表 → interrupted（进程死亡
-在磁盘上可辨认）；摘要键（awards / sources / new_ratio /
-confidence_with_hits / avg_per_movie + GT 三键 gt_precision / gt_recall /
-gt_f1）由 websearch_report._read_websearch_summary 读该 run 的
-report.json（缺失全 None，宁缺勿假；v1 旧报告经 orchestration 读侧
-upgrade_websearch_report 惰性升级补全）。
+在磁盘上可辨认）；指标三键（precision / recall / f1，列表级宏平均）由
+websearch_report._read_websearch_summary 读该 run 的 report.json（缺失
+全 None，宁缺勿假）。
 
 分层红线：本模块不 import fastapi（设计文档 §9.4），不 import/call
 persist_tags（评测只读）；评测产物只写
@@ -79,12 +86,10 @@ from pathlib import Path
 
 from tagplatform.services.eval.dataset import (
     _gt_path,
-    load_gt_file,
-    load_gt_tag_categories,
     load_movie_content,
-    scan_datasets,
+    load_websearch_gt,
     select_movies,
-    usable_movies_from_gt,
+    websearch_usable_movies,
 )
 from tagplatform.services.eval.report import _dump_json
 from tagplatform.services.eval.websearch_report import (
@@ -97,9 +102,12 @@ from tagplatform.services.generation.assemble import (
     build_spec,
     load_assembly_context,
 )
-from tagplatform.services.generation.base import GenerationPolicy
-from tagplatform.services.generation.websearch.producer import WebSearchProducer
-from tagplatform.services.tags.library import TagLibrary
+from tagplatform.services.generation.base import GenerationPolicy, ProducedTag
+from tagplatform.services.generation.websearch.producer import (
+    WebSearchProducer,
+    flow_prompt_version,
+)
+from tagplatform.services.tags.library import DIR_ONLINE, TagLibrary
 from tagplatform.services.tags.library_xlsx import library_from_xlsx
 from tagplatform.settings import Settings
 
@@ -144,16 +152,18 @@ class EvalValidationError(ValueError):
 class WebSearchMovieResult:
     """单片干跑结果（联网搜索评测的原子产出，报告组装的输入）。
 
-    - `awards` 行 `{"name","desc","reason"}`：奖项新词（origin=generated，
-      tag_id=None——挂「获奖情况/荣誉」目录的候选新词）；
-    - `sources` 行 `{"tag_id","tag_name","reason"}`：素材来源库内命中
-      （origin=catalog，tag_id 必填库内词）；
-    - `evidence` 行 `{"description","url"}`：本片检索证据（producer 全片
-      共享同一 Evidence 列表——逐条去重后转行；url 为 None 时仍展示描述）；
-    - `confidence`：片级置信度两档（producer 同口径）——1.0=检索到资料 /
-      0.0=无检索资料；produce 失败片为 None（未知）；
+    - `directories`：按目录分组的产出（`_movie_directories` 组装，以
+      produce 审计条目为序）：条目含 `dir_id`/`dir_name`/`note`/`tags`
+      /`dropped` 与 v6 流程的 `keyword_source`/`keywords`/`queries`/
+      `hit_count`/`elapsed_ms`；`tags` 行 `{"tag_id","tag_name",
+      "tag_type","origin","reason","evidence":[{"description","url"}]}`，
+      `dropped` 行 `{"tag_id","tag_name","reason","cause"}`（v6 审计
+      过滤）。v5 行的条目没有 keyword_source/keywords/elapsed_ms 键
+      （报告按该键判漏斗口径）；
     - `ok=False` 时 `error` 记最后一次 produce 异常（含异常类型名），
-      awards/sources 清空（半截产出不可信）；
+      directories 清空（半截产出不可信）；ok 片没有任何目录条目时
+      （producer 提前返回）逐目录合成零产出条目——真值非空目录的召回
+      如实记 0，不因缺条目被报告漏掉；
     - `elapsed_ms` 覆盖该片全部尝试（含重试）。
     """
 
@@ -161,11 +171,8 @@ class WebSearchMovieResult:
     title: str
     ok: bool
     error: str | None
-    awards: list[dict]
-    sources: list[dict]
-    evidence: list[dict]
-    confidence: float | None
     elapsed_ms: int
+    directories: list[dict] = field(default_factory=list)
 
 
 @dataclass
@@ -210,7 +217,8 @@ class _WebSearchJob:
     dataset_root: str
     context: AssemblyContext
     run_settings: Settings
-    # GT 对比快照（起跑 _snapshot_gt 的独立引用；None = 无 GT 对比段）
+    # GT 快照（Task 9 约定形态：directories/tags/mismatched；起跑快照的
+    # 独立引用，报告比对与 retry 重建共用）
     gt: dict | None = None
     live: dict = field(default_factory=dict)
     live_lock: threading.Lock = field(default_factory=threading.Lock)
@@ -238,50 +246,139 @@ class _RetryCtx:
     scope: frozenset
 
 
-def _snapshot_gt(gt_rows: dict[str, dict[str, float]],
-                 root: str, gt_file: str) -> dict | None:
-    """GT 行集 + 名称映射 → meta["gt"] 快照（JSON 可序列化，惰性升级源）。
+def _movie_directories(produced: list[ProducedTag], audit: dict,
+                       dir_names: dict[str, str] | None = None) -> list[dict]:
+    """产出标签 + 目录审计条目 → 单片结果行的 directories 列表。
 
-    - `movies`：{movieId: {tagId: relevance}}——行集原样（集合真值，
-      relevance 全 1.0 但保留字段：比对按 tagId 集合，升级重建无需假设）；
-    - `names`：{tagId: {name, category}}——只留行集引用到的 id（对比
-      只需要被引用的子集，names 全表 1261 行只取引用部分）。
+    以审计条目为序（produce 按库序追加）；`produced` 标签按自身
+    `dir_id` 归入对应条目的 `tags`（行形 `{"tag_id","tag_name",
+    "tag_type","origin","reason","evidence":[{"description","url"}]}`）；
+    审计里没有条目的目录（测试替身、旧形态——Review Focus）按标签自带
+    `dir_id` 补一个只含 `tags` 的条目，否则指标会凭空少算。
 
-    名称映射目录优先从 gt 文件自身目录推导（显式 gt_path 可能不在
-    root/gt/ 下），回退 root/gt/。tag-categories 缺失/畸形（→ None）时
-    整体返回 None（gt 段缺席，评测照常跑）。
+    审计条目的 v6 专属键（keyword_source/keywords/elapsed_ms）与双发
+    审计键（ai_queries/search_error/second_hop）只在条目真的带了该
+    键时透传——v5 审计条目没有它们，结果行因此也没有（报告按
+    keyword_source 键判漏斗口径）。`note` 取审计条目的
+    skipped_reason / dir_error（运行器没有 note 直传渠道）。
+    `dir_names`（dir_id → 目录名）来自起跑库快照：审计条目缺 dir_name
+    或补条目时回填，无映射 → 空串。
     """
-    gt_dir = os.path.dirname(gt_file)
-    names = (load_gt_tag_categories(gt_dir)
-             if gt_dir and os.path.isdir(gt_dir) else None)
-    if names is None:
-        names = load_gt_tag_categories(root)
-    if not names:
-        return None
-    referenced = {tag_id for tags in gt_rows.values() for tag_id in tags}
-    snapshot_names = {tag_id: {"name": name, "category": category}
-                      for tag_id, (name, category) in names.items()
-                      if tag_id in referenced}
-    if not snapshot_names:
-        return None
-    return {"movies": gt_rows, "names": snapshot_names}
+    names = dir_names or {}
+    grouped: dict[str, list[dict]] = {}
+    for tag in produced:
+        grouped.setdefault(tag.dir_id or "", []).append({
+            "tag_id": tag.tag_id,
+            "tag_name": tag.tag_name,
+            "tag_type": tag.tag_type,
+            "origin": tag.origin,
+            "reason": tag.generation_reason,
+            # 证据随标签行（producer 全片共享同一 Evidence 列表，逐标签
+            # 转行；scene_id/start/end 是库内锚点概念，本模式无场景，
+            # 报告面只需要描述 + 链接）
+            "evidence": [{"description": ev.description, "url": ev.url}
+                         for ev in tag.evidence],
+        })
+    entries: list[dict] = []
+    for entry in audit.get("directories") or []:
+        dir_id = entry.get("dir_id") or ""
+        note = "；".join(text for text in (entry.get("skipped_reason"),
+                                          entry.get("dir_error")) if text)
+        item: dict = {
+            "dir_id": dir_id,
+            "dir_name": entry.get("dir_name") or names.get(dir_id, ""),
+            "queries": entry.get("queries"),
+            "hit_count": entry.get("hit_count"),
+            "note": note,
+            "tags": grouped.pop(dir_id, []),
+            "dropped": entry.get("dropped") or [],
+        }
+        # 双发审计的 AI 腿与二跳留痕：只在条目带了该键时透传（v5 单发
+        # /旧 run 审计没有，结果行不强加；报告层原样拷贝本行进
+        # report.json/live.json，无需另改）。
+        for key in ("ai_queries", "search_error", "second_hop",
+                    "keyword_source", "keywords", "elapsed_ms"):
+            if key in entry:
+                item[key] = entry[key]
+        entries.append(item)
+    for dir_id, tags in grouped.items():  # 没有审计条目的目录：只含 tags
+        entries.append({"dir_id": dir_id, "dir_name": names.get(dir_id, ""),
+                        "queries": None, "hit_count": None, "note": "",
+                        "tags": tags, "dropped": []})
+    return entries
 
 
-def _gt_movies(gt: dict | None) -> dict[str, dict[str, float]] | None:
-    """meta["gt"] 快照 → 行集（assemble 的 gt 形参形态）。"""
-    return gt.get("movies") if isinstance(gt, dict) else None
+def _empty_directories(job: "_WebSearchJob", note: str) -> list[dict]:
+    """ok 片没有任何目录条目（producer 提前返回，如片名为空）→ 逐目录合成
+    零产出条目。
+
+    producer 提前返回时 audit 没有目录条目，`_movie_directories` 返回空
+    列表——报告按（影片 × 目录）比对时该片真值不进分母，目录召回虚高，
+    设计口径「真值非空而产出为空 → 精确率记空、召回率 0」落不了地。合成
+    条目与正常条目同形（tags/dropped 空、queries/hit_count 无检索为 None、
+    note 取资产级 skipped_reason，缺省空串；双发审计键同为 None/缺省，
+    与 v5 正常条目一致）；v6 run 补 null/空 的 v6 专属
+    键，v5 run 不带（漏斗按 keyword_source 键判口径，不得被合成条目误开）。
+    目录清单取 run 真值快照的 directories（dir_id 经起跑库快照回查，无
+    同名目录 → 空串）。
+    """
+    gt_dirs = (job.gt or {}).get("directories") or []
+    if not gt_dirs:
+        return []
+    ids_by_name: dict[str, str] = {}
+    for directory in job.context.library.dirs():
+        ids_by_name.setdefault(directory.dir_name, directory.dir_id)
+    is_v6 = job.context.policy.websearch_flow == "v6"
+    entries: list[dict] = []
+    for name in gt_dirs:
+        entry: dict = {
+            "dir_id": ids_by_name.get(name, ""),
+            "dir_name": name,
+            "queries": None,
+            "hit_count": None,
+            "note": note,
+            "tags": [],
+            "dropped": [],
+        }
+        if is_v6:
+            entry.update({"keyword_source": None, "keywords": [],
+                          "elapsed_ms": None})
+        entries.append(entry)
+    return entries
 
 
-def _gt_names(gt: dict | None) -> dict[str, tuple[str, str]] | None:
-    """meta["gt"] 快照 → 名称映射（assemble 的 gt_names 形参形态）。"""
-    if not isinstance(gt, dict):
-        return None
-    names = gt.get("names")
-    if not isinstance(names, dict):
-        return None
-    return {str(tag_id): (item.get("name"), item.get("category"))
-            for tag_id, item in names.items()
-            if isinstance(item, dict) and item.get("name")}
+def _gt_mismatched(gt: dict[str, dict[str, list[str]]],
+                   library: TagLibrary) -> list[dict]:
+    """真值里不在固定值目录标签清单内的名称 → mismatched 行。
+
+    口径（与真值转换脚本同款）：目录下的标签**全是固定值**（无任何
+    val_generalized）时，真值名称必须在标签清单里——泛化值目录允许
+    模型给出清单外的实际值（奖项名），不校验。行形
+    `{"dir_name", "tag_name"}`，随 meta["gt"] 快照进报告
+    （mismatched_gt_tags 段透出）。
+    """
+    tags_by_dir: dict[str, list] = {}
+    for tag in library.tags():
+        tags_by_dir.setdefault(tag.dir_id, []).append(tag)
+    dir_ids_by_name: dict[str, list[str]] = {}
+    for directory in library.dirs():
+        if directory.dir_type == DIR_ONLINE:
+            dir_ids_by_name.setdefault(directory.dir_name, []).append(
+                directory.dir_id)
+    mismatched: list[dict] = []
+    for dir_name in sorted({name for names in gt.values() for name in names}):
+        tags = [tag for dir_id in dir_ids_by_name.get(dir_name, [])
+                for tag in tags_by_dir.get(dir_id, [])]
+        if not tags or any(tag.tag_type == "val_generalized" for tag in tags):
+            continue
+        known = {tag.tag_name for tag in tags}
+        for dir_tags in gt.values():
+            for name in dir_tags.get(dir_name, []):
+                if name not in known and {"dir_name": dir_name,
+                                          "tag_name": name} not in mismatched:
+                    mismatched.append({"dir_name": dir_name,
+                                       "tag_name": name})
+    return mismatched
 
 
 def _now_iso() -> str:
@@ -366,7 +463,8 @@ class WebSearchEvalService:
         ——兼容口径）、`dataset_root`（请求级数据集根，优先于
         effective_root 的进程 override/settings，起跑快照进 job）。
 
-        校验序：数据集/gt 可读 → 选片非空 → concurrency ≥ 1 → 库就绪 →
+        校验序：数据集/gt 文件可读（联网格式，表头不符阻断）→ 真值目录
+        都在库的 dir_online 集合 → 选片非空 → concurrency ≥ 1 → 库就绪 →
         Busy/上限（仍在校验段最后一位：自有活跃集合 + 对端评测服务 probe
         的活跃计数合计）。校验失败抛 `EvalValidationError`（不占活跃
         集合）；合计达 `eval_max_active_runs` 抛 `RunBusyError`。
@@ -377,32 +475,37 @@ class WebSearchEvalService:
             # 评测链零 DB（Task 10）：库必须显式传入（编排层总是传
             # library_from_xlsx 的桥接结果），漏传按库未就绪报错
             raise EvalValidationError("标签库未就绪，无法启动联网搜索评测")
-        # gt：显式路径优先；缺省按 dataset id 走扫描校验（兼容口径——
-        # 未知/畸形 dataset 的报错文案与既往一致）
+        # gt：显式路径优先；缺省按 dataset id 推导（兼容口径——文件缺失
+        # 即数据集不存在，报错文案与既往一致）
         if gt_path is None:
-            info = next((i for i in scan_datasets(root)
-                         if i.id == dataset_id), None)
-            if info is None:
+            gt_file = _gt_path(root, dataset_id)
+            if not os.path.isfile(gt_file):
                 raise EvalValidationError(
                     f"评测数据集不存在或不可解析：{dataset_id!r}（{root}）")
-            gt_file = _gt_path(root, dataset_id)
         else:
             gt_file = gt_path
-        # GT 对比快照（v2）：行集（集合真值）+ 名称映射。gt 表本身不可读
-        # 照旧阻断起跑（select 片清单依赖它）；tag-categories 缺失/畸形
-        # （load_gt_tag_categories → None）才走容错——gt 段整段缺席
-        # （对比是增强项，不阻断评测）。注意 root 与 gt_file 的目录可能
-        # 不同（显式 gt_path 优先），名称映射优先从 gt 文件自身目录取，
-        # 回退 root/gt/。
-        try:
-            gt_rows = load_gt_file(gt_file)
-        except ValueError as exc:
-            raise EvalValidationError(str(exc)) from None
-        gt_snapshot = _snapshot_gt(gt_rows, root, gt_file)
-        try:
-            usable = usable_movies_from_gt(root, gt_file)
-        except ValueError as exc:
-            raise EvalValidationError(str(exc)) from None
+            if not os.path.isfile(gt_file):
+                raise EvalValidationError(f"gt 数据不存在或无法解析：{gt_file}")
+        # 联网真值（Task 7 新格式）：表头不是 movieId,dirName,tagName
+        # （含编码非法）→ None → 阻断起跑——闭环格式 gt 文件在这里显式
+        # 拒绝（两个数据集列表互不可见，起跑侧同样互斥）
+        gt = load_websearch_gt(gt_file)
+        if gt is None:
+            raise EvalValidationError(
+                "gt 数据不是联网评测真值文件（表头应为 movieId,dirName,tagName）"
+                f"：{gt_file}")
+        # 真值目录名必须都在库的 dir_online 目录名集合里（联网评测的比对
+        # 单元是「影片 × 目录」，目录不在库中则产出与真值无法对上）
+        online_dir_names = {d.dir_name for d in library.dirs()
+                            if d.dir_type == DIR_ONLINE}
+        unknown_dirs = sorted({name for names in gt.values()
+                               for name in names} - online_dir_names)
+        if unknown_dirs:
+            raise EvalValidationError(
+                "真值文件里有标签库中不存在的联网目录："
+                + ", ".join(unknown_dirs))
+        # 可用片清单：真值影片 ∩ data/<tt>/content.json 存在（Task 7 口径）
+        usable = websearch_usable_movies(root, gt)
         try:
             selected = select_movies(usable,
                                      (movies or {}).get("mode"),
@@ -472,8 +575,15 @@ class WebSearchEvalService:
                            if library_xlsx_md5 else {})},
             "policy": {key: value for key, value in asdict(context.policy).items()
                        if key != "generation_batch"},
+            # prompt 口径版本按流程开关取（v5 起跑记 websearch-v5，不读
+            # producer 类属性——那只是缺省流程的版本）；keyword_source 是
+            # v6 专属口径（v5 无关键字来源概念），只 v6 run 落该键
             "prompt": {"mode": "websearch",
-                       "version": context.producer.prompt_version},
+                       "version": flow_prompt_version(context.policy),
+                       "flow": context.policy.websearch_flow,
+                       **({"keyword_source":
+                           context.policy.websearch_keyword_source}
+                          if context.policy.websearch_flow == "v6" else {})},
             "llm_model": getattr(self._llm, "model", ""),
             "embedding_model": getattr(self._embedder, "name", ""),
             # 在途 LLM 预算留痕（eval-concurrent 2026-12，spec §4.1）：起跑
@@ -483,9 +593,15 @@ class WebSearchEvalService:
                        "ids": list(selected)},
             "concurrency": concurrency,
         }
-        if gt_snapshot is not None:
-            # GT 对比快照进 meta：报告组装与惰性升级共用（见 _snapshot_gt）
-            meta["gt"] = gt_snapshot
+        # GT 快照（报告比对段的数据源，Task 9 约定形态）：directories 按
+        # 库序固化（报告目录表顺序跨 run 稳定）；mismatched = 固定值目录
+        # 下不在标签清单里的真值名称（报告 mismatched_gt_tags 段透出）
+        gt_dir_names = {name for names in gt.values() for name in names}
+        gt_dirs = [d.dir_name for d in library.dirs()
+                   if d.dir_type == DIR_ONLINE and d.dir_name in gt_dir_names]
+        gt_snapshot = {"directories": gt_dirs, "tags": gt,
+                       "mismatched": _gt_mismatched(gt, library)}
+        meta["gt"] = gt_snapshot
         run_dir = Path(self.settings.websearch_eval_output_root) / run_id
         # job 级副本：meta dict 起跑后仍会被 skeleton/worker 逐步补键，
         # gt 快照单独引用避免共享可变 dict（报告组装只读）
@@ -604,10 +720,9 @@ class WebSearchEvalService:
         status/done/total/failed 取注册表活值（meta.json 只在起跑/终态写
         盘，运行中逐片进度不落 meta）；不在注册表 → 进程已死，标
         `interrupted`。读侧容错（宁缺勿崩）：meta 缺失/损坏的 run 跳过。
-        摘要键（awards / sources / new_ratio / confidence_with_hits /
-        avg_per_movie + GT 三键 gt_precision / gt_recall / gt_f1）由
+        指标三键（precision / recall / f1，列表级宏平均）由
         `_read_websearch_summary` 读该 run 的 report.json；报告缺失/截断
-        → 各键 None（宁缺勿假；v1 旧报告无 GT 键 → None）。
+        → 各键 None（宁缺勿假；v3 前的旧报告无该三键 → None）。
         """
         root = Path(self.settings.websearch_eval_output_root)
         try:
@@ -649,16 +764,11 @@ class WebSearchEvalService:
                 "started_at": meta.get("started_at"),
                 "finished_at": meta.get("finished_at"),
                 "error": meta.get("error"),
-                # 历史摘要键：_read_websearch_summary 读 report.json，
-                # 缺失全 None；GT 三键 v1 旧报告无 → None
-                "awards": summary["awards"],
-                "sources": summary["sources"],
-                "new_ratio": summary["new_ratio"],
-                "confidence_with_hits": summary["confidence_with_hits"],
-                "avg_per_movie": summary["avg_per_movie"],
-                "gt_precision": summary["gt_precision"],
-                "gt_recall": summary["gt_recall"],
-                "gt_f1": summary["gt_f1"],
+                # 指标三键：_read_websearch_summary 读 report.json，
+                # 缺失全 None
+                "precision": summary["precision"],
+                "recall": summary["recall"],
+                "f1": summary["f1"],
             })
         rows.sort(key=lambda row: row.get("started_at") or "", reverse=True)
         return rows
@@ -767,17 +877,18 @@ class WebSearchEvalService:
 
         每次尝试：load（数据集快照根）→ build_spec（起跑装配快照渲染，
         纯内存零 DB）→ produce（不写库；协议无 session 形参——producer
-        本不落库）。produce 失败清空产出（半截产出不可信）。成功后产出二分：
-        origin=generated → 奖项新词行，origin=catalog → 素材来源命中行；
-        片级置信度取产出行首条的 confidence（同一片的行同值：1.0=有检索
-        资料 / 0.0=无；零产出按 0.0——检索到资料但抽取为空无从判定，与
-        producer 无资料档同口径归 0）。内容从起跑快照根加载
-        （job.dataset_root）——运行中切 override 不影响本 run。
+        本不落库）。produce 传空 audit_out 收目录审计条目（v6 漏斗与
+        keyword_source 口径），产出经 `_movie_directories` 按目录分组；
+        ok 片没有任何目录条目时（producer 提前返回，如片名为空）逐目录
+        合成零产出条目（`_empty_directories`——真值非空目录的召回如实
+        记 0）。produce 失败清空产出（半截产出不可信）。内容从起跑快照
+        根加载（job.dataset_root）——运行中切 override 不影响本 run。
         """
         started = time.perf_counter()
         title = ""
         error: str | None = None
         produced: list = []
+        audit: dict = {}
         for _attempt in range(1 + RETRY_PER_MOVIE):
             try:
                 content = load_movie_content(job.dataset_root, tt)
@@ -785,47 +896,30 @@ class WebSearchEvalService:
                 spec = build_spec(job.context, content=content,
                                   task_id=tt, asset_id=tt,
                                   run_id=f"{job.run_id}:{tt}")
+                audit = {}  # 每次尝试独立审计（失败重试不残留上一轮条目）
                 produced = job.context.producer.produce(
-                    spec, self._llm, self._embedder)
+                    spec, self._llm, self._embedder, audit_out=audit)
                 error = None
                 break
             except Exception as exc:  # noqa: BLE001 —— 单片失败兜底：记 error 继续收敛
                 error = f"{type(exc).__name__}: {exc}"
                 produced = []
-        awards: list[dict] = []
-        sources: list[dict] = []
-        evidence: list[dict] = []
-        confidence: float | None = None
-        if error is None:
-            confidence = produced[0].confidence if produced else 0.0
-            for tag in produced:
-                if tag.origin == "generated":  # 奖项新词（挂获奖情况目录）
-                    awards.append({"name": tag.tag_name,
-                                   "desc": tag.candidate_description,
-                                   "reason": tag.generation_reason})
-                else:  # 素材来源命中（库内既有标签）
-                    sources.append({"tag_id": tag.tag_id,
-                                    "tag_name": tag.tag_name,
-                                    "reason": tag.generation_reason})
-            # 证据随行：全片标签共享同一 Evidence 列表（producer 同一
-            # list 的浅拷贝），逐标签遍历后按 url/描述去重转行。零产出片
-            # 无 produced → 无证据（producer 证据只附着在产出行上）。
-            # scene_id/start/end 是库内锚点概念，本模式无场景——报告面
-            # 只需要描述 + 链接。
-            seen: set[str] = set()
-            for tag in produced:
-                for ev in tag.evidence:
-                    key = ev.url or ev.description
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    evidence.append({"description": ev.description,
-                                     "url": ev.url})
+        # 目录分组：审计条目为序 + 标签自带 dir_id 兜底；失败片清空
+        directories = ([] if error is not None else
+                       _movie_directories(
+                           produced, audit,
+                           dir_names={d.dir_id: d.dir_name
+                                      for d in job.context.library.dirs()}))
+        if error is None and not directories:
+            # ok 片零产出且无目录条目（producer 提前返回，如片名为空跳过
+            # 检索）：逐目录合成零产出条目——否则该片真值不进报告分母，
+            # 目录召回虚高（「真值非空而产出为空 → 精确率记空、召回率 0」）
+            directories = _empty_directories(
+                job, (audit.get("skipped_reason") or "").strip())
         result = WebSearchMovieResult(
             tt=tt, title=title, ok=error is None, error=error,
-            awards=awards, sources=sources, evidence=evidence,
-            confidence=confidence,
-            elapsed_ms=int((time.perf_counter() - started) * 1000))
+            elapsed_ms=int((time.perf_counter() - started) * 1000),
+            directories=directories)
         with self._lock:
             job.live[tt] = result
         return result
@@ -847,9 +941,7 @@ class WebSearchEvalService:
                     meta = {**job.meta, "status": "running",
                             "done": state.done, "total": state.total,
                             "failed": state.failed}
-                report = assemble_websearch_report(
-                    results, meta, gt=_gt_movies(job.gt),
-                    gt_names=_gt_names(job.gt))
+                report = assemble_websearch_report(results, meta, gt=job.gt)
                 temporary = run_dir / "live.json.tmp"
                 _dump_json(temporary, report)
                 temporary.replace(run_dir / "live.json")
@@ -1045,14 +1137,20 @@ class WebSearchEvalService:
         return replace(self._runs[run_id])
 
     def _record_result(self, run_id: str, result: WebSearchMovieResult) -> None:
-        """锁内更新注册表并追加 progress.jsonl 一行（增量落盘）。"""
+        """锁内更新注册表并追加 progress.jsonl 一行（增量落盘）。
+
+        行形：tt / ok / 每目录的产出数与被过滤数 / elapsed_ms / error
+        （产出明细在 raw_results，progress 只做进度断点续看的计数）。
+        """
         state = self._runs.get(run_id)
         if state is None:
             return
         line = {"tt": result.tt, "ok": result.ok,
-                "awards": result.awards, "sources": result.sources,
-                "evidence": result.evidence,
-                "confidence": result.confidence,
+                "directories": [{"dir_id": entry.get("dir_id"),
+                                 "dir_name": entry.get("dir_name"),
+                                 "n_tags": len(entry.get("tags") or []),
+                                 "n_dropped": len(entry.get("dropped") or [])}
+                                for entry in result.directories],
                 "elapsed_ms": result.elapsed_ms}
         if result.error is not None:
             line["error"] = result.error
@@ -1106,8 +1204,7 @@ class WebSearchEvalService:
                    [asdict(result) for result in results])
         # 报告三件套（report.json / report.md / metrics.csv）：GT 快照
         # 来自 job.gt（与 meta["gt"] 同源的独立引用）
-        report = assemble_websearch_report(
-            results, meta, gt=_gt_movies(job.gt), gt_names=_gt_names(job.gt))
+        report = assemble_websearch_report(results, meta, gt=job.gt)
         write_websearch_report(run_dir, report)
 
     def _progress_path(self, run_id: str) -> str:

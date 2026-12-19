@@ -53,7 +53,7 @@ def _dump_json(path: Path, payload) -> None:
 
 # ---------------------------------------------------------------- 报告组装与历史扫描
 
-# 部分运行口径（banner 文案；eval.md §4 同口径）
+# 部分运行口径（banner 文案）
 BANNER_PARTIAL = "部分运行：指标仅覆盖完成影片，与全量口径不可直接横比"
 # 银标准警示（MovieTags README §6.5 同口径）：gt 是相关性模型输出非人工标注
 NOTE_SILVER = (

@@ -1,6 +1,10 @@
-import { fetchTagCatalog, type TagNode } from './catalog'
+import { fetchTagCatalog, type DirType, type TagNode } from './catalog'
 
-export async function fetchTagDirectoryOptions(): Promise<{ value: string; label: string }[]> {
+/** 目录下拉选项（value=id、label=从根到本目录的路径串），并带目录类型供
+ * 调用方按场景过滤（联网打标任务只列 dir_online）。 */
+export async function fetchTagDirectoryOptions(): Promise<
+  { value: string; label: string; dir_type: DirType | null }[]
+> {
   const items: TagNode[] = []
   const limit = 100
   for (let offset = 0; ; offset += limit) {
@@ -19,6 +23,6 @@ export async function fetchTagDirectoryOptions(): Promise<{ value: string; label
       seen.add(node.id)
       node = node.parent_id ? byId.get(node.parent_id) : undefined
     }
-    return { value: directory.id, label: path.join(' / ') }
+    return { value: directory.id, label: path.join(' / '), dir_type: directory.dir_type }
   })
 }

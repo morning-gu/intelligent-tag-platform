@@ -1,6 +1,6 @@
 """标签治理流水线 v2：TagRow 行集 → 目录/标签双表落位 + 结果摘要直返。
 
-落位规则（计划契约速查，docs/table_design.md §2.1/§8）：
+落位规则：
 - 行分类：解析层显式标记优先（`TagRow.is_dir` 三态：True 目录行 /
   False 标签行 / None 未表态），未表态行按"名称被批内任一行 parent_tag
   引用"推断为目录。目录行 → **tag_catalog**（dir_type 取行值（树状 XML

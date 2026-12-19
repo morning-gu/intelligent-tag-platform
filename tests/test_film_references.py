@@ -131,7 +131,7 @@ def test_reference_cli_preserves_task_scope_and_options(tmp_path, monkeypatch, u
         "dataset_root": str(tmp_path), "holdout_ids": ["target"], "reference_ids": ["source"],
         "rankings": {"target": [["source", 0.95]]},
     }), encoding="utf-8")
-    workbook = Path("docs/movietags-qr1.xlsx").read_bytes()
+    workbook = Path("docs/tags/movietags-qr1.xlsx").read_bytes()
     (tmp_path / "movietags-qr1.xlsx").write_bytes(workbook)
     baseline = library_from_xlsx(workbook)
     theme, mood = baseline.open_generation_dirs(None)[:2]

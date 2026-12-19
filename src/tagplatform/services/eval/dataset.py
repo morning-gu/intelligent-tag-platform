@@ -23,6 +23,12 @@
 3. **评哪些片**：`select_movies` 三种模式（preset30 固定 seed 抽样 /
    all / custom 越权显式拒绝）。
 
+联网搜索评测（websearch v6）的真值是同目录下的另一种形制：`gt/*.csv`
+三列 `movieId,dirName,tagName`（一行一个标签，无分值语义）。
+`load_websearch_gt` / `scan_websearch_datasets` / `websearch_movie_entries`
+只收这种表头的文件——闭环与开放评测的扫描按首行判畸形会自动跳过它们，
+两个数据集列表互不可见，闭环侧扫描不需要改。
+
 缓存纪律（closed_eval 三分，原 docstring 段落随使用方迁入本层）
 ==============================================================
 
@@ -49,15 +55,20 @@ from tagplatform.services.content.dataset import DatasetReader
 __all__ = [
     "PRESET_SEED",
     "PRESET_SIZE",
+    "WEBSEARCH_GT_HEADER",
     "DatasetInfo",
     "load_gt_file",
     "load_gt_tag_categories",
     "load_movie_content",
+    "load_websearch_gt",
     "movie_entries",
     "scan_datasets",
+    "scan_websearch_datasets",
     "select_movies",
     "usable_movies",
     "usable_movies_from_gt",
+    "websearch_movie_entries",
+    "websearch_usable_movies",
 ]
 
 # 试点 30 部：seed 钉死保证换机器重跑抽到同一批片（spec §6）
@@ -285,6 +296,112 @@ def movie_entries(root: str, dataset_id: str) -> list[dict[str, str]]:
                 None)
     if info is None:
         raise ValueError(f"数据集不存在或无法解析：dataset_id={dataset_id!r}"
+                         f"（{_gt_path(root, dataset_id)}）")
+    return [{"tt": tt,
+             "title": _read_title(os.path.join(root, "data", tt, "content.json"))}
+            for tt in info.usable_movies]
+
+
+# ---------------------------------------------------------------- 联网评测真值（websearch v6）
+
+# 联网评测 gt CSV 的合法首行（一行一个标签：影片 × 目录 × 标签名，无分值
+# 语义；与闭环三列 movieId,tagId,relevance 不同形，两边按表头互斥）
+WEBSEARCH_GT_HEADER = ("movieId", "dirName", "tagName")
+
+
+def load_websearch_gt(path: str) -> dict[str, dict[str, list[str]]] | None:
+    """读联网评测真值 CSV → {movieId: {dirName: [tagName, …]}}；畸形 → None
+    （宁缺勿崩）。
+
+    首行不是三列 `movieId,dirName,tagName`、或任何数据行列数不对、或编码
+    不是合法 UTF-8（如 Windows Excel 导出的 GBK——解码抛 UnicodeDecodeError，
+    ValueError 子类）→ 整份文件判无效（调用方跳过该文件）。手写差异
+    （Review Focus）都容忍：BOM（utf-8-sig 剥掉）、CRLF、空行（跳过）、
+    重复行——同一（影片、目录、标签）只保留一条。websearch gt 是百行级
+    小文件，不进 (path, mtime) 进程内缓存，每次现读。
+    """
+    table: dict[str, dict[str, list[str]]] = {}
+    try:
+        with open(path, encoding="utf-8-sig", newline="") as f:
+            reader = csv.reader(f)
+            if next(reader, None) != list(WEBSEARCH_GT_HEADER):
+                return None  # 空文件/首行不对 → 无效
+            for row in reader:
+                if not row:
+                    continue  # 空行不算数据行
+                if len(row) != 3:
+                    return None
+                movie_id, dir_name, tag_name = row
+                tags = table.setdefault(movie_id, {}).setdefault(dir_name, [])
+                if tag_name not in tags:
+                    tags.append(tag_name)
+    except (OSError, ValueError, csv.Error):  # ValueError 覆盖解码失败（同 _read_gt_table 口径）
+        return None
+    return table
+
+
+def websearch_usable_movies(root: str,
+                            gt: dict[str, dict[str, list[str]]]) -> list[str]:
+    """联网真值表 → usable 片清单（真值影片 ∩ `data/<tt>/content.json` 存在，
+    按 movieId 排序）——scan_websearch_datasets 与联网评测起跑共一口径
+    （无 gt 分值语义，只看真值里出现过的影片）。"""
+    if not root:
+        return []
+    return [movie_id for movie_id in sorted(gt)
+            if os.path.isfile(os.path.join(root, "data", movie_id,
+                                           "content.json"))]
+
+
+def scan_websearch_datasets(root: str) -> list[DatasetInfo]:
+    """扫 `root/gt/*.csv`（联网格式）→ 可评数据集列表（按 id 排序）。
+
+    只收 `load_websearch_gt` 解析成功的文件——闭环格式/畸形 gt 跳过该
+    文件，不影响其余（宁缺勿崩）；根目录不存在 → 空列表。
+    `n_movies` 为真值里的影片数，`n_tags` 为不同（目录、标签）组合数
+    （跨影片去重），`usable_movies` 为真值影片中存在
+    `data/<movieId>/content.json` 的那些。
+    """
+    if not root:
+        return []
+    gt_dir = os.path.join(root, "gt")
+    try:
+        names = sorted(os.listdir(gt_dir))
+    except OSError:
+        return []
+    infos: list[DatasetInfo] = []
+    for name in names:
+        if not name.endswith(".csv"):
+            continue
+        path = os.path.join(gt_dir, name)
+        gt = load_websearch_gt(path)
+        if gt is None:
+            continue
+        combos = {(dir_name, tag_name)
+                  for dir_tags in gt.values()
+                  for dir_name, tag_names in dir_tags.items()
+                  for tag_name in tag_names}
+        infos.append(DatasetInfo(
+            id=name[:-len(".csv")],
+            gt_path=path,
+            n_movies=len(gt),
+            n_tags=len(combos),
+            usable_movies=websearch_usable_movies(root, gt),
+        ))
+    infos.sort(key=lambda info: info.id)
+    return infos
+
+
+def websearch_movie_entries(root: str, dataset_id: str) -> list[dict[str, str]]:
+    """联网数据集的 usable 影片 → [{tt, title}]，按 tt 排序（前端选片列表）。
+
+    标题读 content.json 的 asset.title（进程内缓存）；数据集不存在/畸形
+    → ValueError（与 movie_entries 同口径）。
+    """
+    info = next((i for i in scan_websearch_datasets(root)
+                 if i.id == dataset_id), None)
+    if info is None:
+        raise ValueError(f"联网评测数据集不存在或无法解析："
+                         f"dataset_id={dataset_id!r}"
                          f"（{_gt_path(root, dataset_id)}）")
     return [{"tt": tt,
              "title": _read_title(os.path.join(root, "data", tt, "content.json"))}

@@ -1,10 +1,10 @@
 // 联网搜索评测 API：/eval/websearch 路由族的类型契约与取数函数。
-// 镜像 evalOpen.ts 但去评审链路（统计型报告无 judge/review/诊断端点）。
+// 镜像 evalOpen.ts 但去评审链路（按目录指标报告无 judge/review/诊断端点）。
 // 类型形状与后端 tagplatform/api/routers/eval.py 的 Pydantic 模型、
-// websearch_report.assemble_websearch_report 组装的 report.json 结构一致：
-// 后端 None（无报告/算不出）一律以 null 透传，前端按「暂无」口径呈现
-// （None≠0 纪律）。dataset 三端点与闭环共享 override 状态（写的是同一个
-// override），本模块仍提供独立封装——路径语义清晰、两页互不 import。
+// websearch_report.assemble_websearch_report 组装的 report.json（schema v3）
+// 结构一致：后端 None（无报告/算不出）一律以 null 透传，前端按「暂无」
+// 口径呈现（None≠0 纪律）。dataset 三端点与闭环共享 override 状态（写的是
+// 同一个 override），本模块仍提供独立封装——路径语义清晰、两页互不 import。
 // 产物文件下载走 <a href> 原生下载，websearchFileUrl 只拼路径不请求。
 import { apiFetch } from './client'
 import type {
@@ -18,28 +18,41 @@ import type {
 // 共享形状（与闭环后端契约逐一相同）经本模块转出口，页面侧一处 import：
 export type { DatasetInfo, DatasetRootInfo, MovieRef, MovieSelection, RunStatus }
 
-/** 起跑请求体（与后端 StartWebSearchRunRequest 一致）。policy 仅
-* search_provider 可选（bocha/baidu/wikipedia），其余策略（含并发度）
-* 走服务端默认——表单不再暴露并发度字段。三路径输入（数据层重构
-* Task 10/13）同闭环：library_xlsx_path 必填（类型层钉死——评测链零
-* DB，库装配唯一来源就是这份 xlsx）、gt_path 兼容可选（UI 不再填——
-* 选数据集即选真值，服务端按 root/gt/{dataset}.csv 推导；显式给出时
-* 以该文件为准）、dataset_root 留空回落进程 override/settings（一次性
-* 最高优先覆盖）。 */
+/** 联网搜索流程（表单「流程」映射的 policy 两字段）：v5 现有流程（对照
+ * 基线，无关键字来源）、v6 新流程（按目录取检索关键字 → 检索 → 归纳 +
+ * 引用过滤）。 */
+export type WebSearchFlow = 'v5' | 'v6'
+
+/** v6 关键字来源：custom 定制关键字 | generated 生成关键字（仅 v6 生效）。 */
+export type WebSearchKeywordSource = 'custom' | 'generated'
+
+/** 起跑请求体（与后端 StartWebSearchRunRequest 一致）。policy 仅放开
+ * search_provider 与 websearch_flow / websearch_keyword_source（表单「流程」
+ * 三选一映射成后两字段），其余策略（含并发度）走服务端默认——表单不再
+ * 暴露并发度字段。三路径输入（数据层重构 Task 10/13）同闭环：
+ * library_xlsx_path 必填（类型层钉死——评测链零 DB，库装配唯一来源就是
+ * 这份 xlsx）、gt_path 兼容可选（UI 不再填——选数据集即选真值，服务端按
+ * root/gt/{dataset}.csv 推导；显式给出时以该文件为准）、dataset_root 留空
+ * 回落进程 override/settings（一次性最高优先覆盖）。 */
 export interface StartWebSearchRunRequest {
   dataset: string
   movies: MovieSelection
- policy?: { search_provider?: 'bocha' | 'baidu' | 'wikipedia' }
+  policy?: {
+    search_provider?: 'bocha' | 'baidu' | 'wikipedia'
+    websearch_flow?: WebSearchFlow
+    websearch_keyword_source?: WebSearchKeywordSource
+  }
   library_xlsx_path: string
   gt_path?: string
   dataset_root?: string
 }
 
 /** 历史摘要行（与后端 WebSearchRunSummaryOut 一致）：基础行字段与闭环
- * 同形（done/total/failed 等允许 null——磁盘兜底行宁缺勿崩）；摘要键
- * 由 _read_websearch_summary 直读 report.json 的 summary 出（报告缺失/
- * 截断/旧 v1 无 GT 段 → 对应键 null，宁缺勿假）；GT 三键为 combined
- * 口径宏平均（无 GT 对比的 run → null「暂无」）。 */
+ * 同形（done/total/failed 等允许 null——磁盘兜底行宁缺勿崩）；指标三键
+ * （precision / recall / f1——列表级宏平均）由 websearch_report
+ * ._read_websearch_summary 直读 report.json 的 summary 出（报告缺失/截断
+ * → 对应键 null，宁缺勿假）；运行中的行 report.json 未落盘 → 三键 null，
+ * 前端取实时报告（live.json）喂行内指标列。 */
 export interface WebSearchRunSummary {
   run_id: string
   dataset_id: string | null
@@ -50,90 +63,133 @@ export interface WebSearchRunSummary {
   started_at: string | null
   finished_at: string | null
   error: string | null
-  awards: number | null
-  sources: number | null
-  new_ratio: number | null
-  confidence_with_hits: number | null
-  avg_per_movie: number | null
-  gt_precision: number | null
-  gt_recall: number | null
-  gt_f1: number | null
+  precision: number | null
+  recall: number | null
+  f1: number | null
 }
 
-/** 奖项新词行（report.json movies[].awards 行）：origin=generated、
- * tag_id=None 的产出——挂「获奖情况/荣誉」目录的候选新词。 */
-export interface WebSearchAwardRow {
-  name: string
-  desc: string | null
+/** 产出标签行（report.json movies[].directories[].tags 行）：v6 起产出
+ * 契约为固定值/泛化值都带 tag_id（泛化值带生成的 tag_id，固定值为库内词）。
+ * tag_type 旧流程行与更早的旧 run 行为 null（无该口径）——按「暂无」呈现。 */
+export interface WebSearchTagRow {
+  tag_id: string | null
+  tag_name: string
+  tag_type: string | null
+  origin: string
   reason: string | null
+  evidence: WebSearchEvidenceRow[]
 }
 
-/** 素材来源命中行（report.json movies[].sources 行）：origin=catalog、
- * tag_id 必填库内词。 */
-export interface WebSearchSourceRow {
-  tag_id: string
+/** 被过滤标签行（目录审计 dropped 行 / 顶层跨片汇总 dropped）：cause 取
+ * 后端 CAUSE_* 常量（格式错误/tag_id 不在目录标签清单/名称不合法/重复/
+ * 未引用有效资料）。 */
+export interface WebSearchDroppedTagRow {
+  tag_id: string | null
   tag_name: string
   reason: string | null
+  cause: string
 }
 
-/** 检索证据行（report.json movies[].evidence 行）：producer 全片共享的
- * Evidence 去重转行——url 为 null 表示该条无来源链接（仍有描述）。 */
+/** 检索证据行（report.json 标签行 evidence）：按标签自己的引用还原——
+ * url 为 null 表示该条无来源链接（仍有描述）。 */
 export interface WebSearchEvidenceRow {
   description: string
   url: string | null
 }
 
-/** 逐片明细行（report.json movies 行）。 */
+/** 单片 × 单目录行（report.json movies[].directories 行）：v6 条目带
+ * keyword_source/keywords/elapsed_ms 审计键，双发（bocha both 模式）
+ * 条目再带 ai_queries/search_error（二跳还带 second_hop），v5 单发
+ * 条目没有这些键（以 keyword_source 键判漏斗口径、以 elapsed_ms 有无
+ * 误判耗时列）；比对八键由报告补齐。
+ * keyword_source/elapsed_ms 允许 null：producer 提前返回片（片名为空等）
+ * 的合成零产出条目没有检索痕迹。
+ * second_hop 为二跳重检摘要（queries=补查词、hits=标题级命中）。 */
+export interface WebSearchMovieDirectoryRow {
+  dir_id: string
+  dir_name: string
+  keyword_source?: WebSearchKeywordSource | null
+  keywords?: string[] | null
+  queries?: string[] | null
+  ai_queries?: string[] | null
+  search_error?: string | null
+  second_hop?: WebSearchSecondHopSummary | null
+  hit_count?: number | null
+  elapsed_ms?: number | null
+  note: string
+  tags: WebSearchTagRow[]
+  dropped: WebSearchDroppedTagRow[]
+  n_gt: number
+  n_produced: number
+  hits: string[]
+  missed: string[]
+  false_positives: string[]
+  precision: number | null
+  recall: number | null
+  f1: number | null
+}
+
+/** 二跳重检摘要（audit entry second_hop）：queries=奖项名枚举补查词、
+ * hits=标题级命中（text 为正文摘要，可截断展示）。 */
+export interface WebSearchSecondHopSummary {
+  queries: string[]
+  query_count: number
+  hit_count: number
+  hits: WebSearchSecondHopHit[]
+  search_error: string | null
+  refined: boolean
+}
+
+export interface WebSearchSecondHopHit {
+  title: string
+  url: string
+  text: string
+}
+
+/** 逐片明细行（report.json movies 行）：产出按目录分组（失败片
+ * directories=[]——半截产出不可信）。 */
 export interface WebSearchMovieRow {
   tt: string
   title: string
   ok: boolean
   error: string | null
   elapsed_ms: number
-  awards: WebSearchAwardRow[]
-  sources: WebSearchSourceRow[]
-  evidence: WebSearchEvidenceRow[]
-  confidence: number | null
+  directories: WebSearchMovieDirectoryRow[]
 }
 
-/** GT 对比单维度宏平均（report.json gt.dimensions.* 行）：n = 参与
- * 该维度评分的影片数（该维度 GT 为空的片不进分母，None≠0）。 */
-export interface WebSearchGtDimension {
+/** 目录指标行（report.json directories）：n_movies = 该目录下 GT 非空且
+ * produce 成功的片数；P/R/F1 为该目录有效组合的宏平均（None≠0）。 */
+export interface WebSearchDirectoryMetric {
+  dir_name: string
+  n_movies: number
   precision: number | null
   recall: number | null
   f1: number | null
-  n: number
 }
 
-/** GT 对比逐片行（report.json gt.per_movie 行）：hits/missed/
- * false_positives 为归一化名称（combined 口径——awards+sources 合并）。 */
-export interface WebSearchGtMovieRow {
+/** 漏斗三段计数（report.json funnel）：kept = 全部产出标签数；raw = kept
+ * + 被过滤条数；tag_valid = kept + 过滤原因≠引用过滤的条数（引用过滤是
+ * 「资料没引到」的正常丢失，格式/重名/越清单才是管线缺陷，与保留标签
+ * 同侧计入）。无 keyword_source 键（v5 行）→ 整体 null「暂无」。 */
+export interface WebSearchFunnelCounts {
+  raw: number
+  tag_valid: number
+  kept: number
+}
+
+/** 顶层被过滤标签行（report.json dropped，跨片汇总）：带 tt/dir_name
+ * 供漏斗下钻表逐行定位。 */
+export interface WebSearchDroppedRow extends WebSearchDroppedTagRow {
   tt: string
-  hits: string[]
-  missed: string[]
-  false_positives: string[]
-}
-
-/** GT 对比段（report.json gt 键）：与闭环评测同款「对照真值」——
- * websearch-scores 集合真值按片分维度 P/R/F1 宏平均 + coverage。
- * 无 GT 快照的 run（旧 v1/tag-categories 缺失）→ null「暂无」。 */
-export interface WebSearchGtSection {
-  dimensions: {
-    awards: WebSearchGtDimension | null
-    sources: WebSearchGtDimension | null
-    combined: WebSearchGtDimension | null
-  }
-  coverage: number | null
-  gt_movies: number
-  produced_movies: number
-  per_movie: WebSearchGtMovieRow[]
+  dir_name: string | null
 }
 
 /** 联网搜索评测报告（GET /runs/{id}/report，report.json 原样透出，与
- * assemble_websearch_report 结构一致，键名逐一镜像 websearch_report.py，
- * 改动前先读该模块的组装代码）：banner 为 **list[str]**（部分运行/小样本，
- * 全量干净 run → 空数组）；summary 摘要键见 WebSearchRunSummary；gt
- * 为 GT 对比段（null = 该 run 无 GT 对比）。 */
+ * assemble_websearch_report（schema v3）结构一致，键名逐一镜像
+ * websearch_report.py，改动前先读该模块的组装代码）：banner 为
+ * **list[str]**（部分运行/小样本，全量干净 run → 空数组）；summary 三键
+ * 为列表级宏平均；funnel 为漏斗三段（仅 v6）；mismatched_gt_tags 为真值
+ * 里不在固定值目录标签清单内的名称。schema 非 3 的旧报告读侧 410 停用。 */
 export interface WebSearchEvalReport {
   schema_version: number
   status: string
@@ -144,22 +200,14 @@ export interface WebSearchEvalReport {
     failed: number
   }
   summary: {
-    awards: number
-    sources: number
-    produced_total: number
-    new_ratio: number | null
-    confidence_with_hits: number | null
-    avg_per_movie: number | null
-    gt_precision: number | null
-    gt_recall: number | null
-    gt_f1: number | null
+    precision: number | null
+    recall: number | null
+    f1: number | null
   }
-  produced_stats: {
-    min: number | null
-    median: number | null
-    max: number | null
-  }
-  gt: WebSearchGtSection | null
+  directories: WebSearchDirectoryMetric[]
+  funnel: WebSearchFunnelCounts | null
+  dropped: WebSearchDroppedRow[]
+  mismatched_gt_tags: { dir_name: string; tag_name: string }[]
   calibre: {
     llm_model: string
     embedding_model: string
@@ -167,6 +215,8 @@ export interface WebSearchEvalReport {
     library_version: string | null
     dataset_id: string | null
     search_provider: string | null
+    flow: string | null
+    keyword_source: string | null
   }
   movies: WebSearchMovieRow[]
   failed_movies: { tt: string; error: string }[]
@@ -183,7 +233,8 @@ export type WebSearchFileName =
   | 'meta.json'
   | 'progress.jsonl'
 
-/** 可评数据集列表（与闭环同状态：读路径走共享 effective_root）。 */
+/** 可评数据集列表（读路径走共享 effective_root；数据集=新格式联网真值
+ * 文件，闭环/开放列表不出现）。 */
 export function listWebSearchDatasets(): Promise<DatasetInfo[]> {
   return apiFetch<DatasetInfo[]>('/api/v1/eval/websearch/datasets')
 }
@@ -220,7 +271,7 @@ export function startWebSearchRun(req: StartWebSearchRunRequest): Promise<{ run_
   })
 }
 
-/** 联网搜索评测历史 run 摘要（磁盘扫描，started_at 降序；摘要五键无
+/** 联网搜索评测历史 run 摘要（磁盘扫描，started_at 降序；指标三键无
  * 报告 → null）。 */
 export function listWebSearchRuns(): Promise<WebSearchRunSummary[]> {
   return apiFetch<WebSearchRunSummary[]>('/api/v1/eval/websearch/runs')
@@ -257,8 +308,9 @@ export function deleteWebSearchRun(runId: string): Promise<{ ok: boolean }> {
   })
 }
 
-/** 报告 JSON（report.json 原样透出；运行中回落 live.json）：无报告/截断
- * → 404（读侧容错不抛 500）。 */
+/** 报告 JSON（report.json 原样透出；运行中回落 live.json——逐片增量发布，
+ * 前端轮询即可看到产出逐片出现）：无报告/截断 → 404（读侧容错不抛
+ * 500）；schema 非 3（旧报告）→ 410 停用。 */
 export function getWebSearchReport(runId: string): Promise<WebSearchEvalReport> {
   return apiFetch<WebSearchEvalReport>(`/api/v1/eval/websearch/runs/${runId}/report`)
 }

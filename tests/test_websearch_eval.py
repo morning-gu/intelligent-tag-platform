@@ -1,29 +1,30 @@
 """websearch_eval 单测：WebSearchEvalService 干跑运行器的口径钉死。
 
-夹具镜像 tests/test_open_eval.py（迷你 MovieTags 数据集 + 文件 DB + 迷你
-评测标签库），runner 契约测试不跑真管线：monkeypatch
+夹具镜像 tests/test_open_eval.py（迷你 MovieTags 数据集 + 文件 DB + 联网
+夹具标签库 _WS_DIRS/_WS_TAGS），runner 契约测试不跑真管线：monkeypatch
 `websearch_service.WebSearchProducer` 名字把 producer 换成
-FakeWebSearchProducer 工厂（canned ProducedTag），管线行为已有
-test_generation_websearch.py 覆盖。本测试无评审替身——联网搜索评测没有
-评审步骤（produce 统计型）。
+FakeWebSearchProducer 工厂（canned ProducedTag + v6 审计条目），管线行为
+已有 test_generation_websearch.py 覆盖。真值为 Task 7 新格式
+gt/websearch.csv（movieId,dirName,tagName）。本测试无评审替身——联网
+搜索评测没有评审步骤（produce 统计型）。
 
 钉死口径：
 
 1. 跑完写盘六件：meta.json / progress.jsonl / raw_results.json /
    report.json / report.md / metrics.csv（+ 运行中 live.json）；
-2. FakeWebSearchProducer 收到正确 run_id 形态（produce 协议无 session
-   形参——Task 4，池饿死纪律由结构保证）；
+2. 单片结果行按目录分组（produce 审计条目为序；无审计条目的目录按标签
+   自带 dir_id 兜底归组——Review Focus）；
 3. produce 熔断：完成序连续 ABORT_CONSECUTIVE 片失败 → aborted；
 4. 跨服务合计 cap（eval-concurrent 2026-12，closed/open/websearch 全
    形态）：对端 probe 活跃计数计入 eval_max_active_runs——互斥语义退役
    为合计（cap=1 即互斥）；多活跃 run 并行起跑、终态清集合不虚占位；
-5. 起跑校验序（数据集 → 选片 → 并发 → 库就绪 → busy/上限）；
+5. 起跑校验序（数据集/gt 联网格式 → 真值目录在库 → 选片 → 并发 → 库
+   就绪 → busy/上限）；
 6. delete 路径守卫（`.`/嵌套段/越界按不存在，绝不 rmtree 输出根）；
 7. cancel 契约：在途片跑完、结果保留、status=cancelled；
-8. history 摘要键（awards / sources / new_ratio /
-   confidence_with_hits / avg_per_movie + gt_precision / gt_recall /
-   gt_f1）由 websearch_report._read_websearch_summary 读 report.json；
-   报告组装的专断言在 test_websearch_report.py；
+8. history 指标三键（precision / recall / f1）由
+   websearch_report._read_websearch_summary 读 report.json；报告组装的
+   专断言在 test_websearch_report_v6.py；
 9. producer 注入：run 级 settings 副本构造（服务模块的
    WebSearchProducer 名字被 monkeypatch，起跑内构造）。
 """
@@ -41,8 +42,8 @@ from conftest import MOCK_EMBEDDER, MOCK_LLM
 from tagplatform.services.eval import websearch_service
 from tagplatform.services.eval.service import ClosedEvalService
 from tagplatform.services.eval.websearch_report import (
+    WEBSEARCH_REPORT_SCHEMA_VERSION,
     assemble_websearch_report,
-    upgrade_websearch_report,
 )
 from tagplatform.services.eval.websearch_service import (
     ABORT_CONSECUTIVE,
@@ -52,13 +53,15 @@ from tagplatform.services.eval.websearch_service import (
     RunActiveError,
     RunBusyError,
     WebSearchEvalService,
+    WebSearchMovieResult,
 )
 from tagplatform.services.generation.base import Evidence, ProducedTag
+from tagplatform.services.tags.library import try_load_library
 from tagplatform.settings import Settings
 from tests.eval_fixture import (
-    _DISJOINT_TAGS,
-    _EVAL_TAGS,
     _GateLLM,
+    _WS_DIRS,
+    _WS_TAGS,
     _eval_library,
     _write_dataset,
 )
@@ -98,16 +101,6 @@ def engine(tmp_path):
     eng.dispose()
 
 
-# 评测迷你标签库：gt 标签 t1/t2/t7/t9 全部入库（交集非空），挂 content
-# 级目录（closed 款已收编 tests.eval_fixture；本地这份仅 description
-# 文案不同，为联网搜索评测变体）
-_EVAL_DIRS = [
-    {"dir_id": "dir_eval", "parent_id": None, "level": 1, "dir_name": "评测标签",
-     "dir_type": "dir_static", "applicable_scope": "content",
-     "description": "联网搜索评测单测用迷你目录", "aliases": []},
-]
-
-
 # ---------------------------------------------------------------- 替身
 
 def _web_evidence(index: int) -> Evidence:
@@ -119,53 +112,58 @@ def _web_evidence(index: int) -> Evidence:
 
 
 def _hit(tag_id: str, name: str = "命中标签", reason: str | None = None,
-         *, confidence: float = 1.0) -> ProducedTag:
-    """库内命中行（origin=catalog，tag_id 非空）——素材来源的 canned 形。"""
+         *, dir_id: str = "dir_ws_source",
+         tag_type: str = "val_fixed") -> ProducedTag:
+    """库内命中行（v6 产出契约：固定值/泛化值都 origin=catalog、tag_type
+    随库内标签——泛化值的 tag_name 是模型给出的实际值）。"""
     return ProducedTag(
         origin="catalog", tag_id=tag_id, tag_name=name, candidate_type=None,
-        candidate_description=None, relevance_score=0.9, confidence=confidence,
+        candidate_description=None, relevance_score=None, confidence=1.0,
         evidence=[_web_evidence(1), _web_evidence(2)], level="film",
-        generation_reason=reason)
+        dir_id=dir_id, tag_type=tag_type, generation_reason=reason)
 
 
-def _award(name: str, desc: str = "测试奖项通用释义", *,
-           reason: str | None = None) -> ProducedTag:
-    """奖项新词行（origin=generated，tag_id=None）。"""
-    return ProducedTag(
-        origin="generated", tag_id=None, tag_name=name,
-        candidate_type="val_fixed", candidate_description=desc,
-        relevance_score=0.7, confidence=1.0,
-        evidence=[_web_evidence(1), _web_evidence(2)], level="film",
-        dir_id="dir_eval", generation_reason=reason)
+# produce 审计条目的目录序（联网夹具库的库序：奖项 → 来源）
+_AUDIT_DIRS = (
+    {"dir_id": "dir_ws_award", "dir_name": "获奖情况/荣誉"},
+    {"dir_id": "dir_ws_source", "dir_name": "素材来源"},
+)
 
 
 class FakeWebSearchProducer:
-    """WebSearchProducer 替身：canned 产出 + 调用记录（无审计契约）。
+    """WebSearchProducer 替身：canned 产出 + v6 审计条目 + 调用记录。
 
     - 记录每次 produce 的 (task_id, asset_id, run_id)——
       websearch 运行器无 audit 目录契约，无需镜像审计落盘；
+    - `audit_out` 传入且 `audit_on_produce` 为真时按 v6 形态填一个
+      directories 列表（联网夹具库两目录，库序；tags 空列表——分组由
+      运行器按产出标签的 dir_id 做）；`audit_on_produce=False` 模拟
+      无审计条目的替身/旧形态（标签按自带 dir_id 归组）；
     - `gate` 非空时 produce 阻塞其上（busy/取消用例的时间窗）；
     - `fail_all` / `fail_tts` 注入 produce 失败（熔断用例，每次尝试都抛）。
 
-    canned 行分 origin：generated → 奖项新词（tag_id=None），catalog →
-    素材来源命中。confidence 字段为片级两档（canned 全 1.0——检索到
-    资料；无资料档用 confidence=0.0 的行构造）。
+    canned 行按 v6 契约与缺省真值对齐：tt0000001 全命中（s1 + 奖项全名），
+    tt0000002 的奖项行届次 20/21 与真值不一致（漏检钉死列表级
+    recall=0.75 的差异项），其余影片各一条 s2（6 片数据集兜底）。
     """
 
     mode = "websearch"
     builds_prompt = True
     prompt_version = "websearch-fake-v1"
+    audit_on_produce: bool = True
 
-    # 缺省 canned：tt0000001 = 两来源命中（t1 库内 + tX 库外）+ 一奖项
-    # 新词；tt0000002 = 一来源 + 一奖项；兜底（6 片数据集）各一来源 +
-    # 一奖项——熔断用例够用
     DEFAULT_CANNED = {
-        "tt0000001": [_hit("t1", "悬疑", reason="网络资料提到获奖记录"),
-                      _hit("tX", "交集外词"),
-                      _award("金棕榈奖", reason="检索到的获奖条目")],
-        "tt0000002": [_hit("t9", "爱情"),
-                      _award("奥斯卡最佳影片", reason="检索到条目")],
-        "*": [_hit("t1"), _award("兜底奖项")],
+        "tt0000001": [_hit("s1", "小说改编", reason="网络资料提到改编来源"),
+                      _hit("g1", "第33届中国电影金鸡奖最佳故事片奖",
+                           dir_id="dir_ws_award",
+                           tag_type="val_generalized",
+                           reason="检索到的获奖条目")],
+        "tt0000002": [_hit("s2", "原创剧本"),
+                      _hit("g1", "第21届模拟金鸡奖最佳导演奖",
+                           dir_id="dir_ws_award",
+                           tag_type="val_generalized",
+                           reason="检索到的获奖条目")],
+        "*": [_hit("s2", "原创剧本")],
     }
 
     def __init__(self, canned: dict | None = None, *,
@@ -178,13 +176,29 @@ class FakeWebSearchProducer:
         self._fail_all = fail_all
         self._fail_tts = set(fail_tts or ())
 
-    def produce(self, spec, llm, embedder, trace=None) -> list:
+    def produce(self, spec, llm, embedder, trace=None,
+                audit_out: dict | None = None) -> list:
         self.calls.append({"task_id": spec.task_id, "asset_id": spec.asset_id,
                            "run_id": spec.run_id})
         if self._gate is not None:
             self._gate.wait(10)
         if self._fail_all or spec.asset_id in self._fail_tts:
             raise RuntimeError(f"注入失败：{spec.asset_id}")
+        if audit_out is not None and self.audit_on_produce:
+            audit_out["directories"] = [{
+                "dir_id": item["dir_id"], "dir_name": item["dir_name"],
+                "task_type": "summary", "keyword_source": "custom",
+                "keywords": [], "queries": [], "hit_count": 0,
+                "elapsed_ms": 5, "skipped_reason": "", "dir_error": "",
+                "dropped": [], "tags": [],
+                "ai_queries": [f"《{item['dir_name']}》AI 查询"],
+                "search_error": "AI Search 失败: 模拟额度不足",
+                "second_hop": {"queries": ["补查词"], "query_count": 1,
+                               "hit_count": 1,
+                               "hits": [{"title": "二跳命中", "url": "https://t.test/2",
+                                         "text": "二跳正文"}],
+                               "search_error": "", "refined": True},
+            } for item in _AUDIT_DIRS]
         return list(self.canned.get(spec.asset_id,
                                     self.canned.get("*", [])))
 
@@ -193,7 +207,7 @@ class FakeWebSearchProducer:
 
 @pytest.fixture
 def websearch_setup(tmp_path, root, engine, monkeypatch):
-    """联网搜索评测服务工厂：文件 DB + 迷你评测标签库 + 临时输出根 +
+    """联网搜索评测服务工厂：文件 DB + 联网夹具标签库 + 临时输出根 +
     fake producer 注入。
 
     monkeypatch `websearch_service.WebSearchProducer` 名字：服务模块
@@ -203,7 +217,7 @@ def websearch_setup(tmp_path, root, engine, monkeypatch):
     dispose 的引擎。
     """
     bind_engine(engine)
-    write_library(library_root(), dirs=_EVAL_DIRS, tags=_EVAL_TAGS)
+    write_library(library_root(), dirs=_WS_DIRS, tags=_WS_TAGS)
     made: list[tuple[WebSearchEvalService, FakeWebSearchProducer]] = []
 
     def _make(llm=MOCK_LLM, producer: FakeWebSearchProducer | None = None,
@@ -300,12 +314,12 @@ def test_start_validation_order(websearch_setup):
     """校验序：数据集存在 → 选片非空 → concurrency（失败不占 busy 位）。"""
     svc, _ = websearch_setup()
     with pytest.raises(EvalValidationError, match="数据集不存在"):
-        svc.start("nope", {"mode": "all"}, library=_eval_library())
+        svc.start("nope", {"mode": "all"}, library=try_load_library())
     with pytest.raises(EvalValidationError, match="选片"):
-        svc.start("emotion", {"mode": "custom", "ids": []},
-                  library=_eval_library())
+        svc.start("websearch", {"mode": "custom", "ids": []},
+                  library=try_load_library())
     with pytest.raises(EvalValidationError, match="concurrency"):
-        svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+        svc.start("websearch", {"mode": "all"}, library=try_load_library(),
                   concurrency=0)
     assert svc.active_run_ids() == ()
 
@@ -317,29 +331,31 @@ def test_start_requires_explicit_library(websearch_setup):
     """评测链零 DB：起跑库必须显式传入，缺省不再回落 DB（零 DB 红线）。"""
     svc, _ = websearch_setup()
     with pytest.raises(EvalValidationError, match="标签库未就绪"):
-        svc.start("emotion", {"mode": "all"})
+        svc.start("websearch", {"mode": "all"})
     assert svc.active_run_ids() == ()
 
 
 def test_start_uses_passed_library_not_db(websearch_setup):
-    """库快照来自显式传入（xlsx 桥接），与 DB 当前库无关：DB 换零交集库
-    起跑照常——meta 的 library 口径是传入库（xlsx 四标签）。"""
-    write_library(library_root(), dirs=_EVAL_DIRS, tags=_DISJOINT_TAGS)
+    """库快照来自显式传入（xlsx 桥接），与 DB 当前库无关：DB 换空标签库
+    起跑照常——meta 的 library 口径是传入库（联网夹具三标签）。"""
+    write_library(library_root(), dirs=_WS_DIRS, tags=[])
     svc, _ = websearch_setup()
-    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+    run_id = svc.start("websearch", {"mode": "all"},
+                       library=_eval_library(dirs=_WS_DIRS, tags=_WS_TAGS),
                        wait=True)
     assert svc.get(run_id).status == "succeeded"
     meta = _read_meta(svc, run_id)
-    assert meta["library"]["n_tags"] == 4  # 传入库口径（xlsx 四标签）
+    assert meta["library"]["n_tags"] == 3  # 传入库口径（联网夹具三标签）
 
 
 def test_start_explicit_gt_path(websearch_setup, tmp_path):
     """显式 gt 文件路径：影片清单按该文件算（root 之外的 gt 照跑）。"""
     svc, _ = websearch_setup()
     gt = tmp_path / "websearch-gt.csv"
-    gt.write_text("movieId,tagId,relevance\ntt0000001,t1,0.9\n",
+    gt.write_text("movieId,dirName,tagName\ntt0000001,素材来源,小说改编\n",
                   encoding="utf-8")
-    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+    run_id = svc.start("websearch", {"mode": "all"},
+                       library=try_load_library(),
                        gt_path=str(gt), wait=True)
     state = svc.get(run_id)
     assert state.status == "succeeded" and state.total == 1
@@ -349,7 +365,7 @@ def test_start_explicit_gt_path_missing_file(websearch_setup, tmp_path):
     """显式 gt 路径文件不存在 → EvalValidationError（带路径）。"""
     svc, _ = websearch_setup()
     with pytest.raises(EvalValidationError, match="gt 数据不存在"):
-        svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+        svc.start("websearch", {"mode": "all"}, library=try_load_library(),
                   gt_path=str(tmp_path / "nope.csv"))
     assert svc.active_run_ids() == ()
 
@@ -357,7 +373,8 @@ def test_start_explicit_gt_path_missing_file(websearch_setup, tmp_path):
 def test_start_dataset_root_request_field(websearch_setup, root, root6):
     """dataset_root 起跑参数（第三覆盖入口）：请求根优先于服务生效根。"""
     svc, _ = websearch_setup()
-    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+    run_id = svc.start("websearch", {"mode": "all"},
+                       library=try_load_library(),
                        dataset_root=root6, wait=True)
     state = svc.get(run_id)
     # root 只有 2 部 usable；root6 有 6 部——总数证明用的是请求根
@@ -376,7 +393,8 @@ def test_start_meta_records_guard_package(websearch_setup, root, tmp_path):
     xlsx.write_bytes(payload)
     md5 = hashlib.md5(payload).hexdigest()
     svc, _ = websearch_setup()
-    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+    run_id = svc.start("websearch", {"mode": "all"},
+                       library=try_load_library(),
                        dataset_root=root,
                        library_xlsx_path=str(xlsx), library_xlsx_md5=md5,
                        wait=True)
@@ -387,7 +405,8 @@ def test_start_meta_records_guard_package(websearch_setup, root, tmp_path):
     assert meta["dataset_root"] == root
 
     # 缺省形态：不传 xlsx 时键不出现（保持旧形态，非 None 占位）
-    run_id2 = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+    run_id2 = svc.start("websearch", {"mode": "all"},
+                        library=try_load_library(),
                         dataset_root=root, wait=True)
     meta2 = _read_meta(svc, run_id2)
     assert "xlsx_path" not in meta2["library"]
@@ -407,17 +426,58 @@ def test_start_rejects_when_library_unready(websearch_setup, monkeypatch):
     monkeypatch.setattr(websearch_service, "load_assembly_context",
                         lambda *a, **k: _EmptyCtx())
     with pytest.raises(EvalValidationError, match="标签库未就绪"):
-        svc.start("emotion", {"mode": "all"}, library=_eval_library())
+        svc.start("websearch", {"mode": "all"}, library=try_load_library())
     assert svc.active_run_ids() == ()
+
+
+def test_start_rejects_unknown_directory_in_gt(websearch_setup, root):
+    """真值目录名不在库的 dir_online 集合 → 阻断起跑（产出与真值对不上）。"""
+    (Path(root) / "gt" / "websearch.csv").write_text(  # 覆盖夹具真值
+        "movieId,dirName,tagName\ntt0000001,不存在的目录,某标签\n",
+        encoding="utf-8")
+    svc, _ = websearch_setup()
+    with pytest.raises(EvalValidationError,
+                       match="不存在的联网目录：不存在的目录"):
+        svc.start("websearch", {"mode": "all"}, library=try_load_library())
+    assert svc.active_run_ids() == ()
+
+
+def test_start_rejects_closed_format_gt(websearch_setup):
+    """闭环格式 gt（movieId,tagId,relevance 表头）→ 不是联网评测真值文件。"""
+    svc, _ = websearch_setup()
+    with pytest.raises(EvalValidationError, match="不是联网评测真值文件"):
+        svc.start("emotion", {"mode": "all"}, library=try_load_library())
+    assert svc.active_run_ids() == ()
+
+
+def test_start_records_mismatched_fixed_value_names(websearch_setup, root):
+    """固定值目录（素材来源，全 val_fixed）下不在标签清单里的真值名称
+    记入 meta["gt"]["mismatched"]；泛化值目录（奖项）不校验清单。"""
+    (Path(root) / "gt" / "websearch.csv").write_text(
+        "movieId,dirName,tagName\n"
+        "tt0000001,素材来源,不在清单的来源\n"
+        "tt0000001,获奖情况/荣誉,清单之外的奖项名称\n",
+        encoding="utf-8")
+    svc, _ = websearch_setup()
+    run_id = svc.start("websearch", {"mode": "all"},
+                       library=try_load_library(), wait=True)
+    assert svc.get(run_id).status == "succeeded"
+    meta = _read_meta(svc, run_id)
+    assert meta["gt"]["mismatched"] == [{"dir_name": "素材来源",
+                                         "tag_name": "不在清单的来源"}]
 
 
 # ---------------------------------------------------------------- 干跑主流程
 
-def test_run_completes_writes_all_artifacts(websearch_setup):
-    """跑完写盘六件：meta / progress / raw / report.json / report.md /
-    metrics.csv（+ 运行中 live.json）；产出二分与置信度两档钉死。"""
+def test_run_completes_writes_directory_rows_and_metrics(websearch_setup):
+    """跑完写盘六件（+ 运行中 live.json）；结果行按目录分组（审计序）、
+    meta 带新格式真值快照与流程口径、报告按目录出指标——tt0000002 的
+    奖项行届次 20/21 与真值不一致不命中，列表级 recall =
+    (1+0+1+1)/4 = 0.75。"""
     svc, fake = websearch_setup()
-    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(), wait=True)
+    run_id = svc.start("websearch", {"mode": "all"},
+                       library=try_load_library(),
+                       library_xlsx_path="x.xlsx", wait=True)
     assert svc.get(run_id).status == "succeeded"
     d = _run_dir(svc, run_id)
     assert (d / "meta.json").exists()
@@ -428,68 +488,96 @@ def test_run_completes_writes_all_artifacts(websearch_setup):
     assert (d / "metrics.csv").exists()
     assert (d / "live.json").exists()
 
-    report = json.loads((d / "report.json").read_text(encoding="utf-8"))
-    assert report["sample_accounting"] == {"total": 2, "ok": 2, "failed": 0}
-    # 汇总：tt0000001（2 来源 + 1 奖项）+ tt0000002（1 来源 + 1 奖项）
-    # = awards 2 / sources 3 / produced_total 5
-    assert report["summary"]["awards"] == 2
-    assert report["summary"]["sources"] == 3
-    assert report["summary"]["produced_total"] == 5
-    assert report["summary"]["new_ratio"] == pytest.approx(2 / 5)
-    # canned 全部 confidence=1.0（检索到资料）→ 有检索资料片占比 1.0
-    assert report["summary"]["confidence_with_hits"] == pytest.approx(1.0)
-    assert report["summary"]["avg_per_movie"] == pytest.approx(2.5)
-    # 全量成功 → 无部分运行 banner
-    assert report["banner"] == []
-    assert report["calibre"]["prompt_version"] == "websearch-fake-v1"
-    assert report["calibre"]["search_provider"] == "bocha"  # GenerationPolicy 默认
-
     rows = _raw_rows(svc, run_id)
     assert len(rows) == 2 and all(r["ok"] for r in rows)
-    row1 = next(r for r in rows if r["tt"] == "tt0000001")
-    # raw 行契约（websearch：无 review/audit 键）
-    assert set(row1) == {"tt", "title", "ok", "error", "awards",
-                         "sources", "evidence", "confidence", "elapsed_ms"}
-    assert row1["title"] == "A Movie" and row1["error"] is None
-    assert row1["confidence"] == 1.0
-    assert len(row1["awards"]) == 1 and len(row1["sources"]) == 2
-    # 证据链：全片标签共享同一 Evidence 列表 → 去重后 2 行（url 档 + None 档）
-    assert row1["evidence"] == [
-        {"description": "《A Movie》— 第1条检索摘要",
-         "url": "https://example.test/source-1"},
-        {"description": "《A Movie》— 第2条检索摘要", "url": None},
-    ]
-    a1 = row1["awards"][0]
-    assert set(a1) == {"name", "desc", "reason"}
-    assert a1["name"] == "金棕榈奖"
-    assert a1["reason"] == "检索到的获奖条目"
-    s1 = next(s for s in row1["sources"] if s["tag_id"] == "t1")
-    assert set(s1) == {"tag_id", "tag_name", "reason"}
-    assert s1["tag_name"] == "悬疑"
-    assert s1["reason"] == "网络资料提到获奖记录"
+    movie1 = next(r for r in rows if r["tt"] == "tt0000001")
+    # raw 行契约（websearch：无 review/audit 键）：目录条目以审计序（库序）
+    assert set(movie1) == {"tt", "title", "ok", "error", "elapsed_ms",
+                           "directories"}
+    assert movie1["title"] == "A Movie" and movie1["error"] is None
+    assert [entry["dir_name"] for entry in movie1["directories"]] == \
+        ["获奖情况/荣誉", "素材来源"]
+    award = movie1["directories"][0]
+    assert award["dir_id"] == "dir_ws_award"
+    assert award["keyword_source"] == "custom"
+    assert award["keywords"] == [] and award["queries"] == []
+    assert award["hit_count"] == 0 and award["elapsed_ms"] == 5
+    assert award["note"] == "" and award["dropped"] == []
+    # 双发审计键透传（ai_queries/search_error/second_hop 原样进 raw 行）
+    assert award["ai_queries"] == ["《获奖情况/荣誉》AI 查询"]
+    assert award["search_error"] == "AI Search 失败: 模拟额度不足"
+    assert award["second_hop"]["refined"] is True
+    assert award["second_hop"]["queries"] == ["补查词"]
+    (tag,) = award["tags"]
+    assert tag == {"tag_id": "g1",
+                   "tag_name": "第33届中国电影金鸡奖最佳故事片奖",
+                   "tag_type": "val_generalized", "origin": "catalog",
+                   "reason": "检索到的获奖条目",
+                   "evidence": [
+                       {"description": "《A Movie》— 第1条检索摘要",
+                        "url": "https://example.test/source-1"},
+                       {"description": "《A Movie》— 第2条检索摘要",
+                        "url": None}]}
+    source = movie1["directories"][1]
+    assert source["dir_id"] == "dir_ws_source"
+    assert [t["tag_name"] for t in source["tags"]] == ["小说改编"]
 
-    # 增量进度：每片一行，键含 confidence 与 evidence
+    # 报告：样本 + 总体三键 + 目录指标 + 漏斗
+    report = json.loads((d / "report.json").read_text(encoding="utf-8"))
+    assert report["schema_version"] == 3
+    assert report["sample_accounting"] == {"total": 2, "ok": 2, "failed": 0}
+    assert report["summary"]["recall"] == pytest.approx(0.75)
+    award_dir = next(x for x in report["directories"]
+                     if x["dir_name"] == "获奖情况/荣誉")
+    assert (award_dir["n_movies"], award_dir["precision"],
+            award_dir["recall"], award_dir["f1"]) == (2, 0.5, 0.5, 0.5)
+    source_dir = next(x for x in report["directories"]
+                      if x["dir_name"] == "素材来源")
+    assert (source_dir["n_movies"], source_dir["precision"],
+            source_dir["recall"], source_dir["f1"]) == (2, 1.0, 1.0, 1.0)
+    assert report["funnel"] == {"raw": 4, "tag_valid": 4, "kept": 4}
+    assert report["dropped"] == []
+    assert report["banner"] == []
+    # 单片行的目录条目带比对八键（命中取真值原名）+ 双发审计键透传
+    mrow1 = next(m for m in report["movies"] if m["tt"] == "tt0000001")
+    award_row = next(x for x in mrow1["directories"]
+                     if x["dir_name"] == "获奖情况/荣誉")
+    assert award_row["n_gt"] == 1 and award_row["n_produced"] == 1
+    assert award_row["hits"] == ["第33届中国电影金鸡奖最佳故事片奖"]
+    assert award_row["missed"] == [] and award_row["false_positives"] == []
+    assert award_row["precision"] == pytest.approx(1.0)
+    assert award_row["ai_queries"] == ["《获奖情况/荣誉》AI 查询"]
+    assert award_row["search_error"] == "AI Search 失败: 模拟额度不足"
+    assert award_row["second_hop"]["hit_count"] == 1
+    md = (d / "report.md").read_text(encoding="utf-8")
+    assert "## 目录指标" in md
+    assert "第33届中国电影金鸡奖最佳故事片奖" in md
+
+    # 增量进度：每片一行，键含每目录产出数与被过滤数
     entries = _progress_entries(svc, run_id)
     assert len(entries) == 2
-    assert all({"tt", "ok", "awards", "sources", "evidence", "confidence",
-                "elapsed_ms"} <= set(e) for e in entries)
-    assert all(e["ok"] for e in entries)
-    assert entries[0]["evidence"][0]["url"] == "https://example.test/source-1"
+    assert all({"tt", "ok", "directories", "elapsed_ms"} <= set(e)
+               for e in entries)
+    assert all(entry["n_tags"] == 1 and entry["n_dropped"] == 0
+               for e in entries for entry in e["directories"])
 
-    # report.json movies 行携带证据 + report.md 渲染证据与链接
-    mrow1 = next(m for m in report["movies"] if m["tt"] == "tt0000001")
-    assert mrow1["evidence"] == row1["evidence"]
-    md = (d / "report.md").read_text(encoding="utf-8")
-    assert "https://example.test/source-1" in md
-    assert "第1条检索摘要" in md
-
-    # meta 口径快照
+    # meta 口径快照（新格式真值 + 流程版本按 policy 取，不读 producer 类属性）
     meta = _read_meta(svc, run_id)
-    assert meta["dataset"]["id"] == "emotion"
-    assert meta["prompt"] == {"mode": "websearch", "version": "websearch-fake-v1"}
+    assert meta["dataset"]["id"] == "websearch"
+    assert meta["prompt"] == {"mode": "websearch", "version": "websearch-v6",
+                              "flow": "v6", "keyword_source": "custom"}
+    assert meta["gt"]["directories"] == ["获奖情况/荣誉", "素材来源"]
+    assert meta["gt"]["tags"]["tt0000001"] == {
+        "获奖情况/荣誉": ["第33届中国电影金鸡奖最佳故事片奖"],
+        "素材来源": ["小说改编"]}
+    assert meta["gt"]["tags"]["tt0000002"] == {
+        "获奖情况/荣誉": ["第20届模拟金鸡奖最佳导演奖"],
+        "素材来源": ["原创剧本"]}
+    # 真值文件按夹具全量落 6 片（tt0000003–6 无内容不进 usable），
+    # 快照 = 文件全量
+    assert set(meta["gt"]["tags"]) == {f"tt000000{i}" for i in range(1, 7)}
+    assert meta["gt"]["mismatched"] == []
     assert meta["llm_model"] == "mock-1" and meta["embedding_model"] == "mock"
-    # 在途 LLM 预算留痕（eval-concurrent 2026-12，spec §4.1）：起跑快照
-    assert meta["llm_max_inflight"] == svc.settings.llm_max_inflight
     assert meta["movies"] == {"mode": "all", "ids": ["tt0000001", "tt0000002"]}
     assert meta["concurrency"] == DEFAULT_CONCURRENCY
     assert (meta["status"], meta["done"], meta["total"],
@@ -502,25 +590,100 @@ def test_run_completes_writes_all_artifacts(websearch_setup):
     assert call["task_id"] == "tt0000001"
     assert call["run_id"] == f"{run_id}:tt0000001"
 
+    # 报告直调口径：raw 行回构 + meta 快照 → 同一指标（与盘上报告一致）
+    rebuilt = assemble_websearch_report(
+        [WebSearchMovieResult(**r) for r in rows],
+        {**meta, "status": "succeeded"}, gt=meta["gt"])
+    assert rebuilt["summary"]["recall"] == pytest.approx(0.75)
 
-def test_zero_produced_confidence_is_zero(websearch_setup):
-    """零产出成功片 confidence=0.0（检索到资料但抽取为空无从判定，与
-    producer 无资料档同口径归 0）；无资料档（confidence=0.0 行）→
-    confidence_with_hits=0。"""
-    no_hits = {"tt0000001": [_hit("t1", confidence=0.0)],
-               "tt0000002": []}
-    svc, _ = websearch_setup(producer=FakeWebSearchProducer(canned=no_hits))
-    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(), wait=True)
+
+def test_run_movie_groups_tags_without_audit_entry(websearch_setup):
+    """审计里没有目录条目时，标签仍按自身 dir_id 归组（Review Focus）。"""
+    fake = FakeWebSearchProducer(
+        canned={"*": [_hit("s1", "小说改编", dir_id="dir_ws_source")]})
+    fake.audit_on_produce = False
+    svc, _ = websearch_setup(producer=fake)
+    run_id = svc.start("websearch", {"mode": "all"},
+                       library=try_load_library(), wait=True)
+    row = _raw_rows(svc, run_id)[0]
+    assert [d["dir_name"] for d in row["directories"]] == ["素材来源"]
+
+
+class _EarlyReturnProducer(FakeWebSearchProducer):
+    """producer 提前返回替身：零产出、audit 只有资产级 skipped_reason
+    （无目录条目）——镜像真 producer 片名为空等早退路径的审计形态。"""
+
+    def produce(self, spec, llm, embedder, trace=None,
+                audit_out: dict | None = None) -> list:
+        self.calls.append({"task_id": spec.task_id, "asset_id": spec.asset_id,
+                           "run_id": spec.run_id})
+        if audit_out is not None:
+            audit_out["skipped_reason"] = "资产片名为空，无法检索"
+        return []
+
+
+def test_zero_output_movie_synthesizes_empty_directory_entries(websearch_setup):
+    """ok 片零产出且无目录条目（producer 提前返回）→ 逐目录合成零产出条目
+    （F2）：raw 行每真值目录一条、tags 空、note 取资产级 skipped_reason；
+    报告把该片真值计为漏检——真值非空目录召回 0.0、精确率 None，目录召回
+    不再虚高（设计口径「真值非空而产出为空 → 精确率记空、召回率 0」）。"""
+    svc, _ = websearch_setup(producer=_EarlyReturnProducer())
+    run_id = svc.start("websearch", {"mode": "all"},
+                       library=try_load_library(), wait=True)
     assert svc.get(run_id).status == "succeeded"
     rows = _raw_rows(svc, run_id)
-    row1 = next(r for r in rows if r["tt"] == "tt0000001")
-    assert row1["confidence"] == 0.0
-    row2 = next(r for r in rows if r["tt"] == "tt0000002")
-    assert row2["confidence"] == 0.0  # 零产出 → 0.0 档
+    assert len(rows) == 2 and all(r["ok"] for r in rows)
+    movie1 = next(r for r in rows if r["tt"] == "tt0000001")
+    # 每个真值目录一条零产出条目（真值快照序 = 库序），形状与正常条目一致
+    assert [entry["dir_name"] for entry in movie1["directories"]] == \
+        ["获奖情况/荣誉", "素材来源"]
+    for entry in movie1["directories"]:
+        assert entry["tags"] == [] and entry["dropped"] == []
+        assert entry["queries"] is None and entry["hit_count"] is None
+        assert entry["note"] == "资产片名为空，无法检索"
+        assert entry["dir_id"] in ("dir_ws_award", "dir_ws_source")
+        # 双发审计键与 v5 正常条目一致：合成条目不带（未检索过）
+        assert "ai_queries" not in entry and "search_error" not in entry
+        assert "second_hop" not in entry
+        # v6 run：条目带 null/空 的 v6 专属键（形状与正常条目一致）
+        assert entry["keyword_source"] is None
+        assert entry["keywords"] == [] and entry["elapsed_ms"] is None
+
+    # 报告：真值非空目录下该片 P=None / R=0.0（不虚高）
     report = json.loads((_run_dir(svc, run_id) / "report.json")
                         .read_text(encoding="utf-8"))
-    assert report["summary"]["confidence_with_hits"] == pytest.approx(0.0)
-    assert report["summary"]["avg_per_movie"] == pytest.approx(0.5)
+    mrow = next(m for m in report["movies"] if m["tt"] == "tt0000001")
+    assert len(mrow["directories"]) == 2
+    for entry in mrow["directories"]:
+        assert (entry["precision"], entry["recall"]) == (None, 0.0)
+        assert entry["n_gt"] == 1 and entry["n_produced"] == 0
+        assert entry["missed"] == [("第33届中国电影金鸡奖最佳故事片奖"
+                                    if entry["dir_name"] == "获奖情况/荣誉"
+                                    else "小说改编")]
+    award_dir = next(x for x in report["directories"]
+                     if x["dir_name"] == "获奖情况/荣誉")
+    assert (award_dir["n_movies"], award_dir["recall"]) == (2, 0.0)
+    assert award_dir["precision"] is None
+    assert report["summary"]["recall"] == 0.0
+
+
+def test_zero_output_v5_run_has_no_flow_keys(websearch_setup):
+    """v5 run 的合成零产出条目不带 v6 专属键——漏斗按 keyword_source 键
+    判口径，不得被合成条目误开（旧流程行为不变）。"""
+    from tagplatform.services.generation.base import GenerationPolicy
+
+    svc, _ = websearch_setup(producer=_EarlyReturnProducer())
+    run_id = svc.start("websearch", {"mode": "all"},
+                       library=try_load_library(),
+                       policy=GenerationPolicy(websearch_flow="v5"), wait=True)
+    row = _raw_rows(svc, run_id)[0]
+    assert [entry["dir_name"] for entry in row["directories"]] == \
+        ["获奖情况/荣誉", "素材来源"]
+    assert all("keyword_source" not in entry and "elapsed_ms" not in entry
+               for entry in row["directories"])
+    report = json.loads((_run_dir(svc, run_id) / "report.json")
+                        .read_text(encoding="utf-8"))
+    assert report["funnel"] is None
 
 
 # ---------------------------------------------------------------- 熔断
@@ -529,8 +692,9 @@ def test_produce_fuse_aborts(websearch_setup, root6):
     """produce 熔断：完成序连续 5 片失败 → aborted，余量片从未进池（并发 1）。"""
     svc, fake = websearch_setup(
         producer=FakeWebSearchProducer(fail_all=True), dataset_root=root6)
-    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
-                        concurrency=1, wait=True)
+    run_id = svc.start("websearch", {"mode": "all"},
+                       library=try_load_library(),
+                       concurrency=1, wait=True)
     state = svc.get(run_id)
     assert state.status == "aborted"
     assert state.done == ABORT_CONSECUTIVE
@@ -543,10 +707,9 @@ def test_produce_fuse_aborts(websearch_setup, root6):
     assert set(attempts.values()) == {1 + RETRY_PER_MOVIE}
     meta = _read_meta(svc, run_id)
     assert meta["status"] == "aborted" and meta["done"] < meta["total"]
-    # 失败片报告口径：awards/sources 清空、confidence=None（未知）
+    # 失败片报告口径：directories 清空（半截产出不可信）
     rows = _raw_rows(svc, run_id)
-    assert all(r["awards"] == [] and r["sources"] == [] and
-               r["confidence"] is None for r in rows)
+    assert all(r["directories"] == [] for r in rows)
     report = json.loads((_run_dir(svc, run_id) / "report.json")
                         .read_text(encoding="utf-8"))
     assert report["sample_accounting"]["failed"] == ABORT_CONSECUTIVE
@@ -555,21 +718,25 @@ def test_produce_fuse_aborts(websearch_setup, root6):
 
 
 def test_partial_movie_failure_does_not_abort(websearch_setup):
-    """单片失败不熔断（连续 <5）：run 照常 succeeded，该片 confidence=None。"""
+    """单片失败不熔断（连续 <5）：run 照常 succeeded，该片 directories 空。"""
     svc, _ = websearch_setup(producer=FakeWebSearchProducer(
         fail_tts={"tt0000002"}))
-    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(), wait=True)
+    run_id = svc.start("websearch", {"mode": "all"},
+                       library=try_load_library(), wait=True)
     state = svc.get(run_id)
     assert state.status == "succeeded"
     assert (state.done, state.total, state.failed) == (2, 2, 1)
     rows = _raw_rows(svc, run_id)
     row2 = next(r for r in rows if r["tt"] == "tt0000002")
-    assert row2["ok"] is False and row2["confidence"] is None
-    assert row2["awards"] == [] and row2["sources"] == []
+    assert row2["ok"] is False and row2["directories"] == []
     report = json.loads((_run_dir(svc, run_id) / "report.json")
                         .read_text(encoding="utf-8"))
     # 2 片 1 失败 = 50% > 10% → 小样本警示
     assert any("小样本" in line for line in report["banner"])
+    # 失败片不进目录分母（None≠0）：来源目录只有 tt0000001 参与
+    source_dir = next(x for x in report["directories"]
+                      if x["dir_name"] == "素材来源")
+    assert source_dir["n_movies"] == 1
 
 
 # ---------------------------------------------------------------- 跨服务合计（cap 准入）
@@ -592,7 +759,8 @@ def test_cross_service_closed_counts_toward_websearch_cap(websearch_setup,
                                   library=_eval_library())
     try:
         with pytest.raises(RunBusyError, match="已达上限"):
-            svc.start("emotion", {"mode": "all"}, library=_eval_library())
+            svc.start("websearch", {"mode": "all"},
+                      library=try_load_library())
         assert svc.active_run_ids() == ()  # 校验失败不占活跃集合
     finally:
         closed_llm.gate.set()
@@ -614,7 +782,8 @@ def test_cross_service_websearch_counts_toward_closed_cap(websearch_setup,
     svc, _ = websearch_setup(producer=FakeWebSearchProducer(gate=gate))
     closed_svc.busy_probe = svc.active_run_ids_lockless
     closed_svc.settings.eval_max_active_runs = 1
-    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library())
+    run_id = svc.start("websearch", {"mode": "all"},
+                       library=try_load_library())
     try:
         assert svc.active_run_ids() == (run_id,)
         with pytest.raises(ClosedRunBusyError, match="已达上限"):
@@ -633,10 +802,11 @@ def test_cap_rejects_above_limit(websearch_setup):
     gate = threading.Event()
     svc, _ = websearch_setup(producer=FakeWebSearchProducer(gate=gate))
     svc.settings.eval_max_active_runs = 1
-    r1 = svc.start("emotion", {"mode": "all"}, library=_eval_library())
+    r1 = svc.start("websearch", {"mode": "all"}, library=try_load_library())
     try:
         with pytest.raises(RunBusyError) as exc:
-            svc.start("emotion", {"mode": "all"}, library=_eval_library())
+            svc.start("websearch", {"mode": "all"},
+                      library=try_load_library())
         assert "已达上限" in str(exc.value)
         assert r1 in str(exc.value)  # detail 带活跃 run_id（409 文案契约）
     finally:
@@ -652,8 +822,8 @@ def test_parallel_runs_both_complete(websearch_setup):
     gate = threading.Event()
     svc, _ = websearch_setup(producer=FakeWebSearchProducer(gate=gate))
     gate.clear()  # hold 住 produce：两 run 确定性地同时在活跃集合内
-    r1 = svc.start("emotion", {"mode": "all"}, library=_eval_library())
-    r2 = svc.start("emotion", {"mode": "all"}, library=_eval_library())
+    r1 = svc.start("websearch", {"mode": "all"}, library=try_load_library())
+    r2 = svc.start("websearch", {"mode": "all"}, library=try_load_library())
     assert svc.active_run_ids() == (r1, r2)  # 集合顺序=起跑序
     gate.set()
     s1 = _await_terminal(svc, r1)
@@ -671,11 +841,11 @@ def test_terminal_clears_active_set_and_restarts(websearch_setup):
     produce 全失败片走 succeeded-with-failures 终态（2 片 < 熔断阈值 5），
     与 aborted 走同一 worker finally 清理路径。"""
     svc, _ = websearch_setup(producer=FakeWebSearchProducer(fail_all=True))
-    r1 = svc.start("emotion", {"mode": "all"}, library=_eval_library())
+    r1 = svc.start("websearch", {"mode": "all"}, library=try_load_library())
     _await_terminal(svc, r1)
     _drain_active(svc)
     assert svc.active_run_ids() == ()
-    r2 = svc.start("emotion", {"mode": "all"}, library=_eval_library())
+    r2 = svc.start("websearch", {"mode": "all"}, library=try_load_library())
     assert svc.active_run_ids() == (r2,)
     assert svc.cancel(r2) is True
     _await_terminal(svc, r2)
@@ -689,13 +859,15 @@ def test_peer_counts_toward_cap(websearch_setup):
     svc, _ = websearch_setup(producer=FakeWebSearchProducer(gate=gate))
     svc.settings.eval_max_active_runs = 2
     svc.busy_probe = lambda: ("run-peer-x",)
-    r1 = svc.start("emotion", {"mode": "all"}, library=_eval_library())
+    r1 = svc.start("websearch", {"mode": "all"}, library=try_load_library())
     r2 = None  # raises 校验失败（DID NOT RAISE）时未绑定——守卫清理不掩蔽诊断
     try:
         with pytest.raises(RunBusyError):  # 自有 1 + 对端 1 = 2 达上限
-            svc.start("emotion", {"mode": "all"}, library=_eval_library())
+            svc.start("websearch", {"mode": "all"},
+                      library=try_load_library())
         svc.busy_probe = lambda: ()  # 对端空闲（空 tuple）：未达上限可起
-        r2 = svc.start("emotion", {"mode": "all"}, library=_eval_library())
+        r2 = svc.start("websearch", {"mode": "all"},
+                       library=try_load_library())
         assert svc.active_run_ids() == (r1, r2)
     finally:
         gate.set()
@@ -711,11 +883,13 @@ def test_own_busy_rejects(websearch_setup):
     gate = threading.Event()
     svc, _ = websearch_setup(producer=FakeWebSearchProducer(gate=gate))
     svc.settings.eval_max_active_runs = 1
-    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library())
+    run_id = svc.start("websearch", {"mode": "all"},
+                       library=try_load_library())
     try:
         assert svc.active_run_ids() == (run_id,)
         with pytest.raises(RunBusyError, match="已达上限"):
-            svc.start("emotion", {"mode": "all"}, library=_eval_library())
+            svc.start("websearch", {"mode": "all"},
+                      library=try_load_library())
         with pytest.raises(RunActiveError):
             svc.delete(run_id)  # 活跃集合守卫：运行中不可删
     finally:
@@ -739,7 +913,8 @@ def test_effective_root_uses_owner_override(websearch_setup, root):
 def test_delete_path_guards(websearch_setup):
     """delete 路径守卫：`.`/嵌套段/越界按不存在，绝不 rmtree 输出根。"""
     svc, _ = websearch_setup()
-    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(), wait=True)
+    run_id = svc.start("websearch", {"mode": "all"},
+                       library=try_load_library(), wait=True)
     _drain_active(svc)
     assert svc.delete(".") is False
     assert svc.delete("a/b") is False
@@ -765,8 +940,8 @@ def test_cancel_keeps_completed_results(websearch_setup, root6):
     # 并发 1 + 闸门 producer：完成 1 片后置闸门再取消，稳住部分完成窗口
     svc, _ = websearch_setup(dataset_root=root6,
                              producer=FakeWebSearchProducer(gate=gate))
-    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
-                        concurrency=1)
+    run_id = svc.start("websearch", {"mode": "all"},
+                       library=try_load_library(), concurrency=1)
     deadline = time.monotonic() + 15.0
     while time.monotonic() < deadline and svc.get(run_id).done < 1:
         time.sleep(0.01)
@@ -789,8 +964,8 @@ def test_history_running_progress_uses_registry(websearch_setup, root6):
     gate = threading.Event()
     svc, _ = websearch_setup(dataset_root=root6,
                              producer=FakeWebSearchProducer(gate=gate))
-    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
-                        concurrency=1)
+    run_id = svc.start("websearch", {"mode": "all"},
+                       library=try_load_library(), concurrency=1)
     deadline = time.monotonic() + 15.0
     while time.monotonic() < deadline and svc.get(run_id).done < 1:
         time.sleep(0.01)
@@ -812,10 +987,11 @@ def test_history_running_progress_uses_registry(websearch_setup, root6):
 
 
 def test_history_summary_from_report(websearch_setup):
-    """history 五摘要键由 _read_websearch_summary 读 report.json；磁盘
-    running 残留不在注册表 → interrupted、无报告 → 五键 None。"""
+    """history 指标三键由 _read_websearch_summary 读 report.json；磁盘
+    running 残留不在注册表 → interrupted、无报告 → 三键 None。"""
     svc, _ = websearch_setup()
-    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(), wait=True)
+    run_id = svc.start("websearch", {"mode": "all"},
+                       library=try_load_library(), wait=True)
     _drain_active(svc)
     out = Path(svc.settings.websearch_eval_output_root)
     # run-ghost：meta 残留 running 且不在进程内注册表 → interrupted
@@ -824,24 +1000,22 @@ def test_history_summary_from_report(websearch_setup):
     (ghost / "meta.json").write_text(json.dumps({
         "run_id": "run-ghost", "status": "running", "done": 1, "total": 3,
         "failed": 0, "started_at": "2026-12-04T10:00:00+00:00",
-        "dataset": {"id": "emotion"}}, ensure_ascii=False), encoding="utf-8")
+        "dataset": {"id": "websearch"}}, ensure_ascii=False),
+        encoding="utf-8")
 
     rows = svc.history()
     by_id = {r["run_id"]: r for r in rows}
     mine = by_id[run_id]
     assert mine["status"] == "succeeded"
     assert mine["finished_at"] is not None
-    assert mine["dataset_id"] == "emotion"
-    # canned：awards 2 / sources 3 / new_ratio 2/5 / 全 1.0 档 / 片均 2.5
-    assert mine["awards"] == 2
-    assert mine["sources"] == 3
-    assert mine["new_ratio"] == pytest.approx(2 / 5)
-    assert mine["confidence_with_hits"] == pytest.approx(1.0)
-    assert mine["avg_per_movie"] == pytest.approx(2.5)
+    assert mine["dataset_id"] == "websearch"
+    # 指标三键：tt0000002 的奖项行届次 20/21 不命中 → 4 组合 3 命中
+    assert mine["precision"] == pytest.approx(0.75)
+    assert mine["recall"] == pytest.approx(0.75)
+    assert mine["f1"] == pytest.approx(0.75)
     assert by_id["run-ghost"]["status"] == "interrupted"
-    five = ("awards", "sources", "new_ratio", "confidence_with_hits",
-            "avg_per_movie")
-    assert all(by_id["run-ghost"][k] is None for k in five)
+    three = ("precision", "recall", "f1")
+    assert all(by_id["run-ghost"][k] is None for k in three)
     # started_at 降序
     started = [r["started_at"] or "" for r in rows]
     assert started == sorted(started, reverse=True)
@@ -859,380 +1033,32 @@ def test_policy_search_provider_flows_to_meta(websearch_setup):
     from tagplatform.services.generation.base import GenerationPolicy
 
     svc, _ = websearch_setup()
-    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+    run_id = svc.start("websearch", {"mode": "all"},
+                       library=try_load_library(),
                        wait=True, policy=GenerationPolicy(search_provider="baidu"))
     meta = _read_meta(svc, run_id)
     assert meta["policy"]["search_provider"] == "baidu"
     report = json.loads((_run_dir(svc, run_id) / "report.json")
                        .read_text(encoding="utf-8"))
     assert report["calibre"]["search_provider"] == "baidu"
+    assert report["calibre"]["flow"] == "v6"
+    assert report["calibre"]["keyword_source"] == "custom"
 
 
-# ---------------------------------------------------------------- GT 对比（v2）
+def test_v5_flow_run_meta_prompt_without_keyword_source(websearch_setup):
+    """旧流程（v5）起跑：meta["prompt"] 记 websearch-v5 / flow=v5（F3），
+    且不带 keyword_source 键——关键字来源是 v6 专属口径（F4）。"""
+    from tagplatform.services.generation.base import GenerationPolicy
 
-def _write_gt_scores(root, rows_by_movie: dict[str, list[tuple[str, str]]]) -> None:
-    """写 gt/websearch-scores.csv（GT 对比专用真值：片 → [(tagId, rel)]）。"""
-    lines = ["movieId,tagId,relevance"]
-    for tt, pairs in rows_by_movie.items():
-        for tag_id, rel in pairs:
-            lines.append(f"{tt},{tag_id},{rel}")
-    (Path(root) / "gt" / "websearch-scores.csv").write_text(
-        "\n".join(lines) + "\n", encoding="utf-8")
-
-
-def test_gt_compare_metrics_and_artifacts(websearch_setup, root):
-    """GT 对比核心口径：分维度 P/R/F1 宏平均 + coverage + 逐片命中/
-    漏检/假阳性 + summary/history 三键 + metrics.csv 三行。
-
-    夹具（tag-categories：t9=爱情 source_material、t11=金棕榈奖 award、
-    t12=奥斯卡最佳影片 award、t1/t2/t7=emotion 不参与）：
-    - tt0000001 GT {t9 爱情, t11 金棕榈奖}，产出 sources{悬疑,交集外词}
-      + awards{金棕榈奖} → awards 满命中；sources 漏检爱情 + 两假阳性；
-    - tt0000002 GT {t9 爱情, t12 奥斯卡最佳影片}，产出 sources{爱情}
-      + awards{奥斯卡最佳影片} → 全命中。
-    """
-    _write_gt_scores(root, {
-        "tt0000001": [("t9", "1.0"), ("t11", "1.0")],
-        "tt0000002": [("t9", "1.0"), ("t12", "1.0")],
-    })
     svc, _ = websearch_setup()
-    run_id = svc.start("websearch-scores", {"mode": "all"},
-                       library=_eval_library(), wait=True)
+    run_id = svc.start("websearch", {"mode": "all"},
+                       library=try_load_library(), wait=True,
+                       policy=GenerationPolicy(websearch_flow="v5"))
     assert svc.get(run_id).status == "succeeded"
-    d = _run_dir(svc, run_id)
-
-    # meta 带 GT 快照（行集 + 引用到的名称子集）
     meta = _read_meta(svc, run_id)
-    assert meta["gt"]["movies"] == {
-        "tt0000001": {"t9": 1.0, "t11": 1.0},
-        "tt0000002": {"t9": 1.0, "t12": 1.0}}
-    assert meta["gt"]["names"] == {
-        "t9": {"name": "爱情", "category": "source_material"},
-        "t11": {"name": "金棕榈奖", "category": "award"},
-        "t12": {"name": "奥斯卡最佳影片", "category": "award"}}
-
-    report = json.loads((d / "report.json").read_text(encoding="utf-8"))
-    assert report["schema_version"] == 2
-    gt = report["gt"]
-    assert gt is not None
-    assert gt["gt_movies"] == 2 and gt["produced_movies"] == 2
-    assert gt["coverage"] == pytest.approx(1.0)  # 3 GT 标签全覆盖
-    dims = gt["dimensions"]
-    # awards：两片均满命中 → 宏 P=R=F1=1
-    assert dims["awards"] == {"precision": 1.0, "recall": 1.0, "f1": 1.0,
-                              "n": 2}
-    # sources：片1 P=0/R=0（漏检爱情+两假阳性）、片2 满命中 → 宏 0.5
-    assert dims["sources"]["precision"] == pytest.approx(0.5)
-    assert dims["sources"]["recall"] == pytest.approx(0.5)
-    assert dims["sources"]["f1"] == pytest.approx(0.5)
-    assert dims["sources"]["n"] == 2
-    # combined：片1 P=1/3 R=1/2 F1=0.4、片2 全命中 → 宏 P=2/3 R=3/4 F1=0.7
-    assert dims["combined"]["precision"] == pytest.approx(2 / 3)
-    assert dims["combined"]["recall"] == pytest.approx(0.75)
-    assert dims["combined"]["f1"] == pytest.approx(0.7)
-    assert dims["combined"]["n"] == 2
-
-    # 逐片 combined 口径清单（归一化名称，排序稳定）
-    by_tt = {row["tt"]: row for row in gt["per_movie"]}
-    assert set(by_tt) == {"tt0000001", "tt0000002"}
-    assert set(by_tt["tt0000001"]) == {"tt", "hits", "missed",
-                                       "false_positives"}
-    assert by_tt["tt0000001"]["hits"] == ["金棕榈"]  # 归一化剥尾「奖」
-    assert by_tt["tt0000001"]["missed"] == ["爱情"]
-    assert by_tt["tt0000001"]["false_positives"] == ["交集外词", "悬疑"]
-    assert by_tt["tt0000002"]["hits"] == ["奥斯卡最佳影片", "爱情"]
-    assert by_tt["tt0000002"]["missed"] == []
-    assert by_tt["tt0000002"]["false_positives"] == []
-
-    # summary 三键 = combined 宏平均
-    assert report["summary"]["gt_precision"] == pytest.approx(2 / 3)
-    assert report["summary"]["gt_recall"] == pytest.approx(0.75)
-    assert report["summary"]["gt_f1"] == pytest.approx(0.7)
-
-    # history 三键透传
-    row = next(r for r in svc.history() if r["run_id"] == run_id)
-    assert row["gt_precision"] == pytest.approx(2 / 3)
-    assert row["gt_recall"] == pytest.approx(0.75)
-    assert row["gt_f1"] == pytest.approx(0.7)
-
-    # metrics.csv 三行（n = combined 参与片数）
-    lines = (d / "metrics.csv").read_text(encoding="utf-8").splitlines()
-    metrics = {line.split(",")[0]: line.split(",", 1)[1]
-               for line in lines[1:]}
-    assert metrics["gt_precision"] == f"{2 / 3},2"
-    assert metrics["gt_recall"] == "0.75,2"
-    assert metrics["gt_f1"] == "0.7,2"
-
-    # report.md 渲染 GT 段
-    md = (d / "report.md").read_text(encoding="utf-8")
-    assert "## GT 对比" in md
-    assert "| combined |" in md
-    assert "漏检（GT 有 / 产出无）" in md
-    assert "交集外词" in md  # 假阳性入 md 明细表
-
-
-def test_gt_compare_normalization_matches_award_suffix(websearch_setup, root):
-    """名称归一化：尾缀「奖」差异 + 全角/空白差异后仍命中。
-
-    GT 名称「金棕榈」（无奖）vs 产出「金棕榈奖」→ 归一化后相等；
-    GT「爱情　故事」（全角空格）vs 产出「爱情故事」→ 相等。
-    """
-    gt_dir = Path(root) / "gt"
-    (gt_dir / "tag-categories.csv").write_text(
-        "tagId,tag,category,movies_rel_gt_0.4\n"
-        "t11,金棕榈,award,1\n"
-        "t13,爱情　故事,source_material,1\n",
-        encoding="utf-8")
-    _write_gt_scores(root, {"tt0000001": [("t11", "1.0"), ("t13", "1.0")]})
-    # 产出侧带噪声：全角/半角空白 + 尾缀「奖」，均需归一化后命中
-    svc, _ = websearch_setup(producer=FakeWebSearchProducer(canned={
-        "tt0000001": [_hit("tX", "爱 情 故 事"),
-                      _award("金棕榈奖")]}))
-    run_id = svc.start("websearch-scores", {"mode": "all"},
-                       library=_eval_library(), wait=True)
-    report = json.loads((_run_dir(svc, run_id) / "report.json")
-                        .read_text(encoding="utf-8"))
-    row = report["gt"]["per_movie"][0]
-    # 金棕榈奖 / 爱情故事 均经归一化命中（存放侧用产出归一化形态）
-    assert row["hits"] == ["爱情故事", "金棕榈"]
-    assert row["missed"] == [] and row["false_positives"] == []
-    dims = report["gt"]["dimensions"]
-    assert dims["awards"]["f1"] == pytest.approx(1.0)
-    assert dims["sources"]["f1"] == pytest.approx(1.0)
-    assert dims["combined"]["f1"] == pytest.approx(1.0)
-
-
-def test_gt_compare_dimension_empty_gt_is_none(websearch_setup, root):
-    """None≠0 纪律：某维度 GT 全空 → 该维度宏平均 None（不占位不为 0）。
-
-    GT 只给 source（t9），无任何 award 标签 → awards 维度 None；
-    combined 仍有值（sources 参与）；该片 awards GT 空 → 不进 awards
-    分母。"""
-    _write_gt_scores(root, {"tt0000001": [("t9", "1.0")]})
-    svc, _ = websearch_setup()
-    run_id = svc.start("websearch-scores", {"mode": "all"},
-                       library=_eval_library(), wait=True)
-    report = json.loads((_run_dir(svc, run_id) / "report.json")
-                        .read_text(encoding="utf-8"))
-    dims = report["gt"]["dimensions"]
-    assert dims["awards"] is None
-    # 默认 canned：悬疑/交集外词/金棕榈奖 均非 GT → P=0（有产出）、
-    # R=0（真零分）、F1=0（P+R=0 分支）
-    assert dims["sources"] == {"precision": 0.0, "recall": 0.0,
-                               "f1": 0.0, "n": 1}
-    assert dims["combined"] == dims["sources"]
-    row = report["gt"]["per_movie"][0]
-    assert row["hits"] == []
-    assert row["missed"] == ["爱情"]
-    assert row["false_positives"] == ["交集外词", "悬疑", "金棕榈"]
-    assert report["summary"]["gt_precision"] == 0.0
-    assert report["summary"]["gt_recall"] == 0.0
-    assert report["summary"]["gt_f1"] == 0.0
-
-
-def test_gt_compare_zero_production(websearch_setup, root):
-    """GT 非空产出空 → precision None（分母 0）+ recall 0.0（真零分）。"""
-    _write_gt_scores(root, {"tt0000001": [("t11", "1.0")]})
-    no_produce = {"tt0000001": []}
-    svc, _ = websearch_setup(producer=FakeWebSearchProducer(
-        canned=no_produce))
-    run_id = svc.start("websearch-scores", {"mode": "all"},
-                       library=_eval_library(), wait=True)
-    report = json.loads((_run_dir(svc, run_id) / "report.json")
-                        .read_text(encoding="utf-8"))
-    dims = report["gt"]["dimensions"]
-    assert dims["awards"] == {"precision": None, "recall": 0.0, "f1": None,
-                              "n": 1}
-    assert dims["sources"] is None
-    assert dims["combined"] == {"precision": None, "recall": 0.0, "f1": None,
-                                "n": 1}
-    assert report["summary"]["gt_precision"] is None
-    assert report["summary"]["gt_recall"] == 0.0
-    assert report["summary"]["gt_f1"] is None
-    # metrics.csv：None → 空串（不造 0）
-    lines = (_run_dir(svc, run_id) / "metrics.csv").read_text(
-        encoding="utf-8").splitlines()
-    metrics = {line.split(",")[0]: line.split(",", 1)[1]
-               for line in lines[1:]}
-    assert metrics["gt_precision"] == ",1"
-    assert metrics["gt_recall"] == "0.0,1"
-    assert metrics["gt_f1"] == ",1"
-
-
-def test_gt_compare_movie_not_in_gt_excluded(websearch_setup, root):
-    """片不在 GT（GT 表只有另一片）→ 该片不进对比（不进分母）。"""
-    _write_gt_scores(root, {"tt0000002": [("t9", "1.0")]})
-    svc, _ = websearch_setup()
-    run_id = svc.start("websearch-scores", {"mode": "all"},
-                       library=_eval_library(), wait=True)
-    report = json.loads((_run_dir(svc, run_id) / "report.json")
-                        .read_text(encoding="utf-8"))
-    gt = report["gt"]
-    assert gt["gt_movies"] == 1 and gt["produced_movies"] == 1
-    assert [row["tt"] for row in gt["per_movie"]] == ["tt0000002"]
-
-
-def test_gt_missing_categories_file_degrades(websearch_setup, root):
-    """tag-categories 缺失 → GT 段整段 None，评测照常成功（增强项）。"""
-    (Path(root) / "gt" / "tag-categories.csv").unlink()
-    _write_gt_scores(root, {"tt0000001": [("t9", "1.0")]})
-    svc, _ = websearch_setup()
-    run_id = svc.start("websearch-scores", {"mode": "all"},
-                       library=_eval_library(), wait=True)
-    assert svc.get(run_id).status == "succeeded"
-    report = json.loads((_run_dir(svc, run_id) / "report.json")
-                        .read_text(encoding="utf-8"))
-    assert report["gt"] is None
-    assert report["summary"]["gt_precision"] is None
-    assert report["summary"]["gt_recall"] is None
-    assert report["summary"]["gt_f1"] is None
-    assert "gt" not in _read_meta(svc, run_id)  # 快照也缺席
-    # report.md 无 GT 段
-    md = (_run_dir(svc, run_id) / "report.md").read_text(encoding="utf-8")
-    assert "GT 对比" not in md
-    row = next(r for r in svc.history() if r["run_id"] == run_id)
-    assert row["gt_f1"] is None
-
-
-def test_gt_only_emotion_categories_section_none(websearch_setup, root):
-    """GT 标签全在非参与 category（emotion）→ gt 段 None（无可比真值）。
-
-    与缺 tag-categories 的区别：快照存在（names 有映射）但全部被
-    category 过滤 → 无任何维度指标 → 整段 None。"""
-    _write_gt_scores(root, {"tt0000001": [("t1", "0.9"), ("t2", "0.4")]})
-    svc, _ = websearch_setup()
-    run_id = svc.start("websearch-scores", {"mode": "all"},
-                       library=_eval_library(), wait=True)
-    meta = _read_meta(svc, run_id)
-    assert meta["gt"]["names"] == {
-        "t1": {"name": "悬疑", "category": "emotion"},
-        "t2": {"name": "动作", "category": "emotion"}}
-    report = json.loads((_run_dir(svc, run_id) / "report.json")
-                        .read_text(encoding="utf-8"))
-    assert report["gt"] is None
-
-
-def test_gt_compare_failed_movie_excluded(websearch_setup, root):
-    """produce 失败片不参与对比（半截产出不可信）。"""
-    _write_gt_scores(root, {
-        "tt0000001": [("t9", "1.0"), ("t11", "1.0")],
-        "tt0000002": [("t9", "1.0")],
-    })
-    svc, _ = websearch_setup(producer=FakeWebSearchProducer(
-        fail_tts={"tt0000002"}))
-    run_id = svc.start("websearch-scores", {"mode": "all"},
-                       library=_eval_library(), wait=True)
-    state = svc.get(run_id)
-    assert state.status == "succeeded" and state.failed == 1
-    report = json.loads((_run_dir(svc, run_id) / "report.json")
-                        .read_text(encoding="utf-8"))
-    gt = report["gt"]
-    assert gt["gt_movies"] == 1 and gt["produced_movies"] == 1
-    assert [row["tt"] for row in gt["per_movie"]] == ["tt0000001"]
-
-
-def test_upgrade_websearch_report_v1_with_snapshot(websearch_setup, root):
-    """v1 旧报告 + meta 带 GT 快照 → 惰性升级重建三件套补全 gt 段。"""
-    _write_gt_scores(root, {
-        "tt0000001": [("t9", "1.0"), ("t11", "1.0")],
-        "tt0000002": [("t9", "1.0"), ("t12", "1.0")],
-    })
-    svc, _ = websearch_setup()
-    run_id = svc.start("websearch-scores", {"mode": "all"},
-                       library=_eval_library(), wait=True)
-    d = _run_dir(svc, run_id)
-    report = json.loads((d / "report.json").read_text(encoding="utf-8"))
-    md_v2 = (d / "report.md").read_text(encoding="utf-8")
-    metrics_v2 = (d / "metrics.csv").read_text(encoding="utf-8")
-
-    # 手工降级成 v1：去 gt 段与 summary 三键（模拟旧 run 产物）
-    v1 = dict(report)
-    v1["schema_version"] = 1
-    v1.pop("gt")
-    v1["summary"] = {k: v for k, v in report["summary"].items()
-                     if not k.startswith("gt_")}
-    (d / "report.json").write_text(json.dumps(v1, ensure_ascii=False),
-                                   encoding="utf-8")
-    (d / "metrics.csv").write_text(
-        "metric,value,n\nawards,2,2\n", encoding="utf-8")
-
-    assert upgrade_websearch_report(d) is True
-    upgraded = json.loads((d / "report.json").read_text(encoding="utf-8"))
-    assert upgraded["schema_version"] == 2
-    assert upgraded["gt"] == report["gt"]  # 重建段与首跑一致
-    assert upgraded["summary"]["gt_f1"] == pytest.approx(0.7)
-    # md 与 metrics 恢复 v2 形态
-    assert (d / "report.md").read_text(encoding="utf-8") == md_v2
-    assert (d / "metrics.csv").read_text(encoding="utf-8") == metrics_v2
-    # 幂等：已是 v2 → False 不动盘
-    assert upgrade_websearch_report(d) is False
-
-
-def test_upgrade_websearch_report_v1_without_snapshot(websearch_setup, root):
-    """v1 旧报告无 GT 快照（真·旧 run）→ 升 schema 号、gt 键 None。"""
-    _write_gt_scores(root, {"tt0000001": [("t9", "1.0")]})
-    svc, _ = websearch_setup()
-    run_id = svc.start("websearch-scores", {"mode": "all"},
-                       library=_eval_library(), wait=True)
-    d = _run_dir(svc, run_id)
-    report = json.loads((d / "report.json").read_text(encoding="utf-8"))
-    v1 = dict(report)
-    v1["schema_version"] = 1
-    v1.pop("gt")
-    v1["summary"] = {k: v for k, v in report["summary"].items()
-                     if not k.startswith("gt_")}
-    meta = _read_meta(svc, run_id)
-    meta.pop("gt")
-    (d / "meta.json").write_text(json.dumps(meta, ensure_ascii=False),
-                                 encoding="utf-8")
-    (d / "report.json").write_text(json.dumps(v1, ensure_ascii=False),
-                                   encoding="utf-8")
-
-    assert upgrade_websearch_report(d) is True
-    upgraded = json.loads((d / "report.json").read_text(encoding="utf-8"))
-    assert upgraded["schema_version"] == 2
-    assert upgraded["gt"] is None
-    assert upgraded["summary"]["gt_f1"] is None
-
-
-def test_upgrade_websearch_report_missing_raw(websearch_setup):
-    """raw_results.json 缺失 → False 不动盘（无原始产出可重建）。"""
-    svc, _ = websearch_setup()
-    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
-                       wait=True)
-    d = _run_dir(svc, run_id)
-    report = json.loads((d / "report.json").read_text(encoding="utf-8"))
-    v1 = dict(report)
-    v1["schema_version"] = 1
-    (d / "report.json").write_text(json.dumps(v1, ensure_ascii=False),
-                                   encoding="utf-8")
-    (d / "raw_results.json").unlink()
-    assert upgrade_websearch_report(d) is False
-    on_disk = json.loads((d / "report.json").read_text(encoding="utf-8"))
-    assert on_disk["schema_version"] == 1  # 未被动过
-
-
-def test_assemble_direct_gt_shapes():
-    """assemble 直调口径：gt/gt_names 任一空 → gt 段 None（不经运行器）。"""
-    from tagplatform.services.eval.websearch_service import (
-        WebSearchMovieResult,
-    )
-    meta = {"status": "succeeded", "total": 1, "done": 1}
-    result = WebSearchMovieResult(
-        tt="tt0000001", title="A Movie", ok=True, error=None,
-        awards=[{"name": "金棕榈奖", "desc": "", "reason": None}],
-        sources=[], evidence=[], confidence=1.0, elapsed_ms=1)
-    both = assemble_websearch_report(
-        [result], meta, gt={"tt0000001": {"t11": 1.0}},
-        gt_names={"t11": ("金棕榈奖", "award")})
-    assert both["gt"]["dimensions"]["awards"]["f1"] == pytest.approx(1.0)
-    no_names = assemble_websearch_report(
-        [result], meta, gt={"tt0000001": {"t11": 1.0}}, gt_names=None)
-    assert no_names["gt"] is None
-    no_gt = assemble_websearch_report(
-        [result], meta, gt=None,
-        gt_names={"t11": ("金棕榈奖", "award")})
-    assert no_gt["gt"] is None
+    assert meta["prompt"]["version"] == "websearch-v5"
+    assert meta["prompt"]["flow"] == "v5"
+    assert "keyword_source" not in meta["prompt"]
 
 
 # ---------------------------------------------------------------- 失败用例原地重试（eval-retry 2026-12，spec §4.3-§4.6）
@@ -1266,7 +1092,8 @@ def _guard_xlsx_ws(tmp_path) -> tuple[str, str]:
 def _retry_start_ws(service, tmp_path, **kwargs) -> str:
     """带守卫包的 websearch start 透传（默认全片 + wait=True）。"""
     xlsx, md5 = _guard_xlsx_ws(tmp_path)
-    return service.start("emotion", {"mode": "all"}, library=_eval_library(),
+    return service.start("websearch", {"mode": "all"},
+                         library=try_load_library(),
                          library_xlsx_path=xlsx, library_xlsx_md5=md5,
                          **kwargs)
 
@@ -1330,8 +1157,8 @@ def test_retry_guard_model_mismatch(websearch_setup, tmp_path):
 def test_retry_guard_legacy_run_missing_keys(websearch_setup):
     """老 run（无库指纹键）拒绝：诚实失败优于无守卫重试。"""
     svc, _ = websearch_setup()
-    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
-                       wait=True)
+    run_id = svc.start("websearch", {"mode": "all"},
+                       library=try_load_library(), wait=True)
     with pytest.raises(EvalValidationError, match="无起跑指纹"):
         svc.retry(run_id)
 
@@ -1384,10 +1211,6 @@ def test_retry_seeds_live(websearch_setup, tmp_path):
     """入场播种：live.json 是报告形 dict（schema_version 匹配读侧契约，
     movies 只含结转 ok 片）；归档挪走 raw/report 后文件形态 = 普通
     running run。"""
-    from tagplatform.services.eval.websearch_report import (
-        WEBSEARCH_REPORT_SCHEMA_VERSION,
-    )
-
     svc, fake = websearch_setup(producer=FakeWebSearchProducer(
         fail_tts={"tt0000002"}))
     run_id = _retry_start_ws(svc, tmp_path, wait=True)
@@ -1422,7 +1245,9 @@ def test_retry_merges_and_recomputes(websearch_setup, tmp_path):
                       .read_text(encoding="utf-8"))
     assert len(rows) == 2 and all(r["ok"] for r in rows)
     saved = next(r for r in rows if r["tt"] == "tt0000002")
-    assert saved["sources"] and saved["awards"]
+    assert any(t["tag_name"] == "原创剧本"
+               for entry in saved["directories"]
+               for t in entry["tags"])
     meta = _read_meta(svc, run_id)
     assert (meta["status"], meta["done"], meta["total"],
             meta["failed"]) == ("succeeded", 2, 2, 0)
@@ -1437,26 +1262,28 @@ def test_retry_merges_and_recomputes(websearch_setup, tmp_path):
 
 
 def test_retry_rebuilds_gt(websearch_setup, tmp_path):
-    """websearch 特有：gt 参照从 meta 快照重建——结转片的比对行逐字
-    不变（参照没漂），救回片行出现（指标随救回重算是正确行为）。"""
+    """websearch 特有：gt 快照从 meta 重建——结转片的目录比对逐字不变
+    （参照没漂），救回片行出现（指标随救回重算是正确行为）。"""
     svc, fake = websearch_setup(producer=FakeWebSearchProducer(
         fail_tts={"tt0000002"}))
     run_id = _retry_start_ws(svc, tmp_path, wait=True)
     before = json.loads((_run_dir(svc, run_id) / "report.json")
-                        .read_text(encoding="utf-8"))["gt"]
+                        .read_text(encoding="utf-8"))
     fake._fail_tts.clear()
     svc.retry(run_id, wait=True)
     after = json.loads((_run_dir(svc, run_id) / "report.json")
-                       .read_text(encoding="utf-8"))["gt"]
-    assert before is not None and after is not None
-    before_tt1 = next(m for m in before["per_movie"]
-                      if m["tt"] == "tt0000001")
-    after_tt1 = next(m for m in after["per_movie"]
-                     if m["tt"] == "tt0000001")
-    assert after_tt1 == before_tt1  # gt 参照重建无漂移
-    assert {m["tt"] for m in after["per_movie"]} == {
-        "tt0000001", "tt0000002"}
-    assert after["produced_movies"] == 2 and before["produced_movies"] == 1
+                       .read_text(encoding="utf-8"))
+    before_dirs = next(m for m in before["movies"]
+                       if m["tt"] == "tt0000001")["directories"]
+    after_dirs = next(m for m in after["movies"]
+                      if m["tt"] == "tt0000001")["directories"]
+    assert after_dirs == before_dirs  # gt 参照重建无漂移（比对八键逐字同）
+    assert {m["tt"] for m in after["movies"]} == {"tt0000001", "tt0000002"}
+    before_hits = sum(len(e["hits"]) for m in before["movies"]
+                      if m["ok"] for e in m["directories"])
+    after_hits = sum(len(e["hits"]) for m in after["movies"]
+                     if m["ok"] for e in m["directories"])
+    assert after_hits == before_hits + 1  # 救回片新增素材来源命中
 
 
 def test_retry_total_from_source(websearch_setup, root6, tmp_path):
@@ -1465,7 +1292,8 @@ def test_retry_total_from_source(websearch_setup, root6, tmp_path):
     svc, fake = websearch_setup(producer=FakeWebSearchProducer(fail_all=True),
                                 dataset_root=root6)
     xlsx, md5 = _guard_xlsx_ws(tmp_path)
-    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+    run_id = svc.start("websearch", {"mode": "all"},
+                       library=try_load_library(),
                        concurrency=1, library_xlsx_path=xlsx,
                        library_xlsx_md5=md5, wait=True)
     state = svc.get(run_id)

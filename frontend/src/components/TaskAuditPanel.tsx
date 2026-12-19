@@ -22,9 +22,11 @@ import {
   type GenerationRunResult,
   type WebSearchAuditHit,
   type WebSearchDirAudit,
+  type WebSearchDroppedTag,
   type WebSearchMovieAudit,
 } from '../api/generationRuns'
 import { SEARCH_PROVIDER_LABELS } from '../shared/labels'
+import { formatDuration } from '../api/time'
 import { FunnelBars } from './ClosedEvalMovieTable'
 import { OpenGenerationAudit } from './OpenEvalMovieAudit'
 import { OpenJudgeSection } from './OpenReportPresentation'
@@ -57,6 +59,19 @@ const MODALITY_LABELS: Record<string, string> = {
   content: '剧情描述 (content)',
   scene: '场景描述 (scene)',
   frame: '关键帧 (frame)',
+}
+
+/** 联网目录任务类型词表（v6 归纳 + v5 分类/新词）。 */
+const DIR_TASK_TYPE_LABELS: Record<string, string> = {
+  classify: '分类',
+  newword: '新词',
+  summary: '归纳',
+}
+
+/** v6 归纳关键字来源词表（custom=定制检索词 / generated=模型生成关键字）。 */
+const KEYWORD_SOURCE_LABELS: Record<string, string> = {
+  custom: '定制',
+  generated: '生成',
 }
 
 function fmtNum(v: number | null | undefined, digits = 4): string {
@@ -630,9 +645,27 @@ function WebSearchHitArticle({ hit, idx }: { hit: WebSearchAuditHit; idx: number
   )
 }
 
-/** 单个 dir_online 目录的联网搜索审计块：任务类型、检索、命中与抽取。 */
+/** 被过滤标签表列：标签名 + 理由（模型产出理由）+ 原因（过滤原因词）。 */
+const DROPPED_TAG_COLUMNS: TableProps<WebSearchDroppedTag>['columns'] = [
+  {
+    title: '标签名',
+    dataIndex: 'tag_name',
+    render: (v: string) => <Typography.Text strong>{v}</Typography.Text>,
+  },
+  { title: '理由', dataIndex: 'reason' },
+  { title: '原因', dataIndex: 'cause' },
+]
+
+/** 单个 dir_online 目录的联网搜索审计块：任务类型、检索、命中与抽取。
+ * v6 归纳条目（task_type='summary'）任务类型显示「归纳」，描述项增加
+ * 关键字来源、关键字、耗时，dropped 非空时列出被过滤标签；双发
+ * （bocha both）条目再显示 AI 检索词与二跳补查摘要。 */
 function WebSearchDirAuditBlock({ dir }: { dir: WebSearchDirAudit }) {
-  const taskLabel = dir.task_type === 'classify' ? '分类' : '新词'
+  const taskLabel = DIR_TASK_TYPE_LABELS[dir.task_type] ?? dir.task_type
+  const isSummary = dir.task_type === 'summary'
+  const keywords = dir.keywords ?? []
+  const dropped = dir.dropped ?? []
+  const aiQueries = dir.ai_queries ?? []
   return (
     <section className="ui-report-section" aria-label={`目录 ${dir.dir_name} 打标审计`}>
       <Typography.Title level={5} className="ui-section-heading">
@@ -654,12 +687,54 @@ function WebSearchDirAuditBlock({ dir }: { dir: WebSearchDirAudit }) {
           size="small"
           column={{ xs: 1, sm: 3 }}
           items={[
-            { key: 'task_type', label: '任务类型', children: dir.task_type === 'classify' ? '分类（候选清单选 tag_id）' : '新词（联网生成）' },
+            {
+              key: 'task_type',
+              label: '任务类型',
+              children:
+                dir.task_type === 'classify'
+                  ? '分类（候选清单选 tag_id）'
+                  : dir.task_type === 'summary'
+                    ? '归纳'
+                    : '新词（联网生成）',
+            },
+            ...(isSummary
+              ? [
+                  {
+                    key: 'keyword_source',
+                    label: '关键字来源',
+                    children: dir.keyword_source
+                      ? (KEYWORD_SOURCE_LABELS[dir.keyword_source] ?? dir.keyword_source)
+                      : NA,
+                  },
+                  {
+                    key: 'keywords',
+                    label: '关键字',
+                    children:
+                      keywords.length > 0 ? (
+                        <Space wrap size={6}>
+                          {keywords.map((k) => (
+                            <Tag key={k} style={{ marginInlineEnd: 0 }}>
+                              {k}
+                            </Tag>
+                          ))}
+                        </Space>
+                      ) : (
+                        NA
+                      ),
+                  },
+                ]
+              : []),
             { key: 'hit_count', label: '命中资料数', children: `${dir.hit_count} 条` },
             {
               key: 'counts',
               label: '抽取产出',
-              children: `分类 ${dir.catalog_count} 条 · 新词 ${dir.new_tag_count} 条（解析丢弃 ${dir.parse_dropped} 条）`,
+              // v6 归纳条目（summary）的计数语义不同：catalog_count 记固定
+              // 值标签数、new_tag_count 记泛化值标签数，tags_raw_count 是
+              // 模型原始产出数（保留+被过滤）；v5 分类/新词条目维持旧文案
+              children: isSummary
+                ? `固定值 ${dir.catalog_count} 条 · 泛化值 ${dir.new_tag_count} 条` +
+                  `（模型原始产出 ${dir.tags_raw_count ?? 0} 条，被过滤 ${dropped.length} 条）`
+                : `分类 ${dir.catalog_count} 条 · 新词 ${dir.new_tag_count} 条（解析丢弃 ${dir.parse_dropped} 条）`,
             },
             { key: 'description', label: '目录描述', children: dir.description || NA },
             {
@@ -678,9 +753,57 @@ function WebSearchDirAuditBlock({ dir }: { dir: WebSearchDirAudit }) {
                   NA
                 ),
             },
+            ...(aiQueries.length > 0
+              ? [
+                  {
+                    key: 'ai_queries',
+                    label: 'AI 检索词',
+                    children: (
+                      <Space wrap size={6}>
+                        {aiQueries.map((q) => (
+                          <Tag key={q} style={{ marginInlineEnd: 0 }} className="ui-mono">
+                            {q}
+                          </Tag>
+                        ))}
+                      </Space>
+                    ),
+                  },
+                ]
+              : []),
+            ...(dir.second_hop != null
+              ? [
+                  {
+                    key: 'second_hop',
+                    label: '二跳补查',
+                    children: `${dir.second_hop.query_count} 条词命中 ${dir.second_hop.hit_count} 条${dir.second_hop.refined ? '，已合并追问' : ''}${dir.second_hop.search_error !== '' ? `；补查异常：${dir.second_hop.search_error}` : ''}`,
+                  },
+                ]
+              : []),
+            ...(isSummary
+              ? [
+                  {
+                    key: 'elapsed_ms',
+                    label: '耗时',
+                    children: formatDuration(dir.elapsed_ms),
+                  },
+                ]
+              : []),
           ]}
         />
       </div>
+      {dropped.length > 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 10 }}>
+          <Typography.Text strong>被过滤标签</Typography.Text>
+          <Table<WebSearchDroppedTag>
+            // 同名标签可能因重复/格式问题被过滤多条，行键用序号避免冲突
+            rowKey={(_, index) => String(index)}
+            size="small"
+            columns={DROPPED_TAG_COLUMNS}
+            dataSource={dropped}
+            pagination={false}
+          />
+        </div>
+      )}
       {dir.hits.length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 10 }}>
           {dir.hits.map((hit, idx) => (

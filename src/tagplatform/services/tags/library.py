@@ -42,6 +42,7 @@ import json
 import logging
 import threading
 from collections import OrderedDict
+from collections.abc import Iterable
 from concurrent.futures import Future
 from dataclasses import dataclass
 
@@ -275,10 +276,19 @@ class TagLibrary:
                 and not self._children.get(directory.dir_id)
                 and directory.dir_id in self._dirs_with_tag_definitions)
 
-    def open_generation_dirs(self, dir_ids: list[str] | None) -> list[Directory]:
+    def open_generation_dirs(
+        self,
+        dir_ids: list[str] | None,
+        scopes: Iterable[str] | None = None,
+    ) -> list[Directory]:
         allowed = self.descendants(dir_ids)
-        return [d for d in self._dirs.values()
-                if d.dir_id in allowed and self.is_open_generation_target(d)]
+        allowed_scopes = SCOPES if scopes is None else frozenset(scopes)
+        return [
+            d for d in self._dirs.values()
+            if d.dir_id in allowed
+            and self.is_open_generation_target(d)
+            and self.scope_of(d.dir_id) in allowed_scopes
+        ]
 
     # ---------- 构造 ----------
 

@@ -6,7 +6,9 @@ v2 契约（落点完全由 `dir_type=dir_online` 声明，逐目录二分任务
 - resolve_targets：遍历所有 `dir_online` 目录，按有无可用标签二分为
   classify（有标签，候选词表随行）与 newword（无标签）；非 dir_online
   目录不参与；已废弃标签不进候选词表；没有任何 dir_online 目录 → 空
-  元组（调用方据此整轮零产出）；
+  元组（调用方据此整轮零产出）；`dir_ids` 非空时只保留范围内（含子
+  目录）的目录；`all_tags` 收目录下全部未废弃标签（含泛化值，v6 词表），
+  二分口径不变；
 - parse_websearch_output：统一 `{"tags": [...]}` 单键契约。结构性问题
   （非 JSON / 顶层非对象 / tags 不是数组）抛 LLMParseError；单条畸形
   降级丢弃并计入 dropped（非对象、名称超长/占位、重名、tag_id 不在候选
@@ -50,7 +52,10 @@ from tagplatform.services.generation.websearch.parse import (
     normalize_name,
     parse_websearch_output,
 )
-from tagplatform.services.generation.websearch.producer import WebSearchProducer
+from tagplatform.services.generation.websearch.producer import (
+    _MAX_RESULTS_PER_QUERY,
+    WebSearchProducer,
+)
 from tagplatform.services.generation.websearch.prompts import (
     SOURCE_LINE_TEMPLATE,
     WEBSEARCH_MARKER,
@@ -221,6 +226,27 @@ def test_resolve_targets_classify_includes_subdir_tags():
     root = next(t for t in targets if t.dir_id == "dir_root")
     assert root.task_type == TASK_CLASSIFY
     assert [t.tag_id for t in root.tags] == ["tag_sub"]
+
+
+def test_resolve_targets_dir_ids_keeps_selected_and_children():
+    """`dir_ids` 非空 → 只保留落在范围（含子目录）里的 dir_online 目录。"""
+    _seed_library()
+    targets = resolve_targets(try_load_library(), ["dir_content"])
+    assert [t.dir_id for t in targets] == ["dir_source"]
+
+
+def test_resolve_targets_all_tags_includes_both_types():
+    """`all_tags` 收目录下全部未废弃标签（固定值与泛化值都算，库内顺序）；
+    v5 二分不变——泛化值不算分类候选，无固定值仍转新词任务。"""
+    generalized = {**_tag("tag_horse", "dir_award", "金马奖"),
+                   "tag_type": "val_generalized"}
+    _seed_library(extra_tags=[generalized])
+    award, source = resolve_targets(try_load_library())
+    assert [t.tag_id for t in award.all_tags] == ["tag_horse"]
+    assert award.task_type == TASK_NEWWORD  # v5 二分不变
+    assert [t.tag_id for t in source.all_tags] == [
+        "tag_orig", "tag_novel", "tag_adapt", "tag_script"]
+    assert [t.tag_id for t in source.tags] == [t.tag_id for t in source.all_tags]
 
 
 # ---- parse_websearch_output：单目录 tags 契约 ----
@@ -406,7 +432,9 @@ def test_prompt_version_bumped():
 def _spec(content, run_id="ws1", policy=None, library=_UNSET):
     return GenerationSpec(
         task_id=f"t-{run_id}", asset_id=content.asset.asset_id,
-        content=content, policy=policy or GenerationPolicy(), prompt_text="",
+        content=content,
+        # v6 上线后本文件的用例钉的是 v5 行为（对照基线），显式声明走 v5
+        policy=policy or GenerationPolicy(websearch_flow="v5"), prompt_text="",
         run_id=run_id,
         library=try_load_library() if library is _UNSET else library)
 
@@ -421,7 +449,7 @@ def _producing(content, pages, **kwargs):
     """正向路径：注入博查桩（有检索命中）+ 去零网络 LLM + bocha key。"""
     producer = WebSearchProducer(
         search_transport=_bocha_transport(pages),
-        settings=Settings(bocha_search_api_key="bocha-key", _env_file=None))
+        settings=Settings(bocha_search_api_key="bocha-key", bocha_search_mode="web", _env_file=None))
     return producer.produce(_spec(content, **kwargs),
                             _RecordingLLM(), MOCK_EMBEDDER)
 
@@ -502,7 +530,7 @@ def test_producer_allow_new_tags_false_keeps_catalog_hits(content_fixture):
     _seed_library()
     out = _producing(content_fixture, [_page(
         "示例电影", "影片《示例电影》翻拍自既有剧本。")],
-        policy=GenerationPolicy(allow_new_tags=False))
+        policy=GenerationPolicy(allow_new_tags=False, websearch_flow="v5"))
     assert [t.origin for t in out] == ["catalog"]
     assert out[0].tag_id == "tag_script"
 
@@ -514,7 +542,7 @@ def test_producer_award_cap_decoupled_from_max_tags(content_fixture):
     _seed_library()
     out = _producing(content_fixture, [_page(
         "示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")],
-        policy=GenerationPolicy(max_tags=1))
+        policy=GenerationPolicy(max_tags=1, websearch_flow="v5"))
     assert len([t for t in out if t.origin == "generated"]) == 2
     assert len([t for t in out if t.origin == "catalog"]) == 1
 
@@ -525,7 +553,7 @@ def test_producer_max_tags_zero_means_unlimited(content_fixture):
     _seed_library()
     out = _producing(content_fixture, [_page(
         "示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")],
-        policy=GenerationPolicy(max_tags=0))
+        policy=GenerationPolicy(max_tags=0, websearch_flow="v5"))
     assert len([t for t in out if t.origin == "generated"]) == 2
 
 
@@ -546,7 +574,7 @@ def test_producer_search_failure_isolated_per_dir(content_fixture):
 
     producer = WebSearchProducer(
         search_transport=failing,
-        settings=Settings(bocha_search_api_key="bocha-key", _env_file=None))
+        settings=Settings(bocha_search_api_key="bocha-key", bocha_search_mode="web", _env_file=None))
     out = producer.produce(_spec(content_fixture),
                            _RecordingLLM(), MOCK_EMBEDDER)
     assert out == []
@@ -573,7 +601,7 @@ def test_producer_dir_llm_failure_only_skips_that_dir(content_fixture):
     producer = WebSearchProducer(
         search_transport=_bocha_transport([_page(
             "示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")]),
-        settings=Settings(bocha_search_api_key="bocha-key", _env_file=None))
+        settings=Settings(bocha_search_api_key="bocha-key", bocha_search_mode="web", _env_file=None))
 
     llm = _RaisingOnDirLLM(fail_marker="## 新词生成规则")
     out = producer.produce(_spec(content_fixture), llm, MOCK_EMBEDDER)
@@ -613,17 +641,17 @@ def test_producer_queries_are_dir_name_only(content_fixture):
     llm = _RecordingLLM()
     producer = WebSearchProducer(
         search_transport=transport,
-        settings=Settings(bocha_search_api_key="bocha-key", _env_file=None))
+        settings=Settings(bocha_search_api_key="bocha-key", bocha_search_mode="web", _env_file=None))
     producer.produce(_spec(content_fixture), llm, MOCK_EMBEDDER)
 
     # 新词目录：1 首跳 + 2 二跳（两条产出名都含届次/年份）；分类目录：1 首跳
     assert len(transport.calls) == 4
     queries = [call["body"]["query"] for call in transport.calls]
     assert queries == [
-        "site:baike.baidu.com《示例电影》获奖情况/荣誉",
+        "《示例电影》获奖情况/荣誉",
         "《示例电影》第58届模拟获奖情况/荣誉年度盘点入选 获奖名单",
         "《示例电影》2020年度模拟获奖情况/荣誉推选结果 获奖名单",
-        "site:baike.baidu.com《示例电影》素材来源",
+        "《示例电影》素材来源",
     ]
     assert all(call["body"]["count"] == 6 for call in transport.calls)
 
@@ -642,6 +670,190 @@ def test_producer_queries_are_dir_name_only(content_fixture):
     assert "https://example.test/award" in newword
     assert SOURCE_LINE_TEMPLATE.format(tag_id="tag_script",
                                        tag_name="剧本翻拍") in classify
+
+
+# ---- 双发（bocha + mode="both"）：AI Search 先行、命中在前 ----
+
+def _ai_page(name: str, text: str, url: str) -> dict:
+    """AI Search 命中条目（字段与 web 相同：name / url / summary）。"""
+    return {"name": name, "url": url, "summary": text}
+
+
+def test_producer_both_mode_ai_query_carries_dir_description(content_fixture):
+    """双发：AI 提示词 =《片名》+目录名+目录描述；web 检索词仍不带描述。"""
+    _seed_library()
+    transport = _bocha_transport(
+        [_page("示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")],
+        ai_pages=[])
+    producer = WebSearchProducer(
+        search_transport=transport,
+        settings=Settings(bocha_search_api_key="bocha-key",
+                         bocha_search_mode="both", _env_file=None))
+    producer.produce(_spec(content_fixture), _RecordingLLM(), MOCK_EMBEDDER)
+
+    ai_calls = [c for c in transport.calls if c.get("ai")]
+    assert len(ai_calls) == 2  # 两个 dir_online 目录各一条 AI 查询
+    assert [c["body"]["query"] for c in ai_calls] == [
+        f"《示例电影》获奖情况/荣誉 {_AWARD_DESC}",
+        f"《示例电影》素材来源 {_SOURCE_DESC}",
+    ]
+    # AI 请求体形状（answer/stream 固定 false，count 与 web 腿一致）
+    assert all(c["body"]["answer"] is False and c["body"]["stream"] is False
+               for c in ai_calls)
+    assert all(c["body"]["count"] == _MAX_RESULTS_PER_QUERY
+               for c in ai_calls)
+    # web 腿照常跑（新词目录 1 首跳 + 2 二跳；分类目录 1 首跳——二跳词
+    # 形与纯 web 基线一致，见 queries_are_dir_name_only 用例）
+    web_calls = [c for c in transport.calls if not c.get("ai")]
+    assert len(web_calls) == 4
+    assert web_calls[0]["body"]["query"] == "《示例电影》获奖情况/荣誉"
+    assert web_calls[3]["body"]["query"] == "《示例电影》素材来源"
+
+
+def test_producer_both_mode_ai_hits_precede_web_hits(content_fixture):
+    """双发合并顺序：AI 命中排在 web 命中前（证据卡序号即合并序）。"""
+    _seed_library()
+    transport = _bocha_transport(
+        [_page("示例电影", "web 命中", url="https://example.test/web")],
+        ai_pages=[_ai_page("AI 命中", "ai 命中摘要",
+                           "https://example.test/ai")])
+    producer = WebSearchProducer(
+        search_transport=transport,
+        settings=Settings(bocha_search_api_key="bocha-key",
+                         bocha_search_mode="both", _env_file=None))
+    out = producer.produce(_spec(content_fixture), _RecordingLLM(),
+                           MOCK_EMBEDDER)
+    # AI 命中在前（web:1 = AI 腿命中；web:2 = web 腿命中）
+    urls = [t.evidence[0].url for t in out if t.origin == "generated"]
+    assert urls == ["https://example.test/ai"] * 2
+
+
+def test_producer_both_mode_ai_failure_degrades_to_web_only(content_fixture):
+    """AI 腿失败降级：web 命中照常产出，AI 错误串进 search_error。"""
+    _seed_library()
+
+    def failing_ai_transport(url, headers, body):
+        if "/ai-search" in url:
+            return 500, json.dumps({"code": 500, "msg": "AI 服务繁忙"})
+        parsed = json.loads(body)
+        return 200, json.dumps({"code": 200,
+                                "data": {"webPages": {"value": [
+                                    _page("示例电影", "web 命中",
+                                          url="https://example.test/web")]}}})
+
+    failing_ai_transport.calls = []
+    audit: dict = {}
+    producer = WebSearchProducer(
+        search_transport=failing_ai_transport,
+        settings=Settings(bocha_search_api_key="bocha-key",
+                         bocha_search_mode="both", _env_file=None))
+    out = producer.produce(_spec(content_fixture), _RecordingLLM(),
+                           MOCK_EMBEDDER, audit_out=audit)
+    assert len(out) == 3  # 与纯 web 基线相同（新词 2 + 分类 1）
+    assert all(t.evidence[0].url == "https://example.test/web" for t in out)
+    assert all("AI Search 失败" in d["search_error"]
+               for d in audit["directories"])
+
+
+def test_producer_web_mode_skips_ai_leg(content_fixture):
+    """mode="web"：不跑 AI 腿（即便传了 AI 桩也不发 ai-search 请求）。"""
+    _seed_library()
+    transport = _bocha_transport(
+        [_page("示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")],
+        ai_pages=[_ai_page("AI 命中", "ai 命中", "https://example.test/ai")])
+    producer = WebSearchProducer(
+        search_transport=transport,
+        settings=Settings(bocha_search_api_key="bocha-key",
+                         bocha_search_mode="web", _env_file=None))
+    out = producer.produce(_spec(content_fixture), _RecordingLLM(), MOCK_EMBEDDER)
+    assert not any(c.get("ai") for c in transport.calls)
+    assert all(t.evidence[0].url == "https://example.test/award" for t in out)
+
+
+def test_producer_baidu_provider_skips_ai_leg(content_fixture):
+    """provider=baidu：AI 腿只在 bocha 供应商下跑。"""
+    _seed_library()
+
+    def baidu_transport(url, headers, body):
+        return 200, json.dumps({"code": 200, "data": {"result": [
+            {"title": "《示例电影》获奖",
+             "url": "https://example.test/baidu",
+             "content": "影片《示例电影》获第58届模拟国际电影节最佳影片奖。"}]}})
+
+    producer = WebSearchProducer(
+        search_transport=baidu_transport,
+        settings=Settings(baidu_search_api_key="bce-v3/ak/sk",
+                         bocha_search_mode="both", _env_file=None))
+    spec = _spec(content_fixture, policy=GenerationPolicy(
+        websearch_flow="v5", search_provider="baidu"))
+    out = producer.produce(spec, _RecordingLLM(), MOCK_EMBEDDER)
+    assert all(t.evidence[0].url == "https://example.test/baidu" for t in out)
+
+
+def test_producer_both_mode_audit_records_ai_queries(content_fixture):
+    """双发审计：ai_queries 留痕（每目录一条），资产级 queries 仍只记 web。"""
+    _seed_library()
+    transport = _bocha_transport(
+        [_page("示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")],
+        ai_pages=[])
+    audit: dict = {}
+    producer = WebSearchProducer(
+        search_transport=transport,
+        settings=Settings(bocha_search_api_key="bocha-key",
+                         bocha_search_mode="both", _env_file=None))
+    producer.produce(_spec(content_fixture), _RecordingLLM(), MOCK_EMBEDDER,
+                     audit_out=audit)
+    for entry in audit["directories"]:
+        assert entry["ai_queries"] == [
+            f"《示例电影》{entry['dir_name']} {entry['description']}"]
+    # 资产级 queries 聚合只含 web 检索词（不并入 ai_queries；条数与
+    # 纯 web 基线一致 = 新词 1 首跳 + 2 二跳 + 分类 1 首跳）
+    assert audit["queries"] == [
+        "《示例电影》获奖情况/荣誉",
+        "《示例电影》第58届模拟获奖情况/荣誉年度盘点入选 获奖名单",
+        "《示例电影》2020年度模拟获奖情况/荣誉推选结果 获奖名单",
+        "《示例电影》素材来源",
+    ]
+
+
+def test_producer_both_mode_include_sites_normalized_for_ai_leg(
+        content_fixture, monkeypatch):
+    """双发站点限定：AI 腿的 include 与 web 腿同口径（`|` 归一）。
+
+    博查 AI Search 与 Web Search 都只认 `|` 分隔的站点限定串；设置值
+    允许 `,` 分隔（`_split_include` 兼容），透传前必须归一，否则 AI 腿
+    会带着逗号串发请求。默认空 = AI/web 两腿都不传该键。
+    """
+    monkeypatch.delenv("TAGPLT_SEARCH_INCLUDE_SITES", raising=False)
+    _seed_library()
+    transport = _bocha_transport(
+        [_page("示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")],
+        ai_pages=[])
+    producer = WebSearchProducer(
+        search_transport=transport,
+        settings=Settings(bocha_search_api_key="bocha-key",
+                         bocha_search_mode="both", _env_file=None,
+                         search_include_sites="1905.com, doc88.com"))
+    producer.produce(_spec(content_fixture), _RecordingLLM(), MOCK_EMBEDDER)
+    ai_calls = [c for c in transport.calls if c.get("ai")]
+    web_calls = [c for c in transport.calls if not c.get("ai")]
+    assert len(ai_calls) == 2
+    assert all(c["body"]["include"] == "1905.com|doc88.com"
+               for c in ai_calls)
+    # web 腿同口径（既有行为，防回归）
+    assert all(c["body"]["include"] == "1905.com|doc88.com"
+               for c in web_calls)
+
+    # 默认空 = 两腿都不传 include 键
+    transport2 = _bocha_transport(
+        [_page("示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")],
+        ai_pages=[])
+    WebSearchProducer(
+        search_transport=transport2,
+        settings=Settings(bocha_search_api_key="bocha-key",
+                         bocha_search_mode="both", _env_file=None),
+    ).produce(_spec(content_fixture), _RecordingLLM(), MOCK_EMBEDDER)
+    assert all("include" not in c["body"] for c in transport2.calls)
 
 
 def test_producer_builds_web_evidence_cards(content_fixture):
@@ -685,7 +897,7 @@ def test_producer_audit_tracks_per_dir_structure(content_fixture):
     producer = WebSearchProducer(
         search_transport=_bocha_transport([_page(
             "示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")]),
-        settings=Settings(bocha_search_api_key="bocha-key", _env_file=None))
+        settings=Settings(bocha_search_api_key="bocha-key", bocha_search_mode="web", _env_file=None))
     out = producer.produce(_spec(content_fixture), _RecordingLLM(),
                            MOCK_EMBEDDER, audit_out=audit)
 
@@ -742,7 +954,8 @@ def test_producer_passes_include_sites_to_search(content_fixture, monkeypatch):
         "示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")])
     producer = WebSearchProducer(
         search_transport=transport,
-        settings=Settings(bocha_search_api_key="bocha-key", _env_file=None,
+        settings=Settings(bocha_search_api_key="bocha-key", bocha_search_mode="web",
+                          _env_file=None,
                           search_include_sites="1905.com, doc88.com"))
     producer.produce(_spec(content_fixture), _RecordingLLM(), MOCK_EMBEDDER)
     assert all(call["body"]["include"] == "1905.com|doc88.com"
@@ -753,7 +966,7 @@ def test_producer_passes_include_sites_to_search(content_fixture, monkeypatch):
         "示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")])
     WebSearchProducer(
         search_transport=transport2,
-        settings=Settings(bocha_search_api_key="bocha-key", _env_file=None),
+        settings=Settings(bocha_search_api_key="bocha-key", bocha_search_mode="web", _env_file=None),
     ).produce(_spec(content_fixture), _RecordingLLM(), MOCK_EMBEDDER)
     assert all("include" not in call["body"] for call in transport2.calls)
 
@@ -787,7 +1000,7 @@ def test_producer_second_hop_refines_with_new_evidence(content_fixture):
     llm = _RecordingLLM()
     producer = WebSearchProducer(
         search_transport=transport,
-        settings=Settings(bocha_search_api_key="bocha-key", _env_file=None))
+        settings=Settings(bocha_search_api_key="bocha-key", bocha_search_mode="web", _env_file=None))
     audit: dict = {}
     out = producer.produce(_spec(content_fixture), llm, MOCK_EMBEDDER,
                            audit_out=audit)
@@ -827,7 +1040,7 @@ def test_producer_second_hop_skips_without_new_evidence(content_fixture):
     audit: dict = {}
     producer = WebSearchProducer(
         search_transport=_bocha_transport(pages),
-        settings=Settings(bocha_search_api_key="bocha-key", _env_file=None))
+        settings=Settings(bocha_search_api_key="bocha-key", bocha_search_mode="web", _env_file=None))
     producer.produce(_spec(content_fixture), llm, MOCK_EMBEDDER,
                      audit_out=audit)
 
@@ -866,11 +1079,27 @@ def test_producer_audit_records_skip_reasons(content_fixture):
 
 # ---- 测试替身 ----
 
-def _bocha_transport(pages):
-    """博查响应桩：原始条目字段是 name / url / summary（见 _normalize_page）。"""
+def _bocha_transport(pages, ai_pages=None):
+    """博查响应桩：原始条目字段是 name / url / summary（见 _normalize_page）。
+
+    `ai_pages` 非 None 时，URL 路由到 /v1/ai-search 的请求按 AI Search
+    形状返回（messages[].content = pages 的 JSON 串，见 _ai_pages）；其余
+    请求按 webPages 形状返回。维基请求体是 form-encoded bytes（json.loads
+    抛错→维基工具自身捕获降级）不进 calls（沿用原桩口径）。
+    """
     calls = []
 
     def transport(url, headers, body):
+        if "/ai-search" in url:
+            calls.append({"url": url, "headers": headers,
+                          "body": json.loads(body), "ai": True})
+            return 200, json.dumps({
+                "code": 200,
+                "messages": [
+                    {"type": "source", "content_type": "webpage",
+                     "content": json.dumps({"value": ai_pages or []})},
+                ],
+            })
         calls.append({"url": url, "headers": headers, "body": json.loads(body)})
         return 200, json.dumps({"code": 200, "data": {"webPages": {"value": pages}}})
 

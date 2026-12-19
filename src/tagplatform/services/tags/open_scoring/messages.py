@@ -4,8 +4,12 @@ from collections.abc import Callable, Sequence
 from typing import TypeVar
 
 from tagplatform.capabilities.prompts.open_review import (
+    OPEN_CHARACTER_QUALITY_SCORING_PROMPT,
     OPEN_CHARACTER_SCORING_PROMPT,
     OPEN_CHARACTER_SCORING_RETRY_HINT,
+    OPEN_QUALITY_SCORING_PROMPT,
+    OPEN_QUALITY_SCORING_RETRY_HINT,
+    OPEN_SCENE_QUALITY_SCORING_PROMPT,
     OPEN_SCENE_SCORING_PROMPT,
     OPEN_SCENE_SCORING_RETRY_HINT,
     OPEN_SCORING_PROMPT,
@@ -40,11 +44,38 @@ def batch_by_unique_tag(
     return [list(part.values()) for part in partitions]
 
 
+def _quality_label(index: int, item: ScoringItem):
+    yield f"- 候选编号：{index}"
+    for key, value in zip(
+        ("标签", "通用释义", "目录路径", "目录定义"),
+        (item.tag, item.desc, item.dir_path, item.dir_description),
+        strict=True,
+    ):
+        if value and value.strip():
+            yield f"  - {key}：{value.strip()}"
+
+
+_QUALITY_PROMPTS = {
+    "content": OPEN_QUALITY_SCORING_PROMPT,
+    "scene": OPEN_SCENE_QUALITY_SCORING_PROMPT,
+    "character": OPEN_CHARACTER_QUALITY_SCORING_PROMPT,
+}
+
+
+def build_open_quality_scoring_messages(items, *, scope="content", retry=False):
+    blocks = ["\n".join(_quality_label(index, item)) for index, item in enumerate(items, 1)]
+    block = "\n".join(["## 待评估标签", *blocks])
+    if retry:
+        block += "\n\n" + OPEN_QUALITY_SCORING_RETRY_HINT
+    prompt = _QUALITY_PROMPTS.get(scope, OPEN_QUALITY_SCORING_PROMPT)
+    return messages(prompt, block)
+
+
 def _label(item: ScoringItem):
     yield f"- 标签：{item.tag}"
     for key, value in zip(
-        ("通用释义", "取证层级", "目录路径", "目录定义"),
-        (item.desc, item.level, item.dir_path, item.dir_description),
+        ("通用释义", "取证层级"),
+        (item.desc, item.level),
         strict=True,
     ):
         if value and value.strip():
@@ -54,8 +85,8 @@ def _label(item: ScoringItem):
 def _scene_label(index: int, item: ScoringItem):
     yield f"- 候选编号：{index}"
     for key, value in zip(
-        ("标签", "对应场景", "通用释义", "目录路径", "目录定义"),
-        (item.tag, item.target.id, item.desc, item.dir_path, item.dir_description),
+        ("标签", "对应场景", "通用释义"),
+        (item.tag, item.target.id, item.desc),
         strict=True,
     ):
         if value and value.strip():
@@ -87,12 +118,12 @@ def build_open_scene_scoring_messages(material_text, items, *, frame_parts=None,
     )
 
 
-def _character_label(index: int, char_index: int, item: ScoringItem):
+def _character_label(index: int, char_name: str, item: ScoringItem):
     yield f"- 候选编号：{index}"
-    yield f"  - 对应角色编号：{char_index}"
+    yield f"  - 目标角色：{char_name}"
     for key, value in zip(
-        ("标签", "通用释义", "目录路径", "目录定义"),
-        (item.tag, item.desc, item.dir_path, item.dir_description),
+        ("标签", "通用释义"),
+        (item.tag, item.desc),
         strict=True,
     ):
         if value and value.strip():
@@ -100,10 +131,10 @@ def _character_label(index: int, char_index: int, item: ScoringItem):
 
 
 def build_open_character_scoring_messages(
-    material_text, items, char_index_by_id, *, frame_parts=None, retry=False
+    material_text, items, char_name_by_id, *, frame_parts=None, retry=False
 ):
     blocks = [
-        "\n".join(_character_label(index, char_index_by_id[item.target.id], item))
+        "\n".join(_character_label(index, char_name_by_id[item.target.id], item))
         for index, item in enumerate(items, 1)
     ]
     block = "\n".join(["## 待评估标签", *blocks])

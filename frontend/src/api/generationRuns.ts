@@ -108,13 +108,26 @@ export interface WebSearchAuditHit {
   text: string
 }
 
-/** 单个 dir_online 目录的联网搜索打标审计（v2 起逐目录一次检索 + 一次 LLM）。 */
+/** 一条被过滤的归纳标签（v6 目录审计 dropped 项；cause 为后端过滤原因词）。 */
+export interface WebSearchDroppedTag {
+  tag_id: string
+  tag_name: string
+  reason: string
+  cause: string
+}
+
+/** 单个 dir_online 目录的联网搜索打标审计（v2 起逐目录一次检索 + 一次 LLM）。
+ * task_type='summary' 为 v6 归纳条目（关键字检索 + 一次归纳，固定值/泛化值
+ * 一起产出），带 keyword_source/keywords/tags_raw_count/dropped/elapsed_ms；
+ * v5 老条目只有 classify|newword，无这些键。
+ * 双发（bocha both 模式）条目再带 ai_queries（博查 AI Search 腿的提示词
+ * 留痕，失败降级时仍保留）；second_hop 为奖项目录二跳补查摘要。 */
 export interface WebSearchDirAudit {
   dir_id: string
   dir_name: string
   dir_path: string
-  /** classify = 从候选清单选 tag_id；newword = 生成库外新词 */
-  task_type: 'classify' | 'newword'
+  /** classify = 从候选清单选 tag_id；newword = 生成库外新词；summary = v6 归纳 */
+  task_type: 'classify' | 'newword' | 'summary'
   description: string
   queries: string[]
   query_count: number
@@ -129,6 +142,22 @@ export interface WebSearchDirAudit {
   llm_raw?: string
   parse_dropped: number
   parse_retried?: boolean
+  /** 以下为 v6 归纳条目新增（可选：v5 老条目无这些键） */
+  keyword_source?: 'custom' | 'generated'
+  keywords?: string[]
+  tags_raw_count?: number
+  dropped?: WebSearchDroppedTag[]
+  elapsed_ms?: number
+  /** 双发（bocha both）AI Search 腿提示词（可选：单发/旧 run 审计无此键） */
+  ai_queries?: string[]
+  second_hop?: {
+    queries: string[]
+    query_count: number
+    hit_count: number
+    hits: WebSearchAuditHit[]
+    search_error: string
+    refined: boolean
+  }
 }
 
 export interface WebSearchMovieAudit {
@@ -192,16 +221,31 @@ export interface GenerationRunResult {
   evidence_scores: Record<string, number> | null
   candidate_sources: CandidateSource[]
   candidate_id?: string | null
+  /** 标签类型（联网 v6 归纳产出：val_fixed=固定值 / val_generalized=泛化值；
+   * 其他模式与老 run 无此键）。泛化值行的 tag_name 即实际取值。 */
+  tag_type?: string | null
 }
 
+export type TagTargetScope = 'content' | 'scene' | 'character'
+
+export const ALL_TAG_TARGET_SCOPES: TagTargetScope[] = ['content', 'scene', 'character']
+
+export const TAG_TARGET_SCOPE_OPTIONS: { label: string; value: TagTargetScope }[] = [
+  { label: '全片', value: 'content' },
+  { label: '场景', value: 'scene' },
+  { label: '角色', value: 'character' },
+]
+
 /** 创建请求的生成策略：未填字段交由后端默认值（max_tags=10 /
- * min_confidence=0.7）；search_provider 仅 websearch 模式使用；
- * levels 为闭环粒度开关（缺省后端回落全三开）。 */
+ * min_confidence=0.7）；search_provider 仅评测载荷使用（打标任务由后端
+ * 默认 bocha，前端不再提交）；levels 为闭环粒度开关（缺省后端回落全三开）。 */
 export interface GenerationPolicyPayload {
   max_tags?: number
   min_confidence?: number
   dir_ids?: string[]
+  target_scopes?: TagTargetScope[]
   allow_new_tags?: boolean
+  catalog_hits_consume_quota?: boolean
   max_tags_per_dir?: number
   search_provider?: string
   levels?: string[]

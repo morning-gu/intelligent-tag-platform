@@ -424,9 +424,9 @@ def test_run_open_prompt_samples_captured_per_stage(client, tmp_path):
     run_id = resp.json()["run_id"]
 
     sample_dir = Path(client.app.state.settings.mtg_prompt_sample_dir)
-    # 默认 mock 流程跑到的四个阶段（verify 需要疑似
+    # 默认 mock 流程跑到的五个阶段（Judge 拆分为质量与相关性两步，verify 需要疑似
     # 库词的特殊构造触发，非本任务契约点）
-    for stage in ("stage1", "stage2", "judge",
+    for stage in ("stage1", "stage2", "judge_quality", "judge_relevance",
                   "semantic_dedup"):
         example = json.loads(
             (sample_dir / f"{stage}_example.json").read_text(encoding="utf-8"))
@@ -434,7 +434,12 @@ def test_run_open_prompt_samples_captured_per_stage(client, tmp_path):
         assert example["model"] == "mock-1"
         assert example["messages"]
         assert (sample_dir / f"{stage}_result.txt").read_text(encoding="utf-8")
-        if stage == "stage2":
+        if stage == "judge_quality":
+            assert "## 开放标签纯文本质量评分" in example["messages"][0]["content"]
+        elif stage == "judge_relevance":
+            assert "## 开放标签" in example["messages"][0]["content"]
+            assert "## 开放标签纯文本质量评分" not in example["messages"][0]["content"]
+        elif stage == "stage2":
             template = (sample_dir / f"{stage}_template.json").read_text(encoding="utf-8")
             prompt = json.dumps(example["messages"], ensure_ascii=False)
             for text in (template, prompt):
@@ -482,7 +487,7 @@ def test_run_websearch_succeeds_with_zero_output(client, tmp_path):
 
     detail = client.get(f"/api/v1/generation/runs/{run_id}").json()
     assert detail["status"] == "succeeded"
-    assert detail["prompt_version"] == "websearch-v5"
+    assert detail["prompt_version"] == "websearch-v6"  # 打标任务默认走 v6 新流程
     assert detail["model_version"] == "mock-1"
     assert client.get(f"/api/v1/generation/runs/{run_id}/results").json() == []
 
@@ -692,6 +697,18 @@ def test_post_run_batch_and_web_memes_only_for_open_422(client, tmp_path):
     assert resp.status_code == 422
 
 
+def test_post_run_websearch_flow_only_for_eval_422(client, tmp_path):
+    """websearch 打标任务固定 v6 新流程与定制关键字：v5 / 生成词源仅评测
+    任务可用（编排层 422）。"""
+    dataset_root = _write_dataset(tmp_path / "dataset")
+    resp = _post_run(client, dataset_root, mode="websearch",
+                     policy={"websearch_flow": "v5"})
+    assert resp.status_code == 422 and "该配置仅评测可用" in resp.json()["detail"]
+    resp = _post_run(client, dataset_root, mode="websearch",
+                     policy={"websearch_keyword_source": "generated"})
+    assert resp.status_code == 422 and "该配置仅评测可用" in resp.json()["detail"]
+
+
 @pytest.mark.parametrize(("configured", "expected"), [
     ("dialogue,video", ["dialogue", "video"]),
     ("invalid", None),
@@ -828,7 +845,7 @@ def test_run_websearch_exposes_structured_audit(client, tmp_path):
     assert ws_audit["asset_id"] == "movie_001"
     assert ws_audit["title"] == "示例电影"
     assert ws_audit["provider"] == "bocha"
-    assert ws_audit["prompt_version"] == "websearch-v5"
+    assert ws_audit["prompt_version"] == "websearch-v6"  # 打标任务默认走 v6 新流程
     assert ws_audit["target_dir_count"] == 0
     assert ws_audit["directories"] == []
     assert ws_audit["skipped_reason"]

@@ -1,4 +1,4 @@
-import { Button, Descriptions, Drawer, Space, Table, Tag, Tooltip, Typography } from 'antd'
+import { Button, Descriptions, Drawer, Select, Space, Table, Tag, Tooltip, Typography } from 'antd'
 import type { TableProps } from 'antd'
 import { useState } from 'react'
 import { type CandidateSource } from '../api/candidateProvenance'
@@ -13,6 +13,14 @@ import './TaskTagResults.css'
 const { Text, Paragraph } = Typography
 
 const SCENE_METADATA_PREFIX = /^(?:台词|氛围|人物情绪|地点|音乐)\s*[:：]/
+
+const MOUNT_LEVEL_LABELS: Record<string, string> = {
+  content: '全片级',
+  scene: '场景级',
+  character: '角色级',
+}
+
+const MOUNT_LEVEL_ORDER = ['content', 'scene', 'character']
 
 /**
  * 开放任务场景剧情概括提取：
@@ -103,6 +111,7 @@ export default function TaskTagResults({
   levels?: string[]
 }) {
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
+  const [targetFilter, setTargetFilter] = useState<string>('all')
   const isOpen = mode === 'open'
   const isWebsearch = mode === 'websearch'
   const isClosed = mode === 'closed'
@@ -128,6 +137,25 @@ export default function TaskTagResults({
       targetName: extras.targetName,
     }
   }).sort((a, b) => (b.score ?? -Infinity) - (a.score ?? -Infinity))
+
+  const availableTargetTypes = Array.from(
+    new Set(rows.map((row) => row.result.target_type).filter((t): t is string => !!t)),
+  ).sort((a, b) => {
+    const ai = MOUNT_LEVEL_ORDER.indexOf(a)
+    const bi = MOUNT_LEVEL_ORDER.indexOf(b)
+    if (ai === -1 && bi === -1) return a.localeCompare(b)
+    if (ai === -1) return 1
+    if (bi === -1) return -1
+    return ai - bi
+  })
+  const effectiveTargetFilter =
+    isOpen && (targetFilter === 'all' || availableTargetTypes.includes(targetFilter))
+      ? targetFilter
+      : 'all'
+  const visibleRows =
+    effectiveTargetFilter === 'all'
+      ? rows
+      : rows.filter((row) => row.result.target_type === effectiveTargetFilter)
 
   const selected = rows.find((row) => row.key === selectedKey) ?? null
   const selectedEvidence = selected?.result.evidence ?? []
@@ -195,7 +223,8 @@ export default function TaskTagResults({
     render: (_, { result }) => (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
         <Text strong className="ui-table-text" title={result.tag_name}>{result.tag_name}</Text>
-        {!isOpen && result.candidate_description && (
+        {/* 开放/联网搜索不在标签列渲染释义：开放有来源列、联网搜索的释义与生成原因同文，避免重复 */}
+        {!isOpen && !isWebsearch && result.candidate_description && (
           <Text type="secondary" className="ui-table-text" title={result.candidate_description} style={{ fontSize: 12 }}>
             {result.candidate_description}
           </Text>
@@ -226,7 +255,8 @@ export default function TaskTagResults({
       ),
   }
   const evidenceColumn: NonNullable<TableProps<ResultRow>['columns']>[number] = {
-    title: '场景证据',
+    // 联网搜索的证据来自检索资料（web 命中片段）而非场景时间轴 → 标题改「检索资料」
+    title: isWebsearch ? '检索资料' : '场景证据',
     key: 'evidence',
     align: 'center',
     render: (_, row) => {
@@ -236,7 +266,11 @@ export default function TaskTagResults({
           <Button
             size="small"
             type="link"
-            aria-label={`查看${row.result.tag_name}的 ${count} 段场景证据`}
+            aria-label={
+              isWebsearch
+                ? `查看${row.result.tag_name}的 ${count} 条检索资料`
+                : `查看${row.result.tag_name}的 ${count} 段场景证据`
+            }
             onClick={() => setSelectedKey(row.key)}
           >
             {`${count} 段`}
@@ -339,16 +373,39 @@ export default function TaskTagResults({
           )}
         </div>
       ) : (
-        <Table<ResultRow>
-          rowKey="key"
-          size="small"
-          tableLayout="auto"
-          columns={columns}
-          dataSource={rows}
-          locale={{ emptyText: '暂无标签产出' }}
-          pagination={rows.length > 20 ? { pageSize: 20, showSizeChanger: false } : false}
-          rowClassName={(row) => (row.key === selected?.key ? 'task-tag-selected' : '')}
-        />
+        <>
+          {isOpen && availableTargetTypes.length > 1 && (
+            <Space size={8} align="center" style={{ marginBottom: 12 }}>
+              <Text type="secondary" style={{ fontSize: 12.5 }}>
+                挂载层级
+              </Text>
+              <Select
+                aria-label="挂载层级筛选"
+                size="small"
+                style={{ width: 150 }}
+                value={effectiveTargetFilter}
+                onChange={setTargetFilter}
+                options={[
+                  { value: 'all', label: `全部层级（${rows.length}）` },
+                  ...availableTargetTypes.map((type) => ({
+                    value: type,
+                    label: MOUNT_LEVEL_LABELS[type] ?? TARGET_TYPE_LABELS[type] ?? type,
+                  })),
+                ]}
+              />
+            </Space>
+          )}
+          <Table<ResultRow>
+            rowKey="key"
+            size="small"
+            tableLayout="auto"
+            columns={columns}
+            dataSource={visibleRows}
+            locale={{ emptyText: '暂无标签产出' }}
+            pagination={visibleRows.length > 20 ? { pageSize: 20, showSizeChanger: false } : false}
+            rowClassName={(row) => (row.key === selected?.key ? 'task-tag-selected' : '')}
+          />
+        </>
       )}
 
       <Drawer
@@ -398,8 +455,13 @@ export default function TaskTagResults({
             />
 
             {selectedEvidence.length > 0 && (
-              <section className="task-tag-drawer-section" aria-label="场景证据">
-                <Text strong>{`场景证据（${selectedEvidence.length}）`}</Text>
+              <section
+                className="task-tag-drawer-section"
+                aria-label={isWebsearch ? '检索资料' : '场景证据'}
+              >
+                <Text strong>
+                  {`${isWebsearch ? '检索资料' : '场景证据'}（${selectedEvidence.length}）`}
+                </Text>
                 <div className="ui-evidence-list">
                   {selectedEvidence.map((ev, index) => {
                     const bodyText = ev.url

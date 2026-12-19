@@ -1,20 +1,26 @@
-// 联网搜索评测页测试：mock ../api/evalWebsearch 与对端 ../api/eval、
-// ../api/evalOpen（对端 busy 探测走对端清单——喂 busyHint 全形态合计计数，
-// mock 到模块边界即隔离网络），覆盖起跑表单的输入：library_xlsx_path 必填
-// （留空被表单校验拦下不发请求）、gt 文件输入已退役（数据集即真值——载荷不含
-// gt_path，服务端按 dataset 推导）、
-// dataset_root 取根输入的挂载预填值（后端口径：请求字段是优先级最高的
-// 一次性覆盖，见 routers/eval.py 的 StartWebSearchRunRequest 与
-// orchestration/eval 的 _resolve_start_inputs）；422 输入校验明细（库
-// 文件不存在/解析失败/根非目录）在表单区 Alert 透出；409（全形态合计 cap
-// 达上限）经既有 message.error toast 透出后端 detail。
-// 多进行中 run（eval-concurrent-runs 2026-12-14）：全形态合计 cap 由后端
-// 409 把关——起跑按钮禁用退役；busyHint 改「当前并发 N 个评测 run（全形态
-// 合计）」计数口径（本页进行中 + closed/open 峰值探测各计 1，不再声称
-// 「互斥」）；挂载采纳 filter 全部 running 行 → 多卡渲染（run-a/run-b 各自
-// 成卡，进度/按钮按 run 喂数，每卡独立取消）；单定时器多 run 轮询（tick
-// 逐 id getWebSearchRun）；D7=A 共享报告面板：终态翻终态快照只对当前报告
-// 视图的 run 生效（非视图 run 的终态不动报告面板）。
+// 联网搜索评测页测试（评测页四级：总体列表 / 总体详情 / 单片列表 / 单片抽屉，
+// 报告按目录指标重构 2026-12）：mock ../api/evalWebsearch 与对端
+// ../api/eval、../api/evalOpen（对端 busy 探测走对端清单——喂 busyHint 全
+// 形态合计计数，mock 到模块边界即隔离网络）。覆盖：
+// - 总体列表九列顺序（开始时间/结束时间/数据集/状态/完成数量/精确率/召回率/
+//   F1/操作）；运行中的行指标取实时报告（report 端点运行中回落 live.json——
+//   取不到显示空「暂无」）；
+// - 起跑表单：流程三项（现有流程 / 新流程·定制关键字 / 新流程·生成关键字，
+//   默认第二项）映射为 policy.websearch_flow + policy.websearch_keyword_source
+//   两字段（v5 不带关键字来源键），search_provider 照旧携带；
+//   library_xlsx_path 必填留空被拦、dataset_root 取根输入预填值（根切换后
+//   载荷跟新）、422 输入校验明细在表单区 Alert 透出、409 全形态合计 cap 经
+//   既有 toast 透出；
+// - 总体详情（展开行）：顶部信息（运行 ID/流程/搜索引擎/标签库/模型/影片集）、
+//   真值不一致名称提示、目录指标表、漏斗（仅 v6——三段计数可按目录筛选，
+//   点击「被过滤」列出被过滤标签名与原因；v5 不渲染）、单片列表（目录 Tabs
+//   默认第一个，切换目录数值随之变化；失败片状态「失败」；v5 无单目录耗时
+//   → 空）、下载 report.md / metrics.csv 入口；
+// - 单片抽屉：按目录分组显示命中（名称/理由/证据链接）、漏检、多检（带理由）、
+//   被过滤（v6）；
+// - 保留既有意图的用例：并发计数（busyHint 全形态合计）、多进行中卡与单定时
+//   器多 run 轮询、每卡独立取消、D7=A 共享报告面板（非视图 run 终态不动面板）、
+//   删除（Popconfirm）、失败用例重试（显隐/点击/被拒）。
 // 注意：antd 对两个汉字的按钮自动插入空隙（"起跑"渲染为"起 跑"），按钮
 // 可访问名查询一律用宽容正则（与 ClosedEval/OpenEval 测试同理）。
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -25,12 +31,15 @@ import { listRuns, type DatasetInfo, type RunStatus, type RunSummary } from '../
 import { listOpenRuns } from '../../api/evalOpen'
 import {
   cancelWebSearchRun,
+  deleteWebSearchRun,
   getWebSearchDatasetRoot,
   getWebSearchReport,
   getWebSearchRun,
   listWebSearchDatasets,
+  listWebSearchMovies,
   listWebSearchRuns,
   retryWebSearchRun,
+  setWebSearchDatasetRoot,
   startWebSearchRun,
   type WebSearchEvalReport,
   type WebSearchRunSummary,
@@ -67,33 +76,36 @@ vi.mock('../../api/evalOpen', async (importOriginal) => {
 })
 
 const mockedListWebSearchDatasets = vi.mocked(listWebSearchDatasets)
+const mockedListWebSearchMovies = vi.mocked(listWebSearchMovies)
 const mockedGetWebSearchDatasetRoot = vi.mocked(getWebSearchDatasetRoot)
+const mockedSetWebSearchDatasetRoot = vi.mocked(setWebSearchDatasetRoot)
 const mockedStartWebSearchRun = vi.mocked(startWebSearchRun)
 const mockedListWebSearchRuns = vi.mocked(listWebSearchRuns)
 const mockedGetWebSearchRun = vi.mocked(getWebSearchRun)
 const mockedCancelWebSearchRun = vi.mocked(cancelWebSearchRun)
+const mockedDeleteWebSearchRun = vi.mocked(deleteWebSearchRun)
 const mockedGetWebSearchReport = vi.mocked(getWebSearchReport)
 const mockedRetryWebSearchRun = vi.mocked(retryWebSearchRun)
 const mockedListRuns = vi.mocked(listRuns)
 const mockedListOpenRuns = vi.mocked(listOpenRuns)
 
-// ---------- 夹具（与后端 DatasetInfoOut / WebSearchRunSummaryOut 契约同形） ----------
+// ---------- 夹具（与后端 DatasetInfoOut / WebSearchRunSummaryOut / report v3 契约同形） ----------
 
 const DATASETS: DatasetInfo[] = [
   {
-    id: 'genome-scores',
-    gt_path: '/cache/MovieTags/gt/genome-scores.csv',
-    n_movies: 131,
-    n_tags: 147,
-    usable_movies: 131,
+    id: 'websearch',
+    gt_path: '/cache/MovieTags/gt/websearch.csv',
+    n_movies: 30,
+    n_tags: 120,
+    usable_movies: 30,
   },
 ]
 
-/** 历史一行 succeeded（摘要键齐全，含 GT 三键），挂载渲染即证明清单拉取完成。 */
+/** 历史一行 succeeded（摘要三键 = 列表级宏平均），挂载渲染即证明清单拉取完成。 */
 const RUNS_HISTORY: WebSearchRunSummary[] = [
   {
     run_id: 'run-20261120-100000-ab12',
-    dataset_id: 'genome-scores',
+    dataset_id: 'websearch',
     status: 'succeeded',
     done: 30,
     total: 30,
@@ -101,64 +113,57 @@ const RUNS_HISTORY: WebSearchRunSummary[] = [
     started_at: '2026-11-20T10:00:00',
     finished_at: '2026-11-20T11:30:00',
     error: null,
-    awards: 12,
-    sources: 45,
-    new_ratio: 0.21,
-    confidence_with_hits: 0.8,
-    avg_per_movie: 1.9,
-    gt_precision: 0.71,
-    gt_recall: 0.77,
-    gt_f1: 0.74,
+    precision: 0.75,
+    recall: 0.75,
+    f1: 0.75,
   },
 ]
 
-/** 报告夹具（与 WebSearchEvalReport 契约同形，键名镜像
- * websearch_report.py 的 assemble）：单部影片，2 奖项（1 命中 + 1 假阳性）+
- * 1 来源（命中），验证单影片展开明细的 GT 标注；gt.per_movie 的名称均为
- * 归一化形态（NFKC + 去空白 + 去尾缀「奖」）。status=succeeded 避免
- * live 报告轮询。 */
+/** 报告夹具（schema v3：按目录指标 + 过滤漏斗）。两个目录齐全的 v6 运行：
+ * 目录指标三行、漏斗三段（raw 8 = kept 6 + 被过滤 2；tag_valid 7 = kept +
+ * 非引用过滤 1）、顶层被过滤两行（引用过滤/格式错误各一）、真值不一致一条；
+ * 单片行目录条目带 v6 审计键（keyword_source/keywords/elapsed_ms）与比对
+ * 八键。status=succeeded 避免 live 报告轮询。 */
 const REPORT: WebSearchEvalReport = {
-  schema_version: 2,
+  schema_version: 3,
   status: 'succeeded',
   banner: [],
-  sample_accounting: { total: 1, ok: 1, failed: 0 },
-  summary: {
-    awards: 2,
-    sources: 1,
-    produced_total: 3,
-    new_ratio: 0.67,
-    confidence_with_hits: 1,
-    avg_per_movie: 3,
-    gt_precision: 0.67,
-    gt_recall: 0.67,
-    gt_f1: 0.67,
-  },
-  produced_stats: { min: 3, median: 3, max: 3 },
-  gt: {
-    dimensions: {
-      awards: { precision: 0.5, recall: 0.5, f1: 0.5, n: 1 },
-      sources: { precision: 1, recall: 1, f1: 1, n: 1 },
-      combined: { precision: 0.67, recall: 0.67, f1: 0.67, n: 1 },
+  sample_accounting: { total: 2, ok: 2, failed: 0 },
+  summary: { precision: 0.75, recall: 0.75, f1: 0.75 },
+  directories: [
+    { dir_name: '获奖情况', n_movies: 2, precision: 0.75, recall: 0.75, f1: 0.75 },
+    { dir_name: '素材来源', n_movies: 1, precision: 1, recall: 1, f1: 1 },
+    { dir_name: '题材类型', n_movies: 1, precision: 0.5, recall: 0.5, f1: 0.5 },
+  ],
+  funnel: { raw: 8, tag_valid: 7, kept: 6 },
+  dropped: [
+    {
+      tt: 'tt0068646',
+      dir_name: '获奖情况',
+      tag_id: null,
+      tag_name: '第46届奥斯卡最佳摄影',
+      reason: '引用编号超出检索资料数量。',
+      cause: '未引用有效资料',
     },
-    coverage: 1,
-    gt_movies: 1,
-    produced_movies: 1,
-    per_movie: [
-      {
-        tt: 'tt0068646',
-        hits: ['第45届奥斯卡金像奖最佳影片', '小说改编'],
-        missed: ['第45届奥斯卡金像奖最佳导演'],
-        false_positives: ['第30届金球奖剧情类最佳影片'],
-      },
-    ],
-  },
+    {
+      tt: 'tt0110912',
+      dir_name: '题材类型',
+      tag_id: null,
+      tag_name: '越狱片',
+      reason: '产出条目不是合法标签名。',
+      cause: '格式错误',
+    },
+  ],
+  mismatched_gt_tags: [{ dir_name: '获奖情况', tag_name: '第21届金鸡奖最佳故事片' }],
   calibre: {
     llm_model: 'deepseek-chat',
     embedding_model: 'text-embedding',
-    prompt_version: 'v2',
+    prompt_version: 'websearch-v6-20261217',
     library_version: 'v1',
-    dataset_id: 'websearch-scores',
+    dataset_id: 'websearch',
     search_provider: 'bocha',
+    flow: 'v6',
+    keyword_source: 'custom',
   },
   movies: [
     {
@@ -166,42 +171,251 @@ const REPORT: WebSearchEvalReport = {
       title: '教父',
       ok: true,
       error: null,
-      elapsed_ms: 12345,
-      awards: [
+      elapsed_ms: 20000,
+      directories: [
         {
-          name: '第45届奥斯卡金像奖最佳影片奖',
-          desc: null,
-          reason: '资料[1]明确指出该片获得第45届奥斯卡最佳影片奖。',
+          dir_id: 'dir-award',
+          dir_name: '获奖情况',
+          keyword_source: 'custom',
+          keywords: ['教父 获奖'],
+          queries: ['教父 奥斯卡'],
+          ai_queries: ['《教父》获奖情况 该片获得的奖项与荣誉'],
+          search_error: null,
+          second_hop: {
+            queries: ['第45届奥斯卡 获奖名单'],
+            query_count: 1,
+            hit_count: 1,
+            hits: [{ title: '第45届奥斯卡获奖名单', url: 'https://example.com/list', text: '最佳影片：教父' }],
+            search_error: null,
+            refined: true,
+          },
+          hit_count: 5,
+          elapsed_ms: 12000,
+          note: '',
+          tags: [
+            {
+              tag_id: 'tag-001',
+              tag_name: '第45届奥斯卡金像奖最佳影片奖',
+              tag_type: 'val_fixed',
+              origin: 'catalog',
+              reason: '资料[1]明确指出该片获得第45届奥斯卡最佳影片奖。',
+              evidence: [
+                { description: '维基百科：教父获奖列表', url: 'https://example.com/godfather' },
+              ],
+            },
+            {
+              tag_id: 'tag-002',
+              tag_name: '第30届金球奖剧情类最佳影片',
+              tag_type: 'val_generalized',
+              origin: 'catalog',
+              reason: '资料[2]提到金球奖剧情类提名。',
+              evidence: [],
+            },
+          ],
+          dropped: [
+            {
+              tag_id: null,
+              tag_name: '第46届奥斯卡最佳摄影',
+              reason: '引用编号超出检索资料数量。',
+              cause: '未引用有效资料',
+            },
+          ],
+          n_gt: 2,
+          n_produced: 2,
+          hits: ['第45届奥斯卡金像奖最佳影片'],
+          missed: ['第45届奥斯卡金像奖最佳导演'],
+          false_positives: ['第30届金球奖剧情类最佳影片'],
+          precision: 0.5,
+          recall: 0.5,
+          f1: 0.5,
         },
         {
-          name: '第30届金球奖剧情类最佳影片',
-          desc: null,
-          reason: '资料[2]提到金球奖剧情类提名。',
+          dir_id: 'dir-source',
+          dir_name: '素材来源',
+          keyword_source: 'custom',
+          keywords: ['教父 改编'],
+          queries: ['教父 小说'],
+          ai_queries: ['《教父》素材来源 该片的原始素材与改编来源'],
+          search_error: 'AI Search 失败: 额度不足',
+          hit_count: 3,
+          elapsed_ms: 8000,
+          note: '',
+          tags: [
+            {
+              tag_id: 'tag-010',
+              tag_name: '小说改编',
+              tag_type: 'val_generalized',
+              origin: 'catalog',
+              reason: '资料[1]指出影片改编自马里奥·普佐的同名小说。',
+              evidence: [
+                { description: '维基百科：教父 (小说)', url: 'https://example.com/novel' },
+              ],
+            },
+          ],
+          dropped: [],
+          n_gt: 1,
+          n_produced: 1,
+          hits: ['小说改编'],
+          missed: [],
+          false_positives: [],
+          precision: 1,
+          recall: 1,
+          f1: 1,
         },
       ],
-      sources: [
+    },
+    {
+      tt: 'tt0110912',
+      title: '肖申克的救赎',
+      ok: true,
+      error: null,
+      elapsed_ms: 24000,
+      directories: [
         {
-          tag_id: 'tag-001',
-          tag_name: '小说改编',
-          reason: '资料[1]指出影片改编自马里奥·普佐的同名小说。',
+          dir_id: 'dir-award',
+          dir_name: '获奖情况',
+          keyword_source: 'custom',
+          keywords: ['肖申克 获奖'],
+          queries: ['肖申克 提名'],
+          hit_count: 4,
+          elapsed_ms: 15000,
+          note: '',
+          tags: [
+            {
+              tag_id: 'tag-003',
+              tag_name: '奥斯卡最佳改编剧本提名',
+              tag_type: 'val_generalized',
+              origin: 'catalog',
+              reason: '资料[1]列出该片获得最佳改编剧本提名。',
+              evidence: [],
+            },
+          ],
+          dropped: [],
+          n_gt: 1,
+          n_produced: 1,
+          hits: ['奥斯卡最佳改编剧本提名'],
+          missed: [],
+          false_positives: [],
+          precision: 1,
+          recall: 1,
+          f1: 1,
+        },
+        {
+          dir_id: 'dir-genre',
+          dir_name: '题材类型',
+          keyword_source: 'custom',
+          keywords: ['肖申克 题材'],
+          queries: ['肖申克 题材'],
+          hit_count: 2,
+          elapsed_ms: 9000,
+          note: '',
+          tags: [
+            {
+              tag_id: 'tag-011',
+              tag_name: '犯罪剧情',
+              tag_type: 'val_fixed',
+              origin: 'catalog',
+              reason: '资料[1]描述该片犯罪剧情类型。',
+              evidence: [],
+            },
+            {
+              tag_id: 'tag-012',
+              tag_name: '监狱题材',
+              tag_type: 'val_generalized',
+              origin: 'catalog',
+              reason: '资料[2]提到监狱题材。',
+              evidence: [],
+            },
+          ],
+          dropped: [
+            {
+              tag_id: null,
+              tag_name: '越狱片',
+              reason: '产出条目不是合法标签名。',
+              cause: '格式错误',
+            },
+          ],
+          n_gt: 2,
+          n_produced: 2,
+          hits: ['犯罪剧情'],
+          missed: [],
+          false_positives: ['监狱题材'],
+          precision: 0.5,
+          recall: 0.5,
+          f1: 0.5,
         },
       ],
-      evidence: [
-        { description: '维基百科：教父获奖列表', url: 'https://example.com/godfather' },
-      ],
-      confidence: 0.9,
     },
   ],
   failed_movies: [],
   warnings: [],
 }
 
-// ---------- 多进行中 run 夹具（eval-concurrent-runs 2026-12-14） ----------
+/** v5 报告夹具（同 schema v3，但漏斗 None、目录条目没有 v6 审计键
+ * keyword_source/keywords/elapsed_ms——耗时列显示空、被过滤分组不出现）。 */
+const REPORT_V5: WebSearchEvalReport = {
+  ...REPORT,
+  funnel: null,
+  dropped: [],
+  mismatched_gt_tags: [],
+  sample_accounting: { total: 1, ok: 1, failed: 0 },
+  summary: { precision: 0.5, recall: 0.5, f1: 0.5 },
+  directories: [{ dir_name: '获奖情况', n_movies: 1, precision: 0.5, recall: 0.5, f1: 0.5 }],
+  calibre: {
+    ...REPORT.calibre,
+    flow: 'v5',
+    keyword_source: null,
+    prompt_version: 'websearch-v5',
+  },
+  movies: [
+    {
+      tt: 'tt0068646',
+      title: '教父',
+      ok: true,
+      error: null,
+      elapsed_ms: 20000,
+      directories: [
+        {
+          dir_id: 'dir-award',
+          dir_name: '获奖情况',
+          queries: ['教父 奥斯卡'],
+          hit_count: 5,
+          note: '',
+          tags: REPORT.movies[0]!.directories[0]!.tags,
+          dropped: [],
+          n_gt: 2,
+          n_produced: 2,
+          hits: ['第45届奥斯卡金像奖最佳影片'],
+          missed: ['第45届奥斯卡金像奖最佳导演'],
+          false_positives: ['第30届金球奖剧情类最佳影片'],
+          precision: 0.5,
+          recall: 0.5,
+          f1: 0.5,
+        },
+      ],
+    },
+  ],
+}
 
-/** 挂载历史里的活跃 run 行（运行中无报告，摘要五键 null→暂无）。 */
+/** 另一个 v6 运行的报告夹具（目录集与 REPORT 不同——无「题材类型」，被过滤
+ * 仅引用过滤一条）：run 间切换重置详情本地状态用例用。 */
+const REPORT_B: WebSearchEvalReport = {
+  ...REPORT,
+  directories: REPORT.directories.filter((d) => d.dir_name !== '题材类型'),
+  funnel: { raw: 6, tag_valid: 6, kept: 4 },
+  dropped: [REPORT.dropped[0]!],
+  movies: REPORT.movies.map((m) => ({
+    ...m,
+    directories: m.directories.filter((d) => d.dir_name !== '题材类型'),
+  })),
+}
+
+// ---------- 多进行中 run 夹具 ----------
+
+/** 挂载历史里的活跃 run 行（运行中无 report.json 落盘，摘要三键 null→暂无）。 */
 const RUNNING_SUMMARY: WebSearchRunSummary = {
   run_id: 'run-20261121-120000-xy90',
-  dataset_id: 'genome-scores',
+  dataset_id: 'websearch',
   status: 'running',
   done: 8,
   total: 30,
@@ -209,14 +423,9 @@ const RUNNING_SUMMARY: WebSearchRunSummary = {
   started_at: '2026-11-21T12:00:00',
   finished_at: null,
   error: null,
-  awards: null,
-  sources: null,
-  new_ratio: null,
-  confidence_with_hits: null,
-  avg_per_movie: null,
-  gt_precision: null,
-  gt_recall: null,
-  gt_f1: null,
+  precision: null,
+  recall: null,
+  f1: null,
 }
 
 /** 多活跃 run 夹具：两行 running 挂载采纳（filter）——run-a/run-b 各自成
@@ -269,7 +478,7 @@ const STARTED_SUCCEEDED_STATUS: RunStatus = {
  * 全形态合计计数的闭环计数）。 */
 const CLOSED_RUNNING_SUMMARY: RunSummary = {
   run_id: 'run-closed-20261121-090000-zz77',
-  dataset_id: 'genome-scores',
+  dataset_id: 'websearch',
   status: 'running',
   done: 5,
   total: 30,
@@ -298,8 +507,8 @@ function mockIdleApis() {
   mockedListOpenRuns.mockResolvedValue([])
 }
 
-/** 双活跃 run 桩（eval-concurrent-runs 2026-12-14）：挂载历史两行 running
- * （filter 全采纳），getWebSearchRun 按 id 回对应 running 快照。 */
+/** 双活跃 run 桩：挂载历史两行 running（filter 全采纳），getWebSearchRun
+ * 按 id 回对应 running 快照；live 报告未就绪（404——运行中的行指标显示空）。 */
 function mockTwoActiveRunApis() {
   mockedListWebSearchDatasets.mockResolvedValue(DATASETS)
   mockedListWebSearchRuns.mockResolvedValue([RUNNING_SUMMARY_A, RUNNING_SUMMARY_B])
@@ -308,6 +517,7 @@ function mockTwoActiveRunApis() {
   mockedListOpenRuns.mockResolvedValue([])
   mockedGetWebSearchRun.mockImplementation((id: string) =>
     Promise.resolve(id === 'run-a' ? RUNNING_STATUS_A : RUNNING_STATUS_B))
+  mockedGetWebSearchReport.mockRejectedValue(new ApiError(404, '该 run 无报告'))
 }
 
 /** 自有 1 活跃 + closed busy 1 桩（busyHint 全形态合计计数用例的喂数：
@@ -319,33 +529,62 @@ function mockOneActiveAndClosedBusyApis() {
   mockedListRuns.mockResolvedValue([CLOSED_RUNNING_SUMMARY])
   mockedListOpenRuns.mockResolvedValue([])
   mockedGetWebSearchRun.mockResolvedValue(RUNNING_STATUS_A)
+  mockedGetWebSearchReport.mockRejectedValue(new ApiError(404, '该 run 无报告'))
 }
 
-/** 选中数据集下拉第一项（先打开新建评测抽屉，再打开下拉按 title 点击）。 */
+/** 选中数据集下拉第一项（先打开新建评测抽屉，再打开下拉按 title 点击）。
+ * 查询收窄到**已打开**的下拉容器：连续起跑重开 Modal 后选中值自带 title 的
+ * selection item 会与下拉 option 撞 title 查询（数据集下拉唯一开放实例用
+ * ant-select-dropdown-hidden 反选）；下拉已开态残留时不再 mouseDown
+ * （避免反被关上）。 */
 async function selectDataset(title: string) {
-  if (!screen.queryByRole('combobox', { name: '数据集' })) {
+  if (!screen.queryByRole('dialog')) {
     fireEvent.click(screen.getByRole('button', { name: '新建评测' }))
   }
-  fireEvent.mouseDown(await screen.findByRole('combobox', { name: '数据集' }))
-  fireEvent.click(await screen.findByTitle(title))
+  await screen.findByRole('dialog')
+  let dropdown = document.querySelector(
+    '.ant-select-dropdown:not(.ant-select-dropdown-hidden)',
+  )
+  if (dropdown === null) {
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: '数据集' }))
+    dropdown = await waitFor(() => {
+      const el = document.querySelector(
+        '.ant-select-dropdown:not(.ant-select-dropdown-hidden)',
+      )
+      if (el === null) throw new Error('数据集下拉未打开')
+      return el
+    })
+  }
+  fireEvent.click(within(dropdown as HTMLElement).getByTitle(title))
 }
 
 /** 起跑前置：等数据集根挂载预填（dataset_root 进载荷的前提）+ 填标签库
  * xlsx 路径（表单必填项——留空被校验拦下不发请求）。 */
-async function fillStartPaths(library = '/cache/library.xlsx') {
-  await screen.findAllByText(/当前生效：\/cache\/MovieTags/)
+async function fillStartPaths(
+  library = '/cache/library.xlsx',
+  effectiveRoot = /当前生效：\/cache\/MovieTags/,
+) {
+  await screen.findAllByText(effectiveRoot)
   fireEvent.change(screen.getByRole('textbox', { name: '标签库 xlsx 路径' }), {
     target: { value: library },
   })
 }
 
+/** 历史表某一行（按开始时间文本定位）的全部单元格文本。 */
+function rowCells(row: HTMLElement): string[] {
+  return Array.from(row.querySelectorAll('td')).map((td) => td.textContent)
+}
+
 beforeEach(() => {
   mockedListWebSearchDatasets.mockReset()
+  mockedListWebSearchMovies.mockReset()
   mockedListWebSearchRuns.mockReset()
   mockedGetWebSearchDatasetRoot.mockReset()
+  mockedSetWebSearchDatasetRoot.mockReset()
   mockedStartWebSearchRun.mockReset()
   mockedGetWebSearchRun.mockReset()
   mockedCancelWebSearchRun.mockReset()
+  mockedDeleteWebSearchRun.mockReset()
   mockedRetryWebSearchRun.mockReset()
   mockedGetWebSearchReport.mockReset()
   mockedListRuns.mockReset()
@@ -359,9 +598,67 @@ afterEach(() => {
 
 // ---------- 用例 ----------
 
-describe('WebSearchEval 联网搜索评测页', () => {
-  it('起跑载荷含三路径：library_xlsx_path 必填输入、dataset_root 取根输入预填值、gt 留空不携带', async () => {
-    localStorage.setItem('websearch-eval-dataset-root', '/old/dataset')
+describe('WebSearchEval 联网搜索评测页（四级）', () => {
+  // ---------- 总体列表 ----------
+
+  it('总体列表按顺序展示九列：开始时间、结束时间、数据集、状态、完成数量、精确率、召回率、F1、操作', async () => {
+    mockIdleApis()
+    render(<WebSearchEval />)
+    await screen.findByText('2026-11-20 10:00:00')
+
+    expect(screen.getAllByRole('columnheader').map((th) => th.textContent)).toEqual([
+      '开始时间',
+      '结束时间',
+      '数据集',
+      '状态',
+      '完成数量',
+      '精确率',
+      '召回率',
+      'F1',
+      '操作',
+    ])
+    // 行内数值：完成数量 done/total、摘要三键（列表级宏平均）
+    const row = screen.getByText('2026-11-20 10:00:00').closest('tr')!
+    expect(rowCells(row).slice(0, 8)).toEqual([
+      '2026-11-20 10:00:00',
+      '2026-11-20 11:30:00',
+      'websearch',
+      '已成功',
+      '30/30',
+      '0.75',
+      '0.75',
+      '0.75',
+    ])
+  })
+
+  it('运行中的行指标取实时报告，取不到显示为空', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    try {
+      mockIdleApis()
+      mockedListWebSearchRuns.mockResolvedValue([RUNNING_SUMMARY])
+      mockedGetWebSearchRun.mockResolvedValue(RUNNING_STATUS)
+      // live 报告未落盘（404）→ 指标显示空
+      mockedGetWebSearchReport.mockRejectedValue(new ApiError(404, '该 run 无报告'))
+      render(<WebSearchEval />)
+      const row = (await screen.findByText('2026-11-21 12:00:00')).closest('tr')!
+      expect(rowCells(row).slice(5, 8)).toEqual(['暂无', '暂无', '暂无'])
+
+      // live 报告就绪（运行中回落 live.json）→ 行内指标取实时报告
+      mockedGetWebSearchReport.mockResolvedValue({ ...REPORT, status: 'running' })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000)
+      })
+      await waitFor(() => {
+        expect(rowCells(row).slice(5, 8)).toEqual(['0.75', '0.75', '0.75'])
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  // ---------- 起跑表单 ----------
+
+  it('流程默认选中「新流程·定制关键字」，依次选择三项起跑，载荷带两个策略字段与 search_provider', async () => {
     mockIdleApis()
     mockedStartWebSearchRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
     // 本用例只断言载荷：受理后的立即首拉给终态，轮询即止（不留活定时器跨卸载）
@@ -369,44 +666,52 @@ describe('WebSearchEval 联网搜索评测页', () => {
     render(<WebSearchEval />)
     await screen.findByText('2026-11-20 10:00:00')
 
-    await selectDataset('genome-scores')
+    // 默认选中第二项：新流程·定制关键字
+    fireEvent.click(screen.getByRole('button', { name: '新建评测' }))
+    await selectDataset('websearch')
     await fillStartPaths()
-    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+    expect(screen.getByRole('radio', { name: '新流程·定制关键字' })).toBeChecked()
+    expect(screen.getByRole('radio', { name: '现有流程' })).not.toBeChecked()
 
-    await waitFor(() => expect(mockedStartWebSearchRun).toHaveBeenCalledTimes(1))
-    // 严格深比较：三路径就位（gt_path 留空不携带）；search_provider 默认
-    // bocha 随 policy 携带（并发度不暴露——服务端默认补齐）
-    expect(mockedStartWebSearchRun).toHaveBeenCalledWith({
-      dataset: 'genome-scores',
+    // 三项依次起跑（受理后 Modal 关闭，重开再选下一项）；先默认项（新流程·
+    // 定制关键字），再 现有流程、新流程·生成关键字
+    const startAndReopen = async (expectedCalls: number) => {
+      fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+      await waitFor(() => expect(mockedStartWebSearchRun).toHaveBeenCalledTimes(expectedCalls))
+      // 受理 toast（Modal 关闭动画期间标题仍挂在 DOM，以受理提示为准）
+      await screen.findByText(/已受理联网搜索评测 run/)
+      fireEvent.click(screen.getByRole('button', { name: '新建评测' }))
+      await selectDataset('websearch')
+      await fillStartPaths()
+    }
+    await startAndReopen(1)
+    fireEvent.click(screen.getByRole('radio', { name: '现有流程' }))
+    await startAndReopen(2)
+    fireEvent.click(screen.getByRole('radio', { name: '新流程·生成关键字' }))
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+    await waitFor(() => expect(mockedStartWebSearchRun).toHaveBeenCalledTimes(3))
+
+    // v6 定制关键字（默认）：flow v6 + keyword_source custom
+    expect(mockedStartWebSearchRun).toHaveBeenNthCalledWith(1, {
+      dataset: 'websearch',
       movies: { mode: 'preset30' },
-      policy: { search_provider: 'bocha' },
+      policy: { search_provider: 'bocha', websearch_flow: 'v6', websearch_keyword_source: 'custom' },
       library_xlsx_path: '/cache/library.xlsx',
       dataset_root: '/cache/MovieTags',
     })
-  })
-
-  it('起跑表单无 gt 文件输入（数据集即真值），载荷不含 gt_path 键', async () => {
-    mockIdleApis()
-    mockedStartWebSearchRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
-    // 本用例只断言载荷：受理后的立即首拉给终态，轮询即止（不留活定时器跨卸载）
-    mockedGetWebSearchRun.mockResolvedValue(STARTED_SUCCEEDED_STATUS)
-    render(<WebSearchEval />)
-    await screen.findByText('2026-11-20 10:00:00')
-
-    // gt 文件输入已随「gt 非必选」退役：选数据集即选真值（服务端按
-    // root/gt/{dataset}.csv 推导），表单不再出现 gt 文件路径输入
-    expect(screen.queryByRole('textbox', { name: 'gt 文件路径' })).not.toBeInTheDocument()
-    await selectDataset('genome-scores')
-    await fillStartPaths()
-    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
-
-    await waitFor(() => expect(mockedStartWebSearchRun).toHaveBeenCalledTimes(1))
-    // 严格深比较：载荷不含 gt_path 键（gt 由服务端按 dataset 推导）；
-    // search_provider 默认 bocha 随 policy 携带
-    expect(mockedStartWebSearchRun).toHaveBeenCalledWith({
-      dataset: 'genome-scores',
+    // 现有流程：v5 且不带关键字来源键（严格深比较——宁缺勿假）
+    expect(mockedStartWebSearchRun).toHaveBeenNthCalledWith(2, {
+      dataset: 'websearch',
       movies: { mode: 'preset30' },
-      policy: { search_provider: 'bocha' },
+      policy: { search_provider: 'bocha', websearch_flow: 'v5' },
+      library_xlsx_path: '/cache/library.xlsx',
+      dataset_root: '/cache/MovieTags',
+    })
+    // 新流程·生成关键字：v6 + generated
+    expect(mockedStartWebSearchRun).toHaveBeenNthCalledWith(3, {
+      dataset: 'websearch',
+      movies: { mode: 'preset30' },
+      policy: { search_provider: 'bocha', websearch_flow: 'v6', websearch_keyword_source: 'generated' },
       library_xlsx_path: '/cache/library.xlsx',
       dataset_root: '/cache/MovieTags',
     })
@@ -417,7 +722,7 @@ describe('WebSearchEval 联网搜索评测页', () => {
     render(<WebSearchEval />)
     await screen.findByText('2026-11-20 10:00:00')
 
-    await selectDataset('genome-scores')
+    await selectDataset('websearch')
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
 
     expect(await screen.findByText('请填写标签库 xlsx 文件路径')).toBeInTheDocument()
@@ -431,71 +736,16 @@ describe('WebSearchEval 联网搜索评测页', () => {
     render(<WebSearchEval />)
     await screen.findByText('2026-11-20 10:00:00')
 
-    await selectDataset('genome-scores')
+    await selectDataset('websearch')
     await fillStartPaths()
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
 
-    // 422 明细（库文件不存在/解析失败/gt 缺失/根非目录）在表单区透出
+    // 422 明细（库文件不存在/解析失败/根非目录）在表单区透出
     expect(await screen.findByText('起跑输入校验失败')).toBeInTheDocument()
     expect(screen.getByText('标签库文件不存在：/cache/library.xlsx')).toBeInTheDocument()
     expect(screen.queryByText(/已完成\s*\d+\s*\/\s*\d+/)).not.toBeInTheDocument()
     // 起跑按钮仍可用（修正输入后可重试）
     expect(screen.getByRole('button', { name: /起\s*跑/ })).not.toBeDisabled()
-  })
-
-  it('单影片展开明细：奖项/来源逐条展示 + 理由证据 + GT 命中/假阳性标注', async () => {
-    mockIdleApis()
-    mockedGetWebSearchReport.mockResolvedValue(REPORT)
-    render(<WebSearchEval />)
-    // 点历史行打开报告（started_at 渲染即证明清单挂载）
-    fireEvent.click(await screen.findByText('2026-11-20 10:00:00'))
-
-    // 报告主体挂载（影片表行出现）
-    await screen.findByText('教父')
-
-    // 未展开行内 GT 判定计数列：匹配 2 / 多检 1 / 漏检 1
-    // （2 奖项命中 1 + 1 来源命中；假阳性 1；漏检 1）
-    const movieRow = Array.from(document.querySelectorAll('.ant-table-tbody tr.ant-table-row')).find(
-      (tr) => tr.textContent?.includes('tt0068646'),
-    )
-    expect(movieRow).toBeDefined()
-    const cellTexts = Array.from(movieRow!.querySelectorAll('td')).map((td) => td.textContent)
-    expect(cellTexts).toEqual(expect.arrayContaining(['2', '1', '1', '2', '1', '1', '12345']))
-
-    // 展开 movies 表首行（报告内唯一可展开表）
-    fireEvent.click(document.querySelectorAll('.ant-table-row-expand-icon')[0])
-
-    // 奖项区：名称 + 理由 + GT 标注（归一化后命中→绿「命中」；
-    // 「第30届金球奖剧情类最佳影片」无尾缀「奖」、在 false_positives → 红「假阳性」）
-    expect(await screen.findByText('第45届奥斯卡金像奖最佳影片奖')).toBeInTheDocument()
-    // 理由中「资料[1]」渲染为超链接（指向 evidence[0].url，奖项+来源两处）；
-    // 「资料[2]」无对应证据（夹具仅 1 条）→ 保持纯文本
-    const reasonLinks = screen.getAllByRole('link', { name: '[1]' })
-    expect(reasonLinks).toHaveLength(2)
-    for (const ln of reasonLinks) {
-      expect(ln).toHaveAttribute('href', 'https://example.com/godfather')
-    }
-    expect(screen.getByText(/明确指出该片获得第45届奥斯卡最佳影片奖。/)).toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: '[2]' })).not.toBeInTheDocument()
-    expect(screen.getByText(/提到金球奖剧情类提名。/)).toBeInTheDocument()
-    // 「第30届金球奖剧情类最佳影片」只出现在展开明细（整体 GT 逐片表已移除）
-    expect(screen.getAllByText('第30届金球奖剧情类最佳影片')).toHaveLength(1)
-    expect(screen.getByText('资料[2]提到金球奖剧情类提名。')).toBeInTheDocument()
-    // GT 标注 Tag：奖项 1 命中 + 1 假阳性 + 来源 1 命中
-    const tagTexts = Array.from(document.querySelectorAll('.ant-tag')).map((el) => el.textContent)
-    expect(tagTexts.filter((t) => t === '命中')).toHaveLength(2)
-    expect(tagTexts.filter((t) => t === '假阳性')).toHaveLength(1)
-
-    // 来源区：tag_name + 理由 + 命中标注（「资料[1]」链接已在上文合计断言）
-    expect(screen.getByText(/指出影片改编自马里奥·普佐的同名小说。/)).toBeInTheDocument()
-
-    // 漏检区（GT 有/产出无）：名称逐条 + 橙「漏检」Tag
-    expect(screen.getByText('第45届奥斯卡金像奖最佳导演')).toBeInTheDocument()
-    const tagTexts2 = Array.from(document.querySelectorAll('.ant-tag')).map((el) => el.textContent)
-    expect(tagTexts2.filter((t) => t === '漏检')).toHaveLength(1)
-
-    // 检索证据区保留（链接形式）
-    expect(screen.getByText('维基百科：教父获奖列表')).toBeInTheDocument()
   })
 
   it('起跑 409（全形态合计 cap 达上限）：后端 detail 经既有错误提示透出，按钮可重试', async () => {
@@ -506,7 +756,7 @@ describe('WebSearchEval 联网搜索评测页', () => {
     render(<WebSearchEval />)
     await screen.findByText('2026-11-20 10:00:00')
 
-    await selectDataset('genome-scores')
+    await selectDataset('websearch')
     await fillStartPaths()
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
 
@@ -519,7 +769,293 @@ describe('WebSearchEval 联网搜索评测页', () => {
     expect(mockedStartWebSearchRun).toHaveBeenCalledTimes(1)
   })
 
-  // ---------- 多进行中 run（eval-concurrent-runs 2026-12-14） ----------
+  it('数据集根切换：Popover 应用新根后生效，起跑载荷携带新根', async () => {
+    mockIdleApis()
+    mockedSetWebSearchDatasetRoot.mockResolvedValue({ root: '/data/MovieTags-new', is_default: false })
+    mockedStartWebSearchRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
+    mockedGetWebSearchRun.mockResolvedValue(STARTED_SUCCEEDED_STATUS)
+    render(<WebSearchEval />)
+    await screen.findByText('2026-11-20 10:00:00')
+
+    fireEvent.click(screen.getByRole('button', { name: '切换目录' }))
+    fireEvent.change(screen.getByRole('textbox', { name: '数据集根路径' }), {
+      target: { value: '/data/MovieTags-new' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /应\s*用/ }))
+    await waitFor(() => expect(mockedSetWebSearchDatasetRoot).toHaveBeenCalledWith('/data/MovieTags-new'))
+
+    // 新根生效后起跑：dataset_root 跟新（一次性最高优先覆盖）
+    await selectDataset('websearch')
+    await fillStartPaths('/cache/library.xlsx', /当前生效：\/data\/MovieTags-new/)
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+    await waitFor(() => expect(mockedStartWebSearchRun).toHaveBeenCalledTimes(1))
+    expect(mockedStartWebSearchRun).toHaveBeenCalledWith(
+      expect.objectContaining({ dataset_root: '/data/MovieTags-new' }))
+  })
+
+  // ---------- 总体详情（展开行） ----------
+
+  it('展开运行后显示目录指标表与单片列表，切换目录数值随之变化', async () => {
+    mockIdleApis()
+    mockedGetWebSearchReport.mockResolvedValue(REPORT)
+    render(<WebSearchEval />)
+    fireEvent.click(await screen.findByText('2026-11-20 10:00:00'))
+
+    expect(await screen.findByText(/评测报告：run-20261120-100000-ab12/)).toBeInTheDocument()
+
+    // 顶部信息（运行 ID 来自行；流程/搜索引擎/标签库/模型来自 calibre；
+    // 影片集来自 sample_accounting——不编造报告没有的值）
+    expect(screen.getByText(/运行 ID run-20261120-100000-ab12/)).toBeInTheDocument()
+    expect(screen.getByText(/流程 新流程·定制关键字/)).toBeInTheDocument()
+    expect(screen.getByText(/搜索引擎 bocha/)).toBeInTheDocument()
+    expect(screen.getByText(/标签库 v1/)).toBeInTheDocument()
+    expect(screen.getByText(/模型 deepseek-chat/)).toBeInTheDocument()
+    expect(screen.getByText(/影片集 共 2 部（成功 2 · 失败 0）/)).toBeInTheDocument()
+    // 真值里有标签库没有的名称 → 顶部提示并列出
+    expect(screen.getByText('真值名称与标签库不一致')).toBeInTheDocument()
+    expect(screen.getByText('获奖情况：第21届金鸡奖最佳故事片')).toBeInTheDocument()
+    // 下载入口
+    expect(screen.getByText('下载 report.md')).toBeInTheDocument()
+    expect(screen.getByText('下载 metrics.csv')).toBeInTheDocument()
+
+    // 目录指标表三行（标签目录/总片数/精确率/召回率/F1）
+    const dirRows = screen
+      .getAllByRole('row')
+      .map((r) => Array.from(r.querySelectorAll('td')).map((td) => td.textContent))
+    expect(dirRows).toContainEqual(['获奖情况', '2', '0.75', '0.75', '0.75'])
+    expect(dirRows).toContainEqual(['素材来源', '1', '1', '1', '1'])
+    expect(dirRows).toContainEqual(['题材类型', '1', '0.5', '0.5', '0.5'])
+
+    // 单片列表：默认第一个目录（获奖情况），列含 精确率/召回率/F1/产出数/耗时(秒)
+    const tabpanel = screen.getByRole('tabpanel')
+    expect(
+      within(tabpanel)
+        .getAllByRole('columnheader')
+        .map((th) => th.textContent),
+    ).toEqual(['影片', '状态', '精确率', '召回率', 'F1', '产出数', '耗时(秒)', '操作'])
+    const godfatherRow = within(tabpanel)
+      .getAllByRole('row')
+      .find((r) => r.textContent?.includes('tt0068646'))!
+    expect(rowCells(godfatherRow).slice(0, 7)).toEqual([
+      '教父tt0068646',
+      '成功',
+      '0.5',
+      '0.5',
+      '0.5',
+      '2',
+      '12',
+    ])
+
+    // 切换目录：各项都是所选目录下的值
+    fireEvent.click(screen.getByRole('tab', { name: '题材类型' }))
+    const panel2 = screen.getByRole('tabpanel')
+    const shawshankRow = within(panel2)
+      .getAllByRole('row')
+      .find((r) => r.textContent?.includes('tt0110912'))!
+    expect(rowCells(shawshankRow).slice(0, 7)).toEqual([
+      '肖申克的救赎tt0110912',
+      '成功',
+      '0.5',
+      '0.5',
+      '0.5',
+      '2',
+      '9',
+    ])
+  })
+
+  it('v6 运行的漏斗可展开被过滤标签：三段计数、目录筛选与被过滤明细', async () => {
+    mockIdleApis()
+    mockedGetWebSearchReport.mockResolvedValue(REPORT)
+    render(<WebSearchEval />)
+    fireEvent.click(await screen.findByText('2026-11-20 10:00:00'))
+    await screen.findByText(/评测报告：run-20261120-100000-ab12/)
+
+    // 三段计数（全部目录口径 = report.funnel）
+    expect(screen.getByTestId('ws-funnel-raw')).toHaveTextContent('模型产出')
+    expect(screen.getByTestId('ws-funnel-raw')).toHaveTextContent('8')
+    expect(screen.getByTestId('ws-funnel-tag-valid')).toHaveTextContent('标签校验通过')
+    expect(screen.getByTestId('ws-funnel-tag-valid')).toHaveTextContent('7')
+    expect(screen.getByTestId('ws-funnel-kept')).toHaveTextContent('引用校验通过（最终产出）')
+    expect(screen.getByTestId('ws-funnel-kept')).toHaveTextContent('6')
+
+    // 点击「被过滤」→ 下方列出被过滤的标签（名称/理由/过滤原因/影片/目录）
+    expect(screen.queryByText('第46届奥斯卡最佳摄影')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByText(/被过滤标签/))
+    expect(await screen.findByText('第46届奥斯卡最佳摄影')).toBeInTheDocument()
+    expect(screen.getByText('越狱片')).toBeInTheDocument()
+    expect(screen.getByText('引用编号超出检索资料数量。')).toBeInTheDocument()
+    expect(screen.getByText('未引用有效资料')).toBeInTheDocument()
+    expect(screen.getByText('格式错误')).toBeInTheDocument()
+
+    // 可按目录筛选：题材类型 → 计数现算（kept 2 + 非引用过滤 1）与明细收窄
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: '漏斗目录' }))
+    fireEvent.click(await screen.findByTitle('题材类型'))
+    expect(screen.getByTestId('ws-funnel-raw')).toHaveTextContent('3')
+    expect(screen.getByTestId('ws-funnel-tag-valid')).toHaveTextContent('3')
+    expect(screen.getByTestId('ws-funnel-kept')).toHaveTextContent('2')
+    expect(screen.queryByText('第46届奥斯卡最佳摄影')).not.toBeInTheDocument()
+    expect(screen.getByText('越狱片')).toBeInTheDocument()
+  })
+
+  it('v5 运行不显示漏斗，单片列表耗时为空', async () => {
+    mockIdleApis()
+    mockedGetWebSearchReport.mockResolvedValue(REPORT_V5)
+    render(<WebSearchEval />)
+    fireEvent.click(await screen.findByText('2026-11-20 10:00:00'))
+    await screen.findByText(/评测报告：run-20261120-100000-ab12/)
+
+    // 漏斗与被过滤段不渲染（v5 无 keyword_source 口径）
+    expect(screen.queryByText('模型产出')).not.toBeInTheDocument()
+    expect(screen.queryByText(/被过滤标签/)).not.toBeInTheDocument()
+    // 目录指标表照常显示
+    const dirRows = screen
+      .getAllByRole('row')
+      .map((r) => Array.from(r.querySelectorAll('td')).map((td) => td.textContent))
+    expect(dirRows).toContainEqual(['获奖情况', '1', '0.5', '0.5', '0.5'])
+
+    // 单片列表：v5 无单目录耗时 → 空（耗时(秒) 列与闭环单片明细表同款）
+    const tabpanel = screen.getByRole('tabpanel')
+    const headers = within(tabpanel)
+      .getAllByRole('columnheader')
+      .map((th) => th.textContent)
+    const elapsedIdx = headers.indexOf('耗时(秒)')
+    const row = within(tabpanel)
+      .getAllByRole('row')
+      .find((r) => r.textContent?.includes('tt0068646'))!
+    expect(rowCells(row)[elapsedIdx]).toBe('')
+  })
+
+  it('切换到另一个运行后，目录筛选与被过滤列表状态重置', async () => {
+    mockIdleApis()
+    // 两个 run：run A 目录集含「题材类型」；run B 目录集不同（无题材类型）
+    mockedListWebSearchRuns.mockResolvedValue([
+      RUNS_HISTORY[0]!,
+      {
+        ...RUNS_HISTORY[0]!,
+        run_id: 'run-20261121-090000-ef56',
+        started_at: '2026-11-21T09:00:00',
+        finished_at: '2026-11-21T10:00:00',
+      },
+    ])
+    mockedGetWebSearchReport.mockImplementation((runId: string) =>
+      Promise.resolve(runId === 'run-20261120-100000-ab12' ? REPORT : REPORT_B))
+    render(<WebSearchEval />)
+
+    // 打开 run A：展开被过滤列表（全部目录口径）→ 再把目录筛选切到「题材类型」
+    //（两处本地状态都要带到下一个 run 的断言里）
+    fireEvent.click(await screen.findByText('2026-11-20 10:00:00'))
+    await screen.findByText(/评测报告：run-20261120-100000-ab12/)
+    fireEvent.click(screen.getByText(/被过滤标签/))
+    expect(await screen.findByText('第46届奥斯卡最佳摄影')).toBeInTheDocument()
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: '漏斗目录' }))
+    fireEvent.click(await screen.findByTitle('题材类型'))
+    expect(screen.getByText('越狱片')).toBeInTheDocument()
+
+    // 切到 run B：详情本地状态重置——筛选回默认「全部目录」（run A 的
+    // 选择不残留），被过滤列表回到初始收起态（点击表头后才出现 run B 的行）
+    fireEvent.click(screen.getByText('2026-11-21 09:00:00'))
+    await screen.findByText(/评测报告：run-20261121-090000-ef56/)
+    const funnelSelect = screen
+      .getByRole('combobox', { name: '漏斗目录' })
+      .closest('.ant-select')!
+    expect(within(funnelSelect as HTMLElement).getByText('全部目录')).toBeInTheDocument()
+    expect(screen.queryByText('第46届奥斯卡最佳摄影')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByText(/被过滤标签/))
+    expect(await screen.findByText('第46届奥斯卡最佳摄影')).toBeInTheDocument()
+  })
+
+  it('报告 410（旧 schema 停用）：错误提示透出后端 detail，不崩页面', async () => {
+    mockIdleApis()
+    mockedGetWebSearchReport.mockRejectedValue(new ApiError(410, '旧版联网搜索评测报告已停用'))
+    render(<WebSearchEval />)
+    fireEvent.click(await screen.findByText('2026-11-20 10:00:00'))
+    expect(await screen.findByText(/旧版联网搜索评测报告已停用/)).toBeInTheDocument()
+    expect(screen.queryByText(/评测报告：run-20261120-100000-ab12/)).not.toBeInTheDocument()
+  })
+
+  // ---------- 单片抽屉 ----------
+
+  it('点击单片打开抽屉：只显示所点目录的命中、漏检、多检（无被过滤、无证据链接）', async () => {
+    mockIdleApis()
+    mockedGetWebSearchReport.mockResolvedValue(REPORT)
+    render(<WebSearchEval />)
+    fireEvent.click(await screen.findByText('2026-11-20 10:00:00'))
+    const tabpanel = await screen.findByRole('tabpanel')
+    const row = within(tabpanel)
+      .getAllByRole('row')
+      .find((r) => r.textContent?.includes('tt0068646'))!
+    fireEvent.click(within(row).getByRole('button', { name: /详\s*情/ }))
+
+    const drawer = await screen.findByRole('dialog')
+    // 抽屉标题：影片标题 + tt
+    expect(within(drawer).getByText('教父')).toBeInTheDocument()
+    expect(within(drawer).getByText('tt0068646')).toBeInTheDocument()
+
+    // 只显示所点目录（默认 Tab = 获奖情况）的三张列表
+    expect(within(drawer).getAllByText('命中（1）')).toHaveLength(1)
+    expect(within(drawer).getByText('漏检（1）')).toBeInTheDocument()
+    expect(within(drawer).getByText('多检（1）')).toBeInTheDocument()
+    // 被过滤清单只在评测详情页的漏斗区展示，抽屉不出现
+    expect(within(drawer).queryByText('被过滤（1）')).not.toBeInTheDocument()
+    expect(within(drawer).queryByText('第46届奥斯卡最佳摄影')).not.toBeInTheDocument()
+
+    // 命中：标签名称 + 纯文本理由（不渲染网页链接）
+    expect(within(drawer).getByText('第45届奥斯卡金像奖最佳影片奖')).toBeInTheDocument()
+    expect(within(drawer).getByText(/明确指出该片获得第45届奥斯卡最佳影片奖。/)).toBeInTheDocument()
+    expect(
+      within(drawer).queryByRole('link', { name: '维基百科：教父获奖列表' }),
+    ).not.toBeInTheDocument()
+
+    // 漏检：真值里的标签名称
+    expect(within(drawer).getByText('第45届奥斯卡金像奖最佳导演')).toBeInTheDocument()
+
+    // 多检：产出但不在真值里的标签，带理由
+    expect(within(drawer).getByText('第30届金球奖剧情类最佳影片')).toBeInTheDocument()
+    expect(within(drawer).getByText(/提到金球奖剧情类提名。/)).toBeInTheDocument()
+
+    // 双发审计：AI 检索词 + 二跳补查摘要（检索异常为 null 不渲染）
+    expect(within(drawer).getByText('《教父》获奖情况 该片获得的奖项与荣誉')).toBeInTheDocument()
+    expect(within(drawer).getByText(/二跳补查：1 条词命中 1 条，已合并追问/)).toBeInTheDocument()
+    expect(within(drawer).queryByText(/检索异常/)).not.toBeInTheDocument()
+
+    // 关闭抽屉
+    fireEvent.click(document.querySelector('.ant-drawer-close')!)
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
+  it('素材来源 Tab 打开的详情抽屉只显示素材来源的命中漏检多检', async () => {
+    mockIdleApis()
+    mockedGetWebSearchReport.mockResolvedValue(REPORT)
+    render(<WebSearchEval />)
+    fireEvent.click(await screen.findByText('2026-11-20 10:00:00'))
+    // 切到素材来源 Tab
+    fireEvent.click(await screen.findByRole('tab', { name: '素材来源' }))
+    const tabpanel = await screen.findByRole('tabpanel')
+    const row = within(tabpanel)
+      .getAllByRole('row')
+      .find((r) => r.textContent?.includes('tt0068646'))!
+    fireEvent.click(within(row).getByRole('button', { name: /详\s*情/ }))
+
+    const drawer = await screen.findByRole('dialog')
+    // 只显示素材来源组：命中（小说改编）带理由，但命中不渲染网页链接
+    expect(within(drawer).getAllByText('命中（1）')).toHaveLength(1)
+    expect(within(drawer).getByText('小说改编')).toBeInTheDocument()
+    expect(within(drawer).getByText(/指出影片改编自马里奥·普佐的同名小说。/)).toBeInTheDocument()
+    expect(
+      within(drawer).queryByRole('link', { name: '维基百科：教父 (小说)' }),
+    ).not.toBeInTheDocument()
+    expect(within(drawer).queryByText('漏检')).not.toBeInTheDocument()
+    expect(within(drawer).queryByText('多检')).not.toBeInTheDocument()
+    // 获奖情况组不出现
+    expect(within(drawer).queryByText('第45届奥斯卡金像奖最佳影片奖')).not.toBeInTheDocument()
+    // 双发审计：AI 检索词 + 检索异常（warning 文案）
+    expect(within(drawer).getByText('《教父》素材来源 该片的原始素材与改编来源')).toBeInTheDocument()
+    expect(within(drawer).getByText(/检索异常：AI Search 失败: 额度不足/)).toBeInTheDocument()
+    // 二跳只出现在获奖情况条目（本目录无 second_hop 不渲染）
+    expect(within(drawer).queryByText(/二跳补查/)).not.toBeInTheDocument()
+  })
+
+  // ---------- 多进行中 run（保留意图：并发多卡 / 轮询 / 取消） ----------
 
   it('多进行中卡：历史两行 running → 两张卡各自渲染（标题/进度/两按钮按 run 喂数）', async () => {
     mockTwoActiveRunApis()
@@ -531,9 +1067,13 @@ describe('WebSearchEval 联网搜索评测页', () => {
     // 进度文案按卡喂数（夹具 done/failed 互异）
     expect(screen.getByText('已完成 3 / 30，失败 0')).toBeInTheDocument()
     expect(screen.getByText('已完成 5 / 30，失败 1')).toBeInTheDocument()
-    // 每卡各自的「实时报告」与「取消」按钮
-    expect(screen.getAllByRole('button', { name: /实时报告/ })).toHaveLength(2)
-    expect(screen.getAllByRole('button', { name: /取\s*消/ })).toHaveLength(2)
+    // 每卡各自的「实时报告」与「取消」按钮（运行中行在操作列也有取消——
+    // 按卡收窄断言）
+    for (const id of ['run-a', 'run-b']) {
+      const card = screen.getByText(`进行中：${id}`).closest('section')!
+      expect(within(card).getByRole('button', { name: /实时报告/ })).toBeInTheDocument()
+      expect(within(card).getByRole('button', { name: /取\s*消/ })).toBeInTheDocument()
+    }
   })
 
   it('挂载采纳多个 running 行（filter）：两卡出现且双双进入轮询', async () => {
@@ -568,9 +1108,13 @@ describe('WebSearchEval 联网搜索评测页', () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     try {
       mockTwoActiveRunApis()
-      // 首开实时报告（running）→ 视图 run 离开活跃集合后的自刷新翻终态快照
-      mockedGetWebSearchReport.mockResolvedValueOnce({ ...REPORT, status: 'running' })
-        .mockResolvedValue(REPORT)
+      // 报告按 run 区分：run-a 随测试手动翻终态（模拟 report.json 落盘），
+      // run-b 恒 running live（喂行内实时指标，面板不指向它）
+      let runATerminal = false
+      mockedGetWebSearchReport.mockImplementation((runId: string) =>
+        Promise.resolve(
+          runId === 'run-a' && runATerminal ? REPORT : { ...REPORT, status: 'running' },
+        ))
       render(<WebSearchEval />)
       expect(await screen.findByText('进行中：run-a')).toBeInTheDocument()
       expect(screen.getByText('进行中：run-b')).toBeInTheDocument()
@@ -585,6 +1129,7 @@ describe('WebSearchEval 联网搜索评测页', () => {
       // 两 run 同拍到终态：单定时器 tick 逐 run 拉取、双双收束
       mockedGetWebSearchRun.mockImplementation((id: string) =>
         Promise.resolve(id === 'run-a' ? SUCCEEDED_STATUS_A : SUCCEEDED_STATUS_B))
+      runATerminal = true
       await act(async () => {
         await vi.advanceTimersByTimeAsync(2000)
       })
@@ -596,8 +1141,6 @@ describe('WebSearchEval 联网搜索评测页', () => {
       })
       expect(screen.getByText(/评测报告：run-a/)).toBeInTheDocument()
       expect(screen.queryByText(/评测报告：run-b/)).not.toBeInTheDocument()
-      expect(mockedGetWebSearchReport).not.toHaveBeenCalledWith('run-b')
-      expect(mockedGetWebSearchReport).toHaveBeenCalledTimes(2)
       // 两张进行中卡均收（终态双双移除）
       expect(screen.queryByText(/进行中：run-a/)).not.toBeInTheDocument()
       expect(screen.queryByText(/进行中：run-b/)).not.toBeInTheDocument()
@@ -631,17 +1174,18 @@ describe('WebSearchEval 联网搜索评测页', () => {
     // 受理后的立即首拉给终态，轮询即止（不留活定时器跨卸载）
     mockedGetWebSearchRun.mockResolvedValue(STARTED_SUCCEEDED_STATUS)
 
-    await selectDataset('genome-scores')
+    await selectDataset('websearch')
     await fillStartPaths()
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
 
-    // 本地 busy 静默守卫已退役（终审裁决：spec D1=B 同形态并行可达——
-    // closed/open 页同款）：busy 状态下请求照发，达上限由后端 409 把关
+    // 本地 busy 静默守卫已退役（spec D1=B 同形态并行可达——closed/open 页
+    // 同款）：busy 状态下请求照发，达上限由后端 409 把关；流程缺省
+    // 「新流程·定制关键字」随 policy 两字段携带
     await waitFor(() => expect(mockedStartWebSearchRun).toHaveBeenCalledTimes(1))
     expect(mockedStartWebSearchRun).toHaveBeenCalledWith({
-      dataset: 'genome-scores',
+      dataset: 'websearch',
       movies: { mode: 'preset30' },
-      policy: { search_provider: 'bocha' },
+      policy: { search_provider: 'bocha', websearch_flow: 'v6', websearch_keyword_source: 'custom' },
       library_xlsx_path: '/cache/library.xlsx',
       dataset_root: '/cache/MovieTags',
     })
@@ -650,15 +1194,58 @@ describe('WebSearchEval 联网搜索评测页', () => {
       expect(mockedGetWebSearchRun).toHaveBeenCalledWith('run-20261121-130000-second'))
   })
 
-  // ---------- 失败用例原地重试（eval-retry 2026-12-14：历史行内按钮） ----------
+  // ---------- 删除（保留意图：Popconfirm 确认 → 删除 + 刷新 + 详情收起） ----------
+
+  it('删除终态 run：Popconfirm 确认 → deleteWebSearchRun + 刷新历史 + 已展开详情收起', async () => {
+    mockIdleApis()
+    mockedGetWebSearchReport.mockResolvedValue(REPORT)
+    mockedDeleteWebSearchRun.mockResolvedValue({ ok: true })
+    render(<WebSearchEval />)
+    const rowText = await screen.findByText('2026-11-20 10:00:00')
+    const row = rowText.closest('tr')!
+    // 先展开详情，再删——详情一并收起
+    fireEvent.click(row)
+    expect(
+      await screen.findByText(/评测报告：run-20261120-100000-ab12/),
+    ).toBeInTheDocument()
+    fireEvent.click(within(row).getByRole('button', { name: /删\s*除/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /确\s*定/ }))
+    await waitFor(() =>
+      expect(mockedDeleteWebSearchRun).toHaveBeenCalledWith('run-20261120-100000-ab12'))
+    await waitFor(() => {
+      expect(mockedListWebSearchRuns.mock.calls.length).toBeGreaterThanOrEqual(2)
+      expect(
+        screen.queryByText(/评测报告：run-20261120-100000-ab12/),
+      ).not.toBeInTheDocument()
+    })
+  })
+
+  it('运行中行的删除按钮禁用、取消按钮可用', async () => {
+    mockTwoActiveRunApis()
+    render(<WebSearchEval />)
+    expect(await screen.findByText('进行中：run-a')).toBeInTheDocument()
+    // 历史表按状态 Tag 定位运行行
+    const row = screen.getAllByText('进行中')[0]!.closest('tr')!
+    expect(within(row).getByRole('button', { name: /删\s*除/ })).toBeDisabled()
+    expect(within(row).getByRole('button', { name: /取\s*消/ })).toBeEnabled()
+    expect(within(row).getByRole('button', { name: /详\s*情/ })).toBeEnabled()
+  })
+
+  // ---------- 失败用例原地重试（保留意图：显隐 / 点击 / 被拒） ----------
 
   /** 重试用例的历史桩：succeeded failed=2 / cancelled 余量 12/30 /
    * running（局部构造——RUNS_HISTORY 的成功行 failed=0 不可重试）。 */
   const RETRYABLE_HISTORY: WebSearchRunSummary[] = [
-    { ...RUNS_HISTORY[0], failed: 2 },
-    { ...RUNS_HISTORY[0], run_id: 'run-20261119-090000-cd34',
-      status: 'cancelled', done: 12, failed: 0,
-      started_at: '2026-11-19T09:00:00', finished_at: '2026-11-19T10:05:00' },
+    { ...RUNS_HISTORY[0]!, failed: 2 },
+    {
+      ...RUNS_HISTORY[0]!,
+      run_id: 'run-20261119-090000-cd34',
+      status: 'cancelled',
+      done: 12,
+      failed: 0,
+      started_at: '2026-11-19T09:00:00',
+      finished_at: '2026-11-19T10:05:00',
+    },
     RUNNING_SUMMARY,
   ]
 
@@ -666,15 +1253,14 @@ describe('WebSearchEval 联网搜索评测页', () => {
     mockIdleApis()
     mockedListWebSearchRuns.mockResolvedValue(RETRYABLE_HISTORY)
     mockedGetWebSearchRun.mockResolvedValue(RUNNING_STATUS)
+    mockedGetWebSearchReport.mockRejectedValue(new ApiError(404, '该 run 无报告'))
     render(<WebSearchEval />)
     // succeeded 行 failed=2 → 显
     const okRow = (await screen.findByText('2026-11-20 10:00:00')).closest('tr')!
-    expect(
-      within(okRow).getByRole('button', { name: /重试失败用例/ })).toBeEnabled()
+    expect(within(okRow).getByRole('button', { name: /重试失败用例/ })).toBeEnabled()
     // cancelled 行 done 12/30（余量）→ 显
     const cancelledRow = screen.getByText('2026-11-19 09:00:00').closest('tr')!
-    expect(
-      within(cancelledRow).getByRole('button', { name: /重试失败用例/ })).toBeEnabled()
+    expect(within(cancelledRow).getByRole('button', { name: /重试失败用例/ })).toBeEnabled()
     // running 行 → 隐（显隐条件天然排除）
     const runningRow = screen.getByText('进行中').closest('tr')!
     expect(
@@ -685,12 +1271,15 @@ describe('WebSearchEval 联网搜索评测页', () => {
   it('重试点击：调 retryWebSearchRun(run_id) 并接管轮询（首拉 getWebSearchRun）+ 刷新历史', async () => {
     mockIdleApis()
     mockedListWebSearchRuns.mockResolvedValue(RETRYABLE_HISTORY)
-    mockedRetryWebSearchRun.mockResolvedValue(
-      { ...RUNNING_STATUS, run_id: 'run-20261120-100000-ab12' })
+    mockedGetWebSearchRun.mockResolvedValue(RUNNING_STATUS)
+    mockedGetWebSearchReport.mockRejectedValue(new ApiError(404, '该 run 无报告'))
+    mockedRetryWebSearchRun.mockResolvedValue({
+      ...RUNNING_STATUS,
+      run_id: 'run-20261120-100000-ab12',
+    })
     render(<WebSearchEval />)
     const okRow = (await screen.findByText('2026-11-20 10:00:00')).closest('tr')!
-    fireEvent.click(
-      within(okRow).getByRole('button', { name: /重试失败用例/ }))
+    fireEvent.click(within(okRow).getByRole('button', { name: /重试失败用例/ }))
     await waitFor(() =>
       expect(mockedRetryWebSearchRun).toHaveBeenCalledWith('run-20261120-100000-ab12'))
     // beginPolling 接管（起跑/采纳同一条路径）：立即首拉 getWebSearchRun
@@ -709,10 +1298,10 @@ describe('WebSearchEval 联网搜索评测页', () => {
       new ApiError(409, '并发评测 run 已达上限 4（全形态合计）：run-x'))
     render(<WebSearchEval />)
     const okRow = (await screen.findByText('2026-11-20 10:00:00')).closest('tr')!
-    fireEvent.click(
-      within(okRow).getByRole('button', { name: /重试失败用例/ }))
+    fireEvent.click(within(okRow).getByRole('button', { name: /重试失败用例/ }))
     expect(
-      await screen.findByText(/并发评测 run 已达上限 4（全形态合计）/)).toBeInTheDocument()
+      await screen.findByText(/并发评测 run 已达上限 4（全形态合计）/),
+    ).toBeInTheDocument()
     expect(mockedGetWebSearchRun).not.toHaveBeenCalled()
   })
 })
