@@ -1915,7 +1915,7 @@ def _v5_character_content(content_fixture) -> "ContentJSON":
 
 
 def test_v5_character_scope_multi_mount(session, content_fixture):
-    """v5 Phase 3 角色级：character scope 候选锚 characters[] 表序前 10。
+    """v5 Phase 3 角色级：character scope 候选锚 characters[] 全表遍历。
 
     钉 global 召回；character 目录标签在出场角色上产出 character 级实例
     （target_type="character"、target_id=character_id）；角色级证据腿只
@@ -1955,3 +1955,206 @@ def test_v5_character_scope_multi_mount(session, content_fixture):
              c.get("target_id", "")): c
             for c in trace.snapshot()["candidates"]}
     assert ("tag_401", "character", "char_001") in snap
+
+def test_v5_levels_skip_scope_pools(session, content_fixture):
+    """v16 粒度开关：levels=["content"] → scene/character 池整池跳过。
+
+    钉 global 召回 + scene/character 目录标签齐备的库：未勾选粒度
+    （1）零产出实例；（2）零 LLM 腿调用（prompt 无场景级/角色级打分
+    标志短语）；（3）trace 不入册该池候选（跳池入册将永远
+    "unmentioned" 污染快照口径）。
+    """
+    scene_dir = {
+        "dir_id": "dir_scene", "parent_id": None, "level": 1,
+        "dir_name": "名场面", "dir_type": "dir_dynamic",
+        "applicable_scope": "scene", "description": "具体情节事件",
+        "aliases": []}
+    character_dir = {
+        "dir_id": "dir_character", "parent_id": None, "level": 1,
+        "dir_name": "角色特质", "dir_type": "dir_dynamic",
+        "applicable_scope": "character", "description": "人物性格特质",
+        "aliases": []}
+    llm = _CallLogLLM(MOCK_LLM)
+    trace = ProduceTrace()
+    produced = _produce_v5_with_mock(
+        session, content_fixture, cfg=_v5_cfg(recall_mode="global"),
+        policy=GenerationPolicy(max_tags=10, levels=["content"]),
+        trace=trace, llm=llm,
+        extra_dirs=[scene_dir, character_dir],
+        extra_tags=[("tag_301", "剧情反转", "dir_scene",
+                     "关键时刻的情节反转"),
+                    ("tag_401", "性格急躁", "dir_character",
+                     "易怒冲动的人物性格")])
+    # content 池照常产出，scene/character 池零实例
+    assert produced
+    assert all(t.target_type == "content" for t in produced)
+    # 零腿调用：场景级/角色级打分未启动（prompt 无标志短语）
+    assert not any("场景级打分启动" in p for p in llm.prompts)
+    assert not any("角色级打分启动" in p for p in llm.prompts)
+    # trace 不入册 scene/character 候选
+    snap_keys = {(c["tag_id"], c.get("target_type", "content"),
+                  c.get("target_id", "")): c
+                 for c in trace.snapshot()["candidates"]}
+    assert ("tag_301", "scene", "scene_001") not in snap_keys
+    assert ("tag_401", "character", "char_001") not in snap_keys
+
+
+def test_v5_levels_per_scope_top_n(session, content_fixture):
+    """v17 粒度分轨选择：max_tags 仅内容级；场景/角色级每锚点 Top2。
+
+    三池各有候选（content 基线 + scene tag_301 + character tag_401）：
+    max_tags=1 时内容级独立截 1 条（保底+补足）；场景级单场景锚点候选
+    1 条 → 1 条（Top2 上限不硬凑）；角色级同理。v17 语义钉子：max_tags
+    对场景/角色级输出量无影响（分轨行为钉子详见 test_v5_anchor_top2_cap）。
+    """
+    from tagplatform.services.generation.closed.producer import (
+        ClosedTagProducer as _Producer)
+
+    scene_dir = {
+        "dir_id": "dir_scene", "parent_id": None, "level": 1,
+        "dir_name": "名场面", "dir_type": "dir_dynamic",
+        "applicable_scope": "scene", "description": "具体情节事件",
+        "aliases": []}
+    character_dir = {
+        "dir_id": "dir_character", "parent_id": None, "level": 1,
+        "dir_name": "角色特质", "dir_type": "dir_dynamic",
+        "applicable_scope": "character", "description": "人物性格特质",
+        "aliases": []}
+    content = _v5_character_content(content_fixture)
+    _seed_library(
+        extra_dirs=[scene_dir, character_dir],
+        extra_tags=[("tag_301", "剧情反转", "dir_scene",
+                     "关键时刻的情节反转"),
+                    ("tag_401", "性格急躁", "dir_character",
+                     "易怒冲动的人物性格")])
+    spec = _build_spec(session, content, run_id="rg83",
+                       policy=GenerationPolicy(
+                           max_tags=1, levels=["content", "scene",
+                                               "character"]),
+                       closed_config=_v5_cfg(recall_mode="global"))
+    produced = _Producer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
+    by_scope = {}
+    for t in produced:
+        by_scope.setdefault(t.target_type, []).append(t)
+    assert set(by_scope) == {"content", "scene", "character"}
+    # 内容级：max_tags=1 恰 1 条（Top N 仅内容级生效）
+    assert len(by_scope["content"]) == 1
+    # 场景级/角色级：每锚点 Top2——tag_301 是场景池唯一候选；fixture
+    # 单场景 → 每场景 1 条（Top2 上限下候选不足 2 按实出）
+    assert len(by_scope["scene"]) == 1
+    per_scene = {}
+    for t in by_scope["scene"]:
+        per_scene.setdefault(t.target_id, []).append(t)
+    assert all(len(rows) <= 2 for rows in per_scene.values())
+    # 角色级：出场角色（char_001）锚点最多 2 条
+    per_char = {}
+    for t in by_scope["character"]:
+        per_char.setdefault(t.target_id, []).append(t)
+    assert all(len(rows) <= 2 for rows in per_char.values())
+    assert len(produced) == 3  # max_tags=1 分轨：内容 1 + 场景 1 + 角色 1
+
+
+def test_v5_anchor_top2_cap(session, content_fixture):
+    """v17 场景/角色级每锚点 Top2：多候选锚点恰出 2 条纯排分最高的。
+
+    场景池 3 条候选（tag_301/302/303）挂在 fixture 的场景上：每场景
+    锚点候选过门后按 Sf 纯排分取前 2（无保底无 Z 资格线——两目录保底
+    语义不进场景级）。角色池 2 条候选挂 char_001：锚点恰 2 条。
+    """
+    from tagplatform.services.generation.closed.producer import (
+        ClosedTagProducer as _Producer)
+
+    scene_dir = {
+        "dir_id": "dir_scene", "parent_id": None, "level": 1,
+        "dir_name": "名场面", "dir_type": "dir_dynamic",
+        "applicable_scope": "scene", "description": "具体情节事件",
+        "aliases": []}
+    character_dir = {
+        "dir_id": "dir_character", "parent_id": None, "level": 1,
+        "dir_name": "角色特质", "dir_type": "dir_dynamic",
+        "applicable_scope": "character", "description": "人物性格特质",
+        "aliases": []}
+    content = _v5_character_content(content_fixture)
+    _seed_library(
+        extra_dirs=[scene_dir, character_dir],
+        extra_tags=[("tag_301", "剧情反转", "dir_scene",
+                     "关键时刻的情节反转"),
+                    ("tag_302", "悬念铺陈", "dir_scene",
+                     "情节中的悬念元素"),
+                    ("tag_303", "高潮迭起", "dir_scene",
+                     "连续的情节高潮"),
+                    ("tag_401", "性格急躁", "dir_character",
+                     "易怒冲动的人物性格"),
+                    ("tag_402", "重情重义", "dir_character",
+                     "重视感情义气的性格")])
+    spec = _build_spec(session, content, run_id="rg83",
+                       policy=GenerationPolicy(
+                           max_tags=10, levels=["scene", "character"]),
+                       closed_config=_v5_cfg(recall_mode="global"))
+    produced = _Producer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
+    # 纯场景/角色级输出（levels 只勾两粒度，content 池跳过）
+    assert produced
+    assert all(t.target_type in ("scene", "character")
+               for t in produced)
+    # 场景级：每场景锚点恰 ≤2 条；候选 3 条/锚点 → 恰出 2 条
+    per_scene: dict[str, list] = {}
+    for t in produced:
+        if t.target_type == "scene":
+            per_scene.setdefault(t.target_id, []).append(t)
+    assert per_scene
+    assert all(len(rows) == 2 for rows in per_scene.values())
+    # 角色级：char_001 锚点恰 2 条（候选 2 条全过门 → 全取）
+    per_char: dict[str, list] = {}
+    for t in produced:
+        if t.target_type == "character":
+            per_char.setdefault(t.target_id, []).append(t)
+    assert per_char.get("char_001")
+    assert len(per_char["char_001"]) == 2
+    # 锚点内纯排分：组内 sf 降序（v5 入库行序口径）
+    for rows in list(per_scene.values()) + list(per_char.values()):
+        sfs = [t.relevance_score for t in rows]
+        assert sfs == sorted(sfs, reverse=True)
+
+
+def test_v5_character_all_traversed(session, content_fixture):
+    """v17 角色遍历去上限：>10 个角色全表遍历，第 11+ 角色照常打分。
+
+    12 个角色（char_001..char_012）全出场于 scene_001：mock 哈希分与
+    角色无关（材料含场景行 → 高分过门）——12 个锚点全部产出实例。
+    旧前 10 上限下 char_011/char_012 不会出现（行为钉子）。
+    """
+    from tagplatform.services.generation.closed.producer import (
+        ClosedTagProducer as _Producer)
+
+    import copy as _copy
+
+    character_dir = {
+        "dir_id": "dir_character", "parent_id": None, "level": 1,
+        "dir_name": "角色特质", "dir_type": "dir_dynamic",
+        "applicable_scope": "character", "description": "人物性格特质",
+        "aliases": []}
+    data = _copy.deepcopy(content_fixture)
+    data.content.characters = [
+        Character(character_id=f"char_{i:03d}", name=f"角色{i}",
+                  aliases=[], description="主角团成员")
+        for i in range(1, 13)]
+    for scene in data.content.scenes:
+        scene.character_ids = [f"char_{i:03d}" for i in range(1, 13)]
+        scene.character_emotions = []
+        for dialogue in scene.dialogues:
+            dialogue.speaker_id = "char_001"
+    _seed_library(
+        extra_dirs=[character_dir],
+        extra_tags=[("tag_401", "性格急躁", "dir_character",
+                     "易怒冲动的人物性格")])
+    spec = _build_spec(session, data, run_id="rg83",
+                       policy=GenerationPolicy(
+                           max_tags=10, levels=["character"]),
+                       closed_config=_v5_cfg(recall_mode="global"))
+    produced = _Producer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
+    assert produced
+    char_ids = {t.target_id for t in produced}
+    # 12 锚点全产出（含第 11、12 个——去上限钉子）
+    assert "char_011" in char_ids
+    assert "char_012" in char_ids
+    assert len(char_ids) == 12

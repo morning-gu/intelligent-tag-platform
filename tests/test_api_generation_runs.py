@@ -47,6 +47,7 @@ RESULT_KEYS = {
     "candidate_type", "candidate_description", "relevance_score",
     "confidence", "evidence", "level", "dir_id", "dir_name", "dir_path",
     "target_type", "target_id", "target_name", "alias_name", "generation_reason",
+    "applicability_reason",
     "evidence_scores", "candidate_sources", "candidate_id",
 }
 
@@ -831,3 +832,28 @@ def test_run_websearch_exposes_structured_audit(client, tmp_path):
     assert ws_audit["target_dir_count"] == 0
     assert ws_audit["directories"] == []
     assert ws_audit["skipped_reason"]
+
+
+def test_run_closed_levels_recorded_in_meta(client, tmp_path):
+    """closed 粒度开关留痕：policy.levels 并进 meta.policy；缺省回落
+    全三开（向后兼容老 payload/评测注入）。"""
+    _seed_library()
+    dataset_root = _write_dataset(tmp_path / "dataset")
+
+    body = _post_run(client, dataset_root, mode="closed",
+                     policy={"min_confidence": 0.5,
+                             "levels": ["content"]}).json()
+    run_id = body["run_id"]
+    assert body["status"] == "succeeded", body.get("message", "")
+
+    meta = json.loads((_run_dir(client, run_id) / "meta.json")
+                      .read_text(encoding="utf-8"))
+    assert meta["policy"]["levels"] == ["content"]
+
+    # 缺省：不传 levels → 落盘回全三开默认
+    body2 = _post_run(client, dataset_root, mode="closed",
+                      policy={"min_confidence": 0.5}).json()
+    run_id2 = body2["run_id"]
+    meta2 = json.loads((_run_dir(client, run_id2) / "meta.json")
+                       .read_text(encoding="utf-8"))
+    assert meta2["policy"]["levels"] == ["content", "scene", "character"]

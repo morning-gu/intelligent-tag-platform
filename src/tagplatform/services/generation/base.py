@@ -37,10 +37,14 @@ class GenerationPolicy:
       目录（含子目录）里召回，open 只在这些目录里对齐与产新词；
     - `allow_new_tags`：是否允许产出库外新词。False 时只出"命中库内"的行，
       适合只做补全、不想扩库的场景；
-    - `max_tags`：closed 的全局输出上限 K（默认 10；v10 起组内最高 Sf
-      严格大于 closed_selection_threshold 的有效目录才享每目录保底，
-      保底间按 Sf 竞争截断，剩余按 Sf 补足）。websearch 的奖项上限已
-      与本字段解耦（v10 钉常量 30）；
+    - `max_tags`：closed 内容级输出上限 M（默认 10；**仅对内容级粒度
+      生效**——v17 起语义，内容级按保底+补足截取 top N；场景级/角色级
+      按每锚点 Top2 常量钉死，与本字段无关）；websearch 的奖项上限
+      已与本字段解耦（v10 钉常量 30）；
+    - `levels`：closed 打标的粒度开关（"content"/"scene"/"character"
+      子集；默认全三开 = 向后兼容：老 payload/评测注入缺字段回落全开）。
+      未列出的粒度整池跳过打分（省 LLM 调用），trace 也不入册该池
+      候选；`max_tags` 仅对内容级生效，场景/角色级恒每锚点 Top2；
     - `max_tags_per_dir`：单目录产出上限（0 = 不限），防止一个目录刷满队列
       （仅 open 的一、二阶段使用）；
     - `search_provider`：联网搜索供应商（`bocha` | `baidu` |
@@ -62,6 +66,12 @@ class GenerationPolicy:
     web_memes_provider: str | None = None
     film_references_enabled: bool = False
     film_references_dataset_root: str | None = None
+    #: closed 打标粒度开关（"content"/"scene"/"character" 子集；缺省全
+    #: 三开）。字符串字面量而非 tags.library 的 SCOPE 常量——base.py 处
+    #: 依赖链上游，import 会成环。max_tags 仅对内容级生效（场景/角色级
+    #: 恒每锚点 Top2，v17）。
+    levels: list[str] = field(default_factory=lambda: [
+        "content", "scene", "character"])
 
 
 @dataclass

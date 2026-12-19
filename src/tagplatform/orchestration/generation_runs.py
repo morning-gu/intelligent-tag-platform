@@ -158,6 +158,7 @@ class GenerationRunResultOut(BaseModel):
     target_name: str | None = None
     alias_name: str | None = None
     generation_reason: str | None = None
+    applicability_reason: str | None = None
     evidence_scores: dict[str, int] | None = None
     candidate_sources: list[str] = []
     candidate_id: str | None = None
@@ -660,6 +661,7 @@ def get_run_results(run_id: str,
                 target_name=tag.target_name,
                 alias_name=tag.alias_name,
                 generation_reason=tag.generation_reason,
+                applicability_reason=tag.applicability_reason,
                 evidence_scores=tag.evidence_scores,
                 candidate_sources=list(tag.candidate_sources),
                 candidate_id=row.get("candidate_id"),

@@ -82,22 +82,30 @@ function formatCharacterLabel(targetId?: string | null, targetName?: string | nu
   return '角色级'
 }
 
+/** 内容打标标签展示：open/websearch 走单表（粒度列等全量列组）；
+ * closed（v17）按 内容级/场景级/角色级 三块独立列表展示——
+ * 未勾选粒度或无输出的块整块不渲染；场景/角色块以「场景 id / 角色 id」
+ * 列替代粒度列（粒度由块标题表达）。 */
 export default function TaskTagResults({
   mode,
   results,
   openAudits,
   directoryPaths,
   sceneText,
+  levels,
 }: {
   mode?: string
   results: GenerationRunResult[]
   openAudits?: Record<string, OpenMovieAudit>
   directoryPaths?: Record<string, string>
   sceneText?: Record<string, Record<string, string>>
+  /** closed 粒度开关（meta.policy.levels；缺省视为全三开——旧 run 兼容） */
+  levels?: string[]
 }) {
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
   const isOpen = mode === 'open'
   const isWebsearch = mode === 'websearch'
+  const isClosed = mode === 'closed'
 
   const rows: ResultRow[] = results.map((result, index) => {
     const openAudit = openAudits?.[result.asset_id]
@@ -109,7 +117,7 @@ export default function TaskTagResults({
       result.dir_name ||
       result.dir_id ||
       '未归属'
-    const reasonText = result.generation_reason || extras.reason || null
+    const reasonText = result.generation_reason || result.applicability_reason || extras.reason || null
     return {
       key: `${result.asset_id}-${result.tag_name}-${index}`,
       result,
@@ -126,6 +134,26 @@ export default function TaskTagResults({
   const selectedSceneMap = selected ? sceneText?.[selected.result.asset_id] : undefined
 
   // 联网搜索无置信度计算与相似度对齐（相关度），粒度对审核无参考价值 → 这些列不展示
+  const relevanceColumn: NonNullable<TableProps<ResultRow>['columns']>[number] = {
+    title: isOpen ? '新颖度' : '相关度',
+    key: 'relevance_score',
+    align: 'right',
+    render: (_, { score }) => score === null
+      ? <Text type="secondary">—</Text>
+      : <span className="ui-num">{score.toFixed(2)}</span>,
+  }
+  const confidenceColumn: NonNullable<TableProps<ResultRow>['columns']>[number] = {
+    title: '置信度',
+    key: 'confidence',
+    align: 'right',
+    render: (_, { result }) => (
+      <span className="ui-num">
+        {result.confidence != null
+          ? result.confidence.toFixed(2)
+          : <Text type="secondary">暂无</Text>}
+      </span>
+    ),
+  }
   const websearchHiddenColumns: NonNullable<TableProps<ResultRow>['columns']> = isWebsearch
     ? []
     : [
@@ -157,113 +185,171 @@ export default function TaskTagResults({
             ? <CandidateSourceTags sources={row.sources} />
             : <Text type="secondary">—</Text>,
         }] : []),
-        {
-          title: isOpen ? '新颖度' : '相关度',
-          key: 'relevance_score',
-          align: 'right',
-          render: (_, { score }) => score === null
-            ? <Text type="secondary">—</Text>
-            : <span className="ui-num">{score.toFixed(2)}</span>,
-        },
-        {
-          title: '置信度',
-          key: 'confidence',
-          align: 'right',
-          render: (_, { result }) => (
-            <span className="ui-num">
-              {result.confidence != null
-                ? result.confidence.toFixed(2)
-                : <Text type="secondary">暂无</Text>}
-            </span>
-          ),
-        },
+        relevanceColumn,
+        confidenceColumn,
       ]
 
-  const columns: NonNullable<TableProps<ResultRow>['columns']> = [
-    {
-      title: '标签',
-      key: 'tag',
-      render: (_, { result }) => (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-          <Text strong className="ui-table-text" title={result.tag_name}>{result.tag_name}</Text>
-          {!isOpen && result.candidate_description && (
-            <Text type="secondary" className="ui-table-text" title={result.candidate_description} style={{ fontSize: 12 }}>
-              {result.candidate_description}
-            </Text>
-          )}
-        </div>
+  const tagColumn: NonNullable<TableProps<ResultRow>['columns']>[number] = {
+    title: '标签',
+    key: 'tag',
+    render: (_, { result }) => (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+        <Text strong className="ui-table-text" title={result.tag_name}>{result.tag_name}</Text>
+        {!isOpen && result.candidate_description && (
+          <Text type="secondary" className="ui-table-text" title={result.candidate_description} style={{ fontSize: 12 }}>
+            {result.candidate_description}
+          </Text>
+        )}
+      </div>
+    ),
+  }
+  const directoryColumn: NonNullable<TableProps<ResultRow>['columns']>[number] = {
+    title: '目录',
+    key: 'directory',
+    render: (_, row) =>
+      row.directoryLabel === '未归属' ? (
+        <Text type="secondary">未归属</Text>
+      ) : (
+        <span className="ui-table-text" title={row.directoryLabel}>{row.directoryLabel}</span>
       ),
+  }
+  const reasonColumn: NonNullable<TableProps<ResultRow>['columns']>[number] = {
+    title: '生成原因',
+    key: 'generation_reason',
+    render: (_, row) =>
+      row.reasonText ? (
+        <Tooltip title={row.reasonText} placement="topLeft">
+          <span className="ui-table-text">{row.reasonText}</span>
+        </Tooltip>
+      ) : (
+        <Text type="secondary">—</Text>
+      ),
+  }
+  const evidenceColumn: NonNullable<TableProps<ResultRow>['columns']>[number] = {
+    title: '场景证据',
+    key: 'evidence',
+    align: 'center',
+    render: (_, row) => {
+      const count = row.result.evidence.length
+      if (count > 0) {
+        return (
+          <Button
+            size="small"
+            type="link"
+            aria-label={`查看${row.result.tag_name}的 ${count} 段场景证据`}
+            onClick={() => setSelectedKey(row.key)}
+          >
+            {`${count} 段`}
+          </Button>
+        )
+      }
+      if (isOpen && (row.result.candidate_description || row.reasonText || row.sources.length > 0)) {
+        return (
+          <Button
+            size="small"
+            type="link"
+            aria-label={`查看${row.result.tag_name}的详情`}
+            onClick={() => setSelectedKey(row.key)}
+          >
+            详情
+          </Button>
+        )
+      }
+      return <Text type="secondary">—</Text>
     },
-    {
-      title: '目录',
-      key: 'directory',
-      render: (_, row) =>
-        row.directoryLabel === '未归属' ? (
-          <Text type="secondary">未归属</Text>
-        ) : (
-          <span className="ui-table-text" title={row.directoryLabel}>{row.directoryLabel}</span>
-        ),
-    },
+  }
+
+  const columns: NonNullable<TableProps<ResultRow>['columns']> = [
+    tagColumn,
+    directoryColumn,
     ...websearchHiddenColumns,
-    {
-      title: '生成原因',
-      key: 'generation_reason',
-      render: (_, row) =>
-        row.reasonText ? (
-          <Tooltip title={row.reasonText} placement="topLeft">
-            <span className="ui-table-text">{row.reasonText}</span>
-          </Tooltip>
-        ) : (
-          <Text type="secondary">—</Text>
-        ),
-    },
-    {
-      title: '场景证据',
-      key: 'evidence',
-      align: 'center',
-      render: (_, row) => {
-        const count = row.result.evidence.length
-        if (count > 0) {
-          return (
-            <Button
-              size="small"
-              type="link"
-              aria-label={`查看${row.result.tag_name}的 ${count} 段场景证据`}
-              onClick={() => setSelectedKey(row.key)}
-            >
-              {`${count} 段`}
-            </Button>
-          )
-        }
-        if (isOpen && (row.result.candidate_description || row.reasonText || row.sources.length > 0)) {
-          return (
-            <Button
-              size="small"
-              type="link"
-              aria-label={`查看${row.result.tag_name}的详情`}
-              onClick={() => setSelectedKey(row.key)}
-            >
-              详情
-            </Button>
-          )
-        }
-        return <Text type="secondary">—</Text>
-      },
-    },
+    reasonColumn,
+    evidenceColumn,
   ]
+
+  // ---- closed 三块列表（v17）：内容级/场景级/角色级分独立列表展示 ----
+  // 未勾选（levels 不含）或无该粒度标签输出的块整块不渲染；场景级带
+  // 场景 id 列、角色级带角色 id 列、去掉粒度列（粒度由块标题表达）。
+  const closedScopeOrder = ['content', 'scene', 'character'] as const
+  const closedScopeTitles: Record<string, string> = {
+    content: '内容级标签',
+    scene: '场景级标签',
+    character: '角色级标签',
+  }
+  const selectedLevels = levels && levels.length > 0 ? levels : ['content', 'scene', 'character']
+  const closedBlocks = isClosed
+    ? closedScopeOrder
+        .filter((scope) => selectedLevels.includes(scope))
+        .map((scope) => ({
+          scope,
+          rows: rows.filter((row) => (row.result.target_type || 'content') === scope),
+        }))
+        .filter((block) => block.rows.length > 0)
+    : []
+
+  function closedScopeColumns(scope: string): NonNullable<TableProps<ResultRow>['columns']> {
+    const scopeColumns: NonNullable<TableProps<ResultRow>['columns']> = [
+      tagColumn,
+      directoryColumn,
+    ]
+    if (scope !== 'content') {
+      scopeColumns.push({
+        title: scope === 'scene' ? '场景 id' : '角色 id',
+        key: 'target_id',
+        render: (_, { result }) => (
+          <span className="ui-mono">{result.target_id || '暂无'}</span>
+        ),
+      })
+    }
+    scopeColumns.push(relevanceColumn, confidenceColumn, reasonColumn, evidenceColumn)
+    return scopeColumns
+  }
 
   return (
     <div className="task-tag-results">
-      <Table<ResultRow>
-        rowKey="key"
-        size="small"
-        tableLayout="auto"
-        columns={columns}
-        dataSource={rows}
-        locale={{ emptyText: '暂无标签产出' }}
-        pagination={rows.length > 20 ? { pageSize: 20, showSizeChanger: false } : false}
-        rowClassName={(row) => (row.key === selected?.key ? 'task-tag-selected' : '')}
-      />
+      {isClosed ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          {closedBlocks.map(({ scope, rows: scopeRows }) => (
+            <div key={scope} className="task-tag-scope-block" data-testid={`closed-scope-${scope}`}>
+              <Typography.Title level={5} className="task-tag-scope-title">
+                {`${closedScopeTitles[scope]}（${scopeRows.length}）`}
+              </Typography.Title>
+              <Table<ResultRow>
+                rowKey="key"
+                size="small"
+                tableLayout="auto"
+                columns={closedScopeColumns(scope)}
+                dataSource={scopeRows}
+                locale={{ emptyText: '暂无标签产出' }}
+                pagination={scopeRows.length > 20 ? { pageSize: 20, showSizeChanger: false } : false}
+                rowClassName={(row) => (row.key === selected?.key ? 'task-tag-selected' : '')}
+              />
+            </div>
+          ))}
+          {closedBlocks.length === 0 && (
+            <Table<ResultRow>
+              rowKey="key"
+              size="small"
+              tableLayout="auto"
+              columns={closedScopeColumns('content')}
+              dataSource={[]}
+              locale={{ emptyText: '暂无标签产出' }}
+              pagination={false}
+            />
+          )}
+        </div>
+      ) : (
+        <Table<ResultRow>
+          rowKey="key"
+          size="small"
+          tableLayout="auto"
+          columns={columns}
+          dataSource={rows}
+          locale={{ emptyText: '暂无标签产出' }}
+          pagination={rows.length > 20 ? { pageSize: 20, showSizeChanger: false } : false}
+          rowClassName={(row) => (row.key === selected?.key ? 'task-tag-selected' : '')}
+        />
+      )}
 
       <Drawer
         title={selected ? `${selected.result.tag_name} · 详情` : '详情'}

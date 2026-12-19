@@ -19,6 +19,17 @@
   padding-inline: 4px;
 }
 
+.task-tag-scope-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.task-tag-scope-title {
+  margin: 0 !important;
+  font-size: 15px !important;
+}
+
 .task-tag-drawer-section {
   display: flex;
   flex-direction: column;

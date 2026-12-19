@@ -6,6 +6,7 @@
 import {
   Alert,
   Button,
+  Checkbox,
   Empty,
   Form,
   Input,
@@ -24,7 +25,7 @@ import {
   message,
 } from 'antd'
 import type { TableProps } from 'antd'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { listAssets, type DatasetAsset } from '../../api/dataset'
 import { fetchTagDirectoryOptions } from '../../api/directoryOptions'
 import {
@@ -81,9 +82,32 @@ interface CreateFormValues {
   search_provider?: string
   web_memes_enabled?: boolean
   film_references_enabled?: boolean
+  /** closed 模式打标粒度（默认仅内容级；至少勾一项） */
+  levels?: string[]
 }
 
 const TITLE_ONLY_MODE = 'websearch'
+
+/** closed 模式粒度勾选项（value 对齐后端 GenerationPolicy.levels） */
+const LEVEL_OPTIONS = [
+  { label: '内容级', value: 'content' },
+  { label: '场景级', value: 'scene' },
+  { label: '角色级', value: 'character' },
+]
+
+/** 详情 meta「已选标签粒度」：读 run 的 policy.levels；旧 run 缺省视为全三开。 */
+function resolveClosedLevels(levels: unknown): string[] {
+  const defaults = ['content', 'scene', 'character']
+  if (!Array.isArray(levels) || levels.length === 0) return defaults
+  const values = LEVEL_OPTIONS.map((option) => option.value)
+  return levels.filter((item): item is string => typeof item === 'string' && values.includes(item))
+}
+
+function resolveClosedLevelNames(levels: unknown): string {
+  return resolveClosedLevels(levels)
+    .map((value) => LEVEL_OPTIONS.find((option) => option.value === value)?.label ?? value)
+    .join('、')
+}
 
 function assetOptionLabel(a: DatasetAsset): string {
   return `${a.title}（${a.asset_id}）`
@@ -206,6 +230,14 @@ function RunDetailWorkspace({ run }: { run: GenerationRunMeta }) {
           },
         ]
       : []),
+    ...(detail.mode === 'closed'
+      ? [
+          {
+            label: '已选标签粒度',
+            value: resolveClosedLevelNames(detail.policy?.levels),
+          },
+        ]
+      : []),
   ]
 
   return (
@@ -261,6 +293,7 @@ function RunDetailWorkspace({ run }: { run: GenerationRunMeta }) {
                 openAudits={detail.audit}
                 directoryPaths={closedDirectoryPaths}
                 sceneText={detail.scene_text}
+                levels={detail.mode === 'closed' ? resolveClosedLevels(detail.policy?.levels) : undefined}
               />
             ),
           },
@@ -293,6 +326,10 @@ export default function GenerationTasks() {
   const [creating, setCreating] = useState(false)
   const [createForm] = Form.useForm<CreateFormValues>()
   const createMode = Form.useWatch('mode', createForm) ?? 'open'
+  // levels 上一次非空选择：antd Checkbox.Group 的 onChange 触发时表单值
+  // 已被 rc-field-form 更新——空数组时 getFieldValue 只能拿到 []，恢复
+  // 「至少保留一项」须参照编辑前的值
+  const lastLevelsRef = useRef<string[]>(['content'])
 
   const loadRuns = useCallback(async () => {
     setLoading(true)
@@ -369,6 +406,8 @@ export default function GenerationTasks() {
       policy.search_provider = values.search_provider ?? 'bocha'
     } else {
       if (values.mode === 'closed' && values.max_tags !== undefined) policy.max_tags = values.max_tags
+      // 闭环粒度开关：至少勾一项由表单交互保证（取消唯一勾选被拒）
+      if (values.mode === 'closed' && values.levels?.length) policy.levels = values.levels
       if (values.min_confidence !== undefined) policy.min_confidence = values.min_confidence
       if (values.dir_ids?.length) policy.dir_ids = values.dir_ids
     }
@@ -707,8 +746,33 @@ export default function GenerationTasks() {
                   </Form.Item>
                 )}
                 {createMode === 'closed' && (
-                  <Form.Item name="max_tags" label="最大标签数">
+                  <Form.Item
+                    name="max_tags"
+                    label="内容级 Top N"
+                    tooltip="仅内容级生效：内容级标签按分数取前 N 条；场景级/角色级恒为每场景/角色 Top2，不受此项影响"
+                  >
                     <InputNumber min={1} placeholder="默认 10" style={{ width: '100%' }} />
+                  </Form.Item>
+                )}
+                {createMode === 'closed' && (
+                  <Form.Item
+                    name="levels"
+                    label="打标粒度"
+                    initialValue={['content']}
+                    tooltip="勾选参与打标的粒度；场景级/角色级每场景/角色恒取 Top2"
+                  >
+                    <Checkbox.Group
+                      options={LEVEL_OPTIONS}
+                      onChange={(checkedValues) => {
+                        // 至少保留一项：取消唯一勾选时回滚到编辑前选择
+                        if (!checkedValues.length) {
+                          createForm.setFieldValue('levels', lastLevelsRef.current)
+                          message.warning('至少保留一个打标粒度')
+                          return
+                        }
+                        lastLevelsRef.current = checkedValues as string[]
+                      }}
+                    />
                   </Form.Item>
                 )}
                 <Form.Item name="min_confidence" label="最低置信度">

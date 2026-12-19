@@ -594,9 +594,6 @@ def fuse_sevi(scores: dict[str, int],
 
 # ---- Phase 3（场景级/角色级）材料函数：细则 §1.b/§1.c + §2.b/§2.c ----
 
-# 角色级遍历上限（用户拍板 5：角色表顺序取前 10）。
-_MAX_SCORING_CHARACTERS = 10
-
 
 def scene_relevance_material(spec: GenerationSpec, scene) -> str:
     """场景级 relevance 材料（细则 1.b「完整数据-其他场景」的反向裁剪）。

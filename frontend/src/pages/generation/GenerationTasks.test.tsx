@@ -184,6 +184,7 @@ const RESULTS: GenerationRunResult[] = [
     target_id: 'tt0068646',
     alias_name: null,
     generation_reason: null,
+    applicability_reason: 's2 中主角争执情节与标签描述的故事类型吻合',
     evidence_scores: null,
     candidate_sources: [],
 
@@ -451,9 +452,51 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
       mode,
       // open 模式热梗开关恒带（默认关闭），内部执行参数（合批/并发度）不再由前端提交
       ...(mode === 'open' ? { web_memes_enabled: false } : {}),
-      policy: { dir_ids: ['dir_mood'], ...(mode === 'closed' ? { max_tags: 20 } : {}) },
+      policy: {
+        dir_ids: ['dir_mood'],
+        // closed 默认仅勾内容级（v16 粒度开关）
+        ...(mode === 'closed' ? { max_tags: 20, levels: ['content'] } : {}),
+      },
     })
     expect(await screen.findByText(/已创建打标任务 run-new-1/)).toBeInTheDocument()
+  })
+
+  it('closed 模式粒度勾选：默认仅内容级、取消唯一勾选被拒、勾选后随 payload 提交', async () => {
+    mockApis({ runs: STABLE_RUNS })
+    renderGenerationTasks()
+    await screen.findByLabelText('生成任务列表')
+
+    fireEvent.click(screen.getByRole('button', { name: '创建任务' }))
+    await waitFor(() => {
+      expect(mockedApiFetch.mock.calls.some(([p]) => p === '/api/v1/dataset/assets')).toBe(true)
+    })
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: '选择影片' }))
+    fireEvent.click(await screen.findByTitle('教父（tt0068646）'))
+    fireEvent.click(screen.getByRole('radio', { name: '闭环' }))
+    // closed 表单字段是按 createMode 条件渲染的（Form.useWatch 异步）
+    await waitFor(() => {
+      expect(screen.getByRole('checkbox', { name: '内容级' })).toBeInTheDocument()
+    })
+
+    // 默认仅勾内容级
+    const contentBox = screen.getByRole('checkbox', { name: '内容级' }) as HTMLInputElement
+    const sceneBox = screen.getByRole('checkbox', { name: '场景级' }) as HTMLInputElement
+    expect(contentBox.checked).toBe(true)
+    expect(sceneBox.checked).toBe(false)
+
+    // 取消唯一勾选被拒：仍保持勾选 + 警告提示（setFieldValue 恢复异步）
+    fireEvent.click(contentBox)
+    expect(await screen.findByText('至少保留一个打标粒度')).toBeInTheDocument()
+    await waitFor(() => expect(contentBox.checked).toBe(true))
+
+    // 勾上场景级后提交：levels 随 payload
+    fireEvent.click(sceneBox)
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: '标签目录' }))
+    fireEvent.click(await screen.findByTitle('情绪基调'))
+    fireEvent.click(screen.getByRole('button', { name: /创\s*建$/ }))
+
+    await waitFor(() => expect(postedBody()).toBeDefined())
+    expect(JSON.parse(postedBody()!).policy.levels).toEqual(['content', 'scene'])
   })
 
   it('创建失败（422）：透出错误且保持弹窗打开', async () => {
@@ -620,11 +663,18 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
     const tagRow = (await within(detailSection).findByText('主角争执')).closest('tr')!
     expect(within(tagRow).getByText('内容特征标签/主题')).toBeInTheDocument()
     expect(within(tagRow).queryByText('dir_theme')).not.toBeInTheDocument()
-    expect(within(tagRow).getByText('整片')).toBeInTheDocument()
+    // v17：closed 三块列表去掉粒度列（粒度由块标题「内容级标签」表达）
+    expect(within(tagRow).queryByText('整片')).not.toBeInTheDocument()
+    expect(within(detailSection).getByTestId('closed-scope-content')).toBeInTheDocument()
+    expect(within(detailSection).getByText('内容级标签（2）')).toBeInTheDocument()
     expect(within(tagRow).getByText('0.87')).toBeInTheDocument()
     expect(within(tagRow).queryByText(/高相关|中相关|低相关/)).not.toBeInTheDocument()
     expect(within(tagRow).getByText('0.92')).toBeInTheDocument()
     expect(within(tagRow).getByText('贯穿全片的对抗主线')).toBeInTheDocument()
+
+    // 闭环行 generation_reason 为 null 时回退 applicability_reason（relevance 腿理由）
+    const crimeRow = within(detailSection).getByText('犯罪').closest('tr')!
+    expect(within(crimeRow).getByText('s2 中主角争执情节与标签描述的故事类型吻合')).toBeInTheDocument()
 
     // 点击标签名不再跳转资产详情
     fireEvent.click(within(tagRow).getByText('主角争执'))
@@ -643,6 +693,32 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
 
     fireEvent.click(screen.getByText('教父').closest('tr')!)
     expect(detailSection).not.toBeVisible()
+  })
+
+  it('闭环详情 meta 展示「已选标签粒度」，未勾选粒度的块不渲染', async () => {
+    // policy.levels 只勾内容级；旧 run 缺省 policy 视为全三开由下一条覆盖
+    const detail = { ...CLOSED_DETAIL, policy: { levels: ['content'] } }
+    mockApis({ runs: [RUNS[0]], detail })
+    renderGenerationTasks()
+
+    fireEvent.click((await screen.findByText('教父')).closest('tr')!)
+    const detailSection = await screen.findByLabelText('任务详情')
+    expect(within(detailSection).getByText('已选标签粒度')).toBeInTheDocument()
+    expect(within(detailSection).getByText('内容级')).toBeInTheDocument()
+    expect(within(detailSection).getByTestId('closed-scope-content')).toBeInTheDocument()
+    expect(within(detailSection).queryByTestId('closed-scope-scene')).not.toBeInTheDocument()
+    expect(within(detailSection).queryByTestId('closed-scope-character')).not.toBeInTheDocument()
+  })
+
+  it('闭环详情缺省 policy（旧 run）时已选粒度视为全三开', async () => {
+    const { policy: _omitted, ...legacyDetail } = CLOSED_DETAIL
+    mockApis({ runs: [RUNS[0]], detail: legacyDetail })
+    renderGenerationTasks()
+
+    fireEvent.click((await screen.findByText('教父')).closest('tr')!)
+    const detailSection = await screen.findByLabelText('任务详情')
+    expect(within(detailSection).getByText('已选标签粒度')).toBeInTheDocument()
+    expect(within(detailSection).getByText('内容级、场景级、角色级')).toBeInTheDocument()
   })
 
   it('闭环任务「审计」Tab 展示召回漏斗、候选踪迹与置信度三分量明细', async () => {

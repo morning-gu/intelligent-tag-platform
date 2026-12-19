@@ -6,13 +6,11 @@ import type { JSX } from 'react'
 import { Alert, Button, Drawer, Select, Space, Spin, Statistic, Table, Tabs, Tag, Typography, message } from 'antd'
 import type { TableProps } from 'antd'
 import BarChart from './BarChart'
-import EvidenceCard from './EvidenceCard'
 import { DownloadIcon } from './ui/Icons'
 import {
   getRunMovieDetail,
   getRunMovies,
   movieRawUrl,
-  type EvidenceItem,
   type FunnelCounts,
   type MetricParams,
   type MovieDetail,
@@ -342,25 +340,12 @@ function DetailGroups({ detail, runId }: { detail: MovieDetail; runId: string })
     return pools
   }, [detail.produced])
 
-  /** 证据列通用渲染：仿开放测评 EvidenceCard（collapsible 密表形态）。 */
-  function evidenceRender(evidence: EvidenceItem[]): JSX.Element {
-    return <EvidenceCard assetId={detail.tt} evidence={evidence} collapsible />
-  }
-
   function tagColumn(): NonNullable<TableProps<ProducedTag>['columns']>[number] {
     return { title: '标签', key: 'tag', render: (_, t) => t.tag_name ?? t.tag_id }
   }
 
-  function evidenceColumn(): NonNullable<TableProps<ProducedTag>['columns']>[number] {
-    return {
-      title: '证据',
-      key: 'evidence',
-      render: (_, t) => evidenceRender(t.evidence ?? []),
-    }
-  }
-
   /** 三块列表共用的明细列（去掉粒度列；场景级加场景 id 列、角色级加
-   * 角色 id 列由各块自行追加）。 */
+   * 角色 id 列由各块自行追加；v17 证据列整体删除——用户拍板）。 */
   function scopeColumns(scope: string): TableProps<ProducedTag>['columns'] {
     const columns: TableProps<ProducedTag>['columns'] = [tagColumn()]
     if (scope === 'scene') {
@@ -382,7 +367,6 @@ function DetailGroups({ detail, runId }: { detail: MovieDetail; runId: string })
       { title: 'GT 分', dataIndex: 'gt_score', render: na },
       { title: '命中(θ1)', key: 'hit_theta1', render: (_, t) => mark(t.hit_theta1) },
       { title: '命中(N)', key: 'hit_n', render: (_, t) => mark(t.hit_n) },
-      evidenceColumn(),
     )
     return columns
   }
