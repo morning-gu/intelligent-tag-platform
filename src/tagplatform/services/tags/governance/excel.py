@@ -13,7 +13,7 @@
   manual，否则标记为非手动添加；TagRow.tag_type 固定为 val_fixed；
   拆出的目录行标 `is_dir=True`、「标签」列拆出的标签行标
   `is_dir=False`（层级行恒被本行标签引用，标记只为语义一致）；
-- 双表模板（docs/movietags-template.xlsx）按 sheet 名探测（任一存在即走
+- 双表模板（docs/tags/movietags-template.xlsx）按 sheet 名探测（任一存在即走
   该分支——首个 sheet 是填写说明页，不能按 active sheet 判格式）：「标签
   目录」「标签定义」两 sheet，列头格形如「目录ID\n(dir_id)」取换行前段
   匹配，列头行扫描定位（前面可有提示行）。目录行 → 目录 TagRow

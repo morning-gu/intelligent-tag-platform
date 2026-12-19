@@ -11,10 +11,10 @@
 
 ## 向量的生成与复用
 
-任务开始时，系统先[构建参考池](../src/tagplatform/services/generation/open/film_references.py)。已有梗概向量可直接复用，缺失、解码失败或与嵌入器已知维度不符时补算。如果嵌入器尚未确定维度且缓存全部命中，会先编码一条参考片梗概确认维度。随后将向量归一化并组成矩阵。任务中的多部影片共享这份矩阵。
+任务开始时，系统先[构建参考池](../../src/tagplatform/services/generation/open/film_references.py)。已有梗概向量可直接复用，缺失、解码失败或与嵌入器已知维度不符时补算。如果嵌入器尚未确定维度且缓存全部命中，会先编码一条参考片梗概确认维度。随后将向量归一化并组成矩阵。任务中的多部影片共享这份矩阵。
 
-- [生产任务](../src/tagplatform/tasks/runner.py)按 `asset_id` 读取 `asset_summary_embedding`，将本次补算的向量写回。新片作为查询时只在内存中编码。它有了正式全片标签、在后续任务中成为参考片后，才会按需保存梗概向量。
-- [开放评测](../src/tagplatform/services/eval/film_references.py)按数据集绝对路径和嵌入器名称区分进程内缓存，池内按 `asset_id` 复用向量。重启进程后重新构建。评测不写业务库或数据集目录。
+- [生产任务](../../src/tagplatform/tasks/runner.py)按 `asset_id` 读取 `asset_summary_embedding`，将本次补算的向量写回。新片作为查询时只在内存中编码。它有了正式全片标签、在后续任务中成为参考片后，才会按需保存梗概向量。
+- [开放评测](../../src/tagplatform/services/eval/film_references.py)按数据集绝对路径和嵌入器名称区分进程内缓存，池内按 `asset_id` 复用向量。重启进程后重新构建。评测不写业务库或数据集目录。
 
 如果原地修改同一影片 ID 的梗概，已有向量不会随文本自动刷新。生产环境切换嵌入模型时，`python -m tagplatform.reembed` 会重建目录和标签向量，并清空库内梗概向量。下次启用参考时按需回填。
 
@@ -22,7 +22,7 @@
 
 1. 影片至少有两个场景且有生成目标目录时，进入二阶段前排除当前影片和在目标目录下没有参考标签的影片。新片梗概为空或没有可用参考片时，二阶段照常生成。
 2. 对新片梗概编码一次。新片和参考片均使用 `passage`，归一化后以矩阵点积计算余弦相似度。按相似度降序排列，同分按影片 ID 升序排列。默认取相似度严格大于 0.5 的前 5 部。
-3. [构造每批提示词](../src/tagplatform/services/generation/open/render.py)时，只展示在本批目录有标签的参考片，提供片名、梗概、目录路径和标签名。参考片 ID 和相似度只供审计。不同目录批次共享同一份检索结果，过滤后不再补足影片数。
+3. [构造每批提示词](../../src/tagplatform/services/generation/open/render.py)时，只展示在本批目录有标签的参考片，提供片名、梗概、目录路径和标签名。参考片 ID 和相似度只供审计。不同目录批次共享同一份检索结果，过滤后不再补足影片数。
 
 单片审计 `audit/<asset_id>.json` 的 `stage2.film_references` 保存整部影片的参考信息。核对某个请求时，可用 `directory_paths` 将目录 ID 映射为路径，再按 `stage2.requests[].directories` 筛选该批目录。`timing.stages_ms.film_references` 仅记录单片在线检索耗时，不含参考池准备时间。
 

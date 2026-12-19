@@ -46,8 +46,7 @@ SCORER_GOAL_RELEVANCE_CONTENT = (
     "请从全片视角评估标签与内容的相关程度。"
 )
 
-# 场景级/角色级相关性 goal（Phase 3，spec §3.1 原文——docs/2026-12-14
-# -closed-scorer-refactor-design.md；分析报告 §3.1 同文）。三级文案
+# 场景级/角色级相关性 goal（Phase 3，spec §3.1 原文）。三级文案
 # 只在视角限定句不同，评分引擎其余四槽全部复用。
 SCORER_GOAL_RELEVANCE_SCENE = (
     "判断以下标签是否适用于当前场景。这些标签用于描述特定场景中发生的"

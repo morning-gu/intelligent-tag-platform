@@ -4,7 +4,7 @@ client 层只管传输不做解析（client.py 的分工承诺），本模块把
 解析为受校验的元素列表：
 - parse_unified_output（scorer 拆分新臂，Phase 1+2，2026-12-15）：平契约
   {"tags": [{tag_id, score, reason}]}，relevance 与各证据腿 scorer 共用
-  （docs/2026-12-14-closed-scorer-refactor-design.md §4；2026-12-15 拍板
+  （2026-12-15 拍板
   §0-1 全量打分）。与历史口径的分野：score 越界钳位而非拒绝；输出
   tag_id 集必须恰等于输入候选清单（缺失/未知/元素级重复均拒）。
   Phase 5（2026-12-16）起是 closed 唯一的解析契约。
@@ -193,7 +193,7 @@ def parse_unified_output(content: str,
                          candidate_ids: list[str]) -> list[dict]:
     """平契约解析：键控顶层 + 元素三键平铺 + 全量打分完整性校验。
 
-    scorer 拆分（docs/2026-12-14-closed-scorer-refactor-design.md §4；
+    scorer 拆分（
     2026-12-15 拍板 §0-1）后 relevance 与各证据腿 scorer 共用的输出
     契约：顶层复用 _parse_keyed_tags（剥围栏 + 拒重复键 + 恰含 "tags"
     键——历史契约同一把尺子），元素 {tag_id, score, reason} 平铺无嵌套。

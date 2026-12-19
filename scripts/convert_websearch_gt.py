@@ -24,7 +24,7 @@ category 的行）。联网评测（v6）改读 `gt/*.csv` 三列
 
 用法：
     python scripts/convert_websearch_gt.py <数据集根> \
-        [--library docs/movietags-online.xlsx] [--output gt/websearch.csv]
+        [--library docs/tags/movietags-online.xlsx] [--output gt/websearch.csv]
 
 按旧真值计算的预期结果：获奖情况/荣誉 141 行、素材来源 120 行，去掉
 影视作品改编 11 条、真实人物传记改编 6 条、舞台剧改编 3 条。
@@ -51,7 +51,7 @@ RENAMES = {"民间传说/神话改编": "民间传说改编"}
 
 # 缺省标签库：仓库内的联网标签库（按脚本位置解析，不依赖运行目录）
 DEFAULT_LIBRARY = (Path(__file__).resolve().parent.parent
-                   / "docs" / "movietags-online.xlsx")
+                   / "docs" / "tags" / "movietags-online.xlsx")
 
 _SCORES_HEADER = ["movieId", "tagId", "relevance"]
 _CATEGORIES_COLUMNS = {"tagId", "tag", "category"}
@@ -161,7 +161,7 @@ def main(argv: list[str] | None = None) -> int:
                                      " 与 gt/tag-categories.csv）")
     parser.add_argument("--library", default=str(DEFAULT_LIBRARY),
                         help="联网标签库 xlsx（默认仓库内"
-                             " docs/movietags-online.xlsx）")
+                             " docs/tags/movietags-online.xlsx）")
     parser.add_argument("--output", default="gt/websearch.csv",
                         help="输出 CSV 路径（相对路径按数据集根解析；"
                              "默认 gt/websearch.csv，覆盖写）")

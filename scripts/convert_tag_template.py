@@ -1,6 +1,6 @@
 """CLI：双表标签模板（标签目录 + 标签定义 sheet）→ 树状导入 XML。
 
-docs/movietags-template.xlsx 是运营填写模板：每行一条目录（标签目录
+docs/tags/movietags-template.xlsx 是运营填写模板：每行一条目录（标签目录
 sheet，目录层级 + 上级目录名称 + 目录名称 建树）或一条标签（标签定义
 sheet，所属目录名称 挂叶子）。本脚本把它转换为治理流水线可直接导入的
 树状 XML（level1/level2/level3 + tag，与 examples/tag-import-validation/
@@ -34,7 +34,7 @@ tags.xml 同构），配合 POST /api/v1/tags/import 使用。
 
 用法：
     python scripts/convert_movietags_template.py \
-        --xlsx docs/movietags-template.xlsx --out docs/movietags-template.xml
+        --xlsx docs/tags/movietags-template.xlsx --out docs/tags/movietags-template.xml
 """
 
 from __future__ import annotations
@@ -307,10 +307,10 @@ def build_tree(dir_rows: list[dict], tag_rows: list[dict]) -> ET.Element:
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="双表标签模板（标签目录 + 标签定义）→ 树状导入 XML")
-    parser.add_argument("--xlsx", default="docs/movietags-template.xlsx",
-                        help="模板文件路径（默认 docs/movietags-template.xlsx）")
-    parser.add_argument("--out", default="docs/movietags-template.xml",
-                        help="输出 XML 路径（默认 docs/movietags-template.xml）")
+    parser.add_argument("--xlsx", default="docs/tags/movietags-template.xlsx",
+                        help="模板文件路径（默认 docs/tags/movietags-template.xlsx）")
+    parser.add_argument("--out", default="docs/tags/movietags-template.xml",
+                        help="输出 XML 路径（默认 docs/tags/movietags-template.xml）")
     args = parser.parse_args()
 
     source = Path(args.xlsx)

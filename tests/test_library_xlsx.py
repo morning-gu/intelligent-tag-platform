@@ -1,8 +1,8 @@
 """双表 xlsx → TagLibrary 桥接测试。
 
 覆盖契约：
-- 真实双表实例（docs/movietags-qr1.xlsx、docs/movietags-template.xlsx、
-  docs/movietags-gyt360-qr1.xlsx）解析目录与标签口径；
+- 真实双表实例（docs/tags/movietags-qr1.xlsx、docs/tags/movietags-template.xlsx、
+  docs/tags/movietags-gyt360-qr1.xlsx）解析目录与标签口径；
 - 坏字节、非双表模板、缺 sheet、行级解析错误均抛 ValueError 带明细；
 - 先解析「标签目录」有效目录树（父目录缺失或成环的子目录不纳入），再只提取
   所属目录在已解析目录集合中的「标签定义」行，不创建「未分类」目录；
@@ -48,14 +48,14 @@ def _build_dual_xlsx(dir_rows: list[list] | None = None,
 
 
 def test_real_movietags_xlsx():
-    lib = library_from_xlsx(Path("docs/movietags-qr1.xlsx").read_bytes())
+    lib = library_from_xlsx(Path("docs/tags/movietags-qr1.xlsx").read_bytes())
     # 2026-12-15 xlsx 收版（65ec88b）后数据行 236→235（双表头不变，行数为准）
     assert len(lib.dirs()) == 16 and len(lib.tags()) == 235
     assert all(t.tag_id for t in lib.tags())
 
 
 def test_gyt360_qr1_skips_orphan_tags_without_uncategorized():
-    lib = library_from_xlsx(Path("docs/movietags-gyt360-qr1.xlsx").read_bytes())
+    lib = library_from_xlsx(Path("docs/tags/movietags-gyt360-qr1.xlsx").read_bytes())
     assert len(lib.dirs()) == 56
     assert len(lib.tags()) == 828
     assert all(d.dir_name != "未分类" for d in lib.dirs())
@@ -105,7 +105,7 @@ def test_row_errors_raise():
 
 
 def test_dual_template_xlsx():
-    lib = library_from_xlsx(Path("docs/movietags-template.xlsx").read_bytes())
+    lib = library_from_xlsx(Path("docs/tags/movietags-template.xlsx").read_bytes())
     assert len(lib.dirs()) == 37
     assert len(lib.tags()) == 514
     assert all(d.dir_id for d in lib.dirs())

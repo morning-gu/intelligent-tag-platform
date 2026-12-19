@@ -113,8 +113,7 @@ strength → score、evidences 数组 → 场景键控 map（sid → 证据文�
 逐行改道；prompt_version "3"→"4"（模板配套属 Task 2）。哈希/mock 分数
 口径不变（仅形状换轨）。
 
-v14 增量（2026-12 closed scorer Phase 1+2，spec
-docs/2026-12-14-closed-scorer-refactor-design.md）：produce 按 cfg.scorer
+v14 增量（2026-12 closed scorer Phase 1+2）：produce 按 cfg.scorer
 双臂分发——v5 臂（`_produce_v5`）走 closed/scorer 多腿平契约路径
 （relevance 全量打分 → Srel=(score−1)/4 门控 → desc/dialogue/visual
 证据腿 → fuse_sevi 归一融合 → Sf = a·Semb+b·Srel+c·Sevi → reason 正则

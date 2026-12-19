@@ -1,6 +1,6 @@
 """closed scorer 拆分（Phase 1+2）测试：平契约解析 + 材料渲染。
 
-覆盖契约（docs/2026-12-14-closed-scorer-refactor-design.md §4，2026-12-15
+覆盖契约（2026-12-15
 拍板 §0-1 全量打分）：
 - 平契约元素三键 {tag_id, score, reason}：tag_id int 自动转 str、score
   1-5（bool/非整数拒绝、越界钳位）、reason 非空；

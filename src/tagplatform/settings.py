@@ -249,7 +249,7 @@ class Settings(BaseSettings):
     tag_value_weights_scene: str = "0.50,0.40,0.10"
     tag_value_weights_character: str = "0.55,0.30,0.15"
     # 平台开放生成按批采集提示词样本；空字符串可关闭。
-    mtg_prompt_sample_dir: str = "docs/open-tag-prompts"
+    mtg_prompt_sample_dir: str = "data/prompt_samples"
 
     @property
     def database_engine_url(self) -> str:

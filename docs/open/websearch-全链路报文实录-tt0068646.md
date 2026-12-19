@@ -34,7 +34,7 @@ WebSearchProducer.produce                 producer.py —— 主流程
  └─ 产出 ProducedTag[]                   confidence=1.0（_CONFIDENCE_WITH_HITS）
 ```
 
-**任务路由规则**（[targets.py](../src/tagplatform/services/generation/websearch/targets.py) `resolve_targets`）：
+**任务路由规则**（[targets.py](../../src/tagplatform/services/generation/websearch/targets.py) `resolve_targets`）：
 
 - 遍历标签库中 `dir_type=dir_online` 的目录；
 - 目录下存在 `val_fixed` 标签 → **classify**：从候选清单（val_fixed 标签）中选 `tag_id`，
@@ -751,9 +751,9 @@ Body:
 
 ### 2.8 响应归一与去重
 
-- [bocha_search.py](../src/tagplatform/capabilities/tools/bocha_search.py) `_normalize_page`：正文优先取 `summary`，为空取 `snippet`；`dateLastCrawled` 去掉 `Z` 后缀换算 `+08:00`；
-- [search.py](../src/tagplatform/capabilities/tools/search.py)：`SearchHit.text` 截断至 600 字（`_MAX_TEXT_CHARS`），按 URL 去重；
-- [producer.py](../src/tagplatform/services/generation/websearch/producer.py) `_collect_hits`：按检索词顺序合并去重，每目录最多 8 条（`_MAX_HITS_PER_DIR`）。
+- [bocha_search.py](../../src/tagplatform/capabilities/tools/bocha_search.py) `_normalize_page`：正文优先取 `summary`，为空取 `snippet`；`dateLastCrawled` 去掉 `Z` 后缀换算 `+08:00`；
+- [search.py](../../src/tagplatform/capabilities/tools/search.py)：`SearchHit.text` 截断至 600 字（`_MAX_TEXT_CHARS`），按 URL 去重；
+- [producer.py](../../src/tagplatform/services/generation/websearch/producer.py) `_collect_hits`：按检索词顺序合并去重，每目录最多 8 条（`_MAX_HITS_PER_DIR`）。
 
 本例去重结果：
 
@@ -762,12 +762,12 @@ Body:
 
 ## 3. 第 2 步：LLM 生成（2 次调用）
 
-请求经 [client.py](../src/tagplatform/capabilities/llm/client.py) `OpenAIClient` 发出（OpenAI SDK，`stream=True` 逐 chunk 累积 content；`response_format={'type':'json_object'}`，
+请求经 [client.py](../../src/tagplatform/capabilities/llm/client.py) `OpenAIClient` 发出（OpenAI SDK，`stream=True` 逐 chunk 累积 content；`response_format={'type':'json_object'}`，
 网关不支持时自动降级重试，本例未触发）。统一参数：`model=Qwen3.8-27B`、`temperature=0.7`、单条 user message、`max_tokens`/`extra_body` 未设置。
 LLM 请求 URL 由 SDK 按配置内部构造（探针在传输层只记录了请求体）；按当前 `.env` 配置，真实端点为 `http://9.15.147.3:1080/v1/chat/completions`，
 鉴权为本地网关占位 key（`Bearer local`）。网关响应中 `usage` 为空对象（未返回 token 统计）。
 
-prompt 结构（[prompts.py](../src/tagplatform/services/generation/websearch/prompts.py)，版本 `websearch-v2`，首行标记 `## 联网搜索标签生成`）：
+prompt 结构（[prompts.py](../../src/tagplatform/services/generation/websearch/prompts.py)，版本 `websearch-v2`，首行标记 `## 联网搜索标签生成`）：
 
 ```
 ## 联网搜索标签生成            ← WEBSEARCH_MARKER
@@ -857,7 +857,7 @@ messages:
 
 ## 4. 第 3 步：响应解析与校验（parse.py）
 
-[parse.py](../src/tagplatform/services/generation/websearch/parse.py) 对每次 LLM 响应执行：
+[parse.py](../../src/tagplatform/services/generation/websearch/parse.py) 对每次 LLM 响应执行：
 
 - 契约：单目录一个 JSON 对象 `{"tags":[...]}`；结构不符抛 `LLMParseError`，由 producer `_ask` 附加重试提示（`WEBSEARCH_RETRY_HINT`）最多重试 2 次——本例 2 次调用均一次解析成功（audit 中 `parse_retried=false`）；
 - classify：`tag_id` 必须命中候选清单，未命中整条丢弃；
@@ -869,7 +869,7 @@ LLM 原始输出全文（`llm_raw`）与解析统计见第 6 节 audit 各目录
 
 ## 5. 第 4 步：最终产出（14 条 ProducedTag）
 
-字段语义（[base.py](../src/tagplatform/services/generation/base.py)）：
+字段语义（[base.py](../../src/tagplatform/services/generation/base.py)）：
 
 - `origin=generated`：联网搜索新生成；
 - `tag_id`：classify 命中时为词表 id；newword 为 `null`（落库后生成新 id）；
@@ -2276,12 +2276,12 @@ LLM 原始输出全文（`llm_raw`）与解析统计见第 6 节 audit 各目录
 
 | 文件 | 职责 |
 | --- | --- |
-| [producer.py](../src/tagplatform/services/generation/websearch/producer.py) | 检索/LLM 主流程（`_queries`、`_collect_hits`、`_ask`、`_process_directory`） |
-| [prompts.py](../src/tagplatform/services/generation/websearch/prompts.py) | prompt 组装（newword/classify 两版，`websearch-v2`） |
-| [targets.py](../src/tagplatform/services/generation/websearch/targets.py) | `resolve_targets` 目录二分（val_fixed → classify / 否则 newword） |
-| [parse.py](../src/tagplatform/services/generation/websearch/parse.py) | `{"tags":[...]}` 契约解析与校验 |
-| [bocha_search.py](../src/tagplatform/capabilities/tools/bocha_search.py) | 博查 API 请求构造与响应归一 |
-| [search.py](../src/tagplatform/capabilities/tools/search.py) | `SearchHit` 归一（600 字截断、URL 去重） |
-| [_http.py](../src/tagplatform/capabilities/tools/_http.py) | 同步 httpx POST 传输 |
-| [client.py](../src/tagplatform/capabilities/llm/client.py) | `OpenAIClient`（stream 累积、json_object 降级） |
-| [base.py](../src/tagplatform/services/generation/base.py) | `GenerationSpec`/`GenerationPolicy`/`ProducedTag`/`Evidence` 定义 |
+| [producer.py](../../src/tagplatform/services/generation/websearch/producer.py) | 检索/LLM 主流程（`_queries`、`_collect_hits`、`_ask`、`_process_directory`） |
+| [prompts.py](../../src/tagplatform/services/generation/websearch/prompts.py) | prompt 组装（newword/classify 两版，`websearch-v2`） |
+| [targets.py](../../src/tagplatform/services/generation/websearch/targets.py) | `resolve_targets` 目录二分（val_fixed → classify / 否则 newword） |
+| [parse.py](../../src/tagplatform/services/generation/websearch/parse.py) | `{"tags":[...]}` 契约解析与校验 |
+| [bocha_search.py](../../src/tagplatform/capabilities/tools/bocha_search.py) | 博查 API 请求构造与响应归一 |
+| [search.py](../../src/tagplatform/capabilities/tools/search.py) | `SearchHit` 归一（600 字截断、URL 去重） |
+| [_http.py](../../src/tagplatform/capabilities/tools/_http.py) | 同步 httpx POST 传输 |
+| [client.py](../../src/tagplatform/capabilities/llm/client.py) | `OpenAIClient`（stream 累积、json_object 降级） |
+| [base.py](../../src/tagplatform/services/generation/base.py) | `GenerationSpec`/`GenerationPolicy`/`ProducedTag`/`Evidence` 定义 |

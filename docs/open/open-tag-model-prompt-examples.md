@@ -2,7 +2,7 @@
 
 本文配合[开放标签生成流程](open-tag-generation.md)阅读，基于提交 `2b5657d` 中的实现。贯穿示例使用虚构影片《报表周五》。场景、台词、参考片、标签、网页回执和模型回复均为演示数据。请求通过仓库拼装逻辑在本地构造，模型回复和搜索结果由本地模拟提供。
 
-系统词来自[生成模板](../src/tagplatform/capabilities/prompts/open_generation.py)和[评分模板](../src/tagplatform/capabilities/prompts/open_review.py)。下文按环节展示消息内容，同一会话内按实际追加顺序排列。代码块外的 system、user、assistant 是消息角色。除特别说明外，生成材料示例使用剧本和台词模态。第 1 至 10 节展示各类模型请求，第 11 节给出关键帧的消息结构，第 12 节列出异常重试实际追加的文本，第 13 节列出向量模型的输入。
+系统词来自[生成模板](../../src/tagplatform/capabilities/prompts/open_generation.py)和[评分模板](../../src/tagplatform/capabilities/prompts/open_review.py)。下文按环节展示消息内容，同一会话内按实际追加顺序排列。代码块外的 system、user、assistant 是消息角色。除特别说明外，生成材料示例使用剧本和台词模态。第 1 至 10 节展示各类模型请求，第 11 节给出关键帧的消息结构，第 12 节列出异常重试实际追加的文本，第 13 节列出向量模型的输入。
 
 生产 Judge 与独立评审共用两步评分协议：先脱离影片做纯文本质量评分，再按目标范围做相关性取证。
 

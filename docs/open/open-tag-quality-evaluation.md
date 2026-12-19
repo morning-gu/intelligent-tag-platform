@@ -1,6 +1,6 @@
 # 开放标签评分协议
 
-生产 Judge、独立评审和重评使用同一份[评分模板](../src/tagplatform/capabilities/prompts/open_review.py)与[解析和判定代码](../src/tagplatform/services/tags/open_scoring/)。取证范围由调用方指定。
+生产 Judge、独立评审和重评使用同一份[评分模板](../../src/tagplatform/capabilities/prompts/open_review.py)与[解析和判定代码](../../src/tagplatform/services/tags/open_scoring/)。取证范围由调用方指定。
 
 | 来源 | 生产评分 | 最终挂载及独立评审 |
 | --- | --- | --- |

@@ -121,8 +121,8 @@
 
 ## 现有产物为新格式提供的字段
 
-- 生产打标从[生成批次](../src/tagplatform/orchestration/generation_runs.py)读取运行状态和逐片结果。用批次目录中的 `results.json` 填写 `generated`，从[开放生成审计](../src/tagplatform/services/generation/open/mtg/pipeline.py)提取候选、去重、评分和阶段耗时。生成结果不含审核状态，只有取得待审或实挂快照时才填写对应的 `pending_review` 或 `mounted`。
-- 闭环、开放、联网搜索评测的报告、原始结果和审计可作为运行和逐片记录的来源。开放评测的生成标签、Judge、独立复评应分别提取为标签和评分记录。 [评测产物读取](../src/tagplatform/orchestration/eval.py) · [开放评测报告](../src/tagplatform/services/eval/open_report.py)
+- 生产打标从[生成批次](../../../src/tagplatform/orchestration/generation_runs.py)读取运行状态和逐片结果。用批次目录中的 `results.json` 填写 `generated`，从[开放生成审计](../../../src/tagplatform/services/generation/open/pipeline.py)提取候选、去重、评分和阶段耗时。生成结果不含审核状态，只有取得待审或实挂快照时才填写对应的 `pending_review` 或 `mounted`。
+- 闭环、开放、联网搜索评测的报告、原始结果和审计可作为运行和逐片记录的来源。开放评测的生成标签、Judge、独立复评应分别提取为标签和评分记录。 [评测产物读取](../../../src/tagplatform/orchestration/eval.py) · [开放评测报告](../../../src/tagplatform/services/eval/open_report.py)
 - 并发试验已有生效批次、影片并发和详细调用审计；历史热梗归档也出现过送审前候选复用。v1 为这些场景保留运行对照和上游输入引用。已有历史记录可日后按需回填，具体旧文件结构留给回填工具处理。
 
 ## 示例与网页交接
