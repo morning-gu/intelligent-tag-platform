@@ -301,7 +301,8 @@ def test_generation_failure_is_not_replayed_as_a_whole_movie(tmp_path, content_f
     rid = service.start(dict(mode="all"), library=library, concurrency=1,
                         dataset_root=str(tmp_path), wait=True)
     assert service.get(rid).failed == 1
-    assert len(calls) == 2 and all(":attempt0:stage1:" in rid for rid in calls)
+    # 夹具双场景 → 2 个场景批;每批 "{}" 解析失败重试一次 → 4 次调用
+    assert len(calls) == 4 and all(":attempt0:stage1:" in rid for rid in calls)
 
 
 def test_open_eval_scene_and_mixed_review_isolation_and_multi_scene_mounts(tmp_path, content_fixture):

@@ -1305,6 +1305,8 @@ def test_generate_leg_tone_extends_vector_queries(session, content_fixture,
                         lambda: _gen_leg_settings(
                             closed_generate_recall_min_cos=2.0,
                             recall_top_k_per_type=2))
+    # 嵌入替身按文本查表,校准锚定单场景文本宇宙——裁掉夹具第二场景
+    content_fixture.content.scenes = [content_fixture.content.scenes[0]]
     spec = _build_spec(session, content_fixture, run_id="r30")
     embedder = _GenLegEmbedder()
 
@@ -1803,9 +1805,8 @@ def test_v5_end_to_end_mock(session, content_fixture):
         assert tag.target_type == "content"
         assert tag.target_id == content_fixture.asset.asset_id
         # 拍板 7：证据从 relevance reason 提取（mock 分≥3 恒引 scene_id）
-        assert tag.evidence and all(
-            e.scene_id == content_fixture.content.scenes[0].scene_id
-            for e in tag.evidence)
+        scene_ids = {s.scene_id for s in content_fixture.content.scenes}
+        assert tag.evidence and all(e.scene_id in scene_ids for e in tag.evidence)
     # 排序 = sf 降序（入库行序既有口径）
     sfs = [t.relevance_score for t in produced]
     assert sfs == sorted(sfs, reverse=True)
@@ -1870,9 +1871,8 @@ def test_v5_non_content_scope_dropped(session, content_fixture):
     scene_rows = [t for t in produced if t.target_type == "scene"]
     assert scene_rows, "scene scope 候选应产出场景级实例（Phase 3）"
     for tag in scene_rows:
-        assert tag.target_id in {"scene_001"
-                                 for scene in
-                                 content_fixture.content.scenes}
+        assert tag.target_id in {s.scene_id
+                                 for s in content_fixture.content.scenes}
         assert tag.dir_id == "dir_scene"
         assert tag.evidence, "场景级空证据应兜底挂载场景（拍板 7）"
         assert set(tag.evidence_scores) <= {"desc", "dialogue", "visual"}

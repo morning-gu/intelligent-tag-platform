@@ -187,6 +187,7 @@ def test_replacement_and_limits(content_fixture):
 @pytest.mark.parametrize("small", [False, True])
 def test_stage2_sees_all_merged_tags_but_judge_never_backfills(tmp_path, content_fixture, small):
     spec = make_spec(content_fixture)
+    n_scenes = len(spec.content.content.scenes)
     cfg = Settings(use_mock_llm=True, open_library_enabled=False, mtg_modalities="script")
     calls = []
 
@@ -216,10 +217,12 @@ def test_stage2_sees_all_merged_tags_but_judge_never_backfills(tmp_path, content
         spec, Model(), MockEmbedder(), settings=cfg, report_dir=tmp_path
     ) == []
     audit = json.loads((tmp_path / "asset.json").read_text(encoding="utf8"))
-    assert audit["clustering"]["input"] == (2 if small else 6)
-    assert len(calls) == len(audit["judge"]["input_ids"]) == (0 if small else 1)
+    # 候选 = 每场景 3 个 mock 名(small 只留情感张力)× 跨场景同名合并
+    assert audit["clustering"]["input"] == ((1 if small else 3) * n_scenes)
+    # 两场景夹具下 small 也产出 1 个合并代表进 judge(旧单场景行为是 0)
+    assert len(calls) == len(audit["judge"]["input_ids"]) == 1
     assert [d["stage"] for d in audit["dropped"]] == (
-        ["clustering"] if small else ["clustering", "clustering", "judge"]
+        ["judge"] if small else ["clustering", "clustering", "judge"]
     )
 
 
@@ -350,6 +353,7 @@ def test_pre_judge_checkpoint_publishes_candidates_and_keeps_usage_idempotent(
     from tagplatform.services.generation.open import pipeline
 
     spec = make_spec(content_fixture)
+    n_scenes = len(spec.content.content.scenes)
     checkpoint_snapshot = {}
 
     class SpyJudge(MockLLMClient):
@@ -376,8 +380,8 @@ def test_pre_judge_checkpoint_publishes_candidates_and_keeps_usage_idempotent(
     assert checkpoint_snapshot["candidates"]
     submitted = checkpoint_snapshot["judge"]["input_ids"]
     assert len(submitted) == 2
-    assert checkpoint_snapshot["clustering"]["input"] == 6
-    assert checkpoint_snapshot["clustering"]["clusters"][0]["size"] == 6
+    assert checkpoint_snapshot["clustering"]["input"] == 3 * n_scenes
+    assert checkpoint_snapshot["clustering"]["clusters"][0]["size"] == 3 * n_scenes
     assert {d["candidate_id"] for d in checkpoint_snapshot["dropped"]} == {
         c["candidate_id"] for c in checkpoint_snapshot["candidates"]
     } - set(submitted)

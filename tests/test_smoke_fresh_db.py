@@ -164,11 +164,11 @@ def test_fresh_db_smoke_full_chain(smoke_client, tmp_path):
     assert first["origin"] in ("catalog", "generated")
     assert 0.5 <= first["confidence"] <= 1.0
     assert 0.0 <= first["relevance_score"] <= 1.0
-    # 场景证据非空且锚定到内容场景（fixture 单场景 scene_001）
+    # 场景证据非空且锚定到内容场景（fixture 双场景 scene_001/002）
     assert first["evidence"]
-    assert first["evidence"][0]["scene_id"] == "scene_001"
-    assert first["evidence"][0]["start_ms"] == 120000
-    assert first["evidence"][0]["end_ms"] == 180000
+    assert first["evidence"][0]["scene_id"] in {"scene_001", "scene_002"}
+    assert first["evidence"][0]["start_ms"] in (120000, 180000)
+    assert first["evidence"][0]["end_ms"] in (180000, 240000)
 
     # 召回中间量钉死（消静默退化：治理导入漏算向量/召回行被拦减少时在此
     # 暴露，而非仅靠 MockLLM 选中概率兜底）——按 runner 同款路径复算
