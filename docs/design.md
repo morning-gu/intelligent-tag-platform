@@ -68,10 +68,9 @@ BAAI/bge-m3；大模型经 OpenAI 兼容端点接入。
 
 - **存储**：表结构以 Alembic 迁移为准，覆盖目录、标签、挂载、审核、评测等
   标签资产；概念模型引擎中立，SQLite 与 GaussVector 双方言。
-- **部署**：venv + systemd + nginx 同源反向代理；GaussVector 换库按专册
-  runbook 执行，含彩排门禁与回退路径。
-- **运行手册**：仓库根 [README](../README.md)（快速启动）、
-  [deploy/deploy.md](../deploy/deploy.md)（生产部署）。
+- **部署**：Python 直启 uvicorn，前端构建产物静态托管；数据库支持 SQLite
+  与 GaussVector（openGauss 向量扩展）。
+- **运行手册**：仓库根 [README](../README.md)（启动 / 部署 / 操作指南）。
 
 ## 5. 文档地图
 
