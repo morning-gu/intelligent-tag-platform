@@ -15,7 +15,7 @@ tt0088944,Commando (1985),独闯龙潭,openapi:Commando,1985年施瓦辛格主�
 tt0097428,Ghostbusters II (1989),捉鬼敢死队2,openapi:Ghostbusters II,美国1989年伊万·雷特曼执导的电影,True,True
 tt0097576,Indiana Jones and the Last Crusade (1989),夺宝奇兵3,openapi:Indiana Jones and the Last Crusade,美国1989年斯蒂文·斯皮尔伯格执导的电影,True,True
 tt0100157,Misery (1990),危情十日,openapi:Misery,1990年罗伯·莱纳执导的美国电影,True,True
-tt0105695,Unforgiven (1992),,blanked:wrong-lemma,美国1992年克林特·伊斯特伍德执导电影,True,True
+tt0105695,Unforgiven (1992),不可饶恕,blanked:wrong-lemma;round2-openapi,美国1992年克林特·伊斯特伍德执导电影,True,True
 tt0102926,The Silence of the Lambs (1991),沉默的羔羊,openapi:The Silence of the Lambs,美国1991年乔纳森·戴米执导的惊悚片,True,True
 tt0109686,Dumb and Dumber (1994),阿呆与阿瓜,openapi:Dumb and Dumber,美国1994年杰夫·丹尼尔斯、金·凯瑞主演的电影,True,True
 tt0110074,The Hudsucker Proxy (1994),金钱帝国,openapi:The Hudsucker Proxy,1994年蒂姆·罗宾斯主演电影,True,True
@@ -39,7 +39,7 @@ tt0780571,Mr. Brooks (2007),布鲁克斯先生,openapi:Mr. Brooks,美国2007年�
 tt0499549,Avatar (2009),阿凡达,openapi:Avatar,美国2009年詹姆斯·卡梅隆执导的动作科幻片,True,True
 tt0822832,Marley & Me (2008),马利和我,openapi:Marley & Me,美国2008年大卫·弗兰科尔执导的电影,True,True
 tt0947798,Black Swan (2010),黑天鹅,openapi:Black Swan,美国2010年达伦·阿伦诺夫斯基执导的剧情片,True,True
-tt0976051,The Reader (2008),,blanked:wrong-lemma,德国、美国2008年史蒂芬·戴德利执导的爱情片,True,True
+tt0976051,The Reader (2008),朗读者,blanked:wrong-lemma;round2-openapi,德国、美国2008年史蒂芬·戴德利执导的爱情片,True,True
 tt1032755,RocknRolla (2008),摇滚帮,openapi:RocknRolla,2008年盖·里奇执导电影,True,True
 tt1084950,Rachel Getting Married (2008),蕾切尔的婚礼,openapi:Rachel Getting Married,美国2008年乔纳森·戴米执导的剧情电影,True,True
 tt1182345,Moon (2009),月球,openapi:Moon,英国2009年邓肯·琼斯执导科幻片,True,True
@@ -94,7 +94,7 @@ tt0244244,Swordfish (2001),剑鱼行动,llm:ok,美国、澳大利亚2001年多�
 tt0286106,Signs (2002),,llm:year?,美国DC漫画旗下超级英雄,False,True
 tt0315327,Bruce Almighty (2003),冒牌天神,disambig,《冒牌天神》是2003年环球影视出品的一部喜剧电影，由汤姆·沙迪亚克执导，金·凯瑞、詹妮弗·安妮斯顿、摩根·弗里曼、菲利浦·贝克·霍尔等联袂出演。影片于美国拍摄，2003年5月23日在美国上映。该电影的续集电影《冒牌天神2》（英文：Evan,True,True
 tt0369339,Collateral (2004),,llm:year?,美国2003年迈克尔·曼执导电影,False,True
-tt0363771,"The Chronicles of Narnia: The Lion, the Witch and the Wardrobe (2005)",,llm:year?,英美2006年蒂尔达·斯文顿主演电影,False,True
+tt0363771,"The Chronicles of Narnia: The Lion, the Witch and the Wardrobe (2005)",纳尼亚传奇,llm:year?;round2-openapi,英美2006年蒂尔达·斯文顿主演电影,False,True
 tt0371724,The Hitchhiker's Guide to the Galaxy (2005),银河系漫游指南,llm:ok,英美2005年加斯·詹宁斯执导的科幻电影,True,True
 tt0454876,Life of Pi (2012),,llm:year?,让-克里斯托弗·卡斯泰利著图书,False,True
 tt0780504,Drive (2011),亡命驾驶,llm:ok,2011年美国电影,True,True
