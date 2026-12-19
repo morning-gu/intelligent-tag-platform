@@ -737,8 +737,8 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
   // ---------- 三粒度分块（Phase 3 增补） ----------
 
   /** 三粒度混合夹具：content 一行（带证据）、scene 两行（同标签两实例——
-   * 复合键各自成行）、character 一行；evidence 含 url 外链形态与
-   * 场景形态各一，核对 EvidenceCard 展示。 */
+   * 复合键各自成行）、character 一行；证据字段保留（v17 删证据列后
+   * 仅作不渲染的反证材料）。 */
   const DETAIL_THREE_SCOPES: MovieDetail = {
     ...DETAIL,
     produced: [
@@ -797,32 +797,23 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     expect(within(contentBlock).queryByText('角色 id')).not.toBeInTheDocument()
   })
 
-  it('证据列仿开放测评 EvidenceCard：场景证据（场景号 + 时间段 + 描述）与外链证据（a 链接）', async () => {
+  it('证据列已删（v17 拍板）：三块表头均无「证据」列，证据内容不渲染', async () => {
     mockedGetRunMovieDetail.mockResolvedValue(DETAIL_THREE_SCOPES)
     render(<ClosedEvalMovieTable runId={RUN_ID} />)
     await screen.findByText('tt0000001')
     openDrawerFor('tt0000001')
 
-    const sceneBlock = await screen.findByTestId('detail-produced-scene')
-
-    // 场景证据行：场景号 Tag + mm:ss 时间段 + 描述（EvidenceCard 密表形态）
-    // ——同一行内证据 Tag 与 id 列同现 scene_001，走行内多元素定位
-    const sceneIdRow = within(sceneBlock).getAllByText('scene_001')[0].closest('tr')!
-    expect(within(sceneIdRow).getByText('02:00 - 03:00')).toBeInTheDocument()
-    expect(within(sceneIdRow).getByText('夜色中的追击段落')).toBeInTheDocument()
-
-    // url 外链证据行：渲染为锚链接（新窗口），描述即链接文本
-    const urlRow = within(sceneBlock).getAllByText('scene_002')[0].closest('tr')!
-    const link = within(urlRow).getByRole('link', { name: '仓库对峙' })
-    expect(link).toHaveAttribute('href', 'https://example.com/evidence')
-    expect(link).toHaveAttribute('target', '_blank')
-
-    // 内容级行带一条证据照常渲染；无证据行「暂无证据」
-    const contentBlock = screen.getByTestId('detail-produced-content')
-    const contentRow = within(contentBlock).getByText('动作').closest('tr')!
-    expect(within(contentRow).getByText('高速追车戏')).toBeInTheDocument()
-    const noEvidenceRow = within(contentBlock).getByText('爱情').closest('tr')!
-    expect(within(noEvidenceRow).getByText('暂无证据')).toBeInTheDocument()
+    const contentBlock = await screen.findByTestId('detail-produced-content')
+    const sceneBlock = screen.getByTestId('detail-produced-scene')
+    const characterBlock = screen.getByTestId('detail-produced-character')
+    // 三块表头均无「证据」列
+    for (const block of [contentBlock, sceneBlock, characterBlock]) {
+      expect(within(block).queryByText('证据')).not.toBeInTheDocument()
+    }
+    // 证据内容不渲染（夹具行带证据也只出标签行，无证据文字）
+    expect(screen.queryByText('高速追车戏')).not.toBeInTheDocument()
+    expect(screen.queryByText('夜色中的追击段落')).not.toBeInTheDocument()
+    expect(screen.queryByText('暂无证据')).not.toBeInTheDocument()
   })
 
   it('行键复合键：同标签多实例行可分别定位（rowKey=tag_id:target_type:target_id）', async () => {

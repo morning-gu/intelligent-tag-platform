@@ -217,6 +217,7 @@ export interface GenerationRunResult {
   target_name?: string | null
   alias_name: string | null
   generation_reason: string | null
+  applicability_reason?: string | null
   evidence_scores: Record<string, number> | null
   candidate_sources: CandidateSource[]
   candidate_id?: string | null
@@ -237,7 +238,7 @@ export const TAG_TARGET_SCOPE_OPTIONS: { label: string; value: TagTargetScope }[
 
 /** 创建请求的生成策略：未填字段交由后端默认值（max_tags=10 /
  * min_confidence=0.7）；search_provider 仅评测载荷使用（打标任务由后端
- * 默认 bocha，前端不再提交）。 */
+ * 默认 bocha，前端不再提交）；levels 为闭环粒度开关（缺省后端回落全三开）。 */
 export interface GenerationPolicyPayload {
   max_tags?: number
   min_confidence?: number
@@ -247,6 +248,7 @@ export interface GenerationPolicyPayload {
   catalog_hits_consume_quota?: boolean
   max_tags_per_dir?: number
   search_provider?: string
+  levels?: string[]
 }
 
 /** 创建 run 请求体：dataset_root 可省略（默认复用内容管理数据集配置）；

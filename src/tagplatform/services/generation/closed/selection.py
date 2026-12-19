@@ -1,6 +1,11 @@
-"""全局选择（closed 两臂共用）：per-dir 保底 + 补足 + 终序（Phase 1+2 Task 8）。
+"""closed 选择（两臂共用）：content 全局选择 + 场景/角色锚点 Top。
 
-producer 现行 5.5（v10 有效目录保底语义）逐字节搬出 + 形状中性化：选择
+v17 前仅 `global_select`（三粒度共用）；v17 起选择分轨——content 池
+保留全局选择（per-dir 保底 + 补足 + 终序），scene/character 池改
+`anchor_top_select`（每锚点纯排分取前 2 条，无保底无 Z 资格线，
+用户拍板）。
+
+`global_select`（producer 5.5 逐字节搬出 + 形状中性化）：选择
 输入从挂载元组 `(sf, it, evidence, mount)` 改为 `SelectionRow` 行对象
 （dir_id/applicability 预解析入行，选择阶段的键与打分/挂载阶段的值一一
 对应，语义零变化）。closed-scorer Phase 1+2 的提取目标：legacy 臂与
@@ -119,20 +124,55 @@ def global_select(rows: list[SelectionRow], *, max_tags: int,
     # 降序的既有口径，v5 起如此）
     selected = sorted(tops + rest[: max(max_tags - len(tops), 0)],
                       key=lambda row: -row.sf)
-    if trace is not None:
-        # 采集点 7：全局选择落定——selected 全员 kept；入池减 selected
-        # 的差集（可挂载但被 M 截下）记 m_cap。两组实例键不相交，与
-        # resolve 末次为准的覆盖语义互不干扰
-        selected_keys = {_key(row) for row in selected}
-        for row in selected:
-            trace.resolve(row.tag_id, "kept",
+    _trace_final(trace, rows, selected)
+    return selected
+
+
+def anchor_top_select(rows: list[SelectionRow], *, per_anchor: int,
+                       trace: ProduceTrace | None
+                       ) -> list[SelectionRow]:
+    """锚点 Top 选择（v17 场景/角色级）：每锚点纯排分取前 per_anchor 条。
+
+    与 `global_select` 的语义差异（用户拍板）：场景/角色级不再走
+    per-dir 保底/补足——锚点内候选按 Sf 降序取前 per_anchor 条
+    （默认 2，常量钉死无配置入口）；不足 per_anchor 条按实际数出
+    （幸存多少出多少）。输出整体按 Sf 降序重排（与 global_select 的
+    终序口径一致）。门控（gate_threshold）照旧在打分阶段前置淘汰，
+    本函数不再设任何分数门槛。
+
+    trace 终局口径与 global_select 一致：selected 全员 kept；入池减
+    selected 的差集记 m_cap。
+    """
+    by_anchor: dict[str, list[SelectionRow]] = {}
+    for row in rows:
+        by_anchor.setdefault(row.target_id, []).append(row)
+    selected: list[SelectionRow] = []
+    for anchor_rows in by_anchor.values():
+        selected.extend(sorted(anchor_rows,
+                               key=lambda row: -row.sf)[:per_anchor])
+    selected.sort(key=lambda row: -row.sf)
+    _trace_final(trace, rows, selected)
+    return selected
+
+
+def _trace_final(trace: ProduceTrace | None, rows: list[SelectionRow],
+                 selected: list[SelectionRow]) -> None:
+    """终局回填共用体：selected kept / 差集 m_cap（实例键口径）。"""
+    if trace is None:
+        return
+
+    def _key(row: SelectionRow) -> tuple[str, str, str]:
+        return (row.tag_id, row.target_type, row.target_id)
+
+    selected_keys = {_key(row) for row in selected}
+    for row in selected:
+        trace.resolve(row.tag_id, "kept",
+                     applicability=row.applicability, sf=row.sf,
+                     target_type=row.target_type,
+                     target_id=row.target_id)
+    for row in rows:
+        if _key(row) not in selected_keys:
+            trace.resolve(row.tag_id, "m_cap",
                           applicability=row.applicability, sf=row.sf,
                           target_type=row.target_type,
                           target_id=row.target_id)
-        for row in rows:
-            if _key(row) not in selected_keys:
-                trace.resolve(row.tag_id, "m_cap",
-                              applicability=row.applicability, sf=row.sf,
-                              target_type=row.target_type,
-                              target_id=row.target_id)
-    return selected
