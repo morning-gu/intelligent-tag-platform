@@ -1,4 +1,4 @@
-"""双表模板（docs/tags/movietags-template.xlsx）Excel 解析测试。
+"""双表 Excel 解析测试。
 
 覆盖契约（与 convert 脚本、治理流水线的口径对齐）：
 - 探测：任一数据 sheet（「标签目录」/「标签定义」）存在即走双表分支，

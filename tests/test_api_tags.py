@@ -152,7 +152,7 @@ def test_import_xml_detected_by_content(client):
 
 
 def test_import_dual_sheet_template_via_api(client):
-    """双表模板（docs/tags/movietags-template.xlsx 格式）：说明页首位 + 两数据
+    """双表模板：说明页首位 + 两数据
     sheet，按 sheet 名探测解析（此前按 active sheet 判格式会误报
     「表头缺少必需列：tag_name、tag_type、description」）。
     """
@@ -180,7 +180,7 @@ def test_import_dual_sheet_template_via_api(client):
 
     resp = client.post(
         "/api/v1/tags/import",
-        files={"file": ("movietags-template.xlsx", buffer.getvalue())},
+        files={"file": ("movietags-dual.xlsx", buffer.getvalue())},
     )
     assert resp.status_code == 200, resp.text
     body = resp.json()

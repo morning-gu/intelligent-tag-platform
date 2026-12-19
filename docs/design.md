@@ -1,156 +1,84 @@
-# 影视智能标签平台整体设计
+# 影视智能标签平台
 
-> 本文是平台的整体设计导览：讲清系统现在是什么、怎么运转，细节链到各专题文档。
-> 文档随代码演进，口径以链接文档与代码为真身；开发设计稿放 `superpowers/specs/`
-> （只保留现行真身，历史设计看 git 历史），执行态 plan 不入库。
+## 1. 平台定位
 
-## 1. 平台定位与建设目标
-
-面向影视内容的**离线智能标签生产平台**：标签库导入治理 + LLM 标签生成
-（开放生成 / 闭环打标 / 联网搜索三模式）+ 结果入库与人工审核支撑，统一存储于
-SQLite / GaussVector，经 FastAPI 对外提供 API，前端为 React + AntD SPA。
-
-建设目标（承初版方案，更新至现状）：
-
-- **统一数据标准**：标准化影视内容 JSON（`content.json`：场景、剧情、台词、帧）
-  作为生成与评测的统一输入。
-- **智能标签生产**：闭环打标（库内标签检索 + LLM 判定）、开放生成（产出库外新标签）、
-  联网搜索（网页证据支撑的标签生产）。
-- **标签体系治理**：Excel/XML 标签库导入、自动检测、语义归一、去重和入库。
-- **质量审核管理**：统一后台实现任务管理、标签审核、评测报告、置信度与证据查看。
-- **统一数据存储**：关系库 + 向量扩展统一管理标签资产。
+面向影视内容的**离线智能标签生产平台**：以标签库为资产底座，围绕影片内容提供
+开放生成、闭环打标、联网搜索三种标签生产模式，配套标签治理、质量评测与人工
+审核，统一存储、统一服务，支撑标签资产从生产到入库的完整闭环。
 
 ## 2. 总体架构
 
-后端按 **四层架构** 组织（2026-11-21 重构定稿，分层红线全库有效：
-路由层不做 SQL、评测指标模块纯标准库）。详见
-[four-layer 重构设计](superpowers/specs/2026-11-21-four-layer-refactor-design.md)。
+平台采用四层架构，职责单一、依赖单向：
 
-| 层 | 目录 | 职责 |
-|---|---|---|
-| 接入层 | `src/tagplatform/api` | FastAPI 路由、协议转换、会话鉴权（HttpOnly cookie，401 统一跳登录） |
-| 编排层 | `src/tagplatform/orchestration` | 请求编排、任务生命周期、跨服务调用 |
-| 服务层 | `src/tagplatform/services` | 生成（open / closed / websearch）、评测（eval）、标签治理、库管理 |
-| 能力层 | `src/tagplatform/capabilities` | LLM client、嵌入器、prompt 模板、存储引擎 |
+| 层 | 职责 |
+|---|---|
+| 接入层 | API 网关与会话鉴权，统一协议转换 |
+| 编排层 | 任务生命周期管理与跨服务编排 |
+| 服务层 | 标签生成（开放 / 闭环 / 联网）、评测、标签治理等业务服务 |
+| 能力层 | 大模型调用、向量嵌入、提示词模板、存储引擎等基础能力 |
 
-- **后端**：Python ≥ 3.11，FastAPI + SQLAlchemy + Alembic。
-- **存储**：SQLite 起步，生产主库 GaussVector（openGauss 向量扩展）；
-  `TAGPLT_DATABASE_URL` 支持 `postgresql+psycopg`。
-- **嵌入**：本地 `BAAI/bge-m3`（1024 维）或 OpenAI 兼容 remote 后端。
-- **LLM**：OpenAI 兼容端点（`.env`），模型按 run 配置。
-- **前端**：React + AntD SPA（`frontend/`，Vite 双进程开发流，按业务模块归位目录）。
-- **配置**：环境变量前缀 `TAGPLT_`，真身 [src/tagplatform/settings.py](../src/tagplatform/settings.py)。
-- **运行与部署**：仓库根 [README](../README.md)（快速启动）；
-  生产部署 [deploy/deploy.md](../deploy/deploy.md)；GaussVector 换库
-  [deploy/gauss-switch-runbook.md](../deploy/gauss-switch-runbook.md)。
+技术栈：后端 Python（FastAPI + SQLAlchemy + Alembic）；前端 React + AntD 单页
+应用；数据库 SQLite 起步、生产环境 GaussVector（openGauss 向量扩展）；嵌入模型
+BAAI/bge-m3；大模型经 OpenAI 兼容端点接入。
 
-## 3. 标签库与治理
+## 3. 核心能力
 
-- **数据模型**：`tag_catalog`（目录，树状，`dir_type` 区分来源与适用范围）
-  + `tag_define`（标签）两表为唯一真身；早期 JSON 模拟库已退役（见 git 历史）。
-  表结构历史设计与决策记录见 [table_design](superpowers/specs/table_design.md)。
-- **导入与治理**：标签管理页 Excel 导入（`POST /api/v1/tags/import`），工作簿
-  「标签目录 + 标签定义」双表；治理流水线
-  `src/tagplatform/services/tags/governance/`（行分类 → 目录/标签双表落位 →
-  归一/去重 → 入库）。
-- **挂载粒度**：`target_type` 与目录 `applicable_scope` 严格取
-  `content` / `scene` / `character` 之一（数据库 CHECK 收紧）。
-- **工作簿**：[docs/tags/](tags/) 下 `movietags-*.xlsx/xml`——
-  `movietags-template.xlsx` 为格式基准（`scripts/convert_tag_template.py`），
-  `movietags-qr1.xlsx` 为闭环评测库，`movietags-online.xlsx` 为联网 v6 现行库，
-  其余为历史/实验库。
+### 3.1 标签库与治理
 
-## 4. 开放生成管线
+- 目录 / 标签两层模型：树状目录组织标签体系，标签按内容、场景、角色三种
+  粒度挂载到影片资产。
+- Excel 双表工作簿导入：自动行分类、目录树解析、语义归一与去重、全量校验
+  拦截，审核通过后写回标签资产。
+- 标签库工作簿随版本演进迭代（题材、情感、微语义等各代标签体系）。
 
-生产任务与开放评测共用同一条生成管线
-（`src/tagplatform/services/generation/open/pipeline.py`）。
-全流程详解见 [开放标签生成流程](open/open-tag-generation.md)。
+### 3.2 开放生成
 
-```
-准备影片材料与目标目录（全片级 / 场景级 / 角色级动态叶子目录）
-  ├─ 一阶段逐场生成（场景批次 × 目录批次并发）
-  ├─ 角色级独立生成（合格角色批次 × 角色目录批次）
-  ├─ 相似影片检索（仅全片级目录，可选）→ [参考片评估](open/open-film-reference-evaluation.md)
-  └─ 两路网络热梗搜索（通用热梗多轮串行 + 影片衍生梗，可选）
-→ 跨场景同名合并、聚类 → 二阶段生成 → 评分 / 判重
-（语义判重、疑似同义库词复核）→ 按目录适用范围挂载 → 配额筛选
-```
+面向「产出库外新标签」：从影片剧本、台词、关键帧出发，支持全片级、场景级、
+角色级三类目录并行生成；一阶段逐场生成产生候选，经聚类、二阶段生成、语义
+判重与评分筛选后挂载。可选开启相似影片参考与网络热梗搜索（通用热梗 + 影片
+衍生梗）；由独立评审模型按三维量表对产出盲评质量。
 
-- **评分协议**：生产 Judge 与独立评审共用两步评分（先脱离影片的纯文本质量评分，
-  再按目标范围做相关性取证），1–5 五档三维（内容相关性 / 语义准确性 / 标签价值）。
-  见 [标签质量评估](open/open-tag-quality-evaluation.md)。
-- **提示词**：模板真身在 `src/tagplatform/capabilities/prompts/`；全链路请求/回复
-  实例见 [prompt 实例](open/open-tag-model-prompt-examples.md)。
-- **联网搜索**：独立 websearch 模式（检索服务商博查，产出落 `dir_online` 目录，
-  关键字检索 + 引用取证），现行设计见
-  [websearch v6 设计](superpowers/specs/2026-12-17-websearch-v6-design.md)。
-- **prompt 采样**：运行时按批采集提示词样本到 `data/prompt_samples`
-  （`mtg_prompt_sample_dir`，空字符串可关闭）。
+### 3.3 闭环打标
 
-## 5. 闭环打标管线
+面向「从库内标签中为影片挑选标签」：向量召回候选标签，大模型按内容相关性与
+多路证据逐批打分，经适用性门控与全局配额选择后产出；全程只引用库内已有标签，
+并保留从召回、提及、门控到最终产出的逐环节漏斗审计。
 
-closed 模式从标签库中为影片挑选标签：**召回 → 生成打分 → 门控 → 选择**，
-全程库内标签、不造新词。
+### 3.4 联网搜索
 
-1. **召回**：向量检索（Semb）分目录预算分配（`per_dir` 默认：每目录
-   `C_i=min(G·B_i, T_D, N_i)`，治大目录垄断/小目录饥饿；`global` 臂保留作 A/B
-   对照）。见 [分目录召回设计](superpowers/specs/2026-12-10-closed-per-dir-recall-design.md)。
-2. **生成打分（v5 多腿平契约，prompt_version 7）**：relevance 全量打分
-   （must-score-all，缺 tag_id 确定性重试）→ `Srel=(score−1)/4` 门控 →
-   desc/dialogue/visual 三证据腿独立打分（`evi_weights` 默认 (0.5, 0.5, 0.0)，
-   `w_visual=0` 整腿跳过）→ `fuse_sevi` 归一融合 →
-   `Sf = a·Semb + b·Srel + c·Sevi`（默认 0.2/0.5/0.3）；证据从 reason 正则提取
-   scene_id。设计与九条拍板见
-   [closed scorer 重构设计](superpowers/specs/2026-12-14-closed-scorer-refactor-design.md)。
-3. **门控**：适用性 `Sapp=(A−1)/4` 低于 `gate_threshold`（默认 0.75）整条丢弃。
-4. **选择**：per-dir 保底 + `selection_threshold`（0.5）+ `max_tags` 全局截断。
-5. **运行配置**：请求级 `ClosedRunConfig` 起跑定格（召回参数、批大小、三模态
-   evi 权重、门控/选择阈值），settings 回落。见
-   [run 级配置设计](superpowers/specs/2026-12-12-closed-run-config-design.md)。
-6. **帧预算**：`closed_frame_budget` 默认 10——有帧场景按时长降序取前 N、每场景
-   1 张中帧，防端点退化。见
-   [帧预算与输出契约设计](superpowers/specs/2026-12-12-closed-empty-retry-frame-budget-design.md)。
+面向「需要网页证据的标签生产」：按目录发起关键字检索，对网页回执做引用取证
+与归纳，产出带证据链的标签；现行流程支持关键字规划、多轮检索与标签类型标注。
 
-输出契约沿革（v3 键控 → v4 拍平 → v5 平契约）见 git 历史与 scorer 重构设计稿。
+### 3.5 评测体系
 
-## 6. 评测体系
+两侧评测共享同一套纪律：缺失值不算零、换口径不横比、消融只改一个变量。
 
-评测口径不单独成文，以代码为真身（原 eval 口径分册按「过时即删」口径移除）：
+- **开放评测**：零漂移干跑整条生成管线，独立评审按内容相关性 / 语义准确性 /
+  标签价值三维五档盲评，支持失败重试与快照重评。
+- **闭环评测**：以基准数据集真值做排序评测，报告 P@K / R@K / nDCG 及置信
+  区间，附随机与先验基线、覆盖率与漏斗归因。
+- **评测产物**：按 run 目录留存，支持逐片明细、运行中实时进度与原始报文回查。
 
-- **开放侧**：指标模块 `services/eval/consistency.py` / `ablation.py` /
-  `ranking.py`（纯标准库红线）+ 评测服务 `open_service.py` / `open_report.py` /
-  `open_review.py` + 报表脚本 `scripts/eval_*.py`；独立评审三维（内容相关性 /
-  语义准确性 / 标签价值）见 `services/eval/tag_quality.py` 与
-  [标签质量评估](open/open-tag-quality-evaluation.md)。
-- **闭环侧**：指标装配 `services/eval/closed_ranking.py`
-  （`DEFAULT_THETAS=(0.2, 0.5, 0.8)` 与 K/N 网格常量）+ 服务三分
-  `dataset.py` / `service.py` / `report.py`（report.json schema v2 为前端契约真身）。
-- **评测产物**：`TAGPLT_OUTPUT_ROOT/eval/{open,closed}/<run_id>/`
-  （meta / progress / live / raw_results / report.json+md / metrics.csv）。
-- **三条通用纪律**：`None` ≠ 0；换口径必须换组；消融只改一个字段。
+### 3.6 人工审核
 
-## 7. 存储
+统一后台覆盖任务管理、标签审核、视频查看、置信度与证据查看、审核入库；
+审核结论直接作用于标签资产生命周期。
 
-- **现行真身**：alembic 迁移（[alembic/versions](../alembic/versions/)）。
-  启动前必须 `upgrade head`——应用启动即查询业务表，空库直接崩溃（README 红线）。
-- **表结构**：10 张现行表 + 1 张历史兼容表；概念模型与语义规则引擎中立
-  （SQLite 先落地、PostgreSQL/GaussVector 迁移目标）。历史 v2 设计与决策记录见
-  [table_design](superpowers/specs/table_design.md)。
-- **生产主库 GaussVector**：切换不走 SQLite 默认流程，按
-  [gauss-switch-runbook](../deploy/gauss-switch-runbook.md) 专册执行
-  （彩排门禁 → 删库重建 → Excel 重导 → 冒烟，含回退路径）；
-  后端设计见 [GaussVector 后端设计](superpowers/specs/2026-12-08-gaussvector-backend-design.md)。
+## 4. 数据与部署
 
-## 8. 文档地图
+- **存储**：表结构以 Alembic 迁移为准，覆盖目录、标签、挂载、审核、评测等
+  标签资产；概念模型引擎中立，SQLite 与 GaussVector 双方言。
+- **部署**：venv + systemd + nginx 同源反向代理；GaussVector 换库按专册
+  runbook 执行，含彩排门禁与回退路径。
+- **运行手册**：仓库根 [README](../README.md)（快速启动）、
+  [deploy/deploy.md](../deploy/deploy.md)（生产部署）。
+
+## 5. 文档地图
 
 ```
 docs/
-├── design.md              本文（整体导览）
-├── superpowers/specs/     开发设计稿（现行架构 / 契约 / 规范；历史设计看 git 历史）
-├── open/                  开放生成：管线、参考片、评分协议、prompt 实例
-└── tags/                  标签库工作簿（template 格式基准 + 各代标签库）
+├── design.md              本文（平台总览）
+├── superpowers/specs/     开发设计稿（现行架构与契约）
+├── open/                  开放生成文档
+└── tags/                  标签库工作簿（各代标签体系）
 ```
-
-- 开发设计稿只保留现行真身与被代码引用的契约/规范；执行态 plan 不入库，
-  需要时看 git 历史。
-- 快速启动与部署：仓库根 [README](../README.md)、[deploy/deploy.md](../deploy/deploy.md)。
