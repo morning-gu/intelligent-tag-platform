@@ -256,9 +256,10 @@ def _movie_directories(produced: list[ProducedTag], audit: dict,
     审计里没有条目的目录（测试替身、旧形态——Review Focus）按标签自带
     `dir_id` 补一个只含 `tags` 的条目，否则指标会凭空少算。
 
-    审计条目的 v6 专属键（keyword_source/keywords/elapsed_ms）只在条目
-    真的带了该键时透传——v5 审计条目没有它们，结果行因此也没有（报告
-    按 keyword_source 键判漏斗口径）。`note` 取审计条目的
+    审计条目的 v6 专属键（keyword_source/keywords/elapsed_ms）与双发
+    审计键（ai_queries/search_error/second_hop）只在条目真的带了该
+    键时透传——v5 审计条目没有它们，结果行因此也没有（报告按
+    keyword_source 键判漏斗口径）。`note` 取审计条目的
     skipped_reason / dir_error（运行器没有 note 直传渠道）。
     `dir_names`（dir_id → 目录名）来自起跑库快照：审计条目缺 dir_name
     或补条目时回填，无映射 → 空串。
@@ -292,7 +293,11 @@ def _movie_directories(produced: list[ProducedTag], audit: dict,
             "tags": grouped.pop(dir_id, []),
             "dropped": entry.get("dropped") or [],
         }
-        for key in ("keyword_source", "keywords", "elapsed_ms"):
+        # 双发审计的 AI 腿与二跳留痕：只在条目带了该键时透传（v5 单发
+        # /旧 run 审计没有，结果行不强加；报告层原样拷贝本行进
+        # report.json/live.json，无需另改）。
+        for key in ("ai_queries", "search_error", "second_hop",
+                    "keyword_source", "keywords", "elapsed_ms"):
             if key in entry:
                 item[key] = entry[key]
         entries.append(item)
@@ -311,7 +316,8 @@ def _empty_directories(job: "_WebSearchJob", note: str) -> list[dict]:
     列表——报告按（影片 × 目录）比对时该片真值不进分母，目录召回虚高，
     设计口径「真值非空而产出为空 → 精确率记空、召回率 0」落不了地。合成
     条目与正常条目同形（tags/dropped 空、queries/hit_count 无检索为 None、
-    note 取资产级 skipped_reason，缺省空串）；v6 run 补 null/空 的 v6 专属
+    note 取资产级 skipped_reason，缺省空串；双发审计键同为 None/缺省，
+    与 v5 正常条目一致）；v6 run 补 null/空 的 v6 专属
     键，v5 run 不带（漏斗按 keyword_source 键判口径，不得被合成条目误开）。
     目录清单取 run 真值快照的 directories（dir_id 经起跑库快照回查，无
     同名目录 → 空串）。

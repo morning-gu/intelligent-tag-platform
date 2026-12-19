@@ -1,4 +1,4 @@
-"""联网搜索 v6（关键字检索 + 引用取证）的 prompt 组装、解析校验与
+﻿"""联网搜索 v6（关键字检索 + 引用取证）的 prompt 组装、解析校验与
 v6 主流程（mock 分支 + producer 分流）测试。
 
 v6 契约（design 2026-12-17-websearch-v6 §3）：
@@ -64,9 +64,13 @@ from tagplatform.services.generation.websearch.producer import (
 )
 from tagplatform.services.tags.library import TagDef, try_load_library
 from tagplatform.settings import Settings
-from tests.test_generation_websearch import _bocha_transport, _page, _seed_library
-
-_AWARD_DESC = "记录影片获得的奖项与荣誉全称（含颁奖机构、届次/年份）"
+from tests.test_generation_websearch import (
+    _AWARD_DESC,
+    _SOURCE_DESC,
+    _bocha_transport,
+    _page,
+    _seed_library,
+)
 
 
 def _v6_tags() -> tuple[TagDef, ...]:
@@ -246,7 +250,7 @@ def _produce_v6(content, transport, llm, policy=None, *, audit=None):
     v5 测试的 `_producing`）。"""
     producer = WebSearchProducer(
         search_transport=transport,
-        settings=Settings(bocha_search_api_key="bocha-key", _env_file=None))
+        settings=Settings(bocha_search_api_key="bocha-key", bocha_search_mode="web", _env_file=None))
     return producer.produce(_spec(content, policy=policy), llm,
                             MOCK_EMBEDDER, audit_out=audit)
 
@@ -536,6 +540,36 @@ def test_v6_generated_uses_llm_keywords_one_search_each(content_fixture):
     # 聚合检索工具每次检索会同时向博查和维基百科发请求，这里只数博查的
     bocha_calls = [c for c in transport.calls if "bocha" in c["url"]]
     assert len(bocha_calls) == 4  # 两个目录各两条检索词
+
+
+def test_v6_both_mode_ai_search_runs_before_web(content_fixture):
+    """v6 双发：AI 腿在 web 腿之前发起，提示词带目录名+描述，ai_queries 留痕。"""
+    _seed_library_v6()
+    ai_pages = [{"name": "AI 命中", "url": "https://example.test/ai",
+                 "summary": "《示例电影》获奖资料（AI 归纳）"}]
+    transport = _bocha_transport(
+        [_page("示例电影", "《示例电影》获奖记录。")], ai_pages=ai_pages)
+    audit, llm = {}, _RecordingLLM()
+    producer = WebSearchProducer(
+        search_transport=transport,
+        settings=Settings(bocha_search_api_key="bocha-key",
+                          bocha_search_mode="both", _env_file=None))
+    producer.produce(_spec(content_fixture), llm, MOCK_EMBEDDER, audit_out=audit)
+
+    award = audit["directories"][0]
+    assert award["ai_queries"] == [
+        f"《示例电影》获奖情况/荣誉 {_AWARD_DESC}"]
+    source = audit["directories"][1]
+    assert source["ai_queries"] == [
+        f"《示例电影》素材来源 {_SOURCE_DESC}"]
+    # AI 请求先于 web 请求发出（首目录调用序列：ai → web 首跳）
+    award_calls = [c for c in transport.calls if c.get("ai")]
+    assert len(award_calls) == 2  # 每目录一条 AI 查询
+    assert transport.calls[0]["ai"] is True
+    # AI 命中在合并结果最前（归纳 prompt 的资料行第一条 = AI 命中）
+    award_prompt = next(p for p in llm.prompts if "获奖情况/荣誉" in p
+                        and "## 联网搜索关键字生成" not in p)
+    assert "https://example.test/ai" in award_prompt
 
 
 def test_v6_each_tag_evidence_is_only_its_cited_hits(content_fixture):

@@ -8,7 +8,9 @@
 // 产出标签按归一化键匹配（NFKC + 去空白 + 去尾缀「奖」，与后端
 // websearch_report._normalize_name 对齐）；多检理由中的「资料[N]」编号
 // 渲染为该标签证据的链接（无对应证据保持纯文本），命中理由保持纯文本。
-import { Alert, Drawer, Space, Typography } from 'antd'
+// 双发（bocha both）条目再展示 AI 检索词（ai_queries Tags 行）、检索
+// 异常（search_error warning Alert）与二跳补查摘要（second_hop 一行）。
+import { Alert, Drawer, Space, Tag, Typography } from 'antd'
 import { useMemo } from 'react'
 import type { JSX, ReactNode } from 'react'
 import {
@@ -93,6 +95,26 @@ function DirectoryGroup({ entry }: { entry: WebSearchMovieDirectoryRow }): JSX.E
       {entry.note !== '' && (
         <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
           {`备注：${entry.note}`}
+        </Typography.Text>
+      )}
+      {entry.search_error != null && entry.search_error !== '' && (
+        <Alert type="warning" showIcon title={`检索异常：${entry.search_error}`} />
+      )}
+      {entry.ai_queries != null && entry.ai_queries.length > 0 && (
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'flex-start' }}>
+          <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
+            AI 检索词：
+          </Typography.Text>
+          {entry.ai_queries.map((q, idx) => (
+            <Tag key={`aiq-${idx}`} className="ui-mono">
+              {q}
+            </Tag>
+          ))}
+        </div>
+      )}
+      {entry.second_hop != null && (
+        <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
+          {`二跳补查：${entry.second_hop.query_count} 条词命中 ${entry.second_hop.hit_count} 条${entry.second_hop.refined ? '，已合并追问' : ''}${entry.second_hop.search_error != null && entry.second_hop.search_error !== '' ? `；补查异常：${entry.second_hop.search_error}` : ''}`}
         </Typography.Text>
       )}
       {entry.hits.length > 0 && (

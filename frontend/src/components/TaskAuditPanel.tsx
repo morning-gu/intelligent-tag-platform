@@ -658,12 +658,14 @@ const DROPPED_TAG_COLUMNS: TableProps<WebSearchDroppedTag>['columns'] = [
 
 /** 单个 dir_online 目录的联网搜索审计块：任务类型、检索、命中与抽取。
  * v6 归纳条目（task_type='summary'）任务类型显示「归纳」，描述项增加
- * 关键字来源、关键字、耗时，dropped 非空时列出被过滤标签。 */
+ * 关键字来源、关键字、耗时，dropped 非空时列出被过滤标签；双发
+ * （bocha both）条目再显示 AI 检索词与二跳补查摘要。 */
 function WebSearchDirAuditBlock({ dir }: { dir: WebSearchDirAudit }) {
   const taskLabel = DIR_TASK_TYPE_LABELS[dir.task_type] ?? dir.task_type
   const isSummary = dir.task_type === 'summary'
   const keywords = dir.keywords ?? []
   const dropped = dir.dropped ?? []
+  const aiQueries = dir.ai_queries ?? []
   return (
     <section className="ui-report-section" aria-label={`目录 ${dir.dir_name} 打标审计`}>
       <Typography.Title level={5} className="ui-section-heading">
@@ -751,6 +753,32 @@ function WebSearchDirAuditBlock({ dir }: { dir: WebSearchDirAudit }) {
                   NA
                 ),
             },
+            ...(aiQueries.length > 0
+              ? [
+                  {
+                    key: 'ai_queries',
+                    label: 'AI 检索词',
+                    children: (
+                      <Space wrap size={6}>
+                        {aiQueries.map((q) => (
+                          <Tag key={q} style={{ marginInlineEnd: 0 }} className="ui-mono">
+                            {q}
+                          </Tag>
+                        ))}
+                      </Space>
+                    ),
+                  },
+                ]
+              : []),
+            ...(dir.second_hop != null
+              ? [
+                  {
+                    key: 'second_hop',
+                    label: '二跳补查',
+                    children: `${dir.second_hop.query_count} 条词命中 ${dir.second_hop.hit_count} 条${dir.second_hop.refined ? '，已合并追问' : ''}${dir.second_hop.search_error !== '' ? `；补查异常：${dir.second_hop.search_error}` : ''}`,
+                  },
+                ]
+              : []),
             ...(isSummary
               ? [
                   {

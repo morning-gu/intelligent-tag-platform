@@ -119,7 +119,9 @@ export interface WebSearchDroppedTag {
 /** 单个 dir_online 目录的联网搜索打标审计（v2 起逐目录一次检索 + 一次 LLM）。
  * task_type='summary' 为 v6 归纳条目（关键字检索 + 一次归纳，固定值/泛化值
  * 一起产出），带 keyword_source/keywords/tags_raw_count/dropped/elapsed_ms；
- * v5 老条目只有 classify|newword，无这些键。 */
+ * v5 老条目只有 classify|newword，无这些键。
+ * 双发（bocha both 模式）条目再带 ai_queries（博查 AI Search 腿的提示词
+ * 留痕，失败降级时仍保留）；second_hop 为奖项目录二跳补查摘要。 */
 export interface WebSearchDirAudit {
   dir_id: string
   dir_name: string
@@ -146,6 +148,16 @@ export interface WebSearchDirAudit {
   tags_raw_count?: number
   dropped?: WebSearchDroppedTag[]
   elapsed_ms?: number
+  /** 双发（bocha both）AI Search 腿提示词（可选：单发/旧 run 审计无此键） */
+  ai_queries?: string[]
+  second_hop?: {
+    queries: string[]
+    query_count: number
+    hit_count: number
+    hits: WebSearchAuditHit[]
+    search_error: string
+    refined: boolean
+  }
 }
 
 export interface WebSearchMovieAudit {

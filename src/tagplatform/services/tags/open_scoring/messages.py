@@ -4,10 +4,12 @@ from collections.abc import Callable, Sequence
 from typing import TypeVar
 
 from tagplatform.capabilities.prompts.open_review import (
+    OPEN_CHARACTER_QUALITY_SCORING_PROMPT,
     OPEN_CHARACTER_SCORING_PROMPT,
     OPEN_CHARACTER_SCORING_RETRY_HINT,
     OPEN_QUALITY_SCORING_PROMPT,
     OPEN_QUALITY_SCORING_RETRY_HINT,
+    OPEN_SCENE_QUALITY_SCORING_PROMPT,
     OPEN_SCENE_SCORING_PROMPT,
     OPEN_SCENE_SCORING_RETRY_HINT,
     OPEN_SCORING_PROMPT,
@@ -53,12 +55,20 @@ def _quality_label(index: int, item: ScoringItem):
             yield f"  - {key}：{value.strip()}"
 
 
-def build_open_quality_scoring_messages(items, *, retry=False):
+_QUALITY_PROMPTS = {
+    "content": OPEN_QUALITY_SCORING_PROMPT,
+    "scene": OPEN_SCENE_QUALITY_SCORING_PROMPT,
+    "character": OPEN_CHARACTER_QUALITY_SCORING_PROMPT,
+}
+
+
+def build_open_quality_scoring_messages(items, *, scope="content", retry=False):
     blocks = ["\n".join(_quality_label(index, item)) for index, item in enumerate(items, 1)]
     block = "\n".join(["## 待评估标签", *blocks])
     if retry:
         block += "\n\n" + OPEN_QUALITY_SCORING_RETRY_HINT
-    return messages(OPEN_QUALITY_SCORING_PROMPT, block)
+    prompt = _QUALITY_PROMPTS.get(scope, OPEN_QUALITY_SCORING_PROMPT)
+    return messages(prompt, block)
 
 
 def _label(item: ScoringItem):

@@ -98,16 +98,22 @@ export interface WebSearchEvidenceRow {
 }
 
 /** 单片 × 单目录行（report.json movies[].directories 行）：v6 条目带
- * keyword_source/keywords/elapsed_ms 审计键，v5 条目没有（以 keyword_source
- * 键判漏斗口径、以 elapsed_ms 有无误判耗时列）；比对八键由报告补齐。
+ * keyword_source/keywords/elapsed_ms 审计键，双发（bocha both 模式）
+ * 条目再带 ai_queries/search_error（二跳还带 second_hop），v5 单发
+ * 条目没有这些键（以 keyword_source 键判漏斗口径、以 elapsed_ms 有无
+ * 误判耗时列）；比对八键由报告补齐。
  * keyword_source/elapsed_ms 允许 null：producer 提前返回片（片名为空等）
- * 的合成零产出条目没有检索痕迹。 */
+ * 的合成零产出条目没有检索痕迹。
+ * second_hop 为二跳重检摘要（queries=补查词、hits=标题级命中）。 */
 export interface WebSearchMovieDirectoryRow {
   dir_id: string
   dir_name: string
   keyword_source?: WebSearchKeywordSource | null
   keywords?: string[] | null
   queries?: string[] | null
+  ai_queries?: string[] | null
+  search_error?: string | null
+  second_hop?: WebSearchSecondHopSummary | null
   hit_count?: number | null
   elapsed_ms?: number | null
   note: string
@@ -121,6 +127,23 @@ export interface WebSearchMovieDirectoryRow {
   precision: number | null
   recall: number | null
   f1: number | null
+}
+
+/** 二跳重检摘要（audit entry second_hop）：queries=奖项名枚举补查词、
+ * hits=标题级命中（text 为正文摘要，可截断展示）。 */
+export interface WebSearchSecondHopSummary {
+  queries: string[]
+  query_count: number
+  hit_count: number
+  hits: WebSearchSecondHopHit[]
+  search_error: string | null
+  refined: boolean
+}
+
+export interface WebSearchSecondHopHit {
+  title: string
+  url: string
+  text: string
 }
 
 /** 逐片明细行（report.json movies 行）：产出按目录分组（失败片

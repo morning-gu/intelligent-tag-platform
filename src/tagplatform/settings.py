@@ -244,10 +244,10 @@ class Settings(BaseSettings):
     open_film_references_min_similarity: float = Field(default=0.5, ge=-1.0, le=1.0)
     open_film_references_min_relevance: float = Field(default=0.8, ge=0.0, le=1.0)
     # 标签价值三方向权重（逗号分隔，顺序固定：内容呈现, 内容搜索, 内容推荐；
-    # 开放生产和评审只读取 content，场景级和全片级共用）
+    # 开放生产和评审按标签挂载层级 content/scene/character 分别读取）
     tag_value_weights_content: str = "0.30,0.40,0.30"
-    tag_value_weights_scene: str = "0.50,0.40,0.10"
-    tag_value_weights_character: str = "0.55,0.30,0.15"
+    tag_value_weights_scene: str = "0.60,0.40,0.00"
+    tag_value_weights_character: str = "0.60,0.40,0.00"
     # 平台开放生成按批采集提示词样本；空字符串可关闭。
     mtg_prompt_sample_dir: str = "data/prompt_samples"
 
@@ -343,6 +343,15 @@ class Settings(BaseSettings):
     baidu_search_api_key: str = Field(default="", repr=False)
     # 博查开放平台 API Key（Web Search 和 AI Search 共用）。
     bocha_search_api_key: str = Field(default="", repr=False)
+    # 博查搜索默认模式（工具级开关）："web" = Web Search，
+    # "ai" = 非流式 AI Search（检索结果附带生成答案，见 raw），
+    # "both" = 双发（缺省）：打标链路每目录先 AI Search（提示词 =
+    # 《片名》+目录名+目录描述）再 Web Search，AI 命中排在 web 命中前
+    # （见 websearch producer._collect_hits）。工具实例只认 web/ai——
+    # "both" 在聚合入口与工厂翻译成 "web"，AI 腿由 producer 直建
+    # 工具单独发起；params 显式 mode 永远优先，热梗搜索链路显式钉死
+    # mode="web" 不受影响。
+    bocha_search_mode: str = "both"
     # 联网搜索站点限定（include）：多域以 | 或 , 分隔（如 1905.com|baike.baidu.com）。
     # 博查透传 include 字符串；百度 provider 按同一分隔符拆成 sites 列表。
     # 注意供应商索引差异：博查索引无 baidu.com 系页面，限定百度域会零命中。
