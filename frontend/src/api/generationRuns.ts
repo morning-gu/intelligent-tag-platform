@@ -55,6 +55,9 @@ export interface GenerationRunMeta {
   model_version?: string | null
   prompt_version?: string | null
   import_error?: string | null
+  /** 创建时的策略载荷（closed levels / open target_scopes 等前端消费项；
+   * 其余键仍走下方索引签名宽进）。 */
+  policy?: GenerationPolicyPayload
   [key: string]: unknown
 }
 
