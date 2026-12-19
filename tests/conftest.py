@@ -38,9 +38,7 @@ os.environ.setdefault("TAGPLT_OPEN_EVAL_REVIEW_MODEL", "")
 os.environ.setdefault("TAGPLT_CLOSED_GENERATE_RECALL", "false")
 # Gauss 三变量：无条件置空（.env 激活与运维 shell 残留一并压掉——pydantic 进程
 # env 强于 .env，setdefault 挡不住 shell 毒化）。不屏蔽则 app 级测试全走 psycopg2
-# creator（进程无 LD_LIBRARY_PATH 即 ImportError），且可能真连共享库。Gauss 彩排
-# 走专用变量 TAGPLT_GAUSS_REHEARSAL_URL/_PASSWORD（本清空不碰），测试体内注入
-# ——见 Task 4。
+# creator（进程无 LD_LIBRARY_PATH 即 ImportError），且可能真连共享库。
 os.environ["TAGPLT_DATABASE_URL"] = ""
 os.environ["TAGPLT_DATABASE_PASSWORD"] = ""
 os.environ["TAGPLT_DB_SCHEMA"] = ""

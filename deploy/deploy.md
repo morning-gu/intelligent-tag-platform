@@ -74,20 +74,14 @@ TAGPLT_DATABASE_PATH=/opt/tagplatform/data/tagplatform.db \
   .venv/bin/python -m alembic upgrade head
 ```
 
-> 数据库地址两种口径（数据层重构 2026-12）：`TAGPLT_DATABASE_PATH`
+> 数据库地址两种口径：`TAGPLT_DATABASE_PATH`
 > 指向 SQLite 文件（上文用法，与应用共用同一变量）；或改设
 > `TAGPLT_DATABASE_URL=sqlite:///…` / `postgresql+psycopg://…`（URL 优先，
 > 旧路径口径映射为 sqlite URL 作兼容）。
 >
-> 顺序红线：应用启动即查询业务表，空库（未迁移）直接崩溃。systemd unit 的
+> 顺序要求：应用启动即查询业务表，空库（未迁移）直接崩溃。systemd unit 的
 > `ExecStartPre` 每次启动都会自动重跑迁移，此步只在首次部署手动执行一次
 > （或提前验证迁移无报错）。
-
-> **GaussVector 主库切换**：改用 `postgresql+psycopg2` 生产主库时**不走**
-> 本文默认的 SQLite 流程，按 `deploy/gauss-switch-runbook.md` 专册执行
-> （彩排门禁 → drop 旧 schema → 激活 `.env` Gauss 三行 → 迁移 → 启动 →
-> Excel 重导 → 冒烟，含回退路径；含 Gauss 专用的 `LD_LIBRARY_PATH` 驱动
-> 前缀）。
 
 ## 4. 前端构建
 
@@ -147,7 +141,7 @@ curl -i http://<服务器IP>/api/v1/tags     # 期望 401（JSON detail"未登�
 
 ## 8. 数据备份与恢复
 
-使用 SQLite 时，备份数据库文件和 `TAGPLT_OUTPUT_ROOT` 指向的任务产物目录（默认 `data/outputs`）。当前 `v4_0004` 的六张业务表包含影片独立热梗、参考片梗概向量及挂载对象名称快照 `target_name`。影片原始梗概仍在数据集目录中，数据集需单独保管。
+使用 SQLite 时，备份数据库文件和 `TAGPLT_OUTPUT_ROOT` 指向的任务产物目录（默认 `data/outputs`）。影片原始数据集存于库外，需单独保管。
 
 ```bash
 # 建议先停写入（避免拷到半截事务）：sudo systemctl stop tagplatform
@@ -156,44 +150,7 @@ cp /opt/tagplatform/data/tagplatform.db  /backup/tagplatform-$(date +%F).db
 cp -r /opt/tagplatform/data/outputs      /backup/outputs-$(date +%F)/
 ```
 
-恢复时先停服务，用备份恢复数据库和产物目录，确认库文件名与 `TAGPLT_DATABASE_PATH` 一致。执行 `systemctl start tagplatform` 时，unit 的 `ExecStartPre` 会运行 `alembic upgrade head`。启动后核对 `alembic_version` 与当前[迁移目录](../alembic/versions/)中的最新版本。2026-12 数据层重构前的历史备份见下节。
-
-### 从 2026-12 数据层重构前的部署升级（一次性步骤）
-
-> 环境变量变更：五个独立产物根/审计目录变量
-> （`TAGPLT_EVAL_OUTPUT_ROOT` / `TAGPLT_OPEN_EVAL_OUTPUT_ROOT` /
-> `TAGPLT_WEBSEARCH_EVAL_OUTPUT_ROOT` / `TAGPLT_MTG_REPORT_DIR` /
-> `TAGPLT_CLOSED_CONFIDENCE_REPORT_DIR`）已删除，统一由
-> `TAGPLT_OUTPUT_ROOT`（默认 `data/outputs`）派生；`TAGPLT_MEDIA_ROOT`
-> 随媒体链路下线删除。`.env` 里若残留旧变量会被忽略（`extra="ignore"`）。
-
-1. **迁移历史评测产物**（代码不做双根兼容，需要保留历史 run 就一次性
-   挪目录）：
-
-   ```bash
-   # 旧部署的评测产物在 data/eval/（closed/open/websearch 子目录）与
-   # data/audit/（mtg 审计兜底）——按域挪进统一输出根：
-   mkdir -p /opt/tagplatform/data/outputs/eval
-   mv /opt/tagplatform/data/eval/closed   /opt/tagplatform/data/outputs/eval/   # 存在才执行
-   mv /opt/tagplatform/data/eval/open     /opt/tagplatform/data/outputs/eval/   # 存在才执行
-   mv /opt/tagplatform/data/eval/websearch /opt/tagplatform/data/outputs/eval/  # 存在才执行
-   # data/audit/ 为生成侧兜底审计目录，确认无历史价值后可直接删除
-   # （T6 起生成审计/置信度报告都写 run 目录内 audit/ 子目录）。
-   ```
-
-2. **删库重建（不可原地升级）**：旧链血统库（2026-12-08 迁移链清零前的
-   24 步历史链库）与新链不兼容——旧版本号不在 `v4_0001` 单基线上，
-   `alembic upgrade head` 直接拒绝。处理口径 = **删库 → `alembic
-   upgrade head` → Excel 重导**；旧链 7 张历史表（媒体资产/生成任务/
-   质量评估/导入任务/变更日志/用户账号/资产构建）连同数据随删库消失、
-   不做迁移（生成正典在 run 磁盘目录、导入可重放、账号已配置文件化，
-   均不依赖旧表）。升级前建议按上文先备份数据库文件（留作旧链血统
-   存档）。
-
-3. **账号核对**：`user_account` 表已删除，登录账号改经
-   `TAGPLT_USERS_FILE`（yaml）或回落 `TAGPLT_ADMIN_PASSWORD` 单管理员。
-   旧库里的账号不迁移——部署前用 `hash_password` 生成口令哈希写进
-   users yaml（格式见 README 环境变量表）。
+恢复时先停服务，用备份恢复数据库和产物目录，确认库文件名与 `TAGPLT_DATABASE_PATH` 一致。执行 `systemctl start tagplatform` 时，unit 的 `ExecStartPre` 会运行 `alembic upgrade head`。启动后核对 `alembic_version` 与当前[迁移目录](../alembic/versions/)中的最新版本。
 
 ## 9. 关于容器化
 

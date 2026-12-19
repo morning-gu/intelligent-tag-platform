@@ -98,8 +98,7 @@ search_path 隔离 + client_encoding=UTF8）曾实跑 236 标签入库，不在 
   即失败）。两者从 `feat/v3-gauss` env.py 移植。
 - **conftest 无条件清空三变量**：`os.environ["TAGPLT_DATABASE_URL"] = ""`（及
   PASSWORD / DB_SCHEMA）——同时压掉 `.env` 激活与运维 shell 残留两类毒化向量
-  （pydantic 进程 env 强于 `.env`，setdefault 挡不住 shell 毒化）。Gauss 彩排
-  走专用变量 TAGPLT_GAUSS_REHEARSAL_URL/_PASSWORD，测试体内注入（conftest 不碰）。
+  （pydantic 进程 env 强于 `.env`，setdefault 挡不住 shell 毒化）。
 - **`test_engines.py` 更新**：现断言"未注册 postgresql 抛 ValueError"的用例改写为
   注册后行为。
 - **清扫范围**：alembic/versions 旧 24 条 + `tests/test_migrations.py`（655 行）+
