@@ -23,13 +23,19 @@ from tagplatform.settings import get_settings  # noqa: E402
 GT = ROOT / "gt-converted/websearch.csv"
 BAIKE = ROOT / "baike-awards.csv"
 
-# cn_title 置空的 5 部手工补（高置信通行译名，仅用于查询）
-MANUAL_CN = {
-    "tt0071315": "唐人街",
-    "tt0099653": "人鬼情未了",
-    "tt0107822": "钢琴课",
-    "tt0112641": "赌城风云",
-    "tt0454876": "少年派的奇幻漂流",
+# 复核目标的中文片名（原 baike-titles.csv 已删，表内嵌自足；通行译名，
+# 仅用于查询，非消歧义词条名）
+CN_TITLES = {
+    "tt0071315": "唐人街", "tt0073195": "大白鲨", "tt0075148": "洛奇",
+    "tt0076759": "星球大战", "tt0080684": "星球大战2：帝国反击战",
+    "tt0099653": "人鬼情未了", "tt0105695": "不可饶恕", "tt0107822": "钢琴课",
+    "tt0112641": "赌城风云", "tt0116209": "英国病人", "tt0116629": "独立日",
+    "tt0119654": "黑衣人", "tt0120737": "指环王1：护戒使者",
+    "tt0363771": "纳尼亚传奇", "tt0408236": "理发师陶德",
+    "tt0454876": "少年派的奇幻漂流", "tt0499549": "阿凡达",
+    "tt0796366": "星际迷航11", "tt0947798": "黑天鹅", "tt0976051": "朗读者",
+    "tt1454468": "地心引力", "tt1723811": "羞耻", "tt1800241": "美国骗局",
+    "tt2024544": "为奴十二年",
 }
 
 _AWARD_SUFFIX = re.compile(r"奖+$")
@@ -55,13 +61,6 @@ def split_row(row: str) -> list[str]:
 
 def main() -> None:
     baike = {r["movieId"] for r in csv.DictReader(BAIKE.open(encoding="utf-8-sig"))}
-    titles = {r["movieId"]: r["cn_title"]
-              for r in csv.DictReader((ROOT / "gt-converted/baike-titles.csv")
-                                      .open(encoding="utf-8-sig"))}
-    # openapi 校验通过但尚未回填映射文件的 3 部
-    titles["tt0105695"] = "不可饶恕"
-    titles["tt0363771"] = "纳尼亚传奇"
-    titles["tt0976051"] = "朗读者"
     rows: dict[str, list[str]] = defaultdict(list)
     for r in csv.DictReader(GT.open(encoding="utf-8-sig")):
         if r["dirName"] == "获奖情况/荣誉" and r["movieId"] not in baike:
@@ -70,7 +69,7 @@ def main() -> None:
     tool = build_bocha_search_tool(get_settings())
     n_ok = n_miss = 0
     for tt in sorted(rows):
-        cn = titles.get(tt) or MANUAL_CN.get(tt) or ""
+        cn = CN_TITLES.get(tt) or ""
         if not cn:
             print(f"### {tt}: 无中文片名，跳过")
             continue

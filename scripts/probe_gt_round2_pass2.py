@@ -20,14 +20,6 @@ from tagplatform.settings import get_settings  # noqa: E402
 
 FIRST_PASS = Path("/tmp/gt_round2_evidence.txt")
 
-MANUAL_CN = {
-    "tt0071315": "唐人街", "tt0099653": "人鬼情未了", "tt0107822": "钢琴课",
-    "tt0112641": "赌城风云", "tt0454876": "少年派的奇幻漂流",
-}
-EXTRA_CN = {
-    "tt0105695": "不可饶恕", "tt0363771": "纳尼亚传奇", "tt0976051": "朗读者",
-}
-
 
 def org_short(pai: str) -> str:
     if "奥斯卡" in pai:
@@ -44,12 +36,7 @@ def org_short(pai: str) -> str:
 
 
 def main() -> None:
-    import csv
-    titles = {r["movieId"]: r["cn_title"]
-              for r in csv.DictReader((ROOT / "gt-converted/baike-titles.csv")
-                                      .open(encoding="utf-8-sig"))}
-    titles.update(MANUAL_CN)
-    titles.update(EXTRA_CN)
+    from probe_gt_round2 import CN_TITLES
 
     cur_tt = cur_cn = None
     pending: list[tuple[str, str, str]] = []  # (tt, cn, row)
@@ -66,7 +53,7 @@ def main() -> None:
     tool = build_bocha_search_tool(get_settings())
     n_ok = n_miss = 0
     for tt, cn, row in pending:
-        cn = titles.get(tt) or cn
+        cn = CN_TITLES.get(tt) or cn
         session = re.match(r"^(第[0-9〇一二三四五六七八九十百千]+届)", row)
         org = org_short(row)
         cat = re.search(r"(最[^|]+)", row)
