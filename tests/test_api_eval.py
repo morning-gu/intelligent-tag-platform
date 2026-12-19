@@ -775,7 +775,9 @@ def _write_movies_run(client, *, run_id=_MOVIES_RUN, rows=None,
     if write_meta:
         meta = {"run_id": run_id, "status": "succeeded", "done": 2,
                 "total": 2, "failed": 1, "dataset": {"id": "emotion"},
-                "started_at": "2026-11-21T10:00:00+00:00"}
+                "started_at": "2026-11-21T10:00:00+00:00",
+                # 真 run 起跑即写 library 定位（读侧按 run 自己的库取口径）
+                "library": {"xlsx_path": _library_xlsx_path(client)}}
         if grid:
             meta["thetas"] = [0.2, 0.4, 0.6]
             meta["ks"] = [5, 10, 20]
@@ -866,6 +868,80 @@ def test_run_movie_detail_endpoint(client):
     r3 = client.get(f"{_BASE}/runs/{_MOVIES_RUN}/movies/tt9999999")
     assert r3.status_code == 404
     assert "tt9999999" in r3.json()["detail"]
+
+
+def _meta_with_library(client, run_dir: Path) -> None:
+    """磁盘夹具 meta 补 library.xlsx_path（真 run 起跑即写的形态）。"""
+    meta = json.loads((run_dir / "meta.json").read_text(encoding="utf-8"))
+    meta["library"] = {"xlsx_path": _library_xlsx_path(client)}
+    (run_dir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False),
+                                       encoding="utf-8")
+
+
+def _ban_db_library(monkeypatch) -> None:
+    """评测链禁读 DB 库守卫：try_load_library 打洞即炸（读侧不得兜底 DB）。"""
+    from tagplatform.services.tags import library as tags_library
+
+    def _forbidden(*args, **kwargs):
+        raise AssertionError("评测链禁读 DB 库（try_load_library 被调用）")
+
+    monkeypatch.setattr(tags_library, "try_load_library", _forbidden)
+
+
+def test_movies_served_from_persisted_breakdown(client, monkeypatch):
+    """评测指标落盘（2026-12-20）：终态 run 的 breakdown.json 命中即直读
+    ——orchestration.summarize_movies 打洞后端点仍 200 且逐字段一致
+    （重启不再依赖进程内库快照现算）。"""
+    _seed_dataset_and_library(client)
+    _write_movies_run(client)
+    first = client.get(f"{_BASE}/runs/{_MOVIES_RUN}/movies")
+    assert first.status_code == 200
+    # 模拟终态落盘：写入与端点载荷同形的 breakdown.json
+    run_dir = Path(client.app.state.settings.eval_output_root) / _MOVIES_RUN
+    (run_dir / "breakdown.json").write_text(first.text, encoding="utf-8")
+    from tagplatform.orchestration import eval as closed_orch
+
+    def _forbidden(*args, **kwargs):
+        raise AssertionError("命中 breakdown.json 时读侧不得现算")
+
+    monkeypatch.setattr(closed_orch, "summarize_movies", _forbidden)
+    second = client.get(f"{_BASE}/runs/{_MOVIES_RUN}/movies")
+    assert second.status_code == 200
+    assert second.json() == first.json()
+
+
+def test_movies_metrics_survive_restart_via_meta_library(client, monkeypatch):
+    """重启回归钉（8200 重启 → current_library=None → 全部「暂无」）：
+    无 breakdown.json 的老 run 形态下，读侧按 run meta 记录的 xlsx 装载
+    库现算——指标出数；评测链禁读 DB 库。"""
+    _seed_dataset_and_library(client)
+    run_dir = _write_movies_run(client)
+    _meta_with_library(client, run_dir)
+    client.app.state.closed_eval.current_library = None
+    _ban_db_library(monkeypatch)
+    body = client.get(f"{_BASE}/runs/{_MOVIES_RUN}/movies").json()
+    hit = next(row for row in body["rows"] if row["ok"])
+    assert hit["p_at_k"] == pytest.approx(0.2)
+    assert hit["r_at_k"] == pytest.approx(2 / 3)
+    assert hit["n_relevant"] == 3
+
+
+def test_movie_detail_survives_restart_via_meta_library(client, monkeypatch):
+    """明细端点同口径（重启场景）：misses 分类与名称回填按 run meta 的
+    xlsx 库（期望值与 test_run_movie_detail_endpoint 完全一致——
+    current_library=None 不再降级口径）；评测链禁读 DB 库。"""
+    _seed_dataset_and_library(client)
+    run_dir = _write_movies_run(client)
+    _meta_with_library(client, run_dir)
+    client.app.state.closed_eval.current_library = None
+    _ban_db_library(monkeypatch)
+    r = client.get(f"{_BASE}/runs/{_MOVIES_RUN}/movies/tt0000001")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["misses"] == [
+        {"tag_id": "t7", "tag_name": "喜剧", "gt_score": 0.85,
+         "miss_theta2": True, "miss_n": True, "lost_at": None}]
+    assert body["produced"][0]["tag_name"] == "悬疑"
 
 
 def test_movies_404_when_raw_results_missing_or_truncated(client):
@@ -1521,7 +1597,9 @@ def test_open_run_applies_same_generation_policy_as_a_production_task(client):
     selected = [item["value"] for item in directories.json() if item["label"] == "开放评测目录"]
     assert selected == ["dir_open_eval"]
     policy = {"dir_ids": selected}
-    rejected = _open_start_run(client, policy={"max_tags": 10})
+    # max_tags 自拍板 9 起与生产开放表单对齐（内容级 Top-N）——词表外探针
+    # 换用真正的未知字段，extra="forbid" 拒绝语义不变
+    rejected = _open_start_run(client, policy={"no_such_field": 1})
     assert rejected.status_code == 422, rejected.text
     stale = _open_start_run(client, policy={"dir_ids": ["dir_open_eval", "dir_old_random"]})
     assert stale.status_code == 400
@@ -1542,7 +1620,9 @@ def test_open_run_applies_same_generation_policy_as_a_production_task(client):
     # 开关随 Task 1 契约扩键，缺省即新流程 + 定制关键字）
     assert meta["policy"] == {
         **policy, "min_confidence": 0.7, "allow_new_tags": True,
-        "max_tags_per_dir": 0, "max_tags": 10, "search_provider": "bocha",
+        # max_tags 未设以 None 留痕（拍板 1：dataclass 默认 None=未设，
+        # 开放侧回落现状 10/2，不把缺省当显式值参与 Top-N 派生）
+        "max_tags_per_dir": 0, "max_tags": None, "search_provider": "bocha",
         "target_scopes": None, "catalog_hits_consume_quota": True,
         "web_memes_enabled": None, "web_memes_provider": None,
         "film_references_enabled": False, "film_references_dataset_root": None,
@@ -1553,6 +1633,16 @@ def test_open_run_applies_same_generation_policy_as_a_production_task(client):
     assert audit["params"]["max_content_tags"] == 10
     assert {"max_total_tags", "max_final_tags"}.isdisjoint(audit["params"])
     assert {tuple(r["directories"]) for r in audit["stage1"]["requests"]} == {("开放评测目录",)}
+
+    # 拍板 9：显式 max_tags 与生产开放表单同词表，贯通到评测 meta 留痕
+    topn = _open_start_run(client, movies={"mode": "custom", "ids": ["tt0000001"]},
+                           policy={**policy, "max_tags": 5})
+    assert topn.status_code == 200, topn.text
+    topn_id = topn.json()["run_id"]
+    assert _await_terminal(client, topn_id, base=_OPEN)["status"] == "succeeded"
+    _await_busy_released(client.app.state.open_eval)
+    topn_meta = _await_file(client, topn_id, "meta.json", base=_OPEN).json()
+    assert topn_meta["policy"]["max_tags"] == 5
 
 
 def test_open_start_busy_409_cross_service(client, monkeypatch):
@@ -2126,7 +2216,8 @@ def test_websearch_admin_403(client):
 # ---------------------------------------------------------------- per-run 起跑配置（closed-run-config Task 5）
 #
 # POST /runs 分组覆盖（recall/ranking/confidence/scorer，键集 = run_config 的
-# partial 契约 17 键，组内 extra=forbid——scorer 组 Phase 5 起仅余
+# partial 契约 18 键——17 分组键 + 顶层 target_scopes（scope-unification
+# 2026-12），组内 extra=forbid——scorer 组 Phase 5 起仅余
 # relevance_batch/scorer_evi_weights 两键，臂选择键发任何值 422）+
 # GET config-defaults（评测缺省值 17 键 flat）+ GET runs/{id}/config
 # （meta.config 生效值留痕回读，读侧容错同 report 口径——scorer 组臂值
@@ -2148,7 +2239,10 @@ def test_start_run_with_config_groups(client):
     assert _await_terminal(client, run_id)["status"] == "succeeded"
     _await_file(client, run_id, "meta.json")
     config = client.get(f"{_BASE}/runs/{run_id}/config").json()["config"]
-    assert set(config) == {"recall", "ranking", "confidence", "scorer"}
+    assert set(config) == {
+        "recall", "ranking", "confidence", "scorer", "target_scopes"}
+    # 请求未带 target_scopes → None 留痕（全三级口径，兼容红线）
+    assert config["target_scopes"] is None
     assert config["recall"]["frame_budget"] == 0
     assert config["ranking"]["sf_weights"] == "0.1,0.6,0.3"
     assert config["confidence"]["enabled"] is True
@@ -2159,6 +2253,29 @@ def test_start_run_with_config_groups(client):
     assert config["scorer"] == {
         "scorer": "v5", "relevance_batch": 10,
         "evi_weights": "0.5,0.5,0.0"}
+
+
+def test_start_run_target_scopes_meta(client):
+    """起跑带顶层 target_scopes=["content"]（粒度选择，scope-unification
+    2026-12）→ meta["config"]["target_scopes"] 留痕 ["content"]（list 形，
+    与请求字段同名同序——Task 8 前端配置摘要消费）。"""
+    _seed_dataset_and_library(client)
+    r = _start_run(client, target_scopes=["content"])
+    assert r.status_code == 200, r.text
+    run_id = r.json()["run_id"]
+    assert _await_terminal(client, run_id)["status"] == "succeeded"
+    meta = _await_file(client, run_id, "meta.json").json()
+    assert meta["config"]["target_scopes"] == ["content"]
+
+
+def test_start_run_target_scopes_invalid_422(client):
+    """target_scopes 词表外值 → 422（pydantic Literal 三值词表，
+    list[Literal["content","scene","character"]]；空 list 同拒——
+    min_length=1）。"""
+    _seed_dataset_and_library(client)
+    r = _start_run(client, target_scopes=["bogus"])
+    assert r.status_code == 422, r.text
+    assert "bogus" in r.text
 
 
 def test_run_config_input_modality_echoed_and_old_run_null(client):

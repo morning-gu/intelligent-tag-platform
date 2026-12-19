@@ -25,7 +25,8 @@ import {
 
 const NA = '暂无'
 
-/** 三粒度分块键序（Phase 3 前端拍板：三个粒度的标签分独立三块列表展示）。 */
+/** 三粒度分块键序（Phase 3 前端拍板：三个粒度的标签分独立三块列表展示；
+ * 渲染裁剪见计分 Tab 内注释——空池 scene/character 不出块）。 */
 const SCOPE_ORDER = ['content', 'scene', 'character'] as const
 
 const SCOPE_TITLES: Record<string, string> = {
@@ -265,7 +266,7 @@ function FunnelBar({
         {`门控丢弃 ${counts.n_gate} · 挂载失败 ${counts.n_unmountable} · ` +
           `上限截断 ${counts.n_m_cap} · 编造 ${counts.n_fabricated} · ` +
           `批次 ${counts.n_batches}（解析重试 ${counts.parse_retries}） · ` +
-          `输出上限 ${counts.max_tags}`}
+          `内容级输出上限 ${counts.max_tags}`}
       </Typography.Text>
     </div>
   )
@@ -330,7 +331,8 @@ function DetailGroups({ detail, runId }: { detail: MovieDetail; runId: string })
   const [traceOutcome, setTraceOutcome] = useState<string>('all')
 
   /** 计分清单按粒度分三池（Phase 3：三粒度独立三块列表；代表制后同
-   * 标签在计分清单只出现一次——其粒度即代表实例的粒度）。 */
+   * 标签在计分清单只出现一次——其粒度即代表实例的粒度。拍板 3-1 修订：
+   * 空池块不渲染，仅 content 恒渲染兜底）。 */
   const producedByScope = useMemo(() => {
     const pools: Record<string, ProducedTag[]> = { content: [], scene: [], character: [] }
     for (const t of detail.produced) {
@@ -462,7 +464,15 @@ function DetailGroups({ detail, runId }: { detail: MovieDetail; runId: string })
           label: `计分与漏检（${detail.produced.length} / ${missesTheta2.length}）`,
           children: (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-              {SCOPE_ORDER.map((scope) => producedScopeBlock(scope))}
+              {/* 拍板 3-1（F5）修订 Phase 3「三块独立恒渲染」：scene/character
+                  空池不渲染占位块（0 条还挂「场景级标签（0）+ 暂无」徒增噪音）；
+                  content 恒渲染兜底——即便 0 条也保留「内容级标签（0）」空态，
+                  避免计分 Tab 失去标题锚点。 */}
+              {SCOPE_ORDER.map((scope) =>
+                scope === 'content' || producedByScope[scope].length > 0 ? (
+                  producedScopeBlock(scope)
+                ) : null,
+              )}
               <div data-testid="detail-misses" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 <Typography.Title level={5} className="ui-section-heading">
                   漏检（θ2 门）

@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import GenerationTasks from './GenerationTasks'
 import { ApiError, apiFetch } from '../../api/client'
 import type { DatasetAsset } from '../../api/dataset'
-import type { TagNode } from '../../api/catalog'
 import type {
   GenerationRunDetail,
   GenerationRunMeta,
@@ -185,7 +184,6 @@ const RESULTS: GenerationRunResult[] = [
     target_id: 'tt0068646',
     alias_name: null,
     generation_reason: null,
-    applicability_reason: 's2 中主角争执情节与标签描述的故事类型吻合',
     evidence_scores: null,
     candidate_sources: [],
 
@@ -200,17 +198,35 @@ const ASSETS: DatasetAsset[] = [
 const STABLE_RUNS: GenerationRunMeta[] = [RUNS[0], RUNS[1]]
 const CREATE_RESULT = { run_id: 'run-new-1', status: 'running' }
 
-/** 标签目录下拉夹具：一个静态目录 + 一个联网目录（联网模式只应列出后者）。 */
-const WS_DIRECTORIES: TagNode[] = [
-  {
-    id: 'dir_static_1', name: '剧情风格', kind: 'dir', dir_type: 'dir_static',
-    description: '', parent_id: null, status: null, has_children: true, aliases: [],
-  },
-  {
-    id: 'dir_online_1', name: '获奖情况', kind: 'dir', dir_type: 'dir_online',
-    description: '', parent_id: null, status: null, has_children: false, aliases: [],
-  },
-]
+/** /library/tree 目录树夹具（directoryOptions 的数据源契约）：节点带
+ * dir_type 与 applicable_scope（拍板 6 粒度跟随目录联动的数据前提）。 */
+interface DirectoryTreeFixture {
+  version: string
+  dirs: {
+    dir_id: string
+    dir_name: string
+    dir_type: string | null
+    applicable_scope: string | null
+    children: unknown[]
+  }[]
+}
+
+/** 一个静态目录 + 一个联网目录（联网模式只应列出后者）。 */
+const WS_DIRECTORY_TREE: DirectoryTreeFixture = {
+  version: 'test-v1',
+  dirs: [
+    { dir_id: 'dir_static_1', dir_name: '剧情风格', dir_type: 'dir_static', applicable_scope: null, children: [] },
+    { dir_id: 'dir_online_1', dir_name: '获奖情况', dir_type: 'dir_online', applicable_scope: null, children: [] },
+  ],
+}
+
+/** 粒度联动夹具：单一 applicable_scope=scene 的静态目录。 */
+const SCENE_DIRECTORY_TREE: DirectoryTreeFixture = {
+  version: 'test-v1',
+  dirs: [
+    { dir_id: 'dir_scene_1', dir_name: '情节事件', dir_type: 'dir_static', applicable_scope: 'scene', children: [] },
+  ],
+}
 
 interface MockOptions {
   runs?: GenerationRunMeta[]
@@ -218,7 +234,7 @@ interface MockOptions {
   results?: GenerationRunResult[]
   createError?: Error
   createResult?: typeof CREATE_RESULT
-  directories?: TagNode[]
+  directoryTree?: DirectoryTreeFixture
 }
 
 function mockApis(options: MockOptions = {}) {
@@ -239,9 +255,15 @@ function mockApis(options: MockOptions = {}) {
     }
     if (path === '/api/v1/generation/runs') return options.runs ?? RUNS
     if (path === '/api/v1/dataset/assets') return ASSETS
-    if (path.startsWith('/api/v1/tags?')) {
-      const items = options.directories ?? [{ id: 'dir_mood', name: '情绪基调', parent_id: null }]
-      return { items, total: items.length }
+    if (path === '/api/v1/library/tree') {
+      return (
+        options.directoryTree ?? {
+          version: 'test-v1',
+          dirs: [
+            { dir_id: 'dir_mood', dir_name: '情绪基调', dir_type: null, applicable_scope: null, children: [] },
+          ],
+        }
+      )
     }
     throw new Error(`未预期的请求：${method} ${path}`)
   })
@@ -442,7 +464,9 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
 
     // 不再要求输入数据集根
     expect(screen.queryByLabelText('数据集根路径')).not.toBeInTheDocument()
-    expect(screen.queryByPlaceholderText('默认 10')).not.toBeInTheDocument()
+    // 内容级 Top-N / 打标粒度两模式统一显示（默认闭环态即渲染）
+    expect(screen.getByPlaceholderText('默认 10')).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: '全片' })).toBeChecked()
 
     // 未选影片直接提交被拦截
     fireEvent.click(screen.getByRole('button', { name: /创\s*建$/ }))
@@ -454,8 +478,11 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
     fireEvent.click(screen.getByRole('radio', { name: '闭环' }))
     fireEvent.change(await screen.findByPlaceholderText('默认 10'), { target: { value: '20' } })
     if (mode === 'open') {
+      // 切开放后 Top-N 值保留（统一字段不再随模式卸载）；waitFor 等分支重渲染落盘
       fireEvent.click(screen.getByRole('radio', { name: '开放' }))
-      await waitFor(() => expect(screen.queryByPlaceholderText('默认 10')).not.toBeInTheDocument())
+      await waitFor(() => {
+        expect(screen.getByRole('switch', { name: '开启网络热梗搜索' })).toBeInTheDocument()
+      })
     }
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '标签目录' }))
     fireEvent.click(await screen.findByTitle('情绪基调'))
@@ -467,51 +494,10 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
       mode,
       // open 模式热梗开关恒带（默认关闭），内部执行参数（合批/并发度）不再由前端提交
       ...(mode === 'open' ? { web_memes_enabled: false } : {}),
-      policy: {
-        dir_ids: ['dir_mood'],
-        // closed 默认仅勾内容级（v16 粒度开关）
-        ...(mode === 'closed' ? { max_tags: 20, levels: ['content'] } : {}),
-      },
+      // target_scopes 两模式恒发（默认仅内容级）；max_tags 两模式均选填
+      policy: { dir_ids: ['dir_mood'], max_tags: 20, target_scopes: ['content'] },
     })
     expect(await screen.findByText(/已创建打标任务 run-new-1/)).toBeInTheDocument()
-  })
-
-  it('closed 模式粒度勾选：默认仅内容级、取消唯一勾选被拒、勾选后随 payload 提交', async () => {
-    mockApis({ runs: STABLE_RUNS })
-    renderGenerationTasks()
-    await screen.findByLabelText('生成任务列表')
-
-    fireEvent.click(screen.getByRole('button', { name: '创建任务' }))
-    await waitFor(() => {
-      expect(mockedApiFetch.mock.calls.some(([p]) => p === '/api/v1/dataset/assets')).toBe(true)
-    })
-    fireEvent.mouseDown(screen.getByRole('combobox', { name: '选择影片' }))
-    fireEvent.click(await screen.findByTitle('教父（tt0068646）'))
-    fireEvent.click(screen.getByRole('radio', { name: '闭环' }))
-    // closed 表单字段是按 createMode 条件渲染的（Form.useWatch 异步）
-    await waitFor(() => {
-      expect(screen.getByRole('checkbox', { name: '内容级' })).toBeInTheDocument()
-    })
-
-    // 默认仅勾内容级
-    const contentBox = screen.getByRole('checkbox', { name: '内容级' }) as HTMLInputElement
-    const sceneBox = screen.getByRole('checkbox', { name: '场景级' }) as HTMLInputElement
-    expect(contentBox.checked).toBe(true)
-    expect(sceneBox.checked).toBe(false)
-
-    // 取消唯一勾选被拒：仍保持勾选 + 警告提示（setFieldValue 恢复异步）
-    fireEvent.click(contentBox)
-    expect(await screen.findByText('至少保留一个打标粒度')).toBeInTheDocument()
-    await waitFor(() => expect(contentBox.checked).toBe(true))
-
-    // 勾上场景级后提交：levels 随 payload
-    fireEvent.click(sceneBox)
-    fireEvent.mouseDown(screen.getByRole('combobox', { name: '标签目录' }))
-    fireEvent.click(await screen.findByTitle('情绪基调'))
-    fireEvent.click(screen.getByRole('button', { name: /创\s*建$/ }))
-
-    await waitFor(() => expect(postedBody()).toBeDefined())
-    expect(JSON.parse(postedBody()!).policy.levels).toEqual(['content', 'scene'])
   })
 
   it('创建失败（422）：透出错误且保持弹窗打开', async () => {
@@ -541,6 +527,10 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
       expect(mockedApiFetch.mock.calls.some(([p]) => p === '/api/v1/dataset/assets')).toBe(true)
     })
 
+    // 默认闭环，切到开放后两个特性开关才渲染
+    fireEvent.click(screen.getByRole('radio', { name: '开放' }))
+    expect(await screen.findByRole('switch', { name: '开启网络热梗搜索' })).toBeInTheDocument()
+
     // 内部执行参数（每批场景数 / 每批目录数 / 模型请求并发度 / 搜索引擎单选）全部下线
     expect(screen.queryByRole('spinbutton', { name: '每批场景数' })).not.toBeInTheDocument()
     expect(screen.queryByRole('spinbutton', { name: '每批目录数' })).not.toBeInTheDocument()
@@ -550,6 +540,26 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
     // 对外配置只留两个业务特性开关
     expect(screen.getByRole('switch', { name: '开启网络热梗搜索' })).toBeInTheDocument()
     expect(screen.getByRole('switch', { name: '开启相似影片参考' })).toBeInTheDocument()
+  })
+
+  it('open 模式字段顺序：内容级 Top-N 与最低置信度在热梗搜索开关之前（与闭环一致）', async () => {
+    mockApis({ runs: STABLE_RUNS })
+    renderGenerationTasks()
+    await screen.findByLabelText('生成任务列表')
+
+    fireEvent.click(screen.getByRole('button', { name: '创建任务' }))
+    await waitFor(() => {
+      expect(mockedApiFetch.mock.calls.some(([p]) => p === '/api/v1/dataset/assets')).toBe(true)
+    })
+    fireEvent.click(screen.getByRole('radio', { name: '开放' }))
+    await screen.findByRole('switch', { name: '开启网络热梗搜索' })
+
+    // 两个标量字段都排在特性开关之前（闭合同序：Top-N → 最低置信度 → 开关组）
+    const topN = screen.getByText('内容级 Top-N')
+    const minConf = screen.getByText('最低置信度')
+    const meme = screen.getByRole('switch', { name: '开启网络热梗搜索' })
+    expect(topN.compareDocumentPosition(meme) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(minConf.compareDocumentPosition(meme) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('开启热梗提交 provider=bocha，载荷不含内部执行参数键', async () => {
@@ -562,9 +572,10 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
     await waitFor(() => {
       expect(mockedApiFetch.mock.calls.some(([p]) => p === '/api/v1/dataset/assets')).toBe(true)
     })
+    fireEvent.click(screen.getByRole('radio', { name: '开放' }))
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '选择影片' }))
     fireEvent.click(await screen.findByTitle('教父（tt0068646）'))
-    const webSearch = screen.getByRole('switch', { name: '开启网络热梗搜索' })
+    const webSearch = await screen.findByRole('switch', { name: '开启网络热梗搜索' })
     expect(webSearch).not.toBeChecked()
     fireEvent.click(webSearch)
     expect(webSearch).toBeChecked()
@@ -576,6 +587,7 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
       mode: 'open',
       web_memes_enabled: true,
       web_memes_provider: 'bocha',
+      policy: { target_scopes: ['content'] },
     })
     expect(await screen.findByText(/已创建打标任务 run-create-on/)).toBeInTheDocument()
   })
@@ -589,7 +601,8 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
     await waitFor(() => {
       expect(mockedApiFetch.mock.calls.some(([p]) => p === '/api/v1/dataset/assets')).toBe(true)
     })
-    expect(screen.getByRole('switch', { name: '开启网络热梗搜索' })).not.toBeChecked()
+    fireEvent.click(screen.getByRole('radio', { name: '开放' }))
+    expect(await screen.findByRole('switch', { name: '开启网络热梗搜索' })).not.toBeChecked()
     expect(screen.getByRole('switch', { name: '开启相似影片参考' })).not.toBeChecked()
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '选择影片' }))
     fireEvent.click(await screen.findByTitle('教父（tt0068646）'))
@@ -600,6 +613,7 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
       assets: ['tt0068646'],
       mode: 'open',
       web_memes_enabled: false,
+      policy: { target_scopes: ['content'] },
     })
     expect(await screen.findByText(/已创建打标任务 run-create-off/)).toBeInTheDocument()
   })
@@ -614,9 +628,10 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
     await waitFor(() => {
       expect(mockedApiFetch.mock.calls.some(([p]) => p === '/api/v1/dataset/assets')).toBe(true)
     })
+    fireEvent.click(screen.getByRole('radio', { name: '开放' }))
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '选择影片' }))
     fireEvent.click(await screen.findByTitle('教父（tt0068646）'))
-    const filmRef = screen.getByRole('switch', { name: '开启相似影片参考' })
+    const filmRef = await screen.findByRole('switch', { name: '开启相似影片参考' })
     expect(filmRef).not.toBeChecked()
     fireEvent.click(filmRef)
     expect(filmRef).toBeChecked()
@@ -628,6 +643,7 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
       mode: 'open',
       web_memes_enabled: false,
       film_references_enabled: true,
+      policy: { target_scopes: ['content'] },
     })
     expect(await screen.findByText(/已创建打标任务 run-create-filmref/)).toBeInTheDocument()
   })
@@ -636,7 +652,7 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
     // 独立 run_id 避免命中前序用例残留的 antd message（motion 关闭后 leave 不卸载）
     mockApis({
       runs: STABLE_RUNS,
-      directories: WS_DIRECTORIES,
+      directoryTree: WS_DIRECTORY_TREE,
       createResult: { run_id: 'run-create-wsdir', status: 'running' },
     })
     renderGenerationTasks()
@@ -681,7 +697,7 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
     // 独立 run_id 避免命中前序用例残留的 antd message（motion 关闭后 leave 不卸载）
     mockApis({
       runs: STABLE_RUNS,
-      directories: WS_DIRECTORIES,
+      directoryTree: WS_DIRECTORY_TREE,
       createResult: { run_id: 'run-create-wsprune', status: 'running' },
     })
     renderGenerationTasks()
@@ -695,6 +711,11 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
     // 开放模式：选影片、选一个静态目录 + 一个联网目录、填最低置信度
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '选择影片' }))
     fireEvent.click(await screen.findByTitle('教父（tt0068646）'))
+    // 默认闭环 → 先切开放（目录可选多个、两字段统一显示）
+    fireEvent.click(screen.getByRole('radio', { name: '开放' }))
+    await waitFor(() => {
+      expect(screen.getByRole('switch', { name: '开启网络热梗搜索' })).toBeInTheDocument()
+    })
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '标签目录' }))
     fireEvent.click(await screen.findByTitle('剧情风格'))
     fireEvent.click(await screen.findByTitle('获奖情况'))
@@ -716,6 +737,163 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
       policy: { dir_ids: ['dir_online_1'] },
     })
     expect(await screen.findByText(/已创建打标任务 run-create-wsprune/)).toBeInTheDocument()
+  })
+})
+
+describe('GenerationTasks 创建弹窗统一（默认闭环 + 统一 Top-N/打标粒度 + 粒度跟随目录）', () => {
+  function openCreateModal() {
+    fireEvent.click(screen.getByRole('button', { name: '创建任务' }))
+    return waitFor(() => {
+      expect(mockedApiFetch.mock.calls.some(([p]) => p === '/api/v1/dataset/assets')).toBe(true)
+    })
+  }
+
+  async function selectAsset() {
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: '选择影片' }))
+    fireEvent.click(await screen.findByTitle('教父（tt0068646）'))
+  }
+
+  it('默认模式为闭环', async () => {
+    mockApis({ runs: STABLE_RUNS })
+    renderGenerationTasks()
+    await screen.findByLabelText('生成任务列表')
+    await openCreateModal()
+
+    expect(screen.getByRole('radio', { name: '闭环' })).toBeChecked()
+    expect(screen.getByRole('radio', { name: '开放' })).not.toBeChecked()
+    expect(screen.getByRole('radio', { name: '联网搜索' })).not.toBeChecked()
+  })
+
+  it('两模式统一显示内容级 Top-N 与打标粒度，默认仅内容级', async () => {
+    mockApis({ runs: STABLE_RUNS })
+    renderGenerationTasks()
+    await screen.findByLabelText('生成任务列表')
+    await openCreateModal()
+
+    // 闭环默认态：两字段均渲染，Top-N 带 scene/char 配额说明，粒度默认仅内容级
+    expect(screen.getByRole('spinbutton', { name: '内容级 Top-N' })).toBeInTheDocument()
+    expect(screen.getByText('场景/角色每挂载点最多 2')).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: '全片' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '场景' })).not.toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '角色' })).not.toBeChecked()
+
+    // 切开放：两字段仍在且勾选值保持（统一字段不再随模式卸载）
+    fireEvent.click(screen.getByRole('radio', { name: '开放' }))
+    await waitFor(() => {
+      expect(screen.getByRole('spinbutton', { name: '内容级 Top-N' })).toBeInTheDocument()
+    })
+    expect(screen.getByRole('checkbox', { name: '全片' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '场景' })).not.toBeChecked()
+  })
+
+  it('开放载荷带 policy.max_tags 与 policy.target_scopes', async () => {
+    mockApis({
+      runs: STABLE_RUNS,
+      createResult: { run_id: 'run-open-scope', status: 'running' },
+    })
+    renderGenerationTasks()
+    await screen.findByLabelText('生成任务列表')
+    await openCreateModal()
+
+    await selectAsset()
+    fireEvent.click(screen.getByRole('radio', { name: '开放' }))
+    await waitFor(() => {
+      expect(screen.getByRole('switch', { name: '开启网络热梗搜索' })).toBeInTheDocument()
+    })
+    fireEvent.change(screen.getByRole('spinbutton', { name: '内容级 Top-N' }), {
+      target: { value: '5' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /创\s*建$/ }))
+
+    await waitFor(() => expect(postedBody()).toBeDefined())
+    expect(JSON.parse(postedBody()!)).toEqual({
+      assets: ['tt0068646'],
+      mode: 'open',
+      web_memes_enabled: false,
+      policy: { max_tags: 5, target_scopes: ['content'] },
+    })
+    expect(await screen.findByText(/已创建打标任务 run-open-scope/)).toBeInTheDocument()
+  })
+
+  it('闭环载荷带 policy.max_tags 与 policy.target_scopes', async () => {
+    mockApis({
+      runs: STABLE_RUNS,
+      createResult: { run_id: 'run-closed-scope', status: 'running' },
+    })
+    renderGenerationTasks()
+    await screen.findByLabelText('生成任务列表')
+    await openCreateModal()
+
+    await selectAsset()
+    fireEvent.change(screen.getByRole('spinbutton', { name: '内容级 Top-N' }), {
+      target: { value: '7' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /创\s*建$/ }))
+
+    await waitFor(() => expect(postedBody()).toBeDefined())
+    expect(JSON.parse(postedBody()!)).toEqual({
+      assets: ['tt0068646'],
+      mode: 'closed',
+      policy: { max_tags: 7, target_scopes: ['content'] },
+    })
+    expect(await screen.findByText(/已创建打标任务 run-closed-scope/)).toBeInTheDocument()
+  })
+
+  it('闭环选中场景目录后粒度锁定跟随（清空/切模式解锁恢复）', async () => {
+    mockApis({
+      runs: STABLE_RUNS,
+      directoryTree: SCENE_DIRECTORY_TREE,
+      createResult: { run_id: 'run-scope-lock', status: 'running' },
+    })
+    renderGenerationTasks()
+    await screen.findByLabelText('生成任务列表')
+    await openCreateModal()
+
+    await selectAsset()
+    // 锁定前自由勾选：全片 + 场景
+    fireEvent.click(screen.getByRole('checkbox', { name: '场景' }))
+    expect(screen.getByRole('checkbox', { name: '场景' })).toBeChecked()
+
+    // 恰选 1 个 applicable_scope=scene 的目录 → 粒度锁定为场景级并全部禁用
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: '标签目录' }))
+    fireEvent.click(await screen.findByTitle('情节事件'))
+    expect(await screen.findByText('跟随所选目录')).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: '全片' })).not.toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '场景' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '角色' })).not.toBeChecked()
+    for (const name of ['全片', '场景', '角色']) {
+      expect(screen.getByRole('checkbox', { name })).toBeDisabled()
+    }
+
+    // 清空目录 → 解锁并恢复锁定前的自由勾选（waitFor 等解锁重渲染落盘）
+    const removeIcon = document.querySelector('.ant-select-selection-item-remove')
+    expect(removeIcon).not.toBeNull()
+    fireEvent.click(removeIcon!)
+    await waitFor(() => expect(screen.queryByText('跟随所选目录')).not.toBeInTheDocument())
+    expect(screen.getByRole('checkbox', { name: '全片' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '场景' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '角色' })).not.toBeChecked()
+    for (const name of ['全片', '场景', '角色']) {
+      expect(screen.getByRole('checkbox', { name })).not.toBeDisabled()
+    }
+
+    // 重新选目录 → 再锁定；切到开放 → 解锁恢复（锁定只对闭环生效）
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: '标签目录' }))
+    fireEvent.click(await screen.findByTitle('情节事件'))
+    expect(await screen.findByText('跟随所选目录')).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: '场景' })).toBeDisabled()
+
+    fireEvent.click(screen.getByRole('radio', { name: '开放' }))
+    await waitFor(() => {
+      expect(screen.getByRole('switch', { name: '开启网络热梗搜索' })).toBeInTheDocument()
+    })
+    expect(screen.queryByText('跟随所选目录')).not.toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: '全片' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '场景' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '角色' })).not.toBeChecked()
+    for (const name of ['全片', '场景', '角色']) {
+      expect(screen.getByRole('checkbox', { name })).not.toBeDisabled()
+    }
   })
 })
 
@@ -745,7 +923,7 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
     expect(names).toEqual(expected)
   })
 
-  it('闭环任务详情只展示相关度数值无档位标签，抽屉中场景只保留理由不展示场景原文', async () => {
+  it('闭环任务详情只展示相关度数值无档位标签，抽屉证据正文换场景描述保留生成原因', async () => {
     mockApis({ runs: STABLE_RUNS })
     renderGenerationTasks()
 
@@ -764,29 +942,24 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
     const tagRow = (await within(detailSection).findByText('主角争执')).closest('tr')!
     expect(within(tagRow).getByText('内容特征标签/主题')).toBeInTheDocument()
     expect(within(tagRow).queryByText('dir_theme')).not.toBeInTheDocument()
-    // v17：closed 三块列表去掉粒度列（粒度由块标题「内容级标签」表达）
-    expect(within(tagRow).queryByText('整片')).not.toBeInTheDocument()
-    expect(within(detailSection).getByTestId('closed-scope-content')).toBeInTheDocument()
-    expect(within(detailSection).getByText('内容级标签（2）')).toBeInTheDocument()
+    expect(within(tagRow).getByText('整片')).toBeInTheDocument()
     expect(within(tagRow).getByText('0.87')).toBeInTheDocument()
     expect(within(tagRow).queryByText(/高相关|中相关|低相关/)).not.toBeInTheDocument()
     expect(within(tagRow).getByText('0.92')).toBeInTheDocument()
     expect(within(tagRow).getByText('贯穿全片的对抗主线')).toBeInTheDocument()
 
-    // 闭环行 generation_reason 为 null 时回退 applicability_reason（relevance 腿理由）
-    const crimeRow = within(detailSection).getByText('犯罪').closest('tr')!
-    expect(within(crimeRow).getByText('s2 中主角争执情节与标签描述的故事类型吻合')).toBeInTheDocument()
-
     // 点击标签名不再跳转资产详情
     fireEvent.click(within(tagRow).getByText('主角争执'))
     expect(screen.queryByText('资产详情占位')).not.toBeInTheDocument()
 
-    // 点击场景证据打开右侧抽屉：闭环只保留理由，不展示 scene_text 场景内容
+    // 点击场景证据打开右侧抽屉：闭环证据正文换场景描述（sceneText 命中），
+    // 落盘的判定理由只留在生成原因栏（tag 行与抽屉「生成原因」行）
     fireEvent.click(within(tagRow).getByRole('button', { name: '查看主角争执的 1 段场景证据' }))
     const drawer = await screen.findByRole('dialog')
-    expect(within(drawer).getByText('主角争执推搡')).toBeInTheDocument()
+    expect(within(drawer).getByText('主角推门走进房间，两人因家族事务发生争执。')).toBeInTheDocument()
     expect(within(drawer).getByText('01:05 - 01:11')).toBeInTheDocument()
-    expect(within(drawer).queryByText('主角推门走进房间，两人因家族事务发生争执。')).not.toBeInTheDocument()
+    expect(within(drawer).queryByText('主角争执推搡')).not.toBeInTheDocument()
+    expect(within(drawer).getByText('贯穿全片的对抗主线')).toBeInTheDocument()
     const mask = document.querySelector('.ant-drawer-mask')
     expect(mask).not.toBeNull()
     fireEvent.click(mask!)
@@ -794,32 +967,6 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
 
     fireEvent.click(screen.getByText('教父').closest('tr')!)
     expect(detailSection).not.toBeVisible()
-  })
-
-  it('闭环详情 meta 展示「已选标签粒度」，未勾选粒度的块不渲染', async () => {
-    // policy.levels 只勾内容级；旧 run 缺省 policy 视为全三开由下一条覆盖
-    const detail = { ...CLOSED_DETAIL, policy: { levels: ['content'] } }
-    mockApis({ runs: [RUNS[0]], detail })
-    renderGenerationTasks()
-
-    fireEvent.click((await screen.findByText('教父')).closest('tr')!)
-    const detailSection = await screen.findByLabelText('任务详情')
-    expect(within(detailSection).getByText('已选标签粒度')).toBeInTheDocument()
-    expect(within(detailSection).getByText('内容级')).toBeInTheDocument()
-    expect(within(detailSection).getByTestId('closed-scope-content')).toBeInTheDocument()
-    expect(within(detailSection).queryByTestId('closed-scope-scene')).not.toBeInTheDocument()
-    expect(within(detailSection).queryByTestId('closed-scope-character')).not.toBeInTheDocument()
-  })
-
-  it('闭环详情缺省 policy（旧 run）时已选粒度视为全三开', async () => {
-    const { policy: _omitted, ...legacyDetail } = CLOSED_DETAIL
-    mockApis({ runs: [RUNS[0]], detail: legacyDetail })
-    renderGenerationTasks()
-
-    fireEvent.click((await screen.findByText('教父')).closest('tr')!)
-    const detailSection = await screen.findByLabelText('任务详情')
-    expect(within(detailSection).getByText('已选标签粒度')).toBeInTheDocument()
-    expect(within(detailSection).getByText('内容级、场景级、角色级')).toBeInTheDocument()
   })
 
   it('闭环任务「审计」Tab 展示召回漏斗、候选踪迹与置信度三分量明细', async () => {

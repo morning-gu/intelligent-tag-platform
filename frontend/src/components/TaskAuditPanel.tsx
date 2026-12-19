@@ -437,7 +437,7 @@ function ClosedAssetAuditBlock({ audit }: { audit: ClosedMovieAudit }) {
           <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
             {`门控/过线丢弃 ${counts.n_gate} · 挂载失败 ${counts.n_unmountable} · ` +
               `上限截断 ${counts.n_m_cap} · 编造 ID ${counts.n_fabricated} · ` +
-              `调用批次 ${counts.n_batches}（解析重试 ${counts.parse_retries}） · 输出上限 M=${counts.max_tags}`}
+              `调用批次 ${counts.n_batches}（解析重试 ${counts.parse_retries}） · 内容级输出上限 M=${counts.max_tags}`}
           </Typography.Text>
         </div>
       </section>

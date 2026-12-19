@@ -1,4 +1,4 @@
-﻿"""模式 A 生成器：封闭式标签提取（Task 5）。
+"""模式 A 生成器：封闭式标签提取（Task 5）。
 
 流程（设计文档 §4.2）：按目录范围召回候选 → 剔除 dir_asset/dir_online
 目录的候选（元数据导入/联网搜索来源目录，不做内容语义打分）→ 空候选
@@ -137,6 +137,23 @@ scorer.py 内自拼 prompt，本生产器不再消费外部模板；v4 契约残
 （parse/templates/mock 模式 A）由 Task 3 逐一退役，Ccons 重评已随
 Task 2 切 v5 证据腿。
 
+v16 增量（2026-12-20 scope-unification B1a）：produce 按 target_scopes
+过滤候选池——粒度解析 `effective_scopes(spec, cfg)`：cfg.target_scopes
+（评测通道快照）?? spec.policy.target_scopes（生产通道）?? 全三级；
+未设 = 过滤恒真（候选池逐元素不变，现状行为）。过滤点在判空之后、
+拆池之前——未选中粒度的池结构性空缺（不评分、trace 不入册、漏斗
+计数自然收敛），不在 trace 层二次过滤。
+
+v17 增量（2026-12-20 scope-unification B1b，拍板 2）：全局选择收窄为
+内容级——max_tags(M) 只控 content 行（global_select 输入改 content
+池，保底/补足/M 截断语义不变），场景/角色行改走 selection.
+select_mount_rows 逐挂载点 (target_type, target_id) 分组 sf 降序取前
+`_MAX_TAGS_PER_MOUNT`（2）直接进产出（不参与全局 K 竞争，超限实例
+trace 记 m_cap）；合并后整体 sf 降序（入库行序既有口径）。5.6 汇总
+日志与 selection_counts 改内容级口径（文案补每挂载点上限）。无条件
+生效（无 target_scopes 前置条件）——无 mount 行时 select_mount_rows
+空入空出，content-only 路径行为不变（既有用例为回归门）。
+
 导入即注册：`register_producer(ClosedTagProducer())` 在模块顶层执行。
 分层红线：本模块不得 import fastapi（设计文档 §9.4）。
 """
@@ -156,13 +173,13 @@ from tagplatform.services.generation.closed.recall import (
     embed_content_texts, is_scoring_dir, recall_candidates,
     recall_candidates_per_dir)
 from tagplatform.services.generation.closed.run_config import (
-    ClosedRunConfig, from_settings)
+    _MAX_TAGS, ClosedRunConfig, from_settings)
 from tagplatform.services.generation.closed.scorer import (
-    _batch_splits, extract_evidence, fuse_sevi,
+    _MAX_SCORING_CHARACTERS, _batch_splits, extract_evidence, fuse_sevi,
     score_character_evidence, score_character_relevance, score_evidence,
     score_relevance, score_scene_evidence, score_scene_relevance)
 from tagplatform.services.generation.closed.selection import (
-    SelectionRow, anchor_top_select, global_select, selection_counts)
+    SelectionRow, global_select, select_mount_rows, selection_counts)
 from tagplatform.services.generation.closed.generate_recall import generate_recall_candidates
 from tagplatform.services.tags.library import (
     DIR_ASSET,
@@ -178,9 +195,20 @@ from tagplatform.settings import get_settings
 
 logger = logging.getLogger(__name__)
 
-# v17 场景/角色级锚点 Top 常量：每个场景/角色纯排分取前 2 条（用户拍板
-# 钉死，无配置入口）；门控照旧在打分阶段前置淘汰，选择阶段不设门槛。
-_TOP_PER_ANCHOR = 2
+# 每挂载点产出上限（scope-unification B1b，拍板 2）：场景/角色行不进
+# 全局 K 竞争、不吃 M 名额，逐挂载点 (target_type, target_id) 分组
+# sf 降序取前 2（超限实例 trace 记 m_cap）。
+_MAX_TAGS_PER_MOUNT = 2
+
+
+def _policy_max_tags(policy) -> int:
+    """closed 的全局输出上限 K：未设（None，dataclass 默认）回落 _MAX_TAGS。
+
+    GenerationPolicy.max_tags 自拍板 1 起默认 None（开放侧以 None 判别
+    "未设 Top-N"），closed 侧的消费点统一经此取值——显式 0 仍合法
+    （k=0 不短路召回、选择输出空），不用 `or` 以免吞掉 0。
+    """
+    return _MAX_TAGS if policy.max_tags is None else policy.max_tags
 
 
 def _pick_head_mid_tail(frames: tuple) -> list:
@@ -208,6 +236,19 @@ def _config_for_spec(spec: GenerationSpec) -> ClosedRunConfig:
     if closed_config is not None:
         return closed_config
     return from_settings(get_settings())
+
+
+def effective_scopes(spec: GenerationSpec, cfg: ClosedRunConfig) -> frozenset[str]:
+    """粒度过滤解析（scope-unification B1a）：本次生成实际参与的粒度集。
+
+    优先级 or 链：cfg.target_scopes（评测通道——closed_config 快照非
+    None 时整个 cfg 来自评测请求，粒度随快照走）?? spec.policy.
+    target_scopes（生产通道）?? 全三级 SCOPES。两侧都未设 → 全三级 =
+    现状行为（过滤恒真，候选池逐元素不变）。评测起跑的 meta 留痕
+    （Task 4）复用本判定，粒度口径单源不漂移。
+    """
+    scopes = cfg.target_scopes or spec.policy.target_scopes
+    return frozenset(scopes) if scopes else frozenset(SCOPES)
 
 
 def _resolve_frame_parts(spec: GenerationSpec) -> list[dict]:
@@ -311,6 +352,9 @@ class ClosedTagProducer:
         if library is None:
             raise ValueError("标签库未就绪，无法执行封闭式生成")
         cfg = _config_for_spec(spec)
+        # 粒度解析（scope-unification B1a）：cfg.target_scopes（评测）
+        #     ?? policy.target_scopes（生产）?? 全三级；过滤施加点见 3.1。
+        scopes = effective_scopes(spec, cfg)
         # 1. ICXML 生成召回加法腿（阶段 2.6，默认关）：LLM 凭世界知识
         #     自由生成基调词 + 整片基调中文概括 → 语义映射回库内 tag_id，
         #     补向量召回的口语化/情绪化表述盲区。失败降级空列表不抛错
@@ -349,7 +393,7 @@ class ClosedTagProducer:
                 embedder,
                 queries,
                 dir_ids=spec.policy.dir_ids,
-                k=max(spec.policy.max_tags, 0),
+                k=max(_policy_max_tags(spec.policy), 0),
                 multiplier=cfg.recall_multiplier,
                 batch=batch_size,
                 lambda_=cfg.recall_lambda,
@@ -383,11 +427,17 @@ class ClosedTagProducer:
         # 3. 空候选属配置错误：目录库未导入，显式失败优于静默空结果
         if not candidates:
             raise ValueError("候选标签为空，请先导入标签库")
+        # 3.1 粒度过滤（scope-unification B1a）：判空**之后**过滤——
+        #     粒度选择清空候选池（如 scene-only 无场景目录库）是正常
+        #     空产出，不是"未导库"配置错误；未设粒度时全三级过滤恒真，
+        #     池逐元素不变（现状行为红线）。by_id 取过滤后池——映射
+        #     范围与下游打分池严格一致。
+        candidates = [c for c in candidates if c.scope in scopes]
         by_id = {c.tag_id: c for c in candidates}
         if trace is not None:
             # 采集点 1：全局输出上限 M（策略原值；选择阶段的钳负是兜底，
             # 追踪按策略原值记录）
-            trace.set_max_tags(spec.policy.max_tags)
+            trace.set_max_tags(_policy_max_tags(spec.policy))
         # 3.5 多腿打分（v15，Phase 5）：无条件走 closed/scorer v5 多腿平
         #     契约路径——relevance 全量打分 → Srel 门控 → desc/dialogue/
         #     visual 证据腿 → fuse_sevi → Sf → 全局选择（编排详见
@@ -425,7 +475,7 @@ def _produce_v5(spec: GenerationSpec, llm, trace: ProduceTrace | None,
        ——池内候选对单锚点整体一批）；
     2. 候选按 candidate.scope 分三池（Phase 3）：content 池冻结原路径
        逐字节不变（回归底线）；scene 池逐场景遍历、character 池按
-       角色表全表遍历（v17 去除前 10 上限），各池内 relevance 腿打分 →
+       角色表序前 10 遍历（拍板 5），各池内 relevance 腿打分 →
        Srel=(score−1)/4；
     3. 门控（设计 §5.1，拍板 1 三级一致）：`Srel < cfg.gate_threshold`
        → 丢弃 + trace "gate" + dropped_gate 计数；
@@ -440,11 +490,12 @@ def _produce_v5(spec: GenerationSpec, llm, trace: ProduceTrace | None,
        reason，拍板 7）；character → `Mount("character",
        character_id)`（Evidence 从过门 relevance reason 正则提取——
        角色级出场场景材料天然携带场景行）；
-    6. 选择分轨（v17）：content 池 `global_select`（保底+补足；max_tags
-       即「内容级 Top N」仅对内容级生效；实例键 (tag_id, target_type,
-       target_id)——同标签多实例各占名额独立竞争，拍板 3）；scene/
-       character 池 `anchor_top_select`——每锚点纯排分取前
-       `_TOP_PER_ANCHOR`（=2）条，无保底无 Z 资格线（门控照旧前置）；
+    6. 全局选择（B1b 起内容级 + 挂载点级两段，拍板 2）：content 行走
+       `global_select`（两臂共用的全局选择，保底/补足/M 截断语义与
+       legacy 逐字节一致；实例键 (tag_id, target_type, target_id)——
+       同标签多实例各占名额独立竞争，拍板 3）；场景/角色行走
+       `select_mount_rows` 逐挂载点收窄（每挂载点 ≤2，不参与全局 K
+       竞争、不吃 M 名额）；合并后整体 sf 降序；
     7. ProducedTag 映射：Sf→relevance_score、Sevi→confidence、腿原分→
        evidence_scores（visual 启用时加键——行键数是档位可观察差异）、
        relevance reason→applicability_reason（贯通 Cver）。
@@ -458,51 +509,39 @@ def _produce_v5(spec: GenerationSpec, llm, trace: ProduceTrace | None,
     scene_pool = [c for c in candidates if c.scope == SCOPE_SCENE]
     character_pool = [c for c in candidates if c.scope == SCOPE_CHARACTER]
     scenes = spec.content.content.scenes
-    characters = spec.content.content.characters or []
-    # v16 粒度开关（levels）：未勾选粒度整池跳过（不打分、不入册
-    # trace——跳池候选若入册将永远 "unmentioned" 污染快照口径）
-    level_on = {scope: scope in spec.policy.levels
-                for scope in (SCOPE_CONTENT, SCOPE_SCENE, SCOPE_CHARACTER)}
-    if not any(level_on.values()):
-        raise ValueError(
-            "打标粒度至少勾选一项（content/scene/character）")
-    content_on = level_on[SCOPE_CONTENT] and bool(content_pool)
-    scene_on = level_on[SCOPE_SCENE] and bool(scene_pool) and bool(scenes)
-    character_on = level_on[SCOPE_CHARACTER] and bool(character_pool) \
-        and bool(characters)
+    characters = (spec.content.content.characters or [])[
+        :_MAX_SCORING_CHARACTERS]
     scenes_by_id = {scene.scene_id: scene for scene in scenes}
     if trace is not None:
-        # 1. content 池候选入册（原路径冻结：batch = 切批序；跳池不入册）
-        if content_on:
-            for batch_no, batch in enumerate(
-                    _batch_splits(content_pool, cfg.relevance_batch)):
-                trace.add_candidates([
-                    TraceCandidate(tag_id=c.tag_id, tag_name=c.tag_name,
-                                   dir_id=c.dir_id, recall=c.score,
-                                   batch=batch_no)
-                    for c in batch
-                ])
+        # 1. content 池候选入册（原路径冻结：batch = 切批序）
+        for batch_no, batch in enumerate(
+                _batch_splits(content_pool, cfg.relevance_batch)):
+            trace.add_candidates([
+                TraceCandidate(tag_id=c.tag_id, tag_name=c.tag_name,
+                               dir_id=c.dir_id, recall=c.score,
+                               batch=batch_no)
+                for c in batch
+            ])
         # scene/character 池按锚点 × 候选入册（复合键 (tag_id, 目标)——
-        # 同标签多实例多行；锚点序 = 遍历序；跳池不入册）
-        if scene_on:
-            for scene in scenes:
+        # 同标签多实例多行；锚点序 = 遍历序）
+        for scene in scenes:
+            if scene_pool:
                 for c in scene_pool:
                     trace.add_candidates([TraceCandidate(
                         tag_id=c.tag_id, tag_name=c.tag_name,
                         dir_id=c.dir_id, recall=c.score, batch=0,
                         target_type=SCOPE_SCENE,
                         target_id=scene.scene_id)])
-        if character_on:
-            for character in characters:
+        for character in characters:
+            if character_pool:
                 for c in character_pool:
                     trace.add_candidates([TraceCandidate(
                         tag_id=c.tag_id, tag_name=c.tag_name,
                         dir_id=c.dir_id, recall=c.score, batch=0,
                         target_type=SCOPE_CHARACTER,
                         target_id=character.character_id)])
-    # 2. content 池 relevance 腿（原路径冻结；跳池零调用）
-    verdicts = score_relevance(llm, spec, content_pool, cfg, trace) \
-        if content_on else []
+    # 2. content 池 relevance 腿（原路径冻结）
+    verdicts = score_relevance(llm, spec, content_pool, cfg, trace)
     # 3. 门控：Srel=(score−1)/4 < 阈值 → 丢弃
     dropped_gate = 0
     passing: list[dict] = []
@@ -568,8 +607,8 @@ def _produce_v5(spec: GenerationSpec, llm, trace: ProduceTrace | None,
         verdict_by_key[key] = verdict
         leg_scores_by_key[key] = leg_scores
         sevi_by_key[key] = sevi
-    # ---- Phase 3：场景池（锚点 = scenes[] 逐场景，拍板 2；跳池零调用） ----
-    if scene_on:
+    # ---- Phase 3：场景池（锚点 = scenes[] 逐场景，拍板 2） ----
+    if scene_pool and scenes:
         # 批参数是含 tag_id 的 dict 列表（_verdict_tag_dirs 契约）
         scene_batch_dicts = [{"tag_id": c.tag_id} for c in scene_pool]
         logger.info(
@@ -644,9 +683,8 @@ def _produce_v5(spec: GenerationSpec, llm, trace: ProduceTrace | None,
                 verdict_by_key[key] = verdict
                 leg_scores_by_key[key] = leg_scores
                 sevi_by_key[key] = sevi
-    # ---- Phase 3：角色池（锚点 = characters[] 全表遍历，v17 去除
-    # ---- 前 10 上限；跳池零调用） ----
-    if character_on:
+    # ---- Phase 3：角色池（锚点 = characters[] 表序前 10，拍板 2/5） ----
+    if character_pool and characters:
         character_batch_dicts = [{"tag_id": c.tag_id}
                                  for c in character_pool]
         logger.info(
@@ -706,48 +744,36 @@ def _produce_v5(spec: GenerationSpec, llm, trace: ProduceTrace | None,
                 verdict_by_key[key] = verdict
                 leg_scores_by_key[key] = leg_scores
                 sevi_by_key[key] = sevi
-    # 6. 选择（两臂共用本体；M 钳 ≥0 与 legacy 同口径）。v17 起按粒度
-    #    分轨：content 池走 global_select（max_tags 即用户填的「内容级
-    #    Top N」仅对内容级生效，组内保底/补足语义不变）；scene/character
-    #    池走 anchor_top_select——每个场景/角色（锚点）纯排分取前
-    #    _TOP_PER_ANCHOR 条（v17 用户拍板：Top2 常量钉死、无保底无 Z
-    #    资格线、门控照旧前置淘汰）。空粒度组（跳池或全门控）直接跳过
-    #    零调用。输出序：content → scene → character（各组内已按 sf
-    #    降序；入库行序按粒度分块，前端三块列表展示口径）
-    max_tags = max(spec.policy.max_tags, 0)
+    # 6. 全局选择（两臂共用本体；M 钳 ≥0 与 legacy 同口径）——B1b 起
+    #    M 收窄为内容级（拍板 2）：content 行走 global_select（保底/
+    #    补足/M 截断语义不变），场景/角色行走 select_mount_rows 逐挂载
+    #    点收窄（每挂载点 ≤ _MAX_TAGS_PER_MOUNT），不参与全局 K 竞争
+    max_tags = max(_policy_max_tags(spec.policy), 0)
     threshold = cfg.selection_threshold
-    selected: list[SelectionRow] = []
-    valid_dirs_total = 0
-    tops_total = 0
-    anchor_pool_total = 0
-    for scope in (SCOPE_CONTENT, SCOPE_SCENE, SCOPE_CHARACTER):
-        scope_rows = [row for row in rows
-                      if row.target_type == scope]
-        if not scope_rows:
-            continue
-        if scope == SCOPE_CONTENT:
-            scope_selected = global_select(scope_rows, max_tags=max_tags,
-                                           threshold=threshold, trace=trace)
-            valid_dirs, tops_n = selection_counts(scope_rows,
-                                                  max_tags=max_tags,
-                                                  threshold=threshold)
-            valid_dirs_total += valid_dirs
-            tops_total += tops_n
-        else:
-            scope_selected = anchor_top_select(
-                scope_rows, per_anchor=_TOP_PER_ANCHOR, trace=trace)
-            anchor_pool_total += len(scope_rows)
-        selected.extend(scope_selected)
-    # 5.6 同款选择汇总（v17 口径：内容级沿用保底/补足计数，场景/角色级
-    #    按锚点 Top2 计数——每锚点最多 2 条、无保底语义；丢弃只有门控
-    #    一类——编造 id 被完整性契约结构性排除；Phase 3 三池合流后
-    #    unmountable 语义消失；计数跨粒度组累加）
+    content_rows = [r for r in rows if r.target_type == SCOPE_CONTENT]
+    mount_rows = [r for r in rows if r.target_type != SCOPE_CONTENT]
+    content_selected = global_select(content_rows, max_tags=max_tags,
+                                     threshold=threshold, trace=trace)
+    mount_selected = select_mount_rows(mount_rows, cap=_MAX_TAGS_PER_MOUNT,
+                                       trace=trace)
+    # 产出合并后整体按 Sf 降序（入库行序 = 相关度降序的既有口径，v5 起
+    # 如此；global_select/select_mount_rows 各自的输出序已按 sf 降序，
+    # 合并后重排保持同款口径）
+    selected = sorted(content_selected + mount_selected,
+                      key=lambda row: -row.sf)
+    # 5.6 同款选择汇总（v5 变体：丢弃只有门控一类——编造 id 被完整性
+    # 契约结构性排除；Phase 3 三池合流后 unmountable 语义消失）。
+    # B1b 口径：保底/补足/进入选择只算内容行（保底计划只算内容目录，
+    # mount 行不吃 M 名额），日志文案补每挂载点上限
+    valid_dirs, tops_n = selection_counts(content_rows, max_tags=max_tags,
+                                          threshold=threshold)
     logger.info(
-        "v5 全局选择完成：进入选择 %d 条 → 内容级（保底 %d + 补足）+ "
-        "场景/角色级锚点 Top%d（入池 %d）= 输出 %d 条（内容级上限 M=%d，"
-        "Z=%.2f）；丢弃：门控不过 %d",
-        len(rows), tops_total, _TOP_PER_ANCHOR, anchor_pool_total,
-        len(selected), max_tags, threshold, dropped_gate)
+        "v5 全局选择完成：内容级进入选择 %d 条 → 有效目录 %d 个、保底 %d "
+        "+ 补足 %d = 内容输出 %d 条（上限 M=%d 只控内容级，Z=%.2f），场景"
+        "/角色挂载行 %d 条（每挂载点 ≤%d）；丢弃：门控不过 %d",
+        len(content_rows), valid_dirs, tops_n,
+        len(content_selected) - tops_n, len(content_selected), max_tags,
+        threshold, len(mount_selected), _MAX_TAGS_PER_MOUNT, dropped_gate)
     # 7. ProducedTag 映射
     produced: list[ProducedTag] = []
     for row in selected:
@@ -769,6 +795,7 @@ def _produce_v5(spec: GenerationSpec, llm, trace: ProduceTrace | None,
             evidence_scores=dict(leg_scores_by_key[key]),
             # relevance 腿 reason 随行带出（贯通 Cver，parse 层已校验非空）
             applicability_reason=verdict["reason"],
+            generation_reason=verdict["reason"],
         ))
     return produced
 

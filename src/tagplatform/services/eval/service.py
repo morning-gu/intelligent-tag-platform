@@ -86,6 +86,7 @@ from tagplatform.services.eval.dataset import (
     select_movies,
     usable_movies,
 )
+from tagplatform.services.eval.movie_breakdown import summarize_movies
 from tagplatform.services.eval.report import (
     _dump_json,
     assemble_report,
@@ -765,8 +766,8 @@ class ClosedEvalService:
         attempt = len(meta.get("retries", [])) + 1
         archive = source / "retries" / f"attempt-{attempt}"
         archive.mkdir(parents=True, exist_ok=True)
-        for name in ("raw_results.json", "report.json", "report.md",
-                     "metrics.csv"):
+        for name in ("raw_results.json", "breakdown.json", "report.json",
+                     "report.md", "metrics.csv"):
             artifact = source / name
             if artifact.is_file():
                 artifact.replace(archive / name)
@@ -1281,7 +1282,7 @@ class ClosedEvalService:
 
     def _write_artifacts(self, job: _EvalJob, results: list[MovieResult],
                          status: str, error: str | None) -> None:
-        """终态写盘（worker 主线程）：meta → raw_results → 报告三件套 → live 清理。
+        """终态写盘（worker 主线程）：meta → raw_results → breakdown → 报告三件套 → live 清理。
 
         写序非原子（meta 先行、报告最后）：读侧（history）对缺失/截断的
         report.json 按「该 run 无报告」容错。live.json 的 unlink 收尾在
@@ -1324,6 +1325,14 @@ class ClosedEvalService:
         rows = self._result_rows(job, results)
         _dump_json(run_dir / "meta.json", meta)
         _dump_json(run_dir / "raw_results.json", rows)
+        # 评测指标落盘（2026-12-20）：逐片摘要按 run 自己的库（context 起
+        # 跑快照——并发多 run 库不同也不交叉）现算冻结进 breakdown.json，
+        # 读侧直读——服务重启不再有「进程内库快照清空 → 明细全 None 暂无」
+        # 的窗口。库未就绪（无库运行）→ 空相关集口径与请求时现算一致。
+        library_ids = ({t.tag_id for t in job.context.library.tags()}
+                       if job.context.library is not None else set())
+        _dump_json(run_dir / "breakdown.json",
+                   summarize_movies(rows, library_ids))
         report = assemble_report(results, job.gt, job.tag_universe,
                                  DEFAULT_THETAS, DEFAULT_KS, meta=meta)
         write_report(run_dir, report)

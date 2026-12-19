@@ -2,7 +2,9 @@
 // - 围绕「任务即影片」设计，默认折叠仅展示任务列表；
 // - 点击任意任务行向下展开任务详情（统一双 Tab：标签展示 | 审计）；
 // - 创建任务弹窗：单选影片，自动复用内容管理的数据集根配置，无需手动输入数据集根；
-//   open 模式表单只留对外配置（两个业务特性开关），合批/并发度等内部执行参数走服务端默认值；
+//   open/closed 共用「内容级 Top-N / 打标粒度」两字段（target_scopes 恒发、
+//   max_tags 选填），闭环默认且粒度可跟随所选目录锁定；open 仍只留两个业务
+//   特性开关，合批/并发度等内部执行参数走服务端默认值；
 //   websearch 模式只选联网目录（dir_online，不选 = 全部），搜索引擎由后端默认 bocha。
 import {
   Alert,
@@ -28,7 +30,7 @@ import {
 import type { TableProps } from 'antd'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { listAssets, type DatasetAsset } from '../../api/dataset'
-import { fetchTagDirectoryOptions } from '../../api/directoryOptions'
+import { fetchTagDirectoryOptions, type TagDirectoryOption } from '../../api/directoryOptions'
 import type { DirType } from '../../api/catalog'
 import {
   ALL_TAG_TARGET_SCOPES,
@@ -71,9 +73,10 @@ const RUN_STATUS_COLORS: Record<string, string> = {
   interrupted: 'default',
 }
 
-/** 创建表单值：open 模式只收集对外配置（两个业务特性开关），合批/并发度等
- * 内部执行参数不进表单，载荷缺省交由服务端默认值；websearch 模式的
- * dir_ids 只含联网目录（不选 = 全部）。 */
+/** 创建表单值：max_tags（内容级 Top-N）与 target_scopes（打标粒度）两模式
+ * 共用；open 模式另收集两个业务特性开关，合批/并发度等内部执行参数不进
+ * 表单，载荷缺省交由服务端默认值；websearch 模式的 dir_ids 只含联网目录
+ * （不选 = 全部）。 */
 interface CreateFormValues {
   asset_id: string
   mode: string
@@ -84,32 +87,9 @@ interface CreateFormValues {
   min_confidence?: number
   web_memes_enabled?: boolean
   film_references_enabled?: boolean
-  /** closed 模式打标粒度（默认仅内容级；至少勾一项） */
-  levels?: string[]
 }
 
 const TITLE_ONLY_MODE = 'websearch'
-
-/** closed 模式粒度勾选项（value 对齐后端 GenerationPolicy.levels） */
-const LEVEL_OPTIONS = [
-  { label: '内容级', value: 'content' },
-  { label: '场景级', value: 'scene' },
-  { label: '角色级', value: 'character' },
-]
-
-/** 详情 meta「已选标签粒度」：读 run 的 policy.levels；旧 run 缺省视为全三开。 */
-function resolveClosedLevels(levels: unknown): string[] {
-  const defaults = ['content', 'scene', 'character']
-  if (!Array.isArray(levels) || levels.length === 0) return defaults
-  const values = LEVEL_OPTIONS.map((option) => option.value)
-  return levels.filter((item): item is string => typeof item === 'string' && values.includes(item))
-}
-
-function resolveClosedLevelNames(levels: unknown): string {
-  return resolveClosedLevels(levels)
-    .map((value) => LEVEL_OPTIONS.find((option) => option.value === value)?.label ?? value)
-    .join('、')
-}
 
 function assetOptionLabel(a: DatasetAsset): string {
   return `${a.title}（${a.asset_id}）`
@@ -237,14 +217,6 @@ function RunDetailWorkspace({ run }: { run: GenerationRunMeta }) {
           },
         ]
       : []),
-    ...(detail.mode === 'closed'
-      ? [
-          {
-            label: '已选标签粒度',
-            value: resolveClosedLevelNames(detail.policy?.levels),
-          },
-        ]
-      : []),
   ]
 
   return (
@@ -300,7 +272,6 @@ function RunDetailWorkspace({ run }: { run: GenerationRunMeta }) {
                 openAudits={detail.audit}
                 directoryPaths={closedDirectoryPaths}
                 sceneText={detail.scene_text}
-                levels={detail.mode === 'closed' ? resolveClosedLevels(detail.policy?.levels) : undefined}
               />
             ),
           },
@@ -328,17 +299,15 @@ export default function GenerationTasks() {
   const [createOpen, setCreateOpen] = useState(false)
   const [assets, setAssets] = useState<DatasetAsset[]>([])
   const [assetsLoading, setAssetsLoading] = useState(false)
-  const [directoryChoices, setDirectoryChoices] = useState<
-    { value: string; label: string; dir_type: DirType | null }[]
-  >([])
+  const [directoryChoices, setDirectoryChoices] = useState<TagDirectoryOption[]>([])
   const [directoriesLoading, setDirectoriesLoading] = useState(false)
   const [creating, setCreating] = useState(false)
   const [createForm] = Form.useForm<CreateFormValues>()
-  const createMode = Form.useWatch('mode', createForm) ?? 'open'
-  // levels 上一次非空选择：antd Checkbox.Group 的 onChange 触发时表单值
-  // 已被 rc-field-form 更新——空数组时 getFieldValue 只能拿到 []，恢复
-  // 「至少保留一项」须参照编辑前的值
-  const lastLevelsRef = useRef<string[]>(['content'])
+  const createMode = Form.useWatch('mode', createForm) ?? 'closed'
+  // 打标粒度是否被「跟随所选目录」锁定（拍板 6，仅闭环）
+  const [scopeLocked, setScopeLocked] = useState(false)
+  // 锁定前记住的自由勾选值：解锁（清空目录/离开闭环）时恢复原选择
+  const freeScopesRef = useRef<TagTargetScope[] | null>(null)
 
   const loadRuns = useCallback(async () => {
     setLoading(true)
@@ -382,6 +351,9 @@ export default function GenerationTasks() {
 
   function openCreate() {
     createForm.resetFields()
+    // 重置粒度锁定状态：上一次弹窗的锁定残留不得带进新表单
+    freeScopesRef.current = null
+    setScopeLocked(false)
     setAssetsLoading(true)
     listAssets()
       .then((rows) => setAssets(rows))
@@ -424,6 +396,40 @@ export default function GenerationTasks() {
     }
   }
 
+  /** 解除粒度锁定并恢复锁定前记住的自由勾选值（拍板 6）。 */
+  function unlockScope() {
+    if (freeScopesRef.current !== null) {
+      createForm.setFieldValue('target_scopes', freeScopesRef.current)
+      freeScopesRef.current = null
+    }
+    setScopeLocked(false)
+  }
+
+  /** 粒度跟随目录（拍板 6）：仅闭环生效——恰选 1 个已声明 applicable_scope
+   * 的目录时，把打标粒度锁定为该目录粒度并禁用勾选（extra 标注「跟随所选
+   * 目录」），锁定前的自由勾选值记入 ref；清空/改多目录或离开闭环时解锁
+   * 恢复。目录未声明粒度不联动。 */
+  function syncScopeLock() {
+    const mode = createForm.getFieldValue('mode')
+    const dirIds: string[] = createForm.getFieldValue('dir_ids') ?? []
+    const selected =
+      mode === 'closed' && dirIds.length === 1
+        ? directoryChoices.find((opt) => opt.value === dirIds[0])
+        : undefined
+    const scope = ALL_TAG_TARGET_SCOPES.find((s) => s === selected?.applicable_scope)
+    if (scope) {
+      // 锁定中换选另一目录不覆盖最初自由值：解锁时仍恢复最初的选择
+      if (freeScopesRef.current === null) {
+        const current = createForm.getFieldValue('target_scopes') as TagTargetScope[] | undefined
+        freeScopesRef.current = current?.length ? current : ['content']
+      }
+      createForm.setFieldValue('target_scopes', [scope])
+      setScopeLocked(true)
+    } else {
+      unlockScope()
+    }
+  }
+
   async function handleCreateSubmit() {
     let values: CreateFormValues
     try {
@@ -439,21 +445,17 @@ export default function GenerationTasks() {
       const onlineIds = (values.dir_ids ?? []).filter((id) => onlineValues.has(id))
       if (onlineIds.length > 0) policy.dir_ids = onlineIds
     } else {
-      // open/closed 口径：max_tags 仅闭环收集；min_confidence 按表单值收集；
-      // dir_ids 全目录可选（不选 = 全库）；闭环分类任务限定单目录（兜底裁剪）。
-      if (values.mode === 'closed' && values.max_tags !== undefined) policy.max_tags = values.max_tags
-      // 闭环粒度开关：至少勾一项由表单交互保证（取消唯一勾选被拒）
-      if (values.mode === 'closed' && values.levels?.length) policy.levels = values.levels
+      // open/closed 口径统一：max_tags（内容级 Top-N）两模式均收集（defined
+      // 时发，开放侧由后端按粒度派生 per_dir）；min_confidence 按表单值收集；
+      // target_scopes 两模式恒发（默认 ['content']）；dir_ids 全目录可选
+      // （不选 = 全库）；闭环分类任务限定单目录（兜底裁剪）。
+      if (values.max_tags !== undefined) policy.max_tags = values.max_tags
       if (values.min_confidence !== undefined) policy.min_confidence = values.min_confidence
       if (values.dir_ids?.length) {
         // 闭环（固定值分类）任务限定只能选择一个标签目录
         policy.dir_ids = values.mode === 'closed' ? values.dir_ids.slice(0, 1) : values.dir_ids
       }
-      if (
-        values.mode === 'open' &&
-        values.target_scopes?.length &&
-        values.target_scopes.length < ALL_TAG_TARGET_SCOPES.length
-      ) {
+      if (values.target_scopes?.length) {
         policy.target_scopes = values.target_scopes
       }
       if (values.mode === 'open' && values.catalog_hits_consume_quota === false) {
@@ -464,12 +466,13 @@ export default function GenerationTasks() {
       assets: [values.asset_id],
       mode: values.mode,
       ...(Object.keys(policy).length > 0 ? { policy } : {}),
-      // open 模式只透出对外配置：热梗开关恒带，开启时 provider 隐式补 bocha
-      //（后端 _merge_policy 422 守卫「开启网络热梗搜索时请选择搜索引擎」）；
+      // open 模式只透出对外配置：热梗开关恒带（切模式晚挂载时 store 可能缺
+      // initialValue，兜底 ?? false 与开关显示态一致），开启时 provider 隐式补
+      // bocha（后端 _merge_policy 422 守卫「开启网络热梗搜索时请选择搜索引擎」）；
       // 合批 generation_batch 与并发度缺省走服务端默认值，前端不再提交。
       ...(values.mode === 'open'
         ? {
-            web_memes_enabled: values.web_memes_enabled,
+            web_memes_enabled: values.web_memes_enabled ?? false,
             ...(values.web_memes_enabled ? { web_memes_provider: 'bocha' as const } : {}),
             ...(values.film_references_enabled ? { film_references_enabled: true } : {}),
           }
@@ -740,7 +743,7 @@ export default function GenerationTasks() {
               placeholder="搜索并选择一部影片"
             />
           </Form.Item>
-          <Form.Item name="mode" label="模式" initialValue="open">
+          <Form.Item name="mode" label="模式" initialValue="closed">
             <Radio.Group
               options={Object.entries(ORIGIN_LABELS).map(([value, label]) => ({
                 value,
@@ -751,6 +754,8 @@ export default function GenerationTasks() {
                 if (e.target.value === TITLE_ONLY_MODE) pruneDirIdsToOnline()
                 // 切到闭环模式时目录只留第一个（分类任务限定单目录）
                 if (e.target.value === 'closed') pruneDirIdsToOne()
+                // 粒度跟随目录只对闭环生效：进入闭环按当前目录重算锁定，离开闭环解锁恢复
+                syncScopeLock()
               }}
             />
           </Form.Item>
@@ -780,19 +785,35 @@ export default function GenerationTasks() {
                       ? '默认全库；分类任务只能选择一个标签目录'
                       : '默认全库，选择目录时包含其子目录'
                   }
+                  onChange={() => {
+                    // 拍板 6：目录变化即按当前模式与所选目录重算粒度锁定
+                    //（闭环恰选 1 个已声明粒度的目录 → 锁定；清空/改多 → 解锁恢复）
+                    syncScopeLock()
+                  }}
                 />
               </Form.Item>
-              {createMode === 'open' && (
-                <Form.Item
-                  name="target_scopes"
-                  label="标签级别"
-                  initialValue={ALL_TAG_TARGET_SCOPES}
-                  rules={[{ type: 'array', required: true, min: 1, message: '请至少选择一种标签级别' }]}
-                >
-                  <Checkbox.Group options={TAG_TARGET_SCOPE_OPTIONS} />
-                </Form.Item>
-              )}
+              <Form.Item
+                name="target_scopes"
+                label="打标粒度"
+                initialValue={['content']}
+                rules={[{ type: 'array', required: true, min: 1, message: '请至少选择一种标签粒度' }]}
+                extra={scopeLocked ? '跟随所选目录' : undefined}
+              >
+                <Checkbox.Group options={TAG_TARGET_SCOPE_OPTIONS} disabled={scopeLocked} />
+              </Form.Item>
               <div className="ui-form-grid">
+                <Form.Item name="max_tags" label="内容级 Top-N" extra="场景/角色每挂载点最多 2">
+                  <InputNumber min={1} placeholder="默认 10" style={{ width: '100%' }} />
+                </Form.Item>
+                <Form.Item name="min_confidence" label="最低置信度">
+                  <InputNumber
+                    min={0}
+                    max={1}
+                    step={0.1}
+                    placeholder="默认 0.7"
+                    style={{ width: '100%' }}
+                  />
+                </Form.Item>
                 {createMode === 'open' && (
                   <Form.Item
                     name="web_memes_enabled"
@@ -823,45 +844,6 @@ export default function GenerationTasks() {
                     <Switch aria-label="命中库词占用配额" />
                   </Form.Item>
                 )}
-                {createMode === 'closed' && (
-                  <Form.Item
-                    name="max_tags"
-                    label="内容级 Top N"
-                    tooltip="仅内容级生效：内容级标签按分数取前 N 条；场景级/角色级恒为每场景/角色 Top2，不受此项影响"
-                  >
-                    <InputNumber min={1} placeholder="默认 10" style={{ width: '100%' }} />
-                  </Form.Item>
-                )}
-                {createMode === 'closed' && (
-                  <Form.Item
-                    name="levels"
-                    label="打标粒度"
-                    initialValue={['content']}
-                    tooltip="勾选参与打标的粒度；场景级/角色级每场景/角色恒取 Top2"
-                  >
-                    <Checkbox.Group
-                      options={LEVEL_OPTIONS}
-                      onChange={(checkedValues) => {
-                        // 至少保留一项：取消唯一勾选时回滚到编辑前选择
-                        if (!checkedValues.length) {
-                          createForm.setFieldValue('levels', lastLevelsRef.current)
-                          message.warning('至少保留一个打标粒度')
-                          return
-                        }
-                        lastLevelsRef.current = checkedValues as string[]
-                      }}
-                    />
-                  </Form.Item>
-                )}
-                <Form.Item name="min_confidence" label="最低置信度">
-                  <InputNumber
-                    min={0}
-                    max={1}
-                    step={0.1}
-                    placeholder="默认 0.7"
-                    style={{ width: '100%' }}
-                  />
-                </Form.Item>
               </div>
             </>
           )}

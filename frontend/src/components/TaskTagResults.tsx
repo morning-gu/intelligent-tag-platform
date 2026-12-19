@@ -5,7 +5,7 @@ import { type CandidateSource } from '../api/candidateProvenance'
 import type { OpenMovieAudit } from '../api/evalOpen'
 import type { GenerationRunResult } from '../api/generationRuns'
 import { formatTimestamp } from '../api/review'
-import { TARGET_TYPE_LABELS } from '../shared/labels'
+import { SCOPE_LABELS, TARGET_TYPE_LABELS } from '../shared/labels'
 import { computeOpenNovelty } from '../shared/novelty'
 import CandidateSourceTags from './CandidateSourceTags'
 import './TaskTagResults.css'
@@ -14,13 +14,8 @@ const { Text, Paragraph } = Typography
 
 const SCENE_METADATA_PREFIX = /^(?:台词|氛围|人物情绪|地点|音乐)\s*[:：]/
 
-const MOUNT_LEVEL_LABELS: Record<string, string> = {
-  content: '全片级',
-  scene: '场景级',
-  character: '角色级',
-}
-
-const MOUNT_LEVEL_ORDER = ['content', 'scene', 'character']
+/** 层级选项与默认回退的固定顺序：内容级是主工作面（GT 与审核主战场）故居首。 */
+const SCOPE_ORDER = ['content', 'scene', 'character']
 
 /**
  * 开放任务场景剧情概括提取：
@@ -90,31 +85,25 @@ function formatCharacterLabel(targetId?: string | null, targetName?: string | nu
   return '角色级'
 }
 
-/** 内容打标标签展示：open/websearch 走单表（粒度列等全量列组）；
- * closed（v17）按 内容级/场景级/角色级 三块独立列表展示——
- * 未勾选粒度或无输出的块整块不渲染；场景/角色块以「场景 id / 角色 id」
- * 列替代粒度列（粒度由块标题表达）。 */
 export default function TaskTagResults({
   mode,
   results,
   openAudits,
   directoryPaths,
   sceneText,
-  levels,
 }: {
   mode?: string
   results: GenerationRunResult[]
   openAudits?: Record<string, OpenMovieAudit>
   directoryPaths?: Record<string, string>
   sceneText?: Record<string, Record<string, string>>
-  /** closed 粒度开关（meta.policy.levels；缺省视为全三开——旧 run 兼容） */
-  levels?: string[]
 }) {
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
-  const [targetFilter, setTargetFilter] = useState<string>('all')
+  // null = 用户未手动选择过层级：默认回退只在初次渲染判定（结果行异步到位时跟随推导），
+  // 手动选择后锁定，不随行集变化（运行中任务轮询刷新）反复跳变。
+  const [targetFilter, setTargetFilter] = useState<string | null>(null)
   const isOpen = mode === 'open'
   const isWebsearch = mode === 'websearch'
-  const isClosed = mode === 'closed'
 
   const rows: ResultRow[] = results.map((result, index) => {
     const openAudit = openAudits?.[result.asset_id]
@@ -126,7 +115,7 @@ export default function TaskTagResults({
       result.dir_name ||
       result.dir_id ||
       '未归属'
-    const reasonText = result.generation_reason || result.applicability_reason || extras.reason || null
+    const reasonText = result.generation_reason || extras.reason || null
     return {
       key: `${result.asset_id}-${result.tag_name}-${index}`,
       result,
@@ -138,20 +127,17 @@ export default function TaskTagResults({
     }
   }).sort((a, b) => (b.score ?? -Infinity) - (a.score ?? -Infinity))
 
-  const availableTargetTypes = Array.from(
-    new Set(rows.map((row) => row.result.target_type).filter((t): t is string => !!t)),
-  ).sort((a, b) => {
-    const ai = MOUNT_LEVEL_ORDER.indexOf(a)
-    const bi = MOUNT_LEVEL_ORDER.indexOf(b)
-    if (ai === -1 && bi === -1) return a.localeCompare(b)
-    if (ai === -1) return 1
-    if (bi === -1) return -1
-    return ai - bi
-  })
-  const effectiveTargetFilter =
-    isOpen && (targetFilter === 'all' || availableTargetTypes.includes(targetFilter))
-      ? targetFilter
-      : 'all'
+  // 拍板 5：闭环/开放任务详情恒显示挂载层级选择框（websearch 维持不显示）；
+  // 老 run 行无 target_type 时隐藏（Review Focus 4 兼容红线）。
+  const showTargetFilter =
+    (isOpen || mode === 'closed') && rows.some((row) => row.result.target_type)
+  // 默认内容级；内容级 0 条时回落首个非空层级（序 content→scene→character），
+  // 避免 scene-dir 任务详情默认空屏；三级全空（如老数据仅未知粒度）回落全部层级。
+  const defaultTargetFilter =
+    SCOPE_ORDER.find((type) => rows.some((row) => row.result.target_type === type)) ?? 'all'
+  const effectiveTargetFilter = showTargetFilter
+    ? (targetFilter ?? defaultTargetFilter)
+    : 'all'
   const visibleRows =
     effectiveTargetFilter === 'all'
       ? rows
@@ -162,26 +148,6 @@ export default function TaskTagResults({
   const selectedSceneMap = selected ? sceneText?.[selected.result.asset_id] : undefined
 
   // 联网搜索无置信度计算与相似度对齐（相关度），粒度对审核无参考价值 → 这些列不展示
-  const relevanceColumn: NonNullable<TableProps<ResultRow>['columns']>[number] = {
-    title: isOpen ? '新颖度' : '相关度',
-    key: 'relevance_score',
-    align: 'right',
-    render: (_, { score }) => score === null
-      ? <Text type="secondary">—</Text>
-      : <span className="ui-num">{score.toFixed(2)}</span>,
-  }
-  const confidenceColumn: NonNullable<TableProps<ResultRow>['columns']>[number] = {
-    title: '置信度',
-    key: 'confidence',
-    align: 'right',
-    render: (_, { result }) => (
-      <span className="ui-num">
-        {result.confidence != null
-          ? result.confidence.toFixed(2)
-          : <Text type="secondary">暂无</Text>}
-      </span>
-    ),
-  }
   const websearchHiddenColumns: NonNullable<TableProps<ResultRow>['columns']> = isWebsearch
     ? []
     : [
@@ -213,200 +179,141 @@ export default function TaskTagResults({
             ? <CandidateSourceTags sources={row.sources} />
             : <Text type="secondary">—</Text>,
         }] : []),
-        relevanceColumn,
-        confidenceColumn,
+        {
+          title: isOpen ? '新颖度' : '相关度',
+          key: 'relevance_score',
+          align: 'right',
+          render: (_, { score }) => score === null
+            ? <Text type="secondary">—</Text>
+            : <span className="ui-num">{score.toFixed(2)}</span>,
+        },
+        {
+          title: '置信度',
+          key: 'confidence',
+          align: 'right',
+          render: (_, { result }) => (
+            <span className="ui-num">
+              {result.confidence != null
+                ? result.confidence.toFixed(2)
+                : <Text type="secondary">暂无</Text>}
+            </span>
+          ),
+        },
       ]
 
-  const tagColumn: NonNullable<TableProps<ResultRow>['columns']>[number] = {
-    title: '标签',
-    key: 'tag',
-    render: (_, { result }) => (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-        <Text strong className="ui-table-text" title={result.tag_name}>{result.tag_name}</Text>
-        {/* 开放/联网搜索不在标签列渲染释义：开放有来源列、联网搜索的释义与生成原因同文，避免重复 */}
-        {!isOpen && !isWebsearch && result.candidate_description && (
-          <Text type="secondary" className="ui-table-text" title={result.candidate_description} style={{ fontSize: 12 }}>
-            {result.candidate_description}
-          </Text>
-        )}
-      </div>
-    ),
-  }
-  const directoryColumn: NonNullable<TableProps<ResultRow>['columns']>[number] = {
-    title: '目录',
-    key: 'directory',
-    render: (_, row) =>
-      row.directoryLabel === '未归属' ? (
-        <Text type="secondary">未归属</Text>
-      ) : (
-        <span className="ui-table-text" title={row.directoryLabel}>{row.directoryLabel}</span>
-      ),
-  }
-  const reasonColumn: NonNullable<TableProps<ResultRow>['columns']>[number] = {
-    title: '生成原因',
-    key: 'generation_reason',
-    render: (_, row) =>
-      row.reasonText ? (
-        <Tooltip title={row.reasonText} placement="topLeft">
-          <span className="ui-table-text">{row.reasonText}</span>
-        </Tooltip>
-      ) : (
-        <Text type="secondary">—</Text>
-      ),
-  }
-  const evidenceColumn: NonNullable<TableProps<ResultRow>['columns']>[number] = {
-    // 联网搜索的证据来自检索资料（web 命中片段）而非场景时间轴 → 标题改「检索资料」
-    title: isWebsearch ? '检索资料' : '场景证据',
-    key: 'evidence',
-    align: 'center',
-    render: (_, row) => {
-      const count = row.result.evidence.length
-      if (count > 0) {
-        return (
-          <Button
-            size="small"
-            type="link"
-            aria-label={
-              isWebsearch
-                ? `查看${row.result.tag_name}的 ${count} 条检索资料`
-                : `查看${row.result.tag_name}的 ${count} 段场景证据`
-            }
-            onClick={() => setSelectedKey(row.key)}
-          >
-            {`${count} 段`}
-          </Button>
-        )
-      }
-      if (isOpen && (row.result.candidate_description || row.reasonText || row.sources.length > 0)) {
-        return (
-          <Button
-            size="small"
-            type="link"
-            aria-label={`查看${row.result.tag_name}的详情`}
-            onClick={() => setSelectedKey(row.key)}
-          >
-            详情
-          </Button>
-        )
-      }
-      return <Text type="secondary">—</Text>
-    },
-  }
-
   const columns: NonNullable<TableProps<ResultRow>['columns']> = [
-    tagColumn,
-    directoryColumn,
-    ...websearchHiddenColumns,
-    reasonColumn,
-    evidenceColumn,
-  ]
-
-  // ---- closed 三块列表（v17）：内容级/场景级/角色级分独立列表展示 ----
-  // 未勾选（levels 不含）或无该粒度标签输出的块整块不渲染；场景级带
-  // 场景 id 列、角色级带角色 id 列、去掉粒度列（粒度由块标题表达）。
-  const closedScopeOrder = ['content', 'scene', 'character'] as const
-  const closedScopeTitles: Record<string, string> = {
-    content: '内容级标签',
-    scene: '场景级标签',
-    character: '角色级标签',
-  }
-  const selectedLevels = levels && levels.length > 0 ? levels : ['content', 'scene', 'character']
-  const closedBlocks = isClosed
-    ? closedScopeOrder
-        .filter((scope) => selectedLevels.includes(scope))
-        .map((scope) => ({
-          scope,
-          rows: rows.filter((row) => (row.result.target_type || 'content') === scope),
-        }))
-        .filter((block) => block.rows.length > 0)
-    : []
-
-  function closedScopeColumns(scope: string): NonNullable<TableProps<ResultRow>['columns']> {
-    const scopeColumns: NonNullable<TableProps<ResultRow>['columns']> = [
-      tagColumn,
-      directoryColumn,
-    ]
-    if (scope !== 'content') {
-      scopeColumns.push({
-        title: scope === 'scene' ? '场景 id' : '角色 id',
-        key: 'target_id',
-        render: (_, { result }) => (
-          <span className="ui-mono">{result.target_id || '暂无'}</span>
+    {
+      title: '标签',
+      key: 'tag',
+      render: (_, { result }) => (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+          <Text strong className="ui-table-text" title={result.tag_name}>{result.tag_name}</Text>
+          {/* 开放/联网搜索不在标签列渲染释义：开放有来源列、联网搜索的释义与生成原因同文，避免重复 */}
+          {!isOpen && !isWebsearch && result.candidate_description && (
+            <Text type="secondary" className="ui-table-text" title={result.candidate_description} style={{ fontSize: 12 }}>
+              {result.candidate_description}
+            </Text>
+          )}
+        </div>
+      ),
+    },
+    {
+      title: '目录',
+      key: 'directory',
+      render: (_, row) =>
+        row.directoryLabel === '未归属' ? (
+          <Text type="secondary">未归属</Text>
+        ) : (
+          <span className="ui-table-text" title={row.directoryLabel}>{row.directoryLabel}</span>
         ),
-      })
-    }
-    scopeColumns.push(relevanceColumn, confidenceColumn, reasonColumn, evidenceColumn)
-    return scopeColumns
-  }
+    },
+    ...websearchHiddenColumns,
+    {
+      title: '生成原因',
+      key: 'generation_reason',
+      render: (_, row) =>
+        row.reasonText ? (
+          <Tooltip title={row.reasonText} placement="topLeft">
+            <span className="ui-table-text">{row.reasonText}</span>
+          </Tooltip>
+        ) : (
+          <Text type="secondary">—</Text>
+        ),
+    },
+    {
+      // 联网搜索的证据来自检索资料（web 命中片段）而非场景时间轴 → 标题改「检索资料」
+      title: isWebsearch ? '检索资料' : '场景证据',
+      key: 'evidence',
+      align: 'center',
+      render: (_, row) => {
+        const count = row.result.evidence.length
+        if (count > 0) {
+          return (
+            <Button
+              size="small"
+              type="link"
+              aria-label={
+                isWebsearch
+                  ? `查看${row.result.tag_name}的 ${count} 条检索资料`
+                  : `查看${row.result.tag_name}的 ${count} 段场景证据`
+              }
+              onClick={() => setSelectedKey(row.key)}
+            >
+              {`${count} 段`}
+            </Button>
+          )
+        }
+        if (isOpen && (row.result.candidate_description || row.reasonText || row.sources.length > 0)) {
+          return (
+            <Button
+              size="small"
+              type="link"
+              aria-label={`查看${row.result.tag_name}的详情`}
+              onClick={() => setSelectedKey(row.key)}
+            >
+              详情
+            </Button>
+          )
+        }
+        return <Text type="secondary">—</Text>
+      },
+    },
+  ]
 
   return (
     <div className="task-tag-results">
-      {isClosed ? (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          {closedBlocks.map(({ scope, rows: scopeRows }) => (
-            <div key={scope} className="task-tag-scope-block" data-testid={`closed-scope-${scope}`}>
-              <Typography.Title level={5} className="task-tag-scope-title">
-                {`${closedScopeTitles[scope]}（${scopeRows.length}）`}
-              </Typography.Title>
-              <Table<ResultRow>
-                rowKey="key"
-                size="small"
-                tableLayout="auto"
-                columns={closedScopeColumns(scope)}
-                dataSource={scopeRows}
-                locale={{ emptyText: '暂无标签产出' }}
-                pagination={scopeRows.length > 20 ? { pageSize: 20, showSizeChanger: false } : false}
-                rowClassName={(row) => (row.key === selected?.key ? 'task-tag-selected' : '')}
-              />
-            </div>
-          ))}
-          {closedBlocks.length === 0 && (
-            <Table<ResultRow>
-              rowKey="key"
-              size="small"
-              tableLayout="auto"
-              columns={closedScopeColumns('content')}
-              dataSource={[]}
-              locale={{ emptyText: '暂无标签产出' }}
-              pagination={false}
-            />
-          )}
-        </div>
-      ) : (
-        <>
-          {isOpen && availableTargetTypes.length > 1 && (
-            <Space size={8} align="center" style={{ marginBottom: 12 }}>
-              <Text type="secondary" style={{ fontSize: 12.5 }}>
-                挂载层级
-              </Text>
-              <Select
-                aria-label="挂载层级筛选"
-                size="small"
-                style={{ width: 150 }}
-                value={effectiveTargetFilter}
-                onChange={setTargetFilter}
-                options={[
-                  { value: 'all', label: `全部层级（${rows.length}）` },
-                  ...availableTargetTypes.map((type) => ({
-                    value: type,
-                    label: MOUNT_LEVEL_LABELS[type] ?? TARGET_TYPE_LABELS[type] ?? type,
-                  })),
-                ]}
-              />
-            </Space>
-          )}
-          <Table<ResultRow>
-            rowKey="key"
+      {showTargetFilter && (
+        <Space size={8} align="center" style={{ marginBottom: 12 }}>
+          <Text type="secondary" style={{ fontSize: 12.5 }}>
+            挂载层级
+          </Text>
+          <Select
+            aria-label="挂载层级筛选"
             size="small"
-            tableLayout="auto"
-            columns={columns}
-            dataSource={visibleRows}
-            locale={{ emptyText: '暂无标签产出' }}
-            pagination={visibleRows.length > 20 ? { pageSize: 20, showSizeChanger: false } : false}
-            rowClassName={(row) => (row.key === selected?.key ? 'task-tag-selected' : '')}
+            style={{ width: 150 }}
+            value={effectiveTargetFilter}
+            onChange={setTargetFilter}
+            options={[
+              { value: 'all', label: `全部层级（${rows.length}）` },
+              // 三级固定全列（含 0 计数）：让 0 产出的层级可见，而不是静默消失
+              ...SCOPE_ORDER.map((type) => ({
+                value: type,
+                label: `${SCOPE_LABELS[type]}（${rows.filter((row) => row.result.target_type === type).length}）`,
+              })),
+            ]}
           />
-        </>
+        </Space>
       )}
+      <Table<ResultRow>
+        rowKey="key"
+        size="small"
+        tableLayout="auto"
+        columns={columns}
+        dataSource={visibleRows}
+        locale={{ emptyText: '暂无标签产出' }}
+        pagination={visibleRows.length > 20 ? { pageSize: 20, showSizeChanger: false } : false}
+        rowClassName={(row) => (row.key === selected?.key ? 'task-tag-selected' : '')}
+      />
 
       <Drawer
         title={selected ? `${selected.result.tag_name} · 详情` : '详情'}
@@ -468,7 +375,13 @@ export default function TaskTagResults({
                       ? ev.description
                       : isOpen
                         ? extractOpenSceneSummary(ev.description, selectedSceneMap?.[ev.scene_id])
-                        : ev.description
+                        : mode === 'closed' && selectedSceneMap?.[ev.scene_id]
+                          ? // 拍板 4：闭环证据正文换场景描述——闭环落盘口径 description=判定理由，
+                            // 展示层改取 sceneText 首行剧情概括（传 null 使场景文本优先，
+                            // 过滤台词/元数据行）；sceneText 缺失（老 run / 数据集根漂移）
+                            // 回落判定理由，不空白。open/websearch 分支不动。
+                            extractOpenSceneSummary(null, selectedSceneMap[ev.scene_id])
+                          : ev.description
                     return (
                       <article
                         key={`${ev.scene_id}-${ev.start_ms}-${index}`}

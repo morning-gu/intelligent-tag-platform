@@ -427,7 +427,7 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     expect(bar).toHaveTextContent('上限截断 1')
     expect(bar).toHaveTextContent('编造 1')
     expect(bar).toHaveTextContent('批次 2（解析重试 1）')
-    expect(bar).toHaveTextContent('输出上限 6')
+    expect(bar).toHaveTextContent('内容级输出上限 6')
   })
 
   it('召回 0 的单片明细：五行 bar-row 渲染无 NaN（BarChart 全 0 兜底为 1）', async () => {
@@ -827,6 +827,44 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     const keys = Array.from(rows).map((r) => (r as HTMLElement).dataset.rowKey)
     expect(keys).toContain('t-401:scene:scene_001')
     expect(keys).toContain('t-401:scene:scene_002')
+  })
+
+  it('场景级/角色级 0 条时不渲染对应块，内容级恒渲染（拍板 3-1 / F5）', async () => {
+    // DETAIL.produced 全 content → scene/character 池 0 条：两块不渲染占位，
+    // content 块照常（title 计数即池长）
+    mockedGetRunMovieDetail.mockResolvedValue(DETAIL)
+    render(<ClosedEvalMovieTable runId={RUN_ID} />)
+    await screen.findByText('tt0000001')
+    openDrawerFor('tt0000001')
+
+    const contentBlock = await screen.findByTestId('detail-produced-content')
+    expect(within(contentBlock).getByText('内容级标签（3）')).toBeInTheDocument()
+    expect(screen.queryByTestId('detail-produced-scene')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('detail-produced-character')).not.toBeInTheDocument()
+  })
+
+  it('场景级非空时照常渲染；content 0 条仍恒渲染兜底「内容级标签（0）」空态', async () => {
+    // produced 只有 scene 行：scene 块照常渲染；content 池 0 条 → 仍渲染
+    // 空态块（避免计分 Tab 无标题锚点，拍板 3-1 兜底语义）
+    mockedGetRunMovieDetail.mockResolvedValue({
+      ...DETAIL,
+      produced: [
+        { ...DETAIL.produced[1], tag_id: 't-401', tag_name: '夜戏', sf: 0.8, confidence: null,
+          evidence_count: 1, gt_score: 0.75, hit_theta1: true, hit_n: true,
+          target_type: 'scene', target_id: 'scene_001' },
+      ],
+    })
+    render(<ClosedEvalMovieTable runId={RUN_ID} />)
+    await screen.findByText('tt0000001')
+    openDrawerFor('tt0000001')
+
+    const sceneBlock = await screen.findByTestId('detail-produced-scene')
+    expect(within(sceneBlock).getByText('场景级标签（1）')).toBeInTheDocument()
+    expect(within(sceneBlock).getByText('scene_001')).toBeInTheDocument()
+    const contentBlock = screen.getByTestId('detail-produced-content')
+    expect(within(contentBlock).getByText('内容级标签（0）')).toBeInTheDocument()
+    expect(within(contentBlock).getByText('暂无')).toBeInTheDocument()
+    expect(screen.queryByTestId('detail-produced-character')).not.toBeInTheDocument()
   })
 
   // ---------- 整体漏斗块（增补 2026-11-26） ----------

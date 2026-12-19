@@ -68,6 +68,7 @@ run_id 守卫（`_run_dir` / `_open_run_dir` / `_websearch_run_dir` 路径
 
 import hashlib
 import json
+import logging
 import re
 from pathlib import Path
 from typing import Sequence
@@ -78,7 +79,9 @@ from pydantic import BaseModel, Field
 
 from tagplatform.services.content.dataset import DatasetReader
 from tagplatform.services.eval.closed_ranking import (
+    DEFAULT_K_P,
     DEFAULT_KS,
+    DEFAULT_N,
     DEFAULT_NS,
     DEFAULT_THETA_P,
     DEFAULT_THETA_R,
@@ -503,14 +506,66 @@ class MovieDetailOut(BaseModel):
 
 # ---------------------------------------------------------------- 内部装配
 
+logger = logging.getLogger(__name__)
 
-def _library_tag_map(service) -> dict[str, str]:
-    """「当前标签库」（closed 起跑随 library 形参 remember 进程的库快照）
-    tag_id → tag_name 映射（misses 名称回填、gt∩库相关集的口径源——
-    评测链零 DB 后库只随起跑进入进程；无 → 空表，如实反映）。"""
-    library = service.current_library
-    return ({tag.tag_id: tag.tag_name for tag in library.tags()}
-            if library else {})
+# run 自带库的进程内缓存（评测指标落盘 2026-12-20）：key = (xlsx_path, md5)
+# ——读侧按 run meta 记录的库装载，服务重启不丢（下次读 meta 重装）。
+_RUN_LIBRARY_CACHE: dict[tuple[str, str], TagLibrary] = {}
+
+
+def _run_library(settings: Settings, run_id: str) -> TagLibrary | None:
+    """run 自带库：meta.library.xlsx_path 装载（(path, md5) 缓存）。
+
+    评测读侧口径源——替代进程内 current_library 快照（重启即丢）与
+    DB 库兜底（评测禁读 DB）：每个 run 永远对它起跑时记录的那套库。
+    meta 缺字段 / 文件缺失 / 解析失败 → None + warning（读侧容错，
+    相关集按空口径，不 500）。"""
+    run_dir = _run_dir(settings, run_id)
+    if run_dir is None:
+        return None
+    try:
+        meta = json.loads((run_dir / "meta.json").read_text(encoding="utf-8"))
+        library_info = meta.get("library") or {}
+        xlsx_path = library_info.get("xlsx_path")
+        if not isinstance(xlsx_path, str) or not xlsx_path:
+            return None
+        key = (xlsx_path, str(library_info.get("xlsx_md5") or ""))
+        cached = _RUN_LIBRARY_CACHE.get(key)
+        if cached is not None:
+            return cached
+        library = _load_eval_library(xlsx_path)
+        _RUN_LIBRARY_CACHE[key] = library
+        return library
+    except (OSError, ValueError) as exc:
+        logger.warning("run %s 自带库装载失败，按空库口径：%s", run_id, exc)
+        return None
+
+
+def _read_breakdown(settings: Settings, run_id: str,
+                    theta1: float, theta2: float, k: int, n: int) -> dict | None:
+    """读侧直读 breakdown.json（评测指标落盘 2026-12-20）：终态 run 的
+    逐片摘要在收尾时按 run 自己的库冻结落盘，命中即直读不再现算。
+    文件缺失/损坏/门参与请求不符（防御——门参现为全局固定档）→ None
+    落回现算路径。"""
+    run_dir = _run_dir(settings, run_id)
+    if run_dir is None:
+        return None
+    path = run_dir / "breakdown.json"
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        logger.warning("run %s breakdown.json 读取失败，落回现算：%s",
+                       run_id, exc)
+        return None
+    if not isinstance(payload, dict):
+        return None
+    if (payload.get("theta1"), payload.get("theta2"), payload.get("k"),
+            payload.get("n")) != (theta1, theta2, k, n):
+        logger.warning("run %s breakdown.json 门参不符，落回现算", run_id)
+        return None
+    return payload
 
 
 def _resolve_dataset_root(service, dataset_root: str | None) -> str:
@@ -819,12 +874,13 @@ def create_eval_run(
     ranking: BaseModel | None = None,
     confidence: BaseModel | None = None,
     scorer: BaseModel | None = None,
+    target_scopes: list[str] | None = None,
     input_modality: str = "plot_dialogue_frame",
 ) -> RunCreatedOut:
-    """起跑（错误映射集中处）：输入路径 422（三路径校验，Task 10）→
-    未知 dataset 404（推导口径才扫描——显式 gt_path 已按文件校验）→
-    配置语义 400（per-run 权重串等，closed-run-config 2026-12）→
-    校验失败 400 → busy 409。
+    """起跑（错误映射集中处）：输入路径 422（三路径校验 + target_scopes
+    词表在 API 层）→ 未知 dataset 404（推导口径才扫描——显式 gt_path 已
+    按文件校验）→ 配置语义 400（per-run 权重串等，closed-run-config
+    2026-12）→ 校验失败 400 → busy 409。
     自定义 θ/K 档位退役（报告重设计 2026-12-01：档位全局固定，用户 spec
     「启动阈值：档位只设置三档」——service.start 落固定档进 meta）。
 
@@ -834,7 +890,9 @@ def create_eval_run(
     未知键——含已退役的臂选择 `scorer` 键，旧客户端发该键 422），各自
     `model_dump(exclude_none=True)` 按
     recall→ranking→confidence→scorer 序合并成 flat partial（键集 =
-    run_config 的 partial 契约 17 键）→ `resolve_eval_config` 一次定格
+    run_config 的 partial 契约 18 键，含顶层 target_scopes——粒度选择，
+    scope-unification 2026-12，分组模型之外直传，None 同未覆盖）→
+    `resolve_eval_config` 一次定格
     resolved 快照传 `service.start(config=...)`；非法权重串 ValueError
     在此 catch → 400（detail 原文带参数名），校验序在路径 422/dataset
     404 之后、service.start 之前（语义校验失败不占 busy 位）。
@@ -849,6 +907,7 @@ def create_eval_run(
     for group in (recall, ranking, confidence, scorer):
         if group is not None:
             partial.update(group.model_dump(exclude_none=True))
+    partial["target_scopes"] = target_scopes
     try:
         config = resolve_eval_config(service.settings, partial)
     except ValueError as exc:  # 权重串非法等：带参数名的语义校验错
@@ -968,17 +1027,28 @@ def get_run_movies(
     theta2: float | None,
     n: int | None,
 ) -> MovieSummaryOut:
-    """run 的逐片摘要（badcase 视图主表）：读盘现算（落盘结构零改动，
-    历史 run 即时可用）——失败置顶、P@K 升序的坏例优先；门参四参
-    （k/theta1/theta2/n，校验对固定常量、缺省 10/0.2/0.8/3 与记录行
-    同源；非法值 400 带合法清单），档位包层回传、前端表头按其拼字面量。
-    gt∩库相关集按「当前标签库」（closed 起跑随 library 形参 remember 进
-    service.current_library 的库快照——评测链零 DB 后库只随起跑进入
-    进程）算。"""
+    """run 的逐片摘要（badcase 视图主表）：读盘——终态 run 命中
+    breakdown.json（评测指标落盘 2026-12-20，收尾时按 run 自己的库冻结）
+    直读；未命中（在跑 run / 落盘前老 run）现算，库口径取 run meta 记录
+    的 xlsx（_run_library——不依赖进程内库快照，服务重启照常出数）。
+    失败置顶、P@K 升序的坏例优先；门参四参（k/theta1/theta2/n，校验对
+    固定常量、缺省 10/0.2/0.8/3 与记录行同源；非法值 400 带合法清单），
+    档位包层回传、前端表头按其拼字面量。"""
+    params = _metric_params_or_400(k=k, theta1=theta1, theta2=theta2, n=n)
+    # 门参缺省合成有效档（breakdown 命中比对与现算口径同一套值）
+    theta1e = params.get("theta1", DEFAULT_THETA_P)
+    theta2e = params.get("theta2", DEFAULT_THETA_R)
+    ke = params.get("k", DEFAULT_K_P)
+    ne = params.get("n", DEFAULT_N)
+    breakdown = _read_breakdown(settings, run_id, theta1e, theta2e, ke, ne)
+    if breakdown is not None:
+        return MovieSummaryOut(**breakdown)
     rows = _movies_read(settings, run_id)
+    library = _run_library(settings, run_id)
     payload = summarize_movies(
-        rows, set(_library_tag_map(service)),
-        **_metric_params_or_400(k=k, theta1=theta1, theta2=theta2, n=n))
+        rows,
+        {tag.tag_id for tag in library.tags()} if library else set(),
+        **params)
     return MovieSummaryOut(**payload)
 
 
@@ -993,23 +1063,22 @@ def get_run_movie_detail(
     n: int | None,
 ) -> MovieDetailOut:
     """单片明细（摘要行展开懒加载）：计分清单（双 hit 门）+ 空间外 +
-    漏检（双门一表）三表；misses 的 tag_name 从「当前标签库」
-    （service.current_library——Task 10 零 DB 口径）回填（库缺该标签 →
-    None）；tt 只做 JSON 行内查找、不参与路径拼接，未知 tt → 404；
+    漏检（双门一表）三表；misses 的 tag_name 从 run 自带库（meta 记录的
+    xlsx，_run_library——不依赖进程内库快照，重启照常回填；库缺该标签 →
+    None）回填；tt 只做 JSON 行内查找、不参与路径拼接，未知 tt → 404；
     门参同摘要端点（k/theta1/theta2/n，非法值 400）。"""
+    params = _metric_params_or_400(k=k, theta1=theta1, theta2=theta2, n=n)
     rows = _movies_read(settings, run_id)
-    tag_map = _library_tag_map(service)
+    library = _run_library(settings, run_id)
+    tag_map = ({tag.tag_id: tag.tag_name for tag in library.tags()}
+               if library else {})
     detail = breakdown_movie(
-        rows, tt, set(tag_map), tag_map,
-        **_metric_params_or_400(k=k, theta1=theta1, theta2=theta2, n=n))
+        rows, tt, set(tag_map), tag_map, **params)
     if detail is None:
         raise HTTPException(status_code=404,
                             detail=f"影片不在该 run 明细中：{tt!r}")
     trace = detail.get("trace")
     if isinstance(trace, dict) and isinstance(trace.get("candidates"), list):
-        from tagplatform.services.tags.library import try_load_library
-
-        library = service.current_library or try_load_library()
         if library is not None:
             for candidate in trace["candidates"]:
                 dir_id = candidate.get("dir_id")

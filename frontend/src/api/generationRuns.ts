@@ -55,7 +55,7 @@ export interface GenerationRunMeta {
   model_version?: string | null
   prompt_version?: string | null
   import_error?: string | null
-  /** 创建时的策略载荷（closed levels / open target_scopes 等前端消费项；
+  /** 创建时的策略载荷（target_scopes 粒度等前端消费项；
    * 其余键仍走下方索引签名宽进）。 */
   policy?: GenerationPolicyPayload
   [key: string]: unknown
@@ -241,9 +241,9 @@ export const TAG_TARGET_SCOPE_OPTIONS: { label: string; value: TagTargetScope }[
 
 /** 创建请求的生成策略：未填字段交由后端默认值（max_tags=10 /
  * min_confidence=0.7）；search_provider 仅评测载荷使用（打标任务由后端
- * 默认 bocha，前端不再提交）；levels 为闭环粒度开关（缺省后端回落全三开）。 */
+ * 默认 bocha，前端不再提交）；target_scopes 为打标粒度（缺省后端全三级）。 */
 export interface GenerationPolicyPayload {
-  max_tags?: number
+  max_tags?: number | null
   min_confidence?: number
   dir_ids?: string[]
   target_scopes?: TagTargetScope[]
@@ -251,7 +251,6 @@ export interface GenerationPolicyPayload {
   catalog_hits_consume_quota?: boolean
   max_tags_per_dir?: number
   search_provider?: string
-  levels?: string[]
 }
 
 /** 创建 run 请求体：dataset_root 可省略（默认复用内容管理数据集配置）；

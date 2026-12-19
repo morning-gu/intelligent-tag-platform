@@ -13,6 +13,10 @@
 //   label 中文（键 → label 映射，未知键回退原键名——后端键集演进不破前端）、
 //   值原样透出不翻译（per_dir/global 等枚举照抄；布尔 → 启用/停用；0 是合法
 //   显式值照抄——None≠0 纪律只在 null 侧，0 该显示就显示）；
+// - 顶层打标粒度行（scope-unification 2026-12）：config.target_scopes 是
+//   顶层键不属四分组——与输入档位行同区置顶，list → SCOPE_LABELS 中文
+//   映射 join「、」（未知值回退原值）；老 run 缺键 / null（None=全三级
+//   口径）→ 整行不渲染，不落「暂无」占位；
 // - config null（旧 run 未留痕）与请求失败同走「暂无（旧 run 未留痕）」：
 //   辅助节静默降级不出错误横幅（摘要缺席不阻塞主视图）。
 import { useEffect, useState } from 'react'
@@ -20,7 +24,7 @@ import type { JSX } from 'react'
 import { Collapse, Descriptions, Space, Spin, Tag, Typography } from 'antd'
 import type { DescriptionsProps } from 'antd'
 import { getRunConfig, type RunConfigGroups } from '../api/eval'
-import { inputModalityText } from '../shared/labels'
+import { SCOPE_LABELS, inputModalityText } from '../shared/labels'
 
 /** 缺省文案：旧 run 未留痕与拉取失败共用（辅助节不区分归因，宁缺勿假）。 */
 const ABSENT_TEXT = '暂无（旧 run 未留痕）'
@@ -69,9 +73,11 @@ const SCORER_LABELS: Record<string, string> = {
   evi_weights: '评分臂证据权重',
 }
 
-/** 三分组装配：组键（RunConfigGroups 字段）+ 小标题 + 组内键 label 映射。 */
+/** 三分组装配：组键（RunConfigGroups 的分组字段——顶层 target_scopes
+ * 粒度键不属分组，Exclude 排除，避免其 string[] 混入组键索引联合）+
+ * 小标题 + 组内键 label 映射。 */
 const GROUPS: ReadonlyArray<{
-  key: keyof RunConfigGroups
+  key: Exclude<keyof RunConfigGroups, 'target_scopes'>
   title: string
   labels: Record<string, string>
 }> = [
@@ -161,6 +167,22 @@ export default function RunConfigSummary({ runId }: { runId: string }): JSX.Elem
                       label: '输入档位',
                       children: inputModalityText(inputModality),
                     },
+                    // 顶层 target_scopes（scope-unification 2026-12）不属四
+                    // 分组：与档位行同区置顶；list → SCOPE_LABELS 中文 join
+                    // （未知值回退原值——词表演进不破渲染）；老 run 缺键 /
+                    // null（None=全三级）→ 整行不渲染，不落「暂无」占位
+                    ...(Array.isArray(config.target_scopes) &&
+                    config.target_scopes.length > 0
+                      ? [
+                          {
+                            key: 'target_scopes',
+                            label: '打标粒度',
+                            children: config.target_scopes
+                              .map((scope) => SCOPE_LABELS[scope] ?? scope)
+                              .join('、'),
+                          },
+                        ]
+                      : []),
                   ]}
                 />
                 {GROUPS.filter((group) => config[group.key] !== undefined).map((group) => (
