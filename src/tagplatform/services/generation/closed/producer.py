@@ -723,6 +723,7 @@ def _produce_v5(spec: GenerationSpec, llm, trace: ProduceTrace | None,
             evidence_scores=dict(leg_scores_by_key[key]),
             # relevance 腿 reason 随行带出（贯通 Cver，parse 层已校验非空）
             applicability_reason=verdict["reason"],
+            generation_reason=verdict["reason"],
         ))
     return produced
 

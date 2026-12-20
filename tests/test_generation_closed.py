@@ -1812,6 +1812,15 @@ def test_v5_end_to_end_mock(session, content_fixture):
     assert sfs == sorted(sfs, reverse=True)
 
 
+def test_v5_generation_reason_populated(session, content_fixture):
+    """拍板 4：闭环行带 relevance 判定 reason（生成原因栏数据源）。"""
+    produced = _produce_v5_with_mock(session, content_fixture)
+    assert produced
+    for tag in produced:
+        assert tag.generation_reason          # 与 applicability_reason 同源
+        assert tag.generation_reason == tag.applicability_reason
+
+
 def test_v5_all_gated_empty_output(session, content_fixture):
     """全门控（Review Focus 4）：gate_threshold=1.0 → 空输出、证据腿零调用。"""
     llm = _CallLogLLM(MOCK_LLM)
