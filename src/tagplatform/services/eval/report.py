@@ -10,7 +10,10 @@ precision / 冤枉 recall 都不要）；先验基线（tag_universe 按 gt 全�
 均值降序、并列 tag_id 字典序）用同一机制并排给出，格值才可比。部分
 口径响亮：status != succeeded 或 done < total → banner 明写「部分运行」；
 失败率 > 10% → 小样本警示；样本核算（total/ok/failed/invalid/no_gt）
-永远随报告落盘。
+永远随报告落盘。整库直选 run（meta.config.strategy 为 direct）多一个
+顶层键 `strategy`，report.md 在 banner / warning 之后加一行说明
+（`NOTE_DIRECT`：分数全为 1、落盘序为标签 ID 序，nDCG 与 Spearman 不
+反映模型排序）；多腿打分 run 与没有该留痕的旧 run 的报告不变。
 
 写盘纪律：报告层只读写文件，DB 零写入；`write_report` 三件套写序在
 meta/raw 之后（worker 终态序），读侧（service.history）对缺失/截断的
@@ -35,6 +38,7 @@ from tagplatform.services.eval.closed_ranking import (
     evaluate_closed,
     spearman,
 )
+from tagplatform.services.generation.closed.run_config import STRATEGY_DIRECT
 
 if TYPE_CHECKING:
     from tagplatform.services.eval.service import MovieResult
@@ -61,6 +65,13 @@ NOTE_SILVER = (
     "（MovieTags README §6.5 同口径）——指标衡量的是系统与该模型口径的一致"
     "性，不是与人工真理的一致；不同口径（LLM/嵌入/模板/标签库/数据集）的"
     "分数不可跨组比较。")
+# 整库直选 run 的报告说明（report.md 标题下、banner / warning 之后的一行）：
+# 直选产出分数全为 1、按标签 ID 顺序落盘（closed/direct_select），nDCG 与
+# Spearman 读的是落盘顺序，对直选 run 不反映模型给出的排序；P、R 只看前 K
+# 位的集合，不受影响。
+NOTE_DIRECT = (
+    "整库直选 run：产出标签分数相同（均为 1），落盘顺序为标签 ID 顺序；"
+    "nDCG 与 Spearman 两栏不反映模型给出的排序，P、R 各表不受影响。")
 
 # metrics.csv 长表列（报告重设计 schema v2：三节长表——grid / n_grid / ndcg；
 # n_mult = N 倍数、lo/hi = 分级门（连续行为空）；Excel/后续分析消费）
@@ -168,6 +179,13 @@ def assemble_report(results: list[MovieResult],
     banner / warning 语义：status != succeeded 或 done < total → 部分运行
     banner（取消/中止/缩量跑都不可与全量横比）；失败率（failed/total）
     > 10% → 小样本警示，否则 None。
+
+    打标策略留痕（整库直选对照臂 2026-12-20）：`meta["config"]` 是
+    `run_config.meta_config` 写出的生效值全集，其顶层 `strategy` 为
+    direct（`run_config.STRATEGY_DIRECT`）时返回字典多一个顶层键
+    `strategy`（值为 direct，读侧据此显示说明）；多腿打分 run 与没有该
+    留痕的旧 run（没有 config 键、config 不是字典、或字典里没有
+    strategy）不带此键。策略只影响这一个键——指标计算不随策略分支。
     """
     universe = set(tag_universe)
     n_failed = sum(1 for r in results if not r.ok)
@@ -219,7 +237,7 @@ def assemble_report(results: list[MovieResult],
         warning = (f"失败率 {n_failed / total:.0%}（{n_failed}/{total}）超过"
                    " 10%：成功样本少，指标波动大，勿单独引用；失败影片见"
                    " failed_movies")
-    return {
+    report = {
         "schema": _SCHEMA_VERSION,
         "banner": banner,
         "sample_accounting": {"total": total, "ok": len(samples),
@@ -252,6 +270,12 @@ def assemble_report(results: list[MovieResult],
         },
         "note": NOTE_SILVER,
     }
+    # 只在整库直选 run 上加 strategy 键（docstring「打标策略留痕」）；
+    # config 不是字典时按无留痕处理，不抛异常
+    config = meta.get("config")
+    if isinstance(config, dict) and config.get("strategy") == STRATEGY_DIRECT:
+        report["strategy"] = STRATEGY_DIRECT
+    return report
 
 
 def _fmt(value) -> str:
@@ -267,6 +291,18 @@ def _fmt_ci(ci) -> str:
 def _fmt_cal(value) -> str:
     """md 口径格：None / 空串 → 暂无，其余原样。"""
     return "暂无" if value is None or value == "" else str(value)
+
+
+def _fmt_version(value) -> str:
+    """md 版本格（口径一栏的 prompt 版本）：整数版本前加「v」（多腿打分
+    run 的版本是整数，显示 v7）；其余原样——字符串版本自带标识（整库直选
+    run 的 direct-1，不显示成 vdirect-1），None / 空串 → 暂无。bool 是
+    int 的子类，不算整数版本。
+    """
+    label = _fmt_cal(value)
+    if isinstance(value, int) and not isinstance(value, bool):
+        return f"v{label}"
+    return label
 
 
 # 消融档位（2027-01）的中文展示名；老 run / null → None（_fmt_cal → 暂无）
@@ -286,15 +322,20 @@ def render_report_md(report: dict) -> str:
     """report dict → 人读 markdown（report.md，与 report.json 同数据）。
 
     头部固定渲染 banner / warning（部分口径不藏在正文里）与口径三件套
-    （calibre）+ 银标准警示（note）；schema v2 节序：θ×K 网格（P/R）、
-    N×K 网格（P/R固k/R真值窗）、nDCG 节（连续+三档）、先验基线三表，
-    覆盖率/Spearman/失败清单各一节。None 一律「暂无」。
+    （calibre）+ 银标准警示（note）；整库直选 run（顶层 `strategy` 为
+    direct）在 banner / warning 之后加一行说明（`NOTE_DIRECT`）；schema
+    v2 节序：θ×K 网格（P/R）、N×K 网格（P/R固k/R真值窗）、nDCG 节
+    （连续+三档）、先验基线三表，覆盖率/Spearman/失败清单各一节。None
+    一律「暂无」。口径一栏的 prompt 版本经 `_fmt_version`（整数前加
+    「v」，其余原样）。
     """
     lines: list[str] = ["# 闭环排序评测报告", ""]
     if report.get("banner"):
         lines += [f"> ⚠ {report['banner']}", ""]
     if report.get("warning"):
         lines += [f"> ⚠ {report['warning']}", ""]
+    if report.get("strategy") == STRATEGY_DIRECT:
+        lines += [f"> ℹ {NOTE_DIRECT}", ""]
     acc = report["sample_accounting"]
     lines += [
         (f"样本核算：共 {acc['total']} 部——成功 {acc['ok']}、失败"
@@ -414,7 +455,7 @@ def render_report_md(report: dict) -> str:
         "",
         (f"- LLM `{_fmt_cal(cal['llm_model'])}`；嵌入"
          f" `{_fmt_cal(cal['embedding_model'])}`；prompt"
-         f" v{_fmt_cal(cal['prompt_version'])}；输入档位"
+         f" {_fmt_version(cal['prompt_version'])}；输入档位"
          f" {_fmt_cal(_modality_label(cal['input_modality']))}；标签库"
          f" v{_fmt_cal(cal['library_version'])}"),
         (f"- 数据集 `{_fmt_cal(cal['dataset_id'])}`（gt sha8"

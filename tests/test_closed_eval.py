@@ -1091,6 +1091,95 @@ def test_md_v2_renders_new_sections_no_keyerror():
     assert "先验基线" in md and "银标准" in md
 
 
+# ---- 整库直选 run 的报告（打标策略留痕 → strategy 键、说明行、版本前缀）----
+# 设计稿 docs/superpowers/specs/2026-12-20-closed-direct-select-design.md
+# 「报告」一节：报告的计算代码不变，只在直选 run 上加说明。
+
+def test_report_direct_strategy_note():
+    """直选 run 的报告带 strategy 键与说明行；多腿打分 run 与无 config 的
+    老 run 都没有（管线报告内容不变）。"""
+    results = [_movie("m1", [_prow("t1", 1.0), _prow("t2", 1.0)])]
+    direct = assemble_report(results, _GT2, _UNIVERSE, (0.5,), (5,),
+                             meta=_meta(config={"strategy": "direct"}))
+    assert direct["strategy"] == "direct"
+    md = render_report_md(direct)
+    assert "整库直选 run" in md and "nDCG 与 Spearman" in md
+    for meta in (_meta(config={"strategy": "pipeline"}), _meta()):
+        report = assemble_report(results, _GT2, _UNIVERSE, (0.5,), (5,),
+                                 meta=meta)
+        assert "strategy" not in report
+        assert "整库直选" not in render_report_md(report)
+
+
+def test_report_md_prompt_version_prefix():
+    """口径一栏的 prompt 版本：整数前面带「v」（v7），字符串原样显示
+    （direct-1，不出现 vdirect-1）。"""
+    results = [_movie("m1", [_prow("t1", 0.9)])]
+    direct = assemble_report(results, _GT2, _UNIVERSE, (0.5,), (5,),
+                             meta=_meta(prompt={"version": "direct-1"}))
+    md = render_report_md(direct)
+    assert "prompt direct-1" in md and "vdirect-1" not in md
+    pipeline = assemble_report(results, _GT2, _UNIVERSE, (0.5,), (5,),
+                               meta=_meta(prompt={"version": 7}))
+    assert "prompt v7" in render_report_md(pipeline)
+
+
+# ---- 以下为简报用例之外的补充（上面用例未覆盖的位置与边界形态） ----
+
+def test_report_direct_note_line_after_banner_and_warning():
+    """说明行的位置与全文：标题、banner、warning 之后（各隔一个空行）、
+    「样本核算」之前，是一行以「> ℹ 」起头的引用，文案逐字。"""
+    gt10 = {f"m{i}": dict(_GT2["m1"]) for i in range(10)}
+    results = ([_movie(f"m{i}", [_prow("t1", 1.0)]) for i in range(8)]
+               + [_movie("m8", [], ok=False, error="RuntimeError: 注入甲"),
+                  _movie("m9", [], ok=False, error="RuntimeError: 注入乙")])
+    report = assemble_report(
+        results, gt10, _UNIVERSE, (0.5,), (5,),
+        meta=_meta(config={"strategy": "direct"}, status="aborted",
+                   done=10, total=10, failed=2))
+    assert report["banner"] and report["warning"]  # 前置：两条头部提示都在
+    lines = render_report_md(report).splitlines()
+    assert lines[:5] == ["# 闭环排序评测报告", "",
+                         f"> ⚠ {report['banner']}", "",
+                         f"> ⚠ {report['warning']}"]
+    assert lines[5:8] == [
+        "",
+        "> ℹ 整库直选 run：产出标签分数相同（均为 1），落盘顺序为标签"
+        " ID 顺序；nDCG 与 Spearman 两栏不反映模型给出的排序，P、R 各表"
+        "不受影响。",
+        ""]
+    assert lines[8].startswith("样本核算：")
+
+
+@pytest.mark.parametrize("config", [
+    # 有 config 留痕、但没有 strategy 键：per-run 配置留痕（meta_config）已
+    # 有、打标策略字段尚未加入时起的 run 都是这种形态
+    {"recall": {"recall_mode": "per_dir"}, "target_scopes": None},
+    # config 不是字典：读侧容错口径（与 ClosedEvalService.history 相同）
+    ["not", "a", "dict"],
+])
+def test_report_no_strategy_key_without_direct_trace(config):
+    """留痕不指向直选的报告不带 strategy 键与说明行：config 是字典但没有
+    strategy 键、config 不是字典，两种形态都按「无留痕」处理，不抛异常。"""
+    results = [_movie("m1", [_prow("t1", 1.0)])]
+    report = assemble_report(results, _GT2, _UNIVERSE, (0.5,), (5,),
+                             meta=_meta(config=config))
+    assert "strategy" not in report
+    assert "整库直选" not in render_report_md(report)
+
+
+@pytest.mark.parametrize("version,expected", [
+    (None, "prompt 暂无"),  # 没有 prompt 版本留痕：「暂无」前面也不加「v」
+    (True, "prompt True"),  # bool 是 int 的子类，不算整数版本
+])
+def test_report_md_prompt_version_other_types(version, expected):
+    """口径一栏的 prompt 版本既不是整数也不是字符串时，同样原样显示。"""
+    results = [_movie("m1", [_prow("t1", 0.9)])]
+    report = assemble_report(results, _GT2, _UNIVERSE, (0.5,), (5,),
+                             meta=_meta(prompt={"version": version}))
+    assert expected in render_report_md(report)
+
+
 # ---------------------------------------------------------------- 历史扫描（Task 5）
 
 def test_history_scans_disk_and_infers_interrupted(svc):  # Review Focus 4
@@ -2135,7 +2224,8 @@ def test_retry_guard_gt_file_mismatch(eval_setup, tmp_path):
 # ---------------------------------------------------------------- 整库直选对照臂（2026-12-20）：打标策略
 # 设计稿 docs/superpowers/specs/2026-12-20-closed-direct-select-design.md。
 # 本节钉服务层：直选的起跑校验（三条，注册之前）、meta 留痕（strategy 与
-# prompt 版本）、每片产出。
+# prompt 版本）、每片产出、落盘报告。报告层的单测（strategy 键、说明行、
+# 版本前缀）在前面「整库直选 run 的报告」一小节。
 
 
 def _direct_config(svc, **extra):
@@ -2241,3 +2331,21 @@ def test_retry_direct_run_keeps_strategy(eval_setup, tmp_path):
     assert all(p["sf"] == 1.0 for r in rows for p in r["produced"])
     assert _read_meta(service, run_id)["prompt"] == {
         "mode": "closed", "version": "direct-1"}
+
+
+def test_direct_run_report_carries_strategy_and_note(svc):
+    """直选 run 落盘的报告（起跑留痕 → assemble_report 的贯通）：
+    report.json 顶层带 strategy，report.md 标题下带说明行、口径一栏的
+    prompt 版本原样显示。落盘异常在 worker 里只记日志、run 状态照常，所以
+    报告是否生成要读文件确认。"""
+    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                       config=_direct_config(svc, max_tags=2), wait=True)
+    run_dir = _run_dir(svc, run_id)
+    report = json.loads((run_dir / "report.json")
+                        .read_text(encoding="utf-8"))
+    assert report["strategy"] == "direct"
+    md = (run_dir / "report.md").read_text(encoding="utf-8")
+    lines = md.splitlines()
+    assert lines[0] == "# 闭环排序评测报告"
+    assert lines[2].startswith("> ℹ 整库直选 run：")
+    assert "prompt direct-1" in md and "vdirect-1" not in md
