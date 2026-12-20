@@ -4,6 +4,11 @@
 // - 基础表单区在并发度后挂「打标粒度」多选（scope-unification 2026-12，
 //   默认仅内容级 + min 1 校验，载荷顶层 target_scopes 恒发——与
 //   input_modality 同层，不进三折叠面板）；
+// - 数据集 scope 联动（scene-closed-eval Phase 4b）：下拉 option 带
+//   内容级/场景级标识；选中场景级数据集 → 粒度锁定 ['scene']（复选组
+//   禁用 + 「该数据集包含 N 个参与评测场景」提示），切回内容级恢复默认
+//   多选；历史表挂「评测粒度」列与场景四指标列（P@2/R@2/nDCG@2/
+//   HitRate@2）——按行 evaluation_scope 分支，None=内容级口径照旧；
 // - 顶部路径胶囊支持随时切换数据集根；
 // - 新建表单的 per-run 起跑配置（closed-run-config 2026-12 + closed-scorer
 //   2026-12-16 合并）收进三折叠面板（召回/评分与排序/置信度计算，默认
@@ -46,7 +51,7 @@ import {
   message,
 } from 'antd'
 import type { TableProps } from 'antd'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError } from '../../api/client'
 import {
   cancelRun,
@@ -293,6 +298,13 @@ function metricText(v: number | null | undefined): string {
   return v == null ? '暂无' : fmtMetric(v)
 }
 
+/** 粒度标识 Tag（scene-closed-eval Phase 4b）：scene → 场景级蓝标、其余
+ * （content / 老 run 缺省）→ 内容级素标——None=内容级口径，照 spec §6.2
+ * 两行映射（下拉 option 标识与历史「评测粒度」列共用）。 */
+function scopeTag(scope: 'content' | 'scene' | null | undefined) {
+  return scope === 'scene' ? <Tag color="blue">场景级</Tag> : <Tag>内容级</Tag>
+}
+
 function liveBannerText(
   banner: {
     status: string
@@ -336,6 +348,15 @@ const columns: NonNullable<TableProps<RunSummary>['columns']> = [
       v === null ? '暂无' : <Typography.Text strong>{v}</Typography.Text>,
   },
   {
+    // 评测粒度（scene-closed-eval Phase 4b，spec §6.2）：场景级 run → 场景
+    // 四指标列有值、内容列暂无；content/老 run 反之（None=内容级口径）
+    title: '评测粒度',
+    dataIndex: 'evaluation_scope',
+    onHeaderCell: () => NOWRAP_CELL,
+    onCell: () => NOWRAP_CELL,
+    render: scopeTag,
+  },
+  {
     title: '输入档位',
     dataIndex: 'input_modality',
     onHeaderCell: () => NOWRAP_CELL,
@@ -366,6 +387,12 @@ const columns: NonNullable<TableProps<RunSummary>['columns']> = [
   },
   { title: 'P@10(N=3)', dataIndex: 'p10_n3', render: metricText },
   { title: 'R@10(N=3)', dataIndex: 'r10_n3', render: metricText },
+  // 场景四指标（scene-closed-eval Phase 4b）：仅场景级 run 带值（p2/r2/
+  // ndcg2/hit2 缺省/恒 null → 暂无，None≠0 纪律）——以「评测粒度」列消歧
+  { title: 'P@2(θ0.8)', dataIndex: 'p2', render: metricText },
+  { title: 'R@2(θ0.8)', dataIndex: 'r2', render: metricText },
+  { title: 'nDCG@2', dataIndex: 'ndcg2', render: metricText },
+  { title: 'HitRate@2', dataIndex: 'hit2', render: metricText },
 ]
 
 /** 进行中卡（eval-concurrent-runs 2026-12-14 多 run 化）：一 run 一卡，内容
@@ -456,6 +483,23 @@ export default function ClosedEval() {
   const [createForm] = Form.useForm<EvalFormValues>()
   const movieMode = Form.useWatch('movieMode', createForm)
   const datasetId = Form.useWatch('dataset', createForm)
+
+  // 数据集 scope 联动（scene-closed-eval Phase 4b，spec §6.1）：当前选中
+  // 数据集的粒度信息——场景级 → 粒度锁定 ['scene']（复选组禁用 + 场景数
+  // 提示）；内容级 → 恢复默认多选；未选/清单暂缺该数据集不干预表单
+  const selectedDataset = useMemo(
+    () => datasets.find((d) => d.id === datasetId) ?? null,
+    [datasets, datasetId],
+  )
+  const sceneLocked = selectedDataset?.scope === 'scene'
+
+  useEffect(() => {
+    if (selectedDataset === null) return
+    createForm.setFieldValue(
+      'targetScopes',
+      selectedDataset.scope === 'scene' ? ['scene'] : ['content'],
+    )
+  }, [selectedDataset, createForm])
 
   /** 全量停轮询（卸载 / 集合清空）：清表 + 清集合 + 失活在途回调
    * （session bump，旧形态的竞态守卫沿用于多 run——停表后迟到的 getRun
@@ -1087,6 +1131,19 @@ export default function ClosedEval() {
               <Select
                 aria-label="数据集"
                 options={datasetOptions}
+                // 粒度标识（scene-closed-eval Phase 4b，spec §6.1）：option
+                // 渲染 id + 内容级/场景级 Tag——label 保持纯 id 串，选中回显
+                // 与下拉 title 属性不受影响
+                optionRender={(option) => {
+                  const ds = datasets.find((d) => d.id === option.value)
+                  if (ds === undefined) return null
+                  return (
+                    <span className="ui-nowrap">
+                      {ds.id}
+                      <Tag style={{ marginLeft: 8 }}>{scopeTag(ds.scope)}</Tag>
+                    </span>
+                  )
+                }}
                 placeholder="选择评测数据集"
                 onChange={() => createForm.setFieldValue('ids', undefined)}
               />
@@ -1141,9 +1198,18 @@ export default function ClosedEval() {
               name="targetScopes"
               label="打标粒度"
               initialValue={['content']}
+              // 场景级数据集 → 场景数提示（spec §6.1）；内容级无 extra
+              extra={
+                sceneLocked
+                  ? `该数据集包含 ${selectedDataset?.n_scenes ?? '—'} 个参与评测场景`
+                  : undefined
+              }
               rules={[{ type: 'array', required: true, min: 1, message: '请至少选择一种打标粒度' }]}
             >
-              <Checkbox.Group options={TAG_TARGET_SCOPE_OPTIONS} />
+              {/* 场景级数据集 → 整组禁用（值由上方 effect 锁为 ['scene']，
+                  spec 允许「禁用或只保留 scene」——禁用不可解锁最稳）；
+                  内容级保持自由多选 */}
+              <Checkbox.Group disabled={sceneLocked} options={TAG_TARGET_SCOPE_OPTIONS} />
             </Form.Item>
             <Collapse
               size="small"

@@ -32,6 +32,11 @@
 // → 多卡渲染（run-a/run-b 各自成卡，进度/按钮/配置摘要按 run 喂数，每卡
 // 独立取消）；单定时器多 run 轮询；D7=A 共享面板：终态自动开报告仅对当前
 // live 视图的 run 生效（非 live 的 run 终态不开报告——报告不被覆盖）。
+// 数据集 scope 联动与历史粒度列（scene-closed-eval Phase 4b）：下拉 option
+// 带「内容级/场景级」标识；选中场景级数据集锁定粒度 ['scene']（复选组禁用 +
+// 场景数提示）、切回内容级恢复默认多选；历史表「评测粒度」列按行分支——
+// 场景 run（evaluation_scope=scene）显 P@2/R@2/nDCG@2/HitRate@2，老口径
+// 内容 run 保持 P@10 系（None=内容级口径）。
 // 注意：antd 对两个汉字的按钮自动插入空隙（"起跑"渲染为"起 跑"），按钮
 // 可访问名查询一律用宽容正则（与 ModelConfig 测试同理）。
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -113,6 +118,18 @@ const mockedMovieTable = vi.mocked(ClosedEvalMovieTable)
 
 // ---------- 夹具（与后端 DatasetInfoOut / MovieRefOut / RunSummaryOut / RunStateOut 契约同形） ----------
 
+/** 场景级数据集夹具（scene-closed-eval Phase 4b）：scope=scene + n_scenes
+ * 场景总数——下拉粒度标识与起跑表单 scope 联动锁定用。 */
+const SCENE_DATASET: DatasetInfo = {
+  id: 'movie-scenes-88',
+  gt_path: '/cache/MovieTags/gt/movie-scenes-88.csv',
+  n_movies: 30,
+  n_tags: 88,
+  usable_movies: 30,
+  scope: 'scene',
+  n_scenes: 412,
+}
+
 const DATASETS: DatasetInfo[] = [
   {
     id: 'genome-scores',
@@ -132,6 +149,7 @@ const DATASETS: DatasetInfo[] = [
     scope: 'content',
     n_scenes: null,
   },
+  SCENE_DATASET,
 ]
 
 /** custom 选片清单候选。 */
@@ -266,6 +284,33 @@ const SUCCEEDED_SUMMARY: RunSummary = {
   done: 30,
   failed: 2,
   finished_at: '2026-11-20T12:30:00',
+}
+
+/** 场景级 run 的历史摘要行（scene-closed-eval Phase 4b）：粒度自描述
+ * evaluation_scope=scene + 场景四指标（θ0.8/K2 主格直取）；内容五指标恒
+ * null（粒度二形不混排）。指标值取互异小数，供行内 toHaveTextContent 断言。 */
+const SCENE_RUN_SUMMARY: RunSummary = {
+  run_id: 'run-20261219-140000-sc01',
+  dataset_id: 'movie-scenes-88',
+  status: 'succeeded',
+  done: 20,
+  total: 20,
+  failed: 0,
+  started_at: '2026-12-19T14:00:00',
+  finished_at: '2026-12-19T15:00:00',
+  error: null,
+  input_modality: 'plot_dialogue',
+  p10: null,
+  r10: null,
+  r10_n_valid: null,
+  p10_n3: null,
+  r10_n3: null,
+  ndcg10_graded: null,
+  evaluation_scope: 'scene',
+  p2: 0.35,
+  r2: 0.28,
+  ndcg2: 0.41,
+  hit2: 0.55,
 }
 
 /** 多活跃 run 夹具（eval-concurrent-runs 2026-12-14）：两行 running 挂载
@@ -507,18 +552,19 @@ describe('ClosedEval 闭环评测页', () => {
     expect(okRow).toHaveTextContent('0.71')
     expect(okRow).toHaveTextContent('0.69')
 
-    // cancelled 行：12/30、失败 0，四指标 null → 暂无
+    // cancelled 行：12/30、失败 0，四指标 null → 暂无（内容 4 + 场景 4）
     const cancelledRow = screen.getByText('2026-11-18 09:00:00').closest('tr')!
     expect(cancelledRow).toHaveTextContent('已取消')
     expect(cancelledRow).toHaveTextContent('12/30')
     expect(within(cancelledRow).getByText('0')).toBeInTheDocument()
-    expect(within(cancelledRow).getAllByText('暂无')).toHaveLength(4)
+    expect(within(cancelledRow).getAllByText('暂无')).toHaveLength(8)
 
     // interrupted 行（历史表无 run_id 列，全 null 行以状态 Tag 文案定位）：
-    // 进度/四指标/开始/结束时间/数据集/输入档位全 null → 10 个「暂无」
+    // 进度/开始/结束时间/数据集/输入档位/四指标全 null（评测粒度恒渲染
+    // 内容级 Tag 不占暂无）+ 场景四指标列 null → 14 个「暂无」
     const interruptedRow = screen.getByText('已中断').closest('tr')!
     expect(interruptedRow).toHaveTextContent('已中断')
-    expect(within(interruptedRow).getAllByText('暂无')).toHaveLength(10)
+    expect(within(interruptedRow).getAllByText('暂无')).toHaveLength(14)
   })
 
   it('历史表渲染结束时间列：有值显示格式化时间，null → 暂无', async () => {
@@ -1217,6 +1263,110 @@ describe('ClosedEval 闭环评测页', () => {
     fireEvent.click(screen.getByRole('button', { name: /^起\s*跑$/ }))
     await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(2))
     expect(mockedStartRun.mock.calls[1]![0].target_scopes).toEqual(['content', 'scene'])
+  })
+
+  // ---------- 数据集 scope 联动与历史粒度列（scene-closed-eval Phase 4b） ----------
+
+  it('数据集下拉 option 带粒度标识：场景级数据集标「场景级」、内容级标「内容级」', async () => {
+    mockIdleApis()
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+    openNewEvalDrawer()
+    fireEvent.mouseDown(await screen.findByRole('combobox', { name: '数据集' }))
+
+    // content option：id + 内容级标识（不含场景级）
+    const contentOption = await screen.findByTitle('genome-scores')
+    expect(contentOption).toHaveTextContent('内容级')
+    expect(contentOption).not.toHaveTextContent('场景级')
+    // scene option：id + 场景级标识（不含内容级）
+    const sceneOption = await screen.findByTitle('movie-scenes-88')
+    expect(sceneOption).toHaveTextContent('场景级')
+    expect(sceneOption).not.toHaveTextContent('内容级')
+  })
+
+  it('选中场景级数据集 → 粒度锁定为场景级（选项禁用+场景数提示），切回内容级恢复默认多选', async () => {
+    mockIdleApis()
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+
+    // 选场景级数据集 → 粒度自动锁定 ['scene']：仅场景勾选、三选项全禁用
+    await selectDataset('movie-scenes-88')
+    const sceneBox = screen.getByRole('checkbox', { name: '场景' })
+    await waitFor(() => expect(sceneBox).toBeChecked())
+    expect(sceneBox).toBeDisabled()
+    const contentBox = screen.getByRole('checkbox', { name: '全片' })
+    expect(contentBox).not.toBeChecked()
+    expect(contentBox).toBeDisabled()
+    expect(screen.getByRole('checkbox', { name: '角色' })).toBeDisabled()
+    // 提示：场景总数（n_scenes）上屏
+    expect(await screen.findByText('该数据集包含 412 个参与评测场景')).toBeInTheDocument()
+
+    // 切回内容级数据集 → 恢复默认多选：全片勾选、选项可用、提示消失
+    // （抽屉全程不关——Modal 关闭态冻结表单内容更新，与被测行为无关）
+    await selectDataset('genome-scores')
+    const restoredContent = screen.getByRole('checkbox', { name: '全片' })
+    await waitFor(() => expect(restoredContent).toBeChecked())
+    expect(restoredContent).toBeEnabled()
+    await waitFor(() =>
+      expect(screen.getByRole('checkbox', { name: '场景' })).toBeEnabled())
+    expect(screen.getByRole('checkbox', { name: '场景' })).not.toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '角色' })).toBeEnabled()
+    await waitFor(() =>
+      expect(screen.queryByText(/该数据集包含/)).not.toBeInTheDocument())
+  })
+
+  it('选中场景级数据集直接起跑：锁定值随载荷 target_scopes=["scene"]（非仅显示态）', async () => {
+    mockIdleApis()
+    mockedStartRun.mockResolvedValue({ run_id: 'run-20261219-140000-sc01' })
+    // 本用例只断言载荷：受理后的立即首拉给终态，轮询即止
+    mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+
+    // 选场景级数据集，不动粒度直接起跑——锁定的是表单值（非仅显示态）
+    await selectDataset('movie-scenes-88')
+    await screen.findByText('该数据集包含 412 个参与评测场景')
+    await fillStartPaths()
+    fireEvent.click(screen.getByRole('button', { name: /^起\s*跑$/ }))
+
+    await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
+    expect(mockedStartRun.mock.calls[0]![0].target_scopes).toEqual(['scene'])
+  })
+
+  it('历史表评测粒度列：场景 run 显 P@2/R@2/nDCG@2/HitRate@2，无 evaluation_scope 行保持 P@10 系', async () => {
+    mockIdleApis()
+    mockedListRuns.mockResolvedValue([SCENE_RUN_SUMMARY, ...RUNS_HISTORY])
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+
+    // 评测粒度列 + 场景四指标列就位（断言锚定表头 thead——数据加载后
+    // rc-table 的隐藏测量行（tbody 内）会复制各列标题文本，宽匹配会双命中）
+    const head = within(
+      screen.getByText('2026-12-19 14:00:00').closest('table')!.querySelector('thead')!,
+    )
+    expect(head.getByText('评测粒度')).toBeInTheDocument()
+    expect(head.getByText('P@2(θ0.8)')).toBeInTheDocument()
+    expect(head.getByText('R@2(θ0.8)')).toBeInTheDocument()
+    expect(head.getByText('nDCG@2')).toBeInTheDocument()
+    expect(head.getByText('HitRate@2')).toBeInTheDocument()
+
+    // 场景行（evaluation_scope=scene）：场景级 Tag + 场景四指标值上屏；
+    // 内容五指标无值 → 暂无（粒度二形不混排）
+    const sceneRow = screen.getByText('2026-12-19 14:00:00').closest('tr')!
+    expect(within(sceneRow).getByText('场景级')).toBeInTheDocument()
+    expect(sceneRow).toHaveTextContent('0.35')  // P@2
+    expect(sceneRow).toHaveTextContent('0.28')  // R@2
+    expect(sceneRow).toHaveTextContent('0.41')  // nDCG@2
+    expect(sceneRow).toHaveTextContent('0.55')  // HitRate@2
+    expect(within(sceneRow).getAllByText('暂无')).toHaveLength(4)
+
+    // 内容行（无 evaluation_scope 的老口径 run）：内容级 Tag + P@10 系原样；
+    // 场景四指标列无值 → 暂无
+    const contentRow = screen.getByText('2026-11-19 10:00:00').closest('tr')!
+    expect(within(contentRow).getByText('内容级')).toBeInTheDocument()
+    expect(contentRow).toHaveTextContent('0.52')
+    expect(contentRow).toHaveTextContent('0.3127')
+    expect(within(contentRow).getAllByText('暂无')).toHaveLength(4)
   })
 
   it('running 行存在时起跑不再禁用（并发多 run 由后端 cap 把关）：409 detail 经既有错误提示透出', async () => {
