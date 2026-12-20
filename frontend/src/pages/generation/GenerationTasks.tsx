@@ -802,6 +802,18 @@ export default function GenerationTasks() {
                 <Checkbox.Group options={TAG_TARGET_SCOPE_OPTIONS} disabled={scopeLocked} />
               </Form.Item>
               <div className="ui-form-grid">
+                <Form.Item name="max_tags" label="内容级 Top-N" extra="场景/角色每挂载点最多 2">
+                  <InputNumber min={1} placeholder="默认 10" style={{ width: '100%' }} />
+                </Form.Item>
+                <Form.Item name="min_confidence" label="最低置信度">
+                  <InputNumber
+                    min={0}
+                    max={1}
+                    step={0.1}
+                    placeholder="默认 0.7"
+                    style={{ width: '100%' }}
+                  />
+                </Form.Item>
                 {createMode === 'open' && (
                   <Form.Item
                     name="web_memes_enabled"
@@ -832,18 +844,6 @@ export default function GenerationTasks() {
                     <Switch aria-label="命中库词占用配额" />
                   </Form.Item>
                 )}
-                <Form.Item name="max_tags" label="内容级 Top-N" extra="场景/角色每挂载点最多 2">
-                  <InputNumber min={1} placeholder="默认 10" style={{ width: '100%' }} />
-                </Form.Item>
-                <Form.Item name="min_confidence" label="最低置信度">
-                  <InputNumber
-                    min={0}
-                    max={1}
-                    step={0.1}
-                    placeholder="默认 0.7"
-                    style={{ width: '100%' }}
-                  />
-                </Form.Item>
               </div>
             </>
           )}

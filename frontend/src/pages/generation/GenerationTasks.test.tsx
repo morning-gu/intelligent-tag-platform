@@ -542,6 +542,26 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
     expect(screen.getByRole('switch', { name: '开启相似影片参考' })).toBeInTheDocument()
   })
 
+  it('open 模式字段顺序：内容级 Top-N 与最低置信度在热梗搜索开关之前（与闭环一致）', async () => {
+    mockApis({ runs: STABLE_RUNS })
+    renderGenerationTasks()
+    await screen.findByLabelText('生成任务列表')
+
+    fireEvent.click(screen.getByRole('button', { name: '创建任务' }))
+    await waitFor(() => {
+      expect(mockedApiFetch.mock.calls.some(([p]) => p === '/api/v1/dataset/assets')).toBe(true)
+    })
+    fireEvent.click(screen.getByRole('radio', { name: '开放' }))
+    await screen.findByRole('switch', { name: '开启网络热梗搜索' })
+
+    // 两个标量字段都排在特性开关之前（闭合同序：Top-N → 最低置信度 → 开关组）
+    const topN = screen.getByText('内容级 Top-N')
+    const minConf = screen.getByText('最低置信度')
+    const meme = screen.getByRole('switch', { name: '开启网络热梗搜索' })
+    expect(topN.compareDocumentPosition(meme) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(minConf.compareDocumentPosition(meme) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
   it('开启热梗提交 provider=bocha，载荷不含内部执行参数键', async () => {
     // 独立 run_id 避免命中前序用例残留的 antd message（motion 关闭后 leave 不卸载）
     mockApis({ runs: STABLE_RUNS, createResult: { run_id: 'run-create-on', status: 'running' } })
