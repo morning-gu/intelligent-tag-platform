@@ -19,6 +19,9 @@
 // 顶层打标策略行（整库直选对照臂 2026-12-20）：config.strategy 同为顶层键
 // 不属四分组——紧随档位行；留痕 direct →「整库直选」，留痕 pipeline 与缺键
 // 的旧 run →「多腿打分」（兼容红线：缺键即多腿打分，该行恒渲染）。
+// 直选 run 隐藏多腿配置（2026-12-21）：strategy=direct 时不渲染四分组与
+// 打标粒度行（直选臂不消费这些键，meta 留痕只为完整快照），顶层只剩
+// 输入档位 + 打标策略两行。
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import RunConfigSummary from './RunConfigSummary'
@@ -387,5 +390,26 @@ describe('RunConfigSummary run 配置摘要', () => {
         .getAllByText(/^(输入档位|打标策略|打标粒度)$/)
         .map((el) => el.textContent),
     ).toEqual(['输入档位', '打标策略', '打标粒度'])
+  })
+
+  it('直选 run（strategy=direct）：多腿四分组与打标粒度行不渲染，顶层只剩输入档位+打标策略', async () => {
+    mockedGetRunConfig.mockResolvedValue({
+      config: { ...CONFIG, strategy: 'direct', target_scopes: ['scene'] },
+      input_modality: 'plot_dialogue',
+    })
+    render(<RunConfigSummary runId={RUN_ID} />)
+    expandSummary()
+
+    // 顶层行在：打标策略 + 输入档位（header Tag 与档位行同文案，行内定位）
+    expect(await screen.findByText('整库直选')).toBeInTheDocument()
+    expect(within(rowOf('输入档位')).getByText('剧情+台词')).toBeInTheDocument()
+    // 多腿打分四分组整节不渲染（直选不消费——meta 留痕只为完整快照）
+    expect(screen.queryByText('召回配置')).not.toBeInTheDocument()
+    expect(screen.queryByText('排序配置')).not.toBeInTheDocument()
+    expect(screen.queryByText('置信度计算配置')).not.toBeInTheDocument()
+    expect(screen.queryByText('评分臂配置')).not.toBeInTheDocument()
+    // 粒度行也不渲染（直选候选池恒内容级，target_scopes 不生效——起跑
+    // 表单同口径置灰）
+    expect(screen.queryByText('打标粒度')).not.toBeInTheDocument()
   })
 })
