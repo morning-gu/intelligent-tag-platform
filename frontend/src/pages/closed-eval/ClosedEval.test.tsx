@@ -120,6 +120,8 @@ const DATASETS: DatasetInfo[] = [
     n_movies: 131,
     n_tags: 147,
     usable_movies: 131,
+    scope: 'content',
+    n_scenes: null,
   },
   {
     id: 'genome-tags-83',
@@ -127,6 +129,8 @@ const DATASETS: DatasetInfo[] = [
     n_movies: 131,
     n_tags: 83,
     usable_movies: 129,
+    scope: 'content',
+    n_scenes: null,
   },
 ]
 

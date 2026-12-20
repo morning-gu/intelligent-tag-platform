@@ -98,6 +98,8 @@ const DATASETS: DatasetInfo[] = [
     n_movies: 30,
     n_tags: 120,
     usable_movies: 30,
+    scope: 'content',
+    n_scenes: null,
   },
 ]
 
