@@ -4,8 +4,8 @@ closed 生成模板（CLOSED_TEMPLATE_TEXT / CLOSED_TEMPLATE_NO_FRAME_TEXT
 与双 retry hint）已随 Phase 5 legacy 臂退役删除（2026-12-16）——closed
 生产器 builds_prompt=True，v5 评分腿在 services/generation/closed/
 scorer.py 内经 SCORER_TEMPLATE_TEXT 五槽自拼 prompt，本模块现余
-SCORER_* 模板族、CLOSED_VERIFICATION_PROMPT 与组装说明常量。改文案 =
-改常量 + 全量回归 + commit，git 历史即版本史。
+SCORER_* 模板族、DIRECT_* 直选对照臂模板族、CLOSED_VERIFICATION_PROMPT
+与组装说明常量。改文案 = 改常量 + 全量回归 + commit，git 历史即版本史。
 
 SCORER_* 模板文本不得出现字面花括号——format 渲染是 str.format 语义，
 字面花括号（JSON 示例等）请双写 {{ }} 转义（SCORER_FORMAT_SCENE_REF
@@ -138,6 +138,59 @@ SCORER_RETRY_HINT = (
     "一次（已输出的不得重复，尚未输出的必须补齐）。引用场景必须使用"
     "与正文完全一致的 scene_id 形式（如 scene_010，不是 scene_10）。"
     "不要裸数组、解释文字或 Markdown 代码块。"
+)
+
+# 整库直选对照臂（closed 评测「整库直选」对照分支，spec docs/
+# 2026-12-20-closed-direct-select-design.md「提示词」一节，拍板 2026-12-20）：
+# 一次调用从全部可选标签里选出 Top-K，与多腿打分管线做成对对比。
+# DIRECT_GOAL/STAND/FORMAT 文案逐字取自 spec，与 SCORER_* 同一管理方式；
+# {k} 是唯一占位符（选中数量 = 全局输出上限）。对照组文案固定、不做调优
+# （spec Non-goals）。节头 DIRECT_STAND_HEADER / DIRECT_CONTENT_HEADER 由
+# 组装器（closed/direct_select.py）拼接，同时是 MockLLM 判别直选 prompt 的
+# 锚（mock.py 手抄对齐，改文案不得动节头——评分腿的锚是「# 评分标准」，
+# 两者互斥）。DIRECT_FORMAT 的 JSON 示例花括号按模板红线双写转义，转义
+# 与 {k} 注入由同一次 .format(k=…) 完成。
+DIRECT_PROMPT_VERSION: str = "direct-1"
+DIRECT_STAND_HEADER = "# 选择标准"
+DIRECT_CONTENT_HEADER = "# 影视内容"
+
+DIRECT_GOAL = (
+    "从下方标签库中选出适用于该影视内容的标签。这些标签用于描述整部作品的"
+    "特征，请从全片视角选出最能代表这部作品的 {k} 个标签，并按相关程度从"
+    "高到低排序。"
+)
+
+# 选择标准（spec 逐字）：三档相关程度 + 优先级/去重/覆盖面一句。
+DIRECT_STAND = "\n".join([
+    "相关程度（从高到低）：",
+    "- 完全符合：标签是内容的核心特征，贯穿全片或构成作品核心",
+    "- 高度符合：标签是内容的主要特征，具有明显的内容支撑",
+    "- 部分符合：标签的核心概念有明确依据，但非内容的主要特征",
+    "优先选择相关程度高的标签；含义重复的标签只保留最贴切的一个，"
+    "使 {k} 个标签尽量覆盖作品的不同方面。",
+])
+
+DIRECT_FORMAT = (
+    "只输出一个 JSON 对象，形如 {{\"tags\": [{{\"tag_id\": \"529\", "
+    "\"reason\": \"一句话说明依据\"}}, ...]}}。"
+    "tags 必须恰好包含 {k} 个元素，按相关程度从高到低排列；tag_id 必须"
+    "取自上方标签库，每个 tag_id 只出现一次；reason 为非空字符串，尽量"
+    "引用正文里已有的 scene_id（如 scene_003）作为依据。只输出 JSON，"
+    "不要解释文字或 Markdown 代码块。"
+)
+
+# 直选重试提示（spec「输出契约与解析」：固定提示 + 上一次的错误消息）。
+# 组装器按「DIRECT_RETRY_HEAD + 上一次的错误消息 + DIRECT_RETRY_TAIL
+# .format(k=K)」原文追加到原提示词之后（不经 render_prompt）。只有尾段
+# 过 format：错误消息原样拼接，模型写进 tag_id 的花括号不会被 str.format
+# 误读成占位符。错误消息末尾不带标点，尾段以句号起头，拼接后读作
+# 「…应为 3。请重新输出：…」。
+DIRECT_RETRY_HEAD = "\n\n上一次输出不符合契约，违规点："
+DIRECT_RETRY_TAIL = (
+    "。请重新输出：顶层必须恰含 tags 键的 JSON 对象；"
+    "tags 恰好包含 {k} 个元素，按相关程度从高到低排列；"
+    "tag_id 必须是标签库中的 tag_id 且不重复；每个元素含非空 reason。"
+    "只输出 JSON。"
 )
 
 # 证据核验（closed 置信度 Cver，v3 重做）：角色定位 + 原始资产材料
