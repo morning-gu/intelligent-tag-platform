@@ -861,6 +861,30 @@ def test_report_grid_matches_metrics_module():
                                            "invalid": 1, "no_gt": 1}
 
 
+def test_report_content_scope_filters_non_content_rows():
+    # 多粒度 run：scene/character 实例行不得混入内容级 ranked（拍板修复）
+    produced = [
+        {**_prow("t1", 0.9), "target_type": "content", "target_id": "m1"},
+        {**_prow("t2", 0.95), "target_type": "scene", "target_id": "scene_001"},
+        {**_prow("t3", 0.85), "target_type": "character", "target_id": "char_001"},
+    ]
+    mixed = assemble_report([_movie("m1", produced)], _GT2, _UNIVERSE,
+                            (0.5,), (2,), meta=_meta(done=1, total=1))
+    pure = assemble_report([_movie("m1", [{**_prow("t1", 0.9),
+                                           "target_type": "content",
+                                           "target_id": "m1"}])],
+                           _GT2, _UNIVERSE, (0.5,), (2,),
+                           meta=_meta(done=1, total=1))
+    # 混入行剔除后，格值与纯 content run 逐字节同数
+    assert [g["precision"] for g in mixed["grid"]] == \
+        [g["precision"] for g in pure["grid"]]
+    assert [g["recall"] for g in mixed["grid"]] == \
+        [g["recall"] for g in pure["grid"]]
+    # 被剔除的非交集行计入 no_gt（剔除行计数不丢）
+    assert mixed["sample_accounting"]["no_gt"] == \
+        pure["sample_accounting"]["no_gt"] + 2
+
+
 def test_prior_baseline_present():
     # 先验序钉死：tag_universe 按 gt 全影片均值降序（并列 tag_id 字典序）。
     # 均值（gt 全表）：t1=0.55、t2=0.65、t3=0.35 → 先验序 (t2, t1, t3)

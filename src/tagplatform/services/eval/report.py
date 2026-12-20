@@ -151,6 +151,9 @@ def assemble_report(results: list[MovieResult],
       (-sf, tag_id)（produced 本已排好，但本函数是公共入口，不信任输入序）；
       交集外产出条目剔除、计入 `sample_accounting.no_gt`（白给 precision /
       冤枉 recall 都不要）；失败片 produced 已清空，只进 failed_movies；
+      内容级样本只收 target_type=="content" 实例行（缺键旧行按 content），
+      同 tag 多 content 实例结构性不可能（content 实例键 =
+      (tag_id, "content", asset_id) 唯一），无需代表制去重；
     - `relevance` = gt 影片向量限 tag_universe（空表 → evaluate_closed 记
       invalid，不进任何平均）；
     - `system_scores` = {tag_id: sf}（Spearman 里未产出的交集标签按 0 分
@@ -178,7 +181,8 @@ def assemble_report(results: list[MovieResult],
         if not result.ok:
             continue
         rows = [row for row in result.produced
-                if row.get("tag_id") in universe]
+                if row.get("tag_id") in universe
+                and row.get("target_type", "content") == "content"]
         no_gt += len(result.produced) - len(rows)
         rows.sort(key=lambda row: (-float(row.get("sf", 0.0)),
                                    row["tag_id"]))
