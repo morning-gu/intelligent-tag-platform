@@ -65,6 +65,7 @@ __all__ = [
     "NdcgPoint",
     "evaluate_closed",
     "gt_top_ids",
+    "hit_rate_at_k",
     "make_grader",
     "random_precision_recall",
     "spearman",
@@ -170,6 +171,24 @@ def window_hits(ranked: Sequence[str], window: Collection[str],
                 k: int) -> int:
     """系统 top-K 落在名次窗内的条数——N 系三指标（P/R固k/R真值窗）公共分子。"""
     return sum(1 for tag in ranked[:k] if tag in window)
+
+
+def hit_rate_at_k(ranked: Sequence[str], relevance: dict[str, float], k: int,
+                  *, relevant_grade: float) -> float:
+    """top-k 内任一标签 gt 分 ≥θ 即命中（1.0 / 0.0）——命中型指标的原语。
+
+    与 `window_hits` 同形，只差"相关集怎么算"：这里按 gt 分门槛 θ 筛
+    （`ranking._relevant_ids` 同款 ≥ 口径，命中判定同款
+    `any(item in relevant for item in ranked[:k])`），供场景级报告聚合。
+    k≤0 或相关集为空（含 relevance 空表）→ 0.0（零产出记 0，非 None）。
+    """
+    if k <= 0:
+        return 0.0
+    relevant = {tag for tag, score in relevance.items()
+                if score >= relevant_grade}
+    if not relevant:
+        return 0.0
+    return 1.0 if any(item in relevant for item in ranked[:k]) else 0.0
 
 
 def make_grader(lo: float, hi: float) -> Callable[[float], float]:

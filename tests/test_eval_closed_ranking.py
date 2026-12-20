@@ -22,6 +22,7 @@ from tagplatform.services.eval.closed_ranking import (
     ClosedSample,
     evaluate_closed,
     gt_top_ids,
+    hit_rate_at_k,
     make_grader,
     random_precision_recall,
     spearman,
@@ -150,6 +151,16 @@ def test_window_hits_counts_top_k_only():
     assert window_hits(("t0", "t1", "t2", "t3"), {"t1", "t3"}, 2) == 1
     assert window_hits((), {"t1"}, 2) == 0
     assert window_hits(("t0", "t1"), frozenset(), 2) == 0
+
+
+# ---------------------------------------------------------------- HitRate@k（Task 3）
+
+def test_hit_rate_at_k():
+    rel = {"t1": 0.9, "t2": 0.5}
+    assert hit_rate_at_k(("t3", "t1"), rel, 2, relevant_grade=0.8) == 1.0
+    assert hit_rate_at_k(("t3", "t2"), rel, 2, relevant_grade=0.8) == 0.0
+    assert hit_rate_at_k(("t2",), rel, 2, relevant_grade=0.8) == 0.0  # θ=0.8 不相关
+    assert hit_rate_at_k((), rel, 2, relevant_grade=0.8) == 0.0       # 零产出记 0
 
 
 def test_make_grader_boundaries():
