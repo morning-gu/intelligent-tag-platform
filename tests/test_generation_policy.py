@@ -84,6 +84,8 @@ def test_derive_open_caps():
     assert derive_open_caps(4, 3, 3) == (4, 3)         # 显式 per_dir 优先
     assert derive_open_caps(None, None, 3) == (10, 2)  # 未设回落现状
     assert derive_open_caps(5, None, 0) == (5, 2)      # dirs 空 → 守卫回落
+    # 显式 10（恰等旧默认）参与 ceil 派生，不被当作未设（哨兵改型另一面）
+    assert derive_open_caps(10, None, 3) == (10, 4)    # ceil(10/3)=4 ≠ 回落 2
 
 
 def _with_three_content_dirs():
@@ -112,7 +114,9 @@ def test_open_max_tags_content_cap_and_per_dir_derivation(content_fixture, tmp_p
       （2 条一阶段代表 + 1 条二阶段，全部落在 dir_theme）全放行、
       truncated 清零——派生放宽可见；
     - max_tags=2 → 每目录 ceil(2/3)=1：只放行 1 条、其余「单目录配额已满」
-      ——派生收紧可见。
+      ——派生收紧可见；
+    - max_tags=10（恰等旧默认）→ 每目录 ceil(10/3)=4 ≠ 未设回落 2：
+      显式 10 不被当作未设（哨兵改型另一面），dir_theme 3 条候选全放行。
     """
     _with_three_content_dirs()
 
@@ -137,6 +141,13 @@ def test_open_max_tags_content_cap_and_per_dir_derivation(content_fixture, tmp_p
     assert audit_tight["params"]["max_content_tags_per_dir"] == 1  # ceil(2/3)=1
     mount_drops = [d["why"] for d in audit_tight["dropped"] if d["stage"] == "mount"]
     assert mount_drops == ["单目录配额已满"] * 2
+
+    out_ten, audit_ten = _run("p7c", 10)
+    assert len(out_ten) == 3
+    assert {t.dir_id for t in out_ten} == {"dir_theme"}
+    assert audit_ten["params"]["max_content_tags"] == 10
+    assert audit_ten["params"]["max_content_tags_per_dir"] == 4  # ceil(10/3)，非回落 2
+    assert audit_ten["library"]["truncated"] == []
 
 
 def test_open_max_tags_caps_content_output(content_fixture, tmp_path):
@@ -181,9 +192,11 @@ def test_open_max_tags_unset_unchanged(content_fixture, tmp_path):
 
 
 def test_open_max_tags_quota_keyed_by_level(content_fixture):
-    """拍板 8：mount 配额按粒度分键——content 挂载吃派生 Top-N cap，
-    scene/character 挂载维持每挂载点常量 10：content 配额打满后场景/角色
-    照常挂出。2 个参与 content 目录 → derive(5, None, 2) = (5, ceil(5/2)=3)。"""
+    """拍板 8：mount 配额按粒度分键——content 挂载吃派生 Top-N cap 与 ceil
+    派生 per_dir；scene/character 挂载维持现状常量（每挂载点 10、每目录 2）：
+    content 配额打满后场景/角色照常挂出，且场景目录第 3 条被「每目录 2」
+    截断——ceil 派生 per_dir（此处 3）不外溢进非 content 挂载（外溢则 3 条
+    全留）。2 个参与 content 目录 → derive(5, None, 2) = (5, ceil(5/2)=3)。"""
     add_dirs([
         {"dir_id": "dir_extra1", "parent_id": None, "level": 1,
          "dir_name": "补充题材一", "dir_type": "dir_dynamic",
@@ -210,9 +223,11 @@ def test_open_max_tags_quota_keyed_by_level(content_fixture):
         # 第 5 条 content 挂载打满全局 cap=5：c7 以「通用配额已满」截断
         cand("c6", "全片己", "dir_extra1", "content", Target("content", asset), 8.5),
         cand("c7", "全片庚", "dir_theme", "content", Target("content", asset), 8.4),
-        # content cap 已满，scene / character 挂载不受其影响（常量 10）
+        # content cap 已满，scene / character 挂载不受其影响（每挂载点 10）
         cand("s1", "场景一", "dir_scene", "scene", Target("scene", scene_id), 1.0),
         cand("s2", "场景二", "dir_scene", "scene", Target("scene", scene_id), 0.9),
+        # 场景每目录配额维持常量 2：s3 截断（ceil 派生 per_dir=3 不外溢）
+        cand("s3", "场景三", "dir_scene", "scene", Target("scene", scene_id), 0.85),
         cand("h1", "角色一", "dir_char", "character", Target("character", "c1"), 0.8),
     ]
     verdicts = {
@@ -220,7 +235,7 @@ def test_open_max_tags_quota_keyed_by_level(content_fixture):
             value=verdict_value, relevance=5, evidence_scene_ids=c.scenes,
             confidence=0.9, relevance_reason="依据")
         for c, verdict_value in zip(
-            common, [9.0, 8.9, 8.8, 8.7, 8.6, 8.5, 8.4, 1.0, 0.9, 0.8])
+            common, [9.0, 8.9, 8.8, 8.7, 8.6, 8.5, 8.4, 1.0, 0.9, 0.85, 0.8])
     }
     matches = {c.candidate_id: AlignmentResult("new", 0.0) for c in common}
     audit = PipelineAudit(asset, "t", "m", "j", library=dict(size=0, truncated=[]))
@@ -240,9 +255,10 @@ def test_open_max_tags_quota_keyed_by_level(content_fixture):
         ("scene", "dir_scene", "场景二"),
         ("character", "dir_char", "角色一"),
     ]
-    assert audit.library["truncated"] == ["c4", "c7"]
+    assert audit.library["truncated"] == ["c4", "c7", "s3"]
     mount_drops = {d["candidate_id"]: d["why"] for d in audit.dropped if d["stage"] == "mount"}
-    assert mount_drops == {"c4": "单目录配额已满", "c7": "通用配额已满"}
+    assert mount_drops == {
+        "c4": "单目录配额已满", "c7": "通用配额已满", "s3": "单目录配额已满"}
 
 
 def test_closed_respects_dir_scope(session, content_fixture):

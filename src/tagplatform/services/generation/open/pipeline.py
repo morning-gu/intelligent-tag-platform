@@ -60,12 +60,14 @@ def run_open_generation(spec, *args, concurrency=4, **kwargs):
     return run_sync(generate_async(spec, *args, **kwargs), concurrency, run_id=spec.run_id)
 
 
-def derive_open_caps(max_tags, max_tags_per_dir, dir_count):
+def derive_open_caps(max_tags: int | None, max_tags_per_dir: int | None,
+                     dir_count: int) -> tuple[int, int]:
     """开放侧内容级 Top-N 配额派生（拍板 1/8）：返回 (content_cap, per_dir)。
 
     - `policy.max_tags` 有效时，content 全局上限 = max_tags，每目录上限 =
-      ceil(max_tags / 参与 content 目录数)——Top-N 只绑 content 级挂载，
-      scene/character 配额不参与派生（拍板 8，见 mount 的分键判定）；
+      ceil(max_tags / 参与 content 目录数)——Top-N 的 cap 与 ceil 派生
+      per_dir 都只绑 content 级挂载，scene/character 维持现状常量
+      （拍板 8，见 mount 的分键判定）；
     - 显式 `max_tags_per_dir` 优先于 ceil 派生值；
     - max_tags 未设（None）→ 回落现状常量 10/2：兼容红线，未设任务行为
       逐字节不变（现有开放用例即回归门）；
