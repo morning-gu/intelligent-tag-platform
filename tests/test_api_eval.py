@@ -2126,7 +2126,8 @@ def test_websearch_admin_403(client):
 # ---------------------------------------------------------------- per-run 起跑配置（closed-run-config Task 5）
 #
 # POST /runs 分组覆盖（recall/ranking/confidence/scorer，键集 = run_config 的
-# partial 契约 17 键，组内 extra=forbid——scorer 组 Phase 5 起仅余
+# partial 契约 18 键——17 分组键 + 顶层 target_scopes（scope-unification
+# 2026-12），组内 extra=forbid——scorer 组 Phase 5 起仅余
 # relevance_batch/scorer_evi_weights 两键，臂选择键发任何值 422）+
 # GET config-defaults（评测缺省值 17 键 flat）+ GET runs/{id}/config
 # （meta.config 生效值留痕回读，读侧容错同 report 口径——scorer 组臂值
@@ -2148,7 +2149,10 @@ def test_start_run_with_config_groups(client):
     assert _await_terminal(client, run_id)["status"] == "succeeded"
     _await_file(client, run_id, "meta.json")
     config = client.get(f"{_BASE}/runs/{run_id}/config").json()["config"]
-    assert set(config) == {"recall", "ranking", "confidence", "scorer"}
+    assert set(config) == {
+        "recall", "ranking", "confidence", "scorer", "target_scopes"}
+    # 请求未带 target_scopes → None 留痕（全三级口径，兼容红线）
+    assert config["target_scopes"] is None
     assert config["recall"]["frame_budget"] == 0
     assert config["ranking"]["sf_weights"] == "0.1,0.6,0.3"
     assert config["confidence"]["enabled"] is True
@@ -2159,6 +2163,29 @@ def test_start_run_with_config_groups(client):
     assert config["scorer"] == {
         "scorer": "v5", "relevance_batch": 10,
         "evi_weights": "0.5,0.5,0.0"}
+
+
+def test_start_run_target_scopes_meta(client):
+    """起跑带顶层 target_scopes=["content"]（粒度选择，scope-unification
+    2026-12）→ meta["config"]["target_scopes"] 留痕 ["content"]（list 形，
+    与请求字段同名同序——Task 8 前端配置摘要消费）。"""
+    _seed_dataset_and_library(client)
+    r = _start_run(client, target_scopes=["content"])
+    assert r.status_code == 200, r.text
+    run_id = r.json()["run_id"]
+    assert _await_terminal(client, run_id)["status"] == "succeeded"
+    meta = _await_file(client, run_id, "meta.json").json()
+    assert meta["config"]["target_scopes"] == ["content"]
+
+
+def test_start_run_target_scopes_invalid_422(client):
+    """target_scopes 词表外值 → 422（pydantic Literal 三值词表，
+    list[Literal["content","scene","character"]]；空 list 同拒——
+    min_length=1）。"""
+    _seed_dataset_and_library(client)
+    r = _start_run(client, target_scopes=["bogus"])
+    assert r.status_code == 422, r.text
+    assert "bogus" in r.text
 
 
 def test_run_config_input_modality_echoed_and_old_run_null(client):

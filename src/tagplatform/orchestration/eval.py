@@ -819,12 +819,13 @@ def create_eval_run(
     ranking: BaseModel | None = None,
     confidence: BaseModel | None = None,
     scorer: BaseModel | None = None,
+    target_scopes: list[str] | None = None,
     input_modality: str = "plot_dialogue_frame",
 ) -> RunCreatedOut:
-    """起跑（错误映射集中处）：输入路径 422（三路径校验，Task 10）→
-    未知 dataset 404（推导口径才扫描——显式 gt_path 已按文件校验）→
-    配置语义 400（per-run 权重串等，closed-run-config 2026-12）→
-    校验失败 400 → busy 409。
+    """起跑（错误映射集中处）：输入路径 422（三路径校验 + target_scopes
+    词表在 API 层）→ 未知 dataset 404（推导口径才扫描——显式 gt_path 已
+    按文件校验）→ 配置语义 400（per-run 权重串等，closed-run-config
+    2026-12）→ 校验失败 400 → busy 409。
     自定义 θ/K 档位退役（报告重设计 2026-12-01：档位全局固定，用户 spec
     「启动阈值：档位只设置三档」——service.start 落固定档进 meta）。
 
@@ -834,7 +835,9 @@ def create_eval_run(
     未知键——含已退役的臂选择 `scorer` 键，旧客户端发该键 422），各自
     `model_dump(exclude_none=True)` 按
     recall→ranking→confidence→scorer 序合并成 flat partial（键集 =
-    run_config 的 partial 契约 17 键）→ `resolve_eval_config` 一次定格
+    run_config 的 partial 契约 18 键，含顶层 target_scopes——粒度选择，
+    scope-unification 2026-12，分组模型之外直传，None 同未覆盖）→
+    `resolve_eval_config` 一次定格
     resolved 快照传 `service.start(config=...)`；非法权重串 ValueError
     在此 catch → 400（detail 原文带参数名），校验序在路径 422/dataset
     404 之后、service.start 之前（语义校验失败不占 busy 位）。
@@ -849,6 +852,7 @@ def create_eval_run(
     for group in (recall, ranking, confidence, scorer):
         if group is not None:
             partial.update(group.model_dump(exclude_none=True))
+    partial["target_scopes"] = target_scopes
     try:
         config = resolve_eval_config(service.settings, partial)
     except ValueError as exc:  # 权重串非法等：带参数名的语义校验错

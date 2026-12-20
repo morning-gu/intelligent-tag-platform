@@ -7,16 +7,16 @@ partial 在起跑时一次解析成 resolved `ClosedRunConfig` 快照，经
 `config_for_spec(spec)` 取值）；生产链不传 → None → settings 现值回落，
 行为不变。
 
-partial 键名契约（`resolve_eval_config` 的第二参，键集固定 17 个请求
+partial 键名契约（`resolve_eval_config` 的第二参，键集固定 18 个请求
 JSON 字段名；未知键忽略，键集合法性由 API 层 pydantic extra="forbid"
 把关）：recall_mode / recall_multiplier / recall_per_dir_cap / batch_size
 / frame_budget / generate_recall / max_tags / selection_threshold /
 sf_weights / gate_threshold / enabled / weights /
 variance_tolerance / fusion_j / relevance_batch / scorer_evi_weights
-（臂选择键 `scorer` 已于 2026-12-16 Phase 5 退役——v5 恒走，旧客户端
-发该键在 API 层 422）。映射：enabled → confidence_enabled、
-weights → confidence_weights、max_tags 直取；各键覆盖 ?? settings 回落，
-唯三例外：
+/ target_scopes（臂选择键 `scorer` 已于 2026-12-16 Phase 5 退役——
+v5 恒走，旧客户端发该键在 API 层 422）。映射：enabled →
+confidence_enabled、weights → confidence_weights、max_tags 直取；
+各键覆盖 ?? settings 回落，唯三例外：
 - confidence_enabled 评测缺省 False（不回落 settings.closed_confidence_
   enabled——评测置信度默认关，D1 裁决）；
 - sf_weights / gate_threshold / max_tags 缺省取常量（无 settings 字段，
@@ -25,6 +25,10 @@ weights → confidence_weights、max_tags 直取；各键覆盖 ?? settings 回�
   scorer_evi_weights 是 v5 证据权重 desc/dialogue/visual（visual=0 缺省
   ——默认不启用视觉腿），与 legacy 臂遗留的 evi_weights（content/scene/
   frame，settings 回落）两键并存互不回落）。
+target_scopes（scope-unification 2026-12，粒度选择）无 settings 回落、
+缺省 None=全三级（content/scene/character）；list → tuple 定格，
+空值（缺键/None/空 list）同 None——生产链不起跑评测，回落形态
+`from_settings` 恒 None。
 四个权重串键（sf_weights / evi_weights / weights / scorer_evi_weights）
 经 `parse_weight_triple` 解析；非法输入 ValueError 外抛（消息带参数名），
 编排层 catch → 400。
@@ -92,7 +96,9 @@ class ClosedRunConfig:
     同属评测缺省常量，无 settings 字段）；生产链回落形态见 `from_settings`。
     权重字段为归一化三元组（和=1，`parse_weight_triple` 产出）。scorer
     臂选择字段已退役（Phase 5，2026-12-16）——v5 恒走，臂值只在 meta
-    留痕（`meta_config` 恒写 "v5" 常量）。
+    留痕（`meta_config` 恒写 "v5" 常量）。target_scopes（scope-
+    unification 2026-12，粒度选择）为评测请求字段：None=全三级
+    （content/scene/character），生产链回落形态恒 None。
     """
 
     recall_mode: str = "per_dir"
@@ -115,6 +121,9 @@ class ClosedRunConfig:
     confidence_fusion_j: float = 0.5
     relevance_batch: int = _RELEVANCE_BATCH
     scorer_evi_weights: tuple[float, float, float] = _SCORER_EVI_WEIGHTS
+    # 粒度选择（scope-unification 2026-12）：评测请求字段，None=全三级
+    # （content/scene/character）；生产链无此配置（from_settings 不读）
+    target_scopes: tuple[str, ...] | None = None
 
 
 def from_settings(settings) -> ClosedRunConfig:
@@ -169,13 +178,14 @@ def config_for_spec(spec) -> ClosedRunConfig:
 
 
 def resolve_eval_config(settings, partial: dict | None) -> ClosedRunConfig:
-    """评测起跑解析：partial（17 键请求字段名，契约见模块 docstring）
+    """评测起跑解析：partial（18 键请求字段名，契约见模块 docstring）
     覆盖 ?? settings 回落，一次定格成 resolved 快照。
 
     partial 取 None 视作未覆盖（0/false 是合法显式值）；partial 为
     None/空 → 全回落。例外（confidence_enabled ?? False、sf/gate/
-    max_tags ?? 常量）与权重串解析见模块 docstring；非法权重串
-    ValueError 外抛（编排层 catch → 400 带参数名）。
+    max_tags ?? 常量、target_scopes ?? None——无 settings 回落，None=
+    全三级）与权重串解析见模块 docstring；非法权重串 ValueError 外抛
+    （编排层 catch → 400 带参数名）。
     """
     overrides = partial or {}
 
@@ -229,6 +239,10 @@ def resolve_eval_config(settings, partial: dict | None) -> ClosedRunConfig:
         scorer_evi_weights=(
             parse_weight_triple(scorer_evi_raw, "scorer_evi_weights")
             if scorer_evi_raw is not None else _SCORER_EVI_WEIGHTS),
+        # 粒度选择（scope-unification 2026-12）：无 settings 回落——
+        # 缺键/None/空 list → None（全三级口径），list → tuple 定格
+        target_scopes=(
+            tuple(v) if (v := overrides.get("target_scopes")) else None),
     )
 
 
@@ -238,19 +252,25 @@ def _weights_str(weights: tuple[float, float, float]) -> str:
 
 
 def meta_config(config: ClosedRunConfig) -> dict:
-    """D4 生效值全集：四分组 dict（含不可配项的生效值），落 meta 的
-    `config` 键（请求覆盖 + 回落值，事后归因不翻部署记录）。
+    """D4 生效值全集：顶层 target_scopes 键 + 四分组 dict（含不可配项的
+    生效值），落 meta 的 `config` 键（请求覆盖 + 回落值，事后归因不翻
+    部署记录）。
 
-    recall 组 10 键含不可配但留痕的 λ/生成腿 count/min_cos/global 臂
-    top_k；键名沿设计稿 D 组（mode/multiplier/per_dir_cap 组内省前缀，
-    recall_lambda / recall_top_k_per_type 沿 settings 款式）；各组权重
-    以归一化逗号串落（如 "0.2,0.5,0.3"，与 settings 款式一致；0.30 落
-    "0.3" 最短表示）。scorer 组三键：臂值恒 `_SCORER_ARM`（"v5"）常量
-    留痕（Phase 5 臂选择退役——读侧（前端 summary）与重试守卫按此
-    识别），另两键为生效值；组内证据权重键名沿 ranking 组款式
-    （"evi_weights"——组名即命名空间，非 "scorer_evi_weights"）。
+    顶层 target_scopes（scope-unification 2026-12，粒度选择）不属分组
+    ——粒度作用于全链（producer 池过滤起），list 形留痕（与请求字段同
+    名同序，Task 8 前端配置摘要消费），None=全三级。recall 组 10 键含
+    不可配但留痕的 λ/生成腿 count/min_cos/global 臂 top_k；键名沿设计稿
+    D 组（mode/multiplier/per_dir_cap 组内省前缀，recall_lambda /
+    recall_top_k_per_type 沿 settings 款式）；各组权重以归一化逗号串落
+    （如 "0.2,0.5,0.3"，与 settings 款式一致；0.30 落 "0.3" 最短表示）。
+    scorer 组三键：臂值恒 `_SCORER_ARM`（"v5"）常量留痕（Phase 5 臂
+    选择退役——读侧（前端 summary）与重试守卫按此识别），另两键为生效
+    值；组内证据权重键名沿 ranking 组款式（"evi_weights"——组名即命名
+    空间，非 "scorer_evi_weights"）。
     """
     return {
+        "target_scopes": (list(config.target_scopes)
+                          if config.target_scopes else None),
         "recall": {
             "mode": config.recall_mode,
             "multiplier": config.recall_multiplier,
@@ -292,6 +312,8 @@ def config_from_meta(recorded: dict) -> ClosedRunConfig:
     四分组生效值逐键回填 ClosedRunConfig——重试入场把起跑配置从
     meta 留痕重建（键名以 `meta_config` 的输出契约为准；权重串经
     `parse_weight_triple` 归一，round-trip 与原 config 字段相等）。
+    顶层 target_scopes 同键逆映射（scope-unification 2026-12）——
+    老记录无键/空值 → None（全三级口径，兼容红线），list → tuple。
     评分臂守卫（Phase 5，2026-12-16）：scorer 组缺失（本组落盘前的
     旧三组 meta）或臂值非 "v5"（legacy 臂产物）→ ValueError——臂已
     退役、配置无法重建（主守卫在 eval service.retry 的早期拒绝，此处
@@ -328,4 +350,6 @@ def config_from_meta(recorded: dict) -> ClosedRunConfig:
         relevance_batch=scorer["relevance_batch"],
         scorer_evi_weights=parse_weight_triple(
             scorer["evi_weights"], "scorer_evi_weights"),
+        target_scopes=(tuple(roles) if (roles := recorded.get("target_scopes"))
+                       else None),
     )
