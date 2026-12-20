@@ -137,6 +137,13 @@ scorer.py 内自拼 prompt，本生产器不再消费外部模板；v4 契约残
 （parse/templates/mock 模式 A）由 Task 3 逐一退役，Ccons 重评已随
 Task 2 切 v5 证据腿。
 
+v16 增量（2026-12-20 scope-unification B1a）：produce 按 target_scopes
+过滤候选池——粒度解析 `effective_scopes(spec, cfg)`：cfg.target_scopes
+（评测通道快照）?? spec.policy.target_scopes（生产通道）?? 全三级；
+未设 = 过滤恒真（候选池逐元素不变，现状行为）。过滤点在判空之后、
+拆池之前——未选中粒度的池结构性空缺（不评分、trace 不入册、漏斗
+计数自然收敛），不在 trace 层二次过滤。
+
 导入即注册：`register_producer(ClosedTagProducer())` 在模块顶层执行。
 分层红线：本模块不得 import fastapi（设计文档 §9.4）。
 """
@@ -204,6 +211,19 @@ def _config_for_spec(spec: GenerationSpec) -> ClosedRunConfig:
     if closed_config is not None:
         return closed_config
     return from_settings(get_settings())
+
+
+def effective_scopes(spec: GenerationSpec, cfg: ClosedRunConfig) -> frozenset[str]:
+    """粒度过滤解析（scope-unification B1a）：本次生成实际参与的粒度集。
+
+    优先级 or 链：cfg.target_scopes（评测通道——closed_config 快照非
+    None 时整个 cfg 来自评测请求，粒度随快照走）?? spec.policy.
+    target_scopes（生产通道）?? 全三级 SCOPES。两侧都未设 → 全三级 =
+    现状行为（过滤恒真，候选池逐元素不变）。评测起跑的 meta 留痕
+    （Task 4）复用本判定，粒度口径单源不漂移。
+    """
+    scopes = cfg.target_scopes or spec.policy.target_scopes
+    return frozenset(scopes) if scopes else frozenset(SCOPES)
 
 
 def _resolve_frame_parts(spec: GenerationSpec) -> list[dict]:
@@ -307,6 +327,9 @@ class ClosedTagProducer:
         if library is None:
             raise ValueError("标签库未就绪，无法执行封闭式生成")
         cfg = _config_for_spec(spec)
+        # 粒度解析（scope-unification B1a）：cfg.target_scopes（评测）
+        #     ?? policy.target_scopes（生产）?? 全三级；过滤施加点见 3.1。
+        scopes = effective_scopes(spec, cfg)
         # 1. ICXML 生成召回加法腿（阶段 2.6，默认关）：LLM 凭世界知识
         #     自由生成基调词 + 整片基调中文概括 → 语义映射回库内 tag_id，
         #     补向量召回的口语化/情绪化表述盲区。失败降级空列表不抛错
@@ -379,6 +402,12 @@ class ClosedTagProducer:
         # 3. 空候选属配置错误：目录库未导入，显式失败优于静默空结果
         if not candidates:
             raise ValueError("候选标签为空，请先导入标签库")
+        # 3.1 粒度过滤（scope-unification B1a）：判空**之后**过滤——
+        #     粒度选择清空候选池（如 scene-only 无场景目录库）是正常
+        #     空产出，不是"未导库"配置错误；未设粒度时全三级过滤恒真，
+        #     池逐元素不变（现状行为红线）。by_id 取过滤后池——映射
+        #     范围与下游打分池严格一致。
+        candidates = [c for c in candidates if c.scope in scopes]
         by_id = {c.tag_id: c for c in candidates}
         if trace is not None:
             # 采集点 1：全局输出上限 M（策略原值；选择阶段的钳负是兜底，
