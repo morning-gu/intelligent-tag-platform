@@ -70,6 +70,7 @@ from test_closed_eval import _write_dataset, _write_scene_gt
 from tests.eval_fixture import (
     _EVAL_DIRS,
     _EVAL_TAGS,
+    _SCENE_EVAL_DIRS,
     _WS_DIRS,
     _WS_TAGS,
     _eval_xlsx_bytes,
@@ -784,6 +785,10 @@ def test_admin_only_all_endpoints(client):
         # per-run 配置两读端点（closed-run-config Task 5）同门槛
         lambda: client.get(f"{_BASE}/config-defaults"),
         lambda: client.get(f"{_BASE}/runs/{run_id}/config"),
+        # 场景读侧两端点（scene-closed-eval Phase 3b）同门槛
+        lambda: client.get(f"{_BASE}/runs/{run_id}/scenes"),
+        lambda: client.get(f"{_BASE}/runs/{run_id}/movies/{run_id}"
+                           "/scenes/scene_001"),
     ]
     for check in checks:
         assert check().status_code == 403
@@ -1098,6 +1103,344 @@ def test_movies_run_dir_guard(client):
     assert r2.status_code == 404 and "单片明细" in r2.json()["detail"]
     r3 = client.get(f"{_BASE}/runs/C:%5CWindows%5Ctemp/movies")
     assert r3.status_code == 404 and "单片明细" in r3.json()["detail"]
+
+
+# ------------------------------------------ 场景读侧两端点（scene Phase 3b）
+
+# 手写 scene run 目录的默认 id（本节用例共用）
+_SCENE_RUN = "run-scenes"
+
+
+def _scene_prod(tag_id, sf, scene_id, *, tag_name=None):
+    """手造一条场景挂载 produced 条目（Phase 3 八键形制，证据一条）。"""
+    return {"tag_id": tag_id, "tag_name": tag_name or tag_id, "sf": sf,
+            "confidence": 0.9, "evidence_count": 1,
+            "target_type": "scene", "target_id": scene_id,
+            "evidence": [{"scene_id": scene_id, "start_ms": 0,
+                          "end_ms": 60000, "description": f"{tag_id} 证据"}]}
+
+
+def _scene_cand(tag_id, scene_id, outcome, *, sf=None, applicability=None):
+    """手造一条 trace 候选行（复合键 (tag_id, "scene", scene_id) 挂载）。"""
+    return {"tag_id": tag_id, "tag_name": tag_id, "dir_id": "dir_scene_eval",
+            "dir_path": None, "recall": 0.9, "batch": 1,
+            "target_type": "scene", "target_id": scene_id,
+            "outcome": outcome, "applicability": applicability, "sf": sf}
+
+
+def _scene_rows():
+    """默认行数据（手算基准钉死：θ=0.8、k=2；库 scene 粒度 = {t1,t2,t7,t9}
+    ——t5 挂 content 粒度目录，专门钉「相关集只收 scene 粒度标签」过滤）：
+
+    - A（tt0000001，ok）三场景：
+      scene_001 relevance={t1,t2,t7}（≥0.8 全 3 个；t5∈gt 但非 scene 粒度
+      被过滤、t9∈库但不在本场景 gt），挂载 4 条（空间外 zz + 库内非本场景
+      gt 的 t9@0.95 占坑），eligible 排序后 ranked=(t9,t2) → P@2=0.5、
+      R@2=1/3、nDCG@2=0.8·log₃2/(1+0.9·log₃2)≈0.322、Hit=True；misses：
+      t1 本场景排名 2≥k → kept_below_k、t7 本场景无候选（他场景 kept 不
+      掩护——复合键归因）→ unrecalled；
+      scene_002 relevance={t9,t7,t2}、ranked=(t9,t7) → P@2=1.0、R@2=2/3、
+      nDCG@2=1.0；misses：t2 本场景候选 m_cap → outcome 透传（t2 未在本
+      场景产出，他场景 kept 不掩蔽）；
+      scene_003 gt 全在库外（zz9）→ 无效场景：四指标 None、n_relevant 0。
+    - B（tt0000002，ok）：scene_001 ranked=(t1,) → P@2=0.5、R@2=1/3、
+      nDCG@2≈0.627；misses：t7 候选 gate → gate、t2 无候选 → unrecalled。
+    - C（tt0000003，failed）：error=boom → 场景行 ok=False、指标 None、
+      n_relevant 照数 1。
+    行序（失败置顶 → p 升序 → null 垫底 → tt/scene_id）：C/s1、A/s1、
+    B/s1、A/s2、A/s3。
+    """
+    a = {
+        "tt": "tt0000001", "title": "片名 tt0000001", "ok": True,
+        "error": None, "elapsed_ms": 1200,
+        "gt": {"scene_001": {"t1": 1.0, "t2": 0.8, "t7": 0.9, "t5": 0.9},
+               "scene_002": {"t9": 1.0, "t7": 0.85, "t2": 0.84},
+               "scene_003": {"zz9": 1.0}},
+        "produced": [
+            _scene_prod("zz", 0.99, "scene_001", tag_name="噪声"),
+            _scene_prod("t9", 0.95, "scene_001", tag_name="爱情"),
+            _scene_prod("t2", 0.90, "scene_001", tag_name="动作"),
+            _scene_prod("t1", 0.80, "scene_001", tag_name="悬疑"),
+            _scene_prod("t9", 0.88, "scene_002", tag_name="爱情"),
+            _scene_prod("t7", 0.86, "scene_002", tag_name="喜剧"),
+        ],
+        "trace": {
+            "max_tags": 10,
+            "candidates": [
+                _scene_cand("t1", "scene_001", "kept", sf=0.80,
+                            applicability=5),
+                _scene_cand("t2", "scene_001", "kept", sf=0.90,
+                            applicability=5),
+                _scene_cand("t9", "scene_001", "kept", sf=0.95,
+                            applicability=4),
+                _scene_cand("t9", "scene_002", "kept", sf=0.88,
+                            applicability=4),
+                _scene_cand("t7", "scene_002", "kept", sf=0.86,
+                            applicability=3),
+                _scene_cand("t2", "scene_002", "m_cap", applicability=2),
+            ],
+            "batches": [{"dir_id": "dir_scene_eval", "batch": 1, "n": 6,
+                         "parse_retried": False}],
+            "fabricated": [],
+        },
+    }
+    b = {
+        "tt": "tt0000002", "title": "片名 tt0000002", "ok": True,
+        "error": None, "elapsed_ms": 900,
+        "gt": {"scene_001": {"t1": 0.9, "t7": 0.85, "t2": 0.82}},
+        "produced": [_scene_prod("t1", 0.88, "scene_001", tag_name="悬疑")],
+        "trace": {
+            "max_tags": 10,
+            "candidates": [
+                _scene_cand("t7", "scene_001", "gate", applicability=3),
+                _scene_cand("t9", "scene_001", "unmentioned"),
+                _scene_cand("t1", "scene_001", "kept", sf=0.88,
+                            applicability=5),
+            ],
+            "batches": [{"dir_id": "dir_scene_eval", "batch": 1, "n": 3,
+                         "parse_retried": False}],
+            "fabricated": [],
+        },
+    }
+    c = {
+        "tt": "tt0000003", "title": "片名 tt0000003", "ok": False,
+        "error": "boom", "elapsed_ms": 300,
+        "gt": {"scene_001": {"t1": 1.0}},
+        "produced": [],
+    }
+    return [a, b, c]
+
+
+def _write_scene_run(client, *, run_id=_SCENE_RUN, rows=None, write_raw=True,
+                     root=True):
+    """手写一个终态 scene run 目录（磁盘夹具模式，_write_movies_run 同款）：
+    meta 带 evaluation_scope/library/dataset.root（裁决 1——场景明细端点
+    现读 content.json）；raw_results 行 gt 为嵌套场景表。库 = 混合粒度
+    评测库（dir_scene_eval scene 粒度 t1/t2/t7/t9 + dir_eval content 粒度
+    t5），md5 照实计算（_run_library 缓存键）；root=False 时 meta 不带
+    dataset.root（老 run 形态——scene 元信息 None）。"""
+    out = Path(client.app.state.settings.eval_output_root)
+    d = out / run_id
+    d.mkdir(parents=True)
+    if write_raw:
+        (d / "raw_results.json").write_text(
+            json.dumps(rows if rows is not None else _scene_rows(),
+                       ensure_ascii=False), encoding="utf-8")
+    ds_root = Path(client.app.state.settings.dataset_root)
+    xlsx = ds_root / "scene-library.xlsx"
+    scene_tags = [
+        {"tag_id": tag_id, "dir_id": "dir_scene_eval", "tag_name": name,
+         "tag_type": "val_fixed", "description": "场景评测夹具标签",
+         "status": "active"}
+        for tag_id, name in (("t1", "悬疑"), ("t2", "动作"),
+                             ("t7", "喜剧"), ("t9", "爱情"))]
+    xlsx.write_bytes(_eval_xlsx_bytes(
+        dirs=[*_EVAL_DIRS, *_SCENE_EVAL_DIRS],
+        tags=[*scene_tags,
+              {"tag_id": "t5", "dir_id": "dir_eval", "tag_name": "内容粒度",
+               "tag_type": "val_fixed", "description": "内容级夹具标签",
+               "status": "active"}]))
+    xlsx_md5 = hashlib.md5(xlsx.read_bytes()).hexdigest()
+    meta = {"run_id": run_id, "status": "succeeded", "done": 3, "total": 3,
+            "failed": 1, "started_at": "2026-12-20T10:00:00+00:00",
+            "evaluation_scope": "scene", "dataset": {"id": "scene-seed"},
+            "library": {"xlsx_path": str(xlsx), "xlsx_md5": xlsx_md5}}
+    if root:
+        meta["dataset"]["root"] = str(ds_root)
+    (d / "meta.json").write_text(json.dumps(meta, ensure_ascii=False),
+                                 encoding="utf-8")
+    return d
+
+
+def test_run_scenes_endpoint(client):
+    """GET /runs/{id}/scenes（spec §5.2）：包层恰三键、行序失败置顶 →
+    p 升序 → tt/scene_id；逐场景四指标手算对齐 + 全键契约；无效场景与
+    失败片场景行指标 None（None≠0）；θ 档可拆（1.0 档相关集只剩 t1）。"""
+    _seed_dataset_and_library(client)
+    _append_scene_002(client)  # content 补 scene_002（明细元信息用例）
+    _write_scene_run(client)
+    r = client.get(f"{_BASE}/runs/{_SCENE_RUN}/scenes")
+    assert r.status_code == 200
+    body = r.json()
+    assert set(body) == {"theta", "k", "rows"}
+    assert (body["theta"], body["k"]) == (0.8, 2)
+    assert [(row["tt"], row["scene_id"]) for row in body["rows"]] == [
+        ("tt0000003", "scene_001"),  # 失败置顶
+        ("tt0000001", "scene_001"), ("tt0000002", "scene_001"),
+        ("tt0000001", "scene_002"), ("tt0000001", "scene_003")]
+    c1, a1, b1, a2, a3 = body["rows"]
+    # 行全键契约（spec §5.2 十一键，不多不少）
+    assert set(a1) == {"tt", "title", "scene_id", "ok", "n_produced",
+                       "n_relevant", "p_at_k", "r_at_k", "ndcg_at_k",
+                       "hit_at_k", "elapsed_ms"}
+    assert (a1["ok"], a1["n_produced"], a1["n_relevant"]) == (True, 4, 3)
+    assert a1["p_at_k"] == pytest.approx(0.5)
+    assert a1["r_at_k"] == pytest.approx(1 / 3)
+    assert a1["ndcg_at_k"] == pytest.approx(0.3219, abs=1e-3)
+    assert a1["hit_at_k"] is True and a1["elapsed_ms"] == 1200
+    assert b1["p_at_k"] == pytest.approx(0.5)
+    assert b1["r_at_k"] == pytest.approx(1 / 3)
+    assert b1["ndcg_at_k"] == pytest.approx(0.6266, abs=1e-3)
+    assert (b1["n_produced"], b1["n_relevant"], b1["hit_at_k"]) == (1, 3, True)
+    assert (a2["p_at_k"], a2["r_at_k"], a2["ndcg_at_k"]) == (
+        pytest.approx(1.0), pytest.approx(2 / 3), pytest.approx(1.0))
+    assert a2["hit_at_k"] is True and a2["n_relevant"] == 3
+    # 无效场景（gt 全在库外）：四指标 None、n_relevant 0（None≠0）
+    assert (a3["p_at_k"], a3["r_at_k"], a3["ndcg_at_k"],
+            a3["hit_at_k"]) == (None, None, None, None)
+    assert (a3["n_relevant"], a3["n_produced"], a3["ok"]) == (0, 0, True)
+    # 失败片场景行：ok=False、指标 None、n_relevant 照数
+    assert c1["ok"] is False
+    assert (c1["p_at_k"], c1["r_at_k"], c1["ndcg_at_k"],
+            c1["hit_at_k"]) == (None, None, None, None)
+    assert (c1["n_relevant"], c1["n_produced"]) == (1, 0)
+    # θ 档可拆（1.0：relevance 只剩 t1 → 产出 t9/t2 全脱靶，零产出≠缺数据）
+    body10 = client.get(f"{_BASE}/runs/{_SCENE_RUN}/scenes?theta=1.0").json()
+    assert body10["theta"] == 1.0
+    row = next(r for r in body10["rows"]
+               if (r["tt"], r["scene_id"]) == ("tt0000001", "scene_001"))
+    assert (row["n_relevant"], row["p_at_k"], row["r_at_k"]) == (1, 0.0, 0.0)
+    assert row["hit_at_k"] is False
+
+
+def test_run_scenes_theta_validation(client):
+    """θ 档位校验（movies 端点同款语义校验集中编排层）：场景档位外 → 400
+    带合法值清单。"""
+    _seed_dataset_and_library(client)
+    _write_scene_run(client)
+    r = client.get(f"{_BASE}/runs/{_SCENE_RUN}/scenes?theta=0.3")
+    assert r.status_code == 400 and "0.5" in r.json()["detail"]
+
+
+def test_run_scene_detail_endpoint(client):
+    """GET /runs/{id}/movies/{tt}/scenes/{scene_id}（spec §5.3/§6.5）：
+    包层全键 + 场景元信息（meta.dataset.root 现读 content.json，裁决 1）+
+    top（eligible 排序 / gt 原分 / θ 门命中 / 证据）+ misses（复合键
+    lost_at：kept_below_k vs unrecalled）+ out_of_space + 场景过滤 trace
+    （dir_path 回填、m_cap 计数）；失败片三表全空 trace=None；未知
+    tt/scene → 404。"""
+    _seed_dataset_and_library(client)
+    _append_scene_002(client)
+    _write_scene_run(client)
+    r = client.get(
+        f"{_BASE}/runs/{_SCENE_RUN}/movies/tt0000001/scenes/scene_001")
+    assert r.status_code == 200
+    body = r.json()
+    assert set(body) == {"tt", "title", "ok", "error", "elapsed_ms", "theta",
+                         "k", "scene", "top", "misses", "out_of_space",
+                         "trace"}
+    assert (body["theta"], body["k"], body["ok"]) == (0.8, 2, True)
+    assert body["scene"] == {"scene_id": "scene_001", "start_ms": 0,
+                             "end_ms": 60000, "description": "开场对话。"}
+    # top：eligible（库∩gt 空间）(-sf, tag) 防御排序后 top-2——t9@0.95
+    # （库内、gt 空间内但本场景 gt 无此标签 → gt_score None 不命中）压过
+    # t2@0.90（0.8 边界 ≥θ 命中）；证据四字段（url 可选键缺省 null 透出，
+    # 与 movies 明细 EvidenceItemOut 同序列化口径）
+    assert body["top"] == [
+        {"rank": 1, "tag_id": "t9", "tag_name": "爱情", "sf": 0.95,
+         "gt_score": None, "hit": False,
+         "evidence": [{"scene_id": "scene_001", "start_ms": 0,
+                       "end_ms": 60000, "description": "t9 证据",
+                       "url": None}]},
+        {"rank": 2, "tag_id": "t2", "tag_name": "动作", "sf": 0.9,
+         "gt_score": 0.8, "hit": True,
+         "evidence": [{"scene_id": "scene_001", "start_ms": 0,
+                       "end_ms": 60000, "description": "t2 证据",
+                       "url": None}]}]
+    # misses：≥θ 相关 − top2 = {t1, t7}，按 gt 分降序；复合键归因——
+    # t1 本场景排名 2≥k → kept_below_k；t7 本场景无候选（仅他场景 kept，
+    # 影片级聚合会误判 None）→ unrecalled
+    assert body["misses"] == [
+        {"tag_id": "t1", "tag_name": "悬疑", "gt_score": 1.0,
+         "lost_at": "kept_below_k"},
+        {"tag_id": "t7", "tag_name": "喜剧", "gt_score": 0.9,
+         "lost_at": "unrecalled"}]
+    assert body["out_of_space"] == [
+        {"tag_id": "zz", "tag_name": "噪声", "sf": 0.99}]
+    # trace：场景过滤候选（服务端序=召回序）+ 过滤子集漏斗十键 + dir_path
+    # 回填（run 自带库）
+    assert [c["tag_id"] for c in body["trace"]["candidates"]] == [
+        "t1", "t2", "t9"]
+    assert body["trace"]["candidates"][0]["dir_path"] == "场景标签"
+    assert body["trace"]["counts"] == {
+        "n_recall": 3, "n_mentioned": 3, "n_kept": 3, "n_gate": 0,
+        "n_unmountable": 0, "n_m_cap": 0, "n_fabricated": 0, "n_batches": 1,
+        "parse_retries": 0, "max_tags": 10}
+    # scene_002：元信息取自 content 第二场景；top 全命中；misses：t2 未在
+    # 本场景产出、候选 m_cap → outcome 透传（他场景 kept 不掩蔽）
+    d2 = client.get(
+        f"{_BASE}/runs/{_SCENE_RUN}/movies/tt0000001/scenes/scene_002").json()
+    assert d2["scene"] == {"scene_id": "scene_002", "start_ms": 60000,
+                           "end_ms": 120000, "description": "开场对话。"}
+    assert [(t["tag_id"], t["rank"], t["gt_score"], t["hit"])
+            for t in d2["top"]] == [("t9", 1, 1.0, True),
+                                    ("t7", 2, 0.85, True)]
+    assert d2["misses"] == [
+        {"tag_id": "t2", "tag_name": "动作", "gt_score": 0.84,
+         "lost_at": "m_cap"}]
+    assert [c["tag_id"] for c in d2["trace"]["candidates"]] == [
+        "t9", "t7", "t2"]
+    assert d2["trace"]["counts"]["n_m_cap"] == 1
+    # scene_003（无效场景）：content 无此场景 → scene=None；三表全空
+    d3 = client.get(
+        f"{_BASE}/runs/{_SCENE_RUN}/movies/tt0000001/scenes/scene_003").json()
+    assert d3["scene"] is None
+    assert (d3["top"], d3["misses"], d3["out_of_space"]) == ([], [], [])
+    assert d3["trace"]["candidates"] == []
+    # B：gate / unrecalled 归因 + unmentioned 候选透传（sf None）
+    d4 = client.get(
+        f"{_BASE}/runs/{_SCENE_RUN}/movies/tt0000002/scenes/scene_001").json()
+    assert [(m["tag_id"], m["lost_at"]) for m in d4["misses"]] == [
+        ("t7", "gate"), ("t2", "unrecalled")]
+    assert [(c["tag_id"], c["outcome"], c["sf"])
+            for c in d4["trace"]["candidates"]] == [
+        ("t7", "gate", None), ("t9", "unmentioned", None),
+        ("t1", "kept", 0.88)]
+    assert d4["trace"]["counts"]["n_mentioned"] == 2
+    # 失败片：三表全空、error 原样、trace=None、scene=None（tt0000003 无
+    # content.json——元信息读取失败不弄挂端点）
+    d5 = client.get(
+        f"{_BASE}/runs/{_SCENE_RUN}/movies/tt0000003/scenes/scene_001").json()
+    assert d5["ok"] is False and d5["error"] == "boom"
+    assert (d5["top"], d5["misses"], d5["out_of_space"]) == ([], [], [])
+    assert d5["trace"] is None and d5["scene"] is None
+    # 未知 tt / 未知 scene_id → 404
+    r6 = client.get(
+        f"{_BASE}/runs/{_SCENE_RUN}/movies/tt9999999/scenes/scene_001")
+    assert r6.status_code == 404
+    r7 = client.get(
+        f"{_BASE}/runs/{_SCENE_RUN}/movies/tt0000001/scenes/scene_999")
+    assert r7.status_code == 404
+
+
+def test_run_scene_guards(client):
+    """错误映射：未知 run 两端点 404「评测 run 不存在」；content run（老
+    run 无 evaluation_scope 键同拒）400「该 run 不是场景级评测」（文案钉
+    死，spec §7.2）；他片场景 404；raw_results 缺失 404「无单片明细」；
+    dataset.root 缺失（老 run 形态）明细照常 200、scene 元信息 None。"""
+    _seed_dataset_and_library(client)
+    _write_movies_run(client)  # content run（meta 无 evaluation_scope 键）
+    _write_scene_run(client)
+    assert client.get(f"{_BASE}/runs/run-nope/scenes").status_code == 404
+    r = client.get(f"{_BASE}/runs/run-nope/movies/tt0000001/scenes/scene_001")
+    assert r.status_code == 404 and "评测 run 不存在" in r.json()["detail"]
+    for path in (f"{_BASE}/runs/{_MOVIES_RUN}/scenes",
+                 f"{_BASE}/runs/{_MOVIES_RUN}/movies/tt0000001"
+                 "/scenes/scene_001"):
+        resp = client.get(path)
+        assert resp.status_code == 400
+        assert resp.json()["detail"] == "该 run 不是场景级评测"
+    # scene_002 是 tt0000001 的场景：跨片查询同 404（明细按 tt 行内查找）
+    r2 = client.get(
+        f"{_BASE}/runs/{_SCENE_RUN}/movies/tt0000002/scenes/scene_002")
+    assert r2.status_code == 404
+    _write_scene_run(client, run_id="run-scenes-noraw", write_raw=False)
+    r3 = client.get(f"{_BASE}/runs/run-scenes-noraw/scenes")
+    assert r3.status_code == 404 and "无单片明细" in r3.json()["detail"]
+    _write_scene_run(client, run_id="run-scenes-noroot", root=False)
+    resp = client.get(
+        f"{_BASE}/runs/run-scenes-noroot/movies/tt0000001/scenes/scene_001")
+    assert resp.status_code == 200 and resp.json()["scene"] is None
 
 
 # ---------------------------------------------------------------- θ 可调（增补 2026-11-22）

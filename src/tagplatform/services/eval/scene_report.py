@@ -11,7 +11,9 @@ P@2/R@2/nDCG@2/HitRate@2。内容级报告（report.py + closed_ranking.py）的
 意义（候选池只有 2 条），影片级聚合也会把「哪个场景没打准」抹平。所以
 样本构造、计分与聚合在这里独立成模块（不走 ClosedSample/evaluate_closed，
 那是内容级 θ×K + N×K 口径），与内容级共享的只有 ranking 原语与落盘/
-文案常量。
+文案常量；读侧（Phase 3b badcase 场景视图）另与 movie_breakdown 共享
+`_lost_at`（丢失环节语义内容/场景两粒度同款——单一事实源，场景侧传
+挂载过滤后的结局表）与 `funnel_counts`（场景过滤候选子集同数）。
 
 口径纪律
 ========
@@ -43,6 +45,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Sequence
 
 from tagplatform.services.eval.closed_ranking import random_precision_recall
+from tagplatform.services.eval.movie_breakdown import _lost_at, funnel_counts
 from tagplatform.services.eval.ranking import (
     bootstrap_ci,
     hit_rate_at_k,
@@ -58,6 +61,7 @@ from tagplatform.services.eval.report import (
 )
 
 if TYPE_CHECKING:
+    from tagplatform.schemas.content import ContentJSON
     from tagplatform.services.eval.service import MovieResult
 
 __all__ = [
@@ -70,6 +74,8 @@ __all__ = [
     "SceneSample",
     "assemble_scene_report",
     "render_scene_report_md",
+    "scene_detail",
+    "scene_summaries",
     "write_scene_report",
 ]
 
@@ -519,3 +525,255 @@ def write_scene_report(run_dir: Path, report: dict) -> None:
                                    if with_random else "")
                     writer.writerow([section, g["theta"], g["k"], metric,
                                      _cell(g[metric]), lo, hi, random_cell])
+
+
+# ------------------------------------------------ 读侧（badcase 场景视图，Phase 3b）
+#
+# 消费 raw_results.json 行（gt 嵌套 {scene_id: {tag_id: rel}}、produced
+# 八键含 target_type/target_id/evidence、trace 候选行带复合键）+ 库 scene
+# 粒度标签集，出逐场景摘要行与单场景明细两表。计分资格域 = 场景 GT 全表
+# 标签宇宙（_scene_gt_space）∩ 库 scene 粒度标签——与写侧 _scene_samples
+# 的 universe 口径一致（service 起跑即记 tag_universe = 库 scene 粒度 ∩
+# gt 标签），逐场景四指标因此可与 schema 3 网格值对账；零产出是测出来的
+# 0 分（原语对空 ranked 自然记 0），θ-空相关集/无交集/失败片指标 None
+# （None≠0）。分层红线不变：不 import fastapi（404/400 映射在
+# orchestration 层做），MovieResult/ContentJSON 以类型标注消费。
+
+def _scene_gt_space(rows: list[dict]) -> set[str]:
+    """场景 GT 标签宇宙：各行嵌套 gt 内层键的并集（produced 计分资格以
+    批内 gt 为准——与 movie_breakdown._gt_space 同手法，下一层取键）。"""
+    space: set[str] = set()
+    for row in rows:
+        for tags in (row.get("gt") or {}).values():
+            space |= set(tags or {})
+    return space
+
+
+def _mounted(row: dict, scene_id: str) -> list[dict]:
+    """该场景的挂载产出行（target_type=="scene" ∧ target_id==scene_id，
+    全实例不去重、含空间外——n_produced 与 out_of_space 的口径源）。"""
+    return [entry for entry in (row.get("produced") or [])
+            if entry.get("target_type") == "scene"
+            and entry.get("target_id") == scene_id]
+
+
+def _eligible(row: dict, scene_id: str, library_ids: set[str],
+              gt_space: set[str]) -> list[dict]:
+    """计分资格条目：挂载 ∧ tag_id ∈ gt_space ∩ 库（写侧 universe 口径），
+    防御性 (-sf, tag_id) 排（不信任输入序）。返回截断前列表——rank_of
+    取全表名次，kept_below_k（产出但名次 ≥k）才可判。"""
+    entries = [entry for entry in _mounted(row, scene_id)
+               if entry.get("tag_id") in library_ids
+               and entry.get("tag_id") in gt_space]
+    entries.sort(key=lambda entry: (-float(entry.get("sf", 0.0)),
+                                    entry["tag_id"]))
+    return entries
+
+
+def _scene_metrics(ranked: tuple[str, ...], relevance: dict[str, float],
+                   theta: float, k: int) -> tuple[
+        float | None, float | None, float | None, bool | None]:
+    """场景四指标 (P@k, R@k, nDCG@k, Hit@k)，θ 门统一：该 θ 下相关集全空
+    → 四值 None（None≠0，与写侧 _cell_values 的 valid_θ 预滤同口径）；
+    非空才调原语。nDCG 用原分增益（写侧同款）；hit 转 bool（False=测出
+    的未命中，True/False 与 1.0/0.0 同值——摘要行按 spec §6.4 语义出）。"""
+    if not any(score >= theta for score in relevance.values()):
+        return (None, None, None, None)
+    p = precision_at_k(ranked, relevance, k, relevant_grade=theta)
+    r = recall_at_k(ranked, relevance, k, relevant_grade=theta)
+    ndcg = ndcg_at_k(ranked, relevance, k)
+    hit = hit_rate_at_k(ranked, relevance, k, relevant_grade=theta)
+    return (p, r, ndcg, bool(hit))
+
+
+def _outcome_by_mount(trace: dict, target_id: str) -> dict[str, str | None]:
+    """trace 候选行 → 该挂载的 tag_id 键控结局表（Phase 3b 读侧新增）。
+
+    按 (tag_id, "scene", target_id) 复合键过滤候选——同标签跨场景结局互
+    不串扰：他场景的 kept 不掩护本场景的 unrecalled（movie_breakdown
+    ._outcome_by_tag 的场景级对应物，那里按 tag_id 跨挂载聚合、不改）。
+    ProduceTrace 候选按复合键去重在册（同挂载同标签至多一行），防御性
+    首遇胜出。老快照行缺 target 键 → 天然滤空（回空表 → unrecalled，
+    「没召回」语义不因缺键误判成 kept）。"""
+    by_tag: dict[str, str | None] = {}
+    for candidate in trace.get("candidates") or []:
+        if (candidate.get("target_type") != "scene"
+                or candidate.get("target_id") != target_id):
+            continue
+        tag_id = candidate.get("tag_id")
+        if tag_id is None:
+            continue
+        by_tag.setdefault(tag_id, candidate.get("outcome"))
+    return by_tag
+
+
+def _scene_meta(content: "ContentJSON | None",
+                scene_id: str) -> dict | None:
+    """content（编排层现读的 ContentJSON）中该场景的元信息四键；content
+    缺失（root 缺失/读不了——编排层已兜 None）或场景不在 content → None
+    （None≠0「暂无」，元信息失败不弄挂明细端点）。"""
+    if content is None:
+        return None
+    for scene in (getattr(getattr(content, "content", None), "scenes",
+                          None) or []):
+        if getattr(scene, "scene_id", None) == scene_id:
+            return {"scene_id": scene.scene_id,
+                    "start_ms": scene.time_range.start_ms,
+                    "end_ms": scene.time_range.end_ms,
+                    "description": scene.description}
+    return None
+
+
+def scene_summaries(rows: list[dict], scene_library_ids: set[str], *,
+                    theta: float = SCENE_PRIMARY_THETA,
+                    k: int = SCENE_PRIMARY_K) -> dict:
+    """逐场景摘要（badcase 场景视图主表，spec §5.2/§6.4）：raw 行 × 该行
+    嵌套 gt 的每个场景一行。
+
+    - 每行：四指标（p_at_k/r_at_k/ndcg_at_k/hit_at_k，θ 门统一——该 θ 下
+      相关集全空或失败片 → None；零产出自然 0 分）+ n_produced（该场景
+      挂载条数，含空间外）+ n_relevant（场景 gt∩库 ≥θ 计数，失败片也照
+      数，与 summarize_movies 同纪律）+ elapsed_ms；
+    - ranked = 计分资格条目（_eligible）前 k——实例级计分，同标签跨场景
+      不去重不做代表制（写侧 _scene_samples 同口径）；
+    - 排序仿 summarize_movies：失败置顶 → p_at_k 升序 → null 垫底 →
+      同分 tt/scene_id 字典序（垫底键只看 p）；
+    - 载荷恰三键 {theta, k, rows}（spec §5.2 形状）。
+    """
+    theta = float(theta)
+    k = int(k)
+    gt_space = _scene_gt_space(rows)
+    out: list[dict] = []
+    for row in rows:
+        ok = row.get("ok")
+        for scene_id, tags in (row.get("gt") or {}).items():
+            relevance = {tag: float(score)
+                         for tag, score in (tags or {}).items()
+                         if tag in scene_library_ids}
+            entries = _eligible(row, scene_id, scene_library_ids, gt_space)
+            if ok:
+                p, r, ndcg, hit = _scene_metrics(
+                    tuple(entry["tag_id"] for entry in entries[:k]),
+                    relevance, theta, k)
+            else:  # 失败片场景行：指标 None（与 summarize_movies 同纪律）
+                p = r = ndcg = hit = None
+            out.append({
+                "tt": row["tt"],
+                "title": row.get("title"),
+                "scene_id": scene_id,
+                "ok": ok,
+                "n_produced": len(_mounted(row, scene_id)),
+                "n_relevant": sum(1 for score in relevance.values()
+                                  if score >= theta),
+                "p_at_k": p,
+                "r_at_k": r,
+                "ndcg_at_k": ndcg,
+                "hit_at_k": hit,
+                "elapsed_ms": row.get("elapsed_ms"),
+            })
+    out.sort(key=lambda item: (item["ok"] is True, item["p_at_k"] is None,
+                               item["p_at_k"] if item["p_at_k"] is not None
+                               else 0.0,
+                               item["tt"], item["scene_id"]))
+    return {"theta": theta, "k": k, "rows": out}
+
+
+def scene_detail(rows: list[dict], tt: str, scene_id: str,
+                 library_ids: set[str], library_names: dict[str, str], *,
+                 theta: float = SCENE_PRIMARY_THETA,
+                 k: int = SCENE_PRIMARY_K,
+                 content: "ContentJSON | None" = None) -> dict | None:
+    """单场景明细（badcase 场景视图抽屉载荷，spec §5.3/§6.5）。
+
+    - 包层：tt/title/ok/error/elapsed_ms/theta/k + scene 元信息四键
+      （content 提供且场景在册时；缺失 → None）；
+    - `top`：计分资格条目前 k（rank 1 起）——标签/Sf/GT 原分（本场景 gt
+      无该标签 → None：gt_space 资格 ≠ 本场景相关）/命中（gt_score ≥ θ
+      门）/证据（EvidenceCard 四字段列表原样）；
+    - `misses`：≥θ 相关 ∧ 不在系统 top-k（R@k 语义的漏检面；GT 原分可见，
+      别的门槛肉眼可判），按 (-gt_score, tag_id) 排，tag_name 从库回填
+      （缺 → None）；`lost_at` 复用 movie_breakdown._lost_at（kept_below_k
+      / unrecalled / outcome 透传 / trace 缺失 → None，恒写键）——outcome
+      按 (tag_id, "scene", scene_id) 复合键取（_outcome_by_mount），名次
+      取截断前全表（rank_of），kept_below_k 不依赖 trace；
+    - `out_of_space`：挂载产出中不在场景 GT 标签宇宙的条目（不计分只列
+      名，与门参无关）；
+    - `trace`：场景过滤候选（target_type=="scene" ∧ target_id==scene_id，
+      服务端序=召回序）+ 过滤子集漏斗十键（funnel_counts 同数；batches/
+      fabricated/max_tags 为影片级上下文原样带入——批次与编造不挂场景
+      维度）；trace 缺失（老 run/失败片）→ None（键恒在）；
+    - 失败片三表全空、error 原样、trace=None（scene 元信息照常——数据集
+      元信息与 run 成败无关）；未知 tt 或 scene_id 不在该行嵌套 gt（含
+      他片场景）→ None（编排层 404）。
+    """
+    row = next((item for item in rows if item.get("tt") == tt), None)
+    if row is None or scene_id not in (row.get("gt") or {}):
+        return None
+    theta = float(theta)
+    k = int(k)
+    gt_scene = row.get("gt").get(scene_id) or {}
+    relevance = {tag: float(score) for tag, score in gt_scene.items()
+                 if tag in library_ids}
+    gt_space = _scene_gt_space(rows)
+    entries = _eligible(row, scene_id, library_ids, gt_space)
+    rank_of = {entry["tag_id"]: index
+               for index, entry in enumerate(entries)}
+    detail = {
+        "tt": row["tt"],
+        "title": row.get("title"),
+        "ok": row.get("ok"),
+        "error": row.get("error"),
+        "elapsed_ms": row.get("elapsed_ms"),
+        "theta": theta,
+        "k": k,
+        "scene": _scene_meta(content, scene_id),
+        "top": [],
+        "misses": [],
+        "out_of_space": [],
+        "trace": None,
+    }
+    if not row.get("ok"):
+        return detail  # 失败片：三表全空、error 原样、trace=None
+    for index, entry in enumerate(entries[:k]):
+        gt_score = gt_scene.get(entry["tag_id"])
+        detail["top"].append({
+            "rank": index + 1,
+            "tag_id": entry["tag_id"],
+            "tag_name": entry.get("tag_name"),
+            "sf": entry.get("sf"),
+            "gt_score": gt_score,
+            "hit": gt_score is not None and gt_score >= theta,
+            "evidence": list(entry.get("evidence") or []),
+        })
+    detail["out_of_space"] = sorted(
+        ({"tag_id": entry["tag_id"], "tag_name": entry.get("tag_name"),
+          "sf": entry.get("sf")}
+         for entry in _mounted(row, scene_id)
+         if entry["tag_id"] not in gt_space),
+        key=lambda item: (-float(item.get("sf", 0.0)), item["tag_id"]))
+    top_k = {entry["tag_id"] for entry in entries[:k]}
+    trace = row.get("trace")
+    if not isinstance(trace, dict):
+        trace = None
+    outcome_by_mount = (None if trace is None
+                        else _outcome_by_mount(trace, scene_id))
+    detail["misses"] = [
+        {"tag_id": tag,
+         "tag_name": library_names.get(tag),
+         "gt_score": relevance[tag],
+         "lost_at": _lost_at(tag, outcome_by_mount, rank_of, k)}
+        for tag in sorted((t for t, score in relevance.items()
+                           if score >= theta and t not in top_k),
+                          key=lambda t: (-relevance[t], t))]
+    if trace is not None:
+        scene_candidates = [c for c in (trace.get("candidates") or [])
+                            if c.get("target_type") == "scene"
+                            and c.get("target_id") == scene_id]
+        detail["trace"] = {
+            # 过滤子集漏斗：候选键替换为场景子集、影片级批次/编造/上限
+            # 原样带入（funnel_counts 对形状残缺键有缺省防御）
+            "counts": funnel_counts(
+                {**trace, "candidates": scene_candidates}),
+            "candidates": scene_candidates,
+        }
+    return detail

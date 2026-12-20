@@ -20,6 +20,13 @@
 - `get_run_movie_detail` 单片明细（摘要行展开懒加载三表）
 - `get_run_movie_raw_file` 单片 LLM 原始输出下载（llm_raw/{tt}.json，
                          三重守卫 404；不进 raw_results、不进 API 载荷）
+- `get_run_scenes`       run 场景摘要（badcase 场景视图主表，Phase 3b
+                         ——逐场景四指标行 θ 档可拆；仅场景级 run，
+                         content run 400「该 run 不是场景级评测」）
+- `get_run_scene_detail` 场景明细（场景元信息现读 meta.dataset.root 的
+                         content.json + top/misses/out_of_space/场景过滤
+                         trace；lost_at 按 (tag_id, "scene", scene_id)
+                         复合键归因）
 - `get_closed_config_defaults` 起跑配置缺省值（17 键 flat，与起跑解析
                          同源 resolve_eval_config，closed-run-config
                          Task 5；scorer 组两键——臂选择键 Phase 5 退役）
@@ -96,6 +103,11 @@ from tagplatform.services.eval.dataset import (
 )
 from tagplatform.services.eval.movie_breakdown import breakdown_movie, summarize_movies
 from tagplatform.services.eval.open_report import OPEN_REPORT_SCHEMA_VERSION
+from tagplatform.services.eval.scene_report import (
+    SCENE_THETAS,
+    scene_detail,
+    scene_summaries,
+)
 from tagplatform.services.generation.open import OPEN_PIPELINE_VERSION
 from tagplatform.services.eval.open_service import (
     DEFAULT_CONCURRENCY as OPEN_DEFAULT_CONCURRENCY,
@@ -520,6 +532,108 @@ class MovieDetailOut(BaseModel):
     misses: list[MissTagOut]
     instances: list[InstanceTagOut] = Field(default_factory=list)
     trace: MovieTraceOut | None = None
+
+
+class SceneSummaryRowOut(BaseModel):
+    """场景摘要行（badcase 场景视图主表行，spec §5.2/§6.4）：四指标
+    float | None——θ-空相关集 / 无交集 / 失败片 → None（None=算不出，
+    前端「暂无」，与逐片摘要行同纪律）；hit_at_k bool | None（该 θ 下
+    至少命中一个 ≥θ 标签）；n_produced 为该场景挂载产出条数（含空间外）；
+    n_relevant 为场景 gt∩库 ≥θ 计数（失败片也照数）。行序由服务层给出：
+    失败置顶 → p_at_k 升序 → null 垫底 → tt/scene_id 字典序。"""
+
+    tt: str
+    title: str | None = None
+    scene_id: str
+    ok: bool | None = None
+    n_produced: int
+    n_relevant: int
+    p_at_k: float | None = None
+    r_at_k: float | None = None
+    ndcg_at_k: float | None = None
+    hit_at_k: bool | None = None
+    elapsed_ms: int | None = None
+
+
+class SceneSummaryOut(BaseModel):
+    """场景摘要包层（spec §5.2，恰三键）：theta/k 为实际取值（query 或
+    缺省主格 SCENE_PRIMARY_THETA/K = 0.8/2）。"""
+
+    theta: float
+    k: int
+    rows: list[SceneSummaryRowOut]
+
+
+class SceneInfoOut(BaseModel):
+    """场景元信息（meta.dataset.root 现读 content.json，裁决 1）：时间
+    区间与描述——证据锚定的统一内容 JSON 场景区间；root 缺失/读不了/
+    场景不在 content → 整体 None（None≠0「暂无」，元信息失败不弄挂端点）。"""
+
+    scene_id: str
+    start_ms: int
+    end_ms: int
+    description: str
+
+
+class SceneTopTagOut(BaseModel):
+    """场景 Top-K 产出行（spec §6.5 产出表）：rank 1 起；gt_score 为场景
+    级 GT 原分（本场景 gt 无该标签 → None——gt_space 计分资格不等于本
+    场景相关，占坑不命中）；hit = gt_score ≥ θ 门；evidence 随产出实例
+    原样透出。"""
+
+    rank: int
+    tag_id: str
+    tag_name: str | None = None
+    sf: float | None = None
+    gt_score: float | None = None
+    hit: bool
+    evidence: list[EvidenceItemOut] = Field(default_factory=list)
+
+
+class SceneMissTagOut(BaseModel):
+    """场景漏检行（spec §6.5 漏检表）：≥θ 相关 ∧ 不在系统 top-K（R@K
+    语义的漏检面）；lost_at 为丢失环节——outcome 按 (tag_id, "scene",
+    scene_id) 复合键归因（同标签跨场景结局互不串扰：他场景 kept 不掩护
+    本场景 unrecalled），语义同 movie_breakdown._lost_at（kept_below_k /
+    unrecalled / gate / unmountable / m_cap / unmentioned）或 None——
+    trace 缺失（老 run）「暂无」，消费方按 null 显示。"""
+
+    tag_id: str
+    tag_name: str | None = None
+    gt_score: float
+    lost_at: str | None = None
+
+
+class SceneTraceOut(BaseModel):
+    """场景过滤后的候选踪迹（spec §5.3 第 5 项）：candidates 为该场景
+    挂载（target_type=="scene" ∧ target_id==scene_id）的候选行（服务端
+    序=召回序）；counts 为过滤子集的漏斗十键（funnel_counts 同数——
+    n_recall/n_kept/... 为场景级口径；n_batches/parse_retries/max_tags
+    沿用影片级上下文，批次与编造不挂场景维度）。trace 缺失（老 run/
+    失败片）→ 整体 None「暂无」（None≠0）。"""
+
+    counts: FunnelCountsOut
+    candidates: list[TraceCandidateOut]
+
+
+class SceneDetailOut(BaseModel):
+    """场景明细（badcase 场景视图抽屉懒加载，spec §5.3/§6.5）：scene 元
+    信息 + top/misses/out_of_space 三表 + 场景过滤 trace；失败片三表全
+    空、error 原样、trace=None（scene 元信息照常——数据集元信息与 run
+    成败无关）；theta/k 为实际取值（缺省主格 0.8/2）。"""
+
+    tt: str
+    title: str | None = None
+    ok: bool | None = None
+    error: str | None = None
+    elapsed_ms: int | None = None
+    theta: float
+    k: int
+    scene: SceneInfoOut | None = None
+    top: list[SceneTopTagOut]
+    misses: list[SceneMissTagOut]
+    out_of_space: list[OutOfSpaceTagOut]
+    trace: SceneTraceOut | None = None
 
 
 # ---------------------------------------------------------------- 内部装配
@@ -1077,6 +1191,24 @@ def get_run_movies(
     return MovieSummaryOut(**payload)
 
 
+def _backfill_dir_paths(library: TagLibrary | None,
+                        trace: dict | None) -> None:
+    """候选行 dir_path 原地回填（读侧装饰，movies 与 scenes 两明细端点
+    共用）：库内目录路径「/」拼接；已有值不动、库缺该目录留空、trace
+    缺失/形状残缺静默跳过（装饰失败不弄挂明细）。"""
+    if library is None or not isinstance(trace, dict):
+        return
+    candidates = trace.get("candidates")
+    if not isinstance(candidates, list):
+        return
+    for candidate in candidates:
+        dir_id = candidate.get("dir_id")
+        if isinstance(dir_id, str) and not candidate.get("dir_path"):
+            parts = library.path_of(dir_id)
+            if parts:
+                candidate["dir_path"] = "/".join(parts)
+
+
 def get_run_movie_detail(
     service,
     settings: Settings,
@@ -1102,15 +1234,7 @@ def get_run_movie_detail(
     if detail is None:
         raise HTTPException(status_code=404,
                             detail=f"影片不在该 run 明细中：{tt!r}")
-    trace = detail.get("trace")
-    if isinstance(trace, dict) and isinstance(trace.get("candidates"), list):
-        if library is not None:
-            for candidate in trace["candidates"]:
-                dir_id = candidate.get("dir_id")
-                if isinstance(dir_id, str) and not candidate.get("dir_path"):
-                    parts = library.path_of(dir_id)
-                    if parts:
-                        candidate["dir_path"] = "/".join(parts)
+    _backfill_dir_paths(library, detail.get("trace"))
     return MovieDetailOut(**detail)
 
 
@@ -1139,6 +1263,112 @@ def get_run_movie_raw_file(settings: Settings, run_id: str,
         raise HTTPException(status_code=404,
                             detail=f"该 run 无此影片的原始输出：{tt!r}")
     return FileResponse(path, filename=f"{tt}.json")
+
+
+# -------------------------------- 场景读侧（scene-closed-eval Phase 3b）
+
+
+def _scene_run_read(settings: Settings,
+                    run_id: str) -> tuple[dict, list[dict]]:
+    """场景读侧两端点的共同前置（错误映射集中处）：
+
+    - run 目录守卫（`_run_dir` 越界）或 meta.json 缺失/截断/非 dict →
+      404「评测 run 不存在」（run 目录骨架 meta 先行落盘——无 meta 的
+      目录不是 run，未知 run_id 即走此口径）；
+    - 粒度门：meta.evaluation_scope != "scene" → 400「该 run 不是场景级
+      评测」（spec §7.2 文案钉死；老 content run 无该键同拒）；
+    - 行集走 `_movies_read` 同款回落序与容错（raw_results.json →
+      live.json，缺失/截断/行级形状残缺 → 404「无单片明细」）。
+    """
+    run_dir = _run_dir(settings, run_id)
+    meta = (None if run_dir is None
+            else _read_json_object(run_dir / "meta.json"))
+    if meta is None:
+        raise HTTPException(status_code=404,
+                            detail=f"评测 run 不存在：{run_id!r}")
+    if meta.get("evaluation_scope") != "scene":
+        raise HTTPException(status_code=400, detail="该 run 不是场景级评测")
+    return meta, _movies_read(settings, run_id)
+
+
+def _scene_library_parts(settings: Settings,
+                         run_id: str) -> tuple[TagLibrary | None,
+                                               set[str], dict[str, str]]:
+    """run 自带库的场景侧口径（库装载失败 → (None, 空集, 空映射) 读侧容
+    错，指标全 None「暂无」不 500——_run_library 同款）：
+
+    - 库对象（trace 候选 dir_path 回填用）；
+    - scene 粒度标签 id 集 = {tag_id | scope_of_tag(tag_id)=="scene"}
+      （相关集与计分资格域的口径源——内容粒度标签不入册，与写侧
+      universe 同一口径）；
+    - 全量 id→名称映射（misses 名称回填，与 movies 明细同款）。"""
+    library = _run_library(settings, run_id)
+    if library is None:
+        return None, set(), {}
+    scene_ids = {tag.tag_id for tag in library.tags()
+                 if library.scope_of_tag(tag.tag_id) == "scene"}
+    return library, scene_ids, {tag.tag_id: tag.tag_name
+                                for tag in library.tags()}
+
+
+def _scene_content(dataset_root, tt: str):
+    """meta.dataset.root 现读该片 content.json（场景元信息源，裁决 1）。
+
+    root 缺失 / tt 形态越界（data/<tt> 越出数据集根——路径拼接防，与
+    _run_dir 同款 containment 手法）/ 文件缺失 / 解析失败 → None：元信息
+    属装饰性载荷，读取失败只降级 scene 字段（None≠0「暂无」），绝不弄挂
+    明细端点。"""
+    if not isinstance(dataset_root, str) or not dataset_root:
+        return None
+    try:
+        data_root = (Path(dataset_root) / "data").resolve()
+        (data_root / tt).resolve().relative_to(data_root)
+    except (OSError, ValueError):
+        return None
+    try:
+        return DatasetReader(dataset_root).load(tt)
+    except Exception:  # noqa: BLE001 —— 坏 content/上游转换错一并降级 None
+        return None
+
+
+def get_run_scenes(service, settings: Settings, run_id: str,
+                   theta: float | None) -> SceneSummaryOut:
+    """run 的场景摘要（badcase 场景视图主表，spec §5.2）：逐片逐场景四
+    指标行（P/R/nDCG/Hit@K），θ 门可拆（场景档位 0.5/0.8/1.0，档外 400
+    带合法清单——语义校验集中本层，movies 端点同款；缺省主格 0.8）；
+    库口径取 run 自带库的 scene 粒度标签（_scene_library_parts）；失败
+    置顶、P 升序的坏例优先。"""
+    params: dict = {}
+    if theta is not None:
+        if not any(theta == t for t in SCENE_THETAS):
+            raise HTTPException(
+                status_code=400,
+                detail=f"theta 需为场景档位之一：{list(SCENE_THETAS)}")
+        params["theta"] = theta
+    _, rows = _scene_run_read(settings, run_id)
+    _, scene_library_ids, _ = _scene_library_parts(settings, run_id)
+    return SceneSummaryOut(**scene_summaries(rows, scene_library_ids,
+                                             **params))
+
+
+def get_run_scene_detail(service, settings: Settings, run_id: str, tt: str,
+                         scene_id: str) -> SceneDetailOut:
+    """场景明细（badcase 场景视图抽屉懒加载，spec §5.3）：场景元信息
+    （meta.dataset.root 的 content.json 现读——root 缺失/读不了只降级
+    scene=None）+ top/misses/out_of_space 三表 + 场景过滤 trace（候选
+    dir_path 从 run 自带库回填，movies 明细同款）；misses lost_at 按
+    (tag_id, "scene", scene_id) 复合键归因；未知 tt/scene → 404。"""
+    meta, rows = _scene_run_read(settings, run_id)
+    library, scene_library_ids, library_names = _scene_library_parts(
+        settings, run_id)
+    detail = scene_detail(
+        rows, tt, scene_id, scene_library_ids, library_names,
+        content=_scene_content((meta.get("dataset") or {}).get("root"), tt))
+    if detail is None:
+        raise HTTPException(status_code=404,
+                            detail=f"场景不在该 run 明细中：{tt!r}/{scene_id!r}")
+    _backfill_dir_paths(library, detail.get("trace"))
+    return SceneDetailOut(**detail)
 
 
 def get_closed_config_defaults(service) -> ClosedConfigDefaultsOut:
