@@ -183,6 +183,8 @@ class GenerationSpec:
     # 元素集合与合法档位由 assemble.build_spec 归一与校验（不合法值
     # ValueError），此处仅携带。
     input_modalities: frozenset[str] | None = None
+    # 评测过滤（Phase 2c）：None=全量（生产链零变化），非 None 时 closed 场景池只打这些 GT 场景。
+    eval_scene_ids: frozenset[str] | None = None
     # 开放生成可按目录提供相似影片标签，只用于全片生成；静态传入或在线检索均可。
     film_references: tuple[FilmReference, ...] = ()
     # 预加载好的参考片向量池（FilmReferencePool），用于在线检索当前新片的相似参考影片。

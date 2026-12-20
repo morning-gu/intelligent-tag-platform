@@ -1,4 +1,4 @@
-"""评测 admin API 薄路由：闭环 `/api/v1/eval/closed`（16 端点）+ 开放
+"""评测 admin API 薄路由：闭环 `/api/v1/eval/closed`（18 端点）+ 开放
 `/api/v1/eval/open`+ 联网搜索
 `/api/v1/eval/websearch`（10 端点，produce 统计型），全部仅 admin。
 
@@ -54,6 +54,8 @@ from tagplatform.orchestration.eval import (
     RunStateOut,
     OpenRunStateOut,
     RunSummaryOut,
+    SceneDetailOut,
+    SceneSummaryOut,
     WebSearchRunSummaryOut,
 )
 from tagplatform.schemas.generation import OpenGenerationBatch
@@ -468,6 +470,41 @@ def get_run_movie_raw_file(
     """单片 LLM 原始输出下载（llm_raw/{tt}.json；三重守卫 404，FileResponse
     直下——不进 raw_results、不进 API 载荷）。"""
     return eval_orch.get_run_movie_raw_file(settings, run_id, tt)
+
+
+# -------------------------------------------- 场景读侧端点（scene Phase 3b）
+
+
+@router.get("/runs/{run_id}/scenes", response_model=SceneSummaryOut)
+def get_run_scenes(
+    run_id: str,
+    theta: float | None = Query(
+        None, description="θ 门（场景档位 0.5/0.8/1.0；缺省=0.8 主格）"),
+    _admin: AuthUser = Depends(require_admin),
+    settings: Settings = Depends(get_settings_dep),
+    service=Depends(get_closed_eval),
+) -> SceneSummaryOut:
+    """run 的场景摘要（badcase 场景视图主表，spec §5.2）：逐片逐场景四
+    指标行（P/R/nDCG/Hit@K），θ 档可拆；仅场景级 run（content run →
+    400「该 run 不是场景级评测」）。"""
+    return eval_orch.get_run_scenes(service, settings, run_id, theta)
+
+
+@router.get("/runs/{run_id}/movies/{tt}/scenes/{scene_id}",
+            response_model=SceneDetailOut)
+def get_run_scene_detail(
+    run_id: str,
+    tt: str,
+    scene_id: str,
+    _admin: AuthUser = Depends(require_admin),
+    settings: Settings = Depends(get_settings_dep),
+    service=Depends(get_closed_eval),
+) -> SceneDetailOut:
+    """场景明细（badcase 场景视图抽屉懒加载，spec §5.3）：场景元信息
+    （meta.dataset.root 现读 content.json）+ Top-K 产出 + 漏检（复合键
+    lost_at）+ 空间外 + 场景过滤 trace；未知 tt/scene → 404。"""
+    return eval_orch.get_run_scene_detail(service, settings, run_id, tt,
+                                          scene_id)
 
 
 @router.get("/runs/{run_id}/config", response_model=RunConfigOut)

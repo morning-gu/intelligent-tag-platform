@@ -254,7 +254,8 @@ def load_assembly_context(mode: str, policy_json: str = "",
 def build_spec(context: AssemblyContext, *, content: ContentJSON,
                task_id: str, asset_id: str, run_id: str,
                asset_dir: Path | None = None,
-               input_modalities=None) -> GenerationSpec:
+               input_modalities=None,
+               eval_scene_ids: frozenset[str] | None = None) -> GenerationSpec:
     """装配第二级：context + 单片内容 → GenerationSpec（纯内存，零 DB）。
 
     prompt_text 进 spec 规则沿用现状：builds_prompt=True 的生产器传空串
@@ -273,6 +274,11 @@ def build_spec(context: AssemblyContext, *, content: ContentJSON,
     =True）不进渲染分支——档位裁剪由 v5 腿的材料层消费
     （scorer.relevance_material / visual_frame_parts 同款门控）；通用渲染
     分支（模板型生产器）按档位滤台词行。
+
+    eval_scene_ids（评测过滤，Phase 2c）：None = 不过滤（生产链零变化）；
+    非 None 时 closed producer 的场景池只打这些 scene_id（GT 声明场景
+    集，评测干跑只对 GT 场景打标）。原样透传不做校验（空 frozenset =
+    零场景打标，合法性由调用方保证）。
     """
     modalities = _normalize_modalities(input_modalities)
     prompt_text = ""
@@ -287,4 +293,5 @@ def build_spec(context: AssemblyContext, *, content: ContentJSON,
         library=context.library, asset_dir=asset_dir,
         closed_config=context.closed_config,
         input_modalities=modalities,
+        eval_scene_ids=eval_scene_ids,
     )

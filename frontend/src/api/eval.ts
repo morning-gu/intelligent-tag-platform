@@ -14,13 +14,20 @@ import { apiFetch } from './client'
 
 /** 可评数据集视图（与后端 DatasetInfoOut 一致）：usable_movies 输出为
  * 数量（服务层是清单——列表页只要计数，选片清单走 listMovies）。
- * 交集口径已退役（数据集=gt 文件，列表零库依赖）。 */
+ * 交集口径已退役（数据集=gt 文件，列表零库依赖）。scope/n_scenes
+ * （scene-closed-eval Phase 3a）：gt 形制与场景总数——scope 为 gt 列形
+ * （content 闭环三列 / scene 场景四列），n_scenes 为 Σ 每片场景数
+ * （内容级数据集恒 null）。 */
 export interface DatasetInfo {
   id: string
   gt_path: string
   n_movies: number
   n_tags: number
   usable_movies: number
+  /** gt 形制：content（内容级闭环三列）/ scene（场景级四列）。 */
+  scope: 'content' | 'scene'
+  /** 场景级数据集的场景总数（Σ 每片场景数）；内容级数据集 → null。 */
+  n_scenes: number | null
 }
 
 /** 影片引用（选片列表条目，与后端 MovieRefOut 一致）。 */
@@ -150,7 +157,11 @@ export interface RunStatus {
  * → 全 null 宁缺勿假，等迁移重算）：P@10(θ0.2) / R@10(θ0.8)（r10_n_valid
  * 为该格参与片数）/ P@10(N=3) / R@10(N=3)=交集/10（固k）/ nDCG@10
  * 三档(0.2,0.8)；error 为失败留痕（终态 failed 才有）；finished_at 终态
- * 时刻（老 run 无 → null）。 */
+ * 时刻（老 run 无 → null）。evaluation_scope/p2/r2/ndcg2/hit2
+ * （scene-closed-eval Phase 3a）：场景级 run（schema 3 报告）行带粒度
+ * 自描述与场景四指标（θ0.8/K2 主格直取），内容五键恒 null（粒度二形
+ * 不混排）；内容 run/老 run 不带这些键 → 缺省不渲染（pydantic 默认值，
+ * 前端零影响）。 */
 export interface RunSummary {
   run_id: string
   dataset_id: string | null
@@ -172,6 +183,15 @@ export interface RunSummary {
   p10_n3: number | null
   r10_n3: number | null
   ndcg10_graded: number | null
+  /** 粒度自描述（scene-closed-eval Phase 3a）：仅场景级 run 带；内容 run
+   * /老 run → null/缺省（None=内容级口径，展示层不占位）。 */
+  evaluation_scope?: 'content' | 'scene' | null
+  /** 场景四指标（θ0.8/K2 主格直取）：仅场景级 run；null=算不出
+   * （None≠0，前端「暂无」）。 */
+  p2?: number | null
+  r2?: number | null
+  ndcg2?: number | null
+  hit2?: number | null
 }
 
 /** θ×K 网格单格（report.json grid 行，schema v2）：纯集合指标 P/R——
@@ -233,9 +253,15 @@ export interface NdcgSection {
  * → null）；baselines.prior 与系统同机制三节（格值可比）；note 为银标准
  * 警示，展示恒不可省。**旧 schema 容错**：n_grid/ndcg 键可选缺失
  * （旧报告 → 前端各节「暂无」）；baselines.prior 旧形态为裸数组——运行
- * 时以「非 dict → 先验行暂无」容错。 */
+ * 时以「非 dict → 先验行暂无」容错。**粒度自描述**（scene-closed-eval
+ * Phase 4c）：场景级 run 的报告是 schema 3 异形（SceneReport）——本类型
+ * 只在 evaluation_scope !== 'scene' 时消费，scene 分支由 ClosedEvalReport
+ * 组件按 SceneReport 整体消费（边界一次转型）；内容级/老 run 报告无此键
+ * （缺省=content 口径）。 */
 export interface ClosedEvalReport {
   schema: number
+  /** 评测粒度（schema 3 才有）：'scene' → 整体按 SceneReport 分发渲染。 */
+  evaluation_scope?: 'content' | 'scene' | null
   banner: string | null
   sample_accounting: {
     total: number
@@ -708,4 +734,200 @@ export function getRunMovieDetail(
  * 页——调用方走 fetch+blob（同源请求自带会话 cookie）而非 <a> 直链。 */
 export function movieRawUrl(runId: string, tt: string): string {
   return `/api/v1/eval/closed/runs/${runId}/movies/${tt}/llm-raw`
+}
+
+// ---------------------------------------------------------------- 场景读侧（badcase 场景视图，scene-closed-eval Phase 3b）
+
+/** 场景摘要行（与后端 SceneSummaryRowOut 一致，badcase 场景视图主表行）：
+ * 四指标 float | null——θ-空相关集/无交集/失败片 → null（None=算不出，
+ * 前端「暂无」，与逐片摘要行同纪律）；hit_at_k 为 boolean（该 θ 下至少
+ * 命中一个 ≥θ 标签，null 同四指标口径）；n_produced 为该场景挂载产出
+ * 条数（含空间外）；n_relevant 为场景 gt∩库 ≥θ 计数（失败片也照数）。
+ * 行序由服务层给出（失败置顶 → p_at_k 升序 → null 垫底 → tt/scene_id
+ * 字典序），前端不重排。 */
+export interface SceneSummaryRow {
+  tt: string
+  title: string | null
+  scene_id: string
+  ok: boolean | null
+  n_produced: number
+  n_relevant: number
+  p_at_k: number | null
+  r_at_k: number | null
+  ndcg_at_k: number | null
+  hit_at_k: boolean | null
+  elapsed_ms: number | null
+}
+
+/** 场景摘要包层（与后端 SceneSummaryOut 一致，恰三键）：theta/k 为实际
+ * 取值（query 参数或缺省主格 SCENE_PRIMARY 0.8/2）。 */
+export interface SceneSummaryPayload {
+  theta: number
+  k: number
+  rows: SceneSummaryRow[]
+}
+
+/** 场景元信息（与后端 SceneInfoOut 一致）：meta.dataset.root 现读
+ * content.json 的场景时间区间与描述（证据锚定的统一内容 JSON 场景区间）；
+ * root 缺失/读不了/场景不在 content → 整体 null（None≠0「暂无」，元信息
+ * 失败不弄挂端点）。 */
+export interface SceneInfo {
+  scene_id: string
+  start_ms: number
+  end_ms: number
+  description: string
+}
+
+/** 场景 Top-K 产出行（与后端 SceneTopTagOut 一致）：rank 1 起；gt_score
+ * 为场景级 GT 原分（本场景 gt 无该标签 → null——gt_space 计分资格不等于
+ * 本场景相关，占坑不命中）；hit = gt_score ≥ θ 门；evidence 随产出实例
+ * 原样透出（复用单片明细侧 EvidenceItem 形状，EvidenceCard 直接消费）。 */
+export interface SceneTopTag {
+  rank: number
+  tag_id: string
+  tag_name: string | null
+  sf: number | null
+  gt_score: number | null
+  hit: boolean
+  evidence: EvidenceItem[]
+}
+
+/** 场景漏检行（与后端 SceneMissTagOut 一致）：≥θ 相关 ∧ 不在系统 top-K
+ * （R@K 语义的漏检面）；lost_at 为丢失环节——outcome 按
+ * (tag_id, "scene", scene_id) 复合键归因（同标签跨场景结局互不串扰：他
+ * 场景 kept 不掩护本场景 unrecalled），语义同单片 MissTag.lost_at——
+ * trace 缺失（老 run）→ null（None≠0，没数据≠没召回），前端做中文映射。 */
+export interface SceneMissTag {
+  tag_id: string
+  tag_name: string | null
+  gt_score: number
+  lost_at: string | null
+}
+
+/** 场景过滤后的候选踪迹（与后端 SceneTraceOut 一致）：candidates 为该场景
+ * 挂载（target_type=="scene" ∧ target_id==scene_id）的候选行（复用
+ * TraceCandidate，服务端序=召回序）；counts 为过滤子集的漏斗十键（复用
+ * FunnelCounts——n_recall/n_kept/... 为场景级口径，n_batches/parse_retries
+ * /max_tags 沿用影片级上下文，批次与编造不挂场景维度）。trace 缺失
+ * （老 run/失败片）→ 整体 null「暂无」（None≠0）。 */
+export interface SceneTrace {
+  counts: FunnelCounts
+  candidates: TraceCandidate[]
+}
+
+/** 场景明细（与后端 SceneDetailOut 一致，badcase 场景视图抽屉懒加载）：
+ * scene 元信息 + top/misses/out_of_space/trace（out_of_space 复用单片
+ * OutOfSpaceTag）五区；失败片三表全空、error 原样、trace=null（scene 元
+ * 信息照常——数据集元信息与 run 成败无关）；theta/k 为实际取值（缺省
+ * 主格 0.8/2）。 */
+export interface SceneDetailPayload {
+  tt: string
+  title: string | null
+  ok: boolean | null
+  error: string | null
+  elapsed_ms: number | null
+  theta: number
+  k: number
+  scene: SceneInfo | null
+  top: SceneTopTag[]
+  misses: SceneMissTag[]
+  out_of_space: OutOfSpaceTag[]
+  trace: SceneTrace | null
+}
+
+/** run 的场景摘要（badcase 场景视图主表，逐片逐场景四指标行 P/R/nDCG/
+ * Hit@K）：theta 档可拆（场景档位 0.5/0.8/1.0，未传 → 服务端缺省 0.8
+ * 主格）；仅场景级 run（content run → 400「该 run 不是场景级评测」）。
+ * 错误均经 ApiError.message 透出后端 detail。 */
+export function listRunScenes(
+  runId: string,
+  theta?: number,
+): Promise<SceneSummaryPayload> {
+  const qs = theta === undefined ? '' : `?theta=${theta}`
+  return apiFetch<SceneSummaryPayload>(
+    `/api/v1/eval/closed/runs/${runId}/scenes${qs}`)
+}
+
+/** 场景明细（场景摘要行展开懒加载）：未知 tt/scene → 404（detail 经
+ * ApiError.message 透出）。 */
+export function getRunSceneDetail(
+  runId: string,
+  tt: string,
+  sceneId: string,
+): Promise<SceneDetailPayload> {
+  return apiFetch<SceneDetailPayload>(
+    `/api/v1/eval/closed/runs/${runId}/movies/${tt}/scenes/${sceneId}`)
+}
+
+// ---------------------------------------------------------------- 场景级报告（schema 3，scene-closed-eval Phase 4c）
+
+/** 场景 θ×K 网格单格（report.json grid 行，schema 3，与内容级 GridRow
+ * 异形——四指标齐发、无 N×K 名次窗）：指标 null = 该 θ 下无有效场景
+ * （None≠0，不进平均不占位）；CI 为逐场景值的自举百分位区间；*_random
+ * 为逐场景解析随机基线（random_precision_recall）的宏平均。 */
+export interface SceneGridRow {
+  theta: number
+  k: number
+  n_valid: number
+  precision: number | null
+  recall: number | null
+  ndcg: number | null
+  hit_rate: number | null
+  precision_ci: [number, number] | null
+  recall_ci: [number, number] | null
+  ndcg_ci: [number, number] | null
+  hit_rate_ci: [number, number] | null
+  precision_random: number | null
+  recall_random: number | null
+}
+
+/** 场景四指标组（macro_movie 辅助口径用；全 null = 主格算不出，宁缺勿假）。 */
+export interface SceneMetricQuartet {
+  precision: number | null
+  recall: number | null
+  ndcg: number | null
+  hit_rate: number | null
+}
+
+/** 场景样本核算（schema 3）：影片三键 + 场景五键——恒等式
+ * valid + invalid + failed_scenes = total；no_output（GT 非空、产出空）
+ * 是测出的 0 分，进 valid 不进 invalid；失败片场景不进 valid/invalid。 */
+export interface SceneSampleAccounting {
+  movies: { total: number; ok: number; failed: number }
+  scenes: {
+    total: number
+    valid: number
+    invalid: number
+    no_output: number
+    failed_scenes: number
+  }
+}
+
+/** 场景级闭环评测报告（report.json schema 3 形态，与后端
+ * assemble_scene_report 结构一致）：与内容级 ClosedEvalReport 同端点异形
+ * ——按 evaluation_scope==='scene' 分发后整体按本类型消费。banner/warning
+ * 为部分口径提示（全量 → null）；baselines.random 行与 grid 同形
+ * （P/R=解析随机值、nDCG/HitRate 与全部 CI 无解析式恒 null →「暂无」）；
+ * macro_movie 只在主格（θ0.8/K2）有值；note 为银标准警示恒显；None 一律
+ * 「暂无」（None≠0 纪律的报表侧）。 */
+export interface SceneReport {
+  schema: number
+  evaluation_scope: 'scene'
+  banner: string | null
+  warning: string | null
+  sample_accounting: SceneSampleAccounting
+  grid: SceneGridRow[]
+  macro_movie: SceneMetricQuartet
+  baselines: { random: SceneGridRow[]; prior: SceneGridRow[] }
+  failed_movies: { tt: string; error: string }[]
+  calibre: {
+    llm_model: string
+    embedding_model: string
+    prompt_version: string | null
+    input_modality: string | null
+    library_version: string | null
+    dataset_id: string | null
+    gt_sha8: string | null
+  }
+  note: string
 }

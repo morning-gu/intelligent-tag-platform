@@ -4,7 +4,7 @@
 // - 基础表单区在并发度后挂「打标粒度」多选（scope-unification 2026-12，
 //   默认仅内容级 + min 1 校验，载荷顶层 target_scopes 恒发——与
 //   input_modality 同层，不进三折叠面板）；
-// - 「打标粒度」上方挂「打标策略」单选（整库直选对照臂 2026-12-20：多腿
+// - 「打标策略」单选（整库直选对照臂 2026-12-20：多腿
 //   打分 / 整库直选，默认多腿打分，载荷顶层 strategy 恒发）——选直选时
 //   多腿专属配置整块不渲染（2026-12-21 改隐藏、原逐控件置灰）：打标粒度
 //   与三折叠面板（召回/评分与排序的多腿字段/置信度计算）直选都不消费，
@@ -21,6 +21,12 @@
 //   传给明细表（ClosedEvalMovieTable 的 direct 参数，直选 run 不渲染漏斗类
 //   展示）——进行中的 run 取历史列表对应行的 strategy，刚起跑、历史列表里还
 //   没有这一行时取表单提交的值（handleStart 起跑成功后记入 startedStrategiesRef）；
+// - 数据集 scope 联动（scene-closed-eval Phase 4b）：下拉 option 带
+//   内容级/场景级标识；选中场景级数据集 → 粒度锁定 ['scene']（复选组
+//   禁用 + 「该数据集包含 N 个参与评测场景」提示），切回内容级恢复默认
+//   多选；历史表按评测粒度拆两张表（Segmented 切换 + 徽标计数，默认内容
+//   级）——每表只挂自己口径的指标列，混合情况下不再整列「暂无」，粒度列
+//   随拆表退役（tab 即粒度；老 run 无 evaluation_scope 键归内容级）；
 // - 顶部路径胶囊支持随时切换数据集根；
 // - 新建表单的 per-run 起跑配置（closed-run-config 2026-12 + closed-scorer
 //   2026-12-16 合并）收进三折叠面板（召回/评分与排序/置信度计算，默认
@@ -47,6 +53,7 @@ import {
   Button,
   Checkbox,
   Collapse,
+  Empty,
   Form,
   Input,
   InputNumber,
@@ -55,6 +62,7 @@ import {
   Popover,
   Progress,
   Radio,
+  Segmented,
   Select,
   Space,
   Switch,
@@ -64,7 +72,7 @@ import {
   message,
 } from 'antd'
 import type { RadioChangeEvent, TableProps } from 'antd'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError } from '../../api/client'
 import {
   cancelRun,
@@ -335,6 +343,13 @@ function metricText(v: number | null | undefined): string {
   return v == null ? '暂无' : fmtMetric(v)
 }
 
+/** 粒度标识 Tag（scene-closed-eval Phase 4b）：scene → 场景级蓝标、其余
+ * （content / 老 run 缺省）→ 内容级素标——None=内容级口径（Segmented
+ * 拆表后历史表不再有粒度列，此标识只服务数据集下拉 option）。 */
+function scopeTag(scope: 'content' | 'scene' | null | undefined) {
+  return scope === 'scene' ? <Tag color="blue">场景级</Tag> : <Tag>内容级</Tag>
+}
+
 function liveBannerText(
   banner: {
     status: string
@@ -356,7 +371,9 @@ function liveBannerText(
 
 const NOWRAP_CELL = { className: 'ui-nowrap' }
 
-const columns: NonNullable<TableProps<RunSummary>['columns']> = [
+/** 历史表共用列（Segmented 粒度拆表 2026-12-21）：两粒度表共享的
+ * 时间/数据集/状态等列——「评测粒度」列随拆表退役（tab 即粒度）。 */
+const historyBaseColumns: NonNullable<TableProps<RunSummary>['columns']> = [
   {
     title: '时间',
     dataIndex: 'started_at',
@@ -403,6 +420,11 @@ const columns: NonNullable<TableProps<RunSummary>['columns']> = [
     render: (_, r) => (r.done === null || r.total === null ? '暂无' : `${r.done}/${r.total}`),
   },
   { title: '失败', dataIndex: 'failed', render: metricText },
+]
+
+/** 内容级指标列（仅内容级表挂载）——nDCG@10 三档列不显示（显示优化
+ * 2026-12-02：载荷字段保留）。 */
+const contentMetricColumns: NonNullable<TableProps<RunSummary>['columns']> = [
   { title: 'P@10(θ0.2)', dataIndex: 'p10', render: metricText },
   {
     title: 'R@10(θ0.8)',
@@ -414,6 +436,15 @@ const columns: NonNullable<TableProps<RunSummary>['columns']> = [
   },
   { title: 'P@10(N=3)', dataIndex: 'p10_n3', render: metricText },
   { title: 'R@10(N=3)', dataIndex: 'r10_n3', render: metricText },
+]
+
+/** 场景级指标列（仅场景级表挂载；scene-closed-eval Phase 4b）——p2/r2/
+ * ndcg2/hit2 缺省/恒 null → 暂无（None≠0 纪律），场景级表内恒有值口径。 */
+const sceneMetricColumns: NonNullable<TableProps<RunSummary>['columns']> = [
+  { title: 'P@2(θ0.8)', dataIndex: 'p2', render: metricText },
+  { title: 'R@2(θ0.8)', dataIndex: 'r2', render: metricText },
+  { title: 'nDCG@2', dataIndex: 'ndcg2', render: metricText },
+  { title: 'HitRate@2', dataIndex: 'hit2', render: metricText },
 ]
 
 /** 进行中卡（eval-concurrent-runs 2026-12-14 多 run 化）：一 run 一卡，内容
@@ -468,6 +499,20 @@ export default function ClosedEval() {
   const [datasetsError, setDatasetsError] = useState<string | null>(null)
   const [runs, setRuns] = useState<RunSummary[]>([])
   const [runsLoading, setRunsLoading] = useState(false)
+  // 历史表粒度段位（Segmented 拆表 2026-12-21）：content | scene，默认
+  // 内容级（存量 run 全在这里）
+  const [historyScope, setHistoryScope] = useState<'content' | 'scene'>('content')
+  // 历史行按评测粒度分组（Segmented 拆表）：evaluation_scope 缺席（老
+  // content run）归内容级——M-1 meta 兜底后运行中 scene run 也带 scope
+  const { contentRuns, sceneRuns } = useMemo(() => {
+    const contentRuns: RunSummary[] = []
+    const sceneRuns: RunSummary[] = []
+    for (const r of runs) {
+      ;(r.evaluation_scope === 'scene' ? sceneRuns : contentRuns).push(r)
+    }
+    return { contentRuns, sceneRuns }
+  }, [runs])
+  const visibleRuns = historyScope === 'content' ? contentRuns : sceneRuns
   const [runsError, setRunsError] = useState<string | null>(null)
 
   const [createOpen, setCreateOpen] = useState(false)
@@ -517,6 +562,23 @@ export default function ClosedEval() {
   // 的配置置灰。antd 6 的 Form.Item 没有 disabled 属性，置灰逐控件下发
   const strategy = Form.useWatch('strategy', createForm)
   const direct = strategy === 'direct'
+
+  // 数据集 scope 联动（scene-closed-eval Phase 4b，spec §6.1）：当前选中
+  // 数据集的粒度信息——场景级 → 粒度锁定 ['scene']（复选组禁用 + 场景数
+  // 提示）；内容级 → 恢复默认多选；未选/清单暂缺该数据集不干预表单
+  const selectedDataset = useMemo(
+    () => datasets.find((d) => d.id === datasetId) ?? null,
+    [datasets, datasetId],
+  )
+  const sceneLocked = selectedDataset?.scope === 'scene'
+
+  useEffect(() => {
+    if (selectedDataset === null) return
+    createForm.setFieldValue(
+      'targetScopes',
+      selectedDataset.scope === 'scene' ? ['scene'] : ['content'],
+    )
+  }, [selectedDataset, createForm])
 
   /** 全量停轮询（卸载 / 集合清空）：清表 + 清集合 + 失活在途回调
    * （session bump，旧形态的竞态守卫沿用于多 run——停表后迟到的 getRun
@@ -1033,7 +1095,17 @@ export default function ClosedEval() {
         <div className="ui-surface-header">
           <Space size={8} align="center">
             <h2 className="ui-surface-title">评测历史</h2>
-            <span className="ui-count-pill">{`${runs.length} 次记录`}</span>
+            {/* 粒度段位（Segmented 拆表 2026-12-21）：标签带徽标计数、默认
+                内容级——每表只挂自己口径的指标列，混合情况不再整列「暂无」 */}
+            <Segmented
+              aria-label="评测粒度"
+              value={historyScope}
+              onChange={(v) => setHistoryScope(v as 'content' | 'scene')}
+              options={[
+                { label: `内容级 ${contentRuns.length}`, value: 'content' },
+                { label: `场景级 ${sceneRuns.length}`, value: 'scene' },
+              ]}
+            />
           </Space>
           <Space wrap size={10}>
             <div className="ui-path-pill">
@@ -1070,12 +1142,30 @@ export default function ClosedEval() {
         <Table<RunSummary>
           rowKey="run_id"
           size="small"
-          columns={[...columns, ...actionColumns]}
-          dataSource={runs}
+          columns={[
+            ...historyBaseColumns,
+            ...(historyScope === 'content'
+              ? contentMetricColumns
+              : sceneMetricColumns),
+            ...actionColumns,
+          ]}
+          dataSource={visibleRuns}
           loading={runsLoading}
-          scroll={runs.length > 0 ? { x: 'max-content' } : undefined}
+          scroll={visibleRuns.length > 0 ? { x: 'max-content' } : undefined}
           rowClassName={(r) => (r.run_id === activeOpenedRunId ? 'ui-row-active' : '')}
           pagination={{ pageSize: 8, showTotal: (t) => `共 ${t} 条` }}
+          locale={
+            historyScope === 'scene'
+              ? {
+                  emptyText: (
+                    <Empty
+                      description="暂无场景级评测——起跑时选择场景级数据集即产生场景级评测"
+                      image={Empty.PRESENTED_IMAGE_SIMPLE}
+                    />
+                  ),
+                }
+              : undefined
+          }
           onRow={(row) => ({
             onClick: () => toggleRun(row.run_id, row.status === 'running' || row.status === 'interrupted'),
             style: { cursor: 'pointer' },
@@ -1178,6 +1268,19 @@ export default function ClosedEval() {
               <Select
                 aria-label="数据集"
                 options={datasetOptions}
+                // 粒度标识（scene-closed-eval Phase 4b，spec §6.1）：option
+                // 渲染 id + 内容级/场景级 Tag——label 保持纯 id 串，选中回显
+                // 与下拉 title 属性不受影响
+                optionRender={(option) => {
+                  const ds = datasets.find((d) => d.id === option.value)
+                  if (ds === undefined) return null
+                  return (
+                    <span className="ui-nowrap">
+                      {ds.id}
+                      <Tag style={{ marginLeft: 8 }}>{scopeTag(ds.scope)}</Tag>
+                    </span>
+                  )
+                }}
                 placeholder="选择评测数据集"
                 onChange={() => createForm.setFieldValue('ids', undefined)}
               />
@@ -1246,15 +1349,25 @@ export default function ClosedEval() {
             </Form.Item>
             {/* 打标粒度：多腿专属（直选候选池恒内容级，produce 策略分派处
                 即返回不消费粒度）——直选下整行不渲染；卸载字段的值不进
-                载荷，服务端按缺省「全三级」留痕，切回多腿打分恢复勾选态 */}
+                载荷，服务端按缺省「全三级」留痕，切回多腿打分恢复勾选态。
+                场景级数据集 → 场景数提示与整组禁用（scene-closed-eval
+                Phase 4b，spec §6.1）；内容级无 extra、保持自由多选 */}
             {!direct && (
               <Form.Item
                 name="targetScopes"
                 label="打标粒度"
                 initialValue={['content']}
+                extra={
+                  sceneLocked
+                    ? `该数据集包含 ${selectedDataset?.n_scenes ?? '—'} 个参与评测场景`
+                    : undefined
+                }
                 rules={[{ type: 'array', required: true, min: 1, message: '请至少选择一种打标粒度' }]}
               >
-                <Checkbox.Group options={TAG_TARGET_SCOPE_OPTIONS} />
+                {/* 场景级数据集 → 整组禁用（值由上方 effect 锁为 ['scene']，
+                    spec 允许「禁用或只保留 scene」——禁用不可解锁最稳）；
+                    内容级保持自由多选 */}
+                <Checkbox.Group disabled={sceneLocked} options={TAG_TARGET_SCOPE_OPTIONS} />
               </Form.Item>
             )}
             {/* 输入档位与全局输出上限：直选仍生效（直选按档位渲染内容文本、
