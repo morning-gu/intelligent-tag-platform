@@ -66,7 +66,7 @@ from tests.users_fixture import become_reviewer
 from tagplatform.capabilities.llm import MockLLMClient
 from tagplatform.orchestration.content import DatasetRootState
 from tagplatform.services.tags.library_xlsx import library_from_xlsx
-from test_closed_eval import _write_dataset
+from test_closed_eval import _write_dataset, _write_scene_gt
 from tests.eval_fixture import (
     _EVAL_DIRS,
     _EVAL_TAGS,
@@ -270,6 +270,78 @@ def test_dataset_movies_endpoint(client):
                         {"tt": "tt0000002", "title": "B Movie"}]
     missing = client.get(f"{_BASE}/datasets/nope/movies")
     assert missing.status_code == 404 and "不存在" in missing.json()["detail"]
+
+
+# ------------------------------------------- 场景级列表与摘要（scene Phase 3a）
+
+
+def test_datasets_endpoint_lists_scene_scope(client):
+    """GET /datasets 合并 content+scene 两扫描（按 id 排序）：scene 数据集
+    带 scope="scene"/n_scenes；content 数据集 scope="content"、n_scenes=None。"""
+    _seed_dataset_and_library(client)
+    _write_scene_gt(Path(client.app.state.settings.dataset_root))
+    rows = client.get(f"{_BASE}/datasets").json()
+    # 同 gt 目录两形制互斥并存，合并后按 id 排序
+    assert [r["id"] for r in rows] == ["emotion", "scene-seed"]
+    scene = next(r for r in rows if r["id"] == "scene-seed")
+    assert scene["scope"] == "scene"
+    # _write_scene_gt：tt0000001 两场景 + tt0000002 一场景 = 3
+    assert scene["n_scenes"] == 3
+    assert scene["n_movies"] == 2 and scene["n_tags"] == 3
+    content = next(r for r in rows if r["id"] == "emotion")
+    assert content["scope"] == "content" and content["n_scenes"] is None
+
+
+def test_run_summary_scene_metrics(client):
+    """/runs 摘要按粒度二形带出：schema 3 场景 run 带 evaluation_scope=
+    "scene" 与场景四键（θ0.8/K2 主格直取，内容五键 None）；老 content run
+    （schema 2）场景键 None、p10 照常——pydantic 默认值兜底，老 run 零影响。"""
+    out = Path(client.app.state.settings.eval_output_root)
+    scene_dir = out / "run-scene"
+    scene_dir.mkdir(parents=True)
+    (scene_dir / "meta.json").write_text(json.dumps({
+        "run_id": "run-scene", "status": "succeeded", "done": 2, "total": 2,
+        "failed": 0, "started_at": "2026-12-20T10:00:00+00:00",
+        "dataset": {"id": "scene-seed"}}, ensure_ascii=False), encoding="utf-8")
+    (scene_dir / "report.json").write_text(json.dumps({
+        "schema": 3, "evaluation_scope": "scene",
+        "grid": [{"theta": 0.8, "k": 2, "n_valid": 3, "precision": 0.71,
+                  "recall": 0.55, "ndcg": 0.66, "hit_rate": 0.62}],
+    }, ensure_ascii=False), encoding="utf-8")
+    content_dir = out / "run-content"
+    content_dir.mkdir()
+    (content_dir / "meta.json").write_text(json.dumps({
+        "run_id": "run-content", "status": "succeeded", "done": 131,
+        "total": 131, "failed": 0,
+        "started_at": "2026-12-19T10:00:00+00:00",
+        "dataset": {"id": "emotion"}}, ensure_ascii=False), encoding="utf-8")
+    # schema 2 内容报告（与 test_history_summary_five_metrics 同形制手造值）
+    (content_dir / "report.json").write_text(json.dumps({
+        "schema": 2,
+        "grid": [
+            {"theta": 0.2, "k": 10, "n_valid": 131, "precision": 0.4127,
+             "recall": 0.29, "precision_random": 0.1, "recall_random": 0.1},
+            {"theta": 0.8, "k": 10, "n_valid": 86, "precision": 0.5,
+             "recall": 0.62, "precision_random": 0.1, "recall_random": 0.12},
+        ],
+        "n_grid": [{"k": 10, "n": 3, "n_valid": 131, "p": 0.6863, "r": 0.2288,
+                    "hits": 899, "p_random": 0.361, "r_random": 0.12}],
+        "ndcg": {"continuous": [], "graded": [
+            {"lo": 0.2, "hi": 0.8, "k": 10, "n_valid": 131, "ndcg": 0.6596,
+             "ndcg_random": 0.5}]},
+    }, ensure_ascii=False), encoding="utf-8")
+
+    rows = client.get(f"{_BASE}/runs").json()
+    scene = next(r for r in rows if r["run_id"] == "run-scene")
+    assert scene["evaluation_scope"] == "scene"
+    assert (scene["p2"], scene["r2"], scene["ndcg2"], scene["hit2"]) == \
+        (0.71, 0.55, 0.66, 0.62)
+    # 粒度二形不混排：场景行内容五键恒 None
+    assert scene["p10"] is None and scene["ndcg10_graded"] is None
+    old = next(r for r in rows if r["run_id"] == "run-content")
+    assert old["evaluation_scope"] is None and old["p2"] is None
+    assert (old["p10"], old["r10"], old["ndcg10_graded"]) == \
+        (0.4127, 0.62, 0.6596)
 
 
 # ---------------------------------------------------------------- 起跑与错误映射

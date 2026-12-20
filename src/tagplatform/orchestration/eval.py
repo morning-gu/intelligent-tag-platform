@@ -90,6 +90,7 @@ from tagplatform.services.eval.closed_ranking import (
 from tagplatform.services.eval.dataset import (
     movie_entries,
     scan_datasets,
+    scan_scene_datasets,
     scan_websearch_datasets,
     websearch_movie_entries,
 )
@@ -147,13 +148,19 @@ class DatasetRootOut(BaseModel):
 class DatasetInfoOut(BaseModel):
     """数据集视图（usable_movies 输出为**数量**——服务层是清单，列表页只要
     计数，选片清单走 /movies 端点；数据集=gt 文件零库依赖，交集口径已
-    退役）。"""
+    退役）。
+
+    scope/n_scenes（scene-closed-eval Phase 3a）：gt 形制——"content" 闭环
+    三列（缺省值，老调用方不识新键不受影响）/ "scene" 场景四列；n_scenes
+    为 Σ 每片场景数，内容级数据集恒 None。"""
 
     id: str
     gt_path: str
     n_movies: int
     n_tags: int
     usable_movies: int
+    scope: str = "content"
+    n_scenes: int | None = None
 
 
 class MovieRefOut(BaseModel):
@@ -235,7 +242,13 @@ class RunSummaryOut(BaseModel):
     老 run 无 → None）。
 
     input_modality（消融档位留痕，2027-01）：plot / plot_dialogue /
-    plot_dialogue_frame；老 run 无该键 → None（「暂无」）。"""
+    plot_dialogue_frame；老 run 无该键 → None（「暂无」）。
+
+    evaluation_scope/p2/r2/ndcg2/hit2（scene-closed-eval Phase 3a）：场景级
+    run（schema 3 报告）行带粒度自描述与场景四指标（θ0.8/K2 主格直取，
+    history() 透传——list_eval_runs 无需额外组装），内容五键恒 None（粒度
+    二形不混排）；内容 run / 老 run 不带这些键 → 全 None（pydantic 默认
+    值，老调用方/前端零影响）。"""
 
     run_id: str
     dataset_id: str | None = None
@@ -253,6 +266,11 @@ class RunSummaryOut(BaseModel):
     p10_n3: float | None = None
     r10_n3: float | None = None
     ndcg10_graded: float | None = None
+    evaluation_scope: str | None = None
+    p2: float | None = None
+    r2: float | None = None
+    ndcg2: float | None = None
+    hit2: float | None = None
 
 
 class OpenRunSummaryOut(BaseModel):
@@ -821,10 +839,17 @@ def set_dataset_root(service, root: str) -> DatasetRootOut:
 
 def list_datasets(service) -> list[DatasetInfoOut]:
     """可评数据集列表（畸形 gt 已在扫描层跳过；数据集=gt 目录下的 csv 文件，
-    零库依赖——交集口径已随「gt 非必选」退役，列表不再读任何标签库）。"""
-    infos = scan_datasets(service.effective_root)
+    零库依赖——交集口径已随「gt 非必选」退役，列表不再读任何标签库）。
+
+    content（闭环三列）+ scene（场景四列）两扫描合并（scene-closed-eval
+    Phase 3a），按 id 排序返回；同 id 冲突不可能——两形制按首行互斥，
+    同名文件只会落进其中一侧扫描。"""
+    infos = [*scan_datasets(service.effective_root),
+             *scan_scene_datasets(service.effective_root)]
+    infos.sort(key=lambda info: info.id)
     return [DatasetInfoOut(id=i.id, gt_path=i.gt_path, n_movies=i.n_movies,
-                           n_tags=i.n_tags, usable_movies=len(i.usable_movies))
+                           n_tags=i.n_tags, usable_movies=len(i.usable_movies),
+                           scope=i.scope, n_scenes=i.n_scenes)
             for i in infos]
 
 
