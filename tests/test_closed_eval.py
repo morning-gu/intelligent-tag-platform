@@ -1776,6 +1776,32 @@ def test_retry_crashed_residual_admitted(eval_setup, tmp_path):
     assert len(_raw_rows(second, run_id)) == 2
 
 
+def test_retry_rearchives_and_rewrites_breakdown_json(eval_setup, tmp_path):
+    """评测指标落盘（2026-12-20）×原地重试：入场归档把 breakdown.json 一并
+    移入 retries/attempt-N（重跑期间读侧不得直读陈旧指标——读侧落回
+    live/raw 现算口径）；终态重写 canonical breakdown——重试救回片在该
+    文件里指标出数（ok=False → ok=True、p_at_k 非 None）。"""
+    first = eval_setup(_RecoverableLLM(fail_tts=["tt0000002"]))
+    run_id = _retry_start(first, tmp_path, wait=True)
+    assert first.get(run_id).failed == 1
+    run_dir = _run_dir(first, run_id)
+    old = json.loads((run_dir / "breakdown.json").read_text(encoding="utf-8"))
+    old_bad = next(r for r in old["rows"] if r["tt"] == "tt0000002")
+    assert old_bad["ok"] is False and old_bad["p_at_k"] is None
+    second = eval_setup()  # 注册表空、同输出根/数据集根
+    state = second.retry(run_id, wait=True)
+    assert state.status == "succeeded" and state.failed == 0
+    breakdown = json.loads(
+        (run_dir / "breakdown.json").read_text(encoding="utf-8"))
+    new_bad = next(r for r in breakdown["rows"] if r["tt"] == "tt0000002")
+    assert new_bad["ok"] is True and new_bad["p_at_k"] is not None
+    archived = json.loads(
+        (run_dir / "retries" / "attempt-1" / "breakdown.json")
+        .read_text(encoding="utf-8"))
+    archived_bad = next(r for r in archived["rows"] if r["tt"] == "tt0000002")
+    assert archived_bad["ok"] is False
+
+
 def test_retry_guard_library_md5_mismatch(eval_setup, tmp_path):
     """库指纹守卫：库文件内容变更后 md5 不符 → 拒（不产出混源报告）。"""
     from tests.eval_fixture import _eval_xlsx_bytes

@@ -775,7 +775,9 @@ def _write_movies_run(client, *, run_id=_MOVIES_RUN, rows=None,
     if write_meta:
         meta = {"run_id": run_id, "status": "succeeded", "done": 2,
                 "total": 2, "failed": 1, "dataset": {"id": "emotion"},
-                "started_at": "2026-11-21T10:00:00+00:00"}
+                "started_at": "2026-11-21T10:00:00+00:00",
+                # 真 run 起跑即写 library 定位（读侧按 run 自己的库取口径）
+                "library": {"xlsx_path": _library_xlsx_path(client)}}
         if grid:
             meta["thetas"] = [0.2, 0.4, 0.6]
             meta["ks"] = [5, 10, 20]
@@ -866,6 +868,80 @@ def test_run_movie_detail_endpoint(client):
     r3 = client.get(f"{_BASE}/runs/{_MOVIES_RUN}/movies/tt9999999")
     assert r3.status_code == 404
     assert "tt9999999" in r3.json()["detail"]
+
+
+def _meta_with_library(client, run_dir: Path) -> None:
+    """磁盘夹具 meta 补 library.xlsx_path（真 run 起跑即写的形态）。"""
+    meta = json.loads((run_dir / "meta.json").read_text(encoding="utf-8"))
+    meta["library"] = {"xlsx_path": _library_xlsx_path(client)}
+    (run_dir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False),
+                                       encoding="utf-8")
+
+
+def _ban_db_library(monkeypatch) -> None:
+    """评测链禁读 DB 库守卫：try_load_library 打洞即炸（读侧不得兜底 DB）。"""
+    from tagplatform.services.tags import library as tags_library
+
+    def _forbidden(*args, **kwargs):
+        raise AssertionError("评测链禁读 DB 库（try_load_library 被调用）")
+
+    monkeypatch.setattr(tags_library, "try_load_library", _forbidden)
+
+
+def test_movies_served_from_persisted_breakdown(client, monkeypatch):
+    """评测指标落盘（2026-12-20）：终态 run 的 breakdown.json 命中即直读
+    ——orchestration.summarize_movies 打洞后端点仍 200 且逐字段一致
+    （重启不再依赖进程内库快照现算）。"""
+    _seed_dataset_and_library(client)
+    _write_movies_run(client)
+    first = client.get(f"{_BASE}/runs/{_MOVIES_RUN}/movies")
+    assert first.status_code == 200
+    # 模拟终态落盘：写入与端点载荷同形的 breakdown.json
+    run_dir = Path(client.app.state.settings.eval_output_root) / _MOVIES_RUN
+    (run_dir / "breakdown.json").write_text(first.text, encoding="utf-8")
+    from tagplatform.orchestration import eval as closed_orch
+
+    def _forbidden(*args, **kwargs):
+        raise AssertionError("命中 breakdown.json 时读侧不得现算")
+
+    monkeypatch.setattr(closed_orch, "summarize_movies", _forbidden)
+    second = client.get(f"{_BASE}/runs/{_MOVIES_RUN}/movies")
+    assert second.status_code == 200
+    assert second.json() == first.json()
+
+
+def test_movies_metrics_survive_restart_via_meta_library(client, monkeypatch):
+    """重启回归钉（8200 重启 → current_library=None → 全部「暂无」）：
+    无 breakdown.json 的老 run 形态下，读侧按 run meta 记录的 xlsx 装载
+    库现算——指标出数；评测链禁读 DB 库。"""
+    _seed_dataset_and_library(client)
+    run_dir = _write_movies_run(client)
+    _meta_with_library(client, run_dir)
+    client.app.state.closed_eval.current_library = None
+    _ban_db_library(monkeypatch)
+    body = client.get(f"{_BASE}/runs/{_MOVIES_RUN}/movies").json()
+    hit = next(row for row in body["rows"] if row["ok"])
+    assert hit["p_at_k"] == pytest.approx(0.2)
+    assert hit["r_at_k"] == pytest.approx(2 / 3)
+    assert hit["n_relevant"] == 3
+
+
+def test_movie_detail_survives_restart_via_meta_library(client, monkeypatch):
+    """明细端点同口径（重启场景）：misses 分类与名称回填按 run meta 的
+    xlsx 库（期望值与 test_run_movie_detail_endpoint 完全一致——
+    current_library=None 不再降级口径）；评测链禁读 DB 库。"""
+    _seed_dataset_and_library(client)
+    run_dir = _write_movies_run(client)
+    _meta_with_library(client, run_dir)
+    client.app.state.closed_eval.current_library = None
+    _ban_db_library(monkeypatch)
+    r = client.get(f"{_BASE}/runs/{_MOVIES_RUN}/movies/tt0000001")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["misses"] == [
+        {"tag_id": "t7", "tag_name": "喜剧", "gt_score": 0.85,
+         "miss_theta2": True, "miss_n": True, "lost_at": None}]
+    assert body["produced"][0]["tag_name"] == "悬疑"
 
 
 def test_movies_404_when_raw_results_missing_or_truncated(client):
