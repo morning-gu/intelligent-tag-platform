@@ -1812,6 +1812,15 @@ def test_v5_end_to_end_mock(session, content_fixture):
     assert sfs == sorted(sfs, reverse=True)
 
 
+def test_v5_generation_reason_populated(session, content_fixture):
+    """拍板 4：闭环行带 relevance 判定 reason（生成原因栏数据源）。"""
+    produced = _produce_v5_with_mock(session, content_fixture)
+    assert produced
+    for tag in produced:
+        assert tag.generation_reason          # 与 applicability_reason 同源
+        assert tag.generation_reason == tag.applicability_reason
+
+
 def test_v5_all_gated_empty_output(session, content_fixture):
     """全门控（Review Focus 4）：gate_threshold=1.0 → 空输出、证据腿零调用。"""
     llm = _CallLogLLM(MOCK_LLM)
@@ -1845,6 +1854,15 @@ def test_v5_visual_leg_adds_evidence_key(session, content_fixture):
                for t in produced)
 
 
+# dir_scene（scene scope 动态目录）：scene 池用例的追加目录形态——
+# 多挂载实例用例与 target_scopes 粒度过滤用例共用
+_SCENE_DIR = {
+    "dir_id": "dir_scene", "parent_id": None, "level": 1,
+    "dir_name": "名场面", "dir_type": "dir_dynamic",
+    "applicable_scope": "scene", "description": "具体情节事件",
+    "aliases": []}
+
+
 def test_v5_non_content_scope_dropped(session, content_fixture):
     """v5 Phase 3 多挂载实例：scene scope 候选逐场景产出实例（拍板 2/3/7）。
 
@@ -1853,18 +1871,14 @@ def test_v5_non_content_scope_dropped(session, content_fixture):
     = "scene"、target_id=scene_001、证据非空（reason 无场景引用时兜底
     挂载场景时间段，拍板 7）、evidence_scores 只 desc/dialogue 两键
     （§6.2 场景级 visual 默认关时两腿）。同标签多实例各占名额独立进
-    选择池（拍板 3）。
+    选择池（拍板 3）。未设 target_scopes（policy/closed_config 均无）
+    ——本用例同时是 B1a 粒度过滤的回落回归门（scene 实例照常产出）。
     """
-    scene_dir = {
-        "dir_id": "dir_scene", "parent_id": None, "level": 1,
-        "dir_name": "名场面", "dir_type": "dir_dynamic",
-        "applicable_scope": "scene", "description": "具体情节事件",
-        "aliases": []}
     trace = ProduceTrace()
     produced = _produce_v5_with_mock(
         session, content_fixture, cfg=_v5_cfg(recall_mode="global"),
         policy=GenerationPolicy(max_tags=10), trace=trace,
-        extra_dirs=[scene_dir],
+        extra_dirs=[_SCENE_DIR],
         extra_tags=[("tag_301", "剧情反转", "dir_scene",
                      "关键时刻的情节反转")])
     assert produced
@@ -1886,6 +1900,110 @@ def test_v5_non_content_scope_dropped(session, content_fixture):
              c.get("target_id", "")): c
             for c in trace.snapshot()["candidates"]}
     assert ("tag_301", "scene", "scene_001") in snap
+
+
+def test_mount_rows_per_mount_cap(session, content_fixture):
+    """拍板 2（B1b）：每挂载点最多 2——同场景第 3 条过门实例记 m_cap。
+
+    3 条 scene 目录标签（run_id="rg83" mock relevance 分恒 ≥4 → Srel
+    ≥0.75，默认门 0.75 全过）在两个挂载场景各产出 3 实例——cap=2 逐
+    挂载点 (target_type, target_id) 收窄（组内 sf 降序取前 2，第三条
+    记 m_cap），scene 行不进全局 K 竞争。trace 终局 scene 实例只有
+    kept/m_cap 两值（选择阶段回填）。
+    """
+    trace = ProduceTrace()
+    produced = _produce_v5_with_mock(
+        session, content_fixture, cfg=_v5_cfg(recall_mode="global"),
+        trace=trace, extra_dirs=[_SCENE_DIR],
+        extra_tags=[("tag_301", "剧情反转", "dir_scene",
+                     "关键时刻的情节反转"),
+                    ("tag_302", "高潮对决", "dir_scene",
+                     "正反双方正面冲突"),
+                    ("tag_303", "伏笔揭示", "dir_scene",
+                     "前埋线索的揭示时刻")])
+    per_mount: dict[str, int] = {}
+    for t in (t for t in produced if t.target_type == "scene"):
+        per_mount[t.target_id] = per_mount.get(t.target_id, 0) + 1
+    assert per_mount == {"scene_001": 2, "scene_002": 2}  # cap 生效
+    outcomes = {c["outcome"] for c in trace.snapshot()["candidates"]
+                if c["target_type"] == "scene"}
+    assert outcomes == {"kept", "m_cap"}
+    # scene 行不吃 M 名额的镜像证据：M=10 ≥ 内容行数 8，content 实例
+    # 应全员 kept（旧全局竞争语义下 2 条 content 行被 scene 挤成 m_cap）
+    snap = trace.snapshot()["candidates"]
+    assert {c["outcome"] for c in snap
+            if c["target_type"] == "content"} == {"kept"}
+    assert sum(1 for c in snap if c["target_type"] == "scene"
+               and c["outcome"] == "m_cap") == 2  # 每挂载点各记 1 条
+
+
+def test_max_tags_content_only(session, content_fixture):
+    """拍板 2（B1b）：M 只控内容级——M=1 时 scene 实例不受全局 K 竞争。
+
+    2 条 scene 目录标签（两场景各 2 实例，cap=2 恰满）+ M=1：content
+    池按保底/补足竞争只出 ≤1 条，scene 实例不吃 M 名额直接进 produced
+    （旧语义下 8 content + 4 scene 竞争 1 个全局名额，scene 行近乎
+    全灭——本用例即该回归的对照面）。
+    """
+    produced = _produce_v5_with_mock(
+        session, content_fixture, cfg=_v5_cfg(recall_mode="global"),
+        policy=GenerationPolicy(max_tags=1),
+        extra_dirs=[_SCENE_DIR],
+        extra_tags=[("tag_301", "剧情反转", "dir_scene",
+                     "关键时刻的情节反转"),
+                    ("tag_302", "高潮对决", "dir_scene",
+                     "正反双方正面冲突")])
+    assert sum(t.target_type == "content" for t in produced) <= 1
+    per_mount: dict[str, int] = {}
+    for t in (t for t in produced if t.target_type == "scene"):
+        per_mount[t.target_id] = per_mount.get(t.target_id, 0) + 1
+    assert per_mount == {"scene_001": 2, "scene_002": 2}
+
+
+def test_v5_target_scopes_policy_filter(session, content_fixture):
+    """拍板 1-2：policy.target_scopes 过滤池——content-only 场景目录零实例。
+
+    tag_301（scene 目录）在召回池内但被粒度过滤剔除——scene 池结构性
+    空缺（不评分、trace 不入册），产出只 content 实例。
+    """
+    produced = _produce_v5_with_mock(
+        session, content_fixture, extra_dirs=[_SCENE_DIR],
+        extra_tags=[("tag_301", "剧情反转", "dir_scene",
+                     "关键时刻的情节反转")],
+        policy=GenerationPolicy(target_scopes=["content"]))
+    assert produced
+    assert all(t.target_type == "content" for t in produced)
+    assert not any(t.target_type == "scene" for t in produced)
+
+
+def test_v5_target_scopes_scene_only(session, content_fixture):
+    """scene-only：content 池整体跳过（不评分）。
+
+    10 条 content 目录候选全被过滤——content 池空、relevance 腿空入
+    （零 LLM 调用），产出只 scene 实例。
+    """
+    produced = _produce_v5_with_mock(
+        session, content_fixture, extra_dirs=[_SCENE_DIR],
+        extra_tags=[("tag_301", "剧情反转", "dir_scene",
+                     "关键时刻的情节反转")],
+        policy=GenerationPolicy(target_scopes=["scene"]))
+    assert produced
+    assert all(t.target_type == "scene" for t in produced)
+
+
+def test_v5_target_scopes_closed_config_precedence(session, content_fixture):
+    """评测通道优先：closed_config.target_scopes 覆盖 policy 未设 → 同过滤。
+
+    policy 缺省（None）+ cfg.target_scopes=("scene",)——or 链落到
+    cfg 侧，过滤生效与 scene-only 用例同形。
+    """
+    produced = _produce_v5_with_mock(
+        session, content_fixture, extra_dirs=[_SCENE_DIR],
+        extra_tags=[("tag_301", "剧情反转", "dir_scene",
+                     "关键时刻的情节反转")],
+        cfg=_v5_cfg(target_scopes=("scene",)))
+    assert produced
+    assert all(t.target_type == "scene" for t in produced)
 
 
 def _v5_character_content(content_fixture) -> "ContentJSON":

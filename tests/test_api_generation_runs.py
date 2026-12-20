@@ -335,7 +335,9 @@ def test_run_open_policy_recorded_in_meta_and_audit(client, tmp_path, monkeypatc
     assert defaults.json()["characters"] == 2
 
     assert _post_run(client, dataset_root, mode="open", concurrency=0).status_code == 422
-    rejected = _post_run(client, dataset_root, mode="open", policy={"max_tags": 10})
+    # 词表外字段仍被 extra="forbid" 拒绝（max_tags 自拍板 1 起已是开放策略
+    # 合法字段——内容级 Top-N，拒绝探针换用真正的未知字段）
+    rejected = _post_run(client, dataset_root, mode="open", policy={"no_such_field": 1})
     assert rejected.status_code == 422, rejected.text
 
     resp = _post_run(client, dataset_root, mode="open",
@@ -348,7 +350,8 @@ def test_run_open_policy_recorded_in_meta_and_audit(client, tmp_path, monkeypatc
     meta = json.loads((run_dir / "meta.json").read_text(encoding="utf-8"))
     assert meta["policy"]["generation_batch"] == {"scenes": 1, "directories": 1, "characters": 3}
     assert meta["policy"]["web_memes_enabled"] is True
-    assert "max_tags" not in meta["policy"]
+    # 未设 max_tags 以 None 留痕（拍板 1：未设回落现状 10/2）
+    assert meta["policy"]["max_tags"] is None
     assert meta["produced"] > 0
     assert meta["policy"]["web_memes_provider"] == "bocha"
     audit = json.loads((run_dir / "audit" / "movie_001.json")
@@ -370,6 +373,15 @@ def test_run_open_policy_recorded_in_meta_and_audit(client, tmp_path, monkeypatc
     legacy_meta = json.loads((_run_dir(client, legacy.json()["run_id"]) / "meta.json")
                              .read_text(encoding="utf-8"))
     assert legacy_meta["policy"]["generation_batch"] == {"scenes": 2, "directories": 2, "characters": 1}
+
+    # 拍板 1/9：显式 max_tags 成为开放策略合法字段并贯通到 mtg 审计 params
+    topn = _post_run(client, dataset_root, mode="open", policy={"max_tags": 5})
+    assert topn.status_code == 200, topn.text
+    topn_dir = _run_dir(client, topn.json()["run_id"])
+    topn_meta = json.loads((topn_dir / "meta.json").read_text(encoding="utf-8"))
+    assert topn_meta["policy"]["max_tags"] == 5
+    topn_audit = json.loads((topn_dir / "audit" / "movie_001.json").read_text(encoding="utf-8"))
+    assert topn_audit["params"]["max_content_tags"] == 5
 
     # 启用热梗时必须显式指定引擎
     resp = _post_run(client, dataset_root, mode="open", web_memes_enabled=True)

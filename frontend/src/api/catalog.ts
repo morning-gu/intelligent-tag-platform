@@ -29,6 +29,10 @@ export interface TagNode {
   status: string | null
   has_children: boolean
   aliases: string[]
+  /** 目录适用粒度（content|scene|character，仅目录节点、可空）：后端
+   * /library/tree 已透出、/tags 的 TagNodeOut 暂未携带，故可缺省——目录
+   * 下拉的粒度联动经 directoryOptions 的 /library/tree 消费，不走本类型。 */
+  applicable_scope?: string | null
 }
 
 /** 节点详情：列表字段之上补从根到本节点的名称/ID 路径（含本节点）。 */

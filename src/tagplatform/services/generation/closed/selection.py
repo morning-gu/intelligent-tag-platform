@@ -1,11 +1,6 @@
-"""closed 选择（两臂共用）：content 全局选择 + 场景/角色锚点 Top。
+"""全局选择（closed 两臂共用）：per-dir 保底 + 补足 + 终序（Phase 1+2 Task 8）。
 
-v17 前仅 `global_select`（三粒度共用）；v17 起选择分轨——content 池
-保留全局选择（per-dir 保底 + 补足 + 终序），scene/character 池改
-`anchor_top_select`（每锚点纯排分取前 2 条，无保底无 Z 资格线，
-用户拍板）。
-
-`global_select`（producer 5.5 逐字节搬出 + 形状中性化）：选择
+producer 现行 5.5（v10 有效目录保底语义）逐字节搬出 + 形状中性化：选择
 输入从挂载元组 `(sf, it, evidence, mount)` 改为 `SelectionRow` 行对象
 （dir_id/applicability 预解析入行，选择阶段的键与打分/挂载阶段的值一一
 对应，语义零变化）。closed-scorer Phase 1+2 的提取目标：legacy 臂与
@@ -19,6 +14,11 @@ scorer v5 臂共用同一选择本体。
   （入库行序 = 相关度降序的既有口径，v5 起如此）；
 - trace 非空时采集终局：selected 全员 kept；入池减 selected 的差集记
   m_cap（两组 tag_id 不相交，与 resolve 末次为准的覆盖语义互不干扰）。
+
+scope-unification B1b（2026-12-20，拍板 2）：M 收窄为内容级——
+`global_select` 只吃 content 行；场景/角色行改走 `select_mount_rows`
+逐挂载点 (target_type, target_id) 分组收窄（每挂载点 cap 条，超限
+m_cap），不参与全局 K 竞争、不吃 M 名额。
 
 选择发生在挂载解析之后（v6 前置）——入池行必已可挂载，选出的每一条
 都能落库。M 由调用方钳 ≥0（负切片产生截尾怪相；前端 InputNumber 已
@@ -110,6 +110,10 @@ def global_select(rows: list[SelectionRow], *, max_tags: int,
     入池/选中集合按实例键求差）。保底组键仍是 dir_id（目录级保底语义
     不变——同目录多实例竞争组头）。trace resolve 按行携带的实例键
     （缺省 content 形态与 content 路径调用一致）。
+
+    B1b（2026-12-20）起调用方只传 content 行（M 收窄为内容级——
+    场景/角色行走 `select_mount_rows`，不在此吃 M 名额）；函数本体与
+    content-only 输入的行为不变。
     """
     _valid_entries, tops = _guarantee_plan(rows, max_tags=max_tags,
                                            threshold=threshold)
@@ -124,55 +128,58 @@ def global_select(rows: list[SelectionRow], *, max_tags: int,
     # 降序的既有口径，v5 起如此）
     selected = sorted(tops + rest[: max(max_tags - len(tops), 0)],
                       key=lambda row: -row.sf)
-    _trace_final(trace, rows, selected)
+    if trace is not None:
+        # 采集点 7：全局选择落定——selected 全员 kept；入池减 selected
+        # 的差集（可挂载但被 M 截下）记 m_cap。两组实例键不相交，与
+        # resolve 末次为准的覆盖语义互不干扰
+        selected_keys = {_key(row) for row in selected}
+        for row in selected:
+            trace.resolve(row.tag_id, "kept",
+                          applicability=row.applicability, sf=row.sf,
+                          target_type=row.target_type,
+                          target_id=row.target_id)
+        for row in rows:
+            if _key(row) not in selected_keys:
+                trace.resolve(row.tag_id, "m_cap",
+                              applicability=row.applicability, sf=row.sf,
+                              target_type=row.target_type,
+                              target_id=row.target_id)
     return selected
 
 
-def anchor_top_select(rows: list[SelectionRow], *, per_anchor: int,
-                       trace: ProduceTrace | None
-                       ) -> list[SelectionRow]:
-    """锚点 Top 选择（v17 场景/角色级）：每锚点纯排分取前 per_anchor 条。
+def select_mount_rows(rows: list[SelectionRow], *, cap: int,
+                      trace: ProduceTrace | None) -> list[SelectionRow]:
+    """场景/角色行的每挂载点收窄（scope-unification B1b，拍板 2）。
 
-    与 `global_select` 的语义差异（用户拍板）：场景/角色级不再走
-    per-dir 保底/补足——锚点内候选按 Sf 降序取前 per_anchor 条
-    （默认 2，常量钉死无配置入口）；不足 per_anchor 条按实际数出
-    （幸存多少出多少）。输出整体按 Sf 降序重排（与 global_select 的
-    终序口径一致）。门控（gate_threshold）照旧在打分阶段前置淘汰，
-    本函数不再设任何分数门槛。
-
-    trace 终局口径与 global_select 一致：selected 全员 kept；入池减
-    selected 的差集记 m_cap。
+    按 (target_type, target_id) 分组、组内 sf 降序取前 cap——挂载点级
+    名额与全局 M 解耦：mount 行不吃 M 名额、不参与内容级 K 竞争（M 只
+    控 content 池，见 `global_select`），选出即直接进产出。trace 非空
+    时回填终局 kept/m_cap（口径与 `global_select` 同款：组内前 cap 全员
+    kept、超限差集 m_cap，按行携带的实例键 resolve）；trace None 时纯
+    截断。cap 由调用方保证 ≥0（producer 侧传模块常量——负切片会产生
+    「截尾怪相」，与 M 的钳制约定同款）；空入池行返回空列表（content-
+    only 路径行为不变）。
     """
-    by_anchor: dict[str, list[SelectionRow]] = {}
+    groups: dict[tuple[str, str], list[SelectionRow]] = {}
     for row in rows:
-        by_anchor.setdefault(row.target_id, []).append(row)
+        groups.setdefault((row.target_type, row.target_id), []).append(row)
     selected: list[SelectionRow] = []
-    for anchor_rows in by_anchor.values():
-        selected.extend(sorted(anchor_rows,
-                               key=lambda row: -row.sf)[:per_anchor])
-    selected.sort(key=lambda row: -row.sf)
-    _trace_final(trace, rows, selected)
-    return selected
-
-
-def _trace_final(trace: ProduceTrace | None, rows: list[SelectionRow],
-                 selected: list[SelectionRow]) -> None:
-    """终局回填共用体：selected kept / 差集 m_cap（实例键口径）。"""
-    if trace is None:
-        return
-
-    def _key(row: SelectionRow) -> tuple[str, str, str]:
-        return (row.tag_id, row.target_type, row.target_id)
-
-    selected_keys = {_key(row) for row in selected}
-    for row in selected:
-        trace.resolve(row.tag_id, "kept",
-                     applicability=row.applicability, sf=row.sf,
-                     target_type=row.target_type,
-                     target_id=row.target_id)
-    for row in rows:
-        if _key(row) not in selected_keys:
+    dropped: list[SelectionRow] = []
+    for group_rows in groups.values():
+        ordered = sorted(group_rows, key=lambda row: -row.sf)
+        selected.extend(ordered[:cap])
+        dropped.extend(ordered[cap:])
+    if trace is not None:
+        # 采集点：每挂载点收窄落定——组内前 cap kept、超限差集 m_cap
+        # （纯旁观，不参与判定）
+        for row in selected:
+            trace.resolve(row.tag_id, "kept",
+                          applicability=row.applicability, sf=row.sf,
+                          target_type=row.target_type,
+                          target_id=row.target_id)
+        for row in dropped:
             trace.resolve(row.tag_id, "m_cap",
                           applicability=row.applicability, sf=row.sf,
                           target_type=row.target_type,
                           target_id=row.target_id)
+    return selected

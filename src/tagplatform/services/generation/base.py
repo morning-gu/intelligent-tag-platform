@@ -37,14 +37,12 @@ class GenerationPolicy:
       目录（含子目录）里召回，open 只在这些目录里对齐与产新词；
     - `allow_new_tags`：是否允许产出库外新词。False 时只出"命中库内"的行，
       适合只做补全、不想扩库的场景；
-    - `max_tags`：closed 内容级输出上限 M（默认 10；**仅对内容级粒度
-      生效**——v17 起语义，内容级按保底+补足截取 top N；场景级/角色级
-      按每锚点 Top2 常量钉死，与本字段无关）；websearch 的奖项上限
-      已与本字段解耦（v10 钉常量 30）；
-    - `levels`：closed 打标的粒度开关（"content"/"scene"/"character"
-      子集；默认全三开 = 向后兼容：老 payload/评测注入缺字段回落全开）。
-      未列出的粒度整池跳过打分（省 LLM 调用），trace 也不入册该池
-      候选；`max_tags` 仅对内容级生效，场景/角色级恒每锚点 Top2；
+    - `max_tags`：closed 的全局输出上限 K（未设 None → closed 按 10；
+      v10 起组内最高 Sf 严格大于 closed_selection_threshold 的有效目录才享
+      每目录保底，保底间按 Sf 竞争截断，剩余按 Sf 补足）。开放侧自拍板
+      1/8 起复用为内容级 Top-N：全局 content 上限 = max_tags、每目录 =
+      ceil(max_tags/参与 content 目录数)，未设回落现状 10/2（兼容红线）。
+      websearch 的奖项上限已与本字段解耦（v10 钉常量 30）；
     - `max_tags_per_dir`：单目录产出上限（0 = 不限），防止一个目录刷满队列
       （仅 open 的一、二阶段使用）；
     - `search_provider`：联网搜索供应商（`bocha` | `baidu` |
@@ -61,7 +59,10 @@ class GenerationPolicy:
     - 合批参数可随开放任务保存，旧任务留空时使用服务配置。
     """
 
-    max_tags: int = 10
+    # 未设 None（dataclass 直通，类型不校验）：closed 按 _MAX_TAGS 回落、
+    # open 按现状 10/2 回落——默认值不能钉 10，否则与显式 10 不可区分，
+    # 开放侧 Top-N 的"未设逐字节不变"红线无从判别（拍板 1）
+    max_tags: int | None = None
     min_confidence: float = 0.7
     dir_ids: list[str] = field(default_factory=list)
     target_scopes: list[str] | None = None
@@ -74,12 +75,6 @@ class GenerationPolicy:
     web_memes_provider: str | None = None
     film_references_enabled: bool = False
     film_references_dataset_root: str | None = None
-    #: closed 打标粒度开关（"content"/"scene"/"character" 子集；缺省全
-    #: 三开）。字符串字面量而非 tags.library 的 SCOPE 常量——base.py 处
-    #: 依赖链上游，import 会成环。max_tags 仅对内容级生效（场景/角色级
-    #: 恒每锚点 Top2，v17）。
-    levels: list[str] = field(default_factory=lambda: [
-        "content", "scene", "character"])
     # ---- v6 增量（联网标签新流程）：流程版本与检索词来源 ----
     # 缺省即新流程 + 定制关键字（旧任务的策略 JSON 落库无此二字段时
     # 走同样缺省，eval 侧按需覆写）。

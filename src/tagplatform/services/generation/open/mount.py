@@ -1,4 +1,9 @@
-"""将通过判定的候选投影为最终挂载，按实际挂载对象统计配额，独立梗不参与通用配额。"""
+"""将通过判定的候选投影为最终挂载，按实际挂载对象统计配额，独立梗不参与通用配额。
+
+通用配额按粒度分键（拍板 8）：content 挂载吃 pipeline 派生的 Top-N 上限
+（policy.max_tags 的 content_cap 与 ceil 派生 per_dir）；scene/character
+挂载维持现状常量——每挂载点 10、每目录 2（显式 max_tags_per_dir 仍对全级生效）。
+"""
 
 from collections import Counter
 
@@ -11,14 +16,21 @@ _MAX_CONTENT_TAGS = 10
 _MAX_CONTENT_TAGS_PER_DIR = 2
 
 
-def mount(spec, common, private, verdicts, matches, audit):
+def mount(spec, common, private, verdicts, matches, audit, *, content_cap=None, per_dir=None):
     scenes = {s.scene_id: s for s in spec.content.content.scenes}
     character_names = {
         c.character_id: (c.name or "").strip()
         for c in spec.content.content.characters
         if isinstance(c.character_id, str) and c.character_id.strip() and (c.name or "").strip()
     }
-    per_dir = spec.policy.max_tags_per_dir or _MAX_CONTENT_TAGS_PER_DIR
+    # 拍板 1/8：content 级全局配额由 pipeline 按 policy.max_tags 派生后传入；
+    # None 回落原常量，未设任务的配额逐字节不变（兼容红线）。
+    content_cap = content_cap if content_cap is not None else _MAX_CONTENT_TAGS
+    per_dir = per_dir or spec.policy.max_tags_per_dir or _MAX_CONTENT_TAGS_PER_DIR
+    # 拍板 8：Top-N 的 ceil 派生 per_dir 只绑 content 级挂载；scene/character
+    # 维持现状常量（每挂载点 10、每目录 2），仅显式 max_tags_per_dir 对全级
+    # 生效——派生值不外溢进非 content 挂载（与 content_cap 分键同款）。
+    noncontent_per_dir = spec.policy.max_tags_per_dir or _MAX_CONTENT_TAGS_PER_DIR
     target_counts = Counter()
     dir_counts = Counter()
     output = []
@@ -69,9 +81,14 @@ def mount(spec, common, private, verdicts, matches, audit):
         if not c.is_derived_meme:
             counts_toward_quota = not hit or spec.policy.catalog_hits_consume_quota
             if counts_toward_quota:
-                if target_counts[mount_target] >= _MAX_CONTENT_TAGS or dir_counts[mount_target, directory] >= per_dir:
+                # 拍板 8：配额按粒度分键——Top-N（content_cap 与 ceil 派生
+                # per_dir）只绑 content 级挂载；scene/character 挂载维持每
+                # 挂载点常量 10、每目录常量 2，max_tags 派生值不外溢。
+                cap = content_cap if level == "content" else _MAX_CONTENT_TAGS
+                level_per_dir = per_dir if level == "content" else noncontent_per_dir
+                if target_counts[mount_target] >= cap or dir_counts[mount_target, directory] >= level_per_dir:
                     audit.library["truncated"].append(cid)
-                    drop("通用配额已满" if target_counts[mount_target] >= _MAX_CONTENT_TAGS else "单目录配额已满")
+                    drop("通用配额已满" if target_counts[mount_target] >= cap else "单目录配额已满")
                     return
                 target_counts[mount_target] += 1
                 dir_counts[mount_target, directory] += 1

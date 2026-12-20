@@ -11,8 +11,9 @@
   权重串 ValueError 外抛（编排层 catch → 400 带参数名）；
 - from_settings：settings 现值 + sf/gate 恒常量 + confidence_enabled
   跟 settings.closed_confidence_enabled（与评测缺省 False 成对照）；
-- meta_config：四分组键集（recall 10 键／ranking 5 键／confidence
-  4 键／scorer 3 键）与权重归一化逗号串格式（"0.2,0.5,0.3" 款式）；
+- meta_config：顶层 scope 键 + 四分组键集（recall 10 键／ranking 5 键／
+  confidence 4 键／scorer 3 键）与权重归一化逗号串格式（"0.2,0.5,0.3"
+  款式）；
 - scorer 组（closed-scorer phase1/2 引入；Phase 5 2026-12-16 臂选择
   退役）：`ClosedRunConfig` 无 scorer 字段；评测缺省 25 /
   (0.5,0.5,0.0)（无 settings 回落）；partial 两键覆盖
@@ -227,11 +228,13 @@ def test_from_settings_reads_settings_and_constants():
 # ---- meta_config ----
 
 def test_meta_config_group_keys():
-    """四分组键集：recall 10 键／ranking 5 键／confidence 4 键／scorer
-    3 键（scorer 组内 evi_weights 键名沿 ranking 组款式——组名即命名空间，
-    非 scorer_evi_weights）。"""
+    """顶层 scope 键 + 四分组键集：顶层 target_scopes（粒度选择，scope-
+    unification 2026-12）+ recall 10 键／ranking 5 键／confidence 4 键／
+    scorer 3 键（scorer 组内 evi_weights 键名沿 ranking 组款式——组名即
+    命名空间，非 scorer_evi_weights）。"""
     meta = meta_config(ClosedRunConfig())
-    assert set(meta) == {"recall", "ranking", "confidence", "scorer"}
+    assert set(meta) == {
+        "recall", "ranking", "confidence", "scorer", "target_scopes"}
     assert set(meta["recall"]) == {
         "mode", "multiplier", "per_dir_cap", "batch_size", "frame_budget",
         "generate_recall", "generate_recall_count",
@@ -410,3 +413,28 @@ def test_from_settings_scorer_constants():
     cfg = from_settings(_nondefault_settings())
     assert cfg.relevance_batch == 10
     assert cfg.scorer_evi_weights == (0.5, 0.5, 0.0)
+
+
+# ---- target_scopes（scope-unification 2026-12，粒度选择） ----
+
+def test_target_scopes_resolve_and_meta_roundtrip():
+    """target_scopes 贯通：partial 覆盖（list → tuple）→ meta 顶层留痕
+    （list）→ config_from_meta 逆映射（tuple）。未设/显式 None/空 →
+    None（全三级口径——兼容红线）。"""
+    cfg = resolve_eval_config(Settings(), {"target_scopes": ["content"]})
+    assert cfg.target_scopes == ("content",)
+    assert resolve_eval_config(Settings(), {}).target_scopes is None  # 未设 → None（全三级）
+    # 生产链常态：编排层未带该键也写 partial["target_scopes"] = None →
+    # 显式 None 同未覆盖（0/false 式语义键不在此列——scope 无 falsy 生效值）
+    assert resolve_eval_config(
+        Settings(), {"target_scopes": None}).target_scopes is None
+
+    record = meta_config(ClosedRunConfig(target_scopes=("scene", "character")))
+    assert record["target_scopes"] == ["scene", "character"]
+    assert config_from_meta(record).target_scopes == ("scene", "character")
+    # 老 meta 无键 → None
+    assert config_from_meta(meta_config(ClosedRunConfig())).target_scopes is None
+    # 真·无键（本字段引入前落盘的 meta）：逆映射同回落 None
+    keyless = meta_config(ClosedRunConfig(target_scopes=("scene",)))
+    keyless.pop("target_scopes")
+    assert config_from_meta(keyless).target_scopes is None

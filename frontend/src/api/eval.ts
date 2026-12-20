@@ -108,6 +108,11 @@ export interface StartRunRequest {
   ranking?: ClosedRankingConfig
   confidence?: ClosedConfidenceConfig
   scorer?: ClosedScorerConfig
+  /** 打标粒度（scope-unification 2026-12）：挂载层级三值 list（词表与
+   * 后端 Literal / 开放侧 OpenRunPolicyRequest 同源）——content（内容级）
+   * / scene（场景级）/ character（角色级）；词表外值/空 list → 422。
+   * 表单默认仅 ['content']（拍板 3-2）恒发，缺省不携带 → 服务端全三级。 */
+  target_scopes?: ('content' | 'scene' | 'character')[]
   /** 消融档位（2027-01）：plot（剧情）/ plot_dialogue（剧情+台词）/
    * plot_dialogue_frame（全量=缺省，现行为）。 */
   input_modality?: 'plot' | 'plot_dialogue' | 'plot_dialogue_frame'
@@ -333,7 +338,10 @@ export function getConfigDefaults(): Promise<ClosedConfigDefaults> {
 }
 
 /** run 起跑生效配置分组（GET /runs/{id}/config 的 config 键形状，
- * closed-run-config 2026-12）：与后端 meta_config 留痕键名一致——recall
+ * closed-run-config 2026-12）：与后端 meta_config 留痕键名一致——顶层
+ * target_scopes（scope-unification 2026-12，打标粒度）不属分组（粒度
+ * 作用于全链），list 形留痕与请求字段同名同序，老 run 无键 / None（全
+ * 三级口径）→ undefined/null；recall
  * 10 键（mode/multiplier/per_dir_cap/batch_size/frame_budget/generate_recall
  * /generate_recall_count/generate_recall_min_cos/recall_lambda/
  * recall_top_k_per_type，含不可配但留痕的 λ/生成腿/global 臂）、ranking 5 键
@@ -346,6 +354,9 @@ export function getConfigDefaults(): Promise<ClosedConfigDefaults> {
  * Record<string, unknown> 泛型消费（摘要组件逐键泛渲染，键集演进不破
  * 前端——未知键回退原键名）。 */
 export interface RunConfigGroups {
+  /** 打标粒度留痕（scope-unification 2026-12）：摘要读侧缺键/null →
+   * 不渲染该行（None=全三级，展示层不占位）。 */
+  target_scopes?: string[] | null
   recall: Record<string, unknown>
   ranking: Record<string, unknown>
   confidence: Record<string, unknown>

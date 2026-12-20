@@ -28,6 +28,15 @@ export const TARGET_TYPE_LABELS: Record<string, string> = {
   character: '人物',
 }
 
+/** 挂载层级中文展示（任务详情层级选择框 / 评测配置摘要共用，「级」口径）。
+ * 与 TARGET_TYPE_LABELS 的「整片/单场景/人物」目录适用粒度口径并存：
+ * 前者描述产出行的挂载层级，后者描述目录的适用粒度。 */
+export const SCOPE_LABELS: Record<string, string> = {
+  content: '内容级',
+  scene: '场景级',
+  character: '角色级',
+}
+
 /** 审核状态中文展示（键集与后端契约固定枚举一致；merged 已退役）。 */
 export const REVIEW_STATUS_LABELS: Record<string, string> = {
   pending: '待审核',

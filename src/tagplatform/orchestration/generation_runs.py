@@ -103,6 +103,9 @@ class _OpenGenerationRunPolicy(BaseModel, extra="forbid"):
     min_confidence: float = 0.7
     allow_new_tags: bool = True
     catalog_hits_consume_quota: bool = True
+    # 拍板 1/8：内容级 Top-N 只绑 content 级挂载，未设（None）回落现状 10/2；
+    # dataclass 直通不做类型校验，None 合法
+    max_tags: int | None = Field(default=None, ge=1)
     max_tags_per_dir: int = 0
     generation_batch: OpenGenerationBatch | None = None
     web_memes_enabled: bool | None = None
