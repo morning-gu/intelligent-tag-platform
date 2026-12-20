@@ -9,10 +9,12 @@ K 个（K = 全局输出上限 cfg.max_tags，默认 10），产出走同一套�
 direct-select 计划的 Task 3），本模块只读 cfg.max_tags。
 
 流程：
-- 可选标签 `eligible_tags`：policy.dir_ids 范围（含子目录）内、目录类型
-  为 dir_static / dir_dynamic 的标签，保持库序（资产类 dir_asset、联网类
-  dir_online 目录不做内容语义判定，与管线口径一致）。为空抛 ValueError
-  （「候选标签为空，请先导入标签库」，与管线的空候选报错一致）；
+- 可选标签 `eligible_tags`：policy.dir_ids 范围（含子目录）内、与管线的
+  内容级候选池同口径的标签，保持库序——所在目录类型为 dir_static /
+  dir_dynamic（资产类 dir_asset、联网类 dir_online 目录不做内容语义
+  判定）、目录粒度为内容级（直选产出影片级标签，场景级/角色级目录的
+  标签不进候选）、标签未废弃且不是占位名。为空抛 ValueError（「候选
+  标签为空，请先导入标签库」，与管线的空候选报错一致）；
 - 数量：K = max(cfg.max_tags, 0)。K=0 不调用模型、产出空列表；K 大于
   可选标签数抛 ValueError——直选必须恰好选出 K 个，凑不满时不静默少选；
 - 提示词五节（节间空一行，节头独占一行）：# 目标 / # 选择标准 /
@@ -55,10 +57,11 @@ from tagplatform.services.generation.closed.run_config import ClosedRunConfig
 from tagplatform.services.generation.closed.scorer import (
     extract_evidence, relevance_material)
 from tagplatform.services.generation.closed.tag_block import (
-    render_multi_dir_candidate_block)
+    group_tags_by_dir, render_multi_dir_candidate_block)
 from tagplatform.services.generation.trace import ProduceTrace, TraceCandidate
 from tagplatform.services.tags.library import (
-    DIR_DYNAMIC, DIR_STATIC, TagDef, TagLibrary)
+    DIR_DYNAMIC, DIR_STATIC, SCOPE_CONTENT, TagDef, TagLibrary,
+    is_deprecated, is_placeholder)
 
 logger = logging.getLogger(__name__)
 
@@ -77,54 +80,47 @@ _TAGS_HEADER = "# 标签列表"
 _FORMAT_HEADER = "# 输出要求"
 
 
+def _is_eligible(library: TagLibrary, tag: TagDef) -> bool:
+    """单个标签是否进直选候选（与管线的内容级候选池逐项同口径）。
+
+    - 目录类型 dir_static / dir_dynamic：资产类、联网类来源目录不做内容
+      语义判定（与 is_scoring_dir 同口径）；
+    - 目录粒度为内容级：直选产出影片级标签，管线按目录粒度挂载，场景级
+      /角色级目录的标签不能挑出来再挂到影片级；
+    - 未废弃、非占位名：与向量索引入库时的过滤（library 模块的
+      _build_library_index）是同一对判定。
+    """
+    directory = library.directory(tag.dir_id)
+    return (directory is not None
+            and directory.dir_type in (DIR_STATIC, DIR_DYNAMIC)
+            and library.scope_of(tag.dir_id) == SCOPE_CONTENT
+            and not is_deprecated(tag.status)
+            and not is_placeholder(tag.tag_name))
+
+
 def eligible_tags(library: TagLibrary,
                   dir_ids: list[str] | None) -> list[TagDef]:
-    """直选的可选标签：目录范围（含子目录）内、所在目录类型为
-    dir_static / dir_dynamic 的标签，保持库序。
+    """直选的可选标签：目录范围（含子目录）内可进候选的标签，保持库序。
 
-    dir_ids 为空即全库。范围内没有可选标签时返回空列表，是否按
-    「未导入标签库」报错由调用方决定。
+    可进候选的判定见 _is_eligible。dir_ids 为空即全库。范围内没有可选
+    标签时返回空列表，是否按「未导入标签库」报错由调用方决定。
     """
     return [tag for tag in library.tags_in_dirs(dir_ids)
-            if (directory := library.directory(tag.dir_id)) is not None
-            and directory.dir_type in (DIR_STATIC, DIR_DYNAMIC)]
-
-
-def _group_tag_dirs(library: TagLibrary,
-                    tags: list[TagDef]) -> list[tuple[str, str, list]]:
-    """可选标签按目录聚合为 render_multi_dir_candidate_block 的 dirs。
-
-    目录顺序 = 在 tags 里首次出现的顺序，组内保持库序；目录名/描述查
-    library.directory，缺失时回退「未分类」+ 空描述（scorer.
-    _group_batch_dirs 的同款回退——eligible_tags 只放行库内目录的标签，
-    实际走不到）。
-    """
-    grouped: dict[str, list[TagDef]] = {}
-    for tag in tags:
-        grouped.setdefault(tag.dir_id, []).append(tag)
-    dirs: list[tuple[str, str, list]] = []
-    for dir_id, members in grouped.items():
-        directory = library.directory(dir_id)
-        dirs.append((
-            directory.dir_name if directory else "未分类",
-            directory.description if directory else "",
-            [(tag.tag_id, tag.tag_name, tag.description, tag.aliases)
-             for tag in members],
-        ))
-    return dirs
+            if _is_eligible(library, tag)]
 
 
 def _build_prompt(spec: GenerationSpec, tags: list[TagDef], k: int) -> str:
     """直选提示词：五节以空行分隔，节头独占一行、紧贴其内容。
 
-    DIRECT_GOAL/STAND/FORMAT 各经一次 format(k=K) 完成占位符注入与 JSON
-    示例花括号反转义（与评分腿 format 槽「必须经 format」同一约定）。
+    标签块 = 全部可选标签按目录分组后交给 render_multi_dir_candidate_block
+    渲染。DIRECT_GOAL/STAND/FORMAT 各经一次 format(k=K) 完成占位符注入与
+    JSON 示例花括号反转义（与评分腿 format 槽「必须经 format」同一约定）。
     """
     return "\n\n".join([
         _GOAL_HEADER + "\n" + DIRECT_GOAL.format(k=k),
         DIRECT_STAND_HEADER + "\n" + DIRECT_STAND.format(k=k),
         _TAGS_HEADER + "\n" + render_multi_dir_candidate_block(
-            _group_tag_dirs(spec.library, tags)),
+            group_tags_by_dir(spec.library, tags)),
         DIRECT_CONTENT_HEADER + "\n" + relevance_material(spec),
         _FORMAT_HEADER + "\n" + DIRECT_FORMAT.format(k=k),
     ])

@@ -13,7 +13,8 @@ Task 1 追加（输出解析 + 提示词常量 + MockLLM 分支）：
   正文里存在的 scene_id；手抄节头的漂移锁（沿 _SCORER_MODALITY_LEGS 先例）。
 
 Task 2 追加（直选模块 direct_select）：
-- eligible_tags：只留 dir_static / dir_dynamic 目录的标签，目录范围含子目录；
+- eligible_tags：只留内容级（目录粒度 content）的 dir_static / dir_dynamic
+  目录里未废弃、非占位名的标签，目录范围含子目录，保持库序；
 - direct_select：提示词五节布局、标签块按目录分组、产出映射（分数恒 1.0、
   按模型输出顺序、挂内容级）、解析重试提示带违规点、3 次失败与传输失败
   响亮抛错、K=0 不调用、trace 登记（recall 为空、未选中归 unmentioned）。
@@ -36,6 +37,8 @@ from tagplatform.services.generation.closed.parse import (
 from tagplatform.services.generation.closed.run_config import ClosedRunConfig
 from tagplatform.services.generation.closed.scorer import relevance_material
 from tagplatform.services.generation.trace import ProduceTrace
+from tagplatform.services.tags.library import (
+    DIR_STATIC, SCOPE_CONTENT, Directory, TagDef, TagLibrary)
 from tests.eval_fixture import _eval_library
 from tests.test_closed_scorer import _FlakyLLM, _content
 
@@ -369,6 +372,42 @@ def test_direct_select_with_mock_llm():
 
 
 # ---- 以下为简报用例之外的补充（简报步骤里点到、上面用例未覆盖的行为） ----
+
+def test_eligible_tags_excludes_scene_and_character_scoped_dirs():
+    """场景级目录的 dir_static 标签与角色级目录的 dir_dynamic 标签不进
+    候选：直选产出影片级标签，而管线按目录粒度挂载，直选不能把场景级/
+    角色级标签挑出来再挂到影片级。内容级目录的标签照常保留（库序）。"""
+    dirs = [
+        _DIRECT_DIRS[0],  # d_static：内容级
+        {"dir_id": "d_scene", "parent_id": None, "level": 1,
+         "dir_name": "场景氛围", "dir_type": "dir_static",
+         "applicable_scope": "scene", "description": "", "aliases": []},
+        {"dir_id": "d_char", "parent_id": None, "level": 1,
+         "dir_name": "角色性格", "dir_type": "dir_dynamic",
+         "applicable_scope": "character", "description": "", "aliases": []},
+    ]
+    library = _eval_library(dirs=dirs, tags=[
+        _tag("s1", "d_scene", "紧张"), _tag("t1", "d_static", "悬疑"),
+        _tag("c1", "d_char", "勇敢")])
+    assert [t.tag_id for t in eligible_tags(library, None)] == ["t1"]
+
+
+def test_eligible_tags_excludes_deprecated_and_placeholder_tags():
+    """已废弃（status 为 deprecated）与占位名（模板填写说明）的标签不进
+    候选，与管线向量索引的过滤同口径（library._build_library_index）。
+    xlsx 夹具没有状态列，这里直接建内存库。"""
+    library = TagLibrary(
+        dirs=[Directory(dir_id="d_static", dir_name="题材", dir_type=DIR_STATIC,
+                        applicable_scope=SCOPE_CONTENT)],
+        tags=[
+            TagDef(tag_id="t2", dir_id="d_static", tag_name="反转"),
+            TagDef(tag_id="t1", dir_id="d_static", tag_name="悬疑"),
+            TagDef(tag_id="t3", dir_id="d_static", tag_name="旧悬疑",
+                   status="deprecated"),
+            TagDef(tag_id="t4", dir_id="d_static", tag_name="按 YYYY-MM-DD 填写"),
+        ])
+    assert [t.tag_id for t in eligible_tags(library, None)] == ["t2", "t1"]
+
 
 def test_direct_select_prompt_has_five_sections_in_layout():
     """提示词布局：五节各以节头独占一行起头、节间恰空一行；{k} 与 JSON
