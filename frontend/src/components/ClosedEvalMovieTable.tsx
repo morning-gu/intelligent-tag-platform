@@ -1,12 +1,15 @@
 // 闭环评测单片明细表（badcase 视图）：
 // - 逐片摘要主表（点击行或「诊断」打开右侧滑出式 Badcase 诊断抽屉，彻底消除表内套 5 张子表的深层嵌套）；
-// - 诊断抽屉分两标签页：「计分与漏检（计分清单 / 空间外 / θ2 漏检）」与「管线追踪（漏斗下钻 / 候选踪迹 / 原始输出下载）」。
+// - 诊断抽屉分两标签页：「计分与漏检（计分清单 / 空间外 / θ2 漏检）」与「管线追踪（漏斗下钻 / 候选踪迹 / 原始输出下载）」；
+// - 整库直选 run（direct 参数）：没有召回、门控、挂载环节，整体漏斗块与抽屉里的管线漏斗
+//   条形图不渲染自相矛盾的计数，整块换成一句说明（DirectRunFunnelNote），踪迹表照常。
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { JSX } from 'react'
 import { Alert, Button, Drawer, Select, Space, Spin, Statistic, Table, Tabs, Tag, Typography, message } from 'antd'
 import type { TableProps } from 'antd'
 import BarChart from './BarChart'
 import { DownloadIcon } from './ui/Icons'
+import { DIRECT_RUN_FUNNEL_NOTE } from '../shared/labels'
 import {
   getRunMovieDetail,
   getRunMovies,
@@ -249,6 +252,31 @@ export function RunFunnelSummary({ rows }: { rows: MovieSummaryRow[] }): JSX.Ele
   )
 }
 
+/** 整库直选 run 的漏斗说明（closed-direct-select 2026-12-20）：直选每片一次调用，没有
+ * 召回、门控、挂载环节——漏斗类展示不渲染自相矛盾的计数，整块换成这一句说明。
+ * 三处共用，调用方以 testId 标识出处：报告页的整体漏斗区块（ClosedEvalReport，
+ * report-funnel-direct）、本表的整体漏斗块（run-funnel-direct）、诊断抽屉
+ * 「管线追踪」页签的管线漏斗条形图（detail-funnel-direct）。给出 counts 时在说明
+ * 下补一行批次信息——批次与解析重试是直选仍有的过程量。 */
+export function DirectRunFunnelNote({
+  testId,
+  counts,
+}: {
+  testId: string
+  counts?: FunnelCounts
+}): JSX.Element {
+  return (
+    <div data-testid={testId} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+      <Typography.Text type="secondary">{DIRECT_RUN_FUNNEL_NOTE}</Typography.Text>
+      {counts !== undefined && (
+        <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
+          {`批次 ${counts.n_batches}（解析重试 ${counts.parse_retries}）`}
+        </Typography.Text>
+      )}
+    </div>
+  )
+}
+
 function FunnelBar({
   counts,
   onSelect,
@@ -327,7 +355,16 @@ function TraceSection({
   )
 }
 
-function DetailGroups({ detail, runId }: { detail: MovieDetail; runId: string }): JSX.Element {
+function DetailGroups({
+  detail,
+  runId,
+  direct,
+}: {
+  detail: MovieDetail
+  runId: string
+  /** 整库直选 run：「管线追踪」页签的管线漏斗条形图换成说明文字 */
+  direct: boolean
+}): JSX.Element {
   const [traceOutcome, setTraceOutcome] = useState<string>('all')
 
   /** 计分清单按粒度分三池（Phase 3：三粒度独立三块列表；代表制后同
@@ -512,7 +549,13 @@ function DetailGroups({ detail, runId }: { detail: MovieDetail; runId: string })
               </div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-                <FunnelBar counts={detail.trace.counts} onSelect={setTraceOutcome} />
+                {/* 整库直选 run：条形图换成说明文字（下方只留批次信息），踪迹表与
+                    原始输出下载照常 */}
+                {direct ? (
+                  <DirectRunFunnelNote testId="detail-funnel-direct" counts={detail.trace.counts} />
+                ) : (
+                  <FunnelBar counts={detail.trace.counts} onSelect={setTraceOutcome} />
+                )}
                 <TraceSection
                   trace={detail.trace}
                   outcome={traceOutcome}
@@ -547,11 +590,18 @@ export default function ClosedEvalMovieTable({
   refreshTick,
   params,
   showOverallFunnel = true,
+  direct = false,
 }: {
   runId: string
   refreshTick?: number
   params?: MetricParams
   showOverallFunnel?: boolean
+  /** 整库直选 run（closed-direct-select 2026-12-20）：直选没有召回、门控、挂载环节，
+   * 整体漏斗块与诊断抽屉的管线漏斗条形图整块换成一句说明，不渲染漏斗计数；
+   * 主表与踪迹表照常。缺省 false——多腿打分 run 与留痕缺 strategy 的旧 run 渲染
+   * 不变。策略由调用方传入（已结束的 run 取报告的 strategy，进行中的 run 取历史
+   * 行，刚起跑取表单提交值）：逐片摘要与单片明细两个接口不带策略字段。 */
+  direct?: boolean
 }): JSX.Element {
   const [payload, setPayload] = useState<MovieSummaryPayload | null>(null)
   const [summaryError, setSummaryError] = useState<string | null>(null)
@@ -668,7 +718,7 @@ export default function ClosedEvalMovieTable({
     if (cached instanceof Error) {
       return <Alert type="error" showIcon title={cached.message} />
     }
-    return <DetailGroups detail={cached} runId={runId} />
+    return <DetailGroups detail={cached} runId={runId} direct={direct} />
   }
 
   const columns = useMemo<TableProps<MovieSummaryRow>['columns']>(() => {
@@ -744,7 +794,13 @@ export default function ClosedEvalMovieTable({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      {showOverallFunnel && <RunFunnelSummary rows={payload.rows} />}
+      {/* 整体漏斗块：整库直选 run 换成说明文字（存活率与覆盖率说明一并不出） */}
+      {showOverallFunnel &&
+        (direct ? (
+          <DirectRunFunnelNote testId="run-funnel-direct" />
+        ) : (
+          <RunFunnelSummary rows={payload.rows} />
+        ))}
       <Table<MovieSummaryRow>
         rowKey="tt"
         columns={columns}

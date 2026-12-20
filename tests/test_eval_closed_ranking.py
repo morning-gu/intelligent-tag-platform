@@ -19,14 +19,17 @@ from tagplatform.services.eval.closed_ranking import (
     DEFAULT_NS,
     DEFAULT_PAIRS,
     DEFAULT_THETAS,
+    PER_MOVIE_METRIC_KEYS,
     ClosedSample,
     evaluate_closed,
     gt_top_ids,
     make_grader,
+    per_movie_metrics,
     random_precision_recall,
     spearman,
     window_hits,
 )
+from tagplatform.services.eval.ranking import ndcg_at_k
 
 
 # ---------------------------------------------------------------- spearman
@@ -246,3 +249,25 @@ def test_ndcg_sections_and_grid_constants():
     assert (r.ndcg_graded[0].lo, r.ndcg_graded[0].hi) == (0.2, 0.8)
     # 空样本：n_grid 恒在（n_valid=0 → None≠0），档位序 ks×ns
     assert r.n_grid[0].p is None and r.n_grid[0].n_valid == 0
+
+
+# ---------------------------------------------------------------- 单片五指标（Task 9：配对对比脚本取数）
+
+def test_per_movie_metrics_values_and_empty_strong_set():
+    relevance = {"a": 0.9, "b": 0.85, "c": 0.3, "d": 0.1}
+    metrics = per_movie_metrics(("a", "x", "c"), relevance)
+    assert metrics["P@10(θ.2)"] == pytest.approx(2 / 10)
+    assert metrics["R@10(θ.8)"] == pytest.approx(1 / 2)
+    assert metrics["P@10(N=3)"] == pytest.approx(2 / 10)
+    assert metrics["R@10(N=3)"] == pytest.approx(2 / 4)
+    assert metrics["nDCG@10"] == ndcg_at_k(("a", "x", "c"), relevance, 10)
+    # θ.8 下没有强标签的影片：强端召回无定义，记 None 而不是 0
+    assert per_movie_metrics(("a",), {"a": 0.3})["R@10(θ.8)"] is None
+
+
+def test_per_movie_metrics_empty_relevance_all_none():
+    # 无交集影片：五项全 None（配对脚本据此逐指标剔除，不混进任何一格）；
+    # 键序钉死 = 脚本输出序
+    metrics = per_movie_metrics(("a",), {})
+    assert all(value is None for value in metrics.values())
+    assert tuple(metrics) == PER_MOVIE_METRIC_KEYS

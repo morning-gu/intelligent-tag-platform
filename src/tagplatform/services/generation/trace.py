@@ -11,6 +11,11 @@ closed producer 在既有流程点上顺路上报（可选参数 `trace`，None 
   Phase 1+2）relevance 腿出分后的中间态——applicability 预填、终局
   kept/m_cap/gate 由选择阶段覆盖回填，legacy 臂不产出该值（纯 additive）；
   `unmentioned` 无显式上报点，快照时对结局为 None 的候选归一补齐；
+- 整库直选对照臂（2026-12-20，closed/direct_select.py）：没有召回环节
+  ——全部可选标签一次入册，`recall` 为 None（不伪造召回分，快照原样
+  透出 null）、batch=0；选中者结局 `kept`（sf=1.0、applicability 留空），
+  其余保持 `unmentioned`；批次行 dir_id 是臂标签 `"direct"`（与 v5 腿
+  标签同样不是真实目录 id）；
 - 批次：每批解析成功后记一次（目录/批序/候选数/是否重试），原始输出
   只存最终成功那份（首败原文仅存留于 producer 的 warning 日志）。v5 臂
   （closed-scorer Phase 1+2）的批次行 dir_id 是腿标签（"relevance"/
@@ -41,6 +46,8 @@ class TraceCandidate:
 
     身份四字段（tag_id/tag_name/dir_id/recall）与批次序在入册时定死；
     结局三字段（outcome/applicability/sf）由 `resolve` 回填，末次为准。
+    `recall` 可为 None——整库直选臂没有召回分（接口载荷与前端类型
+    已允许为空），多腿打分管线入册时恒带余弦分。
 
     Phase 3（场景/角色级多挂载实例）：同 tag_id 在 scene/character 池
     逐锚点产出多实例——身份键从 tag_id 扩为 (tag_id, target_type,
@@ -53,7 +60,7 @@ class TraceCandidate:
     tag_id: str
     tag_name: str
     dir_id: str
-    recall: float
+    recall: float | None
     batch: int
     target_type: str = "content"
     target_id: str = ""

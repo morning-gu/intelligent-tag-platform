@@ -216,6 +216,44 @@ def test_multi_dir_block_single_entry_matches_legacy():
             == render_candidate_block(*one))
 
 
+def test_group_tags_by_dir_first_seen_order_and_directory_headers():
+    """标签按目录聚合（direct_select 标签块的入口）：目录顺序 = 标签里
+    首次出现的顺序（夹具的目录表序 d_b 在前、标签表序 a1 在前，输出以
+    a1 所在目录打头），组内保持输入序；目录头取库内的目录名与描述，
+    标签行为 (tag_id, 标签名, 描述, 别名)。"""
+    from tagplatform.services.generation.closed.tag_block import (
+        group_tags_by_dir)
+    from tagplatform.services.tags.library import Directory, TagDef, TagLibrary
+    library = TagLibrary(
+        dirs=[Directory(dir_id="d_b", dir_name="情绪-消极", description="desc2"),
+              Directory(dir_id="d_a", dir_name="情绪-积极", description="desc1")],
+        tags=[TagDef(tag_id="101", dir_id="d_a", tag_name="happy",
+                     description="快乐"),
+              TagDef(tag_id="102", dir_id="d_b", tag_name="sad",
+                     description="悲伤", aliases=("down",)),
+              TagDef(tag_id="103", dir_id="d_b", tag_name="tense",
+                     description="紧张")])
+    assert group_tags_by_dir(library, library.tags()) == [
+        ("情绪-积极", "desc1", [("101", "happy", "快乐", ())]),
+        ("情绪-消极", "desc2", [("102", "sad", "悲伤", ("down",)),
+                               ("103", "tense", "紧张", ())]),
+    ]
+
+
+def test_group_tags_by_dir_falls_back_for_missing_directory():
+    """目录不在库里（或调用方没有库）→ 目录头回退「未分类」+ 空描述，
+    标签行照常给出（目录缺失不丢标签）。"""
+    from tagplatform.services.generation.closed.tag_block import (
+        group_tags_by_dir)
+    from tagplatform.services.tags.library import Directory, TagDef, TagLibrary
+    orphan = TagDef(tag_id="x", dir_id="ghost", tag_name="游离",
+                    description="d", aliases=("a",))
+    library = TagLibrary(dirs=[Directory(dir_id="d", dir_name="目录")], tags=[])
+    expected = [("未分类", "", [("x", "游离", "d", ("a",))])]
+    assert group_tags_by_dir(library, [orphan]) == expected
+    assert group_tags_by_dir(None, [orphan]) == expected
+
+
 def test_desc_material_excludes_dialogue():
     mat = desc_material(_spec())
     assert "台词：" not in mat and "氛围：" in mat

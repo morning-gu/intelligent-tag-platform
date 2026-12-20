@@ -5,6 +5,8 @@ from tagplatform.capabilities.prompts.templates import (
     CLOSED_CONFIDENCE_CCONS_NOTE,
     CLOSED_CONFIDENCE_CMOD_NOTE, CLOSED_CONFIDENCE_CVER_NOTE,
     CLOSED_VERIFICATION_PROMPT,
+    DIRECT_CONTENT_HEADER, DIRECT_FORMAT, DIRECT_GOAL, DIRECT_PROMPT_VERSION,
+    DIRECT_RETRY_HEAD, DIRECT_RETRY_TAIL, DIRECT_STAND, DIRECT_STAND_HEADER,
     SCORER_FORMAT_SCENE_NO_REF, SCORER_FORMAT_SCENE_REF,
     SCORER_GOAL_EVIDENCE_CHARACTER, SCORER_GOAL_EVIDENCE_CONTENT,
     SCORER_GOAL_EVIDENCE_SCENE, SCORER_GOAL_RELEVANCE_CHARACTER,
@@ -19,8 +21,9 @@ def list_prompt_registry() -> list[dict]:
     """返回三组只读清单（JSON 形状：module/title/items[name/text]）。
 
     组序 = closed → open → open_review。closed 组（Phase 5 Task 3 起）：
-    SCORER_* v5 模板族 + 核验常量 + 组装说明——v4 双模板/双 retry hint
-    常量已随 legacy 臂退役删除（无 mode 模板）。
+    SCORER_* v5 模板族 + DIRECT_* 整库直选对照臂常量（2026-12-20）+ 核验
+    常量 + 组装说明——v4 双模板/双 retry hint 常量已随 legacy 臂退役删除
+    （无 mode 模板）。
     """
     return [
         {
@@ -47,6 +50,16 @@ def list_prompt_registry() -> list[dict]:
                 {"name": "SCORER_FORMAT_SCENE_NO_REF",
                  "text": SCORER_FORMAT_SCENE_NO_REF},
                 {"name": "SCORER_RETRY_HINT", "text": SCORER_RETRY_HINT},
+                {"name": "DIRECT_GOAL", "text": DIRECT_GOAL},
+                {"name": "DIRECT_STAND", "text": DIRECT_STAND},
+                {"name": "DIRECT_FORMAT", "text": DIRECT_FORMAT},
+                {"name": "DIRECT_STAND_HEADER", "text": DIRECT_STAND_HEADER},
+                {"name": "DIRECT_CONTENT_HEADER",
+                 "text": DIRECT_CONTENT_HEADER},
+                {"name": "DIRECT_RETRY_HEAD", "text": DIRECT_RETRY_HEAD},
+                {"name": "DIRECT_RETRY_TAIL", "text": DIRECT_RETRY_TAIL},
+                {"name": "DIRECT_PROMPT_VERSION",
+                 "text": DIRECT_PROMPT_VERSION},
                 {"name": "CLOSED_VERIFICATION_PROMPT",
                  "text": CLOSED_VERIFICATION_PROMPT},
                 {"name": "CLOSED_ASSEMBLY_NOTE", "text": CLOSED_ASSEMBLY_NOTE},

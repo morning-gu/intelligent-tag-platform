@@ -150,7 +150,11 @@ class StartRunRequest(BaseModel):
     退役——v5 恒走）。顶层 target_scopes（scope-unification 2026-12，
     粒度选择）：三值词表 list（缺省 None=全三级 content/scene/
     character，与开放侧 OpenRunPolicyRequest 同词表），词表外值/空
-    list → 422。"""
+    list → 422。顶层 `strategy`（整库直选对照臂 2026-12-20，打标策略）：
+    pipeline（多腿打分，缺省——省略与显式 null 同未覆盖）/ direct（整库
+    直选），两值词表外 → 422；直选自身的起跑校验（无可选标签、全局输出
+    上限超过可选标签数、开启置信度计算）在 tagplatform.services.eval.
+    service.ClosedEvalService.start → 400。"""
 
     dataset: str | None = None
     movies: MovieSelection
@@ -165,6 +169,7 @@ class StartRunRequest(BaseModel):
     target_scopes: list[Literal["content", "scene", "character"]] | None = Field(
         default=None, min_length=1
     )
+    strategy: Literal["pipeline", "direct"] | None = None
     input_modality: Literal["plot", "plot_dialogue",
                             "plot_dialogue_frame"] = "plot_dialogue_frame"
 
@@ -310,11 +315,12 @@ def start_run(
     _admin: AuthUser = Depends(require_admin),
     service=Depends(get_closed_eval),
 ) -> RunCreatedOut:
-    """起跑（错误映射集中处）：输入路径 422（三路径校验 + target_scopes
-    词表）→ 未知 dataset 404 → 校验失败 400（含 per-run 配置语义——权重
-    串等在编排层经 resolve_eval_config 把关）→ busy 409。分组配置模型
-    原样透传编排（closed-run-config 2026-12 + closed-scorer phase1/2
-    scorer 组）；target_scopes 顶层直传（scope-unification 2026-12）。"""
+    """起跑（错误映射集中处）：输入路径 422（三路径校验 + target_scopes /
+    strategy 词表）→ 未知 dataset 404 → 校验失败 400（含 per-run 配置语义
+    ——权重串等在编排层经 resolve_eval_config 把关，以及直选策略的起跑
+    校验）→ busy 409。分组配置模型原样透传编排（closed-run-config
+    2026-12 + closed-scorer phase1/2 scorer 组）；target_scopes / strategy
+    顶层直传（scope-unification 2026-12 / 整库直选对照臂 2026-12-20）。"""
     return eval_orch.create_eval_run(
         service, payload.dataset, payload.movies.model_dump(),
         payload.concurrency,
@@ -323,6 +329,7 @@ def start_run(
         recall=payload.recall, ranking=payload.ranking,
         confidence=payload.confidence, scorer=payload.scorer,
         target_scopes=payload.target_scopes,
+        strategy=payload.strategy,
         input_modality=payload.input_modality)
 
 
@@ -332,8 +339,8 @@ def get_closed_config_defaults(
     service=Depends(get_closed_eval),
 ) -> ClosedConfigDefaultsOut:
     """评测起跑配置缺省值（closed-run-config 2026-12）：17 键 flat（键名
-    同起跑请求字段，含 scorer 组两键），与实际起跑解析同源
-    （resolve_eval_config），展示值与生效值不漂移。"""
+    同起跑请求字段，含 scorer 组两键与顶层打标策略 strategy），与实际
+    起跑解析同源（resolve_eval_config），展示值与生效值不漂移。"""
     return eval_orch.get_closed_config_defaults(service)
 
 

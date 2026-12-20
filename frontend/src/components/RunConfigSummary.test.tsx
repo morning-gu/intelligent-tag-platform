@@ -16,6 +16,9 @@
 // 顶层打标粒度行（scope-unification 2026-12）：config.target_scopes 是
 // 顶层键不属四分组——list → SCOPE_LABELS 中文映射行；老 run 缺键 / null
 // （全三级口径）→ 整行不渲染（非「暂无」占位）。
+// 顶层打标策略行（整库直选对照臂 2026-12-20）：config.strategy 同为顶层键
+// 不属四分组——紧随档位行；留痕 direct →「整库直选」，留痕 pipeline 与缺键
+// 的旧 run →「多腿打分」（兼容红线：缺键即多腿打分，该行恒渲染）。
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import RunConfigSummary from './RunConfigSummary'
@@ -339,5 +342,47 @@ describe('RunConfigSummary run 配置摘要', () => {
     expandSummary()
     expect(await screen.findByText('召回配置')).toBeInTheDocument()
     expect(screen.queryByText('打标粒度')).not.toBeInTheDocument()
+  })
+
+  it('打标策略行：留痕 direct 显示「整库直选」，留痕 pipeline 与缺键的旧 run 都显示「多腿打分」', async () => {
+    const cases: [RunConfigGroups, string][] = [
+      [{ ...CONFIG, strategy: 'direct' }, '整库直选'],
+      [{ ...CONFIG, strategy: 'pipeline' }, '多腿打分'],
+      [{ ...CONFIG }, '多腿打分'],
+    ]
+    for (const [config, expected] of cases) {
+      mockedGetRunConfig.mockResolvedValue({ config, input_modality: null })
+      const { unmount } = render(<RunConfigSummary runId={RUN_ID} />)
+      await waitFor(() => expect(mockedGetRunConfig).toHaveBeenCalled())
+      expandSummary()
+      expect(await within(rowOf('打标策略')).findByText(expected)).toBeInTheDocument()
+      unmount()
+    }
+  })
+
+  it('打标策略行紧跟输入档位行（先于打标粒度行）；词表外的留痕值原样显示（照抄不吞行，不落「暂无」）', async () => {
+    // 手改 meta 的脏值：类型上到不了（ClosedStrategy 是封闭词表），读侧按
+    // 未知值兜底——同 target_scopes / 分组键的回退纪律。夹具全为非空值
+    // （档位给 plot）：面板里若出现「暂无」只可能来自策略值
+    mockedGetRunConfig.mockResolvedValue({
+      config: {
+        ...CONFIG,
+        strategy: 'hybrid',
+        target_scopes: ['scene'],
+      } as unknown as RunConfigGroups,
+      input_modality: 'plot',
+    })
+    render(<RunConfigSummary runId={RUN_ID} />)
+    expandSummary()
+    expect(await screen.findByText('打标策略')).toBeInTheDocument()
+    expect(screen.getByText('hybrid')).toBeInTheDocument()
+    expect(screen.queryByText('暂无')).not.toBeInTheDocument()
+    // 位置：顶层三行的先后为 输入档位 → 打标策略 → 打标粒度。按条目的文档序
+    // 断言（Descriptions 一行可放多个条目，不能按 tr 比较）
+    expect(
+      within(screen.getByTestId('run-config-summary'))
+        .getAllByText(/^(输入档位|打标策略|打标粒度)$/)
+        .map((el) => el.textContent),
+    ).toEqual(['输入档位', '打标策略', '打标粒度'])
   })
 })

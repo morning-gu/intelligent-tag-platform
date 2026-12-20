@@ -210,9 +210,11 @@ describe('per-run 起跑配置契约（closed-run-config 2026-12）', () => {
     // 字段一致；enabled 映射 confidence 缺省 false——D1 裁决；三组权重为
     // 归一最短十进制串 "0.2,0.5,0.3" 款式；closed-scorer 评分臂选择键已
     // 退役——v5 恒走，defaults 无 scorer 键，余 relevance_batch/
-    // scorer_evi_weights 两键。增删键/改名会让此处编译失败
+    // scorer_evi_weights 两键；顶层 strategy 为打标策略缺省（整库直选
+    // 对照臂 2026-12-20）。增删键/改名会让此处编译失败
     // ——契约即文档，同 listDatasets 夹具模式）
     const defaults: ClosedConfigDefaults = {
+      strategy: 'pipeline',
       recall_mode: 'per_dir',
       recall_multiplier: 5,
       recall_per_dir_cap: 50,

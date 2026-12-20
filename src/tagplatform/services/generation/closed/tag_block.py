@@ -12,10 +12,20 @@ spec §3.3「按 scope 分组，每次调用只传当前 scope 的候选」的�
 集形态）；单目录 `render_candidate_block` 是其在 len(dirs)==1 时的特例
 （逐字节同款由测试钉住）。
 
+`group_tags_by_dir`（2026-12-20）：库内 TagDef → dirs 的聚合入口——按目录
+分组（首次出现序）、查目录名与描述、拼四字段标签行。整库直选
+（closed/direct_select.py）经它把全部可选标签聚成一个标签块；聚合与渲染
+分居两个函数，调用方拿到 dirs 后交给 `render_multi_dir_candidate_block`
+渲染。
+
 分层红线：本模块不得 import fastapi（设计文档 §9.4）。
 """
 
 from __future__ import annotations
+
+from collections.abc import Iterable
+
+from tagplatform.services.tags.library import TagDef, TagLibrary
 
 # 块首节头。producer 与 confidence 拼接后均以此节开始候选区。
 _CANDIDATE_HEADER = "## 候选标签"
@@ -26,6 +36,38 @@ _CONTENT_HEADER = "## 影视内容"
 def _one_line(value: str) -> str:
     """压平为单行：换行/连续空白折叠成单个空格。"""
     return " ".join(value.split())
+
+
+def group_tags_by_dir(
+    library: TagLibrary | None,
+    tags: Iterable[TagDef],
+) -> list[tuple[str, str, list[tuple[str, str, str, tuple[str, ...]]]]]:
+    """库内标签按目录聚合为 render_multi_dir_candidate_block 的 dirs。
+
+    tags 每项为 TagDef。目录顺序 = 标签里首次出现的顺序（不是目录表
+    序），组内保持输入序；目录名/描述查 library.directory，目录不在库
+    里（或调用方没有库，library 为 None）时回退「未分类」+ 空描述——
+    目录缺失只降级目录头，不丢标签。返回的标签行为 (tag_id, tag_name,
+    description, aliases)；目录头与标签行的文字渲染归
+    render_multi_dir_candidate_block。
+
+    消费方：整库直选（closed/direct_select.py）把全部可选标签聚成一个
+    标签块。
+    """
+    grouped: dict[str, list[tuple[str, str, str, tuple[str, ...]]]] = {}
+    for tag in tags:
+        grouped.setdefault(tag.dir_id, []).append(
+            (tag.tag_id, tag.tag_name, tag.description, tag.aliases))
+    dirs: list[tuple[str, str, list]] = []
+    for dir_id, members in grouped.items():
+        directory = (library.directory(dir_id)
+                     if library is not None else None)
+        dirs.append((
+            directory.dir_name if directory else "未分类",
+            directory.description if directory else "",
+            members,
+        ))
+    return dirs
 
 
 def render_multi_dir_candidate_block(

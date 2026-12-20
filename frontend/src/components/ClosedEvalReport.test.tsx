@@ -8,7 +8,11 @@
 // 下载/银标准口径保留。选择器（K/θ对/N）驱动 1/4/5/8 节取值。旧 schema
 // 夹具（无 schema/n_grid/ndcg 键、baselines.prior 为旧数组形态）→ 新节一律
 // 「暂无」不崩（None≠0 + 键缺失容错）。
-import { fireEvent, render, screen, within } from '@testing-library/react'
+// 整库直选报告（closed-direct-select 2026-12-20）：report.strategy === 'direct'
+// 时报告顶部（banner / warning 之后）显示与 report.md 同文的报告说明，整体漏斗
+// 区块换成一句说明、不再为漏斗拉取逐片摘要，单片明细表收到 direct；没有
+// strategy 键的报告（多腿打分 run 与旧报告）不显示说明、漏斗照常、direct 为 false。
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import ClosedEvalReport from './ClosedEvalReport'
 import {
@@ -17,6 +21,7 @@ import {
   type ClosedEvalReport as ClosedEvalReportData,
   type MovieSummaryRow,
 } from '../api/eval'
+import { DIRECT_RUN_REPORT_NOTE } from '../shared/labels'
 
 vi.mock('../api/eval', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/eval')>()
@@ -213,6 +218,10 @@ function funnelRows(): MovieSummaryRow[] {
       funnel },
   ]
 }
+
+/** 直选 / 旧报告两条用例共用的逐片摘要桩：整体漏斗聚合出数（funnel 十键非 null）。 */
+const MOVIES = { theta1: 0.2, theta2: 0.8, k: 10, n: 3,
+  thetas: [0.2, 0.5, 0.8], ks: [10, 15, 20], ns: [1, 2, 3], rows: funnelRows() }
 
 /** 基线表行定位（rowKey=name → data-row-key；避开重复文本与测量行）。 */
 function baselineRow(name: string): HTMLElement {
@@ -440,5 +449,46 @@ describe('ClosedEvalReport 报告视图（schema v2 八节）', () => {
     selectOption('param-k-select', '15')
     const props2 = mockedMovieTable.mock.calls.at(-1)![0] as Record<string, unknown>
     expect((props2.params as Record<string, number>).k).toBe(15)
+  })
+
+  // ---------- 整库直选报告（closed-direct-select 2026-12-20） ----------
+
+  it('直选报告：顶部显示说明，整体漏斗区块换成说明文字，影片明细表收到 direct', async () => {
+    // 本文件的 mock 不在用例间自动清历史：直选报告不为漏斗拉逐片摘要，先清掉
+    // 前序用例的调用记录再断言「未调用」
+    mockedGetRunMovies.mockClear()
+    mockedGetRunMovies.mockResolvedValue(MOVIES)
+    render(<ClosedEvalReport report={{ ...REPORT, strategy: 'direct' }} runId={RUN_ID} />)
+    expect(await screen.findByText(/nDCG 与 Spearman 两栏不反映模型给出的排序/)).toBeInTheDocument()
+    expect(screen.getByTestId('report-funnel-direct')).toHaveTextContent('整库直选 run')
+    // 说明整句上屏（与 report.md 同文），位置在 banner / warning 两条警示之后、
+    // 指标口径条之前（报告顶部）
+    const note = screen.getByText(DIRECT_RUN_REPORT_NOTE)
+    const alerts = screen.getAllByRole('alert')
+    expect(alerts).toHaveLength(3)
+    expect(alerts[2]).toBe(note.closest('[role="alert"]'))
+    expect(
+      note.compareDocumentPosition(screen.getByTestId('report-params')) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    // 漏斗计数不渲染（连同「整体漏斗」标题）
+    expect(screen.queryByTestId('run-funnel')).not.toBeInTheDocument()
+    expect(screen.queryByText('整体漏斗')).not.toBeInTheDocument()
+    // 单片明细表在「单片诊断」页签内——antd Tabs 未访问过的页签不挂载，先切过去
+    fireEvent.click(screen.getByRole('tab', { name: '单片诊断' }))
+    expect(mockedMovieTable.mock.calls.at(-1)![0].direct).toBe(true)
+    expect(mockedGetRunMovies).not.toHaveBeenCalled()
+  })
+
+  it('旧报告没有 strategy 键：不显示说明，整体漏斗照常', async () => {
+    mockedGetRunMovies.mockResolvedValue(MOVIES)
+    render(<ClosedEvalReport report={REPORT} runId={RUN_ID} />)
+    await waitFor(() => expect(mockedGetRunMovies).toHaveBeenCalled())
+    expect(screen.queryByText(/nDCG 与 Spearman 两栏/)).not.toBeInTheDocument()
+    // 整体漏斗照常：为漏斗拉取逐片摘要并聚合出数，直选说明块不出现
+    expect(await screen.findByTestId('run-funnel-recall')).toHaveTextContent('召回9')
+    expect(screen.queryByTestId('report-funnel-direct')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('tab', { name: '单片诊断' }))
+    expect(mockedMovieTable.mock.calls.at(-1)![0].direct).toBe(false)
   })
 })

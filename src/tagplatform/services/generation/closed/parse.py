@@ -7,7 +7,14 @@ client 层只管传输不做解析（client.py 的分工承诺），本模块把
   （2026-12-15 拍板
   §0-1 全量打分）。与历史口径的分野：score 越界钳位而非拒绝；输出
   tag_id 集必须恰等于输入候选清单（缺失/未知/元素级重复均拒）。
-  Phase 5（2026-12-16）起是 closed 唯一的解析契约。
+  Phase 5（2026-12-16）起是闭环多腿评分腿的解析契约；整库直选臂的
+  解析契约是下方 parse_direct_output。
+- parse_direct_output / build_name_index（闭环评测「整库直选」对照臂，
+  2026-12-20，spec docs/2026-12-20-closed-direct-select-design.md）：直选
+  契约 {"tags": [{tag_id, reason}]} 恰好 K 个元素、保持模型输出顺序。
+  顶层与平契约同一把尺子（_parse_keyed_tags），元素校验换成「数量 = K、
+  tag_id 在候选里（不在时按标签名/别名唯一回填）、不重复、reason 非空」，
+  全部违规收集后一次抛出（元素位置从 1 起）。
 
 退役注记（2026-12-16，Phase 5 Task 3）：v4 嵌套契约族
 （parse_closed_output / _validate_closed_items / _check_five_point_score
@@ -30,15 +37,20 @@ producer 恒走 v5 多腿（prompt_version 7），生产链不再产生 v4 形�
 （多轮 + 合并 + judge 的契约与本文件不同），旧 `parse_open_output` 已随
 旧实现一并删除。
 
-任何结构偏离抛 LLMParseError，消息含首个坏元素位置（0 起下标）；解析
-重试的编排归任务 8 执行器，本模块不做重试。
+任何结构偏离抛 LLMParseError，消息含首个坏元素位置（0 起下标）；直选
+解析收集全部违规后一次抛出（位置从 1 起——重试提示要把违规点一次
+列全）。解析重试的编排归任务 8 执行器，本模块不做重试。
 分层红线：本模块不得 import fastapi（设计文档 §9.4）。
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import re
+from collections.abc import Iterable, Mapping, Sequence
+
+logger = logging.getLogger(__name__)
 
 # 模型随机加的 markdown 代码围栏：```json\n...\n``` 或裸 ```（2026-11-20
 # 生产实测：Qwen3.8-27B temperature=0.7 下同 payload 一次裸 JSON、一次带
@@ -203,3 +215,107 @@ def parse_unified_output(content: str,
     """
     return _validate_unified_items(_parse_keyed_tags(content),
                                    candidate_ids)
+
+
+def _fold_name(value: str) -> str:
+    """名称/别名的检索键：去首尾空白、连续空白折叠为单个空格、casefold。"""
+    return " ".join(value.split()).casefold()
+
+
+def build_name_index(
+    tags: Iterable[tuple[str, str, Sequence[str]]],
+) -> dict[str, str]:
+    """标签名/别名 → tag_id 的回填索引（直选对照臂）。
+
+    tags 每项为 (tag_id, 标签名, 别名序列)。键取 _fold_name 归一后的名称
+    或别名（模型写进 tag_id 的值按同一规则归一后比对——忽略首尾空白与
+    大小写，spec「输出契约与解析」）。一个键对应多个 tag_id（两个标签
+    同名或同别名）时不收录：歧义的回填等于替模型做选择，按违规处理；
+    同一标签的名称与别名归一后同键不算歧义。归一后为空串的名称/别名
+    不收录（空键没有检索意义）。
+    """
+    owners: dict[str, set[str]] = {}
+    for tag_id, name, aliases in tags:
+        for key in {_fold_name(value) for value in (name, *aliases)} - {""}:
+            owners.setdefault(key, set()).add(tag_id)
+    return {key: next(iter(ids)) for key, ids in owners.items()
+            if len(ids) == 1}
+
+
+def parse_direct_output(content: str,
+                        candidate_ids: Sequence[str],
+                        k: int,
+                        name_index: Mapping[str, str] | None = None,
+                        ) -> list[dict]:
+    """直选输出解析：恰好 K 个 {tag_id, reason} 元素，保持模型输出顺序。
+
+    对照臂契约（spec「输出契约与解析」）：顶层复用 _parse_keyed_tags
+    （剥围栏、拒重复键、恰含 tags 键）。与评分腿平契约的分野是不打分、
+    只选 K 个，校验的是「选得对」而不是「打得全」：
+    - 元素数量等于 K；
+    - tag_id（str|int→str）在候选里；不在时按名称索引回填——标签名或
+      别名与该值一致且只对应一个标签才算成功（见 build_name_index）。
+      试打实锤模型会把标签名（如 19th century）写进 tag_id 字段（7 次
+      调用里 2 次），通用重试提示连败两次，回填即为此而设；
+    - tag_id 不重复；
+    - reason 是非空字符串。
+
+    与评分腿「首个坏元素即抛」不同，这里收集全部违规后一次抛出
+    LLMParseError（多条以「；」连接，元素位置从 1 起）：重试提示要把
+    违规点一并列给模型，逐条抛会把 3 次尝试额度耗在同一种违规上。
+    元素形态偏离（非对象、缺 tag_id 键、tag_id/reason 类型错）同样是
+    LLMParseError——上层只按 LLMParseError 走重试。
+
+    返回新建的 {"tag_id", "reason"} 两键元素（tag_id 为回填后的值，
+    reason 为模型原文），保持模型输出顺序；模型多写的键不透出。回填
+    成功的元素数大于 0 时记一条信息日志（观察模型写错 ID 的频率）。
+    """
+    items = _parse_keyed_tags(content)
+    violations: list[str] = []
+    if len(items) != k:
+        violations.append(f"元素数量为 {len(items)}，应为 {k}")
+    candidates = set(candidate_ids)
+    seen: set[str] = set()
+    backfilled = 0
+    parsed: list[dict] = []
+    for index, item in enumerate(items, start=1):
+        if not isinstance(item, dict):
+            violations.append(
+                f"第 {index} 个元素非法：不是对象（{type(item).__name__}）")
+            continue
+        tag_id = item.get("tag_id")
+        if isinstance(tag_id, bool) or not isinstance(tag_id, (str, int)):
+            # bool 是 int 子类，str(True) 得不到任何候选，先排除
+            detail = ("缺少 tag_id 键" if "tag_id" not in item else
+                      f"tag_id 不是字符串或整数（{type(tag_id).__name__}）")
+            violations.append(f"第 {index} 个元素非法：{detail}")
+            tag_id = None
+        else:
+            tag_id = str(tag_id)
+            if tag_id not in candidates:
+                mapped = (name_index or {}).get(_fold_name(tag_id))
+                if mapped in candidates:
+                    tag_id = mapped
+                    backfilled += 1
+                else:
+                    violations.append(
+                        f"第 {index} 个元素的 tag_id '{tag_id}' 不在标签库")
+            if tag_id in seen:
+                violations.append(f"tag_id 重复: '{tag_id}'")
+            seen.add(tag_id)
+        reason = item.get("reason")
+        if not isinstance(reason, str) or not reason.strip():
+            empty = reason is None or isinstance(reason, str)
+            violations.append(
+                f"第 {index} 个元素的 reason 为空" if empty else
+                f"第 {index} 个元素非法："
+                f"reason 不是字符串（{type(reason).__name__}）")
+            reason = None
+        # 两个字段形态合规才进产出；成员/重复违规由下方统一抛出兜住
+        if tag_id is not None and reason is not None:
+            parsed.append({"tag_id": tag_id, "reason": reason})
+    if violations:
+        raise LLMParseError("；".join(violations))
+    if backfilled:
+        logger.info("直选输出按标签名/别名回填 tag_id：%d 个元素", backfilled)
+    return parsed

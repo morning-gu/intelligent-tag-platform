@@ -84,6 +84,13 @@ export interface ClosedScorerConfig {
   scorer_evi_weights?: string
 }
 
+/** 闭环评测打标策略词表（整库直选对照臂 2026-12-20）：pipeline 多腿打分
+ * （召回 → 打分与门控 → 排序选择的既有管线，缺省）/ direct 整库直选（每片
+ * 一次调用，输入内容文本与全部可选标签直接选出 Top-N，不召回不打分，产出
+ * 分数均为 1）。只用于评测，生产打标恒为多腿打分。请求省略 strategy、
+ * 历史留痕没有 strategy 键，一律按 pipeline 处理（兼容红线，服务端保证）。 */
+export type ClosedStrategy = 'pipeline' | 'direct'
+
 /** 起跑请求体（三路径输入，数据层重构 Task 10/13）：concurrency 缺省 →
  * 服务端默认并发。自定义 θ/K 档位已退役（报告重设计 2026-12-01：档位
  * 全局固定——用户 spec「启动阈值：档位只设置三档」；携带 thetas/ks 的旧
@@ -113,6 +120,12 @@ export interface StartRunRequest {
    * / scene（场景级）/ character（角色级）；词表外值/空 list → 422。
    * 表单默认仅 ['content']（拍板 3-2）恒发，缺省不携带 → 服务端全三级。 */
   target_scopes?: ('content' | 'scene' | 'character')[]
+  /** 打标策略（整库直选对照臂 2026-12-20，顶层键）：省略即多腿打分（兼容
+   * 红线——旧客户端不带该键不受影响）；起跑表单恒携带当前值。词表外值
+   * → 422；直选自身的起跑校验（无可选标签 / 全局输出上限超过可选标签数 /
+   * 开启置信度计算）→ 400。直选下用不到的配置（召回、排序权重、门控阈值、
+   * 相关性批大小、证据权重、打标粒度）照常接收并留痕，只是不生效。 */
+  strategy?: ClosedStrategy
   /** 消融档位（2027-01）：plot（剧情）/ plot_dialogue（剧情+台词）/
    * plot_dialogue_frame（全量=缺省，现行为）。 */
   input_modality?: 'plot' | 'plot_dialogue' | 'plot_dialogue_frame'
@@ -150,6 +163,9 @@ export interface RunSummary {
   error: string | null
   /** 消融档位留痕（2027-01）：老 run → null（「暂无」）。 */
   input_modality: 'plot' | 'plot_dialogue' | 'plot_dialogue_frame' | null
+  /** 打标策略留痕（整库直选对照臂 2026-12-20，取自配置留痕）：该字段出现
+   * 前的老 run → null——读侧按多腿打分处理（兼容红线），不是「暂无」。 */
+  strategy?: ClosedStrategy | null
   p10: number | null
   r10: number | null
   r10_n_valid: number | null
@@ -259,6 +275,10 @@ export interface ClosedEvalReport {
     dataset_id: string | null
     gt_sha8: string | null
   }
+  /** 打标策略（整库直选对照臂 2026-12-20）：只有直选 run 的报告带该键
+   * （值恒为 "direct"）；多腿打分 run 与没有留痕的旧 run 没有这个键——读侧
+   * 以「键存在」判定直选报告，据此展示排序指标口径说明。 */
+  strategy?: 'direct'
   note: string
 }
 
@@ -303,16 +323,19 @@ export function getDatasetRoot(): Promise<DatasetRootInfo> {
   return apiFetch<DatasetRootInfo>('/api/v1/eval/closed/dataset-root')
 }
 
-/** 起跑配置缺省值（GET /config-defaults，closed-run-config 2026-12）：16 键
+/** 起跑配置缺省值（GET /config-defaults，closed-run-config 2026-12）：17 键
  * flat，键名与起跑请求三分组字段一致（enabled 映射 confidence 的开关；
  * closed-scorer 评分臂键 2026-12-16 Phase 5 退役——v5 恒走，defaults 不
- * 再含 scorer 臂值键，余 relevance_batch/scorer_evi_weights 两键）；
+ * 再含 scorer 臂值键，余 relevance_batch/scorer_evi_weights 两键；顶层
+ * strategy 为打标策略缺省，整库直选对照臂 2026-12-20）；
  * 值为服务端 `resolve_eval_config(settings, None)` 的评测缺省形态——
  * enabled=false（D1：不回落 settings 开关）、sf_weights/gate_threshold/
  * max_tags 取常量（D2）；三组权重为归一最短十进制逗号串（"0.2,0.5,0.3"
  * 款式）。起跑表单「默认值」角标的单一数据源——与实际起跑解析同函数，
  * 展示值与生效值不漂移。 */
 export interface ClosedConfigDefaults {
+  /** 打标策略缺省值：评测缺省形态恒为 pipeline（多腿打分）。 */
+  strategy: ClosedStrategy
   recall_mode: string
   recall_multiplier: number
   recall_per_dir_cap: number
@@ -357,6 +380,10 @@ export interface RunConfigGroups {
   /** 打标粒度留痕（scope-unification 2026-12）：摘要读侧缺键/null →
    * 不渲染该行（None=全三级，展示层不占位）。 */
   target_scopes?: string[] | null
+  /** 打标策略留痕（整库直选对照臂 2026-12-20）：顶层键，与 target_scopes
+   * 同级、不属分组；该字段出现前的老 run 无键 / None → undefined/null，
+   * 读侧按 pipeline（多腿打分）展示（兼容红线）。 */
+  strategy?: ClosedStrategy | null
   recall: Record<string, unknown>
   ranking: Record<string, unknown>
   confidence: Record<string, unknown>

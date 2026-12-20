@@ -4,6 +4,21 @@
 // - 基础表单区在并发度后挂「打标粒度」多选（scope-unification 2026-12，
 //   默认仅内容级 + min 1 校验，载荷顶层 target_scopes 恒发——与
 //   input_modality 同层，不进三折叠面板）；
+// - 「打标粒度」上方挂「打标策略」单选（整库直选对照臂 2026-12-20：多腿
+//   打分 / 整库直选，默认多腿打分，载荷顶层 strategy 恒发）——选直选时用
+//   不到的配置置灰不可编辑（打标粒度、召回面板整组、评分与排序面板的相关
+//   性批大小/帧预算/评分臂证据权重/筛选阈值/Sf 权重/门控阈值、置信度面板
+//   整组），输入档位与全局输出上限保持可编辑；置灰只锁编辑不清值，值仍随
+//   请求发送（服务端照常接收并留痕，只是不生效）。唯一的例外是「启用置信
+//   度计算」：切到直选时自动关闭（直选不支持置信度计算，置灰后又无法
+//   操作）。「整库直选」的提示文案只在选中它时显示；
+// - 历史表状态列：整库直选 run 的行在状态标签后再挂一个「直选」标签
+//   （closed-direct-select 2026-12-20）——历史表没有 run id 列，标签挂在
+//   状态列、不新增列；多腿打分 run 与留痕缺 strategy 的旧 run 行保持原样；
+// - 进度明细的打标策略（closed-direct-select 2026-12-20）：进入进度明细时把策略
+//   传给明细表（ClosedEvalMovieTable 的 direct 参数，直选 run 不渲染漏斗类
+//   展示）——进行中的 run 取历史列表对应行的 strategy，刚起跑、历史列表里还
+//   没有这一行时取表单提交的值（handleStart 起跑成功后记入 startedStrategiesRef）；
 // - 顶部路径胶囊支持随时切换数据集根；
 // - 新建表单的 per-run 起跑配置（closed-run-config 2026-12 + closed-scorer
 //   2026-12-16 合并）收进三折叠面板（召回/评分与排序/置信度计算，默认
@@ -45,7 +60,7 @@ import {
   Typography,
   message,
 } from 'antd'
-import type { TableProps } from 'antd'
+import type { RadioChangeEvent, TableProps } from 'antd'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError } from '../../api/client'
 import {
@@ -67,6 +82,7 @@ import {
   type ClosedRankingConfig,
   type ClosedRecallConfig,
   type ClosedScorerConfig,
+  type ClosedStrategy,
   type DatasetInfo,
   type MovieRef,
   type MovieSelection,
@@ -80,7 +96,7 @@ import ClosedEvalMovieTable from '../../components/ClosedEvalMovieTable'
 import RunConfigSummary from '../../components/RunConfigSummary'
 import { FolderIcon } from '../../components/ui/Icons'
 import { TAG_TARGET_SCOPE_OPTIONS, type TagTargetScope } from '../../api/generationRuns'
-import { inputModalityText } from '../../shared/labels'
+import { STRATEGY_LABELS, inputModalityText } from '../../shared/labels'
 
 const POLL_INTERVAL_MS = 2000
 
@@ -153,11 +169,19 @@ interface EvalFormValues {
   // 内容级（拍板 3-2）——顶层请求键（与 input_modality 同层，非分组），
   // 选项词表复用生成侧 TAG_TARGET_SCOPE_OPTIONS
   targetScopes: TagTargetScope[]
+  // 打标策略（整库直选对照臂 2026-12-20）：多腿打分 / 整库直选——顶层请求
+  // 键（与 input_modality 同层，非分组），initialValue 保证恒有值、恒发
+  strategy: ClosedStrategy
 }
 
 /** 帧预算三态语义（closed-run-config 2026-12）：>0 按时长取前 N 中帧、
  * 0 纯文本臂、负 头/中/尾全量对照臂——三态都要能显式表达（不加 min）。 */
 const FRAME_BUDGET_HINT = '>0 按时长取前 N 中帧；0 纯文本；负 头/中/尾全量'
+
+/** 「整库直选」选项的提示文案（整库直选对照臂 2026-12-20，逐字口径）——只
+ * 描述直选这一选项，故仅在选中它时显示。 */
+const DIRECT_STRATEGY_HINT =
+  '每部片一次调用，输入内容文本和全部可选标签，直接选出 Top-N；不做召回与打分，产出分数均为 1；只使用文本，不使用关键帧'
 
 /** 缺省角标降级文案：config-defaults 拉取失败时占位（不阻塞表单）。 */
 const DEFAULTS_FALLBACK_TEXT = '默认值以服务端为准'
@@ -237,6 +261,7 @@ function WeightTripleItem({
   ariaPrefix,
   extra,
   names,
+  disabled,
 }: {
   label: string
   ariaPrefix: string
@@ -246,6 +271,8 @@ function WeightTripleItem({
     keyof EvalFormValues,
     keyof EvalFormValues,
   ]
+  /** 整组置灰（整库直选下用不到的权重项）：只锁编辑不清值，值仍随提交。 */
+  disabled?: boolean
 }) {
   const [first, second, third] = names
   const form = Form.useFormInstance<EvalFormValues>()
@@ -272,13 +299,31 @@ function WeightTripleItem({
             },
           ]}
         >
-          <InputNumber aria-label={`${ariaPrefix} a`} min={0} step={0.05} style={{ width: '100%' }} />
+          <InputNumber
+            aria-label={`${ariaPrefix} a`}
+            disabled={disabled}
+            min={0}
+            step={0.05}
+            style={{ width: '100%' }}
+          />
         </Form.Item>
         <Form.Item name={second} noStyle>
-          <InputNumber aria-label={`${ariaPrefix} b`} min={0} step={0.05} style={{ width: '100%' }} />
+          <InputNumber
+            aria-label={`${ariaPrefix} b`}
+            disabled={disabled}
+            min={0}
+            step={0.05}
+            style={{ width: '100%' }}
+          />
         </Form.Item>
         <Form.Item name={third} noStyle>
-          <InputNumber aria-label={`${ariaPrefix} c`} min={0} step={0.05} style={{ width: '100%' }} />
+          <InputNumber
+            aria-label={`${ariaPrefix} c`}
+            disabled={disabled}
+            min={0}
+            step={0.05}
+            style={{ width: '100%' }}
+          />
         </Form.Item>
       </div>
     </Form.Item>
@@ -345,8 +390,14 @@ const columns: NonNullable<TableProps<RunSummary>['columns']> = [
   {
     title: '状态',
     dataIndex: 'status',
-    render: (v: string) => (
-      <Tag color={STATUS_COLORS[v] ?? 'default'}>{STATUS_LABELS[v] ?? v}</Tag>
+    // 整库直选 run 的行：状态标签后再挂一个「直选」标签（历史表没有 run id
+    // 列，标签挂状态列、不新增列）；其余行——多腿打分 run 与留痕缺 strategy
+    // 的旧 run——照旧只有状态标签，渲染不变
+    render: (v: string, r) => (
+      <>
+        <Tag color={STATUS_COLORS[v] ?? 'default'}>{STATUS_LABELS[v] ?? v}</Tag>
+        {r.strategy === 'direct' && <Tag>直选</Tag>}
+      </>
     ),
   },
   {
@@ -445,8 +496,16 @@ export default function ClosedEval() {
 
   const reportRequest = useRef(0)
   const [report, setReport] = useState<{ runId: string; data: ClosedEvalReport } | null>(null)
-  const [liveRun, setLiveRun] = useState<{ runId: string } | null>(null)
+  // 进度明细视图指向的 run 及其打标策略（strategyOfRun 解析；缺省按多腿打分处理）
+  const [liveRun, setLiveRun] = useState<{
+    runId: string
+    strategy?: ClosedStrategy
+  } | null>(null)
+  // liveRunRef 只供轮询回调比对 runId（不参与渲染），不带策略
   const liveRunRef = useRef<{ runId: string } | null>(null)
+  // 本页起跑成功的 run 的打标策略（run_id → 表单提交值）：刚起跑的 run 还不在
+  // 历史列表里，进度明细的策略从这里取（closed-direct-select 2026-12-20）
+  const startedStrategiesRef = useRef<Map<string, ClosedStrategy>>(new Map())
   const [liveTick, setLiveTick] = useState(0)
 
   const [rootInput, setRootInput] = useState('')
@@ -456,6 +515,11 @@ export default function ClosedEval() {
   const [createForm] = Form.useForm<EvalFormValues>()
   const movieMode = Form.useWatch('movieMode', createForm)
   const datasetId = Form.useWatch('dataset', createForm)
+  // 打标策略（整库直选对照臂 2026-12-20）：initialValue 让表单挂载后首拍
+  // 即为 pipeline（挂载前 undefined 按多腿打分处理）；等于 direct 时用不到
+  // 的配置置灰。antd 6 的 Form.Item 没有 disabled 属性，置灰逐控件下发
+  const strategy = Form.useWatch('strategy', createForm)
+  const direct = strategy === 'direct'
 
   /** 全量停轮询（卸载 / 集合清空）：清表 + 清集合 + 失活在途回调
    * （session bump，旧形态的竞态守卫沿用于多 run——停表后迟到的 getRun
@@ -484,10 +548,12 @@ export default function ClosedEval() {
     }
   }, [])
 
-  const openLive = useCallback((runId: string) => {
+  /** 进入进度明细视图（并收起报告）。strategy 是该 run 的打标策略，由调用方经
+   * strategyOfRun 解析后传入——明细表据此决定漏斗类展示按直选还是多腿打分渲染。 */
+  const openLive = useCallback((runId: string, strategy: ClosedStrategy | undefined) => {
     reportRequest.current += 1
     liveRunRef.current = { runId }
-    setLiveRun({ runId })
+    setLiveRun({ runId, strategy })
     setReport(null)
   }, [])
 
@@ -706,6 +772,17 @@ export default function ClosedEval() {
     }
   }, [createOpen])
 
+  /** 打标策略切换（整库直选对照臂 2026-12-20）：切到直选时把「启用置信度
+   * 计算」关掉——直选不支持置信度计算（服务端对「直选 + 开启」拒绝起跑），
+   * 而开关此时已置灰无法操作，不自动关闭会让用户被起跑错误卡住。写的是
+   * 表单值而不是在载荷层特殊处理：置灰的开关显示的就是将要发出的值；
+   * 切回多腿打分后保持关闭，直到用户再次打开。其余置灰字段保留原值、
+   * 照常随请求发送。在切换事件里写而不放在 effect 里：策略与开关值在
+   * 同一次点击内落进表单，不存在「已选直选而置信度仍开着」的中间状态。 */
+  function handleStrategyChange(e: RadioChangeEvent) {
+    if (e.target.value === 'direct') createForm.setFieldValue('confEnabled', false)
+  }
+
   async function handleStart(values: EvalFormValues) {
     const selection: MovieSelection =
       values.movieMode === 'custom'
@@ -720,6 +797,10 @@ export default function ClosedEval() {
       // 保证恒有值——顶层键恒发（服务端 None=全三级口径只由缺省不携带的
       // 请求承接，表单层不存在空选）
       target_scopes: values.targetScopes,
+      // 打标策略（整库直选对照臂 2026-12-20）：initialValue 保证恒有值——
+      // 顶层键恒发（含 pipeline；缺省不携带的兼容口径只由旧客户端承接）。
+      // 直选下置灰字段的值照常随载荷发出（置灰只锁编辑，服务端照常留痕）
+      strategy: values.strategy,
     }
     const root = rootInput.trim()
     if (root) req.dataset_root = root
@@ -770,6 +851,8 @@ export default function ClosedEval() {
       const { run_id } = await startRun(req)
       message.success(`已受理评测 run ${run_id}`)
       setCreateOpen(false)
+      // 记下表单提交的打标策略：历史列表刷新出这一行之前，进度明细的策略从这里取
+      startedStrategiesRef.current.set(run_id, values.strategy)
       // 追加一张乐观卡（done/total 未知 → null），立即首拉会以真快照覆写
       setActiveRuns((prev) => [
         ...prev,
@@ -890,6 +973,13 @@ export default function ClosedEval() {
 
   const activeOpenedRunId = report?.runId ?? liveRun?.runId ?? null
 
+  /** run 的打标策略（closed-direct-select 2026-12-20）：优先取历史列表对应行的
+   * strategy，刚起跑、历史列表里还没有这一行时取表单提交的值；都没有（留痕缺
+   * strategy 的旧 run）→ undefined，按多腿打分处理。 */
+  function strategyOfRun(runId: string): ClosedStrategy | undefined {
+    return runs.find((r) => r.run_id === runId)?.strategy ?? startedStrategiesRef.current.get(runId)
+  }
+
   function toggleRun(runId: string, showLive: boolean) {
     const displayedRunId = showLive ? liveRun?.runId : report?.runId
     if (displayedRunId === runId) {
@@ -897,7 +987,7 @@ export default function ClosedEval() {
       closeLive()
       setReport(null)
     } else if (showLive) {
-      openLive(runId)
+      openLive(runId, strategyOfRun(runId))
     } else {
       void openReport(runId)
     }
@@ -1021,6 +1111,7 @@ export default function ClosedEval() {
             <ClosedEvalMovieTable
               runId={liveRun.runId}
               refreshTick={polledRunIds.includes(liveRun.runId) ? liveTick : undefined}
+              direct={liveRun.strategy === 'direct'}
             />
           </div>
         </section>
@@ -1138,12 +1229,28 @@ export default function ClosedEval() {
               <InputNumber aria-label="并发度" min={1} style={{ width: '100%' }} />
             </Form.Item>
             <Form.Item
+              name="strategy"
+              label="打标策略"
+              initialValue="pipeline"
+              // 「整库直选」的提示文案只描述直选——仅在该选项选中时显示
+              extra={direct ? DIRECT_STRATEGY_HINT : undefined}
+            >
+              <Radio.Group
+                aria-label="打标策略"
+                options={[
+                  { value: 'pipeline', label: STRATEGY_LABELS.pipeline },
+                  { value: 'direct', label: STRATEGY_LABELS.direct },
+                ]}
+                onChange={handleStrategyChange}
+              />
+            </Form.Item>
+            <Form.Item
               name="targetScopes"
               label="打标粒度"
               initialValue={['content']}
               rules={[{ type: 'array', required: true, min: 1, message: '请至少选择一种打标粒度' }]}
             >
-              <Checkbox.Group options={TAG_TARGET_SCOPE_OPTIONS} />
+              <Checkbox.Group options={TAG_TARGET_SCOPE_OPTIONS} disabled={direct} />
             </Form.Item>
             <Collapse
               size="small"
@@ -1151,6 +1258,8 @@ export default function ClosedEval() {
                 {
                   key: 'recall',
                   label: '召回配置',
+                  // 整库直选不做召回：本面板整组随策略置灰（逐控件下发
+                  // disabled={direct}——新增字段须同步置灰）
                   children: (
                     <>
                       <Form.Item
@@ -1160,6 +1269,7 @@ export default function ClosedEval() {
                       >
                         <Radio.Group
                           aria-label="召回模式"
+                          disabled={direct}
                           options={[
                             { value: 'per_dir', label: '分目录' },
                             { value: 'global', label: '全局' },
@@ -1173,6 +1283,7 @@ export default function ClosedEval() {
                       >
                         <InputNumber
                           aria-label="召回倍率"
+                          disabled={direct}
                           min={1}
                           precision={0}
                           style={{ width: '100%' }}
@@ -1185,6 +1296,7 @@ export default function ClosedEval() {
                       >
                         <InputNumber
                           aria-label="单目录召回上限"
+                          disabled={direct}
                           min={0}
                           precision={0}
                           style={{ width: '100%' }}
@@ -1197,6 +1309,7 @@ export default function ClosedEval() {
                       >
                         <InputNumber
                           aria-label="批次大小"
+                          disabled={direct}
                           min={1}
                           precision={0}
                           style={{ width: '100%' }}
@@ -1210,7 +1323,7 @@ export default function ClosedEval() {
                           checked: switchChecked(value, configDefaults?.generate_recall),
                         })}
                       >
-                        <Switch aria-label="生成式召回" />
+                        <Switch aria-label="生成式召回" disabled={direct} />
                       </Form.Item>
                     </>
                   ),
@@ -1247,6 +1360,7 @@ export default function ClosedEval() {
                       >
                         <InputNumber
                           aria-label="相关性批大小"
+                          disabled={direct}
                           min={1}
                           precision={0}
                           style={{ width: '100%' }}
@@ -1259,6 +1373,7 @@ export default function ClosedEval() {
                       >
                         <InputNumber
                           aria-label="帧预算"
+                          disabled={direct}
                           precision={0}
                           style={{ width: '100%' }}
                         />
@@ -1268,7 +1383,10 @@ export default function ClosedEval() {
                         ariaPrefix="评分臂证据权重"
                         extra={`${weightsBadge(configDefaults, 'scorer_evi_weights')}（desc / dialogue / visual；visual=0 不调用视觉腿）`}
                         names={['scorerEviA', 'scorerEviB', 'scorerEviC']}
+                        disabled={direct}
                       />
+                      {/* 全局输出上限在直选下仍生效（直选的产出数量 K 取此值）——
+                          不随策略置灰 */}
                       <Form.Item
                         name="maxTags"
                         label="全局输出上限"
@@ -1289,6 +1407,7 @@ export default function ClosedEval() {
                       >
                         <InputNumber
                           aria-label="筛选阈值"
+                          disabled={direct}
                           min={0}
                           max={1}
                           step={0.05}
@@ -1300,6 +1419,7 @@ export default function ClosedEval() {
                         ariaPrefix="Sf 权重"
                         extra={weightsBadge(configDefaults, 'sf_weights')}
                         names={['sfA', 'sfB', 'sfC']}
+                        disabled={direct}
                       />
                       <Form.Item
                         name="gateThreshold"
@@ -1309,6 +1429,7 @@ export default function ClosedEval() {
                       >
                         <InputNumber
                           aria-label="门控阈值"
+                          disabled={direct}
                           min={0}
                           max={1}
                           step={0.05}
@@ -1321,6 +1442,10 @@ export default function ClosedEval() {
                 {
                   key: 'confidence',
                   label: '置信度计算配置',
+                  // 整库直选不做打分、不支持置信度计算（服务端对「直选 + 开启
+                  // 置信度计算」拒绝起跑）：本面板整组随策略置灰，逐控件下发
+                  // disabled={direct}——新增字段须同步置灰。开关在切到直选时
+                  // 自动关闭（handleStrategyChange），本处只管置灰
                   children: (
                     <>
                       <Form.Item
@@ -1333,13 +1458,14 @@ export default function ClosedEval() {
                           checked: switchChecked(value, configDefaults?.enabled),
                         })}
                       >
-                        <Switch aria-label="启用置信度计算" />
+                        <Switch aria-label="启用置信度计算" disabled={direct} />
                       </Form.Item>
                       <WeightTripleItem
                         label="置信度权重"
                         ariaPrefix="置信度权重"
                         extra={weightsBadge(configDefaults, 'weights')}
                         names={['confA', 'confB', 'confC']}
+                        disabled={direct}
                       />
                       <Form.Item
                         name="varianceTolerance"
@@ -1348,6 +1474,7 @@ export default function ClosedEval() {
                       >
                         <InputNumber
                           aria-label="方差容忍度"
+                          disabled={direct}
                           min={0.01}
                           step={0.05}
                           style={{ width: '100%' }}
@@ -1360,6 +1487,7 @@ export default function ClosedEval() {
                       >
                         <InputNumber
                           aria-label="融合系数（J）"
+                          disabled={direct}
                           min={0}
                           max={1}
                           step={0.05}
