@@ -15,6 +15,10 @@
 // - 历史表状态列：整库直选 run 的行在状态标签后再挂一个「直选」标签
 //   （closed-direct-select 2026-12-20）——历史表没有 run id 列，标签挂在
 //   状态列、不新增列；多腿打分 run 与留痕缺 strategy 的旧 run 行保持原样；
+// - 进度明细的打标策略（closed-direct-select 2026-12-20）：进入进度明细时把策略
+//   传给明细表（ClosedEvalMovieTable 的 direct 参数，直选 run 不渲染漏斗类
+//   展示）——进行中的 run 取历史列表对应行的 strategy，刚起跑、历史列表里还
+//   没有这一行时取表单提交的值（handleStart 起跑成功后记入 startedStrategiesRef）；
 // - 顶部路径胶囊支持随时切换数据集根；
 // - 新建表单的 per-run 起跑配置（closed-run-config 2026-12 + closed-scorer
 //   2026-12-16 合并）收进三折叠面板（召回/评分与排序/置信度计算，默认
@@ -492,8 +496,16 @@ export default function ClosedEval() {
 
   const reportRequest = useRef(0)
   const [report, setReport] = useState<{ runId: string; data: ClosedEvalReport } | null>(null)
-  const [liveRun, setLiveRun] = useState<{ runId: string } | null>(null)
+  // 进度明细视图指向的 run 及其打标策略（strategyOfRun 解析；缺省按多腿打分处理）
+  const [liveRun, setLiveRun] = useState<{
+    runId: string
+    strategy?: ClosedStrategy
+  } | null>(null)
+  // liveRunRef 只供轮询回调比对 runId（不参与渲染），不带策略
   const liveRunRef = useRef<{ runId: string } | null>(null)
+  // 本页起跑成功的 run 的打标策略（run_id → 表单提交值）：刚起跑的 run 还不在
+  // 历史列表里，进度明细的策略从这里取（closed-direct-select 2026-12-20）
+  const startedStrategiesRef = useRef<Map<string, ClosedStrategy>>(new Map())
   const [liveTick, setLiveTick] = useState(0)
 
   const [rootInput, setRootInput] = useState('')
@@ -536,10 +548,12 @@ export default function ClosedEval() {
     }
   }, [])
 
-  const openLive = useCallback((runId: string) => {
+  /** 进入进度明细视图（并收起报告）。strategy 是该 run 的打标策略，由调用方经
+   * strategyOfRun 解析后传入——明细表据此决定漏斗类展示按直选还是多腿打分渲染。 */
+  const openLive = useCallback((runId: string, strategy: ClosedStrategy | undefined) => {
     reportRequest.current += 1
     liveRunRef.current = { runId }
-    setLiveRun({ runId })
+    setLiveRun({ runId, strategy })
     setReport(null)
   }, [])
 
@@ -837,6 +851,8 @@ export default function ClosedEval() {
       const { run_id } = await startRun(req)
       message.success(`已受理评测 run ${run_id}`)
       setCreateOpen(false)
+      // 记下表单提交的打标策略：历史列表刷新出这一行之前，进度明细的策略从这里取
+      startedStrategiesRef.current.set(run_id, values.strategy)
       // 追加一张乐观卡（done/total 未知 → null），立即首拉会以真快照覆写
       setActiveRuns((prev) => [
         ...prev,
@@ -957,6 +973,13 @@ export default function ClosedEval() {
 
   const activeOpenedRunId = report?.runId ?? liveRun?.runId ?? null
 
+  /** run 的打标策略（closed-direct-select 2026-12-20）：优先取历史列表对应行的
+   * strategy，刚起跑、历史列表里还没有这一行时取表单提交的值；都没有（留痕缺
+   * strategy 的旧 run）→ undefined，按多腿打分处理。 */
+  function strategyOfRun(runId: string): ClosedStrategy | undefined {
+    return runs.find((r) => r.run_id === runId)?.strategy ?? startedStrategiesRef.current.get(runId)
+  }
+
   function toggleRun(runId: string, showLive: boolean) {
     const displayedRunId = showLive ? liveRun?.runId : report?.runId
     if (displayedRunId === runId) {
@@ -964,7 +987,7 @@ export default function ClosedEval() {
       closeLive()
       setReport(null)
     } else if (showLive) {
-      openLive(runId)
+      openLive(runId, strategyOfRun(runId))
     } else {
       void openReport(runId)
     }
@@ -1088,6 +1111,7 @@ export default function ClosedEval() {
             <ClosedEvalMovieTable
               runId={liveRun.runId}
               refreshTick={polledRunIds.includes(liveRun.runId) ? liveTick : undefined}
+              direct={liveRun.strategy === 'direct'}
             />
           </div>
         </section>

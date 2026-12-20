@@ -25,6 +25,10 @@
 // 重试；undefined（终态/不轮询直开）时不重拉，行为与旧版相同。
 // conf 列 null（增补 closed-run-config 2026-12）：置信度计算关闭的 run 明细
 // 行 confidence 全 null → 「暂无」而非 0（设计 B 前端列渲染核对，None≠0）。
+// 整库直选 run（closed-direct-select 2026-12-20）：direct 参数为真时整体漏斗块
+// 与诊断抽屉「管线追踪」页签的管线漏斗条形图整块换成一句说明（抽屉里说明下
+// 只留一行批次信息），不渲染漏斗计数，踪迹表照常；缺省（多腿打分 run）渲染
+// 不变——由上面各条用例覆盖。
 // 注意：antd Table 展开图标按钮无可访问名，查询一律走
 // .ant-table-row-expand-icon（与 GenerationTasks 测试同口径）。
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -1189,5 +1193,44 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     await waitFor(() => expect(mockedGetRunMovies).toHaveBeenCalledTimes(3))
     expect(screen.getByText('tt0000001')).toBeInTheDocument()
     expect(screen.getByText('P@8(θ0.2)')).toBeInTheDocument()
+  })
+
+  // ---------- 整库直选 run（closed-direct-select 2026-12-20） ----------
+
+  it('direct：整体漏斗块换成说明文字，不渲染漏斗计数', async () => {
+    render(<ClosedEvalMovieTable runId={RUN_ID} direct />)
+    expect(await screen.findByTestId('run-funnel-direct')).toHaveTextContent('整库直选 run')
+    expect(screen.queryByTestId('run-funnel')).not.toBeInTheDocument()
+    // SUMMARY 两片带 funnel 计数（不是缺数据）：五计数、条形图、存活率与覆盖率
+    // 说明都不出，也不走「无解剖数据」的旧 run 说明
+    expect(screen.queryByTestId('run-funnel-absent')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('run-funnel-recall')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('bar-row-召回')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('run-funnel-survival')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('run-funnel-coverage')).not.toBeInTheDocument()
+    // 主表照常
+    expect(screen.getByText('tt0000001')).toBeInTheDocument()
+  })
+
+  it('direct：诊断抽屉的管线漏斗条形图换成说明文字，只保留批次信息，踪迹表照常显示', async () => {
+    mockedGetRunMovieDetail.mockResolvedValue(DETAIL)
+    render(<ClosedEvalMovieTable runId={RUN_ID} showOverallFunnel={false} direct />)
+    await screen.findByText('tt0000001')
+    openDrawerFor('tt0000001')
+    await openTraceTab()
+    const note = await screen.findByTestId('detail-funnel-direct')
+    expect(note).toHaveTextContent(/批次/)
+    expect(screen.queryByTestId('detail-funnel')).not.toBeInTheDocument()
+    expect(screen.getByTestId('detail-trace')).toBeInTheDocument()
+    // 批次信息取该片 trace 的计数（FUNNEL：批次 2、解析重试 1）；门控丢弃 / 挂载
+    // 失败 / 上限截断 / 编造 / 输出上限各计数不出
+    expect(note).toHaveTextContent('批次 2（解析重试 1）')
+    expect(note).not.toHaveTextContent(/门控丢弃|挂载失败|上限截断|编造|输出上限/)
+    // 踪迹表照常：五个候选按服务端序出齐
+    const trace = screen.getByTestId('detail-trace')
+    expect(trace.querySelectorAll('.ant-table-tbody tr.ant-table-row')).toHaveLength(5)
+    expect(within(trace).getByText('保留候选')).toBeInTheDocument()
+    // 报告页复用（showOverallFunnel=false）时表内不出整体说明——报告页自带一处
+    expect(screen.queryByTestId('run-funnel-direct')).not.toBeInTheDocument()
   })
 })

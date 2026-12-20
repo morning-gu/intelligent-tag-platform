@@ -43,6 +43,10 @@
 // 历史表直选标签（closed-direct-select 2026-12 Task 7）：strategy === 'direct'
 // 的行在状态标签后再挂一个「直选」标签（历史表没有 run id 列，不新增列）；
 // 多腿打分 run 的行不变。run id 不显示，行按 data-row-key 定位。
+// 进度明细的打标策略（closed-direct-select 2026-12-20）：进入进度明细时把策略
+// 传给明细表（direct）——进行中的 run 取历史列表对应行的 strategy，刚起跑、历史
+// 列表里还没有这一行时取表单提交的值（handleStart 起跑成功后记下）；直选 run 的
+// 明细表收到 direct=true，多腿打分 run 与留痕缺 strategy 的旧 run 为 false。
 // 注意：antd 对两个汉字的按钮自动插入空隙（"起跑"渲染为"起 跑"），按钮
 // 可访问名查询一律用宽容正则（与 ModelConfig 测试同理）。
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -423,8 +427,8 @@ function mockTwoActiveRunApis() {
     Promise.resolve(id === 'run-a' ? RUNNING_STATUS_A : RUNNING_STATUS_B))
 }
 
-/** 明细表 stub 的末次渲染 props（断言 runId/refreshTick 透传）。 */
-function lastTableProps(): { runId: string; refreshTick?: number } {
+/** 明细表 stub 的末次渲染 props（断言 runId/refreshTick/direct 透传）。 */
+function lastTableProps(): { runId: string; refreshTick?: number; direct?: boolean } {
   const call = mockedMovieTable.mock.calls.at(-1)
   expect(call).toBeDefined()
   return call![0]
@@ -2088,4 +2092,46 @@ describe('ClosedEval 闭环评测页', () => {
         within(statusCell).getByText('已成功')) & Node.DOCUMENT_POSITION_PRECEDING,
     ).toBeTruthy()
   })
+
+  // ---------- 进度明细的打标策略（closed-direct-select 2026-12-20） ----------
+
+  it('进度明细：直选 run 传给明细表 direct=true（策略取历史列表对应行）', async () => {
+    mockIdleApis()
+    mockedListRuns.mockResolvedValue([{ ...RUNNING_SUMMARY, strategy: 'direct' }])
+    mockedGetRun.mockResolvedValue(RUNNING_STATUS)
+    render(<ClosedEval />)
+    const card = (await screen.findByText('进行中：run-20261120-120000-xy90')).closest('section')!
+    fireEvent.click(within(card).getByRole('button', { name: /查看进度明细/ }))
+    await waitFor(() => expect(lastTableProps().direct).toBe(true))
+  }, STRATEGY_TEST_TIMEOUT_MS)
+
+  it('进度明细：多腿打分 run 的明细表 direct 为假', async () => {
+    mockActiveRunApis()
+    render(<ClosedEval />)
+    const pipelineCard = (await screen.findByText('进行中：run-20261120-120000-xy90')).closest('section')!
+    fireEvent.click(within(pipelineCard).getByRole('button', { name: /查看进度明细/ }))
+    await waitFor(() => expect(lastTableProps().direct).toBeFalsy())
+  }, STRATEGY_TEST_TIMEOUT_MS)
+
+  it('进度明细：刚起跑、历史列表里还没有这一行的直选 run，按表单提交的策略传 direct=true', async () => {
+    mockIdleApis()
+    // 起跑返回一个历史三行里没有的 run id：受理后只追加乐观卡、不刷新历史，
+    // 策略无从取自历史行——只能来自表单提交值
+    const runId = 'run-20261220-090000-dd01'
+    mockedStartRun.mockResolvedValue({ run_id: runId })
+    mockedGetRun.mockResolvedValue({ ...RUNNING_STATUS, run_id: runId })
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+    await selectDataset('genome-scores')
+    await fillStartPaths()
+    fireEvent.click(screen.getByRole('radio', { name: '整库直选' }))
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+    await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
+    expect(mockedStartRun.mock.calls.at(-1)![0].strategy).toBe('direct')
+    expect(mockedListRuns).toHaveBeenCalledTimes(1)
+
+    const card = (await screen.findByText(`进行中：${runId}`)).closest('section')!
+    fireEvent.click(within(card).getByRole('button', { name: /查看进度明细/ }))
+    await waitFor(() => expect(lastTableProps().direct).toBe(true))
+  }, STRATEGY_TEST_TIMEOUT_MS)
 })
