@@ -511,6 +511,13 @@ def _produce_v5(spec: GenerationSpec, llm, trace: ProduceTrace | None,
     scenes = spec.content.content.scenes
     characters = (spec.content.content.characters or [])[
         :_MAX_SCORING_CHARACTERS]
+    # 评测过滤（Phase 2c）：eval_scene_ids 非 None 时场景池只打 GT 声明的
+    # 场景（评测干跑只对 GT 场景打标，零候选零打分）——trace 入册与打分
+    # 循环走 scored_scenes；scenes_by_id（证据查找）保持全量。None 时
+    # scored_scenes 即 scenes 本身（同一对象，生产链逐字节零变化）。
+    scored_scenes = (scenes if spec.eval_scene_ids is None
+                     else [s for s in scenes
+                           if s.scene_id in spec.eval_scene_ids])
     scenes_by_id = {scene.scene_id: scene for scene in scenes}
     if trace is not None:
         # 1. content 池候选入册（原路径冻结：batch = 切批序）
@@ -523,8 +530,9 @@ def _produce_v5(spec: GenerationSpec, llm, trace: ProduceTrace | None,
                 for c in batch
             ])
         # scene/character 池按锚点 × 候选入册（复合键 (tag_id, 目标)——
-        # 同标签多实例多行；锚点序 = 遍历序）
-        for scene in scenes:
+        # 同标签多实例多行；锚点序 = 遍历序；锚点 = scored_scenes——
+        # eval_scene_ids 过滤后非 GT 场景不入册）
+        for scene in scored_scenes:
             if scene_pool:
                 for c in scene_pool:
                     trace.add_candidates([TraceCandidate(
@@ -607,14 +615,14 @@ def _produce_v5(spec: GenerationSpec, llm, trace: ProduceTrace | None,
         verdict_by_key[key] = verdict
         leg_scores_by_key[key] = leg_scores
         sevi_by_key[key] = sevi
-    # ---- Phase 3：场景池（锚点 = scenes[] 逐场景，拍板 2） ----
+    # ---- Phase 3：场景池（锚点 = scored_scenes 逐场景，拍板 2） ----
     if scene_pool and scenes:
         # 批参数是含 tag_id 的 dict 列表（_verdict_tag_dirs 契约）
         scene_batch_dicts = [{"tag_id": c.tag_id} for c in scene_pool]
         logger.info(
             "v5 场景级打分启动：场景 %d 个 × 候选 %d 个",
-            len(scenes), len(scene_pool))
-        for scene in scenes:
+            len(scored_scenes), len(scene_pool))
+        for scene in scored_scenes:
             verdicts_s = score_scene_relevance(
                 llm, spec, scene, scene_batch_dicts, cfg, trace)
             passing_s: list[dict] = []
