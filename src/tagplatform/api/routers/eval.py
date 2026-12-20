@@ -178,6 +178,9 @@ class OpenRunPolicyRequest(BaseModel, extra="forbid"):
     )
     catalog_hits_consume_quota: bool | None = None
     min_confidence: float | None = None
+    # 拍板 9 与生产开放任务表单对齐：内容级 Top-N 只绑 content 级挂载，
+    # 未设回落现状 10/2（GenerationPolicy dataclass 直通，None 合法）
+    max_tags: int | None = Field(default=None, ge=1)
 
 
 class StartOpenRunRequest(BaseModel):
@@ -205,6 +208,8 @@ class StartOpenRunRequest(BaseModel):
         return self
 
     def start_options(self) -> dict:
+        # exclude_none 滤掉未设的 max_tags 后，dataclass 默认（None=未设）
+        # 兜底——不会把缺省当成显式值参与开放侧 Top-N 派生
         policy_fields = self.policy.model_dump(exclude_none=True) if self.policy else {}
         ref_enabled = self.film_references_enabled is True
         ref_root = (

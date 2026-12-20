@@ -173,7 +173,7 @@ from tagplatform.services.generation.closed.recall import (
     embed_content_texts, is_scoring_dir, recall_candidates,
     recall_candidates_per_dir)
 from tagplatform.services.generation.closed.run_config import (
-    ClosedRunConfig, from_settings)
+    _MAX_TAGS, ClosedRunConfig, from_settings)
 from tagplatform.services.generation.closed.scorer import (
     _MAX_SCORING_CHARACTERS, _batch_splits, extract_evidence, fuse_sevi,
     score_character_evidence, score_character_relevance, score_evidence,
@@ -199,6 +199,16 @@ logger = logging.getLogger(__name__)
 # 全局 K 竞争、不吃 M 名额，逐挂载点 (target_type, target_id) 分组
 # sf 降序取前 2（超限实例 trace 记 m_cap）。
 _MAX_TAGS_PER_MOUNT = 2
+
+
+def _policy_max_tags(policy) -> int:
+    """closed 的全局输出上限 K：未设（None，dataclass 默认）回落 _MAX_TAGS。
+
+    GenerationPolicy.max_tags 自拍板 1 起默认 None（开放侧以 None 判别
+    "未设 Top-N"），closed 侧的消费点统一经此取值——显式 0 仍合法
+    （k=0 不短路召回、选择输出空），不用 `or` 以免吞掉 0。
+    """
+    return _MAX_TAGS if policy.max_tags is None else policy.max_tags
 
 
 def _pick_head_mid_tail(frames: tuple) -> list:
@@ -383,7 +393,7 @@ class ClosedTagProducer:
                 embedder,
                 queries,
                 dir_ids=spec.policy.dir_ids,
-                k=max(spec.policy.max_tags, 0),
+                k=max(_policy_max_tags(spec.policy), 0),
                 multiplier=cfg.recall_multiplier,
                 batch=batch_size,
                 lambda_=cfg.recall_lambda,
@@ -427,7 +437,7 @@ class ClosedTagProducer:
         if trace is not None:
             # 采集点 1：全局输出上限 M（策略原值；选择阶段的钳负是兜底，
             # 追踪按策略原值记录）
-            trace.set_max_tags(spec.policy.max_tags)
+            trace.set_max_tags(_policy_max_tags(spec.policy))
         # 3.5 多腿打分（v15，Phase 5）：无条件走 closed/scorer v5 多腿平
         #     契约路径——relevance 全量打分 → Srel 门控 → desc/dialogue/
         #     visual 证据腿 → fuse_sevi → Sf → 全局选择（编排详见
@@ -738,7 +748,7 @@ def _produce_v5(spec: GenerationSpec, llm, trace: ProduceTrace | None,
     #    M 收窄为内容级（拍板 2）：content 行走 global_select（保底/
     #    补足/M 截断语义不变），场景/角色行走 select_mount_rows 逐挂载
     #    点收窄（每挂载点 ≤ _MAX_TAGS_PER_MOUNT），不参与全局 K 竞争
-    max_tags = max(spec.policy.max_tags, 0)
+    max_tags = max(_policy_max_tags(spec.policy), 0)
     threshold = cfg.selection_threshold
     content_rows = [r for r in rows if r.target_type == SCOPE_CONTENT]
     mount_rows = [r for r in rows if r.target_type != SCOPE_CONTENT]

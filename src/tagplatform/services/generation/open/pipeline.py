@@ -1,6 +1,7 @@
 """每次运行拥有独立的材料、候选、判决和审计。"""
 
 import asyncio
+import math
 from dataclasses import asdict, dataclass, replace
 from time import perf_counter
 
@@ -59,6 +60,24 @@ def run_open_generation(spec, *args, concurrency=4, **kwargs):
     return run_sync(generate_async(spec, *args, **kwargs), concurrency, run_id=spec.run_id)
 
 
+def derive_open_caps(max_tags, max_tags_per_dir, dir_count):
+    """开放侧内容级 Top-N 配额派生（拍板 1/8）：返回 (content_cap, per_dir)。
+
+    - `policy.max_tags` 有效时，content 全局上限 = max_tags，每目录上限 =
+      ceil(max_tags / 参与 content 目录数)——Top-N 只绑 content 级挂载，
+      scene/character 配额不参与派生（拍板 8，见 mount 的分键判定）；
+    - 显式 `max_tags_per_dir` 优先于 ceil 派生值；
+    - max_tags 未设（None）→ 回落现状常量 10/2：兼容红线，未设任务行为
+      逐字节不变（现有开放用例即回归门）；
+    - dir_count=0（无参与 content 目录）时 ceil 项跳过，同样回落 2
+      （Review Focus 2 除零守卫）。
+    """
+    content_cap = _MAX_CONTENT_TAGS if max_tags is None else max_tags
+    derived = math.ceil(max_tags / dir_count) if max_tags is not None and dir_count > 0 else 0
+    per_dir = max_tags_per_dir or derived or _MAX_CONTENT_TAGS_PER_DIR
+    return content_cap, per_dir
+
+
 async def generate_async(
     spec,
     llm,
@@ -111,6 +130,11 @@ async def generate_async(
 async def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, on_candidates_ready=None):
     batch = spec.policy.generation_batch or OpenGenerationBatch.from_settings(settings)
     dirs = target_directories(spec.library, spec.policy.dir_ids, spec.policy.target_scopes)
+    # Top-N 配额派生（拍板 1/8）：参与目录数按 content 目录计——Top-N 只绑
+    # content 级挂载，scene/character 目录不应稀释 content 的每目录配额。
+    content_dirs = [d for d in dirs if d.scope == "content"]
+    content_cap, per_dir = derive_open_caps(
+        spec.policy.max_tags, spec.policy.max_tags_per_dir, len(content_dirs))
     active = settings.mtg_modality_set
     weights = scope_weights(settings)
     audit.params.update(
@@ -120,8 +144,8 @@ async def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, o
         frames_per_scene=settings.mtg_frames_per_scene,
         max_frames=settings.mtg_max_frames,
         generation_batch=asdict(batch),
-        max_content_tags=_MAX_CONTENT_TAGS,
-        max_content_tags_per_dir=spec.policy.max_tags_per_dir or _MAX_CONTENT_TAGS_PER_DIR,
+        max_content_tags=content_cap,
+        max_content_tags_per_dir=per_dir,
         catalog_hits_consume_quota=spec.policy.catalog_hits_consume_quota,
         target_scopes=list(spec.policy.target_scopes) if spec.policy.target_scopes is not None else ["content", "scene", "character"],
         min_content_cluster_size=_MIN_CONTENT_CLUSTER_SIZE,
@@ -149,7 +173,6 @@ async def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, o
     if not audit.scenes or (not dirs and not spec.policy.web_memes_enabled):
         audit.skipped_reason = "无场景" if not audit.scenes else "无可用目标目录"
         return []
-    content_dirs = [d for d in dirs if d.scope == "content"]
     frames = {}
     if "video" in active:
         frames = await asyncio.to_thread(
@@ -251,7 +274,8 @@ async def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, o
         audit.library,
     )
     check_cancelled()
-    return mount(spec, unique, private, verdicts, matches, audit)
+    return mount(spec, unique, private, verdicts, matches, audit,
+                 content_cap=content_cap, per_dir=per_dir)
 
 
 @dataclass(frozen=True)

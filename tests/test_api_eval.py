@@ -1521,7 +1521,9 @@ def test_open_run_applies_same_generation_policy_as_a_production_task(client):
     selected = [item["value"] for item in directories.json() if item["label"] == "开放评测目录"]
     assert selected == ["dir_open_eval"]
     policy = {"dir_ids": selected}
-    rejected = _open_start_run(client, policy={"max_tags": 10})
+    # max_tags 自拍板 9 起与生产开放表单对齐（内容级 Top-N）——词表外探针
+    # 换用真正的未知字段，extra="forbid" 拒绝语义不变
+    rejected = _open_start_run(client, policy={"no_such_field": 1})
     assert rejected.status_code == 422, rejected.text
     stale = _open_start_run(client, policy={"dir_ids": ["dir_open_eval", "dir_old_random"]})
     assert stale.status_code == 400
@@ -1542,7 +1544,9 @@ def test_open_run_applies_same_generation_policy_as_a_production_task(client):
     # 开关随 Task 1 契约扩键，缺省即新流程 + 定制关键字）
     assert meta["policy"] == {
         **policy, "min_confidence": 0.7, "allow_new_tags": True,
-        "max_tags_per_dir": 0, "max_tags": 10, "search_provider": "bocha",
+        # max_tags 未设以 None 留痕（拍板 1：dataclass 默认 None=未设，
+        # 开放侧回落现状 10/2，不把缺省当显式值参与 Top-N 派生）
+        "max_tags_per_dir": 0, "max_tags": None, "search_provider": "bocha",
         "target_scopes": None, "catalog_hits_consume_quota": True,
         "web_memes_enabled": None, "web_memes_provider": None,
         "film_references_enabled": False, "film_references_dataset_root": None,
@@ -1553,6 +1557,16 @@ def test_open_run_applies_same_generation_policy_as_a_production_task(client):
     assert audit["params"]["max_content_tags"] == 10
     assert {"max_total_tags", "max_final_tags"}.isdisjoint(audit["params"])
     assert {tuple(r["directories"]) for r in audit["stage1"]["requests"]} == {("开放评测目录",)}
+
+    # 拍板 9：显式 max_tags 与生产开放表单同词表，贯通到评测 meta 留痕
+    topn = _open_start_run(client, movies={"mode": "custom", "ids": ["tt0000001"]},
+                           policy={**policy, "max_tags": 5})
+    assert topn.status_code == 200, topn.text
+    topn_id = topn.json()["run_id"]
+    assert _await_terminal(client, topn_id, base=_OPEN)["status"] == "succeeded"
+    _await_busy_released(client.app.state.open_eval)
+    topn_meta = _await_file(client, topn_id, "meta.json", base=_OPEN).json()
+    assert topn_meta["policy"]["max_tags"] == 5
 
 
 def test_open_start_busy_409_cross_service(client, monkeypatch):
