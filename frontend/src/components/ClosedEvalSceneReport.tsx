@@ -268,7 +268,7 @@ export default function ClosedEvalSceneReport({
           <AccountingTile testid="acc-scenes" label="参与场景" value={scenes.total} />
           <AccountingTile testid="acc-valid" label="有效场景" value={scenes.valid} />
           <AccountingTile testid="acc-no-output" label="无产出" value={scenes.no_output} />
-          <AccountingTile testid="acc-invalid" label="无效（无交集/θ 下无相关）" value={scenes.invalid} />
+          <AccountingTile testid="acc-invalid" label="无效（无交集不可评）" value={scenes.invalid} />
         </div>
         <Typography.Text type="secondary" className="ui-num" style={{ fontSize: 12.5 }}>
           {`成功 ${movies.ok} · 失败 ${movies.failed} · 失败片场景 ${scenes.failed_scenes}（失败片场景不进 valid/invalid；无产出是测出的 0 分，计入有效）`}
@@ -288,7 +288,7 @@ export default function ClosedEvalSceneReport({
           size="small"
         />
         <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
-          随机基线 = 放回均匀抽 k 个的解析期望（不采样可复现）；先验基线 = 场景 GT 全表标签均值降序取全局 Top 2，与系统同管线计分。
+          随机基线 = 不放回均匀抽 k 个的解析期望（不采样可复现）；先验基线 = 场景 GT 全表标签均值降序取全局 Top 2，与系统同管线计分。
         </Typography.Text>
       </div>
 
