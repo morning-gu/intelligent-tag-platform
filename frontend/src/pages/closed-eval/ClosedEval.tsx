@@ -12,6 +12,9 @@
 //   请求发送（服务端照常接收并留痕，只是不生效）。唯一的例外是「启用置信
 //   度计算」：切到直选时自动关闭（直选不支持置信度计算，置灰后又无法
 //   操作）。「整库直选」的提示文案只在选中它时显示；
+// - 历史表状态列：整库直选 run 的行在状态标签后再挂一个「直选」标签
+//   （closed-direct-select 2026-12-20）——历史表没有 run id 列，标签挂在
+//   状态列、不新增列；多腿打分 run 与留痕缺 strategy 的旧 run 行保持原样；
 // - 顶部路径胶囊支持随时切换数据集根；
 // - 新建表单的 per-run 起跑配置（closed-run-config 2026-12 + closed-scorer
 //   2026-12-16 合并）收进三折叠面板（召回/评分与排序/置信度计算，默认
@@ -383,8 +386,14 @@ const columns: NonNullable<TableProps<RunSummary>['columns']> = [
   {
     title: '状态',
     dataIndex: 'status',
-    render: (v: string) => (
-      <Tag color={STATUS_COLORS[v] ?? 'default'}>{STATUS_LABELS[v] ?? v}</Tag>
+    // 整库直选 run 的行：状态标签后再挂一个「直选」标签（历史表没有 run id
+    // 列，标签挂状态列、不新增列）；其余行——多腿打分 run 与留痕缺 strategy
+    // 的旧 run——照旧只有状态标签，渲染不变
+    render: (v: string, r) => (
+      <>
+        <Tag color={STATUS_COLORS[v] ?? 'default'}>{STATUS_LABELS[v] ?? v}</Tag>
+        {r.strategy === 'direct' && <Tag>直选</Tag>}
+      </>
     ),
   },
   {

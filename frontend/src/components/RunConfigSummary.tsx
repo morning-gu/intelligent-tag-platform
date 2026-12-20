@@ -17,14 +17,19 @@
 //   顶层键不属四分组——与输入档位行同区置顶，list → SCOPE_LABELS 中文
 //   映射 join「、」（未知值回退原值）；老 run 缺键 / null（None=全三级
 //   口径）→ 整行不渲染，不落「暂无」占位；
+// - 顶层打标策略行（整库直选对照臂 2026-12-20）：config.strategy 同为顶层键
+//   不属四分组——紧随档位行；留痕缺键 / null 的旧 run 回退 pipeline（当时
+//   只有「多腿打分」一种策略，兼容红线：缺键即多腿打分），再查
+//   STRATEGY_LABELS 中文映射（与起跑表单单选、历史表直选标签同源；词表外
+//   值回退原值）。与粒度行不同，该行恒渲染——策略没有「缺席」态；
 // - config null（旧 run 未留痕）与请求失败同走「暂无（旧 run 未留痕）」：
 //   辅助节静默降级不出错误横幅（摘要缺席不阻塞主视图）。
 import { useEffect, useState } from 'react'
 import type { JSX } from 'react'
 import { Collapse, Descriptions, Space, Spin, Tag, Typography } from 'antd'
 import type { DescriptionsProps } from 'antd'
-import { getRunConfig, type RunConfigGroups } from '../api/eval'
-import { SCOPE_LABELS, inputModalityText } from '../shared/labels'
+import { getRunConfig, type ClosedStrategy, type RunConfigGroups } from '../api/eval'
+import { SCOPE_LABELS, STRATEGY_LABELS, inputModalityText } from '../shared/labels'
 
 /** 缺省文案：旧 run 未留痕与拉取失败共用（辅助节不区分归因，宁缺勿假）。 */
 const ABSENT_TEXT = '暂无（旧 run 未留痕）'
@@ -94,6 +99,14 @@ function valueText(value: unknown): string {
   if (typeof value === 'boolean') return value ? '启用' : '停用'
   if (value === null || value === undefined) return '暂无'
   return String(value)
+}
+
+/** 打标策略 → 展示串：留痕缺键 / null（旧 run）回退 pipeline——该字段出现
+ * 前只有「多腿打分」一种策略，缺键即多腿打分（兼容红线）；再查
+ * STRATEGY_LABELS，词表外的值回退原值（照抄不吞行，同未知键回退纪律）。 */
+function strategyText(strategy: ClosedStrategy | null | undefined): string {
+  const key = strategy ?? 'pipeline'
+  return STRATEGY_LABELS[key] ?? key
 }
 
 /** 组对象 → Descriptions items（Object.entries 保序逐键，未知键回退原键名）。 */
@@ -167,6 +180,14 @@ export default function RunConfigSummary({ runId }: { runId: string }): JSX.Elem
                       key: 'input_modality',
                       label: '输入档位',
                       children: inputModalityText(inputModality),
+                    },
+                    // 顶层 strategy（整库直选对照臂 2026-12-20）不属四分组：
+                    // 紧随档位行，恒渲染——留痕缺键 / null 的旧 run 回退
+                    // 「多腿打分」（缺键即多腿打分），词表外值回退原值
+                    {
+                      key: 'strategy',
+                      label: '打标策略',
+                      children: strategyText(config.strategy),
                     },
                     // 顶层 target_scopes（scope-unification 2026-12）不属四
                     // 分组：与档位行同区置顶；list → SCOPE_LABELS 中文 join

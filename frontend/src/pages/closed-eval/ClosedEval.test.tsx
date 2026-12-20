@@ -40,6 +40,9 @@
 // 置灰只锁编辑不清值，字段的值仍随请求发送；切回多腿打分恢复可编辑。
 // 例外：「启用置信度计算」在切到直选时自动关闭（直选不支持置信度计算，置灰
 // 后又无法操作）；「整库直选」的提示文案只在选中它时显示。
+// 历史表直选标签（closed-direct-select 2026-12 Task 7）：strategy === 'direct'
+// 的行在状态标签后再挂一个「直选」标签（历史表没有 run id 列，不新增列）；
+// 多腿打分 run 的行不变。run id 不显示，行按 data-row-key 定位。
 // 注意：antd 对两个汉字的按钮自动插入空隙（"起跑"渲染为"起 跑"），按钮
 // 可访问名查询一律用宽容正则（与 ModelConfig 测试同理）。
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -2059,5 +2062,30 @@ describe('ClosedEval 闭环评测页', () => {
     expect(
       await screen.findByText(/并发评测 run 已达上限 4（全形态合计）/)).toBeInTheDocument()
     expect(mockedGetRun).not.toHaveBeenCalled()
+  })
+
+  it('历史表：直选 run 的状态标签旁显示「直选」标签，多腿打分 run 没有', async () => {
+    mockIdleApis()
+    mockedListRuns.mockResolvedValue([
+      { ...RUNS_HISTORY[0], run_id: 'run-direct', strategy: 'direct' },
+      { ...RUNS_HISTORY[0], run_id: 'run-pipeline', strategy: 'pipeline' },
+    ])
+    render(<ClosedEval />)
+    await screen.findAllByText('2026-11-19 10:00:00')
+    // 历史表没有 run id 列，run id 只出现在行的 data-row-key 上（带属性的选择器
+    // 只能落到返回 Element 的重载，显式给出 HTMLElement 才能交给 within）
+    const directRow = document.querySelector<HTMLElement>('tr[data-row-key="run-direct"]')!
+    const pipelineRow = document.querySelector<HTMLElement>('tr[data-row-key="run-pipeline"]')!
+    // 不新增 run id 列：run id 仍不作为文本显示
+    expect(screen.queryByText('run-direct')).not.toBeInTheDocument()
+    expect(within(directRow).getByText('直选')).toBeInTheDocument()
+    expect(within(pipelineRow).queryByText('直选')).not.toBeInTheDocument()
+    // 标签落在状态单元格：与状态标签同格，排在其后
+    const statusCell = within(directRow).getByText('已成功').closest('td')!
+    expect(within(statusCell).getByText('直选')).toBeInTheDocument()
+    expect(
+      within(statusCell).getByText('直选').compareDocumentPosition(
+        within(statusCell).getByText('已成功')) & Node.DOCUMENT_POSITION_PRECEDING,
+    ).toBeTruthy()
   })
 })
