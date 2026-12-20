@@ -6,8 +6,9 @@
 //   重排（null 垫底）；支持影片筛选与指标排序；点击行/「诊断」打开右侧
 //   场景详情抽屉（消表内套子表的深层嵌套，单片明细同款手法）；
 // - 场景详情抽屉（spec §6.5）：场景时间区间与描述（meta.dataset.root 现读
-//   content.json，缺失 → 暂无）+ Top-K 产出表（排名/标签/Sf/GT 分/命中——
-//   占坑不命中 GT 分 null「暂无」）+ 漏检表（标签/GT 分/丢失环节——lost_at
+//   content.json，缺失 → 暂无）+ Top-K 产出表（排名/标签/Sf/GT 分/命中/
+//   证据六列——证据逐条 scene_id 与时间区间，占坑不命中 GT 分 null「暂无」）+
+//   漏检表（标签/GT 分/丢失环节——lost_at
 //   按 (tag_id, "scene", scene_id) 复合键归因，中文映射同单片明细语义）+
 //   空间外（不在场景 GT 标签宇宙，不计分只列名）+ 场景过滤管线追踪
 //   （漏斗条 + 候选踪迹，批次/输出上限为影片级上下文）+ LLM 原始输出下载；
@@ -167,6 +168,29 @@ function SceneDetailGroups({ detail, runId }: { detail: SceneDetailPayload; runI
     // GT 原分：本场景 gt 无该标签 → null「暂无」（gt_space 计分资格 ≠ 本场景相关）
     { title: 'GT 分', dataIndex: 'gt_score', render: na },
     { title: '命中', key: 'hit', render: (_, t) => mark(t.hit) },
+    // 证据列（spec §6.5 六列收尾——场景级引用取证链的最后一环）：逐条
+    // scene_id 与时间区间（mm:ss）；空数组 → 「暂无」（None≠0：没证据
+    // 不伪造空引用）
+    {
+      title: '证据',
+      key: 'evidence',
+      render: (_, t) =>
+        t.evidence.length === 0 ? (
+          NA
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+            {t.evidence.map((ev, index) => (
+              <Typography.Text
+                key={`${ev.scene_id}-${ev.start_ms}-${index}`}
+                className="ui-num"
+                style={{ fontSize: 12 }}
+              >
+                {`${ev.scene_id} ${formatTimestamp(ev.start_ms)} - ${formatTimestamp(ev.end_ms)}`}
+              </Typography.Text>
+            ))}
+          </div>
+        ),
+    },
   ]
 
   const missColumns: TableProps<SceneMissTag>['columns'] = [

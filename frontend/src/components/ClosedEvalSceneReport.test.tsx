@@ -6,7 +6,8 @@
 // 片内均值→跨片均值）；⑤ 诊断表真实现 + listRunScenes mock：行渲染
 // （状态四态）、按影片筛选、θ 切换重拉；⑥ 详情抽屉：点击行 →
 // getRunSceneDetail 被调 → 时间区间/描述、Top 2 表（排名/标签/Sf/GT 分/
-// 命中）、漏检表（丢失环节列）、场景过滤 trace 透传。
+// 命中/证据六列——证据逐条 scene_id 与时间区间，空数组暂无）、漏检表
+// （丢失环节列）、场景过滤 trace 透传。
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import ClosedEvalSceneReport from './ClosedEvalSceneReport'
@@ -144,7 +145,9 @@ const SCENE_DETAIL: SceneDetailPayload = {
   k: 2,
   scene: { scene_id: 'scene_001', start_ms: 60000, end_ms: 120000, description: '主角在雨夜天台对峙' },
   top: [
-    { rank: 1, tag_id: 't1', tag_name: '雨夜', sf: 0.92, gt_score: 1.0, hit: true, evidence: [] },
+    { rank: 1, tag_id: 't1', tag_name: '雨夜', sf: 0.92, gt_score: 1.0, hit: true,
+      evidence: [{ scene_id: 'scene_001', start_ms: 60000, end_ms: 120000,
+                   description: '主角在雨夜天台对峙' }] },
     { rank: 2, tag_id: 't9', tag_name: null, sf: 0.81, gt_score: null, hit: false, evidence: [] },
   ],
   misses: [
@@ -348,7 +351,7 @@ describe('ClosedEvalSceneReport 场景报告视图（schema 3）', () => {
     expect(meta).toHaveTextContent('主角在雨夜天台对峙')
     expect(meta).toHaveTextContent('01:00 - 02:00')
 
-    // Top 2 表：表头五列 + 行值（排名/标签/Sf/GT 分/命中）
+    // Top 2 表：表头六列 + 行值（排名/标签/Sf/GT 分/命中/证据）
     const top = screen.getByTestId('scene-detail-top')
     const topHead = top.querySelector('thead')
     expect(topHead).toHaveTextContent('排名')
@@ -356,15 +359,21 @@ describe('ClosedEvalSceneReport 场景报告视图（schema 3）', () => {
     expect(topHead).toHaveTextContent('Sf')
     expect(topHead).toHaveTextContent('GT 分')
     expect(topHead).toHaveTextContent('命中')
+    expect(topHead).toHaveTextContent('证据')
     expect(top).toHaveTextContent('雨夜')
     expect(top).toHaveTextContent('0.92')
     expect(top).toHaveTextContent('1') // gt_score 1.0 命中
-    expect(rowByKey(top, 't1')).toHaveTextContent('●')
-    // 占坑不命中：gt 分 null → 暂无、命中 —、tag_name 缺省回退 tag_id
+    const rank1 = rowByKey(top, 't1')
+    expect(rank1).toHaveTextContent('●')
+    // 证据列（spec §6.5）：scene_id 与时间区间（mm:ss）逐条上屏
+    expect(rank1).toHaveTextContent('scene_001')
+    expect(rank1).toHaveTextContent('01:00 - 02:00')
+    // 占坑不命中：gt 分 null → 暂无、命中 —、tag_name 缺省回退 tag_id；
+    // 证据空数组 → 暂无（None≠0：没证据不伪造空引用，GT 分 + 证据两处）
     const rank2 = rowByKey(top, 't9')
     expect(rank2).toHaveTextContent('t9')
     expect(rank2).toHaveTextContent('0.81')
-    expect(within(rank2).getAllByText('暂无')).toHaveLength(1)
+    expect(within(rank2).getAllByText('暂无')).toHaveLength(2)
     expect(rank2).toHaveTextContent('—')
 
     // 漏检表：丢失环节列 + 中文映射（未召回 / 排序 K 外）
