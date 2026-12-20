@@ -1,7 +1,12 @@
-// 闭环评测报告视图（四标签页工作区）：
-// - 顶部口径选择器条（K / θ 对 / N）+ 4 栏核心指标 KPI 卡片；
-// - 四标签页分治：总览与漏斗 | 指标网格（θ×K / N×K / nDCG）| 单片诊断 | 异常与产物，
-//   彻底告别 8 节长表纵向无限堆叠。
+// 闭环评测报告视图（分发壳 + 四标签页工作区）：
+// - 分发壳（scene-closed-eval Phase 4c，spec §6.3）：schema 3 报告
+//   （evaluation_scope==='scene'）→ ClosedEvalSceneReport；内容级/老 run
+//   （无键）→ 内容级视图。壳零 hooks——分发在内容级组件挂载前完成，同实例
+//   切换 run 粒度不炸 hooks 序；scene 分支整体按 SceneReport 消费（schema 3
+//   与内容级形状异形，边界处一次转型）。
+// - 内容级（schema v2）：顶部口径选择器条（K / θ 对 / N）+ 4 栏核心指标
+//   KPI 卡片；四标签页分治：总览与漏斗 | 指标网格（θ×K / N×K / nDCG）|
+//   单片诊断 | 异常与产物，彻底告别 8 节长表纵向无限堆叠。
 import { Alert, Collapse, Empty, Select, Spin, Table, Tabs, Typography } from 'antd'
 import type { TableProps } from 'antd'
 import { useEffect, useState } from 'react'
@@ -16,10 +21,12 @@ import {
   type MovieSummaryRow,
   type NGridRow,
   type NdcgRow,
+  type SceneReport,
 } from '../api/eval'
 import BarChart from './BarChart'
 import type { BarItem } from './BarChart'
 import ClosedEvalMovieTable, { RunFunnelSummary } from './ClosedEvalMovieTable'
+import ClosedEvalSceneReport from './ClosedEvalSceneReport'
 import { DownloadIcon } from './ui/Icons'
 
 const NA = '暂无'
@@ -200,7 +207,24 @@ interface BaselineRow {
   ndcg: number | null
 }
 
+/** 分发壳（spec §6.3）：场景级 run 的 schema 3 报告 → ClosedEvalSceneReport；
+ * 内容级/老 run（报告无 evaluation_scope 键）→ 内容级视图原样。 */
 export default function ClosedEvalReport({
+  report,
+  runId,
+}: {
+  report: ClosedEvalReportData
+  runId: string
+}): JSX.Element {
+  if (report.evaluation_scope === 'scene') {
+    return <ClosedEvalSceneReport report={report as unknown as SceneReport} runId={runId} />
+  }
+  return <ClosedEvalContentReport report={report} runId={runId} />
+}
+
+/** 内容级报告视图（schema v2 八节四标签页）——scene 分发后仅内容级分支
+ * 挂载，hooks 不跨分支漂移。 */
+function ClosedEvalContentReport({
   report,
   runId,
 }: {

@@ -237,9 +237,15 @@ export interface NdcgSection {
  * → null）；baselines.prior 与系统同机制三节（格值可比）；note 为银标准
  * 警示，展示恒不可省。**旧 schema 容错**：n_grid/ndcg 键可选缺失
  * （旧报告 → 前端各节「暂无」）；baselines.prior 旧形态为裸数组——运行
- * 时以「非 dict → 先验行暂无」容错。 */
+ * 时以「非 dict → 先验行暂无」容错。**粒度自描述**（scene-closed-eval
+ * Phase 4c）：场景级 run 的报告是 schema 3 异形（SceneReport）——本类型
+ * 只在 evaluation_scope !== 'scene' 时消费，scene 分支由 ClosedEvalReport
+ * 组件按 SceneReport 整体消费（边界一次转型）；内容级/老 run 报告无此键
+ * （缺省=content 口径）。 */
 export interface ClosedEvalReport {
   schema: number
+  /** 评测粒度（schema 3 才有）：'scene' → 整体按 SceneReport 分发渲染。 */
+  evaluation_scope?: 'content' | 'scene' | null
   banner: string | null
   sample_accounting: {
     total: number
@@ -824,4 +830,77 @@ export function getRunSceneDetail(
 ): Promise<SceneDetailPayload> {
   return apiFetch<SceneDetailPayload>(
     `/api/v1/eval/closed/runs/${runId}/movies/${tt}/scenes/${sceneId}`)
+}
+
+// ---------------------------------------------------------------- 场景级报告（schema 3，scene-closed-eval Phase 4c）
+
+/** 场景 θ×K 网格单格（report.json grid 行，schema 3，与内容级 GridRow
+ * 异形——四指标齐发、无 N×K 名次窗）：指标 null = 该 θ 下无有效场景
+ * （None≠0，不进平均不占位）；CI 为逐场景值的自举百分位区间；*_random
+ * 为逐场景解析随机基线（random_precision_recall）的宏平均。 */
+export interface SceneGridRow {
+  theta: number
+  k: number
+  n_valid: number
+  precision: number | null
+  recall: number | null
+  ndcg: number | null
+  hit_rate: number | null
+  precision_ci: [number, number] | null
+  recall_ci: [number, number] | null
+  ndcg_ci: [number, number] | null
+  hit_rate_ci: [number, number] | null
+  precision_random: number | null
+  recall_random: number | null
+}
+
+/** 场景四指标组（macro_movie 辅助口径用；全 null = 主格算不出，宁缺勿假）。 */
+export interface SceneMetricQuartet {
+  precision: number | null
+  recall: number | null
+  ndcg: number | null
+  hit_rate: number | null
+}
+
+/** 场景样本核算（schema 3）：影片三键 + 场景五键——恒等式
+ * valid + invalid + failed_scenes = total；no_output（GT 非空、产出空）
+ * 是测出的 0 分，进 valid 不进 invalid；失败片场景不进 valid/invalid。 */
+export interface SceneSampleAccounting {
+  movies: { total: number; ok: number; failed: number }
+  scenes: {
+    total: number
+    valid: number
+    invalid: number
+    no_output: number
+    failed_scenes: number
+  }
+}
+
+/** 场景级闭环评测报告（report.json schema 3 形态，与后端
+ * assemble_scene_report 结构一致）：与内容级 ClosedEvalReport 同端点异形
+ * ——按 evaluation_scope==='scene' 分发后整体按本类型消费。banner/warning
+ * 为部分口径提示（全量 → null）；baselines.random 行与 grid 同形
+ * （P/R=解析随机值、nDCG/HitRate 与全部 CI 无解析式恒 null →「暂无」）；
+ * macro_movie 只在主格（θ0.8/K2）有值；note 为银标准警示恒显；None 一律
+ * 「暂无」（None≠0 纪律的报表侧）。 */
+export interface SceneReport {
+  schema: number
+  evaluation_scope: 'scene'
+  banner: string | null
+  warning: string | null
+  sample_accounting: SceneSampleAccounting
+  grid: SceneGridRow[]
+  macro_movie: SceneMetricQuartet
+  baselines: { random: SceneGridRow[]; prior: SceneGridRow[] }
+  failed_movies: { tt: string; error: string }[]
+  calibre: {
+    llm_model: string
+    embedding_model: string
+    prompt_version: string | null
+    input_modality: string | null
+    library_version: string | null
+    dataset_id: string | null
+    gt_sha8: string | null
+  }
+  note: string
 }
