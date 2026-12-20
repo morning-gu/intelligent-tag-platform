@@ -203,7 +203,7 @@ def config_for_spec(spec) -> ClosedRunConfig:
 
 
 def resolve_eval_config(settings, partial: dict | None) -> ClosedRunConfig:
-    """评测起跑解析：partial（19 键请求字段名，契约见模块 docstring）
+    """评测起跑解析：partial（18 键请求字段名，契约见模块 docstring）
     覆盖 ?? settings 回落，一次定格成 resolved 快照。
 
     partial 取 None 视作未覆盖（0/false 是合法显式值）；partial 为
