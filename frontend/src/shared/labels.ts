@@ -1,5 +1,6 @@
 // 跨页面共享展示常量（Task 14 单一来源）：来源（origin=mode）词表、
-// 挂载粒度词表、审核状态三态词表与闭环评测输入档位词表。此前 ReviewCenter /
+// 挂载粒度词表、审核状态三态词表、闭环评测输入档位词表与打标策略词表。
+// 此前 ReviewCenter /
 // AssetDetail /
 // GenerationTasks 各持本地副本（其中 GenerationTasks 的 MODE_* 与
 // ORIGIN_* 是同值双份），现统一收口于此——权威取值以 ReviewCenter
@@ -64,6 +65,24 @@ export const INPUT_MODALITY_LABELS: Record<string, string> = {
 export function inputModalityText(v: string | null | undefined): string {
   return v == null || !(v in INPUT_MODALITY_LABELS) ? '暂无' : INPUT_MODALITY_LABELS[v]
 }
+
+/** 闭环评测打标策略中文展示（整库直选对照臂 2026-12-20）：起跑表单的策略
+ * 单选、历史列表的直选标签与起跑配置摘要行同源复用；留痕缺键的旧 run 由
+ * 读侧回退 pipeline 后再查（兼容红线：缺键 = 多腿打分）。 */
+export const STRATEGY_LABELS: Record<string, string> = {
+  pipeline: '多腿打分',
+  direct: '整库直选',
+}
+
+/** 整库直选 run 的漏斗说明：直选没有召回、门控、挂载环节，漏斗计数不反映
+ * 其过程——整体漏斗区块与逐片漏斗条形图整块换成这一句，不展示自相矛盾
+ * 的数字。 */
+export const DIRECT_RUN_FUNNEL_NOTE = '整库直选 run：每片一次调用，没有召回、门控、挂载环节'
+
+/** 整库直选 run 的报告说明：产出分数均为 1 且按标签 ID 顺序落盘，排序类
+ * 指标（nDCG、Spearman）不反映模型给出的排序，报告页顶部展示。 */
+export const DIRECT_RUN_REPORT_NOTE =
+  '产出标签分数相同，落盘顺序为标签 ID 顺序；nDCG 与 Spearman 两栏不反映模型给出的排序，P、R 各表不受影响'
 
 /** 来源下拉兜底（origins 为契约固定枚举，filters 失败时仍可筛）。 */
 export const ORIGIN_FALLBACK = ['closed', 'open', 'websearch']

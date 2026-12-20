@@ -32,6 +32,12 @@
 // → 多卡渲染（run-a/run-b 各自成卡，进度/按钮/配置摘要按 run 喂数，每卡
 // 独立取消）；单定时器多 run 轮询；D7=A 共享面板：终态自动开报告仅对当前
 // live 视图的 run 生效（非 live 的 run 终态不开报告——报告不被覆盖）。
+// 打标策略（closed-direct-select 2026-12 Task 6）：表单单选「多腿打分」（默认）
+// /「整库直选」，载荷顶层 strategy 恒发（既有严格载荷用例的期望对象补
+// strategy: 'pipeline'）；选直选时用不到的配置置灰不可编辑（打标粒度、召回
+// 面板整组、评分与排序面板的相关性批大小/帧预算/评分臂证据权重/筛选阈值/
+// Sf 权重/门控阈值、置信度面板整组），输入档位与全局输出上限保持可编辑；
+// 置灰只锁编辑不清值，字段的值仍随请求发送；切回多腿打分恢复可编辑。
 // 注意：antd 对两个汉字的按钮自动插入空隙（"起跑"渲染为"起 跑"），按钮
 // 可访问名查询一律用宽容正则（与 ModelConfig 测试同理）。
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -337,6 +343,7 @@ const REPORT = {
  * 一致：enabled=false 是 D1 裁决、sf/gate/max_tags 取常量；三组权重为
  * 归一最短十进制逗号串）。 */
 const CONFIG_DEFAULTS: ClosedConfigDefaults = {
+  strategy: 'pipeline',
   recall_mode: 'per_dir',
   recall_multiplier: 5,
   recall_per_dir_cap: 50,
@@ -628,6 +635,7 @@ describe('ClosedEval 闭环评测页', () => {
       dataset_root: '/cache/MovieTags',
       input_modality: 'plot_dialogue',
       target_scopes: ['content'],
+      strategy: 'pipeline',
     })
   })
 
@@ -652,6 +660,7 @@ describe('ClosedEval 闭环评测页', () => {
       dataset_root: '/cache/MovieTags',
       input_modality: 'plot_dialogue',
       target_scopes: ['content'],
+      strategy: 'pipeline',
     })
   })
 
@@ -679,6 +688,7 @@ describe('ClosedEval 闭环评测页', () => {
       dataset_root: '/cache/MovieTags',
       input_modality: 'plot_dialogue',
       target_scopes: ['content'],
+      strategy: 'pipeline',
     })
   })
 
@@ -742,6 +752,7 @@ describe('ClosedEval 闭环评测页', () => {
       dataset_root: '/cache/MovieTags',
       input_modality: 'plot_dialogue',
       target_scopes: ['content'],
+      strategy: 'pipeline',
     })
   })
 
@@ -913,6 +924,7 @@ describe('ClosedEval 闭环评测页', () => {
       library_xlsx_path: '/cache/library.xlsx',
       input_modality: 'plot_dialogue',
       target_scopes: ['content'],
+      strategy: 'pipeline',
       dataset_root: '/cache/MovieTags',
       recall: { frame_budget: 0 },
     })
@@ -955,6 +967,7 @@ describe('ClosedEval 闭环评测页', () => {
       library_xlsx_path: '/cache/library.xlsx',
       input_modality: 'plot_dialogue',
       target_scopes: ['content'],
+      strategy: 'pipeline',
       dataset_root: '/cache/MovieTags',
       scorer: {
         relevance_batch: 10,
@@ -990,6 +1003,7 @@ describe('ClosedEval 闭环评测页', () => {
       library_xlsx_path: '/cache/library.xlsx',
       input_modality: 'plot_dialogue',
       target_scopes: ['content'],
+      strategy: 'pipeline',
       dataset_root: '/cache/MovieTags',
     })
   })
@@ -1015,6 +1029,7 @@ describe('ClosedEval 闭环评测页', () => {
       library_xlsx_path: '/cache/library.xlsx',
       input_modality: 'plot_dialogue',
       target_scopes: ['content'],
+      strategy: 'pipeline',
       dataset_root: '/cache/MovieTags',
       confidence: { enabled: true },
     })
@@ -1053,6 +1068,7 @@ describe('ClosedEval 闭环评测页', () => {
       library_xlsx_path: '/cache/library.xlsx',
       input_modality: 'plot_dialogue',
       target_scopes: ['content'],
+      strategy: 'pipeline',
       dataset_root: '/cache/MovieTags',
     })
   })
@@ -1088,6 +1104,7 @@ describe('ClosedEval 闭环评测页', () => {
       library_xlsx_path: '/cache/library.xlsx',
       input_modality: 'plot_dialogue',
       target_scopes: ['content'],
+      strategy: 'pipeline',
       dataset_root: '/cache/MovieTags',
       recall: { generate_recall: false },
     })
@@ -1122,6 +1139,7 @@ describe('ClosedEval 闭环评测页', () => {
       library_xlsx_path: '/cache/library.xlsx',
       input_modality: 'plot_dialogue',
       target_scopes: ['content'],
+      strategy: 'pipeline',
       dataset_root: '/cache/MovieTags',
       ranking: { sf_weights: '0.1,0.6,0.3' },
     })
@@ -1203,6 +1221,7 @@ describe('ClosedEval 闭环评测页', () => {
       dataset_root: '/cache/MovieTags',
       input_modality: 'plot_dialogue',
       target_scopes: ['content'],
+      strategy: 'pipeline',
     })
 
     // 第二跑：勾选「场景」→ 多选值随载荷（防顶层键被硬编码；Modal 不销毁
@@ -1214,6 +1233,137 @@ describe('ClosedEval 闭环评测页', () => {
     await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(2))
     expect(mockedStartRun.mock.calls[1]![0].target_scopes).toEqual(['content', 'scene'])
   })
+
+  // ---------- 打标策略（closed-direct-select 2026-12 Task 6） ----------
+
+  // 页面级用例渲染整页，本机基线即 3–4 秒、共享机器负载高时实测超过 5 秒
+  // 默认超时——交互步骤多的两条策略用例放宽超时，避免负载抖动误报
+  const STRATEGY_TEST_TIMEOUT_MS = 10_000
+
+  it('起跑：载荷恒带 strategy，默认多腿打分', async () => {
+    mockIdleApis()
+    mockedStartRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
+    mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+    await selectDataset('genome-scores')
+    await fillStartPaths()
+    // 表单默认选中「多腿打分」；「整库直选」的提示文案随表单可见
+    expect(screen.getByRole('radio', { name: '多腿打分' })).toBeChecked()
+    expect(screen.getByRole('radio', { name: '整库直选' })).not.toBeChecked()
+    expect(
+      screen.getByText(
+        '每部片一次调用，输入内容文本和全部可选标签，直接选出 Top-N；不做召回与打分，产出分数均为 1；只使用文本，不使用关键帧',
+      ),
+    ).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+    await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
+    expect(mockedStartRun.mock.calls.at(-1)![0].strategy).toBe('pipeline')
+  })
+
+  it('选整库直选：用不到的配置全部置灰（打标粒度、召回面板整组、评分与排序面板六项、置信度面板整组），输入档位与全局输出上限保持可编辑', async () => {
+    mockIdleApis()
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+    openNewEvalDrawer()
+    // 三面板全部展开：召回/置信度面板内容懒渲染（未展开即未挂载），置灰
+    // 断言须在字段挂载后做
+    expandConfigPanel('评分与排序配置')
+    expandConfigPanel('召回配置')
+    expandConfigPanel('置信度计算配置')
+    const confidenceSwitch = await screen.findByRole('switch', { name: '启用置信度计算' })
+    // 新建评测是 Modal（portal 渲染在 document.body，不在 render 容器内）——
+    // 从已取到的控件节点向上找到起跑表单
+    const form = confidenceSwitch.closest('form')!
+
+    // 表单内的单选/复选/数值输入/开关一次取齐，名称取控件自带的 aria-label
+    // 或外层 label 文本——按可访问名逐个查询在整页 DOM 上每次耗时数百毫秒。
+    // 置灰断言比较「仍可编辑」的名单：漏置灰任何一项都会让名单多出一项
+    const controls = () =>
+      Array.from(
+        form.querySelectorAll<HTMLElement>(
+          'input[type="radio"], input[type="checkbox"], ' +
+            'input[role="spinbutton"], button[role="switch"]',
+        ),
+      )
+    const nameOf = (el: HTMLElement) =>
+      el.getAttribute('aria-label') ?? el.closest('label')?.textContent ?? ''
+    const enabledNames = () =>
+      controls().filter((el) => !el.hasAttribute('disabled')).map(nameOf)
+
+    // 默认「多腿打分」：没有置灰控件
+    expect(controls().filter((el) => el.hasAttribute('disabled'))).toEqual([])
+
+    fireEvent.click(screen.getByRole('radio', { name: '整库直选' }))
+    // 表单 useWatch 的订阅通知在宏任务里送达（表单库对 watcher 批处理），
+    // 置灰在点击后的下一拍生效——先等名单落定。直选下仍可编辑的只有影片集、
+    // 并发度、打标策略自身、输入档位与全局输出上限；召回倍率、单目录召回上限、
+    // 批次大小、相关性批大小、帧预算、评分臂证据权重三项、筛选阈值、Sf 权重
+    // 三项、门控阈值、置信度权重三项、方差容忍度、融合系数等全部置灰
+    await waitFor(() =>
+      expect(enabledNames()).toEqual([
+        '试点 30',
+        '全部',
+        '自定义',
+        '并发度',
+        '多腿打分',
+        '整库直选',
+        '剧情',
+        '剧情+台词',
+        '剧情+台词+关键帧',
+        '全局输出上限',
+      ]),
+    )
+  }, STRATEGY_TEST_TIMEOUT_MS)
+
+  it('起跑：选整库直选后载荷 strategy 为 direct，用不到的配置置灰，输入档位与全局输出上限仍可编辑；切回多腿打分后恢复', async () => {
+    mockIdleApis()
+    mockedStartRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
+    mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+    await selectDataset('genome-scores')
+    await fillStartPaths()
+    // 切直选前先填值：将置灰的帧预算填 0、打标粒度勾上场景，保持可编辑的
+    // 全局输出上限填 12——置灰只锁编辑不清值，值仍随请求发送
+    expandConfigPanel('评分与排序配置')
+    const frameBudget = await screen.findByRole('spinbutton', { name: '帧预算' })
+    fireEvent.change(frameBudget, { target: { value: '0' } })
+    fireEvent.click(await screen.findByRole('checkbox', { name: '场景' }))
+    fireEvent.change(await screen.findByRole('spinbutton', { name: '全局输出上限' }), {
+      target: { value: '12' },
+    })
+
+    const directRadio = screen.getByRole('radio', { name: '整库直选' })
+    fireEvent.click(directRadio)
+    // 置灰在点击后的下一拍生效（useWatch 的订阅通知在宏任务里送达）——先等首项
+    await waitFor(() => expect(screen.getByLabelText('相关性批大小')).toBeDisabled())
+    expect(screen.getByLabelText('帧预算')).toBeDisabled()
+    expect(screen.getByLabelText('全局输出上限')).not.toBeDisabled()
+    expect(screen.getByRole('radio', { name: '剧情+台词' })).not.toBeDisabled()
+    expect(screen.getByRole('checkbox', { name: '全片' })).toBeDisabled()
+    // 置灰只锁编辑不清值
+    expect(frameBudget).toHaveValue('0')
+
+    // 切回「多腿打分」：置灰字段恢复可编辑（同样等通知送达后的下一拍）
+    fireEvent.click(screen.getByRole('radio', { name: '多腿打分' }))
+    await waitFor(() => expect(screen.getByLabelText('相关性批大小')).not.toBeDisabled())
+    expect(screen.getByRole('checkbox', { name: '全片' })).not.toBeDisabled()
+
+    // 起跑对话框在 run 受理后即关闭，无法起跑后再切换单选——直选下起跑须在
+    // 提交前选定：再选「整库直选」后起跑（表单值在点击当拍即写入，置灰只是
+    // 晚一拍的展示，提交读的是表单值）
+    fireEvent.click(directRadio)
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+    await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
+    expect(mockedStartRun.mock.calls.at(-1)![0].strategy).toBe('direct')
+    // 置灰字段的值仍随请求发送（帧预算 → recall.frame_budget、打标粒度 →
+    // target_scopes）；保持可编辑的全局输出上限照常进 ranking.max_tags
+    const payload = mockedStartRun.mock.calls.at(-1)![0]
+    expect(payload.recall).toEqual({ frame_budget: 0 })
+    expect(payload.ranking).toEqual({ max_tags: 12 })
+    expect(payload.target_scopes).toEqual(['content', 'scene'])
+  }, STRATEGY_TEST_TIMEOUT_MS)
 
   it('running 行存在时起跑不再禁用（并发多 run 由后端 cap 把关）：409 detail 经既有错误提示透出', async () => {
     mockActiveRunApis()
