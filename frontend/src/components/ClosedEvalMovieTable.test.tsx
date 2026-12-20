@@ -427,7 +427,7 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     expect(bar).toHaveTextContent('上限截断 1')
     expect(bar).toHaveTextContent('编造 1')
     expect(bar).toHaveTextContent('批次 2（解析重试 1）')
-    expect(bar).toHaveTextContent('输出上限 6')
+    expect(bar).toHaveTextContent('内容级输出上限 6')
   })
 
   it('召回 0 的单片明细：五行 bar-row 渲染无 NaN（BarChart 全 0 兜底为 1）', async () => {

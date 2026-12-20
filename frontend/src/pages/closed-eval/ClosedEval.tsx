@@ -1272,7 +1272,7 @@ export default function ClosedEval() {
                       <Form.Item
                         name="maxTags"
                         label="全局输出上限"
-                        extra={defaultBadge(configDefaults, 'max_tags')}
+                        extra={`${defaultBadge(configDefaults, 'max_tags')}（只控内容级；场景/角色每挂载点最多 2）`}
                       >
                         <InputNumber
                           aria-label="全局输出上限"

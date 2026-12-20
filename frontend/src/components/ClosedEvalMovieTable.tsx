@@ -268,7 +268,7 @@ function FunnelBar({
         {`门控丢弃 ${counts.n_gate} · 挂载失败 ${counts.n_unmountable} · ` +
           `上限截断 ${counts.n_m_cap} · 编造 ${counts.n_fabricated} · ` +
           `批次 ${counts.n_batches}（解析重试 ${counts.parse_retries}） · ` +
-          `输出上限 ${counts.max_tags}`}
+          `内容级输出上限 ${counts.max_tags}`}
       </Typography.Text>
     </div>
   )
