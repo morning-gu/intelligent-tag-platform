@@ -73,9 +73,11 @@ const SCORER_LABELS: Record<string, string> = {
   evi_weights: '评分臂证据权重',
 }
 
-/** 三分组装配：组键（RunConfigGroups 字段）+ 小标题 + 组内键 label 映射。 */
+/** 三分组装配：组键（RunConfigGroups 的分组字段——顶层 target_scopes
+ * 粒度键不属分组，Exclude 排除，避免其 string[] 混入组键索引联合）+
+ * 小标题 + 组内键 label 映射。 */
 const GROUPS: ReadonlyArray<{
-  key: keyof RunConfigGroups
+  key: Exclude<keyof RunConfigGroups, 'target_scopes'>
   title: string
   labels: Record<string, string>
 }> = [
