@@ -2240,9 +2240,13 @@ def test_start_run_with_config_groups(client):
     _await_file(client, run_id, "meta.json")
     config = client.get(f"{_BASE}/runs/{run_id}/config").json()["config"]
     assert set(config) == {
-        "recall", "ranking", "confidence", "scorer", "target_scopes"}
+        "recall", "ranking", "confidence", "scorer", "target_scopes",
+        "strategy"}
     # 请求未带 target_scopes → None 留痕（全三级口径，兼容红线）
     assert config["target_scopes"] is None
+    # 请求未带 strategy → pipeline 留痕（多腿打分，兼容红线；键由
+    # run_config.meta_config 顶层写出）
+    assert config["strategy"] == "pipeline"
     assert config["recall"]["frame_budget"] == 0
     assert config["ranking"]["sf_weights"] == "0.1,0.6,0.3"
     assert config["confidence"]["enabled"] is True

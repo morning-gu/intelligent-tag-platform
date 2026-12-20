@@ -2130,3 +2130,115 @@ def test_retry_guard_gt_file_mismatch(eval_setup, tmp_path):
                        + "tt9999,t1,0.5\n", encoding="utf-8")
     with pytest.raises(EvalValidationError, match="gt 文件已变更或缺失"):
         service.retry(run_id)
+
+
+# ---------------------------------------------------------------- 整库直选对照臂（2026-12-20）：打标策略
+# 设计稿 docs/superpowers/specs/2026-12-20-closed-direct-select-design.md。
+# 本节钉服务层：直选的起跑校验（三条，注册之前）、meta 留痕（strategy 与
+# prompt 版本）、每片产出。history() 行的 strategy 键随接口贯通一并补，
+# 届时由接口用例覆盖。
+
+
+def _direct_config(svc, **extra):
+    return resolve_eval_config(svc.settings, {"strategy": "direct", **extra})
+
+
+def test_start_direct_strategy_run(svc):
+    """直选 run：meta 留痕 strategy 与 prompt 版本、每片产出 K 条且分数
+    为 1。"""
+    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                       config=_direct_config(svc, max_tags=2), wait=True)
+    assert svc.get(run_id).status == "succeeded"
+    meta = _read_meta(svc, run_id)
+    assert meta["config"]["strategy"] == "direct"
+    assert meta["prompt"] == {"mode": "closed", "version": "direct-1"}
+    rows = _raw_rows(svc, run_id)
+    assert rows and all(len(r["produced"]) == 2 for r in rows)
+    assert all(p["sf"] == 1.0 for r in rows for p in r["produced"])
+
+
+def test_start_direct_rejects_confidence(svc):
+    with pytest.raises(EvalValidationError, match="整库直选不支持置信度计算"):
+        svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                  config=_direct_config(svc, enabled=True, max_tags=2))
+
+
+def test_start_direct_rejects_k_over_eligible(svc):  # Review Focus 4
+    with pytest.raises(EvalValidationError, match="超过可选标签数"):
+        svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                  config=_direct_config(svc))
+
+
+def test_start_direct_rejects_library_without_scoring_dirs(svc):  # Review Focus 4
+    dirs = [dict(_EVAL_DIRS[0], dir_type="dir_asset")]
+    with pytest.raises(EvalValidationError, match="整库直选没有可选标签"):
+        svc.start("emotion", {"mode": "all"},
+                  library=_eval_library(dirs=dirs),
+                  config=_direct_config(svc, max_tags=2))
+
+
+# ---- 以下为简报用例之外的补充（简报步骤里点到、上面用例未覆盖的行为） ----
+
+@pytest.mark.parametrize("asset_only,extra,message", [
+    # 校验顺序：可选标签检查先于 K 检查——没有可选标签时即便 K 也越界，
+    # 报的仍是「没有可选标签」
+    (True, {}, "整库直选没有可选标签"),
+    # K 检查先于置信度检查——K 越界且开了置信度计算，报的仍是 K 越界
+    (False, {"enabled": True}, "超过可选标签数"),
+])
+def test_start_direct_checks_in_order_and_leave_no_run(
+        svc, asset_only, extra, message):
+    """三条校验按固定顺序报第一个失败项（用户一次只看到最靠前的那个
+    原因）；校验发生在注册之前——被拒的直选起跑不占活跃集合、不建 run
+    目录、「当前标签库」不被覆盖。"""
+    before = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                       wait=True)
+    current = svc.current_library
+    dirs = [dict(_EVAL_DIRS[0], dir_type="dir_asset")] if asset_only else None
+    with pytest.raises(EvalValidationError, match=message):
+        svc.start("emotion", {"mode": "all"},
+                  library=_eval_library(dirs=dirs),
+                  config=_direct_config(svc, **extra))
+    assert svc.active_run_ids() == ()
+    out = Path(svc.settings.eval_output_root)
+    assert [p.name for p in out.iterdir()] == [before]
+    assert svc.current_library is current
+
+
+def test_start_pipeline_strategy_is_the_default(svc):
+    """兼容红线（服务层）：请求不带 strategy 与显式带 pipeline 的起跑
+    行为相同——都走多腿打分（prompt 版本是整数 7）、留痕 strategy 为
+    pipeline；直选的三条校验对多腿打分不起作用（默认 K=10 大于迷你库的
+    可选标签数，照常起跑）。"""
+    plain = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                      wait=True)
+    explicit = svc.start(
+        "emotion", {"mode": "all"}, library=_eval_library(),
+        config=resolve_eval_config(svc.settings, {"strategy": "pipeline"}),
+        wait=True)
+    for run_id in (plain, explicit):
+        assert svc.get(run_id).status == "succeeded"
+        meta = _read_meta(svc, run_id)
+        assert meta["config"]["strategy"] == "pipeline"
+        assert meta["prompt"] == {"mode": "closed", "version": 7}
+
+
+def test_retry_direct_run_keeps_strategy(eval_setup, tmp_path):
+    """直选 run 原地重试：配置从 meta 留痕重建（config_from_meta 读回
+    strategy），救回片仍走直选——产出 K 条、分数为 1；prompt 版本留痕
+    不变。"""
+    llm = _RecoverableLLM(fail_tts=["tt0000002"])
+    service = eval_setup(llm)
+    run_id = _retry_start(
+        service, tmp_path, wait=True,
+        config=_direct_config(service, max_tags=2))
+    assert service.get(run_id).failed == 1
+    llm.recovered = True
+    state = service.retry(run_id, wait=True)
+    assert state.status == "succeeded" and state.failed == 0
+    rows = _raw_rows(service, run_id)
+    recovered = next(r for r in rows if r["tt"] == "tt0000002")
+    assert len(recovered["produced"]) == 2
+    assert all(p["sf"] == 1.0 for r in rows for p in r["produced"])
+    assert _read_meta(service, run_id)["prompt"] == {
+        "mode": "closed", "version": "direct-1"}

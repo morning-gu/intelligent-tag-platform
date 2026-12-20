@@ -18,6 +18,14 @@ Task 2 追加（直选模块 direct_select）：
 - direct_select：提示词五节布局、标签块按目录分组、产出映射（分数恒 1.0、
   按模型输出顺序、挂内容级）、解析重试提示带违规点、3 次失败与传输失败
   响亮抛错、K=0 不调用、trace 登记（recall 为空、未选中归 unmentioned）。
+
+策略分派追加（producer.ClosedTagProducer.produce 按 ClosedRunConfig.strategy
+分派，设计稿同上）：
+- 直选策略经生产器入口分派到 direct_select：不召回、不打分，全程不调用
+  嵌入模型；
+- 类属性 ClosedTagProducer.direct_prompt_version 与 DIRECT_PROMPT_VERSION
+  同值（eval service 起跑时按策略选用，直选 run 的 meta.prompt.version
+  记它）。
 """
 
 import json
@@ -274,7 +282,9 @@ def _spec(library, input_modalities=None, dir_ids=None):
         run_id="r", library=library, input_modalities=input_modalities)
 
 
-_CFG = ClosedRunConfig(max_tags=2)
+# 直选的 run 级配置：K=2；strategy="direct" 是生产器入口分派到直选的
+# 开关（direct_select 本身只读 max_tags，不看 strategy）
+_CFG = ClosedRunConfig(strategy="direct", max_tags=2)
 
 
 def test_eligible_tags_excludes_asset_and_online_dirs():
@@ -531,3 +541,49 @@ def test_direct_select_produced_tag_fields_without_scene_reference():
     assert produced[0].evidence_scores is None
     assert (produced[0].candidate_type is None
             and produced[0].candidate_description is None)
+
+
+# ---- 策略分派（ClosedTagProducer.produce 入口按 ClosedRunConfig.strategy 分派） ----
+
+class _NoCallEmbedder:
+    def embed(self, *args, **kwargs):
+        raise AssertionError("整库直选不应调用嵌入模型")
+
+
+def test_producer_dispatches_direct_without_embedder():
+    from tagplatform.services.generation.closed.producer import ClosedTagProducer
+    spec = _spec(_library())
+    spec.closed_config = _CFG
+    produced = ClosedTagProducer().produce(
+        spec, MockLLMClient(), _NoCallEmbedder(), trace=None)
+    assert len(produced) == 2
+
+
+def test_producer_direct_prompt_version():
+    from tagplatform.services.generation.closed.producer import ClosedTagProducer
+    assert ClosedTagProducer().direct_prompt_version == DIRECT_PROMPT_VERSION
+
+
+# ---- 以下为简报用例之外的补充（简报步骤里点到、上面用例未覆盖的行为） ----
+
+def test_producer_direct_dispatch_maps_produced_like_direct_select():
+    """经生产器入口分派的产出与 direct_select 同形：分数恒 1.0、挂内容级、
+    K 取 cfg.max_tags、只含可选标签（资产类/联网类目录的标签不在其中）；
+    trace 由入口原样透传——可选标签全部入册，选中的记 kept、其余保持
+    unmentioned。"""
+    from tagplatform.services.generation.closed.producer import ClosedTagProducer
+    spec = _spec(_library())
+    spec.closed_config = ClosedRunConfig(strategy="direct", max_tags=1)
+    trace = ProduceTrace()
+    produced = ClosedTagProducer().produce(
+        spec, MockLLMClient(), _NoCallEmbedder(), trace=trace)
+    assert len(produced) == 1
+    assert produced[0].tag_id in {"t1", "t2"}
+    assert (produced[0].relevance_score == 1.0
+            and produced[0].confidence is None
+            and produced[0].target_type == "content"
+            and produced[0].target_id == "a1")
+    snapshot = trace.snapshot()
+    assert [c["tag_id"] for c in snapshot["candidates"]] == ["t1", "t2"]
+    assert {c["outcome"] for c in snapshot["candidates"]} == {
+        "kept", "unmentioned"}
