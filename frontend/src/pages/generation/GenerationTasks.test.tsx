@@ -903,7 +903,7 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
     expect(names).toEqual(expected)
   })
 
-  it('闭环任务详情只展示相关度数值无档位标签，抽屉中场景只保留理由不展示场景原文', async () => {
+  it('闭环任务详情只展示相关度数值无档位标签，抽屉证据正文换场景描述保留生成原因', async () => {
     mockApis({ runs: STABLE_RUNS })
     renderGenerationTasks()
 
@@ -932,12 +932,14 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
     fireEvent.click(within(tagRow).getByText('主角争执'))
     expect(screen.queryByText('资产详情占位')).not.toBeInTheDocument()
 
-    // 点击场景证据打开右侧抽屉：闭环只保留理由，不展示 scene_text 场景内容
+    // 点击场景证据打开右侧抽屉：闭环证据正文换场景描述（sceneText 命中），
+    // 落盘的判定理由只留在生成原因栏（tag 行与抽屉「生成原因」行）
     fireEvent.click(within(tagRow).getByRole('button', { name: '查看主角争执的 1 段场景证据' }))
     const drawer = await screen.findByRole('dialog')
-    expect(within(drawer).getByText('主角争执推搡')).toBeInTheDocument()
+    expect(within(drawer).getByText('主角推门走进房间，两人因家族事务发生争执。')).toBeInTheDocument()
     expect(within(drawer).getByText('01:05 - 01:11')).toBeInTheDocument()
-    expect(within(drawer).queryByText('主角推门走进房间，两人因家族事务发生争执。')).not.toBeInTheDocument()
+    expect(within(drawer).queryByText('主角争执推搡')).not.toBeInTheDocument()
+    expect(within(drawer).getByText('贯穿全片的对抗主线')).toBeInTheDocument()
     const mask = document.querySelector('.ant-drawer-mask')
     expect(mask).not.toBeNull()
     fireEvent.click(mask!)

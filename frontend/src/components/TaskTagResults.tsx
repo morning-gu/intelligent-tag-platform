@@ -5,7 +5,7 @@ import { type CandidateSource } from '../api/candidateProvenance'
 import type { OpenMovieAudit } from '../api/evalOpen'
 import type { GenerationRunResult } from '../api/generationRuns'
 import { formatTimestamp } from '../api/review'
-import { TARGET_TYPE_LABELS } from '../shared/labels'
+import { SCOPE_LABELS, TARGET_TYPE_LABELS } from '../shared/labels'
 import { computeOpenNovelty } from '../shared/novelty'
 import CandidateSourceTags from './CandidateSourceTags'
 import './TaskTagResults.css'
@@ -14,13 +14,8 @@ const { Text, Paragraph } = Typography
 
 const SCENE_METADATA_PREFIX = /^(?:台词|氛围|人物情绪|地点|音乐)\s*[:：]/
 
-const MOUNT_LEVEL_LABELS: Record<string, string> = {
-  content: '全片级',
-  scene: '场景级',
-  character: '角色级',
-}
-
-const MOUNT_LEVEL_ORDER = ['content', 'scene', 'character']
+/** 层级选项与默认回退的固定顺序：内容级是主工作面（GT 与审核主战场）故居首。 */
+const SCOPE_ORDER = ['content', 'scene', 'character']
 
 /**
  * 开放任务场景剧情概括提取：
@@ -104,7 +99,9 @@ export default function TaskTagResults({
   sceneText?: Record<string, Record<string, string>>
 }) {
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
-  const [targetFilter, setTargetFilter] = useState<string>('all')
+  // null = 用户未手动选择过层级：默认回退只在初次渲染判定（结果行异步到位时跟随推导），
+  // 手动选择后锁定，不随行集变化（运行中任务轮询刷新）反复跳变。
+  const [targetFilter, setTargetFilter] = useState<string | null>(null)
   const isOpen = mode === 'open'
   const isWebsearch = mode === 'websearch'
 
@@ -130,20 +127,17 @@ export default function TaskTagResults({
     }
   }).sort((a, b) => (b.score ?? -Infinity) - (a.score ?? -Infinity))
 
-  const availableTargetTypes = Array.from(
-    new Set(rows.map((row) => row.result.target_type).filter((t): t is string => !!t)),
-  ).sort((a, b) => {
-    const ai = MOUNT_LEVEL_ORDER.indexOf(a)
-    const bi = MOUNT_LEVEL_ORDER.indexOf(b)
-    if (ai === -1 && bi === -1) return a.localeCompare(b)
-    if (ai === -1) return 1
-    if (bi === -1) return -1
-    return ai - bi
-  })
-  const effectiveTargetFilter =
-    isOpen && (targetFilter === 'all' || availableTargetTypes.includes(targetFilter))
-      ? targetFilter
-      : 'all'
+  // 拍板 5：闭环/开放任务详情恒显示挂载层级选择框（websearch 维持不显示）；
+  // 老 run 行无 target_type 时隐藏（Review Focus 4 兼容红线）。
+  const showTargetFilter =
+    (isOpen || mode === 'closed') && rows.some((row) => row.result.target_type)
+  // 默认内容级；内容级 0 条时回落首个非空层级（序 content→scene→character），
+  // 避免 scene-dir 任务详情默认空屏；三级全空（如老数据仅未知粒度）回落全部层级。
+  const defaultTargetFilter =
+    SCOPE_ORDER.find((type) => rows.some((row) => row.result.target_type === type)) ?? 'all'
+  const effectiveTargetFilter = showTargetFilter
+    ? (targetFilter ?? defaultTargetFilter)
+    : 'all'
   const visibleRows =
     effectiveTargetFilter === 'all'
       ? rows
@@ -288,7 +282,7 @@ export default function TaskTagResults({
 
   return (
     <div className="task-tag-results">
-      {isOpen && availableTargetTypes.length > 1 && (
+      {showTargetFilter && (
         <Space size={8} align="center" style={{ marginBottom: 12 }}>
           <Text type="secondary" style={{ fontSize: 12.5 }}>
             挂载层级
@@ -301,9 +295,10 @@ export default function TaskTagResults({
             onChange={setTargetFilter}
             options={[
               { value: 'all', label: `全部层级（${rows.length}）` },
-              ...availableTargetTypes.map((type) => ({
+              // 三级固定全列（含 0 计数）：让 0 产出的层级可见，而不是静默消失
+              ...SCOPE_ORDER.map((type) => ({
                 value: type,
-                label: MOUNT_LEVEL_LABELS[type] ?? TARGET_TYPE_LABELS[type] ?? type,
+                label: `${SCOPE_LABELS[type]}（${rows.filter((row) => row.result.target_type === type).length}）`,
               })),
             ]}
           />
@@ -380,7 +375,13 @@ export default function TaskTagResults({
                       ? ev.description
                       : isOpen
                         ? extractOpenSceneSummary(ev.description, selectedSceneMap?.[ev.scene_id])
-                        : ev.description
+                        : mode === 'closed' && selectedSceneMap?.[ev.scene_id]
+                          ? // 拍板 4：闭环证据正文换场景描述——闭环落盘口径 description=判定理由，
+                            // 展示层改取 sceneText 首行剧情概括（传 null 使场景文本优先，
+                            // 过滤台词/元数据行）；sceneText 缺失（老 run / 数据集根漂移）
+                            // 回落判定理由，不空白。open/websearch 分支不动。
+                            extractOpenSceneSummary(null, selectedSceneMap[ev.scene_id])
+                          : ev.description
                     return (
                       <article
                         key={`${ev.scene_id}-${ev.start_ms}-${index}`}
