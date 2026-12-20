@@ -1902,6 +1902,64 @@ def test_v5_non_content_scope_dropped(session, content_fixture):
     assert ("tag_301", "scene", "scene_001") in snap
 
 
+def test_mount_rows_per_mount_cap(session, content_fixture):
+    """拍板 2（B1b）：每挂载点最多 2——同场景第 3 条过门实例记 m_cap。
+
+    3 条 scene 目录标签（run_id="rg83" mock relevance 分恒 ≥4 → Srel
+    ≥0.75，默认门 0.75 全过）在两个挂载场景各产出 3 实例——cap=2 逐
+    挂载点 (target_type, target_id) 收窄（组内 sf 降序取前 2，第三条
+    记 m_cap），scene 行不进全局 K 竞争。trace 终局 scene 实例只有
+    kept/m_cap 两值（选择阶段回填）。
+    """
+    trace = ProduceTrace()
+    produced = _produce_v5_with_mock(
+        session, content_fixture, cfg=_v5_cfg(recall_mode="global"),
+        trace=trace, extra_dirs=[_SCENE_DIR],
+        extra_tags=[("tag_301", "剧情反转", "dir_scene",
+                     "关键时刻的情节反转"),
+                    ("tag_302", "高潮对决", "dir_scene",
+                     "正反双方正面冲突"),
+                    ("tag_303", "伏笔揭示", "dir_scene",
+                     "前埋线索的揭示时刻")])
+    per_mount: dict[str, int] = {}
+    for t in (t for t in produced if t.target_type == "scene"):
+        per_mount[t.target_id] = per_mount.get(t.target_id, 0) + 1
+    assert per_mount == {"scene_001": 2, "scene_002": 2}  # cap 生效
+    outcomes = {c["outcome"] for c in trace.snapshot()["candidates"]
+                if c["target_type"] == "scene"}
+    assert outcomes == {"kept", "m_cap"}
+    # scene 行不吃 M 名额的镜像证据：M=10 ≥ 内容行数 8，content 实例
+    # 应全员 kept（旧全局竞争语义下 2 条 content 行被 scene 挤成 m_cap）
+    snap = trace.snapshot()["candidates"]
+    assert {c["outcome"] for c in snap
+            if c["target_type"] == "content"} == {"kept"}
+    assert sum(1 for c in snap if c["target_type"] == "scene"
+               and c["outcome"] == "m_cap") == 2  # 每挂载点各记 1 条
+
+
+def test_max_tags_content_only(session, content_fixture):
+    """拍板 2（B1b）：M 只控内容级——M=1 时 scene 实例不受全局 K 竞争。
+
+    2 条 scene 目录标签（两场景各 2 实例，cap=2 恰满）+ M=1：content
+    池按保底/补足竞争只出 ≤1 条，scene 实例不吃 M 名额直接进 produced
+    （旧语义下 8 content + 4 scene 竞争 1 个全局名额，scene 行近乎
+    全灭——本用例即该回归的对照面）。
+    """
+    produced = _produce_v5_with_mock(
+        session, content_fixture, cfg=_v5_cfg(recall_mode="global"),
+        policy=GenerationPolicy(max_tags=1),
+        extra_dirs=[_SCENE_DIR],
+        extra_tags=[("tag_301", "剧情反转", "dir_scene",
+                     "关键时刻的情节反转"),
+                    ("tag_302", "高潮对决", "dir_scene",
+                     "正反双方正面冲突")])
+    assert sum(t.target_type == "content" for t in produced) <= 1
+    per_mount: dict[str, int] = {}
+    for t in (t for t in produced if t.target_type == "scene"):
+        per_mount[t.target_id] = per_mount.get(t.target_id, 0) + 1
+    assert per_mount == {"scene_001": 2, "scene_002": 2}
+
+
 def test_v5_target_scopes_policy_filter(session, content_fixture):
     """拍板 1-2：policy.target_scopes 过滤池——content-only 场景目录零实例。
 

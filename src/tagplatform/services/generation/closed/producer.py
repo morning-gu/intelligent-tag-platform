@@ -144,6 +144,16 @@ v16 增量（2026-12-20 scope-unification B1a）：produce 按 target_scopes
 拆池之前——未选中粒度的池结构性空缺（不评分、trace 不入册、漏斗
 计数自然收敛），不在 trace 层二次过滤。
 
+v17 增量（2026-12-20 scope-unification B1b，拍板 2）：全局选择收窄为
+内容级——max_tags(M) 只控 content 行（global_select 输入改 content
+池，保底/补足/M 截断语义不变），场景/角色行改走 selection.
+select_mount_rows 逐挂载点 (target_type, target_id) 分组 sf 降序取前
+`_MAX_TAGS_PER_MOUNT`（2）直接进产出（不参与全局 K 竞争，超限实例
+trace 记 m_cap）；合并后整体 sf 降序（入库行序既有口径）。5.6 汇总
+日志与 selection_counts 改内容级口径（文案补每挂载点上限）。无条件
+生效（无 target_scopes 前置条件）——无 mount 行时 select_mount_rows
+空入空出，content-only 路径行为不变（既有用例为回归门）。
+
 导入即注册：`register_producer(ClosedTagProducer())` 在模块顶层执行。
 分层红线：本模块不得 import fastapi（设计文档 §9.4）。
 """
@@ -169,7 +179,7 @@ from tagplatform.services.generation.closed.scorer import (
     score_character_evidence, score_character_relevance, score_evidence,
     score_relevance, score_scene_evidence, score_scene_relevance)
 from tagplatform.services.generation.closed.selection import (
-    SelectionRow, global_select, selection_counts)
+    SelectionRow, global_select, select_mount_rows, selection_counts)
 from tagplatform.services.generation.closed.generate_recall import generate_recall_candidates
 from tagplatform.services.tags.library import (
     DIR_ASSET,
@@ -184,6 +194,11 @@ from tagplatform.services.content.frames import encode_image, keyframe_parts, re
 from tagplatform.settings import get_settings
 
 logger = logging.getLogger(__name__)
+
+# 每挂载点产出上限（scope-unification B1b，拍板 2）：场景/角色行不进
+# 全局 K 竞争、不吃 M 名额，逐挂载点 (target_type, target_id) 分组
+# sf 降序取前 2（超限实例 trace 记 m_cap）。
+_MAX_TAGS_PER_MOUNT = 2
 
 
 def _pick_head_mid_tail(frames: tuple) -> list:
@@ -465,9 +480,12 @@ def _produce_v5(spec: GenerationSpec, llm, trace: ProduceTrace | None,
        reason，拍板 7）；character → `Mount("character",
        character_id)`（Evidence 从过门 relevance reason 正则提取——
        角色级出场场景材料天然携带场景行）；
-    6. `global_select`（两臂共用的全局选择，语义与 legacy 逐字节一致；
-       实例键 (tag_id, target_type, target_id)——同标签多实例各占
-       名额独立竞争，拍板 3）；
+    6. 全局选择（B1b 起内容级 + 挂载点级两段，拍板 2）：content 行走
+       `global_select`（两臂共用的全局选择，保底/补足/M 截断语义与
+       legacy 逐字节一致；实例键 (tag_id, target_type, target_id)——
+       同标签多实例各占名额独立竞争，拍板 3）；场景/角色行走
+       `select_mount_rows` 逐挂载点收窄（每挂载点 ≤2，不参与全局 K
+       竞争、不吃 M 名额）；合并后整体 sf 降序；
     7. ProducedTag 映射：Sf→relevance_score、Sevi→confidence、腿原分→
        evidence_scores（visual 启用时加键——行键数是档位可观察差异）、
        relevance reason→applicability_reason（贯通 Cver）。
@@ -716,21 +734,36 @@ def _produce_v5(spec: GenerationSpec, llm, trace: ProduceTrace | None,
                 verdict_by_key[key] = verdict
                 leg_scores_by_key[key] = leg_scores
                 sevi_by_key[key] = sevi
-    # 6. 全局选择（两臂共用本体；M 钳 ≥0 与 legacy 同口径）
+    # 6. 全局选择（两臂共用本体；M 钳 ≥0 与 legacy 同口径）——B1b 起
+    #    M 收窄为内容级（拍板 2）：content 行走 global_select（保底/
+    #    补足/M 截断语义不变），场景/角色行走 select_mount_rows 逐挂载
+    #    点收窄（每挂载点 ≤ _MAX_TAGS_PER_MOUNT），不参与全局 K 竞争
     max_tags = max(spec.policy.max_tags, 0)
     threshold = cfg.selection_threshold
-    selected = global_select(rows, max_tags=max_tags,
-                             threshold=threshold, trace=trace)
+    content_rows = [r for r in rows if r.target_type == SCOPE_CONTENT]
+    mount_rows = [r for r in rows if r.target_type != SCOPE_CONTENT]
+    content_selected = global_select(content_rows, max_tags=max_tags,
+                                     threshold=threshold, trace=trace)
+    mount_selected = select_mount_rows(mount_rows, cap=_MAX_TAGS_PER_MOUNT,
+                                       trace=trace)
+    # 产出合并后整体按 Sf 降序（入库行序 = 相关度降序的既有口径，v5 起
+    # 如此；global_select/select_mount_rows 各自的输出序已按 sf 降序，
+    # 合并后重排保持同款口径）
+    selected = sorted(content_selected + mount_selected,
+                      key=lambda row: -row.sf)
     # 5.6 同款选择汇总（v5 变体：丢弃只有门控一类——编造 id 被完整性
-    # 契约结构性排除；Phase 3 三池合流后 unmountable 语义消失）
-    valid_dirs, tops_n = selection_counts(rows, max_tags=max_tags,
+    # 契约结构性排除；Phase 3 三池合流后 unmountable 语义消失）。
+    # B1b 口径：保底/补足/进入选择只算内容行（保底计划只算内容目录，
+    # mount 行不吃 M 名额），日志文案补每挂载点上限
+    valid_dirs, tops_n = selection_counts(content_rows, max_tags=max_tags,
                                           threshold=threshold)
     logger.info(
-        "v5 全局选择完成：进入选择 %d 条 → 有效目录 %d 个、保底 %d + 补足 "
-        "%d = 输出 %d 条（上限 M=%d，Z=%.2f）；丢弃：门控不过 %d",
-        len(rows), valid_dirs, tops_n,
-        len(selected) - tops_n, len(selected), max_tags, threshold,
-        dropped_gate)
+        "v5 全局选择完成：内容级进入选择 %d 条 → 有效目录 %d 个、保底 %d "
+        "+ 补足 %d = 内容输出 %d 条（上限 M=%d 只控内容级，Z=%.2f），场景"
+        "/角色挂载行 %d 条（每挂载点 ≤%d）；丢弃：门控不过 %d",
+        len(content_rows), valid_dirs, tops_n,
+        len(content_selected) - tops_n, len(content_selected), max_tags,
+        threshold, len(mount_selected), _MAX_TAGS_PER_MOUNT, dropped_gate)
     # 7. ProducedTag 映射
     produced: list[ProducedTag] = []
     for row in selected:
