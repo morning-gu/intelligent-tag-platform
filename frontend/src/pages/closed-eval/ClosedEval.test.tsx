@@ -38,6 +38,8 @@
 // 面板整组、评分与排序面板的相关性批大小/帧预算/评分臂证据权重/筛选阈值/
 // Sf 权重/门控阈值、置信度面板整组），输入档位与全局输出上限保持可编辑；
 // 置灰只锁编辑不清值，字段的值仍随请求发送；切回多腿打分恢复可编辑。
+// 例外：「启用置信度计算」在切到直选时自动关闭（直选不支持置信度计算，置灰
+// 后又无法操作）；「整库直选」的提示文案只在选中它时显示。
 // 注意：antd 对两个汉字的按钮自动插入空隙（"起跑"渲染为"起 跑"），按钮
 // 可访问名查询一律用宽容正则（与 ModelConfig 测试同理）。
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -1237,8 +1239,11 @@ describe('ClosedEval 闭环评测页', () => {
   // ---------- 打标策略（closed-direct-select 2026-12 Task 6） ----------
 
   // 页面级用例渲染整页，本机基线即 3–4 秒、共享机器负载高时实测超过 5 秒
-  // 默认超时——交互步骤多的两条策略用例放宽超时，避免负载抖动误报
+  // 默认超时——交互步骤多的三条策略用例放宽超时，避免负载抖动误报
   const STRATEGY_TEST_TIMEOUT_MS = 10_000
+
+  /** 「整库直选」提示文案的定位（全文断言见自动关闭用例）。 */
+  const DIRECT_HINT = /每部片一次调用，输入内容文本和全部可选标签/
 
   it('起跑：载荷恒带 strategy，默认多腿打分', async () => {
     mockIdleApis()
@@ -1248,14 +1253,11 @@ describe('ClosedEval 闭环评测页', () => {
     await screen.findByText('2026-11-19 10:00:00')
     await selectDataset('genome-scores')
     await fillStartPaths()
-    // 表单默认选中「多腿打分」；「整库直选」的提示文案随表单可见
+    // 表单默认选中「多腿打分」；「整库直选」的提示文案只在该选项选中时
+    // 显示，默认不显示
     expect(screen.getByRole('radio', { name: '多腿打分' })).toBeChecked()
     expect(screen.getByRole('radio', { name: '整库直选' })).not.toBeChecked()
-    expect(
-      screen.getByText(
-        '每部片一次调用，输入内容文本和全部可选标签，直接选出 Top-N；不做召回与打分，产出分数均为 1；只使用文本，不使用关键帧',
-      ),
-    ).toBeInTheDocument()
+    expect(screen.queryByText(DIRECT_HINT)).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
     await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
     expect(mockedStartRun.mock.calls.at(-1)![0].strategy).toBe('pipeline')
@@ -1363,6 +1365,52 @@ describe('ClosedEval 闭环评测页', () => {
     expect(payload.recall).toEqual({ frame_budget: 0 })
     expect(payload.ranking).toEqual({ max_tags: 12 })
     expect(payload.target_scopes).toEqual(['content', 'scene'])
+  }, STRATEGY_TEST_TIMEOUT_MS)
+
+  it('起跑：切到整库直选时置信度计算自动关闭；直选的提示文案只在选中直选时显示', async () => {
+    mockIdleApis()
+    mockedStartRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
+    mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+    await selectDataset('genome-scores')
+    await fillStartPaths()
+    // 默认「多腿打分」：直选的提示文案不显示
+    expect(screen.queryByText(DIRECT_HINT)).not.toBeInTheDocument()
+    // 先展开「置信度计算配置」并打开「启用置信度计算」，再选「整库直选」
+    expandConfigPanel('置信度计算配置')
+    const confidenceSwitch = await screen.findByRole('switch', { name: '启用置信度计算' })
+    fireEvent.click(confidenceSwitch)
+    expect(confidenceSwitch).toBeChecked()
+    fireEvent.click(screen.getByRole('radio', { name: '整库直选' }))
+    // 开关置灰并自动关闭（直选不支持置信度计算，置灰后又无法操作——不自动
+    // 关闭会被后端 400 卡住）；提示文案随直选选中而显示
+    await waitFor(() => expect(confidenceSwitch).toBeDisabled())
+    expect(confidenceSwitch).not.toBeChecked()
+    expect(
+      screen.getByText(
+        '每部片一次调用，输入内容文本和全部可选标签，直接选出 Top-N；不做召回与打分，产出分数均为 1；只使用文本，不使用关键帧',
+      ),
+    ).toBeInTheDocument()
+
+    // 直选起跑：载荷 strategy 为 direct，confidence.enabled 为 false。自动关闭
+    // 写的是表单值——置灰的开关显示的就是将要发出的值，载荷不做特殊处理
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+    await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
+    const payload = mockedStartRun.mock.calls.at(-1)![0]
+    expect(payload.strategy).toBe('direct')
+    expect(payload.confidence?.enabled).toBe(false)
+
+    // run 受理后起跑对话框即关闭——重新打开（表单内容保留，策略仍是直选、
+    // 提示文案仍在）后再选「多腿打分」：提示文案消失；开关恢复可编辑但保持
+    // 关闭，直到用户再次打开
+    openNewEvalDrawer()
+    expect(await screen.findByText(DIRECT_HINT)).toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('radio', { name: '多腿打分' }))
+    await waitFor(() => expect(screen.queryByText(DIRECT_HINT)).not.toBeInTheDocument())
+    const reopenedSwitch = await screen.findByRole('switch', { name: '启用置信度计算' })
+    expect(reopenedSwitch).not.toBeDisabled()
+    expect(reopenedSwitch).not.toBeChecked()
   }, STRATEGY_TEST_TIMEOUT_MS)
 
   it('running 行存在时起跑不再禁用（并发多 run 由后端 cap 把关）：409 detail 经既有错误提示透出', async () => {

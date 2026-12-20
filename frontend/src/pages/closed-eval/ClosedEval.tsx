@@ -9,7 +9,9 @@
 //   不到的配置置灰不可编辑（打标粒度、召回面板整组、评分与排序面板的相关
 //   性批大小/帧预算/评分臂证据权重/筛选阈值/Sf 权重/门控阈值、置信度面板
 //   整组），输入档位与全局输出上限保持可编辑；置灰只锁编辑不清值，值仍随
-//   请求发送（服务端照常接收并留痕，只是不生效）；
+//   请求发送（服务端照常接收并留痕，只是不生效）。唯一的例外是「启用置信
+//   度计算」：切到直选时自动关闭（直选不支持置信度计算，置灰后又无法
+//   操作）。「整库直选」的提示文案只在选中它时显示；
 // - 顶部路径胶囊支持随时切换数据集根；
 // - 新建表单的 per-run 起跑配置（closed-run-config 2026-12 + closed-scorer
 //   2026-12-16 合并）收进三折叠面板（召回/评分与排序/置信度计算，默认
@@ -51,7 +53,7 @@ import {
   Typography,
   message,
 } from 'antd'
-import type { TableProps } from 'antd'
+import type { RadioChangeEvent, TableProps } from 'antd'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError } from '../../api/client'
 import {
@@ -169,7 +171,8 @@ interface EvalFormValues {
  * 0 纯文本臂、负 头/中/尾全量对照臂——三态都要能显式表达（不加 min）。 */
 const FRAME_BUDGET_HINT = '>0 按时长取前 N 中帧；0 纯文本；负 头/中/尾全量'
 
-/** 「整库直选」选项的提示文案（整库直选对照臂 2026-12-20，逐字口径）。 */
+/** 「整库直选」选项的提示文案（整库直选对照臂 2026-12-20，逐字口径）——只
+ * 描述直选这一选项，故仅在选中它时显示。 */
 const DIRECT_STRATEGY_HINT =
   '每部片一次调用，输入内容文本和全部可选标签，直接选出 Top-N；不做召回与打分，产出分数均为 1；只使用文本，不使用关键帧'
 
@@ -746,6 +749,17 @@ export default function ClosedEval() {
     }
   }, [createOpen])
 
+  /** 打标策略切换（整库直选对照臂 2026-12-20）：切到直选时把「启用置信度
+   * 计算」关掉——直选不支持置信度计算（服务端对「直选 + 开启」拒绝起跑），
+   * 而开关此时已置灰无法操作，不自动关闭会让用户被起跑错误卡住。写的是
+   * 表单值而不是在载荷层特殊处理：置灰的开关显示的就是将要发出的值；
+   * 切回多腿打分后保持关闭，直到用户再次打开。其余置灰字段保留原值、
+   * 照常随请求发送。在切换事件里写而不放在 effect 里：策略与开关值在
+   * 同一次点击内落进表单，不存在「已选直选而置信度仍开着」的中间状态。 */
+  function handleStrategyChange(e: RadioChangeEvent) {
+    if (e.target.value === 'direct') createForm.setFieldValue('confEnabled', false)
+  }
+
   async function handleStart(values: EvalFormValues) {
     const selection: MovieSelection =
       values.movieMode === 'custom'
@@ -1185,7 +1199,8 @@ export default function ClosedEval() {
               name="strategy"
               label="打标策略"
               initialValue="pipeline"
-              extra={DIRECT_STRATEGY_HINT}
+              // 「整库直选」的提示文案只描述直选——仅在该选项选中时显示
+              extra={direct ? DIRECT_STRATEGY_HINT : undefined}
             >
               <Radio.Group
                 aria-label="打标策略"
@@ -1193,6 +1208,7 @@ export default function ClosedEval() {
                   { value: 'pipeline', label: STRATEGY_LABELS.pipeline },
                   { value: 'direct', label: STRATEGY_LABELS.direct },
                 ]}
+                onChange={handleStrategyChange}
               />
             </Form.Item>
             <Form.Item
@@ -1395,7 +1411,8 @@ export default function ClosedEval() {
                   label: '置信度计算配置',
                   // 整库直选不做打分、不支持置信度计算（服务端对「直选 + 开启
                   // 置信度计算」拒绝起跑）：本面板整组随策略置灰，逐控件下发
-                  // disabled={direct}——新增字段须同步置灰
+                  // disabled={direct}——新增字段须同步置灰。开关在切到直选时
+                  // 自动关闭（handleStrategyChange），本处只管置灰
                   children: (
                     <>
                       <Form.Item

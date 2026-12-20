@@ -80,9 +80,11 @@ export const STRATEGY_LABELS: Record<string, string> = {
 export const DIRECT_RUN_FUNNEL_NOTE = '整库直选 run：每片一次调用，没有召回、门控、挂载环节'
 
 /** 整库直选 run 的报告说明：产出分数均为 1 且按标签 ID 顺序落盘，排序类
- * 指标（nDCG、Spearman）不反映模型给出的排序，报告页顶部展示。 */
+ * 指标（nDCG、Spearman）不反映模型给出的排序，报告页顶部展示。与后端
+ * report.md 的说明行（services/eval/report.py 的 NOTE_DIRECT）同文——设计
+ * 约定报告页展示与 report.md 相同的一行，两处改动须同步。 */
 export const DIRECT_RUN_REPORT_NOTE =
-  '产出标签分数相同，落盘顺序为标签 ID 顺序；nDCG 与 Spearman 两栏不反映模型给出的排序，P、R 各表不受影响'
+  '整库直选 run：产出标签分数相同（均为 1），落盘顺序为标签 ID 顺序；nDCG 与 Spearman 两栏不反映模型给出的排序，P、R 各表不受影响。'
 
 /** 来源下拉兜底（origins 为契约固定枚举，filters 失败时仍可筛）。 */
 export const ORIGIN_FALLBACK = ['closed', 'open', 'websearch']
