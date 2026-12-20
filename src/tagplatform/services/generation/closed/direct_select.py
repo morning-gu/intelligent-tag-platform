@@ -5,8 +5,8 @@
 → 加权排序选择）每片几十到上百次调用；本模块是它的成对对照：不召回、
 不打分，把内容文本和标签库里全部可选标签一次交给模型，让它直接选出
 K 个（K = 全局输出上限 cfg.max_tags，默认 10），产出走同一套落盘、报告
-与指标计算。只用于评测——策略开关与生产器分派归 producer（closed-
-direct-select 计划的 Task 3），本模块只读 cfg.max_tags。
+与指标计算。只用于评测——策略开关与生产器分派归
+`ClosedTagProducer.produce`，本模块只读 cfg.max_tags。
 
 流程：
 - 可选标签 `eligible_tags`：policy.dir_ids 范围（含子目录）内、与管线的
@@ -40,7 +40,7 @@ direct-select 计划的 Task 3），本模块只读 cfg.max_tags。
 llm_raw），选中的标签记 kept（sf=1.0、适用性分数留空），其余保持
 unmentioned。
 
-分层红线：本模块不得 import fastapi（设计文档 §9.4）。
+分层红线：本模块不得 import fastapi。
 """
 
 from __future__ import annotations

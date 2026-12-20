@@ -67,8 +67,9 @@ export function inputModalityText(v: string | null | undefined): string {
 }
 
 /** 闭环评测打标策略中文展示（整库直选对照臂 2026-12-20）：起跑表单的策略
- * 单选、历史列表的直选标签与起跑配置摘要行同源复用；留痕缺键的旧 run 由
- * 读侧回退 pipeline 后再查（兼容红线：缺键 = 多腿打分）。 */
+ * 单选与起跑配置摘要行同源复用——历史列表的直选标签是固定短文案「直选」，
+ * 不经此映射；留痕缺键的旧 run 由读侧回退 pipeline 后再查（兼容红线：
+ * 缺键 = 多腿打分）。 */
 export const STRATEGY_LABELS: Record<string, string> = {
   pipeline: '多腿打分',
   direct: '整库直选',

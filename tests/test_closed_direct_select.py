@@ -161,8 +161,8 @@ def test_mock_direct_headers_match_templates():
     assert mock._DIRECT_CONTENT_HEADER == DIRECT_CONTENT_HEADER
 
 
-# ---- 以下为简报用例之外的补充（设计稿「验证」清单与简报步骤里点到、
-# 上面用例未覆盖的行为） ----
+# ---- 补充用例：解析异常路径与回填日志、重试提示格式、Mock 直选哈希
+# 排序与无场景形态 ----
 
 def test_parse_direct_output_rejects_duplicate_key():
     with pytest.raises(LLMParseError, match="重复键"):
@@ -381,7 +381,8 @@ def test_direct_select_with_mock_llm():
     assert len(produced) == 2 and {p.tag_id for p in produced} == {"t1", "t2"}
 
 
-# ---- 以下为简报用例之外的补充（简报步骤里点到、上面用例未覆盖的行为） ----
+# ---- 补充用例：候选资格边界、提示词布局与目录分组、trace 留痕、重试
+# 细节与产出边界 ----
 
 def test_eligible_tags_excludes_scene_and_character_scoped_dirs():
     """场景级目录的 dir_static 标签与角色级目录的 dir_dynamic 标签不进
@@ -564,7 +565,7 @@ def test_producer_direct_prompt_version():
     assert ClosedTagProducer().direct_prompt_version == DIRECT_PROMPT_VERSION
 
 
-# ---- 以下为简报用例之外的补充（简报步骤里点到、上面用例未覆盖的行为） ----
+# ---- 补充用例：生产器入口分派的产出与 direct_select 直调同形 ----
 
 def test_producer_direct_dispatch_maps_produced_like_direct_select():
     """经生产器入口分派的产出与 direct_select 同形：分数恒 1.0、挂内容级、

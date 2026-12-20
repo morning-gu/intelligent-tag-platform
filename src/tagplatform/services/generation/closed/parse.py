@@ -7,7 +7,8 @@ client 层只管传输不做解析（client.py 的分工承诺），本模块把
   （2026-12-15 拍板
   §0-1 全量打分）。与历史口径的分野：score 越界钳位而非拒绝；输出
   tag_id 集必须恰等于输入候选清单（缺失/未知/元素级重复均拒）。
-  Phase 5（2026-12-16）起是 closed 唯一的解析契约。
+  Phase 5（2026-12-16）起是闭环多腿评分腿的解析契约；整库直选臂的
+  解析契约是下方 parse_direct_output。
 - parse_direct_output / build_name_index（闭环评测「整库直选」对照臂，
   2026-12-20，spec docs/2026-12-20-closed-direct-select-design.md）：直选
   契约 {"tags": [{tag_id, reason}]} 恰好 K 个元素、保持模型输出顺序。

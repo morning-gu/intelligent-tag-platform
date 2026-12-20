@@ -7,7 +7,7 @@ partial 在起跑时一次解析成 resolved `ClosedRunConfig` 快照，经
 `config_for_spec(spec)` 取值）；生产链不传 → None → settings 现值回落，
 行为不变。
 
-partial 键名契约（`resolve_eval_config` 的第二参，键集固定 19 个请求
+partial 键名契约（`resolve_eval_config` 的第二参，键集固定 18 个请求
 JSON 字段名；未知键忽略，键集合法性由 API 层 pydantic extra="forbid"
 把关）：recall_mode / recall_multiplier / recall_per_dir_cap / batch_size
 / frame_budget / generate_recall / max_tags / selection_threshold /

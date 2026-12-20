@@ -1124,7 +1124,8 @@ def test_report_md_prompt_version_prefix():
     assert "prompt v7" in render_report_md(pipeline)
 
 
-# ---- 以下为简报用例之外的补充（上面用例未覆盖的位置与边界形态） ----
+# ---- 补充用例：说明行位置、非直选 trace 不出说明行、版本前缀的类型
+# 参数化 ----
 
 def test_report_direct_note_line_after_banner_and_warning():
     """说明行的位置与全文：标题、banner、warning 之后（各隔一个空行）、
@@ -2266,7 +2267,8 @@ def test_start_direct_rejects_library_without_scoring_dirs(svc):  # Review Focus
                   config=_direct_config(svc, max_tags=2))
 
 
-# ---- 以下为简报用例之外的补充（简报步骤里点到、上面用例未覆盖的行为） ----
+# ---- 补充用例：直选起跑校验顺序与不留 run、pipeline 缺省、重试与报告
+# 的 strategy 留痕 ----
 
 @pytest.mark.parametrize("asset_only,extra,message", [
     # 校验顺序：可选标签检查先于 K 检查——没有可选标签时即便 K 也越界，

@@ -15,7 +15,7 @@
   confidence 4 键／scorer 3 键）与权重归一化逗号串格式（"0.2,0.5,0.3"
   款式）；
 - scorer 组（closed-scorer phase1/2 引入；Phase 5 2026-12-16 臂选择
-  退役）：`ClosedRunConfig` 无 scorer 字段；评测缺省 25 /
+  退役）：`ClosedRunConfig` 无 scorer 字段；评测缺省 10 /
   (0.5,0.5,0.0)（无 settings 回落）；partial 两键覆盖
   （scorer_evi_weights 权重串经 parse_weight_triple，scorer 键传入被
   忽略——未知键忽略语义）；meta 第四组臂值恒 "v5" 常量留痕；
@@ -337,7 +337,7 @@ def test_settings_weight_properties_invalid_raise_with_field_name(
 
 def test_defaults_no_scorer_field():
     """字段退役：`ClosedRunConfig` 无 scorer 字段（dataclasses.fields
-    不含）；另两键评测缺省 25 / (0.5,0.5,0.0)。
+    不含）；另两键评测缺省 10 / (0.5,0.5,0.0)。
 
     非缺省 settings 下断言——两键无 settings 回落（settings 不加字段）；
     臂值不再可配，只在 meta 留痕（meta_config 恒写常量 "v5"）。
@@ -467,7 +467,7 @@ def test_strategy_resolve_validate_and_meta_roundtrip():
     assert config_from_meta(keyless).strategy == "pipeline"
 
 
-# ---- 以下为简报用例之外的补充（简报步骤里点到、上面用例未覆盖的行为） ----
+# ---- 补充用例：策略词表精确匹配、词表常量与字段缺省 ----
 
 @pytest.mark.parametrize("bad", ["nope", "DIRECT", "Pipeline", "", 1, ["direct"]])
 def test_strategy_vocabulary_is_exact(bad):

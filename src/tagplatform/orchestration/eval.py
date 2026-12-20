@@ -899,7 +899,7 @@ def create_eval_run(
     未知键——含已退役的臂选择 `scorer` 键，旧客户端发该键 422），各自
     `model_dump(exclude_none=True)` 按
     recall→ranking→confidence→scorer 序合并成 flat partial（键集 =
-    run_config 的 partial 契约 19 键，含两个分组之外直传的顶层键——
+    run_config 的 partial 契约 18 键，含两个分组之外直传的顶层键——
     target_scopes 粒度选择，scope-unification 2026-12；strategy 打标
     策略，整库直选对照臂 2026-12-20；两者 None 同未覆盖）→
     `resolve_eval_config` 一次定格

@@ -19,15 +19,15 @@ closed 生成统一走模式 D 的 v5 五段式 prompt，v4 形态 prompt 不再
   名单」两条关键字；`## 联网搜索标签归纳` 按 `- 标签：` 清单行 + `- [n]`
   资料行数确定性产出带引用的归纳行（第一个标签必产出、其余按哈希，
   泛化值写「第N届模拟{标签名}奖」，末位标签补一条无引用行覆盖过滤路径）。
-- 模式 D（scorer v5 腿，2026-12 拆分 Phase 1+2；Phase 5 起唯一 closed
-  生成契约）：prompt 含「# 评分标准」且「# 标签列表」五段式节头（v4
-  模板无「# 评分标准」——互斥锚）→ 平契约 {"tags": [{tag_id, score,
-  reason}]} 全量打分（候选全 tag_id 皆元素，无跳过）；分数哈希键
-  scorer_rel|{run_id}|{tag_id}（relevance 腿）/
-  scorer_evi|{leg}|{run_id}|{tag_id}（证据腿，leg 由 goal 节 modality_name
-  词表判别）；score>=3 的 reason 引用 _parse_scenes 的真实 scene_id，
-  无场景行时钳低到 2（哈希键追加 |noscene）——平契约 require_scene_ref
-  解析门槛的镜像（score>=3 须引 scene_id）。
+- 模式 D（scorer v5 腿，2026-12 拆分 Phase 1+2；闭环多腿评分腿的生成
+  契约——closed 的另一契约是下方整库直选臂）：prompt 含「# 评分标准」
+  且「# 标签列表」五段式节头（v4 模板无「# 评分标准」——互斥锚）→
+  平契约 {"tags": [{tag_id, score, reason}]} 全量打分（候选全 tag_id
+  皆元素，无跳过）；分数哈希键 scorer_rel|{run_id}|{tag_id}（relevance
+  腿）/ scorer_evi|{leg}|{run_id}|{tag_id}（证据腿，leg 由 goal 节
+  modality_name 词表判别）；score>=3 的 reason 引用 _parse_scenes 的
+  真实 scene_id，无场景行时钳低到 2（哈希键追加 |noscene）——平契约
+  require_scene_ref 解析门槛的镜像（score>=3 须引 scene_id）。
 - 整库直选对照臂（闭环评测，2026-12-20；模式 B/C/D 之外的独立分流）：
   prompt 含「# 选择标准」且「# 标签列表」（评分腿的锚是「# 评分标准」，
   互斥）→ `_direct_output` 从标签块按哈希键 direct|{run_id}|{tag_id}
@@ -499,8 +499,9 @@ class MockLLMClient:
             # 的「# 评分标准」互斥，置于评分腿分流之前）
             out = _direct_output(text, run_id)
         elif _SCORER_STAND_HEADER in text and _SCORER_TAGS_HEADER in text:
-            # v5 双锚（v4 模板无「# 评分标准」）——Phase 5 起唯一 closed
-            # 生成契约（模式 A 已退役，v4 形态 prompt 落默认空输出）
+            # v5 双锚（v4 模板无「# 评分标准」）——闭环多腿评分腿的生成
+            # 契约（closed 的另一契约是上一分支的整库直选；模式 A 已退
+            # 役，v4 形态 prompt 落默认空输出）
             out = _scorer_output(text, run_id)
         else:
             out = {"tags": []}
