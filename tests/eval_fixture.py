@@ -12,6 +12,9 @@ test_*.py 不被 pytest 收集）。收编纪律：只收编**逐字相同**（�
   ``_EVAL_DIRS`` 在三模块各有一份、仅 description 文案不同——这里收编
   closed 款（即 ``_eval_xlsx_bytes`` 缺省一直所用的那份）；open/websearch
   各自的本地变体保留在其模块内；
+- ``_SCENE_EVAL_DIRS`` / ``_SCENE_EVAL_TAGS`` / ``_scene_eval_library``
+  ——场景级评测库族（scene-closed-eval Task 6）：目录 applicable_scope=
+  "scene"、标签 t1/t2 复用 content 库同 id，scene 命名空间独立。
 - ``_UPSTREAM_TEMPLATE`` / ``_write_dataset``——迷你 MovieTags 数据集：
   test_open_eval / test_websearch_eval 两份逐字相同（仅 docstring 措辞差）。
   test_closed_eval 的单场景模板是真实差异，保留原样；``_write_dataset``
@@ -77,6 +80,22 @@ _DISJOINT_TAGS = [
      "tag_type": "val_fixed", "description": "评测夹具标签", "status": "active"},
 ]
 
+# 场景级评测夹具库（scene-closed-eval Task 6）：目录 applicable_scope=
+# "scene"，两标签 t1/t2 复用同 tag_id——scene 库的 tag 命名空间与 content
+# 库独立，测试库直接用 t1/t2 即可
+_SCENE_EVAL_DIRS = [
+    {"dir_id": "dir_scene_eval", "parent_id": None, "level": 1,
+     "dir_name": "场景标签", "dir_type": "dir_static",
+     "applicable_scope": "scene",
+     "description": "场景级闭环评测单测用迷你目录", "aliases": []},
+]
+_SCENE_EVAL_TAGS = [
+    {"tag_id": tag_id, "dir_id": "dir_scene_eval", "tag_name": name,
+     "tag_type": "val_fixed", "description": "场景评测夹具标签",
+     "status": "active"}
+    for tag_id, name in (("t1", "悬疑"), ("t2", "动作"))
+]
+
 # 联网评测夹具库（websearch v6）：两个 dir_online 目录——奖项（含一枚
 # 泛化值标签，真值奖项名不进 mismatched 的对照面）+ 素材来源（全固定值，
 # 真值名称必须落在 s1/s2 清单里）
@@ -138,6 +157,11 @@ def _eval_library(dirs=None, tags=None):
     from tagplatform.services.tags.library_xlsx import library_from_xlsx
 
     return library_from_xlsx(_eval_xlsx_bytes(dirs=dirs, tags=tags))
+
+
+def _scene_eval_library():
+    """场景级评测库（scene-scope 目录 + t1/t2）→ 内存 TagLibrary。"""
+    return _eval_library(dirs=_SCENE_EVAL_DIRS, tags=_SCENE_EVAL_TAGS)
 
 
 # ---------------------------------------------------------------- 迷你数据集
