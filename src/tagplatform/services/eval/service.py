@@ -777,6 +777,13 @@ class ClosedEvalService:
             raise EvalValidationError(f"原评测 meta 不可读：{run_id}")
 
         # ---- 锁外：守卫段（spec §4.2）----
+        # 场景级 run 显式拒（修复波 M-4）：守卫段最前、早于指纹校验与任何
+        # 归档/meta 改写（守卫失败不占活跃集合纪律同 start）。retry 编排按
+        # 内容级形制装配——load_gt_file 对四列场景文件会先撞「原评测 gt
+        # 不可读」的误导文案（gt 本身可读，是重试链路不支持场景级 universe
+        # 重建：嵌套 gt 全表重载 + 场景粒度 tag_universe/行集口径都未接）
+        if meta.get("evaluation_scope") == "scene":
+            raise EvalValidationError("场景级 run 暂不支持原地重试")
         lib_meta = meta.get("library") or {}
         xlsx_path = lib_meta.get("xlsx_path")
         xlsx_md5 = lib_meta.get("xlsx_md5")
@@ -1059,6 +1066,11 @@ class ClosedEvalService:
         场景级 run（scene-closed-eval）：schema 3 报告 → 行带
         evaluation_scope="scene" 与场景四键 p2/r2/ndcg2/hit2（θ0.8 K2
         主格直取），内容五键 None——粒度二形不混排。
+        evaluation_scope 键 report 侧优先、meta 兜底（修复波 M-1）：运行中
+        run 未落 report.json → 组装行取 meta.evaluation_scope（与
+        input_modality 同款手法），历史列表的评测粒度列不误显内容级；
+        终态报告落盘后 report 侧键展开覆盖（同值），老 run 双双无键 →
+        None（内容级口径照旧）。
         """
         root = Path(self.settings.eval_output_root)
         try:
@@ -1104,6 +1116,12 @@ class ClosedEvalService:
                 "error": meta.get("error"),
                 # 消融档位（2027-01）：老 run 无此键 → None（「暂无」）
                 "input_modality": meta.get("input_modality"),
+                # 评测粒度 meta 兜底（修复波 M-1）：运行中 run 未落
+                # report.json → _read_summary 不出 evaluation_scope 键，
+                # 行会缺粒度自描述、历史列表误显内容级；report 侧键在后面
+                # 展开、出现即覆盖（终态仍以 report 为准——场景报告落盘后
+                # 与 meta 同值，content schema 2 报告不带键、meta 值 stands）
+                "evaluation_scope": meta.get("evaluation_scope"),
                 **self._read_summary(root / name),
             })
         rows.sort(key=lambda row: row.get("started_at") or "", reverse=True)

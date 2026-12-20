@@ -360,6 +360,28 @@ def test_run_summary_scene_metrics(client):
         (0.4127, 0.62, 0.6596)
 
 
+def test_run_summary_running_scene_scope_from_meta(client):
+    """运行中 scene run 的评测粒度不误显内容级（修复波 M-1）：report.json
+    未落盘 → _read_summary 不出 evaluation_scope 键，history 组装行用 meta
+    兜底（与 input_modality 同款手法）；终态 report 侧键优先
+    （test_run_summary_scene_metrics 钉死），指标仍宁缺勿假全 None。"""
+    out = Path(client.app.state.settings.eval_output_root)
+    d = out / "run-scene-running"
+    d.mkdir(parents=True)
+    (d / "meta.json").write_text(json.dumps({
+        "run_id": "run-scene-running", "status": "running", "done": 0,
+        "total": 2, "failed": 0,
+        "started_at": "2026-12-20T11:00:00+00:00",
+        "evaluation_scope": "scene", "dataset": {"id": "scene-seed"}},
+        ensure_ascii=False), encoding="utf-8")
+    rows = client.get(f"{_BASE}/runs").json()
+    row = next(r for r in rows if r["run_id"] == "run-scene-running")
+    assert row["status"] == "interrupted"  # 注册表无 → 进程死亡残留语义
+    assert row["evaluation_scope"] == "scene"  # meta 兜底
+    assert (row["p2"], row["r2"], row["ndcg2"], row["hit2"]) == \
+        (None, None, None, None)
+
+
 # ---------------------------------------------------------------- 起跑与错误映射
 
 
@@ -1227,13 +1249,15 @@ def _scene_rows():
 
 
 def _write_scene_run(client, *, run_id=_SCENE_RUN, rows=None, write_raw=True,
-                     root=True):
+                     root=True, tag_universe=None):
     """手写一个终态 scene run 目录（磁盘夹具模式，_write_movies_run 同款）：
     meta 带 evaluation_scope/library/dataset.root（裁决 1——场景明细端点
     现读 content.json）；raw_results 行 gt 为嵌套场景表。库 = 混合粒度
     评测库（dir_scene_eval scene 粒度 t1/t2/t7/t9 + dir_eval content 粒度
     t5），md5 照实计算（_run_library 缓存键）；root=False 时 meta 不带
-    dataset.root（老 run 形态——scene 元信息 None）。"""
+    dataset.root（老 run 形态——scene 元信息 None）。tag_universe 缺省不写
+    （旧 run 形态——读侧回落批内 gt_space）；传入即 meta 起跑留痕键
+    （修复波 I-2 用例钉「计分资格域 = meta.tag_universe」）。"""
     out = Path(client.app.state.settings.eval_output_root)
     d = out / run_id
     d.mkdir(parents=True)
@@ -1262,6 +1286,8 @@ def _write_scene_run(client, *, run_id=_SCENE_RUN, rows=None, write_raw=True,
             "library": {"xlsx_path": str(xlsx), "xlsx_md5": xlsx_md5}}
     if root:
         meta["dataset"]["root"] = str(ds_root)
+    if tag_universe is not None:
+        meta["tag_universe"] = tag_universe
     (d / "meta.json").write_text(json.dumps(meta, ensure_ascii=False),
                                  encoding="utf-8")
     return d
@@ -1456,6 +1482,54 @@ def test_run_scene_guards(client):
     resp = client.get(
         f"{_BASE}/runs/run-scenes-noroot/movies/tt0000001/scenes/scene_001")
     assert resp.status_code == 200 and resp.json()["scene"] is None
+
+
+def _universe_rows():
+    """I-2 子集 run 夹具：单 ok 片单场景，批内 gt 只有 t1；产出 t3@0.95
+    （只在 meta.tag_universe——模拟 preset30/custom 子集 run 里「批外片
+    贡献的 universe 标签」）+ t1@0.85（库 scene 粒度、批内 gt 都在）。"""
+    return [{
+        "tt": "tt0000001", "title": "片名 tt0000001", "ok": True,
+        "error": None, "elapsed_ms": 1000,
+        "gt": {"scene_001": {"t1": 1.0}},
+        "produced": [_scene_prod("t3", 0.95, "scene_001", tag_name="批外宇宙"),
+                     _scene_prod("t1", 0.85, "scene_001", tag_name="悬疑")],
+    }]
+
+
+def test_scene_readside_universe_from_meta(client):
+    """读侧计分资格域 = meta.tag_universe（修复波 I-2）：子集 run 的标签
+    只在 meta.tag_universe、不在批内 gt 键并集——产出照常进计分（t3 占
+    Top 2 一坑把 t1 压到 rank 2，nDCG 降为折扣值）且不出空间外；meta 无键
+    的旧 run 回落批内 gt_space（现行为：同一条产出不计分、回空间外）。"""
+    _seed_dataset_and_library(client)
+    _write_scene_run(client, run_id="run-scenes-universe",
+                     rows=_universe_rows(),
+                     tag_universe=["t1", "t2", "t3", "t7", "t9"])
+    body = client.get(f"{_BASE}/runs/run-scenes-universe/scenes").json()
+    row = body["rows"][0]
+    assert (row["n_produced"], row["n_relevant"]) == (2, 1)
+    assert row["p_at_k"] == pytest.approx(0.5)  # t3 不相关占坑、t1@rank2 命中
+    assert row["r_at_k"] == pytest.approx(1.0) and row["hit_at_k"] is True
+    assert row["ndcg_at_k"] == pytest.approx(1 / 1.58496, abs=1e-3)  # rank2 折扣
+    detail = client.get(
+        f"{_BASE}/runs/run-scenes-universe/movies/tt0000001"
+        "/scenes/scene_001").json()
+    assert [t["tag_id"] for t in detail["top"]] == ["t3", "t1"]
+    assert detail["out_of_space"] == []  # t3 在 meta.tag_universe → 不列空间外
+    # 旧 run（meta 无 tag_universe）→ 回落批内 gt_space ∩ 库：t3 不计分、
+    # 回空间外（现行为，老 run 兼容口径）
+    _write_scene_run(client, run_id="run-scenes-legacy", rows=_universe_rows())
+    legacy = client.get(
+        f"{_BASE}/runs/run-scenes-legacy/scenes").json()["rows"][0]
+    assert (legacy["n_produced"], legacy["n_relevant"]) == (2, 1)
+    assert legacy["p_at_k"] == pytest.approx(0.5)  # ranked=(t1,) → hits 1/2
+    assert legacy["ndcg_at_k"] == pytest.approx(1.0)  # t1 rank1 满增益
+    ldetail = client.get(
+        f"{_BASE}/runs/run-scenes-legacy/movies/tt0000001"
+        "/scenes/scene_001").json()
+    assert [t["tag_id"] for t in ldetail["top"]] == ["t1"]
+    assert [t["tag_id"] for t in ldetail["out_of_space"]] == ["t3"]
 
 
 # ---------------------------------------------------------------- θ 可调（增补 2026-11-22）
@@ -3015,6 +3089,20 @@ def test_retry_route_guard_400(client):
     response = client.post(f"{_BASE}/runs/{run_id}/retry")
     assert response.status_code == 400, response.text
     assert "库文件已变更或缺失" in response.json()["detail"]
+
+
+def test_retry_route_scene_run_rejected(client):
+    """scene run 原地重试显式拒（修复波 M-4）：守卫链最前给出准确文案
+    「场景级 run 暂不支持原地重试」——此前守卫链走到 load_gt_file 对四列
+    文件报「原评测 gt 不可读」（误导：gt 本身可读，是重试编排不支持场景
+    形制）。守卫在锁外守卫段最前，早于指纹校验与任何归档/meta 改写。"""
+    _seed_dataset_and_library(client)
+    _write_scene_run(client)
+    response = client.post(f"{_BASE}/runs/{_SCENE_RUN}/retry")
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"] == "场景级 run 暂不支持原地重试"
+    run_dir = Path(client.app.state.settings.eval_output_root) / _SCENE_RUN
+    assert not (run_dir / "retries").exists()  # 不留半归档残留
 
 
 class _GatedLLM:

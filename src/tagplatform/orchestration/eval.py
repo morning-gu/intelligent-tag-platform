@@ -262,8 +262,12 @@ class RunSummaryOut(BaseModel):
     evaluation_scope/p2/r2/ndcg2/hit2（scene-closed-eval Phase 3a）：场景级
     run（schema 3 报告）行带粒度自描述与场景四指标（θ0.8/K2 主格直取，
     history() 透传——list_eval_runs 无需额外组装），内容五键恒 None（粒度
-    二形不混排）；内容 run / 老 run 不带这些键 → 全 None（pydantic 默认
-    值，老调用方/前端零影响）。"""
+    二形不混排）。evaluation_scope 取 report 侧键优先、meta 兜底（修复波
+    M-1：运行中 run 未落 report.json，粒度自描述改由 meta.evaluation_scope
+    带出，历史列表不误显内容级）——新 content run 带 "content"（前端
+    scopeTag 同显内容级），老 run 无键 → None；p2/r2/ndcg2/hit2 只随
+    schema 3 场景报告出现，内容 run / 老 run 恒 None（pydantic 默认值，
+    老调用方/前端零影响）。"""
 
     run_id: str
     dataset_id: str | None = None
@@ -1319,8 +1323,8 @@ def _scene_library_parts(settings: Settings,
 
     - 库对象（trace 候选 dir_path 回填用）；
     - scene 粒度标签 id 集 = {tag_id | scope_of_tag(tag_id)=="scene"}
-      （相关集与计分资格域的口径源——内容粒度标签不入册，与写侧
-      universe 同一口径）；
+      （相关集过滤与名称回填的口径源——内容粒度标签不入册；计分资格域
+      改自 meta.tag_universe，修复波 I-2——本集只作旧 run 回落域原料）；
     - 全量 id→名称映射（misses 名称回填，与 movies 明细同款）。"""
     library = _run_library(settings, run_id)
     if library is None:
@@ -1351,13 +1355,23 @@ def _scene_content(dataset_root, tt: str):
         return None
 
 
+def _scene_universe(meta: dict) -> set[str] | None:
+    """meta.tag_universe → 读侧计分资格域（写侧 universe 同源——修复波
+    I-2：scene_report._scoring_space 消费，子集 run 不再与写侧漂移）；
+    旧 run 无键/空值 → None（scene_report 回落批内 gt_space ∩ 库 scene
+    粒度的现行为）。"""
+    universe = meta.get("tag_universe")
+    return set(universe) if universe else None
+
+
 def get_run_scenes(service, settings: Settings, run_id: str,
                    theta: float | None) -> SceneSummaryOut:
     """run 的场景摘要（badcase 场景视图主表，spec §5.2）：逐片逐场景四
     指标行（P/R/nDCG/Hit@K），θ 门可拆（场景档位 0.5/0.8/1.0，档外 400
     带合法清单——语义校验集中本层，movies 端点同款；缺省主格 0.8）；
-    库口径取 run 自带库的 scene 粒度标签（_scene_library_parts）；失败
-    置顶、P 升序的坏例优先。"""
+    计分资格域 = meta.tag_universe（写侧 universe 同源，_scene_universe）；
+    库口径取 run 自带库的 scene 粒度标签（_scene_library_parts，相关集与
+    名称回填）；失败置顶、P 升序的坏例优先。"""
     params: dict = {}
     if theta is not None:
         if not any(theta == t for t in SCENE_THETAS):
@@ -1365,10 +1379,10 @@ def get_run_scenes(service, settings: Settings, run_id: str,
                 status_code=400,
                 detail=f"theta 需为场景档位之一：{list(SCENE_THETAS)}")
         params["theta"] = theta
-    _, rows = _scene_run_read(settings, run_id)
+    meta, rows = _scene_run_read(settings, run_id)
     _, scene_library_ids, _ = _scene_library_parts(settings, run_id)
-    return SceneSummaryOut(**scene_summaries(rows, scene_library_ids,
-                                             **params))
+    return SceneSummaryOut(**scene_summaries(
+        rows, scene_library_ids, universe=_scene_universe(meta), **params))
 
 
 def get_run_scene_detail(service, settings: Settings, run_id: str, tt: str,
@@ -1376,13 +1390,16 @@ def get_run_scene_detail(service, settings: Settings, run_id: str, tt: str,
     """场景明细（badcase 场景视图抽屉懒加载，spec §5.3）：场景元信息
     （meta.dataset.root 的 content.json 现读——root 缺失/读不了只降级
     scene=None）+ top/misses/out_of_space 三表 + 场景过滤 trace（候选
-    dir_path 从 run 自带库回填，movies 明细同款）；misses lost_at 按
-    (tag_id, "scene", scene_id) 复合键归因；未知 tt/scene → 404。"""
+    dir_path 从 run 自带库回填，movies 明细同款）；计分资格域 =
+    meta.tag_universe（写侧 universe 同源，_scene_universe——修复波 I-2）；
+    misses lost_at 按 (tag_id, "scene", scene_id) 复合键归因；未知
+    tt/scene → 404。"""
     meta, rows = _scene_run_read(settings, run_id)
     library, scene_library_ids, library_names = _scene_library_parts(
         settings, run_id)
     detail = scene_detail(
         rows, tt, scene_id, scene_library_ids, library_names,
+        universe=_scene_universe(meta),
         content=_scene_content((meta.get("dataset") or {}).get("root"), tt))
     if detail is None:
         raise HTTPException(status_code=404,
