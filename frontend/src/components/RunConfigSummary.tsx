@@ -74,10 +74,11 @@ const SCORER_LABELS: Record<string, string> = {
 }
 
 /** 三分组装配：组键（RunConfigGroups 的分组字段——顶层 target_scopes
- * 粒度键不属分组，Exclude 排除，避免其 string[] 混入组键索引联合）+
+ * 粒度键与 strategy 打标策略键（整库直选对照臂 2026-12-20）不属分组，
+ * Exclude 排除，避免其 string[] / 字符串值混入组键索引联合）+
  * 小标题 + 组内键 label 映射。 */
 const GROUPS: ReadonlyArray<{
-  key: Exclude<keyof RunConfigGroups, 'target_scopes'>
+  key: Exclude<keyof RunConfigGroups, 'target_scopes' | 'strategy'>
   title: string
   labels: Record<string, string>
 }> = [
