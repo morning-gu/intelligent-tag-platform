@@ -1,7 +1,7 @@
 """双表 xlsx → TagLibrary 桥接测试。
 
 覆盖契约：
-- 真实双表实例（docs/tags/movietags-qr1.xlsx、docs/tags/movietags-gyt360-qr1.xlsx）解析目录与标签口径；
+- 真实双表实例（docs/tags/movietags-content.xlsx、docs/tags/movietags-gyt360-content.xlsx）解析目录与标签口径；
 - 坏字节、非双表模板、缺 sheet、行级解析错误均抛 ValueError 带明细；
 - 先解析「标签目录」有效目录树（父目录缺失或成环的子目录不纳入），再只提取
   所属目录在已解析目录集合中的「标签定义」行，不创建「未分类」目录；
@@ -46,17 +46,19 @@ def _build_dual_xlsx(dir_rows: list[list] | None = None,
     return buffer.getvalue()
 
 
-def test_real_movietags_xlsx():
-    lib = library_from_xlsx(Path("docs/tags/movietags-qr1.xlsx").read_bytes())
-    # 2026-12-15 xlsx 收版（65ec88b）后数据行 236→235（双表头不变，行数为准）
-    assert len(lib.dirs()) == 16 and len(lib.tags()) == 235
+def test_real_movietags_content_xlsx():
+    lib = library_from_xlsx(Path("docs/tags/movietags-content.xlsx").read_bytes())
+    # 2026-12-20 标签库重组（"update tags file" 系列）：内容库移除 获奖情况/
+    # 荣誉、素材来源、属性类标签 三个目录（15 个联网/属性标签），qr1 的
+    # 220 个内容标签全数保留（原 16 目录 235 标签的收版见 65ec88b）
+    assert len(lib.dirs()) == 13 and len(lib.tags()) == 220
     assert all(t.tag_id for t in lib.tags())
 
 
-def test_gyt360_qr1_skips_orphan_tags_without_uncategorized():
-    lib = library_from_xlsx(Path("docs/tags/movietags-gyt360-qr1.xlsx").read_bytes())
+def test_gyt360_content_skips_orphan_tags_without_uncategorized():
+    lib = library_from_xlsx(Path("docs/tags/movietags-gyt360-content.xlsx").read_bytes())
     assert len(lib.dirs()) == 56
-    assert len(lib.tags()) == 828
+    assert len(lib.tags()) == 829
     assert all(d.dir_name != "未分类" for d in lib.dirs())
     assert {"/".join(lib.path_of(d.dir_id)) for d in lib.open_generation_dirs(())} == {
         "内容类标签/内容特征/题材类型",

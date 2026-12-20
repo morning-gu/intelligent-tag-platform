@@ -171,12 +171,13 @@ class RunCreatedOut(BaseModel):
 
 class ClosedConfigDefaultsOut(BaseModel):
     """评测起跑配置缺省值（closed-run-config 2026-12，per-run 配置 Task 5）：
-    17 键 flat，键名与起跑请求的分组字段一致（recall_mode 等见
-    run_config 模块 docstring 的 partial 键契约，含 scorer 组两键——
-    臂选择键 Phase 5 退役，v5 恒走）；值为 `resolve_eval_config(settings,
-    None)` 的评测缺省形态——enabled=False（D1：不回落 settings 开关）、
-    sf/gate/max_tags 取常量；各组权重为归一化最短十进制串
-    （"0.2,0.5,0.3" 款式）；scorer 组缺省 25 / "0.5,0.5,0.0"
+    17 键 flat，键名与起跑请求的字段一致（recall_mode 等见 run_config 模块
+    docstring 的 partial 键契约，含 scorer 组两键——臂选择键 Phase 5 退役，
+    v5 恒走；以及顶层打标策略 `strategy`——整库直选对照臂 2026-12-20，
+    不属任何分组）；值为 `resolve_eval_config(settings, None)` 的评测缺省
+    形态——enabled=False（D1：不回落 settings 开关）、sf/gate/max_tags 取
+    常量、strategy 取 pipeline（多腿打分）；各组权重为归一化最短十进制串
+    （"0.2,0.5,0.3" 款式）；scorer 组缺省 10 / "0.5,0.5,0.0"
     （closed-scorer phase1/2，视觉腿默认关）。"""
 
     recall_mode: str
@@ -195,6 +196,7 @@ class ClosedConfigDefaultsOut(BaseModel):
     fusion_j: float
     relevance_batch: int
     scorer_evi_weights: str
+    strategy: str
 
 
 class RunConfigOut(BaseModel):
@@ -235,7 +237,12 @@ class RunSummaryOut(BaseModel):
     老 run 无 → None）。
 
     input_modality（消融档位留痕，2027-01）：plot / plot_dialogue /
-    plot_dialogue_frame；老 run 无该键 → None（「暂无」）。"""
+    plot_dialogue_frame；老 run 无该键 → None（「暂无」）。
+
+    strategy（打标策略，整库直选对照臂 2026-12-20）：pipeline（多腿打分）/
+    direct（整库直选），取 meta.config 的顶层留痕（run_config.meta_config
+    写出）；字段引入前的 run——meta 无 config 键、config 不是字典或其中
+    没有 strategy——一律 None（「暂无」，不替旧 run 补写缺省值）。"""
 
     run_id: str
     dataset_id: str | None = None
@@ -247,6 +254,7 @@ class RunSummaryOut(BaseModel):
     finished_at: str | None = None
     error: str | None = None
     input_modality: str | None = None
+    strategy: str | None = None
     p10: float | None = None
     r10: float | None = None
     r10_n_valid: int | None = None
@@ -875,12 +883,13 @@ def create_eval_run(
     confidence: BaseModel | None = None,
     scorer: BaseModel | None = None,
     target_scopes: list[str] | None = None,
+    strategy: str | None = None,
     input_modality: str = "plot_dialogue_frame",
 ) -> RunCreatedOut:
-    """起跑（错误映射集中处）：输入路径 422（三路径校验 + target_scopes
-    词表在 API 层）→ 未知 dataset 404（推导口径才扫描——显式 gt_path 已
-    按文件校验）→ 配置语义 400（per-run 权重串等，closed-run-config
-    2026-12）→ 校验失败 400 → busy 409。
+    """起跑（错误映射集中处）：输入路径 422（三路径校验 + target_scopes /
+    strategy 词表在 API 层）→ 未知 dataset 404（推导口径才扫描——显式
+    gt_path 已按文件校验）→ 配置语义 400（per-run 权重串等，
+    closed-run-config 2026-12）→ 校验失败 400 → busy 409。
     自定义 θ/K 档位退役（报告重设计 2026-12-01：档位全局固定，用户 spec
     「启动阈值：档位只设置三档」——service.start 落固定档进 meta）。
 
@@ -890,12 +899,17 @@ def create_eval_run(
     未知键——含已退役的臂选择 `scorer` 键，旧客户端发该键 422），各自
     `model_dump(exclude_none=True)` 按
     recall→ranking→confidence→scorer 序合并成 flat partial（键集 =
-    run_config 的 partial 契约 18 键，含顶层 target_scopes——粒度选择，
-    scope-unification 2026-12，分组模型之外直传，None 同未覆盖）→
+    run_config 的 partial 契约 18 键，含两个分组之外直传的顶层键——
+    target_scopes 粒度选择，scope-unification 2026-12；strategy 打标
+    策略，整库直选对照臂 2026-12-20；两者 None 同未覆盖）→
     `resolve_eval_config` 一次定格
     resolved 快照传 `service.start(config=...)`；非法权重串 ValueError
     在此 catch → 400（detail 原文带参数名），校验序在路径 422/dataset
     404 之后、service.start 之前（语义校验失败不占 busy 位）。
+
+    `strategy` 取 pipeline / direct（词表由请求模型把关）：direct 时
+    service.start 另做直选的起跑校验（无可选标签 / 全局输出上限超过可选
+    标签数 / 开启置信度计算 → EvalValidationError → 400）。
 
     input_modality（消融档位，2027-01）：router 层 Literal 三值校验后
     透传 service.start——非法值在 service 起跑校验（400）。"""
@@ -908,6 +922,7 @@ def create_eval_run(
         if group is not None:
             partial.update(group.model_dump(exclude_none=True))
     partial["target_scopes"] = target_scopes
+    partial["strategy"] = strategy
     try:
         config = resolve_eval_config(service.settings, partial)
     except ValueError as exc:  # 权重串非法等：带参数名的语义校验错
@@ -1120,7 +1135,8 @@ def get_closed_config_defaults(service) -> ClosedConfigDefaultsOut:
     """评测起跑配置缺省值（closed-run-config Task 5）：`resolve_eval_config(
     service.settings, None)` 的评测缺省形态逐字段转 17 键 flat（键名同请求
     字段，enabled 映射自 confidence_enabled；scorer 组两键——臂选择键
-    Phase 5 退役，v5 恒走）；各组权重经 `_weights_str`
+    Phase 5 退役，v5 恒走；顶层 strategy 打标策略直取 config.strategy
+    ——评测缺省恒 pipeline，多腿打分）；各组权重经 `_weights_str`
     落归一化最短十进制串。起跑表单的缺省值单一来源——与实际起跑解析同
     函数，展示值与生效值不可能漂移。"""
     config = resolve_eval_config(service.settings, None)
@@ -1143,6 +1159,7 @@ def get_closed_config_defaults(service) -> ClosedConfigDefaultsOut:
         # 评测缺省常量直读
         relevance_batch=config.relevance_batch,
         scorer_evi_weights=_weights_str(config.scorer_evi_weights),
+        strategy=config.strategy,
     )
 
 

@@ -1,7 +1,10 @@
 // 闭环评测报告视图（四标签页工作区）：
 // - 顶部口径选择器条（K / θ 对 / N）+ 4 栏核心指标 KPI 卡片；
 // - 四标签页分治：总览与漏斗 | 指标网格（θ×K / N×K / nDCG）| 单片诊断 | 异常与产物，
-//   彻底告别 8 节长表纵向无限堆叠。
+//   彻底告别 8 节长表纵向无限堆叠；
+// - 整库直选报告（report.strategy === 'direct'）：banner / warning 之后显示与 report.md
+//   同文的报告说明（排序类指标不反映模型排序），整体漏斗区块换成一句说明，单片
+//   明细表按直选渲染；没有 strategy 键的报告（多腿打分 run 与旧报告）渲染不变。
 import { Alert, Collapse, Empty, Select, Spin, Table, Tabs, Typography } from 'antd'
 import type { TableProps } from 'antd'
 import { useEffect, useState } from 'react'
@@ -19,8 +22,9 @@ import {
 } from '../api/eval'
 import BarChart from './BarChart'
 import type { BarItem } from './BarChart'
-import ClosedEvalMovieTable, { RunFunnelSummary } from './ClosedEvalMovieTable'
+import ClosedEvalMovieTable, { DirectRunFunnelNote, RunFunnelSummary } from './ClosedEvalMovieTable'
 import { DownloadIcon } from './ui/Icons'
+import { DIRECT_RUN_REPORT_NOTE } from '../shared/labels'
 
 const NA = '暂无'
 
@@ -264,11 +268,18 @@ export default function ClosedEvalReport({
   const gradedRows = (graded ?? []).filter((r) => r.lo === theta1 && r.hi === theta2)
   const coverageStats = `min ${na(report.coverage.min)} · 中位 ${na(report.coverage.median)} · max ${na(report.coverage.max)}`
   const calibre = report.calibre
+  // 整库直选报告（closed-direct-select 2026-12-20）：只有直选 run 的报告带 strategy
+  // 键（值恒为 "direct"）——以键判定，多腿打分 run 与旧报告一律按原样渲染
+  const direct = report.strategy === 'direct'
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       {report.banner !== null && <Alert type="warning" showIcon title={report.banner} />}
       {report.warning !== null && <Alert type="warning" showIcon title={report.warning} />}
+      {/* 整库直选报告说明：与 report.md 的说明行同文（shared/labels 的
+          DIRECT_RUN_REPORT_NOTE）——分数全为 1 且按标签 ID 顺序落盘，nDCG 与
+          Spearman 不反映模型给出的排序 */}
+      {direct && <Alert type="info" showIcon title={DIRECT_RUN_REPORT_NOTE} />}
 
       {/* 顶部指标口径选择器 + 4 栏关键结果速览 */}
       <div
@@ -376,8 +387,14 @@ export default function ClosedEvalReport({
                   />
                 </div>
 
+                {/* 整体漏斗区块：整库直选 run 没有召回、门控、挂载环节，换成一句说明
+                    （存活率与覆盖率说明一并不出），不再为漏斗拉取逐片摘要 */}
                 <div data-testid="funnel-section">
-                  <OverallFunnel runId={runId} />
+                  {direct ? (
+                    <DirectRunFunnelNote testId="report-funnel-direct" />
+                  ) : (
+                    <OverallFunnel runId={runId} />
+                  )}
                 </div>
 
                 <div className="ui-bento-2">
@@ -498,7 +515,12 @@ export default function ClosedEvalReport({
             label: '单片诊断',
             children: (
               <div data-testid="movie-section">
-                <ClosedEvalMovieTable runId={runId} params={params} showOverallFunnel={false} />
+                <ClosedEvalMovieTable
+                  runId={runId}
+                  params={params}
+                  showOverallFunnel={false}
+                  direct={direct}
+                />
               </div>
             ),
           },

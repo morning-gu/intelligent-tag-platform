@@ -13,8 +13,8 @@ JSON 字段名；未知键忽略，键集合法性由 API 层 pydantic extra="fo
 / frame_budget / generate_recall / max_tags / selection_threshold /
 sf_weights / gate_threshold / enabled / weights /
 variance_tolerance / fusion_j / relevance_batch / scorer_evi_weights
-/ target_scopes（臂选择键 `scorer` 已于 2026-12-16 Phase 5 退役——
-v5 恒走，旧客户端发该键在 API 层 422）。映射：enabled →
+/ target_scopes / strategy（臂选择键 `scorer` 已于 2026-12-16 Phase 5
+退役——v5 恒走，旧客户端发该键在 API 层 422）。映射：enabled →
 confidence_enabled、weights → confidence_weights、max_tags 直取；
 各键覆盖 ?? settings 回落，唯三例外：
 - confidence_enabled 评测缺省 False（不回落 settings.closed_confidence_
@@ -29,6 +29,12 @@ target_scopes（scope-unification 2026-12，粒度选择）无 settings 回落�
 缺省 None=全三级（content/scene/character）；list → tuple 定格，
 空值（缺键/None/空 list）同 None——生产链不起跑评测，回落形态
 `from_settings` 恒 None。
+strategy（整库直选对照臂 2026-12-20，打标策略，设计稿
+docs/superpowers/specs/2026-12-20-closed-direct-select-design.md）无
+settings 回落：取值见 `STRATEGIES`（pipeline=多腿打分，缺省；direct=
+整库直选），缺键/None 同未覆盖，词表外 ValueError；生产链不起跑评测，
+回落形态 `from_settings` 恒 pipeline——多腿打分管线因此零变化（兼容
+红线：请求不带该键、留痕没有该键时一律按多腿打分处理）。
 四个权重串键（sf_weights / evi_weights / weights / scorer_evi_weights）
 经 `parse_weight_triple` 解析；非法输入 ValueError 外抛（消息带参数名），
 编排层 catch → 400。
@@ -61,6 +67,16 @@ _SCORER_EVI_WEIGHTS: tuple[float, float, float] = (0.5, 0.5, 0.0)
 # 评分臂留痕常量（Phase 5）：臂选择已退役、v5 恒走——meta_config 的
 # scorer 组恒落 "v5"（读侧（前端 summary）与重试守卫按此识别），非配置。
 _SCORER_ARM: str = "v5"
+
+# 打标策略词表（整库直选对照臂 2026-12-20）：pipeline = 多腿打分（召回 →
+# 相关性打分与门控 → 证据打分 → 加权排序选择，缺省）；direct = 整库直选
+# （一次调用从全部可选标签里选出 Top-K，见 closed/direct_select 与
+# producer 入口的策略分派）。无 settings 字段——只经评测起跑请求开启，
+# 生产链回落形态恒 pipeline。词表用 tuple 而非 set：成员判定对不可哈希的
+# 非法取值（如 list）同样落到 ValueError，而不是 TypeError。
+STRATEGY_PIPELINE: str = "pipeline"
+STRATEGY_DIRECT: str = "direct"
+STRATEGIES: tuple[str, ...] = (STRATEGY_PIPELINE, STRATEGY_DIRECT)
 
 
 def parse_weight_triple(raw: str, name: str) -> tuple[float, float, float]:
@@ -98,7 +114,10 @@ class ClosedRunConfig:
     臂选择字段已退役（Phase 5，2026-12-16）——v5 恒走，臂值只在 meta
     留痕（`meta_config` 恒写 "v5" 常量）。target_scopes（scope-
     unification 2026-12，粒度选择）为评测请求字段：None=全三级
-    （content/scene/character），生产链回落形态恒 None。
+    （content/scene/character），生产链回落形态恒 None。strategy（整库
+    直选对照臂 2026-12-20）为打标策略：pipeline（多腿打分，缺省）/ direct
+    （整库直选），词表见 `STRATEGIES`；同为评测请求字段，生产链回落形态
+    恒 pipeline。
     """
 
     recall_mode: str = "per_dir"
@@ -124,6 +143,10 @@ class ClosedRunConfig:
     # 粒度选择（scope-unification 2026-12）：评测请求字段，None=全三级
     # （content/scene/character）；生产链无此配置（from_settings 不读）
     target_scopes: tuple[str, ...] | None = None
+    # 打标策略（整库直选对照臂 2026-12-20）：评测请求字段，pipeline=多腿
+    # 打分（缺省）、direct=整库直选；生产链无此配置（from_settings 不设，
+    # 取数据类缺省——恒 pipeline）
+    strategy: str = STRATEGY_PIPELINE
 
 
 def from_settings(settings) -> ClosedRunConfig:
@@ -135,7 +158,9 @@ def from_settings(settings) -> ClosedRunConfig:
       不动，无 settings 字段）；
     - relevance_batch / scorer_evi_weights 恒常量（无 settings 字段）；
     - confidence_enabled 跟 settings.closed_confidence_enabled（区别
-      于评测缺省 False）。
+      于评测缺省 False）；
+    - strategy 不设（数据类缺省 pipeline——生产链恒多腿打分，无
+      settings 字段）。
     """
     return ClosedRunConfig(
         recall_mode=settings.closed_recall_mode,
@@ -184,7 +209,8 @@ def resolve_eval_config(settings, partial: dict | None) -> ClosedRunConfig:
     partial 取 None 视作未覆盖（0/false 是合法显式值）；partial 为
     None/空 → 全回落。例外（confidence_enabled ?? False、sf/gate/
     max_tags ?? 常量、target_scopes ?? None——无 settings 回落，None=
-    全三级）与权重串解析见模块 docstring；非法权重串 ValueError 外抛
+    全三级、strategy ?? pipeline——无 settings 回落）与权重串解析见模块
+    docstring；非法权重串与词表外的 strategy 同为 ValueError 外抛
     （编排层 catch → 400 带参数名）。
     """
     overrides = partial or {}
@@ -197,6 +223,13 @@ def resolve_eval_config(settings, partial: dict | None) -> ClosedRunConfig:
     sf_raw = overrides.get("sf_weights")
     confidence_raw = overrides.get("weights")
     scorer_evi_raw = overrides.get("scorer_evi_weights")
+    # 打标策略：无 settings 回落，缺键/None → 多腿打分；词表外显式报错
+    # （不静默回落缺省——拼错的策略名若被当成多腿打分，起跑的就不是
+    # 用户要的那个对照臂）
+    strategy = pick("strategy", STRATEGY_PIPELINE)
+    if strategy not in STRATEGIES:
+        raise ValueError(
+            f"strategy 需为 pipeline 或 direct，当前: {strategy!r}")
     return ClosedRunConfig(
         recall_mode=pick("recall_mode", settings.closed_recall_mode),
         recall_multiplier=pick(
@@ -243,6 +276,7 @@ def resolve_eval_config(settings, partial: dict | None) -> ClosedRunConfig:
         # 缺键/None/空 list → None（全三级口径），list → tuple 定格
         target_scopes=(
             tuple(v) if (v := overrides.get("target_scopes")) else None),
+        strategy=strategy,
     )
 
 
@@ -252,15 +286,18 @@ def _weights_str(weights: tuple[float, float, float]) -> str:
 
 
 def meta_config(config: ClosedRunConfig) -> dict:
-    """D4 生效值全集：顶层 target_scopes 键 + 四分组 dict（含不可配项的
-    生效值），落 meta 的 `config` 键（请求覆盖 + 回落值，事后归因不翻
-    部署记录）。
+    """D4 生效值全集：顶层 target_scopes / strategy 两键 + 四分组 dict（含
+    不可配项的生效值），落 meta 的 `config` 键（请求覆盖 + 回落值，事后
+    归因不翻部署记录）。
 
     顶层 target_scopes（scope-unification 2026-12，粒度选择）不属分组
     ——粒度作用于全链（producer 池过滤起），list 形留痕（与请求字段同
-    名同序，Task 8 前端配置摘要消费），None=全三级。recall 组 10 键含
-    不可配但留痕的 λ/生成腿 count/min_cos/global 臂 top_k；键名沿设计稿
-    D 组（mode/multiplier/per_dir_cap 组内省前缀，recall_lambda /
+    名同序，Task 8 前端配置摘要消费），None=全三级。顶层 strategy（整库
+    直选对照臂 2026-12-20，打标策略）与之同级、同理不属分组——它决定
+    producer 入口走多腿打分还是整库直选；留痕取值即 `STRATEGIES` 词表，
+    读侧对缺键的旧留痕回落 pipeline（见 `config_from_meta`）。recall 组
+    10 键含不可配但留痕的 λ/生成腿 count/min_cos/global 臂 top_k；键名沿
+    设计稿 D 组（mode/multiplier/per_dir_cap 组内省前缀，recall_lambda /
     recall_top_k_per_type 沿 settings 款式）；各组权重以归一化逗号串落
     （如 "0.2,0.5,0.3"，与 settings 款式一致；0.30 落 "0.3" 最短表示）。
     scorer 组三键：臂值恒 `_SCORER_ARM`（"v5"）常量留痕（Phase 5 臂
@@ -271,6 +308,7 @@ def meta_config(config: ClosedRunConfig) -> dict:
     return {
         "target_scopes": (list(config.target_scopes)
                           if config.target_scopes else None),
+        "strategy": config.strategy,
         "recall": {
             "mode": config.recall_mode,
             "multiplier": config.recall_multiplier,
@@ -314,6 +352,8 @@ def config_from_meta(recorded: dict) -> ClosedRunConfig:
     `parse_weight_triple` 归一，round-trip 与原 config 字段相等）。
     顶层 target_scopes 同键逆映射（scope-unification 2026-12）——
     老记录无键/空值 → None（全三级口径，兼容红线），list → tuple。
+    顶层 strategy 同键逆映射（整库直选对照臂 2026-12-20）——老记录无键
+    → pipeline（多腿打分，兼容红线：重试旧 run 不会误入直选）。
     评分臂守卫（Phase 5，2026-12-16）：scorer 组缺失（本组落盘前的
     旧三组 meta）或臂值非 "v5"（legacy 臂产物）→ ValueError——臂已
     退役、配置无法重建（主守卫在 eval service.retry 的早期拒绝，此处
@@ -352,4 +392,5 @@ def config_from_meta(recorded: dict) -> ClosedRunConfig:
             scorer["evi_weights"], "scorer_evi_weights"),
         target_scopes=(tuple(roles) if (roles := recorded.get("target_scopes"))
                        else None),
+        strategy=recorded.get("strategy", STRATEGY_PIPELINE),
     )

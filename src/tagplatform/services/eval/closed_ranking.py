@@ -58,6 +58,7 @@ __all__ = [
     "DEFAULT_THETA_P",
     "DEFAULT_THETA_R",
     "DEFAULT_THETAS",
+    "PER_MOVIE_METRIC_KEYS",
     "ClosedReport",
     "ClosedSample",
     "GridPoint",
@@ -66,6 +67,7 @@ __all__ = [
     "evaluate_closed",
     "gt_top_ids",
     "make_grader",
+    "per_movie_metrics",
     "random_precision_recall",
     "spearman",
     "window_hits",
@@ -186,6 +188,54 @@ def make_grader(lo: float, hi: float) -> Callable[[float], float]:
         return 0.0
 
     return grade
+
+
+# ---------------------------------------------------------------- 单片五指标（配对对比取数，Task 9）
+
+# 逐片五指标的键与输出序（scripts/eval_closed_compare.py 按此序逐指标配对；
+# 与 per_movie_metrics 返回 dict 的插入序一致，测试钉死）
+PER_MOVIE_METRIC_KEYS: tuple[str, ...] = (
+    "P@10(θ.2)", "R@10(θ.8)", "P@10(N=3)", "R@10(N=3)", "nDCG@10")
+
+
+def per_movie_metrics(ranked: tuple[str, ...],
+                      relevance: dict[str, float]) -> dict[str, float | None]:
+    """单片五指标：配对对比脚本（scripts/eval_closed_compare.py）的取数原语。
+
+    口径与 `evaluate_closed` 的对应格完全一致（同一批原语 + 同一批缺省
+    常数：K=DEFAULT_K_P、θ 取 DEFAULT_THETA_P/DEFAULT_THETA_R、N 取
+    DEFAULT_N），脚本逐片取值后做配对 bootstrap，宏平均才有对应的逐片
+    原值可比：
+
+    - P@10(θ.2) / R@10(θ.8)：θ 系指标按格平均同款——该 θ 下相关集为空
+      的影片不进网格格平均（GridPoint.n_valid 只记非空片），这里同样记
+      None（None≠0）；配对脚本据此只在两侧都有值的影片上做差；
+    - P@10(N=3) / R@10(N=3)：N×K 网格 (k=K, n=N) 格同款——P = 交集/K
+      （固定分母）、R = 交集/实际窗大小；relevance 非空则窗恒非空，两值
+      恒有定义（计分清单空的 ok 片 hits=0，记 0.0 与 n_grid 同款）；
+    - nDCG@10：连续增益 nDCG（k=K）。ndcg_at_k 不返回 None（空表/理想
+      DCG≤0 记 0.0），空 relevance 已在入口整体置 None，无需再判。
+
+    relevance 为空（影片无交集标签）：五项全 None——与网格把这类影片
+    剔出所有平均的口径一致，调用方（脚本）按指标逐片剔除。
+    """
+    if not relevance:
+        return {key: None for key in PER_MOVIE_METRIC_KEYS}
+    strong_p = any(v >= DEFAULT_THETA_P for v in relevance.values())
+    strong_r = any(v >= DEFAULT_THETA_R for v in relevance.values())
+    window = gt_top_ids(relevance, DEFAULT_N * DEFAULT_K_P)
+    hits = window_hits(ranked, window, DEFAULT_K_P)
+    return {
+        "P@10(θ.2)": (precision_at_k(ranked, relevance, DEFAULT_K_P,
+                                     relevant_grade=DEFAULT_THETA_P)
+                      if strong_p else None),
+        "R@10(θ.8)": (recall_at_k(ranked, relevance, DEFAULT_K_P,
+                                  relevant_grade=DEFAULT_THETA_R)
+                      if strong_r else None),
+        "P@10(N=3)": hits / DEFAULT_K_P,
+        "R@10(N=3)": hits / len(window),
+        "nDCG@10": ndcg_at_k(ranked, relevance, DEFAULT_K_P),
+    }
 
 
 # ---------------------------------------------------------------- 样本与报告

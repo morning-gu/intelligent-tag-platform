@@ -1,5 +1,12 @@
 # 场景级闭环评测改造方案
 
+> 拍板记录（2026-12-20 讨论定稿）：
+> 1. 种子 GT 纳入本轮：5-10 部片小规模种子 GT 与评测机器一起做（§3.3）。
+> 2. 第一期实现 `GenerationSpec.eval_scene_ids` 评测过滤（§4.1），`ignored_scene_instances` 随之退役。
+> 3. 角色 GT 只标表序前 10（落在角色级 doc §3.1）。
+> 4. scene 先行走完整四阶段，character 第二轮复用泛化。
+> 5. 随机基线沿用解析式，不采样（§4.4）。
+>
 > 基线：当前闭环评测代码支持 `content / scene / character` 三种生成粒度；场景级生成已按“每场景 Top 2”执行。本文只讨论参与打标场景内的标签评测，不引入高光场景识别，也不评估“该场景是否应该打标”。
 
 ## 1. 目标与边界
@@ -62,10 +69,11 @@ tt0000002,scene_002,t3,1.0
 
 规则：
 
-1. `sceneId` 必须能在对应影片的 `content.json.scenes[].scene_id` 中找到。
+1. `sceneId` 必须能在对应影片的 `content.content.scenes[].scene_id` 中找到（注意嵌套层级：顶层是 `content` 键）。
 2. 同一 `(movieId, sceneId, tagId)` 重复时，后写覆盖前写，并在读取报告中计数。
 3. `relevance` 仍使用 0-1 分数；若是人工 0/1 标注，相关门槛取 1。
 4. GT 中出现的 `(movieId, sceneId)` 就是参与评测的场景集合，非 GT 场景不参与指标。
+5. `tagId` 与场景级标签库（`docs/tags/movietags-gyt360-scene.xlsx`，53 个稳定唯一 tag_id，2026-12-20 跨加载核验）绑定——GT 的 tag 命名空间就是该库的 tag_id，换库即换 GT。
 
 ### 3.2 数据集扫描
 
@@ -82,6 +90,30 @@ tt0000002,scene_002,t3,1.0
 
 前端数据集列表增加 `scope` 与 `n_scenes`。选择 scene 数据集时自动把打标粒度设为 `["scene"]`。
 
+### 3.3 种子 GT 制作（拍板 1：本轮一起做）
+
+评测机器做完没有 GT 就是空转，本轮附带一份小规模种子 GT 验证全链路。
+
+范围与形态：
+
+1. 5-10 部片，从 preset30 的 usable 片中选（与既有闭环评测同源，便于后续对照扩量）。
+2. 产出 `gt/scene-seed.csv`，四列 `movieId,sceneId,tagId,relevance`（§3.1 同款契约）。
+3. relevance 用人工 0/1（相关 = 1，不相关不写行）；主门槛 θ=1（§4.4 的 0/1 档）。
+
+标注规范：
+
+1. 只标高光场景：叙事变化、观众情绪回报、表现记忆点三类至少占其一；平场不标。
+2. `tagId` 取 `docs/tags/movietags-gyt360-scene.xlsx` 的稳定 tag_id。
+3. `sceneId` 必须在该片 `content.content.scenes[]` 中存在。
+4. 每场景标签数宁缺毋滥；预期每片 2-5 个参与场景。
+
+流程（默认决定，可改）：
+
+1. LLM 预标：基于 content.json 的场景描述 + 台词，按场景逐个提名候选标签。不跑系统打标链路——GT 与系统产出同源会使指标失真。
+2. 人工逐行复核：对照场景描述/台词（必要时看片段）确认或剔除，定稿 relevance。
+3. 复核后 CSV 落 `data/MovieTags/gt/scene-seed.csv`（GT 不入 git，与联网 GT 口径一致）。
+4. 预标脚本按可复用维护脚本口径放 `scripts/`（扩量时复用），不配 pytest 用例。
+
 ## 4. 后端评测逻辑
 
 ### 4.1 总体流程
@@ -92,14 +124,18 @@ tt0000002,scene_002,t3,1.0
 读取 scene GT
 → 选片
 → 加载标签库并校验 scene 标签交集
-→ build_spec(target_scopes=["scene"])
-→ producer 产出场景实例
+→ build_spec(target_scopes=["scene"], eval_scene_ids=GT 场景)
+→ producer 只对 GT 场景打标
 → raw_results 写盘
 → assemble_scene_report
 → report.json / report.md / metrics.csv
 ```
 
-第一期不改 producer：系统仍可对 content.json 中的场景执行打标；评测层只统计 GT 声明的参与场景。非 GT 场景上的产出不进指标，只进入 `ignored_scene_instances` 计数。若后续需要降低评测成本，再为 `GenerationSpec` 增加 `eval_scene_ids` 过滤。
+拍板 2：本期实现 `GenerationSpec.eval_scene_ids` 评测过滤（frozenset，None = 不过滤，生产链零变化）。依据是场景打分的独立性：场景池逐场景独立打分、`select_mount_rows` 按挂载点分组独立截断，过滤 GT 外场景不改变 GT 场景的任何产出，指标无偏、纯省成本（场景中位 10 个/片、最大 58，而 GT 每片通常只覆盖 2-5 个场景）。实现要点：
+
+1. producer 的场景池遍历只走 `eval_scene_ids` 内的场景；`_scene_ids(content)` 的挂载解析映射保持全量（只过滤打分池，不过滤证据映射）。
+2. 过滤后非 GT 场景零产出，`ignored_scene_instances` 恒 0，字段从报告结构中删除（§4.6）。
+3. 本轮 scene-only：库只含 scene scope 目录，角色池天然为空，过滤不涉及角色池；character 轮若加 `eval_character_ids` 同款处理。
 
 ### 4.2 起跑校验
 
@@ -173,10 +209,10 @@ system_scores_s =
 2. 辅助口径：先按影片求场景均值，再跨影片宏平均，用于观察单片场景数是否主导结果。
 3. 失败影片的场景不进入平均，计入 `failed_scenes`。
 
-基线：
+基线（拍板 5：随机基线沿用解析式，与内容级同款、免采样可复现）：
 
-1. 随机基线：每场景从 scene tag universe 中均匀抽 2 个。
-2. 先验基线：按全数据集场景 GT 标签均值或频率排序，每个场景取全局 Top 2，用于检验模型是否具备场景定位能力。
+1. 随机基线：复用 `random_precision_recall` 解析期望（E[P]=r/n、E[R]=min(k,n)/n），逐场景算好宏平均，不采样。
+2. 先验基线：按全数据集场景 GT 标签均值或频率排序，每个场景取全局 Top 2，用于检验模型是否具备场景定位能力；只作报告参照行（禁先验纪律：数据集统计量不入系统侧）。
 
 ### 4.5 场景漏斗与归因
 
@@ -216,8 +252,7 @@ tag_id, target_type, target_id, outcome, applicability, sf
       "valid": 82,
       "invalid": 4,
       "no_output": 9,
-      "failed_scenes": 3,
-      "ignored_scene_instances": 12
+      "failed_scenes": 3
     }
   },
   "grid": [
@@ -478,13 +513,15 @@ assemble_report 只把 target_type == "content" 的 produced 行
 2. 为多粒度产出补内容级去重测试。
 3. 确认现有 content 指标不变。
 
-### Phase 2：场景数据集与报告
+### Phase 2：场景数据集、评测过滤与报告
 
-1. 新增 scene GT 读取与扫描。
-2. 新增 scene report 纯函数。
-3. `ClosedEvalService.start` 支持 scene GT。
-4. `raw_results.json` 写入嵌套 scene GT。
-5. 落盘 `report.json / report.md / metrics.csv`。
+1. 新增 scene GT 读取与扫描（四列表头互斥判别，与 content/websearch 同款手法）。
+2. `GenerationSpec.eval_scene_ids` 字段 + producer 场景池过滤（§4.1）。
+3. 新增 scene report 纯函数（schema 3 独立结构；`HitRate@2` 新原语进 closed_ranking）。
+4. `ClosedEvalService.start` 支持 scene GT（scope 校验、交集校验、每片 GT 场景匹配校验）。
+5. `raw_results.json` 写入嵌套 scene GT。
+6. 落盘 `report.json / report.md / metrics.csv`。
+7. 种子 GT 制作（§3.3）：预标脚本 + 人工复核，产出 `gt/scene-seed.csv`。
 
 ### Phase 3：场景读侧 API
 
@@ -517,14 +554,18 @@ assemble_report 只把 target_type == "content" 的 produced 行
    - GT 零交集场景不入平均。
    - 同标签跨场景不去重。
    - 场景宏平均与影片宏平均正确。
-4. trace：
+4. eval_scene_ids 过滤（拍板 2）：
+   - 非 GT 场景不进入场景池（零候选、零打分）。
+   - GT 场景的产出与全量打标时一致（过滤独立性）。
+   - None = 不过滤，生产链行为不变。
+5. trace：
    - 按 `(tag_id, target_type, target_id)` 聚合。
    - `m_cap` 与 `kept_below_k` 区分正确。
-5. service：
+6. service：
    - scene GT + `target_scopes=["scene"]` 起跑成功。
    - scope 不匹配报 400。
    - 库与 GT 零交集报 400。
-6. API：
+7. API：
    - `/scenes` 摘要。
    - 场景明细。
    - content run 访问 scene 端点返回 400。
@@ -544,4 +585,6 @@ assemble_report 只把 target_type == "content" 的 produced 行
 2. 场景级 run 的每个计分样本都能追溯到 `(movieId, sceneId)`。
 3. 每场景最多参与指标计算的产出数为 2。
 4. 同一标签出现在多个场景时不被去重。
-5. 前端能从 run 摘要进入场景报告，并下钻到单个场景的 Top 2、漏检和 trace。
+5. 非 GT 场景无打标产出（eval_scene_ids 过滤生效）。
+6. 种子 GT（`gt/scene-seed.csv`）起跑全链路成功并产出报告。
+7. 前端能从 run 摘要进入场景报告，并下钻到单个场景的 Top 2、漏检和 trace。

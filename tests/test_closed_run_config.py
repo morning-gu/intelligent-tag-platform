@@ -11,11 +11,11 @@
   权重串 ValueError 外抛（编排层 catch → 400 带参数名）；
 - from_settings：settings 现值 + sf/gate 恒常量 + confidence_enabled
   跟 settings.closed_confidence_enabled（与评测缺省 False 成对照）；
-- meta_config：顶层 scope 键 + 四分组键集（recall 10 键／ranking 5 键／
+- meta_config：顶层 scope 键 + 四分组键集（recall 10 键／ranking 4 键／
   confidence 4 键／scorer 3 键）与权重归一化逗号串格式（"0.2,0.5,0.3"
   款式）；
 - scorer 组（closed-scorer phase1/2 引入；Phase 5 2026-12-16 臂选择
-  退役）：`ClosedRunConfig` 无 scorer 字段；评测缺省 25 /
+  退役）：`ClosedRunConfig` 无 scorer 字段；评测缺省 10 /
   (0.5,0.5,0.0)（无 settings 回落）；partial 两键覆盖
   （scorer_evi_weights 权重串经 parse_weight_triple，scorer 键传入被
   忽略——未知键忽略语义）；meta 第四组臂值恒 "v5" 常量留痕；
@@ -23,7 +23,10 @@
 - config_for_spec：spec.closed_config 非 None 原样透传，None 回落
   get_settings()（函数内延迟 import 路径）；
 - settings 两个权重 property 委托 parse_weight_triple（收口后同源
-  同错：合法解析 + 非法带字段名报错）。
+  同错：合法解析 + 非法带字段名报错）；
+- strategy（整库直选对照臂 2026-12-20，打标策略）：缺省与显式 None →
+  pipeline、direct 覆盖、词表外 ValueError；from_settings 不设该字段
+  （生产链恒 pipeline）；meta 顶层留痕可逆映射，老留痕无键 → pipeline。
 
 夹具口径：_nondefault_settings 显式传参构造非缺省 Settings（压掉
 env/.env，且所有被测字段偏离缺省——回落读错字段／漏回落即红）。
@@ -229,12 +232,14 @@ def test_from_settings_reads_settings_and_constants():
 
 def test_meta_config_group_keys():
     """顶层 scope 键 + 四分组键集：顶层 target_scopes（粒度选择，scope-
-    unification 2026-12）+ recall 10 键／ranking 5 键／confidence 4 键／
-    scorer 3 键（scorer 组内 evi_weights 键名沿 ranking 组款式——组名即
-    命名空间，非 scorer_evi_weights）。"""
+    unification 2026-12）与 strategy（打标策略，整库直选对照臂
+    2026-12-20——与 target_scopes 同级，不属分组）+ recall 10 键／
+    ranking 4 键／confidence 4 键／scorer 3 键（scorer 组内 evi_weights
+    键名沿 ranking 组款式——组名即命名空间，非 scorer_evi_weights）。"""
     meta = meta_config(ClosedRunConfig())
     assert set(meta) == {
-        "recall", "ranking", "confidence", "scorer", "target_scopes"}
+        "recall", "ranking", "confidence", "scorer", "target_scopes",
+        "strategy"}
     assert set(meta["recall"]) == {
         "mode", "multiplier", "per_dir_cap", "batch_size", "frame_budget",
         "generate_recall", "generate_recall_count",
@@ -332,7 +337,7 @@ def test_settings_weight_properties_invalid_raise_with_field_name(
 
 def test_defaults_no_scorer_field():
     """字段退役：`ClosedRunConfig` 无 scorer 字段（dataclasses.fields
-    不含）；另两键评测缺省 25 / (0.5,0.5,0.0)。
+    不含）；另两键评测缺省 10 / (0.5,0.5,0.0)。
 
     非缺省 settings 下断言——两键无 settings 回落（settings 不加字段）；
     臂值不再可配，只在 meta 留痕（meta_config 恒写常量 "v5"）。
@@ -438,3 +443,50 @@ def test_target_scopes_resolve_and_meta_roundtrip():
     keyless = meta_config(ClosedRunConfig(target_scopes=("scene",)))
     keyless.pop("target_scopes")
     assert config_from_meta(keyless).target_scopes is None
+
+
+# ---- strategy（整库直选对照臂 2026-12-20，打标策略） ----
+
+def test_strategy_resolve_validate_and_meta_roundtrip():
+    """strategy 贯通：缺省与显式 None → pipeline；direct 覆盖；词表外
+    ValueError；生产链回落形态恒 pipeline；meta 顶层留痕可逆映射；老留痕
+    无键 → pipeline（Review Focus 3）。"""
+    assert resolve_eval_config(Settings(), {}).strategy == "pipeline"
+    assert resolve_eval_config(
+        Settings(), {"strategy": None}).strategy == "pipeline"
+    assert resolve_eval_config(
+        Settings(), {"strategy": "direct"}).strategy == "direct"
+    with pytest.raises(ValueError, match="strategy"):
+        resolve_eval_config(Settings(), {"strategy": "nope"})
+    assert from_settings(Settings()).strategy == "pipeline"
+    record = meta_config(ClosedRunConfig(strategy="direct"))
+    assert record["strategy"] == "direct"
+    assert config_from_meta(record).strategy == "direct"
+    keyless = meta_config(ClosedRunConfig(strategy="direct"))
+    keyless.pop("strategy")
+    assert config_from_meta(keyless).strategy == "pipeline"
+
+
+# ---- 补充用例：策略词表精确匹配、词表常量与字段缺省 ----
+
+@pytest.mark.parametrize("bad", ["nope", "DIRECT", "Pipeline", "", 1, ["direct"]])
+def test_strategy_vocabulary_is_exact(bad):
+    """词表精确匹配：大小写变体、空串、非字符串一律 ValueError（不静默
+    归一、不回落缺省），消息带字段名与收到的值。"""
+    with pytest.raises(ValueError, match="strategy 需为 pipeline 或 direct"):
+        resolve_eval_config(Settings(), {"strategy": bad})
+
+
+def test_strategy_constants_and_default_field():
+    """词表常量与字段缺省：STRATEGIES 恰为两个策略名，缺省即多腿打分；
+    显式 pipeline 与缺省解析结果逐字段相等（兼容红线的配置侧）。"""
+    from tagplatform.services.generation.closed.run_config import (
+        STRATEGIES, STRATEGY_DIRECT, STRATEGY_PIPELINE)
+
+    assert (STRATEGY_PIPELINE, STRATEGY_DIRECT) == ("pipeline", "direct")
+    assert STRATEGIES == (STRATEGY_PIPELINE, STRATEGY_DIRECT)
+    assert ClosedRunConfig().strategy == STRATEGY_PIPELINE
+    assert (resolve_eval_config(Settings(), {"strategy": "pipeline"})
+            == resolve_eval_config(Settings(), {}))
+    # 生产链回落形态不读 settings：非缺省 settings 下仍是多腿打分
+    assert from_settings(_nondefault_settings()).strategy == "pipeline"

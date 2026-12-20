@@ -32,3 +32,12 @@ Object.defineProperty(window, 'ResizeObserver', {
   writable: true,
   value: ResizeObserverStub,
 })
+
+// jsdom 未实现伪元素样式查询：antd 的 wave/度量逻辑会带 ::before 等
+// 伪元素参数调用 getComputedStyle，jsdom 每次打一条 "Not implemented:
+// Window's getComputedStyle() method: with pseudo-elements" 通知（全套件
+// 90+ 行噪音）。测试不断言伪元素样式——吞掉伪元素参数退化为元素本体的
+// 样式查询，不再触发通知。
+const nativeGetComputedStyle = window.getComputedStyle.bind(window)
+window.getComputedStyle = ((el: Element) =>
+  nativeGetComputedStyle(el)) as typeof window.getComputedStyle

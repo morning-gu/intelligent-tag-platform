@@ -1,5 +1,7 @@
 # 角色级闭环评测改造方案
 
+> 拍板记录（2026-12-20）：场景级先行（分歧点 4），本 doc 为第二轮复用泛化时的蓝本；已定口径提前落文——角色 GT 只标表序前 10（§3.1）、随机基线解析式（§4.4）、稳定 tag_id 前置已解决（§2/§7.2）。角色级不加 `eval_character_ids` 过滤：GT 只标前 10 后，打标成本与 GT 天然对齐（producer 角色池恒为表序前 10）。角色级种子 GT 的范围与流程留到本轮启动时拍板。
+>
 > 基线：当前闭环评测代码支持 `content / scene / character` 三种生成粒度；角色级生成已按“每角色 Top 2”执行。本文只讨论参与打标角色内的标签评测，不引入角色选择、角色过滤或 TOP-10 评估。
 
 ## 1. 目标与边界
@@ -34,7 +36,7 @@
 需要注意的现状风险：
 
 1. 当前 `report.assemble_report` 构造内容级样本时未过滤 `target_type == "content"`。如果一次 run 同时勾选 content 和 character，角色实例可能混入内容级 `ranked`。改造时必须先修正内容级报告的过滤边界。
-2. 当前 `movietags-character.xlsx` 的 `tag_id` 为空，`library_from_xlsx` 会为缺失 ID 随机生成。角色级 GT 依赖稳定 `tag_id`，实施前必须先补齐稳定 ID，或改造为按“目录 + 标签名”确定性生成。
+2. ~~当前 `movietags-character.xlsx` 的 `tag_id` 为空，`library_from_xlsx` 会为缺失 ID 随机生成~~ **已解决（2026-12-20 核验）**：`docs/tags/movietags-gyt360-character.xlsx` 的 51 个 tag_id 唯一且跨加载稳定，无需补齐或改造。
 3. `movie_breakdown._scoring` 的代表制会把同一标签在不同角色上的实例压缩成一条，不能用于角色级计分。
 
 ## 3. 数据契约
@@ -67,11 +69,12 @@ tt0000002,char_001,t4,1.0
 
 规则：
 
-1. `characterId` 必须能在对应影片的 `content.json.characters[].character_id` 中找到。
+1. `characterId` 必须能在对应影片的 `content.content.characters[].character_id` 中找到（注意嵌套层级：顶层是 `content` 键）。
 2. 同一 `(movieId, characterId, tagId)` 重复时，后写覆盖前写，并在读取报告中计数。
 3. `relevance` 仍使用 0-1 分数；若是人工 0/1 标注，相关门槛取 1。
 4. GT 中出现的 `(movieId, characterId)` 就是参与评测的角色集合，非 GT 角色不参与指标。
 5. 可选增加 `characterName` 便于前端展示，但不参与指标计算。
+6. **只标表序前 10（拍板 2026-12-20 分歧点 3）**：producer 角色锚点池 = `content.content.characters[]` 表序前 10（`_MAX_SCORING_CHARACTERS`），表序 10 之外的角色结构性无产出——标了会把打标质量测成角色选择质量（no_output 拉低指标）。GT 与该池保持一致。
 
 ### 3.2 数据集扫描
 
@@ -179,10 +182,10 @@ system_scores_c =
 2. 辅助口径：先按影片求角色均值，再跨影片宏平均，用于观察单片角色数是否主导结果。
 3. 失败影片的角色不进入平均，计入 `failed_characters`。
 
-基线：
+基线（随机基线沿用解析式，与内容级同款、免采样可复现——拍板 2026-12-20 分歧点 5）：
 
-1. 随机基线：每角色从 character tag universe 中均匀抽 2 个。
-2. 先验基线：按全数据集角色 GT 标签均值或频率排序，每个角色取全局 Top 2，用于检验模型是否具备角色定位能力。
+1. 随机基线：复用 `random_precision_recall` 解析期望（E[P]=r/n、E[R]=min(k,n)/n），逐角色算好宏平均，不采样。
+2. 先验基线：按全数据集角色 GT 标签均值或频率排序，每个角色取全局 Top 2，用于检验模型是否具备角色定位能力；只作报告参照行（禁先验纪律：数据集统计量不入系统侧）。
 
 ### 4.5 角色漏斗与归因
 
@@ -478,14 +481,14 @@ assemble_report 只把 target_type == "content" 的 produced 行
 
 如果允许多粒度 run，同标签多实例不能直接进入内容级 `ranked`。内容级计分应沿用现有“代表制”：同 `tag_id` 取最高 `sf` 的 content 实例。
 
-### 7.2 稳定 ID 前置条件
+### 7.2 稳定 ID 前置条件（已解决）
 
 角色级评测依赖两类稳定 ID：
 
-1. `tag_id`：先补齐 `movietags-character.xlsx`，或把 `library_from_xlsx` 改成确定性生成。
-2. `character_id`：必须与 content.json 保持一致。
+1. `tag_id`：已解决——`docs/tags/movietags-gyt360-character.xlsx` 的 51 个 tag_id 唯一且跨加载稳定（2026-12-20 实测核验），`library_from_xlsx` 无需改造。
+2. `character_id`：与 content.json 保持一致——producer 直接透传 `content.content.characters[].character_id`，天然一致。
 
-没有稳定 ID 时，不做角色级闭环评测，避免产出不可复现的指标。
+两项均满足，不再阻塞角色级闭环评测。
 
 ### 7.3 老数据兼容
 
@@ -504,7 +507,7 @@ assemble_report 只把 target_type == "content" 的 produced 行
 
 ### Phase 2：角色数据集与报告
 
-1. 补齐角色标签稳定 `tag_id`。
+1. ~~补齐角色标签稳定 `tag_id`~~ 已解决（§7.2），无需改动。
 2. 新增 character GT 读取与扫描。
 3. 新增 character report 纯函数。
 4. `ClosedEvalService.start` 支持 character GT。
