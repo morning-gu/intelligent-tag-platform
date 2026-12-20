@@ -958,6 +958,10 @@ class ClosedEvalService:
         θ≈0.2 的最近**有值**格 @K=10、r20 = θ≈0.8 的最近有值格 @K=20
         （并列取小、无有值格 → None，custom-θ run 回退最近有值档），
         coverage 中位与 θ 无关照常读。
+
+        行还带两个起跑留痕键：`input_modality`（消融档位）与 `strategy`
+        （打标策略，pipeline / direct，取 meta.config 顶层留痕）；老 run
+        没有相应留痕 → None。
         """
         root = Path(self.settings.eval_output_root)
         try:
@@ -991,6 +995,12 @@ class ClosedEvalService:
                                                state.failed)
                     else:
                         status = "interrupted"
+            # 打标策略（整库直选对照臂 2026-12-20）：取 meta.config 的顶层
+            # strategy 留痕（run_config.meta_config 写出）。字段引入前的
+            # run——没有 config 键、config 不是字典、或字典里没有该键——
+            # 一律 None（「暂无」）：历史行如实反映留痕，不替旧 run 补写
+            # 缺省的 pipeline
+            config = meta.get("config")
             rows.append({
                 "run_id": run_id,
                 "dataset_id": (meta.get("dataset") or {}).get("id"),
@@ -1003,6 +1013,8 @@ class ClosedEvalService:
                 "error": meta.get("error"),
                 # 消融档位（2027-01）：老 run 无此键 → None（「暂无」）
                 "input_modality": meta.get("input_modality"),
+                "strategy": (config.get("strategy")
+                             if isinstance(config, dict) else None),
                 **self._read_summary(root / name),
             })
         rows.sort(key=lambda row: row.get("started_at") or "", reverse=True)

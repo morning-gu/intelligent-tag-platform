@@ -2135,8 +2135,7 @@ def test_retry_guard_gt_file_mismatch(eval_setup, tmp_path):
 # ---------------------------------------------------------------- 整库直选对照臂（2026-12-20）：打标策略
 # 设计稿 docs/superpowers/specs/2026-12-20-closed-direct-select-design.md。
 # 本节钉服务层：直选的起跑校验（三条，注册之前）、meta 留痕（strategy 与
-# prompt 版本）、每片产出。history() 行的 strategy 键随接口贯通一并补，
-# 届时由接口用例覆盖。
+# prompt 版本）、每片产出。
 
 
 def _direct_config(svc, **extra):

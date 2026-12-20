@@ -2,7 +2,9 @@
 llm-raw）：14 端点 + 错误映射 + app 装配；open-eval Task 6 追加开放评测
 端点族（/api/v1/eval/open 11 端点，文件末节）；closed-run-config
 2026-12 Task 5 追加 per-run 起跑配置（POST /runs 三分组覆盖 + GET
-config-defaults + GET runs/{id}/config，16 端点，文件末节）。
+config-defaults + GET runs/{id}/config，16 端点，文件末节）；整库直选
+对照臂 2026-12-20 追加顶层打标策略 strategy（起跑请求 / config-defaults
+/ 历史行三处贯通，见「打标策略」一节）。
 
 路由契约钉死（plan Task 6，全部端点 require_admin）：
 - GET /datasets → DatasetInfoOut（usable_movies 输出为**数量**；畸形 gt
@@ -2402,22 +2404,27 @@ def test_start_run_rejects_unknown_config_field(client):
 
 def test_config_defaults_endpoint(client):
     """GET config-defaults → 17 键 flat（键名同请求字段；scorer 组仅两键
-    ——臂选择键 Phase 5 已退役，v5 恒走）；enabled=False（D1 评测缺省，
+    ——臂选择键 Phase 5 已退役，v5 恒走；含顶层 strategy——打标策略缺省
+    pipeline，与起跑解析同源）；enabled=False（D1 评测缺省，
     不回落 settings 开关）；四组权重为归一化最短十进制串（sf 常量缺省
     "0.2,0.5,0.3" 款式；evi、confidence 回落 settings 缺省；scorer_evi
-    评测缺省——见下方 scorer 组句）；scorer 组评测缺省 25 /
+    评测缺省——见下方 scorer 组句）；scorer 组评测缺省 10 /
     "0.5,0.5,0.0"（视觉腿默认关）。"""
     _seed_dataset_and_library(client)
     r = client.get(f"{_BASE}/config-defaults")
     assert r.status_code == 200, r.text
     body = r.json()
-    # evi_weights 已随 legacy 臂退役（2026-12-16）——defaults 16 键
+    # evi_weights 已随 legacy 臂退役（2026-12-16）、strategy 顶层键随整库
+    # 直选对照臂加入（2026-12-20）——defaults 17 键
     assert set(body) == {
         "recall_mode", "recall_multiplier", "recall_per_dir_cap",
         "batch_size", "frame_budget", "generate_recall", "max_tags",
         "selection_threshold", "sf_weights", "gate_threshold",
         "enabled", "weights", "variance_tolerance",
-        "fusion_j", "relevance_batch", "scorer_evi_weights"}
+        "fusion_j", "relevance_batch", "scorer_evi_weights", "strategy"}
+    # 打标策略缺省 = 多腿打分（起跑表单的缺省选中项；与实际起跑解析同一个
+    # resolve_eval_config）
+    assert body["strategy"] == "pipeline"
     assert body["enabled"] is False
     assert body["sf_weights"] == "0.2,0.5,0.3"
     assert body["weights"] == "0.45,0.3,0.25"
@@ -2469,6 +2476,88 @@ def test_run_config_path_traversal_404(client):
     _seed_dataset_and_library(client)
     r = client.get(f"{_BASE}/runs/..%2Fx/config")
     assert r.status_code == 404
+
+
+# ---------------------------------------------------------------- 打标策略（整库直选对照臂 2026-12-20）
+#
+# 顶层 strategy 字段三处贯通：POST /runs 起跑请求（pipeline / direct，可
+# 省略——省略即多腿打分）、GET config-defaults（缺省值）、GET runs 历史行
+# （本字段引入前的 run 为 null）。直选的起跑校验在 tagplatform.services.
+# eval.service.ClosedEvalService.start，本节只经接口验证其中两条的 400
+# 映射与词表外取值的 422。
+
+
+def test_start_run_strategy_direct_end_to_end(client):
+    """strategy="direct" 经 HTTP 起跑一路跑到终态：两部影片都成功、每片
+    产出 K=2 条（迷你库 4 个可选标签，故请求带 ranking.max_tags=2）；
+    历史行与配置回读都留痕 direct。"""
+    _seed_dataset_and_library(client)
+    r = _start_run(client, strategy="direct", ranking={"max_tags": 2})
+    assert r.status_code == 200, r.text
+    run_id = r.json()["run_id"]
+    assert _await_terminal(client, run_id)["status"] == "succeeded"
+    assert _await_report(client, run_id).json()["sample_accounting"]["ok"] == 2
+    rows = client.get(f"{_BASE}/runs/{run_id}/movies").json()["rows"]
+    assert len(rows) == 2 and all(row["n_produced"] == 2 for row in rows)
+    history = client.get(f"{_BASE}/runs").json()
+    assert next(h for h in history
+                if h["run_id"] == run_id)["strategy"] == "direct"
+    config = client.get(f"{_BASE}/runs/{run_id}/config").json()["config"]
+    assert config["strategy"] == "direct"
+
+
+def test_start_run_default_strategy_pipeline(client):
+    """不带 strategy 的请求按多腿打分处理（Review Focus 3）。"""
+    _seed_dataset_and_library(client)
+    run_id = _start_run(client).json()["run_id"]
+    assert _await_terminal(client, run_id)["status"] == "succeeded"
+    history = client.get(f"{_BASE}/runs").json()
+    assert next(h for h in history
+                if h["run_id"] == run_id)["strategy"] == "pipeline"
+
+
+def test_history_old_run_without_strategy_returns_null(client):
+    """本字段引入前落盘的 meta：历史行 strategy 为 null（Review Focus 3）。"""
+    _seed_dataset_and_library(client)
+    out = Path(client.app.state.settings.eval_output_root)
+    old = out / "run-old-no-strategy"
+    old.mkdir(parents=True)
+    (old / "meta.json").write_text(json.dumps({
+        "run_id": "run-old-no-strategy", "status": "succeeded", "done": 2,
+        "total": 2, "dataset": {"id": "emotion"}}), encoding="utf-8")
+    history = client.get(f"{_BASE}/runs").json()
+    assert next(h for h in history
+                if h["run_id"] == "run-old-no-strategy")["strategy"] is None
+
+
+def test_start_run_strategy_rejections(client):
+    """词表外的值 422；直选加置信度计算、直选数量超过可选标签数都是 400。"""
+    _seed_dataset_and_library(client)
+    assert _start_run(client, strategy="nope").status_code == 422
+    r = _start_run(client, strategy="direct", ranking={"max_tags": 2},
+                   confidence={"enabled": True})
+    assert r.status_code == 400 and "整库直选不支持置信度计算" in r.text
+    r = _start_run(client, strategy="direct")
+    assert r.status_code == 400 and "超过可选标签数" in r.text
+
+
+def test_history_strategy_null_when_config_lacks_it(client):
+    """历史行 strategy 的读侧容错：meta.config 不是字典，或是字典但没有
+    strategy 键（per-run 配置留痕已有、本字段尚未加入时的 run 形态）→
+    都为 null，列表不 500。"""
+    _seed_dataset_and_library(client)
+    out = Path(client.app.state.settings.eval_output_root)
+    for run_id, config in (("run-config-not-a-dict", ["not", "a", "dict"]),
+                           ("run-config-no-strategy", {"recall": {}})):
+        (out / run_id).mkdir(parents=True)
+        (out / run_id / "meta.json").write_text(json.dumps({
+            "run_id": run_id, "status": "succeeded", "done": 2, "total": 2,
+            "config": config}), encoding="utf-8")
+    r = client.get(f"{_BASE}/runs")
+    assert r.status_code == 200, r.text
+    strategy_by_id = {h["run_id"]: h["strategy"] for h in r.json()}
+    assert strategy_by_id["run-config-not-a-dict"] is None
+    assert strategy_by_id["run-config-no-strategy"] is None
 
 
 # ---------------------------------------------------------------- 失败用例原地重试（eval-retry 2026-12）
