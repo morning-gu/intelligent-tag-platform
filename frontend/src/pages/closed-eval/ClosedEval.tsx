@@ -1,6 +1,9 @@
 // 闭环评测工作台（历史与报告优先 + 滑出抽屉新建评测）：
 // - 主画布直达「多张进行中卡（并发多 run）+ 评测历史 + 四标签页报告 / 实时进度明细」；
 // - 「新建评测」收进顶部按钮触发的滑出抽屉，不再占满首屏；
+// - 基础表单区在并发度后挂「打标粒度」多选（scope-unification 2026-12，
+//   默认仅内容级 + min 1 校验，载荷顶层 target_scopes 恒发——与
+//   input_modality 同层，不进三折叠面板）；
 // - 顶部路径胶囊支持随时切换数据集根；
 // - 新建表单的 per-run 起跑配置（closed-run-config 2026-12 + closed-scorer
 //   2026-12-16 合并）收进三折叠面板（召回/评分与排序/置信度计算，默认
@@ -24,6 +27,7 @@
 import {
   Alert,
   Button,
+  Checkbox,
   Collapse,
   Form,
   Input,
@@ -75,6 +79,7 @@ import ClosedEvalReportView from '../../components/ClosedEvalReport'
 import ClosedEvalMovieTable from '../../components/ClosedEvalMovieTable'
 import RunConfigSummary from '../../components/RunConfigSummary'
 import { FolderIcon } from '../../components/ui/Icons'
+import { TAG_TARGET_SCOPE_OPTIONS, type TagTargetScope } from '../../api/generationRuns'
 import { inputModalityText } from '../../shared/labels'
 
 const POLL_INTERVAL_MS = 2000
@@ -144,6 +149,10 @@ interface EvalFormValues {
   // 消融档位（2027-01）：plot（剧情）/ plot_dialogue（剧情+台词）/
   // plot_dialogue_frame（全量=缺省）
   inputModality: 'plot' | 'plot_dialogue' | 'plot_dialogue_frame'
+  // 打标粒度（scope-unification 2026-12）：挂载层级三值多选，默认仅
+  // 内容级（拍板 3-2）——顶层请求键（与 input_modality 同层，非分组），
+  // 选项词表复用生成侧 TAG_TARGET_SCOPE_OPTIONS
+  targetScopes: TagTargetScope[]
 }
 
 /** 帧预算三态语义（closed-run-config 2026-12）：>0 按时长取前 N 中帧、
@@ -707,6 +716,10 @@ export default function ClosedEval() {
       movies: selection,
       library_xlsx_path: values.library_xlsx_path.trim(),
       input_modality: values.inputModality,
+      // 打标粒度（scope-unification 2026-12）：initialValue + min 1 校验
+      // 保证恒有值——顶层键恒发（服务端 None=全三级口径只由缺省不携带的
+      // 请求承接，表单层不存在空选）
+      target_scopes: values.targetScopes,
     }
     const root = rootInput.trim()
     if (root) req.dataset_root = root
@@ -1123,6 +1136,14 @@ export default function ClosedEval() {
             )}
             <Form.Item name="concurrency" label="并发度" initialValue={4}>
               <InputNumber aria-label="并发度" min={1} style={{ width: '100%' }} />
+            </Form.Item>
+            <Form.Item
+              name="targetScopes"
+              label="打标粒度"
+              initialValue={['content']}
+              rules={[{ type: 'array', required: true, min: 1, message: '请至少选择一种打标粒度' }]}
+            >
+              <Checkbox.Group options={TAG_TARGET_SCOPE_OPTIONS} />
             </Form.Item>
             <Collapse
               size="small"

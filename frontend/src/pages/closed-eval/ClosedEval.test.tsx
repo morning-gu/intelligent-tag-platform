@@ -627,6 +627,7 @@ describe('ClosedEval 闭环评测页', () => {
       library_xlsx_path: '/cache/library.xlsx',
       dataset_root: '/cache/MovieTags',
       input_modality: 'plot_dialogue',
+      target_scopes: ['content'],
     })
   })
 
@@ -650,6 +651,7 @@ describe('ClosedEval 闭环评测页', () => {
       library_xlsx_path: '/cache/library.xlsx',
       dataset_root: '/cache/MovieTags',
       input_modality: 'plot_dialogue',
+      target_scopes: ['content'],
     })
   })
 
@@ -676,6 +678,7 @@ describe('ClosedEval 闭环评测页', () => {
       library_xlsx_path: '/cache/library.xlsx',
       dataset_root: '/cache/MovieTags',
       input_modality: 'plot_dialogue',
+      target_scopes: ['content'],
     })
   })
 
@@ -738,6 +741,7 @@ describe('ClosedEval 闭环评测页', () => {
       library_xlsx_path: '/cache/library.xlsx',
       dataset_root: '/cache/MovieTags',
       input_modality: 'plot_dialogue',
+      target_scopes: ['content'],
     })
   })
 
@@ -908,6 +912,7 @@ describe('ClosedEval 闭环评测页', () => {
       concurrency: 4,
       library_xlsx_path: '/cache/library.xlsx',
       input_modality: 'plot_dialogue',
+      target_scopes: ['content'],
       dataset_root: '/cache/MovieTags',
       recall: { frame_budget: 0 },
     })
@@ -949,6 +954,7 @@ describe('ClosedEval 闭环评测页', () => {
       concurrency: 4,
       library_xlsx_path: '/cache/library.xlsx',
       input_modality: 'plot_dialogue',
+      target_scopes: ['content'],
       dataset_root: '/cache/MovieTags',
       scorer: {
         relevance_batch: 10,
@@ -983,6 +989,7 @@ describe('ClosedEval 闭环评测页', () => {
       concurrency: 4,
       library_xlsx_path: '/cache/library.xlsx',
       input_modality: 'plot_dialogue',
+      target_scopes: ['content'],
       dataset_root: '/cache/MovieTags',
     })
   })
@@ -1007,6 +1014,7 @@ describe('ClosedEval 闭环评测页', () => {
       concurrency: 4,
       library_xlsx_path: '/cache/library.xlsx',
       input_modality: 'plot_dialogue',
+      target_scopes: ['content'],
       dataset_root: '/cache/MovieTags',
       confidence: { enabled: true },
     })
@@ -1044,6 +1052,7 @@ describe('ClosedEval 闭环评测页', () => {
       concurrency: 4,
       library_xlsx_path: '/cache/library.xlsx',
       input_modality: 'plot_dialogue',
+      target_scopes: ['content'],
       dataset_root: '/cache/MovieTags',
     })
   })
@@ -1078,6 +1087,7 @@ describe('ClosedEval 闭环评测页', () => {
       concurrency: 4,
       library_xlsx_path: '/cache/library.xlsx',
       input_modality: 'plot_dialogue',
+      target_scopes: ['content'],
       dataset_root: '/cache/MovieTags',
       recall: { generate_recall: false },
     })
@@ -1111,6 +1121,7 @@ describe('ClosedEval 闭环评测页', () => {
       concurrency: 4,
       library_xlsx_path: '/cache/library.xlsx',
       input_modality: 'plot_dialogue',
+      target_scopes: ['content'],
       dataset_root: '/cache/MovieTags',
       ranking: { sf_weights: '0.1,0.6,0.3' },
     })
@@ -1152,6 +1163,56 @@ describe('ClosedEval 闭环评测页', () => {
     await fillStartPaths()
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
     await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
+  })
+
+  // ---------- 打标粒度（scope-unification 2026-12 Task 8） ----------
+
+  it('新建评测表单显示打标粒度且默认仅内容级（全片勾选，场景/角色未选）', async () => {
+    mockIdleApis()
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+    openNewEvalDrawer()
+
+    // 三选项就位（复用 TAG_TARGET_SCOPE_OPTIONS 词表：全片/场景/角色），
+    // 默认仅内容级勾选（拍板 3-2）
+    expect(await screen.findByRole('checkbox', { name: '全片' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '场景' })).not.toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '角色' })).not.toBeChecked()
+  })
+
+  it('起跑载荷携带 target_scopes：默认仅内容级恒发；勾选场景随载荷（表单值直通顶层键）', async () => {
+    mockIdleApis()
+    mockedStartRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
+    // 本用例只断言载荷：受理后的立即首拉给终态，轮询即止
+    mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+
+    await selectDataset('genome-scores')
+    await fillStartPaths()
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+
+    await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
+    // 严格深比较（沿既有整载荷 toEqual 先例）：表单默认 ['content'] 恒发
+    // （拍板 3-2），与 input_modality 同为顶层键
+    expect(mockedStartRun).toHaveBeenCalledWith({
+      dataset: 'genome-scores',
+      movies: { mode: 'preset30' },
+      concurrency: 4,
+      library_xlsx_path: '/cache/library.xlsx',
+      dataset_root: '/cache/MovieTags',
+      input_modality: 'plot_dialogue',
+      target_scopes: ['content'],
+    })
+
+    // 第二跑：勾选「场景」→ 多选值随载荷（防顶层键被硬编码；Modal 不销毁
+    // 内容，表单既有值跨开关保留，数据集/路径无需重填）。锚定全名取抽屉
+    // 提交钮（防活跃卡「起跑配置」折叠头宽匹配误中）
+    openNewEvalDrawer()
+    fireEvent.click(await screen.findByRole('checkbox', { name: '场景' }))
+    fireEvent.click(screen.getByRole('button', { name: /^起\s*跑$/ }))
+    await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(2))
+    expect(mockedStartRun.mock.calls[1]![0].target_scopes).toEqual(['content', 'scene'])
   })
 
   it('running 行存在时起跑不再禁用（并发多 run 由后端 cap 把关）：409 detail 经既有错误提示透出', async () => {

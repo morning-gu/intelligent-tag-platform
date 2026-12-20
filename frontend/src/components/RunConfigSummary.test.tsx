@@ -13,6 +13,9 @@
 // 缺组空组兜底不崩（终审 Fix 3 的 ?? {} 防御——无 error boundary，抛错即
 // 整页卸载）；runId 变化重拉（旧档位 Tag 不残留）+ 在途旧响应作废（stale
 // 守卫）。
+// 顶层打标粒度行（scope-unification 2026-12）：config.target_scopes 是
+// 顶层键不属四分组——list → SCOPE_LABELS 中文映射行；老 run 缺键 / null
+// （全三级口径）→ 整行不渲染（非「暂无」占位）。
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import RunConfigSummary from './RunConfigSummary'
@@ -301,5 +304,40 @@ describe('RunConfigSummary run 配置摘要', () => {
     })
     expect(within(rowOf('M 上限')).getByText('20')).toBeInTheDocument()
     expect(screen.queryByText('per_dir')).not.toBeInTheDocument()
+  })
+
+  it('meta 带 target_scopes 时渲染打标粒度行：["scene"] → 「场景级」（SCOPE_LABELS 中文映射）', async () => {
+    mockedGetRunConfig.mockResolvedValue({
+      config: { ...CONFIG, target_scopes: ['scene'] },
+      input_modality: null,
+    })
+    render(<RunConfigSummary runId={RUN_ID} />)
+    expandSummary()
+
+    // 顶层键行（不属四分组）：打标粒度 label + SCOPE_LABELS 映射值
+    expect(await screen.findByText('打标粒度')).toBeInTheDocument()
+    expect(within(rowOf('打标粒度')).getByText('场景级')).toBeInTheDocument()
+    expect(within(rowOf('打标粒度')).queryByText('scene')).not.toBeInTheDocument()
+  })
+
+  it('老 run meta 无该键 / 显式 null：不渲染打标粒度行（缺席≠「暂无」占位）', async () => {
+    // 老 run：config 对象但无 target_scopes 键（CONFIG 夹具即此形态）——
+    // 缺键整行不渲染，不落「暂无」占位
+    mockedGetRunConfig.mockResolvedValue({ config: CONFIG, input_modality: null })
+    const { unmount } = render(<RunConfigSummary runId={RUN_ID} />)
+    expandSummary()
+    expect(await screen.findByText('召回配置')).toBeInTheDocument()
+    expect(screen.queryByText('打标粒度')).not.toBeInTheDocument()
+    unmount()
+
+    // 新 meta 显式 null（None=全三级口径的留痕形态）：同样不渲染该行
+    mockedGetRunConfig.mockResolvedValue({
+      config: { ...CONFIG, target_scopes: null },
+      input_modality: null,
+    })
+    render(<RunConfigSummary runId={RUN_ID} />)
+    expandSummary()
+    expect(await screen.findByText('召回配置')).toBeInTheDocument()
+    expect(screen.queryByText('打标粒度')).not.toBeInTheDocument()
   })
 })
