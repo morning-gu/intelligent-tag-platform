@@ -225,6 +225,7 @@ def test_scene_baselines_present():
     ]
     report = assemble_scene_report(results, gt, ["t1", "t2", "t3"],
                                    thetas=(0.8,), ks=(2,),
+                                   random_pool_size=53,
                                    meta=_meta(done=2, total=2))
     grid_pairs = {(g["theta"], g["k"]) for g in report["grid"]}
     assert grid_pairs == {(0.8, 2)}
@@ -238,13 +239,24 @@ def test_scene_baselines_present():
     assert cell["n_valid"] == 3
     assert cell["precision"] == pytest.approx(5 / 6)
     assert cell["recall"] == pytest.approx(1.0)
-    # 随机行 = random_precision_recall(n=|relevance|, r=#≥θ, k) 宏平均
-    # 手算：三场景 (n=2,r=2)→(1,1)、(n=3,r=2)→(2/3,2/3)、(n=1,r=1)→(1,1)
+    # 随机行 = random_precision_recall(n=随机抽样池, r=#≥θ, k) 宏平均
+    # （拍板 2026-12-21：池 = 库场景标签全集，示例 run 实测 0/1 只写相关行
+    # GT 下旧口径 n=|relevance|=r 使 E[P]=1.0 退化）。显式池 53 手算：
+    # 三场景 (r=2)→(2/53, 2/53)、(r=2)→(2/53, 2/53)、(r=1)→(1/53, 2/53)
     rnd = random_rows[0]
     assert rnd["n_valid"] == 3
-    assert rnd["precision"] == pytest.approx((1.0 + 2 / 3 + 1.0) / 3)
-    assert rnd["recall"] == pytest.approx((1.0 + 2 / 3 + 1.0) / 3)
+    assert rnd["precision"] == pytest.approx((2 / 53 + 2 / 53 + 1 / 53) / 3)
+    assert rnd["recall"] == pytest.approx(2 / 53)
     assert rnd["ndcg"] is None and rnd["hit_rate"] is None
+    # 缺省（不传 random_pool_size）→ 回落 |tag_universe|：池 3 手算
+    # (r=2)→(2/3, 2/3)、(r=2)→(2/3, 2/3)、(r=1)→(1/3, 2/3) → P=R=5/9
+    fallback = assemble_scene_report(results, gt, ["t1", "t2", "t3"],
+                                     thetas=(0.8,), ks=(2,),
+                                     meta=_meta(done=2, total=2))
+    frnd = fallback["baselines"]["random"][0]
+    assert frnd["precision"] == pytest.approx(5 / 9)
+    # E[R]=min(k,池)/池 与 r 无关：池 3 ≥ k 2 → 每场景 2/3，宏平均 2/3
+    assert frnd["recall"] == pytest.approx(2 / 3)
     # 先验序 = 场景 GT 全表均值降序：t1 = t3 = 1.0（并列字典序 t1<t3）、
     # t2 = 0.75（出现两次仍垫底）→ 每场景 ranked = (t1, t3)。手算：
     # P = (0.5 + 1.0 + 0.5)/3、R = (0.5 + 1.0 + 1.0)/3

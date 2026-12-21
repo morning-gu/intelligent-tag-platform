@@ -1571,8 +1571,15 @@ class ClosedEvalService:
             # θ×K 网格取 scene_report 常量档（SCENE_THETAS/SCENE_KS），
             # 先验基线吃 job.gt 全表（裁决 2）。breakdown.json 跳过：
             # 影片级汇总 summarize_movies 按 content 行算、嵌套 gt 不兼容
-            # ，影片级汇总走 /scenes 场景明细端点（Task 9）
+            # ，影片级汇总走 /scenes 场景明细端点（Task 9）。
+            # 随机基线抽样池 = 库场景标签全集（拍板 2026-12-21：0/1 只写
+            # 相关行 GT 下 n=|relevance| 退化，分母改全库场景标签数）
+            library = job.context.library
+            scene_pool = len({t.tag_id for t in (library.tags()
+                                                 if library is not None else [])
+                              if library.scope_of_tag(t.tag_id) == "scene"})
             report = assemble_scene_report(results, job.gt, job.tag_universe,
+                                           random_pool_size=scene_pool,
                                            meta=meta)
             write_scene_report(run_dir, report)
         else:

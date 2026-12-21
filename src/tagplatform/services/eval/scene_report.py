@@ -28,7 +28,9 @@ P@2/R@2/nDCG@2/HitRate@2。内容级报告（report.py + closed_ranking.py）的
   `macro_movie` = 场景值按片分组先片内均值、再跨片均值（观察单片场景
   数是否主导结果，spec §4.4）；
 - **基线只进报告**：随机基线 = `random_precision_recall` 解析期望
-  （E[P]=r/n、E[R]=min(k,n)/n，不采样可复现）；先验基线 = 场景 GT 全表
+  （E[P]=r/n、E[R]=min(k,n)/n，不采样可复现；n = 随机抽样池 = 库场景
+  标签全集——0/1「只写相关行」GT 下 n=|relevance|=r 会使 E[P] 恒 1.0
+  退化，拍板 2026-12-21 改抽样池）；先验基线 = 场景 GT 全表
   标签均值降序、每场景取全局 Top 2，与系统同管线计分——两者都是参照行
   （禁先验纪律：数据集统计量不入系统侧）。
 
@@ -183,13 +185,13 @@ def _scene_samples(results: list[MovieResult],
 # ---------------------------------------------------------------- 网格计分
 
 def _cell_values(samples: list[SceneSample], theta: float,
-                 k: int) -> tuple[list[SceneSample], dict, list]:
+                 k: int, random_pool: int) -> tuple[list[SceneSample], dict, list]:
     """某（θ, k）格的逐场景四指标值 + 解析随机值（只对 valid_θ 场景）。
 
     `valid_θ` = 存在 ≥θ 相关标签的场景（该 θ 下相关集全空的场景不进该格
     平均）；no_output 场景四值自然 0.0 参与平均（零产出是测出来的 0 分）。
     nDCG 用原分增益（分级 GT 的 0.5/0.8 原分进增益，区分 Top 1 与 Top 2
-    的排序质量）。`random_precision_recall` 只依赖 (n=|relevance|,
+    的排序质量）。`random_precision_recall` 只依赖 (n=随机抽样池,
     r=#≥θ, k)，与 ranked 无关——系统/先验两条管线的随机值同源。
     """
     valid = [s for s in samples
@@ -204,7 +206,7 @@ def _cell_values(samples: list[SceneSample], theta: float,
                                    relevant_grade=theta) for s in valid],
     }
     randoms = [random_precision_recall(
-        len(s.relevance),
+        random_pool,
         sum(1 for v in s.relevance.values() if v >= theta), k)
         for s in valid]
     return valid, values, randoms
@@ -226,7 +228,7 @@ def _movie_means(valid: list[SceneSample], values: dict) -> dict:
 
 
 def _grid_rows(samples: list[SceneSample], thetas: Sequence[float],
-               ks: Sequence[int]) -> tuple[list[dict], dict]:
+               ks: Sequence[int], random_pool: int) -> tuple[list[dict], dict]:
     """θ×K 网格行（θ 循环在外 k 在内）+ 主格片内均值（macro_movie 取数）。
 
     格值为 None 表示该 θ 下无有效场景（None≠0）；`*_ci` 为逐场景值的
@@ -241,7 +243,7 @@ def _grid_rows(samples: list[SceneSample], thetas: Sequence[float],
 
     for theta in thetas:
         for k in ks:
-            valid, values, randoms = _cell_values(samples, theta, k)
+            valid, values, randoms = _cell_values(samples, theta, k, random_pool)
             rows.append({
                 "theta": theta, "k": k, "n_valid": len(valid),
                 "precision": macro_average(values["precision"]),
@@ -300,12 +302,19 @@ def assemble_scene_report(results: list[MovieResult],
                           *,
                           thetas: Sequence[float] = SCENE_THETAS,
                           ks: Sequence[int] = SCENE_KS,
+                          random_pool_size: int | None = None,
                           meta: dict) -> dict:
     """干跑结果 × 场景 GT → report.json 结构（schema 3，spec §4.6 + CI 扩展）。
 
     样本构造 / 计分 / 双宏平均 / 基线 / 核算口径见各 helper 与模块
     docstring——本函数只做装配：系统与先验两条管线喂同一套
     `_grid_rows`（基线与系统吃完全相同的指标管线，格值才可比）。
+
+    `random_pool_size`（拍板 2026-12-21）：随机基线的抽样池 = 库场景标签
+    全集（服务传库 scene 粒度标签数）。0/1「只写相关行」GT 下逐场景
+    n=|relevance|=r 会使 E[P] 恒 1.0 退化（示例 run 实测）——分母改抽样
+    池后恢复信息量。缺省 None → 回落 |tag_universe|（GT∩库，仍优于旧口径
+    的 n=|relevance|；直接调用方不传时的合理近似）。
 
     banner / warning 语义与内容级一致：status != succeeded 或
     done < total → 部分运行 banner（取消/中止/缩量跑都不可与全量横比）；
@@ -314,14 +323,17 @@ def assemble_scene_report(results: list[MovieResult],
     """
     universe = set(tag_universe)
     samples, scenes_acc = _scene_samples(results, scene_gt, universe)
-    grid, movie_macro = _grid_rows(samples, thetas, ks)
+    random_pool = (random_pool_size
+                   if isinstance(random_pool_size, int) and random_pool_size > 0
+                   else len(universe))
+    grid, movie_macro = _grid_rows(samples, thetas, ks, random_pool)
 
     prior_ranked = _prior_ranking(scene_gt, universe)
     prior_samples = [SceneSample(tt=s.tt, scene_id=s.scene_id,
                                  ranked=prior_ranked[:SCENE_TOP_K],
                                  relevance=s.relevance, label=s.label)
                      for s in samples]
-    prior_grid, _ = _grid_rows(prior_samples, thetas, ks)
+    prior_grid, _ = _grid_rows(prior_samples, thetas, ks, random_pool)
 
     movies_total = meta.get("total")
     if not isinstance(movies_total, int):
