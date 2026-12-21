@@ -31,8 +31,11 @@ def target_directories(library, ids, scopes=None):
 
 
 def render_directories(dirs):
+    scopes = {"scene": "场景级", "content": "全片级", "character": "角色级"}
     return "## 目标目录\n" + "\n".join(
-        "- " + d.dir_path + ("\n  - 定义：" + d.description if d.description else "") for d in dirs
+        f"- {d.dir_path}\n  - 层级：{scopes[d.scope]}"
+        + ("\n  - 定义：" + d.description if d.description else "")
+        for d in dirs
     )
 
 
