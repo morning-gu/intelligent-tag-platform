@@ -1,9 +1,10 @@
 // 闭环评测报告视图（分发壳 + 四标签页工作区）：
-// - 分发壳（scene-closed-eval Phase 4c，spec §6.3）：schema 3 报告
-//   （evaluation_scope==='scene'）→ ClosedEvalSceneReport；内容级/老 run
-//   （无键）→ 内容级视图。壳零 hooks——分发在内容级组件挂载前完成，同实例
-//   切换 run 粒度不炸 hooks 序；scene 分支整体按 SceneReport 消费（schema 3
-//   与内容级形状异形，边界处一次转型）。
+// - 分发壳（scene-closed-eval Phase 4c，spec §6.3；character-closed-eval
+//   Task 8 扩三形）：schema 3 报告（evaluation_scope==='scene'|'character'）
+//   → ClosedEvalUnitReport（mount 视图，scope 透传）；内容级/老 run（无键）
+//   → 内容级视图。壳零 hooks——分发在内容级组件挂载前完成，同实例切换 run
+//   粒度不炸 hooks 序；mount 分支整体按 SceneReport 消费（schema 3 与内容级
+//   形状异形，边界处一次转型；场景/角色两粒度同构复用同类型）。
 // - 内容级（schema v2）：顶部口径选择器条（K / θ 对 / N）+ 4 栏核心指标
 //   KPI 卡片；四标签页分治：总览与漏斗 | 指标网格（θ×K / N×K / nDCG）|
 //   单片诊断 | 异常与产物，彻底告别 8 节长表纵向无限堆叠。
@@ -29,7 +30,7 @@ import {
 import BarChart from './BarChart'
 import type { BarItem } from './BarChart'
 import ClosedEvalMovieTable, { DirectRunFunnelNote, RunFunnelSummary } from './ClosedEvalMovieTable'
-import ClosedEvalSceneReport from './ClosedEvalSceneReport'
+import ClosedEvalUnitReport from './ClosedEvalSceneReport'
 import { DownloadIcon } from './ui/Icons'
 import { DIRECT_RUN_REPORT_NOTE } from '../shared/labels'
 
@@ -211,8 +212,9 @@ interface BaselineRow {
   ndcg: number | null
 }
 
-/** 分发壳（spec §6.3）：场景级 run 的 schema 3 报告 → ClosedEvalSceneReport；
- * 内容级/老 run（报告无 evaluation_scope 键）→ 内容级视图原样。 */
+/** 分发壳（spec §6.3）：挂载级 run（scene/character）的 schema 3 报告 →
+ * ClosedEvalUnitReport（scope 透传）；内容级/老 run（报告无 evaluation_scope
+ * 键）→ 内容级视图原样。 */
 export default function ClosedEvalReport({
   report,
   runId,
@@ -221,7 +223,12 @@ export default function ClosedEvalReport({
   runId: string
 }): JSX.Element {
   if (report.evaluation_scope === 'scene') {
-    return <ClosedEvalSceneReport report={report as unknown as SceneReport} runId={runId} />
+    return <ClosedEvalUnitReport report={report as unknown as SceneReport} runId={runId} scope="scene" />
+  }
+  if (report.evaluation_scope === 'character') {
+    return (
+      <ClosedEvalUnitReport report={report as unknown as SceneReport} runId={runId} scope="character" />
+    )
   }
   return <ClosedEvalContentReport report={report} runId={runId} />
 }

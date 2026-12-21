@@ -1,19 +1,31 @@
-// 场景报告视图测试（scene-closed-eval Phase 4c，spec §6.3）：手造 schema 3
-// report 夹具（与后端 assemble_scene_report 同形）驱动——① 四 KPI 直取
-// grid (θ0.8, K2) 主格、θ/K 切换跟动、θ1.0 无有效场景格全「暂无」（None≠0）；
-// ② 样本核算五数上屏（含成功/失败/失败片场景副行）；③ 基线对照三行
-// （系统 ±CI / 随机 nDCG·HitRate 暂无 / 先验）；④ 双宏对照（场景直平均 vs
-// 片内均值→跨片均值）；⑤ 诊断表真实现 + listRunScenes mock：行渲染
+// 场景/角色报告视图测试（scene-closed-eval Phase 4c，spec §6.3；
+// character-closed-eval Task 8 泛化为 mount 视图双 scope）：手造 schema 3
+// report 夹具（与后端 assemble_scene_report / 角色薄壳同形）驱动——① 四 KPI
+// 直取 grid (θ0.8, K2) 主格、θ/K 切换跟动、θ1.0 无有效场景格全「暂无」
+// （None≠0）；② 样本核算五数上屏（含成功/失败/失败片场景副行）；③ 基线对照
+// 三行（系统 ±CI / 随机 nDCG·HitRate 暂无 / 先验）；④ 双宏对照（场景直平均
+// vs 片内均值→跨片均值）；⑤ 诊断表真实现 + listRunScenes mock：行渲染
 // （状态四态）、按影片筛选、θ 切换重拉；⑥ 详情抽屉：点击行 →
 // getRunSceneDetail 被调 → 时间区间/描述、Top 2 表（排名/标签/Sf/GT 分/
 // 命中/证据六列——证据逐条 scene_id 与时间区间，空数组暂无）、漏检表
 // （丢失环节列）、场景过滤 trace 透传。
+// 角色级（scope='character'）：schema 3 同构复用——核算键换 characters
+// （失败键 failed_characters）、摘要/明细 fetcher 换 listRunCharacters/
+// getRunCharacterDetail、unit id 字段换 character_id、措辞换角色级；
+// 抽屉 meta 上屏角色三键（名称/描述/id，无时间区间）。
+// 注：视图组件的 data-testid 保持 scene-* 历史锚点（两 scope 共用，不做
+// scope 前缀切换——断言面稳定），角色用例同锚断言。
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import ClosedEvalSceneReport from './ClosedEvalSceneReport'
+import ClosedEvalUnitReport from './ClosedEvalSceneReport'
 import {
+  getRunCharacterDetail,
   getRunSceneDetail,
+  listRunCharacters,
   listRunScenes,
+  type CharacterDetailPayload,
+  type CharacterSummaryPayload,
+  type CharacterSummaryRow,
   type SceneDetailPayload,
   type SceneGridRow,
   type SceneReport,
@@ -23,10 +35,18 @@ import {
 
 vi.mock('../api/eval', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/eval')>()
-  return { ...actual, listRunScenes: vi.fn(), getRunSceneDetail: vi.fn() }
+  return {
+    ...actual,
+    listRunScenes: vi.fn(),
+    getRunSceneDetail: vi.fn(),
+    listRunCharacters: vi.fn(),
+    getRunCharacterDetail: vi.fn(),
+  }
 })
 const mockedListRunScenes = vi.mocked(listRunScenes)
 const mockedGetRunSceneDetail = vi.mocked(getRunSceneDetail)
+const mockedListRunCharacters = vi.mocked(listRunCharacters)
+const mockedGetRunCharacterDetail = vi.mocked(getRunCharacterDetail)
 
 const RUN_ID = 'run-20261220-000000-sc01'
 
@@ -169,6 +189,64 @@ const SCENE_DETAIL: SceneDetailPayload = {
   },
 }
 
+/** 角色级 schema 3 夹具（scope='character'，Task 8）：网格/双宏/基线与
+ * 场景夹具同构复用（数值同 SCENE_REPORT），核算键换 characters（失败键
+ * failed_characters）。 */
+const CHARACTER_REPORT: SceneReport = {
+  ...SCENE_REPORT,
+  evaluation_scope: 'character',
+  sample_accounting: {
+    movies: { total: 3, ok: 2, failed: 1 },
+    characters: { total: 6, valid: 4, invalid: 1, no_output: 1, failed_characters: 2 },
+  },
+}
+
+/** 角色诊断表夹具行（3 行：正常 ×2 / 所属影片失败；character_name 为
+ * 角色名通道——摘要表不显示，抽屉 meta 上屏）。 */
+const CHARACTER_ROWS: CharacterSummaryRow[] = [
+  { tt: 'tt0000001', title: '影片一', character_id: 'char_001', character_name: '林探长', ok: true,
+    n_produced: 2, n_relevant: 2, p_at_k: 1.0, r_at_k: 1.0, ndcg_at_k: 1.0,
+    hit_at_k: true, elapsed_ms: 1000 },
+  { tt: 'tt0000001', title: '影片一', character_id: 'char_002', character_name: null, ok: true,
+    n_produced: 2, n_relevant: 1, p_at_k: 0.5, r_at_k: 1.0, ndcg_at_k: 0.75,
+    hit_at_k: true, elapsed_ms: 1100 },
+  { tt: 'tt0000002', title: '影片二', character_id: 'char_003', character_name: '助手', ok: false,
+    n_produced: 0, n_relevant: 2, p_at_k: null, r_at_k: null, ndcg_at_k: null,
+    hit_at_k: null, elapsed_ms: null },
+]
+
+const CHARACTER_SUMMARY: CharacterSummaryPayload = { theta: 0.8, k: 2, rows: CHARACTER_ROWS }
+
+/** 角色明细夹具（抽屉载荷）：character 三键（id/名称/描述，无时间区间）、
+ * Top 1 产出、漏检一条、trace 在册——四区形状与场景明细同构。 */
+const CHARACTER_DETAIL: CharacterDetailPayload = {
+  tt: 'tt0000001',
+  title: '影片一',
+  ok: true,
+  error: null,
+  elapsed_ms: 1000,
+  theta: 0.8,
+  k: 2,
+  character: { character_id: 'char_001', name: '林探长', description: '雨夜天台对峙的男主角' },
+  top: [
+    { rank: 1, tag_id: 't1', tag_name: '追车', sf: 0.9, gt_score: 1.0, hit: true,
+      evidence: [{ scene_id: 'scene_001', start_ms: 60000, end_ms: 120000,
+                   description: '雨夜追车十分钟长镜头' }] },
+  ],
+  misses: [{ tag_id: 't2', tag_name: '枪战', gt_score: 0.9, lost_at: 'unrecalled' }],
+  out_of_space: [{ tag_id: 't7', tag_name: '歌舞', sf: 0.6 }],
+  trace: {
+    counts: {
+      n_recall: 5, n_mentioned: 4, n_kept: 1, n_gate: 1, n_unmountable: 1,
+      n_m_cap: 0, n_fabricated: 0, n_batches: 1, parse_retries: 0, max_tags: 10,
+    },
+    candidates: [
+      { tag_id: 't1', tag_name: '追车', dir_id: 'd1', dir_path: '情节/动作', recall: 0.85, batch: 1,
+        target_type: 'character', target_id: 'char_001', outcome: 'kept', applicability: 0.9, sf: 0.9 },
+    ],
+  },
+}
+
 /** 选择器弹层缓存（jsdom 无过渡动画 → antd 弹层选定后常驻不卸载；同一
  * 渲染树内按 testid 绑定，测试间清空）。θ/K 两弹层都带 option「1」——
  * 全局 getByTitle 会在第二个弹层挂载后撞重复，必须按弹层作用域点选。 */
@@ -208,7 +286,7 @@ function rowByKey(section: HTMLElement, key: string): HTMLElement {
   return row as HTMLElement
 }
 
-describe('ClosedEvalSceneReport 场景报告视图（schema 3）', () => {
+describe('ClosedEvalUnitReport 场景视图（scope=scene，schema 3）', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     POPUPS.clear()
@@ -217,7 +295,7 @@ describe('ClosedEvalSceneReport 场景报告视图（schema 3）', () => {
   })
 
   it('四 KPI 直取 grid 主格 (θ0.8, K2)；样本核算五数上屏；warning banner', () => {
-    render(<ClosedEvalSceneReport report={SCENE_REPORT} runId={RUN_ID} />)
+    render(<ClosedEvalUnitReport report={SCENE_REPORT} runId={RUN_ID} scope="scene" />)
 
     const kpi = screen.getByTestId('scene-kpi')
     expect(within(kpi).getByText('P@2(θ0.8)')).toBeInTheDocument()
@@ -243,7 +321,7 @@ describe('ClosedEvalSceneReport 场景报告视图（schema 3）', () => {
   })
 
   it('θ/K 切换：KPI 与基线随 grid 行跟动；θ1.0 无有效场景 → 暂无（None≠0）', () => {
-    render(<ClosedEvalSceneReport report={SCENE_REPORT} runId={RUN_ID} />)
+    render(<ClosedEvalUnitReport report={SCENE_REPORT} runId={RUN_ID} scope="scene" />)
 
     const kpi = screen.getByTestId('scene-kpi')
     // K 切 1：KPI 取 (0.8,1) 行（P=0.6667）
@@ -266,7 +344,7 @@ describe('ClosedEvalSceneReport 场景报告视图（schema 3）', () => {
   })
 
   it('基线对照三行：系统 ±CI / 随机（nDCG·HitRate 无解析式 → 暂无）/ 先验', () => {
-    render(<ClosedEvalSceneReport report={SCENE_REPORT} runId={RUN_ID} />)
+    render(<ClosedEvalUnitReport report={SCENE_REPORT} runId={RUN_ID} scope="scene" />)
 
     const baseSec = screen.getByTestId('scene-baseline-section')
     const sysRow = rowByKey(baseSec, '系统')
@@ -288,7 +366,7 @@ describe('ClosedEvalSceneReport 场景报告视图（schema 3）', () => {
   })
 
   it('双宏对照：场景直平均（主格）vs 片内均值→跨片均值', () => {
-    render(<ClosedEvalSceneReport report={SCENE_REPORT} runId={RUN_ID} />)
+    render(<ClosedEvalUnitReport report={SCENE_REPORT} runId={RUN_ID} scope="scene" />)
 
     const macroSec = screen.getByTestId('scene-macro-section')
     const sceneMacro = rowByKey(macroSec, '场景直平均（主口径，每场景权重相同）')
@@ -303,7 +381,7 @@ describe('ClosedEvalSceneReport 场景报告视图（schema 3）', () => {
   })
 
   it('诊断表：行渲染（状态四态）+ 按影片筛选 + θ 切换重拉', async () => {
-    render(<ClosedEvalSceneReport report={SCENE_REPORT} runId={RUN_ID} />)
+    render(<ClosedEvalUnitReport report={SCENE_REPORT} runId={RUN_ID} scope="scene" />)
 
     // 行渲染（等 listRunScenes 数据到；服务端序不重排）
     expect(await screen.findByText('影片三')).toBeInTheDocument()
@@ -332,12 +410,12 @@ describe('ClosedEvalSceneReport 场景报告视图（schema 3）', () => {
 
   it('诊断表：listRunScenes 失败 → Alert 透出，不崩', async () => {
     mockedListRunScenes.mockRejectedValue(new Error('该 run 不是场景级评测'))
-    render(<ClosedEvalSceneReport report={SCENE_REPORT} runId={RUN_ID} />)
+    render(<ClosedEvalUnitReport report={SCENE_REPORT} runId={RUN_ID} scope="scene" />)
     expect(await screen.findByText('该 run 不是场景级评测')).toBeInTheDocument()
   })
 
   it('详情抽屉：点击行 → getRunSceneDetail 被调 → 时间区间/描述 + Top 2 表 + 漏检表 + trace', async () => {
-    render(<ClosedEvalSceneReport report={SCENE_REPORT} runId={RUN_ID} />)
+    render(<ClosedEvalUnitReport report={SCENE_REPORT} runId={RUN_ID} scope="scene" />)
     const table = await screen.findByTestId('scene-diagnosis-table')
     // 等 summary 到位再点行（复合键定位）
     await waitFor(() => expect(dataRows(table)).toHaveLength(5))
@@ -398,7 +476,7 @@ describe('ClosedEvalSceneReport 场景报告视图（schema 3）', () => {
     mockedGetRunSceneDetail
       .mockResolvedValueOnce({ ...SCENE_DETAIL, trace: null })
       .mockRejectedValueOnce(new Error('场景不在该 run 明细中'))
-    render(<ClosedEvalSceneReport report={SCENE_REPORT} runId={RUN_ID} />)
+    render(<ClosedEvalUnitReport report={SCENE_REPORT} runId={RUN_ID} scope="scene" />)
     const table = await screen.findByTestId('scene-diagnosis-table')
     await waitFor(() => expect(dataRows(table)).toHaveLength(5))
     fireEvent.click(rowByKey(table, 'tt0000001:scene_001'))
@@ -408,7 +486,7 @@ describe('ClosedEvalSceneReport 场景报告视图（schema 3）', () => {
   })
 
   it('失败影片 / 产物下载 / 银标准口径保留', () => {
-    render(<ClosedEvalSceneReport report={SCENE_REPORT} runId={RUN_ID} />)
+    render(<ClosedEvalUnitReport report={SCENE_REPORT} runId={RUN_ID} scope="scene" />)
 
     expect(screen.getByTestId('scene-failed-section')).toHaveTextContent('tt0000003')
     expect(screen.getByTestId('scene-failed-section')).toHaveTextContent('LLM 超时')
@@ -420,5 +498,101 @@ describe('ClosedEvalSceneReport 场景报告视图（schema 3）', () => {
       screen.getByText('genome relevance 是模型输出非人工标注（银标准警示）'),
     ).toBeInTheDocument()
     expect(screen.getByTestId('scene-calibre')).toHaveTextContent('qwen3.8-27b')
+  })
+})
+
+describe('ClosedEvalUnitReport 角色视图（scope=character，Task 8）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    POPUPS.clear()
+    mockedListRunCharacters.mockResolvedValue(CHARACTER_SUMMARY)
+    mockedGetRunCharacterDetail.mockResolvedValue(CHARACTER_DETAIL)
+  })
+
+  it('KPI 主格 + 核算角色措辞（参与角色/有效角色/失败片角色）+ 双宏/基线/诊断节措辞', () => {
+    render(<ClosedEvalUnitReport report={CHARACTER_REPORT} runId={RUN_ID} scope="character" />)
+
+    // KPI 直取 grid 主格（网格/基线与场景夹具同构复用）
+    const kpi = screen.getByTestId('scene-kpi')
+    expect(within(kpi).getByText('P@2(θ0.8)')).toBeInTheDocument()
+    expect(within(kpi).getByText('0.5833')).toBeInTheDocument()
+
+    // 核算键换 characters：参与角色 6 / 有效角色 4 / 失败片角色 2
+    const acc = screen.getByTestId('scene-accounting')
+    expect(within(acc).getByTestId('acc-scenes')).toHaveTextContent('6')
+    expect(within(acc).getByText('参与角色')).toBeInTheDocument()
+    expect(within(acc).getByText('有效角色')).toBeInTheDocument()
+    expect(acc).toHaveTextContent('失败片角色 2（失败片角色不进 valid/invalid')
+
+    // 顶部口径行尾段换角色措辞
+    expect(screen.getByTestId('scene-params')).toHaveTextContent('角色 6 个（有效 4）')
+
+    // 双宏行名 / 基线脚注 / 诊断节标题换角色措辞
+    const macroSec = screen.getByTestId('scene-macro-section')
+    expect(rowByKey(macroSec, '角色直平均（主口径，每角色权重相同）')).toHaveTextContent('0.5833')
+    expect(rowByKey(macroSec, '片内均值→跨片均值（观察单片角色数是否主导）')).toHaveTextContent('0.61')
+    expect(screen.getByText(/先验基线 = 角色 GT 全表标签均值降序取全局 Top 2/)).toBeInTheDocument()
+    expect(screen.getByText('角色诊断')).toBeInTheDocument()
+    expect(screen.queryByText('场景诊断')).not.toBeInTheDocument()
+  })
+
+  it('诊断表：listRunCharacters 拉取 + 行渲染（character_id 列）+ 按影片筛选 + θ 重拉', async () => {
+    render(<ClosedEvalUnitReport report={CHARACTER_REPORT} runId={RUN_ID} scope="character" />)
+
+    expect(mockedListRunCharacters).toHaveBeenCalledWith(RUN_ID, 0.8)
+    expect(mockedListRunScenes).not.toHaveBeenCalled()
+    expect(await screen.findByText('影片二')).toBeInTheDocument()
+    const table = screen.getByTestId('scene-diagnosis-table')
+    expect(dataRows(table)).toHaveLength(3)
+    // 列头换角色（锚定 thead，避开 rc-table 测量行）
+    expect(table.querySelector('thead')).toHaveTextContent('角色')
+    // 状态：正常 ×2 / 所属影片失败 ×1；Hit 布尔标记照常
+    expect(within(table).getAllByText('正常')).toHaveLength(2)
+    expect(within(table).getByText('所属影片失败')).toBeInTheDocument()
+    expect(rowByKey(table, 'tt0000001:char_001')).toHaveTextContent('●')
+    expect(rowByKey(table, 'tt0000002:char_003')).toHaveTextContent('暂无')
+
+    // 按影片筛选：只留 tt0000001 两行
+    selectOption('scene-movie-filter', '影片一（tt0000001）')
+    expect(dataRows(table)).toHaveLength(2)
+
+    // θ 切换 → 诊断表随 θ 重拉（fetcher 换 listRunCharacters）
+    mockedListRunCharacters.mockClear()
+    selectOption('scene-param-theta-select', '0.5')
+    await waitFor(() => expect(mockedListRunCharacters).toHaveBeenCalledWith(RUN_ID, 0.5))
+  })
+
+  it('详情抽屉：点击行 → getRunCharacterDetail 被调 → 角色名称/描述上屏（无时间区间）', async () => {
+    render(<ClosedEvalUnitReport report={CHARACTER_REPORT} runId={RUN_ID} scope="character" />)
+    const table = await screen.findByTestId('scene-diagnosis-table')
+    await waitFor(() => expect(dataRows(table)).toHaveLength(3))
+    fireEvent.click(rowByKey(table, 'tt0000001:char_001'))
+
+    await waitFor(() =>
+      expect(mockedGetRunCharacterDetail).toHaveBeenCalledWith(RUN_ID, 'tt0000001', 'char_001'))
+    expect(mockedGetRunSceneDetail).not.toHaveBeenCalled()
+
+    // 抽屉 meta：角色三键上屏——名称（strong）/描述/角色 id 行（无时间区间）
+    const meta = await screen.findByTestId('scene-detail-meta')
+    expect(meta).toHaveTextContent('林探长')
+    expect(meta).toHaveTextContent('雨夜天台对峙的男主角')
+    expect(meta).toHaveTextContent('角色 char_001')
+    // meta 无时间区间（角色三键无区间；时间只出现在 Top 表证据列）
+    expect(meta).not.toHaveTextContent('时间区间')
+    expect(screen.getByTestId('scene-detail-top')).toHaveTextContent('01:00 - 02:00')
+
+    // 角色措辞：空间外 / trace 过滤子集标题；Top/漏检表照常渲染
+    expect(
+      screen.getByText('空间外（不在角色 GT 标签宇宙，不计分只列名）'),
+    ).toBeInTheDocument()
+    expect(screen.getByText('管线追踪（角色过滤子集）')).toBeInTheDocument()
+    expect(screen.getByTestId('scene-detail-top')).toHaveTextContent('追车')
+    expect(screen.getByTestId('scene-detail-misses')).toHaveTextContent('未召回')
+  })
+
+  it('诊断表：listRunCharacters 失败 → Alert 透出（角色级 400 词），不崩', async () => {
+    mockedListRunCharacters.mockRejectedValue(new Error('该 run 不是角色级评测'))
+    render(<ClosedEvalUnitReport report={CHARACTER_REPORT} runId={RUN_ID} scope="character" />)
+    expect(await screen.findByText('该 run 不是角色级评测')).toBeInTheDocument()
   })
 })

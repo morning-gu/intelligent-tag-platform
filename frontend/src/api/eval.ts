@@ -260,14 +260,16 @@ export interface NdcgSection {
  * 警示，展示恒不可省。**旧 schema 容错**：n_grid/ndcg 键可选缺失
  * （旧报告 → 前端各节「暂无」）；baselines.prior 旧形态为裸数组——运行
  * 时以「非 dict → 先验行暂无」容错。**粒度自描述**（scene-closed-eval
- * Phase 4c）：场景级 run 的报告是 schema 3 异形（SceneReport）——本类型
- * 只在 evaluation_scope !== 'scene' 时消费，scene 分支由 ClosedEvalReport
- * 组件按 SceneReport 整体消费（边界一次转型）；内容级/老 run 报告无此键
- * （缺省=content 口径）。 */
+ * Phase 4c；character-closed-eval Task 8 扩角色级）：挂载级 run 的报告是
+ * schema 3 异形（SceneReport，场景/角色两粒度同构复用）——本类型只在
+ * evaluation_scope 为 'scene'/'character' 之外时消费，挂载分支由
+ * ClosedEvalReport 组件按 SceneReport 整体消费（边界一次转型）；内容级/
+ * 老 run 报告无此键（缺省=content 口径）。 */
 export interface ClosedEvalReport {
   schema: number
-  /** 评测粒度（schema 3 才有）：'scene' → 整体按 SceneReport 分发渲染。 */
-  evaluation_scope?: 'content' | 'scene' | null
+  /** 评测粒度（schema 3 才有）：'scene'/'character' → 整体按 SceneReport
+   * 分发渲染（scope 透传 mount 视图）。 */
+  evaluation_scope?: 'content' | 'scene' | 'character' | null
   banner: string | null
   sample_accounting: {
     total: number
@@ -991,7 +993,13 @@ export function getRunCharacterDetail(
     `/api/v1/eval/closed/runs/${runId}/movies/${tt}/characters/${characterId}`)
 }
 
-// ---------------------------------------------------------------- 场景级报告（schema 3，scene-closed-eval Phase 4c）
+// ---------------------------------------------------------------- 挂载级报告（schema 3：场景/角色同构——scene-closed-eval Phase 4c + character-closed-eval Task 8）
+
+/** 挂载粒度二档（mount 视图 scope 参数，character-closed-eval Task 8）：
+ * schema 3 报告与摘要/明细端点在 scene/character 两粒度同构复用——
+ * scene=场景级（scene_id/区间+描述）、character=角色级（character_id/
+ * 名称+描述）。 */
+export type UnitScope = 'scene' | 'character'
 
 /** 场景 θ×K 网格单格（report.json grid 行，schema 3，与内容级 GridRow
  * 异形——四指标齐发、无 N×K 名次窗）：指标 null = 该 θ 下无有效场景
@@ -1021,30 +1029,47 @@ export interface SceneMetricQuartet {
   hit_rate: number | null
 }
 
-/** 场景样本核算（schema 3）：影片三键 + 场景五键——恒等式
- * valid + invalid + failed_scenes = total；no_output（GT 非空、产出空）
- * 是测出的 0 分，进 valid 不进 invalid；失败片场景不进 valid/invalid。 */
-export interface SceneSampleAccounting {
-  movies: { total: number; ok: number; failed: number }
-  scenes: {
-    total: number
-    valid: number
-    invalid: number
-    no_output: number
-    failed_scenes: number
-  }
+/** 挂载单元核算五键（scene/character 两粒度同构，character-closed-eval
+ * Task 8）：total/valid/invalid/no_output 四键逐粒度一致；失败键随粒度
+ * 派生恰一者在——scene run → failed_scenes、character run →
+ * failed_characters（spec §4.6）。 */
+export interface MountUnitAccounting {
+  total: number
+  valid: number
+  invalid: number
+  no_output: number
+  /** scene run 的失败键；character run 无此键换 failed_characters。 */
+  failed_scenes?: number
+  /** character run 的失败键；scene run 无此键换 failed_scenes。 */
+  failed_characters?: number
 }
 
-/** 场景级闭环评测报告（report.json schema 3 形态，与后端
- * assemble_scene_report 结构一致）：与内容级 ClosedEvalReport 同端点异形
- * ——按 evaluation_scope==='scene' 分发后整体按本类型消费。banner/warning
- * 为部分口径提示（全量 → null）；baselines.random 行与 grid 同形
- * （P/R=解析随机值、nDCG/HitRate 与全部 CI 无解析式恒 null →「暂无」）；
- * macro_movie 只在主格（θ0.8/K2）有值；note 为银标准警示恒显；None 一律
- * 「暂无」（None≠0 纪律的报表侧）。 */
+/** 挂载样本核算（schema 3）：影片三键恒在 + 粒度核算键随 evaluation_scope
+ * 走（scene → scenes、character → characters，恰一者在）——恒等式
+ * valid + invalid + failed_{scenes|characters} = total；no_output（GT 非空、
+ * 产出空）是测出的 0 分，进 valid 不进 invalid；失败片挂载单元不进
+ * valid/invalid。 */
+export interface SceneSampleAccounting {
+  movies: { total: number; ok: number; failed: number }
+  /** scene run 的粒度核算键；character run 无此键换 characters。 */
+  scenes?: MountUnitAccounting
+  /** character run 的粒度核算键（schema 3 同构复用本类型）；scene run 无此键。 */
+  characters?: MountUnitAccounting
+}
+
+/** 挂载级闭环评测报告（report.json schema 3 形态；scene-closed-eval
+ * Phase 4c 场景版 + character-closed-eval 角色薄壳同构复用本类型——
+ * 网格/双宏/基线/核算/口径逐字段一致，只差 evaluation_scope 字面值、
+ * 核算键（scenes/characters）与措辞）：与内容级 ClosedEvalReport 同端点
+ * 异形——按 evaluation_scope==='scene'|'character' 分发后整体按本类型
+ * 消费。banner/warning 为部分口径提示（全量 → null）；baselines.random 行
+ * 与 grid 同形（P/R=解析随机值、nDCG/HitRate 与全部 CI 无解析式恒 null
+ * →「暂无」）；macro_movie 只在主格（θ0.8/K2）有值；note 为银标准警示
+ * 恒显；None 一律「暂无」（None≠0 纪律的报表侧）。 */
 export interface SceneReport {
   schema: number
-  evaluation_scope: 'scene'
+  /** 粒度自描述：'scene'（场景级）/ 'character'（角色级，Task 8）。 */
+  evaluation_scope: 'scene' | 'character'
   banner: string | null
   warning: string | null
   sample_accounting: SceneSampleAccounting
