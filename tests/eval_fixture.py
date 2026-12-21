@@ -15,6 +15,10 @@ test_*.py 不被 pytest 收集）。收编纪律：只收编**逐字相同**（�
 - ``_SCENE_EVAL_DIRS`` / ``_SCENE_EVAL_TAGS`` / ``_scene_eval_library``
   ——场景级评测库族（scene-closed-eval Task 6）：目录 applicable_scope=
   "scene"、标签 t1/t2 复用 content 库同 id，scene 命名空间独立。
+- ``_CHARACTER_EVAL_DIRS`` / ``_CHARACTER_EVAL_TAGS`` /
+  ``_character_eval_library``——角色级评测库族（character-closed-eval
+  Task 4）：目录 applicable_scope="character"、标签 t1/t2 复用 content
+  库同 id，character 命名空间独立（与场景库族同构）。
 - ``_UPSTREAM_TEMPLATE`` / ``_write_dataset``——迷你 MovieTags 数据集：
   test_open_eval / test_websearch_eval 两份逐字相同（仅 docstring 措辞差）。
   test_closed_eval 的单场景模板是真实差异，保留原样；``_write_dataset``
@@ -162,6 +166,28 @@ def _eval_library(dirs=None, tags=None):
 def _scene_eval_library():
     """场景级评测库（scene-scope 目录 + t1/t2）→ 内存 TagLibrary。"""
     return _eval_library(dirs=_SCENE_EVAL_DIRS, tags=_SCENE_EVAL_TAGS)
+
+
+# 角色级评测夹具库（character-closed-eval Task 4）：与场景库族同构——
+# 目录 applicable_scope="character"，两标签 t1/t2 复用同 tag_id（character
+# 库的 tag 命名空间与 content/scene 库独立，测试库直接用 t1/t2 即可）
+_CHARACTER_EVAL_DIRS = [
+    {"dir_id": "dir_character_eval", "parent_id": None, "level": 1,
+     "dir_name": "角色标签", "dir_type": "dir_static",
+     "applicable_scope": "character",
+     "description": "角色级闭环评测单测用迷你目录", "aliases": []},
+]
+_CHARACTER_EVAL_TAGS = [
+    {"tag_id": tag_id, "dir_id": "dir_character_eval", "tag_name": name,
+     "tag_type": "val_fixed", "description": "角色评测夹具标签",
+     "status": "active"}
+    for tag_id, name in (("t1", "悬疑"), ("t2", "动作"))
+]
+
+
+def _character_eval_library():
+    """角色级评测库（character-scope 目录 + t1/t2）→ 内存 TagLibrary。"""
+    return _eval_library(dirs=_CHARACTER_EVAL_DIRS, tags=_CHARACTER_EVAL_TAGS)
 
 
 # ---------------------------------------------------------------- 迷你数据集

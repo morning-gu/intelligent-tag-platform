@@ -16,18 +16,23 @@ import { apiFetch } from './client'
  * 数量（服务层是清单——列表页只要计数，选片清单走 listMovies）。
  * 交集口径已退役（数据集=gt 文件，列表零库依赖）。scope/n_scenes
  * （scene-closed-eval Phase 3a）：gt 形制与场景总数——scope 为 gt 列形
- * （content 闭环三列 / scene 场景四列），n_scenes 为 Σ 每片场景数
- * （内容级数据集恒 null）。 */
+ * （content 闭环三列 / scene 场景四列 / character 角色四列，
+ * character-closed-eval Task 7 前端类型跟进），n_scenes 为 Σ 每片场景数
+ * （其余形制恒 null）。n_characters（character-closed-eval Task 6）：
+ * 角色级数据集的角色总数（Σ 每片角色数），其余形制恒 null。 */
 export interface DatasetInfo {
   id: string
   gt_path: string
   n_movies: number
   n_tags: number
   usable_movies: number
-  /** gt 形制：content（内容级闭环三列）/ scene（场景级四列）。 */
-  scope: 'content' | 'scene'
+  /** gt 形制：content（内容级闭环三列）/ scene（场景级四列）/
+   * character（角色级四列）。 */
+  scope: 'content' | 'scene' | 'character'
   /** 场景级数据集的场景总数（Σ 每片场景数）；内容级数据集 → null。 */
   n_scenes: number | null
+  /** 角色级数据集的角色总数（Σ 每片角色数）；其余形制 → null。 */
+  n_characters: number | null
 }
 
 /** 影片引用（选片列表条目，与后端 MovieRefOut 一致）。 */
@@ -158,10 +163,10 @@ export interface RunStatus {
  * 为该格参与片数）/ P@10(N=3) / R@10(N=3)=交集/10（固k）/ nDCG@10
  * 三档(0.2,0.8)；error 为失败留痕（终态 failed 才有）；finished_at 终态
  * 时刻（老 run 无 → null）。evaluation_scope/p2/r2/ndcg2/hit2
- * （scene-closed-eval Phase 3a）：场景级 run（schema 3 报告）行带粒度
- * 自描述与场景四指标（θ0.8/K2 主格直取），内容五键恒 null（粒度二形
- * 不混排）；内容 run/老 run 不带这些键 → 缺省不渲染（pydantic 默认值，
- * 前端零影响）。 */
+ * （scene-closed-eval Phase 3a；character-closed-eval Task 7 扩角色级）：
+ * 场景/角色级 run（schema 3 报告）行带粒度自描述与挂载四指标（θ0.8/K2
+ * 主格直取——场景/角色同键），内容五键恒 null（粒度互斥不混排）；内容
+ * run/老 run 不带这些键 → 缺省不渲染（pydantic 默认值，前端零影响）。 */
 export interface RunSummary {
   run_id: string
   dataset_id: string | null
@@ -183,11 +188,12 @@ export interface RunSummary {
   p10_n3: number | null
   r10_n3: number | null
   ndcg10_graded: number | null
-  /** 粒度自描述（scene-closed-eval Phase 3a）：仅场景级 run 带；内容 run
-   * /老 run → null/缺省（None=内容级口径，展示层不占位）。 */
-  evaluation_scope?: 'content' | 'scene' | null
-  /** 场景四指标（θ0.8/K2 主格直取）：仅场景级 run；null=算不出
-   * （None≠0，前端「暂无」）。 */
+  /** 粒度自描述（scene-closed-eval Phase 3a；character-closed-eval Task 7
+   * 扩 'character'）：场景/角色级 run 带；内容 run /老 run → null/缺省
+   * （None=内容级口径，展示层不占位）。 */
+  evaluation_scope?: 'content' | 'scene' | 'character' | null
+  /** 挂载点四指标（θ0.8/K2 主格直取）：仅场景/角色级 run（character 级
+   * Task 7 起同键复用）；null=算不出（None≠0，前端「暂无」）。 */
   p2?: number | null
   r2?: number | null
   ndcg2?: number | null
@@ -254,14 +260,16 @@ export interface NdcgSection {
  * 警示，展示恒不可省。**旧 schema 容错**：n_grid/ndcg 键可选缺失
  * （旧报告 → 前端各节「暂无」）；baselines.prior 旧形态为裸数组——运行
  * 时以「非 dict → 先验行暂无」容错。**粒度自描述**（scene-closed-eval
- * Phase 4c）：场景级 run 的报告是 schema 3 异形（SceneReport）——本类型
- * 只在 evaluation_scope !== 'scene' 时消费，scene 分支由 ClosedEvalReport
- * 组件按 SceneReport 整体消费（边界一次转型）；内容级/老 run 报告无此键
- * （缺省=content 口径）。 */
+ * Phase 4c；character-closed-eval Task 8 扩角色级）：挂载级 run 的报告是
+ * schema 3 异形（SceneReport，场景/角色两粒度同构复用）——本类型只在
+ * evaluation_scope 为 'scene'/'character' 之外时消费，挂载分支由
+ * ClosedEvalReport 组件按 SceneReport 整体消费（边界一次转型）；内容级/
+ * 老 run 报告无此键（缺省=content 口径）。 */
 export interface ClosedEvalReport {
   schema: number
-  /** 评测粒度（schema 3 才有）：'scene' → 整体按 SceneReport 分发渲染。 */
-  evaluation_scope?: 'content' | 'scene' | null
+  /** 评测粒度（schema 3 才有）：'scene'/'character' → 整体按 SceneReport
+   * 分发渲染（scope 透传 mount 视图）。 */
+  evaluation_scope?: 'content' | 'scene' | 'character' | null
   banner: string | null
   sample_accounting: {
     total: number
@@ -859,7 +867,139 @@ export function getRunSceneDetail(
     `/api/v1/eval/closed/runs/${runId}/movies/${tt}/scenes/${sceneId}`)
 }
 
-// ---------------------------------------------------------------- 场景级报告（schema 3，scene-closed-eval Phase 4c）
+// ---------------------------------------------------------------- 角色读侧（badcase 角色视图，character-closed-eval Task 6）
+
+/** 角色摘要行（与后端 CharacterSummaryRowOut 一致，badcase 角色视图主表
+ * 行）：四指标 float | null——θ-空相关集/无交集/失败片 → null（None=算
+ * 不出，前端「暂无」，与场景摘要行同纪律）；hit_at_k 为 boolean（该 θ 下
+ * 至少命中一个 ≥θ 标签，null 同四指标口径）；n_produced 为该角色挂载产出
+ * 条数（含空间外）；n_relevant 为角色 gt∩库 ≥θ 计数（失败片也照数）。
+ * character_name 为角色名通道（编排层自 content.json 构建，缺 → null）。
+ * 行序由服务层给出（失败置顶 → p_at_k 升序 → null 垫底 → tt/character_id
+ * 字典序），前端不重排。 */
+export interface CharacterSummaryRow {
+  tt: string
+  title: string | null
+  character_id: string
+  character_name: string | null
+  ok: boolean | null
+  n_produced: number
+  n_relevant: number
+  p_at_k: number | null
+  r_at_k: number | null
+  ndcg_at_k: number | null
+  hit_at_k: boolean | null
+  elapsed_ms: number | null
+}
+
+/** 角色摘要包层（与后端 CharacterSummaryOut 一致，恰三键）：theta/k 为
+ * 实际取值（query 参数或缺省主格 0.8/2，与场景主格同源）。 */
+export interface CharacterSummaryPayload {
+  theta: number
+  k: number
+  rows: CharacterSummaryRow[]
+}
+
+/** 角色元信息（与后端 CharacterInfoOut 一致）：meta.dataset.root 现读
+ * content.json 的角色 id/名称/描述三键——场景四键（区间+描述）换角色
+ * 三键；root 缺失/读不了/角色不在 content → 整体 null（None≠0「暂无」，
+ * 元信息失败不弄挂端点）。 */
+export interface CharacterInfo {
+  character_id: string
+  name: string | null
+  description: string | null
+}
+
+/** 角色 Top-K 产出行（与后端 CharacterTopTagOut 一致）：rank 1 起；
+ * gt_score 为角色级 GT 原分（本角色 gt 无该标签 → null——gt_space 计分
+ * 资格不等于本角色相关，占坑不命中）；hit = gt_score ≥ θ 门；evidence
+ * 随产出实例原样透出（复用单片明细侧 EvidenceItem 形状，EvidenceCard
+ * 直接消费）。 */
+export interface CharacterTopTag {
+  rank: number
+  tag_id: string
+  tag_name: string | null
+  sf: number | null
+  gt_score: number | null
+  hit: boolean
+  evidence: EvidenceItem[]
+}
+
+/** 角色漏检行（与后端 CharacterMissTagOut 一致）：≥θ 相关 ∧ 不在系统
+ * top-K（R@K 语义的漏检面）；lost_at 为丢失环节——outcome 按
+ * (tag_id, "character", character_id) 复合键归因（同标签跨角色结局互不
+ * 串扰：他角色 kept 不掩护本角色 unrecalled/m_cap），语义同单片
+ * MissTag.lost_at——trace 缺失（老 run）→ null（None≠0，没数据≠没召回），
+ * 前端做中文映射。 */
+export interface CharacterMissTag {
+  tag_id: string
+  tag_name: string | null
+  gt_score: number
+  lost_at: string | null
+}
+
+/** 角色过滤后的候选踪迹（与后端 CharacterTraceOut 一致）：candidates 为
+ * 该角色挂载（target_type=="character" ∧ target_id==character_id）的候选
+ * 行（复用 TraceCandidate，服务端序=召回序）；counts 为过滤子集的漏斗
+ * 十键（复用 FunnelCounts——n_recall/n_kept/... 为角色级口径，
+ * n_batches/parse_retries/max_tags 沿用影片级上下文，批次与编造不挂角色
+ * 维度）。trace 缺失（老 run/失败片）→ 整体 null「暂无」（None≠0）。 */
+export interface CharacterTrace {
+  counts: FunnelCounts
+  candidates: TraceCandidate[]
+}
+
+/** 角色明细（与后端 CharacterDetailOut 一致，badcase 角色视图抽屉懒加载）：
+ * character 元信息 + top/misses/out_of_space/trace（out_of_space 复用单片
+ * OutOfSpaceTag）四区；失败片三表全空、error 原样、trace=null（character
+ * 元信息照常——数据集元信息与 run 成败无关）；theta/k 为实际取值（缺省
+ * 主格 0.8/2）。 */
+export interface CharacterDetailPayload {
+  tt: string
+  title: string | null
+  ok: boolean | null
+  error: string | null
+  elapsed_ms: number | null
+  theta: number
+  k: number
+  character: CharacterInfo | null
+  top: CharacterTopTag[]
+  misses: CharacterMissTag[]
+  out_of_space: OutOfSpaceTag[]
+  trace: CharacterTrace | null
+}
+
+/** run 的角色摘要（badcase 角色视图主表，逐片逐角色四指标行 P/R/nDCG/
+ * Hit@K）：theta 档可拆（挂载档位 0.5/0.8/1.0，未传 → 服务端缺省 0.8
+ * 主格）；仅角色级 run（content/scene run → 400「该 run 不是角色级评测」）。
+ * 错误均经 ApiError.message 透出后端 detail。 */
+export function listRunCharacters(
+  runId: string,
+  theta?: number,
+): Promise<CharacterSummaryPayload> {
+  const qs = theta === undefined ? '' : `?theta=${theta}`
+  return apiFetch<CharacterSummaryPayload>(
+    `/api/v1/eval/closed/runs/${runId}/characters${qs}`)
+}
+
+/** 角色明细（角色摘要行展开懒加载）：未知 tt/character → 404（detail 经
+ * ApiError.message 透出）。 */
+export function getRunCharacterDetail(
+  runId: string,
+  tt: string,
+  characterId: string,
+): Promise<CharacterDetailPayload> {
+  return apiFetch<CharacterDetailPayload>(
+    `/api/v1/eval/closed/runs/${runId}/movies/${tt}/characters/${characterId}`)
+}
+
+// ---------------------------------------------------------------- 挂载级报告（schema 3：场景/角色同构——scene-closed-eval Phase 4c + character-closed-eval Task 8）
+
+/** 挂载粒度二档（mount 视图 scope 参数，character-closed-eval Task 8）：
+ * schema 3 报告与摘要/明细端点在 scene/character 两粒度同构复用——
+ * scene=场景级（scene_id/区间+描述）、character=角色级（character_id/
+ * 名称+描述）。 */
+export type UnitScope = 'scene' | 'character'
 
 /** 场景 θ×K 网格单格（report.json grid 行，schema 3，与内容级 GridRow
  * 异形——四指标齐发、无 N×K 名次窗）：指标 null = 该 θ 下无有效场景
@@ -889,30 +1029,47 @@ export interface SceneMetricQuartet {
   hit_rate: number | null
 }
 
-/** 场景样本核算（schema 3）：影片三键 + 场景五键——恒等式
- * valid + invalid + failed_scenes = total；no_output（GT 非空、产出空）
- * 是测出的 0 分，进 valid 不进 invalid；失败片场景不进 valid/invalid。 */
-export interface SceneSampleAccounting {
-  movies: { total: number; ok: number; failed: number }
-  scenes: {
-    total: number
-    valid: number
-    invalid: number
-    no_output: number
-    failed_scenes: number
-  }
+/** 挂载单元核算五键（scene/character 两粒度同构，character-closed-eval
+ * Task 8）：total/valid/invalid/no_output 四键逐粒度一致；失败键随粒度
+ * 派生恰一者在——scene run → failed_scenes、character run →
+ * failed_characters（spec §4.6）。 */
+export interface MountUnitAccounting {
+  total: number
+  valid: number
+  invalid: number
+  no_output: number
+  /** scene run 的失败键；character run 无此键换 failed_characters。 */
+  failed_scenes?: number
+  /** character run 的失败键；scene run 无此键换 failed_scenes。 */
+  failed_characters?: number
 }
 
-/** 场景级闭环评测报告（report.json schema 3 形态，与后端
- * assemble_scene_report 结构一致）：与内容级 ClosedEvalReport 同端点异形
- * ——按 evaluation_scope==='scene' 分发后整体按本类型消费。banner/warning
- * 为部分口径提示（全量 → null）；baselines.random 行与 grid 同形
- * （P/R=解析随机值、nDCG/HitRate 与全部 CI 无解析式恒 null →「暂无」）；
- * macro_movie 只在主格（θ0.8/K2）有值；note 为银标准警示恒显；None 一律
- * 「暂无」（None≠0 纪律的报表侧）。 */
+/** 挂载样本核算（schema 3）：影片三键恒在 + 粒度核算键随 evaluation_scope
+ * 走（scene → scenes、character → characters，恰一者在）——恒等式
+ * valid + invalid + failed_{scenes|characters} = total；no_output（GT 非空、
+ * 产出空）是测出的 0 分，进 valid 不进 invalid；失败片挂载单元不进
+ * valid/invalid。 */
+export interface SceneSampleAccounting {
+  movies: { total: number; ok: number; failed: number }
+  /** scene run 的粒度核算键；character run 无此键换 characters。 */
+  scenes?: MountUnitAccounting
+  /** character run 的粒度核算键（schema 3 同构复用本类型）；scene run 无此键。 */
+  characters?: MountUnitAccounting
+}
+
+/** 挂载级闭环评测报告（report.json schema 3 形态；scene-closed-eval
+ * Phase 4c 场景版 + character-closed-eval 角色薄壳同构复用本类型——
+ * 网格/双宏/基线/核算/口径逐字段一致，只差 evaluation_scope 字面值、
+ * 核算键（scenes/characters）与措辞）：与内容级 ClosedEvalReport 同端点
+ * 异形——按 evaluation_scope==='scene'|'character' 分发后整体按本类型
+ * 消费。banner/warning 为部分口径提示（全量 → null）；baselines.random 行
+ * 与 grid 同形（P/R=解析随机值、nDCG/HitRate 与全部 CI 无解析式恒 null
+ * →「暂无」）；macro_movie 只在主格（θ0.8/K2）有值；note 为银标准警示
+ * 恒显；None 一律「暂无」（None≠0 纪律的报表侧）。 */
 export interface SceneReport {
   schema: number
-  evaluation_scope: 'scene'
+  /** 粒度自描述：'scene'（场景级）/ 'character'（角色级，Task 8）。 */
+  evaluation_scope: 'scene' | 'character'
   banner: string | null
   warning: string | null
   sample_accounting: SceneSampleAccounting

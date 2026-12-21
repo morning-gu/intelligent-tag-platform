@@ -1,4 +1,4 @@
-"""评测 admin API 薄路由：闭环 `/api/v1/eval/closed`（18 端点）+ 开放
+"""评测 admin API 薄路由：闭环 `/api/v1/eval/closed`（21 端点）+ 开放
 `/api/v1/eval/open`+ 联网搜索
 `/api/v1/eval/websearch`（10 端点，produce 统计型），全部仅 admin。
 
@@ -42,6 +42,8 @@ from tagplatform.api.depends import require_admin
 from tagplatform.services.auth.users import AuthUser
 from tagplatform.orchestration import eval as eval_orch
 from tagplatform.orchestration.eval import (
+    CharacterDetailOut,
+    CharacterSummaryOut,
     ClosedConfigDefaultsOut,
     DatasetInfoOut,
     DatasetRootOut,
@@ -505,6 +507,41 @@ def get_run_scene_detail(
     lost_at）+ 空间外 + 场景过滤 trace；未知 tt/scene → 404。"""
     return eval_orch.get_run_scene_detail(service, settings, run_id, tt,
                                           scene_id)
+
+
+# -------------------------------------- 角色读侧端点（character-closed-eval Task 5）
+
+
+@router.get("/runs/{run_id}/characters", response_model=CharacterSummaryOut)
+def get_run_characters(
+    run_id: str,
+    theta: float | None = Query(
+        None, description="θ 门（挂载档位 0.5/0.8/1.0；缺省=0.8 主格）"),
+    _admin: AuthUser = Depends(require_admin),
+    settings: Settings = Depends(get_settings_dep),
+    service=Depends(get_closed_eval),
+) -> CharacterSummaryOut:
+    """run 的角色摘要（badcase 角色视图主表，spec §5.2）：逐片逐角色四
+    指标行（P/R/nDCG/Hit@K），θ 档可拆；仅角色级 run（content/scene run →
+    400「该 run 不是角色级评测」）。"""
+    return eval_orch.get_run_characters(service, settings, run_id, theta)
+
+
+@router.get("/runs/{run_id}/movies/{tt}/characters/{character_id}",
+            response_model=CharacterDetailOut)
+def get_run_character_detail(
+    run_id: str,
+    tt: str,
+    character_id: str,
+    _admin: AuthUser = Depends(require_admin),
+    settings: Settings = Depends(get_settings_dep),
+    service=Depends(get_closed_eval),
+) -> CharacterDetailOut:
+    """角色明细（badcase 角色视图抽屉懒加载，spec §5.3）：角色元信息
+    （meta.dataset.root 现读 content.json）+ Top-K 产出 + 漏检（复合键
+    lost_at）+ 空间外 + 角色过滤 trace；未知 tt/character → 404。"""
+    return eval_orch.get_run_character_detail(service, settings, run_id, tt,
+                                              character_id)
 
 
 @router.get("/runs/{run_id}/config", response_model=RunConfigOut)

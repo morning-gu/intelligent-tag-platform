@@ -12,8 +12,9 @@
 // 时报告顶部（banner / warning 之后）显示与 report.md 同文的报告说明，整体漏斗
 // 区块换成一句说明、不再为漏斗拉取逐片摘要，单片明细表收到 direct；没有
 // strategy 键的报告（多腿打分 run 与旧报告）不显示说明、漏斗照常、direct 为 false。
-// scene-closed-eval Phase 4c 追加：evaluation_scope 分发——scene 报告 → 场景
-// 报告组件（stub）、缺省/老 run → 内容级渲染不变。
+// scene-closed-eval Phase 4c 追加：evaluation_scope 分发——scene 报告 → mount
+// 视图组件（stub）；character-closed-eval Task 8 扩三形：character 报告 →
+// 同一视图组件（scope='character'）；缺省/老 run → 内容级渲染不变。
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import ClosedEvalReport from './ClosedEvalReport'
@@ -31,14 +32,14 @@ vi.mock('../api/eval', async (importOriginal) => {
 })
 const mockedGetRunMovies = vi.mocked(getRunMovies)
 
-// 场景报告组件桩：分发用例只验证「进没进场景分支」，场景视图细节在
-// ClosedEvalSceneReport.test.tsx 全量覆盖
+// 场景/角色报告组件桩：分发用例只验证「进没进 mount 视图分支」（scope 透传），
+// 视图细节在 ClosedEvalSceneReport.test.tsx 全量覆盖
 vi.mock('./ClosedEvalSceneReport', () => ({
   default: vi.fn(() => <div data-testid="scene-report" />),
 }))
 // eslint-disable-next-line import/first -- vi.mock 提升后取 mock 引用
-import ClosedEvalSceneReport from './ClosedEvalSceneReport'
-const mockedSceneReport = vi.mocked(ClosedEvalSceneReport)
+import ClosedEvalUnitReport from './ClosedEvalSceneReport'
+const mockedUnitReport = vi.mocked(ClosedEvalUnitReport)
 
 // movie-table 桩：default 顶替（真实组件经 api mock 拉数），RunFunnelSummary
 // 用真实实现（纯派生组件，零请求——整体漏斗节直接消费）
@@ -505,16 +506,17 @@ describe('ClosedEvalReport 报告视图（schema v2 八节）', () => {
 
   // ---------- 评测粒度分发（scene-closed-eval Phase 4c） ----------
 
-  it('evaluation_scope 分发：scene 报告 → 场景组件；老 run（缺省无键）→ 内容级渲染不变', () => {
-    // 场景级 run：schema 3 报告带 evaluation_scope='scene' → 场景组件挂载、
+  it('evaluation_scope 分发：scene 报告 → mount 视图（scope=scene）；老 run（缺省无键）→ 内容级渲染不变', () => {
+    // 场景级 run：schema 3 报告带 evaluation_scope='scene' → 视图组件挂载、
     // 内容级基线节不出现（分发先于任何内容级字段取用）
     const { unmount } = render(
       <ClosedEvalReport report={{ ...REPORT, evaluation_scope: 'scene' }} runId={RUN_ID} />,
     )
     expect(screen.getByTestId('scene-report')).toBeInTheDocument()
     expect(screen.queryByTestId('baseline-section')).not.toBeInTheDocument()
-    const props = mockedSceneReport.mock.calls.at(-1)![0] as Record<string, unknown>
+    const props = mockedUnitReport.mock.calls.at(-1)![0] as Record<string, unknown>
     expect(props.runId).toBe(RUN_ID)
+    expect(props.scope).toBe('scene')
     unmount()
 
     // 老 run（无 evaluation_scope 键）→ 内容级视图原样（基线系统行照常出值）
@@ -524,5 +526,16 @@ describe('ClosedEvalReport 报告视图（schema v2 八节）', () => {
     expect(screen.queryByTestId('scene-report')).not.toBeInTheDocument()
     expect(baselineRow('系统')).toHaveTextContent('0.41')
     expect(baselineRow('系统')).toHaveTextContent('0.66')
+  })
+
+  it('evaluation_scope 分发：character 报告 → mount 视图（scope=character），内容级基线节不出现', () => {
+    // 角色级 run：schema 3 同构报告带 evaluation_scope='character' → 同一视图
+    // 组件挂载（scope 透传 'character'），内容级视图不渲染
+    render(<ClosedEvalReport report={{ ...REPORT, evaluation_scope: 'character' }} runId={RUN_ID} />)
+    expect(screen.getByTestId('scene-report')).toBeInTheDocument()
+    expect(screen.queryByTestId('baseline-section')).not.toBeInTheDocument()
+    const props = mockedUnitReport.mock.calls.at(-1)![0] as Record<string, unknown>
+    expect(props.runId).toBe(RUN_ID)
+    expect(props.scope).toBe('character')
   })
 })

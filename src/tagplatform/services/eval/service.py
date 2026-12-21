@@ -28,7 +28,13 @@ report.py）并删除 live.json（raw 正典盖过 live，读侧回落 raw→liv
 场景级 run（scene-closed-eval）：gt 走四列嵌套表
 （load_scene_gt_file），起跑校验「gt↔粒度搭配」与每片 GT 场景真实存在，
 worker 逐片只对 GT 场景打标（build_spec 的 eval_scene_ids），终态落
-schema 3 场景报告（scene_report.py，跳过影片级 breakdown）。
+schema 3 场景报告（scene_report.py，跳过影片级 breakdown）。角色级 run
+（character-closed-eval）：gt 走角色四列嵌套表（load_character_gt_file）
+，起跑校验「gt↔粒度搭配」与每片 GT 角色落在 producer 角色池
+（characters[] 表序前 10 = _MAX_SCORING_CHARACTERS，越权拒绝），worker
+不加 eval_character_ids 过滤（角色池恒表序前 10，GT 前 10 约束使成本
+天然对齐），终态落 schema 3 角色报告（character_report.py，跳过影片级
+breakdown）。
 
 容错语义：每片共 1+RETRY_PER_MOVIE 次尝试（异常兜底记 error，单片失败
 不断跑）；**完成序**连续 ABORT_CONSECUTIVE 次失败 → 中止余量（系统性
@@ -83,11 +89,17 @@ from tagplatform.services.eval.closed_ranking import (
     DEFAULT_THETAS,
 )
 from tagplatform.services.content.dataset import DatasetReader
+from tagplatform.services.eval.character_report import (
+    assemble_character_report,
+    write_character_report,
+)
 from tagplatform.services.eval.dataset import (
     _gt_path,
     gt_scope,
+    load_character_gt_file,
     load_gt_file,
     load_scene_gt_file,
+    scan_character_datasets,
     scan_datasets,
     scan_scene_datasets,
     select_movies,
@@ -100,11 +112,11 @@ from tagplatform.services.eval.report import (
     write_report,
 )
 from tagplatform.services.eval.scene_report import (
-    SCENE_KS,
-    SCENE_PRIMARY_K,
-    SCENE_PRIMARY_THETA,
-    SCENE_SCHEMA_VERSION,
-    SCENE_THETAS,
+    MOUNT_KS,
+    MOUNT_PRIMARY_K,
+    MOUNT_PRIMARY_THETA,
+    MOUNT_SCHEMA_VERSION,
+    MOUNT_THETAS,
     assemble_scene_report,
     write_scene_report,
 )
@@ -121,6 +133,12 @@ from tagplatform.services.generation.closed.run_config import (
     config_from_meta,
     meta_config,
     resolve_eval_config,
+)
+# 起跑越权校验的池宽单一事实源：producer 角色锚点池 = characters[] 表序
+# 前该常量个（generation/closed/scorer.py）——GT 前 10 约束与 producer 池
+# 不同源即静默漂移（校验放行的角色 producer 不打分，no_output 假跌指标）
+from tagplatform.services.generation.closed.scorer import (
+    _MAX_SCORING_CHARACTERS,
 )
 from tagplatform.services.generation.trace import ProduceTrace
 from tagplatform.services.tags.library import TagLibrary
@@ -257,10 +275,12 @@ class _EvalJob:
     # （行为不变红线）；retry 入场携带种子/口径——worker 链四处带守卫的
     # 最小挂钩消费它（results 预置、total 取源值、live 行序、retries 回填）
     retry_ctx: "_RetryCtx | None" = None
-    # 评测粒度（scene-closed-eval）："content"=影片级（现行为）；"scene"=
-    # 场景级——worker 逐片按嵌套 gt 派生 eval_scene_ids（只对 GT 场景打标
-    # ，评测过滤 Phase 2c），终态走 schema 3 场景报告。尾部带默认新字段
-    # ：既有构造点（start/retry）零改动
+    # 评测粒度（scene/character-closed-eval）："content"=影片级（现行为）
+    # ；"scene"=场景级——worker 逐片按嵌套 gt 派生 eval_scene_ids（只对
+    # GT 场景打标，评测过滤 Phase 2c），终态走 schema 3 场景报告；
+    # "character"=角色级——worker 不过滤（producer 角色池恒表序前 10），
+    # 终态走 schema 3 角色报告。尾部带默认新字段：既有构造点
+    # （start/retry）零改动
     eval_scope: str = "content"
 
 
@@ -455,9 +475,12 @@ class ClosedEvalService:
         整数版本号不变。
 
         校验序（spec 钉死）：数据集/gt 可读（gt 形制按首行判别
-        `gt_scope` 分派：scene 四列先校验「gt↔粒度搭配」再读嵌套表；
-        scene run 专属——库∩gt 只认 scene 粒度标签、每部选中影片至少一个
-        GT 场景存在于该片 content.json，越权 scene_id 全集一并拒绝）→
+        `gt_scope` 分派：scene/character 四列先校验「gt↔粒度搭配」再读
+        嵌套表；scene run 专属——库∩gt 只认 scene 粒度标签、每部选中影片
+        至少一个 GT 场景存在于该片 content.json，越权 scene_id 全集一并
+        拒绝；character run 专属——库∩gt 只认 character 粒度标签、每部
+        选中影片至少一个 GT 角色落在该片 producer 角色池（characters[]
+        表序前 10），越权 character_id 全集一并拒绝）→
         影片集（select_movies，custom 越权/未知模式在此报错）→ 并发 ≥1 →
         库就绪 → 库∩gt 非空 →
         整库直选三项（仅策略为 direct：有可选标签 → 全局输出上限不超过
@@ -474,13 +497,16 @@ class ClosedEvalService:
             raise EvalValidationError("标签库未就绪，无法启动闭环评测")
         # gt：显式路径优先；缺省按 dataset id 走扫描校验（兼容口径——
         # 未知/畸形 dataset 的报错文案与既往一致），再统一按文件读表。
-        # 数据集 id 存在性按形制分派扫描（scene-closed-eval：三列闭环与
-        # 四列场景 gt 表头互斥，scan_datasets / scan_scene_datasets 互不
-        # 可见——两扫描都查不到才报「数据集不存在」，报错文案不变）
+        # 数据集 id 存在性按形制分派扫描（scene/character-closed-eval：
+        # 三列闭环与四列场景/角色 gt 表头互斥，scan_datasets /
+        # scan_scene_datasets / scan_character_datasets 互不可见——三扫描
+        # 都查不到才报「数据集不存在」，报错文案不变）
         if gt_path is None:
             if (next((i for i in scan_datasets(root)
                       if i.id == dataset_id), None) is None
                     and next((i for i in scan_scene_datasets(root)
+                              if i.id == dataset_id), None) is None
+                    and next((i for i in scan_character_datasets(root)
                               if i.id == dataset_id), None) is None):
                 raise EvalValidationError(
                     f"评测数据集不存在或不可解析：{dataset_id!r}（{root}）")
@@ -493,7 +519,8 @@ class ClosedEvalService:
         if config is None:
             config = resolve_eval_config(self.settings, None)
         # gt 形制判别（Task 2 gt_scope）：按首行分派读入口与校验分支——
-        # scene 四列走嵌套表 + 场景级搭配规则；content 三列走现行为
+        # scene 四列走嵌套表 + 场景级搭配规则；character 四列走嵌套表 +
+        # 角色级搭配规则；content 三列走现行为
         scope = gt_scope(gt_file)
         if scope == "scene":
             # 搭配规则（spec §4.2）：scene GT 必须且只能配 scene 粒度
@@ -509,13 +536,30 @@ class ClosedEvalService:
                 gt = load_scene_gt_file(gt_file)
             except ValueError as exc:
                 raise EvalValidationError(str(exc)) from None
+        elif scope == "character":
+            # 搭配规则（character-closed-eval，同场景款）：character GT
+            # 必须且只能配 character 粒度——漏配/配错起跑即拒
+            if config.target_scopes != ("character",):
+                received = (list(config.target_scopes)
+                            if config.target_scopes else "全三级")
+                raise EvalValidationError(
+                    "gt 与粒度搭配不当：character gt 只能配 "
+                    f"target_scopes=[\"character\"]（收到 {received}）")
+            try:
+                gt = load_character_gt_file(gt_file)
+            except ValueError as exc:
+                raise EvalValidationError(str(exc)) from None
         else:
-            # 反向搭配（spec §4.2）：场景粒度必须配 scene GT。形制未知
-            # （None）不在此拦——畸形 gt 的读表报错更准确（现行为）
+            # 反向搭配（spec §4.2）：场景/角色粒度必须配各自形制的 GT。
+            # 形制未知（None）不在此拦——畸形 gt 的读表报错更准确（现行为）
             if scope == "content" and config.target_scopes == ("scene",):
                 raise EvalValidationError(
                     "gt 与粒度搭配不当：target_scopes=[\"scene\"] 必须配"
                     f" scene gt（{gt_file} 是 content 形制）")
+            if scope == "content" and config.target_scopes == ("character",):
+                raise EvalValidationError(
+                    "gt 与粒度搭配不当：target_scopes=[\"character\"] 必须"
+                    f"配 character gt（{gt_file} 是 content 形制）")
             try:
                 gt = load_gt_file(gt_file)
             except ValueError as exc:
@@ -555,15 +599,16 @@ class ClosedEvalService:
         if context.library is None:
             raise EvalValidationError("标签库未就绪，无法启动闭环评测")
         library = context.library
-        # 评测粒度二形的 gt 标签抽取与交集口径（scene-closed-eval）：
-        # scene 嵌套表下 tags.values() 是场景 dict，标签须再下一层取；
-        # universe 只收库内 scene 粒度标签（scope_of_tag 沿父目录继承）——
-        # gt 标签若只与 content 粒度标签相交，场景报告将全部 invalid
-        # （GT 向量 ∩ universe 为空），起跑即拒
-        eval_scope = "scene" if scope == "scene" else "content"
-        gt_tags = ({tag for scenes in gt.values()
-                    for tags in scenes.values() for tag in tags}
-                   if eval_scope == "scene"
+        # 评测粒度三形的 gt 标签抽取与交集口径（scene/character-closed-eval）：
+        # 嵌套表（scene/character 四列）下 tags.values() 是挂载实例 dict，
+        # 标签须再下一层取；universe 只收库内对应粒度标签（scope_of_tag
+        # 沿父目录继承）——gt 标签若只与 content 粒度标签相交，挂载报告
+        # 将全部 invalid（GT 向量 ∩ universe 为空），起跑即拒
+        eval_scope = {"scene": "scene", "character": "character"}.get(
+            scope, "content")
+        gt_tags = ({tag for mounts in gt.values()
+                    for tags in mounts.values() for tag in tags}
+                   if eval_scope in ("scene", "character")
                    else {tag for tags in gt.values() for tag in tags})
         library_ids = {tag.tag_id for tag in library.tags()}
         if eval_scope == "scene":
@@ -573,6 +618,14 @@ class ClosedEvalService:
                 raise EvalValidationError(
                     f"标签库与 gt 零交集（scene 口径：gt {len(gt_tags)} "
                     f"标签 ∩ 库 scene 粒度 {len(universe_ids)} 标签）——"
+                    "先换库或换数据集，绝不产出全 0 指标的假报告")
+        elif eval_scope == "character":
+            universe_ids = {tag_id for tag_id in library_ids
+                            if library.scope_of_tag(tag_id) == "character"}
+            if not gt_tags & universe_ids:
+                raise EvalValidationError(
+                    f"标签库与 gt 零交集（character 口径：gt {len(gt_tags)} "
+                    f"标签 ∩ 库 character 粒度 {len(universe_ids)} 标签）——"
                     "先换库或换数据集，绝不产出全 0 指标的假报告")
         else:
             universe_ids = library_ids
@@ -631,11 +684,49 @@ class ClosedEvalService:
                 raise EvalValidationError(
                     "scene gt 与 content.json 场景对不上（早失败不静默"
                     "缩圈）——" + "；".join(detail))
+        if eval_scope == "character":
+            # GT 角色必须落在该片 producer 角色池（`content.content.
+            # characters[]` 表序前 10 = _MAX_SCORING_CHARACTERS）内：表序
+            # 10 之外的角色结构性无产出，标了会把打标质量测成角色选择质量
+            # （no_output 拉低指标，spec §3.1 拍板 2026-12-20 分歧点 3）
+            # ——早失败纪律同场景款（越权不静默缩圈），越权 (movieId,
+            # characterId) 全集与无可用 GT 角色的片名一并进报错明细
+            reader = DatasetReader(root)
+            unknown_pairs: list[str] = []
+            empty_movies: list[str] = []
+            for tt in selected:
+                try:
+                    content = reader.load(tt)
+                except Exception as exc:  # noqa: BLE001 —— 校验段早失败
+                    raise EvalValidationError(
+                        f"影片内容不可读：{tt}"
+                        f"（{type(exc).__name__}: {exc}）") from None
+                characters = (content.content.characters or [])[
+                    :_MAX_SCORING_CHARACTERS]
+                known = {c.character_id for c in characters}
+                gt_characters = gt.get(tt, {})
+                unknown_pairs.extend(
+                    f"{tt}/{character_id}"
+                    for character_id in gt_characters
+                    if character_id not in known)
+                if not set(gt_characters) & known:
+                    empty_movies.append(tt)
+            if unknown_pairs or empty_movies:
+                detail = []
+                if unknown_pairs:
+                    detail.append("越权 character_id（角色超出表序前 10）："
+                                  + ", ".join(sorted(unknown_pairs)))
+                if empty_movies:
+                    detail.append("无可用 GT 角色的影片："
+                                  + ", ".join(sorted(empty_movies)))
+                raise EvalValidationError(
+                    "character gt 与 content.json 角色对不上（早失败不静默"
+                    "缩圈）——" + "；".join(detail))
 
         # run 上下文快照（口径起跑时定格；纯读，失败前置到校验段）
-        n_rows = (sum(len(tags) for scenes in gt.values()
-                      for tags in scenes.values())
-                  if eval_scope == "scene"
+        n_rows = (sum(len(tags) for mounts in gt.values()
+                      for tags in mounts.values())
+                  if eval_scope in ("scene", "character")
                   else sum(len(row) for row in gt.values()))
         try:
             with open(gt_file, "rb") as f:
@@ -702,11 +793,18 @@ class ClosedEvalService:
             dataset_meta["n_movies"] = len(gt)
             dataset_meta["n_scenes"] = sum(
                 len(scenes) for scenes in gt.values())
+        elif eval_scope == "character":
+            # 角色口径快照（gt 全表——非选片子集）：影片数/角色数随
+            # n_rows 一并落 meta，跨 run 比对样本规模可辨
+            dataset_meta["n_movies"] = len(gt)
+            dataset_meta["n_characters"] = sum(
+                len(characters) for characters in gt.values())
         meta = {
             "run_id": run_id,
             "dataset": dataset_meta,
-            # 评测粒度留痕（scene-closed-eval）：content/scene——读侧与
-            # 场景明细端点按它分派；schema 2 content run 亦写（无害）
+            # 评测粒度留痕（scene/character-closed-eval）：content/scene/
+            # character——读侧与挂载明细端点按它分派；schema 2 content
+            # run 亦写（无害）
             "evaluation_scope": eval_scope,
             # 守卫包（eval-retry 2026-12，spec §4.1）：dataset_root 与
             # tag_universe 起跑留痕——retry 入场重建口径的守卫基线
@@ -740,11 +838,13 @@ class ClosedEvalService:
             "movies": {"mode": (movies or {}).get("mode"),
                        "ids": list(selected)},
             # 档位全局固定（报告重设计 2026-12-01）：meta 只作展示留痕，
-            # worker 装配报告/读侧校验一律走常量——粒度二形各记各的网格
-            # （content θ×K 与 scene θ×K 不同，按 evaluation_scope 取）
-            "thetas": list(SCENE_THETAS if eval_scope == "scene"
+            # worker 装配报告/读侧校验一律走常量——粒度三形各记各的网格
+            # （content θ×K 与挂载 θ×K 不同，按 evaluation_scope 取）
+            "thetas": list(MOUNT_THETAS
+                           if eval_scope in ("scene", "character")
                            else DEFAULT_THETAS),
-            "ks": list(SCENE_KS if eval_scope == "scene" else DEFAULT_KS),
+            "ks": list(MOUNT_KS if eval_scope in ("scene", "character")
+                       else DEFAULT_KS),
             "concurrency": concurrency,
         }
         job = _EvalJob(run_id=run_id, movies=list(selected), gt=gt,
@@ -812,13 +912,16 @@ class ClosedEvalService:
             raise EvalValidationError(f"原评测 meta 不可读：{run_id}")
 
         # ---- 锁外：守卫段（spec §4.2）----
-        # 场景级 run 显式拒（修复波 M-4）：守卫段最前、早于指纹校验与任何
-        # 归档/meta 改写（守卫失败不占活跃集合纪律同 start）。retry 编排按
-        # 内容级形制装配——load_gt_file 对四列场景文件会先撞「原评测 gt
-        # 不可读」的误导文案（gt 本身可读，是重试链路不支持场景级 universe
-        # 重建：嵌套 gt 全表重载 + 场景粒度 tag_universe/行集口径都未接）
+        # 场景级/角色级 run 显式拒（修复波 M-4 + character-closed-eval
+        # 同款镜像）：守卫段最前、早于指纹校验与任何归档/meta 改写（守卫
+        # 失败不占活跃集合纪律同 start）。retry 编排按内容级形制装配——
+        # load_gt_file 对四列场景/角色文件会先撞「原评测 gt 不可读」的
+        # 误导文案（gt 本身可读，是重试链路不支持挂载级 universe 重建：
+        # 嵌套 gt 全表重载 + 粒度 tag_universe/行集口径都未接）
         if meta.get("evaluation_scope") == "scene":
             raise EvalValidationError("场景级 run 暂不支持原地重试")
+        if meta.get("evaluation_scope") == "character":
+            raise EvalValidationError("角色级 run 暂不支持原地重试")
         lib_meta = meta.get("library") or {}
         xlsx_path = lib_meta.get("xlsx_path")
         xlsx_md5 = lib_meta.get("xlsx_md5")
@@ -1101,9 +1204,9 @@ class ClosedEvalService:
         行还带两个起跑留痕键：`input_modality`（消融档位）与 `strategy`
         （打标策略，pipeline / direct，取 meta.config 顶层留痕）；老 run
         没有相应留痕 → None。
-        场景级 run（scene-closed-eval）：schema 3 报告 → 行带
-        evaluation_scope="scene" 与场景四键 p2/r2/ndcg2/hit2（θ0.8 K2
-        主格直取），内容五键 None——粒度二形不混排。
+        挂载级 run（scene/character-closed-eval）：schema 3 报告 → 行带
+        evaluation_scope（"scene"/"character"）与四键 p2/r2/ndcg2/hit2
+        （θ0.8 K2 主格直取），内容五键 None——粒度形制不混排。
         evaluation_scope 键 report 侧优先、meta 兜底（修复波 M-1）：运行中
         run 未落 report.json → 组装行取 meta.evaluation_scope（与
         input_modality 同款手法），历史列表的评测粒度列不误显内容级；
@@ -1183,12 +1286,12 @@ class ClosedEvalService:
 
     @staticmethod
     def _read_summary(run_dir: Path) -> dict:
-        """report.json → 记录行摘要指标（版本门二形，scene-closed-eval）。
+        """report.json → 记录行摘要指标（版本门三形，character-closed-eval）。
 
-        schema==3 且 evaluation_scope=="scene"（场景级）：θ=0.8 K=2 主格
-        （SCENE_PRIMARY_THETA/SCENE_PRIMARY_K）直取 → p2/r2/ndcg2/hit2，
-        另带 evaluation_scope 键（历史行自描述粒度）；格缺/null → 对应键
-        None；内容五键恒 None（粒度二形不混排）。
+        schema==3 且 evaluation_scope in ("scene", "character")（挂载级）：
+        θ=0.8 K=2 主格（MOUNT_PRIMARY_THETA/MOUNT_PRIMARY_K）直取 →
+        p2/r2/ndcg2/hit2，另带 evaluation_scope 键（历史行自描述粒度）；
+        格缺/null → 对应键 None；内容五键恒 None（粒度不混排）。
         schema==2（内容级，报告重设计 2026-12-01）：现行为五指标，不写
         evaluation_scope 键。固定口径直取（取格回退整套退役——档位全局
         固定）：
@@ -1214,15 +1317,18 @@ class ClosedEvalService:
         def _num(value):
             return value if isinstance(value, (int, float)) else None
 
-        if (report.get("schema") == SCENE_SCHEMA_VERSION
-                and report.get("evaluation_scope") == "scene"):
-            # 场景级摘要（scene-closed-eval）：主格直取，四键 None≠0
-            summary["evaluation_scope"] = "scene"
+        mount_scope = report.get("evaluation_scope")
+        if (report.get("schema") == MOUNT_SCHEMA_VERSION
+                and mount_scope in ("scene", "character")):
+            # 挂载级摘要（scene/character-closed-eval）：主格直取，四键
+            # None≠0；evaluation_scope 随报告自描述键透传（粒度二形不混排
+            # ，scene 行为不变——character 只是同门扩形制）
+            summary["evaluation_scope"] = mount_scope
             grid = report.get("grid")
             cell = next(
                 (c for c in grid if isinstance(c, dict)
-                 and c.get("theta") == SCENE_PRIMARY_THETA
-                 and c.get("k") == SCENE_PRIMARY_K), None) \
+                 and c.get("theta") == MOUNT_PRIMARY_THETA
+                 and c.get("k") == MOUNT_PRIMARY_K), None) \
                 if isinstance(grid, list) else None
             summary["p2"] = _num(cell.get("precision")) if cell else None
             summary["r2"] = _num(cell.get("recall")) if cell else None
@@ -1411,7 +1517,9 @@ class ClosedEvalService:
                 # 评测过滤（scene-closed-eval / Phase 2c）：场景级 run 只对
                 # 该片 GT 声明的场景打标——job.gt 是全数据集嵌套表（裁决
                 # 2：先验基线按全表排序），逐片取子集派生 eval_scene_ids；
-                # content run None = 不过滤（生产链零变化）
+                # content/character run None = 不过滤（生产链零变化——
+                # 角色级无 eval_character_ids：producer 角色池恒表序前 10，
+                # GT 前 10 约束使成本天然对齐，spec 拍板 2026-12-20）
                 eval_scene_ids = (frozenset(job.gt.get(tt, {}))
                                   if job.eval_scope == "scene" else None)
                 spec = build_spec(job.context, content=content,
@@ -1568,7 +1676,7 @@ class ClosedEvalService:
         _dump_json(run_dir / "raw_results.json", rows)
         if job.eval_scope == "scene":
             # 场景级终态（scene-closed-eval）：schema 3 报告三件套——
-            # θ×K 网格取 scene_report 常量档（SCENE_THETAS/SCENE_KS），
+            # θ×K 网格取 scene_report 常量档（MOUNT_THETAS/MOUNT_KS），
             # 先验基线吃 job.gt 全表（裁决 2）。breakdown.json 跳过：
             # 影片级汇总 summarize_movies 按 content 行算、嵌套 gt 不兼容
             # ，影片级汇总走 /scenes 场景明细端点（Task 9）。
@@ -1582,6 +1690,26 @@ class ClosedEvalService:
                                            random_pool_size=scene_pool,
                                            meta=meta)
             write_scene_report(run_dir, report)
+        elif job.eval_scope == "character":
+            # 角色级终态（character-closed-eval）：schema 3 报告三件套——
+            # θ×K 网格取 mount 常量档（MOUNT_THETAS/MOUNT_KS），先验基线
+            # 吃 job.gt 全表（裁决 2）。breakdown.json 跳过：影片级汇总
+            # summarize_movies 按 content 行算、嵌套 gt 不兼容，影片级
+            # 汇总走 /characters 角色明细端点（Task 5）。
+            # 随机基线抽样池 = 库角色标签全集（拍板 2026-12-21，同场景款
+            # ——0/1 只写相关行 GT 下 n=|relevance| 退化，分母改全库角色
+            # 粒度标签数）
+            library = job.context.library
+            character_pool = len({t.tag_id for t in (library.tags()
+                                                    if library is not None
+                                                    else [])
+                                  if library.scope_of_tag(t.tag_id)
+                                  == "character"})
+            report = assemble_character_report(results, job.gt,
+                                               job.tag_universe,
+                                               random_pool_size=character_pool,
+                                               meta=meta)
+            write_character_report(run_dir, report)
         else:
             # 评测指标落盘（2026-12-20）：逐片摘要按 run 自己的库（context 起
             # 跑快照——并发多 run 库不同也不交叉）现算冻结进 breakdown.json，

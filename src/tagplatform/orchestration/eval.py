@@ -27,6 +27,14 @@
                          content.json + top/misses/out_of_space/场景过滤
                          trace；lost_at 按 (tag_id, "scene", scene_id)
                          复合键归因）
+- `get_run_characters`   run 角色摘要（badcase 角色视图主表，character-
+                         closed-eval Task 5——逐角色四指标行 θ 档可拆；
+                         仅角色级 run，content/scene run 400「该 run 不是
+                         角色级评测」）
+- `get_run_character_detail` 角色明细（角色元信息现读 meta.dataset.root
+                         的 content.json + top/misses/out_of_space/角色
+                         过滤 trace；lost_at 按 (tag_id, "character",
+                         character_id) 复合键归因）
 - `get_closed_config_defaults` 起跑配置缺省值（17 键 flat，与起跑解析
                          同源 resolve_eval_config，closed-run-config
                          Task 5；scorer 组两键——臂选择键 Phase 5 退役）
@@ -94,10 +102,16 @@ from tagplatform.services.eval.closed_ranking import (
     DEFAULT_THETA_R,
     DEFAULT_THETAS,
 )
+from tagplatform.services.eval.character_report import (
+    character_detail,
+    character_summaries,
+)
 from tagplatform.services.eval.dataset import (
     _gt_path,
+    character_movie_entries,
     gt_scope,
     movie_entries,
+    scan_character_datasets,
     scan_datasets,
     scan_scene_datasets,
     scan_websearch_datasets,
@@ -107,7 +121,7 @@ from tagplatform.services.eval.dataset import (
 from tagplatform.services.eval.movie_breakdown import breakdown_movie, summarize_movies
 from tagplatform.services.eval.open_report import OPEN_REPORT_SCHEMA_VERSION
 from tagplatform.services.eval.scene_report import (
-    SCENE_THETAS,
+    MOUNT_THETAS,
     scene_detail,
     scene_summaries,
 )
@@ -167,7 +181,9 @@ class DatasetInfoOut(BaseModel):
 
     scope/n_scenes（scene-closed-eval Phase 3a）：gt 形制——"content" 闭环
     三列（缺省值，老调用方不识新键不受影响）/ "scene" 场景四列；n_scenes
-    为 Σ 每片场景数，内容级数据集恒 None。"""
+    为 Σ 每片场景数，内容级数据集恒 None。
+    n_characters（character-closed-eval Task 5）：角色级数据集的 Σ 每片
+    角色数（spec §5.1），其余形制恒 None。"""
 
     id: str
     gt_path: str
@@ -176,6 +192,7 @@ class DatasetInfoOut(BaseModel):
     usable_movies: int
     scope: str = "content"
     n_scenes: int | None = None
+    n_characters: int | None = None
 
 
 class MovieRefOut(BaseModel):
@@ -572,7 +589,7 @@ class SceneSummaryRowOut(BaseModel):
 
 class SceneSummaryOut(BaseModel):
     """场景摘要包层（spec §5.2，恰三键）：theta/k 为实际取值（query 或
-    缺省主格 SCENE_PRIMARY_THETA/K = 0.8/2）。"""
+    缺省主格 MOUNT_PRIMARY_THETA/K = 0.8/2）。"""
 
     theta: float
     k: int
@@ -649,6 +666,111 @@ class SceneDetailOut(BaseModel):
     misses: list[SceneMissTagOut]
     out_of_space: list[OutOfSpaceTagOut]
     trace: SceneTraceOut | None = None
+
+
+class CharacterSummaryRowOut(BaseModel):
+    """角色摘要行（badcase 角色视图主表行，spec §5.2）：四指标
+    float | None——θ-空相关集 / 无交集 / 失败片 → None（None=算不出，
+    前端「暂无」，与场景摘要行同纪律）；hit_at_k bool | None（该 θ 下
+    至少命中一个 ≥θ 标签）；n_produced 为该角色挂载产出条数（含空间外）；
+    n_relevant 为角色 gt∩库 ≥θ 计数（失败片也照数）。行序由服务层给出：
+    失败置顶 → p_at_k 升序 → null 垫底 → tt/character_id 字典序。
+    character_name 为角色名通道（spec §5.2 裁决列——编排层自 content.json
+    构建，缺 → None；character_id 之后、ok 之前上屏）。"""
+
+    tt: str
+    title: str | None = None
+    character_id: str
+    character_name: str | None = None
+    ok: bool | None = None
+    n_produced: int
+    n_relevant: int
+    p_at_k: float | None = None
+    r_at_k: float | None = None
+    ndcg_at_k: float | None = None
+    hit_at_k: bool | None = None
+    elapsed_ms: int | None = None
+
+
+class CharacterSummaryOut(BaseModel):
+    """角色摘要包层（spec §5.2，恰三键）：theta/k 为实际取值（query 或
+    缺省主格 MOUNT_PRIMARY_THETA/K = 0.8/2）。"""
+
+    theta: float
+    k: int
+    rows: list[CharacterSummaryRowOut]
+
+
+class CharacterInfoOut(BaseModel):
+    """角色元信息（meta.dataset.root 现读 content.json，spec §5.3）：
+    character_id/名称/描述三键——场景四键（区间+描述）换角色三键；root
+    缺失/读不了/角色不在 content → 整体 None（None≠0「暂无」，元信息
+    失败不弄挂端点）。"""
+
+    character_id: str
+    name: str | None = None
+    description: str | None = None
+
+
+class CharacterTopTagOut(BaseModel):
+    """角色 Top-K 产出行（spec §5.3 产出表）：rank 1 起；gt_score 为本
+    角色 GT 原分（本角色 gt 无该标签 → None——资格域资格 ≠ 本角色相关，
+    占坑不命中）；hit = gt_score ≥ θ 门；evidence 随产出实例原样透出。"""
+
+    rank: int
+    tag_id: str
+    tag_name: str | None = None
+    sf: float | None = None
+    gt_score: float | None = None
+    hit: bool
+    evidence: list[EvidenceItemOut] = Field(default_factory=list)
+
+
+class CharacterMissTagOut(BaseModel):
+    """角色漏检行（spec §5.3 漏检表）：≥θ 相关 ∧ 不在系统 top-K（R@K
+    语义的漏检面）；lost_at 为丢失环节——outcome 按 (tag_id, "character",
+    character_id) 复合键归因（同标签跨角色结局互不串扰：他角色 kept 不
+    掩护本角色 unrecalled/m_cap），语义同 movie_breakdown._lost_at
+    （kept_below_k / unrecalled / gate / unmountable / m_cap / unmentioned）
+    或 None——trace 缺失（老 run）「暂无」，消费方按 null 显示。"""
+
+    tag_id: str
+    tag_name: str | None = None
+    gt_score: float
+    lost_at: str | None = None
+
+
+class CharacterTraceOut(BaseModel):
+    """角色过滤后的候选踪迹（spec §5.3 第 5 项）：candidates 为该角色挂载
+    （target_type=="character" ∧ target_id==character_id）的候选行（服务端
+    序=召回序）；counts 为过滤子集的漏斗十键（funnel_counts 同数——
+    n_recall/n_kept/... 为角色级口径；n_batches/parse_retries/max_tags
+    沿用影片级上下文，批次与编造不挂角色维度）。trace 缺失（老 run/
+    失败片）→ 整体 None「暂无」（None≠0）。"""
+
+    counts: FunnelCountsOut
+    candidates: list[TraceCandidateOut]
+
+
+class CharacterDetailOut(BaseModel):
+    """角色明细（badcase 角色视图抽屉懒加载，spec §5.3）：角色元信息
+    （character_id/name/description）+ top/misses/out_of_space 三表 + 角色
+    过滤 trace；失败片三表全空、error 原样、trace=None（角色元信息照常
+    ——数据集元信息与 run 成败无关）；theta/k 为实际取值（缺省主格
+    0.8/2）。"""
+
+    tt: str
+    title: str | None = None
+    ok: bool | None = None
+    error: str | None = None
+    elapsed_ms: int | None = None
+    theta: float
+    k: int
+    character: CharacterInfoOut | None = None
+    top: list[CharacterTopTagOut]
+    misses: list[CharacterMissTagOut]
+    out_of_space: list[OutOfSpaceTagOut]
+    trace: CharacterTraceOut | None = None
 
 
 # ---------------------------------------------------------------- 内部装配
@@ -799,15 +921,19 @@ def _file_md5(path: str) -> str:
 def _dataset_or_404(root: str, dataset_id: str):
     """dataset_id 先对 scan_datasets 结果校验再透传；未知 → 404。
 
-    scene-closed-eval：四列场景 gt 与三列闭环 gt 表头互斥、两扫描互不可见
-    （dataset.py 按形制分派）——content 扫描查不到再查场景扫描，两形制都
-    查不到才是真 404（场景级数据集按 dataset id 起跑与 UI 同路径）。
+    scene-closed-eval + character-closed-eval：三列闭环 / 四列场景 / 四列
+    角色三种 gt 表头互斥、三扫描互不可见（dataset.py 按形制分派）——
+    content 扫描查不到再查场景扫描、再查角色扫描，三形制都查不到才是
+    真 404（场景级/角色级数据集按 dataset id 起跑与 UI 同路径）。
     root 为当前生效根（service.effective_root）——页面级 override 后，
     数据集的存在性以新根为准。
     """
     info = next((i for i in scan_datasets(root) if i.id == dataset_id), None)
     if info is None:
         info = next((i for i in scan_scene_datasets(root)
+                     if i.id == dataset_id), None)
+    if info is None:
+        info = next((i for i in scan_character_datasets(root)
                      if i.id == dataset_id), None)
     if info is None:
         raise HTTPException(
@@ -976,15 +1102,18 @@ def list_datasets(service) -> list[DatasetInfoOut]:
     """可评数据集列表（畸形 gt 已在扫描层跳过；数据集=gt 目录下的 csv 文件，
     零库依赖——交集口径已随「gt 非必选」退役，列表不再读任何标签库）。
 
-    content（闭环三列）+ scene（场景四列）两扫描合并（scene-closed-eval
-    Phase 3a），按 id 排序返回；同 id 冲突不可能——两形制按首行互斥，
-    同名文件只会落进其中一侧扫描。"""
+    content（闭环三列）+ scene（场景四列）+ character（角色四列）三扫描
+    合并（scene-closed-eval Phase 3a + character-closed-eval Task 5），按
+    id 排序返回；同 id 冲突不可能——三形制按首行互斥，同名文件只会落进
+    其中一侧扫描。"""
     infos = [*scan_datasets(service.effective_root),
-             *scan_scene_datasets(service.effective_root)]
+             *scan_scene_datasets(service.effective_root),
+             *scan_character_datasets(service.effective_root)]
     infos.sort(key=lambda info: info.id)
     return [DatasetInfoOut(id=i.id, gt_path=i.gt_path, n_movies=i.n_movies,
                            n_tags=i.n_tags, usable_movies=len(i.usable_movies),
-                           scope=i.scope, n_scenes=i.n_scenes)
+                           scope=i.scope, n_scenes=i.n_scenes,
+                           n_characters=i.n_characters)
             for i in infos]
 
 
@@ -992,16 +1121,27 @@ def list_dataset_movies(service, dataset_id: str) -> list[MovieRefOut]:
     """数据集的 usable 影片清单（选片列表用）；未知 dataset → 404。
 
     gt 形制按 `gt_scope(root/gt/{id}.csv)` 首行分派（修复波 I-1：三列闭环
-    与四列场景表头互斥，`_dataset_or_404` 只查三列扫描——scene 数据集此前
-    在此恒 404，而 spec §4.2-4「custom 仍按影片选择」支持 scene GT + custom
-    选片）：content → movie_entries（现行为）；scene → scene_movie_entries
-    （Task 2 同款读入口）。两分支 404 语义一致（数据集不存在文案不变）；
-    形制未知（文件缺失/畸形/联网形制）→ 回落 `_dataset_or_404` 照旧 404。
+    与四列场景/角色表头互斥，`_dataset_or_404` 只查三列扫描——scene/character
+    数据集此前在此恒 404，而 spec §4.2-4「custom 仍按影片选择」支持 scene/
+    character GT + custom 选片）：content → movie_entries（现行为）；
+    scene → scene_movie_entries（Task 2 同款读入口）；character →
+    character_movie_entries（dataset.py 同款读入口）。三分支 404 语义
+    一致（数据集不存在文案不变）；形制未知（文件缺失/畸形/联网形制）→
+    回落 `_dataset_or_404` 照旧 404。
     """
     root = service.effective_root
-    if gt_scope(_gt_path(root, dataset_id)) == "scene":
+    scope = gt_scope(_gt_path(root, dataset_id))
+    if scope == "scene":
         try:
             entries = scene_movie_entries(root, dataset_id)
+        except ValueError:  # 扫描后被删/被改坏的窄窗口 → 同 404 口径
+            raise HTTPException(
+                status_code=404,
+                detail=f"评测数据集不存在或不可解析：{dataset_id!r}")
+        return [MovieRefOut(**entry) for entry in entries]
+    if scope == "character":
+        try:
+            entries = character_movie_entries(root, dataset_id)
         except ValueError:  # 扫描后被删/被改坏的窄窗口 → 同 404 口径
             raise HTTPException(
                 status_code=404,
@@ -1388,17 +1528,17 @@ def _scene_universe(meta: dict) -> set[str] | None:
 def get_run_scenes(service, settings: Settings, run_id: str,
                    theta: float | None) -> SceneSummaryOut:
     """run 的场景摘要（badcase 场景视图主表，spec §5.2）：逐片逐场景四
-    指标行（P/R/nDCG/Hit@K），θ 门可拆（场景档位 0.5/0.8/1.0，档外 400
+    指标行（P/R/nDCG/Hit@K），θ 门可拆（挂载档位 0.5/0.8/1.0，档外 400
     带合法清单——语义校验集中本层，movies 端点同款；缺省主格 0.8）；
     计分资格域 = meta.tag_universe（写侧 universe 同源，_scene_universe）；
     库口径取 run 自带库的 scene 粒度标签（_scene_library_parts，相关集与
     名称回填）；失败置顶、P 升序的坏例优先。"""
     params: dict = {}
     if theta is not None:
-        if not any(theta == t for t in SCENE_THETAS):
+        if not any(theta == t for t in MOUNT_THETAS):
             raise HTTPException(
                 status_code=400,
-                detail=f"theta 需为场景档位之一：{list(SCENE_THETAS)}")
+                detail=f"theta 需为挂载档位之一：{list(MOUNT_THETAS)}")
         params["theta"] = theta
     meta, rows = _scene_run_read(settings, run_id)
     _, scene_library_ids, _ = _scene_library_parts(settings, run_id)
@@ -1427,6 +1567,160 @@ def get_run_scene_detail(service, settings: Settings, run_id: str, tt: str,
                             detail=f"场景不在该 run 明细中：{tt!r}/{scene_id!r}")
     _backfill_dir_paths(library, detail.get("trace"))
     return SceneDetailOut(**detail)
+
+
+# -------------------------------- 角色读侧（character-closed-eval Task 5）
+
+
+def _character_run_read(settings: Settings,
+                        run_id: str) -> tuple[dict, list[dict]]:
+    """角色读侧两端点的共同前置（错误映射集中处，_scene_run_read 同款）：
+
+    - run 目录守卫（`_run_dir` 越界）或 meta.json 缺失/截断/非 dict →
+      404「评测 run 不存在」（run 目录骨架 meta 先行落盘——无 meta 的
+      目录不是 run，未知 run_id 即走此口径）；
+    - 粒度门：meta.evaluation_scope != "character" → 400「该 run 不是角色
+      级评测」（spec §7.3-3 文案钉死；content/scene run 与老 content run
+      无该键同拒——三形制互斥）；
+    - 行集走 `_movies_read` 同款回落序与容错（raw_results.json →
+      live.json，缺失/截断/行级形状残缺 → 404「无单片明细」）。
+    """
+    run_dir = _run_dir(settings, run_id)
+    meta = (None if run_dir is None
+            else _read_json_object(run_dir / "meta.json"))
+    if meta is None:
+        raise HTTPException(status_code=404,
+                            detail=f"评测 run 不存在：{run_id!r}")
+    if meta.get("evaluation_scope") != "character":
+        raise HTTPException(status_code=400, detail="该 run 不是角色级评测")
+    return meta, _movies_read(settings, run_id)
+
+
+def _character_library_parts(settings: Settings,
+                             run_id: str) -> tuple[TagLibrary | None,
+                                                   set[str], dict[str, str]]:
+    """run 自带库的角色侧口径（_scene_library_parts 同款容错——库装载
+    失败 → (None, 空集, 空映射) 读侧容错，指标全 None「暂无」不 500）：
+
+    - 库对象（trace 候选 dir_path 回填用）；
+    - character 粒度标签 id 集 = {tag_id |
+      scope_of_tag(tag_id)=="character"}（相关集过滤与名称回填的口径源
+      ——content/scene 粒度标签不入册；计分资格域改自 meta.tag_universe，
+      修复波 I-2——本集只作旧 run 回落域原料）；
+    - 全量 id→名称映射（misses 名称回填，与 movies/scenes 明细同款）。"""
+    library = _run_library(settings, run_id)
+    if library is None:
+        return None, set(), {}
+    character_ids = {tag.tag_id for tag in library.tags()
+                     if library.scope_of_tag(tag.tag_id) == "character"}
+    return library, character_ids, {tag.tag_id: tag.tag_name
+                                    for tag in library.tags()}
+
+
+def _character_content(dataset_root, tt: str):
+    """meta.dataset.root 现读该片 content.json（角色元信息源，spec §5.3）。
+
+    root 缺失 / tt 形态越界（data/<tt> 越出数据集根——路径拼接防，与
+    _run_dir 同款 containment 手法）/ 文件缺失 / 解析失败 → None：元信息
+    属装饰性载荷，读取失败只降级 character 字段（None≠0「暂无」），绝不
+    弄挂明细端点。"""
+    if not isinstance(dataset_root, str) or not dataset_root:
+        return None
+    try:
+        data_root = (Path(dataset_root) / "data").resolve()
+        (data_root / tt).resolve().relative_to(data_root)
+    except (OSError, ValueError):
+        return None
+    try:
+        return DatasetReader(dataset_root).load(tt)
+    except Exception:  # noqa: BLE001 —— 坏 content/上游转换错一并降级 None
+        return None
+
+
+def _character_universe(meta: dict) -> set[str] | None:
+    """meta.tag_universe → 读侧计分资格域（写侧 universe 同源——修复波
+    I-2：character_report._scoring_space 消费，子集 run 不再与写侧漂移）；
+    旧 run 无键/空值 → None（character_report 回落批内 gt_space ∩ 库
+    character 粒度的现行为）。"""
+    universe = meta.get("tag_universe")
+    return set(universe) if universe else None
+
+
+def _character_names(meta: dict, rows: list[dict]) -> dict[
+        str, dict[str, str]]:
+    """角色名通道的编排层构建（spec §5.2 character_name 列，Task 3 通道
+    直传形）：逐片现读 meta.dataset.root 的 content.json，取
+    content.content.characters[] 的 character_id→name 组成嵌套映射
+    （{tt: {character_id: name}}——与 character_summaries 形参同形）。
+    root 缺失 / 片读取失败（`_character_content` 已兜 None）→ 该片无名；
+    name 为 None 的角色不入映射（同 None 语义）——行内 character_name
+    None（None≠0「暂无」，名称缺失不影响指标列）。"""
+    root = (meta.get("dataset") or {}).get("root")
+    if not isinstance(root, str) or not root:
+        return {}
+    names: dict[str, dict[str, str]] = {}
+    for tt in sorted({row.get("tt") for row in rows
+                      if isinstance(row.get("tt"), str)}):
+        content = _character_content(root, tt)
+        if content is None:
+            continue
+        mapping = {character.character_id: character.name
+                   for character in (content.content.characters or [])
+                   if character.character_id and character.name}
+        if mapping:
+            names[tt] = mapping
+    return names
+
+
+def get_run_characters(service, settings: Settings, run_id: str,
+                       theta: float | None) -> CharacterSummaryOut:
+    """run 的角色摘要（badcase 角色视图主表，spec §5.2）：逐片逐角色四
+    指标行（P/R/nDCG/Hit@K），θ 门可拆（挂载档位 0.5/0.8/1.0，档外 400
+    带合法清单——语义校验集中本层，scenes 端点同款；缺省主格 0.8）；
+    计分资格域 = meta.tag_universe（写侧 universe 同源，_character_universe）；
+    库口径取 run 自带库的 character 粒度标签（_character_library_parts，
+    相关集与名称回填）；角色名通道 = 逐片 content.json 现读
+    （_character_names——Task 3 character_name 列的编排层构建）；失败
+    置顶、P 升序的坏例优先。"""
+    params: dict = {}
+    if theta is not None:
+        if not any(theta == t for t in MOUNT_THETAS):
+            raise HTTPException(
+                status_code=400,
+                detail=f"theta 需为挂载档位之一：{list(MOUNT_THETAS)}")
+        params["theta"] = theta
+    meta, rows = _character_run_read(settings, run_id)
+    _, character_library_ids, _ = _character_library_parts(settings, run_id)
+    return CharacterSummaryOut(**character_summaries(
+        rows, character_library_ids,
+        character_names=_character_names(meta, rows),
+        universe=_character_universe(meta), **params))
+
+
+def get_run_character_detail(service, settings: Settings, run_id: str,
+                             tt: str,
+                             character_id: str) -> CharacterDetailOut:
+    """角色明细（badcase 角色视图抽屉懒加载，spec §5.3）：角色元信息
+    （meta.dataset.root 的 content.json 现读——root 缺失/读不了只降级
+    character=None）+ top/misses/out_of_space 三表 + 角色过滤 trace（候选
+    dir_path 从 run 自带库回填，movies/scenes 明细同款）；计分资格域 =
+    meta.tag_universe（写侧 universe 同源，_character_universe——修复波
+    I-2）；misses lost_at 按 (tag_id, "character", character_id) 复合键
+    归因；未知 tt/character → 404。"""
+    meta, rows = _character_run_read(settings, run_id)
+    library, character_library_ids, library_names = _character_library_parts(
+        settings, run_id)
+    detail = character_detail(
+        rows, tt, character_id, character_library_ids, library_names,
+        universe=_character_universe(meta),
+        content=_character_content((meta.get("dataset") or {}).get("root"),
+                                   tt))
+    if detail is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"角色不在该 run 明细中：{tt!r}/{character_id!r}")
+    _backfill_dir_paths(library, detail.get("trace"))
+    return CharacterDetailOut(**detail)
 
 
 def get_closed_config_defaults(service) -> ClosedConfigDefaultsOut:
