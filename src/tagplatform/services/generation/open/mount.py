@@ -148,9 +148,15 @@ def mount(spec, common, private, verdicts, matches, audit, *, content_cap=None, 
         audit.accepted.append(record)
         output.append(tag)
 
-    for c in sorted(
+    ranked = sorted(
         common, key=lambda c: (-verdicts[c.candidate_id].value, matches[c.candidate_id].similarity)
-    ):
+    )
+    # 每个挂载点优先保留一个通过评分、未被库词替换的通用梗，仍受总量和目录上限约束。
+    reserved = {}
+    for c in ranked:
+        if c.source == "web_generic" and not matches[c.candidate_id].replace:
+            reserved.setdefault(c.target, c.candidate_id)
+    for c in sorted(ranked, key=lambda c: reserved.get(c.target) != c.candidate_id):
         emit(c)
     for c in sorted(
         private,

@@ -226,6 +226,42 @@ def test_stage2_sees_all_merged_tags_but_judge_never_backfills(tmp_path, content
     )
 
 
+def test_generic_scene_meme_locates_scene_before_mount(tmp_path, content_fixture, monkeypatch):
+    class Web:
+        def __init__(self, spec, settings, llm, dirs):
+            assert any(d.scope == "scene" for d in dirs)
+            self.audit = {}
+
+        async def collect_async(self, dropped):
+            return [replace(candidate("g", "社死", "web_generic"), level="scene",
+                            dir_id="ds", dir_path="情节事件", scenes=())]
+
+    monkeypatch.setattr(pipeline, "WebSearch", Web)
+    spec = make_spec(content_fixture)
+    spec.library = TagLibrary(
+        [Directory("ds", "情节事件", DIR_DYNAMIC, "scene")],
+        [TagDef("t", "ds", "聚餐", description="多人共同就餐")],
+    )
+    tags = pipeline.run_open_generation(
+        spec, MockLLMClient(), MockEmbedder(), report_dir=tmp_path,
+        settings=Settings(use_mock_llm=True, open_library_enabled=False, mtg_modalities="script"),
+    )
+    tag = next(t for t in tags if t.tag_name == "社死")
+    assert tag.target_type == "scene"
+    assert tag.target_id in {s.scene_id for s in spec.content.content.scenes}
+
+
+def test_generic_meme_reservation_respects_caps(content_fixture):
+    spec = make_spec(content_fixture, quota=1)
+    common = [candidate("a", "普通", "stage2"), candidate("g", "热词", "web_generic")]
+    verdicts = {c.candidate_id: SimpleNamespace(value=5-i, evidence_scene_ids=(), confidence=1)
+                for i, c in enumerate(common)}
+    audit = PipelineAudit("a", "t", "m", "j", library=dict(size=0, truncated=[]))
+    tags = mount(spec, common, [], verdicts, {k: AlignmentResult("new", 0) for k in verdicts},
+                 audit, content_cap=1)
+    assert [t.tag_name for t in tags] == ["热词"]
+
+
 def test_judge_mount_and_blind_review(tmp_path, content_fixture, monkeypatch):
     class Web:
         def __init__(self, *args):

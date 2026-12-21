@@ -14,6 +14,7 @@ from tagplatform.services.generation.results import mount_key
 from tagplatform.services.runs.protocol import generation_audit_root
 from tagplatform.services.tags.open_scoring import (
     OPEN_SCORE_FLOORS,
+    Target,
     VALUE_DIRECTION_FLOOR,
 )
 from tagplatform.services.tags.value_scoring import scope_weights
@@ -184,7 +185,7 @@ async def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, o
     audit.frames = sum(map(len, frames.values()))
     spec.frames_by_scene = frames
     material = FilmMaterial.build(spec.content, active, film_frame_parts(spec.content, frames))
-    web = WebSearch(spec, settings, llm, content_dirs)
+    web = WebSearch(spec, settings, llm, [d for d in dirs if d.scope in {"content", "scene"}])
     audit.web_search = web.audit
     args = (spec, llm, dirs, batch, active, frames)
     sources = await _sources(args, settings, embedder, audit, web, material=material)
@@ -252,6 +253,9 @@ async def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, o
                 )
             )
         else:
+            if c.source == "web_generic" and c.level == "scene":
+                # 搜索阶段没有场景材料。全片取证成功后，按实际挂载点参与判重、对齐和配额。
+                c = replace(c, target=Target("scene", v.evidence_scene_ids[0]))
             (private if c.is_derived_meme else common).append(c)
     unique = await async_stage(
         "semantic_dedup",
