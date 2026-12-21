@@ -21,11 +21,12 @@
 //   传给明细表（ClosedEvalMovieTable 的 direct 参数，直选 run 不渲染漏斗类
 //   展示）——进行中的 run 取历史列表对应行的 strategy，刚起跑、历史列表里还
 //   没有这一行时取表单提交的值（handleStart 起跑成功后记入 startedStrategiesRef）；
-// - 数据集 scope 联动（scene-closed-eval Phase 4b）：下拉 option 带
-//   内容级/场景级标识；选中场景级数据集 → 粒度锁定 ['scene']（复选组
-//   禁用 + 「该数据集包含 N 个参与评测场景」提示），切回内容级恢复默认
-//   多选；历史表按评测粒度拆两张表（Segmented 切换 + 徽标计数，默认内容
-//   级）——每表只挂自己口径的指标列，混合情况下不再整列「暂无」，粒度列
+// - 数据集 scope 联动（scene-closed-eval Phase 4b + character-closed-eval
+//   Task 7 泛化）：下拉 option 带 内容级/场景级/角色级标识；选中场景级
+//   数据集 → 粒度锁定 ['scene']、角色级数据集 → 锁 ['character']（复选组
+//   禁用 + 「该数据集包含 N 个参与评测场景/角色」提示），切回内容级恢复
+//   默认多选；历史表按评测粒度拆三张表（Segmented 切换 + 徽标计数，默认
+//   内容级）——每表只挂自己口径的指标列，混合情况下不再整列「暂无」，粒度列
 //   随拆表退役（tab 即粒度；老 run 无 evaluation_scope 键归内容级）；
 // - 顶部路径胶囊支持随时切换数据集根；
 // - 新建表单的 per-run 起跑配置（closed-run-config 2026-12 + closed-scorer
@@ -135,6 +136,17 @@ const STATUS_COLORS: Record<string, string> = {
   aborted: 'red',
   interrupted: 'default',
   failed: 'volcano',
+}
+
+/** 历史表粒度段位（Segmented 拆表 2026-12-21；character-closed-eval
+ * Task 7 扩角色级）：三值——tab 即粒度，老 run 归内容级。 */
+type HistoryScope = 'content' | 'scene' | 'character'
+
+/** 拆表空态引导文案（Segmented 拆表 2026-12-21）：场景/角色段位空表各给
+ * 起跑引导；内容级段位保持 antd 默认空态（存量 run 恒在此）。 */
+const SCOPE_EMPTY_TEXT: Record<Exclude<HistoryScope, 'content'>, string> = {
+  scene: '暂无场景级评测——起跑时选择场景级数据集即产生场景级评测',
+  character: '暂无角色级评测——起跑时选择角色级数据集即产生角色级评测',
 }
 
 interface EvalFormValues {
@@ -343,11 +355,36 @@ function metricText(v: number | null | undefined): string {
   return v == null ? '暂无' : fmtMetric(v)
 }
 
-/** 粒度标识 Tag（scene-closed-eval Phase 4b）：scene → 场景级蓝标、其余
+/** 粒度标识 Tag（scene-closed-eval Phase 4b；character-closed-eval Task 7
+ * 扩角色级）：scene → 场景级蓝标、character → 角色级紫标、其余
  * （content / 老 run 缺省）→ 内容级素标——None=内容级口径（Segmented
  * 拆表后历史表不再有粒度列，此标识只服务数据集下拉 option）。 */
-function scopeTag(scope: 'content' | 'scene' | null | undefined) {
-  return scope === 'scene' ? <Tag color="blue">场景级</Tag> : <Tag>内容级</Tag>
+function scopeTag(scope: DatasetInfo['scope'] | null | undefined) {
+  if (scope === 'scene') return <Tag color="blue">场景级</Tag>
+  if (scope === 'character') return <Tag color="purple">角色级</Tag>
+  return <Tag>内容级</Tag>
+}
+
+/** 数据集 gt 形制 → 打标粒度锁定值（scope 联动泛化，character-closed-eval
+ * Task 7）：场景级数据集锁 ['scene']、角色级锁 ['character']，内容级恢复
+ * 默认多选起点 ['content']。 */
+function datasetScopeLock(scope: DatasetInfo['scope']): TagTargetScope[] {
+  if (scope === 'scene') return ['scene']
+  if (scope === 'character') return ['character']
+  return ['content']
+}
+
+/** 锁定提示文案（scope 联动泛化）：场景级 → 场景数（n_scenes）、角色级 →
+ * 角色数（n_characters）；内容级/未选数据集 → 无提示（自由多选无 extra）。 */
+function datasetScopeHint(ds: DatasetInfo | null): string | undefined {
+  if (ds === null) return undefined
+  if (ds.scope === 'scene') {
+    return `该数据集包含 ${ds.n_scenes ?? '—'} 个参与评测场景`
+  }
+  if (ds.scope === 'character') {
+    return `该数据集包含 ${ds.n_characters ?? '—'} 个参与评测角色`
+  }
+  return undefined
 }
 
 function liveBannerText(
@@ -438,9 +475,11 @@ const contentMetricColumns: NonNullable<TableProps<RunSummary>['columns']> = [
   { title: 'R@10(N=3)', dataIndex: 'r10_n3', render: metricText },
 ]
 
-/** 场景级指标列（仅场景级表挂载；scene-closed-eval Phase 4b）——p2/r2/
- * ndcg2/hit2 缺省/恒 null → 暂无（None≠0 纪律），场景级表内恒有值口径。 */
-const sceneMetricColumns: NonNullable<TableProps<RunSummary>['columns']> = [
+/** 挂载点指标列（场景级/角色级两表共用——character-closed-eval Task 7 起
+ * 列组提取复用：角色行与场景行同键 p2/r2/ndcg2/hit2，两表数据不同、列同
+ * 定义；scene-closed-eval Phase 4b）——缺省/恒 null → 暂无（None≠0 纪律），
+ * 挂载表内恒有值口径。 */
+const mountMetricColumns: NonNullable<TableProps<RunSummary>['columns']> = [
   { title: 'P@2(θ0.8)', dataIndex: 'p2', render: metricText },
   { title: 'R@2(θ0.8)', dataIndex: 'r2', render: metricText },
   { title: 'nDCG@2', dataIndex: 'ndcg2', render: metricText },
@@ -499,20 +538,32 @@ export default function ClosedEval() {
   const [datasetsError, setDatasetsError] = useState<string | null>(null)
   const [runs, setRuns] = useState<RunSummary[]>([])
   const [runsLoading, setRunsLoading] = useState(false)
-  // 历史表粒度段位（Segmented 拆表 2026-12-21）：content | scene，默认
-  // 内容级（存量 run 全在这里）
-  const [historyScope, setHistoryScope] = useState<'content' | 'scene'>('content')
+  // 历史表粒度段位（Segmented 拆表 2026-12-21；character-closed-eval
+  // Task 7 扩三段位）：content | scene | character，默认内容级（存量 run
+  // 全在这里）
+  const [historyScope, setHistoryScope] = useState<HistoryScope>('content')
   // 历史行按评测粒度分组（Segmented 拆表）：evaluation_scope 缺席（老
-  // content run）归内容级——M-1 meta 兜底后运行中 scene run 也带 scope
-  const { contentRuns, sceneRuns } = useMemo(() => {
+  // content run）归内容级——M-1 meta 兜底后运行中 scene/character run 也
+  // 带 scope
+  const { contentRuns, sceneRuns, characterRuns } = useMemo(() => {
     const contentRuns: RunSummary[] = []
     const sceneRuns: RunSummary[] = []
+    const characterRuns: RunSummary[] = []
     for (const r of runs) {
-      ;(r.evaluation_scope === 'scene' ? sceneRuns : contentRuns).push(r)
+      ;(r.evaluation_scope === 'scene'
+        ? sceneRuns
+        : r.evaluation_scope === 'character'
+          ? characterRuns
+          : contentRuns).push(r)
     }
-    return { contentRuns, sceneRuns }
+    return { contentRuns, sceneRuns, characterRuns }
   }, [runs])
-  const visibleRuns = historyScope === 'content' ? contentRuns : sceneRuns
+  const visibleRuns =
+    historyScope === 'content'
+      ? contentRuns
+      : historyScope === 'scene'
+        ? sceneRuns
+        : characterRuns
   const [runsError, setRunsError] = useState<string | null>(null)
 
   const [createOpen, setCreateOpen] = useState(false)
@@ -563,21 +614,21 @@ export default function ClosedEval() {
   const strategy = Form.useWatch('strategy', createForm)
   const direct = strategy === 'direct'
 
-  // 数据集 scope 联动（scene-closed-eval Phase 4b，spec §6.1）：当前选中
-  // 数据集的粒度信息——场景级 → 粒度锁定 ['scene']（复选组禁用 + 场景数
-  // 提示）；内容级 → 恢复默认多选；未选/清单暂缺该数据集不干预表单
+  // 数据集 scope 联动（scene-closed-eval Phase 4b，spec §6.1；
+  // character-closed-eval Task 7 泛化）：当前选中数据集的 gt 形制——场景级
+  // → 粒度锁定 ['scene']（复选组禁用 + 场景数提示）、角色级 → 锁
+  // ['character']（+ 角色数提示）；内容级 → 恢复默认多选；未选/清单暂缺
+  // 该数据集不干预表单
   const selectedDataset = useMemo(
     () => datasets.find((d) => d.id === datasetId) ?? null,
     [datasets, datasetId],
   )
-  const sceneLocked = selectedDataset?.scope === 'scene'
+  const scopeLocked =
+    selectedDataset?.scope === 'scene' || selectedDataset?.scope === 'character'
 
   useEffect(() => {
     if (selectedDataset === null) return
-    createForm.setFieldValue(
-      'targetScopes',
-      selectedDataset.scope === 'scene' ? ['scene'] : ['content'],
-    )
+    createForm.setFieldValue('targetScopes', datasetScopeLock(selectedDataset.scope))
   }, [selectedDataset, createForm])
 
   /** 全量停轮询（卸载 / 集合清空）：清表 + 清集合 + 失活在途回调
@@ -1095,15 +1146,17 @@ export default function ClosedEval() {
         <div className="ui-surface-header">
           <Space size={8} align="center">
             <h2 className="ui-surface-title">评测历史</h2>
-            {/* 粒度段位（Segmented 拆表 2026-12-21）：标签带徽标计数、默认
-                内容级——每表只挂自己口径的指标列，混合情况不再整列「暂无」 */}
+            {/* 粒度段位（Segmented 拆表 2026-12-21；Task 7 扩三段位）：标签
+                带徽标计数、默认内容级——每表只挂自己口径的指标列，混合情况
+                不再整列「暂无」 */}
             <Segmented
               aria-label="评测粒度"
               value={historyScope}
-              onChange={(v) => setHistoryScope(v as 'content' | 'scene')}
+              onChange={(v) => setHistoryScope(v as HistoryScope)}
               options={[
                 { label: `内容级 ${contentRuns.length}`, value: 'content' },
                 { label: `场景级 ${sceneRuns.length}`, value: 'scene' },
+                { label: `角色级 ${characterRuns.length}`, value: 'character' },
               ]}
             />
           </Space>
@@ -1146,7 +1199,7 @@ export default function ClosedEval() {
             ...historyBaseColumns,
             ...(historyScope === 'content'
               ? contentMetricColumns
-              : sceneMetricColumns),
+              : mountMetricColumns),
             ...actionColumns,
           ]}
           dataSource={visibleRuns}
@@ -1155,16 +1208,16 @@ export default function ClosedEval() {
           rowClassName={(r) => (r.run_id === activeOpenedRunId ? 'ui-row-active' : '')}
           pagination={{ pageSize: 8, showTotal: (t) => `共 ${t} 条` }}
           locale={
-            historyScope === 'scene'
-              ? {
+            historyScope === 'content'
+              ? undefined
+              : {
                   emptyText: (
                     <Empty
-                      description="暂无场景级评测——起跑时选择场景级数据集即产生场景级评测"
+                      description={SCOPE_EMPTY_TEXT[historyScope]}
                       image={Empty.PRESENTED_IMAGE_SIMPLE}
                     />
                   ),
                 }
-              : undefined
           }
           onRow={(row) => ({
             onClick: () => toggleRun(row.run_id, row.status === 'running' || row.status === 'interrupted'),
@@ -1269,7 +1322,7 @@ export default function ClosedEval() {
                 aria-label="数据集"
                 options={datasetOptions}
                 // 粒度标识（scene-closed-eval Phase 4b，spec §6.1）：option
-                // 渲染 id + 内容级/场景级 Tag——label 保持纯 id 串，选中回显
+                // 渲染 id + 内容级/场景级/角色级 Tag——label 保持纯 id 串，选中回显
                 // 与下拉 title 属性不受影响
                 optionRender={(option) => {
                   const ds = datasets.find((d) => d.id === option.value)
@@ -1350,24 +1403,21 @@ export default function ClosedEval() {
             {/* 打标粒度：多腿专属（直选候选池恒内容级，produce 策略分派处
                 即返回不消费粒度）——直选下整行不渲染；卸载字段的值不进
                 载荷，服务端按缺省「全三级」留痕，切回多腿打分恢复勾选态。
-                场景级数据集 → 场景数提示与整组禁用（scene-closed-eval
-                Phase 4b，spec §6.1）；内容级无 extra、保持自由多选 */}
+                场景级/角色级数据集 → 计数提示与整组禁用（scene-closed-eval
+                Phase 4b，spec §6.1；character-closed-eval Task 7 泛化）；
+                内容级无 extra、保持自由多选 */}
             {!direct && (
               <Form.Item
                 name="targetScopes"
                 label="打标粒度"
                 initialValue={['content']}
-                extra={
-                  sceneLocked
-                    ? `该数据集包含 ${selectedDataset?.n_scenes ?? '—'} 个参与评测场景`
-                    : undefined
-                }
+                extra={datasetScopeHint(selectedDataset)}
                 rules={[{ type: 'array', required: true, min: 1, message: '请至少选择一种打标粒度' }]}
               >
-                {/* 场景级数据集 → 整组禁用（值由上方 effect 锁为 ['scene']，
-                    spec 允许「禁用或只保留 scene」——禁用不可解锁最稳）；
-                    内容级保持自由多选 */}
-                <Checkbox.Group disabled={sceneLocked} options={TAG_TARGET_SCOPE_OPTIONS} />
+                {/* 场景级/角色级数据集 → 整组禁用（值由上方 effect 按数据集
+                    gt 形制锁为 ['scene']/['character']，spec 允许「禁用或只
+                    保留对应粒度」——禁用不可解锁最稳）；内容级保持自由多选 */}
+                <Checkbox.Group disabled={scopeLocked} options={TAG_TARGET_SCOPE_OPTIONS} />
               </Form.Item>
             )}
             {/* 输入档位与全局输出上限：直选仍生效（直选按档位渲染内容文本、

@@ -50,10 +50,12 @@
 // 列表里还没有这一行时取表单提交的值（handleStart 起跑成功后记下）；直选 run 的
 // 明细表收到 direct=true，多腿打分 run 与留痕缺 strategy 的旧 run 为 false。
 // 数据集 scope 联动与历史粒度拆表（scene-closed-eval Phase 4b + Segmented
-// 拆表 2026-12-21）：下拉 option 带「内容级/场景级」标识；选中场景级数据集
-// 锁定粒度 ['scene']（复选组禁用 + 场景数提示）、切回内容级恢复默认多选；
-// 历史表按评测粒度拆两张表（Segmented 切换 + 徽标计数，默认内容级）——
-// 每表只挂自己口径的指标列（内容 P@10 系 / 场景 P@2 系），零跨列暂无。
+// 拆表 2026-12-21 + character-closed-eval Task 7）：下拉 option 带
+// 「内容级/场景级/角色级」标识；选中场景级/角色级数据集锁定粒度
+// ['scene']/['character']（复选组禁用 + 场景数/角色数提示）、切回内容级
+// 恢复默认多选；历史表按评测粒度拆三张表（Segmented 切换 + 徽标计数，
+// 默认内容级）——每表只挂自己口径的指标列（内容 P@10 系 / 场景与角色
+// P@2 系同列组），零跨列暂无。
 // 注意：antd 对两个汉字的按钮自动插入空隙（"起跑"渲染为"起 跑"），按钮
 // 可访问名查询一律用宽容正则（与 ModelConfig 测试同理）。
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -148,6 +150,20 @@ const SCENE_DATASET: DatasetInfo = {
   n_characters: null,
 }
 
+/** 角色级数据集夹具（character-closed-eval Task 7）：scope=character +
+ * n_characters 角色总数——下拉粒度标识与起跑表单 scope 联动锁定用
+ * （n_scenes 与其余形制互斥恒 null）。 */
+const CHARACTER_DATASET: DatasetInfo = {
+  id: 'movie-characters-96',
+  gt_path: '/cache/MovieTags/gt/movie-characters-96.csv',
+  n_movies: 30,
+  n_tags: 96,
+  usable_movies: 30,
+  scope: 'character',
+  n_scenes: null,
+  n_characters: 96,
+}
+
 const DATASETS: DatasetInfo[] = [
   {
     id: 'genome-scores',
@@ -170,6 +186,7 @@ const DATASETS: DatasetInfo[] = [
     n_characters: null,
   },
   SCENE_DATASET,
+  CHARACTER_DATASET,
 ]
 
 /** custom 选片清单候选。 */
@@ -331,6 +348,34 @@ const SCENE_RUN_SUMMARY: RunSummary = {
   r2: 0.28,
   ndcg2: 0.41,
   hit2: 0.55,
+}
+
+/** 角色级 run 的历史摘要行（character-closed-eval Task 7）：粒度自描述
+ * evaluation_scope=character + 挂载四指标（θ0.8/K2 主格直取——与场景级
+ * 同键，列组同定义复用）；内容五指标恒 null（粒度互斥不混排）。指标值与
+ * 场景夹具互异，供行内 toHaveTextContent 断言区分两表。 */
+const CHARACTER_RUN_SUMMARY: RunSummary = {
+  run_id: 'run-20261220-093000-ch01',
+  dataset_id: 'movie-characters-96',
+  status: 'succeeded',
+  done: 18,
+  total: 18,
+  failed: 0,
+  started_at: '2026-12-20T09:30:00',
+  finished_at: '2026-12-20T10:30:00',
+  error: null,
+  input_modality: 'plot_dialogue',
+  p10: null,
+  r10: null,
+  r10_n_valid: null,
+  p10_n3: null,
+  r10_n3: null,
+  ndcg10_graded: null,
+  evaluation_scope: 'character',
+  p2: 0.63,
+  r2: 0.57,
+  ndcg2: 0.66,
+  hit2: 0.71,
 }
 
 /** 多活跃 run 夹具（eval-concurrent-runs 2026-12-14）：两行 running 挂载
@@ -1503,23 +1548,29 @@ describe('ClosedEval 闭环评测页', () => {
     expect(reopenedSwitch).not.toBeChecked()
   })
 
-  // ---------- 数据集 scope 联动与历史粒度列（scene-closed-eval Phase 4b） ----------
+  // ---------- 数据集 scope 联动与历史粒度拆表（Phase 4b + Task 7 三段位） ----------
 
-  it('数据集下拉 option 带粒度标识：场景级数据集标「场景级」、内容级标「内容级」', async () => {
+  it('数据集下拉 option 带粒度标识：场景级数据集标「场景级」、内容级标「内容级」、角色级标「角色级」', async () => {
     mockIdleApis()
     render(<ClosedEval />)
     await screen.findByText('2026-11-19 10:00:00')
     openNewEvalDrawer()
     fireEvent.mouseDown(await screen.findByRole('combobox', { name: '数据集' }))
 
-    // content option：id + 内容级标识（不含场景级）
+    // content option：id + 内容级标识（不含场景级/角色级）
     const contentOption = await screen.findByTitle('genome-scores')
     expect(contentOption).toHaveTextContent('内容级')
     expect(contentOption).not.toHaveTextContent('场景级')
+    expect(contentOption).not.toHaveTextContent('角色级')
     // scene option：id + 场景级标识（不含内容级）
     const sceneOption = await screen.findByTitle('movie-scenes-88')
     expect(sceneOption).toHaveTextContent('场景级')
     expect(sceneOption).not.toHaveTextContent('内容级')
+    // character option（character-closed-eval Task 7）：id + 角色级标识
+    const characterOption = await screen.findByTitle('movie-characters-96')
+    expect(characterOption).toHaveTextContent('角色级')
+    expect(characterOption).not.toHaveTextContent('内容级')
+    expect(characterOption).not.toHaveTextContent('场景级')
   })
 
   it('选中场景级数据集 → 粒度锁定为场景级（选项禁用+场景数提示），切回内容级恢复默认多选', async () => {
@@ -1549,6 +1600,38 @@ describe('ClosedEval 闭环评测页', () => {
       expect(screen.getByRole('checkbox', { name: '场景' })).toBeEnabled())
     expect(screen.getByRole('checkbox', { name: '场景' })).not.toBeChecked()
     expect(screen.getByRole('checkbox', { name: '角色' })).toBeEnabled()
+    await waitFor(() =>
+      expect(screen.queryByText(/该数据集包含/)).not.toBeInTheDocument())
+  })
+
+  it('选中角色级数据集 → 粒度锁定为角色级（选项禁用+角色数提示），切回内容级恢复默认多选', async () => {
+    mockIdleApis()
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+
+    // 选角色级数据集 → 粒度自动锁定 ['character']：仅角色勾选、三选项全禁用
+    await selectDataset('movie-characters-96')
+    const characterBox = screen.getByRole('checkbox', { name: '角色' })
+    await waitFor(() => expect(characterBox).toBeChecked())
+    expect(characterBox).toBeDisabled()
+    const contentBox = screen.getByRole('checkbox', { name: '全片' })
+    expect(contentBox).not.toBeChecked()
+    expect(contentBox).toBeDisabled()
+    expect(screen.getByRole('checkbox', { name: '场景' })).toBeDisabled()
+    // 提示：角色总数（n_characters）上屏
+    expect(await screen.findByText('该数据集包含 96 个参与评测角色')).toBeInTheDocument()
+
+    // 切回内容级数据集 → 恢复默认多选：全片勾选、选项可用、提示消失
+    // （抽屉全程不关——Modal 关闭态冻结表单内容更新，与被测行为无关）
+    await selectDataset('genome-scores')
+    const restoredContent = screen.getByRole('checkbox', { name: '全片' })
+    await waitFor(() => expect(restoredContent).toBeChecked())
+    expect(restoredContent).toBeEnabled()
+    await waitFor(() =>
+      expect(screen.getByRole('checkbox', { name: '场景' })).toBeEnabled())
+    expect(screen.getByRole('checkbox', { name: '场景' })).not.toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '角色' })).toBeEnabled()
+    expect(screen.getByRole('checkbox', { name: '角色' })).not.toBeChecked()
     await waitFor(() =>
       expect(screen.queryByText(/该数据集包含/)).not.toBeInTheDocument())
   })
@@ -1607,12 +1690,82 @@ describe('ClosedEval 闭环评测页', () => {
     expect(sceneRow).toHaveTextContent('0.55')  // HitRate@2
   })
 
+  it('历史表 Segmented 三段位：角色行只进角色 tab（内容/场景行不同表），徽标计数三段', async () => {
+    mockIdleApis()
+    mockedListRuns.mockResolvedValue([
+      CHARACTER_RUN_SUMMARY,
+      SCENE_RUN_SUMMARY,
+      ...RUNS_HISTORY,
+    ])
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+
+    // 默认内容级段位：徽标三段计数（老 run 无 evaluation_scope 归内容级）；
+    // 内容指标列就位、挂载指标列（场景/角色同款）不在场，场景行与角色行
+    // 都不出现（断言锚定表头 thead——rc-table 隐藏测量行会复制列标题）
+    expect(screen.getByText('内容级 3')).toBeInTheDocument()
+    expect(screen.getByText('场景级 1')).toBeInTheDocument()
+    expect(screen.getByText('角色级 1')).toBeInTheDocument()
+    const head = within(
+      screen.getByText('2026-11-19 10:00:00').closest('table')!.querySelector('thead')!,
+    )
+    expect(head.getByText('P@10(θ0.2)')).toBeInTheDocument()
+    expect(head.queryByText('P@2(θ0.8)')).not.toBeInTheDocument()
+    expect(screen.queryByText('2026-12-19 14:00:00')).not.toBeInTheDocument()
+    expect(screen.queryByText('2026-12-20 09:30:00')).not.toBeInTheDocument()
+
+    // 切角色级段位：挂载四指标列就位（列组与场景表同定义）、内容列离场、
+    // 内容行与场景行不同表；角色行四指标上屏
+    fireEvent.click(screen.getByText('角色级 1'))
+    const characterHead = within(
+      screen.getByText('2026-12-20 09:30:00').closest('table')!.querySelector('thead')!,
+    )
+    expect(characterHead.getByText('P@2(θ0.8)')).toBeInTheDocument()
+    expect(characterHead.getByText('R@2(θ0.8)')).toBeInTheDocument()
+    expect(characterHead.getByText('nDCG@2')).toBeInTheDocument()
+    expect(characterHead.getByText('HitRate@2')).toBeInTheDocument()
+    expect(characterHead.queryByText('P@10(θ0.2)')).not.toBeInTheDocument()
+    expect(screen.queryByText('2026-11-19 10:00:00')).not.toBeInTheDocument()
+    expect(screen.queryByText('2026-12-19 14:00:00')).not.toBeInTheDocument()
+    const characterRow = screen.getByText('2026-12-20 09:30:00').closest('tr')!
+    expect(characterRow).toHaveTextContent('0.63')  // P@2
+    expect(characterRow).toHaveTextContent('0.57')  // R@2
+    expect(characterRow).toHaveTextContent('0.66')  // nDCG@2
+    expect(characterRow).toHaveTextContent('0.71')  // HitRate@2
+  })
+
   it('场景级段位空状态：Empty 占位与引导文案', async () => {
     mockIdleApis()  // 夹具历史三行全内容级 → 场景段位空
     render(<ClosedEval />)
     await screen.findByText('2026-11-19 10:00:00')
     fireEvent.click(screen.getByText('场景级 0'))
     expect(await screen.findByText('暂无场景级评测——起跑时选择场景级数据集即产生场景级评测')).toBeInTheDocument()
+  })
+
+  it('角色级段位空状态：Empty 占位与引导文案', async () => {
+    mockIdleApis()  // 夹具历史三行全内容级 → 角色段位空
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+    fireEvent.click(screen.getByText('角色级 0'))
+    expect(await screen.findByText('暂无角色级评测——起跑时选择角色级数据集即产生角色级评测')).toBeInTheDocument()
+  })
+
+  it('直选标签仍在内容 tab 状态列：三段位拆表不挪直选行、不打乱三向分组', async () => {
+    mockIdleApis()
+    mockedListRuns.mockResolvedValue([
+      { ...RUNS_HISTORY[0], run_id: 'run-direct', strategy: 'direct' },
+      CHARACTER_RUN_SUMMARY,
+    ])
+    render(<ClosedEval />)
+    await screen.findAllByText('2026-11-19 10:00:00')
+    // 直选 run 无 evaluation_scope → 归内容级 tab（默认段位）：状态列挂
+    // 「直选」标签——拆表不改状态列渲染，标签不随直选行落进其他段位
+    const directRow = document.querySelector<HTMLElement>('tr[data-row-key="run-direct"]')!
+    expect(within(directRow).getByText('直选')).toBeInTheDocument()
+    // 三向分组计数：直选行计入内容级、角色行计入角色级
+    expect(screen.getByText('内容级 1')).toBeInTheDocument()
+    expect(screen.getByText('场景级 0')).toBeInTheDocument()
+    expect(screen.getByText('角色级 1')).toBeInTheDocument()
   })
 
   it('running 行存在时起跑不再禁用（并发多 run 由后端 cap 把关）：409 detail 经既有错误提示透出', async () => {

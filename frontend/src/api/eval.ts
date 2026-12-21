@@ -16,8 +16,9 @@ import { apiFetch } from './client'
  * 数量（服务层是清单——列表页只要计数，选片清单走 listMovies）。
  * 交集口径已退役（数据集=gt 文件，列表零库依赖）。scope/n_scenes
  * （scene-closed-eval Phase 3a）：gt 形制与场景总数——scope 为 gt 列形
- * （content 闭环三列 / scene 场景四列），n_scenes 为 Σ 每片场景数
- * （内容级数据集恒 null）。n_characters（character-closed-eval Task 6）：
+ * （content 闭环三列 / scene 场景四列 / character 角色四列，
+ * character-closed-eval Task 7 前端类型跟进），n_scenes 为 Σ 每片场景数
+ * （其余形制恒 null）。n_characters（character-closed-eval Task 6）：
  * 角色级数据集的角色总数（Σ 每片角色数），其余形制恒 null。 */
 export interface DatasetInfo {
   id: string
@@ -25,8 +26,9 @@ export interface DatasetInfo {
   n_movies: number
   n_tags: number
   usable_movies: number
-  /** gt 形制：content（内容级闭环三列）/ scene（场景级四列）。 */
-  scope: 'content' | 'scene'
+  /** gt 形制：content（内容级闭环三列）/ scene（场景级四列）/
+   * character（角色级四列）。 */
+  scope: 'content' | 'scene' | 'character'
   /** 场景级数据集的场景总数（Σ 每片场景数）；内容级数据集 → null。 */
   n_scenes: number | null
   /** 角色级数据集的角色总数（Σ 每片角色数）；其余形制 → null。 */
@@ -161,10 +163,10 @@ export interface RunStatus {
  * 为该格参与片数）/ P@10(N=3) / R@10(N=3)=交集/10（固k）/ nDCG@10
  * 三档(0.2,0.8)；error 为失败留痕（终态 failed 才有）；finished_at 终态
  * 时刻（老 run 无 → null）。evaluation_scope/p2/r2/ndcg2/hit2
- * （scene-closed-eval Phase 3a）：场景级 run（schema 3 报告）行带粒度
- * 自描述与场景四指标（θ0.8/K2 主格直取），内容五键恒 null（粒度二形
- * 不混排）；内容 run/老 run 不带这些键 → 缺省不渲染（pydantic 默认值，
- * 前端零影响）。 */
+ * （scene-closed-eval Phase 3a；character-closed-eval Task 7 扩角色级）：
+ * 场景/角色级 run（schema 3 报告）行带粒度自描述与挂载四指标（θ0.8/K2
+ * 主格直取——场景/角色同键），内容五键恒 null（粒度互斥不混排）；内容
+ * run/老 run 不带这些键 → 缺省不渲染（pydantic 默认值，前端零影响）。 */
 export interface RunSummary {
   run_id: string
   dataset_id: string | null
@@ -186,11 +188,12 @@ export interface RunSummary {
   p10_n3: number | null
   r10_n3: number | null
   ndcg10_graded: number | null
-  /** 粒度自描述（scene-closed-eval Phase 3a）：仅场景级 run 带；内容 run
-   * /老 run → null/缺省（None=内容级口径，展示层不占位）。 */
-  evaluation_scope?: 'content' | 'scene' | null
-  /** 场景四指标（θ0.8/K2 主格直取）：仅场景级 run；null=算不出
-   * （None≠0，前端「暂无」）。 */
+  /** 粒度自描述（scene-closed-eval Phase 3a；character-closed-eval Task 7
+   * 扩 'character'）：场景/角色级 run 带；内容 run /老 run → null/缺省
+   * （None=内容级口径，展示层不占位）。 */
+  evaluation_scope?: 'content' | 'scene' | 'character' | null
+  /** 挂载点四指标（θ0.8/K2 主格直取）：仅场景/角色级 run（character 级
+   * Task 7 起同键复用）；null=算不出（None≠0，前端「暂无」）。 */
   p2?: number | null
   r2?: number | null
   ndcg2?: number | null
