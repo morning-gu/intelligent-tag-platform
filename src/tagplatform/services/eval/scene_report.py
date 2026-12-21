@@ -361,7 +361,11 @@ def _assemble_mount_report(results: list[MovieResult],
     - `accounting_key`：`sample_accounting` 的粒度核算键（"scenes"/
       "characters"）——本函数唯一消费的身份形参：外层核算键与内层失败
       计数键（`failed_{accounting_key}`，spec §4.6 failed_characters）
-      都由它派生，输出面不残留 scene 字样；
+      都由它派生，输出面不残留 scene 字样；accounting_key=="characters"
+      时再补角色专属核算键 `ignored_character_instances`（ok 片产出行中
+      target_id 不在该片 GT 角色集的条数——角色级无过滤，非 GT 角色的
+      产出行真实存在，不进指标只进核算；scene 版继续省略该字段，scene
+      修复波裁定的退役语义）；
     - `universe`：标签库全集（已 ∩ GT 标签，薄壳传 `set(tag_universe)`），
       样本 relevance 与先验序都以此为域；
     - `random_pool_size`（拍板 2026-12-21）：随机基线的抽样池 = 库挂载
@@ -381,6 +385,16 @@ def _assemble_mount_report(results: list[MovieResult],
     # accounting_key="scenes" → failed_scenes（原键原位）；角色薄壳
     # "characters" → failed_characters（spec §4.6 核算键）。
     scenes_acc[f"failed_{accounting_key}"] = scenes_acc.pop("failed_scenes")
+    if accounting_key == "characters":
+        # 角色级核算补键（spec §4.6 + 裁决）：ok 片产出行中 target_id 不
+        # 在该片 GT 角色集的条数（按行计数，含空间外标签；失败片 produced
+        # 恒空不参与）。scene 版不进此分支——核算 dict 五键不变、JSON 键
+        # 序零变化（修复波裁定的退役语义）。
+        scenes_acc["ignored_character_instances"] = sum(
+            1 for result in results if result.ok
+            for row in result.produced
+            if row.get("target_type") == target_type
+            and row.get("target_id") not in gt.get(result.tt, {}))
     random_pool = (random_pool_size
                    if isinstance(random_pool_size, int) and random_pool_size > 0
                    else len(universe))

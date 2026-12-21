@@ -113,11 +113,14 @@ def test_character_top2_and_cross_character_no_dedup():
 # ------------------------------------------------ 2 no_output 记 0 分
 
 def test_character_no_output_zero():
-    # char_002 有 GT 相关标签但零产出：四值按 0 计入平均（不进 invalid）
+    # char_002 有 GT 相关标签但零产出：四值按 0 计入平均（不进 invalid）；
+    # char_999 是非 GT 角色的产出行（角色级无过滤、真实存在）——不进指标
+    # 只进 ignored_character_instances 核算（spec §4.6 + 裁决，按行计）
     gt = {"tt0000001": {"char_001": {"t1": 1.0},
                         "char_002": {"t1": 1.0}}}
     report = assemble_character_report(
-        [_movie("tt0000001", [_prow("t1", 0.9, "char_001")])], gt, ["t1"],
+        [_movie("tt0000001", [_prow("t1", 0.9, "char_001"),
+                              _prow("t1", 0.5, "char_999")])], gt, ["t1"],
         thetas=(1.0,), ks=(2,), meta=_meta())
     c = _cell(report, 1.0, 2)
     assert c["n_valid"] == 2
@@ -127,10 +130,10 @@ def test_character_no_output_zero():
     assert c["ndcg"] == pytest.approx(0.5)
     assert c["hit_rate"] == pytest.approx(0.5)
     # 核算键随粒度走：外层 "characters"（无 "scenes"）、内层失败键
-    # failed_characters（输出面禁 scene 字样，spec §4.6）
+    # failed_characters + 角色专属 ignored_character_instances（spec §4.6）
     assert report["sample_accounting"]["characters"] == {
         "total": 2, "valid": 2, "invalid": 0, "no_output": 1,
-        "failed_characters": 0}
+        "failed_characters": 0, "ignored_character_instances": 1}
     assert "scenes" not in report["sample_accounting"]
 
 
@@ -150,7 +153,7 @@ def test_character_invalid_excluded():
     assert c["recall"] == pytest.approx(1.0)
     assert report["sample_accounting"]["characters"] == {
         "total": 2, "valid": 1, "invalid": 1, "no_output": 0,
-        "failed_characters": 0}
+        "failed_characters": 0, "ignored_character_instances": 0}
 
 
 # ------------------------------------------------ 4 复合键归因干扰（读侧）
@@ -229,11 +232,14 @@ def test_character_mount_attribution_interference():
     assert r1["r_at_k"] == pytest.approx(1 / 3)
     assert r1["ndcg_at_k"] == pytest.approx(1.0)
     assert r1["hit_at_k"] is True
+    # 角色名通道未传映射 → None（None≠0「暂无」，spec §5.2 character_name）
+    assert r1["character_name"] is None
     # 零产出片：测出来的 0 分（hit False 而非 None）
     r2 = payload["rows"][0]
     assert (r2["n_produced"], r2["n_relevant"]) == (0, 1)
     assert (r2["p_at_k"], r2["r_at_k"], r2["ndcg_at_k"]) == (0.0, 0.0, 0.0)
     assert r2["hit_at_k"] is False
+    assert r2["character_name"] is None
 
     names = {f"t{i}": f"名-t{i}" for i in range(1, 7)}
     detail = character_detail(rows, "tt0000001", "char_001", library_ids,
@@ -395,13 +401,21 @@ def test_character_detail_five_sections():
     assert fail["top"] == [] and fail["misses"] == []
     assert fail["out_of_space"] == [] and fail["trace"] is None
 
-    # 摘要失败行纪律：指标全 None（None≠0）、n_relevant 照数
+    # 摘要失败行纪律：指标全 None（None≠0）、n_relevant 照数；角色名通道
+    # 传入映射（嵌套 {tt: {character_id: name}}）→ 上屏；映射缺角色 → None
+    payload = character_summaries(
+        [rows[0]], library_ids,
+        character_names={"tt0000001": {"char_001": "林晓"}})
+    by_cid = {r["character_id"]: r for r in payload["rows"]}
+    assert by_cid["char_001"]["character_name"] == "林晓"
+    assert by_cid["char_002"]["character_name"] is None
     payload = character_summaries([rows[1]], library_ids)
     srow = payload["rows"][0]
     assert srow["ok"] is False
     assert (srow["p_at_k"], srow["r_at_k"], srow["ndcg_at_k"],
             srow["hit_at_k"]) == (None, None, None, None)
     assert srow["n_relevant"] == 1 and srow["n_produced"] == 0
+    assert srow["character_name"] is None  # 无映射 → None（失败行同样）
 
 
 # ------------------------------------------------ 6 落盘三件套与薄壳身份
@@ -424,7 +438,7 @@ def test_character_md_and_csv_written(tmp_path):
     assert report["evaluation_scope"] == "character"
     assert report["sample_accounting"]["characters"] == {
         "total": 2, "valid": 2, "invalid": 0, "no_output": 0,
-        "failed_characters": 0}
+        "failed_characters": 0, "ignored_character_instances": 0}
     cell = _cell(report, 0.8, 2)
     assert cell["n_valid"] == 2
     assert cell["precision"] == pytest.approx(0.75)  # (1/2 + 1)/2
@@ -521,3 +535,45 @@ def test_character_baselines_present():
     # 随机基线与 ranked 无关：系统格、先验格、随机行三处同值
     assert cell["precision_random"] == pytest.approx(rnd["precision"])
     assert pr["precision_random"] == pytest.approx(rnd["precision"])
+
+
+# ------------------------------------------------ 8 读侧 universe 转传
+
+def test_character_read_side_universe_passthrough():
+    """Minor 3（修复波 I-2 同款）：character_summaries/character_detail 加
+    universe 转传 `_scoring_space`——子集 run 的抽屉口径对齐写侧
+    meta.tag_universe；None 回落批内 gt_space ∩ 库（旧行为）。"""
+    row = {
+        "tt": "tt0000001", "title": "title-tt0000001", "ok": True,
+        "error": None, "elapsed_ms": 1,
+        # 批内 gt 键并集 = {t1, t2}；写侧 universe 还含 t9（GT 批外片贡献）
+        "gt": {"char_001": {"t1": 1.0, "t2": 0.8}},
+        "produced": [
+            _crow("t9", 0.95, "character", "char_001"),  # 库内、批内 gt 外
+            _crow("t1", 0.9, "character", "char_001"),
+            _crow("zz", 0.99, "character", "char_001"),  # 库外恒空间外
+        ],
+    }
+    library_ids = {"t1", "t2", "t9"}
+    names = {"t1": "悬疑", "t2": "动作", "t9": "爱情"}
+    # 回落（不传 universe）：批内 gt 键 ∩ 库 = {t1, t2}——t9 空间外、
+    # t1 独占 top；t2 成漏检（无 trace → lost_at None）
+    fb = character_detail([row], "tt0000001", "char_001", library_ids, names)
+    assert [e["tag_id"] for e in fb["top"]] == ["t1"]
+    assert [e["tag_id"] for e in fb["out_of_space"]] == ["zz", "t9"]
+    assert [m["tag_id"] for m in fb["misses"]] == ["t2"]
+    # 传 universe（写侧同源域 {t1,t2,t9}）：t9 进资格域 → 入榜（本角色
+    # gt 无此标签 → gt_score None 不命中），out_of_space 只余库外 zz
+    univ = character_detail([row], "tt0000001", "char_001", library_ids,
+                            names, universe=["t1", "t2", "t9"])
+    assert [e["tag_id"] for e in univ["top"]] == ["t9", "t1"]
+    assert (univ["top"][0]["gt_score"], univ["top"][0]["hit"]) == (None, False)
+    assert (univ["top"][1]["gt_score"], univ["top"][1]["hit"]) == (1.0, True)
+    assert [e["tag_id"] for e in univ["out_of_space"]] == ["zz"]
+    assert [m["tag_id"] for m in univ["misses"]] == ["t2"]
+    # 摘要同款：universe 进资格域（t9 占一位）→ nDCG 低于回落口径
+    fb_s = character_summaries([row], library_ids)["rows"][0]
+    univ_s = character_summaries([row], library_ids,
+                                 universe=["t1", "t2", "t9"])["rows"][0]
+    assert fb_s["n_produced"] == univ_s["n_produced"] == 3
+    assert univ_s["ndcg_at_k"] < fb_s["ndcg_at_k"]

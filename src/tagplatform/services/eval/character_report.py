@@ -181,32 +181,40 @@ def _character_meta(content: "ContentJSON | None",
 
 
 def character_summaries(rows: list[dict], character_library_ids: set[str], *,
+                        character_names: (
+                            dict[str, dict[str, str]] | None) = None,
+                        universe: Sequence[str] | None = None,
                         theta: float = MOUNT_PRIMARY_THETA,
                         k: int = MOUNT_PRIMARY_K) -> dict:
     """逐角色摘要（badcase 角色视图主表，spec §5.2）：raw 行 × 该行嵌套
     gt 的每个角色一行。
 
-    - 每行 11 键与 scene_summaries 同款（scene_id→character_id）：四指标
-      （p_at_k/r_at_k/ndcg_at_k/hit_at_k，θ 门统一——该 θ 下相关集全空
-      或失败片 → None；零产出自然 0 分；hit 转 bool）+ n_produced（该
-      角色挂载条数，含空间外）+ n_relevant（角色 gt∩库 ≥θ 计数，失败片
-      也照数，与 summarize_movies 同纪律）+ elapsed_ms；
+    - 每行 12 键（scene_summaries 11 键 + 角色名通道，spec §5.2 + 裁决）：
+      四指标（p_at_k/r_at_k/ndcg_at_k/hit_at_k，θ 门统一——该 θ 下相关集
+      全空或失败片 → None；零产出自然 0 分；hit 转 bool）+ n_produced
+      （该角色挂载条数，含空间外）+ n_relevant（角色 gt∩库 ≥θ 计数，
+      失败片也照数，与 summarize_movies 同纪律）+ elapsed_ms；
+    - `character_names`：角色名通道（spec §5.2 character_name 列，Task 5
+      编排层自 content.json 构建传入）——嵌套 {tt: {character_id: name}}，
+      行内 character_id 之后、ok 之前上屏；映射缺该角色/形参缺省 → None
+      （None≠0「暂无」，名称缺失不影响指标列）；
+    - `universe`：计分资格域（meta.tag_universe 转传，`_scoring_space`；
+      None = 旧 run 回落批内 gt_space ∩ 库——与 scene_summaries 同款，
+      修复波 I-2：子集 run 不再与写侧 universe 漂移）；
     - ranked = 计分资格条目（`_eligible`，target_type="character"）前 k
       ——实例级计分，同标签跨角色不去重不做代表制（写侧样本口径同款）；
-    - 计分资格域 = `_scoring_space(rows, character_library_ids, None)`
-      ——批内 gt 键并集 ∩ 库 character 粒度（scene 版修复波 I-2 的
-      meta.tag_universe 同源转传在角色签名中暂无形参，编排层接线时如需
-      同源域须扩签名——回落域在子集 run 上是写侧 universe 的真子集）；
     - 排序仿 scene_summaries：失败置顶 → p_at_k 升序 → null 垫底 →
       同分 tt/character_id 字典序（垫底键只看 p）；
     - 载荷恰三键 {theta, k, rows}（与 scene_summaries 同形）。
     """
     theta = float(theta)
     k = int(k)
-    space = _scoring_space(rows, character_library_ids, None)
+    space = _scoring_space(rows, character_library_ids, universe)
+    names_by_movie = character_names or {}
     out: list[dict] = []
     for row in rows:
         ok = row.get("ok")
+        movie_names = names_by_movie.get(row["tt"]) or {}
         for character_id, tags in (row.get("gt") or {}).items():
             relevance = {tag: float(score)
                          for tag, score in (tags or {}).items()
@@ -223,6 +231,7 @@ def character_summaries(rows: list[dict], character_library_ids: set[str], *,
                 "tt": row["tt"],
                 "title": row.get("title"),
                 "character_id": character_id,
+                "character_name": movie_names.get(character_id),
                 "ok": ok,
                 "n_produced": len(_mounted(
                     row, character_id,
@@ -244,6 +253,7 @@ def character_summaries(rows: list[dict], character_library_ids: set[str], *,
 
 def character_detail(rows: list[dict], tt: str, character_id: str,
                      library_ids: set[str], library_names: dict[str, str], *,
+                     universe: Sequence[str] | None = None,
                      theta: float = MOUNT_PRIMARY_THETA,
                      k: int = MOUNT_PRIMARY_K,
                      content: "ContentJSON | None" = None) -> dict | None:
@@ -252,6 +262,9 @@ def character_detail(rows: list[dict], tt: str, character_id: str,
     - 包层：tt/title/ok/error/elapsed_ms/theta/k + 角色元信息三键
       （content 提供且角色在 `content.content.characters[]` 时；缺失 →
       None——None≠0「暂无」）；
+    - `universe`：计分资格域（meta.tag_universe 转传，`_scoring_space`；
+      None = 旧 run 回落批内 gt_space ∩ 库——与 scene_detail 同款，
+      修复波 I-2：子集 run 不再与写侧 universe 漂移）；
     - `top`：计分资格条目前 k（rank 1 起）——标签/Sf/GT 原分（本角色 gt
       无该标签 → None：资格域资格 ≠ 本角色相关）/命中（gt_score ≥ θ
       门）/证据（EvidenceCard 四字段列表原样）；
@@ -282,7 +295,7 @@ def character_detail(rows: list[dict], tt: str, character_id: str,
     gt_character = row.get("gt").get(character_id) or {}
     relevance = {tag: float(score) for tag, score in gt_character.items()
                  if tag in library_ids}
-    space = _scoring_space(rows, library_ids, None)
+    space = _scoring_space(rows, library_ids, universe)
     entries = _eligible(row, character_id, space,
                         target_type=_CHARACTER_TARGET_TYPE)
     rank_of = {entry["tag_id"]: index
