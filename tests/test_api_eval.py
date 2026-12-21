@@ -68,8 +68,13 @@ from tests.users_fixture import become_reviewer
 from tagplatform.capabilities.llm import MockLLMClient
 from tagplatform.orchestration.content import DatasetRootState
 from tagplatform.services.tags.library_xlsx import library_from_xlsx
-from test_closed_eval import _write_dataset, _write_scene_gt
+from test_closed_eval import (
+    _write_character_gt,
+    _write_dataset,
+    _write_scene_gt,
+)
 from tests.eval_fixture import (
+    _CHARACTER_EVAL_DIRS,
     _EVAL_DIRS,
     _EVAL_TAGS,
     _SCENE_EVAL_DIRS,
@@ -293,36 +298,51 @@ def test_dataset_movies_endpoint_scene_scope(client):
 # ------------------------------------------- 场景级列表与摘要（scene Phase 3a）
 
 
-def test_datasets_endpoint_lists_scene_scope(client):
-    """GET /datasets 合并 content+scene 两扫描（按 id 排序）：scene 数据集
-    带 scope="scene"/n_scenes；content 数据集 scope="content"、n_scenes=None。"""
+def test_datasets_endpoint_lists_scene_and_character_scope(client):
+    """GET /datasets 合并 content+scene+character 三扫描（按 id 排序）：
+    scene 数据集带 scope="scene"/n_scenes；character 数据集带
+    scope="character"/n_characters；content 数据集 scope="content"、两粒度
+    计数恒 None。"""
     _seed_dataset_and_library(client)
     _write_scene_gt(Path(client.app.state.settings.dataset_root))
+    _write_character_gt(Path(client.app.state.settings.dataset_root))
     rows = client.get(f"{_BASE}/datasets").json()
-    # 同 gt 目录两形制互斥并存，合并后按 id 排序
-    assert [r["id"] for r in rows] == ["emotion", "scene-seed"]
+    # 同 gt 目录三形制互斥并存，合并后按 id 排序
+    assert [r["id"] for r in rows] == ["character-seed", "emotion",
+                                       "scene-seed"]
     scene = next(r for r in rows if r["id"] == "scene-seed")
     assert scene["scope"] == "scene"
     # _write_scene_gt：tt0000001 两场景 + tt0000002 一场景 = 3
     assert scene["n_scenes"] == 3
     assert scene["n_movies"] == 2 and scene["n_tags"] == 3
+    assert scene["n_characters"] is None
+    character = next(r for r in rows if r["id"] == "character-seed")
+    assert character["scope"] == "character"
+    # _write_character_gt：tt0000001 两角色 + tt0000002 一角色 = 3
+    assert character["n_characters"] == 3
+    assert character["n_movies"] == 2 and character["n_tags"] == 3
+    assert character["n_scenes"] is None
     content = next(r for r in rows if r["id"] == "emotion")
-    assert content["scope"] == "content" and content["n_scenes"] is None
+    assert content["scope"] == "content"
+    assert content["n_scenes"] is None and content["n_characters"] is None
 
 
-def test_dataset_or_404_resolves_scene_dataset(client):
-    """scene-closed-eval：_dataset_or_404 按 gt_scope 双扫描分派——场景级
-    数据集按 dataset id 起跑（UI 唯一路径）不再 404；两形制都查不到才是
-    真 404（报错文案与既往一致）。"""
+def test_dataset_or_404_resolves_scene_and_character_datasets(client):
+    """scene-closed-eval + character-closed-eval：_dataset_or_404 按
+    gt_scope 三扫描分派——场景级/角色级数据集按 dataset id 起跑（UI 唯一
+    路径）不再 404；三形制都查不到才是真 404（报错文案与既往一致）。"""
     from fastapi import HTTPException
 
     from tagplatform.orchestration.eval import _dataset_or_404
 
     _seed_dataset_and_library(client)
     _write_scene_gt(Path(client.app.state.settings.dataset_root))
+    _write_character_gt(Path(client.app.state.settings.dataset_root))
     root = client.app.state.settings.dataset_root
     scene = _dataset_or_404(root, "scene-seed")
     assert scene.scope == "scene" and scene.n_scenes == 3
+    character = _dataset_or_404(root, "character-seed")
+    assert character.scope == "character" and character.n_characters == 3
     content = _dataset_or_404(root, "emotion")
     assert content.scope == "content"
     with pytest.raises(HTTPException) as exc:
@@ -1551,6 +1571,462 @@ def test_scene_readside_universe_from_meta(client):
     ldetail = client.get(
         f"{_BASE}/runs/run-scenes-legacy/movies/tt0000001"
         "/scenes/scene_001").json()
+    assert [t["tag_id"] for t in ldetail["top"]] == ["t1"]
+    assert [t["tag_id"] for t in ldetail["out_of_space"]] == ["t3"]
+
+
+# -------------------------------------- 角色读侧两端点（character-closed-eval Task 5）
+
+# 手写 character run 目录的默认 id（本节用例共用）
+_CHARACTER_RUN = "run-characters"
+
+
+def _character_prod(tag_id, sf, character_id, *, tag_name=None):
+    """手造一条角色挂载 produced 条目（八键形制，证据一条）。"""
+    return {"tag_id": tag_id, "tag_name": tag_name or tag_id, "sf": sf,
+            "confidence": 0.9, "evidence_count": 1,
+            "target_type": "character", "target_id": character_id,
+            "evidence": [{"scene_id": "scene_001", "start_ms": 0,
+                          "end_ms": 60000, "description": f"{tag_id} 证据"}]}
+
+
+def _character_cand(tag_id, character_id, outcome, *, sf=None,
+                    applicability=None):
+    """手造一条 trace 候选行（复合键 (tag_id, "character", character_id)
+    挂载）。"""
+    return {"tag_id": tag_id, "tag_name": tag_id,
+            "dir_id": "dir_character_eval", "dir_path": None, "recall": 0.9,
+            "batch": 1, "target_type": "character", "target_id": character_id,
+            "outcome": outcome, "applicability": applicability, "sf": sf}
+
+
+def _character_rows():
+    """默认行数据（手算基准钉死：θ=0.8、k=2；库 character 粒度 =
+    {t1,t2,t7,t9}——t5 挂 content 粒度目录，专门钉「相关集只收 character
+    粒度标签」过滤）：
+
+    - A（tt0000001，ok）三角色（character_name 取自 content.json：
+      character_001→「主角」、character_002/003 不在 content → None）：
+      character_001 relevance={t1,t2,t7}（≥0.8 全 3 个；t5∈gt 但非
+      character 粒度被过滤、t9∈库但不在本角色 gt），挂载 4 条（空间外 zz
+      + 库内非本角色 gt 的 t9@0.95 占坑），eligible 排序后 ranked=(t9,t2)
+      → P@2=0.5、R@2=1/3、nDCG@2=0.8·log₃2/(1+0.9·log₃2)≈0.322、Hit=True；
+      misses：t1 本角色排名 2≥k → kept_below_k、t7 本角色无候选（他角色
+      kept 不掩护——复合键归因）→ unrecalled；
+      character_002 relevance={t9,t7,t2}、ranked=(t9,t7) → P@2=1.0、
+      R@2=2/3、nDCG@2=1.0；misses：t2 本角色候选 m_cap → outcome 透传
+      （t2 未在本角色产出，他角色 kept 不掩蔽）；
+      character_003 gt 全在库外（zz9）→ 无效角色：四指标 None、
+      n_relevant 0。
+    - B（tt0000002，ok）：character_001 ranked=(t1,) → P@2=0.5、R@2=1/3、
+      nDCG@2≈0.627；misses：t7 候选 gate → gate、t2 无候选 → unrecalled。
+    - C（tt0000003，failed）：error=boom → 角色行 ok=False、指标 None、
+      n_relevant 照数 1。
+    行序（失败置顶 → p 升序 → null 垫底 → tt/character_id）：C/c1、A/c1、
+    B/c1、A/c2、A/c3。
+    """
+    a = {
+        "tt": "tt0000001", "title": "片名 tt0000001", "ok": True,
+        "error": None, "elapsed_ms": 1200,
+        "gt": {"character_001": {"t1": 1.0, "t2": 0.8, "t7": 0.9, "t5": 0.9},
+               "character_002": {"t9": 1.0, "t7": 0.85, "t2": 0.84},
+               "character_003": {"zz9": 1.0}},
+        "produced": [
+            _character_prod("zz", 0.99, "character_001", tag_name="噪声"),
+            _character_prod("t9", 0.95, "character_001", tag_name="爱情"),
+            _character_prod("t2", 0.90, "character_001", tag_name="动作"),
+            _character_prod("t1", 0.80, "character_001", tag_name="悬疑"),
+            _character_prod("t9", 0.88, "character_002", tag_name="爱情"),
+            _character_prod("t7", 0.86, "character_002", tag_name="喜剧"),
+        ],
+        "trace": {
+            "max_tags": 10,
+            "candidates": [
+                _character_cand("t1", "character_001", "kept", sf=0.80,
+                                applicability=5),
+                _character_cand("t2", "character_001", "kept", sf=0.90,
+                                applicability=5),
+                _character_cand("t9", "character_001", "kept", sf=0.95,
+                                applicability=4),
+                _character_cand("t9", "character_002", "kept", sf=0.88,
+                                applicability=4),
+                _character_cand("t7", "character_002", "kept", sf=0.86,
+                                applicability=3),
+                _character_cand("t2", "character_002", "m_cap",
+                                applicability=2),
+            ],
+            "batches": [{"dir_id": "dir_character_eval", "batch": 1, "n": 6,
+                         "parse_retried": False}],
+            "fabricated": [],
+        },
+    }
+    b = {
+        "tt": "tt0000002", "title": "片名 tt0000002", "ok": True,
+        "error": None, "elapsed_ms": 900,
+        "gt": {"character_001": {"t1": 0.9, "t7": 0.85, "t2": 0.82}},
+        "produced": [_character_prod("t1", 0.88, "character_001",
+                                     tag_name="悬疑")],
+        "trace": {
+            "max_tags": 10,
+            "candidates": [
+                _character_cand("t7", "character_001", "gate",
+                                applicability=3),
+                _character_cand("t9", "character_001", "unmentioned"),
+                _character_cand("t1", "character_001", "kept", sf=0.88,
+                                applicability=5),
+            ],
+            "batches": [{"dir_id": "dir_character_eval", "batch": 1, "n": 3,
+                         "parse_retried": False}],
+            "fabricated": [],
+        },
+    }
+    c = {
+        "tt": "tt0000003", "title": "片名 tt0000003", "ok": False,
+        "error": "boom", "elapsed_ms": 300,
+        "gt": {"character_001": {"t1": 1.0}},
+        "produced": [],
+    }
+    return [a, b, c]
+
+
+def _append_character_002(client):
+    """tt0000001 的 content.json 补 character_002（明细元信息用例——name/
+    description 上屏；与场景节 _append_scene_002 同位手法）。"""
+    path = (Path(client.app.state.settings.dataset_root) / "data"
+            / "tt0000001" / "content.json")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["content"]["characters"] = [
+        {"character_id": "character_001", "name": "主角"},
+        {"character_id": "character_002", "name": "配角",
+         "description": "二号人物。"}]
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
+def _write_character_run(client, *, run_id=_CHARACTER_RUN, rows=None,
+                         write_raw=True, root=True, tag_universe=None):
+    """手写一个终态 character run 目录（磁盘夹具模式，_write_scene_run
+    同款）：meta 带 evaluation_scope/library/dataset.root（角色明细端点
+    现读 content.json）；raw_results 行 gt 为嵌套角色表。库 = 混合粒度
+    评测库（dir_character_eval character 粒度 t1/t2/t7/t9 + dir_eval
+    content 粒度 t5），md5 照实计算（_run_library 缓存键）；root=False 时
+    meta 不带 dataset.root（老 run 形态——角色元信息/角色名 None）。
+    tag_universe 缺省不写（旧 run 形态——读侧回落批内 gt_space）；传入即
+    meta 起跑留痕键（修复波 I-2 用例钉「计分资格域 = meta.tag_universe」）。"""
+    out = Path(client.app.state.settings.eval_output_root)
+    d = out / run_id
+    d.mkdir(parents=True)
+    if write_raw:
+        (d / "raw_results.json").write_text(
+            json.dumps(rows if rows is not None else _character_rows(),
+                       ensure_ascii=False), encoding="utf-8")
+    ds_root = Path(client.app.state.settings.dataset_root)
+    xlsx = ds_root / "character-library.xlsx"
+    character_tags = [
+        {"tag_id": tag_id, "dir_id": "dir_character_eval", "tag_name": name,
+         "tag_type": "val_fixed", "description": "角色评测夹具标签",
+         "status": "active"}
+        for tag_id, name in (("t1", "悬疑"), ("t2", "动作"),
+                             ("t7", "喜剧"), ("t9", "爱情"))]
+    xlsx.write_bytes(_eval_xlsx_bytes(
+        dirs=[*_EVAL_DIRS, *_CHARACTER_EVAL_DIRS],
+        tags=[*character_tags,
+              {"tag_id": "t5", "dir_id": "dir_eval", "tag_name": "内容粒度",
+               "tag_type": "val_fixed", "description": "内容级夹具标签",
+               "status": "active"}]))
+    xlsx_md5 = hashlib.md5(xlsx.read_bytes()).hexdigest()
+    meta = {"run_id": run_id, "status": "succeeded", "done": 3, "total": 3,
+            "failed": 1, "started_at": "2026-12-20T10:00:00+00:00",
+            "evaluation_scope": "character",
+            "dataset": {"id": "character-seed"},
+            "library": {"xlsx_path": str(xlsx), "xlsx_md5": xlsx_md5}}
+    if root:
+        meta["dataset"]["root"] = str(ds_root)
+    if tag_universe is not None:
+        meta["tag_universe"] = tag_universe
+    (d / "meta.json").write_text(json.dumps(meta, ensure_ascii=False),
+                                 encoding="utf-8")
+    return d
+
+
+def test_run_characters_endpoint(client):
+    """GET /runs/{id}/characters（spec §5.2）：包层恰三键、行序失败置顶 →
+    p 升序 → tt/character_id；逐角色四指标手算对齐 + 12 键契约（11 键 +
+    character_name 通道）；character_name 双向——content.json 有名上屏、
+    角色不在 content / 片无 content.json → None（None≠0）；无效角色与失败
+    片角色行指标 None（None≠0）；θ 档可拆（1.0 档相关集只剩 t1）。"""
+    _seed_dataset_and_library(client)
+    _write_character_run(client)
+    r = client.get(f"{_BASE}/runs/{_CHARACTER_RUN}/characters")
+    assert r.status_code == 200
+    body = r.json()
+    assert set(body) == {"theta", "k", "rows"}
+    assert (body["theta"], body["k"]) == (0.8, 2)
+    assert [(row["tt"], row["character_id"]) for row in body["rows"]] == [
+        ("tt0000003", "character_001"),  # 失败置顶
+        ("tt0000001", "character_001"), ("tt0000002", "character_001"),
+        ("tt0000001", "character_002"), ("tt0000001", "character_003")]
+    c1, a1, b1, a2, a3 = body["rows"]
+    # 行全键契约（spec §5.2 十二键，不多不少——character_name 在
+    # character_id 之后、ok 之前）
+    assert list(a1) == ["tt", "title", "character_id", "character_name",
+                        "ok", "n_produced", "n_relevant", "p_at_k", "r_at_k",
+                        "ndcg_at_k", "hit_at_k", "elapsed_ms"]
+    assert (a1["ok"], a1["n_produced"], a1["n_relevant"]) == (True, 4, 3)
+    assert a1["p_at_k"] == pytest.approx(0.5)
+    assert a1["r_at_k"] == pytest.approx(1 / 3)
+    assert a1["ndcg_at_k"] == pytest.approx(0.3219, abs=1e-3)
+    assert a1["hit_at_k"] is True and a1["elapsed_ms"] == 1200
+    assert a1["character_name"] == "主角"
+    assert b1["p_at_k"] == pytest.approx(0.5)
+    assert b1["r_at_k"] == pytest.approx(1 / 3)
+    assert b1["ndcg_at_k"] == pytest.approx(0.6266, abs=1e-3)
+    assert (b1["n_produced"], b1["n_relevant"], b1["hit_at_k"]) == (1, 3, True)
+    assert b1["character_name"] == "主角"
+    assert (a2["p_at_k"], a2["r_at_k"], a2["ndcg_at_k"]) == (
+        pytest.approx(1.0), pytest.approx(2 / 3), pytest.approx(1.0))
+    assert a2["hit_at_k"] is True and a2["n_relevant"] == 3
+    # 角色不在 content.json → 角色名 None（名称缺失不影响指标列）
+    assert a2["character_name"] is None
+    # 无效角色（gt 全在库外）：四指标 None、n_relevant 0（None≠0）
+    assert (a3["p_at_k"], a3["r_at_k"], a3["ndcg_at_k"],
+            a3["hit_at_k"]) == (None, None, None, None)
+    assert (a3["n_relevant"], a3["n_produced"], a3["ok"]) == (0, 0, True)
+    assert a3["character_name"] is None
+    # 失败片角色行：ok=False、指标 None、n_relevant 照数；tt0000003 无
+    # content.json → 角色名 None
+    assert c1["ok"] is False
+    assert (c1["p_at_k"], c1["r_at_k"], c1["ndcg_at_k"],
+            c1["hit_at_k"]) == (None, None, None, None)
+    assert (c1["n_relevant"], c1["n_produced"]) == (1, 0)
+    assert c1["character_name"] is None
+    # θ 档可拆（1.0：relevance 只剩 t1 → 产出 t9/t2 全脱靶，零产出≠缺数据）
+    body10 = client.get(
+        f"{_BASE}/runs/{_CHARACTER_RUN}/characters?theta=1.0").json()
+    assert body10["theta"] == 1.0
+    row = next(row for row in body10["rows"]
+               if (row["tt"], row["character_id"]) ==
+               ("tt0000001", "character_001"))
+    assert (row["n_relevant"], row["p_at_k"], row["r_at_k"]) == (1, 0.0, 0.0)
+    assert row["hit_at_k"] is False
+
+
+def test_run_characters_theta_validation(client):
+    """θ 档位校验（scenes 端点同款语义校验集中编排层）：挂载档位外 → 400
+    带合法值清单（文案改「挂载档位」——scene/character 两端点共用口径）。"""
+    _seed_dataset_and_library(client)
+    _write_character_run(client)
+    r = client.get(f"{_BASE}/runs/{_CHARACTER_RUN}/characters?theta=0.3")
+    assert r.status_code == 400
+    detail = r.json()["detail"]
+    assert "0.5" in detail and "挂载档位" in detail
+
+
+def test_run_character_detail_endpoint(client):
+    """GET /runs/{id}/movies/{tt}/characters/{character_id}（spec §5.3）：
+    包层全键 + 角色元信息三键（meta.dataset.root 现读 content.json——name/
+    description 双向：有名上屏、不在 content/片缺 content → None）+ top
+    （eligible 排序 / gt 原分 / θ 门命中 / 证据）+ misses（复合键 lost_at：
+    kept_below_k vs unrecalled）+ out_of_space + 角色过滤 trace（dir_path
+    回填、m_cap 计数）；失败片三表全空 trace=None；未知 tt/character →
+    404。"""
+    _seed_dataset_and_library(client)
+    _append_character_002(client)
+    _write_character_run(client)
+    r = client.get(
+        f"{_BASE}/runs/{_CHARACTER_RUN}/movies/tt0000001"
+        "/characters/character_001")
+    assert r.status_code == 200
+    body = r.json()
+    assert set(body) == {"tt", "title", "ok", "error", "elapsed_ms", "theta",
+                         "k", "character", "top", "misses", "out_of_space",
+                         "trace"}
+    assert (body["theta"], body["k"], body["ok"]) == (0.8, 2, True)
+    # 元信息：模板角色无 description → None（None≠0「暂无」）
+    assert body["character"] == {"character_id": "character_001",
+                                 "name": "主角", "description": None}
+    # top：eligible（库∩gt 空间）(-sf, tag) 防御排序后 top-2——t9@0.95
+    # （库内、gt 空间内但本角色 gt 无此标签 → gt_score None 不命中）压过
+    # t2@0.90（0.8 边界 ≥θ 命中）；证据四字段原样透出
+    assert body["top"] == [
+        {"rank": 1, "tag_id": "t9", "tag_name": "爱情", "sf": 0.95,
+         "gt_score": None, "hit": False,
+         "evidence": [{"scene_id": "scene_001", "start_ms": 0,
+                       "end_ms": 60000, "description": "t9 证据",
+                       "url": None}]},
+        {"rank": 2, "tag_id": "t2", "tag_name": "动作", "sf": 0.9,
+         "gt_score": 0.8, "hit": True,
+         "evidence": [{"scene_id": "scene_001", "start_ms": 0,
+                       "end_ms": 60000, "description": "t2 证据",
+                       "url": None}]}]
+    # misses：≥θ 相关 − top2 = {t1, t7}，按 gt 分降序；复合键归因——
+    # t1 本角色排名 2≥k → kept_below_k；t7 本角色无候选（仅他角色 kept，
+    # 影片级聚合会误判 None）→ unrecalled
+    assert body["misses"] == [
+        {"tag_id": "t1", "tag_name": "悬疑", "gt_score": 1.0,
+         "lost_at": "kept_below_k"},
+        {"tag_id": "t7", "tag_name": "喜剧", "gt_score": 0.9,
+         "lost_at": "unrecalled"}]
+    assert body["out_of_space"] == [
+        {"tag_id": "zz", "tag_name": "噪声", "sf": 0.99}]
+    # trace：角色过滤候选（服务端序=召回序）+ 过滤子集漏斗十键 + dir_path
+    # 回填（run 自带库）
+    assert [c["tag_id"] for c in body["trace"]["candidates"]] == [
+        "t1", "t2", "t9"]
+    assert body["trace"]["candidates"][0]["dir_path"] == "角色标签"
+    assert body["trace"]["counts"] == {
+        "n_recall": 3, "n_mentioned": 3, "n_kept": 3, "n_gate": 0,
+        "n_unmountable": 0, "n_m_cap": 0, "n_fabricated": 0, "n_batches": 1,
+        "parse_retries": 0, "max_tags": 10}
+    # character_002：元信息 name/description 全上屏（补夹具）；top 全命中；
+    # misses：t2 未在本角色产出、候选 m_cap → outcome 透传（他角色 kept
+    # 不掩蔽——t2 在 character_001 kept 不掩护本角色 m_cap）
+    d2 = client.get(
+        f"{_BASE}/runs/{_CHARACTER_RUN}/movies/tt0000001"
+        "/characters/character_002").json()
+    assert d2["character"] == {"character_id": "character_002",
+                               "name": "配角", "description": "二号人物。"}
+    assert [(t["tag_id"], t["rank"], t["gt_score"], t["hit"])
+            for t in d2["top"]] == [("t9", 1, 1.0, True),
+                                    ("t7", 2, 0.85, True)]
+    assert d2["misses"] == [
+        {"tag_id": "t2", "tag_name": "动作", "gt_score": 0.84,
+         "lost_at": "m_cap"}]
+    assert [c["tag_id"] for c in d2["trace"]["candidates"]] == [
+        "t9", "t7", "t2"]
+    assert d2["trace"]["counts"]["n_m_cap"] == 1
+    # character_003（无效角色）：content 无此角色 → character=None；三表
+    # 全空、trace 空候选
+    d3 = client.get(
+        f"{_BASE}/runs/{_CHARACTER_RUN}/movies/tt0000001"
+        "/characters/character_003").json()
+    assert d3["character"] is None
+    assert (d3["top"], d3["misses"], d3["out_of_space"]) == ([], [], [])
+    assert d3["trace"]["candidates"] == []
+    # B：gate / unrecalled 归因 + unmentioned 候选透传（sf None）
+    d4 = client.get(
+        f"{_BASE}/runs/{_CHARACTER_RUN}/movies/tt0000002"
+        "/characters/character_001").json()
+    assert [(m["tag_id"], m["lost_at"]) for m in d4["misses"]] == [
+        ("t7", "gate"), ("t2", "unrecalled")]
+    assert [(c["tag_id"], c["outcome"], c["sf"])
+            for c in d4["trace"]["candidates"]] == [
+        ("t7", "gate", None), ("t9", "unmentioned", None),
+        ("t1", "kept", 0.88)]
+    assert d4["trace"]["counts"]["n_mentioned"] == 2
+    # 失败片：三表全空、error 原样、trace=None、character=None（tt0000003
+    # 无 content.json——元信息读取失败不弄挂端点）
+    d5 = client.get(
+        f"{_BASE}/runs/{_CHARACTER_RUN}/movies/tt0000003"
+        "/characters/character_001").json()
+    assert d5["ok"] is False and d5["error"] == "boom"
+    assert (d5["top"], d5["misses"], d5["out_of_space"]) == ([], [], [])
+    assert d5["trace"] is None and d5["character"] is None
+    # 未知 tt / 未知 character_id / 他片角色（跨片不串）→ 404
+    r6 = client.get(
+        f"{_BASE}/runs/{_CHARACTER_RUN}/movies/tt9999999"
+        "/characters/character_001")
+    assert r6.status_code == 404
+    r7 = client.get(
+        f"{_BASE}/runs/{_CHARACTER_RUN}/movies/tt0000001"
+        "/characters/character_999")
+    assert r7.status_code == 404
+    r8 = client.get(
+        f"{_BASE}/runs/{_CHARACTER_RUN}/movies/tt0000002"
+        "/characters/character_002")
+    assert r8.status_code == 404
+
+
+def test_run_character_guards(client):
+    """错误映射：未知 run 两端点 404「评测 run 不存在」；content run（老
+    run 无 evaluation_scope 键同拒）与 scene run（三形制互斥——meta 是
+    scene 不是 character）都 400「该 run 不是角色级评测」（文案钉死）；
+    raw_results 缺失 404「无单片明细」；dataset.root 缺失（老 run 形态）
+    两端点照常 200、角色名/角色元信息 None（他片角色 404 已在明细用例
+    r8 钉过）。"""
+    _seed_dataset_and_library(client)
+    _write_movies_run(client)  # content run（meta 无 evaluation_scope 键）
+    _write_scene_run(client)
+    _write_character_run(client)
+    assert client.get(
+        f"{_BASE}/runs/run-nope/characters").status_code == 404
+    r = client.get(
+        f"{_BASE}/runs/run-nope/movies/tt0000001/characters/character_001")
+    assert r.status_code == 404 and "评测 run 不存在" in r.json()["detail"]
+    for path in (f"{_BASE}/runs/{_MOVIES_RUN}/characters",
+                 f"{_BASE}/runs/{_MOVIES_RUN}/movies/tt0000001"
+                 "/characters/character_001",
+                 f"{_BASE}/runs/{_SCENE_RUN}/characters",
+                 f"{_BASE}/runs/{_SCENE_RUN}/movies/tt0000001"
+                 "/characters/character_001"):
+        resp = client.get(path)
+        assert resp.status_code == 400
+        assert resp.json()["detail"] == "该 run 不是角色级评测"
+    # 他片角色（跨片不串）已在明细用例 r8 钉过——此处补 raw 缺失容错
+    _write_character_run(client, run_id="run-characters-noraw",
+                         write_raw=False)
+    r3 = client.get(f"{_BASE}/runs/run-characters-noraw/characters")
+    assert r3.status_code == 404 and "无单片明细" in r3.json()["detail"]
+    _write_character_run(client, run_id="run-characters-noroot", root=False)
+    resp = client.get(f"{_BASE}/runs/run-characters-noroot/characters")
+    assert resp.status_code == 200
+    assert all(row["character_name"] is None
+               for row in resp.json()["rows"])
+    resp = client.get(
+        f"{_BASE}/runs/run-characters-noroot/movies/tt0000001"
+        "/characters/character_001")
+    assert resp.status_code == 200 and resp.json()["character"] is None
+
+
+def _character_universe_rows():
+    """I-2 子集 run 夹具（角色款）：单 ok 片单角色，批内 gt 只有 t1；产出
+    t3@0.95（只在 meta.tag_universe——模拟 preset30/custom 子集 run 里
+    「批外片贡献的 universe 标签」）+ t1@0.85（库 character 粒度、批内 gt
+    都在）。"""
+    return [{
+        "tt": "tt0000001", "title": "片名 tt0000001", "ok": True,
+        "error": None, "elapsed_ms": 1000,
+        "gt": {"character_001": {"t1": 1.0}},
+        "produced": [_character_prod("t3", 0.95, "character_001",
+                                     tag_name="批外宇宙"),
+                     _character_prod("t1", 0.85, "character_001",
+                                     tag_name="悬疑")],
+    }]
+
+
+def test_character_readside_universe_from_meta(client):
+    """读侧计分资格域 = meta.tag_universe（修复波 I-2 角色接线）：子集 run
+    的标签只在 meta.tag_universe、不在批内 gt 键并集——产出照常进计分
+    （t3 占 Top 2 一坑把 t1 压到 rank 2，nDCG 降为折扣值）且不出空间外；
+    meta 无键的旧 run 回落批内 gt_space（现行为：同一条产出不计分、回
+    空间外）。"""
+    _seed_dataset_and_library(client)
+    _write_character_run(client, run_id="run-characters-universe",
+                         rows=_character_universe_rows(),
+                         tag_universe=["t1", "t2", "t3", "t7", "t9"])
+    body = client.get(
+        f"{_BASE}/runs/run-characters-universe/characters").json()
+    row = body["rows"][0]
+    assert (row["n_produced"], row["n_relevant"]) == (2, 1)
+    assert row["p_at_k"] == pytest.approx(0.5)  # t3 不相关占坑、t1@rank2 命中
+    assert row["r_at_k"] == pytest.approx(1.0) and row["hit_at_k"] is True
+    assert row["ndcg_at_k"] == pytest.approx(1 / 1.58496, abs=1e-3)  # rank2 折扣
+    detail = client.get(
+        f"{_BASE}/runs/run-characters-universe/movies/tt0000001"
+        "/characters/character_001").json()
+    assert [t["tag_id"] for t in detail["top"]] == ["t3", "t1"]
+    assert detail["out_of_space"] == []  # t3 在 meta.tag_universe → 不列空间外
+    # 旧 run（meta 无 tag_universe）→ 回落批内 gt_space ∩ 库：t3 不计分、
+    # 回空间外（现行为，老 run 兼容口径）
+    _write_character_run(client, run_id="run-characters-legacy",
+                         rows=_character_universe_rows())
+    legacy = client.get(
+        f"{_BASE}/runs/run-characters-legacy/characters").json()["rows"][0]
+    assert (legacy["n_produced"], legacy["n_relevant"]) == (2, 1)
+    assert legacy["p_at_k"] == pytest.approx(0.5)  # ranked=(t1,) → hits 1/2
+    assert legacy["ndcg_at_k"] == pytest.approx(1.0)  # t1 rank1 满增益
+    ldetail = client.get(
+        f"{_BASE}/runs/run-characters-legacy/movies/tt0000001"
+        "/characters/character_001").json()
     assert [t["tag_id"] for t in ldetail["top"]] == ["t1"]
     assert [t["tag_id"] for t in ldetail["out_of_space"]] == ["t3"]
 
