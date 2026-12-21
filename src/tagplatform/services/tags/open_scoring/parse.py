@@ -82,7 +82,7 @@ class QualityRating(BaseModel):
     semantics: Axis
     presentation: Direction
     search: Direction
-    recommendation: Direction
+    recommendation: Direction | None = None
     confidence: float = Field(strict=True, ge=0, le=1)
 
     @field_validator("id", mode="before")
@@ -99,8 +99,10 @@ class QualityRating(BaseModel):
             "search": self.search,
             "recommendation": self.recommendation,
         }
-        scores = {k: directions[k].score for k in VALUE_DIRECTIONS}
-        value = aggregate_value_score(scores, resolve_weights(weights, item.target.scope))
+        if item.quality_scope == "meme":
+            del directions["recommendation"]
+        scores = {k: direction.score for k, direction in directions.items()}
+        value = aggregate_value_score(scores, resolve_weights(weights, item.quality_scope))
         q_pass, q_reason = decide_quality(sem.score, value, scores)
         return QualityResult(
             semantics=sem.score,
@@ -267,6 +269,9 @@ def parse_quality_batch(raw, items, weights):
             continue
         try:
             rating = QualityRating.model_validate(matches[0])
+            if item.quality_scope != "meme" and rating.recommendation is None:
+                invalid[item.candidate_id] = "recommendation"
+                continue
             result[item.candidate_id] = rating.evaluate(item, weights)
         except ValidationError as exc:
             invalid[item.candidate_id] = str(exc.errors()[0]["loc"])

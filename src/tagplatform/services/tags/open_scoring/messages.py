@@ -8,6 +8,7 @@ from tagplatform.capabilities.prompts.open_review import (
     OPEN_CHARACTER_SCORING_PROMPT,
     OPEN_CHARACTER_SCORING_RETRY_HINT,
     OPEN_INDEPENDENT_REVIEW_INSTRUCTION,
+    OPEN_MEME_QUALITY_SCORING_PROMPT,
     OPEN_QUALITY_SCORING_PROMPT,
     OPEN_QUALITY_SCORING_RETRY_HINT,
     OPEN_SCENE_QUALITY_SCORING_PROMPT,
@@ -57,6 +58,7 @@ def _quality_label(index: int, item: ScoringItem):
 
 
 _QUALITY_PROMPTS = {
+    "meme": OPEN_MEME_QUALITY_SCORING_PROMPT,
     "content": OPEN_QUALITY_SCORING_PROMPT,
     "scene": OPEN_SCENE_QUALITY_SCORING_PROMPT,
     "character": OPEN_CHARACTER_QUALITY_SCORING_PROMPT,
@@ -67,7 +69,11 @@ def build_open_quality_scoring_messages(items, *, scope="content", retry=False):
     blocks = ["\n".join(_quality_label(index, item)) for index, item in enumerate(items, 1)]
     block = "\n".join(["## 待评估标签", *blocks])
     if retry:
-        block += "\n\n" + OPEN_QUALITY_SCORING_RETRY_HINT
+        hint = (
+            "只重评本批编号，每条返回 id、semantics、presentation、search、confidence，格式同上。"
+            if scope == "meme" else OPEN_QUALITY_SCORING_RETRY_HINT
+        )
+        block += "\n\n" + hint
     prompt = _QUALITY_PROMPTS.get(scope, OPEN_QUALITY_SCORING_PROMPT)
     return messages(prompt, block)
 
