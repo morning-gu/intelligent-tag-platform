@@ -6,6 +6,7 @@ import math
 VALUE_DIRECTIONS = ("presentation", "search", "recommendation")
 DEFAULT_WEIGHTS = (0.30, 0.40, 0.30)
 DEFAULT_WEIGHTS_BY_SCOPE: dict[str, tuple[float, float, float]] = {
+    "meme": (0.40, 0.60, 0.00),
     "content": (0.30, 0.40, 0.30),
     "scene": (0.60, 0.40, 0.00),
     "character": (0.60, 0.40, 0.00),
@@ -28,13 +29,15 @@ def content_weights(settings):
 
 
 def scope_weights(settings) -> dict[str, tuple[float, float, float]]:
-    return settings.tag_value_weights
+    return {**settings.tag_value_weights, "meme": DEFAULT_WEIGHTS_BY_SCOPE["meme"]}
 
 
 def resolve_weights(
     weights: Mapping[str, Sequence[float]] | Sequence[float] | None,
     scope: str = "content",
 ) -> tuple[float, float, float]:
+    if scope == "meme":
+        return DEFAULT_WEIGHTS_BY_SCOPE["meme"]
     if weights is None:
         return DEFAULT_WEIGHTS_BY_SCOPE.get(scope, DEFAULT_WEIGHTS)
     if isinstance(weights, Mapping):
@@ -49,7 +52,7 @@ def aggregate_value_score(scores, weights=None) -> float:
     resolved = resolve_weights(weights)
     return round(
         sum(
-            scores[k] * w for k, w in zip(VALUE_DIRECTIONS, resolved, strict=True)
+            scores[k] * w for k, w in zip(VALUE_DIRECTIONS, resolved, strict=True) if w
         ),
         2,
     )
