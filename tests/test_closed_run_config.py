@@ -11,7 +11,7 @@
   权重串 ValueError 外抛（编排层 catch → 400 带参数名）；
 - from_settings：settings 现值 + sf/gate 恒常量 + confidence_enabled
   跟 settings.closed_confidence_enabled（与评测缺省 False 成对照）；
-- meta_config：顶层 scope 键 + 四分组键集（recall 10 键／ranking 5 键／
+- meta_config：顶层 scope 键 + 四分组键集（recall 10 键／ranking 4 键／
   confidence 4 键／scorer 3 键）与权重归一化逗号串格式（"0.2,0.5,0.3"
   款式）；
 - scorer 组（closed-scorer phase1/2 引入；Phase 5 2026-12-16 臂选择
@@ -234,7 +234,7 @@ def test_meta_config_group_keys():
     """顶层 scope 键 + 四分组键集：顶层 target_scopes（粒度选择，scope-
     unification 2026-12）与 strategy（打标策略，整库直选对照臂
     2026-12-20——与 target_scopes 同级，不属分组）+ recall 10 键／
-    ranking 5 键／confidence 4 键／scorer 3 键（scorer 组内 evi_weights
+    ranking 4 键／confidence 4 键／scorer 3 键（scorer 组内 evi_weights
     键名沿 ranking 组款式——组名即命名空间，非 scorer_evi_weights）。"""
     meta = meta_config(ClosedRunConfig())
     assert set(meta) == {

@@ -38,8 +38,6 @@ from tagplatform.services.eval.closed_ranking import (
     evaluate_closed,
     spearman,
 )
-from tagplatform.services.generation.closed.run_config import STRATEGY_DIRECT
-
 if TYPE_CHECKING:
     from tagplatform.services.eval.service import MovieResult
 
@@ -182,7 +180,7 @@ def assemble_report(results: list[MovieResult],
 
     打标策略留痕（整库直选对照臂 2026-12-20）：`meta["config"]` 是
     `run_config.meta_config` 写出的生效值全集，其顶层 `strategy` 为
-    direct（`run_config.STRATEGY_DIRECT`）时返回字典多一个顶层键
+    "direct" 时返回字典多一个顶层键
     `strategy`（值为 direct，读侧据此显示说明）；多腿打分 run 与没有该
     留痕的旧 run（没有 config 键、config 不是字典、或字典里没有
     strategy）不带此键。策略只影响这一个键——指标计算不随策略分支。
@@ -271,10 +269,12 @@ def assemble_report(results: list[MovieResult],
         "note": NOTE_SILVER,
     }
     # 只在整库直选 run 上加 strategy 键（docstring「打标策略留痕」）；
-    # config 不是字典时按无留痕处理，不抛异常
+    # config 不是字典时按无留痕处理，不抛异常。字面量而非
+    # run_config.STRATEGY_DIRECT：后者会把整个 generation 包拖进报告层
+    # 的 import 图（仅为一个字符串），分层红线只禁 fastapi 但依赖面越窄越好
     config = meta.get("config")
-    if isinstance(config, dict) and config.get("strategy") == STRATEGY_DIRECT:
-        report["strategy"] = STRATEGY_DIRECT
+    if isinstance(config, dict) and config.get("strategy") == "direct":
+        report["strategy"] = "direct"
     return report
 
 
@@ -334,7 +334,7 @@ def render_report_md(report: dict) -> str:
         lines += [f"> ⚠ {report['banner']}", ""]
     if report.get("warning"):
         lines += [f"> ⚠ {report['warning']}", ""]
-    if report.get("strategy") == STRATEGY_DIRECT:
+    if report.get("strategy") == "direct":
         lines += [f"> ℹ {NOTE_DIRECT}", ""]
     acc = report["sample_accounting"]
     lines += [

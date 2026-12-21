@@ -509,8 +509,8 @@ class ClosedEvalService:
             n_eligible = len(eligible_tags(library, None))
             if n_eligible == 0:
                 raise EvalValidationError(
-                    "整库直选没有可选标签：标签库里没有 dir_static 或 "
-                    "dir_dynamic 目录的标签")
+                    "整库直选没有可选标签：可选 = dir_static/dir_dynamic "
+                    "目录 × 内容级 × 未废弃 × 非占位名，请检查标签库")
             if config.max_tags > n_eligible:
                 raise EvalValidationError(
                     f"整库直选的全局输出上限 {config.max_tags} 超过可选"
@@ -1001,6 +1001,12 @@ class ClosedEvalService:
             # 一律 None（「暂无」）：历史行如实反映留痕，不替旧 run 补写
             # 缺省的 pipeline
             config = meta.get("config")
+            # 两个留痕键做类型守卫：手工改坏的 meta（非字符串值）不炸
+            # 整个列表端点（RunSummaryOut 校验失败会 500）——与「老 run
+            # 无键 → None」同一宽容口径
+            raw_strategy = (config.get("strategy")
+                            if isinstance(config, dict) else None)
+            raw_modality = meta.get("input_modality")
             rows.append({
                 "run_id": run_id,
                 "dataset_id": (meta.get("dataset") or {}).get("id"),
@@ -1012,9 +1018,11 @@ class ClosedEvalService:
                 "finished_at": meta.get("finished_at"),
                 "error": meta.get("error"),
                 # 消融档位（2027-01）：老 run 无此键 → None（「暂无」）
-                "input_modality": meta.get("input_modality"),
-                "strategy": (config.get("strategy")
-                             if isinstance(config, dict) else None),
+                "input_modality": (raw_modality
+                                   if isinstance(raw_modality, str)
+                                   else None),
+                "strategy": (raw_strategy
+                             if isinstance(raw_strategy, str) else None),
                 **self._read_summary(root / name),
             })
         rows.sort(key=lambda row: row.get("started_at") or "", reverse=True)

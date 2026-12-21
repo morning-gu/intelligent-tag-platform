@@ -10,7 +10,8 @@ client 层只管传输不做解析（client.py 的分工承诺），本模块把
   Phase 5（2026-12-16）起是闭环多腿评分腿的解析契约；整库直选臂的
   解析契约是下方 parse_direct_output。
 - parse_direct_output / build_name_index（闭环评测「整库直选」对照臂，
-  2026-12-20，spec docs/2026-12-20-closed-direct-select-design.md）：直选
+  2026-12-20，spec
+  docs/superpowers/specs/2026-12-20-closed-direct-select-design.md）：直选
   契约 {"tags": [{tag_id, reason}]} 恰好 K 个元素、保持模型输出顺序。
   顶层与平契约同一把尺子（_parse_keyed_tags），元素校验换成「数量 = K、
   tag_id 在候选里（不在时按标签名/别名唯一回填）、不重复、reason 非空」，
@@ -291,7 +292,9 @@ def parse_direct_output(content: str,
             violations.append(f"第 {index} 个元素非法：{detail}")
             tag_id = None
         else:
-            tag_id = str(tag_id)
+            # 去首尾空白：模型偶尔输出带空白的 id（" 10 "）——与名称回填
+            # 路径（_fold_name 忽略空白）同一宽容口径，不为此烧重试额度
+            tag_id = str(tag_id).strip()
             if tag_id not in candidates:
                 mapped = (name_index or {}).get(_fold_name(tag_id))
                 if mapped in candidates:
@@ -314,8 +317,10 @@ def parse_direct_output(content: str,
         # 两个字段形态合规才进产出；成员/重复违规由下方统一抛出兜住
         if tag_id is not None and reason is not None:
             parsed.append({"tag_id": tag_id, "reason": reason})
+    if backfilled:
+        # 置于 violations 抛出之前：失败的尝试同样可能回填了部分元素，
+        # 只在整体成功时记会把「模型写错 ID 的频率」少算
+        logger.info("直选输出按标签名/别名回填 tag_id：%d 个元素", backfilled)
     if violations:
         raise LLMParseError("；".join(violations))
-    if backfilled:
-        logger.info("直选输出按标签名/别名回填 tag_id：%d 个元素", backfilled)
     return parsed

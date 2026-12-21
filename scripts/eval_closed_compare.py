@@ -88,6 +88,12 @@ def _movie_samples(meta: dict, raw: list[dict]
 def _fingerprint_warnings(meta_a: dict, meta_b: dict) -> list[str]:
     """gt / 标签库指纹不一致的警告清单（只警告不中止，见模块 docstring）。"""
     warnings: list[str] = []
+    # tag_universe 缺失/为空 → _movie_samples 得到空宇宙，五项指标全部
+    # 走「两侧都有值的影片为 0」——结果可读但恒为空，给一条可排障的警告
+    for side, meta in (("A", meta_a), ("B", meta_b)):
+        if not meta.get("tag_universe"):
+            warnings.append(f"run {side} 的 meta 无 tag_universe 键，"
+                            "排序列表将为空（该侧指标全部不可配对）")
     gt_a = (meta_a.get("dataset") or {}).get("gt_sha8")
     gt_b = (meta_b.get("dataset") or {}).get("gt_sha8")
     if gt_a != gt_b:
@@ -143,6 +149,11 @@ def main(argv: list[str] | None = None) -> int:
                  and metrics_b[tt][key] is not None]
         if not pairs:
             print(f"{key}: 两侧都有值的影片为 0，跳过")
+            continue
+        if len(pairs) < 2:
+            # paired_bootstrap 对 n<2 硬返回 (0.0, 1.0, (0.0, 0.0))，
+            # 打出来的差值会与两行均值表观矛盾——如实说明比硬套格式强
+            print(f"{key}: 样本不足（n={len(pairs)}），跳过配对 bootstrap")
             continue
         left = [a for a, _ in pairs]
         right = [b for _, b in pairs]

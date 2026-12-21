@@ -46,4 +46,8 @@ markers = [
     # 不得预置标签库默认行——见 tests/conftest.py 的 session/client fixture
     "empty_library: 不为该用例预置标签库默认目录/标签",
 ]
-filterwarnings = []
+filterwarnings = [
+    # fastapi/telemetry 导入 opentelemetry._logs（1.46 起弃用）——每次全量
+    # 193 条同源告警淹测试输出；只屏蔽这一条，不放宽其他 DeprecationWarning
+    "ignore:The opentelemetry\\._logs module is deprecated:DeprecationWarning",
+]

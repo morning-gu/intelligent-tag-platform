@@ -146,7 +146,8 @@ def _closed_verify_output(text: str, messages: list[dict]) -> dict:
 # scorer v5 五段式 prompt 的判别锚（templates.SCORER_TEMPLATE_TEXT 的
 # 节头，逐字对齐——v4 模板无「# 评分标准」节头，互斥锚，改文案不得动
 # 五节头。「# 标签列表」节由 tag_block 多目录候选块渲染，节内自带
-# `## 候选标签` 节头——v5 唯一生成契约）。
+# `## 候选标签` 节头——闭环多腿评分契约；closed 的另一生成契约是直选
+# 分支（_DIRECT_* 锚，判别在前））。
 _SCORER_GOAL_HEADER = "# 目标"
 _SCORER_STAND_HEADER = "# 评分标准"
 _SCORER_TAGS_HEADER = "# 标签列表"

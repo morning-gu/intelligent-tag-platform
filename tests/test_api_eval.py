@@ -2542,13 +2542,17 @@ def test_start_run_strategy_rejections(client):
 
 
 def test_history_strategy_null_when_config_lacks_it(client):
-    """历史行 strategy 的读侧容错：meta.config 不是字典，或是字典但没有
-    strategy 键（per-run 配置留痕已有、本字段尚未加入时的 run 形态）→
-    都为 null，列表不 500。"""
+    """历史行 strategy 的读侧容错：meta.config 不是字典、是字典但没有
+    strategy 键（per-run 配置留痕已有、本字段尚未加入时的 run 形态）、
+    或 strategy 值不是字符串（手工改坏的 meta）→ 都为 null，列表不 500。
+    input_modality 同一守卫口径。"""
     _seed_dataset_and_library(client)
     out = Path(client.app.state.settings.eval_output_root)
     for run_id, config in (("run-config-not-a-dict", ["not", "a", "dict"]),
-                           ("run-config-no-strategy", {"recall": {}})):
+                           ("run-config-no-strategy", {"recall": {}}),
+                           ("run-config-strategy-not-string",
+                            {"strategy": 123,
+                             "recall": {"mode": "per_dir"}})):
         (out / run_id).mkdir(parents=True)
         (out / run_id / "meta.json").write_text(json.dumps({
             "run_id": run_id, "status": "succeeded", "done": 2, "total": 2,
@@ -2558,6 +2562,7 @@ def test_history_strategy_null_when_config_lacks_it(client):
     strategy_by_id = {h["run_id"]: h["strategy"] for h in r.json()}
     assert strategy_by_id["run-config-not-a-dict"] is None
     assert strategy_by_id["run-config-no-strategy"] is None
+    assert strategy_by_id["run-config-strategy-not-string"] is None
 
 
 # ---------------------------------------------------------------- 失败用例原地重试（eval-retry 2026-12）

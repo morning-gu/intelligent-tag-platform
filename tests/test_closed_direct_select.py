@@ -107,6 +107,42 @@ def test_parse_direct_output_accepts_int_ids_and_fence():
     assert [item["tag_id"] for item in out] == ["1", "2", "3"]
 
 
+def test_parse_direct_output_strips_tag_id_whitespace():
+    """模型偶尔输出带空白的 id（" 10 "）——去空白后命中候选，不烧重试。"""
+    out = parse_direct_output(_body([" 1 ", " 2", "3 "]), IDS, 3)
+    assert [item["tag_id"] for item in out] == ["1", "2", "3"]
+
+
+def test_parse_direct_output_rejects_bool_tag_id():
+    body = json.dumps({"tags": [{"tag_id": True, "reason": "r"},
+                                {"tag_id": 2, "reason": "r"},
+                                {"tag_id": 3, "reason": "r"}]})
+    with pytest.raises(LLMParseError, match="布尔|bool|不是字符串或整数"):
+        parse_direct_output(body, IDS, 3)
+
+
+def test_parse_direct_output_backfill_collision_is_duplicate():
+    """回填后的 id 与另一元素直写的 id 撞车 → 按重复报，两个元素都不算数。"""
+    index = build_name_index([("10", "19th century", ())])
+    body = json.dumps({"tags": [{"tag_id": "19th century", "reason": "r"},
+                                {"tag_id": "10", "reason": "r"},
+                                {"tag_id": 3, "reason": "r"}]})
+    with pytest.raises(LLMParseError, match="tag_id 重复: '10'"):
+        parse_direct_output(body, ["10", "3"], 3, index)
+
+
+def test_parse_direct_output_drops_extra_element_keys():
+    """元素上模型多写的键不透出——产出只有 tag_id 与 reason 两键。"""
+    body = json.dumps({"tags": [
+        {"tag_id": 1, "reason": "r", "score": 4, "confidence": 0.9},
+        {"tag_id": 2, "reason": "r", "thought": "多余"},
+        {"tag_id": 3, "reason": "r"}]})
+    out = parse_direct_output(body, IDS, 3)
+    assert out == [{"tag_id": "1", "reason": "r"},
+                   {"tag_id": "2", "reason": "r"},
+                   {"tag_id": "3", "reason": "r"}]
+
+
 def test_parse_direct_output_rejects_extra_top_level_key():
     with pytest.raises(LLMParseError):
         parse_direct_output('{"tags": [], "thought": "x"}', IDS, 3)
