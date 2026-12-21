@@ -878,6 +878,35 @@ def test_two_step_judge_isolates_film_and_eliminates_low_quality_early(content_f
     assert verdicts["bad_val"].score_pass is False and verdicts["bad_val"].relevance is None
 
 
+@pytest.mark.parametrize("production", [True, False])
+def test_meme_quality_independent_of_evidence_scope(content_fixture, production):
+    from tagplatform.capabilities.llm.client import LLMResponse
+    from tagplatform.capabilities.llm.scheduling import run_sync
+    from tagplatform.capabilities.prompts.open_review import OPEN_MEME_QUALITY_SCORING_PROMPT
+    from tagplatform.services.content.rendering import FilmMaterial
+    from tagplatform.services.tags.open_scoring.recovery import score
+
+    material = FilmMaterial.build(_character_film(content_fixture), {"script"}, None)
+    target = FILM_TARGET if production else Target("scene", "S01")
+    item = ScoringItem("m", "梗名", "梗义", "scene", "热梗", "定义", target)
+
+    class Client:
+        def complete(self, messages, run_id):
+            if messages[0]["content"] == OPEN_MEME_QUALITY_SCORING_PROMPT:
+                row = quality_review(values=(2, 5, 1))
+                del row["recommendation"]
+            else:
+                row = dict(relevance=dict(score=5, reason="S01支撑"), confidence=0.9)
+                row.update({"tag": "梗名"} if production else {"id": 1})
+            return LLMResponse(json.dumps({"reviews": [row]}), {}, {}, True)
+
+    trace = {}
+    verdict = run_sync(score(Client(), [item], material, None, "r", trace, production=production))["m"]
+    assert verdict.score_pass and verdict.value == 3.8
+    assert verdict.value_scores == {"presentation": 2, "search": 5}
+    assert [b["scope"] for b in trace["batches"]] == ["meme", target.scope]
+
+
 def test_quality_step_routes_prompt_and_weights_by_scope(content_fixture):
     from tagplatform.capabilities.llm.client import LLMResponse
     from tagplatform.capabilities.llm.scheduling import run_sync

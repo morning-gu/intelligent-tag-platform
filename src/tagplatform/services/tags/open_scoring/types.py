@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 TagLevel = Literal["content", "scene", "character"]
+MEME_DIR_PATH = "热梗"
 VALID_TARGET_SCOPES = frozenset({"content", "scene", "character"})
 
 
@@ -27,9 +28,9 @@ class JudgeVerdict:
     relevance_reason: str
     semantics: int | None  # 1–5 或 None（无法判断）
     semantics_reason: str
-    value_scores: dict[str, int]  # {"presentation": 1..5, "search": 1..5, "recommendation": 1..5}
+    value_scores: dict[str, int]  # 热梗仅含 presentation 和 search
     value_reasons: dict[str, str]
-    value: float | None  # 按 content 权重加权聚合后的 1.00–5.00 分
+    value: float | None  # 按质量口径加权聚合后的 1.00–5.00 分
     evidence_scene_ids: tuple[str, ...]  # 结构化引用与理由正则提取结果合并后的有效场景
     confidence: float  # [0.0, 1.0]
     score_pass: bool | None  # True=过线 / False=未过线 / None=无法判断
@@ -45,3 +46,7 @@ class ScoringItem:
     dir_path: str | None
     dir_description: str | None
     target: Target
+
+    @property
+    def quality_scope(self):
+        return "meme" if self.dir_path == MEME_DIR_PATH else self.level

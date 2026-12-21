@@ -64,7 +64,7 @@ def _output(v, weights, scope="content"):
             "evidence_scene_ids": [],
         }
     dimensions = {
-        k: dict(score=v.value_scores[k], reason=v.value_reasons[k]) for k in VALUE_DIRECTIONS
+        k: dict(score=v.value_scores[k], reason=v.value_reasons[k]) for k in v.value_scores
     }
     resolved = resolve_weights(weights, scope)
     return {
@@ -178,6 +178,7 @@ async def review_async(
                 target,
             )
         )
+    quality_scopes = {item.candidate_id: item.quality_scope for item in reviewable}
     trace_dict = trace if trace is not None else {}
     if reviewable:
         try:
@@ -205,6 +206,6 @@ async def review_async(
     return [
         _unreviewable(unreviewable_entries[cid]["reason"])
         if cid in unreviewable_entries
-        else _output(found.get(cid), value_weights, r.get("target_type", "content"))
+        else _output(found.get(cid), value_weights, quality_scopes[cid])
         for cid, r in zip(row_keys, tag_rows, strict=True)
     ]

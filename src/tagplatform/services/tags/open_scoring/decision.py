@@ -1,6 +1,5 @@
 """评分门槛与最终证据门槛分开判定。"""
 
-from tagplatform.services.tags.value_scoring import VALUE_DIRECTIONS
 
 MIN_SCORE, MAX_SCORE = 1, 5
 MIN_CHARACTER_EVIDENCE_SCENES = 2
@@ -19,7 +18,7 @@ def decide_quality(semantics, value, value_scores):
         for k in ("semantics", "value")
         if axes[k] < OPEN_SCORE_FLOORS[k]
     ]
-    if max(value_scores[k] for k in VALUE_DIRECTIONS) < VALUE_DIRECTION_FLOOR:
+    if max(value_scores.values()) < VALUE_DIRECTION_FLOOR:
         errors.append(f"没有价值方向达到 {VALUE_DIRECTION_FLOOR} 分")
     return (False, "；".join(errors)) if errors else (True, "纯文本质量达标")
 
@@ -34,7 +33,7 @@ def decide_open_tag(relevance, semantics, value, value_scores):
         for k, minimum in OPEN_SCORE_FLOORS.items()
         if axes[k] < minimum
     ]
-    if max(value_scores[k] for k in VALUE_DIRECTIONS) < VALUE_DIRECTION_FLOOR:
+    if max(value_scores.values()) < VALUE_DIRECTION_FLOOR:
         errors.append(f"没有价值方向达到 {VALUE_DIRECTION_FLOOR} 分")
     return (False, "；".join(errors)) if errors else (True, "四项评分条件均达标")
 

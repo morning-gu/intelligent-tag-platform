@@ -3,11 +3,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from tagplatform.services.generation.provenance import CandidateSource
-from tagplatform.services.tags.open_scoring.types import TagLevel, Target
+from tagplatform.services.tags.open_scoring.types import MEME_DIR_PATH, TagLevel, Target
 
 # 影片独立衍生梗目录固定名称与路径（与通用标签库物理隔离）
-ASSET_MEME_DIR_NAME = "热梗"
-ASSET_MEME_DIR_PATH = "热梗"
+ASSET_MEME_DIR_NAME = MEME_DIR_PATH
+ASSET_MEME_DIR_PATH = MEME_DIR_PATH
 ASSET_MEME_DIR_DESCRIPTION = (
     "从本片衍生出的标志性外号、角色称呼、出圈名台词、可套用句式或社区高热玩梗标签，"
     "仅归属本片独立使用。"
