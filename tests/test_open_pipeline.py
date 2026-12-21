@@ -586,7 +586,11 @@ def test_align_matches_within_candidate_directory_and_fans_out_verify(content_fi
 
     other = replace(rows[-1], candidate_id="s3_sim", desc="幕后排练", target=Target("scene", "s3"))
     verify_calls.clear()
-    compared = align(spec, cfg, Model(), [*rows, other], MockEmbedder(), {}, {})
+    audit = {}
+    compared = align(spec, cfg, Model(), [*rows, other], MockEmbedder(), {}, audit)
+    last = audit["align"][-1]
+    assert last["initial_band"] == "suspect" and last["band"] == "new"
+    assert last["verified_same"] is False and audit["initial_bands"]["suspect"] >= 3
     assert len(verify_calls) == 2
     assert compared["s1_sim"].replace and not compared["s3_sim"].replace
 

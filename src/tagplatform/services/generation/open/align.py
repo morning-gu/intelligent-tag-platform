@@ -13,7 +13,7 @@ from tagplatform.capabilities.prompts.open_generation import (
     LIBRARY_VERIFY_RETRY_HINT,
 )
 from tagplatform.services.content.rendering import messages
-from tagplatform.services.tags.library import library_index
+from tagplatform.services.tags.library import library_index, tag_embedding_text
 from tagplatform.services.tags.open_scoring import batch_by_unique_tag, normalize_key
 
 from .calls import request_text
@@ -97,7 +97,12 @@ def _match(spec, settings, rows, embedder, cache, audit):
         norms = np.linalg.norm(matrix, axis=1, keepdims=True)
         matrix = matrix / np.where(norms > 0, norms, 1)
         by_dir[dir_id] = (tags, matrix, [normalize_key(t.name) for t in tags])
-    embed_missing((c.tag for c in rows if c.dir_id in by_dir), cache, embedder)
+    # 保留短词检索，同时用与库向量相同的名称和释义格式补召回同义表达。
+    queries = {
+        c.candidate_id: (c.tag, tag_embedding_text(c.tag, c.desc)) if c.desc else (c.tag,)
+        for c in rows if c.dir_id in by_dir
+    }
+    embed_missing((q for pair in queries.values() for q in pair), cache, embedder)
     matches = {}
     suspects = []
     for c in rows:
@@ -107,13 +112,14 @@ def _match(spec, settings, rows, embedder, cache, audit):
             continue
         dir_tags, matrix, keys = bucket
         key = normalize_key(c.tag)
-        scores = matrix @ cache[c.tag]
+        scores = np.maximum.reduce([matrix @ cache[q] for q in queries[c.candidate_id]])
 
         def priority(i):
             k = keys[i]
             overlap = len(set(k) & set(key)) / max(1, len(set(k) | set(key)))
             suspect = (
                 (len(k) >= 2 and k in key)
+                or (len(key) >= 2 and key in k)
                 or overlap >= settings.open_library_name_overlap
                 or scores[i] >= settings.open_library_suspect_cosine
             )
@@ -135,6 +141,9 @@ async def align_async(spec, settings, client, rows, embedder, cache, audit):
     matches, suspects = await asyncio.to_thread(_match, spec, settings, rows, embedder, cache, audit)
     if not audit["size"]:
         return matches
+    initial = {cid: match.band for cid, match in matches.items()}
+    audit["initial_bands"] = dict(Counter(initial.values()))
+    verified = {}
     if settings.open_library_verify_enabled and suspects:
         pair_groups = defaultdict(list)
         for c in suspects:
@@ -151,6 +160,7 @@ async def align_async(spec, settings, client, rows, embedder, cache, audit):
             for rep_cid, same in group.items():
                 for member in by_rep[rep_cid]:
                     cid = member.candidate_id
+                    verified[cid] = same
                     matches[cid] = replace(
                         matches[cid],
                         band="suspect" if same else "new",
@@ -160,7 +170,10 @@ async def align_async(spec, settings, client, rows, embedder, cache, audit):
     audit["bands"] = dict(Counter(m.band for m in matches.values()))
     for c in rows:
         m = matches[c.candidate_id]
-        record = dict(candidate_id=c.candidate_id, candidate=c.tag, **asdict(m))
+        record = dict(
+            candidate_id=c.candidate_id, candidate=c.tag, **asdict(m),
+            initial_band=initial[c.candidate_id], verified_same=verified.get(c.candidate_id),
+        )
         audit["align"].append(record)
         if m.replace:
             audit["replacements"].append(record)
