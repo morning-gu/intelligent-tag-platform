@@ -248,8 +248,8 @@ class Settings(BaseSettings):
     tag_value_weights_content: str = "0.30,0.40,0.30"
     tag_value_weights_scene: str = "0.60,0.40,0.00"
     tag_value_weights_character: str = "0.60,0.40,0.00"
-    # 平台开放生成按批采集提示词样本；空字符串可关闭。
-    mtg_prompt_sample_dir: str = "data/prompt_samples"
+    # 默认不保存开放生成的请求和回答。仅在显式配置采样目录时按批采集。
+    mtg_prompt_sample_dir: str = ""
 
     @property
     def database_engine_url(self) -> str:
