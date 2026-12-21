@@ -41,11 +41,14 @@ P@2/R@2/nDCG@2/HitRate@2。内容级报告（report.py + closed_ranking.py）的
 
 泛化口径（character-closed-eval）：报告三件套按挂载粒度（mount）抽核
 ——`_assemble_mount_report` / `_render_mount_md` / `_write_mount_report`
-是与粒度无关的私有核，公开面全是场景薄壳（挂载身份四参：target_type /
-evaluation_scope / 报告标题 / metrics.csv section）；角色级
-（character_report 薄壳）复用同核。口径常量随之 MOUNT 化：MOUNT_* 是
-单一事实源（两粒度共用同一 schema / θ×K 网格 / 主格），SCENE_* 为同物
-旧名别名（兼容旧引用保留导出，__all__ 双名都在）。
+是与粒度无关的私有核，公开面全是场景薄壳（挂载身份：target_type /
+evaluation_scope / 报告标题 / metrics.csv section + 措辞粒度词
+unit_label / 核算键 accounting_key——scene 薄壳传 "场景"/"scenes"）；
+角色级（character_report 薄壳）复用同核。口径常量随之 MOUNT 化：MOUNT_*
+是单一事实源（两粒度共用同一 schema / θ×K 网格 / 主格），SCENE_* 为同物
+旧名别名（兼容旧引用保留导出，__all__ 双名都在）。读侧挂载相关 helper
+（`_mounted`/`_eligible`/`_outcome_by_mount`/`_scene_samples`）同样带
+target_type 形参（缺省 "scene"）——角色读侧复用同款复合键过滤。
 """
 from __future__ import annotations
 
@@ -339,7 +342,9 @@ def _assemble_mount_report(results: list[MovieResult],
                            target_type: str,
                            evaluation_scope: str,
                            report_title: str,
-                           csv_section: str) -> dict:
+                           csv_section: str,
+                           unit_label: str,
+                           accounting_key: str) -> dict:
     """干跑结果 × 挂载粒度 GT → report.json 结构（schema 3，spec §4.6 +
     CI 扩展）——粒度无关报告核：`assemble_scene_report`（场景薄壳）与
     `assemble_character_report`（角色薄壳，character_report）喂同一套
@@ -349,10 +354,14 @@ def _assemble_mount_report(results: list[MovieResult],
 
     - `target_type`：样本 ranked 过滤的挂载粒度（`_scene_samples` 形参）；
     - `evaluation_scope`：report dict 自描述键（历史行按粒度分组的依据）；
-    - `report_title` / `csv_section`：mount 身份声明——md 标题由
-      `_render_mount_md`、metrics.csv grid 行 section 由
-      `_write_mount_report` 以薄壳传入的同值取用，本函数不消费（身份
-      四参集中一处声明，两粒度差异一目了然）；
+    - `report_title` / `csv_section` / `unit_label`：mount 身份声明——
+      md 标题与正文粒度词由 `_render_mount_md`、metrics.csv grid 行
+      section 由 `_write_mount_report` 以薄壳传入的同值取用，本函数不
+      消费（身份形参集中一处声明，两粒度差异一目了然）；
+    - `accounting_key`：`sample_accounting` 的粒度核算键（"scenes"/
+      "characters"）——本函数唯一消费的身份形参：外层核算键与内层失败
+      计数键（`failed_{accounting_key}`，spec §4.6 failed_characters）
+      都由它派生，输出面不残留 scene 字样；
     - `universe`：标签库全集（已 ∩ GT 标签，薄壳传 `set(tag_universe)`），
       样本 relevance 与先验序都以此为域；
     - `random_pool_size`（拍板 2026-12-21）：随机基线的抽样池 = 库挂载
@@ -368,6 +377,10 @@ def _assemble_mount_report(results: list[MovieResult],
     """
     samples, scenes_acc = _scene_samples(results, gt, universe,
                                          target_type=target_type)
+    # 内层失败计数键随粒度走（输出面不得出现 scene 字样）：场景薄壳
+    # accounting_key="scenes" → failed_scenes（原键原位）；角色薄壳
+    # "characters" → failed_characters（spec §4.6 核算键）。
+    scenes_acc[f"failed_{accounting_key}"] = scenes_acc.pop("failed_scenes")
     random_pool = (random_pool_size
                    if isinstance(random_pool_size, int) and random_pool_size > 0
                    else len(universe))
@@ -404,7 +417,7 @@ def _assemble_mount_report(results: list[MovieResult],
         "sample_accounting": {
             "movies": {"total": movies_total, "ok": n_ok,
                        "failed": n_failed},
-            "scenes": scenes_acc,
+            accounting_key: scenes_acc,
         },
         "grid": grid,
         "macro_movie": movie_macro,
@@ -434,9 +447,10 @@ def assemble_scene_report(results: list[MovieResult],
                           meta: dict) -> dict:
     """干跑结果 × 场景 GT → report.json 结构（schema 3，spec §4.6 + CI 扩展）。
 
-    场景薄壳（`_assemble_mount_report` + 场景身份四参：挂载
+    场景薄壳（`_assemble_mount_report` + 场景身份：挂载
     target_type="scene"、evaluation_scope="scene"、报告标题「场景级闭环
-    评测报告」、metrics.csv section "scene"）；口径细节见核 docstring。
+    评测报告」、metrics.csv section "scene"、措辞粒度词 "场景"/核算键
+    "scenes"）；口径细节见核 docstring。
     """
     return _assemble_mount_report(results, scene_gt, set(tag_universe),
                                   thetas=thetas, ks=ks,
@@ -444,7 +458,9 @@ def assemble_scene_report(results: list[MovieResult],
                                   meta=meta, target_type="scene",
                                   evaluation_scope="scene",
                                   report_title=_SCENE_REPORT_TITLE,
-                                  csv_section="scene")
+                                  csv_section="scene",
+                                  unit_label="场景",
+                                  accounting_key="scenes")
 
 
 # ---------------------------------------------------------------- md 渲染
@@ -464,28 +480,34 @@ def _fmt_cal(value) -> str:
     return "暂无" if value is None or value == "" else str(value)
 
 
-def _render_mount_md(report: dict, title: str) -> str:
+def _render_mount_md(report: dict, title: str, unit_label: str = "场景",
+                     accounting_key: str = "scenes") -> str:
     """report dict → 人读 markdown（粒度无关渲染核，report.md 与
-    report.json 同数据）：标题随 `title` 形参走（场景/角色薄壳各传各的）。
+    report.json 同数据）：标题随 `title` 形参走、正文粒度词随 `unit_label`
+    走（「场景宏平均/直平均」「角色宏平均/直平均」…），核算节读
+    `sample_accounting[accounting_key]`（内层失败键
+    failed_{accounting_key} 同源派生——与 `_assemble_mount_report` 的
+    键派生一致）。缺省 = 场景措辞（场景薄壳零传参）。
 
     头部固定渲染 banner / warning（部分口径不藏在正文里）与样本核算 +
     银标准警示（note）；节序：θ×K 网格（四指标 ± CI）、双宏平均对照、
     随机/先验基线表、失败清单、口径。None 一律「暂无」。
     """
+    failed_key = f"failed_{accounting_key}"
     lines: list[str] = [f"# {title}", ""]
     if report.get("banner"):
         lines += [f"> ⚠ {report['banner']}", ""]
     if report.get("warning"):
         lines += [f"> ⚠ {report['warning']}", ""]
     movies = report["sample_accounting"]["movies"]
-    scenes = report["sample_accounting"]["scenes"]
+    units = report["sample_accounting"][accounting_key]
     lines += [
         (f"样本核算：影片共 {movies['total']} 部——成功 {movies['ok']}、"
-         f"失败 {movies['failed']}；场景共 {scenes['total']} 个——有效 "
-         f"{scenes['valid']}、无交集不可评 {scenes['invalid']}、零产出 "
-         f"{scenes['no_output']}、失败片场景 {scenes['failed_scenes']}。"),
+         f"失败 {movies['failed']}；{unit_label}共 {units['total']} 个——"
+         f"有效 {units['valid']}、无交集不可评 {units['invalid']}、零产出 "
+         f"{units['no_output']}、失败片{unit_label} {units[failed_key]}。"),
         "",
-        "## θ×K 网格（场景宏平均 ± 95% 自举 CI）",
+        f"## θ×K 网格（{unit_label}宏平均 ± 95% 自举 CI）",
         "",
         "| θ | K | n | P@K | R@K | nDCG@K | HitRate@K | 随机P | 随机R |",
         "|---|---|---|---|---|---|---|---|---|",
@@ -512,14 +534,14 @@ def _render_mount_md(report: dict, title: str) -> str:
     ]
     if primary:
         lines.append(
-            f"| 场景直平均（主口径，每场景权重相同）| "
+            f"| {unit_label}直平均（主口径，每{unit_label}权重相同）| "
             f"{_fmt(primary['precision'])} | {_fmt(primary['recall'])} | "
             f"{_fmt(primary['ndcg'])} | {_fmt(primary['hit_rate'])} |")
     else:
-        lines.append("| 场景直平均（主口径，每场景权重相同）| 暂无 | 暂无 "
-                     "| 暂无 | 暂无 |")
+        lines.append(f"| {unit_label}直平均（主口径，每{unit_label}权重相同）"
+                     "| 暂无 | 暂无 | 暂无 | 暂无 |")
     lines.append(
-        f"| 片内均值→跨片均值（观察单片场景数是否主导）| "
+        f"| 片内均值→跨片均值（观察单片{unit_label}数是否主导）| "
         f"{_fmt(mm['precision'])} | {_fmt(mm['recall'])} | "
         f"{_fmt(mm['ndcg'])} | {_fmt(mm['hit_rate'])} |")
     lines += [
@@ -535,8 +557,8 @@ def _render_mount_md(report: dict, title: str) -> str:
             f"{_fmt(g['precision'])} | {_fmt(g['recall'])} |")
     lines += [
         "",
-        "## 先验基线（场景 GT 全表标签均值降序，每场景取全局 Top 2，"
-        "同管线计分）",
+        f"## 先验基线（{unit_label} GT 全表标签均值降序，每{unit_label}取"
+        "全局 Top 2，同管线计分）",
         "",
         "| θ | K | n | P@K | R@K | nDCG@K | HitRate@K |",
         "|---|---|---|---|---|---|---|",
@@ -572,21 +594,23 @@ def _render_mount_md(report: dict, title: str) -> str:
 
 def render_scene_report_md(report: dict) -> str:
     """report dict → 人读 markdown（场景薄壳：`_render_mount_md` + 场景
-    标题「场景级闭环评测报告」；正文节文案两粒度共用）。"""
+    标题与场景措辞缺省值——正文粒度词「场景宏平均」等由核缺省给出）。"""
     return _render_mount_md(report, _SCENE_REPORT_TITLE)
 
 
 # ---------------------------------------------------------------- 落盘
 
-def _write_mount_report(run_dir: Path, report: dict,
-                        csv_section: str, title: str) -> None:
+def _write_mount_report(run_dir: Path, report: dict, csv_section: str,
+                        title: str, unit_label: str = "场景",
+                        accounting_key: str = "scenes") -> None:
     """挂载报告三件套落盘核（粒度无关）：report.json / report.md /
     metrics.csv。与内容级 `write_report` 同构（写序在 meta/raw 之后由
     worker 调用；报告层只读写文件，DB 零写入）。metrics.csv 长表
     section：grid 四指标行 = `csv_section` 形参（场景 "scene"/角色
     "character"——薄壳各传各的，random_baseline 填解析随机值——nDCG/
     HitRate 无解析式留空）+ 先验基线四指标行（恒 "prior"，random_baseline
-    空）；md 标题 = `title` 形参；None → 空格。
+    空）；md = `_render_mount_md` 以 `title` + `unit_label`/`accounting_key`
+    形参渲染（薄壳传入的同值透传——md 正文措辞随粒度走）；None → 空格。
     """
 
     def _cell(value) -> str:
@@ -596,8 +620,10 @@ def _write_mount_report(run_dir: Path, report: dict,
         return ("", "") if not ci else (str(ci[0]), str(ci[1]))
 
     _dump_json(run_dir / "report.json", report)
-    (run_dir / "report.md").write_text(_render_mount_md(report, title),
-                                       encoding="utf-8")
+    (run_dir / "report.md").write_text(
+        _render_mount_md(report, title, unit_label=unit_label,
+                         accounting_key=accounting_key),
+        encoding="utf-8")
     with open(run_dir / "metrics.csv", "w", encoding="utf-8",
               newline="") as f:
         writer = csv.writer(f)
@@ -670,20 +696,23 @@ def _scoring_space(rows: list[dict], scene_library_ids: set[str],
     return _scene_gt_space(rows) & set(scene_library_ids)
 
 
-def _mounted(row: dict, scene_id: str) -> list[dict]:
-    """该场景的挂载产出行（target_type=="scene" ∧ target_id==scene_id，
-    全实例不去重、含空间外——n_produced 与 out_of_space 的口径源）。"""
+def _mounted(row: dict, target_id: str,
+             target_type: str = "scene") -> list[dict]:
+    """该挂载实例的产出行（target_type==target_type ∧ target_id==target_id，
+    挂载粒度形参缺省 "scene"——角色级薄壳同核传 "character"；全实例不去
+    重、含空间外——n_produced 与 out_of_space 的口径源）。"""
     return [entry for entry in (row.get("produced") or [])
-            if entry.get("target_type") == "scene"
-            and entry.get("target_id") == scene_id]
+            if entry.get("target_type") == target_type
+            and entry.get("target_id") == target_id]
 
 
-def _eligible(row: dict, scene_id: str, space: set[str]) -> list[dict]:
-    """计分资格条目：挂载 ∧ tag_id ∈ 计分资格域（`_scoring_space`——
-    meta.tag_universe 同源或旧 run 回落域），防御性 (-sf, tag_id) 排
-    （不信任输入序）。返回截断前列表——rank_of 取全表名次，kept_below_k
-    （产出但名次 ≥k）才可判。"""
-    entries = [entry for entry in _mounted(row, scene_id)
+def _eligible(row: dict, target_id: str, space: set[str],
+              target_type: str = "scene") -> list[dict]:
+    """计分资格条目：挂载（target_type 形参，`_mounted` 透传）∧ tag_id ∈
+    计分资格域（`_scoring_space`——meta.tag_universe 同源或旧 run 回落域），
+    防御性 (-sf, tag_id) 排（不信任输入序）。返回截断前列表——rank_of 取
+    全表名次，kept_below_k（产出但名次 ≥k）才可判。"""
+    entries = [entry for entry in _mounted(row, target_id, target_type)
                if entry.get("tag_id") in space]
     entries.sort(key=lambda entry: (-float(entry.get("sf", 0.0)),
                                     entry["tag_id"]))
