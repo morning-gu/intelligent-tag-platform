@@ -24,8 +24,9 @@
 // - 数据集 scope 联动（scene-closed-eval Phase 4b）：下拉 option 带
 //   内容级/场景级标识；选中场景级数据集 → 粒度锁定 ['scene']（复选组
 //   禁用 + 「该数据集包含 N 个参与评测场景」提示），切回内容级恢复默认
-//   多选；历史表挂「评测粒度」列与场景四指标列（P@2/R@2/nDCG@2/
-//   HitRate@2）——按行 evaluation_scope 分支，None=内容级口径照旧；
+//   多选；历史表按评测粒度拆两张表（Segmented 切换 + 徽标计数，默认内容
+//   级）——每表只挂自己口径的指标列，混合情况下不再整列「暂无」，粒度列
+//   随拆表退役（tab 即粒度；老 run 无 evaluation_scope 键归内容级）；
 // - 顶部路径胶囊支持随时切换数据集根；
 // - 新建表单的 per-run 起跑配置（closed-run-config 2026-12 + closed-scorer
 //   2026-12-16 合并）收进三折叠面板（召回/评分与排序/置信度计算，默认
@@ -52,6 +53,7 @@ import {
   Button,
   Checkbox,
   Collapse,
+  Empty,
   Form,
   Input,
   InputNumber,
@@ -60,6 +62,7 @@ import {
   Popover,
   Progress,
   Radio,
+  Segmented,
   Select,
   Space,
   Switch,
@@ -341,8 +344,8 @@ function metricText(v: number | null | undefined): string {
 }
 
 /** 粒度标识 Tag（scene-closed-eval Phase 4b）：scene → 场景级蓝标、其余
- * （content / 老 run 缺省）→ 内容级素标——None=内容级口径，照 spec §6.2
- * 两行映射（下拉 option 标识与历史「评测粒度」列共用）。 */
+ * （content / 老 run 缺省）→ 内容级素标——None=内容级口径（Segmented
+ * 拆表后历史表不再有粒度列，此标识只服务数据集下拉 option）。 */
 function scopeTag(scope: 'content' | 'scene' | null | undefined) {
   return scope === 'scene' ? <Tag color="blue">场景级</Tag> : <Tag>内容级</Tag>
 }
@@ -368,7 +371,9 @@ function liveBannerText(
 
 const NOWRAP_CELL = { className: 'ui-nowrap' }
 
-const columns: NonNullable<TableProps<RunSummary>['columns']> = [
+/** 历史表共用列（Segmented 粒度拆表 2026-12-21）：两粒度表共享的
+ * 时间/数据集/状态等列——「评测粒度」列随拆表退役（tab 即粒度）。 */
+const historyBaseColumns: NonNullable<TableProps<RunSummary>['columns']> = [
   {
     title: '时间',
     dataIndex: 'started_at',
@@ -388,15 +393,6 @@ const columns: NonNullable<TableProps<RunSummary>['columns']> = [
     dataIndex: 'dataset_id',
     render: (v: string | null) =>
       v === null ? '暂无' : <Typography.Text strong>{v}</Typography.Text>,
-  },
-  {
-    // 评测粒度（scene-closed-eval Phase 4b，spec §6.2）：场景级 run → 场景
-    // 四指标列有值、内容列暂无；content/老 run 反之（None=内容级口径）
-    title: '评测粒度',
-    dataIndex: 'evaluation_scope',
-    onHeaderCell: () => NOWRAP_CELL,
-    onCell: () => NOWRAP_CELL,
-    render: scopeTag,
   },
   {
     title: '输入档位',
@@ -424,6 +420,11 @@ const columns: NonNullable<TableProps<RunSummary>['columns']> = [
     render: (_, r) => (r.done === null || r.total === null ? '暂无' : `${r.done}/${r.total}`),
   },
   { title: '失败', dataIndex: 'failed', render: metricText },
+]
+
+/** 内容级指标列（仅内容级表挂载）——nDCG@10 三档列不显示（显示优化
+ * 2026-12-02：载荷字段保留）。 */
+const contentMetricColumns: NonNullable<TableProps<RunSummary>['columns']> = [
   { title: 'P@10(θ0.2)', dataIndex: 'p10', render: metricText },
   {
     title: 'R@10(θ0.8)',
@@ -435,8 +436,11 @@ const columns: NonNullable<TableProps<RunSummary>['columns']> = [
   },
   { title: 'P@10(N=3)', dataIndex: 'p10_n3', render: metricText },
   { title: 'R@10(N=3)', dataIndex: 'r10_n3', render: metricText },
-  // 场景四指标（scene-closed-eval Phase 4b）：仅场景级 run 带值（p2/r2/
-  // ndcg2/hit2 缺省/恒 null → 暂无，None≠0 纪律）——以「评测粒度」列消歧
+]
+
+/** 场景级指标列（仅场景级表挂载；scene-closed-eval Phase 4b）——p2/r2/
+ * ndcg2/hit2 缺省/恒 null → 暂无（None≠0 纪律），场景级表内恒有值口径。 */
+const sceneMetricColumns: NonNullable<TableProps<RunSummary>['columns']> = [
   { title: 'P@2(θ0.8)', dataIndex: 'p2', render: metricText },
   { title: 'R@2(θ0.8)', dataIndex: 'r2', render: metricText },
   { title: 'nDCG@2', dataIndex: 'ndcg2', render: metricText },
@@ -495,6 +499,20 @@ export default function ClosedEval() {
   const [datasetsError, setDatasetsError] = useState<string | null>(null)
   const [runs, setRuns] = useState<RunSummary[]>([])
   const [runsLoading, setRunsLoading] = useState(false)
+  // 历史表粒度段位（Segmented 拆表 2026-12-21）：content | scene，默认
+  // 内容级（存量 run 全在这里）
+  const [historyScope, setHistoryScope] = useState<'content' | 'scene'>('content')
+  // 历史行按评测粒度分组（Segmented 拆表）：evaluation_scope 缺席（老
+  // content run）归内容级——M-1 meta 兜底后运行中 scene run 也带 scope
+  const { contentRuns, sceneRuns } = useMemo(() => {
+    const contentRuns: RunSummary[] = []
+    const sceneRuns: RunSummary[] = []
+    for (const r of runs) {
+      ;(r.evaluation_scope === 'scene' ? sceneRuns : contentRuns).push(r)
+    }
+    return { contentRuns, sceneRuns }
+  }, [runs])
+  const visibleRuns = historyScope === 'content' ? contentRuns : sceneRuns
   const [runsError, setRunsError] = useState<string | null>(null)
 
   const [createOpen, setCreateOpen] = useState(false)
@@ -1077,7 +1095,17 @@ export default function ClosedEval() {
         <div className="ui-surface-header">
           <Space size={8} align="center">
             <h2 className="ui-surface-title">评测历史</h2>
-            <span className="ui-count-pill">{`${runs.length} 次记录`}</span>
+            {/* 粒度段位（Segmented 拆表 2026-12-21）：标签带徽标计数、默认
+                内容级——每表只挂自己口径的指标列，混合情况不再整列「暂无」 */}
+            <Segmented
+              aria-label="评测粒度"
+              value={historyScope}
+              onChange={(v) => setHistoryScope(v as 'content' | 'scene')}
+              options={[
+                { label: `内容级 ${contentRuns.length}`, value: 'content' },
+                { label: `场景级 ${sceneRuns.length}`, value: 'scene' },
+              ]}
+            />
           </Space>
           <Space wrap size={10}>
             <div className="ui-path-pill">
@@ -1114,12 +1142,30 @@ export default function ClosedEval() {
         <Table<RunSummary>
           rowKey="run_id"
           size="small"
-          columns={[...columns, ...actionColumns]}
-          dataSource={runs}
+          columns={[
+            ...historyBaseColumns,
+            ...(historyScope === 'content'
+              ? contentMetricColumns
+              : sceneMetricColumns),
+            ...actionColumns,
+          ]}
+          dataSource={visibleRuns}
           loading={runsLoading}
-          scroll={runs.length > 0 ? { x: 'max-content' } : undefined}
+          scroll={visibleRuns.length > 0 ? { x: 'max-content' } : undefined}
           rowClassName={(r) => (r.run_id === activeOpenedRunId ? 'ui-row-active' : '')}
           pagination={{ pageSize: 8, showTotal: (t) => `共 ${t} 条` }}
+          locale={
+            historyScope === 'scene'
+              ? {
+                  emptyText: (
+                    <Empty
+                      description="暂无场景级评测——起跑时选择场景级数据集即产生场景级评测"
+                      image={Empty.PRESENTED_IMAGE_SIMPLE}
+                    />
+                  ),
+                }
+              : undefined
+          }
           onRow={(row) => ({
             onClick: () => toggleRun(row.run_id, row.status === 'running' || row.status === 'interrupted'),
             style: { cursor: 'pointer' },
