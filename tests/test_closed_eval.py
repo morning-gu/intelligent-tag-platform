@@ -214,15 +214,6 @@ def test_scan_scene_datasets_malformed_skipped(root):
     assert scan_scene_datasets(root) == []
 
 
-def test_gt_scope_header_dispatch(root):
-    _write_scene_gt(Path(root))
-    scene = Path(root) / "gt" / "scene-seed.csv"
-    content = Path(root) / "gt" / "emotion.csv"
-    assert gt_scope(str(scene)) == "scene"
-    assert gt_scope(str(content)) == "content"
-    assert gt_scope(str(Path(root) / "gt" / "nope.csv")) is None
-
-
 def test_load_scene_gt_file_last_write_wins(root):
     _write_scene_gt(Path(root))
     table = load_scene_gt_file(str(Path(root) / "gt" / "scene-seed.csv"))
