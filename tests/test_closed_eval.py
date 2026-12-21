@@ -31,7 +31,14 @@
 9. **角色级 gt（character-closed-eval Task 1）**——四列
    `movieId,characterId,tagId,relevance` 形制独立扫描（与场景四列仅
    第二列不同，按表头互斥）、重复键后写覆盖、畸形整份跳过、
-   `gt_scope` 三形制判别（content/scene/character）。
+   `gt_scope` 三形制判别（content/scene/character）；
+10. **角色级 run（character-closed-eval Task 4）**——character GT +
+    character 库 + `target_scopes=["character"]` 起跑成功落 schema 3
+    报告（meta 角色口径 / raw 嵌套 gt / 随机池 = 库 character 粒度标签
+    数）；gt↔粒度搭配双向拒绝；GT 表序前 10 越权起跑即拒（producer
+    角色池 = `_MAX_SCORING_CHARACTERS`，越权不静默缩圈）；
+    `_read_summary` 三形制门（character/scene schema 3 各出各的四键、
+    schema 2 照旧）。
 """
 
 from __future__ import annotations
@@ -91,6 +98,7 @@ from tests.eval_fixture import (
     _DISJOINT_TAGS,
     _EVAL_DIRS,
     _EVAL_TAGS,
+    _character_eval_library,
     _eval_library,
     _scene_eval_library,
 )
@@ -804,6 +812,231 @@ def test_closed_scene_gt_unknown_scene_id_rejected(svc, root):
                   library=_scene_eval_library(),
                   config=resolve_eval_config(
                       svc.settings, {"target_scopes": ["scene"]}))
+    assert svc.active_run_ids() == ()
+
+
+# ---------------------------------------------------------------- 角色级 run（character-closed-eval Task 4）
+
+_CHARACTER_GT_MINIMAL = ("movieId,characterId,tagId,relevance\n"
+                         "tt0000001,character_001,t1,1.0\n"
+                         "tt0000001,character_001,t2,0.6\n")
+
+
+def test_closed_character_run_end_to_end(svc, root):
+    """角色 GT + character 库 + target_scopes=["character"]：起跑成功 →
+    meta 角色口径（n_rows/n_movies/n_characters）+ raw 行嵌套 gt + schema 3
+    报告三件套（随机基线抽样池 = 库 character 粒度标签数、跳过影片级
+    breakdown）+ 历史摘要角色四键（内容五键 None）。
+
+    起跑 config 带 gate_threshold=0.0（合法 per-run 评测字段）：mock 对
+    角色腿 relevance 判分恰好全数落门下（场景腿同夹具可过门——prompt 文
+    本不同哈希不同），放行才有角色挂载产出行可断言；不改变被测接线（起
+    跑分派/universe/meta/终态落盘均与档位无关）。"""
+    (Path(root) / "gt" / "character-seed.csv").write_text(
+        _CHARACTER_GT_MINIMAL, encoding="utf-8")
+    run_id = svc.start(
+        "character-seed", {"mode": "all"}, library=_character_eval_library(),
+        config=resolve_eval_config(svc.settings,
+                                   {"target_scopes": ["character"],
+                                    "gate_threshold": 0.0}),
+        wait=True)
+    assert svc.get(run_id).status == "succeeded"
+    d = _run_dir(svc, run_id)
+    meta = _read_meta(svc, run_id)
+    assert meta["evaluation_scope"] == "character"
+    # dataset 快照（character 口径）：n_rows=GT 行数（2）、n_movies=全表
+    # 影片、n_characters=全表角色；root=起跑快照根（角色明细端点现读
+    # content.json）
+    assert meta["dataset"]["n_rows"] == 2
+    assert meta["dataset"]["n_movies"] == 1
+    assert meta["dataset"]["n_characters"] == 1
+    assert meta["dataset"]["root"] == str(root)
+    # universe = GT 标签 ∩ 库 character 粒度标签；θ×K 网格取 mount 常量档
+    assert meta["tag_universe"] == ["t1", "t2"]
+    assert meta["thetas"] == [0.5, 0.8, 1.0] and meta["ks"] == [1, 2]
+    raw = json.loads((d / "raw_results.json").read_text(encoding="utf-8"))
+    assert len(raw) == 1
+    assert raw[0]["gt"] == {"character_001": {"t1": 1.0, "t2": 0.6}}
+    # 角色级无 eval_character_ids 过滤（producer 角色池恒表序前 10）：
+    # 角色挂载产出行非空且只挂 GT 声明的角色
+    mounted = [p for p in raw[0]["produced"]
+               if p["target_type"] == "character"]
+    assert mounted
+    assert all(p["target_id"] == "character_001" for p in mounted)
+    report = json.loads((d / "report.json").read_text(encoding="utf-8"))
+    assert report["schema"] == 3 and report["evaluation_scope"] == "character"
+    # 随机池留痕：抽样池 = 库 character 粒度标签数（2）——θ0.8 K2 主格
+    # E[P]=r/n=1/2=0.5（r=1：仅 t1≥0.8）、E[R]=min(2,2)/2=1.0；退化的
+    # 旧口径 n=|relevance|=1 会给出 E[P]=1.0，据此钉死
+    primary = next(g for g in report["baselines"]["random"]
+                   if g["theta"] == 0.8 and g["k"] == 2)
+    assert primary["precision_random"] == 0.5
+    assert primary["recall_random"] == 1.0
+    assert (d / "report.md").exists() and (d / "metrics.csv").exists()
+    assert not (d / "breakdown.json").exists()
+    # 历史摘要：角色四键直取主格（θ0.8 K2）恒有值（character_001 有效），
+    # 内容五键 None；meta['evaluation_scope'] 随行带出
+    mine = next(r for r in svc.history() if r["run_id"] == run_id)
+    assert mine["evaluation_scope"] == "character"
+    assert mine["p2"] is not None and mine["r2"] is not None
+    assert mine["ndcg2"] is not None and mine["hit2"] is not None
+    for key in ("p10", "r10", "r10_n_valid", "p10_n3", "r10_n3",
+                "ndcg10_graded"):
+        assert mine[key] is None
+
+
+def test_closed_character_gt_scope_mismatch_rejected(svc, root):
+    """搭配规则（spec §4.2）：character GT 必须且只能配 target_scopes=
+    ["character"]——character GT 配缺省（全三级）/content/scene 粒度 → 400；
+    角色粒度配 content GT 与 scene GT → 400。校验失败不占活跃集合。"""
+    (Path(root) / "gt" / "character-seed.csv").write_text(
+        _CHARACTER_GT_MINIMAL, encoding="utf-8")
+    # character GT + 缺省粒度（None = 全三级）→ 拒
+    with pytest.raises(EvalValidationError, match="搭配"):
+        svc.start("character-seed", {"mode": "all"},
+                  library=_character_eval_library())
+    # character GT + 显式 content 粒度 → 拒
+    with pytest.raises(EvalValidationError, match="搭配"):
+        svc.start("character-seed", {"mode": "all"},
+                  library=_character_eval_library(),
+                  config=resolve_eval_config(
+                      svc.settings, {"target_scopes": ["content"]}))
+    # character GT + scene 粒度 → 拒
+    with pytest.raises(EvalValidationError, match="搭配"):
+        svc.start("character-seed", {"mode": "all"},
+                  library=_character_eval_library(),
+                  config=resolve_eval_config(
+                      svc.settings, {"target_scopes": ["scene"]}))
+    assert svc.active_run_ids() == ()
+    # 角色粒度配 content GT（emotion 三列）→ 拒
+    with pytest.raises(EvalValidationError, match="搭配"):
+        svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                  config=resolve_eval_config(
+                      svc.settings, {"target_scopes": ["character"]}))
+    # 角色粒度配 scene GT（scene-seed 四列）→ 拒
+    (Path(root) / "gt" / "scene-seed.csv").write_text(
+        _SCENE_GT_MINIMAL, encoding="utf-8")
+    with pytest.raises(EvalValidationError, match="搭配"):
+        svc.start("scene-seed", {"mode": "all"},
+                  library=_scene_eval_library(),
+                  config=resolve_eval_config(
+                      svc.settings, {"target_scopes": ["character"]}))
+    assert svc.active_run_ids() == ()
+
+
+def test_closed_character_gt_beyond_top10_rejected(svc, root):
+    """GT 声明表序前 10 之外的角色（characters[] 第 11 个——producer 角色
+    池 = `content.content.characters[:10]`，表序 10 之外结构性无产出，标
+    了会把打标质量测成角色选择质量）→ 起跑拒绝，越权 (movieId,
+    characterId) 全集与「角色超出表序前 10」进文案（早失败不静默缩圈）；
+    表序前 10 内的角色照常（同表 character_001 不进越权明细）。校验失败
+    不占活跃集合。"""
+    # 夹具：content.json 扩到 11 个角色（characters[:10] 之外恰 1 个）
+    path = Path(root) / "data" / "tt0000001" / "content.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["content"]["characters"] = [
+        {"character_id": f"character_{i:03d}", "name": f"角色{i}"}
+        for i in range(1, 12)]
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    (Path(root) / "gt" / "character-seed.csv").write_text(
+        "movieId,characterId,tagId,relevance\n"
+        "tt0000001,character_001,t1,1.0\n"
+        "tt0000001,character_011,t1,1.0\n", encoding="utf-8")
+    with pytest.raises(EvalValidationError) as exc_info:
+        svc.start("character-seed", {"mode": "all"},
+                  library=_character_eval_library(),
+                  config=resolve_eval_config(
+                      svc.settings, {"target_scopes": ["character"]}))
+    message = str(exc_info.value)
+    # 越权 (movieId, characterId) 全集 + 表序前 10 文案；片内可用角色
+    # character_001 不在明细（该片不算「无可用 GT 角色」）
+    assert "tt0000001/character_011" in message
+    assert "角色超出表序前 10" in message
+    assert "character_001" not in message
+    assert svc.active_run_ids() == ()
+
+
+def test_read_summary_character_gate(svc):
+    """_read_summary 三形制门：character schema 3 → 角色四键
+    p2/r2/ndcg2/hit2 + evaluation_scope=character；scene schema 3 → 仍场景
+    口径（行为不变）；schema 2 → 四键与内容五键全 None（版本门不漏挂载
+    键）。"""
+    out = Path(svc.settings.eval_output_root)
+    for run_id, scope in (("run-chargate", "character"),
+                          ("run-scenagate", "scene")):
+        d = out / run_id
+        d.mkdir(parents=True)
+        (d / "meta.json").write_text(json.dumps(
+            {"run_id": run_id, "status": "succeeded", "done": 1,
+             "total": 1, "failed": 0,
+             "started_at": "2026-12-21T10:00:00+00:00",
+             "dataset": {"id": "character-seed" if scope == "character"
+                         else "scene-seed"}},
+            ensure_ascii=False), encoding="utf-8")
+        (d / "report.json").write_text(json.dumps(
+            {"schema": 3, "evaluation_scope": scope,
+             "grid": [{"theta": 0.8, "k": 2, "n_valid": 1,
+                       "precision": 0.5, "recall": 1.0, "ndcg": 0.75,
+                       "hit_rate": 1.0}]},
+            ensure_ascii=False), encoding="utf-8")
+    # run-schema2gate：schema 2（内容级）+ 恰好含 (0.8, 2) 格——版本门
+    # 必须不漏读成挂载四键；内容五键的取格 (0.2,10)/(0.8,10) 不在 → 全 None
+    d = out / "run-schema2gate"
+    d.mkdir(parents=True)
+    (d / "meta.json").write_text(json.dumps(
+        {"run_id": "run-schema2gate", "status": "succeeded", "done": 2,
+         "total": 2, "failed": 0,
+         "started_at": "2026-12-21T10:00:00+00:00",
+         "dataset": {"id": "emotion"}}, ensure_ascii=False),
+        encoding="utf-8")
+    (d / "report.json").write_text(json.dumps(
+        {"schema": 2,
+         "grid": [{"theta": 0.8, "k": 2, "n_valid": 2, "precision": 0.9,
+                   "recall": 0.9, "ndcg": 0.9, "hit_rate": 0.9}]},
+        ensure_ascii=False), encoding="utf-8")
+    rows = svc.history()
+    char_row = next(r for r in rows if r["run_id"] == "run-chargate")
+    assert char_row["evaluation_scope"] == "character"
+    assert (char_row["p2"], char_row["r2"], char_row["ndcg2"],
+            char_row["hit2"]) == (0.5, 1.0, 0.75, 1.0)
+    for key in ("p10", "r10", "r10_n_valid", "p10_n3", "r10_n3",
+                "ndcg10_graded"):
+        assert char_row[key] is None
+    scene_row = next(r for r in rows if r["run_id"] == "run-scenagate")
+    assert scene_row["evaluation_scope"] == "scene"
+    assert (scene_row["p2"], scene_row["r2"], scene_row["ndcg2"],
+            scene_row["hit2"]) == (0.5, 1.0, 0.75, 1.0)
+    for key in ("p10", "r10", "r10_n_valid", "p10_n3", "r10_n3",
+                "ndcg10_graded"):
+        assert scene_row[key] is None
+    schema2_row = next(r for r in rows if r["run_id"] == "run-schema2gate")
+    # 手造 meta 无 evaluation_scope、schema 2 摘要门不出该键 → None
+    # （meta 兜底口径——真实 schema 2 run 的 meta 会写 "content"）
+    assert schema2_row["evaluation_scope"] is None
+    # schema 2 摘要门不出挂载键（键缺位——API 层 pydantic 默认 None 兜底
+    # ，与内容五键 None 语义一致）；内容五键取格 (0.2,10)/(0.8,10) 不在
+    # → None
+    for key in ("p2", "r2", "ndcg2", "hit2"):
+        assert key not in schema2_row
+    for key in ("p10", "r10", "r10_n_valid", "p10_n3", "r10_n3",
+                "ndcg10_graded"):
+        assert schema2_row[key] is None
+
+
+def test_closed_character_run_retry_rejected(svc, root):
+    """角色级 run 原地重试显式拒（镜像 scene 修复波 M-4）：守卫链最前给
+    准确文案——重试链按内容级形制装配（load_gt_file 对角色四列表会先撞
+    「原评测 gt 不可读」的误导文案），角色级 universe 重建未接。"""
+    (Path(root) / "gt" / "character-seed.csv").write_text(
+        _CHARACTER_GT_MINIMAL, encoding="utf-8")
+    run_id = svc.start("character-seed", {"mode": "all"},
+                       library=_character_eval_library(),
+                       config=resolve_eval_config(
+                           svc.settings, {"target_scopes": ["character"]}),
+                       wait=True)
+    assert svc.get(run_id).status == "succeeded"
+    with pytest.raises(EvalValidationError, match="角色级 run 暂不支持原地重试"):
+        svc.retry(run_id)
     assert svc.active_run_ids() == ()
 
 
