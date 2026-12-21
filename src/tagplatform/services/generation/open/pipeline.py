@@ -62,7 +62,8 @@ def run_open_generation(spec, *args, concurrency=4, **kwargs):
 
 
 def derive_open_caps(max_tags: int | None, max_tags_per_dir: int | None,
-                     dir_count: int) -> tuple[int, int]:
+                     dir_count: int, *, default_cap: int = _MAX_CONTENT_TAGS,
+                     default_per_dir: int = _MAX_CONTENT_TAGS_PER_DIR) -> tuple[int, int]:
     """开放侧内容级 Top-N 配额派生（拍板 1/8）：返回 (content_cap, per_dir)。
 
     - `policy.max_tags` 有效时，content 全局上限 = max_tags，每目录上限 =
@@ -70,14 +71,11 @@ def derive_open_caps(max_tags: int | None, max_tags_per_dir: int | None,
       per_dir 都只绑 content 级挂载，scene/character 维持现状常量
       （拍板 8，见 mount 的分键判定）；
     - 显式 `max_tags_per_dir` 优先于 ceil 派生值；
-    - max_tags 未设（None）→ 回落现状常量 10/2：兼容红线，未设任务行为
-      逐字节不变（现有开放用例即回归门）；
-    - dir_count=0（无参与 content 目录）时 ceil 项跳过，同样回落 2
-      （Review Focus 2 除零守卫）。
+    - 未设 Top-N 或没有参与目录时使用部署配置中的对应缺省值。
     """
-    content_cap = _MAX_CONTENT_TAGS if max_tags is None else max_tags
+    content_cap = default_cap if max_tags is None else max_tags
     derived = math.ceil(max_tags / dir_count) if max_tags is not None and dir_count > 0 else 0
-    per_dir = max_tags_per_dir or derived or _MAX_CONTENT_TAGS_PER_DIR
+    per_dir = max_tags_per_dir or derived or default_per_dir
     return content_cap, per_dir
 
 
@@ -137,7 +135,10 @@ async def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, o
     # content 级挂载，scene/character 目录不应稀释 content 的每目录配额。
     content_dirs = [d for d in dirs if d.scope == "content"]
     content_cap, per_dir = derive_open_caps(
-        spec.policy.max_tags, spec.policy.max_tags_per_dir, len(content_dirs))
+        spec.policy.max_tags, spec.policy.max_tags_per_dir, len(content_dirs),
+        default_cap=settings.open_default_content_cap,
+        default_per_dir=settings.open_default_content_per_dir,
+    )
     active = settings.mtg_modality_set
     weights = scope_weights(settings)
     audit.params.update(
