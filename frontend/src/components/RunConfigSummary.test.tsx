@@ -353,9 +353,12 @@ describe('RunConfigSummary run 配置摘要', () => {
     for (const [config, expected] of cases) {
       mockedGetRunConfig.mockResolvedValue({ config, input_modality: null })
       const { unmount } = render(<RunConfigSummary runId={RUN_ID} />)
-      await waitFor(() => expect(mockedGetRunConfig).toHaveBeenCalled())
       expandSummary()
-      expect(await within(rowOf('打标策略')).findByText(expected)).toBeInTheDocument()
+      // 策略行的值上屏后面板体才渲染出行——rowOf 是同步查询，必须等行
+      // 存在后再调用；findByText 的在途轮询就是这里的等待点（原先「等
+      // 调用计数」的 waitFor 对累计计数恒为真，真正承重的是这个等待）
+      expect(await screen.findByText(expected)).toBeInTheDocument()
+      expect(within(rowOf('打标策略')).getByText(expected)).toBeInTheDocument()
       unmount()
     }
   })

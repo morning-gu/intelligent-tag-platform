@@ -1245,12 +1245,17 @@ describe('ClosedEval 闭环评测页', () => {
 
   // ---------- 打标策略（closed-direct-select 2026-12 Task 6） ----------
 
-  // 页面级用例渲染整页，本机基线即 3–4 秒、共享机器负载高时实测超过 5 秒
-  // 默认超时——交互步骤多的三条策略用例放宽超时，避免负载抖动误报
-  const STRATEGY_TEST_TIMEOUT_MS = 10_000
-
   /** 「整库直选」提示文案的定位（全文断言见自动关闭用例）。 */
   const DIRECT_HINT = /每部片一次调用，输入内容文本和全部可选标签/
+
+  /** 起跑表单元素（新建评测是 Modal，门户渲染在 document.body）。整页
+   * DOM 上逐个 getByRole/findByRole 每次耗时数百毫秒（历史表+明细表都在
+   * 页面上），策略用例的表单内查询一律经 within(getStartForm()) 收窄。 */
+  const getStartForm = (): HTMLElement => {
+    const form = screen.getByRole('dialog').querySelector('form')
+    expect(form).not.toBeNull()
+    return form!
+  }
 
   it('起跑：载荷恒带 strategy，默认多腿打分', async () => {
     mockIdleApis()
@@ -1280,10 +1285,8 @@ describe('ClosedEval 闭环评测页', () => {
     expandConfigPanel('评分与排序配置')
     expandConfigPanel('召回配置')
     expandConfigPanel('置信度计算配置')
-    const confidenceSwitch = await screen.findByRole('switch', { name: '启用置信度计算' })
-    // 新建评测是 Modal（portal 渲染在 document.body，不在 render 容器内）——
-    // 从已取到的控件节点向上找到起跑表单
-    const form = confidenceSwitch.closest('form')!
+    const form = getStartForm()
+    const confidenceSwitch = await within(form).findByRole('switch', { name: '启用置信度计算' })
 
     // 表单内的单选/复选/数值输入/开关一次取齐，名称取控件自带的 aria-label
     // 或外层 label 文本——按可访问名逐个查询在整页 DOM 上每次耗时数百毫秒。
@@ -1303,7 +1306,7 @@ describe('ClosedEval 闭环评测页', () => {
     // 默认「多腿打分」：没有置灰控件
     expect(controls().filter((el) => el.hasAttribute('disabled'))).toEqual([])
 
-    fireEvent.click(screen.getByRole('radio', { name: '整库直选' }))
+    fireEvent.click(within(form).getByRole('radio', { name: '整库直选' }))
     // 表单 useWatch 的订阅通知在宏任务里送达（表单库对 watcher 批处理），
     // 置灰在点击后的下一拍生效——先等名单落定。直选下仍可编辑的只有影片集、
     // 并发度、打标策略自身、输入档位与全局输出上限；召回倍率、单目录召回上限、
@@ -1323,7 +1326,7 @@ describe('ClosedEval 闭环评测页', () => {
         '全局输出上限',
       ]),
     )
-  }, STRATEGY_TEST_TIMEOUT_MS)
+  })
 
   it('起跑：选整库直选后载荷 strategy 为 direct，用不到的配置置灰，输入档位与全局输出上限仍可编辑；切回多腿打分后恢复', async () => {
     mockIdleApis()
@@ -1333,37 +1336,38 @@ describe('ClosedEval 闭环评测页', () => {
     await screen.findByText('2026-11-19 10:00:00')
     await selectDataset('genome-scores')
     await fillStartPaths()
+    const form = getStartForm()
     // 切直选前先填值：将置灰的帧预算填 0、打标粒度勾上场景，保持可编辑的
     // 全局输出上限填 12——置灰只锁编辑不清值，值仍随请求发送
     expandConfigPanel('评分与排序配置')
-    const frameBudget = await screen.findByRole('spinbutton', { name: '帧预算' })
+    const frameBudget = await within(form).findByRole('spinbutton', { name: '帧预算' })
     fireEvent.change(frameBudget, { target: { value: '0' } })
-    fireEvent.click(await screen.findByRole('checkbox', { name: '场景' }))
-    fireEvent.change(await screen.findByRole('spinbutton', { name: '全局输出上限' }), {
+    fireEvent.click(await within(form).findByRole('checkbox', { name: '场景' }))
+    fireEvent.change(await within(form).findByRole('spinbutton', { name: '全局输出上限' }), {
       target: { value: '12' },
     })
 
-    const directRadio = screen.getByRole('radio', { name: '整库直选' })
+    const directRadio = within(form).getByRole('radio', { name: '整库直选' })
     fireEvent.click(directRadio)
     // 置灰在点击后的下一拍生效（useWatch 的订阅通知在宏任务里送达）——先等首项
-    await waitFor(() => expect(screen.getByLabelText('相关性批大小')).toBeDisabled())
-    expect(screen.getByLabelText('帧预算')).toBeDisabled()
-    expect(screen.getByLabelText('全局输出上限')).not.toBeDisabled()
-    expect(screen.getByRole('radio', { name: '剧情+台词' })).not.toBeDisabled()
-    expect(screen.getByRole('checkbox', { name: '全片' })).toBeDisabled()
+    await waitFor(() => expect(within(form).getByLabelText('相关性批大小')).toBeDisabled())
+    expect(within(form).getByLabelText('帧预算')).toBeDisabled()
+    expect(within(form).getByLabelText('全局输出上限')).not.toBeDisabled()
+    expect(within(form).getByRole('radio', { name: '剧情+台词' })).not.toBeDisabled()
+    expect(within(form).getByRole('checkbox', { name: '全片' })).toBeDisabled()
     // 置灰只锁编辑不清值
     expect(frameBudget).toHaveValue('0')
 
     // 切回「多腿打分」：置灰字段恢复可编辑（同样等通知送达后的下一拍）
-    fireEvent.click(screen.getByRole('radio', { name: '多腿打分' }))
-    await waitFor(() => expect(screen.getByLabelText('相关性批大小')).not.toBeDisabled())
-    expect(screen.getByRole('checkbox', { name: '全片' })).not.toBeDisabled()
+    fireEvent.click(within(form).getByRole('radio', { name: '多腿打分' }))
+    await waitFor(() => expect(within(form).getByLabelText('相关性批大小')).not.toBeDisabled())
+    expect(within(form).getByRole('checkbox', { name: '全片' })).not.toBeDisabled()
 
     // 起跑对话框在 run 受理后即关闭，无法起跑后再切换单选——直选下起跑须在
     // 提交前选定：再选「整库直选」后起跑（表单值在点击当拍即写入，置灰只是
     // 晚一拍的展示，提交读的是表单值）
     fireEvent.click(directRadio)
-    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+    fireEvent.click(within(form).getByRole('button', { name: /起\s*跑/ }))
     await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
     expect(mockedStartRun.mock.calls.at(-1)![0].strategy).toBe('direct')
     // 置灰字段的值仍随请求发送（帧预算 → recall.frame_budget、打标粒度 →
@@ -1372,7 +1376,7 @@ describe('ClosedEval 闭环评测页', () => {
     expect(payload.recall).toEqual({ frame_budget: 0 })
     expect(payload.ranking).toEqual({ max_tags: 12 })
     expect(payload.target_scopes).toEqual(['content', 'scene'])
-  }, STRATEGY_TEST_TIMEOUT_MS)
+  })
 
   it('起跑：切到整库直选时置信度计算自动关闭；直选的提示文案只在选中直选时显示', async () => {
     mockIdleApis()
@@ -1382,27 +1386,28 @@ describe('ClosedEval 闭环评测页', () => {
     await screen.findByText('2026-11-19 10:00:00')
     await selectDataset('genome-scores')
     await fillStartPaths()
+    let form = getStartForm()
     // 默认「多腿打分」：直选的提示文案不显示
-    expect(screen.queryByText(DIRECT_HINT)).not.toBeInTheDocument()
+    expect(within(form).queryByText(DIRECT_HINT)).not.toBeInTheDocument()
     // 先展开「置信度计算配置」并打开「启用置信度计算」，再选「整库直选」
     expandConfigPanel('置信度计算配置')
-    const confidenceSwitch = await screen.findByRole('switch', { name: '启用置信度计算' })
+    const confidenceSwitch = await within(form).findByRole('switch', { name: '启用置信度计算' })
     fireEvent.click(confidenceSwitch)
     expect(confidenceSwitch).toBeChecked()
-    fireEvent.click(screen.getByRole('radio', { name: '整库直选' }))
+    fireEvent.click(within(form).getByRole('radio', { name: '整库直选' }))
     // 开关置灰并自动关闭（直选不支持置信度计算，置灰后又无法操作——不自动
     // 关闭会被后端 400 卡住）；提示文案随直选选中而显示
     await waitFor(() => expect(confidenceSwitch).toBeDisabled())
     expect(confidenceSwitch).not.toBeChecked()
     expect(
-      screen.getByText(
+      within(form).getByText(
         '每部片一次调用，输入内容文本和全部可选标签，直接选出 Top-N；不做召回与打分，产出分数均为 1；只使用文本，不使用关键帧',
       ),
     ).toBeInTheDocument()
 
     // 直选起跑：载荷 strategy 为 direct，confidence.enabled 为 false。自动关闭
     // 写的是表单值——置灰的开关显示的就是将要发出的值，载荷不做特殊处理
-    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+    fireEvent.click(within(form).getByRole('button', { name: /起\s*跑/ }))
     await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
     const payload = mockedStartRun.mock.calls.at(-1)![0]
     expect(payload.strategy).toBe('direct')
@@ -1410,15 +1415,16 @@ describe('ClosedEval 闭环评测页', () => {
 
     // run 受理后起跑对话框即关闭——重新打开（表单内容保留，策略仍是直选、
     // 提示文案仍在）后再选「多腿打分」：提示文案消失；开关恢复可编辑但保持
-    // 关闭，直到用户再次打开
+    // 关闭，直到用户再次打开。重开的 Modal 是新节点，表单引用重新取
     openNewEvalDrawer()
-    expect(await screen.findByText(DIRECT_HINT)).toBeInTheDocument()
-    fireEvent.click(await screen.findByRole('radio', { name: '多腿打分' }))
-    await waitFor(() => expect(screen.queryByText(DIRECT_HINT)).not.toBeInTheDocument())
-    const reopenedSwitch = await screen.findByRole('switch', { name: '启用置信度计算' })
+    form = getStartForm()
+    expect(await within(form).findByText(DIRECT_HINT)).toBeInTheDocument()
+    fireEvent.click(await within(form).findByRole('radio', { name: '多腿打分' }))
+    await waitFor(() => expect(within(form).queryByText(DIRECT_HINT)).not.toBeInTheDocument())
+    const reopenedSwitch = await within(form).findByRole('switch', { name: '启用置信度计算' })
     expect(reopenedSwitch).not.toBeDisabled()
     expect(reopenedSwitch).not.toBeChecked()
-  }, STRATEGY_TEST_TIMEOUT_MS)
+  })
 
   it('running 行存在时起跑不再禁用（并发多 run 由后端 cap 把关）：409 detail 经既有错误提示透出', async () => {
     mockActiveRunApis()
@@ -2103,7 +2109,7 @@ describe('ClosedEval 闭环评测页', () => {
     const card = (await screen.findByText('进行中：run-20261120-120000-xy90')).closest('section')!
     fireEvent.click(within(card).getByRole('button', { name: /查看进度明细/ }))
     await waitFor(() => expect(lastTableProps().direct).toBe(true))
-  }, STRATEGY_TEST_TIMEOUT_MS)
+  })
 
   it('进度明细：多腿打分 run 的明细表 direct 为假', async () => {
     mockActiveRunApis()
@@ -2111,7 +2117,7 @@ describe('ClosedEval 闭环评测页', () => {
     const pipelineCard = (await screen.findByText('进行中：run-20261120-120000-xy90')).closest('section')!
     fireEvent.click(within(pipelineCard).getByRole('button', { name: /查看进度明细/ }))
     await waitFor(() => expect(lastTableProps().direct).toBeFalsy())
-  }, STRATEGY_TEST_TIMEOUT_MS)
+  })
 
   it('进度明细：刚起跑、历史列表里还没有这一行的直选 run，按表单提交的策略传 direct=true', async () => {
     mockIdleApis()
@@ -2124,8 +2130,9 @@ describe('ClosedEval 闭环评测页', () => {
     await screen.findByText('2026-11-19 10:00:00')
     await selectDataset('genome-scores')
     await fillStartPaths()
-    fireEvent.click(screen.getByRole('radio', { name: '整库直选' }))
-    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+    const form = getStartForm()
+    fireEvent.click(within(form).getByRole('radio', { name: '整库直选' }))
+    fireEvent.click(within(form).getByRole('button', { name: /起\s*跑/ }))
     await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
     expect(mockedStartRun.mock.calls.at(-1)![0].strategy).toBe('direct')
     expect(mockedListRuns).toHaveBeenCalledTimes(1)
@@ -2133,5 +2140,5 @@ describe('ClosedEval 闭环评测页', () => {
     const card = (await screen.findByText(`进行中：${runId}`)).closest('section')!
     fireEvent.click(within(card).getByRole('button', { name: /查看进度明细/ }))
     await waitFor(() => expect(lastTableProps().direct).toBe(true))
-  }, STRATEGY_TEST_TIMEOUT_MS)
+  })
 })
