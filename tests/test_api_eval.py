@@ -295,6 +295,22 @@ def test_dataset_movies_endpoint_scene_scope(client):
     assert missing.status_code == 404 and "不存在" in missing.json()["detail"]
 
 
+def test_dataset_movies_endpoint_character_scope(client):
+    """GET /datasets/{id}/movies 按 gt 形制分派（修复波 I-1）：character 数据集
+    返回 usable 清单（此前 dispatch 只接 content/scene 两支、character GT 落入
+    movie_entries 三列扫描 → ValueError → 404，spec §4.2-4「custom 仍按影片
+    选择」同样保留 character GT + custom 选片）；未知 id 404 文案与 content
+    分支一致。"""
+    _seed_dataset_and_library(client)
+    _write_character_gt(Path(client.app.state.settings.dataset_root))
+    r = client.get(f"{_BASE}/datasets/character-seed/movies")
+    assert r.status_code == 200
+    assert r.json() == [{"tt": "tt0000001", "title": "A Movie"},
+                        {"tt": "tt0000002", "title": "B Movie"}]
+    missing = client.get(f"{_BASE}/datasets/character-nope/movies")
+    assert missing.status_code == 404 and "不存在" in missing.json()["detail"]
+
+
 # ------------------------------------------- 场景级列表与摘要（scene Phase 3a）
 
 

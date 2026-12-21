@@ -108,6 +108,7 @@ from tagplatform.services.eval.character_report import (
 )
 from tagplatform.services.eval.dataset import (
     _gt_path,
+    character_movie_entries,
     gt_scope,
     movie_entries,
     scan_character_datasets,
@@ -1120,16 +1121,27 @@ def list_dataset_movies(service, dataset_id: str) -> list[MovieRefOut]:
     """数据集的 usable 影片清单（选片列表用）；未知 dataset → 404。
 
     gt 形制按 `gt_scope(root/gt/{id}.csv)` 首行分派（修复波 I-1：三列闭环
-    与四列场景表头互斥，`_dataset_or_404` 只查三列扫描——scene 数据集此前
-    在此恒 404，而 spec §4.2-4「custom 仍按影片选择」支持 scene GT + custom
-    选片）：content → movie_entries（现行为）；scene → scene_movie_entries
-    （Task 2 同款读入口）。两分支 404 语义一致（数据集不存在文案不变）；
-    形制未知（文件缺失/畸形/联网形制）→ 回落 `_dataset_or_404` 照旧 404。
+    与四列场景/角色表头互斥，`_dataset_or_404` 只查三列扫描——scene/character
+    数据集此前在此恒 404，而 spec §4.2-4「custom 仍按影片选择」支持 scene/
+    character GT + custom 选片）：content → movie_entries（现行为）；
+    scene → scene_movie_entries（Task 2 同款读入口）；character →
+    character_movie_entries（dataset.py 同款读入口）。三分支 404 语义
+    一致（数据集不存在文案不变）；形制未知（文件缺失/畸形/联网形制）→
+    回落 `_dataset_or_404` 照旧 404。
     """
     root = service.effective_root
-    if gt_scope(_gt_path(root, dataset_id)) == "scene":
+    scope = gt_scope(_gt_path(root, dataset_id))
+    if scope == "scene":
         try:
             entries = scene_movie_entries(root, dataset_id)
+        except ValueError:  # 扫描后被删/被改坏的窄窗口 → 同 404 口径
+            raise HTTPException(
+                status_code=404,
+                detail=f"评测数据集不存在或不可解析：{dataset_id!r}")
+        return [MovieRefOut(**entry) for entry in entries]
+    if scope == "character":
+        try:
+            entries = character_movie_entries(root, dataset_id)
         except ValueError:  # 扫描后被删/被改坏的窄窗口 → 同 404 口径
             raise HTTPException(
                 status_code=404,
