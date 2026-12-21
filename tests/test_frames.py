@@ -18,6 +18,16 @@ def test_read_scene_frames_groups_and_sorts_image_files(tmp_path):
     }
 
 
+def test_open_short_frame_names_do_not_duplicate_standard_frames(tmp_path):
+    frames = tmp_path / "frames"
+    frames.mkdir()
+    for name in ("scene_001_1.jpg", "scene_001_frame_1.jpg", "scene_001_2.jpg", "shot_1_2.jpg"):
+        (frames / name).touch()
+    assert read_scene_frames(tmp_path, allow_short_name=True) == {
+        "scene_001": (frames / "scene_001_frame_1.jpg", frames / "scene_001_2.jpg"),
+    }
+
+
 def test_missing_asset_frames_skip_parent_and_movienet(tmp_path, content_fixture):
     # 父目录有现成场景帧，数据集也有同影片的 MovieNet 标注与镜头帧。
     root = tmp_path / "dataset"
