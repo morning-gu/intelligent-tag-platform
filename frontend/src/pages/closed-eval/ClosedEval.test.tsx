@@ -34,12 +34,14 @@
 // live 视图的 run 生效（非 live 的 run 终态不开报告——报告不被覆盖）。
 // 打标策略（closed-direct-select 2026-12 Task 6）：表单单选「多腿打分」（默认）
 // /「整库直选」，载荷顶层 strategy 恒发（既有严格载荷用例的期望对象补
-// strategy: 'pipeline'）；选直选时用不到的配置置灰不可编辑（打标粒度、召回
-// 面板整组、评分与排序面板的相关性批大小/帧预算/评分臂证据权重/筛选阈值/
-// Sf 权重/门控阈值、置信度面板整组），输入档位与全局输出上限保持可编辑；
-// 置灰只锁编辑不清值，字段的值仍随请求发送；切回多腿打分恢复可编辑。
-// 例外：「启用置信度计算」在切到直选时自动关闭（直选不支持置信度计算，置灰
-// 后又无法操作）；「整库直选」的提示文案只在选中它时显示。
+// strategy: 'pipeline'）；选直选时多腿专属配置整块隐藏（2026-12-21 改隐藏、
+// 原逐控件置灰）：打标粒度与三个折叠面板直接离场，不在 DOM 上留下置灰控件；
+// 输入档位与全局输出上限对直选仍生效——上移基础表单区常驻挂载，不随策略
+// 隐藏。隐藏字段的值不进载荷（onFinish 只收挂载字段），服务端按缺省回落并
+// 留痕；切回多腿打分后面板恢复，先前值随 antd preserve 回显。
+// 例外处理：「启用置信度计算」在切到直选时仍写表单值关闭（直选不支持置信
+// 度计算——载荷层已不会携带卸载字段，保的是切回后开关显示「关」）；
+// 「整库直选」的提示文案只在选中它时显示。
 // 历史表直选标签（closed-direct-select 2026-12 Task 7）：strategy === 'direct'
 // 的行在状态标签后再挂一个「直选」标签（历史表没有 run id 列，不新增列）；
 // 多腿打分 run 的行不变。run id 不显示，行按 data-row-key 定位。
@@ -844,10 +846,15 @@ describe('ClosedEval 闭环评测页', () => {
     expect(await screen.findByText('默认 per_dir（服务端）')).toBeInTheDocument()
     expect(screen.getAllByText('默认 5（服务端）')).toHaveLength(2)
     expect(screen.getByText('默认 50（服务端）')).toBeInTheDocument()
-    // 「默认 10」三条：帧预算 + 全局输出上限 + 相关性批大小（2026-12-16
-    // 缺省 25→10；评分与排序面板 forceRender 常驻——字段收起也挂载）
-    expect(screen.getAllByText(/默认 10（服务端）/, { selector: '.ant-collapse-item-active *, .ant-form *' })).toHaveLength(3)
     expect(screen.getByText('默认 false（服务端）')).toBeInTheDocument()  // 生成式召回
+
+    // 「默认 10」三条：相关性批大小 + 帧预算 + 全局输出上限（2026-12-16
+    // 缺省 25→10）——前两条在评分与排序面板（懒渲染未展开不挂载，原
+    // forceRender 常驻随 2026-12-21 字段上移一并退役），全局输出上限在
+    // 基础表单区常驻
+    fireEvent.click(screen.getByRole('button', { name: '评分与排序配置' }))
+    expect(await screen.findByRole('spinbutton', { name: '帧预算' })).toBeInTheDocument()
+    expect(screen.getAllByText(/默认 10（服务端）/, { selector: '.ant-form *' })).toHaveLength(3)
     // 帧预算三态语义提示（>0 前N中帧 / 0 纯文本 / 负 头中尾全量）
     expect(screen.getByText(/按时长取前 N 中帧/)).toBeInTheDocument()
   })
@@ -859,8 +866,8 @@ describe('ClosedEval 闭环评测页', () => {
     await screen.findByText('2026-11-19 10:00:00')
     openNewEvalDrawer()
 
-    // 展开评分与排序面板（输入档位/帧预算所在；收起面板 forceRender
-    // 挂载但 display:none——role 查询须展开后做）
+    // 展开评分与排序面板（帧预算所在；输入档位已上移基础表单区，无需展开
+    // 即可查——面板懒渲染，收起不挂载）
     fireEvent.click(await screen.findByRole('button', { name: '评分与排序配置' }))
     // ② 输入档位缺省剧情+台词（帧模态双重实锤无正贡献——5047 去帧消融
     // NDCG +2.4*、2845 帧臂首跑无正贡献；表单默认 = 已验证最优档）
@@ -868,7 +875,7 @@ describe('ClosedEval 闭环评测页', () => {
     expect(dialogue).toBeChecked()
     expect(screen.getByRole('radio', { name: '剧情+台词+关键帧' })).not.toBeChecked()
 
-    // ① 帧预算在评分与排序面板（forceRender 常驻挂载，收起也可查）
+    // ① 帧预算在评分与排序面板（懒渲染，展开后可查）
     expect(screen.getByRole('spinbutton', { name: '帧预算' })).toBeInTheDocument()
 
     // ④ legacy 证据权重字段退役（evi_weights 全链退役的前端面）
@@ -1275,22 +1282,15 @@ describe('ClosedEval 闭环评测页', () => {
     expect(mockedStartRun.mock.calls.at(-1)![0].strategy).toBe('pipeline')
   })
 
-  it('选整库直选：用不到的配置全部置灰（打标粒度、召回面板整组、评分与排序面板六项、置信度面板整组），输入档位与全局输出上限保持可编辑', async () => {
+  it('选整库直选：多腿专属配置整块隐藏（打标粒度与三个折叠面板离场），输入档位与全局输出上限保持可编辑', async () => {
     mockIdleApis()
     render(<ClosedEval />)
     await screen.findByText('2026-11-19 10:00:00')
     openNewEvalDrawer()
-    // 三面板全部展开：召回/置信度面板内容懒渲染（未展开即未挂载），置灰
-    // 断言须在字段挂载后做
-    expandConfigPanel('评分与排序配置')
-    expandConfigPanel('召回配置')
-    expandConfigPanel('置信度计算配置')
     const form = getStartForm()
-    const confidenceSwitch = await within(form).findByRole('switch', { name: '启用置信度计算' })
 
-    // 表单内的单选/复选/数值输入/开关一次取齐，名称取控件自带的 aria-label
-    // 或外层 label 文本——按可访问名逐个查询在整页 DOM 上每次耗时数百毫秒。
-    // 置灰断言比较「仍可编辑」的名单：漏置灰任何一项都会让名单多出一项
+    // 默认「多腿打分」：没有置灰控件，粒度行与三面板折叠头在场（懒渲染体
+    // 未展开不挂载）
     const controls = () =>
       Array.from(
         form.querySelectorAll<HTMLElement>(
@@ -1298,37 +1298,47 @@ describe('ClosedEval 闭环评测页', () => {
             'input[role="spinbutton"], button[role="switch"]',
         ),
       )
-    const nameOf = (el: HTMLElement) =>
-      el.getAttribute('aria-label') ?? el.closest('label')?.textContent ?? ''
-    const enabledNames = () =>
-      controls().filter((el) => !el.hasAttribute('disabled')).map(nameOf)
-
-    // 默认「多腿打分」：没有置灰控件
     expect(controls().filter((el) => el.hasAttribute('disabled'))).toEqual([])
+    expect(within(form).getByText('打标粒度')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '召回配置' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '评分与排序配置' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '置信度计算配置' })).toBeInTheDocument()
 
     fireEvent.click(within(form).getByRole('radio', { name: '整库直选' }))
     // 表单 useWatch 的订阅通知在宏任务里送达（表单库对 watcher 批处理），
-    // 置灰在点击后的下一拍生效——先等名单落定。直选下仍可编辑的只有影片集、
-    // 并发度、打标策略自身、输入档位与全局输出上限；召回倍率、单目录召回上限、
-    // 批次大小、相关性批大小、帧预算、评分臂证据权重三项、筛选阈值、Sf 权重
-    // 三项、门控阈值、置信度权重三项、方差容忍度、融合系数等全部置灰
+    // 隐藏在点击后的下一拍生效——先等面板折叠头离场。多腿专属配置整块不
+    // 渲染（原置灰改造 2026-12-21）：打标粒度与三个面板直接离场，不在 DOM
+    // 上留下置灰控件；直选仍生效的输入档位与全局输出上限留在基础表单区
     await waitFor(() =>
-      expect(enabledNames()).toEqual([
-        '试点 30',
-        '全部',
-        '自定义',
-        '并发度',
-        '多腿打分',
-        '整库直选',
-        '剧情',
-        '剧情+台词',
-        '剧情+台词+关键帧',
-        '全局输出上限',
-      ]),
-    )
+      expect(screen.queryByRole('button', { name: '召回配置' })).not.toBeInTheDocument())
+    expect(within(form).queryByText('打标粒度')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '评分与排序配置' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '置信度计算配置' })).not.toBeInTheDocument()
+    // 隐藏的控件连 DOM 都不在——可编辑名单只剩基础表单区 + 直选仍生效两键
+    const nameOf = (el: HTMLElement) =>
+      el.getAttribute('aria-label') ?? el.closest('label')?.textContent ?? ''
+    expect(
+      controls()
+        .filter((el) => !el.hasAttribute('disabled'))
+        .map(nameOf),
+    ).toEqual([
+      '试点 30',
+      '全部',
+      '自定义',
+      '并发度',
+      '多腿打分',
+      '整库直选',
+      '剧情',
+      '剧情+台词',
+      '剧情+台词+关键帧',
+      '全局输出上限',
+    ])
   })
 
-  it('起跑：选整库直选后载荷 strategy 为 direct，用不到的配置置灰，输入档位与全局输出上限仍可编辑；切回多腿打分后恢复', async () => {
+  // 本用例做两次策略往返（直选隐藏 → 多腿恢复回显 → 再直选提交），沿途
+  // 多个懒挂载面板字段的可访问名查询在整页 DOM 下单次数百毫秒——查询已
+  // 收窄到表单内仍超默认 5s，单点放宽（其余策略用例维持默认超时）
+  it('起跑：选整库直选后载荷 strategy 为 direct，多腿配置整块隐藏且已填值不进载荷；切回多腿打分后恢复回显', async () => {
     mockIdleApis()
     mockedStartRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
     mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
@@ -1337,48 +1347,52 @@ describe('ClosedEval 闭环评测页', () => {
     await selectDataset('genome-scores')
     await fillStartPaths()
     const form = getStartForm()
-    // 切直选前先填值：将置灰的帧预算填 0、打标粒度勾上场景，保持可编辑的
-    // 全局输出上限填 12——置灰只锁编辑不清值，值仍随请求发送
+    // 切直选前先填值：帧预算填 0、打标粒度勾上场景，直选仍生效的全局输出
+    // 上限填 12
     expandConfigPanel('评分与排序配置')
     const frameBudget = await within(form).findByRole('spinbutton', { name: '帧预算' })
     fireEvent.change(frameBudget, { target: { value: '0' } })
     fireEvent.click(await within(form).findByRole('checkbox', { name: '场景' }))
-    fireEvent.change(await within(form).findByRole('spinbutton', { name: '全局输出上限' }), {
+    fireEvent.change(within(form).getByRole('spinbutton', { name: '全局输出上限' }), {
       target: { value: '12' },
     })
 
     const directRadio = within(form).getByRole('radio', { name: '整库直选' })
     fireEvent.click(directRadio)
-    // 置灰在点击后的下一拍生效（useWatch 的订阅通知在宏任务里送达）——先等首项
-    await waitFor(() => expect(within(form).getByLabelText('相关性批大小')).toBeDisabled())
-    expect(within(form).getByLabelText('帧预算')).toBeDisabled()
-    expect(within(form).getByLabelText('全局输出上限')).not.toBeDisabled()
-    expect(within(form).getByRole('radio', { name: '剧情+台词' })).not.toBeDisabled()
-    expect(within(form).getByRole('checkbox', { name: '全片' })).toBeDisabled()
-    // 置灰只锁编辑不清值
-    expect(frameBudget).toHaveValue('0')
+    // 隐藏在点击后的下一拍生效（useWatch 的订阅通知在宏任务里送达）——先等
+    // 面板折叠头离场（查询收窄到表单内：整页可访问名查询单次数百毫秒，
+    // 多次往返会把默认 5s 超时吃满）
+    await waitFor(() =>
+      expect(within(form).queryByRole('button', { name: '评分与排序配置' })).not.toBeInTheDocument())
+    expect(within(form).queryByText('打标粒度')).not.toBeInTheDocument()
+    // 直选仍生效的两键留在基础表单区：可编辑、先前填的值仍在
+    expect(within(form).getByRole('spinbutton', { name: '全局输出上限' })).toHaveValue('12')
 
-    // 切回「多腿打分」：置灰字段恢复可编辑（同样等通知送达后的下一拍）
+    // 切回「多腿打分」：面板恢复（重新挂载默认收起，须展开），先前值随
+    // antd preserve 回显——隐藏只卸载不清值
     fireEvent.click(within(form).getByRole('radio', { name: '多腿打分' }))
-    await waitFor(() => expect(within(form).getByLabelText('相关性批大小')).not.toBeDisabled())
-    expect(within(form).getByRole('checkbox', { name: '全片' })).not.toBeDisabled()
+    fireEvent.click(await within(form).findByRole('button', { name: '评分与排序配置' }))
+    expect(await within(form).findByRole('spinbutton', { name: '帧预算' })).toHaveValue('0')
+    expect(within(form).getByRole('checkbox', { name: '场景' })).toBeChecked()
 
-    // 起跑对话框在 run 受理后即关闭，无法起跑后再切换单选——直选下起跑须在
-    // 提交前选定：再选「整库直选」后起跑（表单值在点击当拍即写入，置灰只是
-    // 晚一拍的展示，提交读的是表单值）
+    // 起跑对话框在 run 受理后即关闭，无法起跑后再切换单选——直选下起跑须
+    // 在提交前选定：再选「整库直选」后起跑
     fireEvent.click(directRadio)
+    await waitFor(() =>
+      expect(within(form).queryByRole('button', { name: '评分与排序配置' })).not.toBeInTheDocument())
     fireEvent.click(within(form).getByRole('button', { name: /起\s*跑/ }))
     await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
     expect(mockedStartRun.mock.calls.at(-1)![0].strategy).toBe('direct')
-    // 置灰字段的值仍随请求发送（帧预算 → recall.frame_budget、打标粒度 →
-    // target_scopes）；保持可编辑的全局输出上限照常进 ranking.max_tags
+    // 隐藏字段的值不进载荷（onFinish 只收挂载字段）：帧预算/打标粒度卸载后
+    // 整组不发——recall/target_scopes 键缺席，服务端按缺省回落并留痕；
+    // 常驻挂载的全局输出上限照常进 ranking.max_tags
     const payload = mockedStartRun.mock.calls.at(-1)![0]
-    expect(payload.recall).toEqual({ frame_budget: 0 })
+    expect(payload.recall).toBeUndefined()
+    expect(payload.target_scopes).toBeUndefined()
     expect(payload.ranking).toEqual({ max_tags: 12 })
-    expect(payload.target_scopes).toEqual(['content', 'scene'])
-  })
+  }, 15000)
 
-  it('起跑：切到整库直选时置信度计算自动关闭；直选的提示文案只在选中直选时显示', async () => {
+  it('起跑：切到整库直选时置信度面板整块隐藏、开启过的开关切回后显示关；直选的提示文案只在选中直选时显示', async () => {
     mockIdleApis()
     mockedStartRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
     mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
@@ -1395,32 +1409,36 @@ describe('ClosedEval 闭环评测页', () => {
     fireEvent.click(confidenceSwitch)
     expect(confidenceSwitch).toBeChecked()
     fireEvent.click(within(form).getByRole('radio', { name: '整库直选' }))
-    // 开关置灰并自动关闭（直选不支持置信度计算，置灰后又无法操作——不自动
-    // 关闭会被后端 400 卡住）；提示文案随直选选中而显示
-    await waitFor(() => expect(confidenceSwitch).toBeDisabled())
-    expect(confidenceSwitch).not.toBeChecked()
+    // 面板整块隐藏（不再置灰）——卸载字段的值不进载荷；自动关闭写的是表单
+    // 值（载荷层本就不会携带卸载字段，保的是切回多腿打分时开关显示「关」）；
+    // 提示文案随直选选中而显示。查询收窄到表单内（整页可访问名查询单次
+    // 数百毫秒）
+    await waitFor(() =>
+      expect(within(form).queryByRole('button', { name: '置信度计算配置' })).not.toBeInTheDocument())
     expect(
       within(form).getByText(
         '每部片一次调用，输入内容文本和全部可选标签，直接选出 Top-N；不做召回与打分，产出分数均为 1；只使用文本，不使用关键帧',
       ),
     ).toBeInTheDocument()
 
-    // 直选起跑：载荷 strategy 为 direct，confidence.enabled 为 false。自动关闭
-    // 写的是表单值——置灰的开关显示的就是将要发出的值，载荷不做特殊处理
+    // 直选起跑：载荷 strategy 为 direct；置信度组整体不进载荷（服务端按缺省
+    // enabled=false 承接——「直选 + 开启」的 400 组合不再可达）
     fireEvent.click(within(form).getByRole('button', { name: /起\s*跑/ }))
     await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
     const payload = mockedStartRun.mock.calls.at(-1)![0]
     expect(payload.strategy).toBe('direct')
-    expect(payload.confidence?.enabled).toBe(false)
+    expect(payload.confidence).toBeUndefined()
 
     // run 受理后起跑对话框即关闭——重新打开（表单内容保留，策略仍是直选、
-    // 提示文案仍在）后再选「多腿打分」：提示文案消失；开关恢复可编辑但保持
-    // 关闭，直到用户再次打开。重开的 Modal 是新节点，表单引用重新取
+    // 提示文案仍在）后再选「多腿打分」：提示文案消失；面板恢复但重新挂载后
+    // 默认收起，须展开——开关保持关闭（自动关闭写的是表单值）且可编辑，
+    // 直到用户再次打开
     openNewEvalDrawer()
     form = getStartForm()
     expect(await within(form).findByText(DIRECT_HINT)).toBeInTheDocument()
     fireEvent.click(await within(form).findByRole('radio', { name: '多腿打分' }))
     await waitFor(() => expect(within(form).queryByText(DIRECT_HINT)).not.toBeInTheDocument())
+    expandConfigPanel('置信度计算配置')
     const reopenedSwitch = await within(form).findByRole('switch', { name: '启用置信度计算' })
     expect(reopenedSwitch).not.toBeDisabled()
     expect(reopenedSwitch).not.toBeChecked()

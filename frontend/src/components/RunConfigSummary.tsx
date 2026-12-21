@@ -23,6 +23,11 @@
 //   STRATEGY_LABELS 中文映射（与起跑表单单选同源复用；历史列表的直选
 //   标签是固定短文案，不经此映射；词表外值回退原值）。与粒度行不同，
 //   该行恒渲染——策略没有「缺席」态；
+// - 整库直选 run（strategy=direct）不渲染多腿打分四分组与打标粒度行
+//   （2026-12-21）：直选候选池恒为内容级，produce 在策略分派处即返回，
+//   recall/ranking/confidence/scorer 与 target_scopes 均不消费（起跑表单
+//   同口径置灰）——meta 留痕这些键只为配置完整快照，照排会误导；顶层
+//   只剩输入档位 + 打标策略两行（档位仍生效：直选内容文本按档位渲染）；
 // - config null（旧 run 未留痕）与请求失败同走「暂无（旧 run 未留痕）」：
 //   辅助节静默降级不出错误横幅（摘要缺席不阻塞主视图）。
 import { useEffect, useState } from 'react'
@@ -149,6 +154,10 @@ export default function RunConfigSummary({ runId }: { runId: string }): JSX.Elem
     }
   }, [runId])
 
+  // 整库直选 run：多腿打分四分组与打标粒度行不渲染（口径见文件头说明；
+  // config 未落地时 false——分支只在对象态参与渲染）
+  const isDirect = config?.strategy === 'direct'
+
   return (
     <div
       data-testid="run-config-summary"
@@ -193,8 +202,11 @@ export default function RunConfigSummary({ runId }: { runId: string }): JSX.Elem
                     // 顶层 target_scopes（scope-unification 2026-12）不属四
                     // 分组：与档位行同区置顶；list → SCOPE_LABELS 中文 join
                     // （未知值回退原值——词表演进不破渲染）；老 run 缺键 /
-                    // null（None=全三级）→ 整行不渲染，不落「暂无」占位
-                    ...(Array.isArray(config.target_scopes) &&
+                    // null（None=全三级）→ 整行不渲染，不落「暂无」占位；
+                    // 直选 run 不渲染（候选池恒内容级，produce 策略分派处
+                    // 即返回，粒度不生效——起跑表单同口径置灰）
+                    ...(!isDirect &&
+                    Array.isArray(config.target_scopes) &&
                     config.target_scopes.length > 0
                       ? [
                           {
@@ -208,7 +220,11 @@ export default function RunConfigSummary({ runId }: { runId: string }): JSX.Elem
                       : []),
                   ]}
                 />
-                {GROUPS.filter((group) => config[group.key] !== undefined).map((group) => (
+                {/* 多腿打分四分组：直选 run 整节不渲染（meta 留痕只为配置
+                 * 完整快照，直选不消费——照排误导）；词表外 strategy 值按
+                 * 非 direct 处理，照常渲染 */}
+                {!isDirect &&
+                  GROUPS.filter((group) => config[group.key] !== undefined).map((group) => (
                   <div key={group.key} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                     <Typography.Text strong style={{ fontSize: 12.5 }}>
                       {group.title}

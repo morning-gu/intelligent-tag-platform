@@ -5,13 +5,15 @@
 //   默认仅内容级 + min 1 校验，载荷顶层 target_scopes 恒发——与
 //   input_modality 同层，不进三折叠面板）；
 // - 「打标粒度」上方挂「打标策略」单选（整库直选对照臂 2026-12-20：多腿
-//   打分 / 整库直选，默认多腿打分，载荷顶层 strategy 恒发）——选直选时用
-//   不到的配置置灰不可编辑（打标粒度、召回面板整组、评分与排序面板的相关
-//   性批大小/帧预算/评分臂证据权重/筛选阈值/Sf 权重/门控阈值、置信度面板
-//   整组），输入档位与全局输出上限保持可编辑；置灰只锁编辑不清值，值仍随
-//   请求发送（服务端照常接收并留痕，只是不生效）。唯一的例外是「启用置信
-//   度计算」：切到直选时自动关闭（直选不支持置信度计算，置灰后又无法
-//   操作）。「整库直选」的提示文案只在选中它时显示；
+//   打分 / 整库直选，默认多腿打分，载荷顶层 strategy 恒发）——选直选时
+//   多腿专属配置整块不渲染（2026-12-21 改隐藏、原逐控件置灰）：打标粒度
+//   与三折叠面板（召回/评分与排序的多腿字段/置信度计算）直选都不消费，
+//   卸载字段的值不进载荷（rc-field-form onFinish 只收挂载字段），服务端
+//   按缺省回落并照常留痕；输入档位与全局输出上限对直选仍生效（直选按
+//   档位渲染内容文本、产出数量 K 取全局输出上限）——上移基础表单区常驻
+//   挂载，不随策略隐藏。「启用置信度计算」切到直选时仍自动关（写表单值：
+//   载荷层已不会携带卸载字段，这里保的是切回多腿打分时开关显示「关」，
+//   用户开启过的状态不被带回）。「整库直选」的提示文案只在选中它时显示；
 // - 历史表状态列：整库直选 run 的行在状态标签后再挂一个「直选」标签
 //   （closed-direct-select 2026-12-20）——历史表没有 run id 列，标签挂在
 //   状态列、不新增列；多腿打分 run 与留痕缺 strategy 的旧 run 行保持原样；
@@ -22,9 +24,10 @@
 // - 顶部路径胶囊支持随时切换数据集根；
 // - 新建表单的 per-run 起跑配置（closed-run-config 2026-12 + closed-scorer
 //   2026-12-16 合并）收进三折叠面板（召回/评分与排序/置信度计算，默认
-//   收起）——评分臂单选已退役（Phase 5：v5 多维评分腿恒走），评分与排序
-//   面板自上而下：输入档位（控制相关性评分的输入材料）→ 相关性批大小 →
-//   评分臂证据权重 → 排序旋钮（M/Z/Sf/门控/legacy 证据权重），每项 extra
+//   收起，直选下整块不渲染）——评分臂单选已退役（Phase 5：v5 多维评分腿
+//   恒走），评分与排序面板自上而下：相关性批大小 → 帧预算 → 评分臂证据
+//   权重 → 筛选阈值 → Sf 权重 → 门控阈值（输入档位与全局输出上限已上移
+//   基础表单区——两键直选仍生效，须常驻挂载），每项 extra
 //   标注服务端缺省值
 //   （config-defaults 端点，失败降级占位不阻塞）；布尔开关的显示态对齐
 //   该缺省（未触碰显示=有效缺省，纯显示层——载荷语义不变）；提交载荷
@@ -261,7 +264,6 @@ function WeightTripleItem({
   ariaPrefix,
   extra,
   names,
-  disabled,
 }: {
   label: string
   ariaPrefix: string
@@ -271,8 +273,6 @@ function WeightTripleItem({
     keyof EvalFormValues,
     keyof EvalFormValues,
   ]
-  /** 整组置灰（整库直选下用不到的权重项）：只锁编辑不清值，值仍随提交。 */
-  disabled?: boolean
 }) {
   const [first, second, third] = names
   const form = Form.useFormInstance<EvalFormValues>()
@@ -301,7 +301,6 @@ function WeightTripleItem({
         >
           <InputNumber
             aria-label={`${ariaPrefix} a`}
-            disabled={disabled}
             min={0}
             step={0.05}
             style={{ width: '100%' }}
@@ -310,7 +309,6 @@ function WeightTripleItem({
         <Form.Item name={second} noStyle>
           <InputNumber
             aria-label={`${ariaPrefix} b`}
-            disabled={disabled}
             min={0}
             step={0.05}
             style={{ width: '100%' }}
@@ -319,7 +317,6 @@ function WeightTripleItem({
         <Form.Item name={third} noStyle>
           <InputNumber
             aria-label={`${ariaPrefix} c`}
-            disabled={disabled}
             min={0}
             step={0.05}
             style={{ width: '100%' }}
@@ -773,12 +770,15 @@ export default function ClosedEval() {
   }, [createOpen])
 
   /** 打标策略切换（整库直选对照臂 2026-12-20）：切到直选时把「启用置信度
-   * 计算」关掉——直选不支持置信度计算（服务端对「直选 + 开启」拒绝起跑），
-   * 而开关此时已置灰无法操作，不自动关闭会让用户被起跑错误卡住。写的是
-   * 表单值而不是在载荷层特殊处理：置灰的开关显示的就是将要发出的值；
-   * 切回多腿打分后保持关闭，直到用户再次打开。其余置灰字段保留原值、
-   * 照常随请求发送。在切换事件里写而不放在 effect 里：策略与开关值在
-   * 同一次点击内落进表单，不存在「已选直选而置信度仍开着」的中间状态。 */
+   * 计算」关掉——直选不支持置信度计算（服务端对「直选 + 开启」拒绝起跑）。
+   * 2026-12-21 起直选下置信度面板整面板隐藏：卸载字段的值本就不进载荷
+   * （onFinish 只收挂载字段，载荷层不会带上 true——400 卡死场景结构性
+   * 消失），这里写表单值保的是切回多腿打分时开关显示「关」——用户开启过
+   * 的状态不被带回。写表单值而不在载荷层特殊处理：面板重新挂载后显示的
+   * 就是将要发出的值；切回多腿打分后保持关闭，直到用户再次打开。其余
+   * 隐藏字段保留原值、切回后照旧回显。在切换事件里写而不放在 effect 里：
+   * 策略与开关值在同一次点击内落进表单，不存在「已选直选而置信度仍
+   * 开着」的中间状态。 */
   function handleStrategyChange(e: RadioChangeEvent) {
     if (e.target.value === 'direct') createForm.setFieldValue('confEnabled', false)
   }
@@ -1244,22 +1244,60 @@ export default function ClosedEval() {
                 onChange={handleStrategyChange}
               />
             </Form.Item>
+            {/* 打标粒度：多腿专属（直选候选池恒内容级，produce 策略分派处
+                即返回不消费粒度）——直选下整行不渲染；卸载字段的值不进
+                载荷，服务端按缺省「全三级」留痕，切回多腿打分恢复勾选态 */}
+            {!direct && (
+              <Form.Item
+                name="targetScopes"
+                label="打标粒度"
+                initialValue={['content']}
+                rules={[{ type: 'array', required: true, min: 1, message: '请至少选择一种打标粒度' }]}
+              >
+                <Checkbox.Group options={TAG_TARGET_SCOPE_OPTIONS} />
+              </Form.Item>
+            )}
+            {/* 输入档位与全局输出上限：直选仍生效（直选按档位渲染内容文本、
+                产出数量 K 取全局输出上限）——从评分与排序面板上移常驻挂载，
+                不随策略隐藏 */}
             <Form.Item
-              name="targetScopes"
-              label="打标粒度"
-              initialValue={['content']}
-              rules={[{ type: 'array', required: true, min: 1, message: '请至少选择一种打标粒度' }]}
+              name="inputModality"
+              label="输入档位"
+              initialValue="plot_dialogue"
+              tooltip="控制评分输入材料：relevance 腿按档位携带台词；选含关键帧档并配合评分臂证据权重（visual>0）时启用视觉腿"
             >
-              <Checkbox.Group options={TAG_TARGET_SCOPE_OPTIONS} disabled={direct} />
+              <Radio.Group
+                options={[
+                  { value: 'plot', label: '剧情' },
+                  { value: 'plot_dialogue', label: '剧情+台词' },
+                  { value: 'plot_dialogue_frame', label: '剧情+台词+关键帧' },
+                ]}
+              />
             </Form.Item>
+            <Form.Item
+              name="maxTags"
+              label="全局输出上限"
+              extra={`${defaultBadge(configDefaults, 'max_tags')}（只控内容级；场景/角色每挂载点最多 2）`}
+            >
+              <InputNumber
+                aria-label="全局输出上限"
+                min={0}
+                precision={0}
+                style={{ width: '100%' }}
+              />
+            </Form.Item>
+            {/* 多腿打分三折叠面板：直选下整块不渲染——多腿专属配置直选不
+                消费，卸载字段值不进载荷（服务端按缺省回落并照常留痕），
+                切回多腿打分恢复、先前值随 antd preserve 回显 */}
+            {!direct && (
             <Collapse
               size="small"
               items={[
                 {
                   key: 'recall',
                   label: '召回配置',
-                  // 整库直选不做召回：本面板整组随策略置灰（逐控件下发
-                  // disabled={direct}——新增字段须同步置灰）
+                  // 多腿专属面板：直选下随整块折叠面板不渲染（不再逐控件
+                  // 置灰——隐藏面板本身即不可编辑）
                   children: (
                     <>
                       <Form.Item
@@ -1269,7 +1307,6 @@ export default function ClosedEval() {
                       >
                         <Radio.Group
                           aria-label="召回模式"
-                          disabled={direct}
                           options={[
                             { value: 'per_dir', label: '分目录' },
                             { value: 'global', label: '全局' },
@@ -1283,7 +1320,6 @@ export default function ClosedEval() {
                       >
                         <InputNumber
                           aria-label="召回倍率"
-                          disabled={direct}
                           min={1}
                           precision={0}
                           style={{ width: '100%' }}
@@ -1296,7 +1332,6 @@ export default function ClosedEval() {
                       >
                         <InputNumber
                           aria-label="单目录召回上限"
-                          disabled={direct}
                           min={0}
                           precision={0}
                           style={{ width: '100%' }}
@@ -1309,7 +1344,6 @@ export default function ClosedEval() {
                       >
                         <InputNumber
                           aria-label="批次大小"
-                          disabled={direct}
                           min={1}
                           precision={0}
                           style={{ width: '100%' }}
@@ -1323,7 +1357,7 @@ export default function ClosedEval() {
                           checked: switchChecked(value, configDefaults?.generate_recall),
                         })}
                       >
-                        <Switch aria-label="生成式召回" disabled={direct} />
+                        <Switch aria-label="生成式召回" />
                       </Form.Item>
                     </>
                   ),
@@ -1331,27 +1365,11 @@ export default function ClosedEval() {
                 {
                   key: 'ranking',
                   label: '评分与排序配置',
-                  // 输入档位从基础表单区移入本面板：字段须常驻注册（收起也
-                  // 挂载）——否则未展开起跑时 inputModality 不进 values、
-                  // 载荷丢 input_modality 键（起跑测试的严格断言）。召回/
-                  // 置信度面板维持懒渲染不动。
-                  forceRender: true,
+                  // 多腿专属面板：直选下随整块折叠面板不渲染。输入档位与全局
+                  // 输出上限已上移基础表单区（两键直选仍生效，须常驻挂载）——
+                  // 本面板不再需要 forceRender
                   children: (
                     <>
-                      <Form.Item
-                        name="inputModality"
-                        label="输入档位"
-                        initialValue="plot_dialogue"
-                        tooltip="控制评分输入材料：relevance 腿按档位携带台词；选含关键帧档并配合下方评分臂证据权重（visual>0）时启用视觉腿"
-                      >
-                        <Radio.Group
-                          options={[
-                            { value: 'plot', label: '剧情' },
-                            { value: 'plot_dialogue', label: '剧情+台词' },
-                            { value: 'plot_dialogue_frame', label: '剧情+台词+关键帧' },
-                          ]}
-                        />
-                      </Form.Item>
                       <Form.Item
                         name="relevanceBatch"
                         label="相关性批大小"
@@ -1360,7 +1378,6 @@ export default function ClosedEval() {
                       >
                         <InputNumber
                           aria-label="相关性批大小"
-                          disabled={direct}
                           min={1}
                           precision={0}
                           style={{ width: '100%' }}
@@ -1373,7 +1390,6 @@ export default function ClosedEval() {
                       >
                         <InputNumber
                           aria-label="帧预算"
-                          disabled={direct}
                           precision={0}
                           style={{ width: '100%' }}
                         />
@@ -1383,22 +1399,7 @@ export default function ClosedEval() {
                         ariaPrefix="评分臂证据权重"
                         extra={`${weightsBadge(configDefaults, 'scorer_evi_weights')}（desc / dialogue / visual；visual=0 不调用视觉腿）`}
                         names={['scorerEviA', 'scorerEviB', 'scorerEviC']}
-                        disabled={direct}
                       />
-                      {/* 全局输出上限在直选下仍生效（直选的产出数量 K 取此值）——
-                          不随策略置灰 */}
-                      <Form.Item
-                        name="maxTags"
-                        label="全局输出上限"
-                        extra={`${defaultBadge(configDefaults, 'max_tags')}（只控内容级；场景/角色每挂载点最多 2）`}
-                      >
-                        <InputNumber
-                          aria-label="全局输出上限"
-                          min={0}
-                          precision={0}
-                          style={{ width: '100%' }}
-                        />
-                      </Form.Item>
                       <Form.Item
                         name="selectionThreshold"
                         label="筛选阈值"
@@ -1407,7 +1408,6 @@ export default function ClosedEval() {
                       >
                         <InputNumber
                           aria-label="筛选阈值"
-                          disabled={direct}
                           min={0}
                           max={1}
                           step={0.05}
@@ -1419,7 +1419,6 @@ export default function ClosedEval() {
                         ariaPrefix="Sf 权重"
                         extra={weightsBadge(configDefaults, 'sf_weights')}
                         names={['sfA', 'sfB', 'sfC']}
-                        disabled={direct}
                       />
                       <Form.Item
                         name="gateThreshold"
@@ -1429,7 +1428,6 @@ export default function ClosedEval() {
                       >
                         <InputNumber
                           aria-label="门控阈值"
-                          disabled={direct}
                           min={0}
                           max={1}
                           step={0.05}
@@ -1442,10 +1440,9 @@ export default function ClosedEval() {
                 {
                   key: 'confidence',
                   label: '置信度计算配置',
-                  // 整库直选不做打分、不支持置信度计算（服务端对「直选 + 开启
-                  // 置信度计算」拒绝起跑）：本面板整组随策略置灰，逐控件下发
-                  // disabled={direct}——新增字段须同步置灰。开关在切到直选时
-                  // 自动关闭（handleStrategyChange），本处只管置灰
+                  // 多腿专属面板：直选下随整块折叠面板不渲染（服务端对「直选 +
+                  // 开启置信度计算」拒绝起跑——切到直选时 handleStrategyChange
+                  // 已把开关值写关，切回多腿打分显示「关」）
                   children: (
                     <>
                       <Form.Item
@@ -1458,14 +1455,13 @@ export default function ClosedEval() {
                           checked: switchChecked(value, configDefaults?.enabled),
                         })}
                       >
-                        <Switch aria-label="启用置信度计算" disabled={direct} />
+                        <Switch aria-label="启用置信度计算" />
                       </Form.Item>
                       <WeightTripleItem
                         label="置信度权重"
                         ariaPrefix="置信度权重"
                         extra={weightsBadge(configDefaults, 'weights')}
                         names={['confA', 'confB', 'confC']}
-                        disabled={direct}
                       />
                       <Form.Item
                         name="varianceTolerance"
@@ -1474,7 +1470,6 @@ export default function ClosedEval() {
                       >
                         <InputNumber
                           aria-label="方差容忍度"
-                          disabled={direct}
                           min={0.01}
                           step={0.05}
                           style={{ width: '100%' }}
@@ -1487,7 +1482,6 @@ export default function ClosedEval() {
                       >
                         <InputNumber
                           aria-label="融合系数（J）"
-                          disabled={direct}
                           min={0}
                           max={1}
                           step={0.05}
@@ -1499,6 +1493,7 @@ export default function ClosedEval() {
                 },
               ]}
             />
+            )}
             <Space wrap>
               {/* 并发准入由后端全形态合计 cap 把关（409 经既有错误提示透出
                   detail）——前端不再因活跃 run 禁跑、无互斥提示 */}
