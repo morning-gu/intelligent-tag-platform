@@ -42,7 +42,7 @@ def test_parallel_search_and_conflicts(monkeypatch, content_fixture):
             if "衍生梗" in system:
                 return response(
                     tags=[
-                        dict(tag=t, dir="热梗", level=l)
+                        dict(tag=t, desc="热梗的通用释义", reason="片中出处与观众用法", level=l)
                         for t, l in [("A", "scene"), ("a", "content"), ("A!", "scene")]
                     ]
                 )
@@ -58,6 +58,7 @@ def test_parallel_search_and_conflicts(monkeypatch, content_fixture):
     assert len(calls) == 10
     assert [(c.tag, c.level) for c in rows] == [("A", "content"), ("a", "content"), ("A!", "scene")]
     assert (rows[0].desc, rows[0].reason) == ("词", "理由")
+    assert all(c.dir_path == "热梗" and c.scenes == () for c in rows[1:])
     assert dropped[0]["kept"] == rows[0].candidate_id
     assert "web_derived" in timing["stages_ms"] and "web_generic" in timing["stages_ms"]
     assert any(c["stage"] == "web_derived" for c in timing["model_calls"])
@@ -91,7 +92,7 @@ def test_early_submission_and_failure_isolation(monkeypatch, content_fixture):
             if "衍生梗" in messages[0]["content"]:
                 if len(messages) == 2:
                     return response(source="community", why="验证", query="词")
-                return response(tags=[dict(tag="片梗", dir="热梗")])
+                return response(tags=[dict(tag="旧错路由", dir="其他"), dict(tag="片梗", dir="热梗")])
             return LLMResponse("", {}, {"error": "单次调用超过 180s"}, False)
 
     monkeypatch.setattr(runner, "_client", lambda *args: Client())

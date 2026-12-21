@@ -12,7 +12,8 @@ async def discover(session, dirs):
     target = Target("content", session.spec.asset_id)
     for draft in await session.run("web_derived", DERIVED_MEME_SEARCH_PROMPT, DERIVED_MEME_SEARCH_USER):
         proposal = draft.proposal
-        if proposal.path == ASSET_MEME_DIR_PATH:
+        # 目录由程序指定。兼容旧响应中的显式目录，仍拒绝指向其他目录的结果。
+        if not proposal.path or proposal.path == ASSET_MEME_DIR_PATH:
             result.append(
                 OpenCandidate(
                     draft.candidate_id,
