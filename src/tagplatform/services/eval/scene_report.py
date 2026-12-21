@@ -38,6 +38,14 @@ P@2/R@2/nDCG@2/HitRate@2。内容级报告（report.py + closed_ranking.py）的
 标注消费（TYPE_CHECKING 引用，运行时零反向依赖 service）；`_dump_json` /
 `NOTE_SILVER` / `BANNER_PARTIAL` 从 report.py import（不复制）——脚本与
 未来离线工具可独立复用（与 closed_ranking.py §9.4 同款约束）。
+
+泛化口径（character-closed-eval）：报告三件套按挂载粒度（mount）抽核
+——`_assemble_mount_report` / `_render_mount_md` / `_write_mount_report`
+是与粒度无关的私有核，公开面全是场景薄壳（挂载身份四参：target_type /
+evaluation_scope / 报告标题 / metrics.csv section）；角色级
+（character_report 薄壳）复用同核。口径常量随之 MOUNT 化：MOUNT_* 是
+单一事实源（两粒度共用同一 schema / θ×K 网格 / 主格），SCENE_* 为同物
+旧名别名（兼容旧引用保留导出，__all__ 双名都在）。
 """
 from __future__ import annotations
 
@@ -67,6 +75,12 @@ if TYPE_CHECKING:
     from tagplatform.services.eval.service import MovieResult
 
 __all__ = [
+    "MOUNT_KS",
+    "MOUNT_PRIMARY_K",
+    "MOUNT_PRIMARY_THETA",
+    "MOUNT_SCHEMA_VERSION",
+    "MOUNT_THETAS",
+    "MOUNT_TOP_K",
     "SCENE_KS",
     "SCENE_PRIMARY_K",
     "SCENE_PRIMARY_THETA",
@@ -82,27 +96,43 @@ __all__ = [
 ]
 
 # ---------------------------------------------------------------- 常量
+#
+# 口径常量按挂载粒度（mount）命名单一事实源：场景级（本模块薄壳）与角
+# 色级（character_report 薄壳）共用同一套 schema / θ×K 网格 / 主格——
+# 两粒度报告的唯一差异是挂载身份四参（target_type / evaluation_scope /
+# 报告标题 / metrics.csv section）。SCENE_* 是 MOUNT_* 的同物旧名别名
+# （同物同值，兼容旧引用保留导出；仓内引用已迁 MOUNT_*）。
 
-# report.json 口径版本（schema 3：场景级独立 schema，不与内容级 schema 2 混排）
-SCENE_SCHEMA_VERSION = 3
+# report.json 口径版本（schema 3：挂载级独立 schema，不与内容级 schema 2 混排）
+MOUNT_SCHEMA_VERSION = 3
+SCENE_SCHEMA_VERSION = MOUNT_SCHEMA_VERSION
 # 相关门槛网格（分级 GT 主看 0.8、辅助 0.5；0/1 GT 主看 1——0/1 下 0.8 与
 # 1 的相关集相同，两行格值一致）
-SCENE_THETAS: tuple[float, ...] = (0.5, 0.8, 1.0)
-# 截断位置网格（主 K=2 = 产品口径每场景 Top 2；K=1 诊断「Top 1 就对」）
-SCENE_KS: tuple[int, ...] = (1, 2)
-# 每场景产出入样上限（产品口径：anchor_top_select 每场景 Top 2——超产
+MOUNT_THETAS: tuple[float, ...] = (0.5, 0.8, 1.0)
+SCENE_THETAS = MOUNT_THETAS
+# 截断位置网格（主 K=2 = 产品口径每挂载 Top 2；K=1 诊断「Top 1 就对」）
+MOUNT_KS: tuple[int, ...] = (1, 2)
+SCENE_KS = MOUNT_KS
+# 每挂载产出入样上限（产品口径：anchor_top_select 每场景 Top 2——超产
 # 截断与 k 网格无关，k>2 的诊断格按短产出罚分语义计）
-SCENE_TOP_K = 2
+MOUNT_TOP_K = 2
+SCENE_TOP_K = MOUNT_TOP_K
 # macro_movie 辅助口径的取格（主格：分级 GT 主门槛 0.8 × 主 K=2；0/1 GT
 # 下 θ=0.8 与 θ=1.0 相关集相同，主格对两种 GT 形制都有定义；调用方网格
 # 不含主格时四值 None——宁缺勿假）
-SCENE_PRIMARY_THETA = 0.8
-SCENE_PRIMARY_K = 2
+MOUNT_PRIMARY_THETA = 0.8
+MOUNT_PRIMARY_K = 2
+SCENE_PRIMARY_THETA = MOUNT_PRIMARY_THETA
+SCENE_PRIMARY_K = MOUNT_PRIMARY_K
+
+# 场景薄壳的报告标题（md 一级标题；assemble/render/write 三壳同值）
+_SCENE_REPORT_TITLE = "场景级闭环评测报告"
 
 # 网格四指标（grid 行、macro_movie、metrics.csv 行序共用）
 _SCENE_METRICS = ("precision", "recall", "ndcg", "hit_rate")
-# metrics.csv 长表列（spec §4.6：section ∈ {scene, prior}；random_baseline
-# 仅 scene 行填解析随机值——nDCG/HitRate 无解析式留空）
+# metrics.csv 长表列（spec §4.6：grid 行 section 随薄壳 csv_section——
+# 场景 "scene"、角色 "character"，先验行恒 "prior"；random_baseline 仅
+# grid 行填解析随机值——nDCG/HitRate 无解析式留空）
 _CSV_HEADER = ("section", "theta", "k", "metric", "macro", "ci_low",
                "ci_high", "random_baseline")
 
@@ -114,7 +144,7 @@ class SceneSample:
     """一条场景评测样本：该场景的系统产出排序 + 场景 GT 相关度表。
 
     - `ranked`：系统给该场景打出的 tag_id，**按系统分从高到低**，至多
-      `SCENE_TOP_K` 条（产品口径每场景 Top 2）；
+      `MOUNT_TOP_K` 条（产品口径每场景 Top 2）；
     - `relevance`：场景 GT 向量 ∩ 标签库（`{tag_id: gt 分}`）——空表表示
       该场景 GT 全在库外（invalid，不进任何平均，只进核算）；
     - `label`：仅用于输出的样本标识 `"{tt}:{scene_id}"`——每个计分样本
@@ -130,13 +160,15 @@ class SceneSample:
 
 def _scene_samples(results: list[MovieResult],
                    scene_gt: dict[str, dict[str, dict[str, float]]],
-                   universe: set[str]) -> tuple[list[SceneSample], dict]:
+                   universe: set[str],
+                   target_type: str = "scene") -> tuple[list[SceneSample], dict]:
     """ok 片 × 该片 GT 场景 → 计分样本 + 场景核算（不进平均的单独计数）。
 
-    - `ranked` = produced 行中 `target_type=="scene"` 且
-      `target_id==scene_id` 且 tag_id 在库内的条目，防御性排
+    - `ranked` = produced 行中 `target_type==target_type`（挂载粒度形参，
+      缺省 "scene"——角色级薄壳同核传 "character"，ranked 过滤随粒度走）
+      且 `target_id==scene_id` 且 tag_id 在库内的条目，防御性排
       `(-sf, tag_id)`（produced 本已排好，但本函数是公共入口，不信任输入
-      序）后取前 `SCENE_TOP_K`；非 GT 场景的产出行不参与任何样本（评测
+      序）后取前 `MOUNT_TOP_K`；非 GT 场景的产出行不参与任何样本（评测
       过滤后恒为零产出，即便出现也不计分）；
     - `relevance` = 场景 GT 向量 ∩ universe（空 → invalid，不进平均）；
     - 跨场景不去重、不做同标签代表制——场景计分是实例级；
@@ -165,11 +197,11 @@ def _scene_samples(results: list[MovieResult],
                 continue
             rows = [row for row in result.produced
                     if row.get("tag_id") in universe
-                    and row.get("target_type") == "scene"
+                    and row.get("target_type") == target_type
                     and row.get("target_id") == scene_id]
             rows.sort(key=lambda row: (-float(row.get("sf", 0.0)),
                                        row["tag_id"]))
-            ranked = tuple(row["tag_id"] for row in rows[:SCENE_TOP_K])
+            ranked = tuple(row["tag_id"] for row in rows[:MOUNT_TOP_K])
             if not ranked:
                 no_output += 1
             valid += 1
@@ -257,7 +289,7 @@ def _grid_rows(samples: list[SceneSample], thetas: Sequence[float],
                 "precision_random": macro_average([p for p, _ in randoms]),
                 "recall_random": macro_average([r for _, r in randoms]),
             })
-            if theta == SCENE_PRIMARY_THETA and k == SCENE_PRIMARY_K:
+            if theta == MOUNT_PRIMARY_THETA and k == MOUNT_PRIMARY_K:
                 movie_macro = _movie_means(valid, values)
     return rows, (movie_macro if movie_macro is not None
                   else {metric: None for metric in _SCENE_METRICS})
@@ -296,41 +328,54 @@ def _random_rows(grid: list[dict]) -> list[dict]:
 
 # ---------------------------------------------------------------- 报告组装
 
-def assemble_scene_report(results: list[MovieResult],
-                          scene_gt: dict[str, dict[str, dict[str, float]]],
-                          tag_universe: Sequence[str],
-                          *,
-                          thetas: Sequence[float] = SCENE_THETAS,
-                          ks: Sequence[int] = SCENE_KS,
-                          random_pool_size: int | None = None,
-                          meta: dict) -> dict:
-    """干跑结果 × 场景 GT → report.json 结构（schema 3，spec §4.6 + CI 扩展）。
+def _assemble_mount_report(results: list[MovieResult],
+                           gt: dict[str, dict[str, dict[str, float]]],
+                           universe: set[str],
+                           *,
+                           thetas: Sequence[float],
+                           ks: Sequence[int],
+                           random_pool_size: int | None,
+                           meta: dict,
+                           target_type: str,
+                           evaluation_scope: str,
+                           report_title: str,
+                           csv_section: str) -> dict:
+    """干跑结果 × 挂载粒度 GT → report.json 结构（schema 3，spec §4.6 +
+    CI 扩展）——粒度无关报告核：`assemble_scene_report`（场景薄壳）与
+    `assemble_character_report`（角色薄壳，character_report）喂同一套
+    形参，系统与先验两条管线喂同一套 `_grid_rows`（基线与系统吃完全相同
+    的指标管线，格值才可比）。样本构造 / 计分 / 双宏平均 / 基线 / 核算
+    口径见各 helper 与模块 docstring——本函数只做装配。
 
-    样本构造 / 计分 / 双宏平均 / 基线 / 核算口径见各 helper 与模块
-    docstring——本函数只做装配：系统与先验两条管线喂同一套
-    `_grid_rows`（基线与系统吃完全相同的指标管线，格值才可比）。
-
-    `random_pool_size`（拍板 2026-12-21）：随机基线的抽样池 = 库场景标签
-    全集（服务传库 scene 粒度标签数）。0/1「只写相关行」GT 下逐场景
-    n=|relevance|=r 会使 E[P] 恒 1.0 退化（示例 run 实测）——分母改抽样
-    池后恢复信息量。缺省 None → 回落 |tag_universe|（GT∩库，仍优于旧口径
-    的 n=|relevance|；直接调用方不传时的合理近似）。
+    - `target_type`：样本 ranked 过滤的挂载粒度（`_scene_samples` 形参）；
+    - `evaluation_scope`：report dict 自描述键（历史行按粒度分组的依据）；
+    - `report_title` / `csv_section`：mount 身份声明——md 标题由
+      `_render_mount_md`、metrics.csv grid 行 section 由
+      `_write_mount_report` 以薄壳传入的同值取用，本函数不消费（身份
+      四参集中一处声明，两粒度差异一目了然）；
+    - `universe`：标签库全集（已 ∩ GT 标签，薄壳传 `set(tag_universe)`），
+      样本 relevance 与先验序都以此为域；
+    - `random_pool_size`（拍板 2026-12-21）：随机基线的抽样池 = 库挂载
+      粒度标签全集（服务传库对应粒度标签数）。0/1「只写相关行」GT 下
+      单实例 n=|relevance|=r 会使 E[P] 恒 1.0 退化（示例 run 实测）——
+      分母改抽样池后恢复信息量。缺省 None → 回落 |universe|（GT∩库，
+      仍优于旧口径的 n=|relevance|；直接调用方不传时的合理近似）。
 
     banner / warning 语义与内容级一致：status != succeeded 或
     done < total → 部分运行 banner（取消/中止/缩量跑都不可与全量横比）；
     失败率（failed/movies total）> 10% → 小样本警示，否则 None。
     `calibre` 字段与内容级同款（口径三件套随报告落盘，跨 run 可归因）。
     """
-    universe = set(tag_universe)
-    samples, scenes_acc = _scene_samples(results, scene_gt, universe)
+    samples, scenes_acc = _scene_samples(results, gt, universe,
+                                         target_type=target_type)
     random_pool = (random_pool_size
                    if isinstance(random_pool_size, int) and random_pool_size > 0
                    else len(universe))
     grid, movie_macro = _grid_rows(samples, thetas, ks, random_pool)
 
-    prior_ranked = _prior_ranking(scene_gt, universe)
+    prior_ranked = _prior_ranking(gt, universe)
     prior_samples = [SceneSample(tt=s.tt, scene_id=s.scene_id,
-                                 ranked=prior_ranked[:SCENE_TOP_K],
+                                 ranked=prior_ranked[:MOUNT_TOP_K],
                                  relevance=s.relevance, label=s.label)
                      for s in samples]
     prior_grid, _ = _grid_rows(prior_samples, thetas, ks, random_pool)
@@ -352,8 +397,8 @@ def assemble_scene_report(results: list[MovieResult],
                    f"{movies_total}）超过 10%：成功样本少，指标波动大，勿"
                    "单独引用；失败影片见 failed_movies")
     return {
-        "schema": SCENE_SCHEMA_VERSION,
-        "evaluation_scope": "scene",
+        "schema": MOUNT_SCHEMA_VERSION,
+        "evaluation_scope": evaluation_scope,
         "banner": banner,
         "warning": warning,
         "sample_accounting": {
@@ -379,6 +424,29 @@ def assemble_scene_report(results: list[MovieResult],
     }
 
 
+def assemble_scene_report(results: list[MovieResult],
+                          scene_gt: dict[str, dict[str, dict[str, float]]],
+                          tag_universe: Sequence[str],
+                          *,
+                          thetas: Sequence[float] = MOUNT_THETAS,
+                          ks: Sequence[int] = MOUNT_KS,
+                          random_pool_size: int | None = None,
+                          meta: dict) -> dict:
+    """干跑结果 × 场景 GT → report.json 结构（schema 3，spec §4.6 + CI 扩展）。
+
+    场景薄壳（`_assemble_mount_report` + 场景身份四参：挂载
+    target_type="scene"、evaluation_scope="scene"、报告标题「场景级闭环
+    评测报告」、metrics.csv section "scene"）；口径细节见核 docstring。
+    """
+    return _assemble_mount_report(results, scene_gt, set(tag_universe),
+                                  thetas=thetas, ks=ks,
+                                  random_pool_size=random_pool_size,
+                                  meta=meta, target_type="scene",
+                                  evaluation_scope="scene",
+                                  report_title=_SCENE_REPORT_TITLE,
+                                  csv_section="scene")
+
+
 # ---------------------------------------------------------------- md 渲染
 
 def _fmt(value) -> str:
@@ -396,14 +464,15 @@ def _fmt_cal(value) -> str:
     return "暂无" if value is None or value == "" else str(value)
 
 
-def render_scene_report_md(report: dict) -> str:
-    """report dict → 人读 markdown（report.md，与 report.json 同数据）。
+def _render_mount_md(report: dict, title: str) -> str:
+    """report dict → 人读 markdown（粒度无关渲染核，report.md 与
+    report.json 同数据）：标题随 `title` 形参走（场景/角色薄壳各传各的）。
 
     头部固定渲染 banner / warning（部分口径不藏在正文里）与样本核算 +
     银标准警示（note）；节序：θ×K 网格（四指标 ± CI）、双宏平均对照、
     随机/先验基线表、失败清单、口径。None 一律「暂无」。
     """
-    lines: list[str] = ["# 场景级闭环评测报告", ""]
+    lines: list[str] = [f"# {title}", ""]
     if report.get("banner"):
         lines += [f"> ⚠ {report['banner']}", ""]
     if report.get("warning"):
@@ -431,12 +500,12 @@ def render_scene_report_md(report: dict) -> str:
             f"{_fmt(g['precision_random'])} | {_fmt(g['recall_random'])} |")
     mm = report["macro_movie"]
     primary = next((g for g in report["grid"]
-                    if g["theta"] == SCENE_PRIMARY_THETA
-                    and g["k"] == SCENE_PRIMARY_K), None)
+                    if g["theta"] == MOUNT_PRIMARY_THETA
+                    and g["k"] == MOUNT_PRIMARY_K), None)
     lines += [
         "",
-        f"## 双宏平均对照（主格 θ={SCENE_PRIMARY_THETA}、"
-        f"K={SCENE_PRIMARY_K}）",
+        f"## 双宏平均对照（主格 θ={MOUNT_PRIMARY_THETA}、"
+        f"K={MOUNT_PRIMARY_K}）",
         "",
         "| 口径 | P@K | R@K | nDCG@K | HitRate@K |",
         "|---|---|---|---|---|",
@@ -501,16 +570,23 @@ def render_scene_report_md(report: dict) -> str:
     return "\n".join(lines)
 
 
+def render_scene_report_md(report: dict) -> str:
+    """report dict → 人读 markdown（场景薄壳：`_render_mount_md` + 场景
+    标题「场景级闭环评测报告」；正文节文案两粒度共用）。"""
+    return _render_mount_md(report, _SCENE_REPORT_TITLE)
+
+
 # ---------------------------------------------------------------- 落盘
 
-def write_scene_report(run_dir: Path, report: dict) -> None:
-    """场景报告三件套落盘：report.json / report.md / metrics.csv。
-
-    与内容级 `write_report` 同构（写序在 meta/raw 之后由 worker 调用；
-    报告层只读写文件，DB 零写入）。metrics.csv 长表 section ∈
-    {scene, prior}：grid 四指标行（random_baseline 填解析随机值——
-    nDCG/HitRate 无解析式留空）+ 先验基线四指标行（random_baseline 空）；
-    None → 空格。
+def _write_mount_report(run_dir: Path, report: dict,
+                        csv_section: str, title: str) -> None:
+    """挂载报告三件套落盘核（粒度无关）：report.json / report.md /
+    metrics.csv。与内容级 `write_report` 同构（写序在 meta/raw 之后由
+    worker 调用；报告层只读写文件，DB 零写入）。metrics.csv 长表
+    section：grid 四指标行 = `csv_section` 形参（场景 "scene"/角色
+    "character"——薄壳各传各的，random_baseline 填解析随机值——nDCG/
+    HitRate 无解析式留空）+ 先验基线四指标行（恒 "prior"，random_baseline
+    空）；md 标题 = `title` 形参；None → 空格。
     """
 
     def _cell(value) -> str:
@@ -520,14 +596,14 @@ def write_scene_report(run_dir: Path, report: dict) -> None:
         return ("", "") if not ci else (str(ci[0]), str(ci[1]))
 
     _dump_json(run_dir / "report.json", report)
-    (run_dir / "report.md").write_text(render_scene_report_md(report),
+    (run_dir / "report.md").write_text(_render_mount_md(report, title),
                                        encoding="utf-8")
     with open(run_dir / "metrics.csv", "w", encoding="utf-8",
               newline="") as f:
         writer = csv.writer(f)
         writer.writerow(_CSV_HEADER)
         for section, rows, with_random in (
-                ("scene", report["grid"], True),
+                (csv_section, report["grid"], True),
                 ("prior", (report.get("baselines") or {}).get("prior")
                  or [], False)):
             for g in rows:
@@ -537,6 +613,12 @@ def write_scene_report(run_dir: Path, report: dict) -> None:
                                    if with_random else "")
                     writer.writerow([section, g["theta"], g["k"], metric,
                                      _cell(g[metric]), lo, hi, random_cell])
+
+
+def write_scene_report(run_dir: Path, report: dict) -> None:
+    """场景报告三件套落盘（薄壳：`_write_mount_report` + 场景身份——
+    grid 行 section="scene"、标题「场景级闭环评测报告」）。"""
+    _write_mount_report(run_dir, report, "scene", _SCENE_REPORT_TITLE)
 
 
 # ------------------------------------------------ 读侧（badcase 场景视图，Phase 3b）
@@ -624,18 +706,20 @@ def _scene_metrics(ranked: tuple[str, ...], relevance: dict[str, float],
     return (p, r, ndcg, bool(hit))
 
 
-def _outcome_by_mount(trace: dict, target_id: str) -> dict[str, str | None]:
+def _outcome_by_mount(trace: dict, target_id: str,
+                      target_type: str = "scene") -> dict[str, str | None]:
     """trace 候选行 → 该挂载的 tag_id 键控结局表（Phase 3b 读侧新增）。
 
-    按 (tag_id, "scene", target_id) 复合键过滤候选——同标签跨场景结局互
-    不串扰：他场景的 kept 不掩护本场景的 unrecalled（movie_breakdown
-    ._outcome_by_tag 的场景级对应物，那里按 tag_id 跨挂载聚合、不改）。
-    ProduceTrace 候选按复合键去重在册（同挂载同标签至多一行），防御性
-    首遇胜出。老快照行缺 target 键 → 天然滤空（回空表 → unrecalled，
-    「没召回」语义不因缺键误判成 kept）。"""
+    按 (tag_id, target_type, target_id) 复合键过滤候选（`target_type`
+    挂载粒度形参，缺省 "scene"——角色级薄壳同核传 "character"）——同标签
+    跨实例结局互不串扰：他场景的 kept 不掩护本场景的 unrecalled（
+    movie_breakdown._outcome_by_tag 的场景级对应物，那里按 tag_id 跨挂载
+    聚合、不改）。ProduceTrace 候选按复合键去重在册（同挂载同标签至多
+    一行），防御性首遇胜出。老快照行缺 target 键 → 天然滤空（回空表 →
+    unrecalled，「没召回」语义不因缺键误判成 kept）。"""
     by_tag: dict[str, str | None] = {}
     for candidate in trace.get("candidates") or []:
-        if (candidate.get("target_type") != "scene"
+        if (candidate.get("target_type") != target_type
                 or candidate.get("target_id") != target_id):
             continue
         tag_id = candidate.get("tag_id")
@@ -664,8 +748,8 @@ def _scene_meta(content: "ContentJSON | None",
 
 def scene_summaries(rows: list[dict], scene_library_ids: set[str], *,
                     universe: Sequence[str] | None = None,
-                    theta: float = SCENE_PRIMARY_THETA,
-                    k: int = SCENE_PRIMARY_K) -> dict:
+                    theta: float = MOUNT_PRIMARY_THETA,
+                    k: int = MOUNT_PRIMARY_K) -> dict:
     """逐场景摘要（badcase 场景视图主表，spec §5.2/§6.4）：raw 行 × 该行
     嵌套 gt 的每个场景一行。
 
@@ -722,8 +806,8 @@ def scene_summaries(rows: list[dict], scene_library_ids: set[str], *,
 def scene_detail(rows: list[dict], tt: str, scene_id: str,
                  library_ids: set[str], library_names: dict[str, str], *,
                  universe: Sequence[str] | None = None,
-                 theta: float = SCENE_PRIMARY_THETA,
-                 k: int = SCENE_PRIMARY_K,
+                 theta: float = MOUNT_PRIMARY_THETA,
+                 k: int = MOUNT_PRIMARY_K,
                  content: "ContentJSON | None" = None) -> dict | None:
     """单场景明细（badcase 场景视图抽屉载荷，spec §5.3/§6.5）。
 

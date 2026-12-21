@@ -107,7 +107,7 @@ from tagplatform.services.eval.dataset import (
 from tagplatform.services.eval.movie_breakdown import breakdown_movie, summarize_movies
 from tagplatform.services.eval.open_report import OPEN_REPORT_SCHEMA_VERSION
 from tagplatform.services.eval.scene_report import (
-    SCENE_THETAS,
+    MOUNT_THETAS,
     scene_detail,
     scene_summaries,
 )
@@ -572,7 +572,7 @@ class SceneSummaryRowOut(BaseModel):
 
 class SceneSummaryOut(BaseModel):
     """场景摘要包层（spec §5.2，恰三键）：theta/k 为实际取值（query 或
-    缺省主格 SCENE_PRIMARY_THETA/K = 0.8/2）。"""
+    缺省主格 MOUNT_PRIMARY_THETA/K = 0.8/2）。"""
 
     theta: float
     k: int
@@ -1395,10 +1395,10 @@ def get_run_scenes(service, settings: Settings, run_id: str,
     名称回填）；失败置顶、P 升序的坏例优先。"""
     params: dict = {}
     if theta is not None:
-        if not any(theta == t for t in SCENE_THETAS):
+        if not any(theta == t for t in MOUNT_THETAS):
             raise HTTPException(
                 status_code=400,
-                detail=f"theta 需为场景档位之一：{list(SCENE_THETAS)}")
+                detail=f"theta 需为场景档位之一：{list(MOUNT_THETAS)}")
         params["theta"] = theta
     meta, rows = _scene_run_read(settings, run_id)
     _, scene_library_ids, _ = _scene_library_parts(settings, run_id)

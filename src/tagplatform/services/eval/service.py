@@ -100,11 +100,11 @@ from tagplatform.services.eval.report import (
     write_report,
 )
 from tagplatform.services.eval.scene_report import (
-    SCENE_KS,
-    SCENE_PRIMARY_K,
-    SCENE_PRIMARY_THETA,
-    SCENE_SCHEMA_VERSION,
-    SCENE_THETAS,
+    MOUNT_KS,
+    MOUNT_PRIMARY_K,
+    MOUNT_PRIMARY_THETA,
+    MOUNT_SCHEMA_VERSION,
+    MOUNT_THETAS,
     assemble_scene_report,
     write_scene_report,
 )
@@ -742,9 +742,9 @@ class ClosedEvalService:
             # 档位全局固定（报告重设计 2026-12-01）：meta 只作展示留痕，
             # worker 装配报告/读侧校验一律走常量——粒度二形各记各的网格
             # （content θ×K 与 scene θ×K 不同，按 evaluation_scope 取）
-            "thetas": list(SCENE_THETAS if eval_scope == "scene"
+            "thetas": list(MOUNT_THETAS if eval_scope == "scene"
                            else DEFAULT_THETAS),
-            "ks": list(SCENE_KS if eval_scope == "scene" else DEFAULT_KS),
+            "ks": list(MOUNT_KS if eval_scope == "scene" else DEFAULT_KS),
             "concurrency": concurrency,
         }
         job = _EvalJob(run_id=run_id, movies=list(selected), gt=gt,
@@ -1186,7 +1186,7 @@ class ClosedEvalService:
         """report.json → 记录行摘要指标（版本门二形，scene-closed-eval）。
 
         schema==3 且 evaluation_scope=="scene"（场景级）：θ=0.8 K=2 主格
-        （SCENE_PRIMARY_THETA/SCENE_PRIMARY_K）直取 → p2/r2/ndcg2/hit2，
+        （MOUNT_PRIMARY_THETA/MOUNT_PRIMARY_K）直取 → p2/r2/ndcg2/hit2，
         另带 evaluation_scope 键（历史行自描述粒度）；格缺/null → 对应键
         None；内容五键恒 None（粒度二形不混排）。
         schema==2（内容级，报告重设计 2026-12-01）：现行为五指标，不写
@@ -1214,15 +1214,15 @@ class ClosedEvalService:
         def _num(value):
             return value if isinstance(value, (int, float)) else None
 
-        if (report.get("schema") == SCENE_SCHEMA_VERSION
+        if (report.get("schema") == MOUNT_SCHEMA_VERSION
                 and report.get("evaluation_scope") == "scene"):
             # 场景级摘要（scene-closed-eval）：主格直取，四键 None≠0
             summary["evaluation_scope"] = "scene"
             grid = report.get("grid")
             cell = next(
                 (c for c in grid if isinstance(c, dict)
-                 and c.get("theta") == SCENE_PRIMARY_THETA
-                 and c.get("k") == SCENE_PRIMARY_K), None) \
+                 and c.get("theta") == MOUNT_PRIMARY_THETA
+                 and c.get("k") == MOUNT_PRIMARY_K), None) \
                 if isinstance(grid, list) else None
             summary["p2"] = _num(cell.get("precision")) if cell else None
             summary["r2"] = _num(cell.get("recall")) if cell else None
@@ -1568,7 +1568,7 @@ class ClosedEvalService:
         _dump_json(run_dir / "raw_results.json", rows)
         if job.eval_scope == "scene":
             # 场景级终态（scene-closed-eval）：schema 3 报告三件套——
-            # θ×K 网格取 scene_report 常量档（SCENE_THETAS/SCENE_KS），
+            # θ×K 网格取 scene_report 常量档（MOUNT_THETAS/MOUNT_KS），
             # 先验基线吃 job.gt 全表（裁决 2）。breakdown.json 跳过：
             # 影片级汇总 summarize_movies 按 content 行算、嵌套 gt 不兼容
             # ，影片级汇总走 /scenes 场景明细端点（Task 9）。
