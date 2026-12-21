@@ -58,6 +58,9 @@ if str(_REPO_ROOT / "src") not in sys.path:
 from tagplatform.capabilities.llm.client import make_llm_client
 from tagplatform.services.content.dataset import DatasetReader
 from tagplatform.services.eval.dataset import CHARACTER_GT_HEADER
+from tagplatform.services.generation.closed.scorer import (
+    _MAX_SCORING_CHARACTERS as MAX_CHARACTERS,
+)
 from tagplatform.settings import Settings
 
 # ---------------------------------------------------------------- 常量
@@ -69,10 +72,6 @@ DEFAULT_OUTPUT = "gt/character-seed-draft.csv"
 
 # character 粒度（标签库 applicable_scope=character）之外的标签不进候选清单
 CHARACTER_SCOPE = "character"
-
-# 角色锚点：每片 characters[] 表序前 10（GT 规范与 producer 池同源上限
-# ——与 closed/scorer._MAX_SCORING_CHARACTERS 同一口径，两处须同步改）
-MAX_CHARACTERS = 10
 
 # prompt 截断预算（防止超长材料撑爆上下文；GT 预标只需要足够辨别的证据）
 DESC_MAX_CHARS = 400

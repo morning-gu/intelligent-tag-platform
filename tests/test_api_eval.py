@@ -1404,7 +1404,7 @@ def test_run_scenes_endpoint(client):
 
 
 def test_run_scenes_theta_validation(client):
-    """θ 档位校验（movies 端点同款语义校验集中编排层）：场景档位外 → 400
+    """θ 档位校验（movies 端点同款语义校验集中编排层）：挂载档位外 → 400
     带合法值清单。"""
     _seed_dataset_and_library(client)
     _write_scene_run(client)

@@ -1528,7 +1528,7 @@ def _scene_universe(meta: dict) -> set[str] | None:
 def get_run_scenes(service, settings: Settings, run_id: str,
                    theta: float | None) -> SceneSummaryOut:
     """run 的场景摘要（badcase 场景视图主表，spec §5.2）：逐片逐场景四
-    指标行（P/R/nDCG/Hit@K），θ 门可拆（场景档位 0.5/0.8/1.0，档外 400
+    指标行（P/R/nDCG/Hit@K），θ 门可拆（挂载档位 0.5/0.8/1.0，档外 400
     带合法清单——语义校验集中本层，movies 端点同款；缺省主格 0.8）；
     计分资格域 = meta.tag_universe（写侧 universe 同源，_scene_universe）；
     库口径取 run 自带库的 scene 粒度标签（_scene_library_parts，相关集与
