@@ -29,6 +29,12 @@
 只收这种表头的文件——闭环与开放评测的扫描按首行判畸形会自动跳过它们，
 两个数据集列表互不可见，闭环侧扫描不需要改。
 
+场景级闭环评测（scene-closed-eval）的真值是第三种形制：`gt/*.csv` 四列
+`movieId,sceneId,tagId,relevance`（影片 × 场景 × 标签 × 相关度）。
+`load_scene_gt_file` / `scan_scene_datasets` / `scene_movie_entries` 只收
+这种表头的文件——三种形制按首行互斥，各扫描器互不可见；`gt_scope` 读
+首行判形制（"content"/"scene"/None），供 service 层分派 gt 读入口。
+
 缓存纪律（closed_eval 三分，原 docstring 段落随使用方迁入本层）
 ==============================================================
 
@@ -55,15 +61,20 @@ from tagplatform.services.content.dataset import DatasetReader
 __all__ = [
     "PRESET_SEED",
     "PRESET_SIZE",
+    "SCENE_GT_HEADER",
     "WEBSEARCH_GT_HEADER",
     "DatasetInfo",
+    "gt_scope",
     "load_gt_file",
     "load_gt_tag_categories",
     "load_movie_content",
+    "load_scene_gt_file",
     "load_websearch_gt",
     "movie_entries",
     "scan_datasets",
+    "scan_scene_datasets",
     "scan_websearch_datasets",
+    "scene_movie_entries",
     "select_movies",
     "usable_movies",
     "usable_movies_from_gt",
@@ -100,7 +111,10 @@ class DatasetInfo:
 
     - `n_movies/n_tags`：gt 里的影片数与标签数（去重）；
     - `usable_movies`：gt 有分 ∩ `data/<movieId>/content.json` 存在，
-      按 movieId 排序（评测只评内容齐备的片）。
+      按 movieId 排序（评测只评内容齐备的片）；
+    - `scope`：gt 形制——"content" 闭环三列 / "scene" 场景四列
+      （既有内容级构造点不传即缺省 "content"，新字段带默认值零改动）；
+    - `n_scenes`：场景级数据集的 Σ 每片场景数（内容级数据集为 None）。
     """
 
     id: str
@@ -108,6 +122,8 @@ class DatasetInfo:
     n_movies: int
     n_tags: int
     usable_movies: list[str]
+    scope: str = "content"
+    n_scenes: int | None = None
 
 
 def _read_gt_table(path: str) -> dict[str, dict[str, float]] | None:
@@ -401,6 +417,151 @@ def websearch_movie_entries(root: str, dataset_id: str) -> list[dict[str, str]]:
                  if i.id == dataset_id), None)
     if info is None:
         raise ValueError(f"联网评测数据集不存在或无法解析："
+                         f"dataset_id={dataset_id!r}"
+                         f"（{_gt_path(root, dataset_id)}）")
+    return [{"tt": tt,
+             "title": _read_title(os.path.join(root, "data", tt, "content.json"))}
+            for tt in info.usable_movies]
+
+
+# ---------------------------------------------------------------- 场景评测真值（scene-closed-eval）
+
+# 场景级 gt CSV 的合法首行（四列：影片 × 场景 × 标签 × 相关度；与闭环
+# 三列 movieId,tagId,relevance / 联网三列 movieId,dirName,tagName 均不同
+# 形，三种形制按表头互斥，各扫描器互不可见）
+SCENE_GT_HEADER = ["movieId", "sceneId", "tagId", "relevance"]
+
+# 场景 gt 表缓存：与 _GT_CACHE 同款 (path, mtime+size) 键，值多一层
+# sceneId 嵌套：{movieId: {sceneId: {tagId: relevance}}}
+_SCENE_GT_CACHE: dict[str, tuple[tuple[float, int],
+                                 dict[str, dict[str, dict[str, float]]]]] = {}
+
+
+def _read_scene_gt_table(
+        path: str) -> dict[str, dict[str, dict[str, float]]] | None:
+    """读一份场景级 gt CSV → {movieId: {sceneId: {tagId: relevance}}}；
+    畸形 → None（宁缺勿崩）。
+
+    首行不是四列 `movieId,sceneId,tagId,relevance`、或任何数据行列数/
+    浮点解析不对 → 整份文件判无效（调用方跳过）。同一
+    (movieId, sceneId, tagId) 重复行后写覆盖（人工修订以最后一行为准）。
+    按 (path, mtime+size) 进程内缓存（同 _GT_CACHE 手法，size 防 Windows
+    同秒写入 mtime 不变的失效盲区）。
+    """
+    try:
+        st = os.stat(path)
+        stamp = (st.st_mtime, st.st_size)
+    except OSError:
+        return None
+    cached = _SCENE_GT_CACHE.get(path)
+    if cached is not None and cached[0] == stamp:
+        return cached[1]
+    table: dict[str, dict[str, dict[str, float]]] = {}
+    try:
+        with open(path, encoding="utf-8-sig", newline="") as f:
+            reader = csv.reader(f)
+            if next(reader, None) != SCENE_GT_HEADER:
+                return None  # 空文件/首行不对 → 无效
+            for row in reader:
+                if not row:
+                    continue  # 空行不算数据行
+                if len(row) != 4:
+                    return None
+                movie_id, scene_id, tag_id, raw = row
+                table.setdefault(movie_id, {}).setdefault(
+                    scene_id, {})[tag_id] = float(raw)
+    except (OSError, ValueError, csv.Error):
+        return None
+    _SCENE_GT_CACHE[path] = (stamp, table)
+    return table
+
+
+def load_scene_gt_file(
+        gt_path: str) -> dict[str, dict[str, dict[str, float]]]:
+    """显式场景 gt 文件路径 → {movieId: {sceneId: {tagId: relevance}}}
+    （scene-closed-eval：gt_path 显式给出时的读入口，与 load_gt_file
+    的三路径输入口径对齐）。
+
+    文件不存在/畸形 → ValueError 带路径（缓存走 _read_scene_gt_table 的
+    (path, mtime+size) 表）。
+    """
+    table = _read_scene_gt_table(gt_path)
+    if table is None:
+        raise ValueError(f"gt 数据不存在或无法解析：{gt_path}")
+    return {movie_id: {scene_id: dict(tags)
+                       for scene_id, tags in scenes.items()}
+            for movie_id, scenes in table.items()}
+
+
+def gt_scope(gt_path: str) -> str | None:
+    """按 gt CSV 首行判形制："content"（闭环三列）/ "scene"（场景四列）。
+
+    文件不存在、空文件或首行是其他形制（联网三列/畸形列名）→ None；
+    service 层按此分派 gt 读入口，不读全表即可识别。
+    """
+    try:
+        with open(gt_path, encoding="utf-8-sig", newline="") as f:
+            header = next(csv.reader(f), None)
+    except (OSError, ValueError, csv.Error):
+        return None
+    if header == _GT_HEADER:
+        return "content"
+    if header == SCENE_GT_HEADER:
+        return "scene"
+    return None
+
+
+def scan_scene_datasets(root: str) -> list[DatasetInfo]:
+    """扫 `root/gt/*.csv`（场景四列格式）→ 可评数据集列表（按 id 排序）。
+
+    只收 `_read_scene_gt_table` 解析成功的文件——闭环三列/联网三列/畸形
+    gt 跳过该文件，不影响其余（宁缺勿崩）；根目录不存在 → 空列表。
+    `n_movies` 为真值里的影片数，`n_tags` 为去重标签数，`n_scenes` 为
+    Σ 每片场景数，`usable_movies` 为真值影片中存在
+    `data/<movieId>/content.json` 的那些（usable_movies 只按 movieId
+    顶层键取交集，内层 sceneId 嵌套结构无关）。
+    """
+    if not root:
+        return []
+    gt_dir = os.path.join(root, "gt")
+    try:
+        names = sorted(os.listdir(gt_dir))
+    except OSError:
+        return []
+    infos: list[DatasetInfo] = []
+    for name in names:
+        if not name.endswith(".csv"):
+            continue
+        path = os.path.join(gt_dir, name)
+        table = _read_scene_gt_table(path)
+        if table is None:
+            continue
+        tag_ids = {tag for scenes in table.values()
+                   for tags in scenes.values() for tag in tags}
+        infos.append(DatasetInfo(
+            id=name[:-len(".csv")],
+            gt_path=path,
+            n_movies=len(table),
+            n_tags=len(tag_ids),
+            usable_movies=usable_movies(root, table),
+            scope="scene",
+            n_scenes=sum(len(scenes) for scenes in table.values()),
+        ))
+    infos.sort(key=lambda info: info.id)
+    return infos
+
+
+def scene_movie_entries(root: str, dataset_id: str) -> list[dict[str, str]]:
+    """场景数据集的 usable 影片 → [{tt, title}]，按 tt 排序（前端选片
+    列表）。
+
+    标题读 content.json 的 asset.title（进程内缓存）；数据集不存在/畸形
+    → ValueError（与 movie_entries 同口径）。
+    """
+    info = next((i for i in scan_scene_datasets(root)
+                 if i.id == dataset_id), None)
+    if info is None:
+        raise ValueError(f"场景评测数据集不存在或无法解析："
                          f"dataset_id={dataset_id!r}"
                          f"（{_gt_path(root, dataset_id)}）")
     return [{"tt": tt,

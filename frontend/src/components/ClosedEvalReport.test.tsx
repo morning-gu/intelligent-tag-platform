@@ -12,6 +12,8 @@
 // 时报告顶部（banner / warning 之后）显示与 report.md 同文的报告说明，整体漏斗
 // 区块换成一句说明、不再为漏斗拉取逐片摘要，单片明细表收到 direct；没有
 // strategy 键的报告（多腿打分 run 与旧报告）不显示说明、漏斗照常、direct 为 false。
+// scene-closed-eval Phase 4c 追加：evaluation_scope 分发——scene 报告 → 场景
+// 报告组件（stub）、缺省/老 run → 内容级渲染不变。
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import ClosedEvalReport from './ClosedEvalReport'
@@ -28,6 +30,15 @@ vi.mock('../api/eval', async (importOriginal) => {
   return { ...actual, getRunMovies: vi.fn() }
 })
 const mockedGetRunMovies = vi.mocked(getRunMovies)
+
+// 场景报告组件桩：分发用例只验证「进没进场景分支」，场景视图细节在
+// ClosedEvalSceneReport.test.tsx 全量覆盖
+vi.mock('./ClosedEvalSceneReport', () => ({
+  default: vi.fn(() => <div data-testid="scene-report" />),
+}))
+// eslint-disable-next-line import/first -- vi.mock 提升后取 mock 引用
+import ClosedEvalSceneReport from './ClosedEvalSceneReport'
+const mockedSceneReport = vi.mocked(ClosedEvalSceneReport)
 
 // movie-table 桩：default 顶替（真实组件经 api mock 拉数），RunFunnelSummary
 // 用真实实现（纯派生组件，零请求——整体漏斗节直接消费）
@@ -490,5 +501,28 @@ describe('ClosedEvalReport 报告视图（schema v2 八节）', () => {
     expect(screen.queryByTestId('report-funnel-direct')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('tab', { name: '单片诊断' }))
     expect(mockedMovieTable.mock.calls.at(-1)![0].direct).toBe(false)
+  })
+
+  // ---------- 评测粒度分发（scene-closed-eval Phase 4c） ----------
+
+  it('evaluation_scope 分发：scene 报告 → 场景组件；老 run（缺省无键）→ 内容级渲染不变', () => {
+    // 场景级 run：schema 3 报告带 evaluation_scope='scene' → 场景组件挂载、
+    // 内容级基线节不出现（分发先于任何内容级字段取用）
+    const { unmount } = render(
+      <ClosedEvalReport report={{ ...REPORT, evaluation_scope: 'scene' }} runId={RUN_ID} />,
+    )
+    expect(screen.getByTestId('scene-report')).toBeInTheDocument()
+    expect(screen.queryByTestId('baseline-section')).not.toBeInTheDocument()
+    const props = mockedSceneReport.mock.calls.at(-1)![0] as Record<string, unknown>
+    expect(props.runId).toBe(RUN_ID)
+    unmount()
+
+    // 老 run（无 evaluation_scope 键）→ 内容级视图原样（基线系统行照常出值）
+    mockedGetRunMovies.mockResolvedValue({ theta1: 0.2, theta2: 0.8, k: 10,
+      n: 3, thetas: [0.2, 0.5, 0.8], ks: [10, 15, 20], ns: [1, 2, 3], rows: [] })
+    render(<ClosedEvalReport report={REPORT} runId={RUN_ID} />)
+    expect(screen.queryByTestId('scene-report')).not.toBeInTheDocument()
+    expect(baselineRow('系统')).toHaveTextContent('0.41')
+    expect(baselineRow('系统')).toHaveTextContent('0.66')
   })
 })

@@ -47,13 +47,16 @@ describe('取数端点契约', () => {
   it('listDatasets：GET /api/v1/eval/closed/datasets（响应不含交集键）', async () => {
     // 交集口径退役（数据集列表优化 Task 2）：DatasetInfo 不再有
     // library_overlap——夹具按类型直接钉形（重新加回必填字段会让此处
-    // 编译失败，契约即文档）
+    // 编译失败，契约即文档）。scope/n_scenes（scene-closed-eval Phase 3a）
+    // 为必填键：内容级数据集 scope='content'、n_scenes=null
     const row: DatasetInfo = {
       id: 'movie-tags-silver',
       gt_path: 'datasets/movie-tags/gt.csv',
       n_movies: 1100,
       n_tags: 82,
       usable_movies: 297,
+      scope: 'content',
+      n_scenes: null,
     }
     mockedApiFetch.mockResolvedValue([row] as never)
 

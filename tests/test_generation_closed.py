@@ -612,7 +612,8 @@ def test_closed_produce_per_dir_genleg_outside_p_dropped(
 
 
 def _build_spec(session: Session, content_fixture, run_id: str,
-                policy=None, closed_config: object | None = None
+                policy=None, closed_config: object | None = None,
+                eval_scene_ids: frozenset[str] | None = None
                 ) -> GenerationSpec:
     """按 runner 职责模拟组装（closed Phase 5 起 builds_prompt=True）。
 
@@ -620,7 +621,8 @@ def _build_spec(session: Session, content_fixture, run_id: str,
     装配层不再渲染 closed 模板（prompts MODES 已清空）；session 仅随
     签名保留。closed_config（run_config 注入用例，2026-12）：None =
     生产链回落形态，非 None 透传 spec（评测链起跑定格快照的等价注入
-    形态）。
+    形态）。eval_scene_ids（评测过滤，Phase 2c）：None = 不过滤（生产
+    链形态），非 None 透传 spec——场景池只打这些 GT 场景。
     """
     library = try_load_library()
     policy = policy or GenerationPolicy()
@@ -629,6 +631,7 @@ def _build_spec(session: Session, content_fixture, run_id: str,
         content=content_fixture, policy=policy,
         prompt_text="", run_id=run_id, library=library,
         closed_config=closed_config,
+        eval_scene_ids=eval_scene_ids,
     )
 
 
@@ -1741,7 +1744,8 @@ _V5_EXTRA_TAGS = [
 
 def _produce_v5_with_mock(session, content_fixture, n_candidates=8,
                           cfg=None, *, llm=None, policy=None, trace=None,
-                          run_id="rg83", extra_dirs=None, extra_tags=None):
+                          run_id="rg83", extra_dirs=None, extra_tags=None,
+                          eval_scene_ids=None):
     """v5 臂端到端 mock 链路（沿用本文件既有 _seed_library/_build_spec/
     MOCK_LLM/MOCK_EMBEDDER 夹具）。
 
@@ -1749,14 +1753,16 @@ def _produce_v5_with_mock(session, content_fixture, n_candidates=8,
     过（Srel=0.75 不小于阈值）、gate_threshold=1.0 下全弃（0.75<1.0），
     两个方向的断言都可控。需 4/5 分值混合的漏斗用例显式传 run_id="rv5"。
     n_candidates 只向上追加（基线 6 条，<6 时按 6 计）；extra_dirs/
-    extra_tags 透传 _seed_library（scope/目录类型扩展用例）。
+    extra_tags 透传 _seed_library（scope/目录类型扩展用例）；
+    eval_scene_ids 透传 _build_spec（场景池过滤用例，Phase 2c）。
     """
     _seed_library(extra_tags=_V5_EXTRA_TAGS[:max(0, n_candidates - 6)]
                   + list(extra_tags or []),
                   extra_dirs=extra_dirs)
     spec = _build_spec(session, content_fixture, run_id=run_id,
                        policy=policy,
-                       closed_config=cfg if cfg is not None else _v5_cfg())
+                       closed_config=cfg if cfg is not None else _v5_cfg(),
+                       eval_scene_ids=eval_scene_ids)
     return ClosedTagProducer().produce(
         spec, llm if llm is not None else MOCK_LLM, MOCK_EMBEDDER,
         trace=trace)
@@ -2004,6 +2010,40 @@ def test_v5_target_scopes_closed_config_precedence(session, content_fixture):
         cfg=_v5_cfg(target_scopes=("scene",)))
     assert produced
     assert all(t.target_type == "scene" for t in produced)
+
+
+def test_v5_eval_scene_ids_filters_scene_pool(session, content_fixture):
+    """拍板 2：eval_scene_ids 只保留 GT 场景进场景池（零候选零打分）。"""
+    extra_tags = [("tag_301", "剧情反转", "dir_scene", "关键时刻的情节反转")]
+    all_spec_produced = _produce_v5_with_mock(
+        session, content_fixture, extra_dirs=[_SCENE_DIR],
+        extra_tags=extra_tags)
+    scene_rows_all = [t for t in all_spec_produced
+                      if t.target_type == "scene"]
+    assert scene_rows_all  # 前提：夹具在多场景上有产出（scene_001/002）
+    produced = _produce_v5_with_mock(
+        session, content_fixture, extra_dirs=[_SCENE_DIR],
+        extra_tags=extra_tags, eval_scene_ids=frozenset({"scene_001"}))
+    scene_rows = [t for t in produced if t.target_type == "scene"]
+    assert scene_rows and all(t.target_id == "scene_001" for t in scene_rows)
+    # 过滤独立性：scene_001 的产出与全量打标同 sf 同集合
+    kept = {(t.tag_id, t.relevance_score) for t in scene_rows}
+    kept_all = {(t.tag_id, t.relevance_score) for t in scene_rows_all
+                if t.target_id == "scene_001"}
+    assert kept == kept_all
+
+
+def test_v5_eval_scene_ids_none_unchanged(session, content_fixture):
+    """None = 不过滤，生产链零变化（与不设字段时逐字节同产出）。"""
+    kwargs = dict(extra_dirs=[_SCENE_DIR],
+                  extra_tags=[("tag_301", "剧情反转", "dir_scene",
+                               "正反双方正面冲突")])
+    a = _produce_v5_with_mock(session, content_fixture, **kwargs)
+    b = _produce_v5_with_mock(session, content_fixture, eval_scene_ids=None,
+                              **kwargs)
+    assert [(t.tag_id, t.target_type, t.target_id, t.relevance_score)
+            for t in a] == [(t.tag_id, t.target_type, t.target_id,
+                             t.relevance_score) for t in b]
 
 
 def _v5_character_content(content_fixture) -> "ContentJSON":

@@ -20,7 +20,14 @@
    （tag_universe 按 gt 全影片均值降序）、universe 过滤（交集外条目
    不计分只计 no_gt）、部分运行 banner / 失败率警示、report 三件套
    落盘、history 磁盘扫描 + interrupted 推断 + 读侧容错（Review
-   Focus 4/5）。
+   Focus 4/5）；
+7. **场景级 gt（scene-closed-eval Task 2）**——四列
+   `movieId,sceneId,tagId,relevance` 形制独立扫描（与三列闭环 gt 按
+   表头互斥）、重复键后写覆盖、畸形整份跳过、首行判形制 `gt_scope`；
+8. **场景级 run（scene-closed-eval Task 6）**——scene GT + scene 库 +
+   `target_scopes=["scene"]` 起跑成功落 schema 3 报告（meta 场景口径 /
+   raw 嵌套 gt / 历史摘要场景四键）；gt↔粒度搭配双向拒绝；GT 越权
+   scene_id 起跑即拒（早失败不静默缩圈）。
 """
 
 from __future__ import annotations
@@ -41,9 +48,13 @@ from tagplatform.services.content.dataset import load_dataset_content
 from tagplatform.services.eval.dataset import (
     PRESET_SEED,
     PRESET_SIZE,
+    gt_scope,
     load_movie_content,
+    load_scene_gt_file,
     movie_entries,
     scan_datasets,
+    scan_scene_datasets,
+    scene_movie_entries,
     select_movies,
 )
 from tagplatform.services.eval.report import (
@@ -74,6 +85,7 @@ from tests.eval_fixture import (
     _EVAL_DIRS,
     _EVAL_TAGS,
     _eval_library,
+    _scene_eval_library,
 )
 
 
@@ -162,6 +174,62 @@ def test_scan_datasets_new_signature(root):
 
 def test_scan_datasets_usable_excludes_missing_content(root):
     assert scan_datasets(root)[0].usable_movies == ["tt0000001", "tt0000002"]
+
+
+# ---- 场景级 gt（scene-closed-eval Task 2）：四列 movieId,sceneId,tagId,relevance
+
+def _write_scene_gt(root: Path) -> None:
+    """scene-seed.csv 夹具（四列场景级真值）：两用例共享同一份内容——
+    2 影片 × 3 场景 × 3 标签，含一行重复键（后写覆盖）。"""
+    (root / "gt" / "scene-seed.csv").write_text(
+        "movieId,sceneId,tagId,relevance\n"
+        "tt0000001,scene_001,t1,1.0\n"
+        "tt0000001,scene_001,t2,1.0\n"
+        "tt0000001,scene_001,t2,0.8\n"  # 重复键后写覆盖
+        "tt0000001,scene_002,t9,1.0\n"
+        "tt0000002,scene_001,t1,1.0\n",
+        encoding="utf-8")
+
+
+def test_scan_scene_datasets(root):
+    _write_scene_gt(Path(root))
+    infos = scan_scene_datasets(root)
+    assert [i.id for i in infos] == ["scene-seed"]
+    info = infos[0]
+    assert info.scope == "scene" and info.n_scenes == 3
+    assert info.n_tags == 3  # t1/t2/t9
+    assert info.usable_movies == ["tt0000001", "tt0000002"]
+
+
+def test_scan_scene_datasets_malformed_skipped(root):
+    (Path(root) / "gt" / "bad-scene.csv").write_text(
+        "movieId,sceneId,tagId\nx,y,z\n", encoding="utf-8")
+    assert scan_scene_datasets(root) == []
+
+
+def test_gt_scope_header_dispatch(root):
+    _write_scene_gt(Path(root))
+    scene = Path(root) / "gt" / "scene-seed.csv"
+    content = Path(root) / "gt" / "emotion.csv"
+    assert gt_scope(str(scene)) == "scene"
+    assert gt_scope(str(content)) == "content"
+    assert gt_scope(str(Path(root) / "gt" / "nope.csv")) is None
+
+
+def test_load_scene_gt_file_last_write_wins(root):
+    _write_scene_gt(Path(root))
+    table = load_scene_gt_file(str(Path(root) / "gt" / "scene-seed.csv"))
+    assert table["tt0000001"]["scene_001"] == {"t1": 1.0, "t2": 0.8}
+    assert table["tt0000001"]["scene_002"] == {"t9": 1.0}
+
+
+def test_scene_movie_entries_titles(root):
+    _write_scene_gt(Path(root))
+    entries = scene_movie_entries(root, "scene-seed")
+    assert entries == [{"tt": "tt0000001", "title": "A Movie"},
+                       {"tt": "tt0000002", "title": "B Movie"}]
+    with pytest.raises(ValueError, match="nope"):
+        scene_movie_entries(root, "nope")
 
 
 # ---------------------------------------------------------------- gt 加载
@@ -592,6 +660,98 @@ def test_start_dataset_root_request_field(svc, root, root6):
     assert svc.effective_root == str(root6)
 
 
+# ---------------------------------------------------------------- 场景级 run（scene-closed-eval Task 6）
+
+_SCENE_GT_MINIMAL = ("movieId,sceneId,tagId,relevance\n"
+                     "tt0000001,scene_001,t1,1.0\n"
+                     "tt0000001,scene_001,t2,0.6\n")
+
+
+def test_closed_scene_run_end_to_end(svc, root):
+    """场景 GT + scene 库 + target_scopes=["scene"]：起跑成功 → meta 场景
+    口径 + raw 行嵌套 gt + schema 3 报告三件套（跳过影片级 breakdown）+
+    历史摘要场景四键（内容五键 None）。"""
+    (Path(root) / "gt" / "scene-seed.csv").write_text(
+        _SCENE_GT_MINIMAL, encoding="utf-8")
+    run_id = svc.start(
+        "scene-seed", {"mode": "all"}, library=_scene_eval_library(),
+        config=resolve_eval_config(svc.settings,
+                                   {"target_scopes": ["scene"]}),
+        wait=True)
+    assert svc.get(run_id).status == "succeeded"
+    d = _run_dir(svc, run_id)
+    meta = _read_meta(svc, run_id)
+    assert meta["evaluation_scope"] == "scene"
+    # dataset 快照（scene 口径）：n_rows=GT 行数（2）、n_movies=全表影片、
+    # n_scenes=全表场景；root=起跑快照根（场景明细端点现读 content.json）
+    assert meta["dataset"]["n_rows"] == 2
+    assert meta["dataset"]["n_movies"] == 1
+    assert meta["dataset"]["n_scenes"] == 1
+    assert meta["dataset"]["root"] == str(root)
+    assert meta["tag_universe"] == ["t1", "t2"]
+    assert meta["thetas"] == [0.5, 0.8, 1.0] and meta["ks"] == [1, 2]
+    raw = json.loads((d / "raw_results.json").read_text(encoding="utf-8"))
+    assert len(raw) == 1
+    assert raw[0]["gt"] == {"scene_001": {"t1": 1.0, "t2": 0.6}}
+    # 评测过滤生效：场景产出行只挂 GT 声明的场景
+    for p in raw[0]["produced"]:
+        if p["target_type"] == "scene":
+            assert p["target_id"] == "scene_001"
+    report = json.loads((d / "report.json").read_text(encoding="utf-8"))
+    assert report["schema"] == 3 and report["evaluation_scope"] == "scene"
+    assert (d / "report.md").exists() and (d / "metrics.csv").exists()
+    assert not (d / "breakdown.json").exists()
+    # 历史摘要：场景四键直取主格（θ0.8 K2）恒有值（scene_001 有效），
+    # 内容五键 None；meta['evaluation_scope'] 随行带出
+    mine = next(r for r in svc.history() if r["run_id"] == run_id)
+    assert mine["evaluation_scope"] == "scene"
+    assert mine["p2"] is not None and mine["r2"] is not None
+    assert mine["ndcg2"] is not None and mine["hit2"] is not None
+    for key in ("p10", "r10", "r10_n_valid", "p10_n3", "r10_n3",
+                "ndcg10_graded"):
+        assert mine[key] is None
+
+
+def test_closed_scene_gt_scope_mismatch_rejected(svc, root):
+    """搭配规则（spec §4.2）：scene GT 必须且只能配 target_scopes=
+    ["scene"]——scene GT 配 content/缺省（全三级）粒度 → 400；场景粒度配
+    content GT → 400。校验失败不占活跃集合。"""
+    (Path(root) / "gt" / "scene-seed.csv").write_text(
+        _SCENE_GT_MINIMAL, encoding="utf-8")
+    # scene GT + 缺省粒度（None = 全三级，含 content）→ 拒
+    with pytest.raises(EvalValidationError, match="搭配"):
+        svc.start("scene-seed", {"mode": "all"},
+                  library=_scene_eval_library())
+    # scene GT + 显式 content 粒度 → 拒
+    with pytest.raises(EvalValidationError, match="搭配"):
+        svc.start("scene-seed", {"mode": "all"},
+                  library=_scene_eval_library(),
+                  config=resolve_eval_config(
+                      svc.settings, {"target_scopes": ["content"]}))
+    assert svc.active_run_ids() == ()
+    # 场景粒度配 content GT（emotion 三列）→ 拒
+    with pytest.raises(EvalValidationError, match="搭配"):
+        svc.start("emotion", {"mode": "all"}, library=_eval_library(),
+                  config=resolve_eval_config(
+                      svc.settings, {"target_scopes": ["scene"]}))
+    assert svc.active_run_ids() == ()
+
+
+def test_closed_scene_gt_unknown_scene_id_rejected(svc, root):
+    """GT 声明 content.json 不存在的 scene_id → 起跑拒绝并列出越权
+    (movieId, sceneId)（早失败不静默缩圈，与 select_movies custom 越权
+    同款）。"""
+    (Path(root) / "gt" / "scene-seed.csv").write_text(
+        "movieId,sceneId,tagId,relevance\n"
+        "tt0000001,scene_999,t1,1.0\n", encoding="utf-8")
+    with pytest.raises(EvalValidationError, match="scene_999"):
+        svc.start("scene-seed", {"mode": "all"},
+                  library=_scene_eval_library(),
+                  config=resolve_eval_config(
+                      svc.settings, {"target_scopes": ["scene"]}))
+    assert svc.active_run_ids() == ()
+
+
 def test_delete_terminal_run_removes_disk_and_registry(svc):
     """删除终态 run：磁盘 run 目录、注册表、历史列表三处一并清除。"""
     run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(), wait=True)
@@ -859,6 +1019,30 @@ def test_report_grid_matches_metrics_module():
     assert report["spearman"]["macro"] == pytest.approx(expected.spearman_macro)
     assert report["sample_accounting"] == {"total": 3, "ok": 3, "failed": 0,
                                            "invalid": 1, "no_gt": 1}
+
+
+def test_report_content_scope_filters_non_content_rows():
+    # 多粒度 run：scene/character 实例行不得混入内容级 ranked（拍板修复）
+    produced = [
+        {**_prow("t1", 0.9), "target_type": "content", "target_id": "m1"},
+        {**_prow("t2", 0.95), "target_type": "scene", "target_id": "scene_001"},
+        {**_prow("t3", 0.85), "target_type": "character", "target_id": "char_001"},
+    ]
+    mixed = assemble_report([_movie("m1", produced)], _GT2, _UNIVERSE,
+                            (0.5,), (2,), meta=_meta(done=1, total=1))
+    pure = assemble_report([_movie("m1", [{**_prow("t1", 0.9),
+                                           "target_type": "content",
+                                           "target_id": "m1"}])],
+                           _GT2, _UNIVERSE, (0.5,), (2,),
+                           meta=_meta(done=1, total=1))
+    # 混入行剔除后，格值与纯 content run 逐字节同数
+    assert [g["precision"] for g in mixed["grid"]] == \
+        [g["precision"] for g in pure["grid"]]
+    assert [g["recall"] for g in mixed["grid"]] == \
+        [g["recall"] for g in pure["grid"]]
+    # 被剔除的非交集行计入 no_gt（剔除行计数不丢）
+    assert mixed["sample_accounting"]["no_gt"] == \
+        pure["sample_accounting"]["no_gt"] + 2
 
 
 def test_prior_baseline_present():
