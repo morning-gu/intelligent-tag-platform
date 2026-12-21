@@ -7,6 +7,7 @@ from tagplatform.capabilities.prompts.open_review import (
     OPEN_CHARACTER_QUALITY_SCORING_PROMPT,
     OPEN_CHARACTER_SCORING_PROMPT,
     OPEN_CHARACTER_SCORING_RETRY_HINT,
+    OPEN_INDEPENDENT_REVIEW_INSTRUCTION,
     OPEN_QUALITY_SCORING_PROMPT,
     OPEN_QUALITY_SCORING_RETRY_HINT,
     OPEN_SCENE_QUALITY_SCORING_PROMPT,
@@ -93,21 +94,33 @@ def _scene_label(index: int, item: ScoringItem):
             yield f"  - {key}：{value.strip()}"
 
 
-def build_open_scoring_messages(film_text, items, *, frame_parts=None, retry=False):
-    block = "\n".join(["## 待评估标签", *(line for item in items for line in _label(item))])
-    if retry:
-        block += "\n\n" + OPEN_SCORING_RETRY_HINT
+def _relevance_block(lines, *, review, retry_hint):
+    sections = [OPEN_INDEPENDENT_REVIEW_INSTRUCTION] if review else []
+    sections.append("## 待评估标签\n" + lines)
+    if retry_hint:
+        sections.append(retry_hint)
+    return "\n\n".join(sections)
+
+
+def build_open_scoring_messages(film_text, items, *, frame_parts=None, retry=False, review=False):
+    block = _relevance_block(
+        "\n".join(line for item in items for line in _label(item)),
+        review=review,
+        retry_hint=OPEN_SCORING_RETRY_HINT if retry else None,
+    )
     if not frame_parts:
         return messages(OPEN_SCORING_PROMPT, "\n\n".join(filter(None, (film_text, block))))
     parts = [dict(type="text", text=film_text)] if film_text else []
     return messages(OPEN_SCORING_PROMPT, [*parts, *frame_parts, dict(type="text", text=block)])
 
 
-def build_open_scene_scoring_messages(material_text, items, *, frame_parts=None, retry=False):
+def build_open_scene_scoring_messages(material_text, items, *, frame_parts=None, retry=False, review=False):
     blocks = ["\n".join(_scene_label(index, item)) for index, item in enumerate(items, 1)]
-    block = "\n\n".join(["## 待评估标签", *blocks])
-    if retry:
-        block += "\n\n" + OPEN_SCENE_SCORING_RETRY_HINT
+    block = _relevance_block(
+        "\n\n".join(blocks),
+        review=review,
+        retry_hint=OPEN_SCENE_SCORING_RETRY_HINT if retry else None,
+    )
     if not frame_parts:
         return messages(
             OPEN_SCENE_SCORING_PROMPT, "\n\n".join(filter(None, (material_text, block)))
@@ -131,15 +144,17 @@ def _character_label(index: int, char_name: str, item: ScoringItem):
 
 
 def build_open_character_scoring_messages(
-    material_text, items, char_name_by_id, *, frame_parts=None, retry=False
+    material_text, items, char_name_by_id, *, frame_parts=None, retry=False, review=False
 ):
     blocks = [
         "\n".join(_character_label(index, char_name_by_id[item.target.id], item))
         for index, item in enumerate(items, 1)
     ]
-    block = "\n".join(["## 待评估标签", *blocks])
-    if retry:
-        block += "\n\n" + OPEN_CHARACTER_SCORING_RETRY_HINT
+    block = _relevance_block(
+        "\n".join(blocks),
+        review=review,
+        retry_hint=OPEN_CHARACTER_SCORING_RETRY_HINT if retry else None,
+    )
     if not frame_parts:
         return messages(
             OPEN_CHARACTER_SCORING_PROMPT, "\n\n".join(filter(None, (material_text, block)))
