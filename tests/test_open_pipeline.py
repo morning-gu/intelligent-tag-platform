@@ -523,8 +523,11 @@ def test_align_matches_within_candidate_directory_and_fans_out_verify(content_fi
             text = messages[-1]["content"]
             verify_calls.append(text)
             assert "- 候选标签：高能打斗戏" in text and "已有标签：高能打斗" in text
+            assert "已有释义：精彩打斗" in text and "相似度：" not in text
+            assert "目录路径：名场面" in text and "目录定义：定义" in text
+            assert "候选释义：释义" in text or "候选释义：幕后排练" in text
             return LLMResponse(
-                json.dumps({"results": [{"candidate": "高能打斗戏", "same": True}]}),
+                json.dumps({"results": [{"candidate": "高能打斗戏", "same": "幕后排练" not in text}]}),
                 {},
                 {},
                 True,
@@ -542,6 +545,14 @@ def test_align_matches_within_candidate_directory_and_fans_out_verify(content_fi
     assert matches["s1_sim"].replace and matches["s1_sim"].tag_id == "ts_sim"
     assert matches["s2_sim"].replace and matches["s2_sim"].tag_id == "ts_sim"
     assert len(verify_calls) == 1
+
+    from dataclasses import replace
+
+    other = replace(rows[-1], candidate_id="s3_sim", desc="幕后排练", target=Target("scene", "s3"))
+    verify_calls.clear()
+    compared = align(spec, cfg, Model(), [*rows, other], MockEmbedder(), {}, {})
+    assert len(verify_calls) == 2
+    assert compared["s1_sim"].replace and not compared["s3_sim"].replace
 
 
 def test_mount_quotas_per_target_and_multi_scene_same_tag(content_fixture):
