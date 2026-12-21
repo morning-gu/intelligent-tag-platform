@@ -799,10 +799,16 @@ def _file_md5(path: str) -> str:
 def _dataset_or_404(root: str, dataset_id: str):
     """dataset_id 先对 scan_datasets 结果校验再透传；未知 → 404。
 
+    scene-closed-eval：四列场景 gt 与三列闭环 gt 表头互斥、两扫描互不可见
+    （dataset.py 按形制分派）——content 扫描查不到再查场景扫描，两形制都
+    查不到才是真 404（场景级数据集按 dataset id 起跑与 UI 同路径）。
     root 为当前生效根（service.effective_root）——页面级 override 后，
     数据集的存在性以新根为准。
     """
     info = next((i for i in scan_datasets(root) if i.id == dataset_id), None)
+    if info is None:
+        info = next((i for i in scan_scene_datasets(root)
+                     if i.id == dataset_id), None)
     if info is None:
         raise HTTPException(
             status_code=404,

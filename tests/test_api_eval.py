@@ -310,6 +310,27 @@ def test_datasets_endpoint_lists_scene_scope(client):
     assert content["scope"] == "content" and content["n_scenes"] is None
 
 
+def test_dataset_or_404_resolves_scene_dataset(client):
+    """scene-closed-eval：_dataset_or_404 按 gt_scope 双扫描分派——场景级
+    数据集按 dataset id 起跑（UI 唯一路径）不再 404；两形制都查不到才是
+    真 404（报错文案与既往一致）。"""
+    from fastapi import HTTPException
+
+    from tagplatform.orchestration.eval import _dataset_or_404
+
+    _seed_dataset_and_library(client)
+    _write_scene_gt(Path(client.app.state.settings.dataset_root))
+    root = client.app.state.settings.dataset_root
+    scene = _dataset_or_404(root, "scene-seed")
+    assert scene.scope == "scene" and scene.n_scenes == 3
+    content = _dataset_or_404(root, "emotion")
+    assert content.scope == "content"
+    with pytest.raises(HTTPException) as exc:
+        _dataset_or_404(root, "scene-nope")
+    assert exc.value.status_code == 404
+    assert "不存在" in exc.value.detail
+
+
 def test_run_summary_scene_metrics(client):
     """/runs 摘要按粒度二形带出：schema 3 场景 run 带 evaluation_scope=
     "scene" 与场景四键（θ0.8/K2 主格直取，内容五键 None）；老 content run
