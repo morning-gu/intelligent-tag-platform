@@ -314,6 +314,7 @@ async def score(
                 batch_material.text,
                 batch.items,
                 frame_parts=batch_material.parts,
+                review=not production,
                 retry=retry,
             )
         elif batch.scope == "character":
@@ -331,6 +332,7 @@ async def score(
                 batch.items,
                 char_mat.name_by_id,
                 frame_parts=batch_material.parts,
+                review=not production,
                 retry=retry,
             )
         else:
@@ -339,6 +341,7 @@ async def score(
                 batch_material.text,
                 batch.items,
                 frame_parts=batch_material.parts,
+                review=not production,
                 retry=retry,
             )
         return request, lambda raw: parse_relevance_batch(
