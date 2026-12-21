@@ -145,6 +145,7 @@ const SCENE_DATASET: DatasetInfo = {
   usable_movies: 30,
   scope: 'scene',
   n_scenes: 412,
+  n_characters: null,
 }
 
 const DATASETS: DatasetInfo[] = [
@@ -156,6 +157,7 @@ const DATASETS: DatasetInfo[] = [
     usable_movies: 131,
     scope: 'content',
     n_scenes: null,
+    n_characters: null,
   },
   {
     id: 'genome-tags-83',
@@ -165,6 +167,7 @@ const DATASETS: DatasetInfo[] = [
     usable_movies: 129,
     scope: 'content',
     n_scenes: null,
+    n_characters: null,
   },
   SCENE_DATASET,
 ]

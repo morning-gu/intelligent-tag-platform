@@ -17,7 +17,8 @@ import { apiFetch } from './client'
  * 交集口径已退役（数据集=gt 文件，列表零库依赖）。scope/n_scenes
  * （scene-closed-eval Phase 3a）：gt 形制与场景总数——scope 为 gt 列形
  * （content 闭环三列 / scene 场景四列），n_scenes 为 Σ 每片场景数
- * （内容级数据集恒 null）。 */
+ * （内容级数据集恒 null）。n_characters（character-closed-eval Task 6）：
+ * 角色级数据集的角色总数（Σ 每片角色数），其余形制恒 null。 */
 export interface DatasetInfo {
   id: string
   gt_path: string
@@ -28,6 +29,8 @@ export interface DatasetInfo {
   scope: 'content' | 'scene'
   /** 场景级数据集的场景总数（Σ 每片场景数）；内容级数据集 → null。 */
   n_scenes: number | null
+  /** 角色级数据集的角色总数（Σ 每片角色数）；其余形制 → null。 */
+  n_characters: number | null
 }
 
 /** 影片引用（选片列表条目，与后端 MovieRefOut 一致）。 */
@@ -857,6 +860,132 @@ export function getRunSceneDetail(
 ): Promise<SceneDetailPayload> {
   return apiFetch<SceneDetailPayload>(
     `/api/v1/eval/closed/runs/${runId}/movies/${tt}/scenes/${sceneId}`)
+}
+
+// ---------------------------------------------------------------- 角色读侧（badcase 角色视图，character-closed-eval Task 6）
+
+/** 角色摘要行（与后端 CharacterSummaryRowOut 一致，badcase 角色视图主表
+ * 行）：四指标 float | null——θ-空相关集/无交集/失败片 → null（None=算
+ * 不出，前端「暂无」，与场景摘要行同纪律）；hit_at_k 为 boolean（该 θ 下
+ * 至少命中一个 ≥θ 标签，null 同四指标口径）；n_produced 为该角色挂载产出
+ * 条数（含空间外）；n_relevant 为角色 gt∩库 ≥θ 计数（失败片也照数）。
+ * character_name 为角色名通道（编排层自 content.json 构建，缺 → null）。
+ * 行序由服务层给出（失败置顶 → p_at_k 升序 → null 垫底 → tt/character_id
+ * 字典序），前端不重排。 */
+export interface CharacterSummaryRow {
+  tt: string
+  title: string | null
+  character_id: string
+  character_name: string | null
+  ok: boolean | null
+  n_produced: number
+  n_relevant: number
+  p_at_k: number | null
+  r_at_k: number | null
+  ndcg_at_k: number | null
+  hit_at_k: boolean | null
+  elapsed_ms: number | null
+}
+
+/** 角色摘要包层（与后端 CharacterSummaryOut 一致，恰三键）：theta/k 为
+ * 实际取值（query 参数或缺省主格 0.8/2，与场景主格同源）。 */
+export interface CharacterSummaryPayload {
+  theta: number
+  k: number
+  rows: CharacterSummaryRow[]
+}
+
+/** 角色元信息（与后端 CharacterInfoOut 一致）：meta.dataset.root 现读
+ * content.json 的角色 id/名称/描述三键——场景四键（区间+描述）换角色
+ * 三键；root 缺失/读不了/角色不在 content → 整体 null（None≠0「暂无」，
+ * 元信息失败不弄挂端点）。 */
+export interface CharacterInfo {
+  character_id: string
+  name: string | null
+  description: string | null
+}
+
+/** 角色 Top-K 产出行（与后端 CharacterTopTagOut 一致）：rank 1 起；
+ * gt_score 为角色级 GT 原分（本角色 gt 无该标签 → null——gt_space 计分
+ * 资格不等于本角色相关，占坑不命中）；hit = gt_score ≥ θ 门；evidence
+ * 随产出实例原样透出（复用单片明细侧 EvidenceItem 形状，EvidenceCard
+ * 直接消费）。 */
+export interface CharacterTopTag {
+  rank: number
+  tag_id: string
+  tag_name: string | null
+  sf: number | null
+  gt_score: number | null
+  hit: boolean
+  evidence: EvidenceItem[]
+}
+
+/** 角色漏检行（与后端 CharacterMissTagOut 一致）：≥θ 相关 ∧ 不在系统
+ * top-K（R@K 语义的漏检面）；lost_at 为丢失环节——outcome 按
+ * (tag_id, "character", character_id) 复合键归因（同标签跨角色结局互不
+ * 串扰：他角色 kept 不掩护本角色 unrecalled/m_cap），语义同单片
+ * MissTag.lost_at——trace 缺失（老 run）→ null（None≠0，没数据≠没召回），
+ * 前端做中文映射。 */
+export interface CharacterMissTag {
+  tag_id: string
+  tag_name: string | null
+  gt_score: number
+  lost_at: string | null
+}
+
+/** 角色过滤后的候选踪迹（与后端 CharacterTraceOut 一致）：candidates 为
+ * 该角色挂载（target_type=="character" ∧ target_id==character_id）的候选
+ * 行（复用 TraceCandidate，服务端序=召回序）；counts 为过滤子集的漏斗
+ * 十键（复用 FunnelCounts——n_recall/n_kept/... 为角色级口径，
+ * n_batches/parse_retries/max_tags 沿用影片级上下文，批次与编造不挂角色
+ * 维度）。trace 缺失（老 run/失败片）→ 整体 null「暂无」（None≠0）。 */
+export interface CharacterTrace {
+  counts: FunnelCounts
+  candidates: TraceCandidate[]
+}
+
+/** 角色明细（与后端 CharacterDetailOut 一致，badcase 角色视图抽屉懒加载）：
+ * character 元信息 + top/misses/out_of_space/trace（out_of_space 复用单片
+ * OutOfSpaceTag）四区；失败片三表全空、error 原样、trace=null（character
+ * 元信息照常——数据集元信息与 run 成败无关）；theta/k 为实际取值（缺省
+ * 主格 0.8/2）。 */
+export interface CharacterDetailPayload {
+  tt: string
+  title: string | null
+  ok: boolean | null
+  error: string | null
+  elapsed_ms: number | null
+  theta: number
+  k: number
+  character: CharacterInfo | null
+  top: CharacterTopTag[]
+  misses: CharacterMissTag[]
+  out_of_space: OutOfSpaceTag[]
+  trace: CharacterTrace | null
+}
+
+/** run 的角色摘要（badcase 角色视图主表，逐片逐角色四指标行 P/R/nDCG/
+ * Hit@K）：theta 档可拆（挂载档位 0.5/0.8/1.0，未传 → 服务端缺省 0.8
+ * 主格）；仅角色级 run（content/scene run → 400「该 run 不是角色级评测」）。
+ * 错误均经 ApiError.message 透出后端 detail。 */
+export function listRunCharacters(
+  runId: string,
+  theta?: number,
+): Promise<CharacterSummaryPayload> {
+  const qs = theta === undefined ? '' : `?theta=${theta}`
+  return apiFetch<CharacterSummaryPayload>(
+    `/api/v1/eval/closed/runs/${runId}/characters${qs}`)
+}
+
+/** 角色明细（角色摘要行展开懒加载）：未知 tt/character → 404（detail 经
+ * ApiError.message 透出）。 */
+export function getRunCharacterDetail(
+  runId: string,
+  tt: string,
+  characterId: string,
+): Promise<CharacterDetailPayload> {
+  return apiFetch<CharacterDetailPayload>(
+    `/api/v1/eval/closed/runs/${runId}/movies/${tt}/characters/${characterId}`)
 }
 
 // ---------------------------------------------------------------- 场景级报告（schema 3，scene-closed-eval Phase 4c）
