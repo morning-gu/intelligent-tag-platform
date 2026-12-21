@@ -27,7 +27,11 @@
 8. **场景级 run（scene-closed-eval Task 6）**——scene GT + scene 库 +
    `target_scopes=["scene"]` 起跑成功落 schema 3 报告（meta 场景口径 /
    raw 嵌套 gt / 历史摘要场景四键）；gt↔粒度搭配双向拒绝；GT 越权
-   scene_id 起跑即拒（早失败不静默缩圈）。
+   scene_id 起跑即拒（早失败不静默缩圈）；
+9. **角色级 gt（character-closed-eval Task 1）**——四列
+   `movieId,characterId,tagId,relevance` 形制独立扫描（与场景四列仅
+   第二列不同，按表头互斥）、重复键后写覆盖、畸形整份跳过、
+   `gt_scope` 三形制判别（content/scene/character）。
 """
 
 from __future__ import annotations
@@ -48,10 +52,13 @@ from tagplatform.services.content.dataset import load_dataset_content
 from tagplatform.services.eval.dataset import (
     PRESET_SEED,
     PRESET_SIZE,
+    character_movie_entries,
     gt_scope,
+    load_character_gt_file,
     load_movie_content,
     load_scene_gt_file,
     movie_entries,
+    scan_character_datasets,
     scan_datasets,
     scan_scene_datasets,
     scene_movie_entries,
@@ -230,6 +237,63 @@ def test_scene_movie_entries_titles(root):
                        {"tt": "tt0000002", "title": "B Movie"}]
     with pytest.raises(ValueError, match="nope"):
         scene_movie_entries(root, "nope")
+
+
+# ---- 角色级 gt（character-closed-eval Task 1）：四列 movieId,characterId,tagId,relevance
+
+def _write_character_gt(root: Path) -> None:
+    """character-seed.csv 夹具（四列角色级真值）：与场景夹具同构——
+    2 影片 × 3 角色 × 3 标签，含一行重复键（后写覆盖）。"""
+    (root / "gt" / "character-seed.csv").write_text(
+        "movieId,characterId,tagId,relevance\n"
+        "tt0000001,character_001,t1,1.0\n"
+        "tt0000001,character_001,t2,1.0\n"
+        "tt0000001,character_001,t2,0.8\n"  # 重复键后写覆盖
+        "tt0000001,character_002,t9,1.0\n"
+        "tt0000002,character_001,t1,1.0\n",
+        encoding="utf-8")
+
+
+def test_scan_character_datasets(root):
+    _write_character_gt(Path(root))
+    infos = scan_character_datasets(root)
+    assert [i.id for i in infos] == ["character-seed"]
+    info = infos[0]
+    assert info.scope == "character" and info.n_characters == 3
+    assert info.n_tags == 3  # t1/t2/t9
+    assert info.usable_movies == ["tt0000001", "tt0000002"]
+    # 重复键后写覆盖（load_character_gt_file 与场景版同口径）
+    table = load_character_gt_file(
+        str(Path(root) / "gt" / "character-seed.csv"))
+    assert table["tt0000001"]["character_001"] == {"t1": 1.0, "t2": 0.8}
+    assert table["tt0000001"]["character_002"] == {"t9": 1.0}
+
+
+def test_scan_character_datasets_malformed_skipped(root):
+    (Path(root) / "gt" / "bad-character.csv").write_text(
+        "movieId,characterId,tagId\nx,y,z\n", encoding="utf-8")
+    assert scan_character_datasets(root) == []
+
+
+def test_gt_scope_header_dispatch(root):
+    _write_scene_gt(Path(root))
+    _write_character_gt(Path(root))
+    scene = Path(root) / "gt" / "scene-seed.csv"
+    character = Path(root) / "gt" / "character-seed.csv"
+    content = Path(root) / "gt" / "emotion.csv"
+    assert gt_scope(str(scene)) == "scene"
+    assert gt_scope(str(character)) == "character"
+    assert gt_scope(str(content)) == "content"
+    assert gt_scope(str(Path(root) / "gt" / "nope.csv")) is None
+
+
+def test_character_movie_entries_titles(root):
+    _write_character_gt(Path(root))
+    entries = character_movie_entries(root, "character-seed")
+    assert entries == [{"tt": "tt0000001", "title": "A Movie"},
+                       {"tt": "tt0000002", "title": "B Movie"}]
+    with pytest.raises(ValueError, match="nope"):
+        character_movie_entries(root, "nope")
 
 
 # ---------------------------------------------------------------- gt 加载
