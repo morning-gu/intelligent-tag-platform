@@ -308,8 +308,6 @@ class ToolRegistry:
         raw_call: ToolCall | dict[str, Any],
     ) -> tuple[ToolCall, FunctionTool, Any] | ToolExecution:
         call = parse_tool_call(raw_call)
-        if not call.ok:
-            return _error_execution(call, error_code="invalid_json", error=call.parse_error)
         tool = self._tools.get(call.name)
         if tool is None:
             known = "、".join(sorted(self._tools)) or "（无可用工具）"
@@ -318,6 +316,8 @@ class ToolRegistry:
                 error_code="unknown_tool",
                 error=f"工具 {call.name or '（空）'} 未注册，可用工具：{known}",
             )
+        if not call.ok:
+            return _error_execution(call, error_code="invalid_json", error=call.parse_error)
         try:
             validated = tool.validate_args(call.arguments or {})
         except ValidationError as exc:

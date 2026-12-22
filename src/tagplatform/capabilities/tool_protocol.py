@@ -87,7 +87,9 @@ def parse_tool_call(raw_call: dict[str, Any] | ToolCall) -> ToolCall:
         raise ValueError("tool_call.id 必须为非空字符串")
     if call_type != "function":
         raise ValueError("仅支持 function 类型的工具调用")
-    _validate_tool_name(name)
+    # 仅注册和强制选择时限制命名。保留模型返回的原名，交由注册表精确匹配。
+    if not isinstance(name, str):
+        raise ValueError("tool_call.function.name 必须为字符串")
     if isinstance(raw_call, ToolCall):
         return raw_call
     raw_args = function.get("arguments")

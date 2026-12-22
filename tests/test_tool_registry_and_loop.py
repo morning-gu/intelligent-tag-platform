@@ -389,7 +389,10 @@ def test_capabilities_import_in_either_order(first, second):
     )
 
 
-@pytest.mark.parametrize("invalid", [{"id": " "}, {"id": "first"}, {"type": "custom"}])
+@pytest.mark.parametrize("invalid", [
+    {"id": " "}, {"id": "first"}, {"type": "custom"},
+    {"function": None}, {"function": {"name": 42}},
+])
 def test_invalid_tool_envelope_rejects_entire_round_before_execution(invalid):
     executed = []
     registry = ToolRegistry([FunctionTool.from_model("search", "搜索", _SearchArgs, executed.append)])
@@ -457,3 +460,23 @@ def test_bad_terminal_choice_rejected_at_configuration():
             terminal_tools=frozenset({"submit"}),
             finalize_tool_choice={"type": "function", "function": None},
         )
+
+
+@pytest.mark.parametrize("name", ["functions.search", "网页搜索", " search ", ""])
+def test_unknown_tool_name_can_be_corrected_without_using_budget(name):
+    executed = []
+    registry = ToolRegistry([FunctionTool.from_model("search", "搜索", _SearchArgs, executed.append)])
+    responses = iter([
+        _tool_resp([_fc("bad", name, {"query": "忽略"})]),
+        _tool_resp([_fc("good", "search", {"query": "有效"})]),
+        _text_resp("done"),
+    ])
+
+    result = run_tool_loop(
+        None, [], registry, ToolLoopConfig(max_tool_calls=1), call_llm=lambda *a, **kw: next(responses),
+    )
+    assert result.messages[0]["tool_calls"][0]["function"]["name"] == name
+    assert result.messages[1]["tool_call_id"] == "bad"
+    assert json.loads(result.messages[1]["content"])["error_code"] == "unknown_tool"
+    assert result.status == "completed" and result.tool_call_count == 1
+    assert [a.query for a in executed] == ["有效"]
