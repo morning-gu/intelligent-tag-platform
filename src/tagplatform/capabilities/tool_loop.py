@@ -53,6 +53,8 @@ class ToolLoopConfig:
     parse_retry_prompt: str | Callable[[Exception], str] = ""
     budget_exceeded_message: str = "工具调用额度已用完，请直接结束并给出最终结果。"
     mixed_terminal_message: str = "本轮已执行其他工具，请结合返回结果后再单独调用提交工具。"
+    # 默认保持工具定义和顺序稳定。仅在端点需要时隐藏非终结工具。
+    prune_tools_on_finalize: bool = False
 
     def __post_init__(self) -> None:
         if self.max_rounds < 0 or self.max_parse_retries < 0 or (
@@ -69,7 +71,10 @@ class ToolLoopConfig:
         if self.terminal_tools:
             if choice == "none" or self.finalize_json_mode:
                 raise ValueError("工具交稿不能禁用工具或强制文本 JSON 输出")
-            if isinstance(choice, dict) and choice.get("function", {}).get("name") not in self.terminal_tools:
+        if isinstance(choice, dict):
+            function = choice.get("function")
+            name = function.get("name") if isinstance(function, dict) else None
+            if choice.get("type") != "function" or not isinstance(name, str) or name not in self.terminal_tools:
                 raise ValueError("指定的交稿工具不在终结工具集合中")
 
 
@@ -232,12 +237,17 @@ class _LoopState:
         self.on_turn = on_turn
         self.history = [dict(m) for m in messages]
         self.schemas = registry.schemas()
+        self.final_schemas = self.schemas
         if self.cfg.terminal_tools:
             if parse_final is not None:
                 raise ValueError("文本解析和终结工具只能选一种交稿方式")
-            self.final_schemas = registry.schemas(sorted(self.cfg.terminal_tools))
-        else:
-            self.final_schemas = self.schemas
+            missing = self.cfg.terminal_tools.difference(registry.names())
+            if missing:
+                raise ValueError(f"未注册的交稿工具：{sorted(missing)}")
+            if self.cfg.prune_tools_on_finalize:
+                self.final_schemas = [
+                    s for s in self.schemas if s["function"]["name"] in self.cfg.terminal_tools
+                ]
         self.turns: list[ToolLoopTurn] = []
         self.usage: dict[str, int] = {}
         self.call_count = self.round_count = self.attempt = 0
@@ -319,6 +329,8 @@ class _LoopState:
                 self.finish("parse_failed")
             else:
                 self.attempt += 1
+                if self.parse_final is not None:
+                    self.finalizing = True
                 self.history.append({"role": "user", "content": _retry_hint(self.cfg, exc)})
             return
         self.record(response)

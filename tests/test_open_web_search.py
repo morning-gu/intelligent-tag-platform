@@ -2,7 +2,7 @@ import json
 from threading import Barrier
 from types import SimpleNamespace
 
-from tagplatform.capabilities.llm import LLMResponse, force_tool
+from tagplatform.capabilities.llm import LLMResponse, OpenAIClient, force_tool
 from tagplatform.capabilities.llm.timing import timing_audit
 from tagplatform.services.generation.base import GenerationPolicy, GenerationSpec
 from tagplatform.services.generation.open.types import DirectoryItem
@@ -67,8 +67,7 @@ def test_parallel_search_and_conflicts(monkeypatch, content_fixture):
                     json.dumps({"tags": [dict(tag="A", dir="目录", desc="", scenes=[], reason="")]})
                 )
 
-            expected = {"submit_tags"} if tool_choice == force_tool("submit_tags") else {"web_search", "submit_tags"}
-            assert tools and {t["function"]["name"] for t in tools} == expected
+            assert [t["function"]["name"] for t in tools] == ["web_search", "submit_tags"]
             assert parallel_tool_calls is False or tool_choice == force_tool("submit_tags")
             n = sum(1 for m in messages if m.get("role") == "tool")
             if not n:
@@ -286,7 +285,7 @@ def test_failed_terminal_call_retries_under_same_request(monkeypatch, content_fi
             if messages[-1]["tool_call_id"] == "q":
                 return _tool_response("submit_tags", "bad", {})
             assert tool_choice == force_tool("submit_tags")
-            assert [t["function"]["name"] for t in tools] == ["submit_tags"]
+            assert [t["function"]["name"] for t in tools] == ["web_search", "submit_tags"]
             return _tool_response("submit_tags", "fixed", {"tags": [{"tag": "片梗"}]})
 
     monkeypatch.setattr(runner, "_client", lambda *args: Client())
@@ -297,3 +296,32 @@ def test_failed_terminal_call_retries_under_same_request(monkeypatch, content_fi
     assert [(c["batch"], c["attempt"]) for c in calls] == [(1, 0), (2, 0), (2, 1)]
     assert calls[2]["parent_id"] == calls[1]["request_id"]
     assert job.audit["derived"]["used"] == 1
+
+
+def test_auto_only_gateway_cannot_execute_search_after_budget(monkeypatch, content_fixture):
+    searches = []
+    schemas = []
+
+    def search(*args):
+        searches.append(args)
+        return SimpleNamespace(ok=True, items=[dict(url="u", snippet="正文")], error=None)
+
+    def transport(model, messages, temperature, response_format, extra_body, max_tokens):
+        schemas.append(extra_body["tools"])
+        if extra_body["tool_choice"] != "auto":
+            raise RuntimeError("tool_choice only supports auto")
+        if messages[-1]["role"] == "tool" and messages[-1]["tool_call_id"] == "extra":
+            assert json.loads(messages[-1]["content"])["error_code"] == "budget_exceeded"
+            return _tool_response("submit_tags", "ok", {"tags": [{"tag": "片梗"}]}).raw
+        call_id = "extra" if messages[-1]["role"] == "tool" else "first"
+        return _tool_response("web_search", call_id, dict(source="all", why="验证", query="词")).raw
+
+    monkeypatch.setattr(session, "search", search)
+    client = OpenAIClient("m", transport=transport, request_interval=0, max_retries=1)
+    monkeypatch.setattr(runner, "_client", lambda *args: client)
+    job = start(content_fixture)
+    job.jobs.pop("generic")
+    job.audit["derived"]["budget"] = 1
+    assert [row.tag for row in job.collect([])] == ["片梗"]
+    assert len(searches) == 1
+    assert len(schemas) == 5 and all(s == schemas[0] for s in schemas)

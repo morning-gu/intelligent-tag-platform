@@ -404,18 +404,19 @@ def test_invalid_tool_envelope_rejects_entire_round_before_execution(invalid):
     assert result.messages == [] and executed == []
 
 
-def test_both_drivers_recover_failed_submission_with_default_terminal_choice():
+@pytest.mark.parametrize("prune", [False, True])
+def test_both_drivers_recover_failed_submission_with_default_terminal_choice(prune):
     registry = ToolRegistry([
         FunctionTool.from_model("search", "搜索", _SearchArgs, lambda a: a.query),
         FunctionTool.from_model("submit", "提交", _SubmitArgs, lambda a: a.tags),
     ])
-    config = ToolLoopConfig(terminal_tools=frozenset({"submit"}))
+    config = ToolLoopConfig(terminal_tools=frozenset({"submit"}), prune_tools_on_finalize=prune)
 
     def respond(messages, *, tools, turn, attempt, tool_choice, **kwargs):
         if turn == 1:
             return _tool_resp([_fc("bad", "submit", {})])
         assert attempt == 1 and tool_choice == force_tool("submit")
-        assert [t["function"]["name"] for t in tools] == ["submit"]
+        assert tools == (registry.schemas(["submit"]) if prune else registry.schemas())
         assert messages[-1]["tool_call_id"] == "bad"
         return _tool_resp([_fc("ok", "submit", {"tags": []})])
 
@@ -431,3 +432,28 @@ def test_both_drivers_recover_failed_submission_with_default_terminal_choice():
 
     with pytest.raises(ValueError, match="禁用工具"):
         ToolLoopConfig(terminal_tools=frozenset({"submit"}), finalize_tool_choice="none")
+
+
+def test_early_text_parse_retry_uses_final_options_without_forcing_budget():
+    registry = ToolRegistry([FunctionTool.from_model("search", "搜索", _SearchArgs, lambda a: a.query)])
+
+    def respond(messages, *, turn, tool_choice, json_mode, **kwargs):
+        if turn == 1:
+            return _text_resp("bad")
+        assert tool_choice == "none" and json_mode is True
+        return _text_resp("{}")
+
+    result = run_tool_loop(
+        None, [], registry, ToolLoopConfig(finalize_json_mode=True),
+        call_llm=respond, parse_final=json.loads,
+    )
+    assert result.status == "completed" and not result.forced_finalize
+    assert [t.phase for t in result.turns] == ["agent", "finalize"]
+
+
+def test_bad_terminal_choice_rejected_at_configuration():
+    with pytest.raises(ValueError, match="交稿工具"):
+        ToolLoopConfig(
+            terminal_tools=frozenset({"submit"}),
+            finalize_tool_choice={"type": "function", "function": None},
+        )
