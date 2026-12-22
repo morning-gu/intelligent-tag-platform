@@ -22,6 +22,7 @@ def retry_after(value):
 
 def from_exception(exc):
     from .client import LLMCallTimeout, LLMResponse, _detect_json_format_error
+    from .tool_calling import detect_parallel_tool_calls_error, detect_tool_choice_error
 
     response = getattr(exc, "response", None)
     headers = getattr(response, "headers", None) or {}
@@ -48,6 +49,10 @@ def from_exception(exc):
             raw["timeout_type"] = "connect" if "Connect" in name else "read"
     elif _detect_json_format_error(exc):
         raw["json_unsupported"] = True
+    elif detect_parallel_tool_calls_error(exc):
+        raw["parallel_tool_calls_unsupported"] = True
+    elif detect_tool_choice_error(exc):
+        raw["tool_choice_unsupported"] = True
     return LLMResponse("", {}, raw, False)
 
 
@@ -82,4 +87,8 @@ def classify(response):
         return "transport"
     if raw.get("json_unsupported"):
         return "json_unsupported"
+    if raw.get("parallel_tool_calls_unsupported"):
+        return "parallel_tool_calls_unsupported"
+    if raw.get("tool_choice_unsupported"):
+        return "tool_choice_unsupported"
     return "fatal"

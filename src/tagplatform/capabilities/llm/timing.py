@@ -9,6 +9,7 @@ from hashlib import sha256
 from time import perf_counter
 
 from .outcomes import classify, from_exception
+from .tool_calling import UNSET, supported_kwargs
 
 _audit: ContextVar[dict | None] = ContextVar("llm_timing_audit", default=None)
 _stage: ContextVar[str | None] = ContextVar("llm_timing_stage", default=None)
@@ -107,11 +108,35 @@ async def async_stage(name, fn, *args, **kwargs):
         _stage.reset(token)
 
 
-def timed_complete(client, messages, run_id, metadata=None, *, attempt: int = 0, recovery: bool = False):
+def timed_complete(
+    client,
+    messages,
+    run_id,
+    metadata=None,
+    *,
+    attempt: int = 0,
+    recovery: bool = False,
+    json_mode: bool | None = None,
+    tools=UNSET,
+    tool_choice=UNSET,
+    parallel_tool_calls=UNSET,
+):
+    tool_kwargs = {}
+    if tools is not UNSET:
+        tool_kwargs["tools"] = tools
+    if tool_choice is not UNSET:
+        tool_kwargs["tool_choice"] = tool_choice
+    if parallel_tool_calls is not UNSET:
+        tool_kwargs["parallel_tool_calls"] = parallel_tool_calls
+
     def invoke():
         if metadata and hasattr(client, "complete_once"):
-            return client.complete_once(messages, json_mode=metadata["json_mode"])
-        return client.complete(messages, run_id)
+            call_kwargs = dict(json_mode=metadata["json_mode"], **tool_kwargs)
+            return client.complete_once(messages, **supported_kwargs(client.complete_once, call_kwargs))
+        call_kwargs = dict(tool_kwargs)
+        if json_mode is not None:
+            call_kwargs["json_mode"] = json_mode
+        return client.complete(messages, run_id, **supported_kwargs(client.complete, call_kwargs))
 
     audit = _audit.get()
     if audit is None:
@@ -125,6 +150,10 @@ def timed_complete(client, messages, run_id, metadata=None, *, attempt: int = 0,
     detailed = "stage_details" in audit
     if detailed:
         record["messages"] = _message_snapshot(messages)
+        if tools is not UNSET and tools:
+            record["tools"] = tools
+        if tool_choice is not UNSET and tool_choice is not None:
+            record["tool_choice"] = tool_choice
     started = perf_counter()
     token = _call.set(record)
     try:
@@ -139,9 +168,12 @@ def timed_complete(client, messages, run_id, metadata=None, *, attempt: int = 0,
                 if key in raw:
                     record[key] = raw[key]
         if detailed:
-            record["response"] = {
+            response_record = {
                 "content": result.content, "usage": result.usage, "raw": result.raw,
             }
+            if getattr(result, "tool_calls", None):
+                response_record["tool_calls"] = result.tool_calls
+            record["response"] = response_record
         return result
     except CancelledError:
         record.update(ok=False, error="cancelled")

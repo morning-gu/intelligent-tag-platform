@@ -21,6 +21,16 @@ from tagplatform.capabilities.llm.timing import timed_http_send, timed_request
 from tagplatform.settings import Settings
 
 from .scheduling import check_cancelled, scheduled
+from .tool_calling import (
+    UNSET,
+    ToolCall,
+    ToolChoice,
+    detect_parallel_tool_calls_error,
+    detect_tool_choice_error,
+    has_only_function_tools,
+    is_active_function_calling,
+    parse_tool_calls,
+)
 
 Transport = Callable[[str, list[dict], float, dict | None, dict | None, int | None], dict]
 
@@ -42,25 +52,40 @@ def _merge_tool_call_delta(pending: dict[int, dict], deltas: list) -> None:
 
     每个分片形如 `{"index": 0, "id": "call_1", "function": {"name": "s",
     "arguments": "{\"q"}}`——id/name 只在首片带（首个非空即定），
-    arguments 是跨片拼接的字符串分片。结果列表在 _drain_stream 收尾时
+    arguments 是跨片拼接的字符串分片。若网关省略/置空 `index`，按 id
+    复用已有槽位或按新 id 顺序分配槽位。结果列表在 _drain_stream 收尾时
     按 index 排序产出。
     """
     for delta in deltas or []:
         if not isinstance(delta, dict):
             continue
-        index = delta.get("index", 0)
-        slot = pending.setdefault(index, {"id": "", "type": "function",
-                                          "function": {"name": "",
-                                                       "arguments": ""}})
-        if delta.get("id"):
-            slot["id"] = delta["id"]
+        raw_index = delta.get("index")
+        delta_id = delta.get("id")
+        if isinstance(raw_index, int) and not isinstance(raw_index, bool):
+            index = raw_index
+        elif delta_id:
+            existing = next(
+                (i for i, slot in pending.items() if slot.get("id") == delta_id),
+                None,
+            )
+            index = existing if existing is not None else (max(pending) + 1 if pending else 0)
+        else:
+            index = max(pending) if pending else 0
+        slot = pending.setdefault(
+            index,
+            {"id": "", "type": "function", "function": {"name": "", "arguments": ""}},
+        )
+        if delta_id:
+            slot["id"] = delta_id
         if delta.get("type"):
             slot["type"] = delta["type"]
-        function = delta.get("function") or {}
-        if function.get("name"):
-            slot["function"]["name"] = function["name"]
-        if function.get("arguments"):
-            slot["function"]["arguments"] += function["arguments"]
+        function = delta.get("function")
+        if isinstance(function, dict):
+            if function.get("name"):
+                slot["function"]["name"] = function["name"]
+            args_piece = function.get("arguments")
+            if isinstance(args_piece, str) and args_piece:
+                slot["function"]["arguments"] += args_piece
 
 
 def _drain_stream(stream, call_timeout: float, model: str) -> dict:
@@ -165,6 +190,19 @@ class LLMResponse:
     # 构造，不破坏
     tool_calls: list | None = None
 
+    @property
+    def finish_reason(self) -> str | None:
+        raw = self.raw or {}
+        choices = raw.get("choices") or [{}]
+        return choices[0].get("finish_reason") or raw.get("finish_reason")
+
+    @property
+    def has_tool_calls(self) -> bool:
+        return bool(self.tool_calls)
+
+    def parsed_tool_calls(self) -> list[ToolCall]:
+        return parse_tool_calls(self.tool_calls)
+
 
 class OpenAIClient:
     def __init__(self, model: str, base_url_env: str = "OPENAI_BASE_URL",
@@ -175,7 +213,8 @@ class OpenAIClient:
                  read_timeout: float = 60.0, call_timeout: float = 1200.0,
                  inflight_sem: threading.BoundedSemaphore | None = None,
                  tools: list[dict] | None = None,
-                 tool_choice: str | None = None):
+                 tool_choice: ToolChoice | None = None,
+                 parallel_tool_calls: bool | None = None):
         self.model = model
         self.base_url_env = base_url_env
         self.api_key_env = api_key_env
@@ -193,14 +232,13 @@ class OpenAIClient:
         self.call_timeout = call_timeout
         # 全进程在途预算（None=无限制，零行为变化）；Task 2 经 getattr 共享
         self.inflight_sem = inflight_sem
-        # 内置工具入口（如 OpenAI 联网搜索 [{"type": "web_search"}]）：随
-        # extra_body 顶层合并进请求体，绕开 SDK 对 function-tool union 的
-        # pydantic 校验；None = 不附加（默认零行为变化）
+        # 默认工具定义：内置工具（[{"type": "web_search"}]）或 function tools；
+        # 请求级可通过 complete(..., tools=...) 覆盖或传 tools=[] 禁用
         self.tools = list(tools) if tools else None
-        # 显式函数调用意图（"auto"/"none"/{"type":"function",...}）：与 tools
-        # 同设才进入 function-calling 语义——只设 tools 的内置工具入口
-        # （[{"type":"web_search"}]）行为不变。经 extra_body 顶层下发
+        # 默认工具选择策略（"auto"/"none"/"required"/{"type":"function",...}）
         self.tool_choice = tool_choice
+        # 默认并行工具调用开关（None=不附加，由端点决定）
+        self.parallel_tool_calls = parallel_tool_calls
         self._transport = transport
         self._transport_lock = threading.Lock()
 
@@ -233,7 +271,17 @@ class OpenAIClient:
             if response_format is not None:
                 kwargs["response_format"] = response_format
             if extra_body:
-                kwargs["extra_body"] = extra_body
+                extra = dict(extra_body)
+                if has_only_function_tools(extra.get("tools")):
+                    # 标准 OpenAI function tools 走 SDK 顶层一等参数；内置工具
+                    # （如 [{"type": "web_search"}]）仍留 extra_body
+                    kwargs["tools"] = extra.pop("tools")
+                    if "tool_choice" in extra:
+                        kwargs["tool_choice"] = extra.pop("tool_choice")
+                    if "parallel_tool_calls" in extra:
+                        kwargs["parallel_tool_calls"] = extra.pop("parallel_tool_calls")
+                if extra:
+                    kwargs["extra_body"] = extra
             # fuyao 网关即使非流式也返回 SSE chunk，故显式 stream=True 并累积
             # （总时限守卫在 _drain_stream：逐 chunk 检查累计耗时，超限掐断）
             endpoint = sdk.with_options(max_retries=0) if scheduled() else sdk
@@ -248,34 +296,95 @@ class OpenAIClient:
                 if self._transport is None:
                     self._transport = self._build_transport()
 
-    def complete_once(self, messages, *, json_mode=True):
+    def _resolve_call_options(
+        self,
+        *,
+        json_mode: bool | None = None,
+        tools: list[dict] | None | object = UNSET,
+        tool_choice: ToolChoice | None | object = UNSET,
+        parallel_tool_calls: bool | None | object = UNSET,
+    ) -> tuple[bool, list[dict] | None, ToolChoice | None, bool | None]:
+        """合并实例默认与请求级覆盖，返回 (eff_json, eff_tools, eff_tool_choice, eff_parallel)。"""
+        eff_tools = self.tools if tools is UNSET else (list(tools) if tools else None)
+        eff_choice = self.tool_choice if tool_choice is UNSET else tool_choice
+        eff_parallel = (
+            self.parallel_tool_calls if parallel_tool_calls is UNSET else parallel_tool_calls
+        )
+        # OpenAI 协议禁止无 tools 时单独下发 tool_choice / parallel_tool_calls
+        if not eff_tools:
+            eff_choice = None
+            eff_parallel = None
+        active_fc = is_active_function_calling(eff_tools, eff_choice)
+        if not active_fc:
+            eff_parallel = None
+        eff_json = (not active_fc) if json_mode is None else (bool(json_mode) and not active_fc)
+        return eff_json, eff_tools, eff_choice, eff_parallel
+
+    def complete_once(
+        self,
+        messages,
+        *,
+        json_mode: bool | None = None,
+        tools: list[dict] | None | object = UNSET,
+        tool_choice: ToolChoice | None | object = UNSET,
+        parallel_tool_calls: bool | None | object = UNSET,
+    ):
         """调度路径只发一次，等待退避和协议降级由调用协程管理。"""
         self._initialize()
+        eff_json, eff_tools, eff_choice, eff_parallel = self._resolve_call_options(
+            json_mode=json_mode,
+            tools=tools,
+            tool_choice=tool_choice,
+            parallel_tool_calls=parallel_tool_calls,
+        )
         sem = self.inflight_sem
         if sem is not None:
             while not sem.acquire(timeout=0.1):
                 check_cancelled()
         try:
             check_cancelled()
-            with timed_request(0, json_mode=json_mode):
-                return self._call(self._transport, messages, allow_json=json_mode)
+            with timed_request(0, json_mode=eff_json):
+                return self._call(
+                    self._transport,
+                    messages,
+                    allow_json=eff_json,
+                    tools=eff_tools,
+                    tool_choice=eff_choice,
+                    parallel_tool_calls=eff_parallel,
+                )
         finally:
             if sem is not None:
                 sem.release()
 
-    def complete(self, messages: list[dict], run_id: str) -> LLMResponse:
+    def complete(
+        self,
+        messages: list[dict],
+        run_id: str,
+        *,
+        json_mode: bool | None = None,
+        tools: list[dict] | None | object = UNSET,
+        tool_choice: ToolChoice | None | object = UNSET,
+        parallel_tool_calls: bool | None | object = UNSET,
+    ) -> LLMResponse:
         """单次补全：run_id 仅用于日志语境（缓存键在 pipeline 层构造）。
 
-        重试语义：json_object 不被端点支持 → 降级为无 response_format 重试
-        （不耗退避）；其他传输异常 → 指数退避重试至多 max_retries 次，仍失败
-        返回 ok=False（不抛异常，由上层决定任务失败语义）。退避与降级的空档
-        不占在途槽（信号量在每次尝试的 finally 先归还）。
+        重试语义：json_object / parallel_tool_calls / 非 auto tool_choice 不被
+        端点支持 → 自动降级后立即重试（不耗退避）；其他传输异常 → 指数退避
+        重试至多 max_retries 次，仍失败返回 ok=False（不抛异常，由上层决定
+        任务失败语义）。退避与降级的空档不占在途槽（信号量在每次尝试的
+        finally 先归还）。
         """
         self._initialize()
         time.sleep(self.request_interval)
 
+        eff_json, eff_tools, eff_choice, eff_parallel = self._resolve_call_options(
+            json_mode=json_mode,
+            tools=tools,
+            tool_choice=tool_choice,
+            parallel_tool_calls=parallel_tool_calls,
+        )
         last_err: Exception | None = None
-        use_json = True
+        use_json = eff_json
         backoff = 0.0
         for attempt in range(self.max_retries):
             # acquire 在 timed_request 之前：每次尝试的计时不含信号量排队
@@ -285,10 +394,23 @@ class OpenAIClient:
                 self.inflight_sem.acquire()
             try:
                 with timed_request(attempt, json_mode=use_json):
-                    return self._call(self._transport, messages, allow_json=use_json)
+                    return self._call(
+                        self._transport,
+                        messages,
+                        allow_json=use_json,
+                        tools=eff_tools,
+                        tool_choice=eff_choice,
+                        parallel_tool_calls=eff_parallel,
+                    )
             except Exception as e:  # noqa: BLE001 —— 传输层任何异常统一处理
                 if use_json and _detect_json_format_error(e):
                     use_json = False   # 端点不支持 json_object → 降级后重试
+                    continue
+                if eff_parallel is not None and detect_parallel_tool_calls_error(e):
+                    eff_parallel = None  # 端点不支持 parallel_tool_calls → 去掉后重试
+                    continue
+                if eff_choice not in (None, "auto", "none") and detect_tool_choice_error(e):
+                    eff_choice = "auto"  # 端点不支持强制 tool_choice → 降级 auto 重试
                     continue
                 last_err = e
                 backoff = 0.5 * (2 ** attempt)
@@ -300,22 +422,34 @@ class OpenAIClient:
             time.sleep(backoff)
         return LLMResponse(content="", usage={}, raw={"error": str(last_err)}, ok=False)
 
-    def _call(self, transport: Transport, messages: list[dict],
-              allow_json: bool) -> LLMResponse:
-        # function-calling 语义：tools+tool_choice 同设才启用。该模式下强制
-        # 不带 response_format——json_object 会把端点锁进纯 JSON 输出，与
-        # 工具调用轮互斥（正确用法是交稿轮靠提示词约束 JSON 契约）
-        function_calling = bool(self.tools and self.tool_choice)
-        rf = ({"type": "json_object"} if allow_json and not function_calling
-              else None)
+    def _call(
+        self,
+        transport: Transport,
+        messages: list[dict],
+        allow_json: bool,
+        *,
+        tools: list[dict] | None | object = UNSET,
+        tool_choice: ToolChoice | None | object = UNSET,
+        parallel_tool_calls: bool | None | object = UNSET,
+    ) -> LLMResponse:
+        eff_json, eff_tools, eff_choice, eff_parallel = self._resolve_call_options(
+            json_mode=allow_json,
+            tools=tools,
+            tool_choice=tool_choice,
+            parallel_tool_calls=parallel_tool_calls,
+        )
+        rf = {"type": "json_object"} if eff_json else None
         # tools 合并进一次性 extra 副本（不变异 self.extra_body）：
-        # 经 extra_body 顶层字段下发，端点侧执行内置工具
+        # _build_transport 对标准 function tools 提升至 SDK 一等参数，
+        # 内置工具（如 [{"type":"web_search"}]）留在 extra_body
         extra: dict | None = None
-        if self.tools:
+        if eff_tools:
             extra = dict(self.extra_body) if self.extra_body else {}
-            extra["tools"] = self.tools
-            if self.tool_choice:
-                extra["tool_choice"] = self.tool_choice
+            extra["tools"] = eff_tools
+            if eff_choice is not None:
+                extra["tool_choice"] = eff_choice
+            if eff_parallel is not None:
+                extra["parallel_tool_calls"] = eff_parallel
         elif self.extra_body:
             extra = self.extra_body
         raw = transport(self.model, messages, self.temperature, rf,

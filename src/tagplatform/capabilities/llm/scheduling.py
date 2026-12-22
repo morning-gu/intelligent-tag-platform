@@ -11,6 +11,7 @@ from time import perf_counter
 
 from .outcomes import classify, from_exception, retry_after
 from .timing import elapsed_ms, timed_complete
+from .tool_calling import UNSET, is_active_function_calling
 
 _current = ContextVar("request_scheduler")
 _unit = ContextVar("workflow_unit", default=(0, ""))
@@ -200,8 +201,38 @@ class RequestScheduler:
             check_cancelled()
             await asyncio.sleep(min(remaining, 0.1))
 
-    async def complete(self, client, messages, request_id, stage, *, attempt=0, **metadata):
-        json_mode = True
+    async def complete(
+        self,
+        client,
+        messages,
+        request_id,
+        stage,
+        *,
+        attempt=0,
+        json_mode=None,
+        tools=UNSET,
+        tool_choice=UNSET,
+        parallel_tool_calls=UNSET,
+        **metadata,
+    ):
+        eff_tools = getattr(client, "tools", None) if tools is UNSET else (list(tools) if tools else None)
+        eff_choice = getattr(client, "tool_choice", None) if tool_choice is UNSET else tool_choice
+        eff_parallel = (
+            getattr(client, "parallel_tool_calls", None)
+            if parallel_tool_calls is UNSET
+            else parallel_tool_calls
+        )
+        if not eff_tools:
+            eff_choice = None
+            eff_parallel = None
+        active_fc = is_active_function_calling(eff_tools, eff_choice)
+        if not active_fc:
+            eff_parallel = None
+        eff_json = (not active_fc) if json_mode is None else (bool(json_mode) and not active_fc)
+
+        call_tools = tools
+        call_tool_choice = tool_choice
+        call_parallel = parallel_tool_calls
         parent = metadata.pop("parent_id", None)
         backoff = 0
         limit = max(1, getattr(client, "max_retries", 3))
@@ -211,19 +242,43 @@ class RequestScheduler:
             rid = f"{request_id}:transport:{retry}" if retry else request_id
             try:
                 response = await self.call(
-                    stage, rid, partial(timed_complete, client, messages, rid, attempt=attempt),
+                    stage,
+                    rid,
+                    partial(
+                        timed_complete,
+                        client,
+                        messages,
+                        rid,
+                        attempt=attempt,
+                        json_mode=json_mode,
+                        tools=call_tools,
+                        tool_choice=call_tool_choice,
+                        parallel_tool_calls=call_parallel,
+                    ),
                     interval=interval,
-                    recovery=bool(attempt or retry), transport_attempt=retry,
-                    parent_id=parent, json_mode=json_mode, backoff_s=backoff, **metadata,
+                    recovery=bool(attempt or retry),
+                    transport_attempt=retry,
+                    parent_id=parent,
+                    json_mode=eff_json,
+                    backoff_s=backoff,
+                    **metadata,
                 )
             except Exception as exc:
                 response = from_exception(exc)
                 if not hasattr(client, "complete_once") and classify(response) == "fatal":
                     raise
             signal = classify(response)
-            if signal == "json_unsupported" and json_mode:
+            if signal == "json_unsupported" and eff_json:
                 # 格式降级只允许一次，不消耗传输故障的重试额度。
-                json_mode = False
+                eff_json = False
+                backoff = 0
+            elif signal == "parallel_tool_calls_unsupported" and eff_parallel is not None:
+                eff_parallel = None
+                call_parallel = None
+                backoff = 0
+            elif signal == "tool_choice_unsupported" and eff_choice not in (None, "auto", "none"):
+                eff_choice = "auto"
+                call_tool_choice = "auto"
                 backoff = 0
             elif signal in ("rate_limit", "transport") and failures + 1 < limit:
                 delay = retry_after(response.raw.get("retry_after"))

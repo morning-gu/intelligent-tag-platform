@@ -15,7 +15,32 @@ from tagplatform.capabilities.llm.client import (
     make_llm_client,
 )
 from tagplatform.capabilities.llm.mock import MockLLMClient
+from tagplatform.capabilities.llm.tool_calling import (
+    ToolCall,
+    ToolChoice,
+    assistant_tool_call_message,
+    force_tool,
+    function_tool_schema,
+    parse_tool_call,
+    parse_tool_calls,
+    tool_result_message,
+)
 from tagplatform.capabilities.llm.usage import accumulate_usage
 
-__all__ = ["LLMCallTimeout", "LLMResponse", "MockLLMClient", "OpenAIClient",
-           "Transport", "accumulate_usage", "make_llm_client"]
+__all__ = [
+    "LLMCallTimeout",
+    "LLMResponse",
+    "MockLLMClient",
+    "OpenAIClient",
+    "ToolCall",
+    "ToolChoice",
+    "Transport",
+    "accumulate_usage",
+    "assistant_tool_call_message",
+    "force_tool",
+    "function_tool_schema",
+    "make_llm_client",
+    "parse_tool_call",
+    "parse_tool_calls",
+    "tool_result_message",
+]
