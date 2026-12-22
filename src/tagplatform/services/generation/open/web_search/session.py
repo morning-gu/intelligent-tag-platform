@@ -18,6 +18,7 @@ from tagplatform.capabilities.tool_loop import ToolLoopConfig, run_tool_loop_asy
 from tagplatform.capabilities.tools import (
     FunctionTool,
     ToolRegistry,
+    ToolResult,
     build_baidu_search_tool,
     build_bocha_search_tool,
 )
@@ -188,8 +189,10 @@ class SearchSession:
         used = 0
         web_results = 0
 
-        async def handle_search(args: Query):
+        async def handle_search(args: Query) -> ToolResult:
             nonlocal used, web_results
+            used += 1
+            self.audit["used"] = used
             result = await asyncio.to_thread(
                 search,
                 self.settings,
@@ -197,7 +200,6 @@ class SearchSession:
                 args.source,
                 args.query,
             )
-            used += 1
             remaining = max(0, budget - used)
             pages = (
                 [item for p in result.items[:8] if (item := page_item(p, seen))]
@@ -218,7 +220,9 @@ class SearchSession:
             }
             if result.error:
                 reply["error"] = result.error
-            return reply
+            return ToolResult(
+                tool="web_search", ok=result.ok, items=pages, error=result.error or "", raw=reply,
+            )
 
         def handle_submit(args: DerivedSubmitArgs | GenericSubmitArgs) -> list[Submission]:
             return _normalize_submissions(stage, args.tags)
@@ -231,6 +235,7 @@ class SearchSession:
                     "调用网页搜索引擎检索影片热梗与社区讨论，每次提交一条查询，最多返回 8 条结果。",
                     Query,
                     handle_search,
+                    formatter=lambda result: json.dumps(result.raw, ensure_ascii=False),
                 ),
                 FunctionTool.from_model(
                     "submit_tags",
@@ -252,28 +257,11 @@ class SearchSession:
             "turns": trace_turns,
         }
 
-        async def call_llm(
-            messages_arg,
-            *,
-            tools,
-            tool_choice,
-            parallel_tool_calls,
-            json_mode,
-            turn,
-            attempt,
-        ):
+        async def call_llm(history, *, turn, attempt, **options):
+            # 同一逻辑请求的修正沿用第一次请求的轮号，parent_id 才能指向上一条。
             return await request_response(
-                self.spec,
-                self.client,
-                stage,
-                list(messages_arg),
-                self.audit,
-                batch=turn,
-                attempt=attempt,
-                json_mode=json_mode,
-                tools=tools,
-                tool_choice=tool_choice,
-                parallel_tool_calls=parallel_tool_calls,
+                self.spec, self.client, stage, history, self.audit,
+                batch=turn - attempt, attempt=attempt, **options,
             )
 
         config = ToolLoopConfig(

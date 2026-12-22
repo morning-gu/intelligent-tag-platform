@@ -177,6 +177,10 @@ def test_zero_web_results_blocks_submission(monkeypatch, content_fixture):
     assert job.audit["derived"]["submitted"] == 0
     assert job.audit["generic"]["no_web_results"] is True
     assert job.audit["generic"]["used"] == 5
+    failure = job.audit["generic"]["trace"]["turns"][0]["tool_results"][0]
+    assert not failure["ok"] and failure["error_code"] == "execution_error"
+    assert failure["error"] == "handshake timed out"
+    assert json.loads(failure["content"])["status"] == "failed"
     assert job.audit["generic"]["submitted"] == 0
     # 预算耗尽且 0 条网页结果时直接停止，不再发起额外强制交稿调用
     assert sum("通用热梗" in s for s in calls) == 5
@@ -214,7 +218,11 @@ def test_invalid_tool_args_and_plain_text_recovery(monkeypatch, content_fixture)
 
     monkeypatch.setattr(runner, "_client", lambda *args: Client())
     job = start(content_fixture)
-    rows = job.collect([])
+    with timing_audit() as timing:
+        rows = job.collect([])
+    calls = [c for c in timing["model_calls"] if c["stage"] == "web_derived"]
+    assert calls[-1]["parent_id"] == calls[-2]["request_id"]
+    assert calls[-1]["attempt"] == 1 and calls[-1]["batch"] == calls[-2]["batch"]
     assert len(search_calls) == 1
     assert [(r.tag, r.level) for r in rows] == [("名场面", "scene")]
     assert job.audit["derived"]["used"] == 1
@@ -261,3 +269,31 @@ def test_cancel_records_both_search_branches(monkeypatch, content_fixture):
     with pytest.raises(asyncio.CancelledError):
         job.collect([])
     assert job.audit["derived"]["status"] == job.audit["generic"]["status"] == "cancelled"
+
+
+def test_failed_terminal_call_retries_under_same_request(monkeypatch, content_fixture):
+    monkeypatch.setattr(
+        session, "search",
+        lambda *args: SimpleNamespace(ok=True, items=[dict(url="u", snippet="正文")], error=None),
+    )
+
+    class Client:
+        def complete(self, messages, run_id, *, tools=None, tool_choice=None, **kwargs):
+            if "衍生梗" not in messages[0]["content"]:
+                return _tool_response("submit_tags", "generic", {"tags": []})
+            if messages[-1]["role"] != "tool":
+                return _tool_response("web_search", "q", dict(source="all", why="验证", query="词"))
+            if messages[-1]["tool_call_id"] == "q":
+                return _tool_response("submit_tags", "bad", {})
+            assert tool_choice == force_tool("submit_tags")
+            assert [t["function"]["name"] for t in tools] == ["submit_tags"]
+            return _tool_response("submit_tags", "fixed", {"tags": [{"tag": "片梗"}]})
+
+    monkeypatch.setattr(runner, "_client", lambda *args: Client())
+    job = start(content_fixture)
+    with timing_audit() as timing:
+        assert [row.tag for row in job.collect([])] == ["片梗"]
+    calls = [c for c in timing["model_calls"] if c["stage"] == "web_derived"]
+    assert [(c["batch"], c["attempt"]) for c in calls] == [(1, 0), (2, 0), (2, 1)]
+    assert calls[2]["parent_id"] == calls[1]["request_id"]
+    assert job.audit["derived"]["used"] == 1
