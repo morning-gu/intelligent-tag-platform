@@ -80,29 +80,26 @@ class LLMCallOptions:
         return None
 
 
-def detect_tool_choice_error(exc: Exception) -> bool:
-    """识别端点拒绝 `tool_choice` 参数（如仅支持 "auto"）的错误文本。"""
-    text = str(exc).lower()
-    if "tool_choice" not in text:
-        return False
-    return any(
-        marker in text
-        for marker in (
-            "unsupported",
-            "not supported",
-            "does not support",
-            "invalid",
-            "must be",
-            "only",
-            "auto",
-            "none",
-        )
-    )
-
-
-def detect_parallel_tool_calls_error(exc: Exception) -> bool:
-    """识别端点不支持 `parallel_tool_calls` 参数的错误文本。"""
-    return "parallel_tool_calls" in str(exc).lower()
+def protocol_errors(message: str, status: int | None) -> dict[str, bool]:
+    """保留所有协议线索。反代返回 500 时需有明确的参数拒绝信息。"""
+    text = message.lower()
+    rejected = any(marker in text for marker in (
+        "unsupported", "not supported", "does not support", "incompatible",
+        "not compatible", "not allowed", "only supports", "must be",
+        "unknown parameter", "unrecognized", "unexpected keyword",
+    ))
+    if status == 500 and not rejected:
+        return {}
+    signals = {}
+    if any(key in text for key in ("response_format", "json_object", "json mode")):
+        signals["json_unsupported"] = True
+    if "parallel_tool_calls" in text:
+        signals["parallel_tool_calls_unsupported"] = True
+    if "tool_choice" in text and (rejected or any(
+        marker in text for marker in ("invalid", "only", "auto", "none")
+    )):
+        signals["tool_choice_unsupported"] = True
+    return signals
 
 
 def supported_kwargs(fn: Callable[..., Any], kwargs: dict[str, Any]) -> dict[str, Any]:

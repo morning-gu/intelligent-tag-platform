@@ -236,6 +236,7 @@ class RequestScheduler:
                         messages,
                         rid,
                         attempt=attempt,
+                        options=options,
                         json_mode=json_mode if options.json_mode else False,
                         tools=options.tools if tools is not UNSET or options.tools else UNSET,
                         tool_choice=options.tool_choice if options.tools else UNSET,
@@ -251,9 +252,9 @@ class RequestScheduler:
                 )
             except Exception as exc:
                 response = from_exception(exc)
-                if not hasattr(client, "complete_once") and classify(response) == "fatal":
+                if not hasattr(client, "complete_once") and classify(response, options=options) == "fatal":
                     raise
-            signal = classify(response)
+            signal = classify(response, options=options)
             downgraded = options.downgrade(signal)
             if downgraded is not None:
                 options = downgraded

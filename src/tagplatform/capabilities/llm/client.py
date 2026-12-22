@@ -356,7 +356,7 @@ class OpenAIClient:
                     return self._call(self._transport, messages, options)
             except Exception as exc:  # noqa: BLE001 —— 统一处理传输异常
                 attempt += 1
-                downgraded = options.downgrade(classify(from_exception(exc)))
+                downgraded = options.downgrade(classify(from_exception(exc), options=options))
                 if downgraded is not None:
                     options = downgraded
                     continue
@@ -393,12 +393,6 @@ class OpenAIClient:
         return LLMResponse(content=content or "", usage=raw.get("usage", {}),
                            raw=raw, ok=True,
                            tool_calls=message.get("tool_calls") or None)
-
-
-def _detect_json_format_error(e: Exception) -> bool:
-    """端点不支持 response_format=json_object 的错误文本识别。"""
-    text = str(e).lower()
-    return "response_format" in text or "json_object" in text or "json mode" in text
 
 
 def make_llm_client(settings: Settings):

@@ -6,6 +6,8 @@ from time import time
 
 import httpx2
 
+from .tool_calling import LLMCallOptions, protocol_errors
+
 
 def retry_after(value):
     if value is not None:
@@ -21,8 +23,7 @@ def retry_after(value):
 
 
 def from_exception(exc):
-    from .client import LLMCallTimeout, LLMResponse, _detect_json_format_error
-    from .tool_calling import detect_parallel_tool_calls_error, detect_tool_choice_error
+    from .client import LLMCallTimeout, LLMResponse
 
     response = getattr(exc, "response", None)
     headers = getattr(response, "headers", None) or {}
@@ -47,16 +48,13 @@ def from_exception(exc):
         raw["transport"] = True
         if "Timeout" in name:
             raw["timeout_type"] = "connect" if "Connect" in name else "read"
-    elif _detect_json_format_error(exc):
-        raw["json_unsupported"] = True
-    elif detect_parallel_tool_calls_error(exc):
-        raw["parallel_tool_calls_unsupported"] = True
-    elif detect_tool_choice_error(exc):
-        raw["tool_choice_unsupported"] = True
+    else:
+        # SDK 和代理可能把多个冲突参数写在同一条错误消息里。
+        raw.update(protocol_errors(str(raw["error"]), status))
     return LLMResponse("", {}, raw, False)
 
 
-def classify(response):
+def classify(response, *, options: LLMCallOptions | None = None):
     raw = response.raw or {}
     reason = (raw.get("choices") or [{}])[0].get("finish_reason") or raw.get("finish_reason")
     if reason in ("length", "max_tokens"):
@@ -81,14 +79,13 @@ def classify(response):
         return "context"
     if raw.get("timeout_type") == "total" or code == "generation_timeout":
         return "total_timeout"
-    if status in (408, 500, 502, 503, 504) or raw.get("transport") or (
+    if status in (408, 502, 503, 504) or raw.get("transport") or (
         raw.get("timeout_type") in ("connect", "read") or error == "timeout"
     ):
         return "transport"
-    if raw.get("json_unsupported"):
-        return "json_unsupported"
-    if raw.get("parallel_tool_calls_unsupported"):
-        return "parallel_tool_calls_unsupported"
-    if raw.get("tool_choice_unsupported"):
-        return "tool_choice_unsupported"
+    for signal in ("json_unsupported", "parallel_tool_calls_unsupported", "tool_choice_unsupported"):
+        if raw.get(signal) and (options is None or options.downgrade(signal) is not None):
+            return signal
+    if status == 500:
+        return "transport"
     return "fatal"

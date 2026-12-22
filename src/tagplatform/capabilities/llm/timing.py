@@ -9,7 +9,7 @@ from hashlib import sha256
 from time import perf_counter
 
 from .outcomes import classify, from_exception
-from .tool_calling import UNSET, supported_kwargs
+from .tool_calling import UNSET, LLMCallOptions, supported_kwargs
 
 _audit: ContextVar[dict | None] = ContextVar("llm_timing_audit", default=None)
 _stage: ContextVar[str | None] = ContextVar("llm_timing_stage", default=None)
@@ -116,6 +116,7 @@ def timed_complete(
     *,
     attempt: int = 0,
     recovery: bool = False,
+    options: LLMCallOptions | None = None,
     json_mode: bool | None = None,
     tools=UNSET,
     tool_choice=UNSET,
@@ -163,7 +164,7 @@ def timed_complete(
             raw = result.raw or {}
             record.update(usage=result.usage, model=raw.get("response_model") or raw.get("model") or record["model"],
                           finish_reason=(raw.get("choices") or [{}])[0].get("finish_reason") or raw.get("finish_reason"),
-                          signal=classify(result))
+                          signal=classify(result, options=options))
             for key in ("status_code", "code", "timeout_type", "retry_after"):
                 if key in raw:
                     record[key] = raw[key]
@@ -182,7 +183,7 @@ def timed_complete(
         record.update(ok=False, error=type(exc).__name__)
         if metadata:
             failure = from_exception(exc)
-            record.update(signal=classify(failure))
+            record.update(signal=classify(failure, options=options))
             for key in ("status_code", "code", "timeout_type", "retry_after"):
                 if failure.raw.get(key) is not None:
                     record[key] = failure.raw[key]

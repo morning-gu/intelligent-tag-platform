@@ -430,3 +430,53 @@ def test_tool_calling_lazy_import_red_line():
     finally:
         if saved is not None:
             sys.modules["openai"] = saved
+
+
+@pytest.mark.parametrize("scheduled", [False, True])
+@pytest.mark.parametrize("status, message, signal", [
+    (400, "response_format is incompatible with tool_choice", "tool_choice_unsupported"),
+    (400, "parallel_tool_calls and tool_choice only support auto", "tool_choice_unsupported"),
+    (500, "json_object not supported", "json_unsupported"),
+])
+def test_protocol_downgrade_uses_active_options(scheduled, status, message, signal):
+    attempts = []
+
+    def send(model, messages, temperature, response_format, extra, max_tokens):
+        attempts.append((response_format, (extra or {}).get("tool_choice")))
+        if len(attempts) == 1:
+            error = RuntimeError("gateway error")
+            error.body = {"error": {"message": message, "status": status}}
+            raise error
+        return {"choices": [{"message": {"content": "ok"}}]}
+
+    client = OpenAIClient("m", transport=send, request_interval=0, max_retries=1)
+    force = force_tool("web_search")
+    kwargs = {} if signal == "json_unsupported" else {"tools": [_SEARCH_SCHEMA], "tool_choice": force}
+    if scheduled:
+        with timing_audit() as audit:
+            response = run_sync(scheduler_call(client, kwargs))
+        assert audit["model_calls"][0]["signal"] == audit["model_calls"][1]["reason"] == signal
+    else:
+        response = client.complete([], "r", **kwargs)
+    assert response.ok
+    if signal == "json_unsupported":
+        assert attempts == [({"type": "json_object"}, None), (None, None)]
+    else:
+        assert attempts == [(None, force), (None, "auto")]
+
+
+async def scheduler_call(client, kwargs):
+    return await scheduler().complete(client, [], "r", "web_derived", **kwargs)
+
+
+@pytest.mark.parametrize("status, message, expected", [
+    (500, "gateway crashed while reading response_format", "transport"),
+    (429, "tool_choice only supports auto", "rate_limit"),
+    (403, "json_object not supported", "auth"),
+])
+def test_transport_and_priority_errors_do_not_trigger_protocol_fallback(status, message, expected):
+    from tagplatform.capabilities.llm.outcomes import classify, from_exception
+
+    exc = RuntimeError(message)
+    exc.status_code = status
+    assert classify(from_exception(exc)) == expected
