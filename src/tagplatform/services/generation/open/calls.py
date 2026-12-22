@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from time import perf_counter
 
 from tagplatform.capabilities.llm.scheduling import scheduler
+from tagplatform.capabilities.llm.tool_calling import UNSET
 from tagplatform.capabilities.llm.usage import accumulate_usage
 from tagplatform.capabilities.prompts.open_generation import GENERATION_RETRY_HINT
 
@@ -15,12 +16,34 @@ class GenerationRequestError(RuntimeError):
     """已完成请求级重试，避免整片重放。"""
 
 
-async def _request(spec, client, stage, messages, audit, *, batch=1, attempt=0):
+async def _request(
+    spec,
+    client,
+    stage,
+    messages,
+    audit,
+    *,
+    batch=1,
+    attempt=0,
+    json_mode=None,
+    tools=UNSET,
+    tool_choice=UNSET,
+    parallel_tool_calls=UNSET,
+):
     base = f"{spec.run_id}:{stage}:{batch}"
     rid = f"{base}:{attempt}"
     response = await scheduler().complete(
-        client, messages, rid, stage, attempt=attempt, batch=batch,
+        client,
+        messages,
+        rid,
+        stage,
+        attempt=attempt,
+        batch=batch,
         parent_id=f"{base}:{attempt-1}" if attempt else None,
+        json_mode=json_mode,
+        tools=tools,
+        tool_choice=tool_choice,
+        parallel_tool_calls=parallel_tool_calls,
     )
     accumulate_usage(audit.setdefault("usage", {}), response.usage)
     if not response.ok:
@@ -29,10 +52,43 @@ async def _request(spec, client, stage, messages, audit, *, batch=1, attempt=0):
     return rid, response
 
 
-async def request_text(spec, client, stage, messages, audit, *, batch=1, attempt=0):
-    rid, response = await _request(spec, client, stage, messages, audit, batch=batch, attempt=attempt)
+async def request_response(
+    spec,
+    client,
+    stage,
+    messages,
+    audit,
+    *,
+    batch=1,
+    attempt=0,
+    json_mode=None,
+    tools=UNSET,
+    tool_choice=UNSET,
+    parallel_tool_calls=UNSET,
+):
+    rid, response = await _request(
+        spec,
+        client,
+        stage,
+        messages,
+        audit,
+        batch=batch,
+        attempt=attempt,
+        json_mode=json_mode,
+        tools=tools,
+        tool_choice=tool_choice,
+        parallel_tool_calls=parallel_tool_calls,
+    )
     if spec.prompt_samples is not None:
-        spec.prompt_samples.capture(stage, client, messages, rid, response)
+        if tools is not UNSET and tools:
+            spec.prompt_samples.capture(stage, client, messages, rid, response, tools=tools)
+        else:
+            spec.prompt_samples.capture(stage, client, messages, rid, response)
+    return response
+
+
+async def request_text(spec, client, stage, messages, audit, *, batch=1, attempt=0):
+    response = await request_response(spec, client, stage, messages, audit, batch=batch, attempt=attempt)
     return response.content or ""
 
 

@@ -23,7 +23,14 @@ class PromptSampleBatch:
         self._captured: set[str] = set()
 
     def capture(
-        self, stage: str, client, messages: list[dict], run_id: str, response: LLMResponse
+        self,
+        stage: str,
+        client,
+        messages: list[dict],
+        run_id: str,
+        response: LLMResponse,
+        *,
+        tools: list[dict] | None = None,
     ) -> None:
         if not response.ok:
             return
@@ -36,9 +43,18 @@ class PromptSampleBatch:
                     "model": getattr(client, "model", None),
                     "messages": messages,
                 }
+                if tools:
+                    example["tools"] = tools
+                if response.tool_calls:
+                    example["tool_calls"] = response.tool_calls
+                result_text = (
+                    response.content
+                    if response.content
+                    else (_serialize({"tool_calls": response.tool_calls}) if response.tool_calls else "")
+                )
                 files = {
                     f"{stage}_template.json": _serialize({"system": messages[0]["content"]}),
-                    f"{stage}_result.txt": response.content,
+                    f"{stage}_result.txt": result_text,
                     f"{stage}_example.json": _serialize(example),
                 }
                 self._directory.mkdir(parents=True, exist_ok=True)
