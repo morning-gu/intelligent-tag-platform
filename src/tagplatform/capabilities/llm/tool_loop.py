@@ -368,7 +368,17 @@ def run_tool_loop(
                 error=error,
             )
 
-        calls = parse_tool_calls(resp.tool_calls)
+        try:
+            calls = parse_tool_calls(resp.tool_calls)
+        except ValueError as exc:
+            turn = ToolLoopTurn(turn_number, phase, tool_choice, resp, (), (), error=str(exc))
+            turns.append(turn)
+            if on_turn:
+                on_turn(turn)
+            return ToolLoopResult(
+                "parse_failed", history, turns, resp, resp.content or "", None, None,
+                usage, tool_call_count, tool_round_count, forced_finalize, str(exc),
+            )
         if not calls:
             action, parsed, error, new_retries = _handle_no_tool_calls(
                 resp=resp,
@@ -586,7 +596,17 @@ async def run_tool_loop_async(
                 error=error,
             )
 
-        calls = parse_tool_calls(resp.tool_calls)
+        try:
+            calls = parse_tool_calls(resp.tool_calls)
+        except ValueError as exc:
+            turn = ToolLoopTurn(turn_number, phase, tool_choice, resp, (), (), error=str(exc))
+            turns.append(turn)
+            if on_turn:
+                on_turn(turn)
+            return ToolLoopResult(
+                "parse_failed", history, turns, resp, resp.content or "", None, None,
+                usage, tool_call_count, tool_round_count, forced_finalize, str(exc),
+            )
         if not calls:
             action, parsed, error, new_retries = _handle_no_tool_calls(
                 resp=resp,

@@ -19,6 +19,7 @@ from tagplatform.capabilities.tool_protocol import (
     ToolCall,
     function_tool_schema,
     parse_tool_call,
+    parse_tool_calls,
     tool_result_message,
 )
 from tagplatform.capabilities.tools.base import Tool, ToolResult
@@ -384,7 +385,7 @@ class ToolRegistry:
         self,
         calls: Sequence[ToolCall | dict[str, Any]],
     ) -> list[ToolExecution]:
-        return [self.execute(call) for call in calls]
+        return [self.execute(call) for call in parse_tool_calls(calls)]
 
     async def execute_all_async(
         self,
@@ -392,8 +393,7 @@ class ToolRegistry:
         *,
         parallel: bool = True,
     ) -> list[ToolExecution]:
-        if not calls:
-            return []
+        calls = parse_tool_calls(calls)
         if not parallel or len(calls) == 1:
             return [await self.execute_async(call) for call in calls]
         return list(await asyncio.gather(*(self.execute_async(call) for call in calls)))

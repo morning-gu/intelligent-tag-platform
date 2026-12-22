@@ -388,3 +388,18 @@ def test_capabilities_import_in_either_order(first, second):
          f"import tagplatform.capabilities.{first}; import tagplatform.capabilities.{second}"],
         check=True,
     )
+
+
+@pytest.mark.parametrize("invalid", [{"id": " "}, {"id": "first"}, {"type": "custom"}])
+def test_invalid_tool_envelope_rejects_entire_round_before_execution(invalid):
+    executed = []
+    registry = ToolRegistry([FunctionTool.from_model("search", "搜索", _SearchArgs, executed.append)])
+    calls = [_fc("first", "search", {"query": "a"}), _fc("second", "search", {"query": "b"}) | invalid]
+    with pytest.raises(ValueError):
+        registry.execute_all(calls)
+    with pytest.raises(ValueError):
+        asyncio.run(registry.execute_all_async(calls))
+
+    result = run_tool_loop(None, [], registry, call_llm=lambda *a, **kw: _tool_resp(calls))
+    assert result.status == "parse_failed" and result.turns[0].error
+    assert result.messages == [] and executed == []

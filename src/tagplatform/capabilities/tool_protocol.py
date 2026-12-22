@@ -13,7 +13,7 @@ _TOOL_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 
 
 def _validate_tool_name(name: str) -> str:
-    if not isinstance(name, str) or not _TOOL_NAME_RE.match(name):
+    if not isinstance(name, str) or not _TOOL_NAME_RE.fullmatch(name):
         raise ValueError(
             f"工具名 {name!r} 非法：须匹配 ^[a-zA-Z0-9_-]{{1,64}}$"
         )
@@ -73,13 +73,23 @@ class ToolCall:
 
 
 def parse_tool_call(raw_call: dict[str, Any] | ToolCall) -> ToolCall:
-    """将 OpenAI tool_call dict 解析为 `ToolCall`（解析失败不抛异常，写入 `parse_error`）。"""
+    """协议结构错误直接拒绝，参数 JSON 错误留给工具回执反馈。"""
+    if isinstance(raw_call, ToolCall):
+        call_id, call_type, name = raw_call.id, raw_call.type, raw_call.name
+    elif isinstance(raw_call, dict):
+        call_id = raw_call.get("id")
+        call_type = raw_call.get("type", "function")
+        function = raw_call.get("function")
+        name = function.get("name") if isinstance(function, dict) else None
+    else:
+        raise ValueError("tool_call 必须为对象")
+    if not isinstance(call_id, str) or not call_id.strip():
+        raise ValueError("tool_call.id 必须为非空字符串")
+    if call_type != "function":
+        raise ValueError("仅支持 function 类型的工具调用")
+    _validate_tool_name(name)
     if isinstance(raw_call, ToolCall):
         return raw_call
-    call_id = str(raw_call.get("id") or "")
-    call_type = str(raw_call.get("type") or "function")
-    function = raw_call.get("function") if isinstance(raw_call.get("function"), dict) else {}
-    name = str(function.get("name") or "")
     raw_args = function.get("arguments")
 
     if raw_args is None or (isinstance(raw_args, str) and not raw_args.strip()):
@@ -142,7 +152,10 @@ def parse_tool_calls(
     """批量解析 tool_calls 列表。"""
     if not raw_calls:
         return []
-    return [parse_tool_call(call) for call in raw_calls]
+    calls = [parse_tool_call(call) for call in raw_calls]
+    if len({call.id for call in calls}) != len(calls):
+        raise ValueError("同一轮出现重复的 tool_call.id")
+    return calls
 
 
 def assistant_tool_call_message(
