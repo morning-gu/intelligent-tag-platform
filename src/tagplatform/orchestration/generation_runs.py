@@ -308,10 +308,11 @@ def _merge_policy(body: GenerationRunRequest,
     if body.generation_batch is not None or (policy and policy.generation_batch is not None):
         raise HTTPException(status_code=422,
                             detail="合批配置仅适用于开放生成")
-    # v6 流程开关仅评测任务可用：联网打标任务固定新流程 + 定制关键字
-    # （对照基线走联网评测，带 v5/生成词源策略只在那里放行）。
+    # 联网流程开关仅评测任务可用：联网打标任务固定新流程（v6/v7 均可，
+    # 缺省 v7）+ 定制关键字（v7 不消费 keyword_source，仍要求 custom
+    # 保持口径一致；对照基线走联网评测，带 v5/生成词源策略只在那里放行）。
     if (body.mode == "websearch" and policy is not None
-            and (policy.websearch_flow != "v6"
+            and (policy.websearch_flow not in ("v6", "v7")
                  or policy.websearch_keyword_source != "custom")):
         raise HTTPException(
             status_code=422,

@@ -295,9 +295,11 @@ def _movie_directories(produced: list[ProducedTag], audit: dict,
         }
         # 双发审计的 AI 腿与二跳留痕：只在条目带了该键时透传（v5 单发
         # /旧 run 审计没有，结果行不强加；报告层原样拷贝本行进
-        # report.json/live.json，无需另改）。
+        # report.json/live.json，无需另改）。v7 的工具轮次审计键
+        # （tool_rounds/tool_round_count）同一口径：带键即透传。
         for key in ("ai_queries", "search_error", "second_hop",
-                    "keyword_source", "keywords", "elapsed_ms"):
+                    "keyword_source", "keywords", "elapsed_ms",
+                    "tool_rounds", "tool_round_count"):
             if key in entry:
                 item[key] = entry[key]
         entries.append(item)
@@ -317,10 +319,10 @@ def _empty_directories(job: "_WebSearchJob", note: str) -> list[dict]:
     设计口径「真值非空而产出为空 → 精确率记空、召回率 0」落不了地。合成
     条目与正常条目同形（tags/dropped 空、queries/hit_count 无检索为 None、
     note 取资产级 skipped_reason，缺省空串；双发审计键同为 None/缺省，
-    与 v5 正常条目一致）；v6 run 补 null/空 的 v6 专属
-    键，v5 run 不带（漏斗按 keyword_source 键判口径，不得被合成条目误开）。
-    目录清单取 run 真值快照的 directories（dir_id 经起跑库快照回查，无
-    同名目录 → 空串）。
+    与 v5 正常条目一致）；v6/v7 run 补 null/空 的流程专属
+    键，v5 run 不带（漏斗按 keyword_source/tool_rounds 键判口径，不得被
+    合成条目误开）。目录清单取 run 真值快照的 directories（dir_id 经
+    起跑库快照回查，无同名目录 → 空串）。
     """
     gt_dirs = (job.gt or {}).get("directories") or []
     if not gt_dirs:
@@ -329,6 +331,7 @@ def _empty_directories(job: "_WebSearchJob", note: str) -> list[dict]:
     for directory in job.context.library.dirs():
         ids_by_name.setdefault(directory.dir_name, directory.dir_id)
     is_v6 = job.context.policy.websearch_flow == "v6"
+    is_v7 = job.context.policy.websearch_flow == "v7"
     entries: list[dict] = []
     for name in gt_dirs:
         entry: dict = {
@@ -342,6 +345,9 @@ def _empty_directories(job: "_WebSearchJob", note: str) -> list[dict]:
         }
         if is_v6:
             entry.update({"keyword_source": None, "keywords": [],
+                          "elapsed_ms": None})
+        if is_v7:
+            entry.update({"tool_rounds": [], "tool_round_count": 0,
                           "elapsed_ms": None})
         entries.append(entry)
     return entries
@@ -577,7 +583,8 @@ class WebSearchEvalService:
                        if key != "generation_batch"},
             # prompt 口径版本按流程开关取（v5 起跑记 websearch-v5，不读
             # producer 类属性——那只是缺省流程的版本）；keyword_source 是
-            # v6 专属口径（v5 无关键字来源概念），只 v6 run 落该键
+            # v6 专属口径（v5 无关键字来源、v7 检索词由模型自主决定），
+            # 只 v6 run 落该键
             "prompt": {"mode": "websearch",
                        "version": flow_prompt_version(context.policy),
                        "flow": context.policy.websearch_flow,

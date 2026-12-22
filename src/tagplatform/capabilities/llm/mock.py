@@ -403,6 +403,63 @@ _V6_TAG_LINE_RE = re.compile(r"^- 标签：(.+?)｜(.+?)｜(.+?)｜(.*)$", re.MU
 _V6_HIT_LINE_RE = re.compile(r"^- \[\d+\]", re.MULTILINE)
 
 
+# ---- v7（function calling 智能体）分支 ----
+
+# v7 分流标志（prompts.WEBSEARCH_V7_MARKER 逐字对齐，就地复制同上）
+_WEBSEARCH_V7_MARKER = "## 联网搜索智能体"
+
+
+def _title_of(text: str) -> str:
+    """从 prompt 文本取片名（「## 影片」节的《…》行，v7 分流用）。"""
+    match = _WEBSEARCH_TITLE_RE.search(text)
+    return match.group(1) if match else ""
+
+
+def _websearch_v7_messages(messages: list[dict], title: str) -> dict:
+    """v7 智能体轮次输出：无 role=tool 消息 → 发起一次 bocha_search 调用；
+    有 → 交稿（按标签清单行产出，第一个标签引 [1]）。
+
+    - 首轮（消息里只有初始 user）：返回 tool_calls（bocha_search，
+      query =《片名》+目录名+获奖名单——目录名取自首条消息的目标目录节），
+      raw 信封 finish_reason="tool_calls"（与真实端点形状一致）；
+    - 检索轮（有 role=tool 消息）：从 role=tool 消息内容里数 `- [n]` 资料
+      行；无资料行按空产出（模型口径：资料里没有依据不产出）；有资料行
+      时从首条 user 消息的 `- 标签：` 清单行确定性产出——第一个标签必
+      产出（理由引 [1]），其余按 `_hash_unit("websearch-v7|" + 片名 +
+      tag_id) < 0.5` 决定，泛化值写「第N届模拟{标签名}奖」（v6 归纳同款）。
+    """
+    initial = str(messages[0]["content"])
+    tool_messages = [m for m in messages if m.get("role") == "tool"]
+    dir_match = _WEBSEARCH_DIR_RE.search(initial)
+    dir_name = dir_match.group(1) if dir_match else ""
+    if not tool_messages:
+        return {"tool_calls": [{
+            "id": "mock-tool-1",
+            "type": "function",
+            "function": {
+                "name": "bocha_search",
+                "arguments": json.dumps(
+                    {"query": f"《{title}》{dir_name}获奖名单"},
+                    ensure_ascii=False),
+            },
+        }]}
+    tool_text = "\n".join(str(m.get("content")) for m in tool_messages)
+    hit_count = len(_V6_HIT_LINE_RE.findall(tool_text))
+    if hit_count == 0:
+        return {"tags": []}
+    rows: list[dict] = []
+    tags = _V6_TAG_LINE_RE.findall(initial)
+    for index, (tag_id, tag_name, tag_type, _description) in enumerate(tags):
+        key = "websearch-v7|" + title + tag_id
+        name = tag_name
+        if tag_type == "val_generalized":
+            name = f"第{20 + int(_hash_unit(key) * 40)}届模拟{tag_name}奖"
+        if index == 0 or _hash_unit(key) < 0.5:
+            rows.append({"tag_id": tag_id, "tag_name": name,
+                         "reason": f"模拟依据[1]"})
+    return {"tags": rows}
+
+
 def _websearch_v6_keywords(text: str) -> dict:
     """v6 关键字生成：目录名 +「记录 / 名单」两个关键字（确定性）。
 
@@ -490,6 +547,9 @@ class MockLLMClient:
         elif first_message.startswith(_WEBSEARCH_KEYWORD_MARKER):
             # v6 关键字生成（置于 v5 联网分支之前，两个标志节互不为前缀）
             out = _websearch_v6_keywords(text)
+        elif first_message.startswith(_WEBSEARCH_V7_MARKER):
+            # v7 智能体（function calling）：首轮发工具调用、检索轮交稿
+            out = _websearch_v7_messages(messages, _title_of(text))
         elif first_message.startswith(_WEBSEARCH_SUMMARY_MARKER):
             # v6 标签归纳
             out = _websearch_v6_summary(text)
@@ -506,8 +566,18 @@ class MockLLMClient:
             out = _scorer_output(text, run_id)
         else:
             out = {"tags": []}
+        tool_calls = out.pop("tool_calls", None)
         content = json.dumps(out, ensure_ascii=False)
         usage = {"prompt_tokens": 100, "completion_tokens": 50}
+        if tool_calls:
+            # v7 工具调用轮：finish_reason="tool_calls"、tool_calls 进 message
+            # （与真实端点的 FC 形状一致；content 空串）
+            return LLMResponse(content="", usage=usage,
+                               raw={"choices": [{"message": {"content": "",
+                                                             "tool_calls": tool_calls},
+                                                 "finish_reason": "tool_calls"}],
+                                    "usage": usage, "mock": True},
+                               ok=True, tool_calls=tool_calls)
         # raw 保留 OpenAI 信封形状（choices[0].message.content），与真实
         # 客户端成功响应结构一致，便于上层统一处理与调试对账
         return LLMResponse(content=content, usage=usage,

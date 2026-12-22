@@ -214,7 +214,9 @@ def assemble_websearch_report(results: list["WebSearchMovieResult"],  # noqa: F8
             for entry in row["directories"]:
                 tags = entry.get("tags") or []
                 dropped = entry.get("dropped") or []
-                if "keyword_source" in entry:
+                # 漏斗是 v6/v7 口径（v5 行 → None）：v6 行带 keyword_source
+                # 键、v7 行带 tool_rounds 键（二者都由 producer 落审计）
+                if "keyword_source" in entry or "tool_rounds" in entry:
                     has_flow_key = True
                 kept += len(tags)
                 raw_count += len(tags) + len(dropped)
@@ -278,7 +280,8 @@ def assemble_websearch_report(results: list["WebSearchMovieResult"],  # noqa: F8
             "f1": (sum(all_f1s) / len(all_f1s)) if all_f1s else None,
         },
         "directories": directories,
-        # 漏斗是 v6 口径（目录条目带 keyword_source 才有；v5 行 → None）
+        # 漏斗是 v6/v7 口径（目录条目带 keyword_source/tool_rounds 才有；
+        # v5 行 → None）
         "funnel": ({"raw": raw_count, "tag_valid": tag_valid_count,
                     "kept": kept} if has_flow_key else None),
         "dropped": dropped_rows,
@@ -386,11 +389,16 @@ def render_websearch_report_md(report: dict) -> str:
             lines.append(f"- {row.get('dir_name')}：{row.get('tag_name')}")
         lines.append("")
     calibre = report.get("calibre") or {}
+    flow = calibre.get("flow")
+    if flow == "v7":
+        flow_line = "流程：v7（function calling 智能体，检索词由模型自主决定）"
+    else:
+        flow_line = (f"流程：{_fmt(flow)}"
+                     f"（关键字来源：{_fmt(calibre.get('keyword_source'))}）")
     lines += [
         "## 口径",
         "",
-        f"- 流程：{_fmt(calibre.get('flow'))}"
-        f"（关键字来源：{_fmt(calibre.get('keyword_source'))}）",
+        f"- {flow_line}",
         f"- LLM 模型：{calibre.get('llm_model') or '—'}",
         f"- 嵌入模型：{calibre.get('embedding_model') or '—'}",
         f"- prompt 版本：{calibre.get('prompt_version') or '—'}"
@@ -413,13 +421,17 @@ def render_websearch_report_md(report: dict) -> str:
             fps = entry.get("false_positives") or []
             elapsed = ("" if entry.get("elapsed_ms") is None
                        else f"；耗时 {entry['elapsed_ms']}ms")
+            rounds = entry.get("tool_round_count")
+            tools = ("" if rounds is None
+                     else f"；检索轮次 {rounds}"
+                     f"（命中 {entry.get('hit_count')}）")
             lines.append(
                 f"- {entry.get('dir_name')}"
                 f"（P={_fmt(entry.get('precision'))} / "
                 f"R={_fmt(entry.get('recall'))} / "
                 f"F1={_fmt(entry.get('f1'))}；"
                 f"命中 {len(hits)} / 漏检 {len(missed)} / 多检 {len(fps)}"
-                f"{elapsed}）")
+                f"{elapsed}{tools}）")
             if hits:
                 lines.append(f"  - 命中：{'、'.join(hits)}")
             if missed:

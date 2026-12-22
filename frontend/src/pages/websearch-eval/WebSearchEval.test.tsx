@@ -5,14 +5,15 @@
 // - 总体列表九列顺序（开始时间/结束时间/数据集/状态/完成数量/精确率/召回率/
 //   F1/操作）；运行中的行指标取实时报告（report 端点运行中回落 live.json——
 //   取不到显示空「暂无」）；
-// - 起跑表单：流程三项（现有流程 / 新流程·定制关键字 / 新流程·生成关键字，
-//   默认第二项）映射为 policy.websearch_flow + policy.websearch_keyword_source
-//   两字段（v5 不带关键字来源键），search_provider 照旧携带；
+// - 起跑表单：流程四项（v7 智能体（默认）/ 现有流程 / 新流程·定制关键字 /
+//   新流程·生成关键字）映射为 policy.websearch_flow + policy.websearch_keyword_source
+//   两字段（v5/v7 不带关键字来源键——v7 检索词由模型自主决定），
+//   search_provider 照旧携带；
 //   library_xlsx_path 必填留空被拦、dataset_root 取根输入预填值（根切换后
 //   载荷跟新）、422 输入校验明细在表单区 Alert 透出、409 全形态合计 cap 经
 //   既有 toast 透出；
 // - 总体详情（展开行）：顶部信息（运行 ID/流程/搜索引擎/标签库/模型/影片集）、
-//   真值不一致名称提示、目录指标表、漏斗（仅 v6——三段计数可按目录筛选，
+//   真值不一致名称提示、目录指标表、漏斗（v6/v7——三段计数可按目录筛选，
 //   点击「被过滤」列出被过滤标签名与原因；v5 不渲染）、单片列表（目录 Tabs
 //   默认第一个，切换目录数值随之变化；失败片状态「失败」；v5 无单目录耗时
 //   → 空）、下载 report.md / metrics.csv 入口；
@@ -413,6 +414,44 @@ const REPORT_B: WebSearchEvalReport = {
   })),
 }
 
+/** v7 报告夹具（同 schema v3，function calling 智能体口径）：目录条目带
+ * tool_rounds/tool_round_count（检索轮次审计，query 由模型自主决定）而不带
+ * keyword_source/keywords；漏斗照常三段（v7 行带 tool_rounds 键 → 有口径）；
+ * 顶部流程文案显示 v7 智能体。 */
+const REPORT_V7: WebSearchEvalReport = {
+  ...REPORT,
+  calibre: {
+    ...REPORT.calibre,
+    flow: 'v7',
+    keyword_source: null,
+    prompt_version: 'websearch-v7-20261219',
+  },
+  movies: REPORT.movies.map((m, mIdx) => ({
+    ...m,
+    directories: m.directories.map((d) => {
+      const {
+        keyword_source: _ks,
+        keywords: _kw,
+        ai_queries: _aq,
+        search_error: _se,
+        second_hop: _sh,
+        ...rest
+      } = d
+      return {
+        ...rest,
+        tool_rounds: mIdx === 0 && d.dir_name === '获奖情况'
+          ? [
+              { tool: 'bocha_web_search', query: '教父 获奖 奥斯卡', hit_count: 5, new_hit_count: 5 },
+              { tool: 'baidu_web_search', query: '教父 金球奖', hit_count: 3, new_hit_count: 2 },
+              { tool: 'bocha_web_search', query: '', hit_count: 0, error: 'query 为空' },
+            ]
+          : [{ tool: 'bocha_web_search', query: `${d.dir_name} 检索`, hit_count: 2, new_hit_count: 2 }],
+        tool_round_count: mIdx === 0 && d.dir_name === '获奖情况' ? 3 : 1,
+      }
+    }),
+  })),
+}
+
 // ---------- 多进行中 run 夹具 ----------
 
 /** 挂载历史里的活跃 run 行（运行中无 report.json 落盘，摘要三键 null→暂无）。 */
@@ -661,7 +700,7 @@ describe('WebSearchEval 联网搜索评测页（四级）', () => {
 
   // ---------- 起跑表单 ----------
 
-  it('流程默认选中「新流程·定制关键字」，依次选择三项起跑，载荷带两个策略字段与 search_provider', async () => {
+  it('流程默认选中「v7 智能体」，依次选择四项起跑，载荷带两个策略字段与 search_provider', async () => {
     mockIdleApis()
     mockedStartWebSearchRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
     // 本用例只断言载荷：受理后的立即首拉给终态，轮询即止（不留活定时器跨卸载）
@@ -669,44 +708,49 @@ describe('WebSearchEval 联网搜索评测页（四级）', () => {
     render(<WebSearchEval />)
     await screen.findByText('2026-11-20 10:00:00')
 
-    // 默认选中第二项：新流程·定制关键字
+    // 默认选中第一项：v7 智能体（function calling）
     fireEvent.click(screen.getByRole('button', { name: '新建评测' }))
     await selectDataset('websearch')
     await fillStartPaths()
-    expect(screen.getByRole('radio', { name: '新流程·定制关键字' })).toBeChecked()
+    expect(screen.getByRole('radio', { name: 'v7 智能体（function calling）' })).toBeChecked()
     expect(screen.getByRole('radio', { name: '现有流程' })).not.toBeChecked()
+    expect(screen.getByRole('radio', { name: '新流程·定制关键字' })).not.toBeChecked()
 
-    // 三项依次起跑（受理后 Modal 关闭，重开再选下一项）；先默认项（新流程·
-    // 定制关键字），再 现有流程、新流程·生成关键字
+    // 四项依次起跑（受理后 Modal 关闭，重开再选下一项）；先默认项（v7
+    // 智能体），再 新流程·定制关键字、新流程·生成关键字、现有流程
     const startAndReopen = async (expectedCalls: number) => {
       fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
       await waitFor(() => expect(mockedStartWebSearchRun).toHaveBeenCalledTimes(expectedCalls))
-      // 受理 toast（Modal 关闭动画期间标题仍挂在 DOM，以受理提示为准）
-      await screen.findByText(/已受理联网搜索评测 run/)
+      // 受理 toast（Modal 关闭动画期间标题仍挂在 DOM，以受理提示为准；
+      // 多轮起跑后 antd message 栈会累积多条同文案 → 用 findAllByText）
+      await screen.findAllByText(/已受理联网搜索评测 run/)
       fireEvent.click(screen.getByRole('button', { name: '新建评测' }))
       await selectDataset('websearch')
       await fillStartPaths()
     }
     await startAndReopen(1)
-    fireEvent.click(screen.getByRole('radio', { name: '现有流程' }))
+    fireEvent.click(screen.getByRole('radio', { name: '新流程·定制关键字' }))
     await startAndReopen(2)
     fireEvent.click(screen.getByRole('radio', { name: '新流程·生成关键字' }))
+    await startAndReopen(3)
+    fireEvent.click(screen.getByRole('radio', { name: '现有流程' }))
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
-    await waitFor(() => expect(mockedStartWebSearchRun).toHaveBeenCalledTimes(3))
+    await waitFor(() => expect(mockedStartWebSearchRun).toHaveBeenCalledTimes(4))
 
-    // v6 定制关键字（默认）：flow v6 + keyword_source custom
+    // v7 智能体（默认）：flow v7 且不带关键字来源键（严格深比较——宁缺勿假，
+    // 检索词由模型自主决定）
     expect(mockedStartWebSearchRun).toHaveBeenNthCalledWith(1, {
       dataset: 'websearch',
       movies: { mode: 'preset30' },
-      policy: { search_provider: 'bocha', websearch_flow: 'v6', websearch_keyword_source: 'custom' },
+      policy: { search_provider: 'bocha', websearch_flow: 'v7' },
       library_xlsx_path: '/cache/library.xlsx',
       dataset_root: '/cache/MovieTags',
     })
-    // 现有流程：v5 且不带关键字来源键（严格深比较——宁缺勿假）
+    // 新流程·定制关键字：v6 + custom
     expect(mockedStartWebSearchRun).toHaveBeenNthCalledWith(2, {
       dataset: 'websearch',
       movies: { mode: 'preset30' },
-      policy: { search_provider: 'bocha', websearch_flow: 'v5' },
+      policy: { search_provider: 'bocha', websearch_flow: 'v6', websearch_keyword_source: 'custom' },
       library_xlsx_path: '/cache/library.xlsx',
       dataset_root: '/cache/MovieTags',
     })
@@ -715,6 +759,14 @@ describe('WebSearchEval 联网搜索评测页（四级）', () => {
       dataset: 'websearch',
       movies: { mode: 'preset30' },
       policy: { search_provider: 'bocha', websearch_flow: 'v6', websearch_keyword_source: 'generated' },
+      library_xlsx_path: '/cache/library.xlsx',
+      dataset_root: '/cache/MovieTags',
+    })
+    // 现有流程：v5 且不带关键字来源键（严格深比较——宁缺勿假）
+    expect(mockedStartWebSearchRun).toHaveBeenNthCalledWith(4, {
+      dataset: 'websearch',
+      movies: { mode: 'preset30' },
+      policy: { search_provider: 'bocha', websearch_flow: 'v5' },
       library_xlsx_path: '/cache/library.xlsx',
       dataset_root: '/cache/MovieTags',
     })
@@ -926,6 +978,39 @@ describe('WebSearchEval 联网搜索评测页（四级）', () => {
       .getAllByRole('row')
       .find((r) => r.textContent?.includes('tt0068646'))!
     expect(rowCells(row)[elapsedIdx]).toBe('')
+  })
+
+  it('v7 运行照常显示漏斗与流程文案，抽屉展示检索轮次（含失败轮）', async () => {
+    mockIdleApis()
+    mockedGetWebSearchReport.mockResolvedValue(REPORT_V7)
+    render(<WebSearchEval />)
+    fireEvent.click(await screen.findByText('2026-11-20 10:00:00'))
+    await screen.findByText(/评测报告：run-20261120-100000-ab12/)
+
+    // 顶部流程文案：v7 智能体（无 keyword_source，检索词由模型自主决定）
+    expect(screen.getByText(/流程 v7 智能体（function calling）/)).toBeInTheDocument()
+    // v7 行带 tool_rounds 键 → 漏斗口径照常三段
+    expect(screen.getByTestId('ws-funnel-raw')).toHaveTextContent('8')
+    expect(screen.getByTestId('ws-funnel-kept')).toHaveTextContent('6')
+
+    // 单片抽屉：v7 目录条目渲染检索轮次（工具名 + 检索词 + 净增命中；
+    // 失败轮红色带 error 文本；不带 ai_queries/second_hop 双发留痕）
+    const tabpanel = screen.getByRole('tabpanel')
+    const row = within(tabpanel)
+      .getAllByRole('row')
+      .find((r) => r.textContent?.includes('tt0068646'))!
+    fireEvent.click(within(row).getByRole('button', { name: /详\s*情/ }))
+    const drawer = await screen.findByRole('dialog')
+    expect(within(drawer).getByText(/检索轮次（3）：/)).toBeInTheDocument()
+    expect(within(drawer).getByText('bocha_web_search：教父 获奖 奥斯卡（+5）')).toBeInTheDocument()
+    expect(within(drawer).getByText('baidu_web_search：教父 金球奖（+2）')).toBeInTheDocument()
+    expect(within(drawer).getByText('bocha_web_search：query 为空')).toBeInTheDocument()
+    expect(within(drawer).queryByText(/AI 检索词/)).not.toBeInTheDocument()
+    expect(within(drawer).queryByText(/二跳补查/)).not.toBeInTheDocument()
+
+    // 关闭抽屉
+    fireEvent.click(document.querySelector('.ant-drawer-close')!)
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
   })
 
   it('切换到另一个运行后，目录筛选与被过滤列表状态重置', async () => {
@@ -1183,12 +1268,12 @@ describe('WebSearchEval 联网搜索评测页（四级）', () => {
 
     // 本地 busy 静默守卫已退役（spec D1=B 同形态并行可达——closed/open 页
     // 同款）：busy 状态下请求照发，达上限由后端 409 把关；流程缺省
-    // 「新流程·定制关键字」随 policy 两字段携带
+    // 「v7 智能体」随 policy 携带（不带关键字来源键）
     await waitFor(() => expect(mockedStartWebSearchRun).toHaveBeenCalledTimes(1))
     expect(mockedStartWebSearchRun).toHaveBeenCalledWith({
       dataset: 'websearch',
       movies: { mode: 'preset30' },
-      policy: { search_provider: 'bocha', websearch_flow: 'v6', websearch_keyword_source: 'custom' },
+      policy: { search_provider: 'bocha', websearch_flow: 'v7' },
       library_xlsx_path: '/cache/library.xlsx',
       dataset_root: '/cache/MovieTags',
     })

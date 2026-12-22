@@ -241,8 +241,8 @@ def test_fixed_tags_take_one_slot_per_directory():
 def _spec(content, run_id="ws-v6", policy=None):
     return GenerationSpec(
         task_id=f"t-{run_id}", asset_id=content.asset.asset_id,
-        content=content, policy=policy or GenerationPolicy(), prompt_text="",
-        run_id=run_id, library=try_load_library())
+        content=content, policy=policy or GenerationPolicy(websearch_flow="v6"),
+        prompt_text="", run_id=run_id, library=try_load_library())
 
 
 def _produce_v6(content, transport, llm, policy=None, *, audit=None):
@@ -353,8 +353,10 @@ class _SecondHopLLM:
 
 
 def test_flow_prompt_version_selects_by_flow():
-    """v6 → websearch-v6；v5 → 沿用 v5 版本号（历史结果按版本区分口径）。"""
-    assert flow_prompt_version(GenerationPolicy()) == "websearch-v6"
+    """v6 → websearch-v6；v5 → 沿用 v5 版本号（历史结果按版本区分口径）；
+    缺省 → v7（新流程，function calling 智能体）。"""
+    assert flow_prompt_version(GenerationPolicy()) == "websearch-v7"
+    assert flow_prompt_version(GenerationPolicy(websearch_flow="v6")) == "websearch-v6"
     assert flow_prompt_version(GenerationPolicy(websearch_flow="v5")) == "websearch-v5"
 
 
@@ -522,7 +524,7 @@ def test_v6_generated_mode_has_no_second_hop(content_fixture):
     audit, llm = {}, _RecordingLLM()
     _produce_v6(content_fixture,
                 _bocha_transport([_page("示例电影", "《示例电影》获奖记录。")]),
-                llm, GenerationPolicy(websearch_keyword_source="generated"),
+                llm, GenerationPolicy(websearch_flow="v6", websearch_keyword_source="generated"),
                 audit=audit)
     assert all("second_hop" not in d for d in audit["directories"])
 
@@ -532,7 +534,7 @@ def test_v6_generated_uses_llm_keywords_one_search_each(content_fixture):
     transport = _bocha_transport([_page("示例电影", "《示例电影》获奖记录。")])
     audit, llm = {}, _RecordingLLM()
     _produce_v6(content_fixture, transport, llm,
-                GenerationPolicy(websearch_keyword_source="generated"), audit=audit)
+                GenerationPolicy(websearch_flow="v6", websearch_keyword_source="generated"), audit=audit)
     award = audit["directories"][0]
     assert award["keyword_source"] == "generated" and len(award["keywords"]) == 2
     assert award["queries"] == [f"《示例电影》{k}" for k in award["keywords"]]
@@ -589,7 +591,7 @@ def test_v6_zero_hits_makes_no_llm_calls(content_fixture):
     llm = _RecordingLLM(zero_network=True)
     audit = {}
     out = _produce_v6(content_fixture, _bocha_transport([]), llm,
-                      GenerationPolicy(websearch_keyword_source="generated"), audit=audit)
+                      GenerationPolicy(websearch_flow="v6", websearch_keyword_source="generated"), audit=audit)
     assert out == [] and llm.prompts == []
     assert all(d["skipped_reason"] == "零网络客户端跳过检索" for d in audit["directories"])
 
@@ -664,7 +666,7 @@ def _keyword_failure_case(content_fixture, answer):
     transport = _bocha_transport([_page("示例电影", "《示例电影》获奖记录。")])
     audit, llm = {}, _KeywordAnswerLLM("获奖情况/荣誉", answer)
     out = _produce_v6(content_fixture, transport, llm,
-                      GenerationPolicy(websearch_keyword_source="generated"),
+                      GenerationPolicy(websearch_flow="v6", websearch_keyword_source="generated"),
                       audit=audit)
     bocha = [c for c in transport.calls if "bocha" in c["url"]]
     return audit, llm, out, bocha

@@ -40,6 +40,8 @@ Settings），真实 httpx2 不出网。MockLLM 按片名哈希确定性产出�
 """
 
 import json
+import threading
+from types import SimpleNamespace
 
 import pytest
 from conftest import MOCK_EMBEDDER, MOCK_LLM
@@ -1119,3 +1121,65 @@ class _RecordingLLM:
     def complete(self, messages, run_id):
         self.prompts.append(messages[0]["content"])
         return MOCK_LLM.complete(messages, run_id)
+
+
+# ---- LLM 内置工具入口（websearch_llm_tools → 换装带 tools 的客户端） ----
+
+def test_producer_client_swaps_when_tools_configured():
+    """配置 websearch_llm_tools → 换装镜像主 LLM 参数的 OpenAIClient。
+
+    生产链路：produce() 顶部经 _client 换装，_ask 系列拿到的就是这个
+    客户端。此处直测 _client 的构造口径（参数镜像 + tools 透传 +
+    inflight_sem 继承 + 不设 max_tokens）。
+    """
+    from tagplatform.capabilities.llm import OpenAIClient
+
+    settings = Settings(
+        bocha_search_api_key="bocha-key", bocha_search_mode="web",
+        llm_model="Qwen3.8-27B", llm_temperature=0.2,
+        llm_extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+        websearch_llm_tools=[{"type": "web_search"}], _env_file=None)
+    inflight = threading.BoundedSemaphore(4)
+    llm = SimpleNamespace(model="shared", inflight_sem=inflight)
+    swapped = WebSearchProducer()._client(settings, llm)
+    assert isinstance(swapped, OpenAIClient)
+    assert swapped.model == "Qwen3.8-27B"
+    assert swapped.temperature == 0.2
+    assert swapped.tools == [{"type": "web_search"}]
+    assert swapped.max_tokens is None
+    assert swapped.inflight_sem is inflight
+    assert swapped.extra_body == {"chat_template_kwargs": {"enable_thinking": False}}
+
+
+def test_producer_client_reuses_llm_when_not_applicable():
+    """未配置 tools / use_mock_llm / 零网络桩 → 原样复用（零行为变化）。"""
+    producer = WebSearchProducer()
+    plain_llm = SimpleNamespace()
+    assert producer._client(Settings(websearch_llm_tools=None, _env_file=None),
+                            plain_llm) is plain_llm
+    # 空列表同未配置
+    assert producer._client(Settings(websearch_llm_tools=[], _env_file=None),
+                            plain_llm) is plain_llm
+    # use_mock_llm：即便配了 tools 也复用（mock 不吃请求体参数）
+    mock_llm = SimpleNamespace()
+    assert producer._client(
+        Settings(use_mock_llm=True,
+                 websearch_llm_tools=[{"type": "web_search"}], _env_file=None),
+        mock_llm) is mock_llm
+    # 零网络桩：能力位探测为 True → 复用（保 82 处测试桩安全）
+    zero_net = SimpleNamespace(zero_network=True)
+    assert producer._client(
+        Settings(websearch_llm_tools=[{"type": "web_search"}], _env_file=None),
+        zero_net) is zero_net
+
+
+def test_producer_tools_config_with_mock_llm_yields_nothing(content_fixture):
+    """tools 配置 + MockLLM（零网络）→ 复用 mock 不炸，零产出口径不变。"""
+    _seed_library()
+    settings = Settings(
+        bocha_search_api_key="bocha-key", bocha_search_mode="web",
+        websearch_llm_tools=[{"type": "web_search"}], _env_file=None)
+    producer = WebSearchProducer(
+        search_transport=_bocha_transport([]), settings=settings)
+    out = producer.produce(_spec(content_fixture), MOCK_LLM, MOCK_EMBEDDER)
+    assert out == []

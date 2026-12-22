@@ -2645,7 +2645,7 @@ def test_open_run_applies_same_generation_policy_as_a_production_task(client):
         "target_scopes": None, "catalog_hits_consume_quota": True,
         "web_memes_enabled": None, "web_memes_provider": None,
         "film_references_enabled": False, "film_references_dataset_root": None,
-        "websearch_flow": "v6", "websearch_keyword_source": "custom",
+        "websearch_flow": "v7", "websearch_keyword_source": "custom",
     }
     run_dir = Path(client.app.state.settings.open_eval_output_root) / run_id
     audit = json.loads((run_dir / "audit" / "tt0000001.json").read_text(encoding="utf-8"))

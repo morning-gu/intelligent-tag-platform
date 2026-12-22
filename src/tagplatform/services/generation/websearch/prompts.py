@@ -156,6 +156,129 @@ _OUTPUT_FORMAT_LINES_SUMMARY = [
 ]
 
 
+# ---- v7（智能体 function calling：搜索工具交给模型自主调用）----
+
+#: v7 智能体分支的伪 LLM 分流标志（mock.py 逐字对齐，改动需同改两侧）
+WEBSEARCH_V7_MARKER = "## 联网搜索智能体"
+
+#: v7 口径版本（落 generation_task.prompt_version）
+WEBSEARCH_V7_PROMPT_VERSION = "websearch-v7"
+
+#: 工具调用轮次上限（producer 钉常量，prompt 规则同步告知模型）
+MAX_TOOL_ROUNDS_V7 = 5
+
+#: 博查搜索的工具定义（OpenAI function calling 形态）。参数面只开
+#: query/max_results：站点限定（include/sites）由 producer 按
+#: settings.search_include_sites 统一补默认（模型不感知部署配置）；
+#: mode 恒 web（AI 双发是 v5/v6 增强层，v7 不保留——何时检索、搜什么
+#: 由模型自主决定）。schema 与 bocha_search.execute 的校验对齐。
+BOCHA_SEARCH_TOOL_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "bocha_search",
+        "description": (
+            "博查联网搜索：按查询词检索中文网页，返回标题、摘要与链接。"
+            "适合核实获奖名单、新闻报道、百科词条等公开资料。"),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "检索查询词（如：片名+奖项名+获奖名单）",
+                },
+                "max_results": {
+                    "type": "integer", "minimum": 1, "maximum": 10,
+                    "description": "返回条数（默认 6）",
+                },
+            },
+            "required": ["query"],
+        },
+    },
+}
+
+#: 百度搜索的工具定义（口径同博查；sites 不开给模型——由 producer
+#: 按设置补默认）
+BAIDU_SEARCH_TOOL_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "baidu_search",
+        "description": "百度联网搜索：按查询词检索网页，返回标题、正文摘要与链接。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "检索查询词（如：片名+奖项名+获奖名单）",
+                },
+                "max_results": {
+                    "type": "integer", "minimum": 1, "maximum": 10,
+                    "description": "返回条数（默认 6）",
+                },
+            },
+            "required": ["query"],
+        },
+    },
+}
+
+_V7_ROLE_LINES = [
+    WEBSEARCH_V7_MARKER,
+    "你是影视内容标签专家。你可以调用搜索工具核实资料，为指定标签",
+    "目录产出标签。只依据检索到的资料产出，不得凭猜测编造，也不得为",
+    "凑数硬凑。",
+]
+
+_V7_TOOL_RULE_LINES = [
+    "## 工具使用规则",
+    "a) 需要事实依据时调用搜索工具核实（如本片的获奖情况、来源渠道、",
+    "主创名单等）；资料里没有依据的标签不要产出；",
+    "b) 检索词贴合要核实的方向（如「片名+奖项名+获奖名单」），一次一"
+    f"个方向，最多 {MAX_TOOL_ROUNDS_V7} 轮；",
+    "c) 资料足够或没有可核实的方向时，停止调用工具，直接按输出格式"
+    "交稿；交稿后再调用工具无效。",
+]
+
+#: 交稿轮解析失败的重试提示：输出契约与 v6 归纳相同，复用
+#: WEBSEARCH_SUMMARY_RETRY_HINT（以独立 user 消息追加）。
+
+#: 轮次到上限仍想调工具时的强制交稿提示（producer 回填）
+WEBSEARCH_V7_FORCE_FINALIZE_HINT = (
+    "已达到工具调用轮次上限：不要再调用任何工具，现在直接按输出格式"
+    "交稿（资料里没有依据就输出空数组）。"
+)
+
+
+def build_websearch_agent_messages(
+    title: str,
+    *,
+    dir_name: str,
+    description: str,
+    tags: Sequence[TagDef],
+) -> list[dict]:
+    """v7 智能体初始消息（单条 user）：目录与标签清单 + 工具规则 + 交稿契约。
+
+    检索资料不在初始消息里——由模型自主调工具逐轮带回（`role=tool`
+    消息回填，producer 侧循环）。标签清单沿用 v6 行格式（`_v6_tag_line`，
+    mock 分流逐字对齐）；产出规则与交稿契约复用 v6 归纳的常量（v7 只换
+    「资料从哪来」：v6 是 producer 预检索拼接进 prompt，v7 是模型自主
+    检索）。产出契约与 parse.parse_websearch_summary 同改。
+    """
+    lines = list(_V7_ROLE_LINES)
+    lines += ["", "## 影片", f"《{title}》", ""]
+    lines += ["## 目标目录", f"{dir_name}"]
+    if description:
+        lines += ["", f"目录说明：{description}"]
+    lines.append("")
+    lines.append("## 目录标签清单")
+    lines += [_v6_tag_line(tag) for tag in tags]
+    lines.append("")
+    lines += _V7_TOOL_RULE_LINES
+    lines.append("")
+    lines += _V6_SUMMARY_RULE_LINES
+    lines.append("")
+    lines += _OUTPUT_FORMAT_LINES_SUMMARY
+    return [{"role": "user", "content": "\n".join(lines)}]
+
+
 def _v6_tag_line(tag: TagDef) -> str:
     """一条目录标签清单行（tag_type 写库内原值，mock 逐字对齐解析）。"""
     return V6_TAG_LINE_TEMPLATE.format(
@@ -332,13 +455,20 @@ __all__ = [
     "WEBSEARCH_MARKER",
     "WEBSEARCH_KEYWORD_MARKER",
     "WEBSEARCH_SUMMARY_MARKER",
+    "WEBSEARCH_V7_MARKER",
     "WEBSEARCH_PROMPT_VERSION",
     "WEBSEARCH_V6_PROMPT_VERSION",
+    "WEBSEARCH_V7_PROMPT_VERSION",
+    "MAX_TOOL_ROUNDS_V7",
+    "BOCHA_SEARCH_TOOL_SCHEMA",
+    "BAIDU_SEARCH_TOOL_SCHEMA",
     "WEBSEARCH_RETRY_HINT",
     "WEBSEARCH_KEYWORD_RETRY_HINT",
     "WEBSEARCH_SUMMARY_RETRY_HINT",
+    "WEBSEARCH_V7_FORCE_FINALIZE_HINT",
     "build_websearch_classify_prompt",
     "build_websearch_newword_prompt",
     "build_websearch_keyword_prompt",
     "build_websearch_summary_prompt",
+    "build_websearch_agent_messages",
 ]

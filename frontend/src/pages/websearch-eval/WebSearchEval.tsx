@@ -95,25 +95,26 @@ const STATUS_COLORS: Record<string, string> = {
 }
 
 /** 起跑表单值（与后端 StartWebSearchRunRequest 的映射关系见 handleStart）：
- * flow 为「流程」三选一的表单值——v5 现有流程 / v6-custom 新流程·定制关键
- * 字 / v6-generated 新流程·生成关键字（默认第二项），起跑时映射成
- * policy.websearch_flow + policy.websearch_keyword_source 两字段（v5 不带
- * 关键字来源键）。 */
+ * flow 为「流程」四选一的表单值——v7 智能体（function calling，默认）/
+ * v5 现有流程 / v6-custom 新流程·定制关键字 / v6-generated 新流程·生成
+ * 关键字，起跑时映射成 policy.websearch_flow + policy.websearch_keyword_source
+ * 两字段（v5/v7 不带关键字来源键）。 */
 interface WebSearchEvalFormValues {
   dataset: string
   movieMode: MovieSelection['mode']
   ids?: string[]
-  flow: 'v5' | 'v6' | 'v6-custom' | 'v6-generated'
+  flow: 'v5' | 'v6' | 'v6-custom' | 'v6-generated' | 'v7'
   search_provider?: 'bocha' | 'baidu' | 'wikipedia'
   library_xlsx_path: string
 }
 
-/** 表单流程值 → policy 两字段（v5 无关键字来源键——宁缺勿假，服务端按
- * flow 推导）。 */
+/** 表单流程值 → policy 两字段（v5/v7 无关键字来源键——宁缺勿假，服务端按
+ * flow 推导；v7 检索词由模型自主决定）。 */
 function flowPolicy(
   flow: WebSearchEvalFormValues['flow'],
 ): { websearch_flow: WebSearchFlow; websearch_keyword_source?: WebSearchKeywordSource } {
   if (flow === 'v5') return { websearch_flow: 'v5' }
+  if (flow === 'v7') return { websearch_flow: 'v7' }
   return {
     websearch_flow: 'v6',
     websearch_keyword_source: flow === 'v6-generated' ? 'generated' : 'custom',
@@ -494,7 +495,7 @@ export default function WebSearchEval() {
     }
     const root = rootInput.trim()
     if (root) req.dataset_root = root
-    // 流程三选一 → policy 两字段（v5 不带关键字来源键）；search_provider
+    // 流程四选一 → policy 两字段（v5/v7 不带关键字来源键）；search_provider
     // 照旧携带（表单 initialValue bocha 常驻）
     const policy: NonNullable<StartWebSearchRunRequest['policy']> = flowPolicy(values.flow)
     if (values.search_provider) {
@@ -927,9 +928,10 @@ export default function WebSearchEval() {
                 />
               </Form.Item>
             )}
-            <Form.Item name="flow" label="流程" initialValue="v6-custom">
+            <Form.Item name="flow" label="流程" initialValue="v7">
               <Radio.Group
                 options={[
+                  { value: 'v7', label: 'v7 智能体（function calling）' },
                   { value: 'v5', label: '现有流程' },
                   { value: 'v6-custom', label: '新流程·定制关键字' },
                   { value: 'v6-generated', label: '新流程·生成关键字' },
