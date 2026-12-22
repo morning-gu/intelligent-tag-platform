@@ -67,7 +67,8 @@ def test_parallel_search_and_conflicts(monkeypatch, content_fixture):
                     json.dumps({"tags": [dict(tag="A", dir="目录", desc="", scenes=[], reason="")]})
                 )
 
-            assert tools and {t["function"]["name"] for t in tools} == {"web_search", "submit_tags"}
+            expected = {"submit_tags"} if tool_choice == force_tool("submit_tags") else {"web_search", "submit_tags"}
+            assert tools and {t["function"]["name"] for t in tools} == expected
             assert parallel_tool_calls is False or tool_choice == force_tool("submit_tags")
             n = sum(1 for m in messages if m.get("role") == "tool")
             if not n:

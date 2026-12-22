@@ -10,15 +10,11 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from tagplatform.capabilities.llm import (
-    ToolLoopConfig,
-    force_tool,
-    run_tool_loop_async,
-)
 from tagplatform.capabilities.llm.scheduling import check_cancelled
 from tagplatform.capabilities.prompts.open_generation import (
     WEB_SEARCH_ACTION_RETRY_HINT,
 )
+from tagplatform.capabilities.tool_loop import ToolLoopConfig, run_tool_loop_async
 from tagplatform.capabilities.tools import (
     FunctionTool,
     ToolRegistry,
@@ -287,7 +283,6 @@ class SearchSession:
             parallel_tool_calls=False,
             execute_in_parallel=False,
             terminal_tools=frozenset({"submit_tags"}),
-            finalize_tool_choice=force_tool("submit_tags"),
             max_parse_retries=1,
             parse_retry_prompt=lambda exc: WEB_SEARCH_ACTION_RETRY_HINT.format(error=exc),
             budget_exceeded_message="搜索额度已用完，请直接调用 submit_tags 交稿。",

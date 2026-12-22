@@ -10,10 +10,9 @@ from typing import Literal
 import pytest
 from pydantic import BaseModel, ConfigDict, Field
 
-from tagplatform.capabilities.llm import (
-    LLMResponse,
+from tagplatform.capabilities.llm import LLMResponse, force_tool
+from tagplatform.capabilities.tool_loop import (
     ToolLoopConfig,
-    force_tool,
     run_tool_loop,
     run_tool_loop_async,
 )
@@ -403,3 +402,32 @@ def test_invalid_tool_envelope_rejects_entire_round_before_execution(invalid):
     result = run_tool_loop(None, [], registry, call_llm=lambda *a, **kw: _tool_resp(calls))
     assert result.status == "parse_failed" and result.turns[0].error
     assert result.messages == [] and executed == []
+
+
+def test_both_drivers_recover_failed_submission_with_default_terminal_choice():
+    registry = ToolRegistry([
+        FunctionTool.from_model("search", "搜索", _SearchArgs, lambda a: a.query),
+        FunctionTool.from_model("submit", "提交", _SubmitArgs, lambda a: a.tags),
+    ])
+    config = ToolLoopConfig(terminal_tools=frozenset({"submit"}))
+
+    def respond(messages, *, tools, turn, attempt, tool_choice, **kwargs):
+        if turn == 1:
+            return _tool_resp([_fc("bad", "submit", {})])
+        assert attempt == 1 and tool_choice == force_tool("submit")
+        assert [t["function"]["name"] for t in tools] == ["submit"]
+        assert messages[-1]["tool_call_id"] == "bad"
+        return _tool_resp([_fc("ok", "submit", {"tags": []})])
+
+    async def respond_async(*args, **kwargs):
+        return respond(*args, **kwargs)
+
+    sync = run_tool_loop(None, [], registry, config, call_llm=respond)
+    asynchronous = asyncio.run(run_tool_loop_async([], registry, respond_async, config))
+    assert sync.status == asynchronous.status == "completed"
+    assert sync.messages == asynchronous.messages
+    assert sync.parsed == asynchronous.parsed == []
+    assert [t.phase for t in sync.turns] == ["agent", "finalize"]
+
+    with pytest.raises(ValueError, match="禁用工具"):
+        ToolLoopConfig(terminal_tools=frozenset({"submit"}), finalize_tool_choice="none")
