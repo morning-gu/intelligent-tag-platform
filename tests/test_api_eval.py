@@ -2632,7 +2632,7 @@ def test_open_run_applies_same_generation_policy_as_a_production_task(client):
     assert _await_terminal(client, run_id, base=_OPEN)["status"] == "succeeded"
     _await_busy_released(client.app.state.open_eval)
     report = client.get(f"{_OPEN}/runs/{run_id}/report").json()
-    assert report["summary"]["total_tags"] == 2
+    assert report["summary"]["total_tags"] == 1
     meta = _await_file(client, run_id, "meta.json", base=_OPEN).json()
     # policy 留痕全量 asdict（eval-retry 2026-12 spec §4.1 超集扩键）：
     # 原 4 键断言不变，新增 GenerationPolicy 缺省键（websearch v6 流程

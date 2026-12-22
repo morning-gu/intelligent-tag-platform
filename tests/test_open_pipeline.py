@@ -113,6 +113,15 @@ def test_hdbscan_allows_one_dense_group_but_rejects_diffuse_root():
     labels, _, params = clustering.hdbscan_cosine(vectors, 1)
     assert list(labels) == [0, 0, 0, -1]
     assert params["max_reachability"] == 0.25
+    # select_representatives 缺省应走 hdbscan_cosine
+    rows = [candidate(str(i), str(i), "stage1") for i in range(4)]
+    audit, dropped = {}, []
+    selected, _ = clustering.select_representatives(
+        rows, [r.candidate_id for r in rows], SimpleNamespace(embed=lambda names, role: vectors), 4, 1, audit, dropped
+    )
+    assert audit["algorithm"] == "hdbscan_cosine"
+    assert [r.candidate_id for r in selected] == ["0"]
+    assert audit["noise_by_candidate"] == {"3": 1}
 
 
 def test_hdbscan_preserves_separate_stable_groups_within_distance_limit():
@@ -213,10 +222,12 @@ def test_stage2_sees_all_merged_tags_but_judge_never_backfills(tmp_path, content
                 response.content = json.dumps(data)
             return response
 
+    embedder = SimpleNamespace(embed=lambda names, role="query": [[1.0, 0.0]] * len(names))
     assert pipeline.run_open_generation(
-        spec, Model(), MockEmbedder(), settings=cfg, report_dir=tmp_path
+        spec, Model(), embedder, settings=cfg, report_dir=tmp_path
     ) == []
     audit = json.loads((tmp_path / "asset.json").read_text(encoding="utf8"))
+    assert audit["clustering"]["algorithm"] == "hdbscan_cosine"
     # 候选 = 每场景 3 个 mock 名(small 只留情感张力)× 跨场景同名合并
     assert audit["clustering"]["input"] == ((1 if small else 3) * n_scenes)
     # 两场景夹具下 small 也产出 1 个合并代表进 judge(旧单场景行为是 0)
@@ -256,7 +267,7 @@ def test_judge_mount_and_blind_review(tmp_path, content_fixture, monkeypatch):
         ("web_derived", "content", "content"),
         ("web_derived", "scene", "scene"),
     }
-    assert len(tags) == 5
+    assert len(tags) == 7
     scene_id = next(t.target_id for t in tags if t.target_type == "scene")
 
     class OnlyOneScene(MockLLMClient):
@@ -379,9 +390,10 @@ def test_pre_judge_checkpoint_publishes_candidates_and_keeps_usage_idempotent(
     assert checkpoint_snapshot["stage"] == "judging"
     assert checkpoint_snapshot["candidates"]
     submitted = checkpoint_snapshot["judge"]["input_ids"]
-    assert len(submitted) == 2
+    assert len(submitted) == 4
+    assert checkpoint_snapshot["clustering"]["algorithm"] == "hdbscan_cosine"
     assert checkpoint_snapshot["clustering"]["input"] == 3 * n_scenes
-    assert checkpoint_snapshot["clustering"]["clusters"][0]["size"] == 3 * n_scenes
+    assert [g["size"] for g in checkpoint_snapshot["clustering"]["clusters"]] == [n_scenes] * 3
     assert {d["candidate_id"] for d in checkpoint_snapshot["dropped"]} == {
         c["candidate_id"] for c in checkpoint_snapshot["candidates"]
     } - set(submitted)

@@ -424,7 +424,7 @@ def test_run_open_prompt_samples_captured_per_stage(client, tmp_path):
     dataset_root = tmp_path / "dataset"
     movie = _deepcopy(CONTENT_FIXTURE_DICT)
     scene = _deepcopy(movie["content"]["scenes"][0])
-    scene["scene_id"] = "scene_002"
+    scene["scene_id"] = "scene_003"
     movie["content"]["scenes"].append(scene)
     (dataset_root / "data" / "movie_001").mkdir(parents=True)
     (dataset_root / "data" / "movie_001" / "content.json").write_text(

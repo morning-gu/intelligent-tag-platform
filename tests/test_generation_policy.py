@@ -54,18 +54,25 @@ def test_open_dir_scope_ignores_character_dirs(content_fixture, tmp_path):
     assert OpenTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER, report_dir=tmp_path) == []
 
 
-def _with_two_scenes(content):
+def _with_scenes(content, count):
     original = content.content.scenes[0]
-    second = original.model_copy(update={"scene_id": "scene_002"})
+    scenes = [
+        original if idx == 1 else original.model_copy(update={"scene_id": f"scene_{idx:03d}"})
+        for idx in range(1, count + 1)
+    ]
     return content.model_copy(update={"content": content.content.model_copy(
-        update={"scenes": [original, second]})})
+        update={"scenes": scenes})})
+
+
+def _with_two_scenes(content):
+    return _with_scenes(content, 2)
 
 
 def test_open_max_tags_per_dir_caps_output(content_fixture, tmp_path):
     add_tags([{"tag_id": "tag_extra", "dir_id": "dir_theme",
                "tag_name": "多线叙事", "tag_type": "val_fixed",
                "description": "多线叙事", "status": "active"}])
-    spec = _spec(_with_two_scenes(content_fixture), "p3",
+    spec = _spec(_with_scenes(content_fixture, 3), "p3",
                  GenerationPolicy(max_tags_per_dir=1, dir_ids=["dir_theme"]))
     out = OpenTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER, report_dir=tmp_path)
     audit = json.loads((tmp_path / f"{spec.asset_id}.json").read_text(encoding="utf8"))
@@ -74,7 +81,7 @@ def test_open_max_tags_per_dir_caps_output(content_fixture, tmp_path):
     assert [t.dir_id for t in out] == ["dir_theme"]
     assert audit["accepted"][0]["candidate_id"] == min(
         pairs, key=lambda m: m["similarity"])["candidate_id"]
-    assert len(audit["library"]["truncated"]) == 1
+    assert len(audit["library"]["truncated"]) == 3
 
 
 def test_derive_open_caps():
@@ -110,13 +117,12 @@ def _with_three_content_dirs():
 def test_open_max_tags_content_cap_and_per_dir_derivation(content_fixture, tmp_path):
     """拍板 1/8：max_tags 贯通开放管线，3 个参与目录派生每目录配额。
 
-    - max_tags=9 → 每目录 ceil(9/3)=3（默认 2）：mount 收到的 3 条候选
-      （2 条一阶段代表 + 1 条二阶段，全部落在 dir_theme）全放行、
-      truncated 清零——派生放宽可见；
-    - max_tags=2 → 每目录 ceil(2/3)=1：只放行 1 条、其余「单目录配额已满」
+    mount 收到 4 条候选（HDBSCAN 留下的 3 条一阶段代表 + 1 条二阶段，全部落在 dir_theme）：
+    - max_tags=9 → 每目录 ceil(9/3)=3（默认 2）：放行 3 条、截断 1 条——派生放宽可见；
+    - max_tags=2 → 每目录 ceil(2/3)=1：只放行 1 条、其余 3 条「单目录配额已满」
       ——派生收紧可见；
     - max_tags=10（恰等旧默认）→ 每目录 ceil(10/3)=4 ≠ 未设回落 2：
-      显式 10 不被当作未设（哨兵改型另一面），dir_theme 3 条候选全放行。
+      显式 10 不被当作未设（哨兵改型另一面），dir_theme 4 条候选全放行、truncated 清零。
     """
     _with_three_content_dirs()
 
@@ -132,7 +138,7 @@ def test_open_max_tags_content_cap_and_per_dir_derivation(content_fixture, tmp_p
     assert {t.target_type for t in out_loose} == {"content"}
     assert audit_loose["params"]["max_content_tags"] == 9
     assert audit_loose["params"]["max_content_tags_per_dir"] == 3  # ceil(9/3)，取代默认 2
-    assert audit_loose["library"]["truncated"] == []
+    assert len(audit_loose["library"]["truncated"]) == 1
 
     out_tight, audit_tight = _run("p7", 2)
     assert len(out_tight) == 1
@@ -140,10 +146,10 @@ def test_open_max_tags_content_cap_and_per_dir_derivation(content_fixture, tmp_p
     assert audit_tight["params"]["max_content_tags"] == 2
     assert audit_tight["params"]["max_content_tags_per_dir"] == 1  # ceil(2/3)=1
     mount_drops = [d["why"] for d in audit_tight["dropped"] if d["stage"] == "mount"]
-    assert mount_drops == ["单目录配额已满"] * 2
+    assert mount_drops == ["单目录配额已满"] * 3
 
     out_ten, audit_ten = _run("p7c", 10)
-    assert len(out_ten) == 3
+    assert len(out_ten) == 4
     assert {t.dir_id for t in out_ten} == {"dir_theme"}
     assert audit_ten["params"]["max_content_tags"] == 10
     assert audit_ten["params"]["max_content_tags_per_dir"] == 4  # ceil(10/3)，非回落 2
@@ -153,7 +159,7 @@ def test_open_max_tags_content_cap_and_per_dir_derivation(content_fixture, tmp_p
 def test_open_max_tags_caps_content_output(content_fixture, tmp_path):
     """拍板 1：max_tags=1、单参与目录 → content 全局上限生效：只挂 1 条，
     超限候选以「通用配额已满」截断（cap 先于每目录配额命中）。"""
-    spec = _spec(_with_two_scenes(content_fixture), "p7b",
+    spec = _spec(_with_scenes(content_fixture, 3), "p7b",
                  GenerationPolicy(min_confidence=0.5, max_tags=1, dir_ids=["dir_theme"]))
     out = OpenTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER, report_dir=tmp_path)
     audit = json.loads((tmp_path / f"{spec.asset_id}.json").read_text(encoding="utf8"))
@@ -162,7 +168,7 @@ def test_open_max_tags_caps_content_output(content_fixture, tmp_path):
     assert audit["params"]["max_content_tags"] == 1
     assert audit["params"]["max_content_tags_per_dir"] == 1  # ceil(1/1)
     mount_drops = [d["why"] for d in audit["dropped"] if d["stage"] == "mount"]
-    assert mount_drops == ["通用配额已满"]
+    assert mount_drops == ["通用配额已满"] * 3
 
 
 def test_open_max_tags_unset_unchanged(content_fixture, tmp_path):
@@ -181,9 +187,7 @@ def test_open_max_tags_unset_unchanged(content_fixture, tmp_path):
 
     rows = lambda out: [(t.tag_name, t.level, t.dir_id, t.target_id, t.origin) for t in out]
     assert rows(out_default) == rows(out_none)
-    assert rows(out_default) == [("情绪对峙", "content", "dir_theme",
-                                  content_fixture.asset.asset_id, "generated"),
-                                 ("多线叙事", "content", "dir_theme",
+    assert rows(out_default) == [("多线叙事", "content", "dir_theme",
                                   content_fixture.asset.asset_id, "generated")]
     for audit in (audit_default, audit_none):
         assert audit["params"]["max_content_tags"] == 10

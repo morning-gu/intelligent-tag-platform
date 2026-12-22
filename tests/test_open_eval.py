@@ -21,8 +21,17 @@ def test_snapshot_and_rereview(tmp_path, content_fixture, monkeypatch):
         [Directory("dir", "主题", DIR_DYNAMIC)],
         [TagDef("tag", "dir", "多线叙事", description="叙事风格")],
     )
+    class _ClusterEmbedder(MockEmbedder):
+        def embed(self, texts, role="query"):
+            vectors = {
+                "情感张力": [1.0, 0.0],
+                "人物冲突": [1.0, 0.01],
+                "情绪对峙": [1.0, -0.01],
+            }
+            return [vectors.get(text, [0.0, 1.0]) for text in texts]
+
     settings = Settings(use_mock_llm=True, output_root=str(tmp_path), mtg_modalities="script")
-    service = OpenEvalService(MockLLMClient(), MockEmbedder(), settings)
+    service = OpenEvalService(MockLLMClient(), _ClusterEmbedder(), settings)
     rid = service.start(dict(mode="all"), library=library, dataset_root=str(tmp_path), wait=True)
     root = Path(settings.open_eval_output_root)
     run = root / rid
@@ -163,7 +172,7 @@ def test_open_eval_publishes_live_candidates_before_judge_finishes(tmp_path, con
         assert live["movies"][0]["stage"] == "judging"
         assert live["sample_accounting"]["ok"] == 0
         funnel = live["judge"]["funnel"]
-        assert funnel["merged"] == 4 and funnel["cluster_kept"] == 2
+        assert funnel["merged"] == 4 and funnel["cluster_kept"] == 1
         assert funnel["verdicts"] == funnel["semantic_dedup_kept"] == 0
         # 生产生成运行中也可直接读到阶段检查点审计
         running_audits = _read_open_run_audit(run_dir, {"mode": "open", "status": "running"})
