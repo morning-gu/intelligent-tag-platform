@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
 import sys
 from typing import Literal
 
@@ -356,3 +357,13 @@ def test_registry_and_loop_lazy_import_red_line():
             sys.modules["openai"] = saved_openai
         if saved_httpx is not None:
             sys.modules["httpx2"] = saved_httpx
+
+
+@pytest.mark.parametrize("first, second", [("tools", "llm"), ("llm", "tools")])
+def test_capabilities_import_in_either_order(first, second):
+    # conftest 已加载 llm，必须在独立解释器里检查首次导入。
+    subprocess.run(
+        [sys.executable, "-c",
+         f"import tagplatform.capabilities.{first}; import tagplatform.capabilities.{second}"],
+        check=True,
+    )

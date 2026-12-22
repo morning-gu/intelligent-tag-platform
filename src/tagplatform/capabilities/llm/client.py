@@ -18,18 +18,16 @@ from time import perf_counter
 from typing import Callable
 
 from tagplatform.capabilities.llm.timing import timed_http_send, timed_request
+from tagplatform.capabilities.tool_protocol import ToolCall, ToolChoice, parse_tool_calls
 from tagplatform.settings import Settings
 
 from .scheduling import check_cancelled, scheduled
 from .tool_calling import (
     UNSET,
-    ToolCall,
-    ToolChoice,
     detect_parallel_tool_calls_error,
     detect_tool_choice_error,
     has_only_function_tools,
     is_active_function_calling,
-    parse_tool_calls,
 )
 
 Transport = Callable[[str, list[dict], float, dict | None, dict | None, int | None], dict]

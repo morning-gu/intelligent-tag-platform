@@ -15,7 +15,7 @@ from tagplatform.capabilities.llm.client import (
     make_llm_client,
 )
 from tagplatform.capabilities.llm.mock import MockLLMClient
-from tagplatform.capabilities.llm.tool_calling import (
+from tagplatform.capabilities.tool_protocol import (
     ToolCall,
     ToolChoice,
     assistant_tool_call_message,

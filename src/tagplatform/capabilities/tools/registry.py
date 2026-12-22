@@ -15,7 +15,7 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
-from tagplatform.capabilities.llm.tool_calling import (
+from tagplatform.capabilities.tool_protocol import (
     ToolCall,
     function_tool_schema,
     parse_tool_call,

@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from tagplatform.capabilities.llm.client import LLMResponse
-from tagplatform.capabilities.llm.tool_calling import (
+from tagplatform.capabilities.tool_protocol import (
     ToolCall,
     ToolChoice,
     assistant_tool_call_message,
