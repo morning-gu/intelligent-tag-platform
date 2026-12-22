@@ -166,6 +166,22 @@ def test_from_tool_wraps_existing_search_tools_with_fixed_parameters():
     assert "gsrlimit=4" in wiki_bodies[0]
 
 
+def test_tool_defaults_checked_at_registration_and_overridable_at_call_time():
+    for value in (999, "6"):
+        with pytest.raises(ValueError, match="max_results"):
+            FunctionTool.from_tool(BaiduSearchTool("k"), defaults={"max_results": value})
+
+    with pytest.raises(ValueError, match="tags.0.tag"):
+        FunctionTool.from_model("submit", "提交", _SubmitArgs, lambda a: a, defaults={"tags": [{}]})
+
+    tool = FunctionTool.from_model(
+        "search", "搜索", _SearchArgs, lambda a: a.query, defaults={"query": "默认"},
+    )
+    assert "query" not in tool.parameters["required"]
+    assert tool.validate_args({}).query == "默认"
+    assert tool.validate_args({"query": "覆盖"}).query == "覆盖"
+
+
 def test_registry_error_codes_and_async_execution():
     def boom(_args):
         raise RuntimeError("boom")

@@ -109,6 +109,19 @@ class ToolExecution:
         return tool_result_message(self.call_id, self.content)
 
 
+def _validate_defaults(model: type[BaseModel], defaults: dict[str, Any]) -> None:
+    """沿用实际调用的类型、约束和字段校验器，允许其他必填参数由模型补齐。"""
+    try:
+        model.model_validate(defaults)
+    except ValidationError as exc:
+        for err in exc.errors():
+            loc = err["loc"]
+            if err["type"] == "missing" and len(loc) == 1 and loc[0] not in defaults:
+                continue
+            field = ".".join(map(str, loc)) or model.__name__
+            raise ValueError(f"工具默认值无效 {field}：{err['msg']}") from exc
+
+
 class FunctionTool:
     """可注册给 `ToolRegistry` 的标准 function tool 描述与执行封装。"""
 
@@ -129,8 +142,10 @@ class FunctionTool:
             if key not in parameters.get("properties", {}):
                 raise ValueError("默认值只适用于公开字段，隐藏参数请使用 fixed")
             parameters["properties"][key]["default"] = value
-        if self._defaults and "required" in parameters:
-            parameters["required"] = [k for k in parameters["required"] if k not in self._defaults]
+        if self._defaults:
+            _validate_defaults(args_model, self._defaults)
+            if "required" in parameters:
+                parameters["required"] = [k for k in parameters["required"] if k not in self._defaults]
         self._schema = function_tool_schema(name, description, parameters, strict=strict)
         self.name = name
         self.description = description
@@ -159,9 +174,11 @@ class FunctionTool:
         *,
         formatter: Callable[[Any], str] | None = None,
         strict: bool | None = None,
+        defaults: dict[str, Any] | None = None,
     ) -> FunctionTool:
         return cls(
             name=name,
+            defaults=defaults,
             description=description,
             handler=handler,
             args_model=args_model,
