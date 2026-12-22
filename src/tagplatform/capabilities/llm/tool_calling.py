@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import inspect
+from dataclasses import dataclass, replace
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -38,6 +39,45 @@ def is_active_function_calling(
     if tool_choice is not None:
         return True
     return any(is_function_tool(t) for t in tools)
+
+
+@dataclass(frozen=True)
+class LLMCallOptions:
+    """一次请求的有效选项。降级仅修改本次请求，不改客户端默认值。"""
+
+    json_mode: bool
+    tools: list[dict] | None
+    tool_choice: ToolChoice | None
+    parallel_tool_calls: bool | None
+
+    @classmethod
+    def resolve(cls, client, *, json_mode=None, tools=UNSET, tool_choice=UNSET,
+                parallel_tool_calls=UNSET) -> LLMCallOptions:
+        if tools is UNSET:
+            tools = getattr(client, "tools", None)
+        if tool_choice is UNSET:
+            tool_choice = getattr(client, "tool_choice", None)
+        if parallel_tool_calls is UNSET:
+            parallel_tool_calls = getattr(client, "parallel_tool_calls", None)
+        tools = list(tools) if tools else None
+        if not tools:
+            tool_choice = None
+        active = is_active_function_calling(tools, tool_choice)
+        return cls(
+            json_mode=not active and json_mode is not False,
+            tools=tools,
+            tool_choice=tool_choice,
+            parallel_tool_calls=parallel_tool_calls if active else None,
+        )
+
+    def downgrade(self, signal: str) -> LLMCallOptions | None:
+        if signal == "json_unsupported" and self.json_mode:
+            return replace(self, json_mode=False)
+        if signal == "parallel_tool_calls_unsupported" and self.parallel_tool_calls is not None:
+            return replace(self, parallel_tool_calls=None)
+        if signal == "tool_choice_unsupported" and self.tool_choice not in (None, "auto", "none"):
+            return replace(self, tool_choice="auto")
+        return None
 
 
 def detect_tool_choice_error(exc: Exception) -> bool:

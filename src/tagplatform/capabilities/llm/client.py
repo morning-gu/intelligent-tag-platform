@@ -21,14 +21,9 @@ from tagplatform.capabilities.llm.timing import timed_http_send, timed_request
 from tagplatform.capabilities.tool_protocol import ToolCall, ToolChoice, parse_tool_calls
 from tagplatform.settings import Settings
 
+from .outcomes import classify, from_exception
 from .scheduling import check_cancelled, scheduled
-from .tool_calling import (
-    UNSET,
-    detect_parallel_tool_calls_error,
-    detect_tool_choice_error,
-    has_only_function_tools,
-    is_active_function_calling,
-)
+from .tool_calling import UNSET, LLMCallOptions, has_only_function_tools
 
 Transport = Callable[[str, list[dict], float, dict | None, dict | None, int | None], dict]
 
@@ -294,30 +289,6 @@ class OpenAIClient:
                 if self._transport is None:
                     self._transport = self._build_transport()
 
-    def _resolve_call_options(
-        self,
-        *,
-        json_mode: bool | None = None,
-        tools: list[dict] | None | object = UNSET,
-        tool_choice: ToolChoice | None | object = UNSET,
-        parallel_tool_calls: bool | None | object = UNSET,
-    ) -> tuple[bool, list[dict] | None, ToolChoice | None, bool | None]:
-        """合并实例默认与请求级覆盖，返回 (eff_json, eff_tools, eff_tool_choice, eff_parallel)。"""
-        eff_tools = self.tools if tools is UNSET else (list(tools) if tools else None)
-        eff_choice = self.tool_choice if tool_choice is UNSET else tool_choice
-        eff_parallel = (
-            self.parallel_tool_calls if parallel_tool_calls is UNSET else parallel_tool_calls
-        )
-        # OpenAI 协议禁止无 tools 时单独下发 tool_choice / parallel_tool_calls
-        if not eff_tools:
-            eff_choice = None
-            eff_parallel = None
-        active_fc = is_active_function_calling(eff_tools, eff_choice)
-        if not active_fc:
-            eff_parallel = None
-        eff_json = (not active_fc) if json_mode is None else (bool(json_mode) and not active_fc)
-        return eff_json, eff_tools, eff_choice, eff_parallel
-
     def complete_once(
         self,
         messages,
@@ -329,7 +300,8 @@ class OpenAIClient:
     ):
         """调度路径只发一次，等待退避和协议降级由调用协程管理。"""
         self._initialize()
-        eff_json, eff_tools, eff_choice, eff_parallel = self._resolve_call_options(
+        options = LLMCallOptions.resolve(
+            self,
             json_mode=json_mode,
             tools=tools,
             tool_choice=tool_choice,
@@ -341,15 +313,8 @@ class OpenAIClient:
                 check_cancelled()
         try:
             check_cancelled()
-            with timed_request(0, json_mode=eff_json):
-                return self._call(
-                    self._transport,
-                    messages,
-                    allow_json=eff_json,
-                    tools=eff_tools,
-                    tool_choice=eff_choice,
-                    parallel_tool_calls=eff_parallel,
-                )
+            with timed_request(0, json_mode=options.json_mode):
+                return self._call(self._transport, messages, options)
         finally:
             if sem is not None:
                 sem.release()
@@ -375,79 +340,50 @@ class OpenAIClient:
         self._initialize()
         time.sleep(self.request_interval)
 
-        eff_json, eff_tools, eff_choice, eff_parallel = self._resolve_call_options(
+        options = LLMCallOptions.resolve(
+            self,
             json_mode=json_mode,
             tools=tools,
             tool_choice=tool_choice,
             parallel_tool_calls=parallel_tool_calls,
         )
-        last_err: Exception | None = None
-        use_json = eff_json
-        backoff = 0.0
-        for attempt in range(self.max_retries):
-            # acquire 在 timed_request 之前：每次尝试的计时不含信号量排队
-            # （排队仅计入外层 complete 总时长）；口径取舍——传输计时纯净
-            # 利于端点健康归因，排队归因靠 meta.llm_max_inflight 与外层总时长
+        attempt = failures = 0
+        while True:
             if self.inflight_sem is not None:
                 self.inflight_sem.acquire()
             try:
-                with timed_request(attempt, json_mode=use_json):
-                    return self._call(
-                        self._transport,
-                        messages,
-                        allow_json=use_json,
-                        tools=eff_tools,
-                        tool_choice=eff_choice,
-                        parallel_tool_calls=eff_parallel,
-                    )
-            except Exception as e:  # noqa: BLE001 —— 传输层任何异常统一处理
-                if use_json and _detect_json_format_error(e):
-                    use_json = False   # 端点不支持 json_object → 降级后重试
+                with timed_request(attempt, json_mode=options.json_mode):
+                    return self._call(self._transport, messages, options)
+            except Exception as exc:  # noqa: BLE001 —— 统一处理传输异常
+                attempt += 1
+                downgraded = options.downgrade(classify(from_exception(exc)))
+                if downgraded is not None:
+                    options = downgraded
                     continue
-                if eff_parallel is not None and detect_parallel_tool_calls_error(e):
-                    eff_parallel = None  # 端点不支持 parallel_tool_calls → 去掉后重试
-                    continue
-                if eff_choice not in (None, "auto", "none") and detect_tool_choice_error(e):
-                    eff_choice = "auto"  # 端点不支持强制 tool_choice → 降级 auto 重试
-                    continue
-                last_err = e
-                backoff = 0.5 * (2 ** attempt)
+                failures += 1
+                if failures >= self.max_retries:
+                    return LLMResponse("", {}, {"error": str(exc)}, False)
             finally:
                 if self.inflight_sem is not None:
                     self.inflight_sem.release()
-            # 退避睡眠放在 finally 归还之后：空档不占槽（spec §4.1），否则端点
-            # 抖动时睡觉的请求蚕食其它 run 健康请求的全局预算
-            time.sleep(backoff)
-        return LLMResponse(content="", usage={}, raw={"error": str(last_err)}, ok=False)
+            # 仅传输失败参与退避，等待期间不占在途槽。
+            time.sleep(0.5 * 2 ** (failures - 1))
 
     def _call(
-        self,
-        transport: Transport,
-        messages: list[dict],
-        allow_json: bool,
-        *,
-        tools: list[dict] | None | object = UNSET,
-        tool_choice: ToolChoice | None | object = UNSET,
-        parallel_tool_calls: bool | None | object = UNSET,
+        self, transport: Transport, messages: list[dict], options: LLMCallOptions,
     ) -> LLMResponse:
-        eff_json, eff_tools, eff_choice, eff_parallel = self._resolve_call_options(
-            json_mode=allow_json,
-            tools=tools,
-            tool_choice=tool_choice,
-            parallel_tool_calls=parallel_tool_calls,
-        )
-        rf = {"type": "json_object"} if eff_json else None
+        rf = {"type": "json_object"} if options.json_mode else None
         # tools 合并进一次性 extra 副本（不变异 self.extra_body）：
         # _build_transport 对标准 function tools 提升至 SDK 一等参数，
         # 内置工具（如 [{"type":"web_search"}]）留在 extra_body
         extra: dict | None = None
-        if eff_tools:
+        if options.tools:
             extra = dict(self.extra_body) if self.extra_body else {}
-            extra["tools"] = eff_tools
-            if eff_choice is not None:
-                extra["tool_choice"] = eff_choice
-            if eff_parallel is not None:
-                extra["parallel_tool_calls"] = eff_parallel
+            extra["tools"] = options.tools
+            if options.tool_choice is not None:
+                extra["tool_choice"] = options.tool_choice
+            if options.parallel_tool_calls is not None:
+                extra["parallel_tool_calls"] = options.parallel_tool_calls
         elif self.extra_body:
             extra = self.extra_body
         raw = transport(self.model, messages, self.temperature, rf,

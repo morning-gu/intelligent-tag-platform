@@ -11,7 +11,7 @@ from time import perf_counter
 
 from .outcomes import classify, from_exception, retry_after
 from .timing import elapsed_ms, timed_complete
-from .tool_calling import UNSET, is_active_function_calling
+from .tool_calling import UNSET, LLMCallOptions
 
 _current = ContextVar("request_scheduler")
 _unit = ContextVar("workflow_unit", default=(0, ""))
@@ -215,24 +215,10 @@ class RequestScheduler:
         parallel_tool_calls=UNSET,
         **metadata,
     ):
-        eff_tools = getattr(client, "tools", None) if tools is UNSET else (list(tools) if tools else None)
-        eff_choice = getattr(client, "tool_choice", None) if tool_choice is UNSET else tool_choice
-        eff_parallel = (
-            getattr(client, "parallel_tool_calls", None)
-            if parallel_tool_calls is UNSET
-            else parallel_tool_calls
+        options = LLMCallOptions.resolve(
+            client, json_mode=json_mode, tools=tools, tool_choice=tool_choice,
+            parallel_tool_calls=parallel_tool_calls,
         )
-        if not eff_tools:
-            eff_choice = None
-            eff_parallel = None
-        active_fc = is_active_function_calling(eff_tools, eff_choice)
-        if not active_fc:
-            eff_parallel = None
-        eff_json = (not active_fc) if json_mode is None else (bool(json_mode) and not active_fc)
-
-        call_tools = tools
-        call_tool_choice = tool_choice
-        call_parallel = parallel_tool_calls
         parent = metadata.pop("parent_id", None)
         backoff = 0
         limit = max(1, getattr(client, "max_retries", 3))
@@ -250,16 +236,16 @@ class RequestScheduler:
                         messages,
                         rid,
                         attempt=attempt,
-                        json_mode=json_mode,
-                        tools=call_tools,
-                        tool_choice=call_tool_choice,
-                        parallel_tool_calls=call_parallel,
+                        json_mode=json_mode if options.json_mode else False,
+                        tools=options.tools if tools is not UNSET or options.tools else UNSET,
+                        tool_choice=options.tool_choice if options.tools else UNSET,
+                        parallel_tool_calls=options.parallel_tool_calls if options.tools else UNSET,
                     ),
                     interval=interval,
                     recovery=bool(attempt or retry),
                     transport_attempt=retry,
                     parent_id=parent,
-                    json_mode=eff_json,
+                    json_mode=options.json_mode,
                     backoff_s=backoff,
                     **metadata,
                 )
@@ -268,17 +254,9 @@ class RequestScheduler:
                 if not hasattr(client, "complete_once") and classify(response) == "fatal":
                     raise
             signal = classify(response)
-            if signal == "json_unsupported" and eff_json:
-                # 格式降级只允许一次，不消耗传输故障的重试额度。
-                eff_json = False
-                backoff = 0
-            elif signal == "parallel_tool_calls_unsupported" and eff_parallel is not None:
-                eff_parallel = None
-                call_parallel = None
-                backoff = 0
-            elif signal == "tool_choice_unsupported" and eff_choice not in (None, "auto", "none"):
-                eff_choice = "auto"
-                call_tool_choice = "auto"
+            downgraded = options.downgrade(signal)
+            if downgraded is not None:
+                options = downgraded
                 backoff = 0
             elif signal in ("rate_limit", "transport") and failures + 1 < limit:
                 delay = retry_after(response.raw.get("retry_after"))

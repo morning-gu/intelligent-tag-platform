@@ -300,7 +300,7 @@ def test_openai_client_protocol_downgrades_without_burning_retry_quota():
             raise RuntimeError("tool_choice must be 'auto' for this model")
         return {"choices": [{"message": {"content": "done"}, "finish_reason": "stop"}], "usage": {}}
 
-    client = OpenAIClient("m", transport=transport, request_interval=0, max_retries=3)
+    client = OpenAIClient("m", transport=transport, request_interval=0, max_retries=1)
     resp = client.complete(
         [{"role": "user", "content": "x"}],
         "r",
@@ -314,6 +314,21 @@ def test_openai_client_protocol_downgrades_without_burning_retry_quota():
     assert "parallel_tool_calls" not in seen[1]
     assert seen[1]["tool_choice"] == force_tool("web_search")
     assert seen[2]["tool_choice"] == "auto"
+
+
+def test_sync_downgrade_preserves_transport_failure_and_stops():
+    attempts = []
+
+    def transport(*args):
+        attempts.append(args[4])
+        if len(attempts) == 1:
+            raise RuntimeError("parallel_tool_calls unsupported")
+        raise OSError("gateway offline")
+
+    client = OpenAIClient("m", transport=transport, request_interval=0, max_retries=1)
+    response = client.complete([], "r", tools=[_SEARCH_SCHEMA], parallel_tool_calls=False)
+    assert len(attempts) == 2
+    assert not response.ok and response.raw["error"] == "gateway offline"
 
 
 def test_scheduler_protocol_downgrades_and_detailed_audit():
