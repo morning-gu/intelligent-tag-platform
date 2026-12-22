@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from tagplatform.capabilities.tools._http import HttpTransport, build_http_transport
 from tagplatform.capabilities.tools.base import ToolResult
+from tagplatform.capabilities.tools.search_args import SearchArgs
 
 if TYPE_CHECKING:
     from tagplatform.settings import Settings
@@ -18,22 +19,7 @@ BOCHA_AI_SEARCH_URL = "https://api.bocha.cn/v1/ai-search"
 class BochaSearchTool:
     name = "bocha_search"
     description = "博查联网搜索：输入查询词，返回网页标题、URL、摘要和站点信息"
-    parameters_schema = {
-        "type": "object",
-        "properties": {
-            "query": {
-                "type": "string",
-                "description": "检索查询词",
-            },
-            "max_results": {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 50,
-                "description": "返回条数（默认 10）",
-            },
-        },
-        "required": ["query"],
-    }
+    args_model = SearchArgs
 
     def __init__(
         self,

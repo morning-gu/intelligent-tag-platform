@@ -32,24 +32,23 @@ def _inline_schema_refs(node: Any, defs: dict[str, Any], seen: frozenset[str] = 
         return node
 
     ref = node.get("$ref")
-    if isinstance(ref, str) and ref.startswith("#/$defs/"):
+    cleaned = {}
+    if ref is not None:
         name = ref.removeprefix("#/$defs/")
-        if name in defs and name not in seen:
-            resolved = _inline_schema_refs(defs[name], defs, seen | {name})
-            extras = {
-                k: _inline_schema_refs(v, defs, seen)
-                for k, v in node.items()
-                if k not in ("$ref", "title")
-            }
-            if isinstance(resolved, dict):
-                return {**resolved, **extras}
-            return resolved
+        if name not in defs or name in seen:
+            raise ValueError(f"工具参数不支持递归或外部引用：{ref}")
+        cleaned.update(_inline_schema_refs(defs[name], defs, seen | {name}))
 
-    cleaned: dict[str, Any] = {}
     for key, value in node.items():
-        if key in ("$defs", "title"):
+        if key in ("$ref", "$defs", "title"):
             continue
-        cleaned[key] = _inline_schema_refs(value, defs, seen)
+        if key in ("properties", "patternProperties", "dependentSchemas"):
+            # 属性名可以恰好叫 title，只有字段的 Schema 才需要清理。
+            cleaned[key] = {k: _inline_schema_refs(v, defs, seen) for k, v in value.items()}
+        elif key in ("default", "examples", "enum", "const"):
+            cleaned[key] = value
+        else:
+            cleaned[key] = _inline_schema_refs(value, defs, seen)
     return cleaned
 
 
@@ -117,12 +116,20 @@ class FunctionTool:
         *,
         name: str,
         description: str,
-        parameters: dict[str, Any],
+        args_model: type[BaseModel],
         handler: Callable[[Any], Any],
-        args_model: type[BaseModel] | None = None,
         formatter: Callable[[Any], str] | None = None,
         strict: bool | None = None,
+        defaults: dict[str, Any] | None = None,
     ) -> None:
+        self._defaults = dict(defaults or {})
+        parameters = pydantic_parameters_schema(args_model)
+        for key, value in self._defaults.items():
+            if key not in parameters.get("properties", {}):
+                raise ValueError("默认值只适用于公开字段，隐藏参数请使用 fixed")
+            parameters["properties"][key]["default"] = value
+        if self._defaults and "required" in parameters:
+            parameters["required"] = [k for k in parameters["required"] if k not in self._defaults]
         self._schema = function_tool_schema(name, description, parameters, strict=strict)
         self.name = name
         self.description = description
@@ -139,9 +146,7 @@ class FunctionTool:
         }
 
     def validate_args(self, arguments: dict[str, Any]) -> Any:
-        if self.args_model is None:
-            return dict(arguments)
-        return self.args_model.model_validate(arguments)
+        return self.args_model.model_validate({**self._defaults, **arguments})
 
     @classmethod
     def from_model(
@@ -157,7 +162,6 @@ class FunctionTool:
         return cls(
             name=name,
             description=description,
-            parameters=pydantic_parameters_schema(args_model),
             handler=handler,
             args_model=args_model,
             formatter=formatter,
@@ -171,31 +175,31 @@ class FunctionTool:
         *,
         name: str | None = None,
         description: str | None = None,
-        parameters: dict[str, Any] | None = None,
+        args_model: type[BaseModel] | None = None,
+        fixed: dict[str, Any] | None = None,
         defaults: dict[str, Any] | None = None,
         formatter: Callable[[ToolResult], str] | None = None,
         strict: bool | None = None,
     ) -> FunctionTool:
-        schema = parameters if parameters is not None else getattr(tool, "parameters_schema", None)
-        if schema is None:
-            raise ValueError(
-                f"工具 {getattr(tool, 'name', tool)!r} 缺少 parameters_schema，请显式传入 parameters"
-            )
-        hidden_defaults = dict(defaults) if defaults else {}
+        """用同一个模型生成协议并校验输入。fixed 是未公开的程序参数。"""
+        model = args_model or getattr(tool, "args_model", None)
+        if model is None:
+            raise ValueError(f"工具 {tool.name!r} 缺少参数模型，请显式传入 args_model")
+        fixed = dict(fixed or {})
+        if fixed.keys() & model.model_fields.keys():
+            raise ValueError("固定参数不能与模型公开字段重名")
 
-        def handler(params: dict[str, Any]) -> ToolResult:
-            merged = dict(params)
-            for key, value in hidden_defaults.items():
-                merged.setdefault(key, value)
-            return tool.execute(merged)
+        def handler(args: BaseModel) -> ToolResult:
+            return tool.execute({**args.model_dump(), **fixed})
 
         return cls(
             name=name or tool.name,
-            description=description if description is not None else getattr(tool, "description", ""),
-            parameters=schema,
+            description=description if description is not None else tool.description,
+            args_model=model,
             handler=handler,
             formatter=formatter,
             strict=strict,
+            defaults=defaults,
         )
 
 

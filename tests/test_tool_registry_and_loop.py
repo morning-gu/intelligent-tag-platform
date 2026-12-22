@@ -91,7 +91,20 @@ def test_pydantic_parameters_schema_inlines_refs_and_strips_titles():
     assert item_schema["additionalProperties"] is False
 
 
-def test_from_tool_wraps_existing_search_tools_with_hidden_defaults():
+def test_schema_preserves_title_fields_and_rejects_recursive_refs():
+    class Movie(BaseModel):
+        title: str
+
+    class Tree(BaseModel):
+        children: list["Tree"]
+
+    schema = pydantic_parameters_schema(Movie)
+    assert schema["properties"] == {"title": {"type": "string"}}
+    with pytest.raises(ValueError, match="递归"):
+        pydantic_parameters_schema(Tree)
+
+
+def test_from_tool_wraps_existing_search_tools_with_fixed_parameters():
     bocha_bodies = []
     baidu_bodies = []
     wiki_bodies = []
@@ -124,17 +137,25 @@ def test_from_tool_wraps_existing_search_tools_with_hidden_defaults():
             wiki_tx(url, h, b) if "wikipedia.org" in url else bocha_tx(url, h, b)
         ),
     )
-    assert agg.parameters_schema == BochaSearchTool.parameters_schema
+    assert agg.args_model is BochaSearchTool.args_model
 
     registry = ToolRegistry([
-        FunctionTool.from_tool(bocha, defaults={"max_results": 6, "include": "douban.com"}),
-        FunctionTool.from_tool(baidu, defaults={"max_results": 6, "sites": ["douban.com"]}),
+        FunctionTool.from_tool(bocha, defaults={"max_results": 6}, fixed={"include": "douban.com"}),
+        FunctionTool.from_tool(baidu, defaults={"max_results": 6}, fixed={"sites": ["douban.com"]}),
         FunctionTool.from_tool(wiki, defaults={"max_results": 4}),
     ])
     assert set(registry.names()) == {"bocha_search", "baidu_search", "mediawiki_search"}
     assert len(registry.schemas(["bocha_search"])) == 1
     with pytest.raises(KeyError):
         registry.schemas(["missing"])
+
+    assert registry.schemas()[0]["function"]["parameters"]["properties"]["max_results"]["default"] == 6
+    for bad in ({"max_results": 51}, {"max_results": "3"}, {"sites": []}, {"query": "  "}):
+        result = registry.execute(_fc("bad", "baidu_search", {"query": "教父", **bad}))
+        assert result.error_code == "invalid_arguments"
+    assert not baidu_bodies
+    with pytest.raises(ValueError, match="固定参数"):
+        FunctionTool.from_tool(baidu, fixed={"query": "secret"})
 
     r1 = registry.execute(_fc("1", "bocha_search", {"query": "教父"}))
     r2 = registry.execute(_fc("2", "baidu_search", {"query": "教父"}))

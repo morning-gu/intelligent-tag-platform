@@ -37,6 +37,7 @@ from tagplatform.capabilities.tools.baidu_search import make_baidu_search_tool
 from tagplatform.capabilities.tools.base import Tool, ToolResult
 from tagplatform.capabilities.tools.bocha_search import make_bocha_search_tool
 from tagplatform.capabilities.tools.mediawiki_search import make_mediawiki_search_tool
+from tagplatform.capabilities.tools.search_args import DEFAULT_MAX_RESULTS
 
 if TYPE_CHECKING:
     from tagplatform.settings import Settings
@@ -45,9 +46,6 @@ if TYPE_CHECKING:
 #: 支持的供应商（顺序即前端下拉顺序；取值进 policy_json 留痕）。
 #: wikipedia = MediaWiki 站内搜索（免密钥，走 api.php）
 SEARCH_PROVIDERS = ("bocha", "baidu", "wikipedia")
-
-#: 单次搜索的默认返回条数（两家都按 1–50 校验，10 是两家缺省值）
-DEFAULT_MAX_RESULTS = 10
 
 #: 单条结果的正文上限：搜索片段进 prompt 前截断，避免十几条长正文撑爆上下文
 MAX_TEXT_CHARS = 600
@@ -140,7 +138,7 @@ class _AggregateSearchTool:
         self.wikipedia = wikipedia
         self.name = primary.name
         self.description = primary.description
-        self.parameters_schema = getattr(primary, "parameters_schema", None)
+        self.args_model = getattr(primary, "args_model", None)
 
     def execute(self, params: dict) -> ToolResult:
         main_result = self.primary.execute(params)
