@@ -258,7 +258,8 @@ def test_v7_tool_loop_executes_and_backfills(content_fixture):
 
 
 def test_v7_baidu_tool_executable(content_fixture):
-    """双工具：模型调 baidu_search 时走百度腿（references 形状归一）。"""
+    """供应商二选一：policy.search_provider="baidu" 时模型调
+    baidu_search 走百度腿（references 形状归一）。"""
     _seed_library_v7()
 
     class _BaiduFirstLLM(_AgentLLM):
@@ -281,7 +282,9 @@ def test_v7_baidu_tool_executable(content_fixture):
     audit, llm = {}, _BaiduFirstLLM()
     out = _produce_v7(content_fixture,
                       _routing_transport(references=references, calls=calls),
-                      llm, policy=GenerationPolicy(dir_ids=["dir_award"], websearch_flow="v7"),
+                      llm, policy=GenerationPolicy(dir_ids=["dir_award"],
+                                                   websearch_flow="v7",
+                                                   search_provider="baidu"),
                       audit=audit)
     baidu_calls = [c for c in calls if "baidubce.com" in c["url"]]
     assert len(baidu_calls) == 1
@@ -414,7 +417,8 @@ def test_v7_zero_network_skips_before_any_llm_call(content_fixture):
 
 
 def test_v7_no_tools_configured_skips(content_fixture):
-    """bocha/baidu key 都缺失 → 无可用工具，目录跳过（skipped_reason 留痕）。"""
+    """选中供应商 key 缺失 → 无可用工具，目录跳过（skipped_reason 带
+    供应商口径留痕；不静默回退另一家——即使另一家 key 在也不注册）。"""
     _seed_library_v7()
     calls: list[dict] = []
     audit: dict = {}
@@ -426,6 +430,21 @@ def test_v7_no_tools_configured_skips(content_fixture):
     assert out == [] and calls == []
     assert all("搜索工具未配置" in d["skipped_reason"]
                for d in audit["directories"])
+
+    # 选中 baidu 但 baidu key 缺失（bocha key 在）→ 同样跳过，不回退 bocha
+    calls, audit, llm = [], {}, _AgentLLM()
+    out = _produce_v7(content_fixture, _routing_transport(calls=calls), llm,
+                      policy=GenerationPolicy(dir_ids=["dir_award"],
+                                              websearch_flow="v7",
+                                              search_provider="baidu"),
+                      audit=audit,
+                      settings=Settings(bocha_search_api_key="bocha-key",
+                                        baidu_search_api_key="",
+                                        bocha_search_mode="web", _env_file=None))
+    assert out == [] and calls == []
+    assert all("搜索工具未配置" in d["skipped_reason"]
+               for d in audit["directories"])
+    assert "baidu" in audit["directories"][0]["skipped_reason"]
 
 
 def test_v7_dir_without_tags_skipped(content_fixture):
@@ -483,8 +502,9 @@ def test_v7_cross_round_hit_numbering(content_fixture):
     assert out
 
 
-def test_v7_dedup_across_tools(content_fixture):
-    """同 url 命中跨轮去重：第二轮重复命中不重复进资料池。"""
+def test_v7_dedup_across_rounds(content_fixture):
+    """同 url 命中跨轮去重：第二轮（同工具、不同查询词）重复命中不重复
+    进资料池（v7 只注册单供应商工具，跨轮去重以同工具为前提）。"""
     _seed_library_v7()
 
     class _RepeatQueryLLM(_AgentLLM):
@@ -504,21 +524,17 @@ def test_v7_dedup_across_tools(content_fixture):
                                    tool_calls=[{
                                        "id": "t-2", "type": "function",
                                        "function": {
-                                           "name": "baidu_search",
+                                           "name": "bocha_search",
                                            "arguments": json.dumps(
                                                {"query": "第二次"},
                                                ensure_ascii=False)}}])
             return super().complete(messages, run_id)
 
     def routing(url, headers, body):
-        # 两腿都返回同一条资料（同 url 同标题）
-        if "bocha.cn" in url:
-            return 200, json.dumps({"code": 200, "data": {"webPages": {
-                "value": [_page("示例电影", "唯一资料",
-                                url="https://e.test/only")]}}})
-        return 200, json.dumps({"references": [
-            {"title": "唯一资料", "url": "https://e.test/only",
-             "content": "《示例电影》获奖记录"}]})
+        # 两轮都返回同一条资料（同 url 同标题）
+        return 200, json.dumps({"code": 200, "data": {"webPages": {
+            "value": [_page("示例电影", "唯一资料",
+                            url="https://e.test/only")]}}})
 
     audit, llm = {}, _RepeatQueryLLM()
     out = _produce_v7(content_fixture, routing, llm,
@@ -603,9 +619,10 @@ def test_v7_unknown_tool_feedback(content_fixture):
 
 
 def test_v7_client_swaps_to_function_calling_client():
-    """v7 换装：镜像主 LLM 参数 + 两工具 schema + tool_choice="auto" +
-    不设 max_tokens + inflight_sem 继承（llm 须为真实 OpenAIClient——
-    生产链 produce 收到的恒是 make_llm_client 产物，其余替身原样复用）。"""
+    """v7 换装：镜像主 LLM 参数 + **选中供应商单个**工具 schema +
+    tool_choice="auto" + 不设 max_tokens + inflight_sem 继承（llm 须为
+    真实 OpenAIClient——生产链 produce 收到的恒是 make_llm_client 产物，
+    其余替身原样复用）。"""
     from types import SimpleNamespace
 
     from tagplatform.capabilities.llm import OpenAIClient
@@ -618,16 +635,24 @@ def test_v7_client_swaps_to_function_calling_client():
         _env_file=None)
     inflight = __import__("threading").BoundedSemaphore(4)
     llm = OpenAIClient(model="shared", inflight_sem=inflight)
-    swapped = WebSearchProducer()._client(settings, llm, flow="v7")
+    swapped = WebSearchProducer()._client(settings, llm, flow="v7",
+                                          provider="bocha")
     assert isinstance(swapped, OpenAIClient)
     assert swapped is not llm
     assert swapped.model == "Qwen3.8-27B"
     assert swapped.temperature == 0.2
-    assert swapped.tools == [BOCHA_SEARCH_TOOL_SCHEMA, BAIDU_SEARCH_TOOL_SCHEMA]
+    assert swapped.tools == [BOCHA_SEARCH_TOOL_SCHEMA]
     assert swapped.tool_choice == "auto"
     assert swapped.max_tokens is None
     assert swapped.inflight_sem is inflight
     assert swapped.extra_body == {"chat_template_kwargs": {"enable_thinking": False}}
+    # 选中 baidu → 单发 baidu schema（不双开）
+    swapped_baidu = WebSearchProducer()._client(settings, llm, flow="v7",
+                                                provider="baidu")
+    assert swapped_baidu.tools == [BAIDU_SEARCH_TOOL_SCHEMA]
+    # 供应商无 v7 schema（wikipedia）→ 原样复用（不下发工具）
+    assert WebSearchProducer()._client(
+        settings, llm, flow="v7", provider="wikipedia") is llm
     # 非 OpenAIClient 替身（自带 v7 工具循环语义）→ 原样复用
     plain = SimpleNamespace(model="stub")
     assert WebSearchProducer()._client(settings, plain, flow="v7") is plain
@@ -646,6 +671,29 @@ def test_v7_client_reuses_llm_for_mock_and_zero_network():
     assert producer._client(
         Settings(bocha_search_api_key="k", _env_file=None),
         zero_net, flow="v7") is zero_net
+
+
+def test_v7_tools_single_provider_registration():
+    """工具表二选一：`_v7_tools` 只注册 policy.search_provider 选中的一家
+    （bocha 选中时 bocha key 缺失 → 空表，即使 baidu key 在也不回退；
+    baidu 同理；wikipedia 无 v7 工具 → 空表）。"""
+    producer = WebSearchProducer()
+    both_keys = Settings(bocha_search_api_key="bocha-key",
+                         bocha_search_mode="web",
+                         baidu_search_api_key="baidu-key", _env_file=None)
+    # bocha 选中 → 只注册 bocha_search
+    assert list(producer._v7_tools(both_keys, "bocha")) == ["bocha_search"]
+    # baidu 选中 → 只注册 baidu_search
+    assert list(producer._v7_tools(both_keys, "baidu")) == ["baidu_search"]
+    # 选中家 key 缺失 → 空表（另一家 key 在也不回退）
+    assert producer._v7_tools(
+        Settings(bocha_search_api_key="", baidu_search_api_key="baidu-key",
+                 _env_file=None), "bocha") == {}
+    assert producer._v7_tools(
+        Settings(bocha_search_api_key="bocha-key", baidu_search_api_key="",
+                 bocha_search_mode="web", _env_file=None), "baidu") == {}
+    # wikipedia 在 v7 无 function 工具 → 空表
+    assert producer._v7_tools(both_keys, "wikipedia") == {}
 
 
 def test_v7_site_include_defaults(content_fixture):

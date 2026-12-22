@@ -75,6 +75,14 @@ _CITATION_RE = re.compile(r"[\[【]\s*(\d+(?:\s*[,，]\s*\d+)*)\s*[\]】]")
 _BANNED_KEYWORD_RE = re.compile(
     r"提名|入围|候选|nomination|nominated", re.IGNORECASE)
 
+#: 泛化值 tag_name 的尾部括号附注（如「第45届奥斯卡金像奖最佳影片
+#: （Best Motion Picture of the Year，《教父》，制片人…）」→「第45届
+#: 奥斯卡金像奖最佳影片」）：prompt 规则层已约束不写附注，模型偶尔照写
+#: 时解析侧确定性剥除（全角（）/半角()，可多段连续剥；中缀括号如机构
+#: 缩写保留不动）——与 `_BANNED_KEYWORD_RE` 同款「prompt 规则 + 解析
+#: 兜底」双保险
+_TRAILING_PAREN_RE = re.compile(r"[\(（][^()（）]*[\)）]\s*$")
+
 __all__ = [
     "MAX_NAME_CHARS",
     "MAX_KEYWORDS",
@@ -92,6 +100,7 @@ __all__ = [
     "DroppedTag",
     "WebSearchSummaryOutput",
     "normalize_name",
+    "strip_trailing_parenthetical",
     "parse_websearch_output",
     "parse_websearch_keywords",
     "parse_websearch_summary",
@@ -131,6 +140,21 @@ class WebSearchDirOutput:
 def normalize_name(name: str) -> str:
     """名称归一（去首尾空白、压缩内部空白）——用于去重，不用于落库。"""
     return " ".join(name.split())
+
+
+def strip_trailing_parenthetical(name: str) -> str:
+    """剥掉泛化值 tag_name 尾部的括号附注段（`_TRAILING_PAREN_RE`）。
+
+    只剥尾部（中缀括号如机构缩写保留）；全角/半角、多段连续剥并去首尾
+    空白。prompt 规则层已约束 tag_name 不写附注，这里是确定性兜底（与
+    `_BANNED_KEYWORD_RE` 同款双保险）；剥空返回空串，由调用方按
+    `CAUSE_NAME` 丢弃。
+    """
+    while True:
+        stripped = _TRAILING_PAREN_RE.sub("", name).rstrip()
+        if stripped == name:
+            return stripped
+        name = stripped
 
 
 def _load_object(content: str) -> dict:
@@ -356,10 +380,13 @@ def _summarize_row(
     if tag is None:
         return drop(CAUSE_TAG_ID)
     # 3. 类型规则：固定值名称统一写成库内名称；泛化值校验实际值
-    #    （非空、不超过 MAX_NAME_CHARS 字、不是占位词、不等于泛化标签名）
+    #    （剥附注后非空、不超过 MAX_NAME_CHARS 字、不是占位词、不等于
+    #    泛化标签名）；尾部括号附注（prompt 规则层已约束、模型偶尔照写）
+    #    确定性剥除（中缀括号保留）——剥空或剥完等于泛化标签名即名称
+    #    不合法
     if tag.tag_type == "val_generalized":
-        name = tag_name  # 实际值 = 去首尾空白的原串（内部空白保留）
-        if (len(name) > MAX_NAME_CHARS or is_placeholder(name)
+        name = strip_trailing_parenthetical(tag_name)
+        if (not name or len(name) > MAX_NAME_CHARS or is_placeholder(name)
                 or name == tag.tag_name):
             return drop(CAUSE_NAME)
     else:
@@ -402,9 +429,10 @@ def parse_websearch_summary(
     1. 是对象且 `tag_id`/`tag_name`/`reason` 都是非空字符串 → 否则
        `CAUSE_FORMAT`；
     2. `tag_id` 在 `tags_by_id` 里 → 否则 `CAUSE_TAG_ID`；
-    3. 类型规则：泛化值校验名称（非空、不超过 `MAX_NAME_CHARS` 字、不是
-       占位词、不等于泛化标签名 → `CAUSE_NAME`）；固定值名称统一写成
-       库内名称；
+    3. 类型规则：泛化值校验名称（先剥尾部括号附注——prompt 规则层已
+       约束不写附注，模型偶尔照写时解析侧确定性剥除；非空、不超过
+       `MAX_NAME_CHARS` 字、不是占位词、不等于泛化标签名 →
+       `CAUSE_NAME`）；固定值名称统一写成库内名称；
     4. 引用里至少有一个编号落在 1..hit_count → 否则 `CAUSE_CITATION`；
     5. 去重（只在通过引用校验后执行）：**固定值整个目录只收一条**
        （2026-12-18 用户口径：互斥分类固定取最贴切的一个）；泛化值同一

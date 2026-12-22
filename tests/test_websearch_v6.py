@@ -147,6 +147,63 @@ def test_parse_summary_fixed_tag_uses_library_name():
     assert out.kept[0].name == "小说改编"
 
 
+def test_parse_summary_strips_trailing_parenthetical():
+    """泛化值 tag_name 的尾部括号附注确定性剥除（2026-12-20 用户口径：
+    「第45届奥斯卡金像奖最佳影片（Best Motion Picture of the Year，
+    《教父》，制片人…）」应只显示「第45届奥斯卡金像奖最佳影片」）——
+    prompt 规则层已约束，解析侧兜底；全角/半角、多段连续剥，中缀括号
+    保留。"""
+    tags = _v6_tags()
+    tags_by_id = {t.tag_id: t for t in tags}
+    content = json.dumps({"tags": [
+        # 全角单段（真实捕获形态：英文原名+片名+获奖人）
+        {"tag_id": "g1", "reason": "[1]", "tag_name":
+         "第45届奥斯卡金像奖最佳影片（Best Motion Picture of the Year，"
+         "《教父》，制片人艾伯特·S·拉迪）"},
+        # 半角括号 + 尾部多段连续剥
+        {"tag_id": "g1", "reason": "[1]", "tag_name":
+         "第30届金球奖最佳原创配乐(Nino Rota)（The Godfather）"},
+        # 中缀括号保留不动
+        {"tag_id": "g1", "reason": "[1]", "tag_name":
+         "美国电影学会(AFI)百年百大电影"},
+    ]})
+    out = parse_websearch_summary(content, tags_by_id=tags_by_id, hit_count=1)
+    assert [k.name for k in out.kept] == [
+        "第45届奥斯卡金像奖最佳影片",
+        "第30届金球奖最佳原创配乐",
+        "美国电影学会(AFI)百年百大电影",
+    ]
+
+
+def test_parse_summary_parenthetical_strip_edge_cases():
+    """剥括号边角：剥空 / 剥完等于泛化标签名 → CAUSE_NAME 丢弃；剥完
+    重复的以裸名去重。"""
+    from tagplatform.services.generation.websearch.parse import (
+        strip_trailing_parenthetical,
+    )
+    # helper 直测：剥空返回空串
+    assert strip_trailing_parenthetical("（仅附注）") == ""
+    assert strip_trailing_parenthetical("（a）(b)") == ""
+    tags = _v6_tags()  # g1=金鸡奖(val_generalized)
+    tags_by_id = {t.tag_id: t for t in tags}
+    content = json.dumps({"tags": [
+        # 剥空 → 名称不合法
+        {"tag_id": "g1", "tag_name": "（第58届金鸡奖最佳影片）", "reason": "[1]"},
+        # 剥完恰为泛化标签名 → 名称不合法
+        {"tag_id": "g1", "tag_name": "金鸡奖（第58届）", "reason": "[1]"},
+        # 带附注与裸名重复：先到的裸名占名额，后到的附注行剥完判重复
+        {"tag_id": "g1", "tag_name": "第58届金鸡奖最佳影片", "reason": "[1]"},
+        {"tag_id": "g1", "tag_name": "第58届金鸡奖最佳影片（李安）", "reason": "[1]"},
+    ]})
+    out = parse_websearch_summary(content, tags_by_id=tags_by_id, hit_count=1)
+    assert [k.name for k in out.kept] == ["第58届金鸡奖最佳影片"]
+    assert [(d.tag_name, d.cause) for d in out.dropped] == [
+        ("（第58届金鸡奖最佳影片）", CAUSE_NAME),
+        ("金鸡奖（第58届）", CAUSE_NAME),
+        ("第58届金鸡奖最佳影片（李安）", CAUSE_DUPLICATE),
+    ]
+
+
 def test_keyword_prompt_starts_with_marker_and_lists_tags():
     """关键字 prompt：首行是关键字标志节；含 ## 目标目录；每个标签一行
     V6_TAG_LINE_TEMPLATE；输出格式是 {"keywords": [...]}。"""

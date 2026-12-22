@@ -143,6 +143,13 @@ _MAX_HITS_PER_DIR = 8
 _MAX_HITS_PER_DIR_V6 = 12
 #: 证据卡描述长度上限（审核抽屉里一行内可读）
 _MAX_EVIDENCE_CHARS = 300
+#: v7 各供应商的工具 schema（`_client` 换装下发用；wikipedia 在 v7 无
+#: function 工具 schema——聚合器走每查询多打维基，v7 由模型自主检索不
+#: 保留，选中即跳过留痕）。与 `_v7_tools` 的注册口径同源。
+_V7_PROVIDER_TOOL_SCHEMA = {
+    "bocha": BOCHA_SEARCH_TOOL_SCHEMA,
+    "baidu": BAIDU_SEARCH_TOOL_SCHEMA,
+}
 #: 置信度：本模式无置信度计算（分类从候选清单选取、新词凭检索资料
 #: 置信度：本模式无置信度计算（分类从候选清单选取、新词凭检索资料
 #: 生成），命中检索资料即依据充分，统一给上档 1.0，避免下游 confidence
@@ -337,14 +344,20 @@ class WebSearchProducer:
 
     # ------------------------------------------------------------- 外部依赖
 
-    def _client(self, settings: Settings, llm, flow: str = ""):
+    def _client(self, settings: Settings, llm, flow: str = "",
+                provider: str = ""):
         """按流程/配置换装子客户端：v7 → function calling 客户端，配置了
         websearch_llm_tools → 带内置工具的客户端，其余复用传入 llm。
 
         v7（function calling 智能体）：镜像主 LLM 参数构造 OpenAIClient，
-        `tools` = 博查/百度两 function schema、`tool_choice="auto"`——何时
-        检索、搜什么由模型自主决定（client._call 在 tools+tool_choice 同设
-        时进入 FC 语义，强制不带 response_format）。
+        `tools` = **单个**选中供应商的 function schema（`provider` 来自
+        `spec.policy.search_provider`，与 v5/v6 单供应商口径一致——bocha
+        和百度二选一，不双开）、`tool_choice="auto"`——何时检索、搜什么
+        由模型自主决定（client._call 在 tools+tool_choice 同设时进入 FC
+        语义，强制不带 response_format）。schema 下发与 `_v7_tools`
+        注册同口径：未匹配到可注册工具的供应商（如 wikipedia，v7 无
+        schema；选中家 key 缺失）不下发 schema——工具表为空时目录在
+        `_process_directory_v7` 侧跳过留痕，不静默回退另一家。
 
         内置工具入口（v5/v6）：未配置 websearch_llm_tools 时复用传入
         llm——零行为变化；配置了则镜像主 LLM 参数构造 OpenAIClient（经
@@ -360,6 +373,12 @@ class WebSearchProducer:
         if settings.use_mock_llm or getattr(llm, "zero_network", False):
             return llm
         if flow == "v7" and isinstance(llm, OpenAIClient):
+            schema = _V7_PROVIDER_TOOL_SCHEMA.get(provider)
+            if schema is None:
+                logger.warning(
+                    "联网搜索 v7：供应商 %r 无 function 工具 schema，"
+                    "不下发工具", provider)
+                return llm
             return OpenAIClient(
                 model=settings.llm_model,
                 base_url_env=settings.llm_base_url_env,
@@ -373,7 +392,7 @@ class WebSearchProducer:
                 extra_body=dict(settings.llm_extra_body)
                 if settings.llm_extra_body else None,
                 inflight_sem=getattr(llm, "inflight_sem", None),
-                tools=[BOCHA_SEARCH_TOOL_SCHEMA, BAIDU_SEARCH_TOOL_SCHEMA],
+                tools=[schema],
                 tool_choice="auto")
         if not settings.websearch_llm_tools:
             return llm
@@ -488,42 +507,47 @@ class WebSearchProducer:
 
     # ------------------------------------------------- v7 工具执行层
 
-    def _v7_tools(self, settings: Settings) -> dict[str, object]:
-        """构造 v7 的 function 工具表（bocha + baidu，mode 恒 web）。
+    def _v7_tools(self, settings: Settings,
+                  provider: str = "") -> dict[str, object]:
+        """构造 v7 的 function 工具表（**只注册 `provider` 选中的一家**，
+        mode 恒 web）。
 
-        不经 `build_web_search_tool` 聚合——聚合会每查询多打一发维基、
-        且维基腿不认 mode 参数（v7 的 AI 双发增强层不保留，mode 恒 web：
-        何时检索、搜什么由模型自主决定）。api key 缺失的工具不进表
-        （构造器不校验 key，缺 key 的工具执行必失败——注册只会浪费
-        模型轮次换「未配置 key」的错误回执）；其余构造失败同样不进表：
+        与 v5/v6 单供应商口径一致：bocha 和百度二选一（`provider` 来自
+        `spec.policy.search_provider`），不双开。不经
+        `build_web_search_tool` 聚合——聚合会每查询多打一发维基、且维基
+        腿不认 mode 参数（v7 的 AI 双发增强层不保留，mode 恒 web：何时
+        检索、搜什么由模型自主决定）。api key 缺失不注册（构造器不校验
+        key，缺 key 的工具执行必失败——注册只会浪费模型轮次换「未配置
+        key」的错误回执），**不静默回退另一家**：返回空表由
+        `_process_directory_v7` 跳过目录留痕；其余构造失败同样不进表：
         模型调不到该工具时收到「工具执行失败」的 role=tool 回执。
         """
         tools: dict[str, object] = {}
         try:
-            if not (settings.bocha_search_api_key or "").strip():
-                raise ValueError("bocha_search_api_key 未配置")
-            tools["bocha_search"] = make_bocha_search_tool(
-                settings.bocha_search_api_key,
-                proxy=settings.http_proxy,
-                verify_ssl=settings.http_verify_ssl,
-                timeout=settings.http_timeout,
-                default_mode="web",
-                transport=self._search_transport)
+            if provider == "bocha":
+                if not (settings.bocha_search_api_key or "").strip():
+                    raise ValueError("bocha_search_api_key 未配置")
+                tools["bocha_search"] = make_bocha_search_tool(
+                    settings.bocha_search_api_key,
+                    proxy=settings.http_proxy,
+                    verify_ssl=settings.http_verify_ssl,
+                    timeout=settings.http_timeout,
+                    default_mode="web",
+                    transport=self._search_transport)
+            elif provider == "baidu":
+                if not (settings.baidu_search_api_key or "").strip():
+                    raise ValueError("baidu_search_api_key 未配置")
+                tools["baidu_search"] = make_baidu_search_tool(
+                    settings.baidu_search_api_key,
+                    proxy=settings.http_proxy,
+                    verify_ssl=settings.http_verify_ssl,
+                    timeout=settings.http_timeout,
+                    transport=self._search_transport)
+            else:
+                raise ValueError(
+                    f"供应商 {provider!r} 无 v7 搜索工具（可选：bocha/baidu）")
         except ValueError as exc:
-            logger.warning("联网搜索 v7：博查工具构造失败，模型无法调用：%s",
-                           exc)
-        try:
-            if not (settings.baidu_search_api_key or "").strip():
-                raise ValueError("baidu_search_api_key 未配置")
-            tools["baidu_search"] = make_baidu_search_tool(
-                settings.baidu_search_api_key,
-                proxy=settings.http_proxy,
-                verify_ssl=settings.http_verify_ssl,
-                timeout=settings.http_timeout,
-                transport=self._search_transport)
-        except ValueError as exc:
-            logger.warning("联网搜索 v7：百度工具构造失败，模型无法调用：%s",
-                           exc)
+            logger.warning("联网搜索 v7：%s，模型无法调用搜索工具", exc)
         return tools
 
     def _v7_execute_tool(
@@ -793,11 +817,12 @@ class WebSearchProducer:
         provider = spec.policy.search_provider
         flow = spec.policy.websearch_flow
         # 按流程/配置换装子客户端：v7 → function calling 客户端（tools=
-        # 博查/百度 schema + tool_choice="auto"），配置了 websearch_llm_tools
-        # → 带内置工具的客户端，其余复用传入 llm（mock / 零网络桩在
-        # _client 内原样复用，零行为变化）；下游各 LLM 调用点
-        # （_ask/_ask_keywords/_ask_summary）签名不动
-        llm = self._client(settings, llm, flow=flow)
+        # 选中供应商的单个 schema + tool_choice="auto"，供应商由
+        # policy.search_provider 决定——bocha/baidu 二选一），配置了
+        # websearch_llm_tools → 带内置工具的客户端，其余复用传入 llm
+        # （mock / 零网络桩在 _client 内原样复用，零行为变化）；下游各
+        # LLM 调用点（_ask/_ask_keywords/_ask_summary）签名不动
+        llm = self._client(settings, llm, flow=flow, provider=provider)
         title = (spec.content.asset.title or "").strip()
         if audit_out is not None:
             self._init_audit(audit_out, spec, provider, title)
@@ -862,7 +887,7 @@ class WebSearchProducer:
                 if flow == "v7":
                     dir_produced, hits = self._process_directory_v7(
                         spec, llm, settings, target, title,
-                        hit_counter, audit_entry=entry)
+                        hit_counter, audit_entry=entry, provider=provider)
                 elif flow == "v6":
                     dir_produced, hits = self._process_directory_v6(
                         spec, llm, settings, provider, target, title,
@@ -1150,12 +1175,13 @@ class WebSearchProducer:
     def _process_directory_v7(
         self, spec: GenerationSpec, llm, settings: Settings,
         target: WebSearchDirTarget, title: str, hit_counter: int,
-        *, audit_entry: dict,
+        *, audit_entry: dict, provider: str = "",
     ) -> tuple[list[ProducedTag], list[SearchHit]]:
         """处理单个目录（v7 function calling 智能体循环）。
 
         与 v6 的差异：检索时机与检索词由模型自主决定——初始消息不带
-        资料节，模型按 `bocha_search`/`baidu_search` 的 function schema 发起
+        资料节，模型按选中供应商（`provider` = policy.search_provider，
+        bocha/baidu 二选一）的 function schema 发起
         调用，producer 本地执行工具并把命中以 `role=tool` 消息回填（资料
         行沿用 `- [n]` 编号，**编号在目录内全局递增、跨轮续号**），直到
         模型不再调工具（交稿）或轮次达到 `MAX_TOOL_ROUNDS_V7`（此时追加
@@ -1173,11 +1199,12 @@ class WebSearchProducer:
             logger.info("联网搜索 v7：零网络客户端，跳过目录 %s", target.dir_name)
             return [], []
 
-        tools = self._v7_tools(settings)
+        tools = self._v7_tools(settings, provider)
         if not tools:
             audit_entry["skipped_reason"] = (
-                "搜索工具未配置（bocha_search_api_key / baidu_search_api_key "
-                "均缺失），无法联网核实")
+                f"搜索工具未配置（供应商 {provider} 的 "
+                "bocha_search_api_key / baidu_search_api_key 缺失或供应商"
+                "无 v7 工具），无法联网核实")
             logger.warning("联网搜索 v7：目录 %s 无可用搜索工具，跳过",
                            target.dir_name)
             return [], []
