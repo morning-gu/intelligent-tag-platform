@@ -33,6 +33,22 @@ class BaiduSearchTool:
 
     name = "baidu_search"
     description = "百度千帆联网搜索：输入查询词，返回网页搜索结果（标题、URL、正文摘要、站点信息）"
+    parameters_schema = {
+        "type": "object",
+        "properties": {
+            "query": {
+                "type": "string",
+                "description": "检索查询词",
+            },
+            "max_results": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50,
+                "description": "返回条数（默认 10）",
+            },
+        },
+        "required": ["query"],
+    }
 
     def __init__(
         self,

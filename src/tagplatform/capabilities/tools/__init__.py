@@ -24,6 +24,12 @@ from tagplatform.capabilities.tools.mediawiki_search import (
     build_mediawiki_search_tool,
     make_mediawiki_search_tool,
 )
+from tagplatform.capabilities.tools.registry import (
+    FunctionTool,
+    ToolExecution,
+    ToolRegistry,
+    pydantic_parameters_schema,
+)
 from tagplatform.capabilities.tools.search import (
     DEFAULT_MAX_RESULTS,
     SEARCH_PROVIDERS,
@@ -41,10 +47,13 @@ __all__ = [
     "SEARCH_PROVIDERS",
     "BaiduSearchTool",
     "BochaSearchTool",
+    "FunctionTool",
     "MediaWikiSearchTool",
     "HttpTransport",
     "SearchHit",
     "Tool",
+    "ToolExecution",
+    "ToolRegistry",
     "ToolResult",
     "build_baidu_search_tool",
     "build_bocha_search_tool",
@@ -53,5 +62,6 @@ __all__ = [
     "make_baidu_search_tool",
     "make_bocha_search_tool",
     "make_mediawiki_search_tool",
+    "pydantic_parameters_schema",
     "web_search",
 ]

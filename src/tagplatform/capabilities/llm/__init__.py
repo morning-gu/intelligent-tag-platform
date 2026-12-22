@@ -25,6 +25,13 @@ from tagplatform.capabilities.llm.tool_calling import (
     parse_tool_calls,
     tool_result_message,
 )
+from tagplatform.capabilities.llm.tool_loop import (
+    ToolLoopConfig,
+    ToolLoopResult,
+    ToolLoopTurn,
+    run_tool_loop,
+    run_tool_loop_async,
+)
 from tagplatform.capabilities.llm.usage import accumulate_usage
 
 __all__ = [
@@ -34,6 +41,9 @@ __all__ = [
     "OpenAIClient",
     "ToolCall",
     "ToolChoice",
+    "ToolLoopConfig",
+    "ToolLoopResult",
+    "ToolLoopTurn",
     "Transport",
     "accumulate_usage",
     "assistant_tool_call_message",
@@ -42,5 +52,7 @@ __all__ = [
     "make_llm_client",
     "parse_tool_call",
     "parse_tool_calls",
+    "run_tool_loop",
+    "run_tool_loop_async",
     "tool_result_message",
 ]

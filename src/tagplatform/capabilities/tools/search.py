@@ -140,6 +140,7 @@ class _AggregateSearchTool:
         self.wikipedia = wikipedia
         self.name = primary.name
         self.description = primary.description
+        self.parameters_schema = getattr(primary, "parameters_schema", None)
 
     def execute(self, params: dict) -> ToolResult:
         main_result = self.primary.execute(params)

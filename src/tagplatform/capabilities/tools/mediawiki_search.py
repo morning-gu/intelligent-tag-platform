@@ -54,6 +54,22 @@ class MediaWikiSearchTool:
 
     name = "mediawiki_search"
     description = "维基百科站内搜索：输入查询词，返回条目标题、URL与摘要片段"
+    parameters_schema = {
+        "type": "object",
+        "properties": {
+            "query": {
+                "type": "string",
+                "description": "检索查询词",
+            },
+            "max_results": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50,
+                "description": "返回条数（默认 10）",
+            },
+        },
+        "required": ["query"],
+    }
 
     def __init__(
         self,
