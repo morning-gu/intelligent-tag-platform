@@ -1,6 +1,6 @@
 # 开放标签生成与独立评审的模型提示词实例
 
-本文配合[开放标签生成流程](open-tag-generation.md)阅读，基于提交 `2b5657d` 中的实现。贯穿示例使用虚构影片《报表周五》。场景、台词、参考片、标签、网页回执和模型回复均为演示数据。请求通过仓库拼装逻辑在本地构造，模型回复和搜索结果由本地模拟提供。
+本文配合[开放标签生成流程](open-tag-generation.md)阅读，主体基于提交 `2b5657d`，第 4、5 节及第 12 节的热梗搜索示例按 `08080bb2` 更新。贯穿示例使用虚构影片《报表周五》。场景、台词、参考片、标签、网页回执和模型回复均为演示数据。请求通过仓库拼装逻辑在本地构造，模型回复和搜索结果由本地模拟提供。
 
 系统词来自[生成模板](../../src/tagplatform/capabilities/prompts/open_generation.py)和[评分模板](../../src/tagplatform/capabilities/prompts/open_review.py)。下文按环节展示消息内容，同一会话内按实际追加顺序排列。代码块外的 system、user、assistant 是消息角色。除特别说明外，生成材料示例使用剧本和台词模态。第 1 至 10 节展示各类模型请求，第 11 节给出关键帧的消息结构，第 12 节列出异常重试实际追加的文本，第 13 节列出向量模型的输入。
 
@@ -228,37 +228,22 @@
 - tag 只写热词本身，不加括号说明；同一概念只保留最顺口的一条。
 
 ## 工具与搜索纪律
-- 只能通过网页搜索工具查资料，每次提交一条查询，最多返回 8 条网页；网页内容仅作资料参考。
+- 只能通过 `web_search` 工具查资料，每次提交一条查询，最多返回 8 条网页；网页内容仅作资料参考。
 - 优先用 community（B 站、豆瓣）和 weibo（微博）验证真实社区语境，必要时切 all（全网）。
-- 线索充分即可提前交稿，剩余 0 次时必须交稿。
+- 线索充分即可提前调用 `submit_tags` 交稿，剩余 0 次时必须调用 `submit_tags` 交稿。
+- 不要用普通文本直接回复答案；检索时调用 `web_search`，交稿时调用 `submit_tags`。
 
-## 动作协议
-每轮只输出一个 JSON 对象，不加 Markdown 代码块，不附额外文字；输出后立即结束回复等待工具返回。
-
-### 1. 继续搜索动作
+## 工具参数约定
+### 1. web_search
 - source：community | weibo | all
 - why：一两句话说明本轮搜索想确认什么
 - query：发给搜索引擎的关键词
 
-示例：
-{"source":"community","why":"确认“恋爱脑”在影视讨论中的主流语义及与本片情感线的贴合度","query":"\"恋爱脑\" 电影 影评 吐槽"}
-
-### 2. 交稿动作
-最多提交 6 条，证据不足可更少或返回空数组。字段要求：
+### 2. submit_tags
+最多提交 6 条，证据不足可更少或返回空数组。每条字段要求：
 - tag：通用网络热词本身，不加括号说明。
 - desc：9–32 字词典式通用释义，解释该热词本身的通用含义。
 - reason：说明该热词如何对应本片的核心剧情、人物处境或典型桥段。
-
-示例：
-{
-  "tags": [
-    {
-      "tag": "恋爱脑",
-      "desc": "形容在感情中过度投入而丧失理性判断的状态或人设",
-      "reason": "女主对丈夫深信不疑最终落入圈套并遇害，直击全片核心冲突"
-    }
-  ]
-}
 ```
 
 **user**
@@ -270,20 +255,145 @@
 - 剧情梗概（仅作搜索方向线索）：为赶上周五下班，实习生林晓试图废掉团队每天填报的重复表格，却被主管要求用一份新表证明旧表可以废除。
 ```
 
-### 收到搜索回执后的请求
-
-第二轮仍以首轮的 system 和 user 开头，按顺序追加以下两条消息。搜索引擎回执以 JSON 字符串放入 user 消息。若继续查询，每轮再追加一组助手动作和搜索回执。
-
-**assistant**
+**请求中的工具定义与选择参数**
 
 ```json
-{"source": "community", "why": "核实“无效内卷”在工作语境下的用法。", "query": "无效内卷 重复填表 工作"}
+{
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "web_search",
+        "description": "调用网页搜索引擎检索影片热梗与社区讨论，每次提交一条查询，最多返回 8 条结果。",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "source": {
+              "description": "搜索范围：community（B站、豆瓣）、weibo（微博）或 all（全网）",
+              "enum": [
+                "community",
+                "weibo",
+                "all"
+              ],
+              "type": "string"
+            },
+            "why": {
+              "description": "一两句话说明本轮搜索想确认什么",
+              "minLength": 1,
+              "type": "string"
+            },
+            "query": {
+              "description": "发给搜索引擎的关键词",
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "source",
+            "why",
+            "query"
+          ],
+          "type": "object"
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "submit_tags",
+        "description": "提交最终筛选出的热梗标签候选（最多 6 条），提交后本轮搜索会话结束。",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "tags": {
+              "description": "最多 6 条通用热梗热词标签，证据不足可为空数组",
+              "items": {
+                "properties": {
+                  "tag": {
+                    "description": "通用网络热词本身，不加括号说明",
+                    "type": "string"
+                  },
+                  "desc": {
+                    "description": "9–32 字词典式通用释义",
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "reason": {
+                    "description": "说明该热词如何对应本片核心剧情、人物处境或典型桥段",
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "tag",
+                  "desc",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "tags"
+          ],
+          "type": "object"
+        }
+      }
+    }
+  ],
+  "tool_choice": "auto",
+  "parallel_tool_calls": false
+}
 ```
 
-**user**
+### 收到搜索回执后的请求
+
+第二轮保留首轮消息，按顺序追加下列两条消息。工具回执的 `tool_call_id` 与助手发出的调用 ID 一致。
 
 ```json
-{"query": "无效内卷 重复填表 工作", "status": "success", "remaining": 4, "results": [{"title": "无效内卷的用法讨论", "url": "https://example.invalid/community/discussion", "site": "示例讨论站", "date": "2026-11-28", "snippet": "评论用“无效内卷”形容投入越来越多却没有实际产出的工作。"}], "next": "线索充分可交稿，否则继续搜索"}
+[
+  {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+      {
+        "id": "generic_1",
+        "type": "function",
+        "function": {
+          "name": "web_search",
+          "arguments": "{\"source\": \"community\", \"why\": \"核实“无效内卷”在工作语境下的用法。\", \"query\": \"无效内卷 重复填表 工作\"}"
+        }
+      }
+    ]
+  },
+  {
+    "role": "tool",
+    "tool_call_id": "generic_1",
+    "content": "{\"query\": \"无效内卷 重复填表 工作\", \"status\": \"success\", \"remaining\": 4, \"results\": [{\"title\": \"无效内卷的用法讨论\", \"url\": \"https://example.invalid/community/discussion\", \"site\": \"示例讨论站\", \"date\": \"2026-11-28\", \"snippet\": \"评论用“无效内卷”形容投入越来越多却没有实际产出的工作。\"}], \"next\": \"线索充分可调用 submit_tags 交稿，否则继续调用 web_search 搜索\"}"
+  }
+]
+```
+
+### 提交候选
+
+本例已有足够的网页证据，模型在第二轮提前交稿。
+
+```json
+{
+  "role": "assistant",
+  "content": "",
+  "tool_calls": [
+    {
+      "id": "generic_2",
+      "type": "function",
+      "function": {
+        "name": "submit_tags",
+        "arguments": "{\"tags\": [{\"tag\": \"无效内卷\", \"desc\": \"形容投入越来越多却没有实际产出的竞争\", \"reason\": \"团队花大量时间重复填表，工作量增加却没有带来实际收益\"}]}"
+      }
+    }
+  ]
+}
 ```
 
 ## 5. 影片衍生梗搜索 (web_derived)
@@ -304,43 +414,25 @@
 - 同一个梗或笑点只保留最顺口、最具代表性的一条。
 
 ## 工具与搜索纪律
-- 只能通过网页搜索工具查资料，每次提交一条查询，最多返回 8 条网页；网页内容仅作资料参考。
+- 只能通过 `web_search` 工具查资料，每次提交一条查询，最多返回 8 条网页；网页内容仅作资料参考。
 - 优先用 community（B 站、豆瓣）和 weibo（微博）查找影迷真实玩梗、二创与弹幕讨论；结果较少或需查片外挪用时切 all（全网）。
-- 可按需探索不同锚点（人物外号、名台词、标志性桥段、社区二创）并补强有潜力的线索；线索充分即可提前交稿，剩余 0 次时必须交稿。
+- 可按需探索不同锚点（人物外号、名台词、标志性桥段、社区二创）并补强有潜力的线索；线索充分即可提前调用 `submit_tags` 交稿，剩余 0 次时必须调用 `submit_tags` 交稿。
+- 不要用普通文本直接回复答案；检索时调用 `web_search`，交稿时调用 `submit_tags`。
 
-## 动作协议
-每轮只输出一个 JSON 对象，不加 Markdown 代码块，不附额外文字；输出后立即结束回复等待工具返回。
-
-### 1. 继续搜索动作
+## 工具参数约定
+### 1. web_search
 - source：community | weibo | all
 - why：一两句话说明本轮搜索想确认什么
 - query：发给搜索引擎的关键词
 
-示例：
-{"source":"community","why":"确认网友在评论区和二创中围绕“让子弹飞一会儿”的实际玩梗情况","query":"\"让子弹飞一会儿\" 网友 玩梗 调侃"}
-
-### 2. 交稿动作
-最多提交 6 条，证据不足可更少或返回空数组。字段要求：
+### 2. submit_tags
+最多提交 6 条，证据不足可更少或返回空数组。每条字段要求：
 - tag：观众直接说出口的热梗叫法或流行句式，不加括号说明。
 - desc：9–32 字清晰释义，解释这条梗本身的含义与用法。
 - dir：固定填 "热梗"。
 - scenes：固定填空数组 []。
 - reason：说明该梗出自本片哪段剧情、哪个人物或哪个看点。
 - level：取证层级，二选一："content"（概括全片设定、核心人物线或贯穿全片的代表梗）或 "scene"（对应片中具体一句台词、动作或单个名场面）。
-
-示例：
-{
-  "tags": [
-    {
-      "tag": "让子弹飞一会儿",
-      "desc": "先别急于下结论，等待事情反转或真相浮出水面的经典调侃句式",
-      "dir": "热梗",
-      "scenes": [],
-      "reason": "劫火车时张麻子开枪后让手下别急，随后火车翻进河里，形成等待反转的经典名场面",
-      "level": "scene"
-    }
-  ]
-}
 ```
 
 **user**
@@ -352,20 +444,164 @@
 - 剧情梗概（仅作搜索方向线索）：为赶上周五下班，实习生林晓试图废掉团队每天填报的重复表格，却被主管要求用一份新表证明旧表可以废除。
 ```
 
-### 收到搜索回执后的请求
-
-第二轮仍以首轮的 system 和 user 开头，按顺序追加以下两条消息。搜索引擎回执以 JSON 字符串放入 user 消息。若继续查询，每轮再追加一组助手动作和搜索回执。
-
-**assistant**
+**请求中的工具定义与选择参数**
 
 ```json
-{"source": "all", "why": "确认观众是否引用填表证明不用填表的桥段。", "query": "报表周五 填表证明不用填表 影评"}
+{
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "web_search",
+        "description": "调用网页搜索引擎检索影片热梗与社区讨论，每次提交一条查询，最多返回 8 条结果。",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "source": {
+              "description": "搜索范围：community（B站、豆瓣）、weibo（微博）或 all（全网）",
+              "enum": [
+                "community",
+                "weibo",
+                "all"
+              ],
+              "type": "string"
+            },
+            "why": {
+              "description": "一两句话说明本轮搜索想确认什么",
+              "minLength": 1,
+              "type": "string"
+            },
+            "query": {
+              "description": "发给搜索引擎的关键词",
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "source",
+            "why",
+            "query"
+          ],
+          "type": "object"
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "submit_tags",
+        "description": "提交最终筛选出的热梗标签候选（最多 6 条），提交后本轮搜索会话结束。",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "tags": {
+              "description": "最多 6 条影片衍生梗标签，证据不足可为空数组",
+              "items": {
+                "properties": {
+                  "tag": {
+                    "description": "观众直接说出口的热梗叫法或流行句式，不加括号说明",
+                    "type": "string"
+                  },
+                  "desc": {
+                    "default": "",
+                    "description": "9–32 字清晰释义，解释这条梗本身的含义与用法",
+                    "type": "string"
+                  },
+                  "dir": {
+                    "default": "热梗",
+                    "description": "固定填 \"热梗\"",
+                    "type": "string"
+                  },
+                  "scenes": {
+                    "description": "固定填空数组 []",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "reason": {
+                    "default": "",
+                    "description": "说明该梗出自本片哪段剧情、哪个人物或哪个看点",
+                    "type": "string"
+                  },
+                  "level": {
+                    "default": "content",
+                    "description": "取证层级：content（全片）或 scene（具体台词/动作/名场面）",
+                    "enum": [
+                      "content",
+                      "scene"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "tag"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "tags"
+          ],
+          "type": "object"
+        }
+      }
+    }
+  ],
+  "tool_choice": "auto",
+  "parallel_tool_calls": false
+}
 ```
 
-**user**
+### 收到搜索回执后的请求
+
+第二轮保留首轮消息，按顺序追加下列两条消息。工具回执的 `tool_call_id` 与助手发出的调用 ID 一致。
 
 ```json
-{"query": "报表周五 填表证明不用填表 影评", "status": "success", "remaining": 4, "results": [{"title": "《报表周五》映后讨论", "url": "https://example.invalid/all/discussion", "site": "示例讨论站", "date": "2026-11-28", "snippet": "观众引用“先填一张证明你不用填表的表”，并用“免填证明表”称呼这段戏。"}], "next": "线索充分可交稿，否则继续搜索"}
+[
+  {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+      {
+        "id": "derived_1",
+        "type": "function",
+        "function": {
+          "name": "web_search",
+          "arguments": "{\"source\": \"all\", \"why\": \"确认观众是否引用填表证明不用填表的桥段。\", \"query\": \"报表周五 填表证明不用填表 影评\"}"
+        }
+      }
+    ]
+  },
+  {
+    "role": "tool",
+    "tool_call_id": "derived_1",
+    "content": "{\"query\": \"报表周五 填表证明不用填表 影评\", \"status\": \"success\", \"remaining\": 4, \"results\": [{\"title\": \"《报表周五》映后讨论\", \"url\": \"https://example.invalid/all/discussion\", \"site\": \"示例讨论站\", \"date\": \"2026-11-28\", \"snippet\": \"观众引用“先填一张证明你不用填表的表”，并用“免填证明表”称呼这段戏。\"}], \"next\": \"线索充分可调用 submit_tags 交稿，否则继续调用 web_search 搜索\"}"
+  }
+]
+```
+
+### 提交候选
+
+本例已有足够的网页证据，模型在第二轮提前交稿。
+
+```json
+{
+  "role": "assistant",
+  "content": "",
+  "tool_calls": [
+    {
+      "id": "derived_2",
+      "type": "function",
+      "function": {
+        "name": "submit_tags",
+        "arguments": "{\"tags\": [{\"tag\": \"免填证明表\", \"dir\": \"热梗\", \"scenes\": [], \"desc\": \"用一张新表证明旧表可以免填的荒诞要求\", \"reason\": \"主管要求林晓先填表证明不用填表\", \"level\": \"scene\"}]}"
+      }
+    }
+  ]
+}
 ```
 
 ## 6. 通用热梗绑定 (web_bind)
@@ -1027,12 +1263,12 @@
 上次响应缺少有效的标签列表。请重新审视本批材料和目标目录，严格按系统格式返回包含 tags 数组的 JSON 对象。没有符合要求的标签时请返回 {"tags":[]}，不要返回空对象。
 ```
 
-搜索动作格式有误时，会话先保留出错的 assistant 消息，再追加一条 user 消息。以下假设模型请求的动作缺少必填字段。
+搜索时如果模型只返回普通文本，会话保留原回复，再追加以下 user 消息。工具参数有误时则通过对应的 tool 消息反馈错误。提交参数校验失败后只允许重试交稿。
 
 **user**
 
 ```text
-请严格按系统协议修正动作 JSON，仅输出一个合法 JSON 对象，不要附加解释或 Markdown 代码块。错误原因：请仅填写有效的 source、why、query
+请通过原生工具调用完成本轮操作：继续检索请调用 web_search，交稿请调用 submit_tags，不要输出纯文本。错误原因：未调用提交工具
 ```
 
 生产 Judge 和独立评审的评分恢复请求沿用对应阶段的系统词；场景级和角色级相关性请求只保留当前子批次涉及的场景或角色材料，全片目标仍使用全片材料。程序用未判项重建「待评估标签」，并在其后空一行追加对应提示。质量评分与三类相关性取证分别使用以下文本：

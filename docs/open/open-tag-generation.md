@@ -156,6 +156,12 @@ sequenceDiagram
 
 [两路搜索](../../src/tagplatform/services/generation/open/web_search/runner.py)各有独立会话和预算，与影片内部生成并行。每路至少取得一条网页结果才能交稿。没有网页结果时记录 `no_web_results`，该路没有候选。
 
+只有开放生成的两路热梗搜索使用[通用工具循环](../../src/tagplatform/capabilities/tool_loop.py)。[搜索会话](../../src/tagplatform/services/generation/open/web_search/session.py)注册 `web_search` 和 `submit_tags`，前者调用任务选定的博查或千帆，后者校验并返回候选。通用热梗目录绑定仍使用普通文本请求。闭环和独立联网搜索保留原调用路径。
+
+- 每次有效检索占用一次搜索额度，包括供应商返回失败的情况。参数校验失败和未知工具不占搜索额度。普通工具轮次另有上限，为搜索预算加 2。
+- 额度用完且已有网页时，只下发 `submit_tags`。如果端点拒绝指定工具，自动选择时也只能看到交稿工具。搜索预算为 5 时，连续搜索 5 次后仍可单独交稿。
+- 审计中的 `trace.turns` 按模型轮次记录 `tool_calls` 和 `tool_results`，用调用 ID 对应。工具执行失败时回执记录 `ok=false` 和错误信息。空 ID、重复 ID 或非函数调用会使整轮在执行前失败。参见[实际请求结构](open-tag-model-prompt-examples.md#4-通用热梗搜索-web_generic)。
+
 通用热梗要先绑定目标目录，未绑定的词留在 `web_search.generic.unbound`。衍生梗归入本片独立的「热梗」目录。**第一次同名检查发生在评分前**，若衍生梗与已绑定的通用热梗逐字符同名，只送评通用热梗。即使后者随后落选，前者也不会恢复。
 
 ## 3. 聚类如何选代表，Judge 如何取证
