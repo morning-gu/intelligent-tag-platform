@@ -270,6 +270,27 @@ def test_cancel_records_both_search_branches(monkeypatch, content_fixture):
     assert job.audit["derived"]["status"] == job.audit["generic"]["status"] == "cancelled"
 
 
+def test_cancel_before_search_does_not_charge_either_budget(monkeypatch, content_fixture):
+    import asyncio
+    import pytest
+
+    class Client:
+        def complete(self, messages, run_id, **kwargs):
+            return _tool_response("web_search", "q", dict(source="all", why="验证", query="词"))
+
+    def cancel():
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(runner, "_client", lambda *args: Client())
+    monkeypatch.setattr(session, "check_cancelled", cancel)
+    job = start(content_fixture)
+    with pytest.raises(asyncio.CancelledError):
+        job.collect([])
+    for stage in ("derived", "generic"):
+        assert job.audit[stage]["status"] == "cancelled"
+        assert job.audit[stage].get("used", 0) == 0
+
+
 def test_failed_terminal_call_retries_under_same_request(monkeypatch, content_fixture):
     monkeypatch.setattr(
         session, "search",

@@ -191,6 +191,7 @@ class SearchSession:
 
         async def handle_search(args: Query) -> ToolResult:
             nonlocal used, web_results
+            check_cancelled()
             used += 1
             self.audit["used"] = used
             result = await asyncio.to_thread(
