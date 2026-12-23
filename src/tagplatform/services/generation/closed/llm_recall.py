@@ -45,8 +45,10 @@ logger = logging.getLogger(__name__)
 # "direct"、生成腿的 "__generate" 同款语义）
 TRACE_DIR = "llm_recall"
 
-# 首跑 + 1 次纠正重试（spec §5.4 拍板 3；429 退避不消耗 attempt）
+# 首跑 + 1 次纠正重试（spec §5.4 拍板 3；429 退避不消耗 attempt——但
+# 连续 429 达 _MAX_429 次即放弃，防配额耗尽型挂死）
 _MAX_ATTEMPTS = 2
+_MAX_429 = 3
 _SLEEP = time.sleep
 
 # 节头沿用 2026-12-23 实验验证过的文案（131 片 127 成功——与
@@ -175,11 +177,17 @@ def llm_recall_candidates(library: TagLibrary, spec, llm,
         kind = _error_body(resp.content)
         if kind == "429":
             n429 += 1
+            if n429 > _MAX_429:
+                # 配额耗尽型持续 429 不是瞬时限流：达上限放弃该片（终评
+                # I3——无上限退避会让 worker 永久挂起，run 无法收敛）
+                raise RuntimeError(
+                    f"LLM 召回连续 429 限流超 {_MAX_429} 次（run="
+                    f"{spec.run_id}），放弃该片")
             wait = min(330, 65 * n429)
             logger.warning("LLM 召回 429 限流，退避 %ds（run=%s）",
                            wait, spec.run_id)
             _SLEEP(wait)
-            continue  # 限流不消耗 attempt
+            continue  # 限流不消耗 attempt（上限内）
         if kind is None:
             try:
                 ids = parse_id_array(resp.content, valid_ids, name_index,

@@ -2112,10 +2112,12 @@ describe('ClosedEval 闭环评测页', () => {
       expect(mockedGetRunConfig).toHaveBeenCalledWith('run-20261120-120000-xy90'))
     fireEvent.click(screen.getByText('起跑配置'))
     expect(await screen.findByText('召回配置')).toBeInTheDocument()
-    expect(screen.getByText('召回模式')).toBeInTheDocument()
-    // 布尔值启用/停用（enabled=true / generate_recall=false）
+    // v2 布局：召回策略行 + 布尔值（置信度 enabled=true）；v1 遗留键
+    // （召回模式/生成腿开关）不渲染（终评 I4）
+    expect(screen.getByText('召回策略')).toBeInTheDocument()
     expect(screen.getByText('启用')).toBeInTheDocument()
-    expect(screen.getByText('停用')).toBeInTheDocument()
+    expect(screen.queryByText('召回模式')).not.toBeInTheDocument()
+    expect(screen.queryByText('生成腿开关')).not.toBeInTheDocument()
   })
 
   it('报告 → 进度明细反向互斥：报告开着点「查看进度明细」→ 报告收起、明细顶上', async () => {

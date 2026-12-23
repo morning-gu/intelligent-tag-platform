@@ -487,6 +487,10 @@ describe('RunConfigSummary v2 策略化', () => {
     // 召回配置组：strategies 中文 join（top_k 标注）
     expect(within(rowOf('召回策略')).getByText(
       '向量全局(top50)、LLM全局(top50)')).toBeInTheDocument()
+    // v2 不消费的 v1 语义键不渲染（终评 I4：mode/generate_recall 是
+    // settings 留痕，与实际策略自相矛盾——摘要须忽略）
+    expect(screen.queryByText('召回模式')).not.toBeInTheDocument()
+    expect(screen.queryByText('生成腿开关')).not.toBeInTheDocument()
     // 排序配置组：策略 join + 保留策略中文 + RRF k
     expect(within(rowOf('排序策略')).getByText('相关性估计、LLM排序')).toBeInTheDocument()
     expect(within(rowOf('保留策略')).getByText('全局保留')).toBeInTheDocument()

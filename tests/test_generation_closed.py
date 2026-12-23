@@ -2377,3 +2377,55 @@ def test_v1_path_unchanged(session, content_fixture, monkeypatch):
             AssertionError("v1 路径不应调用策略链")))
     out = ClosedTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
     assert out and all(t.origin == "catalog" for t in out)
+
+
+def test_produce_none_config_end_to_end(session, content_fixture):
+    """生产缺省路径端到端（终评补救）：closed_config=None → from_settings
+    → v2 质量档，直接 produce 走策略链成功（MockLLM 已学 llm_recall/rerank
+    契约）——None 回落路径不再是仅 config 级断言。"""
+    _seed_library()
+    spec = _build_spec(session, content_fixture, run_id="rnone")
+    out = ClosedTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
+    assert out and all(t.origin == "catalog" for t in out)
+    assert len(out) <= 10  # M 上限
+
+
+def test_v2_rrf_drops_have_no_scored_outcome(session, content_fixture):
+    """RRF 组合淘汰的过门行终态不得停留 "scored"（终评 I2：漏斗不变量
+    ——scored 是瞬态中间态，snapshot 须收敛到 kept/m_cap/gate）。
+
+    60 标签库、gate=0 全过门 → Sf 序前 50 进 RRF、重排前 20 哈希子集——
+    第 51-60 名中未被重排救回者若停留 scored 即破不变量。"""
+    extra = [(f"tag_x{i:02d}", f"扩展{i}", "dir_genre", "扩展标签")
+             for i in range(54)]
+    # 直接重写库：默认 6 条 + 54 条 = 60，全部 content scope
+    tags = [{"tag_id": tid, "dir_id": dir_id, "tag_name": name,
+             "tag_type": "val_fixed", "description": desc,
+             "status": "active"}
+            for tid, name, dir_id, desc in _LIB_TAGS + extra]
+    write_library(library_root(), dirs=_DEFAULT_DIRS, tags=tags)
+    # gate=0 强制全过门（60 条）→ Sf 序前 50 进 RRF，31 条被淘汰——
+    # 这些行若停留 relevance 腿预填的 "scored" 终态即破漏斗不变量
+    spec = _build_spec(
+        session, content_fixture, run_id="rrfdrain",
+        policy=GenerationPolicy(max_tags=10),
+        # 召回 top_k=60（全池）+ gate=0（全过门）→ Sf 序 60 条中前 50 进
+        # RRF，10 条被组合淘汰（终评 I2 泄漏场景）
+        closed_config=_v2_cfg(
+            gate_threshold=0.0,
+            recall_strategies=(
+                _v2_cfg().recall_strategies[0].__class__(
+                    _v2_cfg().recall_strategies[0].type, 60),
+                _v2_cfg().recall_strategies[1].__class__(
+                    _v2_cfg().recall_strategies[1].type, 60))))
+    # MOCK_LLM 已学全契约（llm_recall 裸数组/relevance 批判/重排 tags+reason）
+    # ——60 候选全过门（mock 分 4/5）→ Sf 序前 50 进 RRF、重排哈希前 20，
+    # 31 条 RRF 外（终评 I2 泄漏场景）
+    trace = ProduceTrace()
+    out = ClosedTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER, trace=trace)
+    assert out and len(out) <= 10
+    outcomes = [c["outcome"] for c in trace.snapshot()["candidates"]]
+    assert outcomes, "trace 候选册不应为空——本用例池非空"
+    assert all(o in ("kept", "m_cap", "gate", "unmentioned")
+               for o in outcomes), (
+        f"scored 泄漏：{sorted(set(outcomes))}")

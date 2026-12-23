@@ -200,3 +200,19 @@ def test_llm_recall_degrades_on_mount_only_library():
                              per_dir_cap=50, batch=5, lambda_=6, dir_ids=None)
     assert out == []
     assert stub.requests == []
+
+
+def test_llm_recall_429_storm_gives_up(monkeypatch):
+    """连续 429 达上限（3 次）→ 放弃该片抛 RuntimeError（终评 I3：
+    无上限退避会让 worker 永久挂起——配额耗尽型持续 429 不是瞬时限流）。"""
+    import tagplatform.services.generation.closed.llm_recall as mod
+
+    library = _eval_library()
+    stub = _FlakyLLM([_rate_limited()] * 4)
+    waits: list[float] = []
+    monkeypatch.setattr(mod, "_SLEEP", waits.append)
+    with pytest.raises(RuntimeError, match="429"):
+        llm_recall_candidates(library=library, spec=_spec(), llm=stub,
+                              tags=_eligible(library), k=2)
+    assert waits == [65, 130, 195]
+    assert len(stub.requests) == 4  # 3 次退避后第 4 次 429 触发放弃

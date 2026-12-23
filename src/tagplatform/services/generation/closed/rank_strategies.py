@@ -50,8 +50,10 @@ RERANK_MAX_K = 20
 # trace 批次行的目录标识（与 direct / llm_recall 同款语义）
 TRACE_DIR = "llm_rank"
 
-# 首跑 + 1 次修复重试（12-23 实验修复轮口径）；429 退避不消耗 attempt
+# 首跑 + 1 次修复重试（12-23 实验修复轮口径）；429 退避不消耗 attempt——
+# 连续 429 达 _MAX_429 次即放弃（同 llm_recall，防配额耗尽型挂死）
 _MAX_ATTEMPTS = 2
+_MAX_429 = 3
 _SLEEP = time.sleep
 
 # 节头与 llm_recall 同款（实验验证过的五节文案）
@@ -222,6 +224,10 @@ def llm_rank_result(spec, llm, candidate_ids: list[str],
         kind = _error_body(resp.content)
         if kind == "429":
             n429 += 1
+            if n429 > _MAX_429:
+                raise RuntimeError(
+                    f"LLM 重排连续 429 限流超 {_MAX_429} 次（run="
+                    f"{spec.run_id}），放弃该片")
             wait = min(330, 65 * n429)
             logger.warning("LLM 重排 429 限流，退避 %ds（run=%s）",
                            wait, spec.run_id)

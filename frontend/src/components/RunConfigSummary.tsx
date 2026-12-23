@@ -148,13 +148,25 @@ const V2_GROUP_LABELS: Record<'recall' | 'ranking' | 'confidence' | 'scorer', Re
   scorer: SCORER_LABELS,
 }
 
+/** v2 各组不渲染的 v1 遗留键（终评 I4）：meta_config 在 v2 形态下仍把
+ * mode/generate_recall 按 settings 现值落盘（round-trip 全集），但 v2
+ * 策略链不消费——渲染它们与策略清单自相矛盾，摘要侧忽略。 */
+const V2_IGNORED_KEYS: Record<'recall' | 'ranking' | 'confidence' | 'scorer', ReadonlySet<string>> = {
+  recall: new Set(['mode', 'generate_recall']),
+  ranking: new Set(),
+  confidence: new Set(),
+  scorer: new Set(),
+}
+
 /** v2 各组 Descriptions items（组内键缺失 → 行缺省不渲染）。 */
 function v2GroupItemsOf(
   group: Record<string, unknown> | undefined,
   key: 'recall' | 'ranking' | 'confidence' | 'scorer',
 ): DescriptionsProps['items'] {
   if (group == null || typeof group !== 'object') return []
-  return Object.entries(group).map(([k, value]) => ({
+  return Object.entries(group)
+    .filter(([k]) => !V2_IGNORED_KEYS[key].has(k))
+    .map(([k, value]) => ({
     key: k,
     label: V2_GROUP_LABELS[key][k] ?? k,
     children: k === 'strategies' && key === 'recall'

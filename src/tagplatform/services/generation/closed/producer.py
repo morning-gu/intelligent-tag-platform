@@ -580,6 +580,15 @@ def _produce_v2(spec, llm, trace: ProduceTrace | None, cfg: ClosedRunConfig,
         # 组合：RRF 归一分改写行分
         rrf = rrf_combine([ranking.passed_ids[:50], rerank_ids[:20]],
                           k=cfg.rrf_k)
+        # 被 RRF 淘汰的过门行（Sf 序 50 名外且未被重排救回）显式收敛为
+        # m_cap 终态——否则停留 relevance 腿预填的 "scored" 中间态，破
+        # 漏斗不变量（终评 I2：snapshot 须收敛到 kept/m_cap/gate）
+        for row in ranking.rows:
+            if row.tag_id not in rrf and trace is not None:
+                trace.resolve(row.tag_id, "m_cap",
+                              applicability=row.applicability, sf=row.sf,
+                              target_type=row.target_type,
+                              target_id=row.target_id)
         content_rows = [replace(row, sf=rrf[row.tag_id])
                         for row in ranking.rows if row.tag_id in rrf]
         content_rows.sort(key=lambda row: -row.sf)

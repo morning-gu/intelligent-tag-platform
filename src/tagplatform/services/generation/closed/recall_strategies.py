@@ -101,9 +101,12 @@ def run_recall_strategies(
         if spec.type == RECALL_FULL:
             ranked.append(_run_full(ctx))
         elif spec.type == RECALL_VECTOR_GLOBAL:
+            # top_k 取 spec.top_k（请求显式值，缺省 50）——与 meta 留痕一致
+            # （可复现红线；recall_top_k 参数保留作调用方兜底入口，v2 链
+            # 不再直接消费 settings 值）
             ranked.append(recall_candidates(
                 ctx.library, ctx.embedder, queries,
-                dir_ids=ctx.dir_ids, top_k=recall_top_k))
+                dir_ids=ctx.dir_ids, top_k=spec.top_k))
         elif spec.type == RECALL_VECTOR_PER_DIR:
             ranked.append(recall_candidates_per_dir(
                 ctx.library, ctx.embedder, queries,

@@ -16,6 +16,8 @@ RecordingEmbedder（全零余弦 → 索引序稳定）。
 import numpy as np
 import pytest
 
+from conftest import MOCK_EMBEDDER
+
 from tagplatform.services.generation.closed.recall import RecallCandidate
 from tagplatform.services.generation.closed.recall_strategies import (
     RecallContext,
@@ -177,3 +179,20 @@ def test_run_recall_strategies_llm_global_branch():
     assert tone == ""
     assert [c.tag_id for c in candidates] == ["tag_001", "tag_003"]
     assert [round(c.score, 6) for c in candidates] == [0.5, 0.0]
+
+
+def test_vector_global_top_k_override():
+    """全局向量 top_k 覆盖生效（终评 I1：spec.top_k 而非 settings 值）——
+    meta 落盘值必须与实际召回数一致（可复现红线）。"""
+    _seed_two_dir_library()
+    from tests.test_closed_scorer import _spec
+    ctx = RecallContext(library=try_load_library(),
+                        embedder=_RecordingEmbedder(),
+                        spec=_spec(library=try_load_library()),
+                        llm=None, dir_ids=None)
+    candidates, tone = run_recall_strategies(
+        [RecallStrategySpec(RECALL_VECTOR_GLOBAL, 2)], ctx,
+        multiplier=5, per_dir_cap=50, batch=5, lambda_=6,
+        generate_count=20, generate_min_cos=0.45, recall_top_k=50)
+    assert tone == ""
+    assert len(candidates) == 2  # top_k=2 而非 settings 的 50
