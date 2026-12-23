@@ -144,7 +144,7 @@ function mockAdminApis() {
     // 闭环评测页挂载双拉（暂无数据集/历史的空态足够证明装配）
     if (path === '/api/v1/eval/closed/datasets') return []
     if (path === '/api/v1/eval/closed/runs') return []
-    // 开放评测页挂载：open 数据集/历史 + closed 活跃探测（跨服务互斥）
+    // 开放评测页挂载：open 数据集/历史（并发准入由后端 409 把关）
     if (path === '/api/v1/eval/open/runs') return []
     if (path === '/api/v1/generation/open-batch-defaults') return { scenes: 1, directories: 1 }
     if (path === '/api/v1/eval/open/dataset-root') {
@@ -212,10 +212,10 @@ describe('路由装配（Layout → AdminRoute → 页面）', () => {
     renderAt('/eval-open')
     expect(await screen.findByText('新建评测')).toBeInTheDocument()
     expect(screen.getByText('评测历史')).toBeInTheDocument()
-    // 挂载拉取 open 数据集/历史端点 + closed 活跃探测（跨服务互斥）
+    // 挂载拉取 open 数据集/历史端点；closed 活跃由后端 cap 检查
     expect(mockedApiFetch).toHaveBeenCalledWith('/api/v1/eval/open/dataset-root')
     expect(mockedApiFetch).toHaveBeenCalledWith('/api/v1/eval/open/runs')
-    expect(mockedApiFetch).toHaveBeenCalledWith('/api/v1/eval/closed/runs')
+    expect(mockedApiFetch).not.toHaveBeenCalledWith('/api/v1/eval/closed/runs')
   })
 
   it('admin 访问旧书签 /imports：重定向到标签管理页并渲染导入入口', async () => {

@@ -89,7 +89,8 @@ def test_core_modules_have_no_storage_imports():
     checked = _checked_files()
     assert checked, "没扫到任何待检查文件，glob 配置可能坏了"
     for path in checked:
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        # utf-8-sig 兼容带 BOM 的既有源码；Python 解释器本身可加载 BOM 源。
+        tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(path))
         for module in _direct_imports(tree):
             if _is_forbidden(module):
                 violations.append(

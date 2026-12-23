@@ -102,7 +102,9 @@ class TaskExecutor:
     workers=0 时不建池、submit_run 即同步执行（Settings.generation_workers=0
     的钉死语义，测试与单步调试用）；shutdown 供应用退出时关池（T9
     lifespan）。DB 两处：装配前库快照与终态后入库，均经仓储自持的
-    session_factory 开短事务——核心循环零 session。
+    session_factory 开短事务——核心循环零 session。取消是协作式：open 由
+    请求调度器停止排队请求，closed/websearch 在资产边界停止后续资产；
+    在途资产自然收尾，已完成结果保留。
     """
 
     def __init__(self, session_factory, llm, embedder, workers: int = 2, *,
@@ -128,9 +130,10 @@ class TaskExecutor:
         run 目录由编排层创建并写好 running 骨架 meta；本执行器只负责
         跑完四步序并把终态写回同一份 meta。
         """
-        if params.mode == "open":
-            with self._event_lock:
-                self._events[run_dir.name] = threading.Event()
+        # 所有 mode 都注册取消事件：排队中的 run 可在装配前取消；
+        # open 交给请求调度器，closed/websearch 在资产边界协作取消。
+        with self._event_lock:
+            self._events[run_dir.name] = threading.Event()
         if self._pool is None:
             self._run(run_dir, params)
             return
@@ -173,11 +176,12 @@ class TaskExecutor:
         1. **装配**（DB 之一）：`SqlTagLibraryRepository.load_snapshot` 取库
            快照 + `DatasetReader` 数据集读器 + `load_assembly_context`
            （`library=快照`，R1）——库读取一次性发生在 run 起点；
-        2. **核心**（零 DB）：逐资产 `build_spec`（`GenerationSpec.task_id`
-           填 run_id——任务 id 概念退役，spec 身份即 run）→ `produce`
-           （open 的生成审计与 closed 的置信度报告都写 `run_dir/audit/`）
-           → 过滤责任链（占位环节透传）→ progress.jsonl 追加一行 +
-           llm_raw/<asset_id>.json（closed 漏斗原始输出，按资产分文件）；
+        2. **核心**（零 DB）：逐资产检查取消事件后 `build_spec`
+           （`GenerationSpec.task_id` 填 run_id——任务 id 概念退役，spec
+           身份即 run）→ `produce`（open 的生成审计与 closed 的置信度
+           报告都写 `run_dir/audit/`）→ 过滤责任链（占位环节透传）→
+           progress.jsonl 追加一行 + llm_raw/<asset_id>.json（closed
+           漏斗原始输出，按资产分文件）；
         3. **落盘**：`write_results`（正典一次性原子写）。资产级
            失败逐资产记录（progress 行 + meta 计数）不中断收敛，任一资产
            失败即 run failed（error 透出首个失败原因，产出照常落盘）；
@@ -195,7 +199,7 @@ class TaskExecutor:
         done = 0
         first_error: str | None = None
         prompt_version: str | None = None
-        event = self._events[run_dir.name] if params.mode == "open" else None
+        event = self._events.get(run_dir.name)
 
         def finish_if_cancelled():
             if event is None or not event.is_set() or rows:
@@ -221,19 +225,20 @@ class TaskExecutor:
                 PromptSampleBatch(self._prompt_sample_dir)
                 if self._prompt_sample_dir and params.mode == "open" else None)
             reference_pool = None
-            if event is not None:
+            if params.mode == "open":
                 if finish_if_cancelled():
                     return
                 if context.policy.film_references_enabled:
                     reference_pool = self._load_reference_pool(reader, library)
                 self._run_open(run_dir, run_id, params, reader, context, prompt_samples,
                                reference_pool, meta, event, rows)
-                with self._event_lock:
-                    self._events.pop(run_dir.name, None)
-                    cancelled = event.is_set()
+                cancelled = event.is_set()
                 done, failed, first_error = meta["done"], meta["failed"], meta.get("error")
             else:
                 for asset_id in params.asset_ids:
+                    if event is not None and event.is_set():
+                        cancelled = True
+                        break
                     started = time.perf_counter()
                     record: dict = {"asset_id": asset_id, "ok": True, "produced": 0,
                                     "error": None}
@@ -259,6 +264,8 @@ class TaskExecutor:
             first_error = f"{type(exc).__name__}: {exc}"
             logger.exception("生成 run %s 装配失败", run_id)
 
+        # 覆盖最后一个资产完成后、取消请求到达的竞态；部分结果照常落盘。
+        cancelled = cancelled or (event is not None and event.is_set())
         if finish_if_cancelled():
             return
         # 步骤 3：先落盘正典，供入库仓储读取。
@@ -277,6 +284,8 @@ class TaskExecutor:
                 run_id, len(rows), summary.inserted,
                 summary.auto_approved, summary.mounted,
                 summary.skipped_finalized)
+        # 入库可能耗时；期间受理的取消同样以 cancelled 收尾，结果照常保留。
+        cancelled = cancelled or (event is not None and event.is_set())
         meta.update({
             "status": "cancelled" if cancelled else (
                 "failed" if first_error or meta.get("import_error") else "succeeded"),

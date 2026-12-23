@@ -197,6 +197,19 @@ const ASSETS: DatasetAsset[] = [
 
 const STABLE_RUNS: GenerationRunMeta[] = [RUNS[0], RUNS[1]]
 const CREATE_RESULT = { run_id: 'run-new-1', status: 'running' }
+const CLOSED_RUNNING_RUN: GenerationRunMeta = {
+  ...RUNS[0],
+  run_id: 'run-20261208-150000-dd04',
+  status: 'running',
+  finished_at: undefined,
+}
+const CLOSED_RUNNING_DETAIL: GenerationRunDetail = {
+  ...CLOSED_DETAIL,
+  ...CLOSED_RUNNING_RUN,
+  total: 2,
+  done: 1,
+  failed: 0,
+}
 
 /** /library/tree 目录树夹具（directoryOptions 的数据源契约）：节点带
  * dir_type 与 applicable_scope（拍板 6 粒度跟随目录联动的数据前提）。 */
@@ -243,6 +256,9 @@ function mockApis(options: MockOptions = {}) {
     if (method === 'POST' && path === '/api/v1/generation/runs') {
       if (options.createError) throw options.createError
       return options.createResult ?? CREATE_RESULT
+    }
+    if (method === 'POST' && /^\/api\/v1\/generation\/runs\/[^/]+\/cancel$/.test(path)) {
+      return { ok: true }
     }
     if (method === 'DELETE' && /^\/api\/v1\/generation\/runs\/[^/]+$/.test(path)) {
       return { ok: true }
@@ -921,6 +937,26 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
     const names = within(section).getAllByRole('row').slice(1)
       .map((row) => within(row).getAllByRole('cell')[0].textContent)
     expect(names).toEqual(expected)
+  })
+
+  it('闭环 running 详情可请求取消，不再限定开放模式', async () => {
+    mockApis({ runs: [CLOSED_RUNNING_RUN], detail: CLOSED_RUNNING_DETAIL })
+    renderGenerationTasks()
+
+    fireEvent.click((await screen.findByText('教父')).closest('tr')!)
+    const detailSection = await screen.findByLabelText('任务详情')
+    expect(within(detailSection).getByText(/已完成 1 \/ 2/)).toBeInTheDocument()
+
+    fireEvent.click(within(detailSection).getByRole('button', { name: '取消任务' }))
+
+    expect(
+      mockedApiFetch.mock.calls.some(
+        ([p, init]) =>
+          p === '/api/v1/generation/runs/run-20261208-150000-dd04/cancel'
+          && init?.method === 'POST',
+      ),
+    ).toBe(true)
+    expect(await screen.findByText(/正在取消，等待当前资产完成后收尾/)).toBeInTheDocument()
   })
 
   it('闭环任务详情只展示相关度数值无档位标签，抽屉证据正文换场景描述保留生成原因', async () => {
