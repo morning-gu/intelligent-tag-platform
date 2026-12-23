@@ -35,14 +35,23 @@ import type { JSX } from 'react'
 import { Collapse, Descriptions, Space, Spin, Tag, Typography } from 'antd'
 import type { DescriptionsProps } from 'antd'
 import { getRunConfig, type ClosedStrategy, type RunConfigGroups } from '../api/eval'
-import { SCOPE_LABELS, STRATEGY_LABELS, inputModalityText } from '../shared/labels'
+import {
+  RETENTION_LABELS,
+  SCOPE_LABELS,
+  STRATEGY_LABELS,
+  inputModalityText,
+  rankStrategiesText,
+  recallStrategiesText,
+} from '../shared/labels'
 
 /** 缺省文案：旧 run 未留痕与拉取失败共用（辅助节不区分归因，宁缺勿假）。 */
 const ABSENT_TEXT = '暂无（旧 run 未留痕）'
 
-/** 召回组键 → 中文 label（键名 = 后端 meta_config 留痕键，含不可配但留痕
- * 的 λ/生成腿/global 臂三键）。 */
+/** 召回组键 → 中文 label（键名 = 后端 meta_config 留痕键；v2 策略化
+ * （闭环策略化 T8/T9）新增 strategies/retention/rrf_k——v1 留痕键保留，
+ * 旧 run 照常渲染）。 */
 const RECALL_LABELS: Record<string, string> = {
+  strategies: '召回策略',
   mode: '召回模式',
   multiplier: '召回倍数 R',
   per_dir_cap: '单目录上限 T_D',
@@ -55,8 +64,11 @@ const RECALL_LABELS: Record<string, string> = {
   recall_top_k_per_type: '全局 top-k',
 }
 
-/** 排序组键 → 中文 label。 */
+/** 排序组键 → 中文 label（v2 新增 strategies/retention/rrf_k）。 */
 const RANKING_LABELS: Record<string, string> = {
+  strategies: '排序策略',
+  retention: '保留策略',
+  rrf_k: 'RRF k',
   max_tags: 'M 上限',
   selection_threshold: '选择门槛 Z',
   sf_weights: 'Sf 权重',
@@ -89,7 +101,7 @@ const SCORER_LABELS: Record<string, string> = {
  * Exclude 排除，避免其 string[] / 字符串值混入组键索引联合）+
  * 小标题 + 组内键 label 映射。 */
 const GROUPS: ReadonlyArray<{
-  key: Exclude<keyof RunConfigGroups, 'target_scopes' | 'strategy'>
+  key: Exclude<keyof RunConfigGroups, 'target_scopes' | 'strategy' | 'version'>
   title: string
   labels: Record<string, string>
 }> = [
@@ -127,22 +139,67 @@ function groupItems(
   }))
 }
 
+/** v2 各组的键 → 中文 label（闭环策略化 T9）：复用四组既有映射（T8 起
+ * 组内已带 strategies/retention/rrf_k 的 v2 键），scorer 组并入排序配置。 */
+const V2_GROUP_LABELS: Record<'recall' | 'ranking' | 'confidence' | 'scorer', Record<string, string>> = {
+  recall: RECALL_LABELS,
+  ranking: RANKING_LABELS,
+  confidence: CONFIDENCE_LABELS,
+  scorer: SCORER_LABELS,
+}
+
+/** v2 各组不渲染的 v1 遗留键（终评 I4）：meta_config 在 v2 形态下仍把
+ * mode/generate_recall 按 settings 现值落盘（round-trip 全集），但 v2
+ * 策略链不消费——渲染它们与策略清单自相矛盾，摘要侧忽略。 */
+const V2_IGNORED_KEYS: Record<'recall' | 'ranking' | 'confidence' | 'scorer', ReadonlySet<string>> = {
+  recall: new Set(['mode', 'generate_recall']),
+  ranking: new Set(),
+  confidence: new Set(),
+  scorer: new Set(),
+}
+
+/** v2 各组 Descriptions items（组内键缺失 → 行缺省不渲染）。 */
+function v2GroupItemsOf(
+  group: Record<string, unknown> | undefined,
+  key: 'recall' | 'ranking' | 'confidence' | 'scorer',
+): DescriptionsProps['items'] {
+  if (group == null || typeof group !== 'object') return []
+  return Object.entries(group)
+    .filter(([k]) => !V2_IGNORED_KEYS[key].has(k))
+    .map(([k, value]) => ({
+    key: k,
+    label: V2_GROUP_LABELS[key][k] ?? k,
+    children: k === 'strategies' && key === 'recall'
+      ? recallStrategiesText(value)
+      : k === 'strategies' && key === 'ranking'
+        ? rankStrategiesText(value)
+        : k === 'retention'
+          ? (RETENTION_LABELS[String(value)] ?? String(value))
+          : valueText(value),
+  }))
+}
+
 export default function RunConfigSummary({ runId }: { runId: string }): JSX.Element {
   // undefined = 在途（Spin）；null = 旧 run 未留痕/拉取失败（同文案）；对象 = 有留痕
   const [config, setConfig] = useState<RunConfigGroups | null | undefined>(undefined)
   // 输入档位（同一响应透出，独立于 config 分组——null 只影响 header Tag 与
   // 档位行回退「暂无」，不改变 config 三分支）
   const [inputModality, setInputModality] = useState<string | null>(null)
+  // 模型名称（闭环策略化 T9：getRunConfig 顶层 llm_model 透出——v2 布局的
+  // 基础配置组行；null/老 run → 「暂无」）
+  const [llmModel, setLlmModel] = useState<string | null>(null)
 
   useEffect(() => {
     let cancelled = false
     setConfig(undefined)
     setInputModality(null)
+    setLlmModel(null)
     getRunConfig(runId)
       .then((res) => {
         if (!cancelled) {
           setConfig(res.config)
           setInputModality(res.input_modality)
+          setLlmModel(res.llm_model)
         }
       })
       .catch(() => {
@@ -157,6 +214,10 @@ export default function RunConfigSummary({ runId }: { runId: string }): JSX.Elem
   // 整库直选 run：多腿打分四分组与打标粒度行不渲染（口径见文件头说明；
   // config 未落地时 false——分支只在对象态参与渲染）
   const isDirect = config?.strategy === 'direct'
+  // v2 策略化（闭环策略化 T9）：version=2 → 四组布局（基础配置/召回配置/
+  // 排序配置/置信度配置，scorer 组并入排序配置）；缺省（v1 旧 run）→
+  // 既有布局逐字节不变
+  const isV2 = config?.version === 2
 
   return (
     <div
@@ -178,6 +239,61 @@ export default function RunConfigSummary({ runId }: { runId: string }): JSX.Elem
               <Spin size="small" />
             ) : config === null ? (
               <Typography.Text type="secondary">{ABSENT_TEXT}</Typography.Text>
+            ) : isV2 && !isDirect ? (
+              // v2 四组布局（闭环策略化 T9）：基础配置（模型名称/档位/策略/
+              // 粒度/M 上限）+ 召回配置 + 排序配置（scorer 组并入）+ 置信度配置
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {([
+                  {
+                    title: '基础配置',
+                    items: [
+                      { key: 'llm_model', label: '模型名称', children: llmModel ?? '暂无' },
+                      { key: 'input_modality', label: '输入档位', children: inputModalityText(inputModality) },
+                      { key: 'strategy', label: '打标策略', children: strategyText(config.strategy) },
+                      ...(Array.isArray(config.target_scopes) && config.target_scopes.length > 0
+                        ? [{
+                            key: 'target_scopes',
+                            label: '打标粒度',
+                            children: config.target_scopes
+                              .map((scope) => SCOPE_LABELS[scope] ?? scope)
+                              .join('、'),
+                          }]
+                        : []),
+                      { key: 'max_tags', label: 'M 上限', children: valueText((config.ranking as Record<string, unknown> | undefined)?.max_tags) },
+                    ],
+                  },
+                  {
+                    title: '召回配置',
+                    items: v2GroupItemsOf(config.recall as Record<string, unknown> | undefined, 'recall'),
+                  },
+                  {
+                    title: '排序配置',
+                    items: [
+                      // M 上限已上移基础配置组（避免重复行）
+                      ...((v2GroupItemsOf(config.ranking as Record<string, unknown> | undefined, 'ranking') ?? [])
+                        .filter((item) => item?.key !== 'max_tags')),
+                      ...(v2GroupItemsOf(config.scorer as Record<string, unknown> | undefined, 'scorer') ?? []),
+                    ],
+                  },
+                  {
+                    title: '置信度配置',
+                    items: v2GroupItemsOf(config.confidence as Record<string, unknown> | undefined, 'confidence'),
+                  },
+                ] as ReadonlyArray<{ title: string; items: DescriptionsProps['items'] }>).map(
+                  (group) => (
+                    <div key={group.title} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      <Typography.Text strong style={{ fontSize: 12.5 }}>
+                        {group.title}
+                      </Typography.Text>
+                      <Descriptions
+                        size="small"
+                        column={{ xs: 1, md: 2, xl: 3 }}
+                        items={group.items}
+                      />
+                    </div>
+                  ),
+                )}
+              </div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 {/* 档位行置顶（ui-batch 2026-12-16）：label 输入档位，null

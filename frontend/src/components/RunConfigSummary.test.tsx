@@ -71,6 +71,42 @@ const CONFIG: RunConfigGroups = {
   },
 }
 
+/** v2 留痕夹具（闭环策略化 T9：version=2 + 策略清单 + v1 留痕键并存）。 */
+const V2_CONFIG: RunConfigGroups = {
+  version: 2,
+  target_scopes: ['content'],
+  strategy: 'pipeline',
+  recall: {
+    strategies: [
+      { type: 'vector_global', top_k: 50 },
+      { type: 'llm_global', top_k: 50 },
+    ],
+    mode: 'global',
+    multiplier: 5,
+    per_dir_cap: 50,
+    batch_size: 5,
+    frame_budget: 10,
+    recall_lambda: 6,
+    recall_top_k_per_type: 50,
+  },
+  ranking: {
+    strategies: [{ type: 'relevance_est' }, { type: 'llm_rank' }],
+    retention: 'global',
+    rrf_k: 60,
+    max_tags: 10,
+    selection_threshold: 0.5,
+    sf_weights: '0.2,0.5,0.3',
+    gate_threshold: 0.75,
+  },
+  confidence: {
+    enabled: false,
+    weights: '0.45,0.3,0.25',
+    variance_tolerance: 0.2,
+    fusion_j: 0.5,
+  },
+  scorer: { scorer: 'v5', relevance_batch: 10, evi_weights: '0.5,0.5,0.0' },
+}
+
 // ---------- 查询辅助 ----------
 
 /** label 所在的 Descriptions 行（th label + td 值同 tr）。 */
@@ -90,7 +126,7 @@ beforeEach(() => {
 
 describe('RunConfigSummary run 配置摘要', () => {
   it('默认收起 + header 档位 Tag；展开后档位行置顶 + 逐键行（中文 label、值原样不翻译、布尔启用/停用、权重逗号串）', async () => {
-    mockedGetRunConfig.mockResolvedValue({ config: CONFIG, input_modality: 'plot_dialogue' })
+    mockedGetRunConfig.mockResolvedValue({ config: CONFIG, input_modality: 'plot_dialogue', llm_model: null })
     render(<RunConfigSummary runId={RUN_ID} />)
 
     expect(mockedGetRunConfig).toHaveBeenCalledWith(RUN_ID)
@@ -148,6 +184,7 @@ describe('RunConfigSummary run 配置摘要', () => {
     mockedGetRunConfig.mockResolvedValue({
       config: { ...CONFIG, scorer: { scorer: 'v5', relevance_batch: 10, evi_weights: '0.4,0.3,0.3' } },
       input_modality: null,
+      llm_model: null,
     })
     const { unmount } = render(<RunConfigSummary runId={RUN_ID} />)
     expandSummary()
@@ -159,7 +196,7 @@ describe('RunConfigSummary run 配置摘要', () => {
 
     // 旧 run（Phase 1+2 合入前的 meta 只有三组）：scorer 键缺失 → 不渲染
     // 该组小标题（filter undefined 组），其余三组照常
-    mockedGetRunConfig.mockResolvedValue({ config: CONFIG, input_modality: null })
+    mockedGetRunConfig.mockResolvedValue({ config: CONFIG, input_modality: null, llm_model: null })
     render(<RunConfigSummary runId={RUN_ID} />)
     expandSummary()
     expect(await screen.findByText('召回配置')).toBeInTheDocument()
@@ -167,7 +204,7 @@ describe('RunConfigSummary run 配置摘要', () => {
   })
 
   it('config null（旧 run 未留痕）：无档位 Tag，展开整节「暂无（旧 run 未留痕）」，不渲染分组行', async () => {
-    mockedGetRunConfig.mockResolvedValue({ config: null, input_modality: null })
+    mockedGetRunConfig.mockResolvedValue({ config: null, input_modality: null, llm_model: null })
     render(<RunConfigSummary runId={RUN_ID} />)
     expandSummary()
 
@@ -181,7 +218,7 @@ describe('RunConfigSummary run 配置摘要', () => {
   })
 
   it('config null 但档位有留痕：收起态 header 照常显示档位 Tag（档位独立于 config 分组）', async () => {
-    mockedGetRunConfig.mockResolvedValue({ config: null, input_modality: 'plot' })
+    mockedGetRunConfig.mockResolvedValue({ config: null, input_modality: 'plot', llm_model: null })
     render(<RunConfigSummary runId={RUN_ID} />)
 
     // 收起态 header 档位 Tag 照常（档位来自同一端点的新字段，独立降级）
@@ -193,7 +230,7 @@ describe('RunConfigSummary run 配置摘要', () => {
   })
 
   it('config 有留痕但档位 null：展开后档位行值「暂无」+ 分组照常渲染；收起态无档位 Tag（null 只降级档位）', async () => {
-    mockedGetRunConfig.mockResolvedValue({ config: CONFIG, input_modality: null })
+    mockedGetRunConfig.mockResolvedValue({ config: CONFIG, input_modality: null, llm_model: null })
     render(<RunConfigSummary runId={RUN_ID} />)
     expandSummary()
 
@@ -229,6 +266,7 @@ describe('RunConfigSummary run 配置摘要', () => {
         ranking: { ...CONFIG.ranking, new_knob: 7 },
       },
       input_modality: null,
+      llm_model: null,
     })
     render(<RunConfigSummary runId={RUN_ID} />)
     expandSummary()
@@ -245,6 +283,7 @@ describe('RunConfigSummary run 配置摘要', () => {
     mockedGetRunConfig.mockResolvedValue({
       config: { recall: CONFIG.recall } as unknown as RunConfigGroups,
       input_modality: null,
+      llm_model: null,
     })
     render(<RunConfigSummary runId={RUN_ID} />)
     expandSummary()
@@ -258,7 +297,7 @@ describe('RunConfigSummary run 配置摘要', () => {
   })
 
   it('runId 变化重拉：新 run 取数渲染 + 旧档位 Tag 不残留（useEffect keyed on runId）', async () => {
-    mockedGetRunConfig.mockResolvedValue({ config: CONFIG, input_modality: 'plot_dialogue' })
+    mockedGetRunConfig.mockResolvedValue({ config: CONFIG, input_modality: 'plot_dialogue', llm_model: null })
     const { rerender } = render(<RunConfigSummary runId={RUN_ID} />)
     expect(await screen.findByText('剧情+台词')).toBeInTheDocument()
     expandSummary()
@@ -270,6 +309,7 @@ describe('RunConfigSummary run 配置摘要', () => {
         ranking: { ...CONFIG.ranking, max_tags: 20 },
       },
       input_modality: null,
+      llm_model: null,
     })
     rerender(<RunConfigSummary runId={OTHER_RUN_ID} />)
     await waitFor(() => expect(mockedGetRunConfig).toHaveBeenCalledWith(OTHER_RUN_ID))
@@ -289,12 +329,14 @@ describe('RunConfigSummary run 配置摘要', () => {
     let resolveOld!: (value: {
       config: RunConfigGroups | null
       input_modality: string | null
+      llm_model: string | null
     }) => void
     mockedGetRunConfig.mockImplementationOnce(
       () => new Promise((res) => { resolveOld = res }))
     mockedGetRunConfig.mockResolvedValueOnce({
       config: { ...CONFIG, ranking: { ...CONFIG.ranking, max_tags: 20 } },
       input_modality: null,
+      llm_model: null,
     })
     const { rerender } = render(<RunConfigSummary runId={RUN_ID} />)
     expandSummary()
@@ -306,7 +348,7 @@ describe('RunConfigSummary run 配置摘要', () => {
 
     // 旧 run 的迟到响应到达：被 stale 守卫拦下，不覆盖新 run 的视图
     await act(async () => {
-      resolveOld({ config: staleConfig, input_modality: null })
+      resolveOld({ config: staleConfig, input_modality: null, llm_model: null })
     })
     expect(within(rowOf('M 上限')).getByText('20')).toBeInTheDocument()
     expect(screen.queryByText('per_dir')).not.toBeInTheDocument()
@@ -316,6 +358,7 @@ describe('RunConfigSummary run 配置摘要', () => {
     mockedGetRunConfig.mockResolvedValue({
       config: { ...CONFIG, target_scopes: ['scene'] },
       input_modality: null,
+      llm_model: null,
     })
     render(<RunConfigSummary runId={RUN_ID} />)
     expandSummary()
@@ -329,7 +372,7 @@ describe('RunConfigSummary run 配置摘要', () => {
   it('老 run meta 无该键 / 显式 null：不渲染打标粒度行（缺席≠「暂无」占位）', async () => {
     // 老 run：config 对象但无 target_scopes 键（CONFIG 夹具即此形态）——
     // 缺键整行不渲染，不落「暂无」占位
-    mockedGetRunConfig.mockResolvedValue({ config: CONFIG, input_modality: null })
+    mockedGetRunConfig.mockResolvedValue({ config: CONFIG, input_modality: null, llm_model: null })
     const { unmount } = render(<RunConfigSummary runId={RUN_ID} />)
     expandSummary()
     expect(await screen.findByText('召回配置')).toBeInTheDocument()
@@ -340,6 +383,7 @@ describe('RunConfigSummary run 配置摘要', () => {
     mockedGetRunConfig.mockResolvedValue({
       config: { ...CONFIG, target_scopes: null },
       input_modality: null,
+      llm_model: null,
     })
     render(<RunConfigSummary runId={RUN_ID} />)
     expandSummary()
@@ -354,7 +398,7 @@ describe('RunConfigSummary run 配置摘要', () => {
       [{ ...CONFIG }, '多腿打分'],
     ]
     for (const [config, expected] of cases) {
-      mockedGetRunConfig.mockResolvedValue({ config, input_modality: null })
+      mockedGetRunConfig.mockResolvedValue({ config, input_modality: null, llm_model: null })
       const { unmount } = render(<RunConfigSummary runId={RUN_ID} />)
       expandSummary()
       // 策略行的值上屏后面板体才渲染出行——rowOf 是同步查询，必须等行
@@ -377,6 +421,7 @@ describe('RunConfigSummary run 配置摘要', () => {
         target_scopes: ['scene'],
       } as unknown as RunConfigGroups,
       input_modality: 'plot',
+      llm_model: null,
     })
     render(<RunConfigSummary runId={RUN_ID} />)
     expandSummary()
@@ -396,6 +441,7 @@ describe('RunConfigSummary run 配置摘要', () => {
     mockedGetRunConfig.mockResolvedValue({
       config: { ...CONFIG, strategy: 'direct', target_scopes: ['scene'] },
       input_modality: 'plot_dialogue',
+      llm_model: null,
     })
     render(<RunConfigSummary runId={RUN_ID} />)
     expandSummary()
@@ -411,5 +457,61 @@ describe('RunConfigSummary run 配置摘要', () => {
     // 粒度行也不渲染（直选候选池恒内容级，target_scopes 不生效——起跑
     // 表单同口径置灰）
     expect(screen.queryByText('打标粒度')).not.toBeInTheDocument()
+  })
+})
+
+
+// ---------- 闭环策略化 T9：v2 四组布局 / v1 布局不变 ----------
+
+describe('RunConfigSummary v2 策略化', () => {
+  it('v2 config：基础配置组（模型名称/档位/策略/粒度）+ 召回策略中文 join + 排序策略/保留策略', async () => {
+    mockedGetRunConfig.mockResolvedValue({
+      config: V2_CONFIG, input_modality: 'plot_dialogue', llm_model: 'qwen3.8-27b',
+    })
+    render(<RunConfigSummary runId={RUN_ID} />)
+    expandSummary()
+
+    // 四组小标题（v2 布局；scorer 组并入排序配置）
+    expect(await screen.findByText('基础配置')).toBeInTheDocument()
+    expect(screen.getByText('召回配置')).toBeInTheDocument()
+    expect(screen.getByText('排序配置')).toBeInTheDocument()
+    expect(screen.getByText('置信度配置')).toBeInTheDocument()
+    expect(screen.queryByText('评分臂配置')).not.toBeInTheDocument()
+
+    // 基础配置组：模型名称（llm_model）/ 档位 / 策略 / 粒度 / M 上限
+    expect(within(rowOf('模型名称')).getByText('qwen3.8-27b')).toBeInTheDocument()
+    expect(within(rowOf('打标策略')).getByText('多腿打分')).toBeInTheDocument()
+    expect(within(rowOf('打标粒度')).getByText('内容级')).toBeInTheDocument()
+    expect(within(rowOf('M 上限')).getByText('10')).toBeInTheDocument()
+
+    // 召回配置组：strategies 中文 join（top_k 标注）
+    expect(within(rowOf('召回策略')).getByText(
+      '向量全局(top50)、LLM全局(top50)')).toBeInTheDocument()
+    // v2 不消费的 v1 语义键不渲染（终评 I4：mode/generate_recall 是
+    // settings 留痕，与实际策略自相矛盾——摘要须忽略）
+    expect(screen.queryByText('召回模式')).not.toBeInTheDocument()
+    expect(screen.queryByText('生成腿开关')).not.toBeInTheDocument()
+    // 排序配置组：策略 join + 保留策略中文 + RRF k
+    expect(within(rowOf('排序策略')).getByText('相关性估计、LLM排序')).toBeInTheDocument()
+    expect(within(rowOf('保留策略')).getByText('全局保留')).toBeInTheDocument()
+    expect(within(rowOf('RRF k')).getByText('60')).toBeInTheDocument()
+  })
+
+  it('v1 旧 run（无 version 键）：既有四组布局不变（回归红线）', async () => {
+    mockedGetRunConfig.mockResolvedValue({
+      config: CONFIG, input_modality: 'plot_dialogue', llm_model: null,
+    })
+    render(<RunConfigSummary runId={RUN_ID} />)
+    expandSummary()
+
+    // 旧布局：档位/策略置顶 + 四组（夹具无 scorer 组 → 该节不渲染）；
+    // 无模型名称行、无「基础配置」组
+    expect(await screen.findByText('召回配置')).toBeInTheDocument()
+    expect(screen.getByText('排序配置')).toBeInTheDocument()
+    expect(screen.getByText('置信度计算配置')).toBeInTheDocument()
+    expect(screen.queryByText('评分臂配置')).not.toBeInTheDocument()
+    expect(screen.queryByText('基础配置')).not.toBeInTheDocument()
+    expect(screen.queryByText('模型名称')).not.toBeInTheDocument()
+    expect(within(rowOf('召回模式')).getByText('global')).toBeInTheDocument()
   })
 })

@@ -838,7 +838,7 @@ def test_closed_character_run_end_to_end(svc, root):
         "character-seed", {"mode": "all"}, library=_character_eval_library(),
         config=resolve_eval_config(svc.settings,
                                    {"target_scopes": ["character"],
-                                    "gate_threshold": 0.0}),
+                                    "ranking": {"gate_threshold": 0.0}}),
         wait=True)
     assert svc.get(run_id).status == "succeeded"
     d = _run_dir(svc, run_id)
@@ -2702,7 +2702,24 @@ def test_retry_guard_gt_file_mismatch(eval_setup, tmp_path):
 
 
 def _direct_config(svc, **extra):
-    return resolve_eval_config(svc.settings, {"strategy": "direct", **extra})
+    """直选起跑配置（v2 嵌套组形状）：调用点的扁平键按组归位——
+    max_tags/selection_threshold/sf_weights/gate_threshold → ranking、
+    enabled/weights/... → confidence、relevance_batch/... → scorer、
+    multiplier/.../frame_budget → recall；未知键直接报错（不静默丢）。"""
+    partial: dict = {"strategy": "direct"}
+    for group, keys in (
+            ("ranking", ("max_tags", "selection_threshold", "sf_weights",
+                         "gate_threshold")),
+            ("confidence", ("enabled", "weights", "variance_tolerance",
+                            "fusion_j")),
+            ("scorer", ("relevance_batch", "scorer_evi_weights")),
+            ("recall", ("multiplier", "per_dir_cap", "batch_size",
+                        "frame_budget"))):
+        picked = {k: extra.pop(k) for k in keys if k in extra}
+        if picked:
+            partial[group] = picked
+    assert not extra, f"未知配置键: {extra}"
+    return resolve_eval_config(svc.settings, partial)
 
 
 def test_start_direct_strategy_run(svc):
@@ -2823,3 +2840,34 @@ def test_direct_run_report_carries_strategy_and_note(svc):
     assert lines[0] == "# 闭环排序评测报告"
     assert lines[2].startswith("> ℹ 整库直选 run：")
     assert "prompt direct-1" in md and "vdirect-1" not in md
+
+
+# ---- 闭环策略化 T7：preset10 / direct 弃用日志 ----
+
+def test_select_movies_preset10():
+    """preset10（拍板 10b）：>10 抽 10（固定 seed 可复现）、<10 全取；
+    未知模式报错文案列 preset10。"""
+    from tagplatform.services.eval.dataset import (
+        PRESET10_SIZE, select_movies)
+    usable = [f"tt{i:07d}" for i in range(25)]
+    picked = select_movies(usable, "preset10")
+    assert PRESET10_SIZE == 10
+    assert len(picked) == 10
+    assert picked == sorted(picked)
+    assert picked == select_movies(usable, "preset10")  # 固定 seed
+    assert select_movies(["tt1", "tt2"], "preset10") == ["tt1", "tt2"]
+    with pytest.raises(ValueError, match="preset10"):
+        select_movies(usable, "nope")
+
+
+def test_start_direct_deprecation_logged(svc, caplog):
+    """direct 弃用期（spec §8 拍板 7）：起跑仍成功 + service 层 WARNING
+    弃用日志（等价表达提示）。"""
+    import logging
+    with caplog.at_level(logging.WARNING,
+                         logger="tagplatform.services.eval.service"):
+        run_id = svc.start("emotion", {"mode": "all"},
+                           library=_eval_library(),
+                           config=_direct_config(svc, max_tags=2), wait=True)
+    assert svc.get(run_id).status == "succeeded"
+    assert any("弃用期" in record.message for record in caplog.records)

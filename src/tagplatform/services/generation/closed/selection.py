@@ -64,6 +64,12 @@ class SelectionRow:
     target_id: str = ""
 
 
+def _instance_key(row: SelectionRow) -> tuple[str, str, str]:
+    """行实例键（Phase 3 多实例维度）：(tag_id, target_type, target_id)。
+    global_select / top_select 共用（闭环策略化 T6 提取）。"""
+    return (row.tag_id, row.target_type, row.target_id)
+
+
 def _guarantee_plan(rows: list[SelectionRow], *, max_tags: int,
                     threshold: float) -> tuple[list[SelectionRow],
                                                list[SelectionRow]]:
@@ -96,6 +102,35 @@ def selection_counts(rows: list[SelectionRow], *, max_tags: int,
     return len(valid_entries), len(tops)
 
 
+def top_select(rows: list[SelectionRow], *, max_tags: int,
+               trace: ProduceTrace | None) -> list[SelectionRow]:
+    """全局保留（纯 top-M，闭环策略化 T6）：按 sf 降序取前 max_tags。
+
+    无目录保底、无阈值——分数域无关（Sf / rank 分 / RRF 归一分统一
+    适用，spec §5.6；12-23 实验"去保底"口径）。trace 口径与
+    global_select 同款（选中 kept、其余 m_cap，实例键同款）；
+    max_tags 钳 ≥0（负切片产生截尾怪相——与 global_select 同款口径）；
+    池小于 M → 全保留。
+    """
+    max_tags = max(max_tags, 0)
+    ordered = sorted(rows, key=lambda row: -row.sf)
+    selected = ordered[:max_tags]
+    if trace is not None:
+        selected_keys = {_instance_key(row) for row in selected}
+        for row in selected:
+            trace.resolve(row.tag_id, "kept",
+                          applicability=row.applicability, sf=row.sf,
+                          target_type=row.target_type,
+                          target_id=row.target_id)
+        for row in rows:
+            if _instance_key(row) not in selected_keys:
+                trace.resolve(row.tag_id, "m_cap",
+                              applicability=row.applicability, sf=row.sf,
+                              target_type=row.target_type,
+                              target_id=row.target_id)
+    return selected
+
+
 def global_select(rows: list[SelectionRow], *, max_tags: int,
                   threshold: float,
                   trace: ProduceTrace | None) -> list[SelectionRow]:
@@ -121,8 +156,8 @@ def global_select(rows: list[SelectionRow], *, max_tags: int,
     def _key(row: SelectionRow) -> tuple[str, str, str]:
         return (row.tag_id, row.target_type, row.target_id)
 
-    top_keys = {_key(row) for row in tops}
-    rest = sorted((row for row in rows if _key(row) not in top_keys),
+    top_keys = {_instance_key(row) for row in tops}
+    rest = sorted((row for row in rows if _instance_key(row) not in top_keys),
                   key=lambda row: -row.sf)
     # 输出整体按 Sf 降序：保底与补足合并后重排（入库行序 = 相关度
     # 降序的既有口径，v5 起如此）
@@ -132,14 +167,14 @@ def global_select(rows: list[SelectionRow], *, max_tags: int,
         # 采集点 7：全局选择落定——selected 全员 kept；入池减 selected
         # 的差集（可挂载但被 M 截下）记 m_cap。两组实例键不相交，与
         # resolve 末次为准的覆盖语义互不干扰
-        selected_keys = {_key(row) for row in selected}
+        selected_keys = {_instance_key(row) for row in selected}
         for row in selected:
             trace.resolve(row.tag_id, "kept",
                           applicability=row.applicability, sf=row.sf,
                           target_type=row.target_type,
                           target_id=row.target_id)
         for row in rows:
-            if _key(row) not in selected_keys:
+            if _instance_key(row) not in selected_keys:
                 trace.resolve(row.tag_id, "m_cap",
                               applicability=row.applicability, sf=row.sf,
                               target_type=row.target_type,

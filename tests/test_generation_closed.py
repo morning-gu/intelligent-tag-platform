@@ -34,14 +34,18 @@ from tagplatform.services.generation.closed.run_config import (
     ClosedRunConfig, from_settings)
 from tagplatform.services.generation.trace import ProduceTrace, TraceCandidate
 from tagplatform.services.generation.closed.recall import (
-    RecallCandidate, embed_content_texts, recall_candidates,
-    recall_candidates_per_dir)
+    RecallCandidate, embed_content_texts, per_dir_budgets,
+    recall_candidates, recall_candidates_per_dir)
+from tagplatform.services.generation.closed.selection import (
+    SelectionRow, top_select)
+from tagplatform.services.tags.mounting import Mount
 from tagplatform.services.generation.closed.generate_recall import (
     _GEN_RETRY_HINT, _extract_terms, _parse_gen_output,
     generate_recall_candidates)
 from tagplatform.services.tags.library import (
     DIR_ASSET,
     DIR_ONLINE,
+    SCOPE_CONTENT,
     Directory,
     TagDef,
     TagLibrary,
@@ -291,6 +295,36 @@ _BIG_TAGS = ([(f"tag_a{i:02d}", f"甲{i}", "dir_a", "描述甲")
 _BIG_DIRS = [_BIG_DIR_A, _BIG_DIR_B, _BIG_DIR_D, _EMPTY_DIR_C]
 
 
+# ---- per_dir_budgets：共享配额器（闭环策略化 2026-12-23 T2） ----
+
+def test_per_dir_budgets_formula():
+    """预算公式手算锚：T=K×R、N_R=ceil(T/D)、B_0=max(1,ceil(N_R/G))、
+    B_i=B_0+N_i//(λ·G)、C_i=min(G·B_i, T_D, N_i)。"""
+    budgets = per_dir_budgets({"A": 100, "B": 10, "C": 5},
+                              k=50, multiplier=5, batch=5,
+                              lambda_=6, per_dir_cap=50)
+    # T=250、N_R=ceil(250/3)=84、B_0=ceil(84/5)=17
+    assert budgets["A"] == 50   # B=17+100//30=20 → min(100,50,100)
+    assert budgets["B"] == 10   # B=17+10//30=17 → min(85,50,10)
+    assert budgets["C"] == 5    # B=17+5//30=17  → min(85,50,5)
+
+
+def test_per_dir_budgets_edge():
+    """k=0 不短路（B_0≥1 保底，选择阶段才输出空）；per_dir_cap=0
+    （T_D≤0）→ 全 0；空输入 → 空字典。"""
+    budgets = per_dir_budgets({"A": 100, "B": 10, "C": 5},
+                              k=0, multiplier=5, batch=5,
+                              lambda_=6, per_dir_cap=50)
+    # T=0、N_R=0、B_0=max(1,0)=1 → A: B=1+100//30=4 → min(20,50,100)
+    assert budgets["A"] == 20
+    assert budgets["B"] == 5
+    assert budgets["C"] == 5
+    assert per_dir_budgets({"A": 100}, k=50, multiplier=5, batch=5,
+                           lambda_=6, per_dir_cap=0) == {"A": 0}
+    assert per_dir_budgets({}, k=50, multiplier=5, batch=5,
+                           lambda_=6, per_dir_cap=50) == {}
+
+
 def test_recall_per_dir_budget_and_order(session, content_fixture):
     """预算公式 + 目录内 top-C + P 过滤 + 库序输出。
 
@@ -404,10 +438,10 @@ def test_closed_selection_invalid_dir_loses_guarantee(session, content_fixture,
     desc/dialogue 同分下 Sevi=(evi−1)/4）。
     """
     _seed_library()
-    monkeypatch.setattr(closed_module, "get_settings",
-                        lambda: Settings(closed_selection_threshold=0.7))
     spec = _build_spec(session, content_fixture, run_id="r60",
-                       policy=GenerationPolicy(max_tags=2))
+                       policy=GenerationPolicy(max_tags=2),
+                       closed_config=ClosedRunConfig(
+                           selection_threshold=0.7))
     responses = {
         "tag_001": (5, 5),
         "tag_002": (5, 5),
@@ -480,6 +514,8 @@ def test_closed_produce_per_dir_budget_trims_candidates(session, content_fixture
                         lambda: Settings(closed_recall_mode="per_dir",
                                          closed_batch_size=5))
     spec = _build_spec(session, content_fixture, run_id="r40",
+                       closed_config=ClosedRunConfig(
+                           recall_mode="per_dir", batch_size=5),
                        policy=GenerationPolicy(max_tags=1))
     calls: list[str] = []
 
@@ -513,10 +549,10 @@ def test_closed_produce_per_dir_zero_cap_raises(session, content_fixture,
                                                 monkeypatch):
     """T_D=0 → 全部 C_i=0 → 候选空 → 沿用「候选标签为空」显式失败。"""
     _seed_library()
-    monkeypatch.setattr(closed_module, "get_settings",
-                        lambda: Settings(closed_recall_mode="per_dir",
-                                         closed_recall_per_dir_cap=0))
-    spec = _build_spec(session, content_fixture, run_id="r41")
+    spec = _build_spec(session, content_fixture, run_id="r41",
+                       closed_config=ClosedRunConfig(
+                           recall_mode="per_dir",
+                           recall_per_dir_cap=0))
     with pytest.raises(ValueError, match="候选标签为空"):
         ClosedTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
 
@@ -572,13 +608,12 @@ def test_closed_produce_per_dir_genleg_outside_p_dropped(
     """per_dir P 滤网：生成腿映射到 asset 目录的候选在合并后被剔除——
     不进判定、不出现在任何 prompt、不进 trace 候选册。"""
     _seed_library_with_asset()
-    monkeypatch.setattr(closed_module, "get_settings",
-                        lambda: Settings(closed_recall_mode="per_dir",
-                                         closed_batch_size=50,
-                                         closed_generate_recall=True,
-                                         closed_generate_recall_count=5,
-                                         closed_generate_recall_min_cos=0.45))
-    spec = _build_spec(session, content_fixture, run_id="r42")
+    spec = _build_spec(session, content_fixture, run_id="r42",
+                       closed_config=ClosedRunConfig(
+                           recall_mode="per_dir", batch_size=50,
+                           generate_recall=True,
+                           generate_recall_count=5,
+                           generate_recall_min_cos=0.45))
     embedder = _GenLegAssetEmbedder()
     responses = {
         "tag_001": (5, 5),
@@ -685,7 +720,8 @@ def test_closed_produce_end_to_end(session, content_fixture):
     """v5 全链端到端（mock 模式 D）：relevance 全量打分（4/5 过门）→
     证据腿 → Sevi=Sf → 全局选择 → ProducedTag 映射。"""
     _seed_library()
-    spec = _build_spec(session, content_fixture, run_id="r2")
+    spec = _build_spec(session, content_fixture, run_id="r2",
+                       closed_config=ClosedRunConfig())
     out = ClosedTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
     assert out and all(t.origin == "catalog" and t.tag_id for t in out)
     # mock 哈希分 4/5：Srel∈{0.75,1} 全过门、Sevi∈[0.75,1]（视觉腿默认关
@@ -714,7 +750,8 @@ def test_closed_produce_scores_and_selects_globally(session, content_fixture):
     """
     _seed_library()
     spec = _build_spec(session, content_fixture, run_id="r3",
-                       policy=GenerationPolicy(max_tags=1))
+                       policy=GenerationPolicy(max_tags=1),
+                       closed_config=ClosedRunConfig())
     responses = {
         # tag_001：rel=3 → Srel=0.5 < 0.75 门控丢弃
         "tag_001": (3, 5),
@@ -770,7 +807,8 @@ def test_closed_produce_global_selection_rules(session, content_fixture):
     # 过门控作组代表。M=3：两组代表保底（每组最高分），第三条从剩余 2 条
     # 中取全局 Sf 最高——即使它来自高分组、低分组的组内次高不顶替它。
     spec = _build_spec(session, content_fixture, run_id="r5",
-                       policy=GenerationPolicy(max_tags=3))
+                       policy=GenerationPolicy(max_tags=3),
+                       closed_config=ClosedRunConfig())
     responses = {
         "tag_001": (5, 5),  # 全场最高
         "tag_002": (5, 5),  # 与 001 同 (rel, evi)，胜负取决于 Semb——
@@ -820,7 +858,8 @@ def test_closed_produce_groups_compete_when_exceeding_max(
     """N>M：组保底间按 Sf 竞争截断，严格不超 M，且不再补入。"""
     _seed_library()
     spec = _build_spec(session, content_fixture, run_id="r6",
-                       policy=GenerationPolicy(max_tags=1))
+                       policy=GenerationPolicy(max_tags=1),
+                       closed_config=ClosedRunConfig())
     responses = {
         "tag_003": (5, 1),
         "tag_004": (5, 5),
@@ -878,13 +917,12 @@ def test_closed_produce_skips_source_dir(dir_type, session, content_fixture,
     dir_def, dir_tags, dir_id, (name_a, name_b) = _SOURCE_DIR_CASES[dir_type]
     _seed_library(dirs=_DEFAULT_DIRS + [dict(dir_def)],
                   extra=list(dir_tags))
-    monkeypatch.setattr(closed_module, "get_settings",
-                        lambda: Settings(closed_batch_size=50))
-    spec = _build_spec(session, content_fixture, run_id="r2")
-    library = try_load_library()
-    tag_ids = {t["tag_id"] for t in dir_tags}
 
     # 前置：来源目录的两条标签确实在召回范围内（过滤发生在 produce 内）
+    spec = _build_spec(session, content_fixture, run_id="r2",
+                       closed_config=ClosedRunConfig(batch_size=50))
+    library = try_load_library()
+    tag_ids = {t["tag_id"] for t in dir_tags}
     recalled = recall_candidates(
         library, MOCK_EMBEDDER, embed_content_texts(content_fixture), top_k=50)
     assert {c.tag_id for c in recalled} >= tag_ids
@@ -1061,7 +1099,8 @@ def test_produce_trace_full_funnel(session, content_fixture, monkeypatch):
     """
     _seed_funnel_library()
     spec = _build_spec(session, content_fixture, run_id="r20",
-                       policy=GenerationPolicy(max_tags=1))
+                       policy=GenerationPolicy(max_tags=1),
+                       closed_config=ClosedRunConfig())
     responses = {
         "tag_001": (5, 5),   # 全场最高 → kept
         "tag_004": (5, 1),   # 过门但名额被截 → m_cap
@@ -1100,7 +1139,8 @@ def test_produce_trace_none_matches_no_trace(session, content_fixture,
     monkeypatch.setattr(closed_module, "get_settings",
                         lambda: Settings(closed_batch_size=50))
     spec = _build_spec(session, content_fixture, run_id="r22",
-                       policy=GenerationPolicy(max_tags=5))
+                       policy=GenerationPolicy(max_tags=5),
+                       closed_config=ClosedRunConfig(batch_size=50))
     responses = {
         "tag_001": (5, 5),   # kept
         "tag_002": (2, 2),   # 门控丢弃（采集路径也要走过）
@@ -1228,6 +1268,19 @@ class _GenScriptedLLM:
             usage={}, raw={}, ok=True)
 
 
+def _gen_leg_cfg(**overrides) -> ClosedRunConfig:
+    """生成腿用例的公共 legacy 配置（与 _gen_leg_settings 同值——v2 起
+    producer 走显式 closed_config，settings 回落形态=质量档不再承载
+    v1 语义）。字段名 = ClosedRunConfig 键。"""
+    values = dict(batch_size=50, generate_recall=True,
+                  recall_top_k=2,
+                  generate_recall_count=5,
+                  generate_recall_min_cos=0.45,
+                  recall_mode="global")
+    values.update(overrides)
+    return ClosedRunConfig(**values)
+
+
 def _gen_leg_settings(**overrides) -> Settings:
     """生成腿用例的公共 Settings：开关开 + 批大小放大。
 
@@ -1254,7 +1307,8 @@ def test_generate_leg_rescues_missed_candidate(session, content_fixture,
     _seed_library()
     monkeypatch.setattr(closed_module, "get_settings",
                         lambda: _gen_leg_settings())
-    spec = _build_spec(session, content_fixture, run_id="r30")
+    spec = _build_spec(session, content_fixture, run_id="r30",
+                       closed_config=_gen_leg_cfg())
     embedder = _GenLegEmbedder()
 
     # 前置证明：向量腿（top_k=2）不含 tag_006——它只能来自生成腿
@@ -1304,13 +1358,10 @@ def test_generate_leg_tone_extends_vector_queries(session, content_fixture,
     tag_006 的 recall = 1.0 来自向量腿。
     """
     _seed_library()
-    monkeypatch.setattr(closed_module, "get_settings",
-                        lambda: _gen_leg_settings(
-                            closed_generate_recall_min_cos=2.0,
-                            recall_top_k_per_type=2))
-    # 嵌入替身按文本查表,校准锚定单场景文本宇宙——裁掉夹具第二场景
     content_fixture.content.scenes = [content_fixture.content.scenes[0]]
-    spec = _build_spec(session, content_fixture, run_id="r30")
+    spec = _build_spec(session, content_fixture, run_id="r30",
+                       closed_config=_gen_leg_cfg(
+                           generate_recall_min_cos=2.0))
     embedder = _GenLegEmbedder()
 
     # 前置证明：无 tone 的向量腿查询召回不到 tag_006
@@ -1358,19 +1409,19 @@ def test_generate_leg_off_by_default(monkeypatch, session,
     覆盖「真实形态输出经元素归一」路径。
     """
     _seed_library()
-    monkeypatch.setattr(closed_module, "get_settings",
-                        lambda: _gen_leg_settings(
-                            closed_generate_recall_min_cos=2.0))
-    # r42：哈希门在候选池 {tag_001,tag_002,tag_004,tag_005} 中选中
-    # {tag_001,tag_002,tag_005}，保证输出非空（非假绿）。
-    spec = _build_spec(session, content_fixture, run_id="r42")
+    spec = _build_spec(session, content_fixture, run_id="r42",
+                       closed_config=_gen_leg_cfg(
+                           generate_recall_min_cos=2.0))
     out_on = ClosedTagProducer().produce(spec, MOCK_LLM,
                                           MOCK_EMBEDDER)
     monkeypatch.setattr(closed_module, "get_settings",
                         lambda: Settings(closed_batch_size=50,
                                          recall_top_k_per_type=2,
                                          closed_recall_mode="global"))
-    spec2 = _build_spec(session, content_fixture, run_id="r42")
+    spec2 = _build_spec(
+        session, content_fixture, run_id="r42",
+        closed_config=ClosedRunConfig(batch_size=50, recall_top_k=2,
+                                      recall_mode="global"))
     out_off = ClosedTagProducer().produce(spec2, MOCK_LLM,
                                            MOCK_EMBEDDER)
     assert out_on == out_off and out_on  # 全等且非空（非假绿）
@@ -1380,9 +1431,8 @@ def test_generate_leg_transport_failure_degrades(session, content_fixture,
                                                  monkeypatch):
     """(d) 传输失败降级：一次调用不重试，produce 照常产出，无生成批。"""
     _seed_library()
-    monkeypatch.setattr(closed_module, "get_settings",
-                        lambda: _gen_leg_settings())
-    spec = _build_spec(session, content_fixture, run_id="r32")
+    spec = _build_spec(session, content_fixture, run_id="r32",
+                       closed_config=_gen_leg_cfg())
 
     class _FailGenLLM(MOCK_LLM.__class__):
         def complete(self, messages, run_id):
@@ -1417,10 +1467,9 @@ def test_generate_leg_parse_retry_then_degrade(session, content_fixture,
                                                monkeypatch):
     """(e) 两次不可解析降级：重调一次带纠正提示，仍失败空列表不抛错。"""
     _seed_library()
-    monkeypatch.setattr(closed_module, "get_settings",
-                        lambda: _gen_leg_settings())
     # r39：哈希门在候选池中选中 tag_004，保证向量腿输出非空（非假绿）。
-    spec = _build_spec(session, content_fixture, run_id="r39")
+    spec = _build_spec(session, content_fixture, run_id="r39",
+                       closed_config=_gen_leg_cfg())
 
     class _BadGenLLM:
         """生成 prompt 恒返回不可解析文本；判定 prompt 走 mock 分流。"""
@@ -1453,9 +1502,8 @@ def test_generate_leg_disabled_by_default(session, content_fixture,
                                            monkeypatch):
     """(f) 默认关：不传 closed_generate_recall 时零生成调用。"""
     _seed_library()
-    monkeypatch.setattr(closed_module, "get_settings",
-                        lambda: Settings(closed_batch_size=50))
-    spec = _build_spec(session, content_fixture, run_id="r34")
+    spec = _build_spec(session, content_fixture, run_id="r34",
+                       closed_config=ClosedRunConfig(batch_size=50))
 
     class _GenSpyLLM(MOCK_LLM.__class__):
         def __init__(self):
@@ -1563,34 +1611,35 @@ def test_parse_gen_output_dual_forms():
 
 def test_producer_none_config_matches_defaults(session, content_fixture,
                                                 monkeypatch):
-    """回归锚（生产链红线，v5 语义）：closed_config=None 回落 settings 现值
-    ——与显式 from_settings(settings) 注入的产出整行一致（sf/confidence/
-    evidence_scores/tag_id/target 全字段，dataclass eq）。
-
-    settings 刻意取非默认值（global 召回 + Z=0.6）：v5 路径上 settings
-    可分辨的读点是 recall_mode/selection_threshold（scorer_evi_weights
-    无 settings 字段——两臂恒取数据类缺省），None 误取数据类缺省
-    （per_dir / Z=0.5）即破整行相等。数值锚经 mock 哈希键（scorer_rel/
-    scorer_evi|desc/scorer_evi|dialogue）镜像现算。
-    """
+    """回归锚（生产链红线）：closed_config=None 回落 from_settings——
+    v2 起回落形态=质量档（拍板 9，config 级整字段断言）；v1 回落语义的
+    产出锚由显式 legacy cfg 承载（数值锚 mirror v5 公式，mock 哈希键
+    scorer_rel/scorer_evi|desc/scorer_evi|dialogue）。"""
+    from tagplatform.services.generation.closed.run_config import (
+        config_for_spec, from_settings as _from_settings)
     _seed_library()
     settings = Settings(closed_recall_mode="global", closed_batch_size=50,
                         closed_selection_threshold=0.6)
     monkeypatch.setattr(closed_module, "get_settings", lambda: settings)
+    # 回落同源（config 级）：None → producer._config_for_spec →
+    # from_settings(get_settings())（monkeypatch 经 producer 模块绑定生效）
+    spec_none = _build_spec(session, content_fixture, run_id="r70",
+                            closed_config=None)
+    assert closed_module._config_for_spec(spec_none) == _from_settings(
+        settings)
+    assert closed_module._config_for_spec(spec_none).config_version == 2
+    assert closed_module._config_for_spec(
+        spec_none).recall_strategies is not None
+    # 产出数值锚（legacy 显式 cfg——旧回落语义的承载方式；settings 刻意
+    # 非默认：global 召回 + Z=0.6 可分辨误取缺省的回归）
     llm = MOCK_LLM
     out_none = ClosedTagProducer().produce(
         _build_spec(session, content_fixture, run_id="r70",
-                    closed_config=None),
+                    closed_config=ClosedRunConfig(
+                        recall_mode="global", batch_size=50,
+                        selection_threshold=0.6)),
         llm, MOCK_EMBEDDER)
-    out_explicit = ClosedTagProducer().produce(
-        _build_spec(session, content_fixture, run_id="r70",
-                    closed_config=from_settings(settings)),
-        llm, MOCK_EMBEDDER)
-    # 整行逐字段一致（含 relevance_score/confidence/evidence_scores/
-    # target_*）；非空防「双方恒空」假绿。回落源的分辨力在这条整行相等：
-    # global 召回序 + Z=0.6 选择下，None 误取数据类缺省（per_dir/Z=0.5）
-    # 即破相等
-    assert out_none == out_explicit and out_none
+    assert out_none
     # 数值锚：v5 公式镜像现算（哈希键与 MockLLM 模式 D 同源）
     from tagplatform.capabilities.llm.mock import _score_five_point
     semb = {c.tag_id: c.score for c in recall_candidates(
@@ -1630,7 +1679,8 @@ def test_gate_threshold_changes_drop(session, content_fixture, monkeypatch):
     llm = _ScriptedLLM(responses)
     # 对照臂：默认门控 0.75 → rel=2 整条丢弃（只出 rel=5 的 tag_002）
     out_default = ClosedTagProducer().produce(
-        _build_spec(session, content_fixture, run_id="r71"), llm,
+        _build_spec(session, content_fixture, run_id="r71",
+                    closed_config=ClosedRunConfig()), llm,
         MOCK_EMBEDDER)
     assert {t.tag_id for t in out_default} == {"tag_002"}
     # 低阈值臂：Srel=0.25 不小于 0.25 → tag_001 放行（M=10 富余，rest
@@ -1691,7 +1741,8 @@ def test_sf_weights_change_ranking(session, content_fixture, monkeypatch):
     }
     llm = _ScriptedLLM(responses)
     out_default = ClosedTagProducer().produce(
-        _build_spec(session, content_fixture, run_id="r72"), llm,
+        _build_spec(session, content_fixture, run_id="r72",
+                    closed_config=ClosedRunConfig()), llm,
         embedder)
     out_extreme = ClosedTagProducer().produce(
         _build_spec(session, content_fixture, run_id="r72",
@@ -2113,3 +2164,268 @@ def test_v5_character_scope_multi_mount(session, content_fixture):
              c.get("target_id", "")): c
             for c in trace.snapshot()["candidates"]}
     assert ("tag_401", "character", "char_001") in snap
+
+
+# ---- 闭环策略化 T6：top_select（全局保留=纯 top-M）+ producer v2 编排 ----
+
+def _srow(tag_id: str, sf: float) -> SelectionRow:
+    return SelectionRow(sf=sf, tag_id=tag_id, dir_id="dir_genre",
+                        applicability=4, evidence=[],
+                        mount=Mount(SCOPE_CONTENT, "a1"))
+
+
+def test_top_select_pure_top_m():
+    """全局保留（纯 top-M）：按 sf 降序取前 M；trace kept/m_cap 口径同
+    global_select（实例键同款）。"""
+    trace = ProduceTrace()
+    rows = [_srow(f"t{i}", 0.1 * i) for i in range(1, 7)]
+    trace.add_candidates([TraceCandidate(tag_id=r.tag_id, tag_name=r.tag_id,
+                                         dir_id=r.dir_id, recall=0.0,
+                                         batch=0) for r in rows])
+    selected = top_select(rows, max_tags=4, trace=trace)
+    assert [r.tag_id for r in selected] == ["t6", "t5", "t4", "t3"]
+    snap = trace.snapshot()["candidates"]
+    kept = sorted(c["tag_id"] for c in snap if c["outcome"] == "kept")
+    m_cap = sorted(c["tag_id"] for c in snap if c["outcome"] == "m_cap")
+    assert kept == ["t3", "t4", "t5", "t6"]
+    assert m_cap == ["t1", "t2"]
+
+
+def test_top_select_pool_smaller_than_m():
+    """池小于 M → 全保留（不补假行、不报错——Review Focus 5）。"""
+    rows = [_srow("a", 0.2), _srow("b", 0.1)]
+    assert [r.tag_id for r in top_select(rows, max_tags=4,
+                                         trace=None)] == ["a", "b"]
+
+
+class _V2ScriptedLLM:
+    """v2 策略链桩：按 prompt 形态分流——LLM 召回（裸数组契约）回放
+    recall_ids；重排（RERANK_GOAL「整体重排」锚）回放 rerank_ids（带
+    reason）；其余按 v5 平契约 {tag_id: (rel, evi)} 回放（复用
+    _v5_scripted_items）。"""
+
+    def __init__(self, responses: dict[str, tuple[int, int]],
+                 recall_ids: list[str], rerank_ids: list[str] | None = None):
+        self._responses = responses
+        self._recall_ids = recall_ids
+        self._rerank_ids = rerank_ids
+        self.requests: list = []
+
+    def complete(self, messages, run_id):
+        self.requests.append(messages)
+        text = messages[0]["content"]
+        if "整体重排" in text:
+            body = json.dumps({"tags": [
+                {"tag_id": tid, "reason": f"重排依据{tid}"}
+                for tid in self._rerank_ids]}, ensure_ascii=False)
+        elif "JSON 数组" in text and "# 输出格式" in text:
+            body = json.dumps(self._recall_ids, ensure_ascii=False)
+        else:
+            body = json.dumps(
+                {"tags": _v5_scripted_items(text, self._responses)},
+                ensure_ascii=False)
+        return LLMResponse(content=body, usage={}, raw={}, ok=True)
+
+
+def _v2_cfg(**kw) -> ClosedRunConfig:
+    """质量档 v2 配置（可覆盖字段；裸缺省 legacy 由 _v2_cfg 显式覆写）。"""
+    from tagplatform.services.generation.closed.run_config import (
+        RANK_LLM_RANK, RANK_RELEVANCE_EST, RankStrategySpec,
+        RECALL_LLM_GLOBAL, RECALL_VECTOR_GLOBAL, RecallStrategySpec)
+    base = dict(
+        recall_strategies=(RecallStrategySpec(RECALL_VECTOR_GLOBAL),
+                           RecallStrategySpec(RECALL_LLM_GLOBAL, 5)),
+        ranking_strategies=(RankStrategySpec(RANK_RELEVANCE_EST),
+                            RankStrategySpec(RANK_LLM_RANK)),
+        retention="global", rrf_k=60, config_version=2)
+    base.update(kw)
+    return ClosedRunConfig(**base)
+
+
+def test_v2_quality_tier_end_to_end(session, content_fixture):
+    """质量档端到端：组合池含两源、rerank 只见过门候选、最终
+    relevance_score = RRF 归一分（两行 Sf 序互逆 → 对称同分 ≤1）、
+    输出 ≤M 且映射面（evidence/reason）与 v1 同款。"""
+    _seed_library()
+    spec = _build_spec(session, content_fixture, run_id="rv2a",
+                       policy=GenerationPolicy(max_tags=10),
+                       closed_config=_v2_cfg())
+    llm = _V2ScriptedLLM(
+        responses={"tag_001": (5, 5), "tag_003": (4, 4),
+                   "tag_002": (1, 1), "tag_004": (1, 1),
+                   "tag_005": (1, 1), "tag_006": (1, 1)},
+        recall_ids=["tag_001", "tag_003", "tag_005", "tag_002", "tag_006"],
+        rerank_ids=["tag_003", "tag_001"])
+    out = ClosedTagProducer().produce(spec, llm, MOCK_EMBEDDER)
+    rerank_req = next(r[0]["content"] for r in llm.requests
+                      if "整体重排" in r[0]["content"])
+    # rerank 只见过门者（tag_001/tag_003），不见门控外标签
+    assert "tag_001" in rerank_req and "tag_003" in rerank_req
+    assert "tag_002" not in rerank_req
+    assert {t.tag_id for t in out} == {"tag_001", "tag_003"}
+    # RRF 归一分：两行 RRF 对称（Sf 序互逆）→ 同分且 ∈ (0, 1]
+    scores = sorted((t.relevance_score for t in out), reverse=True)
+    assert abs(scores[0] - scores[1]) < 1e-9
+    assert 0 < scores[0] <= 1.0
+    assert all(set(t.evidence_scores) == {"desc", "dialogue"} for t in out)
+    assert all(t.applicability_reason for t in out)
+    assert {t.tag_id for t in out} <= {tid for tid, *_ in _LIB_TAGS}
+
+
+def test_v2_llm_rank_standalone_uses_full_pool(session, content_fixture):
+    """仅 llm_rank：重排输入 = 全部内容候选（无门控前提——Review Focus 3）；
+    产出按 (k−i)/k 计分、reason 来自重排、evidence_scores 空且
+    confidence=0（无相关性判定）。"""
+    from tagplatform.services.generation.closed.run_config import (
+        RANK_LLM_RANK, RankStrategySpec, RECALL_LLM_GLOBAL,
+        RecallStrategySpec)
+    _seed_library()
+    spec = _build_spec(session, content_fixture, run_id="rv2b",
+                       policy=GenerationPolicy(max_tags=10),
+                       closed_config=_v2_cfg(
+                           recall_strategies=(
+                               RecallStrategySpec(RECALL_LLM_GLOBAL, 3),),
+                           ranking_strategies=(
+                               RankStrategySpec(RANK_LLM_RANK),),
+                           target_scopes=("content",)))
+    llm = _V2ScriptedLLM(responses={},
+                         recall_ids=["tag_001", "tag_003", "tag_005"],
+                         rerank_ids=["tag_005", "tag_001", "tag_003"])
+    out = ClosedTagProducer().produce(spec, llm, MOCK_EMBEDDER)
+    rerank_req = next(r[0]["content"] for r in llm.requests
+                      if "整体重排" in r[0]["content"])
+    # 输入域 = 全池 3 条（含 llm 召回第 3 名 tag_005——无门控淘汰）
+    for tid in ("tag_001", "tag_003", "tag_005"):
+        assert tid in rerank_req
+    scores = {t.tag_id: t.relevance_score for t in out}
+    assert scores == pytest.approx(
+        {"tag_005": 2 / 3, "tag_001": 1 / 3, "tag_003": 0.0})
+    assert all(t.applicability_reason.startswith("重排依据") for t in out)
+    assert all(set(t.evidence_scores) == set() for t in out)
+    assert all(t.confidence == 0.0 for t in out)
+
+
+def test_v2_retention_policy_dispatch(session, content_fixture,
+                                      monkeypatch):
+    """保留策略分派：默认 global → top_select；retention="per_dir" →
+    global_select（现有效目录保底原样）。"""
+    from tagplatform.services.generation.closed.run_config import (
+        RANK_RELEVANCE_EST, RankStrategySpec, RECALL_LLM_GLOBAL,
+        RecallStrategySpec)
+    _seed_library()
+    calls: list[str] = []
+    real_top = closed_module.top_select
+    real_global = closed_module.global_select
+    monkeypatch.setattr(
+        closed_module, "top_select",
+        lambda rows, **kw: (calls.append("top"), real_top(rows, **kw))[1])
+    monkeypatch.setattr(
+        closed_module, "global_select",
+        lambda rows, **kw: (calls.append("global"),
+                            real_global(rows, **kw))[1])
+    llm = _V2ScriptedLLM(responses={"tag_001": (5, 5), "tag_003": (4, 4),
+                                    "tag_005": (1, 1)},
+                         recall_ids=["tag_001", "tag_003", "tag_005"])
+    spec = _build_spec(session, content_fixture, run_id="rv2c1",
+                       closed_config=_v2_cfg(
+                           recall_strategies=(
+                               RecallStrategySpec(RECALL_LLM_GLOBAL, 3),),
+                           ranking_strategies=(
+                               RankStrategySpec(RANK_RELEVANCE_EST),),
+                           target_scopes=("content",)))
+    ClosedTagProducer().produce(spec, llm, MOCK_EMBEDDER)
+    assert calls[-1] == "top"
+    spec2 = _build_spec(session, content_fixture, run_id="rv2c2",
+                        closed_config=_v2_cfg(
+                            recall_strategies=(
+                                RecallStrategySpec(RECALL_LLM_GLOBAL, 3),),
+                            ranking_strategies=(
+                                RankStrategySpec(RANK_RELEVANCE_EST),),
+                            retention="per_dir",
+                            target_scopes=("content",)))
+    ClosedTagProducer().produce(spec2, llm, MOCK_EMBEDDER)
+    assert calls[-1] == "global"
+
+
+def test_v2_mount_supply_defense(session, content_fixture):
+    """挂载池供给防御（纵深）：粒度含挂载级 + 召回无向量策略 →
+    ValueError（API 校验的前置兜底，spec §5.7）。"""
+    from tagplatform.services.generation.closed.run_config import (
+        RANK_RELEVANCE_EST, RankStrategySpec, RECALL_LLM_GLOBAL,
+        RecallStrategySpec)
+    _seed_library()
+    spec = _build_spec(session, content_fixture, run_id="rv2d",
+                       closed_config=_v2_cfg(
+                           recall_strategies=(
+                               RecallStrategySpec(RECALL_LLM_GLOBAL),),
+                           ranking_strategies=(
+                               RankStrategySpec(RANK_RELEVANCE_EST),),
+                           target_scopes=("scene",)))
+    with pytest.raises(ValueError, match="挂载级"):
+        ClosedTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
+
+
+def test_v1_path_unchanged(session, content_fixture, monkeypatch):
+    """v1 兼容路径：裸 ClosedRunConfig()（recall_strategies=None）走旧段，
+    不进策略链（Review Focus 2 的 producer 侧锚）。"""
+    _seed_library()
+    spec = _build_spec(session, content_fixture, run_id="rv1x",
+                       closed_config=ClosedRunConfig())
+    monkeypatch.setattr(
+        closed_module, "run_recall_strategies",
+        lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError("v1 路径不应调用策略链")))
+    out = ClosedTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
+    assert out and all(t.origin == "catalog" for t in out)
+
+
+def test_produce_none_config_end_to_end(session, content_fixture):
+    """生产缺省路径端到端（终评补救）：closed_config=None → from_settings
+    → v2 质量档，直接 produce 走策略链成功（MockLLM 已学 llm_recall/rerank
+    契约）——None 回落路径不再是仅 config 级断言。"""
+    _seed_library()
+    spec = _build_spec(session, content_fixture, run_id="rnone")
+    out = ClosedTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
+    assert out and all(t.origin == "catalog" for t in out)
+    assert len(out) <= 10  # M 上限
+
+
+def test_v2_rrf_drops_have_no_scored_outcome(session, content_fixture):
+    """RRF 组合淘汰的过门行终态不得停留 "scored"（终评 I2：漏斗不变量
+    ——scored 是瞬态中间态，snapshot 须收敛到 kept/m_cap/gate）。
+
+    60 标签库、gate=0 全过门 → Sf 序前 50 进 RRF、重排前 20 哈希子集——
+    第 51-60 名中未被重排救回者若停留 scored 即破不变量。"""
+    extra = [(f"tag_x{i:02d}", f"扩展{i}", "dir_genre", "扩展标签")
+             for i in range(54)]
+    # 直接重写库：默认 6 条 + 54 条 = 60，全部 content scope
+    tags = [{"tag_id": tid, "dir_id": dir_id, "tag_name": name,
+             "tag_type": "val_fixed", "description": desc,
+             "status": "active"}
+            for tid, name, dir_id, desc in _LIB_TAGS + extra]
+    write_library(library_root(), dirs=_DEFAULT_DIRS, tags=tags)
+    # gate=0 强制全过门（60 条）→ Sf 序前 50 进 RRF，31 条被淘汰——
+    # 这些行若停留 relevance 腿预填的 "scored" 终态即破漏斗不变量
+    spec = _build_spec(
+        session, content_fixture, run_id="rrfdrain",
+        policy=GenerationPolicy(max_tags=10),
+        # 召回 top_k=60（全池）+ gate=0（全过门）→ Sf 序 60 条中前 50 进
+        # RRF，10 条被组合淘汰（终评 I2 泄漏场景）
+        closed_config=_v2_cfg(
+            gate_threshold=0.0,
+            recall_strategies=(
+                _v2_cfg().recall_strategies[0].__class__(
+                    _v2_cfg().recall_strategies[0].type, 60),
+                _v2_cfg().recall_strategies[1].__class__(
+                    _v2_cfg().recall_strategies[1].type, 60))))
+    # MOCK_LLM 已学全契约（llm_recall 裸数组/relevance 批判/重排 tags+reason）
+    # ——60 候选全过门（mock 分 4/5）→ Sf 序前 50 进 RRF、重排哈希前 20，
+    # 31 条 RRF 外（终评 I2 泄漏场景）
+    trace = ProduceTrace()
+    out = ClosedTagProducer().produce(spec, MOCK_LLM, MOCK_EMBEDDER, trace=trace)
+    assert out and len(out) <= 10
+    outcomes = [c["outcome"] for c in trace.snapshot()["candidates"]]
+    assert outcomes, "trace 候选册不应为空——本用例池非空"
+    assert all(o in ("kept", "m_cap", "gate", "unmentioned")
+               for o in outcomes), (
+        f"scored 泄漏：{sorted(set(outcomes))}")

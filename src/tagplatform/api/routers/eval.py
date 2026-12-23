@@ -47,6 +47,7 @@ from tagplatform.orchestration.eval import (
     ClosedConfigDefaultsOut,
     DatasetInfoOut,
     DatasetRootOut,
+    LibraryFilesOut,
     MovieDetailOut,
     MovieRefOut,
     MovieSummaryOut,
@@ -74,32 +75,59 @@ websearch_router = APIRouter(prefix="/api/v1/eval/websearch")
 
 
 class MovieSelection(BaseModel):
-    """选片请求：mode 三态（preset30 固定 seed 抽样 / all / custom 显式清单），
-    ids 仅 custom 需要（越权/为空由服务层校验 → 400）。"""
+    """选片请求：mode 三态+preset10（闭环策略化 T7：试点 30→10，拍板 10b
+    ——preset30 保留为旧载荷/留痕兼容）/ all / custom 显式清单，ids 仅
+    custom 需要（越权/为空由服务层校验 → 400）。"""
 
-    mode: Literal["preset30", "all", "custom"]
+    mode: Literal["preset30", "preset10", "all", "custom"]
     ids: list[str] | None = None
 
 
-class ClosedRecallConfigRequest(BaseModel, extra="forbid"):
-    """召回段 per-run 覆盖（closed-run-config 2026-12）：全字段
-    None=未覆盖（回落 settings 现值；0/false 是合法显式值）。
-    `frame_budget` 无界——0=纯文本不发帧、负值=旧 v8 头/中/尾三帧
-    对照臂，三种态都要能显式表达，故不加 ge。"""
+class RecallStrategyIn(BaseModel, extra="forbid"):
+    """召回策略条目（闭环策略化 2026-12-23）：type 六值词表（full /
+    vector_global / vector_per_dir / llm_global / llm_per_dir /
+    generate）；top_k 供向量/LLM 策略的 K（缺省 50——full/generate
+    忽略）。"""
 
-    recall_mode: Literal["per_dir", "global"] | None = None
-    recall_multiplier: int | None = Field(default=None, ge=1)
-    recall_per_dir_cap: int | None = Field(default=None, ge=0)
+    type: Literal["full", "vector_global", "vector_per_dir", "llm_global",
+                  "llm_per_dir", "generate"]
+    top_k: int | None = Field(default=None, ge=1, le=200)
+
+
+class RankStrategyIn(BaseModel, extra="forbid"):
+    """排序策略条目（闭环策略化 2026-12-23）：relevance_est 相关性估计
+    （现 v5 打分链）/ llm_rank LLM 重排（带 reason）。"""
+
+    type: Literal["relevance_est", "llm_rank"]
+
+
+class ClosedRecallConfigRequest(BaseModel, extra="forbid"):
+    """召回段 per-run 覆盖（v2 策略化，闭环策略化 2026-12-23）：全字段
+    None=未覆盖（回落 settings 现值；0/false 是合法显式值）。
+    `strategies` 缺省=质量档 [向量全局+LLM全局]（拍板 9）；v1 的
+    recall_mode/generate_recall 两键已随策略清单退役（旧客户端 422——
+    spec §6 预期破坏）。`frame_budget` 无界——0=纯文本不发帧、负值=旧
+    v8 头/中/尾三帧对照臂，三种态都要能显式表达，故不加 ge。"""
+
+    strategies: list[RecallStrategyIn] | None = Field(
+        default=None, min_length=1, max_length=6)
+    multiplier: int | None = Field(default=None, ge=1)
+    per_dir_cap: int | None = Field(default=None, ge=0)
     batch_size: int | None = Field(default=None, ge=1)
     frame_budget: int | None = None
-    generate_recall: bool | None = None
 
 
 class ClosedRankingConfigRequest(BaseModel, extra="forbid"):
-    """排序段 per-run 覆盖：max_tags/selection_threshold/gate_threshold
-    数值域在此把关；两个权重串的「三非负数、和>0、NaN/Inf 拒收」在
-    编排层经 resolve_eval_config 校验（400 带字段名）。"""
+    """排序段 per-run 覆盖（v2 策略化）：strategies 缺省=质量档
+    [相关性估计+LLM排序]、retention 缺省 global（纯 top-M）；组内缺省
+    RRF k=60。max_tags/selection_threshold/gate_threshold 数值域在此
+    把关；两个权重串的「三非负数、和>0、NaN/Inf 拒收」在编排层经
+    resolve_eval_config 校验（400 带字段名）。"""
 
+    strategies: list[RankStrategyIn] | None = Field(
+        default=None, min_length=1, max_length=2)
+    retention: Literal["global", "per_dir"] | None = None
+    rrf_k: int | None = Field(default=None, ge=1)
     max_tags: int | None = Field(default=None, ge=0)
     selection_threshold: float | None = Field(default=None, ge=0, le=1)
     sf_weights: str | None = None
@@ -336,6 +364,18 @@ def start_run(
         target_scopes=payload.target_scopes,
         strategy=payload.strategy,
         input_modality=payload.input_modality)
+
+
+@router.get("/library-files", response_model=LibraryFilesOut)
+def list_library_files(
+    dataset_root: str | None = None,
+    _admin: AuthUser = Depends(require_admin),
+    service=Depends(get_closed_eval),
+) -> LibraryFilesOut:
+    """数据集根下顶层标签库 xlsx 枚举（闭环策略化 T7，标签库下拉数据源，
+    spec §9.1 拍板 10a）：root 解析 = 参数 ?? 进程 override ?? settings；
+    不存在/非目录 → 400；只列顶层（不递归）、按文件名排序、仅基名。"""
+    return eval_orch.list_library_files(service, dataset_root)
 
 
 @router.get("/config-defaults", response_model=ClosedConfigDefaultsOut)
