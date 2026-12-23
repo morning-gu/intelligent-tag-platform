@@ -56,6 +56,7 @@ def render_target_characters(
         lines.append(f"- 姓名：{char.name}")
         if include_description and char.description:
             lines.append(f"  - 描述：{char.description}")
+        lines.append("  - 出场场景：" + "、".join(char.visible_scene_ids))
     return "\n".join(lines)
 
 

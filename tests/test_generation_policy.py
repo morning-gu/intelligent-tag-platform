@@ -85,6 +85,10 @@ def test_open_max_tags_per_dir_caps_output(content_fixture, tmp_path):
 
 
 def test_derive_open_caps():
+    defaults = dict(default_cap=15, default_per_dir=3)
+    assert derive_open_caps(None, None, 5, **defaults) == (15, 3)
+    assert derive_open_caps(5, None, 5, **defaults) == (5, 1)
+    assert derive_open_caps(None, 1, 5, **defaults) == (15, 1)
     """拍板 1/8 + Review Focus 2：ceil 派生、显式 per_dir 优先、除零守卫、未设回落。"""
     assert derive_open_caps(5, None, 3) == (5, 2)      # ceil(5/3)=2
     assert derive_open_caps(4, None, 3) == (4, 2)      # ceil(4/3)=2

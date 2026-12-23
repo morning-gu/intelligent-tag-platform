@@ -237,6 +237,42 @@ def test_stage2_sees_all_merged_tags_but_judge_never_backfills(tmp_path, content
     )
 
 
+def test_generic_scene_meme_locates_scene_before_mount(tmp_path, content_fixture, monkeypatch):
+    class Web:
+        def __init__(self, spec, settings, llm, dirs):
+            assert any(d.scope == "scene" for d in dirs)
+            self.audit = {}
+
+        async def collect_async(self, dropped):
+            return [replace(candidate("g", "社死", "web_generic"), level="scene",
+                            dir_id="ds", dir_path="情节事件", scenes=())]
+
+    monkeypatch.setattr(pipeline, "WebSearch", Web)
+    spec = make_spec(content_fixture)
+    spec.library = TagLibrary(
+        [Directory("ds", "情节事件", DIR_DYNAMIC, "scene")],
+        [TagDef("t", "ds", "聚餐", description="多人共同就餐")],
+    )
+    tags = pipeline.run_open_generation(
+        spec, MockLLMClient(), MockEmbedder(), report_dir=tmp_path,
+        settings=Settings(use_mock_llm=True, open_library_enabled=False, mtg_modalities="script"),
+    )
+    tag = next(t for t in tags if t.tag_name == "社死")
+    assert tag.target_type == "scene"
+    assert tag.target_id in {s.scene_id for s in spec.content.content.scenes}
+
+
+def test_generic_meme_reservation_respects_caps(content_fixture):
+    spec = make_spec(content_fixture, quota=1)
+    common = [candidate("a", "普通", "stage2"), candidate("g", "热词", "web_generic")]
+    verdicts = {c.candidate_id: SimpleNamespace(value=5-i, evidence_scene_ids=(), confidence=1)
+                for i, c in enumerate(common)}
+    audit = PipelineAudit("a", "t", "m", "j", library=dict(size=0, truncated=[]))
+    tags = mount(spec, common, [], verdicts, {k: AlignmentResult("new", 0) for k in verdicts},
+                 audit, content_cap=1)
+    assert [t.tag_name for t in tags] == ["热词"]
+
+
 def test_judge_mount_and_blind_review(tmp_path, content_fixture, monkeypatch):
     class Web:
         def __init__(self, *args):
@@ -535,8 +571,11 @@ def test_align_matches_within_candidate_directory_and_fans_out_verify(content_fi
             text = messages[-1]["content"]
             verify_calls.append(text)
             assert "- 候选标签：高能打斗戏" in text and "已有标签：高能打斗" in text
+            assert "已有释义：精彩打斗" in text and "相似度：" not in text
+            assert "目录路径：名场面" in text and "目录定义：定义" in text
+            assert "候选释义：释义" in text or "候选释义：幕后排练" in text
             return LLMResponse(
-                json.dumps({"results": [{"candidate": "高能打斗戏", "same": True}]}),
+                json.dumps({"results": [{"candidate": "高能打斗戏", "same": "幕后排练" not in text}]}),
                 {},
                 {},
                 True,
@@ -554,6 +593,18 @@ def test_align_matches_within_candidate_directory_and_fans_out_verify(content_fi
     assert matches["s1_sim"].replace and matches["s1_sim"].tag_id == "ts_sim"
     assert matches["s2_sim"].replace and matches["s2_sim"].tag_id == "ts_sim"
     assert len(verify_calls) == 1
+
+    from dataclasses import replace
+
+    other = replace(rows[-1], candidate_id="s3_sim", desc="幕后排练", target=Target("scene", "s3"))
+    verify_calls.clear()
+    audit = {}
+    compared = align(spec, cfg, Model(), [*rows, other], MockEmbedder(), {}, audit)
+    last = audit["align"][-1]
+    assert last["initial_band"] == "suspect" and last["band"] == "new"
+    assert last["verified_same"] is False and audit["initial_bands"]["suspect"] >= 3
+    assert len(verify_calls) == 2
+    assert compared["s1_sim"].replace and not compared["s3_sim"].replace
 
 
 def test_align_recalls_by_description_and_records_rejected_match(content_fixture):

@@ -28,11 +28,15 @@ async def _verify(spec, client, batch, matches, audit, number):
         lines = ["## 待复核标签对"]
         for c in pending.values():
             match = matches[c.candidate_id]
+            existing = spec.library.tag(match.tag_id)
             lines.extend(
                 [
                     f"- 候选标签：{c.tag}",
                     f"  - 已有标签：{match.name}",
-                    f"  - 相似度：{match.similarity:.4f}",
+                    f"  - 候选释义：{c.desc or '未提供'}",
+                    f"  - 已有释义：{existing.description if existing and existing.description else '未提供'}",
+                    f"  - 目录路径：{c.dir_path}",
+                    f"  - 目录定义：{c.dir_description or '未提供'}",
                 ]
             )
         if attempt:
@@ -143,7 +147,8 @@ async def align_async(spec, settings, client, rows, embedder, cache, audit):
     if settings.open_library_verify_enabled and suspects:
         pair_groups = defaultdict(list)
         for c in suspects:
-            pair_groups[(normalize_key(c.tag), matches[c.candidate_id].tag_id)].append(c)
+            # 释义不同的同名候选可能只有一条与库词等价，不能共享复核结论。
+            pair_groups[(normalize_key(c.tag), c.desc, matches[c.candidate_id].tag_id)].append(c)
         reps = [group[0] for group in pair_groups.values()]
         by_rep = {group[0].candidate_id: group for group in pair_groups.values()}
         batches = batch_by_unique_tag(reps, lambda c: c.tag)

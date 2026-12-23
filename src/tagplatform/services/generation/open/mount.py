@@ -23,8 +23,7 @@ def mount(spec, common, private, verdicts, matches, audit, *, content_cap=None, 
         for c in spec.content.content.characters
         if isinstance(c.character_id, str) and c.character_id.strip() and (c.name or "").strip()
     }
-    # 拍板 1/8：content 级全局配额由 pipeline 按 policy.max_tags 派生后传入；
-    # None 回落原常量，未设任务的配额逐字节不变（兼容红线）。
+    # 流水线传入已解析的全片配额，其他挂载层级沿用各自上限。
     content_cap = content_cap if content_cap is not None else _MAX_CONTENT_TAGS
     per_dir = per_dir or spec.policy.max_tags_per_dir or _MAX_CONTENT_TAGS_PER_DIR
     # 拍板 8：Top-N 的 ceil 派生 per_dir 只绑 content 级挂载；scene/character
@@ -148,9 +147,15 @@ def mount(spec, common, private, verdicts, matches, audit, *, content_cap=None, 
         audit.accepted.append(record)
         output.append(tag)
 
-    for c in sorted(
+    ranked = sorted(
         common, key=lambda c: (-verdicts[c.candidate_id].value, matches[c.candidate_id].similarity)
-    ):
+    )
+    # 每个挂载点优先保留一个通过评分、未被库词替换的通用梗，仍受总量和目录上限约束。
+    reserved = {}
+    for c in ranked:
+        if c.source == "web_generic" and not matches[c.candidate_id].replace:
+            reserved.setdefault(c.target, c.candidate_id)
+    for c in sorted(ranked, key=lambda c: reserved.get(c.target) != c.candidate_id):
         emit(c)
     for c in sorted(
         private,

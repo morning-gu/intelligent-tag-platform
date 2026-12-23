@@ -346,13 +346,17 @@ def test_open_eval_scene_and_mixed_review_isolation_and_multi_scene_mounts(tmp_p
     )
     review_calls = []
 
+    from tagplatform.capabilities.prompts.open_review import OPEN_INDEPENDENT_REVIEW_INSTRUCTION
+
     class SpyReviewClient(MockLLMClient):
         def complete(self, messages, run_id):
             system = messages[0]["content"]
             body = messages[-1]["content"]
             if ":review:" in run_id:
                 scenes = re.findall(r"^- 场景：([^\s（]+)", body, re.M)
-                if system.startswith("## 开放标签纯文本质量评分"):
+                is_quality = system.startswith("## 开放标签纯文本质量评分")
+                assert (OPEN_INDEPENDENT_REVIEW_INSTRUCTION in body) == (not is_quality)
+                if is_quality:
                     assert not scenes
                     review_calls.append(("quality", run_id, [], scenes))
                 elif system.startswith("## 开放标签场景级评分"):

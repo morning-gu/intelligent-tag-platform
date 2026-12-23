@@ -3,11 +3,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from tagplatform.services.generation.provenance import CandidateSource
-from tagplatform.services.tags.open_scoring.types import TagLevel, Target
+from tagplatform.services.tags.open_scoring.types import MEME_DIR_PATH, TagLevel, Target
 
 # 影片独立衍生梗目录固定名称与路径（与通用标签库物理隔离）
-ASSET_MEME_DIR_NAME = "热梗"
-ASSET_MEME_DIR_PATH = "热梗"
+ASSET_MEME_DIR_NAME = MEME_DIR_PATH
+ASSET_MEME_DIR_PATH = MEME_DIR_PATH
 ASSET_MEME_DIR_DESCRIPTION = (
     "从本片衍生出的标志性外号、角色称呼、出圈名台词、可套用句式或社区高热玩梗标签，"
     "仅归属本片独立使用。"
@@ -50,13 +50,18 @@ class OpenCandidate:
     scenes: tuple[str, ...]  # 生成侧来源场景（仅用于二阶段线索与审计，严禁传给 Judge/评审）
     reason: str  # 生成理由（仅用于二阶段线索与审计，严禁传给 Judge/评审）
     source: CandidateSource  # [仅程序内部溯源] stage1 | stage2 | character | web_derived | web_generic；严禁进提示词输入或要求模型输出
-    level: TagLevel  # [取证层级] 目录体系内候选等于挂载目标层级（target.scope）；仅独立衍生梗允许模型输出 "content" | "scene"
-    target: Target  # [生产评分目标] 普通候选沿用至判重与挂载；独立衍生梗生产评分走 content/asset_id
+    level: TagLevel  # 预期挂载层级
+    target: Target  # 搜索得到的场景梗先在全片定位证据，再确定挂载点
 
     def __post_init__(self) -> None:
         if self.is_derived_meme:
             if self.level not in ("content", "scene"):
                 raise ValueError(f"独立衍生梗 {self.candidate_id} 取证层级非法：{self.level}")
+            return
+        if (
+            self.source == "web_generic" and self.level == "scene"
+            and not self.scenes and isinstance(self.target, Target) and self.target.scope == "content"
+        ):
             return
         if isinstance(self.target, Target) and self.level != self.target.scope:
             raise ValueError(

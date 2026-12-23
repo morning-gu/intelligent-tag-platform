@@ -10,7 +10,7 @@ from tagplatform.services.content.frames import (
 
 
 def plan_scene_frames(content, asset_dir, per_scene=2, max_frames=24):
-    files = read_scene_frames(asset_dir)
+    files = read_scene_frames(asset_dir, allow_short_name=True)
     ordered = [
         (s.scene_id, files[s.scene_id][: max(0, per_scene)])
         for s in content.content.scenes

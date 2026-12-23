@@ -167,7 +167,7 @@ def test_parallel_generation_keeps_serial_order_and_encodes_each_frame_once(
     settings = Settings(use_mock_llm=True, open_library_enabled=False,
                         mtg_modalities="script,video", mtg_scene_batch_size=1, mtg_directory_batch_size=1)
     encoded = []
-    monkeypatch.setattr(keyframes, "read_scene_frames", lambda _: {"scene_001": [tmp_path / "a"]})
+    monkeypatch.setattr(keyframes, "read_scene_frames", lambda _, **kwargs: {"scene_001": [tmp_path / "a"]})
 
     def encode(path):
         encoded.append(path)

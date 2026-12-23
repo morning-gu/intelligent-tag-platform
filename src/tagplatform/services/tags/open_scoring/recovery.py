@@ -187,33 +187,15 @@ async def score(
     trace.update(batches=records, budget=0, usage={}, salvaged=0, quality_eliminated=[])
     found = {}
 
-    # 第一步：纯文本质量评分（不传任何影片材料与关键帧），按 Target.scope 分流使用对应口径与权重。
-    quality_by_scope = (
-        (
-            "content",
-            [
-                list(group[i : i + OPEN_SCORING_BATCH_SIZE])
-                for group in ([i for i in items if i.target.scope == "content"],)
-                for i in range(0, len(group), OPEN_SCORING_BATCH_SIZE)
-            ],
-        ),
-        (
-            "scene",
-            [
-                list(group[i : i + OPEN_SCORING_BATCH_SIZE])
-                for group in ([i for i in items if i.target.scope == "scene"],)
-                for i in range(0, len(group), OPEN_SCORING_BATCH_SIZE)
-            ],
-        ),
-        (
-            "character",
-            [
-                list(group[i : i + OPEN_SCORING_BATCH_SIZE])
-                for group in ([i for i in items if i.target.scope == "character"],)
-                for i in range(0, len(group), OPEN_SCORING_BATCH_SIZE)
-            ],
-        ),
-    )
+    # 质量口径独立于下一步取证范围，场景梗在定位场景前仍需全片取证。
+    quality_by_scope = []
+    for scope in ("content", "scene", "character", "meme"):
+        group = [item for item in items if item.quality_scope == scope]
+        groups = [
+            group[i : i + OPEN_SCORING_BATCH_SIZE]
+            for i in range(0, len(group), OPEN_SCORING_BATCH_SIZE)
+        ]
+        quality_by_scope.append((scope, groups))
     quality_groups = [
         (scope, rows) for scope, groups in quality_by_scope for rows in groups
     ]
@@ -314,6 +296,7 @@ async def score(
                 batch_material.text,
                 batch.items,
                 frame_parts=batch_material.parts,
+                review=not production,
                 retry=retry,
             )
         elif batch.scope == "character":
@@ -331,6 +314,7 @@ async def score(
                 batch.items,
                 char_mat.name_by_id,
                 frame_parts=batch_material.parts,
+                review=not production,
                 retry=retry,
             )
         else:
@@ -339,6 +323,7 @@ async def score(
                 batch_material.text,
                 batch.items,
                 frame_parts=batch_material.parts,
+                review=not production,
                 retry=retry,
             )
         return request, lambda raw: parse_relevance_batch(

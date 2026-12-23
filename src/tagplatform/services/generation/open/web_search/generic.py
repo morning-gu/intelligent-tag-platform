@@ -34,7 +34,7 @@ async def discover(session, dirs):
     for proposal in parse_unified_tags(raw):
         key = normalize_key(proposal.tag)
         d = resolve_dir_path(proposal.path, dirs)
-        if d is None or key not in queue:
+        if d is None or d.scope not in {"content", "scene"} or key not in queue:
             audit.setdefault("invalid_routes", []).append(
                 dict(tag=proposal.tag, path=proposal.path)
             )
@@ -51,7 +51,7 @@ async def discover(session, dirs):
                 (),
                 proposal.reason or draft.proposal.reason,
                 "web_generic",
-                "content",
+                d.scope,
                 Target("content", session.spec.asset_id),
             )
         )
