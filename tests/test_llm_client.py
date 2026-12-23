@@ -269,6 +269,50 @@ def test_subclients_forward_transport_settings():
     ) == (3.0, 95.0, 420.0, 2, 0.25, {"chat_template_kwargs": {"enable_thinking": False}})
 
 
+# ---------- 内置工具入口（OpenAI 联网搜索 web_search 等） ----------
+
+def test_openai_client_tools_merged_into_extra_body():
+    """tools 经 extra_body 顶层合并下发（不动 self.extra_body 原体）。"""
+    seen = []
+    tools = [{"type": "web_search"}]
+
+    def transport(model, messages, temperature, response_format, extra_body,
+                  max_tokens=None):
+        seen.append(extra_body)
+        return {"choices": [{"message": {"content": "[]"}}], "usage": {}}
+
+    eb = {"chat_template_kwargs": {"enable_thinking": False}}
+    client = OpenAIClient("m", transport=transport, request_interval=0,
+                          extra_body=eb, tools=tools)
+    resp = client.complete([{"role": "user", "content": "x"}], "r")
+    assert resp.ok
+    assert seen == [{"chat_template_kwargs": {"enable_thinking": False},
+                     "tools": [{"type": "web_search"}]}]
+    # 不变异：原 extra_body 仍是纯 chat_template_kwargs
+    assert client.extra_body == eb
+
+
+def test_openai_client_tools_without_extra_body_and_default_none():
+    """无 extra_body 时 tools 独占 extra；未配置 tools 时行为不变。"""
+    seen = []
+
+    def transport(model, messages, temperature, response_format, extra_body,
+                  max_tokens=None):
+        seen.append(extra_body)
+        return {"choices": [{"message": {"content": "[]"}}], "usage": {}}
+
+    client = OpenAIClient("m", transport=transport, request_interval=0,
+                          tools=[{"type": "web_search"}])
+    assert client.complete([{"role": "user", "content": "x"}], "r").ok
+    assert seen == [{"tools": [{"type": "web_search"}]}]
+
+    # 默认：不配置 tools → extra_body 原样（None）透传，零行为变化
+    seen.clear()
+    plain = OpenAIClient("m", transport=transport, request_interval=0)
+    assert plain.complete([{"role": "user", "content": "x"}], "r").ok
+    assert seen == [None] and plain.tools is None
+
+
 def test_openai_call_timeout_flows_through_transport(monkeypatch):
     """全链路（_build_transport 真路径 + 假 SDK）：总时限超限走重试梯，
     每次尝试开新流且旧流被掐断，耗尽后 ok=False 且 error 带「总时限」。"""

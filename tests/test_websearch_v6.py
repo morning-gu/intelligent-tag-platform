@@ -147,6 +147,63 @@ def test_parse_summary_fixed_tag_uses_library_name():
     assert out.kept[0].name == "小说改编"
 
 
+def test_parse_summary_strips_trailing_parenthetical():
+    """泛化值 tag_name 的尾部括号附注确定性剥除（2026-12-20 用户口径：
+    「第45届奥斯卡金像奖最佳影片（Best Motion Picture of the Year，
+    《教父》，制片人…）」应只显示「第45届奥斯卡金像奖最佳影片」）——
+    prompt 规则层已约束，解析侧兜底；全角/半角、多段连续剥，中缀括号
+    保留。"""
+    tags = _v6_tags()
+    tags_by_id = {t.tag_id: t for t in tags}
+    content = json.dumps({"tags": [
+        # 全角单段（真实捕获形态：英文原名+片名+获奖人）
+        {"tag_id": "g1", "reason": "[1]", "tag_name":
+         "第45届奥斯卡金像奖最佳影片（Best Motion Picture of the Year，"
+         "《教父》，制片人艾伯特·S·拉迪）"},
+        # 半角括号 + 尾部多段连续剥
+        {"tag_id": "g1", "reason": "[1]", "tag_name":
+         "第30届金球奖最佳原创配乐(Nino Rota)（The Godfather）"},
+        # 中缀括号保留不动
+        {"tag_id": "g1", "reason": "[1]", "tag_name":
+         "美国电影学会(AFI)百年百大电影"},
+    ]})
+    out = parse_websearch_summary(content, tags_by_id=tags_by_id, hit_count=1)
+    assert [k.name for k in out.kept] == [
+        "第45届奥斯卡金像奖最佳影片",
+        "第30届金球奖最佳原创配乐",
+        "美国电影学会(AFI)百年百大电影",
+    ]
+
+
+def test_parse_summary_parenthetical_strip_edge_cases():
+    """剥括号边角：剥空 / 剥完等于泛化标签名 → CAUSE_NAME 丢弃；剥完
+    重复的以裸名去重。"""
+    from tagplatform.services.generation.websearch.parse import (
+        strip_trailing_parenthetical,
+    )
+    # helper 直测：剥空返回空串
+    assert strip_trailing_parenthetical("（仅附注）") == ""
+    assert strip_trailing_parenthetical("（a）(b)") == ""
+    tags = _v6_tags()  # g1=金鸡奖(val_generalized)
+    tags_by_id = {t.tag_id: t for t in tags}
+    content = json.dumps({"tags": [
+        # 剥空 → 名称不合法
+        {"tag_id": "g1", "tag_name": "（第58届金鸡奖最佳影片）", "reason": "[1]"},
+        # 剥完恰为泛化标签名 → 名称不合法
+        {"tag_id": "g1", "tag_name": "金鸡奖（第58届）", "reason": "[1]"},
+        # 带附注与裸名重复：先到的裸名占名额，后到的附注行剥完判重复
+        {"tag_id": "g1", "tag_name": "第58届金鸡奖最佳影片", "reason": "[1]"},
+        {"tag_id": "g1", "tag_name": "第58届金鸡奖最佳影片（李安）", "reason": "[1]"},
+    ]})
+    out = parse_websearch_summary(content, tags_by_id=tags_by_id, hit_count=1)
+    assert [k.name for k in out.kept] == ["第58届金鸡奖最佳影片"]
+    assert [(d.tag_name, d.cause) for d in out.dropped] == [
+        ("（第58届金鸡奖最佳影片）", CAUSE_NAME),
+        ("金鸡奖（第58届）", CAUSE_NAME),
+        ("第58届金鸡奖最佳影片（李安）", CAUSE_DUPLICATE),
+    ]
+
+
 def test_keyword_prompt_starts_with_marker_and_lists_tags():
     """关键字 prompt：首行是关键字标志节；含 ## 目标目录；每个标签一行
     V6_TAG_LINE_TEMPLATE；输出格式是 {"keywords": [...]}。"""
@@ -241,8 +298,8 @@ def test_fixed_tags_take_one_slot_per_directory():
 def _spec(content, run_id="ws-v6", policy=None):
     return GenerationSpec(
         task_id=f"t-{run_id}", asset_id=content.asset.asset_id,
-        content=content, policy=policy or GenerationPolicy(), prompt_text="",
-        run_id=run_id, library=try_load_library())
+        content=content, policy=policy or GenerationPolicy(websearch_flow="v6"),
+        prompt_text="", run_id=run_id, library=try_load_library())
 
 
 def _produce_v6(content, transport, llm, policy=None, *, audit=None):
@@ -353,8 +410,10 @@ class _SecondHopLLM:
 
 
 def test_flow_prompt_version_selects_by_flow():
-    """v6 → websearch-v6；v5 → 沿用 v5 版本号（历史结果按版本区分口径）。"""
-    assert flow_prompt_version(GenerationPolicy()) == "websearch-v6"
+    """v6 → websearch-v6；v5 → 沿用 v5 版本号（历史结果按版本区分口径）；
+    缺省 → v7（新流程，function calling 智能体）。"""
+    assert flow_prompt_version(GenerationPolicy()) == "websearch-v7"
+    assert flow_prompt_version(GenerationPolicy(websearch_flow="v6")) == "websearch-v6"
     assert flow_prompt_version(GenerationPolicy(websearch_flow="v5")) == "websearch-v5"
 
 
@@ -522,7 +581,7 @@ def test_v6_generated_mode_has_no_second_hop(content_fixture):
     audit, llm = {}, _RecordingLLM()
     _produce_v6(content_fixture,
                 _bocha_transport([_page("示例电影", "《示例电影》获奖记录。")]),
-                llm, GenerationPolicy(websearch_keyword_source="generated"),
+                llm, GenerationPolicy(websearch_flow="v6", websearch_keyword_source="generated"),
                 audit=audit)
     assert all("second_hop" not in d for d in audit["directories"])
 
@@ -532,7 +591,7 @@ def test_v6_generated_uses_llm_keywords_one_search_each(content_fixture):
     transport = _bocha_transport([_page("示例电影", "《示例电影》获奖记录。")])
     audit, llm = {}, _RecordingLLM()
     _produce_v6(content_fixture, transport, llm,
-                GenerationPolicy(websearch_keyword_source="generated"), audit=audit)
+                GenerationPolicy(websearch_flow="v6", websearch_keyword_source="generated"), audit=audit)
     award = audit["directories"][0]
     assert award["keyword_source"] == "generated" and len(award["keywords"]) == 2
     assert award["queries"] == [f"《示例电影》{k}" for k in award["keywords"]]
@@ -589,7 +648,7 @@ def test_v6_zero_hits_makes_no_llm_calls(content_fixture):
     llm = _RecordingLLM(zero_network=True)
     audit = {}
     out = _produce_v6(content_fixture, _bocha_transport([]), llm,
-                      GenerationPolicy(websearch_keyword_source="generated"), audit=audit)
+                      GenerationPolicy(websearch_flow="v6", websearch_keyword_source="generated"), audit=audit)
     assert out == [] and llm.prompts == []
     assert all(d["skipped_reason"] == "零网络客户端跳过检索" for d in audit["directories"])
 
@@ -664,7 +723,7 @@ def _keyword_failure_case(content_fixture, answer):
     transport = _bocha_transport([_page("示例电影", "《示例电影》获奖记录。")])
     audit, llm = {}, _KeywordAnswerLLM("获奖情况/荣誉", answer)
     out = _produce_v6(content_fixture, transport, llm,
-                      GenerationPolicy(websearch_keyword_source="generated"),
+                      GenerationPolicy(websearch_flow="v6", websearch_keyword_source="generated"),
                       audit=audit)
     bocha = [c for c in transport.calls if "bocha" in c["url"]]
     return audit, llm, out, bocha

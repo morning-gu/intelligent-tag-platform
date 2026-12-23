@@ -6,7 +6,7 @@
 //   没有的名称 → 顶部 Alert 逐条列出（目录：名称）；
 // - 目录指标表（report.directories，起跑库序）：标签目录/总片数/精确率/
 //   召回率/F1；
-// - 漏斗（仅 v6——funnel 非 null）：模型产出 → 标签校验通过 → 引用校验通过
+// - 漏斗（v6/v7——funnel 非 null）：模型产出 → 标签校验通过 → 引用校验通过
 //   （最终产出）三段计数，可按目录筛选（全部目录 = report.funnel；单目录
 //   从单片行目录条目按后端同款公式现算：kept = 产出数、raw = kept + 被过滤
 //   数、tag_valid = kept + 非引用过滤数）；点击任一段或「被过滤标签」展开
@@ -49,8 +49,9 @@ function metricText(v: number | null): string {
   return Number.isInteger(v) ? String(v) : String(Number(v.toFixed(4)))
 }
 
-/** calibre.flow + keyword_source → 起跑表单「流程」同款三项文案；
- * 旧报告缺 flow 键 → 暂无（宁缺勿假）。 */
+/** calibre.flow + keyword_source → 起跑表单「流程」同款文案（v7 无
+ * keyword_source 键——检索词由模型自主决定）；旧报告缺 flow 键 → 暂无
+ * （宁缺勿假）。 */
 function flowText(flow: string | null, keywordSource: string | null): string {
   if (flow === 'v5') return '现有流程'
   if (flow === 'v6') {
@@ -58,6 +59,7 @@ function flowText(flow: string | null, keywordSource: string | null): string {
     if (keywordSource === 'generated') return '新流程·生成关键字'
     return '新流程'
   }
+  if (flow === 'v7') return 'v7 智能体（function calling）'
   return '暂无'
 }
 

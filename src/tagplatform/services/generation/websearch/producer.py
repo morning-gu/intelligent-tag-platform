@@ -76,10 +76,13 @@ LLMParseError——由本 produce 的 per_dir 兜底捕获降级为该目录零�
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
 
+from tagplatform.capabilities.llm import OpenAIClient
+from tagplatform.capabilities.tools.baidu_search import make_baidu_search_tool
 from tagplatform.capabilities.tools.bocha_search import make_bocha_search_tool
 from tagplatform.capabilities.tools.search import (
     SearchHit,
@@ -106,11 +109,18 @@ from tagplatform.services.generation.websearch.parse import (
     parse_websearch_summary,
 )
 from tagplatform.services.generation.websearch.prompts import (
+    BAIDU_SEARCH_TOOL_SCHEMA,
+    BOCHA_SEARCH_TOOL_SCHEMA,
+    MAX_TOOL_ROUNDS_V7,
     WEBSEARCH_KEYWORD_RETRY_HINT,
     WEBSEARCH_PROMPT_VERSION,
     WEBSEARCH_RETRY_HINT,
     WEBSEARCH_SUMMARY_RETRY_HINT,
     WEBSEARCH_V6_PROMPT_VERSION,
+    WEBSEARCH_V7_FORCE_FINALIZE_HINT,
+    WEBSEARCH_V7_PROMPT_VERSION,
+    _hit_line,
+    build_websearch_agent_messages,
     build_websearch_classify_prompt,
     build_websearch_keyword_prompt,
     build_websearch_newword_prompt,
@@ -133,6 +143,13 @@ _MAX_HITS_PER_DIR = 8
 _MAX_HITS_PER_DIR_V6 = 12
 #: 证据卡描述长度上限（审核抽屉里一行内可读）
 _MAX_EVIDENCE_CHARS = 300
+#: v7 各供应商的工具 schema（`_client` 换装下发用；wikipedia 在 v7 无
+#: function 工具 schema——聚合器走每查询多打维基，v7 由模型自主检索不
+#: 保留，选中即跳过留痕）。与 `_v7_tools` 的注册口径同源。
+_V7_PROVIDER_TOOL_SCHEMA = {
+    "bocha": BOCHA_SEARCH_TOOL_SCHEMA,
+    "baidu": BAIDU_SEARCH_TOOL_SCHEMA,
+}
 #: 置信度：本模式无置信度计算（分类从候选清单选取、新词凭检索资料
 #: 置信度：本模式无置信度计算（分类从候选清单选取、新词凭检索资料
 #: 生成），命中检索资料即依据充分，统一给上档 1.0，避免下游 confidence
@@ -148,11 +165,14 @@ __all__ = ["WebSearchProducer", "flow_prompt_version"]
 
 
 def flow_prompt_version(policy: GenerationPolicy) -> str:
-    """按流程开关取口径版本：v6 记 `websearch-v6`，其余（v5）记 v5 版本。
+    """按流程开关取口径版本：v7 记 `websearch-v7`、v6 记 `websearch-v6`，
+    其余（v5）记 v5 版本。
 
     落 generation_task.prompt_version / 审计与评测 meta（历史结果按版本
-    区分口径，v5/v6 的产出形态不同，指标不可混算）。
+    区分口径，v5/v6/v7 的产出形态不同，指标不可混算）。
     """
+    if policy.websearch_flow == "v7":
+        return WEBSEARCH_V7_PROMPT_VERSION
     return (WEBSEARCH_V6_PROMPT_VERSION if policy.websearch_flow == "v6"
             else WEBSEARCH_PROMPT_VERSION)
 
@@ -324,6 +344,73 @@ class WebSearchProducer:
 
     # ------------------------------------------------------------- 外部依赖
 
+    def _client(self, settings: Settings, llm, flow: str = "",
+                provider: str = ""):
+        """按流程/配置换装子客户端：v7 → function calling 客户端，配置了
+        websearch_llm_tools → 带内置工具的客户端，其余复用传入 llm。
+
+        v7（function calling 智能体）：镜像主 LLM 参数构造 OpenAIClient，
+        `tools` = **单个**选中供应商的 function schema（`provider` 来自
+        `spec.policy.search_provider`，与 v5/v6 单供应商口径一致——bocha
+        和百度二选一，不双开）、`tool_choice="auto"`——何时检索、搜什么
+        由模型自主决定（client._call 在 tools+tool_choice 同设时进入 FC
+        语义，强制不带 response_format）。schema 下发与 `_v7_tools`
+        注册同口径：未匹配到可注册工具的供应商（如 wikipedia，v7 无
+        schema；选中家 key 缺失）不下发 schema——工具表为空时目录在
+        `_process_directory_v7` 侧跳过留痕，不静默回退另一家。
+
+        内置工具入口（v5/v6）：未配置 websearch_llm_tools 时复用传入
+        llm——零行为变化；配置了则镜像主 LLM 参数构造 OpenAIClient（经
+        extra_body 顶层下发 tools），不设 max_tokens（内置联网搜索的推理
+        轮次不可预估，硬卡会掐断检索中途）。
+
+        两条路径 mock / zero_network 都复用传入 llm（v7 的 mock 路径由
+        MockLLMClient 的 v7 分支驱动工具循环）。v7 换装只针对真实
+        OpenAIClient——生产链 produce 收到的 llm 恒为 make_llm_client
+        产物；其余替身（测试桩自带工具循环语义）原样复用。inflight_sem
+        经 getattr 继承，与 open/open_websearch 子客户端同款。
+        """
+        if settings.use_mock_llm or getattr(llm, "zero_network", False):
+            return llm
+        if flow == "v7" and isinstance(llm, OpenAIClient):
+            schema = _V7_PROVIDER_TOOL_SCHEMA.get(provider)
+            if schema is None:
+                logger.warning(
+                    "联网搜索 v7：供应商 %r 无 function 工具 schema，"
+                    "不下发工具", provider)
+                return llm
+            return OpenAIClient(
+                model=settings.llm_model,
+                base_url_env=settings.llm_base_url_env,
+                api_key_env=settings.llm_api_key_env,
+                temperature=settings.llm_temperature,
+                request_interval=settings.llm_request_interval,
+                connect_timeout=settings.llm_connect_timeout,
+                read_timeout=settings.llm_read_timeout,
+                call_timeout=settings.llm_call_timeout,
+                max_retries=settings.llm_max_retries,
+                extra_body=dict(settings.llm_extra_body)
+                if settings.llm_extra_body else None,
+                inflight_sem=getattr(llm, "inflight_sem", None),
+                tools=[schema],
+                tool_choice="auto")
+        if not settings.websearch_llm_tools:
+            return llm
+        return OpenAIClient(
+            model=settings.llm_model,
+            base_url_env=settings.llm_base_url_env,
+            api_key_env=settings.llm_api_key_env,
+            temperature=settings.llm_temperature,
+            request_interval=settings.llm_request_interval,
+            connect_timeout=settings.llm_connect_timeout,
+            read_timeout=settings.llm_read_timeout,
+            call_timeout=settings.llm_call_timeout,
+            max_retries=settings.llm_max_retries,
+            extra_body=dict(settings.llm_extra_body)
+            if settings.llm_extra_body else None,
+            inflight_sem=getattr(llm, "inflight_sem", None),
+            tools=settings.websearch_llm_tools)
+
     def _collect_hits(self, settings: Settings, provider: str, title: str,
                       target: WebSearchDirTarget, llm, queries: tuple[str, ...] = (),
                       *, max_hits: int = _MAX_HITS_PER_DIR,
@@ -417,6 +504,108 @@ class WebSearchProducer:
         if audit_entry is not None:
             audit_entry["ai_queries"] = [ai_query]
         return _normalize_items(result.items), ""
+
+    # ------------------------------------------------- v7 工具执行层
+
+    def _v7_tools(self, settings: Settings,
+                  provider: str = "") -> dict[str, object]:
+        """构造 v7 的 function 工具表（**只注册 `provider` 选中的一家**，
+        mode 恒 web）。
+
+        与 v5/v6 单供应商口径一致：bocha 和百度二选一（`provider` 来自
+        `spec.policy.search_provider`），不双开。不经
+        `build_web_search_tool` 聚合——聚合会每查询多打一发维基、且维基
+        腿不认 mode 参数（v7 的 AI 双发增强层不保留，mode 恒 web：何时
+        检索、搜什么由模型自主决定）。api key 缺失不注册（构造器不校验
+        key，缺 key 的工具执行必失败——注册只会浪费模型轮次换「未配置
+        key」的错误回执），**不静默回退另一家**：返回空表由
+        `_process_directory_v7` 跳过目录留痕；其余构造失败同样不进表：
+        模型调不到该工具时收到「工具执行失败」的 role=tool 回执。
+        """
+        tools: dict[str, object] = {}
+        try:
+            if provider == "bocha":
+                if not (settings.bocha_search_api_key or "").strip():
+                    raise ValueError("bocha_search_api_key 未配置")
+                tools["bocha_search"] = make_bocha_search_tool(
+                    settings.bocha_search_api_key,
+                    proxy=settings.http_proxy,
+                    verify_ssl=settings.http_verify_ssl,
+                    timeout=settings.http_timeout,
+                    default_mode="web",
+                    transport=self._search_transport)
+            elif provider == "baidu":
+                if not (settings.baidu_search_api_key or "").strip():
+                    raise ValueError("baidu_search_api_key 未配置")
+                tools["baidu_search"] = make_baidu_search_tool(
+                    settings.baidu_search_api_key,
+                    proxy=settings.http_proxy,
+                    verify_ssl=settings.http_verify_ssl,
+                    timeout=settings.http_timeout,
+                    transport=self._search_transport)
+            else:
+                raise ValueError(
+                    f"供应商 {provider!r} 无 v7 搜索工具（可选：bocha/baidu）")
+        except ValueError as exc:
+            logger.warning("联网搜索 v7：%s，模型无法调用搜索工具", exc)
+        return tools
+
+    def _v7_execute_tool(
+        self, settings: Settings, tools: dict[str, object],
+        call: dict,
+    ) -> tuple[str, list[SearchHit], dict | None, str]:
+        """执行单次工具调用，返回 (role=tool content, 新命中, 审计行, 检索词)。
+
+        参数补默认：`max_results` 显式补 6（工具侧默认 10，schema 描述写
+        「默认 6」，执行口径以 schema 为准）；站点限定按
+        `settings.search_include_sites` 统一补（博查 `include` 竖线串、
+        百度 `sites` 列表，模型不感知部署配置）。参数缺失/解析失败/
+        工具名未注册/检索失败 → content 写错误回执（不抛异常，模型可换
+        方向重试），审计行记 error。返回的新命中未跨调用去重（由调用方
+        按目录资料池去重后赋号）。
+        """
+        name = str(call.get("function", {}).get("name") or "")
+        try:
+            arguments = json.loads(call.get("function", {}).get("arguments")
+                                   or "{}")
+        except (TypeError, ValueError):
+            arguments = None
+        if not isinstance(arguments, dict):
+            return (f"工具 {name} 参数解析失败，请修正后重试或直接交稿。",
+                    [], {"tool": name, "query": "", "hit_count": 0,
+                         "error": "arguments 不是 JSON 对象"}, "")
+        tool = tools.get(name)
+        if tool is None:
+            known = "、".join(sorted(tools)) or "（本环境未配置任何搜索工具）"
+            return (f"工具 {name} 不可用，可用工具：{known}。",
+                    [], {"tool": name, "query": "", "hit_count": 0,
+                         "error": "工具未注册"}, "")
+        query = str(arguments.get("query") or "").strip()
+        if not query:
+            return ("检索查询词为空，请修正参数后重试或直接交稿。",
+                    [], {"tool": name, "query": "", "hit_count": 0,
+                         "error": "query 为空"}, "")
+        params: dict = {"query": query}
+        # 执行口径显式补 max_results：工具侧默认 10，schema 描述「默认 6」
+        try:
+            max_results = int(arguments.get("max_results")
+                             or _MAX_RESULTS_PER_QUERY)
+        except (TypeError, ValueError):
+            max_results = _MAX_RESULTS_PER_QUERY
+        params["max_results"] = max_results
+        sites = _split_include(settings.search_include_sites)
+        if sites:
+            params["include"] = "|".join(sites)
+            params["sites"] = sites
+        result = tool.execute(params)
+        if not result.ok:
+            logger.warning("联网搜索 v7：工具 %s 检索失败：%s", name, result.error)
+            return (f"检索失败：{result.error}", [],
+                    {"tool": name, "query": query, "hit_count": 0,
+                     "error": result.error}, query)
+        hits = _normalize_items(result.items)[:_MAX_HITS_PER_DIR_V6]
+        return "", hits, {"tool": name, "query": query,
+                          "hit_count": len(hits), "error": ""}, query
 
     # ------------------------------------------------------------- LLM 抽取
 
@@ -619,12 +808,21 @@ class WebSearchProducer:
 
         按 `spec.policy.websearch_flow` 分流：`v5` 走既有代码路径（联网
         评测对照基线），`v6` 走「关键字 → 检索 → 归纳 → 引用过滤」新
-        流程（`_process_directory_v6`）。两流程共享目标解析（都按
-        `policy.dir_ids` 过滤目录范围）与 per_dir 隔离兜底。
+        流程（`_process_directory_v6`），`v7` 走 function calling 智能体
+        （`_process_directory_v7`，检索时机与检索词由模型自主决定）。各
+        流程共享目标解析（都按 `policy.dir_ids` 过滤目录范围）与 per_dir
+        隔离兜底。
         """
         settings = self._settings or get_settings()
         provider = spec.policy.search_provider
         flow = spec.policy.websearch_flow
+        # 按流程/配置换装子客户端：v7 → function calling 客户端（tools=
+        # 选中供应商的单个 schema + tool_choice="auto"，供应商由
+        # policy.search_provider 决定——bocha/baidu 二选一），配置了
+        # websearch_llm_tools → 带内置工具的客户端，其余复用传入 llm
+        # （mock / 零网络桩在 _client 内原样复用，零行为变化）；下游各
+        # LLM 调用点（_ask/_ask_keywords/_ask_summary）签名不动
+        llm = self._client(settings, llm, flow=flow, provider=provider)
         title = (spec.content.asset.title or "").strip()
         if audit_out is not None:
             self._init_audit(audit_out, spec, provider, title)
@@ -661,7 +859,17 @@ class WebSearchProducer:
         hit_counter = 0
         for target in targets:
             entry = self._dir_entry(target)
-            if flow == "v6":
+            if flow == "v7":
+                # v7 目录审计条目：检索词/命中由模型在工具轮里给出（queries
+                # 从轮次聚合）；无 keyword_source（模型自主检索）
+                entry.update({
+                    "task_type": "summary",
+                    "tool_rounds": [],
+                    "tags_raw_count": 0,
+                    "dropped": [],
+                    "elapsed_ms": 0,
+                })
+            elif flow == "v6":
                 # v6 目录审计条目：在 v5 骨架之上补新流程字段（task_type
                 # 统一记 summary——固定值/泛化值都在一次归纳里产出）
                 entry.update({
@@ -676,7 +884,11 @@ class WebSearchProducer:
                 audit_out["directories"].append(entry)
             started = time.monotonic()
             try:
-                if flow == "v6":
+                if flow == "v7":
+                    dir_produced, hits = self._process_directory_v7(
+                        spec, llm, settings, target, title,
+                        hit_counter, audit_entry=entry, provider=provider)
+                elif flow == "v6":
                     dir_produced, hits = self._process_directory_v6(
                         spec, llm, settings, provider, target, title,
                         hit_counter, audit_entry=entry,
@@ -691,7 +903,7 @@ class WebSearchProducer:
                     target.dir_name, "/".join(target.dir_path), exc)
                 entry["dir_error"] = str(exc)
                 dir_produced, hits = [], []
-            if flow == "v6":
+            if flow in ("v6", "v7"):
                 # 单目录耗时（含跳过路径，审计面板展示慢目录）
                 entry["elapsed_ms"] = int((time.monotonic() - started) * 1000)
             hit_counter += len(hits)
@@ -941,6 +1153,177 @@ class WebSearchProducer:
                 {"title": hit.title, "url": hit.url or None, "text": hit.text}
                 for hit in hits
             ]
+        audit_entry["tags_raw_count"] = len(output.kept) + len(output.dropped)
+        audit_entry["parse_dropped"] = len(output.dropped)
+        audit_entry["dropped"] = [
+            {"tag_id": item.tag_id, "tag_name": item.tag_name,
+             "reason": item.reason, "cause": item.cause}
+            for item in output.dropped
+        ]
+
+        dir_produced = self._summary_tags(spec, target, output, hits,
+                                          hit_counter)
+        audit_entry["catalog_count"] = sum(
+            1 for t in dir_produced if t.tag_type == "val_fixed")
+        audit_entry["new_tag_count"] = sum(
+            1 for t in dir_produced if t.tag_type == "val_generalized")
+        audit_entry["tag_count"] = len(dir_produced)
+        return dir_produced, hits
+
+    # --------------------------------------------------- v7 单目录子流程
+
+    def _process_directory_v7(
+        self, spec: GenerationSpec, llm, settings: Settings,
+        target: WebSearchDirTarget, title: str, hit_counter: int,
+        *, audit_entry: dict, provider: str = "",
+    ) -> tuple[list[ProducedTag], list[SearchHit]]:
+        """处理单个目录（v7 function calling 智能体循环）。
+
+        与 v6 的差异：检索时机与检索词由模型自主决定——初始消息不带
+        资料节，模型按选中供应商（`provider` = policy.search_provider，
+        bocha/baidu 二选一）的 function schema 发起
+        调用，producer 本地执行工具并把命中以 `role=tool` 消息回填（资料
+        行沿用 `- [n]` 编号，**编号在目录内全局递增、跨轮续号**），直到
+        模型不再调工具（交稿）或轮次达到 `MAX_TOOL_ROUNDS_V7`（此时追加
+        强制交稿提示再问一次）。交稿轮解析 `parse_websearch_summary`，
+        失败带纠正提示以独立 user 消息追加交稿重试一次（沿 `_ask_summary`
+        口径）。产出产出行/审计与 v6 相同口径。
+
+        返回 (produced, hits)；hits = 全部轮次命中的并集（去重后）。
+        """
+        if not target.all_tags:
+            audit_entry["skipped_reason"] = "目录下没有标签"
+            return [], []
+        if getattr(llm, "zero_network", False):
+            audit_entry["skipped_reason"] = "零网络客户端跳过检索"
+            logger.info("联网搜索 v7：零网络客户端，跳过目录 %s", target.dir_name)
+            return [], []
+
+        tools = self._v7_tools(settings, provider)
+        if not tools:
+            audit_entry["skipped_reason"] = (
+                f"搜索工具未配置（供应商 {provider} 的 "
+                "bocha_search_api_key / baidu_search_api_key 缺失或供应商"
+                "无 v7 工具），无法联网核实")
+            logger.warning("联网搜索 v7：目录 %s 无可用搜索工具，跳过",
+                           target.dir_name)
+            return [], []
+
+        tags_by_id = {tag.tag_id: tag for tag in target.all_tags}
+        messages = build_websearch_agent_messages(
+            title, dir_name=target.dir_name, description=target.description,
+            tags=target.all_tags)
+        hits: list[SearchHit] = []
+        seen_urls: set[str] = set()
+        # 审计：每轮调用的工具名/参数/命中数（queries 由轮次聚合）
+        rounds: list[dict] = []
+
+        # ---- 智能体循环：最多 MAX_TOOL_ROUNDS_V7 轮工具调用
+        finalized: LLMResponse | None = None
+        for round_index in range(MAX_TOOL_ROUNDS_V7):
+            resp = llm.complete(messages, spec.run_id)
+            if not resp.ok:
+                raise RuntimeError(
+                    f"LLM 调用失败（联网搜索智能体，目录 {target.dir_name}，"
+                    f"第 {round_index + 1} 轮）: {resp.raw.get('error')}")
+            tool_calls = resp.tool_calls or []
+            if not tool_calls:
+                # 模型交稿（无工具调用）：响应直接进交稿解析，不再重问
+                finalized = resp
+                break
+            # assistant 轮回填（带 tool_calls 原样，供端点续轮）
+            messages.append({
+                "role": "assistant",
+                "content": resp.content or "",
+                "tool_calls": tool_calls,
+            })
+            for call in tool_calls:
+                content, new_hits, round_row, query = self._v7_execute_tool(
+                    settings, tools, call)
+                fresh: list[SearchHit] = []
+                if new_hits:
+                    fresh = [h for h in new_hits
+                             if (h.url or f"{h.title}\n{h.text}") not in seen_urls]
+                    for hit in fresh:
+                        seen_urls.add(hit.url or f"{hit.title}\n{hit.text}")
+                    hits.extend(fresh)
+                # 资料行编号：目录内全局递增、跨轮续号（本轮新命中接续编号）
+                base = len(hits) - len(fresh)
+                lines = [_hit_line(base + i, hit)
+                         for i, hit in enumerate(fresh, 1)]
+                round_row["new_hit_count"] = len(fresh)
+                if fresh:
+                    round_row["hit_lines"] = lines
+                rounds.append(round_row)
+                if query:
+                    audit_entry["queries"].append(query)
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": str(call.get("id") or ""),
+                    "content": content if content else "\n".join(lines) or
+                    "（本次检索无新命中）",
+                })
+
+        if finalized is None:
+            # 轮次到上限仍想调工具：追加强制交稿提示再问一次
+            messages.append({
+                "role": "user",
+                "content": WEBSEARCH_V7_FORCE_FINALIZE_HINT,
+            })
+            audit_entry["forced_finalize"] = True
+
+        # ---- 交稿轮（无 tool_calls 的响应）+ 解析失败重试一次
+        output = None
+        parse_error: LLMParseError | None = None
+        last_raw = ""
+        for attempt in range(2):
+            if attempt == 1:
+                messages.append({
+                    "role": "user",
+                    "content": WEBSEARCH_SUMMARY_RETRY_HINT,
+                })
+                audit_entry["parse_retried"] = True
+                finalized = None  # 重试响应必须重新取
+            if finalized is not None:
+                resp = finalized
+                finalized = None
+            else:
+                resp = llm.complete(messages, spec.run_id)
+                if not resp.ok:
+                    raise RuntimeError(
+                        f"LLM 调用失败（联网搜索智能体交稿，目录 "
+                        f"{target.dir_name}）: {resp.raw.get('error')}")
+            last_raw = resp.content or ""
+            if resp.tool_calls:
+                # 交稿轮还想调工具：把调用记审计但不再执行（提示词已声明
+                # 「交稿后再调用工具无效」）——按解析失败走重试
+                audit_entry["post_finalize_tool_calls"] = len(resp.tool_calls)
+                parse_error = LLMParseError("交稿轮仍返回工具调用")
+                continue
+            try:
+                output = parse_websearch_summary(
+                    resp.content, tags_by_id=tags_by_id, hit_count=len(hits))
+                break
+            except LLMParseError as exc:
+                parse_error = exc
+                logger.warning(
+                    "联网搜索 v7（目录 %s）第 %d 次交稿解析失败：%s；"
+                    "原始输出前 400 字：%r", target.dir_name, attempt + 1,
+                    exc, last_raw[:400])
+        if output is None:
+            raise LLMParseError(
+                f"联网搜索 v7 交稿重试后仍解析失败（目录 {target.dir_name}）: "
+                f"{parse_error}；最后一次原始输出前 400 字：{last_raw[:400]!r}")
+
+        audit_entry["llm_raw"] = last_raw
+        audit_entry["tool_rounds"] = rounds
+        audit_entry["tool_round_count"] = len(rounds)
+        audit_entry["hit_count"] = len(hits)
+        audit_entry["hits"] = [
+            {"title": hit.title, "url": hit.url or None, "text": hit.text}
+            for hit in hits
+        ]
+        audit_entry["query_count"] = len(audit_entry["queries"])
         audit_entry["tags_raw_count"] = len(output.kept) + len(output.dropped)
         audit_entry["parse_dropped"] = len(output.dropped)
         audit_entry["dropped"] = [

@@ -10,6 +10,9 @@
 // 渲染为该标签证据的链接（无对应证据保持纯文本），命中理由保持纯文本。
 // 双发（bocha both）条目再展示 AI 检索词（ai_queries Tags 行）、检索
 // 异常（search_error warning Alert）与二跳补查摘要（second_hop 一行）。
+// v7（function calling 智能体）条目展示检索轮次：逐轮 Tag（工具名 +
+// 检索词 + 净增命中，失败轮红色带 error 文本）；合成零产出条目
+// （tool_rounds 空列表）不占位。
 import { Alert, Drawer, Space, Tag, Typography } from 'antd'
 import { useMemo } from 'react'
 import type { JSX, ReactNode } from 'react'
@@ -108,6 +111,26 @@ function DirectoryGroup({ entry }: { entry: WebSearchMovieDirectoryRow }): JSX.E
           {entry.ai_queries.map((q, idx) => (
             <Tag key={`aiq-${idx}`} className="ui-mono">
               {q}
+            </Tag>
+          ))}
+        </div>
+      )}
+      {entry.tool_rounds != null && entry.tool_rounds.length > 0 && (
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'flex-start' }}>
+          <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
+            {`检索轮次（${entry.tool_round_count ?? entry.tool_rounds.length}）：`}
+          </Typography.Text>
+          {entry.tool_rounds.map((round, idx) => (
+            <Tag
+              key={`round-${idx}`}
+              className="ui-mono"
+              color={round.error != null && round.error !== '' ? 'red' : undefined}
+            >
+              {round.error != null && round.error !== ''
+                ? `${round.tool}：${round.error}`
+                : `${round.tool}：${round.query}${
+                    round.new_hit_count != null ? `（+${round.new_hit_count}）` : ''
+                  }`}
             </Tag>
           ))}
         </div>

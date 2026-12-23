@@ -134,7 +134,7 @@ def test_round_trip_tag_type_and_old_row_defaults_none():
     assert produced_tag_from_dict(row)[2].tag_type is None
 
 
-def test_policy_defaults_are_v6_and_custom():
-    """旧任务的策略 JSON（无新字段）回落 v6 流程 + 定制关键字。"""
+def test_policy_defaults_are_v7_and_custom():
+    """旧任务的策略 JSON（无新字段）回落 v7 流程 + 定制关键字。"""
     policy = GenerationPolicy(**{})  # 旧任务的策略 JSON
-    assert (policy.websearch_flow, policy.websearch_keyword_source) == ("v6", "custom")
+    assert (policy.websearch_flow, policy.websearch_keyword_source) == ("v7", "custom")

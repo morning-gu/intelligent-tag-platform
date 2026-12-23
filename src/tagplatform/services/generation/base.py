@@ -50,12 +50,13 @@ class GenerationPolicy:
       落 policy_json 留痕，重试同一任务时沿用原供应商；
     - `web_memes_provider`：开放模式开启网络热梗搜索时指定的供应商
       （`qianfan` | `bocha`）；
-    - `websearch_flow`：联网搜索流程版本（`v6` 新流程 | `v5` 旧流程，仅
-      websearch 使用）——打标任务固定 v6，编排层拒绝其他取值；v5 只在
-      联网评测任务里可用（对照基线）；
+    - `websearch_flow`：联网搜索流程版本（`v7` function calling 智能体 |
+      `v6` 新流程 | `v5` 旧流程，仅 websearch 使用）——打标任务缺省 v7，
+      v6/v5 只在联网评测任务里可用（对照臂）；
     - `websearch_keyword_source`：联网检索词来源（`custom` 定制关键字 |
-      `generated` 模型生成，仅 websearch 使用）——打标任务固定 custom，
-      generated 只在联网评测任务里可用；
+      `generated` 模型生成，仅 websearch 的 v6/v5 消费；v7 检索词由模型
+      自主决定，不消费该字段）——打标任务固定 custom，generated 只在
+      联网评测任务里可用；
     - 合批参数可随开放任务保存，旧任务留空时使用服务配置。
     """
 
@@ -75,10 +76,13 @@ class GenerationPolicy:
     web_memes_provider: str | None = None
     film_references_enabled: bool = False
     film_references_dataset_root: str | None = None
-    # ---- v6 增量（联网标签新流程）：流程版本与检索词来源 ----
-    # 缺省即新流程 + 定制关键字（旧任务的策略 JSON 落库无此二字段时
-    # 走同样缺省，eval 侧按需覆写）。
-    websearch_flow: str = "v6"
+    # ---- v6/v7 增量（联网标签流程）：流程版本与检索词来源 ----
+    # v6 是 producer 预检索 + 关键字归纳；v7 是 function calling 智能体
+    # （搜索工具交给模型自主调用）。缺省 v7（新流程）；旧任务的策略
+    # JSON 落库无此二字段时走同样缺省，eval 侧按需覆写。v6 保留作
+    # 评测对照臂。websearch_keyword_source 仅 v6 消费（v7 检索词由模型
+    # 自主决定）。
+    websearch_flow: str = "v7"
     websearch_keyword_source: str = "custom"
 
 

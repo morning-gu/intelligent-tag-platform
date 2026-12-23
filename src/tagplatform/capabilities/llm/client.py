@@ -37,6 +37,32 @@ def _httpx2_timeout(connect: float, read: float):
     return httpx2.Timeout(600.0, connect=connect, read=read)
 
 
+def _merge_tool_call_delta(pending: dict[int, dict], deltas: list) -> None:
+    """按 index 合并流式 `delta.tool_calls[]` 分片（OpenAI 增量协议）。
+
+    每个分片形如 `{"index": 0, "id": "call_1", "function": {"name": "s",
+    "arguments": "{\"q"}}`——id/name 只在首片带（首个非空即定），
+    arguments 是跨片拼接的字符串分片。结果列表在 _drain_stream 收尾时
+    按 index 排序产出。
+    """
+    for delta in deltas or []:
+        if not isinstance(delta, dict):
+            continue
+        index = delta.get("index", 0)
+        slot = pending.setdefault(index, {"id": "", "type": "function",
+                                          "function": {"name": "",
+                                                       "arguments": ""}})
+        if delta.get("id"):
+            slot["id"] = delta["id"]
+        if delta.get("type"):
+            slot["type"] = delta["type"]
+        function = delta.get("function") or {}
+        if function.get("name"):
+            slot["function"]["name"] = function["name"]
+        if function.get("arguments"):
+            slot["function"]["arguments"] += function["arguments"]
+
+
 def _drain_stream(stream, call_timeout: float, model: str) -> dict:
     """消费 SDK 流式补全并按单次请求总时限守卫，任何退出路径都 close 流。
 
@@ -53,6 +79,7 @@ def _drain_stream(stream, call_timeout: float, model: str) -> dict:
     finish_reason: str | None = None
     response_model: str | None = None
     usage: dict = {}
+    tool_calls: dict[int, dict] = {}
     deadline = started + call_timeout
 
     def _hard_close(target) -> None:
@@ -110,6 +137,7 @@ def _drain_stream(stream, call_timeout: float, model: str) -> dict:
                 c = delta.get("content")
                 if c:
                     content_parts.append(c)
+                _merge_tool_call_delta(tool_calls, delta.get("tool_calls"))
             if d.get("usage"):
                 usage = d["usage"]
     finally:
@@ -117,8 +145,12 @@ def _drain_stream(stream, call_timeout: float, model: str) -> dict:
         close = getattr(stream, "close", None)
         if close is not None:
             close()
-    return {"choices": [{"message": {"content": "".join(content_parts)},
-                         "finish_reason": finish_reason}],
+    # tool_calls 仅非空时附键：现有测试对 message 形状有精确断言（无工具
+    # 调用的流不能多出空键）
+    message: dict = {"content": "".join(content_parts)}
+    if tool_calls:
+        message["tool_calls"] = [tool_calls[i] for i in sorted(tool_calls)]
+    return {"choices": [{"message": message, "finish_reason": finish_reason}],
             "usage": usage, "model": model, "response_model": response_model}
 
 
@@ -128,6 +160,10 @@ class LLMResponse:
     usage: dict
     raw: dict
     ok: bool
+    # function-calling 轮次的模型工具调用（[{"id","type","function":{"name",
+    # "arguments"}}]）：非工具轮次为 None。带默认值——既有测试按 4 位置参
+    # 构造，不破坏
+    tool_calls: list | None = None
 
 
 class OpenAIClient:
@@ -137,7 +173,9 @@ class OpenAIClient:
                  max_retries: int = 3, extra_body: dict | None = None,
                  max_tokens: int | None = None, connect_timeout: float = 5.0,
                  read_timeout: float = 60.0, call_timeout: float = 1200.0,
-                 inflight_sem: threading.BoundedSemaphore | None = None):
+                 inflight_sem: threading.BoundedSemaphore | None = None,
+                 tools: list[dict] | None = None,
+                 tool_choice: str | None = None):
         self.model = model
         self.base_url_env = base_url_env
         self.api_key_env = api_key_env
@@ -155,6 +193,14 @@ class OpenAIClient:
         self.call_timeout = call_timeout
         # 全进程在途预算（None=无限制，零行为变化）；Task 2 经 getattr 共享
         self.inflight_sem = inflight_sem
+        # 内置工具入口（如 OpenAI 联网搜索 [{"type": "web_search"}]）：随
+        # extra_body 顶层合并进请求体，绕开 SDK 对 function-tool union 的
+        # pydantic 校验；None = 不附加（默认零行为变化）
+        self.tools = list(tools) if tools else None
+        # 显式函数调用意图（"auto"/"none"/{"type":"function",...}）：与 tools
+        # 同设才进入 function-calling 语义——只设 tools 的内置工具入口
+        # （[{"type":"web_search"}]）行为不变。经 extra_body 顶层下发
+        self.tool_choice = tool_choice
         self._transport = transport
         self._transport_lock = threading.Lock()
 
@@ -256,12 +302,29 @@ class OpenAIClient:
 
     def _call(self, transport: Transport, messages: list[dict],
               allow_json: bool) -> LLMResponse:
-        rf = {"type": "json_object"} if allow_json else None
+        # function-calling 语义：tools+tool_choice 同设才启用。该模式下强制
+        # 不带 response_format——json_object 会把端点锁进纯 JSON 输出，与
+        # 工具调用轮互斥（正确用法是交稿轮靠提示词约束 JSON 契约）
+        function_calling = bool(self.tools and self.tool_choice)
+        rf = ({"type": "json_object"} if allow_json and not function_calling
+              else None)
+        # tools 合并进一次性 extra 副本（不变异 self.extra_body）：
+        # 经 extra_body 顶层字段下发，端点侧执行内置工具
+        extra: dict | None = None
+        if self.tools:
+            extra = dict(self.extra_body) if self.extra_body else {}
+            extra["tools"] = self.tools
+            if self.tool_choice:
+                extra["tool_choice"] = self.tool_choice
+        elif self.extra_body:
+            extra = self.extra_body
         raw = transport(self.model, messages, self.temperature, rf,
-                        self.extra_body or None, self.max_tokens)
-        content = raw.get("choices", [{}])[0].get("message", {}).get("content", "")
+                        extra, self.max_tokens)
+        message = raw.get("choices", [{}])[0].get("message", {})
+        content = message.get("content", "")
         return LLMResponse(content=content or "", usage=raw.get("usage", {}),
-                           raw=raw, ok=True)
+                           raw=raw, ok=True,
+                           tool_calls=message.get("tool_calls") or None)
 
 
 def _detect_json_format_error(e: Exception) -> bool:
