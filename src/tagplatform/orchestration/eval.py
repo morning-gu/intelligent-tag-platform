@@ -209,22 +209,21 @@ class RunCreatedOut(BaseModel):
 
 
 class ClosedConfigDefaultsOut(BaseModel):
-    """评测起跑配置缺省值（closed-run-config 2026-12，per-run 配置 Task 5）：
-    17 键 flat，键名与起跑请求的字段一致（recall_mode 等见 run_config 模块
-    docstring 的 partial 键契约，含 scorer 组两键——臂选择键 Phase 5 退役，
-    v5 恒走；以及顶层打标策略 `strategy`——整库直选对照臂 2026-12-20，
-    不属任何分组）；值为 `resolve_eval_config(settings, None)` 的评测缺省
-    形态——enabled=False（D1：不回落 settings 开关）、sf/gate/max_tags 取
-    常量、strategy 取 pipeline（多腿打分）；各组权重为归一化最短十进制串
-    （"0.2,0.5,0.3" 款式）；scorer 组缺省 10 / "0.5,0.5,0.0"
-    （closed-scorer phase1/2，视觉腿默认关）。"""
+    """评测起跑配置缺省值（v2 策略化，闭环策略化 T7）：策略清单/retention/
+    rrf_k 缺省=质量档（拍板 9，与起跑解析同源 resolve_eval_config）；
+    v1 的 recall_mode/generate_recall 两键随策略清单退役；scorer 组两键
+    （臂选择键 Phase 5 退役，v5 恒走）；顶层 strategy 缺省 pipeline；
+    enabled=False（D1：不回落 settings 开关）；各组权重为归一化最短
+    十进制串（"0.2,0.5,0.3" 款式）。"""
 
-    recall_mode: str
-    recall_multiplier: int
-    recall_per_dir_cap: int
+    recall_strategies: list[dict]
+    multiplier: int
+    per_dir_cap: int
     batch_size: int
     frame_budget: int
-    generate_recall: bool
+    ranking_strategies: list[str]
+    retention: str
+    rrf_k: int
     max_tags: int
     selection_threshold: float
     sf_weights: str
@@ -242,10 +241,20 @@ class RunConfigOut(BaseModel):
     """run 起跑生效配置回读（meta.config 原样）：起跑一次定格的三分组
     生效值全集（覆盖 + 回落）；老 run / meta 缺失 / 截断 / config 非 dict
     → None（读侧容错，不 500）。input_modality 为 meta 顶层消融档位留痕
-    透出（起跑摘要补档位），老 run 无键 → None。"""
+    透出（起跑摘要补档位），老 run 无键 → None。llm_model（闭环策略化
+    T7）为 meta.llm_model 透出（起跑摘要补模型名），无键/非 str → None。"""
 
     config: dict | None
     input_modality: str | None = None
+    llm_model: str | None = None
+
+
+class LibraryFilesOut(BaseModel):
+    """数据集根下顶层标签库 xlsx 枚举（闭环策略化 T7）：files 为基名
+    （排序、不递归），root 为解析后的生效根。"""
+
+    root: str
+    files: list[str]
 
 
 class RunStateOut(BaseModel):
@@ -1740,12 +1749,16 @@ def get_closed_config_defaults(service) -> ClosedConfigDefaultsOut:
     函数，展示值与生效值不可能漂移。"""
     config = resolve_eval_config(service.settings, None)
     return ClosedConfigDefaultsOut(
-        recall_mode=config.recall_mode,
-        recall_multiplier=config.recall_multiplier,
-        recall_per_dir_cap=config.recall_per_dir_cap,
+        recall_strategies=[{"type": spec.type, "top_k": spec.top_k}
+                           for spec in (config.recall_strategies or ())],
+        multiplier=config.recall_multiplier,
+        per_dir_cap=config.recall_per_dir_cap,
         batch_size=config.batch_size,
         frame_budget=config.frame_budget,
-        generate_recall=config.generate_recall,
+        ranking_strategies=[spec.type
+                            for spec in (config.ranking_strategies or ())],
+        retention=config.retention,
+        rrf_k=config.rrf_k,
         max_tags=config.max_tags,
         selection_threshold=config.selection_threshold,
         sf_weights=_weights_str(config.sf_weights),
@@ -1778,10 +1791,29 @@ def get_run_config(settings: Settings, run_id: str) -> RunConfigOut:
     meta = _read_json_object(run_dir / "meta.json")
     config = meta.get("config") if meta is not None else None
     input_modality = meta.get("input_modality") if meta is not None else None
+    llm_model = meta.get("llm_model") if meta is not None else None
     return RunConfigOut(
         config=config if isinstance(config, dict) else None,
         input_modality=(input_modality
-                        if isinstance(input_modality, str) else None))
+                        if isinstance(input_modality, str) else None),
+        llm_model=(llm_model if isinstance(llm_model, str) and llm_model
+                   else None))
+
+
+def list_library_files(service, dataset_root: str | None) -> LibraryFilesOut:
+    """数据集根下顶层标签库 xlsx 枚举（闭环策略化 T7，标签库下拉数据源）：
+    root 解析 = 参数 ?? 进程 override ?? settings（get_dataset_root 同源）；
+    不存在/非目录 → 400；只列顶层 *.xlsx（不递归）、按文件名排序、仅基名。
+    """
+    root = (dataset_root if dataset_root
+            else get_dataset_root(service).root)
+    path = Path(root)
+    if not path.is_dir():
+        raise HTTPException(
+            status_code=400,
+            detail=f"数据集根目录不存在或不是目录：{root}")
+    files = sorted(p.name for p in path.glob("*.xlsx") if p.is_file())
+    return LibraryFilesOut(root=str(path), files=files)
 
 
 # ---------------------------------------------------------------- 开放评测用例（open-eval Task 6）

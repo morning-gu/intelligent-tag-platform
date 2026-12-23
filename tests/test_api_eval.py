@@ -3428,25 +3428,21 @@ def test_start_run_rejects_unknown_config_field(client):
 
 
 def test_config_defaults_endpoint(client):
-    """GET config-defaults → 17 键 flat（键名同请求字段；scorer 组仅两键
-    ——臂选择键 Phase 5 已退役，v5 恒走；含顶层 strategy——打标策略缺省
-    pipeline，与起跑解析同源）；enabled=False（D1 评测缺省，
-    不回落 settings 开关）；四组权重为归一化最短十进制串（sf 常量缺省
-    "0.2,0.5,0.3" 款式；evi、confidence 回落 settings 缺省；scorer_evi
-    评测缺省——见下方 scorer 组句）；scorer 组评测缺省 10 /
-    "0.5,0.5,0.0"（视觉腿默认关）。"""
+    """GET config-defaults → v2 键集（闭环策略化 T7）：策略清单/retention/
+    rrf_k 取质量档缺省（拍板 9，与起跑解析同源 resolve_eval_config）；
+    v1 的 recall_mode/generate_recall 两键随策略清单退役；scorer 组仅
+    两键（臂选择键 Phase 5 已退役）；含顶层 strategy——缺省 pipeline；
+    enabled=False（D1）；权重为归一化最短十进制串。"""
     _seed_dataset_and_library(client)
     r = client.get(f"{_BASE}/config-defaults")
     assert r.status_code == 200, r.text
     body = r.json()
-    # evi_weights 已随 legacy 臂退役（2026-12-16）、strategy 顶层键随整库
-    # 直选对照臂加入（2026-12-20）——defaults 17 键
     assert set(body) == {
-        "recall_mode", "recall_multiplier", "recall_per_dir_cap",
-        "batch_size", "frame_budget", "generate_recall", "max_tags",
-        "selection_threshold", "sf_weights", "gate_threshold",
-        "enabled", "weights", "variance_tolerance",
-        "fusion_j", "relevance_batch", "scorer_evi_weights", "strategy"}
+        "recall_strategies", "multiplier", "per_dir_cap", "batch_size",
+        "frame_budget", "ranking_strategies", "retention", "rrf_k",
+        "max_tags", "selection_threshold", "sf_weights", "gate_threshold",
+        "enabled", "weights", "variance_tolerance", "fusion_j",
+        "relevance_batch", "scorer_evi_weights", "strategy"}
     # 打标策略缺省 = 多腿打分（起跑表单的缺省选中项；与实际起跑解析同一个
     # resolve_eval_config）
     assert body["strategy"] == "pipeline"
@@ -3458,13 +3454,21 @@ def test_config_defaults_endpoint(client):
     # scorer 组缺省展示（与起跑解析同源 resolve_eval_config）
     assert body["relevance_batch"] == 10
     assert body["scorer_evi_weights"] == "0.5,0.5,0.0"
+    # v2 缺省 = 质量档（拍板 9）
+    assert body["recall_strategies"] == [
+        {"type": "vector_global", "top_k": 50},
+        {"type": "llm_global", "top_k": 50}]
+    assert body["ranking_strategies"] == ["relevance_est", "llm_rank"]
+    assert body["retention"] == "global"
+    assert body["rrf_k"] == 60
 
 
 def test_run_config_old_run_returns_null(client):
     """GET runs/{id}/config 读侧容错（Review Focus 5）：老 run meta 无
     config 键 / meta 整份缺失 / 截断（非原子写序窗口）/ config 值非 dict
-    → {"config": null, "input_modality": null}（顶层档位键同口径为
-    None），一律不 500。"""
+    → {"config": null, "input_modality": null, "llm_model": null}
+    （顶层档位/模型名键同口径为 None，闭环策略化 T7 加 llm_model），
+    一律不 500。"""
     _seed_dataset_and_library(client)
     out = Path(client.app.state.settings.eval_output_root)
     old = out / "run-old-no-config"
@@ -3474,18 +3478,19 @@ def test_run_config_old_run_returns_null(client):
         "total": 2, "dataset": {"id": "emotion"}}), encoding="utf-8")
     r = client.get(f"{_BASE}/runs/run-old-no-config/config")
     assert r.status_code == 200
-    assert r.json() == {"config": None, "input_modality": None}
+    assert r.json() == {"config": None, "input_modality": None,
+                        "llm_model": None}
     # meta.json 整份缺失（空壳目录）→ null
     (out / "run-empty").mkdir(parents=True)
     assert client.get(f"{_BASE}/runs/run-empty/config").json() == {
-        "config": None, "input_modality": None}
+        "config": None, "input_modality": None, "llm_model": None}
     # 截断 JSON → null（_read_json_object 同款容错）
     trunc = out / "run-trunc"
     trunc.mkdir(parents=True)
     (trunc / "meta.json").write_text('{"run_id": "run-trunc", "con',
                                      encoding="utf-8")
     assert client.get(f"{_BASE}/runs/run-trunc/config").json() == {
-        "config": None, "input_modality": None}
+        "config": None, "input_modality": None, "llm_model": None}
     # config 键存在但非 dict → null
     weird = out / "run-weird"
     weird.mkdir(parents=True)
@@ -3493,7 +3498,7 @@ def test_run_config_old_run_returns_null(client):
         {"run_id": "run-weird", "config": ["not", "a", "dict"]}),
         encoding="utf-8")
     assert client.get(f"{_BASE}/runs/run-weird/config").json() == {
-        "config": None, "input_modality": None}
+        "config": None, "input_modality": None, "llm_model": None}
 
 
 def test_run_config_path_traversal_404(client):
@@ -3810,3 +3815,82 @@ def test_retry_readside_fallback_websearch(client, monkeypatch):
     assert [m["tt"] for m in live["movies"]] == ["tt0000001"]
     producer.gate.set()
     _await_terminal(client, run_id, base=_WEBSEARCH)
+
+
+# ---- 闭环策略化 T7：preset10 / library-files / llm_model / defaults v2 ----
+
+def test_start_v2_request_strategies(client):
+    """显式策略清单起跑：载荷 strategies/retention/rrf_k 生效并留痕
+    （v2 meta）。"""
+    _seed_dataset_and_library(client)
+    r = _start_run(client,
+                   recall={"strategies": [
+                       {"type": "vector_global", "top_k": 30},
+                       {"type": "llm_global"}]},
+                   ranking={"strategies": [{"type": "relevance_est"},
+                                           {"type": "llm_rank"}],
+                            "retention": "per_dir", "rrf_k": 50})
+    assert r.status_code == 200, r.text
+    run_id = r.json()["run_id"]
+    assert _await_terminal(client, run_id)["status"] == "succeeded"
+    _await_file(client, run_id, "meta.json")
+    config = client.get(f"{_BASE}/runs/{run_id}/config").json()["config"]
+    assert config["recall"]["strategies"] == [
+        {"type": "vector_global", "top_k": 30},
+        {"type": "llm_global", "top_k": 50}]
+    assert config["ranking"]["strategies"] == [
+        {"type": "relevance_est"}, {"type": "llm_rank"}]
+    assert config["ranking"]["retention"] == "per_dir"
+    assert config["ranking"]["rrf_k"] == 50
+
+
+def test_start_rejects_mount_without_vector(client):
+    """交叉校验一（spec §12 定案 1）经 API：挂载粒度 + 纯 LLM 召回 →
+    400（resolve 层 ValueError → 编排层 catch）。"""
+    _seed_dataset_and_library(client)
+    r = _start_run(client, target_scopes=["scene"],
+                   recall={"strategies": [{"type": "llm_global"}]})
+    assert r.status_code == 400
+    assert "挂载级" in r.text
+
+
+def test_start_rejects_confidence_without_relevance_est(client):
+    """交叉校验二（spec §12 定案 3）经 API：置信度开 + 排序无相关性估计 →
+    400。"""
+    _seed_dataset_and_library(client)
+    r = _start_run(client, confidence={"enabled": True},
+                   ranking={"strategies": [{"type": "llm_rank"}]})
+    assert r.status_code == 400
+    assert "不支持置信度计算" in r.text
+
+
+def test_library_files_endpoint(client, tmp_path):
+    """GET /library-files：列 dataset_root 下顶层 *.xlsx（不递归、排序、
+    仅基名）；root 不存在 → 400。"""
+    (tmp_path / "lib_b.xlsx").write_bytes(b"x")
+    (tmp_path / "lib_a.xlsx").write_bytes(b"x")
+    (tmp_path / "notes.txt").write_bytes(b"x")
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    (sub / "nested.xlsx").write_bytes(b"x")
+    r = client.get(f"{_BASE}/library-files",
+                   params={"dataset_root": str(tmp_path)})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["root"] == str(tmp_path)
+    assert body["files"] == ["lib_a.xlsx", "lib_b.xlsx"]
+    r = client.get(f"{_BASE}/library-files",
+                   params={"dataset_root": str(tmp_path / "nope")})
+    assert r.status_code == 400
+
+
+def test_run_config_response_has_llm_model(client):
+    """GET /runs/{id}/config 顶层带 llm_model（meta.llm_model 透出，
+    老 run / meta 缺键 → None）。"""
+    _seed_dataset_and_library(client)
+    run_id = _start_run(client).json()["run_id"]
+    assert _await_terminal(client, run_id)["status"] == "succeeded"
+    _await_file(client, run_id, "meta.json")
+    meta = _await_file(client, run_id, "meta.json").json()
+    body = client.get(f"{_BASE}/runs/{run_id}/config").json()
+    assert body["llm_model"] == meta.get("llm_model")

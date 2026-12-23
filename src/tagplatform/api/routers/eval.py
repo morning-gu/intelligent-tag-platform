@@ -47,6 +47,7 @@ from tagplatform.orchestration.eval import (
     ClosedConfigDefaultsOut,
     DatasetInfoOut,
     DatasetRootOut,
+    LibraryFilesOut,
     MovieDetailOut,
     MovieRefOut,
     MovieSummaryOut,
@@ -74,10 +75,11 @@ websearch_router = APIRouter(prefix="/api/v1/eval/websearch")
 
 
 class MovieSelection(BaseModel):
-    """选片请求：mode 三态（preset30 固定 seed 抽样 / all / custom 显式清单），
-    ids 仅 custom 需要（越权/为空由服务层校验 → 400）。"""
+    """选片请求：mode 三态+preset10（闭环策略化 T7：试点 30→10，拍板 10b
+    ——preset30 保留为旧载荷/留痕兼容）/ all / custom 显式清单，ids 仅
+    custom 需要（越权/为空由服务层校验 → 400）。"""
 
-    mode: Literal["preset30", "all", "custom"]
+    mode: Literal["preset30", "preset10", "all", "custom"]
     ids: list[str] | None = None
 
 
@@ -361,6 +363,18 @@ def start_run(
         target_scopes=payload.target_scopes,
         strategy=payload.strategy,
         input_modality=payload.input_modality)
+
+
+@router.get("/library-files", response_model=LibraryFilesOut)
+def list_library_files(
+    dataset_root: str | None = None,
+    _admin: AuthUser = Depends(require_admin),
+    service=Depends(get_closed_eval),
+) -> LibraryFilesOut:
+    """数据集根下顶层标签库 xlsx 枚举（闭环策略化 T7，标签库下拉数据源，
+    spec §9.1 拍板 10a）：root 解析 = 参数 ?? 进程 override ?? settings；
+    不存在/非目录 → 400；只列顶层（不递归）、按文件名排序、仅基名。"""
+    return eval_orch.list_library_files(service, dataset_root)
 
 
 @router.get("/config-defaults", response_model=ClosedConfigDefaultsOut)
