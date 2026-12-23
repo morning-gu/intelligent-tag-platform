@@ -185,10 +185,6 @@ def main():
         parser.error("请关闭 TAGPLT_USE_MOCK_LLM 后运行直出实验")
     generator = make_llm_client(settings)
     reviewer = make_review_client(settings, generator)
-    if os.getenv("OPENAI_BASE_URL2"):
-        generator.base_url_env = "OPENAI_BASE_URL2"
-        if reviewer.model == generator.model:
-            reviewer.base_url_env = generator.base_url_env
     for client in (generator, reviewer):
         for key in (client.api_key_env, client.base_url_env):
             if not os.getenv(key):
