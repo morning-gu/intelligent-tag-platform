@@ -230,14 +230,14 @@ function RunDetailWorkspace({ run }: { run: GenerationRunMeta }) {
         ))}
       </dl>
 
-      {detail.mode === 'open' && detail.status === 'running' && (
+      {detail.status === 'running' && (
         <div style={{ marginBottom: 12 }}>
           <Space>
             <span>已完成 {detail.done ?? 0} / {detail.total ?? '—'}，失败 {detail.failed ?? 0}</span>
             <Button danger size="small" onClick={async () => {
               try {
                 const { ok } = await cancelGenerationRun(runId)
-                message.info(ok ? '正在取消，等待在途请求结束' : '任务已结束或正在取消')
+                message.info(ok ? '正在取消，等待当前资产完成后收尾' : '任务已结束或正在取消')
               } catch (err) {
                 message.error(err instanceof Error ? err.message : '取消失败')
               }

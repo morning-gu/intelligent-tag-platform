@@ -604,7 +604,8 @@ class MockLLMClient:
             out = _scorer_output(text, run_id)
         else:
             out = {"tags": []}
-        tool_calls = out.pop("tool_calls", None)
+        # LLM 召回契约是裸数组；只有对象形态才可能携带 v7 工具调用。
+        tool_calls = out.pop("tool_calls", None) if isinstance(out, dict) else None
         content = json.dumps(out, ensure_ascii=False)
         usage = {"prompt_tokens": 100, "completion_tokens": 50}
         if tool_calls:
