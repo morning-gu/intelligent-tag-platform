@@ -134,15 +134,6 @@ const STATUS_LABELS: Record<string, string> = {
   failed: '已失败',
 }
 
-const STATUS_COLORS: Record<string, string> = {
-  running: 'blue',
-  succeeded: 'green',
-  cancelled: 'orange',
-  aborted: 'red',
-  interrupted: 'default',
-  failed: 'volcano',
-}
-
 /** 历史表粒度段位（Segmented 拆表 2026-12-21；character-closed-eval
  * Task 7 扩角色级）：三值——tab 即粒度，老 run 归内容级。 */
 type HistoryScope = 'content' | 'scene' | 'character'
@@ -438,9 +429,12 @@ const NOWRAP_CELL = { className: 'ui-nowrap' }
 
 /** 历史表共用列（Segmented 粒度拆表 2026-12-21）：两粒度表共享的
  * 时间/数据集/状态等列——「评测粒度」列随拆表退役（tab 即粒度）。 */
+/** 历史表基础列（闭环策略化 T9 精简：开始时间/结束时间/数据集/输入数据/
+ * 完成数量——状态列与失败列随列裁剪退役（拍板 10）；直选 run 的「直选」
+ * 标签移挂数据集列（状态列离场后的落点，不新增列）。 */
 const historyBaseColumns: NonNullable<TableProps<RunSummary>['columns']> = [
   {
-    title: '时间',
+    title: '开始时间',
     dataIndex: 'started_at',
     onHeaderCell: () => NOWRAP_CELL,
     onCell: () => NOWRAP_CELL,
@@ -456,39 +450,32 @@ const historyBaseColumns: NonNullable<TableProps<RunSummary>['columns']> = [
   {
     title: '数据集',
     dataIndex: 'dataset_id',
-    render: (v: string | null) =>
-      v === null ? '暂无' : <Typography.Text strong>{v}</Typography.Text>,
+    render: (v: string | null, r) => (
+      v === null ? '暂无' : (
+        <Typography.Text strong>
+          {v}
+          {/* 整库直选 run 标签（弃用期留痕；状态列退役后移挂本列） */}
+          {r.strategy === 'direct' && <Tag style={{ marginLeft: 8 }}>直选</Tag>}
+        </Typography.Text>
+      )
+    ),
   },
   {
-    title: '输入档位',
+    title: '输入数据',
     dataIndex: 'input_modality',
     onHeaderCell: () => NOWRAP_CELL,
     onCell: () => NOWRAP_CELL,
     render: inputModalityText,
   },
   {
-    title: '状态',
-    dataIndex: 'status',
-    // 整库直选 run 的行：状态标签后再挂一个「直选」标签（历史表没有 run id
-    // 列，标签挂状态列、不新增列）；其余行——多腿打分 run 与留痕缺 strategy
-    // 的旧 run——照旧只有状态标签，渲染不变
-    render: (v: string, r) => (
-      <>
-        <Tag color={STATUS_COLORS[v] ?? 'default'}>{STATUS_LABELS[v] ?? v}</Tag>
-        {r.strategy === 'direct' && <Tag>直选</Tag>}
-      </>
-    ),
-  },
-  {
-    title: '完成',
+    title: '完成数量',
     key: 'progress',
     render: (_, r) => (r.done === null || r.total === null ? '暂无' : `${r.done}/${r.total}`),
   },
-  { title: '失败', dataIndex: 'failed', render: metricText },
 ]
 
-/** 内容级指标列（仅内容级表挂载）——nDCG@10 三档列不显示（显示优化
- * 2026-12-02：载荷字段保留）。 */
+/** 内容级指标列（仅内容级表挂载）——R@10(N=3) 列随 T9 精简退役（载荷
+ * 字段保留）；nDCG@10 三档列不显示（显示优化 2026-12-02：载荷字段保留）。 */
 const contentMetricColumns: NonNullable<TableProps<RunSummary>['columns']> = [
   { title: 'P@10(θ0.2)', dataIndex: 'p10', render: metricText },
   {
@@ -500,7 +487,6 @@ const contentMetricColumns: NonNullable<TableProps<RunSummary>['columns']> = [
         : `${fmtMetric(r.r10)}${r.r10_n_valid == null ? '' : `（n=${r.r10_n_valid}）`}`,
   },
   { title: 'P@10(N=3)', dataIndex: 'p10_n3', render: metricText },
-  { title: 'R@10(N=3)', dataIndex: 'r10_n3', render: metricText },
 ]
 
 /** 挂载点指标列（场景级/角色级两表共用——character-closed-eval Task 7 起

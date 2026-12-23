@@ -613,7 +613,7 @@ afterEach(() => {
 // ---------- 用例 ----------
 
 describe('ClosedEval 闭环评测页', () => {
-  it('挂载拉取数据集与历史：行渲染状态 Tag/完成/四指标列，null 一律「暂无」，长浮点 4 位截尾', async () => {
+  it('挂载拉取数据集与历史：行渲染完成数量/三指标列（T9 九列口径），null 一律「暂无」，长浮点 4 位截尾', async () => {
     mockIdleApis()
     render(<ClosedEval />)
 
@@ -621,41 +621,43 @@ describe('ClosedEval 闭环评测页', () => {
     expect(screen.getByText('P@10(θ0.2)')).toBeInTheDocument()
     expect(screen.getByText('R@10(θ0.8)')).toBeInTheDocument()
     expect(screen.getByText('P@10(N=3)')).toBeInTheDocument()
-    expect(screen.getByText('R@10(N=3)')).toBeInTheDocument()
+    expect(screen.queryByText('R@10(N=3)')).not.toBeInTheDocument()  // T9 精简退役
     expect(screen.queryByText('nDCG@10三档(0.2,0.8)')).not.toBeInTheDocument()
     // Segmented 粒度拆表（2026-12-21）：默认内容级段位；内容级表不挂场景
     // 指标列（混合情况不再整列「暂无」）——徽标计数在历史加载完成后断言
     expect(screen.queryByText('P@2(θ0.8)')).not.toBeInTheDocument()
 
     // succeeded 行出现即证明挂载历史拉取完成（数据集拉取由下拉选片用例证明）
-    const okRow = (await screen.findByText('2026-11-19 10:00:00')).closest('tr')!
+    await screen.findByText('2026-11-19 10:00:00')  // 历史行就绪
+    const okRow = document.querySelector<HTMLElement>(
+      'tr[data-row-key="run-20261119-100000-ab12"]')!
+    expect(okRow).not.toBeNull()
     expect(mockedListRuns).toHaveBeenCalledTimes(1)
     expect(okRow).toHaveTextContent('genome-scores')
-    expect(okRow).toHaveTextContent('已成功')
     expect(okRow).toHaveTextContent('30/30')
-    expect(within(okRow).getByText('2')).toBeInTheDocument()
     expect(okRow).toHaveTextContent('0.52')
     expect(okRow).toHaveTextContent('0.3127')  // 4 位小数截尾（夹具 0.31270967）
     expect(okRow).not.toHaveTextContent('0.312709')
     expect(okRow).toHaveTextContent('0.71')
-    expect(okRow).toHaveTextContent('0.69')
     // 历史加载完成后的徽标计数（夹具三行全内容级）
     expect(screen.getByText('内容级 3')).toBeInTheDocument()
     expect(screen.getByText('场景级 0')).toBeInTheDocument()
 
     // cancelled 行：12/30、失败 0，内容四指标 null → 暂无（场景列已随
     // 拆表离场，不再计入）
-    const cancelledRow = screen.getByText('2026-11-18 09:00:00').closest('tr')!
-    expect(cancelledRow).toHaveTextContent('已取消')
+    const cancelledRow = document.querySelector<HTMLElement>(
+      'tr[data-row-key="run-20261118-090000-cd34"]')!
+    expect(cancelledRow).toBeTruthy()
     expect(cancelledRow).toHaveTextContent('12/30')
-    expect(within(cancelledRow).getByText('0')).toBeInTheDocument()
-    expect(within(cancelledRow).getAllByText('暂无')).toHaveLength(4)
+    // 暂无 = 内容三指标（R@10(N=3) 列已退役）
+    expect(within(cancelledRow).getAllByText('暂无')).toHaveLength(3)
 
-    // interrupted 行（历史表无 run_id 列，全 null 行以状态 Tag 文案定位）：
-    // 进度/开始/结束时间/数据集/输入档位/内容四指标全 null → 10 个「暂无」
-    const interruptedRow = screen.getByText('已中断').closest('tr')!
-    expect(interruptedRow).toHaveTextContent('已中断')
-    expect(within(interruptedRow).getAllByText('暂无')).toHaveLength(10)
+    // interrupted 行（T9：状态列退役，行按 data-row-key 定位）：进度/开始/
+    // 结束时间/数据集/输入数据/内容三指标全 null → 8 个「暂无」
+    const interruptedRow = document.querySelector<HTMLElement>(
+      'tr[data-row-key="run-20261117-080000-ef56"]')!
+    expect(interruptedRow).toBeTruthy()
+    expect(within(interruptedRow).getAllByText('暂无')).toHaveLength(8)
   })
 
   it('历史表渲染结束时间列：有值显示格式化时间，null → 暂无', async () => {
@@ -668,7 +670,8 @@ describe('ClosedEval 闭环评测页', () => {
     expect(screen.getByText('2026-11-18 10:05:00')).toBeInTheDocument()
     // interrupted 行 finished_at null → 第 9 个「暂无」（首个用例已计数，
     // 这里只确认该行不出现任何格式化时间）
-    const interruptedRow = screen.getByText('已中断').closest('tr')!
+    const interruptedRow = document.querySelector<HTMLElement>(
+      'tr[data-row-key="run-20261117-080000-ef56"]')!
     expect(interruptedRow.textContent).not.toMatch(/2026-/)
   })
 
@@ -695,7 +698,7 @@ describe('ClosedEval 闭环评测页', () => {
     await screen.findByText('2026-11-19 10:00:00')
     // 先打开该 run 的报告（行点击），再删它——报告卡片应一并收起
     fireEvent.click(
-      within(screen.getByText('2026-11-19 10:00:00').closest('tr')!).getByText('已成功'))
+      screen.getByText('2026-11-19 10:00:00'))
     expect(
       await screen.findByText(/评测报告：run-20261119-100000-ab12/)).toBeInTheDocument()
     fireEvent.click(
@@ -733,8 +736,9 @@ describe('ClosedEval 闭环评测页', () => {
     mockActiveRunApis()
     render(<ClosedEval />)
     expect(await screen.findByText(/已完成\s*8\s*\/\s*30/)).toBeInTheDocument()
-    // 历史表无 run_id 列，按状态 Tag 定位运行行
-    const row = screen.getByText('进行中').closest('tr')!
+    // 行按 data-row-key 定位（T9：状态列退役）
+    const row = document.querySelector<HTMLElement>(
+      'tr[data-row-key="run-20261120-120000-xy90"]')!
     expect(within(row).getByRole('button', { name: /删\s*除/ })).toBeDisabled()
   })
 
@@ -1737,8 +1741,10 @@ describe('ClosedEval 闭环评测页', () => {
       openNewEvalDrawer()
       expect(await screen.findByRole('button', { name: /起\s*跑/ })).not.toBeDisabled()
 
-      // 历史表渲染「已失败」Tag（中文文案而非英文原文）
-      const failedRow = screen.getByText('已失败').closest('tr')!
+      // 历史表渲染终态行（T9：状态列退役，按 data-row-key 定位失败行）
+      const failedRow = document.querySelector<HTMLElement>(
+        'tr[data-row-key="run-20261120-120000-xy90"]')!
+      expect(failedRow).toBeTruthy()
       expect(failedRow).toHaveTextContent('14/30')
 
       // 终态后定时器已清：继续推进不产生新轮询
@@ -1778,7 +1784,7 @@ describe('ClosedEval 闭环评测页', () => {
     render(<ClosedEval />)
     await screen.findByText('2026-11-19 10:00:00')
 
-    fireEvent.click(within(screen.getByText('2026-11-19 10:00:00').closest('tr')!).getByText('已成功'))
+    fireEvent.click(screen.getByText('2026-11-19 10:00:00'))
 
     expect(await screen.findByText('报告生成中，稍后重试')).toBeInTheDocument()
     // 页面未被卸载：其余历史行仍在
@@ -1792,7 +1798,7 @@ describe('ClosedEval 闭环评测页', () => {
     render(<ClosedEval />)
     await screen.findByText('2026-11-19 10:00:00')
 
-    fireEvent.click(within(screen.getByText('2026-11-19 10:00:00').closest('tr')!).getByText('已成功'))
+    fireEvent.click(screen.getByText('2026-11-19 10:00:00'))
 
     expect(await screen.findByText(/评测报告：run-20261119-100000-ab12/)).toBeInTheDocument()
     // 银标准 note 原文与产物下载链接在「异常与产物」页签
@@ -1890,7 +1896,8 @@ describe('ClosedEval 闭环评测页', () => {
     await screen.findByText(/已完成\s*8\s*\/\s*30/)
 
     // 点历史表里的 running 行 → 进入进度明细视图
-    fireEvent.click(screen.getByText('进行中').closest('tr')!)
+    fireEvent.click(document.querySelector<HTMLElement>(
+      'tr[data-row-key="run-20261120-120000-xy90"]')!)
     const liveCard = screen.getByTestId('live-detail')
     expect(within(liveCard).getByTestId('movie-table-stub')).toBeInTheDocument()
     // 横幅：状态/进度取实时快照（activeRun）+ 自动刷新提示
@@ -1907,7 +1914,8 @@ describe('ClosedEval 闭环评测页', () => {
       mockActiveRunApis()
       render(<ClosedEval />)
       await screen.findByText(/已完成\s*8\s*\/\s*30/)
-      fireEvent.click(screen.getByText('进行中').closest('tr')!)
+      fireEvent.click(document.querySelector<HTMLElement>(
+      'tr[data-row-key="run-20261120-120000-xy90"]')!)
       expect(screen.getByTestId('live-detail')).toBeInTheDocument()
       // 挂载当拍 refreshTick=0（liveTick 初值），轮询每 tick 自增透传
       expect(lastTableProps().refreshTick).toBe(0)
@@ -1942,7 +1950,8 @@ describe('ClosedEval 闭环评测页', () => {
         () => new Promise<ClosedEvalReport>((resolve) => { resolveReport = resolve }))
       render(<ClosedEval />)
       await screen.findByText(/已完成\s*8\s*\/\s*30/)
-      fireEvent.click(screen.getByText('进行中').closest('tr')!)
+      fireEvent.click(document.querySelector<HTMLElement>(
+      'tr[data-row-key="run-20261120-120000-xy90"]')!)
       expect(screen.getByTestId('live-detail')).toBeInTheDocument()
       expect(lastTableProps().refreshTick).toBe(0)
 
@@ -1980,7 +1989,8 @@ describe('ClosedEval 闭环评测页', () => {
         .mockResolvedValue(REPORT)
       render(<ClosedEval />)
       await screen.findByText(/已完成\s*8\s*\/\s*30/)
-      fireEvent.click(screen.getByText('进行中').closest('tr')!)
+      fireEvent.click(document.querySelector<HTMLElement>(
+      'tr[data-row-key="run-20261120-120000-xy90"]')!)
       expect(screen.getByTestId('live-detail')).toBeInTheDocument()
 
       await act(async () => {
@@ -1994,7 +2004,8 @@ describe('ClosedEval 闭环评测页', () => {
       expect(screen.queryByText(/评测报告：run-20261120-120000-xy90/)).not.toBeInTheDocument()
 
       // 报告落盘后（历史已翻终态行）点行重试 → 报告替换明细
-      fireEvent.click(screen.getByText('已成功').closest('tr')!)
+      fireEvent.click(document.querySelector<HTMLElement>(
+      'tr[data-row-key="run-20261120-120000-xy90"]')!)
       await waitFor(() => expect(screen.queryByTestId('live-detail')).not.toBeInTheDocument())
       expect(screen.getByText(/评测报告：run-20261120-120000-xy90/)).toBeInTheDocument()
     } finally {
@@ -2012,9 +2023,13 @@ describe('ClosedEval 闭环评测页', () => {
       // 现状）：照抄会与明细表真实行数自相矛盾，横幅渲染「—」（I2）
       mockedListRuns.mockResolvedValue([INTERRUPTED_SKELETON_SUMMARY])
       render(<ClosedEval />)
-      await screen.findByText('已中断')
+      // T9：状态列退役——等行挂载（data-row-key）而非状态文案
+      await waitFor(() =>
+        expect(document.querySelector<HTMLElement>(
+          'tr[data-row-key="run-20261117-080000-ef56"]')).not.toBeNull())
 
-      fireEvent.click(screen.getByText('已中断').closest('tr')!)
+      fireEvent.click(document.querySelector<HTMLElement>(
+      'tr[data-row-key="run-20261117-080000-ef56"]')!)
       const liveCard = screen.getByTestId('live-detail')
       // 横幅：已中断 + done/failed「—」（骨架失真值不照抄）、total 照常
       // （无自动刷新提示）
@@ -2050,7 +2065,7 @@ describe('ClosedEval 闭环评测页', () => {
 
     // 明细开着点终态行 → 报告替换明细（互斥）
     fireEvent.click(
-      within(screen.getByText('2026-11-19 10:00:00').closest('tr')!).getByText('已成功'))
+      screen.getByText('2026-11-19 10:00:00'))
     await waitFor(() => expect(screen.queryByTestId('live-detail')).not.toBeInTheDocument())
     expect(screen.getByText(/评测报告：run-20261119-100000-ab12/)).toBeInTheDocument()
     expect(mockedGetReport).toHaveBeenCalledWith('run-20261119-100000-ab12')
@@ -2066,7 +2081,7 @@ describe('ClosedEval 闭环评测页', () => {
     await screen.findByText('2026-11-19 10:00:00')
 
     fireEvent.click(
-      within(screen.getByText('2026-11-19 10:00:00').closest('tr')!).getByText('已成功'))
+      screen.getByText('2026-11-19 10:00:00'))
     expect(
       await screen.findByText(/评测报告：run-20261119-100000-ab12/)).toBeInTheDocument()
 
@@ -2078,10 +2093,11 @@ describe('ClosedEval 闭环评测页', () => {
     // v2 策略清单键原样透出（T9 起改中文 join 渲染；T8 先钉键存在）
     expect(await screen.findByText('召回策略')).toBeInTheDocument()
     expect(screen.getByText('0.45,0.3,0.25')).toBeInTheDocument()
-    // 三分组小标题就位
+    // v2 四组小标题就位（scorer 组并入排序配置）
+    expect(screen.getByText('基础配置')).toBeInTheDocument()
     expect(screen.getByText('召回配置')).toBeInTheDocument()
     expect(screen.getByText('排序配置')).toBeInTheDocument()
-    expect(screen.getByText('置信度计算配置')).toBeInTheDocument()
+    expect(screen.getByText('置信度配置')).toBeInTheDocument()
   })
 
   it('进行中卡片渲染 run 配置摘要：activeRun 挂载即拉取（起跑即写盘，无终态门控）', async () => {
@@ -2113,7 +2129,7 @@ describe('ClosedEval 闭环评测页', () => {
 
     // 先点 succeeded 行开报告视图
     fireEvent.click(
-      within(screen.getByText('2026-11-19 10:00:00').closest('tr')!).getByText('已成功'))
+      screen.getByText('2026-11-19 10:00:00'))
     expect(
       await screen.findByText(/评测报告：run-20261119-100000-ab12/)).toBeInTheDocument()
 
@@ -2145,12 +2161,14 @@ describe('ClosedEval 闭环评测页', () => {
     expect(
       within(cancelledRow).getByRole('button', { name: /重试失败用例/ })).toBeEnabled()
     // interrupted 行（进度/失败全 null 不可辨）→ 隐（宁缺勿假）
-    const interruptedRow = screen.getByText('已中断').closest('tr')!
+    const interruptedRow = document.querySelector<HTMLElement>(
+      'tr[data-row-key="run-20261117-080000-ef56"]')!
     expect(
       within(interruptedRow).queryByRole('button', { name: /重试失败用例/ }),
     ).not.toBeInTheDocument()
     // running 行 → 隐（显隐条件天然排除）
-    const runningRow = screen.getByText('进行中').closest('tr')!
+    const runningRow = document.querySelector<HTMLElement>(
+      'tr[data-row-key="run-20261120-120000-xy90"]')!
     expect(
       within(runningRow).queryByRole('button', { name: /重试失败用例/ }),
     ).not.toBeInTheDocument()
@@ -2188,14 +2206,15 @@ describe('ClosedEval 闭环评测页', () => {
     expect(mockedGetRun).not.toHaveBeenCalled()
   })
 
-  it('历史表：直选 run 的状态标签旁显示「直选」标签，多腿打分 run 没有', async () => {
+  it('历史表：直选 run 的数据集列显示「直选」标签，多腿打分 run 没有（T9：状态列退役移挂）', async () => {
     mockIdleApis()
     mockedListRuns.mockResolvedValue([
-      { ...RUNS_HISTORY[0], run_id: 'run-direct', strategy: 'direct' },
+      { ...RUNS_HISTORY[0], run_id: 'run-direct', strategy: 'direct',
+        started_at: '2026-11-15T10:00:00' },
       { ...RUNS_HISTORY[0], run_id: 'run-pipeline', strategy: 'pipeline' },
     ])
     render(<ClosedEval />)
-    await screen.findAllByText('2026-11-19 10:00:00')
+    await screen.findByText('2026-11-19 10:00:00')
     // 历史表没有 run id 列，run id 只出现在行的 data-row-key 上（带属性的选择器
     // 只能落到返回 Element 的重载，显式给出 HTMLElement 才能交给 within）
     const directRow = document.querySelector<HTMLElement>('tr[data-row-key="run-direct"]')!
@@ -2204,13 +2223,9 @@ describe('ClosedEval 闭环评测页', () => {
     expect(screen.queryByText('run-direct')).not.toBeInTheDocument()
     expect(within(directRow).getByText('直选')).toBeInTheDocument()
     expect(within(pipelineRow).queryByText('直选')).not.toBeInTheDocument()
-    // 标签落在状态单元格：与状态标签同格，排在其后
-    const statusCell = within(directRow).getByText('已成功').closest('td')!
-    expect(within(statusCell).getByText('直选')).toBeInTheDocument()
-    expect(
-      within(statusCell).getByText('直选').compareDocumentPosition(
-        within(statusCell).getByText('已成功')) & Node.DOCUMENT_POSITION_PRECEDING,
-    ).toBeTruthy()
+    // 标签落在数据集单元格（状态列 T9 退役后的落点，不新增列）
+    const datasetCell = within(directRow).getByText('genome-scores').closest('td')!
+    expect(within(datasetCell).getByText('直选')).toBeInTheDocument()
   })
 
   // ---------- 进度明细的打标策略（closed-direct-select 2026-12-20） ----------
@@ -2231,6 +2246,38 @@ describe('ClosedEval 闭环评测页', () => {
     const pipelineCard = (await screen.findByText('进行中：run-20261120-120000-xy90')).closest('section')!
     fireEvent.click(within(pipelineCard).getByRole('button', { name: /查看进度明细/ }))
     await waitFor(() => expect(lastTableProps().direct).toBeFalsy())
+  })
+
+  // ---------- 闭环策略化 T9：记录列表列精简 ----------
+
+  it('记录列表列精简：九列口径（开始/结束/数据集/输入数据/完成数量/三指标/操作），无 状态/失败/R@10(N=3)', async () => {
+    mockIdleApis()
+    // 直选历史行（弃用期留痕）：验证「直选」标签移挂数据集列
+    mockedListRuns.mockResolvedValue([
+      ...RUNS_HISTORY,
+      { ...RUNS_HISTORY[0], run_id: 'run-direct-x', strategy: 'direct',
+        started_at: '2026-11-16T10:00:00', finished_at: '2026-11-16T11:00:00' },
+    ])
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+
+    const table = document.querySelector('.ant-table')
+    expect(table).not.toBeNull()
+    const headers = Array.from(table!.querySelectorAll('thead th'))
+      .map((th) => th.textContent?.trim())
+    // 九列口径（内容级表；操作列在尾部）
+    expect(headers).toEqual([
+      '开始时间', '结束时间', '数据集', '输入数据', '完成数量',
+      'P@10(θ0.2)', 'R@10(θ0.8)', 'P@10(N=3)', '操作',
+    ])
+    // 移除的列：状态 / 失败 / R@10(N=3)
+    expect(headers).not.toContain('状态')
+    expect(headers).not.toContain('失败')
+    expect(headers).not.toContain('R@10(N=3)')
+    // 直选 run 的「直选」标签移挂数据集列
+    const directRow = document.querySelector<HTMLElement>('tr[data-row-key="run-direct-x"]')!
+    expect(directRow).not.toBeNull()
+    expect(directRow).toHaveTextContent('直选')
   })
 
   // ---------- 闭环策略化 T8：策略化表单联动 ----------

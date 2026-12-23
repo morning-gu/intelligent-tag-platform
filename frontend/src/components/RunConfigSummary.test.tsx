@@ -71,6 +71,42 @@ const CONFIG: RunConfigGroups = {
   },
 }
 
+/** v2 留痕夹具（闭环策略化 T9：version=2 + 策略清单 + v1 留痕键并存）。 */
+const V2_CONFIG: RunConfigGroups = {
+  version: 2,
+  target_scopes: ['content'],
+  strategy: 'pipeline',
+  recall: {
+    strategies: [
+      { type: 'vector_global', top_k: 50 },
+      { type: 'llm_global', top_k: 50 },
+    ],
+    mode: 'global',
+    multiplier: 5,
+    per_dir_cap: 50,
+    batch_size: 5,
+    frame_budget: 10,
+    recall_lambda: 6,
+    recall_top_k_per_type: 50,
+  },
+  ranking: {
+    strategies: [{ type: 'relevance_est' }, { type: 'llm_rank' }],
+    retention: 'global',
+    rrf_k: 60,
+    max_tags: 10,
+    selection_threshold: 0.5,
+    sf_weights: '0.2,0.5,0.3',
+    gate_threshold: 0.75,
+  },
+  confidence: {
+    enabled: false,
+    weights: '0.45,0.3,0.25',
+    variance_tolerance: 0.2,
+    fusion_j: 0.5,
+  },
+  scorer: { scorer: 'v5', relevance_batch: 10, evi_weights: '0.5,0.5,0.0' },
+}
+
 // ---------- 查询辅助 ----------
 
 /** label 所在的 Descriptions 行（th label + td 值同 tr）。 */
@@ -421,5 +457,57 @@ describe('RunConfigSummary run 配置摘要', () => {
     // 粒度行也不渲染（直选候选池恒内容级，target_scopes 不生效——起跑
     // 表单同口径置灰）
     expect(screen.queryByText('打标粒度')).not.toBeInTheDocument()
+  })
+})
+
+
+// ---------- 闭环策略化 T9：v2 四组布局 / v1 布局不变 ----------
+
+describe('RunConfigSummary v2 策略化', () => {
+  it('v2 config：基础配置组（模型名称/档位/策略/粒度）+ 召回策略中文 join + 排序策略/保留策略', async () => {
+    mockedGetRunConfig.mockResolvedValue({
+      config: V2_CONFIG, input_modality: 'plot_dialogue', llm_model: 'qwen3.8-27b',
+    })
+    render(<RunConfigSummary runId={RUN_ID} />)
+    expandSummary()
+
+    // 四组小标题（v2 布局；scorer 组并入排序配置）
+    expect(await screen.findByText('基础配置')).toBeInTheDocument()
+    expect(screen.getByText('召回配置')).toBeInTheDocument()
+    expect(screen.getByText('排序配置')).toBeInTheDocument()
+    expect(screen.getByText('置信度配置')).toBeInTheDocument()
+    expect(screen.queryByText('评分臂配置')).not.toBeInTheDocument()
+
+    // 基础配置组：模型名称（llm_model）/ 档位 / 策略 / 粒度 / M 上限
+    expect(within(rowOf('模型名称')).getByText('qwen3.8-27b')).toBeInTheDocument()
+    expect(within(rowOf('打标策略')).getByText('多腿打分')).toBeInTheDocument()
+    expect(within(rowOf('打标粒度')).getByText('内容级')).toBeInTheDocument()
+    expect(within(rowOf('M 上限')).getByText('10')).toBeInTheDocument()
+
+    // 召回配置组：strategies 中文 join（top_k 标注）
+    expect(within(rowOf('召回策略')).getByText(
+      '向量全局(top50)、LLM全局(top50)')).toBeInTheDocument()
+    // 排序配置组：策略 join + 保留策略中文 + RRF k
+    expect(within(rowOf('排序策略')).getByText('相关性估计、LLM排序')).toBeInTheDocument()
+    expect(within(rowOf('保留策略')).getByText('全局保留')).toBeInTheDocument()
+    expect(within(rowOf('RRF k')).getByText('60')).toBeInTheDocument()
+  })
+
+  it('v1 旧 run（无 version 键）：既有四组布局不变（回归红线）', async () => {
+    mockedGetRunConfig.mockResolvedValue({
+      config: CONFIG, input_modality: 'plot_dialogue', llm_model: null,
+    })
+    render(<RunConfigSummary runId={RUN_ID} />)
+    expandSummary()
+
+    // 旧布局：档位/策略置顶 + 四组（夹具无 scorer 组 → 该节不渲染）；
+    // 无模型名称行、无「基础配置」组
+    expect(await screen.findByText('召回配置')).toBeInTheDocument()
+    expect(screen.getByText('排序配置')).toBeInTheDocument()
+    expect(screen.getByText('置信度计算配置')).toBeInTheDocument()
+    expect(screen.queryByText('评分臂配置')).not.toBeInTheDocument()
+    expect(screen.queryByText('基础配置')).not.toBeInTheDocument()
+    expect(screen.queryByText('模型名称')).not.toBeInTheDocument()
+    expect(within(rowOf('召回模式')).getByText('global')).toBeInTheDocument()
   })
 })
