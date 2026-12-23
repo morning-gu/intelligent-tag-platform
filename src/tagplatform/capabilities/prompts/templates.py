@@ -212,6 +212,32 @@ LLM_RECALL_RETRY_TAIL = (
     "数量不足 {k} 个也可以，但至少给出 {lo} 个。只输出 JSON。"
 )
 
+# LLM 重排契约（闭环策略化 2026-12-23 T5）：带 reason——重排腿 reason 是
+# 合规锚+精度锚（分腿结论：去 reason 拒答 27.5% 顽固且 P@θ.2 显著
+# −1.7pp，12-23 实验）；数量区间话术 = 12-23 修复轮 59/59 零失败口径。
+# 输出形状沿用 DIRECT_FORMAT 的 {"tags":[{tag_id, reason}]}（解析复用
+# parse_direct_output + min_count 区间）。goal 经 .format(k=…)、format
+# 经 .format(k=…, min_n=…) 注入；JSON 示例花括号双写转义。
+RERANK_GOAL = (
+    "下方候选标签已通过相关性门控，按相关性分数降序排列。请通读影视内容，"
+    "对全部候选做一次整体重排：选出与影片内容最相关的 {k} 个标签（用 "
+    "tag_id 表示），按相关程度从高到低输出，并为每个标签给出 reason。"
+)
+RERANK_FORMAT = (
+    "只输出一个 JSON 对象，形如 {{\"tags\": [{{\"tag_id\": \"529\", "
+    "\"reason\": \"一句话说明依据\"}}, ...]}}。"
+    "tags 最多包含 {k} 个元素、至少 {min_n} 个，按相关程度从高到低排列；"
+    "tag_id 必须取自上方候选清单，每个 tag_id 只出现一次；reason 为非空"
+    "字符串，尽量引用正文里已有的 scene_id（如 scene_003）作为依据。"
+    "只输出 JSON，不要解释文字或 Markdown 代码块。"
+)
+RERANK_RETRY_TAIL = (
+    "。请重新输出：顶层必须恰含 tags 键的 JSON 对象；"
+    "tags 最多 {k} 个、至少 {min_n} 个，按相关程度从高到低排列；"
+    "tag_id 必须是候选清单中的 tag_id 且不重复；每个元素含非空 reason。"
+    "只输出 JSON。"
+)
+
 # 证据核验（closed 置信度 Cver，v3 重做）：角色定位 + 原始资产材料
 # 自拼（不复用 spec.prompt_text——生成契约正文含候选清单与输出指令残留，
 # 长上下文下证据条目易被淹没）。组装方（closed/confidence.py

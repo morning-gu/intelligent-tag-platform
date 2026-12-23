@@ -247,8 +247,13 @@ def parse_direct_output(content: str,
                         candidate_ids: Sequence[str],
                         k: int,
                         name_index: Mapping[str, str] | None = None,
+                        min_count: int | None = None,
                         ) -> list[dict]:
     """直选输出解析：恰好 K 个 {tag_id, reason} 元素，保持模型输出顺序。
+
+    `min_count`（闭环策略化 T5）：给出时数量契约放宽为区间
+    [min_count, k]（LLM 重排的区间话术输出——"最多 {k} 个、至少
+    {min_n} 个"），缺省 None 恒为精确 K（直选原契约，行为零变化）。
 
     对照臂契约（spec「输出契约与解析」）：顶层复用 _parse_keyed_tags
     （剥围栏、拒重复键、恰含 tags 键）。与评分腿平契约的分野是不打分、
@@ -273,8 +278,13 @@ def parse_direct_output(content: str,
     """
     items = _parse_keyed_tags(content)
     violations: list[str] = []
-    if len(items) != k:
-        violations.append(f"元素数量为 {len(items)}，应为 {k}")
+    if len(items) != k and not (
+            min_count is not None and min_count <= len(items) < k):
+        # 区间契约（闭环策略化 T5：重排输出 ∈ [min_count, k] 合法）；
+        # 缺省 None = 精确计数（直选原契约，行为零变化）
+        violations.append(
+            f"元素数量为 {len(items)}，应为 {k}" if min_count is None
+            else f"元素数量为 {len(items)}，应为 {min_count} 至 {k}")
     candidates = set(candidate_ids)
     seen: set[str] = set()
     backfilled = 0
