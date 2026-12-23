@@ -135,6 +135,35 @@ def is_scoring_dir(library: TagLibrary, dir_id: str) -> bool:
     return library.scope_of(dir_id) in SCOPES
 
 
+def per_dir_budgets(
+    n_by_dir: dict[str, int], *, k: int, multiplier: int, batch: int,
+    lambda_: int, per_dir_cap: int,
+) -> dict[str, int]:
+    """分目录预算公式（v10 spec 2026-12-10；闭环策略化 2026-12-23 抽为
+    共享配额器——向量分目录与 LLM 分目录召回共用）：
+
+        T = k×multiplier；N_R = ceil(T/D)；B_0 = max(1, ceil(N_R/batch))
+        B_i = B_0 + N_i // (lambda_·batch)；C_i = max(0, min(batch·B_i,
+        per_dir_cap, N_i))
+
+    k=0 不短路（B_0 ≥ 1 保底，选择阶段输出空）；per_dir_cap ≤ 0 →
+    C_i=0（T_D ≤ 0 的字面语义收敛，与原内联实现一致）；空 n_by_dir →
+    空字典。batch 与 lambda_ 由调用方保证 ≥ 1（producer 侧钳制 /
+    settings 校验）。允许 ΣC_i 超过预期 T（T 只是保底推导输入）。
+    """
+    d = len(n_by_dir)
+    if d == 0:
+        return {}
+    t = max(k, 0) * multiplier
+    n_r = math.ceil(t / d)
+    b_0 = max(1, math.ceil(n_r / batch))
+    budgets: dict[str, int] = {}
+    for dir_id, n_i in n_by_dir.items():
+        b_i = b_0 + n_i // (lambda_ * batch)
+        budgets[dir_id] = max(0, min(batch * b_i, per_dir_cap, n_i))
+    return budgets
+
+
 def recall_candidates_per_dir(
     library: TagLibrary,
     embedder,
@@ -182,19 +211,19 @@ def recall_candidates_per_dir(
     best = (matrix @ query_vecs.T).max(axis=1)
 
     by_id = {tag.tag_id: tag for tag in library.tags()}
-    t = max(k, 0) * multiplier
-    n_r = math.ceil(t / d)
-    b_0 = max(1, math.ceil(n_r / batch))
+    # 预算公式抽共享配额器（闭环策略化 T2：LLM 分目录召回复用同款）；
+    # 逐目录遍历仍按库序，组内余弦降序 + 索引位置 tie-break 不变
+    budgets = per_dir_budgets(
+        {dir_id: len(positions)
+         for dir_id, positions in positions_by_dir.items()},
+        k=k, multiplier=multiplier, batch=batch, lambda_=lambda_,
+        per_dir_cap=per_dir_cap)
     picked: list[RecallCandidate] = []
     for directory in library.dirs():
         positions = positions_by_dir.get(directory.dir_id)
         if not positions:
             continue
-        n_i = len(positions)
-        b_i = b_0 + n_i // (lambda_ * batch)
-        # max(0, …)：T_D ≤ 0 的字面语义收敛为 C_i=0——负 cap 若不钳，
-        # ranked[:负数] 是负停止切片，静默给出 N_i−|T_D| 条近全量召回
-        c_i = max(0, min(batch * b_i, per_dir_cap, n_i))
+        c_i = budgets.get(directory.dir_id, 0)
         ranked = sorted(positions,
                         key=lambda pos: (-float(best[pos]), pos))
         for pos in ranked[:c_i]:

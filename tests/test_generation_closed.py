@@ -34,8 +34,8 @@ from tagplatform.services.generation.closed.run_config import (
     ClosedRunConfig, from_settings)
 from tagplatform.services.generation.trace import ProduceTrace, TraceCandidate
 from tagplatform.services.generation.closed.recall import (
-    RecallCandidate, embed_content_texts, recall_candidates,
-    recall_candidates_per_dir)
+    RecallCandidate, embed_content_texts, per_dir_budgets,
+    recall_candidates, recall_candidates_per_dir)
 from tagplatform.services.generation.closed.generate_recall import (
     _GEN_RETRY_HINT, _extract_terms, _parse_gen_output,
     generate_recall_candidates)
@@ -289,6 +289,36 @@ _BIG_TAGS = ([(f"tag_a{i:02d}", f"甲{i}", "dir_a", "描述甲")
              + [(f"tag_d{i:02d}", f"丁{i}", "dir_d", "描述丁")
                 for i in range(29)])
 _BIG_DIRS = [_BIG_DIR_A, _BIG_DIR_B, _BIG_DIR_D, _EMPTY_DIR_C]
+
+
+# ---- per_dir_budgets：共享配额器（闭环策略化 2026-12-23 T2） ----
+
+def test_per_dir_budgets_formula():
+    """预算公式手算锚：T=K×R、N_R=ceil(T/D)、B_0=max(1,ceil(N_R/G))、
+    B_i=B_0+N_i//(λ·G)、C_i=min(G·B_i, T_D, N_i)。"""
+    budgets = per_dir_budgets({"A": 100, "B": 10, "C": 5},
+                              k=50, multiplier=5, batch=5,
+                              lambda_=6, per_dir_cap=50)
+    # T=250、N_R=ceil(250/3)=84、B_0=ceil(84/5)=17
+    assert budgets["A"] == 50   # B=17+100//30=20 → min(100,50,100)
+    assert budgets["B"] == 10   # B=17+10//30=17 → min(85,50,10)
+    assert budgets["C"] == 5    # B=17+5//30=17  → min(85,50,5)
+
+
+def test_per_dir_budgets_edge():
+    """k=0 不短路（B_0≥1 保底，选择阶段才输出空）；per_dir_cap=0
+    （T_D≤0）→ 全 0；空输入 → 空字典。"""
+    budgets = per_dir_budgets({"A": 100, "B": 10, "C": 5},
+                              k=0, multiplier=5, batch=5,
+                              lambda_=6, per_dir_cap=50)
+    # T=0、N_R=0、B_0=max(1,0)=1 → A: B=1+100//30=4 → min(20,50,100)
+    assert budgets["A"] == 20
+    assert budgets["B"] == 5
+    assert budgets["C"] == 5
+    assert per_dir_budgets({"A": 100}, k=50, multiplier=5, batch=5,
+                           lambda_=6, per_dir_cap=0) == {"A": 0}
+    assert per_dir_budgets({}, k=50, multiplier=5, batch=5,
+                           lambda_=6, per_dir_cap=50) == {}
 
 
 def test_recall_per_dir_budget_and_order(session, content_fixture):
