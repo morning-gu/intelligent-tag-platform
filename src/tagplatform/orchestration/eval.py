@@ -1227,9 +1227,16 @@ def create_eval_run(
     if not gt_explicit:
         _dataset_or_404(root, dataset_id)
     partial: dict = {}
-    for group in (recall, ranking, confidence, scorer):
+    # v2 嵌套组（闭环策略化 2026-12-23）：各组 model_dump(exclude_none=True)
+    # 整组传入（exclude_none 不剔 0/false 显式值——载荷语义红线条；
+    # 全 None 组不出键=未覆盖）。resolve 的组内未知键忽略语义兜底
+    # （pydantic extra=forbid 是第一道）。
+    for name, group in (("recall", recall), ("ranking", ranking),
+                        ("confidence", confidence), ("scorer", scorer)):
         if group is not None:
-            partial.update(group.model_dump(exclude_none=True))
+            dump = group.model_dump(exclude_none=True)
+            if dump:
+                partial[name] = dump
     partial["target_scopes"] = target_scopes
     partial["strategy"] = strategy
     try:

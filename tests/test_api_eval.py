@@ -3246,9 +3246,9 @@ def test_websearch_admin_403(client):
 
 def test_start_run_with_config_groups(client):
     """POST /runs 带三分组覆盖（frame_budget=0 / sf_weights / enabled）→
-    200；GET runs/{id}/config 回四组生效值——覆盖值生效（0 是合法显式值，
-    纯文本帧臂）+ 回落值全量留痕（D4：事后归因不翻部署记录）。scorer
-    第四组（closed-scorer phase1/2 Task 4）请求未带 → 缺省形态留痕。"""
+    200；GET runs/{id}/config 回 v2 配置（闭环策略化 2026-12-23）——
+    version=2、覆盖值生效（0 是合法显式值，纯文本帧臂）、缺省策略清单=
+    质量档、回落值全量留痕（D4）。scorer 第四组请求未带 → 缺省形态留痕。"""
     _seed_dataset_and_library(client)
     r = _start_run(client, recall={"frame_budget": 0},
                    ranking={"sf_weights": "0.1,0.6,0.3"},
@@ -3259,14 +3259,22 @@ def test_start_run_with_config_groups(client):
     _await_file(client, run_id, "meta.json")
     config = client.get(f"{_BASE}/runs/{run_id}/config").json()["config"]
     assert set(config) == {
-        "recall", "ranking", "confidence", "scorer", "target_scopes",
-        "strategy"}
+        "version", "recall", "ranking", "confidence", "scorer",
+        "target_scopes", "strategy"}
+    assert config["version"] == 2
     # 请求未带 target_scopes → None 留痕（全三级口径，兼容红线）
     assert config["target_scopes"] is None
     # 请求未带 strategy → pipeline 留痕（多腿打分，兼容红线；键由
     # run_config.meta_config 顶层写出）
     assert config["strategy"] == "pipeline"
     assert config["recall"]["frame_budget"] == 0
+    # 请求未带策略清单 → 质量档留痕（拍板 9）
+    assert config["recall"]["strategies"] == [
+        {"type": "vector_global", "top_k": 50},
+        {"type": "llm_global", "top_k": 50}]
+    assert config["ranking"]["strategies"] == [
+        {"type": "relevance_est"}, {"type": "llm_rank"}]
+    assert config["ranking"]["retention"] == "global"
     assert config["ranking"]["sf_weights"] == "0.1,0.6,0.3"
     assert config["confidence"]["enabled"] is True
     # 回落值同样留痕（权重最短十进制表示："0.45,0.3,0.25" 款式）

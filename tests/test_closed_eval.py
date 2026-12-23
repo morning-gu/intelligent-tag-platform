@@ -838,7 +838,7 @@ def test_closed_character_run_end_to_end(svc, root):
         "character-seed", {"mode": "all"}, library=_character_eval_library(),
         config=resolve_eval_config(svc.settings,
                                    {"target_scopes": ["character"],
-                                    "gate_threshold": 0.0}),
+                                    "ranking": {"gate_threshold": 0.0}}),
         wait=True)
     assert svc.get(run_id).status == "succeeded"
     d = _run_dir(svc, run_id)
@@ -2702,7 +2702,24 @@ def test_retry_guard_gt_file_mismatch(eval_setup, tmp_path):
 
 
 def _direct_config(svc, **extra):
-    return resolve_eval_config(svc.settings, {"strategy": "direct", **extra})
+    """直选起跑配置（v2 嵌套组形状）：调用点的扁平键按组归位——
+    max_tags/selection_threshold/sf_weights/gate_threshold → ranking、
+    enabled/weights/... → confidence、relevance_batch/... → scorer、
+    multiplier/.../frame_budget → recall；未知键直接报错（不静默丢）。"""
+    partial: dict = {"strategy": "direct"}
+    for group, keys in (
+            ("ranking", ("max_tags", "selection_threshold", "sf_weights",
+                         "gate_threshold")),
+            ("confidence", ("enabled", "weights", "variance_tolerance",
+                            "fusion_j")),
+            ("scorer", ("relevance_batch", "scorer_evi_weights")),
+            ("recall", ("multiplier", "per_dir_cap", "batch_size",
+                        "frame_budget"))):
+        picked = {k: extra.pop(k) for k in keys if k in extra}
+        if picked:
+            partial[group] = picked
+    assert not extra, f"未知配置键: {extra}"
+    return resolve_eval_config(svc.settings, partial)
 
 
 def test_start_direct_strategy_run(svc):
