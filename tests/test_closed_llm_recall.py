@@ -188,3 +188,15 @@ def test_llm_recall_per_dir_scores():
     # 第一次调用的标签块只含 dir_a 的标签（目录隔离）
     first_prompt = stub.requests[0][0]["content"]
     assert "甲一" in first_prompt and "乙一" not in first_prompt
+
+
+def test_llm_recall_degrades_on_mount_only_library():
+    """内容级候选域为空（纯挂载粒度库）→ 腿降级空列表不抛错、零 LLM
+    调用（T6 裁决：镜像生成腿哑火先例；池全空由 entry 判空兜底）。"""
+    from tests.eval_fixture import _scene_eval_library
+    stub = _FlakyLLM([])
+    out = llm_recall_per_dir(library=_scene_eval_library(), spec=_spec(),
+                             llm=stub, top_k=50, multiplier=5,
+                             per_dir_cap=50, batch=5, lambda_=6, dir_ids=None)
+    assert out == []
+    assert stub.requests == []

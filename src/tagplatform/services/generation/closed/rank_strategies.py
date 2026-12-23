@@ -180,12 +180,14 @@ def _error_body(text: str | None) -> str | None:
     return None
 
 
-def llm_rank_order(spec, llm, candidate_ids: list[str],
-                   by_id: dict[str, TagDef], *,
-                   k_cap: int = RERANK_MAX_K,
-                   trace: ProduceTrace | None = None) -> list[str]:
-    """LLM 重排：带 reason 输出有序 id 列表，score=(k−i)/k 由调用方按
-    序计算（本函数只回序）。
+def llm_rank_result(spec, llm, candidate_ids: list[str],
+                    by_id: dict[str, TagDef], *,
+                    k_cap: int = RERANK_MAX_K,
+                    trace: ProduceTrace | None = None,
+                    ) -> tuple[list[str], dict[str, str]]:
+    """LLM 重排：返回 (有序 id 列表, {tag_id: reason})——reason 供仅
+    llm_rank 路径的 evidence/applicability_reason（闭环策略化 T6；
+    组合路径只需序，用 `llm_rank_order`）。
 
     - k=min(k_cap, |输入|)；下限 min_n=min(k, max(5, k//2))（k<10 时
       收敛到 k——区间话术不出现「下限>上限」的自相矛盾）；
@@ -195,7 +197,7 @@ def llm_rank_order(spec, llm, candidate_ids: list[str],
     - trace 非空时记一批（dir_id=TRACE_DIR）。
     """
     if not candidate_ids:
-        return []
+        return [], {}
     tags = [by_id[tid] for tid in candidate_ids if tid in by_id]
     k = min(k_cap, len(tags))
     min_n = min(k, max(5, k // 2))
@@ -233,7 +235,8 @@ def llm_rank_order(spec, llm, candidate_ids: list[str],
                 if trace is not None:
                     trace.note_batch(TRACE_DIR, 0, len(parsed),
                                      attempt > 0, resp.content or "")
-                return [item["tag_id"] for item in parsed]
+                return ([item["tag_id"] for item in parsed],
+                        {item["tag_id"]: item["reason"] for item in parsed})
             except LLMParseError as exc:
                 last_error = str(exc)
         else:
@@ -243,6 +246,15 @@ def llm_rank_order(spec, llm, candidate_ids: list[str],
         attempt += 1
     raise LLMParseError(
         f"LLM 重排重试 {_MAX_ATTEMPTS} 次后仍不合格: {last_error}")
+
+
+def llm_rank_order(spec, llm, candidate_ids: list[str],
+                   by_id: dict[str, TagDef], *,
+                   k_cap: int = RERANK_MAX_K,
+                   trace: ProduceTrace | None = None) -> list[str]:
+    """LLM 重排（只回序；reason 版见 `llm_rank_result`）。"""
+    return llm_rank_result(spec, llm, candidate_ids, by_id,
+                           k_cap=k_cap, trace=trace)[0]
 
 
 def rrf_combine(ranked_lists: list[list[str]], *, k: int = 60) -> dict[str, float]:

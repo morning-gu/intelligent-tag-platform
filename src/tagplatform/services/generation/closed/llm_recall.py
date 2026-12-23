@@ -220,7 +220,9 @@ def llm_recall_per_dir(library: TagLibrary, spec, llm, *, top_k: int,
     score=(n_i−i)/n_i；拼接按目录库序。"""
     eligible = eligible_tags(library, dir_ids)
     if not eligible:
-        raise ValueError("候选标签为空，请先导入标签库")
+        # 内容级候选域为空（纯挂载粒度库）→ 腿降级空列表不抛错（镜像
+        # 生成腿哑火先例；调用方 run_recall_strategies 同口径）
+        return []
     tags_by_dir: dict[str, list[TagDef]] = {}
     n_by_dir: dict[str, int] = {}
     for tag in eligible:

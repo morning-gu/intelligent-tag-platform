@@ -110,10 +110,13 @@ def run_recall_strategies(
                 dir_ids=ctx.dir_ids, k=spec.top_k, multiplier=multiplier,
                 batch=batch, lambda_=lambda_, per_dir_cap=per_dir_cap))
         elif spec.type == RECALL_LLM_GLOBAL:
+            # LLM 召回候选域=内容级标签：纯挂载粒度库（scene/character
+            # 数据集）下 eligible 为空 → 腿降级空列表不抛错（镜像生成腿
+            # 哑火先例）；池全空仍由 _produce_v2_entry 的判空兜底
+            llm_tags = eligible_tags(ctx.library, ctx.dir_ids)
             ranked.append(llm_recall_candidates(
-                ctx.library, ctx.spec, ctx.llm,
-                eligible_tags(ctx.library, ctx.dir_ids), k=spec.top_k,
-                trace=ctx.trace))
+                ctx.library, ctx.spec, ctx.llm, llm_tags, k=spec.top_k,
+                trace=ctx.trace) if llm_tags else [])
         elif spec.type == RECALL_LLM_PER_DIR:
             ranked.append(llm_recall_per_dir(
                 ctx.library, ctx.spec, ctx.llm, top_k=spec.top_k,

@@ -249,6 +249,36 @@ def _direct_output(text: str, run_id: str) -> dict:
     return {"tags": items}
 
 
+def _candidate_ids_from_block(text: str) -> list[str]:
+    """「# 候选标签」节（LLM 召回/重排共用候选块节头，闭环策略化）→
+    tag_id 列表（tag_block 渲染，行格式与 _CLOSED_TAG_RE 同款）。"""
+    section = (text.partition("# 候选标签")[2]
+               .partition("# 影视内容")[0])
+    return [tag_id for tag_id, _name in _CLOSED_TAG_RE.findall(section)]
+
+
+def _llm_recall_output(text: str, run_id: str) -> list:
+    """LLM 召回无 reason 契约（闭环策略化 T4）：裸 id 数组——哈希序=
+    mock 的相关度序，全量返回（[lo, k] 区间截断在解析端）。"""
+    ranked = sorted(_candidate_ids_from_block(text),
+                    key=lambda tag_id: _hash_unit(
+                        f"llm_recall|{run_id}|{tag_id}"))
+    return ranked
+
+
+def _rerank_output(text: str, run_id: str) -> dict:
+    """LLM 重排契约（闭环策略化 T5/T6）：{"tags": [{tag_id, reason}]}——
+    哈希序=mock 的相关度序；k 取 goal 段「最相关的 N 个标签」（解析端
+    数量契约 [min_n, k] 不截断超配，mock 侧自行截到 k）。"""
+    ranked = sorted(_candidate_ids_from_block(text),
+                    key=lambda tag_id: _hash_unit(
+                        f"llm_rank|{run_id}|{tag_id}"))
+    match = re.search(r"最相关的 (\d+) 个标签", text)
+    k = int(match.group(1)) if match else len(ranked)
+    return {"tags": [{"tag_id": tag_id, "reason": f"mock 重排理由：{tag_id}"}
+                     for tag_id in ranked[:k]]}
+
+
 def _open_generation(text, film):
     ids = re.findall(r"^- 场景：([^\s（]+)", text, re.M)
     directory = re.search(r"^## 目标目录\n- (.+)$", text, re.M)
@@ -495,6 +525,14 @@ class MockLLMClient:
             out = _websearch_v6_summary(text)
         elif first_message.startswith(_WEBSEARCH_MARKER):
             out = _websearch_output(text)
+        elif "整体重排" in text:
+            # LLM 重排契约（闭环策略化 T6）：「整体重排」为 RERANK_GOAL
+            # 独有锚（评分/直选 prompt 均无此句）
+            out = _rerank_output(text, run_id)
+        elif "# 输出格式" in text and "JSON 数组" in text:
+            # LLM 召回无 reason 契约（闭环策略化 T4/T6）：裸数组输出
+            # 格式段独有「JSON 数组」字样（评分/直选为 JSON 对象）
+            out = _llm_recall_output(text, run_id)
         elif _DIRECT_STAND_HEADER in text and _SCORER_TAGS_HEADER in text:
             # 整库直选对照臂（「# 选择标准」+「# 标签列表」双锚——与评分腿
             # 的「# 评分标准」互斥，置于评分腿分流之前）
