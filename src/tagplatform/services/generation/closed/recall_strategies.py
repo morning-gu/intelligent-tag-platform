@@ -22,6 +22,8 @@ from dataclasses import dataclass
 from tagplatform.services.generation.closed.direct_select import eligible_tags
 from tagplatform.services.generation.closed.generate_recall import (
     generate_recall_candidates)
+from tagplatform.services.generation.closed.llm_recall import (
+    llm_recall_candidates, llm_recall_per_dir)
 from tagplatform.services.generation.closed.recall import (
     RecallCandidate, embed_content_texts, recall_candidates,
     recall_candidates_per_dir)
@@ -107,9 +109,16 @@ def run_recall_strategies(
                 ctx.library, ctx.embedder, queries,
                 dir_ids=ctx.dir_ids, k=spec.top_k, multiplier=multiplier,
                 batch=batch, lambda_=lambda_, per_dir_cap=per_dir_cap))
-        elif spec.type in (RECALL_LLM_GLOBAL, RECALL_LLM_PER_DIR):
-            raise NotImplementedError(
-                f"召回策略 {spec.type} 在 T4 接入（无 reason 契约）")
+        elif spec.type == RECALL_LLM_GLOBAL:
+            ranked.append(llm_recall_candidates(
+                ctx.library, ctx.spec, ctx.llm,
+                eligible_tags(ctx.library, ctx.dir_ids), k=spec.top_k,
+                trace=ctx.trace))
+        elif spec.type == RECALL_LLM_PER_DIR:
+            ranked.append(llm_recall_per_dir(
+                ctx.library, ctx.spec, ctx.llm, top_k=spec.top_k,
+                multiplier=multiplier, per_dir_cap=per_dir_cap, batch=batch,
+                lambda_=lambda_, dir_ids=ctx.dir_ids, trace=ctx.trace))
     return combine_recall(ranked, len(specs)), tone
 
 

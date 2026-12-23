@@ -25,6 +25,7 @@ from tagplatform.services.generation.closed.recall_strategies import (
 from tagplatform.services.generation.closed.run_config import (
     RECALL_FULL,
     RECALL_GENERATE,
+    RECALL_LLM_GLOBAL,
     RECALL_VECTOR_GLOBAL,
     RecallStrategySpec,
 )
@@ -158,6 +159,21 @@ def test_run_recall_strategies_tone_feeds_vector(monkeypatch):
     assert all(c.score == pytest.approx(0.0) for c in candidates)
 
 
-@pytest.mark.skip("LLM 召回腿（llm_global/llm_per_dir）在 T4 接入")
-def test_llm_branches_pending_t4():
-    """占位：T4 落地后改写为真实用例（无 reason 契约 + 区间话术）。"""
+def test_run_recall_strategies_llm_global_branch():
+    """llm_global 接线：运行器把 eligible 标签交给 LLM 腿，返回按模型序
+    计分的候选（分支注册回归锚）。"""
+    import json as _json
+
+    from tests.test_closed_scorer import _FlakyLLM, _spec
+
+    _seed_two_dir_library()
+    stub = _FlakyLLM([_json.dumps(["tag_001", "tag_003"])])
+    ctx = RecallContext(library=try_load_library(), embedder=None,
+                        spec=_spec(), llm=stub, dir_ids=None)
+    candidates, tone = run_recall_strategies(
+        [RecallStrategySpec(RECALL_LLM_GLOBAL, 2)], ctx,
+        multiplier=5, per_dir_cap=50, batch=5, lambda_=6,
+        generate_count=20, generate_min_cos=0.45, recall_top_k=50)
+    assert tone == ""
+    assert [c.tag_id for c in candidates] == ["tag_001", "tag_003"]
+    assert [round(c.score, 6) for c in candidates] == [0.5, 0.0]
