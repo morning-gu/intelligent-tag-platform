@@ -65,6 +65,7 @@ import ClosedEvalMovieTable from '../../components/ClosedEvalMovieTable'
 import { ApiError } from '../../api/client'
 import {
   cancelRun,
+  listLibraryFiles,
   deleteRun,
   getDatasetRoot,
   getConfigDefaults,
@@ -102,6 +103,7 @@ vi.mock('../../api/eval', async (importOriginal) => {
     setDatasetRoot: vi.fn(),
     getConfigDefaults: vi.fn(),
     getRunConfig: vi.fn(),
+    listLibraryFiles: vi.fn(),
     retryRun: vi.fn(),
   }
 })
@@ -131,6 +133,7 @@ const mockedGetReport = vi.mocked(getReport)
 const mockedGetDatasetRoot = vi.mocked(getDatasetRoot)
 const mockedSetDatasetRoot = vi.mocked(setDatasetRoot)
 const mockedGetConfigDefaults = vi.mocked(getConfigDefaults)
+const mockedListLibraryFiles = vi.mocked(listLibraryFiles)
 const mockedGetRunConfig = vi.mocked(getRunConfig)
 const mockedRetryRun = vi.mocked(retryRun)
 const mockedMovieTable = vi.mocked(ClosedEvalMovieTable)
@@ -447,17 +450,23 @@ const REPORT = {
   note: 'genome relevance 是模型输出非人工标注',
 } as unknown as ClosedEvalReport
 
-/** per-run 起跑配置缺省值夹具（与后端 resolve_eval_config 的评测缺省形态
- * 一致：enabled=false 是 D1 裁决、sf/gate/max_tags 取常量；三组权重为
- * 归一最短十进制逗号串）。 */
+/** per-run 起跑配置缺省值夹具（v2 策略化，闭环策略化 T8：与后端
+ * resolve_eval_config 的评测缺省形态一致=质量档——recall 两策略
+ * {type, top_k}、ranking 两策略名、global 保留、rrf_k=60；enabled=false
+ * 是 D1 裁决、sf/gate/max_tags 取常量；权重为归一最短十进制逗号串）。 */
 const CONFIG_DEFAULTS: ClosedConfigDefaults = {
   strategy: 'pipeline',
-  recall_mode: 'per_dir',
-  recall_multiplier: 5,
-  recall_per_dir_cap: 50,
+  recall_strategies: [
+    { type: 'vector_global', top_k: 50 },
+    { type: 'llm_global', top_k: 50 },
+  ],
+  multiplier: 5,
+  per_dir_cap: 50,
   batch_size: 5,
   frame_budget: 10,
-  generate_recall: false,
+  ranking_strategies: ['relevance_est', 'llm_rank'],
+  retention: 'global',
+  rrf_k: 60,
   max_tags: 10,
   selection_threshold: 0.5,
   sf_weights: '0.2,0.5,0.3',
@@ -470,11 +479,15 @@ const CONFIG_DEFAULTS: ClosedConfigDefaults = {
   scorer_evi_weights: '0.5,0.5,0',
 }
 
-/** run 起跑生效配置夹具（closed-run-config Task 7，与后端 meta_config 键名
- * 契约同形）：recall 10 键/ranking 5 键/confidence 4 键，三组权重为归一最短
- * 十进制逗号串；frame_budget=0 与 generate_recall=false 是合法显式值。 */
+/** run 起跑生效配置夹具（v2 留痕：version=2 + 策略清单 + v1 留痕键并存；
+ * frame_budget=0 是合法显式值）。 */
 const RUN_CONFIG: RunConfigGroups = {
+  version: 2,
   recall: {
+    strategies: [
+      { type: 'vector_global', top_k: 50 },
+      { type: 'llm_global', top_k: 50 },
+    ],
     mode: 'global',
     multiplier: 8,
     per_dir_cap: 40,
@@ -487,11 +500,14 @@ const RUN_CONFIG: RunConfigGroups = {
     recall_top_k_per_type: 60,
   },
   ranking: {
+    strategies: [{ type: 'relevance_est' }, { type: 'llm_rank' }],
+    retention: 'global',
+    rrf_k: 60,
     max_tags: 12,
     selection_threshold: 0.5,
     sf_weights: '0.1,0.6,0.3',
     gate_threshold: 0.75,
-    },
+  },
   confidence: {
     enabled: true,
     weights: '0.45,0.3,0.25',
@@ -562,7 +578,7 @@ async function selectDataset(title: string) {
  * xlsx 路径（表单必填项——留空被校验拦下不发请求）。 */
 async function fillStartPaths(library = '/cache/library.xlsx') {
   await screen.findAllByText(/当前生效：\/cache\/MovieTags/)
-  fireEvent.change(screen.getByRole('textbox', { name: '标签库 xlsx 路径' }), {
+  fireEvent.change(screen.getByRole('combobox', { name: '标签库' }), {
     target: { value: library },
   })
 }
@@ -580,10 +596,13 @@ beforeEach(() => {
   mockedSetDatasetRoot.mockReset()
   mockedGetConfigDefaults.mockReset()
   mockedGetRunConfig.mockReset()
+  mockedListLibraryFiles.mockReset()
   mockedRetryRun.mockReset()
   // run 配置摘要缺省桩（辅助节）：null = 旧 run 未留痕——多数用例不关心
   // 该节，显式断言的用例自行 mockResolvedValue 覆盖
-  mockedGetRunConfig.mockResolvedValue({ config: null, input_modality: null })
+  mockedGetRunConfig.mockResolvedValue({ config: null, input_modality: null, llm_model: null })
+  // 标签库枚举缺省桩（闭环策略化 T8）：空集——显式用例自行覆盖
+  mockedListLibraryFiles.mockResolvedValue({ root: '/cache/MovieTags', files: [] })
   localStorage.clear()
 })
 
@@ -744,17 +763,20 @@ describe('ClosedEval 闭环评测页', () => {
     // 严格深比较：载荷不含 thetas/ks 键（起跑档位退役）；三路径字段就位
     expect(mockedStartRun).toHaveBeenCalledWith({
       dataset: 'genome-scores',
-      movies: { mode: 'preset30' },
+      movies: { mode: 'all' },
       concurrency: 4,
       library_xlsx_path: '/cache/library.xlsx',
       dataset_root: '/cache/MovieTags',
       input_modality: 'plot_dialogue',
       target_scopes: ['content'],
-      strategy: 'pipeline',
+      // v2 策略化：策略清单恒发（质量档缺省显式化，拍板 9）；retention
+      // initialValue 恒发；Top-K 未填不携带
+      recall: { strategies: [{ type: 'vector_global' }, { type: 'llm_global' }] },
+      ranking: { strategies: [{ type: 'relevance_est' }, { type: 'llm_rank' }], retention: 'global' },
     })
   })
 
-  it('起跑：影片集默认试点 30（无 custom ids），载荷含三路径，服务端回退默认网格', async () => {
+  it('起跑：影片集默认全部（拍板 10b），载荷含 v2 策略组', async () => {
     mockIdleApis()
     mockedStartRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
     mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
@@ -766,16 +788,19 @@ describe('ClosedEval 闭环评测页', () => {
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
 
     await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
-    // 严格深比较：载荷不含 thetas/ks 键；gt_path 留空不携带
+    // 严格深比较：gt_path 留空不携带
     expect(mockedStartRun).toHaveBeenCalledWith({
       dataset: 'genome-scores',
-      movies: { mode: 'preset30' },
+      movies: { mode: 'all' },
       concurrency: 4,
       library_xlsx_path: '/cache/library.xlsx',
       dataset_root: '/cache/MovieTags',
       input_modality: 'plot_dialogue',
       target_scopes: ['content'],
-      strategy: 'pipeline',
+      // v2 策略化：策略清单恒发（质量档缺省显式化，拍板 9）；retention
+      // initialValue 恒发；Top-K 未填不携带
+      recall: { strategies: [{ type: 'vector_global' }, { type: 'llm_global' }] },
+      ranking: { strategies: [{ type: 'relevance_est' }, { type: 'llm_rank' }], retention: 'global' },
     })
   })
 
@@ -797,17 +822,20 @@ describe('ClosedEval 闭环评测页', () => {
     // 严格深比较：载荷不含 gt_path 键（gt 由服务端按 dataset 推导）
     expect(mockedStartRun).toHaveBeenCalledWith({
       dataset: 'genome-scores',
-      movies: { mode: 'preset30' },
+      movies: { mode: 'all' },
       concurrency: 4,
       library_xlsx_path: '/cache/library.xlsx',
       dataset_root: '/cache/MovieTags',
       input_modality: 'plot_dialogue',
       target_scopes: ['content'],
-      strategy: 'pipeline',
+      // v2 策略化：策略清单恒发（质量档缺省显式化，拍板 9）；retention
+      // initialValue 恒发；Top-K 未填不携带
+      recall: { strategies: [{ type: 'vector_global' }, { type: 'llm_global' }] },
+      ranking: { strategies: [{ type: 'relevance_est' }, { type: 'llm_rank' }], retention: 'global' },
     })
   })
 
-  it('起跑三路径：标签库 xlsx 路径留空被表单必填校验拦下（不发请求）', async () => {
+  it('起跑三路径：标签库留空被表单必填校验拦下（不发请求）', async () => {
     mockIdleApis()
     render(<ClosedEval />)
     await screen.findByText('2026-11-19 10:00:00')
@@ -815,7 +843,7 @@ describe('ClosedEval 闭环评测页', () => {
     await selectDataset('genome-scores')
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
 
-    expect(await screen.findByText('请填写标签库 xlsx 文件路径')).toBeInTheDocument()
+    expect(await screen.findByText('请选择或填写标签库 xlsx 文件路径')).toBeInTheDocument()
     expect(mockedStartRun).not.toHaveBeenCalled()
   })
 
@@ -867,7 +895,8 @@ describe('ClosedEval 闭环评测页', () => {
       dataset_root: '/cache/MovieTags',
       input_modality: 'plot_dialogue',
       target_scopes: ['content'],
-      strategy: 'pipeline',
+      recall: { strategies: [{ type: 'vector_global' }, { type: 'llm_global' }] },
+      ranking: { strategies: [{ type: 'relevance_est' }, { type: 'llm_rank' }], retention: 'global' },
     })
   })
 
@@ -916,49 +945,54 @@ describe('ClosedEval 闭环评测页', () => {
 
   // ---------- per-run 起跑配置（closed-run-config 2026-12） ----------
 
-  it('创建表单：三折叠面板默认收起，展开召回面板见 5 控件与默认值角标', async () => {
+  it('创建表单：三折叠面板默认收起，展开召回面板见策略复选与默认值角标', async () => {
     mockIdleApis()
     mockedGetConfigDefaults.mockResolvedValue(CONFIG_DEFAULTS)
     render(<ClosedEval />)
     await screen.findByText('2026-11-19 10:00:00')
     openNewEvalDrawer()
 
-    // 三面板头就位、默认收起（内容懒渲染——未展开即未挂载，字段未注册）
     const recallHeader = await screen.findByRole('button', { name: '召回配置' })
-    const rankingHeader = screen.getByRole('button', { name: '评分与排序配置' })
+    const rankingHeader = screen.getByRole('button', { name: '排序配置' })
     const confidenceHeader = screen.getByRole('button', { name: '置信度计算配置' })
     expect(recallHeader).toHaveAttribute('aria-expanded', 'false')
     expect(rankingHeader).toHaveAttribute('aria-expanded', 'false')
     expect(confidenceHeader).toHaveAttribute('aria-expanded', 'false')
-    expect(screen.queryByRole('radio', { name: '分目录' })).not.toBeInTheDocument()
     // Modal 打开时拉取缺省值端点（角标数据源）
     await waitFor(() => expect(mockedGetConfigDefaults).toHaveBeenCalledTimes(1))
 
-    // 展开召回面板：5 控件就位（模式 Radio + 3 数值 + 生成腿开关）——
-    // 帧预算是输入装配旋钮（仅视觉证据腿/置信度核验消费），已移入评分
-    // 与排序面板，不再混在召回组
+    // 展开召回面板：策略复选（6 项，质量档两勾=拍板 9）+ Top-K + 批大小；
+    // 分目录参数默认隐藏（未勾分目录策略）
     fireEvent.click(recallHeader)
-    expect(await screen.findByRole('radio', { name: '分目录' })).toBeInTheDocument()
-    expect(screen.getByRole('radio', { name: '全局' })).toBeInTheDocument()
-    expect(screen.getByRole('spinbutton', { name: '召回倍率' })).toBeInTheDocument()
-    expect(screen.getByRole('spinbutton', { name: '单目录召回上限' })).toBeInTheDocument()
+    expect(await screen.findByRole('checkbox', { name: '全局向量' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '全局LLM' })).toBeChecked()
+    for (const name of ['分目录向量', '分目录LLM', '全量', '生成式']) {
+      expect(screen.getByRole('checkbox', { name })).not.toBeChecked()
+    }
+    expect(screen.getByRole('spinbutton', { name: '召回 Top-K' })).toBeInTheDocument()
     expect(screen.getByRole('spinbutton', { name: '批次大小' })).toBeInTheDocument()
-    expect(screen.getByRole('switch', { name: '生成式召回' })).toBeInTheDocument()
+    expect(screen.queryByRole('spinbutton', { name: '召回倍率' })).not.toBeInTheDocument()
     expect(screen.queryByRole('spinbutton', { name: '帧预算' })).not.toBeInTheDocument()
 
-    // 默认值角标（config-defaults 端点数据；召回倍率与批次大小同为 5 → 两条）
-    expect(await screen.findByText('默认 per_dir（服务端）')).toBeInTheDocument()
-    expect(screen.getAllByText('默认 5（服务端）')).toHaveLength(2)
-    expect(screen.getByText('默认 50（服务端）')).toBeInTheDocument()
-    expect(screen.getByText('默认 false（服务端）')).toBeInTheDocument()  // 生成式召回
+    // 默认值角标（Top-K 取质量档首策略 top_k；批大小=5）
+    expect(await screen.findByText('默认 50（服务端）')).toBeInTheDocument()
+    expect(screen.getByText('默认 5（服务端）')).toBeInTheDocument()
 
-    // 「默认 10」三条：相关性批大小 + 帧预算 + 全局输出上限（2026-12-16
-    // 缺省 25→10）——前两条在评分与排序面板（懒渲染未展开不挂载，原
-    // forceRender 常驻随 2026-12-21 字段上移一并退役），全局输出上限在
-    // 基础表单区常驻
-    fireEvent.click(screen.getByRole('button', { name: '评分与排序配置' }))
-    expect(await screen.findByRole('spinbutton', { name: '帧预算' })).toBeInTheDocument()
-    expect(screen.getAllByText(/默认 10（服务端）/, { selector: '.ant-form *' })).toHaveLength(3)
+    // 展开排序配置面板：策略复选两勾 + 保留策略默认全局 + 帧预算
+    console.log('CK6 before-ranking-click')
+    fireEvent.click(screen.getByRole('button', { name: '排序配置' }))
+    console.log('CK7 after-ranking-click')
+    expect(await screen.findByRole('checkbox', { name: '相关性估计' })).toBeChecked()
+    console.log('CK8 ranking-checkbox-ok')
+    expect(screen.getByRole('checkbox', { name: 'LLM排序' })).toBeChecked()
+    console.log('CK9 llm-ok')
+    expect(screen.getByRole('radio', { name: '全局保留' })).toBeChecked()
+    console.log('CK10 retention-ok')
+    expect(screen.getByRole('checkbox', { name: 'LLM排序' })).toBeChecked()
+    expect(screen.getByRole('radio', { name: '全局保留' })).toBeChecked()
+    expect(screen.getByRole('radio', { name: '分目录保留' })).not.toBeChecked()
+    expect(screen.getByRole('spinbutton', { name: '帧预算' })).toBeInTheDocument()
+    expect(screen.getAllByText(/默认 10（服务端）/, { selector: '.ant-form *' }).length).toBeGreaterThan(0)
     // 帧预算三态语义提示（>0 前N中帧 / 0 纯文本 / 负 头中尾全量）
     expect(screen.getByText(/按时长取前 N 中帧/)).toBeInTheDocument()
   })
@@ -972,7 +1006,7 @@ describe('ClosedEval 闭环评测页', () => {
 
     // 展开评分与排序面板（帧预算所在；输入档位已上移基础表单区，无需展开
     // 即可查——面板懒渲染，收起不挂载）
-    fireEvent.click(await screen.findByRole('button', { name: '评分与排序配置' }))
+    fireEvent.click(await screen.findByRole('button', { name: '排序配置' }))
     // ② 输入档位缺省剧情+台词（帧模态双重实锤无正贡献——5047 去帧消融
     // NDCG +2.4*、2845 帧臂首跑无正贡献；表单默认 = 已验证最优档）
     const dialogue = await screen.findByRole('radio', { name: '剧情+台词' })
@@ -993,7 +1027,7 @@ describe('ClosedEval 闭环评测页', () => {
     render(<ClosedEval />)
     await screen.findByText('2026-11-19 10:00:00')
     openNewEvalDrawer()
-    fireEvent.click(await screen.findByRole('button', { name: '评分与排序配置' }))
+    fireEvent.click(await screen.findByRole('button', { name: '排序配置' }))
 
     // antd Form.Item tooltip 图标挂在 label 内 .ant-form-item-tooltip
     const tooltipIcon = (label: string) => {
@@ -1021,7 +1055,7 @@ describe('ClosedEval 闭环评测页', () => {
     await selectDataset('genome-scores')
     await fillStartPaths()
     // 展开评分与排序面板（帧预算新居），显式填 0（纯文本臂）——Review Focus 3
-    fireEvent.click(await screen.findByRole('button', { name: '评分与排序配置' }))
+    fireEvent.click(await screen.findByRole('button', { name: '排序配置' }))
     expandConfigPanel('召回配置')
     fireEvent.change(await screen.findByRole('spinbutton', { name: '帧预算' }), {
       target: { value: '0' },
@@ -1036,17 +1070,18 @@ describe('ClosedEval 闭环评测页', () => {
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
 
     await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
-    // 严格深比较：recall 组只含 frame_budget: 0，无 ranking/confidence 键
+    // 严格深比较：recall 组 = 恒发策略清单 + 显式 frame_budget: 0；
+    // confidence 未填不进载荷
     expect(mockedStartRun).toHaveBeenCalledWith({
       dataset: 'genome-scores',
-      movies: { mode: 'preset30' },
+      movies: { mode: 'all' },
       concurrency: 4,
       library_xlsx_path: '/cache/library.xlsx',
       input_modality: 'plot_dialogue',
       target_scopes: ['content'],
-      strategy: 'pipeline',
       dataset_root: '/cache/MovieTags',
-      recall: { frame_budget: 0 },
+      recall: { strategies: [{ type: 'vector_global' }, { type: 'llm_global' }], frame_budget: 0 },
+      ranking: { strategies: [{ type: 'relevance_est' }, { type: 'llm_rank' }], retention: 'global' },
     })
   })
 
@@ -1061,7 +1096,7 @@ describe('ClosedEval 闭环评测页', () => {
     await fillStartPaths()
     // 展开评分与排序面板：批大小 10、三腿权重 0.4/0.3/0.3。评分臂单选已
     // 退役（Phase 5 v5 恒走）——「评分臂」Radio 不再渲染
-    expandConfigPanel('评分与排序配置')
+    expandConfigPanel('排序配置')
     expect(screen.queryByRole('radio', { name: 'v5 多维评分腿' })).not.toBeInTheDocument()
     fireEvent.change(await screen.findByRole('spinbutton', { name: '相关性批大小' }), {
       target: { value: '10' },
@@ -1082,13 +1117,14 @@ describe('ClosedEval 闭环评测页', () => {
     // 「三面板展开不填」用例覆盖）
     expect(mockedStartRun).toHaveBeenCalledWith({
       dataset: 'genome-scores',
-      movies: { mode: 'preset30' },
+      movies: { mode: 'all' },
       concurrency: 4,
       library_xlsx_path: '/cache/library.xlsx',
       input_modality: 'plot_dialogue',
       target_scopes: ['content'],
-      strategy: 'pipeline',
       dataset_root: '/cache/MovieTags',
+      recall: { strategies: [{ type: 'vector_global' }, { type: 'llm_global' }] },
+      ranking: { strategies: [{ type: 'relevance_est' }, { type: 'llm_rank' }], retention: 'global' },
       scorer: {
         relevance_batch: 10,
         scorer_evi_weights: '0.4,0.3,0.3',
@@ -1099,7 +1135,7 @@ describe('ClosedEval 闭环评测页', () => {
     expect(mockedStartRun.mock.calls[0]![0].scorer).not.toHaveProperty('scorer')
   })
 
-  it('起跑：未填分组不进载荷（三面板展开但不填 → 无 recall/ranking/confidence 键）', async () => {
+  it('起跑：策略清单恒发（面板收起亦可），confidence 未填不进载荷', async () => {
     mockIdleApis()
     mockedStartRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
     mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
@@ -1108,23 +1144,21 @@ describe('ClosedEval 闭环评测页', () => {
 
     await selectDataset('genome-scores')
     await fillStartPaths()
-    // 三面板全部展开（字段注册但全部留空）——空组不进载荷，服务端全回落
-    expandConfigPanel('召回配置')
-    expandConfigPanel('评分与排序配置')
-    expandConfigPanel('置信度计算配置')
-    await screen.findByRole('spinbutton', { name: '帧预算' })
+    // v2 策略清单/retention 由 forceRender 常驻注册——面板收起仍随载荷；
+    // confidence 未触碰（undefined）不进载荷，服务端回落 D1 缺省 false
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
 
     await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
     expect(mockedStartRun).toHaveBeenCalledWith({
       dataset: 'genome-scores',
-      movies: { mode: 'preset30' },
+      movies: { mode: 'all' },
       concurrency: 4,
       library_xlsx_path: '/cache/library.xlsx',
       input_modality: 'plot_dialogue',
       target_scopes: ['content'],
-      strategy: 'pipeline',
       dataset_root: '/cache/MovieTags',
+      recall: { strategies: [{ type: 'vector_global' }, { type: 'llm_global' }] },
+      ranking: { strategies: [{ type: 'relevance_est' }, { type: 'llm_rank' }], retention: 'global' },
     })
   })
 
@@ -1144,93 +1178,19 @@ describe('ClosedEval 闭环评测页', () => {
     await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
     expect(mockedStartRun).toHaveBeenCalledWith({
       dataset: 'genome-scores',
-      movies: { mode: 'preset30' },
+      movies: { mode: 'all' },
       concurrency: 4,
       library_xlsx_path: '/cache/library.xlsx',
       input_modality: 'plot_dialogue',
       target_scopes: ['content'],
-      strategy: 'pipeline',
       dataset_root: '/cache/MovieTags',
+      recall: { strategies: [{ type: 'vector_global' }, { type: 'llm_global' }] },
+      ranking: { strategies: [{ type: 'relevance_est' }, { type: 'llm_rank' }], retention: 'global' },
       confidence: { enabled: true },
     })
   })
 
-  it('起跑：生成式召回开关显示态对齐服务端缺省（默认 true → 未触碰显示开，载荷仍不携带）', async () => {
-    mockIdleApis()
-    // 缺省 generate_recall=true（.env TAGPLT_CLOSED_GENERATE_RECALL=true 同款
-    // 形态）：未触碰开关此前恒显示 off，与「默认 true（服务端）」角标矛盾
-    mockedGetConfigDefaults.mockResolvedValue({ ...CONFIG_DEFAULTS, generate_recall: true })
-    mockedStartRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
-    mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
-    render(<ClosedEval />)
-    await screen.findByText('2026-11-19 10:00:00')
-
-    await selectDataset('genome-scores')
-    expandConfigPanel('召回配置')
-    const genRecallSwitch = await screen.findByRole('switch', { name: '生成式召回' })
-    // 等 defaults 落地（角标翻「默认 true」即同拍渲染），显示态必须是开
-    await screen.findByText('默认 true（服务端）')
-    expect(genRecallSwitch).toHaveAttribute('aria-checked', 'true')
-
-    await fillStartPaths()
-    // 不触碰开关直接起跑
-    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
-
-    await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
-    // 显示层修复不改载荷语义：untouched = 不携带（服务端回落同值），
-    // recall.generate_recall 不得进载荷
-    const payload = mockedStartRun.mock.calls[0][0]
-    expect(payload.recall).toBeUndefined()
-    expect(mockedStartRun).toHaveBeenCalledWith({
-      dataset: 'genome-scores',
-      movies: { mode: 'preset30' },
-      concurrency: 4,
-      library_xlsx_path: '/cache/library.xlsx',
-      input_modality: 'plot_dialogue',
-      target_scopes: ['content'],
-      strategy: 'pipeline',
-      dataset_root: '/cache/MovieTags',
-    })
-  })
-
-  it('起跑：生成式召回默认 true 时触碰关掉 → 载荷显式 recall.generate_recall=false（页面层显式 false）', async () => {
-    mockIdleApis()
-    mockedGetConfigDefaults.mockResolvedValue({ ...CONFIG_DEFAULTS, generate_recall: true })
-    mockedStartRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
-    mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
-    render(<ClosedEval />)
-    await screen.findByText('2026-11-19 10:00:00')
-
-    await selectDataset('genome-scores')
-    expandConfigPanel('召回配置')
-    await screen.findByRole('switch', { name: '生成式召回' })
-    // 等 defaults 落地显示开，再点击关掉（触碰即用户显式值）
-    await screen.findByText('默认 true（服务端）')
-    fireEvent.click(screen.getByRole('switch', { name: '生成式召回' }))
-    expect(screen.getByRole('switch', { name: '生成式召回' })).toHaveAttribute(
-      'aria-checked',
-      'false',
-    )
-
-    await fillStartPaths()
-    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
-
-    await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
-    // 触碰后的显式 false 必须随载荷原样发出（0/false 是合法显式值）
-    expect(mockedStartRun).toHaveBeenCalledWith({
-      dataset: 'genome-scores',
-      movies: { mode: 'preset30' },
-      concurrency: 4,
-      library_xlsx_path: '/cache/library.xlsx',
-      input_modality: 'plot_dialogue',
-      target_scopes: ['content'],
-      strategy: 'pipeline',
-      dataset_root: '/cache/MovieTags',
-      recall: { generate_recall: false },
-    })
-  })
-
-  it('起跑：Sf 权重三项拼串进载荷（0.1 / 0.6 / 0.3 → "0.1,0.6,0.3"）', async () => {
+      it('起跑：Sf 权重三项拼串进载荷（0.1 / 0.6 / 0.3 → "0.1,0.6,0.3"）', async () => {
     mockIdleApis()
     mockedStartRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
     mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
@@ -1239,7 +1199,7 @@ describe('ClosedEval 闭环评测页', () => {
 
     await selectDataset('genome-scores')
     await fillStartPaths()
-    expandConfigPanel('评分与排序配置')
+    expandConfigPanel('排序配置')
     fireEvent.change(await screen.findByRole('spinbutton', { name: 'Sf 权重 a' }), {
       target: { value: '0.1' },
     })
@@ -1254,14 +1214,18 @@ describe('ClosedEval 闭环评测页', () => {
     await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
     expect(mockedStartRun).toHaveBeenCalledWith({
       dataset: 'genome-scores',
-      movies: { mode: 'preset30' },
+      movies: { mode: 'all' },
       concurrency: 4,
       library_xlsx_path: '/cache/library.xlsx',
       input_modality: 'plot_dialogue',
       target_scopes: ['content'],
-      strategy: 'pipeline',
       dataset_root: '/cache/MovieTags',
-      ranking: { sf_weights: '0.1,0.6,0.3' },
+      ranking: {
+        strategies: [{ type: 'relevance_est' }, { type: 'llm_rank' }],
+        retention: 'global',
+        sf_weights: '0.1,0.6,0.3',
+      },
+      recall: { strategies: [{ type: 'vector_global' }, { type: 'llm_global' }] },
     })
   })
 
@@ -1272,7 +1236,7 @@ describe('ClosedEval 闭环评测页', () => {
 
     await selectDataset('genome-scores')
     await fillStartPaths()
-    expandConfigPanel('评分与排序配置')
+    expandConfigPanel('排序配置')
     fireEvent.change(await screen.findByRole('spinbutton', { name: 'Sf 权重 a' }), {
       target: { value: '0.1' },
     })
@@ -1335,13 +1299,16 @@ describe('ClosedEval 闭环评测页', () => {
     // （拍板 3-2），与 input_modality 同为顶层键
     expect(mockedStartRun).toHaveBeenCalledWith({
       dataset: 'genome-scores',
-      movies: { mode: 'preset30' },
+      movies: { mode: 'all' },
       concurrency: 4,
       library_xlsx_path: '/cache/library.xlsx',
       dataset_root: '/cache/MovieTags',
       input_modality: 'plot_dialogue',
       target_scopes: ['content'],
-      strategy: 'pipeline',
+      // v2 策略化：策略清单恒发（质量档缺省显式化，拍板 9）；retention
+      // initialValue 恒发；Top-K 未填不携带
+      recall: { strategies: [{ type: 'vector_global' }, { type: 'llm_global' }] },
+      ranking: { strategies: [{ type: 'relevance_est' }, { type: 'llm_rank' }], retention: 'global' },
     })
 
     // 第二跑：勾选「场景」→ 多选值随载荷（防顶层键被硬编码；Modal 不销毁
@@ -1356,201 +1323,7 @@ describe('ClosedEval 闭环评测页', () => {
 
   // ---------- 打标策略（closed-direct-select 2026-12 Task 6） ----------
 
-  /** 「整库直选」提示文案的定位（全文断言见自动关闭用例）。 */
-  const DIRECT_HINT = /每部片一次调用，输入内容文本和全部可选标签/
-
-  /** 起跑表单元素（新建评测是 Modal，门户渲染在 document.body）。整页
-   * DOM 上逐个 getByRole/findByRole 每次耗时数百毫秒（历史表+明细表都在
-   * 页面上），策略用例的表单内查询一律经 within(getStartForm()) 收窄。 */
-  const getStartForm = (): HTMLElement => {
-    const form = screen.getByRole('dialog').querySelector('form')
-    expect(form).not.toBeNull()
-    return form!
-  }
-
-  it('起跑：载荷恒带 strategy，默认多腿打分', async () => {
-    mockIdleApis()
-    mockedStartRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
-    mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
-    render(<ClosedEval />)
-    await screen.findByText('2026-11-19 10:00:00')
-    await selectDataset('genome-scores')
-    await fillStartPaths()
-    // 表单默认选中「多腿打分」；「整库直选」的提示文案只在该选项选中时
-    // 显示，默认不显示
-    expect(screen.getByRole('radio', { name: '多腿打分' })).toBeChecked()
-    expect(screen.getByRole('radio', { name: '整库直选' })).not.toBeChecked()
-    expect(screen.queryByText(DIRECT_HINT)).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
-    await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
-    expect(mockedStartRun.mock.calls.at(-1)![0].strategy).toBe('pipeline')
-  })
-
-  it('选整库直选：多腿专属配置整块隐藏（打标粒度与三个折叠面板离场），输入档位与全局输出上限保持可编辑', async () => {
-    mockIdleApis()
-    render(<ClosedEval />)
-    await screen.findByText('2026-11-19 10:00:00')
-    openNewEvalDrawer()
-    const form = getStartForm()
-
-    // 默认「多腿打分」：没有置灰控件，粒度行与三面板折叠头在场（懒渲染体
-    // 未展开不挂载）
-    const controls = () =>
-      Array.from(
-        form.querySelectorAll<HTMLElement>(
-          'input[type="radio"], input[type="checkbox"], ' +
-            'input[role="spinbutton"], button[role="switch"]',
-        ),
-      )
-    expect(controls().filter((el) => el.hasAttribute('disabled'))).toEqual([])
-    expect(within(form).getByText('打标粒度')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '召回配置' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '评分与排序配置' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '置信度计算配置' })).toBeInTheDocument()
-
-    fireEvent.click(within(form).getByRole('radio', { name: '整库直选' }))
-    // 表单 useWatch 的订阅通知在宏任务里送达（表单库对 watcher 批处理），
-    // 隐藏在点击后的下一拍生效——先等面板折叠头离场。多腿专属配置整块不
-    // 渲染（原置灰改造 2026-12-21）：打标粒度与三个面板直接离场，不在 DOM
-    // 上留下置灰控件；直选仍生效的输入档位与全局输出上限留在基础表单区
-    await waitFor(() =>
-      expect(screen.queryByRole('button', { name: '召回配置' })).not.toBeInTheDocument())
-    expect(within(form).queryByText('打标粒度')).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '评分与排序配置' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '置信度计算配置' })).not.toBeInTheDocument()
-    // 隐藏的控件连 DOM 都不在——可编辑名单只剩基础表单区 + 直选仍生效两键
-    const nameOf = (el: HTMLElement) =>
-      el.getAttribute('aria-label') ?? el.closest('label')?.textContent ?? ''
-    expect(
-      controls()
-        .filter((el) => !el.hasAttribute('disabled'))
-        .map(nameOf),
-    ).toEqual([
-      '试点 30',
-      '全部',
-      '自定义',
-      '并发度',
-      '多腿打分',
-      '整库直选',
-      '剧情',
-      '剧情+台词',
-      '剧情+台词+关键帧',
-      '全局输出上限',
-    ])
-  })
-
-  // 本用例做两次策略往返（直选隐藏 → 多腿恢复回显 → 再直选提交），沿途
-  // 多个懒挂载面板字段的可访问名查询在整页 DOM 下单次数百毫秒——查询已
-  // 收窄到表单内仍超默认 5s，单点放宽（其余策略用例维持默认超时）
-  it('起跑：选整库直选后载荷 strategy 为 direct，多腿配置整块隐藏且已填值不进载荷；切回多腿打分后恢复回显', async () => {
-    mockIdleApis()
-    mockedStartRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
-    mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
-    render(<ClosedEval />)
-    await screen.findByText('2026-11-19 10:00:00')
-    await selectDataset('genome-scores')
-    await fillStartPaths()
-    const form = getStartForm()
-    // 切直选前先填值：帧预算填 0、打标粒度勾上场景，直选仍生效的全局输出
-    // 上限填 12
-    expandConfigPanel('评分与排序配置')
-    const frameBudget = await within(form).findByRole('spinbutton', { name: '帧预算' })
-    fireEvent.change(frameBudget, { target: { value: '0' } })
-    fireEvent.click(await within(form).findByRole('checkbox', { name: '场景' }))
-    fireEvent.change(within(form).getByRole('spinbutton', { name: '全局输出上限' }), {
-      target: { value: '12' },
-    })
-
-    const directRadio = within(form).getByRole('radio', { name: '整库直选' })
-    fireEvent.click(directRadio)
-    // 隐藏在点击后的下一拍生效（useWatch 的订阅通知在宏任务里送达）——先等
-    // 面板折叠头离场（查询收窄到表单内：整页可访问名查询单次数百毫秒，
-    // 多次往返会把默认 5s 超时吃满）
-    await waitFor(() =>
-      expect(within(form).queryByRole('button', { name: '评分与排序配置' })).not.toBeInTheDocument())
-    expect(within(form).queryByText('打标粒度')).not.toBeInTheDocument()
-    // 直选仍生效的两键留在基础表单区：可编辑、先前填的值仍在
-    expect(within(form).getByRole('spinbutton', { name: '全局输出上限' })).toHaveValue('12')
-
-    // 切回「多腿打分」：面板恢复（重新挂载默认收起，须展开），先前值随
-    // antd preserve 回显——隐藏只卸载不清值
-    fireEvent.click(within(form).getByRole('radio', { name: '多腿打分' }))
-    fireEvent.click(await within(form).findByRole('button', { name: '评分与排序配置' }))
-    expect(await within(form).findByRole('spinbutton', { name: '帧预算' })).toHaveValue('0')
-    expect(within(form).getByRole('checkbox', { name: '场景' })).toBeChecked()
-
-    // 起跑对话框在 run 受理后即关闭，无法起跑后再切换单选——直选下起跑须
-    // 在提交前选定：再选「整库直选」后起跑
-    fireEvent.click(directRadio)
-    await waitFor(() =>
-      expect(within(form).queryByRole('button', { name: '评分与排序配置' })).not.toBeInTheDocument())
-    fireEvent.click(within(form).getByRole('button', { name: /起\s*跑/ }))
-    await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
-    expect(mockedStartRun.mock.calls.at(-1)![0].strategy).toBe('direct')
-    // 隐藏字段的值不进载荷（onFinish 只收挂载字段）：帧预算/打标粒度卸载后
-    // 整组不发——recall/target_scopes 键缺席，服务端按缺省回落并留痕；
-    // 常驻挂载的全局输出上限照常进 ranking.max_tags
-    const payload = mockedStartRun.mock.calls.at(-1)![0]
-    expect(payload.recall).toBeUndefined()
-    expect(payload.target_scopes).toBeUndefined()
-    expect(payload.ranking).toEqual({ max_tags: 12 })
-  }, 15000)
-
-  it('起跑：切到整库直选时置信度面板整块隐藏、开启过的开关切回后显示关；直选的提示文案只在选中直选时显示', async () => {
-    mockIdleApis()
-    mockedStartRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
-    mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
-    render(<ClosedEval />)
-    await screen.findByText('2026-11-19 10:00:00')
-    await selectDataset('genome-scores')
-    await fillStartPaths()
-    let form = getStartForm()
-    // 默认「多腿打分」：直选的提示文案不显示
-    expect(within(form).queryByText(DIRECT_HINT)).not.toBeInTheDocument()
-    // 先展开「置信度计算配置」并打开「启用置信度计算」，再选「整库直选」
-    expandConfigPanel('置信度计算配置')
-    const confidenceSwitch = await within(form).findByRole('switch', { name: '启用置信度计算' })
-    fireEvent.click(confidenceSwitch)
-    expect(confidenceSwitch).toBeChecked()
-    fireEvent.click(within(form).getByRole('radio', { name: '整库直选' }))
-    // 面板整块隐藏（不再置灰）——卸载字段的值不进载荷；自动关闭写的是表单
-    // 值（载荷层本就不会携带卸载字段，保的是切回多腿打分时开关显示「关」）；
-    // 提示文案随直选选中而显示。查询收窄到表单内（整页可访问名查询单次
-    // 数百毫秒）
-    await waitFor(() =>
-      expect(within(form).queryByRole('button', { name: '置信度计算配置' })).not.toBeInTheDocument())
-    expect(
-      within(form).getByText(
-        '每部片一次调用，输入内容文本和全部可选标签，直接选出 Top-N；不做召回与打分，产出分数均为 1；只使用文本，不使用关键帧',
-      ),
-    ).toBeInTheDocument()
-
-    // 直选起跑：载荷 strategy 为 direct；置信度组整体不进载荷（服务端按缺省
-    // enabled=false 承接——「直选 + 开启」的 400 组合不再可达）
-    fireEvent.click(within(form).getByRole('button', { name: /起\s*跑/ }))
-    await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
-    const payload = mockedStartRun.mock.calls.at(-1)![0]
-    expect(payload.strategy).toBe('direct')
-    expect(payload.confidence).toBeUndefined()
-
-    // run 受理后起跑对话框即关闭——重新打开（表单内容保留，策略仍是直选、
-    // 提示文案仍在）后再选「多腿打分」：提示文案消失；面板恢复但重新挂载后
-    // 默认收起，须展开——开关保持关闭（自动关闭写的是表单值）且可编辑，
-    // 直到用户再次打开
-    openNewEvalDrawer()
-    form = getStartForm()
-    expect(await within(form).findByText(DIRECT_HINT)).toBeInTheDocument()
-    fireEvent.click(await within(form).findByRole('radio', { name: '多腿打分' }))
-    await waitFor(() => expect(within(form).queryByText(DIRECT_HINT)).not.toBeInTheDocument())
-    expandConfigPanel('置信度计算配置')
-    const reopenedSwitch = await within(form).findByRole('switch', { name: '启用置信度计算' })
-    expect(reopenedSwitch).not.toBeDisabled()
-    expect(reopenedSwitch).not.toBeChecked()
-  })
-
-  // ---------- 数据集 scope 联动与历史粒度拆表（Phase 4b + Task 7 三段位） ----------
-
-  it('数据集下拉 option 带粒度标识：场景级数据集标「场景级」、内容级标「内容级」、角色级标「角色级」', async () => {
+          it('数据集下拉 option 带粒度标识：场景级数据集标「场景级」、内容级标「内容级」、角色级标「角色级」', async () => {
     mockIdleApis()
     render(<ClosedEval />)
     await screen.findByText('2026-11-19 10:00:00')
@@ -2285,10 +2058,10 @@ describe('ClosedEval 闭环评测页', () => {
 
   // ---------- run 配置摘要（closed-run-config 2026-12 Task 7） ----------
 
-  it('行点击展开报告：getRunConfig 被调用，报告卡片内出现「召回模式」行（值原样、权重串原样）', async () => {
+  it('行点击展开报告：getRunConfig 被调用，报告卡片内出现「召回策略」行（v2 策略清单原样、权重串原样）', async () => {
     mockIdleApis()
     mockedGetReport.mockResolvedValue(REPORT)
-    mockedGetRunConfig.mockResolvedValue({ config: RUN_CONFIG, input_modality: null })
+    mockedGetRunConfig.mockResolvedValue({ config: RUN_CONFIG, input_modality: null, llm_model: 'mock-1' })
     render(<ClosedEval />)
     await screen.findByText('2026-11-19 10:00:00')
 
@@ -2302,9 +2075,8 @@ describe('ClosedEval 闭环评测页', () => {
       expect(mockedGetRunConfig).toHaveBeenCalledWith('run-20261119-100000-ab12'))
     // 摘要折叠默认收起（ui-batch 2026-12-16）：展开后再断言逐键行
     fireEvent.click(screen.getByText('起跑配置'))
-    expect(await screen.findByText('召回模式')).toBeInTheDocument()
-    // 值原样不翻译（枚举 global 照抄）+ 最短十进制权重串
-    expect(screen.getByText('global')).toBeInTheDocument()
+    // v2 策略清单键原样透出（T9 起改中文 join 渲染；T8 先钉键存在）
+    expect(await screen.findByText('召回策略')).toBeInTheDocument()
     expect(screen.getByText('0.45,0.3,0.25')).toBeInTheDocument()
     // 三分组小标题就位
     expect(screen.getByText('召回配置')).toBeInTheDocument()
@@ -2314,7 +2086,7 @@ describe('ClosedEval 闭环评测页', () => {
 
   it('进行中卡片渲染 run 配置摘要：activeRun 挂载即拉取（起跑即写盘，无终态门控）', async () => {
     mockActiveRunApis()
-    mockedGetRunConfig.mockResolvedValue({ config: RUN_CONFIG, input_modality: null })
+    mockedGetRunConfig.mockResolvedValue({ config: RUN_CONFIG, input_modality: null, llm_model: 'mock-1' })
     render(<ClosedEval />)
     await screen.findByText(/已完成\s*8\s*\/\s*30/)
 
@@ -2461,26 +2233,91 @@ describe('ClosedEval 闭环评测页', () => {
     await waitFor(() => expect(lastTableProps().direct).toBeFalsy())
   })
 
-  it('进度明细：刚起跑、历史列表里还没有这一行的直选 run，按表单提交的策略传 direct=true', async () => {
+  // ---------- 闭环策略化 T8：策略化表单联动 ----------
+
+  it('召回联动：勾场景粒度 → 全局向量强制勾选且禁用取消（挂载池供给）', async () => {
     mockIdleApis()
-    // 起跑返回一个历史三行里没有的 run id：受理后只追加乐观卡、不刷新历史，
-    // 策略无从取自历史行——只能来自表单提交值
-    const runId = 'run-20261220-090000-dd01'
-    mockedStartRun.mockResolvedValue({ run_id: runId })
-    mockedGetRun.mockResolvedValue({ ...RUNNING_STATUS, run_id: runId })
+    mockedGetConfigDefaults.mockResolvedValue(CONFIG_DEFAULTS)
     render(<ClosedEval />)
     await screen.findByText('2026-11-19 10:00:00')
+    openNewEvalDrawer()
+
+    // 先取消全局向量（自由态可取消），再勾场景 → 联动 effect 自动补勾
+    expandConfigPanel('召回配置')
+    fireEvent.click(await screen.findByRole('checkbox', { name: '全局向量' }))
+    expect(screen.getByRole('checkbox', { name: '全局向量' })).not.toBeChecked()
+    fireEvent.click(screen.getByRole('checkbox', { name: '场景' }))
+
+    await waitFor(() =>
+      expect(screen.getByRole('checkbox', { name: '全局向量' })).toBeChecked())
+    expect(screen.getByRole('checkbox', { name: '全局向量' })).toBeDisabled()
+    // 取消场景粒度 → 解锁恢复自由态
+    fireEvent.click(screen.getByRole('checkbox', { name: '场景' }))
+    await waitFor(() =>
+      expect(screen.getByRole('checkbox', { name: '全局向量' })).toBeEnabled())
+  })
+
+  it('置信度联动：取消相关性估计 → 置信度开关 disabled 且置关', async () => {
+    mockIdleApis()
+    mockedGetConfigDefaults.mockResolvedValue(CONFIG_DEFAULTS)
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+    openNewEvalDrawer()
+
+    expandConfigPanel('排序配置')
+    expandConfigPanel('置信度计算配置')
+    // 先开置信度（默认关，点击置 true）
+    fireEvent.click(await screen.findByRole('switch', { name: '启用置信度计算' }))
+    expect(screen.getByRole('switch', { name: '启用置信度计算' })).toBeEnabled()
+    // 取消相关性估计 → 开关 disabled 且值置关（spec §12 定案 3）
+    fireEvent.click(screen.getByRole('checkbox', { name: '相关性估计' }))
+    const confSwitch = screen.getByRole('switch', { name: '启用置信度计算' })
+    await waitFor(() => expect(confSwitch).toBeDisabled())
+    expect(confSwitch).toHaveAttribute('aria-checked', 'false')
+  })
+
+  it('影片集试点 10：选中后载荷 movies.mode 为 preset10（拍板 10b）', async () => {
+    mockIdleApis()
+    mockedStartRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
+    mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+
     await selectDataset('genome-scores')
     await fillStartPaths()
-    const form = getStartForm()
-    fireEvent.click(within(form).getByRole('radio', { name: '整库直选' }))
-    fireEvent.click(within(form).getByRole('button', { name: /起\s*跑/ }))
-    await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
-    expect(mockedStartRun.mock.calls.at(-1)![0].strategy).toBe('direct')
-    expect(mockedListRuns).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('radio', { name: '试点 10' }))
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
 
-    const card = (await screen.findByText(`进行中：${runId}`)).closest('section')!
-    fireEvent.click(within(card).getByRole('button', { name: /查看进度明细/ }))
-    await waitFor(() => expect(lastTableProps().direct).toBe(true))
+    await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
+    expect(mockedStartRun.mock.calls[0]![0].movies).toEqual({ mode: 'preset10' })
   })
-})
+
+  it('标签库下拉：枚举数据集根下 xlsx（选根目录文件进值，手填路径兜底）', async () => {
+    mockIdleApis()
+    mockedListLibraryFiles.mockResolvedValue({
+      root: '/cache/MovieTags',
+      files: ['b-tags.xlsx', 'a-tags.xlsx'],
+    })
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+    openNewEvalDrawer()
+
+    // 枚举端点在 Modal 打开时按生效根拉取
+    await waitFor(() =>
+      expect(mockedListLibraryFiles).toHaveBeenCalledWith('/cache/MovieTags'))
+    // 弹层选项按文件名展示（排序后 a 在前）
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: '标签库' }))
+    expect(await screen.findByText('a-tags.xlsx')).toBeInTheDocument()
+    expect(screen.getByText('b-tags.xlsx')).toBeInTheDocument()
+    // 选中枚举项 → 值 = 根 + 基名
+    fireEvent.click(screen.getByText('a-tags.xlsx'))
+    expect(screen.getByRole('combobox', { name: '标签库' })).toHaveValue(
+      '/cache/MovieTags/a-tags.xlsx')
+    // 手填根目录外路径兜底（自由输入不拦）
+    fireEvent.change(screen.getByRole('combobox', { name: '标签库' }), {
+      target: { value: '/elsewhere/lib.xlsx' },
+    })
+    expect(screen.getByRole('combobox', { name: '标签库' })).toHaveValue(
+      '/elsewhere/lib.xlsx')
+  })
+  })

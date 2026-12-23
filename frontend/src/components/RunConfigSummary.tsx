@@ -40,9 +40,11 @@ import { SCOPE_LABELS, STRATEGY_LABELS, inputModalityText } from '../shared/labe
 /** 缺省文案：旧 run 未留痕与拉取失败共用（辅助节不区分归因，宁缺勿假）。 */
 const ABSENT_TEXT = '暂无（旧 run 未留痕）'
 
-/** 召回组键 → 中文 label（键名 = 后端 meta_config 留痕键，含不可配但留痕
- * 的 λ/生成腿/global 臂三键）。 */
+/** 召回组键 → 中文 label（键名 = 后端 meta_config 留痕键；v2 策略化
+ * （闭环策略化 T8/T9）新增 strategies/retention/rrf_k——v1 留痕键保留，
+ * 旧 run 照常渲染）。 */
 const RECALL_LABELS: Record<string, string> = {
+  strategies: '召回策略',
   mode: '召回模式',
   multiplier: '召回倍数 R',
   per_dir_cap: '单目录上限 T_D',
@@ -55,8 +57,11 @@ const RECALL_LABELS: Record<string, string> = {
   recall_top_k_per_type: '全局 top-k',
 }
 
-/** 排序组键 → 中文 label。 */
+/** 排序组键 → 中文 label（v2 新增 strategies/retention/rrf_k）。 */
 const RANKING_LABELS: Record<string, string> = {
+  strategies: '排序策略',
+  retention: '保留策略',
+  rrf_k: 'RRF k',
   max_tags: 'M 上限',
   selection_threshold: '选择门槛 Z',
   sf_weights: 'Sf 权重',
@@ -89,7 +94,7 @@ const SCORER_LABELS: Record<string, string> = {
  * Exclude 排除，避免其 string[] / 字符串值混入组键索引联合）+
  * 小标题 + 组内键 label 映射。 */
 const GROUPS: ReadonlyArray<{
-  key: Exclude<keyof RunConfigGroups, 'target_scopes' | 'strategy'>
+  key: Exclude<keyof RunConfigGroups, 'target_scopes' | 'strategy' | 'version'>
   title: string
   labels: Record<string, string>
 }> = [

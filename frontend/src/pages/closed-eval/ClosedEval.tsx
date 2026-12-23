@@ -53,6 +53,7 @@ import {
   Alert,
   Button,
   Checkbox,
+  AutoComplete,
   Collapse,
   Empty,
   Form,
@@ -72,7 +73,7 @@ import {
   Typography,
   message,
 } from 'antd'
-import type { RadioChangeEvent, TableProps } from 'antd'
+import type { TableProps } from 'antd'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError } from '../../api/client'
 import {
@@ -84,6 +85,7 @@ import {
   getReport,
   getRun,
   listDatasets,
+  listLibraryFiles,
   listMovies,
   listRuns,
   setDatasetRoot,
@@ -92,10 +94,13 @@ import {
   type ClosedConfidenceConfig,
   type ClosedEvalReport,
   type ClosedRankingConfig,
+  type ClosedRankingStrategy,
   type ClosedRecallConfig,
+  type ClosedRecallStrategy,
   type ClosedScorerConfig,
   type ClosedStrategy,
   type DatasetInfo,
+  type LibraryFiles,
   type MovieRef,
   type MovieSelection,
   type RunStatus,
@@ -108,7 +113,7 @@ import ClosedEvalMovieTable from '../../components/ClosedEvalMovieTable'
 import RunConfigSummary from '../../components/RunConfigSummary'
 import { FolderIcon } from '../../components/ui/Icons'
 import { TAG_TARGET_SCOPE_OPTIONS, type TagTargetScope } from '../../api/generationRuns'
-import { STRATEGY_LABELS, inputModalityText } from '../../shared/labels'
+import { inputModalityText } from '../../shared/labels'
 
 const POLL_INTERVAL_MS = 2000
 
@@ -155,16 +160,19 @@ interface EvalFormValues {
   ids?: string[]
   concurrency?: number
   library_xlsx_path: string
-  // —— per-run 起跑配置（closed-run-config 2026-12）：平铺表单名沿
-  // movieMode/library_xlsx_path 先例，提交时映射成三分组请求对象 ——
-  // 召回组
-  recallMode?: 'per_dir' | 'global'
+  // —— per-run 起跑配置（v2 策略化，闭环策略化 T8）：平铺表单名沿
+  // movieMode/library_xlsx_path 先例，提交时映射成 v2 分组请求对象 ——
+  // 召回组（策略清单复选 + 共享 Top-K + 分目录参数 + 批参数）
+  recallStrategies?: ClosedRecallStrategy['type'][]
+  recallTopK?: number
   recallMultiplier?: number
   recallPerDirCap?: number
   batchSize?: number
   frameBudget?: number
-  generateRecall?: boolean
-  // 排序组（三组权重各拆三个数值输入，提交拼 "a,b,c" 串）
+  // 排序组（策略清单复选 + 保留策略；三组权重各拆三个数值输入，提交拼
+  // "a,b,c" 串）
+  rankingStrategies?: ClosedRankingStrategy['type'][]
+  retention?: 'global' | 'per_dir'
   maxTags?: number
   selectionThreshold?: number
   sfA?: number
@@ -178,9 +186,8 @@ interface EvalFormValues {
   confC?: number
   varianceTolerance?: number
   fusionJ?: number
-  // 评分臂组（closed-scorer Phase 5 起臂选择退役——v5 恒走，不再有
-  // scorerArm 字段）：组内余两键，scorerEviA/B/C = desc/dialogue/visual
-  // 三腿权重（visual=0 不调用视觉腿）
+  // 评分臂组（closed-scorer Phase 5 起臂选择退役——v5 恒走）：组内余两键，
+  // scorerEviA/B/C = desc/dialogue/visual 三腿权重（visual=0 不调用视觉腿）
   relevanceBatch?: number
   scorerEviA?: number
   scorerEviB?: number
@@ -192,19 +199,40 @@ interface EvalFormValues {
   // 内容级（拍板 3-2）——顶层请求键（与 input_modality 同层，非分组），
   // 选项词表复用生成侧 TAG_TARGET_SCOPE_OPTIONS
   targetScopes: TagTargetScope[]
-  // 打标策略（整库直选对照臂 2026-12-20）：多腿打分 / 整库直选——顶层请求
-  // 键（与 input_modality 同层，非分组），initialValue 保证恒有值、恒发
-  strategy: ClosedStrategy
 }
 
 /** 帧预算三态语义（closed-run-config 2026-12）：>0 按时长取前 N 中帧、
  * 0 纯文本臂、负 头/中/尾全量对照臂——三态都要能显式表达（不加 min）。 */
 const FRAME_BUDGET_HINT = '>0 按时长取前 N 中帧；0 纯文本；负 头/中/尾全量'
 
-/** 「整库直选」选项的提示文案（整库直选对照臂 2026-12-20，逐字口径）——只
- * 描述直选这一选项，故仅在选中它时显示。 */
-const DIRECT_STRATEGY_HINT =
-  '每部片一次调用，输入内容文本和全部可选标签，直接选出 Top-N；不做召回与打分，产出分数均为 1；只使用文本，不使用关键帧'
+/** 召回策略选项（闭环策略化 T8，spec §9.1）：六策略中文标签 + 词表。
+ * 生成式实验判负仅可选（默认不在质量档）；参数（生成数/最小余弦）为
+ * 服务端常量（D3）——勾选即以服务端缺省运行，不做数值输入。 */
+const RECALL_STRATEGY_OPTIONS: ReadonlyArray<{
+  value: ClosedRecallStrategy['type']
+  label: string
+}> = [
+  { value: 'vector_global', label: '全局向量' },
+  { value: 'llm_global', label: '全局LLM' },
+  { value: 'vector_per_dir', label: '分目录向量' },
+  { value: 'llm_per_dir', label: '分目录LLM' },
+  { value: 'full', label: '全量' },
+  { value: 'generate', label: '生成式' },
+]
+
+/** 排序策略选项（闭环策略化 T8）。 */
+const RANK_STRATEGY_OPTIONS: ReadonlyArray<{
+  value: ClosedRankingStrategy['type']
+  label: string
+}> = [
+  { value: 'relevance_est', label: '相关性估计' },
+  { value: 'llm_rank', label: 'LLM排序' },
+]
+
+/** 需要配 Top-K 的召回策略（全量/生成式忽略）。 */
+const TOP_K_STRATEGIES: ReadonlySet<ClosedRecallStrategy['type']> = new Set([
+  'vector_global', 'llm_global', 'vector_per_dir', 'llm_per_dir',
+])
 
 /** 缺省角标降级文案：config-defaults 拉取失败时占位（不阻塞表单）。 */
 const DEFAULTS_FALLBACK_TEXT = '默认值以服务端为准'
@@ -608,11 +636,38 @@ export default function ClosedEval() {
   const [createForm] = Form.useForm<EvalFormValues>()
   const movieMode = Form.useWatch('movieMode', createForm)
   const datasetId = Form.useWatch('dataset', createForm)
-  // 打标策略（整库直选对照臂 2026-12-20）：initialValue 让表单挂载后首拍
-  // 即为 pipeline（挂载前 undefined 按多腿打分处理）；等于 direct 时用不到
-  // 的配置置灰。antd 6 的 Form.Item 没有 disabled 属性，置灰逐控件下发
-  const strategy = Form.useWatch('strategy', createForm)
-  const direct = strategy === 'direct'
+  // v2 策略化（闭环策略化 T8）：召回/排序策略清单与粒度联动
+  const recallStrategies = Form.useWatch('recallStrategies', createForm)
+  const rankingStrategies = Form.useWatch('rankingStrategies', createForm)
+  const targetScopesWatch = Form.useWatch('targetScopes', createForm)
+  // 置信度开关禁用判据（spec §12 定案 3）：排序策略不含相关性估计 →
+  // 置信度链结构性算不出（融合 Sevi）→ disabled 且值置 false
+  const relevanceChecked =
+    (rankingStrategies ?? ['relevance_est', 'llm_rank']).includes(
+      'relevance_est')
+  // 挂载池供给联动（spec §5.7/§12 定案 1）：粒度含挂载级 → 全局向量
+  // 强制勾选且禁用取消（挂载级候选只由向量召回产出）
+  const mountScopeSelected = (targetScopesWatch ?? ['content']).some(
+    (s) => s === 'scene' || s === 'character')
+
+  // 标签库下拉数据源（闭环策略化 T8，spec §9.1 拍板 10a）：Modal 打开时
+  // 按生效根拉一次；失败静默降级（AutoComplete 自由输入兜底=手填路径）
+  const [libraryFiles, setLibraryFiles] = useState<LibraryFiles | null>(null)
+  useEffect(() => {
+    if (!createOpen) return
+    let cancelled = false
+    void (async () => {
+      try {
+        const res = await listLibraryFiles(effectiveRoot ?? undefined)
+        if (!cancelled) setLibraryFiles(res)
+      } catch {
+        if (!cancelled) setLibraryFiles(null)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [createOpen, effectiveRoot])
 
   // 数据集 scope 联动（scene-closed-eval Phase 4b，spec §6.1；
   // character-closed-eval Task 7 泛化）：当前选中数据集的 gt 形制——场景级
@@ -882,19 +937,22 @@ export default function ClosedEval() {
     }
   }, [createOpen])
 
-  /** 打标策略切换（整库直选对照臂 2026-12-20）：切到直选时把「启用置信度
-   * 计算」关掉——直选不支持置信度计算（服务端对「直选 + 开启」拒绝起跑）。
-   * 2026-12-21 起直选下置信度面板整面板隐藏：卸载字段的值本就不进载荷
-   * （onFinish 只收挂载字段，载荷层不会带上 true——400 卡死场景结构性
-   * 消失），这里写表单值保的是切回多腿打分时开关显示「关」——用户开启过
-   * 的状态不被带回。写表单值而不在载荷层特殊处理：面板重新挂载后显示的
-   * 就是将要发出的值；切回多腿打分后保持关闭，直到用户再次打开。其余
-   * 隐藏字段保留原值、切回后照旧回显。在切换事件里写而不放在 effect 里：
-   * 策略与开关值在同一次点击内落进表单，不存在「已选直选而置信度仍
-   * 开着」的中间状态。 */
-  function handleStrategyChange(e: RadioChangeEvent) {
-    if (e.target.value === 'direct') createForm.setFieldValue('confEnabled', false)
-  }
+  /** 挂载池供给联动（闭环策略化 T8，spec §5.7/§12 定案 1）：粒度含挂载级
+   * 而召回未勾全局向量 → 自动勾上（向量策略由 UI 锁定不可取消；本 effect
+   * 保「已勾」态，复选框 disabled 锁「不可取消」）。 */
+  useEffect(() => {
+    if (!mountScopeSelected) return
+    const current = createForm.getFieldValue('recallStrategies')
+    if (Array.isArray(current) && !current.includes('vector_global')) {
+      createForm.setFieldValue('recallStrategies', [...current, 'vector_global'])
+    }
+  }, [mountScopeSelected, createForm])
+
+  /** 置信度依赖联动（闭环策略化 T8，spec §12 定案 3）：排序不含相关性估计
+   * → 开关置关（disabled 只锁编辑，写值保「将发出的值=显示值」）。 */
+  useEffect(() => {
+    if (!relevanceChecked) createForm.setFieldValue('confEnabled', false)
+  }, [relevanceChecked, createForm])
 
   async function handleStart(values: EvalFormValues) {
     const selection: MovieSelection =
@@ -910,31 +968,36 @@ export default function ClosedEval() {
       // 保证恒有值——顶层键恒发（服务端 None=全三级口径只由缺省不携带的
       // 请求承接，表单层不存在空选）
       target_scopes: values.targetScopes,
-      // 打标策略（整库直选对照臂 2026-12-20）：initialValue 保证恒有值——
-      // 顶层键恒发（含 pipeline；缺省不携带的兼容口径只由旧客户端承接）。
-      // 直选下置灰字段的值照常随载荷发出（置灰只锁编辑，服务端照常留痕）
-      strategy: values.strategy,
     }
     const root = rootInput.trim()
     if (root) req.dataset_root = root
     if (values.concurrency !== undefined && values.concurrency !== null) {
       req.concurrency = values.concurrency
     }
-    // per-run 三分组（closed-run-config 2026-12）：平铺表单值映射成分组
-    // 对象，undefined/null 剔除——**0 与 false 是合法显式值必须保留**
-    // （帧预算 0=纯文本臂、enabled=false 显式关，Review Focus 3）；权重
-    // 三项拼 "a,b,c" 串；空组整组不进载荷（服务端全回落）。Collapse 收起
+    // v2 策略化分组（闭环策略化 T8）：平铺表单值映射成策略清单组——
+    // undefined/null 剔除——**0 与 false 是合法显式值必须保留**（帧预算
+    // 0=纯文本臂、enabled=false 显式关，Review Focus 3）；权重三项拼
+    // "a,b,c" 串；空组整组不进载荷（服务端全回落=质量档）。Collapse 收起
     // 不影响提交（面板展开过即字段常驻注册，值随提交）。
+    // 面板未展开 = 字段未注册 → 兜底质量档清单（拍板 9；与面板内
+    // initialValue 同值，展开后用户改动即显式清单）
+    const recallTypes = values.recallStrategies ?? ['vector_global', 'llm_global']
+    const rankingTypes = values.rankingStrategies ?? ['relevance_est', 'llm_rank']
     const recall = pruneEmpty<ClosedRecallConfig>({
-      recall_mode: values.recallMode,
-      recall_multiplier: values.recallMultiplier,
-      recall_per_dir_cap: values.recallPerDirCap,
+      strategies: recallTypes.map((type) => (
+        TOP_K_STRATEGIES.has(type) && values.recallTopK != null
+          ? { type, top_k: values.recallTopK }
+          : { type }
+      )),
+      multiplier: values.recallMultiplier,
+      per_dir_cap: values.recallPerDirCap,
       batch_size: values.batchSize,
       frame_budget: values.frameBudget,
-      generate_recall: values.generateRecall,
     })
     if (recall !== undefined) req.recall = recall
     const ranking = pruneEmpty<ClosedRankingConfig>({
+      strategies: rankingTypes.map((type) => ({ type })),
+      retention: values.retention ?? 'global',
       max_tags: values.maxTags,
       selection_threshold: values.selectionThreshold,
       sf_weights: joinWeightTriple(values.sfA, values.sfB, values.sfC),
@@ -964,8 +1027,6 @@ export default function ClosedEval() {
       const { run_id } = await startRun(req)
       message.success(`已受理评测 run ${run_id}`)
       setCreateOpen(false)
-      // 记下表单提交的打标策略：历史列表刷新出这一行之前，进度明细的策略从这里取
-      startedStrategiesRef.current.set(run_id, values.strategy)
       // 追加一张乐观卡（done/total 未知 → null），立即首拉会以真快照覆写
       setActiveRuns((prev) => [
         ...prev,
@@ -1340,19 +1401,26 @@ export default function ClosedEval() {
             </Form.Item>
             <Form.Item
               name="library_xlsx_path"
-              label="标签库 xlsx 路径"
-              rules={[{ required: true, whitespace: true, message: '请填写标签库 xlsx 文件路径' }]}
+              label="标签库"
+              rules={[{ required: true, whitespace: true, message: '请选择或填写标签库 xlsx 文件路径' }]}
+              extra="下拉为数据集根目录下的 xlsx；也可直接粘贴根目录外的完整路径"
             >
-              <Input
-                aria-label="标签库 xlsx 路径"
-                placeholder="服务器上的标签库 xlsx 文件路径，如 /cache/library.xlsx"
+              <AutoComplete
+                aria-label="标签库"
+                options={(libraryFiles?.files ?? []).map((name) => ({
+                  value: libraryFiles?.root ? `${libraryFiles.root}/${name}` : name,
+                  label: name,
+                }))}
+                filterOption={(input, option) =>
+                  String(option?.label ?? '').toLowerCase().includes(input.trim().toLowerCase())}
+                placeholder="选择数据集根目录下的 xlsx，或粘贴完整路径"
               />
             </Form.Item>
-            <Form.Item name="movieMode" label="影片集" initialValue="preset30">
+            <Form.Item name="movieMode" label="影片集" initialValue="all">
               <Radio.Group
                 options={[
-                  { value: 'preset30', label: '试点 30' },
                   { value: 'all', label: '全部' },
+                  { value: 'preset10', label: '试点 10' },
                   { value: 'custom', label: '自定义' },
                 ]}
               />
@@ -1384,45 +1452,25 @@ export default function ClosedEval() {
             <Form.Item name="concurrency" label="并发度" initialValue={4}>
               <InputNumber aria-label="并发度" min={1} style={{ width: '100%' }} />
             </Form.Item>
+            {/* 打标粒度（v2 起 pipeline 恒定——直选 radio 已退役，等价表达 =
+                召回[full]+排序[llm_rank]+全局保留；历史行「直选」Tag 展示
+                保留）。场景级/角色级数据集 → 计数提示与整组禁用
+                （scene-closed-eval Phase 4b，spec §6.1；character-closed-eval
+                Task 7 泛化）；内容级无 extra、保持自由多选 */}
             <Form.Item
-              name="strategy"
-              label="打标策略"
-              initialValue="pipeline"
-              // 「整库直选」的提示文案只描述直选——仅在该选项选中时显示
-              extra={direct ? DIRECT_STRATEGY_HINT : undefined}
+              name="targetScopes"
+              label="打标粒度"
+              initialValue={['content']}
+              extra={datasetScopeHint(selectedDataset)}
+              rules={[{ type: 'array', required: true, min: 1, message: '请至少选择一种打标粒度' }]}
             >
-              <Radio.Group
-                aria-label="打标策略"
-                options={[
-                  { value: 'pipeline', label: STRATEGY_LABELS.pipeline },
-                  { value: 'direct', label: STRATEGY_LABELS.direct },
-                ]}
-                onChange={handleStrategyChange}
-              />
+              {/* 场景级/角色级数据集 → 整组禁用（值由上方 effect 按数据集
+                  gt 形制锁为 ['scene']/['character']，spec 允许「禁用或只
+                  保留对应粒度」——禁用不可解锁最稳）；内容级保持自由多选 */}
+              <Checkbox.Group disabled={scopeLocked} options={TAG_TARGET_SCOPE_OPTIONS} />
             </Form.Item>
-            {/* 打标粒度：多腿专属（直选候选池恒内容级，produce 策略分派处
-                即返回不消费粒度）——直选下整行不渲染；卸载字段的值不进
-                载荷，服务端按缺省「全三级」留痕，切回多腿打分恢复勾选态。
-                场景级/角色级数据集 → 计数提示与整组禁用（scene-closed-eval
-                Phase 4b，spec §6.1；character-closed-eval Task 7 泛化）；
-                内容级无 extra、保持自由多选 */}
-            {!direct && (
-              <Form.Item
-                name="targetScopes"
-                label="打标粒度"
-                initialValue={['content']}
-                extra={datasetScopeHint(selectedDataset)}
-                rules={[{ type: 'array', required: true, min: 1, message: '请至少选择一种打标粒度' }]}
-              >
-                {/* 场景级/角色级数据集 → 整组禁用（值由上方 effect 按数据集
-                    gt 形制锁为 ['scene']/['character']，spec 允许「禁用或只
-                    保留对应粒度」——禁用不可解锁最稳）；内容级保持自由多选 */}
-                <Checkbox.Group disabled={scopeLocked} options={TAG_TARGET_SCOPE_OPTIONS} />
-              </Form.Item>
-            )}
-            {/* 输入档位与全局输出上限：直选仍生效（直选按档位渲染内容文本、
-                产出数量 K 取全局输出上限）——从评分与排序面板上移常驻挂载，
-                不随策略隐藏 */}
+            {/* 输入档位与全局输出上限（输入档位默认档维持剧情+台词——评审
+                定案 4）：粒度含挂载级时 recall 面板的全局向量由联动锁定 */}
             <Form.Item
               name="inputModality"
               label="输入档位"
@@ -1449,57 +1497,76 @@ export default function ClosedEval() {
                 style={{ width: '100%' }}
               />
             </Form.Item>
-            {/* 多腿打分三折叠面板：直选下整块不渲染——多腿专属配置直选不
-                消费，卸载字段值不进载荷（服务端按缺省回落并照常留痕），
-                切回多腿打分恢复、先前值随 antd preserve 回显 */}
-            {!direct && (
+            {/* 策略化三折叠面板（召回/排序/置信度——v2 策略清单化） */}
             <Collapse
               size="small"
               items={[
                 {
                   key: 'recall',
                   label: '召回配置',
-                  // 多腿专属面板：直选下随整块折叠面板不渲染（不再逐控件
-                  // 置灰——隐藏面板本身即不可编辑）
                   children: (
                     <>
                       <Form.Item
-                        name="recallMode"
-                        label="召回模式"
-                        extra={defaultBadge(configDefaults, 'recall_mode')}
+                        name="recallStrategies"
+                        label="召回策略（可多选，组合=并集池+均值分，未召回计 0）"
+                        initialValue={['vector_global', 'llm_global']}
+                        extra="生成式召回的生成数/最小余弦取服务端缺省（D3 不可配）"
                       >
-                        <Radio.Group
-                          aria-label="召回模式"
-                          options={[
-                            { value: 'per_dir', label: '分目录' },
-                            { value: 'global', label: '全局' },
-                          ]}
+                        {/* 挂载池供给联动（spec §5.7）：粒度含挂载级 →
+                            全局向量禁用取消（effect 保「已勾」态） */}
+                        <Checkbox.Group
+                          aria-label="召回策略"
+                          options={RECALL_STRATEGY_OPTIONS.map((o) => ({
+                            ...o,
+                            disabled: o.value === 'vector_global'
+                              && mountScopeSelected,
+                          }))}
                         />
                       </Form.Item>
                       <Form.Item
-                        name="recallMultiplier"
-                        label="召回倍率"
-                        extra={defaultBadge(configDefaults, 'recall_multiplier')}
+                        name="recallTopK"
+                        label="Top-K"
+                        tooltip="全局向量 / 全局 LLM / 分目录各策略的召回数 K（全量/生成式忽略）"
+                        extra={`默认 ${configDefaults?.recall_strategies?.[0]?.top_k ?? "50"}（服务端）`}
                       >
                         <InputNumber
-                          aria-label="召回倍率"
+                          aria-label="召回 Top-K"
                           min={1}
+                          max={200}
                           precision={0}
                           style={{ width: '100%' }}
                         />
                       </Form.Item>
-                      <Form.Item
-                        name="recallPerDirCap"
-                        label="单目录召回上限"
-                        extra={defaultBadge(configDefaults, 'recall_per_dir_cap')}
-                      >
-                        <InputNumber
-                          aria-label="单目录召回上限"
-                          min={0}
-                          precision={0}
-                          style={{ width: '100%' }}
-                        />
-                      </Form.Item>
+                      {recallStrategies?.some(
+                        (t) => t === 'vector_per_dir' || t === 'llm_per_dir',
+                      ) && (
+                      <>
+                        <Form.Item
+                          name="recallMultiplier"
+                          label="召回倍率"
+                          extra={defaultBadge(configDefaults, 'multiplier')}
+                        >
+                          <InputNumber
+                            aria-label="召回倍率"
+                            min={1}
+                            precision={0}
+                            style={{ width: '100%' }}
+                          />
+                        </Form.Item>
+                        <Form.Item
+                          name="recallPerDirCap"
+                          label="单目录召回上限"
+                          extra={defaultBadge(configDefaults, 'per_dir_cap')}
+                        >
+                          <InputNumber
+                            aria-label="单目录召回上限"
+                            min={0}
+                            precision={0}
+                            style={{ width: '100%' }}
+                          />
+                        </Form.Item>
+                      </>
+                      )}
                       <Form.Item
                         name="batchSize"
                         label="批次大小"
@@ -1512,27 +1579,36 @@ export default function ClosedEval() {
                           style={{ width: '100%' }}
                         />
                       </Form.Item>
-                      <Form.Item
-                        name="generateRecall"
-                        label="生成式召回"
-                        extra={defaultBadge(configDefaults, 'generate_recall')}
-                        getValueProps={(value: boolean | undefined) => ({
-                          checked: switchChecked(value, configDefaults?.generate_recall),
-                        })}
-                      >
-                        <Switch aria-label="生成式召回" />
-                      </Form.Item>
                     </>
                   ),
                 },
                 {
                   key: 'ranking',
-                  label: '评分与排序配置',
-                  // 多腿专属面板：直选下随整块折叠面板不渲染。输入档位与全局
-                  // 输出上限已上移基础表单区（两键直选仍生效，须常驻挂载）——
-                  // 本面板不再需要 forceRender
+                  label: '排序配置',
                   children: (
                     <>
+                      <Form.Item
+                        name="rankingStrategies"
+                        label="排序策略（可多选，组合=RRF 融合，k=60）"
+                        initialValue={['relevance_est', 'llm_rank']}
+                        extra="LLM排序带 reason 重排过门候选；单独使用时重排全部召回标签（无门控）"
+                      >
+                        <Checkbox.Group aria-label="排序策略" options={[...RANK_STRATEGY_OPTIONS]} />
+                      </Form.Item>
+                      <Form.Item
+                        name="retention"
+                        label="保留策略"
+                        initialValue="global"
+                        tooltip="全局=按最终分降序取前 M（纯 top-M）；分目录=现有效目录保底（组头严格超阈值才具保底资格）"
+                      >
+                        <Radio.Group
+                          aria-label="保留策略"
+                          options={[
+                            { value: 'global', label: '全局保留' },
+                            { value: 'per_dir', label: '分目录保留' },
+                          ]}
+                        />
+                      </Form.Item>
                       <Form.Item
                         name="relevanceBatch"
                         label="相关性批大小"
@@ -1603,22 +1679,20 @@ export default function ClosedEval() {
                 {
                   key: 'confidence',
                   label: '置信度计算配置',
-                  // 多腿专属面板：直选下随整块折叠面板不渲染（服务端对「直选 +
-                  // 开启置信度计算」拒绝起跑——切到直选时 handleStrategyChange
-                  // 已把开关值写关，切回多腿打分显示「关」）
                   children: (
                     <>
                       <Form.Item
                         name="confEnabled"
                         label="启用置信度计算"
                         extra={defaultBadge(configDefaults, 'enabled')}
+                        // 置信度链融合 Sevi，结构性依赖相关性估计腿（spec
+                        // §12 定案 3）：排序不含 relevance_est → disabled
+                        // 且值被联动 effect 置关
                         getValueProps={(value: boolean | undefined) => ({
-                          // 同生成腿开关的显示回落（评测缺省 enabled 结构性
-                          // false——D1，显示与载荷语义与旧行为一致）
                           checked: switchChecked(value, configDefaults?.enabled),
                         })}
                       >
-                        <Switch aria-label="启用置信度计算" />
+                        <Switch aria-label="启用置信度计算" disabled={!relevanceChecked} />
                       </Form.Item>
                       <WeightTripleItem
                         label="置信度权重"
@@ -1656,7 +1730,6 @@ export default function ClosedEval() {
                 },
               ]}
             />
-            )}
             <Space wrap>
               {/* 并发准入由后端全形态合计 cap 把关（409 经既有错误提示透出
                   detail）——前端不再因活跃 run 禁跑、无互斥提示 */}
