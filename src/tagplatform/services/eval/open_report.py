@@ -69,6 +69,12 @@ def _audit_summary(a):
         rank_kept=final,
         final=final,
     )
+    if "initial_bands" in a["library"]:
+        counts.update(
+            library_suspects=a["library"]["initial_bands"].get("suspect", 0),
+            library_verified=sum(row.get("verified_same") is not None for row in a["library"]["align"]),
+            library_equivalent=sum(row.get("verified_same") is True for row in a["library"]["align"]),
+        )
     if before_judge:
         if "clustering" in a:
             stage1_merged = a["clustering"].get("candidate_count", 0)

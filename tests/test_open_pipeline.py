@@ -556,6 +556,35 @@ def test_align_matches_within_candidate_directory_and_fans_out_verify(content_fi
     assert len(verify_calls) == 1
 
 
+def test_align_recalls_by_description_and_records_rejected_match(content_fixture):
+    from tagplatform.capabilities.llm.client import LLMResponse
+    from tagplatform.services.generation.open.align import align
+
+    class Embedder(MockEmbedder):
+        def embed(self, texts, *, role):
+            # 只有带释义的候选向量与库词相近。
+            return super().embed(
+                ["Action。动作题材" if t == "动作。动作题材" else t for t in texts], role=role
+            )
+
+    class Model:
+        def complete(self, messages, run_id):
+            return LLMResponse('{"results":[{"candidate":"动作","same":false}]}', {}, {}, True)
+
+    lib = TagLibrary(
+        [Directory("secret", "题材类型", DIR_DYNAMIC, "content")],
+        [TagDef("10001", "secret", "Action", description="动作题材")],
+    )
+    spec = GenerationSpec("t", "asset", content_fixture, GenerationPolicy(), "", "run", library=lib)
+    row = replace(candidate("c1", "动作", "stage1"), desc="动作题材")
+    audit = {}
+    align(spec, Settings(open_library_verify_enabled=True), Model(), [row], Embedder(), {}, audit)
+    record = audit["align"][0]
+    assert audit["initial_bands"] == {"suspect": 1}
+    assert record["initial_band"] == "suspect" and record["band"] == "new"
+    assert record["verified_same"] is False and not record["replace"]
+
+
 def test_mount_quotas_per_target_and_multi_scene_same_tag(content_fixture):
     film = content_fixture.model_copy(deep=True)
     film.content.scenes = [
