@@ -520,7 +520,7 @@ def test_closed_produce_per_dir_budget_trims_candidates(session, content_fixture
     calls: list[str] = []
 
     class _SpyLLM(MOCK_LLM.__class__):
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             calls.append(messages[0]["content"])
             return super().complete(messages, run_id)
 
@@ -596,7 +596,7 @@ class _JudgmentSpy:
         self._inner = inner
         self.judge_calls: list[str] = []
 
-    def complete(self, messages, run_id):
+    def complete(self, messages, run_id, json_mode=True):
         prompt = messages[0]["content"]
         if not prompt.startswith("## 影片基调标签自由生成"):
             self.judge_calls.append(prompt)
@@ -707,7 +707,7 @@ class _ScriptedLLM:
     def __init__(self, responses: dict[str, tuple[int, int]]):
         self._responses = responses
 
-    def complete(self, messages, run_id):
+    def complete(self, messages, run_id, json_mode=True):
         return LLMResponse(
             content=json.dumps(
                 {"tags": _v5_scripted_items(messages[0]["content"],
@@ -932,7 +932,7 @@ def test_closed_produce_skips_source_dir(dir_type, session, content_fixture,
     calls: list[str] = []
 
     class _SpyLLM(MOCK_LLM.__class__):
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             calls.append(messages[0]["content"])
             return super().complete(messages, run_id)
 
@@ -1245,7 +1245,7 @@ class _GenScriptedLLM:
         self._raw_output = raw_output
         self.gen_calls: list[str] = []  # 每次生成调用的 prompt 全文
 
-    def complete(self, messages, run_id):
+    def complete(self, messages, run_id, json_mode=True):
         prompt = messages[0]["content"]
         if prompt.startswith("## 影片基调标签自由生成"):
             self.gen_calls.append(prompt)
@@ -1435,7 +1435,7 @@ def test_generate_leg_transport_failure_degrades(session, content_fixture,
                        closed_config=_gen_leg_cfg())
 
     class _FailGenLLM(MOCK_LLM.__class__):
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             if str(messages[0]["content"]).startswith(
                     "## 影片基调标签自由生成"):
                 return LLMResponse(content="", usage={}, raw={
@@ -1477,7 +1477,7 @@ def test_generate_leg_parse_retry_then_degrade(session, content_fixture,
         def __init__(self):
             self.gen_prompts: list[str] = []
 
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             prompt = str(messages[0]["content"])
             if prompt.startswith("## 影片基调标签自由生成"):
                 self.gen_prompts.append(prompt)
@@ -1509,7 +1509,7 @@ def test_generate_leg_disabled_by_default(session, content_fixture,
         def __init__(self):
             self.gen_prompts = 0
 
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             if str(messages[0]["content"]).startswith(
                     "## 影片基调标签自由生成"):
                 self.gen_prompts += 1
@@ -1826,7 +1826,7 @@ class _CallLogLLM:
         self._inner = inner
         self.prompts: list[str] = []
 
-    def complete(self, messages, run_id):
+    def complete(self, messages, run_id, json_mode=True):
         content = messages[0]["content"]
         self.prompts.append(content if isinstance(content, str)
                             else "\n".join(part.get("text", "")
@@ -2211,7 +2211,7 @@ class _V2ScriptedLLM:
         self._rerank_ids = rerank_ids
         self.requests: list = []
 
-    def complete(self, messages, run_id):
+    def complete(self, messages, run_id, json_mode=True):
         self.requests.append(messages)
         text = messages[0]["content"]
         if "整体重排" in text:

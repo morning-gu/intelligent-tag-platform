@@ -99,6 +99,26 @@ def test_llm_recall_happy_scores_desc():
     assert batch["parse_retried"] is False
 
 
+def test_llm_recall_completes_without_json_object():
+    """召回腿（裸数组契约，2026-12-24 修复）以 json_mode=False 调用——
+    json_object 强制对象包装与裸数组契约冲突，流式下模型会以
+    {"error": ...} 包装拒答（9e16 8/8 全灭复现）。"""
+    modes = []
+
+    class _Cap:
+        def complete(self, messages, run_id, json_mode=True):
+            modes.append(json_mode)
+            return LLMResponse(content=json.dumps(["t1", "t7"]),
+                               usage={}, raw={}, ok=True)
+
+    from tagplatform.capabilities.llm.client import LLMResponse
+    library = _eval_library()
+    out = llm_recall_candidates(library=library, spec=_spec(), llm=_Cap(),
+                                tags=_eligible(library), k=2)
+    assert [c.tag_id for c in out] == ["t1", "t7"]
+    assert modes == [False]
+
+
 def test_llm_recall_retry_then_success():
     """首轮拒答（错误体）→ 1 次纠正重试（区间话术）→ 成功；
     trace parse_retried=True。"""

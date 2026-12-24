@@ -263,8 +263,13 @@ class OpenAIClient:
             if sem is not None:
                 sem.release()
 
-    def complete(self, messages: list[dict], run_id: str) -> LLMResponse:
+    def complete(self, messages: list[dict], run_id: str,
+                 json_mode: bool = True) -> LLMResponse:
         """单次补全：run_id 仅用于日志语境（缓存键在 pipeline 层构造）。
+
+        json_mode=False（裸数组契约腿，2026-12-24）：不发 response_format
+        json_object——对象强制包装与数组契约冲突，流式下模型会以
+        {"error": ...} 包装拒答。
 
         重试语义：json_object 不被端点支持 → 降级为无 response_format 重试
         （不耗退避）；其他传输异常 → 指数退避重试至多 max_retries 次，仍失败
@@ -275,7 +280,7 @@ class OpenAIClient:
         time.sleep(self.request_interval)
 
         last_err: Exception | None = None
-        use_json = True
+        use_json = json_mode
         backoff = 0.0
         for attempt in range(self.max_retries):
             # acquire 在 timed_request 之前：每次尝试的计时不含信号量排队

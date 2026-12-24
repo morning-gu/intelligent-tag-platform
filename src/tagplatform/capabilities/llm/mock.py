@@ -551,7 +551,8 @@ class MockLLMClient:
     def __init__(self, model: str = "mock-1"):
         self.model = model
 
-    def complete(self, messages: list[dict], run_id: str) -> LLMResponse:
+    def complete(self, messages: list[dict], run_id: str,
+                 json_mode: bool = True) -> LLMResponse:
         text = _extract_text(messages)
         first_message = str(messages[0]["content"])
         body = _extract_text(messages[1:])

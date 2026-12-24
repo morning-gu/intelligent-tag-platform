@@ -42,6 +42,22 @@ def test_openai_client_all_fail_returns_not_ok():
     assert not resp.ok and "network down" in resp.raw["error"]
 
 
+def test_openai_client_json_mode_false_skips_response_format():
+    """json_mode=False（召回腿裸数组契约，2026-12-24）：不发 response_format
+    json_object——对象强制包装与数组契约冲突，流式下模型会以 {"error": ...}
+    包装拒答（9e16 全灭复现）。降级链起点同样不带。"""
+    calls = []
+    def transport(model, messages, temperature, response_format, extra_body,
+                  max_tokens=None):
+        calls.append(response_format)
+        return {"choices": [{"message": {"content": "[1,2]"}}], "usage": {}}
+    client = OpenAIClient("m", transport=transport, request_interval=0,
+                          max_retries=3)
+    resp = client.complete([{"role": "user", "content": "x"}], "r",
+                           json_mode=False)
+    assert resp.ok and calls == [None]
+
+
 def test_openai_stream_preserves_finish_reason_and_trailing_usage(monkeypatch):
     usage = {"prompt_tokens": 10, "completion_tokens": 8192}
     stream = [

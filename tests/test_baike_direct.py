@@ -113,7 +113,7 @@ class _RecordingLLM:
     def __init__(self):
         self.prompts = []
 
-    def complete(self, messages, run_id):
+    def complete(self, messages, run_id, json_mode=True):
         self.prompts.append(messages[0]["content"])
         return MOCK_LLM.complete(messages, run_id)
 
