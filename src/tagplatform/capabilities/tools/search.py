@@ -49,8 +49,10 @@ SEARCH_PROVIDERS = ("bocha", "baidu", "wikipedia")
 #: 单次搜索的默认返回条数（两家都按 1–50 校验，10 是两家缺省值）
 DEFAULT_MAX_RESULTS = 10
 
-#: 单条结果的正文上限：搜索片段进 prompt 前截断，避免十几条长正文撑爆上下文
-MAX_TEXT_CHARS = 600
+#: 单条结果的正文上限：搜索片段进 prompt 前截断，避免十几条长正文撑爆上下文。
+#: 800 覆盖博查 summary 字段实测长度（bocha_search._normalize_page：summary or
+#: snippet），低于 600 时奖项枚举页的有效行会在中间被切断，导致获奖行漏召回。
+MAX_TEXT_CHARS = 800
 
 
 @dataclass(frozen=True)

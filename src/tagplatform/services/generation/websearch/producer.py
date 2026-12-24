@@ -30,7 +30,9 @@
   数字——写清届次/年份已在 prompt 规则层引导，落库前不再拦截）。
 
 **v6 流程**（`policy.websearch_flow == "v6"`，2026-12-17 设计 §3；打标
-任务恒走 v6，v5 只作联网评测对照基线）：逐目录四步——
+任务恒走 v6，v5 只作联网评测对照基线）：逐目录四步——固定值标签按
+tag_id 去重（2026-12-23 用户口径：多项有据时逐项分别产出，同一 tag_id
+只收一条），
 
 1. **取关键字**：定制（`keyword_source="custom"`）复用 v5 首跳检索词；
    生成（`"generated"`）先单独调一次模型（解析两次失败或清洗后空清单
@@ -82,8 +84,8 @@ import re
 import time
 
 from tagplatform.capabilities.llm import OpenAIClient
-from tagplatform.capabilities.tools.baidu_search import make_baidu_search_tool
 from tagplatform.capabilities.tools.bocha_search import make_bocha_search_tool
+from tagplatform.capabilities.tools.douban_awards import make_douban_awards_tool
 from tagplatform.capabilities.tools.search import (
     SearchHit,
     _split_include,
@@ -101,6 +103,7 @@ from tagplatform.services.generation.base import (
 from tagplatform.services.generation.closed.parse import LLMParseError
 from tagplatform.services.generation.websearch import baike_direct
 from tagplatform.services.generation.websearch.parse import (
+    CAUSE_CITATION,
     WebSearchDirOutput,
     WebSearchSummaryOutput,
     normalize_name,
@@ -111,7 +114,9 @@ from tagplatform.services.generation.websearch.parse import (
 from tagplatform.services.generation.websearch.prompts import (
     BAIDU_SEARCH_TOOL_SCHEMA,
     BOCHA_SEARCH_TOOL_SCHEMA,
+    DOUBAN_AWARDS_TOOL_SCHEMA,
     MAX_TOOL_ROUNDS_V7,
+    WEBSEARCH_CITATION_RETRY_HINT,
     WEBSEARCH_KEYWORD_RETRY_HINT,
     WEBSEARCH_PROMPT_VERSION,
     WEBSEARCH_RETRY_HINT,
@@ -150,6 +155,9 @@ _V7_PROVIDER_TOOL_SCHEMA = {
     "bocha": BOCHA_SEARCH_TOOL_SCHEMA,
     "baidu": BAIDU_SEARCH_TOOL_SCHEMA,
 }
+#: v7 的豆瓣获奖页直查 schema（增益腿，与供应商 schema 并列下发；由
+#: settings.douban_awards_enabled 控制是否下发）
+_V7_DOUBAN_TOOL_SCHEMA = DOUBAN_AWARDS_TOOL_SCHEMA
 #: 置信度：本模式无置信度计算（分类从候选清单选取、新词凭检索资料
 #: 置信度：本模式无置信度计算（分类从候选清单选取、新词凭检索资料
 #: 生成），命中检索资料即依据充分，统一给上档 1.0，避免下游 confidence
@@ -250,23 +258,23 @@ def _merge_summary_outputs(
         refined: WebSearchSummaryOutput) -> WebSearchSummaryOutput:
     """二跳产出与首轮合并（union 语义，只增不减）。
 
-    去重键与 `parse_websearch_summary` 同款：**固定值整个目录只收一条**
-    （2026-12-18 用户口径）、泛化值按空白归一名（casefold）一条；先到
-    先得——首轮条目保留，refined 只补新条目。二跳重问是整体重采样，可能
-    比首轮更差，替换语义（v5 同款）在 2026-12-18 844c 对照里实测丢 9 条
+    去重键与 `parse_websearch_summary` 同款：**固定值同一 tag_id 只收
+    一条**（2026-12-23 用户口径）、泛化值按空白归一名（casefold）一条；
+    先到先得——首轮条目保留，refined 只补新条目。二跳重问是整体重采样，
+    可能比首轮更差，替换语义（v5 同款）在 2026-12-18 844c 对照里实测丢 9 条
     已命中项，合并保证首轮命中不回退。`dropped` 取两侧并集（审计口径）。
     两侧 refs 各自对本轮资料编号有效，首轮资料在合并资料池中位置不变
     （`_dedupe` 保序），无需重映射。
     """
     kept = list(first.kept)
-    seen_fixed = any(t.tag.tag_type == "val_fixed" for t in kept)
+    seen_fixed = {t.tag.tag_id for t in kept if t.tag.tag_type == "val_fixed"}
     seen_values = {normalize_name(t.name).casefold() for t in kept
                    if t.tag.tag_type == "val_generalized"}
     for item in refined.kept:
         if item.tag.tag_type == "val_fixed":
-            if seen_fixed:
+            if item.tag.tag_id in seen_fixed:
                 continue
-            seen_fixed = True
+            seen_fixed.add(item.tag.tag_id)
         else:
             key = normalize_name(item.name).casefold()
             if key in seen_values:
@@ -379,6 +387,11 @@ class WebSearchProducer:
                     "联网搜索 v7：供应商 %r 无 function 工具 schema，"
                     "不下发工具", provider)
                 return llm
+            # 豆瓣获奖页直查为独立增益腿（不依赖供应商 key），开关开启时
+            # 与供应商 schema 并列下发
+            tools = [schema]
+            if settings.douban_awards_enabled:
+                tools.append(_V7_DOUBAN_TOOL_SCHEMA)
             return OpenAIClient(
                 model=settings.llm_model,
                 base_url_env=settings.llm_base_url_env,
@@ -392,7 +405,7 @@ class WebSearchProducer:
                 extra_body=dict(settings.llm_extra_body)
                 if settings.llm_extra_body else None,
                 inflight_sem=getattr(llm, "inflight_sem", None),
-                tools=[schema],
+                tools=tools,
                 tool_choice="auto")
         if not settings.websearch_llm_tools:
             return llm
@@ -510,44 +523,47 @@ class WebSearchProducer:
     def _v7_tools(self, settings: Settings,
                   provider: str = "") -> dict[str, object]:
         """构造 v7 的 function 工具表（**只注册 `provider` 选中的一家**，
-        mode 恒 web）。
+        mode 恒 web；豆瓣获奖页直查为独立增益腿，开关开启时恒注册）。
 
         与 v5/v6 单供应商口径一致：bocha 和百度二选一（`provider` 来自
-        `spec.policy.search_provider`），不双开。不经
-        `build_web_search_tool` 聚合——聚合会每查询多打一发维基、且维基
-        腿不认 mode 参数（v7 的 AI 双发增强层不保留，mode 恒 web：何时
-        检索、搜什么由模型自主决定）。api key 缺失不注册（构造器不校验
-        key，缺 key 的工具执行必失败——注册只会浪费模型轮次换「未配置
-        key」的错误回执），**不静默回退另一家**：返回空表由
-        `_process_directory_v7` 跳过目录留痕；其余构造失败同样不进表：
-        模型调不到该工具时收到「工具执行失败」的 role=tool 回执。
+        `spec.policy.search_provider`），不双开。搜索腿经
+        `build_web_search_tool` 聚合：主供应商与维基百科双发、维基条目
+        前置（v7 的工具执行层只传 query/max_results/include/sites，
+        不传 mode——聚合的 mode 限制不触发；run-21e5 的 Die Hard 2 /
+        Election 两片 10 轮精准检索词全部落空，正是博查单腿漏掉了
+        维基首条「改编自某某小说」的 snippet）。api key 缺失不注册
+        （构造器不校验 key，缺 key 的工具执行必失败——注册只会浪费
+        模型轮次换「未配置 key」的错误回执），**不静默回退另一家**：
+        返回空表由 `_process_directory_v7` 跳过目录留痕；其余构造失败
+        同样不进表：模型调不到该工具时收到「工具执行失败」的
+        role=tool 回执。
+
+        douban_awards 是免密直连（无 key 依赖），开关
+        `settings.douban_awards_enabled` 开启时恒注册（与供应商选择
+        正交——即使搜索供应商 key 缺失，豆瓣腿仍可用；但搜索腿全缺
+        时目录跳过口径不变，豆瓣腿随之跳过）。
         """
         tools: dict[str, object] = {}
         try:
             if provider == "bocha":
                 if not (settings.bocha_search_api_key or "").strip():
                     raise ValueError("bocha_search_api_key 未配置")
-                tools["bocha_search"] = make_bocha_search_tool(
-                    settings.bocha_search_api_key,
-                    proxy=settings.http_proxy,
-                    verify_ssl=settings.http_verify_ssl,
-                    timeout=settings.http_timeout,
-                    default_mode="web",
+                tools["bocha_search"] = build_web_search_tool(
+                    settings, "bocha",
                     transport=self._search_transport)
             elif provider == "baidu":
                 if not (settings.baidu_search_api_key or "").strip():
                     raise ValueError("baidu_search_api_key 未配置")
-                tools["baidu_search"] = make_baidu_search_tool(
-                    settings.baidu_search_api_key,
-                    proxy=settings.http_proxy,
-                    verify_ssl=settings.http_verify_ssl,
-                    timeout=settings.http_timeout,
+                tools["baidu_search"] = build_web_search_tool(
+                    settings, "baidu",
                     transport=self._search_transport)
             else:
                 raise ValueError(
                     f"供应商 {provider!r} 无 v7 搜索工具（可选：bocha/baidu）")
         except ValueError as exc:
             logger.warning("联网搜索 v7：%s，模型无法调用搜索工具", exc)
+        if settings.douban_awards_enabled:
+            tools["douban_awards"] = make_douban_awards_tool()
         return tools
 
     def _v7_execute_tool(
@@ -563,6 +579,10 @@ class WebSearchProducer:
         工具名未注册/检索失败 → content 写错误回执（不抛异常，模型可换
         方向重试），审计行记 error。返回的新命中未跨调用去重（由调用方
         按目录资料池去重后赋号）。
+
+        douban_awards 特判：参数名是 `award`（非 query）、不分页、结果为
+        单条整页枚举——绕开搜索摘要口径的 800 截断（工具侧已按 6000 上
+        限截断），`_MAX_HITS_PER_DIR_V6` 的 12 条上限对单条 item 无影响。
         """
         name = str(call.get("function", {}).get("name") or "")
         try:
@@ -580,6 +600,8 @@ class WebSearchProducer:
             return (f"工具 {name} 不可用，可用工具：{known}。",
                     [], {"tool": name, "query": "", "hit_count": 0,
                          "error": "工具未注册"}, "")
+        if name == "douban_awards":
+            return self._v7_execute_douban(tool, arguments)
         query = str(arguments.get("query") or "").strip()
         if not query:
             return ("检索查询词为空，请修正参数后重试或直接交稿。",
@@ -606,6 +628,46 @@ class WebSearchProducer:
         hits = _normalize_items(result.items)[:_MAX_HITS_PER_DIR_V6]
         return "", hits, {"tool": name, "query": query,
                           "hit_count": len(hits), "error": ""}, query
+
+    def _v7_execute_douban(
+        self, tool: object, arguments: dict,
+    ) -> tuple[str, list[SearchHit], dict | None, str]:
+        """douban_awards 工具执行（award 参数；单条整页枚举绕 800 截断）。
+
+        审计行的 `query` 记 award 值（与搜索腿同字段聚合口径）；
+        `_normalize_items` 的 MAX_TEXT_CHARS=800 会掐断整页枚举，这里直接
+        构造 SearchHit（工具侧 content 已按 6000 上限截断）。
+
+        模型偶发把参数名写成 `query`（与搜索腿同形，run-ee71 实测）：
+        这里容错取 `award` 或 `query`，不再让一次键名笔误烧掉一轮。
+        """
+        award = str(arguments.get("award") or arguments.get("query")
+                    or "").strip()
+        if not award:
+            return ("奖项名为空，请传 award（如：第42届金球奖）后重试"
+                    "或直接交稿。", [], {"tool": "douban_awards", "query": "",
+                                         "hit_count": 0,
+                                         "error": "award 为空"}, "")
+        result = tool.execute({"award": award})
+        if not result.ok:
+            logger.warning("联网搜索 v7：douban_awards 查询失败：%s",
+                           result.error)
+            return (f"获奖名单查询失败：{result.error}", [],
+                    {"tool": "douban_awards", "query": award, "hit_count": 0,
+                     "error": result.error}, award)
+        items = result.items
+        if not items:
+            return ("该届获奖名单为空，请换方向核实或直接交稿。", [],
+                    {"tool": "douban_awards", "query": award, "hit_count": 0,
+                     "error": "无条目"}, award)
+        item = items[0]
+        hit = SearchHit(
+            title=str(item.get("title") or ""),
+            url=str(item.get("url") or ""),
+            text=str(item.get("content") or ""),
+            source="douban_awards")
+        return "", [hit], {"tool": "douban_awards", "query": award,
+                           "hit_count": 1, "error": ""}, award
 
     # ------------------------------------------------------------- LLM 抽取
 
@@ -1208,6 +1270,12 @@ class WebSearchProducer:
             logger.warning("联网搜索 v7：目录 %s 无可用搜索工具，跳过",
                            target.dir_name)
             return [], []
+        if "douban_awards" not in tools:
+            # 豆瓣腿关闭（settings.douban_awards_enabled=False）：模型若
+            # 按规则 b) 调 douban_awards 会收到「工具未注册」回执，可换
+            # bocha_search 继续——不影响主流程
+            logger.info("联网搜索 v7：豆瓣获奖页工具未启用，仅供应商 %s 工具",
+                        provider)
 
         tags_by_id = {tag.tag_id: tag for tag in target.all_tags}
         messages = build_websearch_agent_messages(
@@ -1272,7 +1340,7 @@ class WebSearchProducer:
             })
             audit_entry["forced_finalize"] = True
 
-        # ---- 交稿轮（无 tool_calls 的响应）+ 解析失败重试一次
+        # ---- 交稿轮（无 tool_calls 的响应）+ 解析失败重试一次 + 引用补救一次
         output = None
         parse_error: LLMParseError | None = None
         last_raw = ""
@@ -1314,6 +1382,40 @@ class WebSearchProducer:
             raise LLMParseError(
                 f"联网搜索 v7 交稿重试后仍解析失败（目录 {target.dir_name}）: "
                 f"{parse_error}；最后一次原始输出前 400 字：{last_raw[:400]!r}")
+
+        # ---- 引用补救（结构合法但有 CAUSE_CITATION 被过滤的行）：
+        # 把首次交稿原文回填对话，追加针对性提示让模型补写 [n] 重交一次；
+        # 重交结果带首次 kept 的去重状态解析（prior_kept），新 kept 直接
+        # 并入产出，重复行由解析侧去重规则挡住
+        if any(item.cause == CAUSE_CITATION for item in output.dropped):
+            audit_entry["citation_retried"] = True
+            retry_messages = list(messages) + [
+                {"role": "assistant", "content": last_raw},
+                {"role": "user", "content": WEBSEARCH_CITATION_RETRY_HINT},
+            ]
+            retry_resp = llm.complete(retry_messages, spec.run_id)
+            if not retry_resp.ok or retry_resp.tool_calls:
+                logger.warning(
+                    "联网搜索 v7（目录 %s）引用补救调用失败或返回工具"
+                    "调用，保留首次交稿结果", target.dir_name)
+            else:
+                try:
+                    retry_output = parse_websearch_summary(
+                        retry_resp.content, tags_by_id=tags_by_id,
+                        hit_count=len(hits), prior_kept=output.kept)
+                except LLMParseError:
+                    logger.warning(
+                        "联网搜索 v7（目录 %s）引用补救输出解析失败，"
+                        "保留首次交稿结果", target.dir_name)
+                else:
+                    output = WebSearchSummaryOutput(
+                        kept=tuple(output.kept) + tuple(retry_output.kept),
+                        dropped=tuple(output.dropped)
+                        + tuple(retry_output.dropped))
+                    if retry_output.kept:
+                        audit_entry["citation_retry_recovered"] = len(
+                            retry_output.kept)
+                        last_raw = retry_resp.content or ""
 
         audit_entry["llm_raw"] = last_raw
         audit_entry["tool_rounds"] = rounds
