@@ -990,6 +990,9 @@ describe('ClosedEval 闭环评测页', () => {
     console.log('CK8 ranking-checkbox-ok')
     expect(screen.getByRole('checkbox', { name: 'LLM排序' })).toBeChecked()
     console.log('CK9 llm-ok')
+    // rerank_model 选项存在（网关交叉编码器重排；缺省不勾——质量档不变）
+    expect(screen.getByRole('checkbox', { name: 'Rerank重排' })).not.toBeChecked()
+    console.log('CK9b rerank-option-ok')
     expect(screen.getByRole('radio', { name: '全局保留' })).toBeChecked()
     console.log('CK10 retention-ok')
     expect(screen.getByRole('checkbox', { name: 'LLM排序' })).toBeChecked()

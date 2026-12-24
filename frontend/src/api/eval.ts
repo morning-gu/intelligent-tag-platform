@@ -74,17 +74,19 @@ export interface ClosedRecallConfig {
 
 /** 排序策略条目（闭环策略化，与后端 RankStrategyIn 一致）。 */
 export interface ClosedRankingStrategy {
-  type: 'relevance_est' | 'llm_rank'
+  type: 'relevance_est' | 'llm_rank' | 'rerank_model'
 }
 
 /** 排序段 per-run 覆盖（v2 策略化）：strategies 缺省=质量档
  * [相关性估计+LLM排序]、retention 缺省 global（纯 top-M）、组内缺省
- * RRF k=60；权重为逗号串 "a,b,c"（服务端 parse_weight_triple 按和归一）；
+ * RRF k=60；rerank_model 为 rerank 策略的网关模型名（缺省服务端回落）；
+ * 权重为逗号串 "a,b,c"（服务端 parse_weight_triple 按和归一）；
  * 未填即不携带，服务端回落。 */
 export interface ClosedRankingConfig {
   strategies?: ClosedRankingStrategy[]
   retention?: 'global' | 'per_dir'
   rrf_k?: number
+  rerank_model?: string
   max_tags?: number
   selection_threshold?: number
   sf_weights?: string

@@ -211,13 +211,15 @@ const RECALL_STRATEGY_OPTIONS: ReadonlyArray<{
   { value: 'generate', label: '生成式' },
 ]
 
-/** 排序策略选项（闭环策略化 T8）。 */
+/** 排序策略选项（闭环策略化 T8；rerank_model=网关交叉编码器重排，
+ * 2026-12-24 腿新增）。 */
 const RANK_STRATEGY_OPTIONS: ReadonlyArray<{
   value: ClosedRankingStrategy['type']
   label: string
 }> = [
   { value: 'relevance_est', label: '相关性估计' },
   { value: 'llm_rank', label: 'LLM排序' },
+  { value: 'rerank_model', label: 'Rerank重排' },
 ]
 
 /** 需要配 Top-K 的召回策略（全量/生成式忽略）。 */
