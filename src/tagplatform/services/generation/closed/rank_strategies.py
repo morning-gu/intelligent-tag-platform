@@ -22,7 +22,9 @@ producer 将 import 本模块——T6 接线；判据三行，与 `_produce_v5` 
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import time
 from dataclasses import dataclass, field
 
@@ -39,7 +41,8 @@ from tagplatform.services.generation.closed.selection import SelectionRow
 from tagplatform.services.generation.closed.tag_block import (
     group_tags_by_dir, render_multi_dir_candidate_block)
 from tagplatform.services.generation.trace import ProduceTrace
-from tagplatform.services.tags.library import SCOPE_CONTENT, TagDef
+from tagplatform.services.tags.library import (
+    SCOPE_CONTENT, TagDef, tag_embedding_text)
 from tagplatform.services.tags.mounting import Mount
 
 logger = logging.getLogger(__name__)
@@ -49,6 +52,19 @@ RERANK_MAX_K = 20
 
 # trace 批次行的目录标识（与 direct / llm_recall 同款语义）
 TRACE_DIR = "llm_rank"
+
+# rerank_model 腿（网关交叉编码器重排，2026-12-24）：trace 目录标识与
+# 重试口径（传输/HTTP 错重试 2 次；429 退避不消耗 attempt——同 llm_rank）
+TRACE_DIR_RERANK = "rerank_model"
+_RERANK_ATTEMPTS = 2
+
+
+class _RerankHTTPStatus(Exception):
+    """/rerank 非 2xx 状态收拢（429 退避判定用；_post_rerank 抛）。"""
+
+    def __init__(self, status_code: int, message: str):
+        super().__init__(message)
+        self.status_code = status_code
 
 # 首跑 + 1 次修复重试（12-23 实验修复轮口径）；429 退避不消耗 attempt——
 # 连续 429 达 _MAX_429 次即放弃（同 llm_recall，防配额耗尽型挂死）
@@ -261,6 +277,121 @@ def llm_rank_order(spec, llm, candidate_ids: list[str],
     """LLM 重排（只回序；reason 版见 `llm_rank_result`）。"""
     return llm_rank_result(spec, llm, candidate_ids, by_id,
                            k_cap=k_cap, trace=trace)[0]
+
+
+def _rerank_endpoint() -> tuple[str, str]:
+    """/rerank 端点：base/key 复用 LLM 端点两环境变量（settings 指向名）。
+    base 缺失显式 RuntimeError（不静默降级）。"""
+    from tagplatform.settings import Settings
+
+    s = Settings()
+    base = (os.environ.get(s.llm_base_url_env) or "").rstrip("/")
+    key = os.environ.get(s.llm_api_key_env) or ""
+    if not base:
+        raise RuntimeError(
+            f"rerank 端点未配置（环境变量 {s.llm_base_url_env} 缺失）")
+    return base, key
+
+
+def _post_rerank(base_url, api_key, payload, connect_timeout, read_timeout,
+                 call_timeout) -> dict:
+    """网关 POST {base}/rerank（Cohere 风格）：results[{index,
+    relevance_score}] 按分降序。HTTP 状态错收拢 _RerankHTTPStatus，
+    其余异常原样上抛。超时三件套沿用 LLM 传输口径。"""
+    import httpx2
+
+    try:
+        with httpx2.Client(timeout=httpx2.Timeout(
+                call_timeout, connect=connect_timeout,
+                read=read_timeout)) as client:
+            resp = client.post(
+                f"{base_url}/rerank", json=payload,
+                headers={"Authorization": f"Bearer {api_key}"})
+            resp.raise_for_status()
+            return resp.json()
+    except httpx2.HTTPStatusError as exc:
+        raise _RerankHTTPStatus(exc.response.status_code,
+                                str(exc)) from exc
+
+
+def rerank_model_result(spec, candidate_ids: list[str],
+                        by_id: dict[str, TagDef], *, model: str,
+                        k_cap: int = RERANK_MAX_K,
+                        trace: ProduceTrace | None = None,
+                        _post=None) -> tuple[list[str], dict[str, float]]:
+    """rerank_model 腿：网关交叉编码器对（query=完整剧情台词材料,
+    document=标签名。描述）打连续相关分。
+
+    - 返回 (前 k_cap 有序 id, 全池 {tag_id: 分})——序供 RRF（与 llm_rank
+      同截前 20），全量分进 trace 持久化（rerank 臂拍板：产物保留 rerank
+      结果，离线可补算单腿口径）；
+    - documents 用 tag_embedding_text（名。描述——与向量召回同源文本）；
+      query 用 relevance_material（档位决定台词行）；
+    - 网关漏报候选 0 分垫底（全池覆盖，不消失）；
+    - 重试：传输/HTTP 错 2 次；429 退避不消耗 attempt（同 llm_rank）；
+      耗尽抛 RuntimeError（worker 按片失败处理）；
+    - trace 一批：dir_id=rerank_model、content=JSON（model/scores/ordered）。
+    """
+    if not candidate_ids:
+        return [], {}
+    tags = [by_id[tid] for tid in candidate_ids if tid in by_id]
+    if not tags:
+        return [], {}
+    base, key = _rerank_endpoint()
+    from tagplatform.settings import Settings
+
+    s = Settings()
+    payload = {"model": model, "query": relevance_material(spec),
+               "documents": [tag_embedding_text(t.tag_name, t.description)
+                             for t in tags]}
+    post = _post if _post is not None else _post_rerank
+    attempt = 0
+    n429 = 0
+    last_error: str | None = None
+    while attempt < _RERANK_ATTEMPTS:
+        try:
+            data = post(base, key, payload, s.llm_connect_timeout,
+                        s.llm_read_timeout, s.llm_call_timeout)
+        except _RerankHTTPStatus as exc:
+            if exc.status_code == 429:
+                n429 += 1
+                if n429 > _MAX_429:
+                    raise RuntimeError(
+                        f"rerank 连续 429 限流超 {_MAX_429} 次（run="
+                        f"{spec.run_id}），放弃该片") from exc
+                wait = min(330, 65 * n429)
+                logger.warning("rerank 429 限流，退避 %ds（run=%s）",
+                               wait, spec.run_id)
+                _SLEEP(wait)
+                continue
+            last_error = f"HTTP {exc.status_code}: {exc}"
+        except Exception as exc:  # 传输层（连接/超时/解析）统一重试
+            last_error = repr(exc)
+        else:
+            results = data.get("results") if isinstance(data, dict) else None
+            if isinstance(results, list):
+                scores: dict[str, float] = {}
+                for item in results:
+                    idx = item.get("index") if isinstance(item, dict) else None
+                    score = (item.get("relevance_score")
+                             if isinstance(item, dict) else None)
+                    if (isinstance(idx, int) and 0 <= idx < len(tags)
+                            and isinstance(score, (int, float))):
+                        scores[tags[idx].tag_id] = float(score)
+                for t in tags:
+                    scores.setdefault(t.tag_id, 0.0)
+                ordered = sorted(scores, key=lambda tid: -scores[tid])
+                if trace is not None:
+                    trace.note_batch(
+                        TRACE_DIR_RERANK, 0, len(scores), attempt > 0,
+                        json.dumps({"model": model, "scores": scores,
+                                    "ordered": ordered[:k_cap]},
+                                   ensure_ascii=False, sort_keys=True))
+                return ordered[:k_cap], scores
+            last_error = f"rerank 响应缺 results 列表: {str(data)[:120]}"
+        attempt += 1
+    raise RuntimeError(
+        f"rerank 调用重试 {_RERANK_ATTEMPTS} 次后仍失败: {last_error}")
 
 
 def rrf_combine(ranked_lists: list[list[str]], *, k: int = 60) -> dict[str, float]:
