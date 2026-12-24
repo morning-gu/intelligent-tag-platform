@@ -358,7 +358,7 @@ class _FailMovieLLM(MockLLMClient):
         self._suffix = f":{tt}"
         self.failed_calls: list[str] = []
 
-    def complete(self, messages, run_id):
+    def complete(self, messages, run_id, json_mode=True):
         if run_id.endswith(self._suffix):
             self.failed_calls.append(run_id)
             raise RuntimeError(f"注入失败：{run_id}")
@@ -368,14 +368,14 @@ class _FailMovieLLM(MockLLMClient):
 class _FailAllLLM(MockLLMClient):
     """全部调用恒抛错（中止用例：完成序连续 ABORT_CONSECUTIVE 失败）。"""
 
-    def complete(self, messages, run_id):
+    def complete(self, messages, run_id, json_mode=True):
         raise RuntimeError(f"注入失败：{run_id}")
 
 
 class _SlowLLM(MockLLMClient):
     """慢 LLM 测试缝隙：每次调用睡 0.1s（起跑 busy/取消用例的时间窗）。"""
 
-    def complete(self, messages, run_id):
+    def complete(self, messages, run_id, json_mode=True):
         time.sleep(0.1)
         return super().complete(messages, run_id)
 
@@ -1873,7 +1873,7 @@ class _RecordingGateLLM(MockLLMClient):
     def release(self) -> None:
         self._gate.set()
 
-    def complete(self, messages, run_id):
+    def complete(self, messages, run_id, json_mode=True):
         self._gate.wait(10)
         self.prompts.append(json.dumps(messages, ensure_ascii=False))
         return super().complete(messages, run_id)
@@ -1968,7 +1968,7 @@ class _FailFirstCallLLM(MockLLMClient):
         with self._lock:
             return self._calls.get(run_id, 0)
 
-    def complete(self, messages, run_id):
+    def complete(self, messages, run_id, json_mode=True):
         with self._lock:
             n = self._calls.get(run_id, 0) + 1
             self._calls[run_id] = n
@@ -2069,7 +2069,7 @@ class _GateLLM(MockLLMClient):
         self._suffix = f":{tt}"
         self._event = event
 
-    def complete(self, messages, run_id):
+    def complete(self, messages, run_id, json_mode=True):
         if run_id.endswith(self._suffix):
             assert self._event.wait(10), "gate 10s 未放行"
         return super().complete(messages, run_id)
@@ -2153,7 +2153,7 @@ class _StableHashLLM(MockLLMClient):
     键 "stable" 下 t1/t7/t9 稳定入选（t2 稳定落选），confidence 的
     Ccons 重评同键重调 → As=0 → Ccons=1.0 亦可预期。"""
 
-    def complete(self, messages, run_id):
+    def complete(self, messages, run_id, json_mode=True):
         return super().complete(messages, "stable")
 
 
@@ -2262,7 +2262,7 @@ class _RecoverableLLM(MockLLMClient):
         self.slow = slow
         self.recovered = False
 
-    def complete(self, messages, run_id):
+    def complete(self, messages, run_id, json_mode=True):
         if self.slow:
             time.sleep(self.slow)
         if not self.recovered and (self.fail_all or any(
@@ -2280,7 +2280,7 @@ class _PhaseLLM(MockLLMClient):
         self.gate = threading.Event()
         self.gate.set()
 
-    def complete(self, messages, run_id):
+    def complete(self, messages, run_id, json_mode=True):
         self.gate.wait()
         return super().complete(messages, run_id)
 

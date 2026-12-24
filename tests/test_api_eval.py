@@ -107,7 +107,7 @@ class _GateLLM(MockLLMClient):
     def release(self) -> None:
         self._gate.set()
 
-    def complete(self, messages, run_id):
+    def complete(self, messages, run_id, json_mode=True):
         if not self._gate.wait(timeout=10):
             raise RuntimeError("闸门超时未放行（测试未 release）")
         return super().complete(messages, run_id)
@@ -2566,7 +2566,7 @@ def test_open_generation_judge_review_and_replay_use_selected_materials(
     sent = {}
 
     class RecordingModel(MockLLMClient):
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             content = next(message["content"] for message in messages if message["role"] == "user")
             parts = content if isinstance(content, list) else [{"type": "text", "text": content}]
             urls = [part["image_url"]["url"] for part in parts if part["type"] == "image_url"]
@@ -3740,7 +3740,7 @@ class _GatedLLM:
         self.gate.set()
         self.model = getattr(inner, "model", "")
 
-    def complete(self, messages, run_id):
+    def complete(self, messages, run_id, json_mode=True):
         self.gate.wait()
         return self._inner.complete(messages, run_id)
 
