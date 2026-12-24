@@ -3,17 +3,64 @@
 import asyncio
 import heapq
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
 from functools import partial
 from itertools import count
-from threading import Event
+from threading import Event, Lock
 from time import perf_counter
 
 from .outcomes import classify, from_exception, retry_after
 from .timing import elapsed_ms, timed_complete
 
 _current = ContextVar("request_scheduler")
+_current_cancellation = ContextVar("cancellation_signal")
 _unit = ContextVar("workflow_unit", default=(0, ""))
+
+
+class CancellationSignal:
+    """Run-level cooperative cancellation with optional hard-abort callbacks.
+
+    The event gives every component a uniform `is_set` / `wait` contract. The
+    callback registry lets infrastructure adapters close their own resources
+    when cancellation is requested; business code never needs to know how.
+    """
+
+    def __init__(self):
+        self._event = Event()
+        self._lock = Lock()
+        self._callbacks = set()
+
+    def is_set(self) -> bool:
+        return self._event.is_set()
+
+    def set(self) -> bool:
+        with self._lock:
+            if self._event.is_set():
+                return False
+            self._event.set()
+            callbacks = tuple(self._callbacks)
+        for callback in callbacks:
+            callback()
+        return True
+
+    def wait(self, timeout: float | None = None) -> bool:
+        return self._event.wait(timeout)
+
+    @contextmanager
+    def on_cancel(self, callback):
+        """Register a cancellation callback; invoke it if already cancelled."""
+        with self._lock:
+            already_cancelled = self._event.is_set()
+            if not already_cancelled:
+                self._callbacks.add(callback)
+        if already_cancelled:
+            callback()
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._callbacks.discard(callback)
 
 
 def scheduled():
@@ -24,7 +71,23 @@ def scheduler():
     return _current.get()
 
 
+def cancellation_signal() -> CancellationSignal | None:
+    return _current_cancellation.get(None)
+
+
+@contextmanager
+def cancellation_scope(signal: CancellationSignal):
+    token = _current_cancellation.set(signal)
+    try:
+        yield signal
+    finally:
+        _current_cancellation.reset(token)
+
+
 def check_cancelled():
+    signal = _current_cancellation.get(None)
+    if signal is not None and signal.is_set():
+        raise asyncio.CancelledError()
     run = _current.get(None)
     if run and run.stop.is_set():
         raise asyncio.CancelledError()

@@ -13,9 +13,9 @@ TaskExecutor.submit_run(run_dir, GenerationRunParams) 的四步执行序契约�
   透出"候选标签为空"）、零入库、results 空正典照常落盘；
 - test_submit_run_import_failure_marks_run_failed：入库失败（桩
   抛错）将 run 置为 failed，meta.import_error 留痕。
-- test_cancel_closed_run... / test_cancel_queued_websearch...：协作取消
-  契约——执行中只保留已完成资产；排队中不装配不入库；入库期间受理
-  也以 cancelled 收尾。
+- test_cancel_closed_run... / test_cancel_queued_websearch...：取消契约
+  ——执行中只保留已完成资产；排队中不装配不入库；入库期间受理也以
+  cancelled 收尾；在途 LLM 调用可硬中断。
 
 夹具口径同 test_api_generation_runs：迷你数据集（data/<asset_id>/
 content.json）+ 30 枚库标签（MockLLM 模式 D 全量打分——Phase 5 起
@@ -24,6 +24,7 @@ closed 恒走 v5 多腿，30 枚候选零产出是小概率事件）。
 
 import json
 import time
+import asyncio
 from copy import deepcopy
 from pathlib import Path
 
@@ -34,6 +35,7 @@ from tagplatform.capabilities.storage.models import Base, PreAssetTag
 from tagplatform.capabilities.storage.repositories.generation import (
     SqlGenerationImportRepository,
 )
+from tagplatform.capabilities.llm.scheduling import cancellation_signal
 from tagplatform.services.runs.protocol import read_meta, read_progress
 from tagplatform.settings import Settings
 from tagplatform.tasks import GenerationRunParams, TaskExecutor
@@ -339,9 +341,9 @@ def test_submit_run_confidence_switch_off_persists_null(tmp_path):
     engine.dispose()
 
 
-def test_cancel_closed_run_after_first_asset_keeps_partial_results(
+def test_cancel_closed_run_at_asset_boundary_keeps_partial_results(
         tmp_path, monkeypatch):
-    """closed 执行中取消：当前资产完成后收尾，第二资产不再启动。"""
+    """closed 资产边界取消：第一资产保留，第二资产不再启动。"""
     from threading import Event
     from tests.library_fixture import bind_engine, unbind_engine
 
@@ -498,6 +500,59 @@ def test_cancel_closed_run_during_import_finalizes_cancelled(tmp_path, monkeypat
         assert meta["produced"] >= 1
         with factory() as s:
             assert s.query(PreAssetTag).count() >= 1
+    finally:
+        executor.shutdown()
+        unbind_engine(engine)
+        engine.dispose()
+
+
+def test_cancel_closed_run_hard_aborts_inflight_llm_call(tmp_path):
+    """closed 模型调用中硬取消：当前资产不产出、不计失败，run 立即收尾。"""
+    from threading import Event
+    from tests.library_fixture import bind_engine, unbind_engine
+
+    engine = create_engine_for(str(tmp_path / "hard_cancel.db"))
+    Base.metadata.create_all(engine)
+    bind_engine(engine)
+    factory = make_session_factory(engine)
+    with factory() as s:
+        _seed_catalog(s)
+    output_root = tmp_path / "outputs"
+    dataset_root = _write_dataset(tmp_path / "dataset")
+    executor = _make_executor(factory, 1, output_root=output_root)
+    entered = Event()
+
+    class CancellableLLM:
+        model = "cancellable-mock"
+
+        def complete(self, messages, run_id):
+            signal = cancellation_signal()
+            assert signal is not None
+            entered.set()
+            assert signal.wait(5)
+            raise asyncio.CancelledError
+
+    executor._llm = CancellableLLM()
+    try:
+        run_dir = _new_run_dir(output_root)
+        executor.submit_run(run_dir, GenerationRunParams(
+            dataset_root=dataset_root, asset_ids=["movie_001"], mode="closed"))
+        assert entered.wait(5)
+        assert executor.cancel(run_dir.name)
+        executor.shutdown()
+
+        meta = read_meta(run_dir)
+        assert meta["status"] == "cancelled"
+        assert meta["done"] == 0 and meta["failed"] == 0
+        assert meta["produced"] == 0
+        progress = read_progress(run_dir)
+        assert len(progress) == 1
+        assert progress[0]["asset_id"] == "movie_001"
+        assert progress[0]["ok"] is False
+        assert "CancelledError" in progress[0]["error"]
+        assert not (run_dir / "results.json").exists()
+        with factory() as s:
+            assert s.query(PreAssetTag).count() == 0
     finally:
         executor.shutdown()
         unbind_engine(engine)

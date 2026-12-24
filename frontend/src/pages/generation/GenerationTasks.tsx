@@ -237,7 +237,7 @@ function RunDetailWorkspace({ run }: { run: GenerationRunMeta }) {
             <Button danger size="small" onClick={async () => {
               try {
                 const { ok } = await cancelGenerationRun(runId)
-                message.info(ok ? '正在取消，等待当前资产完成后收尾' : '任务已结束或正在取消')
+                message.info(ok ? '正在取消，正在中断当前请求' : '任务已结束或正在取消')
               } catch (err) {
                 message.error(err instanceof Error ? err.message : '取消失败')
               }
