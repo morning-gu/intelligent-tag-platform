@@ -1,0 +1,22 @@
+.gitignore
+  h_f5d871ef8629d3 21-24
+src/tagplatform/embed/embedding.py
+  h_f5d871ef8629d3 130-134
+src/tagplatform/llm/client.py
+  h_f5d871ef8629d3 61,68-83
+src/tagplatform/llm/parsing.py
+  h_f5d871ef8629d3 35,40-45,52-55,84-91,118
+src/tagplatform/settings.py
+  h_f5d871ef8629d3 19-20
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "5895b54a55fd9494bdbfed2a17b1f4bc13f59fab",
+  "prompts": {},
+  "humans": {
+    "h_f5d871ef8629d3": {
+      "author": "g00619218 <guning1@huawei.com>"
+    }
+  }
+}
