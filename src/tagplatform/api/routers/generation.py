@@ -8,7 +8,7 @@
   同步模式 generation_workers=0 下 POST 响应即真实终态，异步回 running
   受理态，终态经 GET 轮询）；
 - `POST /api/v1/generation/runs/{run_id}/cancel`：请求取消（所有 mode，
-  在途资产完成后收尾，保留已完成结果）；
+  硬中断在途 LLM 请求，保留已完成结果）；
 - `GET /api/v1/generation/runs`：run 列表（磁盘扫描 meta）；
 - `GET /api/v1/generation/runs/{run_id}`：run 详情（meta + progress 尾部
   + open 审计内联）；
@@ -94,7 +94,7 @@ def create_generation_run(
 
 @router.post("/generation/runs/{run_id}/cancel")
 def cancel_generation_run(run_id: str, executor: TaskExecutor = Depends(get_executor)) -> dict:
-    """请求取消生成 run（在途资产完成后收尾，保留已完成结果）。"""
+    """请求取消生成 run（硬中断在途请求，保留已完成结果）。"""
     return {"ok": executor.cancel(run_id)}
 
 

@@ -956,7 +956,7 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
           && init?.method === 'POST',
       ),
     ).toBe(true)
-    expect(await screen.findByText(/正在取消，等待当前资产完成后收尾/)).toBeInTheDocument()
+    expect(await screen.findByText(/正在取消，正在中断当前请求/)).toBeInTheDocument()
   })
 
   it('闭环任务详情只展示相关度数值无档位标签，抽屉证据正文换场景描述保留生成原因', async () => {
