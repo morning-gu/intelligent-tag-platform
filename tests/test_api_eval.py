@@ -3844,6 +3844,30 @@ def test_start_v2_request_strategies(client):
     assert config["ranking"]["rrf_k"] == 50
 
 
+def test_start_v2_rerank_model_strategy(client, monkeypatch):
+    """rerank_model 排序策略端到端：起跑→succeeded；config 留痕
+    strategies + rank_rerank_model；/rerank 走注入桩（网关形状）。"""
+    from tagplatform.services.generation.closed import rank_strategies
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://gw.test/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "k")
+    monkeypatch.setattr(rank_strategies, "_post_rerank",
+                        lambda *a: {"results": [
+                            {"index": 0, "relevance_score": 0.9}]})
+    _seed_dataset_and_library(client)
+    r = _start_run(client,
+                   ranking={"strategies": [{"type": "relevance_est"},
+                                           {"type": "rerank_model"}],
+                            "rerank_model": "StubRerank"})
+    assert r.status_code == 200, r.text
+    run_id = r.json()["run_id"]
+    assert _await_terminal(client, run_id)["status"] == "succeeded"
+    _await_file(client, run_id, "meta.json")
+    config = client.get(f"{_BASE}/runs/{run_id}/config").json()["config"]
+    assert config["ranking"]["strategies"] == [
+        {"type": "relevance_est"}, {"type": "rerank_model"}]
+    assert config["ranking"]["rank_rerank_model"] == "StubRerank"
+
+
 def test_start_rejects_mount_without_vector(client):
     """交叉校验一（spec §12 定案 1）经 API：挂载粒度 + 纯 LLM 召回 →
     400（resolve 层 ValueError → 编排层 catch）。"""

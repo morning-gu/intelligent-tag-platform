@@ -2429,3 +2429,151 @@ def test_v2_rrf_drops_have_no_scored_outcome(session, content_fixture):
     assert all(o in ("kept", "m_cap", "gate", "unmentioned")
                for o in outcomes), (
         f"scored 泄漏：{sorted(set(outcomes))}")
+
+
+# ---- rerank_model 腿接线（网关交叉编码器重排 2026-12-24）----
+
+_DOC_BY_TAG = {tid: f"{name}。{desc}"
+               for tid, name, _dir, desc in _LIB_TAGS}
+_DOC_BY_TAG_INV = {doc: tid for tid, doc in _DOC_BY_TAG.items()}
+
+
+def _stub_rerank_post(monkeypatch, score_by_doc: dict[str, float]):
+    """/rerank HTTP 桩：按 documents 序打分（捕获载荷供断言输入域）。"""
+    from tagplatform.services.generation.closed import rank_strategies
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://gw.test/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "k")
+    captured: dict = {}
+
+    def fake_post(base, key, payload, *timeouts):
+        captured["documents"] = payload["documents"]
+        captured["model"] = payload["model"]
+        return {"results": [
+            {"index": i, "relevance_score": score_by_doc[doc]}
+            for i, doc in enumerate(payload["documents"])]}
+
+    monkeypatch.setattr(rank_strategies, "_post_rerank", fake_post)
+    return captured
+
+
+def _order_from_scores(score_by_doc: dict[str, float],
+                       documents: list[str]) -> list[str]:
+    """documents（输入序）× 分值 → tag id 降序（rerank 腿返回序）。"""
+    score_by_tag = {_DOC_BY_TAG_INV[doc]: score_by_doc[doc]
+                    for doc in documents}
+    return sorted(score_by_tag, key=lambda tid: -score_by_tag[tid])
+
+
+def test_v2_rerank_model_combined_with_relevance(session, content_fixture,
+                                                 monkeypatch):
+    """relevance_est+rerank_model 组合：rerank 输入=过门者（tag_002 门控
+    外不进载荷）；行分=RRF([过门序, rerank序]) 精确值；cfg.rank_rerank_model
+    进请求 model。"""
+    from tagplatform.services.generation.closed.rank_strategies import (
+        rrf_combine)
+    from tagplatform.services.generation.closed.run_config import (
+        RANK_RELEVANCE_EST, RANK_RERANK_MODEL, RankStrategySpec,
+        RECALL_LLM_GLOBAL, RecallStrategySpec)
+    score_by_doc = {doc: 0.1 * (3 - i) for i, doc in enumerate(
+        [_DOC_BY_TAG["tag_001"], _DOC_BY_TAG["tag_003"],
+         _DOC_BY_TAG["tag_005"]])}
+    captured = _stub_rerank_post(monkeypatch, score_by_doc)
+    _seed_library()
+    spec = _build_spec(session, content_fixture, run_id="rv2r1",
+                       policy=GenerationPolicy(max_tags=10),
+                       closed_config=_v2_cfg(
+                           recall_strategies=(
+                               RecallStrategySpec(RECALL_LLM_GLOBAL, 4),),
+                           ranking_strategies=(
+                               RankStrategySpec(RANK_RELEVANCE_EST),
+                               RankStrategySpec(RANK_RERANK_MODEL)),
+                           rank_rerank_model="MyRerank",
+                           target_scopes=("content",)))
+    llm = _V2ScriptedLLM(
+        responses={"tag_001": (5, 5), "tag_003": (4, 4),
+                   "tag_005": (5, 5), "tag_002": (1, 1),
+                   "tag_004": (1, 1), "tag_006": (1, 1)},
+        recall_ids=["tag_001", "tag_003", "tag_005", "tag_002"])
+    out = ClosedTagProducer().produce(spec, llm, MOCK_EMBEDDER)
+    # 输入域=过门者：tag_002（Srel=0）不在 /rerank 载荷；过门 3 条全在
+    assert _DOC_BY_TAG["tag_002"] not in captured["documents"]
+    assert captured["model"] == "MyRerank"
+    passed_order = [_DOC_BY_TAG_INV[doc]
+                    for doc in captured["documents"]]
+    rerank_order = _order_from_scores(score_by_doc, captured["documents"])
+    expected = rrf_combine([passed_order, rerank_order], k=60)
+    scores = {t.tag_id: t.relevance_score for t in out}
+    assert set(scores) == set(passed_order)
+    for tid, score in scores.items():
+        assert score == pytest.approx(expected[tid])
+
+
+def test_v2_rerank_model_standalone_uses_full_pool(session, content_fixture,
+                                                   monkeypatch):
+    """仅 rerank_model：输入=全部内容候选（无门控前提）；产出按 (k−i)/k
+    计分、evidence 空、confidence=0（无相关性判定——同仅 llm_rank 语义）。"""
+    from tagplatform.services.generation.closed.run_config import (
+        RANK_RERANK_MODEL, RankStrategySpec, RECALL_LLM_GLOBAL,
+        RecallStrategySpec)
+    docs = [_DOC_BY_TAG["tag_001"], _DOC_BY_TAG["tag_003"],
+            _DOC_BY_TAG["tag_005"]]
+    captured = _stub_rerank_post(
+        monkeypatch, {docs[1]: 0.9, docs[0]: 0.5, docs[2]: 0.2})
+    _seed_library()
+    spec = _build_spec(session, content_fixture, run_id="rv2r2",
+                       policy=GenerationPolicy(max_tags=10),
+                       closed_config=_v2_cfg(
+                           recall_strategies=(
+                               RecallStrategySpec(RECALL_LLM_GLOBAL, 3),),
+                           ranking_strategies=(
+                               RankStrategySpec(RANK_RERANK_MODEL),),
+                           target_scopes=("content",)))
+    llm = _V2ScriptedLLM(responses={},
+                         recall_ids=["tag_001", "tag_003", "tag_005"])
+    out = ClosedTagProducer().produce(spec, llm, MOCK_EMBEDDER)
+    # 输入域=全池 3 条（无门控淘汰）
+    assert set(captured["documents"]) == set(docs)
+    scores = {t.tag_id: t.relevance_score for t in out}
+    assert scores == pytest.approx(
+        {"tag_003": 2 / 3, "tag_001": 1 / 3, "tag_005": 0.0})
+    assert all(set(t.evidence_scores) == set() for t in out)
+    assert all(t.confidence == 0.0 for t in out)
+
+
+def test_v2_three_leg_rrf(session, content_fixture, monkeypatch):
+    """三腿（relevance_est+llm_rank+rerank_model）：RRF 三列表（过门序 50
+    截 + llm_rank 序 20 截 + rerank 序 20 截），行分=三列表融合精确值。"""
+    from tagplatform.services.generation.closed.rank_strategies import (
+        rrf_combine)
+    from tagplatform.services.generation.closed.run_config import (
+        RANK_LLM_RANK, RANK_RELEVANCE_EST, RANK_RERANK_MODEL,
+        RankStrategySpec, RECALL_LLM_GLOBAL, RecallStrategySpec)
+    docs = [_DOC_BY_TAG["tag_001"], _DOC_BY_TAG["tag_003"],
+            _DOC_BY_TAG["tag_005"]]
+    score_by_doc = {docs[0]: 0.8, docs[1]: 0.6, docs[2]: 0.4}
+    captured = _stub_rerank_post(monkeypatch, score_by_doc)
+    _seed_library()
+    spec = _build_spec(session, content_fixture, run_id="rv2r3",
+                       policy=GenerationPolicy(max_tags=10),
+                       closed_config=_v2_cfg(
+                           recall_strategies=(
+                               RecallStrategySpec(RECALL_LLM_GLOBAL, 3),),
+                           ranking_strategies=(
+                               RankStrategySpec(RANK_RELEVANCE_EST),
+                               RankStrategySpec(RANK_LLM_RANK),
+                               RankStrategySpec(RANK_RERANK_MODEL)),
+                           target_scopes=("content",)))
+    llm = _V2ScriptedLLM(
+        responses={"tag_001": (5, 5), "tag_003": (4, 4), "tag_005": (5, 5)},
+        recall_ids=["tag_001", "tag_003", "tag_005"],
+        rerank_ids=["tag_005", "tag_001", "tag_003"])
+    out = ClosedTagProducer().produce(spec, llm, MOCK_EMBEDDER)
+    passed_order = [_DOC_BY_TAG_INV[doc] for doc in captured["documents"]]
+    rerank_order = _order_from_scores(score_by_doc, captured["documents"])
+    expected = rrf_combine([passed_order,
+                            ["tag_005", "tag_001", "tag_003"],
+                            rerank_order], k=60)
+    scores = {t.tag_id: t.relevance_score for t in out}
+    assert set(scores) == set(passed_order)
+    for tid, score in scores.items():
+        assert score == pytest.approx(expected[tid])
