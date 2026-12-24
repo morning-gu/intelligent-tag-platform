@@ -24,6 +24,8 @@ export type { DatasetRootInfo, MovieRef, MovieSelection }
 export interface RequestProgress {
   concurrency: number
   inflight: number
+  secondary_inflight?: number
+  secondary_concurrency?: number
   queued: number
   retries: number
   movies: Record<string, {

@@ -448,7 +448,7 @@ describe('OpenEval 开放评测页', () => {
     // succeeded 行出现即证明挂载历史拉取完成
     const okRow = (await screen.findByText('2026-11-20 10:00:00')).closest('tr')!
     expect(mockedListOpenRuns).toHaveBeenCalledTimes(1)
-    expect(mockedListRuns).toHaveBeenCalledTimes(1) // 同周期 closed 活跃探测
+    expect(mockedListRuns).not.toHaveBeenCalled() // 开放评测仅拉取自身历史
     expect(okRow).toHaveTextContent('genome-scores')
     expect(okRow).toHaveTextContent('已成功')
     expect(okRow).toHaveTextContent('30/30')
@@ -479,7 +479,7 @@ describe('OpenEval 开放评测页', () => {
     openRootPopover()
     expect(await screen.findByRole('textbox', { name: '数据集根路径' })).toBeInTheDocument()
     openNewEvalDrawer()
-    expect(await screen.findByRole('spinbutton', { name: '模型请求并发度' })).toHaveValue('4')
+    expect(await screen.findByRole('spinbutton', { name: '主网关并发度' })).toHaveValue('8')
     expect(screen.queryByRole('textbox', { name: 'θ 网格' })).not.toBeInTheDocument()
   })
 
@@ -515,7 +515,7 @@ describe('OpenEval 开放评测页', () => {
     expect(mockedStartOpenRun).toHaveBeenCalledWith({
       movies: { mode: 'preset30' },
       modalities: ['video'],
-      concurrency: 4,
+      concurrency: 8,
       library_xlsx_path: '/cache/library.xlsx',
       dataset_root: '/cache/MovieTags',
     })
@@ -623,6 +623,7 @@ describe('OpenEval 开放评测页', () => {
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '影片清单' }))
     fireEvent.click(await screen.findByTitle('铁道游击队'))
     fireEvent.click(await screen.findByTitle('高山下的花环'))
+    fireEvent.change(screen.getByRole('spinbutton', { name: '主网关并发度' }), { target: { value: '1' } })
 
     await fillStartPaths()
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
@@ -631,7 +632,7 @@ describe('OpenEval 开放评测页', () => {
     expect(mockedStartOpenRun).toHaveBeenCalledWith({
       movies: { mode: 'custom', ids: ['tt0000001', 'tt0000002'] },
       modalities: ['dialogue', 'script'],
-      concurrency: 4,
+      concurrency: 1,
       library_xlsx_path: '/cache/library.xlsx',
       dataset_root: '/cache/MovieTags',
     })
@@ -665,12 +666,13 @@ describe('OpenEval 开放评测页', () => {
     mockedGetOpenRun.mockResolvedValue({
       ...RUNNING_STATUS,
       request_progress: {
-        concurrency: 8, inflight: 5, queued: 2, retries: 1,
+        concurrency: 8, inflight: 5, secondary_concurrency: 2, secondary_inflight: 1, queued: 2, retries: 1,
         movies: { tt1: { stage: 'judge', stages: { judge: { done: 3, total: 5, retries: 1, retried: 0 } } } },
       },
     })
     render(<OpenEval />)
-    expect(await screen.findByText('在途请求 5 / 8')).toBeInTheDocument()
+    expect(await screen.findByText('主网关在途 5 / 8')).toBeInTheDocument()
+    expect(screen.getByText('第二网关在途 1 / 2')).toBeInTheDocument()
     expect(screen.getByText(/生产评分 3 \/ 5/)).toBeInTheDocument()
     expect(screen.getByText(/恢复 0 \/ 1/)).toBeInTheDocument()
 

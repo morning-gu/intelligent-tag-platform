@@ -713,7 +713,7 @@ export default function OpenEvalReport({
                       <>
                         {' '}
                         · 推理强度 {calibre.review_config.reasoning_effort ?? '模型默认'} · 输出上限{' '}
-                        {calibre.review_config.max_tokens ?? NA} · 模型请求并发度{' '}
+                        {calibre.review_config.max_tokens ?? NA} · 主网关并发度{' '}
                         {calibre.concurrency ?? NA}
                       </>
                     )}

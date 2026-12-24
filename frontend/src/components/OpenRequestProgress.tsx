@@ -7,7 +7,10 @@ export default function OpenRequestProgress({ value }: { value?: RequestProgress
   return (
     <section aria-label="模型请求进度" className="ui-subpanel ui-num" style={{ padding: 12, marginTop: 10 }}>
       <Space wrap size={18}>
-        <strong>在途请求 {value.inflight} / {value.concurrency}</strong>
+        <strong>{value.secondary_concurrency == null ? '在途请求' : '主网关在途'} {value.inflight} / {value.concurrency}</strong>
+        {value.secondary_concurrency != null && (
+          <strong>第二网关在途 {value.secondary_inflight ?? 0} / {value.secondary_concurrency}</strong>
+        )}
         <span>等待调度 {value.queued}</span>
         <span>累计恢复 {value.retries}</span>
       </Space>

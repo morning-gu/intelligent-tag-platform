@@ -912,8 +912,9 @@ export default function OpenEval() {
               <Checkbox.Group options={TAG_TARGET_SCOPE_OPTIONS} />
             </Form.Item>
             <div className="ui-form-grid">
-              <Form.Item name="concurrency" label="模型请求并发度" initialValue={4}>
-                <InputNumber aria-label="模型请求并发度" precision={0} min={1} style={{ width: '100%' }} />
+              <Form.Item name="concurrency" label="主网关并发度" initialValue={8}
+                tooltip="仅调整 OPENAI_BASE_URL。启用 OPENAI_BASE_URL2 时，该网关并发固定为 2。">
+                <InputNumber aria-label="主网关并发度" precision={0} min={1} style={{ width: '100%' }} />
               </Form.Item>
               <Form.Item
                 name={['policy', 'catalog_hits_consume_quota']}
