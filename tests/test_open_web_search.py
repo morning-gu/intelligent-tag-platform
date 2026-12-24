@@ -21,7 +21,7 @@ def test_parallel_search_and_conflicts(monkeypatch, content_fixture):
     monkeypatch.setattr(session, "search", search)
 
     class Client:
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             system = messages[0]["content"]
             if "绑定任务" in system:
                 assert "secret" not in str(messages)
@@ -87,7 +87,7 @@ def test_early_submission_and_failure_isolation(monkeypatch, content_fixture):
     )
 
     class Client:
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             if "衍生梗" in messages[0]["content"]:
                 if len(messages) == 2:
                     return response(source="community", why="验证", query="词")
@@ -112,7 +112,7 @@ def test_zero_web_results_blocks_submission(monkeypatch, content_fixture):
     calls = []
 
     class Client:
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             system = messages[0]["content"]
             calls.append(system)
             if "衍生梗" in system:
@@ -154,7 +154,7 @@ def test_cancel_records_both_search_branches(monkeypatch, content_fixture):
     import pytest
 
     class Cancelled:
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             raise asyncio.CancelledError()
 
     monkeypatch.setattr(runner, "_client", lambda *args: Cancelled())

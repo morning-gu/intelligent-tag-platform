@@ -95,7 +95,7 @@ def test_cancellation_during_retry_after_does_not_resend():
     calls = []
 
     class Client:
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             calls.append(run_id)
             return LLMResponse("", {}, {"status_code": 429, "retry_after": 60}, False)
 

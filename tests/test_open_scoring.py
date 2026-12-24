@@ -130,7 +130,7 @@ def test_blind_protocol_recovery(content_fixture, independent):
     calls = []
 
     class Client:
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             assert all(word not in str(messages) for word in ["机密", "web_generic", "上次评分"])
             if messages[0]["content"].startswith("## 开放标签纯文本质量评分"):
                 assert "场景：" not in messages[-1]["content"]
@@ -210,7 +210,7 @@ def test_judge_splits_failed_batch_and_recovers(content_fixture):
     calls = []
 
     class SplitClient:
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             if messages[0]["content"].startswith("## 开放标签纯文本质量评分"):
                 return quality_reply(messages[-1]["content"])
             tags = re.findall(r"^- 标签：(.+)$", messages[-1]["content"], re.M)
@@ -232,7 +232,7 @@ def test_judge_splits_failed_batch_and_recovers(content_fixture):
 
     class AlwaysTimeoutClient:
         max_retries = 2
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             if messages[0]["content"].startswith("## 开放标签纯文本质量评分"):
                 return quality_reply(messages[-1]["content"])
             tags = re.findall(r"^- 标签：(.+)$", messages[-1]["content"], re.M)
@@ -263,7 +263,7 @@ def test_shared_batch_recovery(production, failure):
     class Client:
         max_retries = 2
 
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             import re
             if messages[0]["content"].startswith("## 开放标签纯文本质量评分"):
                 return quality_reply(messages[-1]["content"])
@@ -322,7 +322,7 @@ def test_persistent_omissions_exhaust_budget_in_batch_order(production, budget):
     from tagplatform.services.tags.open_scoring.recovery import score
 
     class Client:
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             return LLMResponse('{"reviews":[]}', {}, {}, True)
 
     items = [ScoringItem(k, k, "词义", "scene", None, None, FILM_TARGET) for k in "甲乙丙丁"]
@@ -439,7 +439,7 @@ def test_scene_judge_batches_by_scene_order_with_ids_and_scene_materials(content
     calls = []
 
     class SpyClient:
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             system = messages[0]["content"]
             content = messages[-1]["content"]
             body = "\n".join(p["text"] for p in content if p["type"] == "text") if isinstance(content, list) else content
@@ -519,7 +519,7 @@ def test_scene_scoring_chunks_by_batch_size_limit(content_fixture):
     batches_seen = []
 
     class Client:
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             if messages[0]["content"].startswith("## 开放标签纯文本质量评分"):
                 return quality_reply(messages[-1]["content"])
             body = messages[-1]["content"]
@@ -559,7 +559,7 @@ def test_review_recovery_budgets_do_not_share_across_content_and_scene(content_f
     ]
 
     class EmptyClient:
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             if messages[0]["content"].startswith("## 开放标签纯文本质量评分"):
                 return quality_reply(messages[-1]["content"])
             return LLMResponse('{"reviews":[]}', {}, {}, True)
@@ -623,7 +623,7 @@ def test_character_scoring_batch_boundaries_and_cross_character_mixing(
     seen_batches = []
 
     class Client:
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             if messages[0]["content"].startswith("## 开放标签纯文本质量评分"):
                 return quality_reply(messages[-1]["content"])
             body = messages[-1]["content"]
@@ -684,7 +684,7 @@ def test_character_scoring_evidence_rules_and_subbatch_recovery(content_fixture,
     calls = []
 
     class SpyClient:
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             if messages[0]["content"].startswith("## 开放标签纯文本质量评分"):
                 assert "机密理由" not in messages[-1]["content"] and "S01" not in messages[-1]["content"]
                 return quality_reply(messages[-1]["content"])
@@ -754,7 +754,7 @@ def test_review_recovery_budgets_isolated_across_three_scopes(content_fixture):
     ]
 
     class EmptyClient:
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             if messages[0]["content"].startswith("## 开放标签纯文本质量评分"):
                 return quality_reply(messages[-1]["content"])
             return LLMResponse('{"reviews":[]}', {}, {}, True)
@@ -794,7 +794,7 @@ def test_catalog_candidate_level_matches_target_scope_except_web_derived(content
     derived_scene = OpenCandidate("m1", "场景热梗", "义", None, "热梗", "定", (), "", "web_derived", "scene", FILM_TARGET)
 
     class SingleSceneClient:
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             if messages[0]["content"].startswith("## 开放标签纯文本质量评分"):
                 return quality_reply(messages[-1]["content"])
             rows = [
@@ -842,7 +842,7 @@ def test_two_step_judge_isolates_film_and_eliminates_low_quality_early(content_f
     rel_seen = []
 
     class TwoStepClient:
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             system, body = messages[0]["content"], messages[-1]["content"]
             if system.startswith("## 开放标签纯文本质量评分"):
                 assert "绝密片名" not in body and "绝密剧情" not in body and "场景：" not in body
@@ -906,7 +906,7 @@ def test_quality_step_routes_prompt_and_weights_by_scope(content_fixture):
     quality_prompts_seen = []
 
     class ScopeClient:
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             system = messages[0]["content"]
             if system.startswith("## 开放标签纯文本质量评分"):
                 quality_prompts_seen.append(system)

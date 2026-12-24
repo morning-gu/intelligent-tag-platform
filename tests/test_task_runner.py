@@ -339,7 +339,7 @@ def test_cancel_open_run_stops_queued_requests_and_keeps_checkpoint(tmp_path, mo
     calls = []
 
     class Client(MockLLMClient):
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             calls.append(run_id)
             if ":judge:" in run_id:
                 entered.set()
