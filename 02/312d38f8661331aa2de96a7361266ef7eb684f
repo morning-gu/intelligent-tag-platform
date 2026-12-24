@@ -1,0 +1,30 @@
+frontend/src/api/generationRuns.ts
+  h_f5d871ef8629d3 308
+frontend/src/pages/generation/GenerationTasks.test.tsx
+  h_f5d871ef8629d3 959
+frontend/src/pages/generation/GenerationTasks.tsx
+  h_f5d871ef8629d3 240
+src/tagplatform/api/routers/generation.py
+  h_f5d871ef8629d3 11,97
+src/tagplatform/capabilities/llm/client.py
+  h_f5d871ef8629d3 12,17,25-30,39-47,82-83,92-93,136-139,144-145,147-167,169-172,271-272,306,316-317,319,323,334,339
+src/tagplatform/capabilities/llm/scheduling.py
+  h_f5d871ef8629d3 6,10,17,21-65,74-86,88-90
+src/tagplatform/tasks/runner.py
+  h_f5d871ef8629d3 36-42,111-113,127-128,139-142,149-151,153,169,171-172,176-177,181-182,188,212,240-242,246,258-266,284,304,360-361,418-419
+tests/test_llm_client.py
+  h_f5d871ef8629d3 134,146-149,212-276
+tests/test_task_runner.py
+  h_f5d871ef8629d3 16-18,27,38,344,346,509-561
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "02312d38f8661331aa2de96a7361266ef7eb684f",
+  "prompts": {},
+  "humans": {
+    "h_f5d871ef8629d3": {
+      "author": "g00619218 <guning1@huawei.com>"
+    }
+  }
+}
