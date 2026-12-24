@@ -1,0 +1,42 @@
+pyproject.toml
+  h_f5d871ef8629d3 49
+scripts/eval_open_batching.py
+  h_f5d871ef8629d3 14,203,236
+src/tagplatform/capabilities/embed/embedding.py
+  h_f5d871ef8629d3 218
+src/tagplatform/capabilities/llm/client.py
+  h_f5d871ef8629d3 32,43,177
+src/tagplatform/capabilities/tools/_http.py
+  h_f5d871ef8629d3 11,14
+src/tagplatform/capabilities/tools/baidu_search.py
+  h_f5d871ef8629d3 5
+tests/conftest.py
+  h_f5d871ef8629d3 5,7
+tests/test_api_dataset.py
+  h_f5d871ef8629d3 209
+tests/test_api_generation_runs.py
+  h_f5d871ef8629d3 582
+tests/test_bocha_search.py
+  h_f5d871ef8629d3 176
+tests/test_generation_websearch.py
+  h_f5d871ef8629d3 34
+tests/test_llm_client.py
+  h_f5d871ef8629d3 127,143,207-208
+tests/test_mediawiki_search.py
+  h_f5d871ef8629d3 11,222,236-237,242
+tests/test_search_provider.py
+  h_f5d871ef8629d3 15,562-564,577
+tests/test_tools.py
+  h_f5d871ef8629d3 3,245-247,250
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "50ab62acc4a99da3d1ec093f971360a38fab242d",
+  "prompts": {},
+  "humans": {
+    "h_f5d871ef8629d3": {
+      "author": "g00619218 <guning1@huawei.com>"
+    }
+  }
+}
