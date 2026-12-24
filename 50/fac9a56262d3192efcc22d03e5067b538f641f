@@ -1,0 +1,32 @@
+frontend/src/api/dataset.ts
+  h_f5d871ef8629d3 49
+frontend/src/pages/content-management/AssetDetail.test.tsx
+  h_f5d871ef8629d3 86-92,160,165
+frontend/src/pages/content-management/AssetDetail.tsx
+  h_f5d871ef8629d3 95,102,198,202,208
+src/tagplatform/capabilities/adapters/vision.py
+  h_f5d871ef8629d3 113
+src/tagplatform/schemas/content.py
+  h_f5d871ef8629d3 92
+src/tagplatform/schemas/upstream.py
+  h_f5d871ef8629d3 10,49
+src/tagplatform/services/content/dataset.py
+  h_f5d871ef8629d3 44-45,183,188
+src/tagplatform/services/generation/assemble.py
+  h_f5d871ef8629d3 106
+tests/test_adapters_vision.py
+  h_f5d871ef8629d3 151-171
+tests/test_dataset_reader.py
+  h_f5d871ef8629d3 132-147
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "50fac9a56262d3192efcc22d03e5067b538f641f",
+  "prompts": {},
+  "humans": {
+    "h_f5d871ef8629d3": {
+      "author": "g00619218 <guning1@huawei.com>"
+    }
+  }
+}
