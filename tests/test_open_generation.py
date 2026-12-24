@@ -17,7 +17,7 @@ from tagplatform.services.tags.library import DIR_DYNAMIC, Directory, TagDef, Ta
 
 
 class Client:
-    def complete(self, messages, run_id):
+    def complete(self, messages, run_id, json_mode=True):
         system, text = [m["content"] for m in messages]
         assert "secret" not in str(messages)
         paths = re.findall(r"^- (目录[甲乙])$", text, re.M)
@@ -82,7 +82,7 @@ def test_bad_shape_retries_only_current_batch(content_fixture):
     calls = []
 
     class Gateway:
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             calls.append(messages[-1]["content"])
             return LLMResponse(next(replies), {}, {}, True)
 
@@ -121,7 +121,7 @@ def test_62_requests_fill_eight_slots_and_advance_ready_directory(content_fixtur
     active = peak = 0
 
     class Gateway:
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             nonlocal active, peak
             _, stage, number, _ = run_id.split(":")
             with lock:
@@ -179,7 +179,7 @@ def test_parallel_generation_keeps_serial_order_and_encodes_each_frame_once(
         last = Event()
 
         class Model(MockLLMClient):
-            def complete(self, messages, run_id):
+            def complete(self, messages, run_id, json_mode=True):
                 if concurrency > 1 and run_id.endswith(":stage1:1:0"):
                     assert last.wait(5)
                 if run_id.endswith(":stage1:6:0"):
@@ -209,7 +209,7 @@ def test_stage2_failure_does_not_mask_generation_request_error(content_fixture):
     started = Event()
 
     class Gateway:
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             if ":stage2:" in run_id:
                 started.set()
                 raise ValueError("二阶段错误")
@@ -301,7 +301,7 @@ def test_mixed_and_pure_scene_split_and_content_stage_isolation(content_fixture,
     class MixedClient:
         zero_network = True
 
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             system, text = messages[0]["content"], messages[-1]["content"]
             paths = re.findall(r"^- (全片主题|高能桥段)$", text, re.M)
             ids = re.findall(r"^- 场景：(\w+)", text, re.M)
@@ -474,7 +474,7 @@ def test_character_generation_batching_validation_and_mock(content_fixture):
     calls_1 = []
 
     class RecordingMock(MockLLMClient):
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             calls_1.append((run_id, messages[-1]["content"]))
             return super().complete(messages, run_id)
 
@@ -498,7 +498,7 @@ def test_character_generation_batching_validation_and_mock(content_fixture):
     calls_2 = []
 
     class CustomCharClient:
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             body = messages[-1]["content"]
             calls_2.append((run_id, body))
             assert "S04" not in body and "丙" not in body
@@ -543,7 +543,7 @@ def test_character_generation_batching_validation_and_mock(content_fixture):
 
     # 3) 单批 1 个角色时，若模型省略 character 字段，程序可直接绑定到本批唯一角色
     class SingleCharOmitClient:
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             rows = [
                 dict(tag="沉稳担当", desc="关键时刻稳住局面", dir="人物/性格", scenes=["S02", "S03"], reason="S02和S03均有体现"),
                 dict(character="甲", tag="错名仍拒", desc="释义", dir="人物/性格", scenes=["S02", "S03"], reason="S02和S03"),

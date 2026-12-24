@@ -201,7 +201,7 @@ def test_stage2_sees_all_merged_tags_but_judge_never_backfills(tmp_path, content
     calls = []
 
     class Model(MockLLMClient):
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             response = super().complete(messages, run_id)
             if ":stage1:" in run_id:
                 tags = json.loads(response.content)["tags"]
@@ -271,7 +271,7 @@ def test_judge_mount_and_blind_review(tmp_path, content_fixture, monkeypatch):
     scene_id = next(t.target_id for t in tags if t.target_type == "scene")
 
     class OnlyOneScene(MockLLMClient):
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             assert all(
                 word not in str(messages)
                 for word in ("secret", "生成侧提示", "web_derived", "stage1")
@@ -317,7 +317,7 @@ def test_semantic_groups_and_verify(content_fixture):
     ]
 
     class Model:
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             text = messages[-1]["content"]
             assert "secret" not in text and "生成侧提示" not in text
             if "semantic_dedup" in run_id:
@@ -368,7 +368,7 @@ def test_pre_judge_checkpoint_publishes_candidates_and_keeps_usage_idempotent(
     checkpoint_snapshot = {}
 
     class SpyJudge(MockLLMClient):
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             if ":judge" in run_id and not checkpoint_snapshot:
                 audit_path = tmp_path / f"{spec.asset_id}.json"
                 assert audit_path.is_file()
@@ -439,7 +439,7 @@ def test_scene_dedup_isolates_scopes_and_preserves_cross_scene_mounts(content_fi
     calls = []
 
     class Model:
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             text = messages[-1]["content"]
             calls.append((run_id, text))
             if "激烈打斗" in text:
@@ -471,7 +471,7 @@ def test_scene_dedup_isolates_scopes_and_preserves_cross_scene_mounts(content_fi
     verdicts["s2_b"] = SimpleNamespace(relevance=5, semantics=4, value=4.0)
 
     class PartialFailModel:
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             if run_id.endswith(":semantic_dedup:2:0"):
                 return LLMResponse("not-json", {"prompt_tokens": 5, "completion_tokens": 2}, {}, True)
             return LLMResponse('{"groups":[]}', {"prompt_tokens": 5, "completion_tokens": 2}, {}, True)
@@ -531,7 +531,7 @@ def test_align_matches_within_candidate_directory_and_fans_out_verify(content_fi
     verify_calls = []
 
     class Model:
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             text = messages[-1]["content"]
             verify_calls.append(text)
             assert "- 候选标签：高能打斗戏" in text and "已有标签：高能打斗" in text
@@ -568,7 +568,7 @@ def test_align_recalls_by_description_and_records_rejected_match(content_fixture
             )
 
     class Model:
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             return LLMResponse('{"results":[{"candidate":"动作","same":false}]}', {}, {}, True)
 
     lib = TagLibrary(
@@ -741,7 +741,7 @@ def test_end_to_end_character_pipeline_modes_and_regressions(tmp_path, content_f
     seen_stages = []
 
     class SpyMock(MockLLMClient):
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             seen_stages.append((run_id, messages[0]["content"], messages[-1]["content"]))
             return super().complete(messages, run_id)
 
@@ -828,7 +828,7 @@ def test_character_scoring_batches_independent_of_generation_batch_size(tmp_path
         judge_seen = []
 
         class SpyClient(MockLLMClient):
-            def complete(self, messages, run_id):
+            def complete(self, messages, run_id, json_mode=True):
                 if ":judge:" in run_id:
                     judge_seen.append((run_id, messages[-1]["content"]))
                 return super().complete(messages, run_id)

@@ -96,9 +96,10 @@ class RecallStrategyIn(BaseModel, extra="forbid"):
 
 class RankStrategyIn(BaseModel, extra="forbid"):
     """排序策略条目（闭环策略化 2026-12-23）：relevance_est 相关性估计
-    （现 v5 打分链）/ llm_rank LLM 重排（带 reason）。"""
+    （现 v5 打分链）/ llm_rank LLM 重排（带 reason）/ rerank_model 网关
+    交叉编码器重排（Qwen3-Rerank-4B，连续分——rerank 腿 2026-12-24）。"""
 
-    type: Literal["relevance_est", "llm_rank"]
+    type: Literal["relevance_est", "llm_rank", "rerank_model"]
 
 
 class ClosedRecallConfigRequest(BaseModel, extra="forbid"):
@@ -125,9 +126,10 @@ class ClosedRankingConfigRequest(BaseModel, extra="forbid"):
     resolve_eval_config 校验（400 带字段名）。"""
 
     strategies: list[RankStrategyIn] | None = Field(
-        default=None, min_length=1, max_length=2)
+        default=None, min_length=1, max_length=3)
     retention: Literal["global", "per_dir"] | None = None
     rrf_k: int | None = Field(default=None, ge=1)
+    rerank_model: str | None = None
     max_tags: int | None = Field(default=None, ge=0)
     selection_threshold: float | None = Field(default=None, ge=0, le=1)
     sf_weights: str | None = None

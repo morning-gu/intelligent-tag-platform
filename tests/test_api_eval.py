@@ -107,7 +107,7 @@ class _GateLLM(MockLLMClient):
     def release(self) -> None:
         self._gate.set()
 
-    def complete(self, messages, run_id):
+    def complete(self, messages, run_id, json_mode=True):
         if not self._gate.wait(timeout=10):
             raise RuntimeError("闸门超时未放行（测试未 release）")
         return super().complete(messages, run_id)
@@ -2571,7 +2571,7 @@ def test_open_generation_judge_review_and_replay_use_selected_materials(
     sent = {}
 
     class RecordingModel(MockLLMClient):
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             content = next(message["content"] for message in messages if message["role"] == "user")
             parts = content if isinstance(content, list) else [{"type": "text", "text": content}]
             urls = [part["image_url"]["url"] for part in parts if part["type"] == "image_url"]
@@ -3745,7 +3745,7 @@ class _GatedLLM:
         self.gate.set()
         self.model = getattr(inner, "model", "")
 
-    def complete(self, messages, run_id):
+    def complete(self, messages, run_id, json_mode=True):
         self.gate.wait()
         return self._inner.complete(messages, run_id)
 
@@ -3847,6 +3847,30 @@ def test_start_v2_request_strategies(client):
         {"type": "relevance_est"}, {"type": "llm_rank"}]
     assert config["ranking"]["retention"] == "per_dir"
     assert config["ranking"]["rrf_k"] == 50
+
+
+def test_start_v2_rerank_model_strategy(client, monkeypatch):
+    """rerank_model 排序策略端到端：起跑→succeeded；config 留痕
+    strategies + rank_rerank_model；/rerank 走注入桩（网关形状）。"""
+    from tagplatform.services.generation.closed import rank_strategies
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://gw.test/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "k")
+    monkeypatch.setattr(rank_strategies, "_post_rerank",
+                        lambda *a: {"results": [
+                            {"index": 0, "relevance_score": 0.9}]})
+    _seed_dataset_and_library(client)
+    r = _start_run(client,
+                   ranking={"strategies": [{"type": "relevance_est"},
+                                           {"type": "rerank_model"}],
+                            "rerank_model": "StubRerank"})
+    assert r.status_code == 200, r.text
+    run_id = r.json()["run_id"]
+    assert _await_terminal(client, run_id)["status"] == "succeeded"
+    _await_file(client, run_id, "meta.json")
+    config = client.get(f"{_BASE}/runs/{run_id}/config").json()["config"]
+    assert config["ranking"]["strategies"] == [
+        {"type": "relevance_est"}, {"type": "rerank_model"}]
+    assert config["ranking"]["rank_rerank_model"] == "StubRerank"
 
 
 def test_start_rejects_mount_without_vector(client):

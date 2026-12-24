@@ -369,7 +369,7 @@ class _RecordingLLM:
         self.prompts = []
         self.zero_network = zero_network
 
-    def complete(self, messages, run_id):
+    def complete(self, messages, run_id, json_mode=True):
         self.prompts.append(messages[0]["content"])
         return MOCK_LLM.complete(messages, run_id)
 
@@ -384,7 +384,7 @@ class _FailDirSummaryLLM:
     def __init__(self, fail_dir_name: str):
         self._fail_dir_name = fail_dir_name
 
-    def complete(self, messages, run_id):
+    def complete(self, messages, run_id, json_mode=True):
         text = messages[0]["content"]
         if (text.startswith(WEBSEARCH_SUMMARY_MARKER)
                 and f"## 目标目录\n{self._fail_dir_name}" in text):
@@ -405,7 +405,7 @@ class _KeywordAnswerLLM:
         self._answer = answer
         self.prompts = []
 
-    def complete(self, messages, run_id):
+    def complete(self, messages, run_id, json_mode=True):
         self.prompts.append(messages[0]["content"])
         text = messages[0]["content"]
         if (text.startswith(WEBSEARCH_KEYWORD_MARKER)
@@ -426,7 +426,7 @@ class _SecondHopLLM:
         self._answers = answers
         self.prompts = []
 
-    def complete(self, messages, run_id):
+    def complete(self, messages, run_id, json_mode=True):
         text = messages[0]["content"]
         self.prompts.append(text)
         if text.startswith(WEBSEARCH_SUMMARY_MARKER):
@@ -693,7 +693,7 @@ def test_v6_dropped_tags_recorded_in_audit(content_fixture):
         model = "mock-1"
         zero_network = False
 
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             if messages[0]["content"].startswith(WEBSEARCH_SUMMARY_MARKER):
                 content = json.dumps({"tags": [{
                     "tag_id": "tag_horse", "tag_name": "第58届金马奖最佳影片",

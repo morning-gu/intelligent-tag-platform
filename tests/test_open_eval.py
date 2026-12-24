@@ -82,7 +82,7 @@ def test_snapshot_and_rereview(tmp_path, content_fixture, monkeypatch):
     release = threading.Event()
 
     class Gate(MockLLMClient):
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             if not entered.is_set():
                 entered.set()
                 assert release.wait(5)
@@ -155,7 +155,7 @@ def test_open_eval_publishes_live_candidates_before_judge_finishes(tmp_path, con
     release_judge = threading.Event()
 
     class GatedLLM(MockLLMClient):
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             if ":judge" in run_id:
                 entered_judge.set()
                 assert release_judge.wait(timeout=10), "judge gate timed out"
@@ -244,7 +244,7 @@ def test_combined_run_shares_request_slots_and_publishes_each_review(tmp_path, c
     active = peak = 0
 
     class Client(MockLLMClient):
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             nonlocal active, peak
             with lock:
                 active += 1
@@ -302,7 +302,7 @@ def test_generation_failure_is_not_replayed_as_a_whole_movie(tmp_path, content_f
     calls = []
 
     class Client(MockLLMClient):
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             calls.append(run_id)
             return LLMResponse("{}", {}, {}, True)
 
@@ -347,7 +347,7 @@ def test_open_eval_scene_and_mixed_review_isolation_and_multi_scene_mounts(tmp_p
     review_calls = []
 
     class SpyReviewClient(MockLLMClient):
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             system = messages[0]["content"]
             body = messages[-1]["content"]
             if ":review:" in run_id:
@@ -405,7 +405,7 @@ def test_open_eval_scene_and_mixed_review_isolation_and_multi_scene_mounts(tmp_p
     from tagplatform.services.eval.open_review import review_movie_tags
 
     class WrongSceneReviewClient:
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             system = messages[0]["content"]
             body = messages[-1]["content"]
             if system.startswith("## 开放标签纯文本质量评分"):

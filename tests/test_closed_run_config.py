@@ -645,3 +645,68 @@ def test_from_meta_v1_is_legacy():
     assert rt.ranking_strategies is None
     assert rt.config_version == 1
     assert rt == ClosedRunConfig()
+
+
+# ---- rerank_model 排序策略（闭环 rerank 腿 2026-12-24）----
+
+def test_rank_strategies_vocabulary_includes_rerank_model():
+    """rerank_model 入排序词表：常量值与 RANK_STRATEGIES 成员。"""
+    from tagplatform.services.generation.closed.run_config import (
+        RANK_RERANK_MODEL, RANK_STRATEGIES)
+    assert RANK_RERANK_MODEL == "rerank_model"
+    assert RANK_RERANK_MODEL in RANK_STRATEGIES
+
+
+def test_settings_rerank_model_default():
+    """settings 缺省模型名 = 网关 Qwen3-Rerank-4B；TAGPLT_ 前缀可覆盖。"""
+    assert Settings().closed_rank_rerank_model == "Qwen3-Rerank-4B"
+    assert Settings(
+        closed_rank_rerank_model="Other-Rerank"
+    ).closed_rank_rerank_model == "Other-Rerank"
+
+
+def test_resolve_eval_config_rerank_model_strategy():
+    """ranking.strategies 含 rerank_model 解析通过；cfg.rank_rerank_model
+    回落 settings 现值。"""
+    settings = _nondefault_settings()
+    cfg = resolve_eval_config(settings, {
+        "ranking": {"strategies": [{"type": "relevance_est"},
+                                   {"type": "rerank_model"}]}})
+    assert [s.type for s in cfg.ranking_strategies] == [
+        "relevance_est", "rerank_model"]
+    assert cfg.rank_rerank_model == settings.closed_rank_rerank_model
+
+
+def test_resolve_eval_config_rerank_model_override():
+    """ranking.rerank_model per-run 覆盖生效（组内 pick 语义）。"""
+    settings = Settings(closed_rank_rerank_model="DefaultRerank")
+    cfg = resolve_eval_config(settings, {
+        "ranking": {"strategies": [{"type": "rerank_model"}],
+                    "rerank_model": "OtherRerank"}})
+    assert cfg.rank_rerank_model == "OtherRerank"
+
+
+def test_meta_config_roundtrip_rerank_model():
+    """meta v2 ranking 组留痕 rank_rerank_model；config_from_meta 回填相等
+    （round-trip 与原 config 字段相等——D4）。"""
+    settings = Settings(closed_rank_rerank_model="MyRerank")
+    cfg = resolve_eval_config(settings, {
+        "ranking": {"strategies": [{"type": "relevance_est"},
+                                   {"type": "rerank_model"}]}})
+    recorded = meta_config(cfg)
+    assert recorded["ranking"]["rank_rerank_model"] == "MyRerank"
+    rebuilt = config_from_meta(recorded)
+    assert rebuilt.rank_rerank_model == "MyRerank"
+    assert rebuilt.ranking_strategies == cfg.ranking_strategies
+
+
+def test_config_from_meta_v2_missing_rerank_model_falls_back():
+    """旧 v2 meta（无 rank_rerank_model 键）回填常量缺省——旧 run 重试
+    兼容（.get 口径，与 retention/rrf_k 同款）。"""
+    settings = Settings(closed_rank_rerank_model="MyRerank")
+    cfg = resolve_eval_config(settings, {
+        "ranking": {"strategies": [{"type": "relevance_est"}]}})
+    recorded = meta_config(cfg)
+    del recorded["ranking"]["rank_rerank_model"]
+    rebuilt = config_from_meta(recorded)
+    assert rebuilt.rank_rerank_model == "Qwen3-Rerank-4B"

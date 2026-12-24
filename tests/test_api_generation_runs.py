@@ -812,13 +812,13 @@ def test_run_uses_content_dataset_root_when_omitted_and_exposes_closed_audit(
     seen_frames = set()
     complete = client.app.state.llm.complete
 
-    def record_frames(messages, run_id):
+    def record_frames(messages, run_id, json_mode=True):
         for message in messages:
             if isinstance(message["content"], list):
                 for part in message["content"]:
                     if part["type"] == "image_url":
                         seen_frames.add(base64.b64decode(part["image_url"]["url"].split(",")[1]))
-        return complete(messages, run_id)
+        return complete(messages, run_id, json_mode=json_mode)
 
     monkeypatch.setattr(client.app.state.llm, "complete", record_frames)
     set_resp = client.post("/api/v1/dataset/root", json={"root": dataset_root})

@@ -627,7 +627,7 @@ class _FlakyLLM:
         self._bodies = list(bodies)
         self.requests = []
 
-    def complete(self, messages, run_id):
+    def complete(self, messages, run_id, json_mode=True):
         self.requests.append(messages)
         body = self._bodies.pop(0)
         if body is None:
@@ -798,7 +798,7 @@ class _RecordingLLM:
         self._inner = MockLLMClient()
         self.requests = []
 
-    def complete(self, messages, run_id):
+    def complete(self, messages, run_id, json_mode=True):
         self.requests.append(messages)
         return self._inner.complete(messages, run_id)
 

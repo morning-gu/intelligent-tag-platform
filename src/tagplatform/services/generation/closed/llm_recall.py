@@ -170,7 +170,7 @@ def llm_recall_candidates(library: TagLibrary, spec, llm,
             text = (prompt + DIRECT_RETRY_HEAD + str(last_error) + "。"
                     + LLM_RECALL_RETRY_TAIL.format(k=k, lo=lo))
         resp = llm.complete([{"role": "user", "content": text}],
-                            spec.run_id)
+                            spec.run_id, json_mode=False)
         if not resp.ok:
             raise RuntimeError(
                 f"LLM 调用失败（LLM 召回）: {resp.raw.get('error')}")

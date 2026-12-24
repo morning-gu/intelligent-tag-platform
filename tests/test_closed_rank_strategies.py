@@ -13,10 +13,12 @@ import json
 
 import pytest
 
+import tagplatform.services.generation.closed.rank_strategies as rerank_mod
 from tagplatform.services.generation.closed.parse import (
     LLMParseError, build_name_index)
 from tagplatform.services.generation.closed.rank_strategies import (
-    llm_rank_order, rank_relevance_est, rrf_combine)
+    TRACE_DIR_RERANK, _RerankHTTPStatus, llm_rank_order,
+    rank_relevance_est, rerank_model_result, rrf_combine)
 from tagplatform.services.generation.closed.recall import RecallCandidate
 from tagplatform.services.generation.closed.run_config import ClosedRunConfig
 from tagplatform.services.generation.trace import ProduceTrace
@@ -180,3 +182,199 @@ def test_rrf_combine_one_list_single_source():
     scores = rrf_combine([["X", "Y"]], k=60)
     assert scores["X"] == pytest.approx(1.0)
     assert scores["Y"] == pytest.approx(61 / 62)
+
+
+# ---- rerank_model（网关交叉编码器重排腿 2026-12-24）----
+
+def _rerank_ok(scores_by_index: list[float]) -> dict:
+    """网关 /rerank 响应桩：results 按 index 乱序回放（网关按分降序输出）。"""
+    order = sorted(range(len(scores_by_index)),
+                   key=lambda i: -scores_by_index[i])
+    return {"results": [{"index": i, "relevance_score": scores_by_index[i]}
+                        for i in order]}
+
+
+def test_rerank_model_result_chunks_long_query(monkeypatch):
+    """超长 query 分块（2026-12-25 c606 实证：>29.7k 字符确定性 502——
+    网关上游时限随 query×docs 计算量增长）：24k/块多次调用、块不丢字、
+    分块间 max 合成（任一片段命中即算支持）、trace 记合并分。"""
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://gw.test/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "k-test")
+    monkeypatch.setattr(rerank_mod, "relevance_material",
+                        lambda spec: "甲" * 50_000)
+    candidates = [_cand("t1", 0.6), _cand("t2", 0.4)]
+    by_id = {c.tag_id: c for c in candidates}
+    captured: list[str] = []
+    trace = ProduceTrace()
+
+    def fake_post(base, key, payload, connect, read, call):
+        captured.append(payload["query"])
+        if len(captured) == 1:
+            return _rerank_ok([0.8, 0.1])
+        if len(captured) == 2:
+            return _rerank_ok([0.2, 0.9])
+        return _rerank_ok([0.0, 0.0])
+
+    ordered, scores = rerank_model_result(
+        _spec(), ["t1", "t2"], by_id, model="R1", trace=trace,
+        _post=fake_post)
+    assert len(captured) == 3
+    assert all(len(q) <= rerank_mod._RERANK_QUERY_CHUNK for q in captured)
+    assert "".join(captured) == "甲" * 50_000
+    assert scores == {"t1": pytest.approx(0.8), "t2": pytest.approx(0.9)}
+    assert ordered == ["t2", "t1"]
+    body = json.loads(trace.raw_rows()[0]["content"])
+    assert body["scores"] == {"t1": 0.8, "t2": 0.9}
+    assert body["n_chunks"] == 3
+
+
+def test_rerank_model_result_orders_by_gateway_score(monkeypatch):
+    """请求形（model/query=relevance 材料/documents=名。描述序）+ 按网关分
+    降序回序。"""
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://gw.test/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "k-test")
+    candidates = [_cand("t1", 0.6), _cand("t2", 0.4), _cand("t3", 0.5)]
+    by_id = {c.tag_id: c for c in candidates}
+    captured: dict = {}
+
+    def fake_post(base, key, payload, connect, read, call):
+        captured.update(base=base, key=key, payload=payload,
+                        timeouts=(connect, read, call))
+        return _rerank_ok([0.4, 0.9, 0.2])
+
+    ordered, scores = rerank_model_result(
+        _spec(), ["t1", "t2", "t3"], by_id, model="R1", _post=fake_post)
+    assert captured["base"] == "http://gw.test/v1"
+    assert captured["key"] == "k-test"
+    assert captured["payload"]["model"] == "R1"
+    assert captured["payload"]["documents"] == [
+        "名t1。t1 描述", "名t2。t2 描述", "名t3。t3 描述"]
+    assert captured["payload"]["query"]
+    assert ordered == ["t2", "t1", "t3"]
+    assert scores == {"t2": pytest.approx(0.9), "t1": pytest.approx(0.4),
+                      "t3": pytest.approx(0.2)}
+
+
+def test_rerank_model_result_missing_entry_zero_scored(monkeypatch):
+    """网关漏报候选 0 分垫底（不消失——全池覆盖，离线补算口径完整）。"""
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://gw.test/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "k-test")
+    candidates = [_cand("t1", 0.6), _cand("t2", 0.4)]
+    by_id = {c.tag_id: c for c in candidates}
+    ordered, scores = rerank_model_result(
+        _spec(), ["t1", "t2"], by_id, model="R1",
+        _post=lambda *a: {"results": [{"index": 0,
+                                       "relevance_score": 0.7}]})
+    assert ordered == ["t1", "t2"]
+    assert scores["t2"] == 0.0
+
+
+def test_rerank_model_result_persists_scores_in_trace(monkeypatch):
+    """trace 持久化：raw 行 dir_id=rerank_model、content=JSON（model +
+    全量 scores + 截前 k_cap 的 ordered）——离线补算 rerank 单腿口径的
+    数据源（rerank 臂拍板：产物保留 rerank 结果）。"""
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://gw.test/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "k-test")
+    candidates = [_cand("t1", 0.6), _cand("t2", 0.4), _cand("t3", 0.5)]
+    by_id = {c.tag_id: c for c in candidates}
+    trace = ProduceTrace()
+    ordered, scores = rerank_model_result(
+        _spec(), ["t1", "t2", "t3"], by_id, model="R1", k_cap=2,
+        trace=trace, _post=lambda *a: _rerank_ok([0.4, 0.9, 0.2]))
+    assert ordered == ["t2", "t1"]
+    rows = trace.raw_rows()
+    assert len(rows) == 1
+    assert rows[0]["dir_id"] == TRACE_DIR_RERANK
+    assert rows[0]["n"] == 3
+    assert rows[0]["parse_retried"] is False
+    body = json.loads(rows[0]["content"])
+    assert body["model"] == "R1"
+    assert body["scores"] == {"t2": 0.9, "t1": 0.4, "t3": 0.2}
+    assert body["ordered"] == ["t2", "t1"]
+
+
+def test_rerank_model_result_empty_input_no_call(monkeypatch):
+    """空候选直接短路（不解析端点、不发起调用）。"""
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+
+    def boom(*a):
+        raise AssertionError("空候选不应发起调用")
+
+    assert rerank_model_result(_spec(), [], {}, model="R",
+                               _post=boom) == ([], {})
+
+
+def test_rerank_model_result_missing_endpoint_raises(monkeypatch):
+    """base url 环境变量缺失 → RuntimeError（显式失败，不静默降级）。"""
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    candidates = [_cand("t1", 0.6)]
+    with pytest.raises(RuntimeError, match="端点"):
+        rerank_model_result(_spec(), ["t1"],
+                            {c.tag_id: c for c in candidates}, model="R",
+                            _post=lambda *a: {})
+
+
+def test_rerank_model_result_retries_transport_error(monkeypatch):
+    """传输异常重试 1 次成功；parse_retried=True 留痕。"""
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://gw.test/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "k-test")
+    calls = {"n": 0}
+
+    def flaky(*a):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("connection reset")
+        return _rerank_ok([0.8, 0.1])
+
+    candidates = [_cand("t1", 0.6), _cand("t2", 0.4)]
+    ordered, _ = rerank_model_result(
+        _spec(), ["t1", "t2"], {c.tag_id: c for c in candidates},
+        model="R1", _post=flaky)
+    assert calls["n"] == 2
+    assert ordered == ["t1", "t2"]
+
+
+def test_rerank_model_result_429_backoff_does_not_consume_attempt(
+        monkeypatch):
+    """429 退避不消耗 attempt（同 llm_rank 语义）：退避两次后成功仍算
+    首跑（parse_retried=False）。"""
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://gw.test/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "k-test")
+    sleeps: list[int] = []
+    monkeypatch.setattr(rerank_mod, "_SLEEP",
+                        lambda s: sleeps.append(s))
+    calls = {"n": 0}
+
+    def flaky(*a):
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            raise _RerankHTTPStatus(429, "rate limited")
+        return _rerank_ok([0.8, 0.1])
+
+    candidates = [_cand("t1", 0.6), _cand("t2", 0.4)]
+    trace = ProduceTrace()
+    rerank_model_result(
+        _spec(), ["t1", "t2"], {c.tag_id: c for c in candidates},
+        model="R1", trace=trace, _post=flaky)
+    assert calls["n"] == 3
+    assert len(sleeps) == 2
+    assert trace.raw_rows()[0]["parse_retried"] is False
+
+
+def test_rerank_model_result_http_error_consumes_attempt(monkeypatch):
+    """非 429 HTTP 状态错消耗 attempt：两次失败后 RuntimeError。"""
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://gw.test/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "k-test")
+    calls = {"n": 0}
+
+    def flaky(*a):
+        calls["n"] += 1
+        raise _RerankHTTPStatus(500, "boom")
+
+    candidates = [_cand("t1", 0.6)]
+    with pytest.raises(RuntimeError, match="重试"):
+        rerank_model_result(
+            _spec(), ["t1"], {c.tag_id: c for c in candidates},
+            model="R1", _post=flaky)
+    assert calls["n"] == 2

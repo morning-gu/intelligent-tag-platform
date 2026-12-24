@@ -299,6 +299,6 @@ class _GateLLM(MockLLMClient):
         super().__init__()
         self.gate = threading.Event()
 
-    def complete(self, messages, run_id):
+    def complete(self, messages, run_id, json_mode=True):
         self.gate.wait(10)
         return super().complete(messages, run_id)

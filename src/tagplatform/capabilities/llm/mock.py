@@ -551,7 +551,8 @@ class MockLLMClient:
     def __init__(self, model: str = "mock-1"):
         self.model = model
 
-    def complete(self, messages: list[dict], run_id: str) -> LLMResponse:
+    def complete(self, messages: list[dict], run_id: str,
+                 json_mode: bool = True) -> LLMResponse:
         text = _extract_text(messages)
         first_message = str(messages[0]["content"])
         body = _extract_text(messages[1:])
@@ -604,8 +605,10 @@ class MockLLMClient:
             out = _scorer_output(text, run_id)
         else:
             out = {"tags": []}
-        # LLM 召回契约是裸数组；只有对象形态才可能携带 v7 工具调用。
-        tool_calls = out.pop("tool_calls", None) if isinstance(out, dict) else None
+        # v7 工具调用载荷只在 dict 契约分支出现；LLM 召回分支产出裸数组
+        # （list.pop 不收 (key, default) 两参——f15c0a7 回归，2026-12-24 修）
+        tool_calls = out.pop("tool_calls", None) if isinstance(out, dict) \
+            else None
         content = json.dumps(out, ensure_ascii=False)
         usage = {"prompt_tokens": 100, "completion_tokens": 50}
         if tool_calls:

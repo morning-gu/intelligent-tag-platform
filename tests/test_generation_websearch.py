@@ -621,7 +621,7 @@ class _RaisingOnDirLLM:
     def __init__(self, fail_marker: str):
         self._fail_marker = fail_marker
 
-    def complete(self, messages, run_id):
+    def complete(self, messages, run_id, json_mode=True):
         text = messages[0]["content"]
         if self._fail_marker in text:
             raise RuntimeError("模拟：该目录 LLM 调用失败")
@@ -1118,7 +1118,7 @@ class _RecordingLLM:
     def __init__(self):
         self.prompts = []
 
-    def complete(self, messages, run_id):
+    def complete(self, messages, run_id, json_mode=True):
         self.prompts.append(messages[0]["content"])
         return MOCK_LLM.complete(messages, run_id)
 

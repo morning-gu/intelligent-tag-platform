@@ -187,15 +187,17 @@ from tagplatform.services.generation.base import (
 from tagplatform.services.generation.trace import ProduceTrace, TraceCandidate
 from tagplatform.services.generation.closed.direct_select import direct_select
 from tagplatform.services.generation.closed.rank_strategies import (
-    llm_rank_result, rank_relevance_est, rrf_combine)
+    RERANK_MAX_K, llm_rank_result, rank_relevance_est, rerank_model_result,
+    rrf_combine)
 from tagplatform.services.generation.closed.recall import (
     embed_content_texts, is_scoring_dir, recall_candidates,
     recall_candidates_per_dir)
 from tagplatform.services.generation.closed.recall_strategies import (
     RecallContext, run_recall_strategies)
 from tagplatform.services.generation.closed.run_config import (
-    _MAX_TAGS, RANK_LLM_RANK, RANK_RELEVANCE_EST, RETENTION_PER_DIR,
-    STRATEGY_DIRECT, VECTOR_RECALL_TYPES, ClosedRunConfig, from_settings)
+    _MAX_TAGS, RANK_LLM_RANK, RANK_RERANK_MODEL, RANK_RELEVANCE_EST,
+    RETENTION_PER_DIR, STRATEGY_DIRECT, VECTOR_RECALL_TYPES,
+    ClosedRunConfig, from_settings)
 from tagplatform.services.generation.closed.scorer import (
     _MAX_SCORING_CHARACTERS, _batch_splits, extract_evidence, fuse_sevi,
     score_character_evidence, score_character_relevance, score_evidence,
@@ -528,7 +530,8 @@ def _produce_v2_entry(spec, llm, embedder, trace: ProduceTrace | None,
 def _produce_v2(spec, llm, trace: ProduceTrace | None, cfg: ClosedRunConfig,
                 candidates: list, by_id: dict) -> list[ProducedTag]:
     """v2 编排（闭环策略化 T6）：内容池走 ranking 策略链（relevance_est /
-    llm_rank / RRF 组合），挂载池走 `_score_mount_pools`（v1/v2 共用
+    llm_rank / rerank_model 网关重排——重排类腿序进 RRF 组合，2026-12-24
+    起 rerank_model 三腿可组合），挂载池走 `_score_mount_pools`（v1/v2 共用
     打分段），保留策略（global=纯 top-M / per_dir=有效目录保底）作用于
     归一化分数。
 
@@ -565,20 +568,34 @@ def _produce_v2(spec, llm, trace: ProduceTrace | None, cfg: ClosedRunConfig,
                                      trace)
     rerank_ids: list[str] | None = None
     rerank_reasons: dict[str, str] = {}
+    rerank_model_ids: list[str] | None = None
     if RANK_LLM_RANK in rank_types:
         input_ids = (ranking.passed_ids if ranking is not None
                      else [c.tag_id for c in content_pool])
         rerank_ids, rerank_reasons = llm_rank_result(
             spec, llm, input_ids, by_id, trace=trace)
-    if ranking is not None and rerank_ids is None:
+    if RANK_RERANK_MODEL in rank_types:
+        # rerank_model 腿：输入域与 llm_rank 同语义（组合=过门者、单独
+        # 使用=全池）；全量分进 trace（rerank_model 目录），序截前 20
+        # 进 RRF（与 llm_rank 同口径）
+        input_ids = (ranking.passed_ids if ranking is not None
+                     else [c.tag_id for c in content_pool])
+        rerank_model_ids, _ = rerank_model_result(
+            spec, input_ids, by_id, model=cfg.rank_rerank_model, trace=trace)
+    extra_orders: list[list[str]] = []
+    if rerank_ids is not None:
+        extra_orders.append(rerank_ids[:RERANK_MAX_K])
+    if rerank_model_ids is not None:
+        extra_orders.append(rerank_model_ids[:RERANK_MAX_K])
+    if ranking is not None and not extra_orders:
         # 仅相关性估计：Sf 原样（>0.5 保底语义属 per_dir 保留策略）
         content_rows = list(ranking.rows)
         verdict_by_key = ranking.verdict_by_key
         sevi_by_key = ranking.sevi_by_key
         leg_scores_by_key = ranking.leg_scores_by_key
-    elif ranking is not None and rerank_ids is not None:
-        # 组合：RRF 归一分改写行分
-        rrf = rrf_combine([ranking.passed_ids[:50], rerank_ids[:20]],
+    elif ranking is not None:
+        # 组合：RRF([过门序前50] + 重排类腿序前20...) 归一分改写行分
+        rrf = rrf_combine([ranking.passed_ids[:50]] + extra_orders,
                           k=cfg.rrf_k)
         # 被 RRF 淘汰的过门行（Sf 序 50 名外且未被重排救回）显式收敛为
         # m_cap 终态——否则停留 relevance 腿预填的 "scored" 中间态，破
@@ -596,9 +613,16 @@ def _produce_v2(spec, llm, trace: ProduceTrace | None, cfg: ClosedRunConfig,
         sevi_by_key = ranking.sevi_by_key
         leg_scores_by_key = ranking.leg_scores_by_key
     else:
-        # 仅 llm_rank：rank 分建行
-        k = max(len(rerank_ids), 1)
-        for i, tid in enumerate(rerank_ids, start=1):
+        # 无 relevance_est：重排类腿序融合建行（单腿退化原序；多腿 RRF）——
+        # rank 分建行（applicability=0、evidence 取重排 reason（llm_rank
+        # 有）/空（rerank_model）、Sevi=0）
+        if len(extra_orders) == 1:
+            combined = extra_orders[0]
+        else:
+            rrf_extra = rrf_combine(extra_orders, k=cfg.rrf_k)
+            combined = sorted(rrf_extra, key=lambda tid: -rrf_extra[tid])
+        k = max(len(combined), 1)
+        for i, tid in enumerate(combined, start=1):
             cand = by_id[tid]
             reason = rerank_reasons.get(tid, "")
             key = (tid, SCOPE_CONTENT, "")

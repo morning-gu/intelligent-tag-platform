@@ -99,7 +99,11 @@ VECTOR_RECALL_TYPES: tuple[str, ...] = (RECALL_VECTOR_GLOBAL,
 # llm_rank LLM 重排（带 reason——去 reason 拒答 27.5% 且 P 显著降）。
 RANK_RELEVANCE_EST: str = "relevance_est"
 RANK_LLM_RANK: str = "llm_rank"
-RANK_STRATEGIES: tuple[str, ...] = (RANK_RELEVANCE_EST, RANK_LLM_RANK)
+# rerank_model：网关交叉编码器重排腿（2026-12-24，POST /rerank 连续分）
+RANK_RERANK_MODEL: str = "rerank_model"
+RERANK_MODEL_DEFAULT: str = "Qwen3-Rerank-4B"
+RANK_STRATEGIES: tuple[str, ...] = (RANK_RELEVANCE_EST, RANK_LLM_RANK,
+                                    RANK_RERANK_MODEL)
 # 保留策略：global 全局保留（纯 top-M，实验"去保底"口径）/
 # per_dir 分目录保留（现 global_select 有效目录保底原样）。
 RETENTION_GLOBAL: str = "global"
@@ -206,6 +210,8 @@ class ClosedRunConfig:
     ranking_strategies: tuple[RankStrategySpec, ...] | None = None
     retention: str = RETENTION_GLOBAL
     rrf_k: int = RRF_K_DEFAULT
+    # rerank_model 腿模型名（rerank 排序策略 2026-12-24；仅该腿消费）
+    rank_rerank_model: str = RERANK_MODEL_DEFAULT
 
 
 def from_settings(settings) -> ClosedRunConfig:
@@ -249,6 +255,7 @@ def from_settings(settings) -> ClosedRunConfig:
         ranking_strategies=_QUALITY_RANKING,
         retention=RETENTION_GLOBAL,
         rrf_k=RRF_K_DEFAULT,
+        rank_rerank_model=settings.closed_rank_rerank_model,
     )
 
 
@@ -447,6 +454,8 @@ def resolve_eval_config(settings, partial: dict | None) -> ClosedRunConfig:
                             else _QUALITY_RANKING),
         retention=retention if retention is not None else RETENTION_GLOBAL,
         rrf_k=rrf_k if rrf_k is not None else RRF_K_DEFAULT,
+        rank_rerank_model=pick(ranking_g, "rerank_model",
+                               settings.closed_rank_rerank_model),
     )
 
 
@@ -488,6 +497,7 @@ def meta_config(config: ClosedRunConfig) -> dict:
                                for spec in (config.ranking_strategies or ())],
                 "retention": config.retention,
                 "rrf_k": config.rrf_k,
+                "rank_rerank_model": config.rank_rerank_model,
                 "max_tags": config.max_tags,
                 "selection_threshold": config.selection_threshold,
                 "sf_weights": _weights_str(config.sf_weights),
@@ -638,4 +648,6 @@ def _config_from_meta_v2(recorded: dict) -> ClosedRunConfig:
             for entry in ranking["strategies"]),
         retention=ranking.get("retention", RETENTION_GLOBAL),
         rrf_k=ranking.get("rrf_k", RRF_K_DEFAULT),
+        rank_rerank_model=ranking.get("rank_rerank_model",
+                                      RERANK_MODEL_DEFAULT),
     )
