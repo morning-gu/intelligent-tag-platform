@@ -9,7 +9,7 @@
   主成功维基失败不拖垮主结果；
 - `web_search(tool, query)`：各家的 items 归一为 `SearchHit`（博查
   name/summary、百度 title/content + markdown_content 兜底、维基百科
-  title/content），空正文丢弃、按 url 去重、正文 600 字截断、source
+  title/content），空正文丢弃、按 url 去重、正文 800 字截断、source
   缺省 "web"；工具失败返回 ([], error) 而不抛。
 
 零网络红线：全程注入 transport（或假工具），httpx2 不得进入 sys.modules。
@@ -496,10 +496,10 @@ def test_web_search_skips_blank_and_non_string_text():
     assert [h.url for h in hits] == ["https://e/3"]
 
 
-def test_web_search_truncates_text_to_600_chars():
+def test_web_search_truncates_text_to_800_chars():
     tool = _FakeTool([{"title": "t", "url": "https://long/1", "content": "奖" * 1000}])
     hits, _ = web_search(tool, "q")
-    assert len(hits[0].text) == 600
+    assert len(hits[0].text) == 800
 
 
 def test_web_search_handles_none_items():
