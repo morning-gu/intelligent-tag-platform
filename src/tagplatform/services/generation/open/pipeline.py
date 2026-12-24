@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass, replace
 from time import perf_counter
 
 from tagplatform.capabilities.llm import OpenAIClient
-from tagplatform.capabilities.llm.scheduling import check_cancelled, join, run_sync, scheduler
+from tagplatform.capabilities.llm.scheduling import DEFAULT_CONCURRENCY, check_cancelled, join, run_sync, scheduler
 from tagplatform.capabilities.llm.timing import async_stage, current_timing, timed_stage, timing_audit
 from tagplatform.schemas.generation import OpenGenerationBatch
 from tagplatform.services.content.rendering import FilmMaterial
@@ -57,7 +57,7 @@ def stage_client(settings, llm, *, verify=False):
     )
 
 
-def run_open_generation(spec, *args, concurrency=4, **kwargs):
+def run_open_generation(spec, *args, concurrency=DEFAULT_CONCURRENCY, **kwargs):
     return run_sync(generate_async(spec, *args, **kwargs), concurrency, run_id=spec.run_id)
 
 
@@ -188,7 +188,7 @@ async def _generate(spec, settings, llm, judge, embedder, clusterer, audit, *, o
     material = FilmMaterial.build(spec.content, active, film_frame_parts(spec.content, frames))
     web = WebSearch(spec, settings, llm, [d for d in dirs if d.scope in {"content", "scene"}])
     audit.web_search = web.audit
-    args = (spec, llm, dirs, batch, active, frames)
+    args = (spec, getattr(llm, "open_generator", llm), dirs, batch, active, frames)
     sources = await _sources(args, settings, embedder, audit, web, material=material)
     check_cancelled()
     audit.candidates = [

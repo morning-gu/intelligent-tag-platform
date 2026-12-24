@@ -20,7 +20,7 @@ from typing import Callable
 from tagplatform.capabilities.llm.timing import timed_http_send, timed_request
 from tagplatform.settings import Settings
 
-from .scheduling import check_cancelled, scheduled
+from .scheduling import SECONDARY_CONCURRENCY, SECONDARY_URL_ENV, check_cancelled, scheduled
 
 Transport = Callable[[str, list[dict], float, dict | None, dict | None, int | None], dict]
 
@@ -166,6 +166,9 @@ class LLMResponse:
     tool_calls: list | None = None
 
 
+_secondary_sem = threading.BoundedSemaphore(SECONDARY_CONCURRENCY)
+
+
 class OpenAIClient:
     def __init__(self, model: str, base_url_env: str = "OPENAI_BASE_URL",
                  api_key_env: str = "OPENAI_API_KEY", temperature: float = 0.7,
@@ -176,6 +179,7 @@ class OpenAIClient:
                  inflight_sem: threading.BoundedSemaphore | None = None,
                  tools: list[dict] | None = None,
                  tool_choice: str | None = None):
+        self.open_generator = self
         self.model = model
         self.base_url_env = base_url_env
         self.api_key_env = api_key_env
@@ -192,7 +196,7 @@ class OpenAIClient:
         self.read_timeout = read_timeout
         self.call_timeout = call_timeout
         # 全进程在途预算（None=无限制，零行为变化）；Task 2 经 getattr 共享
-        self.inflight_sem = inflight_sem
+        self.inflight_sem = _secondary_sem if base_url_env == SECONDARY_URL_ENV else inflight_sem
         # 内置工具入口（如 OpenAI 联网搜索 [{"type": "web_search"}]）：随
         # extra_body 顶层合并进请求体，绕开 SDK 对 function-tool union 的
         # pydantic 校验；None = 不附加（默认零行为变化）
@@ -345,9 +349,8 @@ def make_llm_client(settings: Settings):
     if settings.use_mock_llm:
         from tagplatform.capabilities.llm.mock import MockLLMClient  # 延迟导入避免 client↔mock 循环
         return MockLLMClient()
-    return OpenAIClient(
+    options = dict(
         model=settings.llm_model,
-        base_url_env=settings.llm_base_url_env,
         api_key_env=settings.llm_api_key_env,
         temperature=settings.llm_temperature,
         request_interval=settings.llm_request_interval,
@@ -355,5 +358,12 @@ def make_llm_client(settings: Settings):
         read_timeout=settings.llm_read_timeout,
         call_timeout=settings.llm_call_timeout,
         max_retries=settings.llm_max_retries,
-        inflight_sem=threading.BoundedSemaphore(settings.llm_max_inflight),
         extra_body=dict(settings.llm_extra_body) if settings.llm_extra_body else None)
+    client = OpenAIClient(
+        **options, base_url_env=settings.llm_base_url_env,
+        inflight_sem=threading.BoundedSemaphore(settings.llm_max_inflight),
+    )
+    # 独立构造 transport，避免切换开放生成端点时改变共享的主客户端。
+    if settings.llm_base_url_env == "OPENAI_BASE_URL" and os.getenv(SECONDARY_URL_ENV):
+        client.open_generator = OpenAIClient(**options, base_url_env=SECONDARY_URL_ENV)
+    return client

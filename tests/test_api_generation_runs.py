@@ -393,7 +393,7 @@ def test_run_open_policy_recorded_in_meta_and_audit(client, tmp_path, monkeypatc
     assert resp.status_code == 200, resp.text
     meta = json.loads((_run_dir(client, resp.json()["run_id"]) / "meta.json")
                       .read_text(encoding="utf-8"))
-    assert meta["concurrency"] == 4
+    assert meta["concurrency"] == 8
     assert meta["policy"]["generation_batch"] == {"scenes": 4, "directories": 3, "characters": 2}
     assert meta["policy"]["web_memes_enabled"] is False
     assert meta["policy"]["web_memes_provider"] is None

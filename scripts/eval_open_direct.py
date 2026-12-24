@@ -93,7 +93,7 @@ async def evaluate(reader, ids, modalities, dirs, count, generator, reviewer, we
             # 调度上下文关闭 SDK 自动重试。直接调用一次，不走降级、补生成或筛选。
             reply = await scheduler().call(
                 "direct", tt, lambda _: generator.complete_once(request, json_mode=False),
-                interval=generator.request_interval,
+                client=generator, interval=generator.request_interval,
             )
             result.update(raw=reply.content, usage=reply.usage,
                           finish_reason=reply.raw["choices"][0].get("finish_reason"))
@@ -185,10 +185,10 @@ def main():
         parser.error("请关闭 TAGPLT_USE_MOCK_LLM 后运行直出实验")
     generator = make_llm_client(settings)
     reviewer = make_review_client(settings, generator)
-    if os.getenv("OPENAI_BASE_URL2"):
-        generator.base_url_env = "OPENAI_BASE_URL2"
-        if reviewer.model == generator.model:
-            reviewer.base_url_env = generator.base_url_env
+    generator = generator.open_generator
+    if reviewer.model == generator.model and not settings.open_eval_review_base_url_env:
+        reviewer.base_url_env = generator.base_url_env
+        reviewer.inflight_sem = generator.inflight_sem
     for client in (generator, reviewer):
         for key in (client.api_key_env, client.base_url_env):
             if not os.getenv(key):

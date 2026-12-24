@@ -39,12 +39,54 @@ async def join(*awaitables):
     return answers
 
 
-def run_sync(workflow, concurrency=4, **kwargs):
+DEFAULT_CONCURRENCY = 8
+SECONDARY_CONCURRENCY = 2
+SECONDARY_URL_ENV = "OPENAI_BASE_URL2"
+
+
+def run_sync(workflow, concurrency=DEFAULT_CONCURRENCY, **kwargs):
     async def main():
         with RequestScheduler(concurrency, **kwargs):
             return await workflow
 
     return asyncio.run(main())
+
+
+class _Gateway:
+    def __init__(self, owner, limit):
+        self.owner = owner
+        self.limit = limit
+        self.ready = []
+        self.active = 0
+        self._wake = None
+        self._next_send = 0.0
+
+    def close(self):
+        if self._wake is not None:
+            self._wake.cancel()
+
+    def _dispatch(self):
+        while self.ready and (self.owner.stop.is_set() or self.active < self.limit):
+            _, _, gate, interval = self.ready[0]
+            if gate.done() or self.owner.stop.is_set():
+                heapq.heappop(self.ready)
+                gate.cancel()
+                continue
+            # 等待间隔的请求留在优先队列中，不占工作线程或运行槽位。
+            delay = self._next_send - perf_counter()
+            if delay > 0:
+                if self._wake is None:
+                    self._wake = asyncio.get_running_loop().call_later(delay, self._resume)
+                break
+            heapq.heappop(self.ready)
+            self._next_send = perf_counter() + interval
+            self.active += 1
+            gate.set_result(None)
+        self.owner._notify()
+
+    def _resume(self):
+        self._wake = None
+        self._dispatch()
 
 
 class RequestScheduler:
@@ -53,16 +95,15 @@ class RequestScheduler:
         self.stop = stop or Event()
         self.run_id = run_id
         self.progress = progress
-        self.pool = ThreadPoolExecutor(concurrency, thread_name_prefix="llm-request")
-        self.ready = []
+        self.pool = ThreadPoolExecutor(concurrency + SECONDARY_CONCURRENCY, thread_name_prefix="llm-request")
         self.order = count()
-        self.active = 0
         self.changed = asyncio.Event()
         self.units = {}
         self.retries = 0
         self._watch = None
-        self._wake = None
-        self._next_send = 0.0
+        self.entry_gateway = None
+        self.primary = _Gateway(self, concurrency)
+        self.secondary = _Gateway(self, SECONDARY_CONCURRENCY)
 
     def __enter__(self):
         self.token = _current.set(self)
@@ -72,8 +113,8 @@ class RequestScheduler:
     def __exit__(self, *args):
         if self._watch is not None:
             self._watch.cancel()
-        if self._wake is not None:
-            self._wake.cancel()
+        self.primary.close()
+        self.secondary.close()
         self.pool.shutdown(wait=True, cancel_futures=True)
         _current.reset(self.token)
 
@@ -86,8 +127,10 @@ class RequestScheduler:
     def _notify(self):
         self.changed.set()
         if self.progress:
-            self.progress(dict(concurrency=self.limit, inflight=self.active,
-                               queued=len(self.ready), retries=self.retries, movies=self.units))
+            self.progress(dict(concurrency=self.limit, inflight=self.primary.active,
+                               secondary_inflight=self.secondary.active,
+                               secondary_concurrency=self.secondary.limit,
+                               queued=len(self.primary.ready) + len(self.secondary.ready), retries=self.retries, movies=self.units))
 
     async def map(self, keys, workflow, on_result):
         """只在有空槽时启动下一项。等新流程提交首批请求或结束后再检查需求。"""
@@ -118,7 +161,9 @@ class RequestScheduler:
                             task.result()
                 if preparing in self.units and self.units[preparing]["stages"]:
                     preparing = None
-                if not self.stop.is_set() and preparing is None and self.active < self.limit and not self.ready:
+                # 按影片首批请求的网关懒加载，避免主网关评审满载时阻塞下一片生成。
+                entry = self.entry_gateway or self.primary
+                if not self.stop.is_set() and preparing is None and entry.active < entry.limit and not entry.ready:
                     item = next(pending, None)
                     if item is not None:
                         preparing = item[1]
@@ -144,29 +189,10 @@ class RequestScheduler:
         self._notify()
 
     def _dispatch(self):
-        while self.ready and (self.stop.is_set() or self.active < self.limit):
-            _, _, gate, interval = self.ready[0]
-            if gate.done() or self.stop.is_set():
-                heapq.heappop(self.ready)
-                gate.cancel()
-                continue
-            # 等待间隔的请求留在优先队列中，不占工作线程或运行槽位。
-            delay = self._next_send - perf_counter()
-            if delay > 0:
-                if self._wake is None:
-                    self._wake = asyncio.get_running_loop().call_later(delay, self._resume)
-                break
-            heapq.heappop(self.ready)
-            self._next_send = perf_counter() + interval
-            self.active += 1
-            gate.set_result(None)
-        self._notify()
+        self.primary._dispatch()
+        self.secondary._dispatch()
 
-    def _resume(self):
-        self._wake = None
-        self._dispatch()
-
-    async def call(self, stage, request_id, fn, *, recovery=False, interval=0, **metadata):
+    async def call(self, stage, request_id, fn, *, client=None, recovery=False, interval=0, **metadata):
         check_cancelled()
         loop = asyncio.get_running_loop()
         index, key = _unit.get()
@@ -177,9 +203,13 @@ class RequestScheduler:
         self.retries += int(recovery)
         gate = loop.create_future()
         queued = perf_counter()
-        heapq.heappush(self.ready, (index, next(self.order), gate, interval))
+        gateway = (self.secondary if getattr(client, "base_url_env", None) == SECONDARY_URL_ENV
+                   else self.primary)
+        if key and self.entry_gateway is None:
+            self.entry_gateway = gateway
+        heapq.heappush(gateway.ready, (index, next(self.order), gate, interval))
         try:
-            self._dispatch()
+            gateway._dispatch()
             await gate
             check_cancelled()
             info = dict(task_id=self.run_id, asset_id=key, stage=stage, request_id=request_id,
@@ -191,8 +221,8 @@ class RequestScheduler:
             counters["retried" if recovery else "done"] += 1
             # 已放行但尚未从 await 恢复时也可能收到取消。
             if gate.done() and not gate.cancelled():
-                self.active -= 1
-            self._dispatch()
+                gateway.active -= 1
+            gateway._dispatch()
 
     async def delay(self, seconds):
         deadline = perf_counter() + seconds
@@ -212,7 +242,7 @@ class RequestScheduler:
             try:
                 response = await self.call(
                     stage, rid, partial(timed_complete, client, messages, rid, attempt=attempt),
-                    interval=interval,
+                    client=client, interval=interval,
                     recovery=bool(attempt or retry), transport_attempt=retry,
                     parent_id=parent, json_mode=json_mode, backoff_s=backoff, **metadata,
                 )

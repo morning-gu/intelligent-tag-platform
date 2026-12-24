@@ -52,7 +52,7 @@ def test_cancel_drops_queue_and_drains_inflight():
 
     async def run():
         await scheduler().map("ABC", workflow, lambda *_: 1 / 0)
-        assert scheduler().active == 0 and not scheduler().ready
+        assert scheduler().primary.active == 0 and not scheduler().primary.ready
 
     run_sync(run(), 1, stop=stop)
     assert calls == ["A"]
@@ -104,7 +104,7 @@ def test_cancellation_during_retry_after_does_not_resend():
         try:
             await scheduler().complete(Client(), [], "r", "judge")
         except asyncio.CancelledError:
-            assert scheduler().active == 0
+            assert scheduler().primary.active == 0
         else:
             raise AssertionError("应取消")
 
@@ -160,14 +160,14 @@ def test_cancel_after_dispatch_returns_the_granted_slot():
     async def run():
         sched = scheduler()
         # 第一个请求占住唯一槽位，第二个在 gate 放行后、协程恢复前被取消。
-        sched.active = 1
+        sched.primary.active = 1
         queued = asyncio.create_task(sched.call("judge", "queued", lambda _: 1 / 0))
         await asyncio.sleep(0)
-        sched.active = 0
+        sched.primary.active = 0
         sched._dispatch()
         queued.cancel()
         await asyncio.gather(queued, return_exceptions=True)
-        assert queued.cancelled() and not sched.ready and sched.active == 0
+        assert queued.cancelled() and not sched.primary.ready and sched.primary.active == 0
         assert await sched.call("judge", "next", lambda _: True)
 
     run_sync(run(), 1)
@@ -220,3 +220,45 @@ def test_gateway_errors_and_json_fallback_with_one_attempt():
 
     assert run_sync(run()).ok
     assert formats == [{"type": "json_object"}, None]
+
+
+def test_open_gateway_limits_are_independent(monkeypatch):
+    from tagplatform.capabilities.llm.client import make_llm_client
+    from tagplatform.settings import Settings
+
+    monkeypatch.setenv("OPENAI_BASE_URL2", "https://secondary.invalid")
+    main = make_llm_client(Settings(use_mock_llm=False, llm_request_interval=0))
+    second = main.open_generator
+    assert main.base_url_env == "OPENAI_BASE_URL"
+    assert second.base_url_env == "OPENAI_BASE_URL2"
+    assert second.inflight_sem is not main.inflight_sem
+
+    async def run(limit):
+        release = threading.Event()
+        started = []
+        loop = asyncio.get_running_loop()
+        full = asyncio.Event()
+
+        def send(name):
+            started.append(name)
+            if len(started) == limit + 2:
+                loop.call_soon_threadsafe(full.set)
+            assert release.wait(5)
+            return {"choices": [{"message": {"content": "ok"}}]}
+
+        main._transport = lambda *args: send("main")
+        second._transport = lambda *args: send("second")
+        tasks = [asyncio.create_task(scheduler().complete(client, [], str(i), "stage"))
+                 for client, count in [(second, 4), (main, limit + 1)] for i in range(count)]
+        try:
+            await asyncio.wait_for(full.wait(), 3)
+            assert started.count("main") == limit
+            assert started.count("second") == 2
+            assert len(scheduler().secondary.ready) == 2
+            assert len(scheduler().primary.ready) == 1
+        finally:
+            release.set()
+            await asyncio.gather(*tasks)
+
+    run_sync(run(8))
+    run_sync(run(1), concurrency=1)

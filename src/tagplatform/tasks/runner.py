@@ -33,7 +33,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from tagplatform.capabilities.llm.scheduling import check_cancelled, run_sync, scheduler
+from tagplatform.capabilities.llm.scheduling import DEFAULT_CONCURRENCY, check_cancelled, run_sync, scheduler
 from tagplatform.capabilities.storage.repositories import (
     SqlGenerationImportRepository,
     SqlTagLibraryRepository,
@@ -93,7 +93,7 @@ class GenerationRunParams:
     asset_ids: list[str]
     mode: str
     policy: GenerationPolicy | None = None
-    concurrency: int = field(default=4, kw_only=True)
+    concurrency: int = field(default=DEFAULT_CONCURRENCY, kw_only=True)
 
 
 class TaskExecutor:

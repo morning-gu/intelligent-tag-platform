@@ -37,6 +37,7 @@ from fastapi import HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Discriminator, Field, Tag, ValidationError
 
+from tagplatform.capabilities.llm.scheduling import DEFAULT_CONCURRENCY
 from tagplatform.schemas.generation import OpenGenerationBatch
 from tagplatform.services.content.dataset import DatasetReader
 from tagplatform.services.eval.open_report import summarize_open_judge
@@ -115,7 +116,7 @@ class _OpenGenerationRunPolicy(BaseModel, extra="forbid"):
 
 class _OpenGenerationRunRequest(_GenerationRunInputs):
     mode: Literal["open"]
-    concurrency: int = Field(default=4, ge=1)
+    concurrency: int = Field(default=DEFAULT_CONCURRENCY, ge=1)
     policy: _OpenGenerationRunPolicy | None = None
 
 
@@ -377,7 +378,7 @@ def start_generation_run(session, executor: TaskExecutor,
 
     executor.submit_run(run_dir, GenerationRunParams(
         dataset_root=dataset_root, asset_ids=assets, mode=body.mode,
-        policy=policy, concurrency=meta_payload.get("concurrency", 4)))
+        policy=policy, concurrency=meta_payload.get("concurrency", DEFAULT_CONCURRENCY)))
 
     # 同步模式（workers=0）：submit 返回即执行完——重读 meta 回真实状态；
     # 异步模式 meta 尚为 running（受理态），实际终态经 GET 轮询

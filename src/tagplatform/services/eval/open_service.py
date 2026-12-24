@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from time import perf_counter
 
-from tagplatform.capabilities.llm.scheduling import check_cancelled, run_sync, scheduler
+from tagplatform.capabilities.llm.scheduling import DEFAULT_CONCURRENCY, check_cancelled, run_sync, scheduler
 from tagplatform.capabilities.llm.timing import async_stage, elapsed_ms, timing_audit
 from tagplatform.schemas import ContentJSON
 from tagplatform.schemas.generation import OpenGenerationBatch
@@ -38,7 +38,6 @@ from .film_references import load_dataset_reference_pool
 from .open_report import _read_open_summary, assemble_open_report, write_open_report
 from .open_review import make_review_client, review_calibre, review_async
 
-DEFAULT_CONCURRENCY = 4
 RETRY_PER_MOVIE = 2
 ABORT_CONSECUTIVE = 5
 ABORT_REVIEW_CONSECUTIVE = 5
