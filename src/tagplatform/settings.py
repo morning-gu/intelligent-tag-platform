@@ -140,6 +140,12 @@ class Settings(BaseSettings):
     # 对照臂）。生产/评测共享生效
     closed_frame_budget: int = 10
 
+    # ---------- 闭环 rerank 排序腿（2026-12-24，网关交叉编码器） ----------
+    # rerank_model 排序策略的模型名：POST {llm_base}/rerank（Cohere 风格
+    # results[{index, relevance_score}]），base/key 复用 LLM 端点两环境
+    # 变量（llm_base_url_env/llm_api_key_env 指向名）
+    closed_rank_rerank_model: str = "Qwen3-Rerank-4B"
+
     @field_validator("closed_recall_mode")
     @classmethod
     def _check_closed_recall_mode(cls, value: str) -> str:
