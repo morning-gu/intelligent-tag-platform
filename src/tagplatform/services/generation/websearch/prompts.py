@@ -1,4 +1,4 @@
-﻿"""联网搜索模式的 prompt 文案与组装（供 WebSearchProducer 逐目录调用）。
+"""联网搜索模式的 prompt 文案与组装（供 WebSearchProducer 逐目录调用）。
 
 v2 重构：每个 `dir_online` 目录**独立**一次调用，prompt 按目录任务二分：
 
