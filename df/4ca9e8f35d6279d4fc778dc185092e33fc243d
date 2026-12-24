@@ -1,0 +1,24 @@
+.env.example
+  h_f5d871ef8629d3 26-38
+src/tagplatform/capabilities/tools/__init__.py
+  h_f5d871ef8629d3 1-35
+src/tagplatform/capabilities/tools/baidu_search.py
+  h_f5d871ef8629d3 1-176
+src/tagplatform/capabilities/tools/base.py
+  h_f5d871ef8629d3 1-73
+src/tagplatform/settings.py
+  h_f5d871ef8629d3 269-280
+tests/test_tools.py
+  h_f5d871ef8629d3 1-234
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "df4ca9e8f35d6279d4fc778dc185092e33fc243d",
+  "prompts": {},
+  "humans": {
+    "h_f5d871ef8629d3": {
+      "author": "g00619218 <guning1@huawei.com>"
+    }
+  }
+}
