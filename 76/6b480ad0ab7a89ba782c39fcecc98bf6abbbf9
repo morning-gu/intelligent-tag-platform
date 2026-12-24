@@ -1,0 +1,90 @@
+frontend/src/App.test.tsx
+  h_f5d871ef8629d3 222-223,227-228
+frontend/src/App.tsx
+  h_f5d871ef8629d3 5,82-83,85
+frontend/src/api/dataset.ts
+  h_f5d871ef8629d3 20,24-26
+frontend/src/api/generationRuns.test.ts
+  h_f5d871ef8629d3 77,80,95,100,108
+frontend/src/api/generationRuns.ts
+  h_f5d871ef8629d3 40-41,78-79,100-101,103-104,143-147
+frontend/src/api/review.ts
+  h_f5d871ef8629d3 108
+frontend/src/components/BarChart.tsx
+  h_f5d871ef8629d3 17-19,32,37-38,65,67
+frontend/src/components/TaskTagResults.tsx
+  h_f5d871ef8629d3 26-30,32,51,56,74-81,97,117-121
+frontend/src/main.tsx
+  h_f5d871ef8629d3 4-5,8,12-29
+frontend/src/pages/Dashboard.tsx
+  h_f5d871ef8629d3 1-6,9,69-70,77-134
+frontend/src/pages/Layout.tsx
+  h_f5d871ef8629d3 1-5,7-18,20-21,24,31-36,38-46,49-54,57-80,87-89,91-95,107-108,111-120,123-127,130-148,153,163,166-169,172-174,177
+frontend/src/pages/Login.tsx
+  h_f5d871ef8629d3 3-6,10,40,44-45,48-76
+frontend/src/pages/config/ModelConfig.tsx
+  h_f5d871ef8629d3 328-333
+frontend/src/pages/content-management/AssetDetail.test.tsx
+  h_f5d871ef8629d3 108,126-135
+frontend/src/pages/content-management/AssetDetail.tsx
+  h_f5d871ef8629d3 10,13,28,81-86,90-97,152-154
+frontend/src/pages/content-management/AssetList.test.tsx
+  h_f5d871ef8629d3 23-25,93-95
+frontend/src/pages/content-management/AssetList.tsx
+  h_f5d871ef8629d3 24,118,120-126
+frontend/src/pages/generation/GenerationTasks.test.tsx
+  h_f5d871ef8629d3 4-6,37-38,97-98,120-121,134-135,165-167,228-229,364,374-375,377,390,399,407-408,424,439-440,452,465-466,490,504-505,522-523,526-527,530,533,553-556,560,562,568,581,583-584
+frontend/src/pages/generation/GenerationTasks.tsx
+  h_f5d871ef8629d3 9-13,50-51,58,87-88,90,213-226,296,326,343,358,374-383,486-489,492,499
+frontend/src/pages/generation/RunAuditPanel.tsx
+  h_f5d871ef8629d3 1-186
+frontend/src/pages/review/ReviewCenter.test.tsx
+  h_f5d871ef8629d3 185-186
+frontend/src/pages/review/ReviewCenter.tsx
+  h_f5d871ef8629d3 4,7,9,86-87,126,349-353,409
+frontend/src/pages/tag-management/TagCatalog.tsx
+  h_f5d871ef8629d3 65,98,162,475
+frontend/src/pages/tag-management/TagImports.test.tsx
+  h_f5d871ef8629d3 69-70,115,117-118,150-160
+frontend/src/pages/tag-management/TagImports.tsx
+  h_f5d871ef8629d3 75-79,92,105
+frontend/src/pages/tag-management/TagManagement.test.tsx
+  h_f5d871ef8629d3 1-3,36,39-41,44,47-49
+frontend/src/pages/tag-management/TagManagement.tsx
+  h_f5d871ef8629d3 1-3,8,11-14
+frontend/src/shared/theme.ts
+  h_f5d871ef8629d3 1-2
+run_server.py
+  h_f5d871ef8629d3 13,21-27
+scripts/eval_closed_vs_gt.py
+  h_f5d871ef8629d3 1-119
+src/tagplatform/api/routers/generation.py
+  h_f5d871ef8629d3 30-36,73,76-77
+src/tagplatform/orchestration/content.py
+  h_f5d871ef8629d3 70,74-76,139-145
+src/tagplatform/orchestration/generation_runs.py
+  h_f5d871ef8629d3 16,38,70,72-73,76-77,112-113,177,182-183,198,249,262-269,271,280,309-332,395-406,418,433
+src/tagplatform/orchestration/review.py
+  h_f5d871ef8629d3 10,200-201,250-254
+src/tagplatform/services/content/dataset.py
+  h_f5d871ef8629d3 41,43-45,50-52,165,169,172-178
+src/tagplatform/tasks/runner.py
+  h_f5d871ef8629d3 223
+tests/test_api_dataset.py
+  h_f5d871ef8629d3 142-155
+tests/test_api_generation_runs.py
+  h_f5d871ef8629d3 3,19-20,45-46,96,127-128,137-138,145,151,153-154,175-177,229,245,247,254,257,420-422,426-443,486,564-585,622
+tests/test_api_review.py
+  h_f5d871ef8629d3 15,323,371,431,434
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "766b480ad0ab7a89ba782c39fcecc98bf6abbbf9",
+  "prompts": {},
+  "humans": {
+    "h_f5d871ef8629d3": {
+      "author": "g00619218 <guning1@huawei.com>"
+    }
+  }
+}
