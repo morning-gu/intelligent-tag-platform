@@ -1,0 +1,18 @@
+frontend/src/components/ClosedEvalMovieTable.test.tsx
+  h_f5d871ef8629d3 158-162
+frontend/src/components/ClosedEvalMovieTable.tsx
+  h_f5d871ef8629d3 350,354
+frontend/src/pages/generation/GenerationTasks.test.tsx
+  h_f5d871ef8629d3 94-95,106-107
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "610dfdc29681cb72d0f255135de05d7f817f6656",
+  "prompts": {},
+  "humans": {
+    "h_f5d871ef8629d3": {
+      "author": "g00619218 <guning1@huawei.com>"
+    }
+  }
+}
