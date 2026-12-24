@@ -604,7 +604,10 @@ class MockLLMClient:
             out = _scorer_output(text, run_id)
         else:
             out = {"tags": []}
-        tool_calls = out.pop("tool_calls", None)
+        # v7 工具调用载荷只在 dict 契约分支出现；LLM 召回分支产出裸数组
+        # （list.pop 不收 (key, default) 两参——f15c0a7 回归，2026-12-24 修）
+        tool_calls = out.pop("tool_calls", None) if isinstance(out, dict) \
+            else None
         content = json.dumps(out, ensure_ascii=False)
         usage = {"prompt_tokens": 100, "completion_tokens": 50}
         if tool_calls:

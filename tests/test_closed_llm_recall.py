@@ -216,3 +216,17 @@ def test_llm_recall_429_storm_gives_up(monkeypatch):
                               tags=_eligible(library), k=2)
     assert waits == [65, 130, 195]
     assert len(stub.requests) == 4  # 3 次退避后第 4 次 429 触发放弃
+
+
+def test_mock_llm_recall_array_contract_ok():
+    """回归锚（f15c0a7 存量回归，2026-12-24 修复）：LLM 召回裸数组契约经
+    MockLLMClient 统一出口不崩——out 为 list 时 dict 专用的
+    pop("tool_calls", ...) 非法，须按形态分流。"""
+    from tagplatform.capabilities.llm.mock import MockLLMClient
+    resp = MockLLMClient().complete(
+        [{"role": "user",
+          "content": "# 任务\n召回候选标签。\n\n# 输出格式\n"
+                     "只输出 JSON 数组，不要其他文字。"}], "run-rt1")
+    assert resp.ok
+    parsed = json.loads(resp.content)
+    assert isinstance(parsed, list)
