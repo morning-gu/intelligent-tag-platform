@@ -99,7 +99,7 @@ def load_open_gt_groups(
     threshold: float,
     name_source: str,
     *,
-    threshold_op: str = "gt",
+    threshold_op: str = "ge",
     exclude_tags: set[str] | None = None,
 ):
     excluded_norm = {s.strip().casefold() for s in (exclude_tags or set()) if s.strip()}
@@ -333,7 +333,7 @@ def summarize(records: list[dict]) -> dict:
     }
 
 
-def _gt_bucket(record: dict, threshold_op: str = "gt") -> str:
+def _gt_bucket(record: dict, threshold_op: str = "ge") -> str:
     if record["tag_id"] >= 10000:
         return "genre(1.0)"
     gt = record["gt"]
@@ -356,7 +356,7 @@ def write_reports(
     failed_movies: dict[str, str],
     quality_by_tid: dict[int, QualityResult],
     *,
-    threshold_op: str = "gt",
+    threshold_op: str = "ge",
 ) -> dict:
     records = []
     per_movie = {}
@@ -969,7 +969,7 @@ def main() -> int:
     p.add_argument("--library", type=Path, default=None)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--threshold", type=float, default=0.75)
-    p.add_argument("--threshold-op", choices=("gt", "ge"), default="gt")
+    p.add_argument("--threshold-op", choices=("gt", "ge"), default="ge")
     p.add_argument("--exclude-tags", type=str, default="IMAX")
     p.add_argument("--name-source", choices=("alias0", "tag_name"), default="alias0")
     p.add_argument("--modalities", type=str, default="script,dialogue")
