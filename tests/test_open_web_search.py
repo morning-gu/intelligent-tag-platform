@@ -35,7 +35,7 @@ def test_parallel_search_and_conflicts(monkeypatch, content_fixture):
                 reply = json.loads(messages[-1]["content"])
                 assert reply["remaining"] == 5 - n
                 if n == 1:
-                    assert reply["results"][0]["snippet"] == "摘要" * 300
+                    assert reply["results"][0]["snippet"] == "摘要" * 400
                 assert reply["results"][1] == {"url": "u", "duplicate": True}
             if n < 5:
                 return response(source="community", why="验证", query="词")

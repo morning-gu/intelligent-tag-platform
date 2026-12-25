@@ -9,10 +9,12 @@ usage 记录。不做响应磁盘缓存（YAGNI，接口允许后加）。
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import socket
 import threading
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass
 from time import perf_counter
 from typing import Callable
@@ -20,13 +22,27 @@ from typing import Callable
 from tagplatform.capabilities.llm.timing import timed_http_send, timed_request
 from tagplatform.settings import Settings
 
-from .scheduling import check_cancelled, scheduled
+from .scheduling import (
+    CancellationSignal,
+    cancellation_signal,
+    check_cancelled,
+    scheduled,
+)
 
 Transport = Callable[[str, list[dict], float, dict | None, dict | None, int | None], dict]
 
 
 class LLMCallTimeout(RuntimeError):
     """LLM 流式响应超过单次请求总时限（滴流形态的兜底防线）。"""
+
+
+def _interruptible_sleep(seconds: float) -> None:
+    signal = cancellation_signal()
+    if signal is None:
+        time.sleep(seconds)
+        return
+    if signal.wait(seconds):
+        raise asyncio.CancelledError()
 
 
 def _httpx2_timeout(connect: float, read: float):
@@ -63,7 +79,8 @@ def _merge_tool_call_delta(pending: dict[int, dict], deltas: list) -> None:
             slot["function"]["arguments"] += function["arguments"]
 
 
-def _drain_stream(stream, call_timeout: float, model: str) -> dict:
+def _drain_stream(stream, call_timeout: float, model: str,
+                  cancellation: CancellationSignal | None = None) -> dict:
     """消费 SDK 流式补全并按单次请求总时限守卫，任何退出路径都 close 流。
 
     三种挂起形态三道防线：全静默（200 头后零字节）由 httpx2 read 超时触发
@@ -72,7 +89,8 @@ def _drain_stream(stream, call_timeout: float, model: str) -> dict:
     代码无机会执行——2026-12-14 ec86 事故：worker 线程悬挂 1h+，cancel
     与 complete 重试全部失效）由 watchdog 线程兜底——到总时限点对底层
     socket 执行 shutdown，把卡死的 recv 强制变成 OSError，走传输异常统一
-    退避重试。正常完成时 watchdog 静默退出，close 幂等无害，收口统一。
+    退避重试。run 级取消通过 CancellationSignal 注册硬关闭回调；正常
+    完成时 watchdog 静默退出，close 幂等无害，收口统一。
     """
     started = perf_counter()
     content_parts: list[str] = []
@@ -115,31 +133,43 @@ def _drain_stream(stream, call_timeout: float, model: str) -> dict:
             except Exception:  # noqa: BLE001 —— 掐断路径不允许新异常逃逸
                 pass
 
+    if cancellation is not None and cancellation.is_set():
+        _hard_close(stream)
+        raise asyncio.CancelledError()
+
     watchdog = threading.Timer(deadline - perf_counter(), _hard_close,
                                 args=(stream,))
     watchdog.daemon = True
     watchdog.start()
+    cancel_context = (cancellation.on_cancel(lambda: _hard_close(stream))
+                      if cancellation is not None else nullcontext())
     try:
-        for chunk in stream:
+        with cancel_context:
+            for chunk in stream:
+                check_cancelled()
+                if perf_counter() > deadline:
+                    raise LLMCallTimeout(
+                        f"LLM 流式响应超过 {call_timeout:.0f}s 总时限（滴流疑似"
+                        "端点假死，掐断重试）")
+                d = chunk.model_dump() if hasattr(chunk, "model_dump") else {}
+                response_model = d.get("model") or response_model
+                choices = d.get("choices", [])
+                if choices:
+                    choice = choices[0]
+                    if choice.get("finish_reason") is not None:
+                        finish_reason = choice["finish_reason"]
+                    delta = choice.get("delta") or {}
+                    c = delta.get("content")
+                    if c:
+                        content_parts.append(c)
+                    _merge_tool_call_delta(tool_calls, delta.get("tool_calls"))
+                if d.get("usage"):
+                    usage = d["usage"]
             check_cancelled()
-            if perf_counter() > deadline:
-                raise LLMCallTimeout(
-                    f"LLM 流式响应超过 {call_timeout:.0f}s 总时限（滴流疑似"
-                    "端点假死，掐断重试）")
-            d = chunk.model_dump() if hasattr(chunk, "model_dump") else {}
-            response_model = d.get("model") or response_model
-            choices = d.get("choices", [])
-            if choices:
-                choice = choices[0]
-                if choice.get("finish_reason") is not None:
-                    finish_reason = choice["finish_reason"]
-                delta = choice.get("delta") or {}
-                c = delta.get("content")
-                if c:
-                    content_parts.append(c)
-                _merge_tool_call_delta(tool_calls, delta.get("tool_calls"))
-            if d.get("usage"):
-                usage = d["usage"]
+    except Exception as exc:
+        if cancellation is not None and cancellation.is_set():
+            raise asyncio.CancelledError() from exc
+        raise
     finally:
         watchdog.cancel()
         close = getattr(stream, "close", None)
@@ -238,7 +268,8 @@ class OpenAIClient:
             # （总时限守卫在 _drain_stream：逐 chunk 检查累计耗时，超限掐断）
             endpoint = sdk.with_options(max_retries=0) if scheduled() else sdk
             stream = endpoint.chat.completions.create(**kwargs)
-            return _drain_stream(stream, self.call_timeout, model)
+            return _drain_stream(stream, self.call_timeout, model,
+                                 cancellation_signal())
 
         return transport
 
@@ -277,7 +308,7 @@ class OpenAIClient:
         不占在途槽（信号量在每次尝试的 finally 先归还）。
         """
         self._initialize()
-        time.sleep(self.request_interval)
+        _interruptible_sleep(self.request_interval)
 
         last_err: Exception | None = None
         use_json = json_mode
@@ -287,11 +318,14 @@ class OpenAIClient:
             # （排队仅计入外层 complete 总时长）；口径取舍——传输计时纯净
             # 利于端点健康归因，排队归因靠 meta.llm_max_inflight 与外层总时长
             if self.inflight_sem is not None:
-                self.inflight_sem.acquire()
+                while not self.inflight_sem.acquire(timeout=0.1):
+                    check_cancelled()
             try:
+                check_cancelled()
                 with timed_request(attempt, json_mode=use_json):
                     return self._call(self._transport, messages, allow_json=use_json)
             except Exception as e:  # noqa: BLE001 —— 传输层任何异常统一处理
+                check_cancelled()
                 if use_json and _detect_json_format_error(e):
                     use_json = False   # 端点不支持 json_object → 降级后重试
                     continue
@@ -302,11 +336,12 @@ class OpenAIClient:
                     self.inflight_sem.release()
             # 退避睡眠放在 finally 归还之后：空档不占槽（spec §4.1），否则端点
             # 抖动时睡觉的请求蚕食其它 run 健康请求的全局预算
-            time.sleep(backoff)
+            _interruptible_sleep(backoff)
         return LLMResponse(content="", usage={}, raw={"error": str(last_err)}, ok=False)
 
     def _call(self, transport: Transport, messages: list[dict],
               allow_json: bool) -> LLMResponse:
+        check_cancelled()
         # function-calling 语义：tools+tool_choice 同设才启用。该模式下强制
         # 不带 response_format——json_object 会把端点锁进纯 JSON 输出，与
         # 工具调用轮互斥（正确用法是交稿轮靠提示词约束 JSON 契约）

@@ -1,4 +1,4 @@
-﻿"""联网搜索 v7（function calling 智能体）的 prompt 组装、mock 分支与
+"""联网搜索 v7（function calling 智能体）的 prompt 组装、mock 分支与
 producer 主流程测试。
 
 v7 契约：
@@ -29,6 +29,7 @@ from tagplatform.services.generation.closed.parse import LLMParseError
 from tagplatform.services.generation.websearch.prompts import (
     BOCHA_SEARCH_TOOL_SCHEMA,
     BAIDU_SEARCH_TOOL_SCHEMA,
+    DOUBAN_AWARDS_TOOL_SCHEMA,
     MAX_TOOL_ROUNDS_V7,
     WEBSEARCH_SUMMARY_RETRY_HINT,
     WEBSEARCH_V7_FORCE_FINALIZE_HINT,
@@ -74,6 +75,7 @@ def test_agent_messages_shape():
     assert "- 标签：g1｜金鸡奖｜val_generalized｜影片获得的金鸡奖各奖项全称" in text
     assert "## 工具使用规则" in text
     assert str(MAX_TOOL_ROUNDS_V7) in text
+    assert "摘要被截断" in text and "定向再查" in text  # 枚举页截断指引（2026-12-23）
     assert "## 联网检索资料" not in text
 
 
@@ -87,6 +89,20 @@ def test_tool_schemas_align_with_execution_contract():
         assert fn["parameters"]["properties"]["max_results"]["maximum"] == 10
     assert BOCHA_SEARCH_TOOL_SCHEMA["function"]["name"] == "bocha_search"
     assert BAIDU_SEARCH_TOOL_SCHEMA["function"]["name"] == "baidu_search"
+
+
+def test_douban_awards_schema_shape():
+    """豆瓣获奖页工具 schema：function 形态、award 必填（无 max_results）。"""
+    fn = DOUBAN_AWARDS_TOOL_SCHEMA["function"]
+    assert DOUBAN_AWARDS_TOOL_SCHEMA["type"] == "function"
+    assert fn["name"] == "douban_awards"
+    assert fn["parameters"]["required"] == ["award"]
+    assert fn["parameters"]["properties"]["award"]["type"] == "string"
+    assert "max_results" not in fn["parameters"]["properties"]
+    # 工具规则引导模型优先用豆瓣腿（2026-12-24）
+    messages = build_websearch_agent_messages(
+        "示例电影", dir_name="获奖情况/荣誉", description="", tags=_v7_tags())
+    assert "douban_awards" in messages[0]["content"]
 
 
 # ---- mock 分支 ----
@@ -297,7 +313,7 @@ def test_v7_baidu_tool_executable(content_fixture):
 
 
 def test_v7_force_finalize_at_round_cap(content_fixture):
-    """轮次上限：连续 5 轮工具调用后强制交稿（forced_finalize 留痕）。"""
+    """轮次上限：连续工具调用到 MAX_TOOL_ROUNDS_V7 轮后强制交稿。"""
     _seed_library_v7()
 
     class _AlwaysToolLLM(_AgentLLM):
@@ -368,6 +384,86 @@ def test_v7_parse_retry_with_hint(content_fixture):
     assert out  # 重试走 mock 交稿 → 有产出
 
 
+def test_v7_citation_retry_recovers_dropped_row(content_fixture):
+    """引用补救：交稿格式合法但有「未引用有效资料」被过滤的行 → 追加
+    针对性提示重交一次，补写 [n] 的新行并入产出（首轮 kept 沿用去重
+    状态），审计记 citation_retried/citation_retry_recovered。"""
+    _seed_library_v7()
+
+    class _NoCiteFinalLLM(_AgentLLM):
+        def __init__(self):
+            super().__init__()
+            self.final_count = 0
+
+        def complete(self, messages, run_id):
+            has_tool = any(m.get("role") == "tool" for m in messages)
+            if has_tool:
+                self.final_count += 1
+                self.turns.append([dict(m) for m in messages])
+                if self.final_count == 1:
+                    # 首次交稿：tag_novel 理由无 [n]（触发引用补救）
+                    return LLMResponse(content=json.dumps({"tags": [
+                        {"tag_id": "tag_novel", "tag_name": "小说改编",
+                         "reason": "资料说改编自小说"}]},
+                        ensure_ascii=False), usage={}, raw={}, ok=True)
+                if "reason 未引用有效资料编号" in str(
+                        messages[-1].get("content")):
+                    # 引用补救轮：补写 [1] 的同款行
+                    return LLMResponse(content=json.dumps({"tags": [
+                        {"tag_id": "tag_novel", "tag_name": "小说改编",
+                         "reason": "资料说改编自小说 [1]"}]},
+                        ensure_ascii=False), usage={}, raw={}, ok=True)
+            return super().complete(messages, run_id)
+
+    calls: list[dict] = []
+    pages = [_page("示例电影", "改编自同名小说。")]
+    audit, llm = {}, _NoCiteFinalLLM()
+    out = _produce_v7(content_fixture,
+                      _routing_transport(pages, calls=calls), llm,
+                      policy=GenerationPolicy(dir_ids=["dir_source"],
+                                               websearch_flow="v7"),
+                      audit=audit)
+    source = audit["directories"][0]
+    assert source["citation_retried"] is True
+    assert source["citation_retry_recovered"] == 1
+    # 补救提示出现在消息尾（前面回填首次交稿原文）
+    retry_turn = llm.turns[-1]
+    assert retry_turn[-1]["role"] == "user"
+    assert "reason 未引用有效资料编号" in retry_turn[-1]["content"]
+    # 产出里有补写引用后的 tag_novel（首轮被滤、补救轮产出）
+    assert any(t.tag_id == "tag_novel" for t in out)
+    # dropped 审计：首轮引用被滤 + 补救轮无被滤（去重/引用都过）
+    causes = [d["cause"] for d in source["dropped"]]
+    assert causes.count("未引用有效资料") == 1
+
+
+def test_v7_citation_retry_not_triggered_without_citation_drops(
+        content_fixture):
+    """交稿全部行通过校验（无 CAUSE_CITATION）→ 不触发引用补救。"""
+    _seed_library_v7()
+
+    class _CountingLLM(_AgentLLM):
+        def __init__(self):
+            super().__init__()
+            self.final_count = 0
+
+        def complete(self, messages, run_id):
+            if any(m.get("role") == "tool" for m in messages):
+                self.final_count += 1
+            return super().complete(messages, run_id)
+
+    calls: list[dict] = []
+    pages = [_page("示例电影", "《示例电影》获第58届金马奖最佳影片。")]
+    audit, llm = {}, _CountingLLM()
+    _produce_v7(content_fixture,
+                _routing_transport(pages, calls=calls), llm,
+                policy=GenerationPolicy(dir_ids=["dir_award"],
+                                         websearch_flow="v7"),
+                audit=audit)
+    assert "citation_retried" not in audit["directories"][0]
+    assert llm.final_count == 1  # 只有首次交稿，无补救调用
+
+
 def test_v7_parse_failure_skips_directory(content_fixture):
     """两次交稿都解析失败 → LLMParseError 由 per_dir 兜底降级为该目录零
     产出（dir_error 留痕），不牵连其他目录。"""
@@ -418,7 +514,8 @@ def test_v7_zero_network_skips_before_any_llm_call(content_fixture):
 
 def test_v7_no_tools_configured_skips(content_fixture):
     """选中供应商 key 缺失 → 无可用工具，目录跳过（skipped_reason 带
-    供应商口径留痕；不静默回退另一家——即使另一家 key 在也不注册）。"""
+    供应商口径留痕；不静默回退另一家——即使另一家 key 在也不注册）。
+    豆瓣腿随开关关闭（该测试只验证搜索供应商口径）。"""
     _seed_library_v7()
     calls: list[dict] = []
     audit: dict = {}
@@ -426,7 +523,9 @@ def test_v7_no_tools_configured_skips(content_fixture):
                       _AgentLLM(), audit=audit,
                       settings=Settings(bocha_search_api_key="",
                                         baidu_search_api_key="",
-                                        bocha_search_mode="web", _env_file=None))
+                                        bocha_search_mode="web",
+                                        douban_awards_enabled=False,
+                                        _env_file=None))
     assert out == [] and calls == []
     assert all("搜索工具未配置" in d["skipped_reason"]
                for d in audit["directories"])
@@ -440,7 +539,9 @@ def test_v7_no_tools_configured_skips(content_fixture):
                       audit=audit,
                       settings=Settings(bocha_search_api_key="bocha-key",
                                         baidu_search_api_key="",
-                                        bocha_search_mode="web", _env_file=None))
+                                        bocha_search_mode="web",
+                                        douban_awards_enabled=False,
+                                        _env_file=None))
     assert out == [] and calls == []
     assert all("搜索工具未配置" in d["skipped_reason"]
                for d in audit["directories"])
@@ -622,7 +723,7 @@ def test_v7_client_swaps_to_function_calling_client():
     """v7 换装：镜像主 LLM 参数 + **选中供应商单个**工具 schema +
     tool_choice="auto" + 不设 max_tokens + inflight_sem 继承（llm 须为
     真实 OpenAIClient——生产链 produce 收到的恒是 make_llm_client 产物，
-    其余替身原样复用）。"""
+    其余替身原样复用）。豆瓣获奖页 schema 随开关并列下发（默认开）。"""
     from types import SimpleNamespace
 
     from tagplatform.capabilities.llm import OpenAIClient
@@ -641,15 +742,23 @@ def test_v7_client_swaps_to_function_calling_client():
     assert swapped is not llm
     assert swapped.model == "Qwen3.8-27B"
     assert swapped.temperature == 0.2
-    assert swapped.tools == [BOCHA_SEARCH_TOOL_SCHEMA]
+    assert swapped.tools == [BOCHA_SEARCH_TOOL_SCHEMA,
+                             DOUBAN_AWARDS_TOOL_SCHEMA]
     assert swapped.tool_choice == "auto"
     assert swapped.max_tokens is None
     assert swapped.inflight_sem is inflight
     assert swapped.extra_body == {"chat_template_kwargs": {"enable_thinking": False}}
-    # 选中 baidu → 单发 baidu schema（不双开）
+    # 选中 baidu → baidu schema + 豆瓣腿（不双开供应商）
     swapped_baidu = WebSearchProducer()._client(settings, llm, flow="v7",
                                                 provider="baidu")
-    assert swapped_baidu.tools == [BAIDU_SEARCH_TOOL_SCHEMA]
+    assert swapped_baidu.tools == [BAIDU_SEARCH_TOOL_SCHEMA,
+                                    DOUBAN_AWARDS_TOOL_SCHEMA]
+    # 豆瓣腿关闭 → 仅供应商 schema
+    no_douban = WebSearchProducer()._client(
+        Settings(bocha_search_api_key="bocha-key",
+                 bocha_search_mode="web", douban_awards_enabled=False,
+                 _env_file=None), llm, flow="v7", provider="bocha")
+    assert no_douban.tools == [BOCHA_SEARCH_TOOL_SCHEMA]
     # 供应商无 v7 schema（wikipedia）→ 原样复用（不下发工具）
     assert WebSearchProducer()._client(
         settings, llm, flow="v7", provider="wikipedia") is llm
@@ -675,25 +784,37 @@ def test_v7_client_reuses_llm_for_mock_and_zero_network():
 
 def test_v7_tools_single_provider_registration():
     """工具表二选一：`_v7_tools` 只注册 policy.search_provider 选中的一家
-    （bocha 选中时 bocha key 缺失 → 空表，即使 baidu key 在也不回退；
-    baidu 同理；wikipedia 无 v7 工具 → 空表）。"""
+    （bocha 选中时 bocha key 缺失 → 搜索腿空，即使 baidu key 在也不回退；
+    baidu 同理；wikipedia 无 v7 工具 → 搜索腿空）。豆瓣获奖页腿随开关
+    恒注册（默认开，与供应商选择正交）。"""
     producer = WebSearchProducer()
     both_keys = Settings(bocha_search_api_key="bocha-key",
                          bocha_search_mode="web",
                          baidu_search_api_key="baidu-key", _env_file=None)
-    # bocha 选中 → 只注册 bocha_search
-    assert list(producer._v7_tools(both_keys, "bocha")) == ["bocha_search"]
-    # baidu 选中 → 只注册 baidu_search
-    assert list(producer._v7_tools(both_keys, "baidu")) == ["baidu_search"]
-    # 选中家 key 缺失 → 空表（另一家 key 在也不回退）
-    assert producer._v7_tools(
+    # bocha 选中 → bocha_search + douban_awards
+    assert list(producer._v7_tools(both_keys, "bocha")) == [
+        "bocha_search", "douban_awards"]
+    # baidu 选中 → baidu_search + douban_awards
+    assert list(producer._v7_tools(both_keys, "baidu")) == [
+        "baidu_search", "douban_awards"]
+    # 选中家 key 缺失 → 只剩豆瓣腿（另一家 key 在也不回退）
+    no_bocha = producer._v7_tools(
         Settings(bocha_search_api_key="", baidu_search_api_key="baidu-key",
-                 _env_file=None), "bocha") == {}
-    assert producer._v7_tools(
+                 _env_file=None), "bocha")
+    assert list(no_bocha) == ["douban_awards"]
+    no_baidu = producer._v7_tools(
         Settings(bocha_search_api_key="bocha-key", baidu_search_api_key="",
-                 bocha_search_mode="web", _env_file=None), "baidu") == {}
-    # wikipedia 在 v7 无 function 工具 → 空表
-    assert producer._v7_tools(both_keys, "wikipedia") == {}
+                 bocha_search_mode="web", _env_file=None), "baidu")
+    assert list(no_baidu) == ["douban_awards"]
+    # 豆瓣腿关闭 → 仅供应商工具（回到 2026-12-23 行为）
+    assert list(producer._v7_tools(
+        Settings(bocha_search_api_key="bocha-key",
+                 baidu_search_api_key="", bocha_search_mode="web",
+                 douban_awards_enabled=False,
+                 _env_file=None), "bocha")) == ["bocha_search"]
+    # wikipedia 在 v7 无 function 工具 → 仅豆瓣腿
+    assert list(producer._v7_tools(both_keys, "wikipedia")) == [
+        "douban_awards"]
 
 
 def test_v7_site_include_defaults(content_fixture):
@@ -711,3 +832,164 @@ def test_v7_site_include_defaults(content_fixture):
                     search_include_sites="1905.com|mtime.com", _env_file=None))
     bocha = [c for c in calls if "bocha.cn" in c["url"]][0]
     assert bocha["body"]["include"] == "1905.com|mtime.com"
+
+
+# ---- 豆瓣获奖页直查腿（2026-12-24：金球/电影节枚举页摘要覆盖缺口）----
+
+
+def _douban_page() -> str:
+    """豆瓣 awards 页桩（金球三节 + li/dt/dd 条目，按真实页面形状）。
+
+    条目正文拼起来超 800 字符——真实 GG 电影节节 448-517 字符、
+    venice 其它奖项节 815-1471 字符，整页常超 800；这里用长片名撑出
+    800+ 的整页正文，验证豆瓣腿不受搜索摘要 800 截断。
+    """
+    filler = "某影片很长很长的中文片名与英文名对照" * 10  # ~300 字/条
+    rows = "".join(
+        f"<li><dt>提名奖{i}</dt><dd>{filler}{i}</dd></li>" for i in range(5))
+    return (
+        "<html><body>"
+        "<h4>电影类</h4>"
+        "<ul>"
+        "<li><dt>最佳剧情片</dt><dd>《爱》（第2</dd></li>"
+        "<li><dt>剧情片最佳男主角</dt><dd>摩根·弗里曼《逍遥法外》</dd></li>"
+        "<li><dt>剧情片最佳女主角</dt><dd>梅丽尔·斯特里普《苏菲的选择》</dd></li>"
+        "</ul>"
+        "<h4>电视类</h4>"
+        "<ul><li><dt>最佳剧情类剧集</dt><dd>《adena》</li></ul>"
+        "<h4>其它奖项</h4>"
+        f"<ul>{rows}</ul>"
+        "</body></html>"
+    )
+
+
+class _DoubanFirstLLM(_AgentLLM):
+    """首轮发 douban_awards 调用的替身（模拟模型按规则 b) 的行为）。"""
+
+    def __init__(self, arguments_key: str = "award"):
+        super().__init__()
+        self._arguments_key = arguments_key
+
+    def complete(self, messages, run_id):
+        if not any(m.get("role") == "tool" for m in messages):
+            resp = LLMResponse(content="", usage={}, raw={}, ok=True,
+                               tool_calls=[{
+                                   "id": "t-douban", "type": "function",
+                                   "function": {
+                                       "name": "douban_awards",
+                                       "arguments": json.dumps(
+                                           {self._arguments_key: "第40届金球奖"},
+                                           ensure_ascii=False)}}])
+            self.turns.append([dict(m) for m in messages])
+            return resp
+        return super().complete(messages, run_id)
+
+
+def test_v7_douban_awards_fetch_error_feedback(content_fixture, monkeypatch):
+    """豆瓣腿抓取失败：ok=False 错误回执进 role=tool（文案指向改用搜索
+    工具），目录不失败——模型可按错误回执换 bocha_search 继续。"""
+    _seed_library_v7()
+    from tagplatform.capabilities.tools import douban_awards as mod
+
+    monkeypatch.setattr(mod, "_cached_fetch", lambda slug, n: None)
+    calls: list[dict] = []
+    pages = [_page("示例电影", "《示例电影》获第58届金马奖最佳影片。")]
+    audit, llm = {}, _DoubanFirstLLM()
+    out = _produce_v7(content_fixture,
+                      _routing_transport(pages, calls=calls), llm,
+                      policy=GenerationPolicy(dir_ids=["dir_award"],
+                                               websearch_flow="v7"),
+                      audit=audit)
+    award = audit["directories"][0]
+    douban_rounds = [r for r in award["tool_rounds"]
+                     if r["tool"] == "douban_awards"]
+    assert len(douban_rounds) == 1
+    assert douban_rounds[0]["query"] == "第40届金球奖"
+    # 抓取失败 → 错误回执，hit_count=0，目录不失败
+    assert douban_rounds[0]["hit_count"] == 0
+    assert "豆瓣获奖页抓取失败" in douban_rounds[0]["error"]
+    tool_reply = next(m for m in llm.turns[1] if m.get("role") == "tool")
+    assert "获奖名单查询失败" in tool_reply["content"]
+    assert award["dir_error"] == ""
+
+
+def test_v7_douban_awards_fetch_injected(content_fixture, monkeypatch):
+    """豆瓣腿命中路径：注入 fetch 桩 → 整页枚举进资料池（绕 800 截断）、
+    资料行编号 [1] 回填、审计 hits 带豆瓣源。"""
+    _seed_library_v7()
+    from tagplatform.capabilities.tools import douban_awards as mod
+
+    monkeypatch.setattr(mod, "_cached_fetch", lambda slug, n: _douban_page())
+    calls: list[dict] = []
+    audit, llm = {}, _DoubanFirstLLM()
+    out = _produce_v7(content_fixture,
+                      _routing_transport(calls=calls), llm,
+                      policy=GenerationPolicy(dir_ids=["dir_award"],
+                                               websearch_flow="v7"),
+                      audit=audit)
+    award = audit["directories"][0]
+    douban_rounds = [r for r in award["tool_rounds"]
+                     if r["tool"] == "douban_awards"]
+    assert len(douban_rounds) == 1 and douban_rounds[0]["hit_count"] == 1
+    # 命中正文 = 整页枚举（含全部三个分节条目，未截断到 800）
+    hit = award["hits"][0]
+    assert hit["title"] == "豆瓣第40届金球奖获奖名单"
+    assert "最佳剧情片：《爱》（第2" in hit["text"]
+    assert "剧情片最佳男主角：摩根·弗里曼" in hit["text"]
+    assert "提名奖4" in hit["text"]
+    assert len(hit["text"]) > 800  # 绕开搜索摘要口径的截断
+    # 资料行编号 [1] 回填
+    finalize_turn = llm.turns[-1]
+    tool_reply = next(m for m in finalize_turn if m.get("role") == "tool")
+    assert "- [1] 豆瓣第40届金球奖获奖名单" in tool_reply["content"]
+    # queries 审计聚合 award 值
+    assert award["queries"] == ["第40届金球奖"]
+    assert out
+
+
+def test_v7_douban_awards_query_key_tolerated(content_fixture, monkeypatch):
+    """模型把 douban_awards 参数名写成 query（搜索腿同形键名笔误，
+    run-ee71 实测过）：producer 容错取值，照常执行不浪费轮次。"""
+    _seed_library_v7()
+    from tagplatform.capabilities.tools import douban_awards as mod
+
+    monkeypatch.setattr(mod, "_cached_fetch", lambda slug, n: _douban_page())
+    calls: list[dict] = []
+    audit, llm = {}, _DoubanFirstLLM(arguments_key="query")
+    out = _produce_v7(content_fixture,
+                      _routing_transport(calls=calls), llm,
+                      policy=GenerationPolicy(dir_ids=["dir_award"],
+                                               websearch_flow="v7"),
+                      audit=audit)
+    award = audit["directories"][0]
+    douban_rounds = [r for r in award["tool_rounds"]
+                     if r["tool"] == "douban_awards"]
+    assert len(douban_rounds) == 1 and douban_rounds[0]["hit_count"] == 1
+    assert douban_rounds[0]["query"] == "第40届金球奖"
+    assert douban_rounds[0]["error"] == ""
+    assert out
+
+
+def test_v7_douban_awards_disabled_by_settings(content_fixture):
+    """豆瓣腿关闭（douban_awards_enabled=False）：模型调 douban_awards
+    → 「工具未注册」回执（错误列出可用工具），目录不失败。"""
+    _seed_library_v7()
+    calls: list[dict] = []
+    audit, llm = {}, _DoubanFirstLLM()
+    out = _produce_v7(content_fixture, _routing_transport(calls=calls), llm,
+                      policy=GenerationPolicy(dir_ids=["dir_award"],
+                                              websearch_flow="v7"),
+                      audit=audit,
+                      settings=Settings(
+                          bocha_search_api_key="bocha-key",
+                          bocha_search_mode="web",
+                          baidu_search_api_key="baidu-key",
+                          douban_awards_enabled=False, _env_file=None))
+    award = audit["directories"][0]
+    douban_rounds = [r for r in award["tool_rounds"]
+                     if r["tool"] == "douban_awards"]
+    assert len(douban_rounds) == 1
+    assert douban_rounds[0]["error"] == "工具未注册"
+    tool_reply = next(m for m in llm.turns[1] if m.get("role") == "tool")
+    assert "bocha_search" in tool_reply["content"]
+    assert award["dir_error"] == ""

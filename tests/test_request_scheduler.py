@@ -186,7 +186,8 @@ def test_interval_is_shared_by_concurrent_requests():
         start = loop.time()
         results = await join(*(scheduler().complete(client, [], str(i), "stage1") for i in range(3)))
         assert all(r.ok for r in results)
-        assert loop.time() - start >= 0.079
+        # 理论下限 2×40ms；Windows 定时器有毫秒级削峰，保留 5ms 容差。
+        assert loop.time() - start >= 0.075
 
     run_sync(run(), 3)
 

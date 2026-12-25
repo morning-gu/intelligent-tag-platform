@@ -405,11 +405,10 @@ def _summarize_row(
             return drop(CAUSE_DUPLICATE)
         values.add(key)
     else:
-        # 固定值整个目录只收一条（2026-12-18 用户口径：互斥分类固定取
-        # 最贴切的一个，不再沿用目录描述「改编类可多选」的旧口径）——
-        # 首条通过校验的固定值行占位，后续固定值行（不同 tag_id 一样）
-        # 判重复。引用校验先于占位，坏行不占名额（与泛化值口径对称）
-        if seen_fixed:
+        # 固定值按 tag_id 去重（2026-12-23 用户口径：多项有据时逐项
+        # 分别输出——同一 tag_id 只收一条，不同 tag_id 都可产出）；引用
+        # 校验先于占位，坏行不占名额（与泛化值口径对称）
+        if tag.tag_id in seen_fixed:
             return drop(CAUSE_DUPLICATE)
         seen_fixed.add(tag.tag_id)
     return SummaryTag(tag=tag, name=name, reason=reason, refs=refs)
@@ -420,6 +419,7 @@ def parse_websearch_summary(
     *,
     tags_by_id: Mapping[str, TagDef],
     hit_count: int,
+    prior_kept: tuple[SummaryTag, ...] = (),
 ) -> WebSearchSummaryOutput:
     """解析归纳分支的 `{"tags": [...]}`；单条不合格按序过滤并记原因。
 
@@ -434,20 +434,31 @@ def parse_websearch_summary(
        `MAX_NAME_CHARS` 字、不是占位词、不等于泛化标签名 →
        `CAUSE_NAME`）；固定值名称统一写成库内名称；
     4. 引用里至少有一个编号落在 1..hit_count → 否则 `CAUSE_CITATION`；
-    5. 去重（只在通过引用校验后执行）：**固定值整个目录只收一条**
-       （2026-12-18 用户口径：互斥分类固定取最贴切的一个）；泛化值同一
-       目录内按空白归一名一条
+    5. 去重（只在通过引用校验后执行）：**固定值同一 tag_id 只收一条**
+       （2026-12-23 用户口径：多项有据时逐项分别输出，不同 tag_id 都可
+       产出）；泛化值同一目录内按空白归一名一条
        （`CAUSE_DUPLICATE`），实际值保留去首尾空白的原串。
 
     结构性问题（非 JSON 对象、tags 不是数组）抛 `LLMParseError`，缺键与
     null 视为无产出。引用提取用模型给出的完整 reason；存入
     `SummaryTag.reason` 时截到 `MAX_SUMMARY_REASON_CHARS` 字。
+
+    `prior_kept`：引用补救重交轮（producer 检测到 `CAUSE_CITATION` 后
+    让模型补写 [n] 再交一次）传入首次交稿的 kept——其去重名额沿用首轮
+    状态，补救轮里重复输出首轮已产出的行按 `CAUSE_DUPLICATE` 过滤，
+    只有新行（补写了引用的原被滤行）可产出。
     """
     rows = _rows(_load_object(content))
     kept: list[SummaryTag] = []
     dropped: list[DroppedTag] = []
     seen_fixed: set[str] = set()
     seen_values: dict[str, set[str]] = {}  # dir_id -> 归一名（casefold）集合
+    for item in prior_kept:
+        if item.tag.tag_type == "val_generalized":
+            seen_values.setdefault(item.tag.dir_id, set()).add(
+                normalize_name(item.name).casefold())
+        else:
+            seen_fixed.add(item.tag.tag_id)
     for row in rows:
         outcome = _summarize_row(row, tags_by_id=tags_by_id,
                                  hit_count=hit_count, seen_fixed=seen_fixed,
