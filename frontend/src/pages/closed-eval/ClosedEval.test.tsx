@@ -998,7 +998,10 @@ describe('ClosedEval 闭环评测页', () => {
     expect(screen.getByRole('checkbox', { name: 'LLM排序' })).toBeChecked()
     expect(screen.getByRole('radio', { name: '全局保留' })).toBeChecked()
     expect(screen.getByRole('radio', { name: '分目录保留' })).not.toBeChecked()
-    expect(screen.getByRole('spinbutton', { name: '帧预算' })).toBeInTheDocument()
+    // 帧预算随帧档位显隐（视觉证据腿专属——剧情+台词档下结构性缺席）
+    expect(screen.queryByRole('spinbutton', { name: '帧预算' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('radio', { name: '剧情+台词+关键帧' }))
+    expect(await screen.findByRole('spinbutton', { name: '帧预算' })).toBeInTheDocument()
     expect(screen.getAllByText(/默认 10（服务端）/, { selector: '.ant-form *' }).length).toBeGreaterThan(0)
     // 帧预算三态语义提示（>0 前N中帧 / 0 纯文本 / 负 头中尾全量）
     expect(screen.getByText(/按时长取前 N 中帧/)).toBeInTheDocument()
@@ -1020,8 +1023,10 @@ describe('ClosedEval 闭环评测页', () => {
     expect(dialogue).toBeChecked()
     expect(screen.getByRole('radio', { name: '剧情+台词+关键帧' })).not.toBeChecked()
 
-    // ① 帧预算在评分与排序面板（懒渲染，展开后可查）
-    expect(screen.getByRole('spinbutton', { name: '帧预算' })).toBeInTheDocument()
+    // ① 帧预算随帧档位显隐（剧情+台词档 → 视觉腿结构性缺席 → 隐藏）
+    expect(screen.queryByRole('spinbutton', { name: '帧预算' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('radio', { name: '剧情+台词+关键帧' }))
+    expect(await screen.findByRole('spinbutton', { name: '帧预算' })).toBeInTheDocument()
 
     // ④ legacy 证据权重字段退役（evi_weights 全链退役的前端面）
     expect(screen.queryByLabelText('证据权重 A', { selector: 'input' })).not.toBeInTheDocument()
@@ -1046,7 +1051,10 @@ describe('ClosedEval 闭环评测页', () => {
     // 门控阈值 = 判定侧闸门（Srel 低于阈值整条丢弃）
     fireEvent.mouseEnter(tooltipIcon('门控阈值'))
     expect(await screen.findByRole('tooltip')).toHaveTextContent('判定侧的闸门')
-    // 筛选阈值 = 选择侧目录保底资格线（最高 Sf 严格超阈才有保底名额）
+    // 筛选阈值 = 选择侧目录保底资格线（最高 Sf 严格超阈才有保底名额）——
+    // 仅 per_dir 保留消费，切分目录保留后显形
+    fireEvent.click(screen.getByRole('radio', { name: '分目录保留' }))
+    await waitFor(() => expect(screen.getByText('筛选阈值')).toBeInTheDocument())
     fireEvent.mouseEnter(tooltipIcon('筛选阈值'))
     expect(await screen.findByRole('tooltip')).toHaveTextContent('保底资格')
   })
@@ -1061,7 +1069,8 @@ describe('ClosedEval 闭环评测页', () => {
 
     await selectDataset('genome-scores')
     await fillStartPaths()
-    // 展开评分与排序面板（帧预算新居），显式填 0（纯文本臂）——Review Focus 3
+    // 帧预算随帧档位显隐：切关键帧档后显形，显式填 0（纯文本臂）——Review Focus 3
+    fireEvent.click(screen.getByRole('radio', { name: '剧情+台词+关键帧' }))
     fireEvent.click(await screen.findByRole('button', { name: '排序配置' }))
     expandConfigPanel('召回配置')
     fireEvent.change(await screen.findByRole('spinbutton', { name: '帧预算' }), {
@@ -1084,12 +1093,62 @@ describe('ClosedEval 闭环评测页', () => {
       movies: { mode: 'all' },
       concurrency: 4,
       library_xlsx_path: '/cache/library.xlsx',
-      input_modality: 'plot_dialogue',
+      input_modality: 'plot_dialogue_frame',
       target_scopes: ['content'],
       dataset_root: '/cache/MovieTags',
       recall: { strategies: [{ type: 'vector_global' }, { type: 'llm_global' }], frame_budget: 0 },
       ranking: { strategies: [{ type: 'relevance_est' }, { type: 'llm_rank' }], retention: 'global' },
     })
+  })
+
+  it('起跑：LLM排序腿参数（观众认可 + K10）随载荷发出，缺省不携带', async () => {
+    mockIdleApis()
+    mockedStartRun.mockResolvedValue({ run_id: 'run-20261226-100000-lr01' })
+    mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+
+    await selectDataset('genome-scores')
+    await fillStartPaths()
+    expandConfigPanel('排序配置')
+    // 参数区随 llm_rank 勾选显形；判据/条数改动携带，缺省（gated/relevance）
+    // 不携带（服务端回落同值——载荷形状与既有零扰动）
+    fireEvent.click(await screen.findByRole('radio', { name: '观众认可' }))
+    fireEvent.change(await screen.findByRole('spinbutton', { name: 'LLM排序输出条数' }), {
+      target: { value: '10' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+
+    await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
+    expect(mockedStartRun.mock.calls[0]![0].ranking?.strategies).toEqual([
+      { type: 'relevance_est' },
+      { type: 'llm_rank', criterion: 'audience', top_k: 10 },
+    ])
+  })
+
+  it('起跑：取消相关性估计 → LLM排序输入域控件隐藏、载荷显式 pool（交叉校验三）', async () => {
+    mockIdleApis()
+    mockedStartRun.mockResolvedValue({ run_id: 'run-20261226-100000-lr02' })
+    mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+
+    await selectDataset('genome-scores')
+    await fillStartPaths()
+    expandConfigPanel('排序配置')
+    // 勾选相关性估计时输入域可选；判据/输出条数与相关性估计无关恒显示
+    expect(await screen.findByRole('radio', { name: '过门候选（gated）' })).toBeEnabled()
+    // 取消相关性估计 → 输入域控件隐藏（无门控序、输入恒 pool，无选择可言）
+    fireEvent.click(screen.getByRole('checkbox', { name: '相关性估计' }))
+    await waitFor(() =>
+      expect(screen.queryByRole('radio', { name: '过门候选（gated）' })).not.toBeInTheDocument())
+    expect(screen.getByRole('radio', { name: '观众认可' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+
+    await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
+    expect(mockedStartRun.mock.calls[0]![0].ranking?.strategies).toEqual([
+      { type: 'llm_rank', input_domain: 'pool' },
+    ])
   })
 
   it('起跑：评分臂组填批大小与三腿权重 → 载荷 scorer 组余两键、不含 scorer 臂值键（v5 恒走）', async () => {
@@ -2326,6 +2385,40 @@ describe('ClosedEval 闭环评测页', () => {
     const confSwitch = screen.getByRole('switch', { name: '启用置信度计算' })
     await waitFor(() => expect(confSwitch).toBeDisabled())
     expect(confSwitch).toHaveAttribute('aria-checked', 'false')
+  })
+
+  it('评分链参数联动：各参数随真实消费方显隐（评分链/帧档/保留策略）', async () => {
+    mockIdleApis()
+    mockedGetConfigDefaults.mockResolvedValue(CONFIG_DEFAULTS)
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+    openNewEvalDrawer()
+
+    expandConfigPanel('排序配置')
+    // 默认（relevance 勾选、global 保留、剧情+台词档）：评分链参数可见；
+    // 帧预算（无帧档 → 视觉腿结构性缺席）与筛选阈值（global 保留不消费）隐藏
+    expect(screen.getByRole('spinbutton', { name: '相关性批大小' })).toBeInTheDocument()
+    expect(screen.queryByRole('spinbutton', { name: '帧预算' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('spinbutton', { name: '筛选阈值' })).not.toBeInTheDocument()
+    // 取消相关性估计（粒度=全片，评分链内容级消费点消失）→ 四参数隐藏
+    fireEvent.click(screen.getByRole('checkbox', { name: '相关性估计' }))
+    await waitFor(() =>
+      expect(screen.queryByRole('spinbutton', { name: '相关性批大小' })).not.toBeInTheDocument())
+    expect(screen.queryByRole('spinbutton', { name: '评分臂证据权重 a' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('spinbutton', { name: 'Sf 权重 a' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('spinbutton', { name: '门控阈值' })).not.toBeInTheDocument()
+    // 切分目录保留 → 筛选阈值恢复（global_select 消费，与相关性估计无关）
+    fireEvent.click(screen.getByRole('radio', { name: '分目录保留' }))
+    expect(await screen.findByRole('spinbutton', { name: '筛选阈值' })).toBeInTheDocument()
+    // 切帧档但评分链仍关（relevance 未勾、粒度全片）→ 帧预算仍隐藏
+    fireEvent.click(screen.getByRole('radio', { name: '剧情+台词+关键帧' }))
+    expect(screen.queryByRole('spinbutton', { name: '帧预算' })).not.toBeInTheDocument()
+    // 勾场景级 → 挂载池打分段恢复评分链 → 评分链参数恢复；帧档齐备 → 帧预算恢复
+    fireEvent.click(screen.getByRole('checkbox', { name: '场景' }))
+    await waitFor(() =>
+      expect(screen.getByRole('spinbutton', { name: '相关性批大小' })).toBeInTheDocument())
+    expect(screen.getByRole('spinbutton', { name: '评分臂证据权重 a' })).toBeInTheDocument()
+    expect(await screen.findByRole('spinbutton', { name: '帧预算' })).toBeInTheDocument()
   })
 
   it('影片集试点 10：选中后载荷 movies.mode 为 preset10（拍板 10b）', async () => {

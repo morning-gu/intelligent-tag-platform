@@ -163,6 +163,12 @@ interface EvalFormValues {
   // 排序组（策略清单复选 + 保留策略；三组权重各拆三个数值输入，提交拼
   // "a,b,c" 串）
   rankingStrategies?: ClosedRankingStrategy['type'][]
+  // llm_rank 腿专属三参数（统一腿 2026-12-26）：判据/输出条数随 llm_rank
+  // 勾选显隐；输入域仅组合相关性估计时显示（无门控序时恒 pool，提交映射
+  // 显式携带——后端交叉校验三对缺省 gated 同罚）
+  rankInputDomain?: ClosedRankingStrategy['input_domain']
+  rankCriterion?: ClosedRankingStrategy['criterion']
+  rankTopK?: number
   retention?: 'global' | 'per_dir'
   maxTags?: number
   selectionThreshold?: number
@@ -628,15 +634,35 @@ export default function ClosedEval() {
   const recallStrategies = Form.useWatch('recallStrategies', createForm)
   const rankingStrategies = Form.useWatch('rankingStrategies', createForm)
   const targetScopesWatch = Form.useWatch('targetScopes', createForm)
+  const inputModalityWatch = Form.useWatch('inputModality', createForm)
+  const retentionWatch = Form.useWatch('retention', createForm)
   // 置信度开关禁用判据（spec §12 定案 3）：排序策略不含相关性估计 →
   // 置信度链结构性算不出（融合 Sevi）→ disabled 且值置 false
   const relevanceChecked =
     (rankingStrategies ?? ['relevance_est', 'llm_rank']).includes(
       'relevance_est')
+  // llm_rank 腿参数区显隐（统一腿 2026-12-26）：勾选 LLM排序才显示
+  // 输入域/判据/输出条数三控件
+  const llmRankSelected =
+    (rankingStrategies ?? ['relevance_est', 'llm_rank']).includes(
+      'llm_rank')
   // 挂载池供给联动（spec §5.7/§12 定案 1）：粒度含挂载级 → 全局向量
   // 强制勾选且禁用取消（挂载级候选只由向量召回产出）
   const mountScopeSelected = (targetScopesWatch ?? ['content']).some(
     (s) => s === 'scene' || s === 'character')
+  // 评分链参数显隐（2026-12-26）：相关性批大小/证据权重/Sf 权重/门控阈值
+  // 由评分链消费——内容级评分链 = relevance_est 腿 + 挂载池打分段；两者
+  // 都不在（未勾相关性估计且粒度纯全片）→ 参数整组隐藏
+  const scoringChainOn = relevanceChecked || mountScopeSelected
+  // 帧预算显隐（2026-12-26）：视觉证据腿专属消费（scorer 帧 parts）——
+  // 需帧档位且评分链在；rerank/召回材料（relevance_material）纯文本
+  // 不含帧，帧预算对其无实效
+  const frameBudgetOn =
+    (inputModalityWatch ?? 'plot_dialogue') === 'plot_dialogue_frame'
+    && scoringChainOn
+  // 筛选阈值显隐（2026-12-26）：仅 per_dir 保留策略消费（global 走
+  // top_select 不读阈值；挂载级 select_mount_rows 只吃 cap）
+  const selectionThresholdOn = (retentionWatch ?? 'global') === 'per_dir'
 
   // 标签库下拉数据源（闭环策略化 T8，spec §9.1 拍板 10a）：Modal 打开时
   // 按生效根拉一次；失败静默降级（AutoComplete 自由输入兜底=手填路径）
@@ -983,8 +1009,29 @@ export default function ClosedEval() {
       frame_budget: values.frameBudget,
     })
     if (recall !== undefined) req.recall = recall
+    // llm_rank 腿三参数（统一腿 2026-12-26）：缺省值不携带（服务端回落
+    // 同值——gated/relevance/20，与既有载荷形状零扰动）；仅在与缺省不同
+    // 或校验强制时携带——未选相关性估计必须显式 pool（交叉校验三对缺省
+    // gated 同罚）
+    const relevanceInList = rankingTypes.includes('relevance_est')
     const ranking = pruneEmpty<ClosedRankingConfig>({
-      strategies: rankingTypes.map((type) => ({ type })),
+      strategies: rankingTypes.map((type) => {
+        if (type !== 'llm_rank') return { type }
+        const entry: ClosedRankingStrategy = { type }
+        if (!relevanceInList) {
+          entry.input_domain = 'pool'
+        } else if (values.rankInputDomain != null
+                   && values.rankInputDomain !== 'gated') {
+          entry.input_domain = values.rankInputDomain
+        }
+        if (values.rankCriterion != null && values.rankCriterion !== 'relevance') {
+          entry.criterion = values.rankCriterion
+        }
+        if (values.rankTopK != null) {
+          entry.top_k = values.rankTopK
+        }
+        return entry
+      }),
       retention: values.retention ?? 'global',
       max_tags: values.maxTags,
       selection_threshold: values.selectionThreshold,
@@ -1579,10 +1626,59 @@ export default function ClosedEval() {
                         name="rankingStrategies"
                         label="排序策略（可多选，组合=RRF 融合，k=60）"
                         initialValue={['relevance_est', 'llm_rank']}
-                        extra="LLM排序带 reason 重排过门候选；单独使用时重排全部召回标签（无门控）"
+                        extra="LLM排序带 reason 重排；腿专属参数（输入域/判据/输出条数）见下方"
                       >
                         <Checkbox.Group aria-label="排序策略" options={[...RANK_STRATEGY_OPTIONS]} />
                       </Form.Item>
+                      {llmRankSelected && (
+                        <>
+                          {/* 输入域仅组合相关性估计时可选（交叉校验三：
+                              无门控序时输入恒 pool，控件不展示） */}
+                          {relevanceChecked && (
+                            <Form.Item
+                              name="rankInputDomain"
+                              label="LLM排序输入域"
+                              initialValue="gated"
+                              tooltip="gated=重排过门候选（RRF 融合）；pool=重排全召回池（独立于相关性估计——不改变可产出集，只经 RRF 重新加权过门标签）"
+                            >
+                              <Radio.Group
+                                aria-label="LLM排序输入域"
+                                options={[
+                                  { value: 'gated', label: '过门候选（gated）' },
+                                  { value: 'pool', label: '全召回池（pool）' },
+                                ]}
+                              />
+                            </Form.Item>
+                          )}
+                          <Form.Item
+                            name="rankCriterion"
+                            label="LLM排序判据"
+                            initialValue="relevance"
+                            tooltip="relevance=与影片内容最相关（REF 口径）；audience=普通观众最可能用来描述影片（观众认可，12-20 比较式 spike 判据）"
+                          >
+                            <Radio.Group
+                              aria-label="LLM排序判据"
+                              options={[
+                                { value: 'relevance', label: '内容相关' },
+                                { value: 'audience', label: '观众认可' },
+                              ]}
+                            />
+                          </Form.Item>
+                          <Form.Item
+                            name="rankTopK"
+                            label="LLM排序输出条数 K"
+                            tooltip="重排腿输出的有序条数上限（进 RRF 的名次信息量）；默认 20（服务端）"
+                          >
+                            <InputNumber
+                              aria-label="LLM排序输出条数"
+                              min={1}
+                              max={50}
+                              precision={0}
+                              style={{ width: '100%' }}
+                            />
+                          </Form.Item>
+                        </>
+                      )}
                       <Form.Item
                         name="retention"
                         label="保留策略"
@@ -1597,70 +1693,82 @@ export default function ClosedEval() {
                           ]}
                         />
                       </Form.Item>
-                      <Form.Item
-                        name="relevanceBatch"
-                        label="相关性批大小"
-                        tooltip="v5 relevance 腿单批打分的候选数（服务端缺省 25；慢端点下建议调小到 10，防单批流式超 300s 时限）"
-                        extra={defaultBadge(configDefaults, 'relevance_batch')}
-                      >
-                        <InputNumber
-                          aria-label="相关性批大小"
-                          min={1}
-                          precision={0}
-                          style={{ width: '100%' }}
-                        />
-                      </Form.Item>
-                      <Form.Item
-                        name="frameBudget"
-                        label="帧预算"
-                        extra={`${FRAME_BUDGET_HINT} · ${defaultBadge(configDefaults, 'frame_budget')}`}
-                      >
-                        <InputNumber
-                          aria-label="帧预算"
-                          precision={0}
-                          style={{ width: '100%' }}
-                        />
-                      </Form.Item>
-                      <WeightTripleItem
-                        label="评分臂证据权重"
-                        ariaPrefix="评分臂证据权重"
-                        extra={`${weightsBadge(configDefaults, 'scorer_evi_weights')}（desc / dialogue / visual；visual=0 不调用视觉腿）`}
-                        names={['scorerEviA', 'scorerEviB', 'scorerEviC']}
-                      />
-                      <Form.Item
-                        name="selectionThreshold"
-                        label="筛选阈值"
-                        tooltip="选择侧的目录保底资格线：目录内最高 Sf 严格超过此值才享有保底名额，否则该目录只走全局补足（与门控阈值不同层——门控决定标签能否进池，本阈值决定目录有无保底）"
-                        extra={defaultBadge(configDefaults, 'selection_threshold')}
-                      >
-                        <InputNumber
-                          aria-label="筛选阈值"
-                          min={0}
-                          max={1}
-                          step={0.05}
-                          style={{ width: '100%' }}
-                        />
-                      </Form.Item>
-                      <WeightTripleItem
-                        label="Sf 权重"
-                        ariaPrefix="Sf 权重"
-                        extra={weightsBadge(configDefaults, 'sf_weights')}
-                        names={['sfA', 'sfB', 'sfC']}
-                      />
-                      <Form.Item
-                        name="gateThreshold"
-                        label="门控阈值"
-                        tooltip="判定侧的闸门：relevance 归一分（Srel）低于此值的标签整条丢弃（0.75 ≡ relevance≥4 过门；与筛选阈值不同层——本阈值决定进池，筛选阈值决定目录保底资格）"
-                        extra={defaultBadge(configDefaults, 'gate_threshold')}
-                      >
-                        <InputNumber
-                          aria-label="门控阈值"
-                          min={0}
-                          max={1}
-                          step={0.05}
-                          style={{ width: '100%' }}
-                        />
-                      </Form.Item>
+                      {scoringChainOn && (
+                        <>
+                          <Form.Item
+                            name="relevanceBatch"
+                            label="相关性批大小"
+                            tooltip="v5 relevance 腿单批打分的候选数（服务端缺省 25；慢端点下建议调小到 10，防单批流式超 300s 时限）"
+                            extra={defaultBadge(configDefaults, 'relevance_batch')}
+                          >
+                            <InputNumber
+                              aria-label="相关性批大小"
+                              min={1}
+                              precision={0}
+                              style={{ width: '100%' }}
+                            />
+                          </Form.Item>
+                          <WeightTripleItem
+                            label="评分臂证据权重"
+                            ariaPrefix="评分臂证据权重"
+                            extra={`${weightsBadge(configDefaults, 'scorer_evi_weights')}（desc / dialogue / visual；visual=0 不调用视觉腿）`}
+                            names={['scorerEviA', 'scorerEviB', 'scorerEviC']}
+                          />
+                        </>
+                      )}
+                      {frameBudgetOn && (
+                        <Form.Item
+                          name="frameBudget"
+                          label="帧预算"
+                          extra={`${FRAME_BUDGET_HINT} · ${defaultBadge(configDefaults, 'frame_budget')}`}
+                        >
+                          <InputNumber
+                            aria-label="帧预算"
+                            precision={0}
+                            style={{ width: '100%' }}
+                          />
+                        </Form.Item>
+                      )}
+                      {selectionThresholdOn && (
+                        <Form.Item
+                          name="selectionThreshold"
+                          label="筛选阈值"
+                          tooltip="选择侧的目录保底资格线：目录内最高 Sf 严格超过此值才享有保底名额，否则该目录只走全局补足（与门控阈值不同层——门控决定标签能否进池，本阈值决定目录有无保底）"
+                          extra={defaultBadge(configDefaults, 'selection_threshold')}
+                        >
+                          <InputNumber
+                            aria-label="筛选阈值"
+                            min={0}
+                            max={1}
+                            step={0.05}
+                            style={{ width: '100%' }}
+                          />
+                        </Form.Item>
+                      )}
+                      {scoringChainOn && (
+                        <>
+                          <WeightTripleItem
+                            label="Sf 权重"
+                            ariaPrefix="Sf 权重"
+                            extra={weightsBadge(configDefaults, 'sf_weights')}
+                            names={['sfA', 'sfB', 'sfC']}
+                          />
+                          <Form.Item
+                            name="gateThreshold"
+                            label="门控阈值"
+                            tooltip="判定侧的闸门：relevance 归一分（Srel）低于此值的标签整条丢弃（0.75 ≡ relevance≥4 过门；与筛选阈值不同层——本阈值决定进池，筛选阈值决定目录保底资格）"
+                            extra={defaultBadge(configDefaults, 'gate_threshold')}
+                          >
+                            <InputNumber
+                              aria-label="门控阈值"
+                              min={0}
+                              max={1}
+                              step={0.05}
+                              style={{ width: '100%' }}
+                            />
+                          </Form.Item>
+                        </>
+                      )}
                     </>
                   ),
                 },

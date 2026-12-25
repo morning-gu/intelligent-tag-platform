@@ -195,9 +195,9 @@ from tagplatform.services.generation.closed.recall import (
 from tagplatform.services.generation.closed.recall_strategies import (
     RecallContext, run_recall_strategies)
 from tagplatform.services.generation.closed.run_config import (
-    _MAX_TAGS, RANK_LLM_RANK, RANK_RERANK_MODEL, RANK_RELEVANCE_EST,
-    RETENTION_PER_DIR, STRATEGY_DIRECT, VECTOR_RECALL_TYPES,
-    ClosedRunConfig, from_settings)
+    _MAX_TAGS, RANK_INPUT_GATED, RANK_LLM_RANK, RANK_RERANK_MODEL,
+    RANK_RELEVANCE_EST, RETENTION_PER_DIR, STRATEGY_DIRECT,
+    VECTOR_RECALL_TYPES, ClosedRunConfig, from_settings)
 from tagplatform.services.generation.closed.scorer import (
     _MAX_SCORING_CHARACTERS, _batch_splits, extract_evidence, fuse_sevi,
     score_character_evidence, score_character_relevance, score_evidence,
@@ -527,6 +527,15 @@ def _produce_v2_entry(spec, llm, embedder, trace: ProduceTrace | None,
     return _produce_v2(spec, llm, trace, cfg, candidates, by_id)
 
 
+def _rerank_input_ids(rank_spec, ranking, content_pool: list) -> list[str]:
+    """重排类腿输入域（统一比较式重排腿 2026-12-25）：input_domain 缺省
+    gated——组合 relevance_est 时吃过门序、单独使用无门控前提=全池
+    （legacy 语义逐字节）；"pool" 恒全召回池（独立于相关性估计）。"""
+    if rank_spec.input_domain == RANK_INPUT_GATED and ranking is not None:
+        return ranking.passed_ids
+    return [c.tag_id for c in content_pool]
+
+
 def _produce_v2(spec, llm, trace: ProduceTrace | None, cfg: ClosedRunConfig,
                 candidates: list, by_id: dict) -> list[ProducedTag]:
     """v2 编排（闭环策略化 T6）：内容池走 ranking 策略链（relevance_est /
@@ -557,7 +566,8 @@ def _produce_v2(spec, llm, trace: ProduceTrace | None, cfg: ClosedRunConfig,
             TraceCandidate(tag_id=c.tag_id, tag_name=c.tag_name,
                            dir_id=c.dir_id, recall=c.score, batch=0)
             for c in content_pool])
-    rank_types = {s.type for s in (cfg.ranking_strategies or ())}
+    rank_specs = {s.type: s for s in (cfg.ranking_strategies or ())}
+    rank_types = set(rank_specs)
     verdict_by_key: dict[tuple[str, str, str], dict] = {}
     leg_scores_by_key: dict[tuple[str, str, str], dict[str, int]] = {}
     sevi_by_key: dict[tuple[str, str, str], float] = {}
@@ -570,16 +580,17 @@ def _produce_v2(spec, llm, trace: ProduceTrace | None, cfg: ClosedRunConfig,
     rerank_reasons: dict[str, str] = {}
     rerank_model_ids: list[str] | None = None
     if RANK_LLM_RANK in rank_types:
-        input_ids = (ranking.passed_ids if ranking is not None
-                     else [c.tag_id for c in content_pool])
+        lr = rank_specs[RANK_LLM_RANK]
+        input_ids = _rerank_input_ids(lr, ranking, content_pool)
         rerank_ids, rerank_reasons = llm_rank_result(
-            spec, llm, input_ids, by_id, trace=trace)
+            spec, llm, input_ids, by_id, k_cap=lr.top_k,
+            criterion=lr.criterion, input_domain=lr.input_domain, trace=trace)
     if RANK_RERANK_MODEL in rank_types:
-        # rerank_model 腿：输入域与 llm_rank 同语义（组合=过门者、单独
-        # 使用=全池）；全量分进 trace（rerank_model 目录），序截前 20
-        # 进 RRF（与 llm_rank 同口径）
-        input_ids = (ranking.passed_ids if ranking is not None
-                     else [c.tag_id for c in content_pool])
+        # rerank_model 腿：输入域与 llm_rank 同语义（input_domain 缺省
+        # gated=过门者、单独使用=全池）；全量分进 trace（rerank_model
+        # 目录），序截前 20 进 RRF（与 llm_rank 同口径）
+        input_ids = _rerank_input_ids(rank_specs[RANK_RERANK_MODEL],
+                                      ranking, content_pool)
         rerank_model_ids, _ = rerank_model_result(
             spec, input_ids, by_id, model=cfg.rank_rerank_model, trace=trace)
     extra_orders: list[list[str]] = []

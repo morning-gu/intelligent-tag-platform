@@ -72,9 +72,15 @@ export interface ClosedRecallConfig {
   frame_budget?: number
 }
 
-/** 排序策略条目（闭环策略化，与后端 RankStrategyIn 一致）。 */
+/** 排序策略条目（闭环策略化，与后端 RankStrategyIn 一致）。llm_rank 腿
+ * 专属三参数（统一比较式重排腿 2026-12-26）：input_domain/criterion/
+ * top_k——仅 llm_rank 消费；input_domain=gated 需组合相关性估计（后端
+ * 交叉校验三，未选相关性估计时仅 pool）。 */
 export interface ClosedRankingStrategy {
   type: 'relevance_est' | 'llm_rank' | 'rerank_model'
+  input_domain?: 'gated' | 'pool'
+  criterion?: 'relevance' | 'audience'
+  top_k?: number
 }
 
 /** 排序段 per-run 覆盖（v2 策略化）：strategies 缺省=质量档

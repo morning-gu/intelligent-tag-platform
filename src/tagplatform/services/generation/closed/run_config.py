@@ -104,6 +104,21 @@ RANK_RERANK_MODEL: str = "rerank_model"
 RERANK_MODEL_DEFAULT: str = "Qwen3-Rerank-4B"
 RANK_STRATEGIES: tuple[str, ...] = (RANK_RELEVANCE_EST, RANK_LLM_RANK,
                                     RANK_RERANK_MODEL)
+# llm_rank 腿参数（统一比较式重排腿 2026-12-25）：input_domain 输入域
+# （gated=组合 relevance_est 时吃过门序、单独使用无门控前提=全池——
+# legacy 语义；pool=恒全召回池，独立于相关性估计）；criterion 判据
+# （relevance=内容相关，REF 口径；audience=观众认可，12-20 比较式 spike
+# 判据）；top_k 输出条数上限（REF 口径 20 进 RRF；统一腿实验格 10）。
+# 仅 llm_rank 腿消费全部三参（rerank_model 只消费 input_domain；
+# relevance_est 无参）。缺省三值 = REF 逐字节复现红线。
+RANK_INPUT_GATED: str = "gated"
+RANK_INPUT_POOL: str = "pool"
+RANK_INPUT_DOMAINS: tuple[str, ...] = (RANK_INPUT_GATED, RANK_INPUT_POOL)
+RANK_CRITERION_RELEVANCE: str = "relevance"
+RANK_CRITERION_AUDIENCE: str = "audience"
+RANK_CRITERIA: tuple[str, ...] = (RANK_CRITERION_RELEVANCE,
+                                  RANK_CRITERION_AUDIENCE)
+RANK_LLM_RANK_TOP_K: int = 20
 # 保留策略：global 全局保留（纯 top-M，实验"去保底"口径）/
 # per_dir 分目录保留（现 global_select 有效目录保底原样）。
 RETENTION_GLOBAL: str = "global"
@@ -128,9 +143,15 @@ class RecallStrategySpec:
 @dataclass(frozen=True)
 class RankStrategySpec:
     """排序策略条目：type 词表见 RANK_STRATEGIES（relevance_est 参数走
-    ranking 组既有键，llm_rank 无可配参数）。"""
+    ranking 组既有键）。llm_rank 腿三参数（统一比较式重排腿 2026-12-25）：
+    input_domain/criterion/top_k，词表见 RANK_INPUT_DOMAINS /
+    RANK_CRITERIA、缺省 gated/relevance/20；其余腿忽略（rerank_model
+    只消费 input_domain）。"""
 
     type: str
+    input_domain: str = RANK_INPUT_GATED
+    criterion: str = RANK_CRITERION_RELEVANCE
+    top_k: int = RANK_LLM_RANK_TOP_K
 
 
 def parse_weight_triple(raw: str, name: str) -> tuple[float, float, float]:
@@ -309,7 +330,9 @@ def _parse_recall_specs(raw) -> tuple[RecallStrategySpec, ...] | None:
 
 
 def _parse_rank_specs(raw) -> tuple[RankStrategySpec, ...] | None:
-    """ranking 组 strategies → Spec 元组；语义同 _parse_recall_specs。"""
+    """ranking 组 strategies → Spec 元组；语义同 _parse_recall_specs。
+    llm_rank 条目可带 input_domain/criterion/top_k（词表外/值非法
+    ValueError——拼错的参数名不得静默当缺省）。"""
     if raw is None:
         return None
     if not isinstance(raw, (list, tuple)) or len(raw) == 0:
@@ -322,7 +345,27 @@ def _parse_rank_specs(raw) -> tuple[RankStrategySpec, ...] | None:
             raise ValueError(
                 f"排序策略 type 需为 {'/'.join(RANK_STRATEGIES)}，"
                 f"当前: {kind!r}")
-        out.append(RankStrategySpec(kind))
+        input_domain = entry.get("input_domain")
+        if (input_domain is not None
+                and input_domain not in RANK_INPUT_DOMAINS):
+            raise ValueError(
+                f"排序策略 input_domain 需为 "
+                f"{'/'.join(RANK_INPUT_DOMAINS)}，当前: {input_domain!r}")
+        criterion = entry.get("criterion")
+        if criterion is not None and criterion not in RANK_CRITERIA:
+            raise ValueError(
+                f"排序策略 criterion 需为 {'/'.join(RANK_CRITERIA)}，"
+                f"当前: {criterion!r}")
+        top_k = entry.get("top_k")
+        if top_k is not None:
+            top_k = int(top_k)
+            if top_k < 1:
+                raise ValueError(f"排序策略 top_k 需 ≥1，当前: {top_k!r}")
+        out.append(RankStrategySpec(
+            kind,
+            RANK_INPUT_GATED if input_domain is None else input_domain,
+            RANK_CRITERION_RELEVANCE if criterion is None else criterion,
+            RANK_LLM_RANK_TOP_K if top_k is None else top_k))
     return tuple(out)
 
 
@@ -331,8 +374,10 @@ def resolve_eval_config(settings, partial: dict | None) -> ClosedRunConfig:
 
     - `recall`：{strategies: [{type, top_k?}], multiplier?, per_dir_cap?,
       batch_size?, frame_budget?}；
-    - `ranking`：{strategies: [{type}], retention?, rrf_k?, max_tags?,
-      selection_threshold?, sf_weights?, gate_threshold?}；
+    - `ranking`：{strategies: [{type, input_domain?, criterion?, top_k?}]
+      （input_domain/criterion/top_k 为 llm_rank 腿参数，2026-12-25）,
+      retention?, rrf_k?, max_tags?, selection_threshold?, sf_weights?,
+      gate_threshold?}；
     - `confidence` / `scorer` / `target_scopes` / `strategy` 沿用原键形
       （组内 None/缺键=未覆盖；0/false 显式值生效）。
 
@@ -390,6 +435,18 @@ def resolve_eval_config(settings, partial: dict | None) -> ClosedRunConfig:
             and all(s.type != RANK_RELEVANCE_EST for s in ranking_specs)):
         raise ValueError(
             "排序策略不含相关性估计时不支持置信度计算，请关闭后重试")
+    # 交叉校验三（统一腿 2026-12-26）：llm_rank input_domain=gated 需
+    # 组合 relevance_est——无门控时 "gated" 只是 legacy 提示词口径
+    # （#7 语义），新请求一律显式 pool；解析后判定（缺省回填同罚）。
+    # rerank_model 不约束（同吃 input_domain 但无提示词语义）；旧 run
+    # retry 走 config_from_meta 不经本校验（#7 原地续跑保真）。
+    if ranking_specs is not None and all(
+            s.type != RANK_RELEVANCE_EST for s in ranking_specs):
+        if any(s.type == RANK_LLM_RANK and s.input_domain == RANK_INPUT_GATED
+               for s in ranking_specs):
+            raise ValueError(
+                "llm_rank input_domain=gated 需组合相关性估计"
+                "（无门控时请用 pool）")
 
     sf_raw = ranking_g.get("sf_weights")
     confidence_raw = confidence_g.get("weights")
@@ -493,7 +550,10 @@ def meta_config(config: ClosedRunConfig) -> dict:
                 "recall_top_k_per_type": config.recall_top_k,
             },
             "ranking": {
-                "strategies": [{"type": spec.type}
+                "strategies": [{"type": spec.type,
+                                "input_domain": spec.input_domain,
+                                "criterion": spec.criterion,
+                                "top_k": spec.top_k}
                                for spec in (config.ranking_strategies or ())],
                 "retention": config.retention,
                 "rrf_k": config.rrf_k,
@@ -644,7 +704,11 @@ def _config_from_meta_v2(recorded: dict) -> ClosedRunConfig:
                 entry["top_k"] if entry.get("top_k") is not None else 50)
             for entry in recall["strategies"]),
         ranking_strategies=tuple(
-            RankStrategySpec(entry["type"])
+            RankStrategySpec(
+                entry["type"],
+                entry.get("input_domain", RANK_INPUT_GATED),
+                entry.get("criterion", RANK_CRITERION_RELEVANCE),
+                entry.get("top_k", RANK_LLM_RANK_TOP_K))
             for entry in ranking["strategies"]),
         retention=ranking.get("retention", RETENTION_GLOBAL),
         rrf_k=ranking.get("rrf_k", RRF_K_DEFAULT),
