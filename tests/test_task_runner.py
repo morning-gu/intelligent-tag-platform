@@ -525,7 +525,7 @@ def test_cancel_closed_run_hard_aborts_inflight_llm_call(tmp_path):
     class CancellableLLM:
         model = "cancellable-mock"
 
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             signal = cancellation_signal()
             assert signal is not None
             entered.set()
