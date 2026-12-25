@@ -1,8 +1,12 @@
 """按标签库开放目录筛选 GT 高分标签，走完整 v35 独立评审（语义 + 价值 + 相关性）。
 
+优化执行模式（与平台 review_async 两步口径一致）：
+1. 第一步纯文本质量评分脱离影片，按不重复标签统一评估一次并落盘到 quality.json；
+2. 第二步带片源全片相关性取证仅对通过纯文本质量门槛的标签执行，按片落盘支持断点续跑；
+3. 默认使用纯文本模态（script,dialogue）与高并发（默认 20），也可按需指定含 video 的模态。
+
 用法：
-  python scripts/eval_gt_open_review.py --out data/experiments/movietags-content-open-075-v35
-同目录重跑会校验配置并复用已完成的单片评审结果（支持断点续跑）。
+  python scripts/eval_gt_open_review.py --out data/experiments/movietags-content-open-075-v35-text
 """
 
 from __future__ import annotations
@@ -11,6 +15,7 @@ import argparse
 import csv
 import json
 from collections import defaultdict
+from dataclasses import asdict
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -18,9 +23,10 @@ from dotenv import load_dotenv
 from tagplatform.capabilities.llm.client import make_llm_client
 from tagplatform.capabilities.llm.scheduling import run_sync, scheduler
 from tagplatform.services.content.dataset import load_dataset_content
+from tagplatform.services.content.rendering import FilmMaterial
 from tagplatform.services.eval.open_review import (
+    _output,
     make_review_client,
-    review_async,
     review_calibre,
 )
 from tagplatform.services.generation.open.keyframes import (
@@ -33,6 +39,19 @@ from tagplatform.services.tags.open_scoring.decision import (
     OPEN_SCORE_FLOORS,
     VALUE_DIRECTION_FLOOR,
 )
+from tagplatform.services.tags.open_scoring.messages import (
+    OPEN_SCORING_BATCH_SIZE,
+    batch_by_unique_tag,
+    build_open_quality_scoring_messages,
+    build_open_scoring_messages,
+)
+from tagplatform.services.tags.open_scoring.parse import (
+    QualityResult,
+    parse_quality_batch,
+    parse_relevance_batch,
+)
+from tagplatform.services.tags.open_scoring.recovery import Batch, _execute_phase
+from tagplatform.services.tags.open_scoring.types import ScoringItem, Target
 from tagplatform.services.tags.value_scoring import VALUE_DIRECTIONS, scope_weights
 from tagplatform.settings import Settings
 
@@ -113,7 +132,7 @@ def load_open_gt_groups(
             )
     for g in groups.values():
         g["rows"].sort(key=lambda x: (-x["gt"], x["tag_id"]))
-    return open_dirs, groups
+    return open_dirs, open_tags, groups
 
 
 def _is_quality_passed(ans: dict) -> bool:
@@ -247,11 +266,9 @@ def write_reports(
 
     by_dir_rows: dict[str, list[dict]] = defaultdict(list)
     by_bucket_rows: dict[str, list[dict]] = defaultdict(list)
-    by_tag_rows: dict[str, list[dict]] = defaultdict(list)
     for rec in records:
         by_dir_rows[rec["dir_path"]].append(rec)
         by_bucket_rows[_gt_bucket(rec)].append(rec)
-        by_tag_rows[f"{rec['name']} ({rec['tag_name_en']})"].append(rec)
 
     summary = {
         "overall": summarize(records),
@@ -324,12 +341,66 @@ def write_reports(
     return summary
 
 
-async def execute_movies(
+async def evaluate_unique_quality(
+    unique_metas: list[dict],
+    client,
+    weights: dict,
+    run_id: str,
+) -> tuple[dict[int, QualityResult], dict]:
+    items = [
+        ScoringItem(
+            str(m["tag_id"]),
+            m["name"],
+            m["desc"],
+            "content",
+            m["dir_path"],
+            m["dir_description"],
+            Target("content", "global"),
+        )
+        for m in unique_metas
+    ]
+    batches_items = [
+        items[i : i + OPEN_SCORING_BATCH_SIZE]
+        for i in range(0, len(items), OPEN_SCORING_BATCH_SIZE)
+    ]
+    pending = [
+        Batch(i, rows, f"{run_id}:review:q:{i}", scope="content", step="quality")
+        for i, rows in enumerate(batches_items, 1)
+    ]
+    limits = {"content": 2 * (len(items) + len(batches_items))}
+    records: list[dict] = []
+    trace: dict = dict(batches=records, budget=limits["content"], usage={}, salvaged=0)
+
+    def _build_quality(batch, _record, retry):
+        request = build_open_quality_scoring_messages(
+            batch.items, scope="content", retry=retry
+        )
+        return request, lambda raw: parse_quality_batch(raw, batch.items, weights)
+
+    resolved = await _execute_phase(
+        client=client,
+        pending=pending,
+        limits=limits,
+        production=False,
+        stage="review",
+        records=records,
+        trace=trace,
+        samples=None,
+        build_and_parse=_build_quality,
+    )
+    quality_by_tid = {int(cid): q for cid, q in resolved.items()}
+    trace["unresolved"] = [m["tag_id"] for m in unique_metas if m["tag_id"] not in quality_by_tid]
+    return quality_by_tid, trace
+
+
+async def execute_movies_with_quality(
     dataset_root: Path,
     groups: dict[str, dict],
     pending_ids: list[str],
+    quality_by_tid: dict[int, QualityResult],
     client,
     settings: Settings,
+    modalities: set[str],
     weights: dict,
     movies_dir: Path,
     movie_payloads: dict[str, dict],
@@ -337,39 +408,124 @@ async def execute_movies(
 ) -> None:
     total = len(groups)
     done_count = len(movie_payloads)
+    use_video = "video" in modalities
 
     async def run_one(mid: str):
         g = groups[mid]
-        folder = dataset_root / "data" / mid
-        content = load_dataset_content(folder / "content.json")
-        if content.asset.asset_id != mid:
-            raise ValueError(f"asset_id 不匹配：{mid} vs {content.asset.asset_id}")
-        frames = prepare_frames(
-            content, folder, settings.mtg_frames_per_scene, settings.mtg_max_frames
-        )
-        parts = film_frame_parts(content, frames)
-        trace: dict = {}
-        try:
-            answers = await review_async(
-                client,
-                content,
-                g["rows"],
-                run_id=f"gt-open:{mid}:review",
-                modalities=settings.mtg_modality_set,
-                frame_parts=parts,
-                trace=trace,
-                value_weights=weights,
+        rows = g["rows"]
+        items = [
+            ScoringItem(
+                str(i),
+                r["name"],
+                r["desc"],
+                "content",
+                r["dir_path"],
+                r["dir_description"],
+                Target("content", mid),
             )
+            for i, r in enumerate(rows)
+        ]
+        found = {}
+        relevance_items = []
+        quality_by_cid: dict[str, QualityResult] = {}
+        eliminated = []
+        for item, r in zip(items, rows, strict=True):
+            q = quality_by_tid.get(r["tag_id"])
+            if q is None:
+                continue
+            quality_by_cid[item.candidate_id] = q
+            if q.quality_pass is True:
+                relevance_items.append(item)
+            else:
+                found[item.candidate_id] = q.to_eliminated_verdict(item)
+                eliminated.append(item.candidate_id)
+
+        trace: dict = {
+            "batches": [],
+            "budget": 0,
+            "usage": {},
+            "salvaged": 0,
+            "quality_eliminated": eliminated,
+            "unresolved": [],
+            "empty_batches": [],
+        }
+        frames_count = 0
+        scenes_count = 0
+        try:
+            if relevance_items:
+                folder = dataset_root / "data" / mid
+                content = load_dataset_content(folder / "content.json")
+                if content.asset.asset_id != mid:
+                    raise ValueError(f"asset_id 不匹配：{mid} vs {content.asset.asset_id}")
+                scenes_count = len(content.content.scenes)
+                parts = []
+                if use_video:
+                    frames = prepare_frames(
+                        content, folder, settings.mtg_frames_per_scene, settings.mtg_max_frames
+                    )
+                    parts = film_frame_parts(content, frames)
+                    frames_count = len(parts)
+                material = FilmMaterial.build(content, modalities, parts or None)
+                rel_batches = batch_by_unique_tag(relevance_items, lambda x: x.tag)
+                rel_pending = [
+                    Batch(
+                        i,
+                        b_items,
+                        f"gt-open:{mid}:review:r:{i}",
+                        scope="content",
+                        step="relevance",
+                    )
+                    for i, b_items in enumerate(rel_batches, 1)
+                ]
+                r_limits = {"content": 2 * (len(relevance_items) + len(rel_batches))}
+                trace["budget"] = r_limits["content"]
+
+                def _build_rel(batch, _record, retry):
+                    request = build_open_scoring_messages(
+                        material.text,
+                        batch.items,
+                        frame_parts=material.parts,
+                        review=True,
+                        retry=retry,
+                    )
+                    return request, lambda raw: parse_relevance_batch(
+                        raw,
+                        batch.items,
+                        material.known_ids,
+                        quality_by_cid,
+                        by_id=False,
+                    )
+
+                rel_found = await _execute_phase(
+                    client=client,
+                    pending=rel_pending,
+                    limits=r_limits,
+                    production=False,
+                    stage="review",
+                    records=trace["batches"],
+                    trace=trace,
+                    samples=None,
+                    build_and_parse=_build_rel,
+                )
+                found.update(rel_found)
+                trace["empty_batches"] = [
+                    n
+                    for n, b_items in enumerate(rel_batches, 1)
+                    if not any(i.candidate_id in found for i in b_items)
+                ]
+
+            trace["unresolved"] = [i.candidate_id for i in items if i.candidate_id not in found]
+            answers = [_output(found.get(i.candidate_id), weights, "content") for i in items]
             return {
                 "ok": True,
                 "payload": {
                     "movie": mid,
                     "title": g["title"],
-                    "rows": g["rows"],
+                    "rows": rows,
                     "answers": answers,
                     "trace": trace,
-                    "frames": len(parts),
-                    "scenes": len(content.content.scenes),
+                    "frames": frames_count,
+                    "scenes": scenes_count,
                 },
             }
         except Exception as exc:
@@ -387,8 +543,9 @@ async def execute_movies(
             n_eval = sum(bool(a.get("evaluated")) for a in answers)
             n_pass = sum(a.get("pass") is True for a in answers)
             n_q = sum(_is_quality_passed(a) for a in answers)
+            calls = payload["trace"]["usage"].get("calls", 0)
             print(
-                f"[{done_count}/{total}] {mid} {title}: pass={n_pass}/{n_eval} (quality={n_q}, total={len(answers)})",
+                f"[{done_count}/{total}] {mid} {title}: pass={n_pass}/{n_eval} (quality={n_q}, total={len(answers)}, rel_calls={calls})",
                 flush=True,
             )
         else:
@@ -401,6 +558,26 @@ async def execute_movies(
     await scheduler().map(pending_ids, run_one, on_result)
 
 
+def _load_quality_cache(path: Path) -> dict[int, QualityResult]:
+    raw = json.loads(path.read_text(encoding="utf8"))
+    out: dict[int, QualityResult] = {}
+    for tid_str, item in raw["results"].items():
+        out[int(tid_str)] = QualityResult(**item)
+    return out
+
+
+def _save_quality_cache(
+    path: Path, quality_by_tid: dict[int, QualityResult], trace: dict
+) -> None:
+    save_json(
+        path,
+        {
+            "results": {str(tid): asdict(q) for tid, q in sorted(quality_by_tid.items())},
+            "trace": trace,
+        },
+    )
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--dataset", type=Path, default=Path(r"D:\w00998271\MovieTagsV2_new"))
@@ -409,26 +586,31 @@ def main() -> int:
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--threshold", type=float, default=0.75)
     p.add_argument("--name-source", choices=("alias0", "tag_name"), default="alias0")
-    p.add_argument("--concurrency", type=int, default=6)
+    p.add_argument("--modalities", type=str, default="script,dialogue")
+    p.add_argument("--concurrency", type=int, default=20)
     p.add_argument("--dry-run", action="store_true")
     args = p.parse_args()
 
     scores_path = args.scores or (args.dataset / "gt" / "qr1-scores.csv")
+    modalities = {m.strip() for m in args.modalities.split(",") if m.strip()}
     load_dotenv(".env", override=True)
     settings = Settings()
 
-    open_dirs, groups = load_open_gt_groups(
+    open_dirs, open_tags, groups = load_open_gt_groups(
         args.dataset, scores_path, args.library, args.threshold, args.name_source
     )
     nonempty_ids = [mid for mid, g in groups.items() if g["rows"]]
     total_tags = sum(len(g["rows"]) for g in groups.values())
+    used_tids = sorted({r["tag_id"] for g in groups.values() for r in g["rows"]})
+    unique_metas = [open_tags[tid] for tid in used_tids]
     dir_counts: dict[str, int] = defaultdict(int)
     for g in groups.values():
         for r in g["rows"]:
             dir_counts[r["dir_path"]] += 1
 
     print(
-        f"影片数: {len(groups)} (有标签 {len(nonempty_ids)}), 总标签数: {total_tags}, 阈值: {args.threshold}, 标签名: {args.name_source}",
+        f"影片数: {len(groups)} (有标签 {len(nonempty_ids)}), 总标签数: {total_tags} (去重 {len(unique_metas)} 词), "
+        f"阈值: {args.threshold}, 标签名: {args.name_source}, 模态: {sorted(modalities)}",
         flush=True,
     )
     for d in open_dirs:
@@ -454,13 +636,15 @@ def main() -> int:
         "library": str(args.library.resolve()),
         "threshold": args.threshold,
         "name_source": args.name_source,
+        "shared_unique_quality": True,
         "open_dirs": [d.dir_path for d in open_dirs],
         "review": calibre,
-        "modalities": sorted(settings.mtg_modality_set),
-        "frames_per_scene": settings.mtg_frames_per_scene,
-        "max_frames": settings.mtg_max_frames,
+        "modalities": sorted(modalities),
+        "frames_per_scene": settings.mtg_frames_per_scene if "video" in modalities else 0,
+        "max_frames": settings.mtg_max_frames if "video" in modalities else 0,
         "movies_total": len(groups),
         "tags_total": total_tags,
+        "unique_tags_total": len(unique_metas),
     }
     cfg_path = out / "config.json"
     if cfg_path.exists():
@@ -469,6 +653,36 @@ def main() -> int:
             raise ValueError("实验配置与输出目录已有 config.json 不一致，请指定新目录")
     else:
         save_json(cfg_path, config)
+
+    weights = scope_weights(settings)
+    quality_path = out / "quality.json"
+    if quality_path.exists():
+        quality_by_tid = _load_quality_cache(quality_path)
+        print(f"复用已缓存纯文本质量评分: {len(quality_by_tid)}/{len(unique_metas)} 词", flush=True)
+    else:
+        print(
+            f"Step 1/2: 统一评估 {len(unique_metas)} 个不重复标签的纯文本质量 (并发={args.concurrency})...",
+            flush=True,
+        )
+        quality_by_tid, q_trace = run_sync(
+            evaluate_unique_quality(unique_metas, client, weights, out.name),
+            concurrency=args.concurrency,
+            run_id=f"{out.name}:quality",
+        )
+        _save_quality_cache(quality_path, quality_by_tid, q_trace)
+
+    q_passed_tids = {tid for tid, q in quality_by_tid.items() if q.quality_pass is True}
+    rel_total_instances = sum(
+        1 for g in groups.values() for r in g["rows"] if r["tag_id"] in q_passed_tids
+    )
+    rel_movies_needed = sum(
+        1 for g in groups.values() if any(r["tag_id"] in q_passed_tids for r in g["rows"])
+    )
+    print(
+        f"Step 1 完成: 唯一标签质量过线 {len(q_passed_tids)}/{len(unique_metas)} 词 -> "
+        f"需做全片相关性取证 {rel_total_instances}/{total_tags} 条 (涉及 {rel_movies_needed}/{len(nonempty_ids)} 部影片)",
+        flush=True,
+    )
 
     movie_payloads: dict[str, dict] = {}
     pending_ids: list[str] = []
@@ -482,27 +696,28 @@ def main() -> int:
         pending_ids.append(mid)
 
     print(
-        f"已缓存 {len(movie_payloads)} 部，待评审 {len(pending_ids)} 部，并发={args.concurrency}",
+        f"Step 2/2: 已缓存 {len(movie_payloads)} 部，待处理 {len(pending_ids)} 部，并发={args.concurrency}",
         flush=True,
     )
 
     failed_movies: dict[str, str] = {}
-    weights = scope_weights(settings)
     if pending_ids:
         run_sync(
-            execute_movies(
+            execute_movies_with_quality(
                 args.dataset,
                 groups,
                 pending_ids,
+                quality_by_tid,
                 client,
                 settings,
+                modalities,
                 weights,
                 movies_dir,
                 movie_payloads,
                 failed_movies,
             ),
             concurrency=args.concurrency,
-            run_id=out.name,
+            run_id=f"{out.name}:relevance",
         )
 
     summary = write_reports(out, groups, movie_payloads, failed_movies)
