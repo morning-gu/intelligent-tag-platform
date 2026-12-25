@@ -97,9 +97,16 @@ class RecallStrategyIn(BaseModel, extra="forbid"):
 class RankStrategyIn(BaseModel, extra="forbid"):
     """排序策略条目（闭环策略化 2026-12-23）：relevance_est 相关性估计
     （现 v5 打分链）/ llm_rank LLM 重排（带 reason）/ rerank_model 网关
-    交叉编码器重排（Qwen3-Rerank-4B，连续分——rerank 腿 2026-12-24）。"""
+    交叉编码器重排（Qwen3-Rerank-4B，连续分——rerank 腿 2026-12-24）。
+    llm_rank 腿三参数（统一比较式重排腿 2026-12-25，仅该腿消费）：
+    input_domain（gated=过门口径缺省 / pool=全召回池）、criterion
+    （relevance=内容相关缺省 / audience=观众认可）、top_k（输出条数，
+    缺省 20）。"""
 
     type: Literal["relevance_est", "llm_rank", "rerank_model"]
+    input_domain: Literal["gated", "pool"] | None = None
+    criterion: Literal["relevance", "audience"] | None = None
+    top_k: int | None = Field(default=None, ge=1, le=50)
 
 
 class ClosedRecallConfigRequest(BaseModel, extra="forbid"):

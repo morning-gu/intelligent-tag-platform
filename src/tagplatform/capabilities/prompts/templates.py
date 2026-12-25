@@ -218,11 +218,31 @@ LLM_RECALL_RETRY_TAIL = (
 # 输出形状沿用 DIRECT_FORMAT 的 {"tags":[{tag_id, reason}]}（解析复用
 # parse_direct_output + min_count 区间）。goal 经 .format(k=…)、format
 # 经 .format(k=…, min_n=…) 注入；JSON 示例花括号双写转义。
-RERANK_GOAL = (
-    "下方候选标签已通过相关性门控，按相关性分数降序排列。请通读影视内容，"
-    "对全部候选做一次整体重排：选出与影片内容最相关的 {k} 个标签（用 "
-    "tag_id 表示），按相关程度从高到低输出，并为每个标签给出 reason。"
-)
+# 重排 goal/stand 按腿参数拆分重组（统一比较式重排腿 2026-12-25）：
+# 引导句由输入域（input_domain）选择，判据节由判据（criterion）选择。
+# RERANK_GOAL = LEAD_GATED + TASK_RELEVANCE 逐字节合成——REF 过门口径
+# 文本不变红线。「整体重排」锚两判据共用（mock/测试桩按此分流）。
+RERANK_LEAD_GATED = "下方候选标签已通过相关性门控，按相关性分数降序排列。"
+RERANK_LEAD_POOL = "下方为召回得到的候选标签。"
+RERANK_TASK_RELEVANCE = (
+    "请通读影视内容，对全部候选做一次整体重排：选出与影片内容最相关的 "
+    "{k} 个标签（用 tag_id 表示），按相关程度从高到低输出，并为每个标签"
+    "给出 reason。")
+RERANK_TASK_AUDIENCE = (
+    "请通读影视内容，对全部候选做一次整体重排：选出普通观众最可能用来"
+    "描述这部影片的 {k} 个标签（用 tag_id 表示），按观众认可度从高到低"
+    "输出，并为每个标签给出 reason。")
+RERANK_GOAL = RERANK_LEAD_GATED + RERANK_TASK_RELEVANCE
+# 观众认可判据的选择标准（与 DIRECT_STAND 的相关程度分级同构；llm_rank
+# 专用——DIRECT_STAND 仍被 llm_recall/direct_select 沿用，不动）。
+RERANK_STAND_AUDIENCE = "\n".join([
+    "认可程度（从高到低）：",
+    "- 广泛认可：普通观众描述这部影片时最常用的标签，是作品最突出的特征",
+    "- 较多认可：观众常会用到的标签，有明显的内容支撑",
+    "- 部分认可：部分观众会使用的标签，描述作品的某个方面",
+    "优先选择认可程度高的标签；含义重复的标签只保留最贴切的一个，"
+    "使 {k} 个标签尽量覆盖作品的不同方面。",
+])
 RERANK_FORMAT = (
     "只输出一个 JSON 对象，形如 {{\"tags\": [{{\"tag_id\": \"529\", "
     "\"reason\": \"一句话说明依据\"}}, ...]}}。"

@@ -3278,7 +3278,10 @@ def test_start_run_with_config_groups(client):
         {"type": "vector_global", "top_k": 50},
         {"type": "llm_global", "top_k": 50}]
     assert config["ranking"]["strategies"] == [
-        {"type": "relevance_est"}, {"type": "llm_rank"}]
+        {"type": "relevance_est", "input_domain": "gated",
+         "criterion": "relevance", "top_k": 20},
+        {"type": "llm_rank", "input_domain": "gated",
+         "criterion": "relevance", "top_k": 20}]
     assert config["ranking"]["retention"] == "global"
     assert config["ranking"]["sf_weights"] == "0.1,0.6,0.3"
     assert config["confidence"]["enabled"] is True
@@ -3844,7 +3847,10 @@ def test_start_v2_request_strategies(client):
         {"type": "vector_global", "top_k": 30},
         {"type": "llm_global", "top_k": 50}]
     assert config["ranking"]["strategies"] == [
-        {"type": "relevance_est"}, {"type": "llm_rank"}]
+        {"type": "relevance_est", "input_domain": "gated",
+         "criterion": "relevance", "top_k": 20},
+        {"type": "llm_rank", "input_domain": "gated",
+         "criterion": "relevance", "top_k": 20}]
     assert config["ranking"]["retention"] == "per_dir"
     assert config["ranking"]["rrf_k"] == 50
 
@@ -3869,7 +3875,10 @@ def test_start_v2_rerank_model_strategy(client, monkeypatch):
     _await_file(client, run_id, "meta.json")
     config = client.get(f"{_BASE}/runs/{run_id}/config").json()["config"]
     assert config["ranking"]["strategies"] == [
-        {"type": "relevance_est"}, {"type": "rerank_model"}]
+        {"type": "relevance_est", "input_domain": "gated",
+         "criterion": "relevance", "top_k": 20},
+        {"type": "rerank_model", "input_domain": "gated",
+         "criterion": "relevance", "top_k": 20}]
     assert config["ranking"]["rank_rerank_model"] == "StubRerank"
 
 

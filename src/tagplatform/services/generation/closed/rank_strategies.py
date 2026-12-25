@@ -8,8 +8,11 @@
   的 ProducedTag 映射复用（T1 台账裁决：二元组会让 T6 重复打分）。
 - llm_rank：带 reason 重排（区间 k=min(RERANK_MAX_K, |输入|)、下限
   min(k, max(5, k//2))、1 次修复重试——12-23 实验修复轮 59/59 零失败；
-  reason 是合规锚+精度锚，不可去）。输入域由 producer 决定：单独使用=
-  全部内容候选；与 relevance_est 组合=过门者。score=(k−i)/k。
+  reason 是合规锚+精度锚，不可去）。判据/输入域可配（统一比较式重排腿
+  2026-12-25：criterion relevance/audience、input_domain gated/pool，
+  缺省=REF 口径逐字节）。输入域由 producer 决定：单独使用=全部内容候选；
+  与 relevance_est 组合=过门者（input_domain="pool" 恒全池）。
+  score=(k−i)/k。
 - rrf_combine：score=Σ 1/(k+rank_i)，归一化除以 n_lists/(k+1) → [0,1]
   （实验口径：RRF 纯 top-10；归一后 0.5 阈值语义几乎不触发）。
 
@@ -30,7 +33,9 @@ from dataclasses import dataclass, field
 
 from tagplatform.capabilities.prompts.templates import (
     DIRECT_CONTENT_HEADER, DIRECT_RETRY_HEAD, DIRECT_STAND,
-    DIRECT_STAND_HEADER, RERANK_FORMAT, RERANK_GOAL, RERANK_RETRY_TAIL)
+    DIRECT_STAND_HEADER, RERANK_FORMAT, RERANK_LEAD_GATED, RERANK_LEAD_POOL,
+    RERANK_RETRY_TAIL, RERANK_STAND_AUDIENCE, RERANK_TASK_AUDIENCE,
+    RERANK_TASK_RELEVANCE)
 from tagplatform.services.generation.closed.parse import (
     LLMParseError, _strip_code_fence, build_name_index,
     parse_direct_output)
@@ -176,13 +181,22 @@ def rank_relevance_est(spec, llm, cfg, candidates, by_id,
                             verdict_by_key=verdict_by_key)
 
 
-def _build_rerank_prompt(spec, tags: list[TagDef], k: int,
-                         min_n: int) -> str:
-    """五节重排提示词：goal=RERANK_GOAL、stand=DIRECT_STAND、候选块、
-    内容、format=RERANK_FORMAT（区间 + reason 非空契约）。"""
+def _build_rerank_prompt(spec, tags: list[TagDef], k: int, min_n: int,
+                         criterion: str = "relevance",
+                         input_domain: str = "gated") -> str:
+    """五节重排提示词：goal=引导句×判据节拆分重组（统一比较式重排腿
+    2026-12-25——input_domain 选引导句、criterion 选判据节；缺省组合
+    逐字节等于原 RERANK_GOAL，REF 文本不变）、stand 按判据选择（观众
+    认可判据换 RERANK_STAND_AUDIENCE）、候选块、内容、format=RERANK_FORMAT
+    （区间 + reason 非空契约）。"""
+    lead = (RERANK_LEAD_GATED if input_domain == "gated"
+            else RERANK_LEAD_POOL)
+    task = (RERANK_TASK_RELEVANCE if criterion == "relevance"
+            else RERANK_TASK_AUDIENCE)
+    stand = DIRECT_STAND if criterion == "relevance" else RERANK_STAND_AUDIENCE
     return "\n\n".join([
-        _GOAL_HEADER + "\n" + RERANK_GOAL.format(k=k),
-        DIRECT_STAND_HEADER + "\n" + DIRECT_STAND.format(k=k),
+        _GOAL_HEADER + "\n" + (lead + task).format(k=k),
+        DIRECT_STAND_HEADER + "\n" + stand.format(k=k),
         _TAGS_HEADER + "\n" + render_multi_dir_candidate_block(
             group_tags_by_dir(spec.library, tags)),
         DIRECT_CONTENT_HEADER + "\n" + relevance_material(spec),
@@ -201,6 +215,8 @@ def _error_body(text: str | None) -> str | None:
 def llm_rank_result(spec, llm, candidate_ids: list[str],
                     by_id: dict[str, TagDef], *,
                     k_cap: int = RERANK_MAX_K,
+                    criterion: str = "relevance",
+                    input_domain: str = "gated",
                     trace: ProduceTrace | None = None,
                     ) -> tuple[list[str], dict[str, str]]:
     """LLM 重排：返回 (有序 id 列表, {tag_id: reason})——reason 供仅
@@ -209,6 +225,9 @@ def llm_rank_result(spec, llm, candidate_ids: list[str],
 
     - k=min(k_cap, |输入|)；下限 min_n=min(k, max(5, k//2))（k<10 时
       收敛到 k——区间话术不出现「下限>上限」的自相矛盾）；
+    - criterion/input_domain（统一比较式重排腿 2026-12-25）：判据
+      （relevance=内容相关 REF 口径 / audience=观众认可）与引导句输入域
+      （gated=过门口径 / pool=召回池口径）；缺省组合=legacy 文本逐字节；
     - 解析复用 parse_direct_output（min_count 区间放宽——T5）；
     - _MAX_ATTEMPTS=2 修复重试（错误原文回拼 RERANK_RETRY_TAIL）；
       429 退避不消耗 attempt；额度耗尽抛 LLMParseError；
@@ -222,7 +241,9 @@ def llm_rank_result(spec, llm, candidate_ids: list[str],
     name_index = build_name_index(
         (tag.tag_id, tag.tag_name, tag.aliases) for tag in tags)
     candidate_set = [tag.tag_id for tag in tags]
-    prompt = _build_rerank_prompt(spec, tags, k, min_n)
+    prompt = _build_rerank_prompt(spec, tags, k, min_n,
+                                  criterion=criterion,
+                                  input_domain=input_domain)
     attempt = 0
     n429 = 0
     last_error: str | None = None
@@ -273,10 +294,13 @@ def llm_rank_result(spec, llm, candidate_ids: list[str],
 def llm_rank_order(spec, llm, candidate_ids: list[str],
                    by_id: dict[str, TagDef], *,
                    k_cap: int = RERANK_MAX_K,
+                   criterion: str = "relevance",
+                   input_domain: str = "gated",
                    trace: ProduceTrace | None = None) -> list[str]:
     """LLM 重排（只回序；reason 版见 `llm_rank_result`）。"""
-    return llm_rank_result(spec, llm, candidate_ids, by_id,
-                           k_cap=k_cap, trace=trace)[0]
+    return llm_rank_result(spec, llm, candidate_ids, by_id, k_cap=k_cap,
+                           criterion=criterion, input_domain=input_domain,
+                           trace=trace)[0]
 
 
 def _rerank_endpoint() -> tuple[str, str]:

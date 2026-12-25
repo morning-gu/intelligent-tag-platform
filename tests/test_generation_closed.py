@@ -2305,6 +2305,40 @@ def test_v2_llm_rank_standalone_uses_full_pool(session, content_fixture):
     assert all(t.confidence == 0.0 for t in out)
 
 
+def test_v2_llm_rank_pool_input_audience(session, content_fixture):
+    """llm_rank 腿 input_domain="pool"+criterion="audience"+top_k=10
+    （统一比较式重排腿 2026-12-25）：组合 relevance_est 时重排输入=全池
+    （含被门控淘汰的 tag_002）、提示词为观众认可判据（「整体重排」锚
+    保留）；RRF 融合与产出映射不受影响。"""
+    from tagplatform.services.generation.closed.run_config import (
+        RANK_LLM_RANK, RANK_RELEVANCE_EST, RankStrategySpec)
+    _seed_library()
+    spec = _build_spec(session, content_fixture, run_id="rv2d",
+                       policy=GenerationPolicy(max_tags=10),
+                       closed_config=_v2_cfg(
+                           ranking_strategies=(
+                               RankStrategySpec(RANK_RELEVANCE_EST),
+                               RankStrategySpec(RANK_LLM_RANK,
+                                                input_domain="pool",
+                                                criterion="audience",
+                                                top_k=10))))
+    llm = _V2ScriptedLLM(
+        responses={"tag_001": (5, 5), "tag_003": (4, 4),
+                   "tag_002": (1, 1), "tag_004": (1, 1),
+                   "tag_005": (1, 1), "tag_006": (1, 1)},
+        recall_ids=["tag_001", "tag_003", "tag_005", "tag_002", "tag_006"],
+        rerank_ids=["tag_003", "tag_001", "tag_005", "tag_002", "tag_006"])
+    out = ClosedTagProducer().produce(spec, llm, MOCK_EMBEDDER)
+    rerank_req = next(r[0]["content"] for r in llm.requests
+                      if "整体重排" in r[0]["content"])
+    # 全池输入：门控外候选 tag_002/tag_006 也进重排；判据为观众认可
+    assert "tag_002" in rerank_req and "tag_006" in rerank_req
+    assert "认可程度（从高到低）" in rerank_req
+    assert "相关程度（从高到低）" not in rerank_req
+    # RRF 融合照常产出（rerank 序与过门序互逆 → 对称同分）
+    assert {t.tag_id for t in out} == {"tag_001", "tag_003"}
+
+
 def test_v2_retention_policy_dispatch(session, content_fixture,
                                       monkeypatch):
     """保留策略分派：默认 global → top_select；retention="per_dir" →

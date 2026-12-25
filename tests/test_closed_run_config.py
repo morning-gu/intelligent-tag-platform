@@ -626,7 +626,10 @@ def test_meta_v2_shape_and_roundtrip():
         {"type": "vector_global", "top_k": 50},
         {"type": "llm_global", "top_k": 50}]
     assert meta["ranking"]["strategies"] == [
-        {"type": "relevance_est"}, {"type": "llm_rank"}]
+        {"type": "relevance_est", "input_domain": "gated",
+         "criterion": "relevance", "top_k": 20},
+        {"type": "llm_rank", "input_domain": "gated",
+         "criterion": "relevance", "top_k": 20}]
     assert meta["ranking"]["retention"] == "global"
     assert meta["ranking"]["rrf_k"] == 60
     # v1 留痕键保留在 v2 组内（mode/生成腿/λ/top_k 等）
@@ -710,3 +713,58 @@ def test_config_from_meta_v2_missing_rerank_model_falls_back():
     del recorded["ranking"]["rank_rerank_model"]
     rebuilt = config_from_meta(recorded)
     assert rebuilt.rank_rerank_model == "Qwen3-Rerank-4B"
+
+
+# ---- llm_rank 腿参数（统一比较式重排腿 2026-12-25）----
+
+def test_resolve_llm_rank_leg_params():
+    """ranking.strategies llm_rank 条目可带 input_domain/criterion/top_k；
+    缺省 gated/relevance/20（REF 复现红线：缺省提示词与输入域不变）。"""
+    cfg = resolve_eval_config(_nondefault_settings(), {
+        "ranking": {"strategies": [
+            {"type": "relevance_est"},
+            {"type": "llm_rank", "input_domain": "pool",
+             "criterion": "audience", "top_k": 10}]}})
+    lr = cfg.ranking_strategies[1]
+    assert (lr.input_domain, lr.criterion, lr.top_k) == (
+        "pool", "audience", 10)
+    assert cfg.ranking_strategies[0] == RankStrategySpec("relevance_est")
+    dfl = resolve_eval_config(Settings(), {"ranking": {"strategies": [
+        {"type": "llm_rank"}]}})
+    assert (dfl.ranking_strategies[0].input_domain,
+            dfl.ranking_strategies[0].criterion,
+            dfl.ranking_strategies[0].top_k) == ("gated", "relevance", 20)
+
+
+def test_resolve_llm_rank_leg_params_vocabulary():
+    """词表外 input_domain/criterion、top_k<1 → ValueError（拼错不静默
+    当缺省）。"""
+    for bad in ({"type": "llm_rank", "input_domain": "foo"},
+                {"type": "llm_rank", "criterion": "bar"},
+                {"type": "llm_rank", "top_k": 0}):
+        with pytest.raises(ValueError):
+            resolve_eval_config(Settings(), {
+                "ranking": {"strategies": [bad]}})
+
+
+def test_meta_llm_rank_leg_params_roundtrip():
+    """meta v2 ranking.strategies 条目全量留痕三参数键；round-trip 与原
+    config 相等；旧 v2 meta（无新键）回落缺省（旧 run 重试兼容）。"""
+    cfg = resolve_eval_config(Settings(), {
+        "ranking": {"strategies": [{"type": "llm_rank",
+                                    "input_domain": "pool",
+                                    "criterion": "audience",
+                                    "top_k": 10}]}})
+    recorded = meta_config(cfg)
+    assert recorded["ranking"]["strategies"] == [
+        {"type": "llm_rank", "input_domain": "pool",
+         "criterion": "audience", "top_k": 10}]
+    assert config_from_meta(recorded) == cfg
+    old = meta_config(resolve_eval_config(Settings(), None))
+    for entry in old["ranking"]["strategies"]:
+        del entry["input_domain"]
+        del entry["criterion"]
+        del entry["top_k"]
+    legacy = config_from_meta(old)
+    assert legacy.ranking_strategies == (
+        RankStrategySpec("relevance_est"), RankStrategySpec("llm_rank"))

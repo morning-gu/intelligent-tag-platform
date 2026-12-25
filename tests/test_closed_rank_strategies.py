@@ -17,7 +17,7 @@ import tagplatform.services.generation.closed.rank_strategies as rerank_mod
 from tagplatform.services.generation.closed.parse import (
     LLMParseError, build_name_index)
 from tagplatform.services.generation.closed.rank_strategies import (
-    TRACE_DIR_RERANK, _RerankHTTPStatus, llm_rank_order,
+    TRACE_DIR_RERANK, _RerankHTTPStatus, llm_rank_order, llm_rank_result,
     rank_relevance_est, rerank_model_result, rrf_combine)
 from tagplatform.services.generation.closed.recall import RecallCandidate
 from tagplatform.services.generation.closed.run_config import ClosedRunConfig
@@ -378,3 +378,88 @@ def test_rerank_model_result_http_error_consumes_attempt(monkeypatch):
             _spec(), ["t1"], {c.tag_id: c for c in candidates},
             model="R1", _post=flaky)
     assert calls["n"] == 2
+
+
+# ---- llm_rank 判据/输入域变体（统一比较式重排腿 2026-12-25）----
+
+def test_rerank_goal_composition_identity():
+    """RERANK_GOAL = LEAD_GATED + TASK_RELEVANCE 逐字节合成——REF 过门
+    口径文本不变红线；新常量只做拆分重组，「整体重排」锚保留。"""
+    from tagplatform.capabilities.prompts.templates import (
+        RERANK_GOAL, RERANK_LEAD_GATED, RERANK_TASK_RELEVANCE)
+    assert RERANK_GOAL == RERANK_LEAD_GATED + RERANK_TASK_RELEVANCE
+    assert RERANK_GOAL.startswith(
+        "下方候选标签已通过相关性门控，按相关性分数降序排列。")
+    assert "整体重排" in RERANK_GOAL
+
+
+def test_llm_rank_audience_criterion_pool_lead():
+    """criterion="audience" + input_domain="pool"（统一腿实验格）：判据
+    节换观众认可（保留「整体重排」锚——mock/桩分流依赖）、引导句换召回
+    池口径；相关程度字样不再出现。"""
+    library = _eval_library()
+    tags = eligible_tags(library, None)
+    by_id = {t.tag_id: t for t in tags}
+    ids = [t.tag_id for t in tags]
+    stub = _FlakyLLM([_rerank_body([("t1", "广为认可"), ("t2", "常用"),
+                                    ("t7", "部分观众"), ("t9", "情感线")])])
+    order = llm_rank_result(_spec(library=library), stub, ids, by_id,
+                            criterion="audience", input_domain="pool")[0]
+    assert order == ["t1", "t2", "t7", "t9"]
+    prompt = stub.requests[0][0]["content"]
+    assert "整体重排" in prompt
+    assert "普通观众最可能用来描述" in prompt
+    assert "认可程度（从高到低）" in prompt
+    assert "相关程度（从高到低）" not in prompt
+    assert "已通过相关性门控" not in prompt
+    assert "召回得到的候选标签" in prompt
+
+
+def test_llm_rank_input_domain_pool_relevance_prompt():
+    """input_domain="pool"（criterion 缺省 relevance）：引导句换召回池
+    口径、判据节保持相关性；缺省（gated）保持 legacy 文本（门控句）。"""
+    library = _eval_library()
+    tags = eligible_tags(library, None)
+    by_id = {t.tag_id: t for t in tags}
+    ids = [t.tag_id for t in tags]
+    stub = _FlakyLLM([_rerank_body([("t1", "a"), ("t2", "b"),
+                                    ("t7", "c"), ("t9", "d")])])
+    llm_rank_result(_spec(library=library), stub, ids, by_id,
+                    input_domain="pool")
+    prompt = stub.requests[0][0]["content"]
+    assert "召回得到的候选标签" in prompt
+    assert "已通过相关性门控" not in prompt
+    assert "与影片内容最相关" in prompt
+    assert "相关程度（从高到低）" in prompt
+    stub2 = _FlakyLLM([_rerank_body([("t1", "a"), ("t2", "b"),
+                                     ("t7", "c"), ("t9", "d")])])
+    llm_rank_result(_spec(library=library), stub2, ids, by_id)
+    assert "已通过相关性门控" in stub2.requests[0][0]["content"]
+
+
+def test_llm_rank_topk_cap_ten():
+    """k_cap=10（统一腿输出 top-10）：12 输入 → 区间话术 最多 10/至少 5；
+    输出条数在区间内照常收单。"""
+    tags = [(f"t{i:02d}", f"标签{i}", "dir_eval", "评测夹具标签")
+            for i in range(1, 13)]
+    write_library(library_root(), dirs=[{
+        "dir_id": "dir_eval", "parent_id": None, "level": 1,
+        "dir_name": "评测标签", "dir_type": "dir_static",
+        "applicable_scope": "content", "description": "闭环评测单测用",
+        "aliases": []}], tags=[
+        {"tag_id": tid, "dir_id": "dir_eval", "tag_name": name,
+         "tag_type": "val_fixed", "description": desc, "status": "active"}
+        for tid, name, _, desc in tags])
+    from tagplatform.services.tags.library import try_load_library
+    library = try_load_library()
+    all_tags = eligible_tags(library, None)
+    by_id = {t.tag_id: t for t in all_tags}
+    ids = [t.tag_id for t in all_tags]
+    stub = _FlakyLLM([_rerank_body(
+        [(tid, f"依据{tid}") for tid in
+         ("t01", "t03", "t02", "t05", "t04", "t07", "t06", "t08")])])
+    order = llm_rank_result(_spec(library=library), stub, ids, by_id,
+                            k_cap=10)[0]
+    assert order == ["t01", "t03", "t02", "t05", "t04", "t07", "t06", "t08"]
+    prompt = stub.requests[0][0]["content"]
+    assert "最多包含 10 个" in prompt and "至少 5 个" in prompt
