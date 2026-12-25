@@ -13,7 +13,10 @@ from pathlib import Path
 
 from tagplatform.capabilities.llm.client import make_llm_client
 from tagplatform.capabilities.llm.response_json import payload
-from tagplatform.capabilities.prompts.open_review import _content_value_rubric
+from tagplatform.capabilities.prompts.open_review import (
+    _content_value_rubric,
+    _recommendation_rubric,
+)
 from tagplatform.services.content.dataset import load_dataset_content
 from tagplatform.services.content.rendering import FilmMaterial, messages
 from tagplatform.services.eval.open_review import make_review_client, review_calibre
@@ -38,13 +41,13 @@ from tagplatform.services.tags.value_scoring import (
 )
 from tagplatform.settings import Settings
 
-VALUE_PROMPT = (
-    """你是影视标签质量评估员。仅根据标签名称，脱离具体影片，逐条独立评估三个价值方向。
-"""
-    + _content_value_rubric.split("## 档位示例")[0]
-    + """
-仅输出 JSON 对象，reviews 数组中每项原样返回 tag 和 presentation、search、recommendation
-三个对象，各包含 reason（简短中文理由）和 score（1–5 整数）。每个标签恰好一次。"""
+VALUE_PROMPT = "\n\n".join(
+    (
+        "你是影视标签质量评估员。站在未看过影片、只看到标签名称的用户角度，脱离具体影片，分别评估呈现、搜索与推荐。逐项说明理由，各方向互不推分。",
+        _content_value_rubric,
+        _recommendation_rubric,
+        "仅输出 JSON 对象，reviews 数组中每项原样返回 tag 和 presentation、search、recommendation 三个对象，各包含 reason（简短中文理由）和 score（1–5 整数）。每个标签恰好一次。",
+    )
 )
 
 
@@ -101,7 +104,11 @@ def evaluate(client, path, tags, material, movie_id):
                 for n, t in enumerate(pending)
             ]
             request = build_open_scoring_messages(
-                material.text, items, frame_parts=material.parts, retry=bool(attempt)
+                material.text,
+                items,
+                frame_parts=material.parts,
+                retry=bool(attempt),
+                review=True,
             )
         else:
             request = messages(VALUE_PROMPT, json.dumps(pending, ensure_ascii=False))
