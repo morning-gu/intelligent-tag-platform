@@ -40,7 +40,6 @@ from tagplatform.services.tags.open_scoring.decision import (
     VALUE_DIRECTION_FLOOR,
 )
 from tagplatform.services.tags.open_scoring.messages import (
-    OPEN_SCORING_BATCH_SIZE,
     batch_by_unique_tag,
     build_open_quality_scoring_messages,
     build_open_scoring_messages,
@@ -346,6 +345,7 @@ async def evaluate_unique_quality(
     client,
     weights: dict,
     run_id: str,
+    batch_size: int = 5,
 ) -> tuple[dict[int, QualityResult], dict]:
     items = [
         ScoringItem(
@@ -360,8 +360,8 @@ async def evaluate_unique_quality(
         for m in unique_metas
     ]
     batches_items = [
-        items[i : i + OPEN_SCORING_BATCH_SIZE]
-        for i in range(0, len(items), OPEN_SCORING_BATCH_SIZE)
+        items[i : i + batch_size]
+        for i in range(0, len(items), batch_size)
     ]
     pending = [
         Batch(i, rows, f"{run_id}:review:q:{i}", scope="content", step="quality")
@@ -370,12 +370,26 @@ async def evaluate_unique_quality(
     limits = {"content": 2 * (len(items) + len(batches_items))}
     records: list[dict] = []
     trace: dict = dict(batches=records, budget=limits["content"], usage={}, salvaged=0)
+    total_batches = len(pending)
+    done_batches = 0
 
     def _build_quality(batch, _record, retry):
         request = build_open_quality_scoring_messages(
             batch.items, scope="content", retry=retry
         )
-        return request, lambda raw: parse_quality_batch(raw, batch.items, weights)
+
+        def _parse(raw):
+            nonlocal done_batches
+            valid, diag = parse_quality_batch(raw, batch.items, weights)
+            if batch.depth == 0:
+                done_batches += 1
+            print(
+                f"  [quality {done_batches}/{total_batches}] batch={batch.number} attempt={batch.depth} valid={len(valid)}/{len(batch.items)}",
+                flush=True,
+            )
+            return valid, diag
+
+        return request, _parse
 
     resolved = await _execute_phase(
         client=client,
@@ -587,6 +601,7 @@ def main() -> int:
     p.add_argument("--threshold", type=float, default=0.75)
     p.add_argument("--name-source", choices=("alias0", "tag_name"), default="alias0")
     p.add_argument("--modalities", type=str, default="script,dialogue")
+    p.add_argument("--quality-batch-size", type=int, default=5)
     p.add_argument("--concurrency", type=int, default=20)
     p.add_argument("--dry-run", action="store_true")
     args = p.parse_args()
@@ -661,11 +676,13 @@ def main() -> int:
         print(f"复用已缓存纯文本质量评分: {len(quality_by_tid)}/{len(unique_metas)} 词", flush=True)
     else:
         print(
-            f"Step 1/2: 统一评估 {len(unique_metas)} 个不重复标签的纯文本质量 (并发={args.concurrency})...",
+            f"Step 1/2: 统一评估 {len(unique_metas)} 个不重复标签的纯文本质量 (batch={args.quality_batch_size}, 并发={args.concurrency})...",
             flush=True,
         )
         quality_by_tid, q_trace = run_sync(
-            evaluate_unique_quality(unique_metas, client, weights, out.name),
+            evaluate_unique_quality(
+                unique_metas, client, weights, out.name, batch_size=args.quality_batch_size
+            ),
             concurrency=args.concurrency,
             run_id=f"{out.name}:quality",
         )
