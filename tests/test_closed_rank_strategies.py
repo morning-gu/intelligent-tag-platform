@@ -194,6 +194,40 @@ def _rerank_ok(scores_by_index: list[float]) -> dict:
                         for i in order]}
 
 
+def test_rerank_model_result_chunks_long_query(monkeypatch):
+    """超长 query 分块（2026-12-25 c606 实证：>29.7k 字符确定性 502——
+    网关上游时限随 query×docs 计算量增长）：24k/块多次调用、块不丢字、
+    分块间 max 合成（任一片段命中即算支持）、trace 记合并分。"""
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://gw.test/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "k-test")
+    monkeypatch.setattr(rerank_mod, "relevance_material",
+                        lambda spec: "甲" * 50_000)
+    candidates = [_cand("t1", 0.6), _cand("t2", 0.4)]
+    by_id = {c.tag_id: c for c in candidates}
+    captured: list[str] = []
+    trace = ProduceTrace()
+
+    def fake_post(base, key, payload, connect, read, call):
+        captured.append(payload["query"])
+        if len(captured) == 1:
+            return _rerank_ok([0.8, 0.1])
+        if len(captured) == 2:
+            return _rerank_ok([0.2, 0.9])
+        return _rerank_ok([0.0, 0.0])
+
+    ordered, scores = rerank_model_result(
+        _spec(), ["t1", "t2"], by_id, model="R1", trace=trace,
+        _post=fake_post)
+    assert len(captured) == 3
+    assert all(len(q) <= rerank_mod._RERANK_QUERY_CHUNK for q in captured)
+    assert "".join(captured) == "甲" * 50_000
+    assert scores == {"t1": pytest.approx(0.8), "t2": pytest.approx(0.9)}
+    assert ordered == ["t2", "t1"]
+    body = json.loads(trace.raw_rows()[0]["content"])
+    assert body["scores"] == {"t1": 0.8, "t2": 0.9}
+    assert body["n_chunks"] == 3
+
+
 def test_rerank_model_result_orders_by_gateway_score(monkeypatch):
     """请求形（model/query=relevance 材料/documents=名。描述序）+ 按网关分
     降序回序。"""
