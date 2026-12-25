@@ -226,6 +226,7 @@ def test_open_gateway_limits_are_independent(monkeypatch):
     from tagplatform.capabilities.llm.client import make_llm_client
     from tagplatform.settings import Settings
 
+    monkeypatch.setenv("TAGPLT_LLM_BASE_URL_ENV", "OPENAI_BASE_URL")
     monkeypatch.setenv("OPENAI_BASE_URL2", "https://secondary.invalid")
     main = make_llm_client(Settings(use_mock_llm=False, llm_request_interval=0))
     second = main.open_generator
@@ -241,7 +242,7 @@ def test_open_gateway_limits_are_independent(monkeypatch):
 
         def send(name):
             started.append(name)
-            if len(started) == limit + 2:
+            if len(started) == limit + 4:
                 loop.call_soon_threadsafe(full.set)
             assert release.wait(5)
             return {"choices": [{"message": {"content": "ok"}}]}
@@ -249,11 +250,11 @@ def test_open_gateway_limits_are_independent(monkeypatch):
         main._transport = lambda *args: send("main")
         second._transport = lambda *args: send("second")
         tasks = [asyncio.create_task(scheduler().complete(client, [], str(i), "stage"))
-                 for client, count in [(second, 4), (main, limit + 1)] for i in range(count)]
+                 for client, count in [(second, 6), (main, limit + 1)] for i in range(count)]
         try:
             await asyncio.wait_for(full.wait(), 3)
             assert started.count("main") == limit
-            assert started.count("second") == 2
+            assert started.count("second") == 4
             assert len(scheduler().secondary.ready) == 2
             assert len(scheduler().primary.ready) == 1
         finally:
