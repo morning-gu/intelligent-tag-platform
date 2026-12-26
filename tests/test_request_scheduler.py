@@ -242,7 +242,7 @@ def test_open_gateway_limits_are_independent(monkeypatch):
 
         def send(name):
             started.append(name)
-            if len(started) == limit + 4:
+            if len(started) == limit + 8:
                 loop.call_soon_threadsafe(full.set)
             assert release.wait(5)
             return {"choices": [{"message": {"content": "ok"}}]}
@@ -250,11 +250,11 @@ def test_open_gateway_limits_are_independent(monkeypatch):
         main._transport = lambda *args: send("main")
         second._transport = lambda *args: send("second")
         tasks = [asyncio.create_task(scheduler().complete(client, [], str(i), "stage"))
-                 for client, count in [(second, 6), (main, limit + 1)] for i in range(count)]
+                 for client, count in [(second, 10), (main, limit + 1)] for i in range(count)]
         try:
             await asyncio.wait_for(full.wait(), 3)
             assert started.count("main") == limit
-            assert started.count("second") == 4
+            assert started.count("second") == 8
             assert len(scheduler().secondary.ready) == 2
             assert len(scheduler().primary.ready) == 1
         finally:
