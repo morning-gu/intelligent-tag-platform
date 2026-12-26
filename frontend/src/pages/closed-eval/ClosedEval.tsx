@@ -163,8 +163,9 @@ interface EvalFormValues {
   // 排序组（策略清单复选 + 保留策略；三组权重各拆三个数值输入，提交拼
   // "a,b,c" 串）
   rankingStrategies?: ClosedRankingStrategy['type'][]
-  // llm_rank 腿专属三参数（统一腿 2026-12-26）：输入域/判据/输出条数——
-  // 勾选 llm_rank 时显示；输入域在未选相关性估计时锁 pool（联动 effect）
+  // llm_rank 腿专属三参数（统一腿 2026-12-26）：判据/输出条数随 llm_rank
+  // 勾选显隐；输入域仅组合相关性估计时显示（无门控序时恒 pool，提交映射
+  // 显式携带——后端交叉校验三对缺省 gated 同罚）
   rankInputDomain?: ClosedRankingStrategy['input_domain']
   rankCriterion?: ClosedRankingStrategy['criterion']
   rankTopK?: number
@@ -952,15 +953,6 @@ export default function ClosedEval() {
     if (!relevanceChecked) createForm.setFieldValue('confEnabled', false)
   }, [relevanceChecked, createForm])
 
-  /** 交叉校验三联动（统一腿 2026-12-26）：未选相关性估计 → LLM排序输入域
-   * 锁 pool（disabled 锁编辑 + 写值保「将发出的值=显示值」；提交映射同
-   * 口径兜底——后端对缺省 gated 同罚）。 */
-  useEffect(() => {
-    if (!relevanceChecked && llmRankSelected) {
-      createForm.setFieldValue('rankInputDomain', 'pool')
-    }
-  }, [relevanceChecked, llmRankSelected, createForm])
-
   async function handleStart(values: EvalFormValues) {
     const selection: MovieSelection =
       values.movieMode === 'custom'
@@ -1625,24 +1617,24 @@ export default function ClosedEval() {
                       </Form.Item>
                       {llmRankSelected && (
                         <>
-                          <Form.Item
-                            name="rankInputDomain"
-                            label="LLM排序输入域"
-                            initialValue="gated"
-                            tooltip="gated=重排过门候选（需组合相关性估计，RRF 融合）；pool=重排全召回池（独立于相关性估计——不改变可产出集，只经 RRF 重新加权过门标签）"
-                            extra={relevanceChecked
-                              ? undefined
-                              : '未选相关性估计：无门控序，输入恒为全召回池（gated 仅在组合相关性估计时可选）'}
-                          >
-                            <Radio.Group
-                              aria-label="LLM排序输入域"
-                              disabled={!relevanceChecked}
-                              options={[
-                                { value: 'gated', label: '过门候选（gated）' },
-                                { value: 'pool', label: '全召回池（pool）' },
-                              ]}
-                            />
-                          </Form.Item>
+                          {/* 输入域仅组合相关性估计时可选（交叉校验三：
+                              无门控序时输入恒 pool，控件不展示） */}
+                          {relevanceChecked && (
+                            <Form.Item
+                              name="rankInputDomain"
+                              label="LLM排序输入域"
+                              initialValue="gated"
+                              tooltip="gated=重排过门候选（RRF 融合）；pool=重排全召回池（独立于相关性估计——不改变可产出集，只经 RRF 重新加权过门标签）"
+                            >
+                              <Radio.Group
+                                aria-label="LLM排序输入域"
+                                options={[
+                                  { value: 'gated', label: '过门候选（gated）' },
+                                  { value: 'pool', label: '全召回池（pool）' },
+                                ]}
+                              />
+                            </Form.Item>
+                          )}
                           <Form.Item
                             name="rankCriterion"
                             label="LLM排序判据"

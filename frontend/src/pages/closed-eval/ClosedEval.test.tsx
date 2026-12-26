@@ -1117,7 +1117,7 @@ describe('ClosedEval 闭环评测页', () => {
     ])
   })
 
-  it('起跑：取消相关性估计 → LLM排序输入域锁 pool 且显式发出（交叉校验三）', async () => {
+  it('起跑：取消相关性估计 → LLM排序输入域控件隐藏、载荷显式 pool（交叉校验三）', async () => {
     mockIdleApis()
     mockedStartRun.mockResolvedValue({ run_id: 'run-20261226-100000-lr02' })
     mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
@@ -1127,11 +1127,13 @@ describe('ClosedEval 闭环评测页', () => {
     await selectDataset('genome-scores')
     await fillStartPaths()
     expandConfigPanel('排序配置')
+    // 勾选相关性估计时输入域可选；判据/输出条数与相关性估计无关恒显示
     expect(await screen.findByRole('radio', { name: '过门候选（gated）' })).toBeEnabled()
-    // 取消相关性估计 → 输入域 disabled 且值锁 pool（effect 写值 + 提交兜底）
+    // 取消相关性估计 → 输入域控件隐藏（无门控序、输入恒 pool，无选择可言）
     fireEvent.click(screen.getByRole('checkbox', { name: '相关性估计' }))
     await waitFor(() =>
-      expect(screen.getByRole('radio', { name: '过门候选（gated）' })).toBeDisabled())
+      expect(screen.queryByRole('radio', { name: '过门候选（gated）' })).not.toBeInTheDocument())
+    expect(screen.getByRole('radio', { name: '观众认可' })).toBeEnabled()
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
 
     await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
