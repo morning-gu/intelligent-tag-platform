@@ -175,6 +175,8 @@ from __future__ import annotations
 
 import logging
 
+from dataclasses import replace
+
 from tagplatform.capabilities.prompts.templates import DIRECT_PROMPT_VERSION
 from tagplatform.services.generation.base import (
     Evidence,
@@ -184,17 +186,25 @@ from tagplatform.services.generation.base import (
 )
 from tagplatform.services.generation.trace import ProduceTrace, TraceCandidate
 from tagplatform.services.generation.closed.direct_select import direct_select
+from tagplatform.services.generation.closed.rank_strategies import (
+    RERANK_MAX_K, llm_rank_result, rank_relevance_est, rerank_model_result,
+    rrf_combine)
 from tagplatform.services.generation.closed.recall import (
     embed_content_texts, is_scoring_dir, recall_candidates,
     recall_candidates_per_dir)
+from tagplatform.services.generation.closed.recall_strategies import (
+    RecallContext, run_recall_strategies)
 from tagplatform.services.generation.closed.run_config import (
-    _MAX_TAGS, STRATEGY_DIRECT, ClosedRunConfig, from_settings)
+    _MAX_TAGS, RANK_INPUT_GATED, RANK_LLM_RANK, RANK_RERANK_MODEL,
+    RANK_RELEVANCE_EST, RETENTION_PER_DIR, STRATEGY_DIRECT,
+    VECTOR_RECALL_TYPES, ClosedRunConfig, from_settings)
 from tagplatform.services.generation.closed.scorer import (
     _MAX_SCORING_CHARACTERS, _batch_splits, extract_evidence, fuse_sevi,
     score_character_evidence, score_character_relevance, score_evidence,
     score_relevance, score_scene_evidence, score_scene_relevance)
 from tagplatform.services.generation.closed.selection import (
-    SelectionRow, global_select, select_mount_rows, selection_counts)
+    SelectionRow, global_select, select_mount_rows, selection_counts,
+    top_select)
 from tagplatform.services.generation.closed.generate_recall import generate_recall_candidates
 from tagplatform.services.tags.library import (
     DIR_ASSET,
@@ -380,6 +390,12 @@ class ClosedTagProducer:
         #     工作。其余取值（缺省 pipeline）走下方多腿打分路径。
         if cfg.strategy == STRATEGY_DIRECT:
             return direct_select(spec, cfg, llm, trace)
+        # v2 策略链分派（闭环策略化 2026-12-23）：`cfg.recall_strategies`
+        # 非 None 走策略化管线；None（旧 run 重试重建 / 直构 legacy
+        # config）走下方 v1 旧段——逐字节不变路径（兼容红线）。
+        if cfg.recall_strategies is not None:
+            return _produce_v2_entry(spec, llm, embedder, trace, cfg,
+                                     library)
         # 粒度解析（scope-unification B1a）：cfg.target_scopes（评测）
         #     ?? policy.target_scopes（生产）?? 全三级；过滤施加点见 3.1。
         scopes = effective_scopes(spec, cfg)
@@ -473,6 +489,194 @@ class ClosedTagProducer:
         #     Phase 5（2026-12-16）legacy v4 单调用臂整段退役，双臂分发
         #     删除（scorer 字段亦已随 Task 4 删除）。
         return _produce_v5(spec, llm, trace, cfg, candidates, by_id)
+
+
+def _produce_v2_entry(spec, llm, embedder, trace: ProduceTrace | None,
+                      cfg: ClosedRunConfig, library):
+    """v2 召回链入口（闭环策略化 T6）：挂载供给防御 → 策略运行+组合 →
+    池过滤（asset/online 来源目录剔除 + 粒度过滤，同 global 分支口径）
+    → `_produce_v2` 编排。"""
+    scopes = effective_scopes(spec, cfg)
+    strategies = cfg.recall_strategies or ()
+    # 挂载池供给防御（纵深；API 层 resolve 校验为第一道——spec §5.7）：
+    # 挂载级候选只由向量召回产出，纯 LLM/全量召回会让挂载池静默空产出
+    if (any(s in ("scene", "character") for s in scopes)
+            and not any(s.type in VECTOR_RECALL_TYPES for s in strategies)):
+        raise ValueError(
+            "挂载级标签由向量召回供给：粒度含挂载级时召回策略须包含"
+            "向量策略")
+    ctx = RecallContext(library=library, embedder=embedder, spec=spec,
+                        llm=llm, dir_ids=spec.policy.dir_ids, trace=trace)
+    candidates, _tone = run_recall_strategies(
+        strategies, ctx, multiplier=cfg.recall_multiplier,
+        per_dir_cap=cfg.recall_per_dir_cap, batch=max(1, cfg.batch_size),
+        lambda_=cfg.recall_lambda, generate_count=cfg.generate_recall_count,
+        generate_min_cos=cfg.generate_recall_min_cos,
+        recall_top_k=cfg.recall_top_k)
+    asset_dir_ids = {d.dir_id for d in library.dirs()
+                     if d.dir_type in (DIR_ASSET, DIR_ONLINE)}
+    candidates = [c for c in candidates if c.dir_id not in asset_dir_ids]
+    # 空候选判空在粒度过滤**之前**（同 v1 口径：粒度清空候选池是正常
+    # 空产出，不是"未导库"配置错误）
+    if not candidates:
+        raise ValueError("候选标签为空，请先导入标签库")
+    candidates = [c for c in candidates if c.scope in scopes]
+    by_id = {c.tag_id: c for c in candidates}
+    if trace is not None:
+        trace.set_max_tags(_policy_max_tags(spec.policy))
+    return _produce_v2(spec, llm, trace, cfg, candidates, by_id)
+
+
+def _rerank_input_ids(rank_spec, ranking, content_pool: list) -> list[str]:
+    """重排类腿输入域（统一比较式重排腿 2026-12-25）：input_domain 缺省
+    gated——组合 relevance_est 时吃过门序、单独使用无门控前提=全池
+    （legacy 语义逐字节）；"pool" 恒全召回池（独立于相关性估计）。"""
+    if rank_spec.input_domain == RANK_INPUT_GATED and ranking is not None:
+        return ranking.passed_ids
+    return [c.tag_id for c in content_pool]
+
+
+def _produce_v2(spec, llm, trace: ProduceTrace | None, cfg: ClosedRunConfig,
+                candidates: list, by_id: dict) -> list[ProducedTag]:
+    """v2 编排（闭环策略化 T6）：内容池走 ranking 策略链（relevance_est /
+    llm_rank / rerank_model 网关重排——重排类腿序进 RRF 组合，2026-12-24
+    起 rerank_model 三腿可组合），挂载池走 `_score_mount_pools`（v1/v2 共用
+    打分段），保留策略（global=纯 top-M / per_dir=有效目录保底）作用于
+    归一化分数。
+
+    - 组合（spec §5.6）：RRF(Sf 序前 50 × 重排前 20，k=cfg.rrf_k) 归一分
+      改写行分——行覆盖 RRF 全键（rerank 输入 ⊆ 过门序），过门序 50 名外
+      的行被淘汰；
+    - 仅 llm_rank（spec §5.5 拍板 5）：无门控前提，rank 分建行
+      （applicability=0、evidence 取重排 reason、Sevi=0）；
+    - trace 终局口径：gate/kept/m_cap（与 v1 同款；内容池候选单批入册
+      batch=0——组合池不保向量切批序）。
+    """
+    content_pool = [c for c in candidates if c.scope == SCOPE_CONTENT]
+    scene_pool = [c for c in candidates if c.scope == SCOPE_SCENE]
+    character_pool = [c for c in candidates if c.scope == SCOPE_CHARACTER]
+    scenes_by_id = {scene.scene_id: scene
+                    for scene in spec.content.content.scenes}
+    evi_weights = {"desc": cfg.scorer_evi_weights[0],
+                   "dialogue": cfg.scorer_evi_weights[1],
+                   "visual": cfg.scorer_evi_weights[2]}
+    visual_on = _visual_leg_on(cfg, spec)
+    if trace is not None:
+        trace.add_candidates([
+            TraceCandidate(tag_id=c.tag_id, tag_name=c.tag_name,
+                           dir_id=c.dir_id, recall=c.score, batch=0)
+            for c in content_pool])
+    rank_specs = {s.type: s for s in (cfg.ranking_strategies or ())}
+    rank_types = set(rank_specs)
+    verdict_by_key: dict[tuple[str, str, str], dict] = {}
+    leg_scores_by_key: dict[tuple[str, str, str], dict[str, int]] = {}
+    sevi_by_key: dict[tuple[str, str, str], float] = {}
+    content_rows: list[SelectionRow] = []
+    ranking = None
+    if RANK_RELEVANCE_EST in rank_types:
+        ranking = rank_relevance_est(spec, llm, cfg, content_pool, by_id,
+                                     trace)
+    rerank_ids: list[str] | None = None
+    rerank_reasons: dict[str, str] = {}
+    rerank_model_ids: list[str] | None = None
+    if RANK_LLM_RANK in rank_types:
+        lr = rank_specs[RANK_LLM_RANK]
+        input_ids = _rerank_input_ids(lr, ranking, content_pool)
+        rerank_ids, rerank_reasons = llm_rank_result(
+            spec, llm, input_ids, by_id, k_cap=lr.top_k,
+            criterion=lr.criterion, input_domain=lr.input_domain, trace=trace)
+    if RANK_RERANK_MODEL in rank_types:
+        # rerank_model 腿：输入域与 llm_rank 同语义（input_domain 缺省
+        # gated=过门者、单独使用=全池）；全量分进 trace（rerank_model
+        # 目录），序截前 20 进 RRF（与 llm_rank 同口径）
+        input_ids = _rerank_input_ids(rank_specs[RANK_RERANK_MODEL],
+                                      ranking, content_pool)
+        rerank_model_ids, _ = rerank_model_result(
+            spec, input_ids, by_id, model=cfg.rank_rerank_model, trace=trace)
+    extra_orders: list[list[str]] = []
+    if rerank_ids is not None:
+        extra_orders.append(rerank_ids[:RERANK_MAX_K])
+    if rerank_model_ids is not None:
+        extra_orders.append(rerank_model_ids[:RERANK_MAX_K])
+    if ranking is not None and not extra_orders:
+        # 仅相关性估计：Sf 原样（>0.5 保底语义属 per_dir 保留策略）
+        content_rows = list(ranking.rows)
+        verdict_by_key = ranking.verdict_by_key
+        sevi_by_key = ranking.sevi_by_key
+        leg_scores_by_key = ranking.leg_scores_by_key
+    elif ranking is not None:
+        # 组合：RRF([过门序前50] + 重排类腿序前20...) 归一分改写行分
+        rrf = rrf_combine([ranking.passed_ids[:50]] + extra_orders,
+                          k=cfg.rrf_k)
+        # 被 RRF 淘汰的过门行（Sf 序 50 名外且未被重排救回）显式收敛为
+        # m_cap 终态——否则停留 relevance 腿预填的 "scored" 中间态，破
+        # 漏斗不变量（终评 I2：snapshot 须收敛到 kept/m_cap/gate）
+        for row in ranking.rows:
+            if row.tag_id not in rrf and trace is not None:
+                trace.resolve(row.tag_id, "m_cap",
+                              applicability=row.applicability, sf=row.sf,
+                              target_type=row.target_type,
+                              target_id=row.target_id)
+        content_rows = [replace(row, sf=rrf[row.tag_id])
+                        for row in ranking.rows if row.tag_id in rrf]
+        content_rows.sort(key=lambda row: -row.sf)
+        verdict_by_key = ranking.verdict_by_key
+        sevi_by_key = ranking.sevi_by_key
+        leg_scores_by_key = ranking.leg_scores_by_key
+    else:
+        # 无 relevance_est：重排类腿序融合建行（单腿退化原序；多腿 RRF）——
+        # rank 分建行（applicability=0、evidence 取重排 reason（llm_rank
+        # 有）/空（rerank_model）、Sevi=0）
+        if len(extra_orders) == 1:
+            combined = extra_orders[0]
+        else:
+            rrf_extra = rrf_combine(extra_orders, k=cfg.rrf_k)
+            combined = sorted(rrf_extra, key=lambda tid: -rrf_extra[tid])
+        k = max(len(combined), 1)
+        for i, tid in enumerate(combined, start=1):
+            cand = by_id[tid]
+            reason = rerank_reasons.get(tid, "")
+            key = (tid, SCOPE_CONTENT, "")
+            content_rows.append(SelectionRow(
+                sf=(k - i) / k,
+                tag_id=tid,
+                dir_id=cand.dir_id,
+                applicability=0,
+                evidence=extract_evidence(reason, scenes_by_id),
+                mount=Mount(SCOPE_CONTENT, spec.asset_id),
+            ))
+            verdict_by_key[key] = {"tag_id": tid, "score": 0,
+                                   "reason": reason}
+            leg_scores_by_key[key] = {}
+            sevi_by_key[key] = 0.0
+    # 挂载池（v1/v2 共用打分段）
+    mount_rows, mount_verdicts, mount_sevi, mount_legs, _dropped = (
+        _score_mount_pools(spec, llm, trace, cfg, scene_pool,
+                           character_pool, by_id, scenes_by_id, evi_weights,
+                           visual_on))
+    verdict_by_key.update(mount_verdicts)
+    sevi_by_key.update(mount_sevi)
+    leg_scores_by_key.update(mount_legs)
+    # 保留策略（分数域统一 [0,1]）
+    max_tags = max(_policy_max_tags(spec.policy), 0)
+    if cfg.retention == RETENTION_PER_DIR:
+        content_selected = global_select(content_rows, max_tags=max_tags,
+                                         threshold=cfg.selection_threshold,
+                                         trace=trace)
+    else:
+        content_selected = top_select(content_rows, max_tags=max_tags,
+                                      trace=trace)
+    mount_selected = select_mount_rows(mount_rows, cap=_MAX_TAGS_PER_MOUNT,
+                                       trace=trace)
+    selected = sorted(content_selected + mount_selected,
+                      key=lambda row: -row.sf)
+    logger.info(
+        "v2 选择完成：内容行 %d 条 → 内容输出 %d 条（保留=%s，M=%d），"
+        "挂载行 %d 条（每挂载点 ≤%d）",
+        len(content_rows), len(content_selected), cfg.retention, max_tags,
+        len(mount_selected), _MAX_TAGS_PER_MOUNT)
+    return _rows_to_produced(selected, by_id, verdict_by_key, sevi_by_key,
+                             leg_scores_by_key)
 
 
 def _visual_leg_on(cfg: ClosedRunConfig, spec: GenerationSpec) -> bool:
@@ -643,7 +847,80 @@ def _produce_v5(spec: GenerationSpec, llm, trace: ProduceTrace | None,
         verdict_by_key[key] = verdict
         leg_scores_by_key[key] = leg_scores
         sevi_by_key[key] = sevi
-    # ---- Phase 3：场景池（锚点 = scored_scenes 逐场景，拍板 2） ----
+    # ---- Phase 3：场景/角色池打分（闭环策略化 T6 纯搬出至
+    #      _score_mount_pools——v1/v2 编排共用；语义零变化，存量用例
+    #      为回归锚） ----
+    mount_rows, mount_verdicts, mount_sevi, mount_legs, mount_dropped = (
+        _score_mount_pools(spec, llm, trace, cfg, scene_pool,
+                           character_pool, by_id, scenes_by_id, evi_weights,
+                           visual_on))
+    rows.extend(mount_rows)
+    verdict_by_key.update(mount_verdicts)
+    sevi_by_key.update(mount_sevi)
+    leg_scores_by_key.update(mount_legs)
+    dropped_gate += mount_dropped
+    # 6. 全局选择（两臂共用本体；M 钳 ≥0 与 legacy 同口径）——B1b 起
+    #    M 收窄为内容级（拍板 2）：content 行走 global_select（保底/
+    #    补足/M 截断语义不变），场景/角色行走 select_mount_rows 逐挂载
+    #    点收窄（每挂载点 ≤ _MAX_TAGS_PER_MOUNT），不参与全局 K 竞争
+    max_tags = max(_policy_max_tags(spec.policy), 0)
+    threshold = cfg.selection_threshold
+    content_rows = [r for r in rows if r.target_type == SCOPE_CONTENT]
+    mount_rows = [r for r in rows if r.target_type != SCOPE_CONTENT]
+    content_selected = global_select(content_rows, max_tags=max_tags,
+                                     threshold=threshold, trace=trace)
+    mount_selected = select_mount_rows(mount_rows, cap=_MAX_TAGS_PER_MOUNT,
+                                       trace=trace)
+    # 产出合并后整体按 Sf 降序（入库行序 = 相关度降序的既有口径，v5 起
+    # 如此；global_select/select_mount_rows 各自的输出序已按 sf 降序，
+    # 合并后重排保持同款口径）
+    selected = sorted(content_selected + mount_selected,
+                      key=lambda row: -row.sf)
+    # 5.6 同款选择汇总（v5 变体：丢弃只有门控一类——编造 id 被完整性
+    # 契约结构性排除；Phase 3 三池合流后 unmountable 语义消失）。
+    # B1b 口径：保底/补足/进入选择只算内容行（保底计划只算内容目录，
+    # mount 行不吃 M 名额），日志文案补每挂载点上限
+    valid_dirs, tops_n = selection_counts(content_rows, max_tags=max_tags,
+                                          threshold=threshold)
+    logger.info(
+        "v5 全局选择完成：内容级进入选择 %d 条 → 有效目录 %d 个、保底 %d "
+        "+ 补足 %d = 内容输出 %d 条（上限 M=%d 只控内容级，Z=%.2f），场景"
+        "/角色挂载行 %d 条（每挂载点 ≤%d）；丢弃：门控不过 %d",
+        len(content_rows), valid_dirs, tops_n,
+        len(content_selected) - tops_n, len(content_selected), max_tags,
+        threshold, len(mount_selected), _MAX_TAGS_PER_MOUNT, dropped_gate)
+    # 7. ProducedTag 映射（闭环策略化 T6 纯搬出至 _rows_to_produced）
+    return _rows_to_produced(selected, by_id, verdict_by_key, sevi_by_key,
+                             leg_scores_by_key)
+
+
+def _score_mount_pools(spec, llm, trace: ProduceTrace | None,
+                       cfg: ClosedRunConfig, scene_pool: list,
+                       character_pool: list, by_id: dict,
+                       scenes_by_id: dict, evi_weights: dict,
+                       visual_on: bool,
+                       ) -> tuple[list, dict, dict, dict, int]:
+    """场景/角色池打分（v1 `_produce_v5` 场景/角色段逐字节搬出——
+    闭环策略化 T6：v1/v2 编排共用，语义零变化）。
+
+    返回 (mount_rows, verdict_by_key, sevi_by_key, leg_scores_by_key,
+    dropped_gate)：rows 为场景/角色 SelectionRow（sf 降序**不保证**——
+    调用方合并后统一重排）；dict 键 = (tag_id, target_type, target_id)；
+    dropped_gate 为门控丢弃增量（调用方累加）。
+    """
+    scenes = spec.content.content.scenes
+    characters = (spec.content.content.characters or [])[
+        :_MAX_SCORING_CHARACTERS]
+    scored_scenes = (scenes if spec.eval_scene_ids is None
+                     else [s for s in scenes
+                           if s.scene_id in spec.eval_scene_ids])
+    a, b, c = cfg.sf_weights
+    rows: list[SelectionRow] = []
+    verdict_by_key: dict[tuple[str, str, str], dict] = {}
+    leg_scores_by_key: dict[tuple[str, str, str], dict[str, int]] = {}
+    sevi_by_key: dict[tuple[str, str, str], float] = {}
+    dropped_gate = 0
+    # ---- 场景池（锚点 = scored_scenes 逐场景，拍板 2） ----
     if scene_pool and scenes:
         # 批参数是含 tag_id 的 dict 列表（_verdict_tag_dirs 契约）
         scene_batch_dicts = [{"tag_id": c.tag_id} for c in scene_pool]
@@ -719,7 +996,7 @@ def _produce_v5(spec: GenerationSpec, llm, trace: ProduceTrace | None,
                 verdict_by_key[key] = verdict
                 leg_scores_by_key[key] = leg_scores
                 sevi_by_key[key] = sevi
-    # ---- Phase 3：角色池（锚点 = characters[] 表序前 10，拍板 2/5） ----
+    # ---- 角色池（锚点 = characters[] 表序前 10，拍板 2/5） ----
     if character_pool and characters:
         character_batch_dicts = [{"tag_id": c.tag_id}
                                  for c in character_pool]
@@ -780,37 +1057,16 @@ def _produce_v5(spec: GenerationSpec, llm, trace: ProduceTrace | None,
                 verdict_by_key[key] = verdict
                 leg_scores_by_key[key] = leg_scores
                 sevi_by_key[key] = sevi
-    # 6. 全局选择（两臂共用本体；M 钳 ≥0 与 legacy 同口径）——B1b 起
-    #    M 收窄为内容级（拍板 2）：content 行走 global_select（保底/
-    #    补足/M 截断语义不变），场景/角色行走 select_mount_rows 逐挂载
-    #    点收窄（每挂载点 ≤ _MAX_TAGS_PER_MOUNT），不参与全局 K 竞争
-    max_tags = max(_policy_max_tags(spec.policy), 0)
-    threshold = cfg.selection_threshold
-    content_rows = [r for r in rows if r.target_type == SCOPE_CONTENT]
-    mount_rows = [r for r in rows if r.target_type != SCOPE_CONTENT]
-    content_selected = global_select(content_rows, max_tags=max_tags,
-                                     threshold=threshold, trace=trace)
-    mount_selected = select_mount_rows(mount_rows, cap=_MAX_TAGS_PER_MOUNT,
-                                       trace=trace)
-    # 产出合并后整体按 Sf 降序（入库行序 = 相关度降序的既有口径，v5 起
-    # 如此；global_select/select_mount_rows 各自的输出序已按 sf 降序，
-    # 合并后重排保持同款口径）
-    selected = sorted(content_selected + mount_selected,
-                      key=lambda row: -row.sf)
-    # 5.6 同款选择汇总（v5 变体：丢弃只有门控一类——编造 id 被完整性
-    # 契约结构性排除；Phase 3 三池合流后 unmountable 语义消失）。
-    # B1b 口径：保底/补足/进入选择只算内容行（保底计划只算内容目录，
-    # mount 行不吃 M 名额），日志文案补每挂载点上限
-    valid_dirs, tops_n = selection_counts(content_rows, max_tags=max_tags,
-                                          threshold=threshold)
-    logger.info(
-        "v5 全局选择完成：内容级进入选择 %d 条 → 有效目录 %d 个、保底 %d "
-        "+ 补足 %d = 内容输出 %d 条（上限 M=%d 只控内容级，Z=%.2f），场景"
-        "/角色挂载行 %d 条（每挂载点 ≤%d）；丢弃：门控不过 %d",
-        len(content_rows), valid_dirs, tops_n,
-        len(content_selected) - tops_n, len(content_selected), max_tags,
-        threshold, len(mount_selected), _MAX_TAGS_PER_MOUNT, dropped_gate)
-    # 7. ProducedTag 映射
+    return rows, verdict_by_key, sevi_by_key, leg_scores_by_key, dropped_gate
+
+
+def _rows_to_produced(selected: list[SelectionRow], by_id: dict,
+                      verdict_by_key: dict, sevi_by_key: dict,
+                      leg_scores_by_key: dict) -> list[ProducedTag]:
+    """ProducedTag 映射（v1 `_produce_v5` 第 7 段逐字节搬出——闭环策略化
+    T6：v1/v2 编排共用，语义零变化）。Sf→relevance_score、Sevi→
+    confidence、腿原分→evidence_scores、relevance reason→
+    applicability_reason（贯通 Cver）。"""
     produced: list[ProducedTag] = []
     for row in selected:
         candidate = by_id[row.tag_id]

@@ -41,33 +41,58 @@ export interface MovieRef {
   title: string
 }
 
-/** 选片请求：mode 三态（preset30 固定 seed 抽样 / all / custom 显式清单），
+/** 选片请求：mode（preset30 旧试点 30 固定 seed 抽样——旧载荷兼容 /
+ * preset10 试点 10（闭环策略化 T7，拍板 10b）/ all / custom 显式清单），
  * ids 仅 custom 需要（越权/为空由服务层校验 → 400）。 */
 export interface MovieSelection {
-  mode: 'preset30' | 'all' | 'custom'
+  mode: 'preset30' | 'preset10' | 'all' | 'custom'
   ids?: string[]
 }
 
-/** 召回段 per-run 覆盖（closed-run-config 2026-12，与后端
- * ClosedRecallConfigRequest 键名一致）：全字段可选——未填（undefined/null）
- * 即不携带，由服务端回落 settings 现值；**0 与 false 是合法显式值**（
- * frame_budget=0 纯文本臂、负值=头/中/尾全量对照臂、generate_recall=false
- * 显式关）必须随载荷原样发出，前端不得按 falsy 过滤（Review Focus 3）。
- * recall_mode 两臂：per_dir 分目录 / global 全局。 */
-export interface ClosedRecallConfig {
-  recall_mode?: 'per_dir' | 'global'
-  recall_multiplier?: number
-  recall_per_dir_cap?: number
-  batch_size?: number
-  frame_budget?: number
-  generate_recall?: boolean
+/** 召回策略条目（闭环策略化 2026-12-23，与后端 RecallStrategyIn 一致）：
+ * type 六值词表；top_k 供向量/LLM 策略的 K（缺省 50——full/generate
+ * 忽略）。 */
+export interface ClosedRecallStrategy {
+  type: 'full' | 'vector_global' | 'vector_per_dir' | 'llm_global'
+    | 'llm_per_dir' | 'generate'
+  top_k?: number
 }
 
-/** 排序段 per-run 覆盖（与后端 ClosedRankingConfigRequest 键名一致）：权重
- * 为逗号串 "a,b,c"（三个非负数、和>0，服务端 parse_weight_triple 按和归一
- * ——"0.1,0.6,0.3" 与归一化串等价）；未填即不携带，服务端回落（sf_weights
- * /gate_threshold/max_tags 缺省取常量，D2）。 */
+/** 召回段 per-run 覆盖（v2 策略化，键名与后端 ClosedRecallConfigRequest
+ * 一致）：strategies 缺省=质量档 [向量全局+LLM全局]（拍板 9）；未填字段
+ * （undefined/null）即不携带由服务端回落；**0 与 false 是合法显式值**
+ * （frame_budget=0 纯文本臂）必须随载荷原样发出，前端不得按 falsy 过滤
+ * （Review Focus 3）。v1 的 recall_mode/generate_recall 两键已随策略清单
+ * 退役。 */
+export interface ClosedRecallConfig {
+  strategies?: ClosedRecallStrategy[]
+  multiplier?: number
+  per_dir_cap?: number
+  batch_size?: number
+  frame_budget?: number
+}
+
+/** 排序策略条目（闭环策略化，与后端 RankStrategyIn 一致）。llm_rank 腿
+ * 专属三参数（统一比较式重排腿 2026-12-26）：input_domain/criterion/
+ * top_k——仅 llm_rank 消费；input_domain=gated 需组合相关性估计（后端
+ * 交叉校验三，未选相关性估计时仅 pool）。 */
+export interface ClosedRankingStrategy {
+  type: 'relevance_est' | 'llm_rank' | 'rerank_model'
+  input_domain?: 'gated' | 'pool'
+  criterion?: 'relevance' | 'audience'
+  top_k?: number
+}
+
+/** 排序段 per-run 覆盖（v2 策略化）：strategies 缺省=质量档
+ * [相关性估计+LLM排序]、retention 缺省 global（纯 top-M）、组内缺省
+ * RRF k=60；rerank_model 为 rerank 策略的网关模型名（缺省服务端回落）；
+ * 权重为逗号串 "a,b,c"（服务端 parse_weight_triple 按和归一）；
+ * 未填即不携带，服务端回落。 */
 export interface ClosedRankingConfig {
+  strategies?: ClosedRankingStrategy[]
+  retention?: 'global' | 'per_dir'
+  rrf_k?: number
+  rerank_model?: string
   max_tags?: number
   selection_threshold?: number
   sf_weights?: string
@@ -370,12 +395,16 @@ export function getDatasetRoot(): Promise<DatasetRootInfo> {
 export interface ClosedConfigDefaults {
   /** 打标策略缺省值：评测缺省形态恒为 pipeline（多腿打分）。 */
   strategy: ClosedStrategy
-  recall_mode: string
-  recall_multiplier: number
-  recall_per_dir_cap: number
+  /** v2 策略化缺省（闭环策略化 T7）：质量档（拍板 9）——召回两策略
+   * {type, top_k}、排序两策略名、全局保留、RRF k=60。 */
+  recall_strategies: ClosedRecallStrategy[]
+  multiplier: number
+  per_dir_cap: number
   batch_size: number
   frame_budget: number
-  generate_recall: boolean
+  ranking_strategies: ClosedRankingStrategy['type'][]
+  retention: 'global' | 'per_dir'
+  rrf_k: number
   max_tags: number
   selection_threshold: number
   sf_weights: string
@@ -411,6 +440,10 @@ export function getConfigDefaults(): Promise<ClosedConfigDefaults> {
  * Record<string, unknown> 泛型消费（摘要组件逐键泛渲染，键集演进不破
  * 前端——未知键回退原键名）。 */
 export interface RunConfigGroups {
+  /** 配置块版本（闭环策略化）：2 = v2 策略清单（recall.strategies/
+   * ranking.strategies/retention/rrf_k），缺省（旧 run）= v1 形状——
+   * 摘要读侧按版本分流渲染。 */
+  version?: number
   /** 打标粒度留痕（scope-unification 2026-12）：摘要读侧缺键/null →
    * 不渲染该行（None=全三级，展示层不占位）。 */
   target_scopes?: string[] | null
@@ -425,15 +458,30 @@ export interface RunConfigGroups {
 }
 
 /** run 起跑生效配置回读（meta.json 的 config 键原样透出，起跑一次定格的
- * 生效值全集；顶层 input_modality 消融档位一并透出——起跑摘要补档位）：
+ * 生效值全集；顶层 input_modality 消融档位与 llm_model（闭环策略化 T7）
+ * 一并透出——起跑摘要补档位/模型名）：
  * 老 run / meta 缺失 / 截断 / config 非 dict → {config: null, input_modality:
- * null}（读侧容错不 500）；未知 run → 404。前端 null 整节「暂无（旧 run 未
- * 留痕）」。 */
+ * null, llm_model: null}（读侧容错不 500）；未知 run → 404。前端 null 整节
+ * 「暂无（旧 run 未留痕）」。 */
 export function getRunConfig(
   runId: string,
-): Promise<{ config: RunConfigGroups | null; input_modality: string | null }> {
-  return apiFetch<{ config: RunConfigGroups | null; input_modality: string | null }>(
+): Promise<{ config: RunConfigGroups | null; input_modality: string | null; llm_model: string | null }> {
+  return apiFetch<{ config: RunConfigGroups | null; input_modality: string | null; llm_model: string | null }>(
     `/api/v1/eval/closed/runs/${runId}/config`)
+}
+
+/** 数据集根下顶层标签库 xlsx 枚举（闭环策略化 T7，标签库下拉数据源）：
+ * root 缺省回落生效根；root 不存在 → 400。 */
+export interface LibraryFiles {
+  root: string
+  files: string[]
+}
+
+export function listLibraryFiles(datasetRoot?: string): Promise<LibraryFiles> {
+  const query = datasetRoot !== undefined && datasetRoot !== ''
+    ? `?dataset_root=${encodeURIComponent(datasetRoot)}`
+    : ''
+  return apiFetch<LibraryFiles>(`/api/v1/eval/closed/library-files${query}`)
 }
 
 /** 起跑：返回受理 run_id（进度经 getRun 轮询）。错误映射：三路径输入 422

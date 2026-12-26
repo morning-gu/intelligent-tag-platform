@@ -39,6 +39,8 @@ import pytest
 
 from tagplatform.services.generation.closed.run_config import (
     ClosedRunConfig,
+    RankStrategySpec,
+    RecallStrategySpec,
     config_for_spec,
     config_from_meta,
     from_settings,
@@ -157,53 +159,55 @@ def test_resolve_eval_config_empty_partial_all_fallbacks():
 
 
 def test_resolve_eval_config_single_key_override():
-    """单键覆盖：frame_budget=0 生效（0 是合法显式值），其余仍回落。"""
-    cfg = resolve_eval_config(_nondefault_settings(), {"frame_budget": 0})
+    """单键覆盖：recall 组 frame_budget=0 生效（0 是合法显式值），其余
+    仍回落（v2 起 recall/ranking 组改嵌套形状）。"""
+    cfg = resolve_eval_config(
+        _nondefault_settings(), {"recall": {"frame_budget": 0}})
     assert cfg.frame_budget == 0
     assert cfg.recall_mode == "global"
     assert cfg.confidence_enabled is False
 
 
-def test_resolve_eval_config_falsy_override_beats_settings():
-    """0/false 是合法显式覆盖值（None 才是未覆盖）——载荷语义红线条。"""
-    cfg = resolve_eval_config(
-        _nondefault_settings(), {"generate_recall": False})
-    assert cfg.generate_recall is False
+def test_resolve_eval_config_explicit_false_is_valid_value():
+    """显式 false 是合法值（None 才是未覆盖——载荷语义红线条）：
+    confidence 组 enabled=False 与缺省解析逐字段相等。"""
+    explicit = resolve_eval_config(
+        _nondefault_settings(), {"confidence": {"enabled": False}})
+    assert explicit.confidence_enabled is False
+    assert explicit == resolve_eval_config(_nondefault_settings(), None)
 
 
 def test_resolve_eval_config_enabled_override():
-    """enabled=True 覆盖评测缺省 False（enabled → confidence_enabled）。"""
+    """confidence 组 enabled=True 覆盖评测缺省 False。"""
     settings = _nondefault_settings()
     assert resolve_eval_config(
-        settings, {"enabled": True}).confidence_enabled is True
+        settings, {"confidence": {"enabled": True}}).confidence_enabled is True
     # 显式 False 与缺省同值（合法显式值，非未覆盖）
     assert resolve_eval_config(
-        settings, {"enabled": False}).confidence_enabled is False
+        settings, {"confidence": {"enabled": False}}).confidence_enabled is False
 
 
 def test_resolve_eval_config_weight_string_overrides():
-    """两个权重串键（sf/weights）覆盖并经 parse_weight_triple 归一
-    （evi_weights 已随 legacy 臂退役——partial 未知键忽略语义）。
-    """
+    """组内权重串键（ranking.sf_weights / confidence.weights）覆盖并经
+    parse_weight_triple 归一（evi_weights 已随 legacy 臂退役）。"""
     cfg = resolve_eval_config(_nondefault_settings(), {
-        "sf_weights": "0.1,0.6,0.3",
-        "evi_weights": "2,2,6",
-        "weights": "3,3,4",
+        "ranking": {"sf_weights": "0.1,0.6,0.3"},
+        "confidence": {"weights": "3,3,4"},
     })
     assert cfg.sf_weights == pytest.approx((0.1, 0.6, 0.3), abs=1e-9)
     assert cfg.confidence_weights == pytest.approx((0.3, 0.3, 0.4), abs=1e-9)
 
 
-@pytest.mark.parametrize("key,bad", [
-    ("sf_weights", "a,b,c"),      # 非数字
-    ("weights", "0,0,0"),         # 和零
-    ("sf_weights", "-1,0.5,0.5"),  # 负数
-    ("scorer_evi_weights", "0.4,0.4"),  # 非三数（新键同口径）
+@pytest.mark.parametrize("group,key,bad", [
+    ("ranking", "sf_weights", "a,b,c"),      # 非数字
+    ("confidence", "weights", "0,0,0"),      # 和零
+    ("ranking", "sf_weights", "-1,0.5,0.5"),  # 负数
+    ("scorer", "scorer_evi_weights", "0.4,0.4"),  # 非三数（新键同口径）
 ])
-def test_resolve_eval_config_invalid_weight_string_raises(key, bad):
+def test_resolve_eval_config_invalid_weight_string_raises(group, key, bad):
     """非法权重串 ValueError 外抛（消息带请求键名，编排层 catch → 400）。"""
     with pytest.raises(ValueError) as excinfo:
-        resolve_eval_config(_nondefault_settings(), {key: bad})
+        resolve_eval_config(_nondefault_settings(), {group: {key: bad}})
     assert key in str(excinfo.value)
 
 
@@ -364,32 +368,28 @@ def test_evi_weights_retired():
 
 
 def test_partial_scorer_keys():
-    """partial 二键覆盖：relevance_batch 直传、scorer_evi_weights 权重串
+    """scorer 组二键覆盖：relevance_batch 直传、scorer_evi_weights 权重串
     经 parse_weight_triple 归一（非法串同口径 ValueError，见上方参数化）；
-    已退役的 "scorer" 键传入被忽略（partial 未知键忽略语义——不报错、
-    与不带该键的解析结果逐字段相等）。
-
-    计划稿原文输入 "0.4,0.4,0.2" 与其断言 0.5（注释「0.4/0.8 归一」）
-    自相矛盾——该串和为 1 已归一，首分量恒 0.4；按 parse_weight_triple
-    既有口径（全和归一）取 "0.4,0.4,0"（和 0.8），断言与注释逐字保留。
-    """
-    with_scorer_key = resolve_eval_config(_nondefault_settings(), {
-        "scorer": "v5", "relevance_batch": 50,
-        "scorer_evi_weights": "0.4,0.4,0"})
+    组内未知键（含已退役的 "scorer" 臂键）忽略——与不带该键的解析结果
+    逐字段相等（partial 未知键忽略语义；v2 起 partial 组改嵌套形状）。"""
+    with_extra = resolve_eval_config(_nondefault_settings(), {
+        "scorer": {"scorer": "v5", "relevance_batch": 50,
+                   "scorer_evi_weights": "0.4,0.4,0"}})
     cfg = resolve_eval_config(_nondefault_settings(), {
-        "relevance_batch": 50, "scorer_evi_weights": "0.4,0.4,0"})
-    assert with_scorer_key == cfg  # scorer 键被忽略（未知键语义）
+        "scorer": {"relevance_batch": 50, "scorer_evi_weights": "0.4,0.4,0"}})
+    assert with_extra == cfg  # 组内未知键被忽略（未知键语义）
     assert cfg.relevance_batch == 50
-    assert abs(cfg.scorer_evi_weights[0] - 0.5) < 1e-9  # 0.4/0.8 归一
     assert cfg.scorer_evi_weights == pytest.approx((0.5, 0.5, 0.0), abs=1e-9)
 
 
 def test_meta_roundtrip_scorer():
     """meta 第四组 round-trip（eval-retry 重建通道）：scorer 组两键回填
     后与原 config 字段相等；并断言数据类整体相等（全字段 round-trip，
-    eval-retry 依赖此不变量）。臂值不在 round-trip 集内——meta 恒写常量
+    eval-retry 依赖此不变量）。resolve 缺省=质量档（v2 cfg）——经 v2
+    meta 形状 round-trip。臂值不在 round-trip 集内——meta 恒写常量
     "v5"（非配置回读项）。"""
-    cfg = resolve_eval_config(_nondefault_settings(), {"relevance_batch": 7})
+    cfg = resolve_eval_config(_nondefault_settings(),
+                              {"scorer": {"relevance_batch": 7}})
     assert meta_config(cfg)["scorer"]["scorer"] == "v5"
     rt = config_from_meta(meta_config(cfg))
     assert rt.relevance_batch == cfg.relevance_batch
@@ -490,3 +490,305 @@ def test_strategy_constants_and_default_field():
             == resolve_eval_config(Settings(), {}))
     # 生产链回落形态不读 settings：非缺省 settings 下仍是多腿打分
     assert from_settings(_nondefault_settings()).strategy == "pipeline"
+
+
+# ---- v2 策略化（2026-12-23 闭环策略化 T1） ----
+
+def test_bare_defaults_are_legacy():
+    """裸数据类缺省 = legacy（recall_strategies/ranking_strategies=None、
+    config_version=1）：直构 config 的存量调用方（producer 旧路径测试、
+    v1 run 重试重建）零漂移——质量档只由 resolve_eval_config 与
+    from_settings 两个入口注入（T1 裁决，spec §7 只约束入口缺省）。"""
+    cfg = ClosedRunConfig()
+    assert cfg.recall_strategies is None
+    assert cfg.ranking_strategies is None
+    assert cfg.config_version == 1
+
+
+def test_resolve_defaults_quality_tier():
+    """resolve 缺省 = 质量档（拍板 9）：召回 [向量全局+LLM全局]、排序
+    [相关性估计+LLM排序]、全局保留、RRF k=60、version=2。"""
+    cfg = resolve_eval_config(_nondefault_settings(), None)
+    assert cfg.recall_strategies == (
+        RecallStrategySpec("vector_global", 50),
+        RecallStrategySpec("llm_global", 50))
+    assert cfg.ranking_strategies == (
+        RankStrategySpec("relevance_est"), RankStrategySpec("llm_rank"))
+    assert cfg.retention == "global"
+    assert cfg.rrf_k == 60
+    assert cfg.config_version == 2
+
+
+def test_from_settings_quality_tier():
+    """生产链回落形态 = 质量档（拍板 9：闭环生成 run 缺省）；v1 留痕
+    字段仍读 settings 现值（meta 归因用）。"""
+    cfg = from_settings(_nondefault_settings())
+    assert cfg.recall_strategies == (
+        RecallStrategySpec("vector_global", 50),
+        RecallStrategySpec("llm_global", 50))
+    assert cfg.ranking_strategies == (
+        RankStrategySpec("relevance_est"), RankStrategySpec("llm_rank"))
+    assert cfg.retention == "global"
+    assert cfg.rrf_k == 60
+    assert cfg.recall_mode == "global"
+    assert cfg.frame_budget == 4
+
+
+def test_resolve_v2_group_overrides():
+    """v2 嵌套组覆盖：recall/ranking 组内各键生效（策略清单、共享参数、
+    relevance_est 参数）。"""
+    cfg = resolve_eval_config(_nondefault_settings(), {
+        "recall": {
+            "strategies": [{"type": "llm_per_dir"}, {"type": "generate"}],
+            "multiplier": 3, "per_dir_cap": 20, "batch_size": 7,
+            "frame_budget": 2,
+        },
+        "ranking": {
+            "strategies": [{"type": "relevance_est"}],
+            "retention": "per_dir", "rrf_k": 40, "max_tags": 8,
+            "selection_threshold": 0.6, "sf_weights": "0.1,0.6,0.3",
+            "gate_threshold": 0.8,
+        },
+    })
+    assert cfg.recall_strategies == (
+        RecallStrategySpec("llm_per_dir", 50),
+        RecallStrategySpec("generate", 50))
+    assert cfg.recall_multiplier == 3
+    assert cfg.recall_per_dir_cap == 20
+    assert cfg.batch_size == 7
+    assert cfg.frame_budget == 2
+    assert cfg.ranking_strategies == (RankStrategySpec("relevance_est"),)
+    assert cfg.retention == "per_dir"
+    assert cfg.rrf_k == 40
+    assert cfg.max_tags == 8
+    assert cfg.selection_threshold == 0.6
+    assert cfg.sf_weights == pytest.approx((0.1, 0.6, 0.3), abs=1e-9)
+    assert cfg.gate_threshold == 0.8
+
+
+def test_resolve_v2_strategy_top_k_override():
+    """策略条目 top_k 覆盖（缺省 50）。"""
+    cfg = resolve_eval_config(Settings(), {
+        "recall": {"strategies": [{"type": "llm_global", "top_k": 30}]}})
+    assert cfg.recall_strategies == (RecallStrategySpec("llm_global", 30),)
+
+
+@pytest.mark.parametrize("partial,needle", [
+    ({"recall": {"strategies": [{"type": "nope"}]}}, "召回策略 type"),
+    ({"ranking": {"strategies": [{"type": "nope"}]}}, "排序策略 type"),
+    ({"ranking": {"retention": "nope"}}, "retention"),
+    ({"recall": {"strategies": []}}, "recall.strategies"),
+    ({"ranking": {"strategies": []}}, "ranking.strategies"),
+])
+def test_resolve_v2_vocabulary_errors(partial, needle):
+    """词表外/空清单 ValueError（消息带词表与现值——拼错的策略名不得被
+    静默当成缺省）。"""
+    with pytest.raises(ValueError, match=needle):
+        resolve_eval_config(_nondefault_settings(), partial)
+
+
+def test_resolve_v2_mount_requires_vector():
+    """交叉校验一（spec §12 定案 1）：粒度含挂载级且召回无向量策略 →
+    ValueError；向量在列或默认质量档 → 通过。"""
+    with pytest.raises(ValueError, match="挂载级"):
+        resolve_eval_config(Settings(), {
+            "target_scopes": ["scene"],
+            "recall": {"strategies": [{"type": "llm_global"}]}})
+    cfg = resolve_eval_config(Settings(), {
+        "target_scopes": ["scene"],
+        "recall": {"strategies": [{"type": "llm_global"},
+                                  {"type": "vector_per_dir"}]}})
+    assert cfg.recall_strategies[1].type == "vector_per_dir"
+    # 默认质量档（含向量全局）+ 挂载粒度 → 通过
+    ok = resolve_eval_config(Settings(), {"target_scopes": ["scene"]})
+    assert ok.recall_strategies[0].type == "vector_global"
+
+
+def test_resolve_v2_confidence_requires_relevance_est():
+    """交叉校验二（spec §12 定案 3）：置信度开启且排序不含相关性估计 →
+    ValueError；默认质量档含 relevance_est → 通过。"""
+    with pytest.raises(ValueError, match="不支持置信度计算"):
+        resolve_eval_config(Settings(), {
+            "confidence": {"enabled": True},
+            "ranking": {"strategies": [{"type": "llm_rank"}]}})
+    cfg = resolve_eval_config(Settings(), {"confidence": {"enabled": True}})
+    assert cfg.confidence_enabled is True
+
+
+def test_meta_v2_shape_and_roundtrip():
+    """v2 meta 形状：version=2 + recall/ranking 组带 strategies（v1 留痕
+    键全量保留——D4 生效值全集）；config_from_meta round-trip 与原
+    config 逐字段相等。"""
+    cfg = resolve_eval_config(_nondefault_settings(), None)
+    meta = meta_config(cfg)
+    assert meta["version"] == 2
+    assert meta["recall"]["strategies"] == [
+        {"type": "vector_global", "top_k": 50},
+        {"type": "llm_global", "top_k": 50}]
+    assert meta["ranking"]["strategies"] == [
+        {"type": "relevance_est", "input_domain": "gated",
+         "criterion": "relevance", "top_k": 20},
+        {"type": "llm_rank", "input_domain": "gated",
+         "criterion": "relevance", "top_k": 20}]
+    assert meta["ranking"]["retention"] == "global"
+    assert meta["ranking"]["rrf_k"] == 60
+    # v1 留痕键保留在 v2 组内（mode/生成腿/λ/top_k 等）
+    assert meta["recall"]["mode"] == "global"
+    assert meta["recall"]["recall_lambda"] == 2
+    assert config_from_meta(meta) == cfg
+
+
+def test_from_meta_v1_is_legacy():
+    """无 version 键的 v1 meta → legacy 重建：策略字段 None、
+    config_version=1（Review Focus 2：旧 run 重试不误入 v2）。"""
+    legacy = meta_config(ClosedRunConfig())  # 裸缺省=v1 形状、无 version 键
+    assert "version" not in legacy
+    rt = config_from_meta(legacy)
+    assert rt.recall_strategies is None
+    assert rt.ranking_strategies is None
+    assert rt.config_version == 1
+    assert rt == ClosedRunConfig()
+
+
+# ---- rerank_model 排序策略（闭环 rerank 腿 2026-12-24）----
+
+def test_rank_strategies_vocabulary_includes_rerank_model():
+    """rerank_model 入排序词表：常量值与 RANK_STRATEGIES 成员。"""
+    from tagplatform.services.generation.closed.run_config import (
+        RANK_RERANK_MODEL, RANK_STRATEGIES)
+    assert RANK_RERANK_MODEL == "rerank_model"
+    assert RANK_RERANK_MODEL in RANK_STRATEGIES
+
+
+def test_settings_rerank_model_default():
+    """settings 缺省模型名 = 网关 Qwen3-Rerank-4B；TAGPLT_ 前缀可覆盖。"""
+    assert Settings().closed_rank_rerank_model == "Qwen3-Rerank-4B"
+    assert Settings(
+        closed_rank_rerank_model="Other-Rerank"
+    ).closed_rank_rerank_model == "Other-Rerank"
+
+
+def test_resolve_eval_config_rerank_model_strategy():
+    """ranking.strategies 含 rerank_model 解析通过；cfg.rank_rerank_model
+    回落 settings 现值。"""
+    settings = _nondefault_settings()
+    cfg = resolve_eval_config(settings, {
+        "ranking": {"strategies": [{"type": "relevance_est"},
+                                   {"type": "rerank_model"}]}})
+    assert [s.type for s in cfg.ranking_strategies] == [
+        "relevance_est", "rerank_model"]
+    assert cfg.rank_rerank_model == settings.closed_rank_rerank_model
+
+
+def test_resolve_eval_config_rerank_model_override():
+    """ranking.rerank_model per-run 覆盖生效（组内 pick 语义）。"""
+    settings = Settings(closed_rank_rerank_model="DefaultRerank")
+    cfg = resolve_eval_config(settings, {
+        "ranking": {"strategies": [{"type": "rerank_model"}],
+                    "rerank_model": "OtherRerank"}})
+    assert cfg.rank_rerank_model == "OtherRerank"
+
+
+def test_meta_config_roundtrip_rerank_model():
+    """meta v2 ranking 组留痕 rank_rerank_model；config_from_meta 回填相等
+    （round-trip 与原 config 字段相等——D4）。"""
+    settings = Settings(closed_rank_rerank_model="MyRerank")
+    cfg = resolve_eval_config(settings, {
+        "ranking": {"strategies": [{"type": "relevance_est"},
+                                   {"type": "rerank_model"}]}})
+    recorded = meta_config(cfg)
+    assert recorded["ranking"]["rank_rerank_model"] == "MyRerank"
+    rebuilt = config_from_meta(recorded)
+    assert rebuilt.rank_rerank_model == "MyRerank"
+    assert rebuilt.ranking_strategies == cfg.ranking_strategies
+
+
+def test_config_from_meta_v2_missing_rerank_model_falls_back():
+    """旧 v2 meta（无 rank_rerank_model 键）回填常量缺省——旧 run 重试
+    兼容（.get 口径，与 retention/rrf_k 同款）。"""
+    settings = Settings(closed_rank_rerank_model="MyRerank")
+    cfg = resolve_eval_config(settings, {
+        "ranking": {"strategies": [{"type": "relevance_est"}]}})
+    recorded = meta_config(cfg)
+    del recorded["ranking"]["rank_rerank_model"]
+    rebuilt = config_from_meta(recorded)
+    assert rebuilt.rank_rerank_model == "Qwen3-Rerank-4B"
+
+
+# ---- llm_rank 腿参数（统一比较式重排腿 2026-12-25）----
+
+def test_resolve_llm_rank_leg_params():
+    """ranking.strategies llm_rank 条目可带 input_domain/criterion/top_k；
+    缺省 gated/relevance/20（REF 复现红线：缺省提示词与输入域不变）。"""
+    cfg = resolve_eval_config(_nondefault_settings(), {
+        "ranking": {"strategies": [
+            {"type": "relevance_est"},
+            {"type": "llm_rank", "input_domain": "pool",
+             "criterion": "audience", "top_k": 10}]}})
+    lr = cfg.ranking_strategies[1]
+    assert (lr.input_domain, lr.criterion, lr.top_k) == (
+        "pool", "audience", 10)
+    assert cfg.ranking_strategies[0] == RankStrategySpec("relevance_est")
+    dfl = resolve_eval_config(Settings(), {"ranking": {"strategies": [
+        {"type": "relevance_est"}, {"type": "llm_rank"}]}})
+    assert (dfl.ranking_strategies[1].input_domain,
+            dfl.ranking_strategies[1].criterion,
+            dfl.ranking_strategies[1].top_k) == ("gated", "relevance", 20)
+
+
+def test_resolve_llm_rank_leg_params_vocabulary():
+    """词表外 input_domain/criterion、top_k<1 → ValueError（拼错不静默
+    当缺省）。"""
+    for bad in ({"type": "llm_rank", "input_domain": "foo"},
+                {"type": "llm_rank", "criterion": "bar"},
+                {"type": "llm_rank", "top_k": 0}):
+        with pytest.raises(ValueError):
+            resolve_eval_config(Settings(), {
+                "ranking": {"strategies": [bad]}})
+
+
+def test_meta_llm_rank_leg_params_roundtrip():
+    """meta v2 ranking.strategies 条目全量留痕三参数键；round-trip 与原
+    config 相等；旧 v2 meta（无新键）回落缺省（旧 run 重试兼容）。"""
+    cfg = resolve_eval_config(Settings(), {
+        "ranking": {"strategies": [{"type": "llm_rank",
+                                    "input_domain": "pool",
+                                    "criterion": "audience",
+                                    "top_k": 10}]}})
+    recorded = meta_config(cfg)
+    assert recorded["ranking"]["strategies"] == [
+        {"type": "llm_rank", "input_domain": "pool",
+         "criterion": "audience", "top_k": 10}]
+    assert config_from_meta(recorded) == cfg
+    old = meta_config(resolve_eval_config(Settings(), None))
+    for entry in old["ranking"]["strategies"]:
+        del entry["input_domain"]
+        del entry["criterion"]
+        del entry["top_k"]
+    legacy = config_from_meta(old)
+    assert legacy.ranking_strategies == (
+        RankStrategySpec("relevance_est"), RankStrategySpec("llm_rank"))
+
+
+def test_resolve_llm_rank_gated_requires_relevance_est():
+    """交叉校验三（统一腿 2026-12-26）：解析后 input_domain=gated 且排序
+    无 relevance_est → ValueError——显式与缺省回填同罚（单独 llm_rank
+    形状必须显式 pool）；rerank_model 不受约束（网关腿无提示词语义）。"""
+    with pytest.raises(ValueError, match="需组合相关性估计"):
+        resolve_eval_config(Settings(), {"ranking": {"strategies": [
+            {"type": "llm_rank", "input_domain": "gated"}]}})
+    with pytest.raises(ValueError, match="需组合相关性估计"):
+        resolve_eval_config(Settings(), {"ranking": {"strategies": [
+            {"type": "llm_rank"}]}})
+    # pool 无约束（单独 llm_rank 的合法形状）
+    cfg = resolve_eval_config(Settings(), {"ranking": {"strategies": [
+        {"type": "llm_rank", "input_domain": "pool"}]}})
+    assert cfg.ranking_strategies[0].input_domain == "pool"
+    # REF 形状（含 relevance_est）通过
+    ok = resolve_eval_config(Settings(), {"ranking": {"strategies": [
+        {"type": "relevance_est"}, {"type": "llm_rank"}]}})
+    assert ok.ranking_strategies[1].input_domain == "gated"
+    # rerank_model 单独不触发（同吃 input_domain 但无提示词诚实性问题）
+    ok2 = resolve_eval_config(Settings(), {"ranking": {"strategies": [
+        {"type": "rerank_model"}]}})
+    assert ok2.ranking_strategies[0].type == "rerank_model"

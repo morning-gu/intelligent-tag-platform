@@ -107,7 +107,7 @@ class _GateLLM(MockLLMClient):
     def release(self) -> None:
         self._gate.set()
 
-    def complete(self, messages, run_id):
+    def complete(self, messages, run_id, json_mode=True):
         if not self._gate.wait(timeout=10):
             raise RuntimeError("闸门超时未放行（测试未 release）")
         return super().complete(messages, run_id)
@@ -1188,17 +1188,20 @@ def test_movies_default_grid_when_meta_missing(client):
 
 def test_movies_run_dir_guard(client):
     """run_id 路径守卫（同 files 端点守卫模式）：越界形态 run_id → 404。
-    `..%2F` 解码后含 / 路由段即不匹配；反斜杠/绝对路径形态能进端点
-    （Linux 上是单段目录名，`_run_dir` 不拦），走 rows 回落分支——这两种
-    断言 detail 含「单片明细」（回落 404，非路由裸 Not Found）。"""
+    `..%2F` 解码后含 / 路由段即不匹配；反斜杠/绝对路径形态能进端点。
+    Linux 上走 rows 回落（「单片明细」）；Windows resolve 会先判 run 越界
+    （「run 不存在」）——两者同为守卫 404，非路由裸 Not Found。"""
     _seed_dataset_and_library(client)
     assert client.get(f"{_BASE}/runs/..%2Fescape/movies").status_code == 404
     r = client.get(f"{_BASE}/runs/..%5Cescape/movies")
-    assert r.status_code == 404 and "单片明细" in r.json()["detail"]
+    assert r.status_code == 404 and (
+        "单片明细" in r.json()["detail"] or "评测 run 不存在" in r.json()["detail"])
     r2 = client.get(f"{_BASE}/runs/..%5Cescape/movies/tt0000001")
-    assert r2.status_code == 404 and "单片明细" in r2.json()["detail"]
+    assert r2.status_code == 404 and (
+        "单片明细" in r2.json()["detail"] or "评测 run 不存在" in r2.json()["detail"])
     r3 = client.get(f"{_BASE}/runs/C:%5CWindows%5Ctemp/movies")
-    assert r3.status_code == 404 and "单片明细" in r3.json()["detail"]
+    assert r3.status_code == 404 and (
+        "单片明细" in r3.json()["detail"] or "评测 run 不存在" in r3.json()["detail"])
 
 
 # ------------------------------------------ 场景读侧两端点（scene Phase 3b）
@@ -2294,7 +2297,9 @@ def test_llm_raw_guards(client):
     base = f"{_BASE}/runs/{_MOVIES_RUN}/movies"
     # run 越界（守卫 404 非 500；先过 _movies_read 抬「无单片明细」404）
     r = client.get(f"{_BASE}/runs/..%5Cescape/movies/tt0000001/llm-raw")
-    assert r.status_code == 404 and "单片明细" in r.json()["detail"]
+    assert r.status_code == 404 and (
+        "单片明细" in r.json()["detail"] or "评测 run 不存在" in r.json()["detail"]
+        or "该 run 无此影片的原始输出" in r.json()["detail"])
     # tt 白名单外：点号进端点被正则拒；%2F 路由不匹配 → 裸 404
     r2 = client.get(f"{base}/tt0000001.json/llm-raw")
     assert r2.status_code == 404 and "原始输出" in r2.json()["detail"]
@@ -2415,7 +2420,7 @@ def _append_scene_002(client: TestClient) -> None:
     """种子内容补第二场景：全片级标签需 ≥2 个有效场景证据
     （open_scoring/decision.py 硬门槛），单场景种子下 mock 开放生产恒零产出。"""
     for p in sorted((Path(client.app.state.settings.dataset_root) / "data").glob("tt*/content.json")):
-        c = json.loads(p.read_text())
+        c = json.loads(p.read_text(encoding="utf-8"))
         scenes = c["content"]["scenes"]
         if any(s.get("scene_id") == "scene_002" for s in scenes):
             continue
@@ -2566,7 +2571,7 @@ def test_open_generation_judge_review_and_replay_use_selected_materials(
     sent = {}
 
     class RecordingModel(MockLLMClient):
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             content = next(message["content"] for message in messages if message["role"] == "user")
             parts = content if isinstance(content, list) else [{"type": "text", "text": content}]
             urls = [part["image_url"]["url"] for part in parts if part["type"] == "image_url"]
@@ -2632,7 +2637,7 @@ def test_open_run_applies_same_generation_policy_as_a_production_task(client):
     assert _await_terminal(client, run_id, base=_OPEN)["status"] == "succeeded"
     _await_busy_released(client.app.state.open_eval)
     report = client.get(f"{_OPEN}/runs/{run_id}/report").json()
-    assert report["summary"]["total_tags"] == 2
+    assert report["summary"]["total_tags"] == 1
     meta = _await_file(client, run_id, "meta.json", base=_OPEN).json()
     # policy 留痕全量 asdict（eval-retry 2026-12 spec §4.1 超集扩键）：
     # 原 4 键断言不变，新增 GenerationPolicy 缺省键（websearch v6 流程
@@ -3246,9 +3251,9 @@ def test_websearch_admin_403(client):
 
 def test_start_run_with_config_groups(client):
     """POST /runs 带三分组覆盖（frame_budget=0 / sf_weights / enabled）→
-    200；GET runs/{id}/config 回四组生效值——覆盖值生效（0 是合法显式值，
-    纯文本帧臂）+ 回落值全量留痕（D4：事后归因不翻部署记录）。scorer
-    第四组（closed-scorer phase1/2 Task 4）请求未带 → 缺省形态留痕。"""
+    200；GET runs/{id}/config 回 v2 配置（闭环策略化 2026-12-23）——
+    version=2、覆盖值生效（0 是合法显式值，纯文本帧臂）、缺省策略清单=
+    质量档、回落值全量留痕（D4）。scorer 第四组请求未带 → 缺省形态留痕。"""
     _seed_dataset_and_library(client)
     r = _start_run(client, recall={"frame_budget": 0},
                    ranking={"sf_weights": "0.1,0.6,0.3"},
@@ -3259,14 +3264,25 @@ def test_start_run_with_config_groups(client):
     _await_file(client, run_id, "meta.json")
     config = client.get(f"{_BASE}/runs/{run_id}/config").json()["config"]
     assert set(config) == {
-        "recall", "ranking", "confidence", "scorer", "target_scopes",
-        "strategy"}
+        "version", "recall", "ranking", "confidence", "scorer",
+        "target_scopes", "strategy"}
+    assert config["version"] == 2
     # 请求未带 target_scopes → None 留痕（全三级口径，兼容红线）
     assert config["target_scopes"] is None
     # 请求未带 strategy → pipeline 留痕（多腿打分，兼容红线；键由
     # run_config.meta_config 顶层写出）
     assert config["strategy"] == "pipeline"
     assert config["recall"]["frame_budget"] == 0
+    # 请求未带策略清单 → 质量档留痕（拍板 9）
+    assert config["recall"]["strategies"] == [
+        {"type": "vector_global", "top_k": 50},
+        {"type": "llm_global", "top_k": 50}]
+    assert config["ranking"]["strategies"] == [
+        {"type": "relevance_est", "input_domain": "gated",
+         "criterion": "relevance", "top_k": 20},
+        {"type": "llm_rank", "input_domain": "gated",
+         "criterion": "relevance", "top_k": 20}]
+    assert config["ranking"]["retention"] == "global"
     assert config["ranking"]["sf_weights"] == "0.1,0.6,0.3"
     assert config["confidence"]["enabled"] is True
     # 回落值同样留痕（权重最短十进制表示："0.45,0.3,0.25" 款式）
@@ -3420,25 +3436,21 @@ def test_start_run_rejects_unknown_config_field(client):
 
 
 def test_config_defaults_endpoint(client):
-    """GET config-defaults → 17 键 flat（键名同请求字段；scorer 组仅两键
-    ——臂选择键 Phase 5 已退役，v5 恒走；含顶层 strategy——打标策略缺省
-    pipeline，与起跑解析同源）；enabled=False（D1 评测缺省，
-    不回落 settings 开关）；四组权重为归一化最短十进制串（sf 常量缺省
-    "0.2,0.5,0.3" 款式；evi、confidence 回落 settings 缺省；scorer_evi
-    评测缺省——见下方 scorer 组句）；scorer 组评测缺省 10 /
-    "0.5,0.5,0.0"（视觉腿默认关）。"""
+    """GET config-defaults → v2 键集（闭环策略化 T7）：策略清单/retention/
+    rrf_k 取质量档缺省（拍板 9，与起跑解析同源 resolve_eval_config）；
+    v1 的 recall_mode/generate_recall 两键随策略清单退役；scorer 组仅
+    两键（臂选择键 Phase 5 已退役）；含顶层 strategy——缺省 pipeline；
+    enabled=False（D1）；权重为归一化最短十进制串。"""
     _seed_dataset_and_library(client)
     r = client.get(f"{_BASE}/config-defaults")
     assert r.status_code == 200, r.text
     body = r.json()
-    # evi_weights 已随 legacy 臂退役（2026-12-16）、strategy 顶层键随整库
-    # 直选对照臂加入（2026-12-20）——defaults 17 键
     assert set(body) == {
-        "recall_mode", "recall_multiplier", "recall_per_dir_cap",
-        "batch_size", "frame_budget", "generate_recall", "max_tags",
-        "selection_threshold", "sf_weights", "gate_threshold",
-        "enabled", "weights", "variance_tolerance",
-        "fusion_j", "relevance_batch", "scorer_evi_weights", "strategy"}
+        "recall_strategies", "multiplier", "per_dir_cap", "batch_size",
+        "frame_budget", "ranking_strategies", "retention", "rrf_k",
+        "max_tags", "selection_threshold", "sf_weights", "gate_threshold",
+        "enabled", "weights", "variance_tolerance", "fusion_j",
+        "relevance_batch", "scorer_evi_weights", "strategy"}
     # 打标策略缺省 = 多腿打分（起跑表单的缺省选中项；与实际起跑解析同一个
     # resolve_eval_config）
     assert body["strategy"] == "pipeline"
@@ -3450,13 +3462,21 @@ def test_config_defaults_endpoint(client):
     # scorer 组缺省展示（与起跑解析同源 resolve_eval_config）
     assert body["relevance_batch"] == 10
     assert body["scorer_evi_weights"] == "0.5,0.5,0.0"
+    # v2 缺省 = 质量档（拍板 9）
+    assert body["recall_strategies"] == [
+        {"type": "vector_global", "top_k": 50},
+        {"type": "llm_global", "top_k": 50}]
+    assert body["ranking_strategies"] == ["relevance_est", "llm_rank"]
+    assert body["retention"] == "global"
+    assert body["rrf_k"] == 60
 
 
 def test_run_config_old_run_returns_null(client):
     """GET runs/{id}/config 读侧容错（Review Focus 5）：老 run meta 无
     config 键 / meta 整份缺失 / 截断（非原子写序窗口）/ config 值非 dict
-    → {"config": null, "input_modality": null}（顶层档位键同口径为
-    None），一律不 500。"""
+    → {"config": null, "input_modality": null, "llm_model": null}
+    （顶层档位/模型名键同口径为 None，闭环策略化 T7 加 llm_model），
+    一律不 500。"""
     _seed_dataset_and_library(client)
     out = Path(client.app.state.settings.eval_output_root)
     old = out / "run-old-no-config"
@@ -3466,18 +3486,19 @@ def test_run_config_old_run_returns_null(client):
         "total": 2, "dataset": {"id": "emotion"}}), encoding="utf-8")
     r = client.get(f"{_BASE}/runs/run-old-no-config/config")
     assert r.status_code == 200
-    assert r.json() == {"config": None, "input_modality": None}
+    assert r.json() == {"config": None, "input_modality": None,
+                        "llm_model": None}
     # meta.json 整份缺失（空壳目录）→ null
     (out / "run-empty").mkdir(parents=True)
     assert client.get(f"{_BASE}/runs/run-empty/config").json() == {
-        "config": None, "input_modality": None}
+        "config": None, "input_modality": None, "llm_model": None}
     # 截断 JSON → null（_read_json_object 同款容错）
     trunc = out / "run-trunc"
     trunc.mkdir(parents=True)
     (trunc / "meta.json").write_text('{"run_id": "run-trunc", "con',
                                      encoding="utf-8")
     assert client.get(f"{_BASE}/runs/run-trunc/config").json() == {
-        "config": None, "input_modality": None}
+        "config": None, "input_modality": None, "llm_model": None}
     # config 键存在但非 dict → null
     weird = out / "run-weird"
     weird.mkdir(parents=True)
@@ -3485,7 +3506,7 @@ def test_run_config_old_run_returns_null(client):
         {"run_id": "run-weird", "config": ["not", "a", "dict"]}),
         encoding="utf-8")
     assert client.get(f"{_BASE}/runs/run-weird/config").json() == {
-        "config": None, "input_modality": None}
+        "config": None, "input_modality": None, "llm_model": None}
 
 
 def test_run_config_path_traversal_404(client):
@@ -3727,7 +3748,7 @@ class _GatedLLM:
         self.gate.set()
         self.model = getattr(inner, "model", "")
 
-    def complete(self, messages, run_id):
+    def complete(self, messages, run_id, json_mode=True):
         self.gate.wait()
         return self._inner.complete(messages, run_id)
 
@@ -3802,3 +3823,125 @@ def test_retry_readside_fallback_websearch(client, monkeypatch):
     assert [m["tt"] for m in live["movies"]] == ["tt0000001"]
     producer.gate.set()
     _await_terminal(client, run_id, base=_WEBSEARCH)
+
+
+# ---- 闭环策略化 T7：preset10 / library-files / llm_model / defaults v2 ----
+
+def test_start_v2_request_strategies(client):
+    """显式策略清单起跑：载荷 strategies/retention/rrf_k 生效并留痕
+    （v2 meta）。"""
+    _seed_dataset_and_library(client)
+    r = _start_run(client,
+                   recall={"strategies": [
+                       {"type": "vector_global", "top_k": 30},
+                       {"type": "llm_global"}]},
+                   ranking={"strategies": [{"type": "relevance_est"},
+                                           {"type": "llm_rank"}],
+                            "retention": "per_dir", "rrf_k": 50})
+    assert r.status_code == 200, r.text
+    run_id = r.json()["run_id"]
+    assert _await_terminal(client, run_id)["status"] == "succeeded"
+    _await_file(client, run_id, "meta.json")
+    config = client.get(f"{_BASE}/runs/{run_id}/config").json()["config"]
+    assert config["recall"]["strategies"] == [
+        {"type": "vector_global", "top_k": 30},
+        {"type": "llm_global", "top_k": 50}]
+    assert config["ranking"]["strategies"] == [
+        {"type": "relevance_est", "input_domain": "gated",
+         "criterion": "relevance", "top_k": 20},
+        {"type": "llm_rank", "input_domain": "gated",
+         "criterion": "relevance", "top_k": 20}]
+    assert config["ranking"]["retention"] == "per_dir"
+    assert config["ranking"]["rrf_k"] == 50
+
+
+def test_start_v2_rerank_model_strategy(client, monkeypatch):
+    """rerank_model 排序策略端到端：起跑→succeeded；config 留痕
+    strategies + rank_rerank_model；/rerank 走注入桩（网关形状）。"""
+    from tagplatform.services.generation.closed import rank_strategies
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://gw.test/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "k")
+    monkeypatch.setattr(rank_strategies, "_post_rerank",
+                        lambda *a: {"results": [
+                            {"index": 0, "relevance_score": 0.9}]})
+    _seed_dataset_and_library(client)
+    r = _start_run(client,
+                   ranking={"strategies": [{"type": "relevance_est"},
+                                           {"type": "rerank_model"}],
+                            "rerank_model": "StubRerank"})
+    assert r.status_code == 200, r.text
+    run_id = r.json()["run_id"]
+    assert _await_terminal(client, run_id)["status"] == "succeeded"
+    _await_file(client, run_id, "meta.json")
+    config = client.get(f"{_BASE}/runs/{run_id}/config").json()["config"]
+    assert config["ranking"]["strategies"] == [
+        {"type": "relevance_est", "input_domain": "gated",
+         "criterion": "relevance", "top_k": 20},
+        {"type": "rerank_model", "input_domain": "gated",
+         "criterion": "relevance", "top_k": 20}]
+    assert config["ranking"]["rank_rerank_model"] == "StubRerank"
+
+
+def test_start_rejects_mount_without_vector(client):
+    """交叉校验一（spec §12 定案 1）经 API：挂载粒度 + 纯 LLM 召回 →
+    400（resolve 层 ValueError → 编排层 catch）。"""
+    _seed_dataset_and_library(client)
+    r = _start_run(client, target_scopes=["scene"],
+                   recall={"strategies": [{"type": "llm_global"}]})
+    assert r.status_code == 400
+    assert "挂载级" in r.text
+
+
+def test_start_rejects_confidence_without_relevance_est(client):
+    """交叉校验二（spec §12 定案 3）经 API：置信度开 + 排序无相关性估计 →
+    400。"""
+    _seed_dataset_and_library(client)
+    r = _start_run(client, confidence={"enabled": True},
+                   ranking={"strategies": [{"type": "llm_rank"}]})
+    assert r.status_code == 400
+    assert "不支持置信度计算" in r.text
+
+
+def test_start_rejects_llm_rank_gated_without_relevance_est(client):
+    """交叉校验三（统一腿 2026-12-26）经 API：单独 llm_rank + 缺省 gated
+    → 400（缺省回填同罚；提示显式 pool）。"""
+    _seed_dataset_and_library(client)
+    r = _start_run(client,
+                   ranking={"strategies": [{"type": "llm_rank"}]})
+    assert r.status_code == 400
+    assert "需组合相关性估计" in r.text
+    ok = _start_run(client, ranking={"strategies": [
+        {"type": "llm_rank", "input_domain": "pool"}]})
+    assert ok.status_code == 200, ok.text
+
+
+def test_library_files_endpoint(client, tmp_path):
+    """GET /library-files：列 dataset_root 下顶层 *.xlsx（不递归、排序、
+    仅基名）；root 不存在 → 400。"""
+    (tmp_path / "lib_b.xlsx").write_bytes(b"x")
+    (tmp_path / "lib_a.xlsx").write_bytes(b"x")
+    (tmp_path / "notes.txt").write_bytes(b"x")
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    (sub / "nested.xlsx").write_bytes(b"x")
+    r = client.get(f"{_BASE}/library-files",
+                   params={"dataset_root": str(tmp_path)})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["root"] == str(tmp_path)
+    assert body["files"] == ["lib_a.xlsx", "lib_b.xlsx"]
+    r = client.get(f"{_BASE}/library-files",
+                   params={"dataset_root": str(tmp_path / "nope")})
+    assert r.status_code == 400
+
+
+def test_run_config_response_has_llm_model(client):
+    """GET /runs/{id}/config 顶层带 llm_model（meta.llm_model 透出，
+    老 run / meta 缺键 → None）。"""
+    _seed_dataset_and_library(client)
+    run_id = _start_run(client).json()["run_id"]
+    assert _await_terminal(client, run_id)["status"] == "succeeded"
+    _await_file(client, run_id, "meta.json")
+    meta = _await_file(client, run_id, "meta.json").json()
+    body = client.get(f"{_BASE}/runs/{run_id}/config").json()
+    assert body["llm_model"] == meta.get("llm_model")

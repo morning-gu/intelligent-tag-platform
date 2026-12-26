@@ -190,7 +190,7 @@ class _AgentLLM:
     def __init__(self):
         self.turns: list[list[dict]] = []
 
-    def complete(self, messages, run_id):
+    def complete(self, messages, run_id, json_mode=True):
         self.turns.append([dict(m) for m in messages])
         return MOCK_LLM.complete(messages, run_id)
 
@@ -284,7 +284,7 @@ def test_v7_baidu_tool_executable(content_fixture):
     _seed_library_v7()
 
     class _BaiduFirstLLM(_AgentLLM):
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             if not any(m.get("role") == "tool" for m in messages):
                 resp = LLMResponse(content="", usage={},
                                    raw={}, ok=True, tool_calls=[{
@@ -322,7 +322,7 @@ def test_v7_force_finalize_at_round_cap(content_fixture):
     _seed_library_v7()
 
     class _AlwaysToolLLM(_AgentLLM):
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             self.turns.append([dict(m) for m in messages])
             if "不要再调用任何工具" not in str(messages[-1].get("content")):
                 return LLMResponse(content="", usage={}, raw={}, ok=True,
@@ -361,7 +361,7 @@ def test_v7_parse_retry_with_hint(content_fixture):
             super().__init__()
             self.final_count = 0
 
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             has_tool = any(m.get("role") == "tool" for m in messages)
             if has_tool and "上一次输出无法解析" not in \
                     str(messages[-1].get("content")):
@@ -475,7 +475,7 @@ def test_v7_parse_failure_skips_directory(content_fixture):
     _seed_library_v7()
 
     class _AlwaysBadFinalLLM(_AgentLLM):
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             first = str(messages[0].get("content") or "")
             if "\n获奖情况/荣誉\n" in first and \
                     any(m.get("role") == "tool" for m in messages):
@@ -504,7 +504,7 @@ def test_v7_zero_network_skips_before_any_llm_call(content_fixture):
         zero_network = True
         turns: list = []
 
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             _ZeroNetLLM.turns.append(messages)
             return MOCK_LLM.complete(messages, run_id)
 
@@ -569,7 +569,7 @@ def test_v7_cross_round_hit_numbering(content_fixture):
     _seed_library_v7()
 
     class _TwoRoundLLM(_AgentLLM):
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             self.turns.append([dict(m) for m in messages])
             tool_count = sum(1 for m in messages if m.get("role") == "tool")
             if tool_count == 1 and len(messages) < 5:
@@ -614,7 +614,7 @@ def test_v7_dedup_across_rounds(content_fixture):
     _seed_library_v7()
 
     class _RepeatQueryLLM(_AgentLLM):
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             self.turns.append([dict(m) for m in messages])
             if not any(m.get("role") == "tool" for m in messages):
                 return LLMResponse(content="", usage={}, raw={}, ok=True,
@@ -659,7 +659,7 @@ def test_v7_tool_error_feedback_not_fatal(content_fixture):
     _seed_library_v7()
 
     class _BadArgsLLM(_AgentLLM):
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             self.turns.append([dict(m) for m in messages])
             if not any(m.get("role") == "tool" for m in messages):
                 return LLMResponse(content="", usage={}, raw={}, ok=True,
@@ -698,7 +698,7 @@ def test_v7_unknown_tool_feedback(content_fixture):
     _seed_library_v7()
 
     class _UnknownToolLLM(_AgentLLM):
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             self.turns.append([dict(m) for m in messages])
             if not any(m.get("role") == "tool" for m in messages):
                 return LLMResponse(content="", usage={}, raw={}, ok=True,

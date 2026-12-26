@@ -719,6 +719,9 @@ def character_movie_entries(root: str, dataset_id: str) -> list[dict[str, str]]:
 
 # ---------------------------------------------------------------- 选片
 
+PRESET10_SIZE = 10
+
+
 def select_movies(usable: list[str], mode: str,
                   custom: list[str] | None = None, *,
                   size: int = PRESET_SIZE,
@@ -735,6 +738,11 @@ def select_movies(usable: list[str], mode: str,
     pool = sorted(set(usable))
     if mode == "preset30":
         return sorted(random.Random(seed).sample(pool, min(size, len(pool))))
+    if mode == "preset10":
+        # 试点 30→10（闭环策略化 2026-12-23 T7，拍板 10b）：preset30 同款
+        # 固定 seed 口径，抽样数=PRESET10_SIZE
+        return sorted(random.Random(seed).sample(
+            pool, min(PRESET10_SIZE, len(pool))))
     if mode == "all":
         return pool
     if mode == "custom":
@@ -743,4 +751,5 @@ def select_movies(usable: list[str], mode: str,
         if unknown:
             raise ValueError(f"custom 选片含 usable 之外的影片 id：{unknown}")
         return sorted(chosen)
-    raise ValueError(f"未知选片模式：{mode!r}（支持 preset30 / all / custom）")
+    raise ValueError(
+        f"未知选片模式：{mode!r}（支持 preset30 / preset10 / all / custom）")

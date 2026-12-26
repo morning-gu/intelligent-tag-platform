@@ -78,6 +78,81 @@ STRATEGY_PIPELINE: str = "pipeline"
 STRATEGY_DIRECT: str = "direct"
 STRATEGIES: tuple[str, ...] = (STRATEGY_PIPELINE, STRATEGY_DIRECT)
 
+# ---- v2 策略化词表（闭环策略化 2026-12-23，spec
+# docs/superpowers/specs/2026-12-23-closed-strategy-refactor-design.md）----
+# 召回六策略：full 全量（退化模式）/ vector_global 向量全局 /
+# vector_per_dir 向量分目录 / llm_global LLM 全局（无 reason 契约）/
+# llm_per_dir LLM 分目录（共享配额）/ generate 生成式（实验判负，仅可选）。
+RECALL_FULL: str = "full"
+RECALL_VECTOR_GLOBAL: str = "vector_global"
+RECALL_VECTOR_PER_DIR: str = "vector_per_dir"
+RECALL_LLM_GLOBAL: str = "llm_global"
+RECALL_LLM_PER_DIR: str = "llm_per_dir"
+RECALL_GENERATE: str = "generate"
+RECALL_STRATEGIES: tuple[str, ...] = (
+    RECALL_FULL, RECALL_VECTOR_GLOBAL, RECALL_VECTOR_PER_DIR,
+    RECALL_LLM_GLOBAL, RECALL_LLM_PER_DIR, RECALL_GENERATE)
+# 挂载池供给规则（spec §5.7/§12 定案 1）：挂载级候选只由向量召回产出。
+VECTOR_RECALL_TYPES: tuple[str, ...] = (RECALL_VECTOR_GLOBAL,
+                                        RECALL_VECTOR_PER_DIR)
+# 排序两策略：relevance_est 相关性估计（现 Srel→门控→Sevi→Sf 链）/
+# llm_rank LLM 重排（带 reason——去 reason 拒答 27.5% 且 P 显著降）。
+RANK_RELEVANCE_EST: str = "relevance_est"
+RANK_LLM_RANK: str = "llm_rank"
+# rerank_model：网关交叉编码器重排腿（2026-12-24，POST /rerank 连续分）
+RANK_RERANK_MODEL: str = "rerank_model"
+RERANK_MODEL_DEFAULT: str = "Qwen3-Rerank-4B"
+RANK_STRATEGIES: tuple[str, ...] = (RANK_RELEVANCE_EST, RANK_LLM_RANK,
+                                    RANK_RERANK_MODEL)
+# llm_rank 腿参数（统一比较式重排腿 2026-12-25）：input_domain 输入域
+# （gated=组合 relevance_est 时吃过门序、单独使用无门控前提=全池——
+# legacy 语义；pool=恒全召回池，独立于相关性估计）；criterion 判据
+# （relevance=内容相关，REF 口径；audience=观众认可，12-20 比较式 spike
+# 判据）；top_k 输出条数上限（REF 口径 20 进 RRF；统一腿实验格 10）。
+# 仅 llm_rank 腿消费全部三参（rerank_model 只消费 input_domain；
+# relevance_est 无参）。缺省三值 = REF 逐字节复现红线。
+RANK_INPUT_GATED: str = "gated"
+RANK_INPUT_POOL: str = "pool"
+RANK_INPUT_DOMAINS: tuple[str, ...] = (RANK_INPUT_GATED, RANK_INPUT_POOL)
+RANK_CRITERION_RELEVANCE: str = "relevance"
+RANK_CRITERION_AUDIENCE: str = "audience"
+RANK_CRITERIA: tuple[str, ...] = (RANK_CRITERION_RELEVANCE,
+                                  RANK_CRITERION_AUDIENCE)
+RANK_LLM_RANK_TOP_K: int = 20
+# 保留策略：global 全局保留（纯 top-M，实验"去保底"口径）/
+# per_dir 分目录保留（现 global_select 有效目录保底原样）。
+RETENTION_GLOBAL: str = "global"
+RETENTION_PER_DIR: str = "per_dir"
+RETENTIONS: tuple[str, ...] = (RETENTION_GLOBAL, RETENTION_PER_DIR)
+
+# 质量档（拍板 9：评测缺省与生产链回落均为质量档）——由 resolve_eval_config
+# 与 from_settings 两个入口注入；裸数据类缺省恒 legacy（recall_strategies
+# =None）——直构 config 的存量调用方零漂移（T1 裁决）。
+RRF_K_DEFAULT: int = 60
+
+
+@dataclass(frozen=True)
+class RecallStrategySpec:
+    """召回策略条目：type 词表见 RECALL_STRATEGIES；top_k 供
+    vector_global/llm_global/llm_per_dir（K）使用，full/generate 忽略。"""
+
+    type: str
+    top_k: int = 50
+
+
+@dataclass(frozen=True)
+class RankStrategySpec:
+    """排序策略条目：type 词表见 RANK_STRATEGIES（relevance_est 参数走
+    ranking 组既有键）。llm_rank 腿三参数（统一比较式重排腿 2026-12-25）：
+    input_domain/criterion/top_k，词表见 RANK_INPUT_DOMAINS /
+    RANK_CRITERIA、缺省 gated/relevance/20；其余腿忽略（rerank_model
+    只消费 input_domain）。"""
+
+    type: str
+    input_domain: str = RANK_INPUT_GATED
+    criterion: str = RANK_CRITERION_RELEVANCE
+    top_k: int = RANK_LLM_RANK_TOP_K
+
 
 def parse_weight_triple(raw: str, name: str) -> tuple[float, float, float]:
     """逗号串 → 归一化三权重（三非负数、和>0、按和归一化）。
@@ -147,6 +222,17 @@ class ClosedRunConfig:
     # 打分（缺省）、direct=整库直选；生产链无此配置（from_settings 不设，
     # 取数据类缺省——恒 pipeline）
     strategy: str = STRATEGY_PIPELINE
+    # ---- v2 策略化字段（闭环策略化 2026-12-23）----
+    # 裸缺省 = legacy（None）：v1 逐字节红线（旧 run 重试、直构 config 的
+    # 存量测试零漂移）。质量档由 resolve_eval_config / from_settings 注入
+    # （T1 裁决——spec §7 只约束两个入口的缺省）。
+    config_version: int = 1
+    recall_strategies: tuple[RecallStrategySpec, ...] | None = None
+    ranking_strategies: tuple[RankStrategySpec, ...] | None = None
+    retention: str = RETENTION_GLOBAL
+    rrf_k: int = RRF_K_DEFAULT
+    # rerank_model 腿模型名（rerank 排序策略 2026-12-24；仅该腿消费）
+    rank_rerank_model: str = RERANK_MODEL_DEFAULT
 
 
 def from_settings(settings) -> ClosedRunConfig:
@@ -183,6 +269,14 @@ def from_settings(settings) -> ClosedRunConfig:
         confidence_variance_tolerance=(
             settings.closed_confidence_variance_tolerance),
         confidence_fusion_j=settings.closed_confidence_fusion_j,
+        # ---- v2 策略化（拍板 9：生产链回落形态=质量档；v1 留痕字段不读
+        # v2 语义）----
+        config_version=2,
+        recall_strategies=_QUALITY_RECALL,
+        ranking_strategies=_QUALITY_RANKING,
+        retention=RETENTION_GLOBAL,
+        rrf_k=RRF_K_DEFAULT,
+        rank_rerank_model=settings.closed_rank_rerank_model,
     )
 
 
@@ -202,73 +296,205 @@ def config_for_spec(spec) -> ClosedRunConfig:
     return from_settings(get_settings())
 
 
-def resolve_eval_config(settings, partial: dict | None) -> ClosedRunConfig:
-    """评测起跑解析：partial（18 键请求字段名，契约见模块 docstring）
-    覆盖 ?? settings 回落，一次定格成 resolved 快照。
+# 质量档清单（拍板 9）：召回 [向量全局+LLM全局]、排序 [相关性估计+LLM排序]。
+_QUALITY_RECALL: tuple[RecallStrategySpec, ...] = (
+    RecallStrategySpec(RECALL_VECTOR_GLOBAL),
+    RecallStrategySpec(RECALL_LLM_GLOBAL))
+_QUALITY_RANKING: tuple[RankStrategySpec, ...] = (
+    RankStrategySpec(RANK_RELEVANCE_EST), RankStrategySpec(RANK_LLM_RANK))
 
-    partial 取 None 视作未覆盖（0/false 是合法显式值）；partial 为
-    None/空 → 全回落。例外（confidence_enabled ?? False、sf/gate/
-    max_tags ?? 常量、target_scopes ?? None——无 settings 回落，None=
-    全三级、strategy ?? pipeline——无 settings 回落）与权重串解析见模块
-    docstring；非法权重串与词表外的 strategy 同为 ValueError 外抛
-    （编排层 catch → 400 带参数名）。
+
+def _parse_recall_specs(raw) -> tuple[RecallStrategySpec, ...] | None:
+    """recall 组 strategies → Spec 元组；None=未覆盖（入口注入质量档），
+    空清单/词表外 ValueError（拼错的策略名不得静默当缺省）。"""
+    if raw is None:
+        return None
+    if not isinstance(raw, (list, tuple)) or len(raw) == 0:
+        raise ValueError("recall.strategies 需为非空策略清单")
+    out: list[RecallStrategySpec] = []
+    for item in raw:
+        entry = item if isinstance(item, dict) else {}
+        kind = entry.get("type")
+        if kind not in RECALL_STRATEGIES:
+            raise ValueError(
+                f"召回策略 type 需为 {'/'.join(RECALL_STRATEGIES)}，"
+                f"当前: {kind!r}")
+        top_k = entry.get("top_k")
+        if top_k is not None:
+            top_k = int(top_k)
+            if top_k < 1:
+                raise ValueError(f"召回策略 top_k 需 ≥1，当前: {top_k!r}")
+        out.append(RecallStrategySpec(
+            kind, 50 if top_k is None else top_k))
+    return tuple(out)
+
+
+def _parse_rank_specs(raw) -> tuple[RankStrategySpec, ...] | None:
+    """ranking 组 strategies → Spec 元组；语义同 _parse_recall_specs。
+    llm_rank 条目可带 input_domain/criterion/top_k（词表外/值非法
+    ValueError——拼错的参数名不得静默当缺省）。"""
+    if raw is None:
+        return None
+    if not isinstance(raw, (list, tuple)) or len(raw) == 0:
+        raise ValueError("ranking.strategies 需为非空策略清单")
+    out: list[RankStrategySpec] = []
+    for item in raw:
+        entry = item if isinstance(item, dict) else {}
+        kind = entry.get("type")
+        if kind not in RANK_STRATEGIES:
+            raise ValueError(
+                f"排序策略 type 需为 {'/'.join(RANK_STRATEGIES)}，"
+                f"当前: {kind!r}")
+        input_domain = entry.get("input_domain")
+        if (input_domain is not None
+                and input_domain not in RANK_INPUT_DOMAINS):
+            raise ValueError(
+                f"排序策略 input_domain 需为 "
+                f"{'/'.join(RANK_INPUT_DOMAINS)}，当前: {input_domain!r}")
+        criterion = entry.get("criterion")
+        if criterion is not None and criterion not in RANK_CRITERIA:
+            raise ValueError(
+                f"排序策略 criterion 需为 {'/'.join(RANK_CRITERIA)}，"
+                f"当前: {criterion!r}")
+        top_k = entry.get("top_k")
+        if top_k is not None:
+            top_k = int(top_k)
+            if top_k < 1:
+                raise ValueError(f"排序策略 top_k 需 ≥1，当前: {top_k!r}")
+        out.append(RankStrategySpec(
+            kind,
+            RANK_INPUT_GATED if input_domain is None else input_domain,
+            RANK_CRITERION_RELEVANCE if criterion is None else criterion,
+            RANK_LLM_RANK_TOP_K if top_k is None else top_k))
+    return tuple(out)
+
+
+def resolve_eval_config(settings, partial: dict | None) -> ClosedRunConfig:
+    """评测起跑解析（v2 策略化，2026-12-23）：partial 为嵌套组形状——
+
+    - `recall`：{strategies: [{type, top_k?}], multiplier?, per_dir_cap?,
+      batch_size?, frame_budget?}；
+    - `ranking`：{strategies: [{type, input_domain?, criterion?, top_k?}]
+      （input_domain/criterion/top_k 为 llm_rank 腿参数，2026-12-25）,
+      retention?, rrf_k?, max_tags?, selection_threshold?, sf_weights?,
+      gate_threshold?}；
+    - `confidence` / `scorer` / `target_scopes` / `strategy` 沿用原键形
+      （组内 None/缺键=未覆盖；0/false 显式值生效）。
+
+    策略清单缺省=质量档（拍板 9）；词表外/空清单 ValueError。交叉校验
+    （ValueError → 编排层 400）：粒度含挂载级须有向量召回策略（挂载池
+    供给规则，spec §12 定案 1）；置信度开启须排序含 relevance_est
+    （spec §12 定案 3）。v1 扁平键（recall_mode 等）已随 v2 退役——
+    请求层 extra=forbid 对旧客户端 422（预期破坏，spec §6 裁决）；
+    resolve 层组内未知键仍忽略（纵深）。
     """
     overrides = partial or {}
 
-    def pick(key: str, fallback):
-        """partial 覆盖取值：None = 未覆盖 → fallback（0/false 有效）。"""
+    def group(key: str) -> dict:
         value = overrides.get(key)
-        return fallback if value is None else value
+        return value if isinstance(value, dict) else {}
 
-    sf_raw = overrides.get("sf_weights")
-    confidence_raw = overrides.get("weights")
-    scorer_evi_raw = overrides.get("scorer_evi_weights")
-    # 打标策略：无 settings 回落，缺键/None → 多腿打分；词表外显式报错
-    # （不静默回落缺省——拼错的策略名若被当成多腿打分，起跑的就不是
-    # 用户要的那个对照臂）
-    strategy = pick("strategy", STRATEGY_PIPELINE)
-    if strategy not in STRATEGIES:
+    recall_g = group("recall")
+    ranking_g = group("ranking")
+    confidence_g = group("confidence")
+    scorer_g = group("scorer")
+
+    # 打标策略（顶层键沿用）：词表外显式报错（不静默回落缺省——拼错的
+    # 策略名若被当成缺省，起跑的就不是用户要的那个对照臂）
+    strategy = overrides.get("strategy")
+    if strategy is not None and strategy not in STRATEGIES:
         raise ValueError(
             f"strategy 需为 pipeline 或 direct，当前: {strategy!r}")
+
+    recall_specs = _parse_recall_specs(recall_g.get("strategies"))
+    ranking_specs = _parse_rank_specs(ranking_g.get("strategies"))
+    retention = ranking_g.get("retention")
+    if retention is not None and retention not in RETENTIONS:
+        raise ValueError(
+            f"retention 需为 {'/'.join(RETENTIONS)}，当前: {retention!r}")
+    rrf_k = ranking_g.get("rrf_k")
+    if rrf_k is not None:
+        rrf_k = int(rrf_k)
+        if rrf_k < 1:
+            raise ValueError(f"rrf_k 需 ≥1，当前: {rrf_k!r}")
+
+    # 交叉校验一（挂载池供给，spec §12 定案 1）：粒度含挂载级且召回无
+    # 向量策略 → 拒绝（挂载级候选只由向量召回产出——LLM/全量召回候选域
+    # 仅内容级标签，纯 LLM 召回会让挂载池静默空产出）
+    scopes = overrides.get("target_scopes")
+    if (recall_specs is not None and scopes
+            and any(s in ("scene", "character") for s in scopes)
+            and not any(s.type in VECTOR_RECALL_TYPES
+                        for s in recall_specs)):
+        raise ValueError(
+            "粒度含挂载级时召回策略须包含向量策略（挂载级标签由向量召回供给）")
+    # 交叉校验二（置信度依赖，spec §12 定案 3）：置信度开启且排序无
+    # relevance_est → 拒绝（置信度链融合 Sevi，结构性依赖相关性估计腿）
+    enabled = confidence_g.get("enabled")
+    if (enabled and ranking_specs is not None
+            and all(s.type != RANK_RELEVANCE_EST for s in ranking_specs)):
+        raise ValueError(
+            "排序策略不含相关性估计时不支持置信度计算，请关闭后重试")
+    # 交叉校验三（统一腿 2026-12-26）：llm_rank input_domain=gated 需
+    # 组合 relevance_est——无门控时 "gated" 只是 legacy 提示词口径
+    # （#7 语义），新请求一律显式 pool；解析后判定（缺省回填同罚）。
+    # rerank_model 不约束（同吃 input_domain 但无提示词语义）；旧 run
+    # retry 走 config_from_meta 不经本校验（#7 原地续跑保真）。
+    if ranking_specs is not None and all(
+            s.type != RANK_RELEVANCE_EST for s in ranking_specs):
+        if any(s.type == RANK_LLM_RANK and s.input_domain == RANK_INPUT_GATED
+               for s in ranking_specs):
+            raise ValueError(
+                "llm_rank input_domain=gated 需组合相关性估计"
+                "（无门控时请用 pool）")
+
+    sf_raw = ranking_g.get("sf_weights")
+    confidence_raw = confidence_g.get("weights")
+    scorer_evi_raw = scorer_g.get("scorer_evi_weights")
+
+    def pick(source: dict, key: str, fallback):
+        """组内覆盖取值：None = 未覆盖 → fallback（0/false 显式生效）。"""
+        value = source.get(key)
+        return fallback if value is None else value
+
     return ClosedRunConfig(
-        recall_mode=pick("recall_mode", settings.closed_recall_mode),
-        recall_multiplier=pick(
-            "recall_multiplier", settings.closed_recall_multiplier),
-        recall_per_dir_cap=pick(
-            "recall_per_dir_cap", settings.closed_recall_per_dir_cap),
-        batch_size=pick("batch_size", settings.closed_batch_size),
-        frame_budget=pick("frame_budget", settings.closed_frame_budget),
-        generate_recall=pick(
-            "generate_recall", settings.closed_generate_recall),
-        # 不可配但留痕（D3）：λ、生成腿 count/min_cos、global 臂 top_k
-        # 恒取 settings 现值，不进 partial 键集
+        # v1 留痕字段：mode/生成腿/λ/top_k 恒取 settings 现值（v2 meta
+        # 组内照记——D4 生效值全集；v1 重建亦由 meta 回填）。generate
+        # 开关在 v2 由策略清单表达，此处仅留痕。
+        recall_mode=settings.closed_recall_mode,
+        recall_multiplier=pick(recall_g, "multiplier",
+                               settings.closed_recall_multiplier),
+        recall_per_dir_cap=pick(recall_g, "per_dir_cap",
+                                settings.closed_recall_per_dir_cap),
+        batch_size=pick(recall_g, "batch_size", settings.closed_batch_size),
+        frame_budget=pick(recall_g, "frame_budget",
+                          settings.closed_frame_budget),
+        generate_recall=settings.closed_generate_recall,
         generate_recall_count=settings.closed_generate_recall_count,
         generate_recall_min_cos=settings.closed_generate_recall_min_cos,
         recall_lambda=settings.closed_recall_lambda,
         recall_top_k=settings.recall_top_k_per_type,
-        max_tags=pick("max_tags", _MAX_TAGS),
-        selection_threshold=pick(
-            "selection_threshold", settings.closed_selection_threshold),
+        max_tags=pick(ranking_g, "max_tags", _MAX_TAGS),
+        selection_threshold=pick(ranking_g, "selection_threshold",
+                                 settings.closed_selection_threshold),
         sf_weights=(parse_weight_triple(sf_raw, "sf_weights")
                     if sf_raw is not None else _SF_WEIGHTS),
-        gate_threshold=pick("gate_threshold", _GATE_THRESHOLD),
+        gate_threshold=pick(ranking_g, "gate_threshold", _GATE_THRESHOLD),
         # 例外一（D1）：confidence_enabled 评测缺省 False，不回落 settings
-        confidence_enabled=pick("enabled", False),
+        confidence_enabled=(enabled if enabled is not None else False),
         confidence_weights=(parse_weight_triple(confidence_raw, "weights")
                             if confidence_raw is not None
                             else parse_weight_triple(
                                 settings.closed_confidence_weights,
                                 "closed_confidence_weights")),
         confidence_variance_tolerance=pick(
-            "variance_tolerance",
+            confidence_g, "variance_tolerance",
             settings.closed_confidence_variance_tolerance),
-        confidence_fusion_j=pick(
-            "fusion_j", settings.closed_confidence_fusion_j),
-        # scorer 组两字段（closed-scorer phase1/2；Phase 5 起臂选择键
-        # 退役——v5 恒走，请求带 "scorer" 键在 API 层 422）：无 settings
-        # 回落，缺省即常量；relevance_batch 直传、scorer_evi_weights
-        # 串归一（组内键缺失则取常量缺省）
-        relevance_batch=pick("relevance_batch", _RELEVANCE_BATCH),
+        confidence_fusion_j=pick(confidence_g, "fusion_j",
+                                 settings.closed_confidence_fusion_j),
+        # scorer 组两字段（closed-scorer phase1/2）：无 settings 回落，
+        # 缺省即常量；relevance_batch 直传、scorer_evi_weights 串归一
+        relevance_batch=pick(scorer_g, "relevance_batch", _RELEVANCE_BATCH),
         scorer_evi_weights=(
             parse_weight_triple(scorer_evi_raw, "scorer_evi_weights")
             if scorer_evi_raw is not None else _SCORER_EVI_WEIGHTS),
@@ -276,7 +502,17 @@ def resolve_eval_config(settings, partial: dict | None) -> ClosedRunConfig:
         # 缺键/None/空 list → None（全三级口径），list → tuple 定格
         target_scopes=(
             tuple(v) if (v := overrides.get("target_scopes")) else None),
-        strategy=strategy,
+        strategy=strategy if strategy is not None else STRATEGY_PIPELINE,
+        # ---- v2 策略化（缺省=质量档，拍板 9）----
+        config_version=2,
+        recall_strategies=(recall_specs if recall_specs is not None
+                           else _QUALITY_RECALL),
+        ranking_strategies=(ranking_specs if ranking_specs is not None
+                            else _QUALITY_RANKING),
+        retention=retention if retention is not None else RETENTION_GLOBAL,
+        rrf_k=rrf_k if rrf_k is not None else RRF_K_DEFAULT,
+        rank_rerank_model=pick(ranking_g, "rerank_model",
+                               settings.closed_rank_rerank_model),
     )
 
 
@@ -286,25 +522,59 @@ def _weights_str(weights: tuple[float, float, float]) -> str:
 
 
 def meta_config(config: ClosedRunConfig) -> dict:
-    """D4 生效值全集：顶层 target_scopes / strategy 两键 + 四分组 dict（含
-    不可配项的生效值），落 meta 的 `config` 键（请求覆盖 + 回落值，事后
-    归因不翻部署记录）。
-
-    顶层 target_scopes（scope-unification 2026-12，粒度选择）不属分组
-    ——粒度作用于全链（producer 池过滤起），list 形留痕（与请求字段同
-    名同序，Task 8 前端配置摘要消费），None=全三级。顶层 strategy（整库
-    直选对照臂 2026-12-20，打标策略）与之同级、同理不属分组——它决定
-    producer 入口走多腿打分还是整库直选；留痕取值即 `STRATEGIES` 词表，
-    读侧对缺键的旧留痕回落 pipeline（见 `config_from_meta`）。recall 组
-    10 键含不可配但留痕的 λ/生成腿 count/min_cos/global 臂 top_k；键名沿
-    设计稿 D 组（mode/multiplier/per_dir_cap 组内省前缀，recall_lambda /
-    recall_top_k_per_type 沿 settings 款式）；各组权重以归一化逗号串落
-    （如 "0.2,0.5,0.3"，与 settings 款式一致；0.30 落 "0.3" 最短表示）。
-    scorer 组三键：臂值恒 `_SCORER_ARM`（"v5"）常量留痕（Phase 5 臂
-    选择退役——读侧（前端 summary）与重试守卫按此识别），另两键为生效
-    值；组内证据权重键名沿 ranking 组款式（"evi_weights"——组名即命名
-    空间，非 "scorer_evi_weights"）。
+    """D4 生效值全集：v2（`recall_strategies` 非 None）落 `version: 2` +
+    recall/ranking 组带 strategies（v1 留痕键全量保留，事后归因不翻部署
+    记录）；legacy（v1 重建）落现 v1 形状、无 version 键（读侧以 version
+    缺省识别 legacy——`config_from_meta` 同口径）。各组权重以归一化逗号串
+    落（如 "0.2,0.5,0.3"，与 settings 款式一致）。scorer 组三键：臂值恒
+    `_SCORER_ARM`（"v5"）常量留痕，另两键为生效值。
     """
+    if config.recall_strategies is not None:
+        return {
+            "version": 2,
+            "target_scopes": (list(config.target_scopes)
+                              if config.target_scopes else None),
+            "strategy": config.strategy,
+            "recall": {
+                "strategies": [{"type": spec.type, "top_k": spec.top_k}
+                               for spec in config.recall_strategies],
+                "mode": config.recall_mode,
+                "multiplier": config.recall_multiplier,
+                "per_dir_cap": config.recall_per_dir_cap,
+                "batch_size": config.batch_size,
+                "frame_budget": config.frame_budget,
+                "generate_recall": config.generate_recall,
+                "generate_recall_count": config.generate_recall_count,
+                "generate_recall_min_cos": config.generate_recall_min_cos,
+                "recall_lambda": config.recall_lambda,
+                "recall_top_k_per_type": config.recall_top_k,
+            },
+            "ranking": {
+                "strategies": [{"type": spec.type,
+                                "input_domain": spec.input_domain,
+                                "criterion": spec.criterion,
+                                "top_k": spec.top_k}
+                               for spec in (config.ranking_strategies or ())],
+                "retention": config.retention,
+                "rrf_k": config.rrf_k,
+                "rank_rerank_model": config.rank_rerank_model,
+                "max_tags": config.max_tags,
+                "selection_threshold": config.selection_threshold,
+                "sf_weights": _weights_str(config.sf_weights),
+                "gate_threshold": config.gate_threshold,
+            },
+            "confidence": {
+                "enabled": config.confidence_enabled,
+                "weights": _weights_str(config.confidence_weights),
+                "variance_tolerance": config.confidence_variance_tolerance,
+                "fusion_j": config.confidence_fusion_j,
+            },
+            "scorer": {
+                "scorer": _SCORER_ARM,
+                "relevance_batch": config.relevance_batch,
+                "evi_weights": _weights_str(config.scorer_evi_weights),
+            },
+        }
     return {
         "target_scopes": (list(config.target_scopes)
                           if config.target_scopes else None),
@@ -347,26 +617,24 @@ def meta_config(config: ClosedRunConfig) -> dict:
 def config_from_meta(recorded: dict) -> ClosedRunConfig:
     """`meta_config` 的逆映射（eval-retry 2026-12，spec §4.2）。
 
-    四分组生效值逐键回填 ClosedRunConfig——重试入场把起跑配置从
-    meta 留痕重建（键名以 `meta_config` 的输出契约为准；权重串经
-    `parse_weight_triple` 归一，round-trip 与原 config 字段相等）。
-    顶层 target_scopes 同键逆映射（scope-unification 2026-12）——
-    老记录无键/空值 → None（全三级口径，兼容红线），list → tuple。
-    顶层 strategy 同键逆映射（整库直选对照臂 2026-12-20）——老记录无键
-    → pipeline（多腿打分，兼容红线：重试旧 run 不会误入直选）。
-    评分臂守卫（Phase 5，2026-12-16）：scorer 组缺失（本组落盘前的
-    旧三组 meta）或臂值非 "v5"（legacy 臂产物）→ ValueError——臂已
-    退役、配置无法重建（主守卫在 eval service.retry 的早期拒绝，此处
-    是纵深防御）。其余组仍严格，组内键缺失即 KeyError。
+    v2（`version: 2`，闭环策略化 2026-12-23）：strategies/retention/rrf_k
+    回填 + v1 留痕键回填——round-trip 与原 config 字段相等。legacy（无
+    version 键，本字段引入前落盘的 run）：v1 键集回填 + 策略字段恒 None、
+    `config_version=1`——旧 run 重试恒走 v1 兼容路径（Review Focus 2，
+    不误入 v2）。两版本共用评分臂守卫（Phase 5，2026-12-16）：scorer 组
+    缺失或臂值非 "v5" → ValueError（主守卫在 eval service.retry 的早期
+    拒绝，此处是纵深防御）。其余组仍严格，组内键缺失即 KeyError。
     """
-    recall = recorded["recall"]
-    ranking = recorded["ranking"]
-    confidence = recorded["confidence"]
     scorer = recorded.get("scorer")
     if not isinstance(scorer, dict) or scorer.get("scorer") != _SCORER_ARM:
         raise ValueError(
             "legacy 评分臂已退役（2026-12-16 Phase 5），该 run 配置无法"
             "重建——请以 v5 臂重跑全量评测")
+    if recorded.get("version") == 2:
+        return _config_from_meta_v2(recorded)
+    recall = recorded["recall"]
+    ranking = recorded["ranking"]
+    confidence = recorded["confidence"]
     return ClosedRunConfig(
         recall_mode=recall["mode"],
         recall_multiplier=recall["multiplier"],
@@ -393,4 +661,57 @@ def config_from_meta(recorded: dict) -> ClosedRunConfig:
         target_scopes=(tuple(roles) if (roles := recorded.get("target_scopes"))
                        else None),
         strategy=recorded.get("strategy", STRATEGY_PIPELINE),
+        config_version=1,
+    )
+
+
+def _config_from_meta_v2(recorded: dict) -> ClosedRunConfig:
+    """v2 meta → ClosedRunConfig（`meta_config` v2 分支的逆映射）。"""
+    recall = recorded["recall"]
+    ranking = recorded["ranking"]
+    confidence = recorded["confidence"]
+    scorer = recorded["scorer"]
+    return ClosedRunConfig(
+        recall_mode=recall["mode"],
+        recall_multiplier=recall["multiplier"],
+        recall_per_dir_cap=recall["per_dir_cap"],
+        batch_size=recall["batch_size"],
+        frame_budget=recall["frame_budget"],
+        generate_recall=recall["generate_recall"],
+        generate_recall_count=recall["generate_recall_count"],
+        generate_recall_min_cos=recall["generate_recall_min_cos"],
+        recall_lambda=recall["recall_lambda"],
+        recall_top_k=recall["recall_top_k_per_type"],
+        max_tags=ranking["max_tags"],
+        selection_threshold=ranking["selection_threshold"],
+        sf_weights=parse_weight_triple(ranking["sf_weights"], "sf_weights"),
+        gate_threshold=ranking["gate_threshold"],
+        confidence_enabled=confidence["enabled"],
+        confidence_weights=parse_weight_triple(
+            confidence["weights"], "confidence_weights"),
+        confidence_variance_tolerance=confidence["variance_tolerance"],
+        confidence_fusion_j=confidence["fusion_j"],
+        relevance_batch=scorer["relevance_batch"],
+        scorer_evi_weights=parse_weight_triple(
+            scorer["evi_weights"], "scorer_evi_weights"),
+        target_scopes=(tuple(roles) if (roles := recorded.get("target_scopes"))
+                       else None),
+        strategy=recorded.get("strategy", STRATEGY_PIPELINE),
+        config_version=2,
+        recall_strategies=tuple(
+            RecallStrategySpec(
+                entry["type"],
+                entry["top_k"] if entry.get("top_k") is not None else 50)
+            for entry in recall["strategies"]),
+        ranking_strategies=tuple(
+            RankStrategySpec(
+                entry["type"],
+                entry.get("input_domain", RANK_INPUT_GATED),
+                entry.get("criterion", RANK_CRITERION_RELEVANCE),
+                entry.get("top_k", RANK_LLM_RANK_TOP_K))
+            for entry in ranking["strategies"]),
+        retention=ranking.get("retention", RETENTION_GLOBAL),
+        rrf_k=ranking.get("rrf_k", RRF_K_DEFAULT),
+        rank_rerank_model=ranking.get("rank_rerank_model",
+                                      RERANK_MODEL_DEFAULT),
     )

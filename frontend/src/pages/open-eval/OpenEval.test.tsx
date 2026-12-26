@@ -365,7 +365,7 @@ const REPORT: OpenEvalReport = {
 
 // ---------- mock 装配与查询辅助 ----------
 
-/** 无活跃 run 的常规桩：open 目录/历史与 closed 活跃探测（空闲）齐备。 */
+/** 无活跃 run 的常规桩：open 目录与历史齐备。 */
 function mockIdleApis() {
   mockedListOpenRuns.mockResolvedValue(RUNS_HISTORY)
   mockedGetOpenDatasetRoot.mockResolvedValue({ root: '/cache/MovieTags', is_default: true })
@@ -448,7 +448,8 @@ describe('OpenEval 开放评测页', () => {
     // succeeded 行出现即证明挂载历史拉取完成
     const okRow = (await screen.findByText('2026-11-20 10:00:00')).closest('tr')!
     expect(mockedListOpenRuns).toHaveBeenCalledTimes(1)
-    expect(mockedListRuns).toHaveBeenCalledTimes(1) // 同周期 closed 活跃探测
+    // 前端不再预取 closed 活跃 run，并发准入由后端 cap 检查。
+    expect(mockedListRuns).not.toHaveBeenCalled()
     expect(okRow).toHaveTextContent('genome-scores')
     expect(okRow).toHaveTextContent('已成功')
     expect(okRow).toHaveTextContent('30/30')

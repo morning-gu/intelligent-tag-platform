@@ -42,6 +42,22 @@ def test_openai_client_all_fail_returns_not_ok():
     assert not resp.ok and "network down" in resp.raw["error"]
 
 
+def test_openai_client_json_mode_false_skips_response_format():
+    """json_mode=False（召回腿裸数组契约，2026-12-24）：不发 response_format
+    json_object——对象强制包装与数组契约冲突，流式下模型会以 {"error": ...}
+    包装拒答（9e16 全灭复现）。降级链起点同样不带。"""
+    calls = []
+    def transport(model, messages, temperature, response_format, extra_body,
+                  max_tokens=None):
+        calls.append(response_format)
+        return {"choices": [{"message": {"content": "[1,2]"}}], "usage": {}}
+    client = OpenAIClient("m", transport=transport, request_interval=0,
+                          max_retries=3)
+    resp = client.complete([{"role": "user", "content": "x"}], "r",
+                           json_mode=False)
+    assert resp.ok and calls == [None]
+
+
 def test_openai_stream_preserves_finish_reason_and_trailing_usage(monkeypatch):
     usage = {"prompt_tokens": 10, "completion_tokens": 8192}
     stream = [
@@ -131,6 +147,7 @@ def test_openai_lazy_import_red_line():
 # 零网络红线：不触发真实远端请求（watchdog 用例仅回环 socket 对，
 # 模拟阻塞 recv）。
 
+import asyncio
 import socket
 import threading
 import time
@@ -141,6 +158,10 @@ from tagplatform.capabilities.llm.client import (
     LLMCallTimeout,
     _drain_stream,
     _httpx2_timeout,
+)
+from tagplatform.capabilities.llm.scheduling import (
+    CancellationSignal,
+    cancellation_scope,
 )
 
 
@@ -202,6 +223,71 @@ def test_drain_stream_total_deadline_and_close():
     with pytest.raises(LLMCallTimeout):
         _drain_stream(stream, call_timeout=0.1, model="m")
     assert stream.closed == 1  # 超时路径必须掐断流（不留挂起连接）
+
+
+def test_drain_stream_hard_cancel_unblocks_stuck_stream():
+    """run 级取消：回调立即 close 流，传输异常被归一为 CancelledError。"""
+    signal = CancellationSignal()
+    entered, release = threading.Event(), threading.Event()
+
+    class BlockingStream:
+        def __init__(self):
+            self.closed = 0
+            self._closed = False
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            entered.set()
+            assert release.wait(5)
+            raise RuntimeError("stream closed by cancellation")
+
+        def close(self):
+            if self._closed:
+                return
+            self._closed = True
+            release.set()
+            self.closed += 1
+
+    stream = BlockingStream()
+    outcome = {}
+
+    def run():
+        try:
+            _drain_stream(stream, call_timeout=30.0, model="m",
+                          cancellation=signal)
+        except BaseException as exc:  # noqa: BLE001 —— 测试记录取消异常
+            outcome["exc"] = exc
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    assert entered.wait(5)
+    signal.set()
+    worker.join(timeout=5)
+
+    assert not worker.is_alive()
+    assert isinstance(outcome.get("exc"), asyncio.CancelledError)
+    assert stream.closed == 1
+
+
+def test_openai_client_request_interval_sleep_is_cancellable():
+    """请求间隔等待也能被 run 级取消立即唤醒，不等到 interval 到期。"""
+    signal = CancellationSignal()
+    client = OpenAIClient(
+        "m",
+        transport=lambda *args: {"choices": [], "usage": {}},
+        request_interval=5,
+    )
+    timer = threading.Timer(0.05, signal.set)
+    timer.start()
+    try:
+        with cancellation_scope(signal):
+            with pytest.raises(asyncio.CancelledError):
+                client.complete([{"role": "user", "content": "x"}], "r")
+    finally:
+        timer.cancel()
+        timer.join()
 
 
 def test_httpx2_timeout_shape():

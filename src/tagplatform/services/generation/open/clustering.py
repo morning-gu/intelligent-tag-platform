@@ -69,7 +69,7 @@ def hdbscan_cosine(vectors, target):
 
 
 def select_representatives(
-    first, samples, embedder, scene_count, directory_count, audit, dropped, clusterer=kmeans
+    first, samples, embedder, scene_count, directory_count, audit, dropped, clusterer=hdbscan_cosine
 ):
     """samples 按逐场生成频次引用合并候选，仅在聚类时使用。"""
     cache = {}

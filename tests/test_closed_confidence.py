@@ -286,7 +286,7 @@ class _ScriptedConfLLM:
 
     model = "stub-conf"
 
-    def complete(self, messages, run_id):
+    def complete(self, messages, run_id, json_mode=True):
         text = _extract_text(messages)
         if "## 证据核验" in text:
             self.verify_calls += 1
@@ -335,7 +335,7 @@ class _MockScorerVerifyLLM:
         self.evi_calls = 0
         self.verify_calls = 0
 
-    def complete(self, messages, run_id):
+    def complete(self, messages, run_id, json_mode=True):
         text = _extract_text(messages)
         if "## 证据核验" in text:
             self.verify_calls += 1
@@ -354,7 +354,7 @@ class _CaptureVerifyLLM:
 
     model = "stub-capture"
 
-    def complete(self, messages, run_id):
+    def complete(self, messages, run_id, json_mode=True):
         text = _extract_text(messages)
         if "## 证据核验" in text:
             self.verify_prompts.append(text)
@@ -511,7 +511,7 @@ def test_apply_confidence_threads_applicability_reason(session, tmp_path):
         def __init__(self):
             self.verify_prompts: list[str] = []
 
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             text = _extract_text(messages)
             if "# 评分标准" in text and "# 标签列表" in text:
                 item = {"tag_id": _scorer_tag_id(text), "score": 5,
@@ -649,7 +649,7 @@ def test_apply_confidence_degrades_when_llm_fails(session, tmp_path,
 
     class BrokenLLM:
         model = "broken"
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             return LLMResponse(content="", usage={}, raw={"error": "boom"},
                                ok=False)
 
@@ -847,7 +847,7 @@ def test_reconsistency_sevi_via_evidence_legs(session, tmp_path):
 
     class CaptureLLM:
         model = "cap"
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             captured.append(messages[0]["content"])
             return LLMResponse(content=json.dumps({"tags": [{
                 "tag_id": "tag_g_00", "score": 4,

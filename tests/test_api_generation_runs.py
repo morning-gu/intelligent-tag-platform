@@ -140,11 +140,14 @@ def test_run_e2e_closed_full_artifacts(client, tmp_path):
     assert {row["asset_id"] for row in progress} == {"movie_001", "movie_002"}
     assert all(row["ok"] and row["produced"] >= 1 for row in progress)
 
-    # llm_raw：按资产分文件（closed 漏斗原始输出；v5 单臂批次行 dir_id
-    # 是腿标签 relevance/evi_desc/evi_dialogue——trace.py 契约）
+    # llm_raw：按资产分文件（closed 漏斗原始输出；批次行 dir_id 是腿标签
+    # ——trace.py 契约。v2 质量档（闭环策略化）下 LLM 召回腿先跑：
+    # 首批 llm_recall，随后 relevance/evi_desc/evi_dialogue（+llm_rank）
     raw_1 = json.loads((run_dir / "llm_raw" / "movie_001.json")
                        .read_text(encoding="utf-8"))
-    assert raw_1 and raw_1[0]["dir_id"] == "relevance"
+    assert raw_1 and raw_1[0]["dir_id"] == "llm_recall"
+    dir_ids = {row["dir_id"] for row in raw_1}
+    assert {"relevance", "evi_desc", "evi_dialogue"} <= dir_ids
     assert (run_dir / "llm_raw" / "movie_002.json").is_file()
 
     # audit：closed 置信度 MD 报告落 run_dir/audit（T2 停靠项落地）
@@ -424,7 +427,7 @@ def test_run_open_prompt_samples_captured_per_stage(client, tmp_path):
     dataset_root = tmp_path / "dataset"
     movie = _deepcopy(CONTENT_FIXTURE_DICT)
     scene = _deepcopy(movie["content"]["scenes"][0])
-    scene["scene_id"] = "scene_002"
+    scene["scene_id"] = "scene_003"
     movie["content"]["scenes"].append(scene)
     (dataset_root / "data" / "movie_001").mkdir(parents=True)
     (dataset_root / "data" / "movie_001" / "content.json").write_text(
@@ -809,13 +812,13 @@ def test_run_uses_content_dataset_root_when_omitted_and_exposes_closed_audit(
     seen_frames = set()
     complete = client.app.state.llm.complete
 
-    def record_frames(messages, run_id):
+    def record_frames(messages, run_id, json_mode=True):
         for message in messages:
             if isinstance(message["content"], list):
                 for part in message["content"]:
                     if part["type"] == "image_url":
                         seen_frames.add(base64.b64decode(part["image_url"]["url"].split(",")[1]))
-        return complete(messages, run_id)
+        return complete(messages, run_id, json_mode=json_mode)
 
     monkeypatch.setattr(client.app.state.llm, "complete", record_frames)
     set_resp = client.post("/api/v1/dataset/root", json={"root": dataset_root})

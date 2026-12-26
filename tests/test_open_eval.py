@@ -21,8 +21,17 @@ def test_snapshot_and_rereview(tmp_path, content_fixture, monkeypatch):
         [Directory("dir", "主题", DIR_DYNAMIC)],
         [TagDef("tag", "dir", "多线叙事", description="叙事风格")],
     )
+    class _ClusterEmbedder(MockEmbedder):
+        def embed(self, texts, role="query"):
+            vectors = {
+                "情感张力": [1.0, 0.0],
+                "人物冲突": [1.0, 0.01],
+                "情绪对峙": [1.0, -0.01],
+            }
+            return [vectors.get(text, [0.0, 1.0]) for text in texts]
+
     settings = Settings(use_mock_llm=True, output_root=str(tmp_path), mtg_modalities="script")
-    service = OpenEvalService(MockLLMClient(), MockEmbedder(), settings)
+    service = OpenEvalService(MockLLMClient(), _ClusterEmbedder(), settings)
     rid = service.start(dict(mode="all"), library=library, dataset_root=str(tmp_path), wait=True)
     root = Path(settings.open_eval_output_root)
     run = root / rid
@@ -73,7 +82,7 @@ def test_snapshot_and_rereview(tmp_path, content_fixture, monkeypatch):
     release = threading.Event()
 
     class Gate(MockLLMClient):
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             if not entered.is_set():
                 entered.set()
                 assert release.wait(5)
@@ -146,7 +155,7 @@ def test_open_eval_publishes_live_candidates_before_judge_finishes(tmp_path, con
     release_judge = threading.Event()
 
     class GatedLLM(MockLLMClient):
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             if ":judge" in run_id:
                 entered_judge.set()
                 assert release_judge.wait(timeout=10), "judge gate timed out"
@@ -163,7 +172,7 @@ def test_open_eval_publishes_live_candidates_before_judge_finishes(tmp_path, con
         assert live["movies"][0]["stage"] == "judging"
         assert live["sample_accounting"]["ok"] == 0
         funnel = live["judge"]["funnel"]
-        assert funnel["merged"] == 4 and funnel["cluster_kept"] == 2
+        assert funnel["merged"] == 4 and funnel["cluster_kept"] == 1
         assert funnel["verdicts"] == funnel["semantic_dedup_kept"] == 0
         # 生产生成运行中也可直接读到阶段检查点审计
         running_audits = _read_open_run_audit(run_dir, {"mode": "open", "status": "running"})
@@ -235,7 +244,7 @@ def test_combined_run_shares_request_slots_and_publishes_each_review(tmp_path, c
     active = peak = 0
 
     class Client(MockLLMClient):
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             nonlocal active, peak
             with lock:
                 active += 1
@@ -293,7 +302,7 @@ def test_generation_failure_is_not_replayed_as_a_whole_movie(tmp_path, content_f
     calls = []
 
     class Client(MockLLMClient):
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             calls.append(run_id)
             return LLMResponse("{}", {}, {}, True)
 
@@ -338,7 +347,7 @@ def test_open_eval_scene_and_mixed_review_isolation_and_multi_scene_mounts(tmp_p
     review_calls = []
 
     class SpyReviewClient(MockLLMClient):
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             system = messages[0]["content"]
             body = messages[-1]["content"]
             if ":review:" in run_id:
@@ -396,7 +405,7 @@ def test_open_eval_scene_and_mixed_review_isolation_and_multi_scene_mounts(tmp_p
     from tagplatform.services.eval.open_review import review_movie_tags
 
     class WrongSceneReviewClient:
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             system = messages[0]["content"]
             body = messages[-1]["content"]
             if system.startswith("## 开放标签纯文本质量评分"):

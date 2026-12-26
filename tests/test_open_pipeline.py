@@ -113,6 +113,15 @@ def test_hdbscan_allows_one_dense_group_but_rejects_diffuse_root():
     labels, _, params = clustering.hdbscan_cosine(vectors, 1)
     assert list(labels) == [0, 0, 0, -1]
     assert params["max_reachability"] == 0.25
+    # select_representatives 缺省应走 hdbscan_cosine
+    rows = [candidate(str(i), str(i), "stage1") for i in range(4)]
+    audit, dropped = {}, []
+    selected, _ = clustering.select_representatives(
+        rows, [r.candidate_id for r in rows], SimpleNamespace(embed=lambda names, role: vectors), 4, 1, audit, dropped
+    )
+    assert audit["algorithm"] == "hdbscan_cosine"
+    assert [r.candidate_id for r in selected] == ["0"]
+    assert audit["noise_by_candidate"] == {"3": 1}
 
 
 def test_hdbscan_preserves_separate_stable_groups_within_distance_limit():
@@ -192,7 +201,7 @@ def test_stage2_sees_all_merged_tags_but_judge_never_backfills(tmp_path, content
     calls = []
 
     class Model(MockLLMClient):
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             response = super().complete(messages, run_id)
             if ":stage1:" in run_id:
                 tags = json.loads(response.content)["tags"]
@@ -213,10 +222,12 @@ def test_stage2_sees_all_merged_tags_but_judge_never_backfills(tmp_path, content
                 response.content = json.dumps(data)
             return response
 
+    embedder = SimpleNamespace(embed=lambda names, role="query": [[1.0, 0.0]] * len(names))
     assert pipeline.run_open_generation(
-        spec, Model(), MockEmbedder(), settings=cfg, report_dir=tmp_path
+        spec, Model(), embedder, settings=cfg, report_dir=tmp_path
     ) == []
     audit = json.loads((tmp_path / "asset.json").read_text(encoding="utf8"))
+    assert audit["clustering"]["algorithm"] == "hdbscan_cosine"
     # 候选 = 每场景 3 个 mock 名(small 只留情感张力)× 跨场景同名合并
     assert audit["clustering"]["input"] == ((1 if small else 3) * n_scenes)
     # 两场景夹具下 small 也产出 1 个合并代表进 judge(旧单场景行为是 0)
@@ -256,11 +267,11 @@ def test_judge_mount_and_blind_review(tmp_path, content_fixture, monkeypatch):
         ("web_derived", "content", "content"),
         ("web_derived", "scene", "scene"),
     }
-    assert len(tags) == 5
+    assert len(tags) == 7
     scene_id = next(t.target_id for t in tags if t.target_type == "scene")
 
     class OnlyOneScene(MockLLMClient):
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             assert all(
                 word not in str(messages)
                 for word in ("secret", "生成侧提示", "web_derived", "stage1")
@@ -306,7 +317,7 @@ def test_semantic_groups_and_verify(content_fixture):
     ]
 
     class Model:
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             text = messages[-1]["content"]
             assert "secret" not in text and "生成侧提示" not in text
             if "semantic_dedup" in run_id:
@@ -357,7 +368,7 @@ def test_pre_judge_checkpoint_publishes_candidates_and_keeps_usage_idempotent(
     checkpoint_snapshot = {}
 
     class SpyJudge(MockLLMClient):
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             if ":judge" in run_id and not checkpoint_snapshot:
                 audit_path = tmp_path / f"{spec.asset_id}.json"
                 assert audit_path.is_file()
@@ -379,9 +390,10 @@ def test_pre_judge_checkpoint_publishes_candidates_and_keeps_usage_idempotent(
     assert checkpoint_snapshot["stage"] == "judging"
     assert checkpoint_snapshot["candidates"]
     submitted = checkpoint_snapshot["judge"]["input_ids"]
-    assert len(submitted) == 2
+    assert len(submitted) == 4
+    assert checkpoint_snapshot["clustering"]["algorithm"] == "hdbscan_cosine"
     assert checkpoint_snapshot["clustering"]["input"] == 3 * n_scenes
-    assert checkpoint_snapshot["clustering"]["clusters"][0]["size"] == 3 * n_scenes
+    assert [g["size"] for g in checkpoint_snapshot["clustering"]["clusters"]] == [n_scenes] * 3
     assert {d["candidate_id"] for d in checkpoint_snapshot["dropped"]} == {
         c["candidate_id"] for c in checkpoint_snapshot["candidates"]
     } - set(submitted)
@@ -427,7 +439,7 @@ def test_scene_dedup_isolates_scopes_and_preserves_cross_scene_mounts(content_fi
     calls = []
 
     class Model:
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             text = messages[-1]["content"]
             calls.append((run_id, text))
             if "激烈打斗" in text:
@@ -459,7 +471,7 @@ def test_scene_dedup_isolates_scopes_and_preserves_cross_scene_mounts(content_fi
     verdicts["s2_b"] = SimpleNamespace(relevance=5, semantics=4, value=4.0)
 
     class PartialFailModel:
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             if run_id.endswith(":semantic_dedup:2:0"):
                 return LLMResponse("not-json", {"prompt_tokens": 5, "completion_tokens": 2}, {}, True)
             return LLMResponse('{"groups":[]}', {"prompt_tokens": 5, "completion_tokens": 2}, {}, True)
@@ -519,7 +531,7 @@ def test_align_matches_within_candidate_directory_and_fans_out_verify(content_fi
     verify_calls = []
 
     class Model:
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             text = messages[-1]["content"]
             verify_calls.append(text)
             assert "- 候选标签：高能打斗戏" in text and "已有标签：高能打斗" in text
@@ -542,6 +554,35 @@ def test_align_matches_within_candidate_directory_and_fans_out_verify(content_fi
     assert matches["s1_sim"].replace and matches["s1_sim"].tag_id == "ts_sim"
     assert matches["s2_sim"].replace and matches["s2_sim"].tag_id == "ts_sim"
     assert len(verify_calls) == 1
+
+
+def test_align_recalls_by_description_and_records_rejected_match(content_fixture):
+    from tagplatform.capabilities.llm.client import LLMResponse
+    from tagplatform.services.generation.open.align import align
+
+    class Embedder(MockEmbedder):
+        def embed(self, texts, *, role):
+            # 只有带释义的候选向量与库词相近。
+            return super().embed(
+                ["Action。动作题材" if t == "动作。动作题材" else t for t in texts], role=role
+            )
+
+    class Model:
+        def complete(self, messages, run_id, json_mode=True):
+            return LLMResponse('{"results":[{"candidate":"动作","same":false}]}', {}, {}, True)
+
+    lib = TagLibrary(
+        [Directory("secret", "题材类型", DIR_DYNAMIC, "content")],
+        [TagDef("10001", "secret", "Action", description="动作题材")],
+    )
+    spec = GenerationSpec("t", "asset", content_fixture, GenerationPolicy(), "", "run", library=lib)
+    row = replace(candidate("c1", "动作", "stage1"), desc="动作题材")
+    audit = {}
+    align(spec, Settings(open_library_verify_enabled=True), Model(), [row], Embedder(), {}, audit)
+    record = audit["align"][0]
+    assert audit["initial_bands"] == {"suspect": 1}
+    assert record["initial_band"] == "suspect" and record["band"] == "new"
+    assert record["verified_same"] is False and not record["replace"]
 
 
 def test_mount_quotas_per_target_and_multi_scene_same_tag(content_fixture):
@@ -700,7 +741,7 @@ def test_end_to_end_character_pipeline_modes_and_regressions(tmp_path, content_f
     seen_stages = []
 
     class SpyMock(MockLLMClient):
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             seen_stages.append((run_id, messages[0]["content"], messages[-1]["content"]))
             return super().complete(messages, run_id)
 
@@ -787,7 +828,7 @@ def test_character_scoring_batches_independent_of_generation_batch_size(tmp_path
         judge_seen = []
 
         class SpyClient(MockLLMClient):
-            def complete(self, messages, run_id):
+            def complete(self, messages, run_id, json_mode=True):
                 if ":judge:" in run_id:
                     judge_seen.append((run_id, messages[-1]["content"]))
                 return super().complete(messages, run_id)

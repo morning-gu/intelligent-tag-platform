@@ -639,6 +639,12 @@ class ClosedEvalService:
         # （direct_select 抛 ValueError）。可选标签与 producer 分派后的
         # 候选同口径（eligible_tags；评测的目录范围恒为全库，传 None）。
         if config.strategy == STRATEGY_DIRECT:
+            # 弃用期（闭环策略化 2026-12-23，spec §8 拍板 7）：direct 仍可
+            # 起跑，等价表达 = 召回[full]+排序[llm_rank]+全局保留；下个大
+            # 版本删除 producer 的 direct 分支与该入口
+            logger.warning(
+                "整库直选已进入弃用期：等价表达为 召回[full]+排序[llm_rank]"
+                "+全局保留，下个大版本移除")
             n_eligible = len(eligible_tags(library, None))
             if n_eligible == 0:
                 raise EvalValidationError(

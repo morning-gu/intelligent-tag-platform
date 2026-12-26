@@ -82,7 +82,7 @@ def test_open_eval_only_passes_reference_tags_to_the_matching_film_request(tmp_p
             super().__init__()
             self.requests = {}
 
-        def complete(self, messages, run_id):
+        def complete(self, messages, run_id, json_mode=True):
             self.requests[run_id] = json.dumps(messages, ensure_ascii=False)
             return super().complete(messages, run_id)
 

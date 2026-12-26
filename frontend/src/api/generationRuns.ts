@@ -305,6 +305,7 @@ export function runFileUrl(runId: string, name: string): string {
   return `/api/v1/generation/runs/${runId}/files/${name}`
 }
 
+/** 请求取消（所有生成模式）：硬中断当前请求，保留已完成资产结果。 */
 export function cancelGenerationRun(runId: string): Promise<{ ok: boolean }> {
   return apiFetch(`/api/v1/generation/runs/${runId}/cancel`, { method: 'POST' })
 }

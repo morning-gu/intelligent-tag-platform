@@ -103,3 +103,57 @@ export const SEARCH_PROVIDER_FALLBACK = ['baidu', 'bocha', 'wikipedia']
 
 /** 开放模式网络热梗搜索引擎。 */
 export type WebMemesProvider = 'qianfan' | 'bocha'
+
+// ---- 闭环策略化 T9：召回/排序策略与保留策略中文词表（起跑配置摘要） ----
+
+/** 召回策略类型 → 中文（与 api/eval.ts ClosedRecallStrategy['type'] 词表同源）。 */
+export const RECALL_TYPE_LABELS: Record<string, string> = {
+  full: '全量',
+  vector_global: '向量全局',
+  vector_per_dir: '向量分目录',
+  llm_global: 'LLM全局',
+  llm_per_dir: 'LLM分目录',
+  generate: '生成式',
+}
+
+/** 排序策略类型 → 中文（与 ClosedRankingStrategy['type'] 词表同源）。 */
+export const RANK_TYPE_LABELS: Record<string, string> = {
+  relevance_est: '相关性估计',
+  llm_rank: 'LLM排序',
+  rerank_model: 'Rerank重排',
+}
+
+/** 保留策略 → 中文（v2 ranking.retention）。 */
+export const RETENTION_LABELS: Record<string, string> = {
+  global: '全局保留',
+  per_dir: '分目录保留',
+}
+
+/** v2 召回策略清单 → 中文 join（"向量全局(top50)、LLM全局(top50)" 款式；
+ * top_k 缺省不标注；非法形态回退「暂无」）。 */
+export function recallStrategiesText(strategies: unknown): string {
+  if (!Array.isArray(strategies) || strategies.length === 0) return '暂无'
+  return strategies.map((item) => {
+    const s = item as { type?: string; top_k?: number }
+    const label = (s?.type != null && RECALL_TYPE_LABELS[s.type]) || s?.type
+      || String(item)
+    return s?.top_k != null ? `${label}(top${s.top_k})` : label
+  }).join('、')
+}
+
+/** v2 排序策略清单 → 中文 join（"相关性估计、LLM排序(全池·观众认可·K10)"
+ * 款式——llm_rank 三参数注记（统一腿 2026-12-26），缺省值也标注（meta
+ * 全量留痕口径与展示一致）；旧 run meta 无参数键 → 纯类型 label）。 */
+export function rankStrategiesText(strategies: unknown): string {
+  if (!Array.isArray(strategies) || strategies.length === 0) return '暂无'
+  return strategies.map((item) => {
+    const s = item as { type?: string; input_domain?: string; criterion?: string; top_k?: number }
+    const label = (s?.type != null && RANK_TYPE_LABELS[s.type]) || s?.type || String(item)
+    if (s?.type !== 'llm_rank') return label
+    const parts: string[] = []
+    if (s.input_domain != null) parts.push(s.input_domain === 'pool' ? '全池' : '过门')
+    if (s.criterion != null) parts.push(s.criterion === 'audience' ? '观众认可' : '内容相关')
+    if (s.top_k != null) parts.push(`K${s.top_k}`)
+    return parts.length > 0 ? `${label}(${parts.join('·')})` : label
+  }).join('、')
+}

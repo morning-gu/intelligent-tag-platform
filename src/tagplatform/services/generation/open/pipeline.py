@@ -22,7 +22,7 @@ from tagplatform.settings import get_settings
 from .align import align_async
 from .audit import publish
 from .character import generate_characters
-from .clustering import _MIN_CONTENT_CLUSTER_SIZE, kmeans, select_representatives
+from .clustering import _MIN_CONTENT_CLUSTER_SIZE, hdbscan_cosine, select_representatives
 from .dedup import deduplicate_async
 from .film_references import retrieve_film_references
 from .judge import judge_async
@@ -88,7 +88,7 @@ async def generate_async(
     settings=None,
     report_dir=None,
     *,
-    clusterer=kmeans,
+    clusterer=hdbscan_cosine,
     mount_ids=None,
     on_candidates_ready=None,
 ):

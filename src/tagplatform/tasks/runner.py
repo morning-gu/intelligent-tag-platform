@@ -33,7 +33,13 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from tagplatform.capabilities.llm.scheduling import check_cancelled, run_sync, scheduler
+from tagplatform.capabilities.llm.scheduling import (
+    CancellationSignal,
+    cancellation_scope,
+    check_cancelled,
+    run_sync,
+    scheduler,
+)
 from tagplatform.capabilities.storage.repositories import (
     SqlGenerationImportRepository,
     SqlTagLibraryRepository,
@@ -102,7 +108,9 @@ class TaskExecutor:
     workers=0 时不建池、submit_run 即同步执行（Settings.generation_workers=0
     的钉死语义，测试与单步调试用）；shutdown 供应用退出时关池（T9
     lifespan）。DB 两处：装配前库快照与终态后入库，均经仓储自持的
-    session_factory 开短事务——核心循环零 session。
+    session_factory 开短事务——核心循环零 session。取消是 run 级信号：
+    open 停止排队请求，closed/websearch 停止后续资产；在途 LLM 请求由
+    client 适配层硬关闭，已完成结果保留。
     """
 
     def __init__(self, session_factory, llm, embedder, workers: int = 2, *,
@@ -116,8 +124,8 @@ class TaskExecutor:
         # 一事务内提交——执行器线程是唯一调用方）
         self._library_repo = SqlTagLibraryRepository(session_factory)
         self._import_repo = SqlGenerationImportRepository(session_factory)
-        self._events = {}
-        self._event_lock = threading.Lock()
+        self._signals: dict[str, CancellationSignal] = {}
+        self._signal_lock = threading.Lock()
         self._pool = (None if workers <= 0 else
                       ThreadPoolExecutor(max_workers=workers,
                                          thread_name_prefix="generation"))
@@ -128,20 +136,21 @@ class TaskExecutor:
         run 目录由编排层创建并写好 running 骨架 meta；本执行器只负责
         跑完四步序并把终态写回同一份 meta。
         """
-        if params.mode == "open":
-            with self._event_lock:
-                self._events[run_dir.name] = threading.Event()
+        # 所有 mode 都注册取消信号：排队中的 run 可在装配前取消；
+        # 在途请求由 LLM 适配层注册硬关闭回调。
+        with self._signal_lock:
+            self._signals[run_dir.name] = CancellationSignal()
         if self._pool is None:
             self._run(run_dir, params)
             return
         self._pool.submit(self._run, run_dir, params)
 
     def cancel(self, run_id: str) -> bool:
-        with self._event_lock:
-            event = self._events.get(run_id)
-            if event is None or event.is_set():
+        with self._signal_lock:
+            signal = self._signals.get(run_id)
+            if signal is None or signal.is_set():
                 return False
-            event.set()
+            signal.set()
             return True
 
     def shutdown(self) -> None:
@@ -157,27 +166,31 @@ class TaskExecutor:
         线程池外传播；进程重启后滞留 running 的 run 由启动期
         reset_orphan_runs 复位 interrupted（见模块 docstring）。
         """
+        signal = self._signals.get(run_dir.name) or CancellationSignal()
         try:
-            self._execute_run(Path(run_dir), params)
+            with cancellation_scope(signal):
+                self._execute_run(Path(run_dir), params, signal)
         except Exception:
             logger.exception("生成 run 线程执行异常 run_dir=%s", run_dir)
         finally:
-            with self._event_lock:
-                self._events.pop(run_dir.name, None)
+            with self._signal_lock:
+                self._signals.pop(run_dir.name, None)
 
     # ---------------------------------------------------------------- 四步序
 
-    def _execute_run(self, run_dir: Path, params: GenerationRunParams) -> None:
+    def _execute_run(self, run_dir: Path, params: GenerationRunParams,
+                     cancel_signal: CancellationSignal) -> None:
         """执行一个生成 run：装配 → 核心 → 落盘 → 入库（计划钉死四步）。
 
         1. **装配**（DB 之一）：`SqlTagLibraryRepository.load_snapshot` 取库
            快照 + `DatasetReader` 数据集读器 + `load_assembly_context`
            （`library=快照`，R1）——库读取一次性发生在 run 起点；
-        2. **核心**（零 DB）：逐资产 `build_spec`（`GenerationSpec.task_id`
-           填 run_id——任务 id 概念退役，spec 身份即 run）→ `produce`
-           （open 的生成审计与 closed 的置信度报告都写 `run_dir/audit/`）
-           → 过滤责任链（占位环节透传）→ progress.jsonl 追加一行 +
-           llm_raw/<asset_id>.json（closed 漏斗原始输出，按资产分文件）；
+        2. **核心**（零 DB）：逐资产检查取消信号后 `build_spec`
+           （`GenerationSpec.task_id` 填 run_id——任务 id 概念退役，spec
+           身份即 run）→ `produce`（open 的生成审计与 closed 的置信度
+           报告都写 `run_dir/audit/`）→ 过滤责任链（占位环节透传）→
+           progress.jsonl 追加一行 + llm_raw/<asset_id>.json（closed
+           漏斗原始输出，按资产分文件）；
         3. **落盘**：`write_results`（正典一次性原子写）。资产级
            失败逐资产记录（progress 行 + meta 计数）不中断收敛，任一资产
            失败即 run failed（error 透出首个失败原因，产出照常落盘）；
@@ -195,10 +208,8 @@ class TaskExecutor:
         done = 0
         first_error: str | None = None
         prompt_version: str | None = None
-        event = self._events[run_dir.name] if params.mode == "open" else None
-
         def finish_if_cancelled():
-            if event is None or not event.is_set() or rows:
+            if not cancel_signal.is_set() or rows:
                 return False
             meta.update(status="cancelled", done=done, failed=failed, produced=0,
                         elapsed_ms=round((time.perf_counter() - run_started) * 1000),
@@ -221,19 +232,20 @@ class TaskExecutor:
                 PromptSampleBatch(self._prompt_sample_dir)
                 if self._prompt_sample_dir and params.mode == "open" else None)
             reference_pool = None
-            if event is not None:
+            if params.mode == "open":
                 if finish_if_cancelled():
                     return
                 if context.policy.film_references_enabled:
                     reference_pool = self._load_reference_pool(reader, library)
-                self._run_open(run_dir, run_id, params, reader, context, prompt_samples,
-                               reference_pool, meta, event, rows)
-                with self._event_lock:
-                    self._events.pop(run_dir.name, None)
-                    cancelled = event.is_set()
+                self._run_open(run_dir, run_id, params, reader, context,
+                               prompt_samples, reference_pool, meta, cancel_signal, rows)
+                cancelled = cancel_signal.is_set()
                 done, failed, first_error = meta["done"], meta["failed"], meta.get("error")
             else:
                 for asset_id in params.asset_ids:
+                    if cancel_signal.is_set():
+                        cancelled = True
+                        break
                     started = time.perf_counter()
                     record: dict = {"asset_id": asset_id, "ok": True, "produced": 0,
                                     "error": None}
@@ -243,6 +255,15 @@ class TaskExecutor:
                         record["produced"] = len(asset_rows)
                         rows.extend(asset_rows)
                         done += 1
+                    except asyncio.CancelledError:
+                        # 硬取消：当前资产不产出、不计失败，保留已完成资产。
+                        cancelled = True
+                        record["ok"] = False
+                        record["error"] = "CancelledError: run cancelled"
+                        record["elapsed_ms"] = round(
+                            (time.perf_counter() - started) * 1000)
+                        append_progress(run_dir, record)
+                        break
                     except Exception as exc:  # noqa: BLE001 —— 资产级失败：记录后继续
                         failed += 1
                         record["ok"] = False
@@ -259,6 +280,8 @@ class TaskExecutor:
             first_error = f"{type(exc).__name__}: {exc}"
             logger.exception("生成 run %s 装配失败", run_id)
 
+        # 覆盖最后一个资产完成后、取消请求到达的竞态；部分结果照常落盘。
+        cancelled = cancelled or cancel_signal.is_set()
         if finish_if_cancelled():
             return
         # 步骤 3：先落盘正典，供入库仓储读取。
@@ -277,6 +300,8 @@ class TaskExecutor:
                 run_id, len(rows), summary.inserted,
                 summary.auto_approved, summary.mounted,
                 summary.skipped_finalized)
+        # 入库可能耗时；期间受理的取消同样以 cancelled 收尾，结果照常保留。
+        cancelled = cancelled or cancel_signal.is_set()
         meta.update({
             "status": "cancelled" if cancelled else (
                 "failed" if first_error or meta.get("import_error") else "succeeded"),
@@ -332,8 +357,8 @@ class TaskExecutor:
             on_computed=self._library_repo.upsert_summary_embeddings,
         )
 
-    def _run_open(self, run_dir, run_id, params, reader, context, samples, references,
-                  meta, event, rows):
+    def _run_open(self, run_dir, run_id, params, reader, context, samples,
+                  references, meta, cancel_signal, rows):
         completed = {}
         meta.update(done=0, failed=0, produced=0, concurrency=params.concurrency)
         scheduled_write = None
@@ -390,7 +415,8 @@ class TaskExecutor:
                     scheduled_write.cancel()
                 flush()
 
-        run_sync(run(), params.concurrency, stop=event, progress=progress, run_id=run_id)
+        run_sync(run(), params.concurrency, stop=cancel_signal,
+                 progress=progress, run_id=run_id)
         for aid in params.asset_ids:
             rows.extend(completed.get(aid, []))
 
