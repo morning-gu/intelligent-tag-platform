@@ -634,6 +634,8 @@ export default function ClosedEval() {
   const recallStrategies = Form.useWatch('recallStrategies', createForm)
   const rankingStrategies = Form.useWatch('rankingStrategies', createForm)
   const targetScopesWatch = Form.useWatch('targetScopes', createForm)
+  const inputModalityWatch = Form.useWatch('inputModality', createForm)
+  const retentionWatch = Form.useWatch('retention', createForm)
   // 置信度开关禁用判据（spec §12 定案 3）：排序策略不含相关性估计 →
   // 置信度链结构性算不出（融合 Sevi）→ disabled 且值置 false
   const relevanceChecked =
@@ -652,6 +654,15 @@ export default function ClosedEval() {
   // 由评分链消费——内容级评分链 = relevance_est 腿 + 挂载池打分段；两者
   // 都不在（未勾相关性估计且粒度纯全片）→ 参数整组隐藏
   const scoringChainOn = relevanceChecked || mountScopeSelected
+  // 帧预算显隐（2026-12-26）：视觉证据腿专属消费（scorer 帧 parts）——
+  // 需帧档位且评分链在；rerank/召回材料（relevance_material）纯文本
+  // 不含帧，帧预算对其无实效
+  const frameBudgetOn =
+    (inputModalityWatch ?? 'plot_dialogue') === 'plot_dialogue_frame'
+    && scoringChainOn
+  // 筛选阈值显隐（2026-12-26）：仅 per_dir 保留策略消费（global 走
+  // top_select 不读阈值；挂载级 select_mount_rows 只吃 cap）
+  const selectionThresholdOn = (retentionWatch ?? 'global') === 'per_dir'
 
   // 标签库下拉数据源（闭环策略化 T8，spec §9.1 拍板 10a）：Modal 打开时
   // 按生效根拉一次；失败静默降级（AutoComplete 自由输入兜底=手填路径）
@@ -1705,31 +1716,35 @@ export default function ClosedEval() {
                           />
                         </>
                       )}
-                      <Form.Item
-                        name="frameBudget"
-                        label="帧预算"
-                        extra={`${FRAME_BUDGET_HINT} · ${defaultBadge(configDefaults, 'frame_budget')}`}
-                      >
-                        <InputNumber
-                          aria-label="帧预算"
-                          precision={0}
-                          style={{ width: '100%' }}
-                        />
-                      </Form.Item>
-                      <Form.Item
-                        name="selectionThreshold"
-                        label="筛选阈值"
-                        tooltip="选择侧的目录保底资格线：目录内最高 Sf 严格超过此值才享有保底名额，否则该目录只走全局补足（与门控阈值不同层——门控决定标签能否进池，本阈值决定目录有无保底）"
-                        extra={defaultBadge(configDefaults, 'selection_threshold')}
-                      >
-                        <InputNumber
-                          aria-label="筛选阈值"
-                          min={0}
-                          max={1}
-                          step={0.05}
-                          style={{ width: '100%' }}
-                        />
-                      </Form.Item>
+                      {frameBudgetOn && (
+                        <Form.Item
+                          name="frameBudget"
+                          label="帧预算"
+                          extra={`${FRAME_BUDGET_HINT} · ${defaultBadge(configDefaults, 'frame_budget')}`}
+                        >
+                          <InputNumber
+                            aria-label="帧预算"
+                            precision={0}
+                            style={{ width: '100%' }}
+                          />
+                        </Form.Item>
+                      )}
+                      {selectionThresholdOn && (
+                        <Form.Item
+                          name="selectionThreshold"
+                          label="筛选阈值"
+                          tooltip="选择侧的目录保底资格线：目录内最高 Sf 严格超过此值才享有保底名额，否则该目录只走全局补足（与门控阈值不同层——门控决定标签能否进池，本阈值决定目录有无保底）"
+                          extra={defaultBadge(configDefaults, 'selection_threshold')}
+                        >
+                          <InputNumber
+                            aria-label="筛选阈值"
+                            min={0}
+                            max={1}
+                            step={0.05}
+                            style={{ width: '100%' }}
+                          />
+                        </Form.Item>
+                      )}
                       {scoringChainOn && (
                         <>
                           <WeightTripleItem
