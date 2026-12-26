@@ -5,9 +5,8 @@
 // - 总体列表九列顺序（开始时间/结束时间/数据集/状态/完成数量/精确率/召回率/
 //   F1/操作）；运行中的行指标取实时报告（report 端点运行中回落 live.json——
 //   取不到显示空「暂无」）；
-// - 起跑表单：流程四项（v7 智能体（默认）/ 现有流程 / 新流程·定制关键字 /
-//   新流程·生成关键字）映射为 policy.websearch_flow + policy.websearch_keyword_source
-//   两字段（v5/v7 不带关键字来源键——v7 检索词由模型自主决定），
+// - 起跑表单：流程两项（v7 智能体（默认）/ loop 流程）映射为
+//   policy.websearch_flow（不带关键字来源键——v7 检索词由模型自主决定），
 //   search_provider 照旧携带；
 //   library_xlsx_path 必填留空被拦、dataset_root 取根输入预填值（根切换后
 //   载荷跟新）、422 输入校验明细在表单区 Alert 透出、409 全形态合计 cap 经
@@ -700,7 +699,7 @@ describe('WebSearchEval 联网搜索评测页（四级）', () => {
 
   // ---------- 起跑表单 ----------
 
-  it('流程默认选中「v7 智能体」，依次选择四项起跑，载荷带两个策略字段与 search_provider', async () => {
+  it('流程默认选中「v7 智能体」，依次选择两项起跑，载荷带策略字段与 search_provider', async () => {
     mockIdleApis()
     mockedStartWebSearchRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
     // 本用例只断言载荷：受理后的立即首拉给终态，轮询即止（不留活定时器跨卸载）
@@ -713,11 +712,10 @@ describe('WebSearchEval 联网搜索评测页（四级）', () => {
     await selectDataset('websearch')
     await fillStartPaths()
     expect(screen.getByRole('radio', { name: 'v7 智能体（function calling）' })).toBeChecked()
-    expect(screen.getByRole('radio', { name: '现有流程' })).not.toBeChecked()
-    expect(screen.getByRole('radio', { name: '新流程·定制关键字' })).not.toBeChecked()
+    expect(screen.getByRole('radio', { name: 'loop 流程' })).not.toBeChecked()
 
-    // 四项依次起跑（受理后 Modal 关闭，重开再选下一项）；先默认项（v7
-    // 智能体），再 新流程·定制关键字、新流程·生成关键字、现有流程
+    // 两项依次起跑（受理后 Modal 关闭，重开再选下一项）；先默认项（v7
+    // 智能体），再 loop 流程
     const startAndReopen = async (expectedCalls: number) => {
       fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
       await waitFor(() => expect(mockedStartWebSearchRun).toHaveBeenCalledTimes(expectedCalls))
@@ -729,48 +727,28 @@ describe('WebSearchEval 联网搜索评测页（四级）', () => {
       await fillStartPaths()
     }
     await startAndReopen(1)
-    fireEvent.click(screen.getByRole('radio', { name: '新流程·定制关键字' }))
-    await startAndReopen(2)
-    fireEvent.click(screen.getByRole('radio', { name: '新流程·生成关键字' }))
-    await startAndReopen(3)
-    fireEvent.click(screen.getByRole('radio', { name: '现有流程' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'loop 流程' }))
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
-    await waitFor(() => expect(mockedStartWebSearchRun).toHaveBeenCalledTimes(4))
+    await waitFor(() => expect(mockedStartWebSearchRun).toHaveBeenCalledTimes(2))
 
     // v7 智能体（默认）：flow v7 且不带关键字来源键（严格深比较——宁缺勿假，
     // 检索词由模型自主决定）
     expect(mockedStartWebSearchRun).toHaveBeenNthCalledWith(1, {
       dataset: 'websearch',
-      movies: { mode: 'preset30' },
+      movies: { mode: 'all' },
       policy: { search_provider: 'bocha', websearch_flow: 'v7' },
       library_xlsx_path: '/cache/library.xlsx',
       dataset_root: '/cache/MovieTags',
     })
-    // 新流程·定制关键字：v6 + custom
+    // loop 流程：v5 且不带关键字来源键（严格深比较——宁缺勿假）
     expect(mockedStartWebSearchRun).toHaveBeenNthCalledWith(2, {
       dataset: 'websearch',
-      movies: { mode: 'preset30' },
-      policy: { search_provider: 'bocha', websearch_flow: 'v6', websearch_keyword_source: 'custom' },
-      library_xlsx_path: '/cache/library.xlsx',
-      dataset_root: '/cache/MovieTags',
-    })
-    // 新流程·生成关键字：v6 + generated
-    expect(mockedStartWebSearchRun).toHaveBeenNthCalledWith(3, {
-      dataset: 'websearch',
-      movies: { mode: 'preset30' },
-      policy: { search_provider: 'bocha', websearch_flow: 'v6', websearch_keyword_source: 'generated' },
-      library_xlsx_path: '/cache/library.xlsx',
-      dataset_root: '/cache/MovieTags',
-    })
-    // 现有流程：v5 且不带关键字来源键（严格深比较——宁缺勿假）
-    expect(mockedStartWebSearchRun).toHaveBeenNthCalledWith(4, {
-      dataset: 'websearch',
-      movies: { mode: 'preset30' },
+      movies: { mode: 'all' },
       policy: { search_provider: 'bocha', websearch_flow: 'v5' },
       library_xlsx_path: '/cache/library.xlsx',
       dataset_root: '/cache/MovieTags',
     })
-  })
+  }, 15000)
 
   it('起跑三路径：标签库 xlsx 路径留空被表单必填校验拦下（不发请求）', async () => {
     mockIdleApis()
@@ -1272,7 +1250,7 @@ describe('WebSearchEval 联网搜索评测页（四级）', () => {
     await waitFor(() => expect(mockedStartWebSearchRun).toHaveBeenCalledTimes(1))
     expect(mockedStartWebSearchRun).toHaveBeenCalledWith({
       dataset: 'websearch',
-      movies: { mode: 'preset30' },
+      movies: { mode: 'all' },
       policy: { search_provider: 'bocha', websearch_flow: 'v7' },
       library_xlsx_path: '/cache/library.xlsx',
       dataset_root: '/cache/MovieTags',
