@@ -2378,6 +2378,33 @@ describe('ClosedEval 闭环评测页', () => {
     expect(confSwitch).toHaveAttribute('aria-checked', 'false')
   })
 
+  it('评分链参数联动：内容级且未选相关性估计 → 批大小/证据权重/Sf 权重/门控阈值隐藏；勾场景级恢复', async () => {
+    mockIdleApis()
+    mockedGetConfigDefaults.mockResolvedValue(CONFIG_DEFAULTS)
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+    openNewEvalDrawer()
+
+    expandConfigPanel('排序配置')
+    // 默认（相关性估计勾选、粒度=全片）：评分链参数可见
+    expect(screen.getByRole('spinbutton', { name: '相关性批大小' })).toBeInTheDocument()
+    // 取消相关性估计（默认粒度=全片，挂载池不存在 → 评分链整链关闭）
+    fireEvent.click(screen.getByRole('checkbox', { name: '相关性估计' }))
+    await waitFor(() =>
+      expect(screen.queryByRole('spinbutton', { name: '相关性批大小' })).not.toBeInTheDocument())
+    expect(screen.queryByRole('spinbutton', { name: '评分臂证据权重 a' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('spinbutton', { name: 'Sf 权重 a' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('spinbutton', { name: '门控阈值' })).not.toBeInTheDocument()
+    // 与评分链无关的参数保留：帧预算（召回组——帧档位抽帧）、筛选阈值（保留策略侧）
+    expect(screen.getByRole('spinbutton', { name: '帧预算' })).toBeInTheDocument()
+    expect(screen.getByRole('spinbutton', { name: '筛选阈值' })).toBeInTheDocument()
+    // 勾选场景级 → 挂载池打分段恢复消费评分链参数 → 重新显示
+    fireEvent.click(screen.getByRole('checkbox', { name: '场景' }))
+    await waitFor(() =>
+      expect(screen.getByRole('spinbutton', { name: '相关性批大小' })).toBeInTheDocument())
+    expect(screen.getByRole('spinbutton', { name: '评分臂证据权重 a' })).toBeInTheDocument()
+  })
+
   it('影片集试点 10：选中后载荷 movies.mode 为 preset10（拍板 10b）', async () => {
     mockIdleApis()
     mockedStartRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })

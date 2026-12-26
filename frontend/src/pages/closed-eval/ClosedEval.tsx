@@ -648,6 +648,10 @@ export default function ClosedEval() {
   // 强制勾选且禁用取消（挂载级候选只由向量召回产出）
   const mountScopeSelected = (targetScopesWatch ?? ['content']).some(
     (s) => s === 'scene' || s === 'character')
+  // 评分链参数显隐（2026-12-26）：相关性批大小/证据权重/Sf 权重/门控阈值
+  // 由评分链消费——内容级评分链 = relevance_est 腿 + 挂载池打分段；两者
+  // 都不在（未勾相关性估计且粒度纯全片）→ 参数整组隐藏
+  const scoringChainOn = relevanceChecked || mountScopeSelected
 
   // 标签库下拉数据源（闭环策略化 T8，spec §9.1 拍板 10a）：Modal 打开时
   // 按生效根拉一次；失败静默降级（AutoComplete 自由输入兜底=手填路径）
@@ -1678,19 +1682,29 @@ export default function ClosedEval() {
                           ]}
                         />
                       </Form.Item>
-                      <Form.Item
-                        name="relevanceBatch"
-                        label="相关性批大小"
-                        tooltip="v5 relevance 腿单批打分的候选数（服务端缺省 25；慢端点下建议调小到 10，防单批流式超 300s 时限）"
-                        extra={defaultBadge(configDefaults, 'relevance_batch')}
-                      >
-                        <InputNumber
-                          aria-label="相关性批大小"
-                          min={1}
-                          precision={0}
-                          style={{ width: '100%' }}
-                        />
-                      </Form.Item>
+                      {scoringChainOn && (
+                        <>
+                          <Form.Item
+                            name="relevanceBatch"
+                            label="相关性批大小"
+                            tooltip="v5 relevance 腿单批打分的候选数（服务端缺省 25；慢端点下建议调小到 10，防单批流式超 300s 时限）"
+                            extra={defaultBadge(configDefaults, 'relevance_batch')}
+                          >
+                            <InputNumber
+                              aria-label="相关性批大小"
+                              min={1}
+                              precision={0}
+                              style={{ width: '100%' }}
+                            />
+                          </Form.Item>
+                          <WeightTripleItem
+                            label="评分臂证据权重"
+                            ariaPrefix="评分臂证据权重"
+                            extra={`${weightsBadge(configDefaults, 'scorer_evi_weights')}（desc / dialogue / visual；visual=0 不调用视觉腿）`}
+                            names={['scorerEviA', 'scorerEviB', 'scorerEviC']}
+                          />
+                        </>
+                      )}
                       <Form.Item
                         name="frameBudget"
                         label="帧预算"
@@ -1702,12 +1716,6 @@ export default function ClosedEval() {
                           style={{ width: '100%' }}
                         />
                       </Form.Item>
-                      <WeightTripleItem
-                        label="评分臂证据权重"
-                        ariaPrefix="评分臂证据权重"
-                        extra={`${weightsBadge(configDefaults, 'scorer_evi_weights')}（desc / dialogue / visual；visual=0 不调用视觉腿）`}
-                        names={['scorerEviA', 'scorerEviB', 'scorerEviC']}
-                      />
                       <Form.Item
                         name="selectionThreshold"
                         label="筛选阈值"
@@ -1722,26 +1730,30 @@ export default function ClosedEval() {
                           style={{ width: '100%' }}
                         />
                       </Form.Item>
-                      <WeightTripleItem
-                        label="Sf 权重"
-                        ariaPrefix="Sf 权重"
-                        extra={weightsBadge(configDefaults, 'sf_weights')}
-                        names={['sfA', 'sfB', 'sfC']}
-                      />
-                      <Form.Item
-                        name="gateThreshold"
-                        label="门控阈值"
-                        tooltip="判定侧的闸门：relevance 归一分（Srel）低于此值的标签整条丢弃（0.75 ≡ relevance≥4 过门；与筛选阈值不同层——本阈值决定进池，筛选阈值决定目录保底资格）"
-                        extra={defaultBadge(configDefaults, 'gate_threshold')}
-                      >
-                        <InputNumber
-                          aria-label="门控阈值"
-                          min={0}
-                          max={1}
-                          step={0.05}
-                          style={{ width: '100%' }}
-                        />
-                      </Form.Item>
+                      {scoringChainOn && (
+                        <>
+                          <WeightTripleItem
+                            label="Sf 权重"
+                            ariaPrefix="Sf 权重"
+                            extra={weightsBadge(configDefaults, 'sf_weights')}
+                            names={['sfA', 'sfB', 'sfC']}
+                          />
+                          <Form.Item
+                            name="gateThreshold"
+                            label="门控阈值"
+                            tooltip="判定侧的闸门：relevance 归一分（Srel）低于此值的标签整条丢弃（0.75 ≡ relevance≥4 过门；与筛选阈值不同层——本阈值决定进池，筛选阈值决定目录保底资格）"
+                            extra={defaultBadge(configDefaults, 'gate_threshold')}
+                          >
+                            <InputNumber
+                              aria-label="门控阈值"
+                              min={0}
+                              max={1}
+                              step={0.05}
+                              style={{ width: '100%' }}
+                            />
+                          </Form.Item>
+                        </>
+                      )}
                     </>
                   ),
                 },
