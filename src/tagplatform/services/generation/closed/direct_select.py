@@ -176,6 +176,9 @@ def direct_select(spec: GenerationSpec, cfg: ClosedRunConfig, llm,
                 prompt + DIRECT_RETRY_HEAD + str(parse_error)
                 + DIRECT_RETRY_TAIL.format(k=k))
         resp = llm.complete([{"role": "user", "content": text}], spec.run_id)
+        if trace is not None:
+            # 重试是真调用各计一次（usage 缺失按零 tokens 计 calls）
+            trace.note_usage("recall", resp.usage)
         if not resp.ok:
             raise RuntimeError(
                 f"LLM 调用失败（整库直选）: {resp.raw.get('error')}")

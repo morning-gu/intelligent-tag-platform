@@ -238,8 +238,9 @@ def test_meta_config_group_keys():
     """顶层 scope 键 + 四分组键集：顶层 target_scopes（粒度选择，scope-
     unification 2026-12）与 strategy（打标策略，整库直选对照臂
     2026-12-20——与 target_scopes 同级，不属分组）+ recall 10 键／
-    ranking 4 键／confidence 4 键／scorer 3 键（scorer 组内 evi_weights
-    键名沿 ranking 组款式——组名即命名空间，非 scorer_evi_weights）。"""
+    ranking 5 键（v19 增 inner_concurrency——片内锚点并发，2026-12）／
+    confidence 4 键／scorer 3 键（scorer 组内 evi_weights 键名沿
+    ranking 组款式——组名即命名空间，非 scorer_evi_weights）。"""
     meta = meta_config(ClosedRunConfig())
     assert set(meta) == {
         "recall", "ranking", "confidence", "scorer", "target_scopes",
@@ -251,6 +252,7 @@ def test_meta_config_group_keys():
     }
     assert set(meta["ranking"]) == {
         "max_tags", "selection_threshold", "sf_weights", "gate_threshold",
+        "inner_concurrency",
     }
     assert set(meta["confidence"]) == {
         "enabled", "weights", "variance_tolerance", "fusion_j",
@@ -354,11 +356,13 @@ def test_defaults_no_scorer_field():
 
 def test_evi_weights_retired():
     """evi_weights 全链退役（2026-12-16，legacy 臂遗物——生产链零读点）：
-    数据类无字段、meta ranking 组四键、config_from_meta 对新旧 meta 双容
-    （旧 meta 的 ranking.evi_weights 多余键忽略，新 meta 天然无键）。"""
+    数据类无字段、meta ranking 组五键（v19 增 inner_concurrency）、
+    config_from_meta 对新旧 meta 双容（旧 meta 的 ranking.evi_weights 多余
+    键忽略，新 meta 天然无键）。"""
     assert "evi_weights" not in {f.name for f in fields(ClosedRunConfig)}
     assert set(meta_config(ClosedRunConfig())["ranking"]) == {
-        "max_tags", "selection_threshold", "sf_weights", "gate_threshold"}
+        "max_tags", "selection_threshold", "sf_weights", "gate_threshold",
+        "inner_concurrency"}
     # 旧 run meta（Phase 5 前落盘）ranking 组含 evi_weights 键 → round-trip
     # 忽略多余键不抛 KeyError（eval-retry 重建通道的向后兼容）
     old_meta = meta_config(ClosedRunConfig())

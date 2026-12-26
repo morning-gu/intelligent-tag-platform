@@ -370,6 +370,10 @@ def start_generation_run(session, executor: TaskExecutor,
     }
     if isinstance(body, _OpenGenerationRunRequest):
         meta_payload["concurrency"] = body.concurrency
+    else:
+        # closed 片内并发（锚点级）起跑快照：任务详情头部展示 + 留痕
+        meta_payload["closed_inner_concurrency"] = (
+            settings.closed_inner_concurrency)
     if len(assets) == 1:
         meta_payload["asset_id"] = assets[0]
         meta_payload["asset_name"] = asset_names[assets[0]]

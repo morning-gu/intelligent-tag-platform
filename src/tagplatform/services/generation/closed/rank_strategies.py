@@ -234,6 +234,10 @@ def llm_rank_result(spec, llm, candidate_ids: list[str],
                     + RERANK_RETRY_TAIL.format(k=k, min_n=min_n))
         resp = llm.complete([{"role": "user", "content": text}],
                             spec.run_id)
+        if trace is not None:
+            # 重试/429 退避轮都是真调用，各计一次（usage 缺失按零
+            # tokens 计 calls）
+            trace.note_usage("recall", resp.usage)
         if not resp.ok:
             raise RuntimeError(
                 f"LLM 调用失败（LLM 重排）: {resp.raw.get('error')}")

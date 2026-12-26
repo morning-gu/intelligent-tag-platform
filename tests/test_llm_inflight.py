@@ -9,7 +9,7 @@ from tagplatform.capabilities.llm.client import OpenAIClient
 
 def _counting_transport(state, delay=0.05, fail_times=0):
     def transport(model, messages, temperature, response_format,
-                  extra_body, max_tokens=None):
+                  extra_body, max_tokens=None, include_usage=None):
         with state["lock"]:
             state["inside"] += 1
             state["peak"] = max(state["peak"], state["inside"])
@@ -66,7 +66,7 @@ def test_json_degrade_releases_between_attempts():
     calls = {"n": 0}
 
     def transport(model, messages, temperature, response_format,
-                  extra_body, max_tokens=None):
+                  extra_body, max_tokens=None, include_usage=None):
         calls["n"] += 1
         if calls["n"] == 1:
             raise RuntimeError("response_format json_object not supported")

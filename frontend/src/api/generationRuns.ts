@@ -55,6 +55,9 @@ export interface GenerationRunMeta {
   model_version?: string | null
   prompt_version?: string | null
   import_error?: string | null
+  /** closed 片内并发（锚点级并发，settings.closed_inner_concurrency 起跑
+   * 快照；open 的资产间并发走上方 concurrency）。 */
+  closed_inner_concurrency?: number | null
   /** 创建时的策略载荷（target_scopes 粒度等前端消费项；
    * 其余键仍走下方索引签名宽进）。 */
   policy?: GenerationPolicyPayload
@@ -89,6 +92,12 @@ export interface ClosedTagConfidenceAudit {
   c_raw: number | null
 }
 
+export interface StageUsage {
+  calls: number
+  prompt_tokens: number
+  completion_tokens: number
+}
+
 export interface ClosedMovieAudit {
   mode: 'closed'
   asset_id: string
@@ -99,6 +108,8 @@ export interface ClosedMovieAudit {
     candidates: TraceCandidate[]
     batches: Array<{ dir_id: string; batch: number; n: number; parse_retried: boolean }>
     fabricated: string[]
+    /** 四阶段 token 用量（旧 run 无此键，按缺阶段=零处理） */
+    stage_usage?: Record<string, StageUsage>
   }
   directory_paths?: Record<string, string>
   confidence: ClosedTagConfidenceAudit[]

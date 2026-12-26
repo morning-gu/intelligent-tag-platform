@@ -60,6 +60,17 @@ const OUTCOME_FILTER_OPTIONS = [
   ...OUTCOME_VALUES.map((v) => ({ value: v, label: OUTCOME_LABELS[v] })),
 ]
 
+const STAGE_USAGE_LABELS: Record<string, string> = {
+  recall: '召回',
+  relevance: '相关性打分',
+  evidence: '证据打分',
+  confidence: '置信度',
+}
+
+function fmtTokens(v: number): string {
+  return v.toLocaleString('en-US')
+}
+
 function outcomeLabel(outcome: string): string {
   return OUTCOME_LABELS[outcome] ?? outcome
 }
@@ -355,6 +366,54 @@ function TraceSection({
   )
 }
 
+/** 四阶段 token 用量（v19）：trace.stage_usage 为空对象 → 整节不渲染
+ * （旧 run「暂无」；None≠0 语义由整节缺位表达）。行序取后端 dict 序
+ * （recall → relevance → evidence → confidence）。 */
+function StageUsageSection({ trace }: { trace: MovieTrace }): JSX.Element | null {
+  const stages = Object.entries(trace.stage_usage ?? {})
+  if (stages.length === 0) return null
+  const totalCalls = stages.reduce((sum, [, u]) => sum + u.calls, 0)
+  const totalTokens = stages.reduce(
+    (sum, [, u]) => sum + u.prompt_tokens + u.completion_tokens,
+    0,
+  )
+  return (
+    <div data-testid="detail-stage-usage" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <Typography.Title level={5} className="ui-section-heading">
+        各阶段 Token 消耗
+      </Typography.Title>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        {stages.map(([stage, u]) => (
+          <div
+            key={stage}
+            className="ui-subpanel"
+            style={{ display: 'flex', gap: 16, alignItems: 'center', fontSize: 12.5 }}
+          >
+            <Typography.Text strong style={{ minWidth: 110 }}>
+              {STAGE_USAGE_LABELS[stage] ?? stage}
+            </Typography.Text>
+            <span className="ui-num" style={{ color: 'var(--ink-secondary)' }}>
+              {`调用 ${fmtTokens(u.calls)} 次`}
+            </span>
+            <span className="ui-num" style={{ color: 'var(--ink-secondary)' }}>
+              {`输入 ${fmtTokens(u.prompt_tokens)}`}
+            </span>
+            <span className="ui-num" style={{ color: 'var(--ink-secondary)' }}>
+              {`输出 ${fmtTokens(u.completion_tokens)}`}
+            </span>
+            <Typography.Text strong className="ui-num" style={{ marginLeft: 'auto' }}>
+              {`${fmtTokens(u.prompt_tokens + u.completion_tokens)} tokens`}
+            </Typography.Text>
+          </div>
+        ))}
+      </div>
+      <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
+        {`合计：调用 ${fmtTokens(totalCalls)} 次 · ${fmtTokens(totalTokens)} tokens`}
+      </Typography.Text>
+    </div>
+  )
+}
+
 function DetailGroups({
   detail,
   runId,
@@ -561,6 +620,7 @@ function DetailGroups({
                   outcome={traceOutcome}
                   onOutcomeChange={setTraceOutcome}
                 />
+                <StageUsageSection trace={detail.trace} />
                 <div>
                   <Button
                     size="small"

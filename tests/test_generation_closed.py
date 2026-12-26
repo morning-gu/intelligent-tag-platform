@@ -1911,6 +1911,46 @@ def test_v5_visual_leg_adds_evidence_key(session, content_fixture):
                for t in produced)
 
 
+def test_v5_stage_usage_recorded(session, content_fixture):
+    """v19 四阶段 token 统计（produce 链埋点）：relevance/evidence 两阶段
+    恒有账（MockLLMClient 每次调用 usage 100/50——calls × (100, 50) 即
+    累计值）；produce 本体不含 confidence（该阶段由 runner/评测调用方包
+    StageUsageLLM 代理记账）。"""
+    trace = ProduceTrace()
+    _produce_v5_with_mock(session, content_fixture, trace=trace)
+    su = trace.snapshot()["stage_usage"]
+    for stage in ("relevance", "evidence"):
+        assert stage in su, f"{stage} 阶段应记账"
+        assert su[stage]["prompt_tokens"] == 100 * su[stage]["calls"]
+        assert su[stage]["completion_tokens"] == 50 * su[stage]["calls"]
+        assert su[stage]["calls"] >= 1
+    assert "confidence" not in su
+
+
+def test_v5_inner_concurrency_equivalence(session, content_fixture):
+    """v19 锚点级并发：同一输入 inner_concurrency=1（串行）与 4（线程
+    池）产出全等——行值与 trace 候选册序都按锚点序合并，与串行同序
+    同值。两场景锚点（jobs=2）确保并发路径真实触发。"""
+    common = dict(policy=GenerationPolicy(max_tags=10),
+                  extra_dirs=[_SCENE_DIR],
+                  extra_tags=[("tag_301", "剧情反转", "dir_scene",
+                               "关键时刻的情节反转")])
+    trace_s, trace_c = ProduceTrace(), ProduceTrace()
+    serial = _produce_v5_with_mock(
+        session, content_fixture, trace=trace_s,
+        cfg=_v5_cfg(recall_mode="global", inner_concurrency=1), **common)
+    conc = _produce_v5_with_mock(
+        session, content_fixture, trace=trace_c,
+        cfg=_v5_cfg(recall_mode="global", inner_concurrency=4), **common)
+    assert serial and serial == conc
+
+    def _fingerprint(tr):
+        return [(c["tag_id"], c.get("target_type"), c.get("target_id"),
+                 c["outcome"]) for c in tr.snapshot()["candidates"]]
+
+    assert _fingerprint(trace_s) == _fingerprint(trace_c)
+
+
 # dir_scene（scene scope 动态目录）：scene 池用例的追加目录形态——
 # 多挂载实例用例与 target_scopes 粒度过滤用例共用
 _SCENE_DIR = {

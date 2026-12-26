@@ -212,6 +212,11 @@ class ClosedRunConfig:
     rrf_k: int = RRF_K_DEFAULT
     # rerank_model 腿模型名（rerank 排序策略 2026-12-24；仅该腿消费）
     rank_rerank_model: str = RERANK_MODEL_DEFAULT
+    # 片内锚点级并发（闭环片内并发 2026-12）：场景/角色锚点并行打分的
+    # 最大工作数；1 = 串行零漂移。生产链 from_settings 读 settings 现值，
+    # 评测链 resolve_eval_config 组内可覆盖（ranking 组 inner_concurrency
+    # 键），v1 旧 meta 缺该键读侧 .get 兜底缺省 4。
+    inner_concurrency: int = 4
 
 
 def from_settings(settings) -> ClosedRunConfig:
@@ -256,6 +261,7 @@ def from_settings(settings) -> ClosedRunConfig:
         retention=RETENTION_GLOBAL,
         rrf_k=RRF_K_DEFAULT,
         rank_rerank_model=settings.closed_rank_rerank_model,
+        inner_concurrency=settings.closed_inner_concurrency,
     )
 
 
@@ -456,6 +462,10 @@ def resolve_eval_config(settings, partial: dict | None) -> ClosedRunConfig:
         rrf_k=rrf_k if rrf_k is not None else RRF_K_DEFAULT,
         rank_rerank_model=pick(ranking_g, "rerank_model",
                                settings.closed_rank_rerank_model),
+        # 片内并发（闭环片内并发 2026-12）：ranking 组可覆盖，缺省
+        # settings 现值
+        inner_concurrency=pick(ranking_g, "inner_concurrency",
+                               settings.closed_inner_concurrency),
     )
 
 
@@ -502,6 +512,7 @@ def meta_config(config: ClosedRunConfig) -> dict:
                 "selection_threshold": config.selection_threshold,
                 "sf_weights": _weights_str(config.sf_weights),
                 "gate_threshold": config.gate_threshold,
+                "inner_concurrency": config.inner_concurrency,
             },
             "confidence": {
                 "enabled": config.confidence_enabled,
@@ -536,6 +547,7 @@ def meta_config(config: ClosedRunConfig) -> dict:
             "selection_threshold": config.selection_threshold,
             "sf_weights": _weights_str(config.sf_weights),
             "gate_threshold": config.gate_threshold,
+            "inner_concurrency": config.inner_concurrency,
         },
         "confidence": {
             "enabled": config.confidence_enabled,
@@ -601,6 +613,9 @@ def config_from_meta(recorded: dict) -> ClosedRunConfig:
         target_scopes=(tuple(roles) if (roles := recorded.get("target_scopes"))
                        else None),
         strategy=recorded.get("strategy", STRATEGY_PIPELINE),
+        # v1 meta 无该键（字段随片内并发引入）——.get 兜底缺省，
+        # 与其余键的严格取键不同
+        inner_concurrency=ranking.get("inner_concurrency", 4),
         config_version=1,
     )
 
@@ -650,4 +665,5 @@ def _config_from_meta_v2(recorded: dict) -> ClosedRunConfig:
         rrf_k=ranking.get("rrf_k", RRF_K_DEFAULT),
         rank_rerank_model=ranking.get("rank_rerank_model",
                                       RERANK_MODEL_DEFAULT),
+        inner_concurrency=ranking.get("inner_concurrency", 4),
     )

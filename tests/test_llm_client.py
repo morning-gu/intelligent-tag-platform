@@ -13,10 +13,47 @@ from tagplatform.settings import Settings
 
 # ---------- OpenAIClient：transport 注入路径（不发真实请求） ----------
 
+
+def test_openai_client_stream_options_degrade():
+    """stream_options 降级链（阶段 token 统计根因修复）：默认带
+    include_usage；端点报错不认该参数时去掉重试（不耗退避），usage
+    退化为空（调用不受影响）。"""
+    calls = []
+
+    def transport(model, messages, temperature, response_format, extra_body,
+                 max_tokens=None, include_usage=None):
+        calls.append(include_usage)
+        if calls[0] is True and len(calls) == 1:
+            raise RuntimeError("Extra inputs are not permitted: stream_options")
+        return {"choices": [{"message": {"content": "ok"}}],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 3}}
+
+    client = OpenAIClient("m", transport=transport, request_interval=0,
+                          max_retries=3)
+    resp = client.complete([{"role": "user", "content": "x"}], "r")
+    assert resp.ok and calls == [True, False]
+    assert resp.usage == {"prompt_tokens": 5, "completion_tokens": 3}
+
+
+def test_openai_client_stream_options_off_passes_none():
+    """降级后 include_usage=False：transport 收到 False，正常返回。"""
+    seen = []
+
+    def transport(model, messages, temperature, response_format, extra_body,
+                  max_tokens=None, include_usage=None):
+        seen.append(include_usage)
+        return {"choices": [{"message": {"content": "ok"}}], "usage": {}}
+
+    client = OpenAIClient("m", transport=transport, request_interval=0,
+                          max_retries=2)
+    assert client.complete([{"role": "user", "content": "x"}], "r").ok
+    assert seen == [True]
+
+
 def test_openai_client_json_fallback_and_retry():
     calls = []
     def flaky_transport(model, messages, temperature, response_format, extra_body,
-                   max_tokens=None):
+                   max_tokens=None, include_usage=None):
         calls.append(response_format)
         if len(calls) == 1: raise RuntimeError("json_object not supported")
         return {"choices": [{"message": {"content": "[]"}}], "usage": {}}
@@ -35,7 +72,7 @@ def test_openai_client_json_fallback_and_retry():
 
 def test_openai_client_all_fail_returns_not_ok():
     def broken(model, messages, temperature, response_format, extra_body,
-             max_tokens=None):
+             max_tokens=None, include_usage=None):
         raise RuntimeError("network down")
     client = OpenAIClient("m", transport=broken, request_interval=0, max_retries=2)
     resp = client.complete([{"role": "user", "content": "x"}], "r")
@@ -48,7 +85,7 @@ def test_openai_client_json_mode_false_skips_response_format():
     包装拒答（9e16 全灭复现）。降级链起点同样不带。"""
     calls = []
     def transport(model, messages, temperature, response_format, extra_body,
-                  max_tokens=None):
+                  max_tokens=None, include_usage=None):
         calls.append(response_format)
         return {"choices": [{"message": {"content": "[1,2]"}}], "usage": {}}
     client = OpenAIClient("m", transport=transport, request_interval=0,
@@ -363,7 +400,7 @@ def test_openai_client_tools_merged_into_extra_body():
     tools = [{"type": "web_search"}]
 
     def transport(model, messages, temperature, response_format, extra_body,
-                  max_tokens=None):
+                  max_tokens=None, include_usage=None):
         seen.append(extra_body)
         return {"choices": [{"message": {"content": "[]"}}], "usage": {}}
 
@@ -383,7 +420,7 @@ def test_openai_client_tools_without_extra_body_and_default_none():
     seen = []
 
     def transport(model, messages, temperature, response_format, extra_body,
-                  max_tokens=None):
+                  max_tokens=None, include_usage=None):
         seen.append(extra_body)
         return {"choices": [{"message": {"content": "[]"}}], "usage": {}}
 

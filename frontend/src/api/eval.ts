@@ -699,13 +699,21 @@ export interface TraceBatchEvent {
 /** 单片管线追踪包层（与后端 MovieTraceOut 一致）：counts=漏斗十键（与摘要
  * 行 funnel 同数）；candidates 服务端序=召回序；batches 批次序；fabricated
  * 按判定出现次序累积不去重；max_tags 与 counts.max_tags 同值冗余透出（服务
- * 层组装形状如此）。老 run/失败片 → 整体 null「暂无」（None≠0）。 */
+ * 层组装形状如此）。stage_usage 为四阶段 token 用量（旧 run 无此键 → 空
+ * 对象，按缺阶段=零处理）。老 run/失败片 → 整体 null「暂无」（None≠0）。 */
+export interface StageUsage {
+  calls: number
+  prompt_tokens: number
+  completion_tokens: number
+}
+
 export interface MovieTrace {
   counts: FunnelCounts
   candidates: TraceCandidate[]
   batches: TraceBatchEvent[]
   fabricated: string[]
   max_tags: number
+  stage_usage: Record<string, StageUsage>
 }
 
 /** 全实例明细行（与后端 InstanceTagOut 一致，Phase 3 拍板 6：明细层

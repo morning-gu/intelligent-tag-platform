@@ -140,7 +140,7 @@ from tagplatform.services.generation.closed.run_config import (
 from tagplatform.services.generation.closed.scorer import (
     _MAX_SCORING_CHARACTERS,
 )
-from tagplatform.services.generation.trace import ProduceTrace
+from tagplatform.services.generation.trace import ProduceTrace, StageUsageLLM
 from tagplatform.services.tags.library import TagLibrary
 from tagplatform.services.tags.library_xlsx import library_from_xlsx
 from tagplatform.settings import Settings
@@ -1538,9 +1538,12 @@ class ClosedEvalService:
                     spec, self._llm, self._embedder, trace=sink)
                 if job.config.confidence_enabled:
                     run_dir = Path(self.settings.eval_output_root) / job.run_id
-                    results = apply_confidence(tags, spec, title, None,
-                                               self._llm,
-                                               report_dir=run_dir / "audit")
+                    # 置信度环节的 LLM 调用经用量代理记入 sink 的
+                    # confidence 阶段（apply_confidence 签名零侵入）
+                    results = apply_confidence(
+                        tags, spec, title, None,
+                        StageUsageLLM(self._llm, sink, "confidence"),
+                        report_dir=run_dir / "audit")
                     if not results:
                         for tag in tags:
                             tag.confidence = None

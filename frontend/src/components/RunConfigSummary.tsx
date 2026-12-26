@@ -64,7 +64,8 @@ const RECALL_LABELS: Record<string, string> = {
   recall_top_k_per_type: '全局 top-k',
 }
 
-/** 排序组键 → 中文 label（v2 新增 strategies/retention/rrf_k）。 */
+/** 排序组键 → 中文 label（v2 新增 strategies/retention/rrf_k；片内并发
+ * 2026-12：inner_concurrency 为单影片锚点级并发的最大工作数）。 */
 const RANKING_LABELS: Record<string, string> = {
   strategies: '排序策略',
   retention: '保留策略',
@@ -74,6 +75,7 @@ const RANKING_LABELS: Record<string, string> = {
   sf_weights: 'Sf 权重',
   gate_threshold: '门控阈值',
   evi_weights: '证据权重',
+  inner_concurrency: '片内并发',
 }
 
 /** 置信度组键 → 中文 label。 */

@@ -407,5 +407,10 @@ def breakdown_movie(rows: list[dict], tt: str, library_ids: set[str],
                            "candidates": list(trace.get("candidates") or []),
                            "batches": list(trace.get("batches") or []),
                            "fabricated": list(trace.get("fabricated") or []),
-                           "max_tags": counts["max_tags"]}
+                           "max_tags": counts["max_tags"],
+                           # 四阶段 token 用量（旧 run trace 无此键 → {}）
+                           "stage_usage": {
+                               stage: dict(total)
+                               for stage, total in
+                               (trace.get("stage_usage") or {}).items()}}
     return detail

@@ -2189,6 +2189,16 @@ def test_movie_detail_theta_query(client):
 # 次）+ 编造 1（zz）+ 全局上限 M=10 → 漏斗十键手算基准 _FUNNEL 钉死
 _TRACE = {
     "max_tags": 10,
+    "stage_usage": {  # v19 四阶段 token 用量（MovieTraceOut 透出口）
+        "recall": {"calls": 3, "prompt_tokens": 300,
+                   "completion_tokens": 150},
+        "relevance": {"calls": 2, "prompt_tokens": 200,
+                       "completion_tokens": 100},
+        "evidence": {"calls": 4, "prompt_tokens": 400,
+                     "completion_tokens": 200},
+        "confidence": {"calls": 1, "prompt_tokens": 100,
+                       "completion_tokens": 50},
+    },
     "candidates": [
         {"tag_id": "t1", "tag_name": "悬疑", "dir_id": "d1", "recall": 0.8,
          "batch": 1, "outcome": "kept", "applicability": 2, "sf": 0.9},
@@ -2259,6 +2269,7 @@ def test_movies_endpoints_carry_trace_fields(client):
         "batches": _TRACE["batches"],
         "fabricated": ["zz"],
         "max_tags": 10,
+        "stage_usage": _TRACE["stage_usage"],
     }
     assert detail["misses"] == [{"tag_id": "t7", "tag_name": "喜剧",
                                  "gt_score": 0.85, "miss_theta2": True,

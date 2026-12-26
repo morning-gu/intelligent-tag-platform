@@ -29,7 +29,7 @@ from .scheduling import (
     scheduled,
 )
 
-Transport = Callable[[str, list[dict], float, dict | None, dict | None, int | None], dict]
+Transport = Callable[[str, list[dict], float, dict | None, dict | None, int | None, bool], dict]
 
 
 class LLMCallTimeout(RuntimeError):
@@ -255,9 +255,14 @@ class OpenAIClient:
 
         def transport(model: str, messages: list[dict], temperature: float,
                       response_format: dict | None, extra_body: dict | None,
-                      max_tokens: int | None = None) -> dict:
+                      max_tokens: int | None = None,
+                      include_usage: bool = True) -> dict:
             kwargs: dict = {"model": model, "messages": messages,
                             "temperature": temperature, "stream": True}
+            # OpenAI 兼容流式端点带 include_usage 才回传 usage（末块附
+            # usage 字段，否则永远是空 dict——阶段 token 统计全 0 的根因）
+            if include_usage:
+                kwargs["stream_options"] = {"include_usage": True}
             if max_tokens is not None:
                 kwargs["max_tokens"] = max_tokens
             if response_format is not None:
@@ -312,6 +317,7 @@ class OpenAIClient:
 
         last_err: Exception | None = None
         use_json = json_mode
+        use_usage = True
         backoff = 0.0
         for attempt in range(self.max_retries):
             # acquire 在 timed_request 之前：每次尝试的计时不含信号量排队
@@ -323,11 +329,16 @@ class OpenAIClient:
             try:
                 check_cancelled()
                 with timed_request(attempt, json_mode=use_json):
-                    return self._call(self._transport, messages, allow_json=use_json)
+                    return self._call(self._transport, messages,
+                                       allow_json=use_json,
+                                       include_usage=use_usage)
             except Exception as e:  # noqa: BLE001 —— 传输层任何异常统一处理
                 check_cancelled()
                 if use_json and _detect_json_format_error(e):
                     use_json = False   # 端点不支持 json_object → 降级后重试
+                    continue
+                if use_usage and _detect_stream_options_error(e):
+                    use_usage = False  # 端点不认 stream_options → 降级重试
                     continue
                 last_err = e
                 backoff = 0.5 * (2 ** attempt)
@@ -340,7 +351,7 @@ class OpenAIClient:
         return LLMResponse(content="", usage={}, raw={"error": str(last_err)}, ok=False)
 
     def _call(self, transport: Transport, messages: list[dict],
-              allow_json: bool) -> LLMResponse:
+              allow_json: bool, include_usage: bool = True) -> LLMResponse:
         check_cancelled()
         # function-calling 语义：tools+tool_choice 同设才启用。该模式下强制
         # 不带 response_format——json_object 会把端点锁进纯 JSON 输出，与
@@ -359,7 +370,7 @@ class OpenAIClient:
         elif self.extra_body:
             extra = self.extra_body
         raw = transport(self.model, messages, self.temperature, rf,
-                        extra, self.max_tokens)
+                        extra, self.max_tokens, include_usage)
         message = raw.get("choices", [{}])[0].get("message", {})
         content = message.get("content", "")
         return LLMResponse(content=content or "", usage=raw.get("usage", {}),
@@ -371,6 +382,17 @@ def _detect_json_format_error(e: Exception) -> bool:
     """端点不支持 response_format=json_object 的错误文本识别。"""
     text = str(e).lower()
     return "response_format" in text or "json_object" in text or "json mode" in text
+
+
+def _detect_stream_options_error(e: Exception) -> bool:
+    """端点不支持 stream_options（usage 透传参数）的错误文本识别。
+
+    OpenAI 兼容流式端点带 include_usage=True 才在末块回传 usage；部分
+    网关不认该参数直接 4xx（阶段 token 统计全 0 的根因修复附带降级链：
+    报错即去掉参数重试，usage 退化为不统计，调用不受影响）。
+    """
+    text = str(e).lower()
+    return "stream_options" in text or "include_usage" in text
 
 
 def make_llm_client(settings: Settings):
