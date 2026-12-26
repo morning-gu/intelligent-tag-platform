@@ -281,6 +281,11 @@ class OpenAIClient:
         self._initialize()
         time.sleep(self.request_interval)
 
+        # 降级门预计算：本次调用是否实际下发 response_format。FC 循环轮
+        # （tools+tool_choice，含 strip_tools=False）强制不带 rf——其 400
+        # 与 json 模式无关，不应触发降级重试浪费尝试次数
+        function_calling = bool(self.tools and self.tool_choice) and not strip_tools
+
         last_err: Exception | None = None
         use_json = True
         backoff = 0.0
@@ -295,7 +300,7 @@ class OpenAIClient:
                     return self._call(self._transport, messages, allow_json=use_json,
                                       strip_tools=strip_tools)
             except Exception as e:  # noqa: BLE001 —— 传输层任何异常统一处理
-                if use_json and _detect_json_format_error(e):
+                if use_json and not function_calling and _detect_json_format_error(e):
                     use_json = False   # 端点不支持 json_object → 降级后重试
                     continue
                 last_err = e
@@ -339,9 +344,19 @@ class OpenAIClient:
 
 
 def _detect_json_format_error(e: Exception) -> bool:
-    """端点不支持 response_format=json_object 的错误文本识别。"""
+    """端点不支持 response_format=json_object 的错误文本识别。
+
+    除文本特征（response_format/json_object/json mode）外，400 状态码
+    也纳入：火山网关把上游 json 模式报错包成泛化
+    ``UpstreamError: upstream error: 400 Bad Request``——无任何
+    response_format 字样，仅能按状态码识别（实测 json_object+含 tool
+    轮历史的组合 400，单 json_object 与单 tool 历史均 200）。
+    """
+    if getattr(e, "status_code", None) == 400:
+        return True
     text = str(e).lower()
-    return "response_format" in text or "json_object" in text or "json mode" in text
+    return ("response_format" in text or "json_object" in text
+            or "json mode" in text)
 
 
 def make_llm_client(settings: Settings):

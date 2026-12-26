@@ -352,6 +352,52 @@ def test_openai_client_strip_tools_disables_function_calling():
     assert client.extra_body == eb  # 原体未被变异
 
 
+def test_openai_client_json_fallback_on_status_400():
+    """火山网关兼容：json_object 不被支持时报泛化 400 UpstreamError
+    （无 response_format 字样）——按状态码识别并降级重试。"""
+    class Upstream400(RuntimeError):
+        status_code = 400
+
+    calls = []
+
+    def transport(model, messages, temperature, response_format, extra_body,
+                  max_tokens=None):
+        calls.append(response_format)
+        if len(calls) == 1:
+            raise Upstream400("upstream error: 400 Bad Request")
+        return {"choices": [{"message": {"content": "[]"}}], "usage": {}}
+
+    client = OpenAIClient("m", transport=transport, request_interval=0,
+                          max_retries=3)
+    resp = client.complete([{"role": "user", "content": "x"}], "r",
+                            strip_tools=True)
+    assert resp.ok and resp.content == "[]"
+    assert calls[0] == {"type": "json_object"} and calls[1] is None
+
+
+def test_openai_client_json_fallback_not_triggered_in_fc_mode():
+    """FC 循环轮（strip_tools=False）不下发 rf——其 400 与 json 模式
+    无关，不触发降级重试（避免空耗尝试次数）。"""
+    class Upstream400(RuntimeError):
+        status_code = 400
+
+    calls = []
+
+    def transport(model, messages, temperature, response_format, extra_body,
+                  max_tokens=None):
+        calls.append((response_format, extra_body))
+        raise Upstream400("upstream error: 400 Bad Request")
+
+    tools = [{"type": "function",
+              "function": {"name": "bocha_search", "parameters": {}}}]
+    client = OpenAIClient("m", transport=transport, request_interval=0,
+                          max_retries=3, tools=tools, tool_choice="auto")
+    resp = client.complete([{"role": "user", "content": "x"}], "r")
+    assert not resp.ok
+    assert all(rf is None for rf, _ in calls)  # 全程无 rf 下发
+    assert len(calls) == 3  # 3 次尝试全是原始请求，无降级路径
+
+
 def test_openai_call_timeout_flows_through_transport(monkeypatch):
     """全链路（_build_transport 真路径 + 假 SDK）：总时限超限走重试梯，
     每次尝试开新流且旧流被掐断，耗尽后 ok=False 且 error 带「总时限」。"""
