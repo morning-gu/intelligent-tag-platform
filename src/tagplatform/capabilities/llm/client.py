@@ -263,8 +263,15 @@ class OpenAIClient:
             if sem is not None:
                 sem.release()
 
-    def complete(self, messages: list[dict], run_id: str) -> LLMResponse:
+    def complete(self, messages: list[dict], run_id: str, *,
+                 strip_tools: bool = False) -> LLMResponse:
         """单次补全：run_id 仅用于日志语境（缓存键在 pipeline 层构造）。
+
+        strip_tools：本次调用按未配置工具处理（tools/tool_choice 不下
+        发）——FC 语义关闭后 response_format=json_object 得以生效，json
+        语法强制输出物理阻断工具调用（智能体交稿轮用，治「交稿轮仍返
+        回 tool_calls」的指令遵循缺陷）；客户端状态不变，后续调用恢复工
+        具模式。
 
         重试语义：json_object 不被端点支持 → 降级为无 response_format 重试
         （不耗退避）；其他传输异常 → 指数退避重试至多 max_retries 次，仍失败
@@ -285,7 +292,8 @@ class OpenAIClient:
                 self.inflight_sem.acquire()
             try:
                 with timed_request(attempt, json_mode=use_json):
-                    return self._call(self._transport, messages, allow_json=use_json)
+                    return self._call(self._transport, messages, allow_json=use_json,
+                                      strip_tools=strip_tools)
             except Exception as e:  # noqa: BLE001 —— 传输层任何异常统一处理
                 if use_json and _detect_json_format_error(e):
                     use_json = False   # 端点不支持 json_object → 降级后重试
@@ -301,19 +309,22 @@ class OpenAIClient:
         return LLMResponse(content="", usage={}, raw={"error": str(last_err)}, ok=False)
 
     def _call(self, transport: Transport, messages: list[dict],
-              allow_json: bool) -> LLMResponse:
+              allow_json: bool, strip_tools: bool = False) -> LLMResponse:
         # function-calling 语义：tools+tool_choice 同设才启用。该模式下强制
         # 不带 response_format——json_object 会把端点锁进纯 JSON 输出，与
-        # 工具调用轮互斥（正确用法是交稿轮靠提示词约束 JSON 契约）
-        function_calling = bool(self.tools and self.tool_choice)
+        # 工具调用轮互斥（正确用法是交稿轮靠提示词约束 JSON 契约）。
+        # strip_tools：交稿轮专用——按未配置工具处理，FC 语义关闭后
+        # json_object 生效，以输出语法物理阻断工具调用（详见 complete）
+        active_tools = self.tools if not strip_tools else None
+        function_calling = bool(active_tools and self.tool_choice)
         rf = ({"type": "json_object"} if allow_json and not function_calling
               else None)
         # tools 合并进一次性 extra 副本（不变异 self.extra_body）：
         # 经 extra_body 顶层字段下发，端点侧执行内置工具
         extra: dict | None = None
-        if self.tools:
+        if active_tools:
             extra = dict(self.extra_body) if self.extra_body else {}
-            extra["tools"] = self.tools
+            extra["tools"] = active_tools
             if self.tool_choice:
                 extra["tool_choice"] = self.tool_choice
         elif self.extra_body:

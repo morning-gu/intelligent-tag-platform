@@ -313,6 +313,45 @@ def test_openai_client_tools_without_extra_body_and_default_none():
     assert seen == [None] and plain.tools is None
 
 
+def test_openai_client_strip_tools_disables_function_calling():
+    """strip_tools：单次调用按未配置工具处理——extra 不带
+    tools/tool_choice，response_format=json_object 恢复生效（FC 模式下
+    本被强制关掉）；客户端状态不变，后续调用恢复工具模式。"""
+    seen = []
+    tools = [{"type": "function",
+              "function": {"name": "bocha_search", "parameters": {}}}]
+
+    def transport(model, messages, temperature, response_format, extra_body,
+                  max_tokens=None):
+        seen.append((response_format, extra_body))
+        return {"choices": [{"message": {"content": "[]"}}], "usage": {}}
+
+    eb = {"chat_template_kwargs": {"enable_thinking": False}}
+    client = OpenAIClient("m", transport=transport, request_interval=0,
+                          extra_body=eb, tools=tools, tool_choice="auto")
+
+    # 普通调用：FC 语义 → 无 response_format，extra 带 tools/tool_choice
+    assert client.complete([{"role": "user", "content": "x"}], "r").ok
+    rf, extra = seen[-1]
+    assert rf is None
+    assert extra == {"chat_template_kwargs": {"enable_thinking": False},
+                     "tools": tools, "tool_choice": "auto"}
+
+    # 剥离调用：FC 关闭 → json_object 生效，extra 只剩原 extra_body
+    assert client.complete([{"role": "user", "content": "x"}], "r",
+                            strip_tools=True).ok
+    rf, extra = seen[-1]
+    assert rf == {"type": "json_object"}
+    assert extra == {"chat_template_kwargs": {"enable_thinking": False}}
+
+    # 状态不变：剥离后再普通调用，工具模式原样恢复
+    assert client.complete([{"role": "user", "content": "x"}], "r").ok
+    rf, extra = seen[-1]
+    assert rf is None
+    assert extra["tool_choice"] == "auto" and extra["tools"] == tools
+    assert client.extra_body == eb  # 原体未被变异
+
+
 def test_openai_call_timeout_flows_through_transport(monkeypatch):
     """全链路（_build_transport 真路径 + 假 SDK）：总时限超限走重试梯，
     每次尝试开新流且旧流被掐断，耗尽后 ok=False 且 error 带「总时限」。"""

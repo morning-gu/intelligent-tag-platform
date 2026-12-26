@@ -333,6 +333,19 @@ WEBSEARCH_V7_FORCE_FINALIZE_HINT = (
     "交稿（资料里没有依据就输出空数组）。"
 )
 
+#: 交稿轮仍返回工具调用后的专用重试提示：交稿阶段工具已在请求层剥离
+#: （strip_tools），模型物理上无法再调用工具——把这一点讲明并强调直接
+#: 输出交稿 JSON（含形状契约），区别于普通解析失败的
+#: WEBSEARCH_SUMMARY_RETRY_HINT
+WEBSEARCH_V7_NO_TOOLS_RETRY_HINT = (
+    "\n\n上一次交稿时你仍在请求调用工具，但交稿阶段工具已禁用，请求不会"
+    "被执行。现在直接按输出格式交稿：只输出一个 JSON 对象（以 { 开头、"
+    '以 } 结尾），含 "tags" 一个数组键（资料里没有依据就输出空数组）；'
+    '每行元素是 {"tag_id": "标签清单里的 tag_id", "tag_name": "标签名称", '
+    '"reason": "一句话依据，引用 [n]"}。不要输出解释文字或 Markdown '
+    "代码块。"
+)
+
 
 def build_websearch_agent_messages(
     title: str,
