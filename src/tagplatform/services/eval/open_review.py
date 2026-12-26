@@ -35,7 +35,7 @@ def make_review_client(settings, llm):
         read_timeout=settings.llm_read_timeout,
         call_timeout=settings.llm_call_timeout,
         max_retries=settings.llm_max_retries,
-        inflight_sem=getattr(llm, "inflight_sem", None),
+        inflight_sem=getattr(llm, "primary_inflight_sem", getattr(llm, "inflight_sem", None)),
         request_interval=settings.llm_request_interval,
     )
 

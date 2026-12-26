@@ -195,7 +195,8 @@ class OpenAIClient:
         self.connect_timeout = connect_timeout
         self.read_timeout = read_timeout
         self.call_timeout = call_timeout
-        # 全进程在途预算（None=无限制，零行为变化）；Task 2 经 getattr 共享
+        # 默认客户端也可能走第二网关，保留主网关预算供跨网关评审复用。
+        self.primary_inflight_sem = inflight_sem
         self.inflight_sem = _secondary_sem if base_url_env == SECONDARY_URL_ENV else inflight_sem
         # 内置工具入口（如 OpenAI 联网搜索 [{"type": "web_search"}]）：随
         # extra_body 顶层合并进请求体，绕开 SDK 对 function-tool union 的

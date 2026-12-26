@@ -117,10 +117,27 @@ def test_review_client_shares_main_semaphore():
     assert getattr(review, "inflight_sem", None) is main.inflight_sem
 
 
+def test_primary_review_does_not_consume_secondary_generation_slots():
+    from tagplatform.capabilities.llm.client import make_llm_client
+    from tagplatform.services.eval.open_review import make_review_client
+    from tagplatform.settings import Settings
+
+    settings = Settings(use_mock_llm=False, llm_base_url_env="OPENAI_BASE_URL2",
+                        open_eval_review_base_url_env="OPENAI_BASE_URL", llm_max_inflight=1)
+    generator = make_llm_client(settings)
+    review = make_review_client(settings, generator)
+    assert review.inflight_sem is not generator.inflight_sem
+    assert review.inflight_sem is make_review_client(settings, generator).inflight_sem
+    with review.inflight_sem:
+        assert not review.inflight_sem.acquire(blocking=False)
+        assert generator.inflight_sem.acquire(blocking=False)
+        generator.inflight_sem.release()
+
+
 def test_stage_clients_share_main_semaphore():
     from tagplatform.services.generation.open.pipeline import stage_client
     from tagplatform.settings import Settings
-    settings = Settings(use_mock_llm=False)
+    settings = Settings(use_mock_llm=False, llm_base_url_env="OPENAI_BASE_URL")
     main = OpenAIClient(model="m",
                         inflight_sem=threading.BoundedSemaphore(4))
     assert stage_client(settings, main).inflight_sem is main.inflight_sem
