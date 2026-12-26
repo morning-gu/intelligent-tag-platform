@@ -730,10 +730,10 @@ def test_resolve_llm_rank_leg_params():
         "pool", "audience", 10)
     assert cfg.ranking_strategies[0] == RankStrategySpec("relevance_est")
     dfl = resolve_eval_config(Settings(), {"ranking": {"strategies": [
-        {"type": "llm_rank"}]}})
-    assert (dfl.ranking_strategies[0].input_domain,
-            dfl.ranking_strategies[0].criterion,
-            dfl.ranking_strategies[0].top_k) == ("gated", "relevance", 20)
+        {"type": "relevance_est"}, {"type": "llm_rank"}]}})
+    assert (dfl.ranking_strategies[1].input_domain,
+            dfl.ranking_strategies[1].criterion,
+            dfl.ranking_strategies[1].top_k) == ("gated", "relevance", 20)
 
 
 def test_resolve_llm_rank_leg_params_vocabulary():
@@ -768,3 +768,27 @@ def test_meta_llm_rank_leg_params_roundtrip():
     legacy = config_from_meta(old)
     assert legacy.ranking_strategies == (
         RankStrategySpec("relevance_est"), RankStrategySpec("llm_rank"))
+
+
+def test_resolve_llm_rank_gated_requires_relevance_est():
+    """交叉校验三（统一腿 2026-12-26）：解析后 input_domain=gated 且排序
+    无 relevance_est → ValueError——显式与缺省回填同罚（单独 llm_rank
+    形状必须显式 pool）；rerank_model 不受约束（网关腿无提示词语义）。"""
+    with pytest.raises(ValueError, match="需组合相关性估计"):
+        resolve_eval_config(Settings(), {"ranking": {"strategies": [
+            {"type": "llm_rank", "input_domain": "gated"}]}})
+    with pytest.raises(ValueError, match="需组合相关性估计"):
+        resolve_eval_config(Settings(), {"ranking": {"strategies": [
+            {"type": "llm_rank"}]}})
+    # pool 无约束（单独 llm_rank 的合法形状）
+    cfg = resolve_eval_config(Settings(), {"ranking": {"strategies": [
+        {"type": "llm_rank", "input_domain": "pool"}]}})
+    assert cfg.ranking_strategies[0].input_domain == "pool"
+    # REF 形状（含 relevance_est）通过
+    ok = resolve_eval_config(Settings(), {"ranking": {"strategies": [
+        {"type": "relevance_est"}, {"type": "llm_rank"}]}})
+    assert ok.ranking_strategies[1].input_domain == "gated"
+    # rerank_model 单独不触发（同吃 input_domain 但无提示词诚实性问题）
+    ok2 = resolve_eval_config(Settings(), {"ranking": {"strategies": [
+        {"type": "rerank_model"}]}})
+    assert ok2.ranking_strategies[0].type == "rerank_model"

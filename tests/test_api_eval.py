@@ -3902,6 +3902,19 @@ def test_start_rejects_confidence_without_relevance_est(client):
     assert "不支持置信度计算" in r.text
 
 
+def test_start_rejects_llm_rank_gated_without_relevance_est(client):
+    """交叉校验三（统一腿 2026-12-26）经 API：单独 llm_rank + 缺省 gated
+    → 400（缺省回填同罚；提示显式 pool）。"""
+    _seed_dataset_and_library(client)
+    r = _start_run(client,
+                   ranking={"strategies": [{"type": "llm_rank"}]})
+    assert r.status_code == 400
+    assert "需组合相关性估计" in r.text
+    ok = _start_run(client, ranking={"strategies": [
+        {"type": "llm_rank", "input_domain": "pool"}]})
+    assert ok.status_code == 200, ok.text
+
+
 def test_library_files_endpoint(client, tmp_path):
     """GET /library-files：列 dataset_root 下顶层 *.xlsx（不递归、排序、
     仅基名）；root 不存在 → 400。"""

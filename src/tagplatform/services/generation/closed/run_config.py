@@ -435,6 +435,18 @@ def resolve_eval_config(settings, partial: dict | None) -> ClosedRunConfig:
             and all(s.type != RANK_RELEVANCE_EST for s in ranking_specs)):
         raise ValueError(
             "排序策略不含相关性估计时不支持置信度计算，请关闭后重试")
+    # 交叉校验三（统一腿 2026-12-26）：llm_rank input_domain=gated 需
+    # 组合 relevance_est——无门控时 "gated" 只是 legacy 提示词口径
+    # （#7 语义），新请求一律显式 pool；解析后判定（缺省回填同罚）。
+    # rerank_model 不约束（同吃 input_domain 但无提示词语义）；旧 run
+    # retry 走 config_from_meta 不经本校验（#7 原地续跑保真）。
+    if ranking_specs is not None and all(
+            s.type != RANK_RELEVANCE_EST for s in ranking_specs):
+        if any(s.type == RANK_LLM_RANK and s.input_domain == RANK_INPUT_GATED
+               for s in ranking_specs):
+            raise ValueError(
+                "llm_rank input_domain=gated 需组合相关性估计"
+                "（无门控时请用 pool）")
 
     sf_raw = ranking_g.get("sf_weights")
     confidence_raw = confidence_g.get("weights")

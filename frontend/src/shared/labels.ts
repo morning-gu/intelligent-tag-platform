@@ -141,11 +141,19 @@ export function recallStrategiesText(strategies: unknown): string {
   }).join('、')
 }
 
-/** v2 排序策略清单 → 中文 join（"相关性估计、LLM排序" 款式）。 */
+/** v2 排序策略清单 → 中文 join（"相关性估计、LLM排序(全池·观众认可·K10)"
+ * 款式——llm_rank 三参数注记（统一腿 2026-12-26），缺省值也标注（meta
+ * 全量留痕口径与展示一致）；旧 run meta 无参数键 → 纯类型 label）。 */
 export function rankStrategiesText(strategies: unknown): string {
   if (!Array.isArray(strategies) || strategies.length === 0) return '暂无'
   return strategies.map((item) => {
-    const s = item as { type?: string }
-    return (s?.type != null && RANK_TYPE_LABELS[s.type]) || s?.type || String(item)
+    const s = item as { type?: string; input_domain?: string; criterion?: string; top_k?: number }
+    const label = (s?.type != null && RANK_TYPE_LABELS[s.type]) || s?.type || String(item)
+    if (s?.type !== 'llm_rank') return label
+    const parts: string[] = []
+    if (s.input_domain != null) parts.push(s.input_domain === 'pool' ? '全池' : '过门')
+    if (s.criterion != null) parts.push(s.criterion === 'audience' ? '观众认可' : '内容相关')
+    if (s.top_k != null) parts.push(`K${s.top_k}`)
+    return parts.length > 0 ? `${label}(${parts.join('·')})` : label
   }).join('、')
 }

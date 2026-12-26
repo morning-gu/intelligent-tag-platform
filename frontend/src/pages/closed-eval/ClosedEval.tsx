@@ -163,6 +163,11 @@ interface EvalFormValues {
   // 排序组（策略清单复选 + 保留策略；三组权重各拆三个数值输入，提交拼
   // "a,b,c" 串）
   rankingStrategies?: ClosedRankingStrategy['type'][]
+  // llm_rank 腿专属三参数（统一腿 2026-12-26）：输入域/判据/输出条数——
+  // 勾选 llm_rank 时显示；输入域在未选相关性估计时锁 pool（联动 effect）
+  rankInputDomain?: ClosedRankingStrategy['input_domain']
+  rankCriterion?: ClosedRankingStrategy['criterion']
+  rankTopK?: number
   retention?: 'global' | 'per_dir'
   maxTags?: number
   selectionThreshold?: number
@@ -633,6 +638,11 @@ export default function ClosedEval() {
   const relevanceChecked =
     (rankingStrategies ?? ['relevance_est', 'llm_rank']).includes(
       'relevance_est')
+  // llm_rank 腿参数区显隐（统一腿 2026-12-26）：勾选 LLM排序才显示
+  // 输入域/判据/输出条数三控件
+  const llmRankSelected =
+    (rankingStrategies ?? ['relevance_est', 'llm_rank']).includes(
+      'llm_rank')
   // 挂载池供给联动（spec §5.7/§12 定案 1）：粒度含挂载级 → 全局向量
   // 强制勾选且禁用取消（挂载级候选只由向量召回产出）
   const mountScopeSelected = (targetScopesWatch ?? ['content']).some(
@@ -942,6 +952,15 @@ export default function ClosedEval() {
     if (!relevanceChecked) createForm.setFieldValue('confEnabled', false)
   }, [relevanceChecked, createForm])
 
+  /** 交叉校验三联动（统一腿 2026-12-26）：未选相关性估计 → LLM排序输入域
+   * 锁 pool（disabled 锁编辑 + 写值保「将发出的值=显示值」；提交映射同
+   * 口径兜底——后端对缺省 gated 同罚）。 */
+  useEffect(() => {
+    if (!relevanceChecked && llmRankSelected) {
+      createForm.setFieldValue('rankInputDomain', 'pool')
+    }
+  }, [relevanceChecked, llmRankSelected, createForm])
+
   async function handleStart(values: EvalFormValues) {
     const selection: MovieSelection =
       values.movieMode === 'custom'
@@ -983,8 +1002,29 @@ export default function ClosedEval() {
       frame_budget: values.frameBudget,
     })
     if (recall !== undefined) req.recall = recall
+    // llm_rank 腿三参数（统一腿 2026-12-26）：缺省值不携带（服务端回落
+    // 同值——gated/relevance/20，与既有载荷形状零扰动）；仅在与缺省不同
+    // 或校验强制时携带——未选相关性估计必须显式 pool（交叉校验三对缺省
+    // gated 同罚）
+    const relevanceInList = rankingTypes.includes('relevance_est')
     const ranking = pruneEmpty<ClosedRankingConfig>({
-      strategies: rankingTypes.map((type) => ({ type })),
+      strategies: rankingTypes.map((type) => {
+        if (type !== 'llm_rank') return { type }
+        const entry: ClosedRankingStrategy = { type }
+        if (!relevanceInList) {
+          entry.input_domain = 'pool'
+        } else if (values.rankInputDomain != null
+                   && values.rankInputDomain !== 'gated') {
+          entry.input_domain = values.rankInputDomain
+        }
+        if (values.rankCriterion != null && values.rankCriterion !== 'relevance') {
+          entry.criterion = values.rankCriterion
+        }
+        if (values.rankTopK != null) {
+          entry.top_k = values.rankTopK
+        }
+        return entry
+      }),
       retention: values.retention ?? 'global',
       max_tags: values.maxTags,
       selection_threshold: values.selectionThreshold,
@@ -1579,10 +1619,59 @@ export default function ClosedEval() {
                         name="rankingStrategies"
                         label="排序策略（可多选，组合=RRF 融合，k=60）"
                         initialValue={['relevance_est', 'llm_rank']}
-                        extra="LLM排序带 reason 重排过门候选；单独使用时重排全部召回标签（无门控）"
+                        extra="LLM排序带 reason 重排；腿专属参数（输入域/判据/输出条数）见下方"
                       >
                         <Checkbox.Group aria-label="排序策略" options={[...RANK_STRATEGY_OPTIONS]} />
                       </Form.Item>
+                      {llmRankSelected && (
+                        <>
+                          <Form.Item
+                            name="rankInputDomain"
+                            label="LLM排序输入域"
+                            initialValue="gated"
+                            tooltip="gated=重排过门候选（需组合相关性估计，RRF 融合）；pool=重排全召回池（独立于相关性估计——不改变可产出集，只经 RRF 重新加权过门标签）"
+                            extra={relevanceChecked
+                              ? undefined
+                              : '未选相关性估计：无门控序，输入恒为全召回池（gated 仅在组合相关性估计时可选）'}
+                          >
+                            <Radio.Group
+                              aria-label="LLM排序输入域"
+                              disabled={!relevanceChecked}
+                              options={[
+                                { value: 'gated', label: '过门候选（gated）' },
+                                { value: 'pool', label: '全召回池（pool）' },
+                              ]}
+                            />
+                          </Form.Item>
+                          <Form.Item
+                            name="rankCriterion"
+                            label="LLM排序判据"
+                            initialValue="relevance"
+                            tooltip="relevance=与影片内容最相关（REF 口径）；audience=普通观众最可能用来描述影片（观众认可，12-20 比较式 spike 判据）"
+                          >
+                            <Radio.Group
+                              aria-label="LLM排序判据"
+                              options={[
+                                { value: 'relevance', label: '内容相关' },
+                                { value: 'audience', label: '观众认可' },
+                              ]}
+                            />
+                          </Form.Item>
+                          <Form.Item
+                            name="rankTopK"
+                            label="LLM排序输出条数 K"
+                            tooltip="重排腿输出的有序条数上限（进 RRF 的名次信息量）；默认 20（服务端）"
+                          >
+                            <InputNumber
+                              aria-label="LLM排序输出条数"
+                              min={1}
+                              max={50}
+                              precision={0}
+                              style={{ width: '100%' }}
+                            />
+                          </Form.Item>
+                        </>
+                      )}
                       <Form.Item
                         name="retention"
                         label="保留策略"

@@ -1092,6 +1092,54 @@ describe('ClosedEval 闭环评测页', () => {
     })
   })
 
+  it('起跑：LLM排序腿参数（观众认可 + K10）随载荷发出，缺省不携带', async () => {
+    mockIdleApis()
+    mockedStartRun.mockResolvedValue({ run_id: 'run-20261226-100000-lr01' })
+    mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+
+    await selectDataset('genome-scores')
+    await fillStartPaths()
+    expandConfigPanel('排序配置')
+    // 参数区随 llm_rank 勾选显形；判据/条数改动携带，缺省（gated/relevance）
+    // 不携带（服务端回落同值——载荷形状与既有零扰动）
+    fireEvent.click(await screen.findByRole('radio', { name: '观众认可' }))
+    fireEvent.change(await screen.findByRole('spinbutton', { name: 'LLM排序输出条数' }), {
+      target: { value: '10' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+
+    await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
+    expect(mockedStartRun.mock.calls[0]![0].ranking?.strategies).toEqual([
+      { type: 'relevance_est' },
+      { type: 'llm_rank', criterion: 'audience', top_k: 10 },
+    ])
+  })
+
+  it('起跑：取消相关性估计 → LLM排序输入域锁 pool 且显式发出（交叉校验三）', async () => {
+    mockIdleApis()
+    mockedStartRun.mockResolvedValue({ run_id: 'run-20261226-100000-lr02' })
+    mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+
+    await selectDataset('genome-scores')
+    await fillStartPaths()
+    expandConfigPanel('排序配置')
+    expect(await screen.findByRole('radio', { name: '过门候选（gated）' })).toBeEnabled()
+    // 取消相关性估计 → 输入域 disabled 且值锁 pool（effect 写值 + 提交兜底）
+    fireEvent.click(screen.getByRole('checkbox', { name: '相关性估计' }))
+    await waitFor(() =>
+      expect(screen.getByRole('radio', { name: '过门候选（gated）' })).toBeDisabled())
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+
+    await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
+    expect(mockedStartRun.mock.calls[0]![0].ranking?.strategies).toEqual([
+      { type: 'llm_rank', input_domain: 'pool' },
+    ])
+  })
+
   it('起跑：评分臂组填批大小与三腿权重 → 载荷 scorer 组余两键、不含 scorer 臂值键（v5 恒走）', async () => {
     mockIdleApis()
     mockedStartRun.mockResolvedValue({ run_id: 'run-20261216-090000-sc01' })
