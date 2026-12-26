@@ -279,7 +279,7 @@ class OpenAIClient:
                 if self._transport is None:
                     self._transport = self._build_transport()
 
-    def complete_once(self, messages, *, json_mode=True):
+    def complete_once(self, messages, *, json_mode=True, strip_tools=False):
         """调度路径只发一次，等待退避和协议降级由调用协程管理。"""
         self._initialize()
         sem = self.inflight_sem
@@ -289,18 +289,29 @@ class OpenAIClient:
         try:
             check_cancelled()
             with timed_request(0, json_mode=json_mode):
-                return self._call(self._transport, messages, allow_json=json_mode)
+                return self._call(
+                    self._transport,
+                    messages,
+                    allow_json=json_mode,
+                    strip_tools=strip_tools,
+                )
         finally:
             if sem is not None:
                 sem.release()
 
     def complete(self, messages: list[dict], run_id: str,
-                 json_mode: bool = True) -> LLMResponse:
+                 json_mode: bool = True, *, strip_tools: bool = False) -> LLMResponse:
         """单次补全：run_id 仅用于日志语境（缓存键在 pipeline 层构造）。
 
         json_mode=False（裸数组契约腿，2026-12-24）：不发 response_format
         json_object——对象强制包装与数组契约冲突，流式下模型会以
         {"error": ...} 包装拒答。
+
+        strip_tools：本次调用按未配置工具处理（tools/tool_choice 不下
+        发）——FC 语义关闭后 response_format=json_object 得以生效，json
+        语法强制输出物理阻断工具调用（智能体交稿轮用，治「交稿轮仍返
+        回 tool_calls」的指令遵循缺陷）；客户端状态不变，后续调用恢复工
+        具模式。
 
         重试语义：json_object 不被端点支持 → 降级为无 response_format 重试
         （不耗退避）；其他传输异常 → 指数退避重试至多 max_retries 次，仍失败
@@ -309,6 +320,11 @@ class OpenAIClient:
         """
         self._initialize()
         _interruptible_sleep(self.request_interval)
+
+        # 降级门预计算：本次调用是否实际下发 response_format。FC 循环轮
+        # （tools+tool_choice，含 strip_tools=False）强制不带 rf——其 400
+        # 与 json 模式无关，不应触发降级重试浪费尝试次数
+        function_calling = bool(self.tools and self.tool_choice) and not strip_tools
 
         last_err: Exception | None = None
         use_json = json_mode
@@ -323,10 +339,11 @@ class OpenAIClient:
             try:
                 check_cancelled()
                 with timed_request(attempt, json_mode=use_json):
-                    return self._call(self._transport, messages, allow_json=use_json)
+                    return self._call(self._transport, messages, allow_json=use_json,
+                                      strip_tools=strip_tools)
             except Exception as e:  # noqa: BLE001 —— 传输层任何异常统一处理
                 check_cancelled()
-                if use_json and _detect_json_format_error(e):
+                if use_json and not function_calling and _detect_json_format_error(e):
                     use_json = False   # 端点不支持 json_object → 降级后重试
                     continue
                 last_err = e
@@ -340,20 +357,23 @@ class OpenAIClient:
         return LLMResponse(content="", usage={}, raw={"error": str(last_err)}, ok=False)
 
     def _call(self, transport: Transport, messages: list[dict],
-              allow_json: bool) -> LLMResponse:
+              allow_json: bool, strip_tools: bool = False) -> LLMResponse:
         check_cancelled()
         # function-calling 语义：tools+tool_choice 同设才启用。该模式下强制
         # 不带 response_format——json_object 会把端点锁进纯 JSON 输出，与
-        # 工具调用轮互斥（正确用法是交稿轮靠提示词约束 JSON 契约）
-        function_calling = bool(self.tools and self.tool_choice)
+        # 工具调用轮互斥（正确用法是交稿轮靠提示词约束 JSON 契约）。
+        # strip_tools：交稿轮专用——按未配置工具处理，FC 语义关闭后
+        # json_object 生效，以输出语法物理阻断工具调用（详见 complete）
+        active_tools = self.tools if not strip_tools else None
+        function_calling = bool(active_tools and self.tool_choice)
         rf = ({"type": "json_object"} if allow_json and not function_calling
               else None)
         # tools 合并进一次性 extra 副本（不变异 self.extra_body）：
         # 经 extra_body 顶层字段下发，端点侧执行内置工具
         extra: dict | None = None
-        if self.tools:
+        if active_tools:
             extra = dict(self.extra_body) if self.extra_body else {}
-            extra["tools"] = self.tools
+            extra["tools"] = active_tools
             if self.tool_choice:
                 extra["tool_choice"] = self.tool_choice
         elif self.extra_body:
@@ -368,9 +388,19 @@ class OpenAIClient:
 
 
 def _detect_json_format_error(e: Exception) -> bool:
-    """端点不支持 response_format=json_object 的错误文本识别。"""
+    """端点不支持 response_format=json_object 的错误文本识别。
+
+    除文本特征（response_format/json_object/json mode）外，400 状态码
+    也纳入：火山网关把上游 json 模式报错包成泛化
+    ``UpstreamError: upstream error: 400 Bad Request``——无任何
+    response_format 字样，仅能按状态码识别（实测 json_object+含 tool
+    轮历史的组合 400，单 json_object 与单 tool 历史均 200）。
+    """
+    if getattr(e, "status_code", None) == 400:
+        return True
     text = str(e).lower()
-    return "response_format" in text or "json_object" in text or "json mode" in text
+    return ("response_format" in text or "json_object" in text
+            or "json mode" in text)
 
 
 def make_llm_client(settings: Settings):

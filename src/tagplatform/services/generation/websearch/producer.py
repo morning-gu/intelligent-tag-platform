@@ -123,6 +123,7 @@ from tagplatform.services.generation.websearch.prompts import (
     WEBSEARCH_SUMMARY_RETRY_HINT,
     WEBSEARCH_V6_PROMPT_VERSION,
     WEBSEARCH_V7_FORCE_FINALIZE_HINT,
+    WEBSEARCH_V7_NO_TOOLS_RETRY_HINT,
     WEBSEARCH_V7_PROMPT_VERSION,
     _hit_line,
     build_websearch_agent_messages,
@@ -1234,6 +1235,15 @@ class WebSearchProducer:
 
     # --------------------------------------------------- v7 单目录子流程
 
+    @staticmethod
+    def _complete_finalize(llm, strip_finalize: bool, messages: list[dict],
+                           run_id: str):
+        """v7 交稿阶段 LLM 调用：strip_finalize 时按剥离工具模式请求
+        （仅 OpenAIClient 支持 kwarg；mock/测试桩原签名调用）。"""
+        if strip_finalize:
+            return llm.complete(messages, run_id, strip_tools=True)
+        return llm.complete(messages, run_id)
+
     def _process_directory_v7(
         self, spec: GenerationSpec, llm, settings: Settings,
         target: WebSearchDirTarget, title: str, hit_counter: int,
@@ -1340,23 +1350,47 @@ class WebSearchProducer:
             })
             audit_entry["forced_finalize"] = True
 
+        # ---- 交稿阶段工具剥离（指令遵循修复，2026-12-25 评测：23/242
+        # 目录在交稿轮仍返回 tool_calls → 整目录零产出，贡献 20 个漏检）：
+        # 真实 OpenAIClient 交稿请求不下发 tools/tool_choice → FC 语义关闭
+        # → response_format=json_object 生效，json 语法强制输出物理阻断
+        # 工具调用；网关不支持 json_object 时 complete 内建降级为无 rf
+        # 重试（剥离开不依赖降级成功，探针已验证两路径均工作）。非
+        # OpenAIClient 替身（mock/测试桩）不传 kwarg——它们的 complete
+        # 签名无此参数，且 mock 的 v7 分支在无 tools 请求下天然走交稿语义。
+        # 审计键 finalize_tools_stripped 在实际发生剥离调用时设置（循环内
+        # 交稿直接复用无新调用，不设——统计只计真实剥离的请求）
+        strip_finalize = isinstance(llm, OpenAIClient)
+
         # ---- 交稿轮（无 tool_calls 的响应）+ 解析失败重试一次 + 引用补救一次
         output = None
         parse_error: LLMParseError | None = None
         last_raw = ""
+        finalize_tool_called = False
         for attempt in range(2):
             if attempt == 1:
-                messages.append({
-                    "role": "user",
-                    "content": WEBSEARCH_SUMMARY_RETRY_HINT,
-                })
+                # 重试提示按失败原因二选一：交稿轮返回过工具调用 → 专用
+                # 提示（讲明工具已禁用）；普通解析失败 → 通用纠正提示
+                if finalize_tool_called:
+                    messages.append({
+                        "role": "user",
+                        "content": WEBSEARCH_V7_NO_TOOLS_RETRY_HINT,
+                    })
+                else:
+                    messages.append({
+                        "role": "user",
+                        "content": WEBSEARCH_SUMMARY_RETRY_HINT,
+                    })
                 audit_entry["parse_retried"] = True
                 finalized = None  # 重试响应必须重新取
             if finalized is not None:
                 resp = finalized
                 finalized = None
             else:
-                resp = llm.complete(messages, spec.run_id)
+                resp = self._complete_finalize(
+                    llm, strip_finalize, messages, spec.run_id)
+                if strip_finalize:
+                    audit_entry["finalize_tools_stripped"] = True
                 if not resp.ok:
                     raise RuntimeError(
                         f"LLM 调用失败（联网搜索智能体交稿，目录 "
@@ -1366,6 +1400,7 @@ class WebSearchProducer:
                 # 交稿轮还想调工具：把调用记审计但不再执行（提示词已声明
                 # 「交稿后再调用工具无效」）——按解析失败走重试
                 audit_entry["post_finalize_tool_calls"] = len(resp.tool_calls)
+                finalize_tool_called = True
                 parse_error = LLMParseError("交稿轮仍返回工具调用")
                 continue
             try:
@@ -1393,7 +1428,8 @@ class WebSearchProducer:
                 {"role": "assistant", "content": last_raw},
                 {"role": "user", "content": WEBSEARCH_CITATION_RETRY_HINT},
             ]
-            retry_resp = llm.complete(retry_messages, spec.run_id)
+            retry_resp = self._complete_finalize(
+                llm, strip_finalize, retry_messages, spec.run_id)
             if not retry_resp.ok or retry_resp.tool_calls:
                 logger.warning(
                     "联网搜索 v7（目录 %s）引用补救调用失败或返回工具"

@@ -19,6 +19,7 @@ v7 契约：
 """
 
 import json
+import re
 
 import pytest
 from conftest import MOCK_EMBEDDER, MOCK_LLM
@@ -34,11 +35,15 @@ from tagplatform.services.generation.websearch.prompts import (
     WEBSEARCH_SUMMARY_RETRY_HINT,
     WEBSEARCH_V7_FORCE_FINALIZE_HINT,
     WEBSEARCH_V7_MARKER,
+    WEBSEARCH_V7_NO_TOOLS_RETRY_HINT,
     build_websearch_agent_messages,
 )
 from tagplatform.services.generation.websearch.producer import (
     WebSearchProducer,
     flow_prompt_version,
+)
+from tagplatform.services.generation.websearch.targets import (
+    resolve_targets,
 )
 from tagplatform.services.tags.library import TagDef, try_load_library
 from tagplatform.settings import Settings
@@ -993,3 +998,152 @@ def test_v7_douban_awards_disabled_by_settings(content_fixture):
     tool_reply = next(m for m in llm.turns[1] if m.get("role") == "tool")
     assert "bocha_search" in tool_reply["content"]
     assert award["dir_error"] == ""
+
+
+# ---- 交稿阶段工具剥离（指令遵循修复，2026-12-25）----
+
+
+class _FinalizeTransport:
+    """记录型 LLM transport 桩：按请求 extra_body 是否带 tools 分流——
+
+    - 带 tools（智能体循环轮）：返回 bocha_search 工具调用（驱动主循环
+      走一轮后由剥离交稿接手）；
+    - 无 tools（剥离后的交稿轮）：返回合法交稿 JSON（第一个标签引 [1]）。
+    """
+
+    def __init__(self, tags_by_id):
+        self.seen: list[dict] = []
+        self._tags_by_id = tags_by_id
+
+    def __call__(self, model, messages, temperature, response_format,
+                 extra_body, max_tokens=None):
+        self.seen.append({
+            "response_format": response_format, "extra_body": extra_body,
+            "messages": [dict(m) for m in messages]})
+        if extra_body and "tools" in extra_body:
+            return {"choices": [{"message": {
+                "content": "",
+                "tool_calls": [{
+                    "id": "t-1", "type": "function",
+                    "function": {"name": "bocha_search",
+                                 "arguments": json.dumps(
+                                     {"query": "《示例电影》金马奖获奖名单"},
+                                     ensure_ascii=False)}}]}}],
+                "usage": {}}
+        initial = str(messages[0]["content"])
+        match = re.search(r"- 标签：`([^`]+)`", initial)
+        first_tag = match.group(1) if match else "tag_horse"
+        tag = self._tags_by_id.get(first_tag)
+        rows = []
+        if tag:
+            # 泛化值不能写标签名本身（解析侧 CAUSE_NAME 会滤），仿 mock 写
+            # 「第N届…奖」的实际值
+            name = (f"第58届{tag.tag_name}最佳影片"
+                    if tag.tag_type == "val_generalized" else tag.tag_name)
+            rows.append({"tag_id": tag.tag_id, "tag_name": name,
+                         "reason": "模拟依据[1]"})
+        return {"choices": [{"message": {
+            "content": json.dumps({"tags": rows}, ensure_ascii=False)}}],
+            "usage": {}}
+
+
+def _produce_v7_real_client(content, llm_transport, *, audit=None,
+                             transport_override=None):
+    """真实 OpenAIClient 驱动 v7：use_mock_llm=True 让 _client 原样返回
+    注入假 transport 的真实客户端——strip_tools kwarg 真实流转到
+    transport 桩（零网络红线：全程注入，不出网）。"""
+    from tagplatform.capabilities.llm.client import OpenAIClient
+
+    settings = Settings(
+        use_mock_llm=True,
+        bocha_search_api_key="bocha-key", bocha_search_mode="web",
+        baidu_search_api_key="baidu-key", _env_file=None)
+    producer = WebSearchProducer(
+        search_transport=transport_override or _routing_transport(
+            pages=[_page("示例电影", "《示例电影》获第58届金马奖最佳影片。")],
+            calls=[]), settings=settings)
+    llm = OpenAIClient(
+        model="Qwen3.8-27B", transport=llm_transport, request_interval=0,
+        tools=[BOCHA_SEARCH_TOOL_SCHEMA, DOUBAN_AWARDS_TOOL_SCHEMA],
+        tool_choice="auto")
+    return producer.produce(
+        GenerationSpec(
+            task_id="t-ws-v7-strip", asset_id=content.asset.asset_id,
+            content=content,
+            policy=GenerationPolicy(dir_ids=["dir_award"],
+                                     websearch_flow="v7"),
+            prompt_text="", run_id="ws-v7-strip",
+            library=try_load_library()),
+        llm, MOCK_EMBEDDER, audit_out=audit)
+
+
+def test_v7_finalize_strips_tools_from_request(content_fixture):
+    """交稿剥离主链路：真实 OpenAIClient 下，循环轮请求带 tools/
+    tool_choice 且无 response_format（FC 语义），交稿轮请求不带 tools、
+    response_format=json_object——json 语法强制输出物理阻断工具调用；
+    审计留痕 finalize_tools_stripped。"""
+    _seed_library_v7()
+    targets = resolve_targets(try_load_library(), ["dir_award"])
+    tags_by_id = {t.tag_id: t for t in targets[0].all_tags}
+    audit: dict = {}
+    transport = _FinalizeTransport(tags_by_id)
+    out = _produce_v7_real_client(content_fixture, transport, audit=audit)
+    award = audit["directories"][0]
+    assert award["dir_error"] == ""
+    # 桩循环轮恒返工具调用 → 跑满上限强制交稿（同时覆盖 forced 路径）
+    assert award["tool_round_count"] == MAX_TOOL_ROUNDS_V7
+    assert award["forced_finalize"] is True
+    assert award["finalize_tools_stripped"] is True
+    seen = transport.seen
+    assert len(seen) == MAX_TOOL_ROUNDS_V7 + 1  # 8 次循环轮 + 1 次剥离交稿
+    agent_req, final_req = seen[0], seen[-1]
+    assert "tools" in agent_req["extra_body"]
+    assert agent_req["extra_body"]["tool_choice"] == "auto"
+    assert agent_req["response_format"] is None
+    assert final_req["extra_body"] is None or \
+        "tools" not in (final_req["extra_body"] or {})
+    assert final_req["response_format"] == {"type": "json_object"}
+    assert out  # 桩交稿产出
+
+
+def test_v7_finalize_tool_calls_retry_with_dedicated_hint(content_fixture):
+    """交稿轮仍返回工具调用（修复目标缺陷现场）：记审计
+    post_finalize_tool_calls，attempt 1 分流到专用提示（讲明工具已禁用，
+    区别于普通解析失败的通用提示）后重新交稿成功。"""
+    _seed_library_v7()
+    targets = resolve_targets(try_load_library(), ["dir_award"])
+    tags_by_id = {t.tag_id: t for t in targets[0].all_tags}
+    base = _FinalizeTransport(tags_by_id)
+    # 首次剥离交稿仍回工具调用（模拟 json 语法约束失效的顽固缺陷），
+    # 重试轮走专用提示后正常交稿
+    stubbed = {"fired": False}
+
+    def wrapped(model, messages, temperature, response_format, extra_body,
+                max_tokens=None):
+        if extra_body and "tools" in extra_body:
+            return base(model, messages, temperature, response_format,
+                        extra_body, max_tokens)
+        if not stubbed["fired"]:
+            stubbed["fired"] = True
+            return {"choices": [{"message": {
+                "content": "",
+                "tool_calls": [{
+                    "id": "t-stub", "type": "function",
+                    "function": {"name": "bocha_search",
+                                 "arguments": json.dumps(
+                                     {"query": "再搜"}, ensure_ascii=False)}}]}}],
+                "usage": {}}
+        return base(model, messages, temperature, response_format,
+                    extra_body, max_tokens)
+
+    audit: dict = {}
+    out = _produce_v7_real_client(content_fixture, wrapped, audit=audit)
+    award = audit["directories"][0]
+    assert award["post_finalize_tool_calls"] == 1
+    assert award["parse_retried"] is True
+    # 重试请求的消息尾是专用提示（讲明工具已禁用）
+    retry_msgs = base.seen[-1]["messages"]
+    assert any(m.get("role") == "user"
+               and m.get("content") == WEBSEARCH_V7_NO_TOOLS_RETRY_HINT
+               for m in retry_msgs)
+    assert out

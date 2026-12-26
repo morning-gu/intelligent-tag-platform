@@ -296,10 +296,14 @@ def _movie_directories(produced: list[ProducedTag], audit: dict,
         # 双发审计的 AI 腿与二跳留痕：只在条目带了该键时透传（v5 单发
         # /旧 run 审计没有，结果行不强加；报告层原样拷贝本行进
         # report.json/live.json，无需另改）。v7 的工具轮次审计键
-        # （tool_rounds/tool_round_count）同一口径：带键即透传。
+        # （tool_rounds/tool_round_count）与交稿剥离留痕
+        # （finalize_tools_stripped/post_finalize_tool_calls——2026-12-25
+        # 指令遵循修复的量化口径）同一口径：带键即透传。
         for key in ("ai_queries", "search_error", "second_hop",
                     "keyword_source", "keywords", "elapsed_ms",
-                    "tool_rounds", "tool_round_count"):
+                    "tool_rounds", "tool_round_count",
+                    "finalize_tools_stripped", "post_finalize_tool_calls",
+                    "forced_finalize", "parse_retried", "citation_retried"):
             if key in entry:
                 item[key] = entry[key]
         entries.append(item)

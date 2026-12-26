@@ -399,6 +399,91 @@ def test_openai_client_tools_without_extra_body_and_default_none():
     assert seen == [None] and plain.tools is None
 
 
+def test_openai_client_strip_tools_disables_function_calling():
+    """strip_tools：单次调用按未配置工具处理——extra 不带
+    tools/tool_choice，response_format=json_object 恢复生效（FC 模式下
+    本被强制关掉）；客户端状态不变，后续调用恢复工具模式。"""
+    seen = []
+    tools = [{"type": "function",
+              "function": {"name": "bocha_search", "parameters": {}}}]
+
+    def transport(model, messages, temperature, response_format, extra_body,
+                  max_tokens=None):
+        seen.append((response_format, extra_body))
+        return {"choices": [{"message": {"content": "[]"}}], "usage": {}}
+
+    eb = {"chat_template_kwargs": {"enable_thinking": False}}
+    client = OpenAIClient("m", transport=transport, request_interval=0,
+                          extra_body=eb, tools=tools, tool_choice="auto")
+
+    # 普通调用：FC 语义 → 无 response_format，extra 带 tools/tool_choice
+    assert client.complete([{"role": "user", "content": "x"}], "r").ok
+    rf, extra = seen[-1]
+    assert rf is None
+    assert extra == {"chat_template_kwargs": {"enable_thinking": False},
+                     "tools": tools, "tool_choice": "auto"}
+
+    # 剥离调用：FC 关闭 → json_object 生效，extra 只剩原 extra_body
+    assert client.complete([{"role": "user", "content": "x"}], "r",
+                            strip_tools=True).ok
+    rf, extra = seen[-1]
+    assert rf == {"type": "json_object"}
+    assert extra == {"chat_template_kwargs": {"enable_thinking": False}}
+
+    # 状态不变：剥离后再普通调用，工具模式原样恢复
+    assert client.complete([{"role": "user", "content": "x"}], "r").ok
+    rf, extra = seen[-1]
+    assert rf is None
+    assert extra["tool_choice"] == "auto" and extra["tools"] == tools
+    assert client.extra_body == eb  # 原体未被变异
+
+
+def test_openai_client_json_fallback_on_status_400():
+    """火山网关兼容：json_object 不被支持时报泛化 400 UpstreamError
+    （无 response_format 字样）——按状态码识别并降级重试。"""
+    class Upstream400(RuntimeError):
+        status_code = 400
+
+    calls = []
+
+    def transport(model, messages, temperature, response_format, extra_body,
+                  max_tokens=None):
+        calls.append(response_format)
+        if len(calls) == 1:
+            raise Upstream400("upstream error: 400 Bad Request")
+        return {"choices": [{"message": {"content": "[]"}}], "usage": {}}
+
+    client = OpenAIClient("m", transport=transport, request_interval=0,
+                          max_retries=3)
+    resp = client.complete([{"role": "user", "content": "x"}], "r",
+                            strip_tools=True)
+    assert resp.ok and resp.content == "[]"
+    assert calls[0] == {"type": "json_object"} and calls[1] is None
+
+
+def test_openai_client_json_fallback_not_triggered_in_fc_mode():
+    """FC 循环轮（strip_tools=False）不下发 rf——其 400 与 json 模式
+    无关，不触发降级重试（避免空耗尝试次数）。"""
+    class Upstream400(RuntimeError):
+        status_code = 400
+
+    calls = []
+
+    def transport(model, messages, temperature, response_format, extra_body,
+                  max_tokens=None):
+        calls.append((response_format, extra_body))
+        raise Upstream400("upstream error: 400 Bad Request")
+
+    tools = [{"type": "function",
+              "function": {"name": "bocha_search", "parameters": {}}}]
+    client = OpenAIClient("m", transport=transport, request_interval=0,
+                          max_retries=3, tools=tools, tool_choice="auto")
+    resp = client.complete([{"role": "user", "content": "x"}], "r")
+    assert not resp.ok
+    assert all(rf is None for rf, _ in calls)  # 全程无 rf 下发
+    assert len(calls) == 3  # 3 次尝试全是原始请求，无降级路径
+
+
 def test_openai_call_timeout_flows_through_transport(monkeypatch):
     """全链路（_build_transport 真路径 + 假 SDK）：总时限超限走重试梯，
     每次尝试开新流且旧流被掐断，耗尽后 ok=False 且 error 带「总时限」。"""
