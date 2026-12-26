@@ -3915,6 +3915,58 @@ def test_start_rejects_llm_rank_gated_without_relevance_est(client):
     assert ok.status_code == 200, ok.text
 
 
+def test_start_v2_ranking_fusion_weighted(client):
+    """加权融合（2026-12-26）经 API：fusion=weighted 生效并留痕（缺省
+    权重表双腿 sf0.9/llm0.1）；显式 weights 同样落 meta。"""
+    _seed_dataset_and_library(client)
+    r = _start_run(client,
+                   ranking={"strategies": [{"type": "relevance_est"},
+                                           {"type": "llm_rank"}],
+                            "fusion": {"type": "weighted"}})
+    assert r.status_code == 200, r.text
+    run_id = r.json()["run_id"]
+    assert _await_terminal(client, run_id)["status"] == "succeeded"
+    _await_file(client, run_id, "meta.json")
+    config = client.get(f"{_BASE}/runs/{run_id}/config").json()["config"]
+    assert config["ranking"]["fusion"] == {
+        "type": "weighted",
+        "weights": {"relevance_est": 0.9, "llm_rank": 0.1}}
+    r2 = _start_run(client,
+                    ranking={"strategies": [{"type": "relevance_est"},
+                                            {"type": "llm_rank"}],
+                             "fusion": {"type": "weighted",
+                                        "weights": {"relevance_est": 0.7,
+                                                    "llm_rank": 0.3}}})
+    assert r2.status_code == 200, r2.text
+    run_id2 = r2.json()["run_id"]
+    assert _await_terminal(client, run_id2)["status"] == "succeeded"
+    _await_file(client, run_id2, "meta.json")
+    config2 = client.get(f"{_BASE}/runs/{run_id2}/config").json()["config"]
+    assert config2["ranking"]["fusion"] == {
+        "type": "weighted",
+        "weights": {"relevance_est": 0.7, "llm_rank": 0.3}}
+
+
+def test_start_rejects_weighted_fusion_without_relevance_est(client):
+    """交叉校验四（加权融合 2026-12-26）经 API：weighted 无相关性估计 →
+    400；权重和≠1 → 400。"""
+    _seed_dataset_and_library(client)
+    r = _start_run(client,
+                   ranking={"strategies": [{"type": "llm_rank",
+                                            "input_domain": "pool"}],
+                            "fusion": {"type": "weighted"}})
+    assert r.status_code == 400
+    assert "加权融合需组合相关性估计" in r.text
+    r2 = _start_run(client,
+                    ranking={"strategies": [{"type": "relevance_est"},
+                                            {"type": "llm_rank"}],
+                             "fusion": {"type": "weighted",
+                                        "weights": {"relevance_est": 0.5,
+                                                    "llm_rank": 0.4}}})
+    assert r2.status_code == 400
+    assert "权重和" in r2.text
+
+
 def test_library_files_endpoint(client, tmp_path):
     """GET /library-files：列 dataset_root 下顶层 *.xlsx（不递归、排序、
     仅基名）；root 不存在 → 400。"""

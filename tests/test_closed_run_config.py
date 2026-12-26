@@ -39,6 +39,7 @@ import pytest
 
 from tagplatform.services.generation.closed.run_config import (
     ClosedRunConfig,
+    FusionSpec,
     RankStrategySpec,
     RecallStrategySpec,
     config_for_spec,
@@ -792,3 +793,96 @@ def test_resolve_llm_rank_gated_requires_relevance_est():
     ok2 = resolve_eval_config(Settings(), {"ranking": {"strategies": [
         {"type": "rerank_model"}]}})
     assert ok2.ranking_strategies[0].type == "rerank_model"
+
+
+# ---- 加权融合策略（weighted fusion 2026-12-26）----
+
+def test_resolve_fusion_weighted_default_weights():
+    """fusion.type=weighted 缺省权重表：双腿 sf0.9/llm0.1（拍板
+    2026-12-26）；type=rrf 与无 fusion 键均归一 None（缺省恒 RRF——
+    REF 逐字节复现红线）。"""
+    cfg = resolve_eval_config(Settings(), {
+        "ranking": {"fusion": {"type": "weighted"}}})
+    assert cfg.ranking_fusion == FusionSpec(
+        "weighted", {"relevance_est": 0.9, "llm_rank": 0.1})
+    assert resolve_eval_config(Settings(), {
+        "ranking": {"fusion": {"type": "rrf"}}}).ranking_fusion is None
+    assert resolve_eval_config(Settings(), None).ranking_fusion is None
+
+
+def test_resolve_fusion_weighted_three_leg_defaults():
+    """三腿在场缺省权重 sf0.8/llm0.1/rerank0.1（拍板 2026-12-26）。"""
+    cfg = resolve_eval_config(Settings(), {
+        "ranking": {"strategies": [
+            {"type": "relevance_est"}, {"type": "llm_rank"},
+            {"type": "rerank_model"}],
+            "fusion": {"type": "weighted"}}})
+    assert cfg.ranking_fusion.weights == {
+        "relevance_est": 0.8, "llm_rank": 0.1, "rerank_model": 0.1}
+
+
+def test_resolve_fusion_weighted_explicit_weights():
+    """显式 weights 原样落定（键集=在场策略、和=1 浮点容差内）。"""
+    cfg = resolve_eval_config(Settings(), {
+        "ranking": {"strategies": [{"type": "relevance_est"},
+                                   {"type": "llm_rank"}],
+                    "fusion": {"type": "weighted",
+                               "weights": {"relevance_est": 0.7,
+                                           "llm_rank": 0.3}}}})
+    assert cfg.ranking_fusion.weights == {"relevance_est": 0.7,
+                                          "llm_rank": 0.3}
+
+
+def test_resolve_fusion_weighted_requires_relevance_est_and_two_legs():
+    """交叉校验四：weighted 需组合 relevance_est（sf 为主分槽位）且至少
+    两路排序策略（单策略无可融合对象）。"""
+    with pytest.raises(ValueError, match="加权融合需组合相关性估计"):
+        resolve_eval_config(Settings(), {
+            "ranking": {"strategies": [{"type": "llm_rank",
+                                        "input_domain": "pool"},
+                                       {"type": "rerank_model"}],
+                        "fusion": {"type": "weighted"}}})
+    with pytest.raises(ValueError, match="加权融合需组合相关性估计"):
+        resolve_eval_config(Settings(), {
+            "ranking": {"strategies": [{"type": "relevance_est"}],
+                        "fusion": {"type": "weighted"}}})
+
+
+def test_resolve_fusion_weighted_validations():
+    """weights 校验：和≠1 / 键集≠在场策略 / 值 ∉(0,1]（0 与 >1、
+    NaN）/ 键词表外 / type 词表外 → ValueError（拼错不静默当缺省）。"""
+    base = [{"type": "relevance_est"}, {"type": "llm_rank"}]
+    bad_weights = [
+        {"relevance_est": 0.5, "llm_rank": 0.4},              # 和≠1
+        {"relevance_est": 1.0},                               # 缺 llm_rank
+        {"relevance_est": 0.9, "llm_rank": 0.1,
+         "rerank_model": 0.1},                                # 多 rerank 键
+        {"relevance_est": 0.0, "llm_rank": 1.0},              # 0 ∉ (0,1]
+        {"relevance_est": 1.1, "llm_rank": -0.1},             # 越界
+        {"relevance_est": 0.9, "llm_rank": 0.1, "foo": 0.0},  # 词表外键
+    ]
+    for weights in bad_weights:
+        with pytest.raises(ValueError):
+            resolve_eval_config(Settings(), {
+                "ranking": {"strategies": base,
+                            "fusion": {"type": "weighted",
+                                       "weights": weights}}})
+    with pytest.raises(ValueError, match="融合策略 type"):
+        resolve_eval_config(Settings(), {
+            "ranking": {"fusion": {"type": "borda"}}})
+
+
+def test_meta_fusion_roundtrip():
+    """meta v2 ranking.fusion 全量留痕（weighted 才携带——缺省不落键）；
+    round-trip 与原 config 相等；旧 v2 meta 无 fusion 键 → None（旧 run
+    重试兼容，.get 口径）。"""
+    cfg = resolve_eval_config(Settings(), {
+        "ranking": {"fusion": {"type": "weighted"}}})
+    recorded = meta_config(cfg)
+    assert recorded["ranking"]["fusion"] == {
+        "type": "weighted",
+        "weights": {"relevance_est": 0.9, "llm_rank": 0.1}}
+    assert config_from_meta(recorded) == cfg
+    legacy = meta_config(resolve_eval_config(Settings(), None))
+    assert "fusion" not in legacy["ranking"]
+    assert config_from_meta(legacy).ranking_fusion is None

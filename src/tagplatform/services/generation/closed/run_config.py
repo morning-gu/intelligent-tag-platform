@@ -119,6 +119,13 @@ RANK_CRITERION_AUDIENCE: str = "audience"
 RANK_CRITERIA: tuple[str, ...] = (RANK_CRITERION_RELEVANCE,
                                   RANK_CRITERION_AUDIENCE)
 RANK_LLM_RANK_TOP_K: int = 20
+# 融合策略词表（加权融合 2026-12-26）：rrf=RRF 名次融合（缺省，参数走
+# ranking 组既有 rrf_k 键——不落 Spec）；weighted=加权分数融合
+# （score=Σ w_i·s_i，Sf 为主分槽位；缺省权重表 双腿 sf0.9/其余0.1、
+# 三腿 sf0.8/其余各0.1——拍板 2026-12-26）。
+FUSION_RRF: str = "rrf"
+FUSION_WEIGHTED: str = "weighted"
+FUSION_TYPES: tuple[str, ...] = (FUSION_RRF, FUSION_WEIGHTED)
 # 保留策略：global 全局保留（纯 top-M，实验"去保底"口径）/
 # per_dir 分目录保留（现 global_select 有效目录保底原样）。
 RETENTION_GLOBAL: str = "global"
@@ -152,6 +159,17 @@ class RankStrategySpec:
     input_domain: str = RANK_INPUT_GATED
     criterion: str = RANK_CRITERION_RELEVANCE
     top_k: int = RANK_LLM_RANK_TOP_K
+
+
+@dataclass(frozen=True)
+class FusionSpec:
+    """融合策略条目（加权融合 2026-12-26）：仅 weighted 落 Spec——
+    weights 为参与排序策略 → 权重映射（None=按在场策略集落缺省表；
+    落定后键集恰为在场策略、和=1，由 `_finalize_fusion` 收口）。
+    RRF 缺省恒 `config.ranking_fusion=None`（参数走既有 rrf_k 键）。"""
+
+    type: str
+    weights: dict[str, float] | None = None
 
 
 def parse_weight_triple(raw: str, name: str) -> tuple[float, float, float]:
@@ -233,6 +251,9 @@ class ClosedRunConfig:
     rrf_k: int = RRF_K_DEFAULT
     # rerank_model 腿模型名（rerank 排序策略 2026-12-24；仅该腿消费）
     rank_rerank_model: str = RERANK_MODEL_DEFAULT
+    # 融合策略（加权融合 2026-12-26）：None=RRF 缺省（REF 逐字节红线——
+    # 裸缺省数据类与质量档均不落 weighted）；评测请求字段
+    ranking_fusion: FusionSpec | None = None
 
 
 def from_settings(settings) -> ClosedRunConfig:
@@ -369,6 +390,75 @@ def _parse_rank_specs(raw) -> tuple[RankStrategySpec, ...] | None:
     return tuple(out)
 
 
+def _default_fusion_weights(present: tuple[str, ...]) -> dict[str, float]:
+    """加权融合缺省权重表（拍板 2026-12-26）：双腿 sf0.9/其余0.1、三腿
+    sf0.8/其余各0.1——sf 为主分槽位恒最高。权重取字面十进制值（不做
+    「1−sf」减法派生，避免浮点尾差破坏 meta 留痕字节稳定）。"""
+    sf_w = 0.8 if len(present) > 2 else 0.9
+    return {s: (sf_w if s == RANK_RELEVANCE_EST else 0.1)
+            for s in present}
+
+
+def _parse_fusion_spec(raw) -> FusionSpec | None:
+    """ranking.fusion → FusionSpec；None/缺键 = RRF 缺省（不落 Spec）。
+    type=rrf 同缺省归一 None（rrf 参数走既有 rrf_k 键）；type=weighted
+    解析 weights（None=按在场策略落缺省表；dict 值域 (0,1] 词表键校验）
+    ——和=1 与在场集一致性需 ranking_specs，在 resolve_eval_config /
+    _config_from_meta_v2 共用的 `_finalize_fusion` 收口。"""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError("ranking.fusion 需为对象")
+    kind = raw.get("type")
+    if kind == FUSION_RRF:
+        return None
+    if kind != FUSION_WEIGHTED:
+        raise ValueError(
+            f"融合策略 type 需为 {'/'.join(FUSION_TYPES)}，"
+            f"当前: {kind!r}")
+    weights_raw = raw.get("weights")
+    if weights_raw is None:
+        return FusionSpec(FUSION_WEIGHTED)
+    if not isinstance(weights_raw, dict):
+        raise ValueError("融合策略 weights 需为对象")
+    weights: dict[str, float] = {}
+    for key, value in weights_raw.items():
+        if key not in RANK_STRATEGIES:
+            raise ValueError(
+                f"融合策略 weights 键需为 {'/'.join(RANK_STRATEGIES)}，"
+                f"当前: {key!r}")
+        value = float(value)
+        if not (math.isfinite(value) and 0 < value <= 1):
+            raise ValueError(
+                f"融合策略权重需 ∈ (0,1]，当前: {key}={value!r}")
+        weights[key] = value
+    return FusionSpec(FUSION_WEIGHTED, weights)
+
+
+def _finalize_fusion(fusion: FusionSpec | None,
+                     present: tuple[str, ...]) -> FusionSpec | None:
+    """加权融合落定（resolve 与 meta 重建共用）：需 ≥2 路排序策略且
+    relevance_est 在场（sf 为主分槽位）；None 权重 → 缺省表；显式权重
+    键集须恰为在场策略、和=1（浮点容差——"0.8+0.1+0.1" 款式）。"""
+    if fusion is None:
+        return None
+    if len(present) < 2 or RANK_RELEVANCE_EST not in present:
+        raise ValueError(
+            "加权融合需组合相关性估计与至少两路排序策略（sf 为主分槽位）")
+    weights = fusion.weights
+    if weights is None:
+        weights = _default_fusion_weights(present)
+    else:
+        if set(weights) != set(present):
+            raise ValueError(
+                "加权融合 weights 键集须与在场排序策略一致（"
+                f"{'/'.join(present)}），当前: {'/'.join(sorted(weights))}")
+        total = sum(weights.values())
+        if not math.isclose(total, 1.0, abs_tol=1e-9):
+            raise ValueError(f"加权融合权重和须为 1，当前: {total!r}")
+    return FusionSpec(FUSION_WEIGHTED, weights)
+
+
 def resolve_eval_config(settings, partial: dict | None) -> ClosedRunConfig:
     """评测起跑解析（v2 策略化，2026-12-23）：partial 为嵌套组形状——
 
@@ -448,6 +538,13 @@ def resolve_eval_config(settings, partial: dict | None) -> ClosedRunConfig:
                 "llm_rank input_domain=gated 需组合相关性估计"
                 "（无门控时请用 pool）")
 
+    # 交叉校验四（加权融合 2026-12-26）：weighted 需 ≥2 路排序策略且
+    # relevance_est 在场；权重和=1、键集=在场策略（缺省表按在场集落）。
+    fusion_spec = _finalize_fusion(
+        _parse_fusion_spec(ranking_g.get("fusion")),
+        tuple(s.type for s in (ranking_specs if ranking_specs is not None
+                               else _QUALITY_RANKING)))
+
     sf_raw = ranking_g.get("sf_weights")
     confidence_raw = confidence_g.get("weights")
     scorer_evi_raw = scorer_g.get("scorer_evi_weights")
@@ -513,6 +610,7 @@ def resolve_eval_config(settings, partial: dict | None) -> ClosedRunConfig:
         rrf_k=rrf_k if rrf_k is not None else RRF_K_DEFAULT,
         rank_rerank_model=pick(ranking_g, "rerank_model",
                                settings.closed_rank_rerank_model),
+        ranking_fusion=fusion_spec,
     )
 
 
@@ -530,6 +628,28 @@ def meta_config(config: ClosedRunConfig) -> dict:
     `_SCORER_ARM`（"v5"）常量留痕，另两键为生效值。
     """
     if config.recall_strategies is not None:
+        ranking_meta: dict = {
+            "strategies": [{"type": spec.type,
+                            "input_domain": spec.input_domain,
+                            "criterion": spec.criterion,
+                            "top_k": spec.top_k}
+                           for spec in (config.ranking_strategies or ())],
+            "retention": config.retention,
+            "rrf_k": config.rrf_k,
+            "rank_rerank_model": config.rank_rerank_model,
+            "max_tags": config.max_tags,
+            "selection_threshold": config.selection_threshold,
+            "sf_weights": _weights_str(config.sf_weights),
+            "gate_threshold": config.gate_threshold,
+        }
+        # 融合策略（加权融合 2026-12-26）：weighted 才落 fusion 键
+        # （缺省 RRF 不落——旧 meta 形状零扰动）；权重键排序落（稳定字节）
+        if config.ranking_fusion is not None:
+            ranking_meta["fusion"] = {
+                "type": config.ranking_fusion.type,
+                "weights": dict(sorted(
+                    config.ranking_fusion.weights.items())),
+            }
         return {
             "version": 2,
             "target_scopes": (list(config.target_scopes)
@@ -549,20 +669,7 @@ def meta_config(config: ClosedRunConfig) -> dict:
                 "recall_lambda": config.recall_lambda,
                 "recall_top_k_per_type": config.recall_top_k,
             },
-            "ranking": {
-                "strategies": [{"type": spec.type,
-                                "input_domain": spec.input_domain,
-                                "criterion": spec.criterion,
-                                "top_k": spec.top_k}
-                               for spec in (config.ranking_strategies or ())],
-                "retention": config.retention,
-                "rrf_k": config.rrf_k,
-                "rank_rerank_model": config.rank_rerank_model,
-                "max_tags": config.max_tags,
-                "selection_threshold": config.selection_threshold,
-                "sf_weights": _weights_str(config.sf_weights),
-                "gate_threshold": config.gate_threshold,
-            },
+            "ranking": ranking_meta,
             "confidence": {
                 "enabled": config.confidence_enabled,
                 "weights": _weights_str(config.confidence_weights),
@@ -671,6 +778,13 @@ def _config_from_meta_v2(recorded: dict) -> ClosedRunConfig:
     ranking = recorded["ranking"]
     confidence = recorded["confidence"]
     scorer = recorded["scorer"]
+    ranking_specs = tuple(
+        RankStrategySpec(
+            entry["type"],
+            entry.get("input_domain", RANK_INPUT_GATED),
+            entry.get("criterion", RANK_CRITERION_RELEVANCE),
+            entry.get("top_k", RANK_LLM_RANK_TOP_K))
+        for entry in ranking["strategies"])
     return ClosedRunConfig(
         recall_mode=recall["mode"],
         recall_multiplier=recall["multiplier"],
@@ -703,15 +817,12 @@ def _config_from_meta_v2(recorded: dict) -> ClosedRunConfig:
                 entry["type"],
                 entry["top_k"] if entry.get("top_k") is not None else 50)
             for entry in recall["strategies"]),
-        ranking_strategies=tuple(
-            RankStrategySpec(
-                entry["type"],
-                entry.get("input_domain", RANK_INPUT_GATED),
-                entry.get("criterion", RANK_CRITERION_RELEVANCE),
-                entry.get("top_k", RANK_LLM_RANK_TOP_K))
-            for entry in ranking["strategies"]),
+        ranking_strategies=ranking_specs,
         retention=ranking.get("retention", RETENTION_GLOBAL),
         rrf_k=ranking.get("rrf_k", RRF_K_DEFAULT),
         rank_rerank_model=ranking.get("rank_rerank_model",
                                       RERANK_MODEL_DEFAULT),
+        ranking_fusion=_finalize_fusion(
+            _parse_fusion_spec(ranking.get("fusion")),
+            tuple(s.type for s in ranking_specs)),
     )

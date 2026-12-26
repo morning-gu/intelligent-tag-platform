@@ -18,7 +18,7 @@ from tagplatform.services.generation.closed.parse import (
     LLMParseError, build_name_index)
 from tagplatform.services.generation.closed.rank_strategies import (
     TRACE_DIR_RERANK, _RerankHTTPStatus, llm_rank_order, llm_rank_result,
-    rank_relevance_est, rerank_model_result, rrf_combine)
+    rank_relevance_est, rerank_model_result, rrf_combine, weighted_fuse)
 from tagplatform.services.generation.closed.recall import RecallCandidate
 from tagplatform.services.generation.closed.run_config import ClosedRunConfig
 from tagplatform.services.generation.trace import ProduceTrace
@@ -463,3 +463,35 @@ def test_llm_rank_topk_cap_ten():
     assert order == ["t01", "t03", "t02", "t05", "t04", "t07", "t06", "t08"]
     prompt = stub.requests[0][0]["content"]
     assert "最多包含 10 个" in prompt and "至少 5 个" in prompt
+
+
+# ---- weighted_fuse（加权分数融合 2026-12-26）----
+
+def test_weighted_fuse_two_legs_math():
+    """手算锚（weights sf0.9/llm0.1）：覆盖标签 = 0.9·Sf + 0.1·名次分
+    （名次分=(K+1−rank)/K，K=|llm 序|）；未进 llm 序的标签规则 b=单一
+    评分源取该源分数（Sf 原样——0.9 稀释不发生）。"""
+    fused = weighted_fuse({"relevance_est": 0.9, "llm_rank": 0.1},
+                          {"t1": 1.0, "t2": 0.8, "t3": 0.6},
+                          llm_order=["t2", "t3"])
+    assert fused["t2"] == pytest.approx(0.9 * 0.8 + 0.1 * 1.0)
+    assert fused["t3"] == pytest.approx(0.9 * 0.6 + 0.1 * 0.5)
+    assert fused["t1"] == pytest.approx(1.0)
+
+
+def test_weighted_fuse_three_legs_math():
+    """三腿手算锚（weights sf0.8/llm0.1/rerank0.1）：llm 名次分 +
+    rerank 网关连续分原样相加；rerank 未覆盖的标签只有双源时双源加权和。"""
+    fused = weighted_fuse(
+        {"relevance_est": 0.8, "llm_rank": 0.1, "rerank_model": 0.1},
+        {"t1": 0.5, "t2": 0.4},
+        llm_order=["t1", "t2"], rerank_scores={"t1": 0.7})
+    assert fused["t1"] == pytest.approx(0.8 * 0.5 + 0.1 * 1.0 + 0.1 * 0.7)
+    assert fused["t2"] == pytest.approx(0.8 * 0.4 + 0.1 * 0.5)
+
+
+def test_weighted_fuse_no_extra_legs_passthrough():
+    """无重排腿（仅 sf 源）：全部标签规则 b=Sf 原样（键域不变）。"""
+    sf = {"t1": 0.9, "t2": 0.3}
+    fused = weighted_fuse({"relevance_est": 1.0}, sf)
+    assert fused == sf

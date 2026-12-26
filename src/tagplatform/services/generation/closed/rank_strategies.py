@@ -460,3 +460,36 @@ def rrf_combine(ranked_lists: list[list[str]], *, k: int = 60) -> dict[str, floa
             raw[tid] = raw.get(tid, 0.0) + 1.0 / (k + rank)
     scale = n_lists / (k + 1)
     return {tid: score / scale for tid, score in raw.items()}
+
+
+def weighted_fuse(weights: dict[str, float], sf_scores: dict[str, float],
+                  *, llm_order: list[str] | None = None,
+                  rerank_scores: dict[str, float] | None = None,
+                  ) -> dict[str, float]:
+    """加权分数融合（weighted fusion 2026-12-26）：score = Σ w_i·s_i。
+
+    - Sf 为主分槽位（键域 = sf_scores 键集 = 过门行）；llm_rank 贡献
+      名次分 (K+1−rank)/K（K=|llm_order|）；rerank_model 贡献网关连续
+      分原样；权重键集与各腿在场一致性由 config 层 `_finalize_fusion`
+      收口（缺权重键 KeyError 显性失败）；
+    - 规则 b（拍板 2026-12-26）：仅单一策略评分的标签取该策略分数为最终
+      分——未进 llm 序/网关未覆盖的行保持 Sf 原样（不发生权重稀释）；
+    - 键域= sf_scores：llm/rerank 域外分（如 pool 输入域的未过门标签）
+      不产行。
+    """
+    from tagplatform.services.generation.closed.run_config import (
+        RANK_LLM_RANK, RANK_RELEVANCE_EST, RANK_RERANK_MODEL)
+    k = len(llm_order) if llm_order else 0
+    rank_score = ({tid: (k + 1 - rank) / k
+                   for rank, tid in enumerate(llm_order, start=1)}
+                  if llm_order else {})
+    fused: dict[str, float] = {}
+    for tid, sf in sf_scores.items():
+        parts: list[tuple[float, float]] = [(weights[RANK_RELEVANCE_EST], sf)]
+        if tid in rank_score:
+            parts.append((weights[RANK_LLM_RANK], rank_score[tid]))
+        if rerank_scores is not None and tid in rerank_scores:
+            parts.append((weights[RANK_RERANK_MODEL], rerank_scores[tid]))
+        fused[tid] = (parts[0][1] if len(parts) == 1
+                      else sum(w * s for w, s in parts))
+    return fused
