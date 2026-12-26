@@ -74,6 +74,7 @@ import {
   message,
 } from 'antd'
 import type { TableProps } from 'antd'
+import type { CSSProperties } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError } from '../../api/client'
 import {
@@ -169,6 +170,14 @@ interface EvalFormValues {
   rankInputDomain?: ClosedRankingStrategy['input_domain']
   rankCriterion?: ClosedRankingStrategy['criterion']
   rankTopK?: number
+  // 融合策略（加权融合 2026-12-26）：rrf=缺省不携带；weighted 全量携带
+  // （权重输入选 weighted 时按缺省表自动回填，服务端同表兜底）
+  rankFusion?: 'rrf' | 'weighted'
+  rankWSf?: number
+  rankWLlm?: number
+  rankWRerank?: number
+  // rerank_model 腿网关模型名（空=服务端回落 Qwen3-Rerank-4B）
+  rankRerankModel?: string
   retention?: 'global' | 'per_dir'
   maxTags?: number
   selectionThreshold?: number
@@ -227,6 +236,20 @@ const RANK_STRATEGY_OPTIONS: ReadonlyArray<{
   { value: 'llm_rank', label: 'LLM排序' },
   { value: 'rerank_model', label: 'Rerank重排' },
 ]
+
+// 策略参数卡样式（加权融合 2026-12-26）：多策略各自选项框进带边框卡，
+// 归属一眼可辨（显隐判定规则不变——只归置布局）
+const STRATEGY_CARD_STYLE: CSSProperties = {
+  border: '1px solid #f0f0f0',
+  borderRadius: 6,
+  padding: '4px 12px 8px',
+  marginBottom: 16,
+}
+const STRATEGY_CARD_TITLE_STYLE: CSSProperties = {
+  fontSize: 12,
+  color: 'rgba(0, 0, 0, 0.45)',
+  margin: '4px 0',
+}
 
 /** 需要配 Top-K 的召回策略（全量/生成式忽略）。 */
 const TOP_K_STRATEGIES: ReadonlySet<ClosedRecallStrategy['type']> = new Set([
@@ -646,6 +669,13 @@ export default function ClosedEval() {
   const llmRankSelected =
     (rankingStrategies ?? ['relevance_est', 'llm_rank']).includes(
       'llm_rank')
+  const rerankSelected =
+    (rankingStrategies ?? ['relevance_est', 'llm_rank']).includes(
+      'rerank_model')
+  const rankFusionWatch = Form.useWatch('rankFusion', createForm)
+  // 融合卡显隐（加权融合 2026-12-26）：≥2 路排序策略才有融合对象
+  const fusionAvailable =
+    (rankingStrategies ?? ['relevance_est', 'llm_rank']).length >= 2
   // 挂载池供给联动（spec §5.7/§12 定案 1）：粒度含挂载级 → 全局向量
   // 强制勾选且禁用取消（挂载级候选只由向量召回产出）
   const mountScopeSelected = (targetScopesWatch ?? ['content']).some(
@@ -968,6 +998,27 @@ export default function ClosedEval() {
     if (!relevanceChecked) createForm.setFieldValue('confEnabled', false)
   }, [relevanceChecked, createForm])
 
+  /** 加权融合权重缺省表回填（加权融合 2026-12-26）：切到 weighted 时按
+   * 在场策略集回填（双腿 0.9/0.1、三腿 0.8/0.1/0.1——字面十进制值，与
+   * 服务端 _default_fusion_weights 同表）；策略集变化时重填。 */
+  useEffect(() => {
+    if (rankFusionWatch !== 'weighted' || !relevanceChecked) return
+    const types = rankingStrategies ?? ['relevance_est', 'llm_rank']
+    createForm.setFieldsValue({
+      rankWSf: types.length > 2 ? 0.8 : 0.9,
+      rankWLlm: types.includes('llm_rank') ? 0.1 : undefined,
+      rankWRerank: types.includes('rerank_model') ? 0.1 : undefined,
+    })
+  }, [rankFusionWatch, relevanceChecked, rankingStrategies, createForm])
+
+  /** 加权融合依赖联动（交叉校验四）：取消相关性估计 → 选择回落 rrf
+   * （weighted 选项随 relevanceChecked 条件渲染离场，写值保一致性）。 */
+  useEffect(() => {
+    if (!relevanceChecked && rankFusionWatch === 'weighted') {
+      createForm.setFieldValue('rankFusion', 'rrf')
+    }
+  }, [relevanceChecked, rankFusionWatch, createForm])
+
   async function handleStart(values: EvalFormValues) {
     const selection: MovieSelection =
       values.movieMode === 'custom'
@@ -1014,6 +1065,17 @@ export default function ClosedEval() {
     // 或校验强制时携带——未选相关性估计必须显式 pool（交叉校验三对缺省
     // gated 同罚）
     const relevanceInList = rankingTypes.includes('relevance_est')
+    // 融合策略（加权融合 2026-12-26）：weighted 且组合相关性估计才携带
+    // （交叉校验四——回落联动已保显示值一致，此处再兜底）；权重全量携带
+    // （选 weighted 时已按缺省表自动回填，残填项剔除交给服务端默认表）
+    const fusionWeights: Record<string, number> = {}
+    if (values.rankWSf != null) fusionWeights.relevance_est = values.rankWSf
+    if (values.rankWLlm != null && rankingTypes.includes('llm_rank')) {
+      fusionWeights.llm_rank = values.rankWLlm
+    }
+    if (values.rankWRerank != null && rankingTypes.includes('rerank_model')) {
+      fusionWeights.rerank_model = values.rankWRerank
+    }
     const ranking = pruneEmpty<ClosedRankingConfig>({
       strategies: rankingTypes.map((type) => {
         if (type !== 'llm_rank') return { type }
@@ -1033,6 +1095,10 @@ export default function ClosedEval() {
         return entry
       }),
       retention: values.retention ?? 'global',
+      rerank_model: values.rankRerankModel,
+      fusion: (values.rankFusion === 'weighted' && relevanceInList
+        ? { type: 'weighted', weights: fusionWeights }
+        : undefined),
       max_tags: values.maxTags,
       selection_threshold: values.selectionThreshold,
       sf_weights: joinWeightTriple(values.sfA, values.sfB, values.sfC),
@@ -1624,14 +1690,17 @@ export default function ClosedEval() {
                     <>
                       <Form.Item
                         name="rankingStrategies"
-                        label="排序策略（可多选，组合=RRF 融合，k=60）"
+                        label="排序策略（可多选）"
                         initialValue={['relevance_est', 'llm_rank']}
-                        extra="LLM排序带 reason 重排；腿专属参数（输入域/判据/输出条数）见下方"
+                        extra="LLM排序带 reason 重排；各策略专属参数见下方参数卡，多策略组合可在融合策略卡选择融合方式"
                       >
                         <Checkbox.Group aria-label="排序策略" options={[...RANK_STRATEGY_OPTIONS]} />
                       </Form.Item>
+                      {/* 策略参数卡（加权融合 2026-12-26）：勾选即展开带
+                          边框卡，各策略专属参数框进各自卡——归属一眼可辨 */}
                       {llmRankSelected && (
-                        <>
+                        <div style={STRATEGY_CARD_STYLE}>
+                          <div style={STRATEGY_CARD_TITLE_STYLE}>LLM排序参数</div>
                           {/* 输入域仅组合相关性估计时可选（交叉校验三：
                               无门控序时输入恒 pool，控件不展示） */}
                           {relevanceChecked && (
@@ -1639,7 +1708,7 @@ export default function ClosedEval() {
                               name="rankInputDomain"
                               label="LLM排序输入域"
                               initialValue="gated"
-                              tooltip="gated=重排过门候选（RRF 融合）；pool=重排全召回池（独立于相关性估计——不改变可产出集，只经 RRF 重新加权过门标签）"
+                              tooltip="gated=重排过门候选；pool=重排全召回池（独立于相关性估计——不改变可产出集，只重新加权过门标签）"
                             >
                               <Radio.Group
                                 aria-label="LLM排序输入域"
@@ -1667,7 +1736,7 @@ export default function ClosedEval() {
                           <Form.Item
                             name="rankTopK"
                             label="LLM排序输出条数 K"
-                            tooltip="重排腿输出的有序条数上限（进 RRF 的名次信息量）；默认 20（服务端）"
+                            tooltip="重排腿输出的有序条数上限（进融合的名次信息量）；默认 20（服务端）"
                           >
                             <InputNumber
                               aria-label="LLM排序输出条数"
@@ -1677,7 +1746,23 @@ export default function ClosedEval() {
                               style={{ width: '100%' }}
                             />
                           </Form.Item>
-                        </>
+                        </div>
+                      )}
+                      {rerankSelected && (
+                        <div style={STRATEGY_CARD_STYLE}>
+                          <div style={STRATEGY_CARD_TITLE_STYLE}>Rerank排序参数</div>
+                          <Form.Item
+                            name="rankRerankModel"
+                            label="Rerank 模型"
+                            tooltip="网关交叉编码器重排模型名（连续相关性分）；空=服务端回落 Qwen3-Rerank-4B"
+                          >
+                            <Input
+                              aria-label="Rerank 模型"
+                              placeholder="Qwen3-Rerank-4B（服务端缺省）"
+                              allowClear
+                            />
+                          </Form.Item>
+                        </div>
                       )}
                       <Form.Item
                         name="retention"
@@ -1694,7 +1779,10 @@ export default function ClosedEval() {
                         />
                       </Form.Item>
                       {scoringChainOn && (
-                        <>
+                        <div style={STRATEGY_CARD_STYLE}>
+                          <div style={STRATEGY_CARD_TITLE_STYLE}>
+                            相关性估计参数（评分链，挂载池打分共用）
+                          </div>
                           <Form.Item
                             name="relevanceBatch"
                             label="相关性批大小"
@@ -1714,7 +1802,90 @@ export default function ClosedEval() {
                             extra={`${weightsBadge(configDefaults, 'scorer_evi_weights')}（desc / dialogue / visual；visual=0 不调用视觉腿）`}
                             names={['scorerEviA', 'scorerEviB', 'scorerEviC']}
                           />
-                        </>
+                          <WeightTripleItem
+                            label="Sf 权重"
+                            ariaPrefix="Sf 权重"
+                            extra={weightsBadge(configDefaults, 'sf_weights')}
+                            names={['sfA', 'sfB', 'sfC']}
+                          />
+                          <Form.Item
+                            name="gateThreshold"
+                            label="门控阈值"
+                            tooltip="判定侧的闸门：relevance 归一分（Srel）低于此值的标签整条丢弃（0.75 ≡ relevance≥4 过门；与筛选阈值不同层——本阈值决定进池，筛选阈值决定目录保底资格）"
+                            extra={defaultBadge(configDefaults, 'gate_threshold')}
+                          >
+                            <InputNumber
+                              aria-label="门控阈值"
+                              min={0}
+                              max={1}
+                              step={0.05}
+                              style={{ width: '100%' }}
+                            />
+                          </Form.Item>
+                        </div>
+                      )}
+                      {/* 融合卡（加权融合 2026-12-26）：≥2 路排序策略才有
+                          融合对象；weighted 需组合相关性估计（交叉校验四
+                          ——选项随 relevanceChecked 条件渲染） */}
+                      {fusionAvailable && (
+                        <div style={STRATEGY_CARD_STYLE}>
+                          <div style={STRATEGY_CARD_TITLE_STYLE}>融合策略</div>
+                          <Form.Item
+                            name="rankFusion"
+                            label="融合方式"
+                            initialValue="rrf"
+                            tooltip="RRF=名次倒数融合（缺省，k=60）；加权融合=按权重凸组合各策略分数（score=Σ w·s——未进重排序的标签保持 Sf 原样，单一评分源取该源分数）"
+                          >
+                            <Radio.Group
+                              aria-label="融合策略"
+                              options={[
+                                { value: 'rrf', label: 'RRF（缺省）' },
+                                ...(relevanceChecked
+                                  ? [{ value: 'weighted' as const, label: '加权融合' }]
+                                  : []),
+                              ]}
+                            />
+                          </Form.Item>
+                          {rankFusionWatch === 'weighted' && relevanceChecked && (
+                            <>
+                              <Form.Item
+                                name="rankWSf"
+                                label="相关性估计权重"
+                                tooltip="Sf 主分槽位权重；各策略权重和须为 1（缺省表：双腿 0.9/0.1、三腿 0.8/0.1/0.1）"
+                              >
+                                <InputNumber
+                                  aria-label="相关性估计权重"
+                                  min={0}
+                                  max={1}
+                                  step={0.05}
+                                  style={{ width: '100%' }}
+                                />
+                              </Form.Item>
+                              {llmRankSelected && (
+                                <Form.Item name="rankWLlm" label="LLM排序权重">
+                                  <InputNumber
+                                    aria-label="LLM排序权重"
+                                    min={0}
+                                    max={1}
+                                    step={0.05}
+                                    style={{ width: '100%' }}
+                                  />
+                                </Form.Item>
+                              )}
+                              {rerankSelected && (
+                                <Form.Item name="rankWRerank" label="Rerank排序权重">
+                                  <InputNumber
+                                    aria-label="Rerank排序权重"
+                                    min={0}
+                                    max={1}
+                                    step={0.05}
+                                    style={{ width: '100%' }}
+                                  />
+                                </Form.Item>
+                              )}
+                            </>
+                          )}
+                        </div>
                       )}
                       {frameBudgetOn && (
                         <Form.Item
@@ -1744,30 +1915,6 @@ export default function ClosedEval() {
                             style={{ width: '100%' }}
                           />
                         </Form.Item>
-                      )}
-                      {scoringChainOn && (
-                        <>
-                          <WeightTripleItem
-                            label="Sf 权重"
-                            ariaPrefix="Sf 权重"
-                            extra={weightsBadge(configDefaults, 'sf_weights')}
-                            names={['sfA', 'sfB', 'sfC']}
-                          />
-                          <Form.Item
-                            name="gateThreshold"
-                            label="门控阈值"
-                            tooltip="判定侧的闸门：relevance 归一分（Srel）低于此值的标签整条丢弃（0.75 ≡ relevance≥4 过门；与筛选阈值不同层——本阈值决定进池，筛选阈值决定目录保底资格）"
-                            extra={defaultBadge(configDefaults, 'gate_threshold')}
-                          >
-                            <InputNumber
-                              aria-label="门控阈值"
-                              min={0}
-                              max={1}
-                              step={0.05}
-                              style={{ width: '100%' }}
-                            />
-                          </Form.Item>
-                        </>
                       )}
                     </>
                   ),

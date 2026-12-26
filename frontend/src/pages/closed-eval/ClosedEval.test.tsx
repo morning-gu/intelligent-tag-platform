@@ -1151,6 +1151,125 @@ describe('ClosedEval 闭环评测页', () => {
     ])
   })
 
+  it('起跑：加权融合缺省表自动填充（双腿 sf0.9/llm0.1）并随载荷发出', async () => {
+    mockIdleApis()
+    mockedStartRun.mockResolvedValue({ run_id: 'run-20261226-110000-wf01' })
+    mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+
+    await selectDataset('genome-scores')
+    await fillStartPaths()
+    expandConfigPanel('排序配置')
+    // 融合卡随 ≥2 策略显形；切加权融合 → 权重输入按缺省表自动回填
+    expect(await screen.findByText('融合策略')).toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('radio', { name: '加权融合' }))
+    expect(await screen.findByRole('spinbutton', { name: '相关性估计权重' })).toBeInTheDocument()
+    expect(screen.getByRole('spinbutton', { name: 'LLM排序权重' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+
+    await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
+    const payload = mockedStartRun.mock.calls[0]![0]
+    expect(payload.ranking?.fusion).toEqual({
+      type: 'weighted',
+      weights: { relevance_est: 0.9, llm_rank: 0.1 },
+    })
+  })
+
+  it('起跑：三腿加权缺省表 sf0.8/0.1/0.1（勾选 Rerank重排 后重填）', async () => {
+    mockIdleApis()
+    mockedStartRun.mockResolvedValue({ run_id: 'run-20261226-110000-wf02' })
+    mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+
+    await selectDataset('genome-scores')
+    await fillStartPaths()
+    expandConfigPanel('排序配置')
+    fireEvent.click(await screen.findByRole('radio', { name: '加权融合' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Rerank重排' }))
+    // 策略集变化 → 缺省表重填为三腿口径（Rerank 权重输入随 rerank 勾选显形）
+    await waitFor(() =>
+      expect(screen.getByRole('spinbutton', { name: 'Rerank排序权重' })).toBeInTheDocument())
+    expect(screen.getByRole('spinbutton', { name: '相关性估计权重' })).toBeInTheDocument()
+    expect(screen.getByRole('spinbutton', { name: 'LLM排序权重' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+
+    await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
+    const payload = mockedStartRun.mock.calls[0]![0]
+    expect(payload.ranking?.fusion).toEqual({
+      type: 'weighted',
+      weights: { relevance_est: 0.8, llm_rank: 0.1, rerank_model: 0.1 },
+    })
+    expect(payload.ranking?.strategies).toEqual([
+      { type: 'relevance_est' },
+      { type: 'llm_rank' },
+      { type: 'rerank_model' },
+    ])
+  })
+
+  it('融合策略缺省 RRF 不进载荷；单策略时融合卡隐藏', async () => {
+    mockIdleApis()
+    mockedStartRun.mockResolvedValue({ run_id: 'run-20261226-110000-wf03' })
+    mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+
+    await selectDataset('genome-scores')
+    await fillStartPaths()
+    expandConfigPanel('排序配置')
+    expect(await screen.findByText('融合策略')).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: 'RRF（缺省）' })).toBeEnabled()
+    // 单策略 → 融合卡离场（无可融合对象）
+    fireEvent.click(screen.getByRole('checkbox', { name: 'LLM排序' }))
+    await waitFor(() => expect(screen.queryByText('融合策略')).not.toBeInTheDocument())
+    fireEvent.click(screen.getByRole('checkbox', { name: 'LLM排序' }))
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+
+    await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
+    expect(mockedStartRun.mock.calls[0]![0].ranking?.fusion).toBeUndefined()
+  })
+
+  it('起跑：取消相关性估计 → 加权融合选项离场、选择回落 RRF（交叉校验四）', async () => {
+    mockIdleApis()
+    mockedStartRun.mockResolvedValue({ run_id: 'run-20261226-110000-wf04' })
+    mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+
+    await selectDataset('genome-scores')
+    await fillStartPaths()
+    expandConfigPanel('排序配置')
+    fireEvent.click(await screen.findByRole('radio', { name: '加权融合' }))
+    // 取消相关性估计 → weighted 选项不再渲染，选择被联动回落 rrf
+    fireEvent.click(screen.getByRole('checkbox', { name: '相关性估计' }))
+    await waitFor(() =>
+      expect(screen.queryByRole('radio', { name: '加权融合' })).not.toBeInTheDocument())
+    fireEvent.click(screen.getByRole('checkbox', { name: '相关性估计' }))
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+
+    await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
+    expect(mockedStartRun.mock.calls[0]![0].ranking?.fusion).toBeUndefined()
+  })
+
+  it('起跑：策略参数按策略分卡展示（LLM排序参数 / 相关性估计参数标题）', async () => {
+    mockIdleApis()
+    mockedStartRun.mockResolvedValue({ run_id: 'run-20261226-110000-wf05' })
+    mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+
+    await selectDataset('genome-scores')
+    await fillStartPaths()
+    expandConfigPanel('排序配置')
+    expect(await screen.findByText('LLM排序参数')).toBeInTheDocument()
+    expect(screen.getByText(/相关性估计参数/)).toBeInTheDocument()
+    // 取消 llm_rank → 其参数卡离场；评分链参数随挂载/评分消费仍在
+    fireEvent.click(screen.getByRole('checkbox', { name: 'LLM排序' }))
+    await waitFor(() => expect(screen.queryByText('LLM排序参数')).not.toBeInTheDocument())
+    expect(screen.getByText(/相关性估计参数/)).toBeInTheDocument()
+  })
+
   it('起跑：评分臂组填批大小与三腿权重 → 载荷 scorer 组余两键、不含 scorer 臂值键（v5 恒走）', async () => {
     mockIdleApis()
     mockedStartRun.mockResolvedValue({ run_id: 'run-20261216-090000-sc01' })

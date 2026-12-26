@@ -157,3 +157,16 @@ export function rankStrategiesText(strategies: unknown): string {
     return parts.length > 0 ? `${label}(${parts.join('·')})` : label
   }).join('、')
 }
+
+/** ranking.fusion（加权融合 2026-12-26）→ 中文（"加权融合(相关性估计0.9·
+ * LLM排序0.1)" 款式——权重按策略词表序展示；rrf/缺省/非法形态 → RRF）。 */
+export function rankingFusionText(fusion: unknown): string {
+  if (fusion == null || typeof fusion !== 'object') return 'RRF'
+  const f = fusion as { type?: string; weights?: Record<string, unknown> }
+  if (f.type !== 'weighted') return 'RRF'
+  const weights = (f.weights ?? {}) as Record<string, number>
+  const parts = (['relevance_est', 'llm_rank', 'rerank_model'] as const)
+    .filter((key) => weights[key] != null)
+    .map((key) => `${RANK_TYPE_LABELS[key]}${weights[key]}`)
+  return `加权融合(${parts.join('·')})`
+}
