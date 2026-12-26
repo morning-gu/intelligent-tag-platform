@@ -1696,6 +1696,84 @@ export default function ClosedEval() {
                       >
                         <Checkbox.Group aria-label="排序策略" options={[...RANK_STRATEGY_OPTIONS]} />
                       </Form.Item>
+                      {/* 融合卡（加权融合 2026-12-26）：≥2 路排序策略才有
+                          融合对象；weighted 需组合相关性估计（交叉校验四
+                          ——选项随 relevanceChecked 条件渲染）。位置紧随
+                          排序策略（组合入口），保留策略再次之 */}
+                      {fusionAvailable && (
+                        <div style={STRATEGY_CARD_STYLE}>
+                          <div style={STRATEGY_CARD_TITLE_STYLE}>融合策略</div>
+                          <Form.Item
+                            name="rankFusion"
+                            label="融合方式"
+                            initialValue="rrf"
+                            tooltip="RRF=名次倒数融合（缺省，k=60）；加权融合=按权重凸组合各策略分数（score=Σ w·s——未进重排序的标签保持 Sf 原样，单一评分源取该源分数）"
+                          >
+                            <Radio.Group
+                              aria-label="融合策略"
+                              options={[
+                                { value: 'rrf', label: 'RRF（缺省）' },
+                                ...(relevanceChecked
+                                  ? [{ value: 'weighted' as const, label: '加权融合' }]
+                                  : []),
+                              ]}
+                            />
+                          </Form.Item>
+                          {rankFusionWatch === 'weighted' && relevanceChecked && (
+                            <>
+                              <Form.Item
+                                name="rankWSf"
+                                label="相关性估计权重"
+                                tooltip="Sf 主分槽位权重；各策略权重和须为 1（缺省表：双腿 0.9/0.1、三腿 0.8/0.1/0.1）"
+                              >
+                                <InputNumber
+                                  aria-label="相关性估计权重"
+                                  min={0}
+                                  max={1}
+                                  step={0.05}
+                                  style={{ width: '100%' }}
+                                />
+                              </Form.Item>
+                              {llmRankSelected && (
+                                <Form.Item name="rankWLlm" label="LLM排序权重">
+                                  <InputNumber
+                                    aria-label="LLM排序权重"
+                                    min={0}
+                                    max={1}
+                                    step={0.05}
+                                    style={{ width: '100%' }}
+                                  />
+                                </Form.Item>
+                              )}
+                              {rerankSelected && (
+                                <Form.Item name="rankWRerank" label="Rerank排序权重">
+                                  <InputNumber
+                                    aria-label="Rerank排序权重"
+                                    min={0}
+                                    max={1}
+                                    step={0.05}
+                                    style={{ width: '100%' }}
+                                  />
+                                </Form.Item>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      )}
+                      <Form.Item
+                        name="retention"
+                        label="保留策略"
+                        initialValue="global"
+                        tooltip="全局=按最终分降序取前 M（纯 top-M）；分目录=现有效目录保底（组头严格超阈值才具保底资格）"
+                      >
+                        <Radio.Group
+                          aria-label="保留策略"
+                          options={[
+                            { value: 'global', label: '全局保留' },
+                            { value: 'per_dir', label: '分目录保留' },
+                          ]}
+                        />
+                      </Form.Item>
                       {/* 策略参数卡（加权融合 2026-12-26）：勾选即展开带
                           边框卡，各策略专属参数框进各自卡——归属一眼可辨 */}
                       {llmRankSelected && (
@@ -1764,20 +1842,6 @@ export default function ClosedEval() {
                           </Form.Item>
                         </div>
                       )}
-                      <Form.Item
-                        name="retention"
-                        label="保留策略"
-                        initialValue="global"
-                        tooltip="全局=按最终分降序取前 M（纯 top-M）；分目录=现有效目录保底（组头严格超阈值才具保底资格）"
-                      >
-                        <Radio.Group
-                          aria-label="保留策略"
-                          options={[
-                            { value: 'global', label: '全局保留' },
-                            { value: 'per_dir', label: '分目录保留' },
-                          ]}
-                        />
-                      </Form.Item>
                       {scoringChainOn && (
                         <div style={STRATEGY_CARD_STYLE}>
                           <div style={STRATEGY_CARD_TITLE_STYLE}>
@@ -1822,69 +1886,6 @@ export default function ClosedEval() {
                               style={{ width: '100%' }}
                             />
                           </Form.Item>
-                        </div>
-                      )}
-                      {/* 融合卡（加权融合 2026-12-26）：≥2 路排序策略才有
-                          融合对象；weighted 需组合相关性估计（交叉校验四
-                          ——选项随 relevanceChecked 条件渲染） */}
-                      {fusionAvailable && (
-                        <div style={STRATEGY_CARD_STYLE}>
-                          <div style={STRATEGY_CARD_TITLE_STYLE}>融合策略</div>
-                          <Form.Item
-                            name="rankFusion"
-                            label="融合方式"
-                            initialValue="rrf"
-                            tooltip="RRF=名次倒数融合（缺省，k=60）；加权融合=按权重凸组合各策略分数（score=Σ w·s——未进重排序的标签保持 Sf 原样，单一评分源取该源分数）"
-                          >
-                            <Radio.Group
-                              aria-label="融合策略"
-                              options={[
-                                { value: 'rrf', label: 'RRF（缺省）' },
-                                ...(relevanceChecked
-                                  ? [{ value: 'weighted' as const, label: '加权融合' }]
-                                  : []),
-                              ]}
-                            />
-                          </Form.Item>
-                          {rankFusionWatch === 'weighted' && relevanceChecked && (
-                            <>
-                              <Form.Item
-                                name="rankWSf"
-                                label="相关性估计权重"
-                                tooltip="Sf 主分槽位权重；各策略权重和须为 1（缺省表：双腿 0.9/0.1、三腿 0.8/0.1/0.1）"
-                              >
-                                <InputNumber
-                                  aria-label="相关性估计权重"
-                                  min={0}
-                                  max={1}
-                                  step={0.05}
-                                  style={{ width: '100%' }}
-                                />
-                              </Form.Item>
-                              {llmRankSelected && (
-                                <Form.Item name="rankWLlm" label="LLM排序权重">
-                                  <InputNumber
-                                    aria-label="LLM排序权重"
-                                    min={0}
-                                    max={1}
-                                    step={0.05}
-                                    style={{ width: '100%' }}
-                                  />
-                                </Form.Item>
-                              )}
-                              {rerankSelected && (
-                                <Form.Item name="rankWRerank" label="Rerank排序权重">
-                                  <InputNumber
-                                    aria-label="Rerank排序权重"
-                                    min={0}
-                                    max={1}
-                                    step={0.05}
-                                    style={{ width: '100%' }}
-                                  />
-                                </Form.Item>
-                              )}
-                            </>
-                          )}
                         </div>
                       )}
                       {frameBudgetOn && (

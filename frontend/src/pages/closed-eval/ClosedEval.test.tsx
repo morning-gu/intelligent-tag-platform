@@ -1270,6 +1270,24 @@ describe('ClosedEval 闭环评测页', () => {
     expect(screen.getByText(/相关性估计参数/)).toBeInTheDocument()
   })
 
+  it('排序面板自上而下：排序策略 → 融合策略 → 保留策略（其余参数卡随后）', async () => {
+    mockIdleApis()
+    mockedStartRun.mockResolvedValue({ run_id: 'run-20261226-110000-wf06' })
+    mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+
+    await selectDataset('genome-scores')
+    await fillStartPaths()
+    expandConfigPanel('排序配置')
+    const fusion = await screen.findByText('融合策略')
+    const retention = screen.getByText('保留策略')
+    const llmCard = screen.getByText('LLM排序参数')
+    // DOM 序：融合卡紧随排序策略复选、保留策略次之、策略参数卡随后
+    expect(fusion.compareDocumentPosition(retention) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(retention.compareDocumentPosition(llmCard) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
   it('起跑：评分臂组填批大小与三腿权重 → 载荷 scorer 组余两键、不含 scorer 臂值键（v5 恒走）', async () => {
     mockIdleApis()
     mockedStartRun.mockResolvedValue({ run_id: 'run-20261216-090000-sc01' })
