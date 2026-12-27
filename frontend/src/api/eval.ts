@@ -75,9 +75,11 @@ export interface ClosedRecallConfig {
 /** 排序策略条目（闭环策略化，与后端 RankStrategyIn 一致）。llm_rank 腿
  * 专属三参数（统一比较式重排腿 2026-12-26）：input_domain/criterion/
  * top_k——仅 llm_rank 消费；input_domain=gated 需组合相关性估计（后端
- * 交叉校验三，未选相关性估计时仅 pool）。 */
+ * 交叉校验三，未选相关性估计时仅 pool）。recall_order 召回序直通
+ * （2026-12-28 对照臂）：仅 type 有效（多余参数服务层 400），须单独
+ * 使用（组合/per_dir/挂载级在服务层校验五 400）。 */
 export interface ClosedRankingStrategy {
-  type: 'relevance_est' | 'llm_rank' | 'rerank_model'
+  type: 'relevance_est' | 'llm_rank' | 'rerank_model' | 'recall_order'
   input_domain?: 'gated' | 'pool'
   criterion?: 'relevance' | 'audience'
   top_k?: number

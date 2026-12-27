@@ -227,7 +227,8 @@ const RECALL_STRATEGY_OPTIONS: ReadonlyArray<{
 ]
 
 /** 排序策略选项（闭环策略化 T8；rerank_model=网关交叉编码器重排，
- * 2026-12-24 腿新增）。 */
+ * 2026-12-24 腿新增；recall_order=召回序直通对照臂 2026-12-28——须
+ * 单独使用，勾选即切换直通模式，取消恢复原组合）。 */
 const RANK_STRATEGY_OPTIONS: ReadonlyArray<{
   value: ClosedRankingStrategy['type']
   label: string
@@ -235,6 +236,7 @@ const RANK_STRATEGY_OPTIONS: ReadonlyArray<{
   { value: 'relevance_est', label: '相关性估计' },
   { value: 'llm_rank', label: 'LLM排序' },
   { value: 'rerank_model', label: 'Rerank重排' },
+  { value: 'recall_order', label: '召回序直通' },
 ]
 
 // 策略参数卡样式（加权融合 2026-12-26）：多策略各自选项框进带边框卡，
@@ -672,6 +674,10 @@ export default function ClosedEval() {
   const rerankSelected =
     (rankingStrategies ?? ['relevance_est', 'llm_rank']).includes(
       'rerank_model')
+  // 直通选中（recall_order 2026-12-28）：互斥联动 + 模式提示行显隐
+  const recallOrderSelected =
+    (rankingStrategies ?? ['relevance_est', 'llm_rank']).includes(
+      'recall_order')
   const rankFusionWatch = Form.useWatch('rankFusion', createForm)
   // 融合卡显隐（加权融合 2026-12-26）：≥2 路排序策略才有融合对象
   const fusionAvailable =
@@ -1018,6 +1024,28 @@ export default function ClosedEval() {
       createForm.setFieldValue('rankFusion', 'rrf')
     }
   }, [relevanceChecked, rankFusionWatch, createForm])
+
+  // 直通互斥（recall_order 2026-12-28，服务端校验五的前置联动）：勾直通
+  // =切直通模式（清其他 + 保留策略回全局——per_dir 阈值语义依赖排序分数
+  // 服务端必拒）；取消直通=恢复上一非直通组合（不设阱）。排序腿不可为
+  // 空：清空回落上一清单。ref 存最近非直通清单（初值=质量档 initialValue）。
+  const lastComboRef = useRef<ClosedRankingStrategy['type'][]>([
+    'relevance_est', 'llm_rank',
+  ])
+  function handleRankingChange(checked: ClosedRankingStrategy['type'][]) {
+    if (checked.includes('recall_order')) {
+      if (checked.length > 1) {
+        createForm.setFieldValue('rankingStrategies', ['recall_order'])
+        createForm.setFieldValue('retention', 'global')
+      }
+      return
+    }
+    if (checked.length === 0) {
+      createForm.setFieldValue('rankingStrategies', lastComboRef.current)
+      return
+    }
+    lastComboRef.current = checked
+  }
 
   async function handleStart(values: EvalFormValues) {
     const selection: MovieSelection =
@@ -1692,10 +1720,24 @@ export default function ClosedEval() {
                         name="rankingStrategies"
                         label="排序策略（可多选）"
                         initialValue={['relevance_est', 'llm_rank']}
-                        extra="LLM排序带 reason 重排；各策略专属参数见下方参数卡，多策略组合可在融合策略卡选择融合方式"
+                        extra="LLM排序带 reason 重排；各策略专属参数见下方参数卡，多策略组合可在融合策略卡选择融合方式；召回序直通须单独使用，勾选即切换直通模式"
                       >
-                        <Checkbox.Group aria-label="排序策略" options={[...RANK_STRATEGY_OPTIONS]} />
+                        <Checkbox.Group
+                          aria-label="排序策略"
+                          options={[...RANK_STRATEGY_OPTIONS]}
+                          onChange={handleRankingChange}
+                        />
                       </Form.Item>
+                      {recallOrderSelected && (
+                        <div style={{
+                          fontSize: 12,
+                          color: 'rgba(0, 0, 0, 0.45)',
+                          margin: '-8px 0 12px',
+                        }}>
+                          直通模式：零排序调用，最终输出 = 召回池原序前
+                          M（无阈直取口径，排序分数全 1 无语义）；取消勾选恢复原组合
+                        </div>
+                      )}
                       {/* 融合卡（加权融合 2026-12-26）：≥2 路排序策略才有
                           融合对象；weighted 需组合相关性估计（交叉校验四
                           ——选项随 relevanceChecked 条件渲染）。位置紧随
