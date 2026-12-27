@@ -2611,3 +2611,59 @@ def test_v2_three_leg_rrf(session, content_fixture, monkeypatch):
     assert set(scores) == set(passed_order)
     for tid, score in scores.items():
         assert score == pytest.approx(expected[tid])
+
+
+def test_v2_weighted_fusion_combined(session, content_fixture):
+    """加权融合接线（2026-12-26）：relevance_est+llm_rank、weights
+    sf0.9/llm0.1——行集=过门全集（无 RRF 淘汰口径）；行分 = 0.9·Sf +
+    0.1·名次分（名次分=(K+1−rank)/K，K=|llm 序|=2）；未进 llm 序的行
+    规则 b=单一评分源取 Sf 原样（与仅 relevance_est 基线 run 逐片同
+    stubbing 对账，Sf 取基线 relevance_score）。"""
+    from tagplatform.services.generation.closed.run_config import (
+        FUSION_WEIGHTED, FusionSpec, RANK_LLM_RANK, RANK_RELEVANCE_EST,
+        RankStrategySpec, RECALL_LLM_GLOBAL, RecallStrategySpec)
+    responses = {"tag_001": (5, 5), "tag_003": (4, 4), "tag_005": (4, 4),
+                 "tag_002": (1, 1), "tag_004": (1, 1), "tag_006": (1, 1)}
+    recall_cfg = (RecallStrategySpec(RECALL_LLM_GLOBAL, 6),)
+    recall_ids = ["tag_001", "tag_003", "tag_005", "tag_002", "tag_006"]
+    _seed_library()
+    # 基线：仅 relevance_est（同 stubbing）→ 每过门行 Sf
+    base_spec = _build_spec(
+        session, content_fixture, run_id="rvwf0",
+        policy=GenerationPolicy(max_tags=10),
+        closed_config=_v2_cfg(recall_strategies=recall_cfg,
+                              ranking_strategies=(
+                                  RankStrategySpec(RANK_RELEVANCE_EST),),
+                              target_scopes=("content",)))
+    out0 = ClosedTagProducer().produce(
+        base_spec,
+        _V2ScriptedLLM(responses=responses, recall_ids=recall_ids),
+        MOCK_EMBEDDER)
+    sf = {t.tag_id: t.relevance_score for t in out0}
+    assert set(sf) == {"tag_001", "tag_003", "tag_005"}
+    # weighted：llm 序把 Sf 最低的 tag_003 翻到首位；tag_001 未进 llm 序
+    spec = _build_spec(
+        session, content_fixture, run_id="rvwf1",
+        policy=GenerationPolicy(max_tags=10),
+        closed_config=_v2_cfg(
+            recall_strategies=recall_cfg,
+            # llm_rank top_k=2：K=2、区间 [2,2]——3 条过门只回 2 条，
+            # tag_001 真实落出 llm 序（规则 b 才可验）
+            ranking_strategies=(RankStrategySpec(RANK_RELEVANCE_EST),
+                                RankStrategySpec(RANK_LLM_RANK, top_k=2)),
+            ranking_fusion=FusionSpec(FUSION_WEIGHTED,
+                                      {"relevance_est": 0.9,
+                                       "llm_rank": 0.1}),
+            target_scopes=("content",)))
+    out = ClosedTagProducer().produce(
+        spec,
+        _V2ScriptedLLM(responses=responses, recall_ids=recall_ids,
+                       rerank_ids=["tag_003", "tag_005"]),
+        MOCK_EMBEDDER)
+    scores = {t.tag_id: t.relevance_score for t in out}
+    assert set(scores) == set(sf)  # 行集不变（无 RRF 淘汰）
+    assert scores["tag_003"] == pytest.approx(
+        0.9 * sf["tag_003"] + 0.1 * 1.0)
+    assert scores["tag_005"] == pytest.approx(
+        0.9 * sf["tag_005"] + 0.1 * 0.5)
+    assert scores["tag_001"] == pytest.approx(sf["tag_001"])  # 规则 b

@@ -125,18 +125,32 @@ class ClosedRecallConfigRequest(BaseModel, extra="forbid"):
     frame_budget: int | None = None
 
 
+class FusionIn(BaseModel, extra="forbid"):
+    """融合策略（加权融合 2026-12-26）：rrf=缺省名次融合（与省略同义，
+    编排层归一 None——rrf 参数走 ranking.rrf_k）；weighted=加权分数融合
+    （score=Σ w_i·s_i，Sf 为主分槽位），weights 键=参与排序策略、缺省
+    不携带=服务端默认表（双腿 sf0.9/llm0.1、三腿 sf0.8/0.1/0.1）；
+    和=1 与键集校验在 resolve_eval_config（400 带文案），weighted 需
+    组合 relevance_est 且 ≥2 路排序策略（交叉校验四）。"""
+
+    type: Literal["rrf", "weighted"]
+    weights: dict[str, float] | None = None
+
+
 class ClosedRankingConfigRequest(BaseModel, extra="forbid"):
     """排序段 per-run 覆盖（v2 策略化）：strategies 缺省=质量档
-    [相关性估计+LLM排序]、retention 缺省 global（纯 top-M）；组内缺省
-    RRF k=60。max_tags/selection_threshold/gate_threshold 数值域在此
-    把关；两个权重串的「三非负数、和>0、NaN/Inf 拒收」在编排层经
-    resolve_eval_config 校验（400 带字段名）。"""
+    [相关性估计+LLM排序]、retention 缺省 global（纯 top-M）、组内缺省
+    RRF k=60；rerank_model 为 rerank 策略的网关模型名（缺省服务端回落）；
+    权重为逗号串 "a,b,c"（服务端 parse_weight_triple 按和归一）；
+    未填即不携带，服务端回落。fusion（加权融合 2026-12-26）缺省不携带
+    =RRF。"""
 
     strategies: list[RankStrategyIn] | None = Field(
         default=None, min_length=1, max_length=3)
     retention: Literal["global", "per_dir"] | None = None
     rrf_k: int | None = Field(default=None, ge=1)
     rerank_model: str | None = None
+    fusion: FusionIn | None = None
     max_tags: int | None = Field(default=None, ge=0)
     selection_threshold: float | None = Field(default=None, ge=0, le=1)
     sf_weights: str | None = None

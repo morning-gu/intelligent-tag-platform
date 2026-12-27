@@ -41,6 +41,7 @@ import {
   STRATEGY_LABELS,
   inputModalityText,
   rankStrategiesText,
+  rankingFusionText,
   recallStrategiesText,
 } from '../shared/labels'
 
@@ -64,11 +65,13 @@ const RECALL_LABELS: Record<string, string> = {
   recall_top_k_per_type: '全局 top-k',
 }
 
-/** 排序组键 → 中文 label（v2 新增 strategies/retention/rrf_k）。 */
+/** 排序组键 → 中文 label（v2 新增 strategies/retention/rrf_k/fusion）。 */
 const RANKING_LABELS: Record<string, string> = {
   strategies: '排序策略',
   retention: '保留策略',
   rrf_k: 'RRF k',
+  rerank_model: 'Rerank 模型',
+  fusion: '融合策略',
   max_tags: 'M 上限',
   selection_threshold: '选择门槛 Z',
   sf_weights: 'Sf 权重',
@@ -173,9 +176,11 @@ function v2GroupItemsOf(
       ? recallStrategiesText(value)
       : k === 'strategies' && key === 'ranking'
         ? rankStrategiesText(value)
-        : k === 'retention'
-          ? (RETENTION_LABELS[String(value)] ?? String(value))
-          : valueText(value),
+        : k === 'fusion' && key === 'ranking'
+          ? rankingFusionText(value)
+          : k === 'retention'
+            ? (RETENTION_LABELS[String(value)] ?? String(value))
+            : valueText(value),
   }))
 }
 

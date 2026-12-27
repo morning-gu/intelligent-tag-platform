@@ -188,16 +188,16 @@ from tagplatform.services.generation.trace import ProduceTrace, TraceCandidate
 from tagplatform.services.generation.closed.direct_select import direct_select
 from tagplatform.services.generation.closed.rank_strategies import (
     RERANK_MAX_K, llm_rank_result, rank_relevance_est, rerank_model_result,
-    rrf_combine)
+    rrf_combine, weighted_fuse)
 from tagplatform.services.generation.closed.recall import (
     embed_content_texts, is_scoring_dir, recall_candidates,
     recall_candidates_per_dir)
 from tagplatform.services.generation.closed.recall_strategies import (
     RecallContext, run_recall_strategies)
 from tagplatform.services.generation.closed.run_config import (
-    _MAX_TAGS, RANK_INPUT_GATED, RANK_LLM_RANK, RANK_RERANK_MODEL,
-    RANK_RELEVANCE_EST, RETENTION_PER_DIR, STRATEGY_DIRECT,
-    VECTOR_RECALL_TYPES, ClosedRunConfig, from_settings)
+    _MAX_TAGS, FUSION_WEIGHTED, RANK_INPUT_GATED, RANK_LLM_RANK,
+    RANK_RERANK_MODEL, RANK_RELEVANCE_EST, RETENTION_PER_DIR,
+    STRATEGY_DIRECT, VECTOR_RECALL_TYPES, ClosedRunConfig, from_settings)
 from tagplatform.services.generation.closed.scorer import (
     _MAX_SCORING_CHARACTERS, _batch_splits, extract_evidence, fuse_sevi,
     score_character_evidence, score_character_relevance, score_evidence,
@@ -579,6 +579,7 @@ def _produce_v2(spec, llm, trace: ProduceTrace | None, cfg: ClosedRunConfig,
     rerank_ids: list[str] | None = None
     rerank_reasons: dict[str, str] = {}
     rerank_model_ids: list[str] | None = None
+    rerank_model_scores: dict[str, float] = {}
     if RANK_LLM_RANK in rank_types:
         lr = rank_specs[RANK_LLM_RANK]
         input_ids = _rerank_input_ids(lr, ranking, content_pool)
@@ -591,7 +592,7 @@ def _produce_v2(spec, llm, trace: ProduceTrace | None, cfg: ClosedRunConfig,
         # 目录），序截前 20 进 RRF（与 llm_rank 同口径）
         input_ids = _rerank_input_ids(rank_specs[RANK_RERANK_MODEL],
                                       ranking, content_pool)
-        rerank_model_ids, _ = rerank_model_result(
+        rerank_model_ids, rerank_model_scores = rerank_model_result(
             spec, input_ids, by_id, model=cfg.rank_rerank_model, trace=trace)
     extra_orders: list[list[str]] = []
     if rerank_ids is not None:
@@ -605,21 +606,36 @@ def _produce_v2(spec, llm, trace: ProduceTrace | None, cfg: ClosedRunConfig,
         sevi_by_key = ranking.sevi_by_key
         leg_scores_by_key = ranking.leg_scores_by_key
     elif ranking is not None:
-        # 组合：RRF([过门序前50] + 重排类腿序前20...) 归一分改写行分
-        rrf = rrf_combine([ranking.passed_ids[:50]] + extra_orders,
-                          k=cfg.rrf_k)
-        # 被 RRF 淘汰的过门行（Sf 序 50 名外且未被重排救回）显式收敛为
-        # m_cap 终态——否则停留 relevance 腿预填的 "scored" 中间态，破
-        # 漏斗不变量（终评 I2：snapshot 须收敛到 kept/m_cap/gate）
-        for row in ranking.rows:
-            if row.tag_id not in rrf and trace is not None:
-                trace.resolve(row.tag_id, "m_cap",
-                              applicability=row.applicability, sf=row.sf,
-                              target_type=row.target_type,
-                              target_id=row.target_id)
-        content_rows = [replace(row, sf=rrf[row.tag_id])
-                        for row in ranking.rows if row.tag_id in rrf]
-        content_rows.sort(key=lambda row: -row.sf)
+        if (cfg.ranking_fusion is not None
+                and cfg.ranking_fusion.type == FUSION_WEIGHTED):
+            # 加权融合（weighted fusion 2026-12-26）：行集不变（无 RRF
+            # 淘汰口径——规则 b：未进重排序的行保持 Sf 原样），行分 =
+            # Σ w_i·s_i（Sf 主分槽位 + llm_rank 名次分 + rerank_model
+            # 网关连续分；权重表 config 层已收口）
+            fused = weighted_fuse(
+                cfg.ranking_fusion.weights or {},
+                {row.tag_id: row.sf for row in ranking.rows},
+                llm_order=rerank_ids,
+                rerank_scores=rerank_model_scores or None)
+            content_rows = [replace(row, sf=fused[row.tag_id])
+                            for row in ranking.rows]
+            content_rows.sort(key=lambda row: -row.sf)
+        else:
+            # 组合：RRF([过门序前50] + 重排类腿序前20...) 归一分改写行分
+            rrf = rrf_combine([ranking.passed_ids[:50]] + extra_orders,
+                              k=cfg.rrf_k)
+            # 被 RRF 淘汰的过门行（Sf 序 50 名外且未被重排救回）显式收敛为
+            # m_cap 终态——否则停留 relevance 腿预填的 "scored" 中间态，破
+            # 漏斗不变量（终评 I2：snapshot 须收敛到 kept/m_cap/gate）
+            for row in ranking.rows:
+                if row.tag_id not in rrf and trace is not None:
+                    trace.resolve(row.tag_id, "m_cap",
+                                  applicability=row.applicability, sf=row.sf,
+                                  target_type=row.target_type,
+                                  target_id=row.target_id)
+            content_rows = [replace(row, sf=rrf[row.tag_id])
+                            for row in ranking.rows if row.tag_id in rrf]
+            content_rows.sort(key=lambda row: -row.sf)
         verdict_by_key = ranking.verdict_by_key
         sevi_by_key = ranking.sevi_by_key
         leg_scores_by_key = ranking.leg_scores_by_key

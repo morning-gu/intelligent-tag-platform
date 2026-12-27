@@ -83,16 +83,28 @@ export interface ClosedRankingStrategy {
   top_k?: number
 }
 
+/** 融合策略（加权融合 2026-12-26，与后端 FusionIn 一致）：rrf=缺省名次
+ * 融合（与省略同义，服务端 rrf_k 生效）；weighted=加权分数融合
+ * （score=Σ w_i·s_i，Sf 为主分槽位），weights 键=参与排序策略、缺省
+ * 不携带=服务端默认表（双腿 sf0.9/llm0.1、三腿 sf0.8/0.1/0.1）、
+ * 和=1 校验在服务端（400）。weighted 需组合相关性估计（交叉校验四）。 */
+export interface ClosedRankingFusion {
+  type: 'rrf' | 'weighted'
+  weights?: Record<string, number>
+}
+
 /** 排序段 per-run 覆盖（v2 策略化）：strategies 缺省=质量档
  * [相关性估计+LLM排序]、retention 缺省 global（纯 top-M）、组内缺省
  * RRF k=60；rerank_model 为 rerank 策略的网关模型名（缺省服务端回落）；
  * 权重为逗号串 "a,b,c"（服务端 parse_weight_triple 按和归一）；
- * 未填即不携带，服务端回落。 */
+ * 未填即不携带，服务端回落。fusion（加权融合 2026-12-26）缺省不携带
+ * =RRF。 */
 export interface ClosedRankingConfig {
   strategies?: ClosedRankingStrategy[]
   retention?: 'global' | 'per_dir'
   rrf_k?: number
   rerank_model?: string
+  fusion?: ClosedRankingFusion
   max_tags?: number
   selection_threshold?: number
   sf_weights?: string
