@@ -459,6 +459,20 @@ def test_start_validation_400(client):
     assert _await_terminal(client, r3.json()["run_id"])["status"] == "succeeded"
 
 
+def test_start_run_accepts_recall_order_ranking(client):
+    """API 排序词表含 recall_order（2026-12-28 直通对照臂）：请求级
+    Literal 放行、run 正常收敛；组合腿在服务层 400（校验五，不占 busy）。"""
+    _seed_dataset_and_library(client)
+    ok = _start_run(client, ranking={"strategies": [{"type": "recall_order"}],
+                                     "retention": "global"})
+    assert ok.status_code == 200
+    assert _await_terminal(client, ok.json()["run_id"])["status"] == "succeeded"
+    combo = _start_run(client, ranking={"strategies": [
+        {"type": "recall_order"}, {"type": "relevance_est"}]})
+    assert combo.status_code == 400
+    assert "单独使用" in combo.json()["detail"]
+
+
 def test_start_busy_409(client, monkeypatch):
     """cap 准入（端点层，eval-concurrent 2026-12）：eval_max_active_runs=1
     时双发起跑——闸门 LLM 闸住首发 run → 第二发 409，detail 含「已达上限」

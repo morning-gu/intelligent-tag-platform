@@ -886,3 +886,76 @@ def test_meta_fusion_roundtrip():
     legacy = meta_config(resolve_eval_config(Settings(), None))
     assert "fusion" not in legacy["ranking"]
     assert config_from_meta(legacy).ranking_fusion is None
+
+
+# ---- recall_order 召回序直通（2026-12-28 对照臂） ----
+
+def test_recall_order_parse_single_leg():
+    """直通词表项解析：单腿 recall_order → RankStrategySpec("recall_order")
+    （参数字段缺省无语义——泛化解析零改动）。"""
+    cfg = resolve_eval_config(Settings(), {
+        "ranking": {"strategies": [{"type": "recall_order"}]}})
+    assert cfg.ranking_strategies == (RankStrategySpec("recall_order"),)
+
+
+def test_recall_order_combination_rejected():
+    """直通与其他排序腿混交 → 拒绝（不静默忽略多余腿）。"""
+    with pytest.raises(ValueError, match="单独使用"):
+        resolve_eval_config(Settings(), {
+            "ranking": {"strategies": [{"type": "recall_order"},
+                                       {"type": "relevance_est"}]}})
+
+
+def test_recall_order_per_dir_retention_rejected():
+    """直通 × per_dir 保留 → 拒绝（设计非目标：阈值语义依赖排序分数）。"""
+    with pytest.raises(ValueError, match="单独"):
+        resolve_eval_config(Settings(), {
+            "ranking": {"strategies": [{"type": "recall_order"}],
+                        "retention": "per_dir"}})
+
+
+def test_recall_order_mount_scopes_rejected():
+    """直通 × 挂载级粒度 → 拒绝（挂载打分段是独立 LLM 调用，破坏单调用
+    对照语义）。"""
+    with pytest.raises(ValueError, match="挂载"):
+        resolve_eval_config(Settings(), {
+            "ranking": {"strategies": [{"type": "recall_order"}]},
+            "target_scopes": ["scene"]})
+
+
+def test_recall_order_confidence_rejected():
+    """直通 × 置信度 → 拒绝（既有校验二覆盖：无 relevance_est——pin 防回归）。"""
+    with pytest.raises(ValueError, match="置信度"):
+        resolve_eval_config(Settings(), {
+            "ranking": {"strategies": [{"type": "recall_order"}]},
+            "confidence": {"enabled": True}})
+
+
+def test_recall_order_weighted_fusion_rejected():
+    """直通 × weighted 融合 → 拒绝（既有校验四覆盖：需 ≥2 路且
+    relevance_est 在场——pin）。"""
+    with pytest.raises(ValueError, match="加权融合"):
+        resolve_eval_config(Settings(), {
+            "ranking": {"strategies": [{"type": "recall_order"}],
+                        "fusion": {"type": "weighted"}}})
+
+
+def test_recall_order_meta_roundtrip():
+    """meta 往返保真（retry 场景 config_from_meta）：整 config 相等、
+    ranking_strategies 恰为单腿 recall_order。"""
+    cfg = resolve_eval_config(Settings(), {
+        "ranking": {"strategies": [{"type": "recall_order"}]}})
+    assert config_from_meta(meta_config(cfg)) == cfg
+    assert config_from_meta(meta_config(cfg)).ranking_strategies == (
+        RankStrategySpec("recall_order"),)
+
+
+def test_recall_order_rejects_extra_params():
+    """直通条目仅 type 有效（spec §3.1；词表纪律：参数不得静默忽略——
+    deferred minor 3 的严格修复）：带任意排序腿参数 → ValueError。"""
+    for entry in ({"type": "recall_order", "top_k": 5},
+                  {"type": "recall_order", "criterion": "audience"},
+                  {"type": "recall_order", "input_domain": "pool"}):
+        with pytest.raises(ValueError, match="仅 type 有效"):
+            resolve_eval_config(Settings(),
+                                {"ranking": {"strategies": [entry]}})

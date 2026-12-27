@@ -102,8 +102,11 @@ RANK_LLM_RANK: str = "llm_rank"
 # rerank_model：网关交叉编码器重排腿（2026-12-24，POST /rerank 连续分）
 RANK_RERANK_MODEL: str = "rerank_model"
 RERANK_MODEL_DEFAULT: str = "Qwen3-Rerank-4B"
+# recall_order：召回序直通（2026-12-28 对照臂）——零排序调用，最终输出
+# = 召回池原序前 max_tags；须单独使用（不参与 RRF/weighted 融合）。
+RANK_RECALL_ORDER: str = "recall_order"
 RANK_STRATEGIES: tuple[str, ...] = (RANK_RELEVANCE_EST, RANK_LLM_RANK,
-                                    RANK_RERANK_MODEL)
+                                    RANK_RERANK_MODEL, RANK_RECALL_ORDER)
 # llm_rank 腿参数（统一比较式重排腿 2026-12-25）：input_domain 输入域
 # （gated=组合 relevance_est 时吃过门序、单独使用无门控前提=全池——
 # legacy 语义；pool=恒全召回池，独立于相关性估计）；criterion 判据
@@ -366,6 +369,14 @@ def _parse_rank_specs(raw) -> tuple[RankStrategySpec, ...] | None:
             raise ValueError(
                 f"排序策略 type 需为 {'/'.join(RANK_STRATEGIES)}，"
                 f"当前: {kind!r}")
+        # 直通仅 type 有效（2026-12-28 收尾裁定）：参数不消费也不静默
+        # 忽略——带参数多为拼错意图，词表纪律要求显式报错
+        if (kind == RANK_RECALL_ORDER and any(
+                entry.get(k) is not None
+                for k in ("input_domain", "criterion", "top_k"))):
+            raise ValueError(
+                f"排序策略 {kind} 仅 type 有效：不消费"
+                " input_domain/criterion/top_k")
         input_domain = entry.get("input_domain")
         if (input_domain is not None
                 and input_domain not in RANK_INPUT_DOMAINS):
@@ -537,6 +548,25 @@ def resolve_eval_config(settings, partial: dict | None) -> ClosedRunConfig:
             raise ValueError(
                 "llm_rank input_domain=gated 需组合相关性估计"
                 "（无门控时请用 pool）")
+
+    # 交叉校验五（召回序直通 2026-12-28）：recall_order 须单独使用
+    # （直通无分数语义，进 RRF/weighted 融合无意义）；per_dir 保留不
+    # 适用（阈值语义依赖排序分数）；挂载级粒度拒绝（挂载打分段是独立
+    # LLM 调用，破坏单调用对照语义）。置信度（校验二）与 weighted
+    # （校验四）对直通的拒绝是既有逻辑的自然结果，不新增。
+    if ranking_specs is not None and any(
+            s.type == RANK_RECALL_ORDER for s in ranking_specs):
+        if len(ranking_specs) > 1:
+            raise ValueError(
+                "召回序直通须单独使用，不与其他排序策略组合")
+        if retention == RETENTION_PER_DIR:
+            raise ValueError(
+                "召回序直通须单独使用：per_dir 分目录保留不适用"
+                "（阈值语义依赖排序分数）")
+        if scopes and any(s in ("scene", "character") for s in scopes):
+            raise ValueError(
+                "召回序直通不适用挂载级粒度（挂载池打分段是独立 LLM"
+                " 调用，破坏单调用对照语义）")
 
     # 交叉校验四（加权融合 2026-12-26）：weighted 需 ≥2 路排序策略且
     # relevance_est 在场；权重和=1、键集=在场策略（缺省表按在场集落）。

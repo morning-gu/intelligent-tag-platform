@@ -196,8 +196,9 @@ from tagplatform.services.generation.closed.recall_strategies import (
     RecallContext, run_recall_strategies)
 from tagplatform.services.generation.closed.run_config import (
     _MAX_TAGS, FUSION_WEIGHTED, RANK_INPUT_GATED, RANK_LLM_RANK,
-    RANK_RERANK_MODEL, RANK_RELEVANCE_EST, RETENTION_PER_DIR,
-    STRATEGY_DIRECT, VECTOR_RECALL_TYPES, ClosedRunConfig, from_settings)
+    RANK_RECALL_ORDER, RANK_RERANK_MODEL, RANK_RELEVANCE_EST,
+    RETENTION_PER_DIR, STRATEGY_DIRECT, VECTOR_RECALL_TYPES,
+    ClosedRunConfig, from_settings)
 from tagplatform.services.generation.closed.scorer import (
     _MAX_SCORING_CHARACTERS, _batch_splits, extract_evidence, fuse_sevi,
     score_character_evidence, score_character_relevance, score_evidence,
@@ -599,7 +600,22 @@ def _produce_v2(spec, llm, trace: ProduceTrace | None, cfg: ClosedRunConfig,
         extra_orders.append(rerank_ids[:RERANK_MAX_K])
     if rerank_model_ids is not None:
         extra_orders.append(rerank_model_ids[:RERANK_MAX_K])
-    if ranking is not None and not extra_orders:
+    if RANK_RECALL_ORDER in rank_types:
+        # 召回序直通（2026-12-28 对照臂）：池序建行、sf 全 1（无分数
+        # 语义，与直选臂同构）——稳定排序保池序落盘，nDCG 读到池序；
+        # 零排序腿调用（单调用对照）。建行配套（verdict/legs/sevi）
+        # 模式同下方无 relevance_est 路径。
+        for cand in content_pool:
+            key = (cand.tag_id, SCOPE_CONTENT, "")
+            content_rows.append(SelectionRow(
+                sf=1.0, tag_id=cand.tag_id, dir_id=cand.dir_id,
+                applicability=0, evidence=[],
+                mount=Mount(SCOPE_CONTENT, spec.asset_id)))
+            verdict_by_key[key] = {"tag_id": cand.tag_id, "score": 0,
+                                   "reason": ""}
+            leg_scores_by_key[key] = {}
+            sevi_by_key[key] = 0.0
+    elif ranking is not None and not extra_orders:
         # 仅相关性估计：Sf 原样（>0.5 保底语义属 per_dir 保留策略）
         content_rows = list(ranking.rows)
         verdict_by_key = ranking.verdict_by_key
