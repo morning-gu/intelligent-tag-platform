@@ -140,6 +140,7 @@ semantic_similarity_score
 content_relevance_score
 content_relevance_reason
 evidence_reasons
+evidence_sufficiency_score
 semantic_quality_score
 semantic_quality_reason
 tag_value_score
@@ -160,6 +161,7 @@ quality_decision_reason
 - `evidence_sufficiency.scores` preserves `desc`, `dialogue`, and optional `visual` leg scores.
 - `evidence_sufficiency.reasons` preserves each evidence leg's model reason.
 - `evidence_sufficiency.normalized_score` uses the existing `fuse_sevi` normalization.
+`ProducedTag.evidence_sufficiency_score` stores that normalized value separately from `confidence`, because closed confidence post-processing may overwrite the producer's original confidence value.
 - `evidence` is the existing evidence list.
 
 The closed producer currently discards evidence-leg reasons after scoring. It must retain them in `ProducedTag.evidence_reasons`.
