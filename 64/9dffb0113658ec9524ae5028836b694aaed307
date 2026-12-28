@@ -1,0 +1,16 @@
+src/tagplatform/services/generation/persist.py
+  h_f5d871ef8629d3 30,39,106-107,247
+tests/test_persist.py
+  h_f5d871ef8629d3 39,231-239,241-243,245,247-252
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "649dffb0113658ec9524ae5028836b694aaed307",
+  "prompts": {},
+  "humans": {
+    "h_f5d871ef8629d3": {
+      "author": "g00619218 <guning1@huawei.com>"
+    }
+  }
+}
