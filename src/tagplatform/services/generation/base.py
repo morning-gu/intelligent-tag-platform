@@ -162,6 +162,21 @@ class ProducedTag:
     # ---- v6 增量（联网标签新流程）：产出标签的值类型 ----
     # None = 未标注（v5 产出行与旧任务行缺省；区别于空串）。
     tag_type: str | None = None
+    # ---- 审核详情投影（Task 2）：评审读数与判定随标签正典保存 ----
+    # None 表示该维度未产出；dict 与 bool 保持 producer 原始读数，
+    # build_review_detail 负责投影成 versioned JSON 契约。
+    semantic_similarity_score: float | None = None
+    content_relevance_score: int | None = None
+    content_relevance_reason: str | None = None
+    evidence_sufficiency_score: float | None = None
+    evidence_reasons: dict[str, str] | None = None
+    semantic_quality_score: int | None = None
+    semantic_quality_reason: str | None = None
+    tag_value_score: float | None = None
+    tag_value_scores: dict[str, int] | None = None
+    tag_value_reasons: dict[str, str] | None = None
+    quality_passed: bool | None = None
+    quality_decision_reason: str | None = None
 
 
 @dataclass

@@ -64,6 +64,26 @@ def test_round_trip_is_lossless():
     assert restored == tag
 
 
+def test_review_projection_round_trips():
+    tag = _full_tag()
+    tag.semantic_similarity_score = 0.83
+    tag.content_relevance_score = 4
+    tag.content_relevance_reason = "相关"
+    tag.evidence_sufficiency_score = 0.875
+    tag.evidence_reasons = {"desc": "描述", "dialogue": "台词"}
+    tag.semantic_quality_score = 4
+    tag.semantic_quality_reason = "语义"
+    tag.tag_value_score = 3.8
+    tag.tag_value_scores = {"presentation": 4, "search": 4}
+    tag.tag_value_reasons = {"presentation": "呈现", "search": "搜索"}
+    tag.quality_passed = True
+    tag.quality_decision_reason = "达标"
+
+    row = produced_tag_to_dict(tag, asset_id="tt001", asset_name="复仇者")
+    _, _, restored = produced_tag_from_dict(row)
+    assert restored == tag
+
+
 def test_round_trip_through_json_text():
     """经 json.dumps/loads（results.json 落盘形态）后仍无损。"""
     import json

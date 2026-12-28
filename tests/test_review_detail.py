@@ -3,6 +3,8 @@
 import json
 
 from tagplatform.services.generation.review_detail import parse_review_detail
+from tagplatform.services.generation.base import Evidence, ProducedTag
+from tagplatform.services.generation.review_detail import build_review_detail
 
 
 def test_parse_review_detail_populates_all_dimensions():
@@ -60,3 +62,39 @@ def test_parse_review_detail_rejects_wrong_version():
         assert "detail version" in str(exc)
     else:
         raise AssertionError("expected ValueError")
+
+
+def test_build_review_detail_from_produced_tag():
+    tag = ProducedTag(
+        origin="catalog", tag_id="tag_action", tag_name="动作",
+        candidate_type=None, candidate_description=None,
+        relevance_score=0.88, confidence=0.92,
+        evidence=[Evidence("scene_001", 1, 2, "证据")],
+        semantic_similarity_score=0.83,
+        content_relevance_score=4,
+        content_relevance_reason="相关",
+        evidence_sufficiency_score=0.875,
+        evidence_scores={"desc": 5, "dialogue": 4},
+        evidence_reasons={"desc": "描述", "dialogue": "台词"},
+    )
+    detail = build_review_detail(tag)
+    assert detail.score_dimensions.semantic_similarity.score == 0.83
+    assert detail.score_dimensions.content_relevance.normalized_score == 0.75
+    assert detail.score_dimensions.evidence_sufficiency.scores == {
+        "desc": 5, "dialogue": 4,
+    }
+    assert detail.quality_decision is None
+
+
+def test_build_review_detail_uses_generation_reason_for_websearch():
+    tag = ProducedTag(
+        origin="generated", tag_id=None, tag_name="获奖信息",
+        candidate_type=None, candidate_description="候选描述",
+        relevance_score=None, confidence=None,
+        evidence=[Evidence("scene_web", 0, 1, "来源证据",
+                           url="https://example.com")],
+        generation_reason="检索资料支持该获奖信息",
+    )
+    detail = build_review_detail(tag)
+    assert detail.score_dimensions.content_relevance.reason == "检索资料支持该获奖信息"
+    assert detail.score_dimensions.content_relevance.score is None

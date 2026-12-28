@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field, ValidationError
 
+from tagplatform.services.generation.base import ProducedTag
+
 
 class EvidenceDetail(BaseModel):
     scene_id: str
@@ -72,3 +74,60 @@ def parse_review_detail(raw: str | None) -> ReviewDetail:
     if detail.version != 1:
         raise ValueError("unsupported review detail version")
     return detail
+
+
+def _normalized_relevance(score: int | None) -> float | None:
+    return None if score is None else (score - 1) / 4
+
+
+def build_review_detail(tag: ProducedTag) -> ReviewDetail:
+    dimensions = ScoreDimensions()
+    if tag.semantic_similarity_score is not None:
+        dimensions.semantic_similarity = SemanticSimilarityDetail(
+            score=tag.semantic_similarity_score)
+    if (tag.content_relevance_score is not None
+            or tag.content_relevance_reason is not None
+            or tag.generation_reason is not None):
+        dimensions.content_relevance = ContentRelevanceDetail(
+            score=tag.content_relevance_score,
+            normalized_score=_normalized_relevance(tag.content_relevance_score),
+            reason=tag.content_relevance_reason or tag.generation_reason,
+        )
+    if (tag.evidence_sufficiency_score is not None
+            or tag.evidence_scores or tag.evidence_reasons):
+        dimensions.evidence_sufficiency = EvidenceSufficiencyDetail(
+            normalized_score=tag.evidence_sufficiency_score,
+            scores=tag.evidence_scores or {},
+            reasons=tag.evidence_reasons or {},
+        )
+    if (tag.semantic_quality_score is not None
+            or tag.semantic_quality_reason is not None):
+        dimensions.semantic_quality = SemanticQualityDetail(
+            score=tag.semantic_quality_score,
+            reason=tag.semantic_quality_reason,
+        )
+    if (tag.tag_value_score is not None or tag.tag_value_scores
+            or tag.tag_value_reasons):
+        dimensions.tag_value = TagValueDetail(
+            score=tag.tag_value_score,
+            scores=tag.tag_value_scores or {},
+            reasons=tag.tag_value_reasons or {},
+        )
+    decision = None
+    if tag.quality_passed is not None and tag.quality_decision_reason:
+        decision = QualityDecision(passed=tag.quality_passed,
+                                   reason=tag.quality_decision_reason)
+    return ReviewDetail(
+        evidence=[
+            EvidenceDetail(
+                scene_id=item.scene_id,
+                start_ms=item.start_ms,
+                end_ms=item.end_ms,
+                description=item.description,
+                url=item.url,
+            )
+            for item in tag.evidence
+        ],
+        score_dimensions=dimensions,
+        quality_decision=decision,
+    )
