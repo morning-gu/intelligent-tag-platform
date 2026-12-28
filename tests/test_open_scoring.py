@@ -494,8 +494,8 @@ def test_scene_judge_batches_by_scene_order_with_ids_and_scene_materials(content
     assert verdicts["s1_a"].score_pass is True and verdicts["s1_a"].evidence_scene_ids == ("s1",)
     assert verdicts["s2_a"].score_pass is False and verdicts["s2_a"].evidence_scene_ids == ()
     assert verdicts["s3_a"].score_pass is True and verdicts["s3_a"].evidence_scene_ids == ("s3",)
-    # 第一步质量按 content/scene 分 2 批，第二步相关性 content 1 批 + scene 首轮与补评 2 批，共 5 次调用
-    assert audit["usage"]["calls"] == 5
+    # 语义、价值各 2 批，相关性 content 1 批 + scene 首轮与补评 2 批，共 7 次调用
+    assert audit["usage"]["calls"] == 7
 
 
 def test_scene_scoring_chunks_by_batch_size_limit(content_fixture):
@@ -818,7 +818,7 @@ def test_catalog_candidate_level_matches_target_scope_except_web_derived(content
     assert audit["verdicts"]["m1"]["level"] == "scene"
 
 
-def test_two_step_judge_isolates_film_and_eliminates_low_quality_early(content_fixture):
+def test_three_step_judge_isolates_film_and_eliminates_low_quality_early(content_fixture):
     import re
     from types import SimpleNamespace
 
@@ -841,16 +841,23 @@ def test_two_step_judge_isolates_film_and_eliminates_low_quality_early(content_f
     ]
     rel_seen = []
 
-    class TwoStepClient:
+    class ThreeStepClient:
         def complete(self, messages, run_id, json_mode=True):
             system, body = messages[0]["content"], messages[-1]["content"]
             if system.startswith("## 开放标签纯文本质量评分"):
                 assert "绝密片名" not in body and "绝密剧情" not in body and "场景：" not in body
-                rows = [
-                    quality_review(1, semantics=4, values=(4, 4, 3)),
-                    quality_review(2, semantics=2, values=(4, 4, 4)),
-                    quality_review(3, semantics=4, values=(3, 3, 3)),
-                ]
+                if "仅评语义准确性" in system:
+                    assert "presentation" not in system and "语义差" in body
+                    rows = [
+                        dict(id=i, semantics=dict(score=score, reason="语义依据"), confidence=0.7)
+                        for i, score in enumerate((4, 2, 4), 1)
+                    ]
+                else:
+                    assert "仅评标签价值" in system and "semantics" not in system
+                    assert "语义差" not in body and "语义依据" not in body
+                    rows = [quality_review(1, values=(4, 4, 3)), quality_review(2, values=(3, 3, 3))]
+                    for row in rows:
+                        del row["semantics"]
                 return LLMResponse(json.dumps({"reviews": rows}), {}, {}, True)
             tags = re.findall(r"^- 标签：(.+)$", body, re.M)
             rel_seen.extend(tags)
@@ -865,12 +872,15 @@ def test_two_step_judge_isolates_film_and_eliminates_low_quality_early(content_f
     audit = {}
     verdicts = judge_candidates(
         SimpleNamespace(run_id="r", prompt_samples=None),
-        TwoStepClient(),
+        ThreeStepClient(),
         cands,
         material,
         (0.3, 0.4, 0.3),
         audit,
     )
+    assert [b["step"] for b in audit["trace"]["batches"]] == ["semantics", "value", "relevance"]
+    assert verdicts["ok"].confidence == 0.7
+    assert verdicts["bad_sem"].value is None and not verdicts["bad_sem"].value_scores
     assert rel_seen == ["好标签"]
     assert audit["trace"]["quality_eliminated"] == ["bad_sem", "bad_val"]
     assert verdicts["ok"].score_pass is True and verdicts["ok"].relevance == 5
@@ -892,7 +902,9 @@ def test_meme_quality_independent_of_evidence_scope(content_fixture, production)
 
     class Client:
         def complete(self, messages, run_id):
-            if messages[0]["content"] == OPEN_MEME_QUALITY_SCORING_PROMPT:
+            if "影片衍生热梗" in messages[0]["content"]:
+                if not production:
+                    assert messages[0]["content"] == OPEN_MEME_QUALITY_SCORING_PROMPT
                 row = quality_review(values=(2, 5, 1))
                 del row["recommendation"]
             else:
@@ -904,7 +916,7 @@ def test_meme_quality_independent_of_evidence_scope(content_fixture, production)
     verdict = run_sync(score(Client(), [item], material, None, "r", trace, production=production))["m"]
     assert verdict.score_pass and verdict.value == 3.8
     assert verdict.value_scores == {"presentation": 2, "search": 5}
-    assert [b["scope"] for b in trace["batches"]] == ["meme", target.scope]
+    assert [b["scope"] for b in trace["batches"]] == ["meme"] * (2 if production else 1) + [target.scope]
 
 
 def test_quality_step_routes_prompt_and_weights_by_scope(content_fixture):

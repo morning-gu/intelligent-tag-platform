@@ -15,6 +15,7 @@ from tagplatform.capabilities.prompts.open_review import (
     OPEN_SCENE_SCORING_RETRY_HINT,
     OPEN_SCORING_PROMPT,
     OPEN_SCORING_RETRY_HINT,
+    judge_text_prompt,
 )
 from tagplatform.services.content.rendering import messages
 
@@ -64,9 +65,13 @@ _QUALITY_PROMPTS = {
 }
 
 
-def build_open_quality_scoring_messages(items, *, scope="content", retry=False):
+def build_open_quality_scoring_messages(items, *, scope="content", step="quality", retry=False):
     blocks = ["\n".join(_quality_label(index, item)) for index, item in enumerate(items, 1)]
     block = "\n".join(["## 待评估标签", *blocks])
+    if step != "quality":
+        if retry:
+            block += "\n\n只重评本批编号，严格按本轮输出格式逐条返回。"
+        return messages(judge_text_prompt(scope, step), block)
     if retry:
         hint = (
             "只重评本批编号，每条返回 id、semantics、presentation、search、confidence，格式同上。"

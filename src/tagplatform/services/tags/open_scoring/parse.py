@@ -20,7 +20,7 @@ from tagplatform.services.tags.value_scoring import (
     resolve_weights,
 )
 
-from .decision import MAX_SCORE, MIN_SCORE, decide_quality, decide_with_evidence
+from .decision import MAX_SCORE, MIN_SCORE, OPEN_SCORE_FLOORS, decide_quality, decide_with_evidence
 from .evidence import select_open_scene_evidence
 from .messages import normalize_key
 from .types import JudgeVerdict, ScoringItem
@@ -77,12 +77,8 @@ class QualityResult:
         )
 
 
-class QualityRating(BaseModel):
+class TextRating(BaseModel):
     id: Annotated[StrictInt, Field(ge=1)]
-    semantics: Axis
-    presentation: Direction
-    search: Direction
-    recommendation: Direction | None = None
     confidence: float = Field(strict=True, ge=0, le=1)
 
     @field_validator("id", mode="before")
@@ -90,10 +86,28 @@ class QualityRating(BaseModel):
     def accept_integral_float(cls, value):
         return int(value) if type(value) is float and value.is_integer() else value
 
-    def evaluate(self, item: ScoringItem, weights) -> QualityResult:
+
+class SemanticRating(TextRating):
+    semantics: Axis
+
+    def evaluate(self, item):
         sem = self.semantics
         if not (item.desc or "").strip() and sem.score in (3, 4, 5):
             sem = Axis(score=None, reason="缺少释义")
+        floor = OPEN_SCORE_FLOORS["semantics"]
+        if sem.score is None:
+            return QualityResult(None, sem.reason, {}, {}, None, self.confidence, None, "无法判断：语义准确性")
+        passed = sem.score >= floor
+        reason = "语义准确性达标" if passed else f"语义准确性 {sem.score} < {floor}"
+        return QualityResult(sem.score, sem.reason, {}, {}, None, self.confidence, passed, reason)
+
+
+class ValueRating(TextRating):
+    presentation: Direction
+    search: Direction
+    recommendation: Direction | None = None
+
+    def evaluate_value(self, item, weights, semantic):
         directions = {
             "presentation": self.presentation,
             "search": self.search,
@@ -103,17 +117,21 @@ class QualityRating(BaseModel):
             del directions["recommendation"]
         scores = {k: direction.score for k, direction in directions.items()}
         value = aggregate_value_score(scores, resolve_weights(weights, item.quality_scope))
-        q_pass, q_reason = decide_quality(sem.score, value, scores)
+        q_pass, q_reason = decide_quality(semantic.semantics, value, scores)
         return QualityResult(
-            semantics=sem.score,
-            semantics_reason=sem.reason,
+            semantics=semantic.semantics,
+            semantics_reason=semantic.semantics_reason,
             value_scores=scores,
             value_reasons={k: directions[k].reason for k in scores},
             value=value,
-            confidence=self.confidence,
+            confidence=min(self.confidence, semantic.confidence),
             quality_pass=q_pass,
             quality_reason=q_reason,
         )
+
+
+class QualityRating(ValueRating, SemanticRating):
+    """独立评审一次返回语义和价值。"""
 
 
 class _BaseRelevanceRating(BaseModel):
@@ -256,8 +274,9 @@ def _group_rows(raw, items, *, by_id: bool):
     return grouped, pairs, dup_reason, unknown
 
 
-def parse_quality_batch(raw, items, weights):
+def parse_quality_batch(raw, items, weights, *, step="quality", semantics=None):
     """解析纯文本质量评分批次（按候选编号 id 回填）。"""
+    model = {"quality": QualityRating, "semantics": SemanticRating, "value": ValueRating}[step]
     grouped, pairs, dup_reason, extra = _group_rows(raw, items, by_id=True)
     if grouped is None:
         return {}, extra
@@ -268,18 +287,22 @@ def parse_quality_batch(raw, items, weights):
             invalid[item.candidate_id] = dup_reason if matches else "缺项"
             continue
         try:
-            rating = QualityRating.model_validate(matches[0])
+            rating = model.model_validate(matches[0])
+            if step == "semantics":
+                result[item.candidate_id] = rating.evaluate(item)
+                continue
             if item.quality_scope != "meme" and rating.recommendation is None:
                 invalid[item.candidate_id] = "recommendation"
                 continue
-            result[item.candidate_id] = rating.evaluate(item, weights)
+            semantic = semantics[item.candidate_id] if step == "value" else rating.evaluate(item)
+            result[item.candidate_id] = rating.evaluate_value(item, weights, semantic)
         except ValidationError as exc:
             invalid[item.candidate_id] = str(exc.errors()[0]["loc"])
     return result, dict(invalid=invalid, unknown=extra)
 
 
 def parse_relevance_batch(raw, items, known_ids, quality_by_id, *, by_id=False):
-    """解析带片源相关性取证批次，并与第一步质量结果合并为完整 JudgeVerdict。"""
+    """解析带片源相关性取证批次，并与前置质量结果合并为完整 JudgeVerdict。"""
     grouped, pairs, dup_reason, extra = _group_rows(raw, items, by_id=by_id)
     if grouped is None:
         return {}, extra

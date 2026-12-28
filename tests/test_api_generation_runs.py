@@ -439,9 +439,9 @@ def test_run_open_prompt_samples_captured_per_stage(client, tmp_path):
     run_id = resp.json()["run_id"]
 
     sample_dir = Path(client.app.state.settings.mtg_prompt_sample_dir)
-    # 默认 mock 流程跑到的五个阶段（Judge 拆分为质量与相关性两步，verify 需要疑似
+    # 默认 mock 流程跑到的六个阶段（Judge 分为语义、价值与相关性三步，verify 需要疑似
     # 库词的特殊构造触发，非本任务契约点）
-    for stage in ("stage1", "stage2", "judge_quality", "judge_relevance",
+    for stage in ("stage1", "stage2", "judge_semantics", "judge_value", "judge_relevance",
                   "semantic_dedup"):
         example = json.loads(
             (sample_dir / f"{stage}_example.json").read_text(encoding="utf-8"))
@@ -449,7 +449,7 @@ def test_run_open_prompt_samples_captured_per_stage(client, tmp_path):
         assert example["model"] == "mock-1"
         assert example["messages"]
         assert (sample_dir / f"{stage}_result.txt").read_text(encoding="utf-8")
-        if stage == "judge_quality":
+        if stage in ("judge_semantics", "judge_value"):
             assert "## 开放标签纯文本质量评分" in example["messages"][0]["content"]
         elif stage == "judge_relevance":
             assert "## 开放标签" in example["messages"][0]["content"]

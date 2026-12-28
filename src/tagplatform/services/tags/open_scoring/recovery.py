@@ -1,4 +1,4 @@
-"""生产评分和独立评审共用的两步评分（纯文本质量 -> 带片源相关性取证）与恢复预算。"""
+"""生产依次评分语义、价值与相关性，独立评审合并前两项。各轮独立恢复。"""
 
 import asyncio
 from collections import Counter
@@ -161,7 +161,7 @@ async def score(
     production=False,
     samples=None,
 ):
-    # 前置校验全部评分项的 Target，避免发完第一步质量评分后才因目标非法失败。
+    # 前置校验全部评分项的 Target，避免发完质量评分后才因目标非法失败。
     scene_order = {
         sid: idx for idx, (sid, _) in enumerate(getattr(material, "scene_texts", ()))
     }
@@ -188,48 +188,71 @@ async def score(
     found = {}
 
     # 质量口径独立于下一步取证范围，场景梗在定位场景前仍需全片取证。
-    quality_by_scope = []
-    for scope in ("content", "scene", "character", "meme"):
-        group = [item for item in items if item.quality_scope == scope]
-        groups = [
-            group[i : i + OPEN_SCORING_BATCH_SIZE]
-            for i in range(0, len(group), OPEN_SCORING_BATCH_SIZE)
+    empty_quality = []
+
+    async def text_phase(candidates, step, prefix, semantics=None):
+        quality_by_scope = []
+        for scope in ("content", "scene", "character", "meme"):
+            group = [item for item in candidates if item.quality_scope == scope]
+            groups = [
+                group[i : i + OPEN_SCORING_BATCH_SIZE]
+                for i in range(0, len(group), OPEN_SCORING_BATCH_SIZE)
+            ]
+            quality_by_scope.append((scope, groups))
+        quality_groups = [
+            (scope, rows) for scope, groups in quality_by_scope for rows in groups
         ]
-        quality_by_scope.append((scope, groups))
-    quality_groups = [
-        (scope, rows) for scope, groups in quality_by_scope for rows in groups
-    ]
-    quality_pending = [
-        Batch(i, rows, f"{run_id}:{stage}:q:{i}", scope=scope, step="quality")
-        for i, (scope, rows) in enumerate(quality_groups, 1)
-    ]
-    if production:
-        q_limits = {b.number: 3 * len(b.items) for b in quality_pending}
-    else:
-        q_limits = {
-            scope: 2 * (sum(len(rows) for rows in groups) + len(groups))
-            for scope, groups in quality_by_scope
-            if groups
-        }
-    trace["budget"] += sum(q_limits.values())
+        quality_pending = [
+            Batch(i, rows, f"{run_id}:{stage}:{prefix}:{i}", scope=scope, step=step)
+            for i, (scope, rows) in enumerate(quality_groups, 1)
+        ]
+        if production:
+            q_limits = {b.number: 3 * len(b.items) for b in quality_pending}
+        else:
+            q_limits = {
+                scope: 2 * (sum(len(rows) for rows in groups) + len(groups))
+                for scope, groups in quality_by_scope
+                if groups
+            }
+        trace["budget"] += sum(q_limits.values())
 
-    def _build_quality(batch, _record, retry):
-        request = build_open_quality_scoring_messages(
-            batch.items, scope=batch.scope, retry=retry
+        def _build_quality(batch, _record, retry):
+            request = build_open_quality_scoring_messages(
+                batch.items, scope=batch.scope, step=step, retry=retry
+            )
+            return request, lambda raw: parse_quality_batch(
+                raw, batch.items, weights, step=step, semantics=semantics
+            )
+
+        results = await _execute_phase(
+            client=client,
+            pending=quality_pending,
+            limits=q_limits,
+            production=production,
+            stage=stage,
+            records=records,
+            trace=trace,
+            samples=samples,
+            build_and_parse=_build_quality,
         )
-        return request, lambda raw: parse_quality_batch(raw, batch.items, weights)
 
-    quality_by_id = await _execute_phase(
-        client=client,
-        pending=quality_pending,
-        limits=q_limits,
-        production=production,
-        stage=stage,
-        records=records,
-        trace=trace,
-        samples=samples,
-        build_and_parse=_build_quality,
-    )
+        empty_quality.extend(
+            f"{prefix}:{n}"
+            for n, (_, rows) in enumerate(quality_groups, 1)
+            if not any(i.candidate_id in results for i in rows)
+        )
+        return results
+
+    if production:
+        semantics = await text_phase(items, "semantics", "sem")
+        passed = [i for i in items if (q := semantics.get(i.candidate_id)) and q.quality_pass]
+        quality_by_id = {cid: q for cid, q in semantics.items() if not q.quality_pass}
+        trace["semantics_eliminated"] = list(quality_by_id)
+        values = await text_phase(passed, "value", "val", semantics)
+        trace["value_eliminated"] = [cid for cid, q in values.items() if not q.quality_pass]
+        quality_by_id.update(values)
+    else:
+        quality_by_id = await text_phase(items, "quality", "q")
 
     relevance_items = []
     eliminated = []
@@ -244,7 +267,7 @@ async def score(
             eliminated.append(item.candidate_id)
     trace["quality_eliminated"] = eliminated
 
-    # 第二步：带片源与关键帧的相关性取证，仅对第一步达标的词执行，按 Target.scope 分流。
+    # 带片源与关键帧的相关性取证，仅对质量达标的词执行，按 Target.scope 分流。
     content_items = [i for i in relevance_items if i.target.scope == "content"]
     scene_items = [i for i in relevance_items if i.target.scope == "scene"]
     character_items = [i for i in relevance_items if i.target.scope == "character"]
@@ -346,11 +369,6 @@ async def score(
         found.update(rel_found)
 
     trace["unresolved"] = [i.candidate_id for i in items if i.candidate_id not in found]
-    empty_quality = [
-        f"q:{n}"
-        for n, (_, rows) in enumerate(quality_groups, 1)
-        if not any(i.candidate_id in quality_by_id for i in rows)
-    ]
     empty_relevance = [
         n
         for n, (_, rows) in enumerate(initial, 1)

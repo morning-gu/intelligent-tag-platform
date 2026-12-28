@@ -562,6 +562,14 @@ class MockLLMClient:
             out = _open_character_generation(body)
         elif first_message.startswith("## 开放标签纯文本质量评分"):
             out = _open_quality_scoring_output(body)
+            for row in out["reviews"]:
+                if "仅评语义准确性" in first_message:
+                    for key in ("presentation", "search", "recommendation"):
+                        row.pop(key)
+                elif "仅评标签价值" in first_message:
+                    row.pop("semantics")
+                if "影片衍生热梗" in first_message:
+                    row.pop("recommendation", None)
         elif first_message.startswith("## 开放标签角色级评分"):
             out = _open_character_scoring_output(body)
         elif first_message.startswith("## 开放标签场景级评分"):
