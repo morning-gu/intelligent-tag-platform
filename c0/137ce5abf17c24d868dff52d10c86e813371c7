@@ -1,0 +1,14 @@
+docs/superpowers/plans/2026-12-28-review-detail-workspace.md
+  h_f5d871ef8629d3 1-1792
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "c0137ce5abf17c24d868dff52d10c86e813371c7",
+  "prompts": {},
+  "humans": {
+    "h_f5d871ef8629d3": {
+      "author": "g00619218 <guning1@huawei.com>"
+    }
+  }
+}
