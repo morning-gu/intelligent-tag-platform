@@ -1,0 +1,22 @@
+src/tagplatform/services/generation/base.py
+  h_f5d871ef8629d3 165-179
+src/tagplatform/services/generation/results.py
+  h_f5d871ef8629d3 52-63,95-106
+src/tagplatform/services/generation/review_detail.py
+  h_f5d871ef8629d3 7-8,77-133
+tests/test_results_io.py
+  h_f5d871ef8629d3 67-86
+tests/test_review_detail.py
+  h_f5d871ef8629d3 6-7,65-100
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "ddaa6c3efce505edaf55789d2d8e03420bc3d26d",
+  "prompts": {},
+  "humans": {
+    "h_f5d871ef8629d3": {
+      "author": "g00619218 <guning1@huawei.com>"
+    }
+  }
+}
