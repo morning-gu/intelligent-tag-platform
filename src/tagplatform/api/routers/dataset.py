@@ -18,6 +18,7 @@ DatasetReader，零 DB 纯文件系统读）。错误映射（坏根 422 / 未�
 """
 
 from fastapi import APIRouter, Depends
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from tagplatform.api import get_dataset_root_state
@@ -89,3 +90,16 @@ def get_asset(
     未知资产/无 content.json/穿越形态 asset_id → 404（编排层映射）。
     """
     return content_orch.get_asset(state, asset_id)
+
+
+@router.get("/assets/{asset_id}/scenes/{scene_id}/keyframe")
+def get_scene_keyframe(
+    asset_id: str,
+    scene_id: str,
+    state: DatasetRootState = Depends(get_dataset_root_state),
+) -> FileResponse:
+    """单场景关键帧（帧序中位，缺失/非法 → 404）。"""
+    return FileResponse(
+        content_orch.get_scene_keyframe(state, asset_id, scene_id),
+        headers={"Cache-Control": "private, max-age=3600"},
+    )

@@ -10,6 +10,7 @@ DB 侧残余表与行由后续任务治理）。本模块现只服务
 - `set_dataset_root`   设置根（进程内 override，重启回落 settings 默认）
 - `list_assets`        可浏览资产清单（`data/<asset_id>/content.json` 扫描）
 - `get_asset`          单资产 ContentJSON（缺失/坏 JSON/穿越 → 404）
+- `get_scene_keyframe` 单场景关键帧（帧序中位，缺失/非法 → 404）
 
 内容管理和评测启动时共用 `settings.dataset_root`。内容管理把前端切换的
 目录保存在 `app.state.dataset_root_state`，浏览和普通生成从中选取数据集。
@@ -36,6 +37,7 @@ from pydantic import BaseModel
 
 from tagplatform.schemas.content import ContentJSON
 from tagplatform.services.content.dataset import DatasetReader
+from tagplatform.services.content.frames import read_scene_frames
 
 __all__ = [
     "DatasetAssetOut",
@@ -43,6 +45,7 @@ __all__ = [
     "DatasetRootState",
     "get_asset",
     "get_dataset_root",
+    "get_scene_keyframe",
     "list_assets",
     "set_dataset_root",
 ]
@@ -159,3 +162,18 @@ def get_asset(state: DatasetRootState, asset_id: str) -> ContentJSON:
     except (OSError, ValueError) as exc:
         raise HTTPException(status_code=404,
                             detail=f"资产不存在或不可读：{asset_id}（{exc}）") from None
+
+
+def get_scene_keyframe(state: DatasetRootState, asset_id: str,
+                       scene_id: str) -> Path:
+    """返回指定场景的关键帧（帧序列表中位帧）。"""
+    reader = DatasetReader(state.effective_root)
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", asset_id):
+        raise HTTPException(status_code=404, detail="资产不存在")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", scene_id):
+        raise HTTPException(status_code=404, detail="场景不存在")
+    frames = read_scene_frames(reader.asset_dir(asset_id),
+                                allow_short_name=True).get(scene_id)
+    if not frames:
+        raise HTTPException(status_code=404, detail="场景关键帧不存在")
+    return frames[len(frames) // 2]

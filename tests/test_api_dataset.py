@@ -197,6 +197,38 @@ def test_asset_detail_404_missing_and_unknown(client, tmp_path):
         "/api/v1/dataset/assets/tt9999").status_code == 404
 
 
+# ---------------------------------------------------------------- 场景关键帧
+
+
+def test_scene_keyframe_returns_middle_frame(client, tmp_path):
+    root = tmp_path / "ds"
+    _write_mini_dataset(root)
+    _set_root(client, root)
+    frames = Path(root) / "data" / "tt0000001" / "frames"
+    frames.mkdir(parents=True)
+    (frames / "scene_001_1.jpg").write_bytes(b"one")
+    (frames / "scene_001_2.jpg").write_bytes(b"two")
+    (frames / "scene_001_3.jpg").write_bytes(b"three")
+
+    resp = client.get(
+        "/api/v1/dataset/assets/tt0000001/scenes/scene_001/keyframe")
+    assert resp.status_code == 200
+    assert resp.content == b"two"
+    assert resp.headers["content-type"].startswith("image/")
+
+
+def test_scene_keyframe_missing_and_invalid(client, tmp_path):
+    root = tmp_path / "ds"
+    _write_mini_dataset(root)
+    _set_root(client, root)
+    assert client.get(
+        "/api/v1/dataset/assets/tt0000001/scenes/scene_999/keyframe"
+    ).status_code == 404
+    assert client.get(
+        "/api/v1/dataset/assets/..%2F..%2Fetc/scenes/scene_001/keyframe"
+    ).status_code == 404
+
+
 # ---------------------------------------------------------------- 穿越守卫
 
 
