@@ -1,0 +1,24 @@
+frontend/src/pages/review/ContentReviewWorkspace.css
+  h_f5d871ef8629d3 709-710,730-758
+frontend/src/pages/review/ContentReviewWorkspace.test.tsx
+  h_f5d871ef8629d3 4,39-44,83-98,204-220,259-262,284-286,332-430,443,445-446
+frontend/src/pages/review/ContentReviewWorkspace.tsx
+  h_f5d871ef8629d3 16,23-29,33,96-135,153-154,265-269,272-275,277,279-285,291-300,353-356,738-788,817-826,839,844,854,859,865-880,915-923
+frontend/src/pages/review/ReviewActionDialogs.tsx
+  h_f5d871ef8629d3 1-194
+frontend/src/pages/review/ReviewCenter.tsx
+  h_f5d871ef8629d3 44,165-166,172,175,183-184,190,193,636-643
+frontend/src/pages/review/useContentReviewWorkspace.ts
+  h_f5d871ef8629d3 26
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "82b15a73f5c92e8416fa1ca1370a7a720b39d2ae",
+  "prompts": {},
+  "humans": {
+    "h_f5d871ef8629d3": {
+      "author": "g00619218 <guning1@huawei.com>"
+    }
+  }
+}
