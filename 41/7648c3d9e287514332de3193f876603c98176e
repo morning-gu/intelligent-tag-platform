@@ -1,0 +1,20 @@
+src/tagplatform/services/generation/open/mount.py
+  h_f5d871ef8629d3 11,118-128
+src/tagplatform/services/generation/review_detail.py
+  h_f5d871ef8629d3 79-94
+tests/test_open_pipeline.py
+  h_f5d871ef8629d3 172-178,202-228,663-669
+tests/test_review_detail.py
+  h_f5d871ef8629d3 101-127
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "417648c3d9e287514332de3193f876603c98176e",
+  "prompts": {},
+  "humans": {
+    "h_f5d871ef8629d3": {
+      "author": "g00619218 <guning1@huawei.com>"
+    }
+  }
+}
