@@ -28,7 +28,7 @@
 ### 3.1 配置层（run_config.py）
 
 - `RANK_RECALL_ORDER: str = "recall_order"` 入 `RANK_STRATEGIES` 词表。
-- `RankStrategySpec` 条目仅 `type` 有效（不消费 input_domain/criterion/top_k）。
+- `RankStrategySpec` 条目仅 `type` 有效（不消费 input_domain/criterion/top_k；收尾裁定 2026-12-28：多余参数 ValueError——词表纪律「参数不得静默忽略」，防未来重构静默消费）。
 - 交叉校验新增：`recall_order` 在场时与其他排序策略互斥（单独使用）；`retention=per_dir` 时拒绝（非目标）；挂载级 target_scopes 时拒绝。
 - 既有校验自然覆盖：置信度开启须 relevance_est 在场（直通不含 → 拒）；weighted 融合须 ≥2 路且 relevance_est 在场（直通不满足 → 拒）。
 

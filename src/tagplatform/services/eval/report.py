@@ -286,11 +286,15 @@ def assemble_report(results: list[MovieResult],
     if isinstance(config, dict) and config.get("strategy") == "direct":
         report["strategy"] = "direct"
     # 召回序直通 run（ranking.strategies 含 recall_order）：说明行留痕。
-    # 字面量判定，同上不 import generation 包（分层红线）。
-    if isinstance(config, dict) and any(
-            s.get("type") == "recall_order"
-            for s in ((config.get("ranking") or {}).get("strategies")
-                      or []) if isinstance(s, dict)):
+    # 字面量判定，同上不 import generation 包（分层红线）。触发面=实际
+    # 使用（direct run 不执行排序，不出说明行）；ranking 子组非 dict
+    # （手工改/外来 meta）按无留痕处理——docstring「不抛异常」契约。
+    ranking_cfg = (config.get("ranking")
+                   if isinstance(config, dict) else None)
+    if (isinstance(ranking_cfg, dict) and config.get("strategy") != "direct"
+            and any(s.get("type") == "recall_order"
+                    for s in (ranking_cfg.get("strategies") or [])
+                    if isinstance(s, dict))):
         report["ranking_passthrough"] = True
     return report
 

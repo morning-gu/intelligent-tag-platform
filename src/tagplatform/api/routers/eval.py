@@ -101,8 +101,9 @@ class RankStrategyIn(BaseModel, extra="forbid"):
     llm_rank 腿三参数（统一比较式重排腿 2026-12-25，仅该腿消费）：
     input_domain（gated=过门口径缺省 / pool=全召回池）、criterion
     （relevance=内容相关缺省 / audience=观众认可）、top_k（输出条数，
-    缺省 20）。recall_order 召回序直通（2026-12-28 对照臂）：无参数
-    语义，须单独使用（组合/per_dir/挂载级在服务层校验五 400）。"""
+    缺省 20）。recall_order 召回序直通（2026-12-28 对照臂）：仅 type
+    有效（多余参数服务层 400），须单独使用（组合/per_dir/挂载级在
+    服务层校验五 400）。"""
 
     type: Literal["relevance_est", "llm_rank", "rerank_model", "recall_order"]
     input_domain: Literal["gated", "pool"] | None = None

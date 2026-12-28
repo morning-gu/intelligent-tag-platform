@@ -369,6 +369,14 @@ def _parse_rank_specs(raw) -> tuple[RankStrategySpec, ...] | None:
             raise ValueError(
                 f"排序策略 type 需为 {'/'.join(RANK_STRATEGIES)}，"
                 f"当前: {kind!r}")
+        # 直通仅 type 有效（2026-12-28 收尾裁定）：参数不消费也不静默
+        # 忽略——带参数多为拼错意图，词表纪律要求显式报错
+        if (kind == RANK_RECALL_ORDER and any(
+                entry.get(k) is not None
+                for k in ("input_domain", "criterion", "top_k"))):
+            raise ValueError(
+                f"排序策略 {kind} 仅 type 有效：不消费"
+                " input_domain/criterion/top_k")
         input_domain = entry.get("input_domain")
         if (input_domain is not None
                 and input_domain not in RANK_INPUT_DOMAINS):

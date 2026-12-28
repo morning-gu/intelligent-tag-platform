@@ -948,3 +948,14 @@ def test_recall_order_meta_roundtrip():
     assert config_from_meta(meta_config(cfg)) == cfg
     assert config_from_meta(meta_config(cfg)).ranking_strategies == (
         RankStrategySpec("recall_order"),)
+
+
+def test_recall_order_rejects_extra_params():
+    """直通条目仅 type 有效（spec §3.1；词表纪律：参数不得静默忽略——
+    deferred minor 3 的严格修复）：带任意排序腿参数 → ValueError。"""
+    for entry in ({"type": "recall_order", "top_k": 5},
+                  {"type": "recall_order", "criterion": "audience"},
+                  {"type": "recall_order", "input_domain": "pool"}):
+        with pytest.raises(ValueError, match="仅 type 有效"):
+            resolve_eval_config(Settings(),
+                                {"ranking": {"strategies": [entry]}})
