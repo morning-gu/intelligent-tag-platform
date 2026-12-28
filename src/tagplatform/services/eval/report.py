@@ -70,6 +70,12 @@ NOTE_SILVER = (
 NOTE_DIRECT = (
     "整库直选 run：产出标签分数相同（均为 1），落盘顺序为标签 ID 顺序；"
     "nDCG 与 Spearman 两栏不反映模型给出的排序，P、R 各表不受影响。")
+# 召回序直通 run 的报告说明（NOTE_DIRECT 同款机制）：直通行 sf 全 1、
+# 落盘序 = 召回池原序（稳定排序保持建行序）；θ 列数值 = 无阈直取口径。
+NOTE_RECALL_ORDER = (
+    "召回序直通 run：排序分数无语义（全部为 1），P/R 各表的 θ 列为"
+    "无阈直取口径；输出序 = 召回池原序，nDCG 与 Spearman 反映召回池"
+    "序质量。")
 
 # metrics.csv 长表列（报告重设计 schema v2：三节长表——grid / n_grid / ndcg；
 # n_mult = N 倍数、lo/hi = 分级门（连续行为空）；Excel/后续分析消费）
@@ -279,6 +285,13 @@ def assemble_report(results: list[MovieResult],
     config = meta.get("config")
     if isinstance(config, dict) and config.get("strategy") == "direct":
         report["strategy"] = "direct"
+    # 召回序直通 run（ranking.strategies 含 recall_order）：说明行留痕。
+    # 字面量判定，同上不 import generation 包（分层红线）。
+    if isinstance(config, dict) and any(
+            s.get("type") == "recall_order"
+            for s in ((config.get("ranking") or {}).get("strategies")
+                      or []) if isinstance(s, dict)):
+        report["ranking_passthrough"] = True
     return report
 
 
@@ -340,6 +353,8 @@ def render_report_md(report: dict) -> str:
         lines += [f"> ⚠ {report['warning']}", ""]
     if report.get("strategy") == "direct":
         lines += [f"> ℹ {NOTE_DIRECT}", ""]
+    if report.get("ranking_passthrough"):
+        lines += [f"> ℹ {NOTE_RECALL_ORDER}", ""]
     acc = report["sample_accounting"]
     lines += [
         (f"样本核算：共 {acc['total']} 部——成功 {acc['ok']}、失败"

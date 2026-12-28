@@ -1641,6 +1641,36 @@ def test_report_no_strategy_key_without_direct_trace(config):
     assert "整库直选" not in render_report_md(report)
 
 
+# ---- recall_order 召回序直通说明行（2026-12-28 对照臂） ----
+
+def test_report_note_recall_order_present():
+    """直通 run 的报告带 ranking_passthrough 键与说明行（无阈直取口径
+    标注——排序分数全 1 的语义随行说清）。"""
+    results = [_movie("m1", [_prow("t1", 1.0), _prow("t2", 1.0)])]
+    report = assemble_report(
+        results, _GT2, _UNIVERSE, (0.5,), (5,),
+        meta=_meta(config={"ranking": {"strategies": [
+            {"type": "recall_order"}]}}))
+    assert report["ranking_passthrough"] is True
+    md = render_report_md(report)
+    assert "召回序直通 run" in md and "无阈直取" in md
+
+
+def test_report_note_recall_order_absent_for_normal_ranking():
+    """普通排序组合（含直选 run）不带直通键与说明行——触发面恰为
+    ranking.strategies 含 recall_order。"""
+    results = [_movie("m1", [_prow("t1", 1.0)])]
+    for config in ({"ranking": {"strategies": [
+                        {"type": "relevance_est"}, {"type": "llm_rank"}]}},
+                   {"strategy": "direct"},
+                   {"ranking": {"strategies": [
+                       {"type": "llm_rank"}]}}):
+        report = assemble_report(results, _GT2, _UNIVERSE, (0.5,), (5,),
+                                 meta=_meta(config=config))
+        assert "ranking_passthrough" not in report
+        assert "召回序直通" not in render_report_md(report)
+
+
 @pytest.mark.parametrize("version,expected", [
     (None, "prompt 暂无"),  # 没有 prompt 版本留痕：「暂无」前面也不加「v」
     (True, "prompt True"),  # bool 是 int 的子类，不算整数版本
