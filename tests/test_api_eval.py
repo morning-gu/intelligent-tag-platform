@@ -2661,6 +2661,7 @@ def test_open_run_applies_same_generation_policy_as_a_production_task(client):
         # max_tags 未设以 None 留痕（拍板 1：dataclass 默认 None=未设，
         # 开放侧回落现状 10/2，不把缺省当显式值参与 Top-N 派生）
         "max_tags_per_dir": 0, "max_tags": None, "search_provider": "bocha",
+        "search_providers": None,
         "target_scopes": None, "catalog_hits_consume_quota": True,
         "web_memes_enabled": None, "web_memes_provider": None,
         "film_references_enabled": False, "film_references_dataset_root": None,

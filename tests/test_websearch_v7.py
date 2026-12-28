@@ -32,6 +32,7 @@ from tagplatform.services.generation.websearch.prompts import (
     BAIDU_SEARCH_TOOL_SCHEMA,
     DOUBAN_AWARDS_TOOL_SCHEMA,
     MAX_TOOL_ROUNDS_V7,
+    WIKIPEDIA_SEARCH_TOOL_SCHEMA,
     WEBSEARCH_SUMMARY_RETRY_HINT,
     WEBSEARCH_V7_FORCE_FINALIZE_HINT,
     WEBSEARCH_V7_MARKER,
@@ -314,6 +315,58 @@ def test_v7_baidu_tool_executable(content_fixture):
     award = audit["directories"][0]
     assert award["tool_rounds"][0]["tool"] == "baidu_search"
     assert award["hits"][0]["url"] == "https://b.test/x"
+    assert out
+
+
+def test_v7_multi_provider_tool_loop(content_fixture):
+    """多选口径端到端：policy.search_providers 列表逐家下发，模型可调
+    列表里任意一家的工具（本用例调 wikipedia_search 走维基腿）；
+    未勾 douban → 工具表无 douban_awards；audit 留痕 providers 列表。"""
+    _seed_library_v7()
+
+    class _WikiFirstLLM(_AgentLLM):
+        def complete(self, messages, run_id, json_mode=True):
+            if not any(m.get("role") == "tool" for m in messages):
+                resp = LLMResponse(content="", usage={},
+                                   raw={}, ok=True, tool_calls=[{
+                                       "id": "t-wiki", "type": "function",
+                                       "function": {"name": "wikipedia_search",
+                                                    "arguments": json.dumps(
+                                                        {"query": "《示例电影》改编来源"},
+                                                        ensure_ascii=False)}}])
+                self.turns.append([dict(m) for m in messages])
+                return resp
+            return super().complete(messages, run_id)
+
+    def wiki_transport(url, headers, body):
+        calls.append({"url": url, "body": dict(
+            p.split("=", 1) for p in body.decode("utf-8").split("&")
+            if "=" in p)})
+        page = {"index": 1, "title": "示例电影", "snippet": "改编自同名小说。",
+                "fullurl": "https://zh.wikipedia.org/wiki/示例电影",
+                "timestamp": "2026-12-01T00:00:00Z", "wordcount": 100,
+                "pageid": 42}
+        return 200, json.dumps({"query": {"pages": [page]}})
+
+    calls: list[dict] = []
+    audit, llm = {}, _WikiFirstLLM()
+    out = _produce_v7(
+        content_fixture, wiki_transport, llm,
+        policy=GenerationPolicy(dir_ids=["dir_award"], websearch_flow="v7",
+                                search_provider="bocha",
+                                search_providers=["bocha", "wikipedia"]),
+        audit=audit)
+    # 维基腿命中（form-encoded 参数透传：gsrsearch 为 percent-encode 值）
+    assert len(calls) == 1
+    import urllib.parse as _up
+    assert _up.unquote_plus(calls[0]["body"]["gsrsearch"]) == "《示例电影》改编来源"
+    # 未勾 douban → 工具表无 douban_awards（审计轮次只记 wikipedia_search）
+    award = audit["directories"][0]
+    assert award["tool_rounds"][0]["tool"] == "wikipedia_search"
+    assert award["tool_rounds"][0]["hit_count"] == 1
+    # audit 留痕：providers 列表（多选 join 口径）
+    assert audit["providers"] == ["bocha", "wikipedia"]
+    assert audit["provider"] == "bocha、wikipedia"
     assert out
 
 
@@ -725,10 +778,11 @@ def test_v7_unknown_tool_feedback(content_fixture):
 
 
 def test_v7_client_swaps_to_function_calling_client():
-    """v7 换装：镜像主 LLM 参数 + **选中供应商单个**工具 schema +
+    """v7 换装：镜像主 LLM 参数 + 选中供应商的工具 schema（单选/多选）+
     tool_choice="auto" + 不设 max_tokens + inflight_sem 继承（llm 须为
     真实 OpenAIClient——生产链 produce 收到的恒是 make_llm_client 产物，
-    其余替身原样复用）。豆瓣获奖页 schema 随开关并列下发（默认开）。"""
+    其余替身原样复用）。豆瓣获奖页 schema 随开关并列下发（默认开），
+    多选口径改为按勾选+开关双门控。"""
     from types import SimpleNamespace
 
     from tagplatform.capabilities.llm import OpenAIClient
@@ -753,7 +807,7 @@ def test_v7_client_swaps_to_function_calling_client():
     assert swapped.max_tokens is None
     assert swapped.inflight_sem is inflight
     assert swapped.extra_body == {"chat_template_kwargs": {"enable_thinking": False}}
-    # 选中 baidu → baidu schema + 豆瓣腿（不双开供应商）
+    # 选中 baidu → baidu schema + 豆瓣腿（单选口径不双开供应商）
     swapped_baidu = WebSearchProducer()._client(settings, llm, flow="v7",
                                                 provider="baidu")
     assert swapped_baidu.tools == [BAIDU_SEARCH_TOOL_SCHEMA,
@@ -764,9 +818,46 @@ def test_v7_client_swaps_to_function_calling_client():
                  bocha_search_mode="web", douban_awards_enabled=False,
                  _env_file=None), llm, flow="v7", provider="bocha")
     assert no_douban.tools == [BOCHA_SEARCH_TOOL_SCHEMA]
-    # 供应商无 v7 schema（wikipedia）→ 原样复用（不下发工具）
-    assert WebSearchProducer()._client(
-        settings, llm, flow="v7", provider="wikipedia") is llm
+    # wikipedia 有 v7 schema（多选口径）→ 下发 wikipedia schema
+    wiki = WebSearchProducer()._client(settings, llm, flow="v7",
+                                        provider="wikipedia")
+    assert wiki is not llm
+    assert wiki.tools == [WIKIPEDIA_SEARCH_TOOL_SCHEMA,
+                          DOUBAN_AWARDS_TOOL_SCHEMA]
+    # 非所有供应商 key 缺失时仍下发（多选：bocha key 缺失 → wikipedia 仍下发）
+    no_bocha_key = Settings(
+        bocha_search_api_key="", bocha_search_mode="web",
+        baidu_search_api_key="baidu-key",
+        douban_awards_enabled=False, _env_file=None)
+    mixed = WebSearchProducer()._client(
+        no_bocha_key, llm, flow="v7", providers=["bocha", "wikipedia"])
+    assert mixed is not llm
+    assert mixed.tools == [WIKIPEDIA_SEARCH_TOOL_SCHEMA]
+    # 多选组合：bocha+baidu+wikipedia schema 并列下发（未勾 douban → 不带豆瓣）
+    multi = WebSearchProducer()._client(
+        settings, llm, flow="v7", providers=["bocha", "baidu", "wikipedia"])
+    assert multi is not llm
+    assert multi.tools == [BOCHA_SEARCH_TOOL_SCHEMA,
+                           BAIDU_SEARCH_TOOL_SCHEMA,
+                           WIKIPEDIA_SEARCH_TOOL_SCHEMA]
+    # 多选勾了 douban（开关开）→ 豆瓣 schema 追加
+    multi_douban = WebSearchProducer()._client(
+        settings, llm, flow="v7",
+        providers=["bocha", "douban"])
+    assert multi_douban.tools == [BOCHA_SEARCH_TOOL_SCHEMA,
+                                  DOUBAN_AWARDS_TOOL_SCHEMA]
+    # 多选勾了 douban 但开关关 → 硬禁用（豆瓣 schema 不下发）
+    multi_douban_off = WebSearchProducer()._client(
+        Settings(bocha_search_api_key="bocha-key", bocha_search_mode="web",
+                 douban_awards_enabled=False, _env_file=None),
+        llm, flow="v7", providers=["bocha", "douban"])
+    assert multi_douban_off.tools == [BOCHA_SEARCH_TOOL_SCHEMA]
+    # 多选全无 schema（key 全缺失且未勾豆瓣）→ 原样复用（不下发工具）
+    empty = WebSearchProducer()._client(
+        Settings(bocha_search_api_key="", baidu_search_api_key="",
+                 douban_awards_enabled=False, _env_file=None),
+        llm, flow="v7", providers=["bocha", "baidu"])
+    assert empty is llm
     # 非 OpenAIClient 替身（自带 v7 工具循环语义）→ 原样复用
     plain = SimpleNamespace(model="stub")
     assert WebSearchProducer()._client(settings, plain, flow="v7") is plain
@@ -788,10 +879,10 @@ def test_v7_client_reuses_llm_for_mock_and_zero_network():
 
 
 def test_v7_tools_single_provider_registration():
-    """工具表二选一：`_v7_tools` 只注册 policy.search_provider 选中的一家
-    （bocha 选中时 bocha key 缺失 → 搜索腿空，即使 baidu key 在也不回退；
-    baidu 同理；wikipedia 无 v7 工具 → 搜索腿空）。豆瓣获奖页腿随开关
-    恒注册（默认开，与供应商选择正交）。"""
+    """工具表按选中供应商注册：`_v7_tools` 只注册 policy.search_provider
+    选中的一家（bocha 选中时 bocha key 缺失 → 搜索腿空，即使 baidu key 在
+    也不回退；baidu 同理）。wikipedia 免密钥 → 有 v7 工具（mediawiki）。
+    豆瓣获奖页腿随开关恒注册（默认开，与供应商选择正交）。"""
     producer = WebSearchProducer()
     both_keys = Settings(bocha_search_api_key="bocha-key",
                          bocha_search_mode="web",
@@ -817,9 +908,47 @@ def test_v7_tools_single_provider_registration():
                  baidu_search_api_key="", bocha_search_mode="web",
                  douban_awards_enabled=False,
                  _env_file=None), "bocha")) == ["bocha_search"]
-    # wikipedia 在 v7 无 function 工具 → 仅豆瓣腿
-    assert list(producer._v7_tools(both_keys, "wikipedia")) == [
-        "douban_awards"]
+    # wikipedia 免密钥 → wikipedia_search + douban_awards
+    wiki_tools = producer._v7_tools(both_keys, "wikipedia")
+    assert list(wiki_tools) == ["wikipedia_search", "douban_awards"]
+    assert wiki_tools["wikipedia_search"].name == "mediawiki_search"
+
+
+def test_v7_tools_multi_provider_registration():
+    """多选口径：providers 列表逐家注册（bocha+baidu+wikipedia 并列），
+    豆瓣按勾选+开关双门控——未勾选不注册（显式多选 run 不默认带豆瓣）；
+    单家 key 缺失只影响该家（其余家照常注册）。"""
+    producer = WebSearchProducer()
+    both_keys = Settings(bocha_search_api_key="bocha-key",
+                         bocha_search_mode="web",
+                         baidu_search_api_key="baidu-key",
+                         _env_file=None)
+    # bocha+baidu+wikipedia 多选 → 三家并列，未勾 douban → 不带豆瓣
+    tools = producer._v7_tools(both_keys, providers=[
+        "bocha", "baidu", "wikipedia"])
+    assert list(tools) == ["bocha_search", "baidu_search", "wikipedia_search"]
+    # 勾 douban（开关默认开）→ douban_awards 注册
+    tools_douban = producer._v7_tools(both_keys, providers=[
+        "bocha", "douban"])
+    assert list(tools_douban) == ["bocha_search", "douban_awards"]
+    # 勾 douban 但开关关 → 硬禁用
+    tools_douban_off = producer._v7_tools(
+        Settings(bocha_search_api_key="bocha-key", bocha_search_mode="web",
+                 douban_awards_enabled=False, _env_file=None),
+        providers=["bocha", "douban"])
+    assert list(tools_douban_off) == ["bocha_search"]
+    # 单家 key 缺失 → 该家跳过、其余家照常
+    tools_partial = producer._v7_tools(
+        Settings(bocha_search_api_key="", bocha_search_mode="web",
+                 baidu_search_api_key="baidu-key", _env_file=None),
+        providers=["bocha", "baidu", "wikipedia"])
+    assert list(tools_partial) == ["baidu_search", "wikipedia_search"]
+    # 未知供应商 → 留痕不注册（ValueError 被捕获）
+    tools_unknown = producer._v7_tools(both_keys, providers=["xprovider"])
+    assert list(tools_unknown) == []
+    # 纯 wikipedia 多选 → 只有 wikipedia_search
+    tools_wiki_only = producer._v7_tools(both_keys, providers=["wikipedia"])
+    assert list(tools_wiki_only) == ["wikipedia_search"]
 
 
 def test_v7_site_include_defaults(content_fixture):

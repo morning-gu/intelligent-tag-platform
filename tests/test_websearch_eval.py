@@ -1076,6 +1076,26 @@ def test_policy_search_provider_flows_to_meta(websearch_setup):
     assert report["calibre"]["keyword_source"] == "custom"
 
 
+def test_policy_search_providers_flows_to_meta_and_calibre(websearch_setup):
+    """多选口径：policy.search_providers 列表落 meta 留痕，报告 calibre
+    的 search_provider 归一为 join 串（如「bocha、baidu」）。"""
+    from tagplatform.services.generation.base import GenerationPolicy
+
+    svc, _ = websearch_setup()
+    run_id = svc.start("websearch", {"mode": "all"},
+                       library=try_load_library(),
+                       wait=True, policy=GenerationPolicy(
+                           search_provider="bocha",
+                           search_providers=["bocha", "baidu"],
+                           websearch_flow="v7"))
+    meta = _read_meta(svc, run_id)
+    assert meta["policy"]["search_providers"] == ["bocha", "baidu"]
+    assert meta["policy"]["search_provider"] == "bocha"
+    report = json.loads((_run_dir(svc, run_id) / "report.json")
+                       .read_text(encoding="utf-8"))
+    assert report["calibre"]["search_provider"] == "bocha、baidu"
+
+
 def test_v5_flow_run_meta_prompt_without_keyword_source(websearch_setup):
     """旧流程（v5）起跑：meta["prompt"] 记 websearch-v5 / flow=v5（F3），
     且不带 keyword_source 键——关键字来源是 v6 专属口径（F4）。"""

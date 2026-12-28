@@ -27,10 +27,15 @@ export type WebSearchFlow = 'v5' | 'v6' | 'v7'
  * v7 检索词由模型自主决定，不消费该字段）。 */
 export type WebSearchKeywordSource = 'custom' | 'generated'
 
-/** 起跑请求体（与后端 StartWebSearchRunRequest 一致）。policy 仅放开
- * search_provider 与 websearch_flow / websearch_keyword_source（表单「流程」
- * 三选一映射成后两字段），其余策略（含并发度）走服务端默认——表单不再
- * 暴露并发度字段。三路径输入（数据层重构 Task 10/13）同闭环：
+/** 联网搜索供应商多选（v7 function calling 把各家工具 schema 并列下发；
+ * douban 是豆瓣获奖页直查增益腿——勾选且全局开关开才注册）。 */
+export type WebSearchProviderId = 'bocha' | 'baidu' | 'wikipedia' | 'douban'
+
+/** 起跑请求体（与后端 StartWebSearchRunRequest 一致）。policy 放开
+ * search_provider / search_providers（多选，v7 并列下发；v5/v6 取第一家）
+ * 与 websearch_flow / websearch_keyword_source（表单「流程」三选一映射
+ * 成后两字段），其余策略（含并发度）走服务端默认——表单不再暴露并发度
+ * 字段。三路径输入（数据层重构 Task 10/13）同闭环：
  * library_xlsx_path 必填（类型层钉死——评测链零 DB，库装配唯一来源就是
  * 这份 xlsx）、gt_path 兼容可选（UI 不再填——选数据集即选真值，服务端按
  * root/gt/{dataset}.csv 推导；显式给出时以该文件为准）、dataset_root 留空
@@ -40,6 +45,7 @@ export interface StartWebSearchRunRequest {
   movies: MovieSelection
   policy?: {
     search_provider?: 'bocha' | 'baidu' | 'wikipedia'
+    search_providers?: WebSearchProviderId[]
     websearch_flow?: WebSearchFlow
     websearch_keyword_source?: WebSearchKeywordSource
   }

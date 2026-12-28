@@ -48,6 +48,12 @@ class GenerationPolicy:
     - `search_provider`：联网搜索供应商（`bocha` | `baidu` |
       `wikipedia`，仅 websearch 使用）——由前端在联网搜索模式下选择，
       落 policy_json 留痕，重试同一任务时沿用原供应商；
+    - `search_providers`：联网搜索供应商多选（v7 function calling
+      智能体把各家工具 schema 并列下发，仅 websearch 评测任务使用；
+      可选 `bocha` | `baidu` | `wikipedia` | `douban`）——None 走
+      `search_provider` 单供应商旧口径（打标任务/旧评测）；显式列表
+      时 v7 逐家注册搜索工具（豆瓣按勾选与全局开关双门控），v5/v6
+      取第一家单发。落 policy_json 留痕，重试沿用；
     - `web_memes_provider`：开放模式开启网络热梗搜索时指定的供应商
       （`qianfan` | `bocha`）；
     - `websearch_flow`：联网搜索流程版本（`v7` function calling 智能体 |
@@ -71,6 +77,10 @@ class GenerationPolicy:
     catalog_hits_consume_quota: bool = True
     max_tags_per_dir: int = 0
     search_provider: str = "bocha"
+    # 联网搜索供应商多选（v7 并列下发、v5/v6 取第一家）：None = 旧单供应商
+    # 口径（打标任务/旧评测 meta 无此键，retry 反解 GenerationPolicy(**meta)
+    # 天然回落 None），显式列表才进入多选语义
+    search_providers: list[str] | None = None
     generation_batch: OpenGenerationBatch | None = None
     web_memes_enabled: bool | None = None
     web_memes_provider: str | None = None

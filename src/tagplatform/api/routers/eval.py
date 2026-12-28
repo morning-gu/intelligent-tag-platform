@@ -298,11 +298,22 @@ class WebSearchRunPolicyRequest(BaseModel):
     搜索供应商与流程开关——`websearch_flow`（v7 function calling 智能体 |
     v6 新流程 | v5 旧流程对照基线）、`websearch_keyword_source`（custom
     定制关键字 | generated 生成关键字，仅 v6 生效，v7 检索词由模型自主
-    决定）。"""
+    决定）。`search_providers` 是 v7 的供应商多选（bocha/baidu/wikipedia/
+    douban 任意组合，tools 并列下发；v5/v6 取第一家单发）；空列表拒绝
+    （至少选一家）。"""
 
     search_provider: Literal["bocha", "baidu", "wikipedia"] | None = None
+    search_providers: (
+        list[Literal["bocha", "baidu", "wikipedia", "douban"]] | None
+    ) = None
     websearch_flow: Literal["v5", "v6", "v7"] | None = None
     websearch_keyword_source: Literal["custom", "generated"] | None = None
+
+    @model_validator(mode="after")
+    def _reject_empty_providers(self) -> "WebSearchRunPolicyRequest":
+        if self.search_providers is not None and not self.search_providers:
+            raise ValueError("search_providers 不能为空：至少选择一家搜索供应商")
+        return self
 
 
 class StartWebSearchRunRequest(BaseModel):
