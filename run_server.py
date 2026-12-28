@@ -11,9 +11,14 @@ create_app() 内注册的 /health 与 /api/v1/* 路由先于本文件的兜底�
 
 from pathlib import Path
 
+import mimetypes
+
 from fastapi.responses import FileResponse
 
 from tagplatform.api import create_app
+
+mimetypes.add_type("text/javascript", ".js")
+mimetypes.add_type("text/javascript", ".mjs")
 
 app = create_app()
 
