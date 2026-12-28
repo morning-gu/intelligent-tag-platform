@@ -1,0 +1,20 @@
+frontend/src/api/dataset.test.ts
+  h_f5d871ef8629d3 6,24-29
+frontend/src/api/dataset.ts
+  h_f5d871ef8629d3 29-39,55-56,106,162-166
+frontend/src/api/review.test.ts
+  h_f5d871ef8629d3 4,6,21-31
+frontend/src/api/review.ts
+  h_f5d871ef8629d3 50,62-75
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "3cf7d8729c2adeeead0611ea9a5bdb8d3d13e191",
+  "prompts": {},
+  "humans": {
+    "h_f5d871ef8629d3": {
+      "author": "g00619218 <guning1@huawei.com>"
+    }
+  }
+}
