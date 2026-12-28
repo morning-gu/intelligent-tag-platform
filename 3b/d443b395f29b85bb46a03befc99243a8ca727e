@@ -1,0 +1,20 @@
+frontend/src/App.test.tsx
+  h_f5d871ef8629d3 35-38,234-242
+frontend/src/App.tsx
+  h_f5d871ef8629d3 24,80
+frontend/src/pages/review/ReviewCenter.test.tsx
+  h_f5d871ef8629d3 307-324
+frontend/src/pages/review/ReviewCenter.tsx
+  h_f5d871ef8629d3 25,672-677
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "3bd443b395f29b85bb46a03befc99243a8ca727e",
+  "prompts": {},
+  "humans": {
+    "h_f5d871ef8629d3": {
+      "author": "g00619218 <guning1@huawei.com>"
+    }
+  }
+}
