@@ -1288,6 +1288,54 @@ describe('ClosedEval 闭环评测页', () => {
     expect(retention.compareDocumentPosition(llmCard) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
+  it('排序策略：勾选召回序直通 → 切直通模式（清空其他、参数卡离场、提示行在场）；取消恢复原组合', async () => {
+    mockIdleApis()
+    mockedStartRun.mockResolvedValue({ run_id: 'run-20261228-120000-ro01' })
+    mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+
+    await selectDataset('genome-scores')
+    await fillStartPaths()
+    expandConfigPanel('排序配置')
+    expect(await screen.findByText('LLM排序参数')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('checkbox', { name: '召回序直通' }))
+    // 直通模式：其余策略随互斥联动取消勾选，LLM 参数卡离场，提示行在场
+    await waitFor(() => expect(screen.queryByText('LLM排序参数')).not.toBeInTheDocument())
+    expect((screen.getByRole('checkbox', { name: '相关性估计' }) as HTMLInputElement).checked).toBe(false)
+    expect((screen.getByRole('checkbox', { name: 'LLM排序' }) as HTMLInputElement).checked).toBe(false)
+    expect((screen.getByRole('checkbox', { name: '召回序直通' }) as HTMLInputElement).checked).toBe(true)
+    expect(screen.getByText(/直通模式：零排序调用/)).toBeInTheDocument()
+    // 取消直通 → 恢复上一非直通组合（质量档缺省），提示行离场
+    fireEvent.click(screen.getByRole('checkbox', { name: '召回序直通' }))
+    await waitFor(() => expect(screen.queryByText(/直通模式：零排序调用/)).not.toBeInTheDocument())
+    expect((screen.getByRole('checkbox', { name: '相关性估计' }) as HTMLInputElement).checked).toBe(true)
+    expect((screen.getByRole('checkbox', { name: 'LLM排序' }) as HTMLInputElement).checked).toBe(true)
+  })
+
+  it('起跑：直通模式载荷 → ranking.strategies 恰为 recall_order 单腿、retention 回全局', async () => {
+    mockIdleApis()
+    mockedStartRun.mockResolvedValue({ run_id: 'run-20261228-120000-ro02' })
+    mockedGetRun.mockResolvedValue(SUCCEEDED_STATUS)
+    render(<ClosedEval />)
+    await screen.findByText('2026-11-19 10:00:00')
+
+    await selectDataset('genome-scores')
+    await fillStartPaths()
+    expandConfigPanel('排序配置')
+    fireEvent.click(await screen.findByRole('checkbox', { name: '召回序直通' }))
+    await waitFor(() => expect(screen.getByText(/直通模式：零排序调用/)).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+
+    await waitFor(() => expect(mockedStartRun).toHaveBeenCalledTimes(1))
+    expect(mockedStartRun).toHaveBeenCalledWith(expect.objectContaining({
+      ranking: expect.objectContaining({
+        strategies: [{ type: 'recall_order' }],
+        retention: 'global',
+      }),
+    }))
+  })
+
   it('起跑：评分臂组填批大小与三腿权重 → 载荷 scorer 组余两键、不含 scorer 臂值键（v5 恒走）', async () => {
     mockIdleApis()
     mockedStartRun.mockResolvedValue({ run_id: 'run-20261216-090000-sc01' })

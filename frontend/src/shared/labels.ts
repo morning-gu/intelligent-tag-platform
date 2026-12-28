@@ -121,6 +121,7 @@ export const RANK_TYPE_LABELS: Record<string, string> = {
   relevance_est: '相关性估计',
   llm_rank: 'LLM排序',
   rerank_model: 'Rerank重排',
+  recall_order: '召回序直通',
 }
 
 /** 保留策略 → 中文（v2 ranking.retention）。 */
