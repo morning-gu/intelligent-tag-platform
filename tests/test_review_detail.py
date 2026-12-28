@@ -1,0 +1,62 @@
+"""Review detail JSON contract tests."""
+
+import json
+
+from tagplatform.services.generation.review_detail import parse_review_detail
+
+
+def test_parse_review_detail_populates_all_dimensions():
+    raw = json.dumps({
+        "version": 1,
+        "evidence": [{
+            "scene_id": "scene_005", "start_ms": 1, "end_ms": 2,
+            "description": "证据", "url": None,
+        }],
+        "score_dimensions": {
+            "semantic_similarity": {"score": 0.83},
+            "content_relevance": {
+                "score": 4, "normalized_score": 0.75, "reason": "相关",
+            },
+            "evidence_sufficiency": {
+                "normalized_score": 0.875,
+                "scores": {"desc": 5, "dialogue": 4},
+                "reasons": {"desc": "描述", "dialogue": "台词"},
+            },
+            "semantic_quality": {"score": 4, "reason": "语义"},
+            "tag_value": {
+                "score": 3.8,
+                "scores": {"presentation": 4, "search": 4},
+                "reasons": {"presentation": "呈现", "search": "搜索"},
+            },
+        },
+        "quality_decision": {"passed": True, "reason": "达标"},
+    }, ensure_ascii=False)
+
+    detail = parse_review_detail(raw)
+    assert detail.version == 1
+    assert detail.evidence[0].scene_id == "scene_005"
+    assert detail.score_dimensions.semantic_similarity.score == 0.83
+    assert detail.score_dimensions.content_relevance.score == 4
+    assert detail.score_dimensions.evidence_sufficiency.scores == {
+        "desc": 5, "dialogue": 4,
+    }
+    assert detail.quality_decision.passed is True
+
+
+def test_parse_review_detail_empty_and_invalid_fallback():
+    empty = parse_review_detail(None)
+    assert empty.evidence == []
+    assert empty.score_dimensions.semantic_similarity is None
+    assert empty.quality_decision is None
+
+    invalid = parse_review_detail("{not-json")
+    assert invalid == empty
+
+
+def test_parse_review_detail_rejects_wrong_version():
+    try:
+        parse_review_detail('{"version": 2}')
+    except ValueError as exc:
+        assert "detail version" in str(exc)
+    else:
+        raise AssertionError("expected ValueError")

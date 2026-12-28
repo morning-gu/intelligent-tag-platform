@@ -183,7 +183,7 @@ class PreAssetTag(Base):
     origin: Mapped[str] = mapped_column(Text, nullable=False)
     relevance_score: Mapped[float | None] = mapped_column(REAL, nullable=True)
     confidence: Mapped[float | None] = mapped_column(REAL, nullable=True)
-    evidence_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    detail_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     candidate_provenance_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     # run 回指（0023 起）：产出该行的生成 run 目录 id（run-YYYYMMDD-…）
     run_id: Mapped[str | None] = mapped_column(Text, nullable=True)

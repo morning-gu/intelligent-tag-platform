@@ -38,8 +38,10 @@ def test_baseline_upgrade_idempotent_and_downgrade(tmp_path, monkeypatch, existi
                           "asset_tag", "asset_meme_tag", "asset_summary_embedding"}
         with engine.connect() as c:
             assert c.execute(sa.text(
-                "select version_num from alembic_version")).scalar() == "v4_0005"
+                "select version_num from alembic_version")).scalar() == "v4_0006"
             pre_cols = {col["name"] for col in insp.get_columns("pre_asset_tag")}
+            assert "detail_json" in pre_cols
+            assert "evidence_json" not in pre_cols
             mount_cols = {col["name"] for col in insp.get_columns("asset_tag")}
             assert "target_name" in pre_cols and "target_name" in mount_cols
             # fetchall 先物化再 dict：直接 dict(CursorResult) 会走
@@ -100,7 +102,7 @@ def test_upgrade_from_v4_0003_preserves_existing_rows_with_null_target_name(tmp_
         command.upgrade(cfg, "head")
         engine = create_engine_from_url(f"sqlite:///{db}")
         with engine.connect() as c:
-            assert c.execute(sa.text("SELECT version_num FROM alembic_version")).scalar() == "v4_0005"
+            assert c.execute(sa.text("SELECT version_num FROM alembic_version")).scalar() == "v4_0006"
             assert c.execute(sa.text(
                 "SELECT target_id, target_name FROM pre_asset_tag WHERE asset_id='m1'"
             )).one() == ("C01", None)
