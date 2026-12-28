@@ -2465,6 +2465,80 @@ def test_v2_rrf_drops_have_no_scored_outcome(session, content_fixture):
         f"scored 泄漏：{sorted(set(outcomes))}")
 
 
+# ---- recall_order 召回序直通（2026-12-28 对照臂）----
+
+def test_v2_recall_order_passthrough_pool_order_and_sf(session,
+                                                       content_fixture):
+    """直通：产出序 = 召回池原序（非字母序构造，证明非排序序）、分数全
+    1.0（无分数语义，直选臂同构）；全程仅召回一次 LLM 调用（零排序调用
+    ——单调用对照臂的编排侧契约）。"""
+    from tagplatform.services.generation.closed.run_config import (
+        RANK_RECALL_ORDER, RankStrategySpec, RECALL_LLM_GLOBAL,
+        RecallStrategySpec)
+    _seed_library()
+    spec = _build_spec(session, content_fixture, run_id="rv2ro1",
+                       policy=GenerationPolicy(max_tags=10),
+                       closed_config=_v2_cfg(
+                           recall_strategies=(
+                               RecallStrategySpec(RECALL_LLM_GLOBAL, 3),),
+                           ranking_strategies=(
+                               RankStrategySpec(RANK_RECALL_ORDER),),
+                           target_scopes=("content",)))
+    llm = _V2ScriptedLLM(responses={},
+                         recall_ids=["tag_005", "tag_001", "tag_003"])
+    out = ClosedTagProducer().produce(spec, llm, MOCK_EMBEDDER)
+    assert [t.tag_id for t in out] == ["tag_005", "tag_001", "tag_003"]
+    assert all(t.relevance_score == 1.0 for t in out)
+    assert len(llm.requests) == 1  # 仅召回调用，零排序调用
+
+
+def test_v2_recall_order_trace_funnel_and_m_truncation(session,
+                                                       content_fixture):
+    """直通 M 截断与漏斗不变量：池 3 条 M=2 → 产出池序前 2；trace 终态
+    kept×2 + m_cap×1（无 scored/gate 残留——终评 I2 同款）。"""
+    from tagplatform.services.generation.closed.run_config import (
+        RANK_RECALL_ORDER, RankStrategySpec, RECALL_LLM_GLOBAL,
+        RecallStrategySpec)
+    _seed_library()
+    spec = _build_spec(session, content_fixture, run_id="rv2ro2",
+                       policy=GenerationPolicy(max_tags=2),
+                       closed_config=_v2_cfg(
+                           recall_strategies=(
+                               RecallStrategySpec(RECALL_LLM_GLOBAL, 3),),
+                           ranking_strategies=(
+                               RankStrategySpec(RANK_RECALL_ORDER),),
+                           target_scopes=("content",)))
+    llm = _V2ScriptedLLM(responses={},
+                         recall_ids=["tag_003", "tag_001", "tag_005"])
+    trace = ProduceTrace()
+    out = ClosedTagProducer().produce(spec, llm, MOCK_EMBEDDER, trace=trace)
+    assert [t.tag_id for t in out] == ["tag_003", "tag_001"]
+    outcomes = {c["tag_id"]: c["outcome"]
+                for c in trace.snapshot()["candidates"]}
+    assert outcomes == {"tag_003": "kept", "tag_001": "kept",
+                        "tag_005": "m_cap"}
+
+
+def test_v2_recall_order_pool_smaller_than_m(session, content_fixture):
+    """池小于 M：全保留输出（top_select 池小全保留口径），序=池序。"""
+    from tagplatform.services.generation.closed.run_config import (
+        RANK_RECALL_ORDER, RankStrategySpec, RECALL_LLM_GLOBAL,
+        RecallStrategySpec)
+    _seed_library()
+    spec = _build_spec(session, content_fixture, run_id="rv2ro3",
+                       policy=GenerationPolicy(max_tags=10),
+                       closed_config=_v2_cfg(
+                           recall_strategies=(
+                               RecallStrategySpec(RECALL_LLM_GLOBAL, 2),),
+                           ranking_strategies=(
+                               RankStrategySpec(RANK_RECALL_ORDER),),
+                           target_scopes=("content",)))
+    llm = _V2ScriptedLLM(responses={}, recall_ids=["tag_001", "tag_005"])
+    out = ClosedTagProducer().produce(spec, llm, MOCK_EMBEDDER)
+    assert [t.tag_id for t in out] == ["tag_001", "tag_005"]
+    assert all(t.relevance_score == 1.0 for t in out)
+
+
 # ---- rerank_model 腿接线（网关交叉编码器重排 2026-12-24）----
 
 _DOC_BY_TAG = {tid: f"{name}。{desc}"
