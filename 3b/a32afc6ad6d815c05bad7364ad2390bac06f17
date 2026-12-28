@@ -1,0 +1,22 @@
+alembic/versions/v4_0006_review_detail.py
+  h_f5d871ef8629d3 1-19
+src/tagplatform/capabilities/storage/models.py
+  h_f5d871ef8629d3 186
+src/tagplatform/services/generation/review_detail.py
+  h_f5d871ef8629d3 1-74
+tests/test_baseline_migration.py
+  h_f5d871ef8629d3 41,43-44,105
+tests/test_review_detail.py
+  h_f5d871ef8629d3 1-62
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "3ba32afc6ad6d815c05bad7364ad2390bac06f17",
+  "prompts": {},
+  "humans": {
+    "h_f5d871ef8629d3": {
+      "author": "g00619218 <guning1@huawei.com>"
+    }
+  }
+}
