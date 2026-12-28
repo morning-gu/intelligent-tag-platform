@@ -1,0 +1,16 @@
+tests/test_generation_policy.py
+  h_f5d871ef8629d3 244-246
+tests/test_review_service.py
+  h_f5d871ef8629d3 67,499,603
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "8aad451a8031e509d246f662a0395984107aadce",
+  "prompts": {},
+  "humans": {
+    "h_f5d871ef8629d3": {
+      "author": "g00619218 <guning1@huawei.com>"
+    }
+  }
+}
