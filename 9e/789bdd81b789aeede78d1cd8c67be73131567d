@@ -1,0 +1,20 @@
+src/tagplatform/services/generation/closed/producer.py
+  h_f5d871ef8629d3 553,607,642,670-673,677,697,826-839,848,872-876,881-884,889,923,931,936-937,951,983-990,992-1001,1035-1039,1070-1074,1076-1082,1106-1110,1112-1113,1118-1119,1131-1132,1138,1142-1146
+src/tagplatform/services/generation/closed/rank_strategies.py
+  h_f5d871ef8629d3 96-97,135-148,157,181-185,192
+tests/test_closed_rank_strategies.py
+  h_f5d871ef8629d3 103-120
+tests/test_generation_closed.py
+  h_f5d871ef8629d3 2747-2781
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "9e789bdd81b789aeede78d1cd8c67be73131567d",
+  "prompts": {},
+  "humans": {
+    "h_f5d871ef8629d3": {
+      "author": "g00619218 <guning1@huawei.com>"
+    }
+  }
+}
