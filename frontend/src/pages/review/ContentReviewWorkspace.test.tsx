@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { apiFetch } from '../../api/client'
+import { ApiError, apiFetch } from '../../api/client'
 import type { DatasetContent } from '../../api/dataset'
 import type { ReviewItem } from '../../api/review'
 import ContentReviewWorkspace from './ContentReviewWorkspace'
@@ -36,6 +36,12 @@ const ITEMS: ReviewItem[] = [
     review_comment: null,
     description: '职场题材',
     content_relevance_reason: '相关',
+    evidence_sufficiency_score: 0.875,
+    evidence_scores: { desc: 5, dialogue: 4 },
+    semantic_quality_score: 4,
+    tag_value_score: 3.8,
+    quality_passed: true,
+    quality_decision_reason: '达标',
   },
   {
     id: 2,
@@ -72,6 +78,22 @@ const CHARACTER_ITEM: ReviewItem = {
   dir_id: 'dir-character',
   dir_name: '人物',
   dir_path: '人物',
+}
+
+const ACTION_ITEM: ReviewItem = {
+  ...ITEMS[0],
+  id: 11,
+  tag_id: null,
+  tag_name: '年会职场冲突',
+  tag_type: null,
+  description: null,
+  content_relevance_reason: null,
+  evidence_sufficiency_score: null,
+  evidence_scores: null,
+  semantic_quality_score: null,
+  tag_value_score: null,
+  quality_passed: null,
+  quality_decision_reason: null,
 }
 
 const CONTENT: DatasetContent = {
@@ -179,6 +201,23 @@ function mockWorkspaceApis(items: ReviewItem[] = ITEMS) {
       return { items, total: items.length, page: 1 }
     }
     if (path === '/api/v1/dataset/assets/tt000006') return CONTENT_WIRE
+    if (path.startsWith('/api/v1/tags')) {
+      return {
+        items: [
+          {
+            id: 'tag-conflict',
+            name: '职场冲突',
+            kind: 'tag',
+            dir_type: null,
+            description: '职场冲突题材',
+            parent_id: 'dir-work',
+            status: 'active',
+            has_children: false,
+            aliases: [],
+          },
+        ],
+      }
+    }
     if (
       init?.method === 'POST' &&
       /^\/api\/v1\/asset-tags\/\d+\/review$/.test(path)
@@ -217,6 +256,10 @@ function postedReviewBody(id: number): string | undefined {
   return call === undefined ? undefined : String((call[1] as RequestInit).body)
 }
 
+function callCount(pathPredicate: (path: string) => boolean): number {
+  return mockedApiFetch.mock.calls.filter(([path]) => typeof path === 'string' && pathPredicate(path)).length
+}
+
 async function confirmLatestPopover() {
   const buttons = await screen.findAllByRole('button', { name: /确\s*定/ })
   fireEvent.click(buttons[buttons.length - 1])
@@ -238,7 +281,9 @@ describe('ContentReviewWorkspace', () => {
     expect(await screen.findByText('年会不能停')).toBeInTheDocument()
     expect(screen.getByText('职场')).toBeInTheDocument()
     expect(screen.getByText('职场年会故事')).toBeInTheDocument()
-    expect(apiFetch).toHaveBeenCalledWith('/api/v1/review/items?asset_id=tt000006&page_size=500')
+    expect(apiFetch).toHaveBeenCalledWith(
+      '/api/v1/review/items?asset_id=tt000006&page_size=500&status=pending',
+    )
     expect(apiFetch).toHaveBeenCalledWith('/api/v1/dataset/assets/tt000006')
   })
 
@@ -284,6 +329,105 @@ describe('ContentReviewWorkspace', () => {
     expect(await screen.findByText('历史数据未留痕')).toBeInTheDocument()
   })
 
+  it('requests only pending rows for the review workspace', async () => {
+    mockWorkspaceApis()
+    renderWorkspace()
+
+    await screen.findByText('职场')
+    expect(apiFetch).toHaveBeenCalledWith(
+      '/api/v1/review/items?asset_id=tt000006&page_size=500&status=pending',
+    )
+  })
+
+  it('submits modify and merge through the shared review dialogs', async () => {
+    mockWorkspaceApis([ACTION_ITEM])
+    renderWorkspace()
+
+    await screen.findByText('年会职场冲突')
+    fireEvent.click(screen.getByRole('button', { name: /^修\s*改$/ }))
+    const nameInput = await screen.findByLabelText('候选名')
+    expect(nameInput).toHaveValue('年会职场冲突')
+    fireEvent.change(nameInput, { target: { value: '职场年会冲突' } })
+    fireEvent.change(screen.getByLabelText('候选描述'), { target: { value: '年会引发的职场冲突' } })
+    await confirmLatestPopover()
+
+    await waitFor(() => expect(postedReviewBody(11)).toBe(JSON.stringify({
+      action: 'modify',
+      payload: {
+        candidate_name: '职场年会冲突',
+        candidate_description: '年会引发的职场冲突',
+      },
+    })))
+    await waitFor(() => expect(reviewItemCalls()).toHaveLength(2))
+
+    fireEvent.click(screen.getByRole('button', { name: /^合\s*并$/ }))
+    await waitFor(() => expect(apiFetch).toHaveBeenCalledWith(
+      '/api/v1/tags?kind=tag&limit=20',
+    ))
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: '搜索标准标签' }))
+    fireEvent.click(await screen.findByText('职场冲突', { selector: '.ant-select-item-option-content' }))
+    await confirmLatestPopover()
+
+    await waitFor(() => expect(postedReviewBody(11)).toBe(JSON.stringify({
+      action: 'merge',
+      payload: { merge_to_tag_id: 'tag-conflict' },
+    })))
+    await waitFor(() => expect(reviewItemCalls()).toHaveLength(3))
+  })
+
+  it('handles a 409 conflict by reloading both datasets and showing dedicated feedback', async () => {
+    mockWorkspaceApis()
+    mockedApiFetch.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path.startsWith('/api/v1/review/items')) return { items: ITEMS, total: ITEMS.length, page: 1 }
+      if (path === '/api/v1/dataset/assets/tt000006') return CONTENT_WIRE
+      if (init?.method === 'POST' && /^\/api\/v1\/asset-tags\/\d+\/review$/.test(path)) {
+        throw new ApiError(409, '该标签已被处理')
+      }
+      throw new Error(`unexpected request: ${path}`)
+    })
+    renderWorkspace()
+
+    await screen.findByText('职场')
+    fireEvent.click(screen.getByRole('button', { name: /^通\s*过$/ }))
+    await confirmLatestPopover()
+
+    expect(await screen.findByText('该标签已被他人处理，已刷新最新状态')).toBeInTheDocument()
+    await waitFor(() => expect(reviewItemCalls()).toHaveLength(2))
+    await waitFor(() => expect(callCount((path) => path === '/api/v1/dataset/assets/tt000006')).toBe(2))
+  })
+
+  it('shows evidence and flattened quality dimensions with explicit fallbacks', async () => {
+    mockWorkspaceApis()
+    renderWorkspace()
+
+    expect(await screen.findByText('职场')).toBeInTheDocument()
+    expect(screen.getByText('证据充分性').parentElement).toHaveTextContent('88%')
+    expect(screen.getByText('desc 5 / dialogue 4')).toBeInTheDocument()
+    expect(screen.getByText('4 / 5')).toBeInTheDocument()
+    expect(screen.getByText('3.8 / 5')).toBeInTheDocument()
+    expect(screen.getByText('质量决策').parentElement).toHaveTextContent('通过')
+    expect(screen.getByText('质量决策理由').parentElement).toHaveTextContent('达标')
+
+    fireEvent.click(screen.getByRole('button', { name: /场景视图/ }))
+    await screen.findByText('会议室交锋')
+    const dimensionLabels = [
+      '证据充分性',
+      '证据明细评分',
+      '语义质量',
+      '标签价值',
+      '质量决策',
+      '质量决策理由',
+    ]
+    for (const label of dimensionLabels) {
+      expect(screen.getByText(label).parentElement).toHaveTextContent(
+        /未产出（not produced）|不适用（not applicable）/,
+      )
+    }
+    expect(screen.getByText('语义质量').parentElement).toHaveTextContent(
+      '不适用（not applicable）',
+    )
+  })
+
   it('ignores a stale asset response after the route changes', async () => {
     const responses = new Map<
       string,
@@ -296,9 +440,10 @@ describe('ContentReviewWorkspace', () => {
       responses.set(path, response)
       return response.promise
     })
-    const firstReviewPath = '/api/v1/review/items?asset_id=tt000006&page_size=500'
+    const firstReviewPath = '/api/v1/review/items?asset_id=tt000006&page_size=500&status=pending'
     const firstAssetPath = '/api/v1/dataset/assets/tt000006'
-    const secondReviewPath = '/api/v1/review/items?asset_id=tt111111&page_size=500'
+    const secondReviewPath =
+      '/api/v1/review/items?asset_id=tt111111&page_size=500&status=pending'
     const secondAssetPath = '/api/v1/dataset/assets/tt111111'
 
     render(

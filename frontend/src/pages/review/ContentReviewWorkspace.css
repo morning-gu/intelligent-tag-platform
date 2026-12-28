@@ -706,8 +706,8 @@
 
 .crw-tag-scores {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px 10px;
 }
 
 .crw-tag-scores > div {
@@ -725,6 +725,35 @@
   font-size: 13px;
   color: var(--ink-primary);
   font-variant-numeric: tabular-nums;
+}
+
+.crw-tag-details {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 10px;
+}
+
+.crw-tag-details > div {
+  min-width: 0;
+}
+
+.crw-tag-details span {
+  display: block;
+  font-size: 11px;
+  color: var(--ink-muted);
+  line-height: 1.5;
+}
+
+.crw-tag-details p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+.crw-tag-detail-wide {
+  grid-column: 1 / -1;
 }
 
 .crw-tag-badges {

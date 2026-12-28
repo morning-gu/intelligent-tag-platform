@@ -23,7 +23,7 @@ export function useContentReviewWorkspace(assetId: string) {
     setState({ loading: true, error: null, content: null, items: [] })
     try {
       const [review, content] = await Promise.all([
-        fetchReviewItems({ asset_id: assetId, page_size: 500 }),
+        fetchReviewItems({ asset_id: assetId, page_size: 500, status: 'pending' }),
         getAsset(assetId),
       ])
       if (requestGenerationRef.current !== requestGeneration) return

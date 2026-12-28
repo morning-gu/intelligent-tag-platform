@@ -13,21 +13,28 @@ import {
 } from 'antd'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
+import { ApiError } from '../../api/client'
 import {
   sceneKeyframeUrl,
   type DatasetCharacter,
   type DatasetDialogue,
   type DatasetScene,
 } from '../../api/dataset'
-import { formatTimestamp, reviewAssetTag, type ReviewItem } from '../../api/review'
+import {
+  formatTimestamp,
+  reviewAssetTag,
+  type ReviewAction,
+  type ReviewActionPayload,
+  type ReviewItem,
+} from '../../api/review'
 import { formatDuration } from '../../api/time'
 import { ArrowLeftIcon } from '../../components/ui/Icons'
 import { ORIGIN_COLORS, ORIGIN_LABELS, TARGET_TYPE_LABELS } from '../../shared/labels'
+import ReviewActionDialogs from './ReviewActionDialogs'
 import { useContentReviewWorkspace } from './useContentReviewWorkspace'
 import './ContentReviewWorkspace.css'
 
 type TargetType = 'content' | 'scene' | 'character'
-type ReviewAction = 'approve' | 'reject'
 
 const TARGET_TYPE_OPTIONS = [
   { label: '整片视图', value: 'content' },
@@ -86,6 +93,46 @@ function textOrFallback(value: string | null | undefined): string {
   return trimmed === undefined || trimmed === '' ? '历史数据未留痕' : trimmed
 }
 
+const NOT_PRODUCED = '未产出（not produced）'
+const NOT_APPLICABLE = '不适用（not applicable）'
+
+function optionalDimension<T>(
+  value: T | null | undefined,
+  applicable: boolean,
+  format: (value: T) => string,
+): string {
+  if (value === null || value === undefined) {
+    return applicable ? NOT_PRODUCED : NOT_APPLICABLE
+  }
+  return format(value)
+}
+
+function formatPercent(value: number): string {
+  return `${Math.round(value * 100)}%`
+}
+
+function formatScoreRecord(scores: Record<string, number>): string {
+  const entries = Object.entries(scores)
+  if (entries.length === 0) return NOT_PRODUCED
+  return entries.map(([key, score]) => `${key} ${score}`).join(' / ')
+}
+
+function formatQualityPassed(passed: boolean): string {
+  return passed ? '通过' : '未通过'
+}
+
+function reasonOrFallback(value: string | null | undefined, applicable: boolean): string {
+  const trimmed = value?.trim()
+  if (trimmed === undefined || trimmed === '') {
+    return applicable ? NOT_PRODUCED : NOT_APPLICABLE
+  }
+  return trimmed
+}
+
+function canModify(item: ReviewItem): boolean {
+  return item.tag_id === null || item.tag_type === 'val_generalized'
+}
+
 function sceneHasCharacter(scene: DatasetScene, characterId: string): boolean {
   return (
     scene.character_ids?.includes(characterId) === true ||
@@ -103,6 +150,8 @@ export default function ContentReviewWorkspace() {
   const [selectedCharacterId, setSelectedCharacterId] = useState('')
   const [selectedTagId, setSelectedTagId] = useState<number | null>(null)
   const [reviewingAction, setReviewingAction] = useState<ReviewAction | null>(null)
+  const [editing, setEditing] = useState<ReviewItem | null>(null)
+  const [merging, setMerging] = useState<ReviewItem | null>(null)
 
   const scenes = useMemo(() => content?.content.scenes ?? [], [content])
   const characters = useMemo(() => content?.content.characters ?? [], [content])
@@ -213,18 +262,40 @@ export default function ContentReviewWorkspace() {
     }
   }
 
-  async function handleReview(action: ReviewAction) {
-    if (selectedTag === null) return
+  async function handleReview(
+    item: ReviewItem,
+    action: ReviewAction,
+    payload?: ReviewActionPayload,
+  ): Promise<boolean> {
     setReviewingAction(action)
     try {
-      await reviewAssetTag(selectedTag.id, action)
-      message.success(action === 'approve' ? '已通过' : '已拒绝')
+      await reviewAssetTag(item.id, action, payload)
+      if (action === 'modify') message.success('已修改并通过')
+      else if (action === 'merge') message.success('已合并到目标标签')
+      else message.success(action === 'approve' ? '已通过' : '已拒绝')
       await reload()
+      return true
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '操作失败')
+      if (err instanceof ApiError && err.status === 409) {
+        message.error('该标签已被他人处理，已刷新最新状态')
+        await reload()
+      } else {
+        message.error(err instanceof Error ? err.message : '操作失败')
+      }
+      return false
     } finally {
       setReviewingAction(null)
     }
+  }
+
+  async function submitModify(payload: ReviewActionPayload): Promise<boolean> {
+    if (editing === null) return false
+    return handleReview(editing, 'modify', payload)
+  }
+
+  async function submitMerge(payload: ReviewActionPayload): Promise<boolean> {
+    if (merging === null) return false
+    return handleReview(merging, 'merge', payload)
   }
 
   if (error !== null) {
@@ -279,6 +350,10 @@ export default function ContentReviewWorkspace() {
       : targetType === 'character'
         ? '该角色暂无标签'
         : '当前资产暂无整片标签'
+  const evidenceDimensionApplicable = selectedTag?.origin === 'closed'
+  const openQualityApplicable = selectedTag?.origin === 'open'
+  const selectedTagPending = selectedTag?.review_status === 'pending'
+  const selectedTagDerived = selectedTag?.candidate_sources?.includes('web_derived') ?? false
 
   return (
     <div className="ui-page ui-page--dense content-review-workspace">
@@ -660,6 +735,57 @@ export default function ContentReviewWorkspace() {
                   <div className="crw-tag-field">
                     <p>内容相关原因：{textOrFallback(selectedTag.content_relevance_reason)}</p>
                   </div>
+                  <div className="crw-tag-details">
+                    <div>
+                      <span>证据明细评分</span>
+                      <p>
+                        {optionalDimension(
+                          selectedTag.evidence_scores,
+                          evidenceDimensionApplicable,
+                          formatScoreRecord,
+                        )}
+                      </p>
+                    </div>
+                    <div>
+                      <span>语义质量</span>
+                      <p>
+                        {optionalDimension(
+                          selectedTag.semantic_quality_score,
+                          openQualityApplicable,
+                          (score) => `${score} / 5`,
+                        )}
+                      </p>
+                    </div>
+                    <div>
+                      <span>标签价值</span>
+                      <p>
+                        {optionalDimension(
+                          selectedTag.tag_value_score,
+                          openQualityApplicable,
+                          (score) => `${score} / 5`,
+                        )}
+                      </p>
+                    </div>
+                    <div>
+                      <span>质量决策</span>
+                      <p>
+                        {optionalDimension(
+                          selectedTag.quality_passed,
+                          openQualityApplicable,
+                          formatQualityPassed,
+                        )}
+                      </p>
+                    </div>
+                    <div className="crw-tag-detail-wide">
+                      <span>质量决策理由</span>
+                      <p>
+                        {reasonOrFallback(
+                          selectedTag.quality_decision_reason,
+                          openQualityApplicable,
+                        )}
+                      </p>
+                    </div>
+                  </div>
                   <div className="crw-tag-field">
                     <span>审核留痕</span>
                     <p>{textOrFallback(selectedTag.review_comment)}</p>
@@ -688,6 +814,16 @@ export default function ContentReviewWorkspace() {
                           : `${Math.round(selectedTag.relevance * 100)}%`}
                       </strong>
                     </div>
+                    <div>
+                      <span>证据充分性</span>
+                      <strong>
+                        {optionalDimension(
+                          selectedTag.evidence_sufficiency_score,
+                          evidenceDimensionApplicable,
+                          formatPercent,
+                        )}
+                      </strong>
+                    </div>
                   </div>
                   <div className="crw-tag-badges">
                     <Tag color={ORIGIN_COLORS[selectedTag.origin] ?? 'default'}>
@@ -700,11 +836,12 @@ export default function ContentReviewWorkspace() {
                       title="确认通过该标签？"
                       okText="确定"
                       cancelText="取消"
-                      onConfirm={() => handleReview('approve')}
+                      onConfirm={() => void handleReview(selectedTag, 'approve')}
                     >
                       <Button
                         type="primary"
                         size="small"
+                        disabled={!selectedTagPending}
                         loading={reviewingAction === 'approve'}
                       >
                         通过
@@ -714,16 +851,33 @@ export default function ContentReviewWorkspace() {
                       title="确认拒绝该标签？"
                       okText="确定"
                       cancelText="取消"
-                      onConfirm={() => handleReview('reject')}
+                      onConfirm={() => void handleReview(selectedTag, 'reject')}
                     >
                       <Button
                         danger
                         size="small"
+                        disabled={!selectedTagPending}
                         loading={reviewingAction === 'reject'}
                       >
                         拒绝
                       </Button>
                     </Popconfirm>
+                    <Button
+                      size="small"
+                      disabled={!selectedTagPending || !canModify(selectedTag)}
+                      title={canModify(selectedTag) ? undefined : '库内固定值标签不支持修改'}
+                      onClick={() => setEditing(selectedTag)}
+                    >
+                      修改
+                    </Button>
+                    <Button
+                      size="small"
+                      disabled={!selectedTagPending || selectedTagDerived}
+                      title={selectedTagDerived ? '影片独立热梗不支持合并' : undefined}
+                      onClick={() => setMerging(selectedTag)}
+                    >
+                      合并
+                    </Button>
                   </div>
                 </div>
 
@@ -758,6 +912,15 @@ export default function ContentReviewWorkspace() {
           </div>
         </aside>
       </div>
+
+      <ReviewActionDialogs
+        modifyItem={editing}
+        mergeItem={merging}
+        onModifyClose={() => setEditing(null)}
+        onMergeClose={() => setMerging(null)}
+        onModifySubmit={submitModify}
+        onMergeSubmit={submitMerge}
+      />
     </div>
   )
 }

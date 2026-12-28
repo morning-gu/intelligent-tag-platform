@@ -7,10 +7,7 @@ import {
   Button,
   Checkbox,
   Empty,
-  Form,
-  Input,
   InputNumber,
-  Modal,
   Popconfirm,
   Progress,
   Segmented,
@@ -23,7 +20,6 @@ import {
 } from 'antd'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { fetchTagCatalog, type TagNode } from '../../api/catalog'
 import { ApiError } from '../../api/client'
 import {
   batchReviewAssetTags,
@@ -45,27 +41,11 @@ import {
   REVIEW_STATUS_LABELS,
   TARGET_TYPE_LABELS,
 } from '../../shared/labels'
+import ReviewActionDialogs from './ReviewActionDialogs'
 
 const GROUPED_PAGE_SIZE = 500
 const ALL_MOVIES_KEY = '__all__'
 const ALL_FILTER_KEY = '__all__'
-
-interface ModifyFormValues {
-  candidate_name?: string
-  candidate_description?: string
-  comment?: string
-}
-
-interface MergeFormValues {
-  merge_to_tag_id?: string
-  comment?: string
-}
-
-/** 泛化值行：命中库内 val_generalized 标签，candidate_name 是实际值（可改）。
- * 固定值库内标签行（tag_id 非空且非泛化）仍不支持审核修改。 */
-function isGeneralizedValue(item: ReviewItem | null): boolean {
-  return item !== null && item.tag_id !== null && item.tag_type === 'val_generalized'
-}
 
 export default function ReviewCenter() {
   const [items, setItems] = useState<ReviewItem[]>([])
@@ -86,11 +66,7 @@ export default function ReviewCenter() {
   const [selectedIds, setSelectedIds] = useState<number[]>([])
   const [editing, setEditing] = useState<ReviewItem | null>(null)
   const [merging, setMerging] = useState<ReviewItem | null>(null)
-  const [tagOptions, setTagOptions] = useState<TagNode[]>([])
-  const [tagSearching, setTagSearching] = useState(false)
   const [batchLoading, setBatchLoading] = useState(false)
-  const [modifyForm] = Form.useForm<ModifyFormValues>()
-  const [mergeForm] = Form.useForm<MergeFormValues>()
 
   const loadItems = useCallback(async () => {
     setLoading(true)
@@ -183,82 +159,38 @@ export default function ReviewCenter() {
   }
 
   function openModify(item: ReviewItem) {
-    modifyForm.resetFields()
-    modifyForm.setFieldsValue({ candidate_name: item.tag_name })
     setEditing(item)
   }
 
-  async function handleModifySubmit() {
-    if (editing === null) return
-    let values: ModifyFormValues
-    try {
-      values = await modifyForm.validateFields()
-    } catch {
-      return
-    }
-    const candidateName = values.candidate_name?.trim()
-    const candidateDescription = values.candidate_description?.trim()
-    if (!candidateName && !candidateDescription) {
-      message.warning(
-        isGeneralizedValue(editing) ? '请填写实际值' : '请至少填写一个修改字段（候选名/候选描述）',
-      )
-      return
-    }
-    const comment = values.comment?.trim() || undefined
-    const updates: { candidate_name?: string; candidate_description?: string } = {}
-    if (candidateName) updates.candidate_name = candidateName
-    if (candidateDescription) updates.candidate_description = candidateDescription
-    const payload: ReviewActionPayload =
-      comment !== undefined ? { ...updates, comment } : updates
+  async function submitModify(payload: ReviewActionPayload): Promise<boolean> {
+    if (editing === null) return false
     try {
       await reviewAssetTag(editing.id, 'modify', payload)
       message.success('已修改并通过')
       setEditing(null)
       await loadItems()
+      return true
     } catch (err) {
       handleReviewError(err)
-    }
-  }
-
-  async function searchTags(q: string) {
-    setTagSearching(true)
-    try {
-      const res = await fetchTagCatalog({ kind: 'tag', q: q || undefined, limit: 20 })
-      setTagOptions(res.items)
-    } catch {
-      setTagOptions([])
-    } finally {
-      setTagSearching(false)
+      return false
     }
   }
 
   function openMerge(item: ReviewItem) {
-    mergeForm.resetFields()
     setMerging(item)
-    void searchTags('')
   }
 
-  async function handleMergeSubmit() {
-    if (merging === null) return
-    let values: MergeFormValues
-    try {
-      values = await mergeForm.validateFields()
-    } catch {
-      return
-    }
-    const comment = values.comment?.trim() || undefined
-    const mergeTo = values.merge_to_tag_id as string
-    const payload: ReviewActionPayload =
-      comment !== undefined
-        ? { merge_to_tag_id: mergeTo, comment }
-        : { merge_to_tag_id: mergeTo }
+  async function submitMerge(payload: ReviewActionPayload): Promise<boolean> {
+    if (merging === null) return false
     try {
       await reviewAssetTag(merging.id, 'merge', payload)
       message.success('已合并到目标标签')
       setMerging(null)
       await loadItems()
+      return true
     } catch (err) {
       handleReviewError(err)
+      return false
     }
   }
 
@@ -701,63 +633,14 @@ export default function ReviewCenter() {
         </section>
       )}
 
-      <Modal
-        title={`修改标签：${editing?.tag_name ?? ''}`}
-        open={editing !== null}
-        okText="确定"
-        cancelText="取消"
-        onOk={() => void handleModifySubmit()}
-        onCancel={() => setEditing(null)}
-      >
-        <Form form={modifyForm} layout="vertical" style={{ marginTop: 8 }}>
-          <Form.Item
-            name="candidate_name"
-            label={isGeneralizedValue(editing) ? '实际值' : '候选名'}
-          >
-            <Input />
-          </Form.Item>
-          {!isGeneralizedValue(editing) && (
-            <Form.Item name="candidate_description" label="候选描述">
-              <Input.TextArea rows={2} />
-            </Form.Item>
-          )}
-          <Form.Item name="comment" label="备注">
-            <Input.TextArea rows={2} />
-          </Form.Item>
-        </Form>
-      </Modal>
-
-      <Modal
-        title={`合并标签：${merging?.tag_name ?? ''}`}
-        open={merging !== null}
-        okText="确定"
-        cancelText="取消"
-        onOk={() => void handleMergeSubmit()}
-        onCancel={() => setMerging(null)}
-      >
-        <Form form={mergeForm} layout="vertical" style={{ marginTop: 8 }}>
-          <Form.Item
-            name="merge_to_tag_id"
-            label="合并目标（库内标签）"
-            extra="合并后库内标签保留为标准名，本行候选名记为它的别名；要新建标签请直接「通过」（按目录入库）"
-            rules={[{ required: true, message: '请选择合并目标标签' }]}
-          >
-            <Select
-              aria-label="搜索标准标签"
-              showSearch
-              filterOption={false}
-              loading={tagSearching}
-              onSearch={(q) => void searchTags(q)}
-              options={tagOptions.map((t) => ({ value: t.id, label: t.name }))}
-              placeholder="搜索并选择标准标签"
-              style={{ width: '100%' }}
-            />
-          </Form.Item>
-          <Form.Item name="comment" label="备注">
-            <Input.TextArea rows={2} />
-          </Form.Item>
-        </Form>
-      </Modal>
+      <ReviewActionDialogs
+        modifyItem={editing}
+        mergeItem={merging}
+        onModifyClose={() => setEditing(null)}
+        onMergeClose={() => setMerging(null)}
+        onModifySubmit={submitModify}
+        onMergeSubmit={submitMerge}
+      />
     </div>
   )
 }
