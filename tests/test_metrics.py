@@ -69,7 +69,7 @@ def _seed_parents(s, assets=("a1", "a2", "a3")):
 
 
 def _add_pre(s, asset_id, *, origin="open", status="pending", tag_id=None,
-             candidate_dir_id=None, confidence=0.5, evidence_json="[]",
+             candidate_dir_id=None, confidence=0.5, detail_json=None,
              candidate_name=None) -> PreAssetTag:
     """单条 pre_asset_tag 行（content 粒度，target_id = asset_id）。
 
@@ -90,7 +90,7 @@ def _add_pre(s, asset_id, *, origin="open", status="pending", tag_id=None,
         origin=origin,
         relevance_score=0.9 if tag_id else None,
         confidence=confidence,
-        evidence_json=evidence_json,
+        detail_json=detail_json,
         review_status=status,
     )
     s.add(row)
@@ -114,23 +114,30 @@ def _seed_metrics_world(s):
       pre 总行数 7
     - 生成产出通过率：pre 全部为生成产出（closed/open），已终审 5 行
       （approved 3 + rejected 2）、其中 approved 3 → 3/5
-    - evidence 非空非 [] 的行：行3、行4、行7 → 3/7
+    - detail_json 解析后 evidence 非空的行：行3、行4、行7 → 3/7
     """
     _seed_parents(s)
     _add_pre(s, "a1", origin="closed", tag_id="tag_1", status="pending")  # 行1
     _add_pre(s, "a1", status="pending", confidence=0.3,
-             evidence_json=None)                                          # 行2
+             detail_json=None)                                            # 行2
     _add_pre(s, "a2", status="approved", tag_id="tag_1", confidence=0.7,
-             evidence_json='[{"scene_id": "s1"}]')                        # 行3
+             detail_json='{"version": 1, "evidence": '
+                         '[{"scene_id": "s1", "start_ms": 0, "end_ms": 100, '
+                         '"description": "台词提及"}]}')                  # 行3
     _add_pre(s, "a1", origin="closed", tag_id="tag_2", status="approved",
-             confidence=0.9, evidence_json='["台词提及温暖"]')             # 行4
+             confidence=0.9,
+             detail_json='{"version": 1, "evidence": '
+                         '[{"scene_id": "s1", "start_ms": 0, "end_ms": 100, '
+                         '"description": "台词提及温暖"}]}')              # 行4
     _add_pre(s, "a2", status="rejected", confidence=0.1,
-             evidence_json="[]")                                          # 行5
+             detail_json='{"version": 1, "evidence": []}')                # 行5
     _add_pre(s, "a3", origin="closed", tag_id="tag_1", status="rejected",
              confidence=0.2)                                              # 行6
     _add_pre(s, "a3", status="approved", tag_id="tag_2",
              candidate_dir_id="dir_2", confidence=0.4,
-             evidence_json='[{"scene_id": "s2"}]')                        # 行7
+             detail_json='{"version": 1, "evidence": '
+                         '[{"scene_id": "s2", "start_ms": 0, "end_ms": 100, '
+                         '"description": "场景匹配"}]}')                  # 行7
     s.commit()
 
 
@@ -187,6 +194,19 @@ def test_compute_metrics_world_exact_numbers(session):
     统一 = pre 总行数 7）。"""
     _seed_metrics_world(session)
     _assert_summary_matches(compute_metrics(session), WORLD_SUMMARY)
+
+
+def test_evidence_coverage_counts_parsed_detail_evidence(session):
+    """detail_json 有 evidence 才计入分子；空 detail 与 NULL detail 都只
+    进分母。"""
+    _seed_parents(session, assets=("a1",))
+    _add_pre(session, "a1", detail_json=(
+        '{"version": 1, "evidence": [{"scene_id": "s1", "start_ms": 0, '
+        '"end_ms": 100, "description": "梗出处"}]}'))
+    _add_pre(session, "a1", detail_json='{"version": 1, "evidence": []}')
+    _add_pre(session, "a1", detail_json=None)
+    session.commit()
+    assert compute_metrics(session)["evidence_coverage"] == pytest.approx(1 / 3)
 
 
 def test_summary_has_no_dropped_table_segments(session):
