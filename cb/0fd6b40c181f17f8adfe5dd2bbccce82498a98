@@ -1,0 +1,16 @@
+run_server.py
+  h_f5d871ef8629d3 14-15,20-22
+tests/test_open_pipeline.py
+  h_f5d871ef8629d3 217
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "cb0fd6b40c181f17f8adfe5dd2bbccce82498a98",
+  "prompts": {},
+  "humans": {
+    "h_f5d871ef8629d3": {
+      "author": "g00619218 <guning1@huawei.com>"
+    }
+  }
+}
