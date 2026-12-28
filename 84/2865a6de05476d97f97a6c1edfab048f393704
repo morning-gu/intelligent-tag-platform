@@ -1,0 +1,14 @@
+docs/superpowers/specs/2026-12-28-review-detail-workspace-design.md
+  h_f5d871ef8629d3 1-345
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "842865a6de05476d97f97a6c1edfab048f393704",
+  "prompts": {},
+  "humans": {
+    "h_f5d871ef8629d3": {
+      "author": "g00619218 <guning1@huawei.com>"
+    }
+  }
+}
