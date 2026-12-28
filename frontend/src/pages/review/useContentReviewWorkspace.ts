@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { getAsset, type DatasetContent } from '../../api/dataset'
 import { fetchReviewItems, type ReviewItem } from '../../api/review'
 
@@ -16,14 +16,17 @@ export function useContentReviewWorkspace(assetId: string) {
     content: null,
     items: [],
   })
+  const requestGenerationRef = useRef(0)
 
   const load = useCallback(async () => {
-    setState((current) => ({ ...current, loading: true }))
+    const requestGeneration = ++requestGenerationRef.current
+    setState({ loading: true, error: null, content: null, items: [] })
     try {
       const [review, content] = await Promise.all([
         fetchReviewItems({ asset_id: assetId, page_size: 500 }),
         getAsset(assetId),
       ])
+      if (requestGenerationRef.current !== requestGeneration) return
       setState({
         loading: false,
         error: null,
@@ -31,6 +34,7 @@ export function useContentReviewWorkspace(assetId: string) {
         items: review.items,
       })
     } catch (err) {
+      if (requestGenerationRef.current !== requestGeneration) return
       setState({
         loading: false,
         error: err instanceof Error ? err.message : '内容评审数据加载失败',
@@ -42,6 +46,9 @@ export function useContentReviewWorkspace(assetId: string) {
 
   useEffect(() => {
     void load()
+    return () => {
+      requestGenerationRef.current += 1
+    }
   }, [load])
 
   return { ...state, reload: load }

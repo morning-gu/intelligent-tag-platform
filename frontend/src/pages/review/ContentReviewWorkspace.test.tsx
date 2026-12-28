@@ -1,5 +1,5 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiFetch } from '../../api/client'
 import type { DatasetContent } from '../../api/dataset'
@@ -133,6 +133,46 @@ const CONTENT_WIRE = {
   },
 }
 
+const SECOND_ITEM: ReviewItem = {
+  ...ITEMS[0],
+  id: 10,
+  asset_id: 'tt111111',
+  asset_title: '第二资产',
+  tag_id: 'tag-second',
+  tag_name: '第二资产标签',
+  target_id: 'tt111111',
+  dir_id: 'dir-second',
+  dir_name: '第二目录',
+  dir_path: '第二目录',
+  description: '第二资产标签描述',
+}
+
+const SECOND_CONTENT_WIRE = {
+  ...CONTENT_WIRE,
+  asset: {
+    ...CONTENT_WIRE.asset,
+    asset_id: 'tt111111',
+    title: '第二资产',
+  },
+  content: {
+    ...CONTENT_WIRE.content,
+    summary: '第二资产概要',
+    scenes: CONTENT_WIRE.content.scenes.map((scene) => ({
+      ...scene,
+      scene_id: 'scene_010',
+      description: '第二资产场景',
+    })),
+  },
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((res) => {
+    resolve = res
+  })
+  return { promise, resolve }
+}
+
 function mockWorkspaceApis(items: ReviewItem[] = ITEMS) {
   mockedApiFetch.mockImplementation(async (path: string, init?: RequestInit) => {
     if (path.startsWith('/api/v1/review/items')) {
@@ -242,6 +282,67 @@ describe('ContentReviewWorkspace', () => {
     renderWorkspace()
 
     expect(await screen.findByText('历史数据未留痕')).toBeInTheDocument()
+  })
+
+  it('ignores a stale asset response after the route changes', async () => {
+    const responses = new Map<
+      string,
+      { promise: Promise<unknown>; resolve: (value: unknown) => void }
+    >()
+    mockedApiFetch.mockImplementation((path: string) => {
+      const existing = responses.get(path)
+      if (existing !== undefined) return existing.promise
+      const response = deferred<unknown>()
+      responses.set(path, response)
+      return response.promise
+    })
+    const firstReviewPath = '/api/v1/review/items?asset_id=tt000006&page_size=500'
+    const firstAssetPath = '/api/v1/dataset/assets/tt000006'
+    const secondReviewPath = '/api/v1/review/items?asset_id=tt111111&page_size=500'
+    const secondAssetPath = '/api/v1/dataset/assets/tt111111'
+
+    render(
+      <MemoryRouter initialEntries={['/review/assets/tt000006']}>
+        <Routes>
+          <Route path="/review/assets/:assetId" element={<ContentReviewWorkspace />} />
+        </Routes>
+        <Link to="/review/assets/tt111111">切换到第二资产</Link>
+      </MemoryRouter>,
+    )
+
+    expect(apiFetch).toHaveBeenCalledWith(firstReviewPath)
+    expect(apiFetch).toHaveBeenCalledWith(firstAssetPath)
+    fireEvent.click(screen.getByText('切换到第二资产'))
+
+    expect(screen.getByTestId('content-review-loading')).toBeInTheDocument()
+    expect(screen.queryByText('年会不能停')).not.toBeInTheDocument()
+    expect(apiFetch).toHaveBeenCalledWith(secondReviewPath)
+    expect(apiFetch).toHaveBeenCalledWith(secondAssetPath)
+
+    responses.get(secondReviewPath)?.resolve({
+      items: [SECOND_ITEM],
+      total: 1,
+      page: 1,
+    })
+    responses.get(secondAssetPath)?.resolve(SECOND_CONTENT_WIRE)
+
+    expect(await screen.findByText('第二资产')).toBeInTheDocument()
+    expect(screen.getByText('第二资产标签')).toBeInTheDocument()
+
+    await act(async () => {
+      responses.get(firstReviewPath)?.resolve({ items: ITEMS, total: ITEMS.length, page: 1 })
+      responses.get(firstAssetPath)?.resolve(CONTENT_WIRE)
+      await Promise.all([
+        responses.get(firstReviewPath)?.promise ?? Promise.resolve(),
+        responses.get(firstAssetPath)?.promise ?? Promise.resolve(),
+      ])
+      await Promise.resolve()
+    })
+
+    expect(screen.getByText('第二资产')).toBeInTheDocument()
+    expect(screen.getByText('第二资产标签')).toBeInTheDocument()
+    expect(screen.queryByText('年会不能停')).not.toBeInTheDocument()
+    expect(screen.queryByText('职场')).not.toBeInTheDocument()
   })
 
   it('submits approve and reject actions, then reloads both datasets', async () => {
