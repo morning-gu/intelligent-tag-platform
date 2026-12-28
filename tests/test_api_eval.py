@@ -3533,30 +3533,19 @@ def test_run_config_path_traversal_404(client):
 
 # ---------------------------------------------------------------- 打标策略（整库直选对照臂 2026-12-20）
 #
-# 顶层 strategy 字段三处贯通：POST /runs 起跑请求（pipeline / direct，可
-# 省略——省略即多腿打分）、GET config-defaults（缺省值）、GET runs 历史行
-# （本字段引入前的 run 为 null）。直选的起跑校验在 tagplatform.services.
-# eval.service.ClosedEvalService.start，本节只经接口验证其中两条的 400
-# 映射与词表外取值的 422。
+# 顶层 strategy 字段三处贯通：POST /runs 起跑请求（直选 2026-12-29 退役，
+# 词表仅 pipeline、可省略——省略即多腿打分）、GET config-defaults（缺省
+# 值）、GET runs 历史行（历史行 strategy 仍可为 "direct"——旧 run 读侧
+# 留痕照读）。
 
 
-def test_start_run_strategy_direct_end_to_end(client):
-    """strategy="direct" 经 HTTP 起跑一路跑到终态：两部影片都成功、每片
-    产出 K=2 条（迷你库 4 个可选标签，故请求带 ranking.max_tags=2）；
-    历史行与配置回读都留痕 direct。"""
+def test_start_run_strategy_direct_rejected(client):
+    """strategy="direct" 已退役：词表外 422（请求模型 Literal 不含
+    direct），错误明细列出合法值。"""
     _seed_dataset_and_library(client)
     r = _start_run(client, strategy="direct", ranking={"max_tags": 2})
-    assert r.status_code == 200, r.text
-    run_id = r.json()["run_id"]
-    assert _await_terminal(client, run_id)["status"] == "succeeded"
-    assert _await_report(client, run_id).json()["sample_accounting"]["ok"] == 2
-    rows = client.get(f"{_BASE}/runs/{run_id}/movies").json()["rows"]
-    assert len(rows) == 2 and all(row["n_produced"] == 2 for row in rows)
-    history = client.get(f"{_BASE}/runs").json()
-    assert next(h for h in history
-                if h["run_id"] == run_id)["strategy"] == "direct"
-    config = client.get(f"{_BASE}/runs/{run_id}/config").json()["config"]
-    assert config["strategy"] == "direct"
+    assert r.status_code == 422, r.text
+    assert "pipeline" in r.text and "direct" in r.text
 
 
 def test_start_run_default_strategy_pipeline(client):
@@ -3584,14 +3573,13 @@ def test_history_old_run_without_strategy_returns_null(client):
 
 
 def test_start_run_strategy_rejections(client):
-    """词表外的值 422；直选加置信度计算、直选数量超过可选标签数都是 400。"""
+    """词表外的值（含已退役的 direct）一律 422——直选起跑校验已随
+    2026-12-29 退役删除，词表只剩 pipeline。"""
     _seed_dataset_and_library(client)
     assert _start_run(client, strategy="nope").status_code == 422
     r = _start_run(client, strategy="direct", ranking={"max_tags": 2},
                    confidence={"enabled": True})
-    assert r.status_code == 400 and "整库直选不支持置信度计算" in r.text
-    r = _start_run(client, strategy="direct")
-    assert r.status_code == 400 and "超过可选标签数" in r.text
+    assert r.status_code == 422
 
 
 def test_history_strategy_null_when_config_lacks_it(client):
@@ -3749,6 +3737,27 @@ def test_retry_route_scene_run_rejected(client):
     assert response.status_code == 400, response.text
     assert response.json()["detail"] == "场景级 run 暂不支持原地重试"
     run_dir = Path(client.app.state.settings.eval_output_root) / _SCENE_RUN
+    assert not (run_dir / "retries").exists()  # 不留半归档残留
+
+
+def test_retry_route_direct_run_rejected(client):
+    """旧直选 run 原地重试显式拒（direct 2026-12-29 退役）：守卫段与
+    场景/角色守卫同区、早于指纹校验——直选 producer 分支已删，重试若
+    放行会按多腿打分跑出混合口径结果。meta 手改为 direct 模拟旧 run。"""
+    _seed_dataset_and_library(client)
+    run_id = _start_run(client).json()["run_id"]
+    _await_terminal(client, run_id)
+    meta_path = (Path(client.app.state.settings.eval_output_root)
+                 / run_id / "meta.json")
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["config"]["strategy"] = "direct"
+    meta["status"] = "failed"
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False),
+                         encoding="utf-8")
+    response = client.post(f"{_BASE}/runs/{run_id}/retry")
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"] == "整库直选 run 已退役，不支持原地重试"
+    run_dir = Path(client.app.state.settings.eval_output_root) / run_id
     assert not (run_dir / "retries").exists()  # 不留半归档残留
 
 

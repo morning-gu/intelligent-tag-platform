@@ -66,10 +66,10 @@ export function inputModalityText(v: string | null | undefined): string {
   return v == null || !(v in INPUT_MODALITY_LABELS) ? '暂无' : INPUT_MODALITY_LABELS[v]
 }
 
-/** 闭环评测打标策略中文展示（整库直选对照臂 2026-12-20）：起跑表单的策略
- * 单选与起跑配置摘要行同源复用——历史列表的直选标签是固定短文案「直选」，
- * 不经此映射；留痕缺键的旧 run 由读侧回退 pipeline 后再查（兼容红线：
- * 缺键 = 多腿打分）。 */
+/** 闭环评测打标策略中文展示（起跑配置摘要行读侧口径；直选 2026-12-29
+ * 退役——词表保留 direct 仅为旧 run 历史留痕的展示兼容）。历史列表的
+ * 直选标签是固定短文案「直选」，不经此映射；留痕缺键的旧 run 由读侧
+ * 回退 pipeline 后再查（兼容红线：缺键 = 多腿打分）。 */
 export const STRATEGY_LABELS: Record<string, string> = {
   pipeline: '多腿打分',
   direct: '整库直选',

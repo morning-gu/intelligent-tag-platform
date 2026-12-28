@@ -19,11 +19,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from tagplatform.services.generation.closed.direct_select import eligible_tags
 from tagplatform.services.generation.closed.generate_recall import (
     generate_recall_candidates)
 from tagplatform.services.generation.closed.llm_recall import (
     llm_recall_candidates, llm_recall_per_dir)
+from tagplatform.services.generation.closed.tag_block import eligible_tags
 from tagplatform.services.generation.closed.recall import (
     RecallCandidate, embed_content_texts, recall_candidates,
     recall_candidates_per_dir)

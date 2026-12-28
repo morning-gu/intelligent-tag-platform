@@ -207,11 +207,9 @@ class StartRunRequest(BaseModel):
     退役——v5 恒走）。顶层 target_scopes（scope-unification 2026-12，
     粒度选择）：三值词表 list（缺省 None=全三级 content/scene/
     character，与开放侧 OpenRunPolicyRequest 同词表），词表外值/空
-    list → 422。顶层 `strategy`（整库直选对照臂 2026-12-20，打标策略）：
-    pipeline（多腿打分，缺省——省略与显式 null 同未覆盖）/ direct（整库
-    直选），两值词表外 → 422；直选自身的起跑校验（无可选标签、全局输出
-    上限超过可选标签数、开启置信度计算）在 tagplatform.services.eval.
-    service.ClosedEvalService.start → 400。"""
+    list → 422。顶层 `strategy`（打标策略）：pipeline（多腿打分，缺省
+    ——省略与显式 null 同未覆盖；direct 整库直选已于 2026-12-29 退役移出
+    词表，词表外 → 422）。"""
 
     dataset: str | None = None
     movies: MovieSelection
@@ -226,7 +224,7 @@ class StartRunRequest(BaseModel):
     target_scopes: list[Literal["content", "scene", "character"]] | None = Field(
         default=None, min_length=1
     )
-    strategy: Literal["pipeline", "direct"] | None = None
+    strategy: Literal["pipeline"] | None = None
     input_modality: Literal["plot", "plot_dialogue",
                             "plot_dialogue_frame"] = "plot_dialogue_frame"
 
@@ -386,10 +384,10 @@ def start_run(
 ) -> RunCreatedOut:
     """起跑（错误映射集中处）：输入路径 422（三路径校验 + target_scopes /
     strategy 词表）→ 未知 dataset 404 → 校验失败 400（含 per-run 配置语义
-    ——权重串等在编排层经 resolve_eval_config 把关，以及直选策略的起跑
-    校验）→ busy 409。分组配置模型原样透传编排（closed-run-config
-    2026-12 + closed-scorer phase1/2 scorer 组）；target_scopes / strategy
-    顶层直传（scope-unification 2026-12 / 整库直选对照臂 2026-12-20）。"""
+    ——权重串等在编排层经 resolve_eval_config 把关）→ busy 409。分组配置
+    模型原样透传编排（closed-run-config 2026-12 + closed-scorer phase1/2
+    scorer 组）；target_scopes / strategy 顶层直传（scope-unification
+    2026-12；直选已退役，词表仅 pipeline）。"""
     return eval_orch.create_eval_run(
         service, payload.dataset, payload.movies.model_dump(),
         payload.concurrency,

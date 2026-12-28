@@ -78,7 +78,7 @@ def test_parse_id_array_min_n_guard():
 
 def _eligible(library):
     """直选同款 eligible 口径的内容标签（与生产调用一致）。"""
-    from tagplatform.services.generation.closed.direct_select import (
+    from tagplatform.services.generation.closed.tag_block import (
         eligible_tags)
     return eligible_tags(library, None)
 

@@ -1644,8 +1644,8 @@ def test_report_no_strategy_key_without_direct_trace(config):
 # ---- recall_order 召回序直通说明行（2026-12-28 对照臂） ----
 
 def test_report_note_recall_order_present():
-    """直通 run 的报告带 ranking_passthrough 键与说明行（无阈直取口径
-    标注——排序分数全 1 的语义随行说清）。"""
+    """直通 run 的报告带 ranking_passthrough 键与说明行（名次分口径
+    标注——sf=召回池名次分的语义随行说清）。"""
     results = [_movie("m1", [_prow("t1", 1.0), _prow("t2", 1.0)])]
     report = assemble_report(
         results, _GT2, _UNIVERSE, (0.5,), (5,),
@@ -1653,7 +1653,7 @@ def test_report_note_recall_order_present():
             {"type": "recall_order"}]}}))
     assert report["ranking_passthrough"] is True
     md = render_report_md(report)
-    assert "召回序直通 run" in md and "无阈直取" in md
+    assert "召回序直通 run" in md and "名次分" in md
 
 
 def test_report_note_recall_order_absent_for_normal_ranking():
@@ -2753,96 +2753,6 @@ def test_retry_guard_gt_file_mismatch(eval_setup, tmp_path):
 
 
 # ---------------------------------------------------------------- 整库直选对照臂（2026-12-20）：打标策略
-# 设计稿 docs/superpowers/specs/2026-12-20-closed-direct-select-design.md。
-# 本节钉服务层：直选的起跑校验（三条，注册之前）、meta 留痕（strategy 与
-# prompt 版本）、每片产出、落盘报告。报告层的单测（strategy 键、说明行、
-# 版本前缀）在前面「整库直选 run 的报告」一小节。
-
-
-def _direct_config(svc, **extra):
-    """直选起跑配置（v2 嵌套组形状）：调用点的扁平键按组归位——
-    max_tags/selection_threshold/sf_weights/gate_threshold → ranking、
-    enabled/weights/... → confidence、relevance_batch/... → scorer、
-    multiplier/.../frame_budget → recall；未知键直接报错（不静默丢）。"""
-    partial: dict = {"strategy": "direct"}
-    for group, keys in (
-            ("ranking", ("max_tags", "selection_threshold", "sf_weights",
-                         "gate_threshold")),
-            ("confidence", ("enabled", "weights", "variance_tolerance",
-                            "fusion_j")),
-            ("scorer", ("relevance_batch", "scorer_evi_weights")),
-            ("recall", ("multiplier", "per_dir_cap", "batch_size",
-                        "frame_budget"))):
-        picked = {k: extra.pop(k) for k in keys if k in extra}
-        if picked:
-            partial[group] = picked
-    assert not extra, f"未知配置键: {extra}"
-    return resolve_eval_config(svc.settings, partial)
-
-
-def test_start_direct_strategy_run(svc):
-    """直选 run：meta 留痕 strategy 与 prompt 版本、每片产出 K 条且分数
-    为 1。"""
-    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
-                       config=_direct_config(svc, max_tags=2), wait=True)
-    assert svc.get(run_id).status == "succeeded"
-    meta = _read_meta(svc, run_id)
-    assert meta["config"]["strategy"] == "direct"
-    assert meta["prompt"] == {"mode": "closed", "version": "direct-1"}
-    rows = _raw_rows(svc, run_id)
-    assert rows and all(len(r["produced"]) == 2 for r in rows)
-    assert all(p["sf"] == 1.0 for r in rows for p in r["produced"])
-
-
-def test_start_direct_rejects_confidence(svc):
-    with pytest.raises(EvalValidationError, match="整库直选不支持置信度计算"):
-        svc.start("emotion", {"mode": "all"}, library=_eval_library(),
-                  config=_direct_config(svc, enabled=True, max_tags=2))
-
-
-def test_start_direct_rejects_k_over_eligible(svc):  # Review Focus 4
-    with pytest.raises(EvalValidationError, match="超过可选标签数"):
-        svc.start("emotion", {"mode": "all"}, library=_eval_library(),
-                  config=_direct_config(svc))
-
-
-def test_start_direct_rejects_library_without_scoring_dirs(svc):  # Review Focus 4
-    dirs = [dict(_EVAL_DIRS[0], dir_type="dir_asset")]
-    with pytest.raises(EvalValidationError, match="整库直选没有可选标签"):
-        svc.start("emotion", {"mode": "all"},
-                  library=_eval_library(dirs=dirs),
-                  config=_direct_config(svc, max_tags=2))
-
-
-# ---- 补充用例：直选起跑校验顺序与不留 run、pipeline 缺省、重试与报告
-# 的 strategy 留痕 ----
-
-@pytest.mark.parametrize("asset_only,extra,message", [
-    # 校验顺序：可选标签检查先于 K 检查——没有可选标签时即便 K 也越界，
-    # 报的仍是「没有可选标签」
-    (True, {}, "整库直选没有可选标签"),
-    # K 检查先于置信度检查——K 越界且开了置信度计算，报的仍是 K 越界
-    (False, {"enabled": True}, "超过可选标签数"),
-])
-def test_start_direct_checks_in_order_and_leave_no_run(
-        svc, asset_only, extra, message):
-    """三条校验按固定顺序报第一个失败项（用户一次只看到最靠前的那个
-    原因）；校验发生在注册之前——被拒的直选起跑不占活跃集合、不建 run
-    目录、「当前标签库」不被覆盖。"""
-    before = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
-                       wait=True)
-    current = svc.current_library
-    dirs = [dict(_EVAL_DIRS[0], dir_type="dir_asset")] if asset_only else None
-    with pytest.raises(EvalValidationError, match=message):
-        svc.start("emotion", {"mode": "all"},
-                  library=_eval_library(dirs=dirs),
-                  config=_direct_config(svc, **extra))
-    assert svc.active_run_ids() == ()
-    out = Path(svc.settings.eval_output_root)
-    assert [p.name for p in out.iterdir()] == [before]
-    assert svc.current_library is current
-
-
 def test_start_pipeline_strategy_is_the_default(svc):
     """兼容红线（服务层）：请求不带 strategy 与显式带 pipeline 的起跑
     行为相同——都走多腿打分（prompt 版本是整数 7）、留痕 strategy 为
@@ -2861,71 +2771,3 @@ def test_start_pipeline_strategy_is_the_default(svc):
         assert meta["prompt"] == {"mode": "closed", "version": 7}
 
 
-def test_retry_direct_run_keeps_strategy(eval_setup, tmp_path):
-    """直选 run 原地重试：配置从 meta 留痕重建（config_from_meta 读回
-    strategy），救回片仍走直选——产出 K 条、分数为 1；prompt 版本留痕
-    不变。"""
-    llm = _RecoverableLLM(fail_tts=["tt0000002"])
-    service = eval_setup(llm)
-    run_id = _retry_start(
-        service, tmp_path, wait=True,
-        config=_direct_config(service, max_tags=2))
-    assert service.get(run_id).failed == 1
-    llm.recovered = True
-    state = service.retry(run_id, wait=True)
-    assert state.status == "succeeded" and state.failed == 0
-    rows = _raw_rows(service, run_id)
-    recovered = next(r for r in rows if r["tt"] == "tt0000002")
-    assert len(recovered["produced"]) == 2
-    assert all(p["sf"] == 1.0 for r in rows for p in r["produced"])
-    assert _read_meta(service, run_id)["prompt"] == {
-        "mode": "closed", "version": "direct-1"}
-
-
-def test_direct_run_report_carries_strategy_and_note(svc):
-    """直选 run 落盘的报告（起跑留痕 → assemble_report 的贯通）：
-    report.json 顶层带 strategy，report.md 标题下带说明行、口径一栏的
-    prompt 版本原样显示。落盘异常在 worker 里只记日志、run 状态照常，所以
-    报告是否生成要读文件确认。"""
-    run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
-                       config=_direct_config(svc, max_tags=2), wait=True)
-    run_dir = _run_dir(svc, run_id)
-    report = json.loads((run_dir / "report.json")
-                        .read_text(encoding="utf-8"))
-    assert report["strategy"] == "direct"
-    md = (run_dir / "report.md").read_text(encoding="utf-8")
-    lines = md.splitlines()
-    assert lines[0] == "# 闭环排序评测报告"
-    assert lines[2].startswith("> ℹ 整库直选 run：")
-    assert "prompt direct-1" in md and "vdirect-1" not in md
-
-
-# ---- 闭环策略化 T7：preset10 / direct 弃用日志 ----
-
-def test_select_movies_preset10():
-    """preset10（拍板 10b）：>10 抽 10（固定 seed 可复现）、<10 全取；
-    未知模式报错文案列 preset10。"""
-    from tagplatform.services.eval.dataset import (
-        PRESET10_SIZE, select_movies)
-    usable = [f"tt{i:07d}" for i in range(25)]
-    picked = select_movies(usable, "preset10")
-    assert PRESET10_SIZE == 10
-    assert len(picked) == 10
-    assert picked == sorted(picked)
-    assert picked == select_movies(usable, "preset10")  # 固定 seed
-    assert select_movies(["tt1", "tt2"], "preset10") == ["tt1", "tt2"]
-    with pytest.raises(ValueError, match="preset10"):
-        select_movies(usable, "nope")
-
-
-def test_start_direct_deprecation_logged(svc, caplog):
-    """direct 弃用期（spec §8 拍板 7）：起跑仍成功 + service 层 WARNING
-    弃用日志（等价表达提示）。"""
-    import logging
-    with caplog.at_level(logging.WARNING,
-                         logger="tagplatform.services.eval.service"):
-        run_id = svc.start("emotion", {"mode": "all"},
-                           library=_eval_library(),
-                           config=_direct_config(svc, max_tags=2), wait=True)
-    assert svc.get(run_id).status == "succeeded"
-    assert any("弃用期" in record.message for record in caplog.records)

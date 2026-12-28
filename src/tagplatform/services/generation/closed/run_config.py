@@ -29,12 +29,12 @@ target_scopes（scope-unification 2026-12，粒度选择）无 settings 回落�
 缺省 None=全三级（content/scene/character）；list → tuple 定格，
 空值（缺键/None/空 list）同 None——生产链不起跑评测，回落形态
 `from_settings` 恒 None。
-strategy（整库直选对照臂 2026-12-20，打标策略，设计稿
-docs/superpowers/specs/2026-12-20-closed-direct-select-design.md）无
-settings 回落：取值见 `STRATEGIES`（pipeline=多腿打分，缺省；direct=
-整库直选），缺键/None 同未覆盖，词表外 ValueError；生产链不起跑评测，
-回落形态 `from_settings` 恒 pipeline——多腿打分管线因此零变化（兼容
-红线：请求不带该键、留痕没有该键时一律按多腿打分处理）。
+strategy（打标策略）无 settings 回落：取值见 `STRATEGIES`（pipeline=
+多腿打分，缺省；direct 整库直选已于 2026-12-29 退役移出词表），缺键/
+None 同未覆盖，词表外 ValueError；生产链不起跑评测，回落形态
+`from_settings` 恒 pipeline——多腿打分管线因此零变化（兼容红线：请求
+不带该键、留痕没有该键时一律按多腿打分处理；旧 direct run 的 meta
+重建按 plain str 字段直通，读侧照常展示）。
 四个权重串键（sf_weights / evi_weights / weights / scorer_evi_weights）
 经 `parse_weight_triple` 解析；非法输入 ValueError 外抛（消息带参数名），
 编排层 catch → 400。
@@ -68,15 +68,15 @@ _SCORER_EVI_WEIGHTS: tuple[float, float, float] = (0.5, 0.5, 0.0)
 # scorer 组恒落 "v5"（读侧（前端 summary）与重试守卫按此识别），非配置。
 _SCORER_ARM: str = "v5"
 
-# 打标策略词表（整库直选对照臂 2026-12-20）：pipeline = 多腿打分（召回 →
-# 相关性打分与门控 → 证据打分 → 加权排序选择，缺省）；direct = 整库直选
-# （一次调用从全部可选标签里选出 Top-K，见 closed/direct_select 与
-# producer 入口的策略分派）。无 settings 字段——只经评测起跑请求开启，
-# 生产链回落形态恒 pipeline。词表用 tuple 而非 set：成员判定对不可哈希的
-# 非法取值（如 list）同样落到 ValueError，而不是 TypeError。
+# 打标策略词表：pipeline = 多腿打分（召回 → 相关性打分与门控 → 证据打分
+# → 加权排序选择，缺省）。direct = 整库直选已于 2026-12-29 退役移出词表
+# （单调用对照职能由 recall_order 直通承担，依据见归档 §3.1 直通锚与
+# qwen4-max 对照）；旧 direct run 的 meta 重建走 plain str 字段不受影响。
+# 无 settings 字段——只经评测起跑请求开启，生产链回落形态恒 pipeline。
+# 词表用 tuple 而非 set：成员判定对不可哈希的非法取值（如 list）同样落
+# 到 ValueError，而不是 TypeError。
 STRATEGY_PIPELINE: str = "pipeline"
-STRATEGY_DIRECT: str = "direct"
-STRATEGIES: tuple[str, ...] = (STRATEGY_PIPELINE, STRATEGY_DIRECT)
+STRATEGIES: tuple[str, ...] = (STRATEGY_PIPELINE,)
 
 # ---- v2 策略化词表（闭环策略化 2026-12-23，spec
 # docs/superpowers/specs/2026-12-23-closed-strategy-refactor-design.md）----
@@ -210,9 +210,9 @@ class ClosedRunConfig:
     臂选择字段已退役（Phase 5，2026-12-16）——v5 恒走，臂值只在 meta
     留痕（`meta_config` 恒写 "v5" 常量）。target_scopes（scope-
     unification 2026-12，粒度选择）为评测请求字段：None=全三级
-    （content/scene/character），生产链回落形态恒 None。strategy（整库
-    直选对照臂 2026-12-20）为打标策略：pipeline（多腿打分，缺省）/ direct
-    （整库直选），词表见 `STRATEGIES`；同为评测请求字段，生产链回落形态
+    （content/scene/character），生产链回落形态恒 None。strategy（打标
+    策略）为评测请求字段：pipeline（多腿打分，缺省；direct 已于
+    2026-12-29 退役移出词表），词表见 `STRATEGIES`；生产链回落形态
     恒 pipeline。
     """
 
@@ -239,9 +239,9 @@ class ClosedRunConfig:
     # 粒度选择（scope-unification 2026-12）：评测请求字段，None=全三级
     # （content/scene/character）；生产链无此配置（from_settings 不读）
     target_scopes: tuple[str, ...] | None = None
-    # 打标策略（整库直选对照臂 2026-12-20）：评测请求字段，pipeline=多腿
-    # 打分（缺省）、direct=整库直选；生产链无此配置（from_settings 不设，
-    # 取数据类缺省——恒 pipeline）
+    # 打标策略：评测请求字段，pipeline=多腿打分（缺省）；direct 已退役
+    # （2026-12-29），旧 meta 重建按 plain str 字段直通；生产链无此配置
+    # （from_settings 不设，取数据类缺省——恒 pipeline）
     strategy: str = STRATEGY_PIPELINE
     # ---- v2 策略化字段（闭环策略化 2026-12-23）----
     # 裸缺省 = legacy（None）：v1 逐字节红线（旧 run 重试、直构 config 的
@@ -505,7 +505,7 @@ def resolve_eval_config(settings, partial: dict | None) -> ClosedRunConfig:
     strategy = overrides.get("strategy")
     if strategy is not None and strategy not in STRATEGIES:
         raise ValueError(
-            f"strategy 需为 pipeline 或 direct，当前: {strategy!r}")
+            f"strategy 需为 pipeline，当前: {strategy!r}")
 
     recall_specs = _parse_recall_specs(recall_g.get("strategies"))
     ranking_specs = _parse_rank_specs(ranking_g.get("strategies"))

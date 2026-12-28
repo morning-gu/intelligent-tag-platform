@@ -126,9 +126,7 @@ from tagplatform.services.generation.assemble import (
     load_assembly_context,
 )
 from tagplatform.services.generation.closed.confidence import apply_confidence
-from tagplatform.services.generation.closed.direct_select import eligible_tags
 from tagplatform.services.generation.closed.run_config import (
-    STRATEGY_DIRECT,
     ClosedRunConfig,
     config_from_meta,
     meta_config,
@@ -465,14 +463,8 @@ class ClosedEvalService:
         评测置信度默认关）。config.max_tags 经 policy_json 注入装配
         （policy.max_tags 是 producer 的消费点），resolved 快照经
         `context.closed_config` 随 build_spec 进 spec（producer/confidence
-        统一收口读点），meta.config 全量留痕生效值。
-
-        打标策略（整库直选对照臂 2026-12-20，设计稿
-        docs/superpowers/specs/2026-12-20-closed-direct-select-design.md）：
-        `config.strategy` 为 direct 时每片经 producer 入口走整库直选
-        （不召回不打分，产出分数恒 1）；此时 meta.prompt.version 取
-        producer 的 `direct_prompt_version`（"direct-1"），多腿打分仍是
-        整数版本号不变。
+        统一收口读点），meta.config 全量留痕生效值。打标策略恒多腿打分
+        （direct 整库直选已于 2026-12-29 退役移除起跑入口）。
 
         校验序（spec 钉死）：数据集/gt 可读（gt 形制按首行判别
         `gt_scope` 分派：scene/character 四列先校验「gt↔粒度搭配」再读
@@ -483,8 +475,6 @@ class ClosedEvalService:
         表序前 10），越权 character_id 全集一并拒绝）→
         影片集（select_movies，custom 越权/未知模式在此报错）→ 并发 ≥1 →
         库就绪 → 库∩gt 非空 →
-        整库直选三项（仅策略为 direct：有可选标签 → 全局输出上限不超过
-        可选标签数 → 未开启置信度计算）→
         Busy/上限（仍在校验段最后一位：自有活跃集合 + 对端评测服务 probe
         的活跃计数合计）。校验失败抛 `EvalValidationError`（不占活跃
         集合）；合计达 `eval_max_active_runs` 抛 `RunBusyError`。
@@ -634,29 +624,8 @@ class ClosedEvalService:
                     f"标签库与 gt 零交集（gt {len(gt_tags)} 标签 ∩ 库 "
                     f"{len(library_ids)} 标签）——先换库或换数据集，绝不产出"
                     "全 0 指标的假报告")
-        # 整库直选起跑校验（2026-12-20）：策略为直选时在注册之前依次查
-        # 三项，任一失败即拒——这类配置错误若放行，run 会每片都失败
-        # （direct_select 抛 ValueError）。可选标签与 producer 分派后的
-        # 候选同口径（eligible_tags；评测的目录范围恒为全库，传 None）。
-        if config.strategy == STRATEGY_DIRECT:
-            # 弃用期（闭环策略化 2026-12-23，spec §8 拍板 7）：direct 仍可
-            # 起跑，等价表达 = 召回[full]+排序[llm_rank]+全局保留；下个大
-            # 版本删除 producer 的 direct 分支与该入口
-            logger.warning(
-                "整库直选已进入弃用期：等价表达为 召回[full]+排序[llm_rank]"
-                "+全局保留，下个大版本移除")
-            n_eligible = len(eligible_tags(library, None))
-            if n_eligible == 0:
-                raise EvalValidationError(
-                    "整库直选没有可选标签：可选 = dir_static/dir_dynamic "
-                    "目录 × 内容级 × 未废弃 × 非占位名，请检查标签库")
-            if config.max_tags > n_eligible:
-                raise EvalValidationError(
-                    f"整库直选的全局输出上限 {config.max_tags} 超过可选"
-                    f"标签数 {n_eligible}，请调低全局输出上限")
-            if config.confidence_enabled:
-                raise EvalValidationError(
-                    "整库直选不支持置信度计算，请关闭后重试")
+        # 整库直选起跑校验（2026-12-20）已随 2026-12-29 退役删除——
+        # direct 不再可起跑（词表外 422）。
         if eval_scope == "scene":
             # 每部选中影片至少一个 GT 场景真实存在于该片 content.json
             # （scene-closed-eval 早失败纪律：越权 scene_id 不静默缩圈，
@@ -744,13 +713,9 @@ class ClosedEvalService:
         # producer 单臂 v7（2026-12-16 Phase 5），无帧档不再是独立模板
         # 版本——v5 腿自带档位裁剪（relevance 材料按 input_modalities
         # 滤台词、visual 按权重与档位缺席）；不落 producer 类属性之外
-        # 的档位分支（全量档版本随契约演进）。
-        # 整库直选（2026-12-20）：直选 run 的版本取 producer 的
-        # direct_prompt_version（"direct-1"，字符串——直选提示词自成一版，
-        # 与多腿打分的整数版本号不是同一序列）；多腿打分保持整数版本不变。
-        prompt_version = (context.producer.direct_prompt_version
-                          if config.strategy == STRATEGY_DIRECT
-                          else int(context.producer.prompt_version))
+        # 的档位分支（全量档版本随契约演进）。直选版本分支已随
+        # 2026-12-29 退役删除——恒整数版本号。
+        prompt_version = int(context.producer.prompt_version)
 
         # cap 准入 + 注册（同一锁内原子完成：并发 start 的合计判定不撕裂）。
         # 全形态合计（eval-concurrent 2026-12）：自有活跃数 + 对端 probe 的
@@ -928,6 +893,13 @@ class ClosedEvalService:
             raise EvalValidationError("场景级 run 暂不支持原地重试")
         if meta.get("evaluation_scope") == "character":
             raise EvalValidationError("角色级 run 暂不支持原地重试")
+        # 整库直选 2026-12-29 退役：producer 分支已删，放行重试会按多腿
+        # 打分跑出混合口径结果——守卫与场景/角色同区、早于指纹校验与任何
+        # 归档/meta 改写
+        config_meta = meta.get("config")
+        if (config_meta.get("strategy") if isinstance(config_meta, dict)
+                else None) == "direct":
+            raise EvalValidationError("整库直选 run 已退役，不支持原地重试")
         lib_meta = meta.get("library") or {}
         xlsx_path = lib_meta.get("xlsx_path")
         xlsx_md5 = lib_meta.get("xlsx_md5")

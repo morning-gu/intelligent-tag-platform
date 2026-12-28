@@ -25,7 +25,9 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from tagplatform.services.tags.library import TagDef, TagLibrary
+from tagplatform.services.tags.library import (
+    DIR_DYNAMIC, DIR_STATIC, SCOPE_CONTENT, TagDef, TagLibrary,
+    is_deprecated, is_placeholder)
 
 # 块首节头。producer 与 confidence 拼接后均以此节开始候选区。
 _CANDIDATE_HEADER = "## 候选标签"
@@ -132,3 +134,36 @@ def splice_candidate_block(prompt_text: str, block: str) -> str:
         raise ValueError(
             f"closed prompt 模板缺少 {_CONTENT_HEADER!r} 节，无法插入候选标签块")
     return prompt_text[:idx] + block + "\n\n" + prompt_text[idx:]
+
+
+def _is_eligible(library: TagLibrary, tag: TagDef) -> bool:
+    """单个标签是否进内容候选（与管线的内容级候选池逐项同口径）。
+
+    原属 closed/direct_select（整库直选对照臂，2026-12-29 退役删除），
+    全量召回腿与 llm_recall 的候选校验同用此口径——随退役迁入本模块
+    （候选聚合域；recall_strategies/llm_recall 都在本层之上，放这里
+    避免两者互相引用成环）。
+
+    - 目录类型 dir_static / dir_dynamic：资产类、联网类来源目录不做内容
+      语义判定（与 is_scoring_dir 同口径）；
+    - 目录粒度为内容级：场景级/角色级目录的标签不能挂到影片级；
+    - 未废弃、非占位名：与向量索引入库时的过滤（library 模块的
+      _build_library_index）是同一对判定。
+    """
+    directory = library.directory(tag.dir_id)
+    return (directory is not None
+            and directory.dir_type in (DIR_STATIC, DIR_DYNAMIC)
+            and library.scope_of(tag.dir_id) == SCOPE_CONTENT
+            and not is_deprecated(tag.status)
+            and not is_placeholder(tag.tag_name))
+
+
+def eligible_tags(library: TagLibrary,
+                  dir_ids: list[str] | None) -> list[TagDef]:
+    """内容候选标签：目录范围（含子目录）内可进候选的标签，保持库序。
+
+    可进候选的判定见 _is_eligible。dir_ids 为空即全库。范围内没有可选
+    标签时返回空列表，是否按「未导入标签库」报错由调用方决定。
+    """
+    return [tag for tag in library.tags_in_dirs(dir_ids)
+            if _is_eligible(library, tag)]

@@ -25,7 +25,7 @@ from tagplatform.services.generation.trace import ProduceTrace
 from tests.eval_fixture import _eval_library
 from tests.library_fixture import library_root, write_library
 from tests.test_closed_scorer import _FlakyLLM, _spec
-from tagplatform.services.generation.closed.direct_select import eligible_tags
+from tagplatform.services.generation.closed.tag_block import eligible_tags
 
 
 def _cand(tag_id: str, score: float) -> RecallCandidate:
