@@ -24,6 +24,7 @@
 import {
   Alert,
   Button,
+  Checkbox,
   Form,
   Input,
   Modal,
@@ -62,6 +63,7 @@ import {
   type WebSearchEvalReport,
   type WebSearchFlow,
   type WebSearchKeywordSource,
+  type WebSearchProviderId,
   type WebSearchRunSummary,
 } from '../../api/evalWebsearch'
 import WebSearchRunDetail from './WebSearchRunDetail'
@@ -102,7 +104,7 @@ interface WebSearchEvalFormValues {
   movieMode: MovieSelection['mode']
   ids?: string[]
   flow: 'v7' | 'loop'
-  search_provider?: 'bocha' | 'baidu' | 'wikipedia'
+  search_providers?: WebSearchProviderId[]
   library_xlsx_path: string
 }
 
@@ -488,11 +490,15 @@ export default function WebSearchEval() {
     }
     const root = rootInput.trim()
     if (root) req.dataset_root = root
-    // 流程二选一 → policy（loop 映射 v5 flow）；search_provider
-    // 照旧携带（表单 initialValue bocha 常驻）
+    // 流程二选一 → policy（loop 映射 v5 flow）；search_providers
+    // 多选（v7 并列下发各家工具；首项同时落 search_provider 兼容旧口径
+    // ——v5/v6 取首家单发，旧报告/审计消费面仍吃单值）
     const policy: NonNullable<StartWebSearchRunRequest['policy']> = flowPolicy(values.flow)
-    if (values.search_provider) {
-      policy.search_provider = values.search_provider
+    if (values.search_providers?.length) {
+      policy.search_providers = values.search_providers
+      policy.search_provider = values.search_providers[0] === 'douban'
+        ? 'bocha'
+        : values.search_providers[0]
     }
     req.policy = policy
     setSubmitting(true)
@@ -928,12 +934,18 @@ export default function WebSearchEval() {
                 ]}
               />
             </Form.Item>
-            <Form.Item name="search_provider" label="搜索服务商" initialValue="bocha">
-              <Radio.Group
+            <Form.Item
+              name="search_providers"
+              label="搜索服务商"
+              initialValue={['bocha']}
+              rules={[{ required: true, message: '请至少选择一家搜索服务商' }]}
+            >
+              <Checkbox.Group
                 options={[
                   { value: 'bocha', label: '博查' },
                   { value: 'baidu', label: '百度' },
                   { value: 'wikipedia', label: '维基百科' },
+                  { value: 'douban', label: '豆瓣' },
                 ]}
               />
             </Form.Item>

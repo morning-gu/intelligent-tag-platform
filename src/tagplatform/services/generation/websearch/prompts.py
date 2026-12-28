@@ -234,6 +234,35 @@ BAIDU_SEARCH_TOOL_SCHEMA = {
     },
 }
 
+#: 维基百科站内搜索的工具定义（v7 多选口径：与博查/百度 schema 并列
+#: 下发）。MediaWiki 免密钥（api.php 匿名访问），参数面只开 query/
+#: max_results；站点限定（sites）无站内语义、被执行层忽略（MediaWiki
+#: 工具侧已处理）。schema 与 mediawiki_search.execute 的校验对齐。
+WIKIPEDIA_SEARCH_TOOL_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "wikipedia_search",
+        "description": (
+            "维基百科站内搜索：按查询词检索维基百科条目，返回条目标题、"
+            "链接与摘要片段。适合核实影片背景资料、主创信息、改编来源等"
+            "百科类信息。"),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "检索查询词（如：片名+主创名/奖项名）",
+                },
+                "max_results": {
+                    "type": "integer", "minimum": 1, "maximum": 10,
+                    "description": "返回条数（默认 6）",
+                },
+            },
+            "required": ["query"],
+        },
+    },
+}
+
 #: 豆瓣获奖页直查工具定义（v7 增益腿：与搜索供应商 schema 并列下发）。
 #: 参数面只开 award（中文奖项名含届次）——工具按届次直抓豆瓣整页获奖
 #: 枚举，绕开搜索摘要截断。schema 与 douban_awards.execute 的校验对齐。

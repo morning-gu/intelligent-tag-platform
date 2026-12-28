@@ -7,7 +7,7 @@
 //   取不到显示空「暂无」）；
 // - 起跑表单：流程两项（v7 智能体（默认）/ loop 流程）映射为
 //   policy.websearch_flow（不带关键字来源键——v7 检索词由模型自主决定），
-//   search_provider 照旧携带；
+//   search_providers 多选携带（首项落 search_provider 兼容旧口径）；
 //   library_xlsx_path 必填留空被拦、dataset_root 取根输入预填值（根切换后
 //   载荷跟新）、422 输入校验明细在表单区 Alert 透出、409 全形态合计 cap 经
 //   既有 toast 透出；
@@ -699,7 +699,7 @@ describe('WebSearchEval 联网搜索评测页（四级）', () => {
 
   // ---------- 起跑表单 ----------
 
-  it('流程默认选中「v7 智能体」，依次选择两项起跑，载荷带策略字段与 search_provider', async () => {
+  it('流程默认选中「v7 智能体」，依次选择两项起跑，载荷带策略字段与 search_providers', async () => {
     mockIdleApis()
     mockedStartWebSearchRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
     // 本用例只断言载荷：受理后的立即首拉给终态，轮询即止（不留活定时器跨卸载）
@@ -732,11 +732,12 @@ describe('WebSearchEval 联网搜索评测页（四级）', () => {
     await waitFor(() => expect(mockedStartWebSearchRun).toHaveBeenCalledTimes(2))
 
     // v7 智能体（默认）：flow v7 且不带关键字来源键（严格深比较——宁缺勿假，
-    // 检索词由模型自主决定）
+    // 检索词由模型自主决定）；search_providers 默认勾选 bocha（首项同时落
+    // search_provider 兼容旧口径）
     expect(mockedStartWebSearchRun).toHaveBeenNthCalledWith(1, {
       dataset: 'websearch',
       movies: { mode: 'all' },
-      policy: { search_provider: 'bocha', websearch_flow: 'v7' },
+      policy: { search_providers: ['bocha'], search_provider: 'bocha', websearch_flow: 'v7' },
       library_xlsx_path: '/cache/library.xlsx',
       dataset_root: '/cache/MovieTags',
     })
@@ -744,10 +745,62 @@ describe('WebSearchEval 联网搜索评测页（四级）', () => {
     expect(mockedStartWebSearchRun).toHaveBeenNthCalledWith(2, {
       dataset: 'websearch',
       movies: { mode: 'all' },
-      policy: { search_provider: 'bocha', websearch_flow: 'v5' },
+      policy: { search_providers: ['bocha'], search_provider: 'bocha', websearch_flow: 'v5' },
       library_xlsx_path: '/cache/library.xlsx',
       dataset_root: '/cache/MovieTags',
     })
+  }, 15000)
+
+  it('搜索服务商多选：默认仅勾博查，追加勾选百度/维基百科/豆瓣后载荷带多选列表', async () => {
+    mockIdleApis()
+    mockedStartWebSearchRun.mockResolvedValue({ run_id: 'run-20261120-130000-ms1' })
+    mockedGetWebSearchRun.mockResolvedValue(STARTED_SUCCEEDED_STATUS)
+    render(<WebSearchEval />)
+    await screen.findByText('2026-11-20 10:00:00')
+
+    fireEvent.click(screen.getByRole('button', { name: '新建评测' }))
+    await selectDataset('websearch')
+    await fillStartPaths()
+
+    // 默认仅勾选博查（豆瓣按需勾选，不默认带）
+    expect(screen.getByRole('checkbox', { name: '博查' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '百度' })).not.toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '维基百科' })).not.toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '豆瓣' })).not.toBeChecked()
+
+    // 追加勾选：百度 + 维基百科 + 豆瓣（四家全选）
+    fireEvent.click(screen.getByRole('checkbox', { name: '百度' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: '维基百科' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: '豆瓣' }))
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+    await waitFor(() => expect(mockedStartWebSearchRun).toHaveBeenCalledTimes(1))
+    expect(mockedStartWebSearchRun).toHaveBeenCalledWith({
+      dataset: 'websearch',
+      movies: { mode: 'all' },
+      policy: {
+        search_providers: ['bocha', 'baidu', 'wikipedia', 'douban'],
+        search_provider: 'bocha',
+        websearch_flow: 'v7',
+      },
+      library_xlsx_path: '/cache/library.xlsx',
+      dataset_root: '/cache/MovieTags',
+    })
+  }, 15000)
+
+  it('搜索服务商多选：全部取消勾选被必选校验拦下（不发请求）', async () => {
+    mockIdleApis()
+    render(<WebSearchEval />)
+    await screen.findByText('2026-11-20 10:00:00')
+
+    fireEvent.click(screen.getByRole('button', { name: '新建评测' }))
+    await selectDataset('websearch')
+    await fillStartPaths()
+
+    // 取消默认勾选的博查 → 全空，起跑被表单必选校验拦下
+    fireEvent.click(screen.getByRole('checkbox', { name: '博查' }))
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+    await screen.findByText('请至少选择一家搜索服务商')
+    expect(mockedStartWebSearchRun).not.toHaveBeenCalled()
   }, 15000)
 
   it('起跑三路径：标签库 xlsx 路径留空被表单必填校验拦下（不发请求）', async () => {
@@ -1251,7 +1304,7 @@ describe('WebSearchEval 联网搜索评测页（四级）', () => {
     expect(mockedStartWebSearchRun).toHaveBeenCalledWith({
       dataset: 'websearch',
       movies: { mode: 'all' },
-      policy: { search_provider: 'bocha', websearch_flow: 'v7' },
+      policy: { search_providers: ['bocha'], search_provider: 'bocha', websearch_flow: 'v7' },
       library_xlsx_path: '/cache/library.xlsx',
       dataset_root: '/cache/MovieTags',
     })

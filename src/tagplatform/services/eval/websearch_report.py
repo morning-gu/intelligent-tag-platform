@@ -178,6 +178,16 @@ def _banner(meta: dict, total: int, done: int, n_failed: int) -> list[str]:
     return banner
 
 
+def _calibre_provider(meta: dict) -> str | None:
+    """calibre 的搜索供应商归一：多选列表 join（如「bocha、baidu」），
+    旧 run 的单值 str 直通，缺省 → None（前端 WebSearchRunDetail 吃字符串）。"""
+    policy = meta.get("policy") or {}
+    providers = policy.get("search_providers")
+    if isinstance(providers, list) and providers:
+        return "、".join(str(p) for p in providers)
+    return policy.get("search_provider")
+
+
 # ---------------------------------------------------------------- 报告组装
 
 def assemble_websearch_report(results: list["WebSearchMovieResult"],  # noqa: F821
@@ -294,7 +304,7 @@ def assemble_websearch_report(results: list["WebSearchMovieResult"],  # noqa: F8
             "keyword_source": (meta.get("prompt") or {}).get("keyword_source"),
             "library_version": (meta.get("library") or {}).get("version"),
             "dataset_id": (meta.get("dataset") or {}).get("id"),
-            "search_provider": (meta.get("policy") or {}).get("search_provider"),
+            "search_provider": _calibre_provider(meta),
         },
         "movies": movies,
         "failed_movies": [{"tt": r.tt, "error": r.error}

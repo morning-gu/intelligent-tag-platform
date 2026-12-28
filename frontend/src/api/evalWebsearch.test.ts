@@ -29,7 +29,7 @@ describe('起跑端点契约（三路径输入）', () => {
     const req: StartWebSearchRunRequest = {
       dataset: 'movie-tags-silver',
       movies: { mode: 'custom', ids: ['tt0111161'] },
-      policy: { search_provider: 'bocha' },
+      policy: { search_providers: ['bocha', 'baidu'], search_provider: 'bocha' },
       library_xlsx_path: '/cache/library.xlsx',
       gt_path: '/cache/MovieTags/gt/movie-tags-silver.csv',
       dataset_root: '/cache/MovieTags',
