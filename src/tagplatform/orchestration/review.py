@@ -28,12 +28,12 @@ from tagplatform.capabilities.storage.models import PreAssetTag
 from tagplatform.orchestration._shared import (
     AssetTagOut,
     EvidenceOut,
-    _parse_evidence,
     _result_out,
     _tag_info,
 )
 from tagplatform.services.generation.persist import SYSTEM_REVIEWER
 from tagplatform.services.generation.provenance import CandidateProvenance, is_derived_meme_row
+from tagplatform.services.generation.review_detail import parse_review_detail
 from tagplatform.services.generation.review import ConflictError, apply_review
 from tagplatform.services.tags.library import try_load_library
 
@@ -88,6 +88,21 @@ class ReviewItemOut(CandidateProvenance):
     evidence: list[EvidenceOut] = []
     reviewer_id: str | None = None
     review_comment: str | None = None
+    description: str | None = None
+    semantic_similarity_score: float | None = None
+    content_relevance_score: int | None = None
+    content_relevance_normalized_score: float | None = None
+    content_relevance_reason: str | None = None
+    evidence_sufficiency_score: float | None = None
+    evidence_scores: dict[str, int] | None = None
+    evidence_reasons: dict[str, str] | None = None
+    semantic_quality_score: int | None = None
+    semantic_quality_reason: str | None = None
+    tag_value_score: float | None = None
+    tag_value_scores: dict[str, int] | None = None
+    tag_value_reasons: dict[str, str] | None = None
+    quality_passed: bool | None = None
+    quality_decision_reason: str | None = None
 
 
 class ReviewItemsResponse(BaseModel):
@@ -259,6 +274,13 @@ def list_review_queue(
 
     items = []
     for row, asset_title in rows:
+        detail = parse_review_detail(row.detail_json)
+        dimensions = detail.score_dimensions
+        semantic_similarity = dimensions.semantic_similarity
+        content_relevance = dimensions.content_relevance
+        evidence_sufficiency = dimensions.evidence_sufficiency
+        semantic_quality = dimensions.semantic_quality
+        tag_value = dimensions.tag_value
         definition = info.get(row.tag_id or "", {})
         private = is_derived_meme_row(row)
         dir_id = None if private else row.candidate_dir_id or definition.get("dir_id")
@@ -286,7 +308,33 @@ def list_review_queue(
             dir_id=dir_id,
             dir_name="热梗" if private else directory.dir_name if directory else None,
             dir_path="热梗" if private else "/".join(path) if path else None,
-            evidence=_parse_evidence(row.evidence_json),
+            description=row.candidate_description or definition.get("description"),
+            evidence=[EvidenceOut(**item.model_dump()) for item in detail.evidence],
+            semantic_similarity_score=(
+                semantic_similarity.score if semantic_similarity else None),
+            content_relevance_score=(
+                content_relevance.score if content_relevance else None),
+            content_relevance_normalized_score=(
+                content_relevance.normalized_score if content_relevance else None),
+            content_relevance_reason=(
+                content_relevance.reason if content_relevance else None),
+            evidence_sufficiency_score=(
+                evidence_sufficiency.normalized_score if evidence_sufficiency else None),
+            evidence_scores=(
+                evidence_sufficiency.scores if evidence_sufficiency else None),
+            evidence_reasons=(
+                evidence_sufficiency.reasons if evidence_sufficiency else None),
+            semantic_quality_score=(
+                semantic_quality.score if semantic_quality else None),
+            semantic_quality_reason=(
+                semantic_quality.reason if semantic_quality else None),
+            tag_value_score=tag_value.score if tag_value else None,
+            tag_value_scores=tag_value.scores if tag_value else None,
+            tag_value_reasons=tag_value.reasons if tag_value else None,
+            quality_passed=(
+                detail.quality_decision.passed if detail.quality_decision else None),
+            quality_decision_reason=(
+                detail.quality_decision.reason if detail.quality_decision else None),
             **CandidateProvenance.from_storage(row.candidate_provenance_json).model_dump(),
             reviewer_id=row.reviewer_id,
             review_comment=row.review_comment,
