@@ -22,6 +22,7 @@ import {
   message,
 } from 'antd'
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { fetchTagCatalog, type TagNode } from '../../api/catalog'
 import { ApiError } from '../../api/client'
 import {
@@ -668,6 +669,12 @@ export default function ReviewCenter() {
                         <Button size="small" disabled={isDerived} onClick={() => openMerge(item)}>
                           合并
                         </Button>
+                        <Link
+                          to={`/review/assets/${item.asset_id}`}
+                          aria-label={`内容评审 ${item.tag_name}`}
+                        >
+                          内容评审
+                        </Link>
                       </div>
                     </td>
                   </tr>

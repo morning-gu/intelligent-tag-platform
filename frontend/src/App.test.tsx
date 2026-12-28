@@ -32,6 +32,10 @@ vi.mock('./api/client', async (importOriginal) => {
   }
 })
 
+vi.mock('./pages/review/ContentReviewWorkspace', () => ({
+  default: () => <div>review workspace tt000006</div>,
+}))
+
 const mockedGetMe = vi.mocked(getMe)
 const mockedApiFetch = vi.mocked(apiFetch)
 
@@ -225,6 +229,15 @@ describe('路由装配（Layout → AdminRoute → 页面）', () => {
     // 仅展示标签库，不再有双 tab
     expect(screen.queryByRole('tab', { name: '导入批次' })).not.toBeInTheDocument()
     expect(screen.queryByRole('menuitem', { name: '导入任务' })).not.toBeInTheDocument()
+  })
+
+  it('访问 /review/assets/:assetId：渲染内容评审工作区', async () => {
+    mockedGetMe.mockResolvedValue({ user_id: 'u-review', username: 'reviewer', role: 'reviewer' })
+
+    renderAt('/review/assets/tt000006')
+
+    expect(await screen.findByText('review workspace tt000006')).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: '审核中心' })).toBeInTheDocument()
   })
 
   it('访问旧书签 /quality：重定向回工作台（总览）', async () => {

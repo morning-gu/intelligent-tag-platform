@@ -304,6 +304,24 @@ describe('ReviewCenter 审核中心', () => {
     expect(within(cardC).getByRole('button', { name: /^合\s*并$/ })).toBeInTheDocument()
   })
 
+  it('links a review row to the content review workspace', async () => {
+    mockApis()
+    render(
+      <MemoryRouter initialEntries={['/review']}>
+        <Routes>
+          <Route path="/review" element={<ReviewCenter />} />
+          <Route
+            path="/review/assets/:assetId"
+            element={<div>workspace-a1</div>}
+          />
+        </Routes>
+      </MemoryRouter>,
+    )
+    await screen.findByText('犯罪')
+    fireEvent.click(within(cardOf('犯罪')).getByRole('link', { name: /内容评审/ }))
+    expect(await screen.findByText('workspace-a1')).toBeInTheDocument()
+  })
+
   it('单条通过：Popconfirm 确认后 POST approve 载荷并自动刷新', async () => {
     mockApis()
     renderReviewCenter()
