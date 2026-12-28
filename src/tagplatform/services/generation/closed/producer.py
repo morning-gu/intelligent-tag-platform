@@ -550,6 +550,7 @@ def _produce_v2(spec, llm, trace: ProduceTrace | None, cfg: ClosedRunConfig,
     rank_types = set(rank_specs)
     verdict_by_key: dict[tuple[str, str, str], dict] = {}
     leg_scores_by_key: dict[tuple[str, str, str], dict[str, int]] = {}
+    leg_reasons_by_key: dict[tuple[str, str, str], dict[str, str]] = {}
     sevi_by_key: dict[tuple[str, str, str], float] = {}
     content_rows: list[SelectionRow] = []
     ranking = None
@@ -603,6 +604,7 @@ def _produce_v2(spec, llm, trace: ProduceTrace | None, cfg: ClosedRunConfig,
         verdict_by_key = ranking.verdict_by_key
         sevi_by_key = ranking.sevi_by_key
         leg_scores_by_key = ranking.leg_scores_by_key
+        leg_reasons_by_key = ranking.leg_reasons_by_key
     elif ranking is not None:
         if (cfg.ranking_fusion is not None
                 and cfg.ranking_fusion.type == FUSION_WEIGHTED):
@@ -637,6 +639,7 @@ def _produce_v2(spec, llm, trace: ProduceTrace | None, cfg: ClosedRunConfig,
         verdict_by_key = ranking.verdict_by_key
         sevi_by_key = ranking.sevi_by_key
         leg_scores_by_key = ranking.leg_scores_by_key
+        leg_reasons_by_key = ranking.leg_reasons_by_key
     else:
         # 无 relevance_est：重排类腿序融合建行（单腿退化原序；多腿 RRF）——
         # rank 分建行（applicability=0、evidence 取重排 reason（llm_rank
@@ -664,13 +667,14 @@ def _produce_v2(spec, llm, trace: ProduceTrace | None, cfg: ClosedRunConfig,
             leg_scores_by_key[key] = {}
             sevi_by_key[key] = 0.0
     # 挂载池（v1/v2 共用打分段）
-    mount_rows, mount_verdicts, mount_sevi, mount_legs, _dropped = (
-        _score_mount_pools(spec, llm, trace, cfg, scene_pool,
-                           character_pool, by_id, scenes_by_id, evi_weights,
-                           visual_on))
+    (mount_rows, mount_verdicts, mount_sevi, mount_legs,
+     mount_reasons, _dropped) = _score_mount_pools(
+         spec, llm, trace, cfg, scene_pool, character_pool, by_id,
+         scenes_by_id, evi_weights, visual_on)
     verdict_by_key.update(mount_verdicts)
     sevi_by_key.update(mount_sevi)
     leg_scores_by_key.update(mount_legs)
+    leg_reasons_by_key.update(mount_reasons)
     # 保留策略（分数域统一 [0,1]）
     max_tags = max(_policy_max_tags(spec.policy), 0)
     if cfg.retention == RETENTION_PER_DIR:
@@ -690,7 +694,7 @@ def _produce_v2(spec, llm, trace: ProduceTrace | None, cfg: ClosedRunConfig,
         len(content_rows), len(content_selected), cfg.retention, max_tags,
         len(mount_selected), _MAX_TAGS_PER_MOUNT)
     return _rows_to_produced(selected, by_id, verdict_by_key, sevi_by_key,
-                             leg_scores_by_key)
+                             leg_scores_by_key, leg_reasons_by_key)
 
 
 def _visual_leg_on(cfg: ClosedRunConfig, spec: GenerationSpec) -> bool:
@@ -819,16 +823,20 @@ def _produce_v5(spec: GenerationSpec, llm, trace: ProduceTrace | None,
     # 4. 证据腿：desc/dialogue 恒跑，visual 按启用判据（空过门集 →
     #    score_evidence 空入零调用，Review Focus 4）
     visual_on = _visual_leg_on(cfg, spec)
-    desc_by_tag = {v["tag_id"]: v["score"]
-                   for v in score_evidence(llm, spec, passing, "desc",
-                                           cfg, trace)}
-    dialogue_by_tag = {v["tag_id"]: v["score"]
-                       for v in score_evidence(llm, spec, passing,
-                                               "dialogue", cfg, trace)}
-    visual_by_tag = ({v["tag_id"]: v["score"]
-                      for v in score_evidence(llm, spec, passing, "visual",
-                                              cfg, trace)}
-                     if visual_on else {})
+    desc_verdicts = score_evidence(llm, spec, passing, "desc", cfg, trace)
+    dialogue_verdicts = score_evidence(llm, spec, passing, "dialogue",
+                                       cfg, trace)
+    visual_verdicts = (score_evidence(llm, spec, passing, "visual",
+                                      cfg, trace)
+                       if visual_on else [])
+    desc_by_tag = {v["tag_id"]: v["score"] for v in desc_verdicts}
+    dialogue_by_tag = {v["tag_id"]: v["score"] for v in dialogue_verdicts}
+    visual_by_tag = {v["tag_id"]: v["score"] for v in visual_verdicts}
+    reasons = {
+        "desc": {v["tag_id"]: v["reason"] for v in desc_verdicts},
+        "dialogue": {v["tag_id"]: v["reason"] for v in dialogue_verdicts},
+        "visual": {v["tag_id"]: v["reason"] for v in visual_verdicts},
+    }
     # 5. Sevi/Sf + Evidence 提取 + 挂载（content scope 直挂）
     evi_weights = {"desc": cfg.scorer_evi_weights[0],
                    "dialogue": cfg.scorer_evi_weights[1],
@@ -837,6 +845,7 @@ def _produce_v5(spec: GenerationSpec, llm, trace: ProduceTrace | None,
     rows: list[SelectionRow] = []
     verdict_by_key: dict[tuple[str, str, str], dict] = {}
     leg_scores_by_key: dict[tuple[str, str, str], dict[str, int]] = {}
+    leg_reasons_by_key: dict[tuple[str, str, str], dict[str, str]] = {}
     sevi_by_key: dict[tuple[str, str, str], float] = {}
     for verdict in passing:
         tag_id = verdict["tag_id"]
@@ -860,18 +869,24 @@ def _produce_v5(spec: GenerationSpec, llm, trace: ProduceTrace | None,
         ))
         verdict_by_key[key] = verdict
         leg_scores_by_key[key] = leg_scores
+        leg_reasons_by_key[key] = {
+            leg: reason_by_tag[tag_id]
+            for leg, reason_by_tag in reasons.items()
+            if leg in leg_scores
+        }
         sevi_by_key[key] = sevi
     # ---- Phase 3：场景/角色池打分（闭环策略化 T6 纯搬出至
     #      _score_mount_pools——v1/v2 编排共用；语义零变化，存量用例
     #      为回归锚） ----
-    mount_rows, mount_verdicts, mount_sevi, mount_legs, mount_dropped = (
-        _score_mount_pools(spec, llm, trace, cfg, scene_pool,
-                           character_pool, by_id, scenes_by_id, evi_weights,
-                           visual_on))
+    (mount_rows, mount_verdicts, mount_sevi, mount_legs,
+     mount_reasons, mount_dropped) = _score_mount_pools(
+         spec, llm, trace, cfg, scene_pool, character_pool, by_id,
+         scenes_by_id, evi_weights, visual_on)
     rows.extend(mount_rows)
     verdict_by_key.update(mount_verdicts)
     sevi_by_key.update(mount_sevi)
     leg_scores_by_key.update(mount_legs)
+    leg_reasons_by_key.update(mount_reasons)
     dropped_gate += mount_dropped
     # 6. 全局选择（两臂共用本体；M 钳 ≥0 与 legacy 同口径）——B1b 起
     #    M 收窄为内容级（拍板 2）：content 行走 global_select（保底/
@@ -905,7 +920,7 @@ def _produce_v5(spec: GenerationSpec, llm, trace: ProduceTrace | None,
         threshold, len(mount_selected), _MAX_TAGS_PER_MOUNT, dropped_gate)
     # 7. ProducedTag 映射（闭环策略化 T6 纯搬出至 _rows_to_produced）
     return _rows_to_produced(selected, by_id, verdict_by_key, sevi_by_key,
-                             leg_scores_by_key)
+                             leg_scores_by_key, leg_reasons_by_key)
 
 
 def _score_mount_pools(spec, llm, trace: ProduceTrace | None,
@@ -913,12 +928,13 @@ def _score_mount_pools(spec, llm, trace: ProduceTrace | None,
                        character_pool: list, by_id: dict,
                        scenes_by_id: dict, evi_weights: dict,
                        visual_on: bool,
-                       ) -> tuple[list, dict, dict, dict, int]:
+                       ) -> tuple[list, dict, dict, dict, dict, int]:
     """场景/角色池打分（v1 `_produce_v5` 场景/角色段逐字节搬出——
     闭环策略化 T6：v1/v2 编排共用，语义零变化）。
 
     返回 (mount_rows, verdict_by_key, sevi_by_key, leg_scores_by_key,
-    dropped_gate)：rows 为场景/角色 SelectionRow（sf 降序**不保证**——
+    leg_reasons_by_key, dropped_gate)：rows 为场景/角色 SelectionRow
+    （sf 降序**不保证**——
     调用方合并后统一重排）；dict 键 = (tag_id, target_type, target_id)；
     dropped_gate 为门控丢弃增量（调用方累加）。
     """
@@ -932,6 +948,7 @@ def _score_mount_pools(spec, llm, trace: ProduceTrace | None,
     rows: list[SelectionRow] = []
     verdict_by_key: dict[tuple[str, str, str], dict] = {}
     leg_scores_by_key: dict[tuple[str, str, str], dict[str, int]] = {}
+    leg_reasons_by_key: dict[tuple[str, str, str], dict[str, str]] = {}
     sevi_by_key: dict[tuple[str, str, str], float] = {}
     dropped_gate = 0
     # ---- 场景池（锚点 = scored_scenes 逐场景，拍板 2） ----
@@ -963,19 +980,25 @@ def _score_mount_pools(spec, llm, trace: ProduceTrace | None,
                 passing_s.append(verdict)
             if not passing_s:
                 continue
-            desc_s = {v["tag_id"]: v["score"]
-                      for v in score_scene_evidence(
-                          llm, spec, scene, passing_s, "desc",
-                          cfg, trace)}
+            desc_s_verdicts = score_scene_evidence(
+                llm, spec, scene, passing_s, "desc", cfg, trace)
+            dialogue_s_verdicts = score_scene_evidence(
+                llm, spec, scene, passing_s, "dialogue", cfg, trace)
+            visual_s_verdicts = (score_scene_evidence(
+                llm, spec, scene, passing_s, "visual", cfg, trace)
+                if visual_on else [])
+            desc_s = {v["tag_id"]: v["score"] for v in desc_s_verdicts}
             dialogue_s = {v["tag_id"]: v["score"]
-                          for v in score_scene_evidence(
-                              llm, spec, scene, passing_s, "dialogue",
-                              cfg, trace)}
-            visual_s = ({v["tag_id"]: v["score"]
-                         for v in score_scene_evidence(
-                             llm, spec, scene, passing_s, "visual",
-                             cfg, trace)}
-                        if visual_on else {})
+                          for v in dialogue_s_verdicts}
+            visual_s = {v["tag_id"]: v["score"] for v in visual_s_verdicts}
+            reasons_s = {
+                "desc": {v["tag_id"]: v["reason"]
+                         for v in desc_s_verdicts},
+                "dialogue": {v["tag_id"]: v["reason"]
+                             for v in dialogue_s_verdicts},
+                "visual": {v["tag_id"]: v["reason"]
+                           for v in visual_s_verdicts},
+            }
             for verdict in passing_s:
                 tag_id = verdict["tag_id"]
                 candidate = by_id[tag_id]
@@ -1009,6 +1032,11 @@ def _score_mount_pools(spec, llm, trace: ProduceTrace | None,
                 ))
                 verdict_by_key[key] = verdict
                 leg_scores_by_key[key] = leg_scores
+                leg_reasons_by_key[key] = {
+                    leg: reason_by_tag[tag_id]
+                    for leg, reason_by_tag in reasons_s.items()
+                    if leg in leg_scores
+                }
                 sevi_by_key[key] = sevi
     # ---- 角色池（锚点 = characters[] 表序前 10，拍板 2/5） ----
     if character_pool and characters:
@@ -1039,14 +1067,19 @@ def _score_mount_pools(spec, llm, trace: ProduceTrace | None,
                 passing_c.append(verdict)
             if not passing_c:
                 continue
-            desc_c = {v["tag_id"]: v["score"]
-                      for v in score_character_evidence(
-                          llm, spec, character, passing_c, "desc",
-                          cfg, trace)}
+            desc_c_verdicts = score_character_evidence(
+                llm, spec, character, passing_c, "desc", cfg, trace)
+            dialogue_c_verdicts = score_character_evidence(
+                llm, spec, character, passing_c, "dialogue", cfg, trace)
+            desc_c = {v["tag_id"]: v["score"] for v in desc_c_verdicts}
             dialogue_c = {v["tag_id"]: v["score"]
-                          for v in score_character_evidence(
-                              llm, spec, character, passing_c, "dialogue",
-                              cfg, trace)}
+                          for v in dialogue_c_verdicts}
+            reasons_c = {
+                "desc": {v["tag_id"]: v["reason"]
+                         for v in desc_c_verdicts},
+                "dialogue": {v["tag_id"]: v["reason"]
+                             for v in dialogue_c_verdicts},
+            }
             for verdict in passing_c:
                 tag_id = verdict["tag_id"]
                 candidate = by_id[tag_id]
@@ -1070,13 +1103,20 @@ def _score_mount_pools(spec, llm, trace: ProduceTrace | None,
                 ))
                 verdict_by_key[key] = verdict
                 leg_scores_by_key[key] = leg_scores
+                leg_reasons_by_key[key] = {
+                    leg: reason_by_tag[tag_id]
+                    for leg, reason_by_tag in reasons_c.items()
+                    if leg in leg_scores
+                }
                 sevi_by_key[key] = sevi
-    return rows, verdict_by_key, sevi_by_key, leg_scores_by_key, dropped_gate
+    return (rows, verdict_by_key, sevi_by_key, leg_scores_by_key,
+            leg_reasons_by_key, dropped_gate)
 
 
 def _rows_to_produced(selected: list[SelectionRow], by_id: dict,
                       verdict_by_key: dict, sevi_by_key: dict,
-                      leg_scores_by_key: dict) -> list[ProducedTag]:
+                      leg_scores_by_key: dict,
+                      leg_reasons_by_key: dict) -> list[ProducedTag]:
     """ProducedTag 映射（v1 `_produce_v5` 第 7 段逐字节搬出——闭环策略化
     T6：v1/v2 编排共用，语义零变化）。Sf→relevance_score、Sevi→
     confidence、腿原分→evidence_scores、relevance reason→
@@ -1088,17 +1128,22 @@ def _rows_to_produced(selected: list[SelectionRow], by_id: dict,
         verdict = verdict_by_key[key]
         produced.append(ProducedTag(
             origin="catalog",
-            tag_id=candidate.tag_id,
-            tag_name=candidate.tag_name,
+            tag_id=row.tag_id,
+            tag_name=getattr(candidate, "tag_name", ""),
             candidate_type=None,
             candidate_description=None,
             relevance_score=row.sf,
             confidence=sevi_by_key[key],
             evidence=row.evidence,
-            dir_id=candidate.dir_id,
+            dir_id=row.dir_id,
             target_type=row.mount.target_type,
             target_id=row.mount.target_id,
             evidence_scores=dict(leg_scores_by_key[key]),
+            semantic_similarity_score=candidate.score,
+            content_relevance_score=verdict["score"],
+            content_relevance_reason=verdict["reason"],
+            evidence_sufficiency_score=sevi_by_key[key],
+            evidence_reasons=leg_reasons_by_key.get(key),
             # relevance 腿 reason 随行带出（贯通 Cver，parse 层已校验非空）
             applicability_reason=verdict["reason"],
             generation_reason=verdict["reason"],

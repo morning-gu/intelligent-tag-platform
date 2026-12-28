@@ -2744,3 +2744,38 @@ def test_v2_weighted_fusion_combined(session, content_fixture):
     assert scores["tag_005"] == pytest.approx(
         0.9 * sf["tag_005"] + 0.1 * 0.5)
     assert scores["tag_001"] == pytest.approx(sf["tag_001"])  # 规则 b
+
+
+def test_rows_to_produced_retains_review_projection():
+    from types import SimpleNamespace
+
+    from tagplatform.services.generation.closed.producer import _rows_to_produced
+    from tagplatform.services.generation.closed.selection import SelectionRow
+    from tagplatform.services.tags.mounting import Mount
+
+    row = SelectionRow(
+        sf=0.88, tag_id="t1", dir_id="dir_theme", applicability=4,
+        evidence=[], mount=Mount("content", "a1"),
+    )
+    tags = _rows_to_produced(
+        [row],
+        by_id={"t1": SimpleNamespace(score=0.83)},
+        verdict_by_key={("t1", "content", ""): {
+            "tag_id": "t1", "score": 4, "reason": "相关",
+        }},
+        sevi_by_key={("t1", "content", ""): 0.875},
+        leg_scores_by_key={("t1", "content", ""): {
+            "desc": 5, "dialogue": 4,
+        }},
+        leg_reasons_by_key={("t1", "content", ""): {
+            "desc": "描述证据", "dialogue": "台词证据",
+        }},
+    )
+    tag = tags[0]
+    assert tag.semantic_similarity_score == 0.83
+    assert tag.content_relevance_score == 4
+    assert tag.content_relevance_reason == "相关"
+    assert tag.evidence_sufficiency_score == 0.875
+    assert tag.evidence_reasons == {
+        "desc": "描述证据", "dialogue": "台词证据",
+    }
