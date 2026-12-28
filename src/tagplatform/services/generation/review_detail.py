@@ -76,6 +76,22 @@ def parse_review_detail(raw: str | None) -> ReviewDetail:
     return detail
 
 
+def open_review_projection(*, relevance, relevance_reason, semantics,
+                           semantics_reason, value, value_scores,
+                           value_reasons, score_pass, score_reason):
+    return {
+        "content_relevance_score": relevance,
+        "content_relevance_reason": relevance_reason,
+        "semantic_quality_score": semantics,
+        "semantic_quality_reason": semantics_reason,
+        "tag_value_score": value,
+        "tag_value_scores": value_scores,
+        "tag_value_reasons": value_reasons,
+        "quality_passed": score_pass,
+        "quality_decision_reason": score_reason,
+    }
+
+
 def _normalized_relevance(score: int | None) -> float | None:
     return None if score is None else (score - 1) / 4
 

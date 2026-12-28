@@ -98,3 +98,30 @@ def test_build_review_detail_uses_generation_reason_for_websearch():
     detail = build_review_detail(tag)
     assert detail.score_dimensions.content_relevance.reason == "检索资料支持该获奖信息"
     assert detail.score_dimensions.content_relevance.score is None
+
+
+def test_open_review_projection_maps_judge_verdict():
+    from tagplatform.services.generation.review_detail import open_review_projection
+
+    projection = open_review_projection(
+        relevance=4,
+        relevance_reason="相关",
+        semantics=4,
+        semantics_reason="语义",
+        value=3.8,
+        value_scores={"presentation": 4, "search": 4},
+        value_reasons={"presentation": "呈现", "search": "搜索"},
+        score_pass=True,
+        score_reason="达标",
+    )
+    assert projection == {
+        "content_relevance_score": 4,
+        "content_relevance_reason": "相关",
+        "semantic_quality_score": 4,
+        "semantic_quality_reason": "语义",
+        "tag_value_score": 3.8,
+        "tag_value_scores": {"presentation": 4, "search": 4},
+        "tag_value_reasons": {"presentation": "呈现", "search": "搜索"},
+        "quality_passed": True,
+        "quality_decision_reason": "达标",
+    }
