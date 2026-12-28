@@ -1,0 +1,18 @@
+src/tagplatform/api/routers/dataset.py
+  h_f5d871ef8629d3 21,93-105
+src/tagplatform/orchestration/content.py
+  h_f5d871ef8629d3 13,40,48,165-179
+tests/test_api_dataset.py
+  h_f5d871ef8629d3 200-231
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "a3d8159e8fb3ed96996cb14400023530414856bf",
+  "prompts": {},
+  "humans": {
+    "h_f5d871ef8629d3": {
+      "author": "g00619218 <guning1@huawei.com>"
+    }
+  }
+}
