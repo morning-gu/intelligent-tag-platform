@@ -36,6 +36,7 @@ from tagplatform.capabilities.storage.models import (
 from tagplatform.services.generation import Evidence, ProducedTag
 from tagplatform.services.generation.persist import PersistSummary, persist_tags
 from tagplatform.services.generation.provenance import CandidateProvenance
+from tagplatform.services.generation.review_detail import parse_review_detail
 
 
 def _ptag(tag_id=None, name="悬疑", origin="catalog", conf=0.9, *,
@@ -227,13 +228,28 @@ def test_duplicate_in_batch_lands_once(session):
     assert session.query(PreAssetTag).count() == 1
 
 
-def test_persist_writes_evidence_json_and_timestamps(session):
-    persist_tags(session, "a1", [_ptag("tag_action", "动作")], "closed")
+def test_persist_writes_detail_json_and_timestamps(session):
+    tag = _ptag("tag_action", "动作")
+    tag.semantic_similarity_score = 0.83
+    tag.content_relevance_score = 4
+    tag.content_relevance_reason = "相关"
+    tag.evidence_sufficiency_score = 0.875
+    tag.evidence_scores = {"desc": 5, "dialogue": 4}
+    tag.evidence_reasons = {"desc": "描述", "dialogue": "台词"}
+    persist_tags(session, "a1", [tag], "closed")
     row = session.query(PreAssetTag).one()
-    assert json.loads(row.evidence_json) == [
+    detail = json.loads(row.detail_json)
+    assert detail["version"] == 1
+    assert detail["evidence"] == [
         {"scene_id": "scene_001", "start_ms": 1000, "end_ms": 2000,
-         "description": "证据", "url": None}
+         "description": "证据"},
     ]
+    assert parse_review_detail(row.detail_json).evidence[0].url is None
+    assert detail["score_dimensions"]["semantic_similarity"]["score"] == 0.83
+    assert detail["score_dimensions"]["content_relevance"]["score"] == 4
+    assert detail["score_dimensions"]["evidence_sufficiency"]["scores"] == {
+        "desc": 5, "dialogue": 4,
+    }
     assert row.created_at is not None and row.updated_at is not None
 
 
