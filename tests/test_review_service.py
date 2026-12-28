@@ -64,7 +64,7 @@ def _seed_row(session, origin="open", status="pending",
         origin=origin,
         relevance_score=None if tag_id is None else 0.9,
         confidence=0.8,
-        evidence_json="[]",
+        detail_json=None,
         review_status=status,
     )
     session.add(row)
@@ -496,7 +496,7 @@ def _seed_generalized_row(session, value: str, **kwargs) -> PreAssetTag:
         origin=kwargs.pop("origin", "websearch"),
         relevance_score=None,
         confidence=1.0,
-        evidence_json="[]",
+        detail_json=None,
         review_status="pending",
         **kwargs,
     )
@@ -600,7 +600,7 @@ def test_character_review_allows_character_dir_and_rejects_cross_scope(session):
         candidate_dir_id="dir_char",
         origin="open",
         confidence=0.85,
-        evidence_json="[]",
+        detail_json=None,
         review_status="pending",
     )
     session.add(row)
