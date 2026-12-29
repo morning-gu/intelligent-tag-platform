@@ -38,6 +38,7 @@ const ITEMS: ReviewItem[] = [
     content_relevance_reason: '相关',
     evidence_sufficiency_score: 0.875,
     evidence_scores: { desc: 5, dialogue: 4 },
+    evidence_reasons: { desc: '描述证据', dialogue: '台词证据' },
     semantic_quality_score: 4,
     tag_value_score: 3.8,
     quality_passed: true,
@@ -64,6 +65,33 @@ const ITEMS: ReviewItem[] = [
     reviewer_id: null,
     review_comment: null,
     description: '会议室交锋',
+  },
+  {
+    id: 3,
+    asset_id: 'tt000006',
+    asset_title: '年会不能停',
+    tag_id: 'tag-open',
+    tag_name: '开放语义',
+    origin: 'open',
+    mode: 'open',
+    tag_type: 'val_fixed',
+    confidence: 0.78,
+    relevance: 0.82,
+    review_status: 'pending',
+    target_type: 'scene',
+    target_id: 'scene_002',
+    dir_id: 'dir-open',
+    dir_name: '开放',
+    dir_path: '开放',
+    evidence: [],
+    reviewer_id: null,
+    review_comment: null,
+    description: '开放语义标签',
+    content_relevance_reason: '开放相关',
+    semantic_quality_score: 4,
+    tag_value_score: 3.8,
+    quality_passed: true,
+    quality_decision_reason: '开放达标',
   },
 ]
 
@@ -396,36 +424,29 @@ describe('ContentReviewWorkspace', () => {
     await waitFor(() => expect(callCount((path) => path === '/api/v1/dataset/assets/tt000006')).toBe(2))
   })
 
-  it('shows evidence and flattened quality dimensions with explicit fallbacks', async () => {
+  it('shows evidence reasons and hides dimensions outside the tag mode', async () => {
     mockWorkspaceApis()
     renderWorkspace()
 
     expect(await screen.findByText('职场')).toBeInTheDocument()
     expect(screen.getByText('证据充分性').parentElement).toHaveTextContent('88%')
-    expect(screen.getByText('desc 5 / dialogue 4')).toBeInTheDocument()
-    expect(screen.getByText('4 / 5')).toBeInTheDocument()
-    expect(screen.getByText('3.8 / 5')).toBeInTheDocument()
-    expect(screen.getByText('质量决策').parentElement).toHaveTextContent('通过')
-    expect(screen.getByText('质量决策理由').parentElement).toHaveTextContent('达标')
+    expect(
+      screen.getByText('场景描述 5：描述证据 / 场景台词 4：台词证据'),
+    ).toBeInTheDocument()
+    expect(screen.queryByText('语义质量')).toBeNull()
+    expect(screen.queryByText('标签价值')).toBeNull()
+    expect(screen.queryByText('质量决策')).toBeNull()
+    expect(screen.queryByText('质量决策理由')).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: /场景视图/ }))
-    await screen.findByText('会议室交锋')
-    const dimensionLabels = [
-      '证据充分性',
-      '证据明细评分',
-      '语义质量',
-      '标签价值',
-      '质量决策',
-      '质量决策理由',
-    ]
-    for (const label of dimensionLabels) {
-      expect(screen.getByText(label).parentElement).toHaveTextContent(
-        /未产出（not produced）|不适用（not applicable）/,
-      )
-    }
-    expect(screen.getByText('语义质量').parentElement).toHaveTextContent(
-      '不适用（not applicable）',
-    )
+    await screen.findByText('开放语义')
+    fireEvent.click(screen.getByRole('button', { name: /开放语义/ }))
+    expect(screen.queryByText('证据充分性')).toBeNull()
+    expect(screen.queryByText('证据明细评分')).toBeNull()
+    expect(screen.getByText('语义质量').parentElement).toHaveTextContent('4 / 5')
+    expect(screen.getByText('标签价值').parentElement).toHaveTextContent('3.8 / 5')
+    expect(screen.getByText('质量决策').parentElement).toHaveTextContent('通过')
+    expect(screen.getByText('质量决策理由').parentElement).toHaveTextContent('开放达标')
   })
 
   it('ignores a stale asset response after the route changes', async () => {
