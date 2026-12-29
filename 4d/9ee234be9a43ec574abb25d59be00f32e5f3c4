@@ -1,0 +1,136 @@
+docs/close/2026-12-25-recall-rank-experiment-matrix.md
+  h_f5d871ef8629d3 3,148-163,192,194-195,199,231-232
+docs/open/open-tag-generation.md
+  h_f5d871ef8629d3 214,256
+docs/open/open-tag-model-prompt-examples.md
+  h_f5d871ef8629d3 856
+frontend/src/api/dataset.ts
+  h_f5d871ef8629d3 141-160
+frontend/src/api/eval.test.ts
+  h_f5d871ef8629d3 213-214,219-221,246
+frontend/src/api/eval.ts
+  h_f5d871ef8629d3 103-104,115,398,402-403,432-434,725-741,748-749
+frontend/src/api/generationRuns.ts
+  h_f5d871ef8629d3 58-60,95-108,119-122,278-280,291
+frontend/src/components/ClosedEvalMovieTable.test.tsx
+  h_f5d871ef8629d3 174-175,448-449
+frontend/src/components/ClosedEvalMovieTable.tsx
+  h_f5d871ef8629d3 63-73,369-435,642
+frontend/src/components/RunConfigSummary.test.tsx
+  h_f5d871ef8629d3 65,101,177-178,498,502
+frontend/src/components/RunConfigSummary.tsx
+  h_f5d871ef8629d3 68-69,81
+frontend/src/components/TaskAuditPanel.tsx
+  h_f5d871ef8629d3 34,301-389,535-539
+frontend/src/pages/closed-eval/ClosedEval.test.tsx
+  h_f5d871ef8629d3 456-457,481
+frontend/src/pages/closed-eval/ClosedEval.tsx
+  h_f5d871ef8629d3 180-182,1129,1958-1974
+frontend/src/pages/content-management/AssetList.tsx
+  h_f5d871ef8629d3 7,13,16,19-25,49-84,254-265
+frontend/src/pages/generation/GenerationTasks.tsx
+  h_f5d871ef8629d3 79-80,91,214-221,490-494,832-845
+pyproject.toml
+  h_f5d871ef8629d3 26-28
+src/tagplatform/api/routers/dataset.py
+  h_f5d871ef8629d3 15-22,25-28,40,43,47-49,119-164
+src/tagplatform/api/routers/eval.py
+  h_f5d871ef8629d3 95-98,152-158,170,194-196
+src/tagplatform/capabilities/llm/client.py
+  h_f5d871ef8629d3 22,32,197-201,263-264,267-270,299,303,309-310,342,345,357-362,368-370,379-380,383-384,406,430-440
+src/tagplatform/capabilities/llm/mock.py
+  h_f5d871ef8629d3 630,637
+src/tagplatform/capabilities/prompts/open_review.py
+  h_f5d871ef8629d3 1
+src/tagplatform/capabilities/prompts/registry.py
+  h_f5d871ef8629d3 9,19-20,44-45,62-63
+src/tagplatform/capabilities/prompts/templates.py
+  h_f5d871ef8629d3 104-117,181-199
+src/tagplatform/orchestration/content.py
+  h_f5d871ef8629d3 39-42,50,56,74-86,199-250
+src/tagplatform/orchestration/eval.py
+  h_f5d871ef8629d3 217-218,239,524-542,547-549,557-558,1769,1772-1773,1801
+src/tagplatform/orchestration/generation_runs.py
+  h_f5d871ef8629d3 96,374-381,389-393
+src/tagplatform/services/content/archive.py
+  h_f5d871ef8629d3 1-335
+src/tagplatform/services/eval/movie_breakdown.py
+  h_f5d871ef8629d3 410-420
+src/tagplatform/services/eval/open_review.py
+  h_f5d871ef8629d3 78
+src/tagplatform/services/eval/service.py
+  h_f5d871ef8629d3 141,1513-1518
+src/tagplatform/services/generation/closed/confidence.py
+  h_f5d871ef8629d3 66,71,648-673
+src/tagplatform/services/generation/closed/generate_recall.py
+  h_f5d871ef8629d3 168-169,179,188-191,245
+src/tagplatform/services/generation/closed/llm_recall.py
+  h_f5d871ef8629d3 31-32,37-38,134-135,137-141,144,154,171,183-187
+src/tagplatform/services/generation/closed/producer.py
+  h_f5d871ef8629d3 162-172,179,182,208-209,839-841,843-847,950,956-958,967-973,977,981-1093,1095-1138,1140-1180
+src/tagplatform/services/generation/closed/rank_strategies.py
+  h_f5d871ef8629d3 44,135-139,270-274
+src/tagplatform/services/generation/closed/recall_strategies.py
+  h_f5d871ef8629d3 122
+src/tagplatform/services/generation/closed/run_config.py
+  h_f5d871ef8629d3 138-155,165-167,171,260-262,284-288,333,381-385,387-388,617-621,664-665,667-668,688-691,722,738-739,762,787,848-849,855-857,896-897,907-908,918
+src/tagplatform/services/generation/closed/scorer.py
+  h_f5d871ef8629d3 42,44,57,70-71,306-311,325-330,332-337,340,354-358,379-403,410,471-538,571-576,591-605,607-619,624,637-719,1006-1011
+src/tagplatform/services/generation/open/mount.py
+  h_f5d871ef8629d3 162-171
+src/tagplatform/services/generation/trace.py
+  h_f5d871ef8629d3 25-48,60,63-64,110-111,115,121-123,127-128,132-135,140-147,151-180,193-199,205-207,209-240,244-271
+src/tagplatform/services/tags/open_scoring/decision.py
+  h_f5d871ef8629d3 11-20,26-29,41,43
+src/tagplatform/services/tags/open_scoring/messages.py
+  h_f5d871ef8629d3 55,59-60
+src/tagplatform/services/tags/open_scoring/parse.py
+  h_f5d871ef8629d3 273,275,293
+src/tagplatform/services/tags/open_scoring/recovery.py
+  h_f5d871ef8629d3 1,246-252
+src/tagplatform/settings.py
+  h_f5d871ef8629d3 149-156
+src/tagplatform/tasks/runner.py
+  h_f5d871ef8629d3 32,54,61,73,96-99,107,235-246,477-479,482
+tests/test_api_dataset.py
+  h_f5d871ef8629d3 313-530
+tests/test_api_eval.py
+  h_f5d871ef8629d3 2206-2225,2296-2297,2628,2642-2643,2645-2646,3315-3316,3331,3480-3482,3492-3493,3505-3507,3899-3900
+tests/test_closed_confidence.py
+  h_f5d871ef8629d3 37,274-278,290,299-300,305-308,344,351-352,356-357,544-546,548-552,558-561,1061-1103
+tests/test_closed_llm_recall.py
+  h_f5d871ef8629d3 253-282
+tests/test_closed_rank_strategies.py
+  h_f5d871ef8629d3 55-89,99-101,130-132
+tests/test_closed_recall_strategies.py
+  h_f5d871ef8629d3 199-226
+tests/test_closed_run_config.py
+  h_f5d871ef8629d3 243-245,257,361-363,366-367,634-635,969-1023
+tests/test_closed_scorer.py
+  h_f5d871ef8629d3 1089-1161
+tests/test_generation_closed.py
+  h_f5d871ef8629d3 35-39,1918-2012
+tests/test_llm_client.py
+  h_f5d871ef8629d3 16-52,56,75,88,403,423,448,487,510
+tests/test_llm_inflight.py
+  h_f5d871ef8629d3 12,69
+tests/test_open_eval.py
+  h_f5d871ef8629d3 109,111-113
+tests/test_open_pipeline.py
+  h_f5d871ef8629d3 154-186,285,287-288,347-350,352
+tests/test_open_scoring.py
+  h_f5d871ef8629d3 83-84,571,573,764,766,858,905,917,924,950-951,953,971-973,975-999
+tests/test_websearch_v7.py
+  h_f5d871ef8629d3 1148,1251,1254,1266
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "4d9ee234be9a43ec574abb25d59be00f32e5f3c4",
+  "prompts": {},
+  "humans": {
+    "h_f5d871ef8629d3": {
+      "author": "g00619218 <guning1@huawei.com>"
+    }
+  }
+}
