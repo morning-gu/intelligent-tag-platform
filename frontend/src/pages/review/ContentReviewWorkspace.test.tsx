@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, apiFetch } from '../../api/client'
@@ -350,6 +350,62 @@ describe('ContentReviewWorkspace', () => {
     expect(screen.queryByText('角色11')).not.toBeInTheDocument()
     expect(screen.queryByText('角色12')).not.toBeInTheDocument()
     expect(screen.getByText('角色数').parentElement).toHaveTextContent('12 个')
+  })
+
+  it('aggregates scenes from relevance and evidence dimension reasons', async () => {
+    const evidenceContent = {
+      ...CONTENT_WIRE,
+      content: {
+        ...CONTENT_WIRE.content,
+        scenes: [
+          {
+            ...CONTENT_WIRE.content.scenes[0],
+            scene_id: 'scene_001',
+            time_range: { start_ms: 0, end_ms: 100 },
+            description: '相关性证据场景',
+          },
+          {
+            ...CONTENT_WIRE.content.scenes[0],
+            scene_id: 'scene_002',
+            time_range: { start_ms: 100, end_ms: 200 },
+            description: '证据充分性场景',
+          },
+        ],
+      },
+    }
+    const item: ReviewItem = {
+      ...ITEMS[0],
+      id: 4,
+      tag_name: '多场景证据',
+      target_type: 'scene',
+      target_id: 'scene_002',
+      evidence: [
+        {
+          scene_id: 'scene_001',
+          start_ms: 0,
+          end_ms: 100,
+          description: '相关性引用 scene_001',
+        },
+      ],
+      content_relevance_reason: '相关性引用 scene_001',
+      evidence_reasons: {
+        desc: '场景描述引用 scene_002',
+        dialogue: '场景台词引用 scene_002',
+      },
+    }
+    mockWorkspaceApis([item], evidenceContent)
+    renderWorkspace()
+
+    await screen.findByText('scene_001')
+    fireEvent.click(screen.getByRole('button', { name: /场景视图/ }))
+    fireEvent.click(screen.getByText('scene_002'))
+    await screen.findAllByText('多场景证据')
+
+    const evidenceSection = screen.getByText('标签证据').closest('.crw-evidence-section')
+    expect(evidenceSection).not.toBeNull()
+    expect(within(evidenceSection as HTMLElement).getByText('2 条')).toBeInTheDocument()
+    expect(within(evidenceSection as HTMLElement).getAllByText('scene_001')).toHaveLength(1)
+    expect(within(evidenceSection as HTMLElement).getAllByText('scene_002')).toHaveLength(1)
   })
 
   it('scene view filters tags by target scene', async () => {

@@ -34,6 +34,8 @@ const TARGET_TYPE_OPTIONS = [
 
 const MAIN_CHARACTER_LIMIT = 10
 
+const SCENE_REF_RE = /scene_\d+/g
+
 const ASSET_TYPE_LABELS: Record<string, string> = {
   movie: '电影',
   series: '剧集',
@@ -146,6 +148,32 @@ function sceneHasCharacter(scene: DatasetScene, characterId: string): boolean {
   )
 }
 
+function collectEvidenceSceneIds(
+  item: ReviewItem,
+  sceneById: Map<string, DatasetScene>,
+): string[] {
+  const refs = [
+    ...item.evidence.flatMap((evidence) => [evidence.scene_id, evidence.description]),
+    item.content_relevance_reason ?? '',
+    ...Object.values(item.evidence_reasons ?? {}),
+  ]
+  const ids: string[] = []
+  const seen = new Set<string>()
+  for (const ref of refs) {
+    for (const rawId of ref.match(SCENE_REF_RE) ?? []) {
+      let sceneId = rawId
+      if (!sceneById.has(sceneId)) {
+        const number = sceneId.slice('scene_'.length)
+        if (number.length < 3) sceneId = `scene_${number.padStart(3, '0')}`
+      }
+      if (!sceneById.has(sceneId) || seen.has(sceneId)) continue
+      seen.add(sceneId)
+      ids.push(sceneId)
+    }
+  }
+  return ids
+}
+
 export default function ContentReviewWorkspace() {
   const { assetId = '' } = useParams()
   const { loading, error, content, items, reload } = useContentReviewWorkspace(assetId)
@@ -199,8 +227,9 @@ export default function ContentReviewWorkspace() {
 
   const evidenceScenes = useMemo(() => {
     const sceneById = new Map(scenes.map((scene) => [scene.scene_id, scene]))
-    return (selectedTag?.evidence ?? [])
-      .map((evidence) => sceneById.get(evidence.scene_id))
+    if (selectedTag === null) return []
+    return collectEvidenceSceneIds(selectedTag, sceneById)
+      .map((sceneId) => sceneById.get(sceneId))
       .filter((scene): scene is DatasetScene => scene !== undefined)
   }, [scenes, selectedTag])
 
@@ -683,7 +712,7 @@ export default function ContentReviewWorkspace() {
             <div className="crw-evidence-section">
               <div className="crw-evidence-header">
                 <span className="crw-section-label">标签证据</span>
-                <span className="ui-count-pill">{selectedTag?.evidence.length ?? 0} 条</span>
+                <span className="ui-count-pill">{evidenceScenes.length} 条</span>
               </div>
               <div className="crw-evidence-list">
                 {evidenceScenes.map((scene) => (
