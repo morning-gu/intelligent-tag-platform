@@ -171,6 +171,7 @@ const TRACE: MovieTrace = {
   ],
   fabricated: ['fab-9'],
   max_tags: 6,
+  stage_usage: {},
 }
 
 /** 明细夹具（坏例片）：produced 双 hit 门四类——t-101 双命中（●●）、
@@ -443,6 +444,7 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
         batches: [],
         fabricated: [],
         max_tags: 6,
+        stage_usage: {},
       },
     })
     render(<ClosedEvalMovieTable runId={RUN_ID} />)
