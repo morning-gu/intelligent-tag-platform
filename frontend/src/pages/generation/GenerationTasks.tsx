@@ -209,6 +209,14 @@ function RunDetailWorkspace({ run }: { run: GenerationRunMeta }) {
     { label: '生成模型', value: detail.model_version ?? '暂无' },
     { label: '生成提示词', value: detail.prompt_version ?? '暂无' },
     { label: '耗时', value: formatDuration(elapsedMs) },
+    ...(detail.mode === 'closed' && detail.closed_inner_concurrency != null
+      ? [
+          {
+            label: '片内并发',
+            value: `${detail.closed_inner_concurrency}`,
+          },
+        ]
+      : []),
     ...(detail.audit
       ? [
           {

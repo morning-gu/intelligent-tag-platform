@@ -171,6 +171,10 @@ def llm_recall_candidates(library: TagLibrary, spec, llm,
                     + LLM_RECALL_RETRY_TAIL.format(k=k, lo=lo))
         resp = llm.complete([{"role": "user", "content": text}],
                             spec.run_id, json_mode=False)
+        if trace is not None:
+            # 阶段用量（片内并发+用量统计 2026-12）：重试/429 退避轮都是
+            # 真调用，各计一次（usage 缺失按零 tokens 计 calls）
+            trace.note_usage("recall", resp.usage)
         if not resp.ok:
             raise RuntimeError(
                 f"LLM 调用失败（LLM 召回）: {resp.raw.get('error')}")

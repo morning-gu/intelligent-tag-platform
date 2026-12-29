@@ -57,7 +57,7 @@ from tagplatform.services.generation.filtering import (
 )
 from tagplatform.services.generation.open.prompt_samples import PromptSampleBatch
 from tagplatform.services.generation.results import mount_key, produced_tag_to_dict
-from tagplatform.services.generation.trace import ProduceTrace
+from tagplatform.services.generation.trace import ProduceTrace, StageUsageLLM
 from tagplatform.services.runs.protocol import (
     AUDIT_DIRNAME,
     append_progress,
@@ -457,9 +457,12 @@ class TaskExecutor:
         confidence_results = []
         if mode == "closed" and tags:
             if self._settings.closed_confidence_enabled:
+                # 置信度环节的 LLM 调用经用量代理记入 trace 的
+                # confidence 阶段（apply_confidence 签名不动——降级
+                # 红线零侵入，内部 complete 全走代理）
                 confidence_results = apply_confidence(
                     tags, spec, content.asset.title or asset_id,
-                    None, self._llm,
+                    None, StageUsageLLM(self._llm, trace, "confidence"),
                     report_dir=run_dir / AUDIT_DIRNAME)
             else:
                 for tag in tags:

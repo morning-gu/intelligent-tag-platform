@@ -519,11 +519,21 @@ class TraceBatchOut(BaseModel):
     parse_retried: bool
 
 
+class StageUsageOut(BaseModel):
+    """单阶段 token 用量：calls 调用次数、prompt/completion tokens 累加。"""
+
+    calls: int
+    prompt_tokens: int
+    completion_tokens: int
+
+
 class MovieTraceOut(BaseModel):
     """单片管线追踪包层（raw 行 "trace" 键的 API 透出口）：counts=漏斗
     十键（funnel_counts 同数）；candidates 服务端序=召回序；batches 批次
     序；fabricated 按判定出现次序累积不去重；max_tags 全局输出上限 M
-    （counts.max_tags 同值冗余透出——服务层组装形状如此）。老 run/失败
+    （counts.max_tags 同值冗余透出——服务层组装形状如此）。stage_usage
+    为四阶段 token 用量（recall/relevance/evidence/confidence；旧 run
+    trace 无该键 → {}，消费方按缺阶段=零处理）。老 run/失败
     片 → 整体 None「暂无」（None≠0），消费方按 null 渲染说明文案。"""
 
     counts: FunnelCountsOut
@@ -531,6 +541,7 @@ class MovieTraceOut(BaseModel):
     batches: list[TraceBatchOut]
     fabricated: list[str]
     max_tags: int
+    stage_usage: dict[str, StageUsageOut] = {}
 
 
 class MissTagOut(BaseModel):

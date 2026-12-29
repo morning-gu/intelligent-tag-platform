@@ -22,7 +22,23 @@ closed producer 在既有流程点上顺路上报（可选参数 `trace`，None 
   "evi_{leg}"）而非真实目录 id——legacy 臂才是目录 id，跨臂消费 trace
   （snapshot/llm_raw）时勿混读；
 - 编造 id：按判定出现次序累积，不去重；
-- max_tags：全局输出上限 M（策略原值）。
+- max_tags：全局输出上限 M（策略原值）；
+- 阶段 token 用量（closed 片内并发 + 用量统计 2026-12）：`note_usage`
+  按管线四阶段 recall / relevance / evidence / confidence 累加每次
+  LLM 调用的 usage（calls/prompt_tokens/completion_tokens 三键口径，
+  复用 capabilities.llm.usage.accumulate_usage——该模块零 tagplatform
+  依赖，import 不违分层红线）。埋点在调用方 resp 返回后；stage 名由
+  调用方给定，本模块不校验枚举（未来新增阶段零改动）。重试是真调用
+  ——每次 attempt 各记一次；失败调用 resp.ok=False 时调用方直接 raise
+  不 note（usage 本就为空）。snapshot 新键 "stage_usage"：
+  {stage: {calls, prompt_tokens, completion_tokens}}，无任何上报 → {}
+  （消费方按缺阶段=零处理，老快照无该键同理）。
+
+片内并发（closed producer _score_mount_pools 多锚点并行打分）使
+resolve/note_batch/note_usage 可能多线程并发上报：所有写方法与
+snapshot/raw_rows 读方法统一持 `threading.Lock`——锁粒度为整方法，
+单次 produce 内上报频次（每锚点每标签常数次）远低于锁竞争阈值，
+不加读写锁。
 
 消费侧（后续任务）：`snapshot()` 供评测 run 目录落盘与 API/前端透出，
 `raw_rows()` 专供 llm_raw 文件落盘——原始输出不进 snapshot（即不进
@@ -34,7 +50,10 @@ base/closed/open 成环），也不得 import fastapi（设计文档 §9.4）。
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass
+
+from tagplatform.capabilities.llm.usage import accumulate_usage
 
 # 快照对"没有结局上报"的候选的归一值（召回在册但模型未提及）
 OUTCOME_UNMENTIONED = "unmentioned"
@@ -81,40 +100,57 @@ class ProduceTrace:
       为准（先中间态后终局的覆盖合法，三个结局字段整行覆盖）；未注册
       键为 no-op（编造 id 不经 resolve，走 `note_fabricated`）；
     - `snapshot()` 返回深拷贝 dict（消费方改不动内部状态），批次行不带
-      原始输出。
+      原始输出；
+    - 全方法线程安全（片内并发多锚点并行上报，锁见模块 docstring）。
     """
 
     def __init__(self) -> None:
+        self._lock = threading.Lock()
         self._candidates: dict[tuple[str, str, str], TraceCandidate] = {}
         self._batches: list[dict] = []
         self._fabricated: list[str] = []
         # 未上报时为 0；producer 流程恒在候选入册前 set_max_tags
         self._max_tags: int = 0
+        self._stage_usage: dict[str, dict] = {}
 
     def set_max_tags(self, m: int) -> None:
         """记录全局输出上限 M（策略原值；选择阶段的钳负兜底不改追踪值）。"""
-        self._max_tags = m
+        with self._lock:
+            self._max_tags = m
 
     def add_candidates(self, rows: list[TraceCandidate]) -> None:
         """按批入册候选行（复合键 (tag_id, target_type, target_id)）。"""
-        for row in rows:
-            key = (row.tag_id, row.target_type, row.target_id)
-            self._candidates[key] = row
+        with self._lock:
+            for row in rows:
+                key = (row.tag_id, row.target_type, row.target_id)
+                self._candidates[key] = row
 
     def note_batch(self, dir_id: str, batch: int, n: int,
                    parse_retried: bool, raw: str) -> None:
         """记录一个解析成功的批次；raw = 最终成功那次输出的全文。"""
-        self._batches.append({
-            "dir_id": dir_id,
-            "batch": batch,
-            "n": n,
-            "parse_retried": parse_retried,
-            "content": raw,
-        })
+        with self._lock:
+            self._batches.append({
+                "dir_id": dir_id,
+                "batch": batch,
+                "n": n,
+                "parse_retried": parse_retried,
+                "content": raw,
+            })
 
     def note_fabricated(self, tag_id: str) -> None:
         """记录一个编造/越组 id（按判定出现次序累积，不去重）。"""
-        self._fabricated.append(tag_id)
+        with self._lock:
+            self._fabricated.append(tag_id)
+
+    def note_usage(self, stage: str, usage: dict | None) -> None:
+        """按管线阶段累加一次 LLM 调用的 token 用量。
+
+        stage 为管线阶段名（recall/relevance/evidence/confidence，
+        不校验枚举——未来新增阶段零改动）；usage 为响应侧用量 dict，
+        None/空按零调用仍计 calls（调用确已发生，只是没拿到用量）。
+        """
+        with self._lock:
+            accumulate_usage(self._stage_usage.setdefault(stage, {}), usage)
 
     def resolve(self, tag_id: str, outcome: str, *,
                 applicability: int | None = None,
@@ -127,45 +163,77 @@ class ProduceTrace:
         不带该两参，行为不变（Phase 3 additive 红线）。scene/character
         池按实例键调用（同 tag_id 多实例互不覆盖）。
         """
-        row = self._candidates.get((tag_id, target_type, target_id))
-        if row is None:
-            return
-        row.outcome = outcome
-        row.applicability = applicability
-        row.sf = sf
+        with self._lock:
+            row = self._candidates.get((tag_id, target_type, target_id))
+            if row is None:
+                return
+            row.outcome = outcome
+            row.applicability = applicability
+            row.sf = sf
 
     def snapshot(self) -> dict:
         """深拷贝快照；outcome None 归一 "unmentioned"，批次行不带 content。
 
         候选行带 target_type/target_id（Phase 3 实例维度——旧 run 快照
-        无此两键，消费方缺键回退 content 粒度）。
+        无此两键，消费方缺键回退 content 粒度）；stage_usage 为四阶段
+        token 用量 {stage: {calls, prompt_tokens, completion_tokens}}
+        深拷贝（旧 run 快照无该键——消费方按缺键=零处理）。
         """
-        return {
-            "max_tags": self._max_tags,
-            "candidates": [
-                {
-                    "tag_id": row.tag_id,
-                    "tag_name": row.tag_name,
-                    "dir_id": row.dir_id,
-                    "recall": row.recall,
-                    "batch": row.batch,
-                    "target_type": row.target_type,
-                    "target_id": row.target_id,
-                    "outcome": (row.outcome if row.outcome is not None
-                                else OUTCOME_UNMENTIONED),
-                    "applicability": row.applicability,
-                    "sf": row.sf,
-                }
-                for row in self._candidates.values()
-            ],
-            "batches": [
-                {key: b[key]
-                 for key in ("dir_id", "batch", "n", "parse_retried")}
-                for b in self._batches
-            ],
-            "fabricated": list(self._fabricated),
-        }
+        with self._lock:
+            return {
+                "max_tags": self._max_tags,
+                "candidates": [
+                    {
+                        "tag_id": row.tag_id,
+                        "tag_name": row.tag_name,
+                        "dir_id": row.dir_id,
+                        "recall": row.recall,
+                        "batch": row.batch,
+                        "target_type": row.target_type,
+                        "target_id": row.target_id,
+                        "outcome": (row.outcome if row.outcome is not None
+                                    else OUTCOME_UNMENTIONED),
+                        "applicability": row.applicability,
+                        "sf": row.sf,
+                    }
+                    for row in self._candidates.values()
+                ],
+                "batches": [
+                    {key: b[key]
+                     for key in ("dir_id", "batch", "n", "parse_retried")}
+                    for b in self._batches
+                ],
+                "fabricated": list(self._fabricated),
+                "stage_usage": {stage: dict(total)
+                                for stage, total in
+                                self._stage_usage.items()},
+            }
 
     def raw_rows(self) -> list[dict]:
         """LLM 原始输出行（含 content=成功份全文），专供 llm_raw 落盘。"""
-        return [dict(b) for b in self._batches]
+        with self._lock:
+            return [dict(b) for b in self._batches]
+
+
+class StageUsageLLM:
+    """LLM 用量记录代理：转发 complete，按固定阶段记一次调用用量。
+
+    供不改签名就能埋点的调用方使用（置信度环节 apply_confidence 无
+    trace 形参——永不抛错的降级红线不动它的签名，调用方把 llm 包成本
+    代理传入，内部所有 llm.complete 调用即被记入 stage_usage）。resp
+    返回后记录：调用确实发生，usage 缺失按零 tokens 计 calls。其余
+    属性经 __getattr__ 原样透传（代理只拦截 complete）。
+    """
+
+    def __init__(self, inner, trace: ProduceTrace, stage: str) -> None:
+        self._inner = inner
+        self._trace = trace
+        self._stage = stage
+
+    def complete(self, *args, **kwargs):
+        resp = self._inner.complete(*args, **kwargs)
+        self._trace.note_usage(self._stage, resp.usage)
+        return resp
+
+    def __getattr__(self, name: str):
+        return getattr(self._inner, name)

@@ -165,7 +165,8 @@ def _parse_gen_output(content: str) -> tuple[list, str]:
     return _parse_legacy_array(content), ""
 
 
-def _generate_terms(llm, spec: GenerationSpec) -> tuple[list[str], str, bool, str]:
+def _generate_terms(llm, spec: GenerationSpec, trace=None
+                    ) -> tuple[list[str], str, bool, str]:
     """LLM 自由生成标签词 + 基调概括：一次调用 + 一次格式重试，失败降级。
 
     返回 (terms, tone, parse_retried, last_content)——tone 为整片基调的
@@ -175,6 +176,7 @@ def _generate_terms(llm, spec: GenerationSpec) -> tuple[list[str], str, bool, st
     失败（LLMParseError 或任何结构意外）追加纠正提示重调一次，仍失败
     降级空列表 + warning。两条降级路径都只损失生成腿本身，不影响向量
     召回——这是加法腿与主判定批「解析失败抛错」语义的分界。
+    trace 非空时按 recall 阶段记每次调用的 token 用量。
     """
     prompt = _GEN_PROMPT.replace(
         "{content_text}", _render_content_text(spec.content))
@@ -183,6 +185,9 @@ def _generate_terms(llm, spec: GenerationSpec) -> tuple[list[str], str, bool, st
         text = prompt if attempt == 0 else prompt + _GEN_RETRY_HINT
         resp = llm.complete([{"role": "user", "content": text}],
                             spec.run_id)
+        if trace is not None:
+            # 重试是真调用各计一次（usage 缺失按零 tokens 计 calls）
+            trace.note_usage("recall", resp.usage)
         if not resp.ok:
             logger.warning(
                 "生成召回 LLM 调用失败（attempt=%d）：%s", attempt + 1,
@@ -236,7 +241,7 @@ def generate_recall_candidates(
     """
     if count <= 0:
         return [], ""
-    terms, tone, retried, last_content = _generate_terms(llm, spec)
+    terms, tone, retried, last_content = _generate_terms(llm, spec, trace)
     if not terms:
         return [], ""
     if trace is not None:

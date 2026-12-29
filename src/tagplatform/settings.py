@@ -146,6 +146,14 @@ class Settings(BaseSettings):
     # 变量（llm_base_url_env/llm_api_key_env 指向名）
     closed_rank_rerank_model: str = "Qwen3-Rerank-4B"
 
+    # ---------- 闭环片内并发（2026-12，单影片锚点级并行打分） ----------
+    # 场景/角色锚点同时打分的最大并发数：>1 时 _score_mount_pools 的
+    # 逐锚点循环改线程池并行（锚点间彼此独立——relevance→门控→证据腿
+    # 只在锚内有序）；1 = 串行（与旧代码逐字节相同的零漂移路径）。
+    # 仅影片内部并发，影片间并发不受此字段影响（沿用 generation_workers/
+    # eval_max_active_runs）。env TAGPLT_CLOSED_INNER_CONCURRENCY。
+    closed_inner_concurrency: int = Field(default=4, ge=1)
+
     @field_validator("closed_recall_mode")
     @classmethod
     def _check_closed_recall_mode(cls, value: str) -> str:

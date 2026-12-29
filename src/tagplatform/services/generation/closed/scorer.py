@@ -335,6 +335,9 @@ def score_relevance(llm, spec: GenerationSpec, candidates: list,
                     + _targeted_retry_note(str(parse_error), batch_ids))
             request = [{"role": "user", "content": text}]
             resp = llm.complete(request, spec.run_id)
+            if trace is not None:
+                # 重试是真调用各计一次（usage 缺失按零 tokens 计 calls）
+                trace.note_usage("relevance", resp.usage)
             if not resp.ok:
                 raise RuntimeError(
                     f"LLM 调用失败（relevance 腿第 {batch_no} 批）: "
@@ -496,6 +499,9 @@ def score_evidence(llm, spec: GenerationSpec, tags: list[dict], leg: str,
                            *frame_parts,
                        ]}])
             resp = llm.complete(request, spec.run_id)
+            if trace is not None:
+                # 重试是真调用各计一次（usage 缺失按零 tokens 计 calls）
+                trace.note_usage("evidence", resp.usage)
             if not resp.ok:
                 raise RuntimeError(
                     f"LLM 调用失败（证据 {leg} 腿第 {batch_no} 批）: "
@@ -819,6 +825,11 @@ def _score_scoped_batch(llm, spec: GenerationSpec, batch: list,
                        *frame_parts,
                    ]}])
         resp = llm.complete(request, spec.run_id)
+        if trace is not None:
+            # 阶段由 trace_resolve 映射：True=relevance 语义、False=证据腿
+            # 语义；重试是真调用各计一次（usage 缺失按零 tokens 计 calls）
+            trace.note_usage("relevance" if trace_resolve else "evidence",
+                              resp.usage)
         if not resp.ok:
             raise RuntimeError(
                 f"LLM 调用失败（{trace_label}）: {resp.raw.get('error')}")
