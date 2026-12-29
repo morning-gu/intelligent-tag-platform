@@ -2603,8 +2603,7 @@ def test_open_generation_judge_review_and_replay_use_selected_materials(
     meta = _await_file(client, run_id, "meta.json", base=_OPEN).json()
     assert meta["modalities"] == (modalities or ["dialogue", "script", "video"])
     assert service.settings.mtg_modalities == "script,dialogue,video"
-    # judge/review 均为两步协议:quality 步(:judge:q/:review:q)按协议是
-    # 纯文本质量评分,不携带台词与帧——材料断言锚定 relevance 步
+    # Judge 和评审仅在相关性步骤携带影片材料。
     for phase in (":stage1:1:0", ":judge:1", ":review:1"):
         requests = [request for key, request in sent.items() if phase in key]
         assert requests, phase
@@ -2618,10 +2617,11 @@ def test_open_generation_judge_review_and_replay_use_selected_materials(
     sent.clear()
     replay = service.rereview(run_id)
     assert replay["review_failed"] == 0
-    # 重评同样走两步评审:quality 步无材料(urls/台词均空),relevance 步携带
-    assert [urls for urls, _ in sent.values()] == [[], expected_urls]
+    # 重评的语义和价值两轮均不携带影片材料。
+    assert [urls for urls, _ in sent.values()] == [[], [], expected_urls]
     for key, (_, text) in sent.items():
-        if ":q:" in key:
+        if ":sem:" in key or ":val:" in key:
+            assert "你好。" not in text and "所选目录的开场对话。" not in text
             continue
         assert ("所选目录的开场对话。" in text) is (modalities is None)
         assert "你好。" in text

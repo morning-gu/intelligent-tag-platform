@@ -106,10 +106,11 @@ def test_snapshot_and_rereview(tmp_path, content_fixture, monkeypatch):
         time.sleep(0.05)
     assert service.get(child_id).status == "succeeded"
     trace = load(root / child_id / "review" / f"{name}.json")
-    q_batches = [r for r in trace["batches"] if r["step"] == "quality"]
+    sem_batches = [r for r in trace["batches"] if r["step"] == "semantics"]
     r_batches = [r for r in trace["batches"] if r["step"] == "relevance"]
-    assert [r["reason"] for r in q_batches] == ["initial", "missing"]
-    assert q_batches[0]["targets"] == q_batches[1]["targets"]
+    assert [r["reason"] for r in sem_batches] == ["initial", "missing"]
+    assert sem_batches[0]["targets"] == sem_batches[1]["targets"]
+    assert [r["reason"] for r in trace["batches"] if r["step"] == "value"] == ["initial"]
     assert [r["reason"] for r in r_batches] == ["initial"]
 
     entered.clear()

@@ -4,13 +4,8 @@ from collections.abc import Callable, Sequence
 from typing import TypeVar
 
 from tagplatform.capabilities.prompts.open_review import (
-    OPEN_CHARACTER_QUALITY_SCORING_PROMPT,
     OPEN_CHARACTER_SCORING_PROMPT,
     OPEN_CHARACTER_SCORING_RETRY_HINT,
-    OPEN_MEME_QUALITY_SCORING_PROMPT,
-    OPEN_QUALITY_SCORING_PROMPT,
-    OPEN_QUALITY_SCORING_RETRY_HINT,
-    OPEN_SCENE_QUALITY_SCORING_PROMPT,
     OPEN_SCENE_SCORING_PROMPT,
     OPEN_SCENE_SCORING_RETRY_HINT,
     OPEN_SCORING_PROMPT,
@@ -57,29 +52,12 @@ def _quality_label(index: int, item: ScoringItem):
             yield f"  - {key}：{value.strip()}"
 
 
-_QUALITY_PROMPTS = {
-    "meme": OPEN_MEME_QUALITY_SCORING_PROMPT,
-    "content": OPEN_QUALITY_SCORING_PROMPT,
-    "scene": OPEN_SCENE_QUALITY_SCORING_PROMPT,
-    "character": OPEN_CHARACTER_QUALITY_SCORING_PROMPT,
-}
-
-
-def build_open_quality_scoring_messages(items, *, scope="content", step="quality", retry=False):
+def build_open_quality_scoring_messages(items, *, step, scope="content", retry=False):
     blocks = ["\n".join(_quality_label(index, item)) for index, item in enumerate(items, 1)]
     block = "\n".join(["## 待评估标签", *blocks])
-    if step != "quality":
-        if retry:
-            block += "\n\n只重评本批编号，严格按本轮输出格式逐条返回。"
-        return messages(judge_text_prompt(scope, step), block)
     if retry:
-        hint = (
-            "只重评本批编号，每条返回 id、semantics、presentation、search、confidence，格式同上。"
-            if scope == "meme" else OPEN_QUALITY_SCORING_RETRY_HINT
-        )
-        block += "\n\n" + hint
-    prompt = _QUALITY_PROMPTS.get(scope, OPEN_QUALITY_SCORING_PROMPT)
-    return messages(prompt, block)
+        block += "\n\n只重评本批编号，严格按本轮输出格式逐条返回。"
+    return messages(judge_text_prompt(scope, step), block)
 
 
 def _label(item: ScoringItem):

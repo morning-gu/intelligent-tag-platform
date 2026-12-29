@@ -568,9 +568,9 @@ def test_review_recovery_budgets_do_not_share_across_content_and_scene(content_f
     assert not run_sync(
         score(EmptyClient(), content_items + scene_items, material, (0.3, 0.4, 0.3), "r", trace)
     )
-    # 质量步骤按 scope 隔离：content 2*(2+1)=6, scene 2*(2+1)=6；相关性步骤同样各 6，共 24
+    # 三轮各按 content、scene 隔离，每轮 2*6，共 36
     rel_batches = [r for r in trace["batches"] if r["step"] == "relevance"]
-    assert trace["budget"] == 24
+    assert trace["budget"] == 36
     assert trace["empty_batches"] == [1, 2]
     assert sum(r["batch"] == 1 for r in rel_batches) == 6
     assert sum(r["batch"] == 2 for r in rel_batches) == 6
@@ -761,9 +761,9 @@ def test_review_recovery_budgets_isolated_across_three_scopes(content_fixture):
 
     trace = {}
     assert not run_sync(score(EmptyClient(), items, material, (0.3, 0.4, 0.3), "r", trace))
-    # 质量步骤与相关性步骤均按三 scope 隔离：每批 2*(1+1)=4，两步共 24
+    # 三轮均按三 scope 隔离，每批 2*(1+1)=4，共 36
     rel_batches = [r for r in trace["batches"] if r["step"] == "relevance"]
-    assert trace["budget"] == 24
+    assert trace["budget"] == 36
     assert trace["empty_batches"] == [1, 2, 3]
     assert {r["scope"] for r in rel_batches} == {"content", "scene", "character"}
 
@@ -892,7 +892,6 @@ def test_three_step_judge_isolates_film_and_eliminates_low_quality_early(content
 def test_meme_quality_independent_of_evidence_scope(content_fixture, production):
     from tagplatform.capabilities.llm.client import LLMResponse
     from tagplatform.capabilities.llm.scheduling import run_sync
-    from tagplatform.capabilities.prompts.open_review import OPEN_MEME_QUALITY_SCORING_PROMPT
     from tagplatform.services.content.rendering import FilmMaterial
     from tagplatform.services.tags.open_scoring.recovery import score
 
@@ -903,8 +902,7 @@ def test_meme_quality_independent_of_evidence_scope(content_fixture, production)
     class Client:
         def complete(self, messages, run_id):
             if "影片衍生热梗" in messages[0]["content"]:
-                if not production:
-                    assert messages[0]["content"] == OPEN_MEME_QUALITY_SCORING_PROMPT
+                assert "recommendation" not in messages[0]["content"]
                 row = quality_review(values=(2, 5, 1))
                 del row["recommendation"]
             else:
@@ -916,17 +914,15 @@ def test_meme_quality_independent_of_evidence_scope(content_fixture, production)
     verdict = run_sync(score(Client(), [item], material, None, "r", trace, production=production))["m"]
     assert verdict.score_pass and verdict.value == 3.8
     assert verdict.value_scores == {"presentation": 2, "search": 5}
-    assert [b["scope"] for b in trace["batches"]] == ["meme"] * (2 if production else 1) + [target.scope]
+    assert [b["scope"] for b in trace["batches"]] == ["meme", "meme", target.scope]
 
 
 def test_quality_step_routes_prompt_and_weights_by_scope(content_fixture):
     from tagplatform.capabilities.llm.client import LLMResponse
     from tagplatform.capabilities.llm.scheduling import run_sync
     from tagplatform.capabilities.prompts.open_review import (
-        OPEN_CHARACTER_QUALITY_SCORING_PROMPT,
+        judge_text_prompt,
         OPEN_CHARACTER_SCORING_PROMPT,
-        OPEN_QUALITY_SCORING_PROMPT,
-        OPEN_SCENE_QUALITY_SCORING_PROMPT,
         OPEN_SCENE_SCORING_PROMPT,
     )
     from tagplatform.services.content.rendering import FilmMaterial
@@ -971,10 +967,32 @@ def test_quality_step_routes_prompt_and_weights_by_scope(content_fixture):
         score(ScopeClient(), items, material, DEFAULT_WEIGHTS_BY_SCOPE, "r", trace)
     )
     assert set(quality_prompts_seen) == {
-        OPEN_QUALITY_SCORING_PROMPT,
-        OPEN_SCENE_QUALITY_SCORING_PROMPT,
-        OPEN_CHARACTER_QUALITY_SCORING_PROMPT,
+        judge_text_prompt(scope, step)
+        for scope in ("content", "scene", "character")
+        for step in ("semantics", "value")
     }
     assert verdicts["c1"].score_pass is False and verdicts["c1"].value == 2.3
     assert verdicts["s1"].score_pass is True and verdicts["s1"].value == 3.2
     assert verdicts["ch1"].score_pass is True and verdicts["ch1"].value == 3.2
+
+
+def test_review_skips_value_and_relevance_after_semantic_failure(content_fixture):
+    from tagplatform.capabilities.llm.client import LLMResponse
+    from tagplatform.services.eval.open_review import review_movie_tags
+
+    class Client:
+        def complete(self, messages, run_id):
+            assert ":review:sem:" in run_id
+            row = dict(id=1, semantics=dict(score=2, reason="释义不符"), confidence=0.9)
+            return LLMResponse(json.dumps({"reviews": [row]}), {}, {}, True)
+
+    trace = {}
+    result, = review_movie_tags(
+        Client(), content_fixture, [dict(name="短词", desc="释义", target_type="content")],
+        run_id="r", modalities={"script"}, trace=trace,
+    )
+    assert result["pass"] is False and result["evaluated"]
+    assert result["value"]["score"] is None and not result["value"]["dimensions"]
+    assert "跳过" in result["value"]["reason"]
+    assert result["relevance"]["score"] is None
+    assert trace["semantics_eliminated"] == ["0"] and not trace["value_eliminated"]
