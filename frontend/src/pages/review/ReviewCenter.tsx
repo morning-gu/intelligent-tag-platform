@@ -1,11 +1,12 @@
-// 审核中心（高密度紧凑列表审核工作台）：
-// - 顶部紧凑筛选栏：状态/模式分段 + 影片/目录搜索下拉 + 置信度区间 + 批量操作；
-// - 统一扁平列表行（去卡片套卡片），仅展示置信度（不展示相关度/新颖度）；
-// - 点击标签行查看场景证据，超出一行时可展开完整文本。
+// 审核中心（影片折叠式审核工作台）：
+// - 顶部保留状态/模式/影片/目录/置信度筛选与批量操作；
+// - 影片行展示片名、已审/总数与内容评审入口，点击影片行展开标签列表；
+// - 影片内按内容/场景/角色分段，默认内容级；证据明细在内容评审详情页查看。
 import {
   Alert,
   Button,
   Checkbox,
+  Collapse,
   Empty,
   InputNumber,
   Popconfirm,
@@ -31,7 +32,6 @@ import {
   type ReviewItem,
 } from '../../api/review'
 import CandidateSourceTags from '../../components/CandidateSourceTags'
-import EvidenceCard from '../../components/EvidenceCard'
 import {
   ORIGIN_COLORS,
   ORIGIN_FALLBACK,
@@ -39,23 +39,51 @@ import {
   REVIEW_STATUS_COLORS,
   REVIEW_STATUS_FALLBACK,
   REVIEW_STATUS_LABELS,
-  TARGET_TYPE_LABELS,
 } from '../../shared/labels'
 import ReviewActionDialogs from './ReviewActionDialogs'
+import './ReviewCenter.css'
 
 const GROUPED_PAGE_SIZE = 500
 const ALL_MOVIES_KEY = '__all__'
 const ALL_FILTER_KEY = '__all__'
 
+type ReviewDimension = 'content' | 'scene' | 'character'
+
+interface MovieReviewGroup {
+  assetId: string
+  title: string
+  rows: ReviewItem[]
+  reviewedCount: number
+  originCounts: Record<string, number>
+  dimensionRows: Record<ReviewDimension, ReviewItem[]>
+}
+
+const REVIEW_DIMENSIONS: ReviewDimension[] = ['content', 'scene', 'character']
+const REVIEW_DIMENSION_LABELS: Record<ReviewDimension, string> = {
+  content: '内容',
+  scene: '场景',
+  character: '角色',
+}
+
+function isReviewed(item: ReviewItem): boolean {
+  return item.review_status === 'approved' || item.review_status === 'rejected'
+}
+
+function dimensionOf(targetType: string): ReviewDimension {
+  return REVIEW_DIMENSIONS.includes(targetType as ReviewDimension)
+    ? (targetType as ReviewDimension)
+    : 'content'
+}
+
 export default function ReviewCenter() {
   const [items, setItems] = useState<ReviewItem[]>([])
   const [total, setTotal] = useState(0)
   const [selectedAssetKey, setSelectedAssetKey] = useState<string>(ALL_MOVIES_KEY)
-  const [expandedEvidenceIds, setExpandedEvidenceIds] = useState<number[]>([])
+  const [expandedAssetIds, setExpandedAssetIds] = useState<string[]>([])
+  const [activeDimensions, setActiveDimensions] = useState<Record<string, ReviewDimension>>({})
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
 
-  // 状态默认「全部状态」，顺序为：全部状态 -> 待审核 -> 已通过 -> 已拒绝
   const [status, setStatus] = useState<string | undefined>(undefined)
   const [dirId, setDirId] = useState<string | undefined>()
   const [confidenceMin, setConfidenceMin] = useState<number | undefined>()
@@ -90,14 +118,20 @@ export default function ReviewCenter() {
     }
   }, [status, dirId, confidenceMin, confidenceMax, origin])
 
-  const groups = useMemo(() => {
-    const map = new Map<string, { assetId: string; title: string; rows: ReviewItem[] }>()
+  const groups = useMemo<MovieReviewGroup[]>(() => {
+    const map = new Map<string, MovieReviewGroup>()
     for (const item of items) {
       const group = map.get(item.asset_id) ?? {
         assetId: item.asset_id,
         title: item.asset_title ?? item.asset_id,
         rows: [],
+        reviewedCount: 0,
+        originCounts: {},
+        dimensionRows: { content: [], scene: [], character: [] },
       }
+      if (isReviewed(item)) group.reviewedCount += 1
+      group.originCounts[item.origin] = (group.originCounts[item.origin] ?? 0) + 1
+      group.dimensionRows[dimensionOf(item.target_type)].push(item)
       group.rows.push(item)
       map.set(item.asset_id, group)
     }
@@ -105,15 +139,22 @@ export default function ReviewCenter() {
   }, [items])
 
   const effectiveAssetKey =
-    selectedAssetKey === ALL_MOVIES_KEY || groups.some((g) => g.assetId === selectedAssetKey)
+    selectedAssetKey === ALL_MOVIES_KEY || groups.some((group) => group.assetId === selectedAssetKey)
       ? selectedAssetKey
       : ALL_MOVIES_KEY
 
-  const visibleRows = useMemo(() => {
+  const visibleGroups = useMemo(() => {
     return effectiveAssetKey === ALL_MOVIES_KEY
-        ? items
-        : (groups.find((g) => g.assetId === effectiveAssetKey)?.rows ?? [])
-  }, [effectiveAssetKey, groups, items])
+      ? groups
+      : groups.filter((group) => group.assetId === effectiveAssetKey)
+  }, [effectiveAssetKey, groups])
+
+  const visibleRows = useMemo(() => {
+    const expandedSet = new Set(expandedAssetIds)
+    return visibleGroups
+      .filter((group) => expandedSet.has(group.assetId))
+      .flatMap((group) => group.dimensionRows[activeDimensions[group.assetId] ?? 'content'])
+  }, [activeDimensions, expandedAssetIds, visibleGroups])
 
   useEffect(() => {
     let cancelled = false
@@ -219,7 +260,9 @@ export default function ReviewCenter() {
 
   const orderedStatuses = [
     ...REVIEW_STATUS_FALLBACK,
-    ...(filters?.statuses ?? []).filter((s) => !REVIEW_STATUS_FALLBACK.includes(s as 'pending' | 'approved' | 'rejected')),
+    ...(filters?.statuses ?? []).filter(
+      (s) => !REVIEW_STATUS_FALLBACK.includes(s as 'pending' | 'approved' | 'rejected'),
+    ),
   ]
   const statusSegmentOptions = [
     { value: ALL_FILTER_KEY, label: '全部状态' },
@@ -248,7 +291,21 @@ export default function ReviewCenter() {
     label: d.path || d.dir_name,
   }))
 
-  const visibleIds = visibleRows.map((r) => r.id)
+  const movieOptions = [
+    { value: ALL_MOVIES_KEY, label: `全部影片（${items.length} 条）` },
+    ...groups.map((group) => {
+      const checkedCount = group.rows.filter((row) => selectedIds.includes(row.id)).length
+      return {
+        value: group.assetId,
+        label:
+          checkedCount > 0
+            ? `${group.title}（${group.rows.length} 条 · 已选 ${checkedCount}）`
+            : `${group.title}（${group.rows.length} 条）`,
+      }
+    }),
+  ]
+
+  const visibleIds = visibleRows.map((row) => row.id)
   const allVisibleSelected =
     visibleIds.length > 0 && visibleIds.every((id) => selectedIds.includes(id))
   const someVisibleSelected =
@@ -269,25 +326,234 @@ export default function ReviewCenter() {
     )
   }
 
-  function toggleEvidence(id: number) {
-    setExpandedEvidenceIds((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
-    )
+  function handleDimensionChange(assetId: string, dimension: ReviewDimension) {
+    setActiveDimensions((prev) => ({ ...prev, [assetId]: dimension }))
   }
 
-  const movieOptions = [
-    { value: ALL_MOVIES_KEY, label: `全部影片（${items.length} 条）` },
-    ...groups.map((g) => {
-      const checkedCount = g.rows.filter((r) => selectedIds.includes(r.id)).length
-      return {
-        value: g.assetId,
-        label:
-          checkedCount > 0
-            ? `${g.title}（${g.rows.length} 条 · 已选 ${checkedCount}）`
-            : `${g.title}（${g.rows.length} 条）`,
-      }
-    }),
-  ]
+  function toggleGroupSelection(
+    group: MovieReviewGroup,
+    dimension: ReviewDimension,
+    checked: boolean,
+  ) {
+    const ids = group.dimensionRows[dimension].map((row) => row.id)
+    if (checked) {
+      setSelectedIds((prev) => [...new Set([...prev, ...ids])])
+      return
+    }
+    const remove = new Set(ids)
+    setSelectedIds((prev) => prev.filter((id) => !remove.has(id)))
+  }
+
+  const collapseItems = visibleGroups.map((group) => {
+    const dimension = activeDimensions[group.assetId] ?? 'content'
+    const dimensionRows = group.dimensionRows[dimension]
+    const dimensionChecked = dimensionRows.every((row) => selectedIds.includes(row.id))
+    const dimensionIndeterminate =
+      dimensionRows.some((row) => selectedIds.includes(row.id)) && !dimensionChecked
+    const pendingCount = group.rows.length - group.reviewedCount
+    const reviewProgress =
+      group.rows.length === 0 ? 0 : Math.round((group.reviewedCount / group.rows.length) * 100)
+
+    return {
+      key: group.assetId,
+      label: (
+        <div className="review-movie-row">
+          <div className="review-movie-main">
+            <div className="review-movie-title">
+              <Typography.Text strong ellipsis className="review-movie-name" title={group.title}>
+                {group.title}
+              </Typography.Text>
+              <span className="review-movie-id" title={group.assetId}>
+                {group.assetId}
+              </span>
+            </div>
+            <div className="review-movie-stats">
+              <span className="review-movie-stat review-movie-stat--pending">
+                待审 {pendingCount}
+              </span>
+              {REVIEW_DIMENSIONS.map((key) => (
+                <span key={key} className="review-movie-stat">
+                  {REVIEW_DIMENSION_LABELS[key]} {group.dimensionRows[key].length}
+                </span>
+              ))}
+              {Object.entries(group.originCounts).map(([origin, count]) => (
+                <span key={origin} className="review-movie-stat">
+                  {ORIGIN_LABELS[origin] ?? origin} {count}
+                </span>
+              ))}
+            </div>
+          </div>
+          <div className="review-movie-progress">
+            <Progress percent={reviewProgress} showInfo={false} size="small" />
+            <span className="review-movie-count" aria-label={`${group.title}标签数量`}>
+              已审核{group.reviewedCount}/{group.rows.length}
+            </span>
+          </div>
+        </div>
+      ),
+      extra: (
+        <Link
+          className="review-movie-review-link"
+          to={`/review/assets/${group.assetId}`}
+          onClick={(event) => event.stopPropagation()}
+        >
+          <span>内容评审</span>
+          <span className="review-movie-review-arrow" aria-hidden="true">
+            ›
+          </span>
+        </Link>
+      ),
+      children: (
+        <div className="review-movie-panel">
+          <Segmented
+            size="small"
+            className="review-dimension-switch"
+            aria-label={`${group.title}标签维度`}
+            value={dimension}
+            onChange={(value) => handleDimensionChange(group.assetId, value as ReviewDimension)}
+            options={REVIEW_DIMENSIONS.map((key) => ({
+              value: key,
+              label: `${REVIEW_DIMENSION_LABELS[key]} ${group.dimensionRows[key].length}`,
+            }))}
+          />
+          {dimensionRows.length === 0 ? (
+            <Empty
+              className="review-dimension-empty"
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description={`该影片暂无${REVIEW_DIMENSION_LABELS[dimension]}级标签`}
+            />
+          ) : (
+            <table
+              className="ui-review-table"
+              aria-label={`${group.title}${REVIEW_DIMENSION_LABELS[dimension]}级标签列表`}
+            >
+              <thead>
+                <tr className="ui-review-header">
+                  <th scope="col" className="ui-review-cell ui-review-cell--check">
+                    <Checkbox
+                      aria-label={`全选${group.title}${REVIEW_DIMENSION_LABELS[dimension]}级标签`}
+                      checked={dimensionChecked}
+                      indeterminate={dimensionIndeterminate}
+                      onChange={(event) =>
+                        toggleGroupSelection(group, dimension, event.target.checked)
+                      }
+                    />
+                  </th>
+                  <th scope="col" className="ui-review-cell">标签</th>
+                  <th scope="col" className="ui-review-cell">目录</th>
+                  <th scope="col" className="ui-review-cell">对象</th>
+                  <th scope="col" className="ui-review-cell">任务类型</th>
+                  <th scope="col" className="ui-review-cell">置信度</th>
+                  <th scope="col" className="ui-review-cell">状态</th>
+                  <th scope="col" className="ui-review-cell">操作</th>
+                </tr>
+              </thead>
+              {dimensionRows.map((item) => {
+                const checked = selectedIds.includes(item.id)
+                const isDerived = item.candidate_sources?.includes('web_derived')
+                const path = isDerived ? '热梗' : item.dir_path ?? item.dir_name ?? '—'
+
+                return (
+                  <tbody
+                    key={item.id}
+                    className={`ui-review-row${checked ? ' ui-review-row--selected' : ''}`}
+                  >
+                    <tr>
+                      <td
+                        className="ui-review-cell ui-review-cell--check"
+                        onClick={(event) => event.stopPropagation()}
+                      >
+                        <Checkbox
+                          aria-label={`选择标签 ${item.tag_name}`}
+                          checked={checked}
+                          onChange={(event) => toggleRowSelection(item.id, event.target.checked)}
+                        />
+                      </td>
+                      <td className="ui-review-cell" title={item.tag_name}>
+                        <Typography.Text strong className="ui-review-tag-name ui-table-text">
+                          {item.tag_name}
+                        </Typography.Text>
+                      </td>
+                      <td className="ui-review-cell ui-review-meta-dir" title={path}>
+                        <span className="ui-table-text">{path}</span>
+                        <CandidateSourceTags sources={item.candidate_sources ?? []} />
+                      </td>
+                      <td className="ui-review-cell ui-review-target">
+                        {item.target_type === 'character' ? (
+                          item.target_name?.trim() || item.target_id || '—'
+                        ) : item.target_type === 'scene' ? (
+                          item.target_id || '—'
+                        ) : (
+                          <Typography.Text type="secondary">全片</Typography.Text>
+                        )}
+                      </td>
+                      <td className="ui-review-cell ui-review-classification">
+                        <Tag color={ORIGIN_COLORS[item.origin] ?? 'default'}>
+                          {ORIGIN_LABELS[item.origin] ?? item.origin}
+                        </Tag>
+                      </td>
+                      <td className="ui-review-cell ui-review-confidence">
+                        {item.confidence === null ? (
+                          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                            暂无
+                          </Typography.Text>
+                        ) : (
+                          <span className="ui-review-confidence-bar">
+                            <Progress percent={Math.round(item.confidence * 100)} size="small" />
+                          </span>
+                        )}
+                      </td>
+                      <td className="ui-review-cell ui-review-classification">
+                        <Tag color={REVIEW_STATUS_COLORS[item.review_status] ?? 'default'}>
+                          {REVIEW_STATUS_LABELS[item.review_status] ?? item.review_status}
+                        </Tag>
+                      </td>
+                      <td className="ui-review-cell" onClick={(event) => event.stopPropagation()}>
+                        <div className="ui-review-row-actions">
+                          <Popconfirm
+                            title="确认通过该标签？"
+                            okText="确定"
+                            cancelText="取消"
+                            onConfirm={() => void handleReview(item, 'approve')}
+                          >
+                            <Button size="small" type="primary" ghost>
+                              通过
+                            </Button>
+                          </Popconfirm>
+                          <Popconfirm
+                            title="确认拒绝该标签？"
+                            okText="确定"
+                            cancelText="取消"
+                            onConfirm={() => void handleReview(item, 'reject')}
+                          >
+                            <Button size="small" danger>
+                              拒绝
+                            </Button>
+                          </Popconfirm>
+                          {(item.tag_id === null || item.tag_type === 'val_generalized') && (
+                            <Button size="small" onClick={() => openModify(item)}>
+                              修改
+                            </Button>
+                          )}
+                          <Button
+                            size="small"
+                            disabled={isDerived}
+                            onClick={() => openMerge(item)}
+                          >
+                            合并
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  </tbody>
+                )
+              })}
+            </table>
+          )}
+        </div>
+      ),
+    }
+  })
 
   return (
     <div className="ui-page ui-page--dense">
@@ -429,207 +695,21 @@ export default function ReviewCenter() {
         >
           <Spin />
         </div>
-      ) : visibleRows.length === 0 ? (
+      ) : visibleGroups.length === 0 ? (
         <div className="ui-surface" style={{ padding: '40px 20px' }}>
           <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前筛选下没有标签" />
         </div>
       ) : (
-        <section className="ui-surface ui-review-list ui-compact-list">
-          <table className="ui-review-table" aria-label="审核标签列表">
-            <thead>
-              <tr className="ui-review-header">
-                <th scope="col" className="ui-review-cell ui-review-cell--check">
-                  <Checkbox
-                    aria-label="表头全选当前视图"
-                    checked={allVisibleSelected}
-                    indeterminate={someVisibleSelected}
-                    disabled={visibleIds.length === 0}
-                    onChange={(e) => toggleSelectAllVisible(e.target.checked)}
-                  />
-                </th>
-                <th scope="col" className="ui-review-cell">
-                  标签
-                </th>
-                {effectiveAssetKey === ALL_MOVIES_KEY && (
-                  <th scope="col" className="ui-review-cell">
-                    影片
-                  </th>
-                )}
-                <th scope="col" className="ui-review-cell">
-                  目录
-                </th>
-                <th scope="col" className="ui-review-cell">粒度</th>
-                <th scope="col" className="ui-review-cell">任务类型</th>
-                <th scope="col" className="ui-review-cell">置信度</th>
-                <th scope="col" className="ui-review-cell">状态</th>
-                <th scope="col" className="ui-review-cell">
-                  操作
-                </th>
-              </tr>
-            </thead>
-
-            {visibleRows.map((item) => {
-              const checked = selectedIds.includes(item.id)
-              const evidenceOpen = expandedEvidenceIds.includes(item.id)
-              const hasDetails = item.evidence.length > 0
-              const isDerived = item.candidate_sources?.includes('web_derived')
-              const path = isDerived ? '热梗' : item.dir_path ?? item.dir_name ?? '—'
-              return (
-                <tbody
-                  key={item.id}
-                  className={`ui-review-row${checked ? ' ui-review-row--selected' : ''}`}
-                >
-                  <tr
-                    className={hasDetails ? 'ui-review-row-main--expandable' : undefined}
-                    onClick={() => {
-                      if (hasDetails) toggleEvidence(item.id)
-                    }}
-                  >
-                    <td
-                      className="ui-review-cell ui-review-cell--check"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <Checkbox
-                        aria-label={`选择标签 ${item.tag_name}`}
-                        checked={checked}
-                        onChange={(e) => toggleRowSelection(item.id, e.target.checked)}
-                      />
-                    </td>
-
-                    <td className="ui-review-cell" title={item.tag_name}>
-                      <Typography.Text strong className="ui-review-tag-name ui-table-text">
-                        {item.tag_name}
-                      </Typography.Text>
-                    </td>
-
-                    {effectiveAssetKey === ALL_MOVIES_KEY && (
-                      <td
-                        className="ui-review-cell ui-review-meta-movie"
-                        title={item.asset_title ?? item.asset_id}
-                      >
-                        <span className="ui-table-text">{item.asset_title ?? item.asset_id}</span>
-                      </td>
-                    )}
-
-                    <td
-                      className="ui-review-cell ui-review-meta-dir"
-                      title={path}
-                    >
-                      <span className="ui-table-text">{path}</span>
-                      <CandidateSourceTags sources={item.candidate_sources ?? []} />
-                    </td>
-
-                    <td className="ui-review-cell ui-review-classification">
-                      {item.target_type === 'character' ? (
-                        <Tag color="magenta">
-                          {item.target_name?.trim() && item.target_id
-                            ? `角色级 · ${item.target_name.trim()}（${item.target_id}）`
-                            : item.target_id
-                              ? `角色级 · ${item.target_id}`
-                              : '角色级'}
-                        </Tag>
-                      ) : (
-                        <>
-                          <Tag color={item.target_type === 'content' ? 'default' : 'cyan'}>
-                            {TARGET_TYPE_LABELS[item.target_type] ?? item.target_type}
-                          </Tag>
-                          {item.target_type === 'scene' && item.target_id && (
-                            <Typography.Text type="secondary" className="ui-mono" style={{ fontSize: 12 }}>
-                              {item.target_id}
-                            </Typography.Text>
-                          )}
-                        </>
-                      )}
-                    </td>
-                    <td className="ui-review-cell ui-review-classification">
-                      <Tag color={ORIGIN_COLORS[item.origin] ?? 'default'}>
-                        {ORIGIN_LABELS[item.origin] ?? item.origin}
-                      </Tag>
-                    </td>
-
-                    <td className="ui-review-cell ui-review-confidence">
-                      {item.confidence === null ? (
-                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                          暂无
-                        </Typography.Text>
-                      ) : (
-                        <span className="ui-review-confidence-bar">
-                          <Progress
-                            percent={Math.round(item.confidence * 100)}
-                            size="small"
-                          />
-                        </span>
-                      )}
-                    </td>
-
-                    <td className="ui-review-cell ui-review-classification">
-                      <Tag color={REVIEW_STATUS_COLORS[item.review_status] ?? 'default'}>
-                        {REVIEW_STATUS_LABELS[item.review_status] ?? item.review_status}
-                      </Tag>
-                    </td>
-
-                    <td
-                      className="ui-review-cell"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <div className="ui-review-row-actions">
-                        <Popconfirm
-                          title="确认通过该标签？"
-                          okText="确定"
-                          cancelText="取消"
-                          onConfirm={() => void handleReview(item, 'approve')}
-                        >
-                          <Button size="small" type="primary" ghost>
-                            通过
-                          </Button>
-                        </Popconfirm>
-                        <Popconfirm
-                          title="确认拒绝该标签？"
-                          okText="确定"
-                          cancelText="取消"
-                          onConfirm={() => void handleReview(item, 'reject')}
-                        >
-                          <Button size="small" danger>
-                            拒绝
-                          </Button>
-                        </Popconfirm>
-                        {(item.tag_id === null || item.tag_type === 'val_generalized') && (
-                          <Button size="small" onClick={() => openModify(item)}>
-                            修改
-                          </Button>
-                        )}
-                        <Button size="small" disabled={isDerived} onClick={() => openMerge(item)}>
-                          合并
-                        </Button>
-                        <Link
-                          to={`/review/assets/${item.asset_id}`}
-                          aria-label={`内容评审 ${item.tag_name}`}
-                        >
-                          内容评审
-                        </Link>
-                      </div>
-                    </td>
-                  </tr>
-
-                  {evidenceOpen && hasDetails && (
-                    <tr>
-                      <td colSpan={effectiveAssetKey === ALL_MOVIES_KEY ? 9 : 8} className="ui-review-detail-cell">
-                        <div className="ui-review-row-detail">
-                          {item.evidence.length > 0 && (
-                            <EvidenceCard
-                              assetId={item.asset_id}
-                              evidence={item.evidence}
-                              collapsible
-                            />
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              )
-            })}
-          </table>
+        <section className="ui-surface ui-review-list ui-compact-list review-movie-list">
+          <Collapse
+            aria-label="影片标签列表"
+            activeKey={expandedAssetIds}
+            onChange={(keys) => {
+              const nextKeys = Array.isArray(keys) ? keys : keys === '' ? [] : [keys]
+              setExpandedAssetIds(nextKeys.map(String))
+            }}
+            items={collapseItems}
+          />
         </section>
       )}
 

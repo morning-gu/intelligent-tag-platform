@@ -161,6 +161,12 @@ function cardOf(tagName: string): HTMLElement {
   return screen.getByText(tagName).closest('tbody') as HTMLElement
 }
 
+async function expandMovie(title: string) {
+  const header = (await screen.findByText(title)).closest<HTMLElement>('.ant-collapse-header')
+  if (header === null) throw new Error(`影片行不存在：${title}`)
+  fireEvent.click(header)
+}
+
 beforeEach(() => {
   mockedApiFetch.mockReset()
 })
@@ -180,6 +186,11 @@ describe('ReviewCenter 审核中心', () => {
     const movieSelect = await screen.findByRole('combobox', { name: '影片筛选' })
     expect(await screen.findByText('共 60 条 · 涉及 2 部影片')).toBeInTheDocument()
     expect(screen.queryByLabelText('影片审核队列')).not.toBeInTheDocument()
+    expect(screen.queryByText('犯罪')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('星际穿越标签数量')).toHaveTextContent('已审核0/1')
+
+    await expandMovie('星际穿越')
+    expect(await screen.findByText('犯罪')).toBeInTheDocument()
 
     // 状态分段顺序：全部状态（默认）-> 待审核 -> 已通过 -> 已拒绝
     const statusSeg = screen.getByLabelText('状态筛选')
@@ -199,33 +210,26 @@ describe('ReviewCenter 审核中心', () => {
     expect(modeLabels).toEqual(['全部模式', '闭环', '开放', '联网搜索'])
 
     // 审核中心渲染表头（标签/影片/目录/置信度/操作），不展示相关度/新颖度及其高/中/低档位
-    const reviewList = screen.getByLabelText('审核标签列表')
+    const reviewList = screen.getByLabelText('星际穿越内容级标签列表')
     expect(within(reviewList).getAllByRole('columnheader').map((column) => column.textContent?.trim())).toEqual(
-      ['', '标签', '影片', '目录', '粒度', '任务类型', '置信度', '状态', '操作'],
+      ['', '标签', '目录', '对象', '任务类型', '置信度', '状态', '操作'],
     )
 
     const cardA = cardOf('犯罪')
     expect(cardA).toHaveTextContent('42%')
     expect(cardA).not.toHaveTextContent(/相关度|新颖度|高相关|中相关|低相关|高新颖|中新颖|低新颖/)
 
+    await expandMovie('盗梦空间')
     const cardC = cardOf('主角争执')
     expect(cardC).toHaveTextContent('暂无')
     expect(cardC).not.toHaveTextContent(/相关度|新颖度|高相关|中相关|低相关|高新颖|中新颖|低新颖/)
 
-    // 通过影片下拉框筛选第一部影片
-    fireEvent.mouseDown(movieSelect)
-    fireEvent.click(await screen.findByTitle('星际穿越（1 条）'))
-    expect(cardOf('犯罪')).toHaveTextContent('内容特征标签/情感/父子关系')
-    expect(screen.queryByText('主角争执')).not.toBeInTheDocument()
-
-    // 切换第二部影片
+    // 通过影片下拉框筛选第二部影片后，直接展开该影片行
     fireEvent.mouseDown(movieSelect)
     fireEvent.click(await screen.findByTitle('盗梦空间（1 条）'))
+    await expandMovie('盗梦空间')
     expect(cardOf('主角争执')).toHaveTextContent('开放')
     expect(cardOf('主角争执')).toHaveTextContent(/一阶段|二阶段/)
-    expect(screen.getAllByRole('columnheader').map((column) => column.textContent?.trim())).toEqual(
-      ['', '标签', '目录', '粒度', '任务类型', '置信度', '状态', '操作'],
-    )
   })
 
   it('目录筛选：选择目录后携带 dir_id= 重新拉取', async () => {
@@ -278,6 +282,7 @@ describe('ReviewCenter 审核中心', () => {
   it('影片独立热梗可修改名称和释义，禁止合并', async () => {
     mockApis({items:{...PAGE_ONE, items:[{...ROW_CANDIDATE, candidate_sources:['web_derived']}]}})
     renderReviewCenter()
+    await expandMovie('盗梦空间')
     await screen.findByText('主角争执')
     const card = within(cardOf('主角争执'))
     expect(card.getByText('热梗')).toBeInTheDocument()
@@ -288,7 +293,9 @@ describe('ReviewCenter 审核中心', () => {
   it('卡片动作：库内已有标签不显示修改按钮，新词候选四动作齐全', async () => {
     mockApis()
     renderReviewCenter()
+    await expandMovie('星际穿越')
     await screen.findByText('犯罪')
+    await expandMovie('盗梦空间')
 
     const cardA = cardOf('犯罪')
     const cardC = cardOf('主角争执')
@@ -304,7 +311,7 @@ describe('ReviewCenter 审核中心', () => {
     expect(within(cardC).getByRole('button', { name: /^合\s*并$/ })).toBeInTheDocument()
   })
 
-  it('links a review row to the content review workspace', async () => {
+  it('标签行操作不重复展示内容评审入口', async () => {
     mockApis()
     render(
       <MemoryRouter initialEntries={['/review']}>
@@ -317,14 +324,49 @@ describe('ReviewCenter 审核中心', () => {
         </Routes>
       </MemoryRouter>,
     )
-    await screen.findByText('犯罪')
-    fireEvent.click(within(cardOf('犯罪')).getByRole('link', { name: /内容评审/ }))
-    expect(await screen.findByText('workspace-a1')).toBeInTheDocument()
+    await expandMovie('星际穿越')
+    const card = cardOf('犯罪')
+    expect(within(card).queryByRole('link', { name: /内容评审/ })).not.toBeInTheDocument()
+  })
+
+  it('影片行入口直达内容评审，不触发标签列表展开', async () => {
+    mockApis()
+    render(
+      <MemoryRouter initialEntries={['/review']}>
+        <Routes>
+          <Route path="/review" element={<ReviewCenter />} />
+          <Route path="/review/assets/:assetId" element={<div>workspace-from-movie</div>} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    const header = (await screen.findByText('星际穿越')).closest<HTMLElement>('.ant-collapse-header')
+    expect(header).not.toBeNull()
+    fireEvent.click(within(header as HTMLElement).getByRole('link', { name: /内容评审/ }))
+    expect(await screen.findByText('workspace-from-movie')).toBeInTheDocument()
+  })
+
+  it('影片行统计已审核与全部数量', async () => {
+    const approved = {
+      ...ROW_A,
+      id: 11,
+      tag_id: null,
+      tag_name: '已审标签',
+      review_status: 'approved',
+    }
+    mockApis({ items: { items: [ROW_A, approved], total: 2, page: 1 } })
+    renderReviewCenter()
+
+    expect(await screen.findByLabelText('星际穿越标签数量')).toHaveTextContent('已审核1/2')
+    expect(screen.getByText('待审 1')).toBeInTheDocument()
+    expect(screen.getByText('内容 2')).toBeInTheDocument()
+    expect(screen.getByText('闭环 2')).toBeInTheDocument()
+    expect(screen.queryByText(/均置信/)).not.toBeInTheDocument()
   })
 
   it('单条通过：Popconfirm 确认后 POST approve 载荷并自动刷新', async () => {
     mockApis()
     renderReviewCenter()
+    await expandMovie('星际穿越')
     await screen.findByText('犯罪')
 
     fireEvent.click(within(cardOf('犯罪')).getByRole('button', { name: /^通\s*过$/ }))
@@ -340,6 +382,7 @@ describe('ReviewCenter 审核中心', () => {
   it('409 冲突：提示"该标签已被他人处理"并自动刷新列表', async () => {
     mockApis({ reviewError: new ApiError(409, '该标签已被处理') })
     renderReviewCenter()
+    await expandMovie('星际穿越')
     await screen.findByText('犯罪')
 
     fireEvent.click(within(cardOf('犯罪')).getByRole('button', { name: /^通\s*过$/ }))
@@ -352,6 +395,7 @@ describe('ReviewCenter 审核中心', () => {
   it('非冲突错误：透出后端 detail 文案且不刷新列表', async () => {
     mockApis({ reviewError: new ApiError(422, '目录「主类型」是静态目录（dir_static），不允许扩充新标签') })
     renderReviewCenter()
+    await expandMovie('星际穿越')
     await screen.findByText('犯罪')
 
     fireEvent.click(within(cardOf('犯罪')).getByRole('button', { name: /^通\s*过$/ }))
@@ -365,6 +409,7 @@ describe('ReviewCenter 审核中心', () => {
   it('修改弹窗：新词候选行预填展示名，提交 modify 载荷（提交即通过）并刷新', async () => {
     mockApis()
     renderReviewCenter()
+    await expandMovie('盗梦空间')
     await screen.findByText('主角争执')
 
     fireEvent.click(within(cardOf('主角争执')).getByRole('button', { name: /^修\s*改$/ }))
@@ -411,6 +456,7 @@ describe('ReviewCenter 审核中心', () => {
     }
     mockApis({ items: { items: [generalizedRow], total: 1, page: 1 } })
     renderReviewCenter()
+    await expandMovie('夺冠')
     await screen.findByText('第33届中国电影金鸡奖最佳故事片奖')
 
     // tag_type=val_generalized 且 tag_id 非空：显示修改按钮
@@ -441,6 +487,7 @@ describe('ReviewCenter 审核中心', () => {
   it('合并弹窗：搜索库内标签，提交 merge_to_tag_id+comment 载荷（单支别名）', async () => {
     mockApis()
     renderReviewCenter()
+    await expandMovie('星际穿越')
     await screen.findByText('犯罪')
 
     fireEvent.click(within(cardOf('犯罪')).getByRole('button', { name: /^合\s*并$/ }))
@@ -472,6 +519,8 @@ describe('ReviewCenter 审核中心', () => {
       batchResults: [{ id: 1, ok: true }, { id: 2, ok: false, detail: '该标签已被处理' }],
     })
     renderReviewCenter()
+    await expandMovie('星际穿越')
+    await expandMovie('盗梦空间')
     await screen.findByText('犯罪')
 
     fireEvent.click(screen.getByRole('checkbox', { name: '选择标签 犯罪' }))
@@ -491,6 +540,8 @@ describe('ReviewCenter 审核中心', () => {
   it('批量拒绝：勾选后批量操作，全部成功时提示成功计数', async () => {
     mockApis({ batchResults: [{ id: 1, ok: true }, { id: 2, ok: true }] })
     renderReviewCenter()
+    await expandMovie('星际穿越')
+    await expandMovie('盗梦空间')
     await screen.findByText('犯罪')
 
     fireEvent.click(screen.getByRole('checkbox', { name: '选择标签 犯罪' }))
@@ -506,33 +557,16 @@ describe('ReviewCenter 审核中心', () => {
     expect(await screen.findByText('批量拒绝成功（2 条）')).toBeInTheDocument()
   })
 
-  it('点击标签行展开和折叠场景证据，短证据无展开按钮', async () => {
+  it('点击标签行不展开场景证据', async () => {
     mockApis()
     renderReviewCenter()
+    await expandMovie('星际穿越')
     await screen.findByText('犯罪')
 
-    const rowA = cardOf('犯罪')
-    expect(within(rowA).queryByRole('button', { name: '查看详情' })).not.toBeInTheDocument()
-
-    // 点击标签行向下展开场景证据
-    fireEvent.click(within(rowA).getByText('犯罪'))
-
-    const evidenceText = await within(rowA).findByText('主角争执推搡')
-    expect(evidenceText.closest('td')).toHaveAttribute('colspan', '9')
-    expect(within(rowA).getByText('s2')).toBeInTheDocument()
-    expect(within(rowA).getByText('01:05 - 01:11')).toBeInTheDocument()
-    expect(evidenceText).toHaveClass('ui-evidence-desc--clamped')
-
-    expect(within(rowA).queryByRole('button', { name: /s2/ })).not.toBeInTheDocument()
-
-    // 再次点击标签行折叠场景证据
-    fireEvent.click(within(rowA).getByText('犯罪'))
-    expect(within(rowA).queryByText('主角争执推搡')).not.toBeInTheDocument()
-
-    fireEvent.mouseDown(screen.getByRole('combobox', { name: '影片筛选' }))
-    fireEvent.click(await screen.findByTitle('星际穿越（1 条）'))
     fireEvent.click(screen.getByText('犯罪'))
-    expect(screen.getByText('主角争执推搡').closest('td')).toHaveAttribute('colspan', '8')
+    expect(screen.queryByText('主角争执推搡')).not.toBeInTheDocument()
+    expect(screen.queryByText('s2')).not.toBeInTheDocument()
+    expect(screen.queryByText('01:05 - 01:11')).not.toBeInTheDocument()
   })
 
   it('列表加载失败：渲染错误提示（透出错误文案）', async () => {
@@ -559,9 +593,12 @@ describe('ReviewCenter 审核中心', () => {
     }
     mockApis({ items: { items: [sceneRow], total: 1, page: 1 } })
     renderReviewCenter()
+    await expandMovie('盗梦空间')
+    const dimensionSwitch = screen.getByLabelText('盗梦空间标签维度')
+    fireEvent.click(within(dimensionSwitch).getByText('场景 1'))
     await screen.findByText('极限反杀')
     const card = cardOf('极限反杀')
-    expect(within(card).getByText('单场景')).toBeInTheDocument()
+    expect(within(card).getByText('scene_003')).toBeInTheDocument()
     expect(within(card).getByText('scene_003')).toBeInTheDocument()
   })
 })
