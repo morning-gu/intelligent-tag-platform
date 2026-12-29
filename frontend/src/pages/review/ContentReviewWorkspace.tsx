@@ -754,7 +754,7 @@ export default function ContentReviewWorkspace() {
                   </div>
                   <div className="crw-tag-details">
                     {evidenceDimensionApplicable && (
-                      <div>
+                      <div className="crw-tag-detail-wide">
                         <span>证据明细评分</span>
                         <p>
                           {formatScoreRecord(
