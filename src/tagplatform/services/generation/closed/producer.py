@@ -154,18 +154,10 @@ trace 记 m_cap）；合并后整体 sf 降序（入库行序既有口径）。5
 生效（无 target_scopes 前置条件）——无 mount 行时 select_mount_rows
 空入空出，content-only 路径行为不变（既有用例为回归门）。
 
-v18 增量（2026-12-20 整库直选对照臂，设计稿
-docs/superpowers/specs/2026-12-20-closed-direct-select-design.md）：produce
-入口按 `cfg.strategy` 分派——"direct"（仅评测起跑请求可开启，词表见
-run_config 的 STRATEGIES）时在标签库就绪检查、取到 cfg 之后立即
-`return direct_select(spec, cfg, llm, trace)`（closed/direct_select：一次
-调用从全部可选标签里选出 K=cfg.max_tags 个，不召回、不打分、不读嵌入
-模型），判定点早于生成式召回与向量召回；其余取值（缺省 "pipeline"）走
-下方多腿打分路径，逐语句不变（兼容红线：生产链 spec 不带
-closed_config → from_settings 回落形态恒 pipeline）。类属性新增
-`direct_prompt_version`（templates.DIRECT_PROMPT_VERSION，"direct-1"）
-——直选 run 的 meta.prompt.version 由 eval service.start 按策略选用；
-`prompt_version`（"7"）仍只属多腿打分。
+v18 曾有整库直选对照臂（2026-12-20，cfg.strategy="direct" 分派
+closed/direct_select）——2026-12-29 退役删除：单调用对照职能由
+recall_order 直通承担（依据见归档 §3.1 直通锚与 qwen4-max 对照），
+旧 direct run 的历史展示与报告说明保留（读侧）。
 
 导入即注册：`register_producer(ClosedTagProducer())` 在模块顶层执行。
 分层红线：本模块不得 import fastapi（设计文档 §9.4）。
@@ -177,7 +169,6 @@ import logging
 
 from dataclasses import replace
 
-from tagplatform.capabilities.prompts.templates import DIRECT_PROMPT_VERSION
 from tagplatform.services.generation.base import (
     Evidence,
     GenerationSpec,
@@ -185,7 +176,6 @@ from tagplatform.services.generation.base import (
     register_producer,
 )
 from tagplatform.services.generation.trace import ProduceTrace, TraceCandidate
-from tagplatform.services.generation.closed.direct_select import direct_select
 from tagplatform.services.generation.closed.rank_strategies import (
     RERANK_MAX_K, llm_rank_result, rank_relevance_est, rerank_model_result,
     rrf_combine, weighted_fuse)
@@ -197,7 +187,7 @@ from tagplatform.services.generation.closed.recall_strategies import (
 from tagplatform.services.generation.closed.run_config import (
     _MAX_TAGS, FUSION_WEIGHTED, RANK_INPUT_GATED, RANK_LLM_RANK,
     RANK_RECALL_ORDER, RANK_RERANK_MODEL, RANK_RELEVANCE_EST,
-    RETENTION_PER_DIR, STRATEGY_DIRECT, VECTOR_RECALL_TYPES,
+    RETENTION_PER_DIR, VECTOR_RECALL_TYPES,
     ClosedRunConfig, from_settings)
 from tagplatform.services.generation.closed.scorer import (
     _MAX_SCORING_CHARACTERS, _batch_splits, extract_evidence, fuse_sevi,
@@ -366,18 +356,12 @@ class ClosedTagProducer:
     # 带 v7 三句药方（防重复 tag / scene_id 零填充 / 氛围类标签引场景
     # ——SCORER_* 模板现文案）——git 即版本
     prompt_version = "7"
-    # 直选口径留痕（v18）：整库直选的提示词版本（templates.DIRECT_PROMPT_
-    # VERSION，"direct-1"）——eval service.start 在策略为直选时以它落
-    # meta.prompt.version。不进 generation_task：直选只用于评测，生产链恒
-    # 多腿打分，任务口径留痕仍只读 prompt_version
-    direct_prompt_version = DIRECT_PROMPT_VERSION
 
     def produce(self, spec: GenerationSpec, llm, embedder,
                 trace: ProduceTrace | None = None) -> list[ProducedTag]:
         """按 spec 生成候选标签列表。
 
-        策略分派（v18）：`cfg.strategy` 为 direct 时走整库直选
-        （closed/direct_select，不召回不打分），否则走多腿打分（缺省）。
+        多腿打分路径（缺省）；direct 直选分派已随 2026-12-29 退役删除。
 
         trace 非空时在各既有流程点顺路上报漏斗踪迹（纯旁观，不参与任何
         判定）；None 时与无参调用逐字节同行为（生产路径零行为变化红线）。
@@ -386,11 +370,6 @@ class ClosedTagProducer:
         if library is None:
             raise ValueError("标签库未就绪，无法执行封闭式生成")
         cfg = _config_for_spec(spec)
-        # 策略分派（v18）：整库直选——一次调用从全部可选标签里选出 K 个，
-        #     不召回、不打分、不读嵌入模型；判定点早于任何召回与嵌入
-        #     工作。其余取值（缺省 pipeline）走下方多腿打分路径。
-        if cfg.strategy == STRATEGY_DIRECT:
-            return direct_select(spec, cfg, llm, trace)
         # v2 策略链分派（闭环策略化 2026-12-23）：`cfg.recall_strategies`
         # 非 None 走策略化管线；None（旧 run 重试重建 / 直构 legacy
         # config）走下方 v1 旧段——逐字节不变路径（兼容红线）。

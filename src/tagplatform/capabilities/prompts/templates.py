@@ -140,17 +140,11 @@ SCORER_RETRY_HINT = (
     "不要裸数组、解释文字或 Markdown 代码块。"
 )
 
-# 整库直选对照臂（closed 评测「整库直选」对照分支，spec docs/
-# 2026-12-20-closed-direct-select-design.md「提示词」一节，拍板 2026-12-20）：
-# 一次调用从全部可选标签里选出 Top-K，与多腿打分管线做成对对比。
-# DIRECT_GOAL/STAND/FORMAT 文案逐字取自 spec，与 SCORER_* 同一管理方式；
-# {k} 是唯一占位符（选中数量 = 全局输出上限）。对照组文案固定、不做调优
-# （spec Non-goals）。节头 DIRECT_STAND_HEADER / DIRECT_CONTENT_HEADER 由
-# 组装器（closed/direct_select.py）拼接，同时是 MockLLM 判别直选 prompt 的
-# 锚（mock.py 手抄对齐，改文案不得动节头——评分腿的锚是「# 评分标准」，
-# 两者互斥）。DIRECT_FORMAT 的 JSON 示例花括号按模板红线双写转义，转义
-# 与 {k} 注入由同一次 .format(k=…) 完成。
-DIRECT_PROMPT_VERSION: str = "direct-1"
+# 直选系模板族（历史命名：原整库直选对照臂 2026-12-20，直选已于
+# 2026-12-29 退役——DIRECT_GOAL/STAND/STAND_HEADER/CONTENT_HEADER/
+# RETRY_HEAD 现为 LLM 召回腿（llm_recall）与 LLM 重排腿（rank_strategies）
+# 的共用文案，与 SCORER_* 同一管理方式；{k} 是唯一占位符。节头锚与
+# 评分腿的锚「# 评分标准」互斥，改文案不得动节头）。
 DIRECT_STAND_HEADER = "# 选择标准"
 DIRECT_CONTENT_HEADER = "# 影视内容"
 
@@ -170,28 +164,12 @@ DIRECT_STAND = "\n".join([
     "使 {k} 个标签尽量覆盖作品的不同方面。",
 ])
 
-DIRECT_FORMAT = (
-    "只输出一个 JSON 对象，形如 {{\"tags\": [{{\"tag_id\": \"529\", "
-    "\"reason\": \"一句话说明依据\"}}, ...]}}。"
-    "tags 必须恰好包含 {k} 个元素，按相关程度从高到低排列；tag_id 必须"
-    "取自上方标签库，每个 tag_id 只出现一次；reason 为非空字符串，尽量"
-    "引用正文里已有的 scene_id（如 scene_003）作为依据。只输出 JSON，"
-    "不要解释文字或 Markdown 代码块。"
-)
-
-# 直选重试提示（spec「输出契约与解析」：固定提示 + 上一次的错误消息）。
-# 组装器按「DIRECT_RETRY_HEAD + 上一次的错误消息 + DIRECT_RETRY_TAIL
-# .format(k=K)」原文追加到原提示词之后（不经 render_prompt）。只有尾段
-# 过 format：错误消息原样拼接，模型写进 tag_id 的花括号不会被 str.format
-# 误读成占位符。错误消息末尾不带标点，尾段以句号起头，拼接后读作
-# 「…应为 3。请重新输出：…」。
+# 重试前缀（组装器按「DIRECT_RETRY_HEAD + 上一次的错误消息 + 各腿尾段」
+# 原文追加；错误消息原样拼接、不经 str.format——模型写进 tag_id 的花括
+# 号不会被误读成占位符）。直选专属的 DIRECT_FORMAT/DIRECT_RETRY_TAIL/
+# DIRECT_PROMPT_VERSION 已随 2026-12-29 退役删除（召回/重排腿各有自己的
+# 格式与尾段）。
 DIRECT_RETRY_HEAD = "\n\n上一次输出不符合契约，违规点："
-DIRECT_RETRY_TAIL = (
-    "。请重新输出：顶层必须恰含 tags 键的 JSON 对象；"
-    "tags 恰好包含 {k} 个元素，按相关程度从高到低排列；"
-    "tag_id 必须是标签库中的 tag_id 且不重复；每个元素含非空 reason。"
-    "只输出 JSON。"
-)
 
 # LLM 召回无 reason 契约（闭环策略化 2026-12-23 T4；机制移植自
 # 2026-12-23 无 reason 召回臂实验——131 片 127 成功、输出 −81%、零质量

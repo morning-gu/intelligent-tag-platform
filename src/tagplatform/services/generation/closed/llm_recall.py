@@ -29,13 +29,13 @@ import time
 from tagplatform.capabilities.prompts.templates import (
     DIRECT_CONTENT_HEADER, DIRECT_GOAL, DIRECT_RETRY_HEAD, DIRECT_STAND,
     DIRECT_STAND_HEADER, LLM_RECALL_FORMAT, LLM_RECALL_RETRY_TAIL)
-from tagplatform.services.generation.closed.direct_select import eligible_tags
 from tagplatform.services.generation.closed.parse import (
     LLMParseError, _fold_name, _strip_code_fence, build_name_index)
 from tagplatform.services.generation.closed.recall import (
     RecallCandidate, per_dir_budgets)
 from tagplatform.services.generation.closed.scorer import relevance_material
-from tagplatform.services.generation.closed.tag_block import (
+from tagplatform.services.generation.closed.tag_block import (    eligible_tags,
+
     group_tags_by_dir, render_multi_dir_candidate_block)
 from tagplatform.services.tags.library import TagDef, TagLibrary
 

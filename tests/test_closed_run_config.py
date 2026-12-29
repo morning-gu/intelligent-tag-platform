@@ -24,9 +24,10 @@
   get_settings()（函数内延迟 import 路径）；
 - settings 两个权重 property 委托 parse_weight_triple（收口后同源
   同错：合法解析 + 非法带字段名报错）；
-- strategy（整库直选对照臂 2026-12-20，打标策略）：缺省与显式 None →
-  pipeline、direct 覆盖、词表外 ValueError；from_settings 不设该字段
-  （生产链恒 pipeline）；meta 顶层留痕可逆映射，老留痕无键 → pipeline。
+- strategy（打标策略）：缺省与显式 None → pipeline、词表外 ValueError
+  （direct 已随 2026-12-29 退役移出词表——旧 direct meta 的重建仍按
+  plain str 字段直通）；from_settings 不设该字段（生产链恒 pipeline）；
+  meta 顶层留痕可逆映射，老留痕无键 → pipeline。
 
 夹具口径：_nondefault_settings 显式传参构造非缺省 Settings（压掉
 env/.env，且所有被测字段偏离缺省——回落读错字段／漏回落即红）。
@@ -446,17 +447,18 @@ def test_target_scopes_resolve_and_meta_roundtrip():
     assert config_from_meta(keyless).target_scopes is None
 
 
-# ---- strategy（整库直选对照臂 2026-12-20，打标策略） ----
+# ---- strategy（打标策略；direct 2026-12-29 退役移出词表） ----
 
 def test_strategy_resolve_validate_and_meta_roundtrip():
-    """strategy 贯通：缺省与显式 None → pipeline；direct 覆盖；词表外
-    ValueError；生产链回落形态恒 pipeline；meta 顶层留痕可逆映射；老留痕
-    无键 → pipeline（Review Focus 3）。"""
+    """strategy 贯通：缺省与显式 None → pipeline；direct 词表外 ValueError
+    （已退役）；生产链回落形态恒 pipeline；meta 顶层留痕可逆映射——旧
+    direct run 的 meta 重建按 plain str 字段直通（读侧兼容红线）；老留痕
+    无键 → pipeline。"""
     assert resolve_eval_config(Settings(), {}).strategy == "pipeline"
     assert resolve_eval_config(
         Settings(), {"strategy": None}).strategy == "pipeline"
-    assert resolve_eval_config(
-        Settings(), {"strategy": "direct"}).strategy == "direct"
+    with pytest.raises(ValueError, match="strategy 需为 pipeline"):
+        resolve_eval_config(Settings(), {"strategy": "direct"})
     with pytest.raises(ValueError, match="strategy"):
         resolve_eval_config(Settings(), {"strategy": "nope"})
     assert from_settings(Settings()).strategy == "pipeline"
@@ -470,22 +472,23 @@ def test_strategy_resolve_validate_and_meta_roundtrip():
 
 # ---- 补充用例：策略词表精确匹配、词表常量与字段缺省 ----
 
-@pytest.mark.parametrize("bad", ["nope", "DIRECT", "Pipeline", "", 1, ["direct"]])
+@pytest.mark.parametrize("bad", ["nope", "DIRECT", "Pipeline", "", 1,
+                                 ["direct"], "direct"])
 def test_strategy_vocabulary_is_exact(bad):
-    """词表精确匹配：大小写变体、空串、非字符串一律 ValueError（不静默
-    归一、不回落缺省），消息带字段名与收到的值。"""
-    with pytest.raises(ValueError, match="strategy 需为 pipeline 或 direct"):
+    """词表精确匹配：大小写变体、空串、非字符串、已退役的 direct 一律
+    ValueError（不静默归一、不回落缺省），消息带字段名与收到的值。"""
+    with pytest.raises(ValueError, match="strategy 需为 pipeline"):
         resolve_eval_config(Settings(), {"strategy": bad})
 
 
 def test_strategy_constants_and_default_field():
-    """词表常量与字段缺省：STRATEGIES 恰为两个策略名，缺省即多腿打分；
-    显式 pipeline 与缺省解析结果逐字段相等（兼容红线的配置侧）。"""
+    """词表常量与字段缺省：STRATEGIES 恰为 pipeline 单值（direct 已
+    退役），缺省即多腿打分；显式 pipeline 与缺省解析结果逐字段相等
+    （兼容红线的配置侧）。"""
     from tagplatform.services.generation.closed.run_config import (
-        STRATEGIES, STRATEGY_DIRECT, STRATEGY_PIPELINE)
+        STRATEGIES, STRATEGY_PIPELINE)
 
-    assert (STRATEGY_PIPELINE, STRATEGY_DIRECT) == ("pipeline", "direct")
-    assert STRATEGIES == (STRATEGY_PIPELINE, STRATEGY_DIRECT)
+    assert STRATEGIES == (STRATEGY_PIPELINE,)
     assert ClosedRunConfig().strategy == STRATEGY_PIPELINE
     assert (resolve_eval_config(Settings(), {"strategy": "pipeline"})
             == resolve_eval_config(Settings(), {}))
