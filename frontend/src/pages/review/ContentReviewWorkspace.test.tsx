@@ -223,12 +223,15 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
-function mockWorkspaceApis(items: ReviewItem[] = ITEMS) {
+function mockWorkspaceApis(
+  items: ReviewItem[] = ITEMS,
+  content: typeof CONTENT_WIRE = CONTENT_WIRE,
+) {
   mockedApiFetch.mockImplementation(async (path: string, init?: RequestInit) => {
     if (path.startsWith('/api/v1/review/items')) {
       return { items, total: items.length, page: 1 }
     }
-    if (path === '/api/v1/dataset/assets/tt000006') return CONTENT_WIRE
+    if (path === '/api/v1/dataset/assets/tt000006') return content
     if (path.startsWith('/api/v1/tags')) {
       return {
         items: [
@@ -324,6 +327,29 @@ describe('ContentReviewWorkspace', () => {
       'src',
       '/api/v1/dataset/assets/tt000006/scenes/scene_002/keyframe',
     )
+  })
+
+  it('shows only the first ten main characters in the content overview', async () => {
+    const manyCharacters = Array.from({ length: 12 }, (_, index) => ({
+      character_id: `character_${index + 1}`,
+      name: `角色${index + 1}`,
+      aliases: [],
+      description: `第${index + 1}个角色`,
+    }))
+    const manyCharacterContent = {
+      ...CONTENT_WIRE,
+      content: {
+        ...CONTENT_WIRE.content,
+        characters: manyCharacters,
+      },
+    }
+    mockWorkspaceApis(ITEMS, manyCharacterContent)
+    renderWorkspace()
+
+    expect(await screen.findByText('角色10')).toBeInTheDocument()
+    expect(screen.queryByText('角色11')).not.toBeInTheDocument()
+    expect(screen.queryByText('角色12')).not.toBeInTheDocument()
+    expect(screen.getByText('角色数').parentElement).toHaveTextContent('12 个')
   })
 
   it('scene view filters tags by target scene', async () => {

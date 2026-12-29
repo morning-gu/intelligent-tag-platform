@@ -32,6 +32,8 @@ const TARGET_TYPE_OPTIONS = [
   { label: '角色视图', value: 'character' },
 ]
 
+const MAIN_CHARACTER_LIMIT = 10
+
 const ASSET_TYPE_LABELS: Record<string, string> = {
   movie: '电影',
   series: '剧集',
@@ -425,7 +427,7 @@ export default function ContentReviewWorkspace() {
                 <div className="crw-overview-characters">
                   <span className="crw-section-label">主要角色</span>
                   <div className="crw-character-buttons">
-                    {characters.map((character) => (
+                    {characters.slice(0, MAIN_CHARACTER_LIMIT).map((character) => (
                       <button
                         key={character.character_id}
                         type="button"
