@@ -1,0 +1,16 @@
+src/tagplatform/services/generation/closed/producer.py
+  h_f5d871ef8629d3 697-698,924-925,1118-1139,1143-1148,1154-1155,1164
+tests/test_generation_closed.py
+  h_f5d871ef8629d3 2773,2783-2830
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "beccbc5a2e29e261114453e878bc7dffe20bc494",
+  "prompts": {},
+  "humans": {
+    "h_f5d871ef8629d3": {
+      "author": "g00619218 <guning1@huawei.com>"
+    }
+  }
+}
