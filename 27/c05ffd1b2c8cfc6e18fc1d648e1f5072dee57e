@@ -1,0 +1,22 @@
+src/tagplatform/api/routers/dataset.py
+  h_f5d871ef8629d3 142-144
+src/tagplatform/orchestration/content.py
+  h_f5d871ef8629d3 242
+src/tagplatform/services/generation/closed/producer.py
+  h_f5d871ef8629d3 967-968,985,1046-1047,1076,1160-1169,1175-1178
+src/tagplatform/services/generation/closed/rank_strategies.py
+  h_f5d871ef8629d3 135-136
+tests/test_open_pipeline.py
+  h_f5d871ef8629d3 283,285-286
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "27c05ffd1b2c8cfc6e18fc1d648e1f5072dee57e",
+  "prompts": {},
+  "humans": {
+    "h_f5d871ef8629d3": {
+      "author": "g00619218 <guning1@huawei.com>"
+    }
+  }
+}
