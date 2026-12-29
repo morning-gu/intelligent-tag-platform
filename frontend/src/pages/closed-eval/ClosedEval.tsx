@@ -1973,7 +1973,6 @@ export default function ClosedEval() {
                         />
                       </Form.Item>
                     </>
-                    </>
                   ),
                 },
                 {
