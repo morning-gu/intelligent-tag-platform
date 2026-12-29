@@ -175,6 +175,7 @@ def llm_recall_candidates(library: TagLibrary, spec, llm,
             # 阶段用量（片内并发+用量统计 2026-12）：重试/429 退避轮都是
             # 真调用，各计一次（usage 缺失按零 tokens 计 calls）
             trace.note_usage("recall", resp.usage)
+            trace.note_timing("recall", getattr(resp, "latency_ms", None))
         if not resp.ok:
             raise RuntimeError(
                 f"LLM 调用失败（LLM 召回）: {resp.raw.get('error')}")

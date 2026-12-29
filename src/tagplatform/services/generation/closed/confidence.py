@@ -63,10 +63,12 @@ partial 环节显式标注。资产名取 asset.title。
 
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import math
 import re
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -643,10 +645,32 @@ def apply_confidence(
             _resolve_frame_parts,
         )
         frame_parts = _resolve_frame_parts(spec)
-        results: list[TagConfidence] = []
-        for tag in tags:
-            results.append(_compute_for_tag(
-                tag, spec, llm, cfg, weights, b, j, frame_parts))
+        # 逐标签并行（2027-01 全并行拍板）：标签间零共享可变状态（各
+        # 标签独立三分量、LLM 调用无序、trace 经用量代理自带锁），
+        # inner_concurrency ≤1 或单标签走串行路径（与旧实现逐字节同
+        # 口径）；否则标签级线程池，与 producer._score_mount_pools 的
+        # 锚点池同款——取消 ContextVar 经逐 job copy_context() 传播，
+        # 结果按提交序合并（报告渲染顺序不变），首异常取消未启动
+        # job 后重抛（被本函数外层降级红线捕获 → 返回 []，与串行
+        # 语义一致）
+        if cfg.inner_concurrency <= 1 or len(tags) == 1:
+            results = [_compute_for_tag(
+                tag, spec, llm, cfg, weights, b, j, frame_parts)
+                for tag in tags]
+        else:
+            with ThreadPoolExecutor(
+                    max_workers=cfg.inner_concurrency) as pool:
+                futures = [
+                    pool.submit(contextvars.copy_context().run,
+                                _compute_for_tag, tag, spec, llm, cfg,
+                                weights, b, j, frame_parts)
+                    for tag in tags]
+                try:
+                    results = [future.result() for future in futures]
+                except BaseException:
+                    for future in futures:
+                        future.cancel()
+                    raise
         _finalize(results, weights)
         for tag, result in zip(tags, results):
             if result.c_raw is not None:

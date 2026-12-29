@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from time import perf_counter
 from typing import Callable
 
-from tagplatform.capabilities.llm.timing import timed_http_send, timed_request
+from tagplatform.capabilities.llm.timing import elapsed_ms, timed_http_send, timed_request
 from tagplatform.settings import Settings
 
 from .scheduling import (
@@ -194,6 +194,11 @@ class LLMResponse:
     # "arguments"}}]）：非工具轮次为 None。带默认值——既有测试按 4 位置参
     # 构造，不破坏
     tool_calls: list | None = None
+    # 耗时埋点（closed 管线分阶段延迟统计）：端到端墙钟毫秒——complete
+    # 含信号量排队/重试退避（客户端视角总延迟，瓶颈归因口径），complete_once
+    # /_call 仅单次传输（调度器视角）。None=客户端未测（测试替身/旧响应），
+    # 消费方 getattr 默认处理
+    latency_ms: int | None = None
 
 
 class OpenAIClient:
@@ -291,15 +296,18 @@ class OpenAIClient:
         if sem is not None:
             while not sem.acquire(timeout=0.1):
                 check_cancelled()
+        started = perf_counter()
         try:
             check_cancelled()
             with timed_request(0, json_mode=json_mode):
-                return self._call(
+                resp = self._call(
                     self._transport,
                     messages,
                     allow_json=json_mode,
                     strip_tools=strip_tools,
                 )
+                resp.latency_ms = elapsed_ms(started)
+                return resp
         finally:
             if sem is not None:
                 sem.release()
@@ -331,6 +339,7 @@ class OpenAIClient:
         # 与 json 模式无关，不应触发降级重试浪费尝试次数
         function_calling = bool(self.tools and self.tool_choice) and not strip_tools
 
+        started = perf_counter()
         last_err: Exception | None = None
         use_json = json_mode
         use_usage = True
@@ -345,10 +354,12 @@ class OpenAIClient:
             try:
                 check_cancelled()
                 with timed_request(attempt, json_mode=use_json):
-                    return self._call(self._transport, messages,
+                    resp = self._call(self._transport, messages,
                                        allow_json=use_json,
                                        strip_tools=strip_tools,
                                        include_usage=use_usage)
+                    resp.latency_ms = elapsed_ms(started)
+                    return resp
             except Exception as e:  # noqa: BLE001 —— 传输层任何异常统一处理
                 check_cancelled()
                 if use_json and not function_calling and _detect_json_format_error(e):
@@ -365,7 +376,8 @@ class OpenAIClient:
             # 退避睡眠放在 finally 归还之后：空档不占槽（spec §4.1），否则端点
             # 抖动时睡觉的请求蚕食其它 run 健康请求的全局预算
             _interruptible_sleep(backoff)
-        return LLMResponse(content="", usage={}, raw={"error": str(last_err)}, ok=False)
+        return LLMResponse(content="", usage={}, raw={"error": str(last_err)},
+                           ok=False, latency_ms=elapsed_ms(started))
 
     def _call(self, transport: Transport, messages: list[dict],
               allow_json: bool, strip_tools: bool = False,

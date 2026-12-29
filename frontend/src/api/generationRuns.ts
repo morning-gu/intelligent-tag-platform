@@ -98,6 +98,14 @@ export interface StageUsage {
   completion_tokens: number
 }
 
+/** 单阶段 LLM 调用耗时（与后端 StageTimingOut 一致）：total/min/max 毫秒。 */
+export interface StageTiming {
+  calls: number
+  total_ms: number
+  min_ms: number
+  max_ms: number
+}
+
 export interface ClosedMovieAudit {
   mode: 'closed'
   asset_id: string
@@ -110,6 +118,8 @@ export interface ClosedMovieAudit {
     fabricated: string[]
     /** 四阶段 token 用量（旧 run 无此键，按缺阶段=零处理） */
     stage_usage?: Record<string, StageUsage>
+    /** 四阶段调用耗时（旧 run 无此键，按缺阶段=零处理） */
+    stage_timing?: Record<string, StageTiming>
   }
   directory_paths?: Record<string, string>
   confidence: ClosedTagConfidenceAudit[]
@@ -265,7 +275,9 @@ export interface GenerationPolicyPayload {
 }
 
 /** 创建 run 请求体：dataset_root 可省略（默认复用内容管理数据集配置）；
- * assets 为影片 ID 列表；mode + 可选策略。 */
+ * assets 为影片 ID 列表；mode + 可选策略。inner_concurrency 为 closed
+ * 片内并发显式请求（锚点池 + confidence 标签池共用旋钮，2027-01 全并行
+ * 拍板；缺省 = 服务端 settings.closed_inner_concurrency 回落）。 */
 export interface GenerationRunCreatePayload {
   concurrency?: number
   dataset_root?: string
@@ -276,6 +288,7 @@ export interface GenerationRunCreatePayload {
   web_memes_enabled?: boolean
   web_memes_provider?: WebMemesProvider
   film_references_enabled?: boolean
+  inner_concurrency?: number
 }
 
 /** 创建受理响应：run_id + 提交后状态（同步模式即真实终态）。 */

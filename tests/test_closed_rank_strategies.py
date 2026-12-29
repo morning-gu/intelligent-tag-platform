@@ -52,6 +52,41 @@ def _rerank_body(ids_reasons: list[tuple[str, str]]) -> str:
         ensure_ascii=False)
 
 
+class _LegAwareLLM:
+    """腿感知脚本桩（2027-01 腿间并行适配）：按 prompt 中 modality 词
+    分流（镜像 mock.py _SCORER_MODALITY_LEGS 判别口径），relevance 走
+    专属响应——腿间并行下响应归属不再依赖到达序（pop(0) 顺序桩对
+    并行作业是时序竞态）。"""
+
+    _MODALITY_TOKENS = (("场景描述", "desc"), ("场景台词", "dialogue"),
+                        ("场景视觉", "visual"))
+    _RELEVANCE_TOKEN = "判断以下标签是否适用于该影视内容"
+
+    def __init__(self, relevance_body: str, evi_bodies: dict[str, str]):
+        self._relevance_body = relevance_body
+        self._evi_bodies = evi_bodies
+        self.requests = []
+
+    def complete(self, messages, run_id, json_mode=True):
+        self.requests.append(messages)
+        text = _first_text(messages)
+        if self._RELEVANCE_TOKEN in text:
+            body = self._relevance_body
+        else:
+            leg = next((name for token, name in self._MODALITY_TOKENS
+                        if token in text), None)
+            body = self._evi_bodies[leg]
+        from tagplatform.capabilities.llm.client import LLMResponse
+        return LLMResponse(content=body, usage={}, raw={}, ok=True)
+
+
+def _first_text(messages) -> str:
+    content = messages[0]["content"]
+    if isinstance(content, list):  # 多模态 parts——text part 在前
+        return content[0]["text"]
+    return content
+
+
 # ---- rank_relevance_est ----
 
 def test_rank_relevance_est_gate_and_sf():
@@ -61,8 +96,9 @@ def test_rank_relevance_est_gate_and_sf():
     candidates = [_cand("t1", 0.6), _cand("t2", 0.4)]
     by_id = {c.tag_id: c for c in candidates}
     cfg = ClosedRunConfig()  # gate=0.75、sf=(0.2,0.5,0.3)、evi=(0.5,0.5,0)
-    stub = _FlakyLLM([_rel_body({"t1": 5, "t2": 2}),
-                      _evi_body("t1", 4), _evi_body("t1", 4)])
+    stub = _LegAwareLLM(_rel_body({"t1": 5, "t2": 2}),
+                        {"desc": _evi_body("t1", 4),
+                         "dialogue": _evi_body("t1", 4)})
     trace = ProduceTrace()
     # 镜像 producer 顺序：候选先入册（resolve 只更新已入册行）
     from tagplatform.services.generation.trace import TraceCandidate
@@ -91,8 +127,9 @@ def test_rank_relevance_est_visual_leg_off_by_default():
     candidates = [_cand("t1", 0.8)]
     by_id = {c.tag_id: c for c in candidates}
     cfg = ClosedRunConfig()
-    stub = _FlakyLLM([_rel_body({"t1": 4}), _evi_body("t1", 4),
-                      _evi_body("t1", 2)])
+    stub = _LegAwareLLM(_rel_body({"t1": 4}),
+                        {"desc": _evi_body("t1", 4),
+                         "dialogue": _evi_body("t1", 2)})
     ranking = rank_relevance_est(_spec(library=_eval_library()), stub, cfg,
                                  candidates, by_id, None)
     assert len(stub.requests) == 3  # relevance + desc + dialogue

@@ -39,7 +39,9 @@ cfg.relevance_batch 切批、解析重试 3 轮 + 定向违规注记（2026-12-1
 
 from __future__ import annotations
 
+import contextvars
 import logging
+from concurrent.futures import ThreadPoolExecutor
 
 from tagplatform.capabilities.prompts.templates import (
     SCORER_FORMAT_SCENE_NO_REF,
@@ -299,6 +301,12 @@ def score_relevance(llm, spec: GenerationSpec, candidates: list,
     parse_unified_output(best-effort 提取（2026-12-15 拍板方案 3：缺
     引用不拒）。
 
+    批级并行（2027-01 拍板）：多批且 cfg.inner_concurrency > 1 时各批进
+    线程池并行——调用+解析+用量上报（note_usage/note_timing）在 worker
+    （trace 纯累加自带锁，无序落地无害）；note_batch/resolve 留主线程
+    按切批序合并，快照批序与串行同款。单批恒走串行（顺序桩的 requests
+    序断言保持确定）。
+
     trace 非空时：每批解析成功后 note_batch(dir_id="relevance", batch=
     批序, n=len(batch), parse_retried, raw=resp.content)（批序 = 切批序
     0..S-1；raw 只存最终成功那份）；每候选 resolve(tag_id, "scored",
@@ -313,8 +321,12 @@ def score_relevance(llm, spec: GenerationSpec, candidates: list,
         return []
     material = relevance_material(spec)
     batches = _batch_splits(candidates, cfg.relevance_batch)
-    verdicts: list[dict] = []
-    for batch_no, batch in enumerate(batches):
+
+    def _batch_worker(batch_no: int, batch: list):
+        # 单批调用与解析重试（2026-12-17 加固，3 轮，原批循环体抽出）。
+        # 批级并行（2027-01 拍板）下本函数在 worker 线程执行：调用+解析+
+        # 用量上报（note_usage/note_timing 纯累加自带锁）在内完成；
+        # note_batch/resolve 留主线程按切批序合并（快照批序与串行同款）。
         prompt = SCORER_TEMPLATE_TEXT.format(
             goal=SCORER_GOAL_RELEVANCE_CONTENT,
             stand=SCORER_STAND_RELEVANCE,
@@ -322,10 +334,6 @@ def score_relevance(llm, spec: GenerationSpec, candidates: list,
                 _group_batch_dirs(spec, batch)),
             input=material,
             format=SCORER_FORMAT_SCENE_REF.format())
-        # 单批调用与解析重试（2026-12-17 加固，3 轮）：attempt ≥2 的
-        # prompt = 原 prompt + SCORER_RETRY_HINT + 定向违规注记（上次
-        # 违规原文 + 本批候选 id 序）；传输失败带腿语境直接抛错（client
-        # 层已退避，此处不重试）。
         parsed: list[dict] | None = None
         parse_error: Exception | None = None
         last_raw = ""
@@ -338,6 +346,8 @@ def score_relevance(llm, spec: GenerationSpec, candidates: list,
             if trace is not None:
                 # 重试是真调用各计一次（usage 缺失按零 tokens 计 calls）
                 trace.note_usage("relevance", resp.usage)
+                trace.note_timing("relevance",
+                                  getattr(resp, "latency_ms", None))
             if not resp.ok:
                 raise RuntimeError(
                     f"LLM 调用失败（relevance 腿第 {batch_no} 批）: "
@@ -358,13 +368,38 @@ def score_relevance(llm, spec: GenerationSpec, candidates: list,
                 f"relevance 腿第 {batch_no} 批重试后仍解析失败: "
                 f"{parse_error}；最后一次原始输出前 400 字："
                 f"{last_raw[:400]!r}")
+        return parsed, attempt, resp.content
+
+    if len(batches) > 1 and cfg.inner_concurrency > 1:
+        # 批级并行：与 confidence._compute_confidence 同款池模板（取消
+        # 未启动 job 后重抛首异常；ContextVar 经 copy_context() 逐 job
+        # 传播）；结果按提交序收集，批序与串行同款。
+        with ThreadPoolExecutor(max_workers=cfg.inner_concurrency) as pool:
+            futures = [
+                pool.submit(contextvars.copy_context().run,
+                            _batch_worker, batch_no, batch)
+                for batch_no, batch in enumerate(batches)]
+            try:
+                results = [future.result() for future in futures]
+            except BaseException:
+                for future in futures:
+                    future.cancel()
+                raise
+    else:
+        # 单批或未开并发 → 串行推导（顺序桩的 requests 序断言确定性）
+        results = [_batch_worker(batch_no, batch)
+                   for batch_no, batch in enumerate(batches)]
+
+    verdicts: list[dict] = []
+    for batch_no, ((parsed, attempt, raw), batch) in enumerate(
+            zip(results, batches)):
         if trace is not None:
             # attempt = 成功那次的下标（紧随解析成功 break）——parse_retried
             # = 非首轮（首败重调过）；raw 只存最终成功那份（首败原文仅存于
             # warning 日志）
             trace.note_batch(dir_id="relevance", batch=batch_no,
                              n=len(batch), parse_retried=attempt > 0,
-                             raw=resp.content)
+                             raw=raw)
         by_id = {item["tag_id"]: item for item in parsed}
         for candidate in batch:
             item = by_id[candidate.tag_id]
@@ -425,6 +460,74 @@ def _verdict_tag_dirs(spec: GenerationSpec,
     return dirs
 
 
+def _evidence_batch_worker(llm, spec: GenerationSpec, leg: str, text: str,
+                           frame_parts: list, goal: str, batch_no: int,
+                           batch: list[dict],
+                           trace: ProduceTrace | None):
+    """证据腿单批核心：调用+3 轮解析重试+用量上报，返回成功三元组。
+
+    score_evidence（单腿编排）与 score_evidence_legs（多腿扁平化编排）
+    共用本核心——单批逻辑只此一份，两编排层只差调度形状。返回
+    (parsed, attempt, resp.content)：attempt = 成功那次下标、content =
+    最终成功原始输出（note_batch 的 raw 槽），编排层主线程合并。
+
+    单批调用与解析重试（2026-12-17 加固，3 轮，score_relevance 同款）：
+    attempt ≥2 的 prompt = 原 prompt + SCORER_RETRY_HINT + 定向违规注记
+    （多模态时提示与全文同在一个 text part，帧 parts 跟后）；传输失败
+    带腿语境直接抛错（client 层已退避，此处不重试）。批级/腿间并行
+    （2027-01 拍板）下本函数在 worker 线程执行：note_usage/note_timing
+    纯累加自带锁，无序落地无害；note_batch 留编排层按切批序合并。
+    """
+    prompt = SCORER_TEMPLATE_TEXT.format(
+        goal=goal,
+        stand=SCORER_STAND_EVIDENCE,
+        tags=render_multi_dir_candidate_block(
+            _verdict_tag_dirs(spec, batch)),
+        input=text,
+        format=SCORER_FORMAT_SCENE_REF.format())
+    parsed: list[dict] | None = None
+    parse_error: Exception | None = None
+    last_raw = ""
+    batch_ids = [item["tag_id"] for item in batch]
+    for attempt in range(3):
+        full_text = (prompt if attempt == 0 else
+                     prompt + SCORER_RETRY_HINT
+                     + _targeted_retry_note(str(parse_error), batch_ids))
+        request = ([{"role": "user", "content": full_text}]
+                   if not frame_parts else
+                   [{"role": "user", "content": [
+                       {"type": "text", "text": full_text},
+                       *frame_parts,
+                   ]}])
+        resp = llm.complete(request, spec.run_id)
+        if trace is not None:
+            # 重试是真调用各计一次（usage 缺失按零 tokens 计 calls）
+            trace.note_usage("evidence", resp.usage)
+            trace.note_timing("evidence",
+                              getattr(resp, "latency_ms", None))
+        if not resp.ok:
+            raise RuntimeError(
+                f"LLM 调用失败（证据 {leg} 腿第 {batch_no} 批）: "
+                f"{resp.raw.get('error')}")
+        try:
+            parsed = parse_unified_output(
+                resp.content, [item["tag_id"] for item in batch])
+            break
+        except LLMParseError as exc:
+            parse_error = exc
+            last_raw = resp.content or ""
+            logger.warning(
+                "证据 %s 腿第 %d 批第 %d 次输出解析失败：%s；原始输出"
+                "前 400 字：%r", leg, batch_no, attempt + 1, exc,
+                last_raw[:400])
+    if parsed is None:
+        raise LLMParseError(
+            f"证据 {leg} 腿第 {batch_no} 批重试后仍解析失败: "
+            f"{parse_error}；最后一次原始输出前 400 字："
+            f"{last_raw[:400]!r}")
+    return parsed, attempt, resp.content
+
+
 def score_evidence(llm, spec: GenerationSpec, tags: list[dict], leg: str,
                     cfg: ClosedRunConfig,
                     trace: ProduceTrace | None) -> list[dict]:
@@ -457,6 +560,12 @@ def score_evidence(llm, spec: GenerationSpec, tags: list[dict], leg: str,
 
     返回全批汇总 [{tag_id, score, reason}]——**判定序**（批内按本批
     输入序重排，与模型输出序无关；完整性校验保证批内 tag_id 恰好覆盖）。
+
+    批级并行（2027-01 拍板）：多批且 cfg.inner_concurrency > 1 时各批进
+    线程池并行——单批核心（调用+解析+用量上报）在 worker 线程（trace
+    纯累加自带锁，无序落地无害）；note_batch 留主线程按切批序合并，
+    快照批序与串行同款。单批或未开并发恒走串行（顺序桩的 requests 序
+    断言保持确定）。
     """
     if leg not in _EVIDENCE_LEGS:
         raise ValueError(
@@ -471,62 +580,40 @@ def score_evidence(llm, spec: GenerationSpec, tags: list[dict], leg: str,
     goal = SCORER_GOAL_EVIDENCE_CONTENT.format(
         modality_name=_EVIDENCE_LEGS[leg])
     batches = _batch_splits(tags, cfg.relevance_batch)
-    verdicts: list[dict] = []
-    for batch_no, batch in enumerate(batches):
-        prompt = SCORER_TEMPLATE_TEXT.format(
-            goal=goal,
-            stand=SCORER_STAND_EVIDENCE,
-            tags=render_multi_dir_candidate_block(
-                _verdict_tag_dirs(spec, batch)),
-            input=text,
-            format=SCORER_FORMAT_SCENE_REF.format())
-        # 单批调用与解析重试（2026-12-17 加固，3 轮，score_relevance 同款）：
-        # attempt ≥2 的 prompt = 原 prompt + SCORER_RETRY_HINT + 定向违规
-        # 注记（多模态时提示与全文同在一个 text part，帧 parts 跟后）；
-        # 传输失败带腿语境直接抛错。
-        parsed: list[dict] | None = None
-        parse_error: Exception | None = None
-        last_raw = ""
-        batch_ids = [item["tag_id"] for item in batch]
-        for attempt in range(3):
-            full_text = (prompt if attempt == 0 else
-                         prompt + SCORER_RETRY_HINT
-                         + _targeted_retry_note(str(parse_error), batch_ids))
-            request = ([{"role": "user", "content": full_text}]
-                       if not frame_parts else
-                       [{"role": "user", "content": [
-                           {"type": "text", "text": full_text},
-                           *frame_parts,
-                       ]}])
-            resp = llm.complete(request, spec.run_id)
-            if trace is not None:
-                # 重试是真调用各计一次（usage 缺失按零 tokens 计 calls）
-                trace.note_usage("evidence", resp.usage)
-            if not resp.ok:
-                raise RuntimeError(
-                    f"LLM 调用失败（证据 {leg} 腿第 {batch_no} 批）: "
-                    f"{resp.raw.get('error')}")
+
+    def _batch_worker(batch_no: int, batch: list):
+        # 单批核心委托模块级 _evidence_batch_worker（与多腿扁平化编排
+        # 共用同一实现）；本层只管调度形状（单腿的批级并行/串行）。
+        return _evidence_batch_worker(llm, spec, leg, text, frame_parts,
+                                      goal, batch_no, batch, trace)
+
+    if len(batches) > 1 and cfg.inner_concurrency > 1:
+        # 批级并行：与 score_relevance 同款池模板（取消未启动 job 后重抛
+        # 首异常）；结果按提交序收集，批序与串行同款。
+        with ThreadPoolExecutor(max_workers=cfg.inner_concurrency) as pool:
+            futures = [
+                pool.submit(contextvars.copy_context().run,
+                            _batch_worker, batch_no, batch)
+                for batch_no, batch in enumerate(batches)]
             try:
-                parsed = parse_unified_output(
-                    resp.content, [item["tag_id"] for item in batch])
-                break
-            except LLMParseError as exc:
-                parse_error = exc
-                last_raw = resp.content or ""
-                logger.warning(
-                    "证据 %s 腿第 %d 批第 %d 次输出解析失败：%s；原始输出"
-                    "前 400 字：%r", leg, batch_no, attempt + 1, exc,
-                    last_raw[:400])
-        if parsed is None:
-            raise LLMParseError(
-                f"证据 {leg} 腿第 {batch_no} 批重试后仍解析失败: "
-                f"{parse_error}；最后一次原始输出前 400 字："
-                f"{last_raw[:400]!r}")
+                results = [future.result() for future in futures]
+            except BaseException:
+                for future in futures:
+                    future.cancel()
+                raise
+    else:
+        # 单批或未开并发 → 串行推导（顺序桩的 requests 序断言确定性）
+        results = [_batch_worker(batch_no, batch)
+                   for batch_no, batch in enumerate(batches)]
+
+    verdicts: list[dict] = []
+    for batch_no, ((parsed, attempt, raw), batch) in enumerate(
+            zip(results, batches)):
         if trace is not None:
             # 证据腿只记批次（raw=最终成功那份）；不 resolve——见 docstring
             trace.note_batch(dir_id=f"evi_{leg}", batch=batch_no,
                              n=len(batch), parse_retried=attempt > 0,
-                             raw=resp.content)
+                             raw=raw)
         by_id = {item["tag_id"]: item for item in parsed}
         for verdict in batch:
             item = by_id[verdict["tag_id"]]
@@ -537,6 +624,89 @@ def score_evidence(llm, spec: GenerationSpec, tags: list[dict], leg: str,
                 "（relevance_batch=%d）", leg, len(tags), len(batches),
                 cfg.relevance_batch)
     return verdicts
+
+
+def score_evidence_legs(llm, spec: GenerationSpec, tags: list[dict],
+                        legs: list[str], cfg: ClosedRunConfig,
+                        trace: ProduceTrace | None) -> dict[str, list[dict]]:
+    """多腿证据编排：腿间+批级扁平化并行，返回 {leg: verdicts}。
+
+    调用点（producer.py / rank_strategies.py）旧形态是每腿串行调
+    score_evidence——腿间全串行。本编排（2027-01 拍板）把 (腿 × 批)
+    作业扁平化进**同一个** inner_concurrency 大小的池：腿间+批级都
+    并行且总在飞数 ≤ 用户并发上限（否决嵌套池——外层腿池套内层批池
+    会双层超并发）。单批核心复用 _evidence_batch_worker，单份实现。
+
+    腿级材料/帧/goal 循环前定格（与 score_evidence 同款）；每腿批序
+    在结果汇总时保持（批内重排与串行同款）。主线程按腿×批序合并
+    note_batch——快照的 evi_{leg} 批行序与单腿串行同款。
+
+    tags 空 → 每腿零调用不建池（dict 全空腿）。腿名非法 → ValueError
+    （score_evidence 同款响亮暴露）。返回腿序按 legs 入参序（缺失腿
+    缺省 []）。
+    """
+    for leg in legs:
+        if leg not in _EVIDENCE_LEGS:
+            raise ValueError(
+                f"未知证据腿名: {leg!r}（合法腿: {sorted(_EVIDENCE_LEGS)}"
+                "——腿名是 wiring 常量，笔误在此响亮暴露而非静默落错材料）")
+    by_leg: dict[str, list[dict]] = {leg: [] for leg in legs}
+    if not tags:
+        return by_leg
+    # 每腿 (text, frame_parts, goal) 与批切分一次定格；作业 = 腿 × 批
+    leg_plans: list[tuple[str, str, list, str, list]] = []
+    n_batches = 0
+    for leg in legs:
+        text = (dialogue_material(spec) if leg == "dialogue"
+                else desc_material(spec))  # desc/visual 共用描述材料
+        frame_parts = (visual_frame_parts(spec, cfg)
+                       if leg == "visual" else [])
+        goal = SCORER_GOAL_EVIDENCE_CONTENT.format(
+            modality_name=_EVIDENCE_LEGS[leg])
+        batches = _batch_splits(tags, cfg.relevance_batch)
+        n_batches = len(batches)
+        for batch_no, batch in enumerate(batches):
+            leg_plans.append((leg, text, frame_parts, goal,
+                              (batch_no, batch)))
+    if len(leg_plans) > 1 and cfg.inner_concurrency > 1:
+        with ThreadPoolExecutor(max_workers=cfg.inner_concurrency) as pool:
+            futures = [
+                pool.submit(
+                    contextvars.copy_context().run,
+                    _evidence_batch_worker, llm, spec, leg, text,
+                    frame_parts, goal, batch_no, batch, trace)
+                for leg, text, frame_parts, goal,
+                (batch_no, batch) in leg_plans]
+            try:
+                results = [future.result() for future in futures]
+            except BaseException:
+                for future in futures:
+                    future.cancel()
+                raise
+    else:
+        results = [
+            _evidence_batch_worker(llm, spec, leg, text, frame_parts,
+                                   goal, batch_no, batch, trace)
+            for leg, text, frame_parts, goal,
+            (batch_no, batch) in leg_plans]
+    for (leg, _text, _frame_parts, _goal, (batch_no, batch)), (
+            parsed, attempt, raw) in zip(leg_plans, results):
+        if trace is not None:
+            trace.note_batch(dir_id=f"evi_{leg}", batch=batch_no,
+                             n=len(batch), parse_retried=attempt > 0,
+                             raw=raw)
+        by_id = {item["tag_id"]: item for item in parsed}
+        for verdict in batch:
+            item = by_id[verdict["tag_id"]]
+            by_leg[leg].append({"tag_id": item["tag_id"],
+                                "score": item["score"],
+                                "reason": item["reason"]})
+    total = sum(len(v) for v in by_leg.values())
+    logger.info("scorer 证据多腿编排完成：%d 个过门标签 × %d 腿 %d 批/腿"
+                "（relevance_batch=%d, inner_concurrency=%d）", total,
+                len(legs), n_batches, cfg.relevance_batch,
+                cfg.inner_concurrency)
+    return by_leg
 
 
 def extract_evidence(reason: str,
@@ -828,8 +998,9 @@ def _score_scoped_batch(llm, spec: GenerationSpec, batch: list,
         if trace is not None:
             # 阶段由 trace_resolve 映射：True=relevance 语义、False=证据腿
             # 语义；重试是真调用各计一次（usage 缺失按零 tokens 计 calls）
-            trace.note_usage("relevance" if trace_resolve else "evidence",
-                              resp.usage)
+            stage = "relevance" if trace_resolve else "evidence"
+            trace.note_usage(stage, resp.usage)
+            trace.note_timing(stage, getattr(resp, "latency_ms", None))
         if not resp.ok:
             raise RuntimeError(
                 f"LLM 调用失败（{trace_label}）: {resp.raw.get('error')}")

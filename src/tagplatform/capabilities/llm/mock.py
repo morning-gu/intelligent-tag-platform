@@ -627,11 +627,11 @@ class MockLLMClient:
                                                              "tool_calls": tool_calls},
                                                  "finish_reason": "tool_calls"}],
                                     "usage": usage, "mock": True},
-                               ok=True, tool_calls=tool_calls)
+                               ok=True, tool_calls=tool_calls, latency_ms=0)
         # raw 保留 OpenAI 信封形状（choices[0].message.content），与真实
         # 客户端成功响应结构一致，便于上层统一处理与调试对账
         return LLMResponse(content=content, usage=usage,
                            raw={"choices": [{"message": {"content": content},
                                              "finish_reason": "stop"}],
                                 "usage": usage, "mock": True},
-                           ok=True)
+                           ok=True, latency_ms=0)

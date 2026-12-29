@@ -368,7 +368,8 @@ function TraceSection({
 
 /** 四阶段 token 用量（v19）：trace.stage_usage 为空对象 → 整节不渲染
  * （旧 run「暂无」；None≠0 语义由整节缺位表达）。行序取后端 dict 序
- * （recall → relevance → evidence → confidence）。 */
+ * （recall → relevance → evidence → confidence）。stage_timing（v20
+ * 埋点）缺省 → 每行不渲染耗时段、合计不含 LLM 调用总耗时。 */
 function StageUsageSection({ trace }: { trace: MovieTrace }): JSX.Element | null {
   const stages = Object.entries(trace.stage_usage ?? {})
   if (stages.length === 0) return null
@@ -377,38 +378,56 @@ function StageUsageSection({ trace }: { trace: MovieTrace }): JSX.Element | null
     (sum, [, u]) => sum + u.prompt_tokens + u.completion_tokens,
     0,
   )
+  const totalMs = Object.values(trace.stage_timing ?? {}).reduce(
+    (sum, t) => sum + t.total_ms,
+    0,
+  )
   return (
     <div data-testid="detail-stage-usage" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
       <Typography.Title level={5} className="ui-section-heading">
         各阶段 Token 消耗
       </Typography.Title>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-        {stages.map(([stage, u]) => (
-          <div
-            key={stage}
-            className="ui-subpanel"
-            style={{ display: 'flex', gap: 16, alignItems: 'center', fontSize: 12.5 }}
-          >
-            <Typography.Text strong style={{ minWidth: 110 }}>
-              {STAGE_USAGE_LABELS[stage] ?? stage}
-            </Typography.Text>
-            <span className="ui-num" style={{ color: 'var(--ink-secondary)' }}>
-              {`调用 ${fmtTokens(u.calls)} 次`}
-            </span>
-            <span className="ui-num" style={{ color: 'var(--ink-secondary)' }}>
-              {`输入 ${fmtTokens(u.prompt_tokens)}`}
-            </span>
-            <span className="ui-num" style={{ color: 'var(--ink-secondary)' }}>
-              {`输出 ${fmtTokens(u.completion_tokens)}`}
-            </span>
-            <Typography.Text strong className="ui-num" style={{ marginLeft: 'auto' }}>
-              {`${fmtTokens(u.prompt_tokens + u.completion_tokens)} tokens`}
-            </Typography.Text>
-          </div>
-        ))}
+        {stages.map(([stage, u]) => {
+          const timing = trace.stage_timing?.[stage]
+          const avgMs = timing && timing.calls > 0
+            ? Math.round(timing.total_ms / timing.calls)
+            : null
+          return (
+            <div
+              key={stage}
+              className="ui-subpanel"
+              style={{ display: 'flex', gap: 16, alignItems: 'center', fontSize: 12.5 }}
+            >
+              <Typography.Text strong style={{ minWidth: 110 }}>
+                {STAGE_USAGE_LABELS[stage] ?? stage}
+              </Typography.Text>
+              <span className="ui-num" style={{ color: 'var(--ink-secondary)' }}>
+                {`调用 ${fmtTokens(u.calls)} 次`}
+              </span>
+              <span className="ui-num" style={{ color: 'var(--ink-secondary)' }}>
+                {`输入 ${fmtTokens(u.prompt_tokens)}`}
+              </span>
+              <span className="ui-num" style={{ color: 'var(--ink-secondary)' }}>
+                {`输出 ${fmtTokens(u.completion_tokens)}`}
+              </span>
+              {timing && (
+                <span className="ui-num" style={{ color: 'var(--ink-secondary)' }}>
+                  {`平均 ${fmtTokens(avgMs ?? 0)} ms · 最小 ${fmtTokens(timing.min_ms)} · 最大 ${fmtTokens(timing.max_ms)}`}
+                </span>
+              )}
+              <Typography.Text strong className="ui-num" style={{ marginLeft: 'auto' }}>
+                {`${fmtTokens(u.prompt_tokens + u.completion_tokens)} tokens`}
+              </Typography.Text>
+            </div>
+          )
+        })}
       </div>
       <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
-        {`合计：调用 ${fmtTokens(totalCalls)} 次 · ${fmtTokens(totalTokens)} tokens`}
+        {`合计：调用 ${fmtTokens(totalCalls)} 次 · ${fmtTokens(totalTokens)} tokens`
+          + (totalMs > 0
+            ? ` · LLM 调用总耗时 ${fmtTokens(totalMs)} ms`
+            : '')}
       </Typography.Text>
     </div>
   )

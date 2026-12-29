@@ -33,6 +33,13 @@ closed producer 在既有流程点上顺路上报（可选参数 `trace`，None 
   不 note（usage 本就为空）。snapshot 新键 "stage_usage"：
   {stage: {calls, prompt_tokens, completion_tokens}}，无任何上报 → {}
   （消费方按缺阶段=零处理，老快照无该键同理）。
+- 阶段耗时（耗时分析后埋点 2026-12）：`note_timing` 按同四阶段累加每次
+  LLM 调用的端到端延迟（LLMResponse.latency_ms——含信号量排队与重试
+  退避的客户端总延迟，瓶颈归因口径）。与 note_usage 同点埋设、同锁
+  计数，保持 calls 口径一致。snapshot 新键 "stage_timing"：
+  {stage: {calls, total_ms, min_ms, max_ms}}，延迟缺失（None，测试
+  替身/旧客户端）不计入统计；无任何上报 → {}（消费方按缺阶段=零处理，
+  老快照无该键同理）。
 
 片内并发（closed producer _score_mount_pools 多锚点并行打分）使
 resolve/note_batch/note_usage 可能多线程并发上报：所有写方法与
@@ -112,6 +119,8 @@ class ProduceTrace:
         # 未上报时为 0；producer 流程恒在候选入册前 set_max_tags
         self._max_tags: int = 0
         self._stage_usage: dict[str, dict] = {}
+        # 阶段耗时 {stage: {calls, total_ms, min_ms, max_ms}}（note_timing）
+        self._stage_timing: dict[str, dict] = {}
 
     def set_max_tags(self, m: int) -> None:
         """记录全局输出上限 M（策略原值；选择阶段的钳负兜底不改追踪值）。"""
@@ -151,6 +160,24 @@ class ProduceTrace:
         """
         with self._lock:
             accumulate_usage(self._stage_usage.setdefault(stage, {}), usage)
+
+    def note_timing(self, stage: str, latency_ms: int | None) -> None:
+        """按管线阶段累加一次 LLM 调用的端到端延迟（毫秒）。
+
+        latency_ms 为 LLMResponse.latency_ms（含排队与重试退避的客户端
+        总延迟）；None（测试替身/旧客户端未测）不计入——calls 与
+        stage_usage 的口径因此可能差 None 那几次，属预期。
+        """
+        if latency_ms is None:
+            return
+        with self._lock:
+            total = self._stage_timing.setdefault(
+                stage, {"calls": 0, "total_ms": 0,
+                         "min_ms": latency_ms, "max_ms": latency_ms})
+            total["calls"] += 1
+            total["total_ms"] += latency_ms
+            total["min_ms"] = min(total["min_ms"], latency_ms)
+            total["max_ms"] = max(total["max_ms"], latency_ms)
 
     def resolve(self, tag_id: str, outcome: str, *,
                 applicability: int | None = None,
@@ -207,6 +234,9 @@ class ProduceTrace:
                 "stage_usage": {stage: dict(total)
                                 for stage, total in
                                 self._stage_usage.items()},
+                "stage_timing": {stage: dict(total)
+                                 for stage, total in
+                                 self._stage_timing.items()},
             }
 
     def raw_rows(self) -> list[dict]:
@@ -221,7 +251,8 @@ class StageUsageLLM:
     供不改签名就能埋点的调用方使用（置信度环节 apply_confidence 无
     trace 形参——永不抛错的降级红线不动它的签名，调用方把 llm 包成本
     代理传入，内部所有 llm.complete 调用即被记入 stage_usage）。resp
-    返回后记录：调用确实发生，usage 缺失按零 tokens 计 calls。其余
+    返回后记录：调用确实发生，usage 缺失按零 tokens 计 calls；延迟
+    （resp.latency_ms，None 不计）同步记入 stage_timing。其余
     属性经 __getattr__ 原样透传（代理只拦截 complete）。
     """
 
@@ -233,6 +264,7 @@ class StageUsageLLM:
     def complete(self, *args, **kwargs):
         resp = self._inner.complete(*args, **kwargs)
         self._trace.note_usage(self._stage, resp.usage)
+        self._trace.note_timing(self._stage, getattr(resp, "latency_ms", None))
         return resp
 
     def __getattr__(self, name: str):

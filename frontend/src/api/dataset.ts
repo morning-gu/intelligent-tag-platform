@@ -124,6 +124,26 @@ export function getDatasetRoot(): Promise<DatasetRootInfo> {
   return apiFetch<DatasetRootInfo>('/api/v1/dataset/root')
 }
 
+/** 压缩包上传解压结果：产物根（已自动设为生效数据集根）与资产清单。 */
+export interface DatasetUploadResult {
+  root: string
+  asset_ids: string[]
+  dataset_root: string
+}
+
+/** 上传 zip/rar 压缩包解压为数据集并自动切根（测试自动化送测入口，
+ * 仅 admin）。失败（不支持的格式 / 超过 2GB / 解压失败 / 布局不合规
+ * data/<影片>/content.json / 加密包 / 路径穿越）→ 422 带 detail，经
+ * ApiError 抛出（前端弹窗透出原因）。 */
+export function uploadDatasetArchive(file: File): Promise<DatasetUploadResult> {
+  const form = new FormData()
+  form.append('archive', file)
+  return apiFetch<DatasetUploadResult>('/api/v1/dataset/upload', {
+    method: 'POST',
+    body: form,
+  })
+}
+
 /** 设置数据集根（进程内 override，重启回落默认；仅 admin——非 admin →
  * 403）。校验失败 → 422 带 detail 且不变更生效值；返回应用后的生效值。 */
 export function setDatasetRoot(root: string): Promise<DatasetRootInfo> {

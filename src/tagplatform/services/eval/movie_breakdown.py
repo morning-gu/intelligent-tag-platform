@@ -412,5 +412,10 @@ def breakdown_movie(rows: list[dict], tt: str, library_ids: set[str],
                            "stage_usage": {
                                stage: dict(total)
                                for stage, total in
-                               (trace.get("stage_usage") or {}).items()}}
+                               (trace.get("stage_usage") or {}).items()},
+                           # 四阶段调用耗时（旧 run trace 无此键 → {}）
+                           "stage_timing": {
+                               stage: dict(total)
+                               for stage, total in
+                               (trace.get("stage_timing") or {}).items()}}
     return detail

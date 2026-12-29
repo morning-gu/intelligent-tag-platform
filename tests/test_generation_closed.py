@@ -32,7 +32,11 @@ from tagplatform.services.generation.closed import producer as closed_module
 from tagplatform.services.generation.closed.producer import ClosedTagProducer
 from tagplatform.services.generation.closed.run_config import (
     ClosedRunConfig, from_settings)
-from tagplatform.services.generation.trace import ProduceTrace, TraceCandidate
+from tagplatform.services.generation.trace import (
+    ProduceTrace,
+    StageUsageLLM,
+    TraceCandidate,
+)
 from tagplatform.services.generation.closed.recall import (
     RecallCandidate, embed_content_texts, per_dir_budgets,
     recall_candidates, recall_candidates_per_dir)
@@ -1925,6 +1929,61 @@ def test_v5_stage_usage_recorded(session, content_fixture):
         assert su[stage]["completion_tokens"] == 50 * su[stage]["calls"]
         assert su[stage]["calls"] >= 1
     assert "confidence" not in su
+
+
+def test_stage_timing_recorded_and_snapshot_shape(session, content_fixture):
+    """v20 阶段耗时埋点：produce 链每次 LLM 调用同步记 latency——
+    relevance/evidence 两阶段有账且口径为 {calls,total,min,max}（最小
+    约束：min≤avg≤max、total≥min×calls——不钉死具体值，延迟非确定）；
+    latency None（替身未测）不计数；snapshot 老键不受影响、
+    stage_timing 缺省为 {}。"""
+    trace = ProduceTrace()
+    snap = trace.snapshot()
+    assert snap["stage_timing"] == {}  # 未上报 → 空对象（旧 run 同形）
+    _produce_v5_with_mock(session, content_fixture, trace=trace)
+    st = trace.snapshot()["stage_timing"]
+    for stage in ("relevance", "evidence"):
+        assert stage in st, f"{stage} 阶段应记耗时"
+        row = st[stage]
+        assert set(row) == {"calls", "total_ms", "min_ms", "max_ms"}
+        assert row["calls"] >= 1
+        assert row["min_ms"] <= row["total_ms"] // row["calls"]
+        assert row["total_ms"] >= row["min_ms"] * row["calls"]
+        assert row["max_ms"] >= row["min_ms"]
+    # MockLLMClient 补 latency_ms=0 → 计数与 usage 侧 calls 同源
+    su = trace.snapshot()["stage_usage"]
+    assert all(st[s]["calls"] == su[s]["calls"]
+               for s in ("relevance", "evidence"))
+
+
+def test_note_timing_none_not_counted():
+    """latency None（测试替身/旧客户端）不计入——stage_timing 保持空，
+    与 stage_usage 的 calls 口径允许差值属预期。"""
+    trace = ProduceTrace()
+    trace.note_timing("confidence", None)
+    trace.note_usage("confidence", {"prompt_tokens": 10,
+                                    "completion_tokens": 5})
+    snap = trace.snapshot()
+    assert snap["stage_timing"] == {}
+    assert snap["stage_usage"]["confidence"]["calls"] == 1
+
+
+def test_stage_usage_llm_proxy_notes_timing():
+    """StageUsageLLM 代理同步记 usage + latency（confidence 阶段埋点）。"""
+    trace = ProduceTrace()
+
+    class _Resp:
+        usage = {"prompt_tokens": 7, "completion_tokens": 3}
+        latency_ms = 42
+
+    class _LLM:
+        def complete(self, *args, **kwargs):
+            return _Resp()
+
+    proxy = StageUsageLLM(_LLM(), trace, "confidence")
+    proxy.complete([{"role": "user", "content": "x"}], "run")
+    assert trace.snapshot()["stage_timing"]["confidence"] == {
+        "calls": 1, "total_ms": 42, "min_ms": 42, "max_ms": 42}
 
 
 def test_v5_inner_concurrency_equivalence(session, content_fixture):

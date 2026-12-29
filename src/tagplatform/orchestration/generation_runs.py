@@ -93,6 +93,7 @@ class _GenerationRunInputs(BaseModel):
 class _StandardGenerationRunRequest(_GenerationRunInputs):
     mode: str = Field(json_schema_extra={"not": {"const": "open"}})
     policy: GenerationPolicy | None = None
+    inner_concurrency: int | None = Field(default=None, ge=1)
 
 
 class _OpenGenerationRunPolicy(BaseModel, extra="forbid"):
@@ -371,9 +372,13 @@ def start_generation_run(session, executor: TaskExecutor,
     if isinstance(body, _OpenGenerationRunRequest):
         meta_payload["concurrency"] = body.concurrency
     else:
-        # closed 片内并发（锚点级）起跑快照：任务详情头部展示 + 留痕
+        # closed 片内并发（锚点级）起跑快照：任务详情头部展示 + 留痕。
+        # 请求显式值优先（2027-01 全并行拍板：内容打标每次起跑可配），
+        # 未传回落 settings 现值
         meta_payload["closed_inner_concurrency"] = (
-            settings.closed_inner_concurrency)
+            body.inner_concurrency
+            if body.inner_concurrency is not None
+            else settings.closed_inner_concurrency)
     if len(assets) == 1:
         meta_payload["asset_id"] = assets[0]
         meta_payload["asset_name"] = asset_names[assets[0]]
@@ -381,7 +386,11 @@ def start_generation_run(session, executor: TaskExecutor,
 
     executor.submit_run(run_dir, GenerationRunParams(
         dataset_root=dataset_root, asset_ids=assets, mode=body.mode,
-        policy=policy, concurrency=meta_payload.get("concurrency", 4)))
+        policy=policy, concurrency=meta_payload.get("concurrency", 4),
+        # 片内并发仅 closed 有意义；open 请求模型无该字段（None →
+        # 装配链不注入 closed_config）
+        inner_concurrency=(None if isinstance(body, _OpenGenerationRunRequest)
+                           else body.inner_concurrency)))
 
     # 同步模式（workers=0）：submit 返回即执行完——重读 meta 回真实状态；
     # 异步模式 meta 尚为 running（受理态），实际终态经 GET 轮询

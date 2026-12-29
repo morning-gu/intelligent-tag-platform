@@ -210,13 +210,15 @@ describe('起跑/取消端点契约', () => {
 })
 
 describe('per-run 起跑配置契约（closed-run-config 2026-12）', () => {
-  it('getConfigDefaults：GET /api/v1/eval/closed/config-defaults（17 键 flat，权重为归一逗号串，含 closed-scorer 评分臂两键——臂值键 Phase 5 退役）', async () => {
-    // 夹具按 ClosedConfigDefaults 类型直接钉形（17 键键名与起跑请求三分组
+  it('getConfigDefaults：GET /api/v1/eval/closed/config-defaults（18 键 flat，权重为归一逗号串，含 closed-scorer 评分臂两键——臂值键 Phase 5 退役 + inner_concurrency 并行键 2027-01）', async () => {
+    // 夹具按 ClosedConfigDefaults 类型直接钉形（18 键键名与起跑请求三分组
     // 字段一致；enabled 映射 confidence 缺省 false——D1 裁决；三组权重为
     // 归一最短十进制串 "0.2,0.5,0.3" 款式；closed-scorer 评分臂选择键已
     // 退役——v5 恒走，defaults 无 scorer 键，余 relevance_batch/
     // scorer_evi_weights 两键；顶层 strategy 为打标策略缺省（整库直选
-    // 对照臂 2026-12-20）。增删键/改名会让此处编译失败
+    // 对照臂 2026-12-20）；inner_concurrency 为片内并发（2027-01 置信度
+    // 全并行拍板：confidence 标签池与 producer 锚点池共用单旋钮）。
+    // 增删键/改名会让此处编译失败
     // ——契约即文档，同 listDatasets 夹具模式）
     const defaults: ClosedConfigDefaults = {
       strategy: 'pipeline',
@@ -241,6 +243,7 @@ describe('per-run 起跑配置契约（closed-run-config 2026-12）', () => {
       fusion_j: 0.5,
       relevance_batch: 10,
       scorer_evi_weights: '0.5,0.5,0',
+      inner_concurrency: 4,
     }
     mockedApiFetch.mockResolvedValue(defaults as never)
 

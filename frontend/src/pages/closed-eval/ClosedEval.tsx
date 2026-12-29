@@ -177,6 +177,9 @@ interface EvalFormValues {
   sfB?: number
   sfC?: number
   gateThreshold?: number
+  // 片内并发（2027-01 全并行拍板）：producer 锚点池 + confidence 标签池
+  // 共用的单一并发旋钮，缺省回落服务端配置
+  innerConcurrency?: number
   // 置信度组
   confEnabled?: boolean
   confA?: number
@@ -1123,6 +1126,7 @@ export default function ClosedEval() {
       selection_threshold: values.selectionThreshold,
       sf_weights: joinWeightTriple(values.sfA, values.sfB, values.sfC),
       gate_threshold: values.gateThreshold,
+      inner_concurrency: values.innerConcurrency,
     })
     if (ranking !== undefined) req.ranking = ranking
     const confidence = pruneEmpty<ClosedConfidenceConfig>({
@@ -1951,6 +1955,24 @@ export default function ClosedEval() {
                           />
                         </Form.Item>
                       )}
+                      {/* 片内并发（2027-01 全并行拍板）：producer 锚点池 +
+                          confidence 标签池共用的单一旋钮——一个值控制片内
+                          全部并行度；与顶层「并发度」（影片级 worker 数）
+                          不同层 */}
+                      <Form.Item
+                        name="innerConcurrency"
+                        label="片内并发"
+                        tooltip="单片内打标并行度：打分锚点与置信度标签共用此并发数（线程池大小）；顶层「并发度」是多部影片的并行数，两者独立"
+                        extra={defaultBadge(configDefaults, 'inner_concurrency')}
+                      >
+                        <InputNumber
+                          aria-label="片内并发"
+                          min={1}
+                          precision={0}
+                          style={{ width: '100%' }}
+                        />
+                      </Form.Item>
+                    </>
                     </>
                   ),
                 },

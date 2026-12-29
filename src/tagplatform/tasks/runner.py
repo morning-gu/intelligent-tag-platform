@@ -29,7 +29,7 @@ import logging
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -51,6 +51,7 @@ from tagplatform.services.generation.assemble import (
 )
 from tagplatform.services.generation.base import GenerationPolicy
 from tagplatform.services.generation.closed.confidence import apply_confidence
+from tagplatform.services.generation.closed.run_config import from_settings
 from tagplatform.services.generation.filtering import (
     FilterContext,
     run_filter_chain,
@@ -69,7 +70,7 @@ from tagplatform.services.generation.open.film_references import (
     FilmReferenceEntry,
     build_reference_pool,
 )
-from tagplatform.settings import Settings
+from tagplatform.settings import Settings, get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +93,10 @@ class GenerationRunParams:
       存在、去重保序；空列表在编排层被拒）；
     - `mode`：closed / open / websearch（已过注册表校验）；
     - `policy`：编排层合并后的生成策略，包含开放生成的合批、热梗和参考片配置；
-    - `concurrency`：开放生成请求并发上限。
+    - `concurrency`：开放生成请求并发上限；
+    - `inner_concurrency`：closed 片内并发显式请求值（锚点池 +
+      confidence 标签池共用旋钮；None=未请求 → 装配链不注入
+      closed_config，confidence 回落 settings 现值——生产链零漂移）。
     """
 
     dataset_root: str
@@ -100,6 +104,7 @@ class GenerationRunParams:
     mode: str
     policy: GenerationPolicy | None = None
     concurrency: int = field(default=4, kw_only=True)
+    inner_concurrency: int | None = field(default=None, kw_only=True)
 
 
 class TaskExecutor:
@@ -227,6 +232,18 @@ class TaskExecutor:
                            if params.policy is not None else "")
             context = load_assembly_context(params.mode, policy_json,
                                             library=library)
+            # closed 片内并发显式请求（2027-01 全并行拍板）：per-run
+            # 覆写 inner_concurrency——resolved 快照挂 context.closed_config
+            # 随 build_spec 进 spec（producer 锚点池 + confidence 标签池
+            # 共用读点）。仅显式请求时注入；None → closed_config 保持
+            # None → confidence 回落 settings 现值（生产链零漂移）。
+            # ClosedRunConfig 为 frozen 快照——dataclasses.replace 重建而非
+            # 原地覆写（FrozenInstanceError）
+            if (params.mode == "closed"
+                    and params.inner_concurrency is not None):
+                run_cfg = from_settings(self._settings or get_settings())
+                context.closed_config = replace(
+                    run_cfg, inner_concurrency=params.inner_concurrency)
             prompt_version = context.producer.prompt_version
             prompt_samples = (
                 PromptSampleBatch(self._prompt_sample_dir)

@@ -35,16 +35,22 @@ from fastapi import HTTPException
 from pydantic import BaseModel
 
 from tagplatform.schemas.content import ContentJSON
+from tagplatform.services.content.archive import (
+    ArchiveError,
+    extract_dataset_archive,
+)
 from tagplatform.services.content.dataset import DatasetReader
 
 __all__ = [
     "DatasetAssetOut",
     "DatasetRootOut",
     "DatasetRootState",
+    "DatasetUploadOut",
     "get_asset",
     "get_dataset_root",
     "list_assets",
     "set_dataset_root",
+    "upload_dataset_archive",
 ]
 
 #: asset_id 白名单（Task 5 停放项「load 无路径穿越守卫」的 API 化落地）：
@@ -60,6 +66,19 @@ class DatasetRootOut(BaseModel):
 
     root: str
     is_default: bool
+
+
+class DatasetUploadOut(BaseModel):
+    """压缩包上传解压结果：解压产物根 + 资产清单 + 生效数据集根。
+
+    `root` = 解压产物目录（已自动设为生效数据集根）；`asset_ids` =
+    布局校验通过的资产目录名清单；`dataset_root` = 校验后的生效根
+    （与 root 一致，语义上区分「上传产物」与「当前数据集根」）。
+    """
+
+    root: str
+    asset_ids: list[str]
+    dataset_root: str
 
 
 class DatasetAssetOut(BaseModel):
@@ -159,3 +178,56 @@ def get_asset(state: DatasetRootState, asset_id: str) -> ContentJSON:
     except (OSError, ValueError) as exc:
         raise HTTPException(status_code=404,
                             detail=f"资产不存在或不可读：{asset_id}（{exc}）") from None
+
+
+# ---------- 压缩包上传（测试自动化送测） ----------
+
+def upload_dataset_archive(
+    state: DatasetRootState,
+    archive_path: Path,
+    original_name: str,
+    upload_root: str,
+) -> DatasetUploadOut:
+    """解压上传的 zip/rar 作为新数据集根（admin 动作，同步阻塞）。
+
+    流程（测试自动化送测入口）：
+    1. 落盘到 `<output_root>/uploads/<UTC时间戳+随机后缀>/`（防重名覆盖，
+       与 run 目录同宿主 output_root——测试包属任务产物语义）；
+    2. `extract_dataset_archive`：安全解压（穿越/加密/超限拒收）→ 剥
+       包裹目录 → 布局校验（`data/<asset>/content.json` 可加载）——
+       任一失败 → 422 带原因且清理残骸（失败零残留）；
+    3. 校验通过 → 把该目录设为生效数据集根（state.override，机制同
+       set_dataset_root；成功时必 ≥1 可加载资产，无需再扫）。
+
+    `archive_path` 是路由层已收下的临时文件（UploadFile 落盘产物），
+    无论成败本函数负责删除（临时文件不留）。错误映射：ArchiveError →
+    422（弹窗文案 = reason，直白面向送测人员）；解压过程未知异常 →
+    500（不吞栈）。
+    """
+    from datetime import datetime, timezone
+    import secrets
+
+    dest_root = (Path(upload_root) /
+                 f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')}"
+                 f"-{secrets.token_hex(4)}")
+    try:
+        dest_root.mkdir(parents=True, exist_ok=False)
+        final_root, asset_ids = extract_dataset_archive(
+            archive_path, dest_root)
+    except ArchiveError as exc:
+        raise HTTPException(status_code=422, detail=exc.reason) from None
+    except FileExistsError:
+        raise HTTPException(
+            status_code=500,
+            detail=f"解压目标目录冲突，请重试上传：{dest_root}") from None
+    finally:
+        # 临时压缩包文件使命结束（解压产物已在 dest_root）
+        try:
+            archive_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    state.override = str(final_root)
+    return DatasetUploadOut(root=str(final_root),
+                            asset_ids=asset_ids,
+                            dataset_root=state.effective_root)

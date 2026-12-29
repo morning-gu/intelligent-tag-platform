@@ -205,7 +205,8 @@ from tagplatform.services.generation.closed.run_config import (
 from tagplatform.services.generation.closed.scorer import (
     _MAX_SCORING_CHARACTERS, _batch_splits, extract_evidence, fuse_sevi,
     score_character_evidence, score_character_relevance, score_evidence,
-    score_relevance, score_scene_evidence, score_scene_relevance)
+    score_evidence_legs, score_relevance, score_scene_evidence,
+    score_scene_relevance)
 from tagplatform.services.generation.closed.selection import (
     SelectionRow, global_select, select_mount_rows, selection_counts,
     top_select)
@@ -830,17 +831,18 @@ def _produce_v5(spec: GenerationSpec, llm, trace: ProduceTrace | None,
             continue
         passing.append(verdict)
     # 4. 证据腿：desc/dialogue 恒跑，visual 按启用判据（空过门集 →
-    #    score_evidence 空入零调用，Review Focus 4）
+    #    score_evidence_legs 空入零调用，Review Focus 4）；三腿经
+    #    score_evidence_legs 腿间+批级扁平化并行（2027-01 拍板），总
+    #    在飞数 ≤ cfg.inner_concurrency
     visual_on = _visual_leg_on(cfg, spec)
+    legs = ["desc", "dialogue"] + (["visual"] if visual_on else [])
+    evi_by_leg = score_evidence_legs(llm, spec, passing, legs, cfg, trace)
     desc_by_tag = {v["tag_id"]: v["score"]
-                   for v in score_evidence(llm, spec, passing, "desc",
-                                           cfg, trace)}
+                   for v in evi_by_leg.get("desc", [])}
     dialogue_by_tag = {v["tag_id"]: v["score"]
-                       for v in score_evidence(llm, spec, passing,
-                                               "dialogue", cfg, trace)}
+                       for v in evi_by_leg.get("dialogue", [])}
     visual_by_tag = ({v["tag_id"]: v["score"]
-                      for v in score_evidence(llm, spec, passing, "visual",
-                                              cfg, trace)}
+                      for v in evi_by_leg.get("visual", [])}
                      if visual_on else {})
     # 5. Sevi/Sf + Evidence 提取 + 挂载（content scope 直挂）
     evi_weights = {"desc": cfg.scorer_evi_weights[0],

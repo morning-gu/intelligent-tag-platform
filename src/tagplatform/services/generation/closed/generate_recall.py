@@ -188,6 +188,7 @@ def _generate_terms(llm, spec: GenerationSpec, trace=None
         if trace is not None:
             # 重试是真调用各计一次（usage 缺失按零 tokens 计 calls）
             trace.note_usage("recall", resp.usage)
+            trace.note_timing("recall", getattr(resp, "latency_ms", None))
         if not resp.ok:
             logger.warning(
                 "生成召回 LLM 调用失败（attempt=%d）：%s", attempt + 1,

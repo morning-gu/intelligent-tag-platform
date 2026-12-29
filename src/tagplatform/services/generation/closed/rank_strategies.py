@@ -41,7 +41,7 @@ from tagplatform.services.generation.closed.parse import (
     parse_direct_output)
 from tagplatform.services.generation.closed.scorer import (
     extract_evidence, fuse_sevi, relevance_material, score_evidence,
-    score_relevance)
+    score_evidence_legs, score_relevance)
 from tagplatform.services.generation.closed.selection import SelectionRow
 from tagplatform.services.generation.closed.tag_block import (
     group_tags_by_dir, render_multi_dir_candidate_block)
@@ -130,15 +130,16 @@ def rank_relevance_est(spec, llm, cfg, candidates, by_id,
             continue
         passing.append(verdict)
     visual_on = _visual_leg_on(cfg, spec)
+    # 三腿经 score_evidence_legs 腿间+批级扁平化并行（2027-01 拍板），
+    # 总在飞数 ≤ cfg.inner_concurrency
+    legs = ["desc", "dialogue"] + (["visual"] if visual_on else [])
+    evi_by_leg = score_evidence_legs(llm, spec, passing, legs, cfg, trace)
     desc_by_tag = {v["tag_id"]: v["score"]
-                   for v in score_evidence(llm, spec, passing, "desc",
-                                           cfg, trace)}
+                   for v in evi_by_leg.get("desc", [])}
     dialogue_by_tag = {v["tag_id"]: v["score"]
-                       for v in score_evidence(llm, spec, passing,
-                                               "dialogue", cfg, trace)}
+                       for v in evi_by_leg.get("dialogue", [])}
     visual_by_tag = ({v["tag_id"]: v["score"]
-                      for v in score_evidence(llm, spec, passing, "visual",
-                                              cfg, trace)}
+                      for v in evi_by_leg.get("visual", [])}
                      if visual_on else {})
     evi_weights = {"desc": cfg.scorer_evi_weights[0],
                    "dialogue": cfg.scorer_evi_weights[1],
@@ -259,6 +260,7 @@ def llm_rank_result(spec, llm, candidate_ids: list[str],
             # 重试/429 退避轮都是真调用，各计一次（usage 缺失按零
             # tokens 计 calls）
             trace.note_usage("recall", resp.usage)
+            trace.note_timing("recall", getattr(resp, "latency_ms", None))
         if not resp.ok:
             raise RuntimeError(
                 f"LLM 调用失败（LLM 重排）: {resp.raw.get('error')}")
