@@ -739,126 +739,136 @@ export default function ContentReviewWorkspace() {
             ) : (
               <>
                 <div className="crw-selected-tag">
-                  <div className="crw-selected-tag-title">
-                    <span>当前标签：{selectedTag.tag_name}</span>
-                    <span className="crw-selected-tag-directory">
-                      {selectedTag.dir_path ?? selectedTag.dir_name ?? '—'}
-                    </span>
-                  </div>
-                  <div className="crw-tag-field">
-                    <p>标签描述：{textOrFallback(selectedTag.description)}</p>
-                  </div>
-                  <div className="crw-tag-field">
-                    <p>内容相关原因：{textOrFallback(selectedTag.content_relevance_reason)}</p>
-                  </div>
-                  <div className="crw-tag-details">
-                    {evidenceDimensionApplicable && (
-                      <div className="crw-tag-detail-wide">
-                        <span>证据明细评分</span>
-                        <p className="crw-evidence-score-lines">
-                          {formatEvidenceScoreLines(
-                            selectedTag.evidence_scores ?? {},
-                            selectedTag.evidence_reasons,
-                          ).map((line) => (
-                            <span key={line}>{line}</span>
-                          ))}
-                        </p>
+                  <div className="crw-selected-tag-body">
+                    <div className="crw-tag-profile">
+                      <div className="crw-tag-profile-title">
+                        <span className="crw-tag-profile-name">{selectedTag.tag_name}</span>
+                        <span className="crw-tag-profile-directory">
+                          {selectedTag.dir_path ?? selectedTag.dir_name ?? '—'}
+                        </span>
                       </div>
-                    )}
-                    {openQualityApplicable && (
-                      <div>
-                        <span>语义质量</span>
-                        <p>
-                          {optionalDimension(
-                            selectedTag.semantic_quality_score,
-                            openQualityApplicable,
-                            (score) => `${score} / 5`,
-                          )}
-                        </p>
+                      <div className="crw-tag-field">
+                        <span>标签描述</span>
+                        <p>{textOrFallback(selectedTag.description)}</p>
                       </div>
-                    )}
-                    {openQualityApplicable && (
-                      <div>
-                        <span>标签价值</span>
-                        <p>
-                          {optionalDimension(
-                            selectedTag.tag_value_score,
-                            openQualityApplicable,
-                            (score) => `${score} / 5`,
-                          )}
-                        </p>
+                    </div>
+                    <div className="crw-tag-analysis">
+                      <div className="crw-tag-field">
+                        <span>内容相关原因</span>
+                        <p>{textOrFallback(selectedTag.content_relevance_reason)}</p>
                       </div>
-                    )}
-                    {openQualityApplicable && (
-                      <div>
-                        <span>质量决策</span>
-                        <p>
-                          {optionalDimension(
-                            selectedTag.quality_passed,
-                            openQualityApplicable,
-                            formatQualityPassed,
-                          )}
-                        </p>
-                      </div>
-                    )}
-                    {openQualityApplicable && (
-                      <div className="crw-tag-detail-wide">
-                        <span>质量决策理由</span>
-                        <p>
-                          {reasonOrFallback(
-                            selectedTag.quality_decision_reason,
-                            openQualityApplicable,
-                          )}
-                        </p>
-                      </div>
-                    )}
-                  </div>
-                  <div className="crw-tag-field">
-                    <span>审核留痕</span>
-                    <p>{textOrFallback(selectedTag.review_comment)}</p>
-                  </div>
-                  <div className="crw-tag-scores">
-                    <div>
-                      <span>置信度</span>
-                      <strong>
-                        {selectedTag.confidence === null
-                          ? '暂无'
-                          : `${Math.round(selectedTag.confidence * 100)}%`}
-                      </strong>
-                      {selectedTag.confidence !== null && (
-                        <Progress
-                          percent={Math.round(selectedTag.confidence * 100)}
-                          size="small"
-                          showInfo={false}
-                        />
+                      {evidenceDimensionApplicable && (
+                        <div className="crw-tag-field">
+                          <span>证据明细评分</span>
+                          <p className="crw-evidence-score-lines">
+                            {formatEvidenceScoreLines(
+                              selectedTag.evidence_scores ?? {},
+                              selectedTag.evidence_reasons,
+                            ).map((line) => (
+                              <span key={line}>{line}</span>
+                            ))}
+                          </p>
+                        </div>
                       )}
                     </div>
-                    <div>
-                      <span>相关度</span>
-                      <strong>
-                        {selectedTag.relevance === null
-                          ? '暂无'
-                          : `${Math.round(selectedTag.relevance * 100)}%`}
-                      </strong>
+                    <div className="crw-tag-details">
+                      {openQualityApplicable && (
+                        <div>
+                          <span>语义质量</span>
+                          <p>
+                            {optionalDimension(
+                              selectedTag.semantic_quality_score,
+                              openQualityApplicable,
+                              (score) => `${score} / 5`,
+                            )}
+                          </p>
+                        </div>
+                      )}
+                      {openQualityApplicable && (
+                        <div>
+                          <span>标签价值</span>
+                          <p>
+                            {optionalDimension(
+                              selectedTag.tag_value_score,
+                              openQualityApplicable,
+                              (score) => `${score} / 5`,
+                            )}
+                          </p>
+                        </div>
+                      )}
+                      {openQualityApplicable && (
+                        <div>
+                          <span>质量决策</span>
+                          <p>
+                            {optionalDimension(
+                              selectedTag.quality_passed,
+                              openQualityApplicable,
+                              formatQualityPassed,
+                            )}
+                          </p>
+                        </div>
+                      )}
+                      {openQualityApplicable && (
+                        <div className="crw-tag-detail-wide">
+                          <span>质量决策理由</span>
+                          <p>
+                            {reasonOrFallback(
+                              selectedTag.quality_decision_reason,
+                              openQualityApplicable,
+                            )}
+                          </p>
+                        </div>
+                      )}
                     </div>
-                    {evidenceDimensionApplicable && (
+                    <div className="crw-tag-field">
+                      <span>审核留痕</span>
+                      <p>{textOrFallback(selectedTag.review_comment)}</p>
+                    </div>
+                    <div className="crw-tag-scores">
                       <div>
-                        <span>证据充分性</span>
+                        <span>置信度</span>
                         <strong>
-                          {optionalDimension(
-                            selectedTag.evidence_sufficiency_score,
-                            evidenceDimensionApplicable,
-                            formatPercent,
-                          )}
+                          {selectedTag.confidence === null
+                            ? '暂无'
+                            : `${Math.round(selectedTag.confidence * 100)}%`}
+                        </strong>
+                        {selectedTag.confidence !== null && (
+                          <Progress
+                            percent={Math.round(selectedTag.confidence * 100)}
+                            size="small"
+                            showInfo={false}
+                          />
+                        )}
+                      </div>
+                      <div>
+                        <span>相关度</span>
+                        <strong>
+                          {selectedTag.relevance === null
+                            ? '暂无'
+                            : `${Math.round(selectedTag.relevance * 100)}%`}
                         </strong>
                       </div>
-                    )}
-                  </div>
-                  <div className="crw-tag-badges">
-                    <Tag color={ORIGIN_COLORS[selectedTag.origin] ?? 'default'}>
-                      {ORIGIN_LABELS[selectedTag.origin] ?? selectedTag.origin}
-                    </Tag>
-                    <Tag>{TARGET_TYPE_LABELS[selectedTag.target_type] ?? selectedTag.target_type}</Tag>
+                      {evidenceDimensionApplicable && (
+                        <div>
+                          <span>证据充分性</span>
+                          <strong>
+                            {optionalDimension(
+                              selectedTag.evidence_sufficiency_score,
+                              evidenceDimensionApplicable,
+                              formatPercent,
+                            )}
+                          </strong>
+                        </div>
+                      )}
+                    </div>
+                    <div className="crw-tag-badges">
+                      <Tag color={ORIGIN_COLORS[selectedTag.origin] ?? 'default'}>
+                        {ORIGIN_LABELS[selectedTag.origin] ?? selectedTag.origin}
+                      </Tag>
+                      <Tag>
+                        {TARGET_TYPE_LABELS[selectedTag.target_type] ?? selectedTag.target_type}
+                      </Tag>
+                    </div>
                   </div>
                   <div className="crw-actions">
                     <Popconfirm

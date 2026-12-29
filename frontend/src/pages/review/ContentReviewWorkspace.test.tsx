@@ -307,7 +307,7 @@ describe('ContentReviewWorkspace', () => {
     renderWorkspace()
 
     expect(await screen.findByText('年会不能停')).toBeInTheDocument()
-    expect(screen.getByText('职场')).toBeInTheDocument()
+    expect(screen.getAllByText('职场').length).toBeGreaterThan(0)
     expect(screen.getByText('职场年会故事')).toBeInTheDocument()
     expect(apiFetch).toHaveBeenCalledWith(
       '/api/v1/review/items?asset_id=tt000006&page_size=500&status=pending',
@@ -330,24 +330,24 @@ describe('ContentReviewWorkspace', () => {
     mockWorkspaceApis()
     renderWorkspace()
 
-    await screen.findByText('职场')
+    await screen.findByText('职场题材')
     fireEvent.click(screen.getByRole('button', { name: /场景视图/ }))
     fireEvent.click(screen.getByText('scene_002'))
 
     expect(screen.queryByText('职场')).not.toBeInTheDocument()
-    expect(screen.getByText('会议室交锋')).toBeInTheDocument()
+    expect(screen.getAllByText('会议室交锋').length).toBeGreaterThan(0)
   })
 
   it('character view filters tags by target character', async () => {
     mockWorkspaceApis([...ITEMS, CHARACTER_ITEM])
     renderWorkspace()
 
-    await screen.findByText('职场')
+    await screen.findByText('职场题材')
     fireEvent.click(screen.getByRole('button', { name: /角色视图/ }))
     fireEvent.click(screen.getByText('胡建林'))
 
     expect(screen.queryByText('职场')).not.toBeInTheDocument()
-    expect(screen.getByText('耿直打工人')).toBeInTheDocument()
+    expect(screen.getByText('人物性格标签')).toBeInTheDocument()
   })
 
   it('shows historical fallback for null detail fields', async () => {
@@ -361,7 +361,7 @@ describe('ContentReviewWorkspace', () => {
     mockWorkspaceApis()
     renderWorkspace()
 
-    await screen.findByText('职场')
+    await screen.findByText('职场题材')
     expect(apiFetch).toHaveBeenCalledWith(
       '/api/v1/review/items?asset_id=tt000006&page_size=500&status=pending',
     )
@@ -371,7 +371,7 @@ describe('ContentReviewWorkspace', () => {
     mockWorkspaceApis([ACTION_ITEM])
     renderWorkspace()
 
-    await screen.findByText('年会职场冲突')
+    await screen.findAllByText('年会职场冲突')
     fireEvent.click(screen.getByRole('button', { name: /^修\s*改$/ }))
     const nameInput = await screen.findByLabelText('候选名')
     expect(nameInput).toHaveValue('年会职场冲突')
@@ -415,7 +415,7 @@ describe('ContentReviewWorkspace', () => {
     })
     renderWorkspace()
 
-    await screen.findByText('职场')
+    await screen.findByText('职场题材')
     fireEvent.click(screen.getByRole('button', { name: /^通\s*过$/ }))
     await confirmLatestPopover()
 
@@ -428,7 +428,14 @@ describe('ContentReviewWorkspace', () => {
     mockWorkspaceApis()
     renderWorkspace()
 
-    expect(await screen.findByText('职场')).toBeInTheDocument()
+    expect(await screen.findByText('职场题材')).toBeInTheDocument()
+    expect(screen.queryByText(/当前标签/)).toBeNull()
+    const profile = screen.getByText('职场题材').closest('.crw-tag-profile')
+    expect(profile).not.toBeNull()
+    expect(profile).toHaveTextContent('职场')
+    expect(profile).toHaveTextContent('题材')
+    const analysis = screen.getByText('内容相关原因').closest('.crw-tag-analysis')
+    expect(screen.getByText('证据明细评分').closest('.crw-tag-analysis')).toBe(analysis)
     expect(screen.getByText('证据充分性').parentElement).toHaveTextContent('88%')
     expect(screen.getByText('场景描述(5): 描述证据')).toBeInTheDocument()
     expect(screen.getByText('场景台词(4): 台词证据')).toBeInTheDocument()
@@ -438,8 +445,8 @@ describe('ContentReviewWorkspace', () => {
     expect(screen.queryByText('质量决策理由')).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: /场景视图/ }))
-    await screen.findByText('开放语义')
-    fireEvent.click(screen.getByRole('button', { name: /开放语义/ }))
+    const openTagButton = await screen.findByRole('button', { name: /开放语义/ })
+    fireEvent.click(openTagButton)
     expect(screen.queryByText('证据充分性')).toBeNull()
     expect(screen.queryByText('证据明细评分')).toBeNull()
     expect(screen.getByText('语义质量').parentElement).toHaveTextContent('4 / 5')
@@ -492,7 +499,7 @@ describe('ContentReviewWorkspace', () => {
     responses.get(secondAssetPath)?.resolve(SECOND_CONTENT_WIRE)
 
     expect(await screen.findByText('第二资产')).toBeInTheDocument()
-    expect(screen.getByText('第二资产标签')).toBeInTheDocument()
+    expect(screen.getByText('第二资产标签描述')).toBeInTheDocument()
 
     await act(async () => {
       responses.get(firstReviewPath)?.resolve({ items: ITEMS, total: ITEMS.length, page: 1 })
@@ -505,7 +512,7 @@ describe('ContentReviewWorkspace', () => {
     })
 
     expect(screen.getByText('第二资产')).toBeInTheDocument()
-    expect(screen.getByText('第二资产标签')).toBeInTheDocument()
+    expect(screen.getByText('第二资产标签描述')).toBeInTheDocument()
     expect(screen.queryByText('年会不能停')).not.toBeInTheDocument()
     expect(screen.queryByText('职场')).not.toBeInTheDocument()
   })
@@ -514,7 +521,7 @@ describe('ContentReviewWorkspace', () => {
     mockWorkspaceApis()
     renderWorkspace()
 
-    await screen.findByText('职场')
+    await screen.findByText('职场题材')
     fireEvent.click(screen.getByRole('button', { name: /通\s*过/ }))
     await confirmLatestPopover()
 
