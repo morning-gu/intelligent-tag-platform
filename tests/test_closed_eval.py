@@ -1644,8 +1644,8 @@ def test_report_no_strategy_key_without_direct_trace(config):
 # ---- recall_order 召回序直通说明行（2026-12-28 对照臂） ----
 
 def test_report_note_recall_order_present():
-    """直通 run 的报告带 ranking_passthrough 键与说明行（无阈直取口径
-    标注——排序分数全 1 的语义随行说清）。"""
+    """直通 run 的报告带 ranking_passthrough 键与说明行（名次分口径
+    标注——sf=召回池名次分的语义随行说清）。"""
     results = [_movie("m1", [_prow("t1", 1.0), _prow("t2", 1.0)])]
     report = assemble_report(
         results, _GT2, _UNIVERSE, (0.5,), (5,),
@@ -1653,7 +1653,7 @@ def test_report_note_recall_order_present():
             {"type": "recall_order"}]}}))
     assert report["ranking_passthrough"] is True
     md = render_report_md(report)
-    assert "召回序直通 run" in md and "无阈直取" in md
+    assert "召回序直通 run" in md and "名次分" in md
 
 
 def test_report_note_recall_order_absent_for_normal_ranking():

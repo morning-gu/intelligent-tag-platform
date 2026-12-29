@@ -601,14 +601,17 @@ def _produce_v2(spec, llm, trace: ProduceTrace | None, cfg: ClosedRunConfig,
     if rerank_model_ids is not None:
         extra_orders.append(rerank_model_ids[:RERANK_MAX_K])
     if RANK_RECALL_ORDER in rank_types:
-        # 召回序直通（2026-12-28 对照臂）：池序建行、sf 全 1（无分数
-        # 语义，与直选臂同构）——稳定排序保池序落盘，nDCG 读到池序；
-        # 零排序腿调用（单调用对照）。建行配套（verdict/legs/sevi）
-        # 模式同下方无 relevance_est 路径。
-        for cand in content_pool:
+        # 召回序直通（2026-12-28 对照臂；2026-12-29 名次分口径）：池序建
+        # 行、sf=召回池名次分 (k−rank)/k（1 基名次、末名 0 分，k=池大小
+        # ——与 llm_recall 名次分同式）：单调降保池序落盘（nDCG/Spearman
+        # 读池序=响应序），k50 池 top-10 名次分 ≥0.8 全过 θ（θ 列=无阈直
+        # 取口径）；零排序腿调用（单调用对照）。建行配套（verdict/legs/
+        # sevi）模式同下方无 relevance_est 路径。
+        k = len(content_pool)
+        for idx, cand in enumerate(content_pool):
             key = (cand.tag_id, SCOPE_CONTENT, "")
             content_rows.append(SelectionRow(
-                sf=1.0, tag_id=cand.tag_id, dir_id=cand.dir_id,
+                sf=(k - idx - 1) / k, tag_id=cand.tag_id, dir_id=cand.dir_id,
                 applicability=0, evidence=[],
                 mount=Mount(SCOPE_CONTENT, spec.asset_id)))
             verdict_by_key[key] = {"tag_id": cand.tag_id, "score": 0,

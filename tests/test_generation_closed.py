@@ -2469,9 +2469,11 @@ def test_v2_rrf_drops_have_no_scored_outcome(session, content_fixture):
 
 def test_v2_recall_order_passthrough_pool_order_and_sf(session,
                                                        content_fixture):
-    """直通：产出序 = 召回池原序（非字母序构造，证明非排序序）、分数全
-    1.0（无分数语义，直选臂同构）；全程仅召回一次 LLM 调用（零排序调用
-    ——单调用对照臂的编排侧契约）。"""
+    """直通：产出序 = 召回池原序（非字母序构造，证明非排序序）、sf=召回池
+    名次分 (k−rank)/k（k=池大小，1 基名次末名 0 分——与 llm_recall 名次分
+    同式；单调降保池序落盘）；全程仅召回一次 LLM 调用（零排序调用——单
+    调用对照臂的编排侧契约）。"""
+    import pytest
     from tagplatform.services.generation.closed.run_config import (
         RANK_RECALL_ORDER, RankStrategySpec, RECALL_LLM_GLOBAL,
         RecallStrategySpec)
@@ -2488,7 +2490,8 @@ def test_v2_recall_order_passthrough_pool_order_and_sf(session,
                          recall_ids=["tag_005", "tag_001", "tag_003"])
     out = ClosedTagProducer().produce(spec, llm, MOCK_EMBEDDER)
     assert [t.tag_id for t in out] == ["tag_005", "tag_001", "tag_003"]
-    assert all(t.relevance_score == 1.0 for t in out)
+    assert [t.relevance_score for t in out] == pytest.approx(
+        [2 / 3, 1 / 3, 0.0])
     assert len(llm.requests) == 1  # 仅召回调用，零排序调用
 
 
@@ -2536,7 +2539,7 @@ def test_v2_recall_order_pool_smaller_than_m(session, content_fixture):
     llm = _V2ScriptedLLM(responses={}, recall_ids=["tag_001", "tag_005"])
     out = ClosedTagProducer().produce(spec, llm, MOCK_EMBEDDER)
     assert [t.tag_id for t in out] == ["tag_001", "tag_005"]
-    assert all(t.relevance_score == 1.0 for t in out)
+    assert [t.relevance_score for t in out] == [0.5, 0.0]
 
 
 # ---- rerank_model 腿接线（网关交叉编码器重排 2026-12-24）----
