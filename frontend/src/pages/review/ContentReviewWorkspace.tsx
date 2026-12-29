@@ -1,16 +1,6 @@
 // 数据驱动内容评审工作台：整片/场景/角色三种挂载层级共用一套三栏布局。
 // 左侧导航内容来自 DatasetContent，右侧待审列表来自 ReviewItem，审核后整页重取。
-import {
-  Alert,
-  Button,
-  Empty,
-  Popconfirm,
-  Progress,
-  Spin,
-  Tag,
-  Typography,
-  message,
-} from 'antd'
+import { Alert, Button, Empty, Popconfirm, Spin, Tag, Typography, message } from 'antd'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { ApiError } from '../../api/client'
@@ -29,7 +19,7 @@ import {
 } from '../../api/review'
 import { formatDuration } from '../../api/time'
 import { ArrowLeftIcon } from '../../components/ui/Icons'
-import { ORIGIN_COLORS, ORIGIN_LABELS, TARGET_TYPE_LABELS } from '../../shared/labels'
+import { ORIGIN_COLORS, ORIGIN_LABELS } from '../../shared/labels'
 import ReviewActionDialogs from './ReviewActionDialogs'
 import { useContentReviewWorkspace } from './useContentReviewWorkspace'
 import './ContentReviewWorkspace.css'
@@ -111,10 +101,6 @@ function optionalDimension<T>(
     return applicable ? NOT_PRODUCED : NOT_APPLICABLE
   }
   return format(value)
-}
-
-function formatPercent(value: number): string {
-  return `${Math.round(value * 100)}%`
 }
 
 function formatEvidenceScoreLines(
@@ -747,18 +733,35 @@ export default function ContentReviewWorkspace() {
                           {selectedTag.dir_path ?? selectedTag.dir_name ?? '—'}
                         </span>
                       </div>
-                      <div className="crw-tag-field">
-                        <span>标签描述</span>
-                        <p>{textOrFallback(selectedTag.description)}</p>
+                      <p className="crw-tag-profile-description">
+                        {textOrFallback(selectedTag.description)}
+                      </p>
+                    </div>
+                    <div className="crw-tag-scores">
+                      <div>
+                        <span>置信度</span>
+                        <strong>
+                          {selectedTag.confidence === null
+                            ? '暂无'
+                            : `${Math.round(selectedTag.confidence * 100)}%`}
+                        </strong>
+                      </div>
+                      <div>
+                        <span>相关度</span>
+                        <strong>
+                          {selectedTag.relevance === null
+                            ? '暂无'
+                            : `${Math.round(selectedTag.relevance * 100)}%`}
+                        </strong>
                       </div>
                     </div>
                     <div className="crw-tag-analysis">
-                      <div className="crw-tag-field">
+                      <div className="crw-tag-reason">
                         <span>内容相关原因</span>
                         <p>{textOrFallback(selectedTag.content_relevance_reason)}</p>
                       </div>
                       {evidenceDimensionApplicable && (
-                        <div className="crw-tag-field">
+                        <div className="crw-tag-reason">
                           <span>证据明细评分</span>
                           <p className="crw-evidence-score-lines">
                             {formatEvidenceScoreLines(
@@ -819,55 +822,6 @@ export default function ContentReviewWorkspace() {
                           </p>
                         </div>
                       )}
-                    </div>
-                    <div className="crw-tag-field">
-                      <span>审核留痕</span>
-                      <p>{textOrFallback(selectedTag.review_comment)}</p>
-                    </div>
-                    <div className="crw-tag-scores">
-                      <div>
-                        <span>置信度</span>
-                        <strong>
-                          {selectedTag.confidence === null
-                            ? '暂无'
-                            : `${Math.round(selectedTag.confidence * 100)}%`}
-                        </strong>
-                        {selectedTag.confidence !== null && (
-                          <Progress
-                            percent={Math.round(selectedTag.confidence * 100)}
-                            size="small"
-                            showInfo={false}
-                          />
-                        )}
-                      </div>
-                      <div>
-                        <span>相关度</span>
-                        <strong>
-                          {selectedTag.relevance === null
-                            ? '暂无'
-                            : `${Math.round(selectedTag.relevance * 100)}%`}
-                        </strong>
-                      </div>
-                      {evidenceDimensionApplicable && (
-                        <div>
-                          <span>证据充分性</span>
-                          <strong>
-                            {optionalDimension(
-                              selectedTag.evidence_sufficiency_score,
-                              evidenceDimensionApplicable,
-                              formatPercent,
-                            )}
-                          </strong>
-                        </div>
-                      )}
-                    </div>
-                    <div className="crw-tag-badges">
-                      <Tag color={ORIGIN_COLORS[selectedTag.origin] ?? 'default'}>
-                        {ORIGIN_LABELS[selectedTag.origin] ?? selectedTag.origin}
-                      </Tag>
-                      <Tag>
-                        {TARGET_TYPE_LABELS[selectedTag.target_type] ?? selectedTag.target_type}
-                      </Tag>
                     </div>
                   </div>
                   <div className="crw-actions">

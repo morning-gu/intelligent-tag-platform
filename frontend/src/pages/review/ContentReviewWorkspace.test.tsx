@@ -351,7 +351,7 @@ describe('ContentReviewWorkspace', () => {
   })
 
   it('shows historical fallback for null detail fields', async () => {
-    mockWorkspaceApis()
+    mockWorkspaceApis([{ ...ITEMS[0], description: null }])
     renderWorkspace()
 
     expect(await screen.findByText('历史数据未留痕')).toBeInTheDocument()
@@ -434,9 +434,22 @@ describe('ContentReviewWorkspace', () => {
     expect(profile).not.toBeNull()
     expect(profile).toHaveTextContent('职场')
     expect(profile).toHaveTextContent('题材')
-    const analysis = screen.getByText('内容相关原因').closest('.crw-tag-analysis')
+    expect(screen.queryByText('标签描述')).toBeNull()
+    const reasonLabel = screen.getByText('内容相关原因')
+    const reason = reasonLabel.closest('.crw-tag-reason')
+    expect(reason?.querySelector('p')).toHaveTextContent('相关')
+    const scores = screen.getByText('置信度').closest('.crw-tag-scores')
+    const position = scores?.compareDocumentPosition(reasonLabel) ?? 0
+    expect(position & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    const analysis = reasonLabel.closest('.crw-tag-analysis')
     expect(screen.getByText('证据明细评分').closest('.crw-tag-analysis')).toBe(analysis)
-    expect(screen.getByText('证据充分性').parentElement).toHaveTextContent('88%')
+    const selectedCard = profile?.closest('.crw-selected-tag')
+    expect(selectedCard).not.toBeNull()
+    expect(selectedCard).not.toHaveTextContent('审核留痕')
+    expect(selectedCard).not.toHaveTextContent('证据充分性')
+    expect(selectedCard).not.toHaveTextContent('闭环')
+    expect(selectedCard).not.toHaveTextContent('整片')
+    expect(screen.queryByText('证据充分性')).toBeNull()
     expect(screen.getByText('场景描述(5): 描述证据')).toBeInTheDocument()
     expect(screen.getByText('场景台词(4): 台词证据')).toBeInTheDocument()
     expect(screen.queryByText('语义质量')).toBeNull()

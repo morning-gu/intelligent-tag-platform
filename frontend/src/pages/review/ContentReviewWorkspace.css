@@ -3,7 +3,7 @@
 .content-review-workspace {
   --crw-thumb-width: 92px;
   --crw-target-rail: 260px;
-  --crw-tag-rail: 330px;
+  --crw-tag-rail: 380px;
   height: calc(100vh - 124px);
   min-height: 560px;
   overflow: hidden;
@@ -650,10 +650,7 @@
 .crw-selected-tag {
   display: flex;
   flex-direction: column;
-  flex: 0 1 auto;
-  max-height: min(48%, 430px);
-  min-height: 0;
-  overflow: hidden;
+  flex: 0 0 auto;
   border-bottom: 1px solid var(--border-light);
   background: var(--bg-subtle);
 }
@@ -661,12 +658,8 @@
 .crw-selected-tag-body {
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 9px 11px;
-  scrollbar-gutter: stable;
-  overscroll-behavior: contain;
+  gap: 8px;
+  padding: 10px 12px;
 }
 
 .crw-tag-profile {
@@ -707,28 +700,28 @@
   color: var(--ink-muted);
 }
 
-.crw-tag-analysis {
+.crw-tag-profile-description {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+.crw-tag-reason {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 3px;
 }
 
-.crw-tag-field {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-}
-
-.crw-tag-field > span {
-  flex: 0 0 auto;
+.crw-tag-reason > span {
   font-size: 11px;
+  font-weight: 600;
   color: var(--ink-muted);
-  line-height: 1.75;
+  line-height: 1.5;
 }
 
-.crw-tag-field > p {
-  flex: 1 1 auto;
-  min-width: 0;
+.crw-tag-reason > p {
   margin: 0;
   font-size: 12px;
   line-height: 1.6;
@@ -736,25 +729,37 @@
   overflow-wrap: anywhere;
 }
 
+.crw-tag-analysis {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .crw-tag-scores {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px 10px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
 }
 
 .crw-tag-scores > div {
   display: flex;
-  flex-direction: column;
-  gap: 3px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--border-light);
+  border-radius: 7px;
+  background: var(--bg-surface);
 }
 
 .crw-tag-scores span {
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--ink-muted);
 }
 
 .crw-tag-scores strong {
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--ink-primary);
   font-variant-numeric: tabular-nums;
 }
@@ -793,14 +798,6 @@
   grid-column: 1 / -1;
 }
 
-.crw-tag-badges {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.crw-tag-badges .ant-tag,
 .crw-tag-item .ant-tag {
   margin-inline-end: 0;
   font-size: 11px;
