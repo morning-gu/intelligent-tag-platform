@@ -130,10 +130,6 @@ class ValueRating(TextRating):
         )
 
 
-class QualityRating(ValueRating, SemanticRating):
-    """独立评审一次返回语义和价值。"""
-
-
 class _BaseRelevanceRating(BaseModel):
     relevance: Axis
     confidence: float = Field(strict=True, ge=0, le=1)
@@ -274,9 +270,9 @@ def _group_rows(raw, items, *, by_id: bool):
     return grouped, pairs, dup_reason, unknown
 
 
-def parse_quality_batch(raw, items, weights, *, step="quality", semantics=None):
+def parse_quality_batch(raw, items, weights, *, step, semantics=None):
     """解析纯文本质量评分批次（按候选编号 id 回填）。"""
-    model = {"quality": QualityRating, "semantics": SemanticRating, "value": ValueRating}[step]
+    model = {"semantics": SemanticRating, "value": ValueRating}[step]
     grouped, pairs, dup_reason, extra = _group_rows(raw, items, by_id=True)
     if grouped is None:
         return {}, extra
@@ -294,7 +290,7 @@ def parse_quality_batch(raw, items, weights, *, step="quality", semantics=None):
             if item.quality_scope != "meme" and rating.recommendation is None:
                 invalid[item.candidate_id] = "recommendation"
                 continue
-            semantic = semantics[item.candidate_id] if step == "value" else rating.evaluate(item)
+            semantic = semantics[item.candidate_id]
             result[item.candidate_id] = rating.evaluate_value(item, weights, semantic)
         except ValidationError as exc:
             invalid[item.candidate_id] = str(exc.errors()[0]["loc"])

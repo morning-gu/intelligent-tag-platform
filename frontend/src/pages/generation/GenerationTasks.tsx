@@ -76,7 +76,8 @@ const RUN_STATUS_COLORS: Record<string, string> = {
 /** 创建表单值：max_tags（内容级 Top-N）与 target_scopes（打标粒度）两模式
  * 共用；open 模式另收集两个业务特性开关，合批/并发度等内部执行参数不进
  * 表单，载荷缺省交由服务端默认值；websearch 模式的 dir_ids 只含联网目录
- * （不选 = 全部）。 */
+ * （不选 = 全部）。inner_concurrency 为 closed 片内并发（锚点池 +
+ * confidence 标签池共用旋钮，2027-01 全并行拍板——每次起跑可配）。 */
 interface CreateFormValues {
   asset_id: string
   mode: string
@@ -87,6 +88,7 @@ interface CreateFormValues {
   min_confidence?: number
   web_memes_enabled?: boolean
   film_references_enabled?: boolean
+  inner_concurrency?: number
 }
 
 const TITLE_ONLY_MODE = 'websearch'
@@ -209,6 +211,14 @@ function RunDetailWorkspace({ run }: { run: GenerationRunMeta }) {
     { label: '生成模型', value: detail.model_version ?? '暂无' },
     { label: '生成提示词', value: detail.prompt_version ?? '暂无' },
     { label: '耗时', value: formatDuration(elapsedMs) },
+    ...(detail.mode === 'closed' && detail.closed_inner_concurrency != null
+      ? [
+          {
+            label: '片内并发',
+            value: `${detail.closed_inner_concurrency}`,
+          },
+        ]
+      : []),
     ...(detail.audit
       ? [
           {
@@ -476,6 +486,11 @@ export default function GenerationTasks() {
             ...(values.web_memes_enabled ? { web_memes_provider: 'bocha' as const } : {}),
             ...(values.film_references_enabled ? { film_references_enabled: true } : {}),
           }
+        : {}),
+      // closed 片内并发（2027-01 全并行拍板）：锚点池 + confidence 标签池
+      // 共用旋钮，表单显式值才携带（undefined = 服务端回落 settings）
+      ...(values.mode === 'closed' && values.inner_concurrency !== undefined
+        ? { inner_concurrency: values.inner_concurrency }
         : {}),
     }
     setCreating(true)
@@ -814,6 +829,20 @@ export default function GenerationTasks() {
                     style={{ width: '100%' }}
                   />
                 </Form.Item>
+                {createMode === 'closed' && (
+                  <Form.Item
+                    name="inner_concurrency"
+                    label="片内并发"
+                    tooltip="单片打标并行度：打分锚点与置信度标签共用此并发数（线程池大小）；留空用服务端默认 4"
+                  >
+                    <InputNumber
+                      min={1}
+                      precision={0}
+                      placeholder="默认 4"
+                      style={{ width: '100%' }}
+                    />
+                  </Form.Item>
+                )}
                 {createMode === 'open' && (
                   <Form.Item
                     name="web_memes_enabled"

@@ -214,7 +214,8 @@ class ClosedConfigDefaultsOut(BaseModel):
     v1 的 recall_mode/generate_recall 两键随策略清单退役；scorer 组两键
     （臂选择键 Phase 5 退役，v5 恒走）；顶层 strategy 缺省 pipeline；
     enabled=False（D1：不回落 settings 开关）；各组权重为归一化最短
-    十进制串（"0.2,0.5,0.3" 款式）。"""
+    十进制串（"0.2,0.5,0.3" 款式）；inner_concurrency 为片内并发旋钮
+    （producer 锚点池 + confidence 标签池共用，ranking 组同源）。"""
 
     recall_strategies: list[dict]
     multiplier: int
@@ -235,6 +236,7 @@ class ClosedConfigDefaultsOut(BaseModel):
     relevance_batch: int
     scorer_evi_weights: str
     strategy: str
+    inner_concurrency: int
 
 
 class RunConfigOut(BaseModel):
@@ -519,11 +521,32 @@ class TraceBatchOut(BaseModel):
     parse_retried: bool
 
 
+class StageUsageOut(BaseModel):
+    """单阶段 token 用量：calls 调用次数、prompt/completion tokens 累加。"""
+
+    calls: int
+    prompt_tokens: int
+    completion_tokens: int
+
+
+class StageTimingOut(BaseModel):
+    """单阶段 LLM 调用耗时：total/min/max 毫秒累加/极值。延迟取
+    LLMResponse.latency_ms（含排队与重试退避的客户端端到端口径）；
+    latency 缺失的调用（测试替身/旧客户端）不计数。"""
+
+    calls: int
+    total_ms: int
+    min_ms: int
+    max_ms: int
+
+
 class MovieTraceOut(BaseModel):
     """单片管线追踪包层（raw 行 "trace" 键的 API 透出口）：counts=漏斗
     十键（funnel_counts 同数）；candidates 服务端序=召回序；batches 批次
     序；fabricated 按判定出现次序累积不去重；max_tags 全局输出上限 M
-    （counts.max_tags 同值冗余透出——服务层组装形状如此）。老 run/失败
+    （counts.max_tags 同值冗余透出——服务层组装形状如此）。stage_usage
+    为四阶段 token 用量（recall/relevance/evidence/confidence；旧 run
+    trace 无该键 → {}，消费方按缺阶段=零处理）。老 run/失败
     片 → 整体 None「暂无」（None≠0），消费方按 null 渲染说明文案。"""
 
     counts: FunnelCountsOut
@@ -531,6 +554,8 @@ class MovieTraceOut(BaseModel):
     batches: list[TraceBatchOut]
     fabricated: list[str]
     max_tags: int
+    stage_usage: dict[str, StageUsageOut] = {}
+    stage_timing: dict[str, StageTimingOut] = {}
 
 
 class MissTagOut(BaseModel):
@@ -1741,10 +1766,11 @@ def get_run_character_detail(service, settings: Settings, run_id: str,
 
 def get_closed_config_defaults(service) -> ClosedConfigDefaultsOut:
     """评测起跑配置缺省值（closed-run-config Task 5）：`resolve_eval_config(
-    service.settings, None)` 的评测缺省形态逐字段转 17 键 flat（键名同请求
+    service.settings, None)` 的评测缺省形态逐字段转 18 键 flat（键名同请求
     字段，enabled 映射自 confidence_enabled；scorer 组两键——臂选择键
     Phase 5 退役，v5 恒走；顶层 strategy 打标策略直取 config.strategy
-    ——评测缺省恒 pipeline，多腿打分）；各组权重经 `_weights_str`
+    ——评测缺省恒 pipeline，多腿打分；inner_concurrency 为片内并发旋钮
+    缺省值）；各组权重经 `_weights_str`
     落归一化最短十进制串。起跑表单的缺省值单一来源——与实际起跑解析同
     函数，展示值与生效值不可能漂移。"""
     config = resolve_eval_config(service.settings, None)
@@ -1772,6 +1798,7 @@ def get_closed_config_defaults(service) -> ClosedConfigDefaultsOut:
         relevance_batch=config.relevance_batch,
         scorer_evi_weights=_weights_str(config.scorer_evi_weights),
         strategy=config.strategy,
+        inner_concurrency=config.inner_concurrency,
     )
 
 

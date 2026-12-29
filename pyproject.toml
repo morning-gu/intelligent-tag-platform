@@ -23,6 +23,9 @@ dependencies = [
     "httpx2",
     # make_llm_client 工厂内 load_dotenv 读 .env
     "python-dotenv",
+    # RAR 压缩包解析（内容管理页压缩包上传入口；压缩条目由 7z/bsdtar
+    # 外部工具解——见 services/content/archive.py 的后端探测序）
+    "rarfile>=4",
 ]
 
 [project.optional-dependencies]

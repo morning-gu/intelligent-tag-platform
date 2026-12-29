@@ -1145,7 +1145,7 @@ class _FinalizeTransport:
         self._tags_by_id = tags_by_id
 
     def __call__(self, model, messages, temperature, response_format,
-                 extra_body, max_tokens=None):
+                 extra_body, max_tokens=None, include_usage=None):
         self.seen.append({
             "response_format": response_format, "extra_body": extra_body,
             "messages": [dict(m) for m in messages]})
@@ -1248,10 +1248,10 @@ def test_v7_finalize_tool_calls_retry_with_dedicated_hint(content_fixture):
     stubbed = {"fired": False}
 
     def wrapped(model, messages, temperature, response_format, extra_body,
-                max_tokens=None):
+                max_tokens=None, include_usage=None):
         if extra_body and "tools" in extra_body:
             return base(model, messages, temperature, response_format,
-                        extra_body, max_tokens)
+                        extra_body, max_tokens, include_usage)
         if not stubbed["fired"]:
             stubbed["fired"] = True
             return {"choices": [{"message": {
@@ -1263,7 +1263,7 @@ def test_v7_finalize_tool_calls_retry_with_dedicated_hint(content_fixture):
                                      {"query": "再搜"}, ensure_ascii=False)}}]}}],
                 "usage": {}}
         return base(model, messages, temperature, response_format,
-                    extra_body, max_tokens)
+                    extra_body, max_tokens, include_usage)
 
     audit: dict = {}
     out = _produce_v7_real_client(content_fixture, wrapped, audit=audit)

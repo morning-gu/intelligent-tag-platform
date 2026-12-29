@@ -75,7 +75,7 @@ def _output(v, weights, scope="content"):
         "semantics": dict(score=v.semantics, reason=v.semantics_reason),
         "value": dict(
             score=v.value,
-            reason="；".join(v.value_reasons.values()),
+            reason="；".join(v.value_reasons.values()) or "语义准确性未通过，跳过价值评分",
             dimensions=dimensions,
             weights=dict(zip(VALUE_DIRECTIONS, resolved, strict=True)),
         ),

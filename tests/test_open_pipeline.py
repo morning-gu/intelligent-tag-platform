@@ -151,6 +151,39 @@ def test_noise_does_not_count_toward_cluster_or_hide_membership():
     assert dropped[1]["noise_samples"] == 3 and dropped[1]["why"] == "未归入有效簇"
 
 
+def test_mount_quota_orders_by_value_semantics_relevance_then_similarity(content_fixture):
+    spec = make_spec(content_fixture, quota=4)
+    scores = [
+        # 候选、价值、语义准确性、内容相关性、库相似度
+        ("相似度高", 4.5, 4, 4, 0.3),
+        ("相似度低", 4.5, 4, 4, 0.1),
+        ("相关性高", 4.5, 4, 5, 0.4),
+        ("语义高", 4.5, 5, 4, 0.5),
+        ("价值高", 5.0, 4, 4, 0.6),
+    ]
+    common = []
+    verdicts = {}
+    matches = {}
+    for key, value, semantics, relevance, similarity in scores:
+        common.append(candidate(key, key, "stage2"))
+        verdicts[key] = SimpleNamespace(
+            value=value, semantics=semantics, relevance=relevance,
+            evidence_scene_ids=("second",), confidence=0.9, relevance_reason="取证",
+            semantics_reason="语义依据",
+            value_scores={},
+            value_reasons={},
+            score_pass=True,
+            score_reason="达标",
+        )
+        matches[key] = AlignmentResult("new", similarity)
+    audit = PipelineAudit("asset", "task", "m", "j", library=dict(size=1, truncated=[]))
+
+    output = mount(spec, common, [], verdicts, matches, audit)
+
+    assert [tag.tag_name for tag in output] == ["价值高", "语义高", "相关性高", "相似度低"]
+    assert audit.library["truncated"] == ["相似度高"]
+
+
 def test_replacement_and_limits(content_fixture):
     spec = make_spec(content_fixture, quota=1)
     common = [
@@ -249,9 +282,10 @@ def test_stage2_sees_all_merged_tags_but_judge_never_backfills(tmp_path, content
                 response.content = '{"tags":[]}'
             elif messages[0]["content"].startswith("## 开放标签评分"):
                 data = json.loads(response.content)
-                calls.extend(r["tag"] for r in data["reviews"])
+                calls.extend(r["tag"] for r in data["reviews"] if "tag" in r)
                 for review in data["reviews"]:
-                    review["relevance"]["score"] = 1
+                    if "relevance" in review:
+                        review["relevance"]["score"] = 1
                 response.content = json.dumps(data)
             return response
 
@@ -310,11 +344,12 @@ def test_judge_mount_and_blind_review(tmp_path, content_fixture, monkeypatch):
                 for word in ("secret", "生成侧提示", "web_derived", "stage1")
             )
             response = super().complete(messages, run_id)
-            if ":q:" not in run_id:
-                payload = json.loads(response.content)
-                for r in payload["reviews"]:
+            # 相关性轮行携带 relevance；质量轮（语义/价值）按编号键返回无此键。
+            payload = json.loads(response.content)
+            for r in payload["reviews"]:
+                if "relevance" in r:
                     r["relevance"]["reason"] = scene_id
-                response.content = json.dumps(payload)
+            response.content = json.dumps(payload)
             return response
 
     rows = [

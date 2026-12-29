@@ -12,12 +12,20 @@ tagplatform.orchestration.content（用例清单见该模块 docstring）；
 DatasetReader，零 DB 纯文件系统读）。错误映射（坏根 422 / 未知资产
 404 / 穿越 404）随逻辑在编排层。
 
-权限：POST root 仅 admin（require_admin——评测侧 dataset-root 同款门槛，
-根是服务器路径指针属运维动作）；GET 三端点登录即可（create_app include
-时统一挂 protected_deps）。
+压缩包上传（POST /upload，测试自动化送测）：UploadFile 收 zip/rar
+（扩展名白名单 + 2GB 上限校验在路由层）→ 落盘临时文件 → 编排层
+解压/校验/切根（失败 422 带原因，前端弹窗透出）。
+
+权限：POST root / POST upload 仅 admin（require_admin——评测侧
+dataset-root 同款门槛，根是服务器路径指针属运维动作；上传直接切根
+同属运维动作）；GET 三端点登录即可（create_app include 时统一挂
+protected_deps）。
 """
 
-from fastapi import APIRouter, Depends
+from pathlib import Path
+import tempfile
+
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
@@ -29,10 +37,15 @@ from tagplatform.orchestration.content import (
     DatasetAssetOut,
     DatasetRootOut,
     DatasetRootState,
+    DatasetUploadOut,
 )
 from tagplatform.schemas.content import ContentJSON
+from tagplatform.settings import get_settings
 
 router = APIRouter(prefix="/api/v1/dataset")
+
+#: 上传压缩包体积上限（2GB；解压后总量的上限在 services/content/archive）。
+MAX_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024
 
 
 # ---------- 请求模型 ----------
@@ -103,3 +116,49 @@ def get_scene_keyframe(
         content_orch.get_scene_keyframe(state, asset_id, scene_id),
         headers={"Cache-Control": "private, max-age=3600"},
     )
+
+
+@router.post("/upload", response_model=DatasetUploadOut)
+def upload_archive(
+    archive: UploadFile = File(..., description="zip 或 rar 压缩包（≤2GB；解压后布局需 data/<影片名>/content.json）"),
+    _admin: AuthUser = Depends(require_admin),
+    state: DatasetRootState = Depends(get_dataset_root_state),
+) -> DatasetUploadOut:
+    """上传压缩包解压为数据集（测试自动化送测，仅 admin）。
+
+    收包 → 扩展名白名单（zip/rar，其余 422）→ 体积上限（>2GB 拒收）
+    → 落盘临时文件 → 编排层解压校验切根（失败 422 带原因且清理残骸，
+    成功返回产物根与资产清单）。同步 def：解压是 CPU+磁盘阻塞操作，
+    走线程池不占事件循环（2GB 包解压可到分钟级，异步化收益有限——
+    上传本身已同步阻塞在 multipart 流上）。
+    """
+    name = archive.filename or ""
+    suffix = Path(name).suffix.lower()
+    if suffix not in (".zip", ".rar"):
+        raise HTTPException(
+            status_code=422,
+            detail=f"不支持的压缩包格式：{name or '（未命名）'}（支持 .zip / .rar）")
+
+    tmp_fd, tmp_path_str = tempfile.mkstemp(suffix=suffix)
+    tmp_path = Path(tmp_path_str)
+    total = 0
+    try:
+        with open(tmp_fd, "wb") as out:
+            while chunk := archive.file.read(1024 * 1024):
+                total += len(chunk)
+                if total > MAX_ARCHIVE_BYTES:
+                    raise HTTPException(
+                        status_code=422,
+                        detail="压缩包超过 2GB 上限")
+                out.write(chunk)
+    except HTTPException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+    upload_root = str(Path(get_settings().output_root) / "uploads")
+    Path(upload_root).mkdir(parents=True, exist_ok=True)
+    return content_orch.upload_dataset_archive(
+        state, tmp_path, name, upload_root)

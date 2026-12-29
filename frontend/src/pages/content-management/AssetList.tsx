@@ -4,17 +4,25 @@ import {
   Button,
   Empty,
   Input,
+  Modal,
   Popover,
   Segmented,
   Space,
   Table,
   Typography,
+  Upload,
   message,
 } from 'antd'
-import type { TableProps } from 'antd'
+import type { TableProps, UploadProps } from 'antd'
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate, useOutletContext } from 'react-router-dom'
-import { getDatasetRoot, listAssets, setDatasetRoot, type DatasetAsset } from '../../api/dataset'
+import {
+  getDatasetRoot,
+  listAssets,
+  setDatasetRoot,
+  uploadDatasetArchive,
+  type DatasetAsset,
+} from '../../api/dataset'
 import { formatDuration } from '../../api/time'
 import { FolderIcon } from '../../components/ui/Icons'
 import type { AuthedOutlet } from '../Layout'
@@ -37,6 +45,42 @@ export default function AssetList() {
   const [effectiveRoot, setEffectiveRoot] = useState<string | null>(null)
   const [applyingRoot, setApplyingRoot] = useState(false)
   const [rootPopoverOpen, setRootPopoverOpen] = useState(false)
+
+  const [uploading, setUploading] = useState(false)
+
+  const handleUpload: UploadProps['customRequest'] = async (options) => {
+    const { file, onSuccess, onError } = options
+    setUploading(true)
+    try {
+      const result = await uploadDatasetArchive(file as File)
+      onSuccess?.(result)
+      setEffectiveRoot(result.dataset_root)
+      setRootInput(result.dataset_root)
+      Modal.success({
+        title: '上传成功',
+        content: `已解压 ${result.asset_ids.length} 部资产，数据集根已切换到：${result.root}`,
+      })
+      await loadAssets()
+    } catch (err) {
+      onError?.(err as Error)
+      // 422 带原因（格式不支持/超限/解压失败/布局不合规）→ Modal 弹窗
+      // 展示完整原因（送测人员需要知道差在哪一环）
+      Modal.error({
+        title: '上传失败',
+        content: err instanceof Error ? err.message : '压缩包上传或解压失败',
+      })
+    } finally {
+      setUploading(false)
+    }
+  }
+
+  const uploadProps: UploadProps = {
+    accept: '.zip,.rar',
+    customRequest: (opts, info) => void handleUpload(opts, info),
+    showUploadList: false,
+    disabled: uploading,
+    maxCount: 1,
+  }
 
   const loadAssets = useCallback(async () => {
     setLoading(true)
@@ -207,6 +251,18 @@ export default function AssetList() {
           <span className="ui-count-pill">{`${filtered.length} 部资产`}</span>
         </div>
         <Space size={10} wrap>
+          {isAdmin && (
+            <span className="ui-mono" style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
+              支持 .zip / .rar，解压后需含 data/&lt;影片&gt;/content.json
+            </span>
+          )}
+          {isAdmin && (
+            <Upload {...uploadProps}>
+              <Button loading={uploading} disabled={uploading}>
+                上传压缩包
+              </Button>
+            </Upload>
+          )}
           <div className="ui-path-pill">
             <FolderIcon />
             <span className="ui-mono" style={{ fontSize: 12 }}>

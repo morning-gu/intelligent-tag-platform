@@ -453,7 +453,8 @@ const REPORT = {
 /** per-run 起跑配置缺省值夹具（v2 策略化，闭环策略化 T8：与后端
  * resolve_eval_config 的评测缺省形态一致=质量档——recall 两策略
  * {type, top_k}、ranking 两策略名、global 保留、rrf_k=60；enabled=false
- * 是 D1 裁决、sf/gate/max_tags 取常量；权重为归一最短十进制逗号串）。 */
+ * 是 D1 裁决、sf/gate/max_tags 取常量；权重为归一最短十进制逗号串；
+ * inner_concurrency 为片内并发缺省 4——2027-01 置信度全并行单旋钮）。 */
 const CONFIG_DEFAULTS: ClosedConfigDefaults = {
   strategy: 'pipeline',
   recall_strategies: [
@@ -477,6 +478,7 @@ const CONFIG_DEFAULTS: ClosedConfigDefaults = {
   fusion_j: 0.5,
   relevance_batch: 10,
   scorer_evi_weights: '0.5,0.5,0',
+  inner_concurrency: 4,
 }
 
 /** run 起跑生效配置夹具（v2 留痕：version=2 + 策略清单 + v1 留痕键并存；

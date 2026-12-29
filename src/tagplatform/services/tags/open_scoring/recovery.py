@@ -1,4 +1,4 @@
-"""生产依次评分语义、价值与相关性，独立评审合并前两项。各轮独立恢复。"""
+"""生产和独立评审均依次评分语义、价值与相关性。各轮独立恢复。"""
 
 import asyncio
 from collections import Counter
@@ -243,16 +243,13 @@ async def score(
         )
         return results
 
-    if production:
-        semantics = await text_phase(items, "semantics", "sem")
-        passed = [i for i in items if (q := semantics.get(i.candidate_id)) and q.quality_pass]
-        quality_by_id = {cid: q for cid, q in semantics.items() if not q.quality_pass}
-        trace["semantics_eliminated"] = list(quality_by_id)
-        values = await text_phase(passed, "value", "val", semantics)
-        trace["value_eliminated"] = [cid for cid, q in values.items() if not q.quality_pass]
-        quality_by_id.update(values)
-    else:
-        quality_by_id = await text_phase(items, "quality", "q")
+    semantics = await text_phase(items, "semantics", "sem")
+    passed = [i for i in items if (q := semantics.get(i.candidate_id)) and q.quality_pass]
+    quality_by_id = {cid: q for cid, q in semantics.items() if not q.quality_pass}
+    trace["semantics_eliminated"] = list(quality_by_id)
+    values = await text_phase(passed, "value", "val", semantics)
+    trace["value_eliminated"] = [cid for cid, q in values.items() if not q.quality_pass]
+    quality_by_id.update(values)
 
     relevance_items = []
     eliminated = []

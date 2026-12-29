@@ -28,11 +28,14 @@ import time
 
 from tagplatform.capabilities.prompts.templates import (
     DIRECT_CONTENT_HEADER, DIRECT_GOAL, DIRECT_RETRY_HEAD, DIRECT_STAND,
-    DIRECT_STAND_HEADER, LLM_RECALL_FORMAT, LLM_RECALL_RETRY_TAIL)
+    DIRECT_STAND_EMO_SYNONYM, DIRECT_STAND_HEADER, LLM_RECALL_FORMAT,
+    LLM_RECALL_RETRY_TAIL)
 from tagplatform.services.generation.closed.parse import (
     LLMParseError, _fold_name, _strip_code_fence, build_name_index)
 from tagplatform.services.generation.closed.recall import (
     RecallCandidate, per_dir_budgets)
+from tagplatform.services.generation.closed.run_config import (
+    RECALL_PROMPT_DEFAULT)
 from tagplatform.services.generation.closed.scorer import relevance_material
 from tagplatform.services.generation.closed.tag_block import (    eligible_tags,
 
@@ -128,12 +131,17 @@ def _error_body(text: str | None) -> str | None:
     return None
 
 
-def _build_prompt(spec, tags: list[TagDef], k: int, lo: int) -> str:
+def _build_prompt(spec, tags: list[TagDef], k: int, lo: int,
+                  prompt_variant: str = RECALL_PROMPT_DEFAULT) -> str:
     """五节提示词：goal/stand 原文沿用 DIRECT_*（实验口径），format 段
-    换裸数组区间契约（LLM_RECALL_FORMAT）。"""
+    换裸数组区间契约（LLM_RECALL_FORMAT）。prompt_variant=emotion_synonym
+    时选择标准段换 DIRECT_STAND_EMO_SYNONYM（情感氛围近义消歧，弱模型
+    提升实验 2026-12-29），其余同 REF 口径。"""
+    stand = (DIRECT_STAND if prompt_variant == RECALL_PROMPT_DEFAULT
+             else DIRECT_STAND_EMO_SYNONYM)
     return "\n\n".join([
         _GOAL_HEADER + "\n" + DIRECT_GOAL.format(k=k),
-        DIRECT_STAND_HEADER + "\n" + DIRECT_STAND.format(k=k),
+        DIRECT_STAND_HEADER + "\n" + stand.format(k=k),
         _TAGS_HEADER + "\n" + render_multi_dir_candidate_block(
             group_tags_by_dir(spec.library, tags)),
         DIRECT_CONTENT_HEADER + "\n" + relevance_material(spec),
@@ -143,6 +151,7 @@ def _build_prompt(spec, tags: list[TagDef], k: int, lo: int) -> str:
 
 def llm_recall_candidates(library: TagLibrary, spec, llm,
                           tags: list[TagDef], *, k: int,
+                          prompt_variant: str = RECALL_PROMPT_DEFAULT,
                           trace=None) -> list[RecallCandidate]:
     """LLM 全局召回：一次调用按相关度输出 id 数组，score=(k−i)/k。
 
@@ -159,7 +168,7 @@ def llm_recall_candidates(library: TagLibrary, spec, llm,
     valid_ids = set(by_id)
     name_index = build_name_index(
         (tag.tag_id, tag.tag_name, tag.aliases) for tag in tags)
-    prompt = _build_prompt(spec, tags, k, lo)
+    prompt = _build_prompt(spec, tags, k, lo, prompt_variant)
     attempt = 0
     n429 = 0
     last_error: str | None = None
@@ -171,6 +180,11 @@ def llm_recall_candidates(library: TagLibrary, spec, llm,
                     + LLM_RECALL_RETRY_TAIL.format(k=k, lo=lo))
         resp = llm.complete([{"role": "user", "content": text}],
                             spec.run_id, json_mode=False)
+        if trace is not None:
+            # 阶段用量（片内并发+用量统计 2026-12）：重试/429 退避轮都是
+            # 真调用，各计一次（usage 缺失按零 tokens 计 calls）
+            trace.note_usage("recall", resp.usage)
+            trace.note_timing("recall", getattr(resp, "latency_ms", None))
         if not resp.ok:
             raise RuntimeError(
                 f"LLM 调用失败（LLM 召回）: {resp.raw.get('error')}")

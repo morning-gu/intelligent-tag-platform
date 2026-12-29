@@ -159,9 +159,16 @@ def mount(spec, common, private, verdicts, matches, audit, *, content_cap=None, 
         audit.accepted.append(record)
         output.append(tag)
 
-    for c in sorted(
-        common, key=lambda c: (-verdicts[c.candidate_id].value, matches[c.candidate_id].similarity)
-    ):
+    def common_rank(c):
+        verdict = verdicts[c.candidate_id]
+        return (
+            -verdict.value,
+            -verdict.semantics,
+            -verdict.relevance,
+            matches[c.candidate_id].similarity,
+        )
+
+    for c in sorted(common, key=common_rank):
         emit(c)
     for c in sorted(
         private,

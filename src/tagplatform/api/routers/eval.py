@@ -92,6 +92,10 @@ class RecallStrategyIn(BaseModel, extra="forbid"):
     type: Literal["full", "vector_global", "vector_per_dir", "llm_global",
                   "llm_per_dir", "generate"]
     top_k: int | None = Field(default=None, ge=1, le=200)
+    # prompt 供 llm_global 腿选择提示词变体（弱模型提升实验 2026-12-29，
+    # 缺省 default=REF 口径；emotion_synonym=情感氛围近义消歧——其余
+    # 策略条目可携带不消费）
+    prompt: Literal["default", "emotion_synonym"] | None = None
 
 
 class RankStrategyIn(BaseModel, extra="forbid"):
@@ -145,7 +149,13 @@ class ClosedRankingConfigRequest(BaseModel, extra="forbid"):
     RRF k=60；rerank_model 为 rerank 策略的网关模型名（缺省服务端回落）；
     权重为逗号串 "a,b,c"（服务端 parse_weight_triple 按和归一）；
     未填即不携带，服务端回落。fusion（加权融合 2026-12-26）缺省不携带
-    =RRF。"""
+    =RRF。max_tags/selection_threshold/gate_threshold 数值域在此
+    把关；两个权重串的「三非负数、和>0、NaN/Inf 拒收」在编排层经
+    resolve_eval_config 校验（400 带字段名）。
+
+    `inner_concurrency`（2027-01 全并行拍板）：片内标签级/锚点级共用的
+    单一并发旋钮——producer 锚点池与 confidence 标签池同读一值；缺省
+    None=未覆盖（回落 settings.closed_inner_concurrency）。"""
 
     strategies: list[RankStrategyIn] | None = Field(
         default=None, min_length=1, max_length=3)
@@ -157,6 +167,7 @@ class ClosedRankingConfigRequest(BaseModel, extra="forbid"):
     selection_threshold: float | None = Field(default=None, ge=0, le=1)
     sf_weights: str | None = None
     gate_threshold: float | None = Field(default=None, ge=0, le=1)
+    inner_concurrency: int | None = Field(default=None, ge=1)
 
 
 class ClosedConfidenceConfigRequest(BaseModel, extra="forbid"):
@@ -180,6 +191,9 @@ class ClosedScorerConfigRequest(BaseModel, extra="forbid"):
 
     relevance_batch: int | None = Field(default=None, ge=1)
     scorer_evi_weights: str | None = None
+    # relevance 腿提示词变体（弱模型提升实验 2026-12-29）：genre=题材
+    # 类型目录附加判定细则（题材不互斥、明确成立即 4）
+    relevance_prompt: Literal["default", "genre"] | None = None
 
 
 class StartRunRequest(BaseModel):

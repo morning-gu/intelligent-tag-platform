@@ -1086,3 +1086,76 @@ def test_extract_evidence_short_id_still_skips_when_no_match():
     from tagplatform.services.generation.closed.scorer import extract_evidence
     ev = extract_evidence("scene_99里的情节无关。", _scenes_by_id())
     assert ev == []  # zfill 后仍查无 → 跳过
+
+
+# ---- 批级并行等价锚（2027-01：relevance/evidence 批级 + 腿间扁平化） ----
+
+def test_score_relevance_batch_parallel_matches_serial():
+    """批级并行（2027-01 拍板）：同一输入 inner_concurrency=1（串行）
+    与 4（批级线程池）输出全等——verdicts 按批序合并（候选序不变），
+    trace 批行 (dir_id, batch, n) 序与串行同款。多批（relevance_batch=2
+    × 5 候选 = 3 批）确保并行路径真实触发。MockLLMClient 按 prompt
+    内容出分（哈希无共享可变状态，线程安全）。"""
+    cfg_par = ClosedRunConfig(relevance_batch=2, inner_concurrency=4)
+    cfg_ser = ClosedRunConfig(relevance_batch=2, inner_concurrency=1)
+    tr_s, tr_c = ProduceTrace(), ProduceTrace()
+    v_ser = score_relevance(_mock_llm(), _spec(), _candidates(5), cfg_ser, tr_s)
+    v_con = score_relevance(_mock_llm(), _spec(), _candidates(5), cfg_par, tr_c)
+    assert v_ser == v_con
+    b_s = tr_s.snapshot()["batches"]
+    b_c = tr_c.snapshot()["batches"]
+    assert [(b["dir_id"], b["batch"], b["n"]) for b in b_s] == [
+        (b["dir_id"], b["batch"], b["n"]) for b in b_c]
+
+
+def test_score_evidence_legs_flat_parallel_matches_serial():
+    """多腿扁平化（2027-01 拍板）：同一输入 inner_concurrency=1 与 4，
+    score_evidence_legs 返回 {leg: verdicts} 全等（批序与串行同款）；
+    单腿调 score_evidence 与 score_evidence_legs 单腿臂同结果（单份
+    核心 _evidence_batch_worker——两编排层不漂移锚）。"""
+    from tagplatform.services.generation.closed.scorer import (
+        score_evidence_legs)
+    tags = [{"tag_id": str(101 + i)} for i in range(5)]
+    by_leg_ser = score_evidence_legs(
+        _mock_llm(), _spec(), tags, ["desc", "dialogue"],
+        ClosedRunConfig(relevance_batch=2, inner_concurrency=1), None)
+    by_leg_par = score_evidence_legs(
+        _mock_llm(), _spec(), tags, ["desc", "dialogue"],
+        ClosedRunConfig(relevance_batch=2, inner_concurrency=4), None)
+    assert by_leg_ser == by_leg_par
+    single = score_evidence(_mock_llm(), _spec(), tags, "desc",
+                            ClosedRunConfig(relevance_batch=2,
+                                            inner_concurrency=1), None)
+    assert by_leg_ser["desc"] == single
+
+
+def test_score_evidence_legs_invalid_leg_and_empty_tags():
+    """非法腿名响亮 ValueError；空 tags 零调用不建池（dict 全空腿）。"""
+    from tagplatform.services.generation.closed.scorer import (
+        score_evidence_legs)
+    with pytest.raises(ValueError, match="未知证据腿名"):
+        score_evidence_legs(_mock_llm(), _spec(), [{"tag_id": "101"}],
+                            ["desc", "bogus"], _cfg(), None)
+    stub = _FlakyLLM([])
+    out = score_evidence_legs(stub, _spec(), [], ["desc", "dialogue"],
+                              _cfg(), None)
+    assert out == {"desc": [], "dialogue": []}
+    assert stub.requests == []
+
+
+# ---- relevance 腿 prompt 变体（题材类型判据细化，弱模型提升实验 2026-12-29）----
+
+def test_score_relevance_genre_refine_prompt():
+    """relevance_prompt=genre：stand 槽 = 基准评分标准 + 题材类型附加细则
+    （题材不互斥、明确成立即 4）；缺省 → 基准原文、无细则。"""
+    from tagplatform.capabilities.prompts.templates import (
+        SCORER_STAND_GENRE_REFINE, SCORER_STAND_RELEVANCE)
+    stub = _FlakyLLM([_full_body()])
+    score_relevance(stub, _spec(), _candidates(2),
+                    ClosedRunConfig(relevance_prompt="genre"), None)
+    text = stub.requests[0][0]["content"]
+    assert f"# 评分标准\n{SCORER_STAND_RELEVANCE}" in text
+    assert SCORER_STAND_GENRE_REFINE in text
+    stub2 = _FlakyLLM([_full_body()])
+    score_relevance(stub2, _spec(), _candidates(2), _cfg(), None)
+    assert "题材标签不互斥" not in stub2.requests[0][0]["content"]

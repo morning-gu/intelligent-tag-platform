@@ -8,18 +8,25 @@ VALUE_DIRECTION_FLOOR = 4
 _LABELS = dict(relevance="相关性", semantics="语义准确性", value="价值")
 
 
+def _value_errors(value, value_scores):
+    minimum = OPEN_SCORE_FLOORS["value"]
+    if value >= minimum or max(value_scores.values()) >= VALUE_DIRECTION_FLOOR:
+        return []
+    return [
+        f"价值 {value} < {minimum}",
+        f"没有价值方向达到 {VALUE_DIRECTION_FLOOR} 分",
+    ]
+
+
 def decide_quality(semantics, value, value_scores):
     axes = dict(semantics=semantics, value=value)
     missing = [_LABELS[k] for k, s in axes.items() if s is None]
     if missing:
         return None, "无法判断：" + "、".join(missing)
-    errors = [
-        f"{_LABELS[k]} {axes[k]} < {OPEN_SCORE_FLOORS[k]}"
-        for k in ("semantics", "value")
-        if axes[k] < OPEN_SCORE_FLOORS[k]
-    ]
-    if max(value_scores.values()) < VALUE_DIRECTION_FLOOR:
-        errors.append(f"没有价值方向达到 {VALUE_DIRECTION_FLOOR} 分")
+    errors = []
+    if semantics < OPEN_SCORE_FLOORS["semantics"]:
+        errors.append(f"语义准确性 {semantics} < {OPEN_SCORE_FLOORS['semantics']}")
+    errors.extend(_value_errors(value, value_scores))
     return (False, "；".join(errors)) if errors else (True, "纯文本质量达标")
 
 
@@ -31,10 +38,9 @@ def decide_open_tag(relevance, semantics, value, value_scores):
     errors = [
         f"{_LABELS[k]} {axes[k]} < {minimum}"
         for k, minimum in OPEN_SCORE_FLOORS.items()
-        if axes[k] < minimum
+        if k != "value" and axes[k] < minimum
     ]
-    if max(value_scores.values()) < VALUE_DIRECTION_FLOOR:
-        errors.append(f"没有价值方向达到 {VALUE_DIRECTION_FLOOR} 分")
+    errors.extend(_value_errors(value, value_scores))
     return (False, "；".join(errors)) if errors else (True, "四项评分条件均达标")
 
 
