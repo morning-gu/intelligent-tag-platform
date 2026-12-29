@@ -1,0 +1,18 @@
+frontend/src/pages/review/ContentReviewWorkspace.css
+  h_f5d871ef8629d3 6,653,661-662,703-708,711,713-714,717,719,721,724,732-737,740-741,746-753,757,762
+frontend/src/pages/review/ContentReviewWorkspace.test.tsx
+  h_f5d871ef8629d3 354,437-444,446-452
+frontend/src/pages/review/ContentReviewWorkspace.tsx
+  h_f5d871ef8629d3 3,22,736-755,759,764
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "63b1c57e1997a39a629037893d7a865f484ea813",
+  "prompts": {},
+  "humans": {
+    "h_f5d871ef8629d3": {
+      "author": "g00619218 <guning1@huawei.com>"
+    }
+  }
+}
